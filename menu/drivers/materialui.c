@@ -15,6 +15,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <array/array_storage.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <stddef.h>
@@ -30,7 +31,6 @@
 #include <gfx/math/matrix_4x4.h>
 #include <string/stdstring.h>
 #include <lists/dir_list.h>
-#include <array/rbuf.h>
 #include <encodings/utf.h>
 #include <retro_inline.h>
 #include <math.h>
@@ -751,6 +751,7 @@ typedef struct
 {
    materialui_playlist_icon_t *icons;
    char *names;
+   struct retro_array_size names_size;
    size_t size;
 } materialui_playlist_icons_t;
 
@@ -2914,7 +2915,7 @@ static void materialui_context_reset_playlist_icons(materialui_handle_t *mui)
 static void materialui_free_playlist_icon_list(materialui_handle_t *mui)
 {
    materialui_context_destroy_playlist_icons(mui);
-   RBUF_FREE(mui->textures.playlist.names);
+   RETRO_ARRAY_FREE(mui->textures.playlist.names, mui->textures.playlist.names_size);
    free(mui->textures.playlist.icons);
    mui->textures.playlist.icons = NULL;
    mui->textures.playlist.size  = 0;
@@ -2931,13 +2932,12 @@ static bool materialui_collect_playlist_name(void *ctx, const char *name, int ty
 {
    materialui_playlist_icons_t *cache = (materialui_playlist_icons_t*)ctx;
    size_t len = strlen(name);
-   size_t pos = RBUF_LEN(cache->names);
+   size_t pos = cache->names_size.count;
    if (!len || string_ends_with_size(name, "_history.lpl", len, STRLEN_CONST("_history.lpl"))
          || string_is_equal(name, FILE_PATH_CONTENT_FAVORITES))
       return true;
-   if (len >= SIZE_MAX - pos || !RBUF_TRYFIT(cache->names, pos + len + 1))
+   if (len >= SIZE_MAX - pos || RETRO_ARRAY_RESIZE(char, cache->names, cache->names_size, pos + len + 1) != pos + len + 1)
       return false;
-   RBUF_RESIZE(cache->names, pos + len + 1);
    memcpy(cache->names + pos, name, len + 1);
    cache->size++;
    return true;
@@ -2965,7 +2965,7 @@ static void materialui_refresh_playlist_icon_list(
    if (done < 0 || !cache->size ||
          !(cache->icons = (materialui_playlist_icon_t*)calloc(cache->size, sizeof(*cache->icons))))
    {
-      RBUF_FREE(cache->names);
+      RETRO_ARRAY_FREE(cache->names, cache->names_size);
       cache->size = 0;
       return;
    }

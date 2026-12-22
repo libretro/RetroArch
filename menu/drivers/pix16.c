@@ -20,6 +20,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <array/array_storage.h>
 #include <ctype.h>
 #include <limits.h>
 #include <time.h>
@@ -29,7 +30,6 @@
 #include <string.h>
 #include <math.h>
 
-#include <array/rbuf.h>
 #include <string/stdstring.h>
 #include "../menu_rows.h"
 #include <compat/intrinsics.h>
@@ -445,6 +445,7 @@ enum { PIX16_BROWSE_DIR = 0, PIX16_BROWSE_GAME, PIX16_BROWSE_DAT };
 struct pix16_icon_list
 {
    char *stems;
+   struct retro_array_size stems_size;
    const char **sorted;
    size_t count;
 };
@@ -459,7 +460,9 @@ struct pix16_wiz_item
 typedef struct
 {
    struct pix16_wiz_item *rows;
+   struct retro_array_size rows_size;
    char *row_text;
+   struct retro_array_size row_text_size;
    dir_list_iter_t *walk;     /* folder being read, a slice per frame */
    size_t walk_start, walk_count, walk_files;
    size_t sel, top;
@@ -4847,9 +4850,9 @@ static bool pix16_icon_append(struct pix16_icon_list *list, const char *name)
       if (compat_strcasestr(name, words[i]))
          return true;
    len -= 4;
-   used = RBUF_LEN(list->stems);
+   used = list->stems_size.count;
    if (len + 1 > SIZE_MAX / 4 - used ||
-         RBUF_RESIZE(list->stems, used + len + 1) != used + len + 1)
+         RETRO_ARRAY_RESIZE(char, list->stems, list->stems_size, used + len + 1) != used + len + 1)
       return false;
    memcpy(list->stems + used, name, len);
    list->stems[used + len] = '\0';
@@ -4885,7 +4888,7 @@ static void pix16_icon_free(struct pix16_icon_list *list)
 {
    if (list)
    {
-      RBUF_FREE(list->stems);
+      RETRO_ARRAY_FREE(list->stems, list->stems_size);
       free(list->sorted);
       free(list);
    }
@@ -10895,8 +10898,8 @@ static void pix16_wiz_row(pix16_t *pix, const char *label, int kind,
 {
    pix16_wiz_t *w = &pix->wiz;
    struct pix16_wiz_item row;
-   size_t start = RBUF_LEN(w->row_text);
-   size_t count = RBUF_LEN(w->rows);
+   size_t start = w->row_text_size.count;
+   size_t count = w->rows_size.count;
    size_t limit = MIN(SIZE_MAX / 4, UINT32_MAX);
    size_t label_len = label ? strlen(label) : 0;
    size_t val_len = val && val != label ? strlen(val) : 0;
@@ -10916,18 +10919,18 @@ static void pix16_wiz_row(pix16_t *pix, const char *label, int kind,
       row.value = (uint32_t)end;
       end += val_len + 1;
    }
-   if (!RBUF_TRYFIT(w->rows, count + 1) ||
-         RBUF_RESIZE(w->row_text, end) != end)
+   if (!RETRO_ARRAY_RESERVE(struct pix16_wiz_item, w->rows, w->rows_size, count + 1) ||
+         RETRO_ARRAY_RESIZE(char, w->row_text, w->row_text_size, end) != end)
       return;
    memcpy(w->row_text + start, label ? label : "", label_len + 1);
    if (val_len)
       memcpy(w->row_text + row.value, val, val_len + 1);
-   RBUF_PUSH(w->rows, row);
+   w->rows[w->rows_size.count++] = row;
 }
 
 static int pix16_wiz_kind(const pix16_t *pix, size_t i)
 {
-   if (i >= RBUF_LEN(pix->wiz.rows))
+   if (i >= pix->wiz.rows_size.count)
       return PIX16_WR_INFO;
    return pix->wiz.rows[i].kind;
 }
@@ -10939,7 +10942,7 @@ static size_t pix16_wiz_find(const pix16_t *pix, int kind, const char *val,
    size_t i;
    if (!val || !*val)
       return def;
-   for (i = 0; i < RBUF_LEN(pix->wiz.rows); i++)
+   for (i = 0; i < pix->wiz.rows_size.count; i++)
       if (     pix16_wiz_kind(pix, i) == kind
             && string_is_equal(pix->wiz.row_text + pix->wiz.rows[i].value, val))
          return i;
@@ -10949,7 +10952,7 @@ static size_t pix16_wiz_find(const pix16_t *pix, int kind, const char *val,
 /* keep the cursor on a row that can be chosen */
 static void pix16_wiz_fix_sel(pix16_t *pix)
 {
-   size_t n = RBUF_LEN(pix->wiz.rows), i;
+   size_t n = pix->wiz.rows_size.count, i;
    if (!n)
    {
       pix->wiz.sel = 0;
@@ -11069,10 +11072,10 @@ static bool pix16_wiz_walk_emit(void *ctx, const char *path, int type)
       snprintf(label, sizeof(label), "%s/", path_basename(path));
       extra = strlen(label) + 1;
    }
-   start = RBUF_LEN(w->row_text);
+   start = w->row_text_size.count;
    bytes = strlen(path) + 2;
    if (bytes + extra > MIN(SIZE_MAX / 4, UINT32_MAX) - start ||
-         RBUF_RESIZE(w->row_text, start + bytes + extra) != start + bytes + extra)
+         RETRO_ARRAY_RESIZE(char, w->row_text, w->row_text_size, start + bytes + extra) != start + bytes + extra)
       return false;
    w->row_text[start] = (char)type;
    memcpy(w->row_text + start + 1, path, bytes - 1);
@@ -11097,8 +11100,8 @@ static bool pix16_wiz_walk_publish(pix16_wiz_t *w)
    size_t i, pos = w->walk_start, count = w->walk_count;
    if (!count)
       return true;
-   if (count > SIZE_MAX / 4 / sizeof(*w->rows) - RBUF_LEN(w->rows) ||
-         !RBUF_TRYFIT(w->rows, RBUF_LEN(w->rows) + count) ||
+   if (count > SIZE_MAX / 4 / sizeof(*w->rows) - w->rows_size.count ||
+         !RETRO_ARRAY_RESERVE(struct pix16_wiz_item, w->rows, w->rows_size, w->rows_size.count + count) ||
          !(order = (const char**)malloc(count * sizeof(*order))))
       return false;
    for (i = 0; i < count; i++)
@@ -11119,7 +11122,7 @@ static bool pix16_wiz_walk_publish(pix16_wiz_t *w)
       row.kind  = dir ? PIX16_WR_DIR : PIX16_WR_FILE;
       row.label = (uint32_t)(label - w->row_text);
       row.value = (uint32_t)(path - w->row_text);
-      RBUF_PUSH(w->rows, row);
+      w->rows[w->rows_size.count++] = row;
    }
    free(order);
    return true;
@@ -11140,10 +11143,10 @@ static void pix16_wiz_walk_poll(pix16_t *pix)
    dir_list_iter_free(w->walk);
    w->walk = NULL;
    /* drop the READING row */
-   if (RBUF_LEN(w->rows) && w->rows[RBUF_LEN(w->rows) - 1].kind == PIX16_WR_INFO)
-      (void)RBUF_POP(w->rows);
+   if (w->rows_size.count && w->rows[w->rows_size.count - 1].kind == PIX16_WR_INFO)
+      w->rows_size.count--;
    if (ret < 0 || !pix16_wiz_walk_publish(w))
-      RBUF_RESIZE(w->row_text, w->walk_start);
+      w->row_text_size.count = w->walk_start;
    else if (w->walk_files)
    {
       char note[64];
@@ -11197,8 +11200,8 @@ static bool pix16_wiz_build(pix16_t *pix)
    bool keep             = true;
 
    pix16_wiz_walk_stop(pix);
-   RBUF_CLEAR(w->rows);
-   RBUF_CLEAR(w->row_text);
+   w->rows_size.count = 0;
+   w->row_text_size.count = 0;
    w->sel = 0;
    w->top = 0;
 
@@ -11232,7 +11235,7 @@ static bool pix16_wiz_build(pix16_t *pix)
             pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_NO_CORES), PIX16_WR_INFO, NULL);
          /* the last core used, else the first core (not the download row) */
          w->sel = pix16_wiz_find(pix, PIX16_WR_CORE, w->core_path,
-               (n && RBUF_LEN(w->rows) > n) ? RBUF_LEN(w->rows) - n : 0);
+               (n && w->rows_size.count > n) ? w->rows_size.count - n : 0);
          break;
       }
       case PIX16_WIZ_SYSTEM:
@@ -11252,7 +11255,7 @@ static bool pix16_wiz_build(pix16_t *pix)
                      (size_t)-1) == (size_t)-1)
                pix16_wiz_row(pix, name, PIX16_WR_SYS, name);
          }
-         if (RBUF_LEN(w->rows) == 0 && ci && ci->systemname && *ci->systemname)
+         if (w->rows_size.count == 0 && ci && ci->systemname && *ci->systemname)
          {
             char name[NAME_MAX_LENGTH];
             if (ci->system_manufacturer && *ci->system_manufacturer)
@@ -11325,7 +11328,7 @@ static bool pix16_wiz_build(pix16_t *pix)
                   pix16_wiz_row(pix, drives.list[d].path, PIX16_WR_DIR,
                         drives.list[d].path);
             menu_rows_deinitialize(&drives);
-            if (!RBUF_LEN(w->rows))
+            if (!w->rows_size.count)
                pix16_wiz_row(pix, "/", PIX16_WR_DIR, "/");
             if (settings && !string_is_empty(settings->paths.directory_menu_content))
                pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_START_FOLDER), PIX16_WR_DIR,
@@ -11353,7 +11356,7 @@ static bool pix16_wiz_build(pix16_t *pix)
             {
                pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_READING),
                      PIX16_WR_INFO, NULL);
-               w->walk_start = RBUF_LEN(w->row_text);
+               w->walk_start = w->row_text_size.count;
                w->walk_count = 0;
                w->walk_files = 0;
             }
@@ -11475,8 +11478,8 @@ static void pix16_wiz_close(pix16_t *pix)
 {
    pix16_wiz_walk_stop(pix);
    pix->wiz.open = false;
-   RBUF_FREE(pix->wiz.rows);
-   RBUF_FREE(pix->wiz.row_text);
+   RETRO_ARRAY_FREE(pix->wiz.rows, pix->wiz.rows_size);
+   RETRO_ARRAY_FREE(pix->wiz.row_text, pix->wiz.row_text_size);
 }
 
 /* after the games folder / the game was picked */
@@ -11664,7 +11667,7 @@ static void pix16_wiz_parent(pix16_t *pix)
 static void pix16_wiz_input(pix16_t *pix, enum menu_action action)
 {
    pix16_wiz_t *w = &pix->wiz;
-   size_t n       = RBUF_LEN(w->rows);
+   size_t n       = w->rows_size.count;
    size_t i;
 
    switch (action)
@@ -11866,7 +11869,7 @@ static void pix16_draw_wizard(pix16_t *pix, bool jrpg)
    int y = PIX16_SAFE + 10;
    int cols = (PIX16_WIZ_W - 24) / PIX16_GLYPH_W;
    int row_y0 = y + 64;
-   size_t n = RBUF_LEN(w->rows), k;
+   size_t n = w->rows_size.count, k;
    char step[24];
    const char *sub = "";
    uint16_t gold = jrpg ? pix->colors[PIX16_C_J_GOLD] : pix->colors[PIX16_C_YELLOW];
@@ -11876,7 +11879,7 @@ static void pix16_draw_wizard(pix16_t *pix, bool jrpg)
 
    pix16_clear_hits(pix);
    pix16_wiz_walk_poll(pix);
-   n = RBUF_LEN(w->rows);
+   n = w->rows_size.count;
 
    if (jrpg)
    {
@@ -13156,7 +13159,7 @@ static bool pix16_media_wheel(void *data, int notches)
    if (pix->wiz.open && !pix->media_active)
    {
       pix16_wiz_t *w = &pix->wiz;
-      size_t count = RBUF_LEN(w->rows);
+      size_t count = w->rows_size.count;
       w->sel = pix16_list_wheel(pix, &w->top, w->sel, count, PIX16_WIZ_ROWS, notches);
       pix16_wiz_fix_sel(pix);
       return true;
@@ -15608,7 +15611,7 @@ static void pix16_scroll_drag_to(pix16_t *pix, int y)
    switch (pix->scroll_target)
    {
       case PIX16_HIT_WIZARD:
-         valid = pix->wiz.open && pix->wiz.rows && RBUF_LEN(pix->wiz.rows) == pix->scroll_count;
+         valid = pix->wiz.open && pix->wiz.rows && pix->wiz.rows_size.count == pix->scroll_count;
          break;
       case PIX16_HIT_ARCADE:
          valid = pix->arcade_open && list && pix16_picker_count(pix) == pix->scroll_count;

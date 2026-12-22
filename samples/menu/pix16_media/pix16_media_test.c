@@ -1,6 +1,7 @@
 /* Shipping pix16, shared media sessions and real codecs. */
 #include "../../../menu/drivers/pix16.c"
 #include "../../../retroarch.h"
+#include "../../../audio/audio_driver.h"
 #include "../../../tasks/task_content.h"
 #include "../../../frontend/frontend.h"
 #include "../../../driver.h"

@@ -7,7 +7,7 @@
 
 #include <boolean.h>
 #include <lists/dir_list.h>
-#include <array/rbuf.h>
+#include <array/array_storage.h>
 #include <retro_miscellaneous.h>
 #include <file/file_path.h>
 #include <compat/strl.h>
@@ -82,6 +82,8 @@ static bool      slideshow_enable;
  * offsets so moving or growing the name buffer cannot invalidate them. */
 static char *image_names;
 static uint32_t *image_offsets;
+static struct retro_array_size names_size;
+static struct retro_array_size offsets_size;
 static char *image_path;
 static size_t image_prefix_len;
 static int image_index;
@@ -89,24 +91,22 @@ static int image_index;
 static bool imageviewer_add_name(void *ctx, const char *name, int type)
 {
    size_t len = strlen(name) + 1;
-   size_t offset = RBUF_LEN(image_names);
+   size_t offset = names_size.count;
    size_t *longest = (size_t *)ctx;
    (void)type;
    if (len > PATH_MAX_LENGTH - image_prefix_len)
       return true;
    /* Keep offset and buffer growth representable on 32-bit hosts. */
-   if (offset > UINT32_MAX - len ||
-       offset + len > (SIZE_MAX - sizeof(struct rbuf__hdr)) / 2 ||
-       RBUF_LEN(image_offsets) >= (SIZE_MAX - sizeof(struct rbuf__hdr)) / (2 * sizeof(*image_offsets)))
-      return false;
-   if (!RBUF_TRYFIT(image_offsets, RBUF_LEN(image_offsets) + 1) ||
-       !RBUF_TRYFIT(image_names, offset + len))
+   if (len > UINT32_MAX - offset || offsets_size.count >= INT_MAX ||
+         !RETRO_ARRAY_RESERVE(uint32_t, image_offsets, offsets_size,
+            offsets_size.count + 1) ||
+         !RETRO_ARRAY_RESERVE(char, image_names, names_size, offset + len))
       return false;
    if (len > *longest)
       *longest = len;
-   RBUF_RESIZE(image_names, offset + len);
+   names_size.count += len;
    memcpy(image_names + offset, name, len);
-   RBUF_PUSH(image_offsets, (uint32_t)offset);
+   image_offsets[offsets_size.count++] = (uint32_t)offset;
    return true;
 }
 
@@ -137,8 +137,8 @@ static bool imageviewer_list_images(const char *dir, const char *extensions)
    memcpy(image_path, dir, dir_len);
    if (add_slash)
       image_path[dir_len] = '/';
-   if (RBUF_LEN(image_offsets) > 1)
-      qsort(image_offsets, RBUF_LEN(image_offsets), sizeof(*image_offsets),
+   if (offsets_size.count > 1)
+      qsort(image_offsets, offsets_size.count, sizeof(*image_offsets),
             imageviewer_compare_names);
    return true;
 }
@@ -779,8 +779,8 @@ error:
    image_index = 0;
    free(image_path);
    image_path = NULL;
-   RBUF_FREE(image_offsets);
-   RBUF_FREE(image_names);
+   RETRO_ARRAY_FREE(image_offsets, offsets_size);
+   RETRO_ARRAY_FREE(image_names, names_size);
    return false;
 }
 
@@ -812,8 +812,8 @@ void IMAGE_CORE_PREFIX(retro_unload_game)(void)
    image_index = 0;
    free(image_path);
    image_path = NULL;
-   RBUF_FREE(image_offsets);
-   RBUF_FREE(image_names);
+   RETRO_ARRAY_FREE(image_offsets, offsets_size);
+   RETRO_ARRAY_FREE(image_names, names_size);
    image_width  = 0;
    image_height = 0;
 }
@@ -835,12 +835,12 @@ void IMAGE_CORE_PREFIX(retro_run)(void)
 
    IMAGE_CORE_PREFIX(input_poll_cb)();
 
-   if (!image_offsets && !document)
+   if (!offsets_size.count && !document)
       goto display;
 
-   if (slideshow_enable && image_offsets)
+   if (slideshow_enable && offsets_size.count)
    {
-      if ((frames % 120 == 0) && image_index < (signed)(RBUF_LEN(image_offsets) - 1))
+      if ((frames % 120 == 0) && image_index < (signed)(offsets_size.count - 1))
          next_image = true;
    }
 
@@ -876,7 +876,7 @@ void IMAGE_CORE_PREFIX(retro_run)(void)
 
    if (input & (1<<RETRO_DEVICE_ID_JOYPAD_UP))
    {
-      if ((image_index + 5) < (signed)(RBUF_LEN(image_offsets) - 1))
+      if (image_index < (int)offsets_size.count - 6)
          forward_image   = true;
       else
          last_image      = true;
@@ -897,7 +897,7 @@ void IMAGE_CORE_PREFIX(retro_run)(void)
    }
    if (input & (1<<RETRO_DEVICE_ID_JOYPAD_RIGHT))
    {
-      if (image_index < (signed)(RBUF_LEN(image_offsets) - 1))
+      if (image_index < (signed)(offsets_size.count - 1))
          next_image = true;
    }
 
@@ -933,7 +933,7 @@ void IMAGE_CORE_PREFIX(retro_run)(void)
    }
    else if (last_image)
    {
-      image_index = (int)(RBUF_LEN(image_offsets) - 1);
+      image_index = (int)(offsets_size.count - 1);
       load_image  = true;
    }
 

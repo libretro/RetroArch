@@ -27,7 +27,7 @@
 #include <formats/rjson.h>
 #include <formats/rjson_stream.h>
 #include <lists/dir_list.h>
-#include <array/rbuf.h>
+#include <array/array_storage.h>
 #include <file/archive_file.h>
 
 #ifdef HAVE_CONFIG_H
@@ -1291,15 +1291,24 @@ bool core_info_cache_force_refresh(const char *path_info)
 
 typedef struct
 {
-   char *filename;
+   uint32_t offset;
    uint32_t hash;
 } core_aux_file_path_t;
+
+struct core_aux_paths
+{
+   core_aux_file_path_t *items;
+   struct retro_array_size size;
+};
 
 typedef struct
 {
    char **cores;
-   core_aux_file_path_t *locks;
-   core_aux_file_path_t *exempt;
+   struct retro_array_size cores_size;
+   struct core_aux_paths locks;
+   struct core_aux_paths exempt;
+   char *aux_names;
+   struct retro_array_size names_size;
 } core_path_list_t;
 
 struct core_directory_walk
@@ -1326,15 +1335,12 @@ static void core_info_path_list_free(core_path_list_t *path_list)
    size_t i;
    if (!path_list)
       return;
-   for (i = 0; i < RBUF_LEN(path_list->cores); i++)
+   for (i = 0; i < path_list->cores_size.count; i++)
       free(path_list->cores[i]);
-   for (i = 0; i < RBUF_LEN(path_list->locks); i++)
-      free(path_list->locks[i].filename);
-   for (i = 0; i < RBUF_LEN(path_list->exempt); i++)
-      free(path_list->exempt[i].filename);
-   RBUF_FREE(path_list->cores);
-   RBUF_FREE(path_list->locks);
-   RBUF_FREE(path_list->exempt);
+   free(path_list->cores);
+   free(path_list->locks.items);
+   free(path_list->exempt.items);
+   free(path_list->aux_names);
    free(path_list);
 }
 
@@ -1353,7 +1359,8 @@ static bool core_info_collect_name(void *ctx, const char *name, int type)
    if (core_info_has_token(walk->extensions, ext))
    {
       char *path;
-      if (!RBUF_TRYFIT(paths->cores, RBUF_LEN(paths->cores) + 1))
+      if (!RETRO_ARRAY_RESERVE(char*, paths->cores, paths->cores_size,
+               paths->cores_size.count + 1))
          return false;
       path = (char*)malloc(prefix + slash + len + 1);
       if (!path)
@@ -1362,26 +1369,30 @@ static bool core_info_collect_name(void *ctx, const char *name, int type)
       if (slash)
          path[prefix++] = '/';
       memcpy(path + prefix, name, len + 1);
-      RBUF_PUSH(paths->cores, path);
+      paths->cores[paths->cores_size.count++] = path;
    }
    else
    {
-      core_aux_file_path_t **items;
-      core_aux_file_path_t item;
+      struct core_aux_paths *list;
+      size_t offset = paths->names_size.count;
       if (string_is_equal(ext, FILE_PATH_LOCK_EXTENSION_NO_DOT))
-         items = &paths->locks;
+         list = &paths->locks;
 #if defined(HAVE_DYNAMIC)
       else if (string_is_equal(ext, FILE_PATH_STANDALONE_EXEMPT_EXTENSION_NO_DOT))
-         items = &paths->exempt;
+         list = &paths->exempt;
 #endif
       else
          return true;
-      if (!RBUF_TRYFIT(*items, RBUF_LEN(*items) + 1))
+      if (len >= UINT32_MAX - offset ||
+            !RETRO_ARRAY_RESERVE(core_aux_file_path_t, list->items,
+               list->size, list->size.count + 1) ||
+            !RETRO_ARRAY_RESERVE(char, paths->aux_names, paths->names_size,
+               offset + len + 1))
          return false;
-      if (!(item.filename = strdup(name)))
-         return false;
-      item.hash = core_info_hash_string(name);
-      RBUF_PUSH(*items, item);
+      memcpy(paths->aux_names + offset, name, len + 1);
+      paths->names_size.count += len + 1;
+      list->items[list->size.count].offset = (uint32_t)offset;
+      list->items[list->size.count++].hash = core_info_hash_string(name);
    }
    return true;
 }
@@ -1447,59 +1458,20 @@ static core_path_list_t *core_info_path_list_new(const char *core_dir,
    return walk.paths;
 }
 
-static bool core_info_path_is_locked(
-      core_aux_file_path_t *lock_list,
-      const char *core_file_name)
+static bool core_info_has_aux_file(const struct core_aux_paths *list,
+      const char *names, const char *core_file_name, const char *suffix)
 {
    size_t i;
    uint32_t hash;
-   char lock_filename[NAME_MAX_LENGTH];
-
-   if (RBUF_LEN(lock_list) < 1)
+   char filename[NAME_MAX_LENGTH];
+   if (!list->size.count)
       return false;
-
-   fill_pathname(lock_filename, core_file_name,
-         ".lck", sizeof(lock_filename));
-
-   hash = core_info_hash_string(lock_filename);
-
-   for (i = 0; i < RBUF_LEN(lock_list); i++)
-   {
-      core_aux_file_path_t *lock_file = &lock_list[i];
-
-      if (  (lock_file->hash == hash)
-          && string_is_equal(lock_file->filename, lock_filename))
+   fill_pathname(filename, core_file_name, suffix, sizeof(filename));
+   hash = core_info_hash_string(filename);
+   for (i = 0; i < list->size.count; i++)
+      if (list->items[i].hash == hash &&
+            string_is_equal(names + list->items[i].offset, filename))
          return true;
-   }
-
-   return false;
-}
-
-static bool core_info_path_is_standalone_exempt(
-      core_aux_file_path_t *exempt_list,
-      const char *core_file_name)
-{
-   size_t i;
-   uint32_t hash;
-   char exempt_filename[NAME_MAX_LENGTH];
-
-   if (RBUF_LEN(exempt_list) < 1)
-      return false;
-
-   fill_pathname(exempt_filename, core_file_name,
-         ".lsae", sizeof(exempt_filename));
-
-   hash = core_info_hash_string(exempt_filename);
-
-   for (i = 0; i < RBUF_LEN(exempt_list); i++)
-   {
-      core_aux_file_path_t *exempt_file = &exempt_list[i];
-
-      if (  (exempt_file->hash == hash)
-          && string_is_equal(exempt_file->filename, exempt_filename))
-         return true;
-   }
-
    return false;
 }
 
@@ -2036,7 +2008,7 @@ static core_info_list_t *core_info_list_new(const char *path,
    core_info_list->all_ext    = NULL;
    core_info_list->all_ext_len = 0;
 
-   if (!(core_info = (core_info_t*)calloc(RBUF_LEN(path_list->cores),
+   if (!(core_info = (core_info_t*)calloc(path_list->cores_size.count,
          sizeof(*core_info))))
    {
       core_info_list_free(core_info_list);
@@ -2045,7 +2017,7 @@ static core_info_list_t *core_info_list_new(const char *path,
    }
 
    core_info_list->list  = core_info;
-   core_info_list->count = RBUF_LEN(path_list->cores);
+   core_info_list->count = path_list->cores_size.count;
 
 #ifdef HAVE_CORE_INFO_CACHE
    /* Read core info cache, if enabled */
@@ -2057,7 +2029,7 @@ static core_info_list_t *core_info_list_new(const char *path,
    }
 #endif
 
-   for (i = 0; i < RBUF_LEN(path_list->cores); i++)
+   for (i = 0; i < path_list->cores_size.count; i++)
    {
       char core_file_id[256];
       config_file_t *conf         = NULL;
@@ -2101,8 +2073,8 @@ static core_info_list_t *core_info_list_new(const char *path,
 
             /* Core lock status is 'dynamic', and
              * cannot be cached */
-            if (core_info_path_is_locked(
-                  path_list->locks, core_filename))
+            if (core_info_has_aux_file(&path_list->locks,
+                  path_list->aux_names, core_filename, ".lck"))
                info->flags |= CORE_INFO_FLAG_IS_LOCKED;
             else
                info->flags &= ~CORE_INFO_FLAG_IS_LOCKED;
@@ -2112,9 +2084,8 @@ static core_info_list_t *core_info_list_new(const char *path,
              * > It is also dependent upon whether the core
              *   supports contentless operation */
             if ((info->flags & CORE_INFO_FLAG_SUPPORTS_NO_GAME) &&
-                  core_info_path_is_standalone_exempt(
-                        path_list->exempt,
-                        core_filename))
+                  core_info_has_aux_file(&path_list->exempt,
+                  path_list->aux_names, core_filename, ".lsae"))
                info->flags |= CORE_INFO_FLAG_IS_STANDALONE_EXEMPT;
             else
                info->flags &= ~CORE_INFO_FLAG_IS_STANDALONE_EXEMPT;
@@ -2135,8 +2106,8 @@ static core_info_list_t *core_info_list_new(const char *path,
       *core_path       = NULL;
 
       /* Get core lock status */
-      if (core_info_path_is_locked(
-            path_list->locks, core_filename))
+      if (core_info_has_aux_file(&path_list->locks,
+                  path_list->aux_names, core_filename, ".lck"))
          info->flags |= CORE_INFO_FLAG_IS_LOCKED;
 
       /* Cache core file 'id' */
@@ -2163,9 +2134,8 @@ static core_info_list_t *core_info_list_new(const char *path,
 
       /* Get core 'standalone exempt' status */
       if ((info->flags & CORE_INFO_FLAG_SUPPORTS_NO_GAME) &&
-            core_info_path_is_standalone_exempt(
-                  path_list->exempt,
-                  core_filename))
+            core_info_has_aux_file(&path_list->exempt,
+                  path_list->aux_names, core_filename, ".lsae"))
          info->flags |= CORE_INFO_FLAG_IS_STANDALONE_EXEMPT;
 
       info->flags |= CORE_INFO_FLAG_IS_INSTALLED;

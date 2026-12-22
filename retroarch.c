@@ -19,6 +19,7 @@
 
 #ifdef _WIN32
 #ifdef _XBOX
+#include <array/array_storage.h>
 #include <xtl.h>
 #else
 #define WIN32_LEAN_AND_MEAN
@@ -65,7 +66,6 @@
 #include <string/stdstring.h>
 #include <dynamic/dylib.h>
 #include <file/config_file.h>
-#include <array/rbuf.h>
 #include <memalign.h>
 #include <retro_math.h>
 #include <retro_timers.h>
@@ -727,11 +727,10 @@ static void null_midi_free(void *p) { }
 static void *null_midi_init(const char *input, const char *output) { return (void*)-1; }
 bool midi_device_names_append(struct midi_device_names *names, const char *name)
 {
-   size_t used = RBUF_LEN(names->text);
+   size_t used = names->text_size.count;
    size_t len = strlen(name) + 1;
-   if (len > SIZE_MAX - used || !RBUF_TRYFIT(names->text, used + len))
+   if (len > SIZE_MAX - used || RETRO_ARRAY_RESIZE(char, names->text, names->text_size, used + len) != used + len)
       return false;
-   RBUF_RESIZE(names->text, used + len);
    memcpy(names->text + used, name, len);
    names->count++;
    return true;
@@ -830,8 +829,8 @@ static const void *midi_driver_find_handle(int index)
 
 static void midi_driver_free_device_names(void)
 {
-   RBUF_FREE(rarch_midi_drv_inputs.text);
-   RBUF_FREE(rarch_midi_drv_outputs.text);
+   RETRO_ARRAY_FREE(rarch_midi_drv_inputs.text, rarch_midi_drv_inputs.text_size);
+   RETRO_ARRAY_FREE(rarch_midi_drv_outputs.text, rarch_midi_drv_outputs.text_size);
    rarch_midi_drv_inputs.count = rarch_midi_drv_outputs.count = 0;
 }
 

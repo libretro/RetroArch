@@ -29,7 +29,7 @@
 #include <compat/strl.h>
 #include <file/file_path.h>
 #include <retro_dirent.h>
-#include <array/rbuf.h>
+#include <array/array_storage.h>
 #include <file/file_watch.h>
 #include <lrc_hash.h>
 #include <string/stdstring.h>
@@ -3037,9 +3037,18 @@ bool video_shader_check_for_changes(void)
    return file_watch_poll(file_change_data);
 }
 
+struct video_shader_path_index
+{
+   char *text;
+   size_t count;
+   char *paths[1];
+};
+
 struct video_shader_paths
 {
-   char **paths;
+   char *text;
+   struct retro_array_size bytes;
+   size_t count;
    /* Presets keep full paths across hotkey presses. Pack navigation
     * keeps only subdirectory basenames until the walk returns. */
    const char *dir;
@@ -3058,16 +3067,18 @@ static bool video_shader_path_emit(void *ctx, const char *name, int type)
    prefix = list->dir_len + list->add_slash;
    if (len >= PATH_MAX_LENGTH - prefix)
       return true;
-   if (!RBUF_TRYFIT(list->paths, RBUF_LEN(list->paths) + 1))
+   if (prefix + len + 1 > SIZE_MAX - list->bytes.count ||
+         !RETRO_ARRAY_RESERVE(char, list->text, list->bytes,
+            list->bytes.count + prefix + len + 1))
       return false;
-   if (!(path = (char*)malloc(prefix + len + 1)))
-      return false;
+   path = list->text + list->bytes.count;
+   list->bytes.count += prefix + len + 1;
    if (list->dir_len)
       memcpy(path, list->dir, list->dir_len);
    if (list->add_slash)
       path[list->dir_len] = '/';
    memcpy(path + prefix, name, len + 1);
-   RBUF_PUSH(list->paths, path);
+   list->count++;
    return true;
 }
 
@@ -3076,17 +3087,22 @@ static int video_shader_path_compare(const void *a, const void *b)
    return dir_list_compare_paths(*(char *const*)a, *(char *const*)b, false);
 }
 
-static void video_shader_paths_free(char **paths)
+static void video_shader_paths_free(struct video_shader_path_index *index)
 {
-   size_t i;
-   for (i = 0; i < RBUF_LEN(paths); i++)
-      free(paths[i]);
-   RBUF_FREE(paths);
+   if (index)
+   {
+      free(index->text);
+      free(index);
+   }
 }
 
-static char **video_shader_paths_read(const char *dir, const char *exts, bool hidden)
+static struct video_shader_path_index *video_shader_paths_read(
+      const char *dir, const char *exts, bool hidden)
 {
    struct video_shader_paths list = {0};
+   struct video_shader_path_index *index;
+   char *path;
+   size_t i;
    dir_list_iter_t *iter;
    int result;
    if (!dir)
@@ -3106,15 +3122,25 @@ static char **video_shader_paths_read(const char *dir, const char *exts, bool hi
       return NULL;
    result = dir_list_iter_step(iter, NULL, NULL);
    dir_list_iter_free(iter);
-   if (result < 0)
+   if (result < 0 || !list.count ||
+         list.count - 1 > (SIZE_MAX - sizeof(*index)) / sizeof(*index->paths) ||
+         !(index = (struct video_shader_path_index*)malloc(sizeof(*index) +
+               (list.count - 1) * sizeof(*index->paths))))
    {
-      video_shader_paths_free(list.paths);
+      free(list.text);
       return NULL;
    }
-   if (RBUF_LEN(list.paths) > 1)
-      qsort(list.paths, RBUF_LEN(list.paths), sizeof(*list.paths),
+   index->text = path = list.text;
+   index->count = list.count;
+   for (i = 0; i < list.count; i++)
+   {
+      index->paths[i] = path;
+      path += strlen(path) + 1;
+   }
+   if (list.count > 1)
+      qsort(index->paths, list.count, sizeof(*index->paths),
             video_shader_path_compare);
-   return list.paths;
+   return index;
 }
 
 static const char *video_shader_preset_extensions(void)
@@ -3170,7 +3196,7 @@ static bool video_shader_dir_init_shader_internal(
       bool show_hidden_files)
 {
    size_t i;
-   char **new_list = video_shader_paths_read(shader_dir,
+   struct video_shader_path_index *new_list = video_shader_paths_read(shader_dir,
          video_shader_preset_extensions(), show_hidden_files);
    bool search_file_name              = shader_remember_last_dir
          && shader_file_name && *shader_file_name;
@@ -3191,10 +3217,10 @@ static bool video_shader_dir_init_shader_internal(
 
    if (search_file_name)
    {
-      for (i = 0; i < RBUF_LEN(new_list); i++)
+      for (i = 0; i < new_list->count; i++)
       {
          const char *file_name = NULL;
-         const char *file_path = new_list[i];
+         const char *file_path = new_list->paths[i];
 
          if (!file_path || !*file_path)
             continue;
@@ -3460,9 +3486,9 @@ static bool video_shader_dir_select_file(
 {
    size_t i;
 
-   for (i = 0; i < RBUF_LEN(dir_list->shader_list); i++)
+   for (i = 0; i < dir_list->shader_list->count; i++)
    {
-      const char *file_path = dir_list->shader_list[i];
+      const char *file_path = dir_list->shader_list->paths[i];
 
       if (   file_path
           && string_is_equal(path_basename_nocompression(file_path),
@@ -3559,7 +3585,7 @@ static bool video_shader_dir_init_sibling(
    char parent_dir[DIR_MAX_LENGTH];
    char current_name[NAME_MAX_LENGTH];
    struct rarch_dir_shader_list sibling;
-   char **dirs;
+   struct video_shader_path_index *dirs;
    size_t prefix;
    size_t current           = 0;
    bool found               = false;
@@ -3592,9 +3618,9 @@ static bool video_shader_dir_init_sibling(
    if (!(dirs = video_shader_paths_read(parent_dir, NULL, show_hidden_files)))
       return false;
 
-   for (i = 0; i < RBUF_LEN(dirs); i++)
+   for (i = 0; i < dirs->count; i++)
    {
-      if (string_is_equal(dirs[i], current_name))
+      if (string_is_equal(dirs->paths[i], current_name))
       {
          current = i;
          found   = true;
@@ -3602,13 +3628,13 @@ static bool video_shader_dir_init_sibling(
       }
    }
 
-   for (i = 1; found && i < RBUF_LEN(dirs); i++)
+   for (i = 1; found && i < dirs->count; i++)
    {
       size_t j = next
-            ? (current + i) % RBUF_LEN(dirs)
-            : (current + RBUF_LEN(dirs) - i) % RBUF_LEN(dirs);
+            ? (current + i) % dirs->count
+            : (current + dirs->count - i) % dirs->count;
 
-      if (strlcpy(parent_dir + prefix, dirs[j], sizeof(parent_dir) - prefix)
+      if (strlcpy(parent_dir + prefix, dirs->paths[j], sizeof(parent_dir) - prefix)
             >= sizeof(parent_dir) - prefix)
          continue;
       fill_pathname_slash(parent_dir, sizeof(parent_dir));
@@ -3623,7 +3649,7 @@ static bool video_shader_dir_init_sibling(
          video_shader_dir_free_shader(dir_list,
                dir_list->remember_last_preset_dir);
          *dir_list           = sibling;
-         dir_list->selection = next ? 0 : RBUF_LEN(dir_list->shader_list) - 1;
+         dir_list->selection = next ? 0 : dir_list->shader_list->count - 1;
          ret                 = true;
          break;
       }
@@ -3649,7 +3675,7 @@ static bool video_shader_dir_init_descend(
       unsigned depth)
 {
    size_t i;
-   char **subdirs;
+   struct video_shader_path_index *subdirs;
    size_t prefix;
    bool ret                    = false;
 
@@ -3666,9 +3692,9 @@ static bool video_shader_dir_init_descend(
    if (!(subdirs = video_shader_paths_read(dir, NULL, show_hidden_files)))
       return false;
 
-   for (i = 0; i < RBUF_LEN(subdirs); i++)
+   for (i = 0; i < subdirs->count; i++)
    {
-      if (strlcpy(dir + prefix, subdirs[i], capacity - prefix) >= capacity - prefix)
+      if (strlcpy(dir + prefix, subdirs->paths[i], capacity - prefix) >= capacity - prefix)
          continue;
       if (video_shader_dir_init_descend(dir_list,
                dir, capacity, remember_last_dir,
@@ -3707,15 +3733,15 @@ static bool video_shader_dir_anchor(settings_t *settings,
              == video_shader_remember_last_dir)
        && (   !root
            || video_shader_dir_in_root(dir_list->directory, root, false))
-       && (dir_list->selection < RBUF_LEN(dir_list->shader_list))
-       && dir_list->shader_list[dir_list->selection]
+       && (dir_list->selection < dir_list->shader_list->count)
+       && dir_list->shader_list->paths[dir_list->selection]
        && string_is_equal(
             dir_list->failed_apply_loaded_path
                ? dir_list->failed_apply_loaded_path
-               : dir_list->shader_list[dir_list->selection],
+               : dir_list->shader_list->paths[dir_list->selection],
             runloop_st->runtime_shader_preset_path))
    {
-      strlcpy(s, dir_list->shader_list[dir_list->selection],
+      strlcpy(s, dir_list->shader_list->paths[dir_list->selection],
             len);
       return true;
    }
@@ -3868,8 +3894,8 @@ void video_shader_dir_check_shader(
          const char *current_file_path = NULL;
          const char *current_file_name = NULL;
 
-         if (dir_list->selection < RBUF_LEN(dir_list->shader_list))
-            current_file_path = dir_list->shader_list[dir_list->selection];
+         if (dir_list->selection < dir_list->shader_list->count)
+            current_file_path = dir_list->shader_list->paths[dir_list->selection];
 
          if (current_file_path && *current_file_path)
             current_file_name = path_basename(current_file_path);
@@ -3878,9 +3904,9 @@ void video_shader_dir_check_shader(
              && !string_is_equal(current_file_name, last_shader_preset_file_name))
          {
             size_t i;
-            for (i = 0; i < RBUF_LEN(dir_list->shader_list); i++)
+            for (i = 0; i < dir_list->shader_list->count; i++)
             {
-               const char *file_path = dir_list->shader_list[i];
+               const char *file_path = dir_list->shader_list->paths[i];
                const char *file_name = NULL;
 
                if (!file_path || !*file_path)
@@ -3930,7 +3956,7 @@ void video_shader_dir_check_shader(
        * be skipped) */
       if (dir_list->shader_loaded)
       {
-         if (dir_list->selection < RBUF_LEN(dir_list->shader_list) - 1)
+         if (dir_list->selection < dir_list->shader_list->count - 1)
             dir_list->selection++;
          else if (  !anchored
                  || !video_shader_dir_init_sibling(dir_list, anchor_path,
@@ -3952,12 +3978,12 @@ void video_shader_dir_check_shader(
               || !video_shader_dir_init_sibling(dir_list, anchor_path,
                     settings->paths.directory_video_shader,
                     settings->bools.show_hidden_files, false))
-         dir_list->selection = RBUF_LEN(dir_list->shader_list) - 1;
+         dir_list->selection = dir_list->shader_list->count - 1;
    }
    else
       return;
 
-   set_shader_path = dir_list->shader_list[dir_list->selection];
+   set_shader_path = dir_list->shader_list->paths[dir_list->selection];
 #if defined(HAVE_MENU)
    menu_driver_set_last_shader_preset_path(set_shader_path);
 #endif

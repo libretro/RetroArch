@@ -25,73 +25,46 @@
 #include <string.h>
 
 #include <compat/strl.h>
-#include <array/rbuf.h>
-#include <array/rhmap.h>
+#include <stdint.h>
+#include <stdlib.h>
 
 #include <lists/nested_list.h>
+
+/* Enumeration uses insertion order. Lookup probes the second column. */
+struct nested_list_slot
+{
+   nested_list_item_t *item;
+   nested_list_item_t *lookup;
+};
+
+struct nested_list
+{
+   struct nested_list_slot *slots;
+   size_t count;
+   size_t capacity;
+};
 
 struct nested_list_item
 {
    nested_list_item_t *parent_item;
    nested_list_t *parent_list;
-   nested_list_t *children;
-   char *id;
+   nested_list_t children;
    const void *value;
+   size_t id_len;
+   uint32_t hash;
+   char id[1];
 };
 
-struct nested_list
-{
-   nested_list_item_t **items;
-   nested_list_item_t **item_map;
-};
-
-/**************************************/
-/* Initialisation / De-Initialisation */
-/**************************************/
-
-/* Forward declaration - required since
- * nested_list_free_list() is recursive */
-static void nested_list_free_list(nested_list_t *list);
-
-/* Frees contents of a nested list item */
-static void nested_list_free_item(nested_list_item_t *item)
-{
-   if (!item)
-      return;
-
-   item->parent_item = NULL;
-   item->parent_list = NULL;
-
-   if (item->children)
-   {
-      nested_list_free_list(item->children);
-      item->children = NULL;
-   }
-
-   if (item->id)
-   {
-      free(item->id);
-      item->id = NULL;
-   }
-
-   item->value = NULL;
-   free(item);
-}
-
-/* Frees contents of a nested list */
-static void nested_list_free_list(nested_list_t *list)
+static void nested_list_clear(nested_list_t *list)
 {
    size_t i;
-
-   if (!list)
-      return;
-
-   for (i = 0; i < RBUF_LEN(list->items); i++)
-      nested_list_free_item(list->items[i]);
-
-   RBUF_FREE(list->items);
-   RHMAP_FREE(list->item_map);
-   free(list);
+   for (i = 0; i < list->count; i++)
+   {
+      nested_list_item_t *item = list->slots[i].item;
+      nested_list_clear(&item->children);
+      free(item);
+   }
+   free(list->slots);
 }
 
 /**
@@ -105,17 +78,7 @@ static void nested_list_free_list(nested_list_t *list)
  */
 nested_list_t *nested_list_init(void)
 {
-   /* Create nested list */
-   nested_list_t *list = (nested_list_t*)malloc(sizeof(*list));
-
-   if (!list)
-      return NULL;
-
-   /* Initialise members */
-   list->items    = NULL;
-   list->item_map = NULL;
-
-   return list;
+   return (nested_list_t*)calloc(1, sizeof(nested_list_t));
 }
 
 /**
@@ -126,122 +89,109 @@ nested_list_t *nested_list_init(void)
  */
 void nested_list_free(nested_list_t *list)
 {
-   nested_list_free_list(list);
+   if (list)
+   {
+      nested_list_clear(list);
+      free(list);
+   }
 }
 
 /***********/
 /* Setters */
 /***********/
 
-/* Creates and adds a new item to the specified
- * nested list. Returns NULL if item matching 'id'
- * already exists */
-static nested_list_item_t *nested_list_add_item_to_list(nested_list_t *list,
-      nested_list_item_t *parent_item, const char *id, const void *value)
+static size_t nested_list_slot(const nested_list_t *list, const char *id,
+      size_t len, uint32_t hash)
 {
-   size_t num_items             = 0;
-   nested_list_item_t *new_item = NULL;
-   nested_list_t *child_list    = NULL;
-
-   if (!list || !id || !*id)
-      return NULL;
-
-   num_items = RBUF_LEN(list->items);
-
-   /* Ensure that item does not already exist */
-   if (RHMAP_HAS_STR(list->item_map, id))
-      return NULL;
-
-   /* Attempt to allocate a buffer slot for the
-    * new item */
-   if (!RBUF_TRYFIT(list->items, num_items + 1))
-      return NULL;
-
-   /* Create new empty child list */
-   child_list = nested_list_init();
-   if (!child_list)
-      return NULL;
-
-   /* Create new list item */
-   new_item = (nested_list_item_t*)malloc(sizeof(*new_item));
-   if (!new_item)
+   size_t slot = hash & (list->capacity - 1);
+   const nested_list_item_t *item;
+   while ((item = list->slots[slot].lookup))
    {
-      nested_list_free(child_list);
-      return NULL;
+      if (item->hash == hash && item->id_len == len && !memcmp(item->id, id, len))
+         break;
+      slot = (slot + 1) & (list->capacity - 1);
    }
-
-   /* Assign members */
-   new_item->parent_item = parent_item;
-   new_item->parent_list = list;
-   new_item->children    = child_list;
-   new_item->id          = strdup(id);
-   new_item->value       = value;
-
-   /* A NULL id would be hashed by the map insert below and would
-    * leave an item in the buffer that no lookup can ever match */
-   if (!new_item->id)
-   {
-      nested_list_free(child_list);
-      free(new_item);
-      return NULL;
-   }
-
-   /* Increment item buffer size */
-   RBUF_RESIZE(list->items, num_items + 1);
-
-   /* Add new item to buffer */
-   list->items[num_items] = new_item;
-
-   /* The map borrows the key from the item. */
-   RHMAP_SET_STR(list->item_map, new_item->id, new_item);
-   return new_item;
+   return slot;
 }
 
-/* The map needs NUL-terminated keys. Borrow an unsplit key, or split
- * a single writable copy while walking the tree. */
+/* Grow both columns together. Item addresses and borrowed ids stay stable. */
+static bool nested_list_grow(nested_list_t *list)
+{
+   size_t i, capacity = list->capacity ? list->capacity * 2 : 8;
+   struct nested_list_slot *slots;
+   if (capacity <= list->capacity || capacity > (size_t)-1 / sizeof(*slots))
+      return false;
+   slots = (struct nested_list_slot*)realloc(list->slots, capacity * sizeof(*slots));
+   if (!slots)
+      return false;
+   list->slots = slots;
+   list->capacity = capacity;
+   for (i = 0; i < capacity; i++)
+      slots[i].lookup = NULL;
+   for (i = 0; i < list->count; i++)
+   {
+      nested_list_item_t *item = slots[i].item;
+      slots[nested_list_slot(list, item->id, item->id_len, item->hash)].lookup = item;
+   }
+   return true;
+}
+
 static nested_list_item_t *nested_list_walk(nested_list_t *list,
       const char *address, const char *delim, bool add, const void *value)
 {
    nested_list_item_t *parent = NULL;
-   char *copy, *cursor;
-   size_t width;
-   if (!list || !address || !*address)
+   size_t width = delim ? strlen(delim) : 0;
+   if (!list || !address)
       return NULL;
-   if (!delim || !*delim || !strstr(address, delim))
-      return add ? nested_list_add_item_to_list(list, NULL, address, value)
-                 : RHMAP_GET_STR(list->item_map, address);
-   if (!(copy = strdup(address)))
-      return NULL;
-   width = strlen(delim);
-   cursor = copy;
-   while (*cursor)
+   while (*address)
    {
-      nested_list_item_t *item;
-      char *id = cursor;
-      char *end = strstr(cursor, delim);
-      if (end)
+      const char *id = address;
+      const char *end = width ? strstr(id, delim) : NULL;
+      size_t len = end ? (size_t)(end - id) : strlen(id);
+      size_t i, slot = 0;
+      uint32_t hash = 2166136261U;
+      nested_list_item_t *item = NULL;
+      address = end ? end + width : id + len;
+      while (width && !strncmp(address, delim, width))
+         address += width;
+      if (!len)
+         continue;
+      for (i = 0; i < len; i++)
+         hash = (hash ^ (unsigned char)id[i]) * 16777619U;
+      if (list->capacity)
       {
-         *end = '\0';
-         cursor = end + width;
-         while (!strncmp(cursor, delim, width))
-            cursor += width;
+         slot = nested_list_slot(list, id, len, hash);
+         item = list->slots[slot].lookup;
+      }
+      if (item)
+      {
+         if (add && !*address)
+            return NULL;
       }
       else
-         cursor += strlen(cursor);
-      if (!*id)
-         continue;
-      item = RHMAP_GET_STR(list->item_map, id);
-      if (add && !*cursor && item)
-         item = NULL; /* Duplicate leaf. */
-      else if (add && !item)
-         item = nested_list_add_item_to_list(list, parent, id,
-               *cursor ? NULL : value);
+      {
+         if (!add || len > (size_t)-1 - sizeof(*item))
+            return NULL;
+         if (list->count >= list->capacity / 2)
+         {
+            if (!nested_list_grow(list))
+               return NULL;
+            slot = nested_list_slot(list, id, len, hash);
+         }
+         if (!(item = (nested_list_item_t*)calloc(1, sizeof(*item) + len)))
+            return NULL;
+         item->parent_item = parent;
+         item->parent_list = list;
+         item->value = *address ? NULL : value;
+         item->id_len = len;
+         item->hash = hash;
+         memcpy(item->id, id, len);
+         list->slots[slot].lookup = item;
+         list->slots[list->count++].item = item;
+      }
       parent = item;
-      if (!item)
-         break;
-      list = item->children;
+      list = &item->children;
    }
-   free(copy);
    return parent;
 }
 
@@ -300,7 +250,7 @@ size_t nested_list_get_size(nested_list_t *list)
    if (!list)
       return 0;
 
-   return RBUF_LEN(list->items);
+   return list->count;
 }
 
 /**
@@ -344,10 +294,10 @@ nested_list_item_t *nested_list_get_item(nested_list_t *list,
 nested_list_item_t *nested_list_get_item_idx(nested_list_t *list,
       size_t idx)
 {
-   if (!list || (idx >= RBUF_LEN(list->items)))
+   if (!list || (idx >= list->count))
       return NULL;
 
-   return list->items[idx];
+   return list->slots[idx].item;
 }
 
 /**
@@ -402,12 +352,10 @@ nested_list_t *nested_list_item_get_parent_list(nested_list_item_t *list_item)
  */
 nested_list_t *nested_list_item_get_children(nested_list_item_t *list_item)
 {
-   if (   !list_item
-       || !list_item->children
-       || (RBUF_LEN(list_item->children->items) < 1))
+   if (!list_item || !list_item->children.count)
       return NULL;
 
-   return list_item->children;
+   return &list_item->children;
 }
 
 /**
@@ -465,7 +413,7 @@ bool nested_list_item_get_address(nested_list_item_t *list_item,
        * A short buffer receives the same prefix as a forward copy. */
       for (item = list_item; item; item = item->parent_item)
       {
-         size_t n = strlen(item->id);
+         size_t n = item->id_len;
          if (n > (size_t)-1 - total)
             return false;
          total += n;
@@ -480,7 +428,7 @@ bool nested_list_item_get_address(nested_list_item_t *list_item,
       s[total < len ? total : len - 1] = '\0';
       for (item = list_item; item; item = item->parent_item)
       {
-         size_t n = strlen(item->id);
+         size_t n = item->id_len;
          pos -= n;
          if (pos < len - 1)
             memcpy(s + pos, item->id, n < len - 1 - pos ? n : len - 1 - pos);

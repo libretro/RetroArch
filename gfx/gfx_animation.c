@@ -24,7 +24,7 @@
 #include <retro_miscellaneous.h>
 #include <retro_inline.h>
 #include <features/features_cpu.h>
-#include <array/rbuf.h>
+#include <array/array_storage.h>
 #include <string/stdstring.h>
 
 #include "gfx_animation.h"
@@ -36,19 +36,7 @@
  * ticker speed setting) */
 #define TICKER_SLOW_SPEED  1666666
 
-static gfx_animation_t anim_st = {
-   0,      /* ticker_idx            */
-   0,      /* ticker_slow_idx       */
-   0,      /* ticker_pixel_idx      */
-   0,      /* ticker_pixel_line_idx */
-   0,      /* cur_time              */
-   0,      /* old_time              */
-   NULL,   /* updatetime_cb         */
-   NULL,   /* list                  */
-   NULL,   /* pending               */
-   0.0f,   /* delta_time            */
-   0       /* flags                 */
-};
+static gfx_animation_t anim_st;
 
 /* The widgets' own instance, live only while the threaded video
  * worker owns them; anim_widgets points at whichever instance the
@@ -861,9 +849,19 @@ static bool gfx_animation_push_in(gfx_animation_t *p_anim,
       return false;
 
    if (p_anim->flags & GFX_ANIM_FLAG_IN_UPDATE)
-      RBUF_PUSH(p_anim->pending, t);
+   {
+      if (!RETRO_ARRAY_RESERVE(struct tween, p_anim->pending,
+               p_anim->pending_size, p_anim->pending_size.count + 1))
+         return false;
+      p_anim->pending[p_anim->pending_size.count++] = t;
+   }
    else
-      RBUF_PUSH(p_anim->list, t);
+   {
+      if (!RETRO_ARRAY_RESERVE(struct tween, p_anim->list,
+               p_anim->list_size, p_anim->list_size.count + 1))
+         return false;
+      p_anim->list[p_anim->list_size.count++] = t;
+   }
 
    return true;
 }
@@ -880,10 +878,10 @@ bool gfx_animation_push_widget(gfx_animation_ctx_entry_t *entry)
 
 /* Keep tween order: multiple animations may write the same subject.
  * A NULL tag collects deferred deletions after the update callbacks. */
-static void gfx_animation_compact(struct tween **buffer, const uintptr_t *tag)
+static void gfx_animation_compact(struct tween *list, struct retro_array_size *size,
+      const uintptr_t *tag)
 {
-   struct tween *list = *buffer;
-   size_t i, kept = 0, count = RBUF_LEN(list);
+   size_t i, kept = 0, count = size->count;
    if (tag)
    {
       while (kept < count && list[kept].tag != *tag)
@@ -900,7 +898,7 @@ static void gfx_animation_compact(struct tween **buffer, const uintptr_t *tag)
    for (i = kept + 1; i < count; i++)
       if (tag ? list[i].tag != *tag : !list[i].deleted)
          list[kept++] = list[i];
-   RBUF_RESIZE(*buffer, kept);
+   size->count = kept;
 }
 
 static bool gfx_animation_update_in(
@@ -1011,7 +1009,7 @@ static bool gfx_animation_update_in(
    p_anim->flags           |=  GFX_ANIM_FLAG_IN_UPDATE;
    p_anim->flags           &= ~GFX_ANIM_FLAG_PENDING_DELETES;
 
-   for (i = 0; i < RBUF_LEN(p_anim->list); i++)
+   for (i = 0; i < p_anim->list_size.count; i++)
    {
       float elapsed_ms;
       struct tween *tween   = &p_anim->list[i];
@@ -1050,7 +1048,7 @@ static bool gfx_animation_update_in(
          if (tween->cb)
             tween->cb(tween->userdata);
 
-         /* Mark for deferred removal - do not RBUF_REMOVE here,
+         /* Mark for deferred removal - do not move other tweens here,
           * since tween->cb may have modified the list via
           * kill_by_tag or push */
          tween->deleted              = true;
@@ -1068,22 +1066,36 @@ static bool gfx_animation_update_in(
     * (both from completion above and from kill_by_tag callbacks) */
    if (p_anim->flags & GFX_ANIM_FLAG_PENDING_DELETES)
    {
-      gfx_animation_compact(&p_anim->list, NULL);
+      gfx_animation_compact(p_anim->list, &p_anim->list_size, NULL);
       p_anim->flags &= ~GFX_ANIM_FLAG_PENDING_DELETES;
    }
 
-   if (RBUF_LEN(p_anim->pending) > 0)
+   if (p_anim->pending_size.count > 0)
    {
-      size_t list_len    = RBUF_LEN(p_anim->list);
-      size_t pending_len = RBUF_LEN(p_anim->pending);
-      RBUF_RESIZE(p_anim->list, list_len + pending_len);
-      memcpy(p_anim->list + list_len, p_anim->pending,
-            sizeof(*p_anim->pending) * pending_len);
-      RBUF_CLEAR(p_anim->pending);
+      size_t list_len    = p_anim->list_size.count;
+      size_t pending_len = p_anim->pending_size.count;
+      if (!list_len)
+      {
+         struct tween *list = p_anim->list;
+         struct retro_array_size size = p_anim->list_size;
+         p_anim->list = p_anim->pending;
+         p_anim->list_size = p_anim->pending_size;
+         p_anim->pending = list;
+         p_anim->pending_size = size;
+      }
+      else if (pending_len <= SIZE_MAX - list_len &&
+            RETRO_ARRAY_RESERVE(struct tween, p_anim->list, p_anim->list_size,
+               list_len + pending_len))
+      {
+         memcpy(p_anim->list + list_len, p_anim->pending,
+               sizeof(*p_anim->pending) * pending_len);
+         p_anim->list_size.count += pending_len;
+         p_anim->pending_size.count = 0;
+      }
    }
 
    p_anim->flags              &= ~GFX_ANIM_FLAG_IN_UPDATE;
-   if (RBUF_LEN(p_anim->list) > 0)
+   if (p_anim->list_size.count > 0)
       p_anim->flags           |=  GFX_ANIM_FLAG_IS_ACTIVE;
    else
       p_anim->flags           &= ~GFX_ANIM_FLAG_IS_ACTIVE;
@@ -1117,15 +1129,15 @@ static void gfx_animation_move_widgets(gfx_animation_t *from,
    unsigned pass;
    for (pass = 0; pass < 2; pass++)
    {
-      struct tween **buffer = pass ? &from->pending : &from->list;
-      struct tween *list = *buffer;
-      size_t i, kept = 0, count = RBUF_LEN(list);
+      struct retro_array_size *size = pass ? &from->pending_size : &from->list_size;
+      struct tween *list = pass ? from->pending : from->list;
+      size_t i, kept = 0, count = size->count;
       for (i = 0; i < count; i++)
       {
          if (list[i].widget)
          {
             if (pass || !list[i].deleted)
-               RBUF_PUSH(to->list, list[i]);
+               RETRO_ARRAY_APPEND(struct tween, to->list, to->list_size, list[i]);
          }
          else
          {
@@ -1135,7 +1147,7 @@ static void gfx_animation_move_widgets(gfx_animation_t *from,
          }
       }
       if (kept != count)
-         RBUF_RESIZE(*buffer, kept);
+         size->count = kept;
    }
 }
 
@@ -1159,8 +1171,8 @@ void gfx_animation_widgets_own(bool worker)
 
    if (!worker)
    {
-      RBUF_FREE(anim_widgets_st.list);
-      RBUF_FREE(anim_widgets_st.pending);
+      RETRO_ARRAY_FREE(anim_widgets_st.list, anim_widgets_st.list_size);
+      RETRO_ARRAY_FREE(anim_widgets_st.pending, anim_widgets_st.pending_size);
       memset(&anim_widgets_st, 0, sizeof(anim_widgets_st));
    }
 }
@@ -2634,7 +2646,7 @@ static bool gfx_animation_kill_by_tag_in(gfx_animation_t *p_anim,
    {
       /* Callbacks can cancel both active and newly queued tweens.
        * Keep active entries in place until the update loop ends. */
-      for (i = 0; i < RBUF_LEN(p_anim->list); i++)
+      for (i = 0; i < p_anim->list_size.count; i++)
       {
          struct tween *t = &p_anim->list[i];
          if (t->tag == *tag)
@@ -2643,10 +2655,10 @@ static bool gfx_animation_kill_by_tag_in(gfx_animation_t *p_anim,
             p_anim->flags |= GFX_ANIM_FLAG_PENDING_DELETES;
          }
       }
-      gfx_animation_compact(&p_anim->pending, tag);
+      gfx_animation_compact(p_anim->pending, &p_anim->pending_size, tag);
    }
    else
-      gfx_animation_compact(&p_anim->list, tag);
+      gfx_animation_compact(p_anim->list, &p_anim->list_size, tag);
 
    return true;
 }
@@ -3558,8 +3570,8 @@ void gfx_animation_deinit(void)
    retro_time_t last_ticker_slow_update      = p_anim->last_ticker_slow_update;
    float ticker_pixel_accumulator            = p_anim->ticker_pixel_accumulator;
    float ticker_pixel_line_accumulator       = p_anim->ticker_pixel_line_accumulator;
-   RBUF_FREE(p_anim->list);
-   RBUF_FREE(p_anim->pending);
+   RETRO_ARRAY_FREE(p_anim->list, p_anim->list_size);
+   RETRO_ARRAY_FREE(p_anim->pending, p_anim->pending_size);
    memset(p_anim, 0, sizeof(*p_anim));
    p_anim->last_clock_update                 = last_clock_update;
    p_anim->last_ticker_update                = last_ticker_update;

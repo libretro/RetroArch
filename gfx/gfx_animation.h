@@ -17,6 +17,7 @@
 #ifndef _GFX_ANIMATION_H
 #define _GFX_ANIMATION_H
 
+#include <array/array_storage.h>
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -270,7 +271,9 @@ struct gfx_animation
    update_time_cb updatetime_cb;   /* ptr alignment */
                                    /* By default, this should be a NOOP */
    struct tween* list;
+   struct retro_array_size list_size;
    struct tween* pending;
+   struct retro_array_size pending_size;
 
    float delta_time;
 

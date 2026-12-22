@@ -132,7 +132,11 @@ static bool media_archive_images(struct menu_state *menu_st, const char *path,
     * neighbor, let decoding settle, then require the exact good pixels. */
    if (getenv("MEDIA_TEST_DAMAGED_IMAGE"))
    {
-      if (!string_list_find_elem(names, "broken.jpg"))
+      for (i = 0, member = names->names; i < names->size;
+            i++, member += strlen(member) + 1)
+         if (string_is_equal_noncase(member, "broken.jpg"))
+            break;
+      if (i == names->size)
       { printf("FAIL: missing damaged JPEG fixture\n"); goto done; }
       list->list[3].type = FILE_TYPE_IMAGEVIEWER;
       for (i = 0; i < 2; i++)

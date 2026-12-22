@@ -16,6 +16,7 @@
 #ifndef __MIDI_DRIVER__H
 #define __MIDI_DRIVER__H
 
+#include <array/array_storage.h>
 #include <boolean.h>
 #include <retro_common_api.h>
 #include <stddef.h> /* size_t */
@@ -27,6 +28,7 @@ RETRO_BEGIN_DECLS
 struct midi_device_names
 {
    char *text;
+   struct retro_array_size text_size;
    size_t count;
 };
 
