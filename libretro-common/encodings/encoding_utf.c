@@ -871,13 +871,24 @@ done:
  **/
 char* utf8_to_local_string_alloc(const char *str)
 {
-   if (str && *str)
+   return utf8_to_local_string_buf_or_alloc(str, NULL, 0);
+}
+
+char *utf8_to_local_string_buf_or_alloc(const char *str, char *buf, size_t len)
+{
+   if (!str || !*str)
+      return NULL;
 #if defined(_WIN32) && !defined(_XBOX) && !defined(UNICODE)
-      return mb_to_mb_string(str, CODEPAGE_UTF8, CODEPAGE_LOCAL, NULL, 0);
+   return mb_to_mb_string(str, CODEPAGE_UTF8, CODEPAGE_LOCAL, buf, buf ? len : 0);
 #else
-      return strdup(str); /* Assume string needs no modification if not on Windows */
+   if (buf)
+   {
+      size_t bytes = strlen(str) + 1;
+      if (bytes <= len)
+         return (char*)memmove(buf, str, bytes);
+   }
+   return strdup(str);
 #endif
-   return NULL;
 }
 
 /**

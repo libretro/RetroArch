@@ -1944,14 +1944,16 @@ static libretro_vfs_implementation_file *vfs_file_open(
 #if defined(LEGACY_WIN32_RUNTIME)
                if (win32_needs_local_encoding())
                {
-                  char *path_local    = utf8_to_local_string_alloc(path);
+                  char local_buf[MAX_PATH];
+                  char *path_local    = utf8_to_local_string_buf_or_alloc(path,
+                        local_buf, sizeof(local_buf));
                   if (stable)
                      stream->fd       = path_local
                         ? _sopen(path_local, sflags, _SH_DENYWR) : -1;
                   else
-                     stream->fd       = open(path_local, flags,
-                        _S_IREAD | _S_IWRITE);
-                  if (path_local)
+                     stream->fd       = path_local ? open(path_local, flags,
+                        _S_IREAD | _S_IWRITE) : -1;
+                  if (path_local != local_buf)
                      free(path_local);
                }
                else
@@ -1968,14 +1970,16 @@ static libretro_vfs_implementation_file *vfs_file_open(
                   vfs_wide_free(path_wide, path_buf);
                }
 #elif defined(LEGACY_WIN32)
-               char *path_local    = utf8_to_local_string_alloc(path);
+               char local_buf[MAX_PATH];
+               char *path_local    = utf8_to_local_string_buf_or_alloc(path,
+                     local_buf, sizeof(local_buf));
                if (stable)
                   stream->fd       = path_local
                      ? _sopen(path_local, sflags, _SH_DENYWR) : -1;
                else
-                  stream->fd       = open(path_local, flags,
-                     _S_IREAD | _S_IWRITE);
-               if (path_local)
+                  stream->fd       = path_local ? open(path_local, flags,
+                     _S_IREAD | _S_IWRITE) : -1;
+               if (path_local != local_buf)
                   free(path_local);
 #else
                wchar_t   path_buf[VFS_WIDE_STACK];
@@ -4428,15 +4432,18 @@ int retro_vfs_file_remove_impl(const char *path)
 #if defined(LEGACY_WIN32_RUNTIME)
       if (win32_needs_local_encoding())
       {
+         char local_buf[MAX_PATH];
          char *path_local = NULL;
-         if ((path_local = utf8_to_local_string_alloc(path)))
+         if ((path_local = utf8_to_local_string_buf_or_alloc(path,
+               local_buf, sizeof(local_buf))))
          {
             /* We need to check if path is a directory */
             if ((retro_vfs_stat_impl(path, NULL) & RETRO_VFS_STAT_IS_DIRECTORY) != 0)
                ret = _rmdir(path_local);
             else
                ret = remove(path_local);
-            free(path_local);
+            if (path_local != local_buf)
+               free(path_local);
          }
       }
       else
@@ -4454,15 +4461,18 @@ int retro_vfs_file_remove_impl(const char *path)
          }
       }
 #elif defined(LEGACY_WIN32)
+      char local_buf[MAX_PATH];
       char *path_local = NULL;
-      if ((path_local = utf8_to_local_string_alloc(path)))
+      if ((path_local = utf8_to_local_string_buf_or_alloc(path,
+            local_buf, sizeof(local_buf))))
       {
          /* We need to check if path is a directory */
          if ((retro_vfs_stat_impl(path, NULL) & RETRO_VFS_STAT_IS_DIRECTORY) != 0)
             ret = _rmdir(path_local);
          else
             ret = remove(path_local);
-         free(path_local);
+         if (path_local != local_buf)
+            free(path_local);
       }
 #else
       wchar_t  path_buf[VFS_WIDE_STACK];
@@ -4598,19 +4608,25 @@ int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
 #if defined(LEGACY_WIN32_RUNTIME)
    if (win32_needs_local_encoding())
    {
-      char *old_path_local = utf8_to_local_string_alloc(old_path);
+      char old_buf[MAX_PATH];
+      char *old_path_local = utf8_to_local_string_buf_or_alloc(old_path,
+            old_buf, sizeof(old_buf));
 
       if (old_path_local)
       {
-         char *new_path_local = utf8_to_local_string_alloc(new_path);
+         char new_buf[MAX_PATH];
+         char *new_path_local = utf8_to_local_string_buf_or_alloc(new_path,
+               new_buf, sizeof(new_buf));
 
          if (new_path_local)
          {
             ret = win32_rename_replace_local(old_path_local, new_path_local);
-            free(new_path_local);
+            if (new_path_local != new_buf)
+               free(new_path_local);
          }
 
-         free(old_path_local);
+         if (old_path_local != old_buf)
+            free(old_path_local);
       }
    }
    else
@@ -4637,19 +4653,25 @@ int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
    }
 #elif defined(LEGACY_WIN32)
    {
-      char *old_path_local = utf8_to_local_string_alloc(old_path);
+      char old_buf[MAX_PATH];
+      char *old_path_local = utf8_to_local_string_buf_or_alloc(old_path,
+            old_buf, sizeof(old_buf));
 
       if (old_path_local)
       {
-         char *new_path_local = utf8_to_local_string_alloc(new_path);
+         char new_buf[MAX_PATH];
+         char *new_path_local = utf8_to_local_string_buf_or_alloc(new_path,
+               new_buf, sizeof(new_buf));
 
          if (new_path_local)
          {
             ret = win32_rename_replace_local(old_path_local, new_path_local);
-            free(new_path_local);
+            if (new_path_local != new_buf)
+               free(new_path_local);
          }
 
-         free(old_path_local);
+         if (old_path_local != old_buf)
+            free(old_path_local);
       }
    }
 #else
@@ -5835,7 +5857,9 @@ static int vfs_stat_win32_ansi(const char *path, size_t trim,
       struct _stat64 *stat_buf, DWORD *file_info, FILETIME *mtime_ft)
 {
    WIN32_FILE_ATTRIBUTE_DATA ad;
-   char *path_local = utf8_to_local_string_alloc(path);
+   char local_buf[MAX_PATH];
+   char *path_local = utf8_to_local_string_buf_or_alloc(path,
+         local_buf, sizeof(local_buf));
 
    if (!path_local)
       return 0;
@@ -5845,7 +5869,8 @@ static int vfs_stat_win32_ansi(const char *path, size_t trim,
       size_t length = strlen(path_local);
       if (length < trim)
       {
-         free(path_local);
+         if (path_local != local_buf)
+            free(path_local);
          return 0;
       }
       path_local[length - trim] = 0;
@@ -5853,7 +5878,8 @@ static int vfs_stat_win32_ansi(const char *path, size_t trim,
 
    if (!GetFileAttributesExA(path_local, GetFileExInfoStandard, &ad))
    {
-      free(path_local);
+      if (path_local != local_buf)
+         free(path_local);
       return 0;
    }
    *file_info = ad.dwFileAttributes;
@@ -5865,11 +5891,13 @@ static int vfs_stat_win32_ansi(const char *path, size_t trim,
    if (_stat64(path_local, stat_buf) != 0)
 #endif
    {
-      free(path_local);
+      if (path_local != local_buf)
+         free(path_local);
       return 0;
    }
 
-   free(path_local);
+   if (path_local != local_buf)
+      free(path_local);
    return 1;
 }
 #endif
@@ -6484,7 +6512,9 @@ int retro_vfs_set_readonly_impl(const char *path, int readonly)
 #endif
 #if defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
       {
-         char *path_local = utf8_to_local_string_alloc(path);
+         char local_buf[MAX_PATH];
+         char *path_local = utf8_to_local_string_buf_or_alloc(path,
+               local_buf, sizeof(local_buf));
          if (!path_local)
             return -1;
          attrs = GetFileAttributes(path_local);
@@ -6496,7 +6526,8 @@ int retro_vfs_set_readonly_impl(const char *path, int readonly)
                attrs &= ~FILE_ATTRIBUTE_READONLY;
             ret = SetFileAttributes(path_local, attrs) ? 0 : -1;
          }
-         free(path_local);
+         if (path_local != local_buf)
+            free(path_local);
       }
 #endif
 #if defined(LEGACY_WIN32_RUNTIME)
@@ -6574,13 +6605,16 @@ int retro_vfs_set_mtime_impl(const char *path, int64_t mtime)
 #endif
 #if defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
       {
-         char *path_local = utf8_to_local_string_alloc(path);
+         char local_buf[MAX_PATH];
+         char *path_local = utf8_to_local_string_buf_or_alloc(path,
+               local_buf, sizeof(local_buf));
          if (!path_local)
             return -1;
          h = CreateFile(path_local, FILE_WRITE_ATTRIBUTES,
                FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
                FILE_FLAG_BACKUP_SEMANTICS, NULL);
-         free(path_local);
+         if (path_local != local_buf)
+            free(path_local);
       }
 #endif
 #if defined(LEGACY_WIN32_RUNTIME)
@@ -7381,6 +7415,7 @@ static libretro_vfs_implementation_dir *vfs_native_opendir(
    char *path_buf;
    size_t _len;
 #if defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
+   char local_buf[MAX_PATH];
    char *path_local   = NULL;
 #endif
 #endif
@@ -7478,9 +7513,10 @@ static libretro_vfs_implementation_dir *vfs_native_opendir(
 #if defined(LEGACY_WIN32_RUNTIME)
    if (win32_needs_local_encoding())
    {
-      path_local           = utf8_to_local_string_alloc(path_buf);
-      rdir->directory      = FindFirstFileA(path_local, &rdir->entry.a);
-      if (path_local)
+      path_local           = utf8_to_local_string_buf_or_alloc(path_buf,
+            local_buf, sizeof(local_buf));
+      rdir->directory      = path_local ? FindFirstFileA(path_local, &rdir->entry.a) : INVALID_HANDLE_VALUE;
+      if (path_local != local_buf)
          free(path_local);
    }
    else
@@ -7488,9 +7524,10 @@ static libretro_vfs_implementation_dir *vfs_native_opendir(
       rdir->directory = vfs_find_first_wide(rdir, path_buf, &rdir->entry.w);
    }
 #elif defined(LEGACY_WIN32)
-   path_local              = utf8_to_local_string_alloc(path_buf);
-   rdir->directory         = FindFirstFile(path_local, &rdir->entry);
-   if (path_local)
+   path_local              = utf8_to_local_string_buf_or_alloc(path_buf,
+         local_buf, sizeof(local_buf));
+   rdir->directory         = path_local ? FindFirstFile(path_local, &rdir->entry) : INVALID_HANDLE_VALUE;
+   if (path_local != local_buf)
       free(path_local);
 #else
    rdir->directory = vfs_find_first_wide(rdir, path_buf, &rdir->entry);
@@ -7997,12 +8034,15 @@ bool retro_vfs_path_is_link_impl(const char *path)
       if (win32_needs_local_encoding())
       {
          WIN32_FIND_DATAA fd;
-         char *path_local = utf8_to_local_string_alloc(path);
+         char local_buf[MAX_PATH];
+         char *path_local = utf8_to_local_string_buf_or_alloc(path,
+               local_buf, sizeof(local_buf));
          if (path_local)
          {
             if ((h = FindFirstFileA(path_local, &fd)) != INVALID_HANDLE_VALUE)
                link = VFS_FIND_DATA_IS_LINK(&fd);
-            free(path_local);
+            if (path_local != local_buf)
+               free(path_local);
          }
       }
       else
@@ -8020,12 +8060,15 @@ bool retro_vfs_path_is_link_impl(const char *path)
 #elif defined(LEGACY_WIN32)
       {
          WIN32_FIND_DATA fd;
-         char *path_local = utf8_to_local_string_alloc(path);
+         char local_buf[MAX_PATH];
+         char *path_local = utf8_to_local_string_buf_or_alloc(path,
+               local_buf, sizeof(local_buf));
          if (path_local)
          {
             if ((h = FindFirstFile(path_local, &fd)) != INVALID_HANDLE_VALUE)
                link = VFS_FIND_DATA_IS_LINK(&fd);
-            free(path_local);
+            if (path_local != local_buf)
+               free(path_local);
          }
       }
 #else

@@ -35,7 +35,9 @@
 #define MultiByteToWideChar mock_to_wide
 #define CP_UTF8 65001
 #define MAX_PATH 260
+#ifndef __int64
 #define __int64 int64_t
+#endif
 #define RETRO_VFS_STAT_IS_VALID 1
 #define RETRO_VFS_STAT_IS_DIRECTORY 2
 #define RETRO_VFS_STAT_IS_READONLY 4
@@ -69,7 +71,7 @@ int64_t vfs_filetime_to_unix(const FILETIME *time)
 {
    return time->seconds;
 }
-char *utf8_to_local_string_alloc(const char *path)
+char *utf8_to_local_string_buf_or_alloc(const char *path, char *buf, size_t cap)
 {
    char *native;
    size_t suffix;
@@ -79,13 +81,13 @@ char *utf8_to_local_string_alloc(const char *path)
       return NULL;
    if (!dbcs)
    {
-      native = (char*)malloc(strlen(path) + 1);
+      native = strlen(path) < cap ? buf : (char*)malloc(strlen(path) + 1);
       assert(native);
       strcpy(native, path);
       return native;
    }
    suffix = strlen(path) - 6;
-   native = (char*)malloc(6 + suffix);
+   native = 6 + suffix <= cap ? buf : (char*)malloc(6 + suffix);
    assert(native);
    memcpy(native, "C:\\\203\\", 5);
    memcpy(native + 5, path + 6, suffix + 1);
@@ -221,7 +223,7 @@ static void check(const char *path, const char *native)
       assert(!result && !releases && !attributes && !stats);
    else
    {
-      assert(releases == 1 && attributes == 1);
+      assert(releases == (unsigned)long_name && attributes == 1);
       if (fail_attributes)
          assert(!result && !stats);
       else if (fail_stat)

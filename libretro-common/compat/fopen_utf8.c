@@ -46,11 +46,14 @@
 #if defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
 static void *fopen_utf8_ansi(const char * filename, const char * mode)
 {
-   char * filename_local = utf8_to_local_string_alloc(filename);
+   char local_buf[260];
+   char *filename_local = utf8_to_local_string_buf_or_alloc(filename,
+         local_buf, sizeof(local_buf));
    if (filename_local)
    {
       FILE *ret          = fopen(filename_local, mode);
-      free(filename_local);
+      if (filename_local != local_buf)
+         free(filename_local);
       return ret;
    }
    return NULL;

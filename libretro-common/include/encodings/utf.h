@@ -181,6 +181,11 @@ bool utf16_to_char_string(const uint16_t *in, char *s, size_t len);
  **/
 char *utf8_to_local_string_alloc(const char *str);
 
+/* Convert the complete string into buf when it fits. Otherwise return
+ * an owned string; free the result only when it differs from buf.
+ * NULL or empty input and conversion failure return NULL. */
+char *utf8_to_local_string_buf_or_alloc(const char *str, char *buf, size_t len);
+
 /**
  * local_to_utf8_string_alloc:
  *
