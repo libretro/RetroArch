@@ -26,6 +26,7 @@
 
 #include "../../../gfx/gfx_display.h"
 #include "../../../gfx/gfx_thumbnail.h"
+#include "../../../gfx/gfx_media_controls.h"
 
 extern void *gt_disp;
 extern void (*gt_draw_hook)(void *dispctx, void *draw, void *data,
@@ -99,6 +100,32 @@ int gt_thumbnail_turn_test(void)
    disp.dispctx             = &ctx;
    gt_disp                  = &disp;
    gt_draw_hook             = turn_hook;
+
+   /* Only the tall axis overflows. Horizontal pan must leave it centred. */
+   {
+      gfx_media_view_t view = {0};
+      view.image_zoom = 1;
+      view.pan_x = view.pan_y = 1.0f;
+      gfx_thumbnail_init_blank(&th);
+      th.texture = 1;
+      th.dims = VIDEO_SCALE_PACK(30, 60);
+      th.alpha = 1.0f;
+      retro_atomic_int_init(&th.status, GFX_THUMBNAIL_STATUS_AVAILABLE);
+      turn_draws = 0;
+      gfx_thumbnail_draw_media(&view, false, NULL, VIDEO_SCALE_PACK(TURN_VW, TURN_VH),
+            &th, 100, 0, VIDEO_SCALE_PACK(120, 120), 1.0f, NULL);
+      if (turn_draws != 1 || turn_pos != VIDEO_POS_PACK(115, 20)
+            || turn_dims != VIDEO_SCALE_PACK(90, 180))
+         bad = 1;
+      th.alpha = 0.0f;
+      view.pan_y = -1.0f;
+      gfx_thumbnail_draw_media(&view, true, NULL, VIDEO_SCALE_PACK(TURN_VW, TURN_VH),
+            &th, 100, 0, VIDEO_SCALE_PACK(120, 120), 0.0f, NULL);
+      if (turn_draws != 2 || turn_pos != VIDEO_POS_PACK(115, 80))
+         bad = 1;
+      if (bad)
+         printf("[FAIL] viewer pan or opaque draw\n");
+   }
 
    for (turns = 0; turns < 4; turns++)
    {

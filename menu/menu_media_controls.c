@@ -508,20 +508,8 @@ void menu_media_draw_thumbnail(const gfx_media_view_t *view, bool opaque,
       void *userdata, unsigned video_dims, gfx_thumbnail_t *thumbnail,
       float x, float y, unsigned dims, float alpha, gfx_thumbnail_shadow_t *shadow)
 {
-   float scale = gfx_media_image_scale(view);
-   if (view->pan_x || view->pan_y)
-   {
-      float w, h;
-      gfx_thumbnail_get_draw_dimensions(thumbnail, dims, scale, &w, &h);
-      if (w > VIDEO_SCALE_W(dims)) x += view->pan_x * (w - VIDEO_SCALE_W(dims)) * 0.5f;
-      if (h > VIDEO_SCALE_H(dims)) y += view->pan_y * (h - VIDEO_SCALE_H(dims)) * 0.5f;
-   }
-   if (opaque)
-      gfx_thumbnail_draw_shader_opaque(userdata, video_dims, thumbnail, x, y, dims,
-            GFX_THUMBNAIL_ALIGN_CENTRE, scale);
-   else
-      gfx_thumbnail_draw_shader(userdata, video_dims, thumbnail, x, y, dims,
-            GFX_THUMBNAIL_ALIGN_CENTRE, alpha, scale, shadow);
+   gfx_thumbnail_draw_media(view, opaque, userdata, video_dims, thumbnail,
+         x, y, dims, alpha, shadow);
 }
 
 void menu_media_controls_thumbnail(menu_media_controls_t *media,

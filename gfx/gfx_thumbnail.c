@@ -53,8 +53,8 @@
 #include "gfx_thumbnail.h"
 #ifdef HAVE_MENU_DVD
 #include "gfx_dvd_player.h"
-#include "gfx_media_controls.h"
 #endif
+#include "gfx_media_controls.h"
 #include "gfx_thumbnail_results.h"
 #include "../frontend/frontend_driver.h"
 
@@ -4224,7 +4224,8 @@ static void gfx_thumbnail_draw_internal(
       float x, float y, unsigned dims,
       enum gfx_thumbnail_alignment alignment,
       float alpha, float scale_factor,
-      gfx_thumbnail_shadow_t *shadow, bool shader, bool opaque, unsigned radius)
+      gfx_thumbnail_shadow_t *shadow, bool shader, bool opaque, unsigned radius,
+      const gfx_media_view_t *view)
 {
    unsigned video_width              = VIDEO_SCALE_W(video_dims);
    unsigned video_height             = VIDEO_SCALE_H(video_dims);
@@ -4275,6 +4276,15 @@ static void gfx_thumbnail_draw_internal(
 
       gfx_thumbnail_fit(thumb_dims, thumb_aspect, thumb_flags,
             dims, scale_factor, &draw_width, &draw_height);
+
+      /* Pan using the same fitted dimensions and aspect snapshot as the draw. */
+      if (view)
+      {
+         if (draw_width > width)
+            x += view->pan_x * (draw_width - width) * 0.5f;
+         if (draw_height > height)
+            y += view->pan_y * (draw_height - height) * 0.5f;
+      }
 
       gfx_display_blend_begin(dispctx, userdata);
 
@@ -4458,14 +4468,14 @@ void gfx_thumbnail_draw(void *userdata, unsigned video_dims,
       gfx_thumbnail_shadow_t *shadow)
 {
    gfx_thumbnail_draw_internal(userdata, video_dims, thumbnail, x, y, dims,
-         alignment, alpha, scale_factor, shadow, false, false, 0);
+         alignment, alpha, scale_factor, shadow, false, false, 0, NULL);
 }
 
 void gfx_thumbnail_draw_rounded(void *userdata, unsigned video_dims,
       gfx_thumbnail_t *thumbnail, float x, float y, unsigned dims, unsigned radius)
 {
    gfx_thumbnail_draw_internal(userdata, video_dims, thumbnail, x, y, dims,
-         GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL, false, false, radius);
+         GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL, false, false, radius, NULL);
 }
 
 void gfx_thumbnail_draw_shader(void *userdata, unsigned video_dims,
@@ -4474,15 +4484,16 @@ void gfx_thumbnail_draw_shader(void *userdata, unsigned video_dims,
       gfx_thumbnail_shadow_t *shadow)
 {
    gfx_thumbnail_draw_internal(userdata, video_dims, thumbnail, x, y, dims,
-         alignment, alpha, scale_factor, shadow, true, false, 0);
+         alignment, alpha, scale_factor, shadow, true, false, 0, NULL);
 }
 
-void gfx_thumbnail_draw_shader_opaque(void *userdata, unsigned video_dims,
-      gfx_thumbnail_t *thumbnail, float x, float y, unsigned dims,
-      enum gfx_thumbnail_alignment alignment, float scale_factor)
+void gfx_thumbnail_draw_media(const struct gfx_media_view *view, bool opaque,
+      void *userdata, unsigned video_dims, gfx_thumbnail_t *thumbnail,
+      float x, float y, unsigned dims, float alpha, gfx_thumbnail_shadow_t *shadow)
 {
    gfx_thumbnail_draw_internal(userdata, video_dims, thumbnail, x, y, dims,
-         alignment, 1.0f, scale_factor, NULL, true, true, 0);
+         GFX_THUMBNAIL_ALIGN_CENTRE, opaque ? 1.0f : alpha, gfx_media_image_scale(view),
+         opaque ? NULL : shadow, true, opaque, 0, view);
 }
 
 /* Returns currently set thumbnail 'type' (Named_Snaps,

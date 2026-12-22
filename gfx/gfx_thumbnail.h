@@ -841,10 +841,11 @@ void gfx_thumbnail_draw_shader(
       float alpha, float scale_factor,
       gfx_thumbnail_shadow_t *shadow);
 
-/* Draw independently of the thumbnail fade animation. */
-void gfx_thumbnail_draw_shader_opaque(void *userdata, unsigned video_dims,
-      gfx_thumbnail_t *thumbnail, float x, float y, unsigned dims,
-      enum gfx_thumbnail_alignment alignment, float scale_factor);
+/* Centre and pan a viewer image. Opaque draws ignore fade and shadow. */
+struct gfx_media_view;
+void gfx_thumbnail_draw_media(const struct gfx_media_view *view, bool opaque,
+      void *userdata, unsigned video_dims, gfx_thumbnail_t *thumbnail,
+      float x, float y, unsigned dims, float alpha, gfx_thumbnail_shadow_t *shadow);
 
 gfx_thumbnail_state_t *gfx_thumb_get_ptr(void);
 

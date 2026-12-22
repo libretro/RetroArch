@@ -172,19 +172,9 @@ void gfx_thumbnail_document_boundary(void *user, bool last) {}
 void gfx_thumbnail_leave_spread(gfx_thumbnail_t *thumbnail) { (void)thumbnail; }
 bool gfx_thumbnail_toggle_spread(void *user, const char *path) { return false; }
 bool gfx_thumbnail_scroll_spread(void *user, float rows) { return false; }
-void gfx_thumbnail_get_draw_dimensions(gfx_thumbnail_t *thumbnail,
-      unsigned dims, float scale, float *w, float *h)
-{
-   *w = VIDEO_SCALE_W(dims) * scale;
-   *h = VIDEO_SCALE_H(dims) * scale;
-}
-void gfx_thumbnail_draw_shader(void *user, unsigned video_dims,
-      gfx_thumbnail_t *thumbnail, float x, float y, unsigned dims,
-      enum gfx_thumbnail_alignment alignment, float alpha, float scale,
-      gfx_thumbnail_shadow_t *shadow) {}
-void gfx_thumbnail_draw_shader_opaque(void *user, unsigned video_dims,
-      gfx_thumbnail_t *thumbnail, float x, float y, unsigned dims,
-      enum gfx_thumbnail_alignment alignment, float scale) {}
+void gfx_thumbnail_draw_media(const struct gfx_media_view *view, bool opaque,
+      void *userdata, unsigned video_dims, gfx_thumbnail_t *thumbnail,
+      float x, float y, unsigned dims, float alpha, gfx_thumbnail_shadow_t *shadow) {}
 unsigned rpdf_pages(const struct rpdf *pdf) { (void)pdf; return 3; }
 unsigned rpdf_chapters(const struct rpdf *pdf) { (void)pdf; return 0; }
 bool gfx_thumbnail_document_chapter(void *user, bool next)
