@@ -157,9 +157,10 @@ static int pl_manager_write_step(pl_manager_handle_t *pl_manager)
    return 1;
 }
 
-static void free_pl_manager_handle(pl_manager_handle_t *pl_manager)
+static void task_pl_manager_free(retro_task_t *task)
 {
-   if (!pl_manager)
+   pl_manager_handle_t *pl_manager;
+   if (!task || !(pl_manager = (pl_manager_handle_t*)task->state))
       return;
 
    RETRO_ARRAY_FREE(pl_manager->m3u_paths, pl_manager->m3u_paths_size);
@@ -186,9 +187,6 @@ static void free_pl_manager_handle(pl_manager_handle_t *pl_manager)
    /* Cancelled part way through the write: the file stays as it was */
    playlist_write_abort(pl_manager->pl_manager_write);
    pl_manager->pl_manager_write = NULL;
-
-   free(pl_manager);
-   pl_manager = NULL;
 }
 
 static void cb_task_pl_manager(
@@ -242,18 +240,6 @@ static void cb_task_pl_manager(
          playlist_init_cached(&playlist_config);
       }
    }
-}
-
-static void task_pl_manager_free(retro_task_t *task)
-{
-   pl_manager_handle_t *pl_manager = NULL;
-
-   if (!task)
-      return;
-
-   pl_manager = (pl_manager_handle_t*)task->state;
-
-   free_pl_manager_handle(pl_manager);
 }
 
 /**************************/
@@ -409,21 +395,24 @@ static bool task_pl_manager_reset_cores_finder(
          pl_manager->playlist_config.path);
 }
 
-static pl_manager_handle_t *pl_manager_new(
-      const playlist_config_t *config, retro_task_finder_t finder)
+static bool pl_manager_push(
+      const playlist_config_t *config, retro_task_finder_t finder,
+      retro_task_handler_t handler, enum msg_hash_enums title)
 {
    task_finder_data_t find_data;
    pl_manager_handle_t *handle;
+   char task_title[128];
+   retro_task_t *task;
    const char *base;
    size_t size;
 
    if (!config || !*config->path)
-      return NULL;
+      return false;
 
    find_data.func     = finder;
    find_data.userdata = (void*)config->path;
    if (task_queue_find(&find_data))
-      return NULL;
+      return false;
 
    base = path_basename(config->path);
    size = strlen(base) + 1;
@@ -432,53 +421,37 @@ static pl_manager_handle_t *pl_manager_new(
 
    /* The name lives exactly as long as the handle. Strip the extension
     * directly in the trailing storage, leaving the config path intact. */
-   handle = (pl_manager_handle_t*)calloc(1, sizeof(*handle) + size);
-   if (!handle)
-      return NULL;
+   if (!(task = task_init_with_state(sizeof(*handle) + size)))
+      return false;
+   handle = (pl_manager_handle_t*)task->state;
+   memset(handle, 0, sizeof(*handle));
    handle->playlist_name = (char*)(handle + 1);
    if (!fill_pathname(handle->playlist_name, base, "", size)
          || !playlist_config_copy(config, &handle->playlist_config))
    {
-      free(handle);
-      return NULL;
+      free(task);
+      return false;
    }
-   return handle;
+
+   strlcpy(task_title, msg_hash_to_str(title), sizeof(task_title));
+   strlcat(task_title, handle->playlist_name, sizeof(task_title));
+   task->handler  = handler;
+   task->title    = strdup(task_title);
+   task->callback = cb_task_pl_manager;
+   task->cleanup  = task_pl_manager_free;
+   task->flags   |= RETRO_TASK_FLG_ALTERNATIVE_LOOK;
+
+   if (task_queue_push(task))
+      return true;
+   free(task->title);
+   free(task);
+   return false;
 }
 
 bool task_push_pl_manager_reset_cores(const playlist_config_t *playlist_config)
 {
-   char task_title[128];
-   retro_task_t *task = NULL;
-   pl_manager_handle_t *pl_manager = pl_manager_new(playlist_config,
-         task_pl_manager_reset_cores_finder);
-
-   if (!pl_manager)
-      return false;
-   if (!(task = task_init()))
-      goto error;
-
-   /* Configure task */
-   strlcpy(task_title,
-         msg_hash_to_str(MSG_PLAYLIST_MANAGER_RESETTING_CORES),
-         sizeof(task_title));
-   strlcat(task_title, pl_manager->playlist_name, sizeof(task_title));
-
-   task->handler                 = task_pl_manager_reset_cores_handler;
-   task->state                   = pl_manager;
-   task->title                   = strdup(task_title);
-   task->progress                = 0;
-   task->callback                = cb_task_pl_manager;
-   task->cleanup                 = task_pl_manager_free;
-
-   task->flags                  |= (RETRO_TASK_FLG_ALTERNATIVE_LOOK);
-
-   task_queue_push(task);
-
-   return true;
-
-error:
-   free_pl_manager_handle(pl_manager);
-   return false;
+   return pl_manager_push(playlist_config, task_pl_manager_reset_cores_finder,
+         task_pl_manager_reset_cores_handler, MSG_PLAYLIST_MANAGER_RESETTING_CORES);
 }
 
 /******************/
@@ -886,36 +859,6 @@ static bool task_pl_manager_clean_playlist_finder(
 bool task_push_pl_manager_clean_playlist(
       const playlist_config_t *playlist_config)
 {
-   char task_title[128];
-   retro_task_t *task = NULL;
-   pl_manager_handle_t *pl_manager = pl_manager_new(playlist_config,
-         task_pl_manager_clean_playlist_finder);
-
-   if (!pl_manager)
-      return false;
-   if (!(task = task_init()))
-      goto error;
-
-   /* Configure task */
-   strlcpy(task_title,
-         msg_hash_to_str(MSG_PLAYLIST_MANAGER_CLEANING_PLAYLIST),
-         sizeof(task_title));
-   strlcat(task_title, pl_manager->playlist_name, sizeof(task_title));
-
-   task->handler                 = task_pl_manager_clean_playlist_handler;
-   task->state                   = pl_manager;
-   task->title                   = strdup(task_title);
-   task->progress                = 0;
-   task->callback                = cb_task_pl_manager;
-   task->cleanup                 = task_pl_manager_free;
-
-   task->flags                  |= RETRO_TASK_FLG_ALTERNATIVE_LOOK;
-
-   task_queue_push(task);
-
-   return true;
-
-error:
-   free_pl_manager_handle(pl_manager);
-   return false;
+   return pl_manager_push(playlist_config, task_pl_manager_clean_playlist_finder,
+         task_pl_manager_clean_playlist_handler, MSG_PLAYLIST_MANAGER_CLEANING_PLAYLIST);
 }
