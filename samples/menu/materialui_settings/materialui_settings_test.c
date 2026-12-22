@@ -243,6 +243,39 @@ int main(void)
       settings->bools.menu_show_sublabels = show;
    }
 
+   /* Both shader pickers use the eye in place of the type badge. */
+   {
+      static const unsigned types[] = {FILE_TYPE_SHADER_PRESET, FILE_TYPE_SHADER};
+      settings_t *settings = config_get_ptr();
+      bool icons = settings->bools.menu_materialui_icons_enable;
+      menu_file_list_cbs_t file = {0};
+      materialui_node_t node = {0};
+      struct item_file item = {0};
+      file_list_t picker = {0};
+      picker.size = 1;
+      picker.list = &item;
+      item.userdata = &node;
+      item.actiondata = &file;
+      item.path = "test";
+      item.label = "";
+      file.enum_idx = MSG_UNKNOWN;
+      settings->bools.menu_materialui_icons_enable = true;
+      for (i = 0; i < ARRAY_SIZE(types); i++)
+      {
+         item.type = types[i];
+         materialui_list_insert(&mui, &picker, item.path, "shaders", "", 0, item.type);
+         menu_cbs_init_bind_get_string_representation(&file, item.path, "", item.type, 0);
+         MENU_ENTRY_INITIALIZE(entry);
+         entry.flags = MENU_ENTRY_FLAG_VALUE_ENABLED;
+         menu_entry_get_draw(&entry, 0, &picker);
+         if (node.icon_type != MUI_ICON_TYPE_INTERNAL || node.icon_texture_index != MUI_TEXTURE_SHADERS
+               || !*entry.value || materialui_get_entry_value_type(&mui, entry.value, false,
+                     item.type, materialui_default_file_type(&entry, entry.value), 0) != MUI_ENTRY_VALUE_NONE)
+            return 1;
+      }
+      settings->bools.menu_materialui_icons_enable = icons;
+   }
+
    /* Check the actual badge callbacks against the default renderer.
     * Image and archive tags also drive fallback icons. */
    {

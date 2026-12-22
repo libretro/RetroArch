@@ -8758,6 +8758,8 @@ static enum materialui_entry_value_type materialui_get_entry_value_type(
       {
          switch (entry_file_type)
          {
+            case FILE_TYPE_SHADER:
+            case FILE_TYPE_SHADER_PRESET:
             case FILE_TYPE_IN_CARCHIVE:
             case FILE_TYPE_MORE:
             case FILE_TYPE_CORE:
@@ -9071,6 +9073,9 @@ static enum msg_file_type materialui_default_file_type(
    }
    if (entry->file_metadata || !*value)
       return FILE_TYPE_NONE;
+   /* Shader pickers supply a fixed badge even outside sortable lists. */
+   if (entry->type == FILE_TYPE_SHADER || entry->type == FILE_TYPE_SHADER_PRESET)
+      return (enum msg_file_type)entry->type;
    return msg_hash_to_file_type(value);
 }
 
@@ -18250,6 +18255,11 @@ static void materialui_list_insert(void *userdata,
                node->icon_texture_index = MUI_TEXTURE_DATABASE;
             else
                node->icon_texture_index = MUI_TEXTURE_FILE;
+            node->icon_type          = MUI_ICON_TYPE_INTERNAL;
+            break;
+         case FILE_TYPE_SHADER:
+         case FILE_TYPE_SHADER_PRESET:
+            node->icon_texture_index = MUI_TEXTURE_SHADERS;
             node->icon_type          = MUI_ICON_TYPE_INTERNAL;
             break;
          case FILE_TYPE_IN_CARCHIVE:
