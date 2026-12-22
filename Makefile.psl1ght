@@ -39,6 +39,9 @@ endif
 
 MACHDEP := -D__PSL1GHT__ -D__PS3__ -mcpu=cell
 CFLAGS += -Wall $(DEFINES) $(MACHDEP) $(INCLUDE)
+# ppu-gcc defaults to -fdata-sections, which gives every variable its own
+# TOC entry; griffin.o's TOC must fit in 64 KiB.
+CFLAGS += -fno-data-sections
 ifneq ($(RSX_HOST_SIZE),)
 CFLAGS += -DRSX_HOST_SIZE=$(RSX_HOST_SIZE)
 endif
