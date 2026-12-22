@@ -288,6 +288,29 @@ static int64_t task_database_cue_get_token(cue_tok_stream_t *t, char *s,
    }
 }
 
+/* A detector reads relative to the selected track. A CISO lends its
+ * decompressed header; ordinary images lend their already-open file. */
+struct serial_probe
+{
+   intfstream_t *file;
+   const uint8_t *data;
+   uint64_t base;
+   uint64_t size;
+};
+
+static int64_t serial_probe_read(const struct serial_probe *probe,
+      void *dst, size_t len, uint64_t at)
+{
+   if (at >= probe->size)
+      return 0;
+   if (len > probe->size - at)
+      len = (size_t)(probe->size - at);
+   if (probe->file)
+      return intfstream_read_at(probe->file, dst, len, (int64_t)(probe->base + at));
+   memcpy(dst, probe->data + (size_t)at, len);
+   return (int64_t)len;
+}
+
 #define DISC_DATA_SIZE_PS1 60000
 
 /* Whether the disc boots PSX.EXE, so carries no serial: a SYSTEM.CNF
@@ -317,7 +340,7 @@ static bool ps1_boots_psx_exe(const char *data, int len)
    return psx_exe && !system_cnf;
 }
 
-int detect_ps1_game(intfstream_t *fd, char *s, size_t len,
+static int detect_ps1_game(const struct serial_probe *probe, char *s, size_t len,
    const char *filename)
 {
    int pos;
@@ -327,7 +350,7 @@ int detect_ps1_game(intfstream_t *fd, char *s, size_t len,
    char *disc_data = (char*)malloc(DISC_DATA_SIZE_PS1);
    if (!disc_data)
       return 0;
-   got = intfstream_read_at(fd, disc_data, DISC_DATA_SIZE_PS1, 0);
+   got = serial_probe_read(probe, disc_data, DISC_DATA_SIZE_PS1, 0);
    if (got <= 0)
    {
       free(disc_data);
@@ -415,28 +438,29 @@ int detect_ps1_game(intfstream_t *fd, char *s, size_t len,
    return 0;
 }
 
-int detect_ps2_game(intfstream_t *fd, char *s, size_t len,
+static int detect_ps2_game(const struct serial_probe *probe, char *s, size_t len,
    const char *filename)
 {
    #define DISC_DATA_SIZE_PS2 600000
    int pos;
+   int64_t got;
    char raw_game_id[50];
+   size_t span = (size_t)MIN(probe->size, DISC_DATA_SIZE_PS2);
    char *disc_data;
 
    /* Load data into buffer and use pointers */
-   disc_data = (char*)malloc(DISC_DATA_SIZE_PS2);
+   disc_data = (char*)malloc(span);
    if (!disc_data)
       return 0;
 
-   if (intfstream_read_at(fd, disc_data, DISC_DATA_SIZE_PS2, 0) <= 0)
+   got = serial_probe_read(probe, disc_data, span, 0);
+   if (got <= 0)
    {
       free(disc_data);
       return 0;
    }
 
-   disc_data[DISC_DATA_SIZE_PS2 - 1] = '\0';
-
-   for (pos = 0; pos < DISC_DATA_SIZE_PS2 - 12; pos++)
+   for (pos = 0; pos < got - 4; pos++)
    {
       /* Quick first-character check to avoid unnecessary work */
       char c = disc_data[pos];
@@ -446,7 +470,11 @@ int detect_ps2_game(intfstream_t *fd, char *s, size_t len,
          && c != 'G' && c != 'K' && c != 'R')
          continue;
 
-      strlcpy(raw_game_id, &disc_data[pos], 13);
+      {
+         size_t bytes = (size_t)MIN(12, got - pos);
+         memset(raw_game_id, 0, 13);
+         memcpy(raw_game_id, &disc_data[pos], bytes);
+      }
 
       if (  memcmp(raw_game_id, "SLPM_", STRLEN_CONST("SLPM_")) == 0
          || memcmp(raw_game_id, "SLES_", STRLEN_CONST("SLES_")) == 0
@@ -540,17 +568,18 @@ int detect_ps2_game(intfstream_t *fd, char *s, size_t len,
    return 0;
 }
 
-int detect_psp_game(intfstream_t *fd, char *s, size_t len,
+static int detect_psp_game(const struct serial_probe *probe, char *s, size_t len,
    const char *filename)
 {
 #define DISC_DATA_SIZE_PSP 300000
    int pos;
    ssize_t bytes_read;
-   char *disc_data = (char*)malloc(DISC_DATA_SIZE_PSP);
+   size_t span = (size_t)MIN(probe->size, DISC_DATA_SIZE_PSP);
+   char *disc_data = (char*)malloc(span);
    if (!disc_data)
       return 0;
 
-   bytes_read = intfstream_read_at(fd, disc_data, DISC_DATA_SIZE_PSP, 0);
+   bytes_read = serial_probe_read(probe, disc_data, span, 0);
    if (bytes_read <= 0)
    {
       free(disc_data);
@@ -589,7 +618,12 @@ int detect_psp_game(intfstream_t *fd, char *s, size_t len,
          || memcmp(p, "NPJZ-", 5) == 0
          )
       {
-         strlcpy(s, p, MIN(len, 11));
+         if (len)
+         {
+            size_t bytes = MIN(len - 1, 10);
+            memcpy(s, p, bytes);
+            s[bytes] = '\0';
+         }
          cue_append_multi_disc_suffix(s, len, filename);
          free(disc_data);
          return 1;
@@ -972,7 +1006,7 @@ int detect_3ds_game(intfstream_t *fd, char *s, size_t len)
    return 1;
 }
 
-size_t detect_gc_game(intfstream_t *fd, char *s, size_t len,
+static size_t detect_gc_game(const struct serial_probe *probe, char *s, size_t len,
    const char *filename)
 {
    char region_id;
@@ -981,14 +1015,14 @@ size_t detect_gc_game(intfstream_t *fd, char *s, size_t len,
    size_t _len = 0;
 
    /* Load raw serial or quit */
-   if (intfstream_read_at(fd, raw_game_id, 4, 0) <= 0)
+   if (serial_probe_read(probe, raw_game_id, 4, 0) != 4)
       return 0;
 
    if (     memcmp(raw_game_id, "RVZ", STRLEN_CONST("RVZ")) == 0
          || memcmp(raw_game_id, "WIA", STRLEN_CONST("WIA")) == 0
       )
    {
-      if (intfstream_read_at(fd, raw_game_id, 4, 0x0058) <= 0)
+      if (serial_probe_read(probe, raw_game_id, 4, 0x0058) != 4)
          return 0;
    }
 
@@ -1059,7 +1093,7 @@ size_t detect_gc_game(intfstream_t *fd, char *s, size_t len,
    return _len;
 }
 
-int detect_scd_game(intfstream_t *fd, char *s, size_t len,
+static int detect_scd_game(const struct serial_probe *probe, char *s, size_t len,
    const char *filename)
 {
    #define SCD_SERIAL_OFFSET 0x0193
@@ -1074,12 +1108,12 @@ int detect_scd_game(intfstream_t *fd, char *s, size_t len,
    char lgame_id[10];
 
    /* Load raw serial or quit */
-   if (intfstream_read_at(fd, raw_game_id, SCD_SERIAL_LEN, SCD_SERIAL_OFFSET) <= 0)
+   if (serial_probe_read(probe, raw_game_id, SCD_SERIAL_LEN, SCD_SERIAL_OFFSET) != SCD_SERIAL_LEN)
       return 0;
    raw_game_id[SCD_SERIAL_LEN] = '\0';
 
    /* Load raw region id or quit */
-   if (intfstream_read_at(fd, &region_id, 1, SCD_REGION_OFFSET) <= 0)
+   if (serial_probe_read(probe, &region_id, 1, SCD_REGION_OFFSET) != 1)
       return 0;
 
 #ifdef DEBUG
@@ -1155,7 +1189,7 @@ int detect_scd_game(intfstream_t *fd, char *s, size_t len,
    return 1;
 }
 
-int detect_sat_game(intfstream_t *fd, char *s, size_t len,
+static int detect_sat_game(const struct serial_probe *probe, char *s, size_t len,
    const char *filename)
 {
    #define SAT_SERIAL_OFFSET 0x0030
@@ -1169,12 +1203,12 @@ int detect_sat_game(intfstream_t *fd, char *s, size_t len,
    char rgame_id[10];
 
    /* Load raw serial or quit */
-   if (intfstream_read_at(fd, raw_game_id, SAT_SERIAL_LEN, SAT_SERIAL_OFFSET) <= 0)
+   if (serial_probe_read(probe, raw_game_id, SAT_SERIAL_LEN, SAT_SERIAL_OFFSET) != SAT_SERIAL_LEN)
       return 0;
    raw_game_id[SAT_SERIAL_LEN] = '\0';
 
    /* Load raw region id or quit */
-   if (intfstream_read_at(fd, &region_id, 1, SAT_REGION_OFFSET) <= 0)
+   if (serial_probe_read(probe, &region_id, 1, SAT_REGION_OFFSET) != 1)
       return 0;
 
    /** Scrub files with bad data and log **/
@@ -1267,7 +1301,7 @@ int detect_sat_game(intfstream_t *fd, char *s, size_t len,
    return 1;
 }
 
-int detect_dc_game(intfstream_t *fd, char *s, size_t len,
+static int detect_dc_game(const struct serial_probe *probe, char *s, size_t len,
    const char *filename)
 {
    int index;
@@ -1281,10 +1315,10 @@ int detect_dc_game(intfstream_t *fd, char *s, size_t len,
    char region_id;
 
    /* Load raw serial or quit */
-   if (intfstream_read_at(fd, raw_game_id, 10, 0x0050) <= 0)
+   if (serial_probe_read(probe, raw_game_id, 10, 0x0050) != 10)
       return 0;
 
-   if (intfstream_read_at(fd, &region_id, 1, 0x0042) <= 0)
+   if (serial_probe_read(probe, &region_id, 1, 0x0042) != 1)
       return false;
 
    raw_game_id[10] = '\0';
@@ -1438,18 +1472,18 @@ int detect_dc_game(intfstream_t *fd, char *s, size_t len,
    return 1;
 }
 
-size_t detect_wii_game(intfstream_t *fd, char *s, size_t len,
+static size_t detect_wii_game(const struct serial_probe *probe, char *s, size_t len,
    const char *filename)
 {
    char raw_game_id[15];
 
    /* Load raw serial or quit */
-   if (intfstream_read_at(fd, raw_game_id, 6, 0x0000) <= 0)
+   if (serial_probe_read(probe, raw_game_id, 6, 0x0000) != 6)
       return 0;
 
    if (memcmp(raw_game_id, "WBFS", STRLEN_CONST("WBFS")) == 0)
    {
-      if (intfstream_read_at(fd, raw_game_id, 6, 0x0200) <= 0)
+      if (serial_probe_read(probe, raw_game_id, 6, 0x0200) != 6)
          return 0;
    }
 
@@ -1457,7 +1491,7 @@ size_t detect_wii_game(intfstream_t *fd, char *s, size_t len,
          || memcmp(raw_game_id, "WIA", STRLEN_CONST("WIA")) == 0
       )
    {
-      if (intfstream_read_at(fd, raw_game_id, 6, 0x0058) <= 0)
+      if (serial_probe_read(probe, raw_game_id, 6, 0x0058) != 6)
          return 0;
    }
    raw_game_id[6] = '\0';
@@ -1482,7 +1516,7 @@ size_t detect_wii_game(intfstream_t *fd, char *s, size_t len,
    }
 }
 
-int detect_system(intfstream_t *fd, const char **system_name,
+static int detect_system(const struct serial_probe *probe, const char **system_name,
    const char * filename)
 {
    int i;
@@ -1494,8 +1528,8 @@ int detect_system(intfstream_t *fd, const char **system_name,
    {
       {
          size_t _len = strlen(MAGIC_NUMBERS[i].magic);
-         if (intfstream_read_at(fd, magic, _len,
-                  MAGIC_NUMBERS[i].offset) > 0)
+         if (serial_probe_read(probe, magic, _len,
+                  MAGIC_NUMBERS[i].offset) == (int64_t)_len)
          {
             magic[_len] = '\0';
             if (memcmp(MAGIC_NUMBERS[i].magic, magic, _len) == 0)
@@ -2136,11 +2170,11 @@ size_t gdi_next_file(intfstream_t *fd, const char *gdi_path,
    return 0;
 }
 
-int intfstream_get_serial(intfstream_t *fd, char *s, size_t len,
+static int disc_probe_get_serial(const struct serial_probe *probe, char *s, size_t len,
    const char *filename)
 {
    const char *system_name = NULL;
-   if (detect_system(fd, &system_name, filename) >= 1)
+   if (detect_system(probe, &system_name, filename) >= 1)
    {
       size_t system_len = strlen(system_name);
       if (string_starts_with_size(system_name, "Sony", STRLEN_CONST("Sony")))
@@ -2148,19 +2182,19 @@ int intfstream_get_serial(intfstream_t *fd, char *s, size_t len,
          if (   STRLEN_CONST("Sony - PlayStation Portable") == system_len
              && memcmp(system_name, "Sony - PlayStation Portable", system_len) == 0)
          {
-            if (detect_psp_game(fd, s, len, filename) != 0)
+            if (detect_psp_game(probe, s, len, filename) != 0)
                return 1;
          }
          else if (   STRLEN_CONST("Sony - PlayStation") == system_len
                   && memcmp(system_name, "Sony - PlayStation", system_len) == 0)
          {
-            if (detect_ps1_game(fd, s, len, filename) != 0)
+            if (detect_ps1_game(probe, s, len, filename) != 0)
                return 1;
          }
          else if (   STRLEN_CONST("Sony - PlayStation 2") == system_len
                   && memcmp(system_name, "Sony - PlayStation 2", system_len) == 0)
          {
-            if (detect_ps2_game(fd, s, len, filename) != 0)
+            if (detect_ps2_game(probe, s, len, filename) != 0)
                return 1;
          }
       }
@@ -2169,13 +2203,13 @@ int intfstream_get_serial(intfstream_t *fd, char *s, size_t len,
          if (   STRLEN_CONST("Nintendo - GameCube") == system_len
              && memcmp(system_name, "Nintendo - GameCube", system_len) == 0)
          {
-            if (detect_gc_game(fd, s, len, filename) != 0)
+            if (detect_gc_game(probe, s, len, filename) != 0)
                return 1;
          }
          else if (   STRLEN_CONST("Nintendo - Wii") == system_len
                   && memcmp(system_name, "Nintendo - Wii", system_len) == 0)
          {
-            if (detect_wii_game(fd, s, len, filename) != 0)
+            if (detect_wii_game(probe, s, len, filename) != 0)
                return 1;
          }
       }
@@ -2184,19 +2218,19 @@ int intfstream_get_serial(intfstream_t *fd, char *s, size_t len,
          if (   STRLEN_CONST("Sega - Mega-CD - Sega CD") == system_len
              && memcmp(system_name, "Sega - Mega-CD - Sega CD", system_len) == 0)
          {
-            if (detect_scd_game(fd, s, len, filename) != 0)
+            if (detect_scd_game(probe, s, len, filename) != 0)
                return 1;
          }
          else if (   STRLEN_CONST("Sega - Saturn") == system_len
                   && memcmp(system_name, "Sega - Saturn", system_len) == 0)
          {
-            if (detect_sat_game(fd, s, len, filename) != 0)
+            if (detect_sat_game(probe, s, len, filename) != 0)
                return 1;
          }
          else if (   STRLEN_CONST("Sega - Dreamcast") == system_len
                   && memcmp(system_name, "Sega - Dreamcast", system_len) == 0)
          {
-            if (detect_dc_game(fd, s, len, filename) != 0)
+            if (detect_dc_game(probe, s, len, filename) != 0)
                return 1;
          }
       }
@@ -2214,67 +2248,28 @@ static bool intfstream_file_get_serial_fd(intfstream_t *fd,
       int64_t file_size, uint64_t offset, int64_t size,
       char *s, size_t len, const char *name, uint64_t *fsize)
 {
-   int rv;
-   uint8_t *data = NULL;
-
+   struct serial_probe probe;
    if (file_size < 0)
    {
       if (intfstream_seek(fd, 0, SEEK_END) == -1)
          return false;
       file_size = intfstream_tell(fd);
    }
-
    if (fsize)
       *fsize = (uint64_t)file_size;
-
-   if (file_size < 0)
+   if (file_size < 0 || offset > (uint64_t)file_size || size < 0)
       return false;
-
-   if (intfstream_seek(fd, 0, SEEK_SET) == -1)
-      return false;
-
-   if (offset != 0 || size < file_size)
+   probe.file = fd;
+   probe.data = NULL;
+   probe.base = offset;
+   probe.size = (uint64_t)file_size;
+   if (offset || size < file_size)
    {
-      /* A bounded span is a data track inside a larger image.  Every
-       * serial/system detector resolves within the first 600000
-       * bytes of the track (DISC_DATA_SIZE_PS2 is the largest probe,
-       * 0x9320 the deepest magic-number offset), so stage at most
-       * that much.  Tracks shorter than the cap stage what exists; a
-       * detector seeking or reading past the window's end sees a
-       * short read, the same as on a short track. */
-      intfstream_t *mem = NULL;
-
-      if (size > SERIAL_PROBE_SPAN)
-         size = SERIAL_PROBE_SPAN;
-
-      data = (uint8_t*)malloc(size);
-      if (!data)
+      probe.size = MIN((uint64_t)size, SERIAL_PROBE_SPAN);
+      if (probe.size > (uint64_t)file_size - offset)
          return false;
-
-      if (intfstream_read_at(fd, data, size, (int64_t)offset)
-            != (int64_t)size)
-      {
-         free(data);
-         return false;
-      }
-
-      if (!(mem = intfstream_open_memory(data, RETRO_VFS_FILE_ACCESS_READ,
-            RETRO_VFS_FILE_ACCESS_HINT_NONE,
-            size)))
-      {
-         free(data);
-         return false;
-      }
-
-      rv = intfstream_get_serial(mem, s, len, name);
-      intfstream_close(mem);
-      free(mem);
-      free(data);
-      return rv != 0;
    }
-
-   rv = intfstream_get_serial(fd, s, len, name);
-   return rv != 0;
+   return disc_probe_get_serial(&probe, s, len, name) != 0;
 }
 
 bool intfstream_file_get_serial(const char *name,
@@ -2459,6 +2454,7 @@ int task_database_chd_get_serial(const char *name, char *serial,
    size_t len, uint64_t *filesize, uint8_t *regions)
 {
    int result;
+   struct serial_probe probe;
    /* CD-i discs store data in AUDIO-labeled tracks, so we must
     * explicitly open track 1 instead of using CHDSTREAM_TRACK_FIRST_DATA */
    int32_t track    = is_chd_file_cdi(name) ? 1 : CHDSTREAM_TRACK_FIRST_DATA;
@@ -2472,7 +2468,11 @@ int task_database_chd_get_serial(const char *name, char *serial,
 
    /* TODO/FIXME: get the full CHD size instead */
    *filesize = intfstream_get_size(fd);
-   result    = intfstream_get_serial(fd, serial, len, name);
+   probe.file = fd;
+   probe.data = NULL;
+   probe.base = 0;
+   probe.size = *filesize;
+   result = disc_probe_get_serial(&probe, serial, len, name);
    /* An Xbox DVD is looked for only once nothing else has been found,
     * so other discs read nothing more for it */
    if (!result)
@@ -2601,9 +2601,9 @@ int task_database_ciso_get_serial(const char *name, char *s, size_t len,
    ciso_request_t req;
    int rv            = 0;
    int err;
-   uint8_t *head     = NULL;
+   uint8_t head[SCAN_CISO_PROBE_SIZE];
    ciso_t *c         = NULL;
-   intfstream_t *mem = NULL;
+   struct serial_probe probe;
    /* The descriptor path: every read lands where the reader asked,
     * not through a stdio buffer. */
    intfstream_t *fd  = intfstream_open_file(name,
@@ -2618,8 +2618,7 @@ int task_database_ciso_get_serial(const char *name, char *s, size_t len,
    src.pos   = 0;
    src.src_read_at = 1;
 
-   if (     !(c    = ciso_new())
-         || !(head = (uint8_t*)malloc(SCAN_CISO_PROBE_SIZE)))
+   if (!(c = ciso_new()))
       goto end;
 
    while ((err = ciso_open_step(c, &req)) == CISO_PENDING)
@@ -2633,17 +2632,14 @@ int task_database_ciso_get_serial(const char *name, char *s, size_t len,
       goto end;
 
    /* the serial detectors read the disc header where it was put */
-   if ((mem = intfstream_open_memory(head, RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE, ciso_read_progress(c))))
-   {
-      rv = intfstream_get_serial(mem, s, len, name);
-      intfstream_close(mem);
-      free(mem);
-   }
+   probe.file = NULL;
+   probe.data = head;
+   probe.base = 0;
+   probe.size = ciso_read_progress(c);
+   rv = disc_probe_get_serial(&probe, s, len, name);
 
 end:
    ciso_free(c);
-   free(head);
    intfstream_close(fd);
    free(fd);
    return rv;

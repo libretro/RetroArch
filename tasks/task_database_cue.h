@@ -28,27 +28,9 @@ struct magic_entry
    int32_t offset;
 };
 
-int detect_ps1_game(intfstream_t *fd, char *s, size_t len,
-      const char *filename);
-int detect_ps2_game(intfstream_t *fd, char *s, size_t len,
-      const char *filename);
-int detect_psp_game(intfstream_t *fd, char *s, size_t len,
-      const char *filename);
 int detect_pbp_game(intfstream_t *fd, char *s, size_t len,
       const char *filename);
 int detect_3ds_game(intfstream_t *fd, char *s, size_t len);
-size_t detect_gc_game(intfstream_t *fd, char *s, size_t len,
-      const char *filename);
-int detect_scd_game(intfstream_t *fd, char *s, size_t len,
-      const char *filename);
-int detect_sat_game(intfstream_t *fd,
-      char *s, size_t len, const char *filename);
-int detect_dc_game(intfstream_t *fd, char *s, size_t len,
-      const char *filename);
-size_t detect_wii_game(intfstream_t *fd, char *s, size_t len,
-      const char *filename);
-int detect_system(intfstream_t *fd, const char **system_name,
-      const char * filename);
 int cue_find_track(const char *cue_path, bool first, uint64_t *offset,
       size_t *size, char *s, size_t len);
 bool cue_next_file(intfstream_t *fd, const char *cue_path,
@@ -58,8 +40,6 @@ int gdi_find_track(const char *gdi_path, bool first, char *s,
 size_t gdi_next_file(intfstream_t *fd, const char *gdi_path, char *s,
       size_t len);
 
-int intfstream_get_serial(intfstream_t *fd, char *s, size_t len,
-      const char *filename);
 bool intfstream_file_get_serial(const char *name,
       uint64_t offset, int64_t size, char *s, size_t len, uint64_t *fsize);
 int task_database_cue_get_serial(const char *name, char *s, size_t len,

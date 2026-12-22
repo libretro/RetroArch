@@ -68,6 +68,7 @@
 #include "../../../core_info.h"
 #include "../../../database_info.h"
 #include "../../../tasks/tasks_internal.h"
+#include "../../../tasks/task_database_cue.h"
 #include "../../../manual_content_scan.h"
 #include "../../../list_special.h"
 #include "../../../configuration.h"
@@ -15243,6 +15244,27 @@ restore:
 }
 #endif
 
+static void check_serial_track_bounds(const char *path)
+{
+   uint8_t image[64] = {0};
+   char serial[64];
+   uint64_t file_size;
+   /* The track starts eight bytes into the file. The Wii magic is at
+    * byte 24 of the track and ends at byte 28. */
+   memcpy(image + 8, "RMCE01", 6);
+   memcpy(image + 32, "\x5d\x1c\x9e\xa3", 4);
+   if (!write_bytes(path, image, sizeof(image)))
+   {
+      check(0, "serial track fixture", path);
+      return;
+   }
+   check(intfstream_file_get_serial(path, 8, 28, serial, sizeof(serial), &file_size)
+         && !strcmp(serial, "RMCE01") && file_size == sizeof(image),
+         "serial probe reads relative to track start", NULL);
+   check(!intfstream_file_get_serial(path, 8, 27, serial, sizeof(serial), &file_size),
+         "serial probe stops at track end", "last magic byte belongs to the next track");
+}
+
 int main(int argc, char **argv)
 {
    const char *root = (argc > 1) ? argv[1] : "/tmp";
@@ -15295,6 +15317,9 @@ int main(int argc, char **argv)
 #endif
 
    printf("scanner end-to-end test (dir: %s)\n\n", root);
+
+   sprintf(p, "%s/serial-bounds.bin", root);
+   check_serial_track_bounds(p);
 
    sprintf(db_dir,   "%s/scan_db",       root);
    sprintf(core_dir, "%s/scan_cores",    root);
