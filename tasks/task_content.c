@@ -3558,7 +3558,6 @@ struct content_load_parked
    const char *db_name;
    const char *crc32;
    const char *subsystem_ident;
-   const char *subsystem_roms[RARCH_MAX_SUBSYSTEM_ROMS];
    char *session_roms[CORE_SESSION_MAX]; /* borrowed from session_block */
    char *session_block;
    unsigned owners; /* park callback and pending subsystem */
@@ -3597,7 +3596,6 @@ static void content_load_parked_run(void *ud)
    struct content_load_parked *d = (struct content_load_parked*)ud;
    runloop_state_t *runloop_st   = runloop_state_get_ptr();
    content_state_t *p_content    = content_state_get_ptr();
-   int i;
    if (d->session_count >= 2)
    {
       retro_task_callback_t cb = d->cb;
@@ -3659,8 +3657,8 @@ static void content_load_parked_run(void *ud)
       p_content->pending_subsystem_rom_id  = d->subsystem_rom_id;
       d->owners++;
       content_pending_subsystem_park = d;
-      for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
-         p_content->pending_subsystem_content_paths[i] = d->subsystem_roms[i];
+      memcpy(p_content->pending_subsystem_content_paths, d + 1,
+            d->subsystem_rom_id * sizeof(const char*));
       p_content->flags |= CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT;
    }
    runloop_set_current_core_type(CORE_TYPE_PLAIN, true);
@@ -3695,7 +3693,7 @@ static const char *content_load_parked_put(char **tail, const char *s, size_t n)
 static struct content_load_parked *content_load_parked_alloc(
       const char *core, const char *content, const char *label,
       const char *db_name, const char *crc32, const char *ident,
-      const char *const *roms)
+      const char *const *paths, unsigned count)
 {
    struct content_load_parked *d = NULL;
    char *tail                    = NULL;
@@ -3708,19 +3706,24 @@ static struct content_load_parked *content_load_parked_alloc(
    size_t len = sizeof(*d) + core_len + content_len + label_len
          + db_name_len + crc32_len + ident_len;
    unsigned i;
-   size_t rom_size[RARCH_MAX_SUBSYSTEM_ROMS];
-   if (roms)
-      for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
-      {
-         rom_size[i] = content_load_parked_size(roms[i]);
-         if (rom_size[i] > (size_t)-1 - len)
-            return NULL;
-         len += rom_size[i];
-      }
+   size_t path_size[RARCH_MAX_SUBSYSTEM_ROMS];
+   const char **stored;
+   if (count > RARCH_MAX_SUBSYSTEM_ROMS)
+      return NULL;
+   len += count * sizeof(*stored);
+   for (i = 0; i < count; i++)
+   {
+      path_size[i] = content_load_parked_size(paths[i]);
+      if (path_size[i] > SIZE_MAX - len)
+         return NULL;
+      len += path_size[i];
+   }
    if (!(d = (struct content_load_parked*)calloc(1, len)))
       return NULL;
    d->owners          = 1;
-   tail               = (char*)(d + 1);
+   /* Only selected slots need pointers. Their owned strings follow. */
+   stored             = (const char**)(d + 1);
+   tail               = (char*)(stored + count);
    d->core_path       = content_load_parked_put(&tail, core, core_len);
    d->content_path    = content_len
       ? content_load_parked_put(&tail, content, content_len) : NULL;
@@ -3728,10 +3731,8 @@ static struct content_load_parked *content_load_parked_alloc(
    d->db_name         = content_load_parked_put(&tail, db_name, db_name_len);
    d->crc32           = content_load_parked_put(&tail, crc32, crc32_len);
    d->subsystem_ident = content_load_parked_put(&tail, ident, ident_len);
-   if (roms)
-      for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
-         if (roms[i])
-            d->subsystem_roms[i] = content_load_parked_put(&tail, roms[i], rom_size[i]);
+   for (i = 0; i < count; i++)
+      stored[i] = content_load_parked_put(&tail, paths[i], path_size[i]);
    return d;
 }
 
@@ -3743,14 +3744,15 @@ static struct content_load_parked *content_load_parked_new(
    struct content_load_parked *d = NULL;
    runloop_state_t *runloop_st   = runloop_state_get_ptr();
    content_state_t *p_content    = content_state_get_ptr();
+   bool subsystem = (p_content->flags & CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT) != 0;
    if (!(d = content_load_parked_alloc(path_get(RARCH_PATH_CORE),
                job->session_count ? NULL : path_get(RARCH_PATH_CONTENT),
                runloop_st->name.label,
                p_content->companion_ui_db_name,
                p_content->companion_ui_crc32,
-               p_content->pending_subsystem_ident,
-               (p_content->flags & CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT)
-                     ? p_content->pending_subsystem_content_paths : NULL)))
+               subsystem ? p_content->pending_subsystem_ident : NULL,
+               p_content->pending_subsystem_content_paths,
+               subsystem ? p_content->pending_subsystem_rom_id : 0)))
       return NULL;
    /* A menu load again: no startup argv */
    d->info.environ_get   = job->info.environ_get;
@@ -3760,8 +3762,7 @@ static struct content_load_parked *content_load_parked_new(
    if (job->firmware && job->firmware->shown)
       d->after          |= CONTENT_LOAD_AFTER_FIRMWARE_ASKED;
 #endif
-   d->subsystem_init     = (p_content->flags
-         & CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT) ? true : false;
+   d->subsystem_init     = subsystem;
    d->subsystem_id       = p_content->pending_subsystem_id;
    d->subsystem_rom_num  = p_content->pending_subsystem_rom_num;
    d->subsystem_rom_id   = p_content->pending_subsystem_rom_id;
@@ -4064,7 +4065,7 @@ bool task_content_park_startup(const char *core_path,
    if (     !core_path || !*core_path
           || !core_load_check_refused(core_path)
           || !(d = content_load_parked_alloc(core_path, count ? NULL : content_path,
-                NULL, NULL, NULL, NULL, NULL)))
+                NULL, NULL, NULL, NULL, NULL, 0)))
       goto release;
    /* Dummy fallback unloads the request; the park owns what Load Once
     * will give back to the staged session launcher. */
