@@ -227,14 +227,14 @@ size_t core_serialize_size(void) { return core_len; }
 
 static int big_allocs     = 0;
 static int alloc_count_on = 0;
-/* Refuse the state's calloc (1) or task_init's malloc (2), once. */
+/* Refuse the combined task and path-carrying state allocation once. */
 static int alloc_fail_at_push = 0;
 
 extern void *__real_malloc(size_t n);
 
 void *__wrap_malloc(size_t n)
 {
-   if (alloc_fail_at_push == 2 && n == sizeof(retro_task_t))
+   if (alloc_fail_at_push && n >= sizeof(retro_task_t) + PATH_MAX_LENGTH)
    {
       alloc_fail_at_push = 0;
       return NULL;
@@ -262,11 +262,6 @@ extern void *__real_calloc(size_t n, size_t size);
 
 void *__wrap_calloc(size_t n, size_t size)
 {
-   if (alloc_fail_at_push == 1 && size && n >= PATH_MAX_LENGTH / size)
-   {
-      alloc_fail_at_push = 0;
-      return NULL;
-   }
    if (calloc_fail_big && size && n >= PATH_MAX_LENGTH / size)
       return NULL;
    return __real_calloc(n, size);
@@ -1615,14 +1610,13 @@ static void failed_conversion_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *error)
 {
    told_cb(task, task_data, user_data, error);
-   calloc_fail_big = 0;
 }
 
 static void prune_and_fail_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *error)
 {
    prune_queued_backup_cb(task, task_data, user_data, error);
-   calloc_fail_big = 1;
+   alloc_fail_at_push = 1;
 }
 
 static void test_queued_conversion_failure(void)
@@ -1641,7 +1635,7 @@ static void test_queued_conversion_failure(void)
    memset(core_mem, 0x77, core_len);
    okf(content_save_state(other, true), "conversion: an unrelated save is held");
    drain_states(false);
-   okf(told_calls == 1 && told_error && !calloc_fail_big,
+   okf(told_calls == 1 && told_error && !alloc_fail_at_push,
          "conversion: the failed transition reports once and clears the injection");
    okf(!content_state_file_in_use(fixture.path),
          "conversion: the failed transition releases ownership");
@@ -1759,7 +1753,7 @@ static void test_task_failure_recovery(bool threaded)
    const char *path = "sst_recovery.state";
    const char *missing = "sst_absent_review_directory/state";
    struct cycle_result result;
-   unsigned attempt, allocation;
+   unsigned attempt;
    frontend_reset();
    core_fill(3 * TEST_SAVE_STATE_CHUNK);
    filestream_delete(path);
@@ -1776,23 +1770,20 @@ static void test_task_failure_recovery(bool threaded)
       drain_states(threaded);
       okf(result.calls == 2 && result.errors == 1,
             "recovery: the write fails once and the unrelated load succeeds");
-      for (allocation = 0; allocation < 2; allocation++)
-      {
-         memset(core_mem, 0x44, core_len);
-         alloc_fail_at_push = (int)allocation + 1;
-         okf(!content_save_state(path, true) && !alloc_fail_at_push,
-               "recovery: each overwrite allocation failure refuses the request");
-         okf(!content_save_state_in_progress(NULL)
-               && !content_load_state_in_progress(NULL)
-               && !content_state_file_in_use(path),
-               "recovery: a refused overwrite owns no task or file");
-         okf(content_load_state(path, false, false),
-               "recovery: the earlier disk save remains loadable");
-         drain_states(threaded);
-         okf(core_mem[0] == 7
-               && core_mem[core_len - 1] == (uint8_t)((core_len - 1) * 31u + 7u),
-               "recovery: the consumer receives the earlier disk save's bytes");
-      }
+      memset(core_mem, 0x44, core_len);
+      alloc_fail_at_push = 1;
+      okf(!content_save_state(path, true) && !alloc_fail_at_push,
+            "recovery: overwrite task allocation failure refuses the request");
+      okf(!content_save_state_in_progress(NULL)
+            && !content_load_state_in_progress(NULL)
+            && !content_state_file_in_use(path),
+            "recovery: a refused overwrite owns no task or file");
+      okf(content_load_state(path, false, false),
+            "recovery: the earlier disk save remains loadable");
+      drain_states(threaded);
+      okf(core_mem[0] == 7
+            && core_mem[core_len - 1] == (uint8_t)((core_len - 1) * 31u + 7u),
+            "recovery: the consumer receives the earlier disk save's bytes");
       okf(content_save_state(path, true), "recovery: a later save is accepted");
       drain_states(threaded);
    }
