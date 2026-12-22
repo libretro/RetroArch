@@ -1242,6 +1242,7 @@ dir_list_iter_t *dir_list_iter_new_entries(const char *dir, const char *ext,
 
 struct dir_list_children
 {
+   char *local;
    char *rows;
    size_t size;
    size_t capacity;
@@ -1276,7 +1277,15 @@ static bool dir_list_save_child(void *ctx, const char *name, int type)
          cap *= 2;
       if (cap < need + scratch)
          cap = need + scratch;
-      if (!(rows = (char*)realloc(children->rows, cap)))
+      if (children->local && children->rows == children->local)
+      {
+         rows = (char*)malloc(cap);
+         if (rows)
+            memcpy(rows, children->local, children->size);
+      }
+      else
+         rows = (char*)realloc(children->rows, cap);
+      if (!rows)
          return false;
       children->rows = rows;
       children->capacity = cap;
@@ -1355,32 +1364,48 @@ static int dir_list_compare_basenames(const void *a, const void *b)
 dir_list_sorted_paths_t *dir_list_sorted_paths_new(const char *dir,
       const char *ext, bool include_dirs, bool include_hidden, size_t *count)
 {
+   char local[256];
    struct dir_list_children children = {0};
    dir_list_sorted_paths_t *paths = NULL;
    if (!count)
       return NULL;
    *count = 0;
-   if (dir_list_collect_children(&children, dir, ext, include_dirs, include_hidden)
-         && children.count <= ((size_t)-1 - sizeof(*paths)) / sizeof(char*))
-      paths = (dir_list_sorted_paths_t*)malloc(sizeof(*paths) + children.count * sizeof(char*));
+   children.local = children.rows = local;
+   children.capacity = sizeof(local);
+   if (dir_list_collect_children(&children, dir, ext, include_dirs, include_hidden))
+   {
+      size_t bytes = sizeof(*paths);
+      if (children.rows == children.local && children.count)
+         bytes += children.size + children.prefix + children.longest;
+      if (children.count <= ((size_t)-1 - bytes) / sizeof(char*))
+         paths = (dir_list_sorted_paths_t*)malloc(bytes + children.count * sizeof(char*));
+   }
    if (paths)
    {
       char **names = (char**)(paths + 1);
+      char *rows = children.rows;
       size_t i, n = 0;
-      paths->rows = children.rows;
-      paths->path = children.rows ? children.rows + children.size : NULL;
+      /* Small snapshots live after the pointer table. Larger ones
+       * transfer their existing allocation to the returned handle. */
+      paths->rows = rows == children.local ? NULL : rows;
+      if (rows == children.local && children.count)
+      {
+         rows = (char*)(names + children.count);
+         memcpy(rows, children.local, children.size + children.prefix);
+      }
+      paths->path = children.count ? rows + children.size : NULL;
       paths->prefix = children.prefix;
       paths->count = *count = children.count;
       for (i = 0; i < children.size;)
       {
-         char *name = children.rows + i + 1;
+         char *name = rows + i + 1;
          names[n++] = name;
          i += strlen(name) + 2;
       }
       if (n > 1)
          qsort(names, n, sizeof(*names), dir_list_compare_basenames);
    }
-   else
+   else if (children.rows != children.local)
       free(children.rows);
    return paths;
 }
