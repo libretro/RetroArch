@@ -114,7 +114,7 @@ static void lane(enum msg_hash_enums idx, const char *name, bool apply_auto)
          "fixture: %s %s its command by itself", name,
          apply_auto ? "no longer applies" : "now applies");
    /* Three flips leave it off its default, for Start to reset. */
-   CHECK(*s->value.target.boolean == s->default_value.boolean,
+   CHECK(*s->value.target.boolean == s->data.number.initial.boolean,
          "fixture: %s does not start at its default", name);
 
    for (i = 0; i < 4; i++)
@@ -146,12 +146,12 @@ static void lane_start_picks(enum msg_hash_enums idx, const char *name)
    if (!s)
       return;
    CHECK(s->type == ST_UINT, "fixture: %s is not an unsigned setting", name);
-   *s->value.target.unsigned_integer = s->default_value.unsigned_integer + 1;
+   *s->value.target.unsigned_integer = s->data.number.initial.unsigned_integer + 1;
    before                            = inits;
 
    menu_action_handle_setting(s, 0, MENU_ACTION_START, false);
 
-   CHECK(*s->value.target.unsigned_integer == s->default_value.unsigned_integer,
+   CHECK(*s->value.target.unsigned_integer == s->data.number.initial.unsigned_integer,
          "%s, Start: the setting was not reset", name);
    CHECK(inits - before == 1,
          "%s, Start: the video driver was initialised %u times, want 1",
@@ -196,7 +196,7 @@ static void lane_overlay_preset_start(enum msg_hash_enums idx,
    CHECK(s != NULL, "fixture: %s is not a setting", name);
    if (!s)
       return;
-   CHECK(s->default_value.string && *s->default_value.string,
+   CHECK(s->data.string && *s->data.string,
          "fixture: %s has no browser directory", name);
    strlcpy(s->value.target.string, "/nowhere/preset.cfg", s->size);
 
@@ -217,13 +217,13 @@ static void lane_overlay_opacity_start(void)
          "fixture: osk_overlay_opacity is not a float setting");
    if (!s || s->type != ST_FLOAT)
       return;
-   *s->value.target.fraction = s->default_value.fraction / 2.0f;
+   *s->value.target.fraction = s->data.number.initial.fraction / 2.0f;
 
    menu_action_handle_setting(s, 0, MENU_ACTION_START, false);
 
-   CHECK(*s->value.target.fraction == s->default_value.fraction,
+   CHECK(*s->value.target.fraction == s->data.number.initial.fraction,
          "input_osk_overlay_opacity, Start: %f, want the default %f",
-         *s->value.target.fraction, s->default_value.fraction);
+         *s->value.target.fraction, s->data.number.initial.fraction);
 }
 #endif
 
@@ -401,8 +401,8 @@ static void lane_window_scale(void)
    CHECK(modes == 2 && settings->uints.video_scale == 3
          && requested_dims == VIDEO_SCALE_PACK(960, 720) && inits == before,
          "menu scale must apply its current value once in place");
-   expected_dims = VIDEO_SCALE_PACK(320 * s->default_value.unsigned_integer,
-         240 * s->default_value.unsigned_integer);
+   expected_dims = VIDEO_SCALE_PACK(320 * s->data.number.initial.unsigned_integer,
+         240 * s->data.number.initial.unsigned_integer);
    menu_action_handle_setting(s, 0, MENU_ACTION_START, false);
    CHECK(modes == 3 && requested_dims == expected_dims && inits == before,
          "Start must apply the default window scale once");
@@ -2582,7 +2582,7 @@ static void lane_settings_search(void)
    if (i < list.size)
    {
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)list.list[i].actiondata;
-      unsigned id = cbs->setting->bind_type - MENU_SETTINGS_BIND_BEGIN;
+      unsigned id = cbs->setting->detail.bind_type - MENU_SETTINGS_BIND_BEGIN;
       struct retro_keybind *bind = input_config_bind_edit(cbs->setting->index_offset, id);
       struct retro_keybind saved = *bind;
       menu_entry_t entry;
@@ -2642,7 +2642,7 @@ static void lane_settings_search(void)
    if (i < list.size)
    {
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)list.list[i].actiondata;
-      unsigned id = cbs->setting->bind_type - MENU_SETTINGS_BIND_BEGIN;
+      unsigned id = cbs->setting->detail.bind_type - MENU_SETTINGS_BIND_BEGIN;
       struct retro_keybind *bind = input_config_bind_edit(0, id);
       struct retro_keybind saved = *bind;
       menu_entry_t entry;

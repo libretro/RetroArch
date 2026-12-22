@@ -113,7 +113,7 @@ static void check_native(const char *ident, bool streaming)
    assert(has_row(MENU_ENUM_LABEL_VIDEO_RECORD_FIFO_FRAMES));
    assert(buffer_setting.min == recording_native_buffer_min(ident));
    assert(buffer_setting.max == RECORD_GPU_QUEUE_SLOTS);
-   assert(buffer_setting.step == 1 && buffer_setting.default_value.unsigned_integer == 4);
+   assert(buffer_setting.data.number.step == 1 && buffer_setting.data.number.initial.unsigned_integer == 4);
    assert(setting_uint_get(&buffer_setting) >= buffer_setting.min);
    assert(setting_uint_get(&buffer_setting) <= buffer_setting.max);
    assert(!has_row(MENU_ENUM_LABEL_VIDEO_RECORD_THREADS));
@@ -165,8 +165,8 @@ int main(void)
    select_driver("ffmpeg");
    assert(buffer_setting.min == MIN_VIDEO_RECORD_FIFO_FRAMES);
    assert(buffer_setting.max == MAX_VIDEO_RECORD_FIFO_FRAMES);
-   assert(buffer_setting.step == 4);
-   assert(buffer_setting.default_value.unsigned_integer == DEFAULT_VIDEO_RECORD_FIFO_FRAMES);
+   assert(buffer_setting.data.number.step == 4);
+   assert(buffer_setting.data.number.initial.unsigned_integer == DEFAULT_VIDEO_RECORD_FIFO_FRAMES);
    assert(has_row(MENU_ENUM_LABEL_UDP_STREAM_PORT));
    assert(has_row(MENU_ENUM_LABEL_VIDEO_STREAM_QUALITY));
    assert(has_row(MENU_ENUM_LABEL_STREAMING_TITLE));

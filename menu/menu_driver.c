@@ -1730,7 +1730,7 @@ static int menu_input_key_bind_set_mode_common(struct menu_state *menu_st,
 
             menu_displaylist_info_init(&info);
 
-            bind_type                = setting->bind_type;
+            bind_type                = setting->detail.bind_type;
 
             binds->order             = 0;
             binds->begin             = bind_type;
@@ -6574,7 +6574,7 @@ static unsigned menu_setting_choice_count_row(const menu_entry_t *entry,
    {
       unsigned value;
       if (!s || s->type != ST_UINT || !s->value.target.unsigned_integer
-            || !(s->flags & SD_FLAG_HAS_RANGE) || s->step != 1
+            || !(s->flags & SD_FLAG_HAS_RANGE) || s->data.number.step != 1
             || !(s->min >= 0 && s->max > s->min && s->max <= 6)
             || s->max - s->min > 5)
          return 0;
@@ -9167,7 +9167,7 @@ void menu_dropdown_draw_row(const menu_entry_t *entry, void *ctx, unsigned dims,
       return;
    if (s->type == ST_FLOAT)
       scalar = ((s->flags & SD_FLAG_ENFORCE_MINRANGE) ? s->min : 0.0f)
-            + entry->idx * s->step;
+            + entry->idx * s->data.number.step;
    else if (s->type == ST_INT)
       scalar = (float)(int)value;
    if (s->type == ST_FLOAT && (s->flags & SD_FLAG_ENFORCE_MAXRANGE))
@@ -16106,7 +16106,7 @@ static rarch_setting_t *menu_slider_setting(struct menu_state *menu_st,
          setting = menu_setting_find_enum(id);
 #endif
       if (!setting || setting->enum_idx != id
-            || !(setting->flags & SD_FLAG_HAS_RANGE) || !(setting->step > 0))
+            || !(setting->flags & SD_FLAG_HAS_RANGE) || !(setting->data.number.step > 0))
          return NULL;
       return setting;
    }
@@ -16172,10 +16172,10 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
     * Keep both endpoints reachable for steps that don't divide 1024. */
    if (s->enum_idx == MENU_ENUM_LABEL_REWIND_BUFFER_SIZE)
       value = fraction >= 1.0f ? s->max : fraction <= 0.0f ? s->min
-            : floorf(value / s->step + 0.5f) * s->step;
+            : floorf(value / s->data.number.step + 0.5f) * s->data.number.step;
    else
 #endif
-      value = s->min + floorf((value - s->min) / s->step + 0.5f) * s->step;
+      value = s->min + floorf((value - s->min) / s->data.number.step + 0.5f) * s->data.number.step;
    value = MAX(s->min, MIN(s->max, value));
    if (s->type == ST_UINT && s->value.target.unsigned_integer)
    {
@@ -16200,7 +16200,7 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
    }
    else if (s->type == ST_FLOAT && s->value.target.fraction)
    {
-      if (fabsf(*s->value.target.fraction - value) < s->step * 0.001f)
+      if (fabsf(*s->value.target.fraction - value) < s->data.number.step * 0.001f)
          return;
       *s->value.target.fraction = value;
    }

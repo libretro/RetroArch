@@ -8241,7 +8241,7 @@ static int action_ok_push_dropdown_setting_uint_item_special(const char *path,
    if (!setting)
       return -1;
 
-   value = (unsigned)(idx + setting->offset_by);
+   value = (unsigned)(idx + setting->detail.offset_by);
 
    if (path && *path)
    {
@@ -8277,7 +8277,7 @@ static int generic_action_ok_dropdown_setting(const char *path, const char *labe
          {
             int32_t i_min  = (setting->flags & SD_FLAG_ENFORCE_MINRANGE)
                ? (int32_t)setting->min : 0;
-            int32_t i_step = (int32_t)setting->step;
+            int32_t i_step = (int32_t)setting->data.number.step;
             int32_t value;
             if (i_step < 1)
                i_step = 1;
@@ -8303,7 +8303,7 @@ static int generic_action_ok_dropdown_setting(const char *path, const char *labe
             {
                float min = (setting->flags & SD_FLAG_ENFORCE_MINRANGE)
                   ? setting->min : 0.00f;
-               float val = min + ((float)idx * setting->step);
+               float val = min + ((float)idx * setting->data.number.step);
 
                if (     (setting->flags & SD_FLAG_ENFORCE_MAXRANGE)
                      && (val > setting->max))

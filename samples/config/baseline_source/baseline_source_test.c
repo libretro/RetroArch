@@ -124,7 +124,7 @@ static bool bind_differs(unsigned user, unsigned id)
    memset(&setting, 0, sizeof(setting));
    setting.type         = ST_BIND;
    setting.index_offset = user;
-   setting.bind_type    = MENU_SETTINGS_BIND_BEGIN + id;
+   setting.detail.bind_type    = MENU_SETTINGS_BIND_BEGIN + id;
    return differs_from(&setting, MENU_CHANGED_SETTING_SOURCE_CONFIG);
 }
 

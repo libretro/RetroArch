@@ -21489,7 +21489,7 @@ static bool menu_displaylist_ctl_internal(
                                     ? (int32_t)setting->min : 0;
                               int32_t i_max  = (setting->flags & SD_FLAG_ENFORCE_MAXRANGE)
                                     ? (int32_t)setting->max : (special || is_uint ? 9999 : 99999);
-                              int32_t i_step = (int32_t)setting->step;
+                              int32_t i_step = (int32_t)setting->data.number.step;
 
                               /* Plain decimal callbacks only echo the value.
                                * Keep unsigned filtering independent of formatting. */
@@ -21662,7 +21662,7 @@ static bool menu_displaylist_ctl_internal(
                               unsigned setting_type  = special
                                     ? MENU_SETTING_DROPDOWN_SETTING_FLOAT_ITEM_SPECIAL
                                     : MENU_SETTING_DROPDOWN_SETTING_FLOAT_ITEM;
-                              float step             = setting->step;
+                              float step             = setting->data.number.step;
                               float half_step        = step * 0.5f;
                               float min              = (setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->min : 0.00f;
                               float max              = (setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->max : 9999.00f;

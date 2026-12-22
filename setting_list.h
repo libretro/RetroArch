@@ -195,36 +195,43 @@ struct rarch_setting
    } value;
 
 
+   /* Only numeric settings have a step. Their defaults fit in a word
+    * (the ST_SIZE default is the rewind buffer size in bytes). */
    union
    {
-      const char                 *string;
+      const char *string;
       const struct retro_keybind_def *keybind;
-      size_t                     sizet;
-      int                        integer;
-      unsigned int               unsigned_integer;
-      float                      fraction;
-      bool                       boolean;
-   } default_value;
+      struct
+      {
+         union
+         {
+            uint32_t     sizet;
+            int          integer;
+            unsigned int unsigned_integer;
+            float        fraction;
+            bool         boolean;
+         } initial;
+         float step;
+      } number;
+   } data;
 
-   float                step;
-
-   /* Narrow storage; every value in use fits, reads promote back to
-    * int, and nothing takes their address. enum event_command tops
-    * out below 1024, the setting and ui type enums below 64, the hash
-    * enums below 65536, the largest string target is 8 KiB, and
-    * index_offset holds a user, an entry or a hash enum base. */
    uint16_t             index_offset;
    uint16_t             size;
-   uint16_t             bind_type;
-   uint16_t             cmd_trigger_idx;   /* enum event_command      */
-   uint16_t             enum_idx;          /* enum msg_hash_enums     */
-   uint16_t             enum_value_idx;    /* enum msg_hash_enums     */
+   uint16_t             enum_idx;
+   uint16_t             enum_value_idx;
    uint16_t             flags;
-   int16_t              offset_by;
-   uint8_t              ui_type;           /* enum ui_setting_type    */
-   uint8_t              browser_selection_type; /* enum setting_type  */
-   uint8_t              type;              /* enum setting_type       */
-   uint8_t              free_flags;
+   union
+   {
+      uint16_t          bind_type; /* ST_BIND */
+      int16_t           offset_by; /* Numeric dropdowns */
+   } detail;
+
+   /* Use one unsigned allocation unit, including on MSVC. */
+   unsigned cmd_trigger_idx        : 12;
+   unsigned ui_type                : 5;
+   unsigned browser_selection_type : 4;
+   unsigned type                   : 4;
+   unsigned free_flags             : 7;
 };
 
 /* An ST_UINT or ST_INT row's value. Most rows own the word their

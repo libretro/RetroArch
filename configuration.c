@@ -8018,9 +8018,9 @@ bool config_baseline_compare_setting(const struct settings *current,
             unsigned user = setting->index_offset;
             unsigned bind;
             if (     user >= MAX_USERS
-                  || setting->bind_type < MENU_SETTINGS_BIND_BEGIN)
+                  || setting->detail.bind_type < MENU_SETTINGS_BIND_BEGIN)
                return false;
-            bind = setting->bind_type - MENU_SETTINGS_BIND_BEGIN;
+            bind = setting->detail.bind_type - MENU_SETTINGS_BIND_BEGIN;
             if (     bind >= RARCH_BIND_LIST_END
                   || !RETRO_KEYBIND_VALID(&baseline->binds[user][bind])
                   || !input_config_bind_map_get_valid(bind)

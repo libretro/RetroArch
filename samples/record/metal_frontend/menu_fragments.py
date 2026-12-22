@@ -33,17 +33,15 @@ actions = between(setting, 'static int setting_uint_action_left_default(',
 changed = between(setting, 'static void setting_record_buffer_range(',
                   'static void audio_driver_write_handler(')
 mode_filter = re.search(
-    r'\bif\s*\([^;{}]*?\bsetting->enum_idx\s*==\s*MENU_ENUM_LABEL_STREAMING_MODE\b'
+    r'\bif\s*\([^;{}]*?\bsetting_id\s*==\s*MENU_ENUM_LABEL_STREAMING_MODE\b'
     r'[^;{}]*?\)\s*continue;', display)
 if not mode_filter:
     raise ValueError('missing streaming-mode dropdown filter')
 filter_mode = mode_filter.group()
 dropdown = ('static unsigned dropdown_modes(unsigned *values, bool special)\n{\n'
             '   settings_t *settings = &test_settings;\n'
-            '   rarch_setting_t row;\n   rarch_setting_t *setting = &row;\n'
+            '   enum msg_hash_enums setting_id = MENU_ENUM_LABEL_STREAMING_MODE;\n'
             '   unsigned val, count = 0;\n'
-            '   memset(&row,0,sizeof(row));\n'
-            '   row.enum_idx = MENU_ENUM_LABEL_STREAMING_MODE;\n'
             '   for (val = 0; val <= STREAMING_MODE_CUSTOM; val++)\n   {\n'
             + filter_mode + '\n      values[count++] = val;\n   }\n'
             '   return count;\n}\n')

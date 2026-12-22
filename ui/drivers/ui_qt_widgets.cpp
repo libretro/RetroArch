@@ -485,7 +485,7 @@ void FormLayout::addUIntSpinBox(rarch_setting_t *setting)
        * are enumerations, not numeric quantities. Use the same labels as
        * RetroArch's menu instead of exposing their internal integer values. */
       if (setting->actions && setting->actions->repr
-            && setting->step == 1.0f
+            && setting->data.number.step == 1.0f
             && (setting->flags & SD_FLAG_ENFORCE_MINRANGE)
             && (setting->flags & SD_FLAG_ENFORCE_MAXRANGE)
             && setting->max >= setting->min
@@ -928,7 +928,7 @@ void UIntComboBox::populate(double min, double max)
 {
    float i;
    unsigned orig_value = setting_uint_get(m_setting);
-   float          step = m_setting->step;
+   float          step = m_setting->data.number.step;
    bool  checked_found = false;
    unsigned      count = 0;
 
@@ -993,7 +993,7 @@ UIntSpinBox::UIntSpinBox(rarch_setting_t *setting, QWidget *parent) :
          qt_setting_bound(setting, SD_FLAG_ENFORCE_MINRANGE, setting->min, 0),
          qt_setting_bound(setting, SD_FLAG_ENFORCE_MAXRANGE, setting->max, INT_MAX));
 
-   setSingleStep(setting->step);
+   setSingleStep(setting->data.number.step);
    /* a setting that runs its command on change takes the typed number
     * once it is finished, not each digit on the way */
    setKeyboardTracking(!(setting->flags & SD_FLAG_CMD_APPLY_AUTO));
@@ -1040,7 +1040,7 @@ SizeSpinBox::SizeSpinBox(rarch_setting_t *setting, unsigned scale, QWidget *pare
          qt_setting_bound(setting, SD_FLAG_ENFORCE_MAXRANGE,
             (double)setting->max / m_scale, INT_MAX));
 
-   setSingleStep(setting->step / m_scale);
+   setSingleStep(setting->data.number.step / m_scale);
 
    setValue(*m_value / m_scale);
 
@@ -1149,10 +1149,10 @@ UIntRadioButtons::UIntRadioButtons(rarch_setting_t *setting, QWidget *parent) :
    unsigned       step = 1;
    bool  checked_found = false;
 
-   if (setting->step >= (float)INT_MAX)
+   if (setting->data.number.step >= (float)INT_MAX)
       step = INT_MAX;
-   else if (setting->step >= 1.0f)
-      step = (unsigned)setting->step;
+   else if (setting->data.number.step >= 1.0f)
+      step = (unsigned)setting->data.number.step;
 
    if (setting->actions->repr && min <= max)
    {
@@ -1220,7 +1220,7 @@ IntSpinBox::IntSpinBox(rarch_setting_t *setting, QWidget *parent) :
          qt_setting_bound(setting, SD_FLAG_ENFORCE_MINRANGE, setting->min, INT_MIN),
          qt_setting_bound(setting, SD_FLAG_ENFORCE_MAXRANGE, setting->max, INT_MAX));
 
-   setSingleStep(setting->step);
+   setSingleStep(setting->data.number.step);
    setKeyboardTracking(!(setting->flags & SD_FLAG_CMD_APPLY_AUTO));
 
    connect(this, SIGNAL(valueChanged(int)), this, SLOT(onValueChanged(int)));
@@ -1273,7 +1273,7 @@ RefreshRateControl::RefreshRateControl(rarch_setting_t *setting, QWidget *parent
    m_spinBox->setRange(
          (setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->min : 0.0,
          (setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->max : 999.0);
-   m_spinBox->setSingleStep(setting->step > 0.0f ? setting->step : 0.001f);
+   m_spinBox->setSingleStep(setting->data.number.step > 0.0f ? setting->data.number.step : 0.001f);
    m_spinBox->setValue(*setting->value.target.fraction);
 
    m_slider->setRange(
@@ -1383,7 +1383,7 @@ FloatSpinBox::FloatSpinBox(rarch_setting_t *setting, QWidget *parent) :
 
    setValue(*m_value);
    m_synced = *m_value;
-   setSingleStep(setting->step);
+   setSingleStep(setting->data.number.step);
    /* Commit typed values when the user presses Return or leaves the
     * field: with keyboard tracking off, QAbstractSpinBox emits
     * valueChanged() exactly once at that point (and only if the value
@@ -1423,7 +1423,7 @@ void FloatSpinBox::paintEvent(QPaintEvent *event)
 
       if (*m_value < minimum() || *m_value > maximum())
       {
-         *m_value = m_setting->default_value.fraction;
+         *m_value = m_setting->data.number.initial.fraction;
          m_synced = *m_value;
       }
 
@@ -1439,7 +1439,7 @@ PathButton::PathButton(rarch_setting_t *setting, QWidget *parent) :
    QPushButton("Browse...", parent)
    ,m_setting(setting)
    ,m_value(setting->value.target.string)
-   ,m_dir(setting->default_value.string)
+   ,m_dir(setting->data.string)
 {
    connect(this, SIGNAL(clicked(bool)), this, SLOT(onClicked(bool)));
 
@@ -1450,7 +1450,7 @@ QString PathButton::currentPath()
 {
    QString current(m_setting->value.target.string);
    if (current.isEmpty())
-      current = m_setting->default_value.string;
+      current = m_setting->data.string;
    return current;
 }
 
@@ -1534,7 +1534,7 @@ FloatSlider::FloatSlider(rarch_setting_t *setting, QWidget *parent) :
    setMaximum((setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->max *
          m_precision : 999.00f * m_precision);
 
-   setSingleStep(setting->step * m_precision);
+   setSingleStep(setting->data.number.step * m_precision);
 
    setValue(*m_value * m_precision);
    m_synced = *m_value;

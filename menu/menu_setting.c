@@ -1245,7 +1245,7 @@ static int setting_int_action_right_default(
       return -1;
 
    {
-      int v = (int)(setting_int_get(setting) + setting->step);
+      int v = (int)(setting_int_get(setting) + setting->data.number.step);
 
       if (setting->flags & SD_FLAG_ENFORCE_MAXRANGE)
       {
@@ -1271,7 +1271,7 @@ static int setting_int_action_right_default(
 /* Directional selection is idempotent under key repeat. */
 static int setting_hotkey_direct(rarch_setting_t *setting, bool direct)
 {
-   unsigned id = setting->bind_type - MENU_SETTINGS_BIND_BEGIN;
+   unsigned id = setting->detail.bind_type - MENU_SETTINGS_BIND_BEGIN;
    settings_t *settings = config_get_ptr();
    uint8_t *mask = settings->uints.input_hotkey_direct;
    if (id < RARCH_FIRST_META_KEY || id >= RARCH_BIND_LIST_END
@@ -1306,7 +1306,7 @@ static int setting_bind_action_start(rarch_setting_t *setting)
       return -1;
 
    /* the setting says whose bind and which; where it is kept is asked */
-   bind_type        = setting->bind_type;
+   bind_type        = setting->detail.bind_type;
    if (!(keybind = input_config_bind_edit(setting->index_offset,
                bind_type - MENU_SETTINGS_BIND_BEGIN)))
       return -1;
@@ -1345,7 +1345,7 @@ int menu_setting_bind_clear(rarch_setting_t *setting)
 
    if (!setting || setting->type != ST_BIND)
       return -1;
-   id = setting->bind_type - MENU_SETTINGS_BIND_BEGIN;
+   id = setting->detail.bind_type - MENU_SETTINGS_BIND_BEGIN;
    if (!(keybind = input_config_bind_edit(setting->index_offset, id)))
       return -1;
    input_keyboard_mapping_bits(0, RETRO_KEYBIND_KEY(keybind));
@@ -1557,7 +1557,7 @@ static size_t setting_get_string_representation_uint_as_enum(
 
 static float recalc_step_based_on_length_of_action(rarch_setting_t *setting)
 {
-   float                     step = setting->step;
+   float                     step = setting->data.number.step;
    struct menu_state *menu_st     = menu_state_get_ptr();
    retro_time_t action_press_time = menu_st->action_press_time;
    if      (action_press_time  > _21_SECONDS)
@@ -1941,12 +1941,12 @@ static int setting_fraction_action_left_default(
       return -1;
 
    *setting->value.target.fraction =
-      *setting->value.target.fraction - setting->step;
+      *setting->value.target.fraction - setting->data.number.step;
 
    if (setting->flags & SD_FLAG_ENFORCE_MINRANGE)
    {
       float min       = setting->min;
-      float half_step = setting->step * 0.5f;
+      float half_step = setting->data.number.step * 0.5f;
       if (*setting->value.target.fraction < min - half_step)
       {
          settings_t *settings = config_get_ptr();
@@ -1974,12 +1974,12 @@ static int setting_fraction_action_right_default(
       return -1;
 
    *setting->value.target.fraction =
-      *setting->value.target.fraction + setting->step;
+      *setting->value.target.fraction + setting->data.number.step;
 
    if (setting->flags & SD_FLAG_ENFORCE_MAXRANGE)
    {
       float max       = setting->max;
-      float half_step = setting->step * 0.5f;
+      float half_step = setting->data.number.step * 0.5f;
       if (*setting->value.target.fraction > max + half_step)
       {
          settings_t *settings = config_get_ptr();
@@ -2013,45 +2013,45 @@ static void setting_reset_setting_internal(rarch_setting_t* setting, bool notify
    switch (setting->type)
    {
       case ST_BOOL:
-         *setting->value.target.boolean          = setting->default_value.boolean;
+         *setting->value.target.boolean          = setting->data.number.initial.boolean;
          break;
       case ST_INT:
-         setting_int_set(setting, setting->default_value.integer);
+         setting_int_set(setting, setting->data.number.initial.integer);
          break;
       case ST_UINT:
          setting_uint_set(setting,
-               setting->default_value.unsigned_integer);
+               setting->data.number.initial.unsigned_integer);
          break;
       case ST_SIZE:
-         *setting->value.target.sizet            = setting->default_value.sizet;
+         *setting->value.target.sizet            = setting->data.number.initial.sizet;
          break;
       case ST_FLOAT:
-         *setting->value.target.fraction         = setting->default_value.fraction;
+         *setting->value.target.fraction         = setting->data.number.initial.fraction;
          break;
       case ST_BIND:
          input_config_bind_from_def(
                input_config_bind_edit(setting->index_offset,
-                  setting->bind_type - MENU_SETTINGS_BIND_BEGIN),
-               setting->default_value.keybind);
+                  setting->detail.bind_type - MENU_SETTINGS_BIND_BEGIN),
+               setting->data.keybind);
          break;
       case ST_STRING:
       case ST_STRING_OPTIONS:
       case ST_PATH:
       case ST_DIR:
-         if (setting->default_value.string)
+         if (setting->data.string)
          {
             if (setting->type == ST_STRING)
             {
                if (setting->value.target.string)
                   strlcpy(setting->value.target.string,
-                        setting->default_value.string,
+                        setting->data.string,
                         setting->size);
                if (notify && setting->actions->change)
                   setting->actions->change(setting);
             }
             else
                fill_pathname_expand_special(setting->value.target.string,
-                     setting->default_value.string, setting->size);
+                     setting->data.string, setting->size);
          }
          break;
       default:
@@ -2090,7 +2090,7 @@ bool menu_setting_reset_to_default(rarch_setting_t *setting)
       case ST_STRING_OPTIONS:
       case ST_PATH:
       case ST_DIR:
-         if (!setting->value.target.string || !setting->default_value.string)
+         if (!setting->value.target.string || !setting->data.string)
             return false;
          break;
       default:
@@ -2235,7 +2235,7 @@ static size_t menu_setting_bind_repr(rarch_setting_t *setting,
    if (!setting)
       return 0;
    index_offset = setting->index_offset;
-   id           = setting->bind_type - MENU_SETTINGS_BIND_BEGIN;
+   id           = setting->detail.bind_type - MENU_SETTINGS_BIND_BEGIN;
    keybind      = input_config_bind(index_offset, id);
    if (key)
    {
@@ -2375,7 +2375,7 @@ static void setting_init_float(rarch_setting_t *row, const char *name,
    row->aux.rounding_fraction           = rounding;
 
    row->value.target.fraction           = target;
-   row->default_value.fraction          = default_value;
+   row->data.number.initial.fraction          = default_value;
 
    if (dont_use_enum_idx)
       row->flags = SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
@@ -2408,7 +2408,7 @@ static void setting_init_uint(rarch_setting_t *row, const char *name,
    row->short_description               = short_description;
 
    row->value.target.unsigned_integer   = target;
-   row->default_value.unsigned_integer  = default_value;
+   row->data.number.initial.unsigned_integer  = default_value;
 
    if (dont_use_enum_idx)
       row->flags = SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
@@ -2423,7 +2423,7 @@ static int setting_int_action_left_default(
       return -1;
 
    {
-      int v = (int)(setting_int_get(setting) - setting->step);
+      int v = (int)(setting_int_get(setting) - setting->data.number.step);
 
       if (setting->flags & SD_FLAG_ENFORCE_MINRANGE)
       {
@@ -2472,7 +2472,7 @@ static void setting_init_string_value(rarch_setting_t *row,
    row->name                 = name;
    row->short_description    = short_description;
    row->value.target.string  = target;
-   row->default_value.string = default_value;
+   row->data.string = default_value;
 }
 
 static void setting_init_string(rarch_setting_t *row, enum setting_type type,
@@ -2540,7 +2540,7 @@ static void setting_init_bool(rarch_setting_t *row, const char *name,
    row->short_description               = short_description;
 
    row->value.target.boolean            = target;
-   row->default_value.boolean           = default_value;
+   row->data.number.initial.boolean           = default_value;
 
    if (dont_use_enum_idx)
       row->flags = SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
@@ -2573,7 +2573,7 @@ static void setting_init_int(rarch_setting_t *row, const char *name,
    row->short_description               = short_description;
 
    row->value.target.integer            = target;
-   row->default_value.integer           = default_value;
+   row->data.number.initial.integer           = default_value;
 
    if (dont_use_enum_idx)
       row->flags = SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
@@ -3198,7 +3198,7 @@ static VIDEO_NOINLINE void config_bind_alt(
    row->name                  = labels.name;
    row->short_description     = labels.description;
    row->index_offset          = (uint16_t)player_offset;
-   row->default_value.keybind = default_value;
+   row->data.keybind = default_value;
    row->flags                 = SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
    row->free_flags            = labels.flags;
    row->actions               = &actions;
@@ -11186,7 +11186,7 @@ static VIDEO_NOINLINE void menu_settings_list_current_add_range(
       (*list)[idx].ui_type        = ST_UI_TYPE_FLOAT_SLIDER_AND_SPINBOX;
 
    (*list)[idx].min               = min;
-   (*list)[idx].step              = step;
+   (*list)[idx].data.number.step              = step;
    (*list)[idx].max               = max;
    if (enforce_minrange_enable)
       (*list)[idx].flags         |= SD_FLAG_ENFORCE_MINRANGE;
@@ -11261,7 +11261,7 @@ int menu_action_handle_setting(rarch_setting_t *setting,
             /* Select the source before taking the mutable browser copy. */
             info.path = strdup(settings->paths.path_menu_wallpaper[0] &&
                   string_is_equal(name, MENU_ENUM_LABEL_MENU_WALLPAPER_STR)
-                  ? settings->paths.path_menu_wallpaper : setting->default_value.string);
+                  ? settings->paths.path_menu_wallpaper : setting->data.string);
             info.label         = strdup(name);
             info.type          = type;
             info.directory_ptr = selection;
@@ -13726,7 +13726,7 @@ static void general_write_handler(rarch_setting_t *setting)
          {
             rarch_setting_t *buffer_size_setting = menu_setting_find_enum(MENU_ENUM_LABEL_REWIND_BUFFER_SIZE);
             if (buffer_size_setting)
-               buffer_size_setting->step = (*setting->value.target.unsigned_integer)*1024*1024;
+               buffer_size_setting->data.number.step = (*setting->value.target.unsigned_integer)*1024*1024;
          }
          break;
       case MENU_ENUM_LABEL_CHEAT_MEMORY_SEARCH_SIZE:
@@ -14271,9 +14271,9 @@ static void setting_record_buffer_range(rarch_setting_t *setting)
    {
       setting->min = recording_native_buffer_min(driver->ident);
       setting->max = RECORD_GPU_QUEUE_SLOTS;
-      setting->step = 1;
-      setting->offset_by = (unsigned)setting->min;
-      setting->default_value.unsigned_integer = 4;
+      setting->data.number.step = 1;
+      setting->detail.offset_by = (unsigned)setting->min;
+      setting->data.number.initial.unsigned_integer = 4;
       setting_uint_set(setting, recording_native_buffer_count(driver->ident,
                setting_uint_get(setting)));
    }
@@ -14281,9 +14281,9 @@ static void setting_record_buffer_range(rarch_setting_t *setting)
    {
       setting->min = MIN_VIDEO_RECORD_FIFO_FRAMES;
       setting->max = MAX_VIDEO_RECORD_FIFO_FRAMES;
-      setting->step = 4;
-      setting->offset_by = MIN_VIDEO_RECORD_FIFO_FRAMES;
-      setting->default_value.unsigned_integer = DEFAULT_VIDEO_RECORD_FIFO_FRAMES;
+      setting->data.number.step = 4;
+      setting->detail.offset_by = MIN_VIDEO_RECORD_FIFO_FRAMES;
+      setting->data.number.initial.unsigned_integer = DEFAULT_VIDEO_RECORD_FIFO_FRAMES;
       if (setting_uint_get(setting) < MIN_VIDEO_RECORD_FIFO_FRAMES)
          setting_uint_set(setting, MIN_VIDEO_RECORD_FIFO_FRAMES);
    }
@@ -15188,7 +15188,7 @@ static void settings_list_add_desc(
          s->actions  = settings_actions_intern(&t);
       }
       if (d->offset_by != 0)
-         (*list)[list_info->index - 1].offset_by = d->offset_by;
+         (*list)[list_info->index - 1].detail.offset_by = d->offset_by;
       if (d->desc_flags & SDESC_FLG_HAS_RANGE)
          menu_settings_list_current_add_range(list, list_info,
                d->min, d->max, d->step,
@@ -15618,7 +15618,7 @@ static bool setting_append_list_input_player_options(
                   labels->first_player[i] = (uint16_t)offset;
             }
          }
-         (*list)[list_info->index - 1].bind_type = i + MENU_SETTINGS_BIND_BEGIN;
+         (*list)[list_info->index - 1].detail.bind_type = i + MENU_SETTINGS_BIND_BEGIN;
       }
    }
 
@@ -15740,7 +15740,7 @@ static int directory_action_start_generic(rarch_setting_t *setting)
 
    if (setting->value.target.string)
       strlcpy(setting->value.target.string,
-            setting->default_value.string,
+            setting->data.string,
             setting->size);
    if (setting->actions->change)
       setting->actions->change(setting);
@@ -18134,7 +18134,7 @@ static void settings_build_rewind(
             row->name                = msg_hash_to_str(row->enum_idx);
             row->short_description   = msg_hash_to_str(row->enum_value_idx);
             row->value.target.sizet  = &settings->sizes.rewind_buffer_size;
-            row->default_value.sizet = DEFAULT_REWIND_BUFFER_SIZE;
+            row->data.number.initial.sizet = DEFAULT_REWIND_BUFFER_SIZE;
             row->actions             = &actions;
             menu_settings_list_current_add_range(list, list_info,
                   1024 * 1024, 1024 * 1024 * 1024,
@@ -19770,7 +19770,7 @@ static void settings_build_input(
             SETTINGS_ACTION_SET(read, &(*list)[list_info->index - 1], &general_read_handler)
             SETTINGS_ACTION_SET(change, &(*list)[list_info->index - 1], &general_write_handler)
             SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_android_physical_keyboard)
-            (*list)[list_info->index - 1].default_value.string      = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE);
+            (*list)[list_info->index - 1].data.string      = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE);
          }
       }
 
@@ -19862,7 +19862,7 @@ static void settings_build_input(
                   general_read_handler);
             setting_ok_repr_actions(&(*list)[list_info->index - 1],
                   setting_action_ok_uint, setting_get_string_representation_max_users);
-            (*list)[list_info->index - 1].offset_by = 1;
+            (*list)[list_info->index - 1].detail.offset_by = 1;
             menu_settings_list_current_add_range(list, list_info, 1, 100, 1, true, true);
 #endif
 #ifdef HAVE_SDL3
@@ -20024,7 +20024,7 @@ static void settings_build_recording(
             update_streaming_url_write_handler,
             general_read_handler);
          SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-         (*list)[list_info->index - 1].offset_by = 1;
+         (*list)[list_info->index - 1].detail.offset_by = 1;
          menu_settings_list_current_add_range(list, list_info, 1, 65536, 1, true, true);
 
 
@@ -20112,7 +20112,7 @@ static void settings_build_input_hotkey(
                   input_config_bind_def(0, i),
                   NULL, 0, NULL, 0, 0);
             (*list)[list_info->index - 1].ui_type        = ST_UI_TYPE_BIND_BUTTON;
-            (*list)[list_info->index - 1].bind_type      = i + MENU_SETTINGS_BIND_BEGIN;
+            (*list)[list_info->index - 1].detail.bind_type      = i + MENU_SETTINGS_BIND_BEGIN;
             MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
                   (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_HOTKEY_BIND_BEGIN + i));
          }
@@ -20255,7 +20255,7 @@ ADD_DESC(frame_throttli_desc_2);
             general_read_handler);
       (*list)[list_info->index - 1].ui_type   = ST_UI_TYPE_UINT_COMBOBOX;
       SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-      (*list)[list_info->index - 1].offset_by = 1;
+      (*list)[list_info->index - 1].detail.offset_by = 1;
       SETTINGS_ACTION_SET(change, &(*list)[list_info->index - 1], runahead_change_handler)
       menu_settings_list_current_add_range(list, list_info, 1, MAX_RUNAHEAD_FRAMES, 1, true, true);
 #endif
@@ -20784,8 +20784,8 @@ static void settings_build_menu(
                general_write_handler,
                general_read_handler);
          SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-         (*list)[list_info->index - 1].offset_by = 30;
-         menu_settings_list_current_add_range(list, list_info, (*list)[list_info->index - 1].offset_by, 100, 1, true, true);
+         (*list)[list_info->index - 1].detail.offset_by = 30;
+         menu_settings_list_current_add_range(list, list_info, (*list)[list_info->index - 1].detail.offset_by, 100, 1, true, true);
       }
 
       if (     memcmp(settings->arrays.menu_driver, "glui", 5) == 0
@@ -21367,8 +21367,8 @@ static void settings_build_core_updater(
                   general_read_handler);
             (*list)[list_info->index - 1].ui_type   = ST_UI_TYPE_UINT_COMBOBOX;
             SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-            (*list)[list_info->index - 1].offset_by = 1;
-            menu_settings_list_current_add_range(list, list_info, (*list)[list_info->index - 1].offset_by, 500, 1, true, true);
+            (*list)[list_info->index - 1].detail.offset_by = 1;
+            menu_settings_list_current_add_range(list, list_info, (*list)[list_info->index - 1].detail.offset_by, 500, 1, true, true);
       }
 #endif
 #endif
@@ -21547,7 +21547,7 @@ static void settings_build_netplay(
                NULL,
                NULL);
          SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-         (*list)[list_info->index - 1].offset_by = 1;
+         (*list)[list_info->index - 1].detail.offset_by = 1;
          menu_settings_list_current_add_range(list, list_info, 0, 65535, 1, true, true);
          SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_ALLOW_INPUT);
          SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_ADVANCED);
@@ -21566,7 +21566,7 @@ static void settings_build_netplay(
                NULL,
                NULL);
          SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-         (*list)[list_info->index - 1].offset_by = 1;
+         (*list)[list_info->index - 1].detail.offset_by = 1;
          menu_settings_list_current_add_range(list, list_info, 0, 65535, 1, true, true);
          SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_ALLOW_INPUT);
          SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_ADVANCED);
@@ -22823,10 +22823,10 @@ void menu_setting_free(rarch_setting_t *setting)
    (*&list)[pos].enum_value_idx                   = MSG_UNKNOWN; \
    (*&list)[pos].type                             = ST_NONE; \
    (*&list)[pos].index_offset                     = 0; \
-   (*&list)[pos].offset_by                        = 0; \
-   (*&list)[pos].bind_type                        = 0; \
+   (*&list)[pos].detail.offset_by                        = 0; \
+   (*&list)[pos].detail.bind_type                        = 0; \
    (*&list)[pos].size                             = 0; \
-   (*&list)[pos].step                             = 0.0f; \
+   (*&list)[pos].data.number.step                             = 0.0f; \
    (*&list)[pos].flags                            = 0; \
    (*&list)[pos].free_flags                       = 0; \
    (*&list)[pos].min                              = 0.0; \
@@ -22835,7 +22835,7 @@ void menu_setting_free(rarch_setting_t *setting)
    (*&list)[pos].name                             = NULL; \
    (*&list)[pos].short_description                = NULL; \
    (*&list)[pos].actions                          = &settings_actions_none; \
-   (*&list)[pos].default_value.fraction           = 0.0f; \
+   (*&list)[pos].data.number.initial.fraction           = 0.0f; \
    (*&list)[pos].value.target.fraction            = NULL; \
    (*&list)[pos].cmd_trigger_idx                  = CMD_EVENT_NONE; \
 }
@@ -22962,7 +22962,7 @@ static rarch_setting_t *settings_lazy_get(unsigned k)
          if (sl[i].type == ST_BIND && k - settings_lazy_player_base < MAX_USERS
                && sl[i].name && i <= UINT8_MAX - 2)
          {
-            unsigned id = sl[i].bind_type - MENU_SETTINGS_BIND_BEGIN;
+            unsigned id = sl[i].detail.bind_type - MENU_SETTINGS_BIND_BEGIN;
             uint8_t *rows = settings_bind_rows[k - settings_lazy_player_base];
             if (id < RARCH_FIRST_META_KEY && rows[id])
                rows[id] = (uint8_t)(i + 2);
@@ -24027,30 +24027,30 @@ static void menu_setting_validation_dump(rarch_setting_t *list)
       {
          case ST_BOOL:
             snprintf(dflt, sizeof(dflt), "%d",
-                  s->default_value.boolean ? 1 : 0);
+                  s->data.number.initial.boolean ? 1 : 0);
             break;
          case ST_INT:
             snprintf(dflt, sizeof(dflt), "%d",
-                  s->default_value.integer);
+                  s->data.number.initial.integer);
             break;
          case ST_UINT:
             snprintf(dflt, sizeof(dflt), "%u",
-                  s->default_value.unsigned_integer);
+                  s->data.number.initial.unsigned_integer);
             break;
          case ST_SIZE:
             snprintf(dflt, sizeof(dflt), "%u",
-                  (unsigned)s->default_value.sizet);
+                  (unsigned)s->data.number.initial.sizet);
             break;
          case ST_FLOAT:
             snprintf(dflt, sizeof(dflt), "%.6g",
-                  s->default_value.fraction);
+                  s->data.number.initial.fraction);
             break;
          case ST_PATH:
          case ST_DIR:
          case ST_STRING:
          case ST_STRING_OPTIONS:
             snprintf(dflt, sizeof(dflt), "%s",
-                  s->default_value.string ? s->default_value.string : "");
+                  s->data.string ? s->data.string : "");
             break;
          default:
             break;
@@ -24081,8 +24081,8 @@ static void menu_setting_validation_dump(rarch_setting_t *list)
             (unsigned)s->free_flags,
             (double)s->min,
             (double)s->max,
-            (double)s->step,
-            (int)s->offset_by,
+            (double)((s->flags & SD_FLAG_HAS_RANGE) ? s->data.number.step : 0.0f),
+            (int)(s->type == ST_BIND ? 0 : s->detail.offset_by),
             (int)s->ui_type,
             (int)s->browser_selection_type,
             (int)s->cmd_trigger_idx,
@@ -24190,15 +24190,15 @@ rarch_setting_t *menu_setting_new(void)
             if (mm_tgt <= 3)
                fprintf(stderr, "REFEREE target: %s\n", e->name);
          }
-         if (memcmp(&one->default_value, &e->default_value,
-               sizeof(one->default_value)))
+         if (memcmp(&one->data, &e->data,
+               sizeof(one->data)))
          {
             mm_def++; diff = true;
             if (mm_def <= 3)
                fprintf(stderr, "REFEREE default: %s\n", e->name);
          }
          if (one->min != e->min || one->max != e->max
-               || one->step != e->step)
+               || ((one->flags & SD_FLAG_HAS_RANGE) && one->data.number.step != e->data.number.step))
          {
             mm_rng++; diff = true;
             if (mm_rng <= 20)

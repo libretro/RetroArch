@@ -6931,8 +6931,8 @@ static void lane_bind_settings(void)
    if (!b1 || !b2)
       return;
    CHECK(   b1->index_offset == 0 && b2->index_offset == 1
-         && b1->bind_type - MENU_SETTINGS_BIND_BEGIN == RETRO_DEVICE_ID_JOYPAD_B
-         && b2->bind_type - MENU_SETTINGS_BIND_BEGIN == RETRO_DEVICE_ID_JOYPAD_B,
+         && b1->detail.bind_type - MENU_SETTINGS_BIND_BEGIN == RETRO_DEVICE_ID_JOYPAD_B
+         && b2->detail.bind_type - MENU_SETTINGS_BIND_BEGIN == RETRO_DEVICE_ID_JOYPAD_B,
          "bind settings: a setting does not say whose bind it is and which");
 
    /* what it shows is the bind as it is now */

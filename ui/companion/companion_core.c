@@ -1643,8 +1643,8 @@ unsigned companion_core_shader_sim_res(companion_core_t *core,
             return VIDEO_SCALE_PACK((unsigned)w->min, (unsigned)h->min);
          if (which == COMPANION_SIM_RES_MAX)
             return VIDEO_SCALE_PACK((unsigned)w->max, (unsigned)h->max);
-         return VIDEO_SCALE_PACK(w->default_value.unsigned_integer,
-               h->default_value.unsigned_integer);
+         return VIDEO_SCALE_PACK(w->data.number.initial.unsigned_integer,
+               h->data.number.initial.unsigned_integer);
       }
    }
 #endif

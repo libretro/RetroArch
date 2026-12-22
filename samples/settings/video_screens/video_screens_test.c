@@ -15078,7 +15078,7 @@ static void test_screen_menu_rows_offer_values(void)
       CHECK(row[i]->flags & SD_FLAG_ENFORCE_MAXRANGE);
       CHECK(row[i]->min == 0.0f);
       CHECK(row[i]->max == rows[i].max);
-      CHECK(row[i]->step == rows[i].step);
+      CHECK(row[i]->data.number.step == rows[i].step);
       *row[i]->value.target.unsigned_integer = 77;
       screen_menu_row_value(row[i], s, sizeof(s));
       CHECK(string_is_equal(s, rows[i].shown));

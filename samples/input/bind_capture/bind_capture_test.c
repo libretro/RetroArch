@@ -223,10 +223,10 @@ static int menu_input_key_bind_set_mode_common(struct menu_state *menu_st,
       rarch_setting_t *setting, settings_t *conf)
 {
    state->order    = 0;
-   state->begin    = setting->bind_type;
-   state->last     = setting->bind_type;
+   state->begin    = setting->detail.bind_type;
+   state->last     = setting->detail.bind_type;
    state->out_user = setting->index_offset;
-   state->out_id   = setting->bind_type - MENU_SETTINGS_BIND_BEGIN;
+   state->out_id   = setting->detail.bind_type - MENU_SETTINGS_BIND_BEGIN;
    if (mode == MENU_INPUT_BINDS_CTL_BIND_ALL)
    {
       state->begin  = MENU_SETTINGS_BIND_BEGIN + input_config_bind_order[0];
@@ -303,7 +303,7 @@ static bool bind_start(unsigned user, unsigned id)
    rarch_setting_t setting;
    memset(&setting, 0, sizeof(setting));
    setting.index_offset = user;
-   setting.bind_type    = MENU_SETTINGS_BIND_BEGIN + id;
+   setting.detail.bind_type    = MENU_SETTINGS_BIND_BEGIN + id;
    return menu_input_key_bind_set_mode(MENU_INPUT_BINDS_CTL_BIND_SINGLE,
          &setting) && !bind_step();
 }
@@ -492,7 +492,7 @@ static void test_bind_all(void)
    rarch_setting_t setting;
    reset();
    memset(&setting, 0, sizeof(setting));
-   setting.bind_type = MENU_SETTINGS_BIND_BEGIN;
+   setting.detail.bind_type = MENU_SETTINGS_BIND_BEGIN;
    CHECK(menu_input_key_bind_set_mode(MENU_INPUT_BINDS_CTL_BIND_ALL,
             &setting));
    CHECK(!bind_step());

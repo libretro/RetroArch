@@ -622,7 +622,7 @@ void companion_msetting_range(const rarch_setting_t *setting,
       hi = setting->max;
    *min  = lo;
    *max  = hi;
-   *step = setting->step;
+   *step = setting->data.number.step;
    /* "%.2f" gives two */
    *decimals = is_float ? 3 : 0;
    if (is_float && (fmt = setting->aux.rounding_fraction))

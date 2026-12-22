@@ -1249,7 +1249,7 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
          ? [(NSString *)apple_rt_get_id(application, sel_registerName("alternateIconName")) UTF8String]
          : NULL;
 
-      appicon_setting->default_value.string = first;
+      appicon_setting->data.string = first;
       if (options)
          memcpy(options, first, names.length);
       for (name = first; name < end; name += strlen(name) + 1)
