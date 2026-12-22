@@ -1526,7 +1526,7 @@ static void xmb_test_options_proportions(void)
 static void xmb_test_options_parent_text_focus(void)
 {
    static xmb_handle_t state;
-   xmb_context_row_t row;
+   xmb_context_row_t row[2];
    video_frame_info_t video;
    math_matrix_4x4 matrix;
    unsigned mode, step;
@@ -1542,30 +1542,33 @@ static void xmb_test_options_parent_text_focus(void)
    state.margins_screen_top = 200;
    state.context_active = true;
    state.context_depth = 1;
-   state.context_rows = &row;
+   state.context_rows = row;
    state.context_count = 1;
    state.active_item_factor = 1;
-   row.label = "Options parent title";
-   row.sublabel = row.db_name = "";
-   row.type = FILE_TYPE_PLAIN;
-   expected_caption = row.label;
-   for (mode = 0; mode < 4; mode++)
+   row[0].label = row[1].label = "Options parent title";
+   row[0].sublabel = row[0].db_name = row[1].sublabel = row[1].db_name = "";
+   row[0].type = row[1].type = FILE_TYPE_PLAIN;
+   expected_caption = row[0].label;
+   for (mode = 0; mode < 6; mode++)
    {
-      state.use_ps3_layout = mode < 2;
-      state.context_selection = mode % 2;
+      bool passive = mode % 3 != 0;
+      state.use_ps3_layout = mode < 3;
+      state.context_selection = mode % 3 == 1 ? 1 : 0;
+      state.context_count = mode % 3 == 2 ? 2 : 1;
+      row[0].label = mode % 3 == 2 ? "" : expected_caption;
       for (step = 0; step <= 20; step++)
       {
          float progress = (step <= 10 ? step : 20 - step) * 0.1f;
-         float expected = state.alpha * (mode % 2 ? 0.75f - 0.30f * progress : 1);
+         float expected = state.alpha * (passive ? 0.75f - 0.30f * progress : 1);
          state.context_progress = progress;
          state.context_closing = step > 10;
          if (state.use_ps3_layout)
-            expected *= 1.0f - 0.55f * progress;
+            expected *= 1.0f - (passive ? 1.0f : 0.55f) * progress;
          caption_draws = 0;
          xmb_draw_context_parent(&state, &video, false, NULL, disp_get_ptr(), &matrix);
-         CHECK(caption_draws == 1u && caption_borrowed
-               && fabsf(caption_alpha - expected) < 0.0001f,
-               "Options takes PS3 parent text focus continuously and preserves PSP opacity");
+         CHECK(expected > 0 ? caption_draws == 1u && caption_borrowed
+               && fabsf(caption_alpha - expected) < 0.0001f : caption_draws == 0,
+               "Options hides PS3 neighboring captions above and below, restores them on return and preserves PSP");
       }
    }
    expected_caption = NULL;

@@ -8508,7 +8508,8 @@ static void xmb_draw_context_parent(xmb_handle_t *xmb,
             ? 1.0f : 0.75f - 0.30f * xmb->context_progress);
       /* Options owns text focus; retain the icon's anchor brightness. */
       float text_alpha = alpha * (xmb->use_ps3_layout
-            ? 1.0f - 0.55f * MAX(0.0f, MIN(1.0f, xmb->context_progress)) : 1.0f);
+            ? 1.0f - (i == xmb->context_selection ? 0.55f : 1.0f)
+               * MAX(0.0f, MIN(1.0f, xmb->context_progress)) : 1.0f);
       float width = MAX(0.0f, layout.x - label_x - xmb->font_size);
       bool show_sublabel = i == xmb->context_selection
             && (video_info->menu.flags & VIDEO_MENU_FLAG_SHOW_SUBLABELS)
