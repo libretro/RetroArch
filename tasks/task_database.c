@@ -15,6 +15,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <array/array_storage.h>
 #include <math.h>
 #include <compat/strcasestr.h>
 #include <compat/strl.h>
@@ -22,7 +23,6 @@
 #include <retro_dirent.h>
 #include <string/stdstring.h>
 #include <ctype.h>
-#include <array/rbuf.h>
 #include <lists/dir_list.h>
 #include <memory/mem_stats.h>
 #include <file/file_path.h>
@@ -651,6 +651,7 @@ typedef struct manual_scan_handle
    playlist_dedup_t *flush_dedup;
    logiqx_dat_t *dat_file;
    struct scan_m3u *m3us; /* Paths borrow the scan's stable storage. */
+   struct retro_array_size m3us_size;
    /* The CLEAN pass's buffers, one allocation of three
     * PATH_MAX_LENGTH runs: path scratch, the content folder with its
     * symlinks resolved ("" if that fails or changes nothing) and the
@@ -768,7 +769,7 @@ static void manual_scan_queue_m3u(manual_scan_handle_t *scan, const char *path)
    struct scan_m3u entry;
    entry.path = path;
    entry.counted = false;
-   RBUF_PUSH(scan->m3us, entry);
+   RETRO_ARRAY_APPEND(struct scan_m3u, scan->m3us, scan->m3us_size, entry);
 }
 
 static void increase_content_list_index(manual_scan_handle_t *manual_scan)
@@ -5649,7 +5650,7 @@ static void free_manual_content_scan_handle(manual_scan_handle_t *manual_scan)
       manual_scan->content_list = NULL;
    }
 
-   RBUF_FREE(manual_scan->m3us);
+   RETRO_ARRAY_FREE(manual_scan->m3us, manual_scan->m3us_size);
 
    if (manual_scan->dat_file)
    {
@@ -6920,9 +6921,9 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
                    * file and go to the next one. */
                   RARCH_ERR("[Scanner] Scanning of content unexpectedly failed for \"%s\"\n", content_path);
                   /* Counted here, so not again in the m3u pass. */
-                  if (RBUF_LEN(manual_scan->m3us))
+                  if (manual_scan->m3us_size.count)
                   {
-                     struct scan_m3u *last = RBUF_END(manual_scan->m3us) - 1;
+                     struct scan_m3u *last = &manual_scan->m3us[manual_scan->m3us_size.count - 1];
                      if (string_is_equal(last->path, content_path))
                         last->counted = true;
                   }
@@ -6954,7 +6955,7 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
             manual_scan->status = DATABASE_SCAN_ITERATE_START;
             dbinfo->type   = DATABASE_TYPE_ITERATE;
          }
-         else if (RBUF_LEN(manual_scan->m3us) > 0)
+         else if (manual_scan->m3us_size.count > 0)
             manual_scan->status = MANUAL_SCAN_ITERATE_M3U;
          else
             manual_scan->status = MANUAL_SCAN_END;
@@ -7071,7 +7072,7 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
             {
                /* Check whether we have any M3U files
                 * to process */
-               if (RBUF_LEN(manual_scan->m3us) > 0)
+               if (manual_scan->m3us_size.count > 0)
                   manual_scan->status = MANUAL_SCAN_ITERATE_M3U;
                else
                   manual_scan->status = MANUAL_SCAN_END;
@@ -7240,7 +7241,7 @@ static void task_manual_content_scan_handler(retro_task_t *task)
 
                task_set_title(task, strdup(task_title));
                task_set_progress(task, (manual_scan->m3u_index * 100) /
-                     RBUF_LEN(manual_scan->m3us));
+                     manual_scan->m3us_size.count);
 
                task_database_iterate_m3u(manual_scan, m3u_path,
                      manual_scan->m3us[manual_scan->m3u_index].counted);
@@ -7248,7 +7249,7 @@ static void task_manual_content_scan_handler(retro_task_t *task)
 
             /* Increment M3U file index */
             manual_scan->m3u_index++;
-            if (manual_scan->m3u_index >= RBUF_LEN(manual_scan->m3us))
+            if (manual_scan->m3u_index >= manual_scan->m3us_size.count)
                manual_scan->status = MANUAL_SCAN_END;
          }
          break;

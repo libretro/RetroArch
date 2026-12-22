@@ -357,14 +357,14 @@ static bool autosave_init_console(unsigned console,
       return false;
 
    if (!(list = (autosave_t**)
-      calloc(RBUF_LEN(files->slots),
+      calloc(files->slots_size.count,
             sizeof(*st->list))))
       return false;
 
    st->list = list;
-   st->num  = (unsigned)RBUF_LEN(files->slots);
+   st->num  = (unsigned)files->slots_size.count;
 
-   for (i = 0; i < RBUF_LEN(files->slots); i++)
+   for (i = 0; i < files->slots_size.count; i++)
    {
       retro_ctx_memory_info_t mem_info;
       autosave_t *auto_st = NULL;
@@ -730,7 +730,7 @@ bool event_save_files(bool is_sram_used, bool compress_files,
       return false;
    for (console = 0; console < save_console_end(); console++)
       if ((files = save_console_files(console)) && *files)
-         for (i = 0; i < RBUF_LEN((*files)->slots); i++)
+         for (i = 0; i < (*files)->slots_size.count; i++)
             if (!content_save_ram_file(console, i, compress_files))
                ret = false;
    return ret;
@@ -746,7 +746,7 @@ bool event_load_save_files_console(unsigned console,
    if (!files || !*files || is_sram_load_disabled)
       return false;
 
-   for (i = 0; i < RBUF_LEN((*files)->slots); i++)
+   for (i = 0; i < (*files)->slots_size.count; i++)
       ret |= content_load_ram_file(console, i);
 
    return ret;
@@ -800,7 +800,7 @@ bool content_savefile_is_live(const char *path)
 
    for (console = 0; console < save_console_end(); console++)
       if ((files = save_console_files(console)) && *files)
-         for (i = 0; i < RBUF_LEN((*files)->slots); i++)
+         for (i = 0; i < (*files)->slots_size.count; i++)
             if (string_is_equal_noncase(savefile_list_path(*files, i), path))
                return true;
 
@@ -858,7 +858,7 @@ void save_console_free(struct save_console *save)
 size_t savefile_count_console(unsigned console)
 {
    struct savefile_list **files = save_console_files(console);
-   return files && *files ? RBUF_LEN((*files)->slots) : 0;
+   return files && *files ? (*files)->slots_size.count : 0;
 }
 
 unsigned savefile_memory_type(unsigned console, size_t index)

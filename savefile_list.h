@@ -17,10 +17,10 @@
 #ifndef RARCH_SAVEFILE_LIST_H
 #define RARCH_SAVEFILE_LIST_H
 
+#include <array/array_storage.h>
 #include <stdint.h>
 #include <string.h>
 #include <boolean.h>
-#include <array/rbuf.h>
 
 struct savefile_slot
 {
@@ -31,7 +31,9 @@ struct savefile_slot
 struct savefile_list
 {
    struct savefile_slot *slots;
+   struct retro_array_size slots_size;
    char *paths;
+   struct retro_array_size paths_size;
 };
 
 static bool savefile_list_append(struct savefile_list *list,
@@ -41,19 +43,19 @@ static bool savefile_list_append(struct savefile_list *list,
    size_t start, count, bytes;
    if (!list || !path)
       return false;
-   start = RBUF_LEN(list->paths);
-   count = RBUF_LEN(list->slots);
+   start = list->paths_size.count;
+   count = list->slots_size.count;
    bytes = strlen(path) + 1;
-   if (bytes > MIN(SIZE_MAX / 4, UINT32_MAX) - start ||
-         count >= SIZE_MAX / 4 / sizeof(slot))
+   if (bytes > UINT32_MAX - start || bytes > SIZE_MAX - start ||
+         count >= SIZE_MAX / sizeof(slot))
       return false;
-   if (!RBUF_TRYFIT(list->slots, count + 1) ||
-         RBUF_RESIZE(list->paths, start + bytes) != start + bytes)
+   if (!RETRO_ARRAY_RESERVE(struct savefile_slot, list->slots, list->slots_size, count + 1) ||
+         RETRO_ARRAY_RESIZE(char, list->paths, list->paths_size, start + bytes) != start + bytes)
       return false;
    slot.type   = type;
    slot.offset = (uint32_t)start;
    memcpy(list->paths + start, path, bytes);
-   RBUF_PUSH(list->slots, slot);
+   list->slots[list->slots_size.count++] = slot;
    return true;
 }
 
@@ -66,8 +68,8 @@ static void savefile_list_free(struct savefile_list *list)
 {
    if (list)
    {
-      RBUF_FREE(list->slots);
-      RBUF_FREE(list->paths);
+      RETRO_ARRAY_FREE(list->slots, list->slots_size);
+      RETRO_ARRAY_FREE(list->paths, list->paths_size);
       free(list);
    }
 }

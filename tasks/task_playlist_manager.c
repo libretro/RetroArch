@@ -15,6 +15,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <array/array_storage.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -22,7 +23,6 @@
 #include <ctype.h>
 
 #include <string/stdstring.h>
-#include <array/rbuf.h>
 #include <file/file_path.h>
 #include <formats/rm3u.h>
 #include <formats/rm3u_stream.h>
@@ -52,6 +52,7 @@ enum pl_manager_status
 typedef struct pl_manager_handle
 {
    char *m3u_paths; /* NUL-terminated paths consumed in discovery order. */
+   struct retro_array_size m3u_paths_size;
    size_t m3u_count, m3u_pos;
    char *playlist_name;
    playlist_t *playlist;
@@ -161,7 +162,7 @@ static void free_pl_manager_handle(pl_manager_handle_t *pl_manager)
    if (!pl_manager)
       return;
 
-   RBUF_FREE(pl_manager->m3u_paths);
+   RETRO_ARRAY_FREE(pl_manager->m3u_paths, pl_manager->m3u_paths_size);
 
    /* A parse abandoned part way - the task was cancelled while the
     * playlist was still being read - owns both the handle and the
@@ -742,11 +743,12 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
                 * M3U list for later processing */
                if (entry && rm3u_is_m3u_filestream(entry->path))
                {
-                  size_t used = RBUF_LEN(pl_manager->m3u_paths);
+                  size_t used = pl_manager->m3u_paths_size.count;
                   size_t len  = strlen(entry->path) + 1;
                   /* Deleting playlist entries later can invalidate their paths. */
-                  if (len <= SIZE_MAX / 4 - used &&
-                        RBUF_RESIZE(pl_manager->m3u_paths, used + len) == used + len)
+                  if (len <= SIZE_MAX - used &&
+                        RETRO_ARRAY_RESIZE(char, pl_manager->m3u_paths,
+                           pl_manager->m3u_paths_size, used + len) == used + len)
                   {
                      memcpy(pl_manager->m3u_paths + used, entry->path, len);
                      pl_manager->m3u_count++;

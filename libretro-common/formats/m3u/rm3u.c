@@ -37,12 +37,12 @@
  */
 
 #include <retro_posix_source.h>
+#include <array/array_storage.h>
 
 #include <retro_miscellaneous.h>
 
 #include <string/stdstring.h>
 #include <file/file_path.h>
-#include <array/rbuf.h>
 
 #include <formats/rm3u.h>
 
@@ -65,6 +65,7 @@ struct rm3u
 {
    char *path;
    rm3u_entry_t *entries;
+   struct retro_array_size entries_size;
 };
 
 /* File Initialisation / De-Initialisation */
@@ -231,7 +232,7 @@ rm3u_t *rm3u_init(const char *path)
       return NULL;
 
    /* Create rm3u_t object */
-   if (!(m3u = (rm3u_t*)malloc(sizeof(*m3u))))
+   if (!(m3u = (rm3u_t*)calloc(1, sizeof(*m3u))))
       return NULL;
 
    /* Initialise members */
@@ -284,13 +285,13 @@ void rm3u_free(rm3u_t *m3u)
    /* Free entries */
    if (m3u->entries)
    {
-      for (i = 0; i < RBUF_LEN(m3u->entries); i++)
+      for (i = 0; i < m3u->entries_size.count; i++)
       {
          rm3u_entry_t *entry = &m3u->entries[i];
          rm3u_free_entry(entry);
       }
 
-      RBUF_FREE(m3u->entries);
+      RETRO_ARRAY_FREE(m3u->entries, m3u->entries_size);
    }
 
    free(m3u);
@@ -313,7 +314,7 @@ size_t rm3u_get_size(rm3u_t *m3u)
    if (!m3u)
       return 0;
 
-   return RBUF_LEN(m3u->entries);
+   return m3u->entries_size.count;
 }
 
 /* Fetches specified M3U file entry
@@ -324,7 +325,7 @@ bool rm3u_get_entry(
 {
    if (!m3u ||
        !entry ||
-       (idx >= RBUF_LEN(m3u->entries)))
+       (idx >= m3u->entries_size.count))
       return false;
 
    *entry = &m3u->entries[idx];
@@ -354,14 +355,15 @@ bool rm3u_add_entry(
       return false;
 
    /* Get current number of file entries */
-   num_entries = RBUF_LEN(m3u->entries);
+   num_entries = m3u->entries_size.count;
 
    /* Attempt to allocate memory for new entry */
-   if (!RBUF_TRYFIT(m3u->entries, num_entries + 1))
+   if (!RETRO_ARRAY_RESERVE(rm3u_entry_t, m3u->entries,
+            m3u->entries_size, num_entries + 1))
       return false;
 
    /* Allocation successful - increment array size */
-   RBUF_RESIZE(m3u->entries, num_entries + 1);
+   m3u->entries_size.count++;
 
    /* Fetch entry at end of list, and zero-initialise
     * members */
@@ -407,13 +409,13 @@ void rm3u_clear(rm3u_t *m3u)
 
    if (m3u->entries)
    {
-      for (i = 0; i < RBUF_LEN(m3u->entries); i++)
+      for (i = 0; i < m3u->entries_size.count; i++)
       {
          rm3u_entry_t *entry = &m3u->entries[i];
          rm3u_free_entry(entry);
       }
 
-      RBUF_FREE(m3u->entries);
+      RETRO_ARRAY_FREE(m3u->entries, m3u->entries_size);
    }
 }
 
@@ -457,7 +459,7 @@ char *rm3u_dump(rm3u_t *m3u,
       fill_pathname_basedir(base_dir, m3u->path, sizeof(base_dir));
 
    /* Loop over entries */
-   for (i = 0; i < RBUF_LEN(m3u->entries); i++)
+   for (i = 0; i < m3u->entries_size.count; i++)
    {
       rm3u_entry_t *entry = &m3u->entries[i];
       char entry_path[PATH_MAX_LENGTH];
@@ -583,7 +585,7 @@ void rm3u_qsort(rm3u_t *m3u)
    if (!m3u)
       return;
 
-   num_entries = RBUF_LEN(m3u->entries);
+   num_entries = m3u->entries_size.count;
 
    if (num_entries < 2)
       return;

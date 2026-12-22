@@ -15,6 +15,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <array/array_storage.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -60,7 +61,6 @@
 #include <string/stdstring.h>
 #include <lists/dir_list.h>
 #include <vfs/vfs_implementation.h>
-#include <array/rbuf.h>
 #include "../msg_hash_lbl_str.h"
 #include "../gfx/video_driver.h"
 
@@ -226,7 +226,7 @@ static void content_file_override_free(
    if (!p_content->content_override_list)
       return;
 
-   for (i = 0; i < RBUF_LEN(p_content->content_override_list); i++)
+   for (i = 0; i < p_content->content_override_list_size.count; i++)
    {
       content_file_override_t *override =
             &p_content->content_override_list[i];
@@ -234,7 +234,7 @@ static void content_file_override_free(
          free(override->ext);
    }
 
-   RBUF_FREE(p_content->content_override_list);
+   RETRO_ARRAY_FREE(p_content->content_override_list, p_content->content_override_list_size);
 }
 
 /* Returns true if an override for content files
@@ -249,7 +249,7 @@ static bool content_file_override_get_ext(
 
    if (p_content && (ext && *ext))
    {
-      if ((num_overrides = RBUF_LEN(p_content->content_override_list)) >= 1)
+      if ((num_overrides = p_content->content_override_list_size.count) >= 1)
       {
          for (i = 0; i < num_overrides; i++)
          {
@@ -309,13 +309,12 @@ bool content_file_override_set(
             if (!content_file_override_get_ext(p_content, ext, NULL))
             {
                /* Add current override to the list */
-               num_entries = RBUF_LEN(p_content->content_override_list);
-               if (!RBUF_TRYFIT(p_content->content_override_list,
-                     num_entries + 1))
+               num_entries = p_content->content_override_list_size.count;
+               if (!RETRO_ARRAY_RESERVE(content_file_override_t, p_content->content_override_list,
+            p_content->content_override_list_size, num_entries + 1))
                   return false;
 
-               RBUF_RESIZE(p_content->content_override_list,
-                     num_entries + 1);
+               p_content->content_override_list_size.count++;
 
                RARCH_LOG("[Content Override] File Extension: '%3s' - need_fullpath: %s, persistent_data: %s\n",
                      ext, overrides[i].need_fullpath ? "TRUE" : "FALSE",

@@ -464,8 +464,7 @@ bool file_watch_poll(file_watch_t *watch)
 
 #include <windows.h>
 
-#include <array/rbuf.h>
-
+#include <array/array_storage.h>
 #include <encodings/utf.h>
 
 /* Windows watches directories, not files, so the watched paths are
@@ -488,6 +487,7 @@ typedef struct file_watch_dir
    OVERLAPPED ovl;
    char *buf;                  /* notification buffer, heap-owned */
    char *names;                /* packed NUL-terminated basenames */
+   struct retro_array_size names_size;
 } file_watch_dir_t;
 
 struct file_watch
@@ -568,7 +568,7 @@ void file_watch_free(file_watch_t *watch)
             CloseHandle(d->evt);
          if (d->buf)
             free(d->buf);
-         RBUF_FREE(d->names);
+         RETRO_ARRAY_FREE(d->names, d->names_size);
          if (d->dir_path)
             free(d->dir_path);
       }
@@ -647,11 +647,10 @@ file_watch_t *file_watch_new_iter(size_t count, file_watch_next_path_t next,
          watch->dir_count++;
       }
 
-      used = RBUF_LEN(d->names);
+      used = d->names_size.count;
       len  = strlen(base) + 1;
-      /* Leave room for the buffer header and geometric growth. */
-      if (len <= SIZE_MAX / 4 - used &&
-            RBUF_RESIZE(d->names, used + len) == used + len)
+      if (len <= SIZE_MAX - used &&
+            RETRO_ARRAY_RESIZE(char, d->names, d->names_size, used + len) == used + len)
          memcpy(d->names + used, base, len);
    }
 
@@ -772,7 +771,7 @@ bool file_watch_poll(file_watch_t *watch)
                   {
                      size_t pos = 0;
                      name_utf8[len] = '\0';
-                     while (pos < RBUF_LEN(d->names))
+                     while (pos < d->names_size.count)
                      {
                         const char *name = d->names + pos;
                         if (string_is_equal_noncase(name, name_utf8))

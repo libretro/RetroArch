@@ -94,7 +94,7 @@ static bool content_savefile_is_live(const char *path)
 
    for (console = 0; console < save_console_end(); console++)
       if ((files = save_console_files(console)) && *files)
-         for (i = 0; i < RBUF_LEN((*files)->slots); i++)
+         for (i = 0; i < (*files)->slots_size.count; i++)
             if (string_is_equal_noncase(savefile_list_path(*files, i), path))
                return true;
 

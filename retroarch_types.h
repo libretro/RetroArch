@@ -1,6 +1,7 @@
 #ifndef _RETROARCH_TYPES_H
 #define _RETROARCH_TYPES_H
 
+#include <array/array_storage.h>
 #include <boolean.h>
 #include <retro_inline.h>
 #include <retro_common_api.h>
@@ -296,6 +297,7 @@ typedef struct content_state
    char *pending_subsystem_roms[RARCH_MAX_SUBSYSTEM_ROMS];
 
    content_file_override_t *content_override_list;
+   struct retro_array_size content_override_list_size;
    content_file_list_t *content_list;
 
    int pending_subsystem_rom_num;
