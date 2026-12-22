@@ -3076,13 +3076,11 @@ static void menu_tiles_viewport(video_frame_info_t *info, bool begin)
    gfx_display_t *disp = disp_get_ptr();
    video_driver_state_t *video = video_state_get_ptr();
    if (!begin)
-   {
-      gfx_display_flush_batch(disp);
-      if (disp->dispctx->blend_end) disp->dispctx->blend_end(info->userdata);
-   }
+      gfx_display_blend_end(disp->dispctx, info->userdata);
    if (video->current_video && video->current_video->set_viewport)
       video->current_video->set_viewport(video->data, info->dims, begin, !begin);
-   if (begin && disp->dispctx->blend_begin) disp->dispctx->blend_begin(info->userdata);
+   if (begin)
+      gfx_display_blend_begin(disp->dispctx, info->userdata);
 }
 
 typedef struct menu_tile_icons

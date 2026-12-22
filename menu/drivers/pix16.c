@@ -13039,11 +13039,11 @@ static void pix16_preview_frame(const pix16_media_view_t *view,
    retro_atomic_store_release_int(&image.status, GFX_THUMBNAIL_STATUS_AVAILABLE);
    if (video->current_video && video->current_video->set_viewport)
       video->current_video->set_viewport(video->data, dims, true, false);
-   if (display->dispctx->blend_begin) display->dispctx->blend_begin(info->userdata);
+   gfx_display_blend_begin(display->dispctx, info->userdata);
    gfx_display_draw_quad(display, info->userdata, dims, (int)x, (int)y, box, dims, black, NULL);
    gfx_thumbnail_draw(info->userdata, dims, &image, x, y, box,
          GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
-   if (display->dispctx->blend_end) display->dispctx->blend_end(info->userdata);
+   gfx_display_blend_end(display->dispctx, info->userdata);
    if (video->current_video && video->current_video->set_viewport)
       video->current_video->set_viewport(video->data, dims, false, true);
 }
@@ -13075,7 +13075,7 @@ static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info,
    if (!display->dispctx) return true;
    if (video->current_video && video->current_video->set_viewport)
       video->current_video->set_viewport(video->data, dims, true, false);
-   if (display->dispctx->blend_begin) display->dispctx->blend_begin(info->userdata);
+   gfx_display_blend_begin(display->dispctx, info->userdata);
    pix16_media_quad(display, info->userdata, dims, 0, h, 0.0f);
    bars = !pix->media.view.statusbars_hidden;
    bar = bars ? h / 20 : 0;
@@ -13105,7 +13105,7 @@ static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info,
                false, 0.0f, false);
    }
    menu_media_controls_draw(&pix->media, display, info->userdata, dims, font);
-   if (display->dispctx->blend_end) display->dispctx->blend_end(info->userdata);
+   gfx_display_blend_end(display->dispctx, info->userdata);
    if (video->current_video && video->current_video->set_viewport)
       video->current_video->set_viewport(video->data, dims, false, true);
    return true;

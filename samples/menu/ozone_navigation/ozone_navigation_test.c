@@ -671,6 +671,35 @@ static void check_glyph_quad(gfx_display_ctx_draw_t *draw, void *data, unsigned 
    (*quads)++;
 }
 
+static void check_thumbnail_blending(void)
+{
+   gfx_display_t *display = disp_get_ptr();
+   gfx_display_ctx_driver_t *saved = display->dispctx;
+   gfx_display_ctx_driver_t ctx = {0};
+   gfx_thumbnail_t thumb = {0};
+   unsigned dims = VIDEO_SCALE_PACK(640, 480);
+   unsigned quads = 0;
+   ctx.draw = check_glyph_quad;
+   ctx.blend_begin = ctx.blend_end = check_glyph_blend;
+   display->dispctx = &ctx;
+   thumb.status = GFX_THUMBNAIL_STATUS_AVAILABLE;
+   thumb.texture = 1;
+   thumb.alpha = 1.0f;
+   thumb.dims = VIDEO_SCALE_PACK(48, 48);
+   gfx_display_blend_begin(&ctx, &quads);
+   glyph_blend_changes = 0;
+   gfx_thumbnail_draw_rounded(&quads, dims, &thumb, 0, 0, thumb.dims, 4);
+   CHECK(display->blend_on && !glyph_blend_changes,
+         "tile thumbnail leaves blending active for the next icon");
+   gfx_display_blend_end(&ctx, &quads);
+   glyph_blend_changes = 0;
+   gfx_thumbnail_draw(&quads, dims, &thumb, 0, 0, thumb.dims,
+         GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
+   CHECK(!display->blend_on && glyph_blend_changes == 2 && quads >= 2,
+         "standalone thumbnail balances its blend group");
+   display->dispctx = saved;
+}
+
 static void check_face_glyphs(ozone_handle_t *ozone)
 {
    static const enum menu_action actions[] = {
@@ -913,6 +942,7 @@ static void check_button_icons(ozone_handle_t *ozone)
    menu->legend_keyboard = menu->legend_pointer = false;
    menu->legend_family = MENU_BUTTONS_PLAYSTATION;
    footer_width_calls = 0;
+   check_thumbnail_blending();
    check_face_glyphs(ozone);
    input_autoconf_bind_edit(0, left)->joykey = 42;
    input_config_bind_edit(0, search)->joykey = 42;

@@ -4327,6 +4327,7 @@ static void gfx_thumbnail_draw_internal(
       unsigned thumb_aspect = (unsigned)retro_atomic_load_acquire_int(
             &thumbnail->display_aspect);
       uint8_t thumb_flags = thumbnail->flags;
+      bool own_blend = !p_disp->blend_on;
       float thumbnail_alpha = opaque ? 1.0f : thumbnail->alpha * alpha;
       static const float white[16] = COLOR_HEX_TO_FLOAT(0xffffff, 1.0f);
       float tint[16];
@@ -4346,7 +4347,9 @@ static void gfx_thumbnail_draw_internal(
             y += view->pan_y * (draw_height - height) * 0.5f;
       }
 
-      gfx_display_blend_begin(dispctx, userdata);
+      /* Tile grids and XMB already blend the surrounding icons. */
+      if (own_blend)
+         gfx_display_blend_begin(dispctx, userdata);
 
       /* Configure draw object
        * > Note: Colour, width/height and position must
@@ -4518,7 +4521,8 @@ static void gfx_thumbnail_draw_internal(
          gfx_display_draw(dispctx, &draw, userdata, video_dims);
       }
 
-      gfx_display_blend_end(dispctx, userdata);
+      if (own_blend)
+         gfx_display_blend_end(dispctx, userdata);
    }
 }
 
