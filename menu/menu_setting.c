@@ -23020,6 +23020,16 @@ static const setting_desc_t *settings_master_find(enum msg_hash_enums e)
 }
 #endif /* RETROARCH_VALIDATION_DUMPS */
 
+static INLINE void settings_lazy_key_init(settings_lazy_key_t *key,
+      unsigned builder, unsigned id, const char *name)
+{
+   key->id = id < MSG_LAST ? (uint16_t)id : MSG_UNKNOWN;
+   key->builder = (uint8_t)builder;
+   key->named = name != NULL;
+   if (name)
+      key->hash = settings_lazy_hash_shared(name);
+}
+
 static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
 {
    rarch_setting_info_t info = {0, 32, NULL};
@@ -23058,11 +23068,24 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
    for (k = 0; k < ARRAY_SIZE(settings_build_registry); k++)
    {
       int i = info.index;
-      setting_append_list(settings, k, list, &info, MENU_ENUM_LABEL_MAIN_MENU_STR);
-      total += info.index - i;
+      unsigned rows;
+#ifndef RETROARCH_VALIDATION_DUMPS
+      const settings_build_entry_t *group = &settings_build_registry[k];
+      /* settings_build_desc_group emits one group and one subgroup,
+       * each with an end marker. Only the group title and descriptors
+       * participate in lookup. Validation dumps still need every row. */
+      if (!group->build)
+         rows = group->count + 4;
+      else
+#endif
+      {
+         setting_append_list(settings, k, list, &info, MENU_ENUM_LABEL_MAIN_MENU_STR);
+         rows = info.index - i;
+      }
+      total += rows;
       settings_lazy_bounds[k] = (uint16_t)total;
 
-      if (count + (info.index - i) > capacity)
+      if (count + rows > capacity)
       {
          settings_lazy_key_t *grown;
          capacity = total * 2;
@@ -23074,19 +23097,25 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
          }
          keys = grown;
       }
+#ifndef RETROARCH_VALIDATION_DUMPS
+      if (!group->build)
+      {
+         unsigned j;
+         settings_lazy_key_init(&keys[count++], k, group->idx_label,
+               msg_hash_to_str((enum msg_hash_enums)group->value_label));
+         for (j = 0; j < group->count; j++)
+         {
+            enum msg_hash_enums id = (enum msg_hash_enums)group->rows[j].name_enum;
+            settings_lazy_key_init(&keys[count++], k, id, msg_hash_to_str(id));
+         }
+         continue;
+      }
+#endif
       for (; i < info.index; i++)
       {
          const rarch_setting_t *row = *list + i;
-         settings_lazy_key_t *key;
-         if (row->type > ST_GROUP)
-            continue;
-         key = &keys[count++];
-         key->id = (unsigned)row->enum_idx < MSG_LAST
-               ? (uint16_t)row->enum_idx : MSG_UNKNOWN;
-         key->builder = (uint8_t)k;
-         key->named = row->name != NULL;
-         if (key->named)
-            key->hash = settings_lazy_hash_shared(row->name);
+         if (row->type <= ST_GROUP)
+            settings_lazy_key_init(&keys[count++], k, row->enum_idx, row->name);
       }
 #ifndef RETROARCH_VALIDATION_DUMPS
       /* Names may share a block. Release only after the entire group
