@@ -11363,6 +11363,12 @@ static uint8_t          settings_lazy_shift[SETTINGS_LIST_CAPACITY];
 #ifndef RETROARCH_VALIDATION_DUMPS
 static unsigned         settings_lazy_player_base;
 static unsigned         settings_lazy_player_rows;
+/* All players share the same bind suffixes. A row byte is zero for a
+ * hidden bind, one until built, then the stable row offset plus two. */
+static uint8_t settings_bind_rows[MAX_USERS][RARCH_FIRST_META_KEY];
+#define SETTINGS_BIND_SLOTS 128
+typedef char settings_bind_limit[(RARCH_FIRST_META_KEY < SETTINGS_BIND_SLOTS) ? 1 : -1];
+static uint8_t settings_bind_ids[SETTINGS_BIND_SLOTS];
 static unsigned         settings_lazy_screen_base;
 #endif
 static unsigned         settings_lazy_nbuilders;
@@ -11638,6 +11644,54 @@ static VIDEO_NOINLINE rarch_setting_t *settings_lazy_find_name(
    return NULL;
 }
 
+#ifndef RETROARCH_VALIDATION_DUMPS
+static VIDEO_NOINLINE rarch_setting_t *settings_find_bind(const char *label)
+{
+   const char *suffix = label + 1;
+   unsigned player = 0, slot;
+   if (*suffix < '1' || *suffix > '9')
+      return NULL;
+   do
+   {
+      player = player * 10 + (*suffix++ - '0');
+      if (player > MAX_USERS)
+         return NULL;
+   } while (*suffix >= '0' && *suffix <= '9');
+   if (*suffix++ != '_')
+      return NULL;
+   slot = settings_lazy_hash(suffix) & (SETTINGS_BIND_SLOTS - 1);
+   while (settings_bind_ids[slot])
+   {
+      unsigned id = settings_bind_ids[slot] - 1;
+      uint8_t *row = &settings_bind_rows[player - 1][id];
+      if (*row > 1)
+      {
+         rarch_setting_t *it = settings_lazy_lists[settings_lazy_player_base + player - 1]
+               + (*row - 2);
+         if (string_is_equal(label, it->name))
+            return it;
+      }
+      else if (*row && string_is_equal(suffix, INPUT_CONFIG_BIND_MAP_GET(id)->base))
+      {
+         rarch_setting_t *sl = settings_lazy_get(settings_lazy_player_base + player - 1);
+         if (!sl)
+            return NULL;
+         if (*row > 1)
+         {
+            sl += *row - 2;
+            return string_is_equal(label, sl->name) ? sl : NULL;
+         }
+         for (; sl->type != ST_NONE; sl++)
+            if (sl->type == ST_BIND && sl->name && string_is_equal(label, sl->name))
+               return sl;
+         return NULL;
+      }
+      slot = (slot + 1) & (SETTINGS_BIND_SLOTS - 1);
+   }
+   return NULL;
+}
+#endif
+
 /**
  * menu_setting_find:
  * @label              : name of setting to search for
@@ -11648,6 +11702,7 @@ static VIDEO_NOINLINE rarch_setting_t *settings_lazy_find_name(
  **/
 rarch_setting_t *menu_setting_find(const char *label)
 {
+   rarch_setting_t *setting;
    uint32_t h;
    const uint16_t *bucket;
    unsigned pos, end;
@@ -11655,23 +11710,28 @@ rarch_setting_t *menu_setting_find(const char *label)
    if (!label || !settings_lazy_names)
       return NULL;
 
+#ifndef RETROARCH_VALIDATION_DUMPS
+   if (*label == 'p' && (setting = settings_find_bind(label)))
+      goto found;
+#endif
    h      = settings_lazy_fingerprint(settings_lazy_hash(label));
    bucket = settings_lazy_offsets + (h & 255);
    end    = bucket[1];
    for (pos = bucket[0]; pos < end; pos++)
    {
-      rarch_setting_t *setting;
       if (settings_lazy_tags[pos] != (h >> 24))
          continue;
-      if (!(setting = settings_lazy_find_name(label, h, settings_lazy_names + pos)))
-         continue;
-      if (!setting->short_description || !*setting->short_description)
-         return NULL;
-      if (setting->actions->read)
-         setting->actions->read(setting);
-      return setting;
+      if ((setting = settings_lazy_find_name(label, h, settings_lazy_names + pos)))
+         goto found;
    }
    return NULL;
+
+found:
+   if (!setting->short_description || !*setting->short_description)
+      return NULL;
+   if (setting->actions->read)
+      setting->actions->read(setting);
+   return setting;
 }
 
 static VIDEO_NOINLINE rarch_setting_t *settings_lazy_scan_enum(
@@ -15464,7 +15524,7 @@ static bool setting_append_list_input_player_options(
 #endif
    }
 
-   /* Binding keys are hashed directly during startup. */
+   /* The lookup index shares binding suffixes across players. */
    if (block)
    {
       bool input_descriptor_label_show   = settings->bools.input_descriptor_label_show
@@ -22898,6 +22958,16 @@ static rarch_setting_t *settings_lazy_get(unsigned k)
       {
          unsigned slot;
          i--;
+#ifndef RETROARCH_VALIDATION_DUMPS
+         if (sl[i].type == ST_BIND && k - settings_lazy_player_base < MAX_USERS
+               && sl[i].name && i <= UINT8_MAX - 2)
+         {
+            unsigned id = sl[i].bind_type - MENU_SETTINGS_BIND_BEGIN;
+            uint8_t *rows = settings_bind_rows[k - settings_lazy_player_base];
+            if (id < RARCH_FIRST_META_KEY && rows[id])
+               rows[id] = (uint8_t)(i + 2);
+         }
+#endif
          slot = (unsigned)sl[i].enum_idx - settings_lazy_enum_base;
          if (sl[i].type > ST_GROUP || slot >= settings_lazy_enum_count)
             continue;
@@ -23617,42 +23687,18 @@ static settings_lazy_key_t *settings_index_screen(settings_lazy_key_t *keys,
    return keys;
 }
 
-/* Hash pN_ and the map's static base as a single name. The hash consumes
- * pairs of bytes, so an odd prefix shares a pair with the first byte
- * of the nonempty base. */
-static settings_lazy_key_t *settings_index_binds(settings_lazy_key_t *keys,
-      unsigned user, const char *number, bool hide_unbound,
-      unsigned *total)
+/* Index the static suffixes once, independent of player number. */
+static void settings_index_binds(void)
 {
-   const rarch_system_info_t *sys = &runloop_state_get_ptr()->system;
-   unsigned j;
-   uint32_t h = 5381u * 2654435761u + (('p' << 8) | (uint8_t)*number++);
-   bool odd;
-
-   while (number[0] && number[1])
+   unsigned i;
+   memset(settings_bind_ids, 0, sizeof(settings_bind_ids));
+   for (i = 0; i < RARCH_FIRST_META_KEY; i++)
    {
-      h = h * 2654435761u + (((uint32_t)number[0] << 8) | number[1]);
-      number += 2;
+      unsigned slot = settings_lazy_hash(INPUT_CONFIG_BIND_MAP_GET(i)->base) & (SETTINGS_BIND_SLOTS - 1);
+      while (settings_bind_ids[slot])
+         slot = (slot + 1) & (SETTINGS_BIND_SLOTS - 1);
+      settings_bind_ids[slot] = (uint8_t)(i + 1);
    }
-   odd = !*number;
-   if (!odd)
-      h = h * 2654435761u + (((uint32_t)*number << 8) | '_');
-   for (j = 0; j < RARCH_FIRST_META_KEY; j++)
-   {
-      unsigned i = j < RARCH_ANALOG_BIND_LIST_END ? input_config_bind_order[j] : j;
-      const char *base = INPUT_CONFIG_BIND_MAP_GET(i)->base;
-      uint32_t hash = h;
-      if (hide_unbound && i < RARCH_LIGHTGUN_BIND_LIST_END
-            && string_is_empty(sys->input_desc_btn[user][i]))
-      {
-         (*total)--;
-         continue;
-      }
-      if (odd)
-         hash = hash * 2654435761u + (('_' << 8) | (uint8_t)*base++);
-      settings_lazy_key_hash(--keys, MSG_UNKNOWN, settings_lazy_hash_tail(hash, base));
-   }
-   return keys;
 }
 
 static settings_lazy_key_t *settings_index_players(settings_lazy_key_t *keys,
@@ -23663,6 +23709,8 @@ static settings_lazy_key_t *settings_index_players(settings_lazy_key_t *keys,
    bool hide = settings->bools.input_descriptor_hide_unbound
          && settings->bools.input_descriptor_label_show
          && core_has_set_input_descriptor();
+   settings_index_binds();
+   memset(settings_bind_rows, 1, sizeof(settings_bind_rows));
    for (user = 0; user < MAX_USERS; user++)
    {
       int j;
@@ -23684,7 +23732,16 @@ static settings_lazy_key_t *settings_index_players(settings_lazy_key_t *keys,
             settings_lazy_key_id(--keys, (uint16_t)(id | SETTINGS_KEY_UNNAMED));
       }
       *total += span + RARCH_FIRST_META_KEY;
-      keys = settings_index_binds(keys, user, number, hide, total);
+      if (hide)
+      {
+         const rarch_system_info_t *sys = &runloop_state_get_ptr()->system;
+         for (j = 0; j < RARCH_LIGHTGUN_BIND_LIST_END; j++)
+            if (string_is_empty(sys->input_desc_btn[user][j]))
+            {
+               settings_bind_rows[user][j] = 0;
+               (*total)--;
+            }
+      }
       bounds[user] = (unsigned)(end - keys);
       settings_lazy_bounds[settings_lazy_player_base + user] = (uint16_t)*total;
    }
@@ -23754,7 +23811,7 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
 #ifndef RETROARCH_VALIDATION_DUMPS
          rows += deferred.total;
          if (group->build == settings_build_players)
-            rows = MAX_USERS * (info.index + RARCH_FIRST_META_KEY);
+            rows = MAX_USERS * info.index;
 #endif
       }
       /* Leave the active builder intact until all its names have been
