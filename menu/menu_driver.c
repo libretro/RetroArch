@@ -11379,7 +11379,7 @@ bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown
    int64_t len = 0;
    bool ok;
 
-   if (!shown || !*shown || !*root || drop->files.size != 1 || !entry
+   if (!shown || !*shown || !*root || drop->count != 1 || !entry
          || !entry->content_img[0] || strpbrk(entry->content_img, "/\\")
          || string_is_equal(shown, entry->content_path)
          || image_texture_get_type(entry->content_img) != IMAGE_TYPE_PNG)
@@ -11409,7 +11409,7 @@ bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown
          && !string_is_equal(system_end, "Named_Snaps")
          && !string_is_equal(system_end, "Named_Titles"))
       return false;
-   src = drop->files.elems[0].data;
+   src = drop->data;
 #ifdef HAVE_NETWORKING
    if (drop->url)
    {
@@ -11424,7 +11424,7 @@ bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown
    if (drop->image_size)
    {
       len = drop->image_size;
-      bytes = drop->files.elems[0].data;
+      bytes = drop->data;
       type = menu_drop_image_type(src, drop->image_size);
       if (type == IMAGE_TYPE_NONE)
          return false;
@@ -11445,81 +11445,70 @@ bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown
 #endif
 }
 
-struct string_list *menu_driver_drop_new(int x, int y)
+static struct menu_file_drop *menu_drop_alloc(size_t bytes, int x, int y)
 {
-   struct menu_file_drop *drop = (struct menu_file_drop*)calloc(1, sizeof(*drop));
+   struct menu_file_drop *drop;
+   if (bytes > SIZE_MAX - sizeof(*drop))
+      return NULL;
+   drop = (struct menu_file_drop*)malloc(sizeof(*drop) + bytes);
    if (!drop)
       return NULL;
-   if (!string_list_initialize(&drop->files))
+   memset(drop, 0, sizeof(*drop));
+   if (bytes)
    {
-      free(drop);
-      return NULL;
+      drop->data = (char*)(drop + 1);
+      drop->data[bytes - 1] = '\0';
+      drop->count = 1;
    }
    drop->x = x;
    drop->y = y;
-   return &drop->files;
-}
-
-bool menu_driver_drop(struct string_list *files)
-{
-#ifdef RETRO_ATOMIC_HAS_PTR
-   if (files && files->size && retro_atomic_load_acquire_int(&menu_drop_accept))
-   {
-      string_list_free((struct string_list*)
-            retro_atomic_exchange_ptr(&menu_drop_pending, files));
-      return true;
-   }
-#endif
-   string_list_free(files);
-   return false;
+   return drop;
 }
 
 struct menu_file_drop *menu_driver_drop_files_new(int x, int y)
 {
-   return (struct menu_file_drop*)menu_driver_drop_new(x, y);
+   return menu_drop_alloc(0, x, y);
 }
 
 bool menu_driver_drop_add_path(struct menu_file_drop *drop, const char *path)
 {
-   union string_list_elem_attr attr = {0};
-   return string_list_append(&drop->files, path, attr);
+   /* Dispatch needs the first path and the total number dropped. */
+   if (!drop->count && !(drop->data = strdup(path)))
+      return false;
+   drop->count++;
+   return true;
 }
 
 void menu_driver_drop_discard(struct menu_file_drop *drop)
 {
-   string_list_free(&drop->files);
+   if (drop && drop->data != (char*)(drop + 1))
+      free(drop->data);
+   free(drop);
 }
 
 bool menu_driver_drop_files(struct menu_file_drop *drop)
 {
-   return menu_driver_drop(&drop->files);
+#ifdef RETRO_ATOMIC_HAS_PTR
+   if (drop && drop->count && retro_atomic_load_acquire_int(&menu_drop_accept))
+   {
+      menu_driver_drop_discard((struct menu_file_drop*)
+            retro_atomic_exchange_ptr(&menu_drop_pending, drop));
+      return true;
+   }
+#endif
+   menu_driver_drop_discard(drop);
+   return false;
 }
 
-/* Keep the one list element expected by the drop dispatcher and the
- * encoded bytes together. A packed list is released in a single free. */
 struct menu_file_drop *menu_driver_drop_image_new(size_t size, int x, int y,
       char **bytes)
 {
-   struct menu_image_drop
-   {
-      struct menu_file_drop drop;
-      struct string_list_elem image;
-   } *image;
-   if (!size || size > SIZE_MAX - sizeof(*image) - 1)
+   struct menu_file_drop *drop;
+   if (!size || size == SIZE_MAX || !(drop = menu_drop_alloc(size + 1, x, y)))
       return NULL;
-   image = (struct menu_image_drop*)malloc(sizeof(*image) + size + 1);
-   if (!image)
-      return NULL;
-   memset(image, 0, sizeof(*image));
-   *bytes = (char*)(image + 1);
-   (*bytes)[size] = '\0';
-   image->image.data      = *bytes;
-   image->drop.files.elems = &image->image;
-   image->drop.files.size = 1;
-   image->drop.image_size = size;
-   image->drop.x          = x;
-   image->drop.y          = y;
-   return &image->drop;
+   drop->image_size = size;
+   *bytes = drop->data;
+   return drop;
 }
 
 bool menu_driver_drop_image(const void *data, size_t size, int x, int y)
@@ -11531,13 +11520,12 @@ bool menu_driver_drop_image(const void *data, size_t size, int x, int y)
    if (!(drop = menu_driver_drop_image_new(size, x, y, &bytes)))
       return false;
    memcpy(bytes, data, size);
-   return menu_driver_drop(&drop->files);
+   return menu_driver_drop_files(drop);
 }
 
 bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
 {
-   struct string_list *list;
-   union string_list_elem_attr attr = {0};
+   struct menu_file_drop *list;
    bool osk = retro_atomic_load_acquire_int(&menu_osk_open) != 0;
    if (!len)
       return false;
@@ -11548,15 +11536,15 @@ bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
       char input[PATH_MAX_LENGTH], path[PATH_MAX_LENGTH];
       if (menu_clipboard_path(text, len, input) && vfs_mtp_shell_path(path, sizeof(path), input))
       {
-         list = menu_driver_drop_new(x, y);
+         list = menu_driver_drop_files_new(x, y);
          if (!list)
             return false;
-         if (!string_list_append(list, path, attr))
+         if (!menu_driver_drop_add_path(list, path))
          {
-            string_list_free(list);
+            menu_driver_drop_discard(list);
             return false;
          }
-         return menu_driver_drop(list);
+         return menu_driver_drop_files(list);
       }
    }
 #endif
@@ -11579,40 +11567,33 @@ bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
       return retro_atomic_cas_int(&picker_drop, PICKER_DROP_READY,
             PICKER_DROP_RGB | (int)rgb);
    }
-   list = menu_driver_drop_new(x, y);
-   if (!list)
+   if (len == SIZE_MAX || !(list = menu_drop_alloc(len + 1, x, y)))
       return false;
-   if (!string_list_append_n(list, text, len, attr))
-   {
-      string_list_free(list);
-      return false;
-   }
-   ((struct menu_file_drop*)list)->text = osk;
-   ((struct menu_file_drop*)list)->url = !osk;
+   memcpy(list->data, text, len);
+   list->text = osk;
+   list->url = !osk;
 #ifdef HAVE_NETWORKING
-   if (!osk && string_starts_with_case_insensitive(list->elems[0].data, "file://"))
+   if (!osk && string_starts_with_case_insensitive(list->data, "file://"))
    {
-      char *uri = list->elems[0].data;
+      char *uri = list->data;
       if (!menu_file_uri_path(uri, uri))
       {
-         string_list_free(list);
+         menu_driver_drop_discard(list);
          return false;
       }
-      ((struct menu_file_drop*)list)->url = false;
+      list->url = false;
    }
 #endif
-   return menu_driver_drop(list);
+   return menu_driver_drop_files(list);
 }
 
 bool menu_driver_drop_uri_list(char *list, int x, int y)
 {
-   union string_list_elem_attr attr;
-   struct string_list *files = menu_driver_drop_new(x, y);
+   struct menu_file_drop *files = menu_driver_drop_files_new(x, y);
    char *line                = list;
 
    if (!files)
       return false;
-   attr.i = 0;
 
    while (line && *line)
    {
@@ -11629,23 +11610,23 @@ bool menu_driver_drop_uri_list(char *list, int x, int y)
          char *path = strchr(line + STRLEN_CONST("file://"), '/');
          if (     path
                && string_percent_decode(path, strlen(path) + 1, path) > 0
-               && !string_list_append(files, path, attr))
+               && !menu_driver_drop_add_path(files, path))
          {
-            string_list_free(files);
+            menu_driver_drop_discard(files);
             return false;
          }
       }
 #ifdef HAVE_NETWORKING
-      else if (!files->size && menu_content_url(line, strlen(line)))
+      else if (!files->count && menu_content_url(line, strlen(line)))
       {
          bool queued = menu_driver_drop_text(line, strlen(line), x, y);
-         string_list_free(files);
+         menu_driver_drop_discard(files);
          return queued;
       }
 #endif
       line = next;
    }
-   return menu_driver_drop(files);
+   return menu_driver_drop_files(files);
 }
 
 static void menu_driver_drop_accept(bool accept)
@@ -11664,7 +11645,7 @@ static void menu_driver_drop_accept(bool accept)
 #ifdef RETRO_ATOMIC_HAS_PTR
    retro_atomic_store_release_int(&menu_drop_accept, accept ? 1 : 0);
    if (!accept)
-      string_list_free((struct string_list*)
+      menu_driver_drop_discard((struct menu_file_drop*)
             retro_atomic_exchange_ptr(&menu_drop_pending, NULL));
 #endif
 }
@@ -18965,7 +18946,7 @@ static void menu_request_content_url(const char *url, bool viewer, size_t row)
 static void menu_open_dropped_image(struct menu_state *menu, const struct menu_file_drop *drop)
 {
    struct texture_image image = {0};
-   const char *src = drop->files.elems[0].data;
+   const char *src = drop->data;
 
 #ifdef HAVE_NETWORKING
    if (drop->url)
@@ -18995,32 +18976,32 @@ static void menu_open_dropped_image(struct menu_state *menu, const struct menu_f
 
 static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_file_drop *drop)
 {
-   const char *first_path = drop->files.size ? drop->files.elems[0].data : NULL;
+   const char *first_path = drop->count ? drop->data : NULL;
    file_list_t *list;
    struct menu_drop_row row;
    if (drop->x < 0 || drop->y < 0 || !menu->driver_ctx || !menu->driver_ctx->environ_cb)
    {
 #ifdef HAVE_NETWORKING
-      if (!drop->image_size && drop->files.size == 1 && menu_content_target(
+      if (!drop->image_size && drop->count == 1 && menu_content_target(
                menu->selection_ptr, MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS))
       {
-         menu_downloader_source(drop->files.elems[0].data, menu->selection_ptr);
+         menu_downloader_source(drop->data, menu->selection_ptr);
          return;
       }
       if (drop->url)
       {
 #ifdef HAVE_AUDIOMIXER
          if (menu_selected_mixer_slot() < AUDIO_MIXER_MAX_STREAMS)
-            menu_entry_drop(menu->selection_ptr, first_path, drop->files.size);
+            menu_entry_drop(menu->selection_ptr, first_path, drop->count);
          else
 #endif
          if (menu_selected_load_content())
-            menu_request_content_url(drop->files.elems[0].data, false, menu->selection_ptr);
+            menu_request_content_url(drop->data, false, menu->selection_ptr);
          return;
       }
 #endif
       if (!drop->image_size)
-         menu_entry_drop(menu->selection_ptr, first_path, drop->files.size);
+         menu_entry_drop(menu->selection_ptr, first_path, drop->count);
       return;
    }
    if (!menu->entries.list || menu_input_dialog_get_display_kb())
@@ -19031,7 +19012,7 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
    for (row.index = 0; list && row.index < list->size; row.index++)
    {
       menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[row.index].actiondata;
-      if (!cbs || (!cbs->action_drop && !(drop->files.size == 1 && !drop->image_size
+      if (!cbs || (!cbs->action_drop && !(drop->count == 1 && !drop->image_size
                && cbs->enum_idx == MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS)))
          continue;
       row.node = list->list[row.index].userdata;
@@ -19040,11 +19021,11 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
 #ifdef HAVE_RPNG
          if (cbs->setting && cbs->setting->enum_idx == MENU_ENUM_LABEL_MENU_WALLPAPER)
          {
-            const char *src = drop->files.elems[0].data;
+            const char *src = drop->data;
 #ifdef HAVE_NETWORKING
             menu_wallpaper_download = NULL;
 #endif
-            if (drop->files.size != 1 || !(drop->image_size
+            if (drop->count != 1 || !(drop->image_size
                      ? menu_wallpaper_bytes(src, drop->image_size)
                      : menu_wallpaper_source(cbs->setting, src)))
                menu_wallpaper_failed();
@@ -19054,7 +19035,7 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
 #ifdef HAVE_NETWORKING
          if (cbs->enum_idx == MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS)
          {
-            menu_downloader_source(drop->files.elems[0].data, row.index);
+            menu_downloader_source(drop->data, row.index);
             return;
          }
          if (drop->url)
@@ -19062,16 +19043,16 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
 #ifdef HAVE_AUDIOMIXER
             if (list->list[row.index].type - MENU_SETTINGS_AUDIO_MIXER_STREAM_BEGIN
                   < AUDIO_MIXER_MAX_STREAMS)
-               menu_entry_drop(row.index, first_path, drop->files.size);
+               menu_entry_drop(row.index, first_path, drop->count);
             else
 #endif
             if (cbs->enum_idx == MENU_ENUM_LABEL_LOAD_CONTENT_LIST)
-               menu_request_content_url(drop->files.elems[0].data, false, row.index);
+               menu_request_content_url(drop->data, false, row.index);
             return;
          }
 #endif
          if (!drop->image_size)
-            menu_entry_drop(row.index, first_path, drop->files.size);
+            menu_entry_drop(row.index, first_path, drop->count);
 #ifdef HAVE_IMAGEVIEWER
          else if (cbs->enum_idx == MENU_ENUM_LABEL_LOAD_CONTENT_LIST)
             menu_open_dropped_image(menu, drop);
@@ -19129,7 +19110,7 @@ bool menu_driver_iterate(
                   && menu_st->driver_ctx->osk_pointer_over_textbox(menu_st->userdata,
                      drop->x, drop->y, video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU)))
             {
-               const char *text = drop->files.elems[0].data;
+               const char *text = drop->data;
                input_driver_keyboard_line_append(text, strlen(text));
                input_driver_set_keyboard_textbox_focus(true);
             }
@@ -19144,7 +19125,7 @@ bool menu_driver_iterate(
                      ? MENU_ENVIRON_DROP_COVER_URL : MENU_ENVIRON_DROP_THUMBNAIL,
                      drop, menu_st->userdata) != 0)
             menu_dispatch_entry_drop(menu_st, drop);
-         string_list_free(&drop->files);
+         menu_driver_drop_discard(drop);
       }
    }
 #endif

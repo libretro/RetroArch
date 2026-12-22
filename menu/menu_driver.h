@@ -27,7 +27,6 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 #include <formats/image.h>
-#include <lists/string_list.h>
 #include <queues/task_queue.h>
 #include <retro_miscellaneous.h>
 
@@ -1505,11 +1504,12 @@ struct menu_drop_row
 
 struct menu_file_drop
 {
-   struct string_list files;
+   char *data; /* First path, text, or encoded image bytes. */
+   size_t count;
    int x, y;
    bool text;
    bool url;
-   size_t image_size; /* Encoded image in the first list element. */
+   size_t image_size;
 };
 
 bool menu_drop_hits_thumbnail(const struct menu_file_drop *drop,
@@ -1520,14 +1520,8 @@ bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown
 struct menu_file_drop *menu_driver_drop_files_new(int x, int y);
 bool menu_driver_drop_add_path(struct menu_file_drop *drop, const char *path);
 void menu_driver_drop_discard(struct menu_file_drop *drop);
+/* Transfers ownership, including when the menu rejects the drop. */
 bool menu_driver_drop_files(struct menu_file_drop *drop);
-struct string_list *menu_driver_drop_new(int x, int y);
-
-/* Queues a file list from menu_driver_drop_new() for dispatch on
- * the next menu frame. Any thread; takes ownership of @payload.
- * Returns false when the menu is not open, so the caller can fall
- * back to its own handling. */
-bool menu_driver_drop(struct string_list *payload);
 bool menu_driver_accepts_drop_text(void);
 bool menu_picker_parse_hex(const char *text, size_t len, void *userdata);
 void menu_picker_stage_rgb(unsigned rgb);
@@ -1548,14 +1542,14 @@ bool menu_driver_paste_load_content(void);
 unsigned menu_http_directory_rows(file_list_t *list);
 bool menu_driver_copy_viewer_image(void);
 void menu_driver_release_viewer_image(void);
-/* Allocate a writable image payload. Free it on failure or pass its
- * files to menu_driver_drop() to transfer ownership. */
+/* Allocate a writable image payload. Free it on failure or pass it
+ * to menu_driver_drop_files() to transfer ownership. */
 struct menu_file_drop *menu_driver_drop_image_new(size_t size, int x, int y,
       char **bytes);
 bool menu_driver_drop_image(const void *data, size_t size, int x, int y);
 bool menu_driver_drop_text(const char *text, size_t len, int x, int y);
 
-/* As menu_driver_drop(), for the file:// entries of a text/uri-list.
+/* As menu_driver_drop_files(), for the file:// entries of a text/uri-list.
  * Decodes @list in place. */
 bool menu_driver_drop_uri_list(char *list, int x, int y);
 

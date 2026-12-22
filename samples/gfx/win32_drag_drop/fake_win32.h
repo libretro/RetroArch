@@ -55,7 +55,6 @@ void fake_log(const char *fmt, ...);
 
 bool local_to_utf8_string(const char *in, char *s, size_t len);
 char *utf16_to_utf8_string_alloc(const wchar_t *str);
-bool menu_driver_drop(struct string_list *files);
 bool win32_load_content_from_gui(const char *path);
 
 extern VOID (WINAPI *DragAcceptFiles_func)(HWND, BOOL);

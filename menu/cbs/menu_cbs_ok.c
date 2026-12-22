@@ -28,7 +28,6 @@
 #include <string/stdstring.h>
 #include <string/rstrtod.h>
 #include <streams/file_stream.h>
-#include <lists/string_list.h>
 
 #ifdef HAVE_NETWORKING
 #include <net/net_http.h>

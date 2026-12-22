@@ -154,7 +154,7 @@ static bool win32_drop_image(STGMEDIUM *medium, POINT point, bool dib)
       free(drop);
       return queued;
    }
-   return menu_driver_drop(&drop->files);
+   return menu_driver_drop_files(drop);
 }
 
 static HRESULT STDMETHODCALLTYPE win32_drop_query(IDropTarget *self,
