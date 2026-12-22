@@ -1284,6 +1284,8 @@ struct libretro_vfs_implementation_dir
 {
     char* orig_path;
     WIN32_FIND_DATAW entry;
+    /* A UTF-16 filename needs at most three UTF-8 bytes per code unit. */
+    char name_utf8[3 * (sizeof(entry.cFileName) / sizeof(WCHAR) - 1) + 1];
     HANDLE directory;
     bool next;
     char path[PATH_MAX_LENGTH];
@@ -1401,12 +1403,10 @@ const char* retro_vfs_dirent_get_name_impl(libretro_vfs_implementation_dir* rdir
     if (rdir && rdir->smb_handle)
        return rdir->smb_path;
 #endif
-    char* name = utf16_to_utf8_string_alloc(rdir->entry.cFileName);
-    memset(rdir->entry.cFileName, 0, sizeof(rdir->entry.cFileName));
-    strlcpy((char*)rdir->entry.cFileName, name, sizeof(rdir->entry.cFileName));
-    if (name)
-        free(name);
-    return (char*)rdir->entry.cFileName;
+    if (!rdir || !WideCharToMultiByte(CP_UTF8, 0, rdir->entry.cFileName,
+             -1, rdir->name_utf8, sizeof(rdir->name_utf8), NULL, NULL))
+        return NULL;
+    return rdir->name_utf8;
 }
 
 bool retro_vfs_dirent_is_dir_impl(libretro_vfs_implementation_dir* rdir)
