@@ -233,6 +233,14 @@ static bool settings_search_read(rarch_setting_t *setting)
    return true;
 }
 
+/* Live descriptors occupy disjoint ranges of sizeof(*setting) bytes, even
+ * when several descriptors share one enum. Map the address to one of 2048
+ * bits. Only a clear bit is conclusive; hits still compare pointers. */
+static INLINE unsigned settings_search_result_bit(const rarch_setting_t *setting)
+{
+   return (unsigned)((uintptr_t)setting / sizeof(*setting)) & 2047;
+}
+
 unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
       const menu_search_terms_t *terms)
 {
@@ -244,13 +252,21 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
       unsigned parent;
       enum menu_displaylist_ctl_state screen;
    } queue[ARRAY_SIZE(settings_pages) + MAX_USERS + 1];
-   /* A clear bit rules out every row appended by this search. Shared enum
-    * IDs and bit collisions still go through descriptor identity checks. */
-   uint32_t result_ids[64] = {0};
-   size_t initial_size = out->size;
+   uint32_t result_bits[64] = {0};
+   size_t existing;
    bool seen[ARRAY_SIZE(settings_pages)] = {false};
    unsigned head = 0, tail = 1;
    settings_search_query_t query;
+   for (existing = 0; existing < out->size; existing++)
+   {
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
+            out->list[existing].actiondata;
+      if (cbs && cbs->setting)
+      {
+         unsigned index = settings_search_result_bit(cbs->setting);
+         result_bits[index >> 5] |= (uint32_t)1 << (index & 31);
+      }
+   }
    settings_scan.userdata_free = settings_search_release_borrow;
    settings_search_prepare(&query, terms);
    queue[0].screen = DISPLAYLIST_SETTINGS_ALL;
@@ -259,6 +275,7 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
    {
       unsigned page = head++, ancestor;
       size_t i, used = 0;
+      const char *row_section = NULL;
       char section[MENU_LABEL_MAX_LENGTH] = {0};
       unsigned path[ARRAY_SIZE(settings_pages) + 1];
       size_t depth = 0;
@@ -290,7 +307,7 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
       for (i = 0; i < settings_scan.size; i++)
       {
          size_t j, limit;
-         unsigned slot;
+         unsigned index;
          uint32_t bit;
          enum msg_hash_enums id = (enum msg_hash_enums)
                settings_scan.list[i].entry_idx;
@@ -334,9 +351,9 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
                || !settings_search_match(&query, setting, section,
                      id, settings_scan.list[i].type))
             continue;
-         slot = ((unsigned)setting->enum_idx >> 5) % ARRAY_SIZE(result_ids);
-         bit = (uint32_t)1 << ((unsigned)setting->enum_idx & 31);
-         limit = result_ids[slot] & bit ? out->size : initial_size;
+         index = settings_search_result_bit(setting);
+         bit = (uint32_t)1 << (index & 31);
+         limit = result_bits[index >> 5] & bit ? out->size : 0;
          for (j = 0; j < limit; j++)
          {
             const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
@@ -354,8 +371,12 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
          if (menu_entries_append(out, setting->short_description,
                   setting->name, id, settings_scan.list[i].type, 0, 0, setting))
          {
-            result_ids[slot] |= bit;
-            menu_rows_set_alt_at_offset(out, j, section);
+            result_bits[index >> 5] |= bit;
+            /* All results from this page have the same breadcrumb.
+             * The row setter copies as usual if the store is unavailable. */
+            if (out->strings && !row_section)
+               row_section = menu_rows_shared_label(out, section);
+            menu_rows_set_alt_at_offset(out, j, row_section ? row_section : section);
          }
       }
       menu_rows_clear(&settings_scan);

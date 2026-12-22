@@ -750,7 +750,8 @@ void menu_rows_set_alt_at_offset(menu_rows_t *list, size_t idx,
    if (!list || !alt)
       return;
    menu_rows_strfree(list, list->list[idx].alt);
-   list->list[idx].alt   = menu_rows_strdup(list, alt);
+   list->list[idx].alt = list->strings && alt == list->strings->shared_label
+         ? list->strings->shared_label : menu_rows_strdup(list, alt);
 }
 
 static int menu_rows_alt_cmp(const void *a_, const void *b_)
