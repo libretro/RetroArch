@@ -137,7 +137,13 @@ static int           g_hw_frame;
 bool audio_driver_is_ai_service_speech_running(void) { return g_speech != 0; }
 bool command_event(enum event_command cmd, void *data)
 { (void)data; if (cmd == CMD_EVENT_AI_SERVICE_CALL) g_calls++; return true; }
-retro_task_t *task_init(void) { return (retro_task_t*)calloc(1, sizeof(retro_task_t)); }
+retro_task_t *task_init_with_state(size_t size)
+{
+   retro_task_t *task = (retro_task_t*)calloc(1, sizeof(*task) + size);
+   if (task)
+      task->state = size ? task + 1 : NULL;
+   return task;
+}
 bool task_queue_push(retro_task_t *task) { g_pushed = task; return true; }
 uint8_t task_get_flags(retro_task_t *task) { return (uint8_t)task->flags; }
 void task_set_flags(retro_task_t *task, uint8_t flags, bool set)

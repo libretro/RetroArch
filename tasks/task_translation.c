@@ -218,7 +218,7 @@ bool is_narrator_running(bool accessibility_enable)
 
 static void task_auto_translate_handler(retro_task_t *task)
 {
-   int               *mode_ptr = (int*)task->user_data;
+   int mode = *(const int*)task->state;
    uint32_t runloop_flags      = runloop_get_flags();
    access_state_t *access_st   = access_state_get_ptr();
 #ifdef HAVE_ACCESSIBILITY
@@ -229,7 +229,7 @@ static void task_auto_translate_handler(retro_task_t *task)
    if ((flg & RETRO_TASK_FLG_CANCELLED) > 0)
       goto task_finished;
 
-   switch (*mode_ptr)
+   switch (mode)
    {
       case 1: /* Speech   Mode */
 #ifdef HAVE_AUDIOMIXER
@@ -258,13 +258,11 @@ task_finished:
 
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 
-   if (*mode_ptr == 1 || *mode_ptr == 2)
+   if (mode == 1 || mode == 2)
    {
       bool was_paused = (runloop_flags & RUNLOOP_FLAG_PAUSED) ? true : false;
       command_event(CMD_EVENT_AI_SERVICE_CALL, &was_paused);
    }
-   if (task->user_data)
-       free(task->user_data);
 }
 
 static void ai_service_call_auto_translate_task(access_state_t *access_st,
@@ -280,17 +278,10 @@ static void ai_service_call_auto_translate_task(access_state_t *access_st,
    }
    else /* Speech or Narrator Mode */
    {
-      int* mode          = (int*)malloc(sizeof(int));
-      retro_task_t  *t   = task_init();
-      if (!t || !mode)
-      {
-         free(t);
-         free(mode);
+      retro_task_t *t = task_init_with_state(sizeof(int));
+      if (!t)
          return;
-      }
-
-      *mode              = ai_service_mode;
-      t->user_data       = mode;
+      *(int*)t->state = ai_service_mode;
       t->handler         = task_auto_translate_handler;
       /* It waits on the mixer and the narrator, then sets the next
        * request off: the frontend's state, read and written where the

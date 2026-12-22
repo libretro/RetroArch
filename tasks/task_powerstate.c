@@ -46,12 +46,10 @@ static void task_powerstate_cb(retro_task_t *task,
       void *task_data,
       void *user_data, const char *error)
 {
-   powerstate_t *powerstate = (powerstate_t*)task_data;
+   powerstate_t *powerstate = (powerstate_t*)task->state;
 
    powerstate_percent = powerstate->percent;
    powerstate_status  = powerstate->state;
-
-   free(powerstate);
 }
 
 static void task_powerstate_handler(retro_task_t *task)
@@ -66,26 +64,20 @@ static void task_powerstate_handler(retro_task_t *task)
             &seconds, &powerstate->percent);
    }
 
-   task_set_data(task, powerstate);
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 }
 
 void task_push_get_powerstate(void)
 {
-   retro_task_t *task  = task_init();
-   powerstate_t *state = NULL;
+   retro_task_t *task = task_init_with_state(sizeof(powerstate_t));
+   powerstate_t *state;
 
    if (!task)
       return;
-
-   if (!(state = (powerstate_t*)calloc(1, sizeof(*state))))
-   {
-      free(task);
-      return;
-   }
-
+   state          = (powerstate_t*)task->state;
+   state->percent = 0;
+   state->state   = FRONTEND_POWERSTATE_NONE;
    task->type     = TASK_TYPE_NONE;
-   task->state    = state;
    task->handler  = task_powerstate_handler;
    task->callback = task_powerstate_cb;
    task->flags   |= RETRO_TASK_FLG_MUTE;
