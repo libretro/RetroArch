@@ -1002,7 +1002,7 @@ size_t config_file_add_reference(config_file_t *conf, char *path)
 
 static bool config_file_is_directive(const char *line)
 {
-   /* Both callers already checked the leading '#'. */
+   /* Callers already checked the leading '#'. */
    if (line[1] == 'i')
       return !strncmp(line + 1, "include ", sizeof("include ") - 1);
    return line[1] == 'r'
@@ -2016,11 +2016,13 @@ bool config_file_stream_push(config_file_stream_t *stream,
    }
 
    if (len < CONFIG_FILE_FIRST_STRING_BLOCK / 2 && !stream->win
-         && src[len - 1] == '\n' && *src != '#')
+         && src[len - 1] == '\n')
    {
       char *batch = config_stream_copy_batch(stream->conf, src, len);
       if (batch)
       {
+         if (batch == config_file_empty_value)
+            return true;
          if (config_file_parse_buffer(stream->conf, batch, 0, NULL,
                   CONFIG_FILE_PARSE_MORE) != 0)
             stream->oom = true;
@@ -2770,13 +2772,19 @@ static CONFIG_FILE_NOINLINE char *config_stream_copy_batch(
 {
    struct config_file_owned_buf *head = conf->owned_bufs;
    char *batch;
+   /* NULL requests the window path. An empty result skips a packet
+    * with no settings or directives. The caller guarantees a final
+    * newline, which also stops either directive prefix comparison. */
+   if (*src == '#')
+      return config_file_is_directive(src) || memchr(src, '\n', len - 1)
+            ? NULL : config_file_empty_value;
    if (!head)
    {
       char *end;
       /* Check for a setting only before allocating the first block.
        * Later packets can reuse space even for ignored lines. */
       if (!memchr(src, '=', len))
-         return NULL;
+         return memchr(src, '#', len) ? NULL : config_file_empty_value;
       end = config_string_block_alloc(conf, CONFIG_FILE_FIRST_STRING_BLOCK, 0);
       if (!end)
          return NULL;
@@ -2789,7 +2797,7 @@ static CONFIG_FILE_NOINLINE char *config_stream_copy_batch(
          batch = (char*)(block + 1);
       else
       {
-         /* The caller excludes a leading '#'. With no interior
+         /* We excluded a leading '#'. With no interior
           * newline the parser can allocate at most one entry and
           * cannot recurse into an include. Leave that slot free
           * and fit the line plus its NUL in the unused slots. */

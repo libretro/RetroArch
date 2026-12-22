@@ -2872,6 +2872,38 @@ static void test_stream_split_line(void)
    }
 }
 
+static void test_stream_ignored_packets(void)
+{
+   static const char prefix[] = { '#', 'i', '\n' };
+   static const char mixed[] = "# comment\nkey = value\n";
+   static const char reference[] = "\n#reference \"base.cfg\"\n";
+   config_file_stream_t *stream = config_file_stream_new(NULL);
+   config_file_t *cfg;
+   struct config_entry_list *entry;
+   /* The packet need not be NUL-terminated. A truncated directive
+    * and lines without assignments should not start an entry pool. */
+   if (!stream || !config_file_stream_push(stream, prefix, sizeof(prefix))
+         || !config_file_stream_push(stream, "# a = b\n", 8)
+         || !config_file_stream_push(stream, "ignored\n\n", 9))
+      abort();
+   cfg = config_file_stream_finish(stream);
+   if (!cfg || cfg->entry_pool || cfg->entries || cfg->owned_bufs)
+      abort();
+   config_file_free(cfg);
+
+   /* A later line may still be a directive or a setting. */
+   stream = config_file_stream_new(NULL);
+   if (!stream || !config_file_stream_push(stream, reference, sizeof(reference) - 1)
+         || !config_file_stream_push(stream, mixed, sizeof(mixed) - 1))
+      abort();
+   cfg = config_file_stream_finish(stream);
+   if (!cfg || !cfg->references || strcmp(cfg->references->path, "base.cfg")
+         || !(entry = config_get_entry(cfg, "key"))
+         || strcmp(entry->value, "value"))
+      abort();
+   config_file_free(cfg);
+}
+
 static void test_stream_small_batches(void)
 {
    char text[256];
@@ -3625,6 +3657,7 @@ int main(void)
    test_stream_final_value();
    test_stream_slice_boundary();
    test_stream_split_line();
+   test_stream_ignored_packets();
    test_stream_small_batches();
    test_stream_full_string_block();
    test_stream_entry_scratch();
