@@ -31,7 +31,6 @@
 #include <compat/strl.h>
 
 #include "msg_hash.h"
-#include "list_special.h"
 #include "core_info.h"
 #include "file_path_special.h"
 
@@ -2368,39 +2367,11 @@ bool manual_content_scan_get_task_config(
    return true;
 }
 
-/* Creates a list of all valid content in the specified
- * content directory
- * > Returns NULL in the event of failure
- * > Returned string list must be free()'d */
-/* Shared policy for both content-list builders below:
- * whether extension filtering applies and whether
- * compressed files must be listed. */
-static void manual_content_scan_content_list_policy(
-      manual_content_scan_task_config_t *task_config,
-      bool *filter_exts, bool *include_compressed)
-{
-   /* Check whether files should be filtered by
-    * extension */
-   *filter_exts = *task_config->file_exts;
-
-   /* Check whether compressed files should be
-    * included in the directory list
-    * > If compressed files are already listed in
-    *   the 'file_exts' string, they will be included
-    *   automatically
-    * > If we don't have a 'file_exts' list, then all
-    *   files must be included regardless of type
-    * > If user has enabled 'search inside archives',
-    *   then compressed files must of course be included */
-   *include_compressed = (!*filter_exts || task_config->search_archives);
-}
-
 bool manual_content_scan_content_list_iter_new(
       manual_content_scan_task_config_t *task_config,
       struct scan_paths **list, dir_list_iter_t **iter)
 {
-   bool filter_exts;
-   bool include_compressed;
+   const char *exts;
 
    if (list)
       *list = NULL;
@@ -2411,8 +2382,7 @@ bool manual_content_scan_content_list_iter_new(
    if (!task_config || !*task_config->content_dir || !list || !iter)
       return false;
 
-   manual_content_scan_content_list_policy(task_config,
-         &filter_exts, &include_compressed);
+   exts = task_config->file_exts;
 
    if (path_is_directory(task_config->content_dir))
    {
@@ -2423,14 +2393,11 @@ bool manual_content_scan_content_list_iter_new(
       if (!(*list = scan_paths_new()))
          return false;
 
-      /* Same parameters as the blocking getter's
-       * dir_list_new() call: exclude directories and
-       * hidden files */
       *iter = scan_paths_walk(
             task_config->content_dir,
-            filter_exts ? task_config->file_exts : NULL,
+            *exts ? exts : NULL,
             false, /* include_hidden */ /* todo: obey global settings? */
-            include_compressed,
+            !*exts || task_config->search_archives,
             task_config->search_recursively,
             *list);
 
@@ -2502,61 +2469,6 @@ void manual_content_scan_sort_disc_first(struct scan_paths *list)
    if (list->size > 1)
       qsort(list->rows, list->size, sizeof(*list->rows),
             manual_scan_compare_disc_priority);
-}
-
-struct string_list *manual_content_scan_get_content_list(
-      manual_content_scan_task_config_t *task_config)
-{
-   bool filter_exts;
-   bool include_compressed;
-   struct string_list *dir_list = NULL;
-
-   /* Sanity check */
-   if (!task_config || !*task_config->content_dir)
-      return NULL;
-
-   manual_content_scan_content_list_policy(task_config,
-         &filter_exts, &include_compressed);
-
-   if (path_is_directory(task_config->content_dir))
-   {
-      /* Get directory listing
-       * > Exclude directories and hidden files */
-      dir_list = dir_list_new(
-            task_config->content_dir,
-            filter_exts ? task_config->file_exts : NULL,
-            false, /* include_dirs */
-            false, /* include_hidden */ /* todo: obey global settings? */
-            include_compressed,
-            task_config->search_recursively
-      );
-   }
-   else
-   {
-      if ((dir_list = string_list_new()))
-      {
-         union string_list_elem_attr attr;
-         attr.i = 0;
-         string_list_append(dir_list, task_config->content_dir, attr);
-      }
-   }
-
-   /* Sanity check */
-   if (!dir_list || dir_list->size < 1)
-      goto error;
-
-   /* Ensure list is in alphabetical order
-    * > Not strictly required, but task status
-    *   messages will be unintuitive if we leave
-    *   the order 'random' */
-   dir_list_sort(dir_list, true);
-
-   return dir_list;
-
-error:
-   if (dir_list)
-      string_list_free(dir_list);
-   return NULL;
 }
 
 /* Converts specified content path string to 'real'

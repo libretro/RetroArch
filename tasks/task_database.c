@@ -6175,11 +6175,6 @@ static bool manual_scan_begin_setup(retro_task_t *task,
       if (*manual_scan->task_config->file_exts)
          manual_scan->clean_exts = manual_scan->task_config->file_exts;
 
-      /* Start the incremental walk.  The same policy (extension
-       * filter, compressed inclusion) as
-       * manual_content_scan_get_content_list() is applied by the
-       * shared helper, and a plain-file content dir completes here
-       * with no iterator. */
       if (!manual_content_scan_content_list_iter_new(
                manual_scan->task_config,
                &manual_scan->content_list,
