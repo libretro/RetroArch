@@ -5,9 +5,14 @@
 static EmscriptenGamepadEvent web_events[3];
 static int web_missing = -1;
 static unsigned web_rumble_calls;
+static unsigned web_syncs;
+static unsigned web_samples;
+static unsigned web_reads[3];
 
 static EMSCRIPTEN_RESULT web_status(int port, EmscriptenGamepadEvent *ev)
 {
+   if (port >= 0 && port < 3)
+      web_reads[port]++;
    if (port == web_missing || port < 0 || port >= 3)
       return EMSCRIPTEN_RESULT_NO_DATA;
    *ev = web_events[port];
@@ -18,7 +23,7 @@ static EMSCRIPTEN_RESULT web_status(int port, EmscriptenGamepadEvent *ev)
 #undef emscripten_set_gamepaddisconnected_callback
 #define emscripten_set_gamepadconnected_callback(a,b,c) EMSCRIPTEN_RESULT_SUCCESS
 #define emscripten_set_gamepaddisconnected_callback(a,b,c) EMSCRIPTEN_RESULT_SUCCESS
-#define emscripten_sample_gamepad_data() EMSCRIPTEN_RESULT_SUCCESS
+#define emscripten_sample_gamepad_data() (web_samples++, EMSCRIPTEN_RESULT_SUCCESS)
 #define emscripten_get_gamepad_status web_status
 #undef EM_ASM
 #define EM_ASM(...) ((void)web_rumble_calls++)
@@ -41,7 +46,7 @@ bool web_test_disconnect(unsigned port, const char *name)
 /* The frontend's browser thread runs inline here. */
 void platform_emscripten_run_on_browser_thread_sync(void (*func)(void*),
       void *data)
-{ func(data); }
+{ web_syncs++; func(data); }
 
 int main(void)
 {
@@ -51,6 +56,10 @@ int main(void)
 
    if (!rwebpad_joypad_init(NULL))
       return 1;
+   web_samples = 0;
+   rwebpad_joypad_poll();
+   if (web_syncs || web_samples)
+      bad++;
    for (i = 0; i < 3; i++)
    {
       EmscriptenGamepadEvent event = {0};
@@ -146,6 +155,26 @@ int main(void)
    rwebpad_joypad_poll();
    rwebpad_joypad_poll();
    if (web_rumble_calls != 2)
+      bad++;
+
+   for (i = 0; i < 3; i++)
+      rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADDISCONNECTED, &web_events[i], NULL);
+   web_syncs = web_samples = 0;
+   memset(web_reads, 0, sizeof(web_reads));
+   rwebpad_joypad_poll();
+   if (web_syncs || web_samples)
+      bad++;
+
+   /* Repeated notifications for a sparse slot must not leave a phantom pad. */
+   for (i = 0; i < 2; i++)
+      rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADCONNECTED, &web_events[2], NULL);
+   rwebpad_joypad_poll();
+   if (web_syncs != 1 || web_samples != 1 || web_reads[0] || web_reads[1]
+         || web_reads[2] != 1 || !rwebpad_joypad_query_pad(2))
+      bad++;
+   rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADDISCONNECTED, &web_events[2], NULL);
+   rwebpad_joypad_poll();
+   if (web_syncs != 1 || web_samples != 1 || rwebpad_joypad_query_pad(2))
       bad++;
 
    if (bad)

@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include <boolean.h>
+#include <compat/intrinsics.h>
 #include <compat/strl.h>
 #include <retro_miscellaneous.h>
 #include <emscripten/html5.h>
@@ -46,10 +47,15 @@ struct rwebpad_slot
    unsigned axes;
    char name[sizeof(((EmscriptenGamepadEvent*)0)->id)];
    struct rwebpad_joypad_rumble_state rumble;
-   bool live;
 };
 
 static struct rwebpad_slot rwebpad_slots[DEFAULT_MAX_PADS];
+static uint32_t rwebpad_live;
+
+static bool rwebpad_joypad_query_pad(unsigned port)
+{
+   return port < DEFAULT_MAX_PADS && (rwebpad_live & (1u << port));
+}
 
 /* The event belongs to the callback or the current poll. Keep only
  * the values the readers use after it returns. */
@@ -95,12 +101,12 @@ static EM_BOOL rwebpad_gamepad_cb(int event_type,
       case EMSCRIPTEN_EVENT_GAMEPADCONNECTED:
          strlcpy(slot->name, gamepad_event->id, sizeof(slot->name));
          rwebpad_joypad_make_view(slot, gamepad_event);
-         slot->live = true;
+         rwebpad_live |= 1u << port;
          input_autoconfigure_connect(slot->name, NULL, NULL,
                rwebpad_joypad.ident, port, 1, 1);
          break;
       case EMSCRIPTEN_EVENT_GAMEPADDISCONNECTED:
-         slot->live = false;
+         rwebpad_live &= ~(1u << port);
          memset(&slot->rumble, 0, sizeof(slot->rumble));
          input_autoconfigure_disconnect(port,
                rwebpad_joypad.ident);
@@ -130,7 +136,7 @@ static void *rwebpad_joypad_init(void *data)
 
 static const char *rwebpad_joypad_name(unsigned port)
 {
-   if (port >= DEFAULT_MAX_PADS || !rwebpad_slots[port].live)
+   if (!rwebpad_joypad_query_pad(port))
       return "";
    return rwebpad_slots[port].name;
 }
@@ -138,7 +144,7 @@ static const char *rwebpad_joypad_name(unsigned port)
 /* The live pad on @port's view; NULL with none there */
 static const input_pad_view_t *rwebpad_joypad_view(unsigned port)
 {
-   if (port >= DEFAULT_MAX_PADS || !rwebpad_slots[port].live)
+   if (!rwebpad_joypad_query_pad(port))
       return NULL;
    return &rwebpad_slots[port].view;
 }
@@ -230,14 +236,13 @@ static void rwebpad_joypad_update_rumble(unsigned port)
 
 static void rwebpad_joypad_do_poll(void *data)
 {
-   unsigned port;
+   uint32_t active;
    EmscriptenGamepadEvent event;
    if (emscripten_sample_gamepad_data() != EMSCRIPTEN_RESULT_SUCCESS)
       return;
-   for (port = 0; port < DEFAULT_MAX_PADS; port++)
+   for (active = rwebpad_live; active; active &= active - 1)
    {
-      if (!rwebpad_slots[port].live)
-         continue;
+      unsigned port = (unsigned)compat_ctz(active);
       if (emscripten_get_gamepad_status(port, &event) == EMSCRIPTEN_RESULT_SUCCESS)
          rwebpad_joypad_make_view(&rwebpad_slots[port], &event);
       rwebpad_joypad_update_rumble(port);
@@ -246,17 +251,15 @@ static void rwebpad_joypad_do_poll(void *data)
 
 static void rwebpad_joypad_poll(void)
 {
-   platform_emscripten_run_on_browser_thread_sync(rwebpad_joypad_do_poll, NULL);
-}
-
-static bool rwebpad_joypad_query_pad(unsigned port)
-{
-   return port < DEFAULT_MAX_PADS && rwebpad_slots[port].live;
+   /* Connection callbacks run on the registering thread even when
+    * there is no pad to sample on the browser thread. */
+   if (rwebpad_live)
+      platform_emscripten_run_on_browser_thread_sync(rwebpad_joypad_do_poll, NULL);
 }
 
 static bool rwebpad_joypad_set_rumble(unsigned port, enum retro_rumble_effect effect, uint16_t strength)
 {
-   if (port >= DEFAULT_MAX_PADS || !rwebpad_slots[port].live)
+   if (!rwebpad_joypad_query_pad(port))
       return false;
 
    switch (effect)
