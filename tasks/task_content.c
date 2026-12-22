@@ -533,7 +533,8 @@ static bool content_file_list_set_info(
    if (path && *path)
    {
       char dir[DIR_MAX_LENGTH];
-      char name[NAME_MAX_LENGTH];
+      const char *name;
+      bool borrow_name;
       char archive[PATH_MAX_LENGTH];
       const char *delim = path_get_archive_delim(path);
       const char *ext   = path_get_extension(path);
@@ -559,13 +560,22 @@ static bool content_file_list_set_info(
       }
 
       dir_len = fill_pathname_parent_dir(dir, base, sizeof(dir));
-      fill_pathname_base(name, base, sizeof(name));
-      path_remove_extension(name);
+      /* The core name is the basename truncated to NAME_MAX_LENGTH
+       * before removing its last extension. */
+      name = path_basename(base);
+      {
+         size_t i;
+         size_t dot = SIZE_MAX;
+         for (i = 0; i < NAME_MAX_LENGTH - 1 && name[i]; i++)
+            if (name[i] == '.')
+               dot = i;
+         name_len    = dot == SIZE_MAX ? i : dot;
+         borrow_name = !name[i] && dot == SIZE_MAX;
+      }
       if (dir_len && PATH_CHAR_IS_SLASH(dir[dir_len - 1]))
          dir[--dir_len] = '\0';
       if (dir_len)
          dir_len++;
-      name_len = *name ? strlen(name) + 1 : 0;
       /* An ASCII extension already in lowercase can borrow the suffix of
        * full_path. Non-ASCII bytes still go through string_to_lower(). */
       for (ch = (const unsigned char*)ext; *ch; ch++)
@@ -574,7 +584,9 @@ static bool content_file_list_set_info(
             ext_len = path_len - ext_offset;
             break;
          }
-      extra    = archive_len + dir_len + name_len;
+      extra = archive_len + dir_len;
+      if (name_len && !borrow_name)
+         extra += name_len + 1;
       if (   path_len > SIZE_MAX - extra
           || ext_len > SIZE_MAX - extra - path_len)
          return false;
@@ -603,9 +615,16 @@ static bool content_file_list_set_info(
       }
       if (name_len)
       {
-         file_info->name = p;
-         memcpy(p, name, name_len);
-         p += name_len;
+         if (borrow_name)
+            file_info->name = (delim ? file_info->archive_path
+                  : file_info->full_path) + (name - base);
+         else
+         {
+            file_info->name = p;
+            memcpy(p, name, name_len);
+            p[name_len] = '\0';
+            p += name_len + 1;
+         }
       }
       /* The core expects a lowercase extension, even for mixed-case paths. */
       if (ext_len)
