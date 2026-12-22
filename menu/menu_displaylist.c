@@ -11815,7 +11815,8 @@ static unsigned menu_displaylist_video_hdr_display_rows(
                name + _len, sizeof(name) - _len);
       if (menu_entries_append(list, name, setting->name, row,
                MENU_SETTING_ACTION, 0, displays[i].ordinal
-               | (displays[i].own ? MENU_HDR_DISPLAY_ROW_OWN : 0), NULL))
+               | (displays[i].own ? MENU_HDR_DISPLAY_ROW_OWN : 0),
+               setting->actions->read ? NULL : setting))
       {
          menu_rows_set_alt_at_offset(list, list->size - 1, key);
          rows++;
