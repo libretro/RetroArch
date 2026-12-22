@@ -100,6 +100,34 @@ int main(void)
 
    config_get_ptr()->uints.audio_format_negotiation = AUDIO_FORMAT_NEGOTIATION_FLOAT;
 
+   {
+      microphone_driver_t *capture = &microphone_tinyalsa;
+      void *context = capture->init();
+      int16_t samples[32];
+      int pass;
+      ealsa_mock_reset(NULL);
+      config_get_ptr()->uints.audio_format_negotiation = AUDIO_FORMAT_NEGOTIATION_INT16;
+      h = capture->open_mic(context, "0,3", 48000, 32, &new_rate);
+      CHECK(h && new_rate == 48000, "mono capture open");
+      if (h)
+      {
+         for (pass = 0; pass < 2; pass++)
+         {
+            CHECK(capture->start_mic(context, h), "capture start");
+            CHECK(capture->wait_readable(context, h, sizeof(samples)) >= sizeof(samples),
+                  "capture readiness");
+            CHECK(capture->read(context, h, samples, sizeof(samples)) == sizeof(samples)
+                  && samples[0] == 0 && samples[31] == 31, "capture PCM transfer");
+            CHECK(capture->stop_mic(context, h) && !capture->mic_alive(context, h),
+                  "capture stopped");
+         }
+         capture->close_mic(context, h);
+      }
+      capture->free(context);
+      CHECK(!ealsa_mock_open_fds(), "capture teardown");
+      config_get_ptr()->uints.audio_format_negotiation = AUDIO_FORMAT_NEGOTIATION_FLOAT;
+   }
+
    printf("embedded alsa:\n");
 
    CHECK(alsa_ready_timeout_ms(UINT64_MAX, 48000, 20, 200) == 200,

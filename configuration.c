@@ -232,6 +232,7 @@ enum microphone_driver_enum
    MICROPHONE_PULSE,
    MICROPHONE_JACK,
    MICROPHONE_OPENAL,
+   MICROPHONE_TINYALSA,
    MICROPHONE_COREAUDIO,
    MICROPHONE_NULL
 };
@@ -676,6 +677,8 @@ static const enum microphone_driver_enum MICROPHONE_DEFAULT_DRIVER = MICROPHONE_
 static const enum microphone_driver_enum MICROPHONE_DEFAULT_DRIVER = MICROPHONE_JACK;
 #elif defined(HAVE_AL)
 static const enum microphone_driver_enum MICROPHONE_DEFAULT_DRIVER = MICROPHONE_OPENAL;
+#elif defined(HAVE_TINYALSA)
+static const enum microphone_driver_enum MICROPHONE_DEFAULT_DRIVER = MICROPHONE_TINYALSA;
 #else
 static const enum microphone_driver_enum MICROPHONE_DEFAULT_DRIVER = MICROPHONE_NULL;
 #endif
@@ -1548,6 +1551,8 @@ const char *config_get_default_microphone(void)
    {
       case MICROPHONE_ALSA:
          return "alsa";
+      case MICROPHONE_TINYALSA:
+         return "tinyalsa";
       case MICROPHONE_OPENAL:
          return "openal";
       case MICROPHONE_JACK:

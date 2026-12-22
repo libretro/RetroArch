@@ -73,6 +73,7 @@ struct m_ctl_elem_value
 #define M_IOCTL_PAUSE         _IOW('A', 0x45, int)
 #define M_IOCTL_WRITEI_FRAMES _IOW('A', 0x50, struct m_xferi)
 #define M_IOCTL_CTL_ELEM_READ _IOWR('U', 0x12, struct m_ctl_elem_value)
+#define M_CAPTURE_FD 98
 #define M_CTL_FD 99
 
 static char refine_why_buf[128];
@@ -176,6 +177,12 @@ int ealsa_mock_open(const char *path, int flags)
    {
       fds++;
       return M_CTL_FD;
+   }
+   if (!caps.open_fails && strstr(path, "pcmC0D3c")
+         && (flags & O_ACCMODE) == O_RDONLY && (flags & O_NONBLOCK))
+   {
+      fds++;
+      return M_CAPTURE_FD;
    }
    /* only card 0, device 0 exists */
    if (caps.open_fails || !strstr(path, "pcmC0D0p"))
@@ -349,6 +356,8 @@ int ealsa_mock_ioctl(int fd, unsigned long req, void *arg)
          }
          if (!committed) { errno = EBADFD; return -1; }
          started = 1;
+         if (fd == M_CAPTURE_FD)
+            queued = 64;
          return 0;
       case M_IOCTL_DROP:
          started = 0; queued = 0;
@@ -357,6 +366,21 @@ int ealsa_mock_ioctl(int fd, unsigned long req, void *arg)
          if (!caps.can_pause) { errno = ENOSYS; return -1; }
          paused = *(int*)arg ? 1 : 0;
          return 0;
+      case _IOR('A', 0x51, struct m_xferi):
+      {
+         struct m_xferi *x = (struct m_xferi*)arg;
+         size_t i;
+         if (fd != M_CAPTURE_FD || !started || x->frames > queued)
+         {
+            errno = EAGAIN;
+            return -1;
+         }
+         for (i = 0; i < x->frames; i++)
+            ((int16_t*)x->buf)[i] = (int16_t)(64 - queued + i);
+         queued -= x->frames;
+         x->result = x->frames;
+         return 0;
+      }
       case M_IOCTL_WRITEI_FRAMES:
       {
          struct m_xferi *x = (struct m_xferi*)arg;
