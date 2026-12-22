@@ -166,7 +166,7 @@ unsigned content_get_subsystem_rom_id(void);
 void content_set_subsystem_info(void);
 
 /* Borrow a pending subsystem content path until the selection is cleared. */
-char* content_get_subsystem_rom(unsigned index);
+const char *content_get_subsystem_rom(unsigned index);
 
 /* Sets the subsystem by name */
 bool content_set_subsystem_by_name(const char* subsystem_name);

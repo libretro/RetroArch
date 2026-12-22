@@ -13631,7 +13631,7 @@ static struct subsystem_paths *runloop_subsystem_paths(
    return list;
 }
 
-void runloop_path_set_special(char **argv, unsigned num_content)
+void runloop_path_set_special(const char *const *argv, unsigned num_content)
 {
    char str[PATH_MAX_LENGTH];
    bool is_dir                         = false;
@@ -13642,9 +13642,9 @@ void runloop_path_set_special(char **argv, unsigned num_content)
    runloop_path_set_basename(argv[0]);
 
    runloop_st->subsystem_fullpaths = runloop_subsystem_paths(
-         (const char *const*)argv, num_content);
+         argv, num_content);
 
-   runloop_path_join_names(str, sizeof(str), (const char *const*)argv,
+   runloop_path_join_names(str, sizeof(str), argv,
          num_content);
 
    /* We defer SRAM path updates until we can resolve it.

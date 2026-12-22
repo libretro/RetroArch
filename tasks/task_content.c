@@ -3558,7 +3558,7 @@ struct content_load_parked
    const char *db_name;
    const char *crc32;
    const char *subsystem_ident;
-   char *subsystem_roms[RARCH_MAX_SUBSYSTEM_ROMS];
+   const char *subsystem_roms[RARCH_MAX_SUBSYSTEM_ROMS];
    char *session_roms[CORE_SESSION_MAX]; /* borrowed from session_block */
    char *session_block;
    unsigned owners; /* park callback and pending subsystem */
@@ -3695,7 +3695,7 @@ static const char *content_load_parked_put(char **tail, const char *s, size_t n)
 static struct content_load_parked *content_load_parked_alloc(
       const char *core, const char *content, const char *label,
       const char *db_name, const char *crc32, const char *ident,
-      char *const *roms)
+      const char *const *roms)
 {
    struct content_load_parked *d = NULL;
    char *tail                    = NULL;
@@ -3712,7 +3712,7 @@ static struct content_load_parked *content_load_parked_alloc(
    if (roms)
       for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
       {
-         rom_size[i] = roms[i] ? strlen(roms[i]) + 1 : 0;
+         rom_size[i] = content_load_parked_size(roms[i]);
          if (rom_size[i] > (size_t)-1 - len)
             return NULL;
          len += rom_size[i];
@@ -3730,12 +3730,8 @@ static struct content_load_parked *content_load_parked_alloc(
    d->subsystem_ident = content_load_parked_put(&tail, ident, ident_len);
    if (roms)
       for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
-         if (rom_size[i])
-         {
-            d->subsystem_roms[i] = tail;
-            memcpy(tail, roms[i], rom_size[i]);
-            tail += rom_size[i];
-         }
+         if (roms[i])
+            d->subsystem_roms[i] = content_load_parked_put(&tail, roms[i], rom_size[i]);
    return d;
 }
 
@@ -6111,21 +6107,15 @@ size_t content_get_subsystem_friendly_name(const char* subsystem_name, char *s, 
    return 0;
 }
 
-/* Append a pending subsystem content path. */
-void content_add_subsystem(const char* path)
+static const char *content_store_subsystem_path(content_state_t *p_content,
+      unsigned index, const char *path)
 {
-   content_state_t *p_content = content_state_get_ptr();
    struct subsystem_content_path_block *block = p_content->pending_path_block;
-   unsigned index = p_content->pending_subsystem_rom_id;
    size_t len;
-   char *rom_buf;
+   char *dest;
 
-   if (index >= RARCH_MAX_SUBSYSTEM_ROMS)
-   {
-      RARCH_ERR("[Subsystem] Cannot add content - maximum subsystem content count reached.\n");
-      return;
-   }
-
+   if (!*path)
+      return "";
    len = strlen(path);
    if (len >= PATH_MAX_LENGTH)
       len = PATH_MAX_LENGTH - 1;
@@ -6145,25 +6135,39 @@ void content_add_subsystem(const char* path)
       if (!block)
       {
          RARCH_ERR("[Subsystem] Failed to allocate pending subsystem content paths.\n");
-         return;
+         return NULL;
       }
       block->previous = p_content->pending_path_block;
       block->used = 0;
       block->capacity = capacity;
       p_content->pending_path_block = block;
    }
-   rom_buf = (char*)(block + 1) + block->used;
+   dest = (char*)(block + 1) + block->used;
    block->used += len + 1;
-   memcpy(rom_buf, path, len);
-   rom_buf[len] = '\0';
-   p_content->pending_subsystem_content_paths[p_content->pending_subsystem_rom_id] = rom_buf;
+   memcpy(dest, path, len);
+   dest[len] = '\0';
+   return dest;
+}
+
+/* Append a pending subsystem content path. */
+void content_add_subsystem(const char* path)
+{
+   content_state_t *p_content = content_state_get_ptr();
+   unsigned index = p_content->pending_subsystem_rom_id;
+
+   if (index >= RARCH_MAX_SUBSYSTEM_ROMS)
+   {
+      RARCH_ERR("[Subsystem] Cannot add content - maximum subsystem content count reached.\n");
+      return;
+   }
+   if (!(path = content_store_subsystem_path(p_content, index, path)))
+      return;
+   p_content->pending_subsystem_content_paths[index] = path;
    RARCH_LOG("[Subsystem] Subsystem id: %d Subsystem ident:"
          " %s Content ID: %d, Content Path: \"%s\".\n",
          p_content->pending_subsystem_id,
          p_content->pending_subsystem_ident,
-         p_content->pending_subsystem_rom_id,
-         p_content->pending_subsystem_content_paths[
-         p_content->pending_subsystem_rom_id]);
+         index, path);
    p_content->pending_subsystem_rom_id++;
 }
 
@@ -6182,7 +6186,7 @@ void content_unset_does_not_need_content(void)
 
 
 
-char* content_get_subsystem_rom(unsigned index)
+const char *content_get_subsystem_rom(unsigned index)
 {
    content_state_t *p_content = content_state_get_ptr();
    return p_content->pending_subsystem_content_paths[index];

@@ -10058,7 +10058,7 @@ static bool retroarch_parse_input_and_config(
                   (unsigned)(argc - optind));
       }
       else
-         runloop_path_set_special(argv + optind, argc - optind);
+         runloop_path_set_special((const char *const*)(argv + optind), argc - optind);
 
       /* Register that content has been set via the
        * command line interface */

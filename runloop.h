@@ -1450,7 +1450,7 @@ void runloop_state_free(runloop_state_t *runloop_st);
 
 void runloop_path_set_redirect(settings_t *settings, const char *a, const char *b);
 
-void runloop_path_set_special(char **argv, unsigned num_content);
+void runloop_path_set_special(const char *const *argv, unsigned num_content);
 
 void runloop_path_set_session_names(const char *const *roms,
       unsigned count);
