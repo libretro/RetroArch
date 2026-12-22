@@ -580,38 +580,50 @@ static void sdl3_poll_mouse(sdl3_input_t *sdl)
  * screen's window and which window. True when there were any. */
 static bool sdl3_take_fingers(sdl3_input_t *sdl)
 {
-   SDL_Event event;
+   SDL_Event events[8];
+   int next_event = 0;
+   int count = 0;
    bool took = false;
-   while (SDL_PeepEvents(&event, 1, SDL_GETEVENT,
-         SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_CANCELED) > 0)
+   for (;;)
    {
+      const SDL_Event *event;
       int i;
+
+      if (next_event == count)
+      {
+         count = SDL_PeepEvents(events, sizeof(events) / sizeof(events[0]),
+               SDL_GETEVENT, SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_CANCELED);
+         if (count <= 0)
+            break;
+         next_event = 0;
+      }
+      event = &events[next_event++];
       took = true;
-      if (event.type == SDL_EVENT_FINGER_MOTION)
+      if (event->type == SDL_EVENT_FINGER_MOTION)
          continue;
       for (i = 0; i < sdl->num_screen_fingers; i++)
-         if (     sdl->screen_fingers[i].touch  == event.tfinger.touchID
-               && sdl->screen_fingers[i].finger == event.tfinger.fingerID)
+         if (     sdl->screen_fingers[i].touch  == event->tfinger.touchID
+               && sdl->screen_fingers[i].finger == event->tfinger.fingerID)
          {
             sdl->screen_fingers[i] =
                sdl->screen_fingers[--sdl->num_screen_fingers];
             break;
          }
       /* Only a touchscreen's: no other finger is counted */
-      if (     event.type == SDL_EVENT_FINGER_DOWN
+      if (     event->type == SDL_EVENT_FINGER_DOWN
             && sdl->num_screen_fingers < SDL3_MAX_TOUCH
-            && event.tfinger.touchID != SDL_PEN_TOUCHID
-            && SDL_GetTouchDeviceType(event.tfinger.touchID)
+            && event->tfinger.touchID != SDL_PEN_TOUCHID
+            && SDL_GetTouchDeviceType(event->tfinger.touchID)
                == SDL_TOUCH_DEVICE_DIRECT)
       {
          unsigned generation;
          unsigned window = sdl3_video_window_screen(NULL,
-               event.tfinger.windowID, &generation);
+               event->tfinger.windowID, &generation);
          if (!window)
             continue;
          i = sdl->num_screen_fingers++;
-         sdl->screen_fingers[i].touch             = event.tfinger.touchID;
-         sdl->screen_fingers[i].finger            = event.tfinger.fingerID;
+         sdl->screen_fingers[i].touch             = event->tfinger.touchID;
+         sdl->screen_fingers[i].finger            = event->tfinger.fingerID;
          sdl->screen_fingers[i].window.window     = window;
          sdl->screen_fingers[i].window.generation = generation;
          sdl->screen_fingers[i].missed            = false;
@@ -776,19 +788,31 @@ static void sdl3_poll_touch(sdl3_input_t *sdl)
 /* Polls the pen events. */
 static void sdl3_poll_pen(sdl3_input_t *sdl)
 {
-   SDL_Event event;
+   SDL_Event events[8];
+   int next_event = 0;
+   int count = 0;
    float density;
 
-   while (SDL_PeepEvents(&event, 1, SDL_GETEVENT,
-         SDL_EVENT_PEN_PROXIMITY_IN, SDL_EVENT_PEN_AXIS) > 0)
+   for (;;)
    {
+      const SDL_Event *event;
+
+      if (next_event == count)
+      {
+         count = SDL_PeepEvents(events, sizeof(events) / sizeof(events[0]),
+               SDL_GETEVENT, SDL_EVENT_PEN_PROXIMITY_IN, SDL_EVENT_PEN_AXIS);
+         if (count <= 0)
+            break;
+         next_event = 0;
+      }
+      event = &events[next_event++];
 #ifdef HAVE_VIDEO_WINDOWS
       /* Every pen event starts as a proximity event does */
-      sdl->pen_window_id     = event.pproximity.windowID;
+      sdl->pen_window_id     = event->pproximity.windowID;
       sdl->pen_window.window = sdl3_video_window_screen(NULL,
             sdl->pen_window_id, &sdl->pen_window.generation);
 #endif
-      switch (event.type)
+      switch (event->type)
       {
          case SDL_EVENT_PEN_PROXIMITY_IN:
             sdl->pen_in_proximity = true;
@@ -802,22 +826,22 @@ static void sdl3_poll_pen(sdl3_input_t *sdl)
          case SDL_EVENT_PEN_DOWN:
          case SDL_EVENT_PEN_UP:
             sdl->pen_in_proximity = true;
-            sdl->pen_raw_x = event.ptouch.x;
-            sdl->pen_raw_y = event.ptouch.y;
-            sdl->pen_down = event.ptouch.down;
+            sdl->pen_raw_x = event->ptouch.x;
+            sdl->pen_raw_y = event->ptouch.y;
+            sdl->pen_down = event->ptouch.down;
             break;
          case SDL_EVENT_PEN_MOTION:
             sdl->pen_in_proximity = true;
-            sdl->pen_raw_x = event.pmotion.x;
-            sdl->pen_raw_y = event.pmotion.y;
+            sdl->pen_raw_x = event->pmotion.x;
+            sdl->pen_raw_y = event->pmotion.y;
             break;
          case SDL_EVENT_PEN_BUTTON_DOWN:
          case SDL_EVENT_PEN_BUTTON_UP:
             sdl->pen_in_proximity = true;
-            if (event.pbutton.button == 1)
-               sdl->pen_b1 = event.pbutton.down;
-            else if (event.pbutton.button == 2)
-               sdl->pen_b2 = event.pbutton.down;
+            if (event->pbutton.button == 1)
+               sdl->pen_b1 = event->pbutton.down;
+            else if (event->pbutton.button == 2)
+               sdl->pen_b2 = event->pbutton.down;
             break;
       }
    }

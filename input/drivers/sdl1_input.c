@@ -260,35 +260,47 @@ static void sdl1_publish_pointers(sdl1_input_t *sdl)
 
 static void sdl1_input_poll(void *data)
 {
-   SDL_Event event;
+   SDL_Event events[8];
+   int next_event = 0;
+   int count = 0;
    sdl1_input_t *sdl = (sdl1_input_t*)data;
 
    SDL_PumpEvents();
 
    sdl1_poll_mouse(sdl);
 
-   while (SDL_PeepEvents(&event, 1,
-            SDL_GETEVENT, SDL_KEYEVENTMASK) > 0)
+   for (;;)
    {
-      if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP)
+      const SDL_Event *event;
+
+      if (next_event == count)
+      {
+         count = SDL_PeepEvents(events, sizeof(events) / sizeof(events[0]),
+               SDL_GETEVENT, SDL_KEYEVENTMASK);
+         if (count <= 0)
+            break;
+         next_event = 0;
+      }
+      event = &events[next_event++];
+      if (event->type == SDL_KEYDOWN || event->type == SDL_KEYUP)
       {
          uint16_t mod  = 0;
          unsigned code = input_keymaps_translate_keysym_to_rk(
-               event.key.keysym.sym);
+               event->key.keysym.sym);
 
-         if (event.key.keysym.mod & KMOD_SHIFT)
+         if (event->key.keysym.mod & KMOD_SHIFT)
             mod |= RETROKMOD_SHIFT;
 
-         if (event.key.keysym.mod & KMOD_CTRL)
+         if (event->key.keysym.mod & KMOD_CTRL)
             mod |= RETROKMOD_CTRL;
 
-         if (event.key.keysym.mod & KMOD_ALT)
+         if (event->key.keysym.mod & KMOD_ALT)
             mod |= RETROKMOD_ALT;
 
-         if (event.key.keysym.mod & KMOD_NUM)
+         if (event->key.keysym.mod & KMOD_NUM)
             mod |= RETROKMOD_NUMLOCK;
 
-         if (event.key.keysym.mod & KMOD_CAPS)
+         if (event->key.keysym.mod & KMOD_CAPS)
             mod |= RETROKMOD_CAPSLOCK;
 
          {
@@ -296,7 +308,7 @@ static void sdl1_input_poll(void *data)
             uint32_t character = input_keymaps_translate_rk_to_ascii(
                   (enum retro_key)code, (enum retro_mod)mod);
 
-            input_keyboard_event(event.type == SDL_KEYDOWN, code,
+            input_keyboard_event(event->type == SDL_KEYDOWN, code,
                   character, mod, RETRO_DEVICE_KEYBOARD);
          }
       }
