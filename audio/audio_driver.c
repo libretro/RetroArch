@@ -16241,7 +16241,6 @@ void audio_driver_load_system_sounds(void)
    const bool audio_enable_menu_ok       = audio_enable_menu && settings->bools.audio_enable_menu_ok;
    const bool audio_enable_menu_cancel   = audio_enable_menu && settings->bools.audio_enable_menu_cancel;
    const bool audio_enable_menu_notice   = audio_enable_menu && settings->bools.audio_enable_menu_notice;
-   const bool audio_enable_menu_bgm      = audio_enable_menu && settings->bools.audio_enable_menu_bgm;
    const bool audio_enable_menu_scroll   = audio_enable_menu && settings->bools.audio_enable_menu_scroll;
    const bool audio_enable_cheevo_unlock = settings->bools.cheevos_unlock_sound_enable;
    const char *path_ok                   = NULL;
@@ -16249,6 +16248,7 @@ void audio_driver_load_system_sounds(void)
    const char *path_notice               = NULL;
    const char *path_notice_back          = NULL;
 #if defined(HAVE_MENU)
+   const bool audio_enable_menu_bgm      = audio_enable_menu && settings->bools.audio_enable_menu_bgm;
    const char *path_bgm                  = NULL;
 #endif
    const char *path_cheevo_unlock        = NULL;
