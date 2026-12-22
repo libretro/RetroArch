@@ -65,7 +65,6 @@
 #include <string/stdstring.h>
 #include <dynamic/dylib.h>
 #include <file/config_file.h>
-#include <lists/string_list.h>
 #include <memalign.h>
 #include <retro_math.h>
 #include <retro_timers.h>
