@@ -3939,7 +3939,18 @@ static void d3d12_font_render_msg(
 
       range.Begin = 0;
       range.End   = 0;
-      D3D12Map(d3d12->sprites.vbo, 0, &range, (void**)&vbo_start);
+      /* A removed device maps nothing: there is no text this frame,
+       * and the runloop is told to rebuild the driver */
+      vbo_start   = NULL;
+      {
+         HRESULT hr = D3D12Map(d3d12->sprites.vbo, 0, &range,
+               (void**)&vbo_start);
+         if (FAILED(hr) || !vbo_start)
+         {
+            d3d12_device_removed(d3d12, hr);
+            return;
+         }
+      }
 
       v           = vbo_start + d3d12->sprites.offset;
    }
@@ -4901,9 +4912,14 @@ static void d3d12_gfx_set_rotation(void* data, unsigned rotation)
 
    read_range.Begin            = 0;
    read_range.End              = 0;
-   D3D12Map(d3d12->frame.ubo, 0, &read_range, (void**)&mvp);
-   *mvp                        = d3d12->mvp;
-   D3D12Unmap(d3d12->frame.ubo, 0, NULL);
+   /* (a removed device maps nothing) */
+   mvp                         = NULL;
+   if (     SUCCEEDED(D3D12Map(d3d12->frame.ubo, 0, &read_range, (void**)&mvp))
+         && mvp)
+   {
+      *mvp                     = d3d12->mvp;
+      D3D12Unmap(d3d12->frame.ubo, 0, NULL);
+   }
 }
 
 static void d3d12_update_viewport(d3d12_video_t *d3d12, bool force_full)
@@ -15188,12 +15204,16 @@ static void d3d12_set_menu_texture_frame(
 
       read_range.Begin           = 0;
       read_range.End             = 0;
-      D3D12Map(d3d12->menu.vbo, 0, &read_range, (void**)&v);
-      v[0].color[3]              = alpha;
-      v[1].color[3]              = alpha;
-      v[2].color[3]              = alpha;
-      v[3].color[3]              = alpha;
-      D3D12Unmap(d3d12->menu.vbo, 0, NULL);
+      /* (a removed device maps nothing) */
+      if (     SUCCEEDED(D3D12Map(d3d12->menu.vbo, 0, &read_range, (void**)&v))
+            && v)
+      {
+         v[0].color[3]           = alpha;
+         v[1].color[3]           = alpha;
+         v[2].color[3]           = alpha;
+         v[3].color[3]           = alpha;
+         D3D12Unmap(d3d12->menu.vbo, 0, NULL);
+      }
    }
 
    d3d12->menu.texture.sampler = settings->bools.menu_linear_filter
