@@ -13377,6 +13377,14 @@ static void materialui_popup_draw(materialui_handle_t *mui, gfx_display_t *disp,
    int check_x = right - mui->margin - icon;
    int label_end = palette ? check_x - (int)(popup->row_height + pad) : check_x;
    float shadow[16];
+   int pressed = -1;
+   if (popup->pressed_row && !(mui->pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+   {
+      int hit = materialui_popup_hit(popup, VIDEO_POS_X(mui->pointer.pos),
+            VIDEO_POS_Y(mui->pointer.pos));
+      if (hit >= 0 && (size_t)hit + 1 == popup->pressed_row)
+         pressed = hit;
+   }
    hex32_to_rgba_normalized(0, shadow, 0.30f);
    materialui_draw_indicator(mui, disp, userdata, dims, popup->x - 1,
          popup->y - pad + 2, popup->width + 2, height + 2 * pad + 2,
@@ -13399,7 +13407,16 @@ static void materialui_popup_draw(materialui_handle_t *mui, gfx_display_t *disp,
       bool checked = popup->slider_choice ? idx + 1 == popup->slider_choice : cbs && cbs->checked;
       int top = popup->y + i * popup->row_height;
       int mid = top + popup->row_height / 2;
-      if (idx == focus)
+      if (pressed >= 0 && idx == (size_t)pressed)
+      {
+         unsigned edge = MAX(1U, pad / 3);
+         materialui_draw_indicator(mui, disp, userdata, dims, popup->x + pad, top,
+               popup->width - 2 * pad, popup->row_height, pad, mui->colors.popup_ink);
+         materialui_draw_indicator(mui, disp, userdata, dims, popup->x + pad + edge,
+               top + edge, popup->width - 2 * (pad + edge), popup->row_height - 2 * edge,
+               pad - edge, mui->colors.popup_focus);
+      }
+      else if (!popup->pressed_row && idx == focus)
       {
          materialui_draw_indicator(mui, disp, userdata, dims, popup->x + pad, top,
                popup->width - 2 * pad, popup->row_height, pad,
