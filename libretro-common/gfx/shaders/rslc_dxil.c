@@ -46,6 +46,10 @@
  * OSG1), the feature flags (SFI0) and what a pipeline is checked
  * against (PSV0), under the same checksum the bytecode container has.
  *
+ * An unsigned division and a product's two words are the dx.op calls
+ * that divide by zero as the bytecode does, which LLVM's own division
+ * leaves undefined.
+ *
  * Vertex and fragment stages, as far as this goes. */
 
 #include <string.h>
@@ -2056,7 +2060,7 @@ static unsigned dl_operand_count(unsigned op)
       case 55: return 4;                       /* movc */
       case 15: case 16: case 17: return 3;     /* dp */
       case 77: return 3;                       /* sincos */
-      case 78: case 81: case 38: return 4;     /* udiv umul imul */
+      case 78: case 81: case 38: case 132: case 133: return 4;   /* udiv umul imul uaddc usubb */
       case 140: return 5;                      /* bfi */
       case 13: case 31: case 3: case 8: case 63: case 76: case 6: return 1;
       case 69: return 4;                       /* sample */
@@ -2253,31 +2257,49 @@ static void dl_convert(struct dl_cv *v, const struct dl_ins *in)
          dl_write4(v, &o[1], cs, true);
          break;
       }
-      case 78:   /* udiv: quotient, remainder */
+      case 78: case 81: case 38:   /* udiv: quotient, remainder; umul, imul: high word, low word */
+      case 132: case 133:          /* uaddc, usubb: the result, the carry or the borrow */
       {
-         uint32_t q[4], m[4];
+         /* the calls of that name, which divide by zero as the bytecode
+          * does where LLVM's own division does not say */
+         bool carry = in->op >= 132;
+         unsigned code = in->op == 78 ? 43 : in->op == 81 ? 42 : in->op == 38 ? 41 : in->op == 132 ? 44 : 45;
+         uint32_t first[4], second[4];
          for (c = 0; c < 4; c++)
          {
-            if ((o[0].mask >> c) & 1)
-               q[c] = dl_binop(d, DL_UDIV, dl_src(v, &o[2], c, false), dl_src(v, &o[3], c, false));
-            if ((o[1].mask >> c) & 1)
-               m[c] = dl_binop(d, DL_UREM, dl_src(v, &o[2], c, false), dl_src(v, &o[3], c, false));
+            struct dl_args a;
+            uint32_t both;
+            bool want0 = o[0].type != DLO_NULL && ((o[0].mask >> c) & 1);
+            bool want1 = o[1].type != DLO_NULL && ((o[1].mask >> c) & 1);
+            if (!want0 && !want1)
+               continue;
+            if (in->op == 38 && !want0)
+            {
+               /* the low word alone is a plain product */
+               second[c] = dl_binop(d, DL_MUL, dl_src(v, &o[2], c, false), dl_src(v, &o[3], c, false));
+               continue;
+            }
+            a.n = 0;
+            dl_arg(&a, d->t_i32, dl_ci(d, (int32_t)code));
+            dl_arg(&a, d->t_i32, dl_src(v, &o[2], c, false));
+            dl_arg(&a, d->t_i32, dl_src(v, &o[3], c, false));
+            both = dl_call(d, carry ? "dx.op.binaryWithCarryOrBorrow.i32" : "dx.op.binaryWithTwoOuts.i32",
+                  carry ? d->t_i32c : d->t_twoi32, &a, 2);
+            if (want0)
+               first[c] = dl_extract(d, both, 0);
+            if (want1)
+            {
+               second[c] = dl_extract(d, both, 1);
+               if (carry)
+                  second[c] = dl_cast(d, DL_ZEXT, second[c], d->t_i32);
+            }
          }
-         dl_write4(v, &o[0], q, false);
-         dl_write4(v, &o[1], m, false);
+         if (o[0].type != DLO_NULL)
+            dl_write4(v, &o[0], first, false);
+         if (o[1].type != DLO_NULL)
+            dl_write4(v, &o[1], second, false);
          break;
       }
-      case 81: case 38:   /* umul, imul: the high word, the low word */
-         if (o[0].type != DLO_NULL && o[0].mask)
-         {
-            dl_fail(d, "the high word of a product");
-            break;
-         }
-         for (c = 0; c < 4; c++)
-            if ((o[1].mask >> c) & 1)
-               r[c] = dl_binop(d, DL_MUL, dl_src(v, &o[2], c, false), dl_src(v, &o[3], c, false));
-         dl_write4(v, &o[1], r, false);
-         break;
       case 140:  /* bfi: width, offset, what to put in, what to put it in */
          for (c = 0; c < 4; c++)
             if ((o[0].mask >> c) & 1)
@@ -2753,7 +2775,7 @@ static void dl_survey(struct dl_cv *v, const struct dl_ins *in)
       case 45: case 46: case 165:
          dl_vote(v, &in->o[1], false, -1);
          break;
-      case 78: case 81: case 38:
+      case 78: case 81: case 38: case 132: case 133:
          dl_vote(v, &in->o[0], true, -1);
          dl_vote(v, &in->o[1], true, -1);
          dl_vote(v, &in->o[2], false, -1);
