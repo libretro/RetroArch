@@ -699,6 +699,7 @@ extern microphone_driver_t microphone_null;
  * The ALSA-backed microphone driver.
  */
 extern microphone_driver_t microphone_alsa;
+extern microphone_driver_t microphone_pulse;
 
 /**
  * The multithreaded ALSA-backed microphone driver.

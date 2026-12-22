@@ -1029,7 +1029,20 @@ static void pulse_enum_sinklist_cb(pa_context *c,
       audio_device_list_append(st->sl, l->name, 0);
 }
 
-static struct audio_device_list *pulse_enumerate_sinks(void)
+static void pulse_enum_source_cb(pa_context *c, const pa_source_info *info,
+      int eol, void *data)
+{
+   struct pulse_enum_state *st = (struct pulse_enum_state*)data;
+   if (eol)
+   {
+      st->done = 1;
+      st->failed = eol < 0;
+   }
+   else if (info && info->name)
+      audio_device_list_append(st->sl, info->name, 0);
+}
+
+static struct audio_device_list *pulse_enumerate_devices(bool capture)
 {
    struct pulse_enum_state st;
    pa_mainloop *ml   = NULL;
@@ -1062,7 +1075,9 @@ static struct audio_device_list *pulse_enumerate_sinks(void)
          goto error;
    }
 
-   if (!(op = pa_context_get_sink_info_list(ctx, pulse_enum_sinklist_cb, &st)))
+   op = capture ? pa_context_get_source_info_list(ctx, pulse_enum_source_cb, &st)
+                : pa_context_get_sink_info_list(ctx, pulse_enum_sinklist_cb, &st);
+   if (!op)
       goto error;
    while (!st.done)
    {
@@ -1107,7 +1122,7 @@ static void *pulse_device_list_new(void *data)
       return copy;
    }
 
-   return pulse_enumerate_sinks();
+   return pulse_enumerate_devices(false);
 }
 
 static void pulse_device_list_free(void *data, void *array_list_data)
@@ -1167,3 +1182,210 @@ audio_driver_t audio_pulse = {
    NULL, /* set_pass_bytes */
    true  /* lend_complete */
 };
+
+#ifdef HAVE_MICROPHONE
+#include "../microphone_driver.h"
+
+/* Pulse owns the queued fragments. Keep only the current read offset so a
+ * short frontend read does not require an intermediate capture buffer. */
+typedef struct
+{
+   pa_t pa;
+   size_t offset;
+} pulse_mic_t;
+
+static void *pulse_mic_init(void)
+{
+   return &microphone_pulse;
+}
+
+static void pulse_mic_free(void *driver_context) { }
+
+static void pulse_mic_read_cb(pa_stream *s, size_t bytes, void *data)
+{
+   pulse_mic_t *mic = (pulse_mic_t*)data;
+   pa_threaded_mainloop_signal(mic->pa.mainloop, 0);
+}
+
+static void *pulse_mic_open(void *driver_context, const char *device,
+      unsigned rate, unsigned latency, unsigned *new_rate)
+{
+   pa_sample_spec spec = { PA_SAMPLE_S16NE, rate, 1 };
+   pa_buffer_attr attr = { (uint32_t)-1, (uint32_t)-1, (uint32_t)-1,
+         (uint32_t)-1, (uint32_t)-1 };
+   pulse_mic_t *mic;
+   pa_t *pa;
+   pa_usec_t deadline;
+   if (!driver_context || !new_rate || !pa_sample_spec_valid(&spec))
+      return NULL;
+   mic = (pulse_mic_t*)calloc(1, sizeof(*mic));
+   if (!mic)
+      return NULL;
+   pa = &mic->pa;
+   pa->kick_fd[0] = pa->kick_fd[1] = -1;
+   retro_atomic_int_init(&pa->ready, 0);
+   pa->is_paused = true;
+   if (!(pa->mainloop = pa_threaded_mainloop_new()))
+      goto error;
+   if (!(pa->context = pa_context_new(pa_threaded_mainloop_get_api(pa->mainloop), "RetroArch microphone")))
+      goto error;
+   pa_context_set_state_callback(pa->context, pulse_context_state_cb, pa);
+   if (pa_context_connect(pa->context, NULL, PA_CONTEXT_NOFLAGS, NULL) < 0)
+      goto error;
+   pa_threaded_mainloop_lock(pa->mainloop);
+   if (pa_threaded_mainloop_start(pa->mainloop) < 0)
+      goto unlock_error;
+   deadline = pa_rtclock_now() + PULSE_CONNECT_WAIT_MS * PA_USEC_PER_MSEC;
+   while (pa_context_get_state(pa->context) != PA_CONTEXT_READY)
+      if (!PA_CONTEXT_IS_GOOD(pa_context_get_state(pa->context)) || !pulse_wait_until(pa, deadline))
+         goto unlock_error;
+   pa->stream = pa_stream_new(pa->context, "Microphone", &spec, NULL);
+   if (!pa->stream)
+      goto unlock_error;
+   pa_stream_set_state_callback(pa->stream, pulse_stream_state_cb, pa);
+   pa_stream_set_read_callback(pa->stream, pulse_mic_read_cb, mic);
+   if (latency)
+      attr.fragsize = (uint32_t)MIN((uint64_t)UINT32_MAX - 1,
+            MAX((uint64_t)1, (uint64_t)rate * latency / 1000) * 2);
+   if (pa_stream_connect_record(pa->stream, device && *device ? device : NULL,
+            &attr, PA_STREAM_START_CORKED | PA_STREAM_ADJUST_LATENCY) < 0)
+      goto unlock_error;
+   deadline = pa_rtclock_now() + PULSE_CONNECT_WAIT_MS * PA_USEC_PER_MSEC;
+   while (pa_stream_get_state(pa->stream) != PA_STREAM_READY)
+      if (!PA_STREAM_IS_GOOD(pa_stream_get_state(pa->stream)) || !pulse_wait_until(pa, deadline))
+         goto unlock_error;
+   pa_threaded_mainloop_unlock(pa->mainloop);
+   *new_rate = rate;
+   return mic;
+unlock_error:
+   pa_threaded_mainloop_unlock(pa->mainloop);
+error:
+   pulse_free(pa);
+   return NULL;
+}
+
+static void pulse_mic_close(void *driver_context, void *context)
+{
+   pulse_free(context);
+}
+
+static bool pulse_mic_alive(const void *driver_context, const void *context)
+{
+   pulse_mic_t *mic = (pulse_mic_t*)context;
+   bool active;
+   if (!mic)
+      return false;
+   pa_threaded_mainloop_lock(mic->pa.mainloop);
+   active = PULSE_READY(&mic->pa) && pa_stream_is_corked(mic->pa.stream) == 0;
+   pa_threaded_mainloop_unlock(mic->pa.mainloop);
+   return active;
+}
+
+static bool pulse_mic_start(void *driver_context, void *context)
+{
+   return context && pulse_start(context, false);
+}
+
+static bool pulse_mic_stop(void *driver_context, void *context)
+{
+   pulse_mic_t *mic = (pulse_mic_t*)context;
+   if (!mic || !pulse_stop(&mic->pa))
+      return false;
+   pa_threaded_mainloop_lock(mic->pa.mainloop);
+   /* Discard pre-pause fragments before the next capture session. */
+   while (pa_stream_readable_size(mic->pa.stream) > 0)
+   {
+      const void *fragment;
+      size_t bytes;
+      if (pa_stream_peek(mic->pa.stream, &fragment, &bytes) < 0 || !bytes
+            || pa_stream_drop(mic->pa.stream) < 0)
+         break;
+      mic->offset = 0;
+   }
+   pa_threaded_mainloop_unlock(mic->pa.mainloop);
+   return true;
+}
+
+/* Called with the mainloop locked. Sample holes count as silent frames. */
+static size_t pulse_mic_available(pulse_mic_t *mic, size_t want)
+{
+   pa_usec_t deadline = 0;
+   size_t avail = 0;
+   while (PULSE_READY(&mic->pa) && pa_stream_is_corked(mic->pa.stream) == 0)
+   {
+      size_t queued = pa_stream_readable_size(mic->pa.stream);
+      if (queued == (size_t)-1 || queued < mic->offset)
+         return 0;
+      avail = queued - mic->offset;
+      if (avail >= want)
+         return avail;
+      if (!deadline)
+         deadline = pa_rtclock_now() + 50 * PA_USEC_PER_MSEC;
+      if (!pulse_wait_until(&mic->pa, deadline))
+         return avail;
+   }
+   return 0;
+}
+
+static size_t pulse_mic_wait(void *driver_context, void *context, size_t len)
+{
+   pulse_mic_t *mic = (pulse_mic_t*)context;
+   size_t avail;
+   if (!mic)
+      return 0;
+   pa_threaded_mainloop_lock(mic->pa.mainloop);
+   avail = pulse_mic_available(mic, len);
+   pa_threaded_mainloop_unlock(mic->pa.mainloop);
+   return avail;
+}
+
+static int pulse_mic_read(void *driver_context, void *context, void *dst, size_t len)
+{
+   pulse_mic_t *mic = (pulse_mic_t*)context;
+   size_t done = 0, avail;
+   if (!mic || !dst)
+      return -1;
+   len = MIN(len, (size_t)INT_MAX) & ~(size_t)1;
+   pa_threaded_mainloop_lock(mic->pa.mainloop);
+   avail = pulse_mic_available(mic, len);
+   len = MIN(len, avail);
+   while (done < len)
+   {
+      const void *fragment;
+      size_t bytes, take;
+      if (pa_stream_peek(mic->pa.stream, &fragment, &bytes) < 0 || bytes <= mic->offset)
+         break;
+      take = MIN(len - done, bytes - mic->offset);
+      if (fragment)
+         memcpy((uint8_t*)dst + done, (const uint8_t*)fragment + mic->offset, take);
+      else
+         memset((uint8_t*)dst + done, 0, take);
+      done += take;
+      mic->offset += take;
+      if (mic->offset == bytes)
+      {
+         if (pa_stream_drop(mic->pa.stream) < 0)
+            break;
+         mic->offset = 0;
+      }
+   }
+   pa_threaded_mainloop_unlock(mic->pa.mainloop);
+   return (int)done;
+}
+
+static struct audio_device_list *pulse_mic_devices(const void *driver_context)
+{
+   return pulse_enumerate_devices(true);
+}
+
+static void pulse_mic_devices_free(const void *driver_context, struct audio_device_list *devices)
+{
+   audio_device_list_free(devices);
+}
+
+microphone_driver_t microphone_pulse = {
+   pulse_mic_init, pulse_mic_free, pulse_mic_read, "pulse",
+   pulse_mic_devices, pulse_mic_devices_free, pulse_mic_open, pulse_mic_close,
+   pulse_mic_alive, pulse_mic_start, pulse_mic_stop, NULL, pulse_mic_wait
+};
+#endif
