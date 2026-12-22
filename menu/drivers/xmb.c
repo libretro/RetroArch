@@ -8034,6 +8034,13 @@ static void xmb_status_round_rect(gfx_display_t *display, void *userdata,
    }
 }
 
+static float xmb_status_alpha(const xmb_handle_t *xmb)
+{
+   float visibility = xmb->use_ps3_layout && (xmb->context_active || xmb->context_closing)
+         ? 1.0f - MAX(0.0f, MIN(1.0f, xmb->context_progress)) : 1.0f;
+   return xmb->alpha * visibility;
+}
+
 static void xmb_status_icon(xmb_handle_t *xmb, const video_frame_info_t *video_info,
       bool shadows, gfx_display_t *p_disp, void *userdata,
       const xmb_status_layout_t *layout, uintptr_t texture, float x,
@@ -8041,21 +8048,22 @@ static void xmb_status_icon(xmb_handle_t *xmb, const video_frame_info_t *video_i
 {
    float color[16];
    float size = xmb->icon_size * layout->scale * 1.1f;
+   float alpha = xmb_status_alpha(xmb);
    unsigned i;
-   if (!texture || size < 1)
+   if (!texture || size < 1 || alpha <= 0)
       return;
    for (i = 0; i < 16; i += 4)
    {
       color[i] = video_info->menu.font_color_red / 255.0f;
       color[i + 1] = video_info->menu.font_color_green / 255.0f;
       color[i + 2] = video_info->menu.font_color_blue / 255.0f;
-      color[i + 3] = xmb->alpha;
+      color[i + 3] = alpha;
    }
    xmb_draw_icon(userdata, p_disp, p_disp->dispctx, video_info->dims,
          shadows, false, (int)size, (int)size, texture,
          x + (layout->icon_size - size) * 0.5f,
          layout->baseline + size * 0.5f - 7.0f * xmb->last_scale_factor * layout->scale,
-         xmb->alpha, 0, 1, color, xmb->shadow_offset, matrix);
+         alpha, 0, 1, color, xmb->shadow_offset, matrix);
 }
 
 XMB_NOINLINE static size_t xmb_draw_status_strip(xmb_handle_t *xmb,
@@ -8067,9 +8075,10 @@ XMB_NOINLINE static size_t xmb_draw_status_strip(xmb_handle_t *xmb,
    float stroke = MAX(1.0f, VIDEO_SCALE_H(video_info->dims) / 1080.0f);
    float tint = xmb_text_is_light(video_info->menu.font_color_red,
          video_info->menu.font_color_green, video_info->menu.font_color_blue) ? 1.0f : 0.0f;
-   float alpha = xmb->alpha;
+   float alpha = xmb_status_alpha(xmb);
    if ((!data->timedate && !data->battery)
-         || !VIDEO_SCALE_W(video_info->dims) || !VIDEO_SCALE_H(video_info->dims))
+         || !VIDEO_SCALE_W(video_info->dims) || !VIDEO_SCALE_H(video_info->dims)
+         || alpha <= 0)
       return 0;
    xmb_status_layout(xmb, video_info->dims, data, &layout);
    gfx_display_blend_begin(p_disp->dispctx, userdata);
@@ -8092,19 +8101,19 @@ XMB_NOINLINE static size_t xmb_draw_status_strip(xmb_handle_t *xmb,
    {
       if (data->timedate_width * layout.scale <= layout.date_width)
          xmb_draw_text(shadows, xmb, video_info, data->timedate,
-               layout.date_right, layout.baseline, layout.scale, 1,
+               layout.date_right, layout.baseline, layout.scale, alpha,
                TEXT_ALIGN_RIGHT, video_info->dims, xmb->font);
       else
          xmb_draw_fitted_label(xmb, video_info, shadows, data->timedate,
                layout.date_right - layout.date_width, layout.baseline,
-               layout.date_width, layout.scale, 1, false, false, NULL);
+               layout.date_width, layout.scale, alpha, false, false, NULL);
       xmb_status_icon(xmb, video_info, shadows, p_disp, userdata, &layout,
             data->clock_icon, layout.clock_x, matrix);
    }
    if (data->battery)
    {
       xmb_draw_text(shadows, xmb, video_info, data->battery,
-            layout.battery_right, layout.baseline, layout.scale, 1,
+            layout.battery_right, layout.baseline, layout.scale, alpha,
             TEXT_ALIGN_RIGHT, video_info->dims, xmb->font);
       xmb_status_icon(xmb, video_info, shadows, p_disp, userdata, &layout,
             data->battery_icon, layout.battery_icon_x, matrix);
@@ -8520,14 +8529,9 @@ static void xmb_draw_context_surface(const xmb_handle_t *xmb,
    {
       unsigned edge = MIN(VIDEO_SCALE_W(dims),
             (unsigned)MAX(4.0f, xmb->font_size * 0.75f));
-      gfx_display_set_alpha(color, alpha * (panel ? 0.42f : 0.035f));
       if (!panel)
-      {
-         /* The focused title supplies the emphasis, with only a faint wash. */
-         gfx_display_draw_quad(display, userdata, video->dims, x, y, dims,
-               video->dims, color, NULL);
          return;
-      }
+      gfx_display_set_alpha(color, alpha * 0.42f);
       color[11] = color[15] = alpha * 0.34f;
       if (VIDEO_SCALE_W(dims) > edge)
          gfx_display_draw_quad(display, userdata, video->dims, x + edge, y,

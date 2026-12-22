@@ -102,6 +102,9 @@ static unsigned info_calls;
 static unsigned reset_calls;
 static float measured_alpha;
 static bool status_shape_audit, status_corner, status_top, status_left;
+static bool status_transition_audit;
+static float status_transition_expected;
+static unsigned status_transition_quads, status_transition_texts;
 static int status_x, status_y, status_w, status_h;
 static float bar_text_alpha;
 static float render_label_y, render_value_y;
@@ -178,6 +181,14 @@ void xmb_test_draw_quad(gfx_display_t *display, void *data, unsigned video_dims,
    (void)y;
    (void)color;
    (void)texture;
+   if (status_transition_audit)
+   {
+      unsigned corner;
+      status_transition_quads++;
+      for (corner = 3; corner < 16; corner += 4)
+         CHECK(color[corner] <= status_transition_expected * 0.14f + 0.00001f,
+               "status glass follows the Options transition opacity");
+   }
    if (status_shape_audit)
    {
       int right = x + VIDEO_SCALE_W(dims), bottom = y + VIDEO_SCALE_H(dims);
@@ -317,6 +328,12 @@ void xmb_test_draw_text(const font_data_t *font, const char *text,
       enum text_alignment align, float scale, bool shadows,
       float shadow_offset, bool outside)
 {
+   if (status_transition_audit)
+   {
+      status_transition_texts++;
+      CHECK(fabsf(rgba[3] - status_transition_expected) < 0.00001f,
+            "date and battery text share the Options transition opacity");
+   }
    if (string_is_equal(text, "\xe2\x97\x80"))
    {
       triangle_x = x; triangle_y = y; triangle_scale = scale;
@@ -3045,8 +3062,8 @@ static void xmb_test_context_surface(xmb_handle_t *xmb)
    surface_calls = 0;
    xmb_draw_context_surface(xmb, &video, NULL, disp_get_ptr(), 810, 200,
          VIDEO_SCALE_PACK(460,36), 1, false, color);
-   CHECK(surface_calls == 1 && surface_bottom <= 0.04f && surface_top <= 0.04f,
-         "PS3 focus glow carries selection above a faint unframed wash");
+   CHECK(surface_calls == 0,
+         "PS3 selection uses text glow without a rectangular row wash");
    CHECK(invalid_quads == 0, "context surfaces use valid bounded geometry");
    surface_audit = false;
    surface_colors = NULL;
@@ -4350,6 +4367,58 @@ static void xmb_test_status_ink(void)
    display->dispctx = saved;
 }
 
+static void xmb_test_status_options(void)
+{
+   static xmb_handle_t handle;
+   gfx_display_ctx_driver_t backend = {0};
+   gfx_display_t *display = disp_get_ptr();
+   gfx_display_ctx_driver_t *saved = display->dispctx;
+   video_frame_info_t video = {0};
+   math_matrix_4x4 matrix;
+   xmb_status_data_t data = {0};
+   xmb_test_icon_audit_t audit;
+   unsigned style, closing, step, i;
+   backend.draw = xmb_test_icon_draw;
+   backend.handles_transform = true;
+   display->dispctx = &backend;
+   handle.font_size = 32; handle.icon_size = 100;
+   handle.last_scale_factor = 1; handle.alpha = 0.8f;
+   video.dims = VIDEO_SCALE_PACK(1280,720);
+   video.menu.font_color_red = video.menu.font_color_green = video.menu.font_color_blue = 255;
+   data.timedate = "12/12 0:40"; data.battery = "75%";
+   data.battery_width = 48; data.clock_icon = 101; data.battery_icon = 102;
+   status_transition_audit = true;
+   for (style = 0; style < 2; style++)
+   for (closing = 0; closing < 2; closing++)
+   for (step = 0; step <= 8; step++)
+   {
+      float progress = (closing ? 8 - step : step) * 0.125f;
+      size_t width;
+      handle.use_ps3_layout = style == 0;
+      handle.context_active = closing == 0;
+      handle.context_closing = closing != 0;
+      handle.context_progress = progress;
+      data.timedate_width = step & 1 ? 3000 : 132;
+      status_transition_expected = handle.alpha * (style ? 1 : 1 - progress);
+      memset(&audit, 0, sizeof(audit));
+      for (i = 0; i < 3; i++)
+         audit.expected[i] = 1;
+      audit.expected[3] = status_transition_expected;
+      status_transition_quads = status_transition_texts = 0;
+      width = xmb_draw_status_strip(&handle, &video, false, display, &audit, &data, &matrix);
+      CHECK(!audit.mismatches && handle.alpha == 0.8f,
+            "status icons follow the fade without changing the menu alpha");
+      if (status_transition_expected > 0)
+         CHECK(width > 0 && audit.calls == 2 && status_transition_texts == 2
+               && status_transition_quads > 0, "visible status keeps its complete contents during transitions");
+      else
+         CHECK(!width && !audit.calls && !status_transition_texts && !status_transition_quads,
+               "settled PS3 Options leaves no clock, battery or glass over the panel");
+   }
+   status_transition_audit = false;
+   display->dispctx = saved;
+}
+
 static unsigned search_edits;
 
 static int xmb_test_edit(unsigned type, const char *label, bool wrap)
@@ -4774,6 +4843,7 @@ int main(int argc, char **argv)
    xmb_test_settings_backdrop();
    xmb_test_status(xmb);
    xmb_test_status_ink();
+   xmb_test_status_options();
    xmb_test_context_icons(xmb);
    xmb_test_context(xmb);
    xmb_test_selection_motion();
