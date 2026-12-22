@@ -12314,17 +12314,25 @@ playlist_parse_t *__wrap_playlist_parse_begin_header(
    return __real_playlist_parse_begin_header(config);
 }
 
-/* Linked with --wrap: the task_init() this counts down to fails, as
- * out of memory. */
+/* Fail the selected task allocation, including tasks with embedded state. */
 static retro_atomic_int_t task_init_fail_in;
+
+static bool fail_task_allocation(void)
+{
+   return retro_atomic_load_acquire_int(&task_init_fail_in) > 0
+         && retro_atomic_fetch_add_int(&task_init_fail_in, -1) == 1;
+}
 
 retro_task_t *__real_task_init(void);
 retro_task_t *__wrap_task_init(void)
 {
-   if (   retro_atomic_load_acquire_int(&task_init_fail_in) > 0
-       && retro_atomic_fetch_add_int(&task_init_fail_in, -1) == 1)
-      return NULL;
-   return __real_task_init();
+   return fail_task_allocation() ? NULL : __real_task_init();
+}
+
+retro_task_t *__real_task_init_with_state(size_t size);
+retro_task_t *__wrap_task_init_with_state(size_t size)
+{
+   return fail_task_allocation() ? NULL : __real_task_init_with_state(size);
 }
 
 /* Writes @lpl with one entry, @entry, and unless @dir is NULL a scan

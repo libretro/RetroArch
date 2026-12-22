@@ -719,6 +719,12 @@ typedef struct manual_scan_handle
    bool scan_write_frees;
 } manual_scan_handle_t;
 
+struct manual_scan_task_state
+{
+   manual_scan_handle_t handle; /* task->state points to this first member */
+   manual_content_scan_task_config_t config;
+};
+
 enum scan_verdict
 {
    SCAN_VERDICT_CONTINUE = 0,
@@ -5540,8 +5546,8 @@ bool task_push_dbscan_known(const char *fullpath, bool is_dir,
 
 #endif
 
-/* Frees task handle + all constituent objects */
-static void free_manual_content_scan_handle(manual_scan_handle_t *manual_scan)
+/* Release resources owned separately from the task allocation. */
+static void manual_scan_release_resources(manual_scan_handle_t *manual_scan)
 {
    if (!manual_scan)
       return;
@@ -5549,12 +5555,6 @@ static void free_manual_content_scan_handle(manual_scan_handle_t *manual_scan)
 #ifdef SCAN_HAVE_READERS
    scan_readers_stop(manual_scan);
 #endif
-
-   if (manual_scan->task_config)
-   {
-      free(manual_scan->task_config);
-      manual_scan->task_config = NULL;
-   }
 
    /* A cancelled task can die mid-flush: close the playlist the
     * flush had open.  This must run before manual_scan->playlist is
@@ -5656,13 +5656,6 @@ static void free_manual_content_scan_handle(manual_scan_handle_t *manual_scan)
    /* Free accumulated scan results */
    scan_results_free(&manual_scan->scan_results);
 
-   if (manual_scan->playlist_directory)
-      free(manual_scan->playlist_directory);
-   manual_scan->playlist_directory = NULL;
-
-   free(manual_scan->cli_name);
-   manual_scan->cli_name = NULL;
-
 #ifdef HAVE_LIBRETRODB
    if (1)
    {
@@ -5742,16 +5735,10 @@ static void free_manual_content_scan_handle(manual_scan_handle_t *manual_scan)
          dbstate->flags     = NULL;
       }
 
-      if (manual_scan->content_database_path)
-         free(manual_scan->content_database_path);
-      manual_scan->content_database_path = NULL;
       if (manual_scan->state.buf)
          free(manual_scan->state.buf);
    }
 #endif
-
-   free(manual_scan);
-   manual_scan = NULL;
 }
 
 static void cb_task_manual_content_scan(
@@ -5855,7 +5842,7 @@ static void task_manual_content_scan_free(retro_task_t *task)
 
    manual_scan = (manual_scan_handle_t*)task->state;
 
-   free_manual_content_scan_handle(manual_scan);
+   manual_scan_release_resources(manual_scan);
 }
 
 /* --- MANUAL_SCAN_BEGIN family ---------------------------------------
@@ -7370,35 +7357,53 @@ static bool task_manual_content_scan_push(
       const struct scan_paths *group,
       retro_task_callback_t user_cb, void *user_data)
 {
-   size_t _len;
+   size_t _len, dir_size, state_size;
+   size_t name_size = cli_name ? strlen(cli_name) + 1 : 0;
+#ifdef HAVE_LIBRETRODB
+   size_t db_size;
+#endif
    task_finder_data_t find_data;
    char task_title[128];
-   retro_task_t *task                = NULL;
-   manual_scan_handle_t *manual_scan = NULL;
-   settings_t *settings              = config_get_ptr();
-   const char *playlist_dir          = settings->paths.directory_playlist;
+   char *strings;
+   retro_task_t *task;
+   struct manual_scan_task_state *state;
+   manual_scan_handle_t *manual_scan;
+   settings_t *settings = config_get_ptr();
+   const char *playlist_dir = settings->paths.directory_playlist;
 
-   /* Sanity check */
-   if (!playlist_dir || !*playlist_dir)
+   if (!*playlist_dir)
       return false;
 
-   if (!(manual_scan = (manual_scan_handle_t*)
-         calloc(1, sizeof(manual_scan_handle_t))))
+   /* The worker needs its own snapshot of the directory settings and
+    * optional CLI name. Keep their bytes after the fixed task state. */
+   dir_size = strlen(playlist_dir) + 1;
+   state_size = sizeof(*state) + dir_size;
+#ifdef HAVE_LIBRETRODB
+   db_size = strlen(settings->paths.path_content_database) + 1;
+   state_size += db_size;
+#endif
+   if (name_size > SIZE_MAX - state_size ||
+         !(task = task_init_with_state(state_size + name_size)))
       return false;
-
-   /* Configure handle */
-   manual_scan->task_config         = NULL;
-   manual_scan->playlist            = NULL;
-   manual_scan->content_list        = NULL;
-   manual_scan->dat_file            = NULL;
-   manual_scan->playlist_size       = 0;
-   manual_scan->playlist_index      = 0;
-   manual_scan->content_list_index  = 0;
-   manual_scan->status              = MANUAL_SCAN_BEGIN;
-   manual_scan->m3u_index           = 0;
-
-   if (cli_name && !(manual_scan->cli_name = strdup(cli_name)))
-      goto error;
+   state = (struct manual_scan_task_state*)task->state;
+   memset(state, 0, sizeof(*state));
+   manual_scan = &state->handle;
+   manual_scan->task_config = &state->config;
+   manual_scan->status = MANUAL_SCAN_BEGIN;
+   strings = (char*)(state + 1);
+   manual_scan->playlist_directory = strings;
+   memcpy(strings, playlist_dir, dir_size);
+   strings += dir_size;
+#ifdef HAVE_LIBRETRODB
+   manual_scan->content_database_path = strings;
+   memcpy(strings, settings->paths.path_content_database, db_size);
+   strings += db_size;
+#endif
+   if (cli_name)
+   {
+      manual_scan->cli_name = strings;
+      memcpy(strings, cli_name, name_size);
+   }
 
    manual_scan->playlist_config.capacity            = COLLECTION_SIZE;
    manual_scan->playlist_config.old_format          = settings->bools.playlist_use_old_format;
@@ -7417,14 +7422,7 @@ static bool task_manual_content_scan_push(
    if (do_menu_refresh)
       manual_scan->flags |= DB_HANDLE_FLAG_DO_MENU_REFRESH;
 
-   manual_scan->content_database_path               = strdup(settings->paths.path_content_database);
 #endif
-   manual_scan->playlist_directory                  = strdup(playlist_dir);
-
-   /* > Get current manual content scan configuration */
-   if (!(manual_scan->task_config = (manual_content_scan_task_config_t*)
-         calloc(1, sizeof(manual_content_scan_task_config_t))))
-      goto error;
 
    if (!manual_content_scan_get_task_config(
          manual_scan->task_config, playlist_dir))
@@ -7488,10 +7486,6 @@ static bool task_manual_content_scan_push(
       manual_scan->playlist_config.path[0] = '\0';
    }
 
-   /* Create task */
-   if (!(task = task_init()))
-      goto error;
-
    /* > Get task title
     *
     * strlcpy() returns the length of its source, so _len can exceed
@@ -7514,7 +7508,6 @@ static bool task_manual_content_scan_push(
 
    /* > Configure task */
    task->handler                 = task_manual_content_scan_handler;
-   task->state                   = manual_scan;
    task->title                   = strdup(task_title);
    task->progress                = 0;
 #ifdef HAVE_LIBRETRODB
@@ -7529,15 +7522,13 @@ static bool task_manual_content_scan_push(
    task->cleanup                 = task_manual_content_scan_free;
    task->flags                  |= RETRO_TASK_FLG_ALTERNATIVE_LOOK;
 
-   /* > Push task */
-   task_queue_push(task);
-
-   return true;
+   if (task_queue_push(task))
+      return true;
 
 error:
-   /* Clean up handle */
-   free_manual_content_scan_handle(manual_scan);
-   manual_scan = NULL;
+   manual_scan_release_resources(manual_scan);
+   free(task->title);
+   free(task);
    RARCH_ERR("[Scanner] Task creation failed\n");
 
    return false;
