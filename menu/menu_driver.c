@@ -9275,8 +9275,9 @@ void menu_dropdown_swatches(gfx_display_t *disp, void *userdata, unsigned dims,
    grid_gpu_rect(&ctx, dims, x + 3 * w, y, w, w, alpha | text);
 }
 
-void menu_dropdown_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
-      const menu_entry_t *entry, int x, int y, unsigned width, uint32_t color)
+void menu_dropdown_gpu_row(gfx_display_t *disp, void *userdata, unsigned dims,
+      const menu_entry_t *entry, int x, int y, unsigned width, uint32_t color,
+      rarch_setting_t **row)
 {
    struct grid_gpu_ctx ctx;
    if (width < 32 || !(color & 255))
@@ -9284,9 +9285,15 @@ void menu_dropdown_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
    ctx.disp = disp;
    ctx.userdata = userdata;
    ctx.font = NULL;
-   menu_dropdown_draw(entry, &ctx, dims, x + (int)width / 2, y, width / 32,
+   menu_dropdown_draw_row(entry, &ctx, dims, x + (int)width / 2, y, width / 32,
          (color >> 8) | (color << 24),
-         (color >> 8) | ((color & 255) / 3 << 24), grid_gpu_rect);
+         (color >> 8) | ((color & 255) / 3 << 24), grid_gpu_rect, row);
+}
+
+void menu_dropdown_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
+      const menu_entry_t *entry, int x, int y, unsigned width, uint32_t color)
+{
+   menu_dropdown_gpu_row(disp, userdata, dims, entry, x, y, width, color, NULL);
 }
 
 /* A colour meter uses the same draft for its gradient and marker. */

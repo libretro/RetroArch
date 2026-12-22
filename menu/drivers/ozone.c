@@ -7558,6 +7558,7 @@ static void ozone_draw_entries(
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    size_t i;
    uint32_t alpha_uint32;
+   rarch_setting_t *dropdown_setting = NULL;
    float bottom_boundary;
    unsigned video_info_height        = VIDEO_SCALE_H(ozone->last_dims);
    unsigned video_info_width         = VIDEO_SCALE_W(ozone->last_dims);
@@ -7995,9 +7996,10 @@ border_iterate:
                      t->text_sublabel_rgba >> 8, t->text_selected_rgba >> 8, t->text_rgba >> 8);
             }
             else
-               menu_dropdown_gpu(p_disp, userdata, video_dims, e,
+               menu_dropdown_gpu_row(p_disp, userdata, video_dims, e,
                      left, mid, w,
-                     COLOR_TEXT_ALPHA(ozone->theme->text_selected_rgba, alpha_uint32));
+                     COLOR_TEXT_ALPHA(ozone->theme->text_selected_rgba, alpha_uint32),
+                     &dropdown_setting);
          }
       }
 
