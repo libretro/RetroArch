@@ -1132,25 +1132,28 @@ static bool input_autoconfigure_scan_config_files_internal(
     *   and may be read safely in any thread  */
    for (i = 0; input_builtin_autoconfs[i]; i++)
    {
-      char *autoconfig_str  = NULL;
+      const char *profile   = input_builtin_autoconfs[i];
+      size_t profile_len;
+      char *autoconfig_str;
       config_file_t *config = NULL;
       unsigned affinity     = 0;
 
-      if (!input_builtin_autoconfs[i] || !*input_builtin_autoconfs[i])
+      if (!*profile)
          continue;
 
       /* Only a candidate is copied and parsed */
       if (     autoconfig_handle
             && !input_autoconfigure_builtin_affinity(
-               autoconfig_handle, input_builtin_autoconfs[i], match_name))
+               autoconfig_handle, profile, match_name))
          continue;
 
       /* The builtin is const and the parse mutates, so the copy is
        * handed over: the conf adopts it and entries borrow from it. */
-      autoconfig_str = strdup(input_builtin_autoconfs[i]);
-      config         = config_file_new_take_string(
-            autoconfig_str, 0, NULL);
-      autoconfig_str = NULL;
+      profile_len = strlen(profile);
+      if (!(autoconfig_str = (char*)malloc(profile_len + 1)))
+         continue;
+      memcpy(autoconfig_str, profile, profile_len + 1);
+      config = config_file_new_take_string(autoconfig_str, profile_len, NULL);
 
       /* Check for a match */
       if (autoconfig_handle && config)
