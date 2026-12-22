@@ -102,7 +102,6 @@ typedef struct
    char *categories;
    char *databases;
    char *notes;
-   char *required_hw_api;
    char *description;
    size_t notes_size; /* notes with the pipe separators replaced by NUL */
    core_info_firmware_t *firmware;

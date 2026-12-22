@@ -3026,9 +3026,6 @@ static int menu_displaylist_parse_core_info(
          NULL, core_info->licenses);
    count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_SUPPORTED_EXTENSIONS,
          NULL, core_info->supported_extensions);
-   if (core_info->required_hw_api)
-      count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_REQUIRED_HW_API,
-            NULL, core_info->required_hw_api);
 
    switch (core_info->savestate_support_level)
    {

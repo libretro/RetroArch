@@ -908,9 +908,8 @@ static bool gfx_ctx_x_set_video_mode(void *data,
 
                old_handler = XSetErrorHandler(x_log_error_handler);
 
-               /* In order to support the core info "required_hw_api" field correctly, we should try to init the highest available
-                * version GL context possible. This means trying successively lower versions until it works, because GL has
-                * no facility for determining the highest possible supported version.
+               /* A core is given the highest version GL context there is: successively lower versions are tried
+                * until one works, because GL has no facility for determining the highest possible supported version.
                 */
                {
                   int i;

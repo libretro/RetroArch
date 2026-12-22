@@ -273,11 +273,6 @@ static bool CCJSONObjectMemberHandler(void *context,
                            && !memcmp(pValue, "permissions", sizeof("permissions") - 1))
                         pCtx->current_string_val      = &pCtx->core_info->permissions;
                      break;
-                  case 'r':
-                     if (len == sizeof("required_hw_api") - 1
-                           && !memcmp(pValue, "required_hw_api", sizeof("required_hw_api") - 1))
-                        pCtx->current_string_val      = &pCtx->core_info->required_hw_api;
-                     break;
                   case 's':
                      if (len == sizeof("system_manufacturer") - 1
                            && !memcmp(pValue, "system_manufacturer", sizeof("system_manufacturer") - 1))
@@ -582,9 +577,6 @@ static void core_info_transfer(core_info_t *src, core_info_t *dst)
 
    dst->notes                     = src->notes;
    src->notes                     = NULL;
-
-   dst->required_hw_api           = src->required_hw_api;
-   src->required_hw_api           = NULL;
 
    dst->description               = src->description;
    src->description               = NULL;
@@ -1031,12 +1023,6 @@ static bool core_info_cache_write(const core_info_t *items, size_t count,
          }
          rjsonwriter_raw(writer, "\"", 1);
       }
-      rjsonwriter_raw(writer, ",\n", 2);
-
-      rjsonwriter_add_spaces(writer, 6);
-      rjsonwriter_add_string(writer, "required_hw_api");
-      rjsonwriter_raw(writer, ": ", 2);
-      rjsonwriter_add_string(writer, info->required_hw_api);
       rjsonwriter_raw(writer, ",\n", 2);
 
       rjsonwriter_add_spaces(writer, 6);
@@ -1669,8 +1655,6 @@ static void core_info_parse_config_file(
 
    core_info_split_notes(info);
 
-   info->required_hw_api = config_take_string(conf, "required_hw_api");
-
    info->description = config_take_string(conf, "description");
 
    if (config_get_bool(conf, "supports_no_game",
@@ -1961,7 +1945,6 @@ static void core_info_free(core_info_t* info)
    free(info->categories);
    free(info->databases);
    free(info->notes);
-   free(info->required_hw_api);
    free(info->description);
 
    for (i = 0; i < info->firmware_count; i++)
