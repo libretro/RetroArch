@@ -3120,9 +3120,14 @@ static void menu_tiles_surface(video_frame_info_t *info, int x, int y,
    if (tiles_theme->draw_highlight && radius > 0)
    {
       gfx_display_t *disp = disp_get_ptr();
-      gfx_display_flush_batch(disp);
-      gfx_display_blend_begin(disp->dispctx,info->userdata);
+      /* The viewport owns blending for tiles and the list overlay.
+       * Breadcrumbs may also draw outside that group. */
+      bool own_blend = !disp->blend_on;
+      if (own_blend)
+         gfx_display_blend_begin(disp->dispctx, info->userdata);
       tiles_theme->draw_highlight(tiles_theme->userdata,info,x,y,w,h,radius,rgb);
+      if (own_blend)
+         gfx_display_blend_end(disp->dispctx, info->userdata);
    }
    else
       menu_tile_rect(info,x,y,w,h,rgb);
@@ -3375,8 +3380,6 @@ static void menu_tiles_draw_tip(video_frame_info_t *info,
       return;
    menu_tiles_surface(info,tip->x,tip->y,tip->width+2*tip->pad,
          tip->rows*tip->line+2*tip->pad,tip->pad,color >> 8);
-   if (!tiles_view.grid)
-      gfx_display_blend_end(disp_get_ptr()->dispctx,info->userdata);
    for (row = 0; row < tip->rows; row++)
    {
       gfx_display_draw_text(font,text,tip->x+tip->pad,
@@ -3503,8 +3506,6 @@ bool menu_tiles_draw_path(const font_data_t *font, video_frame_info_t *info,
          unsigned fill = menu_tiles_mix_color(tiles_theme->header,color >> 8,level/10);
          menu_tiles_surface(info,left,bar->y+pad,chip_width[i],height,
                MIN(height,chip_width[i])/2,fill);
-         if (!tiles_view.grid)
-            gfx_display_blend_end(disp_get_ptr()->dispctx,info->userdata);
       }
       gfx_display_draw_text(font,text[i],left+pad,baseline,dims,
             current || hover || level ? color : (color & 0xFFFFFF00) | 0xC0,
@@ -3667,9 +3668,6 @@ static void menu_tiles_draw_sort(video_frame_info_t *info)
          if (!tiles_view.sort.actions && index == MENU_BROWSER_SORT_LAST && t->draw_switch && r >= 20)
          {
             unsigned size = r*4/5;
-            gfx_display_t *disp = disp_get_ptr();
-            gfx_display_flush_batch(disp);
-            gfx_display_blend_begin(disp->dispctx,info->userdata);
             label_width -= p + p/2;
             t->draw_switch(t->userdata,info,box.x+box.width-r-p/2,
                   y+(r-(int)size)/2,size,checked,&tiles_sort_progress);
