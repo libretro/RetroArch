@@ -73,6 +73,36 @@ namespace
          }
       }
    }
+
+   class uwp_wide_path
+   {
+      wchar_t local[MAX_PATH];
+      wchar_t *wide;
+
+   public:
+      explicit uwp_wide_path(const char *path, bool normalize = true) : wide(NULL)
+      {
+         if (path && *path)
+         {
+            if (MultiByteToWideChar(CP_UTF8, 0, path, -1, local, MAX_PATH))
+               wide = local;
+            else
+               wide = utf8_to_utf16_string_alloc(path);
+            if (normalize)
+               windowsize_path(wide);
+         }
+      }
+
+      ~uwp_wide_path()
+      {
+         if (wide != local)
+            free(wide);
+      }
+
+      const wchar_t *get() const { return wide; }
+      uwp_wide_path(const uwp_wide_path&) = delete;
+      uwp_wide_path& operator=(const uwp_wide_path&) = delete;
+   };
 }
 
 #define RFILE_HINT_UNBUFFERED (1 << 8)
@@ -303,17 +333,16 @@ int retro_vfs_file_flush_impl(libretro_vfs_implementation_file* stream)
 int retro_vfs_file_remove_impl(const char *path)
 {
    BOOL ret;
-   wchar_t *path_wide;
 
    if (!path || !*path)
       return -1;
 
-   path_wide = utf8_to_utf16_string_alloc(path);
-   windowsize_path(path_wide);
+   uwp_wide_path wide(path);
+   if (!wide.get())
+      return -1;
 
    /* Try Win32 first, this should work in AppData */
-   ret = DeleteFileFromAppW(path_wide);
-   free(path_wide);
+   ret = DeleteFileFromAppW(wide.get());
    if (ret)
       return 0;
 
@@ -327,7 +356,6 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
     std::wstring path_wstring;
     DWORD desireAccess;
     DWORD creationDisposition;
-    wchar_t                       *path_wide = NULL;
     int                                flags = 0;
     const char                     *mode_str = NULL;
     libretro_vfs_implementation_file* stream =
@@ -390,10 +418,12 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
    }
 #endif
 
-    path_wide    = utf8_to_utf16_string_alloc(path);
-    windowsize_path(path_wide);
-    path_wstring = path_wide;
-    free(path_wide);
+    {
+        uwp_wide_path wide(path);
+        if (!wide.get())
+            goto error;
+        path_wstring = wide.get();
+    }
 
     for (;;)
     {
@@ -566,17 +596,15 @@ int retro_vfs_mkdir_impl(const char* dir)
 int retro_vfs_rmdir_impl(const char *dir)
 {
    BOOL ret;
-   wchar_t *dir_wide;
 
    if (!dir || !*dir)
       return -1;
 
-   if (!(dir_wide = utf8_to_utf16_string_alloc(dir)))
+   uwp_wide_path wide(dir);
+   if (!wide.get())
       return -1;
-   windowsize_path(dir_wide);
 
-   ret = RemoveDirectoryFromAppW(dir_wide);
-   free(dir_wide);
+   ret = RemoveDirectoryFromAppW(wide.get());
    return ret ? 0 : -1;
 }
 
@@ -934,17 +962,17 @@ void retro_vfs_file_prefetch_impl(
 
 int retro_vfs_stat_64_impl(const char *path, int64_t *size)
 {
-   wchar_t *path_wide;
    _WIN32_FILE_ATTRIBUTE_DATA attribdata;
 
    if (!path || !*path)
       return 0;
 
-   path_wide = utf8_to_utf16_string_alloc(path);
-   windowsize_path(path_wide);
+   uwp_wide_path wide(path);
+   if (!wide.get())
+      return 0;
 
    /* Try Win32 first, this should work in AppData */
-   if (GetFileAttributesExFromAppW(path_wide,
+   if (GetFileAttributesExFromAppW(wide.get(),
             GetFileExInfoStandard, &attribdata))
    {
        if (attribdata.dwFileAttributes != INVALID_FILE_ATTRIBUTES)
@@ -959,7 +987,6 @@ int retro_vfs_stat_64_impl(const char *path, int64_t *size)
                    *size = sz.QuadPart;
                }
            }
-           free(path_wide);
            {
                int ret = RETRO_VFS_STAT_IS_VALID;
                if (attribdata.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
@@ -970,7 +997,6 @@ int retro_vfs_stat_64_impl(const char *path, int64_t *size)
            }
        }
    }
-   free(path_wide);
    return 0;
 }
 
@@ -1011,7 +1037,6 @@ static void uwp_unix_to_filetime(int64_t unix_s, FILETIME &ft)
 
 int retro_vfs_set_readonly_impl(const char *path, int readonly)
 {
-    wchar_t *path_wide;
     _WIN32_FILE_ATTRIBUTE_DATA attribdata;
     DWORD attrs;
     BOOL ok = FALSE;
@@ -1019,10 +1044,11 @@ int retro_vfs_set_readonly_impl(const char *path, int readonly)
     if (!path || !*path)
         return -1;
 
-    path_wide = utf8_to_utf16_string_alloc(path);
-    windowsize_path(path_wide);
+    uwp_wide_path wide(path);
+    if (!wide.get())
+        return -1;
 
-    if (GetFileAttributesExFromAppW(path_wide, GetFileExInfoStandard, &attribdata)
+    if (GetFileAttributesExFromAppW(wide.get(), GetFileExInfoStandard, &attribdata)
             && attribdata.dwFileAttributes != INVALID_FILE_ATTRIBUTES)
     {
         attrs = attribdata.dwFileAttributes;
@@ -1032,25 +1058,23 @@ int retro_vfs_set_readonly_impl(const char *path, int readonly)
             attrs &= ~FILE_ATTRIBUTE_READONLY;
         /* No FromApp variant exists; the plain call is in the UWP API
          * set and works on any path the app already has access to. */
-        ok = SetFileAttributesW(path_wide, attrs);
+        ok = SetFileAttributesW(wide.get(), attrs);
     }
-    free(path_wide);
     return ok ? 0 : -1;
 }
 
 int retro_vfs_get_mtime_impl(const char *path, int64_t *mtime)
 {
-    wchar_t *path_wide;
     _WIN32_FILE_ATTRIBUTE_DATA attribdata;
     BOOL ok;
 
     if (!path || !*path || !mtime)
         return -1;
 
-    path_wide = utf8_to_utf16_string_alloc(path);
-    windowsize_path(path_wide);
-    ok = GetFileAttributesExFromAppW(path_wide, GetFileExInfoStandard, &attribdata);
-    free(path_wide);
+    uwp_wide_path wide(path);
+    if (!wide.get())
+        return -1;
+    ok = GetFileAttributesExFromAppW(wide.get(), GetFileExInfoStandard, &attribdata);
     if (!ok || attribdata.dwFileAttributes == INVALID_FILE_ATTRIBUTES)
         return -1;
     *mtime = uwp_filetime_to_unix(attribdata.ftLastWriteTime);
@@ -1059,7 +1083,6 @@ int retro_vfs_get_mtime_impl(const char *path, int64_t *mtime)
 
 int retro_vfs_set_mtime_impl(const char *path, int64_t mtime)
 {
-    wchar_t *path_wide;
     HANDLE h;
     FILETIME ft;
     BOOL ok;
@@ -1068,11 +1091,11 @@ int retro_vfs_set_mtime_impl(const char *path, int64_t mtime)
         return -1;
 
     uwp_unix_to_filetime(mtime, ft);
-    path_wide = utf8_to_utf16_string_alloc(path);
-    windowsize_path(path_wide);
-    h = CreateFile2FromAppW(path_wide, FILE_WRITE_ATTRIBUTES,
+    uwp_wide_path wide(path);
+    if (!wide.get())
+        return -1;
+    h = CreateFile2FromAppW(wide.get(), FILE_WRITE_ATTRIBUTES,
             FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, NULL);
-    free(path_wide);
     if (h == INVALID_HANDLE_VALUE)
         return -1;
     ok = SetFileTime(h, NULL, NULL, &ft);
@@ -1301,7 +1324,6 @@ libretro_vfs_implementation_dir* retro_vfs_opendir_impl(
 {
     size_t _len;
     char* path_buf;
-    wchar_t* path_wide = NULL;
     libretro_vfs_implementation_dir* rdir;
 
     /* Reject NULL or empty string paths*/
@@ -1349,21 +1371,23 @@ libretro_vfs_implementation_dir* retro_vfs_opendir_impl(
     path_buf[_len]         = '*';
     path_buf[_len + 1]     = '\0';
 
-    path_wide              = utf8_to_utf16_string_alloc(path_buf);
+    uwp_wide_path wide(path_buf, false);
     free(path_buf);
+    if (!wide.get())
+    {
+        retro_vfs_closedir_impl(rdir);
+        return NULL;
+    }
     rdir->directory        = FindFirstFileExFromAppW(
-          path_wide, FindExInfoStandard, &rdir->entry,
+          wide.get(), FindExInfoStandard, &rdir->entry,
           FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
-
-    if (path_wide)
-        free(path_wide);
 
     if (include_hidden)
         rdir->entry.dwFileAttributes |= FILE_ATTRIBUTE_HIDDEN;
     else
         rdir->entry.dwFileAttributes &= ~FILE_ATTRIBUTE_HIDDEN;
 
-    if (rdir->directory && rdir != INVALID_HANDLE_VALUE)
+    if (rdir->directory && rdir->directory != INVALID_HANDLE_VALUE)
         return rdir;
 
     retro_vfs_closedir_impl(rdir);
@@ -1443,21 +1467,19 @@ bool retro_vfs_path_is_link_impl(const char *path)
 {
    WIN32_FIND_DATAW fd;
    HANDLE h;
-   wchar_t *path_wide;
    bool link = false;
    if (!path || !*path)
       return false;
-   if (!(path_wide = utf8_to_utf16_string_alloc(path)))
+   uwp_wide_path wide(path);
+   if (!wide.get())
       return false;
-   windowsize_path(path_wide);
-   h = FindFirstFileExFromAppW(path_wide, FindExInfoBasic, &fd,
+   h = FindFirstFileExFromAppW(wide.get(), FindExInfoBasic, &fd,
          FindExSearchNameMatch, NULL, 0);
    if (h != INVALID_HANDLE_VALUE)
    {
       link = UWP_FIND_DATA_IS_LINK(&fd);
       FindClose(h);
    }
-   free(path_wide);
    return link;
 }
 
