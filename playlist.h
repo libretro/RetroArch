@@ -25,7 +25,6 @@
 #include <retro_common_api.h>
 #include "subsystem_paths.h"
 #include <retro_miscellaneous.h>
-#include <lists/string_list.h>
 
 #include "core_info.h"
 
