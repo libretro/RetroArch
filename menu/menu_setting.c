@@ -540,7 +540,7 @@ typedef struct rarch_setting_info
    int size;
    struct screen_setting_labels *screen_labels;
    struct player_index_span *players;
-   struct screen_index *screens;
+   struct setting_index *deferred;
    unsigned reserved; /* Trailing slots holding lookup keys during indexing. */
 } rarch_setting_info_t;
 
@@ -14762,10 +14762,16 @@ static const setting_desc_fn_t setting_desc_handlers[] = {
 #undef SDX
 };
 
-/* During indexing the video builder can borrow descriptor tables
- * alongside numbered screen runs. A zero screen count denotes a
- * plain descriptor table. Both kinds retain their insertion order. */
-struct screen_index_run
+/* During indexing builders can borrow static descriptor tables
+ * and defer numbered screens and hotkeys in registration order. */
+enum setting_run_type
+{
+   SETTING_RUN_DESC,
+   SETTING_RUN_SCREENS,
+   SETTING_RUN_HOTKEYS
+};
+
+struct setting_index_run
 {
    union
    {
@@ -14775,11 +14781,12 @@ struct screen_index_run
    unsigned count;
    unsigned screens;
    int at;
+   enum setting_run_type type;
 };
 
-struct screen_index
+struct setting_index
 {
-   struct screen_index_run runs[16];
+   struct setting_index_run runs[16];
    unsigned count;
    unsigned total;
 };
@@ -14798,15 +14805,15 @@ static void settings_list_add_desc(
 
    /* Leave three slots for HDR, screen controls and desktop windows.
     * Small tables and overflow use the normal row builder. */
-   if (list_info->screens && count >= 3)
+   if (list_info->deferred && count >= 3)
    {
-      struct screen_index *index = list_info->screens;
+      struct setting_index *index = list_info->deferred;
       if (index->count < ARRAY_SIZE(index->runs) - 3)
       {
-         struct screen_index_run *run = &index->runs[index->count++];
+         struct setting_index_run *run = &index->runs[index->count++];
          run->data.desc = desc;
          run->count     = count;
-         run->screens   = 0;
+         run->type      = SETTING_RUN_DESC;
          run->at        = list_info->index;
          index->total  += count;
          return;
@@ -17372,7 +17379,8 @@ static void settings_build_main_menu(
 
             ADD_DESC(mm_desc_12);
 #ifdef HAVE_LAKKA
-      SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_ADVANCED);
+      if (!list_info->deferred)
+         SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_ADVANCED);
 #endif
 
 #ifdef HAVE_BLUETOOTH
@@ -18402,11 +18410,12 @@ struct screen_setting_desc
 static unsigned settings_screen_count(rarch_setting_info_t *info,
       const struct screen_setting_desc *rows, unsigned count, unsigned screens)
 {
-   struct screen_index *index = info->screens;
-   struct screen_index_run *run;
-   if (!screens || !index || index->count == ARRAY_SIZE(index->runs))
+   struct setting_index *index = info->deferred;
+   struct setting_index_run *run;
+   if (!index || index->count == ARRAY_SIZE(index->runs))
       return screens;
    run = &index->runs[index->count++];
+   run->type = SETTING_RUN_SCREENS;
    run->data.rows = rows;
    run->count = count;
    run->screens = screens;
@@ -19797,6 +19806,19 @@ static void settings_build_input_hotkey(
          START_SUB_GROUP(list, list_info, "State", &group_info, &subgroup_info,
                parent_group);
 
+         /* The bind map already owns the names needed by the index. */
+         if (list_info->deferred)
+         {
+            struct setting_index *index = list_info->deferred;
+            struct setting_index_run *run = &index->runs[index->count++];
+            run->type = SETTING_RUN_HOTKEYS;
+            run->at   = list_info->index;
+            index->total += RARCH_BIND_LIST_END - RARCH_FIRST_META_KEY;
+#ifndef HAVE_COMPANION_WIMP
+            index->total--;
+#endif
+         }
+         else
          for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END; i++)
          {
             const struct input_bind_map *map = INPUT_CONFIG_BIND_MAP_GET(i);
@@ -20244,15 +20266,19 @@ static void settings_build_menu(
             || string_is_equal(settings->arrays.menu_driver, "ozone"))
       {
             ADD_DESC(menu_desc_12);
+         /* Only materialized lists need action overrides. */
+         if (!list_info->deferred)
+         {
 #ifdef RARCH_MOBILE
-         /* We don't want mobile users being able to switch this off. */
-         setting_direction_actions(&(*list)[list_info->index - 1],
-               NULL, NULL,
-               NULL, NULL);
-         SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], NULL)
+            /* We don't want mobile users being able to switch this off. */
+            setting_direction_actions(&(*list)[list_info->index - 1],
+                  NULL, NULL,
+                  NULL, NULL);
+            SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], NULL)
 #else
-         setting_bool_refresh_actions(&(*list)[list_info->index - 1]);
+            setting_bool_refresh_actions(&(*list)[list_info->index - 1]);
 #endif
+         }
       }
 
       if (string_is_equal(settings->arrays.menu_driver, "xmb"))
@@ -23210,11 +23236,25 @@ static settings_lazy_key_t *settings_index_desc(settings_lazy_key_t *keys,
    return keys;
 }
 
-static settings_lazy_key_t *settings_index_screens(settings_lazy_key_t *keys,
-      const struct screen_index_run *run)
+static settings_lazy_key_t *settings_index_run(settings_lazy_key_t *keys,
+      const struct setting_index_run *run)
 {
    unsigned screen, r;
-   if (!run->screens)
+   if (run->type == SETTING_RUN_HOTKEYS)
+   {
+      for (r = RARCH_FIRST_META_KEY; r < RARCH_BIND_LIST_END; r++)
+      {
+#ifndef HAVE_COMPANION_WIMP
+         if (r == RARCH_UI_COMPANION_TOGGLE)
+            continue;
+#endif
+         settings_lazy_key_init(--keys,
+               (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_HOTKEY_BIND_BEGIN + r),
+               INPUT_CONFIG_BIND_MAP_GET(r)->base);
+      }
+      return keys;
+   }
+   if (run->type == SETTING_RUN_DESC)
       return settings_index_desc(keys, run->data.desc, run->count);
    for (screen = 0; screen < run->screens; screen++)
    {
@@ -23303,7 +23343,7 @@ static settings_lazy_key_t *settings_index_players(settings_lazy_key_t *keys,
 
 static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
 {
-   rarch_setting_info_t info = {0, 120, NULL, NULL, NULL, 0};
+   rarch_setting_info_t info = {0, 104, NULL, NULL, NULL, 0};
    settings_t *settings = config_get_ptr();
    settings_lazy_key_t *keys = NULL;
    unsigned count = 0, total = 0;
@@ -23313,7 +23353,7 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
    rarch_setting_t *token = NULL;
 #ifndef RETROARCH_VALIDATION_DUMPS
    struct player_index_span players;
-   struct screen_index screens = {0};
+   struct setting_index deferred;
 #endif
 
    /* Rows grow from the front and compact keys from the back. Reuse
@@ -23338,7 +23378,16 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
 #ifndef RETROARCH_VALIDATION_DUMPS
       const settings_build_entry_t *group = &settings_build_registry[k];
       unsigned run = 0;
-      info.screens = group->build == settings_build_video ? &screens : NULL;
+      deferred.count = deferred.total = 0;
+      info.deferred = (group->build == settings_build_video
+            || group->build == settings_build_main_menu
+            || group->build == settings_build_input
+            || group->build == settings_build_input_hotkey
+            || group->build == settings_build_menu
+            || group->build == settings_build_directory
+            || group->build == settings_build_netplay
+            || group->build == settings_build_user_interface)
+            ? &deferred : NULL;
       info.players = group->build == settings_build_main_menu ? &players : NULL;
 
       /* settings_build_desc_group emits one group and one subgroup,
@@ -23352,8 +23401,7 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
          setting_append_list(settings, k, list, &info, MENU_ENUM_LABEL_MAIN_MENU_STR);
          rows = info.index - i;
 #ifndef RETROARCH_VALIDATION_DUMPS
-         if (info.screens)
-            rows += screens.total;
+         rows += deferred.total;
          if (info.players)
             rows += (MAX_USERS - 1) * (players.end - players.start)
                   + MAX_USERS * RARCH_FIRST_META_KEY;
@@ -23399,8 +23447,8 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
          const rarch_setting_t *row = *list + i;
 #ifndef RETROARCH_VALIDATION_DUMPS
          /* Adjacent deferred runs share an insertion point. */
-         while (info.screens && run < screens.count && i == screens.runs[run].at)
-            keys = settings_index_screens(keys, &screens.runs[run++]);
+         while (run < deferred.count && i == deferred.runs[run].at)
+            keys = settings_index_run(keys, &deferred.runs[run++]);
          if (info.players && i == players.start)
          {
             keys = settings_index_players(keys, settings, row,
