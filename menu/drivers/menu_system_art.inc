@@ -1863,6 +1863,81 @@ static bool menu_art_console(uint32_t *p, unsigned id)
    }
 }
 
+/* Only redraw the small ZX ROM pack indicators in browser tiles.
+ * The file viewer and full-size pictures keep the decoded image. */
+void menu_tiles_media_icon(const char *path, struct texture_image *image)
+{
+   const char *name;
+   char parent[7];
+   uint32_t *p;
+   unsigned i;
+   bool cassette, drive;
+   bool rgba = image->supports_rgba;
+   if (!image->pixels || image->width > 64 || image->height > 64 || !path)
+      return;
+   name = path_basename(path);
+   if (name - path < 7 || (name - path > 7 && !PATH_CHAR_IS_SLASH(name[-8])))
+      return;
+   memcpy(parent, name - 7, 6);
+   parent[6] = '\0';
+   if (!string_is_equal_noncase(parent, "zxroms"))
+      return;
+   cassette = string_is_equal_noncase(name, "cassette.bmp");
+   drive    = string_is_equal_noncase(name, "microdrive.bmp");
+   if (!cassette && !drive && !string_is_equal_noncase(name, "plus3disk.bmp"))
+      return;
+
+   p = (uint32_t*)calloc(MENU_ART_SIZE * MENU_ART_SIZE, sizeof(*p));
+   if (!p)
+      return;
+   if (cassette)
+   {
+      static const ozone_point_t lip[] = {{10,52},{14,43},{50,43},{54,52}};
+      OZ_BOX(32,32,31,20,3,false);
+      OZ_BOX(32,28,26,11,2,true);
+      OZ_BOX(32,29,21,6,6,false);
+      OZ_DISC(18,29,3.8,true);
+      OZ_DISC(46,29,3.8,true);
+      OZ_BOX(32,29,7,2.5,1,true);
+      OZ_POLY(lip,true);
+      for (i = 0; i < 2; i++)
+      {
+         OZ_DISC(5+54*i,16,1.3,true);
+         OZ_DISC(5+54*i,48,1.3,true);
+         OZ_DISC(17+30*i,48,1.6,false);
+         OZ_DISC(24+16*i,48,1.1,false);
+      }
+   }
+   else if (drive)
+   {
+      OZ_BOX(32,32,22,30,5,false);
+      OZ_BOX(32,9,13,4,2,true);
+      OZ_DISC(32,9,2.5,false);
+      OZ_BOX(32,34,19,17,2,true);
+      OZ_BOX(32,20,8,1.5,1,false);
+      OZ_BOX(13,19,4,7,2,false);
+      OZ_BOX(10,19,3,4,1,true);
+      OZ_BOX(32,56,12,1,1,true);
+   }
+   else
+   {
+      OZ_BOX(32,32,22,30,3,false);
+      OZ_BOX(32,16,2.5,10,2.5,true);
+      OZ_DISC(32,34,6,true);
+      OZ_BOX(32,34,3,3,.5,false);
+      OZ_BOX(32,52,17,7,1,true);
+      OZ_BOX(32,50,13,1,1,false);
+      OZ_BOX(29,54,10,1,1,false);
+   }
+   ozone_icon_resolve(p);
+   for (i = 0; i < MENU_ART_SIZE * MENU_ART_SIZE; i++)
+      p[i] = (p[i] & 0xff000000u) | (rgba ? 0x00bca342u : 0x0042a3bcu);
+   image_texture_free(image);
+   image->pixels = p;
+   image->width = image->height = MENU_ART_SIZE;
+   image->supports_rgba = rgba;
+}
+
 #undef OZ_BOX
 #undef OZ_DISC
 #undef OZ_POLY

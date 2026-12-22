@@ -2512,6 +2512,37 @@ static size_t preview_copy_path(file_list_t *list, unsigned *width,
    return strlcpy(out, path, capacity);
 }
 
+static void check_media_tiles(void)
+{
+   static const char *names[] = {
+      "zxroms/cassette.bmp", "roms/ZXROMS/microdrive.BMP", "zxroms/plus3disk.bmp",
+      "other/cassette.bmp", "notzxroms/microdrive.bmp", "zxroms/photo.bmp"
+   };
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(names); i++)
+   {
+      struct texture_image image = {0};
+      image.width  = 40;
+      image.height = 25;
+      image.pixels = (uint32_t*)calloc(40 * 25, sizeof(uint32_t));
+      CHECK(image.pixels, "media tile allocation");
+      if (!image.pixels)
+         return;
+      menu_tiles_media_icon(names[i], &image);
+      if (i < 3)
+      {
+         uint32_t *pixels = image.pixels;
+         CHECK(image.width == MENU_ART_SIZE && image.height == MENU_ART_SIZE,
+               "small ZX indicator uses a procedural tile");
+         menu_tiles_media_icon(names[i], &image);
+         CHECK(image.pixels == pixels, "large images keep their pixels");
+      }
+      else
+         CHECK(image.width == 40 && image.height == 25, "unrelated picture keeps its size");
+      image_texture_free(&image);
+   }
+}
+
 static void check_browser_preview(void)
 {
    static gfx_thumbnail_path_data_t paths;
@@ -2829,6 +2860,7 @@ int main(void)
       check_footer(ozone, widths[i], 0.75f, true);
    }
    check_browser_values();
+   check_media_tiles();
    check_browser_preview();
    check_zoom_bars();
    check_settings_search_right(ozone);

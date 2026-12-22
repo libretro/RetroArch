@@ -86,6 +86,7 @@
  * menu_state directly.  The animation pacing above takes the frame's
  * time as a parameter and needs nothing from the menu. */
 #include "../menu/menu_driver.h"
+#include "../menu/menu_media_browser.h"
 #endif
 
 #include "../tasks/tasks_internal.h"
@@ -2551,6 +2552,10 @@ static void gfx_thumbnail_poster_done(retro_task_t *task,
       struct data_transfer *transfer;
       if (tag->poster_bytes)
          *tag->poster_bytes = task_image_source_size(task);
+#if defined(HAVE_MENU) && !defined(GFX_MEDIA_ONLY) && (defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI) || defined(HAVE_PIX16))
+      if (tag->poster_bytes && data && !err)
+         menu_tiles_media_icon(tag->path, (struct texture_image*)data);
+#endif
       if (task_image_detach_video_stream(task, &stream, &type,
                &transfer, &buffer, &length))
       {

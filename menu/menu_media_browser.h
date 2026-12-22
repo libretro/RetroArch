@@ -3,6 +3,9 @@
 #include "menu_driver.h"
 #include "../gfx/gfx_thumbnail.h"
 RETRO_BEGIN_DECLS
+
+void menu_tiles_media_icon(const char *path, struct texture_image *image);
+
 typedef struct menu_tiles_theme
 {
    /* Surfaces and accents use RGB, text uses packed RGBA. */
