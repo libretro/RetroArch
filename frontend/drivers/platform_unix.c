@@ -57,7 +57,6 @@
 #include <android/native_window_jni.h>
 #include <sys/system_properties.h>
 #include <sys/stat.h>
-#include <lists/string_list.h>
 #include "../../audio/device_list.h"
 #include "../../audio/common/android_audio.h"
 #ifdef HAVE_AAUDIO
@@ -4414,8 +4413,6 @@ void android_apply_device_defaults(settings_t *settings)
 }
 #endif /* ANDROID */
 
-/* To free change_data, call the function again with a NULL 
- * string_list while providing change_data again */
 void android_app_set_window_settings(bool notch_write_over,
       bool auto_mouse_grab)
 {
