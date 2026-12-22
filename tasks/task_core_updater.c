@@ -114,9 +114,9 @@ typedef struct core_updater_list_handle
    /* Captured on the main thread at push: the handler runs on the
     * threaded task queue's worker and parses the core list against
     * these, never against the live settings. */
-   char dir_libretro[DIR_MAX_LENGTH];
-   char path_libretro_info[PATH_MAX_LENGTH];
-   char network_buildbot_url[PATH_MAX_LENGTH];
+   const char *dir_libretro;
+   const char *path_libretro_info;
+   const char *network_buildbot_url;
 } core_updater_list_handle_t;
 
 /* One store snapshot, shared by Update Installed Cores and each download
@@ -321,9 +321,7 @@ typedef struct update_installed_cores_handle
     * handler runs on the worker and pushes the list task from
     * there, so the list task's captures come from here, not from
     * a settings read on the worker. */
-   char dir_libretro[DIR_MAX_LENGTH];
-   char path_libretro_info[PATH_MAX_LENGTH];
-   char network_buildbot_url[PATH_MAX_LENGTH];
+   core_updater_list_handle_t *pending_list;
 } update_installed_cores_handle_t;
 
 #if defined(ANDROID)
@@ -893,20 +891,50 @@ static void cb_task_core_updater_get_list(
       core_updater_sub_task_done_signal(list_done, err);
 }
 
-/* The push with the three paths as values: reads no live settings,
- * so the worker that pushes the list task from the update-installed
- * handler can call it with its own push-time captures. */
+/* Prepare the fetch on the main thread. Its captured settings follow the
+ * handle so the HTTP callback can still read them after cancellation. */
+static core_updater_list_handle_t *core_updater_list_handle_new(
+      const settings_t *settings)
+{
+   core_updater_list_handle_t *handle;
+   const char *dir  = settings->paths.directory_libretro;
+   const char *info = settings->paths.path_libretro_info;
+   const char *url  = settings->paths.network_buildbot_url;
+   size_t dir_len   = strlen(dir);
+   size_t info_len  = strlen(info);
+   size_t url_len   = strlen(url);
+   char *tail;
+
+   if (dir_len >= DIR_MAX_LENGTH)
+      dir_len = DIR_MAX_LENGTH - 1;
+   if (info_len >= PATH_MAX_LENGTH)
+      info_len = PATH_MAX_LENGTH - 1;
+   if (url_len >= PATH_MAX_LENGTH)
+      url_len = PATH_MAX_LENGTH - 1;
+   handle = (core_updater_list_handle_t*)calloc(1,
+         sizeof(*handle) + dir_len + info_len + url_len + 3);
+   if (!handle)
+      return NULL;
+   tail = (char*)(handle + 1);
+   handle->dir_libretro = tail;
+   memcpy(tail, dir, dir_len);
+   tail += dir_len + 1;
+   handle->path_libretro_info = tail;
+   memcpy(tail, info, info_len);
+   tail += info_len + 1;
+   handle->network_buildbot_url = tail;
+   memcpy(tail, url, url_len);
+   return handle;
+}
+
+/* Takes ownership of list_handle, including on failure. */
 static void *task_push_get_core_updater_list_captured(
       core_updater_list_t* core_list, bool mute, bool refresh_menu,
-      bool installed_only,
-      core_updater_sub_task_done_t *list_done,
-      const char *dir_libretro, const char *path_libretro_info,
-      const char *network_buildbot_url)
+      bool installed_only, core_updater_sub_task_done_t *list_done,
+      core_updater_list_handle_t *list_handle)
 {
    task_finder_data_t find_data;
-   retro_task_t *task                      = NULL;
-   core_updater_list_handle_t *list_handle = (core_updater_list_handle_t*)
-         calloc(1, sizeof(core_updater_list_handle_t));
+   retro_task_t *task = NULL;
 
 #if defined(ANDROID)
    /* Regular core updater is disabled in
@@ -930,12 +958,6 @@ static void *task_push_get_core_updater_list_captured(
    list_handle->http_task          = NULL;
    retro_atomic_store_release_int(&list_handle->http_task_complete, 0);
    list_handle->http_task_success  = false;
-   strlcpy(list_handle->dir_libretro, dir_libretro,
-         sizeof(list_handle->dir_libretro));
-   strlcpy(list_handle->path_libretro_info, path_libretro_info,
-         sizeof(list_handle->path_libretro_info));
-   strlcpy(list_handle->network_buildbot_url, network_buildbot_url,
-         sizeof(list_handle->network_buildbot_url));
    list_handle->status             = CORE_UPDATER_LIST_BEGIN;
 
    /* Concurrent downloads of the buildbot core listing
@@ -996,9 +1018,7 @@ static void *task_push_get_core_updater_list_internal(
    settings_t *settings = config_get_ptr();
    return task_push_get_core_updater_list_captured(
          core_list, mute, refresh_menu, false, NULL,
-         settings->paths.directory_libretro,
-         settings->paths.path_libretro_info,
-         settings->paths.network_buildbot_url);
+         core_updater_list_handle_new(settings));
 }
 
 void *task_push_get_core_updater_list(
@@ -2925,6 +2945,7 @@ static char *core_crc_cache_path(const char *dir_libretro,
 static void free_update_installed_cores_handle(
       update_installed_cores_handle_t *update_installed_handle)
 {
+   free(update_installed_handle->pending_list);
    if (update_installed_handle->path_dir_libretro)
       free(update_installed_handle->path_dir_libretro);
 
@@ -3195,12 +3216,12 @@ static void task_update_installed_cores_handler(retro_task_t *task)
          if ((update_installed_handle->list_done =
                   core_updater_sub_task_done_new(task->ident)))
          {
+            core_updater_list_handle_t *list = update_installed_handle->pending_list;
+            update_installed_handle->pending_list = NULL;
             if (!task_push_get_core_updater_list_captured(
                      update_installed_handle->core_list,
                      true, false, true, update_installed_handle->list_done,
-                     update_installed_handle->dir_libretro,
-                     update_installed_handle->path_libretro_info,
-                     update_installed_handle->network_buildbot_url))
+                     list))
             {
                /* No task, so no callback: both references are ours */
                free(update_installed_handle->list_done);
@@ -3404,20 +3425,9 @@ void task_push_update_installed_cores(
    update_installed_handle->auto_backup_compress     =
          config_get_ptr()->bools.core_updater_auto_backup_compress;
    update_installed_handle->auto_backup_history_size = auto_backup_history_size;
-   /* Captured here, on the main thread: the handler pushes the list
-    * task from the worker with these. */
-   {
-      settings_t *settings = config_get_ptr();
-      strlcpy(update_installed_handle->dir_libretro,
-            settings->paths.directory_libretro,
-            sizeof(update_installed_handle->dir_libretro));
-      strlcpy(update_installed_handle->path_libretro_info,
-            settings->paths.path_libretro_info,
-            sizeof(update_installed_handle->path_libretro_info));
-      strlcpy(update_installed_handle->network_buildbot_url,
-            settings->paths.network_buildbot_url,
-            sizeof(update_installed_handle->network_buildbot_url));
-   }
+   update_installed_handle->pending_list = core_updater_list_handle_new(config_get_ptr());
+   if (!update_installed_handle->pending_list)
+      goto error;
    update_installed_handle->path_dir_libretro        = strdup(path_dir_libretro);
    update_installed_handle->path_dir_core_assets     = (!path_dir_core_assets || !*path_dir_core_assets) ?
          NULL : strdup(path_dir_core_assets);
