@@ -1080,6 +1080,7 @@
 #ifdef HAVE_XMB
 #define DEFAULT_XMB_VERTICAL_FADE_FACTOR           100
 #define DEFAULT_XMB_SHOW_HORIZONTAL_LIST           true
+#define DEFAULT_XMB_SUBMENU_BACKGROUND_ICONS        true
 #define DEFAULT_XMB_SHOW_TITLE_HEADER              true
 #define DEFAULT_XMB_TITLE_ICONS                    true
 #define DEFAULT_XMB_ENTRY_ICONS                    true

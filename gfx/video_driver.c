@@ -11355,6 +11355,7 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
 #endif
       video_info->menu.backdrop_blur                          = settings->bools.menu_backdrop_blur;
       video_info->menu.disable_search_button                  = settings->bools.menu_disable_search_button;
+      video_info->menu.xmb_hide_submenu_background_icons       = !settings->bools.menu_xmb_submenu_background_icons;
       video_info->menu.flags = 0;
       if (settings->bools.menu_rgui_shadows)
          video_info->menu.flags |= VIDEO_MENU_FLAG_RGUI_SHADOWS;

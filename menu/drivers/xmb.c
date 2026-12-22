@@ -7040,7 +7040,8 @@ XMB_NOINLINE static int xmb_draw_item(
    /* Keep the retained category strip legible as preceding Settings
     * rows scroll past it. Fade the whole row, without moving its tween. */
    if (i != current && ctx->settings_page && xmb->use_ps3_layout
-         && xmb->depth > 1 && xmb->show_horizontal_list && !xmb->assets_missing)
+         && xmb->depth > 1 && xmb->show_horizontal_list && !xmb->assets_missing
+         && !video_info->menu.xmb_hide_submenu_background_icons)
    {
       float top = xmb->margins_screen_top - xmb->font_size * 0.25f;
       float bottom = xmb->margins_screen_top + xmb->icon_size
@@ -7684,10 +7685,12 @@ XMB_NOINLINE static int xmb_draw_item(
    {
       float tinted_switch_color[16];
       float *switch_color = &color[0];
+      float switch_x = node->x + xmb->margins_screen_left
+            + xmb->icon_spacing_horizontal + xmb->icon_size * 0.5f
+            + xmb->margins_setting_left;
       if (i == current && menu_setting_has_fixed_diagram(entry))
       {
-         float left = node->x + xmb->margins_screen_left + xmb->icon_spacing_horizontal
-               + xmb->margins_setting_left + xmb->icon_size + xmb->font_size * 0.75f;
+         float left = switch_x + xmb->icon_size + xmb->font_size * 0.75f;
          unsigned w = (unsigned)MAX(0.0f, MIN(width - left, xmb->font_size * 4.0f));
          menu_setting_meter_draw(ctx->p_disp, ctx->userdata, video_dims, entry,
                (int)left, (int)(xmb->margins_screen_top + node->y
@@ -7733,11 +7736,7 @@ XMB_NOINLINE static int xmb_draw_item(
             xmb->icon_size,
             xmb->icon_size,
             texture_switch,
-            node->x
-               + xmb->margins_screen_left
-               + xmb->icon_spacing_horizontal
-               + xmb->icon_size / 2.0
-               + xmb->margins_setting_left,
+            switch_x,
             xmb->margins_screen_top + node->y + xmb->icon_size / 2.0
                + value_offset - xmb->margins_label_top,
             draw_alpha,
@@ -12081,7 +12080,8 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
          float x = centre + distance * motion.shift * (selected ? 1 : 0.4f);
          float row_y = xmb->margins_screen_top
                + xmb_parent_item_y(xmb, parent, i, slot + 1);
-         if (selected == backdrop || opacity <= 0)
+         if (selected == backdrop || opacity <= 0
+               || (!selected && video->menu.xmb_hide_submenu_background_icons))
             continue;
          /* Cached ancestor rows obey the same lower edge as live rows. */
          if (!selected && content_bottom
@@ -12567,12 +12567,16 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
       unsigned horizontal_list_size = (xmb->show_playlist_tabs)
             ? (unsigned)xmb_list_get_size(xmb, MENU_LIST_HORIZONTAL)
             : 0;
+      bool hide_background = video_info->menu.xmb_hide_submenu_background_icons
+            && xmb->use_ps3_layout && xmb->depth > 1
+            && xmb_get_system_tab(xmb, (unsigned)xmb->categories_selection_ptr)
+               == XMB_SYSTEM_TAB_SETTINGS;
 
       for (i = 0; i <= xmb->system_tab_end + horizontal_list_size; i++)
       {
          xmb_node_t *node = xmb_get_node(xmb, i);
 
-         if (!node)
+         if (!node || (hide_background && i != xmb->categories_active_idx))
             continue;
 
          gfx_display_set_alpha(xmb_item_color, MIN(node->alpha, xmb->alpha));

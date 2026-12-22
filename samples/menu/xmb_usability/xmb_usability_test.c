@@ -8,6 +8,7 @@
 #define gfx_display_draw_text_hp xmb_test_draw_text
 #define gfx_display_draw_text xmb_test_draw_text_legacy
 #define gfx_display_blend_begin xmb_test_blend_begin
+#define menu_setting_meter_draw xmb_test_meter_draw
 #define gfx_display_draw_quad xmb_test_draw_quad
 #define gfx_display_mesh_stream_draw xmb_test_hint_stream
 #define gfx_surface_submit_path_capped xmb_test_wallpaper_submit
@@ -22,6 +23,7 @@
 #undef gfx_display_draw_text_hp
 #undef gfx_display_draw_text
 #undef gfx_display_blend_begin
+#undef menu_setting_meter_draw
 #undef gfx_display_draw_quad
 #undef gfx_display_mesh_stream_draw
 #undef gfx_surface_submit_path_capped
@@ -50,6 +52,9 @@ static unsigned parent_icon_draws, passive_icon_draws, back_arrow_draws;
 static float parent_icon_x, passive_icon_x, back_arrow_alpha, back_arrow_halo;
 static float parent_icon_alpha, passive_icon_alpha;
 static unsigned failures;
+static unsigned scrolling_icon_draws, fixed_meter_draws;
+static float scrolling_icon_alpha;
+static int fixed_meter_left, fixed_switch_right;
 static unsigned wallpaper_submits, wallpaper_legacy_calls, wallpaper_cap;
 static gfx_surface_t *wallpaper_surface;
 static const char *wallpaper_path;
@@ -724,6 +729,29 @@ static int xmb_test_parent_sublabel(menu_rows_t *list,
       unsigned type, unsigned i, const char *label, const char *path,
       char *s, size_t len);
 
+void xmb_test_meter_draw(gfx_display_t *display, void *userdata,
+      unsigned dims, const menu_entry_t *entry, int x, int y,
+      unsigned width, uint32_t color, enum menu_meter_style style)
+{
+   (void)display; (void)userdata; (void)dims; (void)entry;
+   (void)y; (void)width; (void)color; (void)style;
+   fixed_meter_draws++;
+   fixed_meter_left = x;
+}
+
+static void xmb_test_scrolling_icon(gfx_display_ctx_draw_t *draw,
+      void *userdata, unsigned dims)
+{
+   (void)userdata; (void)dims;
+   if (draw->texture == 2)
+      fixed_switch_right = VIDEO_POS_X(draw->pos) + VIDEO_SCALE_W(draw->dims);
+   else
+   {
+      scrolling_icon_draws++;
+      scrolling_icon_alpha = draw->coords->color[3];
+   }
+}
+
 static void xmb_test_render(xmb_handle_t *xmb, menu_rows_t *list)
 {
    xmb_node_t node;
@@ -802,6 +830,84 @@ static void xmb_test_render(xmb_handle_t *xmb, menu_rows_t *list)
    xmb_draw_item(&ctx, 1, 0);
    CHECK(!label_borrowed,
          "passive Settings rows do not cross the retained category strip");
+   {
+      gfx_display_ctx_driver_t backend = {0};
+      gfx_display_t *display = disp_get_ptr();
+      gfx_display_ctx_driver_t *saved_backend = display->dispctx;
+      gfx_surface_t surface = {0}, toggle = {0};
+      gfx_surface_t *saved_setting = xmb->textures.list[XMB_TEXTURE_SETTING];
+      gfx_surface_t *saved_subsetting = xmb->textures.list[XMB_TEXTURE_SUBSETTING];
+      gfx_surface_t *saved_toggle = xmb->textures.list[XMB_TEXTURE_SWITCH_OFF];
+      rarch_setting_t setting = {0};
+      const char *saved_value = test_value;
+      unsigned step;
+      surface.handle = 1;
+      toggle.handle = 2;
+      xmb->textures.list[XMB_TEXTURE_SETTING] = &surface;
+      xmb->textures.list[XMB_TEXTURE_SUBSETTING] = &surface;
+      xmb->textures.list[XMB_TEXTURE_SWITCH_OFF] = &toggle;
+      backend.draw = xmb_test_scrolling_icon;
+      backend.handles_transform = true;
+      display->dispctx = ctx.dispctx = &backend;
+      ctx.p_disp = display;
+      video.menu.flags |= VIDEO_MENU_FLAG_XMB_ENTRY_ICONS;
+      node.zoom = 0.5f;
+      cbs.enum_idx = MENU_ENUM_LABEL_CONFIGURATION_SETTINGS;
+      video.menu.xmb_hide_submenu_background_icons = true;
+      for (step = 0; step < 82; step++)
+      {
+         node.y = -10 + (int)(step <= 40 ? step : 81 - step) * 4;
+         scrolling_icon_draws = 0;
+         xmb_draw_item(&ctx, 1, 0);
+         CHECK(scrolling_icon_draws == 1 && scrolling_icon_alpha > 0,
+               "disabling background icons releases the Settings icon track in both scroll directions");
+         CHECK(node.alpha == 0.6f && node.label_alpha == 0.75f,
+               "scrolling visibility leaves tween subjects unchanged");
+      }
+      {
+         float unfaded;
+         node.y = 600;
+         xmb_draw_item(&ctx, 1, 0);
+         unfaded = scrolling_icon_alpha;
+         video.menu.xmb_vertical_fade_factor = 100;
+         xmb_draw_item(&ctx, 1, 0);
+         CHECK(scrolling_icon_alpha > 0 && scrolling_icon_alpha < unfaded,
+               "Settings icons retain the ordinary viewport edge fade");
+         video.menu.xmb_vertical_fade_factor = 0;
+      }
+      setting.type = ST_BOOL;
+      cbs.setting = &setting;
+      test_value = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF);
+      video.menu.flags |= VIDEO_MENU_FLAG_XMB_SWITCH_ICONS;
+      node.y = 235;
+      for (step = 0; step < 2; step++)
+      {
+         cbs.enum_idx = step ? MENU_ENUM_LABEL_VIDEO_SKIP_DUPE_FRAMES : MENU_ENUM_LABEL_VIDEO_SMOOTH;
+         xmb->icon_size = 128;
+         xmb->font_size = 32;
+         fixed_meter_draws = 0;
+         fixed_switch_right = 0;
+         xmb_draw_item(&ctx, 1, 1);
+         CHECK(fixed_meter_draws == 1 && fixed_switch_right > 0,
+               "filtering and duplicate-frame rows draw a switch and diagram");
+         CHECK(fixed_meter_left >= fixed_switch_right + 24,
+               "fixed diagrams clear the complete switch bounds with a caption-sized gap");
+      }
+      xmb->icon_size = 32;
+      xmb->font_size = 20;
+      cbs.setting = NULL;
+      cbs.enum_idx = MSG_UNKNOWN;
+      test_value = saved_value;
+      xmb->textures.list[XMB_TEXTURE_SETTING] = saved_setting;
+      xmb->textures.list[XMB_TEXTURE_SUBSETTING] = saved_subsetting;
+      xmb->textures.list[XMB_TEXTURE_SWITCH_OFF] = saved_toggle;
+      display->dispctx = saved_backend;
+      ctx.dispctx = NULL;
+      node.zoom = 0;
+      node.y = 0;
+      video.menu.flags &= ~(VIDEO_MENU_FLAG_XMB_ENTRY_ICONS | VIDEO_MENU_FLAG_XMB_SWITCH_ICONS);
+      video.menu.xmb_hide_submenu_background_icons = false;
+   }
    xmb->show_horizontal_list = false;
    xmb_draw_item(&ctx, 1, 0);
    CHECK(label_borrowed,
@@ -1009,6 +1115,7 @@ static void xmb_test_controls_setting(const char *path)
    rarch_setting_t *settings = menu_setting_new();
    rarch_setting_t *controls = menu_setting_find_enum(MENU_ENUM_LABEL_XMB_CONTROLS);
    rarch_setting_t *automatic = menu_setting_find_enum(MENU_ENUM_LABEL_XMB_CONTROLS_AUTO);
+   rarch_setting_t *background = menu_setting_find_enum(MENU_ENUM_LABEL_XMB_SUBMENU_BACKGROUND_ICONS);
    char name[64];
    unsigned mode;
 
@@ -1018,6 +1125,11 @@ static void xmb_test_controls_setting(const char *path)
    CHECK(automatic && automatic->type == ST_BOOL
          && automatic->value.target.boolean == &config_get_ptr()->bools.menu_xmb_controls_auto,
          "Auto-Switch Controls must be an editable bool setting");
+   CHECK(background && background->type == ST_BOOL
+         && background->value.target.boolean == &config_get_ptr()->bools.menu_xmb_submenu_background_icons,
+         "submenu background icons have an editable persisted setting");
+   CHECK(config_get_ptr()->bools.menu_xmb_submenu_background_icons,
+         "PS3 submenu background icons default to enabled");
    if (controls)
    {
       config_get_ptr()->uints.menu_xmb_controls = 0;
@@ -1033,19 +1145,24 @@ static void xmb_test_controls_setting(const char *path)
          config_file_t *saved;
          unsigned value = 2;
          bool auto_value = false;
+         bool background_value = false;
          config_get_ptr()->uints.menu_xmb_controls = mode;
          config_get_ptr()->bools.menu_xmb_controls_auto = mode == 1;
+         config_get_ptr()->bools.menu_xmb_submenu_background_icons = mode == 1;
          CHECK(config_save_file(path), "save control preference");
          saved = config_file_new_from_path_to_string(path);
          CHECK(saved && config_get_uint(saved, "xmb_controls", &value) && value == mode,
                "both control preferences must persist to the config file");
          CHECK(saved && config_get_bool(saved, "xmb_controls_auto", &auto_value) && auto_value == (mode == 1),
                "automatic control switching preference must persist");
+         CHECK(saved && config_get_bool(saved, "xmb_submenu_background_icons", &background_value)
+               && background_value == (mode == 1), "both background icon preferences persist");
          if (saved)
             config_file_free(saved);
       }
    config_get_ptr()->uints.menu_xmb_controls = DEFAULT_XMB_CONTROLS;
    config_get_ptr()->bools.menu_xmb_controls_auto = true;
+   config_get_ptr()->bools.menu_xmb_submenu_background_icons = true;
    menu_setting_free(settings);
 }
 
@@ -3092,6 +3209,18 @@ static void xmb_test_settings_parent(void)
       CHECK(back_arrow_draws == 13 && back_arrow_alpha == progress,
             "back arrow has a bounded halo and crisp fading foreground");
    }
+   video.menu.xmb_hide_submenu_background_icons = true;
+   parent_icon_draws = passive_icon_draws = back_arrow_draws = 0;
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+   CHECK(parent_icon_draws == 1 && !passive_icon_draws && back_arrow_draws == 13,
+         "background icon option preserves the selected parent and back cue");
+   video.menu.xmb_hide_submenu_background_icons = false;
+   parent_icon_draws = passive_icon_draws = 0;
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+   CHECK(parent_icon_draws == 1 && passive_icon_draws == 1,
+         "reenabling submenu backgrounds reuses the retained icon cache");
    video.menu.flags = 0;
    parent_icon_draws = passive_icon_draws = back_arrow_draws = 0;
    xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
