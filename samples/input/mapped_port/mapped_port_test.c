@@ -6675,8 +6675,6 @@ static void test_headset_above_max_users(void)
          "the headset joining on 6 does not share player 1 from port 4");
 }
 
-extern const char* const input_builtin_autoconfs[];
-
 /* The headset's menu button is button 16 of its built-in profiles, with
  * Menu Toggle on it as a pad's Guide has: it opens the menu from the
  * Combined device sharing player 1, and from either hand's in
@@ -6691,18 +6689,18 @@ static void test_headset_menu_button(void)
    unsigned i, n;
    unsigned found = 0;
 
-   for (i = 0; input_builtin_autoconfs[i]; i++)
+   for (i = 0; input_builtin_autoconfs[i].text; i++)
       for (n = 0; n < sizeof(names) / sizeof(names[0]); n++)
       {
          char dev[64];
          snprintf(dev, sizeof(dev), "input_device = \"%s\"\n", names[n]);
-         if (!strstr(input_builtin_autoconfs[i], dev))
+         if (!strstr(input_builtin_autoconfs[i].text, dev))
             continue;
          found++;
-         CHECK(strstr(input_builtin_autoconfs[i],
+         CHECK(strstr(input_builtin_autoconfs[i].text,
                   "input_menu_toggle_btn = 16\n"
                   "input_menu_toggle_btn_label = \"Menu\"\n")
-               && strstr(input_builtin_autoconfs[i], "input_r3_btn = 15\n"),
+               && strstr(input_builtin_autoconfs[i].text, "input_r3_btn = 15\n"),
                "a headset's built-in profile has no Menu Toggle on button "
                "16 labelled Menu");
       }
@@ -6750,10 +6748,10 @@ static void test_headset_menu_hotkey_enable(void)
    static struct retro_keybind xr[RARCH_BIND_LIST_END];
    unsigned i;
 
-   for (i = 0; input_builtin_autoconfs[i]; i++)
-      if (strstr(input_builtin_autoconfs[i],
+   for (i = 0; input_builtin_autoconfs[i].text; i++)
+      if (strstr(input_builtin_autoconfs[i].text,
                "input_device = \"" INPUT_OPENXR_JOYPAD_COMBINED "\"\n"))
-         CHECK(!strstr(input_builtin_autoconfs[i], "input_enable_hotkey"),
+         CHECK(!strstr(input_builtin_autoconfs[i].text, "input_enable_hotkey"),
                "the headset's built-in profile has a Hotkey Enable");
 
    t_reset();

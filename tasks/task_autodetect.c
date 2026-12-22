@@ -1080,105 +1080,32 @@ static bool input_autoconfigure_scan_config_files_external(
    return true;
 }
 
-/* A built-in profile's identity, read in place from its const text.
- * DECL_AUTOCONF_DEVICE and DECL_AUTOCONF_PID put it on the leading
- * lines and built-ins carry no alternatives or physical location
- * (samples/input/builtin_autoconf holds both), so this ranks with
- * input_autoconfigure_tuple_affinity like the parsed profile would.
- * Any other leading line ranks as a candidate, left to the parse. */
-static unsigned input_autoconfigure_builtin_affinity(
-      autoconfig_handle_t *autoconfig_handle, const char *conf,
-      const char *name)
-{
-   static const char dev_key[] = "input_device = \"";
-   static const char pid_key[] = "input_product_id = ";
-   static const char vid_key[] = "\ninput_vendor_id = ";
-   char *end        = NULL;
-   long pid, vid;
-
-   if (!strncmp(conf, dev_key, sizeof(dev_key) - 1))
-   {
-      size_t _len;
-      const char *s = conf + sizeof(dev_key) - 1;
-      const char *q = strchr(s, '"');
-      if (!q)
-         return 1;
-      _len = (size_t)(q - s);
-      if (_len && !strncmp(name, s, _len) && name[_len] == '\0')
-         return input_autoconfigure_tuple_affinity(
-               autoconfig_handle, 0, 0, true, NULL, 0);
-      return 0;
-   }
-
-   if (strncmp(conf, pid_key, sizeof(pid_key) - 1))
-      return 1;
-   pid = strtol(conf + sizeof(pid_key) - 1, &end, 0);
-   if (strncmp(end, vid_key, sizeof(vid_key) - 1))
-      return 1;
-   vid = strtol(end + sizeof(vid_key) - 1, &end, 0);
-   if (*end != '\n')
-      return 1;
-   return input_autoconfigure_tuple_affinity(autoconfig_handle,
-         (uint16_t)vid, (uint16_t)pid, false, NULL, 0);
-}
-
 static bool input_autoconfigure_scan_config_files_internal(
       autoconfig_handle_t *autoconfig_handle, const char *match_name)
 {
-   size_t i;
+   const struct input_builtin_autoconf *profile;
 
-   /* Loop through internal autoconfig files
-    * > input_builtin_autoconfs is a static const,
-    *   and may be read safely in any thread  */
-   for (i = 0; input_builtin_autoconfs[i]; i++)
+   /* Built-ins have one identity and no alternatives or physical location.
+    * The definition supplies both the lookup fields and the config text. */
+   for (profile = input_builtin_autoconfs; profile->text; profile++)
    {
-      const char *profile   = input_builtin_autoconfs[i];
-      size_t profile_len;
-      char *autoconfig_str;
-      config_file_t *config = NULL;
-      unsigned affinity     = 0;
-
-      if (!*profile)
+      config_file_t *config;
+      char *buf;
+      if (!input_autoconfigure_tuple_affinity(autoconfig_handle,
+               profile->vid, profile->pid,
+               profile->name && string_is_equal(profile->name, match_name),
+               NULL, 0))
          continue;
 
-      /* Only a candidate is copied and parsed */
-      if (     autoconfig_handle
-            && !input_autoconfigure_builtin_affinity(
-               autoconfig_handle, profile, match_name))
+      /* The parser mutates and adopts this copy. */
+      if (!(buf = (char*)malloc(profile->size)))
          continue;
-
-      /* The builtin is const and the parse mutates, so the copy is
-       * handed over: the conf adopts it and entries borrow from it. */
-      profile_len = strlen(profile);
-      if (!(autoconfig_str = (char*)malloc(profile_len + 1)))
+      memcpy(buf, profile->text, profile->size);
+      if (!(config = config_file_new_take_string(buf, profile->size - 1, NULL)))
          continue;
-      memcpy(autoconfig_str, profile, profile_len + 1);
-      config = config_file_new_take_string(autoconfig_str, profile_len, NULL);
-
-      /* Check for a match */
-      if (autoconfig_handle && config)
-         affinity = input_autoconfigure_get_config_file_affinity(
-               autoconfig_handle, config, match_name, false);
-
-      /* > In the case of internal autoconfigs, any kind
-       *   of match is considered to be a success */
-      if (affinity > 0)
-      {
-         if (autoconfig_handle && config)
-            input_autoconfigure_set_config_file(
-                  autoconfig_handle, config,
-                  affinity % 10);
-         return true;
-      }
-
-      /* No match - clean up */
-      if (config)
-      {
-         config_file_free(config);
-         config = NULL;
-      }
+      input_autoconfigure_set_config_file(autoconfig_handle, config, 0);
+      return true;
    }
-
    return false;
 }
 

@@ -42,8 +42,11 @@
 #define DECL_AXIS_EX(axis, bind, name) "input_" #axis "_axis = " #bind "\ninput_" #axis "_axis_label = \"" name "\"\n"
 #define DECL_MENU(btn) "input_menu_toggle_btn = " #btn "\n"
 #define DECL_MENU_EX(btn, name) "input_menu_toggle_btn = " #btn "\ninput_menu_toggle_btn_label = \"" name "\"\n"
-#define DECL_AUTOCONF_DEVICE(device, driver, binds) "input_device = \"" device "\"\ninput_driver = \"" driver "\"\n" binds
-#define DECL_AUTOCONF_PID(pid, vid, driver, binds) "input_product_id = " #pid "\ninput_vendor_id = " #vid "\ninput_driver = \"" driver "\"\n" binds
+#define BUILTIN_PROFILE(text, name, vid, pid) {text, name, sizeof(text), vid, pid}
+#define DECL_AUTOCONF_DEVICE(device, driver, binds) \
+   BUILTIN_PROFILE("input_device = \"" device "\"\ninput_driver = \"" driver "\"\n" binds, device, 0, 0)
+#define DECL_AUTOCONF_PID(pid, vid, driver, binds) \
+   BUILTIN_PROFILE("input_product_id = " #pid "\ninput_vendor_id = " #vid "\ninput_driver = \"" driver "\"\n" binds, NULL, vid, pid)
 
 #define SDL2_DEFAULT_BINDS \
 DECL_BTN(a, 1) \
@@ -916,7 +919,7 @@ HID_RETROPAD_BINDS \
 DECL_MENU_EX(16, "PS")
 #endif
 
-const char* const input_builtin_autoconfs[] =
+const struct input_builtin_autoconf input_builtin_autoconfs[] =
 {
 #ifdef HAVE_HID
    DECL_AUTOCONF_DEVICE("8BitDo Pro 2", "hid", HID_8BITDO_BINDS),
@@ -1023,5 +1026,5 @@ const char* const input_builtin_autoconfs[] =
    DECL_AUTOCONF_DEVICE(INPUT_OPENXR_JOYPAD_LEFT, INPUT_OPENXR_JOYPAD, OPENXR_DEFAULT_BINDS),
    DECL_AUTOCONF_DEVICE(INPUT_OPENXR_JOYPAD_RIGHT, INPUT_OPENXR_JOYPAD, OPENXR_DEFAULT_BINDS),
 #endif
-   NULL
+   {NULL, NULL, 0, 0, 0}
 };

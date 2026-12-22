@@ -57,7 +57,7 @@ static void check(bool cond, const char *what)
 /* Written by the autoconfig callbacks, on the main thread. */
 static char port_names[MAX_INPUT_DEVICES][128];
 
-const char* const input_builtin_autoconfs[] = { NULL };
+const struct input_builtin_autoconf input_builtin_autoconfs[] = {{NULL, NULL, 0, 0, 0}};
 
 uint32_t djb2_calculate(const char *str)
 {

@@ -721,7 +721,14 @@ void menu_dbinfo_cancel_task(void);
 bool task_push_dbinfo_load(const char *path, const char *query);
 #endif
 
-extern const char* const input_builtin_autoconfs[];
+struct input_builtin_autoconf
+{
+   const char *text;
+   const char *name;
+   size_t size; /* includes the terminator */
+   uint16_t vid, pid;
+};
+extern const struct input_builtin_autoconf input_builtin_autoconfs[];
 
 /* cloud sync tasks */
 void task_push_cloud_sync_update_driver(void);

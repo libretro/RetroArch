@@ -6,14 +6,13 @@
  * driver reads both of a pad's sticks the same way, so each right-stick
  * bind has the sign of its left-stick twin. Where the driver hands on
  * axes that are negative up and left, as SDL's gamepad axes are, down
- * is the + half too. Every build's profiles lead with the identity
- * tasks/task_autodetect.c ranks them by before it parses one. */
+ * is the + half too. Each profile's declared identity must match its config text. */
 #include <stdio.h>
 #include <string.h>
 
 #define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
 
-extern const char* const input_builtin_autoconfs[];
+#include "../../../tasks/tasks_internal.h"
 
 static const char *const dirs[] = {
    "x_plus", "x_minus", "y_plus", "y_minus" };
@@ -86,9 +85,7 @@ static int up_negative(const char *conf)
          ARRAY_LEN(up_negative_drivers));
 }
 
-/* tasks/task_autodetect.c ranks a built-in from its leading lines
- * alone: the device name, or the product and vendor ids, and nothing
- * else that names a pad */
+/* Each profile declares a single identity and no alternatives. */
 static int check_identity(const char *conf)
 {
    static const char dev_key[] = "input_device = \"";
@@ -178,12 +175,32 @@ int main(void)
    unsigned found[ARRAY_LEN(builds)] = {0};
    int failed = 0;
 
-   for (i = 0; input_builtin_autoconfs[i]; i++)
+   for (i = 0; input_builtin_autoconfs[i].text; i++)
    {
-      const char *conf = input_builtin_autoconfs[i];
+      const char *conf = input_builtin_autoconfs[i].text;
       for (j = 0; j < ARRAY_LEN(builds); j++)
          if (has_driver(conf, builds[j].driver))
             found[j]++;
+      if (input_builtin_autoconfs[i].size != strlen(conf) + 1)
+         failed = 1;
+      if (input_builtin_autoconfs[i].name)
+      {
+         const char *name = input_builtin_autoconfs[i].name;
+         const char *prefix = "input_device = \"";
+         size_t len = strlen(name);
+         if (strncmp(conf, prefix, strlen(prefix)) ||
+               strncmp(conf + strlen(prefix), name, len) ||
+               strncmp(conf + strlen(prefix) + len, "\"\n", 2) ||
+               input_builtin_autoconfs[i].vid || input_builtin_autoconfs[i].pid)
+            failed = 1;
+      }
+      else
+      {
+         int pid, vid;
+         if (sscanf(conf, "input_product_id = %i\ninput_vendor_id = %i", &pid, &vid) != 2 ||
+               pid != input_builtin_autoconfs[i].pid || vid != input_builtin_autoconfs[i].vid)
+            failed = 1;
+      }
       failed |= check_identity(conf);
       failed |= check_profile(conf);
    }
