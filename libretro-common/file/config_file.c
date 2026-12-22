@@ -2785,9 +2785,22 @@ static CONFIG_FILE_NOINLINE char *config_stream_copy_batch(
    else
    {
       struct config_string_block *block = (struct config_string_block*)head;
-      if (head->data || block->remaining <= 2 * len)
-         return NULL;
-      batch = (char*)(block + 1);
+      if (!head->data && block->remaining > 2 * len)
+         batch = (char*)(block + 1);
+      else
+      {
+         /* The caller excludes a leading '#'. With no interior
+          * newline the parser can allocate at most one entry and
+          * cannot recurse into an include. Leave that slot free
+          * and fit the line plus its NUL in the unused slots. */
+         struct config_file_entry_pool *pool;
+         if (memchr(src, '\n', len - 1))
+            return NULL;
+         pool = conf->entry_pool;
+         if (!pool || pool->cap - pool->used <= 1 + len / sizeof(pool->slab[0]))
+            return NULL;
+         batch = (char*)&pool->slab[pool->used + 1];
+      }
    }
    memcpy(batch, src, len);
    batch[len] = '\0';

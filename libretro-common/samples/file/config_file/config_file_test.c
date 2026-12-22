@@ -2918,8 +2918,8 @@ static void test_stream_full_string_block(void)
    config_file_t *cfg;
    struct config_entry_list *entry;
    char *taken;
-   /* The first packet fits alongside its strings. The second needs
-    * a window. All three values must fit one string block. */
+   /* The first packet fits alongside its strings. The second can
+    * use spare entry slots. All values must fit one string block. */
    memset(text, 'x', sizeof(text));
    memcpy(text, "a = ", 4);
    text[254] = '\n';
@@ -2941,6 +2941,50 @@ static void test_stream_full_string_block(void)
    taken = config_take_string(cfg, "b");
    config_file_free(cfg);
    if (!taken || taken[0] != 'y' || strspn(taken + 1, "x") != 249)
+      abort();
+   free(taken);
+}
+
+static void test_stream_entry_scratch(void)
+{
+   char text[255];
+   config_file_stream_t *stream = config_file_stream_new(NULL);
+   config_file_t *cfg;
+   struct config_entry_list *entry;
+   char *taken;
+   unsigned i;
+   /* Fill seven entry slots, leaving one for the next key and
+    * eight for its input. On 32-bit hosts the window may be used. */
+   memset(text, 'x', sizeof(text));
+   memcpy(text, "a = ", 4);
+   text[39] = '\n';
+   for (i = 0; i < 7; i++)
+   {
+      text[0] = (char)('a' + i);
+      if (!stream || !config_file_stream_push(stream, text, 40))
+         abort();
+   }
+   text[0] = 'h';
+   text[39] = 'x';
+   text[254] = '\n';
+   if (!config_file_stream_push(stream, text, sizeof(text)))
+      abort();
+   /* Reuse every scratch slot, then grow the entry pool. */
+   for (i = 8; i < 17; i++)
+   {
+      text[0] = (char)('a' + i);
+      text[5] = '\n';
+      if (!config_file_stream_push(stream, text, 6))
+         abort();
+   }
+   cfg = config_file_stream_finish(stream);
+   if (!cfg || RHMAP_LEN(cfg->entries_map) != 17
+         || !(entry = config_get_entry(cfg, "q"))
+         || strcmp(entry->value, "x"))
+      abort();
+   taken = config_take_string(cfg, "h");
+   config_file_free(cfg);
+   if (!taken || strlen(taken) != 250 || strspn(taken, "x") != 250)
       abort();
    free(taken);
 }
@@ -3583,6 +3627,7 @@ int main(void)
    test_stream_split_line();
    test_stream_small_batches();
    test_stream_full_string_block();
+   test_stream_entry_scratch();
    test_stream_batch_regrowth();
    test_stream_repeated_batch();
    test_stream_string_reservation();
