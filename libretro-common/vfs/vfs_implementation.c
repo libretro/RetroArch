@@ -2959,11 +2959,12 @@ static char *vfs_resolve_weak(char *s, size_t len)
    (void)len;
    return NULL;
 #elif defined(_WIN32)
-   /* in, full and head in one block; the resolved part is written
-    * straight into @s as UTF-8, the rest after it */
-   wchar_t *in;
-   wchar_t *full;
-   wchar_t *head;
+   /* Once _wfullpath has consumed the input, reuse that buffer for
+    * successively shorter prefixes. Keep the full path for its tail. */
+   wchar_t local[2 * MAX_PATH];
+   wchar_t *head = local;
+   size_t cap = MAX_PATH < PATH_MAX_LENGTH ? MAX_PATH : PATH_MAX_LENGTH;
+   wchar_t *full = local + cap;
    size_t cut;
    size_t r_len        = 0;
    const wchar_t *tail = NULL;
@@ -2973,16 +2974,19 @@ static char *vfs_resolve_weak(char *s, size_t len)
    /* the high bit: 95, 98 or ME */
    if (GetVersion() & 0x80000000UL)
       return vfs_win9x_resolve(s, len) ? s : NULL;
-   if (!(in = (wchar_t*)malloc(3 * PATH_MAX_LENGTH * sizeof(wchar_t))))
-      return NULL;
-   full = in + PATH_MAX_LENGTH;
-   head = full + PATH_MAX_LENGTH;
-   if (!MultiByteToWideChar(CP_UTF8, 0, s, -1, in, PATH_MAX_LENGTH))
-      goto end;
-   /* Absolute and lexically resolved first: Windows resolves ".."
-    * before it reaches the file system anyway */
-   if (!_wfullpath(full, in, PATH_MAX_LENGTH))
-      goto end;
+   if (!MultiByteToWideChar(CP_UTF8, 0, s, -1, head, (int)cap)
+         || !_wfullpath(full, head, cap))
+   {
+      if (cap == PATH_MAX_LENGTH)
+         return NULL;
+      cap = PATH_MAX_LENGTH;
+      if (!(head = (wchar_t*)malloc(2 * cap * sizeof(*head))))
+         return NULL;
+      full = head + cap;
+      if (!MultiByteToWideChar(CP_UTF8, 0, s, -1, head, (int)cap)
+            || !_wfullpath(full, head, cap))
+         goto end;
+   }
    wcscpy(head, full);
    cut = wcslen(full);
    for (;;)
@@ -3031,7 +3035,8 @@ static char *vfs_resolve_weak(char *s, size_t len)
    }
    ok = true;
 end:
-   free(in);
+   if (head != local)
+      free(head);
    return ok ? s : NULL;
 #else
    /* head and joined in one block on the heap: two paths are more than
