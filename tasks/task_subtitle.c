@@ -776,7 +776,6 @@ static void subtitle_task_unref(task_subtitle_request_t *request)
    if (retro_atomic_fetch_sub_int(&request->refs, 1) != 1)
       return;
    rsubtitle_srt_free(request->track);
-   free(request->path);
    free(request);
 }
 
@@ -918,24 +917,18 @@ static task_subtitle_request_t *subtitle_task_create(const char *path, int embed
    if (!path || !*path)
       return NULL;
    length = strlen(path);
-   if (length == (size_t)-1)
+   if (length >= (size_t)-1 - sizeof(*request))
       return NULL;
-   request = (task_subtitle_request_t*)calloc(1, sizeof(*request));
+   request = (task_subtitle_request_t*)calloc(1, sizeof(*request) + length + 1);
    if (!request)
       return NULL;
-   request->path = (char*)malloc(length + 1);
-   if (!request->path)
-   {
-      free(request);
-      return NULL;
-   }
+   request->path = (char*)(request + 1);
    memcpy(request->path, path, length + 1);
    request->embedded_track = embedded_track;
    request->source_kind = source_kind;
    task = task_init();
    if (!task)
    {
-      free(request->path);
       free(request);
       return NULL;
    }
@@ -948,7 +941,6 @@ static task_subtitle_request_t *subtitle_task_create(const char *path, int embed
    task_set_flags(task, RETRO_TASK_FLG_MUTE, true);
    if (!task_queue_push(task))
    {
-      free(request->path);
       free(request);
       free(task);
       return NULL;
@@ -1007,7 +999,7 @@ void task_subtitle_release(task_subtitle_request_t *request)
 struct task_subtitle_catalog
 {
    struct RDIR *directory;
-   char *folder, *stem, *movie;
+   char *folder, *movie;
    task_subtitle_entry_t entries[SUBTITLE_CATALOG_LIMIT];
    unsigned embedded_cursor;
    bool directory_done;
@@ -1017,7 +1009,7 @@ struct task_subtitle_catalog
 #ifdef HAVE_RWEBM
    struct subtitle_webm *webm;
 #endif
-   size_t count, stem_length;
+   size_t count, folder_length, stem_length;
    retro_atomic_int_t refs, cancelled, status;
 };
 
@@ -1027,10 +1019,8 @@ static void subtitle_catalog_unref(task_subtitle_catalog_t *catalog)
    if (retro_atomic_fetch_sub_int(&catalog->refs, 1) != 1)
       return;
    for (i = 0; i < catalog->count; i++)
-      free((void*)catalog->entries[i].path);
-   free(catalog->folder);
-   free(catalog->stem);
-   free(catalog->movie);
+      if (catalog->entries[i].source == TASK_SUBTITLE_SIDECAR)
+         free((void*)catalog->entries[i].path);
    free(catalog);
 }
 
@@ -1054,13 +1044,14 @@ static void subtitle_catalog_finish(retro_task_t *task, int status)
 static bool subtitle_catalog_add(task_subtitle_catalog_t *catalog,
       const char *name)
 {
-   size_t length = strlen(name), folder_length, index, i;
+   size_t length = strlen(name), folder_length = catalog->folder_length, index, i;
+   const char *stem = catalog->movie + folder_length;
    char *path;
    if (length < catalog->stem_length + 4
 #if defined(_WIN32)
-         || !string_starts_with_case_insensitive(name, catalog->stem)
+         || _strnicmp(name, stem, catalog->stem_length)
 #else
-         || memcmp(name, catalog->stem, catalog->stem_length)
+         || memcmp(name, stem, catalog->stem_length)
 #endif
          || name[catalog->stem_length] != '.'
          || (!string_is_equal_noncase(name + length - 4, ".srt")
@@ -1069,22 +1060,19 @@ static bool subtitle_catalog_add(task_subtitle_catalog_t *catalog,
       return true;
    if (retro_dirent_is_dir(catalog->directory, NULL))
       return true;
-   folder_length = strlen(catalog->folder);
    if (length > 32768 - folder_length)
+      return true;
+   /* Sidecars are collected before embedded tracks and share this folder. */
+   for (index = 0; index < catalog->count; index++)
+      if (strcmp(name, catalog->entries[index].path + folder_length) < 0)
+         break;
+   if (index == SUBTITLE_CATALOG_LIMIT)
       return true;
    path = (char*)malloc(folder_length + length + 1);
    if (!path)
       return false;
    memcpy(path, catalog->folder, folder_length);
    memcpy(path + folder_length, name, length + 1);
-   for (index = 0; index < catalog->count; index++)
-      if (strcmp(path, catalog->entries[index].path) < 0)
-         break;
-   if (index == SUBTITLE_CATALOG_LIMIT)
-   {
-      free(path);
-      return true;
-   }
    if (catalog->count == SUBTITLE_CATALOG_LIMIT)
       free((void*)catalog->entries[catalog->count - 1].path);
    else
@@ -1101,8 +1089,6 @@ static bool subtitle_catalog_add(task_subtitle_catalog_t *catalog,
 static int subtitle_catalog_webm(task_subtitle_catalog_t *catalog)
 {
    const rwebm_track *track;
-   char *path;
-   size_t length;
    if (!catalog->webm)
    {
       catalog->webm = (struct subtitle_webm*)calloc(1, sizeof(*catalog->webm));
@@ -1119,11 +1105,7 @@ static int subtitle_catalog_webm(task_subtitle_catalog_t *catalog)
             || subtitle_webm_ass(track->codec_id)
             || !strcmp(track->codec_id, "S_TEXT/WEBVTT")))
    {
-      length = strlen(catalog->movie);
-      path = (char*)malloc(length + 1);
-      if (!path) return -1;
-      memcpy(path, catalog->movie, length + 1);
-      catalog->entries[catalog->count].path = path;
+      catalog->entries[catalog->count].path = catalog->movie;
       catalog->entries[catalog->count].source = TASK_SUBTITLE_WEBM;
       catalog->entries[catalog->count++].track = (int)catalog->embedded_cursor;
    }
@@ -1138,8 +1120,6 @@ static int subtitle_catalog_embedded(task_subtitle_catalog_t *catalog)
    const rmp4_track *track;
    const char *extension = strrchr(catalog->movie, '.');
    int result;
-   char *path;
-   size_t length;
 #endif
 #ifdef HAVE_RWEBM
    const char *webm_extension = strrchr(catalog->movie, '.');
@@ -1168,11 +1148,7 @@ static int subtitle_catalog_embedded(task_subtitle_catalog_t *catalog)
    track = rmp4_get_track(catalog->mp4->demux, catalog->embedded_cursor);
    if (track && track->type == RMP4_TRACK_OTHER && !strcmp(track->codec_id, "tx3g"))
    {
-      length = strlen(catalog->movie);
-      path = (char*)malloc(length + 1);
-      if (!path) return -1;
-      memcpy(path, catalog->movie, length + 1);
-      catalog->entries[catalog->count].path = path;
+      catalog->entries[catalog->count].path = catalog->movie;
       catalog->entries[catalog->count].source = TASK_SUBTITLE_MP4;
       catalog->entries[catalog->count++].track = (int)catalog->embedded_cursor;
    }
@@ -1276,26 +1252,19 @@ task_subtitle_catalog_t *task_subtitle_discover(const char *movie_path)
       end = length;
    if (end == start)
       return NULL;
-   catalog = (task_subtitle_catalog_t*)calloc(1, sizeof(*catalog));
+   catalog = (task_subtitle_catalog_t*)calloc(1, sizeof(*catalog) + length + start + 2);
    if (!catalog)
       return NULL;
    retro_atomic_int_init(&catalog->refs, 1);
    retro_atomic_int_init(&catalog->cancelled, 0);
    retro_atomic_int_init(&catalog->status, 0);
-   catalog->movie = (char*)malloc(length + 1);
-   catalog->folder = (char*)malloc(start + 1);
+   catalog->movie = (char*)(catalog + 1);
+   catalog->folder = catalog->movie + length + 1;
+   catalog->folder_length = start;
    catalog->stem_length = end - start;
-   catalog->stem = (char*)malloc(catalog->stem_length + 1);
-   if (!catalog->folder || !catalog->stem || !catalog->movie)
-   {
-      subtitle_catalog_unref(catalog);
-      return NULL;
-   }
    memcpy(catalog->movie, movie_path, length + 1);
    memcpy(catalog->folder, movie_path, start);
    catalog->folder[start] = '\0';
-   memcpy(catalog->stem, movie_path + start, catalog->stem_length);
-   catalog->stem[catalog->stem_length] = '\0';
    task = task_init();
    if (!task)
    {
