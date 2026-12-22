@@ -1785,42 +1785,45 @@ size_t fill_pathname_application_path(char *s, size_t len)
    if (len)
    {
 #if defined(_WIN32)
-#if defined(LEGACY_WIN32_RUNTIME)
-      DWORD ret;
-
+#if defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
+#ifdef LEGACY_WIN32_RUNTIME
       if (win32_needs_local_encoding())
-         ret = GetModuleFileNameA(NULL, s, len);
-      else
+#endif
       {
-         wchar_t wstr[PATH_MAX_LENGTH] = {0};
-         ret = GetModuleFileNameW(NULL, wstr, ARRAY_SIZE(wstr));
-         if (*wstr)
-         {
-            char *str = utf16_to_utf8_string_alloc(wstr);
-            if (str)
-            {
-               strlcpy(s, str, len);
-               free(str);
-            }
-         }
-      }
-#elif defined(LEGACY_WIN32)
-      DWORD ret = GetModuleFileNameA(NULL, s, len);
-#else
-      wchar_t wstr[PATH_MAX_LENGTH] = {0};
-      DWORD ret = GetModuleFileNameW(NULL, wstr, ARRAY_SIZE(wstr));
-      if (*wstr)
-      {
-         char *str = utf16_to_utf8_string_alloc(wstr);
-         if (str)
-         {
-            strlcpy(s, str, len);
-            free(str);
-         }
+         DWORD ret = GetModuleFileNameA(NULL, s, len > MAXDWORD ? MAXDWORD : (DWORD)len);
+         size_t used = ret < len ? ret : len - 1;
+         s[used] = '\0';
+         return used;
       }
 #endif
-      s[ret] = '\0';
-      return ret;
+#if !defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
+      {
+         wchar_t wstr[PATH_MAX_LENGTH];
+         DWORD units = GetModuleFileNameW(NULL, wstr, ARRAY_SIZE(wstr));
+         if (units && units < ARRAY_SIZE(wstr))
+         {
+            char *tmp;
+            int bytes;
+            wstr[units] = 0;
+            bytes = WideCharToMultiByte(CP_UTF8, 0, wstr, -1,
+                  NULL, 0, NULL, NULL);
+            if (bytes && (size_t)bytes <= len &&
+                  WideCharToMultiByte(CP_UTF8, 0, wstr, -1,
+                     s, bytes, NULL, NULL))
+               return (size_t)bytes - 1;
+
+            /* Preserve byte-wise truncation and the code page fallback. */
+            if ((tmp = utf16_to_utf8_string_alloc(wstr)))
+            {
+               size_t used = strlcpy(s, tmp, len);
+               free(tmp);
+               return used < len ? used : len - 1;
+            }
+         }
+         s[0] = '\0';
+         return 0;
+      }
+#endif
 #elif defined(__APPLE__)
       CFBundleRef bundle = CFBundleGetMainBundle();
       if (bundle)
