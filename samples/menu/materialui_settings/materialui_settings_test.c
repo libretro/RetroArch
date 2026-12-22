@@ -3,6 +3,57 @@
 #include "../../../menu/drivers/materialui.c"
 #include "../../../menu/menu_cbs.h"
 
+static unsigned switch_changes, switch_draws;
+static bool switch_unblended;
+
+static void switch_blend(void *data)
+{
+   switch_changes++;
+}
+
+static void switch_draw(gfx_display_ctx_draw_t *draw, void *data, unsigned dims)
+{
+   switch_draws++;
+   if (!disp_get_ptr()->blend_on)
+      switch_unblended = true;
+}
+
+static bool test_switch_blending(materialui_handle_t *mui)
+{
+   gfx_display_t *disp = disp_get_ptr();
+   gfx_display_ctx_driver_t *saved = disp->dispctx;
+   gfx_display_ctx_driver_t ctx = {0};
+   gfx_surface_t mask = {0};
+   gfx_surface_t *selection = mui->textures.selection;
+   math_matrix_4x4 mat = {0};
+   unsigned i;
+   bool ok = true;
+   ctx.blend_begin = ctx.blend_end = switch_blend;
+   ctx.draw = switch_draw;
+   disp->dispctx = &ctx;
+   mask.handle = 1;
+   mui->textures.selection = &mask;
+   for (i = 0; i < 6; i++)
+   {
+      bool nested = i >= 3;
+      float position = (i % 3) * 0.5f;
+      if (nested)
+         gfx_display_blend_begin(&ctx, NULL);
+      switch_draws = switch_changes = 0;
+      materialui_draw_switch(mui, disp, NULL, VIDEO_SCALE_PACK(640, 480),
+            20, 40, 52, position > 0, position, mui->colors.list_switch_on,
+            mui->colors.list_switch_off_background, false, position == 0.5f, &mat);
+      if (!switch_draws || switch_unblended || disp->blend_on != nested
+            || switch_changes != (nested ? 0 : 2))
+         ok = false;
+      if (nested)
+         gfx_display_blend_end(&ctx, NULL);
+   }
+   mui->textures.selection = selection;
+   disp->dispctx = saved;
+   return ok;
+}
+
 static unsigned edits;
 static enum menu_action dispatched;
 
@@ -535,6 +586,8 @@ int main(void)
             != MUI_TEXTURE_FILE_BROWSER_SETTINGS
          || materialui_category_icon(MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER)
             != MUI_TEXTURE_FILE_BROWSER_SETTINGS)
+      return 1;
+   if (!test_switch_blending(&mui))
       return 1;
    if (!test_builtin_icons())
       return 1;

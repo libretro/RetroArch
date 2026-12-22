@@ -8814,7 +8814,7 @@ static float materialui_switch_ink(const materialui_handle_t *mui, const float *
 static void materialui_draw_switch(materialui_handle_t *mui, gfx_display_t *p_disp,
       void *userdata, unsigned video_dims, int x, float y, unsigned w,
       bool on, float position, float *switch_color, float *bg_color,
-      bool other_changed, bool pressed, bool manage_blend, math_matrix_4x4 *mat)
+      bool other_changed, bool pressed, math_matrix_4x4 *mat)
 {
    unsigned h = w * 32 / 52;
    unsigned min_width = w * 16 / 52;
@@ -8833,6 +8833,7 @@ static void materialui_draw_switch(materialui_handle_t *mui, gfx_display_t *p_di
    float *handle = on ? contrast : switch_color;
    unsigned i;
    float ink = materialui_switch_ink(mui, switch_color);
+   bool own_blend = !p_disp->blend_on;
 
    if (position != (on ? 1.0f : 0.0f))
    {
@@ -8869,13 +8870,16 @@ static void materialui_draw_switch(materialui_handle_t *mui, gfx_display_t *p_di
          contrast[i + 3] = switch_color[i + 3];
       }
 
+   /* The track and thumb share one group, including during animation. */
+   if (own_blend)
+      gfx_display_blend_begin(p_disp->dispctx, userdata);
    materialui_draw_indicator_internal(mui, p_disp, userdata, video_dims,
-         x, top, w, h, h * MUI_CORNER / MUI_MASK_SIZE, track, manage_blend, mat);
+         x, top, w, h, h * MUI_CORNER / MUI_MASK_SIZE, track, false, mat);
    if (position < 1.0f)
       materialui_draw_indicator_internal(mui, p_disp, userdata, video_dims,
             x + stroke, top + stroke, w - 2 * stroke, h - 2 * stroke,
             (h - 2 * stroke) * MUI_CORNER / MUI_MASK_SIZE,
-            inner, manage_blend, mat);
+            inner, false, mat);
    if (rim_strength > 0.0f && thumb > 2U * stroke)
    {
       float rim[16];
@@ -8883,7 +8887,7 @@ static void materialui_draw_switch(materialui_handle_t *mui, gfx_display_t *p_di
          rim[i] = (i & 3) == 3 ? handle[i]
                : handle[i] + rim_strength * (rim_ink - handle[i]);
       materialui_draw_indicator_internal(mui, p_disp, userdata, video_dims,
-            thumb_x, thumb_y, thumb, thumb, thumb * MUI_CORNER / MUI_MASK_SIZE, rim, manage_blend, mat);
+            thumb_x, thumb_y, thumb, thumb, thumb * MUI_CORNER / MUI_MASK_SIZE, rim, false, mat);
       thumb_x += stroke;
       thumb_y += stroke;
       thumb -= 2 * stroke;
@@ -8891,7 +8895,9 @@ static void materialui_draw_switch(materialui_handle_t *mui, gfx_display_t *p_di
    materialui_draw_indicator_internal(mui, p_disp, userdata, video_dims,
          thumb_x, thumb_y,
          thumb, thumb, thumb * MUI_CORNER / MUI_MASK_SIZE,
-         handle, manage_blend, mat);
+         handle, false, mat);
+   if (own_blend)
+      gfx_display_blend_end(p_disp->dispctx, userdata);
 }
 
 static void materialui_sort_switch(void *data, video_frame_info_t *info,
@@ -8903,7 +8909,7 @@ static void materialui_sort_switch(void *data, video_frame_info_t *info,
          x, y, size, on, materialui_control_position(progress, on, 160.0f),
          on ? mui->colors.list_switch_on : mui->colors.list_switch_off,
          on ? mui->colors.list_switch_on_background : mui->colors.list_switch_off_background,
-         false, false, false, materialui_icon_mvp(disp, info->userdata));
+         false, false, materialui_icon_mvp(disp, info->userdata));
 }
 
 static void materialui_render_switch_icon(
@@ -8941,7 +8947,7 @@ static void materialui_render_switch_icon(
       node->switch_changed[on] = changed;
       materialui_draw_switch(mui, p_disp, userdata, video_dims, x, y,
             width, on, materialui_control_position(&node->switch_progress, on, 160.0f),
-            switch_color, bg_color, node->switch_changed[!on], pressed, true, mymat);
+            switch_color, bg_color, node->switch_changed[!on], pressed, mymat);
       return;
    }
 
