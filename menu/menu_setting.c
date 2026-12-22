@@ -17343,12 +17343,66 @@ static const setting_desc_t smbclient_desc_1[] = {
  * (or, for pure descriptor groups, only def-file rows) and one
  * registry entry. */
 
+static void settings_append_ports(rarch_setting_t **list,
+      rarch_setting_info_t *list_info, const char *parent_group,
+      struct bind_label_block *block)
+{
+   setting_append_list_input_port_options(list, list_info,
+         parent_group, false, block);
+   setting_append_list_input_port_options(list, list_info,
+         parent_group, true, block);
+}
+
+#ifndef RETROARCH_VALIDATION_DUMPS
+static void settings_build_ports(
+      settings_t *settings,
+      rarch_setting_t **list, rarch_setting_info_t *list_info,
+      const char *parent_group)
+{
+   struct bind_label_block block = { NULL, 0, 512 };
+   (void)settings;
+   settings_append_ports(list, list_info, parent_group, &block);
+}
+#endif
+
+/* Keep the player label pool local to the list that owns its rows.
+ * Main menu and port lookups need not allocate every player's binds. */
+static void settings_build_players(
+      settings_t *settings,
+      rarch_setting_t **list, rarch_setting_info_t *list_info,
+      const char *parent_group)
+{
+   struct player_bind_labels labels = { 0 };
+   (void)settings;
+   if (list_info->players)
+   {
+      /* Build one layout with static key formats. Player-specific
+       * enum ranges start at the corresponding player zero ID. */
+      list_info->players->start = list_info->index;
+      setting_append_list_input_player_options(list, list_info,
+            parent_group, 0, NULL, &labels);
+      list_info->players->end = list_info->index;
+   }
+   else
+   {
+      struct bind_label_block block = { NULL, 0, 512 };
+      unsigned user;
+      labels.start = list_info->index;
+      for (user = 0; user < MAX_USERS; user++)
+         setting_append_list_input_player_options(list, list_info,
+               parent_group, user, &block, &labels);
+#ifdef RETROARCH_VALIDATION_DUMPS
+      /* The full list also shares the label pool across port groups. */
+      settings_append_ports(list, list_info, parent_group, &block);
+#endif
+   }
+}
+
 static void settings_build_main_menu(
       settings_t *settings,
       rarch_setting_t **list, rarch_setting_info_t *list_info,
       const char *parent_group)
 {
-   unsigned user;
    rarch_setting_group_info_t group_info;
    rarch_setting_group_info_t subgroup_info;
    group_info.name    = NULL;
@@ -17489,34 +17543,10 @@ static void settings_build_main_menu(
             mm_desc_16 + 1, (unsigned)ARRAY_SIZE(mm_desc_16) - 1,
             &group_info, &subgroup_info, parent_group);
 
-      /* These groups share the lifetime of the main menu settings list.
-       * Use the spare space in each label block across group boundaries. */
-      {
-         struct bind_label_block block = { NULL, 0, 512 };
-         struct player_bind_labels labels = { 0 };
-         if (list_info->players)
-         {
-            /* Build one layout with static key formats. Player-specific
-             * enum ranges start at the corresponding player zero ID. */
-            list_info->players->start = list_info->index;
-            setting_append_list_input_player_options(list, list_info,
-                  parent_group, 0, NULL, &labels);
-            list_info->players->end = list_info->index;
-         }
-         else
-         {
-            labels.start = list_info->index;
-            for (user = 0; user < MAX_USERS; user++)
-               setting_append_list_input_player_options(list, list_info,
-                     parent_group, user, &block, &labels);
-         }
-
-         setting_append_list_input_port_options(list, list_info,
-               parent_group, false, &block);
-         setting_append_list_input_port_options(list, list_info,
-               parent_group, true, &block);
-      }
-
+#ifdef RETROARCH_VALIDATION_DUMPS
+      /* Preserve the original hierarchy in the full validation list. */
+      settings_build_players(settings, list, list_info, parent_group);
+#endif
       GROUP_END();
    }
 }
@@ -22425,6 +22455,10 @@ static bool setting_append_list_video_screen_settings(
 #define SETTINGS_BUILDER(fn) { fn, NULL, 0, MSG_UNKNOWN, MSG_UNKNOWN, MSG_UNKNOWN }
 static const settings_build_entry_t settings_build_registry[] = {
    SETTINGS_BUILDER(settings_build_main_menu),
+#ifndef RETROARCH_VALIDATION_DUMPS
+   SETTINGS_BUILDER(settings_build_players),
+   SETTINGS_BUILDER(settings_build_ports),
+#endif
    SETTINGS_BUILDER(settings_build_drivers),
    SETTINGS_BUILDER(settings_build_core),
    SETTINGS_BUILDER(settings_build_configuration),
@@ -22555,6 +22589,10 @@ static const settings_build_entry_t settings_build_registry[] = {
    SETTINGS_BUILDER(settings_build_manual_content_scan),
 };
 #undef SETTINGS_BUILDER
+
+/* Both lookup indexes encode the builder in six bits. */
+typedef char settings_builder_count_check[
+      ARRAY_SIZE(settings_build_registry) <= 64 ? 1 : -1];
 
 static void setting_append_list(settings_t *settings, unsigned index,
       rarch_setting_t **list, rarch_setting_info_t *list_info,
@@ -23477,7 +23515,7 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
             || group->build == settings_build_netplay
             || group->build == settings_build_user_interface)
             ? &deferred : NULL;
-      info.players = group->build == settings_build_main_menu ? &players : NULL;
+      info.players = group->build == settings_build_players ? &players : NULL;
 
       /* Descriptor groups retain their title and end marker. */
       if (!group->build)
