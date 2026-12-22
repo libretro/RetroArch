@@ -18,6 +18,7 @@ SOURCES := x11_refresh_rate_test.c \
            $(REPO_ROOT)/gfx/modeline/modeline.c \
            $(REPO_ROOT)/libretro-common/compat/compat_strl.c \
            $(REPO_ROOT)/libretro-common/encodings/encoding_utf.c \
+           $(REPO_ROOT)/libretro-common/features/features_cpu.c \
            $(REPO_ROOT)/libretro-common/rthreads/rthreads.c
 
 CFLAGS  += -Wall -g1 -O0 -DHAVE_XRANDR -DHAVE_XINERAMA -DHAVE_THREADS \
