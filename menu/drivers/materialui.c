@@ -6171,34 +6171,13 @@ static unsigned materialui_latency_icon(enum msg_hash_enums id)
    }
 }
 
-static bool materialui_has_linear_slider(enum msg_hash_enums id)
-{
-   switch (id)
-   {
-      case MENU_ENUM_LABEL_MENU_SCALE_FACTOR:
-      case MENU_ENUM_LABEL_MENU_FRAMEBUFFER_OPACITY:
-      case MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY:
-      case MENU_ENUM_LABEL_MENU_TICKER_SPEED:
-      case MENU_ENUM_LABEL_MENU_SCREENSAVER_TIMEOUT:
-      case MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION_SPEED:
-      case MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY:
-#ifdef HAVE_OVERLAY
-      case MENU_ENUM_LABEL_OVERLAY_OPACITY:
-      case MENU_ENUM_LABEL_OSK_OVERLAY_OPACITY:
-#endif
-         return true;
-      default:
-         return false;
-   }
-}
-
 static void materialui_draw_setting_meter(materialui_handle_t *mui,
       gfx_display_t *disp, void *userdata, unsigned dims, const menu_entry_t *entry,
       int x, int y, unsigned width, uint32_t color, enum menu_meter_style style,
       int row_top, int row_height)
 {
    if (style == MENU_METER_THUMB && width >= 8 && row_height >= 8
-         && materialui_has_linear_slider(entry->enum_idx))
+         && menu_materialui_slider_index(entry->enum_idx) >= 0)
    {
       unsigned thumb = menu_slider_thumb_width(width);
       unsigned height = MIN((unsigned)row_height / 2, MAX(6u, mui->icon_size / 2));
@@ -6213,9 +6192,7 @@ static void materialui_draw_setting_meter(materialui_handle_t *mui,
             MIN(y, row_top + row_height - 1 - (int)height / 2));
       radius = MIN((int)mui->icon_size / 2,
             MIN(y - row_top, row_top + row_height - 1 - y));
-      if (entry->enum_idx == MENU_ENUM_LABEL_MENU_SCALE_FACTOR
-            || entry->enum_idx == MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY)
-         radius = MIN(radius, MIN(y - (int)disp->header_height,
+      radius = MIN(radius, MIN(y - (int)disp->header_height,
                   (int)VIDEO_SCALE_H(dims) - (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - 1 - y));
       mark = menu_slider_track(entry, x, y, width, radius, menu_setting_meter_fraction(entry));
       if (mark >= 0)
@@ -6468,8 +6445,7 @@ static void materialui_compute_entries_box_default(
       {
          const menu_file_list_cbs_t *item = (const menu_file_list_cbs_t*)list->list[i].actiondata;
          node->choice_list = item && menu_setting_opens_choice_list(item->setting);
-         node->stacked_slider = item && (item->enum_idx == MENU_ENUM_LABEL_MENU_SCALE_FACTOR
-               || item->enum_idx == MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY)
+         node->stacked_slider = item && menu_materialui_slider_index(item->enum_idx) >= 0
                && usable_width < (int)mui->font_data.list.glyph_width * 44;
       }
 
@@ -9523,9 +9499,8 @@ static void materialui_render_menu_entry_default(
             }
 
             if ((entry_selected || menu_shader_slider(entry)
-                     || (mui->settings_page && !mui->popup.rows &&
-                         (entry->enum_idx == MENU_ENUM_LABEL_MENU_SCALE_FACTOR
-                          || entry->enum_idx == MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY)))
+                     || (mui->settings_page && !mui->popup.rows
+                         && menu_materialui_slider_index(entry->enum_idx) >= 0))
                   && menu_setting_has_diagram(entry) && usable_width > 0)
             {
                unsigned columns = menu_shader_slider(entry) ? 16 : menu_setting_has_fixed_diagram(entry) ? 6 : 9;

@@ -1354,6 +1354,10 @@ static INLINE unsigned menu_slider_thumb_width(unsigned width)
    return 2 * MAX(1u, width / 30);
 }
 
+#ifdef HAVE_MATERIALUI
+int menu_materialui_slider_index(enum msg_hash_enums id);
+#endif
+
 /* Return the registered handle offset, or -1 for a preview-only meter. */
 int menu_slider_track(const menu_entry_t *entry, int x, int y,
       int width, int radius, float fraction);

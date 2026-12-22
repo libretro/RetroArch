@@ -6103,6 +6103,22 @@ bool menu_entry_is_settings_link(const menu_entry_t *entry)
          strlen(label), STRLEN_CONST("_settings"));
 }
 
+#ifdef HAVE_MATERIALUI
+static const enum msg_hash_enums materialui_slider_ids[] = {
+   MENU_ENUM_LABEL_MENU_SCALE_FACTOR,
+   MENU_ENUM_LABEL_MENU_FRAMEBUFFER_OPACITY,
+   MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY,
+   MENU_ENUM_LABEL_MENU_TICKER_SPEED,
+   MENU_ENUM_LABEL_MENU_SCREENSAVER_TIMEOUT,
+   MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION_SPEED,
+   MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY,
+#ifdef HAVE_OVERLAY
+   MENU_ENUM_LABEL_OVERLAY_OPACITY,
+   MENU_ENUM_LABEL_OSK_OVERLAY_OPACITY,
+#endif
+};
+#endif
+
 /* Record only visible tracks. A drag retains its starting geometry even
  * if moving focus causes the list to animate underneath the pointer. */
 struct picker_track
@@ -6122,8 +6138,8 @@ static struct
    struct picker_track shader[64];
    unsigned shader_count;
 #ifdef HAVE_MATERIALUI
-   struct picker_track appearance[2];
-   unsigned appearance_rows[2];
+   struct picker_track appearance[ARRAY_SIZE(materialui_slider_ids)];
+   unsigned appearance_rows[ARRAY_SIZE(materialui_slider_ids)];
    size_t pending_row;
    unsigned appearance_visible;
    bool touch_pending;
@@ -15919,6 +15935,17 @@ int action_cycle_thumbnail(unsigned mode)
    return 0;
 }
 
+#ifdef HAVE_MATERIALUI
+int menu_materialui_slider_index(enum msg_hash_enums id)
+{
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(materialui_slider_ids); i++)
+      if (materialui_slider_ids[i] == id)
+         return (int)i;
+   return -1;
+}
+#endif
+
 /* Named buttons: Left/Up and Right/Down move the highlight and stop at
  * the ends, OK presses it, Back and Info press Cancel (the first) */
 static void menu_dialog_buttons_action(struct menu_state *menu_st,
@@ -15955,14 +15982,13 @@ void menu_input_meter_track(const menu_entry_t *entry, int x, int y,
 {
    struct picker_track *track = &picker_tracks.slider;
 #ifdef HAVE_MATERIALUI
-   if (menu_state_get_ptr()->driver_ctx == &menu_ctx_mui
-         && (entry->enum_idx == MENU_ENUM_LABEL_MENU_SCALE_FACTOR
-            || entry->enum_idx == MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY))
+   int index = menu_state_get_ptr()->driver_ctx == &menu_ctx_mui
+         ? menu_materialui_slider_index(entry->enum_idx) : -1;
+   if (index >= 0)
    {
-      unsigned i = entry->enum_idx == MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY;
-      track = &picker_tracks.appearance[i];
-      picker_tracks.appearance_visible |= 1u << i;
-      picker_tracks.appearance_rows[i] = entry->idx;
+      track = &picker_tracks.appearance[index];
+      picker_tracks.appearance_visible |= 1u << index;
+      picker_tracks.appearance_rows[index] = entry->idx;
    }
    else
 #endif
@@ -16271,7 +16297,7 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
       else if (picker_tracks.appearance_visible)
       {
          unsigned i;
-         for (i = 0; i < 2; i++)
+         for (i = 0; i < ARRAY_SIZE(materialui_slider_ids); i++)
          {
             const struct picker_track *t = &picker_tracks.appearance[i];
             if ((picker_tracks.appearance_visible & (1u << i))
@@ -16279,7 +16305,7 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
             {
                slider = t;
                appearance = true;
-               id = i ? MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY : MENU_ENUM_LABEL_MENU_SCALE_FACTOR;
+               id = materialui_slider_ids[i];
                if (menu_st->entries.list && materialui_popup_slider_matches(menu_st->userdata,
                         id, MENU_LIST_GET_SELECTION(menu_st->entries.list, 0)))
                   appearance = false;
