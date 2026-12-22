@@ -54,7 +54,7 @@ void fake_log(const char *fmt, ...);
 #define RARCH_WARN fake_log
 
 bool local_to_utf8_string(const char *in, char *s, size_t len);
-char *utf16_to_utf8_string_alloc(const wchar_t *str);
+char *utf16_to_utf8_string_buf_or_alloc(const wchar_t *str, char *buf, size_t cap);
 bool win32_load_content_from_gui(const char *path);
 
 extern VOID (WINAPI *DragAcceptFiles_func)(HWND, BOOL);

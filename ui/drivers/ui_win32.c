@@ -863,6 +863,7 @@ bool win32_drag_query_file(HWND hwnd, WPARAM wparam, const POINT *position)
 
    {
       wchar_t wszFilename[4096];
+      char name_buf[256];
       bool ret        = false;
       char *szFilename = NULL;
 #ifdef HAVE_MENU
@@ -874,10 +875,11 @@ bool win32_drag_query_file(HWND hwnd, WPARAM wparam, const POINT *position)
          wszFilename[0] = L'\0';
          query_w((HDROP)wparam, i, wszFilename,
                sizeof(wszFilename) / sizeof(wszFilename[0]));
-         if ((szFilename = utf16_to_utf8_string_alloc(wszFilename)))
+         if ((szFilename = utf16_to_utf8_string_buf_or_alloc(wszFilename, name_buf, sizeof(name_buf))))
          {
             bool appended = menu_driver_drop_add_path(files, szFilename);
-            free(szFilename);
+            if (szFilename != name_buf)
+               free(szFilename);
             if (!appended)
             {
                menu_driver_drop_discard(files);
@@ -892,9 +894,9 @@ bool win32_drag_query_file(HWND hwnd, WPARAM wparam, const POINT *position)
 
       query_w((HDROP)wparam, 0, wszFilename,
             sizeof(wszFilename) / sizeof(wszFilename[0]));
-      szFilename = utf16_to_utf8_string_alloc(wszFilename);
+      szFilename = utf16_to_utf8_string_buf_or_alloc(wszFilename, name_buf, sizeof(name_buf));
       ret        = win32_load_content_from_gui(szFilename);
-      if (szFilename)
+      if (szFilename != name_buf)
          free(szFilename);
       if (ret)
          return true;

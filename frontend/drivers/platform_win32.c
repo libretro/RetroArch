@@ -2423,14 +2423,16 @@ static char *frontend_win32_winrar_image(const char *image)
    free(query_buffer);
    for (i = 1; arguments && i < count; i++)
    {
-      char *archive = utf16_to_utf8_string_alloc(arguments[i]);
+      char buf[MAX_PATH];
+      char *archive = utf16_to_utf8_string_buf_or_alloc(arguments[i], buf, sizeof(buf));
       const char *ext = archive ? path_get_extension(archive) : NULL;
       if (ext && (string_is_equal_noncase(ext, "zip")
                || (string_is_equal_noncase(ext, "rar")
                   && file_archive_get_rar_file_backend()))
             && path_is_valid(archive))
          result = frontend_win32_winrar_member(archive, image);
-      free(archive);
+      if (archive != buf)
+         free(archive);
       if (result)
          break;
    }

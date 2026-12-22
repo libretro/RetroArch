@@ -186,13 +186,13 @@ bool local_to_utf8_string(const char *in, char *s, size_t len)
    return true;
 }
 
-char *utf16_to_utf8_string_alloc(const wchar_t *str)
+char *utf16_to_utf8_string_buf_or_alloc(const wchar_t *str, char *buf, size_t cap)
 {
    size_t i, n = 0;
    char *out;
    while (str[n])
       n++;
-   if (!(out = (char*)malloc(n + 1)))
+   if (!(out = n < cap ? buf : (char*)malloc(n + 1)))
       return NULL;
    for (i = 0; i < n; i++)
       out[i] = (char)str[i];

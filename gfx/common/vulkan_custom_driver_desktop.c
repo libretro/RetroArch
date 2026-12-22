@@ -99,12 +99,14 @@ static void *custom_driver_module(const void *addr)
 static const char *custom_driver_module_name(const void *addr)
 {
 #ifdef _WIN32
-   wchar_t wname[MAX_PATH];
+   wchar_t wname[MAX_PATH + 1] = {0};
    char *name;
    HMODULE mod = (HMODULE)custom_driver_module(addr);
    custom_driver_desktop_st.name[0] = '\0';
    if (mod && GetModuleFileNameW(mod, wname, MAX_PATH)
-         && (name = utf16_to_utf8_string_alloc(wname)))
+         && (name = utf16_to_utf8_string_buf_or_alloc(wname,
+               custom_driver_desktop_st.name, sizeof(custom_driver_desktop_st.name)))
+         && name != custom_driver_desktop_st.name)
    {
       strlcpy(custom_driver_desktop_st.name, name,
             sizeof(custom_driver_desktop_st.name));

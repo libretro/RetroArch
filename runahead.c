@@ -514,17 +514,21 @@ static char *get_tmpdir_alloc(const char *override_dir)
    path[plen - 1]     = 0;
    GetTempPath(plen, path);
 #else
-   DWORD plen         = GetTempPathW(0, NULL) + 1;
-   wchar_t *wide_str  = (wchar_t*)malloc(plen * sizeof(wchar_t));
-
-   if (!wide_str)
-      return NULL;
-
-   wide_str[plen - 1] = 0;
-   GetTempPathW(plen, wide_str);
-
-   path               = utf16_to_utf8_string_alloc(wide_str);
-   free(wide_str);
+   wchar_t local[MAX_PATH];
+   wchar_t *wide = local;
+   DWORD capacity = MAX_PATH;
+   DWORD units = GetTempPathW(capacity, wide);
+   if (units >= capacity)
+   {
+      capacity = units;
+      if (!(wide = (wchar_t*)calloc(capacity, sizeof(*wide))))
+         return NULL;
+      units = GetTempPathW(capacity, wide);
+   }
+   if (units && units < capacity)
+      path = utf16_to_utf8_string_alloc(wide);
+   if (wide != local)
+      free(wide);
 #endif
 #else
    const char *src    = NULL;

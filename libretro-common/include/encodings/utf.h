@@ -226,6 +226,13 @@ wchar_t *utf8_to_utf16_string_buf_or_alloc(const char *str, wchar_t *buf,
  **/
 char *utf16_to_utf8_string_alloc(const wchar_t *str);
 
+#ifdef _WIN32
+/* Return buf when the complete result fits. Otherwise return an owned
+ * string or NULL. Capacity is in bytes including the terminator. */
+char *utf16_to_utf8_string_buf_or_alloc(const wchar_t *str, char *buf,
+      size_t capacity);
+#endif
+
 
 /* Which of the two conversion families above a Win32 call needs.
  *

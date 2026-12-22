@@ -1108,39 +1108,12 @@ static bool wide_to_utf8(const wchar_t *src, char *out, size_t *len)
 char *utf16_to_utf8_string_alloc(const wchar_t *str)
 {
 #ifdef _WIN32
-   int _len       = 0;
+   return utf16_to_utf8_string_buf_or_alloc(str, NULL, 0);
 #else
-   size_t _len    = 0;
-#endif
-   char *buf      = NULL;
-
+   size_t _len = 0;
+   char *buf = NULL;
    if (!str || !*str)
       return NULL;
-
-#ifdef _WIN32
-   {
-      UINT code_page = CP_UTF8;
-
-      /* fallback to ANSI codepage instead */
-      if (!(_len = WideCharToMultiByte(code_page,
-            0, str, -1, NULL, 0, NULL, NULL)))
-      {
-         code_page   = CP_ACP;
-         _len        = WideCharToMultiByte(code_page,
-               0, str, -1, NULL, 0, NULL, NULL);
-      }
-
-      if (!(buf = (char*)calloc(_len, sizeof(char))))
-         return NULL;
-
-      if (WideCharToMultiByte(code_page,
-            0, str, -1, buf, _len, NULL, NULL) < 0)
-      {
-         free(buf);
-         return NULL;
-      }
-   }
-#else
    if (!wide_to_utf8(str, NULL, &_len))
       return NULL;
    if ((buf = (char*)malloc(_len + 1)))
@@ -1148,7 +1121,34 @@ char *utf16_to_utf8_string_alloc(const wchar_t *str)
       wide_to_utf8(str, buf, &_len);
       buf[_len] = 0;
    }
-#endif
 
    return buf;
+#endif
 }
+
+#ifdef _WIN32
+char *utf16_to_utf8_string_buf_or_alloc(const wchar_t *str, char *buf,
+      size_t capacity)
+{
+   UINT cp = CP_UTF8;
+   char *out = buf;
+   int bytes;
+   if (!str || !*str)
+      return NULL;
+   bytes = WideCharToMultiByte(cp, 0, str, -1, NULL, 0, NULL, NULL);
+   if (!bytes)
+   {
+      cp = CP_ACP;
+      bytes = WideCharToMultiByte(cp, 0, str, -1, NULL, 0, NULL, NULL);
+      if (!bytes)
+         return NULL;
+   }
+   if ((!buf || (size_t)bytes > capacity) && !(out = (char*)malloc(bytes)))
+      return NULL;
+   if (WideCharToMultiByte(cp, 0, str, -1, out, bytes, NULL, NULL))
+      return out;
+   if (out != buf)
+      free(out);
+   return NULL;
+}
+#endif

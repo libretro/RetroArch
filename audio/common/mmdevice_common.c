@@ -406,7 +406,7 @@ size_t mmdevice_samplerate(void *data)
    return (size_t)result;
 }
 
-char *mmdevice_name(void *data)
+static char *mmdevice_name_into(void *data, char *buf, size_t capacity)
 {
    HRESULT hr;
    PROPVARIANT prop_var;
@@ -427,11 +427,16 @@ char *mmdevice_name(void *data)
    hr = _IPropertyStore_GetValue(prop_store,
          PKEY_Device_FriendlyName, &prop_var);
    if (SUCCEEDED(hr))
-      result = utf16_to_utf8_string_alloc(prop_var.pwszVal);
+      result = utf16_to_utf8_string_buf_or_alloc(prop_var.pwszVal, buf, capacity);
 
    PropVariantClear(&prop_var);
    RELEASE(prop_store);
    return result;
+}
+
+char *mmdevice_name(void *data)
+{
+   return mmdevice_name_into(data, NULL, 0);
 }
 
 void *mmdevice_init_device(const char *id, unsigned data_flow)
@@ -577,6 +582,7 @@ void *mmdevice_list_new_with_rate(unsigned data_flow, const char *name, int inde
    LPWSTR dev_id_wstr              = NULL;
    bool br                         = false;
    char *dev_id_str                = NULL;
+   char name_buf[256];
    char *dev_name_str              = NULL;
    bool com                        = mmdevice_com_init();
    struct audio_device_list *sl          = audio_device_list_new();
@@ -620,7 +626,7 @@ void *mmdevice_list_new_with_rate(unsigned data_flow, const char *name, int inde
       if (!(dev_id_str = utf16_to_utf8_string_alloc(dev_id_wstr)))
          goto error;
 
-      if (!(dev_name_str = mmdevice_name(device)))
+      if (!(dev_name_str = mmdevice_name_into(device, name_buf, sizeof(name_buf))))
          goto error;
 
       sample_rate = 0;
@@ -641,7 +647,7 @@ void *mmdevice_list_new_with_rate(unsigned data_flow, const char *name, int inde
          CoTaskMemFree(dev_id_wstr);
       dev_id_wstr  = NULL;
 
-      if (dev_name_str)
+      if (dev_name_str != name_buf)
          free(dev_name_str);
       dev_name_str = NULL;
 
@@ -658,7 +664,7 @@ error:
       free(dev_id_str);
    dev_id_str   = NULL;
 
-   if (dev_name_str)
+   if (dev_name_str != name_buf)
       free(dev_name_str);
    dev_name_str = NULL;
 

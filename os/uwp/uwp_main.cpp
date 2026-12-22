@@ -1065,11 +1065,13 @@ extern "C" {
          if (package.IsOptional())
          {
             std::wstring path = std::wstring(package.InstalledLocation().Path().c_str()) + L"\\cores";
-            char *value = utf16_to_utf8_string_alloc(path.c_str());
+            char buf[MAX_PATH];
+            char *value = utf16_to_utf8_string_buf_or_alloc(path.c_str(), buf, sizeof(buf));
             if (value)
             {
                visit(value, ctx);
-               free(value);
+               if (value != buf)
+                  free(value);
             }
          }
       }
