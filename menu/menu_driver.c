@@ -9034,7 +9034,8 @@ static float menu_gain_fraction(float value, float low, float high)
 static enum msg_hash_enums menu_dropdown_id(unsigned type, const char *label, size_t count)
 {
    enum msg_hash_enums id;
-   unsigned setting_type;
+   unsigned setting_type, value;
+   const char *digit;
    switch (type)
    {
       case MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM:
@@ -9058,7 +9059,18 @@ static enum msg_hash_enums menu_dropdown_id(unsigned type, const char *label, si
    }
    if (!label || *label < '0' || *label > '9')
       return MSG_UNKNOWN;
-   id = (enum msg_hash_enums)strtoul(label, NULL, 10);
+   /* Generated labels are short decimal IDs. Leave long prefixes to
+    * strtoul so overflow keeps the platform's unsigned-long semantics. */
+   digit = label;
+   value = 0;
+   do
+   {
+      value = value * 10 + (unsigned)(*digit++ - '0');
+   } while (*digit >= '0' && *digit <= '9' && digit - label < 9);
+   if (*digit >= '0' && *digit <= '9')
+      id = (enum msg_hash_enums)strtoul(label, NULL, 10);
+   else
+      id = (enum msg_hash_enums)value;
    if (id == MENU_ENUM_LABEL_MATERIALUI_MENU_COLOR_THEME
          || id == MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME
          || id == MENU_ENUM_LABEL_OZONE_HEADER_ICON
