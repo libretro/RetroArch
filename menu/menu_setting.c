@@ -11347,11 +11347,12 @@ static uint16_t        *settings_lazy_pages;
 static uint8_t         *settings_lazy_enum2b;    /* 1 + builder + 64 * block, zero if absent */
 static uint16_t         settings_lazy_enum_base;
 static uint16_t         settings_lazy_enum_count;
-/* The bucket supplies the low hash byte. Each entry holds the
- * remaining 24 bits and a six-bit builder index. After a successful
- * lookup bit 6 marks a row offset in bits 7-15. The stable row name
- * supplies the full hash if the remaining hash bits collide. */
-static uint32_t *settings_lazy_names;
+/* Each name uses one tag byte and one aligned 16-bit slot. The
+ * bucket, tag and uncached slot each supply eight hash bits. The
+ * low six slot bits always identify the builder. Codes 256..1023
+ * cache row offsets 0..767 after an exact name match. */
+static uint8_t *settings_lazy_tags;
+static uint16_t *settings_lazy_names;
 static uint16_t *settings_lazy_offsets;
 static rarch_setting_t *settings_lazy_token;
 static rarch_setting_t *settings_lazy_last;
@@ -11379,10 +11380,17 @@ static uint32_t settings_lazy_hash(const char *s)
    return settings_lazy_hash_tail(5381, s);
 }
 
+/* Fold the middle bytes into the tag and slot before dropping eight
+ * bits. The low byte still selects the bucket. */
+static INLINE uint32_t settings_lazy_fingerprint(uint32_t h)
+{
+   return (h ^ (h << 8)) & 0xffff00ffu;
+}
+
 /* Keep the rare collision check out of the hot lookup path. */
 static VIDEO_NOINLINE uint32_t settings_lazy_collision_hash(const char *s)
 {
-   return settings_lazy_hash(s);
+   return settings_lazy_fingerprint(settings_lazy_hash(s));
 }
 
 static void settings_lazy_free(void)
@@ -11403,6 +11411,7 @@ static void settings_lazy_free(void)
    settings_lazy_enum_count = 0;
    settings_lazy_pages      = NULL;
    settings_lazy_enum2b     = NULL;
+   settings_lazy_tags       = NULL;
    settings_lazy_names      = NULL;
    settings_lazy_offsets    = NULL;
    settings_lazy_token      = NULL;
@@ -11413,19 +11422,29 @@ static void settings_lazy_free(void)
  * to the same first row as the full list. */
 typedef struct settings_lazy_key
 {
-   /* Byte storage keeps the key six bytes without unaligned loads. */
-   uint8_t hash[sizeof(uint32_t)];
-   uint16_t id;
+   /* Byte fields keep the key five bytes without unaligned loads. */
+   uint8_t id[2];
+   uint8_t bucket;
+   uint8_t code;
+   uint8_t tag;
 } settings_lazy_key_t;
 
 /* msg_hash.h guarantees every real ID fits in 15 bits. */
 #define SETTINGS_KEY_UNNAMED 0x8000u
 
+static INLINE void settings_lazy_key_id(settings_lazy_key_t *key, uint16_t id)
+{
+   memcpy(key->id, &id, sizeof(id));
+}
+
 static INLINE void settings_lazy_key_hash(settings_lazy_key_t *key,
       unsigned id, uint32_t hash)
 {
-   memcpy(key->hash, &hash, sizeof(hash));
-   key->id = (uint16_t)id;
+   uint32_t h = settings_lazy_fingerprint(hash);
+   settings_lazy_key_id(key, (uint16_t)id);
+   key->bucket = (uint8_t)h;
+   key->code   = (uint8_t)(h >> 16);
+   key->tag    = (uint8_t)(h >> 24);
 }
 
 /* Empty 32-ID ranges share the first, all-zero page. */
@@ -11452,7 +11471,10 @@ static rarch_setting_t *settings_lazy_learn(settings_lazy_key_t *keys,
    settings_lazy_free();
    for (i = count; i-- > 0; )
    {
-      unsigned id = keys[i].id & ~SETTINGS_KEY_UNNAMED;
+      uint16_t raw;
+      unsigned id;
+      memcpy(&raw, keys[i].id, sizeof(raw));
+      id = raw & ~SETTINGS_KEY_UNNAMED;
       if (id)
       {
          used[id >> 5] = 32;
@@ -11461,16 +11483,14 @@ static rarch_setting_t *settings_lazy_learn(settings_lazy_key_t *keys,
          if (id > end)
             end = id;
       }
-      if (!(keys[i].id & SETTINGS_KEY_UNNAMED))
+      if (!(raw & SETTINGS_KEY_UNNAMED))
       {
-         uint32_t h;
          if (names == UINT16_MAX)
          {
-            keys[i].id |= SETTINGS_KEY_UNNAMED;
+            settings_lazy_key_id(&keys[i], (uint16_t)(raw | SETTINGS_KEY_UNNAMED));
             continue;
          }
-         memcpy(&h, keys[i].hash, sizeof(h));
-         counts[h & 255]++;
+         counts[keys[i].bucket]++;
          names++;
       }
    }
@@ -11488,16 +11508,17 @@ static rarch_setting_t *settings_lazy_learn(settings_lazy_key_t *keys,
    /* Count first so each bucket can be filled in list order without
     * moving earlier entries. Only the enum map needs zeroing. */
    token = (rarch_setting_t*)malloc(sizeof(*token) +
-         names * sizeof(uint32_t) + (257 + pages) * sizeof(uint16_t) + bytes);
+         names * (sizeof(uint16_t) + 1) + (257 + pages) * sizeof(uint16_t) + bytes);
    if (!token)
       return NULL;
    memset(token, 0, sizeof(*token));
    token->type         = ST_NONE;
    token->actions      = &settings_actions_none;
-   settings_lazy_names = (uint32_t*)(token + 1);
+   settings_lazy_names = (uint16_t*)(token + 1);
    settings_lazy_offsets = (uint16_t*)(settings_lazy_names + names);
    settings_lazy_pages   = settings_lazy_offsets + 257;
    settings_lazy_enum2b  = (uint8_t*)(settings_lazy_pages + pages);
+   settings_lazy_tags = settings_lazy_enum2b + bytes;
    settings_lazy_enum_base  = (uint16_t)first;
    settings_lazy_enum_count = (uint16_t)(end - first);
    memset(settings_lazy_enum2b, 0, bytes);
@@ -11528,19 +11549,22 @@ static rarch_setting_t *settings_lazy_learn(settings_lazy_key_t *keys,
       while (cursor > stop)
       {
          const settings_lazy_key_t *key = --cursor;
-         unsigned id = key->id & ~SETTINGS_KEY_UNNAMED;
-         unsigned slot = id - first;
+         uint16_t raw;
+         unsigned id, slot;
+         memcpy(&raw, key->id, sizeof(raw));
+         id = raw & ~SETTINGS_KEY_UNNAMED;
+         slot = id - first;
          if (id)
          {
             slot = settings_lazy_slot(slot);
             if (!settings_lazy_enum2b[slot])
                settings_lazy_enum2b[slot] = (uint8_t)(k + 1);
          }
-         if (!(key->id & SETTINGS_KEY_UNNAMED))
+         if (!(raw & SETTINGS_KEY_UNNAMED))
          {
-            uint32_t h;
-            memcpy(&h, key->hash, sizeof(h));
-            settings_lazy_names[counts[h & 255]++] = (h & ~255u) | k;
+            unsigned pos = counts[key->bucket]++;
+            settings_lazy_tags[pos] = key->tag;
+            settings_lazy_names[pos] = (uint16_t)((key->code << 6) | k);
          }
       }
    }
@@ -11550,26 +11574,26 @@ static rarch_setting_t *settings_lazy_learn(settings_lazy_key_t *keys,
 static rarch_setting_t *settings_lazy_get(unsigned k);
 
 static VIDEO_NOINLINE rarch_setting_t *settings_lazy_find_name(
-      const char *label, uint32_t h, uint32_t *slot)
+      const char *label, uint32_t h, uint16_t *slot)
 {
-   uint32_t entry = *slot;
-   unsigned builder = entry & 63;
+   unsigned code = *slot >> 6;
+   unsigned builder = *slot & 63;
    rarch_setting_t *sl;
    rarch_setting_t *setting;
 
-   if (entry & 0x40)
+   if (code >= 256)
    {
       sl = settings_lazy_lists[builder];
-      setting = sl + ((entry >> 7) & 511);
+      setting = sl + (code - 256);
       if (string_is_equal(label, setting->name))
          return setting;
-      /* Only a full hash collision warrants another list scan. */
+      /* Only a matching fingerprint warrants another list scan. */
       if (settings_lazy_collision_hash(setting->name) != h)
          return NULL;
    }
    else
    {
-      if ((entry >> 8) != (h >> 8))
+      if (code != ((h >> 16) & 255))
          return NULL;
       if (!(sl = settings_lazy_get(builder)))
          return NULL;
@@ -11581,9 +11605,8 @@ static VIDEO_NOINLINE rarch_setting_t *settings_lazy_find_name(
          && setting->name
          && string_is_equal(label, setting->name))
       {
-         if (setting - sl < 512)
-            *slot = (h & 0xffff0000u)
-                  | ((uint32_t)(setting - sl) << 7) | 0x40u | builder;
+         if (setting - sl < 768)
+            *slot = (uint16_t)(((setting - sl + 256) << 6) | builder);
          return setting;
       }
    }
@@ -11602,21 +11625,20 @@ rarch_setting_t *menu_setting_find(const char *label)
 {
    uint32_t h;
    const uint16_t *bucket;
-   uint32_t *entry, *end;
+   unsigned pos, end;
 
    if (!label || !settings_lazy_names)
       return NULL;
 
-   h      = settings_lazy_hash(label);
+   h      = settings_lazy_fingerprint(settings_lazy_hash(label));
    bucket = settings_lazy_offsets + (h & 255);
-   entry  = settings_lazy_names + bucket[0];
-   end    = settings_lazy_names + bucket[1];
-   for (; entry < end; entry++)
+   end    = bucket[1];
+   for (pos = bucket[0]; pos < end; pos++)
    {
       rarch_setting_t *setting;
-      if ((*entry >> 16) != (h >> 16))
+      if (settings_lazy_tags[pos] != (h >> 24))
          continue;
-      if (!(setting = settings_lazy_find_name(label, h, entry)))
+      if (!(setting = settings_lazy_find_name(label, h, settings_lazy_names + pos)))
          continue;
       if (!setting->short_description || !*setting->short_description)
          return NULL;
@@ -23246,7 +23268,7 @@ static INLINE void settings_lazy_key_init(settings_lazy_key_t *key,
    if (name)
       settings_lazy_key_hash(key, id, settings_lazy_hash(name));
    else
-      key->id = (uint16_t)(id | SETTINGS_KEY_UNNAMED);
+      settings_lazy_key_id(key, (uint16_t)(id | SETTINGS_KEY_UNNAMED));
 }
 
 #ifndef RETROARCH_VALIDATION_DUMPS
@@ -23391,7 +23413,7 @@ static settings_lazy_key_t *settings_index_players(settings_lazy_key_t *keys,
          if (item->name)
             settings_lazy_key_hash(--keys, id, settings_numbered_hash(item->name, number));
          else
-            (--keys)->id = (uint16_t)(id | SETTINGS_KEY_UNNAMED);
+            settings_lazy_key_id(--keys, (uint16_t)(id | SETTINGS_KEY_UNNAMED));
       }
       keys = settings_index_binds(keys, user, number, hide, total);
    }
@@ -23401,7 +23423,7 @@ static settings_lazy_key_t *settings_index_players(settings_lazy_key_t *keys,
 
 static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
 {
-   rarch_setting_info_t info = {0, 104, NULL, NULL, NULL, 0};
+   rarch_setting_info_t info = {0, 88, NULL, NULL, NULL, 0};
    settings_t *settings = config_get_ptr();
    settings_lazy_key_t *keys = NULL;
    unsigned count = 0, total = 0;
