@@ -4495,7 +4495,26 @@ static void input_remote_poll(input_driver_state_t *input_st,
 #endif
 
 /* ===== BEGIN input turbo and hold =====
- * Hold and turbo applied to RetroPad button @id of @port, whose
+ * Advance active release pulses once after an emulated frame. */
+void input_hold_frame_advance(hold_buttons_t *hold)
+{
+   unsigned ports = hold->release_ports;
+   while (ports)
+   {
+      unsigned port = (unsigned)compat_ctz(ports);
+      uint16_t low  = hold->release_low[port];
+      uint16_t high = hold->release_high[port];
+
+      /* Simultaneous saturating decrement: 11 -> 10 -> 01 -> 00. */
+      hold->release_low[port]  = high & ~low;
+      hold->release_high[port] = high & low;
+      if (!high)
+         hold->release_ports &= ~(1U << port);
+      ports &= ports - 1;
+   }
+}
+
+/* Hold and turbo applied to RetroPad button @id of @port, whose
  * plain pressed state is @res; returns the state the core reads. */
 static int16_t input_turbo_hold_apply(
       turbo_buttons_t *turbo, hold_buttons_t *hold,
@@ -4515,7 +4534,11 @@ static int16_t input_turbo_hold_apply(
       hold->button_pressed[port] |= button_mask;
       if (     !hold->frame_enable[port]
             && (hold->enable[port] & button_mask))
-         hold->release_frames[port][id] = 3;
+      {
+         hold->release_low[port]  |= button_mask;
+         hold->release_high[port] |= button_mask;
+         hold->release_ports      |= 1U << port;
+      }
    }
 
    /* Apply hold button logic.
@@ -4539,14 +4562,14 @@ static int16_t input_turbo_hold_apply(
          /* Rising edge - toggle hold for this button */
          hold->hold_pressed[port] |= button_mask;
          hold->enable[port] ^= button_mask;
-         hold->release_frames[port][id] = 0;
+         hold->release_low[port]  &= ~button_mask;
+         hold->release_high[port] &= ~button_mask;
+         if (!(hold->release_low[port] | hold->release_high[port]))
+            hold->release_ports &= ~(1U << port);
       }
    }
 
-   if (hold->release_frames[port][id])
-      res = 0;
-   /* Apply hold effect: if button is held and not physically pressed. */
-   else if (!res && (hold->enable[port] & button_mask))
+   if (!res && (hold->enable[port] & button_mask))
       res = 1;
 
    /* Apply turbo button if activated. */
@@ -4556,7 +4579,7 @@ static int16_t input_turbo_hold_apply(
          && !settings->bools.input_turbo_allow_dpad
          && id >= RETRO_DEVICE_ID_JOYPAD_UP
          && id <= RETRO_DEVICE_ID_JOYPAD_RIGHT)
-      return res;
+      goto report;
 
    if (turbo_duty_cycle == 0)
       turbo_duty_cycle = turbo_period / 2;
@@ -4580,7 +4603,7 @@ static int16_t input_turbo_hold_apply(
 
       /* Single button modes only care about the defined button. */
       if (id != remap_button)
-         return res;
+         goto report;
 
       /* Pressing turbo bind toggles turbo button on or off.
        * Holding the button will pass through, else
@@ -4675,7 +4698,10 @@ static int16_t input_turbo_hold_apply(
       }
    }
 
-   return res;
+report:
+   /* Keep the forced release out of the turbo state machine. */
+   return ((hold->release_low[port] | hold->release_high[port]) & button_mask)
+         ? 0 : res;
 }
 /* ===== END input turbo and hold ===== */
 
@@ -19821,11 +19847,6 @@ void input_driver_poll(void)
       }
       return;
    }
-
-   for (i = 0; i < max_users; i++)
-      for (j = 0; j <= RETRO_DEVICE_ID_JOYPAD_R3; j++)
-         if (input_st->hold_btns.release_frames[i][j])
-            input_st->hold_btns.release_frames[i][j]--;
 
    /* Fused turbo/hold + remap loop.
     *

@@ -2648,6 +2648,7 @@ bool replay_set_serialized_data(input_driver_state_t *input_st,
  * Input polling callback function.
  **/
 void input_driver_poll(void);
+void input_hold_frame_advance(hold_buttons_t *hold);
 
 /**
  * input_state_wrapper:

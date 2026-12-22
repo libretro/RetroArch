@@ -11666,6 +11666,11 @@ int runloop_iterate(void)
          frame_advanced = core_run();
    }
 
+   /* Only a retained gameplay frame ages a hold pulse. Speculative
+    * frames, extra polls and the core running behind the menu do not. */
+   if (frame_advanced && input_st->hold_btns.release_ports)
+      input_hold_frame_advance(&input_st->hold_btns);
+
 #ifdef HAVE_REWIND
    /* A push the preemptive frames did not get to take */
    state_manager_push_deferred(&runloop_st->rewind_st, NULL, 0);

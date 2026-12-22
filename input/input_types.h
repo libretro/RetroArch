@@ -66,10 +66,12 @@ struct turbo_buttons
 /* Hold button support. */
 struct hold_buttons
 {
-   int32_t hold_pressed[MAX_USERS];   /* Edge detection for toggle */
-   int32_t button_pressed[MAX_USERS]; /* Edge detection for retrigger */
+   uint16_t hold_pressed[MAX_USERS];   /* Edge detection for toggle */
+   uint16_t button_pressed[MAX_USERS]; /* Edge detection for retrigger */
    uint16_t enable[MAX_USERS];        /* Bitmask of held buttons */
-   uint8_t release_frames[MAX_USERS][RETRO_DEVICE_ID_JOYPAD_R3 + 1];
+   uint16_t release_low[MAX_USERS];   /* Two countdown bits per button */
+   uint16_t release_high[MAX_USERS];
+   uint16_t release_ports;            /* Ports with a countdown running */
    bool frame_enable[MAX_USERS];      /* Hold modifier pressed this frame */
 };
 
