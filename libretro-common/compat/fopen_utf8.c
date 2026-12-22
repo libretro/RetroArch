@@ -61,20 +61,10 @@ static void *fopen_utf8_ansi(const char * filename, const char * mode)
 #endif
 
 #if !defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
-static wchar_t *fopen_utf8_to_wide(const char *str, wchar_t *buf, int capacity)
-{
-   if (!str || !*str)
-      return NULL;
-   if (MultiByteToWideChar(CP_UTF8, 0, str, -1, buf, capacity))
-      return buf;
-   /* Retain long strings and the existing ANSI code page fallback. */
-   return utf8_to_utf16_string_alloc(str);
-}
-
 static void *fopen_utf8_wide(const char * filename, const char * mode)
 {
    wchar_t filename_buf[MAX_PATH];
-   wchar_t *filename_w = fopen_utf8_to_wide(filename, filename_buf, MAX_PATH);
+   wchar_t *filename_w = utf8_to_utf16_string_buf_or_alloc(filename, filename_buf, MAX_PATH);
    if (filename_w)
    {
       FILE    *ret       = NULL;
@@ -141,7 +131,7 @@ static void *fopen_utf8_wide(const char * filename, const char * mode)
       }
 #else
       wchar_t mode_buf[32];
-      wchar_t *mode_w = fopen_utf8_to_wide(mode, mode_buf,
+      wchar_t *mode_w = utf8_to_utf16_string_buf_or_alloc(mode, mode_buf,
             sizeof(mode_buf) / sizeof(mode_buf[0]));
       if (mode_w)
       {

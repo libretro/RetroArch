@@ -22,14 +22,13 @@ record_file_win32_t *record_file_win32_new(const char *path)
 {
    record_file_win32_t *f;
    wchar_t path_buf[MAX_PATH];
-   wchar_t *wide = path_buf;
+   wchar_t *wide;
    if (!path || !*path)
       return NULL;
    f = (record_file_win32_t*)calloc(1, sizeof(*f));
    if (!f)
       return NULL;
-   if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, path_buf, MAX_PATH)
-         && !(wide = utf8_to_utf16_string_alloc(path)))
+   if (!(wide = utf8_to_utf16_string_buf_or_alloc(path, path_buf, MAX_PATH)))
    {
       free(f);
       return NULL;

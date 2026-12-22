@@ -139,6 +139,8 @@ typedef CW_AW(LVITEMA, LVITEMW)                 cw_lvitem_t;
  * the heap */
 #define CW_TEXT_STACK 256
 
+#define cw_t_buf_or_alloc CW_AW(utf8_to_local_string_buf_or_alloc, utf8_to_utf16_string_buf_or_alloc)
+
 /* A malloc'd copy of @utf8 in the native string type */
 static cw_tchar *cw_t(const char *utf8)
 {
@@ -279,12 +281,16 @@ static HWND cw_create(DWORD ex_style, const char *cls, const char *text,
       HMENU menu, HINSTANCE inst, void *param)
 {
    HWND      hwnd;
-   cw_tchar *c = cw_t(cls);
-   cw_tchar *t = cw_t(text);
+   cw_tchar c_buf[CW_TEXT_STACK];
+   cw_tchar *c = cw_t_buf_or_alloc(cls, c_buf, CW_TEXT_STACK);
+   cw_tchar t_buf[CW_TEXT_STACK];
+   cw_tchar *t = cw_t_buf_or_alloc(text, t_buf, CW_TEXT_STACK);
    hwnd = CW_AW(CreateWindowExA, CreateWindowExW)(ex_style, c, t, style,
          x, y, width, height, parent, menu, inst, param);
-   free(c);
-   free(t);
+   if (c != c_buf)
+      free(c);
+   if (t != t_buf)
+      free(t);
    cw_theme_new_window(hwnd);
    return hwnd;
 }
@@ -316,9 +322,11 @@ static ATOM cw_register_class(const WNDCLASSA *wc)
 static BOOL cw_unregister_class(const char *cls, HINSTANCE inst)
 {
    BOOL      ok;
-   cw_tchar *c = cw_t(cls);
+   cw_tchar c_buf[CW_TEXT_STACK];
+   cw_tchar *c = cw_t_buf_or_alloc(cls, c_buf, CW_TEXT_STACK);
    ok = CW_AW(UnregisterClassA, UnregisterClassW)(c, inst);
-   free(c);
+   if (c != c_buf)
+      free(c);
    return ok;
 }
 
@@ -1362,14 +1370,16 @@ static LRESULT cw_lv_item(HWND lv, UINT msg, WPARAM wparam,
 static LRESULT cw_lv_column(HWND lv, UINT msg, WPARAM wparam,
       const LVCOLUMNA *c)
 {
+   cw_tchar buf[CW_TEXT_STACK];
 #ifdef LEGACY_WIN32
    LRESULT  r;
    LVCOLUMNA a = *c;
    char    *t  = NULL;
    if ((a.mask & LVCF_TEXT) && a.pszText)
-      a.pszText = t = utf8_to_local_string_alloc(a.pszText);
+      a.pszText = t = cw_t_buf_or_alloc(a.pszText, buf, CW_TEXT_STACK);
    r = SendMessageA(lv, msg, wparam, (LPARAM)&a);
-   free(t);
+   if (t != buf)
+      free(t);
    return r;
 #else
    LRESULT   r;
@@ -1377,9 +1387,10 @@ static LRESULT cw_lv_column(HWND lv, UINT msg, WPARAM wparam,
    wchar_t  *t = NULL;
    memcpy(&w, c, sizeof(w) < sizeof(*c) ? sizeof(w) : sizeof(*c));
    if ((c->mask & LVCF_TEXT) && c->pszText)
-      w.pszText = t = utf8_to_utf16_string_alloc(c->pszText);
+      w.pszText = t = cw_t_buf_or_alloc(c->pszText, buf, CW_TEXT_STACK);
    r = SendMessageW(lv, cw_msg(msg), wparam, (LPARAM)&w);
-   free(t);
+   if (t != buf)
+      free(t);
    return r;
 #endif
 }
@@ -1388,14 +1399,16 @@ static LRESULT cw_lv_column(HWND lv, UINT msg, WPARAM wparam,
 static LRESULT cw_tab_item(HWND tab, UINT msg, WPARAM wparam,
       const TCITEMA *ti)
 {
+   cw_tchar buf[CW_TEXT_STACK];
 #ifdef LEGACY_WIN32
    LRESULT r;
    TCITEMA a = *ti;
    char   *t = NULL;
    if ((a.mask & TCIF_TEXT) && a.pszText)
-      a.pszText = t = utf8_to_local_string_alloc(a.pszText);
+      a.pszText = t = cw_t_buf_or_alloc(a.pszText, buf, CW_TEXT_STACK);
    r = SendMessageA(tab, msg, wparam, (LPARAM)&a);
-   free(t);
+   if (t != buf)
+      free(t);
    return r;
 #else
    LRESULT  r;
@@ -1403,9 +1416,10 @@ static LRESULT cw_tab_item(HWND tab, UINT msg, WPARAM wparam,
    wchar_t *t = NULL;
    memcpy(&w, ti, sizeof(w) < sizeof(*ti) ? sizeof(w) : sizeof(*ti));
    if ((ti->mask & TCIF_TEXT) && ti->pszText)
-      w.pszText = t = utf8_to_utf16_string_alloc(ti->pszText);
+      w.pszText = t = cw_t_buf_or_alloc(ti->pszText, buf, CW_TEXT_STACK);
    r = SendMessageW(tab, cw_msg(msg), wparam, (LPARAM)&w);
-   free(t);
+   if (t != buf)
+      free(t);
    return r;
 #endif
 }
@@ -1414,12 +1428,14 @@ static BOOL cw_append_menu(HMENU menu, UINT flags, UINT_PTR id,
       const char *utf8)
 {
    BOOL      ok;
+   cw_tchar t_buf[CW_TEXT_STACK];
    cw_tchar *t;
    if (flags & (MF_SEPARATOR | MF_BITMAP | MF_OWNERDRAW))
       return CW_AW(AppendMenuA, AppendMenuW)(menu, flags, id, NULL);
-   t  = cw_t(utf8);
+   t = cw_t_buf_or_alloc(utf8, t_buf, CW_TEXT_STACK);
    ok = CW_AW(AppendMenuA, AppendMenuW)(menu, flags, id, t);
-   free(t);
+   if (t != t_buf)
+      free(t);
    return ok;
 }
 
@@ -1427,11 +1443,15 @@ static int cw_message_box(HWND hwnd, const char *text,
       const char *caption, UINT type)
 {
    int       r;
-   cw_tchar *t = cw_t(text);
-   cw_tchar *c = cw_t(caption);
+   cw_tchar t_buf[CW_TEXT_STACK];
+   cw_tchar *t = cw_t_buf_or_alloc(text, t_buf, CW_TEXT_STACK);
+   cw_tchar c_buf[CW_TEXT_STACK];
+   cw_tchar *c = cw_t_buf_or_alloc(caption, c_buf, CW_TEXT_STACK);
    r = CW_AW(MessageBoxA, MessageBoxW)(hwnd, t, c, type);
-   free(t);
-   free(c);
+   if (t != t_buf)
+      free(t);
+   if (c != c_buf)
+      free(c);
    return r;
 }
 
@@ -1440,6 +1460,7 @@ static int cw_draw_text(HDC hdc, const char *utf8, int len, RECT *rc,
 {
    int       r;
    char     *cut = NULL;
+   cw_tchar t_buf[CW_TEXT_STACK];
    cw_tchar *t;
    if (len >= 0)
    {
@@ -1450,9 +1471,10 @@ static int cw_draw_text(HDC hdc, const char *utf8, int len, RECT *rc,
       }
       utf8 = cut;
    }
-   t = cw_t(utf8);
+   t = cw_t_buf_or_alloc(utf8, t_buf, CW_TEXT_STACK);
    r = CW_AW(DrawTextA, DrawTextW)(hdc, t, -1, rc, format);
-   free(t);
+   if (t != t_buf)
+      free(t);
    free(cut);
    return r;
 }
@@ -1650,13 +1672,15 @@ static void cw_drop_path(HDROP drop, UINT i, char *out, size_t cap)
 static int cw_file_icon(const char *path, DWORD attrs, UINT flags)
 {
    int       icon = 0;
-   cw_tchar *t    = cw_t(path);
+   cw_tchar t_buf[CW_TEXT_STACK];
+   cw_tchar *t = cw_t_buf_or_alloc(path, t_buf, CW_TEXT_STACK);
    CW_AW(SHFILEINFOA, SHFILEINFOW) sfi;
    memset(&sfi, 0, sizeof(sfi));
    if (t && CW_AW(SHGetFileInfoA, SHGetFileInfoW)(t, attrs, &sfi,
             sizeof(sfi), flags))
       icon = sfi.iIcon;
-   free(t);
+   if (t != t_buf)
+      free(t);
    return icon;
 }
 
@@ -5148,16 +5172,18 @@ static void cw_opts_open_link(ui_companion_win32_wimp_t *w, size_t i)
 {
    const char *layer;
    char path[PATH_MAX_LENGTH];
+   cw_tchar t_buf[CW_TEXT_STACK];
    cw_tchar *t;
    size_t len = companion_core_override_layer(w->core, i, &layer);
    if (!len || len >= sizeof(path))
       return;
    memcpy(path, layer, len);
    path[len] = '\0';
-   t = cw_t(path);
+   t = cw_t_buf_or_alloc(path, t_buf, CW_TEXT_STACK);
    CW_AW(ShellExecuteA, ShellExecuteW)(w->opts_hwnd, CW_AW("open", L"open"),
          t, NULL, NULL, SW_SHOWNORMAL);
-   free(t);
+   if (t != t_buf)
+      free(t);
 }
 
 static void cw_opts_command(ui_companion_win32_wimp_t *w, int id, int code,

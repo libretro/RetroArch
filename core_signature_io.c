@@ -798,12 +798,14 @@ static void *core_folder_full(const char *dir, size_t *size)
       len = GetFullPathNameA(dir, n, full, NULL);
 #else
    wchar_t *full = NULL;
-   wchar_t *wdir = utf8_to_utf16_string_alloc(dir);
+   wchar_t wide_buf[MAX_PATH];
+   wchar_t *wdir = utf8_to_utf16_string_buf_or_alloc(dir, wide_buf, MAX_PATH);
    if (     wdir
          && (n = GetFullPathNameW(wdir, 0, NULL, NULL))
          && (full = (wchar_t*)malloc(n * sizeof(*full))))
       len = GetFullPathNameW(wdir, n, full, NULL);
-   free(wdir);
+   if (wdir != wide_buf)
+      free(wdir);
 #endif
    if (!full || !len || len >= n)
    {

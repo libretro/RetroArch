@@ -212,6 +212,13 @@ bool local_to_utf8_string(const char *in, char *s, size_t len);
  **/
 wchar_t *utf8_to_utf16_string_alloc(const char *str);
 
+#ifdef _WIN32
+/* Return buf if the complete wide string fits (capacity in wchar_t units).
+ * Otherwise return an owned string or NULL, as utf8_to_utf16_string_alloc. */
+wchar_t *utf8_to_utf16_string_buf_or_alloc(const char *str, wchar_t *buf,
+      int capacity);
+#endif
+
 /**
  * utf16_to_utf8_string_alloc:
  *

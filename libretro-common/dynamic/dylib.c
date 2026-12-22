@@ -84,6 +84,7 @@ dylib_t dylib_load(const char *path)
    /* On UWP, you can only load DLLs inside your install directory, using a special function that takes a relative path */
    char relative_path_abbrev[PATH_MAX_LENGTH];
    char *relative_path = relative_path_abbrev;
+   wchar_t wide_buf[MAX_PATH];
    wchar_t *path_wide  = NULL;
 
    relative_path_abbrev[0] = '\0';
@@ -99,9 +100,10 @@ dylib_t dylib_load(const char *path)
    else
       relative_path += 2;
 
-   path_wide = utf8_to_utf16_string_alloc(relative_path);
+   path_wide = utf8_to_utf16_string_buf_or_alloc(relative_path, wide_buf, MAX_PATH);
    lib       = LoadPackagedLibrary(path_wide, 0);
-   free(path_wide);
+   if (path_wide != wide_buf)
+      free(path_wide);
 #elif defined(LEGACY_WIN32_RUNTIME)
    dylib_t lib        = NULL;
 
@@ -109,16 +111,20 @@ dylib_t dylib_load(const char *path)
       lib             = LoadLibraryA(path);
    else
    {
-      wchar_t *path_wide = utf8_to_utf16_string_alloc(path);
+      wchar_t wide_buf[MAX_PATH];
+      wchar_t *path_wide = utf8_to_utf16_string_buf_or_alloc(path, wide_buf, MAX_PATH);
       lib             = LoadLibraryW(path_wide);
-      free(path_wide);
+      if (path_wide != wide_buf)
+         free(path_wide);
    }
 #elif defined(LEGACY_WIN32)
    dylib_t lib        = LoadLibrary(path);
 #else
-   wchar_t *path_wide = utf8_to_utf16_string_alloc(path);
+   wchar_t wide_buf[MAX_PATH];
+   wchar_t *path_wide = utf8_to_utf16_string_buf_or_alloc(path, wide_buf, MAX_PATH);
    dylib_t lib        = LoadLibraryW(path_wide);
-   free(path_wide);
+   if (path_wide != wide_buf)
+      free(path_wide);
 #endif
 
 #ifndef __WINRT__

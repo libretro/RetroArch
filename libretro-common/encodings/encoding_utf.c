@@ -1059,6 +1059,19 @@ wchar_t *utf8_to_utf16_string_alloc(const char *str)
    return buf;
 }
 
+#ifdef _WIN32
+wchar_t *utf8_to_utf16_string_buf_or_alloc(const char *str, wchar_t *buf,
+      int capacity)
+{
+   if (!str || !*str)
+      return NULL;
+   if (buf && capacity > 0 &&
+         MultiByteToWideChar(CP_UTF8, 0, str, -1, buf, capacity))
+      return buf;
+   return utf8_to_utf16_string_alloc(str);
+}
+#endif
+
 #ifndef _WIN32
 /* Accept surrogate pairs even on platforms with 32-bit wchar_t, as the
  * previous conversion through a UTF-16 intermediate did. */

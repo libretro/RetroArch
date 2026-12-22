@@ -155,7 +155,8 @@ static dylib_t custom_driver_dlopen(const char *path)
 #ifdef _WIN32
    dylib_t lib;
    UINT mode;
-   wchar_t *wpath = utf8_to_utf16_string_alloc(path);
+   wchar_t wide_buf[MAX_PATH];
+   wchar_t *wpath = utf8_to_utf16_string_buf_or_alloc(path, wide_buf, MAX_PATH);
    custom_driver_desktop_st.load_error = ERROR_NOT_ENOUGH_MEMORY;
    if (!wpath)
       return NULL;
@@ -164,7 +165,8 @@ static dylib_t custom_driver_dlopen(const char *path)
    lib  = (dylib_t)LoadLibraryExW(wpath, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
    custom_driver_desktop_st.load_error = GetLastError();
    SetErrorMode(mode);
-   free(wpath);
+   if (wpath != wide_buf)
+      free(wpath);
    return lib;
 #else
    return dylib_load(path);

@@ -1087,17 +1087,11 @@ char *path_resolve_realpath(char *s, size_t len, bool resolve_symlinks)
 #ifdef _WIN32
    wchar_t rel_buf[MAX_PATH];
    wchar_t abs_path[PATH_MAX_LENGTH];
-   wchar_t *rel_path = rel_buf;
+   wchar_t *rel_path = utf8_to_utf16_string_buf_or_alloc(s, rel_buf, ARRAY_SIZE(rel_buf));
    char *ret = NULL;
 
-   if (!s || !*s)
+   if (!rel_path)
       return NULL;
-   if (!MultiByteToWideChar(CP_UTF8, 0, s, -1, rel_buf, ARRAY_SIZE(rel_buf)))
-   {
-      /* Preserve longer paths and the existing ANSI code page fallback. */
-      if (!(rel_path = utf8_to_utf16_string_alloc(s)))
-         return NULL;
-   }
    if (_wfullpath(abs_path, rel_path, PATH_MAX_LENGTH)
          && path_copy_wide(s, len, abs_path))
       ret = s;
