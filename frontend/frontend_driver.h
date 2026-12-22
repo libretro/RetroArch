@@ -22,7 +22,6 @@
 
 #include <boolean.h>
 #include <retro_common_api.h>
-#include <lists/string_list.h>
 
 #include <libretro.h>
 #include "../gfx/video_defines.h"
