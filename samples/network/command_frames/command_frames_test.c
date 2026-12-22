@@ -82,9 +82,26 @@ static void whole_receive(command_t *cmd, const char *data, size_t n)
    memcpy(whole, data, whole_len);
    whole[whole_len] = '\0';
 }
+/* Keep the server bound while obtaining the port assigned for this run. */
+static uint16_t udp_port;
+static bool capture_udp_port;
+bool __real_socket_bind(int fd, void *data);
+bool __wrap_socket_bind(int fd, void *data)
+{
+   struct sockaddr_in addr;
+   socklen_t len = sizeof(addr);
+   if (!__real_socket_bind(fd, data))
+      return false;
+   if (capture_udp_port)
+   {
+      if (getsockname(fd, (struct sockaddr*)&addr, &len) != 0)
+         return false;
+      udp_port = ntohs(addr.sin_port);
+   }
+   return true;
+}
 /* @line sent to the network command interface as a client would, read
  * through its own parser; the reply, if any, in @out. */
-#define UDP_PORT 55437
 static void udp_line(const char *line, char *out, size_t cap)
 {
    static command_t *net;
@@ -96,8 +113,12 @@ static void udp_line(const char *line, char *out, size_t cap)
    if (!net)
    {
       network_init();
-      net = command_network_new(UDP_PORT, "127.0.0.1");
-      fd  = socket_init((void**)&to, UDP_PORT, "127.0.0.1",
+      capture_udp_port = true;
+      net = command_network_new(0, "127.0.0.1");
+      capture_udp_port = false;
+      if (!net || !udp_port)
+         return;
+      fd  = socket_init((void**)&to, udp_port, "127.0.0.1",
             SOCKET_TYPE_DATAGRAM, AF_INET);
       if (fd >= 0)
          socket_nonblock(fd);
@@ -1713,13 +1734,17 @@ int main(int argc, char **argv)
    /* --command: a STEPS list's "; " is not where the host starts */
    {
       char out[256];
-      CHECK(command_network_send("STEPS run 2; run 1|on;127.0.0.1;55437"));
+      char request[80];
+      snprintf(request, sizeof(request), "STEPS run 2; run 1|on;127.0.0.1;%u",
+            (unsigned)udp_port);
+      CHECK(command_network_send(request));
       udp_line("STEPS |on", out, sizeof(out));
       CHECK(!strncmp(out, "QUEUED 2\n", 9));
       command_run_frames_cancel("tidying up");
       /* ";;port": the empty host is the default one */
       udp_line("STEPS |on", out, sizeof(out));
-      CHECK(command_network_send("STEPS run 2|on;;55437"));
+      snprintf(request, sizeof(request), "STEPS run 2|on;;%u", (unsigned)udp_port);
+      CHECK(command_network_send(request));
       udp_line("STEPS |on", out, sizeof(out));
       CHECK(!strncmp(out, "QUEUED 1\n", 9));
       command_run_frames_cancel("tidying up");

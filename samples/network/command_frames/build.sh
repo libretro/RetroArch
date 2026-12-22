@@ -43,7 +43,7 @@ if [ ! -s "$ld_line" ]; then
 fi
 
 sed -e "s#$objdir/retroarch\.o#$out/retroarch_nomain.o $out/harness_main.o#" \
-    -e "s#-o retroarch\(_debug\)\?\(\.exe\)\? #-Wl,--wrap=netplay_driver_ctl -o $out/command_frames_test\2 #" \
+    -e "s#-o retroarch\(_debug\)\?\(\.exe\)\? #-Wl,--wrap=netplay_driver_ctl,--wrap=socket_bind -o $out/command_frames_test\2 #" \
    "$ld_line" | sh
 
 # The harness core: a plain shared library, no sanitizer, so that what
