@@ -86,6 +86,7 @@ $(GEN): $(WASAPI_SRC)
 	    -e 's|#include "../common/mmdevice_common_inline.h"||' \
 	    -e 's|#include "../common/wasapi.h"||' \
 	    -e 's|#include "../audio_driver.h"|#include "../../../audio/audio_driver.h"|' \
+	    -e 's|#include "../device_list.h"|#include "../../../audio/device_list.h"|' \
 	    -e 's|#include "../../verbosity.h"|#include "../../../verbosity.h"|' \
 	    -e 's|#include "../../configuration.h"|#include "../../../configuration.h"|' \
 	    $< > $@
