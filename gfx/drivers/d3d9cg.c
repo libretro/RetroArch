@@ -147,7 +147,7 @@ struct shader_pass
    LPDIRECT3DTEXTURE9 tex;
    LPDIRECT3DVERTEXBUFFER9 vertex_buf;
    LPDIRECT3DVERTEXDECLARATION9 vertex_decl;
-   void *attrib_map;
+   unsigned char attrib_map[MAXD3DDECLLENGTH];
    void *vprg;
    void *fprg;
    void *vtable;
@@ -155,24 +155,6 @@ struct shader_pass
 };
 
 #define D3D_PI 3.14159265358979323846264338327
-
-#define VECTOR_LIST_TYPE unsigned
-#define VECTOR_LIST_NAME unsigned
-#include "../../libretro-common/lists/vector_list.c"
-#undef VECTOR_LIST_TYPE
-#undef VECTOR_LIST_NAME
-
-#define VECTOR_LIST_TYPE struct lut_info
-#define VECTOR_LIST_NAME lut_info
-#include "../../libretro-common/lists/vector_list.c"
-#undef VECTOR_LIST_TYPE
-#undef VECTOR_LIST_NAME
-
-#define VECTOR_LIST_TYPE struct shader_pass
-#define VECTOR_LIST_NAME shader_pass
-#include "../../libretro-common/lists/vector_list.c"
-#undef VECTOR_LIST_TYPE
-#undef VECTOR_LIST_NAME
 
 typedef struct d3d9_cg_renderchain
 {
@@ -189,10 +171,12 @@ typedef struct d3d9_cg_renderchain
    D3DVIEWPORT9 *out_vp;
    /* The software framebuffer loan, on the main chain alone */
    d3d9_sw_fb_t *sw_fb;
-   struct shader_pass_vector_list  *passes;
-   struct unsigned_vector_list *bound_tex;
-   struct unsigned_vector_list *bound_vert;
-   struct lut_info_vector_list *luts;
+   struct shader_pass *passes;
+   struct lut_info *luts;
+   unsigned pass_count;
+   unsigned lut_count;
+   struct d3d9_bound_slots bound_tex;
+   struct d3d9_bound_slots bound_vert;
 } d3d9_cg_renderchain_t;
 
 static INLINE bool d3d9_cg_renderchain_add_lut(d3d9_cg_renderchain_t *chain,
@@ -253,7 +237,7 @@ static INLINE bool d3d9_cg_renderchain_add_lut(d3d9_cg_renderchain_t *chain,
    IDirect3DDevice9_SetSamplerState(chain->dev, 0, D3DSAMP_ADDRESSV, D3DTADDRESS_BORDER);
    IDirect3DDevice9_SetTexture(chain->dev, 0, (IDirect3DBaseTexture9*)NULL);
 
-   lut_info_vector_list_append(chain->luts, info);
+   chain->luts[chain->lut_count++] = info;
 
    return true;
 }
@@ -263,13 +247,13 @@ static INLINE void d3d9_cg_renderchain_add_lut_internal(
       unsigned index, unsigned i)
 {
    /* 2 = D3D_TEXTURE_FILTER_LINEAR, 1 = D3D_TEXTURE_FILTER_POINT */
-   int32_t filter = chain->luts->data[i].smooth ? 2 : 1;
-   IDirect3DDevice9_SetTexture(chain->dev, index, (IDirect3DBaseTexture9*)chain->luts->data[i].tex);
+   int32_t filter = chain->luts[i].smooth ? 2 : 1;
+   IDirect3DDevice9_SetTexture(chain->dev, index, (IDirect3DBaseTexture9*)chain->luts[i].tex);
    IDirect3DDevice9_SetSamplerState(chain->dev, index, D3DSAMP_MAGFILTER, filter);
    IDirect3DDevice9_SetSamplerState(chain->dev, index, D3DSAMP_MINFILTER, filter);
    IDirect3DDevice9_SetSamplerState(chain->dev, index, D3DSAMP_ADDRESSU, D3DTADDRESS_BORDER);
    IDirect3DDevice9_SetSamplerState(chain->dev, index, D3DSAMP_ADDRESSV, D3DTADDRESS_BORDER);
-   unsigned_vector_list_append(chain->bound_tex, index);
+   d3d9_note_bound_slot(&chain->bound_tex, index);
 }
 
 static INLINE bool d3d9_cg_renderchain_set_pass_size(
@@ -367,9 +351,9 @@ static INLINE void d3d9_recompute_pass_sizes(
             next_pow2(out_height));
 
       if (!d3d9_cg_renderchain_set_pass_size(dev,
-               (struct shader_pass*)&chain->passes->data[i],
-               (struct shader_pass*)&chain->passes->data[
-               chain->passes->count - 1],
+               (struct shader_pass*)&chain->passes[i],
+               (struct shader_pass*)&chain->passes[
+               chain->pass_count - 1],
                link_info.tex_dims))
       {
          RARCH_ERR("[D3D9] Failed to set pass size.\n");
@@ -391,7 +375,7 @@ static bool d3d9_cg_renderchain_fit_frame(d3d9_cg_renderchain_t *chain,
 {
    unsigned i, tw, th;
    D3DSURFACE_DESC desc;
-   struct shader_pass *first = (struct shader_pass*)&chain->passes->data[0];
+   struct shader_pass *first = (struct shader_pass*)&chain->passes[0];
    tw = VIDEO_SCALE_W(first->info.tex_dims);
    th = VIDEO_SCALE_H(first->info.tex_dims);
    if (width <= tw && height <= th)
@@ -455,6 +439,25 @@ typedef struct cg_renderchain
       CGparameter alpha;
    } effects[16];
 } cg_renderchain_t;
+
+/* The preset fixes both row counts before any device resources are created. */
+static cg_renderchain_t *d3d9_cg_alloc_chain(unsigned passes, unsigned luts)
+{
+   cg_renderchain_t *chain;
+   if (passes > GFX_MAX_SHADERS || luts > GFX_MAX_TEXTURES)
+      return NULL;
+   if (!passes)
+      passes = 1;
+   chain = (cg_renderchain_t*)calloc(1, sizeof(*chain)
+         + passes * sizeof(*chain->chain.passes) + luts * sizeof(*chain->chain.luts));
+   if (chain)
+   {
+      chain->chain.passes = (struct shader_pass*)(chain + 1);
+      chain->chain.luts = (struct lut_info*)(chain->chain.passes + passes);
+   }
+   return chain;
+}
+
 
 /* The installed menu effects: what each is, and, as its chain made it,
  * its program */
@@ -2195,7 +2198,7 @@ static bool d3d9_cg_renderchain_init_shader_fvf(
    bool stream_taken[4]                        = {false};
    static const D3DVERTEXELEMENT9 decl_end     = D3DDECL_END();
    D3DVERTEXELEMENT9 decl[MAXD3DDECLLENGTH]    = {{0}};
-   bool *indices                               = NULL;
+   bool indices[MAXD3DDECLLENGTH]              = {false};
    CGprogram vprg                              = (CGprogram)pass->vprg;
 
    if (cgD3D9GetVertexDeclaration(vprg, decl) == CG_FALSE)
@@ -2219,7 +2222,6 @@ static bool d3d9_cg_renderchain_init_shader_fvf(
     *                  which have no semantics.
     */
 
-   indices  = (bool*)calloc(1, count * sizeof(*indices));
 
    param    = d3d9_cg_find_param_from_semantic(cgGetFirstParameter(vprg, CG_PROGRAM), "POSITION");
    if (!param)
@@ -2305,8 +2307,7 @@ static bool d3d9_cg_renderchain_init_shader_fvf(
    for (i = 0; i < count; i++)
    {
       if (indices[i])
-         unsigned_vector_list_append((struct unsigned_vector_list *)
-               pass->attrib_map, 0);
+         pass->attrib_map[i] = 0;
       else
       {
          /* D3D9_DECL_FVF_TEXCOORD(index, 3, tex_index), field by field:
@@ -2319,8 +2320,7 @@ static bool d3d9_cg_renderchain_init_shader_fvf(
          elem.Usage      = D3DDECLUSAGE_TEXCOORD;
          elem.UsageIndex = (BYTE)(tex_index);
 
-         unsigned_vector_list_append((struct unsigned_vector_list *)
-               pass->attrib_map, index);
+         pass->attrib_map[i] = (unsigned char)index;
 
          decl[i]     = elem;
 
@@ -2334,7 +2334,6 @@ static bool d3d9_cg_renderchain_init_shader_fvf(
       }
    }
 
-   free(indices);
 
    return (SUCCEEDED(IDirect3DDevice9_CreateVertexDeclaration(chain->dev,
                (const D3DVERTEXELEMENT9*)decl,
@@ -2349,7 +2348,7 @@ static void d3d9_cg_renderchain_bind_orig(
    CGparameter param;
    float video_size[2];
    float texture_size[2];
-   struct shader_pass *first_pass = (struct shader_pass*)&chain->passes->data[0];
+   struct shader_pass *first_pass = (struct shader_pass*)&chain->passes[0];
    CGprogram fprg             = (CGprogram)pass->fprg;
    CGprogram vprg             = (CGprogram)pass->vprg;
    video_size[0]              = VIDEO_SCALE_W(first_pass->last_dims);
@@ -2386,20 +2385,18 @@ static void d3d9_cg_renderchain_bind_orig(
             index, D3DSAMP_MAGFILTER, orig_filter);
       IDirect3DDevice9_SetSamplerState(chain->dev, index, D3DSAMP_ADDRESSU, D3DTADDRESS_BORDER);
       IDirect3DDevice9_SetSamplerState(chain->dev, index, D3DSAMP_ADDRESSV, D3DTADDRESS_BORDER);
-      unsigned_vector_list_append(chain->bound_tex, index);
+      d3d9_note_bound_slot(&chain->bound_tex, index);
    }
 
    param = cgGetNamedParameter(vprg, "ORIG.tex_coord");
    if (param)
    {
       LPDIRECT3DVERTEXBUFFER9 vert_buf = (LPDIRECT3DVERTEXBUFFER9)first_pass->vertex_buf;
-      struct unsigned_vector_list *attrib_map = (struct unsigned_vector_list*)
-         pass->attrib_map;
-      unsigned index = attrib_map->data[cgGetParameterResourceIndex(param)];
+      unsigned index = pass->attrib_map[cgGetParameterResourceIndex(param)];
 
       IDirect3DDevice9_SetStreamSource(chain->dev, index, vert_buf, 0,
 sizeof(struct D3D9CGVertex));
-      unsigned_vector_list_append(chain->bound_vert, index);
+      d3d9_note_bound_slot(&chain->bound_vert, index);
    }
 }
 
@@ -2409,7 +2406,7 @@ static void d3d9_cg_renderchain_bind_prev(d3d9_cg_renderchain_t *chain,
 {
    unsigned i;
    float texture_size[2];
-   int32_t prev_filter = d3d_translate_filter(chain->passes->data[0].info.pass->filter);
+   int32_t prev_filter = d3d_translate_filter(chain->passes[0].info.pass->filter);
    static const char *prev_names[] = {
       "PREV",
       "PREV1",
@@ -2420,8 +2417,8 @@ static void d3d9_cg_renderchain_bind_prev(d3d9_cg_renderchain_t *chain,
       "PREV6",
    };
 
-   texture_size[0] = VIDEO_SCALE_W(chain->passes->data[0].info.tex_dims);
-   texture_size[1] = VIDEO_SCALE_H(chain->passes->data[0].info.tex_dims);
+   texture_size[0] = VIDEO_SCALE_W(chain->passes[0].info.tex_dims);
+   texture_size[1] = VIDEO_SCALE_H(chain->passes[0].info.tex_dims);
 
    for (i = 0; i < TEXTURES - 1; i++)
    {
@@ -2447,7 +2444,7 @@ static void d3d9_cg_renderchain_bind_prev(d3d9_cg_renderchain_t *chain,
             (chain->prev.ptr - (i + 1)) & TEXTURESMASK];
 
          IDirect3DDevice9_SetTexture(chain->dev, index, (IDirect3DBaseTexture9*)tex);
-         unsigned_vector_list_append(chain->bound_tex, index);
+         d3d9_note_bound_slot(&chain->bound_tex, index);
 
          IDirect3DDevice9_SetSamplerState(chain->dev, index, D3DSAMP_MINFILTER,
                prev_filter);
@@ -2464,12 +2461,11 @@ static void d3d9_cg_renderchain_bind_prev(d3d9_cg_renderchain_t *chain,
          LPDIRECT3DVERTEXBUFFER9 vert_buf = (LPDIRECT3DVERTEXBUFFER9)
             chain->prev.vertex_buf[
             (chain->prev.ptr - (i + 1)) & TEXTURESMASK];
-         struct unsigned_vector_list *attrib_map = (struct unsigned_vector_list*)pass->attrib_map;
-         unsigned index = attrib_map->data[cgGetParameterResourceIndex(param)];
+         unsigned index = pass->attrib_map[cgGetParameterResourceIndex(param)];
 
          IDirect3DDevice9_SetStreamSource(chain->dev, index, vert_buf, 0,
                sizeof(struct D3D9CGVertex));
-         unsigned_vector_list_append(chain->bound_vert, index);
+         d3d9_note_bound_slot(&chain->bound_vert, index);
       }
 
       strlcpy_lit(attr + _len, ".video_size",   sizeof(attr) - _len);
@@ -2507,7 +2503,7 @@ static void d3d9_cg_renderchain_bind_pass(
       float video_size[2];
       float texture_size[2];
       char pass_base[64];
-      struct shader_pass *curr_pass = (struct shader_pass*)&chain->passes->data[i];
+      struct shader_pass *curr_pass = (struct shader_pass*)&chain->passes[i];
       size_t _len = snprintf(pass_base, sizeof(pass_base), "PASS%u", i);
 
       video_size[0]   = VIDEO_SCALE_W(curr_pass->last_dims);
@@ -2521,7 +2517,7 @@ static void d3d9_cg_renderchain_bind_pass(
       {
          unsigned index = cgGetParameterResourceIndex(param);
          int32_t pass_filter = d3d_translate_filter(curr_pass->info.pass->filter);
-         unsigned_vector_list_append(chain->bound_tex, index);
+         d3d9_note_bound_slot(&chain->bound_tex, index);
 
          IDirect3DDevice9_SetTexture(chain->dev, index, (IDirect3DBaseTexture9*)curr_pass->tex);
          IDirect3DDevice9_SetSamplerState(chain->dev, index, D3DSAMP_MINFILTER,
@@ -2536,14 +2532,12 @@ static void d3d9_cg_renderchain_bind_pass(
       param = cgGetNamedParameter(vprg, pass_base);
       if (param)
       {
-         struct unsigned_vector_list *attrib_map =
-            (struct unsigned_vector_list*)pass->attrib_map;
-         unsigned index = attrib_map->data[cgGetParameterResourceIndex(param)];
+         unsigned index = pass->attrib_map[cgGetParameterResourceIndex(param)];
 
          IDirect3DDevice9_SetStreamSource(chain->dev, index,
                pass->vertex_buf, 0,
                sizeof(struct D3D9CGVertex));
-         unsigned_vector_list_append(chain->bound_vert, index);
+         d3d9_note_bound_slot(&chain->bound_vert, index);
       }
 
       strlcpy_lit(pass_base + _len, ".video_size",   sizeof(pass_base) - _len);
@@ -2569,23 +2563,23 @@ static void d3d9_cg_deinit_progs(cg_renderchain_t *chain)
 {
    int i;
 
-   if (chain->chain.passes->count >= 1)
+   if (chain->chain.pass_count >= 1)
    {
-      d3d9_vertex_buffer_free(NULL, chain->chain.passes->data[0].vertex_decl);
+      d3d9_vertex_buffer_free(NULL, chain->chain.passes[0].vertex_decl);
 
-      for (i = 1; i < (int)chain->chain.passes->count; i++)
+      for (i = 1; i < (int)chain->chain.pass_count; i++)
       {
-         if (chain->chain.passes->data[i].tex)
-            IDirect3DTexture9_Release(chain->chain.passes->data[i].tex);
-         chain->chain.passes->data[i].tex = NULL;
+         if (chain->chain.passes[i].tex)
+            IDirect3DTexture9_Release(chain->chain.passes[i].tex);
+         chain->chain.passes[i].tex = NULL;
          d3d9_vertex_buffer_free(
-               chain->chain.passes->data[i].vertex_buf,
-               chain->chain.passes->data[i].vertex_decl);
+               chain->chain.passes[i].vertex_buf,
+               chain->chain.passes[i].vertex_decl);
 
-         if (chain->chain.passes->data[i].fprg)
-            cgDestroyProgram((CGprogram)chain->chain.passes->data[i].fprg);
-         if (chain->chain.passes->data[i].vprg)
-            cgDestroyProgram((CGprogram)chain->chain.passes->data[i].vprg);
+         if (chain->chain.passes[i].fprg)
+            cgDestroyProgram((CGprogram)chain->chain.passes[i].fprg);
+         if (chain->chain.passes[i].vprg)
+            cgDestroyProgram((CGprogram)chain->chain.passes[i].vprg);
       }
    }
 
@@ -2620,29 +2614,15 @@ void d3d9_cg_renderchain_free(void *data)
 
    d3d9_cg_deinit_progs(chain);
 
-   for (i = 0; i < (int)chain->chain.luts->count; i++)
+   for (i = 0; i < (int)chain->chain.lut_count; i++)
    {
-      if (chain->chain.luts->data[i].tex)
-         IDirect3DTexture9_Release(chain->chain.luts->data[i].tex);
+      if (chain->chain.luts[i].tex)
+         IDirect3DTexture9_Release(chain->chain.luts[i].tex);
    }
 
    cgD3D9UnloadAllPrograms();
    cgD3D9SetDevice(NULL);
 
-   /* Free passes and LUT lists */
-   if (chain->chain.passes)
-   {
-      for (i = 0; i < (int) chain->chain.passes->count; i++)
-      {
-         if (chain->chain.passes->data[i].attrib_map)
-            free(chain->chain.passes->data[i].attrib_map);
-      }
-      shader_pass_vector_list_free(chain->chain.passes);
-   }
-
-   lut_info_vector_list_free(chain->chain.luts);
-   unsigned_vector_list_free(chain->chain.bound_tex);
-   unsigned_vector_list_free(chain->chain.bound_vert);
 
    if (chain->cgCtx)
       cgDestroyContext(chain->cgCtx);
@@ -2687,8 +2667,7 @@ static bool d3d9_cg_renderchain_create_first_pass(
 
    pass.info        = *info;
    pass.last_dims   = 0;
-   pass.attrib_map  = (struct unsigned_vector_list*)
-      unsigned_vector_list_new();
+
 
    chain->prev.ptr  = 0;
 
@@ -2740,7 +2719,7 @@ static bool d3d9_cg_renderchain_create_first_pass(
 
    if (!d3d9_cg_renderchain_init_shader_fvf(chain, &pass))
       return false;
-   shader_pass_vector_list_append(chain->passes, pass);
+   chain->passes[chain->pass_count++] = pass;
    return true;
 }
 
@@ -2834,8 +2813,7 @@ static bool d3d9_cg_renderchain_add_pass(void *data, const struct LinkInfo *info
     * in renderchain_free / set_shader fallback walks these fields. */
    memset(&pass, 0, sizeof(pass));
    pass.info                   = *info;
-   pass.attrib_map             = (struct unsigned_vector_list*)
-      unsigned_vector_list_new();
+
    pass.pool                   = D3DPOOL_DEFAULT;
 
    /* Cg compile/link failure was previously swallowed here, leaving
@@ -2868,8 +2846,8 @@ static bool d3d9_cg_renderchain_add_pass(void *data, const struct LinkInfo *info
                   VIDEO_SCALE_W(info->tex_dims),
                   VIDEO_SCALE_H(info->tex_dims), 1,
                   D3DUSAGE_RENDERTARGET,
-                  (_chain->passes->data[
-                  _chain->passes->count - 1].info.pass->fbo.flags & FBO_SCALE_FLAG_FP_FBO)
+                  (_chain->passes[
+                  _chain->pass_count - 1].info.pass->fbo.flags & FBO_SCALE_FLAG_FP_FBO)
                   ? D3DFMT_A32B32G32R32F : D3DFMT_A8R8G8B8,
                   D3DPOOL_DEFAULT,
                   (struct IDirect3DTexture9**)&_tbuf, NULL)))
@@ -2886,7 +2864,7 @@ static bool d3d9_cg_renderchain_add_pass(void *data, const struct LinkInfo *info
    IDirect3DDevice9_SetSamplerState(_chain->dev, 0, D3DSAMP_ADDRESSV, D3DTADDRESS_BORDER);
    IDirect3DDevice9_SetTexture(_chain->dev, 0, (IDirect3DBaseTexture9*)NULL);
 
-   shader_pass_vector_list_append(_chain->passes, pass);
+   _chain->passes[_chain->pass_count++] = pass;
 
    return true;
 
@@ -2905,8 +2883,6 @@ error:
       IDirect3DVertexBuffer9_Release(vertbuf);
    if (tex)
       IDirect3DTexture9_Release(tex);
-   if (pass.attrib_map)
-      free(pass.attrib_map);
    return false;
 }
 
@@ -3131,10 +3107,10 @@ static void d3d9_cg_renderchain_render_pass(
    d3d9_cg_renderchain_bind_orig(chain, chain->dev, pass);
    d3d9_cg_renderchain_bind_prev(chain, chain->dev, pass);
 
-   for (i = 0; i < chain->luts->count; i++)
+   for (i = 0; i < chain->lut_count; i++)
    {
       CGparameter vparam;
-      CGparameter fparam = cgGetNamedParameter(fprg, chain->luts->data[i].id);
+      CGparameter fparam = cgGetNamedParameter(fprg, chain->luts[i].id);
       int bound_index    = -1;
 
       if (fparam)
@@ -3144,7 +3120,7 @@ static void d3d9_cg_renderchain_render_pass(
          d3d9_cg_renderchain_add_lut_internal(chain, index, i);
       }
 
-      vparam = cgGetNamedParameter(vprg, chain->luts->data[i].id);
+      vparam = cgGetNamedParameter(vprg, chain->luts[i].id);
 
       if (vparam)
       {
@@ -3165,21 +3141,21 @@ static void d3d9_cg_renderchain_render_pass(
    IDirect3DDevice9_SetSamplerState(chain->dev, 0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
    IDirect3DDevice9_SetSamplerState(chain->dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
 
-   for (i = 0; i < chain->bound_tex->count; i++)
+   for (i = 0; i < chain->bound_tex.count; i++)
    {
       IDirect3DDevice9_SetSamplerState(chain->dev,
-            chain->bound_tex->data[i], D3DSAMP_MINFILTER, D3DTEXF_POINT);
+            chain->bound_tex.slots[i], D3DSAMP_MINFILTER, D3DTEXF_POINT);
       IDirect3DDevice9_SetSamplerState(chain->dev,
-            chain->bound_tex->data[i], D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+            chain->bound_tex.slots[i], D3DSAMP_MAGFILTER, D3DTEXF_POINT);
       IDirect3DDevice9_SetTexture(chain->dev,
-            chain->bound_tex->data[i], (IDirect3DBaseTexture9*)NULL);
+            chain->bound_tex.slots[i], (IDirect3DBaseTexture9*)NULL);
    }
 
-   for (i = 0; i < chain->bound_vert->count; i++)
-      IDirect3DDevice9_SetStreamSource(chain->dev, chain->bound_vert->data[i], 0, 0, 0);
+   for (i = 0; i < chain->bound_vert.count; i++)
+      IDirect3DDevice9_SetStreamSource(chain->dev, chain->bound_vert.slots[i], 0, 0, 0);
 
-   chain->bound_tex->count  = 0;
-   chain->bound_vert->count = 0;
+   chain->bound_tex.count  = 0;
+   chain->bound_vert.count = 0;
 }
 
 static void d3d9_cg_renderchain_render(
@@ -3196,14 +3172,14 @@ static void d3d9_cg_renderchain_render(
    d3d9_cg_renderchain_t *chain      = (d3d9_cg_renderchain_t*)&_chain->chain;
 
    /* Start render: copy prev frame state into pass 0 */
-   chain->passes->data[0].tex         = chain->prev.tex[chain->prev.ptr];
-   chain->passes->data[0].vertex_buf  = chain->prev.vertex_buf[chain->prev.ptr];
-   chain->passes->data[0].last_dims   = chain->prev.last_dims[chain->prev.ptr];
+   chain->passes[0].tex         = chain->prev.tex[chain->prev.ptr];
+   chain->passes[0].vertex_buf  = chain->prev.vertex_buf[chain->prev.ptr];
+   chain->passes[0].last_dims   = chain->prev.last_dims[chain->prev.ptr];
 
    current_width              = width;
    current_height             = height;
 
-   first_pass                 = (struct shader_pass*)&chain->passes->data[0];
+   first_pass                 = (struct shader_pass*)&chain->passes[0];
 
    switch (first_pass->info.pass->fbo.type_x)
    {
@@ -3256,11 +3232,11 @@ static void d3d9_cg_renderchain_render(
    IDirect3DDevice9_GetRenderTarget(chain->dev, 0, (LPDIRECT3DSURFACE9*)&back_buffer);
 
    /* In-between render target passes. */
-   for (i = 0; i < chain->passes->count - 1; i++)
+   for (i = 0; i < chain->pass_count - 1; i++)
    {
       D3DVIEWPORT9   viewport = {0};
-      struct shader_pass *from_pass  = (struct shader_pass*)&chain->passes->data[i];
-      struct shader_pass *to_pass    = (struct shader_pass*)&chain->passes->data[i + 1];
+      struct shader_pass *from_pass  = (struct shader_pass*)&chain->passes[i];
+      struct shader_pass *to_pass    = (struct shader_pass*)&chain->passes[i + 1];
 
       IDirect3DTexture9_GetSurfaceLevel(
 		      (LPDIRECT3DTEXTURE9)to_pass->tex, 0, (IDirect3DSurface9**)&target);
@@ -3325,8 +3301,7 @@ static void d3d9_cg_renderchain_render(
    /* Final pass */
    IDirect3DDevice9_SetRenderTarget(chain->dev, 0, back_buffer);
 
-   last_pass = (struct shader_pass*)&chain->passes->
-      data[chain->passes->count - 1];
+   last_pass = (struct shader_pass*)&chain->passes[chain->pass_count - 1];
 
    switch (last_pass->info.pass->fbo.type_x)
    {
@@ -3360,7 +3335,7 @@ static void d3d9_cg_renderchain_render(
    }
 
    d3d9_cg_renderchain_render_pass(chain, last_pass,
-         chain->passes->count,
+         chain->pass_count,
          current_width, current_height,
          out_width, out_height,
          chain->out_vp->Width,
@@ -3374,7 +3349,7 @@ static void d3d9_cg_renderchain_render(
       IDirect3DSurface9_Release(back_buffer);
 
    /* End render: save pass 0 dimensions and advance prev pointer */
-   chain->prev.last_dims[chain->prev.ptr]   = chain->passes->data[0].last_dims;
+   chain->prev.last_dims[chain->prev.ptr]   = chain->passes[0].last_dims;
    chain->prev.ptr                          = (chain->prev.ptr + 1) & TEXTURESMASK;
 
    cgD3D9BindProgram((CGprogram)_chain->stock_shader.fprg);
@@ -3711,16 +3686,16 @@ static bool d3d9_cg_init_chain(d3d9_video_t *d3d,
          input_scale * RARCH_SCALE_BASE);
    link_info.pass  = &d3d->shader.pass[0];
 
-   renderchain = (cg_renderchain_t*)calloc(1, sizeof(*renderchain));
+   renderchain = d3d9_cg_alloc_chain(d3d->shader.passes, d3d->shader.luts);
    if (!renderchain)
    {
       RARCH_ERR("[D3D9 Cg] Renderchain could not be initialized.\n");
       return false;
    }
-   renderchain->chain.passes     = shader_pass_vector_list_new();
-   renderchain->chain.luts       = lut_info_vector_list_new();
-   renderchain->chain.bound_tex  = unsigned_vector_list_new();
-   renderchain->chain.bound_vert = unsigned_vector_list_new();
+
+
+
+
    renderchain->chain.sw_fb      = &d3d->sw_fb;
    d3d->renderchain_data         = renderchain;
 
@@ -4771,7 +4746,7 @@ static bool d3d9_cg_frame(void *data, const void *frame,
       if (!d3d9_cg_renderchain_fit_frame(&_chain->chain,
                frame_width, frame_height))
       {
-         unsigned tex_dims = _chain->chain.passes->data[0].info.tex_dims;
+         unsigned tex_dims = _chain->chain.passes[0].info.tex_dims;
          frame_width       = MIN(frame_width,  VIDEO_SCALE_W(tex_dims));
          frame_height      = MIN(frame_height, VIDEO_SCALE_H(tex_dims));
       }
@@ -4848,7 +4823,7 @@ static bool d3d9_cg_frame(void *data, const void *frame,
    {
       struct d3d9_views_draw d;
       cg_renderchain_t *_chain  = (cg_renderchain_t*)d3d->renderchain_data;
-      struct shader_pass *first = &_chain->chain.passes->data[0];
+      struct shader_pass *first = &_chain->chain.passes[0];
       d.video_info = video_info;
       d.frame      = frame;
       d.rects      = view_rects;
@@ -5203,7 +5178,7 @@ static bool d3d9_cg_get_current_software_framebuffer(void *data,
 #endif
    return d3d9_sw_fb_lend(&d3d->sw_fb,
          chain->chain.prev.tex[chain->chain.prev.ptr],
-         chain->chain.passes->data[0].info.tex_dims,
+         chain->chain.passes[0].info.tex_dims,
          chain->chain.pixel_size, fb);
 }
 

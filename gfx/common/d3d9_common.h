@@ -36,6 +36,25 @@
 #include "menu_bloom.h"
 #include "../../verbosity.h"
 
+/* A draw can bind 16 pixel samplers, a displacement sampler and four
+ * vertex samplers. Remember each native stage once, in binding order. */
+struct d3d9_bound_slots
+{
+   unsigned slots[21];
+   unsigned count;
+};
+
+static INLINE void d3d9_note_bound_slot(struct d3d9_bound_slots *bound,
+      unsigned slot)
+{
+   unsigned i;
+   for (i = 0; i < bound->count; i++)
+      if (bound->slots[i] == slot)
+         return;
+   if (bound->count < sizeof(bound->slots) / sizeof(bound->slots[0]))
+      bound->slots[bound->count++] = slot;
+}
+
 /* Views on the PC: Xbox 360 cores have none */
 #ifndef _XBOX
 #define D3D9_VIEWS
