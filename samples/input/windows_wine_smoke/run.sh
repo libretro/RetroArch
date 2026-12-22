@@ -234,18 +234,17 @@ CLOSE
 ${MINGW_CC:-x86_64-w64-mingw32-gcc} -O1 -o "$work/close.exe" "$work/close.c" \
    || { echo "the close helper did not build" >&2; exit 1; }
 
-export DISPLAY=:$((98 - lane))
-Xvfb "$DISPLAY" -screen 0 1280x720x24 > "$work/xvfb.log" 2>&1 &
+# Let the server claim a free display and announce it when ready.
+# Parallel lanes and other Wine tests may already own the usual numbers.
+coproc SMOKE_X { exec Xvfb -displayfd 1 -screen 0 1280x720x24 2>"$work/xvfb.log"; }
 XVFB=$!
-# The X server is up when something can connect to it and be answered.
-# A fixed wait was here, and on a loaded machine it was too short.
-for i in $(seq 1 240); do
-   xdotool getdisplaygeometry > /dev/null 2>&1 && break
-   kill -0 $XVFB 2>/dev/null || break
-   sleep 0.25
-done
-xdotool getdisplaygeometry > /dev/null 2>&1 \
-   || { echo "the X server did not start" >&2; cat "$work/xvfb.log" >&2; exit 1; }
+if ! read -r -t 60 display_number <&"${SMOKE_X[0]}" ||
+      ! [[ $display_number =~ ^[0-9]+$ ]]; then
+   echo "the X server did not start" >&2
+   cat "$work/xvfb.log" >&2
+   exit 1
+fi
+export DISPLAY=:$display_number
 
 write_cfg() {  # $1: video_threaded  $2: input driver  $3: joypad driver
    cat > "$work/retroarch.cfg" <<CFG

@@ -101,7 +101,7 @@ jobs:
     name: Run retroarch.exe under Wine and press keys
     runs-on: ubuntu-latest
     env:
-      APT_PKGS: build-essential ccache gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 wine64 xvfb xdotool libgl1-mesa-dri
+      APT_PKGS: build-essential ccache gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 wine64 xvfb xauth xdotool libgl1-mesa-dri
     timeout-minutes: 30
 
     steps:
@@ -148,10 +148,8 @@ jobs:
           # The window has its input context (the IME) only while a line
           # of text is open: gfx/common/win32_ime.h, driven from another
           # thread as the frontend does, the window asked on its own.
-          Xvfb :97 -screen 0 640x480x24 > /dev/null 2>&1 &
-          trap 'kill $! 2>/dev/null; wineserver -k >/dev/null 2>&1 || true' EXIT
-          export DISPLAY=:97
-          make -C samples/input/win32_ime check
+          trap 'wineserver -k >/dev/null 2>&1 || true' EXIT
+          xvfb-run -a -s "-screen 0 640x480x24" make -C samples/input/win32_ime check
           make -C samples/input/win32_ime clean
 
       - name: Build and run win32_foreground_test under Wine
@@ -161,10 +159,8 @@ jobs:
           # The foreground the input drivers read every frame is asked
           # of Windows only after one of RetroArch's windows was told it
           # moved, and is right when it moves to another program.
-          Xvfb :96 -screen 0 640x480x24 > /dev/null 2>&1 &
-          trap 'kill $! 2>/dev/null; wineserver -k >/dev/null 2>&1 || true' EXIT
-          export DISPLAY=:96
-          make -C samples/input/win32_foreground check
+          trap 'wineserver -k >/dev/null 2>&1 || true' EXIT
+          xvfb-run -a -s "-screen 0 640x480x24" make -C samples/input/win32_foreground check
           make -C samples/input/win32_foreground clean
 
       - name: Build and run winusb_hid_test under Wine
