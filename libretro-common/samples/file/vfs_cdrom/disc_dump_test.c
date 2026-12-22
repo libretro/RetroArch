@@ -168,8 +168,8 @@ static void verify(const char *path, unsigned size)
 }
 static void run_dump(int cancel)
 {
-   retro_task_t *task = task_init();
-   task_cdrom_dump_state_t *state = (task_cdrom_dump_state_t*)calloc(1, sizeof(*state));
+   retro_task_t *task = task_init_with_state(sizeof(task_cdrom_dump_state_t));
+   task_cdrom_dump_state_t *state;
    unsigned tick = 0, logs = finished_logs;
    if (medium == 0x10) fixture("dump_result.iso", 17);
    else
@@ -183,8 +183,10 @@ static void run_dump(int cancel)
    fake_toc.num_tracks = 2;
    reopened_toc = fake_toc;
    toc_queries = 0;
-   CHECK(task && state);
-   if (!task || !state) return;
+   CHECK(task != NULL);
+   if (!task) return;
+   state = (task_cdrom_dump_state_t*)task->state;
+   memset(state, 0, sizeof(*state));
    state->drive_letter[0] =
 #ifdef _WIN32
       'D';
@@ -193,7 +195,6 @@ static void run_dump(int cancel)
 #endif
    strcpy(state->title, "dump_result");
    strcpy(state->dir_core_assets, ".");
-   task->state = state;
    while (!(task_get_flags(task) & RETRO_TASK_FLG_FINISHED) && tick++ < 32)
    {
       task_cdrom_dump_handler(task);
