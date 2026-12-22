@@ -2449,6 +2449,9 @@ static char *frontend_win32_winrar_image(const char *image)
 int frontend_win32_main(int argc, char *argv[],
       int (*entry)(int, char *[], void *))
 {
+   char scratch[2048];
+   char *next = scratch;
+   size_t remaining = sizeof(scratch);
    char **utf8_argv;
    int i;
    int result = 1;
@@ -2463,30 +2466,48 @@ int frontend_win32_main(int argc, char *argv[],
          return 1;
    }
 #endif
-   utf8_argv = (char**)calloc((size_t)argc + 1, sizeof(*utf8_argv));
+   utf8_argv = (char**)calloc((size_t)argc + 1, 2 * sizeof(*utf8_argv));
    if (utf8_argv)
    {
+      /* entry may reorder argv. Keep ownership separate from its pointers. */
+      char **owned = utf8_argv + (size_t)argc + 1;
       for (i = 0; i < argc; i++)
       {
+         char *arg;
 #if !defined(LEGACY_WIN32)
-         if (wide_argv)
-            utf8_argv[i] = *wide_argv[i]
-               ? utf16_to_utf8_string_alloc(wide_argv[i])
-               : (char*)calloc(1, 1);
-         else
+         if (wide_argv && *wide_argv[i])
+            arg = utf16_to_utf8_string_buf_or_alloc(wide_argv[i], next, remaining);
+         else if (!wide_argv && *argv[i])
+#else
+         if (*argv[i])
 #endif
-            utf8_argv[i] = *argv[i]
-               ? local_to_utf8_string_alloc(argv[i])
-               : (char*)calloc(1, 1);
-         if (!utf8_argv[i])
+            arg = local_to_utf8_string_buf_or_alloc(argv[i], next, remaining);
+         else if (remaining)
+         {
+            arg  = next;
+            *arg = '\0';
+         }
+         else
+            arg = (char*)calloc(1, 1);
+         if (!arg)
             break;
+         if (arg == next)
+         {
+            size_t used = strlen(arg) + 1;
+            next      += used;
+            remaining -= used;
+         }
+         else
+            owned[i] = arg;
+         utf8_argv[i] = arg;
 #if defined(HAVE_COMPRESSION) && !defined(LEGACY_WIN32)
          if (i > 0)
          {
             char *member = frontend_win32_winrar_image(utf8_argv[i]);
             if (member)
             {
-               free(utf8_argv[i]);
+               free(owned[i]);
+               owned[i] = member;
                utf8_argv[i] = member;
             }
          }
@@ -2495,7 +2516,7 @@ int frontend_win32_main(int argc, char *argv[],
       if (i == argc)
          result = entry(argc, utf8_argv, NULL);
       for (i = 0; i < argc; i++)
-         free(utf8_argv[i]);
+         free(owned[i]);
       free(utf8_argv);
    }
 #if !defined(LEGACY_WIN32)
