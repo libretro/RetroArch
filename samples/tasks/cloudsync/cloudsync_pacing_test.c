@@ -219,6 +219,15 @@ static void check(const char *what, int ok)
 
 static char dir[64];
 
+static struct tcs_root *test_roots(const char *saves, const char *states)
+{
+   struct tcs_root roots[] = { { "saves", NULL }, { "states", NULL } };
+   roots[0].path = saves;
+   roots[1].path = states;
+   return task_cloud_sync_copy_roots(roots, ARRAY_SIZE(roots));
+}
+
+
 static void write_file(const char *path, size_t size, unsigned seed)
 {
    FILE   *f = fopen(path, "wb");
@@ -256,14 +265,9 @@ static unsigned run_diff(unsigned n, size_t size, unsigned grant_units,
 {
    task_cloud_sync_state_t *st   = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
    retro_task_t            *task = task_init();
-   struct string_list      *dl   = string_list_new();
-   union string_list_elem_attr attr;
    unsigned                 i;
 
-   attr.i = 0;
-   string_list_append(dl, "saves", attr);
-   dl->elems[0].userdata = strdup(dir);
-   st->dirlist                 = dl;
+   st->dirlist                 = test_roots(dir, NULL);
    st->server_manifest         = (file_list_t*)calloc(1, sizeof(file_list_t));
    st->local_manifest          = (file_list_t*)calloc(1, sizeof(file_list_t));
    st->current_manifest        = (file_list_t*)calloc(1, sizeof(file_list_t));
@@ -320,17 +324,12 @@ static void fetch_lane(void)
 {
    task_cloud_sync_state_t *st   = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
    retro_task_t            *task = task_init();
-   struct string_list      *dl   = string_list_new();
-   union string_list_elem_attr attr;
    char     path[128];
    char    *want;
    unsigned i;
    int      ok_server = 0, ok_local = 0;
 
-   attr.i = 0;
-   string_list_append(dl, "saves", attr);
-   dl->elems[0].userdata = strdup(dir);
-   st->dirlist                 = dl;
+   st->dirlist                 = test_roots(dir, NULL);
    st->server_manifest         = (file_list_t*)calloc(1, sizeof(file_list_t));
    st->local_manifest          = (file_list_t*)calloc(1, sizeof(file_list_t));
    st->current_manifest        = (file_list_t*)calloc(1, sizeof(file_list_t));
@@ -408,17 +407,12 @@ static void fetch_keep_lane(int live, const char *what_keep, const char *what_re
 {
    task_cloud_sync_state_t *st   = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
    retro_task_t            *task = task_init();
-   struct string_list      *dl   = string_list_new();
-   union string_list_elem_attr attr;
    char     path[128], tmp[160];
    char    *old, *srv, *got;
    unsigned i;
    int      carried = 0;
 
-   attr.i = 0;
-   string_list_append(dl, "saves", attr);
-   dl->elems[0].userdata = strdup(dir);
-   st->dirlist                 = dl;
+   st->dirlist                 = test_roots(dir, NULL);
    st->server_manifest         = (file_list_t*)calloc(1, sizeof(file_list_t));
    st->local_manifest          = (file_list_t*)calloc(1, sizeof(file_list_t));
    st->current_manifest        = (file_list_t*)calloc(1, sizeof(file_list_t));
@@ -517,17 +511,7 @@ static size_t reference_keys(const char *root, const char *name,
 static task_cloud_sync_state_t *walk_state(const char *root_a, const char *root_b)
 {
    task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
-   struct string_list *dl      = string_list_new();
-   union string_list_elem_attr attr;
-   attr.i = 0;
-   string_list_append(dl, "saves", attr);
-   dl->elems[0].userdata = strdup(root_a);
-   if (root_b)
-   {
-      string_list_append(dl, "states", attr);
-      dl->elems[1].userdata = strdup(root_b);
-   }
-   st->dirlist = dl;
+   st->dirlist = test_roots(root_a, root_b);
    retro_atomic_int_init(&st->waiting, 0);
    retro_atomic_int_init(&st->phase, (int)CLOUD_SYNC_PHASE_BUILD_CURRENT_MANIFEST);
    return st;
@@ -658,15 +642,10 @@ static void queue_run(int ends)
 {
    task_cloud_sync_state_t *st   = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
    retro_task_t            *task = task_init();
-   struct string_list      *dl   = string_list_new();
-   union string_list_elem_attr attr;
    char     path[128];
    unsigned i;
 
-   attr.i = 0;
-   string_list_append(dl, "saves", attr);
-   dl->elems[0].userdata = strdup(dir);
-   st->dirlist                 = dl;
+   st->dirlist                 = test_roots(dir, NULL);
    st->server_manifest         = (file_list_t*)calloc(1, sizeof(file_list_t));
    st->local_manifest          = (file_list_t*)calloc(1, sizeof(file_list_t));
    st->current_manifest        = (file_list_t*)calloc(1, sizeof(file_list_t));

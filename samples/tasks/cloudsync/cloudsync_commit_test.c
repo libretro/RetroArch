@@ -137,7 +137,7 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    unsigned i;
    char manifest[160], backup_dir[160];
    struct string_list *backups;
-   union string_list_elem_attr attr;
+   struct tcs_root root = { "saves", NULL };
    retired = 0;
    live = 0;
    expect_old = owned;
@@ -151,10 +151,8 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    st->updated_server_manifest = (file_list_t*)calloc(1, sizeof(file_list_t));
    st->updated_local_manifest = (file_list_t*)calloc(1, sizeof(file_list_t));
    st->destructive = destructive;
-   st->dirlist = string_list_new();
-   attr.i = 0;
-   string_list_append(st->dirlist, "saves", attr);
-   st->dirlist->elems[0].userdata = strdup(directory);
+   root.path = directory;
+   st->dirlist = task_cloud_sync_copy_roots(&root, 1);
    strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
    add(st->server_manifest, NULL, deletion ? NULL : "new");
    add(st->local_manifest, NULL, "old");

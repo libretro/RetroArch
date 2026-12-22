@@ -79,6 +79,12 @@ typedef struct
 
 struct tcs_fetch;
 
+struct tcs_root
+{
+   const char *name;
+   const char *path;
+};
+
 typedef struct
 {
    /* Current phase.  Written by the task thread during dispatch AND
@@ -162,7 +168,7 @@ typedef struct
    /* The directory map for this sync, built at push. Per task rather
     * than a process-wide cache: a fresh list per sync is a handful of
     * strdups, and it cannot go stale against the sync toggles. */
-   struct string_list *dirlist;
+   struct tcs_root *dirlist;
    /* Whoever pushed the sync, told when it is done. */
    retro_task_callback_t cb;
    void *cb_data;
@@ -622,7 +628,7 @@ static void task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
    path_relative_to(CS_WALK_REL(sync_state), path, CS_WALK_ROOT(sync_state),
          PATH_MAX_LENGTH);
    fill_pathname_join_special(CS_WALK_ALT(sync_state),
-         sync_state->dirlist->elems[sync_state->walk_root_idx].data,
+         sync_state->dirlist[sync_state->walk_root_idx].name,
          CS_WALK_REL(sync_state), PATH_MAX_LENGTH);
    if (task_cloud_sync_should_ignore_file(CS_WALK_ALT(sync_state)))
       return;
@@ -638,98 +644,80 @@ static void task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
          CS_WALK_ALT(sync_state));
 }
 
-/**
- * task_cloud_sync_directory_map_new:
- *
- * Builds the string_list of folders this sync covers, on the main
- * thread when the task is pushed; the handler reads it from the task's
- * state. The caller owns the list.
- */
-/* One entry of the map, transactionally: the path copy is made
- * first, the append second, and the copy is attached only once both
- * exist, so a failed append never indexes size - 1 of a list it did
- * not grow and a failed copy never leaves an entry whose userdata -
- * the directory the manifest walks - is NULL. */
-static bool task_cloud_sync_directory_map_add(struct string_list *list,
-      const char *name, size_t name_len, const char *dir)
+/* Root names are literals; paths must survive changes to the main-thread
+ * settings. Store the enabled rows, a sentinel and their paths together. */
+static struct tcs_root *task_cloud_sync_copy_roots(
+      const struct tcs_root *roots, size_t count)
 {
-   union string_list_elem_attr attr = {0};
-   char *path = strdup(dir);
-   if (!path)
-      return false;
-   if (!string_list_append_n(list, name, name_len, attr))
+   size_t i, n = 0, bytes = sizeof(struct tcs_root);
+   struct tcs_root *map;
+   char *out;
+   for (i = 0; i < count; i++)
    {
-      free(path);
-      return false;
+      size_t len;
+      if (!roots[i].path)
+         continue;
+      len = strlen(roots[i].path) + 1;
+      if (len > SIZE_MAX - sizeof(*map) ||
+            bytes > SIZE_MAX - sizeof(*map) - len)
+         return NULL;
+      bytes += sizeof(*map) + len;
+      n++;
    }
-   list->elems[list->size - 1].userdata = path;
-   return true;
+   if (!(map = (struct tcs_root*)malloc(bytes)))
+      return NULL;
+   out = (char*)(map + n + 1);
+   n = 0;
+   for (i = 0; i < count; i++)
+   {
+      size_t len;
+      if (!roots[i].path)
+         continue;
+      len = strlen(roots[i].path) + 1;
+      memcpy(out, roots[i].path, len);
+      map[n].name = roots[i].name;
+      map[n].path = out;
+      n++;
+      out += len;
+   }
+   map[n].name = NULL;
+   map[n].path = NULL;
+   return map;
 }
 
-static struct string_list *task_cloud_sync_directory_map_new(settings_t *settings)
+static struct tcs_root *task_cloud_sync_directory_map_new(settings_t *settings)
 {
-   char  dir[DIR_MAX_LENGTH];
-   struct string_list *list = string_list_new();
-
-   if (!list)
-      return NULL;
-
+   char dir[DIR_MAX_LENGTH];
+   struct tcs_root roots[] = {
+      { "config", NULL }, { "saves", NULL }, { "states", NULL },
+      { "thumbnails", NULL }, { "system", NULL }
+   };
    if (settings->bools.cloud_sync_sync_configs)
    {
-      fill_pathname_application_special(dir,
-            sizeof(dir), APPLICATION_SPECIAL_DIRECTORY_CONFIG);
-      if (!task_cloud_sync_directory_map_add(list,
-               "config", STRLEN_CONST("config"), dir))
-         goto error;
+      fill_pathname_application_special(dir, sizeof(dir),
+            APPLICATION_SPECIAL_DIRECTORY_CONFIG);
+      roots[0].path = dir;
    }
-
-   if (settings->bools.cloud_sync_sync_save_files)
-   {
-      if (!task_cloud_sync_directory_map_add(list,
-               "saves", STRLEN_CONST("saves"),
-               dir_get_ptr(RARCH_DIR_SAVEFILE)))
-         goto error;
-   }
-
-   if (settings->bools.cloud_sync_sync_save_states)
-   {
-      if (!task_cloud_sync_directory_map_add(list,
-               "states", STRLEN_CONST("states"),
-               dir_get_ptr(RARCH_DIR_SAVESTATE)))
-         goto error;
-   }
-
+   if (settings->bools.cloud_sync_sync_save_files &&
+         !(roots[1].path = dir_get_ptr(RARCH_DIR_SAVEFILE)))
+      return NULL;
+   if (settings->bools.cloud_sync_sync_save_states &&
+         !(roots[2].path = dir_get_ptr(RARCH_DIR_SAVESTATE)))
+      return NULL;
    if (settings->bools.cloud_sync_sync_thumbs)
-   {
-      if (!task_cloud_sync_directory_map_add(list,
-               "thumbnails", STRLEN_CONST("thumbnails"),
-               settings->paths.directory_thumbnails))
-         goto error;
-   }
-
+      roots[3].path = settings->paths.directory_thumbnails;
    if (settings->bools.cloud_sync_sync_system)
-   {
-      if (!task_cloud_sync_directory_map_add(list,
-               "system", STRLEN_CONST("system"),
-               settings->paths.directory_system))
-         goto error;
-   }
-
-   return list;
-
-error:
-   /* string_list_free releases every attached userdata. */
-   string_list_free(list);
-   return NULL;
+      roots[4].path = settings->paths.directory_system;
+   return task_cloud_sync_copy_roots(roots, ARRAY_SIZE(roots));
 }
 
 /* True when @key lies under one of the directories this sync covers. */
-static bool task_cloud_sync_key_in_scope(const struct string_list *dirlist,
+static bool task_cloud_sync_key_in_scope(const struct tcs_root *dirlist,
       const char *key)
 {
    size_t i;
-   for (i = 0; i < dirlist->size; i++)
-      if (string_starts_with(key, dirlist->elems[i].data))
+   for (i = 0; dirlist[i].name; i++)
+      if (string_starts_with(key, dirlist[i].name))
          return true;
    return false;
 }
@@ -737,7 +725,7 @@ static bool task_cloud_sync_key_in_scope(const struct string_list *dirlist,
 static size_t task_cloud_sync_count_out_of_scope(
       const task_cloud_sync_state_t *sync_state)
 {
-   const struct string_list *dirlist = sync_state->dirlist;
+   const struct tcs_root *dirlist = sync_state->dirlist;
    const file_list_t        *server  = sync_state->server_manifest;
    size_t                    count   = 0;
    size_t                    i;
@@ -766,7 +754,7 @@ static size_t task_cloud_sync_count_out_of_scope(
 static void task_cloud_sync_build_current_manifest(
       task_cloud_sync_state_t *sync_state, nbio_budget_t *b)
 {
-   struct string_list *dirlist = sync_state->dirlist;
+   struct tcs_root *dirlist = sync_state->dirlist;
 
    if (!dirlist)
    {
@@ -796,13 +784,11 @@ static void task_cloud_sync_build_current_manifest(
             sync_state->walk_root_idx++;
          continue;
       }
-      if (sync_state->walk_root_idx >= dirlist->size)
+      if (!dirlist[sync_state->walk_root_idx].name)
          break;
 
-      /* The userdata of the elements is actually the full path to the directory, while data is the name of the folder itself */
-      /* The paths iterated here are not portable, because they are still used for iterating later on */
       strlcpy(CS_WALK_ROOT(sync_state),
-            (const char*)dirlist->elems[sync_state->walk_root_idx].userdata,
+            dirlist[sync_state->walk_root_idx].path,
             PATH_MAX_LENGTH);
       fill_pathname_slash(CS_WALK_ROOT(sync_state), PATH_MAX_LENGTH);
       strlcpy(CS_WALK_PATH(sync_state), CS_WALK_ROOT(sync_state), PATH_MAX_LENGTH);
@@ -823,7 +809,7 @@ static void task_cloud_sync_build_current_manifest(
          return;
       }
    }
-   if (sync_state->walk_depth || sync_state->walk_root_idx < dirlist->size)
+   if (sync_state->walk_depth || dirlist[sync_state->walk_root_idx].name)
       return;
 
    task_cloud_sync_walk_free(sync_state);
@@ -1490,7 +1476,7 @@ static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_stat
 {
    size_t                         i, cap, _len;
    const char                    *dir         = NULL;
-   struct string_list            *dirlist     = sync_state->dirlist;
+   struct tcs_root            *dirlist     = sync_state->dirlist;
    struct item_file              *server_file = &sync_state->server_manifest->list[sync_state->server_idx];
    const char                    *key         = CS_FILE_KEY(server_file);
    /* The key from the server file is in "portable" format, use '/'.
@@ -1529,11 +1515,11 @@ static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_stat
    }
    RARCH_LOG(CSPFX "Fetching %s.\n", key);
 
-   for (i = 0; dirlist && i < dirlist->size; i++)
+   for (i = 0; dirlist && dirlist[i].name; i++)
    {
-      if (string_starts_with(key, dirlist->elems[i].data))
+      if (string_starts_with(key, dirlist[i].name))
       {
-         dir = (const char*)dirlist->elems[i].userdata;
+         dir = dirlist[i].path;
          break;
       }
    }
@@ -1849,7 +1835,7 @@ static void task_cloud_sync_delete_server_file(task_cloud_sync_state_t *sync_sta
 
 static void task_cloud_sync_maybe_ignore(task_cloud_sync_state_t *sync_state)
 {
-   struct string_list *dirlist = sync_state->dirlist;
+   struct tcs_root *dirlist = sync_state->dirlist;
    bool found;
 
    if (!dirlist)
@@ -2452,10 +2438,7 @@ static void task_cloud_sync_cleanup(retro_task_t *task)
       file_list_free(sync_state->updated_server_manifest);
    if (sync_state->updated_local_manifest)
       file_list_free(sync_state->updated_local_manifest);
-   /* string_list_free() releases elems[i].userdata as well as
-    * elems[i].data, so the strdup'd directories go with it. */
-   if (sync_state->dirlist)
-      string_list_free(sync_state->dirlist);
+   free(sync_state->dirlist);
    task_cloud_sync_walk_free(sync_state);
    if (sync_state->hash_cur.file)
       filestream_close(sync_state->hash_cur.file);
@@ -2553,7 +2536,7 @@ static bool task_push_cloud_sync_with_mode(int conflict_resolution,
 
    if (!(task = task_init()))
    {
-      string_list_free(sync_state->dirlist);
+      free(sync_state->dirlist);
       free(sync_state);
       return false;
    }
