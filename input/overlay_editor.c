@@ -1435,7 +1435,7 @@ bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, in
    };
    char key[64];
    float x, y, w, h;
-   float step = delta < 0 ? -0.005f : 0.005f;
+   float step = delta < 0 ? -OVERLAY_EDITOR_ADJUST_STEP : OVERLAY_EDITOR_ADJUST_STEP;
    unsigned i;
    if (!editor_doc || editor_saving)
       return false;

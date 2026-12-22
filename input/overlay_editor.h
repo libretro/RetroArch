@@ -34,6 +34,7 @@ bool overlay_editor_bounds(unsigned index, bool visual, float *cx, float *cy,
 bool overlay_editor_hitbox(unsigned index, float *cx, float *cy, float *half_w, float *half_h);
 void overlay_editor_animation(unsigned index, unsigned *trigger, unsigned *ms, float *scale, float *opacity);
 bool overlay_editor_save_copy(void);
+#define OVERLAY_EDITOR_ADJUST_STEP 0.005f
 bool overlay_editor_move_selection(const bool *selected, unsigned count, float dx, float dy);
 bool overlay_editor_place(unsigned index, float cx, float cy);
 bool overlay_editor_resize(unsigned index, float half_w, float half_h);

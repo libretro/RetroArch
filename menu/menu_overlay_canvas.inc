@@ -732,10 +732,21 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas_unmark(overlay_canvas.bank);
       *overlay_canvas.selection = (i + 1) % n;
    }
-   else if (!overlay_canvas.bank->empty_box && (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT))
-      overlay_editor_adjust(i, OVERLAY_EDIT_X, action == MENU_ACTION_RIGHT ? 1 : -1);
-   else if (!overlay_canvas.bank->empty_box && (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN))
-      overlay_editor_adjust(i, OVERLAY_EDIT_Y, action == MENU_ACTION_DOWN ? 1 : -1);
+   else if (!overlay_canvas.bank->empty_box &&
+         (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT ||
+          action == MENU_ACTION_UP   || action == MENU_ACTION_DOWN))
+   {
+      bool horizontal = action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT;
+      int delta = (action == MENU_ACTION_LEFT || action == MENU_ACTION_UP) ? -1 : 1;
+      if (overlay_canvas.bank->marked_count > 1)
+      {
+         float step = delta * OVERLAY_EDITOR_ADJUST_STEP;
+         overlay_editor_move_selection(overlay_canvas.bank->marked, n,
+               horizontal ? step : 0, horizontal ? 0 : step);
+      }
+      else
+         overlay_editor_adjust(i, horizontal ? OVERLAY_EDIT_X : OVERLAY_EDIT_Y, delta);
+   }
    overlay_canvas_resize_preview(&view, menu_st->driver_ctx->set_texture != NULL);
    overlay_canvas_publish();
 }

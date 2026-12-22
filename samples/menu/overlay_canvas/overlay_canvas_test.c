@@ -349,6 +349,9 @@ static void check_marquee_move(bool reverse)
    point(&menu, dims, 210, 90, false, MENU_ACTION_NOOP);
    assert(fabs(group_x[3] - 0.35f) < 0.002f && fabs(group_x[4] - 0.45f) < 0.002f);
    assert(fabs(group_x[0] - 0.25f) < 0.002f);
+   point(&menu, dims, 210, 90, false, MENU_ACTION_LEFT);
+   assert(fabs(group_x[3] - 0.345f) < 0.002f && fabs(group_x[4] - 0.445f) < 0.002f);
+   assert(fabs(group_x[0] - 0.25f) < 0.002f);
    point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
    overlay_canvas_free();
    marquee_fixture = false;

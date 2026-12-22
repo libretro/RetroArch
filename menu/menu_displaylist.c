@@ -550,7 +550,7 @@ static VIDEO_NOINLINE char *overlay_editor_pair(menu_rows_t *list,
    return pair;
 }
 
-static unsigned overlay_editor_list(menu_rows_t *list)
+static unsigned overlay_editor_list(menu_rows_t *list, bool show_advanced)
 {
    static const enum msg_hash_enums labels[] = {
       MSG_OVERLAY_EDIT_PAGE, MSG_OVERLAY_EDIT_CONTROL, MSG_OVERLAY_EDIT_X,
@@ -586,10 +586,15 @@ static unsigned overlay_editor_list(menu_rows_t *list)
       char value[64], text[256];
       size_t len = 0;
       char *stored = NULL;
-      const char *name = msg_hash_to_str(labels[row]);
+      const char *name;
       const char *formatted = "";
       if (!opened && row != EDIT_RESET)
          continue;
+      /* The canvas handles everyday layout edits. Preset authoring
+       * properties follow the frontend's advanced settings preference. */
+      if (!show_advanced && row >= EDIT_SHAPE && row < EDIT_SAVE && row != EDIT_BINDING)
+         continue;
+      name = msg_hash_to_str(labels[row]);
       if (row == EDIT_PAGE)
          formatted = overlay_editor_page_name();
       else if (row == EDIT_CONTROL)
@@ -15962,7 +15967,7 @@ unsigned menu_displaylist_build_list(
          }
          break;
       case DISPLAYLIST_OVERLAY_EDITOR_LIST:
-         count += overlay_editor_list(list);
+         count += overlay_editor_list(list, settings->bools.menu_show_advanced_settings);
          break;
       case DISPLAYLIST_OVERLAY_MOUSE_SETTINGS_LIST:
          {
