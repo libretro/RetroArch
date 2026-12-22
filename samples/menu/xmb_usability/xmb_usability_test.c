@@ -1503,6 +1503,54 @@ static void xmb_test_options_proportions(void)
          "forced PS3 on compact screens retains readable captions and bounded touch rows");
 }
 
+static void xmb_test_options_parent_text_focus(void)
+{
+   static xmb_handle_t state;
+   xmb_context_row_t row;
+   video_frame_info_t video;
+   math_matrix_4x4 matrix;
+   unsigned mode, step;
+   memset(&state, 0, sizeof(state));
+   memset(&row, 0, sizeof(row));
+   memset(&video, 0, sizeof(video));
+   video.dims = VIDEO_SCALE_PACK(1280, 720);
+   state.alpha = 0.8f;
+   state.font_size = 24;
+   state.icon_size = 64;
+   state.icon_spacing_horizontal = 128;
+   state.icon_spacing_vertical = 40;
+   state.margins_screen_top = 200;
+   state.context_active = true;
+   state.context_depth = 1;
+   state.context_rows = &row;
+   state.context_count = 1;
+   state.active_item_factor = 1;
+   row.label = "Options parent title";
+   row.sublabel = row.db_name = "";
+   row.type = FILE_TYPE_PLAIN;
+   expected_caption = row.label;
+   for (mode = 0; mode < 4; mode++)
+   {
+      state.use_ps3_layout = mode < 2;
+      state.context_selection = mode % 2;
+      for (step = 0; step <= 20; step++)
+      {
+         float progress = (step <= 10 ? step : 20 - step) * 0.1f;
+         float expected = state.alpha * (mode % 2 ? 0.75f - 0.30f * progress : 1);
+         state.context_progress = progress;
+         state.context_closing = step > 10;
+         if (state.use_ps3_layout)
+            expected *= 1.0f - 0.55f * progress;
+         caption_draws = 0;
+         xmb_draw_context_parent(&state, &video, false, NULL, disp_get_ptr(), &matrix);
+         CHECK(caption_draws == 1u && caption_borrowed
+               && fabsf(caption_alpha - expected) < 0.0001f,
+               "Options takes PS3 parent text focus continuously and preserves PSP opacity");
+      }
+   }
+   expected_caption = NULL;
+}
+
 static void xmb_test_category_caption_visibility(void)
 {
    static xmb_handle_t state;
@@ -4928,6 +4976,7 @@ int main(int argc, char **argv)
    xmb_test_status_options();
    xmb_test_options_proportions();
    xmb_test_category_caption_visibility();
+   xmb_test_options_parent_text_focus();
    xmb_test_context_icons(xmb);
    xmb_test_context(xmb);
    xmb_test_selection_motion();

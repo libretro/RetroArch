@@ -8506,6 +8506,9 @@ static void xmb_draw_context_parent(xmb_handle_t *xmb,
       float y = xmb_item_y(xmb, i, xmb->context_selection) + xmb->margins_screen_top;
       float alpha = xmb->alpha * (i == xmb->context_selection
             ? 1.0f : 0.75f - 0.30f * xmb->context_progress);
+      /* Options owns text focus; retain the icon's anchor brightness. */
+      float text_alpha = alpha * (xmb->use_ps3_layout
+            ? 1.0f - 0.55f * MAX(0.0f, MIN(1.0f, xmb->context_progress)) : 1.0f);
       float width = MAX(0.0f, layout.x - label_x - xmb->font_size);
       bool show_sublabel = i == xmb->context_selection
             && (video_info->menu.flags & VIDEO_MENU_FLAG_SHOW_SUBLABELS)
@@ -8527,10 +8530,10 @@ static void xmb_draw_context_parent(xmb_handle_t *xmb,
                color, xmb->shadow_offset, matrix);
       xmb_draw_fitted_label(xmb, video_info, shadows, row->label,
             label_x, y + (show_sublabel ? -xmb->margins_label_top : xmb->margins_label_top),
-            width, 1.0f, alpha, false, false, NULL);
+            width, 1.0f, text_alpha, false, false, NULL);
       if (show_sublabel && width > 0)
          xmb_draw_context_sublabel(xmb, video_info, shadows, row->sublabel,
-               y, width, alpha, show_icons);
+               y, width, text_alpha, show_icons);
    }
 }
 
