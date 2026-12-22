@@ -541,6 +541,7 @@ typedef struct rarch_setting_info
    struct screen_setting_labels *screen_labels;
    struct player_index_span *players;
    struct screen_index *screens;
+   unsigned reserved; /* Trailing slots holding lookup keys during indexing. */
 } rarch_setting_info_t;
 
 /* SETTINGS LIST */
@@ -1202,17 +1203,21 @@ static VIDEO_NOINLINE void setting_allow_input(rarch_setting_t *setting)
    setting->actions = settings_actions_intern(&actions);
 }
 
-static bool SETTINGS_LIST_APPEND_internal(
+static VIDEO_NOINLINE bool SETTINGS_LIST_APPEND_internal(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info)
 {
-   unsigned new_size              = list_info->size * 2;
+   unsigned reserved              = list_info->reserved;
+   unsigned new_size              = (list_info->size + reserved) * 2;
    rarch_setting_t *list_settings = (rarch_setting_t*)
       realloc(*list, sizeof(rarch_setting_t) * new_size);
 
    if (!list_settings)
       return false;
-   list_info->size                = new_size;
+   if (reserved)
+      memmove(list_settings + new_size - reserved,
+            list_settings + list_info->size, reserved * sizeof(*list_settings));
+   list_info->size                = new_size - reserved;
    *list                          = list_settings;
 
    return true;
@@ -11464,7 +11469,8 @@ static rarch_setting_t *settings_lazy_learn(const settings_lazy_key_t *keys,
       counts[i] = settings_lazy_offsets[i];
    }
 
-   for (i = 0; i < count; i++)
+   /* Keys grow backwards. Visit the earliest registration first. */
+   for (i = count; i-- > 0; )
    {
       unsigned slot = keys[i].id - first;
       unsigned k = keys[i].builder;
@@ -23147,34 +23153,35 @@ static uint32_t settings_numbered_hash(const char *format, const char *number)
    return settings_lazy_hash_tail(h, format);
 }
 
-static unsigned settings_index_screens(settings_lazy_key_t *keys,
+static settings_lazy_key_t *settings_index_screens(settings_lazy_key_t *keys,
       unsigned k, const struct screen_index_run *run)
 {
-   unsigned screen, r, count = 0;
+   unsigned screen, r;
    for (screen = 0; screen < run->screens; screen++)
    {
       char number[16];
       setting_number_digits(number, sizeof(number), screen + 1);
       for (r = 0; r < run->count; r++)
       {
-         settings_lazy_key_t *key = &keys[count++];
+         settings_lazy_key_t *key = --keys;
          key->id = run->rows[r].row + screen;
          key->builder = (uint8_t)k;
          key->named = true;
          key->hash = settings_numbered_hash(run->rows[r].name, number);
       }
    }
-   return count;
+   return keys;
 }
 
 /* Hash pN_ and the map's static base as a single name. The hash consumes
  * pairs of bytes, so an odd prefix shares a pair with the first byte
  * of the nonempty base. */
-static unsigned settings_index_binds(settings_lazy_key_t *keys,
-      unsigned k, unsigned user, const char *number, bool hide_unbound)
+static settings_lazy_key_t *settings_index_binds(settings_lazy_key_t *keys,
+      unsigned k, unsigned user, const char *number, bool hide_unbound,
+      unsigned *total)
 {
    const rarch_system_info_t *sys = &runloop_state_get_ptr()->system;
-   unsigned j, count = 0;
+   unsigned j;
    uint32_t h = 5381u * 2654435761u + (('p' << 8) | (uint8_t)*number++);
    bool odd;
 
@@ -23194,34 +23201,35 @@ static unsigned settings_index_binds(settings_lazy_key_t *keys,
       settings_lazy_key_t *key;
       if (hide_unbound && i < RARCH_LIGHTGUN_BIND_LIST_END
             && string_is_empty(sys->input_desc_btn[user][i]))
+      {
+         (*total)--;
          continue;
+      }
       if (odd)
          hash = hash * 2654435761u + (('_' << 8) | (uint8_t)*base++);
-      key = &keys[count++];
+      key = --keys;
       key->hash = settings_lazy_hash_tail(hash, base);
       key->named = true;
       key->id = MSG_UNKNOWN;
       key->builder = (uint8_t)k;
    }
-   return count;
+   return keys;
 }
 
-static unsigned settings_index_players(settings_lazy_key_t *keys, unsigned k,
+static settings_lazy_key_t *settings_index_players(settings_lazy_key_t *keys, unsigned k,
       const settings_t *settings, const rarch_setting_t *rows, int span,
       unsigned *total)
 {
-   unsigned count = 0;
    unsigned user;
    bool hide = settings->bools.input_descriptor_hide_unbound
          && settings->bools.input_descriptor_label_show
          && core_has_set_input_descriptor();
    for (user = 0; user < MAX_USERS; user++)
    {
-      unsigned added;
       int j;
       char number[sizeof(((struct player_setting_labels*)0)->number)];
       setting_number_digits(number, sizeof(number), user + 1);
-      settings_lazy_key_init(&keys[count++], k, MSG_UNKNOWN,
+      settings_lazy_key_init(--keys, k, MSG_UNKNOWN,
             msg_hash_to_str((enum msg_hash_enums)
                (MENU_ENUM_LABEL_INPUT_USER_1_BINDS + user)));
       for (j = 1; j < span; j++)
@@ -23230,46 +23238,37 @@ static unsigned settings_index_players(settings_lazy_key_t *keys, unsigned k,
          settings_lazy_key_t *key;
          if (item->type > ST_GROUP)
             continue;
-         key = &keys[count++];
+         key = --keys;
          key->id = item->enum_idx ? item->enum_idx + user : MSG_UNKNOWN;
          key->builder = (uint8_t)k;
          key->named = item->name != NULL;
          if (key->named)
             key->hash = settings_numbered_hash(item->name, number);
       }
-      added = settings_index_binds(keys + count, k, user, number, hide);
-      count += added;
-      *total -= RARCH_FIRST_META_KEY - added;
+      keys = settings_index_binds(keys, k, user, number, hide, total);
    }
-   return count;
+   return keys;
 }
 #endif
 
 static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
 {
-   rarch_setting_info_t info = {0, 32, NULL, NULL, NULL};
+   rarch_setting_info_t info = {0, 160, NULL, NULL, NULL, 0};
    settings_t *settings = config_get_ptr();
    settings_lazy_key_t *keys = NULL;
-   unsigned capacity = 0, count = 0, total = 0;
-   unsigned k, peak = 0;
+   unsigned count = 0, total = 0;
+   unsigned k, peak = settings_lazy_peak;
    rarch_setting_t *token = NULL;
 #ifndef RETROARCH_VALIDATION_DUMPS
    struct player_index_span players;
    struct screen_index screens = {0};
 #endif
 
-   /* Bounds include the deferred bindings. Size scratch rows from
-    * the number actually built instead. */
-   if (settings_lazy_nbuilders)
-   {
-      if (settings_lazy_peak > 32)
-         info.size = settings_lazy_peak;
-      capacity = settings_lazy_bounds[settings_lazy_nbuilders - 1];
-      if (capacity)
-         keys = (settings_lazy_key_t*)malloc(capacity * sizeof(*keys));
-      if (!keys)
-         capacity = 0;
-   }
+   /* Rows grow from the front and compact keys from the back. Reuse
+    * the peak of their combined live storage on subsequent builds.
+    * Start with room for a typical main menu and its deferred keys. */
+   if (settings_lazy_peak > 32)
+      info.size = settings_lazy_peak;
    *list = (rarch_setting_t*)malloc(info.size * sizeof(**list));
    if (!*list && info.size > 32)
    {
@@ -23282,6 +23281,7 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
    for (k = 0; k < ARRAY_SIZE(settings_build_registry); k++)
    {
       int i = info.index;
+      settings_lazy_key_t *end;
       unsigned rows;
 #ifndef RETROARCH_VALIDATION_DUMPS
       const settings_build_entry_t *group = &settings_build_registry[k];
@@ -23299,8 +23299,6 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
       {
          setting_append_list(settings, k, list, &info, MENU_ENUM_LABEL_MAIN_MENU_STR);
          rows = info.index - i;
-         if (rows > peak)
-            peak = rows;
 #ifndef RETROARCH_VALIDATION_DUMPS
          if (info.screens)
             rows += screens.total;
@@ -23311,30 +23309,40 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
       }
       total += rows;
 
-      if (count + rows > capacity)
+      /* Leave the active builder intact until all its names have been
+       * hashed. Reserve one key per possible row, including deferred ones. */
       {
-         settings_lazy_key_t *grown;
-         capacity = total * 2;
-         grown = (settings_lazy_key_t*)realloc(keys, capacity * sizeof(*keys));
-         if (!grown)
-         {
-            menu_setting_free_rows(*list, *list + info.index);
-            goto error;
-         }
-         keys = grown;
+         unsigned slots = ((count + rows) * sizeof(*keys) + sizeof(**list) - 1)
+               / sizeof(**list);
+         /* Leave one row for the validation list terminator. */
+         unsigned needed = info.index + slots + 1;
+         if (needed > peak)
+            peak = needed;
+         while (needed > info.size + info.reserved)
+            if (!SETTINGS_LIST_APPEND_internal(list, &info))
+            {
+               menu_setting_free_rows(*list, *list + info.index);
+               goto error;
+            }
+         info.size += info.reserved;
+         end = (settings_lazy_key_t*)(*list + info.size);
+         keys = end - count;
+         info.reserved = slots;
+         info.size -= slots;
       }
 #ifndef RETROARCH_VALIDATION_DUMPS
       if (!group->build)
       {
          unsigned j;
-         settings_lazy_bounds[k] = (uint16_t)total;
-         settings_lazy_key_init(&keys[count++], k, group->idx_label,
+         settings_lazy_key_init(--keys, k, group->idx_label,
                msg_hash_to_str((enum msg_hash_enums)group->value_label));
          for (j = 0; j < group->count; j++)
          {
             enum msg_hash_enums id = (enum msg_hash_enums)group->rows[j].name_enum;
-            settings_lazy_key_init(&keys[count++], k, id, msg_hash_to_str(id));
+            settings_lazy_key_init(--keys, k, id, msg_hash_to_str(id));
          }
+         count = (unsigned)(end - keys);
+         settings_lazy_bounds[k] = (uint16_t)total;
          continue;
       }
 #endif
@@ -23344,17 +23352,17 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
 #ifndef RETROARCH_VALIDATION_DUMPS
          /* Display and window runs can share an insertion point. */
          while (info.screens && run < screens.count && i == screens.runs[run].at)
-            count += settings_index_screens(keys + count, k, &screens.runs[run++]);
+            keys = settings_index_screens(keys, k, &screens.runs[run++]);
          if (info.players && i == players.start)
          {
-            count += settings_index_players(keys + count, k, settings, row,
+            keys = settings_index_players(keys, k, settings, row,
                   players.end - players.start, &total);
             i = players.end - 1;
             continue;
          }
 #endif
          if (row->type <= ST_GROUP)
-            settings_lazy_key_init(&keys[count++], k, row->enum_idx, row->name);
+            settings_lazy_key_init(--keys, k, row->enum_idx, row->name);
       }
 #ifndef RETROARCH_VALIDATION_DUMPS
       /* Names may share a block. Release only after the entire group
@@ -23362,19 +23370,12 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
       menu_setting_free_rows(*list, *list + info.index);
       info.index = 0;
 #endif
+      count = (unsigned)(end - keys);
       settings_lazy_bounds[k] = (uint16_t)total;
    }
-#ifdef RETROARCH_VALIDATION_DUMPS
-   if (info.index == info.size && !SETTINGS_LIST_APPEND_internal(list, &info))
-   {
-      menu_setting_free_rows(*list, *list + info.index);
-      goto error;
-   }
-#endif
    settings_lazy_nbuilders = (unsigned)ARRAY_SIZE(settings_build_registry);
    settings_lazy_peak = peak;
    token = settings_lazy_learn(keys, count);
-   free(keys);
 #ifdef RETROARCH_VALIDATION_DUMPS
    {
       rarch_setting_t *full = *list;
@@ -23387,7 +23388,6 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
    return token;
 
 error:
-   free(keys);
    free(*list);
    *list = NULL;
    return NULL;
