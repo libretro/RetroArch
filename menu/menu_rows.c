@@ -86,7 +86,9 @@ struct menu_string_store
 {
    menu_string_store_block_t *head;
    struct menu_string_store *source;
-   const menu_string_store_block_t *source_hint;
+   /* Cache a source block while borrowing, otherwise a local block used
+    * by the row being cleared. Only the list owner updates this hint. */
+   const menu_string_store_block_t *block_hint;
    uintptr_t source_lo, source_hi;
    char *shared_label;
    size_t block_size;   /* of the next block: doubles up to the max */
@@ -180,7 +182,7 @@ static void menu_string_store_rewind(struct menu_string_store *strings)
    }
    menu_string_store_release(strings->source);
    strings->source = NULL;
-   strings->source_hint = NULL;
+   strings->block_hint = NULL;
    strings->shared_label = NULL;
    strings->head = keep;
    if (keep)
@@ -212,7 +214,7 @@ struct menu_string_store *menu_string_store_new(size_t block_size)
    first->used = 0;
    first->size = initial;
    strings->source = NULL;
-   strings->source_hint = NULL;
+   strings->block_hint = NULL;
    strings->shared_label = NULL;
    strings->head       = first;
    strings->block_size = block_size;
@@ -242,18 +244,21 @@ char *menu_string_store_dup_len(struct menu_string_store *strings,
    return out;
 }
 
-static bool menu_string_store_contains(const struct menu_string_store *strings,
-      const char *s)
+static const menu_string_store_block_t *menu_string_store_find_block(
+      const struct menu_string_store *strings, const char *s)
 {
    const menu_string_store_block_t *block;
    uintptr_t p = (uintptr_t)s;
-   /* Database rows can all point to the same label in an older block. */
-   if (s == strings->shared_label)
-      return true;
    for (block = strings->head; block; block = block->next)
       if (p - (uintptr_t)MENU_STRING_STORE_DATA(block) < block->size)
-         return true;
-   return false;
+         return block;
+   return NULL;
+}
+
+static bool menu_string_store_contains(const struct menu_string_store *strings,
+      const char *s)
+{
+   return s == strings->shared_label || menu_string_store_find_block(strings, s);
 }
 
 bool menu_string_store_has(const struct menu_string_store *strings,
@@ -270,20 +275,17 @@ bool menu_string_store_has(const struct menu_string_store *strings,
  * the same source block, even on a playlist with many blocks. */
 static bool menu_rows_borrowed(struct menu_string_store *strings, const char *s)
 {
-   const menu_string_store_block_t *block = strings->source_hint;
+   const menu_string_store_block_t *block = strings->block_hint;
    uintptr_t p = (uintptr_t)s;
    if (block && p - (uintptr_t)MENU_STRING_STORE_DATA(block) < block->size)
       return true;
    /* Reject generated titles outside the source range without a block walk. */
    if (p < strings->source_lo || p >= strings->source_hi)
       return false;
-   for (block = strings->source->head; block; block = block->next)
-      if (p - (uintptr_t)MENU_STRING_STORE_DATA(block) < block->size)
-      {
-         strings->source_hint = block;
-         return true;
-      }
-   return false;
+   block = menu_string_store_find_block(strings->source, s);
+   if (block)
+      strings->block_hint = block;
+   return block != NULL;
 }
 
 void menu_string_store_retain(struct menu_string_store *strings)
@@ -339,6 +341,7 @@ bool menu_rows_borrow_strings(menu_rows_t *list, struct menu_string_store *sourc
          || retro_atomic_load_acquire_int(&strings->refs) != 1)
       return false;
    menu_string_store_retain(source);
+   strings->block_hint = NULL;
    strings->source = source;
    strings->source_lo = (uintptr_t)-1;
    strings->source_hi = 0;
@@ -394,8 +397,18 @@ static char *menu_rows_strdup(const menu_rows_t *list, const char *s)
 static bool menu_string_store_keeps(struct menu_string_store *strings,
       const char *s)
 {
-   return (strings->source && menu_rows_borrowed(strings, s))
-         || menu_string_store_contains(strings, s);
+   const menu_string_store_block_t *block;
+   if (strings->source)
+      return menu_rows_borrowed(strings, s) || menu_string_store_contains(strings, s);
+   if (s == strings->shared_label)
+      return true;
+   block = strings->block_hint;
+   if (block && (uintptr_t)s - (uintptr_t)MENU_STRING_STORE_DATA(block) < block->size)
+      return true;
+   block = menu_string_store_find_block(strings, s);
+   if (block)
+      strings->block_hint = block;
+   return block != NULL;
 }
 
 static INLINE void menu_rows_strfree(const menu_rows_t *list, char *s)
