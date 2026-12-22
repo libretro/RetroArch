@@ -294,7 +294,8 @@ typedef struct content_file_list
 
 typedef struct content_state
 {
-   char *pending_subsystem_roms[RARCH_MAX_SUBSYSTEM_ROMS];
+   struct subsystem_content_path_block *pending_path_block;
+   char *pending_subsystem_content_paths[RARCH_MAX_SUBSYSTEM_ROMS];
 
    content_file_override_t *content_override_list;
    size_t content_override_count;

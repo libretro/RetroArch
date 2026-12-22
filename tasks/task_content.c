@@ -3614,7 +3614,7 @@ static void content_load_parked_run(void *ud)
       d->owners++;
       content_pending_subsystem_park = d;
       for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
-         p_content->pending_subsystem_roms[i] = d->subsystem_roms[i];
+         p_content->pending_subsystem_content_paths[i] = d->subsystem_roms[i];
       p_content->flags |= CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT;
    }
    runloop_set_current_core_type(CORE_TYPE_PLAIN, true);
@@ -3708,7 +3708,7 @@ static struct content_load_parked *content_load_parked_new(
                p_content->companion_ui_crc32,
                p_content->pending_subsystem_ident,
                (p_content->flags & CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT)
-                     ? p_content->pending_subsystem_roms : NULL)))
+                     ? p_content->pending_subsystem_content_paths : NULL)))
       return NULL;
    /* A menu load again: no startup argv */
    d->info.environ_get   = job->info.environ_get;
@@ -5955,26 +5955,30 @@ uint8_t content_get_flags(void)
    return p_content->flags;
 }
 
-/* Clears the pending subsystem rom buffer*/
+/* Appending a path must keep paths already lent to a caller valid. */
+struct subsystem_content_path_block
+{
+   struct subsystem_content_path_block *previous;
+   size_t used;
+   size_t capacity;
+};
+
+/* Clear the pending subsystem content paths. */
 void content_clear_subsystem(void)
 {
-   size_t i;
-   content_state_t  *p_content          = content_state_get_ptr();
+   content_state_t *p_content = content_state_get_ptr();
+   struct subsystem_content_path_block *block = p_content->pending_path_block;
 
    p_content->pending_subsystem_rom_id  = 0;
    p_content->flags                    &= ~CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT;
-
-   for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
+   memset(p_content->pending_subsystem_content_paths, 0,
+         sizeof(p_content->pending_subsystem_content_paths));
+   p_content->pending_path_block = NULL;
+   while (block)
    {
-      if (p_content->pending_subsystem_roms[i])
-      {
-#ifdef HAVE_CORE_LOAD_CHECK
-         if (!content_pending_subsystem_park ||
-               p_content->pending_subsystem_roms[i] != content_pending_subsystem_park->subsystem_roms[i])
-#endif
-            free(p_content->pending_subsystem_roms[i]);
-         p_content->pending_subsystem_roms[i] = NULL;
-      }
+      struct subsystem_content_path_block *previous = block->previous;
+      free(block);
+      block = previous;
    }
 #ifdef HAVE_CORE_LOAD_CHECK
    if (content_pending_subsystem_park)
@@ -6061,37 +6065,58 @@ size_t content_get_subsystem_friendly_name(const char* subsystem_name, char *s, 
    return 0;
 }
 
-/* Add a rom to the subsystem ROM buffer */
+/* Append a pending subsystem content path. */
 void content_add_subsystem(const char* path)
 {
    content_state_t *p_content = content_state_get_ptr();
+   struct subsystem_content_path_block *block = p_content->pending_path_block;
+   unsigned index = p_content->pending_subsystem_rom_id;
    size_t len;
-   char *rom_buf              = NULL;
+   char *rom_buf;
 
-   if (p_content->pending_subsystem_rom_id >= RARCH_MAX_SUBSYSTEM_ROMS)
+   if (index >= RARCH_MAX_SUBSYSTEM_ROMS)
    {
-      RARCH_ERR("[Subsystem] Cannot add ROM - maximum subsystem ROM count reached.\n");
+      RARCH_ERR("[Subsystem] Cannot add content - maximum subsystem content count reached.\n");
       return;
    }
 
    len = strlen(path);
    if (len >= PATH_MAX_LENGTH)
       len = PATH_MAX_LENGTH - 1;
-   if (!(rom_buf = (char*)malloc(len + 1)))
+   if (!block || block->capacity - block->used < len + 1)
    {
-      RARCH_ERR("[Subsystem] Failed to allocate memory for subsystem ROM path.\n");
-      return;
+      /* Reserve for the expected slots at the current path length. */
+      unsigned slots = 1;
+      size_t capacity;
+      if (p_content->pending_subsystem_rom_num > (int)index)
+      {
+         unsigned total = (unsigned)p_content->pending_subsystem_rom_num;
+         slots = (total > RARCH_MAX_SUBSYSTEM_ROMS
+               ? RARCH_MAX_SUBSYSTEM_ROMS : total) - index;
+      }
+      capacity = slots * (len + 1);
+      block = (struct subsystem_content_path_block*)malloc(sizeof(*block) + capacity);
+      if (!block)
+      {
+         RARCH_ERR("[Subsystem] Failed to allocate pending subsystem content paths.\n");
+         return;
+      }
+      block->previous = p_content->pending_path_block;
+      block->used = 0;
+      block->capacity = capacity;
+      p_content->pending_path_block = block;
    }
-
+   rom_buf = (char*)(block + 1) + block->used;
+   block->used += len + 1;
    memcpy(rom_buf, path, len);
    rom_buf[len] = '\0';
-   p_content->pending_subsystem_roms[p_content->pending_subsystem_rom_id] = rom_buf;
+   p_content->pending_subsystem_content_paths[p_content->pending_subsystem_rom_id] = rom_buf;
    RARCH_LOG("[Subsystem] Subsystem id: %d Subsystem ident:"
          " %s Content ID: %d, Content Path: \"%s\".\n",
          p_content->pending_subsystem_id,
          p_content->pending_subsystem_ident,
          p_content->pending_subsystem_rom_id,
-         p_content->pending_subsystem_roms[
+         p_content->pending_subsystem_content_paths[
          p_content->pending_subsystem_rom_id]);
    p_content->pending_subsystem_rom_id++;
 }
@@ -6114,7 +6139,7 @@ void content_unset_does_not_need_content(void)
 char* content_get_subsystem_rom(unsigned index)
 {
    content_state_t *p_content = content_state_get_ptr();
-   return p_content->pending_subsystem_roms[index];
+   return p_content->pending_subsystem_content_paths[index];
 }
 
 bool content_is_inited(void)
@@ -6167,7 +6192,7 @@ void content_set_subsystem_info(void)
       return;
 
    path_set(RARCH_PATH_SUBSYSTEM, p_content->pending_subsystem_ident);
-   runloop_path_set_special(p_content->pending_subsystem_roms,
+   runloop_path_set_special(p_content->pending_subsystem_content_paths,
          p_content->pending_subsystem_rom_num);
 }
 

@@ -749,13 +749,13 @@ static bool sub_restored(void)
          && string_is_equal(p_content->pending_subsystem_ident, "harness_sub"))
       return p_content->pending_subsystem_rom_num == 3
             && p_content->pending_subsystem_rom_id == 3
-            && p_content->pending_subsystem_roms[0]
-            && same_path(p_content->pending_subsystem_roms[0], sub_game)
-            && p_content->pending_subsystem_roms[1]
-            && !*p_content->pending_subsystem_roms[1]
-            && p_content->pending_subsystem_roms[2]
-            && same_path(p_content->pending_subsystem_roms[2], game)
-            && !p_content->pending_subsystem_roms[3];
+            && p_content->pending_subsystem_content_paths[0]
+            && same_path(p_content->pending_subsystem_content_paths[0], sub_game)
+            && p_content->pending_subsystem_content_paths[1]
+            && !*p_content->pending_subsystem_content_paths[1]
+            && p_content->pending_subsystem_content_paths[2]
+            && same_path(p_content->pending_subsystem_content_paths[2], game)
+            && !p_content->pending_subsystem_content_paths[3];
    return string_is_equal(path_get(RARCH_PATH_SUBSYSTEM), "harness_sub")
          && paths && paths->size == 3
          && same_path(subsystem_path_at(paths, 0), sub_game)
