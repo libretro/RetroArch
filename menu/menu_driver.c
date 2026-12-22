@@ -6514,6 +6514,7 @@ unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index)
 {
    const rarch_setting_t *s;
    const char *p;
+   size_t value_len;
    unsigned count = 0, match = 0;
    if (!menu_setting_is_choice(entry) || !*entry->value)
       return 0;
@@ -6534,20 +6535,22 @@ unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index)
    }
    if (!s || s->type != ST_STRING_OPTIONS || !(p = s->aux.values))
       return 0;
+   value_len = strlen(entry->value);
    for (;;)
    {
-      size_t len = strcspn(p, "|");
+      const char *end = strchr(p, '|');
+      size_t len = end ? (size_t)(end - p) : strlen(p);
       if (!len || ++count > MENU_CHOICE_MAX)
          return 0;
-      if (!strncmp(p, entry->value, len) && !entry->value[len])
+      if (len == value_len && !memcmp(p, entry->value, len))
       {
          if (match)
             return 0;
          match = count;
       }
-      if (!p[len])
+      if (!end)
          break;
-      p += len + 1;
+      p = end + 1;
    }
    if (!match || count < 2)
       return 0;
