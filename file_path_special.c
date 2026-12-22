@@ -23,6 +23,9 @@
 
 #ifdef _WIN32
 #include <direct.h>
+#if !defined(LEGACY_WIN32) && !defined(__WINRT__)
+#include <windows.h>
+#endif
 #else
 #include <unistd.h>
 #endif
@@ -86,9 +89,18 @@ bool fill_pathname_application_data(char *s, size_t len)
 #else
    const wchar_t *appdataW = _wgetenv(L"APPDATA");
 
-   if (appdataW)
+   if (appdataW && *appdataW)
    {
-      char *appdata = utf16_to_utf8_string_alloc(appdataW);
+      int bytes = WideCharToMultiByte(CP_UTF8, 0, appdataW, -1,
+            NULL, 0, NULL, NULL);
+      char *appdata;
+
+      if (bytes && (size_t)bytes <= len)
+         return WideCharToMultiByte(CP_UTF8, 0, appdataW, -1,
+               s, bytes, NULL, NULL) != 0;
+
+      /* Keep strlcpy truncation and the legacy code page fallback. */
+      appdata = utf16_to_utf8_string_alloc(appdataW);
 
       if (appdata)
       {
