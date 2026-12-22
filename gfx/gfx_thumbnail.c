@@ -3573,7 +3573,7 @@ void gfx_thumbnail_request_file_ex(
    if (gfx_thumbnail_try_video_open(thumbnail, file_path,
             image_texture_get_type_len(file_path, path_len), allow_music ? &audio_only : NULL))
       return;
-#ifdef HAVE_AUDIOMIXER
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
    if (audio_only && gfx_thumbnail_request_music_file(file_path, thumbnail))
       return;
 #endif
