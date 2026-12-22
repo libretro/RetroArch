@@ -14762,6 +14762,28 @@ static const setting_desc_fn_t setting_desc_handlers[] = {
 #undef SDX
 };
 
+/* During indexing the video builder can borrow descriptor tables
+ * alongside numbered screen runs. A zero screen count denotes a
+ * plain descriptor table. Both kinds retain their insertion order. */
+struct screen_index_run
+{
+   union
+   {
+      const struct screen_setting_desc *rows;
+      const setting_desc_t *desc;
+   } data;
+   unsigned count;
+   unsigned screens;
+   int at;
+};
+
+struct screen_index
+{
+   struct screen_index_run runs[16];
+   unsigned count;
+   unsigned total;
+};
+
 static void settings_list_add_desc(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
@@ -14773,6 +14795,23 @@ static void settings_list_add_desc(
       const char *parent_group)
 {
    unsigned i;
+
+   /* Leave three slots for HDR, screen controls and desktop windows.
+    * Small tables and overflow use the normal row builder. */
+   if (list_info->screens && count >= 3)
+   {
+      struct screen_index *index = list_info->screens;
+      if (index->count < ARRAY_SIZE(index->runs) - 3)
+      {
+         struct screen_index_run *run = &index->runs[index->count++];
+         run->data.desc = desc;
+         run->count     = count;
+         run->screens   = 0;
+         run->at        = list_info->index;
+         index->total  += count;
+         return;
+      }
+   }
 
    for (i = 0; i < count; i++)
    {
@@ -18359,33 +18398,16 @@ struct screen_setting_desc
    enum msg_hash_enums label;
 };
 
-/* The video builder emits up to three numbered runs in list order:
- * HDR displays, screen controls and desktop windows. */
-struct screen_index_run
-{
-   const struct screen_setting_desc *rows;
-   unsigned count;
-   unsigned screens;
-   int at;
-};
-
-struct screen_index
-{
-   struct screen_index_run runs[3];
-   unsigned count;
-   unsigned total;
-};
-
 /* Return the number of screens that still require materialized rows. */
 static unsigned settings_screen_count(rarch_setting_info_t *info,
       const struct screen_setting_desc *rows, unsigned count, unsigned screens)
 {
    struct screen_index *index = info->screens;
    struct screen_index_run *run;
-   if (!index || index->count == ARRAY_SIZE(index->runs))
+   if (!screens || !index || index->count == ARRAY_SIZE(index->runs))
       return screens;
    run = &index->runs[index->count++];
-   run->rows = rows;
+   run->data.rows = rows;
    run->count = count;
    run->screens = screens;
    run->at = info->index;
@@ -23176,18 +23198,32 @@ static uint32_t settings_numbered_hash(const char *format, const char *number)
    return settings_lazy_hash_tail(h, format);
 }
 
+static settings_lazy_key_t *settings_index_desc(settings_lazy_key_t *keys,
+      const setting_desc_t *desc, unsigned count)
+{
+   unsigned j;
+   for (j = 0; j < count; j++)
+   {
+      enum msg_hash_enums id = (enum msg_hash_enums)desc[j].name_enum;
+      settings_lazy_key_init(--keys, id, msg_hash_to_str(id));
+   }
+   return keys;
+}
+
 static settings_lazy_key_t *settings_index_screens(settings_lazy_key_t *keys,
       const struct screen_index_run *run)
 {
    unsigned screen, r;
+   if (!run->screens)
+      return settings_index_desc(keys, run->data.desc, run->count);
    for (screen = 0; screen < run->screens; screen++)
    {
       char number[16];
       setting_number_digits(number, sizeof(number), screen + 1);
       for (r = 0; r < run->count; r++)
       {
-         settings_lazy_key_hash(--keys, run->rows[r].row + screen,
-               settings_numbered_hash(run->rows[r].name, number));
+         settings_lazy_key_hash(--keys, run->data.rows[r].row + screen,
+               settings_numbered_hash(run->data.rows[r].name, number));
       }
    }
    return keys;
@@ -23267,7 +23303,7 @@ static settings_lazy_key_t *settings_index_players(settings_lazy_key_t *keys,
 
 static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
 {
-   rarch_setting_info_t info = {0, 144, NULL, NULL, NULL, 0};
+   rarch_setting_info_t info = {0, 120, NULL, NULL, NULL, 0};
    settings_t *settings = config_get_ptr();
    settings_lazy_key_t *keys = NULL;
    unsigned count = 0, total = 0;
@@ -23349,14 +23385,9 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
 #ifndef RETROARCH_VALIDATION_DUMPS
       if (!group->build)
       {
-         unsigned j;
          settings_lazy_key_init(--keys, group->idx_label,
                msg_hash_to_str((enum msg_hash_enums)group->value_label));
-         for (j = 0; j < group->count; j++)
-         {
-            enum msg_hash_enums id = (enum msg_hash_enums)group->rows[j].name_enum;
-            settings_lazy_key_init(--keys, id, msg_hash_to_str(id));
-         }
+         keys = settings_index_desc(keys, group->rows, group->count);
          count = (unsigned)(end - keys);
          bounds[k] = count;
          settings_lazy_bounds[k] = (uint16_t)total;
@@ -23367,7 +23398,7 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
       {
          const rarch_setting_t *row = *list + i;
 #ifndef RETROARCH_VALIDATION_DUMPS
-         /* Display and window runs can share an insertion point. */
+         /* Adjacent deferred runs share an insertion point. */
          while (info.screens && run < screens.count && i == screens.runs[run].at)
             keys = settings_index_screens(keys, &screens.runs[run++]);
          if (info.players && i == players.start)
