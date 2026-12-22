@@ -9470,11 +9470,14 @@ static int menu_displaylist_parse_midi_device_list(menu_rows_t *info_list,
    menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
          menu_displaylist_lend.setting_rows, sizeof(menu_displaylist_lend.setting_rows));
    name = ptr->text;
-   for (i = 0; i < ptr->count; i++, name += strlen(name) + 1)
+   for (i = 0; i < ptr->count; i++)
    {
-      const char *row = *name ? menu_displaylist_lend_copy(&menu_displaylist_setting_lend, name) : "";
+      size_t len = strlen(name);
+      const char *row = len ? menu_displaylist_lend_copy_len(
+            &menu_displaylist_setting_lend, name, len) : "";
       count += menu_entries_append_dropdown(info_list, row, row, MENU_ENUM_LABEL_AUDIO_DEVICE_LIST,
             MENU_SETTING_DROPDOWN_ITEM_AUDIO_DEVICE, 0, i, (int)i == selected);
+      name += len + 1;
    }
    return count;
 }
