@@ -1359,6 +1359,9 @@ int menu_slider_track(const menu_entry_t *entry, int x, int y,
       int width, int radius, float fraction);
 void menu_dropdown_draw(const menu_entry_t *entry, void *ctx, unsigned dims,
       int x, int y, unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect);
+void menu_dropdown_draw_row(const menu_entry_t *entry, void *ctx, unsigned dims,
+      int x, int y, unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect,
+      rarch_setting_t **row);
 void menu_dropdown_swatches(gfx_display_t *disp, void *userdata, unsigned dims,
       int x, int y, unsigned width, unsigned alpha, uint32_t bg, uint32_t panel,
       uint32_t accent, uint32_t text);

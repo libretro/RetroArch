@@ -7289,6 +7289,7 @@ static void rgui_render(void *data, unsigned dims,
    menu_input_t *menu_input       = &menu_st->input_state;
    menu_list_t *menu_list         = menu_st->entries.list;
    menu_rows_t *rows;
+   rarch_setting_t *dropdown_setting = NULL;
    rgui_t *rgui                   = (rgui_t*)data;
    enum gfx_animation_ticker_type
          menu_ticker_type         = (enum gfx_animation_ticker_type)settings->uints.menu_ticker_type;
@@ -8153,8 +8154,9 @@ static void rgui_render(void *data, unsigned dims,
                }
             }
             else
-               menu_dropdown_draw(entry, rgui, p_disp->framebuf_dims,
-                     cx, cy, 1, entry_color, entry_color, rgui_diagram_rect);
+               menu_dropdown_draw_row(entry, rgui, p_disp->framebuf_dims,
+                     cx, cy, 1, entry_color, entry_color, rgui_diagram_rect,
+                     &dropdown_setting);
          }
          else if (entry_value_type == RGUI_ENTRY_VALUE_CHECKMARK
                && menu_entry_is_dropdown(entry) && entry_title_max_len > 3

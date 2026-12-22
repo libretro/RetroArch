@@ -6508,6 +6508,28 @@ void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
    menu_grid_draw(&ctx, dims, style, grid_gpu_rect, grid_gpu_label, NULL);
 }
 
+/* A render pass may lend its last resolved row. Every use still runs
+ * the setting's read callback before consuming its value. */
+static rarch_setting_t *menu_setting_read_row(enum msg_hash_enums id,
+      rarch_setting_t **row)
+{
+   rarch_setting_t *s;
+   if (row && (s = *row) && s->enum_idx == id)
+   {
+      if (!s->short_description || !*s->short_description)
+         return NULL;
+      if (s->actions->read)
+         s->actions->read(s);
+   }
+   else
+   {
+      s = menu_setting_find_enum(id);
+      if (row)
+         *row = s;
+   }
+   return s;
+}
+
 /* Read contiguous numeric choices directly. String options can have
  * custom storage, so match their borrowed display value instead. */
 static unsigned menu_setting_choice_count_row(const menu_entry_t *entry,
@@ -6519,20 +6541,7 @@ static unsigned menu_setting_choice_count_row(const menu_entry_t *entry,
    unsigned count = 0, match = 0;
    if (!menu_setting_is_choice(entry) || !*entry->value)
       return 0;
-   if (row && (s = *row) && s->enum_idx == entry->enum_idx)
-   {
-      /* Drawing reads the setting again after layout. */
-      if (!s->short_description || !*s->short_description)
-         return 0;
-      if (s->actions->read)
-         s->actions->read(s);
-   }
-   else
-   {
-      s = menu_setting_find_enum(entry->enum_idx);
-      if (row)
-         *row = s;
-   }
+   s = menu_setting_read_row(entry->enum_idx, row);
    if (entry->setting_type == ST_UINT)
    {
       unsigned value;
@@ -9117,11 +9126,12 @@ static enum msg_hash_enums menu_dropdown_id(unsigned type, const char *label, si
 /* A preview never changes a setting or registers a pointer target.
  * Integer lists can omit unavailable choices, so use their stored value.
  * Float rows follow the setting's step, independent of translated text. */
-void menu_dropdown_draw(const menu_entry_t *entry, void *ctx, unsigned dims,
-      int x, int y, unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
+void menu_dropdown_draw_row(const menu_entry_t *entry, void *ctx, unsigned dims,
+      int x, int y, unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect,
+      rarch_setting_t **row)
 {
    enum msg_hash_enums id = entry->dropdown_id;
-   const rarch_setting_t *s = menu_setting_find_enum(id);
+   const rarch_setting_t *s = menu_setting_read_row(id, row);
    int u = (int)unit;
    unsigned value = entry->dropdown_value;
    float scalar = 0;
@@ -9240,6 +9250,12 @@ void menu_dropdown_draw(const menu_entry_t *entry, void *ctx, unsigned dims,
       }
       rect(ctx, dims, left + (int)mark, y - 3 * u, 2 * u, 7 * u, color);
    }
+}
+
+void menu_dropdown_draw(const menu_entry_t *entry, void *ctx, unsigned dims,
+      int x, int y, unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
+{
+   menu_dropdown_draw_row(entry, ctx, dims, x, y, unit, color, idle, rect, NULL);
 }
 
 void menu_dropdown_swatches(gfx_display_t *disp, void *userdata, unsigned dims,
