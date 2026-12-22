@@ -70,6 +70,12 @@ check: $(TARGET) $(TARGET_TEST2) plane-check
 	else \
 		echo "SKIP: independent Vulkan validation requires spirv-val"; \
 	fi
+	@if command -v dxv >/dev/null 2>&1; then \
+		for f in obj/*.dxil; do dxv $$f >/dev/null || { dxv $$f; exit 1; }; \
+			echo "[pass] DXIL: $$f"; done; \
+	else \
+		echo "SKIP: independent Direct3D 12 validation requires dxv"; \
+	fi
 	@if command -v glslangValidator >/dev/null 2>&1; then \
 		glslangValidator -S frag obj/subgroup.glsl && glslangValidator -S frag obj/depth_unchanged.glsl \
 			&& glslangValidator -S frag obj/es_samplers.glsl \

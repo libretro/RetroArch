@@ -97,13 +97,22 @@ struct dl_fn
    const char *name;
    uint32_t    type;
    uint8_t     decl;
-   uint8_t     attr;   /* 1 nounwind, 2 and readnone, 3 and readonly */
+   uint8_t     attr;   /* 1 nounwind, 2 and readnone, 3 and readonly,
+                          4 nounwind and noduplicate */
+};
+
+/* A global: workgroup memory, an array of words in address space 3 */
+struct dl_global
+{
+   uint32_t type;      /* what it holds */
+   uint32_t init;      /* its undefined value, a constant */
 };
 
 /* A value: an instruction's result by its number among the results, a
  * constant or a function by its place in its table. */
 #define DL_CONST_REF 0x40000000u
 #define DL_FN_REF    0x80000000u
+#define DL_GLOBAL_REF 0xC0000000u
 #define DL_REF_MASK  0x3FFFFFFFu
 #define DL_NONE      0xFFFFFFFFu
 
@@ -111,7 +120,7 @@ enum dl_inst_op
 {
    DL_I_BINOP = 0, DL_I_CAST, DL_I_CMP, DL_I_SELECT, DL_I_CALL, DL_I_ALLOCA, DL_I_LOAD,
    DL_I_STORE, DL_I_GEP, DL_I_EXTRACT, DL_I_BR, DL_I_CONDBR, DL_I_SWITCH, DL_I_RET,
-   DL_I_LABEL
+   DL_I_LABEL, DL_I_ATOMICRMW, DL_I_CMPXCHG
 };
 
 struct dl_inst
@@ -165,6 +174,7 @@ struct dl_mod
    struct rslc_pbuf type_ops;   /* uint32_t */
    struct rslc_pbuf consts;     /* struct dl_const */
    struct rslc_pbuf fns;        /* struct dl_fn */
+   struct rslc_pbuf globals;    /* struct dl_global */
    struct rslc_pbuf insts;      /* struct dl_inst */
    struct rslc_pbuf ops;        /* uint32_t */
    struct rslc_pbuf mds;        /* struct dl_md */
@@ -242,6 +252,18 @@ static uint32_t dl_type(struct dl_mod *d, unsigned kind, uint32_t a, uint32_t b,
 static uint32_t dl_ptr(struct dl_mod *d, uint32_t to)
 {
    return dl_type(d, DL_T_PTR, 0, to, NULL, NULL);
+}
+
+/* Workgroup memory of @words words. */
+static uint32_t dl_global(struct dl_mod *d, uint32_t words)
+{
+   struct dl_global g;
+   uint32_t n = DL_COUNT(d->globals, struct dl_global);
+   g.type = dl_type(d, DL_T_ARRAY, words ? words : 1, d->t_i32, NULL, NULL);
+   dl_type(d, DL_T_PTR, 3, g.type, NULL, NULL);
+   g.init = DL_NONE;
+   dl_put(d, &d->globals, &g, sizeof(g));
+   return n | DL_GLOBAL_REF;
 }
 
 static uint32_t dl_struct(struct dl_mod *d, const char *name, const uint32_t *members, uint32_t n)
@@ -394,6 +416,27 @@ static uint32_t dl_extract(struct dl_mod *d, uint32_t agg, uint32_t index)
    o[0] = agg;
    o[1] = index;
    return dl_inst(d, DL_I_EXTRACT, 0, 0, o, 2, true);
+}
+
+/* An atomic operation on workgroup memory, ordered as a whole: LLVM's
+ * operation number (sub), the old value is the result. */
+static uint32_t dl_atomicrmw(struct dl_mod *d, unsigned op, uint32_t ptr, uint32_t x)
+{
+   uint32_t o[2];
+   o[0] = ptr;
+   o[1] = x;
+   return dl_inst(d, DL_I_ATOMICRMW, op, 0, o, 2, true);
+}
+
+/* Compare and exchange on workgroup memory: the old value is the
+ * result's first member. */
+static uint32_t dl_cmpxchg(struct dl_mod *d, uint32_t ptr, uint32_t cmp, uint32_t x)
+{
+   uint32_t o[3];
+   o[0] = ptr;
+   o[1] = cmp;
+   o[2] = x;
+   return dl_inst(d, DL_I_CMPXCHG, 0, 0, o, 3, true);
 }
 
 /* A block that code will be put in later. */
@@ -625,11 +668,15 @@ static void dl_rec_str(struct dl_mod *d, unsigned code, uint64_t first, bool has
  * function's results. */
 static uint32_t dl_abs(const struct dl_mod *d, uint32_t ref)
 {
-   if (ref & DL_FN_REF)
+   /* the globals, the functions, the constants, then the results */
+   uint32_t ng = DL_COUNT(d->globals, struct dl_global);
+   if ((ref & DL_GLOBAL_REF) == DL_GLOBAL_REF)
       return ref & DL_REF_MASK;
+   if (ref & DL_FN_REF)
+      return ng + (ref & DL_REF_MASK);
    if (ref & DL_CONST_REF)
-      return DL_COUNT(d->fns, struct dl_fn) + (ref & DL_REF_MASK);
-   return DL_COUNT(d->fns, struct dl_fn) + DL_COUNT(d->consts, struct dl_const) + ref;
+      return ng + DL_COUNT(d->fns, struct dl_fn) + (ref & DL_REF_MASK);
+   return ng + DL_COUNT(d->fns, struct dl_fn) + DL_COUNT(d->consts, struct dl_const) + ref;
 }
 
 static void dl_write_types(struct dl_mod *d)
@@ -659,7 +706,7 @@ static void dl_write_types(struct dl_mod *d)
             break;
          case DL_T_PTR:
             r[0] = t->b;
-            r[1] = 0;
+            r[1] = t->a;   /* the address space */
             dl_rec(d, 8, r, 2);
             break;
          case DL_T_ARRAY:
@@ -694,15 +741,20 @@ static void dl_write_attrs(struct dl_mod *d)
    unsigned g;
 
    /* group, the function's own attributes, an attribute by its number:
-    * nounwind 18, readnone 20, readonly 21 */
-   for (g = 1; g <= 3; g++)
+    * noduplicate 12, nounwind 18, readnone 20, readonly 21 */
+   for (g = 1; g <= 4; g++)
    {
       unsigned n = 0;
       r[n++] = g;
       r[n++] = 0xFFFFFFFFu;
+      if (g == 4)
+      {
+         r[n++] = 0;
+         r[n++] = 12;
+      }
       r[n++] = 0;
       r[n++] = 18;
-      if (g > 1)
+      if (g == 2 || g == 3)
       {
          r[n++] = 0;
          r[n++] = g == 2 ? 20 : 21;
@@ -711,7 +763,7 @@ static void dl_write_attrs(struct dl_mod *d)
    }
    dl_leave(d, at, outer);
    at = dl_enter(d, 9 /* PARAMATTR */, &outer);
-   for (g = 1; g <= 3; g++)
+   for (g = 1; g <= 4; g++)
    {
       r[0] = g;
       dl_rec(d, 2, r, 1);
@@ -788,7 +840,8 @@ static void dl_write_function(struct dl_mod *d)
    unsigned outer;
    uint32_t i, k, n = DL_COUNT(d->insts, struct dl_inst);
    uint32_t at   = dl_enter(d, 12 /* FUNCTION */, &outer);
-   uint32_t base = DL_COUNT(d->fns, struct dl_fn) + DL_COUNT(d->consts, struct dl_const);
+   uint32_t base = DL_COUNT(d->globals, struct dl_global) + DL_COUNT(d->fns, struct dl_fn)
+      + DL_COUNT(d->consts, struct dl_const);
    uint32_t next = base;   /* the number the next result takes */
    uint64_t r[48];
 
@@ -878,6 +931,33 @@ static void dl_write_function(struct dl_mod *d)
             dl_rec(d, 26, r, 2);
             next++;
             break;
+         case DL_I_ATOMICRMW:
+            /* the pointer, the value, the operation, not volatile,
+             * sequentially consistent, across threads */
+            r[0] = DL_REL(o[0]);
+            r[1] = DL_REL(o[1]);
+            r[2] = in->sub;
+            r[3] = 0;
+            r[4] = 6;
+            r[5] = 1;
+            dl_rec(d, 38, r, 6);
+            next++;
+            break;
+         case DL_I_CMPXCHG:
+            /* the pointer, what it is compared with, what it becomes, not
+             * volatile, sequentially consistent either way, across
+             * threads, strong */
+            r[0] = DL_REL(o[0]);
+            r[1] = DL_REL(o[1]);
+            r[2] = DL_REL(o[2]);
+            r[3] = 0;
+            r[4] = 6;
+            r[5] = 1;
+            r[6] = 6;
+            r[7] = 0;
+            dl_rec(d, 46, r, 8);
+            next++;
+            break;
          case DL_I_BR:
             r[0] = *DL_AT(d->labels, uint32_t, o[0]);
             dl_rec(d, 11, r, 1);
@@ -925,6 +1005,11 @@ static void dl_write_module(struct dl_mod *d)
    /* an alloca's size is a constant the function writer asks for: make
     * it now, before the constants are counted */
    dl_ci(d, 1);
+   for (i = 0; i < DL_COUNT(d->globals, struct dl_global); i++)
+   {
+      struct dl_global *g = DL_AT(d->globals, struct dl_global, i);
+      g->init = dl_undef(d, g->type);
+   }
    for (i = 0; i < DL_COUNT(d->labels, uint32_t); i++)
       if (*DL_AT(d->labels, uint32_t, i) == DL_NONE)
          dl_fail(d, "internal: a block with no place");
@@ -945,6 +1030,19 @@ static void dl_write_module(struct dl_mod *d)
    dl_write_types(d);
    dl_rec_str(d, 2 /* TRIPLE */, 0, false, triple);
    dl_rec_str(d, 3 /* DATALAYOUT */, 0, false, layout);
+   for (i = 0; i < DL_COUNT(d->globals, struct dl_global) && !d->failed; i++)
+   {
+      const struct dl_global *g = DL_AT(d->globals, struct dl_global, i);
+      /* its type, address space 3 with the type given, its value,
+       * internal, aligned to four bytes, no section */
+      r[0] = g->type;
+      r[1] = (3u << 2) | 2u;
+      r[2] = (uint64_t)dl_abs(d, g->init) + 1;
+      r[3] = 3;
+      r[4] = 3;
+      r[5] = 0;
+      dl_rec(d, 7 /* GLOBALVAR */, r, 6);
+   }
    for (i = 0; i < n && !d->failed; i++)
    {
       const struct dl_fn *f = DL_AT(d->fns, struct dl_fn, i);
@@ -958,7 +1056,8 @@ static void dl_write_module(struct dl_mod *d)
    dl_write_metadata(d);
    vst = dl_enter(d, 14 /* VALUE_SYMTAB */, &outer);
    for (i = 0; i < n && !d->failed; i++)
-      dl_rec_str(d, 1 /* ENTRY */, i, true, DL_AT(d->fns, struct dl_fn, i)->name);
+      dl_rec_str(d, 1 /* ENTRY */, i + DL_COUNT(d->globals, struct dl_global), true,
+            DL_AT(d->fns, struct dl_fn, i)->name);
    d->width = 4;
    dl_leave(d, vst, 4);
    dl_write_function(d);
@@ -982,6 +1081,19 @@ static void dl_write_module(struct dl_mod *d)
 #define DLO_ODEPTH   12
 #define DLO_NULL     13
 #define DLO_OSTENCILREF 41
+#define DLO_PRIMID   11
+#define DLO_STREAM   16
+#define DLO_UAV      30
+#define DLO_TGSM     31
+#define DLO_THREADID 32
+#define DLO_GROUPID  33
+#define DLO_TIDIG    34
+#define DLO_TIDIG_FLAT 36
+#define DLO_GSINSTANCE 37
+
+/* A declaration, which is read where it is handled. */
+#define DL_IS_DECL(op) (((op) >= 88 && (op) <= 107) || (op) == 143 \
+      || ((op) >= 155 && (op) <= 162) || (op) == 206)
 
 struct dl_opnd
 {
@@ -1009,6 +1121,7 @@ struct dl_sig
    uint8_t     mask;
    uint8_t     rw;
    uint8_t     interp;
+   uint8_t     stream;
 };
 
 /* A component of a temporary register. */
@@ -1036,6 +1149,8 @@ struct dl_res
    uint8_t  dim;        /* a texture's dimension as the bytecode has it */
    uint8_t  ret;        /* a texture's values: 0 float, 1 int, 2 uint */
    uint8_t  cmp;        /* a comparing sampler */
+   uint8_t  norm;       /* a written image's values: 1 unorm, 2 snorm */
+   uint8_t  glc;        /* a buffer or image coherent across the device */
    uint32_t size;       /* a constant buffer's registers */
    uint32_t id;         /* its place among its kind */
    uint32_t handle;
@@ -1046,6 +1161,8 @@ struct dl_res
 #define DL_MAX_CB  16
 #define DL_MAX_SIG 40
 #define DL_MAX_NEST 64
+#define DL_MAX_UAV 64
+#define DL_MAX_TGSM 32
 
 struct dl_nest
 {
@@ -1074,8 +1191,19 @@ struct dl_cv
    struct dl_res tex[DL_MAX_TEX];
    struct dl_res smp[DL_MAX_SMP];
    struct dl_res cb[DL_MAX_CB];
-   uint32_t ntex, nsmp, ncb;
+   struct dl_res uav[DL_MAX_UAV];
+   uint32_t ntex, nsmp, ncb, nuav;
+   /* workgroup memory: its words, the global that holds them */
+   struct
+   {
+      uint32_t words, ref;
+   } tgsm[DL_MAX_TGSM];
+   uint32_t threads[3];         /* a compute stage's workgroup */
+   /* a geometry stage's: the primitive it takes, the strip it makes,
+    * the vertices it writes at most, its instances, its streams */
+   uint32_t gs_in, gs_topology, gs_max, gs_instances, gs_streams;
    bool     raw_buffers;
+   bool     typed_uav_loads;
    bool     writes_depth;
    bool     writes_stencil;
 
@@ -1396,6 +1524,34 @@ static uint32_t dl_input(struct dl_cv *v, uint32_t reg, unsigned comp, bool flt)
    return flt ? dl_i2f(v, x) : dl_f2i(v, x);
 }
 
+/* A geometry stage's input: a register of one of the primitive's
+ * vertices. */
+static uint32_t dl_input_vertex(struct dl_cv *v, const struct dl_opnd *o, unsigned comp, bool flt)
+{
+   unsigned id, col;
+   struct dl_args a;
+   uint32_t x;
+   bool is_f;
+   const struct dl_sig *e = dl_sig_at(v->isig, v->nisig, o->idx[1], comp, &id, &col);
+   if (!e)
+   {
+      dl_fail(&v->d, "an input the signature does not have");
+      return dl_ci(&v->d, 0);
+   }
+   is_f = e->comptype == 3;
+   a.n  = 0;
+   dl_arg(&a, v->d.t_i32, dl_ci(&v->d, 4));
+   dl_arg(&a, v->d.t_i32, dl_ci(&v->d, (int32_t)id));
+   dl_arg(&a, v->d.t_i32, dl_ci(&v->d, 0));
+   dl_arg(&a, v->d.t_i8, dl_ci8(&v->d, (int32_t)col));
+   dl_arg(&a, v->d.t_i32, dl_index(v, o, 0));
+   x = dl_call(&v->d, is_f ? "dx.op.loadInput.f32" : "dx.op.loadInput.i32",
+         is_f ? v->d.t_float : v->d.t_i32, &a, 2);
+   if (is_f == flt)
+      return x;
+   return flt ? dl_i2f(v, x) : dl_f2i(v, x);
+}
+
 static void dl_output(struct dl_cv *v, const struct dl_sig *e, unsigned id, unsigned col,
       uint32_t x, bool flt)
 {
@@ -1513,6 +1669,31 @@ static uint32_t dl_unary_f(struct dl_cv *v, unsigned code, uint32_t x)
 }
 
 /* The component a source gives the destination's component k. */
+/* A value the stage is given by what it is: its thread's ids, its
+ * primitive's, its instance's. */
+static uint32_t dl_system_value(struct dl_cv *v, unsigned type, unsigned comp)
+{
+   struct dl_mod *d = &v->d;
+   struct dl_args a;
+   const char *name;
+   unsigned code;
+   bool has_comp = true;
+   switch (type)
+   {
+      case DLO_THREADID:   code = 93; name = "dx.op.threadId.i32"; break;
+      case DLO_GROUPID:    code = 94; name = "dx.op.groupId.i32"; break;
+      case DLO_TIDIG:      code = 95; name = "dx.op.threadIdInGroup.i32"; break;
+      case DLO_TIDIG_FLAT: code = 96; name = "dx.op.flattenedThreadIdInGroup.i32"; has_comp = false; break;
+      case DLO_PRIMID:     code = 108; name = "dx.op.primitiveID.i32"; has_comp = false; break;
+      default:             code = 100; name = "dx.op.gsInstanceID.i32"; has_comp = false; break;
+   }
+   a.n = 0;
+   dl_arg(&a, d->t_i32, dl_ci(d, (int32_t)code));
+   if (has_comp)
+      dl_arg(&a, d->t_i32, dl_ci(d, (int32_t)(comp < 3 ? comp : 0)));
+   return dl_call(d, name, d->t_i32, &a, 2);
+}
+
 static unsigned dl_src_comp(const struct dl_opnd *o, unsigned k)
 {
    if (o->ncomp != 4)
@@ -1545,12 +1726,28 @@ static uint32_t dl_src(struct dl_cv *v, const struct dl_opnd *o, unsigned k, boo
          break;
       }
       case DLO_INPUT:
+         if (o->ndim == 2 && v->stage == 2 && !o->rel[1])
+         {
+            /* a geometry stage's: [vertex][register] */
+            x = dl_input_vertex(v, o, comp, flt);
+            break;
+         }
          if (o->ndim != 1 || o->rel[0])
          {
             dl_fail(&v->d, "an input this does not know");
             return dl_ci(&v->d, 0);
          }
          x = dl_input(v, o->idx[0], comp, flt);
+         break;
+      case DLO_THREADID:
+      case DLO_GROUPID:
+      case DLO_TIDIG:
+      case DLO_TIDIG_FLAT:
+      case DLO_PRIMID:
+      case DLO_GSINSTANCE:
+         x = dl_system_value(v, o->type, comp);
+         if (flt)
+            x = dl_i2f(v, x);
          break;
       case DLO_CB:
          x = dl_cb_read(v, o, comp, flt);
@@ -2106,6 +2303,14 @@ static unsigned dl_operand_count(unsigned op)
       case 45: return 3;                       /* ld */
       case 46: return 4;                       /* ld_ms */
       case 165: return 3;                      /* ld_raw */
+      case 163: case 164: case 166: return 3;  /* ld_uav_typed store_uav_typed store_raw */
+      case 169: case 170: case 171: case 173: case 174: case 175: case 176: case 177:
+         return 3;                             /* atomic_* */
+      case 172: return 4;                      /* atomic_cmp_store */
+      case 180: case 181: case 182: case 183: case 184: case 186: case 187: case 188: case 189:
+         return 4;                             /* imm_atomic_* */
+      case 185: return 5;                      /* imm_atomic_cmp_exch */
+      case 117: case 118: return 1;            /* emit_stream cut_stream */
       case 61: return 3;                       /* resinfo */
       case 111: return 2;                      /* sampleinfo */
       case 121: return 2;                      /* bufinfo */
@@ -2157,7 +2362,7 @@ static bool dl_read_ins(struct dl_cv *v, const uint32_t *p, const uint32_t *end,
       } while (ext & 0x80000000u);
    }
    /* a declaration's operands are read where it is handled */
-   if ((in->op >= 88 && in->op <= 107) || in->op == 161)
+   if (DL_IS_DECL(in->op))
       return true;
    in->nops = dl_operand_count(in->op);
    for (i = 0; i < in->nops && !v->d.failed; i++)
@@ -2186,6 +2391,282 @@ static void dl_vote(struct dl_cv *v, const struct dl_opnd *o, bool dst, int vote
 }
 
 /* One instruction of the program. */
+/* --- buffers and images written to, workgroup memory --- */
+
+static const struct dl_res *dl_uav_of(struct dl_cv *v, const struct dl_opnd *o)
+{
+   if (o->type != DLO_UAV || o->idx[0] >= DL_MAX_UAV || !v->uav[o->idx[0]].used)
+   {
+      dl_fail(&v->d, "a buffer or an image that was not declared");
+      return NULL;
+   }
+   return &v->uav[o->idx[0]];
+}
+
+/* The word of workgroup memory @g a byte address and a word after it
+ * name. */
+static uint32_t dl_tgsm_ptr(struct dl_cv *v, const struct dl_opnd *g, uint32_t byte, unsigned word)
+{
+   struct dl_mod *d = &v->d;
+   uint32_t at;
+   if (g->idx[0] >= DL_MAX_TGSM || !v->tgsm[g->idx[0]].words)
+   {
+      dl_fail(d, "workgroup memory that was not declared");
+      return dl_undef(d, d->t_i32);
+   }
+   at = dl_binop(d, DL_LSHR, byte, dl_ci(d, 2));
+   if (word)
+      at = dl_binop(d, DL_ADD, at, dl_ci(d, (int32_t)word));
+   return dl_gep(d, dl_type(d, DL_T_ARRAY, v->tgsm[g->idx[0]].words, d->t_i32, NULL, NULL),
+         v->tgsm[g->idx[0]].ref, at);
+}
+
+/* Where in a buffer or an image written to: a raw buffer's byte, a
+ * typed one's element, an image's texel and slice. */
+static void dl_uav_coords(struct dl_cv *v, const struct dl_res *u, const struct dl_opnd *addr,
+      uint32_t c[3])
+{
+   unsigned i, nc = u->dim == 11 || u->dim == 1 ? 1 : dl_dim_coords(u->dim);
+   for (i = 0; i < 3; i++)
+      c[i] = i < nc ? dl_src(v, addr, i, false) : dl_undef(&v->d, v->d.t_i32);
+}
+
+/* ld_uav_typed: dst, where, the image or buffer */
+static void dl_ld_uav_typed(struct dl_cv *v, const struct dl_opnd *o)
+{
+   struct dl_mod *d = &v->d;
+   const struct dl_res *u = dl_uav_of(v, &o[2]);
+   struct dl_args a;
+   uint32_t c[3], ret, x[4];
+   unsigned i;
+   bool flt;
+   if (!u)
+      return;
+   flt = u->ret == 0;
+   v->typed_uav_loads = true;
+   dl_uav_coords(v, u, &o[1], c);
+   a.n = 0;
+   if (u->dim == 1)
+   {
+      dl_arg(&a, d->t_i32, dl_ci(d, 68));
+      dl_arg(&a, d->t_handle, u->handle);
+      dl_arg(&a, d->t_i32, c[0]);
+      dl_arg(&a, d->t_i32, dl_undef(d, d->t_i32));
+      ret = dl_call(d, flt ? "dx.op.bufferLoad.f32" : "dx.op.bufferLoad.i32",
+            flt ? d->t_resret_f : d->t_resret_i, &a, 3);
+   }
+   else
+   {
+      dl_arg(&a, d->t_i32, dl_ci(d, 66));
+      dl_arg(&a, d->t_handle, u->handle);
+      dl_arg(&a, d->t_i32, dl_undef(d, d->t_i32));
+      for (i = 0; i < 3; i++)
+         dl_arg(&a, d->t_i32, c[i]);
+      for (i = 0; i < 3; i++)
+         dl_arg(&a, d->t_i32, dl_undef(d, d->t_i32));
+      ret = dl_call(d, flt ? "dx.op.textureLoad.f32" : "dx.op.textureLoad.i32",
+            flt ? d->t_resret_f : d->t_resret_i, &a, 3);
+   }
+   for (i = 0; i < 4; i++)
+      if ((o[0].mask >> i) & 1)
+         x[i] = dl_extract(d, ret, dl_src_comp(&o[2], i));
+   dl_write4(v, &o[0], x, flt);
+}
+
+/* store_uav_typed: the image or buffer, where, the value; every
+ * component is written, as Direct3D has it */
+static void dl_store_uav_typed(struct dl_cv *v, const struct dl_opnd *o)
+{
+   struct dl_mod *d = &v->d;
+   const struct dl_res *u = dl_uav_of(v, &o[0]);
+   struct dl_args a;
+   uint32_t c[3];
+   unsigned i;
+   bool flt;
+   if (!u)
+      return;
+   flt = u->ret == 0;
+   dl_uav_coords(v, u, &o[1], c);
+   a.n = 0;
+   dl_arg(&a, d->t_i32, dl_ci(d, u->dim == 1 ? 69 : 67));
+   dl_arg(&a, d->t_handle, u->handle);
+   if (u->dim == 1)
+   {
+      dl_arg(&a, d->t_i32, c[0]);
+      dl_arg(&a, d->t_i32, dl_undef(d, d->t_i32));
+   }
+   else
+      for (i = 0; i < 3; i++)
+         dl_arg(&a, d->t_i32, c[i]);
+   for (i = 0; i < 4; i++)
+      dl_arg(&a, flt ? d->t_float : d->t_i32, dl_src(v, &o[2], i, flt));
+   dl_arg(&a, d->t_i8, dl_ci8(d, 15));
+   if (u->dim == 1)
+      dl_call(d, flt ? "dx.op.bufferStore.f32" : "dx.op.bufferStore.i32", d->t_void, &a, 1);
+   else
+      dl_call(d, flt ? "dx.op.textureStore.f32" : "dx.op.textureStore.i32", d->t_void, &a, 1);
+}
+
+/* ld_raw from a buffer written to or from workgroup memory: dst, the
+ * byte, where from; the source's swizzle picks the words */
+static void dl_ld_raw_uav(struct dl_cv *v, const struct dl_opnd *o)
+{
+   struct dl_mod *d = &v->d;
+   uint32_t x[4], ret = DL_NONE, byte = dl_src(v, &o[1], 0, false);
+   unsigned i;
+   if (o[2].type == DLO_UAV)
+   {
+      const struct dl_res *u = dl_uav_of(v, &o[2]);
+      struct dl_args a;
+      if (!u)
+         return;
+      a.n = 0;
+      dl_arg(&a, d->t_i32, dl_ci(d, 68));
+      dl_arg(&a, d->t_handle, u->handle);
+      dl_arg(&a, d->t_i32, byte);
+      dl_arg(&a, d->t_i32, dl_undef(d, d->t_i32));
+      ret = dl_call(d, "dx.op.bufferLoad.i32", d->t_resret_i, &a, 3);
+      /* any load from a buffer written to counts as one */
+      v->typed_uav_loads = true;
+   }
+   for (i = 0; i < 4; i++)
+   {
+      if (!((o[0].mask >> i) & 1))
+         continue;
+      if (ret != DL_NONE)
+         x[i] = dl_extract(d, ret, dl_src_comp(&o[2], i));
+      else
+         x[i] = dl_load(d, dl_tgsm_ptr(v, &o[2], byte, dl_src_comp(&o[2], i)), d->t_i32);
+   }
+   dl_write4(v, &o[0], x, false);
+}
+
+/* store_raw: where to (its mask the words), the byte, the value */
+static void dl_store_raw(struct dl_cv *v, const struct dl_opnd *o)
+{
+   struct dl_mod *d = &v->d;
+   uint32_t byte = dl_src(v, &o[1], 0, false);
+   unsigned i;
+   if (o[0].type == DLO_UAV)
+   {
+      const struct dl_res *u = dl_uav_of(v, &o[0]);
+      struct dl_args a;
+      unsigned mask = o[0].mask ? o[0].mask : 1;
+      if (!u)
+         return;
+      if (mask != 1 && mask != 3 && mask != 7 && mask != 15)
+      {
+         dl_fail(d, "words of a raw buffer written that do not follow one another");
+         return;
+      }
+      a.n = 0;
+      dl_arg(&a, d->t_i32, dl_ci(d, 69));
+      dl_arg(&a, d->t_handle, u->handle);
+      dl_arg(&a, d->t_i32, byte);
+      dl_arg(&a, d->t_i32, dl_undef(d, d->t_i32));
+      for (i = 0; i < 4; i++)
+         dl_arg(&a, d->t_i32, ((mask >> i) & 1) ? dl_src(v, &o[2], i, false)
+               : dl_undef(d, d->t_i32));
+      dl_arg(&a, d->t_i8, dl_ci8(d, (int32_t)mask));
+      dl_call(d, "dx.op.bufferStore.i32", d->t_void, &a, 1);
+      return;
+   }
+   if (o[0].type != DLO_TGSM)
+   {
+      dl_fail(d, "a raw store to what is neither a buffer nor workgroup memory");
+      return;
+   }
+   for (i = 0; i < 4; i++)
+      if ((o[0].mask >> i) & 1)
+         dl_store(d, dl_tgsm_ptr(v, &o[0], byte, i), dl_src(v, &o[2], i, false));
+}
+
+/* An atomic operation: the operation's place among add, and, or, xor,
+ * imin, imax, umin, umax, exchange, as DXIL numbers them; @op is the
+ * instruction.  Returns the old value. */
+static uint32_t dl_atomic(struct dl_cv *v, unsigned op, const struct dl_opnd *dst,
+      const struct dl_opnd *addr, const struct dl_opnd *cmp, const struct dl_opnd *val)
+{
+   /* DXIL's and LLVM's numbers of an operation, by the bytecode's */
+   static const uint8_t dx_of[21] = {
+      1, 2, 3, 0, 0, 5, 4, 7, 6, 0, 0, 0, 1, 2, 3, 8, 0, 5, 4, 7, 6
+   };
+   static const uint8_t llvm_of[21] = {
+      3, 5, 6, 0, 1, 7, 8, 9, 10, 0, 0, 1, 3, 5, 6, 0, 0, 7, 8, 9, 10
+   };
+   struct dl_mod *d = &v->d;
+   unsigned k = op - 169;
+   uint32_t x = dl_src(v, val, 0, false);
+   if (k > 20)
+      return dl_undef(d, d->t_i32);
+   if (dst->type == DLO_UAV)
+   {
+      const struct dl_res *u = dl_uav_of(v, dst);
+      struct dl_args a;
+      uint32_t c[3];
+      unsigned i;
+      if (!u)
+         return dl_undef(d, d->t_i32);
+      dl_uav_coords(v, u, addr, c);
+      a.n = 0;
+      dl_arg(&a, d->t_i32, dl_ci(d, cmp ? 79 : 78));
+      dl_arg(&a, d->t_handle, u->handle);
+      if (!cmp)
+         dl_arg(&a, d->t_i32, dl_ci(d, dx_of[k]));
+      for (i = 0; i < 3; i++)
+         dl_arg(&a, d->t_i32, c[i]);
+      if (cmp)
+         dl_arg(&a, d->t_i32, dl_src(v, cmp, 0, false));
+      dl_arg(&a, d->t_i32, x);
+      return dl_call(d, cmp ? "dx.op.atomicCompareExchange.i32" : "dx.op.atomicBinOp.i32",
+            d->t_i32, &a, 1);
+   }
+   if (dst->type == DLO_TGSM)
+   {
+      uint32_t ptr = dl_tgsm_ptr(v, dst, dl_src(v, addr, 0, false), 0);
+      if (cmp)
+         return dl_extract(d, dl_cmpxchg(d, ptr, dl_src(v, cmp, 0, false), x), 0);
+      return dl_atomicrmw(d, llvm_of[k], ptr, x);
+   }
+   dl_fail(d, "an atomic on what is neither a buffer nor workgroup memory");
+   return dl_undef(d, d->t_i32);
+}
+
+/* sync: the bytecode's flags (threads, workgroup memory, a workgroup's
+ * view of buffers, the device's) as DXIL's barrier mode */
+static void dl_sync(struct dl_cv *v, uint32_t tok)
+{
+   struct dl_mod *d = &v->d;
+   struct dl_args a;
+   unsigned mode = 0;
+   if (tok & (1u << 11))
+      mode |= 1;
+   if (tok & (1u << 12))
+      mode |= 8;
+   if (tok & (1u << 13))
+      mode |= 4;
+   if (tok & (1u << 14))
+      mode |= 2;
+   if (!mode)
+      return;
+   a.n = 0;
+   dl_arg(&a, d->t_i32, dl_ci(d, 80));
+   dl_arg(&a, d->t_i32, dl_ci(d, (int32_t)mode));
+   dl_call(d, "dx.op.barrier", d->t_void, &a, 4);
+}
+
+/* A geometry stage's emit, cut or both, on a stream */
+static void dl_stream_op(struct dl_cv *v, unsigned code, unsigned stream)
+{
+   struct dl_mod *d = &v->d;
+   struct dl_args a;
+   a.n = 0;
+   dl_arg(&a, d->t_i32, dl_ci(d, (int32_t)code));
+   dl_arg(&a, d->t_i8, dl_ci8(d, (int32_t)stream));
+   dl_call(d, code == 97 ? "dx.op.emitStream" : code == 98 ? "dx.op.cutStream"
+         : "dx.op.emitThenCutStream", d->t_void, &a, 1);
+}
+
 static void dl_convert(struct dl_cv *v, const struct dl_ins *in)
 {
    struct dl_mod *d = &v->d;
@@ -2363,7 +2844,10 @@ static void dl_convert(struct dl_cv *v, const struct dl_ins *in)
          dl_sample(v, in->op, o, in->offs, in->has_offs);
          break;
       case 45: case 46: case 165:
-         dl_load_texel(v, in->op, o);
+         if (in->op == 165 && (o[2].type == DLO_UAV || o[2].type == DLO_TGSM))
+            dl_ld_raw_uav(v, o);
+         else
+            dl_load_texel(v, in->op, o);
          break;
       case 61: case 121:
          dl_dimensions(v, in->op, in->tok, o);
@@ -2602,8 +3086,47 @@ static void dl_convert(struct dl_cv *v, const struct dl_ins *in)
       case 58:   /* nop */
       case 53:   /* data that is not code */
          break;
-      case 156: case 157: case 158:
-         dl_fail(d, "a buffer or an image that is written to is not there yet");
+      case 163:  /* ld_uav_typed */
+         dl_ld_uav_typed(v, o);
+         break;
+      case 164:  /* store_uav_typed */
+         dl_store_uav_typed(v, o);
+         break;
+      case 166:  /* store_raw */
+         dl_store_raw(v, o);
+         break;
+      case 169: case 170: case 171: case 173: case 174: case 175: case 176: case 177:
+         dl_atomic(v, in->op, &o[0], &o[1], NULL, &o[2]);
+         break;
+      case 172:  /* atomic_cmp_store */
+         dl_atomic(v, in->op, &o[0], &o[1], &o[2], &o[3]);
+         break;
+      case 180: case 181: case 182: case 183: case 184: case 186: case 187: case 188: case 189:
+         r[0] = dl_atomic(v, in->op, &o[1], &o[2], NULL, &o[3]);
+         for (c = 0; c < 4; c++)
+            if ((o[0].mask >> c) & 1)
+               dl_dst(v, &o[0], c, r[0], false);
+         break;
+      case 185:  /* imm_atomic_cmp_exch */
+         r[0] = dl_atomic(v, in->op, &o[1], &o[2], &o[3], &o[4]);
+         for (c = 0; c < 4; c++)
+            if ((o[0].mask >> c) & 1)
+               dl_dst(v, &o[0], c, r[0], false);
+         break;
+      case 190:  /* sync */
+         dl_sync(v, in->tok);
+         break;
+      case 19:   /* emit */
+         dl_stream_op(v, 97, 0);
+         break;
+      case 9:    /* cut */
+         dl_stream_op(v, 98, 0);
+         break;
+      case 20:   /* emitthencut */
+         dl_stream_op(v, 99, 0);
+         break;
+      case 117: case 118:   /* emit_stream, cut_stream */
+         dl_stream_op(v, in->op == 117 ? 97 : 98, o[0].idx[0]);
          break;
       default:
          dl_fail(d, "an instruction this does not know");
@@ -2644,21 +3167,26 @@ static const uint8_t *dl_chunk(const uint8_t *dxbc, size_t len, const char *tag,
 }
 
 static bool dl_read_sig(struct dl_cv *v, const uint8_t *chunk, uint32_t size, struct dl_sig *sig,
-      unsigned *count)
+      unsigned *count, bool streams)
 {
-   uint32_t i, n;
+   uint32_t i, n, es = streams ? 28 : 24;
    if (!chunk || size < 8)
       return false;
    n = dl_u32(chunk);
-   if (n > DL_MAX_SIG || 8 + 24 * (size_t)n > size)
+   if (n > DL_MAX_SIG || 8 + es * (size_t)n > size)
    {
       dl_fail(&v->d, "a signature this cannot hold");
       return false;
    }
    for (i = 0; i < n; i++)
    {
-      const uint8_t *e = chunk + 8 + 24 * i;
-      uint32_t name    = dl_u32(e);
+      const uint8_t *e = chunk + 8 + es * i;
+      uint32_t name;
+      /* a stream's element says its stream first */
+      sig[i].stream = streams ? (uint8_t)dl_u32(e) : 0;
+      if (streams)
+         e += 4;
+      name = dl_u32(e);
       if (name >= size || !memchr(chunk + name, 0, size - name))
          return false;
       sig[i].name     = (const char*)chunk + name;
@@ -2683,6 +3211,95 @@ static void dl_declare(struct dl_cv *v, const struct dl_ins *in, const uint32_t 
 
    switch (in->op)
    {
+      case 155:   /* dcl_thread_group: the workgroup's size */
+         if (p + 3 < in->next)
+         {
+            v->threads[0] = p[1];
+            v->threads[1] = p[2];
+            v->threads[2] = p[3];
+         }
+         break;
+      case 92:    /* dcl_output_topology */
+         v->gs_topology = (in->tok >> 11) & 0x3F;
+         break;
+      case 93:    /* dcl_input_primitive */
+         v->gs_in = (in->tok >> 11) & 0x3F;
+         break;
+      case 94:    /* dcl_maxout */
+         if (p + 1 < in->next)
+            v->gs_max = p[1];
+         break;
+      case 206:   /* dcl_gsinstances */
+         if (p + 1 < in->next)
+            v->gs_instances = p[1];
+         break;
+      case 143:   /* dcl_stream */
+         dl_read_opnd(v, p + 1, in->next, &o);
+         if (o.idx[0] < 4)
+            v->gs_streams |= 1u << o.idx[0];
+         break;
+      case 95:    /* dcl_input: a geometry stage's primitive id is in its signature */
+         dl_read_opnd(v, p + 1, in->next, &o);
+         if (keep && o.type == DLO_PRIMID && v->stage == 2)
+         {
+            if (v->nisig >= DL_MAX_SIG)
+            {
+               dl_fail(&v->d, "a signature this cannot hold");
+               break;
+            }
+            v->isig[v->nisig].name     = "SV_PrimitiveID";
+            v->isig[v->nisig].index    = 0;
+            v->isig[v->nisig].sysval   = 7;
+            v->isig[v->nisig].comptype = 1;
+            v->isig[v->nisig].reg      = 0xFFFFFFFFu;
+            v->isig[v->nisig].mask     = 1;
+            v->isig[v->nisig].rw       = 1;
+            v->isig[v->nisig].interp   = 0;
+            v->isig[v->nisig].stream   = 0;
+            v->nisig++;
+         }
+         break;
+      case 156:   /* dcl_uav_typed */
+      case 157:   /* dcl_uav_raw */
+         q = dl_read_opnd(v, p + 1, in->next, &o);
+         if (!keep)
+            break;
+         if (o.idx[0] >= DL_MAX_UAV)
+         {
+            dl_fail(&v->d, "more images and buffers written to than this holds");
+            break;
+         }
+         v->uav[o.idx[0]].used = 1;
+         v->uav[o.idx[0]].glc  = (uint8_t)((in->tok >> 16) & 1);
+         if (in->op == 157)
+         {
+            v->uav[o.idx[0]].dim = 11;
+            v->uav[o.idx[0]].ret = 2;
+            v->raw_buffers       = true;
+         }
+         else
+         {
+            /* the first component's type: 1 unorm, 2 snorm, 3 int, 4 uint, 5 float */
+            unsigned ret = q < in->next ? *q & 0xF : 5;
+            v->uav[o.idx[0]].dim  = (uint8_t)((in->tok >> 11) & 0x1F);
+            v->uav[o.idx[0]].ret  = ret == 3 ? 1 : ret == 4 ? 2 : 0;
+            v->uav[o.idx[0]].norm = (uint8_t)(ret == 1 ? 1 : ret == 2 ? 2 : 0);
+         }
+         break;
+      case 159:   /* dcl_tgsm_raw: which, how many bytes */
+         q = dl_read_opnd(v, p + 1, in->next, &o);
+         if (!keep)
+            break;
+         if (o.idx[0] >= DL_MAX_TGSM || q >= in->next)
+         {
+            dl_fail(&v->d, "more workgroup memory than this holds");
+            break;
+         }
+         v->tgsm[o.idx[0]].words = (*q + 3) / 4;
+         break;
+      case 158: case 160: case 162:
+         dl_fail(&v->d, "a structured buffer");
+         break;
       case 104:   /* dcl_temps */
          if (p + 1 < in->next)
             v->ntemps = p[1];
@@ -2765,7 +3382,7 @@ static void dl_declare(struct dl_cv *v, const struct dl_ins *in, const uint32_t 
 
 static bool dl_is_decl(unsigned op)
 {
-   return (op >= 88 && op <= 107) || op == 161;
+   return DL_IS_DECL(op);
 }
 
 /* Which temporaries the program has in use, and what as. */
@@ -2811,6 +3428,35 @@ static void dl_survey(struct dl_cv *v, const struct dl_ins *in)
          break;
       case 45: case 46: case 165:
          dl_vote(v, &in->o[1], false, -1);
+         if (in->op == 165 && (in->o[2].type == DLO_UAV || in->o[2].type == DLO_TGSM))
+            dl_vote(v, &in->o[0], true, -1);
+         break;
+      case 163:
+      {
+         /* typed: as the image's values are */
+         const struct dl_opnd *u = &in->o[2];
+         int f = u->idx[0] < DL_MAX_UAV && v->uav[u->idx[0]].ret == 0 ? 1 : -1;
+         dl_vote(v, &in->o[0], true, f);
+         dl_vote(v, &in->o[1], false, -1);
+         break;
+      }
+      case 164:
+      {
+         const struct dl_opnd *u = &in->o[0];
+         int f = u->idx[0] < DL_MAX_UAV && v->uav[u->idx[0]].ret == 0 ? 1 : -1;
+         dl_vote(v, &in->o[1], false, -1);
+         dl_vote(v, &in->o[2], false, f);
+         break;
+      }
+      case 166:
+         dl_vote(v, &in->o[1], false, -1);
+         dl_vote(v, &in->o[2], false, -1);
+         break;
+      case 169: case 170: case 171: case 172: case 173: case 174: case 175: case 176: case 177:
+      case 180: case 181: case 182: case 183: case 184: case 185: case 186: case 187: case 188:
+      case 189:
+         for (i = 0; i < in->nops; i++)
+            dl_vote(v, &in->o[i], i == 0, -1);
          break;
       case 78: case 81: case 38: case 132: case 133:
          dl_vote(v, &in->o[0], true, -1);
@@ -2867,6 +3513,10 @@ static uint32_t dl_md_sig(struct dl_cv *v, const struct dl_sig *sig, unsigned n,
          /* a value the bytecode declares with no mode of its own */
          if (v->stage == 0 && !interp)
             interp = kind == 3 ? 4 : 1;
+         /* a geometry stage's: as a vertex stage's outputs, the
+          * primitive's id none */
+         if (v->stage == 2)
+            interp = kind == 10 ? 0 : kind == 3 ? 4 : e->comptype == 3 ? 2 : 1;
       }
       else if (v->stage == 0)
          interp = 0;
@@ -2893,19 +3543,20 @@ static uint32_t dl_md_sig(struct dl_cv *v, const struct dl_sig *sig, unsigned n,
 static void dl_metadata(struct dl_cv *v, uint32_t main_fn, uint32_t main_type)
 {
    struct dl_mod *d = &v->d;
-   uint32_t f[12], list[DL_MAX_TEX], node, res[4], sigs[3], entry[5];
+   uint32_t f[12], list[DL_MAX_TEX], node, res[4], sigs[3], entry[5], props_ops[6], k[5];
    uint32_t res_type = dl_struct(d, "rslc.resource", &d->t_i32, 1);
    uint32_t res_ptr  = dl_ptr(d, res_type);
    uint32_t undef    = dl_undef(d, res_ptr);
    uint32_t resources, props = DL_NONE;
-   unsigned i, n;
+   unsigned i, n, np = 0;
+   uint64_t flags;
 
    f[0] = dl_md_i32(d, 1);
    f[1] = dl_md_i32(d, 0);
    node = dl_md_node(d, f, 2);
    dl_md_named(d, "dx.version", &node, 1);
    dl_md_named(d, "dx.valver", &node, 1);
-   f[0] = dl_md_str(d, v->stage == 0 ? "ps" : "vs");
+   f[0] = dl_md_str(d, v->stage == 0 ? "ps" : v->stage == 1 ? "vs" : v->stage == 2 ? "gs" : "cs");
    f[1] = dl_md_i32(d, 6);
    f[2] = dl_md_i32(d, 0);
    node = dl_md_node(d, f, 3);
@@ -2939,7 +3590,38 @@ static void dl_metadata(struct dl_cv *v, uint32_t main_fn, uint32_t main_type)
       list[n++] = dl_md_node(d, f, 9);
    }
    res[0] = n ? dl_md_node(d, list, n) : DL_NONE;
-   res[1] = DL_NONE;
+   /* buffers and images written to */
+   n = 0;
+   for (i = 0; i < DL_MAX_UAV; i++)
+   {
+      static const uint8_t shape[12] = { 0, 10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11 };
+      const struct dl_res *u = &v->uav[i];
+      uint32_t tag[2];
+      if (!u->used)
+         continue;
+      f[0] = dl_md_i32(d, (int32_t)u->id);
+      f[1] = dl_md_val(d, res_ptr, undef);
+      f[2] = dl_md_str(d, "");
+      f[3] = dl_md_i32(d, 0);
+      f[4] = dl_md_i32(d, (int32_t)i);
+      f[5] = dl_md_i32(d, 1);
+      f[6] = dl_md_i32(d, u->dim < 12 ? shape[u->dim] : 0);
+      f[7] = dl_md_val(d, d->t_i1, dl_ci1(d, u->glc != 0));
+      f[8] = dl_md_val(d, d->t_i1, dl_ci1(d, false));
+      f[9] = dl_md_val(d, d->t_i1, dl_ci1(d, false));
+      if (u->dim == 11)
+         f[10] = DL_NONE;
+      else
+      {
+         /* its element: unorm 14, snorm 13, float 9, int 4, uint 5 */
+         tag[0] = dl_md_i32(d, 0);
+         tag[1] = dl_md_i32(d, u->norm == 1 ? 14 : u->norm == 2 ? 13
+               : u->ret == 0 ? 9 : u->ret == 1 ? 4 : 5);
+         f[10]  = dl_md_node(d, tag, 2);
+      }
+      list[n++] = dl_md_node(d, f, 11);
+   }
+   res[1] = n ? dl_md_node(d, list, n) : DL_NONE;
    n      = 0;
    for (i = 0; i < DL_MAX_CB; i++)
    {
@@ -2972,7 +3654,7 @@ static void dl_metadata(struct dl_cv *v, uint32_t main_fn, uint32_t main_type)
       list[n++] = dl_md_node(d, f, 8);
    }
    res[3] = n ? dl_md_node(d, list, n) : DL_NONE;
-   if (res[0] != DL_NONE || res[2] != DL_NONE || res[3] != DL_NONE)
+   if (res[0] != DL_NONE || res[1] != DL_NONE || res[2] != DL_NONE || res[3] != DL_NONE)
    {
       resources = dl_md_node(d, res, 4);
       dl_md_named(d, "dx.resources", &resources, 1);
@@ -2983,17 +3665,40 @@ static void dl_metadata(struct dl_cv *v, uint32_t main_fn, uint32_t main_type)
    sigs[0] = dl_md_sig(v, v->isig, v->nisig, true);
    sigs[1] = dl_md_sig(v, v->osig, v->nosig, false);
    sigs[2] = DL_NONE;
-   if (v->raw_buffers || v->writes_stencil)
+   /* the shader's flags: raw and structured buffers, typed loads of an
+    * image written to, the stencil reference */
+   flags = (v->raw_buffers ? 0x10u : 0) | (v->typed_uav_loads ? 0x2000u : 0)
+      | (v->writes_stencil ? 0x800u : 0);
+   if (flags)
    {
-      /* the shader's flags: raw and structured buffers, the stencil reference */
-      f[0]  = dl_md_i32(d, 0);
-      f[1]  = dl_md_val(d, d->t_i64, dl_const(d, d->t_i64, DL_C_INT,
-               (v->raw_buffers ? 0x10 : 0) | (v->writes_stencil ? 0x800 : 0)));
-      props = dl_md_node(d, f, 2);
+      props_ops[np++] = dl_md_i32(d, 0);
+      props_ops[np++] = dl_md_val(d, d->t_i64, dl_const(d, d->t_i64, DL_C_INT, (int64_t)flags));
    }
+   if (v->stage == 2)
+   {
+      /* the primitive taken, the vertices written at most, the streams,
+       * the strip made, the instances */
+      k[0] = dl_md_i32(d, (int32_t)v->gs_in);
+      k[1] = dl_md_i32(d, (int32_t)v->gs_max);
+      k[2] = dl_md_i32(d, (int32_t)(v->gs_streams ? v->gs_streams : 1));
+      k[3] = dl_md_i32(d, (int32_t)v->gs_topology);
+      k[4] = dl_md_i32(d, (int32_t)v->gs_instances);
+      props_ops[np++] = dl_md_i32(d, 1);
+      props_ops[np++] = dl_md_node(d, k, 5);
+   }
+   if (v->stage == 5)
+   {
+      k[0] = dl_md_i32(d, (int32_t)v->threads[0]);
+      k[1] = dl_md_i32(d, (int32_t)v->threads[1]);
+      k[2] = dl_md_i32(d, (int32_t)v->threads[2]);
+      props_ops[np++] = dl_md_i32(d, 4);
+      props_ops[np++] = dl_md_node(d, k, 3);
+   }
+   if (np)
+      props = dl_md_node(d, props_ops, np);
    entry[0] = dl_md_val(d, dl_ptr(d, main_type), main_fn);
    entry[1] = dl_md_str(d, "main");
-   entry[2] = dl_md_node(d, sigs, 3);
+   entry[2] = v->stage == 5 ? DL_NONE : dl_md_node(d, sigs, 3);
    entry[3] = resources;
    entry[4] = props;
    node     = dl_md_node(d, entry, 5);
@@ -3001,6 +3706,14 @@ static void dl_metadata(struct dl_cv *v, uint32_t main_fn, uint32_t main_type)
 }
 
 /* --- the container --- */
+
+static void dl_put32(uint8_t *p, uint32_t x)
+{
+   p[0] = (uint8_t)x;
+   p[1] = (uint8_t)(x >> 8);
+   p[2] = (uint8_t)(x >> 16);
+   p[3] = (uint8_t)(x >> 24);
+}
 
 static void dl_out32(struct dl_mod *d, struct rslc_pbuf *pb, uint32_t x)
 {
@@ -3017,14 +3730,28 @@ static void dl_sig_part(struct dl_cv *v, struct rslc_pbuf *pb, const struct dl_s
       bool input)
 {
    struct dl_mod *d = &v->d;
-   uint32_t names = 8 + 32 * n, at[DL_MAX_SIG];
-   unsigned kinds[DL_MAX_SIG];
+   uint32_t names = 8 + 32 * n, at[DL_MAX_SIG], key[DL_MAX_SIG];
+   unsigned kinds[DL_MAX_SIG], order[DL_MAX_SIG];
    unsigned i, j;
 
-   /* a system value's name is stored once, any other name each time */
+   /* the elements by where they are packed: register, then column, an
+    * element with no register after all, as the validator writes them */
    for (i = 0; i < n; i++)
    {
+      unsigned col = 0;
       kinds[i] = dl_semantic_kind(sig[i].name);
+      while (col < 3 && !((sig[i].mask >> col) & 1))
+         col++;
+      key[i] = sig[i].reg == 0xFFFFFFFFu || dl_not_packed(v->stage, input, kinds[i])
+         ? 0xFFFFFFFFu : (sig[i].reg << 2) | col;
+      for (j = i; j > 0 && key[order[j - 1]] > key[i]; j--)
+         order[j] = order[j - 1];
+      order[j] = i;
+   }
+   /* the names in the elements' own order: a system value's stored
+    * once, any other name each time */
+   for (i = 0; i < n; i++)
+   {
       for (j = 0; kinds[i] && j < i && kinds[j] != kinds[i]; j++) { }
       if (kinds[i] && j < i)
          at[i] = at[j];
@@ -3038,16 +3765,16 @@ static void dl_sig_part(struct dl_cv *v, struct rslc_pbuf *pb, const struct dl_s
    dl_out32(d, pb, 8);
    for (i = 0; i < n; i++)
    {
-      unsigned kind = kinds[i];
-      bool unpacked = sig[i].reg == 0xFFFFFFFFu || dl_not_packed(v->stage, input, kind);
+      unsigned e = order[i];
+      bool unpacked = key[e] == 0xFFFFFFFFu;
       uint8_t tail[4];
-      dl_out32(d, pb, 0);
-      dl_out32(d, pb, at[i]);
-      dl_out32(d, pb, sig[i].index);
-      dl_out32(d, pb, dl_kind_sysval(kind));
-      dl_out32(d, pb, sig[i].comptype);
-      dl_out32(d, pb, unpacked ? 0xFFFFFFFFu : sig[i].reg);
-      tail[0] = unpacked ? (uint8_t)1 : sig[i].mask;
+      dl_out32(d, pb, sig[e].stream);
+      dl_out32(d, pb, at[e]);
+      dl_out32(d, pb, sig[e].index);
+      dl_out32(d, pb, dl_kind_sysval(kinds[e]));
+      dl_out32(d, pb, sig[e].comptype);
+      dl_out32(d, pb, unpacked ? 0xFFFFFFFFu : sig[e].reg);
+      tail[0] = unpacked ? (uint8_t)1 : sig[e].mask;
       /* validator 1.0's: an output is never written outside its mask */
       tail[1] = (uint8_t)(input ? 0 : ~tail[0]);
       tail[2] = tail[3] = 0;
@@ -3055,12 +3782,11 @@ static void dl_sig_part(struct dl_cv *v, struct rslc_pbuf *pb, const struct dl_s
       dl_out32(d, pb, 0);
    }
    for (i = 0; i < n; i++)
-      if (i == 0 || at[i] > at[i - 1])
-      {
-         for (j = 0; j < i && at[j] != at[i]; j++) { }
-         if (j == i)
-            dl_put(d, pb, sig[i].name, strlen(sig[i].name) + 1);
-      }
+   {
+      for (j = 0; j < i && at[j] != at[i]; j++) { }
+      if (j == i)
+         dl_put(d, pb, sig[i].name, strlen(sig[i].name) + 1);
+   }
 }
 
 /* PSV0: what a pipeline is checked against. */
@@ -3071,7 +3797,20 @@ static void dl_psv_part(struct dl_cv *v, struct rslc_pbuf *pb)
    unsigned i, n = 0;
 
    memset(info, 0, sizeof(info));
-   if (v->stage == 0)
+   if (v->stage == 2)
+   {
+      /* the primitive taken, the strip made, the streams, a position */
+      dl_put32(info, v->gs_in);
+      dl_put32(info + 4, v->gs_topology);
+      dl_put32(info + 8, v->gs_streams ? v->gs_streams : 1);
+      for (i = 0; i < v->nosig; i++)
+         if (dl_semantic_kind(v->osig[i].name) == 3)
+            info[12] = 1;
+   }
+   else if (v->stage == 5)
+   {
+   }
+   else if (v->stage == 0)
    {
       info[0] = v->writes_depth ? 1 : 0;
       /* run per sample: the sample's index, or a value taken at it */
@@ -3095,19 +3834,14 @@ static void dl_psv_part(struct dl_cv *v, struct rslc_pbuf *pb)
       n += v->smp[i].used;
    for (i = 0; i < DL_MAX_CB; i++)
       n += v->cb[i].used;
+   for (i = 0; i < DL_MAX_UAV; i++)
+      n += v->uav[i].used;
    dl_out32(d, pb, n);
    if (!n)
       return;
    dl_out32(d, pb, 16);
-   /* samplers 1, constant buffers 2, typed textures and buffers 3, raw buffers 4 */
-   for (i = 0; i < DL_MAX_SMP; i++)
-      if (v->smp[i].used)
-      {
-         dl_out32(d, pb, 1);
-         dl_out32(d, pb, 0);
-         dl_out32(d, pb, i);
-         dl_out32(d, pb, i);
-      }
+   /* in the validator's order: constant buffers 2, samplers 1, typed
+    * textures and buffers 3, raw buffers 4 */
    for (i = 0; i < DL_MAX_CB; i++)
       if (v->cb[i].used)
       {
@@ -3116,10 +3850,27 @@ static void dl_psv_part(struct dl_cv *v, struct rslc_pbuf *pb)
          dl_out32(d, pb, i);
          dl_out32(d, pb, i);
       }
+   for (i = 0; i < DL_MAX_SMP; i++)
+      if (v->smp[i].used)
+      {
+         dl_out32(d, pb, 1);
+         dl_out32(d, pb, 0);
+         dl_out32(d, pb, i);
+         dl_out32(d, pb, i);
+      }
    for (i = 0; i < DL_MAX_TEX; i++)
       if (v->tex[i].used)
       {
          dl_out32(d, pb, v->tex[i].dim == 11 ? 4 : 3);
+         dl_out32(d, pb, 0);
+         dl_out32(d, pb, i);
+         dl_out32(d, pb, i);
+      }
+   /* typed buffers and images written to 6, raw buffers 7 */
+   for (i = 0; i < DL_MAX_UAV; i++)
+      if (v->uav[i].used)
+      {
+         dl_out32(d, pb, v->uav[i].dim == 11 ? 7 : 6);
          dl_out32(d, pb, 0);
          dl_out32(d, pb, i);
          dl_out32(d, pb, i);
@@ -3153,6 +3904,7 @@ bool rslc_dxil_from_dxbc(struct rslc_ctx *c, const uint8_t *dxbc, size_t len, st
    memset(part, 0, sizeof(part));
    ok = rslc_pbuf_init(c, &d->types, 0, 1024) && rslc_pbuf_init(c, &d->type_ops, 0, 1024)
       && rslc_pbuf_init(c, &d->consts, 0, 4096) && rslc_pbuf_init(c, &d->fns, 0, 1024)
+      && rslc_pbuf_init(c, &d->globals, 0, 64)
       && rslc_pbuf_init(c, &d->insts, 0, 16384) && rslc_pbuf_init(c, &d->ops, 0, 16384)
       && rslc_pbuf_init(c, &d->mds, 0, 2048) && rslc_pbuf_init(c, &d->named, 0, 256) && rslc_pbuf_init(c, &d->md_ops, 0, 4096)
       && rslc_pbuf_init(c, &d->labels, 0, 1024) && rslc_pbuf_init(c, &d->out, 0, 16384)
@@ -3169,11 +3921,20 @@ bool rslc_dxil_from_dxbc(struct rslc_ctx *c, const uint8_t *dxbc, size_t len, st
 
    /* the bytecode's parts */
    chunk = dl_chunk(dxbc, len, "ISGN", NULL, &size);
-   if (!dl_read_sig(v, chunk, size, v->isig, &v->nisig))
+   if (!dl_read_sig(v, chunk, size, v->isig, &v->nisig, false))
       dl_fail(d, "no input signature");
-   chunk = dl_chunk(dxbc, len, "OSGN", NULL, &size);
-   if (!dl_read_sig(v, chunk, size, v->osig, &v->nosig))
-      dl_fail(d, "no output signature");
+   chunk = dl_chunk(dxbc, len, "OSG5", NULL, &size);
+   if (chunk)
+   {
+      if (!dl_read_sig(v, chunk, size, v->osig, &v->nosig, true))
+         dl_fail(d, "no output signature");
+   }
+   else
+   {
+      chunk = dl_chunk(dxbc, len, "OSGN", NULL, &size);
+      if (!dl_read_sig(v, chunk, size, v->osig, &v->nosig, false))
+         dl_fail(d, "no output signature");
+   }
    chunk = dl_chunk(dxbc, len, "SHEX", "SHDR", &size);
    if (!chunk || size < 8 || (size & 3) || ((size_t)(chunk - dxbc) & 3))
       dl_fail(d, "no program");
@@ -3187,11 +3948,13 @@ bool rslc_dxil_from_dxbc(struct rslc_ctx *c, const uint8_t *dxbc, size_t len, st
       goto done;
    }
    v->stage = prog[0] >> 16;
-   if (v->stage > 1)
+   if (v->stage != 0 && v->stage != 1 && v->stage != 2 && v->stage != 5)
    {
-      dl_fail(d, "vertex and fragment stages only, so far");
+      dl_fail(d, "pixel, vertex, geometry and compute stages only");
       goto done;
    }
+   v->threads[0] = v->threads[1] = v->threads[2] = 1;
+   v->gs_instances = 1;
    v->prog_end = prog + words;
    for (i = 0; i < v->nosig; i++)
    {
@@ -3298,6 +4061,17 @@ bool rslc_dxil_from_dxbc(struct rslc_ctx *c, const uint8_t *dxbc, size_t len, st
          v->smp[i].handle = dl_handle(v, 3, v->smp[i].id, i);
       }
    v->nsmp = c4;
+   c4      = 0;
+   for (i = 0; i < DL_MAX_UAV; i++)
+      if (v->uav[i].used)
+      {
+         v->uav[i].id     = c4++;
+         v->uav[i].handle = dl_handle(v, 1, v->uav[i].id, i);
+      }
+   v->nuav = c4;
+   for (i = 0; i < DL_MAX_TGSM; i++)
+      if (v->tgsm[i].words)
+         v->tgsm[i].ref = dl_global(d, v->tgsm[i].words);
    for (p = prog + 2; p < v->prog_end && !d->failed; )
    {
       struct dl_ins in;
@@ -3317,7 +4091,9 @@ bool rslc_dxil_from_dxbc(struct rslc_ctx *c, const uint8_t *dxbc, size_t len, st
       goto done;
 
    /* the container's parts */
-   dl_out32(d, &part[0], v->writes_stencil ? 0x200u : 0);   /* the features asked of the device */
+   /* the features asked of the device: the stencil reference, loads
+    * from what is written to */
+   dl_out32(d, &part[0], (v->writes_stencil ? 0x200u : 0) | (v->typed_uav_loads ? 0x800u : 0));
    dl_out32(d, &part[0], 0);
    dl_sig_part(v, &part[1], v->isig, v->nisig, true);
    dl_sig_part(v, &part[2], v->osig, v->nosig, false);
@@ -3365,6 +4141,7 @@ done:
    rslc_pbuf_free(c, &d->type_ops);
    rslc_pbuf_free(c, &d->consts);
    rslc_pbuf_free(c, &d->fns);
+   rslc_pbuf_free(c, &d->globals);
    rslc_pbuf_free(c, &d->insts);
    rslc_pbuf_free(c, &d->ops);
    rslc_pbuf_free(c, &d->mds);

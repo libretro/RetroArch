@@ -107,8 +107,10 @@ enum rslc_dst
    RSLC_DST_DXIL         /* RSLC_EXTENDED: a DXIL container (shader model
                             6.0, for Direct3D 12) of the stage the
                             bytecode of shader model 5.0 is: the same
-                            registers and signatures.  Vertex and
-                            fragment stages.  In spirv / spirv_len;
+                            registers and signatures.  Vertex,
+                            fragment, geometry and compute stages,
+                            with the buffers and images they write and
+                            workgroup memory.  In spirv / spirv_len;
                             the container's own byte count, spirv[6],
                             is the length to hand Direct3D */
 };

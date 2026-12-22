@@ -1109,6 +1109,22 @@ static unsigned count_op(const uint32_t *w, size_t n, uint32_t op, size_t *at)
    return k;
 }
 
+/* A DXIL container as Direct3D takes it: its own byte count. */
+static void write_dxil(const char *dir, const char *name, const struct rslc_result *res)
+{
+   char  path[1024];
+   FILE *f;
+   if (!dir || strlen(dir) + strlen(name) + 7 > sizeof(path))
+      return;
+   sprintf(path, "%s/%s.dxil", dir, name);
+   f = fopen(path, "wb");
+   CHECK(f != NULL);
+   if (!f)
+      return;
+   CHECK(fwrite(res->spirv, 1, res->spirv[6], f) == res->spirv[6]);
+   fclose(f);
+}
+
 static void write_spirv(const char *dir, const char *name, const struct rslc_result *res)
 {
    char  path[1024];
@@ -1746,20 +1762,17 @@ int main(int argc, char **argv)
             }
             rslc_result_free(&r, &o);
          }
-         /* the same stage as DXIL: the container Direct3D 12 takes, of a
-          * vertex or a fragment stage */
-         if (dx[i].prog < 2)
+         /* the same stage as DXIL: the container Direct3D 12 takes, of
+          * every stage but an integer texture sampled through a sampler,
+          * which Direct3D does not do; written out for the validator */
          {
             memset(&r, 0, sizeof(r));
-            /* all of them but what writes to a buffer or an image,
-             * which it says it has not got yet, and an integer texture
-             * sampled through a sampler, which Direct3D does not do */
             CHECK(compile(dx[i].src, RSLC_DST_DXIL, 60, &o, &r, err, sizeof(err))
-                  || strstr(err, "written to is not there yet")
                   || (dx[i].src == fs_shapes && strstr(err, "texture of integers")));
-            if (err[0] && !strstr(err, "written to is not there yet")
-                  && !strstr(err, "texture of integers"))
+            if (err[0] && !strstr(err, "texture of integers"))
                fprintf(stderr, "%s dxil: %s\n", dx[i].name, err);
+            if (r.blob)
+               write_dxil(dir, dx[i].name, &r);
             if (r.blob)
             {
                static const char *const tags[5] = { "SFI0", "ISG1", "OSG1", "PSV0", "DXIL" };
