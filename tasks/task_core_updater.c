@@ -1308,10 +1308,7 @@ static void core_updater_download_handle_drop(
       core_updater_download_handle_t *download_handle)
 {
    if (retro_atomic_fetch_sub_int(&download_handle->holds, 1) == 1)
-   {
-      free(download_handle->remote_filename);
       free(download_handle);
-   }
 }
 
 static void free_core_updater_download_handle(core_updater_download_handle_t *download_handle)
@@ -1346,27 +1343,11 @@ static void free_core_updater_download_handle(core_updater_download_handle_t *do
     * reference and frees the record when it runs. */
    core_updater_sub_task_done_release(download_handle->backup_done);
 
-   if (download_handle->path_dir_libretro)
-      free(download_handle->path_dir_libretro);
-
-   if (download_handle->path_dir_core_assets)
-      free(download_handle->path_dir_core_assets);
-
-   if (download_handle->remote_core_path)
-      free(download_handle->remote_core_path);
-
    if (download_handle->local_download_path)
       free(download_handle->local_download_path);
 
-   if (download_handle->local_core_path)
-      free(download_handle->local_core_path);
-
-
    if (download_handle->staged_core_path)
       free(download_handle->staged_core_path);
-
-   if (download_handle->display_name)
-      free(download_handle->display_name);
 
    core_updater_download_handle_drop(download_handle);
 }
@@ -2417,6 +2398,58 @@ static bool task_core_updater_download_finder(retro_task_t *task, void *user_dat
    return false;
 }
 
+/* These inputs stay valid until the last finder or callback drops the
+ * handle. Staging may replace local_download_path, so it stays separate. */
+static core_updater_download_handle_t *core_updater_download_handle_new(
+      const core_updater_list_entry_t *entry, const char *core_dir,
+      const char *assets_dir)
+{
+   core_updater_download_handle_t *handle;
+   const char *input[6];
+   char *stored[6];
+   size_t lengths[6];
+   size_t size = sizeof(*handle);
+   char *tail;
+   unsigned i;
+
+   input[0] = core_dir;
+   input[1] = assets_dir && *assets_dir ? assets_dir : NULL;
+   input[2] = entry->remote_filename;
+   input[3] = entry->remote_core_path;
+   input[4] = entry->local_core_path;
+   input[5] = entry->display_name;
+   for (i = 0; i < ARRAY_SIZE(input); i++)
+   {
+      lengths[i] = input[i] ? strlen(input[i]) + 1 : 0;
+      if (lengths[i] > SIZE_MAX - size)
+         return NULL;
+      size += lengths[i];
+   }
+   if (!(handle = (core_updater_download_handle_t*)malloc(size)))
+      return NULL;
+   memset(handle, 0, sizeof(*handle));
+   tail = (char*)(handle + 1);
+   for (i = 0; i < ARRAY_SIZE(input); i++)
+   {
+      stored[i] = NULL;
+      if (lengths[i])
+      {
+         stored[i] = tail;
+         memcpy(tail, input[i], lengths[i]);
+         tail += lengths[i];
+      }
+   }
+   handle->path_dir_libretro = stored[0];
+   handle->path_dir_core_assets = stored[1];
+   handle->remote_filename = stored[2];
+   handle->remote_core_path = stored[3];
+   handle->local_core_path = stored[4];
+   handle->display_name = stored[5];
+   retro_atomic_int_init(&handle->refs, 1);
+   retro_atomic_int_init(&handle->holds, 1);
+   return handle;
+}
+
 static void *task_push_core_updater_download_internal(
       core_updater_list_t* core_list,
       const char *filename, uint32_t crc, bool mute,
@@ -2433,8 +2466,7 @@ static void *task_push_core_updater_download_internal(
    char local_download_path[PATH_MAX_LENGTH];
    const core_updater_list_entry_t *list_entry     = NULL;
    retro_task_t *task                              = NULL;
-   core_updater_download_handle_t *download_handle = (core_updater_download_handle_t*)
-         calloc(1, sizeof(core_updater_download_handle_t));
+   core_updater_download_handle_t *download_handle = NULL;
 
    task_title[0]          = '\0';
    local_download_path[0] = '\0';
@@ -2448,17 +2480,10 @@ static void *task_push_core_updater_download_internal(
 
    /* Sanity check */
    if (   !core_list
-       || (!filename || !*filename)
-       || !download_handle)
+       || (!filename || !*filename))
       goto error;
 
-#ifdef HAVE_CORE_SIGNATURES
-   download_handle->trust    = core_updater_trust_ref(trust);
-   download_handle->sig_only = sig_only && trust;
-#else
-   (void)trust;
-   (void)sig_only;
-#endif
+
 
    /* Get core updater list entry */
    if (!core_updater_list_get_filename(
@@ -2503,17 +2528,24 @@ static void *task_push_core_updater_download_internal(
          list_entry->remote_filename,
          sizeof(local_download_path));
 
+   download_handle = core_updater_download_handle_new(list_entry,
+         path_dir_libretro, path_dir_core_assets);
+   if (!download_handle)
+      goto error;
+#ifdef HAVE_CORE_SIGNATURES
+   download_handle->trust    = core_updater_trust_ref(trust);
+   download_handle->sig_only = sig_only && trust;
+#else
+   (void)trust;
+   (void)sig_only;
+#endif
+
    /* Configure handle */
    download_handle->auto_backup              = auto_backup;
    download_handle->backup_compress          = backup_compress;
    download_handle->auto_backup_history_size = auto_backup_history_size;
-   download_handle->path_dir_libretro        = strdup(path_dir_libretro);
-   download_handle->path_dir_core_assets     = (path_dir_core_assets && *path_dir_core_assets) ? strdup(path_dir_core_assets) : NULL ;
-   download_handle->remote_filename          = strdup(list_entry->remote_filename);
-   download_handle->remote_core_path         = strdup(list_entry->remote_core_path);
-   download_handle->local_download_path      = strdup(local_download_path);
-   download_handle->local_core_path          = strdup(list_entry->local_core_path);
-   download_handle->display_name             = strdup(list_entry->display_name);
+   if (!(download_handle->local_download_path = strdup(local_download_path)))
+      goto error;
    download_handle->local_crc                = crc;
    download_handle->remote_crc               = list_entry->crc;
    download_handle->crc_match                = false;
@@ -2527,8 +2559,6 @@ static void *task_push_core_updater_download_internal(
    download_handle->backup_task              = NULL;
    download_handle->backup_done              = NULL;
    download_handle->status                   = CORE_UPDATER_DOWNLOAD_BEGIN;
-   retro_atomic_int_init(&download_handle->refs, 1);
-   retro_atomic_int_init(&download_handle->holds, 1);
 
    /* Concurrent downloads of the same file are not allowed */
    find_data.func     = task_core_updater_download_finder;
