@@ -243,12 +243,7 @@ static void pa_sinklist_cb(pa_context *c, const pa_sink_info *l, int eol, void *
 {
    pa_t *pa = (pa_t*)data;
 
-   if (!pa || !pa->devicelist)
-      return;
-
-   /* If EOL is set to a positive number,
-    * you're at the end of the list */
-   if (eol > 0)
+   if (!pa || !pa->devicelist || eol || !l || !l->name)
       return;
 
    RARCH_DBG("[PulseAudio] Sink detected: %s.\n", l->name);
@@ -492,6 +487,7 @@ static void *pulse_init(const char *device, unsigned rate,
       unsigned *new_rate)
 {
    pa_sample_spec spec;
+   pa_operation *op;
    pa_channel_map map;
    pa_buffer_attr        buffer_attr = {0};
    const pa_buffer_attr *server_attr = NULL;
@@ -545,10 +541,16 @@ static void *pulse_init(const char *device, unsigned rate,
       }
    }
 
-   pa_context_get_sink_info_list(pa->context, pa_sinklist_cb, pa);
+   op = pa_context_get_sink_info_list(pa->context, pa_sinklist_cb, pa);
+   if (op)
+      pa_operation_unref(op);
    /* Checking device against sink list would be tricky due to callback, so it is just set. */
    if (device)
-     pa_context_set_default_sink(pa->context, device, NULL, NULL);
+   {
+      op = pa_context_set_default_sink(pa->context, device, NULL, NULL);
+      if (op)
+         pa_operation_unref(op);
+   }
 
    /* The layout the frontend asked for, as a channel map of its
     * positions in the mask's order: the server routes each to the
@@ -1037,7 +1039,7 @@ static struct audio_device_list *pulse_enumerate_sinks(void)
    while (!st.done)
    {
       if (pa_mainloop_iterate(ml, 1, &ret) < 0)
-         break;
+         goto error;
    }
    pa_operation_unref(op);
    op = NULL;
@@ -1069,7 +1071,13 @@ static void *pulse_device_list_new(void *data)
 
    /* A live driver already holds the list it built at connect time. */
    if (pa && pa->devicelist)
-      return audio_device_list_snapshot(pa->devicelist);
+   {
+      struct audio_device_list *copy;
+      pa_threaded_mainloop_lock(pa->mainloop);
+      copy = audio_device_list_snapshot(pa->devicelist);
+      pa_threaded_mainloop_unlock(pa->mainloop);
+      return copy;
+   }
 
    return pulse_enumerate_sinks();
 }
