@@ -443,15 +443,20 @@ static bool android_camera2_frame(androidcamera_t *cam,
       goto drop;
    for (i = 0; i < 3; i++)
    {
-      if (     api->AImage_getPlaneData(img, i, &p, &len) != ACAMERA_OK
-            || api->AImage_getPlaneRowStride(img, i, &rs) != ACAMERA_OK
-            || api->AImage_getPlanePixelStride(img, i, &ps) != ACAMERA_OK)
+      if (api->AImage_getPlaneData(img, i, &p, &len) != ACAMERA_OK)
          goto drop;
-      f->planes[i]  = p;
-      f->strides[i] = (size_t)rs;
-      if (i == 1)
-         f->chroma_step = (size_t)ps;
+      f->planes[i] = p;
    }
+   /* YUV_420_888 has unit Y pixel stride and matching U/V strides. */
+   if (api->AImage_getPlaneRowStride(img, 0, &rs) != ACAMERA_OK)
+      goto drop;
+   f->strides[0] = (size_t)rs;
+   if (     api->AImage_getPlaneRowStride(img, 1, &rs) != ACAMERA_OK
+         || api->AImage_getPlanePixelStride(img, 1, &ps) != ACAMERA_OK)
+      goto drop;
+   f->strides[1]  = (size_t)rs;
+   f->strides[2]  = (size_t)rs;
+   f->chroma_step = (size_t)ps;
    f->width    = (unsigned)w;
    f->height   = (unsigned)h;
    f->rotation = cam->rotation;
@@ -697,7 +702,7 @@ static void android_camera_free(void *data)
 {
    struct android_app *android_app = (struct android_app*)g_android;
    androidcamera_t *cam            = (androidcamera_t*)data;
-   JNIEnv *env                     = jni_thread_getenv();
+   JNIEnv *env;
 
    if (!cam)
       return;
@@ -706,7 +711,7 @@ static void android_camera_free(void *data)
       android_camera2_close(cam);
       android_camera2_unload(&cam->api);
    }
-   else if (env)
+   else if ((env = jni_thread_getenv()))
       CALL_VOID_METHOD(env, android_app->activity->clazz, cam->onCameraFree);
    free(cam->rgb);
    free(cam);
