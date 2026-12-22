@@ -15265,6 +15265,46 @@ static void check_serial_track_bounds(const char *path)
          "serial probe stops at track end", "last magic byte belongs to the next track");
 }
 
+static void check_ps_serial_windows(const char *path)
+{
+   static const struct
+   {
+      unsigned offset;
+      const char *magic;
+      const char *id;
+      const char *expected;
+   } cases[] = {
+      {0x24f8, "Sony Computer ", "SLUS_123.45", "SLUS-12345"},
+      {0x8008, "PLAYSTATION", "SLPS_02.261", "SLPS-02261"},
+      {0x8008, "PSP GAME", "ULUS-12345", "ULUS-12345"}
+   };
+   static uint8_t image[40000];
+   uint64_t size;
+   char serial[64];
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(cases); i++)
+   {
+      memset(image, 0, sizeof(image));
+      memcpy(image + cases[i].offset, cases[i].magic, strlen(cases[i].magic));
+      memcpy(image + 3070, cases[i].id, strlen(cases[i].id));
+      check(write_bytes(path, image, sizeof(image))
+            && intfstream_file_get_serial(path, 0, sizeof(image), serial, sizeof(serial), &size)
+            && !strcmp(serial, cases[i].expected),
+            "serial split across two reads", cases[i].id);
+   }
+   memset(image, 0, sizeof(image));
+   memcpy(image + 0x24f8, "Sony Computer ", 14);
+   memcpy(image + 32, "SLUS_123.45", 11);
+   memcpy(image + 2000, "SYSTEM.CNF", 10);
+   memcpy(image + 6141, "cdrom:", 6);
+   memset(image + 6147, '\\', 3200);
+   memcpy(image + 9347, "psx.exe", 7);
+   check(write_bytes(path, image, sizeof(image))
+         && !intfstream_file_get_serial(path, 0, sizeof(image), serial, sizeof(serial), &size)
+         && !strcmp(serial, "PSX.EXE"),
+         "boot executable overrides an earlier serial across reads", NULL);
+}
+
 int main(int argc, char **argv)
 {
    const char *root = (argc > 1) ? argv[1] : "/tmp";
@@ -15320,6 +15360,7 @@ int main(int argc, char **argv)
 
    sprintf(p, "%s/serial-bounds.bin", root);
    check_serial_track_bounds(p);
+   check_ps_serial_windows(p);
 
    sprintf(db_dir,   "%s/scan_db",       root);
    sprintf(core_dir, "%s/scan_cores",    root);
