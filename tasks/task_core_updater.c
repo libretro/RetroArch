@@ -254,7 +254,7 @@ typedef struct core_updater_download_handle
  * hashed at (see 'Installed core CRC cache') */
 typedef struct
 {
-   char *name;      /* the core's listing filename */
+   const char *name; /* borrowed from the cache file or the installed-core list */
    int64_t size;
    int64_t mtime;
    uint32_t crc;
@@ -264,6 +264,7 @@ typedef struct
 typedef struct
 {
    core_crc_cache_entry_t *entries;
+   char *file_data;
    char *path;      /* NULL: no cache */
    size_t count;
    size_t cap;
@@ -2690,9 +2691,8 @@ void *task_push_core_updater_download(
 
 static void core_crc_cache_free(core_crc_cache_t *cache)
 {
-   size_t i;
-   for (i = 0; i < cache->count; i++)
-      free(cache->entries[i].name);
+   free(cache->file_data);
+   cache->file_data = NULL;
    free(cache->entries);
    free(cache->path);
    cache->entries = NULL;
@@ -2729,8 +2729,7 @@ static core_crc_cache_entry_t *core_crc_cache_add(core_crc_cache_t *cache,
    }
 
    entry = &cache->entries[cache->count];
-   if (!(entry->name = strdup(name)))
-      return NULL;
+   entry->name  = name;
    entry->size  = size;
    entry->mtime = mtime;
    entry->crc   = crc;
@@ -2799,7 +2798,6 @@ static void core_crc_cache_load(core_crc_cache_t *cache)
       const char *line_end;
       const char *name;
       size_t name_len;
-      char name_buf[PATH_MAX_LENGTH];
 
       /* To the next line */
       while (p < end && (*p == '\n' || *p == '\r'))
@@ -2825,23 +2823,26 @@ static void core_crc_cache_load(core_crc_cache_t *cache)
       name_len = (size_t)(line_end - name);
       if (name_len > 0 && name[name_len - 1] == '\r')
          name_len--;
-      p        = line_end;
+      p        = line_end < end ? line_end + 1 : end;
 
       if (     name_len == 0
-            || name_len >= sizeof(name_buf)
+            || name_len >= PATH_MAX_LENGTH
             || crc > 0xFFFFFFFFu
             || crc == 0)
          continue;
 
-      memcpy(name_buf, name, name_len);
-      name_buf[name_len] = '\0';
-
-      if (!core_crc_cache_find(cache, name_buf))
-         core_crc_cache_add(cache, name_buf,
+      /* filestream_read_file supplies a writable trailing NUL even when
+       * the final line has no newline. */
+      ((char*)name)[name_len] = '\0';
+      if (!core_crc_cache_find(cache, name))
+         core_crc_cache_add(cache, name,
                (int64_t)size, (int64_t)mtime, (uint32_t)crc);
    }
 
-   free(buf);
+   if (cache->count)
+      cache->file_data = (char*)buf;
+   else
+      free(buf);
 }
 
 /* The cached CRC of @name, if its file still has @size and @mtime.
@@ -2896,7 +2897,8 @@ static void core_crc_cache_save(core_crc_cache_t *cache)
 
    cap = STRLEN_CONST(CORE_CRC_CACHE_HEADER) + 2;
    for (i = 0; i < cache->count; i++)
-      cap += strlen(cache->entries[i].name) + 64;
+      if (cache->entries[i].seen)
+         cap += strlen(cache->entries[i].name) + 64;
    if (!(text = (char*)malloc(cap)))
       return;
 
@@ -2963,9 +2965,8 @@ static void update_installed_cores_handle_deinit(
    core_updater_sub_task_done_release(
          update_installed_handle->download_done);
 
-   core_updater_list_free(update_installed_handle->core_list);
-
    core_crc_cache_free(&update_installed_handle->crc_cache);
+   core_updater_list_free(update_installed_handle->core_list);
 
 #ifdef HAVE_CORE_SIGNATURES
    core_updater_trust_release(update_installed_handle->trust);
