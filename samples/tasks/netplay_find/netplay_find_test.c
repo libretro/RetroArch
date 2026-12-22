@@ -304,9 +304,9 @@ static unsigned run_search(const struct string_list *playlists,
       const char *content, const char *subsystem)
 {
    unsigned ticks = 0;
-   retro_task_t *task = task_init();
+   retro_task_t *task = netplay_scan_task_new(&run_state);
    struct netplay_crc_scan_data *data = (struct netplay_crc_scan_data*)
-      calloc(1, sizeof(*data));
+      task->task_data;
    struct netplay_playlist_walk walk = {data, 0};
    size_t i;
 
@@ -329,11 +329,7 @@ static unsigned run_search(const struct string_list *playlists,
 
    memset(&run_state, 0, sizeof(run_state));
    got_state      = -1;
-   task->handler   = task_netplay_crc_scan_handler;
-   task->state     = &run_state;
-   task->task_data = data;
    task->callback  = capture;
-   task->cleanup   = task_netplay_crc_scan_cleanup;
    task->flags    |= RETRO_TASK_FLG_MUTE;
    task_queue_push(task);
    while (got_state < 0 && ticks < 100000)

@@ -886,9 +886,34 @@ static void task_netplay_crc_scan_cleanup(retro_task_t *task)
    free(data->playlist_names);
    free(data->extensions);
 
-   free(data);
-
    state->running = false;
+}
+
+static retro_task_t *netplay_scan_task_new(struct netplay_crc_scan_state *state)
+{
+   retro_task_t *task = task_init_with_state(sizeof(struct netplay_crc_scan_data));
+   if (task)
+   {
+      /* The callback borrows the scan data until the queue retires the task. */
+      task->task_data = task->state;
+      memset(task->task_data, 0, sizeof(struct netplay_crc_scan_data));
+      task->state   = state;
+      task->handler = task_netplay_crc_scan_handler;
+      task->cleanup = task_netplay_crc_scan_cleanup;
+   }
+   return task;
+}
+
+static bool netplay_scan_task_push(retro_task_t *task)
+{
+   scan_state.running = true;
+   task->callback = task_netplay_crc_scan_callback;
+   if (task_queue_push(task))
+      return true;
+   task_netplay_crc_scan_cleanup(task);
+   free(task->title);
+   free(task);
+   return false;
 }
 
 bool task_push_netplay_crc_scan(uint32_t crc, const char *content,
@@ -906,16 +931,9 @@ bool task_push_netplay_crc_scan(uint32_t crc, const char *content,
    if (scan_state.running)
       return false;
 
-   data = (struct netplay_crc_scan_data*)calloc(1, sizeof(*data));
-   task = task_init();
-
-   if (!data || !task)
-   {
-      free(data);
-      free(task);
-
+   if (!(task = netplay_scan_task_new(&scan_state)))
       return false;
-   }
+   data = (struct netplay_crc_scan_data*)task->task_data;
 
    data->crc = crc;
 
@@ -980,20 +998,11 @@ bool task_push_netplay_crc_scan(uint32_t crc, const char *content,
    data->current.core_loaded =
       string_is_equal_case_insensitive(sysinfo->library_name, core);
 
-   scan_state.state   = STATE_NONE;
-   scan_state.running = true;
-
-   task->handler   = task_netplay_crc_scan_handler;
-   task->callback  = task_netplay_crc_scan_callback;
-   task->cleanup   = task_netplay_crc_scan_cleanup;
-   task->task_data = data;
-   task->state     = &scan_state;
+   scan_state.state = STATE_NONE;
    task->title     = strdup(
       msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_COMPAT_CONTENT_LOOK));
 
-   task_queue_push(task);
-
-   return true;
+   return netplay_scan_task_push(task);
 }
 
 bool task_push_netplay_content_reload(const char *hostname)
@@ -1011,16 +1020,9 @@ bool task_push_netplay_content_reload(const char *hostname)
    if ((!pcore || !*pcore) || string_is_equal(pcore, "builtin"))
       return false; /* Nothing to reload. */
 
-   data  = (struct netplay_crc_scan_data*)calloc(1, sizeof(*data));
-   task  = task_init();
-
-   if (!data || !task)
-   {
-      free(data);
-      free(task);
-
+   if (!(task = netplay_scan_task_new(&scan_state)))
       return false;
-   }
+   data = (struct netplay_crc_scan_data*)task->task_data;
 
    scan_state.state = STATE_RELOAD;
 
@@ -1061,17 +1063,7 @@ bool task_push_netplay_content_reload(const char *hostname)
 
    data->current.core_loaded = true;
 
-   scan_state.running = true;
-
-   task->handler   = task_netplay_crc_scan_handler;
-   task->callback  = task_netplay_crc_scan_callback;
-   task->cleanup   = task_netplay_crc_scan_cleanup;
-   task->task_data = data;
-   task->state     = &scan_state;
-
-   task_queue_push(task);
-
-   return true;
+   return netplay_scan_task_push(task);
 }
 #else
 bool task_push_netplay_crc_scan(uint32_t crc, const char *content,
