@@ -661,13 +661,13 @@ static void run_capture_fold(void)
 
    printf("capture fold\n");
    memset(&m, 0, sizeof(m));
-   m.fifo        = fifo_new(1024);
+   capture_ring_init(&m.fifo, 1024);
    m.frame_bytes = 4;
    m.out_bytes   = 2;
    took = wdmks_mic_fold(&m, (const unsigned char*)s16, sizeof(s16));
    check(took == sizeof(s16), "stereo s16: every frame taken");
-   check(FIFO_READ_AVAIL(m.fifo) == 4 * sizeof(int16_t), "four mono samples out");
-   fifo_read(m.fifo, out16, sizeof(out16));
+   check(m.fifo.used == 4 * sizeof(int16_t), "four mono samples out");
+   capture_ring_read(&m.fifo, out16, sizeof(out16));
    check(out16[0] == 200 && out16[1] == -300 && out16[2] == 32767
          && out16[3] == -16384, "each the average of its pair, without wrapping");
 
@@ -681,11 +681,11 @@ static void run_capture_fold(void)
          stereo[2 * i + 1] = (int16_t)(i + 2);
       }
       took = wdmks_mic_fold(&m, (const unsigned char*)stereo, sizeof(stereo));
-      check(took == sizeof(stereo) && FIFO_READ_AVAIL(m.fifo) == sizeof(mono),
+      check(took == sizeof(stereo) && m.fifo.used == sizeof(mono),
             "multi-batch capture includes the final short batch");
-      if (FIFO_READ_AVAIL(m.fifo) == sizeof(mono))
+      if (m.fifo.used == sizeof(mono))
       {
-         fifo_read(m.fifo, mono, sizeof(mono));
+         capture_ring_read(&m.fifo, mono, sizeof(mono));
          for (i = 0; i < ARRAY_SIZE(mono); i++)
             if (mono[i] != (int16_t)(i + 1))
                break;
@@ -698,26 +698,26 @@ static void run_capture_fold(void)
    m.is_float    = true;
    took = wdmks_mic_fold(&m, (const unsigned char*)f32, sizeof(f32));
    check(took == sizeof(f32), "stereo float: every frame taken");
-   fifo_read(m.fifo, outf, sizeof(outf));
+   capture_ring_read(&m.fifo, outf, sizeof(outf));
    check(outf[0] == 0.375f && outf[1] == 0.0f, "averaged as float");
 
    m.frame_bytes = 4;
    m.is_float    = true;
    took = wdmks_mic_fold(&m, (const unsigned char*)f32, sizeof(f32));
-   check(took == sizeof(f32) && FIFO_READ_AVAIL(m.fifo) == sizeof(f32),
+   check(took == sizeof(f32) && m.fifo.used == sizeof(f32),
          "mono float: copied through");
-   fifo_read(m.fifo, f32, sizeof(f32));
+   capture_ring_read(&m.fifo, f32, sizeof(f32));
 
    /* A fifo with room for two samples takes two frames of the three. */
-   fifo_free(m.fifo);
-   m.fifo        = fifo_new(2 * sizeof(float) + 1);
+   free(m.fifo.buffer);
+   capture_ring_init(&m.fifo, 2 * sizeof(float) + 1);
    took = wdmks_mic_fold(&m, (const unsigned char*)f32, 12);
    check(took == 8, "only what the fifo takes, in whole samples");
-   fifo_read(m.fifo, outf, sizeof(outf));
+   capture_ring_read(&m.fifo, outf, sizeof(outf));
    took = wdmks_mic_fold(&m, (const unsigned char*)f32, sizeof(float) + 1);
-   check(took == sizeof(float) && FIFO_READ_AVAIL(m.fifo) == sizeof(float),
+   check(took == sizeof(float) && m.fifo.used == sizeof(float),
          "mono capture leaves a partial input sample unconsumed");
-   fifo_free(m.fifo);
+   free(m.fifo.buffer);
 }
 
 /* A packet goes out on both paths, completing inline, without the
@@ -762,7 +762,7 @@ static void run_capture_loop(void)
    memset(&m, 0, sizeof(m));
    m.stream.looped = true;
    m.stream.handle = INVALID_HANDLE_VALUE;
-   m.fifo        = fifo_new(2 * LOOP_BYTES);
+   capture_ring_init(&m.fifo, 2 * LOOP_BYTES);
    m.frame_bytes = FRAME;
    m.out_bytes   = FRAME;     /* a stereo-wide mono pin, no fold */
    m.rate        = RATE;
@@ -773,20 +773,20 @@ static void run_capture_loop(void)
       loop[i] = (unsigned char)(i * 7);
 
    fake_pos = 0;
-   check(wdmks_mic_rt_drain(&m) && FIFO_READ_AVAIL(m.fifo) == 0,
+   check(wdmks_mic_rt_drain(&m) && m.fifo.used == 0,
          "the first sample places the cursor and delivers nothing");
 
    hw_play(1000);
-   check(wdmks_mic_rt_drain(&m) && FIFO_READ_AVAIL(m.fifo) == 1000,
+   check(wdmks_mic_rt_drain(&m) && m.fifo.used == 1000,
          "what the hardware wrote is delivered");
-   fifo_read(m.fifo, out, 1000);
+   capture_ring_read(&m.fifo, out, 1000);
    check(!memcmp(out, loop, 1000), "from the start of the loop");
 
    /* Round the wrap. */
    hw_play(LOOP_BYTES - 1000 + 500);
-   check(wdmks_mic_rt_drain(&m) && FIFO_READ_AVAIL(m.fifo) == LOOP_BYTES - 500,
+   check(wdmks_mic_rt_drain(&m) && m.fifo.used == LOOP_BYTES - 500,
          "a delivery that wraps is whole");
-   fifo_read(m.fifo, out, LOOP_BYTES - 500);
+   capture_ring_read(&m.fifo, out, LOOP_BYTES - 500);
    check(!memcmp(out, loop + 1000, LOOP_BYTES - 1000)
          && !memcmp(out + LOOP_BYTES - 1000, loop, 500),
          "and in order across the wrap");
@@ -795,45 +795,45 @@ static void run_capture_loop(void)
     * hardware and nothing stale is delivered. */
    m.rt_last_mark -= m.rt_ring_marks;
    hw_play(LOOP_BYTES / 3);
-   check(wdmks_mic_rt_drain(&m) && FIFO_READ_AVAIL(m.fifo) == 0
+   check(wdmks_mic_rt_drain(&m) && m.fifo.used == 0
          && m.rt_read == fake_pos, "laps lost: the cursor moves up to the hardware");
 
    /* The hardware overruns: more written than the loop holds. */
    hw_play(LOOP_BYTES / 2);
    wdmks_mic_rt_drain(&m);
-   fifo_read(m.fifo, out, FIFO_READ_AVAIL(m.fifo));
+   capture_ring_read(&m.fifo, out, m.fifo.used);
    fake_pos = (ULONG)((fake_pos + LOOP_BYTES / 2) % LOOP_BYTES);
    wdmks_mic_rt_sample(&m);   /* observed, but not drained */
    hw_play(LOOP_BYTES / 2 + FRAME);
-   check(wdmks_mic_rt_drain(&m) && FIFO_READ_AVAIL(m.fifo) == 0
+   check(wdmks_mic_rt_drain(&m) && m.fifo.used == 0
          && m.rt_read == fake_pos, "an overrun drops what was overwritten");
 
-   fifo_free(m.fifo);
-   m.fifo = fifo_new(2 * FRAME);
-   check(m.fifo != NULL, "small capture FIFO created");
-   if (!m.fifo)
+   free(m.fifo.buffer);
+   capture_ring_init(&m.fifo, 2 * FRAME);
+   check(m.fifo.buffer != NULL, "small capture FIFO created");
+   if (!m.fifo.buffer)
       return;
    m.rt_have_last = false;
    fake_pos = LOOP_BYTES - FRAME + 1;
    wdmks_mic_rt_drain(&m);
    hw_play(3 * FRAME);
-   check(wdmks_mic_rt_drain(&m) && FIFO_READ_AVAIL(m.fifo) == 2 * FRAME,
+   check(wdmks_mic_rt_drain(&m) && m.fifo.used == 2 * FRAME,
          "partial drain from a mid-frame origin crosses the loop boundary");
-   if (FIFO_READ_AVAIL(m.fifo) == 2 * FRAME)
+   if (m.fifo.used == 2 * FRAME)
    {
-      fifo_read(m.fifo, out, 2 * FRAME);
+      capture_ring_read(&m.fifo, out, 2 * FRAME);
       check(!memcmp(out, loop + LOOP_BYTES - FRAME, FRAME)
             && !memcmp(out + FRAME, loop, FRAME),
             "wrapped capture begins on a frame boundary");
    }
-   check(wdmks_mic_rt_drain(&m) && FIFO_READ_AVAIL(m.fifo) == FRAME,
+   check(wdmks_mic_rt_drain(&m) && m.fifo.used == FRAME,
          "remaining complete frame drains without hardware movement");
-   if (FIFO_READ_AVAIL(m.fifo) == FRAME)
+   if (m.fifo.used == FRAME)
    {
-      fifo_read(m.fifo, out, FRAME);
+      capture_ring_read(&m.fifo, out, FRAME);
       check(!memcmp(out, loop + FRAME, FRAME), "remaining frame arrives in order");
    }
-   fifo_free(m.fifo);
+   free(m.fifo.buffer);
 }
 
 /* A pin whose only range is 32-bit PCM stereo, 44100-384000 - a
@@ -887,19 +887,19 @@ static void run_wide_pcm_pin(void)
          "24 in 32: the low byte is clear");
 
    memset(&m, 0, sizeof(m));
-   m.fifo        = fifo_new(64);
+   capture_ring_init(&m.fifo, 64);
    m.frame_bytes = 8;
    m.out_bytes   = 4;
    m.pin_s32     = true;
    m.is_float    = true;
    check(wdmks_mic_fold(&m, (const unsigned char*)s32, sizeof(s32)) == 8, "capture: a stereo 32-bit frame taken");
-   fifo_read(m.fifo, &fo, sizeof(fo));
+   capture_ring_read(&m.fifo, &fo, sizeof(fo));
    check(fo == 0.0f, "averaged as float");
    m.frame_bytes = 4;
    wdmks_mic_fold(&m, (const unsigned char*)s32, 4);
-   fifo_read(m.fifo, &fo, sizeof(fo));
+   capture_ring_read(&m.fifo, &fo, sizeof(fo));
    check(fo == 0.5f, "mono 32-bit: full scale float out");
-   fifo_free(m.fifo);
+   free(m.fifo.buffer);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1616,10 +1616,10 @@ static void run_capture_position_wait(void)
    m.rt_size = sizeof(loop);
    m.rt_buf = (unsigned char*)loop;
    m.stream.looped = m.running = true;
-   m.fifo = fifo_new(sizeof(loop));
+   capture_ring_init(&m.fifo, sizeof(loop));
    m.rt_event = CreateEvent(NULL, TRUE, TRUE, NULL);
-   check(m.fifo && m.rt_event, "capture position wait fixture created");
-   if (m.fifo && m.rt_event)
+   check(m.fifo.buffer && m.rt_event, "capture position wait fixture created");
+   if (m.fifo.buffer && m.rt_event)
    {
       report_position = true;
       calls = ioctl_calls;
@@ -1643,7 +1643,7 @@ static void run_capture_position_wait(void)
       check(wdmks_mic_read(&d, &m, &out, sizeof(out)) == sizeof(out)
             && out == loop[7] && ioctl_calls == calls + 1,
             "reading the buffered frame needs no second position query");
-      fifo_write(m.fifo, &loop[7], sizeof(out));
+      capture_ring_write(&m.fifo, &loop[7], sizeof(out));
       position_error = ERROR_BUSY;
       check(wdmks_mic_wait_readable(&d, &m, 2 * sizeof(out)) == sizeof(out)
             && wdmks_mic_alive(&d, &m), "temporary position error keeps capture available");
@@ -1659,7 +1659,7 @@ static void run_capture_position_wait(void)
    }
    if (m.rt_event)
       CloseHandle(m.rt_event);
-   fifo_free(m.fifo);
+   free(m.fifo.buffer);
 }
 
 static void run_rejected_pause(void)
@@ -1919,9 +1919,9 @@ static void run_capture_requeue_retry(bool restart)
    int16_t samples[2] = {321, -456};
    int16_t captured[2] = {0};
    m.frame_bytes = m.out_bytes = m.packet_bytes = sizeof(int16_t);
-   m.fifo = fifo_new(sizeof(captured));
-   check(m.fifo != NULL, "capture retry FIFO created");
-   if (!m.fifo)
+   capture_ring_init(&m.fifo, sizeof(captured));
+   check(m.fifo.buffer != NULL, "capture retry FIFO created");
+   if (!m.fifo.buffer)
       return;
    m.packets[0].data = (unsigned char*)&samples[0];
    m.packets[1].data = (unsigned char*)&samples[1];
@@ -1930,7 +1930,7 @@ static void run_capture_requeue_retry(bool restart)
    submission_error = ERROR_BUSY;
    completed_packet = rejected_submission = &m.packets[0].overlapped;
    completion_polls = 1;
-   check(!wdmks_mic_packets_drain(&m) && FIFO_READ_AVAIL(m.fifo) == sizeof(int16_t),
+   check(!wdmks_mic_packets_drain(&m) && m.fifo.used == sizeof(int16_t),
          "failed requeue retains the completed sample");
    rejected_submission = NULL;
    submission_error = ERROR_DEVICE_NOT_CONNECTED;
@@ -1938,15 +1938,15 @@ static void run_capture_requeue_retry(bool restart)
    if (restart)
       check(wdmks_mic_stop(NULL, &m) && wdmks_mic_start(NULL, &m),
             "paused stream restores the missing capture packet");
-   check(wdmks_mic_packets_drain(&m) && FIFO_READ_AVAIL(m.fifo) == sizeof(captured),
+   check(wdmks_mic_packets_drain(&m) && m.fifo.used == sizeof(captured),
          "capture continues with the next older pending packet");
-   if (FIFO_READ_AVAIL(m.fifo) == sizeof(captured))
+   if (m.fifo.used == sizeof(captured))
    {
-      fifo_read(m.fifo, captured, sizeof(captured));
+      capture_ring_read(&m.fifo, captured, sizeof(captured));
       check(!memcmp(captured, samples, sizeof(samples)), "capture retry preserves sample order");
    }
    completed_packet = NULL;
-   fifo_free(m.fifo);
+   free(m.fifo.buffer);
 }
 
 static void run_partial_capture_packet(bool stereo)
@@ -1960,9 +1960,9 @@ static void run_partial_capture_packet(bool stereo)
    int16_t queued = -1;
    int16_t out[4] = {0};
    unsigned calls = ioctl_calls;
-   m.fifo = fifo_new(2 * sizeof(queued));
-   check(m.fifo != NULL, "partial packet capture FIFO created");
-   if (!m.fifo)
+   capture_ring_init(&m.fifo, 2 * sizeof(queued));
+   check(m.fifo.buffer != NULL, "partial packet capture FIFO created");
+   if (!m.fifo.buffer)
       return;
    m.out_bytes = sizeof(queued);
    m.frame_bytes = stereo ? 2 * m.out_bytes : m.out_bytes;
@@ -1974,12 +1974,12 @@ static void run_partial_capture_packet(bool stereo)
    completed_packet = &m.packets[0].overlapped;
    completion_polls = 1;
    check(wdmks_mic_read(&d, &m, out, sizeof(queued) - 1) == 0
-         && !FIFO_READ_AVAIL(m.fifo) && completion_polls == 1
+         && !m.fifo.used && completion_polls == 1
          && ioctl_calls == calls && !out[0],
          "sub-sample read leaves the empty FIFO and pending packet alone");
-   fifo_write(m.fifo, &queued, sizeof(queued));
+   capture_ring_write(&m.fifo, &queued, sizeof(queued));
    check(wdmks_mic_read(&d, &m, out, sizeof(queued) - 1) == 0
-         && FIFO_READ_AVAIL(m.fifo) == sizeof(queued) && !out[0],
+         && m.fifo.used == sizeof(queued) && !out[0],
          "sub-sample read preserves the queued sample");
    check(wdmks_mic_wait_readable(&d, &m, sizeof(out)) == 2 * sizeof(queued)
          && m.packet_read == m.frame_bytes && ioctl_calls == calls,
@@ -1997,7 +1997,7 @@ static void run_partial_capture_packet(bool stereo)
    check(wdmks_mic_read(&d, &m, out, sizeof(queued)) == 0
          && completion_polls == 1, "an empty FIFO polls the next packet on demand");
    completed_packet = NULL;
-   fifo_free(m.fifo);
+   free(m.fifo.buffer);
 }
 
 static void run_buffered_capture_error(void)
@@ -2009,11 +2009,11 @@ static void run_buffered_capture_error(void)
    m.out_bytes = m.frame_bytes = sizeof(int16_t);
    m.running = true;
    m.packets[0].pending = true;
-   m.fifo = fifo_new(sizeof(output));
-   check(m.fifo != NULL, "capture FIFO created");
-   if (!m.fifo)
+   capture_ring_init(&m.fifo, sizeof(output));
+   check(m.fifo.buffer != NULL, "capture FIFO created");
+   if (!m.fifo.buffer)
       return;
-   fifo_write(m.fifo, input, sizeof(input));
+   capture_ring_write(&m.fifo, input, sizeof(input));
    packet_result = ERROR_OPERATION_ABORTED;
    check(wdmks_mic_wait_readable(&d, &m, sizeof(output)) == sizeof(input),
          "wait reports buffered capture after a packet error");
@@ -2027,18 +2027,18 @@ static void run_buffered_capture_error(void)
    check(wdmks_mic_read(&d, &m, output, sizeof(output)) == -1,
          "next read reports the error once buffered capture is exhausted");
    check(!completion_polls, "later reads skip polling the failed capture packet");
-   fifo_write(m.fifo, output, sizeof(output));
+   capture_ring_write(&m.fifo, output, sizeof(output));
    completion_polls = 0;
    completed_packet = &m.packets[0].overlapped;
    check(wdmks_mic_wait_readable(&d, &m, sizeof(output) + sizeof(int16_t))
          == sizeof(output) && !completion_polls,
          "full capture FIFO satisfies an oversized wait without polling");
    check(wdmks_mic_read(&d, &m, output, sizeof(output) - 1) == 2 * sizeof(int16_t)
-         && FIFO_READ_AVAIL(m.fifo) == sizeof(int16_t) && !completion_polls,
+         && m.fifo.used == sizeof(int16_t) && !completion_polls,
          "odd-sized buffered read leaves the last whole sample queued");
    completed_packet = NULL;
    packet_result = ERROR_IO_INCOMPLETE;
-   fifo_free(m.fifo);
+   free(m.fifo.buffer);
 }
 
 static void run_packet_release(void)

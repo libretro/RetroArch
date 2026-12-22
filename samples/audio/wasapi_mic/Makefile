@@ -17,7 +17,6 @@ SOURCES_C := wasapi_mic_test.c $(FAKE_DIR)/fake_wasapi.c $(FAKE_DIR)/stubs_retro
 	$(LIBRETRO_COMM_DIR)/formats/ac3/rac3_encode.c \
 	$(LIBRETRO_COMM_DIR)/formats/iec61937/iec61937.c \
 	$(LIBRETRO_COMM_DIR)/lists/string_list.c \
-	$(LIBRETRO_COMM_DIR)/queues/fifo_queue.c \
 	$(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
 	$(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
 	$(LIBRETRO_COMM_DIR)/queues/retro_spsc.c \
@@ -48,6 +47,7 @@ $(GEN): $(WASAPI_SRC)
 	    -e 's|#include "../common/mmdevice_common_inline.h"||' \
 	    -e 's|#include "../common/wasapi.h"||' \
 	    -e 's|#include "../audio_driver.h"|#include "$(CORE_DIR)/audio/audio_driver.h"|' \
+	    -e 's|#include "../device_list.h"|#include "$(CORE_DIR)/audio/device_list.h"|' \
 	    -e 's|#include "../microphone_driver.h"|#include "$(CORE_DIR)/audio/microphone_driver.h"|' \
 	    -e 's|#include "../../verbosity.h"|#include "$(CORE_DIR)/verbosity.h"|' \
 	    -e 's|#include "../../configuration.h"|#include "$(CORE_DIR)/configuration.h"|' \

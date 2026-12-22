@@ -34,7 +34,7 @@
 #include <stdlib.h>
 
 #include "../device_list.h"
-#include <queues/fifo_queue.h>
+#include "audio/common/capture_ring.h"
 #include <retro_spsc.h>
 #include <rthreads/retro_eventcount.h>
 #include <formats/rac3.h>
@@ -1211,7 +1211,7 @@ typedef struct
     * The buffer in which samples from the microphone will be read and stored
     * until the frontend fetches them.
     */
-   fifo_buffer_t       fifo;
+   capture_ring_t       fifo;
 
    /**
     * The size of an audio frame, in bytes.
@@ -1244,21 +1244,15 @@ static size_t wasapi_microphone_fifo_bytes(size_t frames, size_t frame_size,
    return bytes < engine_bytes ? engine_bytes : bytes;
 }
 
-/* fifo_initialize adds one sentinel byte. Round that up to a frame
- * so whole-frame reads stay aligned across wraps without giving the
- * packet reader room for another frame. */
 static bool wasapi_microphone_fifo_init(wasapi_microphone_handle_t *mic,
       size_t bytes)
 {
-   size_t padding = mic->frame_size - 1;
-   return bytes < SIZE_MAX - padding
-         && fifo_initialize(&mic->fifo, bytes + padding);
+   return capture_ring_init(&mic->fifo, bytes);
 }
 
-/* Keep the padding out of the packet budget even after partial reads. */
 static size_t wasapi_microphone_fifo_room(const wasapi_microphone_handle_t *mic)
 {
-   return FIFO_WRITE_AVAIL(&mic->fifo) - (mic->frame_size - 1);
+   return mic->fifo.size - mic->fifo.used;
 }
 
 static void wasapi_microphone_free_handle(wasapi_microphone_handle_t *mic)
@@ -1270,7 +1264,7 @@ static void wasapi_microphone_free_handle(wasapi_microphone_handle_t *mic)
 
    if (mic->read_event)
       CloseHandle(mic->read_event);
-   fifo_deinitialize(&mic->fifo);
+   free(mic->fifo.buffer);
    if (mic->device_name)
       free(mic->device_name);
    free(mic);
@@ -1305,29 +1299,12 @@ static void wasapi_microphone_free(void *driver_context)
       free(wasapi);
 }
 
-/* The packet has already been checked against FIFO_WRITE_AVAIL. */
-static void wasapi_microphone_queue_silence(fifo_buffer_t *fifo, size_t bytes)
-{
-   size_t tail = fifo->size - fifo->end;
-   if (bytes < tail)
-   {
-      memset(fifo->buffer + fifo->end, 0, bytes);
-      fifo->end += bytes;
-   }
-   else
-   {
-      memset(fifo->buffer + fifo->end, 0, tail);
-      memset(fifo->buffer, 0, bytes - tail);
-      fifo->end = bytes - tail;
-   }
-}
-
 /* A wait can leave its final shared packet on the endpoint. Remember only
  * its size so the read can copy directly after draining the queued prefix. */
 static bool wasapi_microphone_announce(wasapi_microphone_handle_t *mic,
       UINT32 frames, size_t want)
 {
-   size_t avail = FIFO_READ_AVAIL(&mic->fifo);
+   size_t avail = mic->fifo.used;
    size_t room_frames = wasapi_microphone_fifo_room(mic) / mic->frame_size;
    size_t bytes;
    if (!frames || frames > mic->engine_buffer_size / mic->frame_size)
@@ -1359,7 +1336,7 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
 
    do
    {
-      size_t previous_end       = mic->fifo.end;
+      size_t previous_used       = mic->fifo.used;
       BYTE *mic_input           = NULL;
       UINT32 frames_read        = 0;
       UINT32 bytes_read         = 0;
@@ -1397,9 +1374,9 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
          if (bytes_read)
          {
             if (buffer_status_flags & AUDCLNT_BUFFERFLAGS_SILENT)
-               wasapi_microphone_queue_silence(&mic->fifo, bytes_read);
+               capture_ring_write(&mic->fifo, NULL, bytes_read);
             else
-               fifo_write(&mic->fifo, mic_input, bytes_read);
+               capture_ring_write(&mic->fifo, mic_input, bytes_read);
          }
       }
       else /* Not enough space for new frames, so we can't consume this packet right now */
@@ -1410,7 +1387,7 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
       hr = _IAudioCaptureClient_ReleaseBuffer(mic->capture, frames_read);
       if (FAILED(hr))
       {
-         mic->fifo.end = previous_end;
+         mic->fifo.used = previous_used;
          RARCH_ERR("[WASAPI mic] Failed to release capture device \"%s\"'s buffer after consuming %u frames: %s.\n",
             mic->device_name, frames_read, mmdevice_hresult_name(hr));
          return committed ? (int)committed : -1;
@@ -1435,14 +1412,14 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
             return committed ? (int)committed : -1;
          }
          if (!dst && len && wasapi_microphone_announce(mic, next_packet_size, len))
-            return (int)(FIFO_READ_AVAIL(&mic->fifo) + mic->ready_bytes);
+            return (int)(mic->fifo.used + mic->ready_bytes);
       }
       /* Exclusive-mode streams only deliver one packet at a time, though it's bigger. */
       else
          next_packet_size = 0;
    }
    while (next_packet_size != 0 && next_packet_size <= room / mic->frame_size);
-   return dst ? (int)delivered : (int)FIFO_READ_AVAIL(&mic->fifo);
+   return dst ? (int)delivered : (int)mic->fifo.used;
 }
 
 /**
@@ -1493,14 +1470,14 @@ static int wasapi_microphone_read_buffered(
    wasapi_microphone_handle_t *mic, void *s, size_t len,
    DWORD timeout)
 {
-   size_t queued = FIFO_READ_AVAIL(&mic->fifo);
+   size_t queued = mic->fifo.used;
    size_t prefix = MIN(queued, len);
    int fetched;
    if (!len)
       return 0;
    if (prefix)
    {
-      fifo_read(&mic->fifo, s, prefix);
+      capture_ring_read(&mic->fifo, s, prefix);
       if (prefix == len || !mic->ready_bytes)
          return (int)prefix;
    }
@@ -1524,7 +1501,7 @@ static size_t wasapi_microphone_wait_readable(void *driver_context,
    if (!mic || !mic->fifo.buffer)
       return 0;
 
-   avail = (int)FIFO_READ_AVAIL(&mic->fifo);
+   avail = (int)mic->fifo.used;
    if (mic->ready_bytes)
       return (size_t)avail + mic->ready_bytes;
    if ((size_t)avail >= len)
@@ -1549,7 +1526,7 @@ static size_t wasapi_microphone_wait_readable(void *driver_context,
 
    if ((avail = wasapi_microphone_fetch(mic, NULL, len)) < 0)
       /* Earlier packets remain readable if a later acquisition fails. */
-      return FIFO_READ_AVAIL(&mic->fifo);
+      return mic->fifo.used;
 
    return (size_t)avail;
 }
@@ -1560,8 +1537,8 @@ static size_t wasapi_microphone_wait_readable(void *driver_context,
 static const void *wasapi_microphone_borrow(void *context, size_t len)
 {
    wasapi_microphone_handle_t *mic = (wasapi_microphone_handle_t*)context;
-   fifo_buffer_t *q = &mic->fifo;
-   if (len > FIFO_READ_AVAIL(q) || len > q->size - q->first
+   capture_ring_t *q = &mic->fifo;
+   if (len > q->used || len > q->size - q->first
          || ((uintptr_t)(q->buffer + q->first) & (mic->frame_size - 1)))
       return NULL;
    return q->buffer + q->first;
@@ -1570,10 +1547,8 @@ static const void *wasapi_microphone_borrow(void *context, size_t len)
 static void wasapi_microphone_release(void *context, size_t len)
 {
    wasapi_microphone_handle_t *mic = (wasapi_microphone_handle_t*)context;
-   fifo_buffer_t *q = &mic->fifo;
-   q->first += len;
-   if (q->first == q->size)
-      q->first = 0;
+   capture_ring_t *q = &mic->fifo;
+   capture_ring_consume(q, len);
 }
 
 static int wasapi_microphone_read(void *driver_context, void *mic_context, void *s, size_t len)
