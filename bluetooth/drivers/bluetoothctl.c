@@ -13,7 +13,7 @@
  */
 
 #include <compat/strl.h>
-#include <lists/string_list.h>
+#include <stdlib.h>
 #include <configuration.h>
 #include <string.h>
 
@@ -22,11 +22,19 @@
 
 #define BLUETOOTHCTL_MAX_DEVICES 256
 
+struct bluetoothctl_device
+{
+   char address[18];
+   char name[64];
+   bool connected;
+   unsigned char poll_count;
+};
+
 typedef struct
 {
-   bool bluetoothctl_cache[BLUETOOTHCTL_MAX_DEVICES];
-   unsigned bluetoothctl_counter[BLUETOOTHCTL_MAX_DEVICES];
-   struct string_list* lines;
+   struct bluetoothctl_device *devices;
+   unsigned count;
+   unsigned capacity;
    char command[256];
    /* The running "scan on", between scan_begin and scan_end. */
    FILE *scan_pipe;
@@ -35,7 +43,7 @@ typedef struct
 /* bluetoothctl prints "Device XX:XX:XX:XX:XX:XX <name>". An advertised
  * name can contain newlines and produce forged output lines, so check
  * each record before using its address in a shell command. */
-static bool bluetoothctl_device_address(const char *line, char address[18])
+static bool bluetoothctl_valid_device(const char *line)
 {
    size_t i;
 
@@ -57,8 +65,6 @@ static bool bluetoothctl_device_address(const char *line, char address[18])
          return false;
    }
 
-   memcpy(address, line + 7, 17);
-   address[17] = '\0';
    return true;
 }
 
@@ -70,10 +76,12 @@ static void *bluetoothctl_init(void)
 static void bluetoothctl_free(void *data)
 {
    bluetoothctl_t *btctl = (bluetoothctl_t*)data;
-   if (btctl && btctl->scan_pipe)
+   if (!btctl)
+      return;
+   if (btctl->scan_pipe)
       pclose(btctl->scan_pipe);
-   if (data)
-      free(data);
+   free(btctl->devices);
+   free(btctl);
 }
 
 /* Starts "scan on" for the scan window and returns: bluetoothctl
@@ -93,9 +101,8 @@ static void bluetoothctl_scan_begin(void *data)
 static void bluetoothctl_scan_end(void *data)
 {
    char line[512];
-   char address[18];
+   unsigned previous_count;
    const char *msg;
-   union string_list_elem_attr attr;
    FILE *dev_file                   = NULL;
    bluetoothctl_t *btctl            = (bluetoothctl_t*) data;
 
@@ -107,13 +114,8 @@ static void bluetoothctl_scan_end(void *data)
       btctl->scan_pipe = NULL;
    }
 
-   attr.i = 0;
-   if (btctl->lines)
-      free(btctl->lines);
-   btctl->lines = string_list_new();
-
-   if (!btctl->lines)
-      return;
+   previous_count = btctl->count;
+   btctl->count   = 0;
 
    msg = msg_hash_to_str(MSG_BLUETOOTH_SCAN_COMPLETE);
 
@@ -132,9 +134,35 @@ static void bluetoothctl_scan_end(void *data)
       if (_len > 0 && line[_len - 1] == '\n')
          line[--_len] = '\0';
 
-      if (btctl->lines->size < BLUETOOTHCTL_MAX_DEVICES &&
-            bluetoothctl_device_address(line, address))
-         string_list_append(btctl->lines, line, attr);
+      if (btctl->count < BLUETOOTHCTL_MAX_DEVICES &&
+            bluetoothctl_valid_device(line))
+      {
+         struct bluetoothctl_device *device;
+         if (btctl->count == btctl->capacity)
+         {
+            unsigned cap = btctl->capacity ? btctl->capacity * 2 : 8;
+            struct bluetoothctl_device *devices;
+            if (cap > BLUETOOTHCTL_MAX_DEVICES)
+               cap = BLUETOOTHCTL_MAX_DEVICES;
+            devices = (struct bluetoothctl_device*)realloc(btctl->devices,
+                  cap * sizeof(*devices));
+            if (!devices)
+               continue;
+            btctl->devices  = devices;
+            btctl->capacity = cap;
+         }
+         device = &btctl->devices[btctl->count];
+         if (btctl->count >= previous_count ||
+               memcmp(device->address, line + 7, 17) != 0)
+         {
+            device->connected  = false;
+            device->poll_count = 0;
+         }
+         memcpy(device->address, line + 7, 17);
+         device->address[17] = '\0';
+         strlcpy(device->name, line + 25, sizeof(device->name));
+         btctl->count++;
+      }
    }
 
    pclose(dev_file);
@@ -146,38 +174,24 @@ static void bluetoothctl_get_devices(void *data,
    unsigned i;
    bluetoothctl_t *btctl = (bluetoothctl_t*) data;
 
-   if (!btctl->lines)
-      return;
-
-   for (i = 0; i < btctl->lines->size; i++)
-   {
-      char device[64];
-      const char *line = btctl->lines->elems[i].data;
-
-      /* bluetoothctl devices outputs lines of the format:
-       * $ bluetoothctl devices
-       *     'Device (mac address) (device name)'
-       */
-      strlcpy(device, line + 25, sizeof(device));
-      visit(userdata, device);
-   }
+   for (i = 0; i < btctl->count; i++)
+      visit(userdata, btctl->devices[i].name);
 }
 
 static bool bluetoothctl_device_is_connected(void *data, unsigned i)
 {
    bluetoothctl_t *btctl = (bluetoothctl_t*) data;
    char ln[512]          = {0};
-   char device[18]       = {0};
+   const char *device;
    FILE *command_file    = NULL;
 
-   if (!btctl->lines || i >= btctl->lines->size ||
-         i >= BLUETOOTHCTL_MAX_DEVICES ||
-         !bluetoothctl_device_address(btctl->lines->elems[i].data, device))
+   if (i >= btctl->count)
       return false;
+   device = btctl->devices[i].address;
 
-   if (btctl->bluetoothctl_counter[i] == 60)
+   if (btctl->devices[i].poll_count == 60)
    {
-      btctl->bluetoothctl_counter[i]  = 0;
+      btctl->devices[i].poll_count  = 0;
 
       snprintf(btctl->command, sizeof(btctl->command), "\
             bluetoothctl -- info %s | grep 'Connected: yes'",
@@ -188,32 +202,22 @@ static bool bluetoothctl_device_is_connected(void *data, unsigned i)
       if (!command_file)
          return false;
 
-      while (fgets(ln, 512, command_file))
-      {
-         btctl->bluetoothctl_cache[i] = true;
-         return true;
-      }
+      btctl->devices[i].connected = fgets(ln, sizeof(ln), command_file) != NULL;
       pclose(command_file);
-      btctl->bluetoothctl_cache[i] = false;
+      return btctl->devices[i].connected;
    }
-   else
-   {
-      btctl->bluetoothctl_counter[i]++;
-      return btctl->bluetoothctl_cache[i];
-   }
-
-   return false;
+   btctl->devices[i].poll_count++;
+   return btctl->devices[i].connected;
 }
 
 static bool bluetoothctl_connect_device(void *data, unsigned idx)
 {
    bluetoothctl_t *btctl               = (bluetoothctl_t*) data;
-   char device[18]                     = {0};
+   const char *device;
 
-   if (!btctl->lines || idx >= btctl->lines->size ||
-         idx >= BLUETOOTHCTL_MAX_DEVICES ||
-         !bluetoothctl_device_address(btctl->lines->elems[idx].data, device))
+   if (idx >= btctl->count)
       return false;
+   device = btctl->devices[idx].address;
 
    snprintf(btctl->command, sizeof(btctl->command), "\
          bluetoothctl -- pairable on");
@@ -238,7 +242,7 @@ static bool bluetoothctl_connect_device(void *data, unsigned idx)
 
    pclose(popen(btctl->command, "r"));
 
-   btctl->bluetoothctl_counter[idx] = 0;
+   btctl->devices[idx].poll_count = 0;
    return true;
 }
 
@@ -246,12 +250,11 @@ static bool bluetoothctl_remove_device(void *data, unsigned idx)
 {
    const char *msg                     = NULL;
    bluetoothctl_t *btctl               = (bluetoothctl_t*) data;
-   char device[18]                     = {0};
+   const char *device;
 
-   if (!btctl->lines || idx >= btctl->lines->size ||
-         idx >= BLUETOOTHCTL_MAX_DEVICES ||
-         !bluetoothctl_device_address(btctl->lines->elems[idx].data, device))
+   if (idx >= btctl->count)
       return false;
+   device = btctl->devices[idx].address;
 
    snprintf(btctl->command, sizeof(btctl->command), "\
          bluetoothctl -- disconnect %s",
@@ -271,7 +274,7 @@ static bool bluetoothctl_remove_device(void *data, unsigned idx)
          1, 180, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT,
          MESSAGE_QUEUE_CATEGORY_INFO);
 
-   btctl->bluetoothctl_counter[idx] = 0;
+   btctl->devices[idx].poll_count = 0;
    return true;
 }
 
@@ -279,16 +282,12 @@ static void bluetoothctl_device_get_sublabel(
       void *data, char *s, unsigned i, size_t len)
 {
    bluetoothctl_t *btctl = (bluetoothctl_t*) data;
-   char address[18];
 
    if (!s || !len)
       return;
    *s = '\0';
-   if (!btctl->lines || i >= btctl->lines->size ||
-         i >= BLUETOOTHCTL_MAX_DEVICES ||
-         !bluetoothctl_device_address(btctl->lines->elems[i].data, address))
-      return;
-   strlcpy(s, address, len);
+   if (i < btctl->count)
+      strlcpy(s, btctl->devices[i].address, len);
 }
 
 bluetooth_driver_t bluetooth_bluetoothctl = {
