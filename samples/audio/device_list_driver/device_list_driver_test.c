@@ -13,7 +13,7 @@
  * With the list now able to come from a driver other than the one
  * running, the driver that built it is recorded with it and is the
  * one that frees it. Every device_list_free in the tree is a plain
- * string_list_free today, so a mismatch would cost nothing today; the
+ * audio_device_list_free today, so a mismatch would cost nothing today; the
  * record is so that stays true when one is not.
  *
  * Includes audio/audio_driver.c so the shipping selection runs. Two

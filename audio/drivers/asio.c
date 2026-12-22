@@ -55,7 +55,7 @@
 #include <retro_inline.h>
 #include <compat/strl.h>
 #include <string/stdstring.h>
-#include <lists/string_list.h>
+#include "../device_list.h"
 #include <retro_atomic.h>
 #include <features/features_cpu.h>
 
@@ -2329,9 +2329,8 @@ static void *ra_asio_device_list_new(void *data)
 {
    int i, num;
    asio_driver_entry_t drivers[ASIO_MAX_DRIVERS];
-   union string_list_elem_attr attr;
    bool com_init = false;
-   struct string_list *sl = string_list_new();
+   struct audio_device_list *sl = audio_device_list_new();
 
    if (!sl)
       return NULL;
@@ -2341,9 +2340,8 @@ static void *ra_asio_device_list_new(void *data)
 
    num = asio_enumerate_drivers(drivers, ASIO_MAX_DRIVERS);
 
-   attr.i = 0;
    for (i = 0; i < num; i++)
-      string_list_append(sl, drivers[i].name, attr);
+      audio_device_list_append(sl, drivers[i].name, 0);
 
    if (com_init)
       CoUninitialize();
@@ -2353,9 +2351,9 @@ static void *ra_asio_device_list_new(void *data)
 
 static void ra_asio_device_list_free(void *data, void *slp)
 {
-   struct string_list *sl = (struct string_list *)slp;
+   struct audio_device_list *sl = (struct audio_device_list *)slp;
    if (sl)
-      string_list_free(sl);
+      audio_device_list_free(sl);
 }
 
 static uint32_t asio_layout(void *data)

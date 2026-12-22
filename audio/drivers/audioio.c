@@ -29,7 +29,7 @@
 #endif
 
 #include <compat/strl.h>
-#include <lists/string_list.h>
+#include "../device_list.h"
 
 #include <retro_miscellaneous.h>
 #include "../audio_driver.h"
@@ -235,11 +235,9 @@ static bool audioio_use_float(void *data) { return false; }
 static void *audioio_device_list_new(void *data)
 {
    int i;
-   union string_list_elem_attr attr;
-   struct string_list *sl = string_list_new();
+   struct audio_device_list *sl = audio_device_list_new();
 
    (void)data;
-   attr.i = 0;
    if (!sl)
       return NULL;
 
@@ -270,12 +268,12 @@ static void *audioio_device_list_new(void *data)
          }
          close(fd);
       }
-      string_list_append(sl, label, attr);
+      audio_device_list_append(sl, label, 0);
    }
 
    if (!sl->size)
    {
-      string_list_free(sl);
+      audio_device_list_free(sl);
       return NULL;
    }
    return sl;
@@ -283,10 +281,10 @@ static void *audioio_device_list_new(void *data)
 
 static void audioio_device_list_free(void *data, void *array_list_data)
 {
-   struct string_list *sl = (struct string_list*)array_list_data;
+   struct audio_device_list *sl = (struct audio_device_list*)array_list_data;
    (void)data;
    if (sl)
-      string_list_free(sl);
+      audio_device_list_free(sl);
 }
 
 audio_driver_t audio_audioio = {

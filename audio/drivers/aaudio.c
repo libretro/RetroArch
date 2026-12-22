@@ -28,7 +28,7 @@
 #include <retro_math.h>
 #include <retro_spsc.h>
 #include <dynamic/dylib.h>
-#include <lists/string_list.h>
+#include "../device_list.h"
 #include <string/stdstring.h>
 #include <rthreads/retro_eventcount.h>
 #ifdef HAVE_RAC3
@@ -1103,7 +1103,7 @@ static void aaudio_device_list_free(void *data, void *list)
 {
    (void)data;
    if (list)
-      string_list_free((struct string_list*)list);
+      audio_device_list_free((struct audio_device_list*)list);
 }
 
 audio_driver_t audio_aaudio = {

@@ -33,7 +33,7 @@
  * and never #ifdef, which on a macOS SDK sees the macro defined as 0
  * and takes the iOS branch. */
 #include <TargetConditionals.h>
-#include <lists/string_list.h>
+#include "../device_list.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -2241,17 +2241,15 @@ static void *coreaudio_device_list_new(void *data)
 #else
    UInt32 i, device_count = 0;
    AudioDeviceID *devices;
-   union string_list_elem_attr attr;
-   struct string_list *sl = string_list_new();
+   struct audio_device_list *sl = audio_device_list_new();
 
    (void)data;
-   attr.i = 0;
    if (!sl)
       return NULL;
 
    if (!(devices = coreaudio_hal_devices(&device_count)))
    {
-      string_list_free(sl);
+      audio_device_list_free(sl);
       return NULL;
    }
 
@@ -2259,7 +2257,7 @@ static void *coreaudio_device_list_new(void *data)
    {
       char device_name[1024];
       if (coreaudio_hal_device_name(devices[i], device_name, sizeof(device_name)))
-         string_list_append(sl, device_name, attr);
+         audio_device_list_append(sl, device_name, 0);
    }
 
    free(devices);
@@ -2269,10 +2267,10 @@ static void *coreaudio_device_list_new(void *data)
 
 static void coreaudio_device_list_free(void *data, void *array_list_data)
 {
-   struct string_list *sl = (struct string_list*)array_list_data;
+   struct audio_device_list *sl = (struct audio_device_list*)array_list_data;
    (void)data;
    if (sl)
-      string_list_free(sl);
+      audio_device_list_free(sl);
 }
 
 /* Frames the device has taken since the unit started.
@@ -2993,7 +2991,7 @@ static int coreaudio_mic_read(void *driver_context, void *mic_context,
    return (int)n;
 }
 
-static struct string_list *coreaudio_mic_device_list_new(const void *driver_context)
+static struct audio_device_list *coreaudio_mic_device_list_new(const void *driver_context)
 {
 #if TARGET_OS_IPHONE
    (void)driver_context;
@@ -3001,15 +2999,14 @@ static struct string_list *coreaudio_mic_device_list_new(const void *driver_cont
 #else
    UInt32 i, count = 0;
    AudioDeviceID *devices;
-   struct string_list *sl;
-   union string_list_elem_attr attr;
+   struct audio_device_list *sl;
 
    (void)driver_context;
-   if (!(sl = string_list_new()))
+   if (!(sl = audio_device_list_new()))
       return NULL;
    if (!(devices = coreaudio_hal_devices(&count)))
    {
-      string_list_free(sl);
+      audio_device_list_free(sl);
       return NULL;
    }
 
@@ -3023,18 +3020,19 @@ static struct string_list *coreaudio_mic_device_list_new(const void *driver_cont
             || !coreaudio_mic_device_string(devices[i],
                   kAudioDevicePropertyDeviceUID, uid, sizeof(uid)))
          continue;
-      /* The UID rides along in attr.p, owned by the list; see the
-       * free below. */
-      if (!(attr.p = strdup(uid)))
-         continue;
-      if (!string_list_append(sl, name, attr))
-         free(attr.p);
+      {
+         char *id = strdup(uid);
+         if (id && audio_device_list_append(sl, name, 0))
+            sl->entries[sl->size - 1].backend_data = id;
+         else
+            free(id);
+      }
    }
 
    free(devices);
    if (!sl->size)
    {
-      string_list_free(sl);
+      audio_device_list_free(sl);
       return NULL;
    }
    return sl;
@@ -3042,19 +3040,10 @@ static struct string_list *coreaudio_mic_device_list_new(const void *driver_cont
 }
 
 static void coreaudio_mic_device_list_free(const void *driver_context,
-      struct string_list *sl)
+      struct audio_device_list *sl)
 {
-   size_t i;
    (void)driver_context;
-   if (!sl)
-      return;
-   for (i = 0; i < sl->size; i++)
-   {
-      if (sl->elems[i].attr.p)
-         free(sl->elems[i].attr.p);
-      sl->elems[i].attr.p = NULL;
-   }
-   string_list_free(sl);
+   audio_device_list_free(sl);
 }
 
 static void *coreaudio_mic_open(void *driver_context, const char *device,

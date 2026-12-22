@@ -19,7 +19,7 @@
 #include <jack/jack.h>
 #include <jack/ringbuffer.h>
 #include <dynamic/dylib.h>
-#include <lists/string_list.h>
+#include "../../../audio/device_list.h"
 
 #include "../../../audio/audio_driver.h"
 
@@ -393,7 +393,7 @@ static void test_running(void)
    unsigned rate = 0, i;
    float frames[256 * 2];
    void *jd;
-   struct string_list *sl;
+   struct audio_device_list *sl;
    int ok;
 
    /* The table is published by the first load that succeeds; withhold
@@ -479,7 +479,7 @@ static void test_running(void)
    CHECK(n_close_lib == 0, "library stays loaded");
 
    reset_counts();
-   sl = (struct string_list*)audio_jack.device_list_new(NULL);
+   sl = (struct audio_device_list*)audio_jack.device_list_new(NULL);
    CHECK(sl && sl->size == 2, "device list names both physical inputs");
    CHECK(n_open == 1 && n_close == 1 && n_free == 1,
          "device list client opened, port list freed, client closed");

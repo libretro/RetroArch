@@ -73,7 +73,7 @@
 #ifdef HAVE_DSP_FILTER
 #include <audio/dsp_filter.h>
 #endif
-#include <lists/string_list.h>
+#include "device_list.h"
 #include <lists/dir_list.h>
 
 #include <compat/strl.h>
@@ -1513,7 +1513,7 @@ static bool audio_driver_free_devices_list(void)
    if (audio && audio->device_list_free)
       audio->device_list_free(NULL, audio_st->devices_list);
    else
-      string_list_free(audio_st->devices_list);
+      audio_device_list_free(audio_st->devices_list);
    audio_st->devices_list        = NULL;
    audio_st->devices_list_driver = NULL;
    return true;
@@ -1528,7 +1528,7 @@ void audio_driver_refresh_devices_list(void)
    audio = audio_driver_enumeration_driver(audio_st, &ctx);
    if (audio && audio->device_list_new)
    {
-      audio_st->devices_list = (struct string_list*)
+      audio_st->devices_list = (struct audio_device_list*)
          audio->device_list_new(ctx);
       audio_st->devices_list_driver = audio;
 #ifdef HAVE_THREADS
@@ -15376,18 +15376,18 @@ void audio_driver_setup_rewind(void)
 }
 #endif
 
-static const char *audio_device_step(const struct string_list *devices,
+static const char *audio_device_step(const struct audio_device_list *devices,
       const char *current, bool next)
 {
    int index;
    if (!devices)
       return NULL;
-   index = string_list_find_elem(devices, current) - 1 + (next ? 1 : -1);
+   index = audio_device_list_find(devices, current) + (next ? 1 : -1);
    if (index < -1)
       index = (int)devices->size - 1;
    if (index < 0 || (size_t)index >= devices->size)
       return "";
-   return devices->elems[index].data;
+   return devices->entries[index].name;
 }
 
 const char *audio_driver_step_device(const char *current, bool next)
@@ -15397,7 +15397,7 @@ const char *audio_driver_step_device(const char *current, bool next)
 
 bool audio_driver_get_devices_list(void **data)
 {
-   struct string_list**ptr     = (struct string_list**)data;
+   struct audio_device_list**ptr     = (struct audio_device_list**)data;
    if (!ptr)
       return false;
    *ptr = audio_driver_st.devices_list;
@@ -16185,6 +16185,35 @@ static void audio_driver_load_system_sound(const char *path,
          AUDIO_MIXER_SLOT_SELECTION_MANUAL, slot);
 }
 
+static bool audio_sound_path_emit(void *ctx, const char *path, int type)
+{
+   (void)type;
+   return audio_device_list_append((struct audio_device_list*)ctx, path, 0);
+}
+
+static bool audio_sound_paths_append(struct audio_device_list *paths, const char *dir)
+{
+   dir_list_iter_t *iter = dir_list_iter_new_path_sink(dir, MENU_SOUND_FORMATS,
+         false, false, false, audio_sound_path_emit, paths);
+   int status;
+   if (!iter)
+      return false;
+   status = dir_list_iter_step(iter, NULL, NULL);
+   dir_list_iter_free(iter);
+   return status == 1;
+}
+
+static struct audio_device_list *audio_sound_paths_new(const char *dir)
+{
+   struct audio_device_list *paths = audio_device_list_new();
+   if (paths && !audio_sound_paths_append(paths, dir))
+   {
+      audio_device_list_free(paths);
+      return NULL;
+   }
+   return paths;
+}
+
 void audio_driver_load_system_sounds(void)
 {
    char basename_noext[NAME_MAX_LENGTH];
@@ -16209,7 +16238,7 @@ void audio_driver_load_system_sounds(void)
    const char *path_cheevo_unlock        = NULL;
    const char *path_up                   = NULL;
    const char *path_down                 = NULL;
-   struct string_list *list              = NULL;
+   struct audio_device_list *list              = NULL;
    size_t primary_count                  = 0;
    size_t count, i;
 
@@ -16229,20 +16258,19 @@ void audio_driver_load_system_sounds(void)
          sizeof(sounds_path),
          APPLICATION_SPECIAL_DIRECTORY_ASSETS_SOUNDS);
 
-   list = dir_list_new(sounds_path, MENU_SOUND_FORMATS, false, false, false, false);
+   list = audio_sound_paths_new(sounds_path);
    if (list)
    {
       count = primary_count = list->size;
       /* Append directly so the fallback names have just one owner. On
        * failure, ignore any partial append but still free it with list. */
       if (!string_is_equal(sounds_path, sounds_fallback_path) &&
-            dir_list_append(list, sounds_fallback_path, MENU_SOUND_FORMATS,
-               false, false, false, false))
+            audio_sound_paths_append(list, sounds_fallback_path))
          count = list->size;
    }
    else
    {
-      list = dir_list_new(sounds_fallback_path, MENU_SOUND_FORMATS, false, false, false, false);
+      list = audio_sound_paths_new(sounds_fallback_path);
       if (!list)
          return;
       count = list->size;
@@ -16250,7 +16278,7 @@ void audio_driver_load_system_sounds(void)
 
    for (i = 0; i < count; i++)
    {
-      const char *path = list->elems[i].data;
+      const char *path = list->entries[i].name;
       const char *ext  = path_get_extension(path);
 
       if (audio_driver_mixer_extension_supported(ext))
@@ -16285,10 +16313,11 @@ void audio_driver_load_system_sounds(void)
           * each fallback path, including case-only filename variants. */
          if (primary_count && i >= primary_count)
          {
-            struct string_list preceding = {0};
-            preceding.elems = list->elems;
-            preceding.size  = i;
-            if (string_list_find_elem(&preceding, path))
+            size_t j;
+            for (j = 0; j < i; j++)
+               if (string_is_equal_noncase(list->entries[j].name, path))
+                  break;
+            if (j < i)
                continue;
          }
          *slot = path;
@@ -16323,7 +16352,7 @@ void audio_driver_load_system_sounds(void)
          audio_driver_load_system_sound(path_down, NULL, AUDIO_MIXER_SYSTEM_SLOT_DOWN);
    }
 
-   string_list_free(list);
+   audio_device_list_free(list);
 }
 
 void audio_driver_mixer_play_stream(unsigned i)
@@ -19372,7 +19401,7 @@ static bool microphone_driver_free_devices_list(void)
    if (mic && mic->device_list_free)
       mic->device_list_free(NULL, mic_st->devices_list);
    else
-      string_list_free(mic_st->devices_list);
+      audio_device_list_free(mic_st->devices_list);
    mic_st->devices_list        = NULL;
    mic_st->devices_list_driver = NULL;
    return true;
@@ -19463,7 +19492,7 @@ const char *microphone_driver_step_device(const char *current, bool next)
 
 bool microphone_driver_get_devices_list(void **data)
 {
-   struct string_list**ptr     = (struct string_list**)data;
+   struct audio_device_list**ptr     = (struct audio_device_list**)data;
    if (!ptr)
       return false;
    *ptr = mic_driver_st.devices_list;

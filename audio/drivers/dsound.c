@@ -34,7 +34,7 @@
 #ifdef HAVE_THREADS
 #include <rthreads/rthreads.h>
 #endif
-#include <lists/string_list.h>
+#include "../device_list.h"
 
 /* The WAVEFORMATEXTENSIBLE subtypes, by value. They live in ksmedia.h,
  * which the 2005 SDK does not reach at _WIN32_WINNT=0x0400 - that
@@ -205,12 +205,11 @@ static bool dsound_imm_start_thread(dsound_t *ds)
 static BOOL CALLBACK dsound_enumerate_cb(LPGUID guid,
       LPCSTR desc, LPCSTR module, LPVOID context)
 {
-   union string_list_elem_attr attr;
-   struct string_list *list = (struct string_list*)context;
+   struct audio_device_list *list = (struct audio_device_list*)context;
 
-   attr.i = 0;
 
-   string_list_append(list, desc, attr);
+   if (!audio_device_list_append(list, desc, 0))
+      return FALSE;
 
    if (guid)
    {
@@ -226,7 +225,7 @@ static BOOL CALLBACK dsound_enumerate_cb(LPGUID guid,
          for (i = 0; i < 8; i++)
             guid_copy->Data4[i] = guid->Data4[i];
 
-         list->elems[list->size - 1].userdata = guid_copy;
+         list->entries[list->size - 1].backend_data = guid_copy;
       }
    }
 
@@ -235,7 +234,7 @@ static BOOL CALLBACK dsound_enumerate_cb(LPGUID guid,
 
 static void *dsound_device_list_new(void *u)
 {
-   struct string_list *sl = string_list_new();
+   struct audio_device_list *sl = audio_device_list_new();
 
    if (!sl)
       return NULL;
@@ -639,22 +638,22 @@ static void *dsound_init(const char *dev, unsigned rate, unsigned latency,
 
    if (dev)
    {
-      struct string_list *list = (struct string_list*)dsound_device_list_new(NULL);
+      struct audio_device_list *list = (struct audio_device_list*)dsound_device_list_new(NULL);
 
        /* Search for device name first */
-      if (list && list->elems)
+      if (list && list->entries)
       {
          int32_t idx_found = -1;
-         if (list->elems)
+         if (list->entries)
          {
             size_t i;
             for (i = 0; i < list->size; i++)
             {
-               if (string_is_equal(dev, list->elems[i].data))
+               if (string_is_equal(dev, list->entries[i].name))
                {
-                  RARCH_DBG("[DirectSound] Found device #%d: \"%s\".\n", i, list->elems[i].data);
+                  RARCH_DBG("[DirectSound] Found device #%d: \"%s\".\n", i, list->entries[i].name);
                   idx_found       = (int32_t)i;
-                  selected_device = (LPGUID)list->elems[idx_found].userdata;
+                  selected_device = (LPGUID)list->entries[idx_found].backend_data;
                   break;
                }
             }
@@ -670,15 +669,15 @@ static void *dsound_init(const char *dev, unsigned rate, unsigned latency,
                {
                   if (idx_found < (int32_t)list->size)
                   {
-                     RARCH_LOG("[DirectSound] Corresponding name: %s.\n", list->elems[idx_found].data);
-                     selected_device = (LPGUID)list->elems[idx_found].userdata;
+                     RARCH_LOG("[DirectSound] Corresponding name: %s.\n", list->entries[idx_found].name);
+                     selected_device = (LPGUID)list->entries[idx_found].backend_data;
                   }
                }
             }
          }
       }
 
-      string_list_free(list);
+      audio_device_list_free(list);
    }
 
    if (DirectSoundCreate(selected_device, &ds->ds, NULL) != DS_OK)
@@ -976,10 +975,10 @@ static bool dsound_use_float(void *data)
 
 static void dsound_device_list_free(void *u, void *slp)
 {
-   struct string_list *sl = (struct string_list*)slp;
+   struct audio_device_list *sl = (struct audio_device_list*)slp;
 
    if (sl)
-      string_list_free(sl);
+      audio_device_list_free(sl);
 }
 
 static uint32_t dsound_layout(void *data)

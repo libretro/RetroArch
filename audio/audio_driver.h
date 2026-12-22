@@ -614,7 +614,7 @@ typedef struct
    /* Taken out of record_tap, not yet past the passes that saw it. */
    struct record_audio_tap *record_tap_detached;
 #endif
-   struct string_list *devices_list;
+   struct audio_device_list *devices_list;
    /* The driver whose device_list_new built devices_list, so that its
     * device_list_free is the one that releases it - not whichever
     * driver is configured or running when the list is next rebuilt. */

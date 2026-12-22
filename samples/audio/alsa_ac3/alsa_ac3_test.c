@@ -1,6 +1,6 @@
 #include <alsa/asoundlib.h>
 #include <assert.h>
-#include <lists/string_list.h>
+#include "../../../audio/device_list.h"
 #include "../../../audio/common/alsa.h"
 #include <errno.h>
 #include <string.h>
@@ -168,27 +168,27 @@ int main(void)
    test_requested_layout = AUDIO_LAYOUT_7POINT1;
    assert(!d->init("ac3:default", 44100, 64, &rate));
    {
-      struct string_list *list = (struct string_list*)d->device_list_new(NULL);
+      struct audio_device_list *list = (struct audio_device_list*)d->device_list_new(NULL);
       assert(list && list->size == 8);
-      assert(!strcmp(list->elems[0].data, "default"));
-      assert(!strcmp(list->elems[1].data, devices[1].name));
-      assert(!strcmp(list->elems[2].data, "ac3:hdmi:CARD=test,DEV=0"));
-      assert(!strcmp(list->elems[3].data, devices[2].name));
-      assert(!strcmp(list->elems[4].data, "ac3:iec958:CARD=test"));
-      assert(!strcmp(list->elems[5].data, devices[4].name));
-      assert(!strcmp(list->elems[6].data, devices[5].name));
-      assert(!strcmp(list->elems[7].data, "ac3:spdif:CARD=test"));
+      assert(!strcmp(list->entries[0].name, "default"));
+      assert(!strcmp(list->entries[1].name, devices[1].name));
+      assert(!strcmp(list->entries[2].name, "ac3:hdmi:CARD=test,DEV=0"));
+      assert(!strcmp(list->entries[3].name, devices[2].name));
+      assert(!strcmp(list->entries[4].name, "ac3:iec958:CARD=test"));
+      assert(!strcmp(list->entries[5].name, devices[4].name));
+      assert(!strcmp(list->entries[6].name, devices[5].name));
+      assert(!strcmp(list->entries[7].name, "ac3:spdif:CARD=test"));
       expected_carrier = "spdif:CARD=test,AES0=0x06,AES3=0x02";
-      h = d->init(list->elems[7].data, 48000, 64, &rate);
+      h = d->init(list->entries[7].name, 48000, 64, &rate);
       assert(h && rate == 48000);
       d->free(h);
       expected_carrier = "hdmi:CARD=test,DEV=0,AES0=0x06,AES3=0x02";
       refuse_44100 = 1;
-      h = d->init(list->elems[2].data, 44100, 64, &rate);
+      h = d->init(list->entries[2].name, 44100, 64, &rate);
       d->device_list_free(NULL, list);
       list = alsa_device_list_type_new("Input");
-      assert(list && list->size == 3 && !strcmp(list->elems[2].data, devices[3].name));
-      string_list_free(list);
+      assert(list && list->size == 3 && !strcmp(list->entries[2].name, devices[3].name));
+      audio_device_list_free(list);
    }
    assert(h && rate == 48000 && d->use_float(h));
    assert(d->layout(h) == AUDIO_LAYOUT_5POINT1_SURROUND);

@@ -150,7 +150,7 @@ bool pipewire_core_init(pipewire_core_t **pw, const char *loop_name, const struc
    if (!*pw)
       return false;
 
-   (*pw)->devicelist = string_list_new();
+   (*pw)->devicelist = audio_device_list_new();
    if (!(*pw)->devicelist)
    {
       free(*pw);
@@ -226,7 +226,7 @@ void pipewire_core_deinit(pipewire_core_t *pw)
       pw_thread_loop_destroy(pw->thread_loop);
 
    if (pw->devicelist)
-      string_list_free(pw->devicelist);
+      audio_device_list_free(pw->devicelist);
 
    free(pw);
    pw_deinit();

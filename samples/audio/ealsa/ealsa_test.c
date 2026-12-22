@@ -530,15 +530,15 @@ int main(void)
    caps_default(&c);
    ealsa_mock_reset(&c);
    {
-      struct string_list *list = (struct string_list*)drv->device_list_new(NULL);
+      struct audio_device_list *list = (struct audio_device_list*)drv->device_list_new(NULL);
       CHECK(list != NULL, "no device list");
       if (list)
       {
          printf("      %u device(s): %s\n", (unsigned)list->size,
-               list->size ? list->elems[0].data : "none");
-         CHECK(list->size == 4 && !strcmp(list->elems[0].data, "0,0")
-               && !strcmp(list->elems[1].data, "0,2") && !strcmp(list->elems[2].data, "0,12")
-               && !strcmp(list->elems[3].data, "10,9"), "incorrect playback device list");
+               list->size ? list->entries[0].name : "none");
+         CHECK(list->size == 4 && !strcmp(list->entries[0].name, "0,0")
+               && !strcmp(list->entries[1].name, "0,2") && !strcmp(list->entries[2].name, "0,12")
+               && !strcmp(list->entries[3].name, "10,9"), "incorrect playback device list");
          drv->device_list_free(NULL, list);
       }
       CHECK(ealsa_mock_open_fds() == 0, "the listing left %d descriptor(s) open", ealsa_mock_open_fds());

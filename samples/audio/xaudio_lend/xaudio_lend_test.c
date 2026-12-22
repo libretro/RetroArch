@@ -23,7 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
-#include <lists/string_list.h>
+#include "../../../audio/device_list.h"
 
 #include "audio/audio_driver.h"
 #include "configuration.h"
@@ -399,13 +399,13 @@ int main(void)
    }
    d->free(xa);
    {
-      struct string_list *devices = d->device_list_new(NULL);
+      struct audio_device_list *devices = d->device_list_new(NULL);
       if (devices && devices->size)
       {
 #if _WIN32_WINNT >= 0x0602
          unsigned selected_rate = 0;
 #endif
-         xa = d->init(devices->elems[0].data, 32000, 33, &new_rate);
+         xa = d->init(devices->entries[0].name, 32000, 33, &new_rate);
          check(xa != NULL, "open a named endpoint");
          if (xa)
          {

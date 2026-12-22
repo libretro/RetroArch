@@ -22,7 +22,7 @@
 #include <retro_timers.h>
 #include <dynamic/dylib.h>
 #include <rthreads/rthreads.h>
-#include <lists/string_list.h>
+#include "../../../audio/device_list.h"
 #include <formats/iec61937.h>
 
 #include "../../../configuration.h"
@@ -670,9 +670,9 @@ static void case_disconnect(void)
 
 static void case_device_list(void)
 {
-   struct string_list *list;
+   struct audio_device_list *list;
    printf("   device list: the platform's outputs\n");
-   list = (struct string_list*)audio_aaudio.device_list_new(NULL);
+   list = (struct audio_device_list*)audio_aaudio.device_list_new(NULL);
    CHECK(list && list->size == 2, "no list");
    audio_aaudio.device_list_free(NULL, list);
 }

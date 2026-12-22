@@ -344,14 +344,14 @@ int main(void)
    printf("   the device list is what the kernel exposes\n");
    dev_reset();
    {
-      struct string_list *l = (struct string_list*)drv->device_list_new(NULL);
+      struct audio_device_list *l = (struct audio_device_list*)drv->device_list_new(NULL);
       CHECK(l != NULL, "no list");
       if (l)
       {
-         printf("      %u device(s): %s\n", (unsigned)l->size, l->size ? l->elems[0].data : "-");
-         CHECK(l->size == 4 && !strcmp(l->elems[0].data, "0,0")
-               && !strcmp(l->elems[1].data, "0,2") && !strcmp(l->elems[2].data, "0,12")
-               && !strcmp(l->elems[3].data, "10,9"), "incorrect playback device list");
+         printf("      %u device(s): %s\n", (unsigned)l->size, l->size ? l->entries[0].name : "-");
+         CHECK(l->size == 4 && !strcmp(l->entries[0].name, "0,0")
+               && !strcmp(l->entries[1].name, "0,2") && !strcmp(l->entries[2].name, "0,12")
+               && !strcmp(l->entries[3].name, "10,9"), "incorrect playback device list");
          drv->device_list_free(NULL, l);
       }
       CHECK(dev.open == 0, "the listing left %d handle(s) open", dev.open);

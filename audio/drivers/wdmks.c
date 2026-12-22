@@ -61,7 +61,7 @@
 #include <boolean.h>
 #include <features/features_cpu.h>
 #include <retro_miscellaneous.h>
-#include <lists/string_list.h>
+#include "../device_list.h"
 #include <string/stdstring.h>
 
 #include <formats/rac3.h>
@@ -1131,23 +1131,21 @@ static void wdmks_devices_free(wdmks_device_t *devices, unsigned count)
 
 static void *wdmks_device_list_new(void *data)
 {
-   union string_list_elem_attr attr;
-   struct string_list *list;
+   struct audio_device_list *list;
    wdmks_device_t     *devices;
    unsigned            count = 0;
    unsigned            i;
 
    (void)data;
-   if (!(list = string_list_new()))
+   if (!(list = audio_device_list_new()))
       return NULL;
 
-   attr.i  = 0;
    devices = wdmks_devices_scan(&count, false);
 
    for (i = 0; i < count; i++)
    {
       const char *name = devices[i].name ? devices[i].name : "WDM-KS device";
-      string_list_append(list, name, attr);
+      audio_device_list_append(list, name, 0);
    }
 
    wdmks_devices_free(devices, count);
@@ -1156,10 +1154,10 @@ static void *wdmks_device_list_new(void *data)
 
 static void wdmks_device_list_free(void *data, void *array_list_data)
 {
-   struct string_list *s = (struct string_list*)array_list_data;
+   struct audio_device_list *s = (struct audio_device_list*)array_list_data;
    (void)data;
    if (s)
-      string_list_free(s);
+      audio_device_list_free(s);
 }
 
 /* ---- ksuser, for the one call that is not an ioctl ---------------- */
@@ -4436,33 +4434,31 @@ static void wdmks_mic_free(void *driver_context)
    free(driver_context);
 }
 
-static struct string_list *wdmks_mic_device_list_new(const void *driver_context)
+static struct audio_device_list *wdmks_mic_device_list_new(const void *driver_context)
 {
-   union string_list_elem_attr attr;
-   struct string_list *list;
+   struct audio_device_list *list;
    wdmks_device_t     *devices;
    unsigned            count = 0;
    unsigned            i;
 
    (void)driver_context;
-   if (!(list = string_list_new()))
+   if (!(list = audio_device_list_new()))
       return NULL;
 
-   attr.i  = 0;
    devices = wdmks_devices_scan(&count, true);
    for (i = 0; i < count; i++)
-      string_list_append(list,
-            devices[i].name ? devices[i].name : "WDM-KS device", attr);
+      audio_device_list_append(list,
+            devices[i].name ? devices[i].name : "WDM-KS device", 0);
    wdmks_devices_free(devices, count);
    return list;
 }
 
 static void wdmks_mic_device_list_free(const void *driver_context,
-      struct string_list *devices)
+      struct audio_device_list *devices)
 {
    (void)driver_context;
    if (devices)
-      string_list_free(devices);
+      audio_device_list_free(devices);
 }
 
 /* Moves captured frames into the fifo in the frontend's shape: the

@@ -19,7 +19,7 @@
 #include <rthreads/rthreads.h>
 
 #include <encodings/utf.h>
-#include <lists/string_list.h>
+#include "../device_list.h"
 #include <string/stdstring.h>
 
 #include "mmdevice_common.h"
@@ -465,7 +465,7 @@ void *mmdevice_init_device(const char *id, unsigned data_flow)
    {
       /* If a specific device was requested... */
       int32_t idx_found        = -1;
-      struct string_list *list = (struct string_list*)mmdevice_list_new(NULL, data_flow);
+      struct audio_device_list *list = (struct audio_device_list*)mmdevice_list_new(NULL, data_flow);
 
       if (!list)
       {
@@ -473,16 +473,16 @@ void *mmdevice_init_device(const char *id, unsigned data_flow)
          goto error;
       }
 
-      if (list->elems)
+      if (list->entries)
       {
          size_t d;
          /* If any devices were found... */
          for (d = 0; d < list->size; d++)
          {
-            if (string_is_equal(id, list->elems[d].data))
+            if (string_is_equal(id, list->entries[d].name))
             {
                RARCH_LOG("[MMDevice] Found device #%d: \"%s\".\n", d,
-                     list->elems[d].data);
+                     list->entries[d].name);
                idx_found = (int32_t)d;
                break;
             }
@@ -497,7 +497,7 @@ void *mmdevice_init_device(const char *id, unsigned data_flow)
                   data_flow_name, idx_found);
          }
       }
-      string_list_free(list);
+      audio_device_list_free(list);
 
       if (idx_found == -1)
          idx_found = 0;
@@ -569,7 +569,7 @@ void *mmdevice_list_new_with_rate(unsigned data_flow, const char *name, int inde
 {
    HRESULT hr;
    UINT i;
-   union string_list_elem_attr attr;
+   int sample_rate;
    IMMDeviceEnumerator *enumerator = NULL;
    IMMDeviceCollection *collection = NULL;
    UINT dev_count                  = 0;
@@ -579,7 +579,7 @@ void *mmdevice_list_new_with_rate(unsigned data_flow, const char *name, int inde
    char *dev_id_str                = NULL;
    char *dev_name_str              = NULL;
    bool com                        = mmdevice_com_init();
-   struct string_list *sl          = string_list_new();
+   struct audio_device_list *sl          = audio_device_list_new();
 
    if (!sl)
    {
@@ -587,7 +587,7 @@ void *mmdevice_list_new_with_rate(unsigned data_flow, const char *name, int inde
       return NULL;
    }
 
-   attr.i = 0;
+   sample_rate = 0;
 #ifdef __cplusplus
    hr = CoCreateInstance(CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL,
          IID_IMMDeviceEnumerator, (void **)&enumerator);
@@ -623,18 +623,18 @@ void *mmdevice_list_new_with_rate(unsigned data_flow, const char *name, int inde
       if (!(dev_name_str = mmdevice_name(device)))
          goto error;
 
-      attr.i = 0;
+      sample_rate = 0;
       if (name && string_is_equal(name, dev_name_str))
       {
-         attr.i = (int)mmdevice_samplerate(device);
+         sample_rate = (int)mmdevice_samplerate(device);
          name = NULL;
       }
       else if (name && index >= 0 && i == (unsigned)index)
-         attr.i = (int)mmdevice_samplerate(device);
-      br = string_list_append(sl, dev_name_str, attr);
+         sample_rate = (int)mmdevice_samplerate(device);
+      br = audio_device_list_append(sl, dev_name_str, sample_rate);
       if (!br)
          goto error;
-      sl->elems[sl->size-1].userdata = dev_id_str;
+      sl->entries[sl->size-1].backend_data = dev_id_str;
       dev_id_str = NULL;
 
       if (dev_id_wstr)
@@ -671,7 +671,7 @@ error:
    RELEASE(enumerator);
 
    if (sl)
-      string_list_free(sl);
+      audio_device_list_free(sl);
 
    mmdevice_com_uninit(com);
    return NULL;

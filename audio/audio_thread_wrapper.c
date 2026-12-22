@@ -17,7 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <lists/string_list.h>
+#include "device_list.h"
 #include <retro_atomic.h>
 #include <rthreads/retro_eventcount.h>
 #include <rthreads/rthreads.h>
@@ -644,7 +644,7 @@ static void audio_thread_device_list_free(void *data, void *list)
       /* No driver to forward to - the wrapper never started, or the
        * call carries no context: the list is still a string list and
        * is released as one rather than leaked. */
-      string_list_free((struct string_list*)list);
+      audio_device_list_free((struct audio_device_list*)list);
 }
 
 const audio_driver_t *audio_thread_wrapped_driver(void *data)

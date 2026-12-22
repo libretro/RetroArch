@@ -97,6 +97,7 @@
 #endif
 
 #include "../audio/audio_driver.h"
+#include "../audio/device_list.h"
 #include "../midi_driver.h"
 #include "../record/record_driver.h"
 #ifdef HAVE_PYROWAVE
@@ -9382,10 +9383,10 @@ static unsigned menu_displaylist_parse_disk_options(file_list_t *list)
 }
 
 static int menu_displaylist_append_devices(file_list_t *list,
-      struct string_list *devices, const char *current,
+      struct audio_device_list *devices, const char *current,
       enum msg_hash_enums id, unsigned type, bool include_default)
 {
-   int selected = devices ? string_list_find_elem(devices, current) - 1 : -1;
+   int selected = devices ? audio_device_list_find(devices, current) : -1;
    int count    = 0;
    int size     = devices ? (int)devices->size : 0;
    int i;
@@ -9399,7 +9400,7 @@ static int menu_displaylist_append_devices(file_list_t *list,
    {
       const char *name = i < 0
             ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE)
-            : devices->elems[i].data;
+            : devices->entries[i].name;
 
       if (name && *name)
          name = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, name);
@@ -9414,7 +9415,7 @@ static int menu_displaylist_parse_audio_device_list(file_list_t *info_list,
 {
    enum msg_hash_enums enum_idx = (enum msg_hash_enums)atoi(info_path);
    rarch_setting_t     *setting = menu_setting_find_enum(enum_idx);
-   struct string_list *ptr      = NULL;
+   struct audio_device_list *ptr      = NULL;
 
    if (!setting)
       return 0;
@@ -9472,7 +9473,7 @@ static int menu_displaylist_parse_microphone_device_list(
 {
    enum msg_hash_enums enum_idx = (enum msg_hash_enums)atoi(info_path);
    rarch_setting_t     *setting = menu_setting_find_enum(enum_idx);
-   struct string_list *ptr      = NULL;
+   struct audio_device_list *ptr      = NULL;
 
    if (!setting)
       return 0;

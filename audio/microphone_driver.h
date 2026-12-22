@@ -17,7 +17,7 @@
 #define RETROARCH_MICROPHONE_DRIVER_H
 
 #include <boolean.h>
-#include <lists/string_list.h>
+#include "device_list.h"
 #include <retro_common_api.h>
 #ifdef HAVE_THREADS
 #include <rthreads/rthreads.h>
@@ -350,7 +350,7 @@ typedef struct microphone_driver
     * an empty list if no capture devices are available,
     * or \c NULL if there was an error.
     **/
-   struct string_list *(*device_list_new)(const void *driver_context);
+   struct audio_device_list *(*device_list_new)(const void *driver_context);
 
    /**
     * Frees the microphone list that was returned by \c device_list_new.
@@ -362,7 +362,7 @@ typedef struct microphone_driver
     * @param[in] devices Pointer to the device list
     * that was returned by \c device_list_new.
     */
-   void (*device_list_free)(const void *driver_context, struct string_list *devices);
+   void (*device_list_free)(const void *driver_context, struct audio_device_list *devices);
 
    /**
     * Initializes a microphone.
@@ -567,7 +567,7 @@ typedef struct microphone_driver_state
     */
    const microphone_driver_t *driver;
 
-   struct string_list *devices_list;
+   struct audio_device_list *devices_list;
    /* The driver whose device_list_new built devices_list, so its
     * device_list_free releases it, whatever driver is configured or
     * running when the list is next rebuilt. */

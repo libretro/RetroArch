@@ -23,7 +23,7 @@
 #include <spa/utils/ringbuffer.h>
 #include <pipewire/pipewire.h>
 
-#include <lists/string_list.h>
+#include "../device_list.h"
 
 
 #define PW_RARCH_APPNAME                   "RetroArch"
@@ -48,7 +48,7 @@ typedef struct pipewire_core
    struct pw_registry *registry;
    struct spa_hook registry_listener;
 
-   struct string_list *devicelist;
+   struct audio_device_list *devicelist;
    bool nonblock;
    /* Set from the core error callback, on the loop thread. The loop
     * is stopped by its owner at teardown, never from that thread -

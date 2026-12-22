@@ -29,7 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <lists/string_list.h>
+#include "../device_list.h"
 #include <retro_atomic.h>
 
 #ifdef HAVE_CONFIG_H
@@ -246,14 +246,14 @@ static bool alsa_microphone_mic_alive(const void *driver_context, const void *mi
    return snd_pcm_state(mic->pcm) == SND_PCM_STATE_RUNNING;
 }
 
-static struct string_list *alsa_microphone_device_list_new(const void *data)
+static struct audio_device_list *alsa_microphone_device_list_new(const void *data)
 {
    return alsa_device_list_type_new("Input");
 }
 
-static void alsa_microphone_device_list_free(const void *driver_context, struct string_list *devices)
+static void alsa_microphone_device_list_free(const void *driver_context, struct audio_device_list *devices)
 {
-   string_list_free(devices);
+   audio_device_list_free(devices);
    /* Does nothing if devices is NULL */
 }
 
@@ -1427,10 +1427,10 @@ void *alsa_device_list_new(void *data)
 
 void alsa_device_list_free(void *data, void *array_list_data)
 {
-   struct string_list *s = (struct string_list*)array_list_data;
+   struct audio_device_list *s = (struct audio_device_list*)array_list_data;
 
    if (s)
-      string_list_free(s);
+      audio_device_list_free(s);
 }
 
 /* What the device has consumed: frames accepted, less the frames still
@@ -2742,8 +2742,8 @@ static uint32_t tinyalsa_layout(void *data)
 /* Keep the device picker in numeric card/device order. */
 static int ealsa_compare_devices(const void *a, const void *b)
 {
-   const char *left = ((const struct string_list_elem*)a)->data;
-   const char *right = ((const struct string_list_elem*)b)->data;
+   const char *left = ((const struct audio_device_entry*)a)->name;
+   const char *right = ((const struct audio_device_entry*)b)->name;
    unsigned lc, rc, ld, rd;
    ealsa_parse_index(&left, &lc);
    ealsa_parse_index(&right, &rc);
@@ -2762,7 +2762,7 @@ static int ealsa_compare_devices(const void *a, const void *b)
 
 static void *tinyalsa_device_list_new(void *data)
 {
-   struct string_list *list = string_list_new();
+   struct audio_device_list *list = audio_device_list_new();
    struct dirent *entry;
    DIR *dir;
    (void)data;
@@ -2775,7 +2775,6 @@ static void *tinyalsa_device_list_new(void *data)
       const char *p = entry->d_name;
       unsigned card, device;
       char label[32];
-      union string_list_elem_attr attr = {0};
       if (strncmp(p, "pcmC", 4))
          continue;
       p += 4;
@@ -2783,25 +2782,25 @@ static void *tinyalsa_device_list_new(void *data)
             || *p < '0' || *p > '9' || !ealsa_parse_index(&p, &device) || strcmp(p, "p"))
          continue;
       snprintf(label, sizeof(label), "%u,%u", card, device);
-      if (!string_list_append(list, label, attr))
+      if (!audio_device_list_append(list, label, 0))
       {
-         string_list_free(list);
+         audio_device_list_free(list);
          closedir(dir);
          return NULL;
       }
    }
    closedir(dir);
    if (list->size > 1)
-      qsort(list->elems, list->size, sizeof(*list->elems), ealsa_compare_devices);
+      qsort(list->entries, list->size, sizeof(*list->entries), ealsa_compare_devices);
    return list;
 }
 
 static void tinyalsa_device_list_free(void *data, void *array_list_data)
 {
-   struct string_list *s = (struct string_list*)array_list_data;
+   struct audio_device_list *s = (struct audio_device_list*)array_list_data;
    (void)data;
    if (s)
-      string_list_free(s);
+      audio_device_list_free(s);
 }
 
 static size_t tinyalsa_underruns(void *data)

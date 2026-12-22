@@ -28,7 +28,7 @@
 #ifdef HAVE_THREADS
 #include <rthreads/retro_eventcount.h>
 #endif
-#include <lists/string_list.h>
+#include "../device_list.h"
 #include <string/stdstring.h>
 
 #include <SDL3/SDL.h>
@@ -237,20 +237,18 @@ static SDL_AudioDeviceID sdl3_audio_find_device(const char *device, bool recordi
  * @param recording Whether or not to grab recording devices, or
  *   just playback.
  * @return The list of audio device names, which must be freed with
- *   \c string_list_free() when complete.
+ *   \c audio_device_list_free() when complete.
  */
-static struct string_list *sdl3_audio_device_list(bool recording)
+static struct audio_device_list *sdl3_audio_device_list(bool recording)
 {
    int i;
-   union string_list_elem_attr attr;
    int count = 0;
    SDL_AudioDeviceID *devices = NULL;
-   struct string_list *sl = string_list_new();
+   struct audio_device_list *sl = audio_device_list_new();
 
    if (!sl)
       return NULL;
 
-   attr.i  = 0;
    devices = recording
       ? SDL_GetAudioRecordingDevices(&count)
       : SDL_GetAudioPlaybackDevices(&count);
@@ -261,7 +259,7 @@ static struct string_list *sdl3_audio_device_list(bool recording)
       {
          const char *name = SDL_GetAudioDeviceName(devices[i]);
          if (name)
-            string_list_append(sl, name, attr);
+            audio_device_list_append(sl, name, 0);
       }
       SDL_free(devices);
    }
@@ -1176,10 +1174,10 @@ static void *sdl3_audio_list_new(void *u)
 
 static void sdl3_audio_list_free(void *u, void *slp)
 {
-   struct string_list *sl = (struct string_list*)slp;
+   struct audio_device_list *sl = (struct audio_device_list*)slp;
 
    if (sl)
-      string_list_free(sl);
+      audio_device_list_free(sl);
 }
 
 static size_t sdl3_audio_underruns(void *data)
@@ -1318,14 +1316,14 @@ static void *sdl3_microphone_open_mic(void *driver_context, const char *device,
    /* Only print SDL audio devices if verbose logging is enabled */
    if (verbosity_is_enabled())
    {
-      struct string_list *sl = sdl3_audio_device_list(true);
+      struct audio_device_list *sl = sdl3_audio_device_list(true);
       if (sl)
       {
          size_t i;
          RARCH_DBG("[SDL3 audio] %d input devices found:\n", (int)sl->size);
          for (i = 0; i < sl->size; i++)
-            RARCH_DBG("[SDL3 audio]    - %s\n", sl->elems[i].data);
-         string_list_free(sl);
+            RARCH_DBG("[SDL3 audio]    - %s\n", sl->entries[i].name);
+         audio_device_list_free(sl);
       }
    }
 
@@ -1527,16 +1525,16 @@ static bool sdl3_microphone_mic_use_float(const void *driver_context, const void
    return SDL_AUDIO_ISFLOAT(mic->spec.format) != 0;
 }
 
-static struct string_list *sdl3_microphone_device_list_new(const void *driver_context)
+static struct audio_device_list *sdl3_microphone_device_list_new(const void *driver_context)
 {
    return sdl3_audio_device_list(true);
 }
 
 static void sdl3_microphone_device_list_free(const void *driver_context,
-      struct string_list *devices)
+      struct audio_device_list *devices)
 {
    if (devices)
-      string_list_free(devices);
+      audio_device_list_free(devices);
 }
 
 microphone_driver_t microphone_sdl3 = {

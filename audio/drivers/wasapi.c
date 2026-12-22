@@ -33,7 +33,7 @@
 
 #include <stdlib.h>
 
-#include <lists/string_list.h>
+#include "../device_list.h"
 #include <queues/fifo_queue.h>
 #include <retro_spsc.h>
 #include <rthreads/retro_eventcount.h>
@@ -1815,16 +1815,16 @@ static bool wasapi_microphone_mic_alive(const void *driver_context, const void *
    return mic && mic->running;
 }
 
-static struct string_list *wasapi_microphone_device_list_new(const void *driver_context)
+static struct audio_device_list *wasapi_microphone_device_list_new(const void *driver_context)
 {
-   return (struct string_list*)mmdevice_list_new(driver_context, 1 /* eCapture */);
+   return (struct audio_device_list*)mmdevice_list_new(driver_context, 1 /* eCapture */);
 }
 
-static void wasapi_microphone_device_list_free(const void *driver_context, struct string_list *devices)
+static void wasapi_microphone_device_list_free(const void *driver_context, struct audio_device_list *devices)
 {
-   struct string_list *sl = (struct string_list*)devices;
+   struct audio_device_list *sl = (struct audio_device_list*)devices;
    if (sl)
-      string_list_free(sl);
+      audio_device_list_free(sl);
 }
 
 static bool wasapi_microphone_use_float(const void *driver_context, const void *mic_context)
@@ -3385,10 +3385,10 @@ static void *wasapi_device_list_new(void *u)
 
 static void wasapi_device_list_free(void *u, void *slp)
 {
-   struct string_list *sl = (struct string_list*)slp;
+   struct audio_device_list *sl = (struct audio_device_list*)slp;
 
    if (sl)
-      string_list_free(sl);
+      audio_device_list_free(sl);
 }
 
 /* Report free bytes across the FIFO and the shared endpoint. */

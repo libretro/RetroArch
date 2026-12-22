@@ -42,22 +42,20 @@ void RARCH_ERR(const char *fmt, ...)  { va_list ap; va_start(ap, fmt); stub_log(
 void RARCH_DBG(const char *fmt, ...)  { (void)fmt; }
 
 /* The platform's view of its outputs, scripted. */
-#include <lists/string_list.h>
+#include "../../../audio/device_list.h"
 #include "../../../audio/common/android_audio.h"
 
 int32_t  stub_caps_id;
 unsigned stub_caps_channels;
 bool     stub_caps_ac3;
 
-struct string_list *frontend_android_audio_outputs_new(void)
+struct audio_device_list *frontend_android_audio_outputs_new(void)
 {
-   union string_list_elem_attr attr;
-   struct string_list *list = string_list_new();
-   attr.i = 0;
+   struct audio_device_list *list = audio_device_list_new();
    if (list)
    {
-      string_list_append(list, "3 (Pixel, speaker)", attr);
-      string_list_append(list, "7 (USB DAC, USB device)", attr);
+      audio_device_list_append(list, "3 (Pixel, speaker)", 0);
+      audio_device_list_append(list, "7 (USB DAC, USB device)", 0);
    }
    return list;
 }

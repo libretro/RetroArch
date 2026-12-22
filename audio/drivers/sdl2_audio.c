@@ -27,7 +27,7 @@
 #include <retro_spsc.h>
 #include <retro_inline.h>
 #include <retro_math.h>
-#include <lists/string_list.h>
+#include "../device_list.h"
 #include <string/stdstring.h>
 
 #include "SDL.h"
@@ -85,11 +85,10 @@ static void sdl2_prime_ring(retro_spsc_t *ring, size_t bytes)
  * up, so enumeration cannot assume SDL_INIT_AUDIO is already on: bring
  * the subsystem up for the query and put it back down. SDL refcounts
  * it, so a running driver is left alone. */
-static struct string_list *sdl2_audio_enumerate(bool capture)
+static struct audio_device_list *sdl2_audio_enumerate(bool capture)
 {
    int i, num;
-   union string_list_elem_attr attr;
-   struct string_list *sl;
+   struct audio_device_list *sl;
    bool inited = (SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) != 0;
 
    if (!inited && SDL_InitSubSystem(SDL_INIT_AUDIO) < 0)
@@ -99,16 +98,15 @@ static struct string_list *sdl2_audio_enumerate(bool capture)
       return NULL;
    }
 
-   if ((sl = string_list_new()))
+   if ((sl = audio_device_list_new()))
    {
-      attr.i = 0;
       num    = SDL_GetNumAudioDevices(capture);
 
       for (i = 0; i < num; i++)
       {
          const char *name = SDL_GetAudioDeviceName(i, capture);
          if (name)
-            string_list_append(sl, name, attr);
+            audio_device_list_append(sl, name, 0);
       }
    }
 
@@ -548,17 +546,17 @@ static bool sdl2_microphone_mic_use_float(const void *driver_context, const void
    return SDL_AUDIO_ISFLOAT(mic->device_spec.format);
 }
 
-static struct string_list *sdl2_microphone_device_list_new(
+static struct audio_device_list *sdl2_microphone_device_list_new(
       const void *driver_context)
 {
    return sdl2_audio_enumerate(true);
 }
 
 static void sdl2_microphone_device_list_free(const void *driver_context,
-      struct string_list *devices)
+      struct audio_device_list *devices)
 {
    if (devices)
-      string_list_free(devices);
+      audio_device_list_free(devices);
 }
 
 microphone_driver_t microphone_sdl = {
@@ -1066,10 +1064,10 @@ static size_t sdl2_audio_underruns(void *data)
 
 static void sdl2_audio_list_free(void *u, void *slp)
 {
-   struct string_list *sl = (struct string_list*)slp;
+   struct audio_device_list *sl = (struct audio_device_list*)slp;
 
    if (sl)
-      string_list_free(sl);
+      audio_device_list_free(sl);
 }
 
 audio_driver_t audio_sdl2 = {

@@ -20,7 +20,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-#include <lists/string_list.h>
+#include "../device_list.h"
 
 #include <pulse/pulseaudio.h>
 
@@ -46,7 +46,7 @@ typedef struct
     * thread when it changes them, read by the frontend's. */
    retro_atomic_size_t buffer_size;
    retro_atomic_size_t minreq;
-   struct string_list *devicelist;
+   struct audio_device_list *devicelist;
    bool nonblock;
    bool success;
    bool is_paused;
@@ -198,7 +198,7 @@ static void pulse_free(void *data)
       pa_threaded_mainloop_free(pa->mainloop);
 
    if (pa->devicelist)
-      string_list_free(pa->devicelist);
+      audio_device_list_free(pa->devicelist);
 
    if (pa->ring_ok)
       retro_spsc_free(&pa->ring);
@@ -241,9 +241,7 @@ static void pulse_context_state_cb(pa_context *c, void *data)
 
 static void pa_sinklist_cb(pa_context *c, const pa_sink_info *l, int eol, void *data)
 {
-   union string_list_elem_attr attr;
    pa_t *pa = (pa_t*)data;
-   attr.i = 0;
 
    if (!pa || !pa->devicelist)
       return;
@@ -254,7 +252,7 @@ static void pa_sinklist_cb(pa_context *c, const pa_sink_info *l, int eol, void *
       return;
 
    RARCH_DBG("[PulseAudio] Sink detected: %s.\n", l->name);
-   string_list_append(pa->devicelist, l->name, attr);
+   audio_device_list_append(pa->devicelist, l->name, 0);
 }
 
 static void pulse_stream_state_cb(pa_stream *s, void *data)
@@ -504,7 +502,7 @@ static void *pulse_init(const char *device, unsigned rate,
    retro_atomic_int_init(&pa->clk_ppm, AUDIO_CLOCK_PPM_NONE);
 
 
-   pa->devicelist = string_list_new();
+   pa->devicelist = audio_device_list_new();
 
    pa->mainloop = pa_threaded_mainloop_new();
    if (!pa->mainloop)
@@ -967,7 +965,7 @@ static size_t pulse_wait_writable(void *data, size_t len)
  * runs on is not touched. */
 struct pulse_enum_state
 {
-   struct string_list *sl;
+   struct audio_device_list *sl;
    int done;      /* sink list callback saw EOL, or an error ended it */
    int failed;
 };
@@ -976,8 +974,6 @@ static void pulse_enum_sinklist_cb(pa_context *c,
       const pa_sink_info *l, int eol, void *data)
 {
    struct pulse_enum_state *st = (struct pulse_enum_state*)data;
-   union string_list_elem_attr attr;
-   attr.i = 0;
    if (!st)
       return;
    if (eol > 0)
@@ -992,10 +988,10 @@ static void pulse_enum_sinklist_cb(pa_context *c,
       return;
    }
    if (l && l->name)
-      string_list_append(st->sl, l->name, attr);
+      audio_device_list_append(st->sl, l->name, 0);
 }
 
-static struct string_list *pulse_enumerate_sinks(void)
+static struct audio_device_list *pulse_enumerate_sinks(void)
 {
    struct pulse_enum_state st;
    pa_mainloop *ml   = NULL;
@@ -1003,7 +999,7 @@ static struct string_list *pulse_enumerate_sinks(void)
    pa_operation *op  = NULL;
    int ret;
 
-   st.sl     = string_list_new();
+   st.sl     = audio_device_list_new();
    st.done   = 0;
    st.failed = 0;
    if (!st.sl)
@@ -1055,7 +1051,7 @@ error:
    }
    if (ml)
       pa_mainloop_free(ml);
-   string_list_free(st.sl);
+   audio_device_list_free(st.sl);
    return NULL;
 }
 
@@ -1065,19 +1061,19 @@ static void *pulse_device_list_new(void *data)
 
    /* A live driver already holds the list it built at connect time. */
    if (pa && pa->devicelist)
-      return string_list_clone(pa->devicelist);
+      return audio_device_list_snapshot(pa->devicelist);
 
    return pulse_enumerate_sinks();
 }
 
 static void pulse_device_list_free(void *data, void *array_list_data)
 {
-   struct string_list *s = (struct string_list*)array_list_data;
+   struct audio_device_list *s = (struct audio_device_list*)array_list_data;
 
    if (!s)
       return;
 
-   string_list_free(s);
+   audio_device_list_free(s);
 }
 
 static size_t pulse_underruns(void *data)

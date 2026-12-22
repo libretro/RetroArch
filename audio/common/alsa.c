@@ -13,7 +13,7 @@
  *  You should have received a copy of the GNU General Public License along with RetroArch.
  *  If not, see <http://www.gnu.org/licenses/>.
  */
-#include <lists/string_list.h>
+#include "../device_list.h"
 #include <string/stdstring.h>
 
 #include <limits.h>
@@ -596,20 +596,18 @@ bool alsa_ac3_device(const char *device, unsigned rate, char *out, size_t cap)
 
 #endif
 
-struct string_list *alsa_device_list_type_new(const char* type)
+struct audio_device_list *alsa_device_list_type_new(const char* type)
 {
    void **hints, **n;
-   union string_list_elem_attr attr;
-   struct string_list *s = string_list_new();
+   struct audio_device_list *s = audio_device_list_new();
 
    if (!s)
       return NULL;
 
-   attr.i = 0;
 
    if (snd_device_name_hint(-1, "pcm", &hints) != 0)
    {
-      string_list_free(s);
+      audio_device_list_free(s);
       return NULL;
    }
 
@@ -625,7 +623,7 @@ struct string_list *alsa_device_list_type_new(const char* type)
          char *name = snd_device_name_get_hint(*n, "NAME");
          if (name)
          {
-            string_list_append(s, name, attr);
+            audio_device_list_append(s, name, 0);
 #ifdef HAVE_RAC3
             if (*name && string_is_equal(type, "Output"))
             {
@@ -634,7 +632,7 @@ struct string_list *alsa_device_list_type_new(const char* type)
                {
                   /* The validated carrier name includes longer AES arguments. */
                   snprintf(device, sizeof(device), "ac3:%s", name);
-                  string_list_append(s, device, attr);
+                  audio_device_list_append(s, device, 0);
                }
             }
 #endif

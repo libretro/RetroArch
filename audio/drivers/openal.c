@@ -39,7 +39,7 @@
 
 #include <retro_miscellaneous.h>
 #include <retro_timers.h>
-#include <lists/string_list.h>
+#include "../device_list.h"
 #include <string/stdstring.h>
 #ifdef HAVE_THREADS
 #include <rthreads/retro_eventcount.h>
@@ -355,14 +355,12 @@ static void al_init_source_notification(al_t *al)
 
 static void *al_list_new(void *u)
 {
-   union string_list_elem_attr attr;
    const char *audio_out_device_list;
-   struct string_list *sl = string_list_new();
+   struct audio_device_list *sl = audio_device_list_new();
 
    if (!sl)
       return NULL;
 
-   attr.i = 0;
 
    if (alcIsExtensionPresent(NULL, "ALC_ENUMERATE_ALL_EXT"))
       audio_out_device_list = alcGetString(NULL, ALC_ALL_DEVICES_SPECIFIER);
@@ -373,7 +371,7 @@ static void *al_list_new(void *u)
    {
       while (*audio_out_device_list)
       {
-         string_list_append(sl, audio_out_device_list, attr);
+         audio_device_list_append(sl, audio_out_device_list, 0);
          audio_out_device_list += strlen(audio_out_device_list) + 1;
       }
    }
@@ -395,22 +393,22 @@ static void *al_init(const char *device, unsigned rate, unsigned latency,
 
    if (device)
    {
-      struct string_list *list = (struct string_list*)al_list_new(NULL);
+      struct audio_device_list *list = (struct audio_device_list*)al_list_new(NULL);
 
        /* Search for device name first */
-      if (list && list->elems)
+      if (list && list->entries)
       {
          int32_t idx_found = -1;
-         if (list->elems)
+         if (list->entries)
          {
             size_t i;
             for (i = 0; i < list->size; i++)
             {
-               if (string_is_equal(device, list->elems[i].data))
+               if (string_is_equal(device, list->entries[i].name))
                {
-                  RARCH_DBG("[OpenAL] Found device #%d: \"%s\".\n", i, list->elems[i].data);
+                  RARCH_DBG("[OpenAL] Found device #%d: \"%s\".\n", i, list->entries[i].name);
                   idx_found = (int32_t)i;
-                  dev_id    = strdup(list->elems[i].data);
+                  dev_id    = strdup(list->entries[i].name);
                   break;
                }
             }
@@ -426,15 +424,15 @@ static void *al_init(const char *device, unsigned rate, unsigned latency,
                {
                   if (idx_found < (int32_t)list->size)
                   {
-                     RARCH_LOG("[OpenAL] Corresponding name: %s.\n", list->elems[idx_found].data);
-                     dev_id    = strdup(list->elems[idx_found].data);
+                     RARCH_LOG("[OpenAL] Corresponding name: %s.\n", list->entries[idx_found].name);
+                     dev_id    = strdup(list->entries[idx_found].name);
                   }
                }
             }
          }
       }
 
-      string_list_free(list);
+      audio_device_list_free(list);
    }
 
    al->handle = alcOpenDevice(dev_id);
@@ -1011,10 +1009,10 @@ static uint32_t al_layout(void *data)
 
 static void al_device_list_free(void *u, void *slp)
 {
-   struct string_list *sl = (struct string_list*)slp;
+   struct audio_device_list *sl = (struct audio_device_list*)slp;
 
    if (sl)
-      string_list_free(sl);
+      audio_device_list_free(sl);
 }
 
 static size_t al_underruns(void *data)

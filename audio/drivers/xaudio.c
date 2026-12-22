@@ -32,7 +32,7 @@
 #include <retro_miscellaneous.h>
 #include <string/stdstring.h>
 #include <encodings/utf.h>
-#include <lists/string_list.h>
+#include "../device_list.h"
 
 #if (_WIN32_WINNT >= 0x0602 /*_WIN32_WINNT_WIN8*/)
 /* XAudio 2.7 is part of the old DirectX SDKs. XAudio 2.8+ is part of the
@@ -299,19 +299,19 @@ static void *xa_device_list_with_rate(const char *name, int index)
 {
 #if defined(_XBOX) || !defined(HAVE_MMDEVICE)
    unsigned i;
-   union string_list_elem_attr attr;
+   int sample_rate;
    uint32_t dev_count              = 0;
    IXAudio2 *ixa2                  = NULL;
-   struct string_list *sl          = string_list_new();
+   struct audio_device_list *sl          = audio_device_list_new();
 
    if (!sl)
       return NULL;
 
-   attr.i = 0;
+   sample_rate = 0;
 
    if (FAILED(XAudio2Create(&ixa2, 0, XAUDIO2_DEFAULT_PROCESSOR)))
    {
-      string_list_free(sl);
+      audio_device_list_free(sl);
       return NULL;
    }
 
@@ -326,10 +326,10 @@ static void *xa_device_list_with_rate(const char *name, int index)
 
          if (str)
          {
-            attr.i = name && (string_is_equal(name, str) ||
+            sample_rate = name && (string_is_equal(name, str) ||
                   (index >= 0 && sl->size == (size_t)index))
                   ? (int)dev_detail.OutputFormat.Format.nSamplesPerSec : 0;
-            string_list_append(sl, str, attr);
+            audio_device_list_append(sl, str, sample_rate);
             free(str);
          }
       }
@@ -358,7 +358,7 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
    HRESULT hr;
    int32_t idx_found        = -1;
    WAVEFORMATEXTENSIBLE desired_wf;
-   struct string_list *list = NULL;
+   struct audio_device_list *list = NULL;
    xaudio2_t *handle        = NULL;
 
 #if !defined(_XBOX) && !defined(__WINRT__)
@@ -398,18 +398,18 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
          if (!*end && parsed <= INT32_MAX)
             index = (int)parsed;
       }
-      list = (struct string_list*)xa_device_list_with_rate(dev_id, index);
+      list = (struct audio_device_list*)xa_device_list_with_rate(dev_id, index);
       /* Search for device name first */
-      if (list && list->elems)
+      if (list && list->entries)
       {
          /* If any devices were found... */
          size_t i;
          for (i = 0; i < list->size; i++)
          {
-            if (string_is_equal(dev_id, list->elems[i].data))
+            if (string_is_equal(dev_id, list->entries[i].name))
             {
                RARCH_LOG("[XAudio2] Found device #%d: \"%s\".\n", i,
-                     list->elems[i].data);
+                     list->entries[i].name);
                idx_found = (int32_t)i;
                break;
             }
@@ -420,8 +420,8 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
             idx_found = index;
             RARCH_LOG("[XAudio2] Using device index %d.\n", idx_found);
          }
-         if (idx_found >= 0 && list->elems[idx_found].attr.i > 0)
-            *rate = (unsigned)list->elems[idx_found].attr.i;
+         if (idx_found >= 0 && list->entries[idx_found].value > 0)
+            *rate = (unsigned)list->entries[idx_found].value;
       }
    }
 
@@ -447,7 +447,7 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
       wchar_t *temp = NULL;
       /* NULL selects the system default when no entry matched. */
       if (idx_found >= 0)
-         temp = utf8_to_utf16_string_alloc((const char*)list->elems[idx_found].userdata);
+         temp = utf8_to_utf16_string_alloc((const char*)list->entries[idx_found].backend_data);
 
       hr = IXAudio2_CreateMasteringVoice(handle->pXAudio2,
                   &handle->pMasterVoice, channels, *rate, 0,
@@ -464,7 +464,7 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
       wchar_t *id;
       if (FAILED(IXAudio2_GetDeviceCount(handle->pXAudio2, &count)))
          goto error;
-      id = utf8_to_utf16_string_alloc((const char*)list->elems[idx_found].userdata);
+      id = utf8_to_utf16_string_alloc((const char*)list->entries[idx_found].backend_data);
       if (!id)
          goto error;
       for (i = 0; i < count; i++)
@@ -513,12 +513,12 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
          latency, (unsigned)(slot_frames * MAX_BUFFERS * 1000 / *rate));
 
    if (list)
-      string_list_free(list);
+      audio_device_list_free(list);
    return handle;
 
 error:
    if (list)
-      string_list_free(list);
+      audio_device_list_free(list);
    xaudio2_free(handle);
    return NULL;
 }
@@ -811,10 +811,10 @@ static size_t xa_buffer_size(void *data)
 
 static void xa_device_list_free(void *u, void *slp)
 {
-   struct string_list *sl = (struct string_list*)slp;
+   struct audio_device_list *sl = (struct audio_device_list*)slp;
 
    if (sl)
-      string_list_free(sl);
+      audio_device_list_free(sl);
 }
 
 audio_driver_t audio_xa = {
