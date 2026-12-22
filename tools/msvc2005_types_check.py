@@ -2,6 +2,7 @@
 """Check conversions VC8 rejects even when GCC and Clang accept them."""
 
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -34,8 +35,48 @@ def function_body(source, name):
     sys.exit('Missing function body for ' + name)
 
 
-def check():
+def griffin_errors():
+    """Stream Clang's text AST so the whole Windows build fits in memory."""
+    root = Path(__file__).resolve().parents[1]
+    build = subprocess.check_output([
+        'make', '-Bn', '-f', 'Makefile.griffin', 'platform=windows_msvc2005_x86',
+        'griffin/griffin.o'
+    ], cwd=root, stderr=subprocess.STDOUT, text=True)
+    command = next((line.split() for line in build.splitlines()
+                    if line.rstrip().endswith(' griffin/griffin.c')), [])
+    defines = [arg for arg in command if arg.startswith('-D')]
+    if '-DHAVE_GRIFFIN=1' not in defines or '-D_WIN32' not in defines:
+        sys.exit('Could not extract VC8 Griffin defines from Makefile.griffin')
+
+    # MinGW d3d8types.h supplies D3DCOLORVALUE without setting the guard
+    # that dxgitype.h checks before defining the same type.
+    args = ['clang', '--target=i686-w64-windows-gnu', '-DD3DCOLORVALUE_DEFINED',
+            '-I.', '-Ilibretro-common/include', '-Ideps', '-Ideps/rcheevos/include',
+            '-Iinput/include', '-Igfx/include', '-fsyntax-only', '-Xclang',
+            '-ast-dump'] + defines + ['griffin/griffin.c']
     errors = []
+    function = b''
+    casts = 0
+    pending = False
+    with subprocess.Popen(args, cwd=root, stdout=subprocess.PIPE) as proc:
+        # The child immediately following an implicit void * bitcast gives
+        # its source type, including arrays after array-to-pointer decay.
+        for line in proc.stdout:
+            if pending and re.search(rb"'const [^']+\*\*'", line):
+                errors.append('C4090: ' + function.decode(errors='replace').strip()
+                              + '\n' + line.decode(errors='replace').strip())
+            if b'FunctionDecl ' in line:
+                function = line
+            pending = b"'void *' <BitCast>" in line and b'ImplicitCastExpr ' in line
+            if pending:
+                casts += 1
+        if proc.wait() or not casts:
+            sys.exit('Could not inspect Windows Griffin implicit void pointer casts')
+    return errors
+
+
+def check():
+    errors = griffin_errors() if "--griffin" in sys.argv else []
     for source, name in (
             ('gfx/video_shader_parse.c', 'video_shader_watch_preset_files'),
             ('audio/drivers/jack.c', 'ja_init'),

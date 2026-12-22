@@ -49,9 +49,16 @@ if has "$src"; then
    run "extern C prototypes" tools/check.sh tools/extern_c_prototype_check.c
 fi
 
-if has '^(menu/menu_driver\.c|libretro-common/file/file_watch\.c|tools/msvc2005_types_check\.py)$' \
-      && [ "$(uname -s)" = Linux ] && command -v clang >/dev/null 2>&1; then
-   run "VC8 conversion checks" $PY tools/msvc2005_types_check.py
+if has "$src|\.inc$|^Makefile\.griffin$|^tools/msvc2005_types_check\.py$"; then
+   if [ "$(uname -s)" = Linux ] && command -v clang >/dev/null 2>&1 &&
+         command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
+      run "VC8 Griffin conversion checks" $PY tools/msvc2005_types_check.py --griffin
+   else
+      echo "precommit: VC8 Griffin scan skipped (needs Linux, Clang and i686 MinGW)"
+      if [ "$(uname -s)" = Linux ] && command -v clang >/dev/null 2>&1; then
+         run "VC8 conversion checks" $PY tools/msvc2005_types_check.py
+      fi
+   fi
 fi
 
 if has '^(gfx|libretro-common/vulkan)/'; then

@@ -166,10 +166,23 @@ writing the code:
   conditional loop bound to the counter type. For a mutable callback
   context that walks read-only data, pass a cursor struct instead of
   converting a pointer to a pointer-to-const to void *. MinGW and Clang
-  can accept both mistakes. Run `python3 tools/msvc2005_types_check.py`
-  on Linux with Clang for file watch or menu button changes. When fixing
-  another VC8-only diagnostic, show the regression check fails before
-  the fix and passes afterwards.
+  can accept both mistakes.
+- Before pushing C, C++, header, include fragment or Griffin build changes,
+  run `python3 tools/msvc2005_types_check.py --griffin` on Linux or WSL
+  with Clang and i686 MinGW installed. Enable the repository pre-commit
+  hook. Check its output for skips and run the scan separately if needed.
+  Report missing tools. A normal MinGW build alone cannot verify VC8.
+- VC8 C4090 also applies when a mutable array of read-only pointers
+  (`const char **`) is passed to `void *`. Check allocation macros,
+  callbacks, sorting, clearing and cleanup, including error paths. Keep
+  a mutable allocation owner separate from the read-only view, wrap
+  borrowed pointers in a struct, or clear pointer elements individually.
+  Preserve pointee constness and keep C4090 enabled. The Griffin scan
+  uses the Windows 2005 make target and checks implicit conversions
+  across the translation unit. It cannot cover all VC8 diagnostics.
+  For new failures, reproduce the error before the fix and demonstrate
+  the regression check passes afterwards. Extend coverage if it missed
+  the failure and check the native GitLab job after pushing.
 - For shared headers, identify all consuming translation units and check
   the affected C, C++ (including Qt) and Griffin configurations. Compile
   optimized release objects as well as running syntax checks. Debug and

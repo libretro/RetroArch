@@ -6006,11 +6006,12 @@ void content_clear_subsystem(void)
 {
    content_state_t *p_content = content_state_get_ptr();
    struct subsystem_content_path_block *block = p_content->pending_path_block;
+   unsigned i;
 
    p_content->pending_subsystem_rom_id  = 0;
    p_content->flags                    &= ~CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT;
-   memset(p_content->pending_subsystem_content_paths, 0,
-         sizeof(p_content->pending_subsystem_content_paths));
+   for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
+      p_content->pending_subsystem_content_paths[i] = NULL;
    p_content->pending_path_block = NULL;
    while (block)
    {

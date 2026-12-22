@@ -65,10 +65,15 @@ struct overlay_path_copy
    struct overlay_path_copy *next; /* path follows */
 };
 
+struct overlay_path_entry
+{
+   const char *path;
+};
+
 struct overlay_paths
 {
    struct retro_array_size size;
-   const char **entries;
+   struct overlay_path_entry *entries;
    struct overlay_path_copy *copies;
 };
 
@@ -78,7 +83,7 @@ static size_t task_overlay_path_find(const struct overlay_paths *paths,
    size_t i;
    for (i = 0; i < paths->size.count; i++)
    {
-      const char *a = paths->entries[i];
+      const char *a = paths->entries[i].path;
       const char *b = path;
       for (;; a++, b++)
       {
@@ -97,7 +102,7 @@ static bool task_overlay_path_add(struct overlay_paths *paths,
 {
    size_t count = paths->size.count;
    if (count >= SIZE_MAX / sizeof(*paths->entries) ||
-         !RETRO_ARRAY_RESERVE(const char*, paths->entries, paths->size, count + 1))
+         !RETRO_ARRAY_RESERVE(struct overlay_path_entry, paths->entries, paths->size, count + 1))
       return false;
    if (copy)
    {
@@ -111,7 +116,7 @@ static bool task_overlay_path_add(struct overlay_paths *paths,
       paths->copies = node;
       path = (const char*)memcpy(node + 1, path, len);
    }
-   paths->entries[paths->size.count++] = path;
+   paths->entries[paths->size.count++].path = path;
    return true;
 }
 
@@ -425,7 +430,7 @@ static bool task_overlay_decode(struct texture_image *img,
 static void task_overlay_predecode_one(unsigned i, void *ud)
 {
    const overlay_loader_t *loader = (const overlay_loader_t*)ud;
-   const char *path = loader->predecoded.entries[i];
+   const char *path = loader->predecoded.entries[i].path;
    overlay_predecoded_t *item = &loader->results[i];
    int png_probe = -1;
    char full_path[PATH_MAX_LENGTH];

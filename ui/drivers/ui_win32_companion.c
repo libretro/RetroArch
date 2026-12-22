@@ -4391,6 +4391,7 @@ static void cw_add_files_dialog(ui_companion_win32_wimp_t *w)
       const char *p = buf + strlen(buf) + 1;
       const char *single = buf;
       const char **paths = &single;
+      void *storage = NULL;
       size_t n = 1;
       if (*p)
       {
@@ -4407,7 +4408,8 @@ static void cw_add_files_dialog(ui_companion_win32_wimp_t *w)
             bytes += cap < PATH_MAX_LENGTH ? cap : PATH_MAX_LENGTH;
             file += len + 1;
          }
-         paths = (const char**)malloc(n * sizeof(*paths) + bytes);
+         storage = malloc(n * sizeof(*paths) + bytes);
+         paths = (const char**)storage;
          if (paths)
          {
             char *out = (char*)(paths + n);
@@ -4433,8 +4435,7 @@ static void cw_add_files_dialog(ui_companion_win32_wimp_t *w)
          snprintf(msg, sizeof(msg), "%u file(s) added", (unsigned)added);
          cw_status_set(w, msg);
       }
-      if (paths != &single)
-         free(paths);
+      free(storage);
    }
    free(buf);
 }

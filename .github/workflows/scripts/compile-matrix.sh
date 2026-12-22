@@ -270,7 +270,7 @@ if command -v "$MSVC_OLD_CC" > /dev/null 2>&1; then
    # Generate x86 code with the VC8 job's Windows targets. Only the
    # native GitLab Griffin build exercises the VC8 optimizer itself.
    if command -v clang >/dev/null 2>&1; then
-      python3 tools/msvc2005_types_check.py || fail=1
+      python3 tools/msvc2005_types_check.py --griffin || fail=1
    fi
    # The VC8 SDK declares SHChangeNotifyRegister but lacks its source flags.
    cat > "$CM_TMP/vc8-shell.h" <<'EOF'
