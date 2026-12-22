@@ -9394,6 +9394,14 @@ static unsigned menu_displaylist_parse_disk_options(menu_rows_t *list)
    return count;
 }
 
+/* These builders start with a cleared list and know its final row count.
+ * If reservation fails, the normal append path can still grow the list. */
+static INLINE void menu_displaylist_reserve_dropdown(menu_rows_t *list, size_t count)
+{
+   if (list && count > list->capacity)
+      menu_rows_reserve(list, count);
+}
+
 static int menu_displaylist_append_devices(menu_rows_t *list,
       struct audio_device_list *devices, const char *current,
       enum msg_hash_enums id, unsigned type, bool include_default)
@@ -9404,8 +9412,7 @@ static int menu_displaylist_append_devices(menu_rows_t *list,
    size_t rows  = (devices ? devices->size : 0) + (include_default ? 1 : 0);
    int i;
 
-   if (list && rows > list->capacity)
-      menu_rows_reserve(list, rows);
+   menu_displaylist_reserve_dropdown(list, rows);
 
    /* Device lists can change on refresh. Keep one snapshot of each
     * name for both fields of the row until the dropdown is cleared. */
@@ -9470,8 +9477,7 @@ static int menu_displaylist_parse_midi_device_list(menu_rows_t *info_list,
    if (!ptr)
       return 0;
 
-   if (info_list && ptr->count > info_list->capacity)
-      menu_rows_reserve(info_list, ptr->count);
+   menu_displaylist_reserve_dropdown(info_list, ptr->count);
 
    /* MIDI uses the audio device callback for reinitialisation. */
    current = setting->value.target.string;
@@ -9534,8 +9540,7 @@ static int menu_displaylist_parse_input_retropad_bind_list(
    if (!setting)
       return 0;
    selected = turbo_bind ? setting_int_get(setting) : (int)setting_uint_get(setting);
-   if (info_list && end + turbo_bind > info_list->capacity)
-      menu_rows_reserve(info_list, end + turbo_bind);
+   menu_displaylist_reserve_dropdown(info_list, end + turbo_bind);
 
    menu_displaylist_register_strings();
 
@@ -9579,6 +9584,7 @@ static int menu_displaylist_parse_input_device_type_list(
    port           = setting->index_offset;
    types          = libretro_device_get_size(devices, ARRAY_SIZE(devices), port);
    current_device = input_config_get_device(port);
+   menu_displaylist_reserve_dropdown(info_list, types);
    menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
          menu_displaylist_lend.setting_rows,
          sizeof(menu_displaylist_lend.setting_rows));
@@ -9630,6 +9636,7 @@ static unsigned menu_displaylist_parse_input_plays_as_list(
       : input_config_plays_as_entry_player(row - MAX_INPUT_DEVICES);
    label   = menu_displaylist_input_label(entry_lbl + sizeof(entry_lbl), info->type);
 
+   menu_displaylist_reserve_dropdown(info->list, max_users + 1);
    for (p = 0; p <= max_users; p++)
    {
       const char *name = p
@@ -9872,6 +9879,7 @@ static unsigned menu_displaylist_parse_netplay_mitm_server_list(
    size_t i;
    unsigned count                  = 0;
 
+   menu_displaylist_reserve_dropdown(info_list, ARRAY_SIZE(netplay_mitm_server_list));
    for (i = 0; i < ARRAY_SIZE(netplay_mitm_server_list); i++)
    {
       const mitm_server_t *server = &netplay_mitm_server_list[i];
@@ -13715,6 +13723,7 @@ unsigned menu_displaylist_build_list(
             char *rows = menu_displaylist_lend.setting_rows;
             menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
                   rows, sizeof(menu_displaylist_lend.setting_rows));
+            menu_displaylist_reserve_dropdown(list, ARRAY_SIZE(values));
             /* Keep both captions and IDs in the registered row storage. */
             memcpy(rows, ids, sizeof(ids));
             memcpy(rows + sizeof(ids), names, sizeof(names));
@@ -13744,6 +13753,7 @@ unsigned menu_displaylist_build_list(
             current = setting_uint_get(setting);
             n       = video_driver_headset_rate_choices(values,
                   sizeof(values) / sizeof(values[0]));
+            menu_displaylist_reserve_dropdown(list, n);
             /* Format each choice without changing the live rate. */
             menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
                   menu_displaylist_lend.setting_rows,
