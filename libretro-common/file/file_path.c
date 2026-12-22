@@ -1443,34 +1443,6 @@ void fill_pathname_join_sanitized(char *s, const char *dir,
 }
 
 /**
- * sanitize_path_part:
- *
- * @path_part               : directory or filename
- * @len                     : length of path_part
- *
- * Takes single part of a path eg. single filename
- * or directory, and removes any special chars that are
- * unavailable.
- *
- * @returns newly allocated string that has been sanitized.
- * Caller is responsible for freeing the returned string.
- **/
-char *sanitize_path_part(const char *path_part, size_t len)
-{
-   char *tmp = NULL;
-
-   if (!path_part || *path_part == '\0')
-      return NULL;
-
-   tmp = (char *)malloc((len + 1) * sizeof(char));
-   if (!tmp)
-      return NULL;
-
-   copy_sanitized_path_part(tmp, path_part, len + 1);
-   return tmp;
-}
-
-/**
  * pathname_conform_slashes_to_os:
  *
  * @s                  : path

@@ -591,21 +591,6 @@ void fill_pathname_join_sanitized(char *s, const char *dir,
       const char *part, size_t len);
 
 /**
- * sanitize_path_part:
- *
- * @path_part          : directory or filename
- * @len                : length of path_part
- *
- * Takes single part of a path eg. single filename
- * or directory, and removes any special chars that are
- * unavailable.
- *
- * @returns newly allocated string that has been sanitized.
- * Caller is responsible for freeing the returned string.
- **/
-char *sanitize_path_part(const char *path_part, size_t len);
-
-/**
  * pathname_conform_slashes_to_os:
  *
  * @path               : path
