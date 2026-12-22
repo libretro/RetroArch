@@ -262,11 +262,18 @@ void win32_menubar_rebuild(void);
 #define END_GROUP(a, b, c) \
    end_group(a, b, c)
 
+/* Runtime group walks stop at ST_END_GROUP and skip subgroup markers.
+ * Keep the subgroup names for builders and the full rows for dumps. */
+#ifdef RETROARCH_VALIDATION_DUMPS
 #define START_SUB_GROUP(a, b, c, d, e, f) \
    start_sub_group(a, b, c, e, f)
 
 #define END_SUB_GROUP(a, b, c) \
    end_sub_group(a, b, c)
+#else
+#define START_SUB_GROUP(a, b, c, d, e, f) ((e)->name = (c))
+#define END_SUB_GROUP(a, b, c) ((void)0)
+#endif
 
 /* Group scaffolding appears in one canonical shape across the
  * builders: open a named group, repoint parent_group to a second
@@ -3272,6 +3279,7 @@ static void end_group(rarch_setting_t **list,
    append_group_marker(list, list_info, ST_END_GROUP, NULL, parent_group);
 }
 
+#ifdef RETROARCH_VALIDATION_DUMPS
 static bool start_sub_group(rarch_setting_t **list,
       rarch_setting_info_t *list_info, const char *name,
       rarch_setting_group_info_t *subgroup_info,
@@ -3290,6 +3298,7 @@ static void end_sub_group(
 {
    append_group_marker(list, list_info, ST_END_SUB_GROUP, NULL, parent_group);
 }
+#endif
 
 /* MENU SETTINGS */
 
@@ -23470,11 +23479,9 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
             ? &deferred : NULL;
       info.players = group->build == settings_build_main_menu ? &players : NULL;
 
-      /* settings_build_desc_group emits one group and one subgroup,
-       * each with an end marker. Only the group title and descriptors
-       * participate in lookup. Validation dumps still need every row. */
+      /* Descriptor groups retain their title and end marker. */
       if (!group->build)
-         rows = group->count + 4;
+         rows = group->count + 2;
       else
 #endif
       {
