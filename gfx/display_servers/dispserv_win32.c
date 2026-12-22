@@ -71,6 +71,7 @@
 #undef COBJMACROS
 #endif
 
+#include <retro_miscellaneous.h>
 #include <compat/strl.h>
 #ifdef HAVE_VIDEO_WINDOWS
 #include <encodings/utf.h>
@@ -1192,7 +1193,8 @@ void win32_display_config_connectors(video_window_display_t *list,
       DISPLAYCONFIG_TARGET_DEVICE_NAME_CUSTOM target;
       DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_CUSTOM color;
       video_window_display_t *display = NULL;
-      char *friendly;
+      /* Each UTF-16 code unit needs at most three UTF-8 bytes. */
+      char friendly[3 * (ARRAY_SIZE(target.monitorFriendlyDeviceName) - 1) + 1];
       unsigned j, k;
       memset(&source, 0, sizeof(source));
       source.header.type      =
@@ -1230,14 +1232,12 @@ void win32_display_config_connectors(video_window_display_t *list,
             win32_display_config_prefix(target.outputTechnology),
             target.connectorInstance
             ? (unsigned)target.connectorInstance : 1u);
-      target.monitorFriendlyDeviceName[63] = 0;
-      if ((friendly = utf16_to_utf8_string_alloc(
-            target.monitorFriendlyDeviceName)))
-      {
+      target.monitorFriendlyDeviceName[ARRAY_SIZE(target.monitorFriendlyDeviceName) - 1] = 0;
+      if (target.monitorFriendlyDeviceName[0]
+            && WideCharToMultiByte(CP_UTF8, 0, target.monitorFriendlyDeviceName,
+                  -1, friendly, sizeof(friendly), NULL, NULL))
          utf8cpy(display->model, sizeof(display->model), friendly,
                (size_t)-1);
-         free(friendly);
-      }
       memset(&color, 0, sizeof(color));
       color.header.type      =
          DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_CUSTOM;
