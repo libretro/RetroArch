@@ -6319,24 +6319,33 @@ static void menu_staged_rows_reap(void)
 /* One database record as a menu row: 1 appended, 0 nameless, -1 when
  * the append failed. */
 static int menu_displaylist_database_row(menu_rows_t *list,
-      const database_info_names_t *db_list, size_t i, const char *rdb_path)
+      const database_info_names_t *db_list, size_t i, const char *rdb_path,
+      const char **shared_label)
 {
    const char *name = db_list->list[i].name;
    if (!name || !*name)
       return 0;
-   return menu_entries_append(list, name, menu_rows_shared_label(list, rdb_path),
+   /* Borrow the destination store's label for this batch. Retry on
+    * the next record if the store could not copy the path. */
+   if (!*shared_label)
+   {
+      const char *label = menu_rows_shared_label(list, rdb_path);
+      if (label != rdb_path)
+         *shared_label = label;
+   }
+   return menu_entries_append(list, name, *shared_label ? *shared_label : rdb_path,
          MENU_ENUM_LABEL_RDB_ENTRY, FILE_TYPE_RDB_ENTRY, 0, 0, NULL)
       ? 1 : -1;
 }
 #endif
 
 static int menu_staged_rows_row(menu_staged_rows_t *rows, menu_rows_t *list,
-      size_t i)
+      size_t i, const char **shared_label)
 {
 #ifdef HAVE_LIBRETRODB
    if (rows->kind == MENU_STAGED_ROWS_DATABASE)
       return menu_displaylist_database_row(list,
-            (const database_info_names_t*)rows->source, i, rows->source_path);
+            (const database_info_names_t*)rows->source, i, rows->source_path, shared_label);
 #endif
    return menu_displaylist_playlist_row(list, (playlist_t*)rows->source, i,
          &rows->ctx);
@@ -6440,10 +6449,11 @@ static unsigned menu_staged_rows_first_batch(menu_staged_rows_t *rows,
 {
    size_t i;
    unsigned count = 0;
+   const char *shared_label = NULL;
    if (!rows->ctx.term_count)
       menu_rows_reserve(info_list, MENU_FILEBROWSER_ROW_BATCH + 1);
    for (i = 0; i < MENU_FILEBROWSER_ROW_BATCH; i++)
-      if (menu_staged_rows_row(rows, info_list, i) > 0)
+      if (menu_staged_rows_row(rows, info_list, i, &shared_label) > 0)
          count++;
    if (rows->kind != MENU_STAGED_ROWS_PLAYLIST
          || !string_is_equal(menu_driver_ident(), "ozone"))
@@ -6461,13 +6471,14 @@ static unsigned menu_staged_rows_first_batch(menu_staged_rows_t *rows,
 static void menu_staged_rows_step(menu_staged_rows_t *rows)
 {
    unsigned n = 0;
+   const char *shared_label = NULL;
    retro_perf_tick_t mark = CPU_FEATURES_MARK();
    while (rows->index < rows->size && n++ < MENU_STAGED_ROW_FRAME_MAX)
    {
       if (!(n & 15)
             && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 2000)
          break;
-      if (menu_staged_rows_row(rows, &rows->list, rows->index++) > 0)
+      if (menu_staged_rows_row(rows, &rows->list, rows->index++, &shared_label) > 0)
          rows->count++;
    }
    if (rows->index < rows->size)
@@ -18730,10 +18741,11 @@ static bool menu_displaylist_ctl_internal(
                   count = menu_staged_rows_first_batch(rows, info->list);
                else if (db_list)
                {
+                  const char *shared_label = NULL;
                   menu_rows_reserve(info->list, db_list->count);
                   for (i = 0; i < db_list->count; i++)
                      if (menu_displaylist_database_row(info->list, db_list,
-                              i, info->path) > 0)
+                              i, info->path, &shared_label) > 0)
                         count++;
                }
                else if (!menu_dbinfo_cache_has(info->path, NULL))
