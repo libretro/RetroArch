@@ -465,6 +465,8 @@ bool file_watch_poll(file_watch_t *watch)
 
 #include <windows.h>
 
+#include <array/rbuf.h>
+
 #include <encodings/utf.h>
 
 /* Windows watches directories, not files, so the watched paths are
@@ -486,7 +488,7 @@ typedef struct file_watch_dir
    HANDLE evt;                 /* manual-reset completion event */
    OVERLAPPED ovl;
    char *buf;                  /* notification buffer, heap-owned */
-   struct string_list *names;  /* watched basenames within this dir */
+   char *names;                /* packed NUL-terminated basenames */
 } file_watch_dir_t;
 
 struct file_watch
@@ -567,8 +569,7 @@ void file_watch_free(file_watch_t *watch)
             CloseHandle(d->evt);
          if (d->buf)
             free(d->buf);
-         if (d->names)
-            string_list_free(d->names);
+         RBUF_FREE(d->names);
          if (d->dir_path)
             free(d->dir_path);
       }
@@ -626,9 +627,8 @@ file_watch_t *file_watch_new_iter(size_t count, file_watch_next_path_t next,
       const char *path     = next(ctx);
       const char *base     = path_basename_nocompression(path);
       file_watch_dir_t *d  = NULL;
-      union string_list_elem_attr attr;
+      size_t used, len;
 
-      attr.i = 0;
       fill_pathname_basedir(dir_scratch, path, PATH_MAX_LENGTH);
 
       for (j = 0; j < watch->dir_count; j++)
@@ -645,16 +645,15 @@ file_watch_t *file_watch_new_iter(size_t count, file_watch_next_path_t next,
          d = &watch->dirs[watch->dir_count];
          if (!(d->dir_path = strdup(dir_scratch)))
             continue;
-         if (!(d->names = string_list_new()))
-         {
-            free(d->dir_path);
-            d->dir_path = NULL;
-            continue;
-         }
          watch->dir_count++;
       }
 
-      string_list_append(d->names, base, attr);
+      used = RBUF_LEN(d->names);
+      len  = strlen(base) + 1;
+      /* Leave room for the buffer header and geometric growth. */
+      if (len <= SIZE_MAX / 4 - used &&
+            RBUF_RESIZE(d->names, used + len) == used + len)
+         memcpy(d->names + used, base, len);
    }
 
    free(dir_scratch);
@@ -763,34 +762,26 @@ bool file_watch_poll(file_watch_t *watch)
             {
                size_t name_chars = fni->FileNameLength / sizeof(WCHAR);
 
-               if (name_chars > 0 && name_chars <= MAX_PATH)
+               if (name_chars > 0 && name_chars <= MAX_PATH &&
+                     file_watch_action_matches(watch->flags, fni->Action))
                {
-                  wchar_t name_w[MAX_PATH + 1];
-                  /* UTF-8 needs at most three octets per UTF-16 code
-                   * unit (surrogate pairs use four octets for two
-                   * units). */
+                  /* A UTF-16 unit needs at most three UTF-8 bytes. */
                   char name_utf8[MAX_PATH * 3 + 1];
-
-                  memcpy(name_w, fni->FileName,
-                        name_chars * sizeof(WCHAR));
-                  name_w[name_chars] = L'\0';
-                  name_utf8[0]       = '\0';
-
-                  if (utf16_to_char_string((const uint16_t*)name_w,
-                        name_utf8, sizeof(name_utf8))
-                        && file_watch_action_matches(watch->flags,
-                              fni->Action))
+                  size_t len;
+                  if (utf16_conv_utf8((uint8_t*)name_utf8, &len,
+                           (const uint16_t*)fni->FileName, name_chars))
                   {
-                     size_t k;
-
-                     for (k = 0; k < d->names->size; k++)
+                     size_t pos = 0;
+                     name_utf8[len] = '\0';
+                     while (pos < RBUF_LEN(d->names))
                      {
-                        if (string_is_equal_noncase(
-                              d->names->elems[k].data, name_utf8))
+                        const char *name = d->names + pos;
+                        if (string_is_equal_noncase(name, name_utf8))
                         {
                            matched = true;
                            break;
                         }
+                        pos += strlen(name) + 1;
                      }
                   }
                }
