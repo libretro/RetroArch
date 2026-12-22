@@ -543,6 +543,7 @@ typedef struct rarch_setting_info
    unsigned instance; /* One-based player or screen, zero for shared rows. */
    struct setting_index *deferred;
    unsigned reserved; /* Trailing slots holding lookup keys during indexing. */
+   unsigned label_bytes; /* Nonmoving label storage after the terminator. */
 } rarch_setting_info_t;
 
 /* SETTINGS LIST */
@@ -1210,8 +1211,12 @@ static VIDEO_NOINLINE bool SETTINGS_LIST_APPEND_internal(
 {
    unsigned reserved              = list_info->reserved;
    unsigned new_size              = (list_info->size + reserved) * 2;
-   rarch_setting_t *list_settings = (rarch_setting_t*)
-      realloc(*list, sizeof(rarch_setting_t) * new_size);
+   rarch_setting_t *list_settings;
+   /* Row names may already point into the tail of this allocation. */
+   if (list_info->label_bytes)
+      return false;
+   list_settings = (rarch_setting_t*)realloc(*list,
+         sizeof(rarch_setting_t) * new_size);
 
    if (!list_settings)
       return false;
@@ -2592,8 +2597,20 @@ struct bind_label_block
    size_t block_size;
 };
 
+#ifndef RETROARCH_VALIDATION_DUMPS
+/* The list owns the initial storage. A longer translation or a core
+ * description can still spill into a separately owned block. */
+static void setting_label_pool_init(struct bind_label_block *pool,
+      rarch_setting_t *list, const rarch_setting_info_t *info)
+{
+   pool->next       = info->label_bytes ? (char*)(list + info->size) : NULL;
+   pool->remaining  = info->label_bytes;
+   pool->block_size = 512;
+}
+#endif
+
 /* Reserve writable name storage and copy the description if needed.
- * Only the name owns the block. A zero description size borrows
+ * Only a new block sets the name ownership flag. A zero size borrows
  * a static translation instead of storing a second string. */
 static VIDEO_NOINLINE char *setting_reserve_labels(
       struct setting_labels *labels, const char *description,
@@ -11346,6 +11363,7 @@ static uint16_t         settings_lazy_bounds[SETTINGS_LIST_CAPACITY];
 static uint8_t          settings_lazy_shift[SETTINGS_LIST_CAPACITY];
 #ifndef RETROARCH_VALIDATION_DUMPS
 static unsigned         settings_lazy_player_base;
+static unsigned         settings_lazy_player_rows;
 static unsigned         settings_lazy_screen_base;
 #endif
 static unsigned         settings_lazy_nbuilders;
@@ -14848,12 +14866,18 @@ static const setting_desc_fn_t setting_desc_handlers[] = {
 enum setting_run_type
 {
    SETTING_RUN_DESC,
-   SETTING_RUN_HOTKEYS
+   SETTING_RUN_HOTKEYS,
+   SETTING_RUN_NUMBERED
 };
 
 struct setting_index_run
 {
-   const setting_desc_t *desc;
+   union
+   {
+      const setting_desc_t *desc;
+      const char *format;
+   } source;
+   enum msg_hash_enums base;
    unsigned count;
    int at;
    enum setting_run_type type;
@@ -14877,6 +14901,25 @@ struct setting_index
    unsigned numbered_total;
 };
 
+/* Only the lookup index needs the numbered keys at startup. Defer
+ * the run at its insertion point and build no rows or labels for it. */
+static unsigned settings_numbered_count(rarch_setting_info_t *info,
+      const char *format, enum msg_hash_enums base, unsigned count)
+{
+   struct setting_index *index = info->deferred;
+   struct setting_index_run *run;
+   if (!index || index->count == ARRAY_SIZE(index->runs))
+      return count;
+   run = &index->runs[index->count++];
+   run->type = SETTING_RUN_NUMBERED;
+   run->source.format = format;
+   run->base = base;
+   run->at = info->index;
+   run->count = count;
+   index->total += count;
+   return 0;
+}
+
 static void settings_list_add_desc(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
@@ -14896,7 +14939,7 @@ static void settings_list_add_desc(
       if (index->count < ARRAY_SIZE(index->runs))
       {
          struct setting_index_run *run = &index->runs[index->count++];
-         run->desc = desc;
+         run->source.desc = desc;
          run->count     = count;
          run->type      = SETTING_RUN_DESC;
          run->at        = list_info->index;
@@ -15562,17 +15605,32 @@ static void setting_append_list_input_port_options(
    settings_t *settings = remap ? config_get_ptr() : NULL;
    const char *format = remap ? MENU_ENUM_LABEL_INPUT_REMAP_PORT_STR
          : MENU_ENUM_LABEL_INPUT_LIBRETRO_DEVICE_STR;
-   const char *description = msg_hash_to_str(remap
-         ? MENU_ENUM_LABEL_VALUE_INPUT_REMAP_PORT
-         : MENU_ENUM_LABEL_VALUE_INPUT_DEVICE_TYPE);
+   const char *description;
    enum msg_hash_enums base = remap ? MENU_ENUM_LABEL_INPUT_REMAP_PORT
          : MENU_ENUM_LABEL_INPUT_LIBRETRO_DEVICE;
    const setting_actions_t *actions = NULL;
    char truncated[64];
-   unsigned user;
+   unsigned user, count;
 
+   group_info.name    = NULL;
+   subgroup_info.name = NULL;
+   START_GROUP(list, list_info, &group_info,
+         remap ? "Mapped Ports" : "Libretro Device Type", parent_group);
+   parent_group = MENU_ENUM_LABEL_SETTINGS_STR;
+   START_SUB_GROUP(list, list_info, "State", &group_info,
+         &subgroup_info, parent_group);
+
+   count = settings_numbered_count(list_info, format, base, MAX_USERS);
+   if (!count)
+   {
+      GROUP_END();
+      return;
+   }
    memset(&player, 0, sizeof(player));
    player.block = block;
+   description = msg_hash_to_str(remap
+         ? MENU_ENUM_LABEL_VALUE_INPUT_REMAP_PORT
+         : MENU_ENUM_LABEL_VALUE_INPUT_DEVICE_TYPE);
    /* Preserve the previous label limit. Only truncated translations
     * need an owned copy since the original lives in a static table. */
    if (strlen(description) >= sizeof(truncated))
@@ -15583,15 +15641,7 @@ static void setting_append_list_input_port_options(
       player.description_size = sizeof(truncated);
    }
 
-   group_info.name    = NULL;
-   subgroup_info.name = NULL;
-   START_GROUP(list, list_info, &group_info,
-         remap ? "Mapped Ports" : "Libretro Device Type", parent_group);
-   parent_group = MENU_ENUM_LABEL_SETTINGS_STR;
-   START_SUB_GROUP(list, list_info, "State", &group_info,
-         &subgroup_info, parent_group);
-
-   for (user = 0; user < MAX_USERS; user++)
+   for (user = 0; user < count; user++)
    {
       rarch_setting_t *setting;
       setting_number_digits(player.number, sizeof(player.number), user + 1);
@@ -17365,8 +17415,9 @@ static void settings_build_ports(
       rarch_setting_t **list, rarch_setting_info_t *list_info,
       const char *parent_group)
 {
-   struct bind_label_block block = { NULL, 0, 512 };
+   struct bind_label_block block;
    (void)settings;
+   setting_label_pool_init(&block, *list, list_info);
    settings_append_ports(list, list_info, parent_group, &block);
 }
 #endif
@@ -17378,8 +17429,8 @@ static void settings_build_players(
       rarch_setting_t **list, rarch_setting_info_t *list_info,
       const char *parent_group)
 {
-   struct bind_label_block block = { NULL, 0, 512 };
 #ifdef RETROARCH_VALIDATION_DUMPS
+   struct bind_label_block block = { NULL, 0, 512 };
    struct player_bind_labels labels = { 0 };
    unsigned user;
    (void)settings;
@@ -17389,11 +17440,10 @@ static void settings_build_players(
             parent_group, user, &block, &labels);
    settings_append_ports(list, list_info, parent_group, &block);
 #else
+   struct bind_label_block block;
    unsigned player = list_info->instance;
    (void)settings;
-   /* Fit the usual generated keys in one block. Two-digit player
-    * numbers add one byte per key. Longer labels grow on demand. */
-   block.block_size = player < 10 ? 800 : 864;
+   setting_label_pool_init(&block, *list, list_info);
    /* Index one layout with static key formats. Each materialized
     * player owns its names independently of list creation order. */
    setting_append_list_input_player_options(list, list_info, parent_group,
@@ -18919,12 +18969,7 @@ static void settings_build_screen(rarch_setting_t **list,
    rarch_setting_group_info_t group = { NULL };
    rarch_setting_group_info_t subgroup = { NULL };
    const char *parent = MENU_ENUM_LABEL_SETTINGS_STR;
-   /* Fit the usual generated keys and translations in one block. */
-#if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
-   labels.block.block_size = 704;
-#else
-   labels.block.block_size = 384;
-#endif
+   setting_label_pool_init(&labels.block, *list, info);
    info->screen_labels = &labels;
 #ifdef HAVE_VIDEO_WINDOWS
    setting_append_list_video_hdr_displays(list, info, &group, &subgroup, parent);
@@ -21308,7 +21353,7 @@ static void settings_build_netplay(
 
       {
 #if defined(HAVE_NETWORKING)
-         unsigned user;
+         unsigned user, devices;
          const char *dev_req_format = msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_NETPLAY_REQUEST_DEVICE_I);
          /* The internal key ends in %u. Only the display text is translated. */
@@ -21385,7 +21430,10 @@ static void settings_build_netplay(
          list_info->screen_labels = &pair;
          memcpy(pair.scratch, MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICE_I_STR,
                dev_prefix_len);
-         for (user = 0; user < MAX_USERS; user++)
+         devices = settings_numbered_count(list_info,
+               MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICE_I_STR,
+               MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICE_1, MAX_USERS);
+         for (user = 0; user < devices; user++)
          {
             setting_network_labels(&pair, dev_prefix_len, dev_req_format, user + 1);
             /* Descriptor holdout: dynamic runtime label through the ALT macro. */
@@ -21469,6 +21517,9 @@ static void settings_build_netplay(
             list_info->screen_labels = &pair;
             memcpy(pair.scratch, MENU_ENUM_LABEL_NETWORK_REMOTE_ENABLE_STR, base_len);
             memcpy(pair.scratch + base_len, "_user_p", sizeof("_user_p") - 1);
+            max_users = settings_numbered_count(list_info,
+                  MENU_ENUM_LABEL_NETWORK_REMOTE_ENABLE_STR,
+                  MENU_ENUM_LABEL_NETWORK_REMOTE_USER_1_ENABLE, max_users);
             for (user = 0; user < max_users; user++)
             {
                setting_network_labels(&pair, prefix_len, val_network_remote_enable,
@@ -22723,11 +22774,35 @@ void menu_setting_free(rarch_setting_t *setting)
    (*&list)[pos].cmd_trigger_idx                  = CMD_EVENT_NONE; \
 }
 
+#ifndef RETROARCH_VALIDATION_DUMPS
+/* Only hidden binds vary after indexing. Count them against the live
+ * descriptors before taking pointers into the allocation. */
+static unsigned settings_player_row_count(const settings_t *settings,
+      unsigned user)
+{
+   unsigned rows = settings_lazy_player_rows;
+   if (settings->bools.input_descriptor_hide_unbound
+         && settings->bools.input_descriptor_label_show
+         && core_has_set_input_descriptor())
+   {
+      const rarch_system_info_t *sys = &runloop_state_get_ptr()->system;
+      unsigned i;
+      for (i = 0; i < RARCH_LIGHTGUN_BIND_LIST_END; i++)
+         if (string_is_empty(sys->input_desc_btn[user][i]))
+            rows--;
+   }
+   return rows;
+}
+#endif
+
 static rarch_setting_t *settings_lazy_get(unsigned k)
 {
    rarch_setting_t *sl;
    rarch_setting_info_t li = {0};
-   unsigned start;
+   unsigned start, builder = k;
+#ifndef RETROARCH_VALIDATION_DUMPS
+   bool screen;
+#endif
 
    if (k >= settings_lazy_nbuilders)
       return NULL;
@@ -22740,44 +22815,62 @@ static rarch_setting_t *settings_lazy_get(unsigned k)
    li.index = 0;
    li.size  = settings_lazy_bounds[k] >= start
          ? settings_lazy_bounds[k] - start + 1 : 32;
-   if (!(sl = (rarch_setting_t*)malloc(li.size * sizeof(*sl))))
-      return NULL;
-
 #ifndef RETROARCH_VALIDATION_DUMPS
-   if (k >= settings_lazy_screen_base
-         && k < settings_lazy_screen_base + RETRO_VIDEO_VIEWS_MAX)
+   /* Only lists with a known final row count can own inline labels.
+    * Budget for the common translated screen labels and numbered keys.
+    * Two-digit player numbers add one byte per generated name. */
+   screen = k >= settings_lazy_screen_base
+         && k < settings_lazy_screen_base + RETRO_VIDEO_VIEWS_MAX;
+   if (screen)
    {
       li.instance = k - settings_lazy_screen_base + 1;
-      settings_build_screen(&sl, &li);
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
+      li.label_bytes = 640;
+#else
+      li.label_bytes = 384;
+#endif
+   }
+   else if (k >= settings_lazy_player_base
+         && k < settings_lazy_player_base + MAX_USERS)
+   {
+      builder = settings_lazy_player_base;
+      li.instance = k - builder + 1;
+      li.size = settings_player_row_count(config_get_ptr(), li.instance - 1) + 1;
+      li.label_bytes = li.instance < 10 ? 800 : 864;
    }
    else
-#endif
    {
-      unsigned builder = k;
-#ifndef RETROARCH_VALIDATION_DUMPS
       if (k >= settings_lazy_screen_base)
          builder -= RETRO_VIDEO_VIEWS_MAX;
       if (k >= settings_lazy_player_base)
-      {
-         if (k < settings_lazy_player_base + MAX_USERS)
-         {
-            builder   = settings_lazy_player_base;
-            li.instance = k - builder + 1;
-         }
-         else
-            builder -= MAX_USERS - 1;
-      }
+         builder -= MAX_USERS - 1;
+      if (settings_build_registry[builder].build == settings_build_ports)
+         li.label_bytes = 784;
+   }
+#endif
+   sl = (rarch_setting_t*)malloc(li.size * sizeof(*sl) + li.label_bytes);
+   if (!sl && li.label_bytes)
+   {
+      li.label_bytes = 0;
+      sl = (rarch_setting_t*)malloc(li.size * sizeof(*sl));
+   }
+   if (!sl)
+      return NULL;
+#ifndef RETROARCH_VALIDATION_DUMPS
+   if (screen)
+      settings_build_screen(&sl, &li);
+   else
 #endif
       setting_append_list(config_get_ptr(), builder, &sl, &li, MENU_ENUM_LABEL_MAIN_MENU_STR);
-   }
    if (li.index == li.size && !SETTINGS_LIST_APPEND_internal(&sl, &li))
    {
+      menu_setting_free_rows(sl, sl + li.index);
       free(sl);
       return NULL;
    }
    MENU_SETTING_INITIALIZE(sl, li.index);
    li.index++;
-   if (li.index < li.size)
+   if (!li.label_bytes && li.index < li.size)
    {
       rarch_setting_t *trimmed = (rarch_setting_t*)realloc(sl,
             li.index * sizeof(*sl));
@@ -23461,7 +23554,31 @@ static settings_lazy_key_t *settings_index_run(settings_lazy_key_t *keys,
       }
       return keys;
    }
-   return settings_index_desc(keys, run->desc, run->count);
+   if (run->type == SETTING_RUN_NUMBERED)
+   {
+      const char *format = run->source.format;
+#if defined(HAVE_NETWORKING) && defined(HAVE_NETWORK_CMD)
+      /* This key alone supplies a bare prefix instead of a %u format. */
+      char remote[sizeof(MENU_ENUM_LABEL_NETWORK_REMOTE_ENABLE_STR)
+            + sizeof("_user_p%u") - 1];
+      if (run->base == MENU_ENUM_LABEL_NETWORK_REMOTE_USER_1_ENABLE)
+      {
+         size_t len = sizeof(MENU_ENUM_LABEL_NETWORK_REMOTE_ENABLE_STR) - 1;
+         memcpy(remote, format, len);
+         memcpy(remote + len, "_user_p%u", sizeof("_user_p%u"));
+         format = remote;
+      }
+#endif
+      for (r = 0; r < run->count; r++)
+      {
+         char number[16];
+         setting_number_digits(number, sizeof(number), r + 1);
+         settings_lazy_key_hash(--keys, run->base + r,
+               settings_numbered_hash(format, number));
+      }
+      return keys;
+   }
+   return settings_index_desc(keys, run->source.desc, run->count);
 }
 
 /* Index each screen in the same order used to build its list. */
@@ -23561,7 +23678,7 @@ static settings_lazy_key_t *settings_index_players(settings_lazy_key_t *keys,
 
 static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
 {
-   rarch_setting_info_t info = {0, 88, NULL, 0, NULL, 0};
+   rarch_setting_info_t info = {0, 80, NULL, 0, NULL, 0, 0};
    settings_t *settings = config_get_ptr();
    settings_lazy_key_t *keys = NULL;
    unsigned count = 0, total = 0;
@@ -23599,6 +23716,7 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
       deferred.count = deferred.total = 0;
       deferred.numbered_count = deferred.numbered_total = 0;
       info.deferred = (group->build == settings_build_video
+            || group->build == settings_build_ports
             || group->build == settings_build_main_menu
             || group->build == settings_build_input
             || group->build == settings_build_input_hotkey
@@ -23652,6 +23770,7 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
       if (group->build == settings_build_players)
       {
          settings_lazy_player_base = lists;
+         settings_lazy_player_rows = info.index + RARCH_FIRST_META_KEY;
          keys = settings_index_players(keys, settings, *list, info.index,
                &total, end, bounds + lists);
          lists += MAX_USERS;
