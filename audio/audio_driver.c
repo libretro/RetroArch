@@ -9397,6 +9397,8 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
                settings->uints.audio_output_sample_rate,
                audio_latency,
                &new_rate);
+      /* It opens blocking, whatever the last one was asked for. */
+      AUDIO_FLAGS_CLEAR(&audio_driver_st, AUDIO_FLAG_NONBLOCK);
       RARCH_LOG("[Audio] Started synchronous audio driver.\n");
    }
 
