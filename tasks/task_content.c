@@ -221,118 +221,103 @@ static bool content_load_animation_showing = false;
 static void content_file_override_free(
       content_state_t *p_content)
 {
-   size_t i;
-
-   if (!p_content->content_override_list)
-      return;
-
-   for (i = 0; i < p_content->content_override_list_size.count; i++)
-   {
-      content_file_override_t *override =
-            &p_content->content_override_list[i];
-      if (override && override->ext)
-         free(override->ext);
-   }
-
-   RETRO_ARRAY_FREE(p_content->content_override_list, p_content->content_override_list_size);
+   free(p_content->content_override_list);
+   p_content->content_override_list  = NULL;
+   p_content->content_override_count = 0;
 }
 
-/* Returns true if an override for content files
- * of extension 'ext' has been set */
 static bool content_file_override_get_ext(
       content_state_t *p_content,
       const char *ext,
       const content_file_override_t **override)
 {
-   size_t num_overrides;
    size_t i;
+   if (!p_content || !ext || !*ext)
+      return false;
 
-   if (p_content && (ext && *ext))
+   for (i = 0; i < p_content->content_override_count; i++)
    {
-      if ((num_overrides = p_content->content_override_list_size.count) >= 1)
+      const content_file_override_t *entry = &p_content->content_override_list[i];
+      if (string_is_equal_noncase(entry->ext, ext))
       {
-         for (i = 0; i < num_overrides; i++)
-         {
-            content_file_override_t *content_override =
-               &p_content->content_override_list[i];
-
-            if (   !content_override
-                || !content_override->ext)
-               continue;
-
-            if (string_is_equal_noncase(
-                     content_override->ext, ext))
-            {
-               if (override)
-                  *override = content_override;
-
-               return true;
-            }
-         }
+         if (override)
+            *override = entry;
+         return true;
       }
    }
-
    return false;
 }
 
 bool content_file_override_set(
       const struct retro_system_content_info_override *overrides)
 {
-   size_t i;
    content_state_t *p_content = content_state_get_ptr();
+   content_file_override_t *entries = NULL;
+   size_t i, pass, slots = 0, bytes = 0, count = 0;
+   char *name = NULL;
+
    if (!p_content || !overrides)
       return false;
-   /* Free any existing override list */
-   content_file_override_free(p_content);
-   for (i = 0; overrides[i].extensions; i++)
+
+   /* Count valid tokens, then fill one owned block of entries and names. */
+   for (pass = 0; pass < 2; pass++)
    {
-      const char *ptr = overrides[i].extensions;
-      while (*ptr)
+      for (i = 0; overrides[i].extensions; i++)
       {
-         char ext[32];
-         size_t num_entries, _len;
-         content_file_override_t *override = NULL;
-         /* Find next '|' delimiter or end of string */
-         const char *delim = ptr;
-         while (*delim && *delim != '|')
-            delim++;
-         _len              = (size_t)(delim - ptr);
-
-         /* Extract extension token */
-         if (_len > 0 && _len < sizeof(ext))
+         const char *ptr = overrides[i].extensions;
+         while (*ptr)
          {
-            memcpy(ext, ptr, _len);
-            ext[_len] = '\0';
-
-            /* Check whether extension has already been
-             * registered */
-            if (!content_file_override_get_ext(p_content, ext, NULL))
+            size_t j;
+            size_t len = strcspn(ptr, "|");
+            if (len && len < 32)
             {
-               /* Add current override to the list */
-               num_entries = p_content->content_override_list_size.count;
-               if (!RETRO_ARRAY_RESERVE(content_file_override_t, p_content->content_override_list,
-            p_content->content_override_list_size, num_entries + 1))
-                  return false;
-
-               p_content->content_override_list_size.count++;
-
-               RARCH_LOG("[Content Override] File Extension: '%3s' - need_fullpath: %s, persistent_data: %s\n",
-                     ext, overrides[i].need_fullpath ? "TRUE" : "FALSE",
-                     overrides[i].persistent_data    ? "TRUE" : "FALSE");
-
-               override                  = &p_content->content_override_list[num_entries];
-               override->ext             = strdup(ext);
-               override->need_fullpath   = overrides[i].need_fullpath;
-               override->persistent_data = overrides[i].persistent_data;
+               if (!pass)
+               {
+                  if (bytes > SIZE_MAX - (len + 1))
+                     return false;
+                  bytes += len + 1;
+                  slots++;
+               }
+               else
+               {
+                  memcpy(name, ptr, len);
+                  name[len] = '\0';
+                  for (j = 0; j < count; j++)
+                     if (string_is_equal_noncase(entries[j].ext, name))
+                        break;
+                  if (j == count)
+                  {
+                     entries[count].ext             = name;
+                     entries[count].need_fullpath   = overrides[i].need_fullpath;
+                     entries[count].persistent_data = overrides[i].persistent_data;
+                     RARCH_LOG("[Content Override] File Extension: '%3s' - need_fullpath: %s, persistent_data: %s\n",
+                           name, overrides[i].need_fullpath ? "TRUE" : "FALSE",
+                           overrides[i].persistent_data ? "TRUE" : "FALSE");
+                     count++;
+                     name += len + 1;
+                  }
+               }
             }
+            ptr += len;
+            if (*ptr)
+               ptr++;
          }
+      }
 
-         /* Advance past token and delimiter */
-         ptr += _len;
-         if (*ptr == '|')
-            ptr++;
+      if (!pass && slots)
+      {
+         if (slots > (SIZE_MAX - bytes) / sizeof(*entries))
+            return false;
+         entries = (content_file_override_t*)malloc(slots * sizeof(*entries) + bytes);
+         if (!entries)
+            return false;
+         name = (char*)(entries + slots);
       }
    }
+
+   content_file_override_free(p_content);
+   p_content->content_override_list  = entries;
+   p_content->content_override_count = count;
    return true;
 }
 
