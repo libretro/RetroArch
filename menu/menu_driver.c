@@ -11474,6 +11474,27 @@ bool menu_driver_drop(struct string_list *files)
    return false;
 }
 
+struct menu_file_drop *menu_driver_drop_files_new(int x, int y)
+{
+   return (struct menu_file_drop*)menu_driver_drop_new(x, y);
+}
+
+bool menu_driver_drop_add_path(struct menu_file_drop *drop, const char *path)
+{
+   union string_list_elem_attr attr = {0};
+   return string_list_append(&drop->files, path, attr);
+}
+
+void menu_driver_drop_discard(struct menu_file_drop *drop)
+{
+   string_list_free(&drop->files);
+}
+
+bool menu_driver_drop_files(struct menu_file_drop *drop)
+{
+   return menu_driver_drop(&drop->files);
+}
+
 /* Keep the one list element expected by the drop dispatcher and the
  * encoded bytes together. A packed list is released in a single free. */
 struct menu_file_drop *menu_driver_drop_image_new(size_t size, int x, int y,

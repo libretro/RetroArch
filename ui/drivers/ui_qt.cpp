@@ -67,7 +67,6 @@ extern "C" {
 
 #include <file/file_path.h>
 #include <file/archive_file.h>
-#include <lists/string_list.h>
 #include <streams/file_stream.h>
 #include <retro_timers.h>
 #include <string/stdstring.h>
@@ -3277,13 +3276,13 @@ QVector<QHash<QString, QString> > MainWindow::getCoreInfo()
    QVector<QHash<QString, QString> > infoList;
    QByteArray currentCorePathArray     = getSelectedCorePath().toUtf8();
    const char *current_core_path_data  = currentCorePathArray.constData();
-   struct string_list *keys            = string_list_new();
-   struct string_list *values          = string_list_new();
+   struct companion_rows *keys            = companion_rows_new();
+   struct companion_rows *values          = companion_rows_new();
 
    if (!keys || !values)
    {
-      string_list_free(keys);
-      string_list_free(values);
+      companion_rows_free(keys);
+      companion_rows_free(values);
       return infoList;
    }
 
@@ -3293,10 +3292,10 @@ QVector<QHash<QString, QString> > MainWindow::getCoreInfo()
    {
       QHash<QString, QString> hash;
       enum companion_core_info_row_status status =
-         (enum companion_core_info_row_status)values->elems[i].attr.i;
+         (enum companion_core_info_row_status)values->rows[i].type;
 
-      hash["key"]   = keys->elems[i].data;
-      hash["value"] = values->elems[i].data;
+      hash["key"]   = keys->rows[i].text;
+      hash["value"] = values->rows[i].text;
 
       if (    status == COMPANION_CORE_INFO_ROW_FIRMWARE_PRESENT
            || status == COMPANION_CORE_INFO_ROW_FIRMWARE_MISSING)
@@ -3318,8 +3317,8 @@ QVector<QHash<QString, QString> > MainWindow::getCoreInfo()
       infoList.append(hash);
    }
 
-   string_list_free(keys);
-   string_list_free(values);
+   companion_rows_free(keys);
+   companion_rows_free(values);
 
    return infoList;
 }

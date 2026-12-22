@@ -46,7 +46,6 @@
 #include <retro_inline.h>
 #include <retro_miscellaneous.h>
 #include <file/file_path.h>
-#include <lists/string_list.h>
 #include <encodings/utf.h>
 #include <string/stdstring.h>
 #include <compat/strl.h>
@@ -790,14 +789,14 @@ void win32_load_core_from_gui(const char *core_path)
 }
 
 #ifdef HAVE_MENU
-static struct string_list *win32_menu_drop_new(HDROP handle, const POINT *position)
+static struct menu_file_drop *win32_menu_drop_new(HDROP handle, const POINT *position)
 {
    POINT point;
    if (position)
-      return menu_driver_drop_new(position->x, position->y);
+      return menu_driver_drop_files_new(position->x, position->y);
    if (DragQueryPoint(handle, &point))
-      return menu_driver_drop_new(point.x, point.y);
-   return menu_driver_drop_new(-1, -1);
+      return menu_driver_drop_files_new(point.x, point.y);
+   return menu_driver_drop_files_new(-1, -1);
 }
 #endif
 /* Windows 9x hands over ANSI paths, and DragQueryFileA has been in
@@ -810,9 +809,7 @@ static bool win32_drag_query_file_ansi(HWND hwnd, WPARAM wparam, const POINT *po
       char szFilename[1024];
 #ifdef HAVE_MENU
       UINT i;
-      union string_list_elem_attr attr;
-      struct string_list *files = win32_menu_drop_new((HDROP)wparam, position);
-      attr.i                    = 0;
+      struct menu_file_drop *files = win32_menu_drop_new((HDROP)wparam, position);
 
       for (i = 0; files && i < count; i++)
       {
@@ -820,13 +817,13 @@ static bool win32_drag_query_file_ansi(HWND hwnd, WPARAM wparam, const POINT *po
          DragQueryFileA((HDROP)wparam, i, szFilename, sizeof(szFilename));
          if (     local_to_utf8_string(szFilename, szFilename,
                   sizeof(szFilename))
-               && !string_list_append(files, szFilename, attr))
+               && !menu_driver_drop_add_path(files, szFilename))
          {
-            string_list_free(files);
+            menu_driver_drop_discard(files);
             files = NULL;
          }
       }
-      if (files && menu_driver_drop(files))
+      if (files && menu_driver_drop_files(files))
          return true;
 #endif
       szFilename[0]    = '\0';
@@ -870,9 +867,7 @@ bool win32_drag_query_file(HWND hwnd, WPARAM wparam, const POINT *position)
       char *szFilename = NULL;
 #ifdef HAVE_MENU
       UINT i;
-      union string_list_elem_attr attr;
-      struct string_list *files = win32_menu_drop_new((HDROP)wparam, position);
-      attr.i                    = 0;
+      struct menu_file_drop *files = win32_menu_drop_new((HDROP)wparam, position);
 
       for (i = 0; files && i < count; i++)
       {
@@ -881,16 +876,16 @@ bool win32_drag_query_file(HWND hwnd, WPARAM wparam, const POINT *position)
                sizeof(wszFilename) / sizeof(wszFilename[0]));
          if ((szFilename = utf16_to_utf8_string_alloc(wszFilename)))
          {
-            bool appended = string_list_append(files, szFilename, attr);
+            bool appended = menu_driver_drop_add_path(files, szFilename);
             free(szFilename);
             if (!appended)
             {
-               string_list_free(files);
+               menu_driver_drop_discard(files);
                files = NULL;
             }
          }
       }
-      if (files && menu_driver_drop(files))
+      if (files && menu_driver_drop_files(files))
          return true;
 #endif
       wszFilename[0]   = L'\0';

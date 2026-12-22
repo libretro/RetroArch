@@ -1517,6 +1517,10 @@ bool menu_drop_hits_thumbnail(const struct menu_file_drop *drop,
       enum gfx_thumbnail_alignment alignment);
 bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown,
       const gfx_thumbnail_path_data_t *entry);
+struct menu_file_drop *menu_driver_drop_files_new(int x, int y);
+bool menu_driver_drop_add_path(struct menu_file_drop *drop, const char *path);
+void menu_driver_drop_discard(struct menu_file_drop *drop);
+bool menu_driver_drop_files(struct menu_file_drop *drop);
 struct string_list *menu_driver_drop_new(int x, int y);
 
 /* Queues a file list from menu_driver_drop_new() for dispatch on

@@ -60,7 +60,6 @@
 #include <file/file_path.h>
 #include <formats/image.h>
 #include <streams/image_texture_file.h>
-#include <lists/string_list.h>
 #include <compat/msvc.h>
 #include <string/stdstring.h>
 
@@ -3788,19 +3787,19 @@ static LRESULT CALLBACK cw_float_wndproc(HWND hwnd, UINT msg,
  * pane is shown and when the core changes. */
 static void cw_info_fill(ui_companion_win32_wimp_t *w)
 {
-   struct string_list *keys, *values;
+   struct companion_rows *keys, *values;
    size_t i;
    LVITEMA item;
 
    if (!w || !w->info || !w->dock.shown[COMPANION_DOCK_CORE_INFO])
       return;
 
-   keys   = string_list_new();
-   values = string_list_new();
+   keys   = companion_rows_new();
+   values = companion_rows_new();
    if (!keys || !values)
    {
-      string_list_free(keys);
-      string_list_free(values);
+      companion_rows_free(keys);
+      companion_rows_free(values);
       return;
    }
 
@@ -3816,8 +3815,8 @@ static void cw_info_fill(ui_companion_win32_wimp_t *w)
       /* Qt renders each row as "Key: value" on one line; do the same in
        * a single column so nothing is cut at a column boundary. */
       char line[1024];
-      const char *k = keys->elems[i].data   ? keys->elems[i].data   : "";
-      const char *v = values->elems[i].data ? values->elems[i].data : "";
+      const char *k = keys->rows[i].text   ? keys->rows[i].text   : "";
+      const char *v = values->rows[i].text ? values->rows[i].text : "";
       if (*k && *v)
          snprintf(line, sizeof(line), "%s %s", k, v);
       else
@@ -3830,8 +3829,8 @@ static void cw_info_fill(ui_companion_win32_wimp_t *w)
    }
    SendMessageA(w->info, WM_SETREDRAW, TRUE, 0);
 
-   string_list_free(keys);
-   string_list_free(values);
+   companion_rows_free(keys);
+   companion_rows_free(values);
 }
 
 /* Scale @img to fit @maxw x @maxh preserving aspect, as a 32-bit DIB. */

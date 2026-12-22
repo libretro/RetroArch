@@ -209,15 +209,27 @@ BOOL DragQueryPoint(HDROP handle, POINT *point)
 
 static POINT expected_point = { 71, 93 };
 
-struct string_list *menu_driver_drop_new(int x, int y)
+struct menu_file_drop *menu_driver_drop_files_new(int x, int y)
 {
    if (x != expected_point.x || y != expected_point.y)
       abort();
-   return string_list_new();
+   return (struct menu_file_drop*)string_list_new();
 }
 
-bool menu_driver_drop(struct string_list *files)
+bool menu_driver_drop_add_path(struct menu_file_drop *drop, const char *path)
 {
+   union string_list_elem_attr attr = {0};
+   return string_list_append((struct string_list*)drop, path, attr);
+}
+
+void menu_driver_drop_discard(struct menu_file_drop *drop)
+{
+   string_list_free((struct string_list*)drop);
+}
+
+bool menu_driver_drop_files(struct menu_file_drop *drop)
+{
+   struct string_list *files = (struct string_list*)drop;
    size_t i;
    menu_got_count = (int)files->size;
    for (i = 0; i < files->size && i < 2; i++)

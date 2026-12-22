@@ -14,7 +14,7 @@
 #include "../../../verbosity.h"
 #include "../../../file_path_special.h"
 #include "../../../defaults.h"
-#include "../../../libretro-common/include/lists/dir_list.h"
+#include "../../companion/companion_rows.h"
 #include "../../../libretro-common/include/file/file_path.h"
 #include "../../../libretro-common/include/string/stdstring.h"
 #include <compat/strl.h>
@@ -48,19 +48,20 @@ typedef void (^PlaylistEntryBlock)(const struct playlist_entry *entry, playlist_
                                sizeof(playlist_dir));
 
     // Use dir_list to discover actual playlist files (like menu system does)
-    struct string_list str_list = {0};
-    if (!dir_list_initialize(&str_list, playlist_dir, NULL, true,
-                             settings->bools.show_hidden_files, true, false)) {
+    struct companion_rows *paths = companion_rows_read(playlist_dir,
+            settings->bools.show_hidden_files, true);
+    if (!paths) {
         RARCH_LOG("Could not scan playlist directory: %s\n", playlist_dir);
         return playlistNames;
     }
 
     // Sort playlists (same as menu system)
-    dir_list_sort_ignore_ext(&str_list, true);
+    if (paths->size > 1)
+        qsort(paths->rows, paths->size, sizeof(*paths->rows), companion_row_compare_stems);
 
     // Process each file, filtering for valid playlists
-    for (size_t i = 0; i < str_list.size; i++) {
-        const char *path = str_list.elems[i].data;
+    for (size_t i = 0; i < paths->size; i++) {
+        const char *path = paths->rows[i].text;
         const char *playlist_file = path_basename(path);
 
         if (!playlist_file || !*playlist_file)
@@ -81,7 +82,7 @@ typedef void (^PlaylistEntryBlock)(const struct playlist_entry *entry, playlist_
         [playlistNames addObject:[NSString stringWithUTF8String:playlist_file]];
     }
 
-    dir_list_deinitialize(&str_list);
+    companion_rows_free(paths);
 
     RARCH_LOG("App Intents: Discovered %lu playlists in %s\n",
               (unsigned long)playlistNames.count, playlist_dir);

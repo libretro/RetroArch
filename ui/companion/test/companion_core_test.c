@@ -55,7 +55,6 @@
 #include <retro_miscellaneous.h>
 #include <string/stdstring.h>
 #include <file/file_path.h>
-#include <lists/string_list.h>
 #include <lists/dir_list.h>
 
 #include "../../../configuration.h"
@@ -1036,7 +1035,7 @@ static void test_browser_sort(void)
 }
 
 void companion_core_test_sort_listing(companion_core_t *core,
-      struct string_list *list, uint64_t *size, int64_t *mtime,
+      struct companion_rows *list, uint64_t *size, int64_t *mtime,
       enum companion_browse_column column, bool ascending);
 
 /* The crash: a listing with no metadata arrays (the Windows drive list
@@ -1046,20 +1045,20 @@ void companion_core_test_sort_listing(companion_core_t *core,
 static void test_sort_without_metadata(void)
 {
    companion_core_t *c = make_core();
-   struct string_list *l = string_list_new();
-   union string_list_elem_attr attr;
+   struct companion_rows *l = companion_rows_new();
+   int attr;
    int col, asc;
-   attr.i = RARCH_DIRECTORY;
-   string_list_append(l, "C:\\", attr);
-   string_list_append(l, "A:\\", attr);
-   string_list_append(l, "D:\\", attr);
+   attr = RARCH_DIRECTORY;
+   companion_rows_append(l, "C:\\", attr);
+   companion_rows_append(l, "A:\\", attr);
+   companion_rows_append(l, "D:\\", attr);
    for (col = COMPANION_BROWSE_SORT_NAME; col <= COMPANION_BROWSE_SORT_DATE; col++)
       for (asc = 0; asc < 2; asc++)
          companion_core_test_sort_listing(c, l, NULL, NULL,
                (enum companion_browse_column)col, asc != 0);
    companion_core_test_sort_listing(c, l, NULL, NULL, COMPANION_BROWSE_SORT_NAME, true);
-   CHECK(string_is_equal(l->elems[0].data, "A:\\"), "sorted by name with no metadata: A first (got %s)", l->elems[0].data);
-   string_list_free(l);
+   CHECK(string_is_equal(l->rows[0].text, "A:\\"), "sorted by name with no metadata: A first (got %s)", l->rows[0].text);
+   companion_rows_free(l);
    companion_core_free(c);
 }
 
@@ -2195,7 +2194,7 @@ static void test_shortcuts(void)
 }
 
 /* Hidden playlists: the comma-separated setting Qt's context menu
- * maintains, parsed and written in C (string_split drops empty parts on
+ * maintains, parsed and written in C (splitting drops empty parts on
  * every Qt back to 4, which Qt's own split() flag does not). */
 static void test_hidden_playlists(void)
 {
@@ -3022,23 +3021,23 @@ static void test_bulk_add_matches_pushes(void)
    {
       for (i = 0; i < 6; i++)
       {
-         struct string_list *list = NULL;
+         struct companion_rows *list = NULL;
          size_t k, cnt = 1;
          if (path_is_directory(paths[i]))
          {
-            list = dir_list_new(paths[i], NULL, true, false, false, false);
+            list = companion_rows_read(paths[i], false, false);
             cnt  = list ? list->size : 0;
          }
          for (k = 0; k < cnt; k++)
          {
-            const char *one = list ? list->elems[k].data : paths[i];
+            const char *one = list ? list->rows[k].text : paths[i];
             char label[NAME_MAX_LENGTH];
             fill_pathname(label, path_basename(one), "", sizeof(label));
             if (companion_core_playlist_push(c, b, one, label, "DETECT",
                      "DETECT", "Bulk.lpl"))
                nb++;
          }
-         string_list_free(list);
+         companion_rows_free(list);
       }
       playlist_write_file(b);
       playlist_free(b);

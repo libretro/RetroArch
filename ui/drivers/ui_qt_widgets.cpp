@@ -140,7 +140,7 @@ static void qt_dialog_persist_geometry(QDialog *dialog, enum companion_window id
 /* The hidden-playlist list (desktop_menu_hidden_playlists in
  * retroarch.cfg) is parsed and written by the shared core, in C: Qt's
  * own split() takes its empty-parts flag from Qt::SkipEmptyParts on
- * 5.14+ and QString::SkipEmptyParts before that, and string_split()
+ * 5.14+ and QString::SkipEmptyParts before that, and the delimiter iterator
  * drops empty parts on every Qt back to 4. The natives use the same
  * two calls. */
 static bool qt_playlist_hidden(const QString &path)

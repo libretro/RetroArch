@@ -31,7 +31,6 @@
 #include <rthreads/rthreads.h>
 #include <rthreads/retro_eventcount.h>
 #include <compat/apple_compat.h>
-#include <lists/string_list.h>
 #include <string/stdstring.h>
 #include <defines/cocoa_defines.h>
 
@@ -776,21 +775,19 @@ retro_time_t cocoa_last_vblank_time(void)
     if ([files isKindOfClass:[NSArray class]])
     {
         NSUInteger i;
-        union string_list_elem_attr attr;
-        struct string_list *list = menu_driver_drop_new((int)p.x, (int)p.y);
-        attr.i                   = 0;
+        struct menu_file_drop *list = menu_driver_drop_files_new((int)p.x, (int)p.y);
 
         for (i = 0; list && i < [files count]; i++)
         {
             id file = [files objectAtIndex:i];
             if (     [file isKindOfClass:[NSString class]]
-                  && !string_list_append(list, [file UTF8String], attr))
+                  && !menu_driver_drop_add_path(list, [file UTF8String]))
             {
-                string_list_free(list);
+                menu_driver_drop_discard(list);
                 list = NULL;
             }
         }
-        if (list && menu_driver_drop(list))
+        if (list && menu_driver_drop_files(list))
             return YES;
     }
     else

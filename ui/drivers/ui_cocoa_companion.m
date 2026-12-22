@@ -35,7 +35,6 @@
 #include <boolean.h>
 #include <compat/strl.h>
 #include <file/file_path.h>
-#include <lists/string_list.h>
 #include <string/stdstring.h>
 
 #ifdef HAVE_CONFIG_H
@@ -390,8 +389,8 @@ static bool cc_scut_offered(const companion_shortcut_t *sc)
    NSPoint dragStart;
    BOOL dragMoved;
    BOOL dropValid;
-   struct string_list *infoKeys;
-   struct string_list *infoValues;
+   struct companion_rows *infoKeys;
+   struct companion_rows *infoValues;
    char infoCore[PATH_MAX_LENGTH];
 
    /* Qt-layout chrome (all owned by the view hierarchy; +1 in ivars). */
@@ -2882,8 +2881,8 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    RELEASE(ctlDefault); RELEASE(ctlPage); RELEASE(ctlManage);
    free(rowMap);
    rowMap = NULL;
-   string_list_free(infoKeys);
-   string_list_free(infoValues);
+   companion_rows_free(infoKeys);
+   companion_rows_free(infoValues);
    infoKeys   = NULL;
    infoValues = NULL;
    if (coresTable)
@@ -3058,8 +3057,8 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    else if (tv == infoTable)
    {
       /* Qt renders "Key: value" on one line; do the same. */
-      const char *k = (infoKeys   && (size_t)row < infoKeys->size)   ? infoKeys->elems[row].data   : "";
-      const char *v = (infoValues && (size_t)row < infoValues->size) ? infoValues->elems[row].data : "";
+      const char *k = (infoKeys   && (size_t)row < infoKeys->size)   ? infoKeys->rows[row].text   : "";
+      const char *v = (infoValues && (size_t)row < infoValues->size) ? infoValues->rows[row].text : "";
       if (k && *k && v && *v)
          return [NSString stringWithFormat:@"%@ %@", BOXSTRING(k), BOXSTRING(v)];
       s = (k && *k) ? k : v;
@@ -3620,10 +3619,10 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
 {
    if (!wimp || !dock.shown[COMPANION_DOCK_CORE_INFO])
       return;
-   string_list_free(infoKeys);
-   string_list_free(infoValues);
-   infoKeys   = string_list_new();
-   infoValues = string_list_new();
+   companion_rows_free(infoKeys);
+   companion_rows_free(infoValues);
+   infoKeys   = companion_rows_new();
+   infoValues = companion_rows_new();
    strlcpy(infoCore, [self popupCorePath], sizeof(infoCore));
    if (infoKeys && infoValues)
       companion_core_core_info_rows(infoCore, infoKeys, infoValues);

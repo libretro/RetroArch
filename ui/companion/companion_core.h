@@ -30,6 +30,7 @@
 #ifndef __UI_COMPANION_CORE_H
 #define __UI_COMPANION_CORE_H
 
+#include "companion_rows.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -424,7 +425,7 @@ bool companion_core_download_active(companion_core_t *core);
 
 /* --- Core information panel ---------------------------------------- */
 
-/* Status codes carried in string_list_elem_attr.i for the
+/* Status codes carried in the companion row type for the
  * core-info value list returned by companion_core_core_info_rows(). */
 enum companion_core_info_row_status
 {
@@ -440,14 +441,14 @@ enum companion_core_info_row_status
 };
 
 
-/* Fill @keys / @values (parallel, caller-created string_lists) with the
+/* Fill @keys / @values (parallel, caller-created row lists) with the
  * rows a core-information panel shows for @core_path: name, label,
  * version, system, authors, permissions, licences, extensions, then the
- * firmware section and free-form notes. Each value's attr.i carries a
+ * firmware section and free-form notes. Each value's type carries a
  * companion_core_info_row_status. Returns false when there is no
  * information (one "no information" row is still emitted). */
 bool companion_core_core_info_rows(const char *core_path,
-      struct string_list *keys, struct string_list *values);
+      struct companion_rows *keys, struct companion_rows *values);
 
 /* --- Installed cores (for "associate core" style pickers) ---------- */
 
