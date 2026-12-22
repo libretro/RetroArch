@@ -23035,10 +23035,22 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_info_t *list_inf
    settings_t *settings                 = config_get_ptr();
    const char *root                     = NULL;
    rarch_setting_t **list_ptr           = NULL;
-   rarch_setting_t *list                = (rarch_setting_t*)
-      malloc(list_info->size * sizeof(*list));
+   rarch_setting_t *list                = NULL;
 
-   if (!list)
+   /* Reserve the previous full build plus its terminator and the name
+    * hashes that settings_lazy_learn() keeps in spare rows. The normal
+    * growth path still handles a change in the available settings. */
+   if (settings_lazy_nbuilders)
+   {
+      unsigned rows = settings_lazy_bounds[settings_lazy_nbuilders - 1];
+      unsigned size = rows + 1 + (rows * sizeof(uint32_t)
+            + sizeof(*list) - 1) / sizeof(*list);
+      list = (rarch_setting_t*)malloc(size * sizeof(*list));
+      if (list)
+         list_info->size = size;
+   }
+
+   if (!list && !(list = (rarch_setting_t*)malloc(list_info->size * sizeof(*list))))
       return NULL;
 
    root                                 = MENU_ENUM_LABEL_MAIN_MENU_STR;
