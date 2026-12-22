@@ -11,6 +11,9 @@
  *  - the Core Information page shows the info file, not "No Core
  *    Information Available".
  *
+ * The content's Information page shows the logged play time only while
+ * the kind of runtime log it is set to show is on.
+ *
  * Requires a completed non-Qt build:
  *
  *   ./configure --disable-qt && make
@@ -36,6 +39,7 @@
 #include "../../../configuration.h"
 #include "../../../retroarch.h"
 #include "../../../runloop.h"
+#include "../../../runtime_file_defines.h"
 #include "../../../command.h"
 #include "../../../core_info.h"
 #include "../../../frontend/frontend_driver.h"
@@ -149,6 +153,57 @@ static void check_page(const char *when)
 
    if (failures == had)
       fprintf(stderr, "[pass] %s: the core's information is shown\n", when);
+}
+
+static bool runtime_shown(void)
+{
+   size_t i;
+   bool ret          = false;
+   menu_rows_t *list = build(DISPLAYLIST_INFORMATION,
+         0, msg_hash_to_str(MENU_ENUM_LABEL_INFORMATION));
+   for (i = 0; list && i < list->size; i++)
+      if (     list->list[i].label
+            && string_is_equal(list->list[i].label,
+               msg_hash_to_str(MENU_ENUM_LABEL_CONTENT_INFO_RUNTIME)))
+         ret = true;
+   menu_rows_free(list);
+   return ret;
+}
+
+static void check_runtime(const char *dir)
+{
+   char log_path[600];
+   unsigned i;
+   FILE *f;
+   settings_t *settings = config_get_ptr();
+   unsigned had         = failures;
+
+   /* The running core has no content, so its log is named after it */
+   snprintf(log_path, sizeof(log_path), "%s/Info Page Core.lrtl", dir);
+   if (!(f = fopen(log_path, "wb")))
+   {
+      CHECK(false, "could not write the runtime log");
+      return;
+   }
+   fprintf(f, "{\"runtime\": \"1:23:45\", \"play_count\": \"7\"}");
+   fclose(f);
+
+   strlcpy(settings->paths.directory_runtime_log, dir,
+         sizeof(settings->paths.directory_runtime_log));
+   settings->uints.playlist_sublabel_runtime_type = PLAYLIST_RUNTIME_AGGREGATE;
+   for (i = 0; i < 4; i++)
+   {
+      settings->bools.content_runtime_log           = (i & 1) != 0;
+      settings->bools.content_runtime_log_aggregate = (i & 2) != 0;
+      CHECK(runtime_shown() == settings->bools.content_runtime_log_aggregate,
+            "the Information page does not follow the aggregate runtime log");
+   }
+   settings->bools.content_runtime_log           = false;
+   settings->bools.content_runtime_log_aggregate = false;
+   remove(log_path);
+
+   if (failures == had)
+      fprintf(stderr, "[pass] the play time is shown while its log is on\n");
 }
 
 int main(int argc, char *argv[])
@@ -298,6 +353,7 @@ int main(int argc, char *argv[])
    command_event(CMD_EVENT_REINIT, NULL);
    pump(2);
    check_page("after a driver reinit");
+   check_runtime(dir);
 
    main_exit(NULL);
 
