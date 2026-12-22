@@ -272,28 +272,12 @@ static void rm3u_free_entry(rm3u_entry_t *entry)
 /* Frees specified M3U file */
 void rm3u_free(rm3u_t *m3u)
 {
-   size_t i;
-
    if (!m3u)
       return;
 
-   if (m3u->path)
-      free(m3u->path);
-
-   m3u->path = NULL;
-
-   /* Free entries */
-   if (m3u->entries)
-   {
-      for (i = 0; i < m3u->entries_size.count; i++)
-      {
-         rm3u_entry_t *entry = &m3u->entries[i];
-         rm3u_free_entry(entry);
-      }
-
-      RETRO_ARRAY_FREE(m3u->entries, m3u->entries_size);
-   }
-
+   rm3u_clear(m3u);
+   free(m3u->entries);
+   free(m3u->path);
    free(m3u);
 }
 
@@ -407,16 +391,9 @@ void rm3u_clear(rm3u_t *m3u)
    if (!m3u)
       return;
 
-   if (m3u->entries)
-   {
-      for (i = 0; i < m3u->entries_size.count; i++)
-      {
-         rm3u_entry_t *entry = &m3u->entries[i];
-         rm3u_free_entry(entry);
-      }
-
-      RETRO_ARRAY_FREE(m3u->entries, m3u->entries_size);
-   }
+   for (i = 0; i < m3u->entries_size.count; i++)
+      rm3u_free_entry(&m3u->entries[i]);
+   m3u->entries_size.count = 0;
 }
 
 /* Saving */

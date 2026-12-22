@@ -20,8 +20,8 @@ static INLINE void *retro_array_grow(void *data, struct retro_array_size *size,
    void *next;
    if (needed > limit)
       return data;
-   if (capacity < 8)
-      capacity = 8;
+   if (capacity < 16)
+      capacity = 16;
    else if (capacity <= limit / 2)
       capacity *= 2;
    if (capacity < needed || capacity > limit)

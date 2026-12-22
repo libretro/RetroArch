@@ -313,7 +313,7 @@ void core_updater_list_reset(core_updater_list_t *core_list)
       for (i = 0; i < core_list->entries_size.count; i++)
          core_updater_list_free_entry(&core_list->entries[i]);
 
-      RETRO_ARRAY_FREE(core_list->entries, core_list->entries_size);
+      core_list->entries_size.count = 0;
    }
 
    if (core_list->parse_buf)
@@ -349,6 +349,7 @@ void core_updater_list_free(core_updater_list_t *core_list)
       return;
 
    core_updater_list_reset(core_list);
+   free(core_list->entries);
    free(core_list);
 }
 
