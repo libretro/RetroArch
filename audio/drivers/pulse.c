@@ -524,7 +524,7 @@ static void *pulse_init(const char *device, unsigned rate,
 
    pa_threaded_mainloop_lock(pa->mainloop);
    if (pa_threaded_mainloop_start(pa->mainloop) < 0)
-      goto error;
+      goto unlock_error;
 
    /* The state callback signals on ready or failure; a server that
     * accepts the connection and then says nothing is given up on. */
