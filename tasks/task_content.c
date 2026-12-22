@@ -5805,7 +5805,6 @@ static void content_session_validation_cleanup(retro_task_t *task)
    struct content_session_validation *load =
       (struct content_session_validation*)task->state;
    free(load->core_path);
-   free(load);
 }
 
 bool task_content_explicit_core_exists(const char *path)
@@ -5958,14 +5957,10 @@ bool task_push_load_session_with_core(
       goto release;
    }
 
-   if (!(task = task_init()))
+   if (!(task = task_init_with_state(sizeof(*load))))
       goto release;
-   if (!(load = (struct content_session_validation*)calloc(1, sizeof(*load))))
-   {
-      free(task);
-      goto release;
-   }
-   task->state = load;
+   load = (struct content_session_validation*)task->state;
+   memset(load, 0, sizeof(*load));
    load->count = count;
    load->cb = cb;
    load->user_data = user_data;
