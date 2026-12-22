@@ -518,6 +518,38 @@ static unsigned overlay_editor_source_row(file_list_t *list)
    return 0;
 }
 
+/* Keep both actions in one block. The byte limit can fall within the
+ * translated label, the two spaces after it, or the value. */
+static VIDEO_NOINLINE char *overlay_editor_pair(file_list_t *list,
+      const char *name, const char *value, size_t capacity, size_t *stride)
+{
+   size_t n = strlen(name);
+   size_t spaces, v, len;
+   char *pair;
+   if (n > capacity - 3)
+      n = capacity - 3;
+   spaces = capacity - 3 - n;
+   if (spaces > 2)
+      spaces = 2;
+   len = 3 + n + spaces;
+   v = value && len < capacity ? strlen(value) : 0;
+   if (v > capacity - len)
+      v = capacity - len;
+   len += v;
+   if (!(pair = file_list_strings_alloc(list->strings, len * 2)))
+      return NULL;
+   memcpy(pair, "- ", 2);
+   memcpy(pair + 2, name, n);
+   memcpy(pair + 2 + n, "  ", spaces);
+   if (v)
+      memcpy(pair + 4 + n, value, v);
+   pair[len - 1] = '\0';
+   memcpy(pair + len, pair, len);
+   pair[len] = '+';
+   *stride = len;
+   return pair;
+}
+
 static unsigned overlay_editor_list(file_list_t *list)
 {
    static const enum msg_hash_enums labels[] = {
@@ -553,6 +585,7 @@ static unsigned overlay_editor_list(file_list_t *list)
       unsigned side;
       char value[64], text[256];
       size_t len = 0;
+      char *stored = NULL;
       const char *name = msg_hash_to_str(labels[row]);
       const char *formatted = "";
       if (!opened && row != EDIT_RESET)
@@ -568,24 +601,22 @@ static unsigned overlay_editor_list(file_list_t *list)
             continue;
          formatted = overlay_editor_value(overlay_editor_selection, prop, value, sizeof(value));
       }
-      /* The two actions differ only in their first byte. */
       if (row < EDIT_SAVE)
       {
-         int written = snprintf(text, sizeof(text), "- %s  %s", name,
-               formatted ? formatted : "");
-         if (written > 0)
-            len = (size_t)written < sizeof(text) ? (size_t)written : sizeof(text) - 1;
-         name = text;
+         stored = overlay_editor_pair(list, name, formatted, sizeof(text), &len);
+         if (!stored)
+         {
+            snprintf(text, sizeof(text), "- %s  %s", name, formatted ? formatted : "");
+            name = text;
+         }
       }
       for (side = 0; side < (row < EDIT_SAVE ? 2u : 1u); side++)
       {
          menu_file_list_cbs_t *cbs;
-         char *stored;
-         if (side)
+         if (side && !stored)
             text[0] = '+';
-         stored = len ? file_list_strings_dup_len(list->strings, text, len) : NULL;
          if (!(stored
-                  ? menu_entries_append_owned(list, stored, "", MSG_UNKNOWN,
+                  ? menu_entries_append_owned(list, stored + side * len, "", MSG_UNKNOWN,
                      MENU_SETTING_ACTION, 0, row * 2 + side, NULL)
                   : menu_entries_append(list, name, "", MSG_UNKNOWN,
                      MENU_SETTING_ACTION, 0, row * 2 + side, NULL)))
