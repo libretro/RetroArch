@@ -208,10 +208,14 @@ bool image_texture_load_request(struct texture_image *img,
          ud, NULL);
 }
 
-/* Deliberately a no-op on pixels: see above. */
+/* The editor lane uses owned pixels, unlike the loader's shared stubs. */
+static bool editor_lane;
+
 void image_texture_free(struct texture_image *img)
 {
-   if (check_partial_batch && img && img->pixels)
+   if (editor_lane && img)
+      free(img->pixels);
+   else if (check_partial_batch && img && img->pixels)
    {
       unsigned i;
       for (i = 0; i < tracked_count; i++)
@@ -1087,7 +1091,9 @@ int main(void)
    task_queue_deinit();
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
+   editor_lane = true;
    CHECK(overlay_editor_test(fixture_dir), "editor round trip");
+   editor_lane = false;
    snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
    if (system(cmd) != 0) { }
 

@@ -955,7 +955,7 @@ void menu_picker_track(const menu_entry_t *entry, int x, int y,
 bool menu_picker_set_channel(unsigned row, unsigned value);
 #ifdef HAVE_OVERLAY
 bool menu_overlay_canvas_open(unsigned *selection);
-bool menu_overlay_canvas_clip_key(bool down, bool paste, bool command);
+bool menu_overlay_canvas_key(bool down, unsigned code, bool command);
 #endif
 void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style, menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend);
 void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims, enum menu_grid_style style, font_data_t *font);
@@ -1527,6 +1527,7 @@ struct menu_file_drop
    bool text;
    bool url;
    size_t image_size;
+   size_t paths_size;
 };
 
 bool menu_drop_hits_thumbnail(const struct menu_file_drop *drop,

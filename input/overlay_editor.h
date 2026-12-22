@@ -41,6 +41,7 @@ bool overlay_editor_resize(unsigned index, float half_w, float half_h);
 void overlay_editor_begin_gesture(void);
 void overlay_editor_end_gesture(void);
 bool overlay_editor_undo(void);
+bool overlay_editor_redo(void);
 bool overlay_editor_discard(void);
 bool overlay_editor_copy_selection(const bool *selected, unsigned count);
 bool overlay_editor_copy(unsigned index);
@@ -48,6 +49,17 @@ bool overlay_editor_paste(float x, float y, unsigned *new_index);
 bool overlay_editor_add(unsigned *new_index);
 bool overlay_editor_remove_selection(const bool *selected, unsigned count);
 bool overlay_editor_remove(unsigned index);
+#ifdef HAVE_RPNG
+struct texture_image;
+#define OVERLAY_IMPORT_MAX 32
+bool overlay_editor_import(struct texture_image *images, unsigned count,
+      float x, float y, unsigned width, unsigned height, bool replace,
+      unsigned *selection);
+bool overlay_editor_trace(unsigned index);
+bool overlay_editor_rotate(unsigned index);
+bool overlay_editor_background(unsigned index);
+bool overlay_editor_preview(const char *art, struct texture_image *image);
+#endif
 bool overlay_editor_save(void);
 bool overlay_editor_reset(void);
 #endif

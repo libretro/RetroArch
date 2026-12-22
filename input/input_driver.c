@@ -22856,8 +22856,10 @@ static void input_keyboard_event_now_act(bool down, unsigned code,
    {
 #ifdef HAVE_MENU
 #ifdef HAVE_OVERLAY
-      if ((code == RETROK_c || code == RETROK_v)
-            && menu_overlay_canvas_clip_key(down, code == RETROK_v,
+      if ((code == RETROK_c || code == RETROK_v || code == RETROK_z
+               || code == RETROK_y || code == RETROK_t || code == RETROK_r
+               || code == RETROK_b)
+            && menu_overlay_canvas_key(down, code,
                !(mod & RETROKMOD_SHIFT) && input_keyboard_command_modifier(mod)))
          return;
 #endif

@@ -51,6 +51,7 @@ bool frontend_clipboard_decode_png(const char *data, size_t len, void *userdata)
    if (!w || !h || w > CLIPBOARD_MAX_PIXELS / h ||
          !image_texture_load_buffer(&tex, IMAGE_TYPE_PNG, (void*)data, len))
       return false;
+   image->has_alpha = true;
    image->pixels = tex.pixels;
    image->width = tex.width;
    image->height = tex.height;

@@ -5,6 +5,10 @@
 #include <file/config_file.h>
 #include <file/file_path.h>
 #include <streams/image_texture_file.h>
+#ifdef HAVE_RPNG
+#include <formats/rpng.h>
+#include <streams/file_stream.h>
+#endif
 #include <queues/task_queue.h>
 #include <string/rstrtod.h>
 
@@ -46,7 +50,7 @@ struct overlay_editor_change
    char *value;
    char key[1];
 };
-static struct overlay_editor_change *editor_original, *editor_previous;
+static struct overlay_editor_change *editor_original, *editor_previous, *editor_redo;
 struct editor_clip_control
 {
    struct editor_clip_control *next;
@@ -115,7 +119,10 @@ static bool editor_remember(struct overlay_editor_change **head, const char *key
 static void editor_start_change(void)
 {
    if (!editor_gesture)
+   {
+      editor_clear_changes(&editor_redo, false);
       editor_clear_changes(&editor_previous, false);
+   }
    editor_change_failed = false;
 }
 
@@ -149,12 +156,30 @@ void overlay_editor_end_gesture(void)
    editor_gesture = false;
 }
 
+static bool editor_replay(struct overlay_editor_change **from,
+      struct overlay_editor_change **to)
+{
+   struct overlay_editor_change *change;
+   if (editor_saving || !*from || editor_gesture)
+      return false;
+   for (change = *from; change; change = change->next)
+      if (!editor_remember(to, change->key))
+      {
+         editor_clear_changes(to, false);
+         return false;
+      }
+   editor_clear_changes(from, true);
+   return true;
+}
+
 bool overlay_editor_undo(void)
 {
-   if (editor_saving || !editor_previous)
-      return false;
-   editor_clear_changes(&editor_previous, true);
-   return true;
+   return editor_replay(&editor_previous, &editor_redo);
+}
+
+bool overlay_editor_redo(void)
+{
+   return editor_replay(&editor_redo, &editor_previous);
 }
 
 bool overlay_editor_discard(void)
@@ -162,6 +187,7 @@ bool overlay_editor_discard(void)
    if (editor_saving || !editor_doc)
       return false;
    editor_clear_changes(&editor_previous, false);
+   editor_clear_changes(&editor_redo, false);
    editor_clear_changes(&editor_original, true);
    return true;
 }
@@ -198,6 +224,57 @@ static const char *editor_desc(unsigned index, const char *suffix)
    return editor_field(key);
 }
 
+#ifdef HAVE_RPNG
+/* Retain originals across canvas rebuilds, page changes and Undo.
+ * Only artwork still referenced at save time reaches the filesystem. */
+struct editor_asset
+{
+   struct editor_asset *next;
+   struct texture_image image;
+   char name[64];
+};
+static struct editor_asset *editor_assets;
+static size_t editor_pixels;
+
+static void editor_release_assets(struct editor_asset *stop)
+{
+   while (editor_assets != stop)
+   {
+      struct editor_asset *a = editor_assets;
+      editor_assets = a->next;
+      editor_pixels -= a->image.width * a->image.height;
+      image_texture_free(&a->image);
+      free(a);
+   }
+}
+
+bool overlay_editor_preview(const char *art, struct texture_image *image)
+{
+   struct editor_asset *a;
+   for (a = editor_assets; a; a = a->next)
+      if (!strcmp(a->name, art))
+      {
+         unsigned i, count = a->image.width * a->image.height;
+         image->pixels = (uint32_t*)malloc(count * sizeof(uint32_t));
+         if (!image->pixels)
+            return false;
+         image->width  = a->image.width;
+         image->height = a->image.height;
+         if (!image->supports_rgba)
+            memcpy(image->pixels, a->image.pixels, count * sizeof(uint32_t));
+         else
+            for (i = 0; i < count; i++)
+            {
+               uint32_t c = a->image.pixels[i];
+               image->pixels[i] = (c & 0xff00ff00) | ((c & 255) << 16)
+                     | ((c >> 16) & 255);
+            }
+         return true;
+      }
+   return false;
+}
+#endif
+
 void overlay_editor_close(void)
 {
    if (editor_saving)
@@ -212,6 +289,9 @@ void overlay_editor_close(void)
       else
          config_file_free(editor_doc);
    }
+#ifdef HAVE_RPNG
+   editor_release_assets(NULL);
+#endif
    free(editor_failed_path);
    editor_failed_path = NULL;
    editor_free_clip(editor_clipboard);
@@ -847,10 +927,19 @@ static bool editor_set_binding(unsigned index, const char *binding)
    size_t n;
    if (!tail)
       return false;
-   n = strlen(binding) + strlen(tail) + 1;
+   n = strlen(binding) + strlen(tail) + 3;
    if (!(s = (char*)malloc(n)))
       return false;
    snprintf(s, n, "%s%s", binding, tail);
+   if (!strncmp(binding, "analog_", 7))
+   {
+      char *box = strstr(s, ",rect,");
+      if (box)
+      {
+         memmove(box + 7, box + 5, strlen(box + 5) + 1);
+         memcpy(box + 1, "radial", 6);
+      }
+   }
    editor_key(key, sizeof(key), index, "");
    ok = editor_set(key, s);
    free(s);
@@ -1266,6 +1355,246 @@ bool overlay_editor_paste(float x, float y, unsigned *new_index)
    return true;
 }
 
+#ifdef HAVE_RPNG
+static const char *editor_stage_image(struct texture_image *img)
+{
+   struct editor_asset *a, *other;
+   size_t pixels;
+   unsigned i;
+   uint32_t hash = 2166136261u;
+   if (!img->pixels || !img->width || !img->height
+         || img->width > (16u * 1024 * 1024) / img->height)
+      return NULL;
+   pixels = img->width * img->height;
+   for (a = editor_assets; a; a = a->next)
+      if (a->image.width == img->width && a->image.height == img->height
+            && !memcmp(a->image.pixels, img->pixels, pixels * sizeof(uint32_t)))
+         return a->name;
+   if (editor_pixels + pixels > 32u * 1024 * 1024)
+      return NULL;
+   for (i = 0; i < pixels; i++)
+      hash = (hash ^ img->pixels[i]) * 16777619u;
+   if (!(a = (struct editor_asset*)calloc(1, sizeof(*a))))
+      return NULL;
+   snprintf(a->name, sizeof(a->name), "overlay-%ux%u-%08x.png",
+         img->width, img->height, (unsigned)hash);
+   for (other = editor_assets; other; other = other->next)
+      if (!strcmp(a->name, other->name))
+      {
+         free(a);
+         return NULL;
+      }
+   a->next = editor_assets;
+   editor_assets = a;
+   a->image = *img;
+   memset(img, 0, sizeof(*img));
+   editor_pixels += pixels;
+   return a->name;
+}
+
+/* On return the caller frees any images that were not moved into the
+ * document. A multi-file drop is one edit, even if a later image fails. */
+bool overlay_editor_import(struct texture_image *images, unsigned count,
+      float x, float y, unsigned width, unsigned height, bool replace,
+      unsigned *selection)
+{
+   struct editor_asset *before = editor_assets;
+   unsigned i, n = overlay_editor_count();
+   char key[64], desc[128];
+   if (!editor_doc || editor_saving || !width || !height || !count
+         || count > OVERLAY_IMPORT_MAX || n > 65535 - count
+         || (replace && (count != 1 || *selection >= n)))
+      return false;
+   editor_start_change();
+   for (i = 0; i < count; i++)
+   {
+      unsigned index = replace ? *selection : n + i;
+      unsigned w = images[i].width, h = images[i].height;
+      const char *name = editor_stage_image(&images[i]);
+      if (!name)
+         goto fail;
+      if (!replace)
+      {
+         float fit = MIN(1.0f, MIN(width * 0.75f / w, height * 0.75f / h));
+         float hw = w * fit / (2 * width), hh = h * fit / (2 * height);
+         float cx = MAX(hw, MIN(1 - hw, x + i * 0.025f));
+         float cy = MAX(hh, MIN(1 - hh, y + i * 0.025f));
+         snprintf(desc, sizeof(desc), "nul,0.%07u,0.%07u,rect,0.%07u,0.%07u",
+               (unsigned)(cx * 10000000), (unsigned)(cy * 10000000),
+               MAX(1u, (unsigned)(hw * 10000000)), MAX(1u, (unsigned)(hh * 10000000)));
+         editor_key(key, sizeof(key), index, "");
+         if (!editor_set(key, desc))
+            goto fail;
+         editor_key(key, sizeof(key), index, "_normalized");
+         if (!editor_set(key, "true"))
+            goto fail;
+      }
+      editor_key(key, sizeof(key), index, "_overlay");
+      if (!editor_set(key, name))
+         goto fail;
+   }
+   if (!replace)
+   {
+      snprintf(key, sizeof(key), "overlay%u_descs", editor_page);
+      snprintf(desc, sizeof(desc), "%u", n + count);
+      if (!editor_set(key, desc))
+         goto fail;
+      *selection = n;
+   }
+   return true;
+fail:
+   editor_clear_changes(&editor_previous, true);
+   editor_release_assets(before);
+   return false;
+}
+
+/* Rotate the original pixels, never the scaled canvas preview. Keep the
+ * input region intact when the artwork turns. */
+bool overlay_editor_rotate(unsigned index)
+{
+   struct editor_asset *a;
+   struct texture_image rotated = {0};
+   const char *name = overlay_editor_art(index);
+   unsigned x, y;
+   float cx, cy, w, h, aspect = overlay_editor_aspect();
+   bool ok;
+   if (!overlay_editor_bounds(index, true, &cx, &cy, &w, &h)
+         || !(aspect > 0) || w * aspect > 1 || h / aspect > 1)
+      return false;
+   for (a = editor_assets; a; a = a->next)
+      if (!strcmp(a->name, name))
+         break;
+   if (!a)
+      return false;
+   rotated.width  = a->image.height;
+   rotated.height = a->image.width;
+   rotated.pixels = (uint32_t*)malloc(rotated.width * rotated.height * sizeof(uint32_t));
+   if (!rotated.pixels)
+      return false;
+   for (y = 0; y < rotated.width; y++)
+      for (x = 0; x < rotated.height; x++)
+         rotated.pixels[(x + 1) * rotated.width - 1 - y] =
+               a->image.pixels[y * rotated.height + x];
+   overlay_editor_begin_gesture();
+   ok = overlay_editor_import(&rotated, 1, cx, cy, 1, 1, true, &index)
+         && overlay_editor_resize(index, h / aspect, w * aspect);
+   if (!ok)
+      editor_clear_changes(&editor_previous, true);
+   overlay_editor_end_gesture();
+   image_texture_free(&rotated);
+   return ok;
+}
+
+/* Compare the alpha mask against the actual procedural renderer on a
+ * bounded grid. Reject multicolour art and poor fits before editing. */
+bool overlay_editor_trace(unsigned index)
+{
+   static const char *const kinds[] = {"circle", "square", "rounded-rect"};
+   const char *name;
+   struct editor_asset *asset;
+   struct overlay_v2_style style;
+   struct texture_image *img;
+   char best[64], ref[64], key[64];
+   unsigned i, j, total = 0, error, peak = 0;
+   uint32_t ink = 0;
+   uint8_t mask[32 * 32];
+   if (!editor_doc || editor_saving || index >= overlay_editor_count())
+      return false;
+   name = overlay_editor_art(index);
+   for (asset = editor_assets; asset; asset = asset->next)
+      if (!strcmp(name, asset->name))
+         break;
+   if (!asset)
+      return false;
+   img = &asset->image;
+   for (i = 0; i < sizeof(mask); i++)
+   {
+      unsigned x = ((i % 32) * 2 + 1) * img->width / 64;
+      unsigned y = ((i / 32) * 2 + 1) * img->height / 64;
+      uint32_t pixel = img->pixels[y * img->width + x];
+      unsigned alpha = pixel >> 24;
+      mask[i] = alpha;
+      if (!alpha)
+         continue;
+      if (peak && (pixel & 0xffffff) != ink)
+         return false;
+      ink = pixel & 0xffffff;
+      peak = MAX(peak, alpha);
+      total += alpha;
+   }
+   if (!total)
+      return false;
+   error = total / 8 + 1;
+   best[0] = 0;
+   style.stroke = (ink << 8) | peak;
+   for (j = 0; j < 3 + 22; j++)
+   {
+      unsigned diff = 0;
+      struct texture_image candidate = {0};
+      strlcpy(style.kind, j < 3 ? kinds[j] : "ring", sizeof(style.kind));
+      style.fill = j < 3 ? style.stroke : 0;
+      style.width = j < 3 ? 0 : (j - 2) * 2;
+      if (!input_overlay_v2_style_format(&style, ref, sizeof(ref))
+            || !input_overlay_v2_render_art_sized(&candidate, ref, 32, 32))
+         return false;
+      for (i = 0; i < sizeof(mask) && diff < error; i++)
+         diff += abs((int)(candidate.pixels[i] >> 24) - mask[i]);
+      image_texture_free(&candidate);
+      if (diff < error)
+      {
+         error = diff;
+         strlcpy(best, ref, sizeof(best));
+         if (!error)
+            break;
+      }
+   }
+   if (!*best)
+      return false;
+   editor_start_change();
+   editor_key(key, sizeof(key), index, "_overlay");
+   return editor_set(key, best);
+}
+
+static bool editor_write_assets(config_file_t *doc, const char *dir)
+{
+   struct editor_asset *a;
+   for (a = editor_assets; a; a = a->next)
+   {
+      const struct config_entry_list *entry;
+      char dst[PATH_MAX_LENGTH], temp[PATH_MAX_LENGTH];
+      struct texture_image *img = &a->image;
+      bool ok;
+      for (entry = doc->entries; entry; entry = entry->next)
+         if (entry->value && !strcmp(entry->value, a->name))
+            break;
+      if (!entry)
+         continue;
+      if (strlen(dir) + strlen(a->name) + 2 > sizeof(dst))
+         return false;
+      fill_pathname_join_special(dst, dir, a->name, sizeof(dst));
+      if (path_is_valid(dst))
+      {
+         struct texture_image existing = {0};
+         ok = image_texture_load(&existing, dst) && existing.pixels
+               && existing.width == img->width && existing.height == img->height
+               && !memcmp(existing.pixels, img->pixels,
+                     img->width * img->height * sizeof(uint32_t));
+         image_texture_free(&existing);
+         if (!ok)
+            return false;
+         continue;
+      }
+      if (!filestream_atomic_temp_name(temp, sizeof(temp), dst))
+         return false;
+      ok = rpng_save_image_argb(temp, img->pixels, img->width, img->height,
+            img->width * sizeof(uint32_t));
+      if (filestream_finish_atomic_temp(dst, temp, ok) != 0)
+         return false;
+   }
+   return true;
+}
+#endif
+
 bool overlay_editor_add(unsigned *new_index)
 {
    unsigned n = overlay_editor_count();
@@ -1290,55 +1619,97 @@ bool overlay_editor_add(unsigned *new_index)
    return true;
 }
 
+static bool editor_move_descriptor(unsigned i, unsigned dest, bool drop)
+{
+   struct config_entry_list *entry;
+   size_t prefix;
+   char src[64], dst[64];
+   editor_key(src, sizeof(src), i, "");
+   prefix = strlen(src);
+   editor_key(dst, sizeof(dst), dest, "");
+   for (entry = editor_doc->entries; entry; entry = entry->next)
+   {
+      const char *suffix;
+      char *name;
+      char *old_name;
+      size_t cap;
+      if (!entry->key || strncmp(entry->key, src, prefix))
+         continue;
+      suffix = entry->key + prefix;
+      if (*suffix && *suffix != '_')
+         continue;
+      cap = strlen(dst) + strlen(suffix) + 1;
+      name = (char*)malloc(cap);
+      old_name = strdup(entry->key);
+      if (!old_name || !name)
+      {
+         free(name);
+         free(old_name);
+         editor_clear_changes(&editor_previous, true);
+         return false;
+      }
+      snprintf(name, cap, "%s%s", dst, suffix);
+      if (!drop)
+         editor_set(name, entry->value);
+      if (!editor_change_failed)
+         editor_set(old_name, NULL);
+      free(name);
+      free(old_name);
+      if (editor_change_failed)
+         return false;
+   }
+   return true;
+}
+
+#ifdef HAVE_RPNG
+/* Move a newly imported decoration behind every control. The artwork is
+ * already staged, so the first descriptor only needs a relative name. */
+bool overlay_editor_background(unsigned index)
+{
+   struct editor_asset *asset;
+   const char *name = overlay_editor_art(index);
+   char key[64];
+   unsigned i;
+   if (!*name || strncmp(editor_desc(index, ""), "nul,", 4)
+         || *editor_desc(index, "_group"))
+      return false;
+   for (asset = editor_assets; asset; asset = asset->next)
+      if (!strcmp(name, asset->name))
+         break;
+   if (!asset)
+      return false;
+   editor_start_change();
+   if (!editor_move_descriptor(index, index, true))
+      return false;
+   for (i = index; i > 0; i--)
+      if (!editor_move_descriptor(i - 1, i, false))
+         return false;
+   editor_key(key, sizeof(key), 0, "");
+   if (!editor_set(key, "nul,0.5,0.5,rect,0.5,0.5"))
+      return false;
+   editor_key(key, sizeof(key), 0, "_normalized");
+   if (!editor_set(key, "true"))
+      return false;
+   editor_key(key, sizeof(key), 0, "_overlay");
+   return editor_set(key, asset->name);
+}
+#endif
+
 /* Compact the descriptors in original draw order. Move all properties,
  * including unknown keys supplied by newer authors. Each new destination
  * key is independent of the source entry that the unset will retire. */
 static bool editor_remove_descriptors(const bool *selected, unsigned n, unsigned first)
 {
    unsigned i, removed = 0;
-   char key[64], src[64], dst[64], value[32];
+   char key[64], value[32];
    if (editor_saving || first >= n)
       return false;
    editor_start_change();
    for (i = first; i < n; i++)
    {
-      struct config_entry_list *entry;
-      size_t prefix;
       bool drop = selected ? selected[i] : i == first;
-      editor_key(src, sizeof(src), i, "");
-      prefix = strlen(src);
-      editor_key(dst, sizeof(dst), i - removed, "");
-      for (entry = editor_doc->entries; entry; entry = entry->next)
-      {
-         const char *suffix;
-         char *name;
-         char *old_name;
-         size_t cap;
-         if (!entry->key || strncmp(entry->key, src, prefix))
-            continue;
-         suffix = entry->key + prefix;
-         if (*suffix && *suffix != '_')
-            continue;
-         cap = strlen(dst) + strlen(suffix) + 1;
-         name = (char*)malloc(cap);
-         old_name = strdup(entry->key);
-         if (!old_name || !name)
-         {
-            free(name);
-            free(old_name);
-            editor_clear_changes(&editor_previous, true);
-            return false;
-         }
-         snprintf(name, cap, "%s%s", dst, suffix);
-         if (!drop)
-            editor_set(name, entry->value);
-         if (!editor_change_failed)
-            editor_set(old_name, NULL);
-         free(name);
-         free(old_name);
-         if (editor_change_failed)
-            return false;
-      }
+      if (!editor_move_descriptor(i, i - removed, drop))
+         return false;
       if (drop)
          removed++;
    }
@@ -1431,7 +1802,8 @@ bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, in
 {
    static const char *const bindings[] = {
       "a", "b", "x", "y", "up", "down", "left", "right", "start", "select",
-      "l", "r", "l2", "r2", "l3", "r3", "nul"
+      "l", "r", "l2", "r2", "l3", "r3", "menu_toggle", "pause_toggle",
+      "retrok_enter", "retrok_space", "retrok_escape", "analog_left", "analog_right", "nul"
    };
    char key[64];
    float x, y, w, h;
@@ -1533,7 +1905,12 @@ static void editor_write(retro_task_t *task)
                }
          }
          if (!save->copy || !path_is_valid(save->path))
-            ok = config_file_write(save->doc, save->path, false);
+         {
+#ifdef HAVE_RPNG
+            if (editor_write_assets(save->doc, dir))
+#endif
+               ok = config_file_write(save->doc, save->path, false);
+         }
       }
    }
    free(dir);
@@ -1553,6 +1930,10 @@ static void editor_written(retro_task_t *task, void *data, void *user_data,
    {
       editor_clear_changes(&editor_previous, false);
       editor_clear_changes(&editor_original, false);
+      editor_clear_changes(&editor_redo, false);
+#ifdef HAVE_RPNG
+      editor_release_assets(NULL);
+#endif
       strlcpy(editor_origin, save->path, sizeof(editor_origin));
       if (!strcmp(config_overlay_path(), save->selection))
          editor_activate(editor_origin);

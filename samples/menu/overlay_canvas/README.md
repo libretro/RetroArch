@@ -1,0 +1,36 @@
+# Importing overlay artwork
+
+Open the overlay editor's layout canvas. Drop local images onto the canvas or
+paste a clipboard image at the pointer. Without a canvas pointer, paste uses
+the centre. The canvas fits large artwork inside the page and keeps its aspect
+ratio. Drag the selection to move it or use its resize handle.
+
+* A single drop on the selected control replaces its artwork and retains its
+  binding and input region. Paste always inserts a separate decoration.
+* Dropping several files adds a selection you can move together. Each image
+  remains independently editable.
+* Choose a binding in the editor to make a decoration interactive. The default
+  `nul` binding leaves the image decorative.
+
+## Keyboard shortcuts
+
+Use Command on macOS and Ctrl elsewhere. Image tools apply to a single
+selection before saving.
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+V | Paste an image, a copied image file or copied controls |
+| Ctrl+R | Rotate imported pixels clockwise by a quarter turn |
+| Ctrl+B | Stretch an unbound import to the page and move it behind the controls |
+| Ctrl+T | Try a procedural circle, ring, square or rounded rectangle |
+| Ctrl+Z | Undo the last edit |
+| Ctrl+Y | Redo that edit |
+
+Conversion compares a 32 × 32 sample with the built-in renderer. Multicolour
+artwork and poor matches stay unchanged. Use Undo and Redo to compare the
+result on the canvas. Save writes referenced raster artwork as relative PNG
+files beside the preset. Procedural shapes are stored directly in the preset.
+
+Image tools require PNG support. File drops require a frontend with menu drop
+support. A drop accepts up to 32 files. Each image can contain up to 16 Mi
+pixels, with 32 Mi pixels available for distinct staged images in a session.

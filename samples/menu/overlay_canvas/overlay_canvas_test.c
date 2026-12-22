@@ -20,6 +20,15 @@ struct grid_gpu_ctx
    gfx_display_t *disp;
    void *userdata;
 };
+#ifdef HAVE_RPNG
+#include "../../../frontend/clipboard.h"
+#include <streams/image_texture_file.h>
+#define runloop_msg_queue_push(...) abort()
+static enum image_type_enum menu_drop_image_type(const char *src, size_t len)
+{
+   return IMAGE_TYPE_PNG;
+}
+#endif
 #include "../../../menu/menu_overlay_canvas.inc"
 #include "../../../menu/menu_overlay_blend.h"
 
@@ -403,6 +412,91 @@ static void check_marquee_delete(bool all)
    marquee_fixture = false;
 }
 
+#ifdef HAVE_RPNG
+static bool clipboard_ready;
+static gfx_display_t display;
+static unsigned imported;
+static bool replaced;
+gfx_display_t *disp_get_ptr(void) { return &display; }
+unsigned video_driver_get_ui_layer_dims(unsigned layer) { return VIDEO_SCALE_PACK(1200, 800); }
+bool overlay_editor_busy(void) { return false; }
+bool overlay_editor_redo(void) { return false; }
+bool overlay_editor_undo(void) { return false; }
+bool overlay_editor_trace(unsigned i) { return false; }
+bool overlay_editor_rotate(unsigned i) { return false; }
+bool overlay_editor_background(unsigned i) { return false; }
+bool overlay_editor_preview(const char *name, struct texture_image *img) { return false; }
+char *frontend_clipboard_get_file(void) { return NULL; }
+bool frontend_clipboard_get_image(struct clipboard_image *img)
+{
+   if (!clipboard_ready)
+      return false;
+   img->width = img->height = 1;
+   img->pixels = (uint32_t*)calloc(1, sizeof(uint32_t));
+   return true;
+}
+enum image_type_enum image_texture_get_type(const char *path) { return IMAGE_TYPE_PNG; }
+bool image_texture_load_request(struct texture_image *img, const char *path,
+      const image_texture_request_t *request, bool (*stop)(void*), void *data)
+{
+   assert(!strcmp(path, "a.png") || !strcmp(path, "b.png"));
+   img->width = img->height = 1;
+   img->pixels = (uint32_t*)calloc(1, sizeof(uint32_t));
+   return true;
+}
+bool image_texture_load_buffer_request(struct texture_image *img,
+      enum image_type_enum type, const void *buf, size_t len,
+      const image_texture_request_t *request, bool (*stop)(void*), void *data)
+{
+   return false;
+}
+bool overlay_editor_import(struct texture_image *images, unsigned count,
+      float x, float y, unsigned w, unsigned h, bool replace, unsigned *index)
+{
+   assert(w == 600 && h == 367 && fabsf(y - 0.5f) < 0.002f);
+   assert(fabsf(x - (replace ? 0.5f : 0.25f)) < 0.002f);
+   if (clipboard_ready)
+      assert(images[0].pixels[0] == 0xff000000);
+   imported += count;
+   replaced = replace;
+   if (!replace)
+   {
+      *index = control_count;
+      control_count += count;
+   }
+   return true;
+}
+
+static void check_image_input(unsigned dims)
+{
+   unsigned selected = 0;
+   struct menu_file_drop drop = {0};
+   display.framebuf_dims = dims;
+   menu_overlay_canvas_open(&selected);
+#ifdef RETRO_ATOMIC_HAS_PTR
+   drop.data = "a.png\0b.png";
+   drop.count = 1;
+   drop.x = 600;
+   drop.y = 432;
+   overlay_canvas_drop(&menu, &drop);
+   assert(replaced && !selected && control_count == 1);
+   drop.x = 300;
+   drop.count = 2;
+   overlay_canvas_drop(&menu, &drop);
+   assert(!replaced && selected == 1 && control_count == 3);
+   assert(overlay_canvas.bank->marked_count == 2 && imported == 3);
+#endif
+   clipboard_ready = true;
+   menu.overlay_clip_keys = 2;
+   point(&menu, dims, 150, 216, false, MENU_ACTION_NOOP);
+   assert(selected == control_count - 1 && !replaced && imported);
+   clipboard_ready = false;
+   overlay_canvas_close();
+   overlay_canvas_retire();
+   control_count = 1;
+}
+#endif
+
 int main(void)
 {
    menu_ctx_driver_t driver = {0};
@@ -418,6 +512,9 @@ int main(void)
    driver.set_texture = set_texture;
    menu.driver_ctx = &driver;
    menu.input_state.pointer.type = MENU_POINTER_MOUSE;
+#ifdef HAVE_RPNG
+   check_image_input(dims);
+#endif
    menu_overlay_canvas_open(&selected);
    assert(suspended);
    point(&menu, dims, 300, 215, false, MENU_ACTION_NOOP);

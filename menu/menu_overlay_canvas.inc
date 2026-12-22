@@ -4,6 +4,17 @@
 #include "../input/overlay_v2_motion.h"
 #include <queues/retro_triple_buffer.h>
 
+enum overlay_canvas_shortcut
+{
+   CANVAS_COPY = 1 << 0,
+   CANVAS_PASTE = 1 << 1,
+   CANVAS_UNDO = 1 << 2,
+   CANVAS_REDO = 1 << 3,
+   CANVAS_TRACE = 1 << 4,
+   CANVAS_ROTATE = 1 << 5,
+   CANVAS_BACKGROUND = 1 << 6
+};
+
 struct canvas_sprite
 {
    /* Resource owner is the first row referencing this artwork on this page. */
@@ -308,6 +319,16 @@ static void overlay_canvas_prepare(bool software)
       if (strncmp(art, "@shape/", 7))
       {
          char path[PATH_MAX_LENGTH];
+#ifdef HAVE_RPNG
+         sprite->raster.supports_rgba = !software && gfx_surface_wants_rgba();
+         if (overlay_editor_preview(art, &sprite->raster))
+         {
+            if (!software && !gfx_surface_take_image(gfx_surface_still(
+                     &sprite->surface, TEXTURE_FILTER_LINEAR), &sprite->raster))
+               image_texture_free(&sprite->raster);
+         }
+         else
+#endif
          if (overlay_editor_image_path(i, path, sizeof(path)))
          {
             sprite->software_menu = software;
@@ -517,6 +538,139 @@ static void overlay_canvas_mark_box(struct canvas_bank *bank, float x, float y)
    bank->refresh = true;
 }
 
+static void overlay_canvas_inserted(struct menu_state *menu_st,
+      unsigned pasted, bool replace)
+{
+   unsigned *selection = overlay_canvas.selection;
+   *selection = pasted;
+   if (menu_overlay_canvas_open(selection))
+   {
+      struct canvas_bank *bank = overlay_canvas.bank;
+      if (!replace && bank->count - pasted > 1)
+      {
+         unsigned j;
+         for (j = pasted; j < bank->count; j++)
+            bank->marked[j] = true;
+         bank->marked_count = bank->count - pasted;
+         bank->refresh = true;
+         overlay_canvas_publish();
+      }
+   }
+   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+}
+
+#ifdef HAVE_RPNG
+static bool overlay_canvas_import(struct menu_state *menu_st,
+      const struct canvas_view *view, float x, float y,
+      const struct menu_file_drop *drop)
+{
+   struct texture_image *images;
+   unsigned i, count = drop ? (unsigned)drop->count : 1;
+   unsigned selection = *overlay_canvas.selection;
+   const char *path = drop ? drop->data : NULL;
+   char *file = NULL;
+   bool replace = false, ok = false;
+   size_t remaining = 32u * 1024 * 1024;
+   if (!count || (drop && (drop->count > OVERLAY_IMPORT_MAX
+               || !drop->data || (drop->image_size && count != 1)))
+         || view->w <= 0 || view->h <= 0 || overlay_editor_busy())
+      return false;
+   if (!(images = (struct texture_image*)calloc(count, sizeof(*images))))
+      return false;
+   if (!drop)
+      path = file = frontend_clipboard_get_file();
+   for (i = 0; i < count; i++)
+   {
+      struct texture_image *img = &images[i];
+      image_texture_request_t request = {0};
+      if (drop && drop->image_size)
+      {
+         enum image_type_enum type = menu_drop_image_type(path, drop->image_size);
+         if (type == IMAGE_TYPE_NONE || !image_texture_load_buffer_request(img,
+                  type, path, drop->image_size, &request, NULL, NULL))
+            goto done;
+      }
+      else if (path)
+      {
+         if (image_texture_get_type(path) == IMAGE_TYPE_NONE
+               || !image_texture_load_request(img, path, &request, NULL, NULL))
+            goto done;
+         path += strlen(path) + 1;
+      }
+      else
+      {
+         struct clipboard_image clip = {0};
+         unsigned j;
+         if (!frontend_clipboard_get_image(&clip))
+            goto done;
+         img->pixels = clip.pixels;
+         img->width  = clip.width;
+         img->height = clip.height;
+         /* The unused XRGB byte in native bitmaps is not alpha. */
+         if (!clip.has_alpha)
+            for (j = 0; j < img->width * img->height; j++)
+               img->pixels[j] |= 0xff000000;
+      }
+      if (!img->pixels || !img->height || !img->width
+            || img->width > remaining / img->height)
+         goto done;
+      remaining -= img->width * img->height;
+   }
+   /* A deliberate drop on the selected control changes its artwork only.
+    * Paste and multiple files always create independent controls. */
+   if (drop && drop->x >= 0 && drop->y >= 0 && count == 1
+         && !overlay_canvas.bank->empty_box && !overlay_canvas.bank->marked_count)
+   {
+      float cx, cy, w, h;
+      replace = overlay_editor_bounds(selection, true, &cx, &cy, &w, &h)
+            && fabsf(cx - x) <= w && fabsf(cy - y) <= h;
+   }
+   if (overlay_canvas.dragging)
+   {
+      overlay_editor_end_gesture();
+      overlay_canvas.dragging = false;
+   }
+   ok = overlay_editor_import(images, count, x, y, view->w, view->h,
+         replace, &selection);
+   if (ok)
+      overlay_canvas_inserted(menu_st, selection, replace);
+done:
+   free(file);
+   for (i = 0; i < count; i++)
+      image_texture_free(&images[i]);
+   free(images);
+   return ok;
+}
+
+#ifdef RETRO_ATOMIC_HAS_PTR
+static void overlay_canvas_drop(struct menu_state *menu_st,
+      const struct menu_file_drop *drop)
+{
+   unsigned window = video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
+   unsigned dims = menu_st->driver_ctx->set_texture
+         ? disp_get_ptr()->framebuf_dims : window;
+   struct canvas_view view;
+   float x = 0.5f, y = 0.5f;
+   overlay_canvas_view(dims, overlay_editor_aspect(), &view);
+   if (view.w <= 0 || view.h <= 0 || !VIDEO_SCALE_W(window) || !VIDEO_SCALE_H(window))
+      return;
+   if (drop->x >= 0 && drop->y >= 0)
+   {
+      x = ((float)drop->x * VIDEO_SCALE_W(dims) / VIDEO_SCALE_W(window) - view.x) / view.w;
+      y = ((float)drop->y * VIDEO_SCALE_H(dims) / VIDEO_SCALE_H(window) - view.y) / view.h;
+      if (x < 0 || y < 0 || x > 1 || y > 1)
+         return;
+   }
+   if (!overlay_canvas_import(menu_st, &view, x, y, drop))
+   {
+      const char *msg = msg_hash_to_str(MSG_OVERLAY_EDIT_ERROR);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 120, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   }
+}
+#endif
+#endif
+
 static void overlay_canvas_input(struct menu_state *menu_st,
       enum menu_action action, unsigned dims)
 {
@@ -589,18 +743,58 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    overlay_canvas_prepare(menu_st->driver_ctx->set_texture != NULL);
    x = (float)((int)VIDEO_POS_X(hw->pos) - view.x) / view.w;
    y = (float)((int)VIDEO_POS_Y(hw->pos) - view.y) / view.h;
-   if ((clip & 1) && !overlay_canvas.bank->empty_box)
+#ifdef HAVE_RPNG
+   if ((clip & (CANVAS_UNDO | CANVAS_REDO | CANVAS_TRACE |
+            CANVAS_ROTATE | CANVAS_BACKGROUND)) && !overlay_canvas.dragging)
+   {
+      bool changed = false;
+      if (clip & CANVAS_UNDO)
+         changed = overlay_editor_undo();
+      else if (clip & CANVAS_REDO)
+         changed = overlay_editor_redo();
+      else if (!overlay_canvas.bank->empty_box && overlay_canvas.bank->marked_count < 2)
+      {
+         if (clip & CANVAS_BACKGROUND)
+         {
+            changed = overlay_editor_background(i);
+            i = 0;
+         }
+         else if (clip & CANVAS_ROTATE)
+            changed = overlay_editor_rotate(i);
+         else
+            changed = overlay_editor_trace(i);
+      }
+      if (changed)
+      {
+         n = overlay_editor_count();
+         overlay_canvas_inserted(menu_st, n && i >= n ? n - 1 : i, true);
+      }
+      else
+      {
+         const char *msg = msg_hash_to_str(MSG_OVERLAY_EDIT_ERROR);
+         runloop_msg_queue_push(msg, strlen(msg), 1, 120, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      }
+      return;
+   }
+#endif
+   if ((clip & CANVAS_COPY) && !overlay_canvas.bank->empty_box)
    {
       if (overlay_canvas.bank->marked_count > 1)
          overlay_editor_copy_selection(overlay_canvas.bank->marked, n);
       else
          overlay_editor_copy(i);
    }
-   if (clip & 2)
+   if (clip & CANVAS_PASTE)
    {
       unsigned pasted;
-      if (menu_st->input_state.pointer.type == MENU_POINTER_DISABLED)
+      if (menu_st->input_state.pointer.type == MENU_POINTER_DISABLED
+            || x < 0 || x > 1 || y < 0 || y > 1)
          x = y = 0.5f;
+#ifdef HAVE_RPNG
+      if (overlay_canvas_import(menu_st, &view, x, y, NULL))
+         return;
+#endif
       if (x >= 0.0f && x <= 1.0f && y >= 0.0f && y <= 1.0f)
       {
          if (overlay_canvas.dragging)
@@ -609,24 +803,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
             overlay_canvas.dragging = false;
          }
          if (overlay_editor_paste(x, y, &pasted))
-         {
-            unsigned *selection = overlay_canvas.selection;
-            *selection = pasted;
-            if (menu_overlay_canvas_open(selection))
-            {
-               struct canvas_bank *bank = overlay_canvas.bank;
-               if (bank->count - pasted > 1)
-               {
-                  unsigned j;
-                  for (j = pasted; j < bank->count; j++)
-                     bank->marked[j] = true;
-                  bank->marked_count = bank->count - pasted;
-                  bank->refresh = true;
-                  overlay_canvas_publish();
-               }
-            }
-            menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
-         }
+            overlay_canvas_inserted(menu_st, pasted, false);
       }
       return;
    }

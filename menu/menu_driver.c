@@ -6405,12 +6405,28 @@ struct grid_gpu_ctx
 };
 
 #ifdef HAVE_OVERLAY
+#ifdef HAVE_RPNG
+static enum image_type_enum menu_drop_image_type(const char *src, size_t len);
+#endif
 #include "menu_overlay_canvas.inc"
 
-bool menu_overlay_canvas_clip_key(bool down, bool paste, bool command)
+bool menu_overlay_canvas_key(bool down, unsigned code, bool command)
 {
    struct menu_state *menu = menu_state_get_ptr();
-   unsigned bit = paste ? 2 : 1;
+   unsigned bit;
+   switch (code)
+   {
+      case RETROK_c: bit = CANVAS_COPY; break;
+      case RETROK_v: bit = CANVAS_PASTE; break;
+#ifdef HAVE_RPNG
+      case RETROK_z: bit = CANVAS_UNDO; break;
+      case RETROK_y: bit = CANVAS_REDO; break;
+      case RETROK_t: bit = CANVAS_TRACE; break;
+      case RETROK_r: bit = CANVAS_ROTATE; break;
+      case RETROK_b: bit = CANVAS_BACKGROUND; break;
+#endif
+      default: return false;
+   }
    if (!down)
    {
       menu->overlay_clip_held &= ~bit;
@@ -11492,9 +11508,26 @@ struct menu_file_drop *menu_driver_drop_files_new(int x, int y)
 
 bool menu_driver_drop_add_path(struct menu_file_drop *drop, const char *path)
 {
-   /* Dispatch needs the first path and the total number dropped. */
+   /* Keep the first path at offset zero for existing drop handlers.
+    * The overlay canvas can consume a bounded list of NUL-separated paths. */
+#if defined(HAVE_OVERLAY) && defined(HAVE_RPNG)
+   if (drop->count < OVERLAY_IMPORT_MAX)
+   {
+      size_t len = strlen(path) + 1;
+      char *paths;
+      if (len > PATH_MAX_LENGTH || drop->paths_size > SIZE_MAX - len)
+         return false;
+      paths = (char*)realloc(drop->data, drop->paths_size + len);
+      if (!paths)
+         return false;
+      memcpy(paths + drop->paths_size, path, len);
+      drop->data = paths;
+      drop->paths_size += len;
+   }
+#else
    if (!drop->count && !(drop->data = strdup(path)))
       return false;
+#endif
    drop->count++;
    return true;
 }
@@ -19261,6 +19294,13 @@ bool menu_driver_iterate(
                input_driver_set_keyboard_textbox_focus(true);
             }
          }
+#if defined(HAVE_OVERLAY) && defined(HAVE_RPNG)
+         else if (overlay_canvas.selection)
+         {
+            if (!drop->url && menu_st->driver_ctx)
+               overlay_canvas_drop(menu_st, drop);
+         }
+#endif
 #ifdef HAVE_IMAGEVIEWER
          else if (!menu_input_dialog_get_display_kb() && menu_driver_fullscreen_viewer())
             menu_open_dropped_image(menu_st, drop);

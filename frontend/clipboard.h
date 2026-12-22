@@ -56,10 +56,11 @@ char *frontend_clipboard_get_files(void);
 
 struct clipboard_image
 {
-   /* Top-down, tightly packed XRGB8888. Owned by the caller. */
+   /* Caller owns these top-down XRGB8888 or straight ARGB8888 pixels. */
    uint32_t *pixels;
    unsigned width;
    unsigned height;
+   bool has_alpha; /* PNG decoder supplies alpha. */
 };
 
 #if defined(HAVE_RPNG) && !defined(ANDROID) && !defined(_WIN32) && \
