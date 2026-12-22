@@ -11377,9 +11377,8 @@ static uint32_t settings_lazy_hash(const char *s)
    return settings_lazy_hash_tail(5381, s);
 }
 
-/* Share the startup and collision paths while allowing the common
- * name lookup to inline the hash loop. */
-static VIDEO_NOINLINE uint32_t settings_lazy_hash_shared(const char *s)
+/* Keep the rare collision check out of the hot lookup path. */
+static VIDEO_NOINLINE uint32_t settings_lazy_collision_hash(const char *s)
 {
    return settings_lazy_hash(s);
 }
@@ -11411,41 +11410,57 @@ static void settings_lazy_free(void)
  * to the same first row as the full list. */
 typedef struct settings_lazy_key
 {
-   uint32_t hash;
+   /* Byte storage keeps the key six bytes without unaligned loads. */
+   uint8_t hash[sizeof(uint32_t)];
    uint16_t id;
-   uint8_t builder;
-   bool named;
 } settings_lazy_key_t;
 
-static rarch_setting_t *settings_lazy_learn(const settings_lazy_key_t *keys,
-      unsigned count)
+/* msg_hash.h guarantees every real ID fits in 15 bits. */
+#define SETTINGS_KEY_UNNAMED 0x8000u
+
+static INLINE void settings_lazy_key_hash(settings_lazy_key_t *key,
+      unsigned id, uint32_t hash)
+{
+   memcpy(key->hash, &hash, sizeof(hash));
+   key->id = (uint16_t)id;
+}
+
+static rarch_setting_t *settings_lazy_learn(settings_lazy_key_t *keys,
+      unsigned count, const unsigned *bounds)
 {
    rarch_setting_t *token;
    uint16_t counts[256] = {0};
-   unsigned i;
+   unsigned i, k;
+   const settings_lazy_key_t *cursor;
    size_t names = 0;
    unsigned first = MSG_LAST;
    unsigned end   = 0;
 
    settings_lazy_free();
-   for (i = 0; i < count; i++)
+   for (i = count; i-- > 0; )
    {
-      unsigned id = keys[i].id;
-      if (id != MSG_UNKNOWN && id < MSG_LAST)
+      unsigned id = keys[i].id & ~SETTINGS_KEY_UNNAMED;
+      if (id && id < first)
+         first = id;
+      if (id > end)
+         end = id;
+      if (!(keys[i].id & SETTINGS_KEY_UNNAMED))
       {
-         if (id < first)
-            first = id;
-         if (id >= end)
-            end = id + 1;
-      }
-      if (keys[i].named && names < UINT16_MAX)
-      {
-         counts[keys[i].hash & 255]++;
+         uint32_t h;
+         if (names == UINT16_MAX)
+         {
+            keys[i].id |= SETTINGS_KEY_UNNAMED;
+            continue;
+         }
+         memcpy(&h, keys[i].hash, sizeof(h));
+         counts[h & 255]++;
          names++;
       }
    }
    if (!end)
       first = 0;
+   else
+      end++;
 
    /* Count first so each bucket can be filled in list order without
     * moving earlier entries. Only the enum map needs zeroing. */
@@ -11469,18 +11484,25 @@ static rarch_setting_t *settings_lazy_learn(const settings_lazy_key_t *keys,
       counts[i] = settings_lazy_offsets[i];
    }
 
-   /* Keys grow backwards. Visit the earliest registration first. */
-   for (i = count; i-- > 0; )
+   /* Keys grow backwards. Group boundaries supply the builder number
+    * without storing it in every key. First registration still wins. */
+   cursor = keys + count;
+   for (k = 0; k < settings_lazy_nbuilders; k++)
    {
-      unsigned slot = keys[i].id - first;
-      unsigned k = keys[i].builder;
-      if (slot < settings_lazy_enum_count && !settings_lazy_enum2b[slot])
-         settings_lazy_enum2b[slot] = (uint8_t)(k + 1);
-      if (names && keys[i].named)
+      const settings_lazy_key_t *stop = keys + (count - bounds[k]);
+      while (cursor > stop)
       {
-         uint32_t h = keys[i].hash;
-         settings_lazy_names[counts[h & 255]++] = (h & ~255u) | k;
-         names--;
+         const settings_lazy_key_t *key = --cursor;
+         unsigned id = key->id & ~SETTINGS_KEY_UNNAMED;
+         unsigned slot = id - first;
+         if (slot < settings_lazy_enum_count && !settings_lazy_enum2b[slot])
+            settings_lazy_enum2b[slot] = (uint8_t)(k + 1);
+         if (!(key->id & SETTINGS_KEY_UNNAMED))
+         {
+            uint32_t h;
+            memcpy(&h, key->hash, sizeof(h));
+            settings_lazy_names[counts[h & 255]++] = (h & ~255u) | k;
+         }
       }
    }
    return token;
@@ -11503,7 +11525,7 @@ static VIDEO_NOINLINE rarch_setting_t *settings_lazy_find_name(
       if (string_is_equal(label, setting->name))
          return setting;
       /* Only a full hash collision warrants another list scan. */
-      if (settings_lazy_hash_shared(setting->name) != h)
+      if (settings_lazy_collision_hash(setting->name) != h)
          return NULL;
    }
    else
@@ -23111,13 +23133,14 @@ static const setting_desc_t *settings_master_find(enum msg_hash_enums e)
 #endif /* RETROARCH_VALIDATION_DUMPS */
 
 static INLINE void settings_lazy_key_init(settings_lazy_key_t *key,
-      unsigned builder, unsigned id, const char *name)
+      unsigned id, const char *name)
 {
-   key->id = id < MSG_LAST ? (uint16_t)id : MSG_UNKNOWN;
-   key->builder = (uint8_t)builder;
-   key->named = name != NULL;
+   if (id >= MSG_LAST)
+      id = MSG_UNKNOWN;
    if (name)
-      key->hash = settings_lazy_hash_shared(name);
+      settings_lazy_key_hash(key, id, settings_lazy_hash(name));
+   else
+      key->id = (uint16_t)(id | SETTINGS_KEY_UNNAMED);
 }
 
 #ifndef RETROARCH_VALIDATION_DUMPS
@@ -23154,7 +23177,7 @@ static uint32_t settings_numbered_hash(const char *format, const char *number)
 }
 
 static settings_lazy_key_t *settings_index_screens(settings_lazy_key_t *keys,
-      unsigned k, const struct screen_index_run *run)
+      const struct screen_index_run *run)
 {
    unsigned screen, r;
    for (screen = 0; screen < run->screens; screen++)
@@ -23163,11 +23186,8 @@ static settings_lazy_key_t *settings_index_screens(settings_lazy_key_t *keys,
       setting_number_digits(number, sizeof(number), screen + 1);
       for (r = 0; r < run->count; r++)
       {
-         settings_lazy_key_t *key = --keys;
-         key->id = run->rows[r].row + screen;
-         key->builder = (uint8_t)k;
-         key->named = true;
-         key->hash = settings_numbered_hash(run->rows[r].name, number);
+         settings_lazy_key_hash(--keys, run->rows[r].row + screen,
+               settings_numbered_hash(run->rows[r].name, number));
       }
    }
    return keys;
@@ -23177,7 +23197,7 @@ static settings_lazy_key_t *settings_index_screens(settings_lazy_key_t *keys,
  * pairs of bytes, so an odd prefix shares a pair with the first byte
  * of the nonempty base. */
 static settings_lazy_key_t *settings_index_binds(settings_lazy_key_t *keys,
-      unsigned k, unsigned user, const char *number, bool hide_unbound,
+      unsigned user, const char *number, bool hide_unbound,
       unsigned *total)
 {
    const rarch_system_info_t *sys = &runloop_state_get_ptr()->system;
@@ -23198,7 +23218,6 @@ static settings_lazy_key_t *settings_index_binds(settings_lazy_key_t *keys,
       unsigned i = j < RARCH_ANALOG_BIND_LIST_END ? input_config_bind_order[j] : j;
       const char *base = INPUT_CONFIG_BIND_MAP_GET(i)->base;
       uint32_t hash = h;
-      settings_lazy_key_t *key;
       if (hide_unbound && i < RARCH_LIGHTGUN_BIND_LIST_END
             && string_is_empty(sys->input_desc_btn[user][i]))
       {
@@ -23207,16 +23226,12 @@ static settings_lazy_key_t *settings_index_binds(settings_lazy_key_t *keys,
       }
       if (odd)
          hash = hash * 2654435761u + (('_' << 8) | (uint8_t)*base++);
-      key = --keys;
-      key->hash = settings_lazy_hash_tail(hash, base);
-      key->named = true;
-      key->id = MSG_UNKNOWN;
-      key->builder = (uint8_t)k;
+      settings_lazy_key_hash(--keys, MSG_UNKNOWN, settings_lazy_hash_tail(hash, base));
    }
    return keys;
 }
 
-static settings_lazy_key_t *settings_index_players(settings_lazy_key_t *keys, unsigned k,
+static settings_lazy_key_t *settings_index_players(settings_lazy_key_t *keys,
       const settings_t *settings, const rarch_setting_t *rows, int span,
       unsigned *total)
 {
@@ -23229,23 +23244,22 @@ static settings_lazy_key_t *settings_index_players(settings_lazy_key_t *keys, un
       int j;
       char number[sizeof(((struct player_setting_labels*)0)->number)];
       setting_number_digits(number, sizeof(number), user + 1);
-      settings_lazy_key_init(--keys, k, MSG_UNKNOWN,
+      settings_lazy_key_init(--keys, MSG_UNKNOWN,
             msg_hash_to_str((enum msg_hash_enums)
                (MENU_ENUM_LABEL_INPUT_USER_1_BINDS + user)));
       for (j = 1; j < span; j++)
       {
          const rarch_setting_t *item = rows + j;
-         settings_lazy_key_t *key;
+         unsigned id;
          if (item->type > ST_GROUP)
             continue;
-         key = --keys;
-         key->id = item->enum_idx ? item->enum_idx + user : MSG_UNKNOWN;
-         key->builder = (uint8_t)k;
-         key->named = item->name != NULL;
-         if (key->named)
-            key->hash = settings_numbered_hash(item->name, number);
+         id = item->enum_idx ? item->enum_idx + user : MSG_UNKNOWN;
+         if (item->name)
+            settings_lazy_key_hash(--keys, id, settings_numbered_hash(item->name, number));
+         else
+            (--keys)->id = (uint16_t)(id | SETTINGS_KEY_UNNAMED);
       }
-      keys = settings_index_binds(keys, k, user, number, hide, total);
+      keys = settings_index_binds(keys, user, number, hide, total);
    }
    return keys;
 }
@@ -23253,11 +23267,13 @@ static settings_lazy_key_t *settings_index_players(settings_lazy_key_t *keys, un
 
 static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
 {
-   rarch_setting_info_t info = {0, 160, NULL, NULL, NULL, 0};
+   rarch_setting_info_t info = {0, 144, NULL, NULL, NULL, 0};
    settings_t *settings = config_get_ptr();
    settings_lazy_key_t *keys = NULL;
    unsigned count = 0, total = 0;
    unsigned k, peak = settings_lazy_peak;
+   /* Key counts exclude the group markers skipped by the index. */
+   unsigned bounds[ARRAY_SIZE(settings_build_registry)];
    rarch_setting_t *token = NULL;
 #ifndef RETROARCH_VALIDATION_DUMPS
    struct player_index_span players;
@@ -23334,14 +23350,15 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
       if (!group->build)
       {
          unsigned j;
-         settings_lazy_key_init(--keys, k, group->idx_label,
+         settings_lazy_key_init(--keys, group->idx_label,
                msg_hash_to_str((enum msg_hash_enums)group->value_label));
          for (j = 0; j < group->count; j++)
          {
             enum msg_hash_enums id = (enum msg_hash_enums)group->rows[j].name_enum;
-            settings_lazy_key_init(--keys, k, id, msg_hash_to_str(id));
+            settings_lazy_key_init(--keys, id, msg_hash_to_str(id));
          }
          count = (unsigned)(end - keys);
+         bounds[k] = count;
          settings_lazy_bounds[k] = (uint16_t)total;
          continue;
       }
@@ -23352,17 +23369,17 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
 #ifndef RETROARCH_VALIDATION_DUMPS
          /* Display and window runs can share an insertion point. */
          while (info.screens && run < screens.count && i == screens.runs[run].at)
-            keys = settings_index_screens(keys, k, &screens.runs[run++]);
+            keys = settings_index_screens(keys, &screens.runs[run++]);
          if (info.players && i == players.start)
          {
-            keys = settings_index_players(keys, k, settings, row,
+            keys = settings_index_players(keys, settings, row,
                   players.end - players.start, &total);
             i = players.end - 1;
             continue;
          }
 #endif
          if (row->type <= ST_GROUP)
-            settings_lazy_key_init(--keys, k, row->enum_idx, row->name);
+            settings_lazy_key_init(--keys, row->enum_idx, row->name);
       }
 #ifndef RETROARCH_VALIDATION_DUMPS
       /* Names may share a block. Release only after the entire group
@@ -23371,11 +23388,12 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
       info.index = 0;
 #endif
       count = (unsigned)(end - keys);
+      bounds[k] = count;
       settings_lazy_bounds[k] = (uint16_t)total;
    }
    settings_lazy_nbuilders = (unsigned)ARRAY_SIZE(settings_build_registry);
    settings_lazy_peak = peak;
-   token = settings_lazy_learn(keys, count);
+   token = settings_lazy_learn(keys, count, bounds);
 #ifdef RETROARCH_VALIDATION_DUMPS
    {
       rarch_setting_t *full = *list;
