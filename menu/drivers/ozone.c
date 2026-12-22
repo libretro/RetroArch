@@ -10342,13 +10342,18 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
           || (thumbnail_box_height < 1))
          goto error;
 
-      /* Get thumbnail draw dimensions
-       * > Note: The following code is a bit awkward, since
-       *   we have to do things in a very specific order
-       *   - i.e. we cannot determine proper thumbnail
-       *     layout until we have thumbnail draw dimensions.
-       *     and we cannot get draw dimensions until we have
-       *     the bounding box dimensions...  */
+      /* With no frame or neighbour to position, let the renderer fit
+       * the artwork. Keep pending and invalid images on the normal path. */
+      if (hide_bars && ozone->media.artwork && num_thumbnails == 1)
+      {
+         const gfx_thumbnail_t *art = show_right_thumbnail
+               ? right_thumbnail : left_thumbnail;
+         if (art->status == GFX_THUMBNAIL_STATUS_AVAILABLE
+               && VIDEO_SCALE_W(art->dims) && VIDEO_SCALE_H(art->dims))
+            goto draw_background;
+      }
+
+      /* Measure the fitted images before positioning frames and pairs. */
       if (     show_right_thumbnail
             && right_thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE)
       {
@@ -10424,9 +10429,7 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
          background_alpha = 1.0f;
       }
 
-      /* Set colour values */
-
-      /* > Background */
+draw_background:
       gfx_display_set_alpha(background_color, background_alpha);
 
       /* Darken background */
