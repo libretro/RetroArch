@@ -118,9 +118,7 @@ void msg_hash_strtab_index_build(msg_hash_strtab_index_t *idx,
          if (!(key & MSG_HASH_ALIAS_BIT))
          {
             row = p;
-            while (*p)
-               p++;
-            p++;
+            p += strlen(p) + 1;
          }
          key &= ~MSG_HASH_ALIAS_BIT;
          if (key < (uint32_t)MSG_LAST)
@@ -168,9 +166,7 @@ const char *msg_hash_strtab_lookup(const msg_hash_strtab_t *tab,
          if (!(key & MSG_HASH_ALIAS_BIT))
          {
             row = p;
-            while (*p)
-               p++;
-            p++;
+            p += strlen(p) + 1;
          }
          key &= ~MSG_HASH_ALIAS_BIT;
          if (key == id)
