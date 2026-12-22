@@ -503,92 +503,6 @@ static void video_shader_replace_wildcards(
 }
 
 /**
- * video_shader_gather_reference_path_list:
- *
- * @param path_linked_list
- * List of paths which accrues as we move down the chain of references
- * @param path
- * Current path of preset to process
- * @param reference_depth
- * This is used to check against the SHADER_MAX_REFERENCE_DEPTH
- *
- * @return void
- **/
-/**
- * video_shader_gather_reference_path_list:
- * @in_path_linked_list : output linked list collecting all preset paths
- * @path                : path to the current shader preset
- * @reference_depth     : current recursion depth (guards against cycles)
- *
- * Recursively resolves shader preset references in post-order
- * (deepest presets first) and appends every visited path to
- * @in_path_linked_list.
- */
-static void video_shader_gather_reference_path_list_inner(
-      struct path_linked_list *in_path_linked_list,
-      char *path, int reference_depth,
-      char *scratch_pool)
-{
-   config_file_t *conf = NULL;
- 
-   if (reference_depth > SHADER_MAX_REFERENCE_DEPTH)
-      return;
- 
-   conf = config_file_new_from_path_to_string(path);
-   if (!conf)
-   {
-      RARCH_WARN("[Shaders] No preset located at \"%s\".\n", path);
-      return;
-   }
- 
-   {
-      /* Each recursion level gets its own slot from the pre-allocated pool */
-      char *reference_preset_path = scratch_pool
-            + (reference_depth * PATH_MAX_LENGTH);
-      struct path_linked_list *ref_tmp =
-            (struct path_linked_list*)conf->references;
- 
-      while (ref_tmp)
-      {
-         /* Resolve to absolute path and expand wildcards */
-         fill_pathname_expanded_and_absolute(
-               reference_preset_path, PATH_MAX_LENGTH,
-               conf->path, ref_tmp->path);
- 
-         video_shader_replace_wildcards(
-               reference_preset_path, PATH_MAX_LENGTH,
-               conf->path);
- 
-         video_shader_gather_reference_path_list_inner(
-               in_path_linked_list,
-               reference_preset_path,
-               reference_depth + 1,
-               scratch_pool);
- 
-         ref_tmp = ref_tmp->next;
-      }
-   }
- 
-   /* Post-order: add current path after all its children */
-   path_linked_list_add_path(in_path_linked_list, path);
-   config_file_free(conf);
-}
-
-static void video_shader_gather_reference_path_list(
-      struct path_linked_list *in_path_linked_list,
-      char *path, int reference_depth)
-{
-   /* Single allocation for all recursion levels */
-   char *scratch_pool = (char*)malloc(
-         (SHADER_MAX_REFERENCE_DEPTH + 1) * PATH_MAX_LENGTH);
-   if (!scratch_pool)
-      return;
-   video_shader_gather_reference_path_list_inner(
-         in_path_linked_list, path, reference_depth, scratch_pool);
-   free(scratch_pool);
-}
-
-/**
  * video_shader_wrap_mode_to_str:
  * @param type
  * Wrap type.
@@ -2368,11 +2282,43 @@ end:
    return ret;
 }
 
+/* NUL-terminated paths in reference application order. */
+struct video_shader_watch_chain
+{
+   char *data;
+   size_t used;
+   size_t capacity;
+   size_t count;
+};
+
+static void video_shader_watch_append(struct video_shader_watch_chain *chain,
+      const char *path)
+{
+   size_t len = strlen(path) + 1;
+   if (len > (size_t)-1 - chain->used)
+      return;
+   if (len > chain->capacity - chain->used)
+   {
+      size_t capacity = chain->used + len;
+      char *data;
+      if (chain->capacity <= (size_t)-1 / 2 && capacity < chain->capacity * 2)
+         capacity = chain->capacity * 2;
+      if (!(data = (char*)realloc(chain->data, capacity)))
+         return;
+      chain->capacity = capacity;
+      chain->data = data;
+   }
+   memcpy(chain->data + chain->used, path, len);
+   chain->used += len;
+   chain->count++;
+}
+
 struct video_shader_watch_paths
 {
    const char *preset;
    const char *original;
-   const struct path_linked_list *chain;
+   const char *chain;
+   size_t remaining;
    const struct video_shader_pass *pass;
 };
 
@@ -2390,12 +2336,12 @@ static const char *video_shader_watch_next(void *ctx)
       paths->original = NULL;
       return path;
    }
-   while (paths->chain)
+   if (paths->remaining)
    {
-      path = paths->chain->path;
-      paths->chain = paths->chain->next;
-      if (!string_is_empty(path))
-         return path;
+      path = paths->chain;
+      paths->chain += strlen(path) + 1;
+      paths->remaining--;
+      return path;
    }
    return (paths->pass++)->source.path;
 }
@@ -2408,15 +2354,14 @@ static const char *video_shader_watch_next(void *ctx)
  * The preset path the user loaded, when it differs from the root
  * (i.e. it went through a #reference chain); NULL otherwise.
  * @param chain
- * Every preset in the reference chains, as gathered by
- * video_shader_gather_reference_path_list; NULL when there are none.
+ * Every preset in the reference chains, in application order; NULL when there are none.
  *
  * (Re)creates the file watcher over everything whose edit should
  * trigger a live reload: the root preset, every pass source, the
  * originally loaded preset and each intermediate reference.
  **/
 static void video_shader_watch_preset_files(struct video_shader *shader,
-      const char *original_path, struct path_linked_list *chain)
+      const char *original_path, const struct video_shader_watch_chain *chain)
 {
    struct video_shader_watch_paths paths;
    int event_mask = FILE_WATCH_EVENT_MODIFIED
@@ -2427,13 +2372,12 @@ static void video_shader_watch_preset_files(struct video_shader *shader,
    paths.preset   = shader->path;
    paths.original = original_path && !string_is_equal(original_path, shader->path)
          ? original_path : NULL;
-   paths.chain    = chain;
+   paths.chain    = chain ? chain->data : NULL;
+   paths.remaining = chain ? chain->count : 0;
    paths.pass     = shader->pass;
    if (paths.original)
       count++;
-   for (; chain; chain = chain->next)
-      if (!string_is_empty(chain->path))
-         count++;
+   count += paths.remaining;
 
    file_watch_free(file_change_data);
    file_change_data = file_watch_new_iter(count, video_shader_watch_next,
@@ -2765,13 +2709,41 @@ void video_shader_copy_for_menu(struct video_shader *dst,
       video_shader_watch_preset_files(dst, NULL, NULL);
 }
 
+/* Each open config owns its path, so every depth can reuse scratch. */
+static void video_shader_apply_references(config_file_t *conf,
+      struct video_shader *shader, struct video_shader_watch_chain *watch_paths,
+      unsigned depth, char *scratch)
+{
+   const struct path_linked_list *ref = conf->references;
+   if (depth < SHADER_MAX_REFERENCE_DEPTH)
+      for (; ref; ref = ref->next)
+      {
+         config_file_t *child;
+         fill_pathname_expanded_and_absolute(scratch, PATH_MAX_LENGTH,
+               conf->path, ref->path);
+         video_shader_replace_wildcards(scratch, PATH_MAX_LENGTH, conf->path);
+         if ((child = config_file_new_from_path_to_string(scratch)))
+         {
+            video_shader_apply_references(child, shader, watch_paths,
+                  depth + 1, scratch);
+            config_file_free(child);
+         }
+         else
+            RARCH_WARN("[Shaders] No preset located at \"%s\".\n", scratch);
+      }
+
+   video_shader_override_values(conf, shader);
+   if (watch_paths && !string_is_empty(conf->path))
+      video_shader_watch_append(watch_paths, conf->path);
+}
+
 static bool video_shader_load_preset_internal(const char *path,
       struct video_shader *shader, bool watch)
 {
    char *path_to_ref;
    bool ret                                     = true;
    config_file_t *conf                          = NULL;
-   struct path_linked_list* override_paths_list = NULL;
+   struct video_shader_watch_chain watch_chain = {0};
    struct path_linked_list* path_list_tmp       = NULL;
    config_file_t *root_conf                     = video_shader_get_root_preset_config(path);
 
@@ -2875,40 +2847,18 @@ static bool video_shader_load_preset_internal(const char *path,
    RARCH_DBG("[Shaders] Start applying simple preset overrides...\n");
 #endif
 
-   /* Gather all the paths of all of the presets in all reference chains */
-   override_paths_list = path_linked_list_new();
-   video_shader_gather_reference_path_list(override_paths_list, conf->path, 0);
-
-   /* Watch the whole chain: the originally loaded preset and every
-    * intermediate reference, so editing any of them live-reloads. */
-   if (watch && config_get_ptr()->bools.video_shader_watch_files)
-      video_shader_watch_preset_files(shader, path, override_paths_list);
-
-   /* Step through the references and apply overrides for each one
-    * Start on the second item since the first is empty */
-   path_list_tmp = (struct path_linked_list*)override_paths_list;
-   while (path_list_tmp)
-   {
-      config_file_t *override_conf = config_file_new_from_path_to_string(path_list_tmp->path);
-      if (override_conf)
-      {
-#ifdef DEBUG
-         RARCH_DBG("[Shaders] Apply values from: \"%s\".\n", override_conf->path);
-#endif
-         video_shader_override_values(override_conf, shader);
-         config_file_free(override_conf);
-      }
-      else
-         RARCH_WARN("[Shaders] Could not read override preset: \"%s\".\n", path_list_tmp->path);
-      path_list_tmp = path_list_tmp->next;
-   }
+   watch = watch && config_get_ptr()->bools.video_shader_watch_files;
+   video_shader_apply_references(conf, shader, watch ? &watch_chain : NULL,
+         0, path_to_ref);
+   if (watch)
+      video_shader_watch_preset_files(shader, path, &watch_chain);
 
 #ifdef DEBUG
    RARCH_DBG("[Shaders] End apply overrides.\n");
 #endif
 
 end:
-   path_linked_list_free(override_paths_list);
+   free(watch_chain.data);
    config_file_free(conf);
    config_file_free(root_conf);
    free(path_to_ref);
