@@ -8708,8 +8708,11 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
    {
       uintptr_t arrow = xmb->assets_missing ? 0
             : GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_ARROW]);
-      float size = MAX(16.0f, xmb->font_size * 2.0f);
-      float x = layout.x + (layout.width - size) * 0.5f;
+      float size = xmb->use_ps3_layout
+            ? MAX(6.0f, xmb->font_size * layout.font_scale * 0.65f)
+            : MAX(16.0f, xmb->font_size * 2.0f);
+      float x = xmb->use_ps3_layout ? layout.x + padding
+            : layout.x + (layout.width - size) * 0.5f;
       unsigned direction;
       gfx_display_set_alpha(color, xmb->alpha * xmb->context_progress * 0.55f);
       for (direction = 0; direction < 2; direction++)
@@ -8718,6 +8721,25 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
             float y = direction
                   ? layout.y + (end - layout.first) * layout.row_height + padding * 0.65f
                   : layout.y - padding * 0.65f;
+            if (xmb->use_ps3_layout && xmb->font && xmb->font->renderer
+                  && xmb->font->renderer->get_glyph)
+            {
+               const struct font_glyph *glyph = xmb->font->renderer->get_glyph(
+                     xmb->font->renderer_data, direction ? 0x25bc : 0x25b2);
+               if (glyph && VIDEO_SCALE_W(glyph->dims) && VIDEO_SCALE_H(glyph->dims))
+               {
+                  float scale = size / MAX(VIDEO_SCALE_W(glyph->dims), VIDEO_SCALE_H(glyph->dims));
+                  float gx = x + size * 0.5f
+                        - (VIDEO_SCALE_W(glyph->dims) * 0.5f + glyph->draw_offset_x) * scale;
+                  float gy = y
+                        - (VIDEO_SCALE_H(glyph->dims) * 0.5f + glyph->draw_offset_y) * scale;
+                  xmb_draw_text(shadows, xmb, video_info,
+                        direction ? "\xe2\x96\xbc" : "\xe2\x96\xb2", gx, gy,
+                        scale, xmb->alpha * xmb->context_progress * 0.55f,
+                        TEXT_ALIGN_LEFT, video_info->dims, xmb->font);
+                  continue;
+               }
+            }
             if (arrow)
                xmb_draw_icon(userdata, p_disp, p_disp->dispctx, video_info->dims,
                      shadows, false, (int)size, (int)size, arrow,
@@ -8725,8 +8747,11 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
                      direction ? M_PI_2 : -M_PI_2, 1, color, xmb->shadow_offset, matrix);
             else
                xmb_draw_text(shadows, xmb, video_info, direction ? "v" : "^",
-                     layout.x + layout.width * 0.5f, y + xmb->font_size * 0.3f,
-                     0.65f, xmb->context_progress * 0.55f, TEXT_ALIGN_CENTER,
+                     xmb->use_ps3_layout ? x + size * 0.5f : layout.x + layout.width * 0.5f,
+                     y + (xmb->use_ps3_layout ? size : xmb->font_size) * 0.3f,
+                     xmb->use_ps3_layout ? size / MAX(1.0f, xmb->font_size) : 0.65f,
+                     (xmb->use_ps3_layout ? xmb->alpha : 1.0f)
+                        * xmb->context_progress * 0.55f, TEXT_ALIGN_CENTER,
                      video_info->dims, xmb->font);
          }
    }

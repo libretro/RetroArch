@@ -116,6 +116,8 @@ static float blur_alpha, blur_dim;
 static bool blur_available;
 static bool surface_audit, surface_borrowed;
 static float *surface_colors;
+static unsigned paging_draws, paging_fallbacks;
+static float paging_x[2], paging_y[2], paging_scale, paging_alpha;
 static unsigned surface_calls;
 static bool reflection_audit;
 static unsigned reflection_width;
@@ -354,6 +356,15 @@ void xmb_test_draw_text(const font_data_t *font, const char *text,
       CHECK(fabsf(rgba[3] - status_transition_expected) < 0.00001f,
             "date and battery text share the Options transition opacity");
    }
+   if (string_is_equal(text, "\xe2\x96\xb2") || string_is_equal(text, "\xe2\x96\xbc"))
+   {
+      unsigned direction = string_is_equal(text, "\xe2\x96\xbc") ? 1 : 0;
+      paging_draws++;
+      paging_x[direction] = x; paging_y[direction] = y;
+      paging_scale = scale; paging_alpha = rgba[3];
+   }
+   if (string_is_equal(text, "^") || string_is_equal(text, "v"))
+      paging_fallbacks++;
    if (string_is_equal(text, "\xe2\x97\x80"))
    {
       triangle_x = x; triangle_y = y; triangle_scale = scale;
@@ -3356,7 +3367,59 @@ static const struct font_glyph *xmb_test_triangle_glyph(void *data, uint32_t cod
    (void)data;
    glyph.dims = VIDEO_SCALE_PACK(20, 24);
    glyph.draw_offset_x = 1; glyph.draw_offset_y = -18;
-   return code == 0x25c0 && !triangle_missing ? &glyph : NULL;
+   return (code == 0x25c0 || code == 0x25b2 || code == 0x25bc)
+         && !triangle_missing ? &glyph : NULL;
+}
+
+static void xmb_test_options_paging_glyphs(void)
+{
+   static xmb_handle_t state;
+   static struct menu_row rows[40];
+   menu_rows_t list = {0};
+   video_frame_info_t video = {0};
+   font_renderer_t renderer = {0};
+   font_data_t font = {0};
+   xmb_context_layout_t layout;
+   unsigned mode;
+   renderer.get_glyph = xmb_test_triangle_glyph;
+   font.renderer = &renderer;
+   state.font = &font;
+   state.font_size = 24;
+   state.alpha = 0.8f;
+   state.context_active = true;
+   state.assets_missing = true;
+   list.list = rows; list.size = ARRAY_SIZE(rows);
+   video.dims = VIDEO_SCALE_PACK(1280,720);
+   for (mode = 0; mode < 4; mode++)
+   {
+      state.use_ps3_layout = mode != 3;
+      triangle_missing = mode == 2;
+      state.context_progress = mode == 1 ? 0.5f : 1;
+      state.context_first = 1;
+      state.context_option = 1;
+      xmb_context_layout(&state, video.dims, 1, &layout);
+      paging_draws = paging_fallbacks = 0;
+      xmb_draw_context_panel(&state, &video, false, NULL, disp_get_ptr(), &list, 1, NULL);
+      if (mode < 2)
+      {
+         float size = state.font_size * layout.font_scale * 0.65f;
+         CHECK(paging_draws == 2 && !paging_fallbacks,
+               "PS3 Options uses filled triangles for both paging directions");
+         CHECK(fabsf(paging_scale * 24 - size) < 0.001f
+               && fabsf(paging_x[0] + 11 * paging_scale
+                  - (layout.x + 12 + size * 0.5f)) < 0.001f
+               && paging_x[0] == paging_x[1],
+               "paging ink is small and aligned with the Options text inset throughout the slide");
+         CHECK(paging_y[0] < layout.y
+               && paging_y[1] > layout.y + layout.rows * layout.row_height
+               && fabsf(paging_alpha - state.alpha * state.context_progress * 0.55f) < 0.001f,
+               "paging cues surround the visible rows and follow menu and panel opacity");
+      }
+      else
+         CHECK(!paging_draws && paging_fallbacks == 2,
+               "missing triangle glyphs and PSP retain functional paging fallbacks");
+   }
+   triangle_missing = false;
 }
 
 static void xmb_test_settings_parent(void)
@@ -5030,6 +5093,7 @@ int main(int argc, char **argv)
    xmb_test_description_spacing();
    xmb_test_browser_preview(xmb, &lists);
    xmb_test_settings_parent();
+   xmb_test_options_paging_glyphs();
    xmb_test_selection_glow();
    xmb_test_settings_backdrop();
    xmb_test_status(xmb);
