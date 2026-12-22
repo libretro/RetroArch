@@ -2942,16 +2942,10 @@ static char *core_crc_cache_path(const char *dir_libretro,
 /* Update installed cores */
 /**************************/
 
-static void free_update_installed_cores_handle(
+static void update_installed_cores_handle_deinit(
       update_installed_cores_handle_t *update_installed_handle)
 {
    free(update_installed_handle->pending_list);
-   if (update_installed_handle->path_dir_libretro)
-      free(update_installed_handle->path_dir_libretro);
-
-   if (update_installed_handle->path_dir_core_assets)
-      free(update_installed_handle->path_dir_core_assets);
-
    /* A child still pending - this task was cancelled while waiting
     * on it - keeps running and retires later.  Its callback holds
     * the other reference, so letting go here leaves the record to
@@ -2977,8 +2971,6 @@ static void free_update_installed_cores_handle(
    core_updater_trust_release(update_installed_handle->trust);
 #endif
 
-   free(update_installed_handle);
-   update_installed_handle = NULL;
 }
 
 /* Walks the core list and checks each installed core against the
@@ -3364,21 +3356,13 @@ static void task_update_installed_cores_handler(retro_task_t *task)
 task_finished:
    if (task)
    {
-      /* Clear the state pointer before the handle is freed.  The
-       * worker runs handlers with running_lock released and the task
-       * still linked into tasks_running, so a task that has finished
-       * here stays visible to retro_task_threaded_find() until the
-       * worker retires it.  The finders in this file dereference
-       * task->state, so leaving it pointing at freed memory is a
-       * use-after-free - task_core_updater_download_finder() strcmps
-       * through it, which is a hard crash the moment
-       * task_update_installed_cores_handler() pushes the next core. */
+      /* Child tasks retain their own paths and completion records. */
       task->state = NULL;
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
    }
 
    if (update_installed_handle)
-      free_update_installed_cores_handle(update_installed_handle);
+      update_installed_cores_handle_deinit(update_installed_handle);
 }
 
 static bool task_update_installed_cores_finder(retro_task_t *task, void *user_data)
@@ -3396,22 +3380,44 @@ void task_push_update_installed_cores(
       const char *path_dir_core_assets)
 {
    task_finder_data_t find_data;
-   retro_task_t *task                                       = NULL;
-   update_installed_cores_handle_t *update_installed_handle =
-         (update_installed_cores_handle_t*)
-               calloc(1, sizeof(update_installed_cores_handle_t));
+   retro_task_t *task;
+   update_installed_cores_handle_t *update_installed_handle;
+   size_t core_size, assets_size;
+   char *paths;
 
 #if defined(ANDROID)
-   /* Regular core updater is disabled in
-    * Play Store builds */
    if (play_feature_delivery_enabled())
-      goto error;
+      return;
 #endif
+   if (!path_dir_libretro || !*path_dir_libretro)
+      return;
 
-   /* Sanity check */
-   if (  !update_installed_handle
-       || (!path_dir_libretro || !*path_dir_libretro))
-      goto error;
+   /* Only one instance of this task may run at a time. */
+   find_data.func     = task_update_installed_cores_finder;
+   find_data.userdata = NULL;
+   if (task_queue_find(&find_data))
+      return;
+
+   core_size = strlen(path_dir_libretro) + 1;
+   assets_size = path_dir_core_assets && *path_dir_core_assets
+         ? strlen(path_dir_core_assets) + 1 : 0;
+   if (core_size > SIZE_MAX - sizeof(*update_installed_handle)
+         || assets_size > SIZE_MAX - sizeof(*update_installed_handle) - core_size)
+      return;
+   task = task_init_with_state(sizeof(*update_installed_handle) + core_size + assets_size);
+   if (!task)
+      return;
+   update_installed_handle = (update_installed_cores_handle_t*)task->state;
+   memset(update_installed_handle, 0, sizeof(*update_installed_handle));
+   paths = (char*)(update_installed_handle + 1);
+   memcpy(paths, path_dir_libretro, core_size);
+   update_installed_handle->path_dir_libretro = paths;
+   if (assets_size)
+   {
+      paths += core_size;
+      memcpy(paths, path_dir_core_assets, assets_size);
+      update_installed_handle->path_dir_core_assets = paths;
+   }
 
 #ifdef HAVE_CORE_SIGNATURES
    /* Read here, on the main thread, for every download the run pushes */
@@ -3428,9 +3434,6 @@ void task_push_update_installed_cores(
    update_installed_handle->pending_list = core_updater_list_handle_new(config_get_ptr());
    if (!update_installed_handle->pending_list)
       goto error;
-   update_installed_handle->path_dir_libretro        = strdup(path_dir_libretro);
-   update_installed_handle->path_dir_core_assets     = (!path_dir_core_assets || !*path_dir_core_assets) ?
-         NULL : strdup(path_dir_core_assets);
    update_installed_handle->core_list                = core_updater_list_init();
    update_installed_handle->crc_cache.path           = core_crc_cache_path(
          path_dir_libretro, path_dir_core_assets);
@@ -3448,20 +3451,8 @@ void task_push_update_installed_cores(
    if (!update_installed_handle->core_list)
       goto error;
 
-   /* Only one instance of this task may run at a time */
-   find_data.func     = task_update_installed_cores_finder;
-   find_data.userdata = NULL;
-
-   if (task_queue_find(&find_data))
-      goto error;
-
-   /* Create task */
-   if (!(task = task_init()))
-      goto error;
-
    /* Configure task */
    task->handler          = task_update_installed_cores_handler;
-   task->state            = update_installed_handle;
    task->title            = strdup(msg_hash_to_str(MSG_FETCHING_CORE_LIST));
    task->progress         = 0;
    task->progress_cb      = task_window_progress_cb;
@@ -3477,17 +3468,8 @@ void task_push_update_installed_cores(
    return;
 
 error:
-
-   /* Clean up task */
-   if (task)
-   {
-      free(task);
-      task = NULL;
-   }
-
-   /* Clean up handle */
-   if (update_installed_handle)
-      free_update_installed_cores_handle(update_installed_handle);
+   update_installed_cores_handle_deinit(update_installed_handle);
+   free(task);
 }
 
 #if defined(ANDROID)
