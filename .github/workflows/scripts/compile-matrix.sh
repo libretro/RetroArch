@@ -272,6 +272,23 @@ if command -v "$MSVC_OLD_CC" > /dev/null 2>&1; then
    if command -v clang >/dev/null 2>&1; then
       python3 tools/msvc2005_types_check.py || fail=1
    fi
+   # The VC8 SDK declares SHChangeNotifyRegister but lacks its source flags.
+   cat > "$CM_TMP/vc8-shell.h" <<'EOF'
+#include <windows.h>
+#include <shlobj.h>
+#undef SHCNRF_InterruptLevel
+#undef SHCNRF_ShellLevel
+EOF
+   if out=$("$MSVC_OLD_CC" $INC $BASE -Igfx/include -std=gnu89 -O2 \
+         -D_WIN32_WINNT=0x0400 -D_WIN32_WINDOWS=0x0410 \
+         -include "$CM_TMP/vc8-shell.h" -c ui/drivers/ui_win32_companion.c \
+         -o /dev/null 2>&1); then
+      echo "ok    legacy Win32: shell notification flags"
+   else
+      echo "FAIL  legacy Win32: shell notification flags"
+      show_out "$out"
+      fail=1
+   fi
    for tu in menu/drivers/materialui.c menu/menu_media_browser.c \
          menu/menu_driver.c libretro-common/file/file_watch.c \
          gfx/drivers_shader/shader_glsl.c libretro-common/file/config_file.c \

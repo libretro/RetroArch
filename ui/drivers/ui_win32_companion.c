@@ -55,6 +55,14 @@
 #include <shellapi.h>
 #include <shlobj.h>
 
+/* Older Platform SDKs omit the SHChangeNotifyRegister source flags. */
+#ifndef SHCNRF_InterruptLevel
+#define SHCNRF_InterruptLevel 0x0001
+#endif
+#ifndef SHCNRF_ShellLevel
+#define SHCNRF_ShellLevel 0x0002
+#endif
+
 #include <compat/strl.h>
 #include <features/features_cpu.h>
 #include <file/file_path.h>

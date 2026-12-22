@@ -2942,7 +2942,7 @@ struct gfx_spread_reader
    struct rpdf *pdf;
    char *file_paths;
    struct retro_array_size file_paths_size;
-   const char **files;
+   char **files;
    unsigned count,start,width,height,first[2];
    double position;
    bool rgba;
@@ -3046,7 +3046,7 @@ static bool gfx_spread_add_file(void *ctx, const char *path, int type)
 
 static int gfx_spread_compare_files(const void *a, const void *b)
 {
-   return dir_list_compare_paths(*(const char *const*)a, *(const char *const*)b, false);
+   return dir_list_compare_paths(*(char *const*)a, *(char *const*)b, false);
 }
 
 static bool gfx_spread_list(struct gfx_spread_reader *r, const char *dir,
@@ -3056,7 +3056,7 @@ static bool gfx_spread_list(struct gfx_spread_reader *r, const char *dir,
    int result;
    unsigned i;
    size_t prefix;
-   const char *path;
+   char *path;
    if (load && gfx_spread_cancelled(load))
       return false;
    iter = dir_list_iter_new_path_sink(dir, "png|jpg|jpeg|bmp|tga|webp|dds|gif",
@@ -3070,7 +3070,7 @@ static bool gfx_spread_list(struct gfx_spread_reader *r, const char *dir,
 
    /* Build the index after enumeration. Both pages of a spread can now
     * borrow their paths at once, until the reader closes. */
-   r->files = (const char**)calloc(r->count, sizeof(*r->files));
+   r->files = (char**)calloc(r->count, sizeof(*r->files));
    if (!r->files)
       return false;
    /* Every path has the same directory prefix. Sort the names alone. */

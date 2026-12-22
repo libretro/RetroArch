@@ -113,7 +113,7 @@ static ja_api_t          *ja_api_published;
  * the compiler hold each field's type against libjack's prototype.
  * The bytes are copied rather than cast, as dbus_runtime.c does. */
 #define JA_SYM(field, name) \
-   (void)sizeof(t->field = name); \
+   (void)sizeof(t->field == name); \
    if (!(sym = dylib_proc(t->lib, #name))) \
       goto fail; \
    memcpy(&t->field, &sym, sizeof(sym))
@@ -177,7 +177,7 @@ static ja_api_t *ja_api_load(void)
    JA_SYM(ringbuffer_get_write_vector, jack_ringbuffer_get_write_vector);
    JA_SYM(ringbuffer_write_advance,   jack_ringbuffer_write_advance);
 
-   (void)sizeof(t->port_get_latency_range = jack_port_get_latency_range);
+   (void)sizeof(t->port_get_latency_range == jack_port_get_latency_range);
    if ((sym = dylib_proc(t->lib, "jack_port_get_latency_range")))
       memcpy(&t->port_get_latency_range, &sym, sizeof(sym));
    return t;
@@ -789,14 +789,14 @@ static void *ja_init(const char *device,
    for (i = 0; i < parsed; i++)
       free(dest_ports[i]);
 
-   jd->jk->free(jports);
+   jd->jk->free((void*)jports);
    return jd;
 
 error:
    for (i = 0; i < parsed; i++)
       free(dest_ports[i]);
    if (jports)
-      jd->jk->free(jports);
+      jd->jk->free((void*)jports);
    /* The client, ring, condition and lock are made before the server
     * is asked for anything; a server that is not there leaves all four
     * to release. */
@@ -1089,7 +1089,7 @@ static void *ja_device_list_new(void *data)
    {
       for (i = 0; ports[i]; i++)
          audio_device_list_append(sl, ports[i], 0);
-      jk->free(ports);
+      jk->free((void*)ports);
    }
 
    jk->client_close(client);

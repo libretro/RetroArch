@@ -446,7 +446,7 @@ struct pix16_icon_list
 {
    char *stems;
    struct retro_array_size stems_size;
-   const char **sorted;
+   char **sorted;
    size_t count;
 };
 
@@ -4862,18 +4862,18 @@ static bool pix16_icon_append(struct pix16_icon_list *list, const char *name)
 
 static int pix16_icon_compare(const void *a, const void *b)
 {
-   return dir_list_compare_paths(*(const char *const*)a, *(const char *const*)b, false);
+   return dir_list_compare_paths(*(char *const*)a, *(char *const*)b, false);
 }
 
 /* Index only after the last append, when the stem buffer can no longer move. */
 static bool pix16_icon_index(struct pix16_icon_list *list)
 {
    size_t i;
-   const char *stem = list->stems;
+   char *stem = list->stems;
    if (!list->count)
       return true;
    if (list->count > SIZE_MAX / sizeof(*list->sorted) ||
-         !(list->sorted = (const char**)malloc(list->count * sizeof(*list->sorted))))
+         !(list->sorted = (char**)malloc(list->count * sizeof(*list->sorted))))
       return false;
    for (i = 0; i < list->count; i++)
    {
@@ -11087,8 +11087,8 @@ static bool pix16_wiz_walk_emit(void *ctx, const char *path, int type)
 
 static int pix16_wiz_walk_cmp(const void *a, const void *b)
 {
-   const char *x = *(const char *const*)a;
-   const char *y = *(const char *const*)b;
+   const char *x = *(char *const*)a;
+   const char *y = *(char *const*)b;
    if (x[-1] != y[-1])
       return y[-1] - x[-1];
    return dir_list_compare_paths(x, y, false);
@@ -11096,17 +11096,17 @@ static int pix16_wiz_walk_cmp(const void *a, const void *b)
 
 static bool pix16_wiz_walk_publish(pix16_wiz_t *w)
 {
-   const char **order;
+   char **order;
    size_t i, pos = w->walk_start, count = w->walk_count;
    if (!count)
       return true;
    if (count > SIZE_MAX / 4 / sizeof(*w->rows) - w->rows_size.count ||
          !RETRO_ARRAY_RESERVE(struct pix16_wiz_item, w->rows, w->rows_size, w->rows_size.count + count) ||
-         !(order = (const char**)malloc(count * sizeof(*order))))
+         !(order = (char**)malloc(count * sizeof(*order))))
       return false;
    for (i = 0; i < count; i++)
    {
-      const char *path = w->row_text + pos + 1;
+      char *path = w->row_text + pos + 1;
       order[i] = path;
       pos += strlen(path) + 2;
       if (path[-1] == RARCH_DIRECTORY)
