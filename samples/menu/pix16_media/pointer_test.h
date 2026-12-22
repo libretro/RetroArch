@@ -1577,6 +1577,21 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                w->open = true;
                w->step = PIX16_WIZ_BROWSE;
                w->top = w->sel = 0;
+               w->walk_start = RBUF_LEN(w->row_text);
+               w->walk_count = w->walk_files = 0;
+               w->browse_for = PIX16_BROWSE_GAME;
+               CHECK("wizard buffers pending paths",
+                     pix16_wiz_walk_emit(w, "/games/z.bin", RARCH_PLAIN_FILE)
+                     && pix16_wiz_walk_emit(w, "/games/Arcade", RARCH_DIRECTORY)
+                     && pix16_wiz_walk_emit(w, "/games/a.bin", RARCH_PLAIN_FILE)
+                     && !RBUF_LEN(w->rows));
+               CHECK("wizard publishes directories first with their full paths",
+                     pix16_wiz_walk_publish(w) && RBUF_LEN(w->rows) == 3
+                     && string_is_equal(w->row_text + w->rows[0].label, "Arcade/")
+                     && string_is_equal(w->row_text + w->rows[1].value, "/games/a.bin")
+                     && string_is_equal(w->row_text + w->rows[2].label, "z.bin"));
+               RBUF_CLEAR(w->rows);
+               RBUF_CLEAR(w->row_text);
                for (i = 0; i < 40; i++)
                   pix16_wiz_row(pix, "folder/", PIX16_WR_DIR, "folder");
                pix16_wiz_row(pix, "3 files", PIX16_WR_INFO, NULL);

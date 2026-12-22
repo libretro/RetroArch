@@ -1051,13 +1051,13 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
 
    /* Filtered flat walks never inspect a joined path. Keep just the
     * root and room for a separator across yields. */
-   dir_len = emit ? 0 : strlen(dir);
+   dir_len = emit && names_only ? 0 : strlen(dir);
    if (dir_len >= PATH_MAX_LENGTH)
       return NULL;
 
    /* Only deeper recursion needs a second allocation. */
    base = sizeof(*iter) + frames * sizeof(struct dir_list_iter_frame)
-         + (emit || names_only ? 0 : prefix_only ? dir_len + 2 : PATH_MAX_LENGTH);
+         + (names_only ? 0 : prefix_only ? dir_len + 2 : PATH_MAX_LENGTH);
    count = dir_list_filter_size(ext, &ext_bytes);
    if (ext_bytes > (size_t)-1 - base || count > (size_t)-1 - base - ext_bytes)
       return NULL;
@@ -1067,7 +1067,7 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
    iter->cap         = frames;
    iter->prefix_only = prefix_only;
    storage     = (char*)((struct dir_list_iter_frame*)(iter + 1) + frames);
-   if (!emit && !names_only)
+   if (!names_only)
    {
       iter->path = storage + ext_bytes + count;
       memcpy(iter->path, dir, dir_len + 1);
@@ -1145,6 +1145,14 @@ dir_list_iter_t *dir_list_iter_new_names(const char *dir, const char *ext,
 }
 
 dir_list_iter_t *dir_list_iter_new_sink(const char *dir, const char *ext,
+      bool include_dirs, bool include_hidden, bool include_compressed,
+      dir_list_emit_t emit, void *ctx)
+{
+   return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
+         include_compressed, false, NULL, emit, ctx, true);
+}
+
+dir_list_iter_t *dir_list_iter_new_path_sink(const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
       dir_list_emit_t emit, void *ctx)
 {
@@ -1442,7 +1450,7 @@ int dir_list_iter_step(dir_list_iter_t *iter,
                continue;
          }
       }
-      if (matched && path && !iter->collect_stat)
+      if (matched && path && iter->list && !iter->collect_stat)
       {
          bool add_slash = dir_len && path[dir_len - 1] != '/'
                && path[dir_len - 1] != '\\';
@@ -1451,8 +1459,8 @@ int dir_list_iter_step(dir_list_iter_t *iter,
          continue;
       }
 
-      /* A flat sink consumes the dirent name before the next read.
-       * Only full-path lists need the mutable prefix buffer. */
+      /* Name sinks borrow the dirent. Full-path sinks and lists use
+       * the mutable prefix buffer. */
       candidate = name;
       _len = dir_len;
       if (path)

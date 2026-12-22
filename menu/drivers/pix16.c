@@ -461,7 +461,7 @@ typedef struct
    struct pix16_wiz_item *rows;
    char *row_text;
    dir_list_iter_t *walk;     /* folder being read, a slice per frame */
-   struct string_list *walk_list;
+   size_t walk_start, walk_count, walk_files;
    size_t sel, top;
    int hist[PIX16_WIZ_HIST];          /* steps to go back to */
    int hist_n;
@@ -11044,15 +11044,85 @@ static void pix16_wiz_walk_stop(pix16_t *pix)
          || (pix->press_active && pix->press_kind == PIX16_HIT_WIZARD))
       pix16_cancel_press(pix);
    dir_list_iter_free(pix->wiz.walk);
-   if (pix->wiz.walk_list)
-      string_list_free(pix->wiz.walk_list);
-   pix->wiz.walk      = NULL;
-   pix->wiz.walk_list = NULL;
+   pix->wiz.walk = NULL;
 }
 
 static bool pix16_wiz_walk_budget(void *userdata)
 {
    return cpu_features_get_time_usec() < *(const retro_time_t*)userdata;
+}
+
+/* Append the path directly to its final storage. A type byte precedes it
+ * for sorting. Only directory labels need separate text (the trailing /). */
+static bool pix16_wiz_walk_emit(void *ctx, const char *path, int type)
+{
+   pix16_wiz_t *w = (pix16_wiz_t*)ctx;
+   size_t start, bytes, extra = 0;
+   char label[NAME_MAX_LENGTH + 2];
+   if (type != RARCH_DIRECTORY && w->browse_for == PIX16_BROWSE_DIR)
+   {
+      w->walk_files++;
+      return true;
+   }
+   if (type == RARCH_DIRECTORY)
+   {
+      snprintf(label, sizeof(label), "%s/", path_basename(path));
+      extra = strlen(label) + 1;
+   }
+   start = RBUF_LEN(w->row_text);
+   bytes = strlen(path) + 2;
+   if (bytes + extra > MIN(SIZE_MAX / 4, UINT32_MAX) - start ||
+         RBUF_RESIZE(w->row_text, start + bytes + extra) != start + bytes + extra)
+      return false;
+   w->row_text[start] = (char)type;
+   memcpy(w->row_text + start + 1, path, bytes - 1);
+   if (extra)
+      memcpy(w->row_text + start + bytes, label, extra);
+   w->walk_count++;
+   return true;
+}
+
+static int pix16_wiz_walk_cmp(const void *a, const void *b)
+{
+   const char *x = *(const char *const*)a;
+   const char *y = *(const char *const*)b;
+   if (x[-1] != y[-1])
+      return y[-1] - x[-1];
+   return dir_list_compare_paths(x, y, false);
+}
+
+static bool pix16_wiz_walk_publish(pix16_wiz_t *w)
+{
+   const char **order;
+   size_t i, pos = w->walk_start, count = w->walk_count;
+   if (!count)
+      return true;
+   if (count > SIZE_MAX / 4 / sizeof(*w->rows) - RBUF_LEN(w->rows) ||
+         !RBUF_TRYFIT(w->rows, RBUF_LEN(w->rows) + count) ||
+         !(order = (const char**)malloc(count * sizeof(*order))))
+      return false;
+   for (i = 0; i < count; i++)
+   {
+      const char *path = w->row_text + pos + 1;
+      order[i] = path;
+      pos += strlen(path) + 2;
+      if (path[-1] == RARCH_DIRECTORY)
+         pos += strlen(w->row_text + pos) + 1;
+   }
+   qsort(order, count, sizeof(*order), pix16_wiz_walk_cmp);
+   for (i = 0; i < count; i++)
+   {
+      struct pix16_wiz_item row;
+      const char *path = order[i];
+      bool dir = path[-1] == RARCH_DIRECTORY;
+      const char *label = dir ? path + strlen(path) + 1 : path_basename(path);
+      row.kind  = dir ? PIX16_WR_DIR : PIX16_WR_FILE;
+      row.label = (uint32_t)(label - w->row_text);
+      row.value = (uint32_t)(path - w->row_text);
+      RBUF_PUSH(w->rows, row);
+   }
+   free(order);
+   return true;
 }
 
 /* Reads the folder a slice per frame; when it is all read, its folders
@@ -11061,7 +11131,6 @@ static void pix16_wiz_walk_poll(pix16_t *pix)
 {
    pix16_wiz_t *w     = &pix->wiz;
    retro_time_t until = cpu_features_get_time_usec() + 2000;
-   size_t i, files = 0;
    int ret;
 
    if (!w->walk)
@@ -11072,37 +11141,16 @@ static void pix16_wiz_walk_poll(pix16_t *pix)
    w->walk = NULL;
    /* drop the READING row */
    if (RBUF_LEN(w->rows) && w->rows[RBUF_LEN(w->rows) - 1].kind == PIX16_WR_INFO)
-   {
-      struct pix16_wiz_item reading = RBUF_POP(w->rows);
-      RBUF_RESIZE(w->row_text, reading.label);
-   }
-   if (ret > 0 && w->walk_list)
-   {
-      dir_list_sort(w->walk_list, true);
-      for (i = 0; i < w->walk_list->size; i++)
-      {
-         const char *p = w->walk_list->elems[i].data;
-         char label[NAME_MAX_LENGTH + 2];
-         if (w->walk_list->elems[i].attr.i == RARCH_DIRECTORY)
-         {
-            snprintf(label, sizeof(label), "%s/", path_basename(p));
-            pix16_wiz_row(pix, label, PIX16_WR_DIR, p);
-         }
-         else if (w->browse_for == PIX16_BROWSE_DIR)
-            files++;
-         else
-            pix16_wiz_row(pix, path_basename(p), PIX16_WR_FILE, p);
-      }
-   }
-   if (files)
+      (void)RBUF_POP(w->rows);
+   if (ret < 0 || !pix16_wiz_walk_publish(w))
+      RBUF_RESIZE(w->row_text, w->walk_start);
+   else if (w->walk_files)
    {
       char note[64];
       snprintf(note, sizeof(note), pix16_msg(MSG_PIX16_WIZ_FILES),
-            (unsigned)files);
+            (unsigned)w->walk_files);
       pix16_wiz_row(pix, note, PIX16_WR_INFO, NULL);
    }
-   string_list_free(w->walk_list);
-   w->walk_list = NULL;
    if (*w->hint)
    {
       w->sel     = pix16_wiz_find(pix, PIX16_WR_DIR, w->hint, w->sel);
@@ -11298,12 +11346,17 @@ static bool pix16_wiz_build(pix16_t *pix)
             }
             else if (w->browse_for == PIX16_BROWSE_DAT)
                filter = "dat|xml";
-            if (     (w->walk_list = string_list_new())
-                  && (w->walk = dir_list_iter_new(w->dir, filter, true,
-                        settings && settings->bools.show_hidden_files,
-                        false, false, w->walk_list)))
+            w->walk = dir_list_iter_new_path_sink(w->dir, filter, true,
+                  settings && settings->bools.show_hidden_files, false,
+                  pix16_wiz_walk_emit, w);
+            if (w->walk)
+            {
                pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_READING),
                      PIX16_WR_INFO, NULL);
+               w->walk_start = RBUF_LEN(w->row_text);
+               w->walk_count = 0;
+               w->walk_files = 0;
+            }
             else
                pix16_wiz_walk_stop(pix);
          }
