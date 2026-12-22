@@ -15,6 +15,7 @@
  */
 
 #include <stdint.h>
+#include <time.h>
 #include <string.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -713,16 +714,31 @@ static size_t pulse_room(pa_t *pa)
 /* Parks until the room reaches want or the stream ends, bounded: a
  * server that has stopped consuming drains nothing, and the bound
  * hands the call back rather than holding the thread on it. */
-static bool pulse_park(pa_t *pa, size_t want, unsigned ms)
+static bool pulse_park(pa_t *pa, size_t want, int64_t *deadline)
 {
+   struct timespec ts;
+   int64_t now;
    int key = retro_eventcount_prepare_wait(&pa->room);
    if (pulse_room(pa) >= want || !PULSE_READY(pa))
    {
       retro_eventcount_cancel_wait(&pa->room);
       return true;
    }
-   return retro_eventcount_commit_wait_timeout(&pa->room, key,
-         (int64_t)ms * 1000);
+   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+   {
+      retro_eventcount_cancel_wait(&pa->room);
+      return false;
+   }
+   now = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+   if (!*deadline)
+      *deadline = now + PULSE_WRITE_WAIT_MS * 1000;
+   if (now >= *deadline)
+   {
+      retro_eventcount_cancel_wait(&pa->room);
+      return false;
+   }
+   return retro_eventcount_commit_wait_until(&pa->room, key, *deadline,
+         *deadline - now);
 }
 
 /* The server's thread drained the ring dry and is waiting on no
@@ -744,6 +760,7 @@ static void pulse_push(pa_t *pa, const void *s, size_t len)
 
 static ssize_t pulse_write(void *data, const void *s, size_t len)
 {
+   int64_t deadline = 0;
    size_t _len = 0;
    pa_t           *pa = (pa_t*)data;
    const uint8_t *buf = (const uint8_t*)s;
@@ -767,9 +784,9 @@ static ssize_t pulse_write(void *data, const void *s, size_t len)
          buf  += n;
          len  -= n;
          _len += n;
+         deadline = 0; /* Start a fresh stall budget after progress. */
       }
-      else if (pa->nonblock || !pulse_park(pa, pa->frame_bytes,
-               PULSE_WRITE_WAIT_MS))
+      else if (pa->nonblock || !pulse_park(pa, pa->frame_bytes, &deadline))
          break;
    }
 
@@ -942,6 +959,7 @@ static size_t pulse_frames_consumed(void *data)
  * stopped. */
 static size_t pulse_wait_writable(void *data, size_t len)
 {
+   int64_t deadline = 0;
    size_t _len   = 0;
    pa_t *pa      = (pa_t*)data;
    size_t minreq = retro_atomic_load_acquire_size(&pa->minreq);
@@ -965,7 +983,7 @@ static size_t pulse_wait_writable(void *data, size_t len)
          break;
       /* The bound hands the pass back as no space coming from this
        * call. */
-      if (!pulse_park(pa, len, PULSE_WRITE_WAIT_MS))
+      if (!pulse_park(pa, len, &deadline))
       {
          _len = 0;
          break;
