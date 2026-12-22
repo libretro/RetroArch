@@ -33,8 +33,6 @@
 
 RETRO_BEGIN_DECLS
 
-struct string_list;
-
 typedef struct camera_driver
 {
    /* FIXME: params for initialization - queries for resolution,

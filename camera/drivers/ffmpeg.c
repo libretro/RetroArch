@@ -26,7 +26,6 @@
 #include <rthreads/retro_eventcount.h>
 #include <retro_atomic.h>
 #include <queues/retro_triple_buffer.h>
-#include <lists/string_list.h>
 #include <string/stdstring.h>
 
 #ifdef __cplusplus
