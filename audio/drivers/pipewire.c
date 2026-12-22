@@ -831,6 +831,8 @@ static void *pwire_init(const char *device, unsigned rate,
    if (!pipewire_core_init(&audio->pw, "audio_driver", &pwire_registry_events))
       goto error;
 
+   audio->pw->reinit_request = &audio_state_get_ptr()->reinit_request;
+
    /* unlock, run the loop and wait, this will trigger the callbacks */
    if (!pipewire_core_wait_resync(audio->pw))
       goto unlock_error;

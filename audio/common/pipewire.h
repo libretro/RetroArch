@@ -23,6 +23,8 @@
 #include <spa/utils/ringbuffer.h>
 #include <pipewire/pipewire.h>
 
+#include <retro_atomic.h>
+
 #include "../device_list.h"
 
 
@@ -55,6 +57,8 @@ typedef struct pipewire_core
     * stopping from inside it cannot join it and leaves it a zombie -
     * so this is how the error reaches the waits and the owner. */
    bool error;
+   /* Raised when the daemon goes away; NULL where nobody reopens. */
+   retro_atomic_int_t *reinit_request;
 } pipewire_core_t;
 
 bool pipewire_core_init(pipewire_core_t **pw, const char *loop_name, const struct pw_registry_events *events);
