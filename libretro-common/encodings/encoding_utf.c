@@ -1025,11 +1025,18 @@ wchar_t *utf8_to_utf16_string_alloc(const char *str)
     * (only reachable from invalid input) become U+FFFD on the
     * 16-bit path. */
    {
-      size_t    n8 = strlen(str);
-      uint32_t *u32 = (uint32_t*)malloc(n8 * sizeof(uint32_t));
+      uint32_t scratch[128];
+      uint32_t *u32 = scratch;
+      size_t n8 = strlen(str);
 
-      if (!u32)
-         return NULL;
+      /* At most one decoded scalar per input byte. */
+      if (n8 > sizeof(scratch) / sizeof(scratch[0]))
+      {
+         if (n8 > (size_t)-1 / sizeof(*u32))
+            return NULL;
+         if (!(u32 = (uint32_t*)malloc(n8 * sizeof(*u32))))
+            return NULL;
+      }
 
       {
          size_t n32 = utf8_conv_utf32(u32, n8, str, n8);
@@ -1069,7 +1076,8 @@ wchar_t *utf8_to_utf16_string_alloc(const char *str)
          }
       }
 
-      free(u32);
+      if (u32 != scratch)
+         free(u32);
    }
 #endif
 
