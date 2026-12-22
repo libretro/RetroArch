@@ -5224,8 +5224,8 @@ static void audio_driver_extra_merge_s16(audio_driver_state_t *audio_st,
  * path means to lose that; the pitch-preserving stream is continuous, and
  * its first output after a press meets the ring the 1x blocking writes
  * left full. Wait for the room instead: the ring frees it within a period.
- * Never for the menu, whose clocked feed would owe the wait on its next
- * frame and stay held to it. */
+ * Never for the menu's own feed, which is clocked: it would owe the wait
+ * on its next frame and stay held to it. */
 static ssize_t audio_driver_dev_write(audio_driver_state_t *audio_st,
       const audio_driver_t *audio, const void *buf, size_t bytes,
       bool wait_room)
@@ -5240,7 +5240,7 @@ static ssize_t audio_driver_dev_write(audio_driver_state_t *audio_st,
          && !audio_st->transport_lpf_only
          && audio->set_nonblock_state
          && (retro_atomic_load_acquire_int(&audio_st->runloop_snapshot)
-            & (AUDIO_SNAP_FASTMOTION | AUDIO_SNAP_MENU_ALIVE))
+            & (AUDIO_SNAP_FASTMOTION | AUDIO_SNAP_MENU_FEEDS))
                == AUDIO_SNAP_FASTMOTION)
    {
       ssize_t rest;
@@ -9869,13 +9869,17 @@ void audio_driver_publish_runloop(void)
    v |= AUDIO_SNAP_ALLOW_PAUSE;
 #endif
 #endif
-#if defined(HAVE_MENU) && defined(HAVE_THREADS)
-   if (audio_driver_st.pipe_threaded && audio_driver_st.menu_source_enabled
-         && !(AUDIO_FLAGS_GET(&audio_driver_st) & AUDIO_FLAG_SUSPENDED)
-         && (!(rf & RUNLOOP_FLAG_CORE_RUNNING)
+#ifdef HAVE_MENU
+   if (     !(rf & RUNLOOP_FLAG_CORE_RUNNING)
          || ((v & AUDIO_SNAP_MENU_ALIVE)
             && ((rf & RUNLOOP_FLAG_PAUSED)
-               || ((v & AUDIO_SNAP_MENU_PAUSES) && (v & AUDIO_SNAP_ALLOW_PAUSE))))))
+               || ((v & AUDIO_SNAP_MENU_PAUSES) && (v & AUDIO_SNAP_ALLOW_PAUSE)))))
+      v |= AUDIO_SNAP_MENU_FEEDS;
+#endif
+#if defined(HAVE_MENU) && defined(HAVE_THREADS)
+   if (     (v & AUDIO_SNAP_MENU_FEEDS)
+         && audio_driver_st.pipe_threaded && audio_driver_st.menu_source_enabled
+         && !(AUDIO_FLAGS_GET(&audio_driver_st) & AUDIO_FLAG_SUSPENDED))
    {
       if (!(retro_atomic_load_relaxed_int(&audio_driver_st.runloop_snapshot) & AUDIO_SNAP_MENU_SOURCE))
          retro_atomic_store_release_size(&audio_driver_st.pipe_menu_to,

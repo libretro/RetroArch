@@ -1518,7 +1518,9 @@ enum audio_runloop_snapshot_bits
     * audio_driver_compute_rate_adjust() */
    AUDIO_SNAP_AUDIO_PACED   = (1 << 13),
    AUDIO_SNAP_WRITER_HELD   = (1 << 14),
-   AUDIO_SNAP_MENU_SOURCE   = (1 << 15)
+   AUDIO_SNAP_MENU_SOURCE   = (1 << 15),
+   /* No core runs: what reaches the device is the menu's feed */
+   AUDIO_SNAP_MENU_FEEDS    = (1 << 16)
 };
 
 /**

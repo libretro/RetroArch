@@ -184,9 +184,11 @@ static void test_inline_stretch(settings_t *settings)
    dev_writes                          = dev_would_block = 0;
    st->callback.callback               = NULL;
    settings->bools.audio_time_stretch  = true;
+   settings->bools.menu_pause_libretro = true;
    if (!audio_driver_init_internal(settings, false))
       abort();
    audio_driver_set_nonblock_state(true);
+   runloop_state_get_ptr()->flags     |= RUNLOOP_FLAG_CORE_RUNNING;
 
    printf("menu silence at display rate with pitch-preserving speed changes:\n");
    /* Behind the menu no core frame publishes the flags; the feed has to. */
@@ -212,7 +214,14 @@ static void test_inline_stretch(settings_t *settings)
    expect("the menu opened over fast-forward does not",
          dev_would_block == 0);
 
+   settings->bools.menu_pause_libretro = false;
+   dev_fill = dev_capacity;
+   menu_frame(70000);
+   expect("a core fast-forwarding behind the menu waits for room",
+         dev_would_block > 0);
+
    menu_state_get_ptr()->flags        &= ~MENU_ST_FLAG_ALIVE;
+   runloop_state_get_ptr()->flags     &= ~RUNLOOP_FLAG_CORE_RUNNING;
    runloop_state_get_ptr()->flags     &= ~RUNLOOP_FLAG_FASTMOTION;
    audio_driver_deinit();
 
