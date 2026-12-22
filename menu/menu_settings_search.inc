@@ -222,6 +222,17 @@ static bool settings_search_match(settings_search_query_t *query,
    return true;
 }
 
+/* A scan borrows canonical rows until the search returns. Match the
+ * enum lookup's description check and refresh the value on each use. */
+static bool settings_search_read(rarch_setting_t *setting)
+{
+   if (!setting->short_description || !*setting->short_description)
+      return false;
+   if (setting->actions->read)
+      setting->actions->read(setting);
+   return true;
+}
+
 unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
       const menu_search_terms_t *terms)
 {
@@ -229,40 +240,43 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
     * breadcrumb needs a text buffer. Each page is visited at most once. */
    struct search_page
    {
-      size_t parent;
-      enum msg_hash_enums link;
+      rarch_setting_t *group;
+      unsigned parent;
       enum menu_displaylist_ctl_state screen;
    } queue[ARRAY_SIZE(settings_pages) + MAX_USERS + 1];
    bool seen[ARRAY_SIZE(settings_pages)] = {false};
-   size_t head = 0, tail = 1;
+   unsigned head = 0, tail = 1;
    settings_search_query_t query;
    settings_scan.userdata_free = settings_search_release_borrow;
    settings_search_prepare(&query, terms);
    queue[0].screen = DISPLAYLIST_SETTINGS_ALL;
-   queue[0].link   = MENU_ENUM_LABEL_SETTINGS;
+   queue[0].group  = NULL;
    while (head < tail && !settings->bools.kiosk_mode_enable)
    {
-      size_t i, page = head++;
+      unsigned page = head++, ancestor;
+      size_t i, used = 0;
       char section[MENU_LABEL_MAX_LENGTH] = {0};
-      size_t path[ARRAY_SIZE(settings_pages) + 1];
+      unsigned path[ARRAY_SIZE(settings_pages) + 1];
       size_t depth = 0;
-      for (i = page; i; i = queue[i].parent)
-         path[depth++] = i;
+      for (ancestor = page; ancestor; ancestor = queue[ancestor].parent)
+         path[depth++] = ancestor;
       while (depth)
       {
-         rarch_setting_t *group = menu_setting_find_enum(queue[path[--depth]].link);
-         if (group && group->short_description)
+         rarch_setting_t *group = queue[path[--depth]].group;
+         if (settings_search_read(group) && group->short_description
+               && used < sizeof(section) - 1)
          {
-            if (*section)
-               strlcat(section, " / ", sizeof(section));
-            strlcat(section, group->short_description, sizeof(section));
+            if (used)
+               used += strlcpy_lit(section + used, " / ", sizeof(section) - used);
+            if (used < sizeof(section) - 1)
+               used += strlcpy(section + used, group->short_description, sizeof(section) - used);
          }
       }
       if (queue[page].screen == DISPLAYLIST_USER_BINDS_LIST)
       {
          /* Same named group and row types as the Port N Controls page. */
          MENU_DISPLAYLIST_PARSE_SETTINGS(&settings_scan,
-               msg_hash_to_str(queue[page].link), PARSE_NONE, false,
+               msg_hash_to_str(queue[page].group->enum_idx), PARSE_NONE, false,
                MENU_SETTINGS_INPUT_BEGIN);
       }
       else
@@ -277,10 +291,8 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
          rarch_setting_t *setting = (rarch_setting_t*)settings_scan.list[i].userdata;
          if (setting)
          {
-            if (!setting->short_description || !*setting->short_description)
+            if (!settings_search_read(setting))
                continue;
-            if (setting->actions->read)
-               setting->actions->read(setting);
          }
          else
             setting = id == MSG_UNKNOWN
@@ -296,7 +308,7 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
                   && tail < ARRAY_SIZE(queue))
             {
                queue[tail].parent = page;
-               queue[tail].link = id;
+               queue[tail].group = setting;
                queue[tail++].screen = DISPLAYLIST_USER_BINDS_LIST;
                continue;
             }
@@ -305,7 +317,7 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
                {
                   seen[j] = true;
                   queue[tail].parent = page;
-                  queue[tail].link = id;
+                  queue[tail].group = setting;
                   queue[tail++].screen = settings_pages[j].screen;
                   break;
                }
