@@ -51,12 +51,15 @@ MistResult mist_steam_apps_get_dlc_download_progress(AppId app_id,
 const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return ""; }
 
 static retro_atomic_int_t installed_msgs;
+static retro_atomic_int_t valid_message;
 void runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration, bool flush, char *title,
       enum message_queue_icon icon, enum message_queue_category category)
 {
-   (void)msg; (void)len; (void)prio; (void)duration; (void)flush;
+   (void)prio; (void)duration; (void)flush;
    (void)title; (void)icon; (void)category;
+   retro_atomic_store_release_int(&valid_message,
+         len == 127 && strlen(msg) == len && strspn(msg, "X") == len);
    retro_atomic_fetch_add_int(&installed_msgs, 1);
 }
 
@@ -83,10 +86,14 @@ static void lane_progress_polled_parked(void)
    unsigned           had = failures;
    retro_time_t       start;
    int                n;
+   char               name[192];
 
    retro_atomic_store_release_int(&asks, 0);
    retro_atomic_store_release_int(&complete, 0);
-   task_push_steam_core_dlc_install(1234, "Lane Core");
+   memset(name, 'X', sizeof(name) - 1);
+   name[sizeof(name) - 1] = '\0';
+   task_push_steam_core_dlc_install(1234, name);
+   memset(name, 0, sizeof(name));
 
    start = cpu_features_get_time_usec();
    while (cpu_features_get_time_usec() - start < 600000)
@@ -112,6 +119,9 @@ static void lane_progress_polled_parked(void)
    CHECK(retro_atomic_load_acquire_int(&installed_msgs) == 1,
          "the install was reported %d times",
          retro_atomic_load_acquire_int(&installed_msgs));
+
+   CHECK(retro_atomic_load_acquire_int(&valid_message),
+         "completion should report the original name and its truncated length");
 
    if (failures == had)
       fprintf(stderr, "[pass] progress asked at a progress bar's rate: %d asks\n", n);

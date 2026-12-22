@@ -74,7 +74,6 @@ static void task_bluetooth_scan_handler(retro_task_t *task)
 
    driver_bluetooth_scan_end(scan->hold);
    driver_bluetooth_scan_release(scan->hold);
-   free(scan);
    task->state = NULL;
 
    task_set_progress(task, 100);
@@ -92,30 +91,21 @@ static bool task_bluetooth_scan_finder(retro_task_t *task, void *user_data)
 
 bool task_push_bluetooth_scan(retro_task_callback_t cb)
 {
-   retro_task_t   *task = task_init();
+   retro_task_t *task;
    task_bluetooth_scan_t *scan;
    task_finder_data_t find;
 
-   if (!task)
-      return false;
    /* One scan at a time, among scans only: as a blocking task a scan,
     * up to BLUETOOTH_SCAN_WINDOW_US long, turned away every state save
     * and load pushed while it ran - Load State did nothing. */
    find.func     = task_bluetooth_scan_finder;
    find.userdata = NULL;
-   if (task_queue_find(&find))
-   {
-      free(task);
+   if (task_queue_find(&find) || !(task = task_init_with_state(sizeof(*scan))))
       return false;
-   }
-   if (!(scan = (task_bluetooth_scan_t*)calloc(1, sizeof(*scan))))
-   {
-      free(task);
-      return false;
-   }
+   scan = (task_bluetooth_scan_t*)task->state;
+   scan->begun = false;
 
    task->type           = TASK_TYPE_NONE;
-   task->state          = scan;
    task->handler        = task_bluetooth_scan_handler;
    task->callback       = cb;
    task->title          = strdup(msg_hash_to_str(
@@ -128,7 +118,6 @@ bool task_push_bluetooth_scan(retro_task_callback_t cb)
       return true;
 
    driver_bluetooth_scan_release(scan->hold);
-   free(scan);
    task_free_title(task);
    free(task);
    return false;

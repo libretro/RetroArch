@@ -25,7 +25,6 @@
 typedef struct steam_core_dlc_install_state
 {
    AppId app_id;
-   char *name;
    bool has_downloaded;
 } steam_core_dlc_install_state_t;
 
@@ -41,10 +40,8 @@ static void task_steam_core_dlc_install_handler(retro_task_t *task)
    bool cancelled                        = false;
 
    if (!task)
-      goto task_finished;
-
-   if (!(state = (steam_core_dlc_install_state_t*)task->state))
-      goto task_finished;
+      return;
+   state = (steam_core_dlc_install_state_t*)task->state;
 
    flg = task_get_flags(task);
 
@@ -82,69 +79,42 @@ static void task_steam_core_dlc_install_handler(retro_task_t *task)
    task_queue_park(task, STEAM_DLC_PROGRESS_PARK_USEC);
    return;
 task_finished:
-   if (task)
-      task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 
    /* If finished successfully; a cancelled install did not finish */
    if (MIST_IS_SUCCESS(result) && !cancelled)
    {
       char msg[128];
-      size_t _len = strlcpy(msg, msg_hash_to_str(MSG_CORE_INSTALLED),
-            sizeof(msg));
-      _len += strlcpy(msg       + _len,
-            state->name,
-            sizeof(msg) - _len);
+      strlcpy(msg, msg_hash_to_str(MSG_CORE_INSTALLED), sizeof(msg));
+      strlcat(msg, (const char*)(state + 1), sizeof(msg));
 
-      runloop_msg_queue_push(msg, _len, 1, 180, true, NULL,
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
    }
 
-   /* Cleanup */
-   if (state)
-   {
-      free(state->name);
-      free(state);
-   }
 }
 
 void task_push_steam_core_dlc_install(
       AppId app_id,
       const char *name)
 {
-   size_t _len;
+   size_t name_size = strlen(name) + 1;
    char task_title[128];
+   retro_task_t *task;
+   steam_core_dlc_install_state_t *state;
 
-   retro_task_t                  *task   = task_init();
-   steam_core_dlc_install_state_t* state = (steam_core_dlc_install_state_t*)calloc(1,
-         sizeof(steam_core_dlc_install_state_t));
-
-   /* NULL-check both allocations: the state->app_id / state->name
-    * writes below NULL-deref on calloc failure, and task->handler
-    * / task->state writes NULL-deref on task_init failure.  On OOM
-    * free the one that succeeded (free(NULL) is a no-op) and
-    * return silently; the caller is menu Steam-DLC action which
-    * has no task-return channel - the DLC simply won't install,
-    * which is the same observable behaviour as the task running
-    * and failing. */
-   if (!task || !state)
-   {
-      free(task);
-      free(state);
+   if (name_size > (size_t)-1 - sizeof(*state)
+         || !(task = task_init_with_state(sizeof(*state) + name_size)))
       return;
-   }
-
+   state                 = (steam_core_dlc_install_state_t*)task->state;
    state->app_id         = app_id;
-   state->name           = strdup(name);
    state->has_downloaded = false;
+   memcpy(state + 1, name, name_size);
 
-   _len = strlcpy(task_title, msg_hash_to_str(MSG_CORE_STEAM_INSTALLING),
-         sizeof(task_title));
-   strlcpy(task_title       + _len,
-         name,
-         sizeof(task_title) - _len);
+   strlcpy(task_title, msg_hash_to_str(MSG_CORE_STEAM_INSTALLING), sizeof(task_title));
+   strlcat(task_title, name, sizeof(task_title));
 
    task->handler  = task_steam_core_dlc_install_handler;
-   task->state    = state;
    task->title    = strdup(task_title);
    task->progress = 0;
    task->callback = NULL;

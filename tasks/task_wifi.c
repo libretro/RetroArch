@@ -27,7 +27,7 @@
 #define FUNC_PUSH_TASK(funcname, handlerfunc, message) \
    bool funcname(retro_task_callback_t cb) \
    { \
-      retro_task_t *task = task_wifi_new(handlerfunc, cb); \
+      retro_task_t *task = task_wifi_new(handlerfunc, cb, 0); \
       if (!task) \
          return false; \
       task->title = strdup(msg_hash_to_str(message)); \
@@ -132,12 +132,7 @@ static void task_wifi_done(retro_task_t *task, void *task_data,
    if (cb)
       cb(task, task_data, user_data, error);
 
-   /* Connect owns the network copy through the caller's callback. */
-   if (user_data)
-   {
-      task->user_data = NULL;
-      free(user_data);
-   }
+   task->user_data = NULL;
 
    /* A callback with no backlog may already have started another task. */
    if (!wifi_task_live && wifi_tasks_held_count)
@@ -152,7 +147,7 @@ static void task_wifi_done(retro_task_t *task, void *task_data,
 }
 
 static retro_task_t *task_wifi_new(retro_task_handler_t handler,
-      retro_task_callback_t cb)
+      retro_task_callback_t cb, size_t data_size)
 {
    retro_task_t *task;
    unsigned i;
@@ -167,8 +162,10 @@ static retro_task_t *task_wifi_new(retro_task_handler_t handler,
          if (wifi_tasks_held[i]->handler == task_wifi_scan_handler)
             return NULL;
    }
-   if (!(task = task_init()))
+   if (!(task = task_init_with_state(data_size)))
       return NULL;
+   task->user_data = task->state;
+   task->state     = NULL;
    task->handler  = handler;
    task->callback = cb;
    return task;
@@ -185,15 +182,10 @@ static void task_wifi_push(retro_task_t *task)
 bool task_push_wifi_connect(retro_task_callback_t cb, void *netptr)
 {
    char msg[128];
-   retro_task_t *task = task_wifi_new(task_wifi_connect_handler, cb);
    wifi_network_info_t *netinfo = (wifi_network_info_t*)netptr;
+   retro_task_t *task = task_wifi_new(task_wifi_connect_handler, cb, sizeof(*netinfo));
    if (!task)
       return false;
-   if (!(task->user_data = malloc(sizeof(*netinfo))))
-   {
-      free(task);
-      return false;
-   }
    memcpy(task->user_data, netinfo, sizeof(*netinfo));
    snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_WIFI_CONNECTING_TO), netinfo->ssid);
    task->title = strdup(msg);
