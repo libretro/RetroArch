@@ -44,6 +44,7 @@ typedef struct _sdl2_joypad
    unsigned num_buttons;
    unsigned num_hats;
    unsigned num_balls;
+   uint16_t rumble[2];
    uint8_t touch_fingers; /* the first touchpad's, at most two */
 } sdl2_joypad_t;
 
@@ -539,61 +540,62 @@ static void sdl2_joypad_poll(void)
 
 static bool sdl2_joypad_set_rumble(unsigned pad, enum retro_rumble_effect effect, uint16_t strength)
 {
-   SDL_HapticEffect efx;
-   sdl2_joypad_t *joypad = (sdl2_joypad_t*)&sdl2_pads[pad];
+   sdl2_joypad_t *joypad;
+   uint16_t low, high;
 
+   if (pad >= MAX_USERS || (effect != RETRO_RUMBLE_STRONG
+         && effect != RETRO_RUMBLE_WEAK))
+      return false;
+   joypad = &sdl2_pads[pad];
    if (!joypad->joypad)
       return false;
 
-   efx.leftright.type            = SDL_HAPTIC_LEFTRIGHT;
-   efx.leftright.length          = 5000;
-   efx.leftright.large_magnitude = 0;
-   efx.leftright.small_magnitude = 0;
-
-   switch (effect)
-   {
-      case RETRO_RUMBLE_STRONG:
-         efx.leftright.large_magnitude = strength;
-         break;
-      case RETRO_RUMBLE_WEAK:
-         efx.leftright.small_magnitude = strength;
-         break;
-      default:
-         return false;
-   }
+   /* SDL takes both motors together, libretro sets one at a time. */
+   low  = effect == RETRO_RUMBLE_STRONG ? strength : joypad->rumble[RETRO_RUMBLE_STRONG];
+   high = effect == RETRO_RUMBLE_WEAK   ? strength : joypad->rumble[RETRO_RUMBLE_WEAK];
 
 #if SDL_SUPPORTS_RUMBLE
    if (joypad->rumble_effect == -3)
    {
-      if (SDL_JoystickRumble(joypad->joypad, efx.leftright.large_magnitude, efx.leftright.small_magnitude, efx.leftright.length) == -1)
+      if (SDL_JoystickRumble(joypad->joypad, low, high, 5000) < 0)
       {
          RARCH_WARN("[SDL] Failed to rumble joypad %u: %s.\n",
                     pad, SDL_GetError());
          joypad->rumble_effect = -2;
          return false;
       }
+      joypad->rumble[effect] = strength;
+      return true;
    }
 #endif
 
-   if (!joypad->haptic)
+   if (!joypad->haptic || joypad->rumble_effect < -1)
       return false;
 
-   if (joypad->rumble_effect == -1)
+   /* Reuse the uploaded effect, but always restart its finite duration. */
+   if (joypad->rumble_effect == -1 || joypad->rumble[effect] != strength)
    {
-      joypad->rumble_effect = SDL_HapticNewEffect(joypad->haptic, &efx);
-      if (joypad->rumble_effect < 0)
-      {
-         RARCH_WARN("[SDL] Failed to create rumble effect for joypad %u: %s.\n",
-                    pad, SDL_GetError());
-         joypad->rumble_effect = -2;
-         return false;
-      }
-   }
-   else if (joypad->rumble_effect >= 0)
-      SDL_HapticUpdateEffect(joypad->haptic, joypad->rumble_effect, &efx);
+      SDL_HapticEffect efx;
+      efx.leftright.type            = SDL_HAPTIC_LEFTRIGHT;
+      efx.leftright.length          = 5000;
+      efx.leftright.large_magnitude = low;
+      efx.leftright.small_magnitude = high;
 
-   if (joypad->rumble_effect < 0)
-      return false;
+      if (joypad->rumble_effect == -1)
+      {
+         joypad->rumble_effect = SDL_HapticNewEffect(joypad->haptic, &efx);
+         if (joypad->rumble_effect < 0)
+         {
+            RARCH_WARN("[SDL] Failed to create rumble effect for joypad %u: %s.\n",
+                       pad, SDL_GetError());
+            joypad->rumble_effect = -2;
+            return false;
+         }
+      }
+      else if (SDL_HapticUpdateEffect(joypad->haptic, joypad->rumble_effect, &efx) < 0)
+         return false;
+      joypad->rumble[effect] = strength;
+   }
 
    if (SDL_HapticRunEffect(joypad->haptic, joypad->rumble_effect, 1) < 0)
    {
