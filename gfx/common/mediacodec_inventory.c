@@ -24,6 +24,7 @@ static int mediacodec_inventory_select_internal(JNIEnv *env, const char *mime,
       size_t capacity, const mediacodec_encoder_request_t *request)
 {
    jclass version, lists, infos, formats, caps;
+   jclass unsupported = NULL;
    jfieldID sdk;
    jmethodID construct, get_infos, is_encoder, is_alias, is_hw, is_sw, get_name,
          get_caps;
@@ -213,18 +214,27 @@ static int mediacodec_inventory_select_internal(JNIEnv *env, const char *mime,
       if ((*env)->ExceptionCheck(env))
       {
          jthrowable exception = (*env)->ExceptionOccurred(env);
-         jclass unsupported;
+         jclass type = unsupported;
          (*env)->ExceptionClear(env);
-         unsupported
-               = (*env)->FindClass(env, "java/lang/IllegalArgumentException");
-         MC_CHECK(unsupported);
+         if (!type)
+         {
+            type = (*env)->FindClass(env, "java/lang/IllegalArgumentException");
+            MC_CHECK(type);
+         }
          /* Android throws this for an unsupported MIME on an otherwise
           * valid codec. Do not convert allocation/vendor failures to BUSY. */
-         if (!exception || !(*env)->IsInstanceOf(env, exception, unsupported))
+         if (!exception || !(*env)->IsInstanceOf(env, exception, type))
             goto failed;
-         goto next;
+         if (unsupported)
+            goto next;
+         /* Keep the class in the outer frame for later MIME misses. */
+         unsupported = (jclass)(*env)->PopLocalFrame(env, type);
+         inner = 0;
+         MC_CHECK(unsupported);
+         continue;
       }
-      MC_CHECK(capability);
+      if (!capability)
+         goto failed;
       value = (*env)->CallBooleanMethod(env, capability, supports, format);
       if ((*env)->ExceptionCheck(env))
          goto failed;

@@ -21,8 +21,11 @@ public final class MediaCodecList
       MediaCodecInfo good =
           new MediaCodecInfo(name, encode, false, true, false);
       if (scenario == 4)
-         return new MediaCodecInfo[] {
-             new MediaCodecInfo("wrong.mime", false, false, true, false), good};
+      {
+         MediaCodecInfo wrong =
+             new MediaCodecInfo("wrong.mime", false, false, true, false);
+         return new MediaCodecInfo[] {wrong, wrong, wrong, good};
+      }
       return new MediaCodecInfo[] {
           new MediaCodecInfo("software", encode, false, false, true),
           new MediaCodecInfo("contradictory", encode, false, true, true),
