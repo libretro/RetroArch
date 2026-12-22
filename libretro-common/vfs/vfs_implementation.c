@@ -5199,6 +5199,7 @@ int retro_vfs_stat_identity_impl(const char *path,
    HANDLE h;
    DWORD err;
 #if !defined(LEGACY_WIN32)
+   wchar_t path_buf[VFS_WIDE_STACK];
    wchar_t *wpath;
 #endif
 #elif defined(VFS_OPEN_FSTAT)
@@ -5216,12 +5217,12 @@ int retro_vfs_stat_identity_impl(const char *path,
    h = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
          OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
 #else
-   if (!(wpath = utf8_to_utf16_string_alloc(path)))
+   if (!(wpath = vfs_wide(path, path_buf, VFS_WIDE_STACK)))
       return -1;
    h = CreateFileW(wpath, FILE_READ_ATTRIBUTES,
          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
          OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-   free(wpath);
+   vfs_wide_free(wpath, path_buf);
 #endif
    if (h == INVALID_HANDLE_VALUE)
    {
@@ -5541,6 +5542,7 @@ int retro_vfs_stat_volume_impl(const char *path, unsigned want,
    HANDLE h;
    DWORD err;
 #if !defined(LEGACY_WIN32)
+   wchar_t path_buf[VFS_WIDE_STACK];
    wchar_t *wpath;
 #endif
 #elif defined(VFS_VOLUME_MAGIC) || defined(VFS_VOLUME_NAME)
@@ -5560,12 +5562,12 @@ int retro_vfs_stat_volume_impl(const char *path, unsigned want,
    h = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
          OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
 #else
-   if (!(wpath = utf8_to_utf16_string_alloc(path)))
+   if (!(wpath = vfs_wide(path, path_buf, VFS_WIDE_STACK)))
       return -1;
    h = CreateFileW(wpath, FILE_READ_ATTRIBUTES,
          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
          OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-   free(wpath);
+   vfs_wide_free(wpath, path_buf);
 #endif
    if (h == INVALID_HANDLE_VALUE)
    {
@@ -6308,23 +6310,25 @@ int retro_vfs_rmdir_impl(const char *dir)
          ret  = _rmdir(dir);
       else
       {
-         wchar_t *dir_w = utf8_to_utf16_string_alloc(dir);
+         wchar_t path_buf[VFS_WIDE_STACK];
+         wchar_t *dir_w = vfs_wide(dir, path_buf, VFS_WIDE_STACK);
          if (dir_w)
          {
             ret = _wrmdir(dir_w);
-            free(dir_w);
+            vfs_wide_free(dir_w, path_buf);
          }
       }
 #elif defined(LEGACY_WIN32)
       int ret = _rmdir(dir);
 #else
       int ret        = -1;
-      wchar_t *dir_w = utf8_to_utf16_string_alloc(dir);
+      wchar_t path_buf[VFS_WIDE_STACK];
+      wchar_t *dir_w = vfs_wide(dir, path_buf, VFS_WIDE_STACK);
 
       if (dir_w)
       {
          ret = _wrmdir(dir_w);
-         free(dir_w);
+         vfs_wide_free(dir_w, path_buf);
       }
 #endif
 #elif defined(VITA)
@@ -6501,7 +6505,8 @@ int retro_vfs_set_readonly_impl(const char *path, int readonly)
 #endif
 #if !defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
       {
-         wchar_t *path_wide = utf8_to_utf16_string_alloc(path);
+         wchar_t path_buf[VFS_WIDE_STACK];
+         wchar_t *path_wide = vfs_wide(path, path_buf, VFS_WIDE_STACK);
          if (!path_wide)
             return -1;
          attrs = GetFileAttributesW(path_wide);
@@ -6513,7 +6518,7 @@ int retro_vfs_set_readonly_impl(const char *path, int readonly)
                attrs &= ~FILE_ATTRIBUTE_READONLY;
             ret = SetFileAttributesW(path_wide, attrs) ? 0 : -1;
          }
-         free(path_wide);
+         vfs_wide_free(path_wide, path_buf);
       }
 #endif
       return ret;
@@ -6584,13 +6589,14 @@ int retro_vfs_set_mtime_impl(const char *path, int64_t mtime)
 #endif
 #if !defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
       {
-         wchar_t *path_wide = utf8_to_utf16_string_alloc(path);
+         wchar_t path_buf[VFS_WIDE_STACK];
+         wchar_t *path_wide = vfs_wide(path, path_buf, VFS_WIDE_STACK);
          if (!path_wide)
             return -1;
          h = CreateFileW(path_wide, FILE_WRITE_ATTRIBUTES,
                FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
                FILE_FLAG_BACKUP_SEMANTICS, NULL);
-         free(path_wide);
+         vfs_wide_free(path_wide, path_buf);
       }
 #endif
       if (h == INVALID_HANDLE_VALUE)
@@ -8002,12 +8008,13 @@ bool retro_vfs_path_is_link_impl(const char *path)
       else
       {
          WIN32_FIND_DATAW fd;
-         wchar_t *path_wide = utf8_to_utf16_string_alloc(path);
+         wchar_t path_buf[VFS_WIDE_STACK];
+         wchar_t *path_wide = vfs_wide(path, path_buf, VFS_WIDE_STACK);
          if (path_wide)
          {
             if ((h = FindFirstFileW(path_wide, &fd)) != INVALID_HANDLE_VALUE)
                link = VFS_FIND_DATA_IS_LINK(&fd);
-            free(path_wide);
+            vfs_wide_free(path_wide, path_buf);
          }
       }
 #elif defined(LEGACY_WIN32)
@@ -8024,12 +8031,13 @@ bool retro_vfs_path_is_link_impl(const char *path)
 #else
       {
          WIN32_FIND_DATAW fd;
-         wchar_t *path_wide = utf8_to_utf16_string_alloc(path);
+         wchar_t path_buf[VFS_WIDE_STACK];
+         wchar_t *path_wide = vfs_wide(path, path_buf, VFS_WIDE_STACK);
          if (path_wide)
          {
             if ((h = FindFirstFileW(path_wide, &fd)) != INVALID_HANDLE_VALUE)
                link = VFS_FIND_DATA_IS_LINK(&fd);
-            free(path_wide);
+            vfs_wide_free(path_wide, path_buf);
          }
       }
 #endif
