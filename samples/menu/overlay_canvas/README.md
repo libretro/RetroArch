@@ -15,7 +15,7 @@ ratio. Drag the selection to move it or use its resize handle.
 ## Keyboard shortcuts
 
 Use Command on macOS and Ctrl elsewhere. Image tools apply to a single
-selection before saving.
+selection. Rotation and shape fitting also work on saved PNG artwork.
 
 | Shortcut | Action |
 | --- | --- |

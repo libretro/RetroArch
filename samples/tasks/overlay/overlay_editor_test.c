@@ -35,7 +35,15 @@ input_overlay_t *input_driver_editor_overlay(const char *path)
 }
 bool image_texture_load(struct texture_image *img, const char *path)
 {
-   return false;
+   if (!path_is_valid(path) || !strstr(path, "overlay-2x1-"))
+      return false;
+   img->width = 2;
+   img->height = 1;
+   img->pixels = (uint32_t*)calloc(2, sizeof(uint32_t));
+   if (!img->pixels)
+      return false;
+   img->pixels[0] = 0x80402010;
+   return true;
 }
 bool rpng_save_image_argb(const char *path, const uint32_t *data,
       unsigned width, unsigned height, unsigned pitch)
@@ -215,6 +223,11 @@ bool overlay_editor_test(const char *dir)
    for (ticks = 0; overlay_editor_loading() && ticks < 1000; ticks++)
       task_queue_check();
    REQUIRE(overlay_editor_open() && !strcmp(overlay_editor_source(), saved));
+   REQUIRE(overlay_editor_rotate(0));
+   REQUIRE(strstr(overlay_editor_art(0), "overlay-1x2-"));
+   REQUIRE(overlay_editor_undo() && strstr(overlay_editor_art(0), "overlay-2x1-"));
+   REQUIRE(!overlay_editor_trace(0));
+   REQUIRE(!overlay_editor_rotate(added));
    REQUIRE(!strcmp(overlay_editor_value(14, OVERLAY_EDIT_ANIM_TRIGGER, value, sizeof(value)), "press"));
    overlay_editor_close();
    pack.path = saved;

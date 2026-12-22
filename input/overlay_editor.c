@@ -1448,33 +1448,56 @@ fail:
    return false;
 }
 
+/* Borrow staged pixels or decode the saved image only for this command.
+ * Keep disk artwork out of the import budget and the save queue. */
+static const struct texture_image *editor_image_source(unsigned index,
+      struct texture_image *loaded)
+{
+   const char *name = overlay_editor_art(index);
+   struct editor_asset *a;
+   char path[PATH_MAX_LENGTH];
+   for (a = editor_assets; a; a = a->next)
+      if (!strcmp(a->name, name))
+         return &a->image;
+   if (!overlay_editor_image_path(index, path, sizeof(path))
+         || image_texture_get_type(path) != IMAGE_TYPE_PNG
+         || !image_texture_load(loaded, path) || !loaded->pixels
+         || !loaded->width || !loaded->height
+         || loaded->width > (16u * 1024 * 1024) / loaded->height)
+   {
+      image_texture_free(loaded);
+      return NULL;
+   }
+   return loaded;
+}
+
 /* Rotate the original pixels, never the scaled canvas preview. Keep the
  * input region intact when the artwork turns. */
 bool overlay_editor_rotate(unsigned index)
 {
-   struct editor_asset *a;
-   struct texture_image rotated = {0};
-   const char *name = overlay_editor_art(index);
+   struct texture_image loaded = {0}, rotated = {0};
+   const struct texture_image *source;
    unsigned x, y;
    float cx, cy, w, h, aspect = overlay_editor_aspect();
    bool ok;
    if (!overlay_editor_bounds(index, true, &cx, &cy, &w, &h)
          || !(aspect > 0) || w * aspect > 1 || h / aspect > 1)
       return false;
-   for (a = editor_assets; a; a = a->next)
-      if (!strcmp(a->name, name))
-         break;
-   if (!a)
+   if (!(source = editor_image_source(index, &loaded)))
       return false;
-   rotated.width  = a->image.height;
-   rotated.height = a->image.width;
+   rotated.width  = source->height;
+   rotated.height = source->width;
    rotated.pixels = (uint32_t*)malloc(rotated.width * rotated.height * sizeof(uint32_t));
    if (!rotated.pixels)
+   {
+      image_texture_free(&loaded);
       return false;
+   }
    for (y = 0; y < rotated.width; y++)
       for (x = 0; x < rotated.height; x++)
          rotated.pixels[(x + 1) * rotated.width - 1 - y] =
-               a->image.pixels[y * rotated.height + x];
+               source->pixels[y * rotated.height + x];
+   image_texture_free(&loaded);
    overlay_editor_begin_gesture();
    ok = overlay_editor_import(&rotated, 1, cx, cy, 1, 1, true, &index)
          && overlay_editor_resize(index, h / aspect, w * aspect);
@@ -1487,26 +1510,14 @@ bool overlay_editor_rotate(unsigned index)
 
 /* Compare the alpha mask against the actual procedural renderer on a
  * bounded grid. Reject multicolour art and poor fits before editing. */
-bool overlay_editor_trace(unsigned index)
+static bool editor_fit_shape(unsigned index, const struct texture_image *img)
 {
    static const char *const kinds[] = {"circle", "square", "rounded-rect"};
-   const char *name;
-   struct editor_asset *asset;
    struct overlay_v2_style style;
-   struct texture_image *img;
    char best[64], ref[64], key[64];
    unsigned i, j, total = 0, error, peak = 0;
    uint32_t ink = 0;
    uint8_t mask[32 * 32];
-   if (!editor_doc || editor_saving || index >= overlay_editor_count())
-      return false;
-   name = overlay_editor_art(index);
-   for (asset = editor_assets; asset; asset = asset->next)
-      if (!strcmp(name, asset->name))
-         break;
-   if (!asset)
-      return false;
-   img = &asset->image;
    for (i = 0; i < sizeof(mask); i++)
    {
       unsigned x = ((i % 32) * 2 + 1) * img->width / 64;
@@ -1553,6 +1564,18 @@ bool overlay_editor_trace(unsigned index)
    editor_start_change();
    editor_key(key, sizeof(key), index, "_overlay");
    return editor_set(key, best);
+}
+
+bool overlay_editor_trace(unsigned index)
+{
+   struct texture_image loaded = {0};
+   const struct texture_image *source = editor_image_source(index, &loaded);
+   bool ok;
+   if (!source)
+      return false;
+   ok = editor_fit_shape(index, source);
+   image_texture_free(&loaded);
+   return ok;
 }
 
 static bool editor_write_assets(config_file_t *doc, const char *dir)
@@ -1666,17 +1689,15 @@ static bool editor_move_descriptor(unsigned i, unsigned dest, bool drop)
  * already staged, so the first descriptor only needs a relative name. */
 bool overlay_editor_background(unsigned index)
 {
-   struct editor_asset *asset;
-   const char *name = overlay_editor_art(index);
-   char key[64];
+   const char *art = overlay_editor_art(index);
+   char key[64], name[64];
    unsigned i;
-   if (!*name || strncmp(editor_desc(index, ""), "nul,", 4)
+   /* The descriptor move invalidates the borrowed artwork name. */
+   if (strncmp(art, "overlay-", 8) || strpbrk(art, "/\\")
+         || image_texture_get_type(art) != IMAGE_TYPE_PNG
+         || strlcpy(name, art, sizeof(name)) >= sizeof(name)
+         || strncmp(editor_desc(index, ""), "nul,", 4)
          || *editor_desc(index, "_group"))
-      return false;
-   for (asset = editor_assets; asset; asset = asset->next)
-      if (!strcmp(name, asset->name))
-         break;
-   if (!asset)
       return false;
    editor_start_change();
    if (!editor_move_descriptor(index, index, true))
@@ -1691,7 +1712,7 @@ bool overlay_editor_background(unsigned index)
    if (!editor_set(key, "true"))
       return false;
    editor_key(key, sizeof(key), 0, "_overlay");
-   return editor_set(key, asset->name);
+   return editor_set(key, name);
 }
 #endif
 
