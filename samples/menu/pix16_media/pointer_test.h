@@ -1475,12 +1475,12 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                CHECK("order Actions has a pointer target", i < pix->hit_count);
                pix->mg_open = true;
                pix16_mg_apply(pix, PIX16_MG_ICON);
-               pix->mg_icons = string_list_new();
+               pix->mg_icons = (struct pix16_icon_list*)calloc(1, sizeof(*pix->mg_icons));
                CHECK("icon list allocated", pix->mg_icons != NULL);
                if (pix->mg_icons)
                {
                   static const char long_icon[] =
-                        "Maker - A long system name with several variants and a dotted suffix.V2.PNG";
+                        "Maker - Z long system name with several variants and a dotted suffix.V2.PNG";
                   char file[48];
                   pix16_icon_append(pix->mg_icons, "INPUT_button - A.png");
                   pix16_icon_append(pix->mg_icons, "Maker - System.txt");
@@ -1491,6 +1491,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                         break;
                   }
                   pix16_icon_append(pix->mg_icons, long_icon);
+                  CHECK("icon index built", pix16_icon_index(pix->mg_icons));
                   CHECK("icon list filters non-system files and exceeds 1200 rows",
                         pix16_mg_pick_count(pix) == 1202);
                   menu_st->driver_ctx->wheel_scroll(pix, 2000);

@@ -29,6 +29,7 @@
 #include <string.h>
 #include <math.h>
 
+#include <array/rbuf.h>
 #include <string/stdstring.h>
 #include <lists/file_list.h>
 #include <compat/intrinsics.h>
@@ -441,6 +442,13 @@ enum { PIX16_BROWSE_DIR = 0, PIX16_BROWSE_GAME, PIX16_BROWSE_DAT };
 #define PIX16_PICK_ROWS 9
 #define PIX16_WIZ_ROWS ((size_t)((PIX16_FB_HEIGHT - 52 - 70) / 14))
 
+struct pix16_icon_list
+{
+   char *stems;
+   const char **sorted;
+   size_t count;
+};
+
 typedef struct
 {
    struct string_list *rows;  /* label; attr.i = PIX16_WR_* */
@@ -646,7 +654,7 @@ typedef struct
    bool mg_open;              /* actions window for one system */
    bool mg_pick;              /* choosing a system to merge into */
    bool mg_icon;              /* the picker is choosing an icon */
-   struct string_list *mg_icons; /* sorted stems while MORE is open */
+   struct pix16_icon_list *mg_icons; /* sorted stems while MORE is open */
    size_t mg_begin;            /* first visible picker row */
    int mg_sel;                /* highlighted row */
    size_t mg_n;               /* rows in the merge picker */
@@ -4811,7 +4819,7 @@ static void pix16_mg_kb_cb(void *userdata, const char *str)
 
 /* The directory entry is borrowed until the next retro_readdir().
  * Retain only the stem of each usable system icon. */
-static bool pix16_icon_append(struct string_list *list, const char *name)
+static bool pix16_icon_append(struct pix16_icon_list *list, const char *name)
 {
    static const char *prefixes[] = {
       "input_", "menu_", "core-", "Source Code - ",
@@ -4819,8 +4827,7 @@ static bool pix16_icon_append(struct string_list *list, const char *name)
    static const char *words[] = {
       "content", "tapes", "(beta)", "hack", "cursor", "pointer",
       "setting", "non game", NULL };
-   union string_list_elem_attr attr = {0};
-   size_t i, len = strlen(name);
+   size_t used, i, len = strlen(name);
    if (name[0] == '.' || name[0] == '$' || len <= 4
          || len - 4 >= NAME_MAX_LENGTH
          || !string_is_equal_noncase(name + len - 4, ".png")
@@ -4832,13 +4839,55 @@ static bool pix16_icon_append(struct string_list *list, const char *name)
    for (i = 0; words[i]; i++)
       if (compat_strcasestr(name, words[i]))
          return true;
-   return string_list_append_n(list, name, len - 4, attr);
+   len -= 4;
+   used = RBUF_LEN(list->stems);
+   if (len + 1 > SIZE_MAX / 4 - used ||
+         RBUF_RESIZE(list->stems, used + len + 1) != used + len + 1)
+      return false;
+   memcpy(list->stems + used, name, len);
+   list->stems[used + len] = '\0';
+   list->count++;
+   return true;
 }
 
-static struct string_list *pix16_icon_scan(void)
+static int pix16_icon_compare(const void *a, const void *b)
+{
+   return dir_list_compare_paths(*(const char *const*)a, *(const char *const*)b, false);
+}
+
+/* Index only after the last append, when the stem buffer can no longer move. */
+static bool pix16_icon_index(struct pix16_icon_list *list)
+{
+   size_t i;
+   const char *stem = list->stems;
+   if (!list->count)
+      return true;
+   if (list->count > SIZE_MAX / sizeof(*list->sorted) ||
+         !(list->sorted = (const char**)malloc(list->count * sizeof(*list->sorted))))
+      return false;
+   for (i = 0; i < list->count; i++)
+   {
+      list->sorted[i] = stem;
+      stem += strlen(stem) + 1;
+   }
+   qsort(list->sorted, list->count, sizeof(*list->sorted), pix16_icon_compare);
+   return true;
+}
+
+static void pix16_icon_free(struct pix16_icon_list *list)
+{
+   if (list)
+   {
+      RBUF_FREE(list->stems);
+      free(list->sorted);
+      free(list);
+   }
+}
+
+static struct pix16_icon_list *pix16_icon_scan(void)
 {
    settings_t *settings = config_get_ptr();
-   struct string_list *list;
+   struct pix16_icon_list *list;
    struct RDIR *entry;
    char dir[PATH_MAX_LENGTH];
 
@@ -4850,25 +4899,28 @@ static struct string_list *pix16_icon_scan(void)
    entry = retro_opendir_include_hidden(dir, false);
    if (!entry)
       return NULL;
-   list = string_list_new();
+   list = (struct pix16_icon_list*)calloc(1, sizeof(*list));
    while (list && retro_readdir(entry))
    {
       const char *name = retro_dirent_get_name(entry);
       if (name && !retro_dirent_is_dir(entry, NULL) && !pix16_icon_append(list, name))
       {
-         string_list_free(list);
+         pix16_icon_free(list);
          list = NULL;
       }
    }
    retro_closedir(entry);
-   if (list && list->size > 1)
-      dir_list_sort(list, false);
+   if (list && !pix16_icon_index(list))
+   {
+      pix16_icon_free(list);
+      return NULL;
+   }
    return list;
 }
 
 static void pix16_icon_close(pix16_t *pix)
 {
-   string_list_free(pix->mg_icons);
+   pix16_icon_free(pix->mg_icons);
    pix->mg_icons = NULL;
 }
 
@@ -4876,7 +4928,7 @@ static void pix16_icon_close(pix16_t *pix)
 static size_t pix16_mg_pick_count(pix16_t *pix)
 {
    if (pix->mg_icons)
-      return pix->mg_icons->size;
+      return pix->mg_icons->count;
    if (pix->mg_icon)
       return pix->mg_n + 1;              /* the popular list and MORE... */
    return pix->mg_n;
@@ -4891,7 +4943,7 @@ static size_t pix16_merge_slot(const pix16_t *pix, size_t row)
 static const char *pix16_mg_pick_text(pix16_t *pix, size_t row)
 {
    if (pix->mg_icons)
-      return row < pix->mg_icons->size ? pix->mg_icons->elems[row].data : "";
+      return row < pix->mg_icons->count ? pix->mg_icons->sorted[row] : "";
    if (pix->mg_icon)
       return row == 0 ? pix16_msg(MSG_PIX16_MORE) : pix16_systems[row - 1].short_name;
    return pix->order_slots[pix16_merge_slot(pix, row)].label;
@@ -6750,12 +6802,12 @@ static void pix16_mg_pick_apply(pix16_t *pix, size_t row)
 
    if (pix->mg_icon && !pix->mg_icons && row == 0)
    {
-      struct string_list *icons = pix16_icon_scan();
+      struct pix16_icon_list *icons = pix16_icon_scan();
       /* Keep MORE selectable so a download can be retried in place. */
-      if (!icons || !icons->size)
+      if (!icons || !icons->count)
       {
          pix16_notify(pix16_msg(icons ? MSG_PIX16_NO_ITEMS : MSG_MISSING_ASSETS));
-         string_list_free(icons);
+         pix16_icon_free(icons);
          return;
       }
       pix->mg_icons = icons;
