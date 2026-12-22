@@ -1060,6 +1060,27 @@ char *path_resolve_lexical(char *s, size_t len)
 }
 #endif
 
+#if defined(_WIN32) && defined(RARCH_INTERNAL) && !defined(RARCH_CONSOLE)
+/* Return the full byte length of a nonempty path, or zero on failure. */
+static size_t path_copy_wide(char *s, size_t len, const wchar_t *path)
+{
+   int bytes = WideCharToMultiByte(CP_UTF8, 0, path, -1, NULL, 0, NULL, NULL);
+   char *tmp;
+   size_t used;
+
+   if (bytes && (size_t)bytes <= len &&
+         WideCharToMultiByte(CP_UTF8, 0, path, -1, s, bytes, NULL, NULL))
+      return (size_t)bytes - 1;
+
+   /* Preserve byte-wise truncation and the code page fallback. */
+   if (!(tmp = utf16_to_utf8_string_alloc(path)))
+      return 0;
+   used = strlcpy(s, tmp, len);
+   free(tmp);
+   return used;
+}
+#endif
+
 char *path_resolve_realpath(char *s, size_t len, bool resolve_symlinks)
 {
 #if !defined(RARCH_CONSOLE) && defined(RARCH_INTERNAL)
@@ -1069,16 +1090,9 @@ char *path_resolve_realpath(char *s, size_t len, bool resolve_symlinks)
    if (rel_path)
    {
       wchar_t abs_path[PATH_MAX_LENGTH];
-      if (_wfullpath(abs_path, rel_path, PATH_MAX_LENGTH))
-      {
-         char *tmp = utf16_to_utf8_string_alloc(abs_path);
-         if (tmp)
-         {
-            strlcpy(s, tmp, len);
-            free(tmp);
-            ret = s;
-         }
-      }
+      if (_wfullpath(abs_path, rel_path, PATH_MAX_LENGTH)
+            && path_copy_wide(s, len, abs_path))
+         ret = s;
       free(rel_path);
    }
    return ret;
@@ -1802,23 +1816,10 @@ size_t fill_pathname_application_path(char *s, size_t len)
          DWORD units = GetModuleFileNameW(NULL, wstr, ARRAY_SIZE(wstr));
          if (units && units < ARRAY_SIZE(wstr))
          {
-            char *tmp;
-            int bytes;
+            size_t used;
             wstr[units] = 0;
-            bytes = WideCharToMultiByte(CP_UTF8, 0, wstr, -1,
-                  NULL, 0, NULL, NULL);
-            if (bytes && (size_t)bytes <= len &&
-                  WideCharToMultiByte(CP_UTF8, 0, wstr, -1,
-                     s, bytes, NULL, NULL))
-               return (size_t)bytes - 1;
-
-            /* Preserve byte-wise truncation and the code page fallback. */
-            if ((tmp = utf16_to_utf8_string_alloc(wstr)))
-            {
-               size_t used = strlcpy(s, tmp, len);
-               free(tmp);
+            if ((used = path_copy_wide(s, len, wstr)))
                return used < len ? used : len - 1;
-            }
          }
          s[0] = '\0';
          return 0;
