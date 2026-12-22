@@ -2855,21 +2855,24 @@ end:
 static bool vfs_win9x_resolve(char *s, size_t len)
 {
    WIN32_FIND_DATAA fd;
-   wchar_t *w;
+   wchar_t *scratch, *w;
    char *in, *full, *acc;
    size_t i, n, root;
    bool ok = false;
-   if (!(w = utf8_to_utf16_string_alloc(s)))
+
+   /* The three ANSI path buffers and one reusable, aligned wide buffer. */
+   scratch = (wchar_t*)malloc(MAX_PATH * (sizeof(*scratch) + 3));
+   if (!scratch)
       return false;
-   if (!(in = (char*)malloc(3 * MAX_PATH)))
-   {
-      free(w);
-      return false;
-   }
+   in   = (char*)(scratch + MAX_PATH);
    full = in + MAX_PATH;
    acc  = full + MAX_PATH;
-   i    = WideCharToMultiByte(CP_ACP, 0, w, -1, in, MAX_PATH, NULL, NULL);
-   free(w);
+   w = utf8_to_utf16_string_buf_or_alloc(s, scratch, MAX_PATH);
+   if (!w)
+      goto end;
+   i = WideCharToMultiByte(CP_ACP, 0, w, -1, in, MAX_PATH, NULL, NULL);
+   if (w != scratch)
+      free(w);
    if (!i)
       goto end;
    n = GetFullPathNameA(in, MAX_PATH, full, NULL);
@@ -2937,22 +2940,22 @@ static bool vfs_win9x_resolve(char *s, size_t len)
    }
 
    {
-      int wn = MultiByteToWideChar(CP_ACP, 0, acc, -1, NULL, 0);
       char *out;
-      if (wn <= 0 || !(w = (wchar_t*)malloc(wn * sizeof(wchar_t))))
+      if (!MultiByteToWideChar(CP_ACP, 0, acc, -1, scratch, MAX_PATH))
          goto end;
-      MultiByteToWideChar(CP_ACP, 0, acc, -1, w, wn);
-      out = utf16_to_utf8_string_alloc(w);
-      free(w);
+      out = utf16_to_utf8_string_buf_or_alloc(scratch, s, len);
       if (out)
       {
-         strlcpy(s, out, len);
-         free(out);
+         if (out != s)
+         {
+            strlcpy(s, out, len);
+            free(out);
+         }
          ok = true;
       }
    }
 end:
-   free(in);
+   free(scratch);
    return ok;
 }
 #endif

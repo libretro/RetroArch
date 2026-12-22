@@ -2165,7 +2165,8 @@ static bool accessibility_speak_windows(int speed,
 #ifdef HAVE_NVDA
    else if (g_plat_win32_flags & PLAT_WIN32_FLAG_USE_NVDA)
    {
-      wchar_t        *wc = utf8_to_utf16_string_alloc(speak_text);
+      wchar_t speech_buf[256];
+      wchar_t *wc = utf8_to_utf16_string_buf_or_alloc(speak_text, speech_buf, ARRAY_SIZE(speech_buf));
 
       if (!wc || nvda_controller_test_if_running() != 0)
       {
@@ -2173,7 +2174,7 @@ static bool accessibility_speak_windows(int speed,
          /* Fallback on powershell immediately and retry */
          g_plat_win32_flags &= ~PLAT_WIN32_FLAG_USE_NVDA;
          g_plat_win32_flags |= PLAT_WIN32_FLAG_USE_POWERSHELL;
-         if (wc)
+         if (wc != speech_buf)
             free(wc);
          return accessibility_speak_windows(speed, speak_text, priority);
       }
@@ -2184,7 +2185,8 @@ static bool accessibility_speak_windows(int speed,
          nvda_controller_braille_message(wc);
       else
          nvda_controller_speak_text(wc);
-      free(wc);
+      if (wc != speech_buf)
+         free(wc);
    }
 #endif
 #ifdef HAVE_SAPI
@@ -2208,11 +2210,13 @@ static bool accessibility_speak_windows(int speed,
 
       if (SUCCEEDED(hr))
       {
-         wchar_t *wc = utf8_to_utf16_string_alloc(speak_text);
+         wchar_t speech_buf[256];
+         wchar_t *wc = utf8_to_utf16_string_buf_or_alloc(speak_text, speech_buf, ARRAY_SIZE(speech_buf));
          if (!wc)
             return false;
          hr = ISpVoice_Speak(voice_ptr, wc, SPF_ASYNC /*SVSFlagsAsync*/, NULL);
-         free(wc);
+         if (wc != speech_buf)
+            free(wc);
       }
    }
 #endif
