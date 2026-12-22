@@ -694,9 +694,20 @@ static void check_control_blending(ozone_handle_t *ozone)
    ozone->last_scale_factor = 1.0f;
    for (i = 0; i < 2; i++)
    {
+      float color[16] = {0};
       unsigned changes = i ? 0 : 2;
       if (i)
          gfx_display_blend_begin(&ctx, &quads);
+      glyph_blend_changes = quads = 0;
+      gfx_display_draw_quad(disp, &quads, dims, 0, 0,
+            VIDEO_SCALE_PACK(20, 10), dims, color, NULL);
+      CHECK(quads == 1 && glyph_blend_changes == changes,
+            "immediate quad respects the caller's blend group");
+      glyph_blend_changes = quads = 0;
+      gfx_display_draw_cursor(disp, &quads, dims, true,
+            color, 16.0f, 1, 80, 80);
+      CHECK(quads == 1 && glyph_blend_changes == changes,
+            "mouse cursor respects the caller's blend group");
       glyph_blend_changes = quads = 0;
       ozone_draw_cursor_slice(ozone, disp, &quads, dims,
             40, 120, 52, 40, 1.0f, &mat);
