@@ -33,7 +33,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef HAVE_DRAKO3D
+#include <drako3d.h>
+#else
 #include <deko3d.h>
+#endif
+
 #include <switch.h>
 
 #ifdef HAVE_CONFIG_H
@@ -333,9 +338,33 @@ static font_renderer_t  deko3d_font;
 static void dk3d_debug_cb(void *user, const char *context,
       DkResult result, const char *message)
 {
+   const char *result_str;
    (void)user;
-   RARCH_ERR("[deko3d] %s: %d %s\n", context ? context : "",
-         (int)result, message ? message : "");
+
+   switch (result)
+   {
+      case DkResult_Success:
+         result_str = "Success";
+         RARCH_LOG("[deko3d] %s: %s %s\n",
+               context ? context : "", result_str,
+               message ? message : "");
+         break;
+
+      case DkResult_Timeout:
+         result_str = "Timeout";
+         RARCH_WARN("[deko3d] %s: %s %s\n",
+               context ? context : "", result_str,
+               message ? message : "");
+         break;
+
+      case DkResult_Fail:
+      default:
+         result_str = "Fail";
+         RARCH_ERR("[deko3d] %s: %s (%d) %s\n",
+               context ? context : "", result_str,
+               (int)result, message ? message : "");
+         break;
+   }
 }
 
 static DkMemBlock dk3d_mem_new(DkDevice device, uint32_t size,

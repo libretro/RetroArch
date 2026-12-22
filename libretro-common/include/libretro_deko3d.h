@@ -28,7 +28,12 @@
 #define LIBRETRO_DEKO3D_H__
 
 #include "libretro.h"
+
+#ifdef HAVE_DRAKO3D
+#include <drako3d.h>
+#else
 #include <deko3d.h>
+#endif
 
 #define RETRO_HW_RENDER_INTERFACE_DEKO3D_VERSION 1
 
