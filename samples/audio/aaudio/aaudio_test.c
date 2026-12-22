@@ -28,6 +28,7 @@
 #include "../../../configuration.h"
 #include "../../../audio/audio_driver.h"
 
+#include "../../../audio/microphone_driver.h"
 extern audio_driver_t audio_aaudio;
 extern size_t   stub_device_latency;
 extern uint32_t stub_requested_layout;
@@ -307,8 +308,63 @@ static void dev_disconnect(const mock_builder_t *b)
 
 /* ---- dylib, as the driver sees it ---------------------------------- */
 
+static bool mic_granted;
+bool frontend_android_microphone_permission(void) { return mic_granted; }
+struct audio_device_list *frontend_android_audio_inputs_new(void)
+{
+   return audio_device_list_new();
+}
+static int64_t mic_cursor;
+static int64_t mk_frames_written(mock_stream_t *s) { return mic_cursor + 64; }
+static int64_t mk_frames_read(mock_stream_t *s) { return mic_cursor; }
+static int32_t mk_read(mock_stream_t *s, void *dst, int32_t n, int64_t timeout)
+{
+   int32_t i;
+   for (i = 0; i < n; i++)
+      ((int16_t*)dst)[i] = (int16_t)mic_cursor++;
+   return n;
+}
+static void case_microphone(void)
+{
+   microphone_driver_t *driver = &microphone_aaudio;
+   void *context = driver->init();
+   unsigned rate = 0;
+   int16_t samples[32];
+   int pass;
+   void *mic = driver->open_mic(context, NULL, 48000, 32, &rate);
+   CHECK(!mic, "microphone permission denied");
+   mic_granted = true;
+   mic = driver->open_mic(context, "7 (Test)", 48000, 32, &rate);
+   CHECK(mic && rate == 48000 && mock_last.device_id == 7 &&
+         mock_last.direction == 1 && mock_last.channels == 1, "named mono input");
+   if (!mic)
+      return;
+   for (pass = 0; pass < 2; pass++)
+   {
+      CHECK(driver->start_mic(context, mic), "microphone start");
+      CHECK(driver->wait_readable(context, mic, sizeof(samples)) >= sizeof(samples),
+            "capture frames ready");
+      CHECK(driver->read(context, mic, samples, sizeof(samples)) == sizeof(samples)
+            && samples[0] == pass * 32 && samples[31] == pass * 32 + 31, "capture PCM");
+      if (!pass)
+      {
+         slock_lock(dev_lock);
+         dev_stream->state = 13; /* AAUDIO_STREAM_STATE_DISCONNECTED */
+         slock_unlock(dev_lock);
+         CHECK(!driver->mic_alive(context, mic), "disconnected input is inactive");
+         CHECK(driver->start_mic(context, mic) && driver->mic_alive(context, mic),
+               "explicit restart replaces disconnected input");
+      }
+      CHECK(driver->stop_mic(context, mic) && !driver->mic_alive(context, mic), "microphone stop");
+   }
+   driver->close_mic(context, mic);
+}
+
 #define SYM(n, f) { n, (function_t)f, 0 }
 static const struct { const char *name; function_t fn; int api; } syms[] = {
+   SYM("AAudioStream_read", mk_read),
+   SYM("AAudioStream_getFramesWritten", mk_frames_written),
+   SYM("AAudioStream_getFramesRead", mk_frames_read),
    SYM("AAudio_createStreamBuilder",             mk_create),
    SYM("AAudioStreamBuilder_delete",             mk_delete),
    SYM("AAudioStreamBuilder_openStream",         mk_open),
@@ -945,6 +1001,7 @@ int main(int argc, char **argv)
    case_disconnect();
    case_device_list();
    case_ac3();
+   case_microphone();
 
    retro_atomic_store_release_int(&dev_run, 0);
    sthread_join(dev_thread);

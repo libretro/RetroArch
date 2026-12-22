@@ -703,6 +703,7 @@ extern microphone_driver_t microphone_pulse;
 extern microphone_driver_t microphone_jack;
 extern microphone_driver_t microphone_openal;
 extern microphone_driver_t microphone_tinyalsa;
+extern microphone_driver_t microphone_aaudio;
 
 /**
  * The multithreaded ALSA-backed microphone driver.

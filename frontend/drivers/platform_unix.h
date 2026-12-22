@@ -342,6 +342,8 @@ struct android_app
    jmethodID getControllerIme;
    jmethodID getAudioDefaults;
    jmethodID getAudioOutputs;
+   jmethodID getAudioInputs;
+   jmethodID ensureMicrophonePermission;
    jmethodID getAudioOutputInfo;
    jmethodID getAudioOutputName;
    jmethodID getAudioDeviceCaps;

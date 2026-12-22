@@ -31,7 +31,7 @@ SOURCES_C := \
 
 CFLAGS  += -std=gnu99 -Wall -Werror=incompatible-pointer-types \
            -Werror=implicit-function-declaration
-CFLAGS  += -DRARCH_INTERNAL -DHAVE_AAUDIO -DHAVE_RAC3 -DHAVE_DYLIB -DHAVE_THREADS -D_GNU_SOURCE
+CFLAGS  += -DRARCH_INTERNAL -DHAVE_AAUDIO -DHAVE_MICROPHONE -DHAVE_RAC3 -DHAVE_DYLIB -DHAVE_THREADS -D_GNU_SOURCE
 
 ifeq ($(findstring mingw,$(CC)),)
    LDFLAGS += -lpthread

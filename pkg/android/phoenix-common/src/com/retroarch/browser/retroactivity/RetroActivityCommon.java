@@ -711,6 +711,8 @@ public class RetroActivityCommon extends NativeActivity
   @Override
   public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults)
   {
+    if (requestCode == REQUEST_MICROPHONE)
+      microphoneRequestPending = false;
     if (requestCode == REQUEST_CODE_STARTUP_PERMISSIONS)
     {
       startupPermissionResolved(hasStoragePermission());
@@ -2186,10 +2188,10 @@ public class RetroActivityCommon extends NativeActivity
   @TargetApi(23)
   private static final class AudioOutputs
   {
-    static AudioDeviceInfo[] devices(Context context)
+    static AudioDeviceInfo[] devices(Context context, int direction)
     {
       AudioManager manager = (AudioManager)context.getSystemService(Context.AUDIO_SERVICE);
-      return manager == null ? null : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+      return manager == null ? null : manager.getDevices(direction);
     }
 
     static long info(Object device)
@@ -2208,7 +2210,7 @@ public class RetroActivityCommon extends NativeActivity
 
     static long caps(Context context, int id)
     {
-      AudioDeviceInfo[] outputs = devices(context);
+      AudioDeviceInfo[] outputs = devices(context, AudioManager.GET_DEVICES_OUTPUTS);
       if (outputs != null)
       {
         for (AudioDeviceInfo output : outputs)
@@ -2235,9 +2237,35 @@ public class RetroActivityCommon extends NativeActivity
     }
   }
 
+  private static final int REQUEST_MICROPHONE = 2137;
+  private boolean microphoneRequestPending;
+
+  public boolean ensureMicrophonePermission()
+  {
+    if (Build.VERSION.SDK_INT < 23 || checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+          == android.content.pm.PackageManager.PERMISSION_GRANTED)
+      return true;
+    runOnUiThread(new Runnable() {
+      @Override public void run() {
+        if (!microphoneRequestPending && !isFinishing() &&
+              checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+              != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+          microphoneRequestPending = true;
+          requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, REQUEST_MICROPHONE);
+        }
+      }
+    });
+    return false;
+  }
+
+  public Object[] getAudioInputs()
+  {
+    return Build.VERSION.SDK_INT >= 23 ? AudioOutputs.devices(this, AudioManager.GET_DEVICES_INPUTS) : null;
+  }
+
   public Object[] getAudioOutputs()
   {
-    return Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? AudioOutputs.devices(this) : null;
+    return Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? AudioOutputs.devices(this, AudioManager.GET_DEVICES_OUTPUTS) : null;
   }
 
   /** Device ID in the high word and type in the low word. */

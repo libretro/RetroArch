@@ -118,6 +118,11 @@ typedef struct aaudio_api
    int32_t (*stream_get_performance_mode)(AAudioStream*);
    int32_t (*stream_get_state)(AAudioStream*);
    const char *(*result_text)(aaudio_result_t);
+#ifdef HAVE_MICROPHONE
+   int32_t (*stream_read)(AAudioStream*, void*, int32_t, int64_t);
+   int64_t (*frames_written)(AAudioStream*);
+   int64_t (*frames_read)(AAudioStream*);
+#endif
    dylib_t lib;
 } aaudio_api_t;
 
@@ -177,6 +182,11 @@ static bool aaudio_api_load(void)
    AAUDIO_SYM(stream_get_device_id,         "AAudioStream_getDeviceId");
    AAUDIO_SYM(stream_get_sharing_mode,      "AAudioStream_getSharingMode");
    AAUDIO_SYM(stream_get_performance_mode,  "AAudioStream_getPerformanceMode");
+#ifdef HAVE_MICROPHONE
+   AAUDIO_SYM_OPT(stream_read, "AAudioStream_read");
+   AAUDIO_SYM_OPT(frames_written, "AAudioStream_getFramesWritten");
+   AAUDIO_SYM_OPT(frames_read, "AAudioStream_getFramesRead");
+#endif
    AAUDIO_SYM(stream_get_state,             "AAudioStream_getState");
    AAUDIO_SYM(result_text,                  "AAudio_convertResultToText");
 
@@ -1134,3 +1144,217 @@ audio_driver_t audio_aaudio = {
    NULL, /* set_pass_bytes */
    true  /* lend_complete */
 };
+
+#ifdef HAVE_MICROPHONE
+#include "../microphone_driver.h"
+#include <rthreads/rthreads.h>
+#include <retro_timers.h>
+
+#define AAUDIO_DIRECTION_INPUT 1
+#define AAUDIO_CAPTURE_WAIT_US 10000
+
+typedef struct
+{
+   AAudioStream *stream;
+   slock_t *lock;
+   int32_t device_id;
+   unsigned rate;
+   bool active;
+} aaudio_mic_t;
+
+static void *aaudio_mic_init(void)
+{
+   return aaudio_api_load() && aaudio_api.stream_read && aaudio_api.frames_read
+         && aaudio_api.frames_written ? &microphone_aaudio : NULL;
+}
+
+static void aaudio_mic_free(void *context) {}
+
+/* Synchronous input lets AAudio copy from its device buffer directly
+ * into the core or frontend destination. There is no callback ring. */
+static bool aaudio_mic_open_stream(aaudio_mic_t *mic, unsigned rate)
+{
+   AAudioStreamBuilder *builder = NULL;
+   int32_t actual;
+   if (aaudio_api.create_builder(&builder) != AAUDIO_OK)
+      return false;
+   aaudio_api.builder_set_direction(builder, AAUDIO_DIRECTION_INPUT);
+   aaudio_api.builder_set_format(builder, AAUDIO_FORMAT_PCM_I16);
+   aaudio_api.builder_set_channel_count(builder, 1);
+   aaudio_api.builder_set_sample_rate(builder, (int32_t)rate);
+   aaudio_api.builder_set_sharing_mode(builder, AAUDIO_SHARING_MODE_SHARED);
+   aaudio_api.builder_set_performance_mode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+   if (mic->device_id)
+      aaudio_api.builder_set_device_id(builder, mic->device_id);
+   if (aaudio_api.builder_open(builder, &mic->stream) != AAUDIO_OK)
+      mic->stream = NULL;
+   aaudio_api.builder_delete(builder);
+   if (!mic->stream)
+      return false;
+   actual = aaudio_api.stream_get_sample_rate(mic->stream);
+   if (actual <= 0 || (mic->rate && mic->rate != (unsigned)actual)
+         || aaudio_api.stream_get_channel_count(mic->stream) != 1
+         || aaudio_api.stream_get_format(mic->stream) != AAUDIO_FORMAT_PCM_I16)
+   {
+      aaudio_api.stream_close(mic->stream);
+      mic->stream = NULL;
+      return false;
+   }
+   mic->rate = (unsigned)actual;
+   return true;
+}
+
+static void *aaudio_mic_open(void *context, const char *device, unsigned rate,
+      unsigned latency, unsigned *new_rate)
+{
+   aaudio_mic_t *mic;
+   if (!context || !new_rate || !rate || rate > INT32_MAX ||
+         !frontend_android_microphone_permission())
+      return NULL;
+   mic = (aaudio_mic_t*)calloc(1, sizeof(*mic));
+   if (!mic)
+      return NULL;
+   if (device && *device && strcmp(device, "default"))
+   {
+      char id[32], *end;
+      long value;
+      audio_device_label_path(id, sizeof(id), device);
+      value = strtol(id, &end, 10);
+      if (end == id || *end || value <= 0 || value > INT32_MAX)
+         goto error;
+      mic->device_id = (int32_t)value;
+   }
+   mic->lock = slock_new();
+   if (!mic->lock || (!aaudio_mic_open_stream(mic, rate)
+         && !aaudio_mic_open_stream(mic, AAUDIO_UNSPECIFIED)))
+      goto error;
+   *new_rate = mic->rate;
+   return mic;
+error:
+   if (mic->lock)
+      slock_free(mic->lock);
+   free(mic);
+   return NULL;
+}
+
+static void aaudio_mic_close(void *context, void *handle)
+{
+   aaudio_mic_t *mic = (aaudio_mic_t*)handle;
+   if (!mic)
+      return;
+   if (mic->stream)
+      aaudio_api.stream_close(mic->stream);
+   slock_free(mic->lock);
+   free(mic);
+}
+
+static bool aaudio_mic_running(aaudio_mic_t *mic)
+{
+   return mic->active && mic->stream &&
+         aaudio_api.stream_get_state(mic->stream) != AAUDIO_STREAM_STATE_DISCONNECTED;
+}
+
+static bool aaudio_mic_alive(const void *context, const void *handle)
+{
+   aaudio_mic_t *mic = (aaudio_mic_t*)handle;
+   bool active;
+   if (!mic)
+      return false;
+   slock_lock(mic->lock);
+   active = aaudio_mic_running(mic);
+   slock_unlock(mic->lock);
+   return active;
+}
+
+static bool aaudio_mic_start(void *context, void *handle)
+{
+   aaudio_mic_t *mic = (aaudio_mic_t*)handle;
+   bool ok;
+   if (!mic)
+      return false;
+   slock_lock(mic->lock);
+   if (mic->stream && aaudio_api.stream_get_state(mic->stream) == AAUDIO_STREAM_STATE_DISCONNECTED)
+   {
+      aaudio_api.stream_close(mic->stream);
+      mic->stream = NULL;
+      mic->active = false;
+   }
+   ok = mic->active || ((mic->stream || aaudio_mic_open_stream(mic, mic->rate))
+         && aaudio_api.stream_request_start(mic->stream) == AAUDIO_OK);
+   mic->active = ok;
+   slock_unlock(mic->lock);
+   return ok;
+}
+
+static bool aaudio_mic_stop(void *context, void *handle)
+{
+   aaudio_mic_t *mic = (aaudio_mic_t*)handle;
+   if (!mic)
+      return false;
+   slock_lock(mic->lock);
+   if (mic->stream)
+   {
+      aaudio_api.stream_close(mic->stream);
+      mic->stream = NULL;
+   }
+   mic->active = false;
+   slock_unlock(mic->lock);
+   return true;
+}
+
+static int aaudio_mic_read(void *context, void *handle, void *dst, size_t len)
+{
+   aaudio_mic_t *mic = (aaudio_mic_t*)handle;
+   int32_t got = 0;
+   if (!mic || !dst)
+      return -1;
+   slock_lock(mic->lock);
+   if (aaudio_mic_running(mic))
+      got = aaudio_api.stream_read(mic->stream, dst,
+            (int32_t)(MIN(len, (size_t)INT32_MAX) / sizeof(int16_t)),
+            AAUDIO_CAPTURE_WAIT_US * 1000);
+   slock_unlock(mic->lock);
+   return got < 0 ? -1 : got * (int)sizeof(int16_t);
+}
+
+static size_t aaudio_mic_wait(void *context, void *handle, size_t len)
+{
+   aaudio_mic_t *mic = (aaudio_mic_t*)handle;
+   size_t avail = 0, want = MIN(len, (size_t)INT32_MAX) / sizeof(int16_t);
+   bool waited = false;
+   if (!mic)
+      return 0;
+   slock_lock(mic->lock);
+   while (aaudio_mic_running(mic))
+   {
+      int64_t read = aaudio_api.frames_read(mic->stream);
+      int64_t written = aaudio_api.frames_written(mic->stream);
+      if (read < 0 || written < 0)
+         break;
+      avail = written > read ? (size_t)MIN(written - read, INT32_MAX) : 0;
+      if (avail >= want || waited)
+         break;
+      retro_sleep_us((unsigned)MIN((want - avail) * (uint64_t)1000000 / mic->rate + 1,
+               (uint64_t)AAUDIO_CAPTURE_WAIT_US));
+      waited = true;
+   }
+   slock_unlock(mic->lock);
+   return avail * sizeof(int16_t);
+}
+
+static struct audio_device_list *aaudio_mic_devices(const void *context)
+{
+   return frontend_android_audio_inputs_new();
+}
+
+static void aaudio_mic_devices_free(const void *context, struct audio_device_list *list)
+{
+   audio_device_list_free(list);
+}
+
+microphone_driver_t microphone_aaudio = {
+   aaudio_mic_init, aaudio_mic_free, aaudio_mic_read, "aaudio", aaudio_mic_devices,
+   aaudio_mic_devices_free, aaudio_mic_open, aaudio_mic_close, aaudio_mic_alive,
+   aaudio_mic_start, aaudio_mic_stop, NULL, aaudio_mic_wait
+};
+#endif

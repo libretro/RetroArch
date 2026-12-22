@@ -339,6 +339,9 @@ microphone_driver_t *microphone_drivers[] = {
 #ifdef HAVE_TINYALSA
       &microphone_tinyalsa,
 #endif
+#ifdef HAVE_AAUDIO
+      &microphone_aaudio,
+#endif
 #if defined(HAVE_COREAUDIO)
       &microphone_coreaudio,
 #endif

@@ -1302,19 +1302,19 @@ static void android_audio_append_output(struct audio_device_list *list,
       snprintf(entry, len + 1, "%d (%s)", (int)id, label);
 }
 
-static void android_audio_outputs_list(struct audio_device_list *list)
+static void android_audio_devices_list(struct audio_device_list *list, bool capture)
 {
    jobjectArray devices;
    jobject activity;
    jsize i, count;
    JNIEnv *env = jni_thread_getenv();
 
-   if (!env || !g_android || !g_android->activity || !g_android->getAudioOutputs
+   if (!env || !g_android || !g_android->activity || !(capture ? g_android->getAudioInputs : g_android->getAudioOutputs)
          || !g_android->getAudioOutputInfo || !g_android->getAudioOutputName)
       return;
 
    activity = g_android->activity->clazz;
-   CALL_OBJ_METHOD(env, devices, activity, g_android->getAudioOutputs);
+   CALL_OBJ_METHOD(env, devices, activity, (capture ? g_android->getAudioInputs : g_android->getAudioOutputs));
    if (!devices)
       return;
 
@@ -1375,8 +1375,31 @@ struct audio_device_list *frontend_android_audio_outputs_new(void)
 {
    struct audio_device_list *list = audio_device_list_new();
    if (list)
-      android_audio_outputs_list(list);
+      android_audio_devices_list(list, false);
    return list;
+}
+
+struct audio_device_list *frontend_android_audio_inputs_new(void)
+{
+   struct audio_device_list *list = audio_device_list_new();
+   if (list)
+      android_audio_devices_list(list, true);
+   return list;
+}
+
+bool frontend_android_microphone_permission(void)
+{
+   JNIEnv *env = jni_thread_getenv();
+   jboolean granted;
+   if (!env || !g_android || !g_android->activity || !g_android->ensureMicrophonePermission)
+      return false;
+   granted = (*env)->CallBooleanMethod(env, g_android->activity->clazz, g_android->ensureMicrophonePermission);
+   if ((*env)->ExceptionCheck(env))
+   {
+      (*env)->ExceptionClear(env);
+      return false;
+   }
+   return granted == JNI_TRUE;
 }
 
 bool frontend_android_audio_device_caps(int32_t id,
@@ -3771,6 +3794,10 @@ static void frontend_unix_init(void *data)
          "getControllerIme", "(Landroid/content/Intent;)Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->getAudioDefaults, class,
          "getAudioDefaults", "(Landroid/content/Intent;II)J");
+   GET_METHOD_ID(env, android_app->getAudioInputs, class,
+         "getAudioInputs", "()[Ljava/lang/Object;");
+   GET_METHOD_ID(env, android_app->ensureMicrophonePermission, class,
+         "ensureMicrophonePermission", "()Z");
    GET_METHOD_ID(env, android_app->getAudioOutputs, class,
          "getAudioOutputs", "()[Ljava/lang/Object;");
    GET_METHOD_ID(env, android_app->getAudioOutputInfo, class,
