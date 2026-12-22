@@ -17,7 +17,6 @@
 #include <retro_assert.h>
 #include <features/features_cpu.h>
 #include <dynamic/dylib.h>
-#include <lists/string_list.h>
 #include <string/stdstring.h>
 #include <retro_math.h>
 
