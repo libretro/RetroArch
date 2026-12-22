@@ -154,28 +154,30 @@ static void test_inline_stretch(settings_t *settings)
    audio_driver_set_nonblock_state(true);
 
    printf("menu silence at display rate with pitch-preserving speed changes:\n");
+   /* Behind the menu no core frame publishes the flags; the feed has to. */
    menu_state_get_ptr()->flags        |= MENU_ST_FLAG_ALIVE;
-   audio_driver_publish_runloop();
    dev_fill = dev_capacity;
    menu_frame(70000);
    expect("a full device is not waited on",
          dev_writes > 0 && dev_would_block == 0);
 
+   menu_state_get_ptr()->flags        &= ~MENU_ST_FLAG_ALIVE;
    runloop_state_get_ptr()->flags     |= RUNLOOP_FLAG_FASTMOTION;
    audio_driver_publish_runloop();
    dev_fill = dev_capacity;
    menu_frame(70000);
-   expect("nor with fast-forward left on behind the menu",
-         dev_would_block == 0);
-
-   menu_state_get_ptr()->flags        &= ~MENU_ST_FLAG_ALIVE;
-   audio_driver_publish_runloop();
-   dev_fill = dev_capacity;
-   menu_frame(70000);
-   expect("fast-forward outside the menu still waits for room",
+   expect("fast-forward outside the menu waits for room",
          dev_would_block > 0);
    expect("and leaves the device non-blocking", dev_nonblock);
 
+   dev_would_block                     = 0;
+   menu_state_get_ptr()->flags        |= MENU_ST_FLAG_ALIVE;
+   dev_fill = dev_capacity;
+   menu_frame(70000);
+   expect("the menu opened over fast-forward does not",
+         dev_would_block == 0);
+
+   menu_state_get_ptr()->flags        &= ~MENU_ST_FLAG_ALIVE;
    runloop_state_get_ptr()->flags     &= ~RUNLOOP_FLAG_FASTMOTION;
    audio_driver_deinit();
 

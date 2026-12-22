@@ -17847,13 +17847,12 @@ void audio_driver_menu_sample(retro_time_t now)
 #ifdef HAVE_THREADS
    /* The audio consumer supplies menu silence at the device's cadence. */
    if (audio_st->pipe_threaded)
-   {
       audio_st->menu_source_enabled = true;
-      audio_driver_publish_runloop();
-      if (retro_atomic_load_acquire_int(&audio_st->runloop_snapshot) & AUDIO_SNAP_MENU_SOURCE)
-         check_flush = false;
-   }
 #endif
+   /* No core frame publishes behind the menu. */
+   audio_driver_publish_runloop();
+   if (retro_atomic_load_acquire_int(&audio_st->runloop_snapshot) & AUDIO_SNAP_MENU_SOURCE)
+      check_flush = false;
 
    memcpy(&rate_bits, &info->sample_rate, sizeof(rate_bits));
    memcpy(&fps_bits, &info->fps, sizeof(fps_bits));
