@@ -8198,11 +8198,14 @@ static void xmb_context_layout(const xmb_handle_t *xmb, unsigned dims,
    if (xmb_controls_bar(xmb))
       footer = MAX(footer, XMB_ACTION_BAR_HEIGHT(xmb->font_size, height)
             + (int)MAX(24.0f, xmb->font_size * 1.5f));
-   layout->width = MIN(width, MAX(1, (int)(width * 0.36f)));
+   layout->width = MIN(width, MAX(1, (int)(width * (xmb->use_ps3_layout ? 0.3125f : 0.36f))));
    layout->x = width - (int)(layout->width * xmb->context_progress);
    layout->y = height / 4;
-   layout->font_scale = MAX(0.9f, 12.0f / MAX(1.0f, xmb->font_size));
-   layout->row_height = MAX(1, (int)(MAX(12.0f, xmb->font_size) * 1.65f));
+   layout->font_scale = MAX(xmb->use_ps3_layout ? 0.75f : 0.9f,
+         12.0f / MAX(1.0f, xmb->font_size));
+   layout->row_height = xmb->use_ps3_layout
+         ? MAX(20, (int)ceil(xmb->font_size * 1.25f))
+         : MAX(1, (int)(MAX(12.0f, xmb->font_size) * 1.65f));
    layout->rows = MAX(1, (height - layout->y - footer) / layout->row_height);
    layout->first = MIN(xmb->context_first, selection);
    if (selection - layout->first >= (size_t)layout->rows)
@@ -8615,7 +8618,7 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
    float color[16] = {0};
    float backdrop = xmb_text_is_light(video_info->menu.font_color_red,
          video_info->menu.font_color_green, video_info->menu.font_color_blue) ? 0.0f : 1.0f;
-   float padding = MAX(8.0f, xmb->font_size);
+   float padding = MAX(8.0f, xmb->font_size * (xmb->use_ps3_layout ? 0.5f : 1.0f));
    menu_entry_t *entry = &xmb->draw_entry;
    if (!xmb->context_active || !list || !list->size)
       return;

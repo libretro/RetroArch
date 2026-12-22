@@ -1469,6 +1469,39 @@ static int xmb_test_parent_sublabel(menu_rows_t *list,
    return 1;
 }
 
+static void xmb_test_options_proportions(void)
+{
+   static const unsigned sizes[][2] = {{1280,720}, {1920,1080}, {3840,2160}};
+   static const int rows[] = {27,40,80};
+   static xmb_handle_t handle;
+   xmb_context_layout_t layout;
+   unsigned i, step;
+   handle.use_ps3_layout = true;
+   for (i = 0; i < ARRAY_SIZE(sizes); i++)
+   for (step = 0; step <= 4; step++)
+   {
+      handle.font_size = (unsigned)(32.0f * sizes[i][0] / 1920.0f);
+      handle.context_progress = step * 0.25f;
+      xmb_context_layout(&handle, VIDEO_SCALE_PACK(sizes[i][0],sizes[i][1]), 0, &layout);
+      CHECK(layout.width == (int)(sizes[i][0] * 0.3125f)
+            && layout.x == (int)sizes[i][0] - (int)(layout.width * handle.context_progress),
+            "PS3 Options uses the reference panel width throughout its slide");
+      CHECK(layout.row_height == rows[i]
+            && fabsf(handle.font_size * layout.font_scale - sizes[i][0] / 80.0f) < 0.3f,
+            "PS3 Options matches reference caption size and row spacing at HD and UHD");
+   }
+   handle.font_size = 32;
+   handle.use_ps3_layout = false;
+   xmb_context_layout(&handle, VIDEO_SCALE_PACK(1920,1080), 0, &layout);
+   CHECK(layout.width == (int)(1920 * 0.36f) && layout.font_scale == 0.9f
+         && layout.row_height == (int)(32 * 1.65f), "PSP Options retains its proportions");
+   handle.use_ps3_layout = true;
+   handle.font_size = 32.0f * 320 / 1920;
+   xmb_context_layout(&handle, VIDEO_SCALE_PACK(320,240), 0, &layout);
+   CHECK(handle.font_size * layout.font_scale >= 12 && layout.row_height >= 20,
+         "forced PS3 on compact screens retains readable captions and bounded touch rows");
+}
+
 static void xmb_test_context(xmb_handle_t *xmb)
 {
    static playlist_config_t playlist_config;
@@ -2926,6 +2959,7 @@ static void xmb_test_context_captions(xmb_handle_t *xmb)
    menu_rows_t list = {0};
    struct menu_row row = {0};
    menu_file_list_cbs_t cbs = {0};
+   bool saved_ps3 = xmb->use_ps3_layout;
    xmb_context_clear(xmb);
    video.dims = VIDEO_SCALE_PACK(1280,720);
    list.list = &row;
@@ -2942,6 +2976,7 @@ static void xmb_test_context_captions(xmb_handle_t *xmb)
    xmb->alpha = 1;
    xmb->font_size = 24;
    xmb->font_glyph_width = 12;
+   xmb->use_ps3_layout = true;
    expected_caption = row.path;
    caption_draws = value_requests = 0;
    caption_borrowed = false;
@@ -2949,6 +2984,9 @@ static void xmb_test_context_captions(xmb_handle_t *xmb)
    CHECK(caption_draws == 1u && caption_borrowed && !*xmb->draw_entry.path,
          "options borrow the live list caption without copying it to entry scratch");
    CHECK(value_requests == 0, "caption-only options do not request unused values");
+   CHECK(fabsf(caption_x - 892) < 0.001f,
+         "PS3 option captions use the reference inset from the panel edge");
+   xmb->use_ps3_layout = saved_ps3;
    MENU_ENTRY_INITIALIZE(xmb->draw_entry);
    xmb->draw_entry.flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
    CHECK(menu_entry_get_draw(&xmb->draw_entry, 0, &list) == xmb->draw_entry.path
@@ -4844,6 +4882,7 @@ int main(int argc, char **argv)
    xmb_test_status(xmb);
    xmb_test_status_ink();
    xmb_test_status_options();
+   xmb_test_options_proportions();
    xmb_test_context_icons(xmb);
    xmb_test_context(xmb);
    xmb_test_selection_motion();
