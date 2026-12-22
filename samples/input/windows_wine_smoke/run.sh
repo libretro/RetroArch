@@ -305,7 +305,18 @@ play() {
    ( cd "$work" && WINEDEBUG=-all $WINE ./plug.exe ) >/dev/null 2>&1
    sleep 1.5
    hold f
-   sleep 4
+   # With GL restarted in the retained window, wait for the core to
+   # receive F-up through the new context before sending more keys.
+   # A busy software renderer can outlast a fixed delay.
+   if [ "${VIDEO_DRIVER:-gdi}" = gl ] && [ "${RETROARCH_FULLSCREEN_IN_PLACE:-1}" = 0 ]; then
+      for i in $(seq 1 200); do
+         grep -aq 'smoke core\] key event: up keycode 102 ' "$log" && break
+         kill -0 "$app" 2>/dev/null || break
+         sleep 0.05
+      done
+   else
+      sleep 4
+   fi
    hold j
    hold z
    hold c
