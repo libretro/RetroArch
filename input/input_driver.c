@@ -4502,9 +4502,21 @@ static int16_t input_turbo_hold_apply(
       const settings_t *settings,
       unsigned port, unsigned id, int16_t res)
 {
+   int32_t button_mask      = 1 << id;
    uint8_t turbo_period     = settings->uints.input_turbo_period;
    uint8_t turbo_duty_cycle = settings->uints.input_turbo_duty_cycle;
    uint8_t turbo_mode       = settings->uints.input_turbo_mode;
+
+   /* A plain press of a held button gets a short release pulse. */
+   if (!res)
+      hold->button_pressed[port] &= ~button_mask;
+   else if (!(hold->button_pressed[port] & button_mask))
+   {
+      hold->button_pressed[port] |= button_mask;
+      if (     !hold->frame_enable[port]
+            && (hold->enable[port] & button_mask))
+         hold->release_frames[port][id] = 3;
+   }
 
    /* Apply hold button logic.
     * When hold modifier is pressed, tapping buttons toggles their held state.
@@ -4521,17 +4533,20 @@ static int16_t input_turbo_hold_apply(
    {
       /* Hold modifier is pressed - handle toggle on rising edge */
       if (!res)
-         hold->hold_pressed[port] &= ~(1 << id);
-      else if (!(hold->hold_pressed[port] & (1 << id)))
+         hold->hold_pressed[port] &= ~button_mask;
+      else if (!(hold->hold_pressed[port] & button_mask))
       {
          /* Rising edge - toggle hold for this button */
-         hold->hold_pressed[port] |= (1 << id);
-         hold->enable[port] ^= (1 << id);
+         hold->hold_pressed[port] |= button_mask;
+         hold->enable[port] ^= button_mask;
+         hold->release_frames[port][id] = 0;
       }
    }
 
-   /* Apply hold effect: if button is held and not physically pressed */
-   if (!res && (hold->enable[port] & (1 << id)))
+   if (hold->release_frames[port][id])
+      res = 0;
+   /* Apply hold effect: if button is held and not physically pressed. */
+   else if (!res && (hold->enable[port] & button_mask))
       res = 1;
 
    /* Apply turbo button if activated. */
@@ -5340,6 +5355,7 @@ static bool input_state_device_mask_plain(
 
    /* as the hold rule leaves it with no modifier pressed */
    input_st->hold_btns.hold_pressed[port] = 0;
+   input_st->hold_btns.button_pressed[port] = 0;
 
    *out = (int16_t)(res & 0xffff);
    return true;
@@ -19805,6 +19821,11 @@ void input_driver_poll(void)
       }
       return;
    }
+
+   for (i = 0; i < max_users; i++)
+      for (j = 0; j <= RETRO_DEVICE_ID_JOYPAD_R3; j++)
+         if (input_st->hold_btns.release_frames[i][j])
+            input_st->hold_btns.release_frames[i][j]--;
 
    /* Fused turbo/hold + remap loop.
     *
