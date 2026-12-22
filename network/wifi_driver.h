@@ -18,6 +18,8 @@
 #ifndef __WIFI_DRIVER__H
 #define __WIFI_DRIVER__H
 
+#include <stdlib.h>
+#include <retro_inline.h>
 #include <stdint.h>
 #include <time.h>
 
@@ -54,8 +56,28 @@ typedef struct wifi_network_info
 typedef struct wifi_network_scan
 {
    time_t scan_time;
-   wifi_network_info_t *net_list;   /* This is an rbuf array */
+   wifi_network_info_t *net_list;
+   size_t count;
+   size_t capacity;
 } wifi_network_scan_t;
+
+static INLINE wifi_network_info_t *wifi_scan_next(wifi_network_scan_t *scan)
+{
+   if (scan->count == scan->capacity)
+   {
+      size_t capacity = scan->capacity ? scan->capacity * 2 : 8;
+      wifi_network_info_t *entries;
+      if (capacity <= scan->capacity || capacity > (size_t)-1 / sizeof(*entries))
+         return NULL;
+      entries = (wifi_network_info_t*)realloc(scan->net_list,
+            capacity * sizeof(*entries));
+      if (!entries)
+         return NULL;
+      scan->net_list = entries;
+      scan->capacity = capacity;
+   }
+   return &scan->net_list[scan->count++];
+}
 
 typedef struct wifi_driver
 {

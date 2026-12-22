@@ -21,7 +21,6 @@
 #include <unistd.h>
 #include <compat/strl.h>
 #include <file/file_path.h>
-#include <array/rbuf.h>
 #include <string/stdstring.h>
 #include <retro_miscellaneous.h>
 #include <string.h>
@@ -107,8 +106,7 @@ static void nmcli_free(void *data)
 
    if (nmcli)
    {
-      if (nmcli->scan.net_list)
-         RBUF_FREE(nmcli->scan.net_list);
+      free(nmcli->scan.net_list);
       free(nmcli);
    }
 }
@@ -160,8 +158,7 @@ static void nmcli_scan(void *data)
 
    nmcli->scan.scan_time = time(NULL);
 
-   if (nmcli->scan.net_list)
-      RBUF_FREE(nmcli->scan.net_list);
+   nmcli->scan.count = 0;
 
    cmd_file = popen("nmcli --terse --fields IN-USE,SSID dev wifi", "r");
    if (!cmd_file)
@@ -169,10 +166,8 @@ static void nmcli_scan(void *data)
 
    while (fgets(line, sizeof(line), cmd_file))
    {
-      wifi_network_info_t entry;
-      memset(&entry, 0, sizeof(entry));
-
-      entry.connected = line[0] == '*';
+      wifi_network_info_t *entry;
+      bool connected = line[0] == '*';
 
       line[0] = ' '; /* skip the '*' */
       line[1] = ' '; /* skip the ':' */
@@ -182,14 +177,17 @@ static void nmcli_scan(void *data)
       if (line[0] == '\0')
          continue;
 
-      strlcpy(entry.ssid, line, sizeof(entry.ssid));
+      entry = wifi_scan_next(&nmcli->scan);
+      if (!entry)
+         break;
+      memset(entry, 0, sizeof(*entry));
+      entry->connected = connected;
+      strlcpy(entry->ssid, line, sizeof(entry->ssid));
 
       /* If there is a profile attached to this SSID, assume it contains a
        * password. If the password is wrong save_password will be set to false
        * after a failing attempt to connect. */
-      entry.saved_password = nmcli_profile_exists(entry.ssid);
-
-      RBUF_PUSH(nmcli->scan.net_list, entry);
+      entry->saved_password = nmcli_profile_exists(entry->ssid);
    }
    pclose(cmd_file);
 }
@@ -205,7 +203,7 @@ static bool nmcli_ssid_is_online(void *data, unsigned idx)
    nmcli_t *nmcli = (nmcli_t*)data;
 
    return nmcli->scan.net_list &&
-      idx < RBUF_LEN(nmcli->scan.net_list) &&
+      idx < nmcli->scan.count &&
       nmcli->scan.net_list[idx].connected;
 }
 
@@ -244,7 +242,7 @@ static bool nmcli_connect_ssid(void *data,
       connected = nmcli_exec(argv, false);
    }
 
-   for (i = 0; i < RBUF_LEN(nmcli->scan.net_list); i++)
+   for (i = 0; i < nmcli->scan.count; i++)
    {
       wifi_network_info_t *entry = &nmcli->scan.net_list[i];
       entry->connected = connected && strcmp(entry->ssid, netinfo->ssid) == 0;
@@ -273,7 +271,7 @@ static bool nmcli_disconnect_ssid(void *data,
    argv[5] = NULL;
    disconnected = nmcli_exec(argv, false);
 
-   for (i = 0; i < RBUF_LEN(nmcli->scan.net_list); i++)
+   for (i = 0; i < nmcli->scan.count; i++)
    {
       wifi_network_info_t *entry = &nmcli->scan.net_list[i];
       if (strcmp(entry->ssid, netinfo->ssid) == 0)

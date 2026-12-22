@@ -28,7 +28,6 @@
 #include <compat/strl.h>
 #include <compat/strcasestr.h>
 
-#include <array/rbuf.h>
 #include "menu_rows.h"
 #include <lists/dir_list.h>
 #include <retro_atomic.h>
@@ -12735,7 +12734,7 @@ unsigned menu_displaylist_build_list(
             else
             {
                unsigned i;
-               for (i = 0; i < RBUF_LEN(scan->net_list); i++)
+               for (i = 0; i < scan->count; i++)
                {
                   const char *ssid = scan->net_list[i].ssid;
                   if (menu_entries_append(list,

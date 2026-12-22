@@ -15,7 +15,6 @@
 
 #include <compat/strl.h>
 #include <file/file_path.h>
-#include <array/rbuf.h>
 #include <string/stdstring.h>
 #include <retro_miscellaneous.h>
 #include <time.h>
@@ -50,8 +49,7 @@ static void *connmanctl_init(void)
 static void connmanctl_free(void *data)
 {
    connman_t *connman = (connman_t*)data;
-   if (connman->scan.net_list)
-      RBUF_FREE(connman->scan.net_list);
+   free(connman->scan.net_list);
    if (data)
       free(data);
 }
@@ -97,12 +95,13 @@ static void connmanctl_refresh_services(connman_t *connman)
    char line[512];
    FILE *serv_file = popen("connmanctl services", "r");
 
-   if (connman->scan.net_list)
-      RBUF_FREE(connman->scan.net_list);
+   connman->scan.count = 0;
+   if (!serv_file)
+      return;
 
    while (fgets(line, 512, serv_file))
    {
-      wifi_network_info_t entry;
+      wifi_network_info_t *entry;
       char *name = line + 4;
       char *id;
       size_t used = 0;
@@ -121,29 +120,30 @@ static void connmanctl_refresh_services(connman_t *connman)
       id = line + len;
       while (id > name && id[-1] != ' ')
          id--;
-      if (!connmanctl_valid_wifi_service_id(id, sizeof(entry.netid)))
+      if (!connmanctl_valid_wifi_service_id(id, sizeof(entry->netid)))
          continue;
 
-      memset(&entry, 0, sizeof(entry));
-      entry.connected      = (line[2] == 'R' || line[2] == 'O');
-      entry.saved_password = (line[0] == '*');
-      memcpy(entry.netid, id, line + len - id + 1);
+      entry = wifi_scan_next(&connman->scan);
+      if (!entry)
+         break;
+      memset(entry, 0, sizeof(*entry));
+      entry->connected      = (line[2] == 'R' || line[2] == 'O');
+      entry->saved_password = (line[0] == '*');
+      memcpy(entry->netid, id, line + len - id + 1);
 
       /* Write the SSID directly, collapsing runs of ASCII spaces. */
-      while (name < id && used < sizeof(entry.ssid) - 1)
+      while (name < id && used < sizeof(entry->ssid) - 1)
       {
          if (*name != ' ')
-            entry.ssid[used++] = *name++;
+            entry->ssid[used++] = *name++;
          else
          {
             while (name < id && *name == ' ')
                name++;
             if (used && name < id)
-               entry.ssid[used++] = ' ';
+               entry->ssid[used++] = ' ';
          }
       }
-
-      RBUF_PUSH(connman->scan.net_list, entry);
    }
 
    pclose(serv_file);
@@ -355,7 +355,7 @@ static wifi_network_scan_t* connmanctl_get_ssids(void *data)
 static bool connmanctl_ssid_is_online(void *data, unsigned i)
 {
    connman_t *connman = (connman_t*)data;
-   if (!connman->scan.net_list || i >= RBUF_LEN(connman->scan.net_list))
+   if (!connman->scan.net_list || i >= connman->scan.count)
       return false;
    return connman->scan.net_list[i].connected;
 }
@@ -368,7 +368,7 @@ static bool connmanctl_connection_info(void *data, wifi_network_info_t *netinfo)
    if (!connman->scan.net_list)
       return false;
 
-   for (i = 0; i < RBUF_LEN(connman->scan.net_list); i++)
+   for (i = 0; i < connman->scan.count; i++)
    {
       if (connman->scan.net_list[i].connected)
       {
@@ -485,7 +485,7 @@ static bool connmanctl_connect_ssid(
    connmanctl_refresh_services(connman);
 
    /* connman is a PITA, return code is not meaningful at all :( */
-   for (i = 0; i < RBUF_LEN(connman->scan.net_list); i++)
+   for (i = 0; i < connman->scan.count; i++)
    {
       if (!strcmp(netid, connman->scan.net_list[i].netid))
       {
