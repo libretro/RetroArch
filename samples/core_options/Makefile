@@ -8,14 +8,12 @@ INCDIRS := -I$(LIBRETRO_COMM_DIR)/include -I$(CORE_DIR) -I$(CORE_DIR)/deps
 
 CC ?= gcc
 
-# core_option_manager.c as shipped, on the real config_file,
-# string_list and nested_list. Redirect this unit's malloc calls for
+# core_option_manager.c as shipped, on the real config_file. Redirect this unit's malloc calls for
 # the partial-construction cleanup test.
 SOURCES_C := \
 	core_options_test.c \
 	$(CORE_DIR)/core_option_manager.c \
 	$(LIBRETRO_COMM_DIR)/lists/string_list.c \
-	$(LIBRETRO_COMM_DIR)/lists/nested_list.c \
 	$(LIBRETRO_COMM_DIR)/file/config_file.c \
 	$(LIBRETRO_COMM_DIR)/file/config_file_io.c \
 	$(LIBRETRO_COMM_DIR)/file/file_path.c \

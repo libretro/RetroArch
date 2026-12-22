@@ -324,7 +324,6 @@ OBJ += \
 
 OBJ += \
        $(LIBRETRO_COMM_DIR)/lists/linked_list.o \
-       $(LIBRETRO_COMM_DIR)/lists/nested_list.o \
        $(LIBRETRO_COMM_DIR)/queues/generic_queue.o
 
 OBJ += \

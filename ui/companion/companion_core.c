@@ -854,42 +854,32 @@ static bool companion_core_opt_shown(const struct core_option *option)
 static void companion_core_opt_layout(companion_core_t *core,
       core_option_manager_t *o)
 {
-   size_t i, n;
+   size_t i;
 
    core->opt_rows_count = 0;
    core->opt_serial     = o ? o->serial : 0;
-   if (!o || !o->option_map)
+   if (!o)
       return;
 
-   n = nested_list_get_size(o->option_map);
-   for (i = 0; i < n; i++)
+   for (i = 0; i < o->size; i++)
    {
-      nested_list_item_t *item         = nested_list_get_item_idx(
-            o->option_map, i);
-      const struct core_option *option = (const struct core_option*)
-         nested_list_item_get_value(item);
-      if (option)
+      const struct core_option *option = &o->opts[i];
+      const struct core_category *category = option->category;
+      if (!category)
       {
          if (companion_core_opt_shown(option))
-            companion_core_opt_row_add(core, NULL, (size_t)(option - o->opts),
-                  (size_t)-1);
+            companion_core_opt_row_add(core, NULL, i, (size_t)-1);
       }
-      else if (item)
+      else if (category->first_member == i + 1)
       {
-         size_t j, heading      = core->opt_rows_count;
-         const char *cat        = nested_list_item_get_id(item);
-         nested_list_t *members = nested_list_item_get_children(item);
-         if (!cat || !*cat || !members
-               || !companion_core_opt_row_add(core, cat, 0, (size_t)-1))
+         uint32_t member;
+         size_t heading = core->opt_rows_count;
+         if (!companion_core_opt_row_add(core, category->key, 0, (size_t)-1))
             continue;
-         for (j = 0; j < nested_list_get_size(members); j++)
-         {
-            option = (const struct core_option*)nested_list_item_get_value(
-                  nested_list_get_item_idx(members, j));
-            if (companion_core_opt_shown(option))
-               companion_core_opt_row_add(core, NULL, (size_t)(option - o->opts),
-                     heading);
-         }
+         for (member = category->first_member; member;
+               member = o->opts[member - 1].next_member)
+            if (companion_core_opt_shown(&o->opts[member - 1]))
+               companion_core_opt_row_add(core, NULL, member - 1, heading);
          /* a category with nothing to show is not listed */
          if (core->opt_rows_count == heading + 1)
             core->opt_rows_count = heading;

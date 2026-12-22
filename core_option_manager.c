@@ -661,17 +661,25 @@ static INLINE uint32_t core_option_manager_slot(
 }
 
 /* The slots of every keyed option, the first of a key kept */
-static void core_option_manager_index_keys(core_option_manager_t *opt)
+static bool core_option_manager_index_keys(core_option_manager_t *opt)
 {
    size_t i;
-   if (!opt->key_slots)
-      return;
    for (i = 0; i < opt->size; i++)
    {
       const struct core_option *option = &opt->opts[i];
       size_t at = option->key_hash & opt->key_mask;
       if (!option->key)
          continue;
+      if (!opt->key_slots)
+      {
+         size_t j;
+         for (j = 0; j < i; j++)
+            if (opt->opts[j].category == option->category
+                  && opt->opts[j].key_hash == option->key_hash
+                  && string_is_equal(opt->opts[j].key, option->key))
+               return false;
+         continue;
+      }
       for (;;)
       {
          uint32_t slot = core_option_manager_slot(opt, at, opt->size > UINT16_MAX);
@@ -683,12 +691,14 @@ static void core_option_manager_index_keys(core_option_manager_t *opt)
                ((uint32_t*)opt->key_slots)[at] = (uint32_t)(i + 1);
             break;
          }
-         if (     opt->opts[slot - 1].key_hash == option->key_hash
+         if (     opt->opts[slot - 1].category == option->category
+               && opt->opts[slot - 1].key_hash == option->key_hash
                && string_is_equal(opt->opts[slot - 1].key, option->key))
-            break;
+            return false;
          at = (at + 1) & opt->key_mask;
       }
    }
+   return true;
 }
 
 /* Select the slot width once before probing a collision chain. */
@@ -945,13 +955,9 @@ static core_option_manager_t *core_option_manager_init(
    opt->size                         = 0;
    opt->key_slots                    = NULL;
    opt->key_mask                     = 0;
-   opt->option_map                   = nested_list_init();
    opt->serial                       = core_option_manager_new_serial();
    opt->updated                      = false;
    opt->log                          = true;
-
-   if (!opt->option_map)
-      goto error;
 
    /* Lookups and later flushes need a config even without a path. */
    if (conf_path && *conf_path)
@@ -1036,33 +1042,14 @@ core_option_manager_t *core_option_manager_new_vars(
       if (core_option_manager_parse_variable(opt, _len, var, config_src,
                hashes))
       {
-         size_t __len = 0;
-         /* If variable is read correctly, add it to
-          * the map */
-         char address[256];
-         address[  __len]  = '#';
-         address[++__len]  = '\0';
-
-         /* Address string is normally:
-          *    <category_key><delim><tag><option_key>
-          * ...where <tag> is prepended to the option
-          * key in order to avoid category/option key
-          * collisions. Legacy options have no categories,
-          * so we could just set the address to
-          * <option_key> - but for consistency with
-          * 'modern' options, we apply the tag regardless */
-         strlcpy(address + __len, var->key, sizeof(address) - __len);
-
-         if (!nested_list_add_item(opt->option_map,
-               address, NULL, (const void*)&opt->opts[_len]))
-            goto error;
          hashes += opt->opts[_len].num_values;
       }
       else
          goto error;
    }
 
-   core_option_manager_index_keys(opt);
+   if (!core_option_manager_index_keys(opt))
+      goto error;
 
    if (config_src)
       config_file_free(config_src);
@@ -1095,7 +1082,7 @@ static bool core_option_manager_parse_option(
       core_option_manager_t *opt, size_t idx,
       const struct retro_core_option_v2_definition *option_def,
       config_file_t *config_src,
-      uint32_t *val_hashes, const char **matched_category)
+      uint32_t *val_hashes)
 {
    size_t i;
    const char *displays[RETRO_NUM_CORE_OPTION_VALUES_MAX];
@@ -1116,8 +1103,6 @@ static bool core_option_manager_parse_option(
    if (option_def->info && *option_def->info)
       option->info            = strdup(option_def->info);
 
-   *matched_category = NULL;
-
    /* Set category-related parameters
     * > Ignore if specified category key does not
     *   match an entry in the categories array
@@ -1136,7 +1121,13 @@ static bool core_option_manager_parse_option(
 
          if (string_is_equal(search_key, category_key))
          {
-            *matched_category = search_key;
+            struct core_category *category = &opt->cats[i];
+            option->category = category;
+            if (category->last_member)
+               opt->opts[category->last_member - 1].next_member = (uint32_t)(idx + 1);
+            else
+               category->first_member = (uint32_t)(idx + 1);
+            category->last_member = (uint32_t)(idx + 1);
 
             if (option_def->desc_categorized && *option_def->desc_categorized)
                option->desc_categorized = strdup(option_def->desc_categorized);
@@ -1150,7 +1141,7 @@ static bool core_option_manager_parse_option(
    }
 
    /* Categorized keys cannot contain the map delimiter. */
-   if (*matched_category && strchr(key, ':'))
+   if (option->category && strchr(key, ':'))
       return false;
    if (!core_option_manager_copy_key_desc(option, key, option_def->desc,
             strlen(option_def->desc)))
@@ -1341,43 +1332,17 @@ core_option_manager_t *core_option_manager_new(
          option_def->key && option_def->desc && option_def->values[0].value;
          _len++, option_def++)
    {
-      /* Borrow the matched key only while constructing the map address. */
-      const char *category_key;
       if (core_option_manager_parse_option(opt, _len, option_def, config_src,
-               hashes, &category_key))
+               hashes))
       {
-         /* If option is read correctly, add it to
-          * the map */
-         char address[256];
-         size_t __len = 0;
-
-         /* Address string is nominally:
-          *    <category_key><delim><tag><option_key>
-          * ...where <tag> is prepended to the option
-          * key in order to avoid category/option key
-          * collisions */
-         if (!category_key)
-            address[  __len] = '#';
-         else
-         {
-            __len = strlcpy(address, category_key, sizeof(address) - 3);
-            address[  __len]  = ':';
-            address[++__len]  = '#';
-         }
-         address[++__len]  = '\0';
-         strlcpy(address + __len, option_def->key, sizeof(address) - __len);
-
-         if (!nested_list_add_item(opt->option_map,
-               address, ":",
-               (const void*)&opt->opts[_len]))
-            goto error;
          hashes += opt->opts[_len].num_values;
       }
       else
          goto error;
    }
 
-   core_option_manager_index_keys(opt);
+   if (!core_option_manager_index_keys(opt))
+      goto error;
 
    if (config_src)
       config_file_free(config_src);
@@ -1429,9 +1394,6 @@ void core_option_manager_free(core_option_manager_t *opt)
       free(option->vals);
    }
 
-   if (opt->option_map)
-      nested_list_free(opt->option_map);
-
    if (opt->conf)
       config_file_free(opt->conf);
 
@@ -1443,6 +1405,30 @@ void core_option_manager_free(core_option_manager_t *opt)
 /********************/
 /* Category Getters */
 /********************/
+
+const struct core_category *core_option_manager_find_category(
+      const core_option_manager_t *opt, const char *key)
+{
+   size_t i;
+   uint32_t key_hash;
+
+   if (!opt || (!key || !*key))
+      return NULL;
+
+   key_hash = core_option_manager_hash_string(key);
+
+   for (i = 0; i < opt->cats_size; i++)
+   {
+      const struct core_category *category = &opt->cats[i];
+
+      if (     (key_hash == category->key_hash)
+            && (category->key && *category->key)
+            && string_is_equal(key, category->key))
+         return category;
+   }
+
+   return NULL;
+}
 
 /**
  * core_option_manager_get_category_desc:
@@ -1461,25 +1447,8 @@ void core_option_manager_free(core_option_manager_t *opt)
 const char *core_option_manager_get_category_desc(
       core_option_manager_t *opt, const char *key)
 {
-   size_t i;
-   uint32_t key_hash;
-
-   if (!opt || (!key || !*key))
-      return NULL;
-
-   key_hash = core_option_manager_hash_string(key);
-
-   for (i = 0; i < opt->cats_size; i++)
-   {
-      struct core_category *category = &opt->cats[i];
-
-      if (     (key_hash == category->key_hash)
-            && (category->key && *category->key)
-            && string_is_equal(key, category->key))
-         return category->desc;
-   }
-
-   return NULL;
+   const struct core_category *category = core_option_manager_find_category(opt, key);
+   return category ? category->desc : NULL;
 }
 
 /**
@@ -1499,25 +1468,8 @@ const char *core_option_manager_get_category_desc(
 const char *core_option_manager_get_category_info(core_option_manager_t *opt,
       const char *key)
 {
-   size_t i;
-   uint32_t key_hash;
-
-   if (!opt || (!key || !*key))
-      return NULL;
-
-   key_hash = core_option_manager_hash_string(key);
-
-   for (i = 0; i < opt->cats_size; i++)
-   {
-      struct core_category *category = &opt->cats[i];
-
-      if (     (key_hash == category->key_hash)
-            && (category->key && *category->key)
-            && string_is_equal(key, category->key))
-         return category->info;
-   }
-
-   return NULL;
+   const struct core_category *category = core_option_manager_find_category(opt, key);
+   return category ? category->info : NULL;
 }
 
 /**
@@ -1538,33 +1490,12 @@ const char *core_option_manager_get_category_info(core_option_manager_t *opt,
 bool core_option_manager_get_category_visible(core_option_manager_t *opt,
       const char *key)
 {
-   size_t i;
-   nested_list_item_t *category_item = NULL;
-   nested_list_t *option_list        = NULL;
-
-   if (!opt || (!key || !*key))
-      return false;
-
-   /* Fetch category item from map */
-   if (!(category_item = nested_list_get_item(opt->option_map,
-         key, NULL)))
-      return false;
-
-   /* Get child options of specified category */
-   if (!(option_list = nested_list_item_get_children(category_item)))
-      return false;
-
-   /* Loop over child options */
-   for (i = 0; i < nested_list_get_size(option_list); i++)
-   {
-      nested_list_item_t *option_item  = nested_list_get_item_idx(option_list, i);
-      const struct core_option *option = (const struct core_option *)
-            nested_list_item_get_value(option_item);
-      /* Check if current option is visible */
-      if (option && option->visible)
+   const struct core_category *category = core_option_manager_find_category(opt, key);
+   uint32_t member;
+   for (member = category ? category->first_member : 0; member;
+         member = opt->opts[member - 1].next_member)
+      if (opt->opts[member - 1].visible)
          return true;
-   }
-
    return false;
 }
 

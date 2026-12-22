@@ -1,7 +1,7 @@
 /* The core option manager, driven directly.
  *
  * core_option_manager.c is linked as shipped against the real
- * libretro-common config_file, string_list and nested_list.
+ * libretro-common config_file.
  * The manager's malloc calls are redirected so a test can make the
  * Nth allocation fail and check that the manager refuses the options
  * cleanly - no write outside a list, no leak - under ASan. */
@@ -155,10 +155,11 @@ static void t_v2(void)
    if (!opt)
       return;
    CHECK(opt->size == 3, "option count");
-   CHECK(nested_list_get_item(opt->option_map, "video:#t_res", ":")
-         && nested_list_get_item(opt->option_map, "video:#t_full", ":"),
+   CHECK(opt->opts[0].category == &opt->cats[0]
+         && opt->cats[0].first_member == 1 && opt->opts[0].next_member == 3
+         && opt->opts[2].category == &opt->cats[0] && !opt->opts[2].next_member,
          "shared category contains both options");
-   CHECK(nested_list_get_item(opt->option_map, "#t_flag", ":"),
+   CHECK(!opt->opts[1].category,
          "unknown category leaves the option at the root");
 
    i = find_option(opt, "t_res");

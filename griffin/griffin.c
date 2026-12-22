@@ -1587,7 +1587,6 @@ FILE
 #include "../libretro-common/lists/dir_list.c"
 #include "../libretro-common/lists/retro_msort.c"
 #include "../libretro-common/lists/string_list.c"
-#include "../libretro-common/lists/nested_list.c"
 #include "../libretro-common/memory/mempool.c"
 #include "../menu/menu_rows.c"
 #include "../libretro-common/file/retro_dirent.c"

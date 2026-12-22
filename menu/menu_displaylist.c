@@ -19872,36 +19872,20 @@ static bool menu_displaylist_ctl_internal(
 
                   if (retroarch_ctl(RARCH_CTL_CORE_OPTIONS_LIST_GET, &coreopts))
                   {
-                     size_t i;
-                     nested_list_t *option_list        = NULL;
-
-                     /* Empty 'category' string signifies top
-                      * level core options menu */
-                     if (!is_category)
-                        option_list = coreopts->option_map;
-                     else
+                     size_t member;
+                     const struct core_category *group = is_category
+                           ? core_option_manager_find_category(coreopts, category) : NULL;
+                     if (!is_category || group)
                      {
-                        nested_list_item_t *category_item  = nested_list_get_item(coreopts->option_map,
-                              category, NULL);
-                        if (category_item)
-                           option_list = nested_list_item_get_children(category_item);
-                     }
-
-                     if (option_list)
-                     {
-                        /* Loop over child options */
-                        for (i = 0; i < nested_list_get_size(option_list); i++)
+                        for (member = group ? group->first_member : 1;
+                              member && member <= coreopts->size;
+                              member = group ? coreopts->opts[member - 1].next_member : member + 1)
                         {
-                           nested_list_item_t *option_item  = nested_list_get_item_idx(option_list, i);
-                           const struct core_option *option = (const struct core_option *)
-                              nested_list_item_get_value(option_item);
-
-                           /* Check whether this is an option or a
-                            * subcategory */
-                           if (option)
+                           size_t i = member - 1;
+                           const struct core_option *option = &coreopts->opts[i];
+                           if (group || !option->category)
                            {
-                              /* This is a regular option */
-                              size_t opt_idx = (size_t)(option - coreopts->opts);
+                              size_t opt_idx = i;
 
                               if (option->visible)
                                  if (menu_entries_append(info->list,
@@ -19911,17 +19895,12 @@ static bool menu_displaylist_ctl_internal(
                                           0, 0, NULL))
                                     count++;
                            }
-                           else if (option_item)
+                           else if (option->category->first_member == i + 1)
                            {
                               /* This is a subcategory */
-                              const char *category_id = nested_list_item_get_id(option_item);
+                              const char *category_id = option->category->key;
                               bool category_visible   = core_option_manager_get_category_visible(
                                     coreopts, category_id);
-
-                              /* Note: We use nested_list_item_get_id() because we
-                               * guarantee that the list can only be two levels
-                               * deep. If we supported arbitrary nesting, would
-                               * have to use nested_list_item_get_address() here */
 
                               if (      category_visible
                                     && (category_id && *category_id))

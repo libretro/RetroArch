@@ -43,7 +43,6 @@ SRCS="ui/companion/companion_core.c \
       ui/companion/test/companion_core_test.c \
       playlist.c \
       core_option_manager.c \
-      $LC/lists/nested_list.c \
       $LC/formats/json/rjson.c \
       $LC/formats/image_texture.c $LC/streams/image_texture_file.c \
       $LC/formats/image_texture_scale.c $LC/formats/image/image_yuv_blit.c $LC/gfx/scaler/scaler.c \
