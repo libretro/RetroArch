@@ -449,10 +449,17 @@ struct pix16_icon_list
    size_t count;
 };
 
+struct pix16_wiz_item
+{
+   uint32_t label;
+   uint32_t value;
+   int kind;
+};
+
 typedef struct
 {
-   struct string_list *rows;  /* label; attr.i = PIX16_WR_* */
-   struct string_list *vals;  /* path / name behind each row */
+   struct pix16_wiz_item *rows;
+   char *row_text;
    dir_list_iter_t *walk;     /* folder being read, a slice per frame */
    struct string_list *walk_list;
    size_t sel, top;
@@ -10886,18 +10893,43 @@ static int pix16_core_cmp(const void *a, const void *b)
 static void pix16_wiz_row(pix16_t *pix, const char *label, int kind,
       const char *val)
 {
-   union string_list_elem_attr a;
-   a.i = kind;
-   string_list_append(pix->wiz.rows, label ? label : "", a);
-   a.i = 0;
-   string_list_append(pix->wiz.vals, val ? val : "", a);
+   pix16_wiz_t *w = &pix->wiz;
+   struct pix16_wiz_item row;
+   size_t start = RBUF_LEN(w->row_text);
+   size_t count = RBUF_LEN(w->rows);
+   size_t limit = MIN(SIZE_MAX / 4, UINT32_MAX);
+   size_t label_len = label ? strlen(label) : 0;
+   size_t val_len = val && val != label ? strlen(val) : 0;
+   size_t end;
+
+   if (label_len >= limit - start ||
+         count >= SIZE_MAX / 4 / sizeof(row))
+      return;
+   end = start + label_len + 1;
+   row.kind = kind;
+   row.label = (uint32_t)start;
+   row.value = val == label ? row.label : (uint32_t)(end - 1);
+   if (val_len)
+   {
+      if (val_len >= limit - end)
+         return;
+      row.value = (uint32_t)end;
+      end += val_len + 1;
+   }
+   if (!RBUF_TRYFIT(w->rows, count + 1) ||
+         RBUF_RESIZE(w->row_text, end) != end)
+      return;
+   memcpy(w->row_text + start, label ? label : "", label_len + 1);
+   if (val_len)
+      memcpy(w->row_text + row.value, val, val_len + 1);
+   RBUF_PUSH(w->rows, row);
 }
 
 static int pix16_wiz_kind(const pix16_t *pix, size_t i)
 {
-   if (!pix->wiz.rows || i >= pix->wiz.rows->size)
+   if (i >= RBUF_LEN(pix->wiz.rows))
       return PIX16_WR_INFO;
-   return pix->wiz.rows->elems[i].attr.i;
+   return pix->wiz.rows[i].kind;
 }
 
 /* the row with this value (and kind), or 'def' */
@@ -10907,9 +10939,9 @@ static size_t pix16_wiz_find(const pix16_t *pix, int kind, const char *val,
    size_t i;
    if (!val || !*val)
       return def;
-   for (i = 0; i < pix->wiz.rows->size; i++)
+   for (i = 0; i < RBUF_LEN(pix->wiz.rows); i++)
       if (     pix16_wiz_kind(pix, i) == kind
-            && string_is_equal(pix->wiz.vals->elems[i].data, val))
+            && string_is_equal(pix->wiz.row_text + pix->wiz.rows[i].value, val))
          return i;
    return def;
 }
@@ -10917,7 +10949,7 @@ static size_t pix16_wiz_find(const pix16_t *pix, int kind, const char *val,
 /* keep the cursor on a row that can be chosen */
 static void pix16_wiz_fix_sel(pix16_t *pix)
 {
-   size_t n = pix->wiz.rows ? pix->wiz.rows->size : 0, i;
+   size_t n = RBUF_LEN(pix->wiz.rows), i;
    if (!n)
    {
       pix->wiz.sel = 0;
@@ -11039,12 +11071,10 @@ static void pix16_wiz_walk_poll(pix16_t *pix)
    dir_list_iter_free(w->walk);
    w->walk = NULL;
    /* drop the READING row */
-   if (w->rows && w->rows->size)
+   if (RBUF_LEN(w->rows) && w->rows[RBUF_LEN(w->rows) - 1].kind == PIX16_WR_INFO)
    {
-      w->rows->size--;
-      free(w->rows->elems[w->rows->size].data);
-      w->vals->size--;
-      free(w->vals->elems[w->vals->size].data);
+      struct pix16_wiz_item reading = RBUF_POP(w->rows);
+      RBUF_RESIZE(w->row_text, reading.label);
    }
    if (ret > 0 && w->walk_list)
    {
@@ -11119,16 +11149,10 @@ static bool pix16_wiz_build(pix16_t *pix)
    bool keep             = true;
 
    pix16_wiz_walk_stop(pix);
-   if (w->rows)
-      string_list_free(w->rows);
-   if (w->vals)
-      string_list_free(w->vals);
-   w->rows = string_list_new();
-   w->vals = string_list_new();
-   w->sel  = 0;
-   w->top  = 0;
-   if (!w->rows || !w->vals)
-      return true;
+   RBUF_CLEAR(w->rows);
+   RBUF_CLEAR(w->row_text);
+   w->sel = 0;
+   w->top = 0;
 
    switch (w->step)
    {
@@ -11160,7 +11184,7 @@ static bool pix16_wiz_build(pix16_t *pix)
             pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_NO_CORES), PIX16_WR_INFO, NULL);
          /* the last core used, else the first core (not the download row) */
          w->sel = pix16_wiz_find(pix, PIX16_WR_CORE, w->core_path,
-               (n && w->rows->size > n) ? w->rows->size - n : 0);
+               (n && RBUF_LEN(w->rows) > n) ? RBUF_LEN(w->rows) - n : 0);
          break;
       }
       case PIX16_WIZ_SYSTEM:
@@ -11180,7 +11204,7 @@ static bool pix16_wiz_build(pix16_t *pix)
                      (size_t)-1) == (size_t)-1)
                pix16_wiz_row(pix, name, PIX16_WR_SYS, name);
          }
-         if (w->rows->size == 0 && ci && ci->systemname && *ci->systemname)
+         if (RBUF_LEN(w->rows) == 0 && ci && ci->systemname && *ci->systemname)
          {
             char name[NAME_MAX_LENGTH];
             if (ci->system_manufacturer && *ci->system_manufacturer)
@@ -11253,7 +11277,7 @@ static bool pix16_wiz_build(pix16_t *pix)
                   pix16_wiz_row(pix, drives.list[d].path, PIX16_WR_DIR,
                         drives.list[d].path);
             file_list_deinitialize(&drives);
-            if (!w->rows->size)
+            if (!RBUF_LEN(w->rows))
                pix16_wiz_row(pix, "/", PIX16_WR_DIR, "/");
             if (settings && !string_is_empty(settings->paths.directory_menu_content))
                pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_START_FOLDER), PIX16_WR_DIR,
@@ -11398,12 +11422,8 @@ static void pix16_wiz_close(pix16_t *pix)
 {
    pix16_wiz_walk_stop(pix);
    pix->wiz.open = false;
-   if (pix->wiz.rows)
-      string_list_free(pix->wiz.rows);
-   if (pix->wiz.vals)
-      string_list_free(pix->wiz.vals);
-   pix->wiz.rows = NULL;
-   pix->wiz.vals = NULL;
+   RBUF_FREE(pix->wiz.rows);
+   RBUF_FREE(pix->wiz.row_text);
 }
 
 /* after the games folder / the game was picked */
@@ -11591,7 +11611,7 @@ static void pix16_wiz_parent(pix16_t *pix)
 static void pix16_wiz_input(pix16_t *pix, enum menu_action action)
 {
    pix16_wiz_t *w = &pix->wiz;
-   size_t n       = w->rows ? w->rows->size : 0;
+   size_t n       = RBUF_LEN(w->rows);
    size_t i;
 
    switch (action)
@@ -11649,8 +11669,8 @@ static void pix16_wiz_input(pix16_t *pix, enum menu_action action)
       case MENU_ACTION_OK:
       {
          int kind        = pix16_wiz_kind(pix, w->sel);
-         const char *lbl = (w->sel < n) ? w->rows->elems[w->sel].data : "";
-         const char *val = (w->sel < n) ? w->vals->elems[w->sel].data : "";
+         const char *lbl = (w->sel < n) ? w->row_text + w->rows[w->sel].label : "";
+         const char *val = (w->sel < n) ? w->row_text + w->rows[w->sel].value : "";
          if (kind != PIX16_WR_INFO)
             pix16_sfx(PIX16_SFX_OK);
          switch (kind)
@@ -11793,7 +11813,7 @@ static void pix16_draw_wizard(pix16_t *pix, bool jrpg)
    int y = PIX16_SAFE + 10;
    int cols = (PIX16_WIZ_W - 24) / PIX16_GLYPH_W;
    int row_y0 = y + 64;
-   size_t n = w->rows ? w->rows->size : 0, k;
+   size_t n = RBUF_LEN(w->rows), k;
    char step[24];
    const char *sub = "";
    uint16_t gold = jrpg ? pix->colors[PIX16_C_J_GOLD] : pix->colors[PIX16_C_YELLOW];
@@ -11803,7 +11823,7 @@ static void pix16_draw_wizard(pix16_t *pix, bool jrpg)
 
    pix16_clear_hits(pix);
    pix16_wiz_walk_poll(pix);
-   n = w->rows ? w->rows->size : 0;
+   n = RBUF_LEN(w->rows);
 
    if (jrpg)
    {
@@ -11870,7 +11890,7 @@ static void pix16_draw_wizard(pix16_t *pix, bool jrpg)
       if (a >= n)
          break;
       kind  = pix16_wiz_kind(pix, a);
-      label = w->rows->elems[a].data;
+      label = w->row_text + w->rows[a].label;
       sel   = (a == w->sel && kind != PIX16_WR_INFO);
       if (kind == PIX16_WR_INFO)
       {
@@ -13083,7 +13103,7 @@ static bool pix16_media_wheel(void *data, int notches)
    if (pix->wiz.open && !pix->media_active)
    {
       pix16_wiz_t *w = &pix->wiz;
-      size_t count = w->rows ? w->rows->size : 0;
+      size_t count = RBUF_LEN(w->rows);
       w->sel = pix16_list_wheel(pix, &w->top, w->sel, count, PIX16_WIZ_ROWS, notches);
       pix16_wiz_fix_sel(pix);
       return true;
@@ -15535,7 +15555,7 @@ static void pix16_scroll_drag_to(pix16_t *pix, int y)
    switch (pix->scroll_target)
    {
       case PIX16_HIT_WIZARD:
-         valid = pix->wiz.open && pix->wiz.rows && pix->wiz.rows->size == pix->scroll_count;
+         valid = pix->wiz.open && pix->wiz.rows && RBUF_LEN(pix->wiz.rows) == pix->scroll_count;
          break;
       case PIX16_HIT_ARCADE:
          valid = pix->arcade_open && list && pix16_picker_count(pix) == pix->scroll_count;

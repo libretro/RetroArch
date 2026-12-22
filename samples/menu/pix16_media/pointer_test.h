@@ -1576,8 +1576,6 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                pix16_wiz_t *w = &pix->wiz;
                w->open = true;
                w->step = PIX16_WIZ_BROWSE;
-               w->rows = string_list_new();
-               w->vals = string_list_new();
                w->top = w->sel = 0;
                for (i = 0; i < 40; i++)
                   pix16_wiz_row(pix, "folder/", PIX16_WR_DIR, "folder");
