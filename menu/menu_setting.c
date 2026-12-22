@@ -528,12 +528,18 @@ static VIDEO_NOINLINE void setting_input_actions(rarch_setting_t *setting,
       (*list)[list_info->index - 1].index_offset = (uint16_t)msg_enum_base; \
       menu_settings_list_current_add_range(list, list_info, min, max, step, true, true);
 
+struct player_index_span
+{
+   int start;
+   int end;
+};
+
 typedef struct rarch_setting_info
 {
    int index;
    int size;
    struct screen_setting_labels *screen_labels;
-   int *bind_at; /* Per-player insertion points during lookup indexing. */
+   struct player_index_span *players;
 } rarch_setting_info_t;
 
 /* SETTINGS LIST */
@@ -2847,6 +2853,15 @@ static VIDEO_NOINLINE struct setting_labels player_setting_label(
    char key[64];
    size_t size;
    char *dst;
+
+   /* The index template borrows the unexpanded player key. */
+   if (!block)
+   {
+      labels.name = format;
+      labels.description = description;
+      labels.flags = 0;
+      return labels;
+   }
 
    /* Format directly into an existing block when the longest key fits.
     * Only the first name owns the block. */
@@ -15004,7 +15019,10 @@ static bool setting_append_list_input_player_options(
 #ifdef HAVE_LIBNX
       memcpy(split_joycon, MENU_ENUM_LABEL_INPUT_SPLIT_JOYCON_STR, joycon_len);
       split_joycon[joycon_len] = '_';
-      memcpy(split_joycon + joycon_len + 1, player.number, number_len + 1);
+      if (list_info->players)
+         memcpy(split_joycon + joycon_len + 1, "%u", 3);
+      else
+         memcpy(split_joycon + joycon_len + 1, player.number, number_len + 1);
       snprintf(label_split_joycon, sizeof(label_split_joycon),
             "%s %u", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_SPLIT_JOYCON), user + 1);
 
@@ -15238,11 +15256,8 @@ static bool setting_append_list_input_player_options(
 #endif
    }
 
-   /* The startup index only needs the binding names. Record where
-    * they belong and defer constructing their rows until first use. */
-   if (list_info->bind_at)
-      list_info->bind_at[user] = list_info->index;
-   else
+   /* Binding keys are hashed directly during startup. */
+   if (!list_info->players)
    {
       bool input_descriptor_label_show   = settings->bools.input_descriptor_label_show
             && core_has_set_input_descriptor();
@@ -17316,10 +17331,22 @@ static void settings_build_main_menu(
       {
          struct bind_label_block block = { NULL, 0, 512 };
          struct player_bind_labels labels = { 0 };
-         labels.start = list_info->index;
-         for (user = 0; user < MAX_USERS; user++)
+         if (list_info->players)
+         {
+            /* Build one layout with static key formats. Player-specific
+             * enum ranges start at the corresponding player zero ID. */
+            list_info->players->start = list_info->index;
             setting_append_list_input_player_options(list, list_info,
-                  parent_group, user, &block, &labels);
+                  parent_group, 0, NULL, &labels);
+            list_info->players->end = list_info->index;
+         }
+         else
+         {
+            labels.start = list_info->index;
+            for (user = 0; user < MAX_USERS; user++)
+               setting_append_list_input_player_options(list, list_info,
+                     parent_group, user, &block, &labels);
+         }
 
          setting_append_list_input_port_options(list, list_info,
                parent_group, false, &block);
@@ -23042,23 +23069,57 @@ static INLINE void settings_lazy_key_init(settings_lazy_key_t *key,
 }
 
 #ifndef RETROARCH_VALIDATION_DUMPS
+/* Player key formats have one %u and fit the 64-byte label slot.
+ * Once the number is consumed, resume the ordinary hash at the next
+ * pair boundary. */
+static uint32_t settings_player_hash(const char *format, const char *number)
+{
+   uint32_t h = 5381;
+   while (*number)
+   {
+      unsigned pair = 0;
+      unsigned i;
+      for (i = 0; i < 2; i++)
+      {
+         unsigned c;
+         if (format[0] == '%' && format[1] == 'u')
+         {
+            c = (uint8_t)*number++;
+            if (!*number)
+               format += 2;
+         }
+         else if (*format)
+            c = (uint8_t)*format++;
+         else
+            break;
+         pair = (pair << 8) | c;
+      }
+      if (!i)
+         break;
+      h = h * 2654435761u + pair;
+   }
+   return settings_lazy_hash_tail(h, format);
+}
+
 /* Hash pN_ and the map's static base as a single name. The hash consumes
  * pairs of bytes, so an odd prefix shares a pair with the first byte
  * of the nonempty base. */
 static unsigned settings_index_binds(settings_lazy_key_t *keys,
-      unsigned k, unsigned user, bool hide_unbound)
+      unsigned k, unsigned user, const char *number, bool hide_unbound)
 {
    const rarch_system_info_t *sys = &runloop_state_get_ptr()->system;
-   char prefix[sizeof(((struct player_setting_labels*)0)->number) + 2];
    unsigned j, count = 0;
-   size_t n, pos;
-   uint32_t h = 5381;
+   uint32_t h = 5381u * 2654435761u + (('p' << 8) | (uint8_t)*number++);
+   bool odd;
 
-   prefix[0] = 'p';
-   n = setting_number_digits(prefix + 1, sizeof(prefix) - 1, user + 1) + 1;
-   prefix[n++] = '_';
-   for (pos = 0; pos + 1 < n; pos += 2)
-      h = h * 2654435761u + (((uint32_t)prefix[pos] << 8) | prefix[pos + 1]);
+   while (number[0] && number[1])
+   {
+      h = h * 2654435761u + (((uint32_t)number[0] << 8) | number[1]);
+      number += 2;
+   }
+   odd = !*number;
+   if (!odd)
+      h = h * 2654435761u + (((uint32_t)*number << 8) | '_');
    for (j = 0; j < RARCH_FIRST_META_KEY; j++)
    {
       unsigned i = j < RARCH_ANALOG_BIND_LIST_END ? input_config_bind_order[j] : j;
@@ -23068,13 +23129,51 @@ static unsigned settings_index_binds(settings_lazy_key_t *keys,
       if (hide_unbound && i < RARCH_LIGHTGUN_BIND_LIST_END
             && string_is_empty(sys->input_desc_btn[user][i]))
          continue;
-      if (pos < n)
+      if (odd)
          hash = hash * 2654435761u + (('_' << 8) | (uint8_t)*base++);
       key = &keys[count++];
       key->hash = settings_lazy_hash_tail(hash, base);
       key->named = true;
       key->id = MSG_UNKNOWN;
       key->builder = (uint8_t)k;
+   }
+   return count;
+}
+
+static unsigned settings_index_players(settings_lazy_key_t *keys, unsigned k,
+      const settings_t *settings, const rarch_setting_t *rows, int span,
+      unsigned *total)
+{
+   unsigned count = 0;
+   unsigned user;
+   bool hide = settings->bools.input_descriptor_hide_unbound
+         && settings->bools.input_descriptor_label_show
+         && core_has_set_input_descriptor();
+   for (user = 0; user < MAX_USERS; user++)
+   {
+      unsigned added;
+      int j;
+      char number[sizeof(((struct player_setting_labels*)0)->number)];
+      setting_number_digits(number, sizeof(number), user + 1);
+      settings_lazy_key_init(&keys[count++], k, MSG_UNKNOWN,
+            msg_hash_to_str((enum msg_hash_enums)
+               (MENU_ENUM_LABEL_INPUT_USER_1_BINDS + user)));
+      for (j = 1; j < span; j++)
+      {
+         const rarch_setting_t *item = rows + j;
+         settings_lazy_key_t *key;
+         if (item->type > ST_GROUP)
+            continue;
+         key = &keys[count++];
+         key->id = item->enum_idx ? item->enum_idx + user : MSG_UNKNOWN;
+         key->builder = (uint8_t)k;
+         key->named = item->name != NULL;
+         if (key->named)
+            key->hash = settings_player_hash(item->name, number);
+      }
+      added = settings_index_binds(keys + count, k, user, number, hide);
+      count += added;
+      *total -= RARCH_FIRST_META_KEY - added;
    }
    return count;
 }
@@ -23089,7 +23188,7 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
    unsigned k, peak = 0;
    rarch_setting_t *token = NULL;
 #ifndef RETROARCH_VALIDATION_DUMPS
-   int bind_at[MAX_USERS];
+   struct player_index_span players;
 #endif
 
    /* Bounds include the deferred bindings. Size scratch rows from
@@ -23119,9 +23218,7 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
       unsigned rows;
 #ifndef RETROARCH_VALIDATION_DUMPS
       const settings_build_entry_t *group = &settings_build_registry[k];
-      unsigned user = 0;
-      bool hide = false;
-      info.bind_at = group->build == settings_build_main_menu ? bind_at : NULL;
+      info.players = group->build == settings_build_main_menu ? &players : NULL;
 
       /* settings_build_desc_group emits one group and one subgroup,
        * each with an end marker. Only the group title and descriptors
@@ -23136,15 +23233,9 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
          if (rows > peak)
             peak = rows;
 #ifndef RETROARCH_VALIDATION_DUMPS
-         if (info.bind_at)
-         {
-            /* Reserve for every bind. Subtract hidden rows from the
-             * builder span as each player is indexed below. */
-            rows += MAX_USERS * RARCH_FIRST_META_KEY;
-            hide = settings->bools.input_descriptor_hide_unbound
-                  && settings->bools.input_descriptor_label_show
-                  && core_has_set_input_descriptor();
-         }
+         if (info.players)
+            rows += (MAX_USERS - 1) * (players.end - players.start)
+                  + MAX_USERS * RARCH_FIRST_META_KEY;
 #endif
       }
       total += rows;
@@ -23180,11 +23271,12 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
       {
          const rarch_setting_t *row = *list + i;
 #ifndef RETROARCH_VALIDATION_DUMPS
-         if (info.bind_at && user < MAX_USERS && i == bind_at[user])
+         if (info.players && i == players.start)
          {
-            unsigned added = settings_index_binds(keys + count, k, user++, hide);
-            count += added;
-            total -= RARCH_FIRST_META_KEY - added;
+            count += settings_index_players(keys + count, k, settings, row,
+                  players.end - players.start, &total);
+            i = players.end - 1;
+            continue;
          }
 #endif
          if (row->type <= ST_GROUP)
