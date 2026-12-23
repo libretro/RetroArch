@@ -7202,6 +7202,24 @@ XMB_NOINLINE static int xmb_draw_item(
       text_right = MIN(text_right, xmb->margins_screen_left * xmb->scale_mod[5]
             + xmb->icon_spacing_horizontal * 5 - xmb->icon_size / 2.0f);
 
+   if (vertical_fade_factor && i != current)
+   {
+      float edge_alpha;
+      float icon_space = xmb->icon_spacing_vertical;
+      float scr_margin = xmb->margins_screen_top + height / 1600.0f;
+      float factor     = vertical_fade_factor * height / 400.0f;
+
+      if (!xmb->use_ps3_layout)
+         scr_margin -= icon_space / 8.0f;
+
+      edge_alpha = (i < current)
+            ? (node->y + scr_margin) / factor
+            : (height - node->y - scr_margin + icon_space) / factor;
+      edge_alpha = MAX(0.01f, MIN(edge_alpha, 1.0f));
+      draw_alpha  *= edge_alpha;
+      label_alpha *= edge_alpha;
+   }
+
    if (entry->dropdown_id != MSG_UNKNOWN
          || entry->enum_idx == MENU_ENUM_LABEL_XMB_MENU_COLOR_THEME)
    {
@@ -7216,12 +7234,23 @@ XMB_NOINLINE static int xmb_draw_item(
          if (current || entry->dropdown_id == MENU_ENUM_LABEL_XMB_MENU_COLOR_THEME)
          {
             unsigned h = w / 4;
+            unsigned corner;
+            float previous_alpha[4];
+            float *gradient = xmb_gradient_ident(current
+                  ? config_get_ptr()->uints.menu_xmb_color_theme
+                  : entry->dropdown_value);
+            /* Borrow the shared palette for this synchronous draw, then
+             * restore its alpha before another row or background uses it. */
+            for (corner = 0; corner < 4; corner++)
+               previous_alpha[corner] = gradient[corner * 4 + 3];
+            gfx_display_set_alpha(gradient, MAX(0.0f, MIN(1.0f, opacity)));
             gfx_display_draw_quad(ctx->p_disp, ctx->userdata, video_dims, left,
                   (int)(xmb->margins_screen_top + node->y + xmb->margins_label_top
                      - xmb->font_size * 0.4f) - (int)h / 2,
                   VIDEO_SCALE_PACK(w, h), video_dims,
-                  xmb_gradient_ident(current ? config_get_ptr()->uints.menu_xmb_color_theme
-                        : entry->dropdown_value), NULL);
+                  gradient, NULL);
+            for (corner = 0; corner < 4; corner++)
+               gradient[corner * 4 + 3] = previous_alpha[corner];
          }
          else
             menu_dropdown_gpu_row(ctx->p_disp, ctx->userdata, video_dims, entry, left,
@@ -7283,24 +7312,6 @@ XMB_NOINLINE static int xmb_draw_item(
          else
             gfx_animation_ticker_view(&ticker, &draw_text);
       }
-   }
-
-   if (vertical_fade_factor && i != current)
-   {
-      float edge_alpha;
-      float icon_space = xmb->icon_spacing_vertical;
-      float scr_margin = xmb->margins_screen_top + height / 1600.0f;
-      float factor     = vertical_fade_factor * height / 400.0f;
-
-      if (!xmb->use_ps3_layout)
-         scr_margin -= icon_space / 8.0f;
-
-      edge_alpha = (i < current)
-            ? (node->y + scr_margin) / factor
-            : (height - node->y - scr_margin + icon_space) / factor;
-      edge_alpha = MAX(0.01f, MIN(edge_alpha, 1.0f));
-      draw_alpha  *= edge_alpha;
-      label_alpha *= edge_alpha;
    }
 
    label_offset = xmb->margins_label_top;

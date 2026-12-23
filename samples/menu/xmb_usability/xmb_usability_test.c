@@ -101,6 +101,9 @@ static unsigned value_characters;
 static unsigned info_calls;
 static unsigned reset_calls;
 static float measured_alpha;
+static bool preview_fade_audit;
+static unsigned preview_fade_draws;
+static float preview_fade_alpha[4];
 static bool status_shape_audit, status_corner, status_top, status_left;
 static bool status_transition_audit;
 static float status_transition_expected;
@@ -186,6 +189,13 @@ void xmb_test_draw_quad(gfx_display_t *display, void *data, unsigned video_dims,
    (void)y;
    (void)color;
    (void)texture;
+   if (preview_fade_audit)
+   {
+      unsigned corner;
+      preview_fade_draws++;
+      for (corner = 0; corner < 4; corner++)
+         preview_fade_alpha[corner] = color[corner * 4 + 3];
+   }
    if (status_transition_audit)
    {
       unsigned corner;
@@ -1009,6 +1019,55 @@ static void xmb_test_render(xmb_handle_t *xmb, menu_rows_t *list)
       xmb->font_size = 20;
       cbs.setting = NULL;
       cbs.enum_idx = MSG_UNKNOWN;
+      {
+         unsigned kind, sample, corner;
+         unsigned saved_type = list->list[1].type;
+         size_t saved_directory = list->list[1].directory_ptr;
+         char theme_id[16];
+         float palette[16];
+         float *gradient = xmb_gradient_ident(XMB_THEME_DARK_PURPLE);
+         unsigned saved_theme = config_get_ptr()->uints.menu_xmb_color_theme;
+         config_get_ptr()->uints.menu_xmb_color_theme = XMB_THEME_DARK_PURPLE;
+         memcpy(palette, gradient, sizeof(palette));
+         snprintf(theme_id, sizeof(theme_id), "%u", (unsigned)MENU_ENUM_LABEL_XMB_MENU_COLOR_THEME);
+         xmb->margins_setting_left = 300;
+         preview_fade_audit = true;
+         for (kind = 0; kind < 2; kind++)
+         {
+            cbs.enum_idx = kind ? MSG_UNKNOWN : MENU_ENUM_LABEL_XMB_MENU_COLOR_THEME;
+            list->list[1].type = kind ? MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM : saved_type;
+            menu_rows_set_label_at_offset(list, 1, kind ? theme_id : "internal-render-label");
+            list->list[1].directory_ptr = XMB_THEME_DARK_PURPLE;
+            for (sample = 0; sample < 8; sample++)
+            {
+               xmb->use_ps3_layout = sample < 4;
+               xmb->alpha = sample % 4 == 2 ? 0.3f : 1;
+               xmb->alpha_list = sample % 4 == 3 ? 0.4f : 1;
+               node.y = sample % 4 == 0 ? 0 : 600;
+               video.menu.xmb_vertical_fade_factor = 100;
+               preview_fade_draws = 0;
+               measured_alpha = -1;
+               xmb_draw_item(&ctx, 1, sample % 4 == 3 ? 1 : 2);
+               CHECK(preview_fade_draws == 1 && measured_alpha >= 0,
+                     "theme setting and dropdown previews draw beside their captions");
+               for (corner = 0; corner < 4; corner++)
+                  CHECK(fabsf(preview_fade_alpha[corner] - measured_alpha) < 0.0001f,
+                        "preview corners share caption edge, list and menu fading in PS3 and PSP layouts");
+               CHECK(!memcmp(palette, gradient, sizeof(palette)),
+                     "drawing a faded swatch preserves the shared background palette");
+            }
+         }
+         preview_fade_audit = false;
+         config_get_ptr()->uints.menu_xmb_color_theme = saved_theme;
+         list->list[1].type = saved_type;
+         list->list[1].directory_ptr = saved_directory;
+         menu_rows_set_label_at_offset(list, 1, "internal-render-label");
+         cbs.enum_idx = MSG_UNKNOWN;
+         xmb->use_ps3_layout = true;
+         xmb->alpha = xmb->alpha_list = 1;
+         xmb->margins_setting_left = 200;
+         video.menu.xmb_vertical_fade_factor = 0;
+      }
       test_value = saved_value;
       xmb->textures.list[XMB_TEXTURE_SETTING] = saved_setting;
       xmb->textures.list[XMB_TEXTURE_SUBSETTING] = saved_subsetting;
