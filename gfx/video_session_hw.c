@@ -100,6 +100,7 @@ typedef struct
 typedef struct
 {
    struct retro_hw_render_callback cb; /* consoles 1 and up */
+   const struct retro_hw_render_context_negotiation_interface *negotiation;
    unsigned framebuffer;
    unsigned texture;
    unsigned renderbuffer;
@@ -310,6 +311,49 @@ bool video_session_hw_request(unsigned console,
    return true;
 }
 
+bool video_session_hw_negotiation(unsigned console,
+      const struct retro_hw_render_context_negotiation_interface *iface)
+{
+#ifdef HAVE_VULKAN
+   if (     session_hw_is_active && SESSION_HW_IS_VULKAN()
+         && console && console < VIDEO_SESSION_CONSOLES
+         && (!iface || video_session_vulkan_adoptable(iface)))
+   {
+      session_hw_consoles[console].negotiation = iface;
+      return true;
+   }
+#else
+   (void)console;
+   (void)iface;
+#endif
+   return false;
+}
+
+/* The console's context_reset, its negotiation first */
+static bool session_hw_console_tell(session_hw_console_t *hw)
+{
+#ifdef HAVE_VULKAN
+   if (hw->negotiation)
+   {
+      const video_driver_state_t *video_st           = video_state_get_ptr();
+      const struct retro_hw_render_interface *driver = NULL;
+      if (     !video_st->poke || !video_st->poke->get_hw_render_interface
+            || !video_st->poke->get_hw_render_interface(video_st->data,
+               &driver)
+            || !video_session_vulkan_adopt(hw->negotiation, driver))
+      {
+         RARCH_ERR("[Session] Console %u does not take the first one's"
+               " device.\n", (unsigned)(hw - session_hw_consoles) + 1);
+         return false;
+      }
+   }
+#endif
+   hw->told = true;
+   if (hw->cb.context_reset)
+      hw->cb.context_reset();
+   return true;
+}
+
 bool video_session_hw_console_up(unsigned console)
 {
    session_hw_console_t *hw = &session_hw_consoles[console];
@@ -319,11 +363,8 @@ bool video_session_hw_console_up(unsigned console)
    if (     !session_hw_target_make(&session_hw_consoles[0])
          || !session_hw_target_make(hw))
       return false;
-   hw->up   = true;
-   hw->told = true;
-   if (hw->cb.context_reset)
-      hw->cb.context_reset();
-   return true;
+   hw->up = true;
+   return session_hw_console_tell(hw);
 }
 
 void video_session_hw_console_down(unsigned console)
@@ -416,11 +457,7 @@ void video_session_hw_context_reset(bool kept)
       if (!session_hw_target_make(hw))
          continue;
       if (k && !kept)
-      {
-         hw->told = true;
-         if (hw->cb.context_reset)
-            hw->cb.context_reset();
-      }
+         session_hw_console_tell(hw);
    }
 }
 

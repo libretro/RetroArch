@@ -35,6 +35,15 @@ RETRO_BEGIN_DECLS
 const struct retro_hw_render_interface *video_session_vulkan_interface(
       unsigned console, const struct retro_hw_render_interface *driver);
 
+/* Whether a core's negotiation can be answered with a device that is
+ * there; and that, over the driver's own interface: the core sets itself
+ * up as if it had made it. */
+bool video_session_vulkan_adoptable(
+      const struct retro_hw_render_context_negotiation_interface *iface);
+bool video_session_vulkan_adopt(
+      const struct retro_hw_render_context_negotiation_interface *iface,
+      const struct retro_hw_render_interface *driver);
+
 /* The driver's interface after a restart that kept the device. */
 void video_session_vulkan_refresh(
       const struct retro_hw_render_interface *driver);

@@ -307,6 +307,75 @@ const struct retro_hw_render_interface *video_session_vulkan_interface(
       &session_vk.consoles[console].iface;
 }
 
+/* A console's negotiation. What it asks to have made is there already:
+ * console 0 is the same core, on the same GPU with the same options, and
+ * its request made the device. */
+
+static VkInstance session_vk_adopt_instance(void *opaque,
+      const VkInstanceCreateInfo *info)
+{
+   (void)info;
+   return ((const struct retro_hw_render_interface_vulkan*)opaque)->instance;
+}
+
+static VkDevice session_vk_adopt_device(VkPhysicalDevice gpu, void *opaque,
+      const VkDeviceCreateInfo *info)
+{
+   const struct retro_hw_render_interface_vulkan *drv =
+      (const struct retro_hw_render_interface_vulkan*)opaque;
+   (void)info;
+   return gpu == drv->gpu ? drv->device : VK_NULL_HANDLE;
+}
+
+bool video_session_vulkan_adoptable(
+      const struct retro_hw_render_context_negotiation_interface *iface)
+{
+   const struct retro_hw_render_context_negotiation_interface_vulkan *vk =
+      (const struct retro_hw_render_context_negotiation_interface_vulkan*)
+      iface;
+
+   if (     iface->interface_type
+            != RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN
+         || !iface->interface_version)
+      return false;
+   /* the first version's create_device makes the device itself */
+   return !vk->create_device
+      || (iface->interface_version >= 2 && vk->create_device2);
+}
+
+bool video_session_vulkan_adopt(
+      const struct retro_hw_render_context_negotiation_interface *iface,
+      const struct retro_hw_render_interface *drv)
+{
+   const struct retro_hw_render_context_negotiation_interface_vulkan *vk =
+      (const struct retro_hw_render_context_negotiation_interface_vulkan*)
+      iface;
+   const struct retro_hw_render_interface_vulkan *to =
+      (const struct retro_hw_render_interface_vulkan*)drv;
+   struct retro_vulkan_context context;
+
+   if (     !drv || drv->interface_type != RETRO_HW_RENDER_INTERFACE_VULKAN
+         || !video_session_vulkan_adoptable(iface))
+      return false;
+   if (vk->interface_version < 2)
+      return true;
+   if (vk->create_instance)
+   {
+      const VkApplicationInfo *app = vk->get_application_info
+         ? vk->get_application_info() : NULL;
+      if (vk->create_instance(to->get_instance_proc_addr, app,
+               session_vk_adopt_instance, (void*)to) != to->instance)
+         return false;
+   }
+   if (!vk->create_device2)
+      return true;
+   memset(&context, 0, sizeof(context));
+   return vk->create_device2(&context, to->instance, to->gpu,
+         VK_NULL_HANDLE, to->get_instance_proc_addr,
+         session_vk_adopt_device, (void*)to)
+      && context.device == to->device;
+}
+
 /* The compositor's own */
 
 static bool session_vk_load(void)

@@ -1497,9 +1497,12 @@ static bool core_session_environment_inst(unsigned console, unsigned cmd,
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_HW_RENDER):
          return video_session_hw_request(console,
                (struct retro_hw_render_callback*)data);
-      /* what a console may not have */
       case CORE_SESSION_ENV_BASE(
             RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE):
+         return video_session_hw_negotiation(console,
+               (const struct retro_hw_render_context_negotiation_interface*)
+               data);
+      /* what a console may not have */
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_AUDIO_CALLBACK):
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE):
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE):

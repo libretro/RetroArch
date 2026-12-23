@@ -7,6 +7,7 @@
  * up each is. */
 
 #include <ctype.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -158,6 +159,80 @@ static void fixture_vk_slot_make(fixture_vk_slot_t *slot)
          &slot->commands);
 }
 
+/* SESSION_HW_NEGOTIATE: the core asks for a device of its own making, with
+ * create_device2 and nothing older, and with a feature that it then uses:
+ * the validation layer knows a device that does not have it. */
+static struct retro_hw_render_context_negotiation_interface_vulkan
+   fixture_vk_negotiation;
+static VkDevice fixture_vk_made;
+
+static const VkApplicationInfo *fixture_vk_application(void)
+{
+   static VkApplicationInfo info;
+   info.sType      = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+   info.apiVersion = VK_API_VERSION_1_0;
+   return &info;
+}
+
+static bool fixture_vk_create_device2(struct retro_vulkan_context *context,
+      VkInstance instance, VkPhysicalDevice gpu, VkSurfaceKHR surface,
+      PFN_vkGetInstanceProcAddr get,
+      retro_vulkan_create_device_wrapper_t create, void *opaque)
+{
+   static const float priority = 1.0f;
+   VkPhysicalDeviceFeatures features;
+   VkDeviceQueueCreateInfo queue;
+   VkDeviceCreateInfo info;
+
+   (void)surface;
+   if (!gpu)
+      return false;
+   memset(&features, 0, sizeof(features));
+   features.samplerAnisotropy = VK_TRUE;
+   memset(&queue, 0, sizeof(queue));
+   queue.sType                = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+   queue.queueCount           = 1;
+   queue.pQueuePriorities     = &priority;
+   memset(&info, 0, sizeof(info));
+   info.sType                 = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+   info.queueCreateInfoCount  = 1;
+   info.pQueueCreateInfos     = &queue;
+   info.pEnabledFeatures      = &features;
+   if (!(context->device = create(gpu, opaque, &info)))
+      return false;
+   fixture_vk_made            = context->device;
+   context->gpu               = gpu;
+   ((PFN_vkGetDeviceQueue)get(instance, "vkGetDeviceQueue"))(
+         context->device, 0, 0, &context->queue);
+   context->presentation_queue              = context->queue;
+   context->queue_family_index              = 0;
+   context->presentation_queue_family_index = 0;
+   return true;
+}
+
+/* The device is the one this console believes it made */
+static bool fixture_vk_negotiated(void)
+{
+   VkSamplerCreateInfo info;
+   VkSampler sampler = VK_NULL_HANDLE;
+
+   if (!fixture_vk_negotiation.interface_version)
+      return true;
+   if (fixture_vk_made != fixture_vk->device)
+   {
+      fprintf(stderr, "[fixture] the device is not the one asked for\n");
+      fixture_vk = NULL;
+      return false;
+   }
+   memset(&info, 0, sizeof(info));
+   info.sType            = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+   info.anisotropyEnable = VK_TRUE;
+   info.maxAnisotropy    = 2.0f;
+   FIXTURE_VK(vkCreateSampler)(fixture_vk->device, &info, NULL, &sampler);
+   FIXTURE_VK(vkDestroySampler)(fixture_vk->device, sampler, NULL);
+   return true;
+}
+
 static void fixture_vk_reset(void)
 {
    VkBufferCreateInfo info;
@@ -166,7 +241,7 @@ static void fixture_vk_reset(void)
    unsigned i;
 
    if (!fixture_environment(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE,
-            (void*)&fixture_vk))
+            (void*)&fixture_vk) || !fixture_vk_negotiated())
       abort();
    memset(&info, 0, sizeof(info));
    info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -413,6 +488,23 @@ bool retro_load_game(const struct retro_game_info *game)
       fixture_hw.context_type = RETRO_HW_CONTEXT_OPENGL;
       fixture_hw.depth        = true;
    }
+#ifdef HAVE_VULKAN
+   if (     fixture_hw.context_type == RETRO_HW_CONTEXT_VULKAN
+         && getenv("SESSION_HW_NEGOTIATE"))
+   {
+      fixture_vk_negotiation.interface_type       =
+         RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN;
+      fixture_vk_negotiation.interface_version    = 2;
+      fixture_vk_negotiation.get_application_info = fixture_vk_application;
+      fixture_vk_negotiation.create_device2       = fixture_vk_create_device2;
+      if (     !fixture_environment(RETRO_ENVIRONMENT_SET_HW_RENDER,
+                  &fixture_hw)
+            || !fixture_environment(
+                  RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE,
+                  &fixture_vk_negotiation))
+         return false;
+   }
+#endif
    return fixture_environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)
       && fixture_environment(RETRO_ENVIRONMENT_SET_HW_RENDER, &fixture_hw);
 }

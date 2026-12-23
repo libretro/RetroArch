@@ -63,11 +63,14 @@ def near(a, b):
     return all(abs((a >> s & 255) - (b >> s & 255)) <= 3 for s in (0, 8, 16))
 
 
-def run(args, driver, consoles, threaded):
+def run(args, driver, consoles, threaded, negotiate=False):
     name = '%s, %d consoles%s' % (driver, consoles,
                                   ', threaded video' if threaded else '')
+    if negotiate:
+        name += ', a device of the core\'s own making'
     base = os.path.join(args.output, '%s%d%s' % (driver, consoles,
-                                                 't' if threaded else ''))
+                                                 ('t' if threaded else '')
+                                                 + ('n' if negotiate else '')))
     os.makedirs(base, exist_ok=True)
     roms = []
     for k in range(consoles):
@@ -92,6 +95,8 @@ def run(args, driver, consoles, threaded):
                 value = 'true' if value else 'false'
             out.write('%s = "%s"\n' % (key, value))
     env = dict(os.environ, SESSION_HW_CONTEXT=driver)
+    if negotiate:
+        env['SESSION_HW_NEGOTIATE'] = '1'
     if args.validation:
         env['VK_INSTANCE_LAYERS'] = 'VK_LAYER_KHRONOS_validation'
     log = os.path.join(base, 'log.txt')
@@ -165,6 +170,8 @@ def main():
         for consoles in (2, 4):
             for threaded in (False, True):
                 good = run(args, driver, consoles, threaded) and good
+        if driver == 'vulkan':
+            good = run(args, driver, 2, False, True) and good
     return 0 if good else 1
 
 

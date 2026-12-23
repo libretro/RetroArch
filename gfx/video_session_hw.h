@@ -46,6 +46,10 @@ void video_session_hw_end(void);
  * console 0 has. */
 bool video_session_hw_request(unsigned console,
       struct retro_hw_render_callback *cb);
+/* Its SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, asked before each
+ * context_reset: false where it could not be given console 0's device. */
+bool video_session_hw_negotiation(unsigned console,
+      const struct retro_hw_render_context_negotiation_interface *iface);
 /* Its game has loaded, with the driver up: its target, and its
  * context_reset. False where there can be none. */
 bool video_session_hw_console_up(unsigned console);
