@@ -622,7 +622,6 @@ typedef struct
 typedef struct
 {
    struct menu_row_view entry;
-   char title[MENU_LABEL_MAX_LENGTH];
    materialui_node_t node;
    struct menu_row_text fields;
    float group_top, group_height;
@@ -13720,7 +13719,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
                   (int)row->node.entry_width - 4 * inset, (int)row->node.entry_height - 4 * inset,
                   mui->margin * 3 / 4, mui->colors.list_highlighted_background);
          materialui_render_menu_entry_default(mui, userdata, video_info->dims,
-               &row->node, &row->entry, *row->entry.rich_label
+               &row->node, &row->entry, !string_is_empty(row->entry.rich_label)
                   ? row->entry.rich_label : row->entry.path,
                j == mui->popup.anchor, false, header_height, 0, &dropdown_setting);
       }
@@ -17111,9 +17110,10 @@ static int materialui_list_push(void *data, void *userdata,
 {
    materialui_handle_t *mui = (materialui_handle_t*)userdata;
    menu_rows_t *list = info->list;
-   size_t i, begin, end, anchor, count, help_count, bytes;
+   size_t i, begin, end, anchor, count, bytes;
    const settings_t *settings;
-   char *help;
+   char *text;
+   bool show_help, selected_only;
    enum msg_hash_enums setting_id;
    int top, bottom, above, below, left, right, gap;
    unsigned row;
@@ -17154,21 +17154,25 @@ static int materialui_list_push(void *data, void *userdata,
    if (MAX(above, below) < (int)row || right - left < (int)(mui->margin * 5 + row * 2))
       return -1;
    popup = &mui->popup;
-   /* Keep help in the snapshot tail only for rows that display it. */
    settings = config_get_ptr();
+   show_help = settings->bools.menu_show_sublabels;
+   selected_only = settings->bools.menu_show_sublabels_current_selection_only;
    count = end - begin;
-   help_count = !settings->bools.menu_show_sublabels ? 0
-         : settings->bools.menu_show_sublabels_current_selection_only ? 1 : count;
    if (count > SIZE_MAX / sizeof(*popup->rows))
       return -1;
    bytes = count * sizeof(*popup->rows);
-   if (help_count > (SIZE_MAX - bytes) / MENU_LABEL_MAX_LENGTH)
-      return -1;
-   popup->rows = (materialui_popup_row_t*)calloc(1,
-         bytes + help_count * MENU_LABEL_MAX_LENGTH);
+   for (i = begin; i < end; i++)
+   {
+      size_t extra = menu_entry_snapshot_text(&list->list[i],
+            show_help && (!selected_only || i == anchor), NULL, NULL);
+      if (!list->list[i].userdata || extra > SIZE_MAX - bytes)
+         return -1;
+      bytes += extra;
+   }
+   popup->rows = (materialui_popup_row_t*)calloc(1, bytes);
    if (!popup->rows)
       return -1;
-   help = (char*)(popup->rows + count);
+   text = (char*)(popup->rows + count);
    popup->count = count;
    popup->anchor = anchor - begin;
    popup->dims = mui->last_dims;
@@ -17184,11 +17188,6 @@ static int materialui_list_push(void *data, void *userdata,
    for (i = begin; i < end; i++)
    {
       materialui_popup_row_t *r = &popup->rows[i - begin];
-      if (!list->list[i].userdata)
-      {
-         materialui_popup_close(mui);
-         break;
-      }
       /* Only borrow resolved icon IDs and row geometry. Thumbnail resources
        * and their asynchronous state belong to the outgoing list. */
       {
@@ -17205,18 +17204,16 @@ static int materialui_list_push(void *data, void *userdata,
          r->node.switch_progress = -1.0f;
       }
       MENU_ENTRY_INITIALIZE(r->entry);
-      r->entry.rich_label = r->title;
       r->entry.path_buffer = r->fields.path;
       r->entry.value_buffer = r->fields.value;
       r->entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED
             | MENU_ENTRY_FLAG_VALUE_ENABLED | MENU_ENTRY_FLAG_BASELINE_ENABLED;
-      if (help_count == count || (help_count && i == anchor))
-      {
-         r->entry.sublabel_buffer = help;
-         help += MENU_LABEL_MAX_LENGTH;
-      }
-      menu_entry_get(&r->entry, 0, i, list, true);
+      text += menu_entry_snapshot_text(&list->list[i],
+            show_help && (!selected_only || i == anchor), &r->entry, text);
    }
+   /* Bind the entire tail before running callbacks on the source list. */
+   for (i = begin; i < end; i++)
+      menu_entry_get(&popup->rows[i - begin].entry, 0, i, list, true);
    if (popup->rows)
    {
       menu_settings_span_t span = {0};

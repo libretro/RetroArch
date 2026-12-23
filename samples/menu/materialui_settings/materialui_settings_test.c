@@ -122,6 +122,68 @@ static int browser_details(menu_rows_t *list, unsigned type, unsigned i,
    return 0;
 }
 
+static size_t popup_value(menu_rows_t *list, unsigned *width, unsigned type,
+      unsigned i, const char *label, char *value, size_t len,
+      const char *path, char *out, size_t size)
+{
+   strlcpy(out, path, size);
+   return 0;
+}
+
+static void popup_clip_begin(void *data, unsigned video_dims,
+      int x, int y, unsigned dims) {}
+static void popup_clip_end(void *data, unsigned video_dims) {}
+
+static bool test_popup_text(materialui_handle_t *mui, menu_rows_t *list,
+      menu_file_list_cbs_t *cbs)
+{
+   gfx_display_ctx_driver_t ctx = {0};
+   gfx_display_ctx_driver_t *saved = disp_get_ptr()->dispctx;
+   menu_displaylist_info_t info = {0};
+   settings_t *settings = config_get_ptr();
+   bool help = settings->bools.menu_show_sublabels;
+   bool selected = settings->bools.menu_show_sublabels_current_selection_only;
+   unsigned mode;
+   bool ok = true;
+
+   ctx.scissor_begin = popup_clip_begin;
+   ctx.scissor_end = popup_clip_end;
+   disp_get_ptr()->dispctx = &ctx;
+   info.list = list;
+   info.type = list->list[1].type = FILE_TYPE_PLAIN;
+   mui->last_dims = VIDEO_SCALE_PACK(1280, 720);
+   mui->last_onscreen_entry = 1;
+   mui->list_view_type = MUI_LIST_VIEW_DEFAULT;
+   cbs->action_get_value = popup_value;
+   cbs->action_sublabel = browser_details;
+   for (mode = 0; mode < 3; mode++)
+   {
+      materialui_popup_row_t *rows;
+      settings->bools.menu_show_sublabels = mode != 0;
+      settings->bools.menu_show_sublabels_current_selection_only = mode == 1;
+      cbs->action_label = mode == 2 ? browser_details : NULL;
+      materialui_list_push(NULL, mui, &info, DISPLAYLIST_DROPDOWN_LIST_VIDEO_SHADER_PARAMETER);
+      rows = mui->popup.rows;
+      if (!rows || mui->popup.count != 2 || mui->popup.anchor != 1
+            || (mode == 2 ? !string_is_equal(rows[0].entry.rich_label, "Details")
+                          : rows[0].entry.rich_label || strcmp(rows[0].entry.path, "test"))
+            || (mode == 2 ? !string_is_equal(rows[0].entry.sublabel, "Details")
+                          : rows[0].entry.sublabel_buffer != NULL)
+            || (mode ? !string_is_equal(rows[1].entry.sublabel, "Details")
+                     : rows[1].entry.sublabel_buffer != NULL))
+         ok = false;
+      materialui_popup_close(mui);
+   }
+   settings->bools.menu_show_sublabels = help;
+   settings->bools.menu_show_sublabels_current_selection_only = selected;
+   cbs->action_get_value = NULL;
+   cbs->action_label = cbs->action_sublabel = NULL;
+   list->list[1].type = 0;
+   mui->last_dims = mui->last_onscreen_entry = 0;
+   disp_get_ptr()->dispctx = saved;
+   return ok;
+}
+
 /* Different initial contents expose pixels left behind when the upload
  * buffer is reused. Check both channel orders and the replay aliases. */
 static bool test_builtin_icons(void)
@@ -253,6 +315,12 @@ int main(void)
       nodes[i].entry_width  = 1280;
       nodes[i].entry_height = 100;
       nodes[i].y = i * 100;
+   }
+
+   if (!test_popup_text(&mui, &results, &cbs))
+   {
+      fprintf(stderr, "popup text storage failed\n");
+      return 1;
    }
 
    {

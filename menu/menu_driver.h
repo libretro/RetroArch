@@ -57,6 +57,34 @@ RETRO_BEGIN_DECLS
 #define MAX_CHEAT_COUNTERS 6000
 #endif
 
+/* Measure or assign the writable buffers used by the row resolver.
+ * Plain rows only need the represented path already stored in fields. */
+static INLINE size_t menu_entry_snapshot_text(const struct menu_row *item,
+      bool show_help, struct menu_row_view *entry, char *text)
+{
+   const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)item->actiondata;
+   size_t bytes = 0;
+   if (!cbs)
+      return 0;
+   if (cbs->action_label ||
+         cbs->file_extension_state != MENU_FILE_BROWSER_EXTENSION_STATE_FULL)
+   {
+      if (entry)
+         entry->rich_label = text;
+      bytes += MENU_LABEL_MAX_LENGTH;
+   }
+   else if (entry)
+      entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
+   if (show_help && (cbs->action_sublabel
+         || (cbs->setting && item->alt && *item->alt)))
+   {
+      if (entry)
+         entry->sublabel_buffer = text + bytes;
+      bytes += MENU_LABEL_MAX_LENGTH;
+   }
+   return bytes;
+}
+
 /* Only shorten rendered file labels. The original path and the user's
  * extension visibility policy stay with the entry resolver. */
 static INLINE bool menu_entry_is_filename(unsigned type)
