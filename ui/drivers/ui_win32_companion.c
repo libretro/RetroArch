@@ -181,12 +181,15 @@ static void cw_t_into(cw_tchar *dst, int cap, const char *utf8)
       int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
       if (n > 0)
       {
-         wchar_t *all = (wchar_t*)malloc((size_t)n * sizeof(wchar_t));
+         wchar_t local[CW_TEXT_STACK];
+         wchar_t *all = n <= CW_TEXT_STACK ? local
+            : (wchar_t*)malloc((size_t)n * sizeof(wchar_t));
          if (all)
          {
             MultiByteToWideChar(CP_UTF8, 0, utf8, -1, all, n);
             memcpy(dst, all, (size_t)(cap - 1) * sizeof(wchar_t));
-            free(all);
+            if (all != local)
+               free(all);
          }
       }
       dst[cap - 1] = 0;
