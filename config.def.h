@@ -1689,12 +1689,11 @@
 #define DEFAULT_PAUSE_ON_DISCONNECT false
 
 /* Saves non-volatile SRAM at a regular interval.
- * It is measured in seconds. A value of 0 disables autosave. */
-#if defined(__i386__) || defined(__i486__) || defined(__i686__) || defined(__x86_64__) || defined(_M_X64) || defined(_WIN32) || TARGET_OS_OSX || defined(ANDROID) || TARGET_OS_IPHONE || defined(DINGUX)
-/* Flush to file every 10 seconds on modern platforms by default */
+ * It is measured in seconds. A value of 0 disables autosave.
+ * The autosave worker needs threads. */
+#ifdef HAVE_THREADS
 #define DEFAULT_AUTOSAVE_INTERVAL 10
 #else
-/* Default to disabled on I/O-constrained platforms */
 #define DEFAULT_AUTOSAVE_INTERVAL 0
 #endif
 
@@ -1828,7 +1827,7 @@
 
 /* When creating save (srm) files, compress
  * written data */
-#define DEFAULT_SAVE_FILE_COMPRESSION false
+#define DEFAULT_SAVE_FILE_COMPRESSION SAVE_FILE_COMPRESSION_OFF
 
 /* When creating save state files, compress
  * written data */
@@ -1845,6 +1844,12 @@
 #else
 #define DEFAULT_SAVE_COMPRESSION_CODEC 0
 #endif
+
+/* Save backups: 0 keep everything, 1 the newest _KEEP, 2 thin over
+ * time, deleting those older than _MAX_AGE days (0: never). */
+#define DEFAULT_SAVE_BACKUP_RETENTION 2
+#define DEFAULT_SAVE_BACKUP_RETENTION_KEEP 10
+#define DEFAULT_SAVE_BACKUP_RETENTION_MAX_AGE 0
 
 /* Slowmotion ratio. */
 #define DEFAULT_SLOWMOTION_RATIO 3.0f

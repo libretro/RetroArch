@@ -77,7 +77,7 @@ $(JNI_TEST): $(C_SOURCES) $(LIBRETRO_COMM_DIR)/include/vfs/vfs_implementation_sa
 
 $(JNI_COPY_TEST): $(COPY_SOURCES) $(LIBRETRO_COMM_DIR)/include/vfs/vfs_implementation_saf.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) -DVFS_COPY_DEBUG -o $@ $(COPY_SOURCES) -L"$(JVM_LIBDIR)" -ljvm
+	$(CC) $(CFLAGS) -DVFS_COPY_DEBUG -Wl,--wrap=fflush -o $@ $(COPY_SOURCES) -L"$(JVM_LIBDIR)" -ljvm
 
 check: all
 	$(JAVA) -cp build SafTest

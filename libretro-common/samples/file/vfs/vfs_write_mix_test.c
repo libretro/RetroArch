@@ -302,6 +302,34 @@ static void check_held_writes(void)
    check_disk();
 }
 
+/* A sync after a read leaves the stream where the read did, as a flush
+ * does, so the write after it lands there */
+static void check_sync_after_read(void)
+{
+   RFILE   *f;
+   uint8_t  b[16];
+   round_no = 0;
+   mode_no  = 5;
+   fill(model, 200000);
+   msize = 200000;
+   CHECK(filestream_write_file(PATH, model, (int64_t)msize));
+   if (!(f = filestream_open(PATH, RETRO_VFS_FILE_ACCESS_READ_WRITE
+               | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+   {
+      CHECK(f != NULL);
+      return;
+   }
+   CHECK(filestream_read(f, b, 10) == 10);
+   CHECK(filestream_sync(f) == 0);
+   CHECK(filestream_tell(f) == 10);
+   memset(b, 0x55, sizeof(b));
+   CHECK(filestream_write(f, b, sizeof(b)) == (int64_t)sizeof(b));
+   CHECK(filestream_close(f) == 0);
+   memset(model + 10, 0x55, sizeof(b));
+   check_disk();
+}
+
 int main(void)
 {
    if (     !(model   = (uint8_t*)malloc(MODEL_MAX))
@@ -327,6 +355,7 @@ int main(void)
          | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
          RETRO_VFS_FILE_ACCESS_READ_WRITE
          | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING, true, false);
+   check_sync_after_read();
 
    remove(PATH);
    free(model);

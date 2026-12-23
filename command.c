@@ -1236,8 +1236,16 @@ bool command_run(command_t *handle, const char *name, const char *arg)
 #endif
 #ifdef HAVE_BSV_MOVIE
          else if (map[i].id == RARCH_RECORD_REPLAY_KEY)
+         {
+            if (command_state_held())
+            {
+               command_reply_error(handle, map[i].str, "%s",
+                     msg_hash_to_str(MSG_CLOUD_SYNC_WAITING));
+               return false;
+            }
             return command_reply_event(handle,
                   CMD_EVENT_RECORD_REPLAY, map[i].str);
+         }
          else if (map[i].id == RARCH_SAVE_REPLAY_CHECKPOINT_KEY)
             return command_reply_event(handle,
                   CMD_EVENT_SAVE_REPLAY_CHECKPOINT, map[i].str);
@@ -2181,6 +2189,13 @@ static bool command_state_slot(command_t *cmd, const char *arg, bool load)
       return false;
    }
 
+   if (command_state_held())
+   {
+      command_reply_error(cmd, name, "%s",
+            msg_hash_to_str(MSG_CLOUD_SYNC_WAITING));
+      return false;
+   }
+
    if ((r = command_reply_new(name)))
    {
       runloop_get_savestate_path(r->path, sizeof(r->path), slot);
@@ -2372,6 +2387,8 @@ static const char *command_rewind_refusal(void)
       return "a replay is open, which a rewind would break";
    if (core_session_linked())
       return msg_hash_to_str(MSG_SESSION_LINKED);
+   if (event_save_items_fill_pending())
+      return "the game's saves are being loaded";
    if (!runloop_state_get_ptr()->rewind_st.state)
       return "rewind is off: OPTION set rewind on turns it on, and the "
              "buffer fills as the content runs";
@@ -2535,6 +2552,12 @@ bool command_play_replay_slot(command_t *cmd, const char *arg)
             (arg && *arg) ? arg : "nothing");
       return false;
    }
+   if (command_state_held())
+   {
+      command_reply_error(cmd, "PLAY_REPLAY_SLOT", "%s",
+            msg_hash_to_str(MSG_CLOUD_SYNC_WAITING));
+      return false;
+   }
    if (     core_info_current_supports_savestate()
          && (r = command_reply_new("PLAY_REPLAY_SLOT")))
    {
@@ -2630,9 +2653,31 @@ bool command_save_savefiles(command_t *cmd, const char* arg)
       to the replier. */
    if (!command_event(CMD_EVENT_SAVE_FILES, NULL))
    {
-      command_reply_error(cmd, "SAVE_FILES",
-            "nothing to save: no content is loaded, or the core has no "
-            "save files");
+      if (command_state_held())
+         command_reply_error(cmd, "SAVE_FILES", "%s",
+               msg_hash_to_str(MSG_CLOUD_SYNC_WAITING));
+      else if (runloop_save_files_recovered())
+         command_reply_error(cmd, "SAVE_FILES",
+               "saving is off for this session; progress kept in a "
+               "recovery file");
+      else if (runloop_save_files_off())
+         command_reply_error(cmd, "SAVE_FILES",
+               "saving is off for this session");
+      else if (event_save_files_held() && event_save_files_in_memory())
+         command_reply_error(cmd, "SAVE_FILES",
+               "couldn't save the save files; progress kept in a "
+               "recovery file and in memory");
+      else if (event_save_files_held())
+         command_reply_error(cmd, "SAVE_FILES",
+               "couldn't back up a save file; progress kept in a "
+               "recovery file");
+      else if (event_save_files_in_memory())
+         command_reply_error(cmd, "SAVE_FILES",
+               "couldn't save a save file; progress kept in memory only");
+      else
+         command_reply_error(cmd, "SAVE_FILES",
+               "nothing to save: no content is loaded, or the core has no "
+               "save for RetroArch to write");
       return false;
    }
    cmd->replier(cmd, "OK\n", 3);
@@ -2641,11 +2686,21 @@ bool command_save_savefiles(command_t *cmd, const char* arg)
 
 bool command_load_savefiles(command_t *cmd, const char* arg)
 {
+   if (command_state_held())
+   {
+      command_reply_error(cmd, "LOAD_FILES", "%s",
+            msg_hash_to_str(MSG_CLOUD_SYNC_WAITING));
+      return false;
+   }
    if (!command_event(CMD_EVENT_LOAD_FILES, NULL))
    {
-      command_reply_error(cmd, "LOAD_FILES",
-            "nothing to load: no content is loaded, or the core has no "
-            "save files");
+      if (event_save_items_loaded())
+         command_reply_error(cmd, "LOAD_FILES",
+               "the core's save items are loaded only with the content");
+      else
+         command_reply_error(cmd, "LOAD_FILES",
+               "nothing to load: no content is loaded, or the core has no "
+               "save files");
       return false;
    }
    cmd->replier(cmd, "OK\n", 3);
@@ -6859,6 +6914,20 @@ bool command_write_memory(command_t *cmd, const char *arg)
 }
 #endif
 
+/* Held (save_load_hold): a state or replay made now has none of the
+ * content's saves in it, one loaded now is loaded over when they load,
+ * and the netplay init that follows them ends a host started now. */
+bool command_state_held(void)
+{
+   const char *_msg;
+   if (!runloop_state_get_ptr()->save_load_hold)
+      return false;
+   _msg = msg_hash_to_str(MSG_CLOUD_SYNC_WAITING);
+   runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   return true;
+}
+
 static void command_event_queue_volume(float volume)
 {
    char msg[128];
@@ -7020,6 +7089,9 @@ static size_t command_event_save_config(const char *config_path,
 
 static size_t command_event_undo_save_state(char *s, size_t len)
 {
+   if (content_undo_save_buf_in_use())
+      return strlcpy(s,
+         msg_hash_to_str(MSG_CANNOT_UNDO_SAVE_STATE_YET), len);
    if (content_undo_save_buf_is_empty())
    {
       enum msg_hash_enums msg = content_undo_save_disabled()
@@ -7166,7 +7238,12 @@ size_t command_event_save_auto_state(void)
    char savestate_name_auto[PATH_MAX_LENGTH];
    const char *a = NULL;
 
-   if (!core_info_current_supports_savestate())
+   /* Held, or the auto-load still to come: the session loaded no
+    * state to save over */
+   if (     runloop_st->save_load_hold
+         || !runloop_st->auto_state_save_ready
+         || (  !runloop_st->auto_state_bypass
+            && !core_info_current_supports_savestate()))
       return 0;
    a = path_basename(path_get(RARCH_PATH_BASENAME));
    if (!a || !*a)
@@ -7262,6 +7339,17 @@ bool command_event_load_entry_state(settings_t *settings)
    return ret;
 }
 
+/* The auto-load is through: automatic state saves may write, and
+ * over the .auto as it is only when it was loaded. */
+static void command_event_auto_state_loaded(retro_task_t *task,
+      void *task_data, void *user_data, const char *error)
+{
+   runloop_state_t *runloop_st       = runloop_state_get_ptr();
+   runloop_st->auto_state_save_ready = true;
+   if (!error)
+      runloop_st->auto_state_owned   = true;
+}
+
 bool command_event_load_auto_state(void)
 {
    size_t _len;
@@ -7314,7 +7402,8 @@ bool command_event_load_auto_state(void)
       runloop_st->auto_state_load_attempted = true;
    }
 
-   ret = content_load_state(savestate_name_auto, false, true);
+   ret = content_load_state_notify(savestate_name_auto, false, true,
+         command_event_auto_state_loaded, NULL);
 
    RARCH_LOG("[State] %s \"%s\".\n",
          msg_hash_to_str(MSG_FOUND_AUTO_SAVESTATE_IN),
@@ -7459,12 +7548,15 @@ size_t command_event_savestate_slot_mtimes(const char *name_savestate,
  * name (the rest, if any, a slot suffix).  The folder is read entry
  * by entry and only matching slots are kept, as bits of the
  * 0..@savestate_max_keep range.  With @savestate_max_keep 0, the
- * index found is the highest slot present. */
-static void command_scan_states(
+ * index found is the highest slot present.  @written, the state about
+ * to be written in slot @curr_state_slot, is left out and never
+ * picked; @s names the state to prune once it is.  False when the
+ * folder could not be listed. */
+static bool command_scan_states(
       const char *name_savestate, size_t name_len,
       bool zero_suffix, bool show_hidden_files,
       unsigned savestate_max_keep,
-      int curr_state_slot,
+      int curr_state_slot, const char *written,
       unsigned *last_index, char *s, size_t len)
 {
    char state_dir[DIR_MAX_LENGTH];
@@ -7480,24 +7572,27 @@ static void command_scan_states(
    unsigned gap_idx       = 0;
    unsigned del_idx       = UINT_MAX;
    unsigned i;
+   bool read_error;
    struct RDIR *dir;
    size_t cnt             = 0;
    size_t cnt_in_range    = 0;
 
    if (!name_savestate || !name_len)
-      return;
+      return false;
    state_base = name_savestate + name_len;
    while (     state_base > name_savestate
          && state_base[-1] != '/' && state_base[-1] != '\\')
       state_base--;
    base_len = name_savestate + name_len - state_base;
+   if (written)
+      written = path_basename(written);
    fill_pathname_basedir(state_dir, name_savestate, sizeof(state_dir));
    if (!(dir = retro_opendir_include_hidden(state_dir, show_hidden_files)))
-      return;
+      return false;
    if (retro_dirent_error(dir))
    {
       retro_closedir(dir);
-      return;
+      return false;
    }
 
    if (savestate_max_keep)
@@ -7508,7 +7603,7 @@ static void command_scan_states(
       else if (!(bits = (uint32_t*)malloc(words * sizeof(*bits))))
       {
          retro_closedir(dir);
-         return;
+         return false;
       }
       memset(bits, 0, words * sizeof(*bits));
    }
@@ -7521,6 +7616,7 @@ static void command_scan_states(
             || (!show_hidden_files && (*name == '.' || *name == '$'))
             || strncmp(name, state_base, base_len)
             || !command_slot_index(name + base_len, zero_suffix, &idx)
+            || (written && string_is_equal(name, written))
             || retro_dirent_is_dir(dir, NULL))
          continue;
       if (idx > max_idx)
@@ -7533,7 +7629,15 @@ static void command_scan_states(
             bits[idx >> 5] |= (uint32_t)1 << (idx & 31);
       }
    }
+   /* A read that failed part-way is not the end of the folder */
+   read_error = retro_dirent_error(dir);
    retro_closedir(dir);
+   if (read_error)
+   {
+      if (bits != bits_local)
+         free(bits);
+      return false;
+   }
 
    if (!savestate_max_keep || !cnt_in_range)
       loa_idx = cnt ? max_idx : MIN(savestate_max_keep, INT_MAX);
@@ -7571,6 +7675,12 @@ static void command_scan_states(
    if (bits != bits_local)
       free(bits);
 
+   /* @written counts once it is there */
+   if (     written
+         && curr_state_slot >= 0
+         && (unsigned)curr_state_slot <= savestate_max_keep)
+      cnt_in_range++;
+
    RARCH_DBG("[State] Save state scanning finished, used slots (in range): "
              "%u (%u), max:%u, load index %u, gap index %u, delete index %u.\n",
              (unsigned)cnt, (unsigned)cnt_in_range, max_idx,
@@ -7578,7 +7688,7 @@ static void command_scan_states(
    if (last_index)
       *last_index = loa_idx;
 
-   /* A committed replacement only needs pruning when it added a file. */
+   /* Only a write that adds a file past the limit needs one pruned */
    if (s && cnt_in_range > savestate_max_keep && del_idx != UINT_MAX)
    {
       s[0] = '\0';
@@ -7588,12 +7698,13 @@ static void command_scan_states(
          s[name_len] = '\0';
          if (del_idx > 0)
          {
-            int written = snprintf(s + name_len, len - name_len, "%u", del_idx);
-            if (written < 0 || (size_t)written >= len - name_len)
+            int n = snprintf(s + name_len, len - name_len, "%u", del_idx);
+            if (n < 0 || (size_t)n >= len - name_len)
                s[0] = '\0';
          }
       }
    }
+   return true;
 }
 
 /**
@@ -7624,17 +7735,19 @@ int command_event_get_next_savestate_auto_index(settings_t *settings)
  * Determines most recent savestate slot in case of content load.
  *
  * @param settings The usual RetroArch settings ptr.
- * @return \c The most recent savestate slot.
+ * @return \c The most recent savestate slot, UINT_MAX when the folder
+ * could not be listed.
  */
 unsigned command_event_get_savestate_auto_index(settings_t *settings,
       const char *state_path)
 {
    unsigned max_idx          = 0;
-   if (state_path)
-      command_scan_states(state_path, strlen(state_path), false,
+   if (     state_path
+         && !command_scan_states(state_path, strlen(state_path), false,
             settings->bools.show_hidden_files,
             settings->uints.savestate_max_keep, settings->ints.state_slot,
-            &max_idx, NULL, 0);
+            NULL, &max_idx, NULL, 0))
+      return UINT_MAX;
    return max_idx;
 }
 
@@ -7646,6 +7759,13 @@ void command_event_set_savestate_auto_index(settings_t *settings)
       int prev_slot          = settings->ints.state_slot;
       unsigned max_idx       = command_event_get_savestate_auto_index(
             settings, runloop_state_get_ptr()->name.savestate);
+      /* Unlisted: from slot 0, the next save may overwrite a missed state */
+      if (max_idx == UINT_MAX)
+      {
+         RARCH_WARN("[State] Could not list the state folder: "
+               "slot #%d kept.\n", prev_slot);
+         return;
+      }
       configuration_set_int(settings, settings->ints.state_slot, max_idx);
       RARCH_LOG("[State] %s: #%d (slot reset %d -> %u from on-disk scan, "
             "max_keep %u). If the previous slot was higher, earlier saves "
@@ -7659,64 +7779,146 @@ void command_event_set_savestate_auto_index(settings_t *settings)
       configuration_set_int(settings, settings->ints.state_slot, 0);
 }
 
-/* The path and policy belong to the write that actually completed. */
-void command_event_set_savestate_garbage_collect(const char *path,
-      int slot, unsigned max_keep, bool show_hidden_files)
+/* The state to delete once a save is written, as it was when picked */
+struct savestate_victim
+{
+   int64_t size;
+   int64_t mtime;
+   unsigned writes;
+   unsigned fetches;
+   unsigned max_keep;
+   char path[PATH_MAX_LENGTH];
+};
+
+/**
+ * Picks the oldest save state to delete once @written is saved, if
+ * the limit needs one.
+ *
+ * @param settings The usual RetroArch settings ptr.
+ * @param written The slot state about to be written, never the one
+ * picked; anything but a slot state prunes nothing.
+ * @return The pick for command_event_set_savestate_garbage_collect(),
+ * to free, or NULL.
+ */
+static struct savestate_victim *command_event_savestate_victim(
+      settings_t *settings, const char *written)
+{
+   unsigned slot;
+   const char *ext;
+   struct savestate_victim *victim = NULL;
+   if (     !written
+         || !settings->bools.savestate_auto_index
+         || !settings->uints.savestate_max_keep)
+      return NULL;
+   ext = path_get_extension(written);
+   if (     strncmp(ext, "state", STRLEN_CONST("state"))
+         || !command_slot_index(ext + STRLEN_CONST("state"), false, &slot)
+         || !(victim = (struct savestate_victim*)
+            calloc(1, sizeof(*victim))))
+      return NULL;
+   /* The state name is @written up to its slot suffix */
+   if (     !command_scan_states(written,
+            ext + STRLEN_CONST("state") - written, false,
+            settings->bools.show_hidden_files,
+            settings->uints.savestate_max_keep, (int)slot, written,
+            NULL, victim->path, sizeof(victim->path))
+         || !*victim->path
+         || (victim->size = path_get_size(victim->path)) < 0)
+   {
+      free(victim);
+      return NULL;
+   }
+   if (!path_get_mtime(victim->path, &victim->mtime))
+      victim->mtime = 0;
+   victim->writes   = content_save_writes();
+   victim->fetches  = content_state_fetches();
+   victim->max_keep = settings->uints.savestate_max_keep;
+   return victim;
+}
+
+/**
+ * Deletes the save state picked for a save and its thumbnail.
+ *
+ * @param settings The usual RetroArch settings ptr.
+ * @param victim The pick, or NULL.
+ */
+static void command_event_set_savestate_garbage_collect(settings_t *settings,
+      struct savestate_victim *victim)
 {
    size_t i;
-   unsigned path_slot;
-   const char *ext;
-   char state_to_delete[PATH_MAX_LENGTH];
-   if (!path || slot < 0 || !max_keep)
+   int64_t mtime = 0;
+   if (     !victim
+         || !settings->bools.savestate_auto_index
+         || settings->uints.savestate_max_keep != victim->max_keep
+         || path_get_size(victim->path) != victim->size)
       return;
-   ext = path_get_extension(path);
-   if (     strncmp(ext, "state", STRLEN_CONST("state"))
-         || !command_slot_index(ext + STRLEN_CONST("state"), false,
-               &path_slot)
-         || path_slot != (unsigned)slot)
+   if (!path_get_mtime(victim->path, &mtime))
+      mtime = 0;
+   /* Another writer put a state there since: kept, one over the limit
+    * until the next save */
+   if (mtime > 0 && victim->mtime > 0)
+   {
+      if (mtime != victim->mtime)
+         return;
+   }
+   /* No mtime: only this save's own write since, no state download,
+    * and none in flight */
+   else if (   content_save_writes()   != victim->writes + 1
+            || content_state_fetches() != victim->fetches
+            || content_save_state_in_progress(NULL))
       return;
-   /* The state name is @path up to its slot suffix */
-   state_to_delete[0] = '\0';
-   command_scan_states(path, ext + STRLEN_CONST("state") - path, false,
-         show_hidden_files, max_keep, slot, NULL,
-         state_to_delete, sizeof(state_to_delete));
-   /* Only delete one save state per save action
+   /* Only delete one save state per save action, and never one a load
+    * is reading
     * > Conservative behaviour, designed to minimise
     *   the risk of deleting multiple incorrect files
     *   in case of accident */
-   if (     *state_to_delete
-         && !content_state_file_in_use(state_to_delete)
-         && filestream_delete(state_to_delete) == 0)
-   {
-      RARCH_DBG("[State] Garbage collect, deleting \"%s\".\n",state_to_delete);
-      /* Construct the save state thumbnail name
-       * and delete that one as well. */
-      i = strlen(state_to_delete);
-      strlcpy_lit(state_to_delete + i,".png",STRLEN_CONST(".png")+1);
-      filestream_delete(state_to_delete);
-      RARCH_DBG("[State] Garbage collect, deleting \"%s\".\n",state_to_delete);
-   }
+   if (     content_state_file_in_use(victim->path)
+         || filestream_delete(victim->path) != 0)
+      return;
+   RARCH_DBG("[State] Garbage collect, deleting \"%s\".\n",victim->path);
+   /* Construct the save state thumbnail name
+    * and delete that one as well. */
+   i = strlen(victim->path);
+   strlcpy_lit(victim->path + i,".png",STRLEN_CONST(".png")+1);
+   filestream_delete(victim->path);
+   RARCH_DBG("[State] Garbage collect, deleting \"%s\".\n",victim->path);
 }
 
-struct command_save_state
-{
-   unsigned max_keep;
-   int slot;
-   bool show_hidden_files;
-};
-
-static void command_save_state_cb(retro_task_t *task,
+/* After a slot save: only a save that was written makes room. */
+static void command_event_save_state_done(retro_task_t *task,
       void *task_data, void *user_data, const char *error)
 {
-   struct command_save_state *save = (struct command_save_state*)user_data;
-   (void)task;
-   if (!error && task_data)
+   struct savestate_victim *victim = (struct savestate_victim*)user_data;
+   if (!error)
    {
-      command_event_set_savestate_garbage_collect((const char*)task_data,
-            save->slot, save->max_keep, save->show_hidden_files);
+      command_event_set_savestate_garbage_collect(config_get_ptr(), victim);
       runloop_savestate_files_changed();
    }
-   free(save);
+   free(victim);
+}
+
+/* The Auto slot saved or loaded by hand: the .auto is this session's */
+static void command_event_auto_slot_done(retro_task_t *task,
+      void *task_data, void *user_data, const char *error)
+{
+   if (!error)
+      runloop_state_get_ptr()->auto_state_owned = true;
+   command_event_save_state_done(task, task_data, user_data, error);
+}
+
+bool command_event_ram_state_to_file(const char *path, bool sync)
+{
+   settings_t *settings            = config_get_ptr();
+   struct savestate_victim *victim = command_event_savestate_victim(
+         settings, path);
+   bool ret                        = content_ram_state_to_file(path, sync);
+   if (ret)
+   {
+      command_event_set_savestate_garbage_collect(settings, victim);
+      runloop_savestate_files_changed();
+   }
+   free(victim);
+   return ret;
 }
 
 void command_event_set_replay_auto_index(settings_t *settings)
@@ -7728,13 +7930,49 @@ void command_event_set_replay_auto_index(settings_t *settings)
       return;
    /* The highest slot of <name.replay><N> in its folder */
    command_scan_states(name_replay, strlen(name_replay), true,
-         settings->bools.show_hidden_files, 0, -1, &max_idx, NULL, 0);
+         settings->bools.show_hidden_files, 0, -1, NULL, &max_idx, NULL, 0);
    configuration_set_int(settings, settings->ints.replay_slot, max_idx);
 
    if (max_idx)
       RARCH_LOG("[Replay] %s: #%d\n",
             msg_hash_to_str(MSG_FOUND_LAST_REPLAY_SLOT),
             max_idx);
+}
+
+bool command_event_free_replay_slot(int *slot)
+{
+   int i;
+   char path[PATH_MAX_LENGTH];
+   for (i = *slot; i <= 999; i++)
+   {
+      if (!runloop_get_replay_path(path, sizeof(path), i))
+         return false;
+      if (!path_is_valid(path))
+      {
+         *slot = i;
+         return true;
+      }
+   }
+   return false;
+}
+
+void command_event_set_replay_record_slot(settings_t *settings,
+      int asked, int slot)
+{
+   if (slot != asked && !settings->bools.replay_auto_index)
+   {
+      char msg[128];
+      if (asked < 0)
+         snprintf(msg, sizeof(msg),
+               msg_hash_to_str(MSG_REPLAY_SLOT_TAKEN_AUTO), slot);
+      else
+         snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_REPLAY_SLOT_TAKEN),
+               slot, asked);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   }
+   if (slot != settings->ints.replay_slot)
+      configuration_set_int(settings, settings->ints.replay_slot, slot);
 }
 
 /* After a recording to the replay slot @path has started: when more
@@ -7752,6 +7990,7 @@ void command_event_replay_prune(const char *path, unsigned max_keep,
    unsigned slot, idx;
    unsigned min_idx = UINT_MAX;
    size_t cnt       = 0;
+   bool read_error;
    struct RDIR *dir;
 
    if (!path || !*path || !max_keep)
@@ -7792,9 +8031,12 @@ void command_event_replay_prune(const char *path, unsigned max_keep,
       if (idx != slot && idx < min_idx)
          min_idx = idx;
    }
+   /* A read that failed part-way may have missed a lower slot */
+   read_error = retro_dirent_error(dir);
    retro_closedir(dir);
 
-   if (cnt <= max_keep || min_idx == UINT_MAX || name_len >= sizeof(victim))
+   if (     read_error || cnt <= max_keep || min_idx == UINT_MAX
+         || name_len >= sizeof(victim))
       return;
    memcpy(victim, path, name_len);
    snprintf(victim + name_len, sizeof(victim) - name_len, "%u", min_idx);
@@ -8139,7 +8381,11 @@ bool command_event_main_state(unsigned cmd)
    size_t _len                 = 0;
    settings_t *settings        = config_get_ptr();
    bool savestates_enabled     = core_info_current_supports_savestate();
+   bool auto_slot              = settings->ints.state_slot < 0;
    bool ret                    = false;
+
+   if (command_state_held())
+      return false;
 
    if (savestates_enabled)
    {
@@ -8184,24 +8430,14 @@ bool command_event_main_state(unsigned cmd)
 
                if (cmd == CMD_EVENT_SAVE_STATE)
                {
-                  if (savestate_auto_index && savestate_max_keep > 0)
-                  {
-                     struct command_save_state *save =
-                           (struct command_save_state*)malloc(sizeof(*save));
-                     queued = false;
-                     if (save)
-                     {
-                        save->slot = settings->ints.state_slot;
-                        save->max_keep = savestate_max_keep;
-                        save->show_hidden_files = settings->bools.show_hidden_files;
-                        queued = content_save_state_notify(state_path, true,
-                              command_save_state_cb, save);
-                        if (!queued)
-                           free(save);
-                     }
-                  }
-                  else
-                     queued = content_save_state(state_path, true);
+                  struct savestate_victim *victim =
+                     command_event_savestate_victim(settings, state_path);
+                  queued = content_save_state_notify(state_path, true,
+                        auto_slot ? command_event_auto_slot_done
+                        : victim ? command_event_save_state_done : NULL,
+                        victim);
+                  if (!queued)
+                     free(victim);
                   RARCH_LOG("[State] Save dispatch for slot %d, path "
                         "\"%s\": content_save_state queued=%s "
                         "(auto_index=%s, max_keep=%u). NOTE: actual disk "
@@ -8238,7 +8474,9 @@ bool command_event_main_state(unsigned cmd)
             {
                bool res = false;
                if (cmd == CMD_EVENT_LOAD_STATE)
-                  res = content_load_state(state_path, false, false);
+                  res = content_load_state_notify(state_path, false, false,
+                        auto_slot ? command_event_auto_slot_done : NULL,
+                        NULL);
                else
                   res = content_load_state_from_ram();
 

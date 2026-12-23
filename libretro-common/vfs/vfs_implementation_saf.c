@@ -33,6 +33,7 @@ static jmethodID vfs_saf_open_saf_file_method;
 static jmethodID vfs_saf_remove_saf_file_method;
 static jmethodID vfs_saf_rename_saf_file_method;
 static jmethodID vfs_saf_stat_saf_method;
+static jmethodID vfs_saf_mtime_saf_method;
 static jmethodID vfs_saf_mkdir_saf_method;
 static jclass vfs_saf_saf_directory_class;
 static jmethodID vfs_saf_saf_directory_init_method;
@@ -119,6 +120,9 @@ bool retro_vfs_init_saf(JNIEnv *(*get_jni_env)(void), jobject activity_object)
    if ((*env)->ExceptionOccurred(env)) goto error;
 
    vfs_saf_stat_saf_method = (*env)->GetStaticMethodID(env, vfs_saf_vfs_implementation_saf_class, "statSaf", "(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Z)J");
+   if ((*env)->ExceptionOccurred(env)) goto error;
+
+   vfs_saf_mtime_saf_method = (*env)->GetStaticMethodID(env, vfs_saf_vfs_implementation_saf_class, "mtimeSaf", "(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)J");
    if ((*env)->ExceptionOccurred(env)) goto error;
 
    vfs_saf_mkdir_saf_method = (*env)->GetStaticMethodID(env, vfs_saf_vfs_implementation_saf_class, "mkdirSaf", "(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)I");
@@ -523,9 +527,12 @@ static int vfs_saf_open_internal(const char *tree, const char *path,
    if (!path_object)
       goto error;
 
+   /* vfs_implementation.c opens an UPDATE_EXISTING stream "r+b" over
+    * this descriptor, so it must allow reads too ("rw"). */
    result = (*env)->CallStaticIntMethod(env, vfs_saf_vfs_implementation_saf_class,
          vfs_saf_open_saf_file_method, vfs_saf_content_resolver_object,
-         tree_object, path_object, !!(mode & RETRO_VFS_FILE_ACCESS_READ),
+         tree_object, path_object,
+         !!(mode & (RETRO_VFS_FILE_ACCESS_READ | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING)),
          !!(mode & RETRO_VFS_FILE_ACCESS_WRITE),
          !(mode & RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING));
    if ((*env)->ExceptionCheck(env))
@@ -667,8 +674,8 @@ static int vfs_saf_stat_flags(jlong packed)
    return RETRO_VFS_STAT_IS_VALID | ((packed & 1) ? RETRO_VFS_STAT_IS_DIRECTORY : 0);
 }
 
-int retro_vfs_copy_stat_saf(const char *tree, const char *path, int64_t *size,
-      const char *dst, int *dst_flags)
+static int vfs_saf_stat_internal(const char *tree, const char *path,
+      int64_t *size, int64_t *mtime, const char *dst, int *dst_flags)
 {
    JNIEnv *env;
    jstring tree_object;
@@ -704,6 +711,19 @@ int retro_vfs_copy_stat_saf(const char *tree, const char *path, int64_t *size,
    if ((*env)->ExceptionCheck(env))
       goto error;
 
+   if (mtime != NULL && packed != (jlong)INT64_MIN)
+   {
+      /* milliseconds; Long.MIN_VALUE when unknown, and under 1 s is
+       * unknown too */
+      jlong ms = (*env)->CallStaticLongMethod(env, vfs_saf_vfs_implementation_saf_class,
+            vfs_saf_mtime_saf_method, vfs_saf_content_resolver_object,
+            tree_object, path_object);
+      if ((*env)->ExceptionCheck(env))
+         goto error;
+      if (ms >= 1000)
+         *mtime = (int64_t)(ms / 1000);
+   }
+
    flags = vfs_saf_stat_flags(packed);
    if (dst && flags == RETRO_VFS_STAT_IS_VALID)
    {
@@ -731,9 +751,15 @@ error:
    return 0;
 }
 
-int retro_vfs_stat_saf(const char *tree, const char *path, int64_t *size)
+int retro_vfs_copy_stat_saf(const char *tree, const char *path, int64_t *size,
+      const char *dst, int *dst_flags)
 {
-   return retro_vfs_copy_stat_saf(tree, path, size, NULL, NULL);
+   return vfs_saf_stat_internal(tree, path, size, NULL, dst, dst_flags);
+}
+
+int retro_vfs_stat_saf(const char *tree, const char *path, int64_t *size, int64_t *mtime)
+{
+   return vfs_saf_stat_internal(tree, path, size, mtime, NULL, NULL);
 }
 
 int retro_vfs_mkdir_saf(const char *tree, const char *dir)
@@ -824,6 +850,7 @@ libretro_vfs_implementation_saf_dir *retro_vfs_opendir_saf(const char *tree, con
    dirstream->batch_count   = 0;
    dirstream->batch_pos     = 0;
    dirstream->exhausted     = false;
+   dirstream->error         = false;
    dirstream->dirent_name   = NULL;
    dirstream->dirent_is_dir = false;
    (*env)->PopLocalFrame(env, NULL);
@@ -857,9 +884,10 @@ static bool saf_batch_fill(JNIEnv *env,
       length = (*env)->CallIntMethod(env, dirstream->directory_object,
             vfs_saf_saf_directory_readdir_batch_method,
             (jint)RETRO_VFS_SAF_DIRENT_BATCH);
-      if ((*env)->ExceptionCheck(env))
+      /* -1: the folder could not be listed, which is not an empty one */
+      if ((*env)->ExceptionCheck(env) || length < 0)
          goto error;
-      if (length <= 0)
+      if (length == 0)
          goto exhausted;
       batch = (jbyteArray)(*env)->GetObjectField(env,
             dirstream->directory_object, vfs_saf_directory_scratch);
@@ -872,6 +900,7 @@ static bool saf_batch_fill(JNIEnv *env,
             dirstream->directory_object,
             vfs_saf_saf_directory_readdir_batch_method,
             (jint)RETRO_VFS_SAF_DIRENT_BATCH);
+      /* null: the folder could not be listed, which is not an empty one */
       if ((*env)->ExceptionCheck(env) || !batch)
          goto error;
       length = (*env)->GetArrayLength(env, batch);
@@ -888,6 +917,7 @@ static bool saf_batch_fill(JNIEnv *env,
       if (!arena)
       {
          (*env)->DeleteLocalRef(env, batch);
+         dirstream->error = true;
          return false;
       }
       dirstream->arena      = arena;
@@ -905,8 +935,10 @@ static bool saf_batch_fill(JNIEnv *env,
    {
       const char *name = p + 1;
       const char *nul  = (const char *)memchr(name, 0, (size_t)(end - name));
+      /* An entry not read ends the listing in an error, not short */
       if (!nul)
       {
+         dirstream->error     = true;
          dirstream->exhausted = true;
          return dirstream->batch_count > 0;
       }
@@ -934,18 +966,23 @@ error:
       (*env)->ExceptionDescribe(env);
       (*env)->ExceptionClear(env);
    }
+   dirstream->error = true;
    return false;
 }
 
 bool retro_vfs_readdir_saf(libretro_vfs_implementation_saf_dir *dirstream)
 {
    if (!vfs_saf_get_jni_env)
+   {
+      dirstream->error = true;
       return false;
+   }
    if (dirstream->batch_pos >= dirstream->batch_count)
    {
-      JNIEnv *env;
-      if (dirstream->exhausted || !(env = vfs_saf_get_jni_env())
-            || !saf_batch_fill(env, dirstream))
+      JNIEnv *env = NULL;
+      if (!dirstream->exhausted && !(env = vfs_saf_get_jni_env()))
+         dirstream->error = true;
+      if (!env || !saf_batch_fill(env, dirstream))
       {
          dirstream->dirent_name   = NULL;
          dirstream->dirent_is_dir = false;

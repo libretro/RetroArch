@@ -44,12 +44,27 @@ on:
       - 'runtime_file.c'
       - 'tasks/task_save.c'
       - 'samples/tasks/content_load/**'
+      - 'save_backups.c'
+      - 'save_backups.h'
+      - 'save_find.c'
+      - 'save_find.h'
+      - 'samples/runloop/save_backups/**'
+      - 'samples/runloop/save_paths/**'
+      - 'save.c'
+      - 'autosave.h'
+      - 'config.def.h'
+      - 'samples/runloop/autosave_snapshot/**'
+      - 'samples/runloop/save_e2e/**'
+      - 'samples/runloop/save_ordering/**'
+      - 'libretro-common/streams/file_stream.c'
+      - 'libretro-common/vfs/vfs_implementation.c'
       - 'samples/menu/network_settings/**'
       - 'intl/msg_hash_lbl.h'
       - 'msg_hash_lbl_str.h'
       - 'samples/menu/resolution_reset/**'
       - 'samples/menu/setting_command/**'
       - 'samples/menu/core_info_page/**'
+      - 'samples/menu/save_backups/**'
       - 'samples/menu/load_content_filter/**'
       - 'samples/menu/core_warning/**'
       - 'samples/tasks/core_load_paths/**'
@@ -72,6 +87,10 @@ on:
       - 'qb/config.params.sh'
       - 'tasks/task_netplay_find_content.c'
       - 'samples/settings/packed_rows/**'
+      - 'save.c'
+      - 'save_items.c'
+      - 'save_items.h'
+      - 'samples/runloop/save_items/**'
       - 'setting_list.h'
       - 'gfx/video_defines.h'
       - '.github/workflows/Linux-menu-harness.yml'
@@ -104,12 +123,27 @@ on:
       - 'runtime_file.c'
       - 'tasks/task_save.c'
       - 'samples/tasks/content_load/**'
+      - 'save_backups.c'
+      - 'save_backups.h'
+      - 'save_find.c'
+      - 'save_find.h'
+      - 'samples/runloop/save_backups/**'
+      - 'samples/runloop/save_paths/**'
+      - 'save.c'
+      - 'autosave.h'
+      - 'config.def.h'
+      - 'samples/runloop/autosave_snapshot/**'
+      - 'samples/runloop/save_e2e/**'
+      - 'samples/runloop/save_ordering/**'
+      - 'libretro-common/streams/file_stream.c'
+      - 'libretro-common/vfs/vfs_implementation.c'
       - 'samples/menu/network_settings/**'
       - 'intl/msg_hash_lbl.h'
       - 'msg_hash_lbl_str.h'
       - 'samples/menu/resolution_reset/**'
       - 'samples/menu/setting_command/**'
       - 'samples/menu/core_info_page/**'
+      - 'samples/menu/save_backups/**'
       - 'samples/menu/load_content_filter/**'
       - 'samples/menu/core_warning/**'
       - 'samples/tasks/core_load_paths/**'
@@ -132,6 +166,10 @@ on:
       - 'qb/config.params.sh'
       - 'tasks/task_netplay_find_content.c'
       - 'samples/settings/packed_rows/**'
+      - 'save.c'
+      - 'save_items.c'
+      - 'save_items.h'
+      - 'samples/runloop/save_items/**'
       - 'setting_list.h'
       - 'gfx/video_defines.h'
       - '.github/workflows/Linux-menu-harness.yml'
@@ -248,7 +286,9 @@ jobs:
           # menu reaches a frame or more later.  The real retroarch.c,
           # a core with save RAM, and task_push_cloud_sync wrapped at
           # link time to record what the save file held when the sync
-          # was asked for.  No server is contacted.
+          # was asked for.  No server is contacted.  With a core whose
+          # saves are save items, none is filled while the startup sync
+          # runs, and the synced file fills them before the core runs.
           #
           # Shares the non-Qt build made above.
           samples/runloop/cloudsync_unload/build.sh
@@ -650,7 +690,8 @@ jobs:
           # startup -L answered from the menu (Load Once, Always Trust,
           # outside the cores folder, there with its probe cached, with
           # content, a core that needs content, a core changed before
-          # Load Once) or refused with no menu; staged loads (task
+          # Load Once) or refused with no menu; staged loads (the
+          # command line's after the startup cloud sync, task
           # worker, a core changed before its open); playlist and
           # subsystem loads, playlist and netplay subsystem refusals and
           # netplay lobby joins, probe cached or not; a quiet probe;
@@ -696,6 +737,205 @@ jobs:
           set -eu
           make -j$(nproc)
           python3 samples/gfx/hdr_metadata/live.py --retroarch ./retroarch --log-dir /tmp/hdr-metadata-live
+
+      - name: ccache statistics
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: ccache -sv
+
+      - name: Save ccache
+        # Only master's pushes keep a cache: pull requests restore
+        # master's, so one push does not evict the next one's.
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ github.sha }}
+
+  save-harness:
+    name: Build and run the save harnesses
+    runs-on: ubuntu-latest
+    env:
+      APT_PKGS: build-essential zlib1g-dev ccache strace p7zip-full
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Apt cache key
+        id: apt
+        run: sh .github/workflows/scripts/apt-cache-key.sh "$APT_PKGS"
+
+      - name: Restore apt cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.apt-cache
+          key: ${{ steps.apt.outputs.key }}
+          restore-keys: ${{ steps.apt.outputs.prefix }}
+
+      - name: Install dependencies
+        timeout-minutes: 20
+        run: sh .github/workflows/scripts/apt-install.sh $APT_PKGS
+
+      - name: Save apt cache
+        if: env.APT_CACHE_SAVE == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.apt-cache
+          key: ${{ steps.apt.outputs.key }}
+
+      - name: Link with lld
+        run: sh .github/workflows/scripts/use-lld.sh
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ github.workflow }}-${{ github.job }}-
+
+      - name: Enable ccache
+        run: |
+          set -eu
+          export CCACHE_DIR="$HOME/.ccache"
+          echo "CCACHE_DIR=$CCACHE_DIR" >> "$GITHUB_ENV"
+          echo "/usr/lib/ccache" >> "$GITHUB_PATH"
+          ccache -M 250M
+          ccache -z
+
+      - name: Build RetroArch headless
+        shell: bash
+        run: |
+          set -eu
+          # The menu harness's build: the harnesses below link its
+          # objects and the end-to-end lanes run its binary.
+          ./configure --disable-qt --disable-x11 \
+                      --disable-opengl --disable-opengl_core \
+                      --disable-opengl1 --disable-vulkan \
+                      --disable-cheevos \
+                      --disable-ffmpeg
+          make -j$(nproc)
+
+      - name: Build and run save_ordering_test
+        shell: bash
+        run: |
+          set -eu
+          # When save items are filled and written; the sanitizer run looks
+          # for reads after the close frees them. Shares the build above.
+          samples/runloop/save_ordering/build.sh
+          ./samples/runloop/save_ordering/save_ordering_test "$RUNNER_TEMP/save_ordering"
+          SANITIZER=address,undefined samples/runloop/save_ordering/build.sh
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
+            ./samples/runloop/save_ordering/save_ordering_test "$RUNNER_TEMP/save_ordering_asan"
+          make -C samples/runloop/save_ordering clean
+
+      - name: Build and run save_backups_test
+        shell: bash
+        run: |
+          set -eu
+          # The safety copies' names, retention and recovery files, with
+          # and without HAVE_THREADS.
+          make -C samples/runloop/save_backups clean check
+          UBSAN_OPTIONS=halt_on_error=1 \
+            make -C samples/runloop/save_backups clean check SANITIZER=address,undefined
+          make -C samples/runloop/save_backups clean
+
+      - name: Build and run the autosave tests
+        shell: bash
+        run: |
+          set -eu
+          # save.c's autosave worker and close write, with and without
+          # HAVE_THREADS.
+          make -C samples/runloop/autosave_snapshot clean check-io
+          UBSAN_OPTIONS=halt_on_error=1 \
+            make -C samples/runloop/autosave_snapshot clean check-io SANITIZER=address,undefined
+          make -C samples/runloop/autosave_snapshot clean
+
+      - name: Run the save end-to-end lanes
+        shell: bash
+        run: |
+          set -eu
+          # The binary built above on null drivers; run.py describes the
+          # lanes. autosave_kill_mid_write is run by hand.
+          make -C samples/runloop/save_e2e
+          python3 samples/runloop/save_e2e/run.py --retroarch ./retroarch \
+             --run-dir "$RUNNER_TEMP/save_e2e" \
+             --lane autosave_full_disk --lane no_rewrite_at_launch \
+             --lane unreadable_backed_up --lane late_core_backed_up \
+             --lane late_core_autosaved \
+             --lane noload_save_backed_up --lane explicit_save_copies \
+             --lane explicit_save_copy_fails \
+             --lane explicit_save_blob_absent_rtc \
+             --lane explicit_save_hold_fails \
+             --lane explicit_save_held_and_memory \
+             --lane cut_copy_old_core --lane recovery_announced \
+             --lane recovery_announced_after_write \
+             --lane state_load_copy --lane retention_setting \
+             --lane changed_elsewhere \
+             --lane nosave_netplay_disconnect --lane flush_points \
+             --lane config_keeps_folder --lane folder_check_each_load \
+             --lane folder_check_override --lane folder_off_recovers \
+             --lane folder_off_unchanged --lane folder_off_session \
+             --lane relative_paths \
+             --lane relative_config_no_folder \
+             --lane relative_default_config \
+             --lane archive_member_old_folder \
+             --lane archive_member_old_folder_item \
+             --lane archive_member_same_name \
+             --lane archive_member_same_name_7z \
+             --lane archive_member_climbs \
+             --lane quit_after_held_state --lane unload_after_held_state \
+             --lane load_after_held_state --lane close_while_held \
+             --lane quit_during_unload --lane quit_during_unload_override \
+             --lane unload_override_kept \
+             --lane unload_override_after_held \
+             --lane unload_bypass_after_held \
+             --lane auto_load_ignored --lane auto_state_same \
+             --lane auto_state_policy \
+             --lane content_switch_auto_save --lane symlink_save_kept \
+             --lane owed_copy_fails_then_kill \
+             --lane find_hold_main_loop --lane find_hold_max_frames \
+             --lane session_max_frames \
+             --lane find_sibling_core \
+             --lane find_archive_member_cap \
+             --lane find_archive_member_loose \
+             --lane fallback_return_offer --lane use_this_save \
+             --lane rewind_after_late_fill
+          make -C samples/runloop/save_e2e clean
+
+      - name: Build and run save_paths_test
+        shell: bash
+        run: |
+          set -eu
+          # Where runloop.c puts a game's saves and states, over a real
+          # folder.
+          make -C samples/runloop/save_paths clean check
+          UBSAN_OPTIONS=halt_on_error=1 \
+            make -C samples/runloop/save_paths clean check SANITIZER=address,undefined
+          make -C samples/runloop/save_paths clean
+
+      - name: Build and run the save_items harness
+        shell: bash
+        run: |
+          set -eu
+          # A core's save items: the registry and their files. Builds on
+          # its own, not from the build above.
+          make -C samples/runloop/save_items clean
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
+            make -C samples/runloop/save_items SANITIZER=address,undefined check
+          make -C samples/runloop/save_items clean
+
+      - name: Build and run save_backups_menu_test
+        shell: bash
+        run: |
+          set -eu
+          # Save Backups: the Quick Menu entry, its list, Use This Save,
+          # Start Fresh and the searched folder.
+          samples/menu/save_backups/build.sh
+          ./samples/menu/save_backups/save_backups_menu_test "$RUNNER_TEMP/save_backups_menu"
+          make -C samples/menu/save_backups clean
 
       - name: ccache statistics
         if: ${{ !cancelled() }}

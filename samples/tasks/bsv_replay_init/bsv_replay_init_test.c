@@ -268,6 +268,19 @@ size_t core_serialize_size(void)
 }
 static unsigned n_serialize;
 
+/* The loads and the save-file backups before them, in order: 'U' and
+ * 'F'. */
+static char   loads[64];
+static size_t n_loads;
+static void load_mark(char c)
+{
+   if (n_loads < sizeof(loads) - 1)
+      loads[n_loads++] = c;
+   loads[n_loads] = '\0';
+}
+/* There are no save files here: the call is marked. */
+void content_flush_saves_before_replay_load(void) { load_mark('F'); }
+
 bool core_serialize(retro_ctx_serialize_info_t *info)
 {
    n_serialize++;
@@ -276,6 +289,7 @@ bool core_serialize(retro_ctx_serialize_info_t *info)
 }
 bool core_unserialize(retro_ctx_serialize_info_t *info)
 {
+   load_mark('U');
    if (info->size != STATE_SIZE)
       return false;
    memcpy(core_state, info->data_const, STATE_SIZE);
@@ -354,6 +368,7 @@ static void record(const char *path, unsigned frames, bool compress,
    fill_state(frames);
    memcpy(start, core_state, STATE_SIZE);
 
+   filestream_delete(path);
    CHECK(movie_start_record(&input_st, (char*)path), "start_record");
    task_queue_check();   /* runs the record task and its callback */
    CHECK(input_st.bsv_movie_state.flags & BSV_FLAG_MOVIE_RECORDING,
@@ -402,6 +417,8 @@ static void lane_record_truncates(const char *path)
    uint8_t start[STATE_SIZE];
 
    reset_counters();
+   /* a recording refuses a file already there */
+   filestream_delete(path);
    settings.bools.savestate_file_compression = false;
    settings.uints.replay_checkpoint_interval = 0;
    fill_state(7);
@@ -442,6 +459,50 @@ static void lane_record_truncates(const char *path)
    lane_done("record_truncates", NULL);
 }
 
+/* A name the frontend chose never truncates a replay already there. */
+static void lane_record_refuses_existing(const char *path)
+{
+   void   *data = NULL;
+   int64_t len  = 0;
+
+   reset_counters();
+   CHECK(filestream_write_file(path, "keep", 4), "write replay file");
+   movie_start_record_notify(&input_st, (char*)path, true, NULL, NULL);
+   task_queue_check();
+   CHECK(!(input_st.bsv_movie_state.flags & BSV_FLAG_MOVIE_RECORDING),
+         "recording over an existing replay");
+   CHECK(     filestream_read_file(path, &data, &len) && len == 4
+         && !memcmp(data, "keep", 4), "the existing replay was changed");
+   free(data);
+   if (input_st.bsv_movie_state.flags & BSV_FLAG_MOVIE_RECORDING)
+      movie_stop(&input_st);
+   filestream_delete(path);
+   lane_done("record_refuses_existing", NULL);
+}
+
+/* A path given on the command line is recorded to as asked, over a
+ * file already there. */
+static void lane_record_explicit_path(const char *path)
+{
+   void   *data = NULL;
+   int64_t len  = 0;
+
+   reset_counters();
+   CHECK(filestream_write_file(path, "keep", 4), "write replay file");
+   movie_start_record(&input_st, (char*)path);
+   task_queue_check();
+   CHECK(input_st.bsv_movie_state.flags & BSV_FLAG_MOVIE_RECORDING,
+         "no recording to a path given over a file there");
+   if (input_st.bsv_movie_state.flags & BSV_FLAG_MOVIE_RECORDING)
+      movie_stop(&input_st);
+   CHECK(     filestream_read_file(path, &data, &len)
+         && !(len == 4 && !memcmp(data, "keep", 4)),
+         "the file at the path given was not recorded to");
+   free(data);
+   filestream_delete(path);
+   lane_done("record_explicit_path", NULL);
+}
+
 /* On the threaded queue, a recording started while a state load is in
  * flight waits for it from the main thread, once per check, and starts
  * once the load is through. */
@@ -459,6 +520,7 @@ static void lane_record_waits_for_load(const char *path)
    __atomic_store_n(&load_asks_off_main, 0, __ATOMIC_RELAXED);
    __atomic_store_n(&load_pending, 1, __ATOMIC_RELAXED);
 
+   filestream_delete(path);
    CHECK(movie_start_record(&input_st, (char*)path), "start_record");
    for (i = 0; i < 20; i++)
    {
@@ -1599,6 +1661,69 @@ static void lane_seek_no_checkpoint(void)
    lane_done("seek_no_checkpoint", NULL);
 }
 
+/* A replay backs up the save files once, before the state it starts
+ * from, never before a seek or the checkpoints it meets playing on. */
+static void lane_jump_backup(const char *path)
+{
+   static uint8_t v1[REPLAY_HEADER_V0V1_LEN_BYTES + STATE_SIZE + 4 + 12
+      + STATE_SIZE + 4];
+   static uint8_t start[STATE_SIZE];
+   uint32_t words[REPLAY_HEADER_V0V1_LEN];
+   uint64_t size_le = swap_if_big64((uint64_t)STATE_SIZE);
+   uint8_t *at;
+   bsv_movie_t *h;
+   unsigned i;
+
+   reset_counters();
+   settings.uints.replay_checkpoint_interval = 1;
+   record(path, 150, false, start);
+   settings.uints.replay_checkpoint_interval = 0;
+
+   loads[n_loads = 0] = '\0';
+   CHECK(play(path), "jump_backup: play");
+   for (i = 0; i < 130; i++)
+      frame(i);
+   CHECK(!strcmp(loads, "FUUU"), "jump_backup: start and playing on: %s",
+         loads);
+
+   loads[n_loads = 0] = '\0';
+   CHECK(movie_seek_to_frame(&input_st, 70), "jump_backup: seek");
+   frame(130);
+   frame(131);
+   CHECK(!strcmp(loads, "UU"), "jump_backup: seek back: %s", loads);
+   close_content();
+   input_st.bsv_movie_state.flags = 0;
+
+   /* A version-1 replay: its start state, then a checkpoint frame. */
+   memset(v1, 0, sizeof(v1));
+   memset(words, 0, sizeof(words));
+   words[REPLAY_HEADER_MAGIC_INDEX]      = swap_if_big32(REPLAY_MAGIC);
+   words[REPLAY_HEADER_VERSION_INDEX]    = swap_if_big32(1);
+   words[REPLAY_HEADER_STATE_SIZE_INDEX] = swap_if_big32(STATE_SIZE);
+   memcpy(v1, words, sizeof(words));
+   at    = v1 + REPLAY_HEADER_V0V1_LEN_BYTES + STATE_SIZE;
+   at[3] = REPLAY_TOKEN_REGULAR_FRAME;
+   at   += 4;
+   at[3] = REPLAY_TOKEN_CHECKPOINT_FRAME;
+   memcpy(at + 4, &size_le, 8);
+   at   += 12 + STATE_SIZE;
+   at[3] = REPLAY_TOKEN_REGULAR_FRAME;
+   h = (bsv_movie_t*)calloc(1, sizeof(*h));
+   h->version = 1;
+   h->file    = intfstream_open_memory(v1, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE, sizeof(v1));
+   loads[n_loads = 0] = '\0';
+   CHECK(bsv_movie_reset_playback(h), "jump_backup: version 1 start");
+   CHECK(bsv_movie_read_next_events(h, REPLAY_CPBEHAVIOR_DESERIALIZE,
+            false), "jump_backup: version 1 checkpoint frame");
+   bsv_movie_read_next_events(h, REPLAY_CPBEHAVIOR_DESERIALIZE, false);
+   /* as a seek back starts it again */
+   CHECK(bsv_movie_reset_playback(h), "jump_backup: version 1 seek back");
+   CHECK(!strcmp(loads, "FUUU"), "jump_backup: version 1: %s", loads);
+   bsv_movie_free(h);
+   lane_done("jump_backup", NULL);
+}
+
 /* A checkpoint size from the file is unsigned; one too large to be
  * real must not seek backwards. */
 static void lane_checkpoint_seek(void)
@@ -1875,6 +2000,7 @@ int main(int argc, char **argv)
    lane_input_events();
    lane_core_keys();
    lane_seek_no_checkpoint();
+   lane_jump_backup(path);
    lane_checkpoint_seek();
    lane_skips();
    lane_legacy_short();
@@ -1884,6 +2010,8 @@ int main(int argc, char **argv)
    lane_write_oom();
    lane_record_waits_for_load(path);
    lane_record_truncates(path);
+   lane_record_refuses_existing(path);
+   lane_record_explicit_path(path);
 #ifdef BSV_TEST_NETPLAY
    lane_netplay();
 #endif

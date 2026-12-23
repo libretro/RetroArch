@@ -375,17 +375,53 @@ bool filestream_write_file_staged(const char *path, const void *data,
  * an absent one.
  *
  * Under a frontend VFS whose rename refuses an existing destination,
- * the target is removed first and the rename retried, so there the
- * replacement is not atomic.
+ * the target is moved aside while the temporary file takes its place,
+ * and put back if that fails.  The aside name is \c path with ".prev"
+ * appended, or ".2.prev" up to ".99.prev" when that is taken: an aside
+ * file already there is never touched.  When all are taken, such a
+ * write fails.
  *
  * @param path Path to the file that will be written to.
  * @param data The buffer to write to \c path.
  * @param size The size of \c data, in bytes.
  * @return \c true if the file was written successfully,
- * \c false if there was an error, in which case \c path is left as it
- * was and no temporary file remains.
+ * \c false if there was an error, in which case no temporary file
+ * remains and \c path is left as it was, unless the moved-aside copy
+ * could not be put back: then \c path is absent, its old contents are
+ * under the aside name and the new ones are left in the temporary
+ * file, \c path with ".tmp" appended.
  */
 bool filestream_write_file_atomic(const char *path, const void *data, int64_t size);
+
+/**
+ * As filestream_write_file_atomic(), and the new contents are on the
+ * storage device before they replace the old ones: the temporary file
+ * is synced (filestream_sync()) before the rename and, on POSIX, its
+ * folder after it; on Windows the rename is written through
+ * (MOVEFILE_WRITE_THROUGH). A power loss leaves the old file or the
+ * new one.
+ * A failed sync fails the write and leaves \c path as it was.
+ *
+ * Blocks until the disk has the data: for worker threads and for
+ * writes outside the frame loop.
+ *
+ * @param path Path to the file that will be written to.
+ * @param data The buffer to write to \c path.
+ * @param size The size of \c data, in bytes.
+ * @return As filestream_write_file_atomic().
+ */
+bool filestream_write_file_atomic_synced(const char *path, const void *data, int64_t size);
+
+/**
+ * Whether \c path is on a backend with no rename (smb://, nfs://).
+ * filestream_write_file_atomic() and filestream_write_file_atomic_synced()
+ * write such a file in place: a crash or a failed write can leave it
+ * short.  The other atomic calls still go through a temporary file.
+ *
+ * @param path Path of the file that will be replaced.
+ * @return \c true if an atomic write of \c path goes in place.
+ */
+bool filestream_atomic_in_place(const char *path);
 
 /**
  * Opens the sibling temporary file an atomic write of \c path goes
@@ -411,7 +447,10 @@ RFILE *filestream_open_atomic(const char *path);
  * close failed, in which case the temporary file is deleted and \c path
  * is left as it was; 1 if the contents are complete in the temporary
  * file but could not be renamed into place, in which case the temporary
- * file is left for the caller to copy or delete.
+ * file is left for the caller to copy or delete.  \c path is never
+ * removed: on 1 it keeps its old contents, which only a failure to put
+ * back the moved-aside copy (see filestream_write_file_atomic()) leaves
+ * under its aside name instead.
  */
 int filestream_commit_atomic(RFILE *file, const char *path, bool ok);
 
@@ -450,6 +489,48 @@ int filestream_finish_atomic(const char *path, bool ok);
  */
 int filestream_finish_atomic_temp(const char *path, const char *temp_path,
       bool ok);
+
+/**
+ * As filestream_finish_atomic(), syncing the temporary file before the
+ * rename and, on POSIX, its folder after it, as
+ * filestream_write_file_atomic_synced() does.  A failed sync is
+ * treated as \c ok being false.
+ *
+ * @param path Path of the file that will be replaced.
+ * @param ok Whether the temporary file holds everything it should.
+ * @return As filestream_commit_atomic().
+ */
+int filestream_finish_atomic_synced(const char *path, bool ok);
+
+/**
+ * As filestream_finish_atomic_synced() when \c sync is set, else as
+ * filestream_finish_atomic(), for a temporary file named \c path with
+ * \c suffix appended, so two writers of one file that may run at once
+ * each go through their own.
+ *
+ * @param path Path of the file that will be replaced.
+ * @param suffix What the temporary file's name adds to \c path,
+ * e.g. ".auto.tmp".
+ * @param ok Whether the temporary file holds everything it should.
+ * @param sync Whether to sync the temporary file before the rename.
+ * @return As filestream_commit_atomic().
+ */
+int filestream_finish_atomic_suffix(const char *path, const char *suffix,
+      bool ok, bool sync);
+
+/**
+ * As filestream_finish_atomic_suffix() with \c sync set, for a
+ * temporary file its writer has synced already: only the rename is
+ * synced, written through (MOVEFILE_WRITE_THROUGH) on Windows and its
+ * folder synced after it on POSIX.
+ *
+ * @param path Path of the file that will be replaced.
+ * @param suffix What the temporary file's name adds to \c path.
+ * @param ok Whether the temporary file holds everything it should.
+ * @return As filestream_commit_atomic().
+ */
+int filestream_finish_atomic_rename_synced(const char *path,
+      const char *suffix, bool ok);
 
 /**
  * Writes a single character to the given file.
@@ -507,6 +588,30 @@ int filestream_error(RFILE *stream);
  * @see retro_vfs_flush_t
  */
 int filestream_flush(RFILE *stream);
+
+/**
+ * Flushes pending writes and waits until the operating system has put
+ * them on the storage device (fsync, fdatasync, F_BARRIERFSYNC or
+ * FlushFileBuffers).
+ * Does nothing where the platform has no such call, and for a file
+ * opened through a frontend VFS (filestream_vfs_init()), whose
+ * interface has none.
+ *
+ * @param stream The file to sync.
+ * @return 0 if the data is on the device or nothing could be done,
+ * -1 on an error.
+ */
+int filestream_sync(RFILE *stream);
+
+/**
+ * Opens an existing file to sync it with filestream_sync(): to write,
+ * or to read where that is refused (not on Windows, where a sync needs
+ * write access, nor through a frontend VFS, which has no sync).
+ *
+ * @param path The file to open.
+ * @return The stream, or NULL.
+ */
+RFILE *filestream_open_for_sync(const char *path);
 
 /**
  * Deletes the file at the given path.

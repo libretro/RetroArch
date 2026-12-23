@@ -855,7 +855,7 @@ int retro_vfs_file_error_nfs(libretro_vfs_implementation_file *stream)
    return 0;
 }
 
-int retro_vfs_stat_nfs(const char *path, int64_t *size)
+int retro_vfs_stat_nfs(const char *path, int64_t *size, int64_t *mtime)
 {
    char server[256], rel[PATH_MAX_LENGTH];
    const char *export_path;
@@ -873,6 +873,9 @@ int retro_vfs_stat_nfs(const char *path, int64_t *size)
       {
          if (size)
             *size = (int64_t)st.size;
+         /* 0: no time reported */
+         if (mtime && st.mtime > 0 && st.mtime <= (uint64_t)INT64_MAX)
+            *mtime = (int64_t)st.mtime;
          ret = RETRO_VFS_STAT_IS_VALID | (st.is_dir ? RETRO_VFS_STAT_IS_DIRECTORY : 0);
       }
       nfs_give(c, slot);
@@ -950,11 +953,18 @@ struct nfs_dirent *retro_vfs_readdir_nfs(nfs_dir_handle *dh)
    struct rnfs_ctx *c;
    const struct rnfs_dirent *e;
    if (!ds || !(c = nfs_take(ds->server, ds->export_path, &ds->params, &slot)))
+   {
+      dh->error = true;
       return NULL;
+   }
    e = rnfs_readdir(c, ds->d);
    nfs_give(c, slot);
    if (!e)
+   {
+      if (rnfs_readdir_failed(ds->d))
+         dh->error = true;
       return NULL;
+   }
    strlcpy(dh->ent.name, e->name, sizeof(dh->ent.name));
    dh->ent.type = e->st.is_dir ? RETRO_NFS_DIRENT_DIR : RETRO_NFS_DIRENT_FILE;
    dh->ent.size = (int64_t)e->st.size;

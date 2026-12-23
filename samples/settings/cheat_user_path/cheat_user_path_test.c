@@ -88,6 +88,37 @@ void verbosity_disable(void) { }
 void verbosity_set_log_level(unsigned level) { }
 void video_views_xr_reset(video_screen_xr_t *screens, unsigned count) { }
 void video_views_xr_normalize(video_screen_xr_t *screen) { }
+void dir_clear(enum rarch_dir_type type) { *dir_get_ptr(type) = '\0'; }
+static char test_save_config_dir[PATH_MAX_LENGTH];
+void runloop_save_root_set_config(const char *path)
+{
+   strlcpy(test_save_config_dir, path ? path : "",
+         sizeof(test_save_config_dir));
+   if (*test_save_config_dir)
+      path_resolve_realpath(test_save_config_dir,
+            sizeof(test_save_config_dir), false);
+   path_basedir(test_save_config_dir);
+}
+void runloop_save_root_resolve(char *s, size_t len)
+{
+   char dir[DIR_MAX_LENGTH];
+   if (     !*test_save_config_dir || !*s || path_is_absolute(s)
+         || PATH_CHAR_IS_SLASH(*s) || strchr(s, ':')
+         || string_is_equal(s, "default")
+         || strlcpy(dir, s, sizeof(dir)) >= sizeof(dir))
+      return;
+   fill_pathname_resolve_relative(s, test_save_config_dir, dir, len);
+   if (strlen(s) + 1 >= len)
+      strlcpy(s, dir, len);
+}
+static unsigned test_retention[3];
+void save_backups_set_retention(enum save_backups_retention mode,
+      unsigned keep, unsigned max_age_days)
+{
+   test_retention[0] = (unsigned)mode;
+   test_retention[1] = keep;
+   test_retention[2] = max_age_days;
+}
 
 static settings_t settings;
 static int failures = 0;
@@ -257,18 +288,18 @@ static void test_rule_not_on_override(void)
    setup(SHARED_CHEATS, APP_CHEATS);
    write_text(TEST_CFG, "cheat_database_path = \"" APP_CHEATS "\"\n");
    write_text(TEST_OVERRIDE, "cheat_database_path = \"/old/cheats\"\n");
-   CHECK(config_load_file(TEST_CFG, &settings));
+   CHECK(config_load_file(TEST_CFG, &settings, false));
    CHECK(!strcmp(settings.paths.path_cheat_user, SHARED_CHEATS));
 
    path_set(RARCH_PATH_CONFIG_OVERRIDE, TEST_OVERRIDE);
-   CHECK(config_load_file(TEST_CFG, &settings));
+   CHECK(config_load_file(TEST_CFG, &settings, false));
    CHECK(!strcmp(settings.paths.path_cheat_database, "/old/cheats"));
    CHECK(!strcmp(settings.paths.path_cheat_user, SHARED_CHEATS));
    path_set(RARCH_PATH_CONFIG_OVERRIDE, "");
 
    /* Without overrides, the main config's own Cheat Files decides */
    write_text(TEST_CFG, "cheat_database_path = \"/old/cheats\"\n");
-   CHECK(config_load_file(TEST_CFG, &settings));
+   CHECK(config_load_file(TEST_CFG, &settings, false));
    CHECK(!strcmp(settings.paths.path_cheat_user, ""));
 
    filestream_delete(TEST_CFG);

@@ -195,6 +195,44 @@ static void path_case(const char *what, char *field, size_t size,
    strlcpy(field, was, size);
 }
 
+/* The values a config may hold for Save File Compression are taken as the
+ * loader takes them, so none is tinted once loaded */
+static void compression_values(settings_t *st)
+{
+   static const struct
+   {
+      const char *value;
+      unsigned mode;
+   } cases[] = {
+      { "true",  SAVE_FILE_COMPRESSION_STANDARD },
+      { "false", SAVE_FILE_COMPRESSION_OFF },
+      { "1",     1 },
+      { "99",    SAVE_FILE_COMPRESSION_LAST - 1 },
+      { "-1",    SAVE_FILE_COMPRESSION_OFF }
+   };
+   unsigned i;
+   rarch_setting_t setting;
+
+   memset(&setting, 0, sizeof(setting));
+   setting.type                          = ST_UINT;
+   setting.value.target.unsigned_integer = &st->uints.save_file_compression;
+   for (i = 0; i < ARRAY_SIZE(cases); i++)
+   {
+      char what[64];
+      config_file_t *conf = config_file_new_alloc();
+      if (!conf)
+         exit(2);
+      config_set_string(conf, "save_file_compression", cases[i].value);
+      config_baseline_update(conf);
+      config_file_free(conf);
+      st->uints.save_file_compression = cases[i].mode;
+      snprintf(what, sizeof(what), "save_file_compression \"%s\", loaded",
+            cases[i].value);
+      expect(what, differs_from(&setting,
+               MENU_CHANGED_SETTING_SOURCE_CONFIG), false);
+   }
+}
+
 int main(void)
 {
    settings_t *st;
@@ -315,6 +353,8 @@ int main(void)
          sizeof(st->paths.network_buildbot_assets_url));
    expect("url changed since",
          differs_from(&setting, MENU_CHANGED_SETTING_SOURCE_CONFIG), true);
+
+   compression_values(st);
 
    retroarch_config_deinit();
    if (failures)

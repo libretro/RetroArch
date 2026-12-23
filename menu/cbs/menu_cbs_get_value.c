@@ -1169,6 +1169,24 @@ static size_t menu_action_setting_disp_set_label_network_remote_users(
 }
 #endif
 
+#ifdef HAVE_CLOUDSYNC
+/* How many files the last sync kept on the server */
+static size_t menu_action_setting_disp_set_label_cloud_sync_held(
+      menu_rows_t *list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   size_t _len = (size_t)snprintf(s, len, "%u", task_cloud_sync_held());
+   *w = 19;
+   if (path && *path)
+      strlcpy(s2, path, len2);
+   return _len;
+}
+#endif
+
 static size_t menu_playlist_value(unsigned *width, char *value, size_t len)
 {
    *width = 10;
@@ -2375,6 +2393,12 @@ static int menu_cbs_init_bind_get_string_representation_compare_label(
                   menu_action_setting_disp_set_label_network_remote_users);
             break;
 #endif
+#ifdef HAVE_CLOUDSYNC
+         case MENU_ENUM_LABEL_CLOUD_SYNC_DELETE_MISSING:
+            BIND_ACTION_GET_VALUE(cbs,
+                  menu_action_setting_disp_set_label_cloud_sync_held);
+            break;
+#endif
          case MENU_ENUM_LABEL_OVERRIDE_FILE_INFO:
             BIND_ACTION_GET_VALUE(cbs,
                   menu_action_setting_disp_set_label_override_file_info);
@@ -2748,6 +2772,7 @@ static int menu_cbs_init_bind_get_string_representation_compare_type(
       case MENU_SETTING_ACTION_REMAP_FILE_MANAGER_LIST:
       case MENU_SETTING_ACTION_REMAP_FILE_LOAD:
       case MENU_SETTING_ACTION_CORE_DISK_OPTIONS:
+      case MENU_SETTING_ACTION_SAVE_BACKUPS:
       case MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_IMAGE_APPEND:
       case MENU_EXPLORE_TAB:
       case MENU_CONTENTLESS_CORES_TAB:

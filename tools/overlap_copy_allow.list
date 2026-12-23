@@ -70,3 +70,6 @@ libretro-common/formats/aac/raac.c|memcpy|ps->H|ps->H
 # first and last rows; y >= 1 rows away at a stride wider than the
 # copied width plus both borders, so never the same row
 libretro-common/formats/h264/rh264_encode.c|memcpy|o|o
+# save_backups copy numbering: one entry's eff from another's time,
+# separate members of the element, so never the same bytes
+save_backups.c|memcpy|c->names|c->names

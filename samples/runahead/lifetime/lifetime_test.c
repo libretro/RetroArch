@@ -14,25 +14,32 @@ void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 
+/* What preempt_run() reads: one pad, whose buttons are joypad */
+static audio_driver_state_t audio;
+static video_driver_state_t video;
+static settings_t settings;
+static int16_t joypad;
+void audio_driver_frame_end(void) { }
+audio_driver_state_t *audio_state_get_ptr(void) { return &audio; }
+settings_t *config_get_ptr(void) { return &settings; }
+video_driver_state_t *video_state_get_ptr(void) { return &video; }
+void input_driver_poll(void) { }
+int16_t input_driver_state_wrapper(unsigned port, unsigned device,
+      unsigned idx, unsigned id)
+{ (void)port; (void)device; (void)idx; (void)id; return joypad; }
+
 /* The rest of runahead.c links against these; no test reaches them. */
 #define NOT_REACHED() (fprintf(stderr, "not reached: %s\n", __func__), abort())
-void audio_driver_frame_end(void) { NOT_REACHED(); }
-audio_driver_state_t *audio_state_get_ptr(void) { NOT_REACHED(); return NULL; }
-settings_t *config_get_ptr(void) { NOT_REACHED(); return NULL; }
 bool core_info_current_supports_runahead(void) { NOT_REACHED(); return false; }
 bool core_run(void) { NOT_REACHED(); return false; }
 bool core_serialize_special(retro_ctx_serialize_info_t *info) { (void)info; NOT_REACHED(); return false; }
 bool core_unserialize_special(retro_ctx_serialize_info_t *info) { (void)info; NOT_REACHED(); return false; }
-void input_driver_poll(void) { NOT_REACHED(); }
-int16_t input_driver_state_wrapper(unsigned port, unsigned device,
-      unsigned idx, unsigned id)
-{ (void)port; (void)device; (void)idx; (void)id; NOT_REACHED(); return 0; }
 void retro_input_poll_null(void) { NOT_REACHED(); }
 struct string_list *string_list_clone(const struct string_list *src) { (void)src; NOT_REACHED(); return NULL; }
 void string_list_free(struct string_list *list) { (void)list; NOT_REACHED(); }
 void video_driver_modify_disp_flags(uint32_t set_bits, uint32_t clear_bits)
 { (void)set_bits; (void)clear_bits; NOT_REACHED(); }
-video_driver_state_t *video_state_get_ptr(void) { NOT_REACHED(); return NULL; }
+void video_screen_images_show_main(void) { NOT_REACHED(); }
 
 const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; NOT_REACHED(); return ""; }
 void runloop_msg_queue_push(const char *msg, size_t len, unsigned priority,
@@ -189,6 +196,56 @@ static void history_clear_resets_replay_window(void)
    finish();
 }
 
+/* A core with no lifetime callbacks, all of whose state is mem */
+static unsigned char mem[8];
+static bool plain_serialize(void *data, size_t size)
+{ memcpy(data, mem, size); return true; }
+static bool plain_unserialize(const void *data, size_t size)
+{ memcpy(mem, data, size); return true; }
+static void plain_run(void) { mem[0]++; }
+
+/* A save item filled between frames keeps its bytes when the next input
+ * change rolls the preemptive frames back */
+static void fill_kept_over_rollback(void)
+{
+   unsigned i;
+   preempt_t *preempt = (preempt_t*)calloc(1, sizeof(*preempt));
+   assert(preempt);
+   memset(&state, 0, sizeof(state));
+   memset(mem, 0, sizeof(mem));
+   joypad = 0;
+   settings.uints.input_max_users        = 1;
+   settings.bools.run_ahead_hide_warnings = true;
+   state.current_core.retro_serialize   = plain_serialize;
+   state.current_core.retro_unserialize = plain_unserialize;
+   state.current_core.retro_run         = plain_run;
+   preempt->frames     = 2;
+   preempt->state_size = sizeof(mem);
+   assert(preempt_slab_alloc(preempt->buffer, preempt->frames,
+            preempt->state_size));
+   state.preempt_data = preempt;
+   for (i = 0; i < 3; i++)
+      assert(preempt_run(preempt, &state));
+   /* The fill, then what runloop_save_items_fill() does after it */
+   memset(mem + 4, 0xAA, 4);
+   runahead_drop_history();
+   assert(state.flags & RUNLOOP_FLAG_RUNAHEAD_FORCE_INPUT_DIRTY);
+   joypad = 1;
+   assert(preempt_run(preempt, &state));
+   for (i = 4; i < sizeof(mem); i++)
+      assert(mem[i] == 0xAA);
+   /* A later change rolls back over states that hold the fill */
+   for (i = 0; i < 3; i++)
+      assert(preempt_run(preempt, &state));
+   joypad = 0;
+   i = mem[0];
+   assert(preempt_run(preempt, &state) && mem[0] == i + 1);
+   for (i = 4; i < sizeof(mem); i++)
+      assert(mem[i] == 0xAA);
+   preempt_deinit(&state);
+   assert(!state.preempt_data);
+}
+
 int main(void)
 {
 #define RUN(test) do { test(); puts("PASS " #test); } while (0)
@@ -198,5 +255,6 @@ int main(void)
    RUN(registration_after_init);
    RUN(preempt_deinit_releases_states);
    RUN(history_clear_resets_replay_window);
+   RUN(fill_kept_over_rollback);
    return 0;
 }

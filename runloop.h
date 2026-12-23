@@ -99,6 +99,20 @@ enum poll_type_override_t
    POLL_TYPE_OVERRIDE_LATE
 };
 
+/* What a content's save load waits for (runloop_state.save_load_hold). */
+enum save_load_hold_flags
+{
+   SAVE_LOAD_HOLD_CLOUD_SYNC = (1 << 0),
+   SAVE_LOAD_HOLD_DISCOVERY  = (1 << 1),
+   /* Use This Save: no frame and no save write until its relaunch */
+   SAVE_LOAD_HOLD_REPLACED   = (1 << 2),
+   /* A load waiting for a Use This Save job still writing its file */
+   SAVE_LOAD_HOLD_USE_JOB    = (1 << 3),
+   /* Set with the first hold; cleared when the saves load or the content
+    * unloads, so a close while held loads and writes none of them. */
+   SAVE_LOAD_HOLD_PENDING    = (1 << 7)
+};
+
 enum runloop_flags
 {
    RUNLOOP_FLAG_MAX_FRAMES_SCREENSHOT             = (1 << 0),
@@ -227,7 +241,12 @@ typedef struct core_options_callbacks
  * record is an unloaded console. */
 #define RUNLOOP_CONSOLES 4
 
-struct save_console;
+/* A console's memory type, as the save list has it and core_get_memory()
+ * takes it. Console 0's is the core's own type, so code that knows only
+ * plain types never takes another console's memory for it. */
+#define RUNLOOP_CONSOLE_MEMORY(console, type) (((console) << 28) | (type))
+#define RUNLOOP_MEMORY_CONSOLE(id) ((unsigned)(id) >> 28)
+#define RUNLOOP_MEMORY_TYPE(id) ((unsigned)(id) & 0xFFFFFFF)
 
 typedef struct runloop_console
 {
@@ -242,7 +261,6 @@ typedef struct runloop_console
    core_option_manager_t *core_options;
    core_options_callbacks_t core_options_callback;
    content_file_list_t *content;
-   struct save_console *save;
    char *library_path;
    char *savefile;
    char *savefile_dir;
@@ -336,6 +354,8 @@ struct runloop
     * in use pays one bit test on this hot word - not a call into the
     * product's own translation unit to find out it is idle. */
    unsigned     frame_work;                     /* RUNLOOP_WORK_* bits */
+   /* Frames the core has run, for the autosave; wraps */
+   unsigned     core_frames;
    retro_usec_t frame_time_last;                /* int64_t alignment */
 
    /* Per-frame scalar state. Kept adjacent to the timing block above so the
@@ -492,6 +512,8 @@ struct runloop
    bool auto_state_load_attempted;
    bool auto_state_load_ready;
    bool auto_state_load_core_ran;
+   /* Frames the deferred auto-load waited for items' fills */
+   uint8_t auto_state_load_waits;
    /* The auto state was asked for by name (Load State > Auto), so it
     * loads whatever Auto Load State says. */
    bool auto_state_load_asked;
@@ -503,9 +525,27 @@ struct runloop
    uint8_t consoles_wrapped;
 #endif
 #endif
+   /* The auto-load ran or was skipped: automatic state saves may
+    * write the .auto */
+   bool auto_state_save_ready;
+   /* The .auto is this session's: loaded, or moved to the backups */
+   bool auto_state_owned;
+   /* The .auto from before is in the backups: moved there by a save to
+    * the Auto slot, or copied before the session's first automatic save
+    * over it */
+   bool auto_state_kept;
+   /* At the auto-load: Auto Load State or asked, and the savestate
+    * bypass.  The close goes by these: an override may be gone. */
+   bool auto_state_wanted;
+   bool auto_state_bypass;
+   /* The interval auto save has started counting for this content */
+   bool auto_state_interval_started;
 
    bool perfcnt_enable;
    bool paused_hotkey;
+   /* The save list has entries of a session's consoles 1+: without them
+    * every memory type is the core's own, however large */
+   bool savefile_consoles;
 
    /* content_closing: true while the core is being torn down, from
     * the first step of closing until the last.
@@ -523,6 +563,41 @@ struct runloop
     * cross-thread race.  Both are main-thread only. */
    bool content_closing;
    bool content_switching;
+   /* Main thread: the core is running a frame (core_run(), run-ahead).
+    * A platform callback reached from there must not read core memory;
+    * it asks with runloop_request_save_files(). */
+   bool in_core_frame;
+   /* enum save_load_hold_flags. While set, the core does not run and
+    * nothing loads or writes its saves. Main-thread only. */
+   uint8_t save_load_hold;
+   /* A frame passed with the core held (save_load_hold), and it has not
+    * run since: a recording asked for opens after its next run, which
+    * sets the layout and size it opens with. Main-thread only. */
+   bool core_run_held;
+   /* Bumped at each event_init_content(): the load a task's result is
+    * for. Main-thread only. */
+   unsigned save_load_gen;
+   /* The content's lent bytes and its CRC, for discovery until it
+    * starts (runloop_save_find_start()). Main thread only. */
+   struct content_lend *save_find_lend;
+   uint32_t save_find_crc;
+   bool save_find_has_crc;
+   /* Discovery waits for the cloud sync's hold (core_run()). Main
+    * thread only. */
+   bool save_find_due;
+   /* The remembered state slot, read while the saves were held and
+    * checked against the state folder once they load; -1 for none.
+    * Main thread only. */
+   int16_t runtime_log_slot;
+   /* The state and replay slots the content load set while its saves
+    * are held; one changed while held was picked, and is kept when
+    * they load. Main thread only. */
+   int held_state_slot;
+   int held_replay_slot;
+   /* The hold may add states or replays (a startup sync's downloads):
+    * the slots follow the folders again once the saves load. Main
+    * thread only. */
+   bool save_load_rescan;
    /* quit_pending: a quit from the frame loop is waiting for a state
     * task to finish writing (retroarch_main_quit_staged()).  The loop
     * presents the last frame and runs nothing else until it is through.
@@ -1160,6 +1235,9 @@ void runloop_frame_work_set(unsigned bit, bool on);
  * iterate. */
 void runloop_msg_queue_drain_deferred(void);
 
+/* A refused save setup, or the left-out save item @name */
+void runloop_save_items_notice(const char *name);
+
 RETRO_BEGIN_DECLS
 
 bool runloop_notices_init(struct runloop_notices *notices);
@@ -1275,10 +1353,6 @@ void runloop_performance_counter_register(
  * and before its library is closed. */
 void runloop_instance_release(unsigned slot);
 
-/* As core_get_memory, for a session's console */
-bool core_get_memory_console(unsigned console,
-      retro_ctx_memory_info_t *info);
-
 #if defined(HAVE_RUNAHEAD) && (defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB))
 /* Each console's input callbacks, by console. */
 extern const retro_input_state_t core_input_state_console[RUNLOOP_CONSOLES];
@@ -1296,9 +1370,11 @@ core_option_manager_t *runloop_core_options_new(const void *defs,
       unsigned kind);
 
 /* Console @console's save names as a single game of @content_path would
- * have them from @save_root; a name console 0 or a lower console has
- * takes the console's suffix. Reads no settings. False when the save
- * folder cannot be made, or the suffixed name is taken too. */
+ * have them from @save_root (NULL: the content's folder); a name console 0
+ * or a lower console has takes the console's suffix. Reads no settings.
+ * With no root to save in no folder is made, and the names are the root's.
+ * False when the console's own folder cannot be made in one, or the
+ * suffixed name is taken too. */
 bool runloop_path_console_save(unsigned console, const char *content_path,
       const char *save_root, bool sort_by_content, bool sort_by_core,
       runloop_console_save_t *out);
@@ -1329,6 +1405,25 @@ bool runloop_event_init_core(
       );
 
 void runloop_pause_checks(void);
+
+/* The game stopped running: its saves are written now if they changed,
+ * by the autosave worker where one runs. */
+void runloop_flush_save_files(void);
+
+/* Saving is off for want of a save folder: the content's save RAM goes
+ * to recovery files outside it. */
+void runloop_recover_save_files(bool sync);
+
+/* Saving is off for want of a save folder, and a recovery file holds
+ * the content's save RAM. */
+bool runloop_save_files_recovered(void);
+
+/* Saving is off for want of a save folder */
+bool runloop_save_files_off(void);
+
+/* Any thread: the main thread does runloop_flush_save_files() at its
+ * next frame. */
+void runloop_request_save_files(void);
 
 /* The sources that held the loop on the last iteration, as the
  * statistics overlay names them - "VSync+Display", "Timer", "None" -
@@ -1407,6 +1502,13 @@ void runloop_msg_queue_init(void);
 
 void runloop_path_set_basename(const char *path);
 
+#ifdef HAVE_COMPRESSION
+/* The name @path, a file inside an archive, has when its folders in there
+ * are part of it: without its extension, in the archive's folder, never
+ * outside it. */
+void runloop_archive_kept_name(char *s, size_t len, const char *path);
+#endif
+
 void runloop_path_set_names(void);
 
 uint32_t runloop_get_flags(void);
@@ -1440,15 +1542,60 @@ size_t runloop_savestate_name_slot_path(char *s, size_t len,
       const char *name_savestate, int state_slot);
 
 /* Where @content_path's states would be named, as a load resolves
- * it with the current core; changes no state and creates nothing. */
+ * it with core @core; changes no state and creates nothing. The
+ * folder listings a load also makes (an old layout's folder, an
+ * archive member's kept name) are left out. */
 void runloop_savestate_name_for_content(settings_t *settings,
-      const char *content_path, char *s, size_t len);
+      const char *content_path, const char *core, char *s, size_t len);
+
+/* The same for @basename, a content path without its extension as
+ * runloop_path_set_basename() makes it; @s is not @basename. */
+void runloop_savestate_name_for_basename(settings_t *settings,
+      const char *basename, const char *core, char *s, size_t len);
 
 bool runloop_get_replay_path(char *path, size_t len, int slot);
 
 void runloop_state_free(runloop_state_t *runloop_st);
 
 void runloop_path_set_redirect(settings_t *settings, const char *a, const char *b);
+
+enum runloop_save_root
+{
+   RUNLOOP_SAVE_ROOT_CONFIGURED = 0,
+   RUNLOOP_SAVE_ROOT_FALLBACK,
+   RUNLOOP_SAVE_ROOT_NONE
+};
+
+/* The folder to save in for a configured save or state root ("" is
+ * the default @def): the configured one, made when only it is missing;
+ * else @def for this session; NONE when neither can be used. */
+enum runloop_save_root runloop_save_root_check(char *s, size_t len,
+      const char *configured, const char *def);
+
+/* A relative save or state folder in @s is under the folder of the
+ * main config file last loaded, not the working directory; as written
+ * when that does not fit in @len. */
+void runloop_save_root_resolve(char *s, size_t len);
+
+/* Called at each main config load */
+void runloop_save_root_set_config(const char *path);
+
+/* A folder name the save root keeps for itself, in any letter case:
+ * no content or core folder right under a root takes one */
+bool runloop_save_dir_name_reserved(const char *name);
+
+/* A save or state folder under @root, joined as the save redirect
+ * does: root[/content dir][/core]. @content_dir_name is not checked
+ * with runloop_save_dir_name_reserved(). */
+size_t runloop_save_layout_dir(char *s, size_t len, const char *root,
+      const char *content_dir_name, const char *core,
+      bool by_content, bool by_core);
+
+#ifdef HAVE_CLOUDSYNC
+/* Cloud sync, which walks only the main config's save and state
+ * folders, is paused while one is set but is not a directory. */
+void runloop_save_base_check(void);
+#endif
 
 void runloop_path_set_special(const char *const *argv, unsigned num_content);
 
@@ -1489,6 +1636,29 @@ bool runloop_is_content_closing(void);
  * the old core to the driver reinit that follows the new one.
  */
 bool runloop_is_content_switching(void);
+
+/**
+ * runloop_save_load_hold:
+ *
+ * Holds the save load of the content being loaded on @bit, one of
+ * enum save_load_hold_flags. Main thread, before event_init_content()
+ * returns.
+ */
+void runloop_save_load_hold(uint8_t bit);
+
+/**
+ * runloop_save_load_release:
+ *
+ * Clears @bit. Once no bit is left, the next frame the content may run
+ * loads its saves instead. Main thread; nothing when @bit is not held.
+ */
+void runloop_save_load_release(uint8_t bit);
+
+/* Tries @dir as an extra root (rows 1-2's layouts, the same names and
+ * matching) for the files missing at this load, even if written since;
+ * results are appended to Found Elsewhere, offer-only. Main thread.
+ * False when nothing is missing or the push failed. */
+bool runloop_save_find_extra(const char *dir);
 
 RETRO_END_DECLS
 

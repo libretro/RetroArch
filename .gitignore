@@ -97,6 +97,7 @@ content_history.lpl
 content_image_history.lpl
 content_music_history.lpl
 content_video_history.lpl
+save_folders.json
 saves
 screenshots
 autoconfig
@@ -443,6 +444,13 @@ samples/gfx/d3d12_upscaler/Zdir_none/
 samples/record/ffmpeg_pipeline/record_finalize_fragment.c
 samples/record/ffmpeg_pipeline/record_start_fragment.c
 samples/input/sensor_subdevice/core_sensor_fragment.c
+samples/runahead/runahead_copy_fragment.c
+samples/runahead/preempt_mask_fragment.c
+samples/runahead/dense_cache_fragment.c
+samples/runahead/preempt_slab_fragment.c
+samples/runahead/input_list_fragment.c
+samples/runahead/runahead_tmpdir_fragment.c
+samples/runahead/runahead_secondary_env_fragment.c
 samples/input/bind_capture/driver_code.inc
 samples/record/metal_frontend/profile_fragment.c
 samples/runahead/lifetime/lifetime_test

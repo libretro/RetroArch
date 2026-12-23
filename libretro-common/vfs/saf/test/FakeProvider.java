@@ -8,6 +8,7 @@ import android.provider.DocumentsContract.Document;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.lang.reflect.Field;
@@ -25,6 +26,8 @@ final class FakeProvider implements ContentResolver.Provider
    {
       final boolean dir;
       long size;
+      /* milliseconds; 0 for one the provider does not know */
+      long mtime;
 
       Node(boolean dir, long size)
       {
@@ -43,7 +46,9 @@ final class FakeProvider implements ContentResolver.Provider
    /* With a directory here, files are real files in it and opens hand out real descriptors,
     * as ExternalStorageProvider's do */
    File backing;
-   private final List<RandomAccessFile> lent = new ArrayList<RandomAccessFile>();
+   /* Hands out "r" and "w" descriptors but no "rw" one, as many cloud providers do */
+   boolean refuseReadWrite;
+   private final List<Object> lent = new ArrayList<Object>();
 
    File backingFile(String id)
    {
@@ -52,16 +57,15 @@ final class FakeProvider implements ContentResolver.Provider
 
    /* The descriptor number, owned by the caller from now on: the Java side forgets it and the
     * stream is kept reachable so nothing ever closes it behind the caller's back */
-   private int lend(RandomAccessFile file) throws IOException
+   private int lendFd(FileDescriptor fd, Object owner) throws IOException
    {
       try
       {
-         final FileDescriptor fd = file.getFD();
          final Field field = FileDescriptor.class.getDeclaredField("fd");
          field.setAccessible(true);
          final int n = field.getInt(fd);
          field.setInt(fd, -1);
-         lent.add(file);
+         lent.add(owner);
          return n;
       }
       catch (ReflectiveOperationException e)
@@ -191,16 +195,23 @@ final class FakeProvider implements ContentResolver.Provider
       final Node node = docs.get(id);
       if (node == null || node.dir)
          throw new FileNotFoundException(uri.toString());
+      if (refuseReadWrite && mode.indexOf('r') >= 0 && mode.indexOf('w') >= 0)
+         throw new FileNotFoundException("Unsupported mode: " + mode);
       if (mode.indexOf('t') >= 0)
          node.size = 0;
       if (backing == null)
          return new ParcelFileDescriptor(nextFd++);
       try
       {
+         if (mode.indexOf('w') >= 0 && mode.indexOf('r') < 0)
+         {
+            final FileOutputStream out = new FileOutputStream(backingFile(id), mode.indexOf('a') >= 0);
+            return new ParcelFileDescriptor(lendFd(out.getFD(), out));
+         }
          final RandomAccessFile file = new RandomAccessFile(backingFile(id), mode.indexOf('w') >= 0 ? "rw" : "r");
          if (mode.indexOf('t') >= 0)
             file.setLength(0);
-         return new ParcelFileDescriptor(lend(file));
+         return new ParcelFileDescriptor(lendFd(file.getFD(), file));
       }
       catch (IOException e)
       {
@@ -249,17 +260,27 @@ final class FakeProvider implements ContentResolver.Provider
       }
    }
 
+   /* A real file goes with its document, as ExternalStorageProvider's does */
+   private void moveBacking(String from, String to)
+   {
+      if (backing != null)
+         backingFile(from).renameTo(backingFile(to));
+   }
+
    private void moveTree(String from, String to)
    {
       final TreeMap<String, Node> moved = new TreeMap<String, Node>();
       final String prefix = childPrefix(from);
+      moveBacking(from, to);
       moved.put(to, docs.remove(from));
       while (true)
       {
          final String k = docs.ceilingKey(prefix);
          if (k == null || !k.startsWith(prefix))
             break;
-         moved.put(childPrefix(to) + k.substring(prefix.length()), docs.remove(k));
+         final String t = childPrefix(to) + k.substring(prefix.length());
+         moveBacking(k, t);
+         moved.put(t, docs.remove(k));
       }
       docs.putAll(moved);
    }
@@ -318,6 +339,8 @@ final class FakeProvider implements ContentResolver.Provider
             return nameOf(id);
          if (c.equals(Document.COLUMN_SIZE))
             return node.dir ? null : Long.valueOf(provider.backing != null ? provider.backingFile(id).length() : node.size);
+         if (c.equals(Document.COLUMN_LAST_MODIFIED))
+            return node.mtime == 0 ? null : Long.valueOf(node.mtime);
          throw new IllegalArgumentException(c);
       }
 

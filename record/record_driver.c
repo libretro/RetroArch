@@ -503,6 +503,7 @@ bool recording_init(void)
 
    if (content_load_state_in_progress(NULL)
          || runloop_st->auto_state_load_pending
+         || runloop_st->core_run_held
 #ifdef HAVE_RECORD_VULKAN
          || (vk_native && !recording_core_frame)
 #endif

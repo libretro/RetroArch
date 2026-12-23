@@ -1908,6 +1908,42 @@ int filestream_flush(RFILE *stream)
    return output;
 }
 
+int filestream_sync(RFILE *stream)
+{
+   if (!stream)
+      return -1;
+   /* The VFS interface has no sync. */
+   if (filestream_open_cb)
+      return 0;
+   /* As filestream_flush() */
+   if (!filestream_rbuf_discard(stream, false))
+      return -1;
+   if (retro_vfs_file_sync_impl(
+            (libretro_vfs_implementation_file*)stream->hfile) != 0)
+   {
+      stream->err_flag = true;
+      return -1;
+   }
+   stream->last_io = FILESTREAM_LAST_IO_NONE;
+   return 0;
+}
+
+RFILE *filestream_open_for_sync(const char *path)
+{
+   RFILE *file = filestream_open(path,
+         RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+#ifndef _WIN32
+   /* Some SAF providers hand out no "rw" descriptor. fsync() needs no
+    * write access; FlushFileBuffers() does. A frontend VFS has no sync,
+    * so there the refusal stands. */
+   if (!file && !filestream_open_cb)
+      file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+#endif
+   return file;
+}
+
 int filestream_delete(const char *path)
 {
    if (filestream_remove_cb)
@@ -3189,10 +3225,12 @@ discard:
 /* A whole-file write never lends the stream to the caller. Keep the
  * wrapper local, and close even after a short or failed write. */
 static INLINE bool filestream_write_and_close(RFILE *file,
-      const void *data, int64_t size)
+      const void *data, int64_t size, bool sync)
 {
    bool ok = !size || filestream_write_all(file->hfile,
          (const uint8_t*)data, size, NULL);
+   if (ok && sync)
+      ok = filestream_sync(file) == 0;
    return filestream_deinit(file) == 0 && ok;
 }
 
@@ -3205,7 +3243,7 @@ static INLINE bool filestream_write_file_impl(const char *path,
    if (!filestream_init(&file, path, RETRO_VFS_FILE_ACCESS_WRITE,
             RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK))
       return false;
-   if (!filestream_write_and_close(&file, data, size))
+   if (!filestream_write_and_close(&file, data, size, false))
    {
       if (discard_partial)
          filestream_delete(path);
@@ -3227,19 +3265,28 @@ bool filestream_write_file_staged(const char *path, const void *data,
 
 /* Only long sibling paths need a heap allocation. */
 #define FILESTREAM_TEMP_CAP 512
-static char *filestream_atomic_temp_path(const char *path, char *local)
+/* <path><suffix>, the sibling an atomic write goes through, in @local
+ * when it fits; NULL on OOM */
+static char *filestream_atomic_temp_path_suffix(const char *path,
+      const char *suffix, char *local)
 {
-   size_t path_len = strlen(path);
-   char *temp_path = local;
-   if (path_len > SIZE_MAX - sizeof(".tmp"))
+   size_t path_len   = strlen(path);
+   size_t suffix_len = strlen(suffix);
+   char *temp_path   = local;
+   if (path_len > SIZE_MAX - suffix_len - 1)
       return NULL;
-   if (path_len > FILESTREAM_TEMP_CAP - sizeof(".tmp"))
-      temp_path = (char*)malloc(path_len + sizeof(".tmp"));
+   if (path_len + suffix_len + 1 > FILESTREAM_TEMP_CAP)
+      temp_path = (char*)malloc(path_len + suffix_len + 1);
    if (!temp_path)
       return NULL;
    memcpy(temp_path, path, path_len);
-   memcpy(temp_path + path_len, ".tmp", sizeof(".tmp"));
+   memcpy(temp_path + path_len, suffix, suffix_len + 1);
    return temp_path;
+}
+
+static char *filestream_atomic_temp_path(const char *path, char *local)
+{
+   return filestream_atomic_temp_path_suffix(path, ".tmp", local);
 }
 
 RFILE *filestream_open_atomic(const char *path)
@@ -3274,6 +3321,23 @@ bool filestream_atomic_temp_name(char *s, size_t len, const char *path)
    return true;
 }
 
+/* A rename is on the disk only once its folder is synced too. */
+static void filestream_sync_parent(const char *path)
+{
+   size_t _len;
+   char  *dir;
+
+   if (filestream_open_cb)
+      return;
+   _len = strlen(path);
+   if (!(dir = (char*)malloc(_len + 1)))
+      return;
+   memcpy(dir, path, _len + 1);
+   path_basedir(dir);
+   retro_vfs_dir_sync_impl(dir);
+   free(dir);
+}
+
 int filestream_commit_atomic(RFILE *file, const char *path, bool ok)
 {
    if (!file)
@@ -3287,24 +3351,42 @@ int filestream_commit_atomic(RFILE *file, const char *path, bool ok)
    return filestream_finish_atomic(path, ok);
 }
 
-int filestream_finish_atomic(const char *path, bool ok)
+/* The first aside name of @path (fill_pathname_aside()) that
+ * does not exist.  NULL when all do, or on OOM. */
+static char *filestream_aside_name(const char *path)
 {
-   int   ret;
-   char  local[FILESTREAM_TEMP_CAP];
-   char *temp_path;
+   unsigned n;
+   size_t aside_size = strlen(path) + PATH_ASIDE_SUFFIX_SIZE;
+   char  *aside      = (char*)malloc(aside_size);
 
-   if (!path || !*path
-         || !(temp_path = filestream_atomic_temp_path(path, local)))
-      return -1;
-   ret = filestream_finish_atomic_temp(path, temp_path, ok);
-   if (temp_path != local)
-      free(temp_path);
-   return ret;
+   if (!aside)
+      return NULL;
+   for (n = 1; fill_pathname_aside(aside, path, n, aside_size); n++)
+      if (!filestream_exists(aside))
+         return aside;
+   free(aside);
+   return NULL;
 }
 
-int filestream_finish_atomic_temp(const char *path, const char *temp_path,
-      bool ok)
+/* A synced write's rename is on the disk too when it returns
+ * (MOVEFILE_WRITE_THROUGH on Windows). */
+static int filestream_rename_atomic(const char *old_path,
+      const char *new_path, bool sync)
 {
+   if (sync && !filestream_rename_cb)
+      return retro_vfs_file_rename_synced_impl(old_path, new_path);
+   return filestream_rename(old_path, new_path);
+}
+
+/* @temp_path is @path's temporary file, as its writer named it.  With
+ * @drop_temp, a temporary that is not renamed into place is deleted,
+ * unless the old file could not be put back either: then it holds the
+ * only copy of the new contents. */
+static int filestream_finish_atomic_internal(const char *path,
+      const char *temp_path, bool ok, bool sync, bool drop_temp)
+{
+   int ret = 1;
+
    if (!path || !*path || !temp_path || !*temp_path)
       return -1;
 
@@ -3314,50 +3396,184 @@ int filestream_finish_atomic_temp(const char *path, const char *temp_path,
       return -1;
    }
 
-   if (filestream_rename(temp_path, path) == 0)
+   if (filestream_rename_atomic(temp_path, path, sync) == 0)
       return 0;
 
    /* The built-in rename replaces the destination on every platform,
     * and puts it back when its replacement cannot be moved in, so a
     * failure there leaves the old file as it was.  A frontend's
     * rename may refuse an existing destination, as the libretro VFS
-    * API allows, so that one needs the target gone first. */
+    * API allows, so the destination is moved aside and put back if
+    * the temporary cannot take its place. */
    if (filestream_rename_cb)
    {
-      filestream_delete(path);
-      if (filestream_rename(temp_path, path) == 0)
-         return 0;
+      char *aside = filestream_aside_name(path);
+
+      if (aside)
+      {
+         if (filestream_rename(path, aside) == 0)
+         {
+            if (filestream_rename(temp_path, path) == 0)
+            {
+               filestream_delete(aside);
+               ret = 0;
+            }
+            else if (filestream_rename(aside, path) != 0)
+               drop_temp = false;
+         }
+         free(aside);
+      }
    }
 
-   return 1;
+   if (ret == 1 && drop_temp)
+      filestream_delete(temp_path);
+   return ret;
+}
+
+static int filestream_finish_atomic_suffix_internal(const char *path,
+      const char *suffix, bool ok, bool sync)
+{
+   int   ret;
+   char  local[FILESTREAM_TEMP_CAP];
+   char *temp_path;
+
+   if (     !path || !*path
+         || !(temp_path = filestream_atomic_temp_path_suffix(path, suffix,
+               local)))
+      return -1;
+   ret = filestream_finish_atomic_internal(path, temp_path, ok, sync,
+         false);
+   if (temp_path != local)
+      free(temp_path);
+   return ret;
+}
+
+int filestream_finish_atomic_temp(const char *path, const char *temp_path,
+      bool ok)
+{
+   return filestream_finish_atomic_internal(path, temp_path, ok, false,
+         false);
+}
+
+static int filestream_finish_atomic_synced_internal(const char *path,
+      const char *suffix, bool ok)
+{
+   int   ret;
+   char  local[FILESTREAM_TEMP_CAP];
+   char *temp_path;
+
+   if (     !path || !*path
+         || !(temp_path = filestream_atomic_temp_path_suffix(path, suffix,
+               local)))
+      return -1;
+
+   if (ok && !filestream_open_cb)
+   {
+      RFILE *file = filestream_open_for_sync(temp_path);
+      if (!file || filestream_sync(file) != 0)
+         ok = false;
+      if (file && filestream_close(file) != 0)
+         ok = false;
+   }
+
+   if ((ret = filestream_finish_atomic_internal(path, temp_path, ok,
+               true, false)) == 0)
+      filestream_sync_parent(path);
+   if (temp_path != local)
+      free(temp_path);
+   return ret;
+}
+
+int filestream_finish_atomic(const char *path, bool ok)
+{
+   return filestream_finish_atomic_suffix_internal(path, ".tmp", ok, false);
+}
+
+int filestream_finish_atomic_synced(const char *path, bool ok)
+{
+   return filestream_finish_atomic_synced_internal(path, ".tmp", ok);
+}
+
+int filestream_finish_atomic_suffix(const char *path, const char *suffix,
+      bool ok, bool sync)
+{
+   if (!suffix || !*suffix)
+      return -1;
+   return sync
+      ? filestream_finish_atomic_synced_internal(path, suffix, ok)
+      : filestream_finish_atomic_suffix_internal(path, suffix, ok, false);
+}
+
+int filestream_finish_atomic_rename_synced(const char *path,
+      const char *suffix, bool ok)
+{
+   int ret;
+   if (!suffix || !*suffix)
+      return -1;
+   if ((ret = filestream_finish_atomic_suffix_internal(path, suffix, ok,
+               true)) == 0)
+      filestream_sync_parent(path);
+   return ret;
+}
+
+bool filestream_atomic_in_place(const char *path)
+{
+   return string_starts_with_size(path, "smb://", STRLEN_CONST("smb://"))
+      ||  string_starts_with_size(path, "nfs://", STRLEN_CONST("nfs://"));
+}
+
+static bool filestream_write_file_atomic_internal(const char *path,
+      const void *data, int64_t size, bool sync)
+{
+   int    ret;
+   bool   ok;
+   bool   in_place;
+   RFILE  file;
+   char   local[FILESTREAM_TEMP_CAP];
+   char  *temp_path = NULL;
+
+   if (size < 0 || (uint64_t)size > SIZE_MAX || (!data && size))
+      return false;
+   if (!path || !*path)
+      return false;
+   if ((in_place = filestream_atomic_in_place(path)))
+      ok = filestream_init(&file, path, RETRO_VFS_FILE_ACCESS_WRITE,
+            RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+   else
+   {
+      if (!(temp_path = filestream_atomic_temp_path(path, local)))
+         return false;
+      ok = filestream_init(&file, temp_path, RETRO_VFS_FILE_ACCESS_WRITE,
+            RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+   }
+   if (!ok)
+   {
+      if (temp_path != local)
+         free(temp_path);
+      return false;
+   }
+
+   ok = filestream_write_and_close(&file, data, size, sync);
+   if (in_place)
+      return ok;
+   if ((ret = filestream_finish_atomic_internal(path, temp_path, ok, sync,
+               true)) == 0 && sync)
+      filestream_sync_parent(path);
+   if (temp_path != local)
+      free(temp_path);
+   return ret == 0;
 }
 
 bool filestream_write_file_atomic(const char *path,
       const void *data, int64_t size)
 {
-   int    ret;
-   RFILE  file;
-   char  local[FILESTREAM_TEMP_CAP];
-   char *temp_path;
+   return filestream_write_file_atomic_internal(path, data, size, false);
+}
 
-   if (size < 0 || (uint64_t)size > SIZE_MAX || (!data && size))
-      return false;
-
-   if (!path || !*path
-         || !(temp_path = filestream_atomic_temp_path(path, local)))
-      return false;
-   ret = -1;
-   if (filestream_init(&file, temp_path, RETRO_VFS_FILE_ACCESS_WRITE,
-            RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK))
-   {
-      bool ok = filestream_write_and_close(&file, data, size);
-      ret = filestream_finish_atomic_temp(path, temp_path, ok);
-      if (ret == 1)
-         filestream_delete(temp_path);
-   }
-   if (temp_path != local)
-      free(temp_path);
-   return ret == 0;
+bool filestream_write_file_atomic_synced(const char *path,
+      const void *data, int64_t size)
+{
+   return filestream_write_file_atomic_internal(path, data, size, true);
 }
 
 /* The first span was already searched, or lookahead was unavailable.

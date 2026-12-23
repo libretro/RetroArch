@@ -5974,6 +5974,7 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR:
       case MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_GAME:
       case MENU_ENUM_LABEL_NETWORK_ON_DEMAND_THUMBNAILS:
+      case MENU_ENUM_LABEL_SAVE_BACKUPS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SAVESTATE]);
       case MENU_ENUM_LABEL_LOAD_STATE:
       case MENU_ENUM_LABEL_STATE_SLOT_RUN:
@@ -6035,6 +6036,7 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_FAVORITES: /* "Start Directory" */
       case MENU_ENUM_LABEL_DOWNLOADED_FILE_DETECT_CORE_LIST:
       case MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS:
+      case MENU_ENUM_LABEL_SAVE_BACKUPS_SEARCH:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_FOLDER]);
       case MENU_ENUM_LABEL_ADD_CONTENT_LIST:
          if (xmb->depth > 1 || string_is_equal(enum_label, MENU_ENUM_LABEL_ADD_TAB_STR))
@@ -6594,9 +6596,11 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_SETTING_ACTION_HALTREPLAY:
       case MENU_SETTING_ACTION_CLOSE_HORIZONTAL:
       case MENU_SETTING_ACTION_DELETE_ENTRY:
+      case MENU_SETTING_ACTION_SAVE_START_FRESH:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_CLOSE]);
       case MENU_SETTING_ACTION_RECORDREPLAY:
       case MENU_SETTING_ACTION_SAVESTATE:
+      case MENU_SETTING_ITEM_SAVE_BACKUP:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SAVESTATE]);
       case MENU_SETTING_ACTION_PLAYREPLAY:
       case MENU_SETTING_ACTION_LOADSTATE:

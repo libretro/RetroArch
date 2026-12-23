@@ -35,10 +35,13 @@ bool rcheevos_set_serialized_data(const void* buffer, size_t size);
 
 bool rcheevos_unload(void);
 
+struct content_lend;
+
 /* After rcheevos_load(): takes @data, which the loaded content would
- * free, while the hasher may still read it. False leaves it with the
- * caller. Main thread. */
-bool rcheevos_hash_data_take(void* data);
+ * free, while the hasher may still read it. Where @data is lent too,
+ * @lend is the content's share of it, else NULL. False leaves both
+ * with the caller. Main thread. */
+bool rcheevos_hash_data_take(void* data, struct content_lend* lend);
 
 void rcheevos_test(void);
 void rcheevos_idle(void);

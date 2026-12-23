@@ -9,6 +9,7 @@
 #include <net/net_compat.h>
 #include <net/net_socket.h>
 #include <retro_timers.h>
+#include <features/features_cpu.h>
 #include "../../../runloop.h"
 #include "../../../retroarch.h"
 #include "../../../configuration.h"
@@ -47,6 +48,18 @@ static unsigned ram7(command_t *cmd)
    if (!command_read_memory(cmd,"1007 1") || !(sp=strrchr(reply,' ')))
       return 0x100;
    return (unsigned)strtoul(sp+1,NULL,16);
+}
+/* Discovery holds a load's saves, or they load at the next pass: on
+ * until they have, 10 s at most, as its task runs when its thread is
+ * scheduled */
+static void saves_wait(void)
+{
+   runloop_state_t *loop = runloop_state_get_ptr();
+   retro_time_t end      = cpu_features_get_time_usec() + 10000000;
+   while (   ((loop->save_load_hold & SAVE_LOAD_HOLD_DISCOVERY)
+            || loop->save_load_hold == SAVE_LOAD_HOLD_PENDING)
+         && cpu_features_get_time_usec() < end)
+   { runloop_iterate(); task_queue_check(); }
 }
 static size_t zero_size(void) { return 0; }
 static void receive(command_t *cmd, const char *data, size_t n)
@@ -1800,6 +1813,7 @@ int main(int argc, char **argv)
          reply[0]=0;
          CHECK(command_read_memory(&cmd,"1007 1")
                && !strcmp(reply,"READ_CORE_MEMORY 1007 01\n"));
+         saves_wait();
          for (i=0;i<5;i++) runloop_iterate();
          reply[0]=0;
          /* and one more, the frame the pause waits for, as a core is

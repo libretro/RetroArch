@@ -331,8 +331,6 @@ static bool core_session_bring_up(runloop_state_t *runloop_st, unsigned k)
    core->poll_type                = runloop_st->current_core.poll_type;
 
    /* as content init does console 0's */
-   if (!(rec->save = save_console_new()))
-      return false;
    path_init_savefile_rtc_console(k, rec->savefile);
    event_load_save_files_console(k,
          runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED);
@@ -460,9 +458,6 @@ static void core_session_console_unload(runloop_state_t *runloop_st,
    if (rec->core_options)
       core_option_manager_free(rec->core_options);
    content_console_list_free(rec->content);
-   /* the close has written its SRAM */
-   path_deinit_savefile_console(k);
-   save_console_free(rec->save);
    free(rec->savefile);
    free(rec->savefile_dir);
    /* nothing reaches the image once it is closed */
@@ -1165,6 +1160,11 @@ void core_session_unload(void)
    if (core_session_failed && !core_session_closing)
       core_session_show();
    core_session_link_stop(runloop_st);
+#ifdef HAVE_THREADS
+   /* It copies from every console's memory, and the deinits before this
+    * are skipped with SRAM saving off */
+   autosave_deinit();
+#endif
    /* a load still in flight lands nowhere; its copy is deleted */
    for (k = 1; k < core_session_count; k++)
       runahead_console_load_cancel(CORE_INSTANCE_CONSOLE_SLOT(k));
@@ -1671,6 +1671,8 @@ static bool core_session_environment_inst(unsigned console, unsigned cmd,
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_SAVESTATE_LIFETIME):
       case CORE_SESSION_ENV_BASE(
             RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER):
+      case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE):
+      case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_SAVE_INTERFACE):
          return false;
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS):
          return video_driver_session_set_views(console,

@@ -155,6 +155,8 @@ void *task_push_webdav_stat(const char *url, bool mute, const char *headers,
       retro_task_callback_t cb, void *userdata);
 void *task_push_webdav_mkdir(const char *url, bool mute, const char *headers,
       retro_task_callback_t cb, void *userdata);
+void *task_push_webdav_propfind(const char *url, bool mute, const char *headers,
+      retro_task_callback_t cb, void *userdata);
 /* PUT a body of @len bytes pulled from @source as the socket takes
  * them, holding one send buffer rather than the whole file. @rewind
  * restarts the body for a replay on a fresh connection; NULL means the
@@ -577,6 +579,10 @@ bool take_screenshot(
       const char *path, bool silence,
       bool has_valid_framebuffer, bool fullpath, bool use_thread);
 
+/* Cancels the screenshots of @path running or held; what one already
+ * wrote is deleted. Frame thread only. */
+void take_screenshot_cancel(const char *path);
+
 /* What take_screenshot_notify()'s callback is told, as its task_data */
 struct screenshot_result
 {
@@ -611,12 +617,162 @@ bool take_screenshot_notify(
 bool take_frame_notify(unsigned max_width, unsigned max_height,
       retro_task_callback_t cb, void *user_data);
 
+/* What wrote this session's saves, for their records */
+struct save_records_session
+{
+   const char *core_name;    /* system.info.library_name */
+   const char *core_version; /* system.info.library_version */
+   const char *system;       /* core info systemname, NULL when none */
+   const char *content_path; /* path_get(RARCH_PATH_CONTENT) */
+   int64_t content_size;     /* -1 when unknown */
+   uint32_t crc;             /* the content's, with has_crc */
+   bool has_crc;
+   bool off;                 /* no records this session */
+};
+
+/* Main thread, at each content load before event_load_save_files():
+ * the facts this session's records carry. Copied. */
+void event_save_records_session(const struct save_records_session *s);
+
+struct content_lend;
+
+/* Takes @lend; CRCs it (CONTENT_LEND_STEP per call on an unthreaded
+ * queue) and hands the CRC to event_save_records_crc(). False: @lend
+ * returned. */
+bool task_push_save_crc(struct content_lend *lend, unsigned gen);
+/* Main thread: the session's content CRC, for load @gen only */
+void event_save_records_crc(uint32_t crc, unsigned gen);
+
+struct save_record_declined;
+/* Main thread: adds @d (each replacing an entry of the same path) to
+ * session file @expected's record, republished and due as
+ * event_save_records_crc() does; false when @expected is no session
+ * file or has no record */
+bool event_save_records_decline(const char *expected,
+      const struct save_record_declined *d, size_t num);
+
+struct save_find_input;
+/* Main thread: @in's files, one per save file this session uses; false
+ * when there is none */
+bool event_save_find_files(struct save_find_input *in);
+/* All 0x00 or all 0xFF */
+bool save_image_blank(const void *data, size_t len);
+/* @path holds @data, compressed or not */
+bool save_file_matches(const char *path, const void *data, size_t len);
+/* Two names of one save file, as the platform compares them */
+bool save_files_path_equal(const char *a, const char *b);
+
+/* Once a content load, it first sweeps leftover temps of each save
+ * and item file, and of their copies. */
 bool event_load_save_files(bool is_sram_load_disabled);
+
+/* When this process first loaded content (seconds, as path_get_mtime());
+ * a temp older is no writer's of this session. */
+int64_t event_save_session_start(void);
 
 bool content_savefile_is_live(const char *path);
 
-bool event_save_files(bool sram_used, bool compress_files,
-      const char *path_cheat_database, const char *path_cheat_user);
+/* @path (NULL: none) is a Use This Save job's: live until its callback */
+void content_savefile_set_replacing(const char *path);
+
+/* Main thread: a Use This Save write in place failed, so what is at
+ * @path now is no other program's; autosave writes the save again */
+void content_savefile_cut(const char *path);
+
+/* Changes whenever content is loaded or unloaded, so a check made
+ * across a gap can tell that ownership may have changed meanwhile. */
+unsigned content_savefile_lifetime(void);
+
+bool event_save_files(bool sram_used, unsigned compression, bool sync,
+      bool copy, const char *path_cheat_database,
+      const char *path_cheat_user);
+
+/* Writes each save file whose memory changed since it was last
+ * written, ahead of anything that changes it: with an autosave worker
+ * the main thread only copies the memory and the worker writes it
+ * before any later image; without one, or for memory that changed size
+ * under one, it is written here, not synced, after the copies the file
+ * owes. An image that cannot be written goes to a recovery file. Then
+ * each save RAM file owes @owed (1 << enum save_backup_reason each; 0
+ * for none). Never waits. */
+void event_flush_save_files(bool sram_used, unsigned compression,
+      int owed);
+
+/* As event_flush_save_files() for the save items alone, before a state
+ * load that puts save RAM back */
+void event_flush_save_items(bool sram_used, unsigned compression,
+      int owed);
+
+/* A user's state load puts back each frontend-owned item of a shared
+ * scope, and with @game per-game and unstated ones too: armed before
+ * its flush, which takes their images, taken after it, put back after
+ * retro_unserialize() with each item told, or freed when it failed
+ * (@loaded false). Never for run-ahead, rewind or netplay. */
+void event_save_items_back_begin(bool game);
+void event_save_items_back_take(void);
+void event_save_items_back_put(bool loaded);
+
+/* As event_flush_save_files() with nothing owed, for memory that stays
+ * as it is (the game stopped running): an image that cannot be written
+ * is left to the next write rather than recovered, and with a worker a
+ * newer one replaces it if it has not been taken yet. With no worker it
+ * is written here synced, so this can wait on the disk. */
+void event_flush_kept_save_files(bool sram_used, unsigned compression);
+
+/* Main thread, once autosave_quiet() and before the saves are let go:
+ * each file holds what the last event_flush_kept_save_files() found in
+ * memory, so not while the game saves an item its file does not hold */
+bool event_save_files_landed(void);
+
+/* A change of Save File Compression to @compression, an enum
+ * retro_save_compression: autosave starts again in it, and the core is
+ * told, each unless it has that mode already. Between frames, never
+ * inside a save callback. */
+void event_save_files_compression(unsigned compression);
+
+/* Saving is off for want of a folder: save RAM goes to recovery files
+ * outside it (save_backups_recover_away()), when it changed since the
+ * first frame, where event_seed_recovered_save_files() takes it. */
+void event_recover_save_files(bool sync);
+void event_seed_recovered_save_files(void);
+
+/* A recovery file holds the save RAM event_recover_save_files() saw */
+bool event_save_files_recovered(void);
+
+/* The last event_save_files() failed a copy and kept that save's image
+ * in a recovery file */
+bool event_save_files_held(void);
+
+/* The last event_save_files() left a save's image only in memory */
+bool event_save_files_in_memory(void);
+
+/* After each registration of save items, and a refused one that ended
+ * the set before */
+void event_save_items_registered(void);
+
+/* At each frame start: items added or grown since are filled. True
+ * when a fill wrote into an item. */
+bool event_save_items_fill(bool is_sram_load_disabled);
+
+/* An item waits for that fill */
+bool event_save_items_fill_pending(void);
+
+/* The content load filled the core's save items; a LOAD_FILES later
+ * does not fill them again. */
+bool event_save_items_loaded(void);
+
+/* After each frame the core ran */
+void event_save_items_ran(void);
+
+/* Just before retro_unload_game() */
+void event_save_items_unloading(bool is_sram_used, bool saves_off);
+
+/* After retro_unload_game(), before event_save_items_deinit() */
+void event_save_items_final(bool is_sram_used, unsigned compression,
+      bool saves_off);
+
+/* At content unload, before the set is cleared */
+void event_save_items_deinit(void);
 
 void path_init_savefile_rtc(const char *savefile_path);
 
@@ -736,8 +892,18 @@ void task_push_cloud_sync_update_driver(void);
  * Its error argument is non-NULL when the sync failed or finished with
  * failures or conflicts. Returns false if no sync was queued. */
 bool task_push_cloud_sync(retro_task_callback_t cb, void *user_data);
+/* No sync runs while set: a main config save or state folder is
+ * missing. */
+void task_cloud_sync_set_paused(bool paused);
+/* A sync was pushed and has not called back yet. Main thread. */
+bool task_cloud_sync_in_progress(void);
+/* The files the last sync to write its roots file kept on the server,
+ * in this session or an earlier one. Main thread. */
+unsigned task_cloud_sync_held(void);
 void task_push_cloud_sync_resolve_keep_local(void);
 void task_push_cloud_sync_resolve_keep_server(void);
+void task_push_cloud_sync_upload_all(void);
+void task_push_cloud_sync_delete_missing(void);
 
 RETRO_END_DECLS
 

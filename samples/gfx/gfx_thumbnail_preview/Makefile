@@ -107,7 +107,7 @@ CFLAGS  += -Wall -std=gnu99 -g1 -O1 \
            -I. -I$(REPO_ROOT) -I$(LIBRETRO_COMM_DIR)/include
 
 UUT_CFLAGS := $(CFLAGS) -O0 -fno-inline -DHAVE_MENU -DRARCH_INTERNAL \
-              -I$(REPO_ROOT)/deps
+              -DHAVE_COMPRESSION -I$(REPO_ROOT)/deps
 
 LDFLAGS += -lpthread -lm
 

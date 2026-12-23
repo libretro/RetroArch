@@ -93,6 +93,7 @@
 #include "../../playlist.h"
 #include "../../retroarch.h"
 #include "../../runloop.h"
+#include "../../save_find.h"
 #include "../../verbosity.h"
 #include "../../os/lakka/lakka.h"
 #ifdef HAVE_BLUETOOTH
@@ -397,6 +398,8 @@ static enum msg_hash_enums action_ok_dl_to_enum(unsigned lbl)
          return MENU_ENUM_LABEL_DEFERRED_CORE_RESTORE_BACKUP_LIST;
       case ACTION_OK_DL_CORE_DELETE_BACKUP_LIST:
          return MENU_ENUM_LABEL_DEFERRED_CORE_DELETE_BACKUP_LIST;
+      case ACTION_OK_DL_SAVE_BACKUPS_LIST:
+         return MENU_ENUM_LABEL_DEFERRED_SAVE_BACKUPS_LIST;
       case ACTION_OK_DL_VIDEO_SETTINGS_LIST:
          return MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST;
       case ACTION_OK_DL_VIDEO_SYNCHRONIZATION_SETTINGS_LIST:
@@ -1602,6 +1605,16 @@ int generic_action_ok_displaylist_push(
             dl_type            = DISPLAYLIST_FILE_BROWSER_SELECT_FILE;
          }
          break;
+      case ACTION_OK_DL_SAVE_SEARCH_DIR_LIST:
+         filebrowser_set_type(FILEBROWSER_SAVE_SEARCH_DIR);
+         fill_pathname_basedir(tmp, path_get(RARCH_PATH_CONTENT),
+               sizeof(tmp));
+         info.type          = FILE_TYPE_DIRECTORY;
+         info.directory_ptr = idx;
+         info_path          = *tmp ? tmp : dir_menu_content;
+         info_label         = label;
+         dl_type            = DISPLAYLIST_FILE_BROWSER_SELECT_DIR;
+         break;
       case ACTION_OK_DL_DISK_IMAGE_APPEND_LIST:
          {
             const char *a = path_get(RARCH_PATH_CONTENT);
@@ -2215,6 +2228,7 @@ int generic_action_ok_displaylist_push(
       case ACTION_OK_DL_REMAP_FILE_MANAGER_LIST:
       case ACTION_OK_DL_ADD_TO_PLAYLIST:
       case ACTION_OK_DL_ADD_TO_PLAYLIST_QUICKMENU:
+      case ACTION_OK_DL_SAVE_BACKUPS_LIST:
          ACTION_OK_DL_LBL(action_ok_dl_to_enum(action_type), DISPLAYLIST_GENERIC);
          break;
       case ACTION_OK_DL_CDROM_INFO_DETAIL_LIST:
@@ -5078,6 +5092,29 @@ static int action_ok_path_manual_scan_directory(const char *path,
    return 0;
 }
 
+/* Search Another Folder...: the folder shown, then back to the list */
+static int action_ok_path_save_search_directory(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+#if TARGET_OS_IPHONE
+   char dir_path[DIR_MAX_LENGTH];
+#endif
+   const char *menu_path = NULL;
+
+   menu_entries_get_last_stack(&menu_path, NULL, NULL, NULL, NULL);
+#if TARGET_OS_IPHONE
+   if (menu_path)
+   {
+      fill_pathname_expand_special(dir_path, menu_path, sizeof(dir_path));
+      menu_path = dir_path;
+   }
+#endif
+   if (menu_path && *menu_path)
+      runloop_save_find_extra(menu_path);
+   menu_entries_flush_stack(MENU_ENUM_LABEL_DEFERRED_SAVE_BACKUPS_LIST_STR, 0);
+   return 0;
+}
+
 static int action_ok_core_deferred_set(const char *new_core_path,
       const char *content_label, unsigned type, size_t idx, size_t entry_idx)
 {
@@ -7153,6 +7190,54 @@ int action_ok_core_signature_check(const char *path,
 }
 #endif
 
+static int action_ok_save_backup_entry(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   settings_t *settings = config_get_ptr();
+
+   save_find_use_select(label);
+   if (settings->bools.menu_show_confirm)
+   {
+      struct menu_state *menu_st = menu_state_get_ptr();
+      menu_dialog_confirm_set(menu_st, MSG_PRESS_AGAIN_TO_USE_SAVE, CMD_EVENT_SAVE_USE);
+      return action_ok_dialog_init(menu_st);
+   }
+   return generic_action_ok_command(CMD_EVENT_SAVE_USE);
+}
+
+static int action_ok_save_start_fresh(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   save_find_start_fresh();
+   menu_st->flags            |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                              | MENU_ST_FLAG_PREVENT_POPULATE;
+   return 0;
+}
+
+#ifdef HAVE_CLOUDSYNC
+static int action_ok_cloud_sync_upload_all(const char *path, const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   settings_t *settings       = config_get_ptr();
+
+   if (settings->bools.menu_show_confirm)
+   {
+      struct menu_state *menu_st = menu_state_get_ptr();
+      menu_dialog_confirm_set(menu_st, MSG_PRESS_AGAIN_TO_UPLOAD_ALL, CMD_EVENT_CLOUD_SYNC_UPLOAD_ALL);
+      return action_ok_dialog_init(menu_st);
+   }
+   return generic_action_ok_command(CMD_EVENT_CLOUD_SYNC_UPLOAD_ALL);
+}
+
+/* Asks whatever menu_show_confirm says: it deletes server data */
+static int action_ok_cloud_sync_delete_missing(const char *path, const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_dialog_confirm_set(menu_st, MSG_PRESS_AGAIN_TO_DELETE_MISSING, CMD_EVENT_CLOUD_SYNC_DELETE_MISSING);
+   return action_ok_dialog_init(menu_st);
+}
+#endif
+
 STATIC_DEFAULT_ACTION_OK_CMD_FUNC(action_ok_cheat_apply_changes,      CMD_EVENT_CHEATS_APPLY)
 STATIC_DEFAULT_ACTION_OK_CMD_FUNC(action_ok_save_new_config,          CMD_EVENT_MENU_SAVE_CONFIG)
 STATIC_DEFAULT_ACTION_OK_CMD_FUNC(action_ok_save_main_config,         CMD_EVENT_MENU_SAVE_MAIN_CONFIG)
@@ -7563,6 +7648,8 @@ static int action_ok_delete_entry(const char *path,
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_cdrom_info_list, ACTION_OK_DL_CDROM_INFO_DETAIL_LIST)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_push_core_restore_backup_list, ACTION_OK_DL_CORE_RESTORE_BACKUP_LIST)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_push_core_delete_backup_list, ACTION_OK_DL_CORE_DELETE_BACKUP_LIST)
+STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_save_backups_list, ACTION_OK_DL_SAVE_BACKUPS_LIST)
+STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_save_search_dir_list, ACTION_OK_DL_SAVE_SEARCH_DIR_LIST)
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_shader_preset_manager, ACTION_OK_DL_SHADER_PRESET_MANAGER_LIST)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_shader_parameters, ACTION_OK_DL_SHADER_PARAMETERS)
@@ -7872,6 +7959,8 @@ static int action_ok_netplay_connect_room(const char *path, const char *label,
 
    if (netplay_driver_ctl(RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL))
    {
+      if (command_state_held())
+         return -1;
       netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
       command_event(CMD_EVENT_NETPLAY_INIT_DIRECT, (void*)hostname);
       menu_input_dialog_end();
@@ -9774,6 +9863,11 @@ static void action_ok_netplay_enable_client_hostname_cb(void *userdata,
    {
       if (netplay_driver_ctl(RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL))
       {
+         if (command_state_held())
+         {
+            menu_input_dialog_end();
+            return;
+         }
          netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
          command_event(CMD_EVENT_NETPLAY_INIT_DIRECT, (void*)line);
          menu_input_dialog_end();
@@ -10692,6 +10786,10 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_RESET_CORE_ASSOCIATION,              action_ok_reset_core_association},
          {MENU_ENUM_LABEL_ADD_TO_FAVORITES,                    action_ok_add_to_favorites},
          {MENU_ENUM_LABEL_RESTART_CONTENT,                     action_ok_restart_content},
+#ifdef HAVE_CLOUDSYNC
+         {MENU_ENUM_LABEL_CLOUD_SYNC_UPLOAD_ALL,               action_ok_cloud_sync_upload_all},
+         {MENU_ENUM_LABEL_CLOUD_SYNC_DELETE_MISSING,           action_ok_cloud_sync_delete_missing},
+#endif
          {MENU_ENUM_LABEL_TAKE_SCREENSHOT,                     action_ok_screenshot},
          {MENU_ENUM_LABEL_RENAME_ENTRY,                        action_ok_rename_entry},
          {MENU_ENUM_LABEL_DELETE_ENTRY,                        action_ok_delete_entry},
@@ -10844,6 +10942,7 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_OVERRIDE_UNLOAD,                     action_ok_override_unload},
          {MENU_ENUM_LABEL_PLAYLISTS_TAB,                       action_ok_content_collection_list},
          {MENU_ENUM_LABEL_DISK_IMAGE_APPEND,                   action_ok_disk_image_append_list},
+         {MENU_ENUM_LABEL_SAVE_BACKUPS_SEARCH,                 action_ok_save_search_dir_list},
          {MENU_ENUM_LABEL_SUBSYSTEM_ADD,                       action_ok_subsystem_add_list},
          {MENU_ENUM_LABEL_SESSION_ADD_ROM,                     action_ok_session_add_rom_list},
          {MENU_ENUM_LABEL_SESSION_CLEAR,                       action_ok_session_clear},
@@ -11191,6 +11290,9 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
          case MENU_SETTING_ACTION_CORE_DISK_OPTIONS:
             BIND_ACTION_OK(cbs, action_ok_push_default);
             break;
+         case MENU_SETTING_ACTION_SAVE_BACKUPS:
+            BIND_ACTION_OK(cbs, action_ok_save_backups_list);
+            break;
          case FILE_TYPE_PLAYLIST_ENTRY:
             BIND_ACTION_OK(cbs, action_ok_playlist_entry_collection);
             break;
@@ -11280,6 +11382,9 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
          case FILE_TYPE_MANUAL_SCAN_DIRECTORY:
             BIND_ACTION_OK(cbs, action_ok_path_manual_scan_directory);
             break;
+         case FILE_TYPE_SAVE_SEARCH_DIRECTORY:
+            BIND_ACTION_OK(cbs, action_ok_path_save_search_directory);
+            break;
          case FILE_TYPE_MANUAL_SCAN_DAT:
             BIND_ACTION_OK(cbs, action_ok_set_manual_content_scan_dat_file);
             break;
@@ -11298,6 +11403,8 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
             if (cbs->enum_idx != MSG_UNKNOWN
                   || string_is_equal(menu_label,
                      MENU_ENUM_LABEL_DISK_IMAGE_APPEND_STR)
+                  || string_is_equal(menu_label,
+                     MENU_ENUM_LABEL_SAVE_BACKUPS_SEARCH_STR)
                   || string_is_equal(menu_label,
                      MENU_ENUM_LABEL_SUBSYSTEM_ADD_STR)
                   || string_is_equal(menu_label,
@@ -11666,6 +11773,12 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
             break;
          case MENU_SETTING_ITEM_CORE_DELETE_BACKUP:
             BIND_ACTION_OK(cbs, action_ok_core_delete_backup);
+            break;
+         case MENU_SETTING_ITEM_SAVE_BACKUP:
+            BIND_ACTION_OK(cbs, action_ok_save_backup_entry);
+            break;
+         case MENU_SETTING_ACTION_SAVE_START_FRESH:
+            BIND_ACTION_OK(cbs, action_ok_save_start_fresh);
             break;
          case MENU_SETTING_ACTION_CORE_LOCK:
             BIND_ACTION_OK(cbs, action_ok_core_lock);

@@ -25,6 +25,15 @@
 #include <string.h>
 #include <stdint.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#define lane_mkdir(d) _mkdir(d)
+#define lane_rmdir(d) _rmdir(d)
+#else
+#include <unistd.h>
+#define lane_mkdir(d) mkdir(d, 0755)
+#define lane_rmdir(d) rmdir(d)
+#endif
 
 #include "harness.h"
 #include "../../../gfx/gfx_thumbnail.h"
@@ -419,6 +428,8 @@ static void env_set(const char *name, const char *value)
 extern int stub_playlist_entry_set(const char *savestate_dir,
       const char *entry_path);
 extern void stub_dir_savestate_set(const char *d);
+extern int stub_savestate_sort_set(const char *core, int by_core,
+      int by_content);
 extern void layout_savestate_options(bool block, bool by_folder, bool by_core);
 static void lane_savestate_thumbnail_path(void)
 {
@@ -430,8 +441,9 @@ static void lane_savestate_thumbnail_path(void)
    /* The configured folder is the base, not the current one, which
     * still holds where the last content's states were redirected */
    stub_dir_savestate_set(".");
-   ok = stub_playlist_entry_set("/states/Other/othercore",
-         "/roms/Some Game.zip");
+   ok =    stub_playlist_entry_set("/states/Other/othercore",
+            "/roms/Some Game.zip")
+        && stub_savestate_sort_set("snes9x", 0, 0);
 
    check("savestate path", "the playlist entry is laid out", ok);
    for (i = 0; ok && i < 64; i++)
@@ -449,11 +461,15 @@ static void lane_savestate_thumbnail_path(void)
    check("savestate path", "built from the entry in the state folder",
          ok && !wrong);
 
-   /* A configured folder that is missing: states sit beside the
-    * content, named after it */
+   /* A configured folder that is missing: a load makes it */
    stub_dir_savestate_set("./no-such-state-folder");
    gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 0);
-   check("savestate path", "beside the content when the folder is missing",
+   check("savestate path", "in a missing folder a load makes",
+         ok && !strcmp(path, "./no-such-state-folder/Some Game.state.png"));
+   /* No state folder: states sit beside the content, named after it */
+   stub_dir_savestate_set("");
+   gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 0);
+   check("savestate path", "beside the content with no state folder",
          ok && !strcmp(path, "/roms/Some Game.state.png"));
    stub_dir_savestate_set(".");
    ok = stub_playlist_entry_set(".", "/roms/Game.v2.bin");
@@ -471,44 +487,228 @@ static void lane_savestate_thumbnail_path(void)
    gfx_savestate_thumbnail_get_path(path, 32, "ignored", -1);
    check("savestate path", "flat member fits a smaller destination",
          ok && !strcmp(path, "./Disc.state.auto.png"));
-   stub_dir_savestate_set("./no-such-state-folder");
+   stub_dir_savestate_set("");
    ok = stub_playlist_entry_set(".", "/roms/Game.zip#Disc");
    gfx_savestate_thumbnail_get_path(path, 32, "ignored", 0);
    check("savestate path", "extensionless member beside the archive",
          ok && !strcmp(path, "/roms/Disc.state.png"));
    ok = stub_playlist_entry_set(".", "/roms/Game.zip#sub/Disc.bin");
    gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 0);
-   check("savestate path", "nested member keeps its directory",
-         ok && !strcmp(path, "/roms/sub/Disc.state.png"));
+   check("savestate path", "nested member leaves out its directory",
+         ok && !strcmp(path, "/roms/Disc.state.png"));
    ok = stub_playlist_entry_set(".", "Game.zip#sub/v2.0/Disc.bin");
    gfx_savestate_thumbnail_get_path(path, 32, "ignored", -1);
-   check("savestate path", "relative archive preserves nested folders",
-         ok && !strcmp(path, "./sub/v2.0/Disc.state.auto.png"));
+   check("savestate path", "relative archive leaves out nested folders",
+         ok && !strcmp(path, "./Disc.state.auto.png"));
    stub_dir_savestate_set(".");
    gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 2);
    check("savestate path", "configured folder uses only the member leaf",
          ok && !strcmp(path, "./Disc.state2.png"));
-   ok = stub_playlist_entry_set(".", "/roms/System/Game.v2.zip#sub/Disc.bin");
+   ok = stub_playlist_entry_set(".", "/roms/snes/Game.v2.zip#sub/Disc.bin");
    layout_savestate_options(false, true, true);
    gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 0);
-   check("savestate path", "sort by extracted folder and core",
-         ok && !strcmp(path, "./sub/TestCore/Disc.state.png"));
+   check("savestate path", "sort by the archive's folder and core",
+         ok && !strcmp(path, "./snes/TestCore/Disc.state.png"));
    layout_savestate_options(true, true, true);
    gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 0);
    check("savestate path", "blocked extraction sorts by archive parent",
-         ok && !strcmp(path, "./System/TestCore/Game.v2.state.png"));
+         ok && !strcmp(path, "./snes/TestCore/Game.v2.state.png"));
    layout_savestate_options(true, false, false);
    stub_dir_savestate_set("");
+   ok = stub_playlist_entry_set(".", "Game.v2.zip#sub/Disc.bin");
    gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 4);
    check("savestate path", "blocked extraction beside the archive",
-         ok && !strcmp(path, "/roms/System/Game.v2.state4.png"));
+         ok && !strcmp(path, "./Game.v2.state4.png"));
    stub_dir_savestate_set(".");
-   ok = stub_playlist_entry_set(".", "/roms/System/Game.zip#Disc.bin");
+   ok = stub_playlist_entry_set(".", "/roms/snes/Game.zip#Disc.bin");
    layout_savestate_options(false, true, false);
    gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 0);
    check("savestate path", "flat member sorts by archive parent",
-         ok && !strcmp(path, "./System/Disc.state.png"));
+         ok && !strcmp(path, "./snes/Disc.state.png"));
    layout_savestate_options(false, false, false);
+   stub_savestate_sort_set(NULL, 0, 0);
+   stub_dir_savestate_set(NULL);
+   stub_playlist_entry_set(NULL, NULL);
+}
+
+/* Sorted, the path is where a load puts states: no content or core
+ * folder right under the state folder takes a name it keeps for
+ * itself, in any case; under a content folder a core's name is free. */
+extern int stub_savestate_sort_set(const char *core, int by_core,
+      int by_content);
+static void lane_savestate_thumbnail_reserved(void)
+{
+   static const struct
+   {
+      const char *entry;
+      const char *core;
+      int         by_core;
+      int         by_content;
+      const char *expect;
+      const char *what;
+   } cases[] = {
+      { "/roms/snes/Game.zip", "snes9x", 1, 1,
+         "./snes/snes9x/Game.state.png", "sorted by content folder and core" },
+      { "/roms/Backups/Game.zip", "snes9x", 0, 1,
+         "./Game.state.png", "no reserved content folder" },
+      { "/roms/backups/Game.zip", "snes9x", 1, 1,
+         "./snes9x/Game.state.png", "the core folder at the root instead" },
+      { "/roms/snes/Game.zip", "System", 1, 0,
+         "./Game.state.png", "no reserved core folder at the root" },
+      { "/roms/records/Game.zip", "SYSTEM", 1, 1,
+         "./Game.state.png", "nor once the content folder is dropped" },
+      { "/Game.zip", "cloud-sync", 1, 1,
+         "./Game.state.png", "nor for content at the root" },
+      { "/roms/snes/Game.zip", "System", 1, 1,
+         "./snes/System/Game.state.png", "a reserved core name in a folder" }
+   };
+   char     path[512];
+   unsigned i;
+
+   stub_dir_savestate_set(".");
+   for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      int ok =    stub_playlist_entry_set("", cases[i].entry)
+               && stub_savestate_sort_set(cases[i].core, cases[i].by_core,
+                     cases[i].by_content);
+      path[0] = '\0';
+      if (ok)
+         gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 0);
+      if (!(ok = ok && !strcmp(path, cases[i].expect)))
+         printf("      savestate thumbnail path: %s\n", path);
+      check("savestate path", cases[i].what, ok);
+   }
+   stub_savestate_sort_set(NULL, 0, 0);
+   stub_dir_savestate_set(NULL);
+   stub_playlist_entry_set(NULL, NULL);
+}
+
+/* An archive member's own folders are left out of where its states go,
+ * as a load leaves them out. */
+static void lane_savestate_thumbnail_archive(void)
+{
+   static const struct
+   {
+      const char *dir;
+      const char *entry;
+      int         by_core;
+      int         by_content;
+      const char *expect;
+      const char *what;
+   } cases[] = {
+      { ".", "/roms/pack.7z#Disks/Game.sfc", 0, 1,
+         "./roms/Game.state.png", "the archive's folder, not the member's" },
+      { ".", "/roms/pack.7z#Disks/Game.sfc", 1, 1,
+         "./roms/snes9x/Game.state.png", "and the core's under it" },
+      { ".", "/roms/pack.7z#Disks/Game.sfc", 0, 0,
+         "./Game.state.png", "unsorted, the member's name" },
+      { "", "/roms/pack.7z#Disks/Game.sfc", 0, 0,
+         "/roms/Game.state.png", "beside the archive" },
+      { ".", "/roms/pack.7z#Game.sfc", 0, 1,
+         "./roms/Game.state.png", "a member at the archive's top" }
+   };
+   char     path[512];
+   unsigned i;
+
+   for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      int ok;
+      stub_dir_savestate_set(cases[i].dir);
+      ok =    stub_playlist_entry_set("", cases[i].entry)
+           && stub_savestate_sort_set("snes9x", cases[i].by_core,
+                 cases[i].by_content);
+      path[0] = '\0';
+      if (ok)
+         gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 0);
+      if (!(ok = ok && !strcmp(path, cases[i].expect)))
+         printf("      savestate thumbnail path: %s\n", path);
+      check("savestate path", cases[i].what, ok);
+   }
+   stub_savestate_sort_set(NULL, 0, 0);
+   stub_dir_savestate_set(NULL);
+   stub_playlist_entry_set(NULL, NULL);
+}
+
+/* A load keeps an archive member's own folders when its name without
+ * them is another game's: a slot's state is looked for where they are
+ * left out, then where they are kept. */
+static void lane_savestate_thumbnail_kept(void)
+{
+   /* Bit k: made[k] is there */
+   static const char *const made[] = { "ss_thumb_d/Game.state",
+      "ss_thumb_k/Game.state", "ss_thumb_k/Game.state2",
+      "ss_thumb_k/Game.state.auto", "ss_thumb_d/ss_thumb_k/Game.state",
+      "ss_thumb_d/pack_7z____ss_thumb_k_1f1895c5/Game.state" };
+   static const char member[] = "ss_thumb_d/pack.7z#ss_thumb_k/Game.sfc";
+   static const char climbs[] = "ss_thumb_d/pack.7z#../ss_thumb_k/Game.sfc";
+   static const struct
+   {
+      const char *entry;
+      const char *dir;
+      unsigned    files;
+      int         by_content;
+      int         slot;
+      const char *expect;
+      const char *what;
+   } cases[] = {
+      { member, ".", 1, 1, 0, "./ss_thumb_d/Game.state.png",
+         "a state where the folders are left out" },
+      { member, ".", 2, 1, 0, "./ss_thumb_k/Game.state.png",
+         "a state where they are kept" },
+      { member, ".", 3, 1, 0, "./ss_thumb_d/Game.state.png",
+         "both: where they are left out" },
+      { member, ".", 0, 1, 0, "./ss_thumb_d/Game.state.png",
+         "neither: where they are left out" },
+      { member, ".", 2, 1, 2, "./ss_thumb_d/Game.state2.png",
+         "another slot's state does not count" },
+      { member, ".", 4, 1, 2, "./ss_thumb_k/Game.state2.png",
+         "the slot's own" },
+      { member, ".", 8, 1, -1, "./ss_thumb_k/Game.state.auto.png",
+         "the auto state's" },
+      { member, "", 16, 0, 0,
+         "ss_thumb_d/ss_thumb_k/Game.state.png", "beside the archive" },
+      { climbs, "", 34, 0, 0,
+         "ss_thumb_d/pack_7z____ss_thumb_k_1f1895c5/Game.state.png",
+         "folders that climb out: in the archive's" },
+      { climbs, "", 2, 0, 0,
+         "ss_thumb_d/../ss_thumb_k/Game.state.png",
+         "and where they once were" }
+   };
+   char     path[512];
+   unsigned i, k;
+
+   lane_mkdir("ss_thumb_d");
+   lane_mkdir("ss_thumb_k");
+   lane_mkdir("ss_thumb_d/ss_thumb_k");
+   lane_mkdir("ss_thumb_d/pack_7z____ss_thumb_k_1f1895c5");
+   for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      int ok;
+      for (k = 0; k < sizeof(made) / sizeof(made[0]); k++)
+      {
+         FILE *f;
+         remove(made[k]);
+         if ((cases[i].files & (1u << k)) && (f = fopen(made[k], "wb")))
+            fclose(f);
+      }
+      stub_dir_savestate_set(cases[i].dir);
+      ok =    stub_playlist_entry_set("", cases[i].entry)
+           && stub_savestate_sort_set("snes9x", 0, cases[i].by_content);
+      path[0] = '\0';
+      if (ok)
+         gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored",
+               cases[i].slot);
+      if (!(ok = ok && !strcmp(path, cases[i].expect)))
+         printf("      savestate thumbnail path: %s\n", path);
+      check("savestate path", cases[i].what, ok);
+   }
+   for (k = 0; k < sizeof(made) / sizeof(made[0]); k++)
+      remove(made[k]);
+   lane_rmdir("ss_thumb_d/pack_7z____ss_thumb_k_1f1895c5");
+   lane_rmdir("ss_thumb_d/ss_thumb_k");
+   lane_rmdir("ss_thumb_k");
+   lane_rmdir("ss_thumb_d");
+   stub_savestate_sort_set(NULL, 0, 0);
    stub_dir_savestate_set(NULL);
    stub_playlist_entry_set(NULL, NULL);
 }
@@ -1652,6 +1852,9 @@ int main(int argc, char **argv)
       lane_cpu_retirement(argv[1]);
    }
    lane_savestate_thumbnail_path();
+   lane_savestate_thumbnail_reserved();
+   lane_savestate_thumbnail_archive();
+   lane_savestate_thumbnail_kept();
    lane_still_sets();
    for (i = 1; i < argc; i++)
       run(argv[i], argv[i], 1);

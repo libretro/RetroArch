@@ -1098,6 +1098,7 @@ static int menu_cbs_init_bind_right_compare_type(menu_file_list_cbs_t *cbs,
          case FILE_TYPE_DOWNLOAD_URL:
          case FILE_TYPE_SCAN_DIRECTORY:
          case FILE_TYPE_MANUAL_SCAN_DIRECTORY:
+         case FILE_TYPE_SAVE_SEARCH_DIRECTORY:
          case FILE_TYPE_FONT:
          case FILE_TYPE_VIDEO_FONT:
          case MENU_SETTING_GROUP:
@@ -1115,6 +1116,7 @@ static int menu_cbs_init_bind_right_compare_type(menu_file_list_cbs_t *cbs,
          case MENU_SETTING_ACTION_CORE_OPTIONS:
          case MENU_SETTING_ACTION_CORE_OPTION_OVERRIDE_LIST:
          case MENU_SETTING_ACTION_CORE_DISK_OPTIONS:
+         case MENU_SETTING_ACTION_SAVE_BACKUPS:
          case MENU_SETTING_ACTION_SCREENSHOT:
          case MENU_SETTING_ACTION_FAVORITES_DIR:
          case MENU_SETTING_ACTION_CHEAT_USER_DIR:

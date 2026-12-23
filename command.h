@@ -174,6 +174,10 @@ enum event_command
    CMD_EVENT_CLOUD_SYNC_RESOLVE_KEEP_LOCAL,
    /* Resolve cloud sync conflicts by keeping server files */
    CMD_EVENT_CLOUD_SYNC_RESOLVE_KEEP_SERVER,
+   /* Upload the local files the server no longer lists */
+   CMD_EVENT_CLOUD_SYNC_UPLOAD_ALL,
+   /* Delete on the server the files cloud sync kept there */
+   CMD_EVENT_CLOUD_SYNC_DELETE_MISSING,
 #endif
    /* Shutdown the OS */
    CMD_EVENT_SHUTDOWN,
@@ -223,6 +227,11 @@ enum event_command
    CMD_EVENT_CHEATS_APPLY,
    /* The codec compressed saves are written with, from the setting. */
    CMD_EVENT_SAVE_COMPRESSION_CODEC_APPLY,
+   CMD_EVENT_SAVE_FILE_COMPRESSION_APPLY,
+   /* How save backups are kept, from the settings. */
+   CMD_EVENT_SAVE_BACKUP_RETENTION_APPLY,
+   /* Use This Save on the row save_find_use_select() chose. */
+   CMD_EVENT_SAVE_USE,
    /* Cheat hotkeys. */
    CMD_EVENT_CHEAT_TOGGLE,
    CMD_EVENT_CHEAT_INDEX_PLUS,
@@ -509,18 +518,25 @@ void command_event_set_savestate_auto_index(
 size_t command_event_savestate_slot_mtimes(const char *name_savestate,
       int64_t *mtimes, uint8_t *png_bits, int count);
 
-/* Scan without changing the selected slot, e.g. for a playlist preview. */
+/* Scan without changing the selected slot, e.g. for a playlist preview:
+ * UINT_MAX when the folder could not be listed. */
 unsigned command_event_get_savestate_auto_index(settings_t *settings,
       const char *state_path);
-
-void command_event_set_savestate_garbage_collect(const char *path,
-      int slot, unsigned max_keep, bool show_hidden_files);
 
 int command_event_get_next_savestate_auto_index(
       settings_t *settings);
 
 void command_event_set_replay_auto_index(
       settings_t *settings);
+
+/* @slot becomes the first replay slot from @slot up with no replay
+ * in it; false when there is none */
+bool command_event_free_replay_slot(int *slot);
+
+/* Record Replay asked for @asked started in @slot: the replay slot
+ * setting follows it, with a notice when it passed over a replay */
+void command_event_set_replay_record_slot(settings_t *settings,
+      int asked, int slot);
 
 /* Deletes the oldest replay slot past @max_keep, after a recording to
  * the slot @path started. */
@@ -1369,7 +1385,7 @@ static const struct cmd_action_map action_map[] = {
    { "SEEK_REPLAY",command_seek_replay, "<frame number>", "Seek the playing replay to the given frame.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_frame },
    { "REPLAY",        command_replay,        "<play|seek|record|halt|checkpoint> [slot|frame]", "Play, seek, record, halt or checkpoint a replay.", CMD_INFO_DESTRUCTIVE, cmd_params_replay },
 
-   { "SAVE_FILES", command_save_savefiles, "No argument", "Write the core's save files (SRAM) to disk.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, NULL },
+   { "SAVE_FILES", command_save_savefiles, "No argument", "Write the core's save files (SRAM) to disk. OK means written or handed to autosave.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, NULL },
    { "LOAD_FILES", command_load_savefiles, "No argument", "Reload the core's save files (SRAM) from disk.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, NULL },
 
    { "LOAD_CORE", command_load_core, "<core path>", "Load the core library at the given path.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_core },
@@ -1524,6 +1540,13 @@ bool command_event_reinit(const int flags);
 
 bool command_event_main_state(unsigned cmd);
 void command_event_refresh_savestate_thumbnail(void);
+
+/* content_ram_state_to_file(), under the state limit as a slot save */
+bool command_event_ram_state_to_file(const char *path, bool sync);
+
+/* True, with the waiting notice, while the content's saves wait
+ * (save_load_hold): no state, replay or netplay host may start then. */
+bool command_state_held(void);
 
 RETRO_END_DECLS
 

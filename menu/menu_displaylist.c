@@ -137,6 +137,8 @@
 #include "../paths.h"
 #include "../retroarch.h"
 #include "../runloop.h"
+#include "../save_backups.h"
+#include "../save_find.h"
 #include "../core.h"
 #include "../core_session.h"
 #include "../frontend/frontend_driver.h"
@@ -956,6 +958,7 @@ static bool menu_file_browser_entry_is_file(
          && type != FILE_TYPE_USE_DIRECTORY
          && type != FILE_TYPE_SCAN_DIRECTORY
          && type != FILE_TYPE_MANUAL_SCAN_DIRECTORY
+         && type != FILE_TYPE_SAVE_SEARCH_DIRECTORY
          && type != MENU_SETTING_NO_ITEM
          && list->list[i].actiondata
          && list->list[i].path && *list->list[i].path;
@@ -1233,7 +1236,8 @@ static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
       return 0;
 
    dir_only_mode      = (   filebrowser_type == FILEBROWSER_SELECT_DIR
-                         || filebrowser_type == FILEBROWSER_SCAN_DIR);
+                         || filebrowser_type == FILEBROWSER_SCAN_DIR
+                         || filebrowser_type == FILEBROWSER_SAVE_SEARCH_DIR);
 
    if (dir_only_mode && attr != RARCH_DIRECTORY)
       return 0;
@@ -2685,6 +2689,13 @@ static int filebrowser_parse(
                MENU_ENUM_LABEL_USE_THIS_DIRECTORY,
                FILE_TYPE_USE_DIRECTORY, 0, 0);
          break;
+      case FILEBROWSER_SAVE_SEARCH_DIR:
+         menu_entries_prepend(info_list,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_USE_THIS_DIRECTORY),
+               MENU_ENUM_LABEL_USE_THIS_DIRECTORY_STR,
+               MENU_ENUM_LABEL_USE_THIS_DIRECTORY,
+               FILE_TYPE_SAVE_SEARCH_DIRECTORY, 0, 0);
+         break;
       default:
          if (exts && strchr(exts, '/'))
             menu_entries_prepend(info_list,
@@ -3653,6 +3664,155 @@ static unsigned menu_displaylist_parse_core_backup_list(
             MENU_ENUM_LABEL_NO_CORE_BACKUPS_AVAILABLE,
             0))
          count++;
+
+   return count;
+}
+
+/* Row @path, shown as @shown, its sublabel in 'alt' from @alt's
+ * buffer: the path, then on a second line "<size> B, <time>, <core>,
+ * Likely match", each part only where it applies */
+static bool menu_displaylist_parse_save_row(menu_rows_t *list,
+      char *alt, size_t len, const char *shown, const char *path,
+      unsigned type, int64_t size, const char *time, const char *core,
+      bool likely)
+{
+   size_t _len;
+   const char *sep = "\n";
+   if (!menu_entries_append(list, shown, path,
+            MENU_ENUM_LABEL_SAVE_BACKUP_ENTRY, type, 0, 0, NULL))
+      return false;
+   _len = strlcpy(alt, path, len);
+   if (size >= 0 && _len < len)
+   {
+      _len += snprintf(alt + _len, len - _len, "%s" STRING_REP_INT64 " B",
+            sep, size);
+      sep   = ", ";
+   }
+   if (!string_is_empty(time) && _len < len)
+   {
+      _len += snprintf(alt + _len, len - _len, "%s%s", sep, time);
+      sep   = ", ";
+   }
+   if (!string_is_empty(core) && _len < len)
+   {
+      _len += snprintf(alt + _len, len - _len, "%s%s", sep, core);
+      sep   = ", ";
+   }
+   if (likely && _len < len)
+      snprintf(alt + _len, len - _len, "%s%s", sep,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_LIKELY));
+   menu_rows_set_alt_at_offset(list, list->size - 1, alt);
+   return true;
+}
+
+/* Found Elsewhere's header, while the list has no row */
+static void menu_displaylist_parse_save_found_header(menu_rows_t *list,
+      unsigned *count)
+{
+   if (!*count && menu_entries_append(list,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND), "",
+            MENU_ENUM_LABEL_SAVE_BACKUP_ENTRY, MENU_INFO_MESSAGE,
+            0, 0, NULL))
+      (*count)++;
+}
+
+/* Save Backups: a header for each section with rows, then its rows,
+ * from the cached lists (no file I/O) */
+static unsigned menu_displaylist_parse_save_backups(menu_rows_t *list)
+{
+   size_t i, j;
+   char shown[128];
+   unsigned count                   = 0;
+   bool offered                     = false;
+   const struct save_found_list *f  = save_find_found();
+   const struct save_listed_list *l = save_find_listed();
+   size_t num_listed                = l ? l->num : 0;
+   size_t len                       = PATH_MAX_LENGTH + 256;
+   char *alt                        = (char*)malloc(len);
+   /* A row's OK is Use This Save, which relaunches the content */
+   unsigned use_type                = save_find_use_relaunches()
+      ? MENU_SETTING_ITEM_SAVE_BACKUP : 0;
+
+   for (i = 0; alt && f && i < f->num; i++)
+   {
+      const char *name, *end;
+      const struct save_found *row = &f->found[i];
+      if (row->flags & SAVE_FOUND_COPIED)
+         continue;
+      offered = true;
+      /* Shown once, under Backups or Unsaved */
+      for (j = 0; j < num_listed; j++)
+         if (save_files_path_equal(row->path, l->rows[j].path))
+            break;
+      if (j < num_listed)
+         continue;
+      menu_displaylist_parse_save_found_header(list, &count);
+      /* Its folder's name */
+      end  = path_basename_nocompression(row->path);
+      while (end > row->path && PATH_CHAR_IS_SLASH(end[-1]))
+         end--;
+      for (name = end; name > row->path && !PATH_CHAR_IS_SLASH(name[-1]);)
+         name--;
+      strlcpy(shown, name, MIN(sizeof(shown), (size_t)(end - name) + 1));
+      if (menu_displaylist_parse_save_row(list, alt, len, shown, row->path,
+               (row->flags & SAVE_FOUND_STATE) ? 0 : use_type,
+               row->size, row->time, row->core,
+               (row->flags & SAVE_FOUND_LIKELY) != 0))
+         count++;
+   }
+   /* Start Fresh declines every offered row, also those shown under
+    * Backups or Unsaved: then no found row is above it */
+   if (offered)
+   {
+      menu_displaylist_parse_save_found_header(list, &count);
+      if (menu_entries_append(list,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_START_FRESH),
+               MENU_ENUM_LABEL_SAVE_BACKUPS_START_FRESH_STR,
+               MENU_ENUM_LABEL_SAVE_BACKUPS_START_FRESH,
+               MENU_SETTING_ACTION_SAVE_START_FRESH, 0, 0, NULL))
+         count++;
+   }
+   if (save_find_missing())
+   {
+      menu_displaylist_parse_save_found_header(list, &count);
+      if (menu_entries_append(list,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_SEARCH),
+               MENU_ENUM_LABEL_SAVE_BACKUPS_SEARCH_STR,
+               MENU_ENUM_LABEL_SAVE_BACKUPS_SEARCH,
+               MENU_SETTING_ACTION, 0, 0, NULL))
+         count++;
+   }
+
+   for (i = 0; alt && i < num_listed; i++)
+   {
+      const struct save_listed *row = &l->rows[i];
+      if (     (i == 0 || i == l->num_backups)
+            && menu_entries_append(list, msg_hash_to_str(
+               row->kind == SAVE_LISTED_BACKUP
+               ? MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_BACKUPS
+               : MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_UNSAVED), "",
+               MENU_ENUM_LABEL_SAVE_BACKUP_ENTRY, MENU_INFO_MESSAGE,
+               0, 0, NULL))
+         count++;
+      if (row->kind == SAVE_LISTED_BACKUP)
+         snprintf(shown, sizeof(shown), "%s - %s", row->time,
+               save_backups_reason_name(
+                  (enum save_backup_reason)row->reason));
+      else
+         strlcpy(shown, row->time, sizeof(shown));
+      /* The time is in the label */
+      if (menu_displaylist_parse_save_row(list, alt, len, shown, row->path,
+               use_type, row->size, NULL, row->core, false))
+         count++;
+   }
+   free(alt);
+
+   if (!count && menu_entries_append(list,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS),
+            MENU_ENUM_LABEL_NO_ITEMS_STR,
+            MENU_ENUM_LABEL_NO_ITEMS,
+            MENU_INFO_MESSAGE, 0, 0, NULL))
+      count++;
 
    return count;
 }
@@ -7847,6 +8007,15 @@ static int menu_displaylist_parse_load_content_settings(
                MENU_ENUM_LABEL_DISK_OPTIONS_STR,
                MENU_ENUM_LABEL_DISK_OPTIONS,
                MENU_SETTING_ACTION_CORE_DISK_OPTIONS))
+            count++;
+
+      if (     !retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL)
+            && (save_find_count() || save_find_missing()))
+         if (menu_entries_append(list,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS),
+               MENU_ENUM_LABEL_SAVE_BACKUPS_STR,
+               MENU_ENUM_LABEL_SAVE_BACKUPS,
+               MENU_SETTING_ACTION_SAVE_BACKUPS, 0, 0, NULL))
             count++;
 
 #ifdef HAVE_SCREENSHOTS
@@ -16670,6 +16839,7 @@ unsigned menu_displaylist_build_list(
          {
             bool savestate_auto_index = settings->bools.savestate_auto_index;
             bool replay_auto_index    = settings->bools.replay_auto_index;
+            unsigned retention        = settings->uints.save_backup_retention;
 
             static menu_displaylist_build_info_selective_t build_list[] = {
 #if HAVE_CLOUDSYNC
@@ -16679,10 +16849,13 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_SORT_SAVEFILES_BY_CONTENT_ENABLE,   PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_SAVEFILES_IN_CONTENT_DIR_ENABLE,    PARSE_ONLY_BOOL, true},
 #if defined(HAVE_COMPRESSION)
-               {MENU_ENUM_LABEL_SAVE_FILE_COMPRESSION,              PARSE_ONLY_BOOL, true},
+               {MENU_ENUM_LABEL_SAVE_FILE_COMPRESSION,              PARSE_ONLY_UINT, true},
 #endif
                {MENU_ENUM_LABEL_AUTOSAVE_INTERVAL,                  PARSE_ONLY_UINT, true},
                {MENU_ENUM_LABEL_BLOCK_SRAM_OVERWRITE,               PARSE_ONLY_BOOL, true},
+               {MENU_ENUM_LABEL_SAVE_BACKUP_RETENTION,              PARSE_ONLY_UINT, true},
+               {MENU_ENUM_LABEL_SAVE_BACKUP_RETENTION_KEEP,         PARSE_ONLY_UINT, false},
+               {MENU_ENUM_LABEL_SAVE_BACKUP_RETENTION_MAX_AGE,      PARSE_ONLY_UINT, false},
                {MENU_ENUM_LABEL_SORT_SAVESTATES_ENABLE,             PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_SORT_SAVESTATES_BY_CONTENT_ENABLE,  PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_SAVESTATES_IN_CONTENT_DIR_ENABLE,   PARSE_ONLY_BOOL, true},
@@ -16719,6 +16892,14 @@ unsigned menu_displaylist_build_list(
                      break;
                   case MENU_ENUM_LABEL_REPLAY_MAX_KEEP:
                      build_list[i].checked = replay_auto_index;
+                     break;
+                  case MENU_ENUM_LABEL_SAVE_BACKUP_RETENTION_KEEP:
+                     build_list[i].checked =
+                           retention == SAVE_BACKUPS_RETAIN_NEWEST;
+                     break;
+                  case MENU_ENUM_LABEL_SAVE_BACKUP_RETENTION_MAX_AGE:
+                     build_list[i].checked =
+                           retention == SAVE_BACKUPS_RETAIN_THIN;
                      break;
                   case MENU_ENUM_LABEL_VIDEO_GPU_SCREENSHOT:
                   {
@@ -16813,10 +16994,19 @@ unsigned menu_displaylist_build_list(
                      { MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_NOW, PARSE_ACTION, false },
                      { MENU_ENUM_LABEL_CLOUD_SYNC_RESOLVE_KEEP_LOCAL, PARSE_ACTION, false },
                      { MENU_ENUM_LABEL_CLOUD_SYNC_RESOLVE_KEEP_SERVER, PARSE_ACTION, false },
+                     { MENU_ENUM_LABEL_CLOUD_SYNC_UPLOAD_ALL, PARSE_ACTION, false },
                   };
                   count += menu_displaylist_parse_settings_rows(list, settings,
                         dl_rows_16, (unsigned)ARRAY_SIZE(dl_rows_16));
                }
+#ifdef HAVE_CLOUDSYNC
+               /* Only while the last sync kept files on the server */
+               if (     task_cloud_sync_held() > 0
+                     && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+                        MENU_ENUM_LABEL_CLOUD_SYNC_DELETE_MISSING,
+                        PARSE_ACTION, false) == 0)
+                  count++;
+#endif
             }
          }
          break;
@@ -19875,6 +20065,15 @@ static bool menu_displaylist_ctl_internal(
                                  | MD_FLAG_NEED_PUSH
                                  | MD_FLAG_NEED_NAVIGATION_CLEAR;
             break;
+         case DISPLAYLIST_SAVE_BACKUPS:
+            /* Rebuilt as its rows change behind the user: the selection
+             * stays, kept inside the list by menu_displaylist_refresh() */
+            menu_entries_clear(info->list);
+            count                = menu_displaylist_parse_save_backups(
+                  info->list);
+            info->flags         |= MD_FLAG_NEED_REFRESH
+                                 | MD_FLAG_NEED_PUSH;
+            break;
          case DISPLAYLIST_CORE_MANAGER_LIST:
             {
                /* When a core is deleted, the number of items in
@@ -20102,7 +20301,9 @@ static bool menu_displaylist_ctl_internal(
                          * thumbnails read; no content is loaded, so it
                          * names nothing else's files. */
                         runloop_savestate_name_for_content(settings,
-                              entry->path, runloop_st->name.savestate,
+                              entry->path,
+                              runloop_st->system.info.library_name,
+                              runloop_st->name.savestate,
                               sizeof(runloop_st->name.savestate));
                         if (settings->bools.savestate_auto_index)
                         {

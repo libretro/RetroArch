@@ -133,7 +133,10 @@ enum rarch_state_flags
    /* See retroarch_user_dirs_hold(). */
    RARCH_FLAGS_USER_DIRS_HELD               = (1 << 24),
    /* See retroarch_main_quit_failure(). */
-   RARCH_FLAGS_QUIT_FAILURE                 = (1 << 25)
+   RARCH_FLAGS_QUIT_FAILURE                 = (1 << 25),
+   /* The auto save-state the closing content owes: written once the
+    * state tasks the close waits for are through. */
+   RARCH_FLAGS_AUTO_SAVE_ON_DEINIT          = (1 << 26)
 };
 
 bool retroarch_ctl(enum rarch_ctl_state state, void *data);
@@ -156,6 +159,9 @@ const char* video_shader_get_current_shader_preset(void);
 /* The platform is taking the application away and may not give it
  * back: SRAM, core options and the main config are written now. */
 void retroarch_save_for_suspend(void);
+
+/* Saves written and synced before this returns. */
+void retroarch_save_files_for_suspend(void);
 
 /* Cancels and drains the task queue (bounded) so in-flight tasks
  * retire while the subsystems their callbacks reach are alive.

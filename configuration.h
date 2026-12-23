@@ -94,6 +94,15 @@ enum menu_frame_rate_mode
    MENU_FRAME_RATE_CONTENT
 };
 
+/* Save File Compression: values of enum retro_save_compression */
+enum save_file_compression_mode
+{
+   SAVE_FILE_COMPRESSION_OFF      = RETRO_SAVE_COMPRESSION_OFF,
+   SAVE_FILE_COMPRESSION_STANDARD = RETRO_SAVE_COMPRESSION_STANDARD,
+   SAVE_FILE_COMPRESSION_CORE     = RETRO_SAVE_COMPRESSION_CORE,
+   SAVE_FILE_COMPRESSION_LAST
+};
+
 enum video_sdl_display_server_mode
 {
    VIDEO_SDL_DISPLAY_SERVER_OFF = 0,
@@ -271,6 +280,10 @@ typedef struct settings
       unsigned savestate_max_keep;
       unsigned savestate_slot_size;
       unsigned save_compression_codec;
+      unsigned save_file_compression;
+      unsigned save_backup_retention;
+      unsigned save_backup_retention_keep;
+      unsigned save_backup_retention_max_age;
       unsigned network_cmd_port;
       unsigned mcp_server_port;
       unsigned network_remote_base_port;
@@ -1267,7 +1280,6 @@ typedef struct settings
       bool savestate_auto_save;
       bool savestate_auto_load;
       bool savestate_thumbnail_enable;
-      bool save_file_compression;
       bool savestate_file_compression;
       bool network_cmd_enable;
       bool mcp_server_enable;

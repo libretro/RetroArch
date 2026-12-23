@@ -5530,184 +5530,100 @@ size_t gfx_thumbnail_get_content_dir(gfx_thumbnail_path_data_t *path_data,
 }
 
 #ifdef HAVE_MENU
-/* An extracted member lives beside the archive, under its own subfolders.
- * Both spans fit since the full entry path fits and we omit the archive
- * filename and '#'. */
-static void gfx_savestate_content_dir(char *dir, size_t capacity,
-      const char *path, const char *member, const char *base)
+/* Whether slot @slot of state @state is there; @s is scratch of
+ * PATH_MAX_LENGTH. */
+static bool gfx_savestate_thumbnail_has_state(char *s, const char *state,
+      int slot)
 {
-   if (member)
-   {
-      size_t prefix = member - path - 1;
-      size_t folders;
-      /* Blocked extraction uses the archive's own directory. */
-      if (base < member)
-      {
-         prefix = base - path;
-         memcpy(dir, path, prefix);
-         dir[prefix] = '\0';
-         return;
-      }
-      folders = base - member;
-      memcpy(dir, path, prefix);
-      dir[prefix] = '\0';
-      prefix = path_basedir(dir);
-      memcpy(dir + prefix, member, folders);
-      dir[prefix + folders] = '\0';
-   }
+   int n = 0;
+   if (slot > 0)
+      n = snprintf(s, PATH_MAX_LENGTH, "%s%d", state, slot);
+   else if (slot < 0)
+      fill_pathname_join_delim(s, state, "auto", '.', PATH_MAX_LENGTH);
    else
-      fill_pathname_basedir(dir, path, capacity);
+      strlcpy(s, state, PATH_MAX_LENGTH);
+   return n >= 0 && n < PATH_MAX_LENGTH && path_is_valid(s);
 }
 
-/* Assemble the state name in the driver's path buffer. Ordinary playlist
- * paths can be borrowed through the directory lookup and stem append. */
+/* Assemble the state name where a load puts states, in the driver's
+ * path buffer unless that is too short to look for a state in. */
 static size_t gfx_savestate_playlist_path(char *out, size_t len,
-      const char *entry_path, const runloop_state_t *runloop_st)
+      const char *entry_path, const runloop_state_t *runloop_st, int slot)
 {
+   char *state, *delim;
    settings_t *settings = config_get_ptr();
-   const char *core = runloop_st->system.info.library_name;
-   const char *path = entry_path;
-   const char *member = NULL;
-   const char *base = path_basename(path);
-   const char *dot = NULL;
-   const char *configured = dir_get_ptr(RARCH_DIR_SAVESTATE);
-   size_t path_len = strlen(path);
-   size_t capacity = MIN(len, PATH_MAX_LENGTH);
-   size_t offset, stem_len;
-   char *dir = out;
-   char *scratch = NULL;
-   bool sorted = false;
-   bool need_dir;
-   bool expand = *path == '~' || *path == ':'
-         || path_len >= PATH_MAX_LENGTH;
+   const char *core     = runloop_st->system.info.library_name;
+   bool lent            = len >= PATH_MAX_LENGTH;
+   bool extracted       = !runloop_st->system.info.block_extract
+         && path_get_archive_delim(entry_path) != NULL;
+   /* The name; for a member kept, outside and scratch too */
+   size_t count         = extracted ? 4 : 1;
+   char *name           = (char*)malloc(
+         (lent ? count : count + 1) * PATH_MAX_LENGTH);
 
-   /* A core that opens the archive uses its stem, even when the
-    * playlist identifies a member several directories deep. */
-   if (!expand && base > path && base[-1] == '#')
+   if (!name)
+      return 0;
+   state = lent ? out : name + count * PATH_MAX_LENGTH;
+
+   fill_pathname_expand_special(name, entry_path, PATH_MAX_LENGTH);
+   delim = (char*)path_get_archive_delim(name);
+
+   if (extracted && delim)
    {
-      const char *leaf = path_basename_nocompression(base);
-      if (runloop_st->system.info.block_extract)
+      unsigned i;
+      char *kept    = name    + PATH_MAX_LENGTH;
+      char *outside = kept    + PATH_MAX_LENGTH;
+      char *scratch = outside + PATH_MAX_LENGTH;
+
+      *kept         = '\0';
+#ifdef HAVE_COMPRESSION
+      runloop_archive_kept_name(kept, PATH_MAX_LENGTH, name);
+#endif
+      /* A load leaves out the member's folders in the archive,
+       * or keeps them when that name is another game's: states
+       * are looked for in the first place, then the second, then
+       * where folders that climb out once put them */
+      *delim        = '\0';
+      path_basedir(name);
+      strlcpy(outside, name, PATH_MAX_LENGTH);
+      fill_pathname_dir(outside, entry_path, "", PATH_MAX_LENGTH);
+      fill_pathname_dir(name, path_basename_nocompression(entry_path), "",
+            PATH_MAX_LENGTH);
+      path_remove_extension(outside);
+      path_remove_extension(name);
+      if (string_is_equal(kept, name))
+         *kept      = '\0';
+      if (     string_is_equal(outside, name)
+            || string_is_equal(outside, kept))
+         *outside   = '\0';
+
+      runloop_savestate_name_for_basename(settings, name, core,
+            state, PATH_MAX_LENGTH);
+      for (i = 0; i < 2; i++)
       {
-         member = base;
-         dot = member - 1;
-         while (dot > path && *dot != '.')
-            dot--;
-         base = dot;
-         while (base > path && !PATH_CHAR_IS_SLASH(base[-1]))
-            base--;
-         /* Sorting needs the archive's parent, not the member's. */
-         expand = base == path
-               || (settings->bools.sort_savestates_by_content_enable
-                  && strpbrk(member, "/\\"));
-      }
-      else
-      {
-         if (leaf != base)
-            member = base;
-         expand = !*leaf || strchr(base, '#') != NULL;
-         if (settings->bools.sort_savestates_by_content_enable && !member)
-         {
-            /* A flat member shares the archive's parent. Relative
-             * names and drive roots need the extracted path rules. */
-            const char *slash = find_last_slash(path);
-            expand = expand || !slash || (slash > path && slash[-1] == ':')
-                  || strchr(base, '\\') != NULL;
-         }
-         base = leaf;
+         char *other = i ? outside : kept;
+         if (     !*other
+               || gfx_savestate_thumbnail_has_state(scratch, state, slot))
+            continue;
+         runloop_savestate_name_for_basename(settings, other, core,
+               scratch, PATH_MAX_LENGTH);
+         if (     !string_is_equal(scratch, state)
+               && gfx_savestate_thumbnail_has_state(other, scratch, slot))
+            strlcpy(state, scratch, PATH_MAX_LENGTH);
       }
    }
-   if (!dot)
-      dot = path_get_extension_mutable(base);
-   if (dot == base)
-      expand = true;
-
-   /* Never test a truncated directory for existence. An unsorted
-    * directory fits when both possible inputs fit (including "./"). */
-   need_dir = capacity < PATH_MAX_LENGTH
-         && (expand || capacity < 3 || path_len >= capacity
-            || strlen(configured) >= capacity
-            || settings->bools.sort_savestates_enable
-            || settings->bools.sort_savestates_by_content_enable);
-   if (expand || need_dir)
-   {
-      size_t count = (expand && need_dir) ? 2 : 1;
-      if (!(scratch = (char*)malloc(count * PATH_MAX_LENGTH)))
-         return 0;
-      if (need_dir)
-      {
-         dir = scratch + (count - 1) * PATH_MAX_LENGTH;
-         capacity = PATH_MAX_LENGTH;
-      }
-   }
-
-   if (expand)
-   {
-      char *delim;
-      fill_pathname_expand_special(scratch, entry_path, PATH_MAX_LENGTH);
-      if ((delim = (char*)path_get_archive_delim(scratch)))
-      {
-         *delim = '\0';
-         if (!runloop_st->system.info.block_extract)
-         {
-            path_basedir(scratch);
-            fill_pathname_dir(scratch, entry_path, "", PATH_MAX_LENGTH);
-         }
-      }
-      path_remove_extension(scratch);
-      member = NULL;
-      path = scratch;
-      base = path_basename(path);
-      dot  = NULL;
-   }
-
-   /* Use the configured folder, not the last content's redirection. */
-   if (settings->bools.savestates_in_content_dir || !*configured)
-      gfx_savestate_content_dir(dir, capacity, path, member, base);
    else
-      strlcpy(dir, configured, capacity);
-
-   offset = strcspn(path, "/\\");
-
-   if (     *dir
-         && core && *core
-         && !string_is_equal(core, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_CORE))
-         && !(   settings->bools.sort_savestates_by_content_enable
-              && offset && path[offset - 1] == ':'
-              && base == path + offset + 1))
    {
-      if (settings->bools.sort_savestates_by_content_enable)
-      {
-         offset = fill_pathname_slash(dir, capacity);
-         /* An extracted subfolder is relative to the archive. */
-         fill_pathname_parent_dir_name(dir + offset,
-               member && base > member ? member : path, capacity - offset);
-      }
-      if (settings->bools.sort_savestates_enable)
-         fill_pathname_join(dir, dir,
-               core, capacity);
-      sorted =    settings->bools.sort_savestates_enable
-               || settings->bools.sort_savestates_by_content_enable;
+      if (delim)
+         *delim = '\0';
+      path_remove_extension(name);
+      runloop_savestate_name_for_basename(settings, name, core,
+            state, PATH_MAX_LENGTH);
    }
 
-   /* A load creates a sorted folder; an unsorted one that is
-    * missing leaves states named after the content, beside it */
-   if (!sorted && !settings->bools.savestates_in_content_dir
-         && *configured && !path_is_directory(dir))
-      gfx_savestate_content_dir(dir, capacity, path, member, base);
-
-   offset = *dir ? fill_pathname_slash(dir, capacity) : 0;
-   stem_len = dot ? (size_t)(dot - base) : strlen(base);
-   stem_len = MIN(stem_len, capacity - 1 - offset);
-   memcpy(dir + offset, base, stem_len);
-   offset += stem_len;
-   offset += strlcpy_lit(dir + offset, ".state", capacity - offset);
-   if (dir != out)
-      offset = strlcpy(out, dir, len);
-   else if (offset >= capacity)
-      offset = capacity - 1;
-   if (scratch)
-      free(scratch);
-   return offset;
+   count = lent ? strlen(out) : strlcpy(out, state, len);
+   free(name);
+   return count;
 }
 #endif
 
@@ -5739,7 +5655,8 @@ void gfx_savestate_thumbnail_get_path(
 
       if (entry && *entry->path)
       {
-         _len = gfx_savestate_playlist_path(s, len, entry->path, runloop_st);
+         _len = gfx_savestate_playlist_path(s, len, entry->path,
+               runloop_st, state_slot);
          if (!_len)
             return;
       }

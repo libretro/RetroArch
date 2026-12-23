@@ -33,8 +33,9 @@ fi
 cd "$root"
 
 cc_line=$(mktemp)
+slice_line=$(mktemp)
 ld_line=$(mktemp)
-trap 'rm -f "$cc_line" "$ld_line"' EXIT
+trap 'rm -f "$cc_line" "$slice_line" "$ld_line"' EXIT
 
 # The project's own compile line for retroarch.o, which also tells us
 # which object directory this configuration builds into.
@@ -56,15 +57,36 @@ sed -e "s#-o $objdir/retroarch\.o#-o $out/harness_main.o#" \
     -e "s# retroarch\.c# $out/$main_source.c#" \
    "$cc_line" | sh
 
+# The per-frame I/O window on the harness's clock, which the screenshot
+# lanes can hold (harness_slice_usec())
+if [ "$main_source" = content_load_test ]; then
+   touch tasks/task_nbio_slice.c
+   make -n $MAKE_ARGS 2>/dev/null | grep -E "\-o $objdir/tasks/task_nbio_slice\.o" | head -1 > "$slice_line"
+   if [ ! -s "$slice_line" ]; then
+      echo "could not determine the compile command for task_nbio_slice.o" >&2
+      exit 1
+   fi
+   sed "s#-o $objdir/tasks/task_nbio_slice\.o#-Dcpu_features_get_time_usec=harness_slice_usec -o $out/task_nbio_slice_clock.o#" \
+      "$slice_line" | sh
+fi
+
 make -n -W retroarch.c $MAKE_ARGS 2>/dev/null | grep -E ' -o retroarch(_debug)? ' | tail -1 > "$ld_line"
 if [ ! -s "$ld_line" ]; then
    echo "could not determine the link command" >&2
    exit 1
 fi
 
-sed -e "s#$objdir/retroarch\.o#$out/retroarch_nomain.o $out/harness_main.o#" \
-    -e "s#-o retroarch\(_debug\)\? #-o $out/$main_source #" \
-   "$ld_line" | sh
+# The thumbnail lanes gate the PNG encoder's steps (harness_main.o).
+if [ "$main_source" = content_load_test ]; then
+   sed -e "s#$objdir/retroarch\.o#$out/retroarch_nomain.o $out/harness_main.o#" \
+       -e "s#$objdir/tasks/task_nbio_slice\.o#$out/task_nbio_slice_clock.o#" \
+       -e "s#-o retroarch\(_debug\)\? #-Wl,--wrap=rpng_encode_step -o $out/$main_source #" \
+      "$ld_line" | sh
+else
+   sed -e "s#$objdir/retroarch\.o#$out/retroarch_nomain.o $out/harness_main.o#" \
+       -e "s#-o retroarch\(_debug\)\? #-o $out/$main_source #" \
+      "$ld_line" | sh
+fi
 
 # The harness core: a plain shared library, no sanitizer, so that what
 # the sanitizer reports is the frontend. Built with the compiler the

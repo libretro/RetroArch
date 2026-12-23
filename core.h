@@ -58,6 +58,9 @@ bool core_set_cheat(retro_ctx_cheat_info_t *info);
 
 bool core_reset_cheat(void);
 
+/* @info's id is console 0's memory type, or a session console's as
+ * RUNLOOP_CONSOLE_MEMORY() makes it: size 0 and no data once that
+ * console has unloaded. */
 bool core_get_memory(retro_ctx_memory_info_t *info);
 
 /* Get system A/V information. */

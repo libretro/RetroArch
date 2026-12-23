@@ -58,6 +58,7 @@
 #endif
 #include "paths.h"
 #include "runloop.h"
+#include "save_items.h"
 #include "verbosity.h"
 #ifdef HAVE_CORE_LOAD_CHECK
 #include "core_load_check.h"
@@ -139,6 +140,22 @@ void serialization_clear_history(void)
    preempt->frame_count = 0;
    preempt->start_ptr = 0;
    preempt->replay_ptr = 0;
+}
+
+/* serialization_clear_history() keeps a core's own states as they are
+ * when it has registered no lifetime */
+void runahead_drop_history(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   preempt_t *preempt          = runloop_st->preempt_data;
+   serialization_clear_history();
+   /* A second instance takes the state again at its next frame */
+   runloop_st->flags          |= RUNLOOP_FLAG_RUNAHEAD_FORCE_INPUT_DIRTY;
+   if (!preempt)
+      return;
+   preempt->frame_count        = 0;
+   preempt->start_ptr          = 0;
+   preempt->replay_ptr         = 0;
 }
 
 void serialization_close(void)
@@ -1463,6 +1480,7 @@ void runahead_console_load_cancel(unsigned slot)
 #endif
 /* ===== END runahead core-copy fragment ===== */
 
+/* ===== BEGIN runahead secondary environment hook ===== */
 /* What run-ahead's second instance may not register.  The frontend
  * holds one of each, keeps a pointer into the instance that declared
  * it - a callback, a table or string in its image, its RAM - and the
@@ -1513,6 +1531,29 @@ static bool runloop_environment_secondary_core_hook(
    if (filtered >= 0)
       return filtered != 0;
 
+   /* The copy's registration is checked, so it gets the primary's
+    * answer, and stored nowhere */
+   if (     (cmd & ~RETRO_ENVIRONMENT_EXPERIMENTAL)
+         == (RETRO_ENVIRONMENT_SET_SAVE_INTERFACE
+            & ~RETRO_ENVIRONMENT_EXPERIMENTAL))
+      return save_items_check((const struct retro_save_interface*)data,
+            runloop_st->system.info.library_name);
+
+   /* The copy is told it is the secondary instance: it persists
+    * nothing */
+   if (     (cmd & ~RETRO_ENVIRONMENT_EXPERIMENTAL)
+         == (RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE
+            & ~RETRO_ENVIRONMENT_EXPERIMENTAL))
+      return save_items_get_frontend_interface(
+            (struct retro_save_frontend_interface*)data,
+            RETRO_SAVE_INSTANCE_SECONDARY,
+#if defined(HAVE_COMPRESSION)
+            config_get_ptr()->uints.save_file_compression
+#else
+            RETRO_SAVE_COMPRESSION_OFF
+#endif
+            );
+
    /* The running core keeps its keyboard callback; the copy's has a
     * slot of its own, emptied when the copy is closed */
    if (     (cmd & ~RETRO_ENVIRONMENT_EXPERIMENTAL)
@@ -1543,6 +1584,7 @@ static bool runloop_environment_secondary_core_hook(
    }
    return result;
 }
+/* ===== END runahead secondary environment hook ===== */
 
 void runahead_clear_controller_port_map(void *data)
 {

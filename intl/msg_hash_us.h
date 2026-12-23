@@ -13956,7 +13956,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_SORT_SAVEFILES_ENABLE,
-   "Sort save files into folders named after the core used."
+   "Sort save files into folders named after the core used. Changing it changes where saves are looked for; existing saves are not moved."
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_SORT_SAVESTATES_ENABLE,
@@ -14155,7 +14155,7 @@ MSG_HASH(MENU_ENUM_LABEL_VALUE_##T, us)
 #undef SETTINGS_DEF_STRINGS_PASS
 MSG_HASH(
    MENU_ENUM_LABEL_HELP_AUTOSAVE_INTERVAL,
-   "Autosaves the non-volatile SRAM at a regular interval. This is disabled by default unless set otherwise. The interval is measured in seconds. A value of 0 disables autosave."
+   "Automatically saves the non-volatile SaveRAM at a regular interval, in seconds. The default is 10 seconds. At 10 seconds or less, a save made in the game is also written a few seconds after the game finishes it. A value of 0 turns the interval off; changes are still saved when the menu opens, on pause and at close."
    )
 MSG_HASH(
    MENU_ENUM_LABEL_HELP_SAVESTATE_AUTOMATIC_INTERVAL,
@@ -25866,6 +25866,42 @@ MSG_HASH(
    "Disc image management."
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS,
+   "Save Backups"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_SAVE_BACKUPS,
+   "Backups, unsaved progress and saves found elsewhere for this game."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND,
+   "Found Elsewhere"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_BACKUPS,
+   "Backups"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_UNSAVED,
+   "Unsaved"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_LIKELY,
+   "Likely match"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_START_FRESH,
+   "Start Fresh"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_SAVE_BACKUPS_START_FRESH,
+   "Don't offer these saves again."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_SEARCH,
+   "Search Another Folder..."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS,
    "Shaders"
    )
@@ -34370,6 +34406,82 @@ MSG_HASH(
    "Failed to load SRAM"
    )
 MSG_HASH(
+   MSG_SAVE_FILE_UNREADABLE,
+   "Couldn't read %s; it will be backed up before the game saves."
+   )
+MSG_HASH(
+   MSG_SAVE_FILE_EMPTY,
+   "%s was empty; nothing was loaded."
+   )
+MSG_HASH(
+   MSG_SAVE_BACKUP_FAILED,
+   "Couldn't back up %s; its changes are kept for now."
+   )
+MSG_HASH(
+   MSG_SAVE_WRITE_RECOVERED,
+   "Couldn't save %s; your progress is in Save Backups."
+   )
+MSG_HASH(
+   MSG_SAVES_WRITE_RECOVERED,
+   "Couldn't save %s and other saves; your progress is in Save Backups."
+   )
+MSG_HASH(
+   MSG_STATE_WRITE_RECOVERED,
+   "Couldn't save %s; your progress is in %s."
+   )
+MSG_HASH(
+   MSG_SAVE_WRITE_FAILED,
+   "Couldn't save %s."
+   )
+MSG_HASH(
+   MSG_SAVE_RECOVERY_NEWER,
+   "Unsaved progress for %s is in Save Backups."
+   )
+MSG_HASH(
+   MSG_SAVE_RECOVERY_NEWER_IN,
+   "Unsaved progress for %s is in %s."
+   )
+MSG_HASH(
+   MSG_SAVE_CHANGED_ELSEWHERE,
+   "%s changed outside RetroArch; that version is in Save Backups."
+   )
+MSG_HASH(
+   MSG_SAVE_CHANGED_ELSEWHERE_IN,
+   "%s changed outside RetroArch; that version is in %s."
+   )
+MSG_HASH(
+   MSG_NETPLAY_SAVES_OFF,
+   "No netplay save folder; saves are off for this session."
+   )
+MSG_HASH(
+   MSG_SAVE_FOLDER_FALLBACK,
+   "Save folder %s not found; saving to %s for this session."
+   )
+MSG_HASH(
+   MSG_SAVE_FOLDER_MISSING,
+   "Save folder %s not found; saving is off for this session."
+   )
+MSG_HASH(
+   MSG_STATE_FOLDER_FALLBACK,
+   "Savestate folder %s not found; savestates go to %s for this session."
+   )
+MSG_HASH(
+   MSG_STATE_FOLDER_MISSING,
+   "Savestate folder %s not found; savestates will fail until it is back."
+   )
+MSG_HASH(
+   MSG_CLOUD_SYNC_PAUSED_FALLBACK,
+   "Cloud sync paused: the save folder is a temporary one."
+   )
+MSG_HASH(
+   MSG_CLOUD_SYNC_DELETIONS_HELD,
+   "Cloud sync kept %u files on the server that are missing here."
+   )
+MSG_HASH(
+   MSG_CLOUD_SYNC_UNCHANGED_NOT_SENT,
+   "Cloud sync did not upload %u unchanged files the server lost. To send them, use Cloud Sync > Resolve Server Reset: Upload Local."
+   )
+MSG_HASH(
    MSG_FAILED_TO_SAVE_STATE_TO,
    "Failed to save state to"
    )
@@ -34416,6 +34528,10 @@ MSG_HASH(
 MSG_HASH(
    MSG_FAILED_TO_UNDO_SAVE_STATE,
    "Failed to undo save state."
+   )
+MSG_HASH(
+   MSG_CANNOT_UNDO_SAVE_STATE_YET,
+   "Cannot undo save state yet: a state is still being saved or loaded."
    )
 MSG_HASH(
    MSG_FAILED_TO_UNMUTE_AUDIO,
@@ -35214,12 +35330,88 @@ MSG_HASH(
    "Skipping SRAM load."
    )
 MSG_HASH(
+   MSG_CLOUD_SYNC_WAITING,
+   "Waiting for cloud sync before loading saves..."
+   )
+MSG_HASH(
+   MSG_CLOUD_SYNC_WAITING_CONTENT,
+   "Waiting for cloud sync before starting the content..."
+   )
+MSG_HASH(
    MSG_SRAM_WILL_NOT_BE_SAVED,
    "SRAM will not be saved."
    )
 MSG_HASH(
    MSG_BLOCKING_SRAM_OVERWRITE,
    "Blocking SRAM Overwrite"
+   )
+MSG_HASH(
+   MSG_SAVE_ITEM_LEGACY_SIZE,
+   "Loaded the older save \"%s\"; its size differs, so check the game's save."
+   )
+MSG_HASH(
+   MSG_SAVE_ITEM_LEGACY_NEWER,
+   "\"%s\", this game's earlier save file, has newer progress; it was not loaded."
+   )
+MSG_HASH(
+   MSG_SAVE_ITEM_LEGACY_REFUSED,
+   "The core could not convert \"%s\"; it is kept as it was."
+   )
+MSG_HASH(
+   MSG_SAVE_ITEM_LEGACY_UNREADABLE,
+   "Couldn't read \"%s\", this game's earlier save file; it is kept as it was."
+   )
+MSG_HASH(
+   MSG_SAVE_ITEM_TYPE_CHANGED,
+   "The save type of \"%s\" changed; a copy is kept in \"%s\"."
+   )
+MSG_HASH(
+   MSG_SAVE_RAM_CUT_COPIED,
+   "\"%s\" is longer than this core's save memory; a copy is kept in \"%s\"."
+   )
+MSG_HASH(
+   MSG_SAVE_ITEMS_REFUSED,
+   "The core's save setup was refused; its saves may not be written."
+   )
+MSG_HASH(
+   MSG_SAVE_ITEM_LEFT_OUT,
+   "The core's save \"%s\" could not be set up and is not being saved."
+   )
+MSG_HASH(
+   MSG_SAVE_ITEMS_DETAILS_IN_LOG,
+   "Details are in the log."
+   )
+MSG_HASH(
+   MSG_SAVE_OTHER_CONTENT,
+   "%s was written by another game; a copy is in Save Backups."
+   )
+MSG_HASH(
+   MSG_SAVES_FOUND_ELSEWHERE,
+   "Saves for this game were found elsewhere; see Save Backups."
+   )
+MSG_HASH(
+   MSG_SAVE_FOUND_COPIED,
+   "Loaded your save from %s (copied)."
+   )
+MSG_HASH(
+   MSG_SAVE_FALLBACK_OFFER,
+   "Saves made while %s was missing are in Save Backups."
+   )
+MSG_HASH(
+   MSG_SAVE_SEARCH_NONE,
+   "No other save for this game was found in that folder."
+   )
+MSG_HASH(
+   MSG_SAVE_USE_FAILED,
+   "Couldn't use that save; nothing was changed."
+   )
+MSG_HASH(
+   MSG_SAVE_USE_FAILED_STATE_MOVED,
+   "Couldn't use that save; the auto state was moved to %s."
+   )
+MSG_HASH(
+   MSG_SAVE_USE_CUT,
+   "Couldn't put that save in place; the old one is in Save Backups."
    )
 MSG_HASH(
    MSG_STARTING_MOVIE_PLAYBACK,
@@ -35240,6 +35432,14 @@ MSG_HASH(
 MSG_HASH(
    MSG_REPLAY_SLOT,
    "Replay slot"
+   )
+MSG_HASH(
+   MSG_REPLAY_SLOT_TAKEN,
+   "Recording to slot %d; slot %d has a replay."
+   )
+MSG_HASH(
+   MSG_REPLAY_SLOT_TAKEN_AUTO,
+   "Recording to slot %d; the Auto slot has a replay."
    )
 MSG_HASH(
    MSG_TAKING_SCREENSHOT,
@@ -35312,6 +35512,18 @@ MSG_HASH(
 MSG_HASH(
    MSG_PRESS_AGAIN_TO_RESET,
    "Press again to reset..."
+   )
+MSG_HASH(
+   MSG_PRESS_AGAIN_TO_UPLOAD_ALL,
+   "Press again to upload every local file the server lost..."
+   )
+MSG_HASH(
+   MSG_PRESS_AGAIN_TO_DELETE_MISSING,
+   "Press again to delete the kept files from the server..."
+   )
+MSG_HASH(
+   MSG_PRESS_AGAIN_TO_USE_SAVE,
+   "Press again to use this save..."
    )
 MSG_HASH(
    MSG_FIRST_RUN_DOWNLOAD_PROMPT,
@@ -36212,6 +36424,30 @@ MSG_HASH(
 MSG_HASH(
    MSG_COMPRESSION_CODEC_ZSTD,
    "Zstandard"
+   )
+MSG_HASH(
+   MSG_SAVE_BACKUP_RETENTION_ALL,
+   "Keep Everything"
+   )
+MSG_HASH(
+   MSG_SAVE_BACKUP_RETENTION_NEWEST,
+   "Keep Newest"
+   )
+MSG_HASH(
+   MSG_SAVE_BACKUP_RETENTION_THIN,
+   "Thin Over Time"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_FILE_COMPRESSION_OFF,
+   "Off"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_FILE_COMPRESSION_STANDARD,
+   "Standard"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_FILE_COMPRESSION_CORE,
+   "Core-specific"
    )
 MSG_HASH(
    MSG_RESAMPLER_QUALITY_HIGHER,

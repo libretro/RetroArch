@@ -60,7 +60,7 @@ INSTANCE_OBJS   := runahead_copy_instance_test.o $(filter-out runahead_copy_test
 # loaded
 ELF_CORES := unique_core.so plain_core.so
 
-all: $(TARGET) $(CHECK_TARGET) $(INSTANCE_TARGET) runahead_tmpdir_test runahead_tmpdir_switch2_test $(ELF_CORES)
+all: $(TARGET) $(CHECK_TARGET) $(INSTANCE_TARGET) runahead_tmpdir_test runahead_tmpdir_switch2_test runahead_secondary_env_test $(ELF_CORES)
 
 # GNU ld and lld both keep the binding
 unique_core.so: elf_core.c
@@ -88,6 +88,22 @@ runahead_tmpdir_test: runahead_tmpdir_test.c runahead_tmpdir_fragment.c
 runahead_tmpdir_switch2_test: runahead_tmpdir_test.c runahead_tmpdir_fragment.c
 	$(CC) $(CFLAGS) $(flags) -D__SWITCH2__ -o $@ runahead_tmpdir_test.c $(LDFLAGS)
 
+# The second instance's environment hook, against the real save_items.c
+runahead_secondary_env_fragment.c: $(CORE_DIR)/runahead.c
+	sed -n '/===== BEGIN runahead secondary environment hook =====/,/===== END runahead secondary environment hook =====/p' $< > $@
+SAVE_ITEMS_SOURCES := \
+	$(CORE_DIR)/save_items.c \
+	$(LIBRETRO_COMM_DIR)/file/file_path.c \
+	$(LIBRETRO_COMM_DIR)/lists/string_list.c \
+	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
+	$(LIBRETRO_COMM_DIR)/compat/compat_posix_string.c \
+	$(LIBRETRO_COMM_DIR)/encodings/encoding_crc32.c \
+	$(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
+	$(LIBRETRO_COMM_DIR)/features/features_cpu.c \
+	$(LIBRETRO_COMM_DIR)/time/rtime.c
+runahead_secondary_env_test: runahead_secondary_env_test.c runahead_secondary_env_fragment.c $(SAVE_ITEMS_SOURCES) $(CORE_DIR)/save_items.h
+	$(CC) $(INCDIRS) $(CFLAGS) $(flags) -o $@ runahead_secondary_env_test.c $(SAVE_ITEMS_SOURCES) $(LDFLAGS)
+
 preempt_slab_fragment.c: $(CORE_DIR)/runahead.c
 	sed -n '/===== BEGIN preempt slab =====/,/===== END preempt slab =====/p' $< > $@
 
@@ -111,16 +127,17 @@ $(CHECK_TARGET): $(CHECK_OBJS)
 $(INSTANCE_TARGET): $(INSTANCE_OBJS)
 	$(CC) -o$@ $(INSTANCE_OBJS) $(LDFLAGS)
 
-check: $(TARGET) $(CHECK_TARGET) $(INSTANCE_TARGET) runahead_tmpdir_test runahead_tmpdir_switch2_test $(ELF_CORES)
+check: $(TARGET) $(CHECK_TARGET) $(INSTANCE_TARGET) runahead_tmpdir_test runahead_tmpdir_switch2_test runahead_secondary_env_test $(ELF_CORES)
 	./$(TARGET)
 	./$(CHECK_TARGET)
 	./$(INSTANCE_TARGET)
 	./runahead_tmpdir_test
 	./runahead_tmpdir_switch2_test
+	./runahead_secondary_env_test
 
 clean:
 	rm -rf $(SAMPLE_OBJDIR)
-	rm -f $(OBJS) runahead_copy_check_test.o runahead_copy_instance_test.o runahead_copy_fragment.c preempt_mask_fragment.c dense_cache_fragment.c preempt_slab_fragment.c input_list_fragment.c runahead_tmpdir_fragment.c
-	rm -f $(TARGET) $(CHECK_TARGET) $(INSTANCE_TARGET) runahead_tmpdir_test runahead_tmpdir_switch2_test $(ELF_CORES)
+	rm -f $(OBJS) runahead_copy_check_test.o runahead_copy_instance_test.o runahead_copy_fragment.c preempt_mask_fragment.c dense_cache_fragment.c preempt_slab_fragment.c input_list_fragment.c runahead_tmpdir_fragment.c runahead_secondary_env_fragment.c
+	rm -f $(TARGET) $(CHECK_TARGET) $(INSTANCE_TARGET) runahead_tmpdir_test runahead_tmpdir_switch2_test runahead_secondary_env_test $(ELF_CORES)
 
 .PHONY: clean all check

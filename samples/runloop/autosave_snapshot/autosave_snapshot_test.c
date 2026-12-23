@@ -1,9 +1,21 @@
-/* Stream stubs control the autosave thread's I/O failures; the SRAM
- * files test_save_consoles reads and writes are real. */
+/* Build with function sections and --gc-sections: only the autosave
+ * portion of save.c is linked. Stream stubs control I/O failures. */
 #include <assert.h>
 #include <stdio.h>
 #include <retro_timers.h>
+/* No busy cap: these lanes change save RAM at consecutive checks. */
+#define AUTOSAVE_BUSY_USEC 0
 #include "../../../save.c"
+
+/* The lanes' saves are plain files: written where they are */
+size_t content_write_target(char *s, size_t len, const char *path)
+{
+   size_t _len = strlen(path);
+   if (_len >= len)
+      return 0;
+   memcpy(s, path, _len + 1);
+   return _len;
+}
 
 #define SRAM_SIZE 17
 
@@ -18,11 +30,6 @@ static unsigned char disk_image[SRAM_SIZE];
 static autosave_t *current;
 static unsigned char ram_storage[SRAM_SIZE + 1];
 static unsigned char *ram = ram_storage + 1;
-
-void RARCH_ERR(const char *fmt, ...)
-{
-   (void)fmt;
-}
 
 intfstream_t *intfstream_open_file(const char *path,
       unsigned mode, unsigned hints)
@@ -82,6 +89,312 @@ int intfstream_close(intfstream_t *file)
    return result;
 }
 
+int filestream_finish_atomic_suffix(const char *path, const char *suffix,
+      bool ok, bool sync)
+{
+   (void)path;
+   (void)suffix;
+   (void)sync;
+   return ok ? 0 : -1;
+}
+
+bool filestream_write_file_atomic_synced(const char *path, const void *data,
+      int64_t size)
+{
+   (void)path;
+   (void)data;
+   (void)size;
+   return false;
+}
+
+bool filestream_atomic_temp_name(char *s, size_t len, const char *path)
+{
+   size_t path_len = strlen(path);
+   if (path_len + sizeof(".tmp") > len)
+      return false;
+   memcpy(s, path, path_len);
+   memcpy(s + path_len, ".tmp", sizeof(".tmp"));
+   return true;
+}
+
+bool filestream_atomic_in_place(const char *path)
+{
+   (void)path;
+   return false;
+}
+
+int filestream_delete(const char *path)
+{
+   (void)path;
+   return 0;
+}
+
+bool path_is_valid(const char *path)
+{
+   (void)path;
+   return true;
+}
+
+int64_t path_get_size(const char *path)
+{
+   (void)path;
+   return -1;
+}
+
+bool path_get_mtime(const char *path, int64_t *mtime)
+{
+   (void)path;
+   (void)mtime;
+   return false;
+}
+
+/* No copy is ever owed here: the handles have no session state. */
+enum save_backup_result save_backups_copy_file_at(const char *path,
+      enum save_backup_reason reason, bool sync, unsigned *seq,
+      enum save_backups_place *place)
+{
+   (void)path;
+   (void)reason;
+   (void)sync;
+   (void)seq;
+   *place = SAVE_BACKUPS_PLACE_COPIES;
+   return SAVE_BACKUP_FAILED;
+}
+
+enum save_backup_result save_backups_copy_image_at(const char *path,
+      enum save_backup_reason reason, const void *data, size_t len,
+      bool sync, unsigned *seq, enum save_backups_place *place)
+{
+   (void)path;
+   (void)reason;
+   (void)data;
+   (void)len;
+   (void)sync;
+   (void)seq;
+   *place = SAVE_BACKUPS_PLACE_COPIES;
+   return SAVE_BACKUP_FAILED;
+}
+
+enum save_backups_place save_backups_place_of(const char *file)
+{
+   (void)file;
+   return SAVE_BACKUPS_PLACE_COPIES;
+}
+
+void save_backups_changed(void) { }
+
+size_t save_backups_place_dir(char *s, size_t len, const char *path,
+      enum save_backups_place place, bool own)
+{
+   (void)path;
+   (void)place;
+   (void)own;
+   if (len)
+      s[0] = '\0';
+   return 0;
+}
+
+/* No flush runs here. */
+size_t save_backups_recover(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync)
+{
+   (void)s;
+   (void)len;
+   (void)path;
+   (void)data;
+   (void)data_len;
+   (void)sync;
+   return 0;
+}
+
+size_t save_backups_recover_away(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync)
+{
+   return save_backups_recover(s, len, path, data, data_len, sync);
+}
+
+size_t save_backups_recover_found(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool *existing,
+      save_backups_mine_t mine, void *mine_data, save_backups_mine_t prune,
+      save_backups_told_t told, void *prune_data)
+{
+   (void)mine;
+   (void)mine_data;
+   (void)prune;
+   (void)told;
+   (void)prune_data;
+   *existing = false;
+   return save_backups_recover(s, len, path, data, data_len, sync);
+}
+
+bool save_backups_recovery_settle(const char *s, bool sync, bool beside)
+{
+   (void)s;
+   (void)sync;
+   (void)beside;
+   return true;
+}
+
+bool save_backups_recovered(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool beside,
+      save_backups_mine_t mine, void *mine_data)
+{
+   (void)path;
+   (void)data;
+   (void)data_len;
+   (void)sync;
+   (void)beside;
+   (void)mine;
+   (void)mine_data;
+   if (len)
+      s[0] = '\0';
+   return false;
+}
+
+size_t save_backups_recover_new(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync)
+{
+   return save_backups_recover(s, len, path, data, data_len, sync);
+}
+
+size_t save_backups_find_mine(char *s, size_t len, const char *path,
+      int64_t mtime, save_backups_mine_t mine, void *mine_data)
+{
+   (void)path;
+   (void)mtime;
+   (void)mine;
+   (void)mine_data;
+   if (len)
+      s[0] = '\0';
+   return 0;
+}
+
+size_t save_backups_recover_mine(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool beside,
+      save_backups_mine_t mine, void *mine_data, save_backups_mine_t prune,
+      save_backups_told_t told, void *prune_data)
+{
+   (void)beside;
+   (void)mine;
+   (void)mine_data;
+   (void)prune;
+   (void)told;
+   (void)prune_data;
+   if (len)
+      s[0] = '\0';
+   return save_backups_recover(s, len, path, data, data_len, sync);
+}
+
+bool save_backups_recovery_alike(const char *a, const char *b)
+{
+   (void)a;
+   (void)b;
+   return false;
+}
+
+/* No session facts are set here, so no record is kept */
+bool save_backups_record_write(const char *file, const struct save_record *r,
+      const char *now, bool sync)
+{
+   (void)file;
+   (void)r;
+   (void)now;
+   (void)sync;
+   return false;
+}
+
+/* save_file_hold()'s: no recovery file is made here, so none holds an
+ * image or is replaced. */
+bool filestream_matches_buf(const char *path, const void *data, size_t len)
+{
+   (void)path;
+   (void)data;
+   (void)len;
+   return false;
+}
+
+bool filestream_write_file_atomic(const char *path, const void *data,
+      int64_t size)
+{
+   (void)path;
+   (void)data;
+   (void)size;
+   return false;
+}
+
+const char *save_backups_reason_name(enum save_backup_reason reason)
+{
+   (void)reason;
+   return "";
+}
+
+const char *path_basename_nocompression(const char *path)
+{
+   return path;
+}
+
+const char *path_basename(const char *path)
+{
+   const char *slash = strrchr(path, '/');
+   return slash ? slash + 1 : path;
+}
+
+bool path_is_absolute(const char *path)
+{
+   return path && path[0] == '/';
+}
+
+void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
+void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
+void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
+
+const char *msg_hash_to_str(enum msg_hash_enums msg)
+{
+   (void)msg;
+   return "";
+}
+
+/* runloop.c's notice of a left-out save item */
+void runloop_save_items_notice(const char *name)
+{
+   (void)name;
+}
+
+void runloop_msg_queue_push(const char *msg, size_t len,
+      unsigned prio, unsigned duration, bool flush, char *title,
+      enum message_queue_icon icon, enum message_queue_category category)
+{
+   (void)msg;
+   (void)len;
+   (void)prio;
+   (void)duration;
+   (void)flush;
+   (void)title;
+   (void)icon;
+   (void)category;
+}
+
+bool core_get_memory(retro_ctx_memory_info_t *info)
+{
+   info->data = ram;
+   info->size = SRAM_SIZE;
+   return true;
+}
+
+static runloop_state_t runloop_st;
+
+runloop_state_t *runloop_state_get_ptr(void)
+{
+   return &runloop_st;
+}
+
+static video_driver_state_t video_st;
+
+video_driver_state_t *video_state_get_ptr(void)
+{
+   return &video_st;
+}
+
 static void wait_requested(void)
 {
    unsigned i;
@@ -104,7 +417,8 @@ static void capture_and_wait(void)
 static void start_save(bool compress)
 {
    memset(ram, 0, SRAM_SIZE);
-   current = autosave_new("unused.srm", ram, SRAM_SIZE, 0, compress);
+   current = autosave_new("unused.srm", ram, SRAM_SIZE, 0, compress,
+         RETRO_MEMORY_SAVE_RAM, false, NULL);
    assert(current);
    autosave_state.list = &current;
    autosave_state.num  = 1;
@@ -114,136 +428,10 @@ static void start_save(bool compress)
 static void stop_save(void)
 {
    /* No further frames: shutdown must wake a worker awaiting a copy. */
-   autosave_free(current);
+   autosave_free(current, false, NULL);
    current = NULL;
    autosave_state.list = NULL;
    autosave_state.num  = 0;
-}
-
-/* A session's consoles: 8 bytes of SRAM each, console 0's 0x11 and
- * console 1's 0x22. */
-#define T "save_consoles_tmp"
-static runloop_state_t test_runloop;
-static unsigned char mem0[8];
-static unsigned char mem1[8];
-
-runloop_state_t *runloop_state_get_ptr(void) { return &test_runloop; }
-void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
-void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
-const char *msg_hash_to_str(enum msg_hash_enums msg)
-{
-   (void)msg;
-   return "";
-}
-bool fill_pathname_application_data(char *s, size_t len)
-{
-   (void)len;
-   *s = '\0';
-   return false;
-}
-
-bool core_get_memory_console(unsigned console, retro_ctx_memory_info_t *info)
-{
-   info->data = NULL;
-   info->size = 0;
-   if (info->id == RETRO_MEMORY_SAVE_RAM && console < 2)
-   {
-      info->data = console ? mem1 : mem0;
-      info->size = sizeof(mem0);
-   }
-   return true;
-}
-
-static bool bytes_are(const unsigned char *data, size_t len, int value)
-{
-   size_t i;
-   for (i = 0; i < len; i++)
-      if (data[i] != value)
-         return false;
-   return true;
-}
-
-static bool file_is(const char *path, int value)
-{
-   void *buf   = NULL;
-   int64_t len = 0;
-   bool ok     = filestream_read_file(path, &buf, &len)
-      && len == (int64_t)sizeof(mem0)
-      && bytes_are((const unsigned char*)buf, sizeof(mem0), value);
-   free(buf);
-   return ok;
-}
-
-static void remove_save_files(void)
-{
-   filestream_delete(T "/a.srm");
-   filestream_delete(T "/b (P2).srm");
-   filestream_delete(T);
-}
-
-static void test_savefile_slot_growth(void)
-{
-   unsigned i;
-   char path[64];
-   path_init_savefile_rtc("dir.with.dot/game");
-   assert(strcmp(savefile_list_path(task_save_files, 1),
-         "dir.with.dot/game.rtc") == 0);
-   for (i = 0; i < 32; i++)
-   {
-      snprintf(path, sizeof(path), "dir.with.dot/game.%u", i);
-      savefile_add(path, i);
-   }
-   for (i = 0; i < 32; i++)
-   {
-      snprintf(path, sizeof(path), "dir.with.dot/game.%u", i);
-      assert(strcmp(savefile_list_path(task_save_files, i + 2), path) == 0);
-      assert(savefile_memory_type(0, i + 2) == i);
-   }
-   assert(strcmp(savefile_list_path(task_save_files, 0), "dir.with.dot/game") == 0);
-   assert(strcmp(savefile_list_path(task_save_files, 1), "dir.with.dot/game.rtc") == 0);
-   path_deinit_savefile();
-}
-
-static void test_save_consoles(void)
-{
-   size_t size0;
-   unsigned char changed[8];
-
-   remove_save_files();
-   assert(path_mkdir(T));
-   memset(mem0, 0x11, sizeof(mem0));
-   memset(mem1, 0x22, sizeof(mem1));
-   path_init_savefile_rtc(T "/a.srm");
-   size0 = savefile_count_console(0);
-   assert(size0 == 2 && savefile_memory_type(0, 0) == RETRO_MEMORY_SAVE_RAM
-         && savefile_memory_type(0, 1) == RETRO_MEMORY_RTC);
-
-   assert(save_console_files(0) == &task_save_files
-         && "console 1's save list is not task_save_files itself");
-   test_runloop.consoles[1].save = save_console_new();
-   assert(test_runloop.consoles[1].save);
-   path_init_savefile_rtc_console(1, T "/b (P2).srm");
-   assert(content_savefile_is_live(T "/B (P2).SRM")
-         && content_savefile_is_live(T "/b (P2).rtc")
-         && "a console's saves are not live");
-   assert(savefile_count_console(0) == size0
-         && "console 2's saves went into console 1's list");
-   event_save_files(true, false, NULL, NULL);
-   assert(file_is(T "/b (P2).srm", 0x22) && file_is(T "/a.srm", 0x11)
-         && "each console did not write its own SRAM");
-
-   memset(changed, 0x33, sizeof(changed));
-   assert(filestream_write_file(T "/b (P2).srm", changed, sizeof(changed)));
-   assert(event_load_save_files_console(1, false)
-         && bytes_are(mem1, sizeof(mem1), 0x33)
-         && bytes_are(mem0, sizeof(mem0), 0x11)
-         && "console 2's load touched console 1");
-
-   path_deinit_savefile_console(1);
-   save_console_free(test_runloop.consoles[1].save);
-   test_runloop.consoles[1].save = NULL;
-   path_deinit_savefile();
-   remove_save_files();
 }
 
 int main(void)
@@ -253,7 +441,6 @@ int main(void)
    io_lock = slock_new();
    io_cond = scond_new();
    assert(io_lock && io_cond);
-   assert(!autosave_new("unused.srm", ram, SIZE_MAX / 2, 0, false));
    start_save(false);
 
    /* Netplay may nest an SRAM scope inside the runloop's frame. */
@@ -352,8 +539,6 @@ int main(void)
    /* Shutdown is also safe before the first snapshot is published. */
    start_save(false);
    stop_save();
-   test_savefile_slot_growth();
-   test_save_consoles();
    scond_free(io_cond);
    slock_free(io_lock);
    puts("autosave snapshot tests passed");

@@ -206,6 +206,8 @@ settings_t *config_get_ptr(void)
 static bool invalid_content_pushed = false;
 /* How often a refused scan or chain said why. */
 static unsigned busy_pushed = 0;
+/* While set, the folder walks fail part-way. */
+static bool dir_walk_fail;
 /* Set when a message equal to push_watch is pushed. */
 static const char *push_watch;
 static bool        push_seen;
@@ -355,11 +357,12 @@ static retro_atomic_int_t smb_stat_count;
 static char              *smb_stat_log;
 static const char *const *smb_stat_valid;
 
-int retro_vfs_stat_smb(const char *path, int64_t *size)
+int retro_vfs_stat_smb(const char *path, int64_t *size, int64_t *mtime)
 {
    const char *const *v;
    size_t n = strlen(path);
 
+   (void)mtime;
    if (size)
       *size = 0;
    retro_atomic_fetch_add_int(&smb_stat_count, 1);
@@ -4180,8 +4183,8 @@ static void use_db(const char *db_dir)
          sizeof(config_get_ptr()->paths.path_content_database));
 }
 
-/* A scan with no database to look in, or a DAT it cannot load, says
- * it failed. */
+/* A scan with no database to look in, a DAT it cannot load, or a
+ * folder it cannot read to the end, says it failed. */
 static void failed_lane(const char *root, const char *pl_dir,
       const char *db_dir, uint32_t crc_a, uint32_t sz_a)
 {
@@ -4242,6 +4245,17 @@ static void failed_lane(const char *root, const char *pl_dir,
          manual_content_scan_get_dat_file_path_size());
    run_scan(dir);
    check_result("a DAT that does not load fails the scan", 0, 0, 0, 0, true);
+
+   manual_content_scan_set_menu_scan_use_db(
+         MANUAL_CONTENT_SCAN_USE_DB_STRICT);
+   dir_walk_fail          = true;
+   invalid_content_pushed = false;
+   run_scan(dir);
+   dir_walk_fail          = false;
+   check_result("a folder read only part-way fails the scan", 0, 0, 0, 0,
+         true);
+   check(invalid_content_pushed, "and is told",
+         invalid_content_pushed ? "told" : "not told");
 
    manual_content_scan_get_dat_file_path_ptr()[0] = '\0';
    manual_content_scan_set_menu_scan_use_db(
@@ -12288,13 +12302,13 @@ dir_list_iter_t *__wrap_scan_paths_walk(const char *dir, const char *ext,
 }
 
 /* Linked with --wrap: the playlist folder walk fails as out of
- * memory does. */
+ * memory does, and any while dir_walk_fail is set. */
 int __real_dir_list_iter_step(dir_list_iter_t *iter,
       bool (*within_budget)(void *ud), void *ud);
 int __wrap_dir_list_iter_step(dir_list_iter_t *iter,
       bool (*within_budget)(void *ud), void *ud)
 {
-   if (iter && iter == lpl_fail_iter)
+   if ((iter && iter == lpl_fail_iter) || dir_walk_fail)
       return -1;
    return __real_dir_list_iter_step(iter, within_budget, ud);
 }

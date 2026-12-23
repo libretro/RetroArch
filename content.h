@@ -40,6 +40,25 @@ typedef struct content_ctx_info
    int argc;                       /* Argument count. */
 } content_ctx_info_t;
 
+#define CONTENT_LEND_MAX  (64 * 1024 * 1024)
+#define CONTENT_LEND_STEP (1024 * 1024)
+
+struct content_lend;
+
+/* Main thread, during the load: the CRC of the load's playlist entry
+ * or companion-UI entry when it is a real value */
+bool task_content_load_crc32(uint32_t *crc);
+/* Main thread, after content_init(): the loaded content's buffer lent
+ * for one CRC; NULL when not one file, over CONTENT_LEND_MAX,
+ * soft-patched, or fullpath. Handed to exactly one task. */
+struct content_lend *content_lend_take(void);
+size_t content_lend_size(const struct content_lend *lend);
+/* The borrower's thread: up to @step more bytes (0: the rest); true
+ * with *crc once all are done */
+bool content_lend_crc(struct content_lend *lend, uint32_t *crc, size_t step);
+/* Each share's holder, once: the last one frees the bytes */
+void content_lend_return(struct content_lend *lend);
+
 /* Load a state from memory. */
 bool content_load_state_from_ram(void);
 
@@ -48,11 +67,21 @@ bool content_save_state_to_ram(void);
 
 /* Finishes a save written to filestream_atomic_temp_name(@path): moved
  * over @path if @ok, deleted otherwise. A temporary file that could not
- * be moved is kept only when it holds the one complete copy left. */
-bool content_finish_tmp(const char *path, bool ok);
+ * be moved is kept only when it holds the one complete copy left.
+ * @sync waits for the disk first (filestream_finish_atomic_synced). */
+bool content_finish_tmp(const char *path, bool ok, bool sync);
 
-/* Save a ram state from memory to disk. */
-bool content_ram_state_to_file(const char *path);
+/* The file a write of @path replaces, into @s: a symbolic link's
+ * target, so the link stays. @path as given when it can't be
+ * resolved or is a URL ("smb://"). 0 when @path does not fit. */
+size_t content_write_target(char *s, size_t len, const char *path);
+
+/* Save a ram state from memory to disk; @sync, as at a close. */
+bool content_ram_state_to_file(const char *path, bool sync);
+
+/* At a close, the ram state @path could not be given goes to a recovery
+ * file, and the user is told. */
+void content_ram_state_recover(const char *path);
 
 /* Load a state from disk to memory. */
 bool content_load_state(const char* path, bool load_to_backup_buffer, bool autoload);
@@ -77,6 +106,14 @@ bool content_save_state_automatic(retro_time_t now_us);
 /* Save an automatic savestate to disk. */
 bool content_auto_save_state(const char *path);
 
+/* Copies the held names of the not-loaded @path (a ".state.auto") into
+ * its backups on a task, one path at a time. Main thread. */
+void content_auto_state_keep(const char *path);
+
+/* At a content load: held names of @path an earlier session left go to
+ * content_auto_state_keep(). Main thread. */
+void content_auto_state_sweep(const char *path);
+
 /* Check a ram state write to disk. */
 bool content_ram_state_pending(void);
 
@@ -98,9 +135,31 @@ const void *content_rewind_state_core(const void *state, size_t len,
 /* Deserializes the current state. */
 bool content_deserialize_state(const void* serialized_data, size_t serialized_size);
 
+/* Before the first state a replay loads: the save files are written and
+ * owe their state-load copies, as for a user's load, and nothing is put
+ * back after it, so the replay plays as recorded. */
+void content_flush_saves_before_replay_load(void);
+
 /* True while a save state task is in progress, i.e. while
  * content_wait_for_save_state_task() would block. */
 bool content_save_state_in_progress(void* data);
+
+/* At the content load, the temps of @state_path's states and their
+ * thumbnails last changed before @before, while their state is there;
+ * none while a state task runs. */
+void content_sweep_state_temps(const char *state_path, int64_t before);
+
+/* Changes as the main thread writes a save or state file or hands one
+ * to the autosave worker, not at the worker's own periodic writes, so a
+ * check made across a gap can tell one may have been written meanwhile.
+ * Main thread only. */
+unsigned content_save_writes(void);
+void content_save_written(void);
+
+/* Changes as each state file cloud sync downloads lands. Main thread
+ * only. */
+unsigned content_state_fetches(void);
+void content_state_fetched(void);
 
 /* Waits for any in-progress save state tasks to finish */
 void content_wait_for_save_state_task(void);
@@ -143,6 +202,10 @@ void content_reset_savestate_backups(void);
 bool content_undo_load_buf_is_empty(void);
 bool content_undo_save_buf_is_empty(void);
 bool content_undo_save_disabled(void);
+
+/* True while a backup read or an undo that frees or replaces the
+ * save undo buffer is pending: Undo Save is refused until it is through. */
+bool content_undo_save_buf_in_use(void);
 
 /* Check whether a subsystem load is pending. */
 bool content_is_subsystem_pending_load(void);

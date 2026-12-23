@@ -21,7 +21,7 @@ S_UINT_EX_H(autosave_interval, AUTOSAVE_INTERVAL,
       "autosave_interval",
       DEFAULT_AUTOSAVE_INTERVAL, SD_FLAG_CMD_APPLY_AUTO, (SDESC_FLG_HAS_RANGE | SDESC_FLG_ENFORCE_MIN), CMD_EVENT_AUTOSAVE_INIT, 0, 0, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_autosave_interval, NULL, NULL, NULL, NULL, 0,
       "Save File: SaveRAM Autosave Interval",
-      "Automatically save the non-volatile SaveRAM at a regular interval (in seconds).")
+      "Automatically save the non-volatile SaveRAM at a regular interval (in seconds). At 10 seconds or less, a save made in the game is also written a few seconds after the game finishes it. Changes are also saved when the menu opens, on pause and at close. On local folders each save goes to a temporary file first, so it is never left half-written.")
 #endif
 /* Descriptor and configuration rows are #ifdef HAVE_THREADS; the string
  * tables always carry this row via the strings pass. */
@@ -100,11 +100,11 @@ S_BOOL(content_runtime_log_aggregate, CONTENT_RUNTIME_LOG_AGGREGATE,
 /* Descriptor and configuration rows are #if defined(HAVE_COMPRESSION); the string
  * tables always carry this row via the strings pass. */
 #if defined(HAVE_COMPRESSION) || defined(SETTINGS_DEF_STRINGS_PASS)
-S_BOOL(save_file_compression, SAVE_FILE_COMPRESSION,
+S_UINT_EX(save_file_compression, SAVE_FILE_COMPRESSION,
       "save_file_compression",
-      DEFAULT_SAVE_FILE_COMPRESSION, SD_FLAG_ADVANCED, 0, 0,
+      DEFAULT_SAVE_FILE_COMPRESSION, SD_FLAG_ADVANCED | SD_FLAG_CMD_APPLY_AUTO, SDESC_RANGE_MINMAX, CMD_EVENT_SAVE_FILE_COMPRESSION_APPLY, 0, SAVE_FILE_COMPRESSION_LAST-1, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_save_file_compression, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
       "Save File: Compression",
-      "Write non-volatile SaveRAM files in an archived format. Dramatically reduces file size at the expense of (negligibly) increased saving/loading times.\nOnly applies to cores that enable saving via the standard libretro SaveRAM interface.")
+      "Write save files in an archived format, with the Compression Codec. Dramatically reduces file size at the expense of (negligibly) increased saving/loading times.\nCore-specific: a core that encodes its own saves keeps its own format; the rest are compressed as with Standard.")
 #endif
 /* Descriptor and configuration rows are #if defined(HAVE_COMPRESSION); the string
  * tables always carry this row via the strings pass. */
@@ -125,3 +125,18 @@ S_UINT_EX(save_compression_codec, SAVE_COMPRESSION_CODEC,
       "Compression Codec",
       "The codec every compressed file is written with, including save files, save states, playlists, core backups and the core info cache. Zstandard loads several times faster than Deflate and saves somewhat faster, for files somewhat larger. Files written with either codec are read back; only new files change.")
 #endif
+S_UINT_EX(save_backup_retention, SAVE_BACKUP_RETENTION,
+      "save_backup_retention",
+      DEFAULT_SAVE_BACKUP_RETENTION, SD_FLAG_CMD_APPLY_AUTO, SDESC_RANGE_MINMAX, CMD_EVENT_SAVE_BACKUP_RETENTION_APPLY, 0, 2, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_save_backup_retention, NULL, NULL, setting_uint_action_left_with_refresh, setting_uint_action_right_with_refresh, ST_UI_TYPE_UINT_COMBOBOX,
+      "Save Backup Retention",
+      "How backups of each save, and the recovery files it makes this session, are kept: every one, only the newest, or fewer as they age (the first and last of each 30 seconds for the last hour, one per hour for a day, one per day for 30 days, then one per week). A save's newest recovery file is kept while it is newer than the save.")
+S_UINT_EX(save_backup_retention_keep, SAVE_BACKUP_RETENTION_KEEP,
+      "save_backup_retention_keep",
+      DEFAULT_SAVE_BACKUP_RETENTION_KEEP, SD_FLAG_CMD_APPLY_AUTO, SDESC_RANGE_MINMAX, CMD_EVENT_SAVE_BACKUP_RETENTION_APPLY, 1, 1000, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      "Save Backups to Keep",
+      "With Keep Newest, how many backups each save keeps, and how many of the recovery files it made this session.")
+S_UINT_EX(save_backup_retention_max_age, SAVE_BACKUP_RETENTION_MAX_AGE,
+      "save_backup_retention_max_age",
+      DEFAULT_SAVE_BACKUP_RETENTION_MAX_AGE, SD_FLAG_CMD_APPLY_AUTO, SDESC_RANGE_MINMAX, CMD_EVENT_SAVE_BACKUP_RETENTION_APPLY, 0, 3650, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      "Save Backup Maximum Age",
+      "With Thin Over Time, backups older than this many days are deleted, as are recovery files a save made this session. 0 keeps them forever.")

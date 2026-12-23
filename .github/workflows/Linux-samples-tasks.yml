@@ -23,6 +23,7 @@ on:
       - 'samples/tasks/bsv_replay_init/**'
       - 'samples/tasks/bsv_statestream/**'
       - 'samples/tasks/cloudsync/**'
+      - 'samples/tasks/content_lend/**'
       - 'samples/tasks/content_prefetch/**'
       - 'samples/tasks/core_backup/**'
       - 'samples/tasks/core_install_check/**'
@@ -78,6 +79,7 @@ on:
       - 'samples/tasks/bsv_replay_init/**'
       - 'samples/tasks/bsv_statestream/**'
       - 'samples/tasks/cloudsync/**'
+      - 'samples/tasks/content_lend/**'
       - 'samples/tasks/content_prefetch/**'
       - 'samples/tasks/core_backup/**'
       - 'samples/tasks/core_install_check/**'
@@ -384,6 +386,23 @@ jobs:
           TSAN_OPTIONS=halt_on_error=1 ./cloudsync_commit_test
           make clean CC=x86_64-w64-mingw32-gcc LDFLAGS=-static && make -j$(nproc) cloudsync_commit_test CC=x86_64-w64-mingw32-gcc LDFLAGS=-static
           WINEDEBUG=-all wine ./cloudsync_commit_test.exe
+          # as built without threads, where a backup's copy runs inline
+          make clean NOTHREADS=1 SANITIZER=address,undefined && make -j$(nproc) cloudsync_commit_test NOTHREADS=1 SANITIZER=address,undefined
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 ./cloudsync_commit_test
+          make clean
+
+      - name: Check what cloud sync deletes on the server
+        shell: bash
+        working-directory: samples/tasks/cloudsync
+        run: |
+          set -eu
+          . "$GITHUB_WORKSPACE/.github/workflows/scripts/wine-server.sh"
+          make clean SANITIZER=address,undefined && make -j$(nproc) cloudsync_roots_test SANITIZER=address,undefined
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 ./cloudsync_roots_test
+          make clean SANITIZER=thread && make -j$(nproc) cloudsync_roots_test SANITIZER=thread
+          TSAN_OPTIONS=halt_on_error=1 ./cloudsync_roots_test
+          make clean CC=x86_64-w64-mingw32-gcc LDFLAGS=-static && make -j$(nproc) cloudsync_roots_test CC=x86_64-w64-mingw32-gcc LDFLAGS=-static
+          WINEDEBUG=-all wine ./cloudsync_roots_test.exe
           make clean
 
       - name: Build and run cloudsync_async_test (ASan + UBSan, TSan)
@@ -1259,6 +1278,28 @@ jobs:
              RUNNER="timeout 600 wine" check
           make clean
 
+      - name: Build and run content_lend_test (ASan + UBSan, TSan, mingw-w64)
+        shell: bash
+        working-directory: samples/tasks/content_lend
+        run: |
+          set -eu
+          # A loaded file that the content CRC and the achievements
+          # hasher both read, in a build without run-ahead: freed once,
+          # after the later of the two.
+          make clean && UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+             make -j$(nproc) SANITIZER=address,undefined \
+             RUNNER="timeout 600" check
+          make clean && UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+             make -j$(nproc) SANITIZER=address,undefined THREADS=0 \
+             RUNNER="timeout 600" check
+          make clean && TSAN_OPTIONS=halt_on_error=1 \
+             make -j$(nproc) SANITIZER=thread RUNNER="timeout 600" check
+          make clean
+          . "$GITHUB_WORKSPACE/.github/workflows/scripts/wine-server.sh"
+          make -j$(nproc) CC=x86_64-w64-mingw32-gcc \
+             RUNNER="timeout 600 wine" check
+          make clean
+
       - name: Build and run image_decode_slice_test (ASan + UBSan)
         shell: bash
         working-directory: samples/tasks/image_decode_slice
@@ -2107,6 +2148,10 @@ jobs:
           # configuration that cannot occur.  What it asks TSan is
           # whether a loop that newly carries a deadline across
           # iterations kept any of it shared.
+          #
+          # A content load sweeps a state's leftover temporaries, those
+          # older than the session, while the state is there and no
+          # state task writes.
           make clean && make -j$(nproc) all
           test -x save_state_io_test
           timeout 300 ./save_state_io_test
@@ -2146,9 +2191,8 @@ jobs:
         run: |
           set -eu
           # save.c compiled whole: the autosave thread's SRAM snapshots
-          # against stub streams that stall and fail, then a session's
-          # consoles each writing and loading their own SRAM file
-          # (" (P2)") on disk.
+          # against stub streams that stall and fail. The menu harness
+          # workflow runs the tests beside it, on real files.
           make clean && make -j$(nproc) all
           test -x autosave_snapshot_test
           timeout 120 ./autosave_snapshot_test

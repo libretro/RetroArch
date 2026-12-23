@@ -365,6 +365,24 @@ static void mode_startup_content(void)
    CHECK(!warning_up(), "the startup warning stayed after its answer");
 }
 
+#ifdef HAVE_CLOUDSYNC
+/* The command line's content once the startup cloud sync ended: a staged
+ * load from the dummy core, the command line parsed in it */
+static void staged_cli(int argc, char **argv)
+{
+   content_ctx_info_t info;
+   frontend_ctx_driver_t *frontend = frontend_state_get_ptr()->current_frontend_ctx;
+   info.argc        = argc;
+   info.argv        = argv;
+   info.args        = NULL;
+   info.environ_get = frontend ? frontend->environment_get : NULL;
+   /* As the startup's own parse leaves it */
+   path_set(RARCH_PATH_CORE, bad_core);
+   CHECK(task_push_load_content_from_cli_staged(&info),
+         "the staged command line was not started");
+}
+#endif
+
 /* Load Core's state: the core named and described, waiting for content,
  * where a startup with --load-menu-on-error lands for a core that needs
  * content (without it, that startup fails) */
@@ -3430,6 +3448,8 @@ int main(int argc, char *argv[])
    bool outside         = cached_startup
                        || string_is_equal(mode, "startup-outside");
    bool verbatim_dot    = string_is_equal(mode, "startup-verbatim-dot");
+   bool staged_cli_mode = string_starts_with_size(mode, "staged-cli",
+         STRLEN_CONST("staged-cli"));
    bool fw_mode         = string_starts_with_size(mode, "fw-",
          STRLEN_CONST("fw-"))
                        || string_is_equal(mode, "session-park");
@@ -3614,7 +3634,8 @@ int main(int argc, char *argv[])
       startup_dummy            = true;
    }
    else if (string_is_equal(mode, "startup-content")
-         || string_is_equal(mode, "warn-cancel-startup"))
+         || string_is_equal(mode, "warn-cancel-startup")
+         || staged_cli_mode)
    {
       snprintf(game, sizeof(game), "%s/title.bin", dir);
       write_file(game);
@@ -3738,7 +3759,8 @@ int main(int argc, char *argv[])
       /* As rarch_main() starts: the one load the check hashes in place */
       frontend_ctx_driver_t *frontend = frontend_state_get_ptr()->current_frontend_ctx;
       content_ctx_info_t info;
-      info.argc        = rarch_argc;
+      /* A staged-cli mode loads -L and its content later */
+      info.argc        = staged_cli_mode ? 3 : rarch_argc;
       info.argv        = rarch_argv;
       info.args        = NULL;
       info.environ_get = frontend ? frontend->environment_get : NULL;
@@ -3803,6 +3825,18 @@ int main(int argc, char *argv[])
          mode_startup(CORE_WARNING_ALWAYS_TRUST);
       else if (string_is_equal(mode, "startup-content"))
          mode_startup_content();
+      else if (staged_cli_mode)
+      {
+#ifdef HAVE_CLOUDSYNC
+         staged_cli(rarch_argc, rarch_argv);
+         if (string_is_equal(mode, "staged-cli"))
+            mode_startup_content();
+         else
+            mode_warn_cancel_startup();
+#else
+         fprintf(stderr, "%s: not in this build\n", mode);
+#endif
+      }
       else if (string_is_equal(mode, "cli-detect-one"))
          mode_cli_detect_one();
       else if (string_is_equal(mode, "cli-detect-many"))
