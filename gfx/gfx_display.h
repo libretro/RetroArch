@@ -170,7 +170,8 @@ typedef struct gfx_display_effect_desc
    /* Wii U: the GX2 shader group */
    const void *gx2;
    /* DKSH from uam (deko3d_shaders/menu_effects_dksh.h), for deko3d
-    * and the Switch driver's 3D engine */
+    * and the Switch driver's 3D engine; from uam2 (drako3d_shaders/)
+    * for deko3d on the Switch 2 */
    const uint8_t *dksh_vertex;
    const uint8_t *dksh_fragment;
    size_t dksh_vertex_size;

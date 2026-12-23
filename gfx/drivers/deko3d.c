@@ -318,8 +318,8 @@ typedef struct dk3d_font
    unsigned                      tex_dims;
 } dk3d_font_t;
 
-/* The menu shaders: the GLSL beside it, compiled by uam into DKSH
- * (tools/gen_deko3d_shaders.sh) */
+/* The menu shaders: deko3d_shaders' GLSL, compiled by uam, or by uam2
+ * for the Switch 2, into DKSH (tools/gen_deko3d_shaders.sh) */
 #ifdef __SWITCH2__
 #include "drako3d_shaders/menu_dksh.h"
 #define DK3D_MENU_VSH drako3d_menu_vsh_dksh

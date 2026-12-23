@@ -32,7 +32,7 @@
 #endif
 
 #include "../../../gfx/drivers/deko3d.c"
-#include "../../../gfx/drivers/deko3d_shaders/menu_effects_dksh.h"
+#include "../../../menu/drivers/xmb_effects.h"
 
 #ifdef __SWITCH2__
 #define PANEL_W 1920
@@ -785,7 +785,7 @@ const float *gfx_display_ribbon_ubo(gfx_display_t *p_disp, float yflip)
    return ribbon_pat;
 }
 
-static gfx_display_effect_desc_t fxd[6];
+static const gfx_display_effect_desc_t *fxd = xmb_effect_descs;
 static void *fxh[6];
 static gfx_display_t fx_disp;
 static gfx_display_mesh_t fx_ribbon, fx_quad;
@@ -832,10 +832,6 @@ static void draws_fx(dk3d_t *dk)
 
 static void lane_effects(void)
 {
-#define FXD(e, f, v, fr) \
-   fxd[e].flags = f; \
-   fxd[e].dksh_vertex = v; fxd[e].dksh_vertex_size = sizeof(v); \
-   fxd[e].dksh_fragment = fr; fxd[e].dksh_fragment_size = sizeof(fr)
    static const DkBlendFactor blend[6][4] = {
       { DkBlendFactor_One, DkBlendFactor_One, DkBlendFactor_One, DkBlendFactor_One },
       { DkBlendFactor_DstColor, DkBlendFactor_One, DkBlendFactor_Zero, DkBlendFactor_One },
@@ -847,16 +843,7 @@ static void lane_effects(void)
    unsigned e, i;
    DkGpuAddr ribbon_vbo;
    dk3d_t *dk = driver_new(1280, 720, true);
-   FXD(0, GFX_EFFECT_MESH | GFX_EFFECT_BLEND_ADD | GFX_EFFECT_RIBBON,
-         deko3d_fx_ribbon_vert_dksh, deko3d_fx_ribbon_frag_dksh);
-   FXD(1, GFX_EFFECT_MESH | GFX_EFFECT_BLEND_SCREEN,
-         deko3d_fx_ribbon_simple_vert_dksh, deko3d_fx_ribbon_simple_frag_dksh);
-   FXD(2, 0, deko3d_fx_quad_vert_dksh, deko3d_fx_snow_simple_frag_dksh);
-   FXD(3, 0, deko3d_fx_quad_vert_dksh, deko3d_fx_snow_frag_dksh);
-   FXD(4, GFX_EFFECT_YFLIP, deko3d_fx_quad_vert_dksh, deko3d_fx_bokeh_frag_dksh);
-   FXD(5, GFX_EFFECT_YFLIP, deko3d_fx_quad_vert_dksh,
-         deko3d_fx_snowflake_frag_dksh);
-#undef FXD
+   xmb_effects_describe();
    for (i = 0; i < 12; i++)
    {
       fx_ribbon_pos[2 * i]     = (float)i * 0.1f;
@@ -875,6 +862,11 @@ static void lane_effects(void)
    {
       fxh[e] = gfx_display_ctx_deko3d.effect_install(dk, &fxd[e]);
       CHECK(fxh[e], "effect %u not installed", e);
+      if (!fxh[e])
+      {
+         driver_free(dk);
+         return;
+      }
    }
    /* the programs' code in the effects' block, where the shaders say */
    for (e = 0; e < 6 && fxh[e]; e++)
