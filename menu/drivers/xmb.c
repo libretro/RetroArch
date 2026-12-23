@@ -2979,9 +2979,9 @@ static void xmb_set_thumbnail_content(void *data, const char *s)
             playlist_index = list->list[selection].entry_idx;
          }
 
-         gfx_thumbnail_set_content_playlist(menu_st->thumbnail_path_data,
+         xmb->fullscreen_thumbnails_available = gfx_thumbnail_set_content_playlist(
+               menu_st->thumbnail_path_data,
                playlist_valid ? playlist_get_cached() : NULL, playlist_index);
-         xmb->fullscreen_thumbnails_available = true;
       }
    }
    else if (xmb->is_db_manager_list)

@@ -699,6 +699,58 @@ static void xmb_test_browser_preview(xmb_handle_t *xmb, menu_list_t *lists)
    lists->selection_buf[0] = old;
 }
 
+static void xmb_test_group_thumbnail_targets(xmb_handle_t *xmb, menu_list_t *lists)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   gfx_thumbnail_path_data_t *saved_paths = menu->thumbnail_path_data;
+   menu_rows_t *saved_list = lists->selection_buf[0];
+   size_t saved_selection = menu->selection_ptr;
+   bool saved_playlist = xmb->is_playlist;
+   menu_rows_t list = {0};
+   static playlist_config_t cfg;
+   struct playlist_entry entry = {0};
+   unsigned i;
+   menu->thumbnail_path_data = gfx_thumbnail_path_init();
+   cfg.capacity = 3;
+   CHECK(playlist_init_cached(&cfg), "initialize grouped artwork fixture");
+   entry.core_path = "DETECT";
+   entry.core_name = "DETECT";
+   for (i = 0; i < 3; i++)
+   {
+      entry.path = i == 1 ? "selected.rom" : "other.rom";
+      entry.label = i == 1 ? "Selected Game" : "Other Game";
+      entry.db_name = i == 1 ? "Selected System.lpl" : "Other System.lpl";
+      CHECK(playlist_push_unchecked(playlist_get_cached(), &entry), "append artwork fixture");
+   }
+   menu_rows_append(&list, "display title", "", FILE_TYPE_RPL_ENTRY, 0, 1);
+   lists->selection_buf[0] = &list;
+   menu->selection_ptr = 0;
+   xmb->is_playlist = true;
+   xmb_set_thumbnail_content(xmb, NULL);
+   CHECK(xmb->fullscreen_thumbnails_available
+         && menu->thumbnail_path_data->playlist_index == 1
+         && string_is_equal(menu->thumbnail_path_data->content_path, "selected.rom")
+         && string_is_equal(menu->thumbnail_path_data->content_label, "Selected Game")
+         && string_is_equal(menu->thumbnail_path_data->content_db_name, "Selected System"),
+         "sorted group artwork resolves the source entry, not its display row");
+   list.list[0].type = FILE_TYPE_DIRECTORY;
+   xmb_set_thumbnail_content(xmb, NULL);
+   CHECK(!xmb->fullscreen_thumbnails_available && !*menu->thumbnail_path_data->content_path,
+         "group folders clear game artwork and do not advertise fullscreen thumbnails");
+   list.list[0].type = FILE_TYPE_RPL_ENTRY;
+   list.list[0].entry_idx = 99;
+   xmb_set_thumbnail_content(xmb, NULL);
+   CHECK(!xmb->fullscreen_thumbnails_available,
+         "stale source indexes do not advertise fullscreen thumbnails");
+   playlist_free_cached();
+   menu_rows_deinitialize(&list);
+   free(menu->thumbnail_path_data);
+   menu->thumbnail_path_data = saved_paths;
+   menu->selection_ptr = saved_selection;
+   lists->selection_buf[0] = saved_list;
+   xmb->is_playlist = saved_playlist;
+}
+
 static void xmb_test_horizontal_names(void)
 {
    menu_rows_t list = {0};
@@ -5304,6 +5356,7 @@ int main(int argc, char **argv)
    menu_rows_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
    xmb_test_description_spacing();
    xmb_test_browser_preview(xmb, &lists);
+   xmb_test_group_thumbnail_targets(xmb, &lists);
    xmb_test_settings_parent();
    xmb_test_options_paging_glyphs();
    xmb_test_selection_glow();

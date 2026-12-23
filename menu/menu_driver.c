@@ -9709,6 +9709,7 @@ bool menu_driver_search_filter_enabled(const char *label, unsigned type)
                        || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_IMAGES_LIST_STR)
                        || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_MUSIC_LIST_STR)
                        || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_VIDEO_LIST_STR)
+                       || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_FOLDER_STR)
                        /* > Core updater */
                        || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_CORE_UPDATER_LIST_STR)
                        /* > File browser (Load Content) */

@@ -8724,7 +8724,11 @@ static int action_ok_playlist_view_choice(const char *path,
    if (group && stack->size && string_is_equal(
             stack->list[stack->size - 1].label,
             MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_FOLDER_STR))
-      action_cancel_pop_default(NULL, NULL, 0, 0);
+   {
+      size_t selection = menu_st->selection_ptr;
+      /* Leave the folder, including its search scope, in one pop. */
+      menu_entries_pop_stack(&selection, 0, true);
+   }
    menu_st->selection_ptr = 0;
    menu_st->flags &= ~MENU_ST_FLAG_PREVENT_POPULATE;
    menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;

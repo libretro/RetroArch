@@ -257,6 +257,22 @@ static size_t open_playlists_screen(void)
  * carry a file path in the label slot, whose label) contains
  * @needle, through the real dispatcher and whatever action_ok the
  * menu bound to that entry. */
+static bool press_ok_at(size_t index)
+{
+   menu_entry_t entry;
+   menu_rows_t *list = selection_buf();
+   if (!list || index >= list->size)
+      return false;
+   menu_state_get_ptr()->selection_ptr = index;
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED
+         | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED
+         | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+   menu_entry_get(&entry, 0, index, NULL, true);
+   menu_entry_action(&entry, index, MENU_ACTION_OK);
+   return true;
+}
+
 static bool press_ok_on_match(const char *needle, bool match_label)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -1233,6 +1249,125 @@ static void lane_xmb_builtin_view(enum menu_displaylist_ctl_state type,
    press_back();
 }
 
+static void check_xmb_group_navigation(void)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_rows_t *list;
+   size_t source, narrowed, filtered_source;
+   unsigned term;
+   CHECK(press_ok_at(1), "open a non-first group folder");
+   run_until_loaded();
+   list = selection_buf();
+   CHECK(list->size == 600, "non-first group retains its 600 games");
+   set_selection(17);
+   source = list->list[17].entry_idx;
+   CHECK(search_for("00"), "open group search");
+   narrowed = selection_buf()->size;
+   CHECK(narrowed > 0 && narrowed < 600, "group search filters instead of jumping to a match");
+   if (menu_entries_search_get_terms() && narrowed > 1 && narrowed < 600)
+   {
+      set_selection(1);
+      filtered_source = selection_buf()->list[1].entry_idx;
+      CHECK(search_for("000"), "open nested group search");
+      CHECK(selection_buf()->size > 0 && selection_buf()->size < narrowed,
+            "nested search narrows only the current group");
+      press_back();
+      run_until_loaded();
+      list = selection_buf();
+      CHECK(list->size == narrowed && list->list[menu->selection_ptr].entry_idx == filtered_source,
+            "Back from a nested search restores its selected game");
+   }
+   for (term = 0; term < MENU_SEARCH_FILTER_MAX_TERMS && menu_entries_search_get_terms(); term++)
+   {
+      press_back();
+      run_until_loaded();
+   }
+   CHECK(!menu_entries_search_get_terms(), "Back clears the group's search terms");
+   list = selection_buf();
+   CHECK(list->size == 600 && list->list[menu->selection_ptr].entry_idx == source,
+         "leaving search restores the selected game inside its group");
+   CHECK(press_ok_at(17), "open a non-first grouped game's actions");
+   CHECK(menu->driver_data->rpl_entry_selection_ptr == source,
+         "grouped game actions retain the source index after searching");
+   press_back();
+   run_until_loaded();
+   CHECK(selection_buf()->size == 600 && menu->selection_ptr == 17,
+         "Back from game actions restores its position in the group");
+   press_back();
+   run_until_loaded();
+   CHECK(selection_buf()->size == 3 && menu->selection_ptr == 1,
+         "Back from a group restores the non-first folder");
+}
+
+static void check_xmb_group_scroll_and_reload(const char *path)
+{
+   static const char *names[] = {"Zulu A", "Alpha A", "Mike A", "Zulu B", "Alpha B", "Mike B", "Foreign A", "Foreign B"};
+   struct menu_state *menu = menu_state_get_ptr();
+   bool scroll = menu->scroll.mode;
+   menu_entry_t entry;
+   unsigned i;
+   FILE *file = fopen(path, "wb");
+   CHECK(file != NULL, "create grouped alphabet fixture");
+   if (!file)
+      return;
+   fputs("{\"view_group_mode\":2,\"view_sort_mode\":2,\"items\":[", file);
+   for (i = 0; i < ARRAY_SIZE(names); i++)
+      fprintf(file, "%s{\"path\":\"/games/%u.rom\",\"label\":\"%s\",\"core_name\":\"Core %s\"}",
+            i ? "," : "", i, names[i], i < 6 ? "One" : "Two");
+   fputs("]}", file);
+   fclose(file);
+   playlist_free_cached();
+   open_screen(DISPLAYLIST_PLAYLIST, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_LIST_STR, MSG_UNKNOWN, path);
+   run_until_loaded();
+   CHECK(select_and_press_ok("Core One"), "open alphabet group");
+   run_until_loaded();
+   CHECK(selection_buf()->size == 6 && string_is_equal(selected_title(), "Alpha A"),
+         "ascending group contains only its own sorted games");
+   menu->scroll.mode = MENU_SCROLL_START_LETTER;
+   MENU_ENTRY_INITIALIZE(entry);
+   menu_entry_action(&entry, menu->selection_ptr, MENU_ACTION_SCROLL_DOWN);
+   CHECK(string_is_equal(selected_title(), "Mike A"), "ascending group jumps to the next letter");
+   menu_entry_action(&entry, menu->selection_ptr, MENU_ACTION_SCROLL_DOWN);
+   CHECK(string_is_equal(selected_title(), "Zulu A"), "ascending group reaches its last letter");
+   menu_entry_action(&entry, menu->selection_ptr, MENU_ACTION_SCROLL_UP);
+   CHECK(string_is_equal(selected_title(), "Mike A"), "alphabet jump back stays inside the group");
+   CHECK(choose_playlist_view(false, PLAYLIST_VIEW_SORT_TITLE_DESCENDING), "reverse grouped alphabet");
+   CHECK(string_is_equal(selected_title(), "Zulu B"), "descending group starts at Z");
+   menu_entry_action(&entry, menu->selection_ptr, MENU_ACTION_SCROLL_DOWN);
+   CHECK(string_is_equal(selected_title(), "Mike B"), "descending group follows its display alphabet");
+   menu->scroll.mode = scroll;
+   press_back();
+   run_until_loaded();
+   press_back();
+   playlist_free_cached();
+   open_screen(DISPLAYLIST_PLAYLIST, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_LIST_STR, MSG_UNKNOWN, path);
+   run_until_loaded();
+   CHECK(playlist_get_view_group_mode(playlist_get_cached()) == PLAYLIST_VIEW_GROUP_CORE
+         && playlist_get_view_sort_mode(playlist_get_cached()) == PLAYLIST_VIEW_SORT_TITLE_DESCENDING,
+         "group and sort preferences survive a fresh playlist load");
+   CHECK(select_and_press_ok("Core One"), "reopen saved group");
+   run_until_loaded();
+   CHECK(selection_buf()->size == 6 && selection_buf()->list[0].entry_idx == 3,
+         "reloaded group keeps descending display order and source identity");
+   CHECK(search_for("Mike"), "search before leaving the current group");
+   CHECK(selection_buf()->size == 2, "current group search is active");
+   CHECK(choose_playlist_view(true, PLAYLIST_VIEW_GROUP_NONE), "All from a searched group");
+   {
+      menu_rows_t *stack = MENU_LIST_GET(menu->entries.list, 0);
+      bool in_folder = string_is_equal(stack->list[stack->size - 1].label,
+            MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_FOLDER_STR);
+      CHECK(!in_folder && !menu_entries_search_get_terms() && selection_buf()->size == 8,
+            "changing grouping leaves both the folder and its search scope");
+      if (in_folder)
+      {
+         press_back();
+         run_until_loaded();
+      }
+   }
+   press_back();
+   unlink(path);
+}
+
 static void lane_xmb_playlist_views(void)
 {
    char path[640];
@@ -1324,6 +1459,7 @@ static void lane_xmb_playlist_views(void)
          CHECK(list->list[i].entry_idx % 3 == 2, "missing-metadata group filter");
       press_back();
       run_until_loaded();
+      check_xmb_group_navigation();
       if (mode == PLAYLIST_VIEW_GROUP_FOLDER)
       {
          CHECK(press_ok_on_match("/games/two/set", true), "open folder by full key");
@@ -1365,6 +1501,7 @@ static void lane_xmb_playlist_views(void)
    }
    press_back();
    unlink(path);
+   check_xmb_group_scroll_and_reload(path);
    CHECK(write_playlist(path, "/games/head", 1800), "create descending first-row fixture");
    playlist_free_cached();
    open_screen(DISPLAYLIST_PLAYLIST, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_LIST_STR, MSG_UNKNOWN, path);
