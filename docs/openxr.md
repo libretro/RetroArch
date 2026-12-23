@@ -18,6 +18,8 @@ drivers, and on the Meta Quest with `vulkan` and `gl`.
   (`deps/openxr`, C89, with the Khronos headers) is built in-tree, so
   nothing has to be installed to build. Windows has the Vulkan driver's
   headset output only.
+- Windows (Visual Studio): the Win32 and x64 configurations of the
+  `pkg/msvc` projects that have Vulkan (2010 and later) build it in.
 - Quest: the `quest` gradle flavour.
 
 ### The loader
