@@ -723,6 +723,38 @@ void gfx_widgets_push_notification(const char *msg, size_t len,
    p_dispwidget->msg_seq++;
 }
 
+/* The last update cannot retry lost text. Reuse it only on the
+ * widget owner, after earlier commands have been applied. A widget
+ * showing an error can have different text from the task title. */
+static bool gfx_widgets_task_can_finish_without_text(
+      dispgfx_widget_t *widgets, uintptr_t key, const retro_task_t *task,
+      unsigned text_gen)
+{
+#ifdef HAVE_THREADS
+   bool waiting;
+   disp_widget_msg_t *widget;
+   if (!widgets->video_st
+         || ((video_driver_state_t*)widgets->video_st)->thread_wrapper_active
+         || retro_atomic_load_acquire_int(&widgets->task_cmds_count)
+         /* Recheck after acquiring FINISHED: the handler may have
+          * published its last title or error since the first read. */
+         || task_get_text_gen(task) != text_gen)
+      return false;
+   widget = gfx_widgets_task_widget_find(widgets, key, &waiting);
+   return widget && widget->task_ident == task->ident
+         && !(widget->flags & (DISPWIDG_FLAG_TASK_ERROR
+                            | DISPWIDG_FLAG_TASK_CANCELLED
+                            | DISPWIDG_FLAG_TASK_FINISHED
+                            | DISPWIDG_FLAG_EXPIRED | DISPWIDG_FLAG_DYING));
+#else
+   (void)widgets;
+   (void)key;
+   (void)task;
+   (void)text_gen;
+   return false;
+#endif
+}
+
 void gfx_widgets_msg_queue_push(retro_task_t *task, const char *msg,
       unsigned duration, enum message_queue_category category)
 {
@@ -762,13 +794,14 @@ void gfx_widgets_msg_queue_push(retro_task_t *task, const char *msg,
       {
          /* Progress only, as most frames of a running task are: the
           * strings are not copied, and an update that changes nothing
-          * is not sent. A finished task is always sent whole. */
+          * is not sent. Always send the final flags. */
          snapshot.title    = NULL;
          snapshot.error    = NULL;
          snapshot.flags    = task_get_flags(task);
          snapshot.progress = task_get_progress(task);
          if (snapshot.flags & RETRO_TASK_FLG_FINISHED)
-            text_shown     = false;
+            text_shown     = gfx_widgets_task_can_finish_without_text(
+                  p_dispwidget, key, task, text_gen);
       }
       /* Progress is retried next frame. Avoid taking an owned snapshot
        * just to discard it. A final update must always get through. */
@@ -789,8 +822,9 @@ void gfx_widgets_msg_queue_push(retro_task_t *task, const char *msg,
             | ((unsigned)(uint8_t)category     << 24);
       /* The progress-only path checks capacity after suppressing
        * unchanged updates, without another load on idle frames. */
-      if (text_shown && (task->frontend_shown_state == state
-            || gfx_widgets_task_cmds_backlogged(p_dispwidget)))
+      if (text_shown && !(snapshot.flags & RETRO_TASK_FLG_FINISHED)
+            && (task->frontend_shown_state == state
+               || gfx_widgets_task_cmds_backlogged(p_dispwidget)))
          return;
 
       if (     (!key && (!snapshot.title

@@ -117,6 +117,50 @@ static bool test_command_reuse(void)
    return true;
 }
 
+enum completion_case
+{
+   TITLE_UNCHANGED, TITLE_QUEUED, TITLE_CHANGED, TITLE_DISCARDED,
+   TITLE_WITH_ERROR, TITLE_ON_WORKER
+};
+
+static bool test_completion(enum completion_case scenario)
+{
+   retro_task_t task;
+   char error[] = "failed";
+   char title[] = "running";
+   char final_title[] = "finished";
+   disp_widget_msg_t *widget;
+   bool stable;
+   memset(&task, 0, sizeof(task));
+   task.ident = 42;
+   fake_video_st.thread_wrapper_active = scenario == TITLE_ON_WORKER;
+   task_set_title(&task, title);
+   if (scenario == TITLE_WITH_ERROR)
+      task_set_error(&task, error);
+   stable = task_get_text_gen(&task) == task_get_text_gen(&task);
+   gfx_widgets_msg_queue_push(&task, NULL, 60, MESSAGE_QUEUE_CATEGORY_INFO);
+   if (scenario != TITLE_QUEUED)
+      gfx_widgets_task_cmds_apply(&dispwidget_st);
+   if (scenario == TITLE_DISCARDED)
+      gfx_widgets_task_pending_discard(&dispwidget_st);
+   if (scenario == TITLE_CHANGED)
+      task_set_title(&task, final_title);
+   snapshots = 0;
+   task_set_flags(&task, RETRO_TASK_FLG_FINISHED, true);
+   gfx_widgets_msg_queue_push(&task, NULL, 60, MESSAGE_QUEUE_CATEGORY_INFO);
+   gfx_widgets_task_cmds_apply(&dispwidget_st);
+   if (snapshots != (unsigned)(!stable || scenario != TITLE_UNCHANGED)
+         || dispwidget_st.task_pending_size != 1)
+      return false;
+   widget = dispwidget_st.task_pending[0];
+   if (!(widget->flags & DISPWIDG_FLAG_TASK_FINISHED)
+         || (scenario == TITLE_WITH_ERROR && !(widget->flags & DISPWIDG_FLAG_TASK_ERROR))
+         || strcmp(widget->msg, scenario == TITLE_CHANGED ? final_title : title))
+      return false;
+   gfx_widgets_task_pending_discard(&dispwidget_st);
+   return true;
+}
+
 int main(void)
 {
    unsigned i;
@@ -131,6 +175,17 @@ int main(void)
    fake_video_st.thread_wrapper_active = true;
    dispwidget_st.video_st              = &fake_video_st;
    task_queue_init(false, msg_push);
+
+   if (!test_completion(TITLE_UNCHANGED)
+         || !test_completion(TITLE_QUEUED)
+         || !test_completion(TITLE_CHANGED)
+         || !test_completion(TITLE_DISCARDED)
+         || !test_completion(TITLE_WITH_ERROR)
+         || !test_completion(TITLE_ON_WORKER))
+   {
+      printf("FAIL  task completion snapshot or final text\n");
+      return 1;
+   }
 
    owner = sthread_create(owner_runs, NULL);
    if (!owner)
