@@ -17645,6 +17645,9 @@ int generic_menu_entry_action(
          bool rows_in_place    = menu_displaylist_staged_pending();
          bool xmb_view = string_is_equal(menu_driver_ident(), "xmb");
          bool keep_sorted_game = rows_in_place && old_selection < old_size
+               /* Keep XMB at the head while a sorted preview fills in.
+                * Once below it, retain the game the user selected. */
+               && (!xmb_view || old_selection != 0)
                && (selection_buf->list[old_selection].type == FILE_TYPE_RPL_ENTRY
                   || (xmb_view && selection_buf->list[old_selection].type == FILE_TYPE_DIRECTORY
                      && selection_buf->list[old_selection].actiondata

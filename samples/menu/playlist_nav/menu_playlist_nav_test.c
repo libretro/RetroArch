@@ -1242,10 +1242,13 @@ static void lane_xmb_playlist_views(void)
    const menu_ctx_driver_t *saved = menu_st->driver_ctx;
    menu_ctx_driver_t driver = *saved;
    bool alphabetical = config_get_ptr()->bools.playlist_sort_alphabetical;
+   unsigned remember = config_get_ptr()->uints.menu_remember_selection;
    menu_rows_t *list;
    /* Keep the headless driver's rendering hooks, exercise XMB's shared
     * displaylists and ordinary menu actions. XMB geometry has its own fixture. */
    driver.ident = "xmb";
+   /* RGUI's private remembered cursor must not override XMB's view. */
+   config_get_ptr()->uints.menu_remember_selection = MENU_REMEMBER_SELECTION_OFF;
    menu_st->driver_ctx = &driver;
    config_get_ptr()->bools.playlist_sort_alphabetical = true;
    snprintf(path, sizeof(path), "%s/xmb_views.lpl", fixture_dir);
@@ -1274,14 +1277,15 @@ static void lane_xmb_playlist_views(void)
          "sorted playlist exposes its first batch before staging completes");
    if (list->size && menu_displaylist_staged_pending())
    {
-      size_t source = list->list[0].entry_idx;
-      menu_st->selection_ptr = 0;
+      size_t source = list->list[1].entry_idx;
+      menu_st->selection_ptr = 1;
       run_until_loaded();
       list = selection_buf();
       CHECK(list->list[menu_st->selection_ptr].entry_idx == source,
-            "staged title sorting must retain the selected game");
+            "staged title sorting retains a game selected below the first row");
    }
    CHECK(choose_playlist_view(false, PLAYLIST_VIEW_SORT_TITLE), "choose ascending");
+   CHECK(menu_st->selection_ptr == 0, "ascending load stays at the completed list head");
    list = selection_buf();
    CHECK(list->size == 1800 && list->list[0].entry_idx == 1799,
          "ascending view preserves original source indices");
@@ -1361,6 +1365,23 @@ static void lane_xmb_playlist_views(void)
    }
    press_back();
    unlink(path);
+   CHECK(write_playlist(path, "/games/head", 1800), "create descending first-row fixture");
+   playlist_free_cached();
+   open_screen(DISPLAYLIST_PLAYLIST, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_LIST_STR, MSG_UNKNOWN, path);
+   run_until_loaded();
+   CHECK(choose_playlist_view(false, PLAYLIST_VIEW_SORT_TITLE_DESCENDING), "descending first-row choice");
+   list = selection_buf();
+   CHECK(menu_st->selection_ptr == 0 && list->size == 1800,
+         "Z-A stays at the first row when the full list replaces its preview");
+   for (i = 0; i < list->size; i++)
+      CHECK(list->list[i].entry_idx == 1799 - i, "Z-A contains every source entry exactly once");
+   press_back();
+   open_screen(DISPLAYLIST_PLAYLIST, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_LIST_STR, MSG_UNKNOWN, path);
+   run_until_loaded();
+   CHECK(menu_st->selection_ptr == 0 && selection_buf()->list[0].entry_idx == 1799,
+         "a saved Z-A view opens at its actual first entry");
+   press_back();
+   unlink(path);
    file = fopen(path, "wb");
    CHECK(file != NULL, "create many-folder fixture");
    if (file)
@@ -1405,6 +1426,7 @@ static void lane_xmb_playlist_views(void)
 done:
    menu_st->driver_ctx = saved;
    config_get_ptr()->bools.playlist_sort_alphabetical = alphabetical;
+   config_get_ptr()->uints.menu_remember_selection = remember;
 }
 
 int main(int argc, char *argv[])

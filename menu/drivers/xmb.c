@@ -5418,7 +5418,13 @@ static void xmb_list_open(xmb_handle_t *xmb,
    else if (xmb->depth < xmb->old_depth)
       dir = -1;
    else
-      return; /* If menu hasn't changed, do nothing */
+   {
+      /* A playlist view can reorder rows without changing menu depth.
+       * Their nodes still carry the positions from insertion order. */
+      if (xmb->is_playlist)
+         xmb_selection_pointer_changed(xmb, false);
+      return;
+   }
 
    if (xmb->context_active)
    {

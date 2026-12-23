@@ -2080,6 +2080,65 @@ static void xmb_test_selection_motion(void)
    free(xmb);
 }
 
+static void xmb_test_sorted_playlist_refresh(void)
+{
+   static xmb_node_t nodes[1800];
+   static const unsigned counts[] = {2, 320, 1800};
+   xmb_handle_t *xmb = (xmb_handle_t*)calloc(1, sizeof(*xmb));
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_rows_t *saved = menu->entries.list->selection_buf[0];
+   size_t saved_selection = menu->selection_ptr;
+   unsigned count, mode, i;
+   if (!xmb)
+      return;
+   xmb->depth = xmb->old_depth = (int)MENU_LIST_GET(menu->entries.list, 0)->size;
+   xmb->last_dims = VIDEO_SCALE_PACK(1280,720);
+   xmb->icon_size = 64;
+   xmb->margins_screen_top = 100;
+   xmb->icon_spacing_vertical = 40;
+   xmb->active_item_factor = 1;
+   xmb->under_item_offset = 3;
+   xmb->above_subitem_offset = -1;
+   xmb->items_active_zoom = xmb->items_active_alpha = 1;
+   xmb->items_passive_zoom = xmb->items_passive_alpha = 0.5f;
+   xmb->is_playlist = true;
+   xmb->skip_thumbnail_reset = true;
+   for (count = 0; count < ARRAY_SIZE(counts); count++)
+   {
+      menu_rows_t list = {0};
+      menu->entries.list->selection_buf[0] = &list;
+      menu->selection_ptr = 0;
+      memset(nodes, 0, sizeof(nodes));
+      for (i = 0; i < counts[count]; i++)
+      {
+         char title[32];
+         snprintf(title, sizeof(title), "Game %04u", i);
+         menu_rows_append(&list, title, "", FILE_TYPE_RPL_ENTRY, 0, i);
+         list.list[i].userdata = &nodes[i];
+      }
+      for (mode = PLAYLIST_VIEW_SORT_TITLE_DESCENDING; mode >= PLAYLIST_VIEW_SORT_TITLE; mode--)
+      {
+         bool placed = true;
+         for (i = 0; i < list.size; i++)
+            ((xmb_node_t*)list.list[i].userdata)->y = xmb_item_y(xmb, i, 0);
+         menu_displaylist_playlist_view_sort_mode(&list, (size_t)-1,
+               (enum playlist_view_sort_mode)mode);
+         xmb_list_open(xmb, 0, false, false);
+         for (i = 0; i < list.size; i++)
+            placed &= ((xmb_node_t*)list.list[i].userdata)->y == xmb_item_y(xmb, i, 0);
+         CHECK(placed, "a same-depth sorted playlist refresh repositions every row");
+         CHECK(list.list[0].entry_idx == (mode == PLAYLIST_VIEW_SORT_TITLE ? 0 : list.size - 1),
+               "the first sorted game retains its source index");
+      }
+      for (i = 0; i < list.size; i++)
+         list.list[i].userdata = NULL;
+      menu_rows_deinitialize(&list);
+   }
+   menu->entries.list->selection_buf[0] = saved;
+   menu->selection_ptr = saved_selection;
+   free(xmb);
+}
+
 static void xmb_test_category_motion(void)
 {
    xmb_handle_t *xmb = (xmb_handle_t*)calloc(1, sizeof(*xmb));
@@ -5260,6 +5319,7 @@ int main(int argc, char **argv)
    xmb_test_context_icons(xmb);
    xmb_test_context(xmb);
    xmb_test_selection_motion();
+   xmb_test_sorted_playlist_refresh();
    xmb_test_category_motion();
    xmb_test_context_navigation(xmb);
    xmb_test_context_hover(xmb);
