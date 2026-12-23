@@ -1610,15 +1610,22 @@ void gfx_thumbnail_animate_group(gfx_thumbnail_t *first,
       gfx_thumbnail_advance(third, current_time);
 }
 
-/* A still's decode has come back, the image (NULL: nothing) the
- * thumbnail's to upload or free, the tag to free. Immediate uploads
- * borrow both from the caller until this function returns. @task is the image
- * task it came from, NULL for a set's, which holds no stream to adopt;
- * @png_probe is its verdict on an animated PNG (-1: unknown). */
+/* A queued upload can outlive its task, so the image and tag may
+ * have different owners. Immediate uploads borrow both. */
+enum gfx_still_ownership
+{
+   GFX_STILL_TAKE_BOTH,
+   GFX_STILL_BORROW_TAG,
+   GFX_STILL_BORROW_BOTH
+};
+
+/* Only individual image tasks can lend a video stream. png_probe is
+ * the animated PNG verdict, or -1 when the decoder did not probe. */
 static void gfx_thumbnail_still_landed(retro_task_t *task,
       struct texture_image *img, gfx_thumbnail_tag_t *thumbnail_tag,
-      int png_probe, bool immediate)
+      int png_probe, enum gfx_still_ownership ownership)
 {
+   bool immediate = ownership == GFX_STILL_BORROW_BOTH;
    gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
    struct texture_image *src          = NULL;
    bool fade_enabled                  = false;
@@ -1796,8 +1803,7 @@ end:
          gfx_thumbnail_init_fade(p_gfx_thumb,
                thumbnail_tag->thumbnail);
 
-      /* Immediate and parked hits borrow stack tags for this call. */
-      if (!immediate && !thumbnail_tag->parked)
+      if (ownership == GFX_STILL_TAKE_BOTH)
          free(thumbnail_tag);
    }
 }
@@ -1807,14 +1813,15 @@ static void gfx_thumbnail_handle_upload(
 {
    (void)err;
    gfx_thumbnail_still_landed(task, (struct texture_image*)task_data,
-         (gfx_thumbnail_tag_t*)user_data, task_image_png_probe(task), false);
+         (gfx_thumbnail_tag_t*)user_data, task_image_png_probe(task),
+         GFX_STILL_TAKE_BOTH);
 }
 
 static void gfx_thumbnail_set_landed(struct texture_image *img,
       int png_probe, void *item_ud)
 {
    gfx_thumbnail_still_landed(NULL, img,
-         (gfx_thumbnail_tag_t*)item_ud, png_probe, false);
+         (gfx_thumbnail_tag_t*)item_ud, png_probe, GFX_STILL_TAKE_BOTH);
 }
 
 /* How many stills a set takes: the cores the decode can use, where
@@ -1870,7 +1877,7 @@ static bool gfx_thumbnail_unpark(gfx_thumbnail_t *thumbnail,
       tag.upscale_threshold = upscale_threshold;
       thumbnail->list_id    = tag.list_id;
       GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
-      gfx_thumbnail_still_landed(NULL, NULL, &tag, -1, false);
+      gfx_thumbnail_still_landed(NULL, NULL, &tag, -1, GFX_STILL_BORROW_TAG);
       return true;
    }
    return false;
@@ -1960,7 +1967,8 @@ void gfx_thumbnail_flush_requests(void)
       if (!queued)
          for (j = 0; j < count; j++)
             gfx_thumbnail_still_landed(NULL, NULL,
-                  (gfx_thumbnail_tag_t*)gfx_thumb_pending[i + j], -1, false);
+                  (gfx_thumbnail_tag_t*)gfx_thumb_pending[i + j], -1,
+                  GFX_STILL_TAKE_BOTH);
       i += count;
    }
 }
@@ -2191,7 +2199,7 @@ static void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_dat
    thumbnail->list_id = tag.list_id;
    thumbnail->file_hash = gfx_thumbnail_file_hash(path, NULL);
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
-   gfx_thumbnail_still_landed(NULL, &img, &tag, png_probe, true);
+   gfx_thumbnail_still_landed(NULL, &img, &tag, png_probe, GFX_STILL_BORROW_BOTH);
    image_texture_free(&img);
 }
 
@@ -2419,6 +2427,7 @@ typedef struct
    struct texture_image image;
    int64_t duration;
    uint64_t bytes;
+   enum image_type_enum type;
 } gfx_file_poster_t;
 
 static void gfx_file_poster_load(retro_task_t *task)
@@ -2429,7 +2438,7 @@ static void gfx_file_poster_load(retro_task_t *task)
    if (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
       goto finished;
 #ifdef HAVE_MENU
-   if (image_texture_get_type(tag->path) == IMAGE_TYPE_PDF)
+   if (poster->type == IMAGE_TYPE_PDF)
    {
       rpdf_t *pdf = rpdf_open(tag->path);
       if (pdf)
@@ -2453,7 +2462,7 @@ static void gfx_file_poster_load(retro_task_t *task)
    }
 #endif
 #ifdef HAVE_RAVI
-   if (image_texture_get_type(tag->path) == IMAGE_TYPE_AVI)
+   if (poster->type == IMAGE_TYPE_AVI)
    {
       gfx_anim_preview_t *session = gfx_anim_preview_open(tag->path, 1);
       if (session)
@@ -2512,23 +2521,42 @@ static void gfx_file_poster_done(retro_task_t *task,
    }
    tag->path = NULL;
    /* The image is the first member and transfers with its allocation. */
-   gfx_thumbnail_still_landed(NULL, (struct texture_image*)data, tag, -1, false);
+   gfx_thumbnail_still_landed(NULL, (struct texture_image*)data, tag, -1,
+         GFX_STILL_BORROW_TAG);
 }
 
-static bool gfx_file_poster_push(gfx_thumbnail_tag_t *tag)
+static bool gfx_file_poster_push(const char *path, size_t len,
+      enum image_type_enum type, gfx_thumbnail_t *thumbnail,
+      int64_t *duration, uint64_t *bytes)
 {
-   retro_task_t *task = task_init();
+   retro_task_t *task;
+   gfx_thumbnail_tag_t *tag;
    gfx_file_poster_t *poster;
-   if (!task) return false;
+   if (len > (size_t)-1 - sizeof(*tag) - 1
+         || !(task = task_init_with_state(sizeof(*tag) + len + 1)))
+      return false;
+
+   /* The queue keeps the tag and path through completion. Only the
+    * image allocation can transfer to the renderer. */
+   tag = (gfx_thumbnail_tag_t*)task->state;
+   memset(tag, 0, sizeof(*tag));
+   memcpy(tag + 1, path, len + 1);
+   tag->path = (const char*)(tag + 1);
+   tag->thumbnail = thumbnail;
+   tag->list_id = thumbnail->list_id;
+   tag->poster_duration = duration;
+   tag->poster_bytes = bytes;
    poster = (gfx_file_poster_t*)calloc(1, sizeof(*poster));
    if (poster)
    {
+      poster->type = type;
       poster->image.supports_rgba = gfx_thumbnail_use_rgba();
       task->task_data = poster;
       task->handler = gfx_file_poster_load;
       task->callback = gfx_file_poster_done;
       task->user_data = tag;
-      if (task_queue_push(task)) return true;
+      if (task_queue_push(task))
+         return true;
       free(poster);
    }
    free(task);
@@ -2566,7 +2594,8 @@ static void gfx_thumbnail_poster_done(retro_task_t *task,
       }
    }
    tag->path = NULL; /* Do not reopen an animation for a grid still. */
-   gfx_thumbnail_still_landed(task, (struct texture_image*)data, tag, -1, false);
+   gfx_thumbnail_still_landed(task, (struct texture_image*)data, tag, -1,
+         GFX_STILL_TAKE_BOTH);
 }
 
 /* Keep the folder as the slot identity. Resolve a child on the worker
@@ -2759,6 +2788,20 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
    thumbnail->file_hash = gfx_thumbnail_file_hash(path, &len);
    if (duration_us)
       *duration_us = 0;
+#if defined(HAVE_MENU) || defined(HAVE_RAVI)
+   if (duration_us || bytes)
+   {
+      enum image_type_enum type = image_texture_get_type_len(path, len);
+      if (type == IMAGE_TYPE_PDF || type == IMAGE_TYPE_AVI)
+      {
+         thumbnail->list_id = gfx_thumb_st.list_id;
+         GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
+         if (!gfx_file_poster_push(path, len, type, thumbnail, duration_us, bytes))
+            gfx_thumbnail_set_missing(thumbnail);
+         return;
+      }
+   }
+#endif
    /* Keep the folder identity and a writable child path together.
     * The scan and the subsequent decode share this allocation. */
    if (!(tag = gfx_thumbnail_new_tag(path, len, !duration_us && !bytes
@@ -2788,17 +2831,6 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
       free(tag);
       gfx_thumbnail_set_missing(thumbnail);
    }
-#if defined(HAVE_MENU) || defined(HAVE_RAVI)
-   else if (image_texture_get_type(path) == IMAGE_TYPE_PDF
-         || image_texture_get_type(path) == IMAGE_TYPE_AVI)
-   {
-      if (!gfx_file_poster_push(tag))
-      {
-         free(tag);
-         gfx_thumbnail_set_missing(thumbnail);
-      }
-   }
-#endif
    else if (!task_push_image_load_ex(tag->path,
             GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS,
             0, image_cap, gfx_thumbnail_poster_done, tag))

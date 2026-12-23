@@ -507,3 +507,35 @@ bool video_thread_lend_get(int idx, void **mem, size_t *pitch)
 
 bool playlist_thumbnail_match_with_filename(void *playlist)
 { (void)playlist; return false; }
+
+/* Only the poster fixture opens a document. The task queue and the
+ * surface own the real lifetimes of the path and rendered pixels. */
+#include <formats/rpdf.h>
+struct rpdf { unsigned pages; };
+rpdf_t *rpdf_open(const char *path)
+{
+   static rpdf_t doc = { 1 };
+   return !strcmp(path, "poster.pdf") ? &doc : NULL;
+}
+void rpdf_close(rpdf_t *pdf) { (void)pdf; }
+uint64_t rpdf_file_size(const rpdf_t *pdf) { (void)pdf; return 1234; }
+unsigned rpdf_pages(const rpdf_t *pdf) { return pdf->pages; }
+unsigned rpdf_chapter_step(const rpdf_t *pdf, unsigned page, int next)
+{
+   (void)pdf;
+   (void)next;
+   return page;
+}
+uint32_t *rpdf_render(const rpdf_t *pdf, unsigned page, int *w, int *h)
+{
+   (void)pdf;
+   (void)page;
+   *w = *h = 8;
+   return (uint32_t*)calloc(64, sizeof(uint32_t));
+}
+uint32_t *rpdf_render_view(const rpdf_t *pdf, unsigned page, unsigned zoom,
+      int *w, int *h)
+{
+   (void)zoom;
+   return rpdf_render(pdf, page, w, h);
+}

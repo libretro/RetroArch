@@ -76,7 +76,7 @@ SOURCES := gfx_thumbnail_anim_test.c \
 # HAVE_GFX_INSTRUMENT has none of them, which is the point of the
 # define, so the sample names it for itself.
 CFLAGS  += -Wall -std=gnu99 -g1 -O1 \
-           -DHAVE_RWEBP -DHAVE_RPDF=0 -DHAVE_THREADS -D_GNU_SOURCE \
+           -DHAVE_RWEBP -DHAVE_RPDF=1 -DHAVE_THREADS -D_GNU_SOURCE \
            -DHAVE_GFX_INSTRUMENT \
            -I$(REPO_ROOT) \
            -I$(LIBRETRO_COMM_DIR)/include
@@ -105,6 +105,11 @@ ifneq ($(SANITIZER),)
 endif
 
 all: $(TARGET)
+
+# Enable the frontend PDF extension lookup for the poster fixture.
+TEXTURE_OBJ := $(call sample_objs,$(LIBRETRO_COMM_DIR)/formats/image_texture.o)
+$(TEXTURE_OBJ): CFLAGS += -DHAVE_MENU
+$(TEXTURE_OBJ): Makefile
 
 $(UUT_OBJ): $(UUT_SRC) Makefile
 	$(CC) -Dpath_is_valid=gt_lookup_path_is_valid -c -o $@.tmp.o $< $(UUT_CFLAGS)

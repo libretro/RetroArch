@@ -337,6 +337,43 @@ static int test_live(void)
    return ok;
 }
 
+static int test_document_poster(void)
+{
+   gfx_thumbnail_t th;
+   unsigned pass;
+   int bad = 0;
+   gt_async_mode = 1;
+   task_queue_init(false, NULL);
+   for (pass = 0; pass < 3; pass++)
+   {
+      char path[] = "poster.pdf";
+      uint64_t bytes = 0;
+      reset_thumb(&th);
+      if (pass == 2)
+         path[0] = 'x';
+      gfx_thumbnail_request_poster(path, &th, 192, NULL, &bytes);
+      /* The caller can reuse its path and tile before the worker runs. */
+      path[0] = 'y';
+      if (pass == 1)
+         gfx_thumbnail_reset(&th);
+      if (!task_queue_wait_timeout(NULL, NULL, 5000000))
+         bad = 1;
+      /* Finish the renderer's read after the task and its tag retire. */
+      if (!pass && !gt_async_pending)
+         bad = 1;
+      gt_async_flush();
+      if (!pass && (!th.texture || bytes != 1234))
+         bad = 1;
+      if (pass && (th.texture || bytes))
+         bad = 1;
+      gfx_thumbnail_reset(&th);
+   }
+   task_queue_deinit();
+   gt_async_mode = 0;
+   printf("[%s] document poster path, reset and failed open\n", bad ? "FAIL" : "ok");
+   return bad;
+}
+
 static int test_folder_poster(void)
 {
    const char *folder = "lookup-fixture/poster";
@@ -1638,6 +1675,7 @@ int main(void)
    if (!test_live())
       bad = 1;
 
+   if (test_document_poster()) bad = 1;
    if (test_folder_poster()) bad = 1;
    if (test_poster_return(path)) bad = 1;
    if (test_canvas_close(path)) bad = 1;
