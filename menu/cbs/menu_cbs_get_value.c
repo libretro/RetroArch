@@ -1837,6 +1837,16 @@ static size_t menu_action_setting_disp_set_label_core_option(
    return _len;
 }
 
+const char *menu_cbs_core_option_value(const menu_file_list_cbs_t *cbs,
+      const struct core_option *option)
+{
+   const char *value;
+   if (cbs->action_get_value != menu_action_setting_disp_set_label_core_option)
+      return NULL;
+   value = core_option_value_label(option, option->index);
+   return (value && strlen(value) < NAME_MAX_LENGTH) ? value : NULL;
+}
+
 static size_t menu_action_setting_disp_set_label_achievement_information(
       menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,

@@ -398,7 +398,15 @@ int menu_cbs_init_bind_get_string_representation(menu_file_list_cbs_t *cbs,
       const char *path, const char *label,
       unsigned type, size_t idx);
 
-const char *menu_cbs_static_sublabel(const menu_file_list_cbs_t *cbs);
+struct core_option;
+
+/* Borrow a drawn row's sublabel or core option value. NULL means the
+ * caller must run the callback, which copies and truncates. */
+const char *menu_cbs_borrow_sublabel(const menu_file_list_cbs_t *cbs,
+      const struct core_option *option);
+
+const char *menu_cbs_core_option_value(const menu_file_list_cbs_t *cbs,
+      const struct core_option *option);
 
 bool menu_cbs_plain_playlist_value(const menu_file_list_cbs_t *cbs,
       unsigned *width, char *value, size_t len);

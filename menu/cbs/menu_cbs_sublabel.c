@@ -1853,8 +1853,17 @@ static int action_bind_sublabel_from_enum(
    return 1;
 }
 
-const char *menu_cbs_static_sublabel(const menu_file_list_cbs_t *cbs)
+const char *menu_cbs_borrow_sublabel(const menu_file_list_cbs_t *cbs,
+      const struct core_option *option)
 {
+   if (option && cbs->action_sublabel == action_bind_sublabel_core_option)
+   {
+      const char *info = option->info_categorized;
+      if (!info || !*info)
+         info = option->info;
+      /* Row heights are measured on the truncated copy */
+      return (info && strlen(info) < MENU_LABEL_MAX_LENGTH) ? info : NULL;
+   }
    if (cbs->action_sublabel == action_bind_sublabel_from_enum
          && cbs->sublabel_enum != MSG_UNKNOWN)
       return msg_hash_to_str(cbs->sublabel_enum);

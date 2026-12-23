@@ -728,6 +728,7 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
    char *path_out = entry->path_buffer ? entry->path_buffer : &unused_path;
    const char *path            = NULL;
    const char *entry_label     = NULL;
+   const struct core_option *option = NULL;
    menu_file_list_cbs_t *cbs   = NULL;
    struct menu_state *menu_st  = &menu_driver_state;
    menu_rows_t *list           = userdata ? (menu_rows_t*)userdata
@@ -771,6 +772,16 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
    cbs                        = (menu_file_list_cbs_t*)list->list[i].actiondata;
    entry->idx                 = (unsigned)i;
 
+   if (     entry->type >= MENU_SETTINGS_CORE_OPTION_START
+         && entry->type < MENU_SETTINGS_CHEEVOS_START)
+   {
+      core_option_manager_t *coreopts = NULL;
+      size_t option_index             = entry->type - MENU_SETTINGS_CORE_OPTION_START;
+      retroarch_ctl(RARCH_CTL_CORE_OPTIONS_LIST_GET, &coreopts);
+      if (coreopts && option_index < coreopts->size)
+         option                       = &coreopts->opts[option_index];
+   }
+
    if (    (entry_flags & MENU_ENTRY_FLAG_LABEL_ENABLED)
          && entry_label && *entry_label)
       entry->label = entry_label;
@@ -778,6 +789,7 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
    if (cbs)
    {
       const char *label             = NULL;
+      const char *option_value      = NULL;
       menu_rows_t *menu_stack       = MENU_LIST_GET(menu_st->entries.list, 0);
 
       entry->enum_idx               = cbs->enum_idx;
@@ -887,6 +899,16 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
                && menu_cbs_plain_playlist_value(cbs, &entry->spacing, value_out,
                   (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED) ? NAME_MAX_LENGTH : 0))
             display_path = path;
+         else if (mode == MENU_ENTRY_RESOLVE_DRAW && option && path
+               && (option_value = menu_cbs_core_option_value(cbs, option))
+               && strlen(path) < NAME_MAX_LENGTH)
+         {
+            entry->spacing = 19;
+            if (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED)
+               entry->value = option_value;
+            if (path_enabled)
+               display_path = path;
+         }
          else
             cbs->action_get_value(list,
                &entry->spacing, entry->type,
@@ -929,7 +951,7 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
          const char *section = list->list[i].alt;
          char *out = entry->sublabel_buffer;
          size_t prefix = 0;
-         const char *translated = draw ? menu_cbs_static_sublabel(cbs) : NULL;
+         const char *borrowed = draw ? menu_cbs_borrow_sublabel(cbs, option) : NULL;
          /* Search owns the alternate text on its result rows. Keep
           * dynamic help intact and leave the actual setting label alone. */
          if (cbs->setting && section && *section && menu_settings_search_active())
@@ -938,8 +960,8 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
                   MENU_LABEL_MAX_LENGTH);
             prefix = strlen(out);
          }
-         if (translated && !prefix)
-            entry->sublabel = translated;
+         if (borrowed && !prefix)
+            entry->sublabel = borrowed;
          else if (cbs->action_sublabel && prefix + 3 < MENU_LABEL_MAX_LENGTH)
          {
             size_t offset = prefix ? prefix + 3 : 0;
@@ -970,24 +992,14 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
 
    /* Inspect core options and set entries with only 2 options as
     * boolean for accurate graphical switch icons */
-   if (     entry->type >= MENU_SETTINGS_CORE_OPTION_START
-         && entry->type < MENU_SETTINGS_CHEEVOS_START)
+   if (option)
    {
-      struct core_option *option      = NULL;
-      core_option_manager_t *coreopts = NULL;
-      size_t option_index             = entry->type - MENU_SETTINGS_CORE_OPTION_START;
-      retroarch_ctl(RARCH_CTL_CORE_OPTIONS_LIST_GET, &coreopts);
-
-      if (coreopts && option_index < coreopts->size)
-         option                       = (struct core_option*)&coreopts->opts[option_index];
-
-      if (option && option->vals && option->num_values == 2)
+      if (option->vals && option->num_values == 2)
          entry->setting_type = ST_BOOL;
 
       /* Core options are not in the global configuration, so only
        * their defaults can be compared with */
-      if (     option
-            && (entry_flags & MENU_ENTRY_FLAG_BASELINE_ENABLED)
+      if (     (entry_flags & MENU_ENTRY_FLAG_BASELINE_ENABLED)
             && option->index != option->default_index)
       {
          settings_t *settings = config_get_ptr();

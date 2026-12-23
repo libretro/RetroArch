@@ -2634,6 +2634,74 @@ static void lane_core_option_stale(void)
    menu_rows_deinitialize(&list);
 }
 
+/* Draws borrow the option's own strings and match the copies that the
+ * layout measures. Text a copy would truncate is not lent. */
+static void lane_core_option_borrow(void)
+{
+   static char draw_help[MENU_LABEL_MAX_LENGTH], copy_help[MENU_LABEL_MAX_LENGTH];
+   static char long_help[MENU_LABEL_MAX_LENGTH + 64];
+   static char long_text[NAME_MAX_LENGTH + 64];
+   char draw_value[NAME_MAX_LENGTH], copy_value[NAME_MAX_LENGTH];
+   char draw_path[NAME_MAX_LENGTH], copy_path[NAME_MAX_LENGTH];
+   char info[] = "Help", categorized[] = "Category help";
+   struct menu_row_view draw, copy;
+   runloop_state_t *runloop = runloop_state_get_ptr();
+   core_option_manager_t *saved = runloop->core_options;
+   core_option_manager_t manager = {0};
+   struct core_option option = {0};
+   struct retro_core_option_value elems[2] = {{"disabled", "OFF"}, {"enabled", "ON"}};
+   unsigned i;
+
+   memset(long_help, 'h', sizeof(long_help) - 1);
+   memset(long_text, 't', sizeof(long_text) - 1);
+   option.vals = elems;
+   option.num_values = ARRAY_SIZE(elems);
+   option.index = 1;
+   manager.opts = &option;
+   manager.size = 1;
+   runloop->core_options = &manager;
+
+   /* 0: legacy help, 1: category help, 2: long help, 3: long value,
+    * 4: long name */
+   for (i = 0; i < 5; i++)
+   {
+      const char *path;
+      menu_rows_t list = {0};
+      option.info = i == 2 ? long_help : info;
+      option.info_categorized = i == 1 ? categorized : NULL;
+      elems[1].label = i == 3 ? long_text : "ON";
+      menu_entries_append(&list, i == 4 ? long_text : "Option", "",
+            MENU_ENUM_LABEL_CORE_OPTION_ENTRY,
+            MENU_SETTINGS_CORE_OPTION_START, 0, 0, NULL);
+
+      MENU_ENTRY_INITIALIZE(draw);
+      draw.path_buffer = draw_path;
+      draw.value_buffer = draw_value;
+      draw.sublabel_buffer = draw_help;
+      draw.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
+      copy = draw;
+      copy.path_buffer = copy_path;
+      copy.value_buffer = copy_value;
+      copy.sublabel_buffer = copy_help;
+      path = menu_entry_get_draw(&draw, 0, &list);
+      menu_entry_get(&copy, 0, 0, &list, true);
+
+      CHECK(string_is_equal(path, copy.path)
+            && string_is_equal(draw.value, copy.value)
+            && string_is_equal(draw.sublabel, copy.sublabel)
+            && draw.spacing == copy.spacing && draw.setting_type == copy.setting_type,
+            "core option draw and copy agree");
+      CHECK(copy.path == copy_path && copy.value == copy_value
+            && copy.sublabel == copy_help, "core option snapshots own their text");
+      CHECK((path == list.list[0].path) == (i < 3), "core option name lend");
+      CHECK((draw.value == elems[1].label) == (i < 3), "core option value lend");
+      CHECK((draw.sublabel == (i == 1 ? categorized : option.info)) == (i != 2),
+            "core option help lend");
+      menu_rows_deinitialize(&list);
+   }
+   runloop->core_options = saved;
+}
+
 static void lane_setting_meter(void)
 {
    struct menu_row_view entry = {0};
@@ -3123,6 +3191,7 @@ int main(int argc, char *argv[])
    lane_core_option_dropdown();
    lane_core_option_highlight();
    lane_core_option_stale();
+   lane_core_option_borrow();
    lane_setting_meter();
    lane_settings_search();
    if (argc > 1 && !strcmp(argv[1], "--settings-search"))
