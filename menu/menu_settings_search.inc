@@ -398,9 +398,9 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
                && settings_search_has_result(out, setting, group->blocks))
             continue;
          j = out->size;
-         /* Broader queries can return hundreds of rows. Pool their strings
-          * once the list grows; small result sets need no separate store. */
-         if (j == 32 && !out->strings)
+         /* A second result amortises the store allocation across row
+          * names, labels and shared breadcrumbs. */
+         if (j == 1 && !out->strings)
             menu_rows_set_strings(out, 1024);
          if (menu_entries_append(out, setting->short_description,
                   setting->name, id, settings_scan.list[i].type, 0, 0, setting))

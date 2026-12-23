@@ -2608,6 +2608,8 @@ static void lane_settings_search(void)
    settings->uints.input_max_users = 2;
    menu_search_set_term(&terms, 0, "hotkeys");
    menu_settings_search_build(&list, settings, &terms);
+   CHECK(list.size > 1 && list.strings,
+         "multiple search results share string storage");
    CHECK(hdr_list_find(&list, MENU_ENUM_LABEL_INPUT_HOTKEY_BLOCK_DELAY) < list.size,
          "hotkey controls are searchable");
    for (i = 0; i < list.size; i++)
