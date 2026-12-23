@@ -2305,11 +2305,23 @@ static void d3d9_hlsl_renderchain_render_pass(
    unsigned i;
    const hlsl_pass_data_t *pd = NULL;
    int32_t filter;
+   float pass_mvp[16];
    /* The output's size: the viewport's, unless it is cut from it */
    unsigned vp_width          = out_dims ? VIDEO_SCALE_W(out_dims) : vp->Width;
    unsigned vp_height         = out_dims ? VIDEO_SCALE_H(out_dims) : vp->Height;
 
    IDirect3DDevice9_SetViewport(chain->chain.dev, vp);
+
+   /* Align texels and vertices, as the Cg driver does in its vertices:
+    * Direct3D 9 has a pixel's centre at its whole coordinate, so a quad
+    * put on the viewport's edges samples half a pixel off - the wrong
+    * neighbour with point sampling, a mix of two with bilinear. */
+   memcpy(pass_mvp, mvp_data, sizeof(pass_mvp));
+   if (vp->Width && vp->Height)
+   {
+      pass_mvp[12] -= 1.0f / (float)vp->Width;
+      pass_mvp[13] += 1.0f / (float)vp->Height;
+   }
 
    /* === Set vertices === */
    if (pass->last_dims != VIDEO_SCALE_PACK(width, height))
@@ -2387,7 +2399,7 @@ static void d3d9_hlsl_renderchain_render_pass(
 
    /* Upload MVP to c0 (stock shader) */
    IDirect3DDevice9_SetVertexShaderConstantF(chain->chain.dev,
-         0, mvp_data, 4);
+         0, pass_mvp, 4);
 
    IDirect3DDevice9_SetSamplerState(chain->chain.dev,
          0, D3DSAMP_MINFILTER, filter);
@@ -2405,7 +2417,7 @@ static void d3d9_hlsl_renderchain_render_pass(
    {
       if (pd->vs_map.mvp >= 0)
          IDirect3DDevice9_SetVertexShaderConstantF(chain->chain.dev,
-               pd->vs_map.mvp, mvp_data, 4);
+               pd->vs_map.mvp, pass_mvp, 4);
 
       {
          float video_size[2];
