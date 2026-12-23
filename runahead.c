@@ -1290,6 +1290,30 @@ static void runahead_copy_reset(bool delete_file)
    runahead_console_copy_reset(CORE_INSTANCE_SHADOW_SLOT, delete_file);
 }
 
+#if defined(RUNAHEAD_INSTANCE_LOAD) && defined(__GLIBC__)
+/* A console whose core draws with OpenGL: with glibc an instance is in a
+ * namespace of its own */
+static bool runahead_console_needs_copy(unsigned slot)
+{
+   if (slot == CORE_INSTANCE_SHADOW_SLOT)
+      return false;
+   switch (video_driver_get_hw_context()->context_type)
+   {
+      case RETRO_HW_CONTEXT_OPENGL:
+      case RETRO_HW_CONTEXT_OPENGL_CORE:
+      case RETRO_HW_CONTEXT_OPENGLES2:
+      case RETRO_HW_CONTEXT_OPENGLES3:
+      case RETRO_HW_CONTEXT_OPENGLES_VERSION:
+         return true;
+      default:
+         break;
+   }
+   return false;
+}
+#elif defined(RUNAHEAD_INSTANCE_LOAD)
+#define runahead_console_needs_copy(slot) false
+#endif
+
 /* Main thread. Polls / advances the async copy:
  * - no result and no task -> push the task, report PENDING
  * - task in flight        -> PENDING
@@ -1358,8 +1382,12 @@ static enum runahead_copy_status runahead_console_copy_poll(unsigned slot,
          }
 #endif
 #ifdef RUNAHEAD_INSTANCE_LOAD
-         h->instance     = core_load_check_instance_file(core_path,
-               &h->instance_path);
+         /* An instance has libraries of its own as well, libGL with them:
+          * a core that calls that one directly has no context there. The
+          * copy shares the frontend's. */
+         if (!runahead_console_needs_copy(slot))
+            h->instance  = core_load_check_instance_file(core_path,
+                  &h->instance_path);
          h->primary_run  = primary_run;
 #else
          (void)primary_run;
