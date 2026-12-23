@@ -343,6 +343,9 @@ typedef struct gl3
          uint32_t preset_gen[RETRO_VIDEO_SCREENS_MAX][2];
          bool published;
       } shown[VIDEO_XR_MAX_SLOTS];
+      /* The screens' slots whose image missed a new frame: the screen
+       * hidden, the headset not drawn, no target to draw into */
+      unsigned stale;
       /* This frame's screens drawn by the stock chains, and sampled
        * nearest; the views whose stock[] samples nearest. */
       unsigned stock_screens;
@@ -9714,7 +9717,12 @@ static void gl3_xr_draw(gl3_t *gl, const video_frame_info_t *video_info,
    for (s = 0; s < VIDEO_XR_MAX_SLOTS; s++)
    {
       uint32_t tex[2];
+      bool again;
       const video_xr_slot_t *plan = &gl->xr.set.slots[s];
+      /* Until this frame is in its image. */
+      if (new_frame && s != VIDEO_XR_MENU_SLOT)
+         gl->xr.stale |= 1u << s;
+      again = !new_frame && (gl->xr.stale & (1u << s));
       if (!plan->dims)
       {
          gl3_xr_forget(gl, s, eyes && map
@@ -9728,15 +9736,22 @@ static void gl3_xr_draw(gl3_t *gl, const video_frame_info_t *video_info,
          if (!ui_dims)
             continue;
       }
-      else if (!new_frame && gl->xr.shown[s].published && gl3_xr_same(gl, s))
+      else if (     !new_frame && !again && gl->xr.shown[s].published
+               && gl3_xr_same(gl, s))
          continue;
       if (!gl_openxr_slot_target(xr, s, plan->dims, plan->layers, tex))
          continue;
       if (s == VIDEO_XR_MENU_SLOT)
          gl3_xr_copy_ui(gl, s, tex[0], ui_dims);
       else
+      {
+         /* The frames its image missed left its chains where an older
+          * one had them: a repeat that shows it runs them again, from
+          * the frame kept. */
          gl3_xr_draw_screen(gl, s, tex, chains, frame_chain, frame_tex,
-               video_info, new_frame);
+               video_info, new_frame || again);
+         gl->xr.stale &= ~(1u << s);
+      }
       gl_openxr_slot_publish(xr, s, &gl->xr.set, NULL);
       gl3_xr_keep(gl, s);
    }
@@ -11085,6 +11100,9 @@ pick_views:
       gl3_xr_draw(gl, video_info, frame && !video_info->frame_repeat,
             xr_map, xr_eyes, xr_chains, xr_frame, xr_frame_shrink, &texture,
             xr_frame_dims, xr_ui_dims);
+   /* A frame the headset is not drawn. */
+   else if (frame && !video_info->frame_repeat)
+      gl->xr.stale = (1u << VIDEO_XR_MENU_SLOT) - 1u;
 #endif
 
    gl3_hw_ring_drawn(gl);

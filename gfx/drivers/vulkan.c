@@ -722,6 +722,11 @@ typedef struct vk
          unsigned index[2];
          bool drawn;      /* acquired and drawn; released after submit */
          bool released;   /* the runtime has had an image of it */
+         /* Its image missed a new frame - the screen hidden, the
+          * headset not drawn, no image free: 1, and 2 once a repeat
+          * has tried to draw it, in frame stale_frame */
+         unsigned char stale;
+         uint64_t stale_frame;
          /* The plan its last image was drawn from, kept as it changes */
          video_xr_slot_t plan;
          video_xr_inset_t insets[RETRO_VIDEO_VIEWS_MAX];
@@ -16802,6 +16807,18 @@ static bool vulkan_xr_projection_ok(const vk_t *vk, bool new_frame,
           || (kept_frame && vulkan_openxr_has_given(vk->context->xr)));
 }
 
+/* The frame count the headset's chains draw with. */
+static void vulkan_xr_chains_frame(vulkan_filter_chain_t **xr_chains,
+      vulkan_filter_chain_t *xr_frame, uint64_t frame_count)
+{
+   unsigned i;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (xr_chains[i])
+         vulkan_filter_chain_set_frame_count(xr_chains[i], frame_count);
+   if (xr_frame)
+      vulkan_filter_chain_set_frame_count(xr_frame, frame_count);
+}
+
 /* This frame's quads: the views' screens, or the whole frame at
  * frame_dims' shape, and the UI when ui_dims is set; eyes: the tracked
  * eyes' screen is the projection's. */
@@ -17911,8 +17928,11 @@ static void vulkan_xr_draw(vk_t *vk, const video_frame_info_t *video_info,
       xr_frame = xr_shrink;
    for (s = 0; s < VIDEO_XR_MAX_SLOTS; s++)
    {
-      bool ok, same;
+      bool ok, same, again;
       vk->xr.slots[s].drawn = false;
+      /* Until this frame is in its image. */
+      if (new_frame && s != VIDEO_XR_MENU_SLOT)
+         vk->xr.slots[s].stale = 1;
       /* A menu that comes back must not show the last one's image. */
       if (     s == VIDEO_XR_MENU_SLOT && !vk->xr.set.slots[s].dims
             && vk->xr.slots[s].num_images)
@@ -17934,10 +17954,19 @@ static void vulkan_xr_draw(vk_t *vk, const video_frame_info_t *video_info,
       same = s != VIDEO_XR_MENU_SLOT && vulkan_xr_same(vk, s);
       /* A swapchain made again for a new size is not released, and a
        * plan that changed is drawn again. */
-      if (!new_frame && vk->xr.slots[s].released && same)
+      if (     !new_frame && vk->xr.slots[s].released && same
+            && !vk->xr.slots[s].stale)
          continue;
       if (s == VIDEO_XR_MENU_SLOT && !window_drawn)
          continue;
+      /* A screen that comes back on a repeat shows the frame that
+       * brought it back, whenever the runtime frees its image. */
+      again = !new_frame && vk->xr.slots[s].stale;
+      if (again && vk->xr.slots[s].stale == 1)
+      {
+         vk->xr.slots[s].stale       = 2;
+         vk->xr.slots[s].stale_frame = vk->media_shader_frame;
+      }
 #ifdef HAVE_THREADS
       slock_lock(vk->context->queue_lock);
 #endif
@@ -17954,7 +17983,17 @@ static void vulkan_xr_draw(vk_t *vk, const video_frame_info_t *video_info,
          vulkan_xr_copy_ui(vk, s, ui_dims);
       else
       {
-         vulkan_xr_draw_screen(vk, s, xr_chains, xr_frame, new_frame);
+         /* The frames its image missed left its chains where an older
+          * one had them: they run again, from the frame kept. */
+         if (again)
+            vulkan_xr_chains_frame(xr_chains, xr_frame,
+                  vk->xr.slots[s].stale_frame);
+         vulkan_xr_draw_screen(vk, s, xr_chains, xr_frame,
+               new_frame || again);
+         if (again)
+            vulkan_xr_chains_frame(xr_chains, xr_frame,
+                  vk->media_shader_frame);
+         vk->xr.slots[s].stale = 0;
          /* Copied only when it changes: a frame costs the compare */
          if (!same)
             vulkan_xr_keep(vk, s);
@@ -20238,7 +20277,16 @@ pick_views:
             xr_map, xr_eyes, xr_chains, xr_frame, xr_frame_shrink,
             xr_frame_dims, xr_src_dims, xr_ui_dims, xr_window_drawn);
    else
+   {
       vk->xr.ui_dims = 0;
+      /* A frame the headset is not drawn. */
+      if ((frame || movie_frame) && !video_info->frame_repeat)
+      {
+         unsigned s;
+         for (s = 0; s < VIDEO_XR_MENU_SLOT; s++)
+            vk->xr.slots[s].stale = 1;
+      }
+   }
 #endif
 
 #ifdef HAVE_VIDEO_WINDOWS
