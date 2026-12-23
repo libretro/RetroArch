@@ -13867,7 +13867,10 @@ static VIDEO_NOINLINE retro_time_t video_driver_frame_time_from_display(
 static bool video_driver_frame_present(const void *data, unsigned width,
       unsigned height, size_t pitch, unsigned repeat)
 {
-   char status_text[256];
+   /* Static: video_info leaves it no room in a 4 KiB frame. A repeat can
+    * run inside a new frame, a worker redraw beside either */
+   static char status_texts[3][256];
+   char *status_text = status_texts[MIN(repeat, VIDEO_REPLAY_WORKER_REPEAT)];
    const char *status_line = status_text;
    unsigned dims        = VIDEO_SCALE_PACK(width, height);
    settings_t *settings = config_get_ptr();
@@ -14314,14 +14317,14 @@ static bool video_driver_frame_present(const void *data, unsigned width,
             label_len        = strlen(label);
             label_generation = generation;
          }
-         _len = video_status_append(status_text, sizeof(status_text),
+         _len = video_status_append(status_text, sizeof(status_texts[0]),
                _len, label, label_len);
-         if (sizeof(status_text) - _len > 3)
+         if (sizeof(status_texts[0]) - _len > 3)
          {
             status_text[_len++] = ':';
             status_text[_len++] = ' ';
             _len += video_status_frame_count(status_text + _len,
-                  sizeof(status_text) - _len, video_st->frame_count);
+                  sizeof(status_texts[0]) - _len, video_st->frame_count);
          }
       }
 
@@ -14359,7 +14362,7 @@ static bool video_driver_frame_present(const void *data, unsigned width,
             _len        = mem_len;
          }
          else
-            _len = video_status_append(status_text, sizeof(status_text),
+            _len = video_status_append(status_text, sizeof(status_texts[0]),
                   _len, mem_text, mem_len);
       }
 
@@ -14430,7 +14433,7 @@ static bool video_driver_frame_present(const void *data, unsigned width,
       else
       {
          const char *core_text = runloop_st->core_status_msg.str;
-         _len = video_status_append(status_text, sizeof(status_text),
+         _len = video_status_append(status_text, sizeof(status_texts[0]),
                _len, core_text, runloop_st->core_status_msg.len);
       }
    }
@@ -14487,7 +14490,7 @@ static bool video_driver_frame_present(const void *data, unsigned width,
          _len        = time_len;
       }
       else
-         _len = video_status_append(status_text, sizeof(status_text),
+         _len = video_status_append(status_text, sizeof(status_texts[0]),
                _len, time_text, time_len);
    }
 

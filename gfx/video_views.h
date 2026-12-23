@@ -438,7 +438,9 @@ bool video_views_snapshot(const video_views_map_t *map,
       unsigned frame_dims, unsigned out_dims,
       video_views_map_t *out);
 
-#define VIDEO_VIEWS_MAX_PLACEMENTS (RETRO_VIDEO_VIEWS_MAX * 2)
+/* Hybrid shows a root twice, its insets with it, in each eye */
+#define VIDEO_VIEWS_MAX_SHOWN      (RETRO_VIDEO_VIEWS_MAX * 2)
+#define VIDEO_VIEWS_MAX_PLACEMENTS (VIDEO_VIEWS_MAX_SHOWN * 2)
 
 #define VIDEO_VIEWS_PLACEMENT_BLANK (1u << 0)   /* drawn black */
 #define VIDEO_VIEWS_PLACEMENT_INSET (1u << 1)   /* drawn over its base's */
@@ -634,8 +636,8 @@ void video_views_ui_point(const video_views_layout_t *layout,
  * odd while they change. Zeroed, it holds none. */
 typedef struct video_views_touch
 {
-   video_views_rect_t dst[RETRO_VIDEO_VIEWS_MAX];
-   struct retro_video_view src[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t dst[VIDEO_VIEWS_MAX_SHOWN];
+   struct retro_video_view src[VIDEO_VIEWS_MAX_SHOWN];
    unsigned count;
    unsigned no_input;   /* bit i: entry i takes no input */
    unsigned dims;

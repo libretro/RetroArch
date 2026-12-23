@@ -6539,7 +6539,7 @@ static void test_stack_stereo(void)
    params_init(&p, &a.map, 641, 320);
    p.stereo_mode = VIDEO_STEREO_MODE_SBS_FULL;
    video_views_layout(&p, &l);
-   CHECK(l.num_placements == VIDEO_VIEWS_MAX_PLACEMENTS);
+   CHECK(l.num_placements == 16);
    for (i = 0; i < l.num_placements; i++)
    {
       CHECK(l.placements[i].view == i % 8 && l.placements[i].area == i / 8);
@@ -6557,7 +6557,7 @@ static void test_stack_stereo(void)
    t_arrange_run(&a);
    p.dims = VIDEO_SCALE_PACK(101, 50);
    video_views_layout(&p, &l);
-   CHECK(l.num_placements == VIDEO_VIEWS_MAX_PLACEMENTS);
+   CHECK(l.num_placements == 16);
    CHECK(rect_is(&l.placements[7].dst, 0, 0, 50, 50));
    CHECK(rect_is(&l.placements[15].dst, 50, 0, 51, 50));
    CHECK(l.placements[7].flags & VIDEO_VIEWS_PLACEMENT_CUT);
@@ -6588,6 +6588,37 @@ static void test_stack_stereo(void)
    CHECK(l.placements[2].view == 2 && l.placements[5].view == 2
          && (l.placements[5].flags & VIDEO_VIEWS_PLACEMENT_IMAGE));
    CHECK(rect_is(&l.placements[5].dst, 320, 0, 320, 320));
+}
+
+/* One root under seven insets, in both eyes */
+static void test_placements_limit(void)
+{
+   struct retro_video_view v[8];
+   video_views_map_t map;
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+   unsigned i;
+
+   CHECK(VIDEO_VIEWS_MAX_PLACEMENTS == 32);
+   for (i = 0; i < 8; i++)
+      v[i] = mkview(64 * i, 0, 64, 64, i, RETRO_VIDEO_VIEW_EYE_NONE);
+   CHECK(video_views_validate(v, 8, &map));
+   map.over = 0xfe;
+   for (i = 1; i < 8; i++)
+   {
+      map.anchor    |= i << (i * 4);
+      map.size[i]    = 0.25f;
+      map.opacity[i] = 255;
+   }
+   params_init(&p, &map, 1280, 640);
+   p.stereo_mode = VIDEO_STEREO_MODE_SBS_HALF;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 16);
+   for (i = 0; i < l.num_placements; i++)
+      CHECK(     l.placements[i].view == i % 8
+            && l.placements[i].area == i / 8
+            && !(l.placements[i].flags & VIDEO_VIEWS_PLACEMENT_INSET)
+                  == !(i % 8));
 }
 
 static void test_stack_input(void)
@@ -9705,6 +9736,7 @@ int main(void)
    test_stack_layout();
    test_stack_insets();
    test_stack_stereo();
+   test_placements_limit();
    test_stack_shared_crop();
    test_stack_narrow_cells();
    test_stack_image_integer_turn();
