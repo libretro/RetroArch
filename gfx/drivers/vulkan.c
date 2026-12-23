@@ -18505,6 +18505,8 @@ static bool vulkan_frame(void *data, const void *frame,
 #endif
    bool movie_frame                              = vk->movie_pending;
    bool repeats_interval                         = false;
+   /* The retained image holds this frame's picture */
+   bool retained_now                             = false;
 
 #ifdef HAVE_OPENXR
    bool xr_window = (vk->flags & VK_FLAG_OPEN_XR) != 0;
@@ -20426,8 +20428,14 @@ pick_views:
          && !(vk->context->flags & VK_CTX_FLAG_SWAP_INTERVAL_EMULATION_LOCK);
 
    /* Not from the BFI light dupes, which recurse in here with the
-    * emulation lock held and would only copy the same image again. */
-   if (     (video_info->retain_output || repeats_interval)
+    * emulation lock held and would only copy the same image again.
+    * An interval's repeats take the copy only from a chain with passes
+    * of its own: the stock chain has no history or feedback to move on
+    * and draws a repeat from the frame's texture, with no image kept
+    * and none copied. */
+   if (     (     video_info->retain_output
+               || (     repeats_interval
+                     && (views || filter_chain != vk->filter_chain_default)))
          && (backbuffer->image != VK_NULL_HANDLE)
          && (vk->context->flags & VK_CTX_FLAG_HAS_ACQUIRED_SWAPCHAIN)
          && !(vk->context->flags & VK_CTX_FLAG_SWAP_INTERVAL_EMULATION_LOCK)
@@ -20436,6 +20444,7 @@ pick_views:
       vulkan_retain_backbuffer(vk, backbuffer);
       vk->retained_light = 1;
       vk->retained_dark  = 0;
+      retained_now       = vk->retained.image != VK_NULL_HANDLE;
    }
 
    if (    waits_for_semaphores
@@ -20907,8 +20916,10 @@ pick_views:
       for (k = 1; k < (int) vk->context->swap_interval; k++)
       {
          /* The same picture again: drawn anew it would run the shaders'
-          * history and feedback on by a frame the core never made */
-         if (     !vulkan_present_retained_once(vk)
+          * history and feedback on by a frame the core never made. Only
+          * this frame's picture: one kept from an earlier frame is not
+          * what a frame that had no image to draw in shows. */
+         if (     !(retained_now && vulkan_present_retained_once(vk))
                && !vulkan_frame(vk, NULL, 0, frame_count, 0, msg,
                   video_info))
          {
