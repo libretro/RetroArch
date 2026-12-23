@@ -141,7 +141,7 @@ static bool ozone_back_to_home(const ozone_handle_t *ozone)
 {
    return !config_get_ptr()->uints.menu_ozone_main_menu_layout
          && ozone->depth == 1 && !ozone->more_open
-         && (ozone->home.classic
+         && ((ozone->home.classic && !ozone->categories_selection_ptr)
             || (!ozone->show_sidebar && ozone->categories_selection_ptr)
             || (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
          && !(ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
@@ -298,8 +298,12 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
    unsigned i;
    gfx_thumbnail_cover_batch_t batch;
    bool initial = !h->active;
-   if (settings->uints.menu_ozone_main_menu_layout || ozone->categories_selection_ptr)
+   /* Entering the Main Menu tab from the sidebar opens its list.
+    * Keep that choice across tab changes until an explicit return Home. */
+   if (settings->uints.menu_ozone_main_menu_layout)
       h->classic = false;
+   else if (ozone->depth == 1 && (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
+      h->classic = true;
    if (settings->uints.menu_ozone_main_menu_layout || !ozone_home_root(ozone)
          || h->classic || !rows || !rows->size)
    {
