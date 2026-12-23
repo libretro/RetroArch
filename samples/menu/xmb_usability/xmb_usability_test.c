@@ -1534,6 +1534,61 @@ static void xmb_test_options_proportions(void)
          "forced PS3 on compact screens retains readable captions and bounded touch rows");
 }
 
+static void xmb_test_options_item_anchor(void)
+{
+   static const unsigned sizes[][2] = {{320,240}, {1280,720}, {1920,1080}, {3840,2160}};
+   static xmb_handle_t state;
+   xmb_context_layout_t layout;
+   unsigned size, depth, step, row;
+   memset(&state, 0, sizeof(state));
+   state.context_count = 1;
+   state.context_active = true;
+   for (size = 0; size < ARRAY_SIZE(sizes); size++)
+   {
+      unsigned dims = VIDEO_SCALE_PACK(sizes[size][0],sizes[size][1]);
+      state.font_size = MAX(5, (unsigned)(32.0f * sizes[size][0] / 1920));
+      state.margins_label_top = state.font_size / 3.0f;
+      state.margins_screen_top = sizes[size][1] * 0.25f;
+      state.icon_spacing_vertical = sizes[size][1] * 0.06f;
+      state.active_item_factor = 3;
+      state.use_ps3_layout = true;
+      for (depth = 1; depth <= 3; depth++)
+      for (step = 0; step <= 4; step++)
+      {
+         float baseline;
+         state.depth = state.context_depth = depth;
+         state.context_progress = step * 0.25f;
+         xmb_context_layout(&state, dims, 0, &layout);
+         baseline = layout.y + (layout.row_height + state.font_size * layout.font_scale) * 0.5f;
+         CHECK(fabsf(baseline - (state.margins_screen_top
+                  + state.icon_spacing_vertical * state.active_item_factor
+                  + state.margins_label_top + layout.row_height)) < 1.01f,
+               "PS3 item actions anchor beneath the retained selection across depth, resolution and slide progress");
+         CHECK(layout.rows >= 1 && layout.y + layout.rows * layout.row_height
+                  <= (int)(sizes[size][1] - sizes[size][1] / 8),
+               "anchored Options rows retain footer clearance");
+         if (step == 4)
+         {
+            for (row = 0; row < (unsigned)layout.rows; row++)
+               CHECK(xmb_context_hit(&state, dims, 0, 50, layout.x + 1,
+                        layout.y + row * layout.row_height + layout.row_height / 2) == row,
+                     "pointer targets follow every anchored action row");
+            CHECK(xmb_context_hit(&state, dims, 0, 50, layout.x + 1, layout.y - 1) == SIZE_MAX,
+                  "the gap above item actions cannot activate a row");
+         }
+      }
+      state.margins_screen_top = sizes[size][1] * 0.95f;
+      xmb_context_layout(&state, dims, 0, &layout);
+      CHECK(layout.rows >= 1 && layout.y >= 0
+            && layout.y + layout.rows * layout.row_height <= (int)sizes[size][1],
+            "low custom item anchors remain inside the viewport");
+      state.use_ps3_layout = false;
+      xmb_context_layout(&state, dims, 0, &layout);
+      CHECK(layout.y == (int)sizes[size][1] / 4,
+            "PSP Options retains its original action origin");
+   }
+}
+
 static void xmb_test_options_parent_text_focus(void)
 {
    static xmb_handle_t state;
@@ -5100,6 +5155,7 @@ int main(int argc, char **argv)
    xmb_test_status_ink();
    xmb_test_status_options();
    xmb_test_options_proportions();
+   xmb_test_options_item_anchor();
    xmb_test_category_caption_visibility();
    xmb_test_options_parent_text_focus();
    xmb_test_context_icons(xmb);

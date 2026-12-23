@@ -8220,6 +8220,19 @@ static void xmb_context_layout(const xmb_handle_t *xmb, unsigned dims,
    layout->row_height = xmb->use_ps3_layout
          ? MAX(20, (int)ceil(xmb->font_size * 1.25f))
          : MAX(1, (int)(MAX(12.0f, xmb->font_size) * 1.65f));
+   if (xmb->use_ps3_layout && xmb->context_count && xmb->icon_spacing_vertical > 0)
+   {
+      int band = (int)MAX(24.0f, xmb->font_size * 1.5f);
+      int bottom, preferred;
+      footer = MAX(footer, band);
+      bottom = MAX(0, height - footer - layout->row_height);
+      /* Item actions begin one row below the retained selection's
+       * normal caption baseline. Keep paging targets inside the view. */
+      preferred = (int)(xmb->margins_screen_top + xmb_item_y(xmb, 0, 0)
+            + xmb->margins_label_top
+            + (layout->row_height - xmb->font_size * layout->font_scale) * 0.5f);
+      layout->y = MIN(bottom, MAX(MIN(band, bottom), preferred));
+   }
    layout->rows = MAX(1, (height - layout->y - footer) / layout->row_height);
    layout->first = MIN(xmb->context_first, selection);
    if (selection - layout->first >= (size_t)layout->rows)
