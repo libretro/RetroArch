@@ -16,6 +16,11 @@ name: CI Linux Vulkan resize
 # to reflect and compile every pass again on each swapchain change, is
 # kept when only the size changed, and its picture is the one a full
 # rebuild draws. See samples/gfx/vulkan_resize/run.sh.
+#
+# The same build then runs a core through a shader that reads the frame
+# before, at swap intervals of 1, 2, 3 and 6: the driver repeats a frame
+# itself above 1, and a repeat is not a frame to the shader. See
+# samples/gfx/vulkan_swap_interval/run.sh.
 
 on:
   push:
@@ -29,6 +34,7 @@ on:
       - 'gfx/video_driver.c'
       - 'gfx/video_thread_wrapper.*'
       - 'samples/gfx/vulkan_resize/**'
+      - 'samples/gfx/vulkan_swap_interval/**'
       - 'samples/input/windows_wine_smoke/smoke_core.c'
       - '.github/workflows/Linux-vulkan-resize.yml'
   pull_request:
@@ -40,6 +46,7 @@ on:
       - 'gfx/video_driver.c'
       - 'gfx/video_thread_wrapper.*'
       - 'samples/gfx/vulkan_resize/**'
+      - 'samples/gfx/vulkan_swap_interval/**'
       - 'samples/input/windows_wine_smoke/smoke_core.c'
       - '.github/workflows/Linux-vulkan-resize.yml'
   workflow_dispatch:
@@ -120,6 +127,12 @@ jobs:
         run: |
           set -eu
           timeout 600 samples/gfx/vulkan_resize/run.sh
+
+      - name: Shader history at swap intervals above 1
+        shell: bash
+        run: |
+          set -eu
+          timeout 300 samples/gfx/vulkan_swap_interval/run.sh
 
       - name: Save ccache
         # Only master's pushes keep a cache: pull requests restore
