@@ -322,12 +322,6 @@ enum xmb_pending_thumbnail_type
    XMB_PENDING_THUMBNAIL_ICONS
 };
 
-typedef struct
-{
-   gfx_thumbnail_path_data_t thumbnail_path_data;
-   gfx_thumbnail_t icon;
-} xmb_icons_t;
-
 /* NOTE: If you change this you HAVE to update
  * xmb_alloc_node().
  *
@@ -339,14 +333,8 @@ typedef struct
  * member placed ahead of the hot ones costs a line fetch (and, once
  * the node grows past a page, a dTLB entry) per entry per frame.
  *
- * thumbnail_icon is therefore a pointer, not a value.  xmb_icons_t is
- * ~15 KB (it embeds a whole gfx_thumbnail_path_data_t), which made the
- * by-value node 15560 bytes -- 324x ozone_node_t and 65x
- * materialui_node_t for the same job -- and put the hot floats in
- * cachelines 242/243 of 244.  It is now allocated on demand, only for
- * entries the icon-thumbnail resolver in xmb_render() actually reaches
- * (the visible window of a playlist), and released again by
- * xmb_unload_icon_thumbnail_textures(). */
+ * Only visible playlist entries acquire an icon. Path resolution uses
+ * one scratch buffer shared by the driver. */
 typedef struct
 {
    /* --- hot: xmb_draw_item(), every visible entry, every frame --- */
@@ -360,7 +348,7 @@ typedef struct
    gfx_surface_t *content_icon;
    /* --- cold --- */
    char *fullpath;
-   xmb_icons_t *thumbnail_icon; /* lazily allocated, may be NULL */
+   gfx_thumbnail_t *thumbnail_icon; /* lazily allocated, may be NULL */
 } xmb_node_t;
 
 static void xmb_set_core_platform(void *data, unsigned platform)
@@ -465,6 +453,7 @@ typedef struct xmb_handle
 {
    /* The ribbon's grid, drawn by the ribbon programs */
    gfx_display_mesh_t *ribbon_mesh;
+   gfx_thumbnail_path_data_t *icon_paths;
 #ifdef HAVE_SHADERPIPELINE
    /* The background effects, installed once */
    const gfx_display_effect_t *effects[XMB_EFFECT_COUNT];
@@ -959,6 +948,7 @@ const char* xmb_theme_ident(void)
  * driver, so once it is freed the pool is released by the last node
  * back. Main thread only. */
 static mempool_t xmb_node_pool;
+static mempool_t xmb_icon_pool;
 static bool      xmb_node_pool_ready;
 static bool      xmb_node_pool_release;
 
@@ -968,23 +958,14 @@ static void xmb_node_pool_release_if_idle(void)
          && xmb_node_pool_release
          && !xmb_node_pool.live)
    {
+      mempool_deinit(&xmb_icon_pool);
       mempool_deinit(&xmb_node_pool);
       xmb_node_pool_ready   = false;
       xmb_node_pool_release = false;
    }
 }
 
-/* NOTE: This exists because calloc()ing xmb_node_t is expensive
- * when you can have big lists like MAME and fba playlists.
- *
- * Per-field init only.  The node itself is now small (one cacheline),
- * but it is still allocated once per list entry, so this stays on the
- * populate hot path and stays a malloc + explicit field init rather
- * than a calloc.
- *
- * The multi-KB xmb_icons_t block that used to be inlined here is no
- * longer allocated at all until something asks for it; see
- * xmb_node_icons_get(). */
+/* Initialise only the fields needed by a fresh row. */
 static xmb_node_t *xmb_alloc_node(void)
 {
    xmb_node_t *node;
@@ -1011,49 +992,29 @@ static xmb_node_t *xmb_alloc_node(void)
    return node;
 }
 
-/* Lazily allocate a node's icon-thumbnail block.
- *
- * calloc() (not malloc + per-field init) is deliberate here: unlike
- * xmb_alloc_node() this runs at most once per *visible* entry rather
- * than once per list entry, so zeroing ~15 KB is not on any hot path,
- * and it is the only way to guarantee the fields nothing in xmb.c
- * writes are well-defined.  The by-value layout this replaces left
- * playlist_icon_mode, system[] and content_img[] uninitialised, which
- * gfx_thumbnail_is_enabled() and the network-on-demand branch of
- * gfx_thumbnail_request() both read.
- *
- * gfx_thumbnail_init_blank() is still required on top of the calloc:
- * gfx_thumbnail_t.status is atomically-typed and must be initialised
- * through retro_atomic_int_init() for the first write to be
- * well-defined under C11 stdatomic and C++11 std::atomic. */
-static xmb_icons_t *xmb_node_icons_get(xmb_node_t *node)
+/* Keep the asynchronous target stable as the visible range grows. */
+static gfx_thumbnail_t *xmb_node_icons_get(xmb_node_t *node)
 {
-   xmb_icons_t *icons;
-
-   if (!node)
-      return NULL;
-   if (node->thumbnail_icon)
-      return node->thumbnail_icon;
-
-   if (!(icons = (xmb_icons_t*)calloc(1, sizeof(*icons))))
-      return NULL;
-
-   gfx_thumbnail_init_blank(&icons->icon);
-   node->thumbnail_icon = icons;
-
-   return icons;
+   if (!node->thumbnail_icon)
+   {
+      if (!xmb_icon_pool.block_size)
+         mempool_init(&xmb_icon_pool, sizeof(*node->thumbnail_icon), 16);
+      node->thumbnail_icon = (gfx_thumbnail_t*)mempool_alloc(&xmb_icon_pool);
+      if (node->thumbnail_icon)
+         gfx_thumbnail_init_blank(node->thumbnail_icon);
+   }
+   return node->thumbnail_icon;
 }
 
-/* Release a node's icon-thumbnail block, resetting the thumbnail
- * first so any live texture/animation is torn down.  Safe to call on
- * a node that never had one. */
 static void xmb_node_icons_free(xmb_node_t *node)
 {
    if (!node || !node->thumbnail_icon)
       return;
-
-   gfx_thumbnail_reset(&node->thumbnail_icon->icon);
-   free(node->thumbnail_icon);
+   if (node->thumbnail_icon->status == GFX_THUMBNAIL_STATUS_PENDING
+         && node->thumbnail_icon->list_id == gfx_thumb_get_ptr()->list_id)
+      gfx_thumbnail_cancel_pending_requests();
+   gfx_thumbnail_reset(node->thumbnail_icon);
+   mempool_free(&xmb_icon_pool, node->thumbnail_icon);
    node->thumbnail_icon = NULL;
 }
 
@@ -2846,10 +2807,9 @@ static void xmb_refresh_thumbnail_image(void *data, size_t i,
          if (list && i < list->size && list->list[i].type == FILE_TYPE_RPL_ENTRY)
             node = (xmb_node_t*)list->list[i].userdata;
          if (node && node->thumbnail_icon &&
-               node->thumbnail_icon->icon.status == GFX_THUMBNAIL_STATUS_MISSING)
+               node->thumbnail_icon->status == GFX_THUMBNAIL_STATUS_MISSING)
          {
-            node->thumbnail_icon->thumbnail_path_data.icon_path[0] = 0;
-            gfx_thumbnail_reset(&node->thumbnail_icon->icon);
+            gfx_thumbnail_reset(node->thumbnail_icon);
             xmb->thumbnails.pending_icons = XMB_PENDING_THUMBNAIL_ICONS;
          }
       }
@@ -2900,18 +2860,7 @@ static void xmb_unload_icon_thumbnail_textures(void *xmb_handle_ptr)
    for (i = 0; i < list_size; i++)
    {
       xmb_node_t *node = (xmb_node_t*)selection_buf->list[i].userdata;
-      if (node)
-      {
-         /* Resets the thumbnail and drops the whole ~15 KB icon block.
-          * The lazy resolver in xmb_render sees a NULL thumbnail_icon
-          * as "needs path resolution" and reallocates on the next
-          * pending_icons pass, so this is equivalent to the old
-          * "reset + clear icon_path[0]" invalidation -- we still don't
-          * eagerly re-resolve paths for every visible entry here -- and
-          * it additionally returns the memory for every entry that has
-          * scrolled out of relevance. */
-         xmb_node_icons_free(node);
-      }
+      xmb_node_icons_free(node);
    }
 }
 
@@ -3048,23 +2997,8 @@ static bool gfx_thumbnail_set_icon_playlist(
    if (!path_data)
       return false;
 
-   /* When content is updated, must regenerate icon
-    * thumbnail paths */
-   path_data->icon_path[0]            = '\0';
-
-   /* 'Reset' path_data content strings */
-   path_data->content_path[0]         = '\0';
-   path_data->content_label[0]        = '\0';
-   path_data->content_core_name[0]    = '\0';
-   path_data->content_db_name[0]      = '\0';
-   path_data->content_img[0]          = '\0';
-   path_data->content_img_full[0]     = '\0';
-   path_data->content_img_short[0]    = '\0';
-
-   /* Must also reset playlist thumbnail display modes */
-   path_data->playlist_icon_mode      = PLAYLIST_THUMBNAIL_MODE_DEFAULT;
-   path_data->playlist_index          = 0;
-
+   gfx_thumbnail_path_reset(path_data);
+   path_data->playlist_index = 0;
    if (!playlist)
       return false;
 
@@ -3161,50 +3095,29 @@ static bool gfx_thumbnail_set_icon_playlist(
       }
    }
 
-   gfx_thumbnail_update_path(path_data, GFX_THUMBNAIL_ICON);
-
-   /* Playlist entry is valid -> it is now 'safe' to
-    * extract any remaining playlist metadata
-    * (i.e. thumbnail display modes) */
-   path_data->playlist_icon_mode = PLAYLIST_THUMBNAIL_MODE_DEFAULT;
-
    return true;
 }
 
-
-static void xmb_set_dynamic_icon_content(
-      void *xmb_handle_ptr,
-      const char *s,
-      size_t selection,
-      xmb_icons_t *thumbnail_icon)
+/* Resolve only when the stream delay expires. gfx_thumbnail_request()
+ * consumes the metadata synchronously and gives the task its own path. */
+static void xmb_request_icon(xmb_handle_t *xmb, const struct menu_row *row,
+      playlist_t *playlist, size_t index, gfx_thumbnail_t *icon,
+      float delta_time, const settings_t *settings)
 {
-   xmb_handle_t *xmb          = (xmb_handle_t*)xmb_handle_ptr;
-
-   if (!xmb || !xmb->is_playlist)
+   gfx_thumbnail_reset_if_orphaned(icon);
+   if (icon->status != GFX_THUMBNAIL_STATUS_UNKNOWN)
       return;
-
-   /* Playlist content */
-   if (!s || !*s)
-   {
-      struct menu_state *menu_st = menu_state_get_ptr();
-      menu_list_t *menu_list     = menu_st->entries.list;
-      size_t list_size           = (unsigned)MENU_LIST_GET_SELECTION(menu_list, 0)->size;
-      menu_rows_t *list          = MENU_LIST_GET_SELECTION(menu_list, 0);
-      bool playlist_valid        = false;
-      size_t playlist_index      = selection;
-
-      /* Get playlist index corresponding
-       * to the selected entry */
-      if (    list
-            && (selection < list_size)
-            && (list->list[selection].type == FILE_TYPE_RPL_ENTRY))
-      {
-         playlist_valid = true;
-         playlist_index = list->list[selection].entry_idx;
-      }
-      gfx_thumbnail_set_icon_playlist(&thumbnail_icon->thumbnail_path_data,
-            playlist_valid ? playlist_get_cached() : NULL, playlist_index);
-   }
+   icon->delay_timer += delta_time;
+   if (icon->delay_timer <= gfx_thumb_get_ptr()->stream_delay)
+      return;
+   if (!xmb->icon_paths && !(xmb->icon_paths = gfx_thumbnail_path_init()))
+      return;
+   gfx_thumbnail_set_icon_playlist(xmb->icon_paths,
+         xmb->is_playlist && row->type == FILE_TYPE_RPL_ENTRY ? playlist : NULL,
+         row->entry_idx);
+   gfx_thumbnail_request(xmb->icon_paths, GFX_THUMBNAIL_ICON, playlist, index,
+         icon, settings->uints.gfx_thumbnail_upscale_threshold,
+         settings->bools.network_on_demand_thumbnails);
 }
 
 static void xmb_update_savestate_thumbnail_image(void *data)
@@ -7656,17 +7569,11 @@ XMB_NOINLINE static int xmb_draw_item(
       gfx_icon_y      = icon_y;
       gfx_icon_height = gfx_icon_width = xmb->icon_size;
 
-      /* node->thumbnail_icon is tested first and deliberately: it is in
-       * the node's hot cacheline, whereas everything behind it is a
-       * separate ~15 KB allocation. Entries that never had an icon
-       * resolved -- every entry outside a playlist, and every entry
-       * when icon thumbnails are off -- now cost no second line fetch
-       * here at all. */
       show_icon_thumbnail =
                xmb->is_playlist
             && node->thumbnail_icon
-            && gfx_thumbnail_is_enabled(&node->thumbnail_icon->thumbnail_path_data, GFX_THUMBNAIL_ICON)
-            && node->thumbnail_icon->icon.status == GFX_THUMBNAIL_STATUS_AVAILABLE;
+            && config_get_ptr()->uints.menu_icon_thumbnails
+            && node->thumbnail_icon->status == GFX_THUMBNAIL_STATUS_AVAILABLE;
 
       if (show_icon_thumbnail)
       {
@@ -7675,7 +7582,7 @@ XMB_NOINLINE static int xmb_draw_item(
          float zoom_mp        = (xmb->use_ps3_layout) ? 2.0f : 1.0f;
          bool zoom            = (i == current);
 
-         texture = node->thumbnail_icon->icon.texture;
+         texture = node->thumbnail_icon->texture;
 
          /* Show selected item as "current menu" icon instead */
          if (zoom)
@@ -7690,7 +7597,7 @@ XMB_NOINLINE static int xmb_draw_item(
          gfx_icon_aspect = (gfx_icon_width / gfx_icon_height);
 
          gfx_thumbnail_get_draw_dimensions(
-               &node->thumbnail_icon->icon,
+               node->thumbnail_icon,
                VIDEO_SCALE_PACK(gfx_icon_width, gfx_icon_height), 1.0f,
                &gfx_icon_width_draw, &gfx_icon_height_draw);
 
@@ -10942,8 +10849,6 @@ static void xmb_render(void *data,
    playlist_t *playlist           = playlist_get_cached();
    unsigned first                 = 0;
    unsigned last                  = (unsigned)end;
-   unsigned gfx_thumbnail_upscale_threshold = settings->uints.gfx_thumbnail_upscale_threshold;
-   bool network_on_demand_thumbnails        = settings->bools.network_on_demand_thumbnails;
 
    if (!xmb)
       return;
@@ -11382,116 +11287,36 @@ static void xmb_render(void *data,
    /* Handle any pending icon thumbnail load requests */
    if (xmb->thumbnails.pending_icons != XMB_PENDING_THUMBNAIL_NONE)
    {
-      /* Walk the visible range and dispatch async stream requests for
-       * each unresolved entry-> We deliberately do NOT sync-load on
-       * the main thread here. Doing so blocks the main thread long
-       * enough (PNG/JPEG decode + GPU texture upload, repeated for
-       * 10–20 entries) that the runloop misses several
-       * gfx_animation_update ticks — the next tick advances
-       * delta_time by the full elapsed wall-clock and tween easing
-       * functions evaluate near or past their duration, snapping
-       * any in-flight animation to its end state. The visible
-       * effect: the enter-playlist or tab-switch animation jumps
-       * straight to the end on the load frame.
-       *
-       * Async decode + upload runs on a worker thread and lands via
-       * task callback over the next several frames, keeping the
-       * main thread responsive and animations smooth. Path
-       * resolution stays inline (it's a few stat syscalls per
-       * unresolved entry, cheap enough not to block a frame). */
-      if (VIDEO_SCALE_H(dims))
+      if (end && VIDEO_SCALE_H(dims))
          xmb_calculate_visible_range(xmb, VIDEO_SCALE_H(dims), end, (unsigned)selection, &first, &last);
 
       xmb->thumbnails.pending_icons = XMB_PENDING_THUMBNAIL_NONE;
-
-      for (i = first; i <= last; i++)
+      for (i = first; i < end && i <= last; i++)
       {
-         xmb_node_t *node = (xmb_node_t*)selection_buf->list[i].userdata;
-         xmb_icons_t *thumbnail_icon;
-
-         if (!node)
+         const struct menu_row *row = &selection_buf->list[i];
+         xmb_node_t *node = (xmb_node_t*)row->userdata;
+         gfx_thumbnail_t *icon;
+         if (!node || !(icon = xmb_node_icons_get(node)))
             continue;
-
-         /* Allocates the ~15 KB icon block on first use. Only entries
-          * that reach this loop -- the visible window of a playlist,
-          * with icon thumbnails enabled -- ever pay for one. */
-         if (!(thumbnail_icon = xmb_node_icons_get(node)))
-            continue;
-
-         /* Every selection change bumps the thumbnail generation and
-          * cancels the in-flight loads, so an entry that was PENDING on
-          * the previous step is now PENDING with nothing behind it: its
-          * task was cancelled and gfx_thumbnail_handle_upload will not
-          * touch it through the stale tag.  Recover it here, before the
-          * status early-out below, or it is skipped for as long as it
-          * stays on screen and the icon never appears (#19075: hold
-          * Down in a playlist and some icons stay blank). */
-         gfx_thumbnail_reset_if_orphaned(&thumbnail_icon->icon);
-
-         /* Already resolved and dispatched — nothing to do. */
-         if (thumbnail_icon->icon.status != GFX_THUMBNAIL_STATUS_UNKNOWN)
-            continue;
-
-         /* Lazy path resolution: if icon_path is empty (fresh populate
-          * or prior unload cleared it), resolve now. This is the work
-          * xmb_populate_dynamic_icons and xmb_selection_pointer_changed
-          * used to pay eagerly for every visible entry on every change,
-          * including on each vertical scroll step — a stat-syscall
-          * storm multiplied up to ×7 by playlist_allow_non_png's extension
-          * fallback chain. Doing it here, once per entry per list
-          * population, eliminates the repeat cost on scroll. */
-         if (!*thumbnail_icon->thumbnail_path_data.icon_path)
-            xmb_set_dynamic_icon_content(xmb, NULL, i, thumbnail_icon);
-
-         /* Dispatch async. gfx_thumbnail_request_stream tolerates an
-          * empty icon_path: it transitions status to MISSING on the
-          * next frame so we stop retrying. */
-         gfx_thumbnail_request_stream(
-               &thumbnail_icon->thumbnail_path_data,
-               p_anim,
-               GFX_THUMBNAIL_ICON,
-               playlist, i,
-               &thumbnail_icon->icon,
-               gfx_thumbnail_upscale_threshold,
-               network_on_demand_thumbnails);
-
-         /* Status will be UNKNOWN until stream_delay elapses, then
-          * transitions PENDING (task queued) or MISSING (no path).
-          * Either way it leaves UNKNOWN within a few frames. While
-          * UNKNOWN, raise pending_icons so we keep ticking the
-          * stream's delay_timer via gfx_thumbnail_request_stream
-          * on subsequent frames; the dispatch above is idempotent
-          * (it returns early once status is no longer UNKNOWN). */
-         if (thumbnail_icon->icon.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
+         xmb_request_icon(xmb, row, playlist, i, icon, p_anim->delta_time, settings);
+         if (icon->status == GFX_THUMBNAIL_STATUS_UNKNOWN)
             xmb->thumbnails.pending_icons = XMB_PENDING_THUMBNAIL_ICONS;
       }
    }
    else if (xmb->thumbnails.icon.status == GFX_THUMBNAIL_STATUS_UNKNOWN
-         && xmb->thumbnails.pending == XMB_PENDING_THUMBNAIL_NONE)
+         && xmb->thumbnails.pending == XMB_PENDING_THUMBNAIL_NONE
+         && selection < end && selection_buf->list[selection].userdata)
    {
-      xmb_node_t *node = (selection < selection_buf->size)
-         ? (xmb_node_t*)selection_buf->list[selection].userdata
-         : NULL;
-
-      if (node)
-      {
-         xmb_icons_t *thumbnail_icon = xmb_node_icons_get(node);
-
-         if (thumbnail_icon)
-         {
-            gfx_thumbnail_request_stream(
-                  &thumbnail_icon->thumbnail_path_data,
-                  p_anim,
-                  GFX_THUMBNAIL_ICON,
-                  playlist, selection,
-                  &xmb->thumbnails.icon,
-                  gfx_thumbnail_upscale_threshold,
-                  network_on_demand_thumbnails);
-
-            if (xmb->thumbnails.icon.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
-               xmb->thumbnails.pending = XMB_PENDING_THUMBNAIL_ICONS;
-         }
-      }
+      const struct menu_row *row = &selection_buf->list[selection];
+      const xmb_node_t *node = (const xmb_node_t*)row->userdata;
+      if (node->thumbnail_icon)
+         xmb_request_icon(xmb, row, playlist, selection,
+               &xmb->thumbnails.icon, p_anim->delta_time, settings);
+      else
+         gfx_thumbnail_request_stream(NULL, p_anim, GFX_THUMBNAIL_ICON,
+               playlist, selection, &xmb->thumbnails.icon, 0, false);
+      if (xmb->thumbnails.icon.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
+         xmb->thumbnails.pending = XMB_PENDING_THUMBNAIL_ICONS;
    }
 
    /* Handle any pending thumbnail load requests */
@@ -13785,6 +13610,7 @@ static void xmb_free(void *data)
       xmb_context_clear(xmb);
       menu_media_controls_cancel(&xmb->media);
       xmb_free_textures(xmb);
+      free(xmb->icon_paths);
       xmb_context_bg_destroy(xmb);
 
       menu_playlist_index_free(&xmb->playlist_node_index);

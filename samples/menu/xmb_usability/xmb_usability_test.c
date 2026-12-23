@@ -1897,6 +1897,40 @@ static void xmb_test_context(xmb_handle_t *xmb)
             "append context playlist fixture entry");
       menu_rows_append(&source, "parent-title", "", FILE_TYPE_RPL_ENTRY, 0, i);
    }
+   {
+      xmb_node_t *a = xmb_alloc_node();
+      xmb_node_t *b = xmb_alloc_node();
+      gfx_thumbnail_t *first = a ? xmb_node_icons_get(a) : NULL;
+      gfx_thumbnail_t *second = b ? xmb_node_icons_get(b) : NULL;
+      settings_t *cfg = config_get_ptr();
+      unsigned mode = cfg->uints.menu_icon_thumbnails;
+      float delay = gfx_thumb_get_ptr()->stream_delay;
+      bool is_playlist = xmb->is_playlist;
+      gfx_thumbnail_path_data_t *paths = xmb->icon_paths;
+      CHECK(first && second && first != second, "icons own distinct asynchronous targets");
+      if (first && second)
+      {
+         xmb->is_playlist = true;
+         cfg->uints.menu_icon_thumbnails = 0;
+         gfx_thumbnail_set_stream_delay(2);
+         xmb_request_icon(xmb, &source.list[47], playlist_get_cached(), 47, first, 1, cfg);
+         CHECK(first->status == GFX_THUMBNAIL_STATUS_UNKNOWN && first->delay_timer == 1
+               && xmb->icon_paths == paths, "scroll delay precedes icon path resolution");
+         xmb_request_icon(xmb, &source.list[47], playlist_get_cached(), 47, first, 2, cfg);
+         paths = xmb->icon_paths;
+         CHECK(paths && string_is_equal(paths->content_db_name, "Sega - Dreamcast")
+               && first->status == GFX_THUMBNAIL_STATUS_MISSING, "resolve first icon at dispatch");
+         xmb_request_icon(xmb, &source.list[46], playlist_get_cached(), 46, second, 3, cfg);
+         CHECK(paths && paths == xmb->icon_paths && string_is_equal(paths->content_db_name, "unmapped")
+               && first->status == GFX_THUMBNAIL_STATUS_MISSING,
+               "reuse resolver without sharing icon state");
+         gfx_thumbnail_set_stream_delay(delay);
+         cfg->uints.menu_icon_thumbnails = mode;
+         xmb->is_playlist = is_playlist;
+      }
+      xmb_free_node(a);
+      xmb_free_node(b);
+   }
    source.list[47].actiondata = calloc(1, sizeof(menu_file_list_cbs_t));
    CHECK(source.list[47].actiondata != NULL, "allocate selected sublabel callback");
    ((menu_file_list_cbs_t*)source.list[47].actiondata)->action_sublabel = xmb_test_parent_sublabel;
