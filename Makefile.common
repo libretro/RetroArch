@@ -2268,7 +2268,6 @@ ifeq ($(HAVE_VIDEO_WINDOWS), 1)
 endif
 
 ifeq ($(HAVE_OPENXR), 1)
-   NEED_CXX_LINKER = 1
    DEFINES += -DHAVE_OPENXR
    OBJ += gfx/common/openxr.o \
           gfx/video_xr.o \
@@ -2289,37 +2288,12 @@ ifeq ($(HAVE_OPENXR), 1)
       endif
    endif
    ifneq ($(findstring Win32,$(OS)),)
-      DEFINES += -DXR_OS_WINDOWS -DXR_USE_PLATFORM_WIN32
-   else
-      DEFINES += -DXR_OS_LINUX
+      DEFINES += -DXR_USE_PLATFORM_WIN32
    endif
 
-   INCLUDE_DIRS += \
-      -I$(DEPS_DIR)/openxr/include \
-      -I$(DEPS_DIR)/openxr/src \
-      -I$(DEPS_DIR)/openxr/src/common \
-      -I$(DEPS_DIR)/openxr/src/loader
-
-   # Vendored Khronos OpenXR loader, built from the tree like every other
-   # dependency.  The Android-only pieces (android_utilities,
-   #) are pulled in by griffin on Android instead.
-   OPENXR_SOURCES := \
-      $(DEPS_DIR)/openxr/src/common/filesystem_utils.cpp \
-      $(DEPS_DIR)/openxr/src/loader/api_layer_interface.cpp \
-      $(DEPS_DIR)/openxr/src/loader/loader_core.cpp \
-      $(DEPS_DIR)/openxr/src/loader/loader_init_data.cpp \
-      $(DEPS_DIR)/openxr/src/loader/loader_json.cpp \
-      $(DEPS_DIR)/openxr/src/loader/loader_instance.cpp \
-      $(DEPS_DIR)/openxr/src/loader/loader_logger.cpp \
-      $(DEPS_DIR)/openxr/src/loader/loader_logger_recorders.cpp \
-      $(DEPS_DIR)/openxr/src/loader/loader_properties.cpp \
-      $(DEPS_DIR)/openxr/src/loader/manifest_file.cpp \
-      $(DEPS_DIR)/openxr/src/loader/runtime_interface.cpp
-
-   OBJ += $(OPENXR_SOURCES:.cpp=.o)
-
-   # The vendored loader is C++17 and built without exceptions.
-   $(addprefix $(OBJDIR)/,$(OPENXR_SOURCES:.cpp=.o)): CXXFLAGS += -std=gnu++17 -fno-exceptions
+   # The OpenXR loader, built from the tree like every other dependency.
+   INCLUDE_DIRS += -I$(DEPS_DIR)/openxr/include
+   OBJ += $(DEPS_DIR)/openxr/src/openxr_loader.o
 endif
 
 # glslang and SPIRV-Cross are the system's, and only when configure

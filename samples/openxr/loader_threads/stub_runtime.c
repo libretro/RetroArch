@@ -64,6 +64,16 @@ static XRAPI_ATTR XrResult XRAPI_CALL stub_Ping(XrInstance instance,
    return XR_SUCCESS;
 }
 
+/* Where a call through the chain ends: the layers above put their
+ * marks on the trace as it returns. */
+static XRAPI_ATTR XrResult XRAPI_CALL stub_Trace(XrInstance instance,
+      uint32_t *trace)
+{
+   (void)instance;
+   *trace = 0;
+   return XR_SUCCESS;
+}
+
 static XRAPI_ATTR XrResult XRAPI_CALL stub_GetInstanceProcAddr(
       XrInstance instance, const char *name, PFN_xrVoidFunction *fn)
 {
@@ -78,6 +88,8 @@ static XRAPI_ATTR XrResult XRAPI_CALL stub_GetInstanceProcAddr(
       *fn = (PFN_xrVoidFunction)stub_GetInstanceProcAddr;
    else if (!strcmp(name, "xrStubPing"))
       *fn = (PFN_xrVoidFunction)stub_Ping;
+   else if (!strcmp(name, "xrStubTrace"))
+      *fn = (PFN_xrVoidFunction)stub_Trace;
    else
    {
       *fn = NULL;

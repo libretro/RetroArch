@@ -60,22 +60,3 @@ UI
 #include "../ui/drivers/moc_ui_qt.cpp"
 #include "../ui/drivers/moc_ui_qt_widgets.cpp"
 #endif
-
-#ifdef HAVE_OPENXR
-/* Vendored OpenXR loader, built into this TU instead of as a separate
- * CMake artifact.  C++17. */
-#include "../deps/openxr/src/common/filesystem_utils.cpp"
-#include "../deps/openxr/src/loader/loader_json.cpp"
-#if defined(ANDROID)
-#include "../deps/openxr/src/loader/android_utilities.cpp"
-#endif
-#include "../deps/openxr/src/loader/api_layer_interface.cpp"
-#include "../deps/openxr/src/loader/loader_core.cpp"
-#include "../deps/openxr/src/loader/loader_init_data.cpp"
-#include "../deps/openxr/src/loader/loader_instance.cpp"
-#include "../deps/openxr/src/loader/loader_logger.cpp"
-#include "../deps/openxr/src/loader/loader_logger_recorders.cpp"
-#include "../deps/openxr/src/loader/loader_properties.cpp"
-#include "../deps/openxr/src/loader/manifest_file.cpp"
-#include "../deps/openxr/src/loader/runtime_interface.cpp"
-#endif

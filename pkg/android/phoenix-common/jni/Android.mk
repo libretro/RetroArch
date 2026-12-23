@@ -260,7 +260,7 @@ ifeq ($(HAVE_RETRONFS),1)
 endif
 
 ifeq ($(HAVE_OPENXR),1)
-DEFINES += -DHAVE_OPENXR -DXR_OS_ANDROID -DXR_USE_PLATFORM_ANDROID
+DEFINES += -DHAVE_OPENXR -DXR_USE_PLATFORM_ANDROID
 endif
 
 # Custom Vulkan driver packages: sideloaded arm64 builds only.
@@ -307,13 +307,7 @@ INCLUDE_DIRS     := \
 
 ifeq ($(HAVE_OPENXR),1)
 OPENXR_DIR := $(RARCH_DIR)/deps/openxr
-LOCAL_C_INCLUDES += $(LOCAL_PATH)/$(OPENXR_DIR)/include \
-		    $(LOCAL_PATH)/$(OPENXR_DIR)/src \
-		    $(LOCAL_PATH)/$(OPENXR_DIR)/src/common \
-		    $(LOCAL_PATH)/$(OPENXR_DIR)/src/loader
-# The vendored OpenXR loader is C++17; later -std wins over the global
-# gnu++11 above, and the rest of the C++ in this build compiles as 17.
-LOCAL_CPPFLAGS += -std=gnu++17
+LOCAL_C_INCLUDES += $(LOCAL_PATH)/$(OPENXR_DIR)/include
 endif
 
 ifeq ($(HAVE_CHEEVOS),1)

@@ -453,6 +453,7 @@ VIDEO CONTEXT
 #include "../gfx/video_xr.c"
 #include "../gfx/common/openxr.c"
 #include "../input/common/input_openxr.c"
+#include "../deps/openxr/src/openxr_loader.c"
 #if defined(ANDROID) && defined(HAVE_OPENGLES3)
 #include "../gfx/common/openxr_binding_gles.c"
 #endif

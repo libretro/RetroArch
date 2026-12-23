@@ -19,16 +19,16 @@ extern "C" {
 
 
 
-// XR_VERSION_1_0 is a preprocessor guard. Do not pass it to API calls.
+/* XR_VERSION_1_0 is a preprocessor guard. Do not pass it to API calls. */
 #define XR_VERSION_1_0 1
 #include "openxr_platform_defines.h"
 #define XR_MAKE_VERSION(major, minor, patch) \
     ((((major) & 0xffffULL) << 48) | (((minor) & 0xffffULL) << 32) | ((patch) & 0xffffffffULL))
 
-// OpenXR current version number.
+/* OpenXR current version number. */
 #define XR_CURRENT_API_VERSION XR_MAKE_VERSION(1, 1, 63)
 
-// OpenXR 1.0 version number
+/* OpenXR 1.0 version number */
 #define XR_API_VERSION_1_0 XR_MAKE_VERSION(1, 0, XR_VERSION_PATCH(XR_CURRENT_API_VERSION))
 
 #define XR_VERSION_MAJOR(version) (uint16_t)(((uint64_t)(version) >> 48)& 0xffffULL)
@@ -1249,15 +1249,15 @@ typedef enum XrObjectType {
 } XrObjectType;
 typedef XrFlags64 XrInstanceCreateFlags;
 
-// Flag bits for XrInstanceCreateFlags
+/* Flag bits for XrInstanceCreateFlags */
 
 typedef XrFlags64 XrSessionCreateFlags;
 
-// Flag bits for XrSessionCreateFlags
+/* Flag bits for XrSessionCreateFlags */
 
 typedef XrFlags64 XrSpaceLocationFlags;
 
-// Flag bits for XrSpaceLocationFlags
+/* Flag bits for XrSpaceLocationFlags */
 static const XrSpaceLocationFlags XR_SPACE_LOCATION_ORIENTATION_VALID_BIT = 0x00000001;
 static const XrSpaceLocationFlags XR_SPACE_LOCATION_POSITION_VALID_BIT = 0x00000002;
 static const XrSpaceLocationFlags XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT = 0x00000004;
@@ -1265,19 +1265,19 @@ static const XrSpaceLocationFlags XR_SPACE_LOCATION_POSITION_TRACKED_BIT = 0x000
 
 typedef XrFlags64 XrSpaceVelocityFlags;
 
-// Flag bits for XrSpaceVelocityFlags
+/* Flag bits for XrSpaceVelocityFlags */
 static const XrSpaceVelocityFlags XR_SPACE_VELOCITY_LINEAR_VALID_BIT = 0x00000001;
 static const XrSpaceVelocityFlags XR_SPACE_VELOCITY_ANGULAR_VALID_BIT = 0x00000002;
 
 typedef XrFlags64 XrSwapchainCreateFlags;
 
-// Flag bits for XrSwapchainCreateFlags
+/* Flag bits for XrSwapchainCreateFlags */
 static const XrSwapchainCreateFlags XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT = 0x00000001;
 static const XrSwapchainCreateFlags XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT = 0x00000002;
 
 typedef XrFlags64 XrSwapchainUsageFlags;
 
-// Flag bits for XrSwapchainUsageFlags
+/* Flag bits for XrSwapchainUsageFlags */
 static const XrSwapchainUsageFlags XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT = 0x00000001;
 static const XrSwapchainUsageFlags XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT = 0x00000002;
 static const XrSwapchainUsageFlags XR_SWAPCHAIN_USAGE_UNORDERED_ACCESS_BIT = 0x00000004;
@@ -1286,12 +1286,12 @@ static const XrSwapchainUsageFlags XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT = 0x00000
 static const XrSwapchainUsageFlags XR_SWAPCHAIN_USAGE_SAMPLED_BIT = 0x00000020;
 static const XrSwapchainUsageFlags XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT = 0x00000040;
 static const XrSwapchainUsageFlags XR_SWAPCHAIN_USAGE_INPUT_ATTACHMENT_BIT_MND = 0x00000080;
-static const XrSwapchainUsageFlags XR_SWAPCHAIN_USAGE_INPUT_ATTACHMENT_BIT_KHR = 0x00000080;  // alias of XR_SWAPCHAIN_USAGE_INPUT_ATTACHMENT_BIT_MND
+static const XrSwapchainUsageFlags XR_SWAPCHAIN_USAGE_INPUT_ATTACHMENT_BIT_KHR = 0x00000080;  /* alias of XR_SWAPCHAIN_USAGE_INPUT_ATTACHMENT_BIT_MND */
 
 typedef XrFlags64 XrCompositionLayerFlags;
 
-// Flag bits for XrCompositionLayerFlags
-// XR_COMPOSITION_LAYER_CORRECT_CHROMATIC_ABERRATION_BIT is deprecated and should not be used
+/* Flag bits for XrCompositionLayerFlags */
+/* XR_COMPOSITION_LAYER_CORRECT_CHROMATIC_ABERRATION_BIT is deprecated and should not be used */
 static const XrCompositionLayerFlags XR_COMPOSITION_LAYER_CORRECT_CHROMATIC_ABERRATION_BIT = 0x00000001;
 static const XrCompositionLayerFlags XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT = 0x00000002;
 static const XrCompositionLayerFlags XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT = 0x00000004;
@@ -1299,7 +1299,7 @@ static const XrCompositionLayerFlags XR_COMPOSITION_LAYER_INVERTED_ALPHA_BIT_EXT
 
 typedef XrFlags64 XrViewStateFlags;
 
-// Flag bits for XrViewStateFlags
+/* Flag bits for XrViewStateFlags */
 static const XrViewStateFlags XR_VIEW_STATE_ORIENTATION_VALID_BIT = 0x00000001;
 static const XrViewStateFlags XR_VIEW_STATE_POSITION_VALID_BIT = 0x00000002;
 static const XrViewStateFlags XR_VIEW_STATE_ORIENTATION_TRACKED_BIT = 0x00000004;
@@ -1307,7 +1307,7 @@ static const XrViewStateFlags XR_VIEW_STATE_POSITION_TRACKED_BIT = 0x00000008;
 
 typedef XrFlags64 XrInputSourceLocalizedNameFlags;
 
-// Flag bits for XrInputSourceLocalizedNameFlags
+/* Flag bits for XrInputSourceLocalizedNameFlags */
 static const XrInputSourceLocalizedNameFlags XR_INPUT_SOURCE_LOCALIZED_NAME_USER_PATH_BIT = 0x00000001;
 static const XrInputSourceLocalizedNameFlags XR_INPUT_SOURCE_LOCALIZED_NAME_INTERACTION_PROFILE_BIT = 0x00000002;
 static const XrInputSourceLocalizedNameFlags XR_INPUT_SOURCE_LOCALIZED_NAME_COMPONENT_BIT = 0x00000004;
@@ -1435,7 +1435,7 @@ typedef struct XrSpaceLocation {
     XrPosef                 pose;
 } XrSpaceLocation;
 
-// XrSpaceVelocity extends XrSpaceLocation
+/* XrSpaceVelocity extends XrSpaceLocation */
 typedef struct XrSpaceVelocity {
     XrStructureType         type;
     void* XR_MAY_ALIAS      next;
@@ -2157,9 +2157,9 @@ XRAPI_ATTR XrResult XRAPI_CALL xrStopHapticFeedback(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_VERSION_1_1 is a preprocessor guard. Do not pass it to API calls.
+/* XR_VERSION_1_1 is a preprocessor guard. Do not pass it to API calls. */
 #define XR_VERSION_1_1 1
-// OpenXR 1.1 version number
+/* OpenXR 1.1 version number */
 #define XR_API_VERSION_1_1 XR_MAKE_VERSION(1, 1, XR_VERSION_PATCH(XR_CURRENT_API_VERSION))
 
 #define XR_UUID_SIZE                      16
@@ -2223,7 +2223,7 @@ typedef struct XrSpaceVelocityData {
     XrVector3f              angularVelocity;
 } XrSpaceVelocityData;
 
-// XrSpaceVelocities extends XrSpaceLocations
+/* XrSpaceVelocities extends XrSpaceLocations */
 typedef struct XrSpaceVelocities {
     XrStructureType         type;
     void* XR_MAY_ALIAS      next;
@@ -2241,7 +2241,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrLocateSpaces(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_KHR_composition_layer_cube is a preprocessor guard. Do not pass it to API calls.
+/* XR_KHR_composition_layer_cube is a preprocessor guard. Do not pass it to API calls. */
 #define XR_KHR_composition_layer_cube 1
 #define XR_KHR_composition_layer_cube_SPEC_VERSION 8
 #define XR_KHR_COMPOSITION_LAYER_CUBE_EXTENSION_NAME "XR_KHR_composition_layer_cube"
@@ -2258,11 +2258,11 @@ typedef struct XrCompositionLayerCubeKHR {
 
 
 
-// XR_KHR_composition_layer_depth is a preprocessor guard. Do not pass it to API calls.
+/* XR_KHR_composition_layer_depth is a preprocessor guard. Do not pass it to API calls. */
 #define XR_KHR_composition_layer_depth 1
 #define XR_KHR_composition_layer_depth_SPEC_VERSION 6
 #define XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME "XR_KHR_composition_layer_depth"
-// XrCompositionLayerDepthInfoKHR extends XrCompositionLayerProjectionView
+/* XrCompositionLayerDepthInfoKHR extends XrCompositionLayerProjectionView */
 typedef struct XrCompositionLayerDepthInfoKHR {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -2275,7 +2275,7 @@ typedef struct XrCompositionLayerDepthInfoKHR {
 
 
 
-// XR_KHR_composition_layer_cylinder is a preprocessor guard. Do not pass it to API calls.
+/* XR_KHR_composition_layer_cylinder is a preprocessor guard. Do not pass it to API calls. */
 #define XR_KHR_composition_layer_cylinder 1
 #define XR_KHR_composition_layer_cylinder_SPEC_VERSION 4
 #define XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME "XR_KHR_composition_layer_cylinder"
@@ -2294,7 +2294,7 @@ typedef struct XrCompositionLayerCylinderKHR {
 
 
 
-// XR_KHR_composition_layer_equirect is a preprocessor guard. Do not pass it to API calls.
+/* XR_KHR_composition_layer_equirect is a preprocessor guard. Do not pass it to API calls. */
 #define XR_KHR_composition_layer_equirect 1
 #define XR_KHR_composition_layer_equirect_SPEC_VERSION 3
 #define XR_KHR_COMPOSITION_LAYER_EQUIRECT_EXTENSION_NAME "XR_KHR_composition_layer_equirect"
@@ -2313,7 +2313,7 @@ typedef struct XrCompositionLayerEquirectKHR {
 
 
 
-// XR_KHR_visibility_mask is a preprocessor guard. Do not pass it to API calls.
+/* XR_KHR_visibility_mask is a preprocessor guard. Do not pass it to API calls. */
 #define XR_KHR_visibility_mask 1
 #define XR_KHR_visibility_mask_SPEC_VERSION 2
 #define XR_KHR_VISIBILITY_MASK_EXTENSION_NAME "XR_KHR_visibility_mask"
@@ -2357,11 +2357,11 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetVisibilityMaskKHR(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_KHR_composition_layer_color_scale_bias is a preprocessor guard. Do not pass it to API calls.
+/* XR_KHR_composition_layer_color_scale_bias is a preprocessor guard. Do not pass it to API calls. */
 #define XR_KHR_composition_layer_color_scale_bias 1
 #define XR_KHR_composition_layer_color_scale_bias_SPEC_VERSION 5
 #define XR_KHR_COMPOSITION_LAYER_COLOR_SCALE_BIAS_EXTENSION_NAME "XR_KHR_composition_layer_color_scale_bias"
-// XrCompositionLayerColorScaleBiasKHR extends XrCompositionLayerBaseHeader
+/* XrCompositionLayerColorScaleBiasKHR extends XrCompositionLayerBaseHeader */
 typedef struct XrCompositionLayerColorScaleBiasKHR {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -2371,7 +2371,7 @@ typedef struct XrCompositionLayerColorScaleBiasKHR {
 
 
 
-// XR_KHR_loader_init is a preprocessor guard. Do not pass it to API calls.
+/* XR_KHR_loader_init is a preprocessor guard. Do not pass it to API calls. */
 #define XR_KHR_loader_init 1
 #define XR_KHR_loader_init_SPEC_VERSION   2
 #define XR_KHR_LOADER_INIT_EXTENSION_NAME "XR_KHR_loader_init"
@@ -2390,7 +2390,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrInitializeLoaderKHR(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_KHR_composition_layer_equirect2 is a preprocessor guard. Do not pass it to API calls.
+/* XR_KHR_composition_layer_equirect2 is a preprocessor guard. Do not pass it to API calls. */
 #define XR_KHR_composition_layer_equirect2 1
 #define XR_KHR_composition_layer_equirect2_SPEC_VERSION 1
 #define XR_KHR_COMPOSITION_LAYER_EQUIRECT2_EXTENSION_NAME "XR_KHR_composition_layer_equirect2"
@@ -2410,7 +2410,7 @@ typedef struct XrCompositionLayerEquirect2KHR {
 
 
 
-// XR_KHR_binding_modification is a preprocessor guard. Do not pass it to API calls.
+/* XR_KHR_binding_modification is a preprocessor guard. Do not pass it to API calls. */
 #define XR_KHR_binding_modification 1
 #define XR_KHR_binding_modification_SPEC_VERSION 1
 #define XR_KHR_BINDING_MODIFICATION_EXTENSION_NAME "XR_KHR_binding_modification"
@@ -2419,7 +2419,7 @@ typedef struct XR_MAY_ALIAS XrBindingModificationBaseHeaderKHR {
     const void* XR_MAY_ALIAS    next;
 } XrBindingModificationBaseHeaderKHR;
 
-// XrBindingModificationsKHR extends XrInteractionProfileSuggestedBinding
+/* XrBindingModificationsKHR extends XrInteractionProfileSuggestedBinding */
 typedef struct XrBindingModificationsKHR {
     XrStructureType                                     type;
     const void* XR_MAY_ALIAS                            next;
@@ -2429,7 +2429,7 @@ typedef struct XrBindingModificationsKHR {
 
 
 
-// XR_KHR_extended_struct_name_lengths is a preprocessor guard. Do not pass it to API calls.
+/* XR_KHR_extended_struct_name_lengths is a preprocessor guard. Do not pass it to API calls. */
 #define XR_KHR_extended_struct_name_lengths 1
 #define XR_KHR_extended_struct_name_lengths_SPEC_VERSION 2
 #define XR_KHR_EXTENDED_STRUCT_NAME_LENGTHS_EXTENSION_NAME "XR_KHR_extended_struct_name_lengths"
@@ -2446,13 +2446,13 @@ XRAPI_ATTR XrResult XRAPI_CALL xrStructureTypeToString2KHR(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_KHR_swapchain_usage_input_attachment_bit is a preprocessor guard. Do not pass it to API calls.
+/* XR_KHR_swapchain_usage_input_attachment_bit is a preprocessor guard. Do not pass it to API calls. */
 #define XR_KHR_swapchain_usage_input_attachment_bit 1
 #define XR_KHR_swapchain_usage_input_attachment_bit_SPEC_VERSION 3
 #define XR_KHR_SWAPCHAIN_USAGE_INPUT_ATTACHMENT_BIT_EXTENSION_NAME "XR_KHR_swapchain_usage_input_attachment_bit"
 
 
-// XR_KHR_locate_spaces is a preprocessor guard. Do not pass it to API calls.
+/* XR_KHR_locate_spaces is a preprocessor guard. Do not pass it to API calls. */
 #define XR_KHR_locate_spaces 1
 #define XR_KHR_locate_spaces_SPEC_VERSION 1
 #define XR_KHR_LOCATE_SPACES_EXTENSION_NAME "XR_KHR_locate_spaces"
@@ -2478,7 +2478,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrLocateSpacesKHR(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_KHR_maintenance1 is a preprocessor guard. Do not pass it to API calls.
+/* XR_KHR_maintenance1 is a preprocessor guard. Do not pass it to API calls. */
 #define XR_KHR_maintenance1 1
 #define XR_KHR_maintenance1_SPEC_VERSION  1
 #define XR_KHR_MAINTENANCE1_EXTENSION_NAME "XR_KHR_maintenance1"
@@ -2494,13 +2494,13 @@ typedef XrFrustumf XrFrustumfKHR;
 
 
 
-// XR_KHR_generic_controller is a preprocessor guard. Do not pass it to API calls.
+/* XR_KHR_generic_controller is a preprocessor guard. Do not pass it to API calls. */
 #define XR_KHR_generic_controller 1
 #define XR_KHR_generic_controller_SPEC_VERSION 1
 #define XR_KHR_GENERIC_CONTROLLER_EXTENSION_NAME "XR_KHR_generic_controller"
 
 
-// XR_KHR_extended_result_name_lengths is a preprocessor guard. Do not pass it to API calls.
+/* XR_KHR_extended_result_name_lengths is a preprocessor guard. Do not pass it to API calls. */
 #define XR_KHR_extended_result_name_lengths 1
 #define XR_KHR_extended_result_name_lengths_SPEC_VERSION 1
 #define XR_KHR_EXTENDED_RESULT_NAME_LENGTHS_EXTENSION_NAME "XR_KHR_extended_result_name_lengths"
@@ -2517,7 +2517,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrResultToString2KHR(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_performance_settings is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_performance_settings is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_performance_settings 1
 #define XR_EXT_performance_settings_SPEC_VERSION 4
 #define XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME "XR_EXT_performance_settings"
@@ -2570,7 +2570,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrPerfSettingsSetPerformanceLevelEXT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_thermal_query is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_thermal_query is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_thermal_query 1
 #define XR_EXT_thermal_query_SPEC_VERSION 2
 #define XR_EXT_THERMAL_QUERY_EXTENSION_NAME "XR_EXT_thermal_query"
@@ -2588,14 +2588,14 @@ XRAPI_ATTR XrResult XRAPI_CALL xrThermalGetTemperatureTrendEXT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_debug_utils is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_debug_utils is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_debug_utils 1
 XR_DEFINE_HANDLE(XrDebugUtilsMessengerEXT)
 #define XR_EXT_debug_utils_SPEC_VERSION   5
 #define XR_EXT_DEBUG_UTILS_EXTENSION_NAME "XR_EXT_debug_utils"
 typedef XrFlags64 XrDebugUtilsMessageSeverityFlagsEXT;
 
-// Flag bits for XrDebugUtilsMessageSeverityFlagsEXT
+/* Flag bits for XrDebugUtilsMessageSeverityFlagsEXT */
 static const XrDebugUtilsMessageSeverityFlagsEXT XR_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT = 0x00000001;
 static const XrDebugUtilsMessageSeverityFlagsEXT XR_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT = 0x00000010;
 static const XrDebugUtilsMessageSeverityFlagsEXT XR_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT = 0x00000100;
@@ -2603,7 +2603,7 @@ static const XrDebugUtilsMessageSeverityFlagsEXT XR_DEBUG_UTILS_MESSAGE_SEVERITY
 
 typedef XrFlags64 XrDebugUtilsMessageTypeFlagsEXT;
 
-// Flag bits for XrDebugUtilsMessageTypeFlagsEXT
+/* Flag bits for XrDebugUtilsMessageTypeFlagsEXT */
 static const XrDebugUtilsMessageTypeFlagsEXT XR_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT = 0x00000001;
 static const XrDebugUtilsMessageTypeFlagsEXT XR_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT = 0x00000002;
 static const XrDebugUtilsMessageTypeFlagsEXT XR_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT = 0x00000004;
@@ -2642,7 +2642,7 @@ typedef XrBool32 (XRAPI_PTR *PFN_xrDebugUtilsMessengerCallbackEXT)(
             void*                                            userData);
         
 
-// XrDebugUtilsMessengerCreateInfoEXT extends XrInstanceCreateInfo
+/* XrDebugUtilsMessengerCreateInfoEXT extends XrInstanceCreateInfo */
 typedef struct XrDebugUtilsMessengerCreateInfoEXT {
     XrStructureType                         type;
     const void* XR_MAY_ALIAS                next;
@@ -2694,18 +2694,18 @@ XRAPI_ATTR XrResult XRAPI_CALL xrSessionInsertDebugUtilsLabelEXT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_eye_gaze_interaction is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_eye_gaze_interaction is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_eye_gaze_interaction 1
 #define XR_EXT_eye_gaze_interaction_SPEC_VERSION 2
 #define XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME "XR_EXT_eye_gaze_interaction"
-// XrSystemEyeGazeInteractionPropertiesEXT extends XrSystemProperties
+/* XrSystemEyeGazeInteractionPropertiesEXT extends XrSystemProperties */
 typedef struct XrSystemEyeGazeInteractionPropertiesEXT {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
     XrBool32              supportsEyeGazeInteraction;
 } XrSystemEyeGazeInteractionPropertiesEXT;
 
-// XrEyeGazeSampleTimeEXT extends XrSpaceLocation
+/* XrEyeGazeSampleTimeEXT extends XrSpaceLocation */
 typedef struct XrEyeGazeSampleTimeEXT {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -2714,20 +2714,20 @@ typedef struct XrEyeGazeSampleTimeEXT {
 
 
 
-// XR_EXTX_overlay is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXTX_overlay is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXTX_overlay 1
 #define XR_EXTX_overlay_SPEC_VERSION      5
 #define XR_EXTX_OVERLAY_EXTENSION_NAME    "XR_EXTX_overlay"
 typedef XrFlags64 XrOverlaySessionCreateFlagsEXTX;
 
-// Flag bits for XrOverlaySessionCreateFlagsEXTX
+/* Flag bits for XrOverlaySessionCreateFlagsEXTX */
 
 typedef XrFlags64 XrOverlayMainSessionFlagsEXTX;
 
-// Flag bits for XrOverlayMainSessionFlagsEXTX
+/* Flag bits for XrOverlayMainSessionFlagsEXTX */
 static const XrOverlayMainSessionFlagsEXTX XR_OVERLAY_MAIN_SESSION_ENABLED_COMPOSITION_LAYER_INFO_DEPTH_BIT_EXTX = 0x00000001;
 
-// XrSessionCreateInfoOverlayEXTX extends XrSessionCreateInfo
+/* XrSessionCreateInfoOverlayEXTX extends XrSessionCreateInfo */
 typedef struct XrSessionCreateInfoOverlayEXTX {
     XrStructureType                    type;
     const void* XR_MAY_ALIAS           next;
@@ -2744,19 +2744,19 @@ typedef struct XrEventDataMainSessionVisibilityChangedEXTX {
 
 
 
-// XR_VARJO_quad_views is a preprocessor guard. Do not pass it to API calls.
+/* XR_VARJO_quad_views is a preprocessor guard. Do not pass it to API calls. */
 #define XR_VARJO_quad_views 1
 #define XR_VARJO_quad_views_SPEC_VERSION  2
 #define XR_VARJO_QUAD_VIEWS_EXTENSION_NAME "XR_VARJO_quad_views"
 
 
-// XR_MSFT_unbounded_reference_space is a preprocessor guard. Do not pass it to API calls.
+/* XR_MSFT_unbounded_reference_space is a preprocessor guard. Do not pass it to API calls. */
 #define XR_MSFT_unbounded_reference_space 1
 #define XR_MSFT_unbounded_reference_space_SPEC_VERSION 1
 #define XR_MSFT_UNBOUNDED_REFERENCE_SPACE_EXTENSION_NAME "XR_MSFT_unbounded_reference_space"
 
 
-// XR_MSFT_spatial_anchor is a preprocessor guard. Do not pass it to API calls.
+/* XR_MSFT_spatial_anchor is a preprocessor guard. Do not pass it to API calls. */
 #define XR_MSFT_spatial_anchor 1
 XR_DEFINE_HANDLE(XrSpatialAnchorMSFT)
 #define XR_MSFT_spatial_anchor_SPEC_VERSION 2
@@ -2798,16 +2798,16 @@ XRAPI_ATTR XrResult XRAPI_CALL xrDestroySpatialAnchorMSFT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_composition_layer_image_layout is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_composition_layer_image_layout is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_composition_layer_image_layout 1
 #define XR_FB_composition_layer_image_layout_SPEC_VERSION 1
 #define XR_FB_COMPOSITION_LAYER_IMAGE_LAYOUT_EXTENSION_NAME "XR_FB_composition_layer_image_layout"
 typedef XrFlags64 XrCompositionLayerImageLayoutFlagsFB;
 
-// Flag bits for XrCompositionLayerImageLayoutFlagsFB
+/* Flag bits for XrCompositionLayerImageLayoutFlagsFB */
 static const XrCompositionLayerImageLayoutFlagsFB XR_COMPOSITION_LAYER_IMAGE_LAYOUT_VERTICAL_FLIP_BIT_FB = 0x00000001;
 
-// XrCompositionLayerImageLayoutFB extends XrCompositionLayerBaseHeader
+/* XrCompositionLayerImageLayoutFB extends XrCompositionLayerBaseHeader */
 typedef struct XrCompositionLayerImageLayoutFB {
     XrStructureType                         type;
     void* XR_MAY_ALIAS                      next;
@@ -2816,7 +2816,7 @@ typedef struct XrCompositionLayerImageLayoutFB {
 
 
 
-// XR_FB_composition_layer_alpha_blend is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_composition_layer_alpha_blend is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_composition_layer_alpha_blend 1
 #define XR_FB_composition_layer_alpha_blend_SPEC_VERSION 3
 #define XR_FB_COMPOSITION_LAYER_ALPHA_BLEND_EXTENSION_NAME "XR_FB_composition_layer_alpha_blend"
@@ -2832,11 +2832,11 @@ typedef enum XrBlendFactorFB {
 } XrBlendFactorFB;
 typedef XrFlags64 XrCompositionLayerSecureContentFlagsFB;
 
-// Flag bits for XrCompositionLayerSecureContentFlagsFB
+/* Flag bits for XrCompositionLayerSecureContentFlagsFB */
 static const XrCompositionLayerSecureContentFlagsFB XR_COMPOSITION_LAYER_SECURE_CONTENT_EXCLUDE_LAYER_BIT_FB = 0x00000001;
 static const XrCompositionLayerSecureContentFlagsFB XR_COMPOSITION_LAYER_SECURE_CONTENT_REPLACE_LAYER_BIT_FB = 0x00000002;
 
-// XrCompositionLayerAlphaBlendFB extends XrCompositionLayerBaseHeader
+/* XrCompositionLayerAlphaBlendFB extends XrCompositionLayerBaseHeader */
 typedef struct XrCompositionLayerAlphaBlendFB {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -2848,23 +2848,23 @@ typedef struct XrCompositionLayerAlphaBlendFB {
 
 
 
-// XR_MND_headless is a preprocessor guard. Do not pass it to API calls.
+/* XR_MND_headless is a preprocessor guard. Do not pass it to API calls. */
 #define XR_MND_headless 1
 #define XR_MND_headless_SPEC_VERSION      3
 #define XR_MND_HEADLESS_EXTENSION_NAME    "XR_MND_headless"
 
 
-// XR_OCULUS_android_session_state_enable is a preprocessor guard. Do not pass it to API calls.
+/* XR_OCULUS_android_session_state_enable is a preprocessor guard. Do not pass it to API calls. */
 #define XR_OCULUS_android_session_state_enable 1
 #define XR_OCULUS_android_session_state_enable_SPEC_VERSION 1
 #define XR_OCULUS_ANDROID_SESSION_STATE_ENABLE_EXTENSION_NAME "XR_OCULUS_android_session_state_enable"
 
 
-// XR_EXT_view_configuration_depth_range is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_view_configuration_depth_range is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_view_configuration_depth_range 1
 #define XR_EXT_view_configuration_depth_range_SPEC_VERSION 1
 #define XR_EXT_VIEW_CONFIGURATION_DEPTH_RANGE_EXTENSION_NAME "XR_EXT_view_configuration_depth_range"
-// XrViewConfigurationDepthRangeEXT extends XrViewConfigurationView
+/* XrViewConfigurationDepthRangeEXT extends XrViewConfigurationView */
 typedef struct XrViewConfigurationDepthRangeEXT {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -2876,7 +2876,7 @@ typedef struct XrViewConfigurationDepthRangeEXT {
 
 
 
-// XR_EXT_conformance_automation is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_conformance_automation is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_conformance_automation 1
 #define XR_EXT_conformance_automation_SPEC_VERSION 3
 #define XR_EXT_CONFORMANCE_AUTOMATION_EXTENSION_NAME "XR_EXT_conformance_automation"
@@ -2922,7 +2922,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrSetInputDeviceLocationEXT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_MSFT_spatial_graph_bridge is a preprocessor guard. Do not pass it to API calls.
+/* XR_MSFT_spatial_graph_bridge is a preprocessor guard. Do not pass it to API calls. */
 #define XR_MSFT_spatial_graph_bridge 1
 XR_DEFINE_HANDLE(XrSpatialGraphNodeBindingMSFT)
 #define XR_GUID_SIZE_MSFT                 16
@@ -2990,13 +2990,13 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetSpatialGraphNodeBindingPropertiesMSFT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_MSFT_hand_interaction is a preprocessor guard. Do not pass it to API calls.
+/* XR_MSFT_hand_interaction is a preprocessor guard. Do not pass it to API calls. */
 #define XR_MSFT_hand_interaction 1
 #define XR_MSFT_hand_interaction_SPEC_VERSION 1
 #define XR_MSFT_HAND_INTERACTION_EXTENSION_NAME "XR_MSFT_hand_interaction"
 
 
-// XR_EXT_hand_tracking is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_hand_tracking is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_hand_tracking 1
 
 #define XR_HAND_JOINT_COUNT_EXT 26
@@ -3046,7 +3046,7 @@ typedef enum XrHandJointSetEXT {
     XR_HAND_JOINT_SET_HAND_WITH_FOREARM_ULTRALEAP = 1000149000,
     XR_HAND_JOINT_SET_MAX_ENUM_EXT = 0x7FFFFFFF
 } XrHandJointSetEXT;
-// XrSystemHandTrackingPropertiesEXT extends XrSystemProperties
+/* XrSystemHandTrackingPropertiesEXT extends XrSystemProperties */
 typedef struct XrSystemHandTrackingPropertiesEXT {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -3087,7 +3087,7 @@ typedef struct XrHandJointLocationsEXT {
     XrHandJointLocationEXT*    jointLocations;
 } XrHandJointLocationsEXT;
 
-// XrHandJointVelocitiesEXT extends XrHandJointLocationsEXT
+/* XrHandJointVelocitiesEXT extends XrHandJointLocationsEXT */
 typedef struct XrHandJointVelocitiesEXT {
     XrStructureType            type;
     void* XR_MAY_ALIAS         next;
@@ -3117,7 +3117,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrLocateHandJointsEXT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_MSFT_hand_tracking_mesh is a preprocessor guard. Do not pass it to API calls.
+/* XR_MSFT_hand_tracking_mesh is a preprocessor guard. Do not pass it to API calls. */
 #define XR_MSFT_hand_tracking_mesh 1
 #define XR_MSFT_hand_tracking_mesh_SPEC_VERSION 4
 #define XR_MSFT_HAND_TRACKING_MESH_EXTENSION_NAME "XR_MSFT_hand_tracking_mesh"
@@ -3127,7 +3127,7 @@ typedef enum XrHandPoseTypeMSFT {
     XR_HAND_POSE_TYPE_REFERENCE_OPEN_PALM_MSFT = 1,
     XR_HAND_POSE_TYPE_MAX_ENUM_MSFT = 0x7FFFFFFF
 } XrHandPoseTypeMSFT;
-// XrSystemHandTrackingMeshPropertiesMSFT extends XrSystemProperties
+/* XrSystemHandTrackingMeshPropertiesMSFT extends XrSystemProperties */
 typedef struct XrSystemHandTrackingMeshPropertiesMSFT {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -3179,7 +3179,7 @@ typedef struct XrHandMeshMSFT {
     XrHandMeshVertexBufferMSFT    vertexBuffer;
 } XrHandMeshMSFT;
 
-// XrHandPoseTypeInfoMSFT extends XrHandTrackerCreateInfoEXT
+/* XrHandPoseTypeInfoMSFT extends XrHandTrackerCreateInfoEXT */
 typedef struct XrHandPoseTypeInfoMSFT {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -3204,11 +3204,11 @@ XRAPI_ATTR XrResult XRAPI_CALL xrUpdateHandMeshMSFT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_MSFT_secondary_view_configuration is a preprocessor guard. Do not pass it to API calls.
+/* XR_MSFT_secondary_view_configuration is a preprocessor guard. Do not pass it to API calls. */
 #define XR_MSFT_secondary_view_configuration 1
 #define XR_MSFT_secondary_view_configuration_SPEC_VERSION 1
 #define XR_MSFT_SECONDARY_VIEW_CONFIGURATION_EXTENSION_NAME "XR_MSFT_secondary_view_configuration"
-// XrSecondaryViewConfigurationSessionBeginInfoMSFT extends XrSessionBeginInfo
+/* XrSecondaryViewConfigurationSessionBeginInfoMSFT extends XrSessionBeginInfo */
 typedef struct XrSecondaryViewConfigurationSessionBeginInfoMSFT {
     XrStructureType                   type;
     const void* XR_MAY_ALIAS          next;
@@ -3223,7 +3223,7 @@ typedef struct XrSecondaryViewConfigurationStateMSFT {
     XrBool32                   active;
 } XrSecondaryViewConfigurationStateMSFT;
 
-// XrSecondaryViewConfigurationFrameStateMSFT extends XrFrameState
+/* XrSecondaryViewConfigurationFrameStateMSFT extends XrFrameState */
 typedef struct XrSecondaryViewConfigurationFrameStateMSFT {
     XrStructureType                           type;
     void* XR_MAY_ALIAS                        next;
@@ -3240,7 +3240,7 @@ typedef struct XrSecondaryViewConfigurationLayerInfoMSFT {
     const XrCompositionLayerBaseHeader* const*    layers;
 } XrSecondaryViewConfigurationLayerInfoMSFT;
 
-// XrSecondaryViewConfigurationFrameEndInfoMSFT extends XrFrameEndInfo
+/* XrSecondaryViewConfigurationFrameEndInfoMSFT extends XrFrameEndInfo */
 typedef struct XrSecondaryViewConfigurationFrameEndInfoMSFT {
     XrStructureType                                     type;
     const void* XR_MAY_ALIAS                            next;
@@ -3248,7 +3248,7 @@ typedef struct XrSecondaryViewConfigurationFrameEndInfoMSFT {
     const XrSecondaryViewConfigurationLayerInfoMSFT*    viewConfigurationLayersInfo;
 } XrSecondaryViewConfigurationFrameEndInfoMSFT;
 
-// XrSecondaryViewConfigurationSwapchainCreateInfoMSFT extends XrSwapchainCreateInfo
+/* XrSecondaryViewConfigurationSwapchainCreateInfoMSFT extends XrSwapchainCreateInfo */
 typedef struct XrSecondaryViewConfigurationSwapchainCreateInfoMSFT {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -3257,13 +3257,13 @@ typedef struct XrSecondaryViewConfigurationSwapchainCreateInfoMSFT {
 
 
 
-// XR_MSFT_first_person_observer is a preprocessor guard. Do not pass it to API calls.
+/* XR_MSFT_first_person_observer is a preprocessor guard. Do not pass it to API calls. */
 #define XR_MSFT_first_person_observer 1
 #define XR_MSFT_first_person_observer_SPEC_VERSION 1
 #define XR_MSFT_FIRST_PERSON_OBSERVER_EXTENSION_NAME "XR_MSFT_first_person_observer"
 
 
-// XR_MSFT_controller_model is a preprocessor guard. Do not pass it to API calls.
+/* XR_MSFT_controller_model is a preprocessor guard. Do not pass it to API calls. */
 #define XR_MSFT_controller_model 1
 
 #define XR_NULL_CONTROLLER_MODEL_KEY_MSFT 0
@@ -3339,17 +3339,17 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetControllerModelStateMSFT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_win32_appcontainer_compatible is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_win32_appcontainer_compatible is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_win32_appcontainer_compatible 1
 #define XR_EXT_win32_appcontainer_compatible_SPEC_VERSION 1
 #define XR_EXT_WIN32_APPCONTAINER_COMPATIBLE_EXTENSION_NAME "XR_EXT_win32_appcontainer_compatible"
 
 
-// XR_EPIC_view_configuration_fov is a preprocessor guard. Do not pass it to API calls.
+/* XR_EPIC_view_configuration_fov is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EPIC_view_configuration_fov 1
 #define XR_EPIC_view_configuration_fov_SPEC_VERSION 2
 #define XR_EPIC_VIEW_CONFIGURATION_FOV_EXTENSION_NAME "XR_EPIC_view_configuration_fov"
-// XrViewConfigurationViewFovEPIC extends XrViewConfigurationView
+/* XrViewConfigurationViewFovEPIC extends XrViewConfigurationView */
 typedef struct XrViewConfigurationViewFovEPIC {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -3359,7 +3359,7 @@ typedef struct XrViewConfigurationViewFovEPIC {
 
 
 
-// XR_MSFT_composition_layer_reprojection is a preprocessor guard. Do not pass it to API calls.
+/* XR_MSFT_composition_layer_reprojection is a preprocessor guard. Do not pass it to API calls. */
 #define XR_MSFT_composition_layer_reprojection 1
 #define XR_MSFT_composition_layer_reprojection_SPEC_VERSION 1
 #define XR_MSFT_COMPOSITION_LAYER_REPROJECTION_EXTENSION_NAME "XR_MSFT_composition_layer_reprojection"
@@ -3371,14 +3371,14 @@ typedef enum XrReprojectionModeMSFT {
     XR_REPROJECTION_MODE_ORIENTATION_ONLY_MSFT = 4,
     XR_REPROJECTION_MODE_MAX_ENUM_MSFT = 0x7FFFFFFF
 } XrReprojectionModeMSFT;
-// XrCompositionLayerReprojectionInfoMSFT extends XrCompositionLayerProjection
+/* XrCompositionLayerReprojectionInfoMSFT extends XrCompositionLayerProjection */
 typedef struct XrCompositionLayerReprojectionInfoMSFT {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
     XrReprojectionModeMSFT      reprojectionMode;
 } XrCompositionLayerReprojectionInfoMSFT;
 
-// XrCompositionLayerReprojectionPlaneOverrideMSFT extends XrCompositionLayerProjection
+/* XrCompositionLayerReprojectionPlaneOverrideMSFT extends XrCompositionLayerProjection */
 typedef struct XrCompositionLayerReprojectionPlaneOverrideMSFT {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -3402,13 +3402,13 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateReprojectionModesMSFT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_HUAWEI_controller_interaction is a preprocessor guard. Do not pass it to API calls.
+/* XR_HUAWEI_controller_interaction is a preprocessor guard. Do not pass it to API calls. */
 #define XR_HUAWEI_controller_interaction 1
 #define XR_HUAWEI_controller_interaction_SPEC_VERSION 1
 #define XR_HUAWEI_CONTROLLER_INTERACTION_EXTENSION_NAME "XR_HUAWEI_controller_interaction"
 
 
-// XR_FB_swapchain_update_state is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_swapchain_update_state is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_swapchain_update_state 1
 #define XR_FB_swapchain_update_state_SPEC_VERSION 3
 #define XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME "XR_FB_swapchain_update_state"
@@ -3433,11 +3433,11 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetSwapchainStateFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_composition_layer_secure_content is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_composition_layer_secure_content is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_composition_layer_secure_content 1
 #define XR_FB_composition_layer_secure_content_SPEC_VERSION 1
 #define XR_FB_COMPOSITION_LAYER_SECURE_CONTENT_EXTENSION_NAME "XR_FB_composition_layer_secure_content"
-// XrCompositionLayerSecureContentFB extends XrCompositionLayerBaseHeader
+/* XrCompositionLayerSecureContentFB extends XrCompositionLayerBaseHeader */
 typedef struct XrCompositionLayerSecureContentFB {
     XrStructureType                           type;
     const void* XR_MAY_ALIAS                  next;
@@ -3446,7 +3446,7 @@ typedef struct XrCompositionLayerSecureContentFB {
 
 
 
-// XR_FB_body_tracking is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_body_tracking is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_body_tracking 1
 XR_DEFINE_HANDLE(XrBodyTrackerFB)
 #define XR_FB_body_tracking_SPEC_VERSION  1
@@ -3538,7 +3538,7 @@ typedef struct XrBodyJointLocationFB {
     XrPosef                 pose;
 } XrBodyJointLocationFB;
 
-// XrSystemBodyTrackingPropertiesFB extends XrSystemProperties
+/* XrSystemBodyTrackingPropertiesFB extends XrSystemProperties */
 typedef struct XrSystemBodyTrackingPropertiesFB {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -3609,7 +3609,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetBodySkeletonFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_dpad_binding is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_dpad_binding is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_dpad_binding 1
 #define XR_EXT_dpad_binding_SPEC_VERSION  1
 #define XR_EXT_DPAD_BINDING_EXTENSION_NAME "XR_EXT_dpad_binding"
@@ -3629,7 +3629,7 @@ typedef struct XrInteractionProfileDpadBindingEXT {
 
 
 
-// XR_VALVE_analog_threshold is a preprocessor guard. Do not pass it to API calls.
+/* XR_VALVE_analog_threshold is a preprocessor guard. Do not pass it to API calls. */
 #define XR_VALVE_analog_threshold 1
 #define XR_VALVE_analog_threshold_SPEC_VERSION 2
 #define XR_VALVE_ANALOG_THRESHOLD_EXTENSION_NAME "XR_VALVE_analog_threshold"
@@ -3646,7 +3646,7 @@ typedef struct XrInteractionProfileAnalogThresholdVALVE {
 
 
 
-// XR_EXT_hand_joints_motion_range is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_hand_joints_motion_range is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_hand_joints_motion_range 1
 #define XR_EXT_hand_joints_motion_range_SPEC_VERSION 1
 #define XR_EXT_HAND_JOINTS_MOTION_RANGE_EXTENSION_NAME "XR_EXT_hand_joints_motion_range"
@@ -3656,7 +3656,7 @@ typedef enum XrHandJointsMotionRangeEXT {
     XR_HAND_JOINTS_MOTION_RANGE_CONFORMING_TO_CONTROLLER_EXT = 2,
     XR_HAND_JOINTS_MOTION_RANGE_MAX_ENUM_EXT = 0x7FFFFFFF
 } XrHandJointsMotionRangeEXT;
-// XrHandJointsMotionRangeInfoEXT extends XrHandJointsLocateInfoEXT
+/* XrHandJointsMotionRangeInfoEXT extends XrHandJointsLocateInfoEXT */
 typedef struct XrHandJointsMotionRangeInfoEXT {
     XrStructureType               type;
     const void* XR_MAY_ALIAS      next;
@@ -3665,25 +3665,25 @@ typedef struct XrHandJointsMotionRangeInfoEXT {
 
 
 
-// XR_EXT_samsung_odyssey_controller is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_samsung_odyssey_controller is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_samsung_odyssey_controller 1
 #define XR_EXT_samsung_odyssey_controller_SPEC_VERSION 1
 #define XR_EXT_SAMSUNG_ODYSSEY_CONTROLLER_EXTENSION_NAME "XR_EXT_samsung_odyssey_controller"
 
 
-// XR_EXT_hp_mixed_reality_controller is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_hp_mixed_reality_controller is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_hp_mixed_reality_controller 1
 #define XR_EXT_hp_mixed_reality_controller_SPEC_VERSION 1
 #define XR_EXT_HP_MIXED_REALITY_CONTROLLER_EXTENSION_NAME "XR_EXT_hp_mixed_reality_controller"
 
 
-// XR_MND_swapchain_usage_input_attachment_bit is a preprocessor guard. Do not pass it to API calls.
+/* XR_MND_swapchain_usage_input_attachment_bit is a preprocessor guard. Do not pass it to API calls. */
 #define XR_MND_swapchain_usage_input_attachment_bit 1
 #define XR_MND_swapchain_usage_input_attachment_bit_SPEC_VERSION 2
 #define XR_MND_SWAPCHAIN_USAGE_INPUT_ATTACHMENT_BIT_EXTENSION_NAME "XR_MND_swapchain_usage_input_attachment_bit"
 
 
-// XR_MSFT_scene_understanding is a preprocessor guard. Do not pass it to API calls.
+/* XR_MSFT_scene_understanding is a preprocessor guard. Do not pass it to API calls. */
 #define XR_MSFT_scene_understanding 1
 
             XR_DEFINE_HANDLE(XrSceneMSFT)
@@ -3805,7 +3805,7 @@ typedef struct XrNewSceneComputeInfoMSFT {
     XrSceneBoundsMSFT                   bounds;
 } XrNewSceneComputeInfoMSFT;
 
-// XrVisualMeshComputeLodInfoMSFT extends XrNewSceneComputeInfoMSFT
+/* XrVisualMeshComputeLodInfoMSFT extends XrNewSceneComputeInfoMSFT */
 typedef struct XrVisualMeshComputeLodInfoMSFT {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -3858,7 +3858,7 @@ typedef struct XrSceneObjectMSFT {
     XrSceneObjectTypeMSFT    objectType;
 } XrSceneObjectMSFT;
 
-// XrSceneObjectsMSFT extends XrSceneComponentsMSFT
+/* XrSceneObjectsMSFT extends XrSceneComponentsMSFT */
 typedef struct XrSceneObjectsMSFT {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -3866,14 +3866,14 @@ typedef struct XrSceneObjectsMSFT {
     XrSceneObjectMSFT*    sceneObjects;
 } XrSceneObjectsMSFT;
 
-// XrSceneComponentParentFilterInfoMSFT extends XrSceneComponentsGetInfoMSFT
+/* XrSceneComponentParentFilterInfoMSFT extends XrSceneComponentsGetInfoMSFT */
 typedef struct XrSceneComponentParentFilterInfoMSFT {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
     XrUuidMSFT                  parentId;
 } XrSceneComponentParentFilterInfoMSFT;
 
-// XrSceneObjectTypesFilterInfoMSFT extends XrSceneComponentsGetInfoMSFT
+/* XrSceneObjectTypesFilterInfoMSFT extends XrSceneComponentsGetInfoMSFT */
 typedef struct XrSceneObjectTypesFilterInfoMSFT {
     XrStructureType                 type;
     const void* XR_MAY_ALIAS        next;
@@ -3888,7 +3888,7 @@ typedef struct XrScenePlaneMSFT {
     XrBool32                         supportsIndicesUint16;
 } XrScenePlaneMSFT;
 
-// XrScenePlanesMSFT extends XrSceneComponentsMSFT
+/* XrScenePlanesMSFT extends XrSceneComponentsMSFT */
 typedef struct XrScenePlanesMSFT {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -3896,7 +3896,7 @@ typedef struct XrScenePlanesMSFT {
     XrScenePlaneMSFT*     scenePlanes;
 } XrScenePlanesMSFT;
 
-// XrScenePlaneAlignmentFilterInfoMSFT extends XrSceneComponentsGetInfoMSFT
+/* XrScenePlaneAlignmentFilterInfoMSFT extends XrSceneComponentsGetInfoMSFT */
 typedef struct XrScenePlaneAlignmentFilterInfoMSFT {
     XrStructureType                         type;
     const void* XR_MAY_ALIAS                next;
@@ -3909,7 +3909,7 @@ typedef struct XrSceneMeshMSFT {
     XrBool32    supportsIndicesUint16;
 } XrSceneMeshMSFT;
 
-// XrSceneMeshesMSFT extends XrSceneComponentsMSFT
+/* XrSceneMeshesMSFT extends XrSceneComponentsMSFT */
 typedef struct XrSceneMeshesMSFT {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -3928,7 +3928,7 @@ typedef struct XrSceneMeshBuffersMSFT {
     void* XR_MAY_ALIAS    next;
 } XrSceneMeshBuffersMSFT;
 
-// XrSceneMeshVertexBufferMSFT extends XrSceneMeshBuffersMSFT
+/* XrSceneMeshVertexBufferMSFT extends XrSceneMeshBuffersMSFT */
 typedef struct XrSceneMeshVertexBufferMSFT {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -3937,7 +3937,7 @@ typedef struct XrSceneMeshVertexBufferMSFT {
     XrVector3f*           vertices;
 } XrSceneMeshVertexBufferMSFT;
 
-// XrSceneMeshIndicesUint32MSFT extends XrSceneMeshBuffersMSFT
+/* XrSceneMeshIndicesUint32MSFT extends XrSceneMeshBuffersMSFT */
 typedef struct XrSceneMeshIndicesUint32MSFT {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -3946,7 +3946,7 @@ typedef struct XrSceneMeshIndicesUint32MSFT {
     uint32_t*             indices;
 } XrSceneMeshIndicesUint32MSFT;
 
-// XrSceneMeshIndicesUint16MSFT extends XrSceneMeshBuffersMSFT
+/* XrSceneMeshIndicesUint16MSFT extends XrSceneMeshBuffersMSFT */
 typedef struct XrSceneMeshIndicesUint16MSFT {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -4017,7 +4017,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetSceneMeshBuffersMSFT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_MSFT_scene_understanding_serialization is a preprocessor guard. Do not pass it to API calls.
+/* XR_MSFT_scene_understanding_serialization is a preprocessor guard. Do not pass it to API calls. */
 #define XR_MSFT_scene_understanding_serialization 1
 #define XR_MSFT_scene_understanding_serialization_SPEC_VERSION 2
 #define XR_MSFT_SCENE_UNDERSTANDING_SERIALIZATION_EXTENSION_NAME "XR_MSFT_scene_understanding_serialization"
@@ -4058,7 +4058,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetSerializedSceneFragmentDataMSFT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_display_refresh_rate is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_display_refresh_rate is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_display_refresh_rate 1
 #define XR_FB_display_refresh_rate_SPEC_VERSION 1
 #define XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME "XR_FB_display_refresh_rate"
@@ -4092,13 +4092,13 @@ XRAPI_ATTR XrResult XRAPI_CALL xrRequestDisplayRefreshRateFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_HTC_vive_cosmos_controller_interaction is a preprocessor guard. Do not pass it to API calls.
+/* XR_HTC_vive_cosmos_controller_interaction is a preprocessor guard. Do not pass it to API calls. */
 #define XR_HTC_vive_cosmos_controller_interaction 1
 #define XR_HTC_vive_cosmos_controller_interaction_SPEC_VERSION 1
 #define XR_HTC_VIVE_COSMOS_CONTROLLER_INTERACTION_EXTENSION_NAME "XR_HTC_vive_cosmos_controller_interaction"
 
 
-// XR_HTCX_vive_tracker_interaction is a preprocessor guard. Do not pass it to API calls.
+/* XR_HTCX_vive_tracker_interaction is a preprocessor guard. Do not pass it to API calls. */
 #define XR_HTCX_vive_tracker_interaction 1
 #define XR_HTCX_vive_tracker_interaction_SPEC_VERSION 3
 #define XR_HTCX_VIVE_TRACKER_INTERACTION_EXTENSION_NAME "XR_HTCX_vive_tracker_interaction"
@@ -4128,7 +4128,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateViveTrackerPathsHTCX(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_HTC_facial_tracking is a preprocessor guard. Do not pass it to API calls.
+/* XR_HTC_facial_tracking is a preprocessor guard. Do not pass it to API calls. */
 #define XR_HTC_facial_tracking 1
 
 #define XR_FACIAL_EXPRESSION_EYE_COUNT_HTC 14
@@ -4208,7 +4208,7 @@ typedef enum XrFacialTrackingTypeHTC {
     XR_FACIAL_TRACKING_TYPE_LIP_DEFAULT_HTC = 2,
     XR_FACIAL_TRACKING_TYPE_MAX_ENUM_HTC = 0x7FFFFFFF
 } XrFacialTrackingTypeHTC;
-// XrSystemFacialTrackingPropertiesHTC extends XrSystemProperties
+/* XrSystemFacialTrackingPropertiesHTC extends XrSystemProperties */
 typedef struct XrSystemFacialTrackingPropertiesHTC {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -4252,25 +4252,25 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetFacialExpressionsHTC(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_HTC_vive_focus3_controller_interaction is a preprocessor guard. Do not pass it to API calls.
+/* XR_HTC_vive_focus3_controller_interaction is a preprocessor guard. Do not pass it to API calls. */
 #define XR_HTC_vive_focus3_controller_interaction 1
 #define XR_HTC_vive_focus3_controller_interaction_SPEC_VERSION 2
 #define XR_HTC_VIVE_FOCUS3_CONTROLLER_INTERACTION_EXTENSION_NAME "XR_HTC_vive_focus3_controller_interaction"
 
 
-// XR_HTC_hand_interaction is a preprocessor guard. Do not pass it to API calls.
+/* XR_HTC_hand_interaction is a preprocessor guard. Do not pass it to API calls. */
 #define XR_HTC_hand_interaction 1
 #define XR_HTC_hand_interaction_SPEC_VERSION 1
 #define XR_HTC_HAND_INTERACTION_EXTENSION_NAME "XR_HTC_hand_interaction"
 
 
-// XR_HTC_vive_wrist_tracker_interaction is a preprocessor guard. Do not pass it to API calls.
+/* XR_HTC_vive_wrist_tracker_interaction is a preprocessor guard. Do not pass it to API calls. */
 #define XR_HTC_vive_wrist_tracker_interaction 1
 #define XR_HTC_vive_wrist_tracker_interaction_SPEC_VERSION 1
 #define XR_HTC_VIVE_WRIST_TRACKER_INTERACTION_EXTENSION_NAME "XR_HTC_vive_wrist_tracker_interaction"
 
 
-// XR_FB_color_space is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_color_space is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_color_space 1
 #define XR_FB_color_space_SPEC_VERSION    3
 #define XR_FB_COLOR_SPACE_EXTENSION_NAME  "XR_FB_color_space"
@@ -4286,7 +4286,7 @@ typedef enum XrColorSpaceFB {
     XR_COLOR_SPACE_ADOBE_RGB_FB = 7,
     XR_COLOR_SPACE_MAX_ENUM_FB = 0x7FFFFFFF
 } XrColorSpaceFB;
-// XrSystemColorSpacePropertiesFB extends XrSystemProperties
+/* XrSystemColorSpacePropertiesFB extends XrSystemProperties */
 typedef struct XrSystemColorSpacePropertiesFB {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -4311,7 +4311,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrSetColorSpaceFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_hand_tracking_mesh is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_hand_tracking_mesh is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_hand_tracking_mesh 1
 #define XR_FB_hand_tracking_mesh_SPEC_VERSION 3
 #define XR_FB_HAND_TRACKING_MESH_EXTENSION_NAME "XR_FB_hand_tracking_mesh"
@@ -4342,7 +4342,7 @@ typedef struct XrHandTrackingMeshFB {
     int16_t*              indices;
 } XrHandTrackingMeshFB;
 
-// XrHandTrackingScaleFB extends XrHandJointLocationsEXT
+/* XrHandTrackingScaleFB extends XrHandJointLocationsEXT */
 typedef struct XrHandTrackingScaleFB {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -4363,13 +4363,13 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetHandMeshFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_hand_tracking_aim is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_hand_tracking_aim is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_hand_tracking_aim 1
 #define XR_FB_hand_tracking_aim_SPEC_VERSION 2
 #define XR_FB_HAND_TRACKING_AIM_EXTENSION_NAME "XR_FB_hand_tracking_aim"
 typedef XrFlags64 XrHandTrackingAimFlagsFB;
 
-// Flag bits for XrHandTrackingAimFlagsFB
+/* Flag bits for XrHandTrackingAimFlagsFB */
 static const XrHandTrackingAimFlagsFB XR_HAND_TRACKING_AIM_COMPUTED_BIT_FB = 0x00000001;
 static const XrHandTrackingAimFlagsFB XR_HAND_TRACKING_AIM_VALID_BIT_FB = 0x00000002;
 static const XrHandTrackingAimFlagsFB XR_HAND_TRACKING_AIM_INDEX_PINCHING_BIT_FB = 0x00000004;
@@ -4380,7 +4380,7 @@ static const XrHandTrackingAimFlagsFB XR_HAND_TRACKING_AIM_SYSTEM_GESTURE_BIT_FB
 static const XrHandTrackingAimFlagsFB XR_HAND_TRACKING_AIM_DOMINANT_HAND_BIT_FB = 0x00000080;
 static const XrHandTrackingAimFlagsFB XR_HAND_TRACKING_AIM_MENU_PRESSED_BIT_FB = 0x00000100;
 
-// XrHandTrackingAimStateFB extends XrHandJointLocationsEXT
+/* XrHandTrackingAimStateFB extends XrHandJointLocationsEXT */
 typedef struct XrHandTrackingAimStateFB {
     XrStructureType             type;
     void* XR_MAY_ALIAS          next;
@@ -4394,7 +4394,7 @@ typedef struct XrHandTrackingAimStateFB {
 
 
 
-// XR_FB_hand_tracking_capsules is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_hand_tracking_capsules is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_hand_tracking_capsules 1
 #define XR_HAND_TRACKING_CAPSULE_POINT_COUNT_FB 2
 #define XR_HAND_TRACKING_CAPSULE_COUNT_FB 19
@@ -4408,7 +4408,7 @@ typedef struct XrHandCapsuleFB {
     XrHandJointEXT    joint;
 } XrHandCapsuleFB;
 
-// XrHandTrackingCapsulesStateFB extends XrHandJointLocationsEXT
+/* XrHandTrackingCapsulesStateFB extends XrHandJointLocationsEXT */
 typedef struct XrHandTrackingCapsulesStateFB {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -4417,7 +4417,7 @@ typedef struct XrHandTrackingCapsulesStateFB {
 
 
 
-// XR_FB_spatial_entity is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_spatial_entity is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_spatial_entity 1
 XR_DEFINE_ATOM(XrAsyncRequestIdFB)
 #define XR_FB_spatial_entity_SPEC_VERSION 3
@@ -4436,7 +4436,7 @@ typedef enum XrSpaceComponentTypeFB {
     XR_SPACE_COMPONENT_TYPE_ROOM_MESH_META = 1000553000,
     XR_SPACE_COMPONENT_TYPE_MAX_ENUM_FB = 0x7FFFFFFF
 } XrSpaceComponentTypeFB;
-// XrSystemSpatialEntityPropertiesFB extends XrSystemProperties
+/* XrSystemSpatialEntityPropertiesFB extends XrSystemProperties */
 typedef struct XrSystemSpatialEntityPropertiesFB {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -4524,27 +4524,27 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetSpaceComponentStatusFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_foveation is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_foveation is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_foveation 1
 XR_DEFINE_HANDLE(XrFoveationProfileFB)
 #define XR_FB_foveation_SPEC_VERSION      1
 #define XR_FB_FOVEATION_EXTENSION_NAME    "XR_FB_foveation"
 typedef XrFlags64 XrSwapchainCreateFoveationFlagsFB;
 
-// Flag bits for XrSwapchainCreateFoveationFlagsFB
+/* Flag bits for XrSwapchainCreateFoveationFlagsFB */
 static const XrSwapchainCreateFoveationFlagsFB XR_SWAPCHAIN_CREATE_FOVEATION_SCALED_BIN_BIT_FB = 0x00000001;
 static const XrSwapchainCreateFoveationFlagsFB XR_SWAPCHAIN_CREATE_FOVEATION_FRAGMENT_DENSITY_MAP_BIT_FB = 0x00000002;
 
 typedef XrFlags64 XrSwapchainStateFoveationFlagsFB;
 
-// Flag bits for XrSwapchainStateFoveationFlagsFB
+/* Flag bits for XrSwapchainStateFoveationFlagsFB */
 
 typedef struct XrFoveationProfileCreateInfoFB {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
 } XrFoveationProfileCreateInfoFB;
 
-// XrSwapchainCreateInfoFoveationFB extends XrSwapchainCreateInfo
+/* XrSwapchainCreateInfoFoveationFB extends XrSwapchainCreateInfo */
 typedef struct XrSwapchainCreateInfoFoveationFB {
     XrStructureType                      type;
     void* XR_MAY_ALIAS                   next;
@@ -4574,7 +4574,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrDestroyFoveationProfileFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_foveation_configuration is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_foveation_configuration is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_foveation_configuration 1
 #define XR_FB_foveation_configuration_SPEC_VERSION 1
 #define XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME "XR_FB_foveation_configuration"
@@ -4592,7 +4592,7 @@ typedef enum XrFoveationDynamicFB {
     XR_FOVEATION_DYNAMIC_LEVEL_ENABLED_FB = 1,
     XR_FOVEATION_DYNAMIC_MAX_ENUM_FB = 0x7FFFFFFF
 } XrFoveationDynamicFB;
-// XrFoveationLevelProfileCreateInfoFB extends XrFoveationProfileCreateInfoFB
+/* XrFoveationLevelProfileCreateInfoFB extends XrFoveationProfileCreateInfoFB */
 typedef struct XrFoveationLevelProfileCreateInfoFB {
     XrStructureType         type;
     void* XR_MAY_ALIAS      next;
@@ -4603,14 +4603,14 @@ typedef struct XrFoveationLevelProfileCreateInfoFB {
 
 
 
-// XR_FB_keyboard_tracking is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_keyboard_tracking is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_keyboard_tracking 1
 #define XR_MAX_KEYBOARD_TRACKING_NAME_SIZE_FB 128
 #define XR_FB_keyboard_tracking_SPEC_VERSION 1
 #define XR_FB_KEYBOARD_TRACKING_EXTENSION_NAME "XR_FB_keyboard_tracking"
 typedef XrFlags64 XrKeyboardTrackingFlagsFB;
 
-// Flag bits for XrKeyboardTrackingFlagsFB
+/* Flag bits for XrKeyboardTrackingFlagsFB */
 static const XrKeyboardTrackingFlagsFB XR_KEYBOARD_TRACKING_EXISTS_BIT_FB = 0x00000001;
 static const XrKeyboardTrackingFlagsFB XR_KEYBOARD_TRACKING_LOCAL_BIT_FB = 0x00000002;
 static const XrKeyboardTrackingFlagsFB XR_KEYBOARD_TRACKING_REMOTE_BIT_FB = 0x00000004;
@@ -4618,11 +4618,11 @@ static const XrKeyboardTrackingFlagsFB XR_KEYBOARD_TRACKING_CONNECTED_BIT_FB = 0
 
 typedef XrFlags64 XrKeyboardTrackingQueryFlagsFB;
 
-// Flag bits for XrKeyboardTrackingQueryFlagsFB
+/* Flag bits for XrKeyboardTrackingQueryFlagsFB */
 static const XrKeyboardTrackingQueryFlagsFB XR_KEYBOARD_TRACKING_QUERY_LOCAL_BIT_FB = 0x00000002;
 static const XrKeyboardTrackingQueryFlagsFB XR_KEYBOARD_TRACKING_QUERY_REMOTE_BIT_FB = 0x00000004;
 
-// XrSystemKeyboardTrackingPropertiesFB extends XrSystemProperties
+/* XrSystemKeyboardTrackingPropertiesFB extends XrSystemProperties */
 typedef struct XrSystemKeyboardTrackingPropertiesFB {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -4666,7 +4666,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrCreateKeyboardSpaceFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_triangle_mesh is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_triangle_mesh is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_triangle_mesh 1
 XR_DEFINE_HANDLE(XrTriangleMeshFB)
 #define XR_FB_triangle_mesh_SPEC_VERSION  2
@@ -4680,7 +4680,7 @@ typedef enum XrWindingOrderFB {
 } XrWindingOrderFB;
 typedef XrFlags64 XrTriangleMeshFlagsFB;
 
-// Flag bits for XrTriangleMeshFlagsFB
+/* Flag bits for XrTriangleMeshFlagsFB */
 static const XrTriangleMeshFlagsFB XR_TRIANGLE_MESH_MUTABLE_BIT_FB = 0x00000001;
 
 typedef struct XrTriangleMeshCreateInfoFB {
@@ -4739,7 +4739,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrTriangleMeshEndVertexBufferUpdateFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_passthrough is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_passthrough is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_passthrough 1
 XR_DEFINE_HANDLE(XrPassthroughFB)
 XR_DEFINE_HANDLE(XrPassthroughLayerFB)
@@ -4757,33 +4757,33 @@ typedef enum XrPassthroughLayerPurposeFB {
 } XrPassthroughLayerPurposeFB;
 typedef XrFlags64 XrPassthroughCapabilityFlagsFB;
 
-// Flag bits for XrPassthroughCapabilityFlagsFB
+/* Flag bits for XrPassthroughCapabilityFlagsFB */
 static const XrPassthroughCapabilityFlagsFB XR_PASSTHROUGH_CAPABILITY_BIT_FB = 0x00000001;
 static const XrPassthroughCapabilityFlagsFB XR_PASSTHROUGH_CAPABILITY_COLOR_BIT_FB = 0x00000002;
 static const XrPassthroughCapabilityFlagsFB XR_PASSTHROUGH_CAPABILITY_LAYER_DEPTH_BIT_FB = 0x00000004;
 
 typedef XrFlags64 XrPassthroughFlagsFB;
 
-// Flag bits for XrPassthroughFlagsFB
+/* Flag bits for XrPassthroughFlagsFB */
 static const XrPassthroughFlagsFB XR_PASSTHROUGH_IS_RUNNING_AT_CREATION_BIT_FB = 0x00000001;
 static const XrPassthroughFlagsFB XR_PASSTHROUGH_LAYER_DEPTH_BIT_FB = 0x00000002;
 
 typedef XrFlags64 XrPassthroughStateChangedFlagsFB;
 
-// Flag bits for XrPassthroughStateChangedFlagsFB
+/* Flag bits for XrPassthroughStateChangedFlagsFB */
 static const XrPassthroughStateChangedFlagsFB XR_PASSTHROUGH_STATE_CHANGED_REINIT_REQUIRED_BIT_FB = 0x00000001;
 static const XrPassthroughStateChangedFlagsFB XR_PASSTHROUGH_STATE_CHANGED_NON_RECOVERABLE_ERROR_BIT_FB = 0x00000002;
 static const XrPassthroughStateChangedFlagsFB XR_PASSTHROUGH_STATE_CHANGED_RECOVERABLE_ERROR_BIT_FB = 0x00000004;
 static const XrPassthroughStateChangedFlagsFB XR_PASSTHROUGH_STATE_CHANGED_RESTORED_ERROR_BIT_FB = 0x00000008;
 
-// XrSystemPassthroughPropertiesFB extends XrSystemProperties
+/* XrSystemPassthroughPropertiesFB extends XrSystemProperties */
 typedef struct XrSystemPassthroughPropertiesFB {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
     XrBool32                    supportsPassthrough;
 } XrSystemPassthroughPropertiesFB;
 
-// XrSystemPassthroughProperties2FB extends XrSystemProperties
+/* XrSystemPassthroughProperties2FB extends XrSystemProperties */
 typedef struct XrSystemPassthroughProperties2FB {
     XrStructureType                   type;
     const void* XR_MAY_ALIAS          next;
@@ -4838,21 +4838,21 @@ typedef struct XrPassthroughStyleFB {
     XrColor4f                   edgeColor;
 } XrPassthroughStyleFB;
 
-// XrPassthroughColorMapMonoToRgbaFB extends XrPassthroughStyleFB
+/* XrPassthroughColorMapMonoToRgbaFB extends XrPassthroughStyleFB */
 typedef struct XrPassthroughColorMapMonoToRgbaFB {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
     XrColor4f                   textureColorMap[XR_PASSTHROUGH_COLOR_MAP_MONO_SIZE_FB];
 } XrPassthroughColorMapMonoToRgbaFB;
 
-// XrPassthroughColorMapMonoToMonoFB extends XrPassthroughStyleFB
+/* XrPassthroughColorMapMonoToMonoFB extends XrPassthroughStyleFB */
 typedef struct XrPassthroughColorMapMonoToMonoFB {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
     uint8_t                     textureColorMap[XR_PASSTHROUGH_COLOR_MAP_MONO_SIZE_FB];
 } XrPassthroughColorMapMonoToMonoFB;
 
-// XrPassthroughBrightnessContrastSaturationFB extends XrPassthroughStyleFB
+/* XrPassthroughBrightnessContrastSaturationFB extends XrPassthroughStyleFB */
 typedef struct XrPassthroughBrightnessContrastSaturationFB {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -4929,7 +4929,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGeometryInstanceSetTransformFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_render_model is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_render_model is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_render_model 1
 
 #define XR_NULL_RENDER_MODEL_KEY_FB 0
@@ -4940,7 +4940,7 @@ XR_DEFINE_ATOM(XrRenderModelKeyFB)
 #define XR_FB_RENDER_MODEL_EXTENSION_NAME "XR_FB_render_model"
 typedef XrFlags64 XrRenderModelFlagsFB;
 
-// Flag bits for XrRenderModelFlagsFB
+/* Flag bits for XrRenderModelFlagsFB */
 static const XrRenderModelFlagsFB XR_RENDER_MODEL_SUPPORTS_GLTF_2_0_SUBSET_1_BIT_FB = 0x00000001;
 static const XrRenderModelFlagsFB XR_RENDER_MODEL_SUPPORTS_GLTF_2_0_SUBSET_2_BIT_FB = 0x00000002;
 
@@ -4974,14 +4974,14 @@ typedef struct XrRenderModelLoadInfoFB {
     XrRenderModelKeyFB    modelKey;
 } XrRenderModelLoadInfoFB;
 
-// XrSystemRenderModelPropertiesFB extends XrSystemProperties
+/* XrSystemRenderModelPropertiesFB extends XrSystemProperties */
 typedef struct XrSystemRenderModelPropertiesFB {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
     XrBool32              supportsRenderModelLoading;
 } XrSystemRenderModelPropertiesFB;
 
-// XrRenderModelCapabilitiesRequestFB extends XrRenderModelPropertiesFB
+/* XrRenderModelCapabilitiesRequestFB extends XrRenderModelPropertiesFB */
 typedef struct XrRenderModelCapabilitiesRequestFB {
     XrStructureType         type;
     void* XR_MAY_ALIAS      next;
@@ -5013,25 +5013,25 @@ XRAPI_ATTR XrResult XRAPI_CALL xrLoadRenderModelFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_VARJO_foveated_rendering is a preprocessor guard. Do not pass it to API calls.
+/* XR_VARJO_foveated_rendering is a preprocessor guard. Do not pass it to API calls. */
 #define XR_VARJO_foveated_rendering 1
 #define XR_VARJO_foveated_rendering_SPEC_VERSION 3
 #define XR_VARJO_FOVEATED_RENDERING_EXTENSION_NAME "XR_VARJO_foveated_rendering"
-// XrViewLocateFoveatedRenderingVARJO extends XrViewLocateInfo
+/* XrViewLocateFoveatedRenderingVARJO extends XrViewLocateInfo */
 typedef struct XrViewLocateFoveatedRenderingVARJO {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
     XrBool32                    foveatedRenderingActive;
 } XrViewLocateFoveatedRenderingVARJO;
 
-// XrFoveatedViewConfigurationViewVARJO extends XrViewConfigurationView
+/* XrFoveatedViewConfigurationViewVARJO extends XrViewConfigurationView */
 typedef struct XrFoveatedViewConfigurationViewVARJO {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
     XrBool32              foveatedRenderingActive;
 } XrFoveatedViewConfigurationViewVARJO;
 
-// XrSystemFoveatedRenderingPropertiesVARJO extends XrSystemProperties
+/* XrSystemFoveatedRenderingPropertiesVARJO extends XrSystemProperties */
 typedef struct XrSystemFoveatedRenderingPropertiesVARJO {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -5040,11 +5040,11 @@ typedef struct XrSystemFoveatedRenderingPropertiesVARJO {
 
 
 
-// XR_VARJO_composition_layer_depth_test is a preprocessor guard. Do not pass it to API calls.
+/* XR_VARJO_composition_layer_depth_test is a preprocessor guard. Do not pass it to API calls. */
 #define XR_VARJO_composition_layer_depth_test 1
 #define XR_VARJO_composition_layer_depth_test_SPEC_VERSION 2
 #define XR_VARJO_COMPOSITION_LAYER_DEPTH_TEST_EXTENSION_NAME "XR_VARJO_composition_layer_depth_test"
-// XrCompositionLayerDepthTestVARJO extends XrCompositionLayerProjection
+/* XrCompositionLayerDepthTestVARJO extends XrCompositionLayerProjection */
 typedef struct XrCompositionLayerDepthTestVARJO {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -5054,7 +5054,7 @@ typedef struct XrCompositionLayerDepthTestVARJO {
 
 
 
-// XR_VARJO_environment_depth_estimation is a preprocessor guard. Do not pass it to API calls.
+/* XR_VARJO_environment_depth_estimation is a preprocessor guard. Do not pass it to API calls. */
 #define XR_VARJO_environment_depth_estimation 1
 #define XR_VARJO_environment_depth_estimation_SPEC_VERSION 1
 #define XR_VARJO_ENVIRONMENT_DEPTH_ESTIMATION_EXTENSION_NAME "XR_VARJO_environment_depth_estimation"
@@ -5069,11 +5069,11 @@ XRAPI_ATTR XrResult XRAPI_CALL xrSetEnvironmentDepthEstimationVARJO(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_VARJO_marker_tracking is a preprocessor guard. Do not pass it to API calls.
+/* XR_VARJO_marker_tracking is a preprocessor guard. Do not pass it to API calls. */
 #define XR_VARJO_marker_tracking 1
 #define XR_VARJO_marker_tracking_SPEC_VERSION 1
 #define XR_VARJO_MARKER_TRACKING_EXTENSION_NAME "XR_VARJO_marker_tracking"
-// XrSystemMarkerTrackingPropertiesVARJO extends XrSystemProperties
+/* XrSystemMarkerTrackingPropertiesVARJO extends XrSystemProperties */
 typedef struct XrSystemMarkerTrackingPropertiesVARJO {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -5131,7 +5131,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrCreateMarkerSpaceVARJO(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_VARJO_view_offset is a preprocessor guard. Do not pass it to API calls.
+/* XR_VARJO_view_offset is a preprocessor guard. Do not pass it to API calls. */
 #define XR_VARJO_view_offset 1
 #define XR_VARJO_view_offset_SPEC_VERSION 1
 #define XR_VARJO_VIEW_OFFSET_EXTENSION_NAME "XR_VARJO_view_offset"
@@ -5146,29 +5146,29 @@ XRAPI_ATTR XrResult XRAPI_CALL xrSetViewOffsetVARJO(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_VARJO_xr4_controller_interaction is a preprocessor guard. Do not pass it to API calls.
+/* XR_VARJO_xr4_controller_interaction is a preprocessor guard. Do not pass it to API calls. */
 #define XR_VARJO_xr4_controller_interaction 1
 #define XR_VARJO_xr4_controller_interaction_SPEC_VERSION 2
 #define XR_VARJO_XR4_CONTROLLER_INTERACTION_EXTENSION_NAME "XR_VARJO_xr4_controller_interaction"
 
 
-// XR_ML_ml2_controller_interaction is a preprocessor guard. Do not pass it to API calls.
+/* XR_ML_ml2_controller_interaction is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ML_ml2_controller_interaction 1
 #define XR_ML_ml2_controller_interaction_SPEC_VERSION 1
 #define XR_ML_ML2_CONTROLLER_INTERACTION_EXTENSION_NAME "XR_ML_ml2_controller_interaction"
 
 
-// XR_ML_frame_end_info is a preprocessor guard. Do not pass it to API calls.
+/* XR_ML_frame_end_info is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ML_frame_end_info 1
 #define XR_ML_frame_end_info_SPEC_VERSION 1
 #define XR_ML_FRAME_END_INFO_EXTENSION_NAME "XR_ML_frame_end_info"
 typedef XrFlags64 XrFrameEndInfoFlagsML;
 
-// Flag bits for XrFrameEndInfoFlagsML
+/* Flag bits for XrFrameEndInfoFlagsML */
 static const XrFrameEndInfoFlagsML XR_FRAME_END_INFO_PROTECTED_BIT_ML = 0x00000001;
 static const XrFrameEndInfoFlagsML XR_FRAME_END_INFO_VIGNETTE_BIT_ML = 0x00000002;
 
-// XrFrameEndInfoML extends XrFrameEndInfo
+/* XrFrameEndInfoML extends XrFrameEndInfo */
 typedef struct XrFrameEndInfoML {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -5178,16 +5178,16 @@ typedef struct XrFrameEndInfoML {
 
 
 
-// XR_ML_global_dimmer is a preprocessor guard. Do not pass it to API calls.
+/* XR_ML_global_dimmer is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ML_global_dimmer 1
 #define XR_ML_global_dimmer_SPEC_VERSION  1
 #define XR_ML_GLOBAL_DIMMER_EXTENSION_NAME "XR_ML_global_dimmer"
 typedef XrFlags64 XrGlobalDimmerFrameEndInfoFlagsML;
 
-// Flag bits for XrGlobalDimmerFrameEndInfoFlagsML
+/* Flag bits for XrGlobalDimmerFrameEndInfoFlagsML */
 static const XrGlobalDimmerFrameEndInfoFlagsML XR_GLOBAL_DIMMER_FRAME_END_INFO_ENABLED_BIT_ML = 0x00000001;
 
-// XrGlobalDimmerFrameEndInfoML extends XrFrameEndInfo
+/* XrGlobalDimmerFrameEndInfoML extends XrFrameEndInfo */
 typedef struct XrGlobalDimmerFrameEndInfoML {
     XrStructureType                      type;
     const void* XR_MAY_ALIAS             next;
@@ -5197,7 +5197,7 @@ typedef struct XrGlobalDimmerFrameEndInfoML {
 
 
 
-// XR_ML_marker_understanding is a preprocessor guard. Do not pass it to API calls.
+/* XR_ML_marker_understanding is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ML_marker_understanding 1
 XR_DEFINE_ATOM(XrMarkerML)
 XR_DEFINE_HANDLE(XrMarkerDetectorML)
@@ -5295,7 +5295,7 @@ typedef enum XrMarkerDetectorStatusML {
     XR_MARKER_DETECTOR_STATUS_ERROR_ML = 2,
     XR_MARKER_DETECTOR_STATUS_MAX_ENUM_ML = 0x7FFFFFFF
 } XrMarkerDetectorStatusML;
-// XrSystemMarkerUnderstandingPropertiesML extends XrSystemProperties
+/* XrSystemMarkerUnderstandingPropertiesML extends XrSystemProperties */
 typedef struct XrSystemMarkerUnderstandingPropertiesML {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -5309,28 +5309,28 @@ typedef struct XrMarkerDetectorCreateInfoML {
     XrMarkerTypeML               markerType;
 } XrMarkerDetectorCreateInfoML;
 
-// XrMarkerDetectorArucoInfoML extends XrMarkerDetectorCreateInfoML
+/* XrMarkerDetectorArucoInfoML extends XrMarkerDetectorCreateInfoML */
 typedef struct XrMarkerDetectorArucoInfoML {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
     XrMarkerArucoDictML         arucoDict;
 } XrMarkerDetectorArucoInfoML;
 
-// XrMarkerDetectorSizeInfoML extends XrMarkerDetectorCreateInfoML
+/* XrMarkerDetectorSizeInfoML extends XrMarkerDetectorCreateInfoML */
 typedef struct XrMarkerDetectorSizeInfoML {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
     float                       markerLength;
 } XrMarkerDetectorSizeInfoML;
 
-// XrMarkerDetectorAprilTagInfoML extends XrMarkerDetectorCreateInfoML
+/* XrMarkerDetectorAprilTagInfoML extends XrMarkerDetectorCreateInfoML */
 typedef struct XrMarkerDetectorAprilTagInfoML {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
     XrMarkerAprilTagDictML      aprilTagDict;
 } XrMarkerDetectorAprilTagInfoML;
 
-// XrMarkerDetectorCustomProfileInfoML extends XrMarkerDetectorCreateInfoML
+/* XrMarkerDetectorCustomProfileInfoML extends XrMarkerDetectorCreateInfoML */
 typedef struct XrMarkerDetectorCustomProfileInfoML {
     XrStructureType                           type;
     const void* XR_MAY_ALIAS                  next;
@@ -5426,7 +5426,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrCreateMarkerSpaceML(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ML_localization_map is a preprocessor guard. Do not pass it to API calls.
+/* XR_ML_localization_map is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ML_localization_map 1
 XR_DEFINE_HANDLE(XrExportedLocalizationMapML)
 #define XR_MAX_LOCALIZATION_MAP_NAME_LENGTH_ML 64
@@ -5456,7 +5456,7 @@ typedef enum XrLocalizationMapConfidenceML {
 } XrLocalizationMapConfidenceML;
 typedef XrFlags64 XrLocalizationMapErrorFlagsML;
 
-// Flag bits for XrLocalizationMapErrorFlagsML
+/* Flag bits for XrLocalizationMapErrorFlagsML */
 static const XrLocalizationMapErrorFlagsML XR_LOCALIZATION_MAP_ERROR_UNKNOWN_BIT_ML = 0x00000001;
 static const XrLocalizationMapErrorFlagsML XR_LOCALIZATION_MAP_ERROR_OUT_OF_MAPPED_AREA_BIT_ML = 0x00000002;
 static const XrLocalizationMapErrorFlagsML XR_LOCALIZATION_MAP_ERROR_LOW_FEATURE_COUNT_BIT_ML = 0x00000004;
@@ -5553,7 +5553,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetExportedLocalizationMapDataML(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ML_spatial_anchors is a preprocessor guard. Do not pass it to API calls.
+/* XR_ML_spatial_anchors is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ML_spatial_anchors 1
 XR_DEFINE_OPAQUE_64(XrFutureEXT)
 #define XR_ML_spatial_anchors_SPEC_VERSION 1
@@ -5615,7 +5615,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetSpatialAnchorStateML(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ML_spatial_anchors_storage is a preprocessor guard. Do not pass it to API calls.
+/* XR_ML_spatial_anchors_storage is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ML_spatial_anchors_storage 1
 XR_DEFINE_HANDLE(XrSpatialAnchorsStorageML)
 #define XR_ML_spatial_anchors_storage_SPEC_VERSION 1
@@ -5704,7 +5704,7 @@ typedef struct XrSpatialAnchorCompletionResultML {
     XrResult     result;
 } XrSpatialAnchorCompletionResultML;
 
-// XrSpatialAnchorsPublishCompletionDetailsML extends XrSpatialAnchorsPublishCompletionML
+/* XrSpatialAnchorsPublishCompletionDetailsML extends XrSpatialAnchorsPublishCompletionML */
 typedef struct XrSpatialAnchorsPublishCompletionDetailsML {
     XrStructureType                       type;
     void* XR_MAY_ALIAS                    next;
@@ -5712,7 +5712,7 @@ typedef struct XrSpatialAnchorsPublishCompletionDetailsML {
     XrSpatialAnchorCompletionResultML*    results;
 } XrSpatialAnchorsPublishCompletionDetailsML;
 
-// XrSpatialAnchorsDeleteCompletionDetailsML extends XrSpatialAnchorsDeleteCompletionML
+/* XrSpatialAnchorsDeleteCompletionDetailsML extends XrSpatialAnchorsDeleteCompletionML */
 typedef struct XrSpatialAnchorsDeleteCompletionDetailsML {
     XrStructureType                       type;
     void* XR_MAY_ALIAS                    next;
@@ -5720,7 +5720,7 @@ typedef struct XrSpatialAnchorsDeleteCompletionDetailsML {
     XrSpatialAnchorCompletionResultML*    results;
 } XrSpatialAnchorsDeleteCompletionDetailsML;
 
-// XrSpatialAnchorsUpdateExpirationCompletionDetailsML extends XrSpatialAnchorsUpdateExpirationCompletionML
+/* XrSpatialAnchorsUpdateExpirationCompletionDetailsML extends XrSpatialAnchorsUpdateExpirationCompletionML */
 typedef struct XrSpatialAnchorsUpdateExpirationCompletionDetailsML {
     XrStructureType                       type;
     void* XR_MAY_ALIAS                    next;
@@ -5792,7 +5792,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrUpdateSpatialAnchorsExpirationCompleteML(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_MSFT_spatial_anchor_persistence is a preprocessor guard. Do not pass it to API calls.
+/* XR_MSFT_spatial_anchor_persistence is a preprocessor guard. Do not pass it to API calls. */
 #define XR_MSFT_spatial_anchor_persistence 1
 XR_DEFINE_HANDLE(XrSpatialAnchorStoreConnectionMSFT)
 #define XR_MAX_SPATIAL_ANCHOR_NAME_SIZE_MSFT 256
@@ -5858,7 +5858,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrClearSpatialAnchorStoreMSFT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_MSFT_scene_marker is a preprocessor guard. Do not pass it to API calls.
+/* XR_MSFT_scene_marker is a preprocessor guard. Do not pass it to API calls. */
 #define XR_MSFT_scene_marker 1
 #define XR_MSFT_scene_marker_SPEC_VERSION 1
 #define XR_MSFT_SCENE_MARKER_EXTENSION_NAME "XR_MSFT_scene_marker"
@@ -5880,7 +5880,7 @@ typedef struct XrSceneMarkerMSFT {
     XrExtent2Df              size;
 } XrSceneMarkerMSFT;
 
-// XrSceneMarkersMSFT extends XrSceneComponentsMSFT
+/* XrSceneMarkersMSFT extends XrSceneComponentsMSFT */
 typedef struct XrSceneMarkersMSFT {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -5888,7 +5888,7 @@ typedef struct XrSceneMarkersMSFT {
     XrSceneMarkerMSFT*          sceneMarkers;
 } XrSceneMarkersMSFT;
 
-// XrSceneMarkerTypeFilterMSFT extends XrSceneComponentsGetInfoMSFT
+/* XrSceneMarkerTypeFilterMSFT extends XrSceneComponentsGetInfoMSFT */
 typedef struct XrSceneMarkerTypeFilterMSFT {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -5901,7 +5901,7 @@ typedef struct XrSceneMarkerQRCodeMSFT {
     uint8_t                              version;
 } XrSceneMarkerQRCodeMSFT;
 
-// XrSceneMarkerQRCodesMSFT extends XrSceneComponentsMSFT
+/* XrSceneMarkerQRCodesMSFT extends XrSceneComponentsMSFT */
 typedef struct XrSceneMarkerQRCodesMSFT {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -5931,7 +5931,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetSceneMarkerDecodedStringMSFT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ULTRALEAP_hand_tracking_forearm is a preprocessor guard. Do not pass it to API calls.
+/* XR_ULTRALEAP_hand_tracking_forearm is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ULTRALEAP_hand_tracking_forearm 1
 
 #define XR_HAND_FOREARM_JOINT_COUNT_ULTRALEAP 27
@@ -5971,7 +5971,7 @@ typedef enum XrHandForearmJointULTRALEAP {
 } XrHandForearmJointULTRALEAP;
 
 
-// XR_FB_spatial_entity_query is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_spatial_entity_query is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_spatial_entity_query 1
 #define XR_FB_spatial_entity_query_SPEC_VERSION 1
 #define XR_FB_SPATIAL_ENTITY_QUERY_EXTENSION_NAME "XR_FB_spatial_entity_query"
@@ -6007,7 +6007,7 @@ typedef struct XrSpaceQueryInfoFB {
     const XrSpaceFilterInfoBaseHeaderFB*    excludeFilter;
 } XrSpaceQueryInfoFB;
 
-// XrSpaceStorageLocationFilterInfoFB extends XrSpaceFilterInfoBaseHeaderFB
+/* XrSpaceStorageLocationFilterInfoFB extends XrSpaceFilterInfoBaseHeaderFB */
 typedef struct XrSpaceStorageLocationFilterInfoFB {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -6071,7 +6071,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrRetrieveSpaceQueryResultsFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_spatial_entity_storage is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_spatial_entity_storage is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_spatial_entity_storage 1
 #define XR_FB_spatial_entity_storage_SPEC_VERSION 1
 #define XR_FB_SPATIAL_ENTITY_STORAGE_EXTENSION_NAME "XR_FB_spatial_entity_storage"
@@ -6134,13 +6134,13 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEraseSpaceFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_touch_controller_pro is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_touch_controller_pro is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_touch_controller_pro 1
 #define XR_FB_touch_controller_pro_SPEC_VERSION 1
 #define XR_FB_TOUCH_CONTROLLER_PRO_EXTENSION_NAME "XR_FB_touch_controller_pro"
 
 
-// XR_FB_spatial_entity_sharing is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_spatial_entity_sharing is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_spatial_entity_sharing 1
 XR_DEFINE_HANDLE(XrSpaceUserFB)
 #define XR_FB_spatial_entity_sharing_SPEC_VERSION 1
@@ -6173,16 +6173,16 @@ XRAPI_ATTR XrResult XRAPI_CALL xrShareSpacesFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_space_warp is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_space_warp is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_space_warp 1
 #define XR_FB_space_warp_SPEC_VERSION     2
 #define XR_FB_SPACE_WARP_EXTENSION_NAME   "XR_FB_space_warp"
 typedef XrFlags64 XrCompositionLayerSpaceWarpInfoFlagsFB;
 
-// Flag bits for XrCompositionLayerSpaceWarpInfoFlagsFB
+/* Flag bits for XrCompositionLayerSpaceWarpInfoFlagsFB */
 static const XrCompositionLayerSpaceWarpInfoFlagsFB XR_COMPOSITION_LAYER_SPACE_WARP_INFO_FRAME_SKIP_BIT_FB = 0x00000001;
 
-// XrCompositionLayerSpaceWarpInfoFB extends XrCompositionLayerProjectionView
+/* XrCompositionLayerSpaceWarpInfoFB extends XrCompositionLayerProjectionView */
 typedef struct XrCompositionLayerSpaceWarpInfoFB {
     XrStructureType                           type;
     const void* XR_MAY_ALIAS                  next;
@@ -6196,7 +6196,7 @@ typedef struct XrCompositionLayerSpaceWarpInfoFB {
     float                                     farZ;
 } XrCompositionLayerSpaceWarpInfoFB;
 
-// XrSystemSpaceWarpPropertiesFB extends XrSystemProperties
+/* XrSystemSpaceWarpPropertiesFB extends XrSystemProperties */
 typedef struct XrSystemSpaceWarpPropertiesFB {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -6206,7 +6206,7 @@ typedef struct XrSystemSpaceWarpPropertiesFB {
 
 
 
-// XR_FB_haptic_amplitude_envelope is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_haptic_amplitude_envelope is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_haptic_amplitude_envelope 1
 
 #define XR_MAX_HAPTIC_AMPLITUDE_ENVELOPE_SAMPLES_FB 4000u
@@ -6223,13 +6223,13 @@ typedef struct XrHapticAmplitudeEnvelopeVibrationFB {
 
 
 
-// XR_FB_scene is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_scene is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_scene 1
 #define XR_FB_scene_SPEC_VERSION          4
 #define XR_FB_SCENE_EXTENSION_NAME        "XR_FB_scene"
 typedef XrFlags64 XrSemanticLabelsSupportFlagsFB;
 
-// Flag bits for XrSemanticLabelsSupportFlagsFB
+/* Flag bits for XrSemanticLabelsSupportFlagsFB */
 static const XrSemanticLabelsSupportFlagsFB XR_SEMANTIC_LABELS_SUPPORT_MULTIPLE_SEMANTIC_LABELS_BIT_FB = 0x00000001;
 static const XrSemanticLabelsSupportFlagsFB XR_SEMANTIC_LABELS_SUPPORT_ACCEPT_DESK_TO_TABLE_MIGRATION_BIT_FB = 0x00000002;
 static const XrSemanticLabelsSupportFlagsFB XR_SEMANTIC_LABELS_SUPPORT_ACCEPT_INVISIBLE_WALL_FACE_BIT_FB = 0x00000004;
@@ -6273,7 +6273,7 @@ typedef struct XrBoundary2DFB {
     XrVector2f*                 vertices;
 } XrBoundary2DFB;
 
-// XrSemanticLabelsSupportInfoFB extends XrSemanticLabelsFB
+/* XrSemanticLabelsSupportInfoFB extends XrSemanticLabelsFB */
 typedef struct XrSemanticLabelsSupportInfoFB {
     XrStructureType                   type;
     const void* XR_MAY_ALIAS          next;
@@ -6317,19 +6317,19 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetSpaceRoomLayoutFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_palm_pose is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_palm_pose is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_palm_pose 1
 #define XR_EXT_palm_pose_SPEC_VERSION     3
 #define XR_EXT_PALM_POSE_EXTENSION_NAME   "XR_EXT_palm_pose"
 
 
-// XR_ALMALENCE_digital_lens_control is a preprocessor guard. Do not pass it to API calls.
+/* XR_ALMALENCE_digital_lens_control is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ALMALENCE_digital_lens_control 1
 #define XR_ALMALENCE_digital_lens_control_SPEC_VERSION 1
 #define XR_ALMALENCE_DIGITAL_LENS_CONTROL_EXTENSION_NAME "XR_ALMALENCE_digital_lens_control"
 typedef XrFlags64 XrDigitalLensControlFlagsALMALENCE;
 
-// Flag bits for XrDigitalLensControlFlagsALMALENCE
+/* Flag bits for XrDigitalLensControlFlagsALMALENCE */
 static const XrDigitalLensControlFlagsALMALENCE XR_DIGITAL_LENS_CONTROL_PROCESSING_DISABLE_BIT_ALMALENCE = 0x00000001;
 
 typedef struct XrDigitalLensControlALMALENCE {
@@ -6349,7 +6349,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrSetDigitalLensControlALMALENCE(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_scene_capture is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_scene_capture is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_scene_capture 1
 #define XR_FB_scene_capture_SPEC_VERSION  1
 #define XR_FB_SCENE_CAPTURE_EXTENSION_NAME "XR_FB_scene_capture"
@@ -6379,7 +6379,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrRequestSceneCaptureFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_spatial_entity_container is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_spatial_entity_container is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_spatial_entity_container 1
 #define XR_FB_spatial_entity_container_SPEC_VERSION 2
 #define XR_FB_SPATIAL_ENTITY_CONTAINER_EXTENSION_NAME "XR_FB_spatial_entity_container"
@@ -6403,21 +6403,21 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetSpaceContainerFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_foveation_eye_tracked is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_foveation_eye_tracked is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_foveation_eye_tracked 1
 #define XR_FOVEATION_CENTER_SIZE_META     2
 #define XR_META_foveation_eye_tracked_SPEC_VERSION 1
 #define XR_META_FOVEATION_EYE_TRACKED_EXTENSION_NAME "XR_META_foveation_eye_tracked"
 typedef XrFlags64 XrFoveationEyeTrackedProfileCreateFlagsMETA;
 
-// Flag bits for XrFoveationEyeTrackedProfileCreateFlagsMETA
+/* Flag bits for XrFoveationEyeTrackedProfileCreateFlagsMETA */
 
 typedef XrFlags64 XrFoveationEyeTrackedStateFlagsMETA;
 
-// Flag bits for XrFoveationEyeTrackedStateFlagsMETA
+/* Flag bits for XrFoveationEyeTrackedStateFlagsMETA */
 static const XrFoveationEyeTrackedStateFlagsMETA XR_FOVEATION_EYE_TRACKED_STATE_VALID_BIT_META = 0x00000001;
 
-// XrFoveationEyeTrackedProfileCreateInfoMETA extends XrFoveationLevelProfileCreateInfoFB
+/* XrFoveationEyeTrackedProfileCreateInfoMETA extends XrFoveationLevelProfileCreateInfoFB */
 typedef struct XrFoveationEyeTrackedProfileCreateInfoMETA {
     XrStructureType                                type;
     const void* XR_MAY_ALIAS                       next;
@@ -6431,7 +6431,7 @@ typedef struct XrFoveationEyeTrackedStateMETA {
     XrFoveationEyeTrackedStateFlagsMETA    flags;
 } XrFoveationEyeTrackedStateMETA;
 
-// XrSystemFoveationEyeTrackedPropertiesMETA extends XrSystemProperties
+/* XrSystemFoveationEyeTrackedPropertiesMETA extends XrSystemProperties */
 typedef struct XrSystemFoveationEyeTrackedPropertiesMETA {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -6449,7 +6449,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetFoveationEyeTrackedStateMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_face_tracking is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_face_tracking is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_face_tracking 1
 
 #define XR_FACE_EXPRESSSION_SET_DEFAULT_FB XR_FACE_EXPRESSION_SET_DEFAULT_FB
@@ -6537,7 +6537,7 @@ typedef enum XrFaceConfidenceFB {
     XR_FACE_CONFIDENCE_COUNT_FB = 2,
     XR_FACE_CONFIDENCE_MAX_ENUM_FB = 0x7FFFFFFF
 } XrFaceConfidenceFB;
-// XrSystemFaceTrackingPropertiesFB extends XrSystemProperties
+/* XrSystemFaceTrackingPropertiesFB extends XrSystemProperties */
 typedef struct XrSystemFaceTrackingPropertiesFB {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -6594,7 +6594,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetFaceExpressionWeightsFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_eye_tracking_social is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_eye_tracking_social is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_eye_tracking_social 1
 XR_DEFINE_HANDLE(XrEyeTrackerFB)
 #define XR_FB_eye_tracking_social_SPEC_VERSION 1
@@ -6624,7 +6624,7 @@ typedef struct XrEyeGazesInfoFB {
     XrTime                      time;
 } XrEyeGazesInfoFB;
 
-// XrSystemEyeTrackingPropertiesFB extends XrSystemProperties
+/* XrSystemEyeTrackingPropertiesFB extends XrSystemProperties */
 typedef struct XrSystemEyeTrackingPropertiesFB {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -6660,7 +6660,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetEyeGazesFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_passthrough_keyboard_hands is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_passthrough_keyboard_hands is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_passthrough_keyboard_hands 1
 #define XR_FB_passthrough_keyboard_hands_SPEC_VERSION 2
 #define XR_FB_PASSTHROUGH_KEYBOARD_HANDS_EXTENSION_NAME "XR_FB_passthrough_keyboard_hands"
@@ -6682,20 +6682,20 @@ XRAPI_ATTR XrResult XRAPI_CALL xrPassthroughLayerSetKeyboardHandsIntensityFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_composition_layer_settings is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_composition_layer_settings is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_composition_layer_settings 1
 #define XR_FB_composition_layer_settings_SPEC_VERSION 1
 #define XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME "XR_FB_composition_layer_settings"
 typedef XrFlags64 XrCompositionLayerSettingsFlagsFB;
 
-// Flag bits for XrCompositionLayerSettingsFlagsFB
+/* Flag bits for XrCompositionLayerSettingsFlagsFB */
 static const XrCompositionLayerSettingsFlagsFB XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SUPER_SAMPLING_BIT_FB = 0x00000001;
 static const XrCompositionLayerSettingsFlagsFB XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB = 0x00000002;
 static const XrCompositionLayerSettingsFlagsFB XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SHARPENING_BIT_FB = 0x00000004;
 static const XrCompositionLayerSettingsFlagsFB XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB = 0x00000008;
 static const XrCompositionLayerSettingsFlagsFB XR_COMPOSITION_LAYER_SETTINGS_AUTO_LAYER_FILTER_BIT_META = 0x00000020;
 
-// XrCompositionLayerSettingsFB extends XrCompositionLayerBaseHeader
+/* XrCompositionLayerSettingsFB extends XrCompositionLayerBaseHeader */
 typedef struct XrCompositionLayerSettingsFB {
     XrStructureType                      type;
     const void* XR_MAY_ALIAS             next;
@@ -6704,13 +6704,13 @@ typedef struct XrCompositionLayerSettingsFB {
 
 
 
-// XR_FB_touch_controller_proximity is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_touch_controller_proximity is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_touch_controller_proximity 1
 #define XR_FB_touch_controller_proximity_SPEC_VERSION 1
 #define XR_FB_TOUCH_CONTROLLER_PROXIMITY_EXTENSION_NAME "XR_FB_touch_controller_proximity"
 
 
-// XR_FB_haptic_pcm is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_haptic_pcm is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_haptic_pcm 1
 
 #define XR_MAX_HAPTIC_PCM_BUFFER_SIZE_FB 4000
@@ -6747,17 +6747,17 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetDeviceSampleRateFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_frame_synthesis is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_frame_synthesis is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_frame_synthesis 1
 #define XR_EXT_frame_synthesis_SPEC_VERSION 1
 #define XR_EXT_FRAME_SYNTHESIS_EXTENSION_NAME "XR_EXT_frame_synthesis"
 typedef XrFlags64 XrFrameSynthesisInfoFlagsEXT;
 
-// Flag bits for XrFrameSynthesisInfoFlagsEXT
+/* Flag bits for XrFrameSynthesisInfoFlagsEXT */
 static const XrFrameSynthesisInfoFlagsEXT XR_FRAME_SYNTHESIS_INFO_USE_2D_MOTION_VECTOR_BIT_EXT = 0x00000001;
 static const XrFrameSynthesisInfoFlagsEXT XR_FRAME_SYNTHESIS_INFO_REQUEST_RELAXED_FRAME_INTERVAL_BIT_EXT = 0x00000002;
 
-// XrFrameSynthesisInfoEXT extends XrCompositionLayerProjectionView
+/* XrFrameSynthesisInfoEXT extends XrCompositionLayerProjectionView */
 typedef struct XrFrameSynthesisInfoEXT {
     XrStructureType                 type;
     const void* XR_MAY_ALIAS        next;
@@ -6773,7 +6773,7 @@ typedef struct XrFrameSynthesisInfoEXT {
     float                           farZ;
 } XrFrameSynthesisInfoEXT;
 
-// XrFrameSynthesisConfigViewEXT extends XrViewConfigurationView
+/* XrFrameSynthesisConfigViewEXT extends XrViewConfigurationView */
 typedef struct XrFrameSynthesisConfigViewEXT {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -6783,7 +6783,7 @@ typedef struct XrFrameSynthesisConfigViewEXT {
 
 
 
-// XR_FB_composition_layer_depth_test is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_composition_layer_depth_test is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_composition_layer_depth_test 1
 #define XR_FB_composition_layer_depth_test_SPEC_VERSION 1
 #define XR_FB_COMPOSITION_LAYER_DEPTH_TEST_EXTENSION_NAME "XR_FB_composition_layer_depth_test"
@@ -6799,7 +6799,7 @@ typedef enum XrCompareOpFB {
     XR_COMPARE_OP_ALWAYS_FB = 7,
     XR_COMPARE_OP_MAX_ENUM_FB = 0x7FFFFFFF
 } XrCompareOpFB;
-// XrCompositionLayerDepthTestFB extends XrCompositionLayerBaseHeader
+/* XrCompositionLayerDepthTestFB extends XrCompositionLayerBaseHeader */
 typedef struct XrCompositionLayerDepthTestFB {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -6809,7 +6809,7 @@ typedef struct XrCompositionLayerDepthTestFB {
 
 
 
-// XR_META_local_dimming is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_local_dimming is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_local_dimming 1
 #define XR_META_local_dimming_SPEC_VERSION 1
 #define XR_META_LOCAL_DIMMING_EXTENSION_NAME "XR_META_local_dimming"
@@ -6819,7 +6819,7 @@ typedef enum XrLocalDimmingModeMETA {
     XR_LOCAL_DIMMING_MODE_ON_META = 1,
     XR_LOCAL_DIMMING_MODE_MAX_ENUM_META = 0x7FFFFFFF
 } XrLocalDimmingModeMETA;
-// XrLocalDimmingFrameEndInfoMETA extends XrFrameEndInfo
+/* XrLocalDimmingFrameEndInfoMETA extends XrFrameEndInfo */
 typedef struct XrLocalDimmingFrameEndInfoMETA {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -6828,13 +6828,13 @@ typedef struct XrLocalDimmingFrameEndInfoMETA {
 
 
 
-// XR_META_passthrough_preferences is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_passthrough_preferences is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_passthrough_preferences 1
 #define XR_META_passthrough_preferences_SPEC_VERSION 1
 #define XR_META_PASSTHROUGH_PREFERENCES_EXTENSION_NAME "XR_META_passthrough_preferences"
 typedef XrFlags64 XrPassthroughPreferenceFlagsMETA;
 
-// Flag bits for XrPassthroughPreferenceFlagsMETA
+/* Flag bits for XrPassthroughPreferenceFlagsMETA */
 static const XrPassthroughPreferenceFlagsMETA XR_PASSTHROUGH_PREFERENCE_DEFAULT_TO_ACTIVE_BIT_META = 0x00000001;
 
 typedef struct XrPassthroughPreferencesMETA {
@@ -6854,7 +6854,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetPassthroughPreferencesMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_virtual_keyboard is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_virtual_keyboard is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_virtual_keyboard 1
 XR_DEFINE_HANDLE(XrVirtualKeyboardMETA)
 #define XR_MAX_VIRTUAL_KEYBOARD_COMMIT_TEXT_SIZE_META 3992
@@ -6881,10 +6881,10 @@ typedef enum XrVirtualKeyboardInputSourceMETA {
 } XrVirtualKeyboardInputSourceMETA;
 typedef XrFlags64 XrVirtualKeyboardInputStateFlagsMETA;
 
-// Flag bits for XrVirtualKeyboardInputStateFlagsMETA
+/* Flag bits for XrVirtualKeyboardInputStateFlagsMETA */
 static const XrVirtualKeyboardInputStateFlagsMETA XR_VIRTUAL_KEYBOARD_INPUT_STATE_PRESSED_BIT_META = 0x00000001;
 
-// XrSystemVirtualKeyboardPropertiesMETA extends XrSystemProperties
+/* XrSystemVirtualKeyboardPropertiesMETA extends XrSystemProperties */
 typedef struct XrSystemVirtualKeyboardPropertiesMETA {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -7057,7 +7057,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrChangeVirtualKeyboardTextContextMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_OCULUS_external_camera is a preprocessor guard. Do not pass it to API calls.
+/* XR_OCULUS_external_camera is a preprocessor guard. Do not pass it to API calls. */
 #define XR_OCULUS_external_camera 1
 #define XR_MAX_EXTERNAL_CAMERA_NAME_SIZE_OCULUS 32
 #define XR_OCULUS_external_camera_SPEC_VERSION 1
@@ -7072,7 +7072,7 @@ typedef enum XrExternalCameraAttachedToDeviceOCULUS {
 } XrExternalCameraAttachedToDeviceOCULUS;
 typedef XrFlags64 XrExternalCameraStatusFlagsOCULUS;
 
-// Flag bits for XrExternalCameraStatusFlagsOCULUS
+/* Flag bits for XrExternalCameraStatusFlagsOCULUS */
 static const XrExternalCameraStatusFlagsOCULUS XR_EXTERNAL_CAMERA_STATUS_CONNECTED_BIT_OCULUS = 0x00000001;
 static const XrExternalCameraStatusFlagsOCULUS XR_EXTERNAL_CAMERA_STATUS_CALIBRATING_BIT_OCULUS = 0x00000002;
 static const XrExternalCameraStatusFlagsOCULUS XR_EXTERNAL_CAMERA_STATUS_CALIBRATION_FAILED_BIT_OCULUS = 0x00000004;
@@ -7115,7 +7115,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateExternalCamerasOCULUS(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_performance_metrics is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_performance_metrics is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_performance_metrics 1
 #define XR_META_performance_metrics_SPEC_VERSION 2
 #define XR_META_PERFORMANCE_METRICS_EXTENSION_NAME "XR_META_performance_metrics"
@@ -7130,7 +7130,7 @@ typedef enum XrPerformanceMetricsCounterUnitMETA {
 } XrPerformanceMetricsCounterUnitMETA;
 typedef XrFlags64 XrPerformanceMetricsCounterFlagsMETA;
 
-// Flag bits for XrPerformanceMetricsCounterFlagsMETA
+/* Flag bits for XrPerformanceMetricsCounterFlagsMETA */
 static const XrPerformanceMetricsCounterFlagsMETA XR_PERFORMANCE_METRICS_COUNTER_ANY_VALUE_VALID_BIT_META = 0x00000001;
 static const XrPerformanceMetricsCounterFlagsMETA XR_PERFORMANCE_METRICS_COUNTER_UINT_VALUE_VALID_BIT_META = 0x00000002;
 static const XrPerformanceMetricsCounterFlagsMETA XR_PERFORMANCE_METRICS_COUNTER_FLOAT_VALUE_VALID_BIT_META = 0x00000004;
@@ -7179,7 +7179,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrQueryPerformanceMetricsCounterMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_spatial_entity_storage_batch is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_spatial_entity_storage_batch is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_spatial_entity_storage_batch 1
 #define XR_FB_spatial_entity_storage_batch_SPEC_VERSION 1
 #define XR_FB_SPATIAL_ENTITY_STORAGE_BATCH_EXTENSION_NAME "XR_FB_spatial_entity_storage_batch"
@@ -7210,13 +7210,13 @@ XRAPI_ATTR XrResult XRAPI_CALL xrSaveSpaceListFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_detached_controllers is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_detached_controllers is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_detached_controllers 1
 #define XR_META_detached_controllers_SPEC_VERSION 1
 #define XR_META_DETACHED_CONTROLLERS_EXTENSION_NAME "XR_META_detached_controllers"
 
 
-// XR_FB_spatial_entity_user is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_spatial_entity_user is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_spatial_entity_user 1
 typedef uint64_t XrSpaceUserIdFB;
 #define XR_FB_spatial_entity_user_SPEC_VERSION 1
@@ -7248,11 +7248,11 @@ XRAPI_ATTR XrResult XRAPI_CALL xrDestroySpaceUserFB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_headset_id is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_headset_id is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_headset_id 1
 #define XR_META_headset_id_SPEC_VERSION   2
 #define XR_META_HEADSET_ID_EXTENSION_NAME "XR_META_headset_id"
-// XrSystemHeadsetIdPropertiesMETA extends XrSystemProperties
+/* XrSystemHeadsetIdPropertiesMETA extends XrSystemProperties */
 typedef struct XrSystemHeadsetIdPropertiesMETA {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -7261,11 +7261,11 @@ typedef struct XrSystemHeadsetIdPropertiesMETA {
 
 
 
-// XR_META_spatial_entity_discovery is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_spatial_entity_discovery is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_spatial_entity_discovery 1
 #define XR_META_spatial_entity_discovery_SPEC_VERSION 1
 #define XR_META_SPATIAL_ENTITY_DISCOVERY_EXTENSION_NAME "XR_META_spatial_entity_discovery"
-// XrSystemSpaceDiscoveryPropertiesMETA extends XrSystemProperties
+/* XrSystemSpaceDiscoveryPropertiesMETA extends XrSystemProperties */
 typedef struct XrSystemSpaceDiscoveryPropertiesMETA {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -7341,13 +7341,13 @@ XRAPI_ATTR XrResult XRAPI_CALL xrRetrieveSpaceDiscoveryResultsMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_hand_tracking_microgestures is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_hand_tracking_microgestures is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_hand_tracking_microgestures 1
 #define XR_META_hand_tracking_microgestures_SPEC_VERSION 1
 #define XR_META_HAND_TRACKING_MICROGESTURES_EXTENSION_NAME "XR_META_hand_tracking_microgestures"
 
 
-// XR_META_recommended_layer_resolution is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_recommended_layer_resolution is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_recommended_layer_resolution 1
 #define XR_META_recommended_layer_resolution_SPEC_VERSION 1
 #define XR_META_RECOMMENDED_LAYER_RESOLUTION_EXTENSION_NAME "XR_META_recommended_layer_resolution"
@@ -7377,11 +7377,11 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetRecommendedLayerResolutionMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_spatial_entity_persistence is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_spatial_entity_persistence is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_spatial_entity_persistence 1
 #define XR_META_spatial_entity_persistence_SPEC_VERSION 1
 #define XR_META_SPATIAL_ENTITY_PERSISTENCE_EXTENSION_NAME "XR_META_spatial_entity_persistence"
-// XrSystemSpacePersistencePropertiesMETA extends XrSystemProperties
+/* XrSystemSpacePersistencePropertiesMETA extends XrSystemProperties */
 typedef struct XrSystemSpacePersistencePropertiesMETA {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -7436,7 +7436,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEraseSpacesMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_passthrough_color_lut is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_passthrough_color_lut is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_passthrough_color_lut 1
 XR_DEFINE_HANDLE(XrPassthroughColorLutMETA)
 #define XR_META_passthrough_color_lut_SPEC_VERSION 1
@@ -7466,7 +7466,7 @@ typedef struct XrPassthroughColorLutUpdateInfoMETA {
     XrPassthroughColorLutDataMETA    data;
 } XrPassthroughColorLutUpdateInfoMETA;
 
-// XrPassthroughColorMapLutMETA extends XrPassthroughStyleFB
+/* XrPassthroughColorMapLutMETA extends XrPassthroughStyleFB */
 typedef struct XrPassthroughColorMapLutMETA {
     XrStructureType              type;
     const void* XR_MAY_ALIAS     next;
@@ -7474,7 +7474,7 @@ typedef struct XrPassthroughColorMapLutMETA {
     float                        weight;
 } XrPassthroughColorMapLutMETA;
 
-// XrPassthroughColorMapInterpolatedLutMETA extends XrPassthroughStyleFB
+/* XrPassthroughColorMapInterpolatedLutMETA extends XrPassthroughStyleFB */
 typedef struct XrPassthroughColorMapInterpolatedLutMETA {
     XrStructureType              type;
     const void* XR_MAY_ALIAS     next;
@@ -7483,7 +7483,7 @@ typedef struct XrPassthroughColorMapInterpolatedLutMETA {
     float                        weight;
 } XrPassthroughColorMapInterpolatedLutMETA;
 
-// XrSystemPassthroughColorLutPropertiesMETA extends XrSystemProperties
+/* XrSystemPassthroughColorLutPropertiesMETA extends XrSystemProperties */
 typedef struct XrSystemPassthroughColorLutPropertiesMETA {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -7511,7 +7511,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrUpdatePassthroughColorLutMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_spatial_entity_mesh is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_spatial_entity_mesh is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_spatial_entity_mesh 1
 #define XR_META_spatial_entity_mesh_SPEC_VERSION 1
 #define XR_META_SPATIAL_ENTITY_MESH_EXTENSION_NAME "XR_META_spatial_entity_mesh"
@@ -7543,13 +7543,13 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetSpaceTriangleMeshMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_automatic_layer_filter is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_automatic_layer_filter is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_automatic_layer_filter 1
 #define XR_META_automatic_layer_filter_SPEC_VERSION 1
 #define XR_META_AUTOMATIC_LAYER_FILTER_EXTENSION_NAME "XR_META_automatic_layer_filter"
 
 
-// XR_META_body_tracking_full_body is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_body_tracking_full_body is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_body_tracking_full_body 1
 #define XR_META_body_tracking_full_body_SPEC_VERSION 1
 #define XR_META_BODY_TRACKING_FULL_BODY_EXTENSION_NAME "XR_META_body_tracking_full_body"
@@ -7643,7 +7643,7 @@ typedef enum XrFullBodyJointMETA {
     XR_FULL_BODY_JOINT_NONE_META = 85,
     XR_FULL_BODY_JOINT_MAX_ENUM_META = 0x7FFFFFFF
 } XrFullBodyJointMETA;
-// XrSystemPropertiesBodyTrackingFullBodyMETA extends XrSystemProperties
+/* XrSystemPropertiesBodyTrackingFullBodyMETA extends XrSystemProperties */
 typedef struct XrSystemPropertiesBodyTrackingFullBodyMETA {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -7652,13 +7652,13 @@ typedef struct XrSystemPropertiesBodyTrackingFullBodyMETA {
 
 
 
-// XR_META_touch_controller_plus is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_touch_controller_plus is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_touch_controller_plus 1
 #define XR_META_touch_controller_plus_SPEC_VERSION 1
 #define XR_META_TOUCH_CONTROLLER_PLUS_EXTENSION_NAME "XR_META_touch_controller_plus"
 
 
-// XR_META_passthrough_layer_resumed_event is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_passthrough_layer_resumed_event is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_passthrough_layer_resumed_event 1
 #define XR_META_passthrough_layer_resumed_event_SPEC_VERSION 1
 #define XR_META_PASSTHROUGH_LAYER_RESUMED_EVENT_EXTENSION_NAME "XR_META_passthrough_layer_resumed_event"
@@ -7670,7 +7670,7 @@ typedef struct XrEventDataPassthroughLayerResumedMETA {
 
 
 
-// XR_META_body_tracking_calibration is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_body_tracking_calibration is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_body_tracking_calibration 1
 #define XR_META_body_tracking_calibration_SPEC_VERSION 1
 #define XR_META_BODY_TRACKING_CALIBRATION_EXTENSION_NAME "XR_META_body_tracking_calibration"
@@ -7681,7 +7681,7 @@ typedef enum XrBodyTrackingCalibrationStateMETA {
     XR_BODY_TRACKING_CALIBRATION_STATE_INVALID_META = 3,
     XR_BODY_TRACKING_CALIBRATION_STATE_MAX_ENUM_META = 0x7FFFFFFF
 } XrBodyTrackingCalibrationStateMETA;
-// XrBodyTrackingCalibrationStatusMETA extends XrBodyJointLocationsFB
+/* XrBodyTrackingCalibrationStatusMETA extends XrBodyJointLocationsFB */
 typedef struct XrBodyTrackingCalibrationStatusMETA {
     XrStructureType                       type;
     void* XR_MAY_ALIAS                    next;
@@ -7694,7 +7694,7 @@ typedef struct XrBodyTrackingCalibrationInfoMETA {
     float                       bodyHeight;
 } XrBodyTrackingCalibrationInfoMETA;
 
-// XrSystemPropertiesBodyTrackingCalibrationMETA extends XrSystemProperties
+/* XrSystemPropertiesBodyTrackingCalibrationMETA extends XrSystemProperties */
 typedef struct XrSystemPropertiesBodyTrackingCalibrationMETA {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -7716,7 +7716,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrResetBodyTrackingCalibrationMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_body_tracking_fidelity is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_body_tracking_fidelity is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_body_tracking_fidelity 1
 #define XR_META_body_tracking_fidelity_SPEC_VERSION 1
 #define XR_META_BODY_TRACKING_FIDELITY_EXTENSION_NAME "XR_META_body_tracking_fidelity"
@@ -7726,14 +7726,14 @@ typedef enum XrBodyTrackingFidelityMETA {
     XR_BODY_TRACKING_FIDELITY_HIGH_META = 2,
     XR_BODY_TRACKING_FIDELITY_MAX_ENUM_META = 0x7FFFFFFF
 } XrBodyTrackingFidelityMETA;
-// XrSystemPropertiesBodyTrackingFidelityMETA extends XrSystemProperties
+/* XrSystemPropertiesBodyTrackingFidelityMETA extends XrSystemProperties */
 typedef struct XrSystemPropertiesBodyTrackingFidelityMETA {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
     XrBool32              supportsBodyTrackingFidelity;
 } XrSystemPropertiesBodyTrackingFidelityMETA;
 
-// XrBodyTrackingFidelityStatusMETA extends XrBodyJointLocationsFB
+/* XrBodyTrackingFidelityStatusMETA extends XrBodyJointLocationsFB */
 typedef struct XrBodyTrackingFidelityStatusMETA {
     XrStructureType               type;
     void* XR_MAY_ALIAS            next;
@@ -7751,7 +7751,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrRequestBodyTrackingFidelityMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_FB_face_tracking2 is a preprocessor guard. Do not pass it to API calls.
+/* XR_FB_face_tracking2 is a preprocessor guard. Do not pass it to API calls. */
 #define XR_FB_face_tracking2 1
 XR_DEFINE_HANDLE(XrFaceTracker2FB)
 #define XR_FB_face_tracking2_SPEC_VERSION 1
@@ -7849,7 +7849,7 @@ typedef enum XrFaceConfidence2FB {
     XR_FACE_CONFIDENCE2_COUNT_FB = 2,
     XR_FACE_CONFIDENCE_2FB_MAX_ENUM_FB = 0x7FFFFFFF
 } XrFaceConfidence2FB;
-// XrSystemFaceTrackingProperties2FB extends XrSystemProperties
+/* XrSystemFaceTrackingProperties2FB extends XrSystemProperties */
 typedef struct XrSystemFaceTrackingProperties2FB {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -7906,12 +7906,12 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetFaceExpressionWeights2FB(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_spatial_entity_sharing is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_spatial_entity_sharing is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_spatial_entity_sharing 1
 #define XR_META_spatial_entity_sharing_SPEC_VERSION 1
 #define XR_META_SPATIAL_ENTITY_SHARING_EXTENSION_NAME "XR_META_spatial_entity_sharing"
 #define XR_MAX_SPACES_PER_SHARE_REQUEST_META 32
-// XrSystemSpatialEntitySharingPropertiesMETA extends XrSystemProperties
+/* XrSystemSpatialEntitySharingPropertiesMETA extends XrSystemProperties */
 typedef struct XrSystemSpatialEntitySharingPropertiesMETA {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -7950,7 +7950,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrShareSpacesMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_environment_depth is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_environment_depth is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_environment_depth 1
 XR_DEFINE_HANDLE(XrEnvironmentDepthProviderMETA)
 XR_DEFINE_HANDLE(XrEnvironmentDepthSwapchainMETA)
@@ -7958,11 +7958,11 @@ XR_DEFINE_HANDLE(XrEnvironmentDepthSwapchainMETA)
 #define XR_META_ENVIRONMENT_DEPTH_EXTENSION_NAME "XR_META_environment_depth"
 typedef XrFlags64 XrEnvironmentDepthProviderCreateFlagsMETA;
 
-// Flag bits for XrEnvironmentDepthProviderCreateFlagsMETA
+/* Flag bits for XrEnvironmentDepthProviderCreateFlagsMETA */
 
 typedef XrFlags64 XrEnvironmentDepthSwapchainCreateFlagsMETA;
 
-// Flag bits for XrEnvironmentDepthSwapchainCreateFlagsMETA
+/* Flag bits for XrEnvironmentDepthSwapchainCreateFlagsMETA */
 
 typedef struct XrEnvironmentDepthProviderCreateInfoMETA {
     XrStructureType                              type;
@@ -8006,7 +8006,7 @@ typedef struct XrEnvironmentDepthImageMETA {
     XrEnvironmentDepthImageViewMETA    views[2];
 } XrEnvironmentDepthImageMETA;
 
-// XrEnvironmentDepthImageTimestampMETA extends XrEnvironmentDepthImageMETA
+/* XrEnvironmentDepthImageTimestampMETA extends XrEnvironmentDepthImageMETA */
 typedef struct XrEnvironmentDepthImageTimestampMETA {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -8019,7 +8019,7 @@ typedef struct XrEnvironmentDepthHandRemovalSetInfoMETA {
     XrBool32                    enabled;
 } XrEnvironmentDepthHandRemovalSetInfoMETA;
 
-// XrSystemEnvironmentDepthPropertiesMETA extends XrSystemProperties
+/* XrSystemEnvironmentDepthPropertiesMETA extends XrSystemProperties */
 typedef struct XrSystemEnvironmentDepthPropertiesMETA {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -8084,14 +8084,14 @@ XRAPI_ATTR XrResult XRAPI_CALL xrSetEnvironmentDepthHandRemovalMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_uuid is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_uuid is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_uuid 1
 #define XR_EXT_uuid_SPEC_VERSION          1
 #define XR_EXT_UUID_EXTENSION_NAME        "XR_EXT_uuid"
 #define XR_UUID_SIZE_EXT                  16
 
 
-// XR_EXT_render_model is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_render_model is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_render_model 1
 XR_DEFINE_ATOM(XrRenderModelIdEXT)
 XR_DEFINE_HANDLE(XrRenderModelEXT)
@@ -8235,7 +8235,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetRenderModelStateEXT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_interaction_render_model is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_interaction_render_model is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_interaction_render_model 1
 #define XR_EXT_interaction_render_model_SPEC_VERSION 1
 #define XR_EXT_INTERACTION_RENDER_MODEL_EXTENSION_NAME "XR_EXT_interaction_render_model"
@@ -8289,13 +8289,13 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetRenderModelPoseTopLevelUserPathEXT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_hand_interaction is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_hand_interaction is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_hand_interaction 1
 #define XR_EXT_hand_interaction_SPEC_VERSION 2
 #define XR_EXT_HAND_INTERACTION_EXTENSION_NAME "XR_EXT_hand_interaction"
 
 
-// XR_QCOM_tracking_optimization_settings is a preprocessor guard. Do not pass it to API calls.
+/* XR_QCOM_tracking_optimization_settings is a preprocessor guard. Do not pass it to API calls. */
 #define XR_QCOM_tracking_optimization_settings 1
 #define XR_QCOM_tracking_optimization_settings_SPEC_VERSION 2
 #define XR_QCOM_TRACKING_OPTIMIZATION_SETTINGS_EXTENSION_NAME "XR_QCOM_tracking_optimization_settings"
@@ -8329,7 +8329,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrSetTrackingOptimizationSettingsHintQCOM(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_QCOM_hand_tracking_gesture is a preprocessor guard. Do not pass it to API calls.
+/* XR_QCOM_hand_tracking_gesture is a preprocessor guard. Do not pass it to API calls. */
 #define XR_QCOM_hand_tracking_gesture 1
 #define XR_QCOM_hand_tracking_gesture_SPEC_VERSION 1
 #define XR_QCOM_HAND_TRACKING_GESTURE_EXTENSION_NAME "XR_QCOM_hand_tracking_gesture"
@@ -8359,7 +8359,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetHandGestureQCOM(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_HTC_passthrough is a preprocessor guard. Do not pass it to API calls.
+/* XR_HTC_passthrough is a preprocessor guard. Do not pass it to API calls. */
 #define XR_HTC_passthrough 1
 XR_DEFINE_HANDLE(XrPassthroughHTC)
 #define XR_HTC_passthrough_SPEC_VERSION   1
@@ -8382,7 +8382,7 @@ typedef struct XrPassthroughColorHTC {
     float                       alpha;
 } XrPassthroughColorHTC;
 
-// XrPassthroughMeshTransformInfoHTC extends XrCompositionLayerPassthroughHTC
+/* XrPassthroughMeshTransformInfoHTC extends XrCompositionLayerPassthroughHTC */
 typedef struct XrPassthroughMeshTransformInfoHTC {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -8421,7 +8421,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrDestroyPassthroughHTC(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_HTC_foveation is a preprocessor guard. Do not pass it to API calls.
+/* XR_HTC_foveation is a preprocessor guard. Do not pass it to API calls. */
 #define XR_HTC_foveation 1
 #define XR_HTC_foveation_SPEC_VERSION     1
 #define XR_HTC_FOVEATION_EXTENSION_NAME   "XR_HTC_foveation"
@@ -8443,7 +8443,7 @@ typedef enum XrFoveationLevelHTC {
 } XrFoveationLevelHTC;
 typedef XrFlags64 XrFoveationDynamicFlagsHTC;
 
-// Flag bits for XrFoveationDynamicFlagsHTC
+/* Flag bits for XrFoveationDynamicFlagsHTC */
 static const XrFoveationDynamicFlagsHTC XR_FOVEATION_DYNAMIC_LEVEL_ENABLED_BIT_HTC = 0x00000001;
 static const XrFoveationDynamicFlagsHTC XR_FOVEATION_DYNAMIC_CLEAR_FOV_ENABLED_BIT_HTC = 0x00000002;
 static const XrFoveationDynamicFlagsHTC XR_FOVEATION_DYNAMIC_FOCAL_CENTER_OFFSET_ENABLED_BIT_HTC = 0x00000004;
@@ -8462,14 +8462,14 @@ typedef struct XrFoveationConfigurationHTC {
     XrVector2f             focalCenterOffset;
 } XrFoveationConfigurationHTC;
 
-// XrFoveationDynamicModeInfoHTC extends XrFoveationApplyInfoHTC
+/* XrFoveationDynamicModeInfoHTC extends XrFoveationApplyInfoHTC */
 typedef struct XrFoveationDynamicModeInfoHTC {
     XrStructureType               type;
     const void* XR_MAY_ALIAS      next;
     XrFoveationDynamicFlagsHTC    dynamicFlags;
 } XrFoveationDynamicModeInfoHTC;
 
-// XrFoveationCustomModeInfoHTC extends XrFoveationApplyInfoHTC
+/* XrFoveationCustomModeInfoHTC extends XrFoveationApplyInfoHTC */
 typedef struct XrFoveationCustomModeInfoHTC {
     XrStructureType                       type;
     const void* XR_MAY_ALIAS              next;
@@ -8488,12 +8488,12 @@ XRAPI_ATTR XrResult XRAPI_CALL xrApplyFoveationHTC(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_HTC_anchor is a preprocessor guard. Do not pass it to API calls.
+/* XR_HTC_anchor is a preprocessor guard. Do not pass it to API calls. */
 #define XR_HTC_anchor 1
 #define XR_MAX_SPATIAL_ANCHOR_NAME_SIZE_HTC 256
 #define XR_HTC_anchor_SPEC_VERSION        1
 #define XR_HTC_ANCHOR_EXTENSION_NAME      "XR_HTC_anchor"
-// XrSystemAnchorPropertiesHTC extends XrSystemProperties
+/* XrSystemAnchorPropertiesHTC extends XrSystemProperties */
 typedef struct XrSystemAnchorPropertiesHTC {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -8529,7 +8529,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetSpatialAnchorNameHTC(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_HTC_body_tracking is a preprocessor guard. Do not pass it to API calls.
+/* XR_HTC_body_tracking is a preprocessor guard. Do not pass it to API calls. */
 #define XR_HTC_body_tracking 1
 
 #define XR_BODY_JOINT_COUNT_HTC 26
@@ -8579,7 +8579,7 @@ typedef enum XrBodyJointConfidenceHTC {
     XR_BODY_JOINT_CONFIDENCE_HIGH_HTC = 2,
     XR_BODY_JOINT_CONFIDENCE_MAX_ENUM_HTC = 0x7FFFFFFF
 } XrBodyJointConfidenceHTC;
-// XrSystemBodyTrackingPropertiesHTC extends XrSystemProperties
+/* XrSystemBodyTrackingPropertiesHTC extends XrSystemProperties */
 typedef struct XrSystemBodyTrackingPropertiesHTC {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -8654,7 +8654,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetBodySkeletonHTC(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_active_action_set_priority is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_active_action_set_priority is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_active_action_set_priority 1
 #define XR_EXT_active_action_set_priority_SPEC_VERSION 1
 #define XR_EXT_ACTIVE_ACTION_SET_PRIORITY_EXTENSION_NAME "XR_EXT_active_action_set_priority"
@@ -8663,7 +8663,7 @@ typedef struct XrActiveActionSetPriorityEXT {
     uint32_t       priorityOverride;
 } XrActiveActionSetPriorityEXT;
 
-// XrActiveActionSetPrioritiesEXT extends XrActionsSyncInfo
+/* XrActiveActionSetPrioritiesEXT extends XrActionsSyncInfo */
 typedef struct XrActiveActionSetPrioritiesEXT {
     XrStructureType                        type;
     const void* XR_MAY_ALIAS               next;
@@ -8673,7 +8673,7 @@ typedef struct XrActiveActionSetPrioritiesEXT {
 
 
 
-// XR_MNDX_force_feedback_curl is a preprocessor guard. Do not pass it to API calls.
+/* XR_MNDX_force_feedback_curl is a preprocessor guard. Do not pass it to API calls. */
 #define XR_MNDX_force_feedback_curl 1
 #define XR_MNDX_force_feedback_curl_SPEC_VERSION 1
 #define XR_MNDX_FORCE_FEEDBACK_CURL_EXTENSION_NAME "XR_MNDX_force_feedback_curl"
@@ -8686,7 +8686,7 @@ typedef enum XrForceFeedbackCurlLocationMNDX {
     XR_FORCE_FEEDBACK_CURL_LOCATION_LITTLE_CURL_MNDX = 4,
     XR_FORCE_FEEDBACK_CURL_LOCATION_MAX_ENUM_MNDX = 0x7FFFFFFF
 } XrForceFeedbackCurlLocationMNDX;
-// XrSystemForceFeedbackCurlPropertiesMNDX extends XrSystemProperties
+/* XrSystemForceFeedbackCurlPropertiesMNDX extends XrSystemProperties */
 typedef struct XrSystemForceFeedbackCurlPropertiesMNDX {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -8716,13 +8716,13 @@ XRAPI_ATTR XrResult XRAPI_CALL xrApplyForceFeedbackCurlMNDX(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_BD_controller_interaction is a preprocessor guard. Do not pass it to API calls.
+/* XR_BD_controller_interaction is a preprocessor guard. Do not pass it to API calls. */
 #define XR_BD_controller_interaction 1
 #define XR_BD_controller_interaction_SPEC_VERSION 2
 #define XR_BD_CONTROLLER_INTERACTION_EXTENSION_NAME "XR_BD_controller_interaction"
 
 
-// XR_BD_body_tracking is a preprocessor guard. Do not pass it to API calls.
+/* XR_BD_body_tracking is a preprocessor guard. Do not pass it to API calls. */
 #define XR_BD_body_tracking 1
 
 #define XR_BODY_JOINT_COUNT_BD 24
@@ -8767,7 +8767,7 @@ typedef enum XrBodyJointSetBD {
     XR_BODY_JOINT_SET_FULL_BODY_JOINTS_BD = 2,
     XR_BODY_JOINT_SET_MAX_ENUM_BD = 0x7FFFFFFF
 } XrBodyJointSetBD;
-// XrSystemBodyTrackingPropertiesBD extends XrSystemProperties
+/* XrSystemBodyTrackingPropertiesBD extends XrSystemProperties */
 typedef struct XrSystemBodyTrackingPropertiesBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -8822,7 +8822,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrLocateBodyJointsBD(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_BD_facial_simulation is a preprocessor guard. Do not pass it to API calls.
+/* XR_BD_facial_simulation is a preprocessor guard. Do not pass it to API calls. */
 #define XR_BD_facial_simulation 1
 
 #define XR_FACE_EXPRESSION_COUNT_BD 52
@@ -8921,7 +8921,7 @@ typedef enum XrLipExpressionBD {
     XR_LIP_EXPRESSION_SIL_BD = 19,
     XR_LIP_EXPRESSION_MAX_ENUM_BD = 0x7FFFFFFF
 } XrLipExpressionBD;
-// XrSystemFacialSimulationPropertiesBD extends XrSystemProperties
+/* XrSystemFacialSimulationPropertiesBD extends XrSystemProperties */
 typedef struct XrSystemFacialSimulationPropertiesBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -8950,7 +8950,7 @@ typedef struct XrFacialSimulationDataBD {
     XrTime                time;
 } XrFacialSimulationDataBD;
 
-// XrLipExpressionDataBD extends XrFacialSimulationDataBD
+/* XrLipExpressionDataBD extends XrFacialSimulationDataBD */
 typedef struct XrLipExpressionDataBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -8997,7 +8997,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetFacialSimulationModeBD(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_BD_spatial_sensing is a preprocessor guard. Do not pass it to API calls.
+/* XR_BD_spatial_sensing is a preprocessor guard. Do not pass it to API calls. */
 #define XR_BD_spatial_sensing 1
 XR_DEFINE_ATOM(XrSpatialEntityIdBD)
 XR_DEFINE_HANDLE(XrSenseDataProviderBD)
@@ -9068,7 +9068,7 @@ typedef enum XrSenseDataProviderStateBD {
     XR_SENSE_DATA_PROVIDER_STATE_STOPPED_BD = 2,
     XR_SENSE_DATA_PROVIDER_STATE_MAX_ENUM_BD = 0x7FFFFFFF
 } XrSenseDataProviderStateBD;
-// XrSystemSpatialSensingPropertiesBD extends XrSystemProperties
+/* XrSystemSpatialSensingPropertiesBD extends XrSystemProperties */
 typedef struct XrSystemSpatialSensingPropertiesBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -9087,21 +9087,21 @@ typedef struct XrSpatialEntityComponentDataBaseHeaderBD {
     void* XR_MAY_ALIAS    next;
 } XrSpatialEntityComponentDataBaseHeaderBD;
 
-// XrSpatialEntityLocationGetInfoBD extends XrSpatialEntityComponentGetInfoBD
+/* XrSpatialEntityLocationGetInfoBD extends XrSpatialEntityComponentGetInfoBD */
 typedef struct XrSpatialEntityLocationGetInfoBD {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
     XrSpace                     baseSpace;
 } XrSpatialEntityLocationGetInfoBD;
 
-// XrSpatialEntityComponentDataLocationBD extends XrSpatialEntityComponentDataBaseHeaderBD
+/* XrSpatialEntityComponentDataLocationBD extends XrSpatialEntityComponentDataBaseHeaderBD */
 typedef struct XrSpatialEntityComponentDataLocationBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
     XrSpaceLocation       location;
 } XrSpatialEntityComponentDataLocationBD;
 
-// XrSpatialEntityComponentDataSemanticBD extends XrSpatialEntityComponentDataBaseHeaderBD
+/* XrSpatialEntityComponentDataSemanticBD extends XrSpatialEntityComponentDataBaseHeaderBD */
 typedef struct XrSpatialEntityComponentDataSemanticBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -9110,14 +9110,14 @@ typedef struct XrSpatialEntityComponentDataSemanticBD {
     XrSemanticLabelBD*    labels;
 } XrSpatialEntityComponentDataSemanticBD;
 
-// XrSpatialEntityComponentDataBoundingBox2DBD extends XrSpatialEntityComponentDataBaseHeaderBD
+/* XrSpatialEntityComponentDataBoundingBox2DBD extends XrSpatialEntityComponentDataBaseHeaderBD */
 typedef struct XrSpatialEntityComponentDataBoundingBox2DBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
     XrRect2Df             boundingBox2D;
 } XrSpatialEntityComponentDataBoundingBox2DBD;
 
-// XrSpatialEntityComponentDataPolygonBD extends XrSpatialEntityComponentDataBaseHeaderBD
+/* XrSpatialEntityComponentDataPolygonBD extends XrSpatialEntityComponentDataBaseHeaderBD */
 typedef struct XrSpatialEntityComponentDataPolygonBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -9126,14 +9126,14 @@ typedef struct XrSpatialEntityComponentDataPolygonBD {
     XrVector2f*           vertices;
 } XrSpatialEntityComponentDataPolygonBD;
 
-// XrSpatialEntityComponentDataBoundingBox3DBD extends XrSpatialEntityComponentDataBaseHeaderBD
+/* XrSpatialEntityComponentDataBoundingBox3DBD extends XrSpatialEntityComponentDataBaseHeaderBD */
 typedef struct XrSpatialEntityComponentDataBoundingBox3DBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
     XrBoxf                boundingBox3D;
 } XrSpatialEntityComponentDataBoundingBox3DBD;
 
-// XrSpatialEntityComponentDataTriangleMeshBD extends XrSpatialEntityComponentDataBaseHeaderBD
+/* XrSpatialEntityComponentDataTriangleMeshBD extends XrSpatialEntityComponentDataBaseHeaderBD */
 typedef struct XrSpatialEntityComponentDataTriangleMeshBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -9145,7 +9145,7 @@ typedef struct XrSpatialEntityComponentDataTriangleMeshBD {
     uint16_t*             indices;
 } XrSpatialEntityComponentDataTriangleMeshBD;
 
-// XrSpatialEntityComponentDataSphereBD extends XrSpatialEntityComponentDataBaseHeaderBD
+/* XrSpatialEntityComponentDataSphereBD extends XrSpatialEntityComponentDataBaseHeaderBD */
 typedef struct XrSpatialEntityComponentDataSphereBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -9209,7 +9209,7 @@ typedef struct XrQueriedSenseDataBD {
     XrSpatialEntityStateBD*    states;
 } XrQueriedSenseDataBD;
 
-// XrSenseDataFilterUuidBD extends XrSenseDataQueryInfoBD
+/* XrSenseDataFilterUuidBD extends XrSenseDataQueryInfoBD */
 typedef struct XrSenseDataFilterUuidBD {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -9217,7 +9217,7 @@ typedef struct XrSenseDataFilterUuidBD {
     const XrUuidEXT*            uuids;
 } XrSenseDataFilterUuidBD;
 
-// XrSenseDataFilterSemanticBD extends XrSenseDataQueryInfoBD
+/* XrSenseDataFilterSemanticBD extends XrSenseDataQueryInfoBD */
 typedef struct XrSenseDataFilterSemanticBD {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -9345,7 +9345,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrCreateAnchorSpaceBD(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_BD_spatial_anchor is a preprocessor guard. Do not pass it to API calls.
+/* XR_BD_spatial_anchor is a preprocessor guard. Do not pass it to API calls. */
 #define XR_BD_spatial_anchor 1
 #define XR_BD_spatial_anchor_SPEC_VERSION 2
 #define XR_BD_SPATIAL_ANCHOR_EXTENSION_NAME "XR_BD_spatial_anchor"
@@ -9354,7 +9354,7 @@ typedef enum XrPersistenceLocationBD {
     XR_PERSISTENCE_LOCATION_LOCAL_BD = 0,
     XR_PERSISTENCE_LOCATION_MAX_ENUM_BD = 0x7FFFFFFF
 } XrPersistenceLocationBD;
-// XrSystemSpatialAnchorPropertiesBD extends XrSystemProperties
+/* XrSystemSpatialAnchorPropertiesBD extends XrSystemProperties */
 typedef struct XrSystemSpatialAnchorPropertiesBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -9433,11 +9433,11 @@ XRAPI_ATTR XrResult XRAPI_CALL xrUnpersistSpatialAnchorCompleteBD(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_BD_spatial_anchor_sharing is a preprocessor guard. Do not pass it to API calls.
+/* XR_BD_spatial_anchor_sharing is a preprocessor guard. Do not pass it to API calls. */
 #define XR_BD_spatial_anchor_sharing 1
 #define XR_BD_spatial_anchor_sharing_SPEC_VERSION 2
 #define XR_BD_SPATIAL_ANCHOR_SHARING_EXTENSION_NAME "XR_BD_spatial_anchor_sharing"
-// XrSystemSpatialAnchorSharingPropertiesBD extends XrSystemProperties
+/* XrSystemSpatialAnchorSharingPropertiesBD extends XrSystemProperties */
 typedef struct XrSystemSpatialAnchorSharingPropertiesBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -9486,11 +9486,11 @@ XRAPI_ATTR XrResult XRAPI_CALL xrDownloadSharedSpatialAnchorCompleteBD(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_BD_spatial_scene is a preprocessor guard. Do not pass it to API calls.
+/* XR_BD_spatial_scene is a preprocessor guard. Do not pass it to API calls. */
 #define XR_BD_spatial_scene 1
 #define XR_BD_spatial_scene_SPEC_VERSION  1
 #define XR_BD_SPATIAL_SCENE_EXTENSION_NAME "XR_BD_spatial_scene"
-// XrSystemSpatialScenePropertiesBD extends XrSystemProperties
+/* XrSystemSpatialScenePropertiesBD extends XrSystemProperties */
 typedef struct XrSystemSpatialScenePropertiesBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -9520,7 +9520,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrCaptureSceneCompleteBD(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_BD_spatial_mesh is a preprocessor guard. Do not pass it to API calls.
+/* XR_BD_spatial_mesh is a preprocessor guard. Do not pass it to API calls. */
 #define XR_BD_spatial_mesh 1
 #define XR_BD_spatial_mesh_SPEC_VERSION   1
 #define XR_BD_SPATIAL_MESH_EXTENSION_NAME "XR_BD_spatial_mesh"
@@ -9533,18 +9533,18 @@ typedef enum XrSpatialMeshLodBD {
 } XrSpatialMeshLodBD;
 typedef XrFlags64 XrSpatialMeshConfigFlagsBD;
 
-// Flag bits for XrSpatialMeshConfigFlagsBD
+/* Flag bits for XrSpatialMeshConfigFlagsBD */
 static const XrSpatialMeshConfigFlagsBD XR_SPATIAL_MESH_CONFIG_SEMANTIC_BIT_BD = 0x00000001;
 static const XrSpatialMeshConfigFlagsBD XR_SPATIAL_MESH_CONFIG_ALIGN_SEMANTIC_WITH_VERTEX_BIT_BD = 0x00000002;
 
-// XrSystemSpatialMeshPropertiesBD extends XrSystemProperties
+/* XrSystemSpatialMeshPropertiesBD extends XrSystemProperties */
 typedef struct XrSystemSpatialMeshPropertiesBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
     XrBool32              supportsSpatialMesh;
 } XrSystemSpatialMeshPropertiesBD;
 
-// XrSenseDataProviderCreateInfoSpatialMeshBD extends XrSenseDataProviderCreateInfoBD
+/* XrSenseDataProviderCreateInfoSpatialMeshBD extends XrSenseDataProviderCreateInfoBD */
 typedef struct XrSenseDataProviderCreateInfoSpatialMeshBD {
     XrStructureType               type;
     const void* XR_MAY_ALIAS      next;
@@ -9554,11 +9554,11 @@ typedef struct XrSenseDataProviderCreateInfoSpatialMeshBD {
 
 
 
-// XR_BD_future_progress is a preprocessor guard. Do not pass it to API calls.
+/* XR_BD_future_progress is a preprocessor guard. Do not pass it to API calls. */
 #define XR_BD_future_progress 1
 #define XR_BD_future_progress_SPEC_VERSION 1
 #define XR_BD_FUTURE_PROGRESS_EXTENSION_NAME "XR_BD_future_progress"
-// XrFuturePollResultProgressBD extends XrFuturePollResultEXT
+/* XrFuturePollResultProgressBD extends XrFuturePollResultEXT */
 typedef struct XrFuturePollResultProgressBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -9568,7 +9568,7 @@ typedef struct XrFuturePollResultProgressBD {
 
 
 
-// XR_BD_body_tracking_auxiliary_metrics is a preprocessor guard. Do not pass it to API calls.
+/* XR_BD_body_tracking_auxiliary_metrics is a preprocessor guard. Do not pass it to API calls. */
 #define XR_BD_body_tracking_auxiliary_metrics 1
 #define XR_BD_body_tracking_auxiliary_metrics_SPEC_VERSION 1
 #define XR_BD_BODY_TRACKING_AUXILIARY_METRICS_EXTENSION_NAME "XR_BD_body_tracking_auxiliary_metrics"
@@ -9599,11 +9599,11 @@ typedef enum XrBodyTrackingMessageBD {
 } XrBodyTrackingMessageBD;
 typedef XrFlags64 XrSpaceAccelerationFlagsBD;
 
-// Flag bits for XrSpaceAccelerationFlagsBD
+/* Flag bits for XrSpaceAccelerationFlagsBD */
 static const XrSpaceAccelerationFlagsBD XR_SPACE_ACCELERATION_LINEAR_VALID_BIT_BD = 0x00000001;
 static const XrSpaceAccelerationFlagsBD XR_SPACE_ACCELERATION_ANGULAR_VALID_BIT_BD = 0x00000002;
 
-// XrBodyTrackingPostureDataBD extends XrBodyJointLocationsBD
+/* XrBodyTrackingPostureDataBD extends XrBodyJointLocationsBD */
 typedef struct XrBodyTrackingPostureDataBD {
     XrStructureType             type;
     void* XR_MAY_ALIAS          next;
@@ -9617,7 +9617,7 @@ typedef struct XrBodyJointVelocityBD {
     XrVector3f              angularVelocity;
 } XrBodyJointVelocityBD;
 
-// XrBodyJointVelocitiesBD extends XrBodyJointLocationsBD
+/* XrBodyJointVelocitiesBD extends XrBodyJointLocationsBD */
 typedef struct XrBodyJointVelocitiesBD {
     XrStructureType           type;
     void* XR_MAY_ALIAS        next;
@@ -9631,7 +9631,7 @@ typedef struct XrBodyJointAccelerationBD {
     XrVector3f                    angularAcceleration;
 } XrBodyJointAccelerationBD;
 
-// XrBodyJointAccelerationsBD extends XrBodyJointLocationsBD
+/* XrBodyJointAccelerationsBD extends XrBodyJointLocationsBD */
 typedef struct XrBodyJointAccelerationsBD {
     XrStructureType               type;
     void* XR_MAY_ALIAS            next;
@@ -9661,7 +9661,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetBodyTrackingStateBD(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_BD_spatial_plane is a preprocessor guard. Do not pass it to API calls.
+/* XR_BD_spatial_plane is a preprocessor guard. Do not pass it to API calls. */
 #define XR_BD_spatial_plane 1
 #define XR_BD_spatial_plane_SPEC_VERSION  1
 #define XR_BD_SPATIAL_PLANE_EXTENSION_NAME "XR_BD_spatial_plane"
@@ -9673,21 +9673,21 @@ typedef enum XrPlaneOrientationBD {
     XR_PLANE_ORIENTATION_ARBITRARY_BD = 3,
     XR_PLANE_ORIENTATION_MAX_ENUM_BD = 0x7FFFFFFF
 } XrPlaneOrientationBD;
-// XrSystemSpatialPlanePropertiesBD extends XrSystemProperties
+/* XrSystemSpatialPlanePropertiesBD extends XrSystemProperties */
 typedef struct XrSystemSpatialPlanePropertiesBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
     XrBool32              supportsSpatialPlane;
 } XrSystemSpatialPlanePropertiesBD;
 
-// XrSpatialEntityComponentDataPlaneOrientationBD extends XrSpatialEntityComponentDataBaseHeaderBD
+/* XrSpatialEntityComponentDataPlaneOrientationBD extends XrSpatialEntityComponentDataBaseHeaderBD */
 typedef struct XrSpatialEntityComponentDataPlaneOrientationBD {
     XrStructureType         type;
     void* XR_MAY_ALIAS      next;
     XrPlaneOrientationBD    orientation;
 } XrSpatialEntityComponentDataPlaneOrientationBD;
 
-// XrSenseDataFilterPlaneOrientationBD extends XrSenseDataQueryInfoBD
+/* XrSenseDataFilterPlaneOrientationBD extends XrSenseDataQueryInfoBD */
 typedef struct XrSenseDataFilterPlaneOrientationBD {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -9697,7 +9697,7 @@ typedef struct XrSenseDataFilterPlaneOrientationBD {
 
 
 
-// XR_BD_spatial_light_estimation is a preprocessor guard. Do not pass it to API calls.
+/* XR_BD_spatial_light_estimation is a preprocessor guard. Do not pass it to API calls. */
 #define XR_BD_spatial_light_estimation 1
 #define XR_BD_spatial_light_estimation_SPEC_VERSION 1
 #define XR_BD_SPATIAL_LIGHT_ESTIMATION_EXTENSION_NAME "XR_BD_spatial_light_estimation"
@@ -9728,11 +9728,11 @@ typedef enum XrSphericalHarmonicsKindBD {
 } XrSphericalHarmonicsKindBD;
 typedef XrFlags64 XrLightEstimationCreateFlagsBD;
 
-// Flag bits for XrLightEstimationCreateFlagsBD
+/* Flag bits for XrLightEstimationCreateFlagsBD */
 static const XrLightEstimationCreateFlagsBD XR_LIGHT_ESTIMATION_CREATE_SPHERICAL_HARMONICS_BIT_BD = 0x00000001;
 static const XrLightEstimationCreateFlagsBD XR_LIGHT_ESTIMATION_CREATE_ENVIRONMENT_TEXTURE_BIT_BD = 0x00000002;
 
-// XrSystemLightEstimationPropertiesBD extends XrSystemProperties
+/* XrSystemLightEstimationPropertiesBD extends XrSystemProperties */
 typedef struct XrSystemLightEstimationPropertiesBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -9741,14 +9741,14 @@ typedef struct XrSystemLightEstimationPropertiesBD {
     XrBool32              supportsSphericalHarmonics;
 } XrSystemLightEstimationPropertiesBD;
 
-// XrSenseDataProviderCreateInfoLightEstimationBD extends XrSenseDataProviderCreateInfoBD
+/* XrSenseDataProviderCreateInfoLightEstimationBD extends XrSenseDataProviderCreateInfoBD */
 typedef struct XrSenseDataProviderCreateInfoLightEstimationBD {
     XrStructureType                   type;
     const void* XR_MAY_ALIAS          next;
     XrLightEstimationCreateFlagsBD    createFlags;
 } XrSenseDataProviderCreateInfoLightEstimationBD;
 
-// XrEnvironmentTextureCreateConfigInfoBD extends XrSenseDataProviderCreateInfoBD
+/* XrEnvironmentTextureCreateConfigInfoBD extends XrSenseDataProviderCreateInfoBD */
 typedef struct XrEnvironmentTextureCreateConfigInfoBD {
     XrStructureType                       type;
     const void* XR_MAY_ALIAS              next;
@@ -9757,7 +9757,7 @@ typedef struct XrEnvironmentTextureCreateConfigInfoBD {
     XrEnvironmentTextureTransferTypeBD    transferType;
 } XrEnvironmentTextureCreateConfigInfoBD;
 
-// XrLightEstimationDataEnvironmentTextureRawBD extends XrSpatialEntityComponentDataLightEstimationBD
+/* XrLightEstimationDataEnvironmentTextureRawBD extends XrSpatialEntityComponentDataLightEstimationBD */
 typedef struct XrLightEstimationDataEnvironmentTextureRawBD {
     XrStructureType                      type;
     const void* XR_MAY_ALIAS             next;
@@ -9771,7 +9771,7 @@ typedef struct XrLightEstimationDataEnvironmentTextureRawBD {
     uint8_t*                             backCubemapFaceBuffer;
 } XrLightEstimationDataEnvironmentTextureRawBD;
 
-// XrLightEstimationDataSphericalHarmonicsBD extends XrSpatialEntityComponentDataLightEstimationBD
+/* XrLightEstimationDataSphericalHarmonicsBD extends XrSpatialEntityComponentDataLightEstimationBD */
 typedef struct XrLightEstimationDataSphericalHarmonicsBD {
     XrStructureType               type;
     const void* XR_MAY_ALIAS      next;
@@ -9781,7 +9781,7 @@ typedef struct XrLightEstimationDataSphericalHarmonicsBD {
      float*                       coefficients;
 } XrLightEstimationDataSphericalHarmonicsBD;
 
-// XrSpatialEntityComponentDataLightEstimationBD extends XrSpatialEntityComponentDataBaseHeaderBD
+/* XrSpatialEntityComponentDataLightEstimationBD extends XrSpatialEntityComponentDataBaseHeaderBD */
 typedef struct XrSpatialEntityComponentDataLightEstimationBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -9815,13 +9815,13 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateEnvironmentTextureTransferTypesBD(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_BD_ultra_controller_interaction is a preprocessor guard. Do not pass it to API calls.
+/* XR_BD_ultra_controller_interaction is a preprocessor guard. Do not pass it to API calls. */
 #define XR_BD_ultra_controller_interaction 1
 #define XR_BD_ultra_controller_interaction_SPEC_VERSION 1
 #define XR_BD_ULTRA_CONTROLLER_INTERACTION_EXTENSION_NAME "XR_BD_ultra_controller_interaction"
 
 
-// XR_BD_spatial_audio_rendering is a preprocessor guard. Do not pass it to API calls.
+/* XR_BD_spatial_audio_rendering is a preprocessor guard. Do not pass it to API calls. */
 #define XR_BD_spatial_audio_rendering 1
 XR_DEFINE_HANDLE(XrSpatialAudioRendererBD)
 XR_DEFINE_HANDLE(XrSoundFieldBD)
@@ -9948,7 +9948,7 @@ typedef enum XrSoundObstacleMaterialTypeBD {
 } XrSoundObstacleMaterialTypeBD;
 typedef XrFlags64 XrSoundObstacleFlagsBD;
 
-// Flag bits for XrSoundObstacleFlagsBD
+/* Flag bits for XrSoundObstacleFlagsBD */
 static const XrSoundObstacleFlagsBD XR_SOUND_OBSTACLE_ENABLED_BIT_BD = 0x00000001;
 static const XrSoundObstacleFlagsBD XR_SOUND_OBSTACLE_POSE_BIT_BD = 0x00000002;
 static const XrSoundObstacleFlagsBD XR_SOUND_OBSTACLE_MESH_BIT_BD = 0x00000004;
@@ -9956,7 +9956,7 @@ static const XrSoundObstacleFlagsBD XR_SOUND_OBSTACLE_MATERIALS_BIT_BD = 0x00000
 
 typedef XrFlags64 XrSoundObjectFlagsBD;
 
-// Flag bits for XrSoundObjectFlagsBD
+/* Flag bits for XrSoundObjectFlagsBD */
 static const XrSoundObjectFlagsBD XR_SOUND_OBJECT_ENABLED_BIT_BD = 0x00000001;
 static const XrSoundObjectFlagsBD XR_SOUND_OBJECT_POSE_BIT_BD = 0x00000002;
 static const XrSoundObjectFlagsBD XR_SOUND_OBJECT_DIRECTIVITY_BIT_BD = 0x00000004;
@@ -9969,7 +9969,7 @@ static const XrSoundObjectFlagsBD XR_SOUND_OBJECT_INDIRECT_SOUND_ATTENUATION_BIT
 
 typedef XrFlags64 XrSoundFieldFlagsBD;
 
-// Flag bits for XrSoundFieldFlagsBD
+/* Flag bits for XrSoundFieldFlagsBD */
 static const XrSoundFieldFlagsBD XR_SOUND_FIELD_ENABLED_BIT_BD = 0x00000001;
 static const XrSoundFieldFlagsBD XR_SOUND_FIELD_ORIENTATION_BIT_BD = 0x00000002;
 static const XrSoundFieldFlagsBD XR_SOUND_FIELD_MAIN_VOLUME_BIT_BD = 0x00000004;
@@ -9991,7 +9991,7 @@ typedef struct XrAudioBufferBD {
     float*                          buffer;
 } XrAudioBufferBD;
 
-// XrSoundObjectDirectivityCardioidBD extends XrSoundObjectConfigBD
+/* XrSoundObjectDirectivityCardioidBD extends XrSoundObjectConfigBD */
 typedef struct XrSoundObjectDirectivityCardioidBD {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -9999,7 +9999,7 @@ typedef struct XrSoundObjectDirectivityCardioidBD {
     float                       order;
 } XrSoundObjectDirectivityCardioidBD;
 
-// XrSoundObjectShapeSphereBD extends XrSoundObjectConfigBD
+/* XrSoundObjectShapeSphereBD extends XrSoundObjectConfigBD */
 typedef struct XrSoundObjectShapeSphereBD {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -10052,21 +10052,21 @@ typedef struct XrSoundFieldConfigBD {
     float                       lfeGain;
 } XrSoundFieldConfigBD;
 
-// XrSoundFieldChannelDefinitionSurroundBD extends XrSoundFieldConfigBD
+/* XrSoundFieldChannelDefinitionSurroundBD extends XrSoundFieldConfigBD */
 typedef struct XrSoundFieldChannelDefinitionSurroundBD {
     XrStructureType                      type;
     const void* XR_MAY_ALIAS             next;
     XrSoundFieldChannelMaskSurroundBD    channelMask;
 } XrSoundFieldChannelDefinitionSurroundBD;
 
-// XrSoundFieldChannelDefinitionAmbixBD extends XrSoundFieldConfigBD
+/* XrSoundFieldChannelDefinitionAmbixBD extends XrSoundFieldConfigBD */
 typedef struct XrSoundFieldChannelDefinitionAmbixBD {
     XrStructureType                   type;
     const void* XR_MAY_ALIAS          next;
     XrSoundFieldChannelMaskAmbixBD    channelMask;
 } XrSoundFieldChannelDefinitionAmbixBD;
 
-// XrSoundFieldChannelDefinitionFumaBD extends XrSoundFieldConfigBD
+/* XrSoundFieldChannelDefinitionFumaBD extends XrSoundFieldConfigBD */
 typedef struct XrSoundFieldChannelDefinitionFumaBD {
     XrStructureType                  type;
     const void* XR_MAY_ALIAS         next;
@@ -10217,13 +10217,13 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEndAudioPeriodBD(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_local_floor is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_local_floor is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_local_floor 1
 #define XR_EXT_local_floor_SPEC_VERSION   1
 #define XR_EXT_LOCAL_FLOOR_EXTENSION_NAME "XR_EXT_local_floor"
 
 
-// XR_EXT_hand_tracking_data_source is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_hand_tracking_data_source is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_hand_tracking_data_source 1
 #define XR_EXT_hand_tracking_data_source_SPEC_VERSION 1
 #define XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME "XR_EXT_hand_tracking_data_source"
@@ -10234,7 +10234,7 @@ typedef enum XrHandTrackingDataSourceEXT {
     XR_HAND_TRACKING_DATA_SOURCE_UNOBSTRUCTED_WIDE_MOTION_META = 1000695000,
     XR_HAND_TRACKING_DATA_SOURCE_MAX_ENUM_EXT = 0x7FFFFFFF
 } XrHandTrackingDataSourceEXT;
-// XrHandTrackingDataSourceInfoEXT extends XrHandTrackerCreateInfoEXT
+/* XrHandTrackingDataSourceInfoEXT extends XrHandTrackerCreateInfoEXT */
 typedef struct XrHandTrackingDataSourceInfoEXT {
     XrStructureType                 type;
     const void* XR_MAY_ALIAS        next;
@@ -10242,7 +10242,7 @@ typedef struct XrHandTrackingDataSourceInfoEXT {
     XrHandTrackingDataSourceEXT*    requestedDataSources;
 } XrHandTrackingDataSourceInfoEXT;
 
-// XrHandTrackingDataSourceStateEXT extends XrHandJointLocationsEXT
+/* XrHandTrackingDataSourceStateEXT extends XrHandJointLocationsEXT */
 typedef struct XrHandTrackingDataSourceStateEXT {
     XrStructureType                type;
     void* XR_MAY_ALIAS             next;
@@ -10252,7 +10252,7 @@ typedef struct XrHandTrackingDataSourceStateEXT {
 
 
 
-// XR_EXT_plane_detection is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_plane_detection is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_plane_detection 1
 XR_DEFINE_HANDLE(XrPlaneDetectorEXT)
 #define XR_EXT_plane_detection_SPEC_VERSION 2
@@ -10285,7 +10285,7 @@ typedef enum XrPlaneDetectionStateEXT {
 } XrPlaneDetectionStateEXT;
 typedef XrFlags64 XrPlaneDetectionCapabilityFlagsEXT;
 
-// Flag bits for XrPlaneDetectionCapabilityFlagsEXT
+/* Flag bits for XrPlaneDetectionCapabilityFlagsEXT */
 static const XrPlaneDetectionCapabilityFlagsEXT XR_PLANE_DETECTION_CAPABILITY_PLANE_DETECTION_BIT_EXT = 0x00000001;
 static const XrPlaneDetectionCapabilityFlagsEXT XR_PLANE_DETECTION_CAPABILITY_PLANE_HOLES_BIT_EXT = 0x00000002;
 static const XrPlaneDetectionCapabilityFlagsEXT XR_PLANE_DETECTION_CAPABILITY_SEMANTIC_CEILING_BIT_EXT = 0x00000004;
@@ -10296,10 +10296,10 @@ static const XrPlaneDetectionCapabilityFlagsEXT XR_PLANE_DETECTION_CAPABILITY_OR
 
 typedef XrFlags64 XrPlaneDetectorFlagsEXT;
 
-// Flag bits for XrPlaneDetectorFlagsEXT
+/* Flag bits for XrPlaneDetectorFlagsEXT */
 static const XrPlaneDetectorFlagsEXT XR_PLANE_DETECTOR_ENABLE_CONTOUR_BIT_EXT = 0x00000001;
 
-// XrSystemPlaneDetectionPropertiesEXT extends XrSystemProperties
+/* XrSystemPlaneDetectionPropertiesEXT extends XrSystemProperties */
 typedef struct XrSystemPlaneDetectionPropertiesEXT {
     XrStructureType                       type;
     void* XR_MAY_ALIAS                    next;
@@ -10403,13 +10403,13 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetPlanePolygonBufferEXT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_OPPO_controller_interaction is a preprocessor guard. Do not pass it to API calls.
+/* XR_OPPO_controller_interaction is a preprocessor guard. Do not pass it to API calls. */
 #define XR_OPPO_controller_interaction 1
 #define XR_OPPO_controller_interaction_SPEC_VERSION 1
 #define XR_OPPO_CONTROLLER_INTERACTION_EXTENSION_NAME "XR_OPPO_controller_interaction"
 
 
-// XR_ANDROID_trackables is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_trackables is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_trackables 1
 
 #define XR_NULL_TRACKABLE_ANDROID 0
@@ -10491,7 +10491,7 @@ typedef struct XrAnchorSpaceCreateInfoANDROID {
     XrTrackableANDROID          trackable;
 } XrAnchorSpaceCreateInfoANDROID;
 
-// XrSystemTrackablesPropertiesANDROID extends XrSystemProperties
+/* XrSystemTrackablesPropertiesANDROID extends XrSystemProperties */
 typedef struct XrSystemTrackablesPropertiesANDROID {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -10550,7 +10550,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrCreateAnchorSpaceANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_eye_tracking is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_eye_tracking is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_eye_tracking 1
 XR_DEFINE_HANDLE(XrEyeTrackerANDROID)
 #define XR_EYE_MAX_ANDROID                2
@@ -10577,7 +10577,7 @@ typedef enum XrEyeTrackingModeANDROID {
     XR_EYE_TRACKING_MODE_BOTH_ANDROID = 3,
     XR_EYE_TRACKING_MODE_MAX_ENUM_ANDROID = 0x7FFFFFFF
 } XrEyeTrackingModeANDROID;
-// XrSystemEyeTrackingPropertiesANDROID extends XrSystemProperties
+/* XrSystemEyeTrackingPropertiesANDROID extends XrSystemProperties */
 typedef struct XrSystemEyeTrackingPropertiesANDROID {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -10636,7 +10636,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetCoarseTrackingEyesInfoANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_device_anchor_persistence is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_device_anchor_persistence is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_device_anchor_persistence 1
 XR_DEFINE_HANDLE(XrDeviceAnchorPersistenceANDROID)
 #define XR_ANDROID_device_anchor_persistence_SPEC_VERSION 1
@@ -10665,7 +10665,7 @@ typedef struct XrPersistedAnchorSpaceInfoANDROID {
     XrSpace                     anchor;
 } XrPersistedAnchorSpaceInfoANDROID;
 
-// XrSystemDeviceAnchorPersistencePropertiesANDROID extends XrSystemProperties
+/* XrSystemDeviceAnchorPersistencePropertiesANDROID extends XrSystemProperties */
 typedef struct XrSystemDeviceAnchorPersistencePropertiesANDROID {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -10726,7 +10726,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrUnpersistAnchorANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_face_tracking is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_face_tracking is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_face_tracking 1
 XR_DEFINE_HANDLE(XrFaceTrackerANDROID)
 #define XR_ANDROID_face_tracking_SPEC_VERSION 1
@@ -10844,7 +10844,7 @@ typedef struct XrFaceStateANDROID {
     float*                        regionConfidences;
 } XrFaceStateANDROID;
 
-// XrSystemFaceTrackingPropertiesANDROID extends XrSystemProperties
+/* XrSystemFaceTrackingPropertiesANDROID extends XrSystemProperties */
 typedef struct XrSystemFaceTrackingPropertiesANDROID {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -10878,7 +10878,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetFaceCalibrationStateANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_passthrough_camera_state is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_passthrough_camera_state is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_passthrough_camera_state 1
 #define XR_ANDROID_passthrough_camera_state_SPEC_VERSION 1
 #define XR_ANDROID_PASSTHROUGH_CAMERA_STATE_EXTENSION_NAME "XR_ANDROID_passthrough_camera_state"
@@ -10890,7 +10890,7 @@ typedef enum XrPassthroughCameraStateANDROID {
     XR_PASSTHROUGH_CAMERA_STATE_ERROR_ANDROID = 3,
     XR_PASSTHROUGH_CAMERA_STATE_MAX_ENUM_ANDROID = 0x7FFFFFFF
 } XrPassthroughCameraStateANDROID;
-// XrSystemPassthroughCameraStatePropertiesANDROID extends XrSystemProperties
+/* XrSystemPassthroughCameraStatePropertiesANDROID extends XrSystemProperties */
 typedef struct XrSystemPassthroughCameraStatePropertiesANDROID {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -10914,7 +10914,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetPassthroughCameraStateANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_recommended_resolution is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_recommended_resolution is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_recommended_resolution 1
 #define XR_ANDROID_recommended_resolution_SPEC_VERSION 1
 #define XR_ANDROID_RECOMMENDED_RESOLUTION_EXTENSION_NAME "XR_ANDROID_recommended_resolution"
@@ -10925,7 +10925,7 @@ typedef struct XrEventDataRecommendedResolutionChangedANDROID {
 
 
 
-// XR_ANDROID_composition_layer_passthrough_mesh is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_composition_layer_passthrough_mesh is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_composition_layer_passthrough_mesh 1
 XR_DEFINE_HANDLE(XrPassthroughLayerANDROID)
 #define XR_ANDROID_composition_layer_passthrough_mesh_SPEC_VERSION 1
@@ -10944,7 +10944,7 @@ typedef struct XrPassthroughLayerCreateInfoANDROID {
     uint32_t                    indexCapacity;
 } XrPassthroughLayerCreateInfoANDROID;
 
-// XrPassthroughLayerMeshANDROID extends XrPassthroughLayerCreateInfoANDROID
+/* XrPassthroughLayerMeshANDROID extends XrPassthroughLayerCreateInfoANDROID */
 typedef struct XrPassthroughLayerMeshANDROID {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -10966,7 +10966,7 @@ typedef struct XrCompositionLayerPassthroughANDROID {
     XrPassthroughLayerANDROID    layer;
 } XrCompositionLayerPassthroughANDROID;
 
-// XrSystemPassthroughLayerPropertiesANDROID extends XrSystemProperties
+/* XrSystemPassthroughLayerPropertiesANDROID extends XrSystemProperties */
 typedef struct XrSystemPassthroughLayerPropertiesANDROID {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -10996,7 +10996,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrSetPassthroughLayerMeshANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_raycast is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_raycast is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_raycast 1
 #define XR_ANDROID_raycast_SPEC_VERSION   1
 #define XR_ANDROID_RAYCAST_EXTENSION_NAME "XR_ANDROID_raycast"
@@ -11046,7 +11046,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrRaycastANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_performance_metrics is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_performance_metrics is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_performance_metrics 1
 #define XR_ANDROID_performance_metrics_SPEC_VERSION 1
 #define XR_ANDROID_PERFORMANCE_METRICS_EXTENSION_NAME "XR_ANDROID_performance_metrics"
@@ -11061,7 +11061,7 @@ typedef enum XrPerformanceMetricsCounterUnitANDROID {
 } XrPerformanceMetricsCounterUnitANDROID;
 typedef XrFlags64 XrPerformanceMetricsCounterFlagsANDROID;
 
-// Flag bits for XrPerformanceMetricsCounterFlagsANDROID
+/* Flag bits for XrPerformanceMetricsCounterFlagsANDROID */
 static const XrPerformanceMetricsCounterFlagsANDROID XR_PERFORMANCE_METRICS_COUNTER_ANY_VALUE_VALID_BIT_ANDROID = 0x00000001;
 static const XrPerformanceMetricsCounterFlagsANDROID XR_PERFORMANCE_METRICS_COUNTER_UINT_VALUE_VALID_BIT_ANDROID = 0x00000002;
 static const XrPerformanceMetricsCounterFlagsANDROID XR_PERFORMANCE_METRICS_COUNTER_FLOAT_VALUE_VALID_BIT_ANDROID = 0x00000004;
@@ -11110,7 +11110,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrQueryPerformanceMetricsCounterANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_trackables_object is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_trackables_object is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_trackables_object 1
 #define XR_ANDROID_trackables_object_SPEC_VERSION 2
 #define XR_ANDROID_TRACKABLES_OBJECT_EXTENSION_NAME "XR_ANDROID_trackables_object"
@@ -11132,7 +11132,7 @@ typedef struct XrTrackableObjectANDROID {
     XrTime                    lastUpdatedTime;
 } XrTrackableObjectANDROID;
 
-// XrTrackableObjectConfigurationANDROID extends XrTrackableTrackerCreateInfoANDROID
+/* XrTrackableObjectConfigurationANDROID extends XrTrackableTrackerCreateInfoANDROID */
 typedef struct XrTrackableObjectConfigurationANDROID {
     XrStructureType                type;
     void* XR_MAY_ALIAS             next;
@@ -11152,13 +11152,13 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetTrackableObjectANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_unbounded_reference_space is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_unbounded_reference_space is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_unbounded_reference_space 1
 #define XR_ANDROID_unbounded_reference_space_SPEC_VERSION 1
 #define XR_ANDROID_UNBOUNDED_REFERENCE_SPACE_EXTENSION_NAME "XR_ANDROID_unbounded_reference_space"
 
 
-// XR_EXT_future is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_future is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_future 1
 #define XR_EXT_future_SPEC_VERSION        2
 #define XR_EXT_FUTURE_EXTENSION_NAME      "XR_EXT_future"
@@ -11210,7 +11210,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrCancelFutureEXT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_user_presence is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_user_presence is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_user_presence 1
 #define XR_EXT_user_presence_SPEC_VERSION 1
 #define XR_EXT_USER_PRESENCE_EXTENSION_NAME "XR_EXT_user_presence"
@@ -11221,7 +11221,7 @@ typedef struct XrEventDataUserPresenceChangedEXT {
     XrBool32                    isUserPresent;
 } XrEventDataUserPresenceChangedEXT;
 
-// XrSystemUserPresencePropertiesEXT extends XrSystemProperties
+/* XrSystemUserPresencePropertiesEXT extends XrSystemProperties */
 typedef struct XrSystemUserPresencePropertiesEXT {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -11230,7 +11230,7 @@ typedef struct XrSystemUserPresencePropertiesEXT {
 
 
 
-// XR_ML_user_calibration is a preprocessor guard. Do not pass it to API calls.
+/* XR_ML_user_calibration is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ML_user_calibration 1
 #define XR_ML_user_calibration_SPEC_VERSION 1
 #define XR_ML_USER_CALIBRATION_EXTENSION_NAME "XR_ML_user_calibration"
@@ -11280,7 +11280,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEnableUserCalibrationEventsML(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ML_system_notifications is a preprocessor guard. Do not pass it to API calls.
+/* XR_ML_system_notifications is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ML_system_notifications 1
 #define XR_ML_system_notifications_SPEC_VERSION 1
 #define XR_ML_SYSTEM_NOTIFICATIONS_EXTENSION_NAME "XR_ML_system_notifications"
@@ -11301,7 +11301,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrSetSystemNotificationsML(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ML_world_mesh_detection is a preprocessor guard. Do not pass it to API calls.
+/* XR_ML_world_mesh_detection is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ML_world_mesh_detection 1
 XR_DEFINE_HANDLE(XrWorldMeshDetectorML)
 #define XR_ML_world_mesh_detection_SPEC_VERSION 1
@@ -11331,7 +11331,7 @@ typedef enum XrWorldMeshBlockResultML {
 } XrWorldMeshBlockResultML;
 typedef XrFlags64 XrWorldMeshDetectorFlagsML;
 
-// Flag bits for XrWorldMeshDetectorFlagsML
+/* Flag bits for XrWorldMeshDetectorFlagsML */
 static const XrWorldMeshDetectorFlagsML XR_WORLD_MESH_DETECTOR_POINT_CLOUD_BIT_ML = 0x00000001;
 static const XrWorldMeshDetectorFlagsML XR_WORLD_MESH_DETECTOR_COMPUTE_NORMALS_BIT_ML = 0x00000002;
 static const XrWorldMeshDetectorFlagsML XR_WORLD_MESH_DETECTOR_COMPUTE_CONFIDENCE_BIT_ML = 0x00000004;
@@ -11500,7 +11500,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrRequestWorldMeshCompleteML(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ML_facial_expression is a preprocessor guard. Do not pass it to API calls.
+/* XR_ML_facial_expression is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ML_facial_expression 1
 XR_DEFINE_HANDLE(XrFacialExpressionClientML)
 #define XR_ML_facial_expression_SPEC_VERSION 1
@@ -11557,11 +11557,11 @@ typedef enum XrFacialBlendShapeML {
 } XrFacialBlendShapeML;
 typedef XrFlags64 XrFacialExpressionBlendShapePropertiesFlagsML;
 
-// Flag bits for XrFacialExpressionBlendShapePropertiesFlagsML
+/* Flag bits for XrFacialExpressionBlendShapePropertiesFlagsML */
 static const XrFacialExpressionBlendShapePropertiesFlagsML XR_FACIAL_EXPRESSION_BLEND_SHAPE_PROPERTIES_VALID_BIT_ML = 0x00000001;
 static const XrFacialExpressionBlendShapePropertiesFlagsML XR_FACIAL_EXPRESSION_BLEND_SHAPE_PROPERTIES_TRACKED_BIT_ML = 0x00000002;
 
-// XrSystemFacialExpressionPropertiesML extends XrSystemProperties
+/* XrSystemFacialExpressionPropertiesML extends XrSystemProperties */
 typedef struct XrSystemFacialExpressionPropertiesML {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -11612,19 +11612,19 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetFacialExpressionBlendShapePropertiesML(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ML_view_configuration_depth_range_change is a preprocessor guard. Do not pass it to API calls.
+/* XR_ML_view_configuration_depth_range_change is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ML_view_configuration_depth_range_change 1
 #define XR_ML_view_configuration_depth_range_change_SPEC_VERSION 1
 #define XR_ML_VIEW_CONFIGURATION_DEPTH_RANGE_CHANGE_EXTENSION_NAME "XR_ML_view_configuration_depth_range_change"
 
 
-// XR_YVR_controller_interaction is a preprocessor guard. Do not pass it to API calls.
+/* XR_YVR_controller_interaction is a preprocessor guard. Do not pass it to API calls. */
 #define XR_YVR_controller_interaction 1
 #define XR_YVR_controller_interaction_SPEC_VERSION 1
 #define XR_YVR_CONTROLLER_INTERACTION_EXTENSION_NAME "XR_YVR_controller_interaction"
 
 
-// XR_META_boundary_visibility is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_boundary_visibility is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_boundary_visibility 1
 #define XR_META_boundary_visibility_SPEC_VERSION 1
 #define XR_META_BOUNDARY_VISIBILITY_EXTENSION_NAME "XR_META_boundary_visibility"
@@ -11634,7 +11634,7 @@ typedef enum XrBoundaryVisibilityMETA {
     XR_BOUNDARY_VISIBILITY_SUPPRESSED_META = 2,
     XR_BOUNDARY_VISIBILITY_MAX_ENUM_META = 0x7FFFFFFF
 } XrBoundaryVisibilityMETA;
-// XrSystemBoundaryVisibilityPropertiesMETA extends XrSystemProperties
+/* XrSystemBoundaryVisibilityPropertiesMETA extends XrSystemProperties */
 typedef struct XrSystemBoundaryVisibilityPropertiesMETA {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -11658,11 +11658,11 @@ XRAPI_ATTR XrResult XRAPI_CALL xrRequestBoundaryVisibilityMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_simultaneous_hands_and_controllers is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_simultaneous_hands_and_controllers is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_simultaneous_hands_and_controllers 1
 #define XR_META_simultaneous_hands_and_controllers_SPEC_VERSION 1
 #define XR_META_SIMULTANEOUS_HANDS_AND_CONTROLLERS_EXTENSION_NAME "XR_META_simultaneous_hands_and_controllers"
-// XrSystemSimultaneousHandsAndControllersPropertiesMETA extends XrSystemProperties
+/* XrSystemSimultaneousHandsAndControllersPropertiesMETA extends XrSystemProperties */
 typedef struct XrSystemSimultaneousHandsAndControllersPropertiesMETA {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -11695,7 +11695,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrPauseSimultaneousHandsAndControllersTrackingMET
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_face_tracking_visemes is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_face_tracking_visemes is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_face_tracking_visemes 1
 #define XR_FACE_TRACKING_VISEME_COUNT_META 15
 #define XR_META_face_tracking_visemes_SPEC_VERSION 1
@@ -11719,7 +11719,7 @@ typedef enum XrFaceTrackingVisemeMETA {
     XR_FACE_TRACKING_VISEME_OU_META = 14,
     XR_FACE_TRACKING_VISEME_MAX_ENUM_META = 0x7FFFFFFF
 } XrFaceTrackingVisemeMETA;
-// XrFaceTrackingVisemesMETA extends XrFaceExpressionWeights2FB
+/* XrFaceTrackingVisemesMETA extends XrFaceExpressionWeights2FB */
 typedef struct XrFaceTrackingVisemesMETA {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -11727,7 +11727,7 @@ typedef struct XrFaceTrackingVisemesMETA {
     float                       visemes[XR_FACE_TRACKING_VISEME_COUNT_META];
 } XrFaceTrackingVisemesMETA;
 
-// XrSystemFaceTrackingVisemesPropertiesMETA extends XrSystemProperties
+/* XrSystemFaceTrackingVisemesPropertiesMETA extends XrSystemProperties */
 typedef struct XrSystemFaceTrackingVisemesPropertiesMETA {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -11736,7 +11736,7 @@ typedef struct XrSystemFaceTrackingVisemesPropertiesMETA {
 
 
 
-// XR_META_spatial_entity_semantic_label is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_spatial_entity_semantic_label is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_spatial_entity_semantic_label 1
 #define XR_META_spatial_entity_semantic_label_SPEC_VERSION 1
 #define XR_META_SPATIAL_ENTITY_SEMANTIC_LABEL_EXTENSION_NAME "XR_META_spatial_entity_semantic_label"
@@ -11754,7 +11754,7 @@ typedef enum XrSemanticLabelMETA {
 } XrSemanticLabelMETA;
 
 
-// XR_META_spatial_entity_room_mesh is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_spatial_entity_room_mesh is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_spatial_entity_room_mesh 1
 #define XR_META_spatial_entity_room_mesh_SPEC_VERSION 1
 #define XR_META_SPATIAL_ENTITY_ROOM_MESH_EXTENSION_NAME "XR_META_spatial_entity_room_mesh"
@@ -11808,13 +11808,13 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetSpaceRoomMeshFaceIndicesMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_composition_layer_inverted_alpha is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_composition_layer_inverted_alpha is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_composition_layer_inverted_alpha 1
 #define XR_EXT_composition_layer_inverted_alpha_SPEC_VERSION 1
 #define XR_EXT_COMPOSITION_LAYER_INVERTED_ALPHA_EXTENSION_NAME "XR_EXT_composition_layer_inverted_alpha"
 
 
-// XR_META_colocation_discovery is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_colocation_discovery is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_colocation_discovery 1
 #define XR_MAX_COLOCATION_DISCOVERY_BUFFER_SIZE_META 1024
 #define XR_META_colocation_discovery_SPEC_VERSION 1
@@ -11893,7 +11893,7 @@ typedef struct XrEventDataStopColocationDiscoveryCompleteMETA {
     XrResult                    result;
 } XrEventDataStopColocationDiscoveryCompleteMETA;
 
-// XrSystemColocationDiscoveryPropertiesMETA extends XrSystemProperties
+/* XrSystemColocationDiscoveryPropertiesMETA extends XrSystemProperties */
 typedef struct XrSystemColocationDiscoveryPropertiesMETA {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -11930,11 +11930,11 @@ XRAPI_ATTR XrResult XRAPI_CALL xrStopColocationAdvertisementMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_spatial_entity_group_sharing is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_spatial_entity_group_sharing is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_spatial_entity_group_sharing 1
 #define XR_META_spatial_entity_group_sharing_SPEC_VERSION 1
 #define XR_META_SPATIAL_ENTITY_GROUP_SHARING_EXTENSION_NAME "XR_META_spatial_entity_group_sharing"
-// XrSystemSpatialEntityGroupSharingPropertiesMETA extends XrSystemProperties
+/* XrSystemSpatialEntityGroupSharingPropertiesMETA extends XrSystemProperties */
 typedef struct XrSystemSpatialEntityGroupSharingPropertiesMETA {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -11948,7 +11948,7 @@ typedef struct XrShareSpacesRecipientGroupsMETA {
     XrUuid*                     groups;
 } XrShareSpacesRecipientGroupsMETA;
 
-// XrSpaceGroupUuidFilterInfoMETA extends XrSpaceQueryInfoBaseHeaderFB
+/* XrSpaceGroupUuidFilterInfoMETA extends XrSpaceQueryInfoBaseHeaderFB */
 typedef struct XrSpaceGroupUuidFilterInfoMETA {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -11957,7 +11957,7 @@ typedef struct XrSpaceGroupUuidFilterInfoMETA {
 
 
 
-// XR_META_environment_raycast is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_environment_raycast is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_environment_raycast 1
 XR_DEFINE_HANDLE(XrEnvironmentRaycasterMETA)
 #define XR_META_environment_raycast_SPEC_VERSION 1
@@ -11972,7 +11972,7 @@ typedef enum XrEnvironmentRaycastHitStatusMETA {
     XR_ENVIRONMENT_RAYCAST_HIT_STATUS_HIT_INVALID_ORIENTATION_META = 6,
     XR_ENVIRONMENT_RAYCAST_HIT_STATUS_MAX_ENUM_META = 0x7FFFFFFF
 } XrEnvironmentRaycastHitStatusMETA;
-// XrSystemEnvironmentRaycastPropertiesMETA extends XrSystemProperties
+/* XrSystemEnvironmentRaycastPropertiesMETA extends XrSystemProperties */
 typedef struct XrSystemEnvironmentRaycastPropertiesMETA {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -12048,7 +12048,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrPerformEnvironmentRaycastMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_tile_properties_hint is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_tile_properties_hint is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_tile_properties_hint 1
 #define XR_META_tile_properties_hint_SPEC_VERSION 1
 #define XR_META_TILE_PROPERTIES_HINT_EXTENSION_NAME "XR_META_tile_properties_hint"
@@ -12084,17 +12084,17 @@ XRAPI_ATTR XrResult XRAPI_CALL xrSetTilePropertiesHintMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_hand_tracking_unextrapolated_poses is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_hand_tracking_unextrapolated_poses is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_hand_tracking_unextrapolated_poses 1
 #define XR_META_hand_tracking_unextrapolated_poses_SPEC_VERSION 1
 #define XR_META_HAND_TRACKING_UNEXTRAPOLATED_POSES_EXTENSION_NAME "XR_META_hand_tracking_unextrapolated_poses"
-// XrHandTrackingUnextrapolatedPosesRequestMETA extends XrHandJointsLocateInfoEXT
+/* XrHandTrackingUnextrapolatedPosesRequestMETA extends XrHandJointsLocateInfoEXT */
 typedef struct XrHandTrackingUnextrapolatedPosesRequestMETA {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
 } XrHandTrackingUnextrapolatedPosesRequestMETA;
 
-// XrHandTrackingUnextrapolatedPosesMETA extends XrHandJointLocationsEXT
+/* XrHandTrackingUnextrapolatedPosesMETA extends XrHandJointLocationsEXT */
 typedef struct XrHandTrackingUnextrapolatedPosesMETA {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -12103,7 +12103,7 @@ typedef struct XrHandTrackingUnextrapolatedPosesMETA {
 
 
 
-// XR_META_hand_tracking_frequency_hint is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_hand_tracking_frequency_hint is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_hand_tracking_frequency_hint 1
 #define XR_META_hand_tracking_frequency_hint_SPEC_VERSION 1
 #define XR_META_HAND_TRACKING_FREQUENCY_HINT_EXTENSION_NAME "XR_META_hand_tracking_frequency_hint"
@@ -12124,13 +12124,13 @@ XRAPI_ATTR XrResult XRAPI_CALL xrSetHandTrackingFrequencyHintMETA(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_META_hand_tracking_wide_motion_mode2 is a preprocessor guard. Do not pass it to API calls.
+/* XR_META_hand_tracking_wide_motion_mode2 is a preprocessor guard. Do not pass it to API calls. */
 #define XR_META_hand_tracking_wide_motion_mode2 1
 #define XR_META_hand_tracking_wide_motion_mode2_SPEC_VERSION 1
 #define XR_META_HAND_TRACKING_WIDE_MOTION_MODE2_EXTENSION_NAME "XR_META_hand_tracking_wide_motion_mode2"
 
 
-// XR_ANDROID_light_estimation is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_light_estimation is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_light_estimation 1
 XR_DEFINE_HANDLE(XrLightEstimatorANDROID)
 #define XR_ANDROID_light_estimation_SPEC_VERSION 1
@@ -12147,7 +12147,7 @@ typedef enum XrSphericalHarmonicsKindANDROID {
     XR_SPHERICAL_HARMONICS_KIND_AMBIENT_ANDROID = 1,
     XR_SPHERICAL_HARMONICS_KIND_MAX_ENUM_ANDROID = 0x7FFFFFFF
 } XrSphericalHarmonicsKindANDROID;
-// XrSystemLightEstimationPropertiesANDROID extends XrSystemProperties
+/* XrSystemLightEstimationPropertiesANDROID extends XrSystemProperties */
 typedef struct XrSystemLightEstimationPropertiesANDROID {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -12173,7 +12173,7 @@ typedef struct XrLightEstimateANDROID {
     XrTime                         lastUpdatedTime;
 } XrLightEstimateANDROID;
 
-// XrDirectionalLightANDROID extends XrLightEstimateANDROID
+/* XrDirectionalLightANDROID extends XrLightEstimateANDROID */
 typedef struct XrDirectionalLightANDROID {
     XrStructureType                type;
     void* XR_MAY_ALIAS             next;
@@ -12182,7 +12182,7 @@ typedef struct XrDirectionalLightANDROID {
     XrVector3f                     direction;
 } XrDirectionalLightANDROID;
 
-// XrAmbientLightANDROID extends XrLightEstimateANDROID
+/* XrAmbientLightANDROID extends XrLightEstimateANDROID */
 typedef struct XrAmbientLightANDROID {
     XrStructureType                type;
     void* XR_MAY_ALIAS             next;
@@ -12191,7 +12191,7 @@ typedef struct XrAmbientLightANDROID {
     XrVector3f                     colorCorrection;
 } XrAmbientLightANDROID;
 
-// XrSphericalHarmonicsANDROID extends XrLightEstimateANDROID
+/* XrSphericalHarmonicsANDROID extends XrLightEstimateANDROID */
 typedef struct XrSphericalHarmonicsANDROID {
     XrStructureType                    type;
     void* XR_MAY_ALIAS                 next;
@@ -12222,13 +12222,13 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetLightEstimateANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_mouse_interaction is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_mouse_interaction is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_mouse_interaction 1
 #define XR_ANDROID_mouse_interaction_SPEC_VERSION 1
 #define XR_ANDROID_MOUSE_INTERACTION_EXTENSION_NAME "XR_ANDROID_mouse_interaction"
 
 
-// XR_ANDROID_trackables_marker is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_trackables_marker is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_trackables_marker 1
 #define XR_ANDROID_trackables_marker_SPEC_VERSION 1
 #define XR_ANDROID_TRACKABLES_MARKER_EXTENSION_NAME "XR_ANDROID_trackables_marker"
@@ -12262,7 +12262,7 @@ typedef enum XrTrackableMarkerDictionaryANDROID {
     XR_TRACKABLE_MARKER_DICTIONARY_APRILTAG_36H11_ANDROID = 19,
     XR_TRACKABLE_MARKER_DICTIONARY_MAX_ENUM_ANDROID = 0x7FFFFFFF
 } XrTrackableMarkerDictionaryANDROID;
-// XrSystemMarkerTrackingPropertiesANDROID extends XrSystemProperties
+/* XrSystemMarkerTrackingPropertiesANDROID extends XrSystemProperties */
 typedef struct XrSystemMarkerTrackingPropertiesANDROID {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -12282,7 +12282,7 @@ typedef struct XrTrackableMarkerDatabaseANDROID {
     const XrTrackableMarkerDatabaseEntryANDROID*    entries;
 } XrTrackableMarkerDatabaseANDROID;
 
-// XrTrackableMarkerConfigurationANDROID extends XrTrackableTrackerCreateInfoANDROID
+/* XrTrackableMarkerConfigurationANDROID extends XrTrackableTrackerCreateInfoANDROID */
 typedef struct XrTrackableMarkerConfigurationANDROID {
     XrStructureType                            type;
     void* XR_MAY_ALIAS                         next;
@@ -12314,7 +12314,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetTrackableMarkerANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_trackables_qr_code is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_trackables_qr_code is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_trackables_qr_code 1
 #define XR_ANDROID_trackables_qr_code_SPEC_VERSION 1
 #define XR_ANDROID_TRACKABLES_QR_CODE_EXTENSION_NAME "XR_ANDROID_trackables_qr_code"
@@ -12324,7 +12324,7 @@ typedef enum XrQrCodeTrackingModeANDROID {
     XR_QR_CODE_TRACKING_MODE_STATIC_ANDROID = 1,
     XR_QR_CODE_TRACKING_MODE_MAX_ENUM_ANDROID = 0x7FFFFFFF
 } XrQrCodeTrackingModeANDROID;
-// XrSystemQrCodeTrackingPropertiesANDROID extends XrSystemProperties
+/* XrSystemQrCodeTrackingPropertiesANDROID extends XrSystemProperties */
 typedef struct XrSystemQrCodeTrackingPropertiesANDROID {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -12333,7 +12333,7 @@ typedef struct XrSystemQrCodeTrackingPropertiesANDROID {
     uint16_t              maxQrCodeCount;
 } XrSystemQrCodeTrackingPropertiesANDROID;
 
-// XrTrackableQrCodeConfigurationANDROID extends XrTrackableTrackerCreateInfoANDROID
+/* XrTrackableQrCodeConfigurationANDROID extends XrTrackableTrackerCreateInfoANDROID */
 typedef struct XrTrackableQrCodeConfigurationANDROID {
     XrStructureType                type;
     void* XR_MAY_ALIAS             next;
@@ -12365,7 +12365,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetTrackableQrCodeANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_trackables_image is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_trackables_image is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_trackables_image 1
 XR_DEFINE_HANDLE(XrTrackableImageDatabaseANDROID)
 #define XR_ANDROID_trackables_image_SPEC_VERSION 1
@@ -12381,7 +12381,7 @@ typedef enum XrTrackableImageFormatANDROID {
     XR_TRACKABLE_IMAGE_FORMAT_R8G8B8A8_ANDROID = 1,
     XR_TRACKABLE_IMAGE_FORMAT_MAX_ENUM_ANDROID = 0x7FFFFFFF
 } XrTrackableImageFormatANDROID;
-// XrSystemImageTrackingPropertiesANDROID extends XrSystemProperties
+/* XrSystemImageTrackingPropertiesANDROID extends XrSystemProperties */
 typedef struct XrSystemImageTrackingPropertiesANDROID {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -12479,7 +12479,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetTrackableImageANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_scene_meshing is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_scene_meshing is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_scene_meshing 1
 XR_DEFINE_HANDLE(XrSceneMeshingTrackerANDROID)
 XR_DEFINE_HANDLE(XrSceneMeshSnapshotANDROID)
@@ -12508,7 +12508,7 @@ typedef enum XrSceneMeshSemanticLabelANDROID {
     XR_SCENE_MESH_SEMANTIC_LABEL_TABLE_ANDROID = 4,
     XR_SCENE_MESH_SEMANTIC_LABEL_MAX_ENUM_ANDROID = 0x7FFFFFFF
 } XrSceneMeshSemanticLabelANDROID;
-// XrSystemSceneMeshingPropertiesANDROID extends XrSystemProperties
+/* XrSystemSceneMeshingPropertiesANDROID extends XrSystemProperties */
 typedef struct XrSystemSceneMeshingPropertiesANDROID {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -12607,7 +12607,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetSubmeshDataANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_spatial_entity is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_spatial_entity is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_spatial_entity 1
 
 #define XR_NULL_SPATIAL_ENTITY_ID_EXT 0
@@ -12771,7 +12771,7 @@ typedef struct XrSpatialBounded2DDataEXT {
     XrExtent2Df    extents;
 } XrSpatialBounded2DDataEXT;
 
-// XrSpatialComponentBounded2DListEXT extends XrSpatialComponentDataQueryResultEXT
+/* XrSpatialComponentBounded2DListEXT extends XrSpatialComponentDataQueryResultEXT */
 typedef struct XrSpatialComponentBounded2DListEXT {
     XrStructureType               type;
     void* XR_MAY_ALIAS            next;
@@ -12779,7 +12779,7 @@ typedef struct XrSpatialComponentBounded2DListEXT {
     XrSpatialBounded2DDataEXT*    bounds;
 } XrSpatialComponentBounded2DListEXT;
 
-// XrSpatialComponentBounded3DListEXT extends XrSpatialComponentDataQueryResultEXT
+/* XrSpatialComponentBounded3DListEXT extends XrSpatialComponentDataQueryResultEXT */
 typedef struct XrSpatialComponentBounded3DListEXT {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -12787,7 +12787,7 @@ typedef struct XrSpatialComponentBounded3DListEXT {
     XrBoxf*               bounds;
 } XrSpatialComponentBounded3DListEXT;
 
-// XrSpatialComponentParentListEXT extends XrSpatialComponentDataQueryResultEXT
+/* XrSpatialComponentParentListEXT extends XrSpatialComponentDataQueryResultEXT */
 typedef struct XrSpatialComponentParentListEXT {
     XrStructureType          type;
     void* XR_MAY_ALIAS       next;
@@ -12801,7 +12801,7 @@ typedef struct XrSpatialMeshDataEXT {
     XrSpatialBufferEXT    indexBuffer;
 } XrSpatialMeshDataEXT;
 
-// XrSpatialComponentMesh3DListEXT extends XrSpatialComponentDataQueryResultEXT
+/* XrSpatialComponentMesh3DListEXT extends XrSpatialComponentDataQueryResultEXT */
 typedef struct XrSpatialComponentMesh3DListEXT {
     XrStructureType          type;
     void* XR_MAY_ALIAS       next;
@@ -12832,7 +12832,7 @@ typedef struct XrEventDataSpatialDiscoveryRecommendedEXT {
     XrSpatialContextEXT         spatialContext;
 } XrEventDataSpatialDiscoveryRecommendedEXT;
 
-// XrSpatialFilterTrackingStateEXT extends XrSpatialDiscoverySnapshotCreateInfoEXT,XrSpatialComponentDataQueryConditionEXT
+/* XrSpatialFilterTrackingStateEXT extends XrSpatialDiscoverySnapshotCreateInfoEXT,XrSpatialComponentDataQueryConditionEXT */
 typedef struct XrSpatialFilterTrackingStateEXT {
     XrStructureType                    type;
     const void* XR_MAY_ALIAS           next;
@@ -12979,7 +12979,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetSpatialBufferVector3fEXT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_spatial_plane_tracking is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_spatial_plane_tracking is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_spatial_plane_tracking 1
 #define XR_EXT_spatial_plane_tracking_SPEC_VERSION 1
 #define XR_EXT_SPATIAL_PLANE_TRACKING_EXTENSION_NAME "XR_EXT_spatial_plane_tracking"
@@ -13008,7 +13008,7 @@ typedef struct XrSpatialCapabilityConfigurationPlaneTrackingEXT {
     const XrSpatialComponentTypeEXT*    enabledComponents;
 } XrSpatialCapabilityConfigurationPlaneTrackingEXT;
 
-// XrSpatialComponentPlaneAlignmentListEXT extends XrSpatialComponentDataQueryResultEXT
+/* XrSpatialComponentPlaneAlignmentListEXT extends XrSpatialComponentDataQueryResultEXT */
 typedef struct XrSpatialComponentPlaneAlignmentListEXT {
     XrStructureType                type;
     void* XR_MAY_ALIAS             next;
@@ -13016,7 +13016,7 @@ typedef struct XrSpatialComponentPlaneAlignmentListEXT {
     XrSpatialPlaneAlignmentEXT*    planeAlignments;
 } XrSpatialComponentPlaneAlignmentListEXT;
 
-// XrSpatialComponentMesh2DListEXT extends XrSpatialComponentDataQueryResultEXT
+/* XrSpatialComponentMesh2DListEXT extends XrSpatialComponentDataQueryResultEXT */
 typedef struct XrSpatialComponentMesh2DListEXT {
     XrStructureType          type;
     void* XR_MAY_ALIAS       next;
@@ -13029,7 +13029,7 @@ typedef struct XrSpatialPolygon2DDataEXT {
     XrSpatialBufferEXT    vertexBuffer;
 } XrSpatialPolygon2DDataEXT;
 
-// XrSpatialComponentPolygon2DListEXT extends XrSpatialComponentDataQueryResultEXT
+/* XrSpatialComponentPolygon2DListEXT extends XrSpatialComponentDataQueryResultEXT */
 typedef struct XrSpatialComponentPolygon2DListEXT {
     XrStructureType               type;
     void* XR_MAY_ALIAS            next;
@@ -13037,7 +13037,7 @@ typedef struct XrSpatialComponentPolygon2DListEXT {
     XrSpatialPolygon2DDataEXT*    polygons;
 } XrSpatialComponentPolygon2DListEXT;
 
-// XrSpatialComponentPlaneSemanticLabelListEXT extends XrSpatialComponentDataQueryResultEXT
+/* XrSpatialComponentPlaneSemanticLabelListEXT extends XrSpatialComponentDataQueryResultEXT */
 typedef struct XrSpatialComponentPlaneSemanticLabelListEXT {
     XrStructureType                    type;
     void* XR_MAY_ALIAS                 next;
@@ -13047,7 +13047,7 @@ typedef struct XrSpatialComponentPlaneSemanticLabelListEXT {
 
 
 
-// XR_EXT_stationary_reference_space is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_stationary_reference_space is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_stationary_reference_space 1
 #define XR_EXT_stationary_reference_space_SPEC_VERSION 1
 #define XR_EXT_STATIONARY_REFERENCE_SPACE_EXTENSION_NAME "XR_EXT_stationary_reference_space"
@@ -13074,7 +13074,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetStationaryReferenceSpaceGenerationIdEXT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_spatial_marker_tracking is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_spatial_marker_tracking is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_spatial_marker_tracking 1
 #define XR_EXT_spatial_marker_tracking_SPEC_VERSION 1
 #define XR_EXT_SPATIAL_MARKER_TRACKING_EXTENSION_NAME "XR_EXT_spatial_marker_tracking"
@@ -13140,14 +13140,14 @@ typedef struct XrSpatialCapabilityConfigurationAprilTagEXT {
     XrSpatialMarkerAprilTagDictEXT      aprilDict;
 } XrSpatialCapabilityConfigurationAprilTagEXT;
 
-// XrSpatialMarkerSizeEXT extends XrSpatialCapabilityConfigurationArucoMarkerEXT,XrSpatialCapabilityConfigurationAprilTagEXT,XrSpatialCapabilityConfigurationQrCodeEXT,XrSpatialCapabilityConfigurationMicroQrCodeEXT
+/* XrSpatialMarkerSizeEXT extends XrSpatialCapabilityConfigurationArucoMarkerEXT,XrSpatialCapabilityConfigurationAprilTagEXT,XrSpatialCapabilityConfigurationQrCodeEXT,XrSpatialCapabilityConfigurationMicroQrCodeEXT */
 typedef struct XrSpatialMarkerSizeEXT {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
     float                       markerSideLength;
 } XrSpatialMarkerSizeEXT;
 
-// XrSpatialMarkerStaticOptimizationEXT extends XrSpatialCapabilityConfigurationArucoMarkerEXT,XrSpatialCapabilityConfigurationAprilTagEXT,XrSpatialCapabilityConfigurationQrCodeEXT,XrSpatialCapabilityConfigurationMicroQrCodeEXT
+/* XrSpatialMarkerStaticOptimizationEXT extends XrSpatialCapabilityConfigurationArucoMarkerEXT,XrSpatialCapabilityConfigurationAprilTagEXT,XrSpatialCapabilityConfigurationQrCodeEXT,XrSpatialCapabilityConfigurationMicroQrCodeEXT */
 typedef struct XrSpatialMarkerStaticOptimizationEXT {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -13160,7 +13160,7 @@ typedef struct XrSpatialMarkerDataEXT {
     XrSpatialBufferEXT        data;
 } XrSpatialMarkerDataEXT;
 
-// XrSpatialComponentMarkerListEXT extends XrSpatialComponentDataQueryResultEXT
+/* XrSpatialComponentMarkerListEXT extends XrSpatialComponentDataQueryResultEXT */
 typedef struct XrSpatialComponentMarkerListEXT {
     XrStructureType            type;
     void* XR_MAY_ALIAS         next;
@@ -13170,13 +13170,13 @@ typedef struct XrSpatialComponentMarkerListEXT {
 
 
 
-// XR_LOGITECH_mx_ink_stylus_interaction is a preprocessor guard. Do not pass it to API calls.
+/* XR_LOGITECH_mx_ink_stylus_interaction is a preprocessor guard. Do not pass it to API calls. */
 #define XR_LOGITECH_mx_ink_stylus_interaction 1
 #define XR_LOGITECH_mx_ink_stylus_interaction_SPEC_VERSION 1
 #define XR_LOGITECH_MX_INK_STYLUS_INTERACTION_EXTENSION_NAME "XR_LOGITECH_mx_ink_stylus_interaction"
 
 
-// XR_BD_dynamic_object_tracking is a preprocessor guard. Do not pass it to API calls.
+/* XR_BD_dynamic_object_tracking is a preprocessor guard. Do not pass it to API calls. */
 #define XR_BD_dynamic_object_tracking 1
 #define XR_BD_dynamic_object_tracking_SPEC_VERSION 1
 #define XR_BD_DYNAMIC_OBJECT_TRACKING_EXTENSION_NAME "XR_BD_dynamic_object_tracking"
@@ -13187,14 +13187,14 @@ typedef enum XrDynamicObjectTypeBD {
     XR_DYNAMIC_OBJECT_TYPE_MOUSE_BD = 1000748000,
     XR_DYNAMIC_OBJECT_TYPE_MAX_ENUM_BD = 0x7FFFFFFF
 } XrDynamicObjectTypeBD;
-// XrSystemDynamicObjectTrackingPropertiesBD extends XrSystemProperties
+/* XrSystemDynamicObjectTrackingPropertiesBD extends XrSystemProperties */
 typedef struct XrSystemDynamicObjectTrackingPropertiesBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
     XrBool32              supportsDynamicObjectTracking;
 } XrSystemDynamicObjectTrackingPropertiesBD;
 
-// XrSenseDataProviderCreateInfoDynamicObjectBD extends XrSenseDataProviderCreateInfoBD
+/* XrSenseDataProviderCreateInfoDynamicObjectBD extends XrSenseDataProviderCreateInfoBD */
 typedef struct XrSenseDataProviderCreateInfoDynamicObjectBD {
     XrStructureType                 type;
     const void* XR_MAY_ALIAS        next;
@@ -13208,14 +13208,14 @@ typedef struct XrDynamicObjectDataBD {
     XrDynamicObjectTypeBD    objectType;
 } XrDynamicObjectDataBD;
 
-// XrSpatialEntityComponentDataDynamicObjectBD extends XrSpatialEntityComponentDataBaseHeaderBD
+/* XrSpatialEntityComponentDataDynamicObjectBD extends XrSpatialEntityComponentDataBaseHeaderBD */
 typedef struct XrSpatialEntityComponentDataDynamicObjectBD {
     XrStructureType          type;
     void* XR_MAY_ALIAS       next;
     XrDynamicObjectDataBD    data;
 } XrSpatialEntityComponentDataDynamicObjectBD;
 
-// XrSenseDataFilterDynamicObjectTypeBD extends XrSenseDataQueryInfoBD
+/* XrSenseDataFilterDynamicObjectTypeBD extends XrSenseDataQueryInfoBD */
 typedef struct XrSenseDataFilterDynamicObjectTypeBD {
     XrStructureType                 type;
     const void* XR_MAY_ALIAS        next;
@@ -13225,11 +13225,11 @@ typedef struct XrSenseDataFilterDynamicObjectTypeBD {
 
 
 
-// XR_BD_dynamic_object_keyboard is a preprocessor guard. Do not pass it to API calls.
+/* XR_BD_dynamic_object_keyboard is a preprocessor guard. Do not pass it to API calls. */
 #define XR_BD_dynamic_object_keyboard 1
 #define XR_BD_dynamic_object_keyboard_SPEC_VERSION 1
 #define XR_BD_DYNAMIC_OBJECT_KEYBOARD_EXTENSION_NAME "XR_BD_dynamic_object_keyboard"
-// XrSystemDynamicObjectKeyboardPropertiesBD extends XrSystemProperties
+/* XrSystemDynamicObjectKeyboardPropertiesBD extends XrSystemProperties */
 typedef struct XrSystemDynamicObjectKeyboardPropertiesBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -13238,11 +13238,11 @@ typedef struct XrSystemDynamicObjectKeyboardPropertiesBD {
 
 
 
-// XR_BD_dynamic_object_mouse is a preprocessor guard. Do not pass it to API calls.
+/* XR_BD_dynamic_object_mouse is a preprocessor guard. Do not pass it to API calls. */
 #define XR_BD_dynamic_object_mouse 1
 #define XR_BD_dynamic_object_mouse_SPEC_VERSION 1
 #define XR_BD_DYNAMIC_OBJECT_MOUSE_EXTENSION_NAME "XR_BD_dynamic_object_mouse"
-// XrSystemDynamicObjectMousePropertiesBD extends XrSystemProperties
+/* XrSystemDynamicObjectMousePropertiesBD extends XrSystemProperties */
 typedef struct XrSystemDynamicObjectMousePropertiesBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -13251,7 +13251,7 @@ typedef struct XrSystemDynamicObjectMousePropertiesBD {
 
 
 
-// XR_BD_camera_image is a preprocessor guard. Do not pass it to API calls.
+/* XR_BD_camera_image is a preprocessor guard. Do not pass it to API calls. */
 #define XR_BD_camera_image 1
 XR_DEFINE_ATOM(XrCameraIdBD)
 XR_DEFINE_ATOM(XrCameraImageIdBD)
@@ -13503,7 +13503,7 @@ typedef struct XrCreateCameraCaptureSessionCompletionBD {
     XrCameraCaptureSessionBD    captureSession;
 } XrCreateCameraCaptureSessionCompletionBD;
 
-// XrCameraIntrinsicsBD extends XrCameraImageDataBaseHeaderBD
+/* XrCameraIntrinsicsBD extends XrCameraImageDataBaseHeaderBD */
 typedef struct XrCameraIntrinsicsBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -13512,7 +13512,7 @@ typedef struct XrCameraIntrinsicsBD {
     XrVector2f            fov;
 } XrCameraIntrinsicsBD;
 
-// XrCameraExtrinsicsBD extends XrCameraImageDataBaseHeaderBD
+/* XrCameraExtrinsicsBD extends XrCameraImageDataBaseHeaderBD */
 typedef struct XrCameraExtrinsicsBD {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -13651,11 +13651,11 @@ XRAPI_ATTR XrResult XRAPI_CALL xrReleaseCameraImageBD(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_spatial_discovery_bounds is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_spatial_discovery_bounds is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_spatial_discovery_bounds 1
 #define XR_ANDROID_spatial_discovery_bounds_SPEC_VERSION 1
 #define XR_ANDROID_SPATIAL_DISCOVERY_BOUNDS_EXTENSION_NAME "XR_ANDROID_spatial_discovery_bounds"
-// XrSpatialBoundsSpherefANDROID extends XrSpatialDiscoverySnapshotCreateInfoEXT
+/* XrSpatialBoundsSpherefANDROID extends XrSpatialDiscoverySnapshotCreateInfoEXT */
 typedef struct XrSpatialBoundsSpherefANDROID {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -13664,7 +13664,7 @@ typedef struct XrSpatialBoundsSpherefANDROID {
     XrSpheref                   sphere;
 } XrSpatialBoundsSpherefANDROID;
 
-// XrSpatialBoundsBoxfANDROID extends XrSpatialDiscoverySnapshotCreateInfoEXT
+/* XrSpatialBoundsBoxfANDROID extends XrSpatialDiscoverySnapshotCreateInfoEXT */
 typedef struct XrSpatialBoundsBoxfANDROID {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -13673,7 +13673,7 @@ typedef struct XrSpatialBoundsBoxfANDROID {
     XrBoxf                      box;
 } XrSpatialBoundsBoxfANDROID;
 
-// XrSpatialBoundsFrustumfANDROID extends XrSpatialDiscoverySnapshotCreateInfoEXT
+/* XrSpatialBoundsFrustumfANDROID extends XrSpatialDiscoverySnapshotCreateInfoEXT */
 typedef struct XrSpatialBoundsFrustumfANDROID {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -13684,7 +13684,7 @@ typedef struct XrSpatialBoundsFrustumfANDROID {
 
 
 
-// XR_EXT_spatial_anchor is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_spatial_anchor is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_spatial_anchor 1
 #define XR_EXT_spatial_anchor_SPEC_VERSION 1
 #define XR_EXT_SPATIAL_ANCHOR_EXTENSION_NAME "XR_EXT_spatial_anchor"
@@ -13696,7 +13696,7 @@ typedef struct XrSpatialCapabilityConfigurationAnchorEXT {
     const XrSpatialComponentTypeEXT*    enabledComponents;
 } XrSpatialCapabilityConfigurationAnchorEXT;
 
-// XrSpatialComponentAnchorListEXT extends XrSpatialComponentDataQueryResultEXT
+/* XrSpatialComponentAnchorListEXT extends XrSpatialComponentDataQueryResultEXT */
 typedef struct XrSpatialComponentAnchorListEXT {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -13725,7 +13725,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrCreateSpatialAnchorEXT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_spatial_persistence is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_spatial_persistence is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_spatial_persistence 1
 XR_DEFINE_HANDLE(XrSpatialPersistenceContextEXT)
 #define XR_EXT_spatial_persistence_SPEC_VERSION 1
@@ -13763,7 +13763,7 @@ typedef struct XrCreateSpatialPersistenceContextCompletionEXT {
     XrSpatialPersistenceContextEXT          persistenceContext;
 } XrCreateSpatialPersistenceContextCompletionEXT;
 
-// XrSpatialContextPersistenceConfigEXT extends XrSpatialContextCreateInfoEXT
+/* XrSpatialContextPersistenceConfigEXT extends XrSpatialContextCreateInfoEXT */
 typedef struct XrSpatialContextPersistenceConfigEXT {
     XrStructureType                          type;
     const void* XR_MAY_ALIAS                 next;
@@ -13771,7 +13771,7 @@ typedef struct XrSpatialContextPersistenceConfigEXT {
     const XrSpatialPersistenceContextEXT*    persistenceContexts;
 } XrSpatialContextPersistenceConfigEXT;
 
-// XrSpatialDiscoveryPersistenceUuidFilterEXT extends XrSpatialDiscoverySnapshotCreateInfoEXT,XrSpatialComponentDataQueryConditionEXT
+/* XrSpatialDiscoveryPersistenceUuidFilterEXT extends XrSpatialDiscoverySnapshotCreateInfoEXT,XrSpatialComponentDataQueryConditionEXT */
 typedef struct XrSpatialDiscoveryPersistenceUuidFilterEXT {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -13784,7 +13784,7 @@ typedef struct XrSpatialPersistenceDataEXT {
     XrSpatialPersistenceStateEXT    persistState;
 } XrSpatialPersistenceDataEXT;
 
-// XrSpatialComponentPersistenceListEXT extends XrSpatialComponentDataQueryResultEXT
+/* XrSpatialComponentPersistenceListEXT extends XrSpatialComponentDataQueryResultEXT */
 typedef struct XrSpatialComponentPersistenceListEXT {
     XrStructureType                 type;
     void* XR_MAY_ALIAS              next;
@@ -13822,7 +13822,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrDestroySpatialPersistenceContextEXT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_haptic_parametric is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_haptic_parametric is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_haptic_parametric 1
 
 #define XR_HAPTIC_PARAMETRIC_MAX_POINTS_TRANSIENTS_EXT 500
@@ -13880,7 +13880,7 @@ typedef struct XrHapticParametricVibrationEXT {
     XrHapticParametricStreamFrameTypeEXT     streamFrameType;
 } XrHapticParametricVibrationEXT;
 
-// XrSystemHapticParametricPropertiesEXT extends XrSystemProperties
+/* XrSystemHapticParametricPropertiesEXT extends XrSystemProperties */
 typedef struct XrSystemHapticParametricPropertiesEXT {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -13899,7 +13899,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrHapticParametricGetPropertiesEXT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_SONY_swapchain_color_space is a preprocessor guard. Do not pass it to API calls.
+/* XR_SONY_swapchain_color_space is a preprocessor guard. Do not pass it to API calls. */
 #define XR_SONY_swapchain_color_space 1
 #define XR_SONY_swapchain_color_space_SPEC_VERSION 1
 #define XR_SONY_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME "XR_SONY_swapchain_color_space"
@@ -13924,7 +13924,7 @@ typedef struct XrColorSpacesEnumerateInfoSONY {
     int64_t                     format;
 } XrColorSpacesEnumerateInfoSONY;
 
-// XrSwapchainCreateInfoColorSpaceSONY extends XrSwapchainCreateInfo
+/* XrSwapchainCreateInfoColorSpaceSONY extends XrSwapchainCreateInfo */
 typedef struct XrSwapchainCreateInfoColorSpaceSONY {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -13945,7 +13945,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateColorSpacesSONY(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_SONY_hdr_metadata is a preprocessor guard. Do not pass it to API calls.
+/* XR_SONY_hdr_metadata is a preprocessor guard. Do not pass it to API calls. */
 #define XR_SONY_hdr_metadata 1
 #define XR_SONY_hdr_metadata_SPEC_VERSION 1
 #define XR_SONY_HDR_METADATA_EXTENSION_NAME "XR_SONY_hdr_metadata"
@@ -13978,7 +13978,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrSetHdrMetadataSONY(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_spatial_persistence_operations is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_spatial_persistence_operations is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_spatial_persistence_operations 1
 #define XR_EXT_spatial_persistence_operations_SPEC_VERSION 1
 #define XR_EXT_SPATIAL_PERSISTENCE_OPERATIONS_EXTENSION_NAME "XR_EXT_spatial_persistence_operations"
@@ -14040,7 +14040,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrUnpersistSpatialEntityCompleteEXT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_spatial_image_tracking is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_spatial_image_tracking is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_spatial_image_tracking 1
 XR_DEFINE_HANDLE(XrSpatialImageTrackingDatabaseEXT)
 #define XR_EXT_spatial_image_tracking_SPEC_VERSION 1
@@ -14069,14 +14069,14 @@ typedef struct XrSpatialReferenceImageEXT {
     const XrSpatialReferenceImagePlaneEXT*    planes;
 } XrSpatialReferenceImageEXT;
 
-// XrSpatialImageStaticOptimizationEXT extends XrSpatialReferenceImageEXT,XrSpatialImageTrackingDatabaseCreateInfoEXT
+/* XrSpatialImageStaticOptimizationEXT extends XrSpatialReferenceImageEXT,XrSpatialImageTrackingDatabaseCreateInfoEXT */
 typedef struct XrSpatialImageStaticOptimizationEXT {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
     XrBool32                    optimizeForStaticImage;
 } XrSpatialImageStaticOptimizationEXT;
 
-// XrSpatialImageSizeEXT extends XrSpatialReferenceImageEXT,XrSpatialImageTrackingDatabaseCreateInfoEXT
+/* XrSpatialImageSizeEXT extends XrSpatialReferenceImageEXT,XrSpatialImageTrackingDatabaseCreateInfoEXT */
 typedef struct XrSpatialImageSizeEXT {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -14105,7 +14105,7 @@ typedef struct XrSpatialImage2DDataEXT {
     uint32_t                             referenceImageIndex;
 } XrSpatialImage2DDataEXT;
 
-// XrSpatialComponentImage2DListEXT extends XrSpatialComponentDataQueryResultEXT
+/* XrSpatialComponentImage2DListEXT extends XrSpatialComponentDataQueryResultEXT */
 typedef struct XrSpatialComponentImage2DListEXT {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -14151,7 +14151,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrDestroySpatialImageTrackingDatabaseEXT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_spatial_object_tracking is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_spatial_object_tracking is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_spatial_object_tracking 1
 #define XR_ANDROID_spatial_object_tracking_SPEC_VERSION 2
 #define XR_ANDROID_SPATIAL_OBJECT_TRACKING_EXTENSION_NAME "XR_ANDROID_spatial_object_tracking"
@@ -14173,7 +14173,7 @@ typedef struct XrSpatialCapabilityConfigurationObjectTrackingANDROID {
     const XrSpatialObjectSemanticLabelANDROID*    activeSemanticLabels;
 } XrSpatialCapabilityConfigurationObjectTrackingANDROID;
 
-// XrSpatialComponentObjectSemanticLabelListANDROID extends XrSpatialComponentDataQueryResultEXT
+/* XrSpatialComponentObjectSemanticLabelListANDROID extends XrSpatialComponentDataQueryResultEXT */
 typedef struct XrSpatialComponentObjectSemanticLabelListANDROID {
     XrStructureType                         type;
     void* XR_MAY_ALIAS                      next;
@@ -14183,7 +14183,7 @@ typedef struct XrSpatialComponentObjectSemanticLabelListANDROID {
 
 
 
-// XR_ANDROID_spatial_discovery_raycast is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_spatial_discovery_raycast is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_spatial_discovery_raycast 1
 #define XR_ANDROID_spatial_discovery_raycast_SPEC_VERSION 1
 #define XR_ANDROID_SPATIAL_DISCOVERY_RAYCAST_EXTENSION_NAME "XR_ANDROID_spatial_discovery_raycast"
@@ -14200,7 +14200,7 @@ typedef struct XrSpatialCapabilityConfigurationDepthRaycastANDROID {
     const XrSpatialComponentTypeEXT*    enabledComponents;
 } XrSpatialCapabilityConfigurationDepthRaycastANDROID;
 
-// XrSpatialRaycastInfoANDROID extends XrSpatialDiscoverySnapshotCreateInfoEXT
+/* XrSpatialRaycastInfoANDROID extends XrSpatialDiscoverySnapshotCreateInfoEXT */
 typedef struct XrSpatialRaycastInfoANDROID {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -14211,7 +14211,7 @@ typedef struct XrSpatialRaycastInfoANDROID {
     float                       maxDistance;
 } XrSpatialRaycastInfoANDROID;
 
-// XrSpatialComponentRaycastResultListANDROID extends XrSpatialComponentDataQueryResultEXT
+/* XrSpatialComponentRaycastResultListANDROID extends XrSpatialComponentDataQueryResultEXT */
 typedef struct XrSpatialComponentRaycastResultListANDROID {
     XrStructureType                       type;
     void* XR_MAY_ALIAS                    next;
@@ -14239,7 +14239,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrCreateSpatialRaycastSnapshotANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_google_cloud_auth is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_google_cloud_auth is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_google_cloud_auth 1
 #define XR_ANDROID_google_cloud_auth_SPEC_VERSION 1
 #define XR_ANDROID_GOOGLE_CLOUD_AUTH_EXTENSION_NAME "XR_ANDROID_google_cloud_auth"
@@ -14273,7 +14273,7 @@ typedef struct XrGoogleCloudAuthInfoKeylessANDROID {
     const void* XR_MAY_ALIAS    next;
 } XrGoogleCloudAuthInfoKeylessANDROID;
 
-// XrGoogleCloudAuthErrorResultANDROID extends XrGoogleCloudAuthInfoBaseHeaderANDROID
+/* XrGoogleCloudAuthErrorResultANDROID extends XrGoogleCloudAuthInfoBaseHeaderANDROID */
 typedef struct XrGoogleCloudAuthErrorResultANDROID {
     XrStructureType                  type;
     void* XR_MAY_ALIAS               next;
@@ -14298,7 +14298,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrSetGoogleCloudAuthCompleteANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_geospatial is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_geospatial is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_geospatial 1
 XR_DEFINE_HANDLE(XrGeospatialTrackerANDROID)
 #define XR_ANDROID_geospatial_SPEC_VERSION 1
@@ -14318,7 +14318,7 @@ typedef enum XrVPSAvailabilityANDROID {
 } XrVPSAvailabilityANDROID;
 typedef XrFlags64 XrGeospatialPoseFlagsANDROID;
 
-// Flag bits for XrGeospatialPoseFlagsANDROID
+/* Flag bits for XrGeospatialPoseFlagsANDROID */
 static const XrGeospatialPoseFlagsANDROID XR_GEOSPATIAL_POSE_ORIENTATION_VALID_BIT_ANDROID = 0x00000001;
 static const XrGeospatialPoseFlagsANDROID XR_GEOSPATIAL_POSE_POSITION_VALID_BIT_ANDROID = 0x00000002;
 
@@ -14329,7 +14329,7 @@ typedef struct XrGeospatialPoseANDROID {
     double           altitude;
 } XrGeospatialPoseANDROID;
 
-// XrSystemGeospatialPropertiesANDROID extends XrSystemProperties
+/* XrSystemGeospatialPropertiesANDROID extends XrSystemProperties */
 typedef struct XrSystemGeospatialPropertiesANDROID {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -14424,11 +14424,11 @@ XRAPI_ATTR XrResult XRAPI_CALL xrCheckVpsAvailabilityCompleteANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_spatial_entity_bound_anchor is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_spatial_entity_bound_anchor is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_spatial_entity_bound_anchor 1
 #define XR_ANDROID_spatial_entity_bound_anchor_SPEC_VERSION 2
 #define XR_ANDROID_SPATIAL_ENTITY_BOUND_ANCHOR_EXTENSION_NAME "XR_ANDROID_spatial_entity_bound_anchor"
-// XrSpatialAnchorParentANDROID extends XrSpatialAnchorCreateInfoEXT
+/* XrSpatialAnchorParentANDROID extends XrSpatialAnchorCreateInfoEXT */
 typedef struct XrSpatialAnchorParentANDROID {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -14449,17 +14449,17 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateSpatialAnchorAttachableComponentsANDRO
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_spatial_component_subsumed_by is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_spatial_component_subsumed_by is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_spatial_component_subsumed_by 1
 #define XR_ANDROID_spatial_component_subsumed_by_SPEC_VERSION 1
 #define XR_ANDROID_SPATIAL_COMPONENT_SUBSUMED_BY_EXTENSION_NAME "XR_ANDROID_spatial_component_subsumed_by"
-// XrSpatialDiscoveryUniqueEntitiesFilterANDROID extends XrSpatialDiscoverySnapshotCreateInfoEXT
+/* XrSpatialDiscoveryUniqueEntitiesFilterANDROID extends XrSpatialDiscoverySnapshotCreateInfoEXT */
 typedef struct XrSpatialDiscoveryUniqueEntitiesFilterANDROID {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
 } XrSpatialDiscoveryUniqueEntitiesFilterANDROID;
 
-// XrSpatialComponentSubsumedByListANDROID extends XrSpatialComponentDataQueryResultEXT
+/* XrSpatialComponentSubsumedByListANDROID extends XrSpatialComponentDataQueryResultEXT */
 typedef struct XrSpatialComponentSubsumedByListANDROID {
     XrStructureType          type;
     void* XR_MAY_ALIAS       next;
@@ -14469,7 +14469,7 @@ typedef struct XrSpatialComponentSubsumedByListANDROID {
 
 
 
-// XR_ANDROID_spatial_anchor_space is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_spatial_anchor_space is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_spatial_anchor_space 1
 #define XR_ANDROID_spatial_anchor_space_SPEC_VERSION 1
 #define XR_ANDROID_SPATIAL_ANCHOR_SPACE_EXTENSION_NAME "XR_ANDROID_spatial_anchor_space"
@@ -14500,7 +14500,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrCreateSpatialAnchorSpaceFromIdANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_ANDROID_geospatial_anchor is a preprocessor guard. Do not pass it to API calls.
+/* XR_ANDROID_geospatial_anchor is a preprocessor guard. Do not pass it to API calls. */
 #define XR_ANDROID_geospatial_anchor 1
 #define XR_ANDROID_geospatial_anchor_SPEC_VERSION 1
 #define XR_ANDROID_GEOSPATIAL_ANCHOR_EXTENSION_NAME "XR_ANDROID_geospatial_anchor"
@@ -14510,14 +14510,14 @@ typedef enum XrSurfaceAnchorTypeANDROID {
     XR_SURFACE_ANCHOR_TYPE_ROOFTOP_ANDROID = 2,
     XR_SURFACE_ANCHOR_TYPE_MAX_ENUM_ANDROID = 0x7FFFFFFF
 } XrSurfaceAnchorTypeANDROID;
-// XrSystemGeospatialAnchorPropertiesANDROID extends XrSystemProperties
+/* XrSystemGeospatialAnchorPropertiesANDROID extends XrSystemProperties */
 typedef struct XrSystemGeospatialAnchorPropertiesANDROID {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
     uint32_t              maxSurfaceAnchorCount;
 } XrSystemGeospatialAnchorPropertiesANDROID;
 
-// XrGeospatialTrackerAnchorTrackingInfoANDROID extends XrGeospatialTrackerCreateInfoANDROID
+/* XrGeospatialTrackerAnchorTrackingInfoANDROID extends XrGeospatialTrackerCreateInfoANDROID */
 typedef struct XrGeospatialTrackerAnchorTrackingInfoANDROID {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -14573,7 +14573,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrCreateSurfaceAnchorCompleteANDROID(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_spatial_container is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_spatial_container is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_spatial_container 1
 XR_DEFINE_HANDLE(XrSpatialContainerEXT)
 #define XR_EXT_spatial_container_SPEC_VERSION 1
@@ -14595,7 +14595,7 @@ typedef enum XrSpatialContainerVolumeClippingEXT {
     XR_SPATIAL_CONTAINER_VOLUME_CLIPPING_STRICT_EXT = 1,
     XR_SPATIAL_CONTAINER_VOLUME_CLIPPING_MAX_ENUM_EXT = 0x7FFFFFFF
 } XrSpatialContainerVolumeClippingEXT;
-// XrSessionCreateInfoSpatialContainersEXT extends XrSessionCreateInfo
+/* XrSessionCreateInfoSpatialContainersEXT extends XrSessionCreateInfo */
 typedef struct XrSessionCreateInfoSpatialContainersEXT {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
@@ -14620,7 +14620,7 @@ typedef struct XrEventDataSpatialContainerClosedEXT {
     XrSpatialContainerEXT       spatialContainer;
 } XrEventDataSpatialContainerClosedEXT;
 
-// XrSystemSpatialContainerPropertiesEXT extends XrSystemProperties
+/* XrSystemSpatialContainerPropertiesEXT extends XrSystemProperties */
 typedef struct XrSystemSpatialContainerPropertiesEXT {
     XrStructureType       type;
     void* XR_MAY_ALIAS    next;
@@ -14753,7 +14753,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateSupportedSpatialContainerGraphicsPrese
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_spatial_container_self_rendering is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_spatial_container_self_rendering is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_spatial_container_self_rendering 1
 #define XR_EXT_spatial_container_self_rendering_SPEC_VERSION 1
 #define XR_EXT_SPATIAL_CONTAINER_SELF_RENDERING_EXTENSION_NAME "XR_EXT_spatial_container_self_rendering"
@@ -14791,7 +14791,7 @@ typedef struct XrSpatialContainerLayerEXT {
     const XrCompositionLayerBaseHeader* const*    layers;
 } XrSpatialContainerLayerEXT;
 
-// XrSpatialContainerLayerFrameEndInfoEXT extends XrFrameEndInfo
+/* XrSpatialContainerLayerFrameEndInfoEXT extends XrFrameEndInfo */
 typedef struct XrSpatialContainerLayerFrameEndInfoEXT {
     XrStructureType                      type;
     const void* XR_MAY_ALIAS             next;
@@ -14812,14 +14812,14 @@ typedef struct XrSpatialContainerEndInfoEXT {
     XrSpatialContainerEXT       spatialContainer;
 } XrSpatialContainerEndInfoEXT;
 
-// XrSpatialContainerCompositionLayerViewConfigurationEXT extends XrCompositionLayerProjection
+/* XrSpatialContainerCompositionLayerViewConfigurationEXT extends XrCompositionLayerProjection */
 typedef struct XrSpatialContainerCompositionLayerViewConfigurationEXT {
     XrStructureType             type;
     const void* XR_MAY_ALIAS    next;
     XrViewConfigurationType     viewConfigurationType;
 } XrSpatialContainerCompositionLayerViewConfigurationEXT;
 
-// XrSpatialContainerLayerVolumeClippingEXT extends XrSpatialContainerLayerEXT
+/* XrSpatialContainerLayerVolumeClippingEXT extends XrSpatialContainerLayerEXT */
 typedef struct XrSpatialContainerLayerVolumeClippingEXT {
     XrStructureType                        type;
     const void* XR_MAY_ALIAS               next;
@@ -14851,19 +14851,19 @@ XRAPI_ATTR XrResult XRAPI_CALL xrLocateSpatialContainerViewsEXT(
 #endif /* !XR_NO_PROTOTYPES */
 
 
-// XR_EXT_interaction_profile_battery_state_display is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_interaction_profile_battery_state_display is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_interaction_profile_battery_state_display 1
 #define XR_EXT_interaction_profile_battery_state_display_SPEC_VERSION 1
 #define XR_EXT_INTERACTION_PROFILE_BATTERY_STATE_DISPLAY_EXTENSION_NAME "XR_EXT_interaction_profile_battery_state_display"
 typedef XrFlags64 XrBatteryStateDisplayStateFlagsEXT;
 
-// Flag bits for XrBatteryStateDisplayStateFlagsEXT
+/* Flag bits for XrBatteryStateDisplayStateFlagsEXT */
 static const XrBatteryStateDisplayStateFlagsEXT XR_BATTERY_STATE_DISPLAY_STATE_VALID_BIT_EXT = 0x00000001;
 static const XrBatteryStateDisplayStateFlagsEXT XR_BATTERY_STATE_DISPLAY_STATE_CHARGING_BIT_EXT = 0x00000002;
 static const XrBatteryStateDisplayStateFlagsEXT XR_BATTERY_STATE_DISPLAY_STATE_PLUGGED_IN_BIT_EXT = 0x00000004;
 static const XrBatteryStateDisplayStateFlagsEXT XR_BATTERY_STATE_DISPLAY_STATE_NO_BATTERY_BIT_EXT = 0x00000008;
 
-// XrBatteryStateDisplayEXT extends XrInteractionProfileState
+/* XrBatteryStateDisplayEXT extends XrInteractionProfileState */
 typedef struct XrBatteryStateDisplayEXT {
     XrStructureType                       type;
     void* XR_MAY_ALIAS                    next;
@@ -14873,7 +14873,7 @@ typedef struct XrBatteryStateDisplayEXT {
 
 
 
-// XR_EXT_loader_init_properties is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_loader_init_properties is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_loader_init_properties 1
 #define XR_EXT_loader_init_properties_SPEC_VERSION 1
 #define XR_EXT_LOADER_INIT_PROPERTIES_EXTENSION_NAME "XR_EXT_loader_init_properties"
@@ -14882,7 +14882,7 @@ typedef struct XrLoaderInitPropertyValueEXT {
     const char*    value;
 } XrLoaderInitPropertyValueEXT;
 
-// XrLoaderInitInfoPropertiesEXT extends XrLoaderInitInfoBaseHeaderKHR
+/* XrLoaderInitInfoPropertiesEXT extends XrLoaderInitInfoBaseHeaderKHR */
 typedef struct XrLoaderInitInfoPropertiesEXT {
     XrStructureType                        type;
     const void* XR_MAY_ALIAS               next;
@@ -14892,7 +14892,7 @@ typedef struct XrLoaderInitInfoPropertiesEXT {
 
 
 
-// XR_EXT_view_configuration_views_change is a preprocessor guard. Do not pass it to API calls.
+/* XR_EXT_view_configuration_views_change is a preprocessor guard. Do not pass it to API calls. */
 #define XR_EXT_view_configuration_views_change 1
 #define XR_EXT_view_configuration_views_change_SPEC_VERSION 1
 #define XR_EXT_VIEW_CONFIGURATION_VIEWS_CHANGE_EXTENSION_NAME "XR_EXT_view_configuration_views_change"
