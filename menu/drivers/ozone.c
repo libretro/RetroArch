@@ -15220,7 +15220,10 @@ OZONE_NOINLINE static void ozone_draw_header(
    }
 
    /* Separator */
-   if (separator)
+   if (ozone->home.active)
+      title_source = msg_hash_to_str(ozone->home.grid
+            ? MENU_ENUM_LABEL_VALUE_OZONE_ALL_GAMES : MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_HOME);
+   if (separator && !ozone->home.active)
       gfx_display_draw_quad(
             p_disp,
             userdata,
@@ -16973,6 +16976,9 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
    }
 
    /* Background (Always use running background due to overlays) */
+   if (ozone->home.active && ozone->theme == &ozone_theme_light
+         && !runloop_content_loaded())
+      menu_framebuffer_opacity = 1.0f;
    if (menu_framebuffer_opacity < 1.0f)
    {
       if (menu_framebuffer_opacity != ozone->last_framebuffer_opacity)

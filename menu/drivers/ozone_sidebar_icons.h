@@ -124,6 +124,8 @@ enum ozone_entry_shape
    OZONE_SHAPE_UI,
    OZONE_SHAPE_MENU_APPLY_TOGGLE,
    OZONE_SHAPE_MENU_APPLY_COG,
+   OZONE_SHAPE_GRID_BUTTON,
+   OZONE_SHAPE_CARD,
    OZONE_SHAPE_HOUSE,
    OZONE_SHAPE_HOME_CIRCLE,
    OZONE_SHAPE_DIALOG,
@@ -938,6 +940,18 @@ static MENU_ICON_GCC_SIZE void ozone_sidebar_mask(uint32_t *p, unsigned icon)
          /* 80-unit selection slice with eight units of outside padding. */
          OZ_BOX(32,32,25.6,25.6,3.2,false);
          OZ_BOX(32,32,23.2,23.2,.8,true);
+         break;
+      case OZONE_SHAPE_CARD:
+         OZ_BOX(32,32,32,32,2,false);
+         break;
+      case OZONE_SHAPE_GRID_BUTTON:
+         for (i = 0; i < 4; i++)
+         {
+            int x = 20 + 24 * (i % 2);
+            int y = 20 + 24 * (i / 2);
+            OZ_BOX(x,y,10,10,2,false);
+            OZ_BOX(x,y,7,7,1,true);
+         }
          break;
       case OZONE_SHAPE_HOUSE:
       {
