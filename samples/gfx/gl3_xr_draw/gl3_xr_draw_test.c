@@ -134,6 +134,7 @@ typedef struct gl3
          uint32_t preset_gen[RETRO_VIDEO_SCREENS_MAX][2];
          bool published;
       } shown[VIDEO_XR_MAX_SLOTS];
+      unsigned stale;
       unsigned stock_screens;
       unsigned nearest;
       float mvp[16];
@@ -420,6 +421,7 @@ unsigned gl_openxr_slot_refused(gl_openxr_t *xr, unsigned slot)
    (void)slot;
    return 0;
 }
+static bool target_ok = true;
 bool gl_openxr_slot_target(gl_openxr_t *xr, unsigned slot,
       unsigned dims, unsigned layers, uint32_t textures[2])
 {
@@ -428,7 +430,7 @@ bool gl_openxr_slot_target(gl_openxr_t *xr, unsigned slot,
    (void)layers;
    textures[0] = RUNTIME_TEX(slot, 0);
    textures[1] = RUNTIME_TEX(slot, 1);
-   return true;
+   return target_ok;
 }
 void gl_openxr_slot_publish(gl_openxr_t *xr, unsigned slot,
       const video_xr_quad_set_t *quads, const void *projection)
@@ -567,7 +569,7 @@ static void reset(gl3_t *gl)
    offscreen_passes = viewport_passes = replays = agains = 0;
    frames_ended = last_pass_dims = last_pass_pos = 0;
    scissors = last_scissor_pos = last_scissor_dims = 0;
-   chain_drawn = true;
+   chain_drawn = target_ok = true;
    runtime_attaches = own_attaches = clears = 0;
    tex_binds = quads_drawn = 0;
    eye_dims = VIDEO_SCALE_PACK(64, 32);
@@ -639,6 +641,38 @@ static void test_repeat_changed(void)
    draw(&gl, false);
    CHECK(replays == 1 && offscreen_passes == 0 && frames_ended == 0);
    CHECK(published[0] == 3);
+}
+
+/* A slot whose texture missed a new frame - none to draw into, or its
+ * screen hidden - runs its chains again, once, on the repeat that shows
+ * it. */
+static void test_repeat_missed(void)
+{
+   gl3_t gl;
+   unsigned hidden;
+   unsigned dims = VIDEO_SCALE_PACK(64, 32);
+   for (hidden = 0; hidden < 2; hidden++)
+   {
+      reset(&gl);
+      plan(dims, 1, 0.0f);
+      draw(&gl, true);
+      if (hidden)
+         planned.slots[0].dims = 0;
+      else
+         target_ok = false;
+      draw(&gl, true);
+      CHECK(offscreen_passes == 1 && published[0] == 1);
+      planned.slots[0].dims = dims;
+      target_ok             = false;
+      draw(&gl, false);
+      CHECK(offscreen_passes == 1 && published[0] == 1);
+      target_ok = true;
+      draw(&gl, false);
+      CHECK(offscreen_passes == 2 && viewport_passes == 2 && replays == 0);
+      CHECK(published[0] == 2);
+      draw(&gl, false);
+      CHECK(offscreen_passes == 2 && published[0] == 2);
+   }
 }
 
 /* A repeat draws a slot again when its screen's Shader or Filter, or an
@@ -1107,6 +1141,7 @@ int main(void)
    test_direct();
    test_repeat_same();
    test_repeat_changed();
+   test_repeat_missed();
    test_repeat_choice();
    test_repeat_chained();
    test_repeat_unready();
@@ -1121,6 +1156,6 @@ int main(void)
    test_image_chain();
    test_image_layers();
    test_stack_stereo_preset_gen_and_gate();
-   printf("%u failed (17 GL3 headset draw cases)\n", failures);
+   printf("%u failed (18 GL3 headset draw cases)\n", failures);
    return failures ? 1 : 0;
 }

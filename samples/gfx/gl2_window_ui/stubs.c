@@ -43,6 +43,8 @@ uint32_t runloop_get_flags(void) { return 0; }
 static recording_state_t stub_recording;
 recording_state_t *recording_state_get_ptr(void) { return &stub_recording; }
 const char *path_get_extension(const char *path) { (void)path; return ""; }
+static video_driver_state_t stub_video;
+video_driver_state_t *video_state_get_ptr(void) { return &stub_video; }
 
 void font_driver_render_msg(void *data, const char *msg, size_t msg_len,
       const struct font_params *params, void *font_data)

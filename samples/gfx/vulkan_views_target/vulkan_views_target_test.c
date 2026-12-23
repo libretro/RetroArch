@@ -313,6 +313,7 @@ typedef struct
    struct vk_image cached[3];
    struct vk_texture default_texture;
    unsigned rotation_raw;
+   uint64_t media_shader_frame;
    struct
    {
       struct
@@ -327,6 +328,8 @@ typedef struct
          unsigned index[2];
          bool drawn;
          bool released;
+         unsigned char stale;
+         uint64_t stale_frame;
          video_xr_slot_t plan;
          video_xr_inset_t insets[RETRO_VIDEO_VIEWS_MAX];
          unsigned num_insets;
@@ -695,6 +698,16 @@ void vulkan_filter_chain_free_retired(vulkan_filter_chain_t *chain)
       chains_freed++;
 }
 
+/* The frame count the chains have, and had at the last offscreen run */
+static uint64_t chain_frame, offscreen_frame;
+
+static void vulkan_filter_chain_set_frame_count(vulkan_filter_chain_t *chain,
+      uint64_t count)
+{
+   (void)chain;
+   chain_frame = count;
+}
+
 static void vulkan_filter_chain_forget_final_targets(
       vulkan_filter_chain_t *chain)
 {
@@ -750,6 +763,7 @@ static void vulkan_filter_chain_build_offscreen_passes(
    (void)chain;
    (void)cmd;
    offscreen_passes++;
+   offscreen_frame = chain_frame;
    last_offscreen = *vp;
 }
 
@@ -2501,6 +2515,51 @@ static void test_xr_draw_resize_repeat(void)
    CHECK(frames_ended == 0 && allocations == 0);
    CHECK(last_pass_w == 80 && last_pass_h == 40);
    CHECK(slot_creates[0] == 2);
+}
+
+/* A slot whose image missed a new frame - none free, or its screen
+ * hidden - runs its chains again, once, on the repeat that shows it, with
+ * the frame count of the first repeat that tried. */
+static void test_xr_draw_repeat_missed(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   vulkan_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   unsigned dims = VIDEO_SCALE_PACK(64, 32);
+   unsigned hidden;
+   memset(chains, 0, sizeof(chains));
+   for (hidden = 0; hidden < 2; hidden++)
+   {
+      init(&vk, &context, &chain);
+      acquire_fails = 0;
+      xr_plan(dims, 1);
+      xr_draw_views(&vk, dims, true, chains);
+      xr_release(&vk);
+      if (hidden)
+         planned.slots[0].dims = 0;
+      else
+         acquire_fails = 1u << 0;
+      xr_draw_views(&vk, dims, true, chains);
+      CHECK(!vk.xr.slots[0].drawn);
+      xr_release(&vk);
+      planned.slots[0].dims = dims;
+      acquire_fails         = 1u << 0;
+      offscreen_passes = viewport_passes = replays = frames_ended = 0;
+      vk.media_shader_frame = chain_frame = 7;
+      xr_draw_views(&vk, dims, false, chains);
+      CHECK(!vk.xr.slots[0].drawn && offscreen_passes == 0);
+      xr_release(&vk);
+      acquire_fails         = 0;
+      vk.media_shader_frame = chain_frame = 9;
+      xr_draw_views(&vk, dims, false, chains);
+      CHECK(vk.xr.slots[0].drawn);
+      CHECK(offscreen_passes == 1 && viewport_passes == 1 && replays == 0);
+      CHECK(offscreen_frame == 7 && chain_frame == 9);
+      xr_release(&vk);
+      xr_draw_views(&vk, dims, false, chains);
+      CHECK(!vk.xr.slots[0].drawn && offscreen_passes == 1);
+   }
 }
 
 /* A chain with no frame drawn since it was built - a preset loaded while
@@ -4412,6 +4471,7 @@ int main(void)
    test_xr_draw_direct();
    test_xr_draw_movie_frame();
    test_xr_draw_resize_repeat();
+   test_xr_draw_repeat_missed();
    test_xr_draw_repeat_unready();
    test_xr_draw_blank();
    test_xr_draw_slot_refused();
@@ -4464,6 +4524,6 @@ int main(void)
    test_window_drop_view_clears_shaded_members();
    test_xr_stack_stereo_preset_gen_and_gate();
    test_xr_warm_compose();
-   printf("%u failed (63 Vulkan target cases)\n", failures);
+   printf("%u failed (64 Vulkan target cases)\n", failures);
    return failures ? 1 : 0;
 }

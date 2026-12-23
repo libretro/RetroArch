@@ -3130,6 +3130,12 @@ static void lane_headset_calls(void)
 /* ------------------------------------------------------------------ */
 
 #ifdef HAVE_OPENXR
+static uintptr_t hslane_set_host(void *host)
+{
+   video_driver_set_xr_host((const video_xr_host_t*)host);
+   return 0;
+}
+
 static float hslane_target(void)
 {
    float hz = 0.0f;
@@ -3170,7 +3176,9 @@ static void lane_headset_target_rate(void)
    expect_wrapper(true, "target rate lane");
    if (!(thr = (thread_video_t*)video_st->data))
       return;
-   video_driver_set_xr_host(&host);
+   /* As a driver does: the thread samples for the core's next frame
+    * after its ring is idle */
+   video_thread_run_blocking(hslane_set_host, &host);
    CHECK(video_driver_xr_headset() & VIDEO_XR_HEADSET_PRESENTING,
          "target rate lane: the host is not presenting");
    video_thread_wait_idle();
