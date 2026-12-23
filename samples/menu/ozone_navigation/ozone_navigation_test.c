@@ -636,6 +636,14 @@ static void check_playlist_category_icons(ozone_handle_t *ozone)
    icons[OZONE_ENTRIES_ICONS_TEXTURE_IMAGE] = 2;
    icons[OZONE_ENTRIES_ICONS_TEXTURE_MUSIC] = 3;
    icons[OZONE_ENTRIES_ICONS_TEXTURE_MOVIE] = 4;
+   icons[OZONE_ENTRIES_ICONS_TEXTURE_NETWORK] = 5;
+   CHECK(ozone_entries_icon_get_texture(ozone, icons,
+            MENU_ENUM_LABEL_CONNECT_NETPLAY_ROOM, "", "",
+            MENU_SETTINGS_NETPLAY_ROOMS_START, false) == 5 &&
+         ozone_entries_icon_get_texture(ozone, icons,
+            MENU_ENUM_LABEL_CONNECT_NETPLAY_ROOM, "", "",
+            MENU_SETTINGS_NETPLAY_ROOMS_START + 7, true) == 5,
+         "Netplay room icon missing on first or selected host");
    for (i = 1; i <= 1024; i++)
    {
       ozone->categories_selection_ptr = i;

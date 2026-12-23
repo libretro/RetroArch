@@ -18868,7 +18868,8 @@ static void materialui_list_insert(void *userdata,
                node->layout.icon_type          = MUI_ICON_TYPE_INTERNAL;
             }
 #ifdef HAVE_NETWORKING
-            else if (string_is_equal(label, MENU_ENUM_LABEL_NETWORK_SETTINGS_STR))
+            else if (string_is_equal(label, MENU_ENUM_LABEL_NETWORK_SETTINGS_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_CONNECT_NETPLAY_ROOM_STR))
             {
                node->layout.icon_texture_index = MUI_TEXTURE_NETWORK;
                node->layout.icon_type          = MUI_ICON_TYPE_INTERNAL;
