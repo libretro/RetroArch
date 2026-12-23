@@ -30,13 +30,18 @@ validation-baseline.txt here: the messages raised without RetroArch's
 headset code, one per line, a VUID and then text the message must
 contain (an object's name), so a VUID alone does not hide RetroArch's
 own.
+With RA_E2E_XVFB=1 each case runs on an Xvfb server of its own instead
+of gamescope, with Mesa's software renderers where there is no GPU. The
+cases that need what Xvfb has not are left out there: a Wayland lane's,
+and pace-window-back, whose window no display paces.
 --gl runs the desktop GL lanes instead: chosen cases cloned for glcore on
 EGL/Wayland and on GLX, and gl on EGL/X11, each named <lane>-<case>; the
 layer reads their GL images itself. Validation is Vulkan's alone.
 --validate runs RetroArch under the Vulkan validation layer, which must
 be installed, and fails a case on any other message, or when none of the
 baseline's appear: the window's own come every run, so without them the
-layer did not load.
+layer did not load. On Xvfb, whose window raises none, the Vulkan
+loader's own line says that it did.
 """
 
 import copy
@@ -59,8 +64,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, '..', '..', '..'))
 sys.path.insert(0, os.path.join(ROOT, 'samples', 'cores', 'video_views', 'e2e'))
 from run import (CORE, IMAGE_HALF, IMAGE_MIRRORED,  # noqa: E402
-                 IMAGE_QUADRANTS, free_port, isolated_env, read_png, send,
-                 write_cfg)
+                 IMAGE_QUADRANTS, XVFB, free_port, isolated_env, read_png,
+                 send, write_cfg)
 
 PRESET = os.path.join(HERE, 'output_size.slangp')
 LAYER_DIR = os.path.join(ROOT, 'samples', 'openxr', 'test_layer')
@@ -74,6 +79,9 @@ POS = 0.01
 BLEND = 2  # XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT
 VUID = re.compile(r'(VUID-[A-Za-z0-9_-]+|UNASSIGNED-[A-Za-z0-9_.-]+)')
 MESSAGE = re.compile(r'Validation (Error|Warning|Performance Warning):')
+# The Vulkan loader's line, with VK_LOADER_DEBUG=layer, for a layer it put
+# in the instance's chain.
+VALIDATION_IN = 'Insert instance layer "VK_LAYER_KHRONOS_validation"'
 DENSITY = re.compile(r'\[OpenXR\] (\d+) pixels across (\d+) degrees per eye')
 DESTROY = re.compile(r'\[video_views\] context_destroy waited on the device '
                      r'from (\d+) to (\d+) us')
@@ -168,6 +176,7 @@ class Result(object):
         # Seconds after a video reinit's hotkey that its new session's
         # first frames are not held to what the session then shows.
         self.reinit_grace = 0.5
+        self.reinit_frames = 1
 
 
 def load(res):
@@ -429,6 +438,10 @@ def run_case(retroarch, root, monado, case, validate):
     child.update(pairs(monado.get('CLIENT_ENV', '')))
     if validate:
         child['VK_INSTANCE_LAYERS'] = 'VK_LAYER_KHRONOS_validation'
+        # Xvfb's window raises none of gamescope's messages: there the
+        # loader says that the layer went in.
+        if XVFB:
+            child['VK_LOADER_DEBUG'] = 'layer'
     exports = ' '.join('%s=%s' % (k, shlex.quote(v))
                        for k, v in sorted(child.items()))
     # Never reach the desktop: refuse the real display; what the runtime
@@ -454,12 +467,16 @@ def run_case(retroarch, root, monado, case, validate):
              ' exec "$0" "$@"')
 
     w, h = case.get('screen', (W, H))
-    cmd = ['gamescope', '--backend', 'headless'] + (
-           ['--expose-wayland'] if wayland else []) + [
-           '-w', str(w), '-h', str(h), '-W', str(w), '-H', str(h),
-           '-r', '60', '--', 'sh', '-c', guard,
-           retroarch, '--config', cfg, '-L', case.get('core', CORE),
-           '--verbose'] + case.get('args', [])
+    if XVFB:
+        display = ['xvfb-run', '-a', '-s', '-screen 0 %dx%dx24' % (w, h)]
+    else:
+        display = ['gamescope', '--backend', 'headless'] + (
+                   ['--expose-wayland'] if wayland else []) + [
+                   '-w', str(w), '-h', str(h), '-W', str(w), '-H', str(h),
+                   '-r', '60', '--']
+    cmd = display + ['sh', '-c', guard, retroarch, '--config', cfg,
+                     '-L', case.get('core', CORE),
+                     '--verbose'] + case.get('args', [])
     if case.get('content'):
         cmd.append(case['content'])
 
@@ -471,6 +488,7 @@ def run_case(retroarch, root, monado, case, validate):
     res.settings = settings
     res.top_px = case.get('top_px', res.top_px)
     res.reinit_grace = case.get('reinit_grace', res.reinit_grace)
+    res.reinit_frames = case.get('reinit_frames', res.reinit_frames)
     try:
         if monado.get('MODE') == 'service':
             svc_env = dict(env)
@@ -1238,10 +1256,18 @@ def check_tracked_reinit_paused(shown, space):
         resumed = res.marks['resume'] * 1e6
         # A new session's first frame can show the eyes as a quad pair,
         # on any driver, while STAGE has not located the kept views yet:
-        # the grace covers the restart and that frame.
+        # the grace covers the restart and that frame, and where the
+        # restart takes longer than the grace, as with a software
+        # renderer, that frame still, with as many more as the case
+        # leaves unlocated.
+        ended = [e['t_us'] for e in events(res, 'session_end')
+                 if e['t_us'] > reinit]
+        first = [f['t_us'] for f in res.frames
+                 if ended and f['t_us'] > ended[0] and f['layers']]
+        start = max([reinit + res.reinit_grace * 1e6]
+                    + first[:res.reinit_frames][-1:])
         paused = [f for f in res.frames
-                  if reinit + res.reinit_grace * 1e6 < f['t_us'] < resumed
-                  and f['layers']]
+                  if start < f['t_us'] < resumed and f['layers']]
         if not paused:
             return errors + ['no frames between the reinit and the unpause']
         shown_proj = [f for f in paused if projections(f)]
@@ -1332,7 +1358,8 @@ RECENTER_PAUSED = [('wait', 6), ('send', 'PAUSE_TOGGLE'), ('wait', 1),
                    ('mark', 'recenter'), ('send', 'HEADSET_RECENTER'),
                    ('wait', 3), ('mark', 'resume'), ('send', 'PAUSE_TOGGLE'),
                    ('wait', 3)]
-# The new session's first STAGE locations are not had yet.
+# The new session's first STAGE locations are not had yet: its first
+# frame and three more (reinit_frames) may show the eyes as a quad pair.
 REINIT_PAUSED_UNLOCATED = (REINIT_PAUSED[:4]
                            + [('wait', 2), ('script', 'invalid stage 3'),
                               ('wait', 1)]
@@ -2391,14 +2418,17 @@ PAD_LATER = os.path.join(HERE, 'pad-later.ratst')
 # The same pad turned on in slot 7, the headset's.
 PAD_LATER_7 = os.path.join(HERE, 'pad-later-7.ratst')
 # RGUI, OK and Cancel unswapped, from the Quick Menu: back to the Main
-# Menu, Settings (row 5), Input (3), RetroPad Binds, Port 1 Controls, and
-# B Button (row 14), whose OK starts the capture.
+# Menu, Settings (row 6), Input (3), RetroPad Binds, Port 8 Controls (the
+# headset's own port, row 7: a capture hears its port's controller), and
+# B Button (row 18, under the D-Pad's four), whose OK starts the capture.
 BIND_B_NAV = ([('send', 'MENU_B'), ('wait', 0.5)]
-              + [('send', 'MENU_DOWN'), ('wait', 0.3)] * 5
+              + [('send', 'MENU_DOWN'), ('wait', 0.3)] * 6
               + [('send', 'MENU_A'), ('wait', 0.5)]
               + [('send', 'MENU_DOWN'), ('wait', 0.3)] * 3
-              + [('send', 'MENU_A'), ('wait', 0.5)] * 3
-              + [('send', 'MENU_DOWN'), ('wait', 0.3)] * 14
+              + [('send', 'MENU_A'), ('wait', 0.5)] * 2
+              + [('send', 'MENU_DOWN'), ('wait', 0.3)] * 7
+              + [('send', 'MENU_A'), ('wait', 0.5)]
+              + [('send', 'MENU_DOWN'), ('wait', 0.3)] * 18
               + [('send', 'MENU_A'), ('wait', 1)])
 
 
@@ -2549,8 +2579,8 @@ def check_input_port_binds(res):
 
 
 def check_input_bind_capture(res):
-    """X captured into Port 1's B Button through the menu: X is then B
-    too."""
+    """X captured into the B Button of Port 8, the headset's, through
+    the menu: the headset's X is then player 1's B too."""
     p0 = pads(res, 0)
     if find(p0, 0, lambda f: f['buttons'] == RP['B'] | RP['X']) < 0:
         return ['X never reached player 1 as B after the capture: %s'
@@ -3416,9 +3446,10 @@ def check_menu_hands(res):
 
 
 # RGUI's 320x240 rows are 11 px from y 26; its Quick Menu has Reset at 1
-# and Take Screenshot at 6.
+# and, with Game Screens above it for a core of several screens, Take
+# Screenshot at 7.
 AIM_RGUI_RESET = 'aim right 0.2 -0.4 -0.3 0.16 0.3101 -1.7'        # 0.6 0.177
-AIM_RGUI_SHOT = 'aim right 0.2 -0.4 -0.3 0.16 0.09 -1.7'           # 0.6 0.406
+AIM_RGUI_SHOT = 'aim right 0.2 -0.4 -0.3 0.16 0.046 -1.7'          # 0.6 0.452
 # The vb map's frame is 3.4 times as wide as high, so RGUI is fitted to
 # 1600x467 at y 247 in the window, and Reset's row is lower on the quad.
 AIM_RGUI_RESET_VB = 'aim right 0.2 -0.4 -0.3 0.16 0.1507 -1.7'     # 0.6 0.343
@@ -4470,6 +4501,9 @@ def check_screens_image_gl(res):
 
 
 LEFT_OUT_RE = re.compile(r'\[video_views\] left_out=0x([0-9a-f]+)')
+BLEND_RE = re.compile(r'\[video_views\] blend=0x([0-9a-f]+)')
+# Every blend a layer can ask for: the mask a driver that composes logs.
+ALL_BLENDS = 0x1e0
 
 
 # A ds screen its core turns: as wide, 3:4. Its centre and a point in
@@ -4479,20 +4513,32 @@ DS_TURNED_POINTS = ((0.5, 0.5), (0.15, 0.15), (0.85, 0.15), (0.15, 0.85),
                     (0.85, 0.85))
 
 
+# Beside it an UPRIGHT one keeps 4:3 at the same density, the layout's
+# gap below.
+DS_UPRIGHT_SIZE = (2.13333, 1.6)
+DS_UPRIGHT_BOTTOM = (0.0, -1.89867, -1.8)
+
+
 def check_screens_upright_over(left_out):
-    """upright_over, a turned core: screen 1, UPRIGHT, has no quad in
-    any frame, nor has the picture OVER it. Screen 0's quad is where
-    it is with both shown, turned, in its colour to its corners. The
-    core's screens_left_out is left_out, logged once."""
+    """upright_over, a turned core. Screen 0's quad is where it is with
+    both shown, turned, in its colour to its corners. Where the driver
+    draws a screen upright (it offers every blend, as vulkan does with
+    a headset), screen 1, UPRIGHT, has its quad below, not turned, with
+    the picture OVER it in the inset's rect, and the core's
+    screens_left_out is 0. Elsewhere screen 1 has no quad in any frame,
+    nor has the picture, and screens_left_out is left_out. Either is
+    logged once."""
     def check(res):
         errors = []
+        upright = BLEND_RE.findall(res.log) == ['%x' % ALL_BLENDS]
+        want = 0 if upright else left_out
         found = LEFT_OUT_RE.findall(res.log)
-        if found != ['%x' % left_out]:
+        if found != ['%x' % want]:
             errors.append('left_out logged %s, want [\'%x\']'
-                          % (found, left_out))
+                          % (found, want))
         for fr in res.frames:
             q = [x for x in quads(fr) if not x['flags'] & BLEND]
-            if len(q) > 1:
+            if len(q) > 1 + upright:
                 errors.append('frame %d has %d quads: %s'
                               % (fr['n'], len(q),
                                  [(x['pose'][:3], x['size']) for x in q]))
@@ -4500,17 +4546,32 @@ def check_screens_upright_over(left_out):
         if not fr:
             return errors + no_quads(res)
         q = [x for x in quads(fr) if not x['flags'] & BLEND]
-        if (len(q) != 1 or not at(q[0], DS_TOP)
+        if (len(q) != 1 + upright or not at(q[0], DS_TOP)
                 or not sized(q[0], DS_TURNED_SIZE)):
-            return errors + ['want screen 0\'s quad alone at %s size %s, '
+            return errors + ['want screen 0\'s quad %sat %s size %s, '
                              'got %s'
-                             % (DS_TOP, DS_TURNED_SIZE,
+                             % ('' if upright else 'alone ', DS_TOP,
+                                DS_TURNED_SIZE,
                                 [(x['pose'][:3], x['size']) for x in q])]
         for fx, fy in DS_TURNED_POINTS:
             c, _ = colour(image(res, fr, q[0]), fx, fy)
             if not near(c, GREEN):
                 errors.append('screen 0\'s image at %g,%g shows %s, want %s'
                               % (fx, fy, c, GREEN))
+        if not upright:
+            return errors
+        if not at(q[1], DS_UPRIGHT_BOTTOM) or not sized(q[1], DS_UPRIGHT_SIZE):
+            return errors + ['want screen 1\'s quad at %s size %s, got %s %s'
+                             % (DS_UPRIGHT_BOTTOM, DS_UPRIGHT_SIZE,
+                                q[1]['pose'][:3], q[1]['size'])]
+        path = image(res, fr, q[1])
+        errors += picture_errors(path, DS_IMAGE_INSET, IMAGE_QUADRANTS,
+                                 'the picture over screen 1')
+        for fx, fy in DS_IMAGE_OUT:
+            c, _ = colour(path, fx, fy)
+            if not near(c, YELLOW):
+                errors.append('screen 1\'s image at %g,%g shows %s, want %s'
+                              % (fx, fy, c, YELLOW))
         return errors
     return check
 
@@ -4729,7 +4790,6 @@ SCREEN_IMAGE_SHADER_CASES = [
          IMAGE_INVERTED, tuple(255 - v for v in GREEN))},
 ]
 
-BLEND_RE = re.compile(r'\[video_views\] blend=0x([0-9a-f]+)')
 STACK_XR_SIZE = (1.6, 0.768)
 STACK_TRACKED_TOP_SIZE = (1.6, 0.64)
 STACK_TRACKED_BOT_SIZE = (1.06667, 0.64)
@@ -9031,7 +9091,7 @@ CASES = [
      'check': threaded(check_tracked_reinit_paused('projection', 'local'))},
     {'name': 'tracked-reinit-paused-unlocated', 'map': '3ds',
      'options': {'video_views_test_vr': 'local'},
-     'steps': REINIT_PAUSED_UNLOCATED,
+     'steps': REINIT_PAUSED_UNLOCATED, 'reinit_frames': 4,
      'check': check_tracked_reinit_paused('projection', 'local')},
     {'name': 'tracked-reinit-paused-nostage', 'map': '3ds',
      'options': {'video_views_test_vr': 'local'}, 'script': 'fail stage\n',
@@ -9644,6 +9704,8 @@ GL_CHECKS = {
                'screens-shader-inset': check_screens_shader_inset(False)},
     'gl': {'custom-repeat': check_custom('repeat', legacy=True),
            'custom-menu': check_custom('menu', legacy=True),
+           # The menu is in the fallback's one frame: it has no spot.
+           'custom-menu-spot': check_custom('menu', legacy=True),
            'custom-tracked': check_custom('tracked', legacy=True),
            'no-map-custom': check_frame_custom(window=True),
            'crop-threaded-custom': threaded(check_window_crop),
@@ -9753,11 +9815,20 @@ def gl_cases():
     return out
 
 
+# On Xvfb nothing paces a window's swapchain: the core runs as fast as
+# the box draws.
+XVFB_LEFT_OUT = ('pace-window-back',)
+
+
 def select(names, gl, validate):
     """The cases to run, or an error: every name must be one."""
     if gl and validate:
         return None, '--gl and --validate: validation is Vulkan\'s alone'
     pool = gl_cases() if gl else CASES
+    if XVFB:
+        pool = [c for c in pool if c.get('context') != 'wayland'
+                and not any(c['name'] in (n, '%s-%s' % (c.get('lane'), n))
+                            for n in XVFB_LEFT_OUT)]
     known = [c['name'] for c in pool]
     unknown = [n for n in names if n not in known]
     if unknown:
@@ -9841,7 +9912,7 @@ def main():
                                       baseline + case.get('baseline', []))
             if extra:
                 errors.append('validation: ' + ', '.join(extra))
-            if not known:
+            if not known and not (XVFB and VALIDATION_IN in res.log):
                 errors.append('validation: no message at all; did the '
                               'layer load?')
         print('%s %s' % ('FAIL' if errors else 'pass', case['name']))
