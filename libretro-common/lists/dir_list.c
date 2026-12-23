@@ -1071,6 +1071,7 @@ struct dir_list_iter
    bool                collect_stat;
    bool                collect_mtime;
    bool                failed;
+   bool                borrowed;
    bool                prefix_only;
 };
 
@@ -1108,7 +1109,7 @@ static bool dir_list_iter_push(dir_list_iter_t *iter,
 static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
       bool recursive, struct dir_listing *list, dir_list_emit_t emit, void *ctx,
-      bool names_only, dir_list_entry_cb entry_cb)
+      bool names_only, dir_list_entry_cb entry_cb, void *local, size_t capacity)
 {
    dir_list_iter_t *iter;
    struct RDIR *entry;
@@ -1133,9 +1134,12 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
    count = dir_list_filter_size(ext, &ext_bytes);
    if (ext_bytes > (size_t)-1 - base || count > (size_t)-1 - base - ext_bytes)
       return NULL;
-   if (!(iter = (dir_list_iter_t*)malloc(base + ext_bytes + count)))
+   iter = base + ext_bytes + count <= capacity ? (dir_list_iter_t*)local
+      : (dir_list_iter_t*)malloc(base + ext_bytes + count);
+   if (!iter)
       return NULL;
    memset(iter, 0, sizeof(*iter));
+   iter->borrowed    = iter == local;
    iter->cap         = frames;
    iter->prefix_only = prefix_only;
    storage     = (char*)((struct dir_list_iter_frame*)(iter + 1) + frames);
@@ -1206,7 +1210,7 @@ dir_list_iter_t *dir_paths_iter_new(const char *dir, const char *ext,
       bool recursive, struct dir_listing *list)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
-         include_compressed, recursive, list, NULL, NULL, false, NULL);
+         include_compressed, recursive, list, NULL, NULL, false, NULL, NULL, 0);
 }
 
 dir_list_iter_t *dir_paths_iter_new_names(const char *dir, const char *ext,
@@ -1214,7 +1218,7 @@ dir_list_iter_t *dir_paths_iter_new_names(const char *dir, const char *ext,
       struct dir_listing *list)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
-         include_compressed, false, list, NULL, NULL, true, NULL);
+         include_compressed, false, list, NULL, NULL, true, NULL, NULL, 0);
 }
 
 dir_list_iter_t *dir_list_iter_new_sink(const char *dir, const char *ext,
@@ -1222,7 +1226,7 @@ dir_list_iter_t *dir_list_iter_new_sink(const char *dir, const char *ext,
       dir_list_emit_t emit, void *ctx)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
-         include_compressed, false, NULL, emit, ctx, true, NULL);
+         include_compressed, false, NULL, emit, ctx, true, NULL, NULL, 0);
 }
 
 dir_list_iter_t *dir_list_iter_new_path_sink(const char *dir, const char *ext,
@@ -1230,7 +1234,7 @@ dir_list_iter_t *dir_list_iter_new_path_sink(const char *dir, const char *ext,
       dir_list_emit_t emit, void *ctx)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
-         include_compressed, false, NULL, emit, ctx, false, NULL);
+         include_compressed, false, NULL, emit, ctx, false, NULL, NULL, 0);
 }
 
 /* Full-path sink with optional recursive descent. */
@@ -1239,7 +1243,7 @@ dir_list_iter_t *dir_list_iter_new_path_walk(const char *dir, const char *ext,
       dir_list_emit_t emit, void *ctx)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
-         include_compressed, recursive, NULL, emit, ctx, false, NULL);
+         include_compressed, recursive, NULL, emit, ctx, false, NULL, NULL, 0);
 }
 
 dir_list_iter_t *dir_list_iter_new_entries(const char *dir, const char *ext,
@@ -1247,7 +1251,7 @@ dir_list_iter_t *dir_list_iter_new_entries(const char *dir, const char *ext,
       dir_list_entry_cb emit, void *ctx)
 {
    return dir_list_iter_init(dir, ext, dirs, hidden, compressed, false,
-         NULL, NULL, ctx, names_only, emit);
+         NULL, NULL, ctx, names_only, emit, NULL, 0);
 }
 
 struct dir_list_children
@@ -1310,6 +1314,7 @@ static bool dir_list_save_child(void *ctx, const char *name, int type)
 static bool dir_list_collect_children(struct dir_list_children *children,
       const char *dir, const char *ext, bool include_dirs, bool include_hidden)
 {
+   union { dir_list_iter_t align; unsigned char bytes[256]; } local;
    dir_list_iter_t *iter;
    size_t len;
    bool slash, ok;
@@ -1317,8 +1322,9 @@ static bool dir_list_collect_children(struct dir_list_children *children,
       return false;
    slash = len && dir[len - 1] != '/' && dir[len - 1] != '\\';
    children->prefix = len + slash;
-   iter = dir_list_iter_new_sink(dir, ext, include_dirs, include_hidden, false,
-         dir_list_save_child, children);
+   iter = dir_list_iter_init(dir, ext, include_dirs, include_hidden, false,
+         false, NULL, dir_list_save_child, children, true, NULL,
+         local.bytes, sizeof(local.bytes));
    if (!iter)
       return false;
    ok = dir_list_iter_step(iter, NULL, NULL) > 0;
@@ -1701,7 +1707,8 @@ void dir_list_iter_free(dir_list_iter_t *iter)
       retro_closedir(dir_list_iter_frame_at(iter, i)->entry);
    if (iter->overflow)
       free(iter->overflow);
-   free(iter);
+   if (!iter->borrowed)
+      free(iter);
 }
 
 /**
