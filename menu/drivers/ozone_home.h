@@ -633,10 +633,9 @@ static void ozone_home_focus(ozone_home_t *h, int hit)
 
 enum
 {
-   OZ_GRID_FADE_START = 340000,
-   OZ_GRID_SWITCH = 430000,
-   OZ_GRID_REVEAL = 530000,
-   OZ_GRID_READY = 660000
+   OZ_GRID_FADE_START = 150000,
+   OZ_GRID_SWITCH = 210000,
+   OZ_GRID_READY = 300000
 };
 
 static void ozone_home_enter_grid(ozone_home_t *h)

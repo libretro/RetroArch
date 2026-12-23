@@ -17260,7 +17260,7 @@ flush_first_layer:
          float color[16];
          float alpha = elapsed < OZ_GRID_SWITCH
                ? (float)(elapsed - OZ_GRID_FADE_START) / (OZ_GRID_SWITCH - OZ_GRID_FADE_START)
-               : (float)(OZ_GRID_READY - elapsed) / (OZ_GRID_READY - OZ_GRID_REVEAL);
+               : (float)(OZ_GRID_READY - elapsed) / (OZ_GRID_READY - OZ_GRID_SWITCH);
          memcpy(color, ozone->theme->background, sizeof(color));
          gfx_display_set_alpha(color, MIN(1.0f, MAX(0.0f, alpha)));
          gfx_display_draw_quad(p_disp, userdata, dims, 0, 0, dims, dims, color, NULL);
