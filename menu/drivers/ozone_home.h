@@ -141,9 +141,11 @@ static bool ozone_back_to_home(const ozone_handle_t *ozone)
 {
    return !config_get_ptr()->uints.menu_ozone_main_menu_layout
          && ozone->depth == 1 && !ozone->more_open
-         && (ozone->home.classic || ozone->categories_selection_ptr
+         && (ozone->home.classic
+            || (!ozone->show_sidebar && ozone->categories_selection_ptr)
             || (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
-         && !(ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+         && !(ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
+               | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS))
          && !menu_entries_search_get_terms() && !menu_settings_search_active();
 }
 
