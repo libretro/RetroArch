@@ -2568,9 +2568,11 @@ static void gfx_thumbnail_poster_done(retro_task_t *task,
       void *data, void *userdata, const char *err)
 {
    gfx_thumbnail_tag_t *tag = (gfx_thumbnail_tag_t*)userdata;
-   /* Scrolling can reuse this stable slot before the previous task lands. */
+   /* The original request follows the tag. A folder still identifies
+    * its slot even when tag->path now names the selected child. */
+   const char *request = (const char*)(tag + 1);
    if (tag->list_id != gfx_thumb_st.list_id
-         || !gfx_thumbnail_has_file(tag->thumbnail, tag->path))
+         || !gfx_thumbnail_has_file(tag->thumbnail, request))
       tag->thumbnail = NULL;
    else
    {
@@ -2581,7 +2583,7 @@ static void gfx_thumbnail_poster_done(retro_task_t *task,
       if (tag->poster_bytes)
          *tag->poster_bytes = task_image_source_size(task);
 #if defined(HAVE_MENU) && !defined(GFX_MEDIA_ONLY) && (defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI) || defined(HAVE_PIX16))
-      if (tag->poster_bytes && data && !err)
+      if (tag->path && data && !err)
          menu_tiles_media_icon(tag->path, (struct texture_image*)data);
 #endif
       if (task_image_detach_video_stream(task, &stream, &type,
@@ -2668,9 +2670,10 @@ static void gfx_thumbnail_folder_done(retro_task_t *task,
    if (tag->list_id == gfx_thumb_st.list_id &&
          gfx_thumbnail_has_file(tag->thumbnail, tag->path))
    {
-      /* The tag survives through image completion. Only a name too
-       * long for its tail needs the image task to take a copy. */
       unsigned flags = GFX_THUMBNAIL_LOAD_FLAGS;
+      /* Keep the inline child for tile artwork. Oversized names are
+       * copied by the image task and their scan buffer is freed below. */
+      tag->path = borrowed ? (const char*)data : NULL;
       if (borrowed)
          flags |= TASK_IMAGE_LOAD_BORROW_PATHS;
       queued = data && !err && !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
