@@ -10655,8 +10655,11 @@ bool init_netplay(const char *server, unsigned port, const char *mitm_session)
    if (!core_set_netplay_callbacks())
       goto failure;
 
-   /* Map the core's quirks to our quirks. */
-   if (serialization_quirks & RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE)
+   /* Map the core's quirks to our quirks. A core that sends packets of its
+    * own is never asked for a state, so there is none to wait for: waiting
+    * would leave the socket buffers without room for one packet. */
+   if (     (serialization_quirks & RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE)
+         && modus != NETPLAY_MODUS_CORE_PACKET_INTERFACE)
       quirks |= NETPLAY_QUIRK_INITIALIZATION;
    if (serialization_quirks & RETRO_SERIALIZATION_QUIRK_ENDIAN_DEPENDENT)
       quirks |= NETPLAY_QUIRK_ENDIAN_DEPENDENT;
