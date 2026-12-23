@@ -1311,6 +1311,13 @@ static bool dir_list_save_child(void *ctx, const char *name, int type)
    return true;
 }
 
+/* Finish collection before recursive visitor callbacks run, so its
+ * iterator workspace does not remain in each visitor's stack frame. */
+#if defined(_MSC_VER) && _MSC_VER >= 1300
+__declspec(noinline)
+#elif defined(__GNUC__)
+__attribute__((noinline))
+#endif
 static bool dir_list_collect_children(struct dir_list_children *children,
       const char *dir, const char *ext, bool include_dirs, bool include_hidden)
 {
