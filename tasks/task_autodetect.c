@@ -164,10 +164,9 @@ static bool autoconfig_handle_is_current(
 /* Utility functions */
 /*********************/
 
-static void free_autoconfig_handle(autoconfig_handle_t *autoconfig_handle)
+static void input_autoconfigure_free(retro_task_t *task)
 {
-   if (!autoconfig_handle)
-      return;
+   autoconfig_handle_t *autoconfig_handle = (autoconfig_handle_t*)task->state;
 
    if (autoconfig_handle->lookup.dir)
       retro_closedir(autoconfig_handle->lookup.dir);
@@ -198,16 +197,6 @@ static void free_autoconfig_handle(autoconfig_handle_t *autoconfig_handle)
       config_file_free(autoconfig_handle->autoconfig_file);
       autoconfig_handle->autoconfig_file = NULL;
    }
-
-   free(autoconfig_handle);
-   autoconfig_handle = NULL;
-}
-
-static void input_autoconfigure_free(retro_task_t *task)
-{
-   autoconfig_handle_t *autoconfig_handle = NULL;
-   if (task && (autoconfig_handle = (autoconfig_handle_t*)task->state))
-      free_autoconfig_handle(autoconfig_handle);
 }
 
 /******************************/
@@ -1709,12 +1698,6 @@ static bool input_autoconfigure_connect_main(const char *name, uint32_t name_has
 static bool input_autoconfigure_disconnect_main(unsigned port,
       const char *name);
 
-static void input_autoconfigure_state_free(retro_task_t *task)
-{
-   free(task->state);
-   task->state = NULL;
-}
-
 static void input_autoconfigure_handoff_handler(retro_task_t *task)
 {
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
@@ -1785,8 +1768,9 @@ static bool input_autoconfigure_handoff(bool is_connect, uint32_t name_hash,
        || !autoconfig_handoff_measure(driver,
                sizeof(((input_device_info_t*)0)->joypad_driver), &driver_len, &total))
       return false;
-   if (!(handoff = (autoconfig_handoff_t*)malloc(total)))
+   if (!(task = task_init_with_state(total)))
       return false;
+   handoff = (autoconfig_handoff_t*)task->state;
 
    /* Driver strings can expire before the callback. Keep them in the tail. */
    next = (char*)(handoff + 1);
@@ -1804,15 +1788,8 @@ static bool input_autoconfigure_handoff(bool is_connect, uint32_t name_hash,
    strlcpy(handoff->tag, tag ? tag : "", sizeof(handoff->tag));
    handoff->is_connect = is_connect ? 1 : 0;
 
-   if (!(task = task_init()))
-   {
-      free(handoff);
-      return false;
-   }
    task->handler  = input_autoconfigure_handoff_handler;
    task->callback = cb_input_autoconfigure_handoff;
-   task->cleanup  = input_autoconfigure_state_free;
-   task->state    = handoff;
    task_set_flags(task, RETRO_TASK_FLG_MAIN_THREAD, true);
    task_queue_push(task);
    return true;
@@ -2040,9 +2017,11 @@ static bool input_autoconfigure_connect_main(
       }
    }
 
-   if (!(autoconfig_handle = (autoconfig_handle_t*)
-            calloc(1, sizeof(*autoconfig_handle) + base_size + driver_size)))
+   if (!(task = task_init_with_state(sizeof(*autoconfig_handle)
+               + base_size + driver_size)))
       return false;
+   autoconfig_handle = (autoconfig_handle_t*)task->state;
+   memset(autoconfig_handle, 0, sizeof(*autoconfig_handle));
 
    autoconfig_handle->event.port                         = port;
    autoconfig_handle->name_hash                    = name_hash;
@@ -2129,14 +2108,7 @@ static bool input_autoconfigure_connect_main(
    }
 
    /* Configure task */
-   if (!(task = task_init()))
-   {
-      free_autoconfig_handle(autoconfig_handle);
-      return false;
-   }
-
    task->handler  = input_autoconfigure_connect_handler;
-   task->state    = autoconfig_handle;
    task->title    = NULL;
    task->callback = cb_input_autoconfigure_connect;
    task->cleanup  = input_autoconfigure_free;
@@ -2328,10 +2300,9 @@ static bool input_autoconfigure_disconnect_main(unsigned port,
    if (name_len >= sizeof(((input_device_info_t*)0)->name))
       name_len = sizeof(((input_device_info_t*)0)->name) - 1;
 
-   disconnect = (autoconfig_disconnect_t*)malloc(sizeof(*disconnect) + name_len + 1);
-   if (!disconnect)
+   if (!(task = task_init_with_state(sizeof(*disconnect) + name_len + 1)))
       return false;
-
+   disconnect = (autoconfig_disconnect_t*)task->state;
    disconnect->event.port = port;
    disconnect->notify = notification_show_autoconfig;
    saved_name = (char*)(disconnect + 1);
@@ -2339,17 +2310,9 @@ static bool input_autoconfigure_disconnect_main(unsigned port,
    saved_name[name_len] = '\0';
 
    /* Configure task */
-   if (!(task = task_init()))
-   {
-      free(disconnect);
-      return false;
-   }
-
    task->handler  = input_autoconfigure_disconnect_handler;
-   task->state    = disconnect;
    task->title    = NULL;
    task->callback = cb_input_autoconfigure_disconnect;
-   task->cleanup  = input_autoconfigure_state_free;
 
    disconnect->event.seq = (unsigned)retro_atomic_fetch_add_int(
          &autoconfig_port_seq[port], 1) + 1;
