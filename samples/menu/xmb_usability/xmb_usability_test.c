@@ -5583,14 +5583,22 @@ static void xmb_test_shared_icons(xmb_handle_t *xmb)
                "direct monochrome rendering matches filtered native pixels");
       }
    }
+   if (work)
+   {
+      CHECK(xmb_mono_render(work, "settings.png", 0, 64) == 64
+            && xmb_mono_render(work, "settings.png", 0, 128) == 128,
+            "named menu artwork uses the requested render size");
+      CHECK(xmb_mono_render(work, "key.png", 0, 64) == GFX_MONO_SIDE,
+            "multicolour keycaps retain their native canvas before filtering");
+   }
    for (i = 0; work && pixels && i < ARRAY_SIZE(xmb_mono_shared); i++)
    {
       unsigned slot = xmb_mono_shared[i][0];
       unsigned owner = xmb_mono_shared[i][1];
-      unsigned side = xmb_mono_render(work, xmb_texture_path(owner), 0);
+      unsigned side = xmb_mono_render(work, xmb_texture_path(owner), 0, GFX_MONO_SIDE);
       CHECK(owner < slot && side == GFX_MONO_SIDE, "monochrome owner loads first");
       memcpy(pixels, work->pixels, sizeof(work->pixels));
-      CHECK(xmb_mono_render(work, xmb_texture_path(slot), 0) == side &&
+      CHECK(xmb_mono_render(work, xmb_texture_path(slot), 0, GFX_MONO_SIDE) == side &&
             !memcmp(pixels, work->pixels, sizeof(work->pixels)),
             "shared monochrome art must match pixel for pixel");
       xmb->textures.list[owner] = xmb->textures.list[slot] = &first;

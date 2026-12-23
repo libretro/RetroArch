@@ -57,7 +57,7 @@ static unsigned xmb_mono_draw_icon(struct gfx_mono_work *work, size_t i, unsigne
 }
 
 static unsigned xmb_mono_render(struct gfx_mono_work *work, const char *name,
-      size_t len)
+      size_t len, unsigned side)
 {
    size_t i;
    if (string_is_equal(name, "pointer.png"))
@@ -73,7 +73,7 @@ static unsigned xmb_mono_render(struct gfx_mono_work *work, const char *name,
    i = xmb_mono_find_len(name, len);
    if (i == ARRAY_SIZE(xmb_mono_icons))
       return 0;
-   return xmb_mono_draw_icon(work, i, GFX_MONO_SIDE);
+   return xmb_mono_draw_icon(work, i, side);
 }
 
 #ifdef HAVE_GFX_WIDGETS
