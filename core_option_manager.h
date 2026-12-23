@@ -40,10 +40,11 @@ struct core_option
    /* val_hashes[i]: hash of vals[i].value; points
     * into the storage following the option array */
    uint32_t *val_hashes;
-   /* default_index, index: correspond to
+   /* default_index, index, saved_index: correspond to
     * option *value* indices */
    size_t default_index;
    size_t index;
+   size_t saved_index; /* What loading the options file would select */
    struct core_category *category;
    uint32_t key_hash;
    uint32_t next_member; /* One-based option index, zero ends the category. */
@@ -515,6 +516,16 @@ bool core_option_manager_set_display(core_option_manager_t *opt,
  **/
 void core_option_manager_flush(core_option_manager_t *opt,
       config_file_t *conf);
+
+/**
+ * core_option_manager_mark_saved:
+ *
+ * @opt : options manager handle
+ *
+ * Takes the current values as those of the options file.
+ * Call once the file has been written.
+ **/
+void core_option_manager_mark_saved(core_option_manager_t *opt);
 
 RETRO_END_DECLS
 

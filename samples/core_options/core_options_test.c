@@ -175,6 +175,7 @@ static void t_v2(void)
             && core_option_value_label(&opt->opts[i], 2) == opt->opts[i].vals[2].value,
             "t_res borrows values before and after the custom label");
       CHECK(opt->opts[i].index == 1, "t_res default not applied");
+      CHECK(opt->opts[i].saved_index == 1, "an unknown saved value is the default");
       CHECK(!strcmp(core_option_manager_get_val(opt, i), "640x480"), "t_res value");
       CHECK(!strcmp(core_option_manager_get_val_label(opt, i), "Double"), "t_res label");
       CHECK(core_option_manager_get_val_idx(opt, i, "1280x960", &idx) && idx == 2,
@@ -190,6 +191,13 @@ static void t_v2(void)
       CHECK(opt->opts[i].index == 1, "t_flag config value not applied");
       CHECK(!strcmp(core_option_manager_get_val_label(opt, i), "ON"),
             "t_flag label not sanitised");
+      CHECK(opt->opts[i].saved_index == 1 && opt->opts[i].default_index == 0,
+            "t_flag saved value differs from its default");
+      core_option_manager_set_val(opt, i, 0, false);
+      CHECK(opt->opts[i].index == 0 && opt->opts[i].saved_index == 1,
+            "a change leaves the saved value");
+      core_option_manager_mark_saved(opt);
+      CHECK(opt->opts[i].saved_index == 0, "a save takes the current value");
    }
 
    i = find_option(opt, "t_full");

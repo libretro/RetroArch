@@ -8165,6 +8165,7 @@ bool core_options_create_override(bool game_specific)
 
    if (!config_file_write(conf, options_path, true))
       goto error;
+   core_option_manager_mark_saved(runloop_st->core_options);
 
    RARCH_LOG("[Core] Core options file created: \"%s\".\n", options_path);
    _msg = msg_hash_to_str(MSG_CORE_OPTIONS_FILE_CREATED_SUCCESSFULLY);
@@ -8209,6 +8210,7 @@ bool core_options_remove_override(bool game_specific)
    const char *current_options_path = NULL;
    config_file_t *conf              = NULL;
    bool folder_options_active       = false;
+   size_t i;
 
    new_options_path[0]              = '\0';
 
@@ -8235,6 +8237,8 @@ bool core_options_remove_override(bool game_specific)
    /* Remove current options file, if required */
    if (path_is_valid(current_options_path))
       filestream_delete(current_options_path);
+   for (i = 0; i < coreopts->size; i++)
+      coreopts->opts[i].saved_index = coreopts->opts[i].default_index;
 
    /* Reload any existing 'parent' options file
     * > If we have removed a game-specific config,
@@ -8281,7 +8285,7 @@ bool core_options_remove_override(bool game_specific)
    if (   folder_options_active
        || path_is_valid(new_options_path))
    {
-      size_t i, j;
+      size_t j;
 
       if (!(conf = config_file_new_from_path_to_string(new_options_path)))
          goto error;
@@ -8302,7 +8306,8 @@ bool core_options_remove_override(bool game_specific)
          {
             if (string_is_equal(option->vals[j].value, entry->value))
             {
-               option->index = j;
+               option->index       = j;
+               option->saved_index = j;
                break;
             }
          }
@@ -8507,6 +8512,9 @@ static bool runloop_core_options_write(const char **out_path)
                path_core_options, true);
       }
    }
+
+   if (ret)
+      core_option_manager_mark_saved(coreopts);
 
    if (out_path)
       *out_path = path_core_options;

@@ -49,6 +49,7 @@
 #include "../../../configuration.h"
 #include "../../../file_path_special.h"
 #include "../../../input/overlay_v2_builtin.h"
+#include "../../../paths.h"
 #include "../../../retroarch.h"
 #include "../../../list_special.h"
 #include "../../../setting_list.h"
@@ -2610,12 +2611,104 @@ static void lane_core_option_highlight(void)
    CHECK(!core_option_highlighted(&list), "highlight color off");
    settings->uints.menu_changed_setting_color = MENU_CHANGED_SETTING_COLOR_AUTO;
    settings->ints.menu_changed_setting_source = MENU_CHANGED_SETTING_SOURCE_CONFIG;
-   CHECK(!core_option_highlighted(&list), "the global configuration holds no core options");
+   CHECK(!core_option_highlighted(&list), "core option as saved is not highlighted");
+   option.index = 1;
+   CHECK(core_option_highlighted(&list), "core option off its saved value is highlighted");
 
    settings->ints.menu_changed_setting_source = source;
    settings->uints.menu_changed_setting_color = color;
    runloop->core_options = saved;
    menu_rows_deinitialize(&list);
+}
+
+/* The saved value follows the options file in use through saves and
+ * overrides. */
+static void lane_core_option_saved(const char *dir)
+{
+   static struct retro_core_option_v2_definition defs[] = {
+      {"alpha", "Alpha", NULL, NULL, NULL, NULL,
+         {{"a", NULL}, {"b", NULL}, {"c", NULL}, {NULL, NULL}}, "a"},
+      {"beta", "Beta", NULL, NULL, NULL, NULL,
+         {{"a", NULL}, {"b", NULL}, {NULL, NULL}}, "a"},
+      {NULL, NULL, NULL, NULL, NULL, NULL, {{NULL, NULL}}, NULL}
+   };
+   static char conf[PATH_MAX_LENGTH], saved_dir[PATH_MAX_LENGTH];
+   struct retro_core_options_v2 options = {NULL, NULL};
+   settings_t *settings = config_get_ptr();
+   runloop_state_t *runloop = runloop_state_get_ptr();
+   core_option_manager_t *saved = runloop->core_options, *opt;
+   const char *saved_name = runloop->system.info.library_name;
+   const char *base = path_get(RARCH_PATH_BASENAME);
+   char *saved_base = strdup(base ? base : "");
+   uint32_t flags = runloop->flags;
+   int source = settings->ints.menu_changed_setting_source;
+   unsigned color = settings->uints.menu_changed_setting_color;
+   bool global = settings->bools.global_core_options;
+   menu_rows_t list = {0};
+
+   options.definitions = defs;
+   strlcpy(saved_dir, settings->paths.directory_menu_config, sizeof(saved_dir));
+   strlcpy(settings->paths.directory_menu_config, dir,
+         sizeof(settings->paths.directory_menu_config));
+   settings->bools.global_core_options = false;
+   settings->ints.menu_changed_setting_source = MENU_CHANGED_SETTING_SOURCE_CONFIG;
+   settings->uints.menu_changed_setting_color = MENU_CHANGED_SETTING_COLOR_AUTO;
+   runloop->system.info.library_name = "saved_core";
+   runloop->flags &= ~(RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE);
+   path_set(RARCH_PATH_BASENAME, "/games/title");
+   path_clear(RARCH_PATH_CORE_OPTIONS);
+   fill_pathname_join_special(conf, dir, "saved_core", sizeof(conf));
+   path_mkdir(conf);
+   fill_pathname_join_special(conf, conf, "saved_core.opt", sizeof(conf));
+   filestream_write_file(conf, "alpha = \"b\"\n", 12);
+
+   opt = core_option_manager_new(conf, NULL, &options, false);
+   CHECK(opt != NULL, "saved options manager");
+   if (opt)
+   {
+      runloop->core_options = opt;
+      menu_entries_append(&list, "Alpha", "", MENU_ENUM_LABEL_CORE_OPTION_ENTRY,
+            MENU_SETTINGS_CORE_OPTION_START, 0, 0, NULL);
+      CHECK(!core_option_highlighted(&list), "a loaded value is the saved one");
+      core_option_manager_set_val(opt, 0, 2, false);
+      CHECK(core_option_highlighted(&list), "an unsaved change is highlighted");
+
+      core_options_flush();
+      CHECK(!core_option_highlighted(&list), "saving to disk ends the highlight");
+
+      core_option_manager_set_val(opt, 0, 0, false);
+      core_option_manager_set_val(opt, 1, 1, false);
+      CHECK(core_options_create_override(true), "game override created");
+      CHECK(!core_option_highlighted(&list), "a new override holds the current value");
+
+      /* The core's file has no beta once rewritten here */
+      filestream_write_file(conf, "alpha = \"b\"\n", 12);
+      core_option_manager_set_val(opt, 0, 2, false);
+      CHECK(core_options_remove_override(true), "game override removed");
+      CHECK(opt->opts[0].index == 1 && !core_option_highlighted(&list),
+            "removing an override returns to the parent file");
+      CHECK(opt->opts[1].index == 1 && opt->opts[1].saved_index == 0,
+            "an option the parent file lacks is saved as its default");
+
+      filestream_delete(conf);
+      CHECK(core_options_create_override(true) && core_options_remove_override(true),
+            "override over no parent file");
+      CHECK(core_option_highlighted(&list), "without a file the defaults are saved");
+      menu_rows_deinitialize(&list);
+      core_option_manager_free(opt);
+   }
+
+   runloop->core_options = saved;
+   runloop->system.info.library_name = saved_name;
+   runloop->flags = flags;
+   path_set(RARCH_PATH_BASENAME, saved_base ? saved_base : "");
+   free(saved_base);
+   path_clear(RARCH_PATH_CORE_OPTIONS);
+   strlcpy(settings->paths.directory_menu_config, saved_dir,
+         sizeof(settings->paths.directory_menu_config));
+   settings->bools.global_core_options = global;
+   settings->ints.menu_changed_setting_source = source;
+   settings->uints.menu_changed_setting_color = color;
 }
 
 /* A row outliving a shorter option set names no option. The slot past
@@ -3404,6 +3497,7 @@ int main(int argc, char *argv[])
 #endif
    lane_core_option_dropdown();
    lane_core_option_highlight();
+   lane_core_option_saved(dir);
    lane_core_option_stale();
    lane_core_option_borrow();
    lane_setting_meter();

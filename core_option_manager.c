@@ -878,11 +878,13 @@ static void core_option_manager_apply_config(core_option_manager_t *opt,
 {
    struct core_option *option = &opt->opts[idx];
    struct config_entry_list *entry;
-   if (!option->key)
-      return;
-   entry = config_get_entry(config_src ? config_src : opt->conf, option->key);
-   if (entry)
-      core_option_manager_get_val_idx(opt, idx, entry->value, &option->index);
+   if (option->key)
+   {
+      entry = config_get_entry(config_src ? config_src : opt->conf, option->key);
+      if (entry)
+         core_option_manager_get_val_idx(opt, idx, entry->value, &option->index);
+   }
+   option->saved_index = option->index;
 }
 
 /* Parses a single legacy core options interface
@@ -1973,4 +1975,19 @@ void core_option_manager_flush(core_option_manager_t *opt,
          config_set_string(conf, option->key,
                opt->opts[i].vals[opt->opts[i].index].value);
    }
+}
+
+/**
+ * core_option_manager_mark_saved:
+ *
+ * @opt : options manager handle
+ *
+ * Takes the current values as those of the options file.
+ * Call once the file has been written.
+ **/
+void core_option_manager_mark_saved(core_option_manager_t *opt)
+{
+   size_t i;
+   for (i = 0; i < opt->size; i++)
+      opt->opts[i].saved_index = opt->opts[i].index;
 }

@@ -997,14 +997,14 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
       if (option->vals && option->num_values == 2)
          entry->setting_type = ST_BOOL;
 
-      /* Core options are not in the global configuration, so only
-       * their defaults can be compared with */
-      if (     (entry_flags & MENU_ENTRY_FLAG_BASELINE_ENABLED)
-            && option->index != option->default_index)
+      /* The configuration of a core option is its options file */
+      if (entry_flags & MENU_ENTRY_FLAG_BASELINE_ENABLED)
       {
          settings_t *settings = config_get_ptr();
-         if (     settings->ints.menu_changed_setting_source
-                     == MENU_CHANGED_SETTING_SOURCE_DEFAULT
+         size_t baseline      = settings->ints.menu_changed_setting_source
+                  == MENU_CHANGED_SETTING_SOURCE_DEFAULT
+               ? option->default_index : option->saved_index;
+         if (     option->index != baseline
                && settings->uints.menu_changed_setting_color
                      != MENU_CHANGED_SETTING_COLOR_OFF)
             entry->flags |= MENU_ENTRY_FLAG_BASELINE_DIFFERS;
