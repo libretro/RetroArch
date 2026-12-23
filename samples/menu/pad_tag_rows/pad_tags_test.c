@@ -331,7 +331,7 @@ static const char *row_path(int i)
 /* Row @i's value as the menu drivers draw it */
 static void row_value(int i, char *s, size_t len)
 {
-   menu_entry_t entry;
+   struct menu_row_view entry;
    *s = '\0';
    if (i < 0)
       return;
@@ -343,7 +343,7 @@ static void row_value(int i, char *s, size_t len)
 
 static void row_sublabel(int i, char *s, size_t len)
 {
-   menu_entry_t entry;
+   struct menu_row_view entry;
    *s = '\0';
    if (i < 0)
       return;

@@ -665,7 +665,7 @@ int main(int argc, char **argv)
    /* a list another hand changes before the frame: the entry asked for
     * is not reached, and the request after it is not held to that */
    {
-      menu_entry_t *entry = (menu_entry_t*)malloc(sizeof(*entry));
+      struct menu_row_view *entry = (struct menu_row_view*)malloc(sizeof(*entry));
       reply[0]=0; cmd.error=false;
       CHECK(entry && command_menu(&cmd,"select 0") && !reply[0]);
       if (entry)

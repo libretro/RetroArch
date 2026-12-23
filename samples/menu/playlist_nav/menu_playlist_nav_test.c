@@ -259,7 +259,7 @@ static size_t open_playlists_screen(void)
  * menu bound to that entry. */
 static bool press_ok_at(size_t index)
 {
-   menu_entry_t entry;
+   struct menu_row_view entry;
    menu_rows_t *list = selection_buf();
    if (!list || index >= list->size)
       return false;
@@ -287,7 +287,7 @@ static bool press_ok_on_match(const char *needle, bool match_label)
       const char *s = match_label ? buf->list[i].label : buf->list[i].path;
       if (s && strstr(s, needle))
       {
-         menu_entry_t entry;
+         struct menu_row_view entry;
          menu_st->selection_ptr = i;
          MENU_ENTRY_INITIALIZE(entry);
          /* The macro zeroes flags, and menu_entry_get() fills only
@@ -385,7 +385,7 @@ static void lane_entry_past_end(void)
 {
    unsigned had     = failures;
    menu_rows_t *buf = selection_buf();
-   menu_entry_t entry;
+   struct menu_row_view entry;
 
    CHECK(buf && buf->size > 0, "no entry list to read past");
    if (buf && buf->size > 0)
@@ -510,7 +510,7 @@ static void press_back(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    size_t sel                 = menu_st->selection_ptr;
-   menu_entry_t entry;
+   struct menu_row_view entry;
    MENU_ENTRY_INITIALIZE(entry);
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
    menu_entry_get(&entry, 0, sel, NULL, true);
@@ -1304,7 +1304,7 @@ static void check_xmb_group_scroll_and_reload(const char *path)
    static const char *names[] = {"Zulu A", "Alpha A", "Mike A", "Zulu B", "Alpha B", "Mike B", "Foreign A", "Foreign B"};
    struct menu_state *menu = menu_state_get_ptr();
    bool scroll = menu->scroll.mode;
-   menu_entry_t entry;
+   struct menu_row_view entry;
    unsigned i;
    FILE *file = fopen(path, "wb");
    CHECK(file != NULL, "create grouped alphabet fixture");

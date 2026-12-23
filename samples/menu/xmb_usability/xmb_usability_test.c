@@ -612,6 +612,11 @@ static int xmb_test_reset(const char *path, const char *label,
    return 0;
 }
 
+static int xmb_test_reset_select(struct menu_row_view *entry, size_t idx)
+{
+   return xmb_test_reset(entry->path, entry->label, entry->type, idx, entry->entry_idx);
+}
+
 static size_t xmb_test_value(menu_rows_t *list, unsigned *spacing,
       unsigned type, unsigned index, const char *label, char *value,
       size_t value_length, const char *path, char *newpath, size_t path_length)
@@ -793,7 +798,7 @@ static void xmb_test_borrowed_paths(void)
       "/folder/game.ext", "/folder/game", "/folder/.hidden",
       "/folder/.hidden.ext", "/folder/", "archive.tar.gz", "", "."
    };
-   static menu_entry_t entry;
+   static struct menu_row_view entry;
    char expected[sizeof(entry.path)];
    unsigned i;
    for (i = 0; i < sizeof(paths) / sizeof(paths[0]); i++)
@@ -851,7 +856,7 @@ static int xmb_test_parent_sublabel(menu_rows_t *list,
       char *s, size_t len);
 
 void xmb_test_meter_draw(gfx_display_t *display, void *userdata,
-      unsigned dims, const menu_entry_t *entry, int x, int y,
+      unsigned dims, const struct menu_row_view *entry, int x, int y,
       unsigned width, uint32_t color, enum menu_meter_style style)
 {
    (void)display; (void)userdata; (void)dims; (void)entry;
@@ -1340,7 +1345,7 @@ static void xmb_test_controls_setting(const char *path)
 static void xmb_test_actions(xmb_handle_t *xmb, menu_rows_t *list)
 {
    xmb_action_bar_t bar;
-   static menu_entry_t entry;
+   static struct menu_row_view entry;
    menu_file_list_cbs_t cbs;
    rarch_setting_t setting;
    video_frame_info_t video;
@@ -1797,7 +1802,7 @@ static void xmb_test_category_caption_visibility(void)
 static void xmb_test_context(xmb_handle_t *xmb)
 {
    static playlist_config_t playlist_config;
-   static char long_title[sizeof(((menu_entry_t*)0)->path) * 2];
+   static char long_title[sizeof(((struct menu_row_view*)0)->path) * 2];
    struct playlist_entry playlist_entry;
    struct menu_state *menu_st = menu_state_get_ptr();
    const menu_ctx_driver_t *saved_driver = menu_st->driver_ctx;
@@ -2491,7 +2496,7 @@ static void xmb_test_context_touch(xmb_handle_t *xmb)
    menu_rows_t options = {0};
    menu_rows_t *saved = menu->entries.list->selection_buf[0];
    xmb_context_layout_t layout;
-   menu_entry_t entry;
+   struct menu_row_view entry;
    size_t selection = menu->selection_ptr;
    size_t saved_selection = selection;
    bool saved_inhibit = menu->input_state.select_inhibit;
@@ -4964,7 +4969,7 @@ static void xmb_test_settings_pointer(xmb_handle_t *xmb, menu_rows_t *list,
    const menu_ctx_driver_t *saved = menu->driver_ctx;
    menu_search_terms_t search = {0};
    menu_file_list_cbs_t frame = {0}, row = {0};
-   menu_entry_t entry = {0};
+   struct menu_row_view entry = {0};
 
    menu->driver_ctx = &menu_ctx_xmb;
    menu->selection_ptr = 0;
@@ -4975,7 +4980,7 @@ static void xmb_test_settings_pointer(xmb_handle_t *xmb, menu_rows_t *list,
    search.size = 1;
    menu_search_set_term(&search, 0, "Sync");
    row.action_right = row.action_left = xmb_test_edit;
-   row.action_select = xmb_test_reset;
+   row.action_select = xmb_test_reset_select;
    list->list[0].actiondata = &row;
    xmb->depth = 1;
    xmb->last_dims = VIDEO_SCALE_PACK(640, 480);

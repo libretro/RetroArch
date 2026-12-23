@@ -586,7 +586,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             void *saved = rows->list[selected].userdata;
             materialui_node_t row = {0};
             materialui_node_t *replacement;
-            menu_entry_t entry;
+            struct menu_row_view entry;
             unsigned header = disp_get_ptr()->header_height;
             unsigned row_y = header + 32;
             unsigned g;
@@ -846,7 +846,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             unsigned edge = 720 - 720 / tabs;
             unsigned nav_y;
             unsigned nav_x = 1280 - VIDEO_SCALE_W(mui->nav_bar_layout_dims) / 2;
-            menu_entry_t entry;
+            struct menu_row_view entry;
             MUSIC_REQUIRE(mui->nav_bar.location == MUI_NAV_BAR_LOCATION_RIGHT
                   && mui->nav_bar.back_tab.enabled);
             MENU_ENTRY_INITIALIZE(entry);

@@ -2969,7 +2969,7 @@ static void session_menu_read_row(size_t i,
       char *sublabel_out, size_t sublabel_len)
 {
    menu_rows_t *buf = session_menu_selection_buf();
-   menu_entry_t *entry;
+   struct menu_row_view *entry;
    if (!buf || i >= buf->size)
    {
       if (value_out && value_len)
@@ -2978,7 +2978,7 @@ static void session_menu_read_row(size_t i,
          sublabel_out[0] = '\0';
       return;
    }
-   entry = (menu_entry_t*)calloc(1, sizeof(*entry));
+   entry = (struct menu_row_view*)calloc(1, sizeof(*entry));
    if (!entry)
       return;
    entry->enum_idx  = MSG_UNKNOWN;
@@ -2997,11 +2997,11 @@ static void session_menu_read_row(size_t i,
 static void session_menu_press(size_t i, enum menu_action action, bool wait_idle)
 {
    menu_rows_t *buf           = session_menu_selection_buf();
-   menu_entry_t *entry;
+   struct menu_row_view *entry;
    struct menu_state *menu_st = menu_state_get_ptr();
    if (!buf || i >= buf->size)
       return;
-   entry = (menu_entry_t*)calloc(1, sizeof(*entry));
+   entry = (struct menu_row_view*)calloc(1, sizeof(*entry));
    if (!entry)
       return;
    menu_st->selection_ptr     = i;
@@ -5557,7 +5557,7 @@ static bool accept_press_ok(const char *needle)
       const char *p = buf->list[i].path;
       if (p && strstr(p, needle))
       {
-         menu_entry_t entry;
+         struct menu_row_view entry;
          menu_st->selection_ptr = i;
          MENU_ENTRY_INITIALIZE(entry);
          entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED

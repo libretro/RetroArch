@@ -33,9 +33,7 @@
 #define BIND_ACTION_SELECT(cbs, name) (cbs)->action_select = (name)
 #endif
 
-static int action_select_default(
-      const char *path, const char *label, unsigned type,
-      size_t idx, size_t entry_idx)
+static int action_select_default(struct menu_row_view *entry, size_t idx)
 {
    int ret                    = 0;
    enum menu_action action    = MENU_ACTION_NOOP;
@@ -94,24 +92,17 @@ static int action_select_default(
 
    if (action != MENU_ACTION_NOOP)
    {
-      /* menu_entry_t carries the entry's path/label/value strings
-       * inline -- several KiB even at console path lengths -- so it
-       * is heap-held here rather than framed on the menu task stack. */
-      menu_entry_t *entry = (menu_entry_t*)malloc(sizeof(*entry));
-
-      if (!entry)
-         return -1;
-      MENU_ENTRY_INITIALIZE((*entry));
-
-      entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED
-                    | MENU_ENTRY_FLAG_LABEL_ENABLED;
-      /* Note: If menu_entry_action() is modified,
-       * will have to verify that these parameters
-       * remain unused... */
-      menu_entry_get(entry, 0, idx, NULL, false);
-
+      /* The iterate loop already resolved the raw action fields.
+       * Pointer and search callers may supply a display-only view.
+       * Fill their scratch space before dispatch can rebuild the list. */
+      if (entry != &menu_st->iterate_entry)
+      {
+         MENU_ENTRY_INITIALIZE((*entry));
+         entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED
+                       | MENU_ENTRY_FLAG_LABEL_ENABLED;
+         menu_entry_get(entry, 0, idx, NULL, false);
+      }
       ret = menu_entry_action(entry, idx, action);
-      free(entry);
    }
 
    task_queue_check();
@@ -119,17 +110,16 @@ static int action_select_default(
    return ret;
 }
 
-static int action_select_path_use_directory(const char *path,
-      const char *label, unsigned type, size_t idx, size_t entry_idx)
+static int action_select_path_use_directory(struct menu_row_view *entry, size_t idx)
 {
-   return action_ok_path_use_directory(path, label, type, idx, 0 /* unused */);
+   return action_ok_path_use_directory(entry->path, entry->label,
+         entry->type, idx, 0 /* unused */);
 }
 
-static int action_select_core_setting(const char *path,
-      const char *label, unsigned type,
-      size_t idx, size_t entry_idx)
+static int action_select_core_setting(struct menu_row_view *entry, size_t idx)
 {
-   return action_ok_core_option_dropdown_list(path, label, type, idx, 0);
+   return action_ok_core_option_dropdown_list(entry->path, entry->label,
+         entry->type, idx, 0);
 }
 
 static int menu_cbs_init_bind_select_compare_type(

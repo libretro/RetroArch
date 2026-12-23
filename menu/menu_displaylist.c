@@ -11574,7 +11574,7 @@ static unsigned picker_read(enum msg_hash_enums id)
    }
 }
 
-uint32_t menu_setting_color_preview(const menu_entry_t *entry)
+uint32_t menu_setting_color_preview(const struct menu_row_view *entry)
 {
    if (entry->enum_idx < MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION || entry->enum_idx > MENU_ENUM_LABEL_VALUE_PICKER_BLUE)
       return 0;

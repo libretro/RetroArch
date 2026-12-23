@@ -100,7 +100,7 @@ static void run_frame(void)
 static void press_ok_at(size_t i)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   menu_entry_t entry;
+   struct menu_row_view entry;
    menu_st->selection_ptr = i;
    MENU_ENTRY_INITIALIZE(entry);
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED

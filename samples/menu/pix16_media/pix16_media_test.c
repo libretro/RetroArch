@@ -156,7 +156,7 @@ int main(int argc, char **argv)
    const video_poke_interface_t *old_poke = NULL;
    video_poke_interface_t poke;
    menu_rows_t *list, *stack;
-   menu_entry_t entry;
+   struct menu_row_view entry;
    gfx_media_playback_state_t state;
    char directory[DIR_MAX_LENGTH];
    char *args[5];

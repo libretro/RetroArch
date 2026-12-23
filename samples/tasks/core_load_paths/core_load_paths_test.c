@@ -3118,10 +3118,10 @@ static bool session_park_press_start(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    size_t row                 = session_park_find_start();
-   menu_entry_t *entry;
+   struct menu_row_view *entry;
    if (row == (size_t)-1)
       return false;
-   entry = (menu_entry_t*)calloc(1, sizeof(*entry));
+   entry = (struct menu_row_view*)calloc(1, sizeof(*entry));
    if (!entry)
       return false;
    menu_st->selection_ptr  = row;

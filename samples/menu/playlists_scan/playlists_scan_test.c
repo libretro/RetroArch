@@ -154,7 +154,7 @@ static size_t count_collections(menu_rows_t *buf, size_t *first)
 static void press_scan(size_t selection)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   menu_entry_t entry;
+   struct menu_row_view entry;
 
    menu_st->selection_ptr = selection;
    MENU_ENTRY_INITIALIZE(entry);
@@ -277,7 +277,7 @@ static void press(enum menu_action action)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    size_t selection           = menu_st->selection_ptr;
-   menu_entry_t entry;
+   struct menu_row_view entry;
 
    MENU_ENTRY_INITIALIZE(entry);
    menu_entry_get(&entry, 0, selection, NULL, true);

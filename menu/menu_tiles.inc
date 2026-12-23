@@ -1610,7 +1610,7 @@ static int menu_tiles_item_action(enum menu_action action)
    menu_tile_sort_t *panel = &tiles.sort;
    menu_rows_t *list;
    const char *path;
-   menu_entry_t entry;
+   struct menu_row_view entry;
    size_t index = menu_state_get_ptr()->selection_ptr;
    unsigned count = panel->actions;
    tiles_press = -1;
@@ -1975,7 +1975,7 @@ static int menu_tiles_jump(struct menu_state *st, const char *path, int index)
 /* Share the visible header actions between pointer and D-pad input. */
 static int menu_tiles_header_action(struct menu_state *st, const char *path, int hit)
 {
-   menu_entry_t entry;
+   struct menu_row_view entry;
    if (hit <= TILE_PATH_HIT)
    {
       int index = TILE_PATH_HIT-hit;
@@ -2089,7 +2089,7 @@ static bool menu_tiles_handle_pointer(int x, int y, unsigned dims, bool down,
    bool caught = false;
    menu_rows_t *list;
    const char *path;
-   menu_entry_t entry;
+   struct menu_row_view entry;
    if (!tiles.available || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims)
          || !menu_tiles_context(&list, &path))
       return false;

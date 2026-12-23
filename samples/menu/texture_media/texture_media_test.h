@@ -139,7 +139,7 @@ static void test_sublabel_view(materialui_handle_t *mui)
    size_t (*saved_wrap)(char *, size_t, const char *, size_t, int, int, unsigned)
          = mui->word_wrap;
    char expected[32] = {0};
-   menu_entry_t entry;
+   struct menu_row_view entry;
    const char *view;
    MENU_ENTRY_INITIALIZE(entry);
    strlcpy(entry.label, "untouched", sizeof(entry.label));
@@ -235,7 +235,7 @@ static int test_row_sublabel(menu_rows_t *list, unsigned type, unsigned i,
 }
 
 static void test_render_row(materialui_handle_t *mui, void *userdata,
-      unsigned dims, materialui_node_t *node, menu_entry_t *entry,
+      unsigned dims, materialui_node_t *node, struct menu_row_view *entry,
       const char *entry_label, bool selected, bool feedback, unsigned header,
       int offset, rarch_setting_t **dropdown_setting)
 {
@@ -505,7 +505,7 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
       }
       {
          void (*render)(materialui_handle_t*, void*, unsigned, materialui_node_t*,
-               menu_entry_t*, const char*, bool, bool, unsigned, int,
+               struct menu_row_view*, const char*, bool, bool, unsigned, int,
                rarch_setting_t**) = materialui_render_menu_entry;
          unsigned count = 0;
          menu_file_list_cbs_t cbs = {0};
@@ -634,7 +634,7 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
 #endif
          }
          {
-            menu_entry_t entry;
+            struct menu_row_view entry;
             unsigned refresh = menu_st->flags & MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH;
             MENU_ENTRY_INITIALIZE(entry);
             /* Keep pending menu rebuilds away from the synthetic rows. */
@@ -1310,7 +1310,7 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
 #endif
 
 static unsigned wheel_actions, wheel_scrolls;
-static int count_wheel_action(void *data, menu_entry_t *entry, size_t i, enum menu_action action)
+static int count_wheel_action(void *data, struct menu_row_view *entry, size_t i, enum menu_action action)
 {
    if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT
          || action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
@@ -2471,7 +2471,7 @@ int main(int argc,char **argv)
                unsigned added = (unsigned)list->size - 1;
                materialui_node_t *row = (materialui_node_t*)list->list[added].userdata;
                size_t selection = menu_st->selection_ptr;
-               menu_entry_t movie = {0};
+               struct menu_row_view movie = {0};
                CHECK("appended movie has a layout node", row != NULL);
                if (!row)
                {

@@ -782,12 +782,12 @@ typedef struct xmb_handle
 
    /* What a pointer press needs to look at an entry with. Here rather
     * than on the frame of xmb_render(), which runs every frame: a
-    * menu_entry_t is 3872 bytes, and the frame measured 4312 where this
+    * struct menu_row_view is 3872 bytes, and the frame measured 4312 where this
     * tree allows four thousand. One is looked at a time. */
-   menu_entry_t render_entry;
+   struct menu_row_view render_entry;
    /* Frame drawing borrows this until the next item, independently of
     * pointer dispatch's scratch entry. */
-   menu_entry_t draw_entry;
+   struct menu_row_view draw_entry;
    xmb_parent_icons_t parent_icons[XMB_PARENT_DEPTHS];
 } xmb_handle_t;
 
@@ -826,7 +826,7 @@ static bool xmb_action_bar_visible(const xmb_handle_t *xmb);
 static int xmb_action_bar_height(const xmb_handle_t *xmb, unsigned dims);
 static int xmb_action_bar_top(const xmb_handle_t *xmb, unsigned dims);
 static int xmb_menu_entry_action(void *userdata,
-      menu_entry_t *entry, size_t i, enum menu_action action);
+      struct menu_row_view *entry, size_t i, enum menu_action action);
 static bool xmb_load_image(void *userdata, void *data,
       enum menu_image_type type);
 static void xmb_context_bg_destroy(xmb_handle_t *xmb);
@@ -2920,7 +2920,7 @@ XMB_NOINLINE static bool xmb_set_file_preview(menu_rows_t *list,
       size_t selection, gfx_thumbnail_path_data_t *paths)
 {
    const xmb_node_t *node;
-   menu_entry_t entry;
+   struct menu_row_view entry;
    const char *path;
 
    if (!list || selection >= list->size)
@@ -2989,7 +2989,7 @@ static void xmb_set_thumbnail_content(void *data, const char *s)
       /* Database list content */
       if (!s || !*s)
       {
-         menu_entry_t entry;
+         struct menu_row_view entry;
          MENU_ENTRY_INITIALIZE(entry);
          entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
          menu_entry_get(&entry, 0, selection, NULL, true);
@@ -3327,7 +3327,7 @@ static void xmb_selection_pointer_changed(
    /* Selection-only work, hoisted out of the loop below.
     *
     * This all used to sit inside the per-entry loop under an
-    * `if (i == selection)` guard, so its whole body -- a menu_entry_t,
+    * `if (i == selection)` guard, so its whole body -- a struct menu_row_view,
     * the thumbnail-content dispatch and the savestate path buffers --
     * was inlined into a loop that runs once per list entry.  On a MAME
     * or FBNeo playlist that loop is tens of thousands of iterations and
@@ -4133,7 +4133,7 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, menu_rows_t *lis
       size_t selection)
 {
    unsigned first = 0, last = 0, i;
-   menu_entry_t *entry;
+   struct menu_row_view *entry;
    xmb_context_clear(xmb);
    if (!list || selection >= list->size)
       return false;
@@ -4144,7 +4144,7 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, menu_rows_t *lis
       first = selection > 15 ? (unsigned)selection - 15 : 0;
       last = MIN((unsigned)list->size - 1, first + 31);
    }
-   if (!(entry = (menu_entry_t*)malloc(sizeof(*entry))))
+   if (!(entry = (struct menu_row_view*)malloc(sizeof(*entry))))
       return false;
    xmb->context_rows = (xmb_context_row_t*)calloc(last - first + 1, sizeof(*xmb->context_rows));
    if (!xmb->context_rows)
@@ -6968,7 +6968,7 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
 }
 
 /* The caller owns entry's scratch path until this row finishes drawing. */
-static const char *xmb_content_entry_path(menu_entry_t *entry)
+static const char *xmb_content_entry_path(struct menu_row_view *entry)
 {
    char *base = (char*)path_basename(entry->path);
    char *extension = strrchr(base, '.');
@@ -7003,7 +7003,7 @@ XMB_NOINLINE static int xmb_draw_item(
    unsigned                  height         = VIDEO_SCALE_H(video_dims);
    bool                      shadows_enable = ctx->shadows_enable;
 
-   menu_entry_t *entry = &xmb->draw_entry;
+   struct menu_row_view *entry = &xmb->draw_entry;
    const char *entry_path;
    const char *entry_label;
    float icon_x, icon_y, label_offset, value_offset, gfx_icon_x, gfx_icon_y, gfx_icon_height, gfx_icon_width;
@@ -8756,7 +8756,7 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
    float backdrop = xmb_text_is_light(video_info->menu.font_color_red,
          video_info->menu.font_color_green, video_info->menu.font_color_blue) ? 0.0f : 1.0f;
    float padding = MAX(8.0f, xmb->font_size * (xmb->use_ps3_layout ? 0.5f : 1.0f));
-   menu_entry_t *entry = &xmb->draw_entry;
+   struct menu_row_view *entry = &xmb->draw_entry;
    if (!xmb->context_active || !list || !list->size)
       return;
    selection = MIN(selection, list->size - 1);
@@ -9467,7 +9467,7 @@ static enum menu_action xmb_parse_menu_entry_action(
                size_t i           = 0;
                size_t current_tab = xmb->categories_selection_ptr;
 
-               menu_entry_t entry;
+               struct menu_row_view entry;
                MENU_ENTRY_INITIALIZE(entry);
                menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
 
@@ -9537,7 +9537,7 @@ static enum menu_action xmb_parse_menu_entry_action(
 
 /* Menu entry action callback */
 static int xmb_menu_entry_action(
-      void *userdata, menu_entry_t *entry,
+      void *userdata, struct menu_row_view *entry,
       size_t i, enum menu_action action)
 {
    xmb_handle_t *xmb           = (xmb_handle_t*)userdata;
@@ -9550,7 +9550,7 @@ static int xmb_menu_entry_action(
    return ret;
 }
 
-static int xmb_pointer_entry_action(xmb_handle_t *xmb, menu_entry_t *entry,
+static int xmb_pointer_entry_action(xmb_handle_t *xmb, struct menu_row_view *entry,
       size_t selection, enum menu_action action)
 {
    bool was_pointer = xmb->pointer_action;
@@ -11253,7 +11253,7 @@ static void xmb_render(void *data,
             && ((pointer_y < margin_top)
             || (pointer_x > margin_right)))
       {
-         menu_entry_t *entry = &xmb->render_entry;
+         struct menu_row_view *entry = &xmb->render_entry;
          bool get_entry = false;
 
          switch (xmb->pointer.press_direction)
@@ -14308,7 +14308,7 @@ error:
 static int xmb_pointer_down(void *userdata,
       unsigned x, unsigned y,
       unsigned ptr, menu_file_list_cbs_t *cbs,
-      menu_entry_t *entry, unsigned action)
+      struct menu_row_view *entry, unsigned action)
 {
    xmb_handle_t *xmb = (xmb_handle_t*)userdata;
 
@@ -14371,7 +14371,7 @@ static int xmb_pointer_up(void *userdata,
       unsigned x, unsigned y, unsigned ptr,
       enum menu_input_pointer_gesture gesture,
       menu_file_list_cbs_t *cbs,
-      menu_entry_t *entry, unsigned action)
+      struct menu_row_view *entry, unsigned action)
 {
    unsigned width;
    unsigned height;
@@ -14514,7 +14514,7 @@ static int xmb_pointer_up(void *userdata,
                && hit == xmb_context_hit(xmb, xmb->last_dims, selection, end,
                   (int)xmb->drag_start_x, (int)xmb->drag_start_y))
          {
-            menu_entry_t *target = &xmb->render_entry;
+            struct menu_row_view *target = &xmb->render_entry;
             menu_st->selection_ptr = hit;
             MENU_ENTRY_INITIALIZE((*target));
             menu_entry_get(target, 0, hit, NULL, true);
@@ -14564,7 +14564,7 @@ static int xmb_pointer_up(void *userdata,
                if (tab_delta)
                {
                   int i          = 0;
-                  menu_entry_t *tab_entry = &xmb->render_entry;
+                  struct menu_row_view *tab_entry = &xmb->render_entry;
                   MENU_ENTRY_INITIALIZE((*tab_entry));
                   menu_entry_get(tab_entry, 0, menu_st->selection_ptr, NULL, true);
 

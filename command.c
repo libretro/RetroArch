@@ -1450,7 +1450,7 @@ static char *command_menu_answer(bool has_from, unsigned from,
    size_t             i;
    size_t             first;
    char              *out;
-   menu_entry_t      *entry;
+   struct menu_row_view      *entry;
 
    if (!(out = (char*)malloc(size)))
       return NULL;
@@ -1459,7 +1459,7 @@ static char *command_menu_answer(bool has_from, unsigned from,
       *out_len = strlcpy(out, "CLOSED\n", size);
       return out;
    }
-   if (!(entry = (menu_entry_t*)malloc(sizeof(*entry))))
+   if (!(entry = (struct menu_row_view*)malloc(sizeof(*entry))))
    {
       free(out);
       return NULL;
@@ -1518,8 +1518,7 @@ static char *command_menu_answer(bool has_from, unsigned from,
                     | MENU_ENTRY_FLAG_VALUE_ENABLED;
       menu_entry_get(entry, 0, i, NULL, true);
       label = *entry->rich_label ? entry->rich_label : entry->path;
-      value = entry->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD
-         ? entry->password_value : entry->value;
+      value = entry->value;
       command_menu_clean(label);
       command_menu_clean(value);
       /* a choice in a list of them has no value, only whether it is the

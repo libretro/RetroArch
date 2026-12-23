@@ -144,7 +144,7 @@ const struct input_key_map input_config_key_map[] = {
    { "f", RETROK_f },
    { "", RETROK_UNKNOWN } };
 bool menu_input_dialog_get_display_kb(void) { return false; }
-void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
+void menu_entry_get(struct menu_row_view *entry, size_t stack_idx,
       size_t i, void *userdata, bool use_representation)
 { (void)entry; (void)stack_idx; (void)i; (void)userdata;
   (void)use_representation; }

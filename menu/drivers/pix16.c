@@ -567,7 +567,7 @@ typedef struct
    char *cnt_buf;
    size_t cnt_prefix;
    size_t cnt_tail;
-   menu_entry_t entry;        /* large: kept off the stack */
+   struct menu_row_view entry;        /* large: kept off the stack */
    pix16_wiz_t wiz;           /* the Add System wizard */
    pix16_hit_t hits[PIX16_MAX_HITS];
    size_t hit_count;
@@ -2983,7 +2983,7 @@ static void pix16_get_entry(pix16_t *pix, size_t i)
    menu_entry_get(&pix->entry, 0, (unsigned)i, NULL, true);
 }
 
-static const char *pix16_entry_label(const menu_entry_t *entry)
+static const char *pix16_entry_label(const struct menu_row_view *entry)
 {
    return *entry->rich_label ? entry->rich_label : entry->path;
 }
@@ -3050,8 +3050,6 @@ static const char *pix16_list_row(pix16_t *pix, menu_rows_t *list,
       *value = NULL;
    else if (badge)
       *value = badge;
-   else if (pix->entry.enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
-      *value = pix->entry.password_value;
    else
       *value = pix->entry.value;
    return *pix->entry.rich_label ? pix->entry.rich_label : path;
@@ -3133,7 +3131,7 @@ static void pix16_effect_icon(pix16_t *pix, enum msg_hash_enums id,
    }
 }
 
-static void pix16_picker_gradient(pix16_t *pix, const menu_entry_t *entry,
+static void pix16_picker_gradient(pix16_t *pix, const struct menu_row_view *entry,
       uint32_t preview, int x, int y)
 {
    unsigned i;
@@ -3163,7 +3161,7 @@ static void pix16_picker_gradient(pix16_t *pix, const menu_entry_t *entry,
 static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
       int y, size_t cols, uint16_t color, bool selected)
 {
-   const menu_entry_t *entry = &pix->entry;
+   const struct menu_row_view *entry = &pix->entry;
    unsigned i, index, count;
    int x = right - (int)cols * PIX16_GLYPH_W;
 
@@ -13111,7 +13109,7 @@ static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info,
    return true;
 }
 
-static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
+static int pix16_menu_entry_action(void *userdata, struct menu_row_view *entry,
       size_t i, enum menu_action action);
 
 /* Move and Actions operate on this system. Keep it selected while
@@ -13420,7 +13418,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
                && list && list->size > 0
                && list->list[0].type == FILE_TYPE_PLAYLIST_ENTRY)
          {
-            /* pix->entry: a menu_entry_t is too big for the stack */
+            /* pix->entry: a struct menu_row_view is too big for the stack */
             MENU_ENTRY_INITIALIZE(pix->entry);
             menu_entry_get(&pix->entry, 0, menu_st->selection_ptr, NULL, true);
             generic_menu_entry_action(pix, &pix->entry, menu_st->selection_ptr,
@@ -14783,7 +14781,7 @@ static void pix16_grid_step(pix16_t *pix, enum menu_action action)
    }
 }
 
-static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
+static int pix16_menu_entry_action(void *userdata, struct menu_row_view *entry,
       size_t i, enum menu_action action)
 {
    pix16_t *pix = (pix16_t*)userdata;
@@ -15771,7 +15769,7 @@ static int pix16_osk_ptr_at_pos(void *data, int x, int y, unsigned dims)
 }
 
 static int pix16_pointer_down(void *data, unsigned x, unsigned y,
-      unsigned ptr, menu_file_list_cbs_t *cbs, menu_entry_t *entry, unsigned action)
+      unsigned ptr, menu_file_list_cbs_t *cbs, struct menu_row_view *entry, unsigned action)
 {
    pix16_t *pix = (pix16_t*)data;
    const pix16_hit_t *hit;
@@ -15861,7 +15859,7 @@ static int pix16_pointer_down(void *data, unsigned x, unsigned y,
 
 static int pix16_pointer_up(void *data, unsigned x, unsigned y, unsigned ptr,
       enum menu_input_pointer_gesture gesture,
-      menu_file_list_cbs_t *cbs, menu_entry_t *entry, unsigned action)
+      menu_file_list_cbs_t *cbs, struct menu_row_view *entry, unsigned action)
 {
    pix16_t *pix = (pix16_t*)data;
    const pix16_rect_t *r;

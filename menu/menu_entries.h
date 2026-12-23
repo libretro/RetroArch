@@ -44,7 +44,6 @@ RETRO_BEGIN_DECLS
    entry.rich_label[0]      = '\0'; \
    entry.sublabel[0]        = '\0'; \
    entry.value[0]           = '\0'; \
-   entry.password_value[0]  = '\0'; \
    entry.enum_idx           = MSG_UNKNOWN; \
    entry.entry_idx          = 0; \
    entry.idx                = 0; \
@@ -126,7 +125,9 @@ static INLINE void menu_search_set_term(menu_search_terms_t *search,
          MENU_SEARCH_FILTER_MAX_LENGTH, term, MENU_SEARCH_FILTER_MAX_LENGTH);
 }
 
-typedef struct menu_entry
+/* Consumer-owned output for generated text and row metadata.
+ * Draw callers may also borrow the resolver's returned path. */
+struct menu_row_view
 {
    size_t entry_idx;
    unsigned idx;
@@ -146,16 +147,14 @@ typedef struct menu_entry
    char label[MENU_LABEL_MAX_LENGTH];
    char rich_label[MENU_LABEL_MAX_LENGTH];
    char value[NAME_MAX_LENGTH];
-   char password_value[NAME_MAX_LENGTH];
-} menu_entry_t;
+};
 
 typedef struct menu_file_list_cbs
 {
    rarch_setting_t *setting;
    int (*action_iterate)(const char *label, unsigned action);
    int (*action_deferred_push)(menu_displaylist_info_t *info);
-   int (*action_select)(const char *path, const char *label, unsigned type,
-         size_t idx, size_t entry_idx);
+   int (*action_select)(struct menu_row_view *entry, size_t idx);
    int (*action_get_title)(const char *path, const char *label,
          unsigned type, char *s, size_t len);
    int (*action_ok)(const char *path, const char *label, unsigned type,
@@ -331,7 +330,7 @@ bool menu_entries_list_search(const char *needle, size_t *idx);
 size_t menu_entries_restorable_selection(const menu_rows_t *list,
       size_t selection);
 
-void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
+void menu_entry_get(struct menu_row_view *entry, size_t stack_idx,
       size_t i, void *userdata, bool use_representation);
 
 /* Borrow a standard file badge and its column count. The standard
@@ -341,19 +340,19 @@ const char *menu_cbs_get_file_badge(const struct menu_row *item, unsigned *width
 /* Resolve a live row and return its display path. This may borrow the
  * list's string instead of filling entry->path. Consume before the next
  * entry or list mutation. Actions and snapshots must use menu_entry_get. */
-const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, menu_rows_t *list);
+const char *menu_entry_get_draw(struct menu_row_view *entry, size_t i, menu_rows_t *list);
 
-void menu_entry_get_dropdown_preview(menu_entry_t *entry, size_t i, const menu_rows_t *list);
+void menu_entry_get_dropdown_preview(struct menu_row_view *entry, size_t i, const menu_rows_t *list);
 
 /* Caption-only draw of a list whose paths are already display text.
  * Borrows the live path unless PATH_ENABLED requests generated text.
  * Consume before the next entry or list mutation, as with get_draw. */
-const char *menu_entry_get_caption(menu_entry_t *entry, size_t i, menu_rows_t *list);
+const char *menu_entry_get_caption(struct menu_row_view *entry, size_t i, menu_rows_t *list);
 
 size_t menu_file_browser_stem_length(const char *path, menu_file_list_cbs_t *cbs);
 
 int menu_entry_action(
-      menu_entry_t *entry, size_t i, enum menu_action action);
+      struct menu_row_view *entry, size_t i, enum menu_action action);
 
 /* Main thread only, outside platform event dispatch:
  * a drop may reinitialise the drivers. */

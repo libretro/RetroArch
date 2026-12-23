@@ -468,11 +468,11 @@ typedef struct
    char theme_dynamic_path[PATH_MAX_LENGTH];      /* Must be a fixed length array... */
    char last_theme_dynamic_path[PATH_MAX_LENGTH]; /* Must be a fixed length array... */
    /* What rendering one entry needs. Here rather than in the loop that
-    * renders them: a menu_entry_t is 3872 bytes on its own, and with
+    * renders them: a resolved row uses several KiB on its own, and with
     * the sublabel buffer beside it the frame came to 5912 - past what
     * this tree allows, on a function that runs every frame. One entry
     * is rendered at a time. */
-   menu_entry_t render_entry;
+   struct menu_row_view render_entry;
    char render_sublabel_buf[MENU_LABEL_MAX_LENGTH];
    char menu_sublabel[MENU_LABEL_MAX_LENGTH];     /* Must be a fixed length array... */
 } rgui_t;
@@ -1351,7 +1351,7 @@ static void rgui_render_messagebox(
       bool heading,
       unsigned fb_dims);
 static int rgui_menu_entry_action(
-      void *userdata, menu_entry_t *entry,
+      void *userdata, struct menu_row_view *entry,
       size_t i, enum menu_action action);
 
 
@@ -6408,7 +6408,7 @@ static void rgui_diagram_rect(void *ctx, unsigned dims, int x, int y,
                ? argb32_to_pixel_platform_format(color) : (uint16_t)color);
 }
 
-static void rgui_picker_gradient(rgui_t *rgui, const menu_entry_t *entry,
+static void rgui_picker_gradient(rgui_t *rgui, const struct menu_row_view *entry,
       uint32_t preview, unsigned dims, unsigned left, unsigned top,
       unsigned width, unsigned height)
 {
@@ -6438,7 +6438,7 @@ static void rgui_picker_gradient(rgui_t *rgui, const menu_entry_t *entry,
  * the value. Leave another column blank between the two. */
 static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
       unsigned value_x, unsigned y, unsigned count, unsigned mark,
-      bool choice, uint16_t color, const menu_entry_t *entry, uint32_t preview,
+      bool choice, uint16_t color, const struct menu_row_view *entry, uint32_t preview,
       float fraction)
 {
    unsigned i;
@@ -7880,7 +7880,7 @@ static void rgui_render(void *data, unsigned dims,
          menu_input_travel_t travel;
          bool input_travel = false;
          bool folder = false;
-         menu_entry_t *entry = &rgui->render_entry;
+         struct menu_row_view *entry = &rgui->render_entry;
          const char *badge;
          const char *entry_value;
          unsigned fixed_width;
@@ -7913,8 +7913,6 @@ static void rgui_render(void *data, unsigned dims,
          fixed_width = (badge || entry->file_metadata) ? entry->spacing : 0;
          if (badge)
             entry_value = badge;
-         else if (entry->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
-            entry_value      = entry->password_value;
          else
             entry_value      = entry->value;
 
@@ -10087,7 +10085,7 @@ static void rgui_update_menu_sublabel(rgui_t *rgui, menu_rows_t *list,
       size_t selection)
 {
    const menu_file_list_cbs_t *cbs;
-   menu_entry_t entry;
+   struct menu_row_view entry;
 
    rgui->menu_sublabel[0] = '\0';
    if (!list || selection >= list->size)
@@ -10636,7 +10634,7 @@ static int rgui_pointer_up(
       unsigned x, unsigned y, unsigned ptr,
       enum menu_input_pointer_gesture gesture,
       menu_file_list_cbs_t *cbs,
-      menu_entry_t *entry,
+      struct menu_row_view *entry,
       unsigned action)
 {
    rgui_t *rgui               = (rgui_t*)data;
@@ -11177,7 +11175,7 @@ static void rgui_thumbnail_cycle_dupe(rgui_t *rgui)
 
 static enum menu_action rgui_parse_menu_entry_action(
       rgui_t *rgui,
-      menu_entry_t *entry,
+      struct menu_row_view *entry,
       enum menu_action action)
 {
    struct menu_state *menu_st  = menu_state_get_ptr();
@@ -11505,7 +11503,7 @@ static enum menu_action rgui_parse_menu_entry_action(
 
 /* Menu entry action callback */
 static int rgui_menu_entry_action(
-      void *userdata, menu_entry_t *entry,
+      void *userdata, struct menu_row_view *entry,
       size_t i, enum menu_action action)
 {
    rgui_t *rgui = (rgui_t*)userdata;

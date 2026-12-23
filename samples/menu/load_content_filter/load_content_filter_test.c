@@ -256,7 +256,7 @@ static bool open_list(const char *label, enum msg_hash_enums enum_idx,
 
 static void act_on(size_t i, enum menu_action action)
 {
-   menu_entry_t entry;
+   struct menu_row_view entry;
    menu_state_get_ptr()->selection_ptr = i;
    MENU_ENTRY_INITIALIZE(entry);
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED

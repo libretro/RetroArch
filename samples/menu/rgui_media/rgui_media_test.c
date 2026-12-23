@@ -298,7 +298,7 @@ int main(int argc, char **argv)
    gfx_display_t *display;
    rgui_t *rgui;
    menu_rows_t *list, *stack;
-   menu_entry_t *entry;
+   struct menu_row_view *entry;
    settings_t *settings;
    char *rarch_argv[4];
    static char directory[PATH_MAX_LENGTH];
@@ -370,7 +370,7 @@ int main(int argc, char **argv)
          && !strcmp(menu_st->driver_ctx->ident, "rgui"));
    if (media_failures) { main_exit(NULL); return 1; }
    rgui = (rgui_t*)menu_st->userdata;
-   entry = (menu_entry_t*)calloc(1, sizeof(*entry));
+   entry = (struct menu_row_view*)calloc(1, sizeof(*entry));
    if (!entry) { main_exit(NULL); return 1; }
    MENU_ENTRY_INITIALIZE((*entry));
    settings = config_get_ptr();

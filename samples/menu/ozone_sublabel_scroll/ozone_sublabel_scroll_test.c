@@ -1171,7 +1171,7 @@ int main(int argc, char *argv[])
             static frontend_ctx_driver_t focus_frontend;
             frontend_state_t *frontend_st = frontend_state_get_ptr();
             frontend_ctx_driver_t *saved_frontend = frontend_st->current_frontend_ctx;
-            menu_entry_t *entry = &ozone->draw_entry.entry;
+            struct menu_row_view *entry = &ozone->draw_entry.entry;
             const char *label;
             size_t stack_size = MENU_LIST_GET_STACK_SIZE(menu_st->entries.list, 0);
             focus_frontend.accessibility_speak = ozone_harness_focus_speak;

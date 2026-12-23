@@ -45,7 +45,7 @@ static bool media_archive_images(struct menu_state *menu_st, const char *path,
    struct file_archive_paths *names = file_archive_read_paths(path, "jpg|jpeg|png|bmp|tga|webp|gif");
    menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
-   menu_entry_t entry;
+   struct menu_row_view entry;
    size_t i;
    uint32_t first = 0, second = 0, again = 0;
    bool ok = false;

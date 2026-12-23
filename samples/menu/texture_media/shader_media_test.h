@@ -62,7 +62,7 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
    bool movie = getenv("MEDIA_TEST_SHADER_MOVIE") != NULL;
    void *session = thumbnail->anim_sess;
    unsigned r = 255, g = movie ? 165 : 0, b = 0;
-   menu_entry_t entry;
+   struct menu_row_view entry;
 #define MEDIA_SAME() (movie ? session && thumbnail->anim_sess == session \
       : thumbnail->texture == texture)
    CHECK("CLI shader applies to a coreless red image", media_shader_wait(menu_st, 255 - r, 255 - g, 255 - b));

@@ -621,7 +621,7 @@ typedef struct
  * their list when it builds the choices. Choice strings stay in that list. */
 typedef struct
 {
-   menu_entry_t entry;
+   struct menu_row_view entry;
    materialui_node_t node;
    float group_top, group_height;
 } materialui_popup_row_t;
@@ -4387,7 +4387,7 @@ static unsigned materialui_settings_switch_width(const materialui_handle_t *mui)
 /* Reserve the same trailing column during measurement and drawing.
  * On very narrow layouts keep the switch alongside the title only. */
 static bool materialui_has_switch_column(const materialui_handle_t *mui,
-      const menu_entry_t *entry, int width)
+      const struct menu_row_view *entry, int width)
 {
    return mui->list_view_type == MUI_LIST_VIEW_DEFAULT
          && entry->setting_type == ST_BOOL
@@ -4399,7 +4399,7 @@ static bool materialui_has_switch_column(const materialui_handle_t *mui,
  * that uses its internal label. Reuse that field for wrapped text.
  * The displayed title lives in rich_label or path. */
 static const char *materialui_sublabel_view(const materialui_handle_t *mui,
-      menu_entry_t *entry, int columns)
+      struct menu_row_view *entry, int columns)
 {
    size_t len = strlen(entry->sublabel);
    /* At exactly the column limit a space may still become a break. */
@@ -4445,7 +4445,7 @@ static uint8_t materialui_count_sublabel_lines(
       menu_rows_t *list, size_t entry_idx, bool has_icon, bool entry_selected)
 {
    const menu_file_list_cbs_t *cbs;
-   menu_entry_t entry;
+   struct menu_row_view entry;
    settings_t *settings     = config_get_ptr();
    bool show_sublabels      = settings->bools.menu_show_sublabels;
    bool current_sel_only    = settings->bools.menu_show_sublabels_current_selection_only;
@@ -6171,7 +6171,7 @@ static unsigned materialui_latency_icon(enum msg_hash_enums id)
 }
 
 static void materialui_draw_setting_meter(materialui_handle_t *mui,
-      gfx_display_t *disp, void *userdata, unsigned dims, const menu_entry_t *entry,
+      gfx_display_t *disp, void *userdata, unsigned dims, const struct menu_row_view *entry,
       int x, int y, unsigned width, uint32_t color, enum menu_meter_style style,
       int row_top, int row_height)
 {
@@ -7880,7 +7880,7 @@ static size_t materialui_playlist_row_bound(const menu_rows_t *list,
 static MUI_NOINLINE void materialui_popup_cancel(materialui_handle_t *mui,
       menu_rows_t *list, size_t selection)
 {
-   menu_entry_t choice;
+   struct menu_row_view choice;
    MENU_ENTRY_INITIALIZE(choice);
    choice.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
    menu_entry_get(&choice, 0, selection, list, false);
@@ -7916,7 +7916,7 @@ void materialui_popup_slider_changed(struct menu_state *menu_st, rarch_setting_t
    size_t i;
    int index;
    float value;
-   menu_entry_t *entry;
+   struct menu_row_view *entry;
    if (!mui || !mui->popup.rows || !menu_st->entries.list)
       return;
    list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
@@ -8988,24 +8988,22 @@ static void materialui_render_switch_icon(
  * title is drawn before the next ticker reuses the temporary label.
  * Preserve the original NAME_MAX_LENGTH truncation limit. */
 static INLINE bool materialui_entry_ticker(gfx_animation_ctx_ticker_t *ticker,
-      menu_entry_t *entry, const char **text)
+      struct menu_row_view *entry, const char **text)
 {
    ticker->s     = entry->label;
    ticker->s_len = MIN(sizeof(entry->label), NAME_MAX_LENGTH);
-   if (menu_entry_is_filename(entry->type) && ticker->str != entry->value
-         && ticker->str != entry->password_value)
+   if (menu_entry_is_filename(entry->type) && ticker->str != entry->value)
       return gfx_animation_ticker_filename(ticker, text);
    return gfx_animation_ticker_view(ticker, text);
 }
 
 static INLINE bool materialui_entry_ticker_smooth(
-      gfx_animation_ctx_ticker_smooth_t *ticker, menu_entry_t *entry,
+      gfx_animation_ctx_ticker_smooth_t *ticker, struct menu_row_view *entry,
       const char **text)
 {
    ticker->dst_str     = entry->label;
    ticker->dst_str_len = MIN(sizeof(entry->label), NAME_MAX_LENGTH);
-   if (menu_entry_is_filename(entry->type) && ticker->src_str != entry->value
-         && ticker->src_str != entry->password_value)
+   if (menu_entry_is_filename(entry->type) && ticker->src_str != entry->value)
       return gfx_animation_ticker_smooth_filename(ticker, text);
    return gfx_animation_ticker_smooth_view(ticker, text);
 }
@@ -9013,7 +9011,7 @@ static INLINE bool materialui_entry_ticker_smooth(
 /* The default renderer omits values only for browser badges.
  * Preserve the two fallback icons without formatting a badge. */
 static enum msg_file_type materialui_default_file_type(
-      const menu_entry_t *entry, const char *value)
+      const struct menu_row_view *entry, const char *value)
 {
    if (!(entry->flags & MENU_ENTRY_FLAG_VALUE_ENABLED))
    {
@@ -9042,7 +9040,7 @@ static void materialui_render_menu_entry_default(
       void *userdata,
       unsigned video_dims,
       materialui_node_t *node,
-      menu_entry_t *entry,
+      struct menu_row_view *entry,
       const char *entry_label,
       bool entry_selected,
       bool touch_feedback_active,
@@ -9088,10 +9086,7 @@ static void materialui_render_menu_entry_default(
    else
       mui->ticker.selected = entry_selected;
 
-   if (entry->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
-      entry_value          = entry->password_value;
-   else
-      entry_value          = entry->value;
+   entry_value = entry->value;
    entry_type              = entry->type;
 
    entry_file_type         = materialui_default_file_type(entry, entry_value);
@@ -9736,7 +9731,7 @@ static void materialui_render_menu_entry_playlist_list(
       void *userdata,
       unsigned video_dims,
       materialui_node_t *node,
-      menu_entry_t *entry,
+      struct menu_row_view *entry,
       const char *entry_label,
       bool entry_selected,
       bool touch_feedback_active,
@@ -9928,7 +9923,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
       void *userdata,
       unsigned video_dims,
       materialui_node_t *node,
-      menu_entry_t *entry,
+      struct menu_row_view *entry,
       const char *entry_label,
       bool entry_selected,
       bool touch_feedback_active,
@@ -10072,7 +10067,7 @@ static void materialui_render_menu_entry_playlist_desktop(
       void *userdata,
       unsigned video_dims,
       materialui_node_t *node,
-      menu_entry_t *entry,
+      struct menu_row_view *entry,
       const char *entry_label,
       bool entry_selected,
       bool touch_feedback_active,
@@ -10161,7 +10156,7 @@ static void materialui_render_menu_entry_savestate_list(
       void *userdata,
       unsigned video_dims,
       materialui_node_t *node,
-      menu_entry_t *entry,
+      struct menu_row_view *entry,
       const char *entry_label,
       bool entry_selected,
       bool touch_feedback_active,
@@ -10442,7 +10437,7 @@ static void (*materialui_render_menu_entry)(
       void *userdata,
       unsigned video_dims,
       materialui_node_t *node,
-      menu_entry_t *entry,
+      struct menu_row_view *entry,
       const char *entry_label,
       bool entry_selected,
       bool touch_feedback_active,
@@ -10996,7 +10991,7 @@ MUI_NOINLINE static void materialui_render_menu_list(
       unsigned video_dims, uint32_t menu_flags,
       int x_offset)
 {
-   menu_entry_t entry;
+   struct menu_row_view entry;
    rarch_setting_t *dropdown_setting = NULL;
    size_t i;
    struct menu_state *menu_st  = menu_state_get_ptr();
@@ -17032,13 +17027,13 @@ static enum menu_action materialui_parse_menu_entry_action(
  * > Performs required Material UI menu
  *   input handling/pre-processing */
 static int materialui_menu_entry_action(
-      void *userdata, menu_entry_t *entry,
+      void *userdata, struct menu_row_view *entry,
       size_t i, enum menu_action action)
 {
    size_t new_selection;
    struct menu_state *menu_st  = menu_state_get_ptr();
    materialui_handle_t *mui    = (materialui_handle_t*)userdata;
-   menu_entry_t *entry_ptr     = entry;
+   struct menu_row_view *entry_ptr     = entry;
    size_t selection            = i;
    enum menu_action new_action;
    if (mui->popup.rows)
@@ -17081,7 +17076,7 @@ static int materialui_menu_entry_action(
 
    if (new_selection != selection) /* Changed? */
    {
-      static menu_entry_t new_entry;
+      static struct menu_row_view new_entry;
 
       /* Selection has changed - must update entry
        * pointer (we could probably get away without
@@ -17334,7 +17329,7 @@ static bool materialui_in_preview_pane(const materialui_handle_t *mui,
 static int materialui_pointer_down(void *userdata,
       unsigned x, unsigned y,
       unsigned ptr, menu_file_list_cbs_t *cbs,
-      menu_entry_t *entry, unsigned action)
+      struct menu_row_view *entry, unsigned action)
 {
    materialui_handle_t *mui    = (materialui_handle_t*)userdata;
    struct menu_state *menu_st  = menu_state_get_ptr();
@@ -17494,7 +17489,7 @@ static int materialui_pointer_down(void *userdata,
 }
 
 static int materialui_pointer_up_swipe_horz_plain_list(
-      materialui_handle_t *mui, menu_entry_t *entry,
+      materialui_handle_t *mui, struct menu_row_view *entry,
       unsigned height, unsigned header_height,
       size_t selection, bool scroll_up)
 {
@@ -17526,7 +17521,7 @@ static int materialui_pointer_up_swipe_horz_plain_list(
 }
 
 static int materialui_pointer_up_swipe_horz_default(
-      materialui_handle_t *mui, menu_entry_t *entry,
+      materialui_handle_t *mui, struct menu_row_view *entry,
       unsigned ptr, size_t selection, size_t entries_end,
       enum menu_action action)
 {
@@ -17548,7 +17543,7 @@ static int materialui_pointer_up_swipe_horz_default(
        * will always have a blank value component */
       if (selection == menu_st->selection_ptr)
       {
-         menu_entry_t last_entry;
+         struct menu_row_view last_entry;
          const char *entry_value                           = NULL;
          unsigned entry_type                               = 0;
          enum msg_file_type entry_file_type                = FILE_TYPE_NONE;
@@ -17561,10 +17556,7 @@ static int materialui_pointer_up_swipe_horz_default(
          menu_entry_get(&last_entry, 0, selection, NULL, true);
 
          /* Parse entry */
-         if (last_entry.enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
-            entry_value          = last_entry.password_value;
-         else
-            entry_value          = last_entry.value;
+         entry_value = last_entry.value;
          entry_type                     = last_entry.type;
          entry_file_type                = msg_hash_to_file_type(entry_value);
          entry_value_type               = materialui_get_entry_value_type(
@@ -17589,7 +17581,7 @@ static int materialui_pointer_up_swipe_horz_default(
 
 static int materialui_pointer_up_nav_bar(
       materialui_handle_t *mui,
-      unsigned tab_index, size_t selection, menu_entry_t *entry)
+      unsigned tab_index, size_t selection, struct menu_row_view *entry)
 {
    size_t num_tabs = mui->nav_bar.num_menu_tabs + MUI_NAV_BAR_NUM_ACTION_TABS;
 
@@ -17667,7 +17659,7 @@ static int materialui_pointer_up(void *userdata,
       unsigned x, unsigned y, unsigned ptr,
       enum menu_input_pointer_gesture gesture,
       menu_file_list_cbs_t *cbs,
-      menu_entry_t *entry, unsigned action)
+      struct menu_row_view *entry, unsigned action)
 {
    unsigned width;
    unsigned height;

@@ -8131,7 +8131,7 @@ static int action_ok_push_downloads_dir(const char *path,
 int action_ok_push_filebrowser_list_dir_select(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
-   menu_entry_t source;
+   struct menu_row_view source;
    const char *current_value;
 #if TARGET_OS_IPHONE
    char tmp[PATH_MAX_LENGTH];
@@ -10143,7 +10143,7 @@ static int action_ok_delete_playlist(const char *path,
 {
    playlist_t       *playlist = playlist_get_cached();
    struct menu_state *menu_st = menu_state_get_ptr();
-   menu_entry_t entry;
+   struct menu_row_view entry;
 
    if (!playlist)
       return -1;

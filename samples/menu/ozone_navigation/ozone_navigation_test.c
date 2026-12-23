@@ -2431,15 +2431,20 @@ static int record_settings_tap(const char *path, const char *label,
    return 0;
 }
 
+static int record_settings_tap_select(struct menu_row_view *entry, size_t idx)
+{
+   return record_settings_tap(entry->path, entry->label, entry->type, idx, entry->entry_idx);
+}
+
 static void check_settings_search_pointer(ozone_handle_t *ozone,
       struct menu_row *row)
 {
    struct menu_state *menu = menu_state_get_ptr();
    static menu_file_list_cbs_t cbs;
-   menu_entry_t entry = {0};
+   struct menu_row_view entry = {0};
    static ozone_node_t nodes[2];
    unsigned i;
-   cbs.action_select = record_settings_tap;
+   cbs.action_select = record_settings_tap_select;
    cbs.action_start = record_settings_tap;
    ozone->last_dims = VIDEO_SCALE_PACK(800, 600);
    ozone->dimensions.header_height = 60;
@@ -2725,7 +2730,7 @@ static void check_browser_values(void)
    menu_rows_t *rows = &list, *top = &stack;
    struct menu_row item = {0};
    menu_file_list_cbs_t cbs = {0};
-   menu_entry_t entry;
+   struct menu_row_view entry;
    bool init = !config_get_ptr();
    size_t i;
    if (init)
@@ -2741,7 +2746,7 @@ static void check_browser_values(void)
    cbs.enum_idx = MSG_UNKNOWN;
    item.type = FILE_TYPE_RPL_ENTRY;
    {
-      menu_entry_t snapshot;
+      struct menu_row_view snapshot;
       const char *title;
       cbs.enum_idx = MENU_ENUM_LABEL_PLAYLIST_ENTRY;
       menu_cbs_init_bind_get_string_representation(&cbs, item.path, "", item.type, 0);
@@ -2882,7 +2887,7 @@ static void check_settings_spans(ozone_handle_t *ozone)
 
 static void check_settings_links(void)
 {
-   menu_entry_t entry = {0};
+   struct menu_row_view entry = {0};
    entry.type = MENU_SETTING_ACTION;
    strlcpy(entry.value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE),
          sizeof(entry.value));

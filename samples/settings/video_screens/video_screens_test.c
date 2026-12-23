@@ -11873,7 +11873,7 @@ static void window_menu_press(unsigned action)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    size_t i                   = menu_st->selection_ptr;
-   menu_entry_t entry;
+   struct menu_row_view entry;
    MENU_ENTRY_INITIALIZE(entry);
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                 | MENU_ENTRY_FLAG_LABEL_ENABLED;
@@ -11898,7 +11898,7 @@ static bool window_menu_on(const char *label)
 }
 
 /* The row @label of the list shown, as a menu driver reads it */
-static void window_menu_entry(const char *label, menu_entry_t *entry)
+static void window_menu_entry(const char *label, struct menu_row_view *entry)
 {
    MENU_ENTRY_INITIALIZE((*entry));
    entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED
@@ -12463,7 +12463,7 @@ static void test_window_menu_screen_page(void)
    size_t saved_selection             = menu_st->selection_ptr;
    uint16_t saved_menu_flags          = menu_st->flags;
    menu_rows_t *shown                 = &window_menu_shown;
-   menu_entry_t entry;
+   struct menu_row_view entry;
    char s[64];
    unsigned tries;
    load_fixture("");
@@ -15289,7 +15289,7 @@ static void hdr_menu_refresh(void)
 static bool hdr_menu_row_shows(const char *label, const char *rich,
       enum msg_hash_enums sublabel)
 {
-   menu_entry_t entry;
+   struct menu_row_view entry;
    size_t i = window_menu_index(&window_menu_shown, label);
    if (i >= window_menu_shown.size)
       return false;

@@ -563,7 +563,7 @@ typedef struct ozone_node
  * the moment the list is still live, is both correct and cheaper. */
 typedef struct
 {
-   menu_entry_t entry;
+   struct menu_row_view entry;
    ozone_node_t node;
    size_t       entry_idx;
    /* The source entry may have had no node at all, which the draw
@@ -1007,13 +1007,13 @@ struct ozone_handle
    uint32_t context_generation;
 
    /* What drawing one entry needs. Here rather than in the loop that
-    * draws them: a menu_entry_t is close to four kilobytes on its own,
+    * draws them: a resolved row takes several KiB on its own,
     * and with the label buffers the frame came to 9960 bytes - more
     * than twice what this tree allows, on a function that runs every
     * frame, on the thread that draws. One entry is drawn at a time. */
    struct
    {
-      menu_entry_t entry;
+      struct menu_row_view entry;
       char rich_label[NAME_MAX_LENGTH];
       char entry_value_ticker[NAME_MAX_LENGTH];
       char wrapped_sublabel_str[MENU_LABEL_MAX_LENGTH];
@@ -6595,7 +6595,7 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
       const char *value,
       unsigned x, unsigned y,
       uint32_t alpha_uint32,
-      const menu_entry_t *entry,
+      const struct menu_row_view *entry,
       math_matrix_4x4 *mymat)
 {
    bool switch_is_on                 = true;
@@ -7080,7 +7080,7 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
             && cbs && (cbs->action_sublabel || cbs->setting))
       {
          /* Layout finishes before entry drawing starts. */
-         menu_entry_t *entry = &ozone->draw_entry.entry;
+         struct menu_row_view *entry = &ozone->draw_entry.entry;
          MENU_ENTRY_INITIALIZE((*entry));
          entry->flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
          menu_entry_get(entry, 0, i, selection_buf, true);
@@ -7242,7 +7242,7 @@ static size_t ozone_cover_selection(const ozone_handle_t *ozone, const menu_rows
 
 /* Consume the live playlist caption in the ticker before the next row.
  * Transition snapshots keep their own strings. */
-static const char *ozone_cover_title(menu_entry_t *entry,
+static const char *ozone_cover_title(struct menu_row_view *entry,
       menu_rows_t *list, size_t i)
 {
    const menu_file_list_cbs_t *cbs =
@@ -7297,7 +7297,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
    {
       ozone_node_t *node = old_list ? &ozone->entries_old[i].node
             : (ozone_node_t*)list->list[i].userdata;
-      menu_entry_t *entry = &ozone->draw_entry.entry;
+      struct menu_row_view *entry = &ozone->draw_entry.entry;
       gfx_animation_ctx_ticker_smooth_t ticker;
       const char *label;
       unsigned text_offset = 0;
@@ -7475,7 +7475,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
    }
 }
 
-static const char *ozone_resolve_draw_entry(menu_entry_t *entry,
+static const char *ozone_resolve_draw_entry(struct menu_row_view *entry,
       size_t i, menu_rows_t *list, bool show_sublabel)
 {
    MENU_ENTRY_INITIALIZE((*entry));
@@ -7871,7 +7871,7 @@ border_iterate:
       char *entry_value_ticker     = ozone->draw_entry.entry_value_ticker;
       char *wrapped_sublabel_str   = ozone->draw_entry.wrapped_sublabel_str;
       uintptr_t texture;
-      const menu_entry_t *e;
+      const struct menu_row_view *e;
       gfx_animation_ctx_ticker_t ticker;
       gfx_animation_ctx_ticker_smooth_t ticker_smooth;
       unsigned ticker_x_offset     = 0;
@@ -7953,10 +7953,7 @@ border_iterate:
          e = &ozone->draw_entry.entry;
       }
 
-      if (e->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
-         entry_value         = e->password_value;
-      else
-         entry_value         = e->value;
+      entry_value = e->value;
 
       if (e->bind_key)
       {
@@ -10667,7 +10664,7 @@ static void ozone_set_thumbnail_content(void *data, const char *s)
       /* Database list content */
       if (!s || !*s)
       {
-         menu_entry_t entry;
+         struct menu_row_view entry;
 
          MENU_ENTRY_INITIALIZE(entry);
          entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
@@ -10706,7 +10703,7 @@ static void ozone_set_thumbnail_content(void *data, const char *s)
 
       if (node && node->fullpath && *node->fullpath)
       {
-         menu_entry_t entry;
+         struct menu_row_view entry;
          const char *path;
          MENU_ENTRY_INITIALIZE(entry);
          entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
@@ -10866,7 +10863,7 @@ static INLINE bool ozone_fullscreen_thumbnails_available(ozone_handle_t *ozone,
 }
 
 static OZONE_NOINLINE bool ozone_help_available(ozone_handle_t *ozone,
-      const menu_entry_t *last_entry)
+      const struct menu_row_view *last_entry)
 {
    char help_msg[NAME_MAX_LENGTH];
    help_msg[0] = '\0';
@@ -10886,7 +10883,7 @@ static OZONE_NOINLINE bool ozone_help_available(ozone_handle_t *ozone,
          );
 }
 
-static bool ozone_clear_available(const menu_entry_t *last_entry)
+static bool ozone_clear_available(const struct menu_row_view *last_entry)
 {
    if (last_entry->setting_type == ST_BIND)
    {
@@ -10905,7 +10902,7 @@ static bool ozone_clear_available(const menu_entry_t *last_entry)
    return false;
 }
 
-static bool ozone_scan_available(const menu_entry_t *last_entry)
+static bool ozone_scan_available(const struct menu_row_view *last_entry)
 {
    switch (last_entry->type)
    {
@@ -11001,7 +10998,7 @@ static bool ozone_combo_row_selected(size_t selection)
           && label[12] >= '1' && label[12] <= '9';
 }
 
-static bool ozone_entry_is_settings(const menu_entry_t *last_entry)
+static bool ozone_entry_is_settings(const struct menu_row_view *last_entry)
 {
    const char *entry_value;
    unsigned entry_type                = 0;
@@ -11009,10 +11006,6 @@ static bool ozone_entry_is_settings(const menu_entry_t *last_entry)
 
    switch (last_entry->enum_idx)
    {
-   case MENU_ENUM_LABEL_CHEEVOS_PASSWORD:
-      entry_value = last_entry->password_value;
-      break;
-
    case MENU_ENUM_LABEL_CHEEVOS_MENU_ENTRY:
    case MENU_ENUM_LABEL_CHEEVOS_MENU_SUBMENU:
       /* don't display Reset to Defaults for Locked/Unlocked achievement status messages */
@@ -11092,7 +11085,7 @@ static OZONE_NOINLINE bool ozone_is_current_entry_settings(size_t current_select
    const struct menu_state *menu_st = menu_state_get_ptr();
    const menu_rows_t *list = menu_st->entries.list
          ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
-   menu_entry_t entry;
+   struct menu_row_view entry;
    if (ozone_browser_value_is_readonly(list, current_selection))
       return false;
    MENU_ENTRY_INITIALIZE(entry);
@@ -12395,15 +12388,15 @@ static enum menu_action ozone_parse_menu_entry_action(
 /* Menu entry action callback */
 static int ozone_menu_entry_action(
       void *userdata,
-      menu_entry_t *entry,
+      struct menu_row_view *entry,
       size_t i,
       enum menu_action action)
 {
-   menu_entry_t new_entry;
+   struct menu_row_view new_entry;
    ozone_handle_t *ozone       = (ozone_handle_t*)userdata;
    struct menu_state *menu_st  = menu_state_get_ptr();
    settings_t *settings        = config_get_ptr();
-   menu_entry_t *entry_ptr     = entry;
+   struct menu_row_view *entry_ptr     = entry;
    size_t selection            = i;
    /* Process input action */
    enum menu_action new_action;
@@ -15547,7 +15540,7 @@ static void ozone_draw_footer(
    unsigned separator_margin              = 30 * scale_factor;
    unsigned separator                     = video_info->menu.ozone_header_separator;
    const ozone_footer_label_t *random_label = &ozone->footer_labels.random_generic;
-   menu_entry_t *selected_entry = &ozone->draw_entry.entry;
+   struct menu_row_view *selected_entry = &ozone->draw_entry.entry;
    bool check_reset, is_setting, combo, more_right, focused_cover;
 
    ozone->footer_labels.ok.str =
@@ -18168,7 +18161,7 @@ static bool ozone_entry_hit(const ozone_handle_t *ozone,
 }
 
 static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
-      unsigned ptr, menu_file_list_cbs_t *cbs, menu_entry_t *entry, unsigned action)
+      unsigned ptr, menu_file_list_cbs_t *cbs, struct menu_row_view *entry, unsigned action)
 {
    ozone_handle_t *ozone = (ozone_handle_t*)userdata;
    menu_list_t *list = menu_state_get_ptr()->entries.list;
@@ -18216,7 +18209,7 @@ static int ozone_pointer_up(void *userdata,
       unsigned ptr,
       enum menu_input_pointer_gesture gesture,
       menu_file_list_cbs_t *cbs,
-      menu_entry_t *entry,
+      struct menu_row_view *entry,
       unsigned action)
 {
    ozone_handle_t *ozone             = (ozone_handle_t*)userdata;

@@ -265,7 +265,7 @@ static void smb_cached_back(unsigned kind)
          "cached Back fixture selects a folder beyond the first window");
    if (!selected) goto finish;
    {
-      menu_entry_t snapshot, draw;
+      struct menu_row_view snapshot, draw;
       const char *view;
       MENU_ENTRY_INITIALIZE(snapshot);
       MENU_ENTRY_INITIALIZE(draw);
@@ -339,7 +339,7 @@ static void smb_cached_back(unsigned kind)
             "cached Back restores the selected filename in a bounded window without network results");
    if (hit && list && menu_st->selection_ptr < list->size)
    {
-      menu_entry_t draw;
+      struct menu_row_view draw;
       const char *view;
       MENU_ENTRY_INITIALIZE(draw);
       draw.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
@@ -592,7 +592,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
    CHECK(selected, "an initial SMB result can be selected");
    if (selected)
    {
-      menu_entry_t draw;
+      struct menu_row_view draw;
       const char *view;
       MENU_ENTRY_INITIALIZE(draw);
       draw.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
@@ -697,7 +697,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
             ? MENU_FILE_BROWSER_EXTENSION_STATE_FULL : MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
          if (string_is_equal(name, "README"))
          {
-            menu_entry_t entry;
+            struct menu_row_view entry;
             MENU_ENTRY_INITIALIZE(entry);
             entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
             saw_readme = menu_entry_get_draw(&entry, index, buf) == name
@@ -719,7 +719,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
          if (!search && extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY
                && (string_is_equal(name, "LICENSE") || string_is_equal(name, "LICENSE.rom")))
          {
-            menu_entry_t entry;
+            struct menu_row_view entry;
             char hint[256];
             expected = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
             MENU_ENTRY_INITIALIZE(entry);
@@ -744,7 +744,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
                      ? "a_001same (bin)" : "a_001same (rom)") : stem;
             for (draw = 0; draw < 2; draw++)
             {
-               menu_entry_t entry;
+               struct menu_row_view entry;
                const char *view;
                MENU_ENTRY_INITIALIZE(entry);
                entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
@@ -1497,7 +1497,7 @@ static void check_browser_badges(void)
    for (i = 0; i < ARRAY_SIZE(cases); i++)
    {
       menu_file_list_cbs_t cbs = {0};
-      menu_entry_t entry;
+      struct menu_row_view entry;
       unsigned width = 99;
       const char *badge;
       item.type = cases[i].type;
@@ -1743,14 +1743,14 @@ int main(int argc, char *argv[])
          for (i = 0; i < list->size; i++)
             if (string_is_equal(list->list[i].path, "Example (USA).rom"))
             {
-               menu_entry_t entry;
+               struct menu_row_view entry;
                MENU_ENTRY_INITIALIZE(entry);
                entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED | MENU_ENTRY_FLAG_PATH_ENABLED;
                menu_entry_get(&entry, 0, (unsigned)i, list, true);
                found = true;
                CHECK(string_is_equal(entry.path, "Example (USA).rom"), "path survives sort");
                {
-                  menu_entry_t draw;
+                  struct menu_row_view draw;
                   const char *view;
                   MENU_ENTRY_INITIALIZE(draw);
                   draw.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED

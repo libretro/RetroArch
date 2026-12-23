@@ -1365,7 +1365,7 @@ static size_t hdr_list_find(const menu_rows_t *list,
 static void hdr_list_shows(menu_rows_t *list, enum msg_hash_enums idx,
       const char *what, const char *want)
 {
-   menu_entry_t entry;
+   struct menu_row_view entry;
    size_t i = hdr_list_find(list, idx);
    CHECK(i < list->size, "%s: no row", what);
    if (i >= list->size)
@@ -1912,7 +1912,7 @@ static bool disc_row_value_is_bounded(void)
    for (i = 0; i < buf->size; i++)
       if (string_is_equal(buf->list[i].label, "core_disk_index"))
       {
-         static menu_entry_t entry;
+         static struct menu_row_view entry;
          MENU_ENTRY_INITIALIZE(entry);
          entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
          menu_entry_get(&entry, 0, i, NULL, true);
@@ -1995,7 +1995,7 @@ static void lane_disc_insert(const char *dir)
             preferences++;
          if (string_is_equal(buf->list[i].label, "core_disk_index"))
          {
-            static menu_entry_t entry;
+            static struct menu_row_view entry;
             MENU_ENTRY_INITIALIZE(entry);
             entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
             menu_entry_get(&entry, 0, i, NULL, true);
@@ -2014,7 +2014,7 @@ static void lane_disc_insert(const char *dir)
       for (i = 0; i < buf->size; i++)
          if (disc_preference(buf->list[i].label))
          {
-            static menu_entry_t entry;
+            static struct menu_row_view entry;
             MENU_ENTRY_INITIALIZE(entry);
             entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
             menu_entry_get(&entry, 0, i, NULL, true);
@@ -2511,7 +2511,7 @@ static void lane_core_option_dropdown(void)
 
 static void lane_setting_meter(void)
 {
-   menu_entry_t entry = {0};
+   struct menu_row_view entry = {0};
    rarch_setting_t *s = menu_setting_find_enum(MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE);
    CHECK(s && s->type == ST_FLOAT && s->value.target.fraction, "deadzone fixture");
    if (s && s->type == ST_FLOAT && s->value.target.fraction)
@@ -2586,7 +2586,7 @@ static void lane_settings_search(void)
       unsigned id = cbs->setting->detail.bind_type - MENU_SETTINGS_BIND_BEGIN;
       struct retro_keybind *bind = input_config_bind_edit(cbs->setting->index_offset, id);
       struct retro_keybind saved = *bind;
-      menu_entry_t entry;
+      struct menu_row_view entry;
       bind->joykey = 16;
       RETRO_KEYBIND_SET_KEY(bind, RETROK_F1);
       MENU_ENTRY_INITIALIZE(entry);
@@ -2646,7 +2646,7 @@ static void lane_settings_search(void)
       unsigned id = cbs->setting->detail.bind_type - MENU_SETTINGS_BIND_BEGIN;
       struct retro_keybind *bind = input_config_bind_edit(0, id);
       struct retro_keybind saved = *bind;
-      menu_entry_t entry;
+      struct menu_row_view entry;
       RETRO_KEYBIND_SET_KEY(bind, RETROK_h);
       MENU_ENTRY_INITIALIZE(entry);
       entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
@@ -2726,7 +2726,7 @@ static void lane_settings_search(void)
       if (menu_entries_append(stack, "Settings", "settings", MSG_UNKNOWN,
                MENU_SETTING_ACTION, 0, 0, NULL))
       {
-         menu_entry_t entry = {0};
+         struct menu_row_view entry = {0};
          menu_file_list_cbs_t *frame = (menu_file_list_cbs_t*)
                stack->list[stack->size - 1].actiondata;
          terms.settings_scope = true;

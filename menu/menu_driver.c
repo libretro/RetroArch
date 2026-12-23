@@ -694,7 +694,7 @@ static unsigned menu_shader_index(unsigned type)
 }
 
 /* Read the value and thumb from the same atomic sample. */
-static void menu_shader_row(menu_entry_t *entry)
+static void menu_shader_row(struct menu_row_view *entry)
 {
    video_shader_ctx_t live = {0};
    unsigned index = menu_shader_index(entry->type);
@@ -715,7 +715,7 @@ static void menu_shader_row(menu_entry_t *entry)
 }
 #endif
 
-static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
+static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_idx,
       size_t i, void *userdata, bool use_representation,
       enum menu_entry_resolve_mode mode)
 {
@@ -889,13 +889,10 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
             strlcpy(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DIRECTORY_NONE),
                   sizeof(entry->value));
 
+         /* Mask once before any display, command or speech consumer
+          * sees the value. The setting owns the original text. */
          if (entry->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
-         {
-            size_t j;
-            for (j = 0; j < sizeof(entry->password_value) - 1 && entry->value[j]; j++)
-               entry->password_value[j] = '*';
-            entry->password_value[j] = '\0';
-         }
+            memset(entry->value, '*', strlen(entry->value));
       }
 
       if (entry_flags & MENU_ENTRY_FLAG_SUBLABEL_ENABLED)
@@ -972,7 +969,7 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
    return display_path;
 }
 
-void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
+void menu_entry_get(struct menu_row_view *entry, size_t stack_idx,
       size_t i, void *userdata, bool use_representation)
 {
    menu_entry_resolve(entry, stack_idx, i, userdata, use_representation,
@@ -1002,7 +999,7 @@ static unsigned menu_resampler_shape_for(const char *name)
    return MENU_KERNEL_BYPASS;
 }
 
-void menu_entry_get_dropdown_preview(menu_entry_t *entry, size_t i, const menu_rows_t *list)
+void menu_entry_get_dropdown_preview(struct menu_row_view *entry, size_t i, const menu_rows_t *list)
 {
    entry->dropdown_id = MSG_UNKNOWN;
    if (list && i < list->size
@@ -1025,14 +1022,14 @@ void menu_entry_get_dropdown_preview(menu_entry_t *entry, size_t i, const menu_r
    }
 }
 
-const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, menu_rows_t *list)
+const char *menu_entry_get_draw(struct menu_row_view *entry, size_t i, menu_rows_t *list)
 {
    const char *path = menu_entry_resolve(entry, 0, i, list, true, MENU_ENTRY_RESOLVE_DRAW);
    menu_entry_get_dropdown_preview(entry, i, list);
    return path;
 }
 
-const char *menu_entry_get_caption(menu_entry_t *entry, size_t i, menu_rows_t *list)
+const char *menu_entry_get_caption(struct menu_row_view *entry, size_t i, menu_rows_t *list)
 {
    return menu_entry_resolve(entry, 0, i, list, true, MENU_ENTRY_RESOLVE_CAPTION);
 }
@@ -1133,7 +1130,7 @@ bool menu_entries_list_search(const char *needle, size_t *idx)
    for (i = 0; i < list->size; i++)
    {
       const char *entry_label = NULL;
-      menu_entry_t entry;
+      struct menu_row_view entry;
 
       /* Note the we have to get the actual menu
        * entry here, since we need the exact label
@@ -6068,7 +6065,7 @@ void menu_settings_group_span(const menu_rows_t *list, size_t begin,
 
 /* Only replace the generic More marker on settings pages. Other actions
  * (including those that open a file picker) keep their own presentation. */
-bool menu_entry_is_settings_link(const menu_entry_t *entry)
+bool menu_entry_is_settings_link(const struct menu_row_view *entry)
 {
    const char *label;
    bool action = entry->setting_type == ST_ACTION;
@@ -6174,7 +6171,7 @@ void menu_picker_tracks_clear(void)
    picker_tracks.slider_visible = false;
 }
 
-void menu_picker_track(const menu_entry_t *entry, int x, int y,
+void menu_picker_track(const struct menu_row_view *entry, int x, int y,
       int width, int radius, int marker, int thumb)
 {
    unsigned i = entry->enum_idx - MENU_ENUM_LABEL_VALUE_PICKER_RED;
@@ -6578,7 +6575,7 @@ static rarch_setting_t *menu_setting_read_row(enum msg_hash_enums id,
 
 /* Read contiguous numeric choices directly. String options can have
  * custom storage, so match their borrowed display value instead. */
-static unsigned menu_setting_choice_count_row(const menu_entry_t *entry,
+static unsigned menu_setting_choice_count_row(const struct menu_row_view *entry,
       unsigned *index, rarch_setting_t **row)
 {
    rarch_setting_t *s;
@@ -6627,7 +6624,7 @@ static unsigned menu_setting_choice_count_row(const menu_entry_t *entry,
    return count;
 }
 
-unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index)
+unsigned menu_setting_choice_count(const struct menu_row_view *entry, unsigned *index)
 {
    return menu_setting_choice_count_row(entry, index, NULL);
 }
@@ -6702,7 +6699,7 @@ static bool menu_setting_is_range_for(enum msg_hash_enums id, unsigned type)
    }
 }
 
-static INLINE bool menu_setting_is_range(const menu_entry_t *entry)
+static INLINE bool menu_setting_is_range(const struct menu_row_view *entry)
 {
    return menu_setting_is_range_for(entry->enum_idx, entry->setting_type);
 }
@@ -6931,7 +6928,7 @@ static const uint16_t menu_rewind_steps[] = {
 };
 #endif
 
-static void menu_frame_track(const menu_entry_t *entry, void *ctx, unsigned dims,
+static void menu_frame_track(const struct menu_row_view *entry, void *ctx, unsigned dims,
       int x, int y, int view_x, int view_y, int u, uint32_t color, uint32_t idle,
       menu_grid_rect_t rect, float frame_fraction)
 {
@@ -6946,7 +6943,7 @@ static void menu_frame_track(const menu_entry_t *entry, void *ctx, unsigned dims
 
 /* Only a live settings row supplies an entry for pointer tracking.
  * Both paths pass the value to draw without writing to the target. */
-static void menu_diagram_draw(const menu_entry_t *entry,
+static void menu_diagram_draw(const struct menu_row_view *entry,
       const rarch_setting_t *s, unsigned value, float scalar,
       void *ctx, unsigned dims, int x, int y,
       int view_x, int view_y,
@@ -8907,7 +8904,7 @@ static void menu_diagram_draw(const menu_entry_t *entry,
    menu_diagram_arrow(ctx, dims, x, y, u, color, rect);
 }
 
-void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
+void menu_fixed_diagram_draw(const struct menu_row_view *entry, void *ctx, unsigned dims, int x, int y,
       int view_x, int view_y,
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
 {
@@ -8987,7 +8984,7 @@ const char *menu_setting_meter_sample(enum msg_hash_enums id)
    }
 }
 
-bool menu_setting_has_diagram_row(const menu_entry_t *entry, rarch_setting_t **row)
+bool menu_setting_has_diagram_row(const struct menu_row_view *entry, rarch_setting_t **row)
 {
    unsigned index;
    /* Reserve label space only when the current value maps to a mark. */
@@ -8996,12 +8993,12 @@ bool menu_setting_has_diagram_row(const menu_entry_t *entry, rarch_setting_t **r
          || menu_setting_is_stream_gain(entry) || menu_shader_slider(entry);
 }
 
-bool menu_setting_has_diagram(const menu_entry_t *entry)
+bool menu_setting_has_diagram(const struct menu_row_view *entry)
 {
    return menu_setting_has_diagram_row(entry, NULL);
 }
 
-bool menu_setting_has_scale(const menu_entry_t *entry)
+bool menu_setting_has_scale(const struct menu_row_view *entry)
 {
    /* Only inline layout needs the exact count before drawing. */
    return menu_setting_is_choice(entry) || menu_setting_has_diagram(entry)
@@ -9037,7 +9034,7 @@ void menu_axis_threshold_draw(void *ctx, unsigned dims, int x, int y,
 
 /* The active interval is half-open. Deadzones use physical travel,
  * while signed sensitivity extends in either direction from zero. */
-static bool menu_input_travel_for(enum msg_hash_enums id, const menu_entry_t *entry,
+static bool menu_input_travel_for(enum msg_hash_enums id, const struct menu_row_view *entry,
       float value, float fraction, unsigned width,
       unsigned marker_width, menu_input_travel_t *travel)
 {
@@ -9097,7 +9094,7 @@ static bool menu_input_travel_for(enum msg_hash_enums id, const menu_entry_t *en
    return true;
 }
 
-bool menu_setting_input_travel(const menu_entry_t *entry, unsigned width,
+bool menu_setting_input_travel(const struct menu_row_view *entry, unsigned width,
       unsigned marker_width, menu_input_travel_t *travel)
 {
    return (entry->setting_type == ST_FLOAT || entry->setting_type == ST_INT)
@@ -9172,7 +9169,7 @@ static enum msg_hash_enums menu_dropdown_id(unsigned type, const char *label, si
 /* A preview never changes a setting or registers a pointer target.
  * Integer lists can omit unavailable choices, so use their stored value.
  * Float rows follow the setting's step, independent of translated text. */
-void menu_dropdown_draw_row(const menu_entry_t *entry, void *ctx, unsigned dims,
+void menu_dropdown_draw_row(const struct menu_row_view *entry, void *ctx, unsigned dims,
       int x, int y, unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect,
       rarch_setting_t **row)
 {
@@ -9298,7 +9295,7 @@ void menu_dropdown_draw_row(const menu_entry_t *entry, void *ctx, unsigned dims,
    }
 }
 
-void menu_dropdown_draw(const menu_entry_t *entry, void *ctx, unsigned dims,
+void menu_dropdown_draw(const struct menu_row_view *entry, void *ctx, unsigned dims,
       int x, int y, unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
 {
    menu_dropdown_draw_row(entry, ctx, dims, x, y, unit, color, idle, rect, NULL);
@@ -9322,7 +9319,7 @@ void menu_dropdown_swatches(gfx_display_t *disp, void *userdata, unsigned dims,
 }
 
 void menu_dropdown_gpu_row(gfx_display_t *disp, void *userdata, unsigned dims,
-      const menu_entry_t *entry, int x, int y, unsigned width, uint32_t color,
+      const struct menu_row_view *entry, int x, int y, unsigned width, uint32_t color,
       rarch_setting_t **row)
 {
    struct grid_gpu_ctx ctx;
@@ -9337,13 +9334,13 @@ void menu_dropdown_gpu_row(gfx_display_t *disp, void *userdata, unsigned dims,
 }
 
 void menu_dropdown_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
-      const menu_entry_t *entry, int x, int y, unsigned width, uint32_t color)
+      const struct menu_row_view *entry, int x, int y, unsigned width, uint32_t color)
 {
    menu_dropdown_gpu_row(disp, userdata, dims, entry, x, y, width, color, NULL);
 }
 
 /* A colour meter uses the same draft for its gradient and marker. */
-float menu_setting_meter_preview(const menu_entry_t *entry, uint32_t *preview)
+float menu_setting_meter_preview(const struct menu_row_view *entry, uint32_t *preview)
 {
    const rarch_setting_t *s;
    float value;
@@ -9418,13 +9415,13 @@ float menu_setting_meter_preview(const menu_entry_t *entry, uint32_t *preview)
    return (value - s->aux.range.min) / (s->aux.range.max - s->aux.range.min);
 }
 
-float menu_setting_meter_fraction(const menu_entry_t *entry)
+float menu_setting_meter_fraction(const struct menu_row_view *entry)
 {
    return menu_setting_meter_preview(entry, NULL);
 }
 
 void menu_setting_meter_draw_row(gfx_display_t *disp, void *userdata,
-      unsigned dims, const menu_entry_t *entry, int x, int y,
+      unsigned dims, const struct menu_row_view *entry, int x, int y,
       unsigned width, uint32_t color, enum menu_meter_style style,
       rarch_setting_t *row)
 {
@@ -9680,7 +9677,7 @@ void menu_setting_meter_draw_row(gfx_display_t *disp, void *userdata,
 }
 
 void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
-      unsigned dims, const menu_entry_t *entry, int x, int y,
+      unsigned dims, const struct menu_row_view *entry, int x, int y,
       unsigned width, uint32_t color, enum menu_meter_style style)
 {
    menu_setting_meter_draw_row(disp, userdata, dims, entry, x, y, width, color,
@@ -10358,19 +10355,17 @@ void menu_entries_search_append_terms_string(char *s, size_t len)
 static size_t get_current_menu_value(
       struct menu_state *menu_st, char *s, size_t len)
 {
-   menu_entry_t     entry;
+   struct menu_row_view     entry;
    MENU_ENTRY_INITIALIZE(entry);
    entry.flags    |= MENU_ENTRY_FLAG_VALUE_ENABLED;
    menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
-   if (entry.enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
-      return strlcpy(s, entry.password_value, len);
    return strlcpy(s, entry.value, len);
 }
 
 static size_t menu_driver_get_current_menu_label(struct menu_state *menu_st,
       char *s, size_t len)
 {
-   menu_entry_t     entry;
+   struct menu_row_view     entry;
    MENU_ENTRY_INITIALIZE(entry);
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                 | MENU_ENTRY_FLAG_LABEL_ENABLED
@@ -10387,7 +10382,7 @@ static size_t menu_driver_get_current_menu_label(struct menu_state *menu_st,
 static size_t menu_driver_get_current_menu_sublabel(
       struct menu_state *menu_st, char *s, size_t len)
 {
-   menu_entry_t     entry;
+   struct menu_row_view     entry;
    MENU_ENTRY_INITIALIZE(entry);
    entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
    menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
@@ -10521,7 +10516,7 @@ end:
    menu_input_dialog_end();
 }
 
-int menu_entry_action(menu_entry_t *entry, size_t i, enum menu_action action)
+int menu_entry_action(struct menu_row_view *entry, size_t i, enum menu_action action)
 {
    struct menu_state *menu_st     = &menu_driver_state;
    if (menu_tiles_action(action))
@@ -13942,7 +13937,7 @@ unsigned menu_event(
       /* Handle OK on release with specific items */
       if (ok_current || ok_trigger_release)
       {
-         menu_entry_t entry;
+         struct menu_row_view entry;
          MENU_ENTRY_INITIALIZE(entry);
          menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
 
@@ -13999,7 +13994,7 @@ unsigned menu_event(
       if (switch_current)
       {
          uint8_t setting_type   = 0;
-         menu_entry_t     entry;
+         struct menu_row_view     entry;
 
          MENU_ENTRY_INITIALIZE(entry);
          entry.flags    = MENU_ENTRY_FLAG_VALUE_ENABLED;
@@ -14016,8 +14011,7 @@ unsigned menu_event(
 
          if (setting_type == ST_BOOL)
          {
-            const char *value = entry.enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD
-                  ? entry.password_value : entry.value;
+            const char *value = entry.value;
 
             /* Compare the full translated label for the pressed direction. */
             if (   (BIT256_GET_PTR(p_input, RETRO_DEVICE_ID_JOYPAD_RIGHT)
@@ -14198,7 +14192,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
       unsigned action,
       retro_time_t current_time)
 {
-   menu_entry_t entry;
+   struct menu_row_view entry;
    static retro_time_t start_time                  = 0;
    static uint32_t start_pos                       = 0;   /* VIDEO_POS_PACK */
    static uint32_t last_pos                        = 0;
@@ -16018,7 +16012,7 @@ static void menu_dialog_buttons_action(struct menu_state *menu_st,
 }
 
 /* Use the exact drawn thumb bounds, including one-pixel bitmap handles. */
-void menu_input_meter_track(const menu_entry_t *entry, int x, int y,
+void menu_input_meter_track(const struct menu_row_view *entry, int x, int y,
       int width, int radius, int marker, int thumb)
 {
    struct picker_track *track = &picker_tracks.slider;
@@ -16055,7 +16049,7 @@ void menu_input_meter_track(const menu_entry_t *entry, int x, int y,
 
 /* The bars show stick response. A separate handle below them tracks
  * the parameter being edited, using the same bounds as pointer input. */
-int menu_response_track(const menu_entry_t *entry, int x, int y,
+int menu_response_track(const struct menu_row_view *entry, int x, int y,
       int width, int radius, int thumb)
 {
    float fraction = menu_setting_meter_fraction(entry);
@@ -16069,7 +16063,7 @@ int menu_response_track(const menu_entry_t *entry, int x, int y,
 
 /* Only live, continuously adjustable settings belong here. In particular
  * do not restart audio or resize the menu on every pointer sample. */
-int menu_slider_track(const menu_entry_t *entry, int x, int y,
+int menu_slider_track(const struct menu_row_view *entry, int x, int y,
       int width, int radius, float fraction)
 {
    int thumb, marker;
@@ -17080,7 +17074,7 @@ static int generic_menu_iterate(
          break;
       case ITERATE_TYPE_DEFAULT:
          {
-            menu_entry_t *entry = &menu_st->iterate_entry;
+            struct menu_row_view *entry = &menu_st->iterate_entry;
             menu_list_t *menu_list = menu_st->entries.list;
             size_t selection       = menu_st->selection_ptr;
             size_t menu_list_size  = menu_st->entries.list ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0)->size : 0;
@@ -17220,7 +17214,7 @@ bool menu_driver_fullscreen_viewer(void)
 bool menu_driver_dismiss_fullscreen(void)
 {
    struct menu_state *menu_st = &menu_driver_state;
-   menu_entry_t entry;
+   struct menu_row_view entry;
    /* into a viewer's shader options, or from its pages back to it */
    if (     menu_st->driver_ctx && menu_st->driver_ctx->environ_cb
          && menu_st->driver_ctx->environ_cb(
@@ -17295,7 +17289,7 @@ static size_t menu_preview_find_row(const menu_rows_t *list, size_t previous,
 }
 
 int generic_menu_entry_action(
-      void *userdata, menu_entry_t *entry, size_t i,
+      void *userdata, struct menu_row_view *entry, size_t i,
       enum menu_action action)
 {
    int ret                        = 0;
@@ -17589,8 +17583,7 @@ int generic_menu_entry_action(
          break;
       case MENU_ACTION_SELECT:
          if (cbs && cbs->action_select)
-            ret = cbs->action_select(entry->path,
-                  entry->label, entry->type, i, entry->entry_idx);
+            ret = cbs->action_select(entry, i);
          break;
       case MENU_ACTION_SEARCH:
          menu_input_dialog_start_search();
@@ -19545,7 +19538,7 @@ size_t menu_update_fullscreen_thumbnail_label(
       char *s, size_t len,
       bool is_quick_menu, const char *title)
 {
-   menu_entry_t selected_entry;
+   struct menu_row_view selected_entry;
    struct menu_state *menu_st      = &menu_driver_state;
    /* > Get menu entry */
    MENU_ENTRY_INITIALIZE(selected_entry);
@@ -19604,7 +19597,7 @@ size_t menu_update_fullscreen_thumbnail_label(
 
 bool menu_is_running_quick_menu(void)
 {
-   menu_entry_t entry;
+   struct menu_row_view entry;
    MENU_ENTRY_INITIALIZE(entry);
    entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED
                 | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
@@ -19654,7 +19647,7 @@ size_t menu_playlist_random_selection(size_t selection, bool is_explore_list)
    /* Skip header items (Search Name + Add Additional Filter + Save as View + Delete this View) */
    if (is_explore_list)
    {
-      menu_entry_t entry;
+      struct menu_row_view entry;
       MENU_ENTRY_INITIALIZE(entry);
       menu_entry_get(&entry, 0, 0, NULL, true);
 

@@ -52,7 +52,7 @@ static bool test_control_blending(materialui_handle_t *mui)
    for (i = 0; i < 2; i++)
    {
       unsigned dims = VIDEO_SCALE_PACK(640, 480);
-      menu_entry_t entry = {0};
+      struct menu_row_view entry = {0};
       entry.enum_idx = MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY;
       entry.setting_type = ST_FLOAT;
       if (i)
@@ -98,8 +98,7 @@ static int swipe_right(unsigned type, const char *label, bool wrap)
 
 static size_t target;
 
-static int tap_result(const char *path, const char *label, unsigned type,
-      size_t idx, size_t entry_idx)
+static int tap_result(struct menu_row_view *entry, size_t idx)
 {
    edits++;
    dispatched = MENU_ACTION_SELECT;
@@ -188,7 +187,7 @@ int main(void)
    struct menu_row tab = {0}, row[2] = {0};
    menu_file_list_cbs_t frame = {0}, cbs = {0};
    menu_search_terms_t search = {0};
-   menu_entry_t entry = {0};
+   struct menu_row_view entry = {0};
    materialui_node_t nodes[2] = {0};
    unsigned i, device;
    static const struct
@@ -571,7 +570,7 @@ int main(void)
          parent.entry.idx = 1;
          for (device = MENU_POINTER_MOUSE; device <= MENU_POINTER_TOUCHSCREEN; device++)
          {
-            menu_entry_t scale = {0};
+            struct menu_row_view scale = {0};
             scale.enum_idx = MENU_ENUM_LABEL_MENU_SCALE_FACTOR;
             menu_picker_tracks_clear();
             menu_slider_track(&parent.entry, 10, 70, 101, 6, 0.9f);
