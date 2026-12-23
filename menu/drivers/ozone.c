@@ -17418,8 +17418,8 @@ static void ozone_set_header(ozone_handle_t *ozone)
             && string_is_equal(stack->list[1].label, MENU_ENUM_LABEL_SETTINGS_STR);
       const char *context = NULL;
       if (home_settings)
-         context = msg_hash_to_str(ozone->depth == 2
-               ? MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_HOME : MENU_ENUM_LABEL_VALUE_SETTINGS_TAB);
+         context = ozone->depth == 2 ? NULL
+               : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SETTINGS_TAB);
       else if (ozone->categories_selection_ptr <= ozone->system_tab_end)
          context = msg_hash_to_str(ozone_system_tabs_value[
                ozone_selected_system_tab(ozone)]);
