@@ -92,6 +92,29 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_resize(0, w * 1.15f, h * 1.15f));
    REQUIRE(overlay_editor_bounds(1, true, &x, &y, &w, &h) && w > dw * 1.14f);
    REQUIRE(overlay_editor_undo());
+   {
+      unsigned diagonal, combo;
+      for (diagonal = 0; diagonal < n; diagonal++)
+         if (!strcmp(overlay_editor_value(diagonal, OVERLAY_EDIT_BINDING,
+                     value, sizeof(value)), "down|left"))
+            break;
+      REQUIRE(diagonal < n);
+      REQUIRE(overlay_editor_adjust(diagonal, OVERLAY_EDIT_BINDING, 1));
+      REQUIRE(!strcmp(overlay_editor_value(diagonal, OVERLAY_EDIT_BINDING,
+                  value, sizeof(value)), "down|right"));
+      REQUIRE(overlay_editor_undo());
+      for (combo = 0; combo < n; combo++)
+         if (!strcmp(overlay_editor_value(combo, OVERLAY_EDIT_BINDING,
+                     value, sizeof(value)), "a|b"))
+            break;
+      REQUIRE(combo < n);
+      REQUIRE(overlay_editor_adjust(combo, OVERLAY_EDIT_BINDING, -1));
+      REQUIRE(!strcmp(overlay_editor_value(combo, OVERLAY_EDIT_BINDING,
+                  value, sizeof(value)), "nul"));
+      REQUIRE(overlay_editor_undo());
+      REQUIRE(!strcmp(overlay_editor_value(combo, OVERLAY_EDIT_BINDING,
+                  value, sizeof(value)), "a|b"));
+   }
    REQUIRE(overlay_editor_add(&added) && added == n);
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_SHAPE, 1));
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_FILL, 1));

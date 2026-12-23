@@ -1822,7 +1822,8 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
 bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, int delta)
 {
    static const char *const bindings[] = {
-      "a", "b", "x", "y", "up", "down", "left", "right", "start", "select",
+      "a", "b", "x", "y", "up", "down", "left", "right",
+      "up|left", "up|right", "down|left", "down|right", "start", "select",
       "l", "r", "l2", "r2", "l3", "r3", "menu_toggle", "pause_toggle",
       "retrok_enter", "retrok_space", "retrok_escape", "analog_left", "analog_right", "nul"
    };
@@ -1873,8 +1874,11 @@ bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, in
             if (strlen(bindings[i]) == len && !strncmp(desc, bindings[i], len))
                break;
          editor_start_change();
-         return editor_set_binding(index, bindings[i == n ? 0
-               : (i + (delta < 0 ? n - 1 : 1)) % n]);
+         if (i == n)
+            i = delta < 0 ? n - 1 : 0;
+         else
+            i = (i + (delta < 0 ? n - 1 : 1)) % n;
+         return editor_set_binding(index, bindings[i]);
       }
       default: return false;
    }
