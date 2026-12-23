@@ -1075,6 +1075,205 @@ static int test_suboptimal_present(void)
    return report("a suboptimal present rebuilds the swapchain once");
 }
 
+/* The device's own report of when a present was shown,
+ * VK_GOOGLE_display_timing, from a stand-in for a driver that has it:
+ * the extension is added to the device's list and taken off again on
+ * the way to the real one, whose presents never see the timing struct.
+ * Each present names itself, and vulkan_last_present_time() answers
+ * with what the driver says of the last. The query was once resolved in
+ * a Windows-only block, so nowhere else did either happen. */
+static bool s_timing;                /* the stand-in is in place */
+static unsigned s_timed_presents;
+static uint32_t s_timed_id;
+static PFN_vkGetInstanceProcAddr s_timing_gipa;
+static PFN_vkGetDeviceProcAddr s_timing_gdpa;
+static PFN_vkEnumerateDeviceExtensionProperties s_timing_enumerate;
+static PFN_vkCreateDevice s_timing_create_device;
+static PFN_vkQueuePresentKHR s_timing_present;
+
+static VKAPI_ATTR VkResult VKAPI_CALL timing_enumerate(VkPhysicalDevice gpu,
+      const char *layer, uint32_t *count, VkExtensionProperties *props)
+{
+   uint32_t room = *count;
+   VkResult res;
+   if (layer)
+      return s_timing_enumerate(gpu, layer, count, props);
+   if (props && room)
+      *count = room - 1;
+   res = s_timing_enumerate(gpu, NULL, count, props);
+   if (res == VK_SUCCESS)
+   {
+      if (props && room)
+      {
+         memset(&props[*count], 0, sizeof(*props));
+         strcpy(props[*count].extensionName,
+               VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+         props[*count].specVersion = 1;
+      }
+      (*count)++;
+   }
+   return res;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL timing_create_device(
+      VkPhysicalDevice gpu, const VkDeviceCreateInfo *info,
+      const VkAllocationCallbacks *alloc, VkDevice *device)
+{
+   const char *exts[64];
+   VkDeviceCreateInfo own = *info;
+   uint32_t i;
+   own.enabledExtensionCount   = 0;
+   own.ppEnabledExtensionNames = exts;
+   for (i = 0; i < info->enabledExtensionCount; i++)
+      if (     own.enabledExtensionCount < 64
+            && strcmp(info->ppEnabledExtensionNames[i],
+               VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME))
+         exts[own.enabledExtensionCount++] = info->ppEnabledExtensionNames[i];
+   return s_timing_create_device(gpu, &own, alloc, device);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL timing_present(VkQueue queue,
+      const VkPresentInfoKHR *info)
+{
+   VkPresentInfoKHR own            = *info;
+   const VkBaseInStructure *chain  = (const VkBaseInStructure*)info->pNext;
+   if (chain && chain->sType == VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE)
+   {
+      s_timed_id = ((const VkPresentTimesInfoGOOGLE*)chain)->pTimes[0].presentID;
+      s_timed_presents++;
+      own.pNext  = chain->pNext;
+   }
+   return s_timing_present(queue, &own);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL timing_query(VkDevice device,
+      VkSwapchainKHR swapchain, uint32_t *count,
+      VkPastPresentationTimingGOOGLE *timings)
+{
+   (void)device;
+   (void)swapchain;
+   if (!s_timed_presents)
+      *count = 0;
+   else if (timings && *count)
+   {
+      memset(timings, 0, sizeof(*timings));
+      timings->presentID         = s_timed_id;
+      timings->actualPresentTime = (uint64_t)s_timed_id * 1000000;
+      *count                     = 1;
+   }
+   else
+      *count = 1;
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL timing_gdpa(VkDevice device,
+      const char *name)
+{
+   if (!strcmp(name, "vkGetPastPresentationTimingGOOGLE"))
+      return (PFN_vkVoidFunction)timing_query;
+   if (!strcmp(name, "vkQueuePresentKHR"))
+   {
+      s_timing_present = (PFN_vkQueuePresentKHR)s_timing_gdpa(device, name);
+      return (PFN_vkVoidFunction)timing_present;
+   }
+   return s_timing_gdpa(device, name);
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL timing_gipa(
+      VkInstance instance, const char *name)
+{
+   PFN_vkVoidFunction real = s_timing_gipa(instance, name);
+   if (!real)
+      return NULL;
+   if (!strcmp(name, "vkEnumerateDeviceExtensionProperties"))
+   {
+      s_timing_enumerate = (PFN_vkEnumerateDeviceExtensionProperties)real;
+      return (PFN_vkVoidFunction)timing_enumerate;
+   }
+   if (!strcmp(name, "vkCreateDevice"))
+   {
+      s_timing_create_device = (PFN_vkCreateDevice)real;
+      return (PFN_vkVoidFunction)timing_create_device;
+   }
+   if (!strcmp(name, "vkGetDeviceProcAddr"))
+   {
+      s_timing_gdpa = (PFN_vkGetDeviceProcAddr)real;
+      return (PFN_vkVoidFunction)timing_gdpa;
+   }
+   return real;
+}
+
+/* Where vulkan_common.c hands the loader over; see the Makefile. */
+void __real_vulkan_symbol_wrapper_init(PFN_vkGetInstanceProcAddr gipa);
+void __wrap_vulkan_symbol_wrapper_init(PFN_vkGetInstanceProcAddr gipa);
+void __wrap_vulkan_symbol_wrapper_init(PFN_vkGetInstanceProcAddr gipa)
+{
+   s_timing_gipa = gipa;
+   __real_vulkan_symbol_wrapper_init(s_timing ? timing_gipa : gipa);
+}
+
+static int test_display_timing(void)
+{
+   gfx_ctx_vulkan_data_t vk;
+   VkCommandPoolCreateInfo pool_info;
+   VkCommandBufferAllocateInfo cmd_info;
+   VkCommandPool pool   = VK_NULL_HANDLE;
+   VkCommandBuffer cmd  = VK_NULL_HANDLE;
+   int fail             = 0;
+   unsigned i;
+
+   reset_counts();
+   s_timing         = true;
+   s_timed_presents = 0;
+
+   if (!context_up(&vk))
+   {
+      s_timing = false;
+      fputs("FAIL: context setup failed for the display timing test\n", stderr);
+      return 1;
+   }
+
+   memset(&pool_info, 0, sizeof(pool_info));
+   pool_info.sType             = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+   pool_info.flags             = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+   pool_info.queueFamilyIndex  = vk.context.graphics_queue_index;
+   vkCreateCommandPool(vk.context.device, &pool_info, NULL, &pool);
+   memset(&cmd_info, 0, sizeof(cmd_info));
+   cmd_info.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+   cmd_info.commandPool        = pool;
+   cmd_info.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+   cmd_info.commandBufferCount = 1;
+   vkAllocateCommandBuffers(vk.context.device, &cmd_info, &cmd);
+
+   for (i = 1; i <= 3 && !fail; i++)
+   {
+      retro_time_t shown;
+      if (!(vk.context.flags & VK_CTX_FLAG_HAS_ACQUIRED_SWAPCHAIN))
+         vulkan_acquire_next_image(&vk);
+      vk.context.flags &= ~VK_CTX_FLAG_INVALID_SWAPCHAIN;
+      vkDeviceWaitIdle(vk.context.device);
+      mailbox_frame(&vk, cmd);
+      shown = vulkan_last_present_time(&vk);
+      if (s_timed_presents != i || s_timed_id != i || shown != (retro_time_t)i * 1000)
+      {
+         fprintf(stderr, "FAIL: present %u: %u carried an ID, the last %u,"
+               " and it was shown at %ld\n", i, s_timed_presents,
+               (unsigned)s_timed_id, (long)shown);
+         fail = 1;
+      }
+   }
+
+   vulkan_surface_destroy(&vk);
+   vkDeviceWaitIdle(vk.context.device);
+   vkDestroyCommandPool(vk.context.device, pool, NULL);
+   vulkan_context_destroy(&vk, true);
+   s_timing = false;
+
+   if (fail)
+      return 1;
+   return report("a present the device reports the time of");
+}
+
 /* Emulated mailbox: with vsync on and a swap interval of 0 asked for
  * (fast-forward), the swapchain stays in FIFO and a second thread does
  * the acquiring, so the presenting thread never blocks on the display:
@@ -1307,6 +1506,8 @@ int main(void)
    else if (test_suboptimal_present())
       ret = 1;
    else if (test_emulated_mailbox())
+      ret = 1;
+   else if (test_display_timing())
       ret = 1;
 
    XDestroyWindow(s_dpy, s_win);

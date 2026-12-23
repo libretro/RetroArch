@@ -34,7 +34,8 @@ CFLAGS  += -Wall -std=gnu99 -g1 -O0 \
            -I$(REPO_ROOT)/gfx/include \
            -I$(LIBRETRO_COMM_DIR)/include
 
-LDFLAGS += -lvulkan -lpthread -ldl -lX11
+LDFLAGS += -lvulkan -lpthread -ldl -lX11 \
+           -Wl,--wrap=vulkan_symbol_wrapper_init
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 

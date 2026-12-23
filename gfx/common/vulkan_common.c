@@ -2676,12 +2676,12 @@ static bool vulkan_context_init_device(gfx_ctx_vulkan_data_t *vk)
       vk->fse_release = vkGetDeviceProcAddr(vk->context.device,
                "vkReleaseFullScreenExclusiveModeEXT");
    }
+#endif
    vk->display_timing_query = NULL;
    vk->present_id           = 0;
    if (vk->display_timing_supported)
       vk->display_timing_query = vkGetDeviceProcAddr(vk->context.device,
                "vkGetPastPresentationTimingGOOGLE");
-#endif
 
    vulkan_low_latency_device_init(vk);
 
