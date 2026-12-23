@@ -5309,7 +5309,7 @@ def close_long_edge(contour):
     """Leave a two-word edge to the rasterizer's implicit close."""
     x, y, _ = contour[-1]
     for i, (u, v, _) in enumerate(contour):
-        if not short_edge(u - x, v - y):
+        if x != u and not short_edge(u - x, v - y):
             return contour[i:] + contour[:i]
         x, y = u, v
     return contour
@@ -5330,6 +5330,9 @@ def encode_contours(drawings, rows):
                 dx, dy = u - x, v - y
                 if short_edge(dx, dy):
                     tail.append((dx + 128) | ((dy + 64) << 8))
+                elif dx == 0:
+                    # A vertical edge needs only the new 13-bit y.
+                    tail.append(0xa000 | v)
                 else:
                     tail.extend((0x8000 | u, v))
                 x, y = u, v
