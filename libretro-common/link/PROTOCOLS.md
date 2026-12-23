@@ -26,6 +26,7 @@ gives its own. Repositories named RetroXR/... are on github.com, branch
 | `ps2-ilink-1394` | PlayStation 2 i.LINK | 36864000 | RetroXR/ps2 `pcsx2/FW.cpp` |
 | `psx-sio` | PlayStation serial port | 33868800 | RetroXR/pcsx_rearmed `frontend/sio1_netlink.c` |
 | `quake-dgram` | Quake's network datagrams between consoles running the game, in place of a LAN | The console's frame rate | TyrQuake `common/net_link.c`, below |
+| `quake3-net` | Quake III Arena engine: its network | 1000 a frame: 60000 at 60 frames per second | libretro/vitaquake3 `code/libretro/net_link.c`, below |
 | `saturn-sci` | Saturn Communication Connector | 1746818182 (NTSC), 1734687500 (PAL) | RetroXR/beetle-saturn-libretro `link_sci.c` |
 | `vb-comm` | Virtual Boy link port | 20000000 | RetroXR/beetle-vb-libretro `mednafen/vb/comm.c` |
 | `vmu-sio` | Dreamcast VMU serial port | 50000 | RetroXR/vemulator-libretro `main.cpp` |
@@ -159,3 +160,35 @@ bus, so every connection over a bus ends when its membership changes.
 Everything a frame sends is stamped at the end of that frame, and the port
 promises a frame ahead, so a datagram takes one frame to arrive and no
 advance waits for a peer of the same frame rate.
+
+## quake3-net
+
+Defined by vitaquake3 (libretro/vitaquake3, `code/libretro/net_link.c`). The
+port is a shared medium (`RETRO_LINK_PORT_SHARED_MEDIUM`): a bus joins every
+console that runs the core, and is their local network. A tick is a thousandth
+of a frame of the console that owns the port, so its clock rate is 1000 times
+its frame rate.
+
+A message is one packet of the engine as it puts it in a UDP packet, with
+nothing before it, to one peer's index on the bus or to every peer
+(`RETRO_LINK_BROADCAST`). A packet of more than 4096 bytes is not sent. A
+console's address is its index on the bus. That can change with the bus's
+membership without ending a connection: a server knows its clients by the
+qport in their packets.
+
+Two more connectionless packets (four bytes 0xFF, then text) go to every peer
+twice a second, and are not answered:
+
+| Text | Sent while |
+| --- | --- |
+| `linkHere "<game>" <protocol> "<player>" ""` | The console's head to head menu is up |
+| `linkHost "<game>" <protocol> "<player>" "<map>"` | It runs a match that others can join |
+
+`<game>` and `<protocol>` are the engine's `com_gamename` and `protocol`; one
+of another game or protocol is ignored. Of two matches that the menus start at
+the same time, the one of the lower index goes ahead, and the other console
+joins it.
+
+Everything a frame sends is stamped at the end of that frame, and the port
+promises a frame ahead, so a packet takes one frame to arrive and no advance
+waits for a peer of the same frame rate.
