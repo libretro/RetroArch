@@ -145,7 +145,7 @@ static unsigned check_blocks(void)
          memcpy(h, ref.h, sizeof(h));
          fill(block, 64);
          sha256_block_hw(h, block);
-         sha256_block_scalar(&ref, block);
+         sha256_scalar_blocks(ref.h, block, 1);
          CHECK(!memcmp(h, ref.h, sizeof(h)));
       }
 #endif

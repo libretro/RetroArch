@@ -309,41 +309,107 @@ static void sha256_block_hw(uint32_t *h, const uint8_t *in)
 #endif
 
 #ifdef SHA_NEED_SCALAR
-static void sha256_block_scalar(struct sha256_state *p, const uint8_t *in)
-{
-   unsigned i, j;
-   uint32_t w[16], s0, s1;
-   uint32_t a = p->h[0], b = p->h[1], c = p->h[2], d = p->h[3];
-   uint32_t e = p->h[4], f = p->h[5], g = p->h[6], h = p->h[7];
-#define SHA256_SCALAR_ROUND(W,K) do { \
-   uint32_t t1, t2; \
-   s0 = ROR32(a, 2) ^ ROR32(a, 13) ^ ROR32(a, 22); \
-   s1 = ROR32(e, 6) ^ ROR32(e, 11) ^ ROR32(e, 25); \
-   t1 = h + s1 + ((e & f) ^ (~e & g)) + K + W; \
-   t2 = s0 + ((a & b) ^ (a & c) ^ (b & c)); \
-   h = g; g = f; f = e; e = d + t1; \
-   d = c; c = b; b = a; a = t1 + t2; \
+/* The 64 rounds unrolled over a 16-word schedule */
+#define SHA256_SCALAR_W(t) (w[(t) & 15] += \
+      (ROR32(w[((t) - 2) & 15], 17) ^ ROR32(w[((t) - 2) & 15], 19) \
+       ^ LSR32(w[((t) - 2) & 15], 10)) + w[((t) - 7) & 15] \
+    + (ROR32(w[((t) - 15) & 15], 7) ^ ROR32(w[((t) - 15) & 15], 18) \
+       ^ LSR32(w[((t) - 15) & 15], 3)))
+#define SHA256_SCALAR_ROUND(a, b, c, d, e, f, g, h, k, v) do { \
+   t1 = h + (ROR32(e, 6) ^ ROR32(e, 11) ^ ROR32(e, 25)) \
+      + (g ^ (e & (f ^ g))) + (k) + (v); \
+   t2 = (ROR32(a, 2) ^ ROR32(a, 13) ^ ROR32(a, 22)) \
+      + ((a & b) | (c & (a | b))); \
+   d += t1; \
+   h  = t1 + t2; \
 } while (0)
-   for (j = 0; j < 16; ++j)
+static void sha256_scalar_blocks(uint32_t *st, const uint8_t *in, size_t n)
+{
+   unsigned j;
+   uint32_t w[16], t1, t2;
+   uint32_t a = st[0], b = st[1], c = st[2], d = st[3];
+   uint32_t e = st[4], f = st[5], g = st[6], h = st[7];
+
+   for (; n; n--, in += 64)
    {
-      uint32_t word;
-      memcpy(&word, in + j * 4, sizeof(word));
-      w[j] = swap_if_little32(word);
-      SHA256_SCALAR_ROUND(w[j], T_K[j]);
-   }
-   for (i = 1; i < 4; ++i)
       for (j = 0; j < 16; ++j)
       {
-         uint32_t x = w[(j + 1) & 15], y = w[(j + 14) & 15];
-         s0 = ROR32(x, 7) ^ ROR32(x, 18) ^ LSR32(x, 3);
-         s1 = ROR32(y, 17) ^ ROR32(y, 19) ^ LSR32(y, 10);
-         w[j] += s0 + w[(j + 9) & 15] + s1;
-         SHA256_SCALAR_ROUND(w[j], T_K[i * 16 + j]);
+         uint32_t word;
+         memcpy(&word, in + j * 4, sizeof(word));
+         w[j] = swap_if_little32(word);
       }
-#undef SHA256_SCALAR_ROUND
-   p->h[0] += a; p->h[1] += b; p->h[2] += c; p->h[3] += d;
-   p->h[4] += e; p->h[5] += f; p->h[6] += g; p->h[7] += h;
+
+      SHA256_SCALAR_ROUND(a, b, c, d, e, f, g, h, 0x428a2f98U, w[0]);
+      SHA256_SCALAR_ROUND(h, a, b, c, d, e, f, g, 0x71374491U, w[1]);
+      SHA256_SCALAR_ROUND(g, h, a, b, c, d, e, f, 0xb5c0fbcfU, w[2]);
+      SHA256_SCALAR_ROUND(f, g, h, a, b, c, d, e, 0xe9b5dba5U, w[3]);
+      SHA256_SCALAR_ROUND(e, f, g, h, a, b, c, d, 0x3956c25bU, w[4]);
+      SHA256_SCALAR_ROUND(d, e, f, g, h, a, b, c, 0x59f111f1U, w[5]);
+      SHA256_SCALAR_ROUND(c, d, e, f, g, h, a, b, 0x923f82a4U, w[6]);
+      SHA256_SCALAR_ROUND(b, c, d, e, f, g, h, a, 0xab1c5ed5U, w[7]);
+      SHA256_SCALAR_ROUND(a, b, c, d, e, f, g, h, 0xd807aa98U, w[8]);
+      SHA256_SCALAR_ROUND(h, a, b, c, d, e, f, g, 0x12835b01U, w[9]);
+      SHA256_SCALAR_ROUND(g, h, a, b, c, d, e, f, 0x243185beU, w[10]);
+      SHA256_SCALAR_ROUND(f, g, h, a, b, c, d, e, 0x550c7dc3U, w[11]);
+      SHA256_SCALAR_ROUND(e, f, g, h, a, b, c, d, 0x72be5d74U, w[12]);
+      SHA256_SCALAR_ROUND(d, e, f, g, h, a, b, c, 0x80deb1feU, w[13]);
+      SHA256_SCALAR_ROUND(c, d, e, f, g, h, a, b, 0x9bdc06a7U, w[14]);
+      SHA256_SCALAR_ROUND(b, c, d, e, f, g, h, a, 0xc19bf174U, w[15]);
+      SHA256_SCALAR_ROUND(a, b, c, d, e, f, g, h, 0xe49b69c1U, SHA256_SCALAR_W(16));
+      SHA256_SCALAR_ROUND(h, a, b, c, d, e, f, g, 0xefbe4786U, SHA256_SCALAR_W(17));
+      SHA256_SCALAR_ROUND(g, h, a, b, c, d, e, f, 0x0fc19dc6U, SHA256_SCALAR_W(18));
+      SHA256_SCALAR_ROUND(f, g, h, a, b, c, d, e, 0x240ca1ccU, SHA256_SCALAR_W(19));
+      SHA256_SCALAR_ROUND(e, f, g, h, a, b, c, d, 0x2de92c6fU, SHA256_SCALAR_W(20));
+      SHA256_SCALAR_ROUND(d, e, f, g, h, a, b, c, 0x4a7484aaU, SHA256_SCALAR_W(21));
+      SHA256_SCALAR_ROUND(c, d, e, f, g, h, a, b, 0x5cb0a9dcU, SHA256_SCALAR_W(22));
+      SHA256_SCALAR_ROUND(b, c, d, e, f, g, h, a, 0x76f988daU, SHA256_SCALAR_W(23));
+      SHA256_SCALAR_ROUND(a, b, c, d, e, f, g, h, 0x983e5152U, SHA256_SCALAR_W(24));
+      SHA256_SCALAR_ROUND(h, a, b, c, d, e, f, g, 0xa831c66dU, SHA256_SCALAR_W(25));
+      SHA256_SCALAR_ROUND(g, h, a, b, c, d, e, f, 0xb00327c8U, SHA256_SCALAR_W(26));
+      SHA256_SCALAR_ROUND(f, g, h, a, b, c, d, e, 0xbf597fc7U, SHA256_SCALAR_W(27));
+      SHA256_SCALAR_ROUND(e, f, g, h, a, b, c, d, 0xc6e00bf3U, SHA256_SCALAR_W(28));
+      SHA256_SCALAR_ROUND(d, e, f, g, h, a, b, c, 0xd5a79147U, SHA256_SCALAR_W(29));
+      SHA256_SCALAR_ROUND(c, d, e, f, g, h, a, b, 0x06ca6351U, SHA256_SCALAR_W(30));
+      SHA256_SCALAR_ROUND(b, c, d, e, f, g, h, a, 0x14292967U, SHA256_SCALAR_W(31));
+      SHA256_SCALAR_ROUND(a, b, c, d, e, f, g, h, 0x27b70a85U, SHA256_SCALAR_W(32));
+      SHA256_SCALAR_ROUND(h, a, b, c, d, e, f, g, 0x2e1b2138U, SHA256_SCALAR_W(33));
+      SHA256_SCALAR_ROUND(g, h, a, b, c, d, e, f, 0x4d2c6dfcU, SHA256_SCALAR_W(34));
+      SHA256_SCALAR_ROUND(f, g, h, a, b, c, d, e, 0x53380d13U, SHA256_SCALAR_W(35));
+      SHA256_SCALAR_ROUND(e, f, g, h, a, b, c, d, 0x650a7354U, SHA256_SCALAR_W(36));
+      SHA256_SCALAR_ROUND(d, e, f, g, h, a, b, c, 0x766a0abbU, SHA256_SCALAR_W(37));
+      SHA256_SCALAR_ROUND(c, d, e, f, g, h, a, b, 0x81c2c92eU, SHA256_SCALAR_W(38));
+      SHA256_SCALAR_ROUND(b, c, d, e, f, g, h, a, 0x92722c85U, SHA256_SCALAR_W(39));
+      SHA256_SCALAR_ROUND(a, b, c, d, e, f, g, h, 0xa2bfe8a1U, SHA256_SCALAR_W(40));
+      SHA256_SCALAR_ROUND(h, a, b, c, d, e, f, g, 0xa81a664bU, SHA256_SCALAR_W(41));
+      SHA256_SCALAR_ROUND(g, h, a, b, c, d, e, f, 0xc24b8b70U, SHA256_SCALAR_W(42));
+      SHA256_SCALAR_ROUND(f, g, h, a, b, c, d, e, 0xc76c51a3U, SHA256_SCALAR_W(43));
+      SHA256_SCALAR_ROUND(e, f, g, h, a, b, c, d, 0xd192e819U, SHA256_SCALAR_W(44));
+      SHA256_SCALAR_ROUND(d, e, f, g, h, a, b, c, 0xd6990624U, SHA256_SCALAR_W(45));
+      SHA256_SCALAR_ROUND(c, d, e, f, g, h, a, b, 0xf40e3585U, SHA256_SCALAR_W(46));
+      SHA256_SCALAR_ROUND(b, c, d, e, f, g, h, a, 0x106aa070U, SHA256_SCALAR_W(47));
+      SHA256_SCALAR_ROUND(a, b, c, d, e, f, g, h, 0x19a4c116U, SHA256_SCALAR_W(48));
+      SHA256_SCALAR_ROUND(h, a, b, c, d, e, f, g, 0x1e376c08U, SHA256_SCALAR_W(49));
+      SHA256_SCALAR_ROUND(g, h, a, b, c, d, e, f, 0x2748774cU, SHA256_SCALAR_W(50));
+      SHA256_SCALAR_ROUND(f, g, h, a, b, c, d, e, 0x34b0bcb5U, SHA256_SCALAR_W(51));
+      SHA256_SCALAR_ROUND(e, f, g, h, a, b, c, d, 0x391c0cb3U, SHA256_SCALAR_W(52));
+      SHA256_SCALAR_ROUND(d, e, f, g, h, a, b, c, 0x4ed8aa4aU, SHA256_SCALAR_W(53));
+      SHA256_SCALAR_ROUND(c, d, e, f, g, h, a, b, 0x5b9cca4fU, SHA256_SCALAR_W(54));
+      SHA256_SCALAR_ROUND(b, c, d, e, f, g, h, a, 0x682e6ff3U, SHA256_SCALAR_W(55));
+      SHA256_SCALAR_ROUND(a, b, c, d, e, f, g, h, 0x748f82eeU, SHA256_SCALAR_W(56));
+      SHA256_SCALAR_ROUND(h, a, b, c, d, e, f, g, 0x78a5636fU, SHA256_SCALAR_W(57));
+      SHA256_SCALAR_ROUND(g, h, a, b, c, d, e, f, 0x84c87814U, SHA256_SCALAR_W(58));
+      SHA256_SCALAR_ROUND(f, g, h, a, b, c, d, e, 0x8cc70208U, SHA256_SCALAR_W(59));
+      SHA256_SCALAR_ROUND(e, f, g, h, a, b, c, d, 0x90befffaU, SHA256_SCALAR_W(60));
+      SHA256_SCALAR_ROUND(d, e, f, g, h, a, b, c, 0xa4506cebU, SHA256_SCALAR_W(61));
+      SHA256_SCALAR_ROUND(c, d, e, f, g, h, a, b, 0xbef9a3f7U, SHA256_SCALAR_W(62));
+      SHA256_SCALAR_ROUND(b, c, d, e, f, g, h, a, 0xc67178f2U, SHA256_SCALAR_W(63));
+
+      a = (st[0] += a); b = (st[1] += b); c = (st[2] += c); d = (st[3] += d);
+      e = (st[4] += e); f = (st[5] += f); g = (st[6] += g); h = (st[7] += h);
+   }
 }
+#undef SHA256_SCALAR_ROUND
+#undef SHA256_SCALAR_W
 
 #endif
 
@@ -357,11 +423,7 @@ static void sha256_blocks(struct sha256_state *p, const uint8_t *in, size_t coun
          in += 64;
       }
    else
-      while (count--)
-      {
-         sha256_block_scalar(p, in);
-         in += 64;
-      }
+      sha256_scalar_blocks(p->h, in, count);
 #elif defined(SHA_HAVE_ARM_PATH) || defined(SHA_HAVE_X86_PATH)
    while (count--)
    {
@@ -369,11 +431,7 @@ static void sha256_blocks(struct sha256_state *p, const uint8_t *in, size_t coun
       in += 64;
    }
 #else
-   while (count--)
-   {
-      sha256_block_scalar(p, in);
-      in += 64;
-   }
+   sha256_scalar_blocks(p->h, in, count);
 #endif
    p->inlen = 0;
 }
@@ -451,7 +509,9 @@ static void sha256_subhash(struct sha256_state *p, uint32_t *t)
  **/
 void sha256_stream_init(struct sha256_state *p, unsigned is224)
 {
-   memset(p, 0, sizeof(struct sha256_state));
+   /* in and w are written before they are read */
+   p->len   = 0;
+   p->inlen = 0;
    memcpy(p->h, is224 ? T_H224 : T_H, sizeof(T_H));
    p->is224 = is224 ? 1 : 0;
 }
@@ -550,9 +610,6 @@ void sha256_hash(char *s, const uint8_t *in, size_t len)
  *      multiple of the size of an 8-bit character.
  *
  */
-
-/* Define the circular shift macro */
-#define SHA1CircularShift(bits,word) ((((word) << (bits)) & 0xFFFFFFFF) | ((word) >> (32-(bits))))
 
 
 
@@ -784,98 +841,133 @@ static void sha1_hw_blocks2(uint32_t *s0, uint32_t *s1,
 #endif
 
 #ifdef SHA_NEED_SCALAR
+/* The 80 rounds unrolled over a 16-word schedule */
+#define SHA1_SCALAR_ROL(x, n) (((uint32_t)(x) << (n)) | ((uint32_t)(x) >> (32 - (n))))
+#define SHA1_SCALAR_F0(b, c, d) ((d) ^ ((b) & ((c) ^ (d))))
+#define SHA1_SCALAR_F1(b, c, d) ((b) ^ (c) ^ (d))
+#define SHA1_SCALAR_F2(b, c, d) (((b) & (c)) | ((d) & ((b) | (c))))
+#define SHA1_SCALAR_W(t) (x = w[((t) - 3) & 15] ^ w[((t) - 8) & 15] \
+      ^ w[((t) - 14) & 15] ^ w[(t) & 15], \
+      w[(t) & 15] = SHA1_SCALAR_ROL(x, 1))
+#define SHA1_SCALAR_ROUND(a, b, c, d, e, f, k, v) do { \
+   e += SHA1_SCALAR_ROL(a, 5) + f(b, c, d) + (k) + (v); \
+   b  = SHA1_SCALAR_ROL(b, 30); \
+} while (0)
 static void sha1_scalar_blocks(uint32_t *digest, const uint8_t *block, size_t n)
 {
-   const unsigned K[] =            /* Constants defined in SHA-1   */
-   {
-      0x5A827999,
-      0x6ED9EBA1,
-      0x8F1BBCDC,
-      0xCA62C1D6
-   };
-   int         t;                  /* Loop counter                 */
-   unsigned    temp;               /* Temporary word value         */
-   unsigned    W[80];              /* Word sequence                */
-   unsigned    A, B, C, D, E;      /* Word buffers                 */
+   uint32_t w[16];
+   uint32_t a, b, c, d, e, x;
+   unsigned t;
 
    for (; n; n--, block += 64)
    {
-      /* Initialize the first 16 words in the array W */
       for (t = 0; t < 16; t++)
       {
-         W[t] = ((unsigned) block[t * 4]) << 24;
-         W[t] |= ((unsigned) block[t * 4 + 1]) << 16;
-         W[t] |= ((unsigned) block[t * 4 + 2]) << 8;
-         W[t] |= ((unsigned) block[t * 4 + 3]);
+         uint32_t word;
+         memcpy(&word, block + t * 4, sizeof(word));
+         w[t] = swap_if_little32(word);
       }
 
-      for (t = 16; t < 80; t++)
-         W[t] = SHA1CircularShift(1,W[t-3] ^ W[t-8] ^ W[t-14] ^ W[t-16]);
+      a = digest[0];
+      b = digest[1];
+      c = digest[2];
+      d = digest[3];
+      e = digest[4];
 
-      A = digest[0];
-      B = digest[1];
-      C = digest[2];
-      D = digest[3];
-      E = digest[4];
+      SHA1_SCALAR_ROUND(a, b, c, d, e, SHA1_SCALAR_F0, 0x5A827999U, w[0]);
+      SHA1_SCALAR_ROUND(e, a, b, c, d, SHA1_SCALAR_F0, 0x5A827999U, w[1]);
+      SHA1_SCALAR_ROUND(d, e, a, b, c, SHA1_SCALAR_F0, 0x5A827999U, w[2]);
+      SHA1_SCALAR_ROUND(c, d, e, a, b, SHA1_SCALAR_F0, 0x5A827999U, w[3]);
+      SHA1_SCALAR_ROUND(b, c, d, e, a, SHA1_SCALAR_F0, 0x5A827999U, w[4]);
+      SHA1_SCALAR_ROUND(a, b, c, d, e, SHA1_SCALAR_F0, 0x5A827999U, w[5]);
+      SHA1_SCALAR_ROUND(e, a, b, c, d, SHA1_SCALAR_F0, 0x5A827999U, w[6]);
+      SHA1_SCALAR_ROUND(d, e, a, b, c, SHA1_SCALAR_F0, 0x5A827999U, w[7]);
+      SHA1_SCALAR_ROUND(c, d, e, a, b, SHA1_SCALAR_F0, 0x5A827999U, w[8]);
+      SHA1_SCALAR_ROUND(b, c, d, e, a, SHA1_SCALAR_F0, 0x5A827999U, w[9]);
+      SHA1_SCALAR_ROUND(a, b, c, d, e, SHA1_SCALAR_F0, 0x5A827999U, w[10]);
+      SHA1_SCALAR_ROUND(e, a, b, c, d, SHA1_SCALAR_F0, 0x5A827999U, w[11]);
+      SHA1_SCALAR_ROUND(d, e, a, b, c, SHA1_SCALAR_F0, 0x5A827999U, w[12]);
+      SHA1_SCALAR_ROUND(c, d, e, a, b, SHA1_SCALAR_F0, 0x5A827999U, w[13]);
+      SHA1_SCALAR_ROUND(b, c, d, e, a, SHA1_SCALAR_F0, 0x5A827999U, w[14]);
+      SHA1_SCALAR_ROUND(a, b, c, d, e, SHA1_SCALAR_F0, 0x5A827999U, w[15]);
+      SHA1_SCALAR_ROUND(e, a, b, c, d, SHA1_SCALAR_F0, 0x5A827999U, SHA1_SCALAR_W(16));
+      SHA1_SCALAR_ROUND(d, e, a, b, c, SHA1_SCALAR_F0, 0x5A827999U, SHA1_SCALAR_W(17));
+      SHA1_SCALAR_ROUND(c, d, e, a, b, SHA1_SCALAR_F0, 0x5A827999U, SHA1_SCALAR_W(18));
+      SHA1_SCALAR_ROUND(b, c, d, e, a, SHA1_SCALAR_F0, 0x5A827999U, SHA1_SCALAR_W(19));
+      SHA1_SCALAR_ROUND(a, b, c, d, e, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(20));
+      SHA1_SCALAR_ROUND(e, a, b, c, d, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(21));
+      SHA1_SCALAR_ROUND(d, e, a, b, c, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(22));
+      SHA1_SCALAR_ROUND(c, d, e, a, b, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(23));
+      SHA1_SCALAR_ROUND(b, c, d, e, a, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(24));
+      SHA1_SCALAR_ROUND(a, b, c, d, e, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(25));
+      SHA1_SCALAR_ROUND(e, a, b, c, d, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(26));
+      SHA1_SCALAR_ROUND(d, e, a, b, c, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(27));
+      SHA1_SCALAR_ROUND(c, d, e, a, b, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(28));
+      SHA1_SCALAR_ROUND(b, c, d, e, a, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(29));
+      SHA1_SCALAR_ROUND(a, b, c, d, e, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(30));
+      SHA1_SCALAR_ROUND(e, a, b, c, d, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(31));
+      SHA1_SCALAR_ROUND(d, e, a, b, c, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(32));
+      SHA1_SCALAR_ROUND(c, d, e, a, b, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(33));
+      SHA1_SCALAR_ROUND(b, c, d, e, a, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(34));
+      SHA1_SCALAR_ROUND(a, b, c, d, e, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(35));
+      SHA1_SCALAR_ROUND(e, a, b, c, d, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(36));
+      SHA1_SCALAR_ROUND(d, e, a, b, c, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(37));
+      SHA1_SCALAR_ROUND(c, d, e, a, b, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(38));
+      SHA1_SCALAR_ROUND(b, c, d, e, a, SHA1_SCALAR_F1, 0x6ED9EBA1U, SHA1_SCALAR_W(39));
+      SHA1_SCALAR_ROUND(a, b, c, d, e, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(40));
+      SHA1_SCALAR_ROUND(e, a, b, c, d, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(41));
+      SHA1_SCALAR_ROUND(d, e, a, b, c, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(42));
+      SHA1_SCALAR_ROUND(c, d, e, a, b, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(43));
+      SHA1_SCALAR_ROUND(b, c, d, e, a, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(44));
+      SHA1_SCALAR_ROUND(a, b, c, d, e, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(45));
+      SHA1_SCALAR_ROUND(e, a, b, c, d, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(46));
+      SHA1_SCALAR_ROUND(d, e, a, b, c, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(47));
+      SHA1_SCALAR_ROUND(c, d, e, a, b, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(48));
+      SHA1_SCALAR_ROUND(b, c, d, e, a, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(49));
+      SHA1_SCALAR_ROUND(a, b, c, d, e, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(50));
+      SHA1_SCALAR_ROUND(e, a, b, c, d, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(51));
+      SHA1_SCALAR_ROUND(d, e, a, b, c, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(52));
+      SHA1_SCALAR_ROUND(c, d, e, a, b, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(53));
+      SHA1_SCALAR_ROUND(b, c, d, e, a, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(54));
+      SHA1_SCALAR_ROUND(a, b, c, d, e, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(55));
+      SHA1_SCALAR_ROUND(e, a, b, c, d, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(56));
+      SHA1_SCALAR_ROUND(d, e, a, b, c, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(57));
+      SHA1_SCALAR_ROUND(c, d, e, a, b, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(58));
+      SHA1_SCALAR_ROUND(b, c, d, e, a, SHA1_SCALAR_F2, 0x8F1BBCDCU, SHA1_SCALAR_W(59));
+      SHA1_SCALAR_ROUND(a, b, c, d, e, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(60));
+      SHA1_SCALAR_ROUND(e, a, b, c, d, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(61));
+      SHA1_SCALAR_ROUND(d, e, a, b, c, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(62));
+      SHA1_SCALAR_ROUND(c, d, e, a, b, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(63));
+      SHA1_SCALAR_ROUND(b, c, d, e, a, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(64));
+      SHA1_SCALAR_ROUND(a, b, c, d, e, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(65));
+      SHA1_SCALAR_ROUND(e, a, b, c, d, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(66));
+      SHA1_SCALAR_ROUND(d, e, a, b, c, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(67));
+      SHA1_SCALAR_ROUND(c, d, e, a, b, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(68));
+      SHA1_SCALAR_ROUND(b, c, d, e, a, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(69));
+      SHA1_SCALAR_ROUND(a, b, c, d, e, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(70));
+      SHA1_SCALAR_ROUND(e, a, b, c, d, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(71));
+      SHA1_SCALAR_ROUND(d, e, a, b, c, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(72));
+      SHA1_SCALAR_ROUND(c, d, e, a, b, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(73));
+      SHA1_SCALAR_ROUND(b, c, d, e, a, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(74));
+      SHA1_SCALAR_ROUND(a, b, c, d, e, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(75));
+      SHA1_SCALAR_ROUND(e, a, b, c, d, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(76));
+      SHA1_SCALAR_ROUND(d, e, a, b, c, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(77));
+      SHA1_SCALAR_ROUND(c, d, e, a, b, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(78));
+      SHA1_SCALAR_ROUND(b, c, d, e, a, SHA1_SCALAR_F1, 0xCA62C1D6U, SHA1_SCALAR_W(79));
 
-      for (t = 0; t < 20; t++)
-      {
-         temp  =  SHA1CircularShift(5,A) +
-            ((B & C) | ((~B) & D)) + E + W[t] + K[0];
-         temp &= 0xFFFFFFFF;
-         E     = D;
-         D     = C;
-         C     = SHA1CircularShift(30,B);
-         B     = A;
-         A     = temp;
-      }
-
-      for (t = 20; t < 40; t++)
-      {
-         temp  = SHA1CircularShift(5,A) + (B ^ C ^ D) + E + W[t] + K[1];
-         temp &= 0xFFFFFFFF;
-         E     = D;
-         D     = C;
-         C     = SHA1CircularShift(30,B);
-         B     = A;
-         A     = temp;
-      }
-
-      for (t = 40; t < 60; t++)
-      {
-         temp  = SHA1CircularShift(5,A) +
-            ((B & C) | (B & D) | (C & D)) + E + W[t] + K[2];
-         temp &= 0xFFFFFFFF;
-         E     = D;
-         D     = C;
-         C     = SHA1CircularShift(30,B);
-         B     = A;
-         A     = temp;
-      }
-
-      for (t = 60; t < 80; t++)
-      {
-         temp = SHA1CircularShift(5,A) + (B ^ C ^ D) + E + W[t] + K[3];
-         temp &= 0xFFFFFFFF;
-         E = D;
-         D = C;
-         C = SHA1CircularShift(30,B);
-         B = A;
-         A = temp;
-      }
-
-      digest[0] =
-         (digest[0] + A) & 0xFFFFFFFF;
-      digest[1] =
-         (digest[1] + B) & 0xFFFFFFFF;
-      digest[2] =
-         (digest[2] + C) & 0xFFFFFFFF;
-      digest[3] =
-         (digest[3] + D) & 0xFFFFFFFF;
-      digest[4] =
-         (digest[4] + E) & 0xFFFFFFFF;
+      digest[0] += a;
+      digest[1] += b;
+      digest[2] += c;
+      digest[3] += d;
+      digest[4] += e;
    }
 }
+#undef SHA1_SCALAR_ROUND
+#undef SHA1_SCALAR_W
+#undef SHA1_SCALAR_F2
+#undef SHA1_SCALAR_F1
+#undef SHA1_SCALAR_F0
+#undef SHA1_SCALAR_ROL
 #endif
 
 
