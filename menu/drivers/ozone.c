@@ -6756,6 +6756,7 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
       const char *value,
       unsigned x, unsigned y,
       uint32_t alpha_uint32,
+      bool focused,
       const struct menu_row_view *entry,
       math_matrix_4x4 *mymat)
 {
@@ -6801,7 +6802,8 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
          gfx_display_draw_text(ozone->fonts.entries_label.font,
                "\xe2\x80\xba", x,
                (int)y + ozone->fonts.entries_label.line_centre_offset * 0.6f,
-               video_dims, COLOR_TEXT_ALPHA(value_color, alpha_uint32),
+               video_dims, focused ? COLOR_TEXT_ALPHA(value_color, alpha_uint32)
+                     : COLOR_TEXT_ALPHA(ozone->theme->text_rgba, alpha_uint32 * 2 / 3),
                TEXT_ALIGN_RIGHT, 1.6f, false, 1.0f, false);
       return;
    }
@@ -7807,6 +7809,7 @@ static void ozone_draw_entries(
    bool grouped = !old_list && groups_list
          && menu_has_settings_groups(MENU_LIST_GET(groups_list, 0), MENU_SETTINGS_TAB);
    unsigned previous_group = 0;
+   float focus_icon[16];
 
    bottom_boundary                   = video_info_height
          - ozone->dimensions.header_height
@@ -8085,6 +8088,8 @@ border_iterate:
       const char *entry_rich_label = NULL;
       const char *entry_value      = NULL;
       bool entry_selected          = false;
+      bool focused                 = !old_list && !cursor_in_sidebar
+            && i == (hover_y ? ozone->pointer_entries_selection : selection);
       /* Keep iconless settings in the same column as their neighbours,
        * including when the previous page slides out. */
       int text_offset              = (old_list ? ozone->old_grouped : grouped)
@@ -8359,6 +8364,7 @@ border_iterate:
 
       if (texture)
       {
+         uintptr_t row_icon = texture;
          /* Console specific icons */
          if (     e->type == FILE_TYPE_RPL_ENTRY
                && ozone->categories_selection_ptr > ozone->system_tab_end)
@@ -8503,11 +8509,18 @@ border_iterate:
             }
          }
 
-         /* Cheevos badges should not be recolored */
-         if (!((e->type >= MENU_SETTINGS_CHEEVOS_START) && (e->type < MENU_SETTINGS_NETPLAY_ROOMS_START)))
-            icon_color = ozone->theme_dynamic.entries_icon;
-         else
+         /* Match the active sidebar accent only on the focused settings
+          * glyph. Leave badges and replacement artwork alone. */
+         if (e->type >= MENU_SETTINGS_CHEEVOS_START && e->type < MENU_SETTINGS_NETPLAY_ROOMS_START)
             icon_color = ozone->pure_white;
+         else if (focused && (grouped || ozone_is_quick_menu_link(e->enum_idx))
+               && texture == row_icon && !menu_core_art_row(e->type))
+         {
+            memcpy(focus_icon, ozone->theme->text_selected, sizeof(focus_icon));
+            icon_color = focus_icon;
+         }
+         else
+            icon_color = ozone->theme_dynamic.entries_icon;
 
          gfx_display_set_alpha(icon_color, alpha);
 
@@ -8685,6 +8698,7 @@ border_iterate:
                   + ozone->fonts.entries_label.line_centre_offset
                   + scroll_y),
             alpha_uint32,
+            focused,
             e,
             mymat);
 
