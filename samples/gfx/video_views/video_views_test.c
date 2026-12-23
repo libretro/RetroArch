@@ -5442,6 +5442,205 @@ static void test_prefs_set_new_bits(void)
    }
 }
 
+#define T_LAYOUT(p) VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_##p)
+
+/* Whether @a and @b hold the same six values */
+static bool t_layout_is(const video_layout_values_t *a,
+      const video_layout_values_t *b)
+{
+   return     a->layout         == b->layout
+           && a->swap           == b->swap
+           && a->ratio          == b->ratio
+           && a->gap            == b->gap
+           && a->small_position == b->small_position
+           && a->small_size     == b->small_size;
+}
+
+static void test_layout_prefs(void)
+{
+   video_screen_prefs_t prefs;
+   video_layout_values_t global, mine, want, out;
+   unsigned p;
+
+   memset(&prefs, 0, sizeof(prefs));
+   memset(&global, 0, sizeof(global));
+   global.layout         = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+   global.ratio          = 3.0f;
+   global.gap            = 8;
+   global.small_position = VIDEO_SMALL_POSITION_BELOW;
+   global.small_size     = 75;
+   video_layout_prefs_resolve(NULL, &global, &out);
+   CHECK(t_layout_is(&out, &global));
+   video_layout_prefs_resolve(&prefs, &global, &out);
+   CHECK(t_layout_is(&out, &global));
+
+   /* The two set from the store, the rest global */
+   memset(&mine, 0, sizeof(mine));
+   mine.layout = VIDEO_SCREEN_LAYOUT_HYBRID;
+   mine.swap   = true;
+   video_layout_prefs_set(&prefs, T_LAYOUT(LAYOUT) | T_LAYOUT(SWAP), &mine);
+   CHECK(prefs.layout_set == (T_LAYOUT(LAYOUT) | T_LAYOUT(SWAP)));
+   CHECK(prefs.dirty);
+   want        = global;
+   want.layout = VIDEO_SCREEN_LAYOUT_HYBRID;
+   want.swap   = true;
+   video_layout_prefs_resolve(&prefs, &global, &out);
+   CHECK(t_layout_is(&out, &want));
+   /* In place, as the driver resolves */
+   out = global;
+   video_layout_prefs_resolve(&prefs, &out, &out);
+   CHECK(t_layout_is(&out, &want));
+
+   /* The same values again change nothing */
+   prefs.dirty = false;
+   video_layout_prefs_set(&prefs, T_LAYOUT(LAYOUT) | T_LAYOUT(SWAP), &mine);
+   CHECK(!prefs.dirty);
+   mine.layout = VIDEO_SCREEN_LAYOUT_SINGLE;
+   video_layout_prefs_set(&prefs, T_LAYOUT(LAYOUT), &mine);
+   CHECK(prefs.dirty && prefs.layout.layout == VIDEO_SCREEN_LAYOUT_SINGLE);
+
+   /* Clearing one unset changes nothing; one set shows the global value */
+   prefs.dirty = false;
+   video_layout_prefs_set(&prefs, T_LAYOUT(GAP), NULL);
+   CHECK(!prefs.dirty);
+   video_layout_prefs_set(&prefs, T_LAYOUT(LAYOUT), NULL);
+   CHECK(prefs.dirty && prefs.layout_set == T_LAYOUT(SWAP));
+   video_layout_prefs_resolve(&prefs, &global, &out);
+   want.layout = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+   CHECK(t_layout_is(&out, &want));
+
+   /* A value stored equal to a cleared one's is a change too */
+   prefs.dirty = false;
+   video_layout_prefs_set(&prefs, T_LAYOUT(LAYOUT), &mine);
+   CHECK(prefs.dirty && (prefs.layout_set & T_LAYOUT(LAYOUT)));
+
+   /* Each from the store, alone */
+   mine.swap           = true;
+   mine.ratio          = 4.5f;
+   mine.gap            = 40;
+   mine.small_position = VIDEO_SMALL_POSITION_LEFT_TOP;
+   mine.small_size     = 50;
+   for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
+   {
+      memset(&prefs, 0, sizeof(prefs));
+      video_layout_prefs_set(&prefs, VIDEO_LAYOUT_PREF_BIT(p), &mine);
+      want = global;
+      switch (p)
+      {
+         case VIDEO_LAYOUT_PREF_LAYOUT:
+            want.layout         = mine.layout;
+            break;
+         case VIDEO_LAYOUT_PREF_SWAP:
+            want.swap           = mine.swap;
+            break;
+         case VIDEO_LAYOUT_PREF_RATIO:
+            want.ratio          = mine.ratio;
+            break;
+         case VIDEO_LAYOUT_PREF_GAP:
+            want.gap            = mine.gap;
+            break;
+         case VIDEO_LAYOUT_PREF_SMALL_POSITION:
+            want.small_position = mine.small_position;
+            break;
+         default:
+            want.small_size     = mine.small_size;
+            break;
+      }
+      video_layout_prefs_resolve(&prefs, &global, &out);
+      CHECK(t_layout_is(&out, &want));
+   }
+}
+
+static void test_layout_pref_valid(void)
+{
+   static const struct
+   {
+      unsigned pref;
+      double value;
+      bool valid;
+   } cases[] = {
+      { VIDEO_LAYOUT_PREF_LAYOUT,         0,    true  },
+      { VIDEO_LAYOUT_PREF_LAYOUT,         5,    true  },
+      { VIDEO_LAYOUT_PREF_LAYOUT,         6,    false },
+      { VIDEO_LAYOUT_PREF_SWAP,           1,    true  },
+      { VIDEO_LAYOUT_PREF_RATIO,          1.5,  true  },
+      { VIDEO_LAYOUT_PREF_RATIO,          5,    true  },
+      { VIDEO_LAYOUT_PREF_RATIO,          1.25, false },
+      { VIDEO_LAYOUT_PREF_RATIO,          5.5,  false },
+      { VIDEO_LAYOUT_PREF_GAP,            0,    true  },
+      { VIDEO_LAYOUT_PREF_GAP,            256,  true  },
+      { VIDEO_LAYOUT_PREF_GAP,            257,  false },
+      { VIDEO_LAYOUT_PREF_SMALL_POSITION, 7,    true  },
+      { VIDEO_LAYOUT_PREF_SMALL_POSITION, 8,    false },
+      { VIDEO_LAYOUT_PREF_SMALL_SIZE,     50,   true  },
+      { VIDEO_LAYOUT_PREF_SMALL_SIZE,     100,  true  },
+      { VIDEO_LAYOUT_PREF_SMALL_SIZE,     49,   false },
+      { VIDEO_LAYOUT_PREF_SMALL_SIZE,     101,  false },
+      { VIDEO_LAYOUT_PREF_COUNT,          0,    false }
+   };
+   unsigned i;
+   for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      /* Every other value out of its range */
+      video_layout_values_t v;
+      unsigned value   = (unsigned)cases[i].value;
+      v.layout         = v.gap = v.small_position = v.small_size = 9999;
+      v.ratio          = 0.0f;
+      v.swap           = false;
+      switch (cases[i].pref)
+      {
+         case VIDEO_LAYOUT_PREF_LAYOUT:
+            v.layout         = value;
+            break;
+         case VIDEO_LAYOUT_PREF_SWAP:
+            v.swap           = value != 0;
+            break;
+         case VIDEO_LAYOUT_PREF_RATIO:
+            v.ratio          = (float)cases[i].value;
+            break;
+         case VIDEO_LAYOUT_PREF_GAP:
+            v.gap            = value;
+            break;
+         case VIDEO_LAYOUT_PREF_SMALL_POSITION:
+            v.small_position = value;
+            break;
+         case VIDEO_LAYOUT_PREF_SMALL_SIZE:
+            v.small_size     = value;
+            break;
+         default:
+            break;
+      }
+      CHECK(video_layout_pref_valid(&v, cases[i].pref) == cases[i].valid);
+   }
+}
+
+static void test_emphasis_hold(void)
+{
+   video_views_emphasis_t e;
+   unsigned i;
+
+   memset(&e, 0, sizeof(e));
+   CHECK(video_views_emphasis_take(&e, 1) == 1);
+   for (i = 0; i < 50; i++)
+   {
+      CHECK(video_views_emphasis_take(&e, 2) == 1);
+      CHECK(video_views_emphasis_take(&e, 1) == 1);
+   }
+   for (i = 1; i < VIDEO_VIEWS_EMPHASIS_HOLD; i++)
+      CHECK(video_views_emphasis_take(&e, 2) == 1);
+   CHECK(video_views_emphasis_take(&e, 2) == 2);
+   /* A third value starts the count again */
+   for (i = 1; i < VIDEO_VIEWS_EMPHASIS_HOLD; i++)
+      CHECK(video_views_emphasis_take(&e, 4) == 2);
+   for (i = 1; i < VIDEO_VIEWS_EMPHASIS_HOLD; i++)
+      CHECK(video_views_emphasis_take(&e, 0) == 2);
+   CHECK(video_views_emphasis_take(&e, 0) == 0);
+   /* None emphasised is a first value too */
+   memset(&e, 0, sizeof(e));
+   CHECK(video_views_emphasis_take(&e, 0) == 0);
+   CHECK(video_views_emphasis_take(&e, 1) == 0);
+}
+
 static void test_prefs_key(void)
 {
    static const char *const suffix[VIDEO_SCREEN_PREF_COUNT] = {
@@ -10980,6 +11179,9 @@ int main(void)
    test_prefs_set();
    test_prefs_set_new_bits();
    test_prefs_key();
+   test_layout_prefs();
+   test_layout_pref_valid();
+   test_emphasis_hold();
    test_arrange_core_over();
    test_arrange_user_values();
    test_arrange_user_over();

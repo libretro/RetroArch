@@ -1893,6 +1893,29 @@ void video_views_places(video_views_map_t *map,
    }
 }
 
+unsigned video_views_emphasis_take(video_views_emphasis_t *e,
+      unsigned want)
+{
+   if (!e->valid || want == e->held)
+   {
+      e->valid  = true;
+      e->held   = want;
+      e->frames = 0;
+      return want;
+   }
+   if (want != e->want)
+   {
+      e->want   = want;
+      e->frames = 0;
+   }
+   if (++e->frames >= VIDEO_VIEWS_EMPHASIS_HOLD)
+   {
+      e->held   = want;
+      e->frames = 0;
+   }
+   return e->held;
+}
+
 unsigned video_views_swapped(const video_views_map_t *map,
       unsigned screens)
 {

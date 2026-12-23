@@ -89,6 +89,36 @@ enum video_screen_integer
 #define VIDEO_SCREEN_SIZE_DEFAULT    25
 #define VIDEO_SCREEN_OPACITY_DEFAULT 100
 
+/* The layout settings, one bit each in a store's layout_set */
+enum video_layout_pref
+{
+   VIDEO_LAYOUT_PREF_LAYOUT = 0,
+   VIDEO_LAYOUT_PREF_SWAP,
+   VIDEO_LAYOUT_PREF_RATIO,
+   VIDEO_LAYOUT_PREF_GAP,
+   VIDEO_LAYOUT_PREF_SMALL_POSITION,
+   VIDEO_LAYOUT_PREF_SMALL_SIZE,
+   VIDEO_LAYOUT_PREF_COUNT
+};
+
+#define VIDEO_LAYOUT_PREF_BIT(p)     (1u << (p))
+
+#define VIDEO_SCREEN_RATIO_MIN       1.5f
+#define VIDEO_SCREEN_RATIO_MAX       5.0f
+#define VIDEO_SCREEN_RATIO_DEFAULT   2.0f
+#define VIDEO_SMALL_SIZE_MIN         50
+#define VIDEO_SMALL_SIZE_MAX         100
+
+typedef struct video_layout_values
+{
+   float ratio;
+   unsigned layout;           /* VIDEO_SCREEN_LAYOUT_ */
+   unsigned gap;              /* core pixels */
+   unsigned small_position;   /* VIDEO_SMALL_POSITION_ */
+   unsigned small_size;       /* percent */
+   bool swap;
+} video_layout_values_t;
+
 /* One screen's per-screen settings, in the forms settings_t keeps */
 typedef struct video_screen_values
 {
@@ -111,6 +141,8 @@ typedef struct video_screen_prefs
 {
    video_screen_values_t values[RETRO_VIDEO_VIEWS_MAX];
    unsigned set[RETRO_VIDEO_VIEWS_MAX];  /* VIDEO_SCREEN_PREF_BIT()s */
+   video_layout_values_t layout;
+   unsigned layout_set;                  /* VIDEO_LAYOUT_PREF_BIT()s */
    char library_name[NAME_MAX_LENGTH];   /* the core loaded, whose file it is */
    bool core_loaded;  /* a core, not the dummy, is loaded: the store is its */
    bool in_use;       /* it uses views: it sent a map since loading, or had a file */
@@ -160,6 +192,19 @@ void video_screen_prefs_set(video_screen_prefs_t *prefs, unsigned screen,
  * "video_screen%u_display", "video_screen%u_window_x", "video_screen%u_xr_scale", ... */
 size_t video_screen_prefs_key(unsigned screen, unsigned pref,
       char *s, size_t len);
+
+/* Whether @values' @pref is in its range */
+bool video_layout_pref_valid(const video_layout_values_t *values,
+      unsigned pref);
+
+/* Each value from @prefs where set, else @global. @prefs may be NULL.
+ * @out may be @global. */
+void video_layout_prefs_resolve(const video_screen_prefs_t *prefs,
+      const video_layout_values_t *global, video_layout_values_t *out);
+
+/* As video_screen_prefs_set(): NULL @values clears @bits */
+void video_layout_prefs_set(video_screen_prefs_t *prefs, unsigned bits,
+      const video_layout_values_t *values);
 
 RETRO_END_DECLS
 

@@ -621,6 +621,21 @@ void video_views_places(video_views_map_t *map,
       const video_views_screens_t *screens, unsigned screen_layout,
       bool swap, unsigned emphasis);
 
+#define VIDEO_VIEWS_EMPHASIS_HOLD 30   /* frames */
+
+typedef struct video_views_emphasis
+{
+   unsigned held;
+   unsigned want;
+   unsigned frames;
+   bool valid;
+} video_views_emphasis_t;
+
+/* The emphasis to use this frame: the first seen at once, a later one
+ * after it was wanted for EMPHASIS_HOLD frames in a row. */
+unsigned video_views_emphasis_take(video_views_emphasis_t *e,
+      unsigned want);
+
 /* The screens shown where @screens would be without the swap. */
 unsigned video_views_swapped(const video_views_map_t *map,
       unsigned screens);

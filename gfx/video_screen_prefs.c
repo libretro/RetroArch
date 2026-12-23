@@ -554,3 +554,100 @@ size_t video_screen_prefs_key(unsigned screen, unsigned pref,
    return (size_t)snprintf(s, len, "video_screen%u_%s", screen + 1,
          video_screen_prefs_names[pref].name);
 }
+
+bool video_layout_pref_valid(const video_layout_values_t *values,
+      unsigned pref)
+{
+   switch (pref)
+   {
+      case VIDEO_LAYOUT_PREF_LAYOUT:
+         return values->layout < VIDEO_SCREEN_LAYOUT_LAST;
+      case VIDEO_LAYOUT_PREF_SWAP:
+         return true;
+      case VIDEO_LAYOUT_PREF_RATIO:
+         return    values->ratio >= VIDEO_SCREEN_RATIO_MIN
+                && values->ratio <= VIDEO_SCREEN_RATIO_MAX;
+      case VIDEO_LAYOUT_PREF_GAP:
+         return values->gap <= VIDEO_SCREEN_GAP_MAX;
+      case VIDEO_LAYOUT_PREF_SMALL_POSITION:
+         return values->small_position < VIDEO_SMALL_POSITION_LAST;
+      case VIDEO_LAYOUT_PREF_SMALL_SIZE:
+         return    values->small_size >= VIDEO_SMALL_SIZE_MIN
+                && values->small_size <= VIDEO_SMALL_SIZE_MAX;
+      default:
+         break;
+   }
+   return false;
+}
+
+/* Copies @pref from @from into @to; true when it differed */
+static bool video_layout_prefs_take(video_layout_values_t *to,
+      const video_layout_values_t *from, unsigned pref)
+{
+   bool changed = false;
+   switch (pref)
+   {
+      case VIDEO_LAYOUT_PREF_LAYOUT:
+         changed = to->layout != from->layout;
+         to->layout = from->layout;
+         break;
+      case VIDEO_LAYOUT_PREF_SWAP:
+         changed = to->swap != from->swap;
+         to->swap = from->swap;
+         break;
+      case VIDEO_LAYOUT_PREF_RATIO:
+         changed = to->ratio != from->ratio;
+         to->ratio = from->ratio;
+         break;
+      case VIDEO_LAYOUT_PREF_GAP:
+         changed = to->gap != from->gap;
+         to->gap = from->gap;
+         break;
+      case VIDEO_LAYOUT_PREF_SMALL_POSITION:
+         changed = to->small_position != from->small_position;
+         to->small_position = from->small_position;
+         break;
+      case VIDEO_LAYOUT_PREF_SMALL_SIZE:
+         changed = to->small_size != from->small_size;
+         to->small_size = from->small_size;
+         break;
+      default:
+         break;
+   }
+   return changed;
+}
+
+void video_layout_prefs_resolve(const video_screen_prefs_t *prefs,
+      const video_layout_values_t *global, video_layout_values_t *out)
+{
+   unsigned p;
+   if (out != global)
+      *out = *global;
+   if (!prefs)
+      return;
+   for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
+      if (prefs->layout_set & VIDEO_LAYOUT_PREF_BIT(p))
+         video_layout_prefs_take(out, &prefs->layout, p);
+}
+
+void video_layout_prefs_set(video_screen_prefs_t *prefs, unsigned bits,
+      const video_layout_values_t *values)
+{
+   unsigned p;
+   unsigned was = prefs->layout_set;
+   bool changed = false;
+
+   bits &= VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1;
+   if (values)
+   {
+      prefs->layout_set |= bits;
+      for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
+         if (   (bits & VIDEO_LAYOUT_PREF_BIT(p))
+             && video_layout_prefs_take(&prefs->layout, values, p))
+            changed = true;
+   }
+   else
+      prefs->layout_set &= ~bits;
+   if (changed || prefs->layout_set != was)
+      prefs->dirty = true;
+}
