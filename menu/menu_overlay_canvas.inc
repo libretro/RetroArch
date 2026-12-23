@@ -72,7 +72,7 @@ struct canvas_context
 {
    float x, y;
    unsigned focus;
-   bool open, target, preview, confirm_discard;
+   bool open, target, preview, confirm_discard, redo;
 };
 
 struct canvas_panel
@@ -779,6 +779,8 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
       focus += 2;
    if (focus == 6 && (!ctx->target || !ctx->preview))
       return MSG_OVERLAY_EDIT_DISCARD;
+   if (ctx->redo && choices[focus] == MSG_OVERLAY_EDIT_UNDO)
+      return MSG_OVERLAY_EDIT_REDO;
    return choices[focus];
 }
 
@@ -912,9 +914,16 @@ static void overlay_canvas_input(struct menu_state *menu_st,
             overlay_canvas_inserted(menu_st, added, false);
          return;
       }
-      if (choice == MSG_OVERLAY_EDIT_UNDO || choice == MSG_OVERLAY_EDIT_DISCARD)
+      if (choice == MSG_OVERLAY_EDIT_UNDO || choice == MSG_OVERLAY_EDIT_REDO
+            || choice == MSG_OVERLAY_EDIT_DISCARD)
       {
-         if (choice == MSG_OVERLAY_EDIT_UNDO ? overlay_editor_undo() : overlay_editor_discard())
+         bool changed;
+         if (choice == MSG_OVERLAY_EDIT_DISCARD)
+            changed = overlay_editor_discard();
+         else
+            changed = choice == MSG_OVERLAY_EDIT_REDO
+                  ? overlay_editor_redo() : overlay_editor_undo();
+         if (changed)
          {
             n = overlay_editor_count();
             overlay_canvas_inserted(menu_st, n ? MIN(i, n - 1) : 0, true);
@@ -966,6 +975,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       ctx->confirm_discard = false;
       ctx->open = true;
       ctx->target = !overlay_canvas.bank->empty_box;
+      ctx->redo = overlay_editor_can_redo();
       ctx->preview = overlay_canvas.test_press;
       if (ctx->target && *overlay_canvas.selection < n)
       {

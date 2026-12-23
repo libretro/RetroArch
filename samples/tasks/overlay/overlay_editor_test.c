@@ -211,7 +211,9 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(preview.pixels[0] == 0x80102040 && !preview.pixels[1]);
       image_texture_free(&preview);
       REQUIRE(overlay_editor_undo() && overlay_editor_count() == first);
+      REQUIRE(overlay_editor_can_redo());
       REQUIRE(overlay_editor_redo() && overlay_editor_count() == first + 2);
+      REQUIRE(!overlay_editor_can_redo());
       REQUIRE(overlay_editor_bounds(0, true, &dx, &dy, &dw, &dh));
       REQUIRE(overlay_editor_background(first));
       REQUIRE(overlay_editor_bounds(0, true, &x, &y, &w, &h));

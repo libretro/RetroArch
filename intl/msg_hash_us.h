@@ -42360,6 +42360,10 @@ MSG_HASH(
    "Undo Edit"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_REDO,
+   "Redo Edit"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_DISCARD,
    "Discard All Edits"
    )

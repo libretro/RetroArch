@@ -173,7 +173,20 @@ bool overlay_editor_discard(void)
    control_count = 2;
    return true;
 }
-bool overlay_editor_undo(void) { return false; }
+static bool can_redo;
+bool overlay_editor_can_redo(void) { return can_redo; }
+bool overlay_editor_undo(void)
+{
+   assert(!can_redo);
+   can_redo = true;
+   return true;
+}
+bool overlay_editor_redo(void)
+{
+   assert(can_redo);
+   can_redo = false;
+   return true;
+}
 
 bool overlay_editor_resize(unsigned i, float w, float h)
 {
@@ -470,6 +483,16 @@ static void check_context_menu(unsigned dims)
    point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
    assert(!overlay_canvas.context.open && copies == before + 2);
+   /* Undo and Redo share the same row for the one-step history. */
+   for (x = 0; x < 2; x++)
+   {
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+      for (y = 0; y < 4; y++)
+         point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+      assert(overlay_canvas.context.redo == (x == 1));
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(can_redo == (x == 0) && suspended && !overlay_canvas.context.open);
+   }
    /* Save a copy without leaving the canvas or editing a lent document. */
    point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
    for (x = 0; x < 5; x++)
@@ -614,7 +637,6 @@ static bool replaced;
 gfx_display_t *disp_get_ptr(void) { return &display; }
 unsigned video_driver_get_ui_layer_dims(unsigned layer) { return VIDEO_SCALE_PACK(1200, 800); }
 
-bool overlay_editor_redo(void) { return false; }
 bool overlay_editor_trace(unsigned i) { return false; }
 bool overlay_editor_rotate(unsigned i) { return false; }
 bool overlay_editor_background(unsigned i) { return false; }
