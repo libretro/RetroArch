@@ -831,7 +831,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             materialui_list_insert(mui, rows, "refreshed.wav", "", "",
                   selected, FILE_TYPE_MUSIC);
             MUSIC_REQUIRE(rows->list[selected].userdata == replacement);
-            free(replacement);
+            menu_rows_free_userdata(rows, selected);
             rows->list[selected].userdata = saved;
             MUSIC_REQUIRE(!test_showing(mui) && art_ready(menu_st));
             puts("PASS: a rebuilt row cannot inherit a pending tap");

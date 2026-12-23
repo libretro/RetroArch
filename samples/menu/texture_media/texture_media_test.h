@@ -382,7 +382,8 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
    uint32_t flags = mui->flags;
    size_t i;
    struct menu_row *items = (struct menu_row*)calloc(64, sizeof(*items));
-   materialui_node_t *nodes = (materialui_node_t*)calloc(64, sizeof(*nodes));
+   materialui_node_t *nodes = (materialui_node_t*)calloc(64, sizeof(*nodes) + sizeof(materialui_thumbnails_t));
+
    bool (*process)(materialui_handle_t*, struct menu_state*, materialui_node_t*,
          size_t, size_t, size_t, bool, bool, unsigned, bool) = materialui_render_process_entry;
    CHECK("allocate stream rows", items && nodes);
@@ -392,15 +393,16 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
       rows->size = 64;
       for (i = 0; i < rows->size; i++)
       {
+         nodes[i].thumbnails = (materialui_thumbnails_t*)(nodes + 64) + i;
          items[i].userdata = &nodes[i];
          nodes[i].layout.y = i * 64;
          nodes[i].layout.entry_height = 64;
-         gfx_thumbnail_init_blank(&nodes[i].thumbnails.primary);
-         gfx_thumbnail_init_blank(&nodes[i].thumbnails.secondary);
+         gfx_thumbnail_init_blank(&nodes[i].thumbnails->primary);
+         gfx_thumbnail_init_blank(&nodes[i].thumbnails->secondary);
       }
       {
-         gfx_thumbnail_t *right = &nodes[0].thumbnails.primary;
-         gfx_thumbnail_t *left  = &nodes[0].thumbnails.secondary;
+         gfx_thumbnail_t *right = &nodes[0].thumbnails->primary;
+         gfx_thumbnail_t *left  = &nodes[0].thumbnails->secondary;
          gfx_animation_t *anim  = anim_get_ptr();
          float delta = anim->delta_time;
          float delay = gfx_thumb_get_ptr()->stream_delay;
@@ -699,8 +701,8 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
       mui->scroll_y = 16 * 64;
       materialui_render_process_entry = materialui_render_process_entry_playlist_dual_icon;
       materialui_render(mui, mui->last_dims, false);
-      nodes[0].thumbnails.primary.delay_timer = 1;
-      nodes[63].thumbnails.secondary.delay_timer = 1;
+      nodes[0].thumbnails->primary.delay_timer = 1;
+      nodes[63].thumbnails->secondary.delay_timer = 1;
       test_groups = test_followers = 0;
       materialui_render(mui, mui->last_dims, false);
       CHECK("one retirement pass advances all visible dual-icon pairs",
@@ -708,23 +710,23 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
             && test_followers == 2 * (mui->last_onscreen_entry - mui->first_onscreen_entry));
       CHECK("idle playlist skips both offscreen ranges",
             mui->first_onscreen_entry == 16 && mui->last_onscreen_entry < 32
-            && nodes[0].thumbnails.primary.delay_timer == 1
-            && nodes[63].thumbnails.secondary.delay_timer == 1);
-      nodes[24].thumbnails.primary.delay_timer = 1;
-      nodes[16].thumbnails.primary.delay_timer = 1;
+            && nodes[0].thumbnails->primary.delay_timer == 1
+            && nodes[63].thumbnails->secondary.delay_timer == 1);
+      nodes[24].thumbnails->primary.delay_timer = 1;
+      nodes[16].thumbnails->primary.delay_timer = 1;
       mui->scroll_y = 32 * 64;
       materialui_render(mui, mui->last_dims, false);
       CHECK("scroll retires previously visible stream rows",
-            mui->first_onscreen_entry == 32 && !nodes[16].thumbnails.primary.delay_timer);
+            mui->first_onscreen_entry == 32 && !nodes[16].thumbnails->primary.delay_timer);
       CHECK("dual icon stream skips gap and distant rows",
-            nodes[24].thumbnails.primary.delay_timer == 1
-            && nodes[0].thumbnails.primary.delay_timer == 1
-            && nodes[63].thumbnails.secondary.delay_timer == 1);
+            nodes[24].thumbnails->primary.delay_timer == 1
+            && nodes[0].thumbnails->primary.delay_timer == 1
+            && nodes[63].thumbnails->secondary.delay_timer == 1);
       rows->size = 48;
-      nodes[0].thumbnails.primary.delay_timer = 1;
+      nodes[0].thumbnails->primary.delay_timer = 1;
       materialui_render(mui, mui->last_dims, false);
       CHECK("resizing the playlist invalidates the idle range",
-            !nodes[0].thumbnails.primary.delay_timer && mui->last_onscreen_entry < rows->size);
+            !nodes[0].thumbnails->primary.delay_timer && mui->last_onscreen_entry < rows->size);
       {
          size_t previous = mui->desktop_thumbnail_last_selection;
          size_t last_selected = mui->status_bar.last_selected;
@@ -740,8 +742,8 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          anim_get_ptr()->delta_time = 1;
          for (i = 11; i <= 13; i++)
          {
-            gfx_thumbnail_set_missing(&nodes[i].thumbnails.primary);
-            gfx_thumbnail_set_missing(&nodes[i].thumbnails.secondary);
+            gfx_thumbnail_set_missing(&nodes[i].thumbnails->primary);
+            gfx_thumbnail_set_missing(&nodes[i].thumbnails->secondary);
             materialui_render_process_entry_playlist_desktop(mui, menu_st,
                   &nodes[i], i, 12, i, false, false, 0, false);
             if (i == 11)
@@ -749,8 +751,8 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
                      mui->desktop_thumbnail_last_selection == 4);
          }
          CHECK("desktop preload keeps both adjacent thumbnails active",
-               nodes[11].thumbnails.primary.status == GFX_THUMBNAIL_STATUS_MISSING
-               && nodes[13].thumbnails.secondary.status == GFX_THUMBNAIL_STATUS_MISSING);
+               nodes[11].thumbnails->primary.status == GFX_THUMBNAIL_STATUS_MISSING
+               && nodes[13].thumbnails->secondary.status == GFX_THUMBNAIL_STATUS_MISSING);
          CHECK("desktop selection advances metadata once per frame",
                mui->status_bar.delay_timer == 1 && mui->desktop_thumbnail_last_selection == 12);
          {
@@ -758,77 +760,77 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
             materialui_render_process_entry = materialui_render_process_entry_playlist_desktop;
             menu_st->selection_ptr = 12;
             materialui_render(mui, mui->last_dims, false);
-            nodes[0].thumbnails.primary.delay_timer = 1;
-            nodes[47].thumbnails.secondary.delay_timer = 1;
-            nodes[24].thumbnails.primary.delay_timer = 1;
+            nodes[0].thumbnails->primary.delay_timer = 1;
+            nodes[47].thumbnails->secondary.delay_timer = 1;
+            nodes[24].thumbnails->primary.delay_timer = 1;
             materialui_render(mui, mui->last_dims, false);
             CHECK("idle desktop skips distant rows and ticks offscreen metadata",
                   mui->status_bar.delay_timer == 3
-                  && nodes[0].thumbnails.primary.delay_timer == 1
-                  && nodes[47].thumbnails.secondary.delay_timer == 1
+                  && nodes[0].thumbnails->primary.delay_timer == 1
+                  && nodes[47].thumbnails->secondary.delay_timer == 1
                   && mui->first_onscreen_entry == 32);
             CHECK("desktop skips gap above viewport",
-                  nodes[24].thumbnails.primary.delay_timer == 1);
+                  nodes[24].thumbnails->primary.delay_timer == 1);
             mui->scroll_y = 0;
             materialui_render(mui, mui->last_dims, false);
             {
                size_t visible_end = mui->last_onscreen_entry;
-               nodes[10].thumbnails.primary.delay_timer = 1;
+               nodes[10].thumbnails->primary.delay_timer = 1;
                materialui_render(mui, mui->last_dims, false);
                CHECK("desktop skips gap below viewport without extending visible list",
                      visible_end < 10 && mui->last_onscreen_entry == visible_end
-                     && nodes[10].thumbnails.primary.delay_timer == 1
+                     && nodes[10].thumbnails->primary.delay_timer == 1
                      && mui->status_bar.delay_timer == 5);
             }
-            nodes[24].thumbnails.primary.delay_timer = 1;
-            gfx_thumbnail_reset(&nodes[12].thumbnails.secondary);
+            nodes[24].thumbnails->primary.delay_timer = 1;
+            gfx_thumbnail_reset(&nodes[12].thumbnails->secondary);
             menu_st->selection_ptr = 36;
             materialui_render(mui, mui->last_dims, false);
             CHECK("desktop jump skips unrelated rows and ticks old sidebar once",
-                  nodes[24].thumbnails.primary.delay_timer == 1
-                  && nodes[12].thumbnails.secondary.delay_timer == 1);
+                  nodes[24].thumbnails->primary.delay_timer == 1
+                  && nodes[12].thumbnails->secondary.delay_timer == 1);
             CHECK("desktop selection change retires previous neighbours",
-                  nodes[11].thumbnails.primary.status == GFX_THUMBNAIL_STATUS_UNKNOWN
-                  && nodes[13].thumbnails.secondary.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
-            nodes[24].thumbnails.primary.delay_timer = 1;
-            gfx_thumbnail_reset(&nodes[12].thumbnails.secondary);
+                  nodes[11].thumbnails->primary.status == GFX_THUMBNAIL_STATUS_UNKNOWN
+                  && nodes[13].thumbnails->secondary.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+            nodes[24].thumbnails->primary.delay_timer = 1;
+            gfx_thumbnail_reset(&nodes[12].thumbnails->secondary);
             materialui_render(mui, mui->last_dims, false);
             CHECK("desktop skips idle rows while retaining previous sidebar",
                   mui->desktop_thumbnail_last_selection == 12
-                  && nodes[12].thumbnails.primary.status == GFX_THUMBNAIL_STATUS_MISSING
-                  && nodes[12].thumbnails.secondary.delay_timer == 1
-                  && nodes[24].thumbnails.primary.delay_timer == 1);
-            gfx_thumbnail_set_missing(&nodes[36].thumbnails.primary);
-            gfx_thumbnail_set_missing(&nodes[36].thumbnails.secondary);
+                  && nodes[12].thumbnails->primary.status == GFX_THUMBNAIL_STATUS_MISSING
+                  && nodes[12].thumbnails->secondary.delay_timer == 1
+                  && nodes[24].thumbnails->primary.delay_timer == 1);
+            gfx_thumbnail_set_missing(&nodes[36].thumbnails->primary);
+            gfx_thumbnail_set_missing(&nodes[36].thumbnails->secondary);
             materialui_render(mui, mui->last_dims, false);
             materialui_render(mui, mui->last_dims, false);
             CHECK("desktop retires previous sidebar after artwork changes",
                   mui->desktop_thumbnail_last_selection == 36
-                  && nodes[12].thumbnails.primary.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
+                  && nodes[12].thumbnails->primary.status == GFX_THUMBNAIL_STATUS_UNKNOWN);
             CHECK("desktop sidebar retirement preserves the idle range",
-                  nodes[24].thumbnails.primary.delay_timer == 1
-                  && !nodes[12].thumbnails.secondary.delay_timer);
-            gfx_thumbnail_reset(&nodes[36].thumbnails.secondary);
+                  nodes[24].thumbnails->primary.delay_timer == 1
+                  && !nodes[12].thumbnails->secondary.delay_timer);
+            gfx_thumbnail_reset(&nodes[36].thumbnails->secondary);
             menu_st->selection_ptr = 37;
             materialui_render(mui, mui->last_dims, false);
             CHECK("desktop adjacent move ticks overlapping preload once",
-                  nodes[36].thumbnails.secondary.delay_timer == 1
-                  && !nodes[35].thumbnails.primary.delay_timer
-                  && nodes[24].thumbnails.primary.delay_timer == 1);
+                  nodes[36].thumbnails->secondary.delay_timer == 1
+                  && !nodes[35].thumbnails->primary.delay_timer
+                  && nodes[24].thumbnails->primary.delay_timer == 1);
             menu_st->selection_ptr = 47;
             materialui_render(mui, mui->last_dims, false);
-            gfx_thumbnail_set_missing(&nodes[46].thumbnails.primary);
+            gfx_thumbnail_set_missing(&nodes[46].thumbnails->primary);
             menu_st->selection_ptr = 0;
             materialui_render(mui, mui->last_dims, false);
             CHECK("desktop wrap retires the last preload and retains a separate sidebar",
-                  nodes[46].thumbnails.primary.status == GFX_THUMBNAIL_STATUS_UNKNOWN
+                  nodes[46].thumbnails->primary.status == GFX_THUMBNAIL_STATUS_UNKNOWN
                   && mui->desktop_thumbnail_last_selection == 36
-                  && nodes[36].thumbnails.secondary.delay_timer == 3);
+                  && nodes[36].thumbnails->secondary.delay_timer == 3);
             menu_st->selection_ptr = 47;
             materialui_render(mui, mui->last_dims, false);
             CHECK("desktop reverse wrap preserves the viewport",
                   mui->first_onscreen_entry == 0 && mui->last_onscreen_entry < 10
-                  && nodes[24].thumbnails.primary.delay_timer == 1);
+                  && nodes[24].thumbnails->primary.delay_timer == 1);
             {
                static const float offsets[] = { 2048.0f, 2015.5f, 64.25f, 0.0f };
                size_t step;
@@ -836,12 +838,12 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
                {
                   size_t top, bottom;
                   mui->scroll_y = offsets[step];
-                  nodes[20].thumbnails.primary.delay_timer = 1;
+                  nodes[20].thumbnails->primary.delay_timer = 1;
                   materialui_render(mui, mui->last_dims, false);
                   top = mui->first_onscreen_entry;
                   bottom = mui->last_onscreen_entry;
                   CHECK("desktop scroll skips distant rows",
-                        nodes[20].thumbnails.primary.delay_timer == 1);
+                        nodes[20].thumbnails->primary.delay_timer == 1);
                   mui->thumbnail_scan_size = 0;
                   materialui_render(mui, mui->last_dims, false);
                   CHECK("desktop scroll matches full scan bounds",
@@ -865,24 +867,24 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
       }
       mui->scroll_y = 32 * 64;
       materialui_render(mui, mui->last_dims, false);
-      nodes[32].thumbnails.primary.delay_timer = 1;
-      nodes[24].thumbnails.primary.delay_timer = 1;
+      nodes[32].thumbnails->primary.delay_timer = 1;
+      nodes[24].thumbnails->primary.delay_timer = 1;
       mui->scroll_y = 48.5f;
       materialui_render(mui, mui->last_dims, false);
       CHECK("variable height stream skips gap and releases old viewport",
             mui->first_onscreen_entry == 1 && mui->last_onscreen_entry < 16
-            && !nodes[32].thumbnails.primary.delay_timer
-            && nodes[24].thumbnails.primary.delay_timer == 1);
+            && !nodes[32].thumbnails->primary.delay_timer
+            && nodes[24].thumbnails->primary.delay_timer == 1);
       {
          float delta = anim_get_ptr()->delta_time;
          anim_get_ptr()->delta_time = 1;
-         gfx_thumbnail_reset(&nodes[2].thumbnails.primary);
+         gfx_thumbnail_reset(&nodes[2].thumbnails->primary);
          mui->scroll_y = 128;
          materialui_render(mui, mui->last_dims, false);
          CHECK("overlapping stream rows advance once",
                mui->first_onscreen_entry == 2
-               && nodes[2].thumbnails.primary.delay_timer == 1
-               && !nodes[1].thumbnails.primary.delay_timer);
+               && nodes[2].thumbnails->primary.delay_timer == 1
+               && !nodes[1].thumbnails->primary.delay_timer);
          anim_get_ptr()->delta_time = delta;
       }
       mui->playlist = playlist;
@@ -905,13 +907,16 @@ static void test_shortened_playlist_refresh(materialui_handle_t *mui)
    menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
    menu_rows_t saved = *rows;
    struct menu_row items[2] = {{0}};
-   materialui_node_t *nodes = (materialui_node_t*)calloc(2, sizeof(*nodes));
+   materialui_node_t *nodes = (materialui_node_t*)calloc(2, sizeof(*nodes) + sizeof(materialui_thumbnails_t));
+
    size_t first = mui->first_onscreen_entry, last = mui->last_onscreen_entry;
    enum materialui_list_view_type view = mui->list_view_type;
    bool preserve = mui->preserve_scroll_on_compute;
    CHECK("allocate thumbnail refresh rows", nodes);
    if (!nodes)
       return;
+   nodes[0].thumbnails = (materialui_thumbnails_t*)(nodes + 2);
+   nodes[1].thumbnails = nodes[0].thumbnails + 1;
    /* Keep a sentinel in the old second slot after shrinking the list. */
    items[0].userdata = &nodes[0];
    items[1].userdata = &nodes[1];
@@ -920,16 +925,16 @@ static void test_shortened_playlist_refresh(materialui_handle_t *mui)
    mui->first_onscreen_entry = 0;
    mui->last_onscreen_entry = 1;
    mui->list_view_type = MUI_LIST_VIEW_PLAYLIST_THUMB_LIST_SMALL;
-   nodes[0].thumbnails.primary.file_hash = 1;
-   nodes[1].thumbnails.primary.file_hash = 2;
+   nodes[0].thumbnails->primary.file_hash = 1;
+   nodes[1].thumbnails->primary.file_hash = 2;
    materialui_refresh_thumbnail_image(mui, 0, MENU_THUMBNAIL_REFRESH_CONTENT);
    CHECK("thumbnail refresh stops at the shortened playlist",
-         !nodes[0].thumbnails.primary.file_hash && nodes[1].thumbnails.primary.file_hash == 2);
+         !nodes[0].thumbnails->primary.file_hash && nodes[1].thumbnails->primary.file_hash == 2);
    mui->list_view_type = MUI_LIST_VIEW_PLAYLIST_THUMB_LIST_SMALL;
-   nodes[0].thumbnails.primary.file_hash = 3;
+   nodes[0].thumbnails->primary.file_hash = 3;
    materialui_refresh_thumbnail_image(mui, 1, MENU_THUMBNAIL_REFRESH_CONTENT);
    CHECK("a removed row cannot refresh the surviving thumbnail",
-         nodes[0].thumbnails.primary.file_hash == 3);
+         nodes[0].thumbnails->primary.file_hash == 3);
    *rows = saved;
    mui->first_onscreen_entry = first;
    mui->last_onscreen_entry = last;
@@ -1574,7 +1579,7 @@ static bool test_pad_icon(test_viewer_t *v, enum msg_hash_enums enum_idx,
    pad  =   node
          && node->layout.icon_type          == MUI_ICON_TYPE_INTERNAL
          && node->layout.icon_texture_index == MUI_TEXTURE_CONTROLS;
-   free(node);
+   menu_rows_free_userdata(&list, 0);
    free(mui);
    return pad;
 }

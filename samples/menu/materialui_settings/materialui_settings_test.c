@@ -242,6 +242,55 @@ static int choose_popup(const char *path, const char *label, unsigned type,
    return 0;
 }
 
+static bool test_node_storage(materialui_handle_t *mui)
+{
+   menu_rows_t rows = {0};
+   materialui_node_t *first = NULL;
+   struct mempool_chunk *chunks;
+   size_t i;
+   bool ok = false;
+
+   rows.size = rows.capacity = 256;
+   rows.list = (struct menu_row*)calloc(rows.size, sizeof(*rows.list));
+   if (!rows.list)
+      return false;
+   for (i = 0; i < rows.size; i++)
+   {
+      materialui_node_t *node;
+      materialui_list_insert(mui, &rows, "", "", "", i, FILE_TYPE_PLAIN);
+      node = (materialui_node_t*)rows.list[i].userdata;
+      if (!node || node->thumbnails)
+         goto done;
+      if (!i)
+         first = node;
+   }
+   if (materialui_images.chunks || first != rows.list[0].userdata
+         || !materialui_ensure_thumbnails(first))
+      goto done;
+   first->thumbnails->primary.list_id = gfx_thumb_get_ptr()->list_id;
+   {
+      uint64_t id = gfx_thumb_get_ptr()->list_id;
+      menu_rows_free_userdata(&rows, 0);
+      if (gfx_thumb_get_ptr()->list_id == id || materialui_images.live)
+         goto done;
+   }
+   chunks = materialui_nodes.chunks;
+   materialui_list_clear(&rows);
+   if (materialui_nodes.live)
+      goto done;
+   for (i = 0; i < rows.size; i++)
+      materialui_list_insert(mui, &rows, "", "", "", i, FILE_TYPE_PLAIN);
+   if (materialui_nodes.chunks != chunks || materialui_nodes.live != rows.size)
+      goto done;
+   materialui_release_pools = true;
+   materialui_release_idle_pools();
+   ok = materialui_nodes.chunks == chunks;
+done:
+   materialui_list_clear(&rows);
+   free(rows.list);
+   return ok && !materialui_nodes.chunks && !materialui_images.chunks;
+}
+
 int main(void)
 {
    static materialui_handle_t mui;
@@ -693,6 +742,11 @@ int main(void)
       return 1;
    if (!test_builtin_icons())
       return 1;
-   puts("MaterialUI Settings input and icon tests passed");
+   if (!test_node_storage(&mui))
+   {
+      fprintf(stderr, "MaterialUI node storage failed\n");
+      return 1;
+   }
+   puts("MaterialUI Settings input, icon and node storage tests passed");
    return 0;
 }

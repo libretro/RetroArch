@@ -16,6 +16,7 @@
  */
 
 #include <array/array_storage.h>
+#include <memory/mempool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <stddef.h>
@@ -612,14 +613,65 @@ typedef struct
 
 typedef struct
 {
-   /* Thumbnail containers */
-   struct
-   {
-      gfx_thumbnail_t primary;   /* uintptr_t alignment */
-      gfx_thumbnail_t secondary; /* uintptr_t alignment */
-   } thumbnails;
+   gfx_thumbnail_t primary;
+   gfx_thumbnail_t secondary;
+} materialui_thumbnails_t;
+
+typedef struct
+{
+   materialui_thumbnails_t *thumbnails;
    materialui_row_layout_t layout;
 } materialui_node_t;
+
+/* The main thread owns both pools. Lists can outlive the driver, and
+ * thumbnail jobs require stable addresses even when the list grows. */
+static mempool_t materialui_nodes;
+static mempool_t materialui_images;
+static bool materialui_release_pools;
+
+static void materialui_release_idle_pools(void)
+{
+   if (materialui_release_pools && !materialui_nodes.live)
+   {
+      mempool_deinit(&materialui_images);
+      mempool_deinit(&materialui_nodes);
+      materialui_release_pools = false;
+   }
+}
+
+static bool materialui_ensure_thumbnails(materialui_node_t *node)
+{
+   if (!node->thumbnails)
+   {
+      if (!materialui_images.block_size)
+         mempool_init(&materialui_images, sizeof(*node->thumbnails), 16);
+      node->thumbnails = (materialui_thumbnails_t*)mempool_alloc(&materialui_images);
+      if (!node->thumbnails)
+         return false;
+      gfx_thumbnail_init_blank(&node->thumbnails->primary);
+      gfx_thumbnail_init_blank(&node->thumbnails->secondary);
+   }
+   return true;
+}
+
+static void materialui_free_node(void *data)
+{
+   materialui_node_t *node = (materialui_node_t*)data;
+   if (node->thumbnails)
+   {
+      /* List clear invalidates the batch up front. A single pop may
+       * bypass it, so invalidate outstanding targets before reuse. */
+      uint64_t id = gfx_thumb_get_ptr()->list_id;
+      if (node->thumbnails->primary.list_id == id
+            || node->thumbnails->secondary.list_id == id)
+         gfx_thumbnail_cancel_pending_requests();
+      gfx_thumbnail_reset(&node->thumbnails->primary);
+      gfx_thumbnail_reset(&node->thumbnails->secondary);
+      mempool_free(&materialui_images, node->thumbnails);
+   }
+   mempool_free(&materialui_nodes, node);
+   materialui_release_idle_pools();
+}
 
 /* Only the visible parent rows need a snapshot: the generic menu replaces
  * their list when it builds the choices. Choice strings stay in that list. */
@@ -3535,6 +3587,9 @@ static void materialui_draw_thumbnail(
    unsigned radius = (materialui_is_thumbnail_list(mui)
          || mui->list_view_type == MUI_LIST_VIEW_PLAYLIST_THUMB_DUAL_ICON)
          ? MIN(mui->margin / 2, (unsigned)MIN(bg_width, bg_height) / 4) : 0;
+
+   if (!thumbnail)
+      return;
 
    /* If thumbnail is missing, draw fallback image... */
    switch (thumbnail->status)
@@ -7138,13 +7193,16 @@ static bool materialui_render_process_entry_playlist_thumb_list(
    gfx_animation_t *p_anim = anim_get_ptr();
    bool on_screen          = first_entry_found && !last_entry_found;
 
+   if (!node->thumbnails && (!on_screen || !materialui_ensure_thumbnails(node)))
+      return true;
+
    /* Advance animated thumbnails for on-screen entries (no-op for
     * still images) */
    if (on_screen)
    {
-      materialui_animate_row(&node->thumbnails.primary,
+      materialui_animate_row(&node->thumbnails->primary,
             (mui->flags & MUI_FLAG_SECONDARY_THUMBNAIL_ENABLED)
-               ? &node->thumbnails.secondary : NULL,
+               ? &node->thumbnails->secondary : NULL,
             entry_idx == mui->first_onscreen_entry, menu_st->current_time_us);
    }
 
@@ -7155,8 +7213,8 @@ static bool materialui_render_process_entry_playlist_thumb_list(
             menu_st->thumbnail_path_data,
             p_anim,
             mui->playlist, playlist_idx,
-            &node->thumbnails.primary,
-            &node->thumbnails.secondary,
+            &node->thumbnails->primary,
+            &node->thumbnails->secondary,
             on_screen,
             thumbnail_upscale_threshold,
             network_on_demand_thumbnails);
@@ -7166,7 +7224,7 @@ static bool materialui_render_process_entry_playlist_thumb_list(
             p_anim,
             GFX_THUMBNAIL_RIGHT,
             mui->playlist, playlist_idx,
-            &node->thumbnails.primary,
+            &node->thumbnails->primary,
             on_screen,
             thumbnail_upscale_threshold,
             network_on_demand_thumbnails);
@@ -7190,12 +7248,15 @@ static bool materialui_render_process_entry_playlist_dual_icon(
    gfx_animation_t *p_anim = anim_get_ptr();
    bool on_screen          = first_entry_found && !last_entry_found;
 
+   if (!node->thumbnails && (!on_screen || !materialui_ensure_thumbnails(node)))
+      return true;
+
    /* Advance animated thumbnails for on-screen entries (no-op for
     * still images) */
    if (on_screen)
    {
-      materialui_animate_row(&node->thumbnails.primary,
-            &node->thumbnails.secondary,
+      materialui_animate_row(&node->thumbnails->primary,
+            &node->thumbnails->secondary,
             entry_idx == mui->first_onscreen_entry, menu_st->current_time_us);
    }
 
@@ -7207,8 +7268,8 @@ static bool materialui_render_process_entry_playlist_dual_icon(
          menu_st->thumbnail_path_data,
          p_anim,
          mui->playlist, playlist_idx,
-         &node->thumbnails.primary,
-         &node->thumbnails.secondary,
+         &node->thumbnails->primary,
+         &node->thumbnails->secondary,
          on_screen,
          thumbnail_upscale_threshold,
          network_on_demand_thumbnails);
@@ -7254,12 +7315,15 @@ static bool materialui_render_process_entry_playlist_desktop(
          || (entry_idx > 0 && entry_idx - 1 == selection)
          || entry_idx == mui->desktop_thumbnail_last_selection;
 
+   if (!node->thumbnails && (!is_on_screen || !materialui_ensure_thumbnails(node)))
+      return true;
+
    /* Advance animated thumbnails for on-screen entries (no-op for
     * still images) */
    if (is_on_screen)
    {
-      gfx_thumbnail_animate_group(&node->thumbnails.primary,
-            &node->thumbnails.secondary, NULL, menu_driver_get_current_time());
+      gfx_thumbnail_animate_group(&node->thumbnails->primary,
+            &node->thumbnails->secondary, NULL, menu_driver_get_current_time());
    }
 
    /* Load thumbnails for selected (and last
@@ -7271,8 +7335,8 @@ static bool materialui_render_process_entry_playlist_desktop(
          menu_st->thumbnail_path_data,
          p_anim,
          mui->playlist, playlist_idx,
-         &node->thumbnails.primary,
-         &node->thumbnails.secondary,
+         &node->thumbnails->primary,
+         &node->thumbnails->secondary,
          is_on_screen,
          thumbnail_upscale_threshold,
          network_on_demand_thumbnails);
@@ -7286,8 +7350,8 @@ static bool materialui_render_process_entry_playlist_desktop(
     * selected entry, then it has valid content
     * to display in the sidebar -> cache this as
     * the 'last selected' entry */
-   if (     (node->thumbnails.primary.status   != GFX_THUMBNAIL_STATUS_UNKNOWN)
-         && (node->thumbnails.secondary.status != GFX_THUMBNAIL_STATUS_UNKNOWN))
+   if (     (node->thumbnails->primary.status   != GFX_THUMBNAIL_STATUS_UNKNOWN)
+         && (node->thumbnails->secondary.status != GFX_THUMBNAIL_STATUS_UNKNOWN))
       mui->desktop_thumbnail_last_selection = selection;
 
    /* Fetch metadata for selected entry */
@@ -9823,7 +9887,7 @@ static void materialui_render_menu_entry_playlist_list(
       /* Draw primary thumbnail */
       materialui_draw_thumbnail(
             mui,
-            &node->thumbnails.primary,
+            node->thumbnails ? &node->thumbnails->primary : NULL,
             settings,
             p_disp,
             userdata,
@@ -9841,7 +9905,7 @@ static void materialui_render_menu_entry_playlist_list(
       {
          materialui_draw_thumbnail(
                mui,
-               &node->thumbnails.secondary,
+               node->thumbnails ? &node->thumbnails->secondary : NULL,
                settings,
                p_disp,
                userdata,
@@ -9999,7 +10063,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
    /* > Primary thumbnail */
    materialui_draw_thumbnail(
          mui,
-         &node->thumbnails.primary,
+         node->thumbnails ? &node->thumbnails->primary : NULL,
          settings,
          p_disp,
          userdata,
@@ -10013,7 +10077,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
    if (mui->flags & MUI_FLAG_SECONDARY_THUMBNAIL_ENABLED)
       materialui_draw_thumbnail(
          mui,
-         &node->thumbnails.secondary,
+         node->thumbnails ? &node->thumbnails->secondary : NULL,
          settings,
          p_disp,
          userdata,
@@ -10563,10 +10627,10 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
             NULL);
 
    /* Draw thumbnails */
-   if (node)
+   if (node && node->thumbnails)
    {
-      gfx_thumbnail_t *primary_thumbnail   = &node->thumbnails.primary;
-      gfx_thumbnail_t *secondary_thumbnail = &node->thumbnails.secondary;
+      gfx_thumbnail_t *primary_thumbnail   = &node->thumbnails->primary;
+      gfx_thumbnail_t *secondary_thumbnail = &node->thumbnails->secondary;
 
       /* If we have not yet requested thumbnails
        * for the currently selected entry, keep
@@ -10580,10 +10644,10 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
       {
          materialui_node_t *last_node = (materialui_node_t*)list->list[mui->desktop_thumbnail_last_selection].userdata;
 
-         if (last_node)
+         if (last_node && last_node->thumbnails)
          {
-            primary_thumbnail   = &last_node->thumbnails.primary;
-            secondary_thumbnail = &last_node->thumbnails.secondary;
+            primary_thumbnail   = &last_node->thumbnails->primary;
+            secondary_thumbnail = &last_node->thumbnails->secondary;
          }
       }
 
@@ -12286,12 +12350,12 @@ static bool materialui_get_selected_thumbnails(
       return false;
 
    node = (materialui_node_t*)list->list[selection].userdata;
-   if (!node)
+   if (!node || !materialui_ensure_thumbnails(node))
       return false;
 
    /* Assign thumbnails */
-   *primary_thumbnail   = &node->thumbnails.primary;
-   *secondary_thumbnail = &node->thumbnails.secondary;
+   *primary_thumbnail   = &node->thumbnails->primary;
+   *secondary_thumbnail = &node->thumbnails->secondary;
 
    if (mui->flags & MUI_FLAG_IS_SAVESTATE_LIST)
       *primary_thumbnail = &mui->thumbnails.savestate;
@@ -15190,6 +15254,8 @@ static void materialui_free(void *data)
    p_anim->updatetime_cb = NULL;
 
    menu_screensaver_free(mui->screensaver);
+   materialui_release_pools = true;
+   materialui_release_idle_pools();
 }
 
 
@@ -15208,11 +15274,11 @@ static void materialui_reset_thumbnails(materialui_handle_t *mui)
    {
       materialui_node_t *node = (materialui_node_t*)list->list[i].userdata;
 
-      if (!node)
+      if (!node || !node->thumbnails)
          continue;
 
-      gfx_thumbnail_reset(&node->thumbnails.primary);
-      gfx_thumbnail_reset(&node->thumbnails.secondary);
+      gfx_thumbnail_reset(&node->thumbnails->primary);
+      gfx_thumbnail_reset(&node->thumbnails->secondary);
    }
 
    gfx_thumbnail_reset(&mui->thumbnails.savestate);
@@ -16170,17 +16236,17 @@ static int materialui_drop_playlist_image(materialui_handle_t *mui,
       materialui_node_t *node = (materialui_node_t*)list->list[row].userdata;
       float x, y;
       unsigned slot;
-      if (!node)
+      if (!node || !node->thumbnails)
          continue;
       if (desktop)
       {
-         if (node->thumbnails.primary.status == GFX_THUMBNAIL_STATUS_UNKNOWN
-               && node->thumbnails.secondary.status == GFX_THUMBNAIL_STATUS_UNKNOWN
+         if (node->thumbnails->primary.status == GFX_THUMBNAIL_STATUS_UNKNOWN
+               && node->thumbnails->secondary.status == GFX_THUMBNAIL_STATUS_UNKNOWN
                && mui->desktop_thumbnail_last_selection < list->size)
          {
             row = mui->desktop_thumbnail_last_selection;
             node = (materialui_node_t*)list->list[row].userdata;
-            if (!node)
+            if (!node || !node->thumbnails)
                continue;
          }
          x = mui->landscape_optimization.border_width + mui->margin
@@ -16208,8 +16274,8 @@ static int materialui_drop_playlist_image(materialui_handle_t *mui,
             y += h + mui->margin;
          else if (slot)
             x = node->layout.x + node->layout.entry_width - mui->margin - w;
-         if (!menu_drop_hits_thumbnail(drop, slot ? &node->thumbnails.secondary
-                  : &node->thumbnails.primary, x, y, VIDEO_SCALE_PACK(w, h),
+         if (!menu_drop_hits_thumbnail(drop, slot ? &node->thumbnails->secondary
+                  : &node->thumbnails->primary, x, y, VIDEO_SCALE_PACK(w, h),
                   GFX_THUMBNAIL_ALIGN_CENTRE))
             continue;
          path = gfx_thumbnail_path_init();
@@ -16217,7 +16283,7 @@ static int materialui_drop_playlist_image(materialui_handle_t *mui,
                && gfx_thumbnail_set_content_playlist(path, mui->playlist, list->list[row].entry_idx)
                && gfx_thumbnail_update_path(path, id)
                && menu_thumbnail_replace(drop, slot ? path->left_path : path->right_path, path))
-            gfx_thumbnail_reset(slot ? &node->thumbnails.secondary : &node->thumbnails.primary);
+            gfx_thumbnail_reset(slot ? &node->thumbnails->secondary : &node->thumbnails->primary);
          free(path);
          return 0;
       }
@@ -18161,37 +18227,26 @@ static void materialui_list_insert(void *userdata,
 
    if (!node)
    {
-      node = (materialui_node_t*)malloc(sizeof(materialui_node_t));
-
+      if (!materialui_nodes.block_size)
+         mempool_init(&materialui_nodes, sizeof(*node), 64);
+      node = (materialui_node_t*)mempool_alloc(&materialui_nodes);
       if (!node)
          return;
-
-      /* Fresh thumbnails own no resources. Initialise their atomic
-       * status and playback state before the first use. */
-      gfx_thumbnail_init_blank(&node->thumbnails.primary);
-      gfx_thumbnail_init_blank(&node->thumbnails.secondary);
+      materialui_release_pools = false;
+      list->userdata_free = materialui_free_node;
+      node->thumbnails = NULL;
    }
-   else
+   else if (node->thumbnails)
    {
-      /* If node already exists, must free any
-       * existing thumbnail */
-      gfx_thumbnail_reset(&node->thumbnails.primary);
-      gfx_thumbnail_reset(&node->thumbnails.secondary);
+      gfx_thumbnail_reset(&node->thumbnails->primary);
+      gfx_thumbnail_reset(&node->thumbnails->secondary);
    }
 
-   node->layout.core_platform      = 0;
+   memset(&node->layout, 0, sizeof(node->layout));
    if (menu_core_art_row(type))
       mui->core_art.pending = true;
-   node->layout.icon_type          = MUI_ICON_TYPE_NONE;
-   node->layout.icon_texture_index = 0;
-   node->layout.choice_list        = false;
-   node->layout.switch_progress    = -1.0f;
-   node->layout.reserve_file_icon  = false;
-   node->layout.entry_width        = 0.0f;
-   node->layout.entry_height       = 0.0f;
-   node->layout.text_height        = 0.0f;
-   node->layout.x                  = 0.0f;
-   node->layout.y                  = 0.0f;
+   node->layout.icon_type       = MUI_ICON_TYPE_NONE;
+   node->layout.switch_progress = -1.0f;
 
    /* Never show icons in certain lists */
    if (string_is_equal(fullpath, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_HOTKEY_BINDS)))
@@ -19093,16 +19148,7 @@ static void materialui_list_clear(menu_rows_t *list)
    gfx_thumbnail_cancel_pending_requests();
 
    for (i = 0; i < _len; i++)
-   {
-      materialui_node_t *node = (materialui_node_t*)list->list[i].userdata;
-
-      if (!node)
-         continue;
-
-      gfx_thumbnail_reset(&node->thumbnails.primary);
-      gfx_thumbnail_reset(&node->thumbnails.secondary);
       menu_rows_free_userdata(list, i);
-   }
 }
 
 static void materialui_refresh_thumbnail_image(void *userdata, size_t i,
@@ -19162,19 +19208,20 @@ static void materialui_refresh_thumbnail_image(void *userdata, size_t i,
          if (!(node = (materialui_node_t*)list->list[(size_t)j].userdata))
             continue;
 
-         /* Reset existing thumbnails */
-         gfx_thumbnail_reset(&node->thumbnails.primary);
-         gfx_thumbnail_reset(&node->thumbnails.secondary);
+         if (!node->thumbnails)
+            continue;
+         gfx_thumbnail_reset(&node->thumbnails->primary);
+         gfx_thumbnail_reset(&node->thumbnails->secondary);
       }
 
-      if (node)
+      if (node && materialui_ensure_thumbnails(node))
       {
          /* No need to actually request thumbnails here
           * > Just set delay timer to the current maximum
           *   value, and thumbnails will be processed via
           *   regular means on the next frame */
-         node->thumbnails.primary.delay_timer   = stream_delay;
-         node->thumbnails.secondary.delay_timer = stream_delay;
+         node->thumbnails->primary.delay_timer   = stream_delay;
+         node->thumbnails->secondary.delay_timer = stream_delay;
       }
    }
 }
