@@ -19,7 +19,6 @@
 #include "loader_properties.hpp"
 #include "platform_utils.hpp"
 #include "loader_logger.hpp"
-#include "unique_asset.h"
 
 #include "loader_json.hpp"
 #include <openxr/openxr.h>
@@ -48,10 +47,6 @@
 #ifndef SYSCONFDIR
 #define SYSCONFDIR "/etc"
 #endif  // !SYSCONFDIR
-
-#if defined(XR_USE_PLATFORM_ANDROID) && defined(XR_HAS_REQUIRED_PLATFORM_LOADER_INIT_STRUCT)
-#include <android/asset_manager.h>
-#endif
 
 #include "runtime_interface.hpp"
 
@@ -697,78 +692,8 @@ XrResult RuntimeManifestFile::FindManifestFiles(const std::string &openxr_comman
 }
 
 ApiLayerManifestFile::ApiLayerManifestFile(ManifestFileType type, const std::string &filename, const std::string &layer_name,
-                                           const std::string &description, const JsonVersion &api_version,
-                                           const uint32_t &implementation_version, const std::string &library_path)
-    : ManifestFile(type, filename, library_path),
-      _api_version(api_version),
-      _layer_name(layer_name),
-      _description(description),
-      _implementation_version(implementation_version) {}
-
-#if defined(XR_USE_PLATFORM_ANDROID) && defined(XR_HAS_REQUIRED_PLATFORM_LOADER_INIT_STRUCT)
-void ApiLayerManifestFile::AddManifestFilesAndroid(const std::string &openxr_command, ManifestFileType type,
-                                                   std::vector<std::unique_ptr<ApiLayerManifestFile>> &manifest_files) {
-    if (!LoaderInitData::instance().initialized()) {
-        // This will happen for applications that do not call xrInitializeLoaderKHR
-        LoaderLogger::LogWarningMessage(
-            openxr_command,
-            "ApiLayerManifestFile::AddManifestFilesAndroid unable to add manifest files LoaderInitData not initialized.");
-        return;
-    }
-
-    AAssetManager *assetManager = (AAssetManager *)GetAndroidAssetManager();
-    std::vector<std::string> filenames;
-    {
-        std::string search_path = "";
-        switch (type) {
-            case MANIFEST_TYPE_IMPLICIT_API_LAYER:
-                search_path = "openxr/1/api_layers/implicit.d/";
-                break;
-            case MANIFEST_TYPE_EXPLICIT_API_LAYER:
-                search_path = "openxr/1/api_layers/explicit.d/";
-                break;
-            default:
-                return;
-        }
-
-        UniqueAssetDir dir{AAssetManager_openDir(assetManager, search_path.c_str())};
-        if (!dir) {
-            return;
-        }
-        const std::string json = ".json";
-        const char *fn = nullptr;
-        while ((fn = AAssetDir_getNextFileName(dir.get())) != nullptr) {
-            const std::string filename = search_path + fn;
-            if (filename.size() < json.size()) {
-                continue;
-            }
-            if (filename.compare(filename.size() - json.size(), json.size(), json) == 0) {
-                filenames.push_back(filename);
-            }
-        }
-    }
-    for (const auto &filename : filenames) {
-        UniqueAsset asset{AAssetManager_open(assetManager, filename.c_str(), AASSET_MODE_BUFFER)};
-        if (!asset) {
-            LoaderLogger::LogWarningMessage(
-                openxr_command, "ApiLayerManifestFile::AddManifestFilesAndroid unable to open asset " + filename + ", skipping");
-
-            continue;
-        }
-        size_t length = AAsset_getLength(asset.get());
-        const char *buf = reinterpret_cast<const char *>(AAsset_getBuffer(asset.get()));
-        if (!buf) {
-            LoaderLogger::LogWarningMessage(
-                openxr_command, "ApiLayerManifestFile::AddManifestFilesAndroid unable to access asset" + filename + ", skipping");
-
-            continue;
-        }
-        std::istringstream json_stream(std::string{buf, length});
-
-        CreateIfValid(type, filename, json_stream, &ApiLayerManifestFile::LocateLibraryInAssets, manifest_files);
-    }
-}
-#endif  // defined(XR_USE_PLATFORM_ANDROID) && defined(XR_HAS_REQUIRED_PLATFORM_LOADER_INIT_STRUCT)
+                                           const std::string &library_path)
+    : ManifestFile(type, filename, library_path), _layer_name(layer_name) {}
 
 void ApiLayerManifestFile::CreateIfValid(ManifestFileType type, const std::string &filename, std::istream &json_stream,
                                          LibraryLocator locate_library,
@@ -853,11 +778,10 @@ void ApiLayerManifestFile::CreateIfValid(ManifestFileType type, const std::strin
         return;
     }
 
-    uint32_t implementation_version = 0;
     {
         std::string implementation_version_str = layer_root_node["implementation_version"].asString();
         char *end_ptr;
-        implementation_version = strtoul(implementation_version_str.c_str(), &end_ptr, 10);
+        strtoul(implementation_version_str.c_str(), &end_ptr, 10);
         if (*end_ptr != '\0') {
             error_ss << "layer " << filename << " has invalid implementation version.";
             LoaderLogger::LogWarningMessage("", error_ss.str());
@@ -888,14 +812,9 @@ void ApiLayerManifestFile::CreateIfValid(ManifestFileType type, const std::strin
         }
     }
 
-    std::string description;
-    if (!layer_root_node["description"].isNull() && layer_root_node["description"].isString()) {
-        description = layer_root_node["description"].asString();
-    }
-
     // Add this layer manifest file
     std::unique_ptr<ApiLayerManifestFile> manifest{
-        new ApiLayerManifestFile(type, filename, layer_name, description, api_version, implementation_version, library_path)};
+        new ApiLayerManifestFile(type, filename, layer_name, library_path)};
     manifest_files.emplace_back(std::move(manifest));
 
     // Add any extensions to it after the fact, while handling any renamed functions
@@ -926,33 +845,6 @@ bool ApiLayerManifestFile::LocateLibraryRelativeToJson(
     }
     out_combined_path = combined_path;
     return true;
-}
-
-#if defined(XR_USE_PLATFORM_ANDROID) && defined(XR_HAS_REQUIRED_PLATFORM_LOADER_INIT_STRUCT)
-bool ApiLayerManifestFile::LocateLibraryInAssets(const std::string & /* json_filename */, const std::string &library_path,
-                                                 std::string &out_combined_path) {
-    std::string combined_path;
-    std::string file_parent = GetAndroidNativeLibraryDir();
-    if (!FileSysUtilsCombinePaths(file_parent, library_path, combined_path) || !FileSysUtilsPathExists(combined_path)) {
-        out_combined_path = combined_path;
-        return false;
-    }
-    out_combined_path = combined_path;
-    return true;
-}
-#endif  // defined(XR_USE_PLATFORM_ANDROID) && defined(XR_HAS_REQUIRED_PLATFORM_LOADER_INIT_STRUCT)
-
-void ApiLayerManifestFile::PopulateApiLayerProperties(XrApiLayerProperties &props) const {
-    props.layerVersion = _implementation_version;
-    props.specVersion = XR_MAKE_VERSION(_api_version.major, _api_version.minor, _api_version.patch);
-    strncpy(props.layerName, _layer_name.c_str(), XR_MAX_API_LAYER_NAME_SIZE - 1);
-    if (_layer_name.size() >= XR_MAX_API_LAYER_NAME_SIZE - 1) {
-        props.layerName[XR_MAX_API_LAYER_NAME_SIZE - 1] = '\0';
-    }
-    strncpy(props.description, _description.c_str(), XR_MAX_API_LAYER_DESCRIPTION_SIZE - 1);
-    if (_description.size() >= XR_MAX_API_LAYER_DESCRIPTION_SIZE - 1) {
-        props.description[XR_MAX_API_LAYER_DESCRIPTION_SIZE - 1] = '\0';
-    }
 }
 
 // Find all layer manifest files in the appropriate search paths/registries for the given type.
@@ -1006,10 +898,6 @@ XrResult ApiLayerManifestFile::FindManifestFiles(const std::string &openxr_comma
     for (std::string &cur_file : filenames) {
         ApiLayerManifestFile::CreateIfValid(type, cur_file, manifest_files);
     }
-
-#if defined(XR_USE_PLATFORM_ANDROID) && defined(XR_HAS_REQUIRED_PLATFORM_LOADER_INIT_STRUCT)
-    ApiLayerManifestFile::AddManifestFilesAndroid(openxr_command, type, manifest_files);
-#endif  // defined(XR_USE_PLATFORM_ANDROID) && defined(XR_HAS_REQUIRED_PLATFORM_LOADER_INIT_STRUCT)
 
     return XR_SUCCESS;
 }

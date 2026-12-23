@@ -178,11 +178,11 @@ jobs:
         shell: bash
         run: |
           set -eu
-          # The loader shares its runtime, active instance, recorder and
-          # messenger tables and property set between threads with no
-          # lock. Threads enumerate, create, reinitialize and log against
-          # a stand-in runtime while the main thread cycles instances and
-          # messengers; a race or a use-after-free in any of it fails.
+          # The loader shares its runtime and active instance between
+          # threads with no lock. Threads enumerate, create and
+          # reinitialize against a stand-in runtime while the main
+          # thread cycles instances and calls into the runtime; a race
+          # or a use-after-free in any of it fails.
           make clean
           make SANITIZER=thread check
           make clean

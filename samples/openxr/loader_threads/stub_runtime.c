@@ -56,6 +56,14 @@ static XRAPI_ATTR XrResult XRAPI_CALL stub_DestroyInstance(XrInstance instance)
    return XR_SUCCESS;
 }
 
+/* The runtime's own function, which the loader knows nothing of. */
+static XRAPI_ATTR XrResult XRAPI_CALL stub_Ping(XrInstance instance,
+      XrInstance *seen)
+{
+   *seen = instance;
+   return XR_SUCCESS;
+}
+
 static XRAPI_ATTR XrResult XRAPI_CALL stub_GetInstanceProcAddr(
       XrInstance instance, const char *name, PFN_xrVoidFunction *fn)
 {
@@ -68,6 +76,8 @@ static XRAPI_ATTR XrResult XRAPI_CALL stub_GetInstanceProcAddr(
       *fn = (PFN_xrVoidFunction)stub_DestroyInstance;
    else if (!strcmp(name, "xrGetInstanceProcAddr"))
       *fn = (PFN_xrVoidFunction)stub_GetInstanceProcAddr;
+   else if (!strcmp(name, "xrStubPing"))
+      *fn = (PFN_xrVoidFunction)stub_Ping;
    else
    {
       *fn = NULL;

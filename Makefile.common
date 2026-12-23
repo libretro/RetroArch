@@ -2290,8 +2290,6 @@ ifeq ($(HAVE_OPENXR), 1)
    endif
    ifneq ($(findstring Win32,$(OS)),)
       DEFINES += -DXR_OS_WINDOWS -DXR_USE_PLATFORM_WIN32
-   else ifneq ($(findstring Darwin,$(OS)),)
-      DEFINES += -DXR_OS_APPLE
    else
       DEFINES += -DXR_OS_LINUX
    endif
@@ -2306,7 +2304,6 @@ ifeq ($(HAVE_OPENXR), 1)
    # dependency.  The Android-only pieces (android_utilities,
    #) are pulled in by griffin on Android instead.
    OPENXR_SOURCES := \
-      $(DEPS_DIR)/openxr/src/common/object_info.cpp \
       $(DEPS_DIR)/openxr/src/common/filesystem_utils.cpp \
       $(DEPS_DIR)/openxr/src/loader/api_layer_interface.cpp \
       $(DEPS_DIR)/openxr/src/loader/loader_core.cpp \
@@ -2317,11 +2314,9 @@ ifeq ($(HAVE_OPENXR), 1)
       $(DEPS_DIR)/openxr/src/loader/loader_logger_recorders.cpp \
       $(DEPS_DIR)/openxr/src/loader/loader_properties.cpp \
       $(DEPS_DIR)/openxr/src/loader/manifest_file.cpp \
-      $(DEPS_DIR)/openxr/src/loader/runtime_interface.cpp \
-      $(DEPS_DIR)/openxr/src/loader/xr_generated_loader.cpp
+      $(DEPS_DIR)/openxr/src/loader/runtime_interface.cpp
 
    OBJ += $(OPENXR_SOURCES:.cpp=.o)
-   OBJ += $(DEPS_DIR)/openxr/src/xr_generated_dispatch_table_core.o
 
    # The vendored loader is C++17 and built without exceptions.
    $(addprefix $(OBJDIR)/,$(OPENXR_SOURCES:.cpp=.o)): CXXFLAGS += -std=gnu++17 -fno-exceptions

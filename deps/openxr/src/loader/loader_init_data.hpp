@@ -14,7 +14,6 @@
 
 #if defined(XR_USE_PLATFORM_ANDROID)
 #include "loader_json.hpp"
-#include <android/asset_manager_jni.h>
 #include "android_utilities.h"
 
 // Warning: For system software use only. Enabling this define in regular applications
@@ -51,10 +50,6 @@ class LoaderInitData {
      * Native library path.
      */
     std::string _android_native_library_path;
-    /*!
-     * Android asset manager.
-     */
-    AAssetManager* _android_asset_manager;
 #endif
 
     /*!
@@ -94,12 +89,6 @@ class LoaderInitData {
     LoaderInitData() = default;
 
     /*!
-     * Initialize non-platform-specific loader data.
-     */
-    // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-    XrResult initializeProperties(const XrLoaderInitInfoBaseHeaderKHR* info);
-
-    /*!
      * Initialize platform-specific loader data - called ultimately by the loader's xrInitializeLoaderKHR
      * implementation. Each platform that needs this extension will provide an implementation of this.
      */
@@ -122,5 +111,4 @@ XrResult InitializeLoaderInitData(const XrLoaderInitInfoBaseHeaderKHR* loaderIni
 #if defined(XR_USE_PLATFORM_ANDROID) && defined(XR_HAS_REQUIRED_PLATFORM_LOADER_INIT_STRUCT)
 XrResult GetPlatformRuntimeVirtualManifest(Json::Value& out_manifest);
 std::string GetAndroidNativeLibraryDir();
-void* GetAndroidAssetManager();
 #endif  // defined(XR_USE_PLATFORM_ANDROID) && defined(XR_HAS_REQUIRED_PLATFORM_LOADER_INIT_STRUCT)

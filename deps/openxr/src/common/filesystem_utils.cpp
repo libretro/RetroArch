@@ -35,10 +35,8 @@
 
 #if defined(XR_OS_WINDOWS)
 #include <direct.h>
-#define PATH_SEPARATOR ';' /* env path-list separator; no libretro-common equivalent */
 #else
 #include <unistd.h>
-#define PATH_SEPARATOR ':'
 #endif
 
 bool FileSysUtilsIsRegularFile(const std::string& path) {
@@ -48,8 +46,6 @@ bool FileSysUtilsIsRegularFile(const std::string& path) {
     return (flags & RETRO_VFS_STAT_IS_VALID) && !(flags & RETRO_VFS_STAT_IS_DIRECTORY) &&
            !(flags & RETRO_VFS_STAT_IS_CHARACTER_SPECIAL);
 }
-
-bool FileSysUtilsIsDirectory(const std::string& path) { return path_is_directory(path.c_str()); }
 
 bool FileSysUtilsPathExists(const std::string& path) { return path_is_valid(path.c_str()); }
 
@@ -135,18 +131,6 @@ bool FileSysUtilsCombinePaths(const std::string& parent, const std::string& chil
     std::string buf(PATH_MAX_LENGTH, '\0');
     fill_pathname_join_special(&buf[0], parent.c_str(), child.c_str(), buf.size());
     combined.assign(buf.c_str());
-    return true;
-}
-
-bool FileSysUtilsParsePathList(std::string& path_list, std::vector<std::string>& paths) {
-    std::string::size_type start = 0;
-    std::string::size_type location = path_list.find(PATH_SEPARATOR);
-    while (location != std::string::npos) {
-        paths.push_back(path_list.substr(start, location - start));
-        start = location + 1;
-        location = path_list.find(PATH_SEPARATOR, start);
-    }
-    paths.push_back(path_list.substr(start));
     return true;
 }
 

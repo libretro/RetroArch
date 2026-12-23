@@ -17,20 +17,6 @@
 #include "loader_logger.hpp"
 #include "loader_platform.hpp"
 #include "loader_properties.hpp"
-#include "xr_generated_dispatch_table_core.h"
-
-// One live runtime XrInstance and its dispatch table; published as a whole
-// through RuntimeInterface::_dispatch_slot.
-struct RuntimeDispatchSlot {
-    XrInstance instance;
-    XrGeneratedDispatchTableCore table;
-};
-
-/* One messenger table entry. */
-typedef struct loader_messenger_entry {
-    XrDebugUtilsMessengerEXT messenger;
-    XrInstance instance;
-} loader_messenger_entry_t;
 
 /* An unloaded runtime, waiting until no call can still hold it. */
 typedef struct loader_runtime_retired {
@@ -358,42 +344,10 @@ XrResult RuntimeInterface::GetInstanceProcAddr(XrInstance instance, const char* 
     return GetRuntime()._get_instance_proc_addr(instance, name, function);
 }
 
-const XrGeneratedDispatchTableCore* RuntimeInterface::GetDispatchTable(XrInstance instance) {
-    const RuntimeDispatchSlot* slot =
-        static_cast<const RuntimeDispatchSlot*>(retro_atomic_load_acquire_ptr(&GetRuntime()._dispatch_slot));
-    if (slot && slot->instance == instance) {
-        return &slot->table;
-    }
-    return nullptr;
-}
-
-const XrGeneratedDispatchTableCore* RuntimeInterface::GetDebugUtilsMessengerDispatchTable(XrDebugUtilsMessengerEXT messenger) {
-    size_t i;
-    XrInstance runtime_instance = XR_NULL_HANDLE;
-    const loader_snapshot_t* table = (const loader_snapshot_t*)retro_atomic_load_acquire_ptr(&GetRuntime()._messengers);
-    if (table) {
-        const loader_messenger_entry_t* entries = LOADER_SNAPSHOT_ITEMS(table, const loader_messenger_entry_t);
-        for (i = 0; i < table->count; i++) {
-            if (entries[i].messenger == messenger) {
-                runtime_instance = entries[i].instance;
-                break;
-            }
-        }
-    }
-    return GetDispatchTable(runtime_instance);
-}
-
 RuntimeInterface::RuntimeInterface(LoaderPlatformLibraryHandle runtime_library, PFN_xrGetInstanceProcAddr get_instance_proc_addr)
-    : _runtime_library(runtime_library), _get_instance_proc_addr(get_instance_proc_addr) {
-    retro_atomic_ptr_init(&_dispatch_slot, NULL);
-    retro_atomic_ptr_init(&_messengers, NULL);
-    mpsc_stack_init(&_retired_messengers);
-}
+    : _runtime_library(runtime_library), _get_instance_proc_addr(get_instance_proc_addr) {}
 
 RuntimeInterface::~RuntimeInterface() {
-    delete (RuntimeDispatchSlot*)retro_atomic_exchange_ptr(&_dispatch_slot, NULL);
-    free(retro_atomic_exchange_ptr(&_messengers, NULL));
-    loader_snapshot_free_retired(&_retired_messengers);
     LoaderPlatformLibraryClose(_runtime_library);
 }
 
@@ -434,113 +388,18 @@ void RuntimeInterface::GetInstanceExtensionProperties(std::vector<XrExtensionPro
 }
 
 XrResult RuntimeInterface::CreateInstance(const XrInstanceCreateInfo* info, XrInstance* instance) {
-    XrResult res = XR_SUCCESS;
-    bool create_succeeded = false;
     PFN_xrCreateInstance rt_xrCreateInstance;
     _get_instance_proc_addr(XR_NULL_HANDLE, "xrCreateInstance", reinterpret_cast<PFN_xrVoidFunction*>(&rt_xrCreateInstance));
-    res = rt_xrCreateInstance(info, instance);
-    if (XR_SUCCEEDED(res)) {
-        create_succeeded = true;
-        RuntimeDispatchSlot* slot = new RuntimeDispatchSlot();
-        slot->instance = *instance;
-        GeneratedXrPopulateDispatchTableCore(&slot->table, *instance, _get_instance_proc_addr);
-        // The loader enforces a single live instance, so the previous slot is
-        // always null here; swap just in case and drop any stale one.
-        RuntimeDispatchSlot* previous =
-            static_cast<RuntimeDispatchSlot*>(retro_atomic_exchange_ptr(&_dispatch_slot, slot));
-        delete previous;
-    }
-
-    // If the failure occurred during the populate, clean up the instance we had picked up from the runtime
-    if (XR_FAILED(res) && create_succeeded) {
-        PFN_xrDestroyInstance rt_xrDestroyInstance;
-        _get_instance_proc_addr(*instance, "xrDestroyInstance", reinterpret_cast<PFN_xrVoidFunction*>(&rt_xrDestroyInstance));
-        rt_xrDestroyInstance(*instance);
-        *instance = XR_NULL_HANDLE;
-    }
-
-    return res;
+    return rt_xrCreateInstance(info, instance);
 }
 
 XrResult RuntimeInterface::DestroyInstance(XrInstance instance) {
     if (XR_NULL_HANDLE != instance) {
-        // Unpublish the dispatch table for this instance first, then delete
-        // it only after the runtime's xrDestroyInstance returns; destroying
-        // an instance is externally synchronized against its other uses, so
-        // no lookup can still be handing the table out at that point.
-        RuntimeDispatchSlot* slot =
-            static_cast<RuntimeDispatchSlot*>(retro_atomic_exchange_ptr(&_dispatch_slot, NULL));
-        if (slot && slot->instance != instance) {
-            // Not ours (should never happen): put it back.
-            retro_atomic_store_release_ptr(&_dispatch_slot, slot);
-            slot = NULL;
-        }
-        // Now delete the instance
         PFN_xrDestroyInstance rt_xrDestroyInstance;
         _get_instance_proc_addr(instance, "xrDestroyInstance", reinterpret_cast<PFN_xrVoidFunction*>(&rt_xrDestroyInstance));
         rt_xrDestroyInstance(instance);
-        delete slot;
     }
     return XR_SUCCESS;
-}
-
-// The current table less messenger, plus messenger -> instance when
-// tracking, published in one compare-exchange.
-void RuntimeInterface::PublishMessenger(XrDebugUtilsMessengerEXT messenger, XrInstance instance, bool track) {
-    for (;;) {
-        size_t i;
-        size_t count = 0;
-        size_t found = 0;
-        const loader_messenger_entry_t* entries = NULL;
-        loader_messenger_entry_t* next_entries;
-        loader_snapshot_t* next;
-        loader_snapshot_t* current = (loader_snapshot_t*)retro_atomic_load_acquire_ptr(&_messengers);
-
-        if (current) {
-            count = current->count;
-            entries = LOADER_SNAPSHOT_ITEMS(current, const loader_messenger_entry_t);
-        }
-        for (i = 0; i < count; i++) {
-            if (entries[i].messenger == messenger) {
-                found++;
-            }
-        }
-        if (!track && !found) {
-            return;
-        }
-        if (!(next = loader_snapshot_new(count - found + (track ? 1 : 0), sizeof(loader_messenger_entry_t), 0))) {
-            return;
-        }
-        next_entries = LOADER_SNAPSHOT_ITEMS(next, loader_messenger_entry_t);
-        for (i = 0; i < count; i++) {
-            if (entries[i].messenger != messenger) {
-                *next_entries++ = entries[i];
-            }
-        }
-        if (track) {
-            next_entries->messenger = messenger;
-            next_entries->instance = instance;
-        }
-
-        if (retro_atomic_cas_ptr(&_messengers, current, next)) {
-            if (current) {
-                mpsc_stack_push(&_retired_messengers, &current->retire.node);
-            }
-            return;
-        }
-        free(next);
-    }
-}
-
-bool RuntimeInterface::TrackDebugMessenger(XrInstance instance, XrDebugUtilsMessengerEXT messenger) {
-    PublishMessenger(messenger, instance, true);
-    return true;
-}
-
-void RuntimeInterface::ForgetDebugMessenger(XrDebugUtilsMessengerEXT messenger) {
-    if (XR_NULL_HANDLE != messenger) {
-        PublishMessenger(messenger, XR_NULL_HANDLE, false);
-    }
 }
 
 void RuntimeInterface::SetSupportedExtensions(std::vector<std::string>& supported_extensions) {

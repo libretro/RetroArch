@@ -64,7 +64,6 @@ UI
 #ifdef HAVE_OPENXR
 /* Vendored OpenXR loader, built into this TU instead of as a separate
  * CMake artifact.  C++17. */
-#include "../deps/openxr/src/common/object_info.cpp"
 #include "../deps/openxr/src/common/filesystem_utils.cpp"
 #include "../deps/openxr/src/loader/loader_json.cpp"
 #if defined(ANDROID)
@@ -79,5 +78,4 @@ UI
 #include "../deps/openxr/src/loader/loader_properties.cpp"
 #include "../deps/openxr/src/loader/manifest_file.cpp"
 #include "../deps/openxr/src/loader/runtime_interface.cpp"
-#include "../deps/openxr/src/loader/xr_generated_loader.cpp"
 #endif

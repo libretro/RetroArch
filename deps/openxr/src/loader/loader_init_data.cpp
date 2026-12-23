@@ -14,56 +14,18 @@
 #ifdef XR_USE_PLATFORM_ANDROID
 #include <jni/rjni.h>
 #endif
-#include "loader_properties.hpp"
 
 XrResult LoaderInitData::initialize(const XrLoaderInitInfoBaseHeaderKHR* info) {
-    // We iterate the chain per struct type, so we only pick the first of each type in the chain.
-
-    XrResult result = initializeProperties(info);
-    if (result != XR_SUCCESS) {
-        return result;
-    }
-
 #if defined(XR_HAS_REQUIRED_PLATFORM_LOADER_INIT_STRUCT)
-    result = initializePlatform(info);
+    XrResult result = initializePlatform(info);
     if (result != XR_SUCCESS) {
         return result;
     }
+#else
+    (void)info;
 #endif  // defined(XR_HAS_REQUIRED_PLATFORM_LOADER_INIT_STRUCT)
 
     _initialized = true;
-    return XR_SUCCESS;
-}
-
-XrResult LoaderInitData::initializeProperties(const XrLoaderInitInfoBaseHeaderKHR* info) {
-    while (info != nullptr) {
-        if (info->type == XR_TYPE_LOADER_INIT_INFO_PROPERTIES_EXT) {
-            const auto* propertyInfo = reinterpret_cast<XrLoaderInitInfoPropertiesEXT const*>(info);
-
-            // Validate the inputs first.
-            for (uint32_t i = 0; i < propertyInfo->propertyValueCount; i++) {
-                if (propertyInfo->propertyValues[i].name == nullptr) {
-                    return XR_ERROR_VALIDATION_FAILURE;
-                }
-                if (propertyInfo->propertyValues[i].value == nullptr) {
-                    return XR_ERROR_VALIDATION_FAILURE;
-                }
-                if (propertyInfo->propertyValues[i].name[0] == '\0') {
-                    return XR_ERROR_VALIDATION_FAILURE;
-                }
-            }
-
-            // Inject provided properties into the loader property store.
-            if (!LoaderProperty::SetOverrides(propertyInfo->propertyValues, propertyInfo->propertyValueCount)) {
-                return XR_ERROR_OUT_OF_MEMORY;
-            }
-            // Take only the first such struct.
-            return XR_SUCCESS;
-        }
-        info = reinterpret_cast<const XrLoaderInitInfoBaseHeaderKHR*>(info->next);
-    }
-
-    // fine if we don't find this.
     return XR_SUCCESS;
 }
 
@@ -94,22 +56,12 @@ XrResult LoaderInitData::initializePlatform(const XrLoaderInitInfoBaseHeaderKHR*
             }
 
             jclass context_class = env->GetObjectClass(context);
-            jmethodID get_assets = env->GetMethodID(context_class, "getAssets", "()Landroid/content/res/AssetManager;");
-            jmethodID get_app_info =
+                    jmethodID get_app_info =
                 env->GetMethodID(context_class, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;");
-            if (rjni_exception_clear(env) || get_assets == nullptr || get_app_info == nullptr) {
+            if (rjni_exception_clear(env) || get_app_info == nullptr) {
                 env->DeleteLocalRef(context_class);
                 return XR_ERROR_INITIALIZATION_FAILED;
             }
-
-            // Retrieve a reference to the Android AssetManager.
-            jobject asset_manager = env->CallObjectMethod(context, get_assets);
-            if (rjni_exception_clear(env) || asset_manager == nullptr) {
-                env->DeleteLocalRef(context_class);
-                return XR_ERROR_INITIALIZATION_FAILED;
-            }
-            _android_asset_manager = AAssetManager_fromJava(env, asset_manager);
-            env->DeleteLocalRef(asset_manager);
 
             // Retrieve the path to the native libraries.
             jobject app_info = env->CallObjectMethod(context, get_app_info);
@@ -163,6 +115,4 @@ XrResult InitializeLoaderInitData(const XrLoaderInitInfoBaseHeaderKHR* loaderIni
 
 #if defined(XR_USE_PLATFORM_ANDROID) && defined(XR_HAS_REQUIRED_PLATFORM_LOADER_INIT_STRUCT)
 std::string GetAndroidNativeLibraryDir() { return LoaderInitData::instance()._android_native_library_path; }
-
-void* GetAndroidAssetManager() { return LoaderInitData::instance()._android_asset_manager; }
 #endif  // defined(XR_USE_PLATFORM_ANDROID) && defined(XR_HAS_REQUIRED_PLATFORM_LOADER_INIT_STRUCT)

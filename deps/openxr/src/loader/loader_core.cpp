@@ -14,12 +14,9 @@
 #include "api_layer_interface.hpp"
 #include "loader_init_data.hpp"
 #include "loader_instance.hpp"
-#include "loader_logger_recorders.hpp"
 #include "loader_logger.hpp"
 #include "loader_platform.hpp"
 #include "runtime_interface.hpp"
-#include "xr_generated_dispatch_table_core.h"
-#include "xr_generated_loader.hpp"
 
 #include <openxr/openxr.h>
 
@@ -31,24 +28,11 @@
 #include <vector>
 
 
-// Prototypes for the debug utils calls used internally.
-static XRAPI_ATTR XrResult XRAPI_CALL LoaderTrampolineCreateDebugUtilsMessengerEXT(
-    XrInstance instance, const XrDebugUtilsMessengerCreateInfoEXT *createInfo, XrDebugUtilsMessengerEXT *messenger);
-static XRAPI_ATTR XrResult XRAPI_CALL LoaderTrampolineDestroyDebugUtilsMessengerEXT(XrDebugUtilsMessengerEXT messenger);
-
 // Terminal functions needed by xrCreateInstance.
 static XRAPI_ATTR XrResult XRAPI_CALL LoaderXrTermGetInstanceProcAddr(XrInstance, const char *, PFN_xrVoidFunction *);
 static XRAPI_ATTR XrResult XRAPI_CALL LoaderXrTermCreateInstance(const XrInstanceCreateInfo *, XrInstance *);
 static XRAPI_ATTR XrResult XRAPI_CALL LoaderXrTermCreateApiLayerInstance(const XrInstanceCreateInfo *,
                                                                          const struct XrApiLayerCreateInfo *, XrInstance *);
-static XRAPI_ATTR XrResult XRAPI_CALL LoaderXrTermSetDebugUtilsObjectNameEXT(XrInstance, const XrDebugUtilsObjectNameInfoEXT *);
-static XRAPI_ATTR XrResult XRAPI_CALL LoaderXrTermCreateDebugUtilsMessengerEXT(XrInstance,
-                                                                               const XrDebugUtilsMessengerCreateInfoEXT *,
-                                                                               XrDebugUtilsMessengerEXT *);
-static XRAPI_ATTR XrResult XRAPI_CALL LoaderXrTermDestroyDebugUtilsMessengerEXT(XrDebugUtilsMessengerEXT);
-static XRAPI_ATTR XrResult XRAPI_CALL LoaderXrTermSubmitDebugUtilsMessageEXT(
-    XrInstance instance, XrDebugUtilsMessageSeverityFlagsEXT messageSeverity, XrDebugUtilsMessageTypeFlagsEXT messageTypes,
-    const XrDebugUtilsMessengerCallbackDataEXT *callbackData);
 static XRAPI_ATTR XrResult XRAPI_CALL LoaderXrGetInstanceProcAddr(XrInstance instance, const char *name,
                                                                   PFN_xrVoidFunction *function);
 
@@ -73,24 +57,9 @@ static XRAPI_ATTR XrResult XRAPI_CALL LoaderXrInitializeLoaderKHR(const XrLoader
     return InitializeLoaderInitData(loaderInitInfo);
 }
 
-static XRAPI_ATTR XrResult XRAPI_CALL LoaderXrEnumerateApiLayerProperties(uint32_t propertyCapacityInput,
-                                                                          uint32_t *propertyCountOutput,
-                                                                          XrApiLayerProperties *properties) {
-    LoaderLogger::LogVerboseMessage("xrEnumerateApiLayerProperties", "Entering loader trampoline");
-
-    XrResult result = ApiLayerInterface::GetApiLayerProperties("xrEnumerateApiLayerProperties", propertyCapacityInput,
-                                                               propertyCountOutput, properties);
-    if (XR_FAILED(result)) {
-        LoaderLogger::LogErrorMessage("xrEnumerateApiLayerProperties", "Failed ApiLayerInterface::GetApiLayerProperties");
-    }
-
-    return result;
-}
-
 static XRAPI_ATTR XrResult XRAPI_CALL
 LoaderXrEnumerateInstanceExtensionProperties(const char *layerName, uint32_t propertyCapacityInput, uint32_t *propertyCountOutput,
                                              XrExtensionProperties *properties) {
-    bool just_layer_properties = false;
     LoaderLogger::LogVerboseMessage("xrEnumerateInstanceExtensionProperties", "Entering loader trampoline");
 
     // "Independent of elementCapacityInput or elements parameters, elementCountOutput must be a valid pointer,
@@ -99,9 +68,9 @@ LoaderXrEnumerateInstanceExtensionProperties(const char *layerName, uint32_t pro
         return XR_ERROR_VALIDATION_FAILURE;
     }
 
+    // The extensions of one named layer are not offered.
     if (nullptr != layerName && 0 != strlen(layerName)) {
-        // Application is only interested in layer's properties, not all of them.
-        just_layer_properties = true;
+        return XR_ERROR_API_LAYER_NOT_PRESENT;
     }
 
     std::vector<XrExtensionProperties> extension_properties = {};
@@ -111,10 +80,9 @@ LoaderXrEnumerateInstanceExtensionProperties(const char *layerName, uint32_t pro
         RuntimeInterface *runtime = nullptr;
 
         // Get the layer extension properties
-        result = ApiLayerInterface::GetInstanceExtensionProperties("xrEnumerateInstanceExtensionProperties", layerName,
-                                                                   extension_properties);
-        if (XR_SUCCEEDED(result) && !just_layer_properties) {
-            // If not specific to a layer, get the runtime extension properties. The use is counted, so a
+        result = ApiLayerInterface::GetInstanceExtensionProperties("xrEnumerateInstanceExtensionProperties", extension_properties);
+        if (XR_SUCCEEDED(result)) {
+            // Get the runtime extension properties. The use is counted, so a
             // runtime unloaded meanwhile stays alive until this call is done with it.
             RuntimeInterface::BeginUse();
             result = RuntimeInterface::LoadRuntime("xrEnumerateInstanceExtensionProperties", &runtime);
@@ -131,28 +99,6 @@ LoaderXrEnumerateInstanceExtensionProperties(const char *layerName, uint32_t pro
     if (XR_FAILED(result)) {
         LoaderLogger::LogErrorMessage("xrEnumerateInstanceExtensionProperties", "Failed querying extension properties");
         return result;
-    }
-
-    // If this is not in reference to a specific layer, then add the loader-specific extension properties as well.
-    // These are extensions that the loader directly supports.
-    if (!just_layer_properties) {
-        for (const XrExtensionProperties &loader_prop : LoaderInstance::LoaderSpecificExtensions()) {
-            bool found_prop = false;
-            for (XrExtensionProperties &existing_prop : extension_properties) {
-                if (0 == strcmp(existing_prop.extensionName, loader_prop.extensionName)) {
-                    found_prop = true;
-                    // Use the loader version if it is newer
-                    if (existing_prop.extensionVersion < loader_prop.extensionVersion) {
-                        existing_prop.extensionVersion = loader_prop.extensionVersion;
-                    }
-                    break;
-                }
-            }
-            // Only add extensions not supported by the loader
-            if (!found_prop) {
-                extension_properties.push_back(loader_prop);
-            }
-        }
     }
 
     auto num_extension_properties = static_cast<uint32_t>(extension_properties.size());
@@ -260,27 +206,6 @@ static XRAPI_ATTR XrResult XRAPI_CALL LoaderXrCreateInstance(const XrInstanceCre
         }
     }
 
-    if (XR_SUCCEEDED(result)) {
-        // Create a debug utils messenger if the create structure is in the "next" chain
-        const auto *next_header = reinterpret_cast<const XrBaseInStructure *>(info->next);
-        const XrDebugUtilsMessengerCreateInfoEXT *dbg_utils_create_info = nullptr;
-        while (next_header != nullptr) {
-            if (next_header->type == XR_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT) {
-                LoaderLogger::LogInfoMessage("xrCreateInstance", "Found XrDebugUtilsMessengerCreateInfoEXT in \'next\' chain.");
-                dbg_utils_create_info = reinterpret_cast<const XrDebugUtilsMessengerCreateInfoEXT *>(next_header);
-                XrDebugUtilsMessengerEXT messenger;
-                result = LoaderTrampolineCreateDebugUtilsMessengerEXT(loader_instance->GetInstanceHandle(), dbg_utils_create_info,
-                                                                      &messenger);
-                if (XR_FAILED(result)) {
-                    return XR_ERROR_VALIDATION_FAILURE;
-                }
-                loader_instance->SetDefaultDebugUtilsMessenger(messenger);
-                break;
-            }
-            next_header = reinterpret_cast<const XrBaseInStructure *>(next_header->next);
-        }
-    }
-
     if (XR_FAILED(result)) {
         // Ensure the global loader instance and runtime are destroyed if something went wrong.
         ActiveLoaderInstance::Remove();
@@ -309,16 +234,10 @@ static XRAPI_ATTR XrResult XRAPI_CALL LoaderXrDestroyInstance(XrInstance instanc
         return result;
     }
 
-    const std::unique_ptr<XrGeneratedDispatchTableCore> &dispatch_table = loader_instance->DispatchTable();
-
-    // If we allocated a default debug utils messenger, free it
-    XrDebugUtilsMessengerEXT messenger = loader_instance->DefaultDebugUtilsMessenger();
-    if (messenger != XR_NULL_HANDLE) {
-        LoaderTrampolineDestroyDebugUtilsMessengerEXT(messenger);
-    }
-
-    // Now destroy the instance
-    if (XR_FAILED(dispatch_table->DestroyInstance(instance))) {
+    // Now destroy the instance, through the top of the chain
+    PFN_xrVoidFunction destroy_instance = nullptr;
+    if (XR_FAILED(loader_instance->GetInstanceProcAddr("xrDestroyInstance", &destroy_instance)) || nullptr == destroy_instance ||
+        XR_FAILED(reinterpret_cast<PFN_xrDestroyInstance>(destroy_instance)(instance))) {
         LoaderLogger::LogErrorMessage("xrDestroyInstance", "Unknown error occurred calling down chain");
     }
 
@@ -408,7 +327,6 @@ static XRAPI_ATTR XrResult XRAPI_CALL LoaderXrTermCreateApiLayerInstance(const X
 
 static XRAPI_ATTR XrResult XRAPI_CALL LoaderXrTermDestroyInstance(XrInstance instance) {
     LoaderLogger::LogVerboseMessage("xrDestroyInstance", "Entering loader terminator");
-    LoaderLogger::GetInstance().RemoveLogRecordersForXrInstance(instance);
     XrResult result = RuntimeInterface::GetRuntime().DestroyInstance(instance);
     LoaderLogger::LogVerboseMessage("xrDestroyInstance", "Completed loader terminator");
     return result;
@@ -429,14 +347,6 @@ static XRAPI_ATTR XrResult XRAPI_CALL LoaderXrTermGetInstanceProcAddr(XrInstance
         *function = reinterpret_cast<PFN_xrVoidFunction>(LoaderXrTermCreateInstance);
     } else if (0 == strcmp(name, "xrDestroyInstance")) {
         *function = reinterpret_cast<PFN_xrVoidFunction>(LoaderXrTermDestroyInstance);
-    } else if (0 == strcmp(name, "xrSetDebugUtilsObjectNameEXT")) {
-        *function = reinterpret_cast<PFN_xrVoidFunction>(LoaderXrTermSetDebugUtilsObjectNameEXT);
-    } else if (0 == strcmp(name, "xrCreateDebugUtilsMessengerEXT")) {
-        *function = reinterpret_cast<PFN_xrVoidFunction>(LoaderXrTermCreateDebugUtilsMessengerEXT);
-    } else if (0 == strcmp(name, "xrDestroyDebugUtilsMessengerEXT")) {
-        *function = reinterpret_cast<PFN_xrVoidFunction>(LoaderXrTermDestroyDebugUtilsMessengerEXT);
-    } else if (0 == strcmp(name, "xrSubmitDebugUtilsMessageEXT")) {
-        *function = reinterpret_cast<PFN_xrVoidFunction>(LoaderXrTermSubmitDebugUtilsMessageEXT);
     } else if (0 == strcmp(name, "xrCreateApiLayerInstance")) {
         // Special layer version of xrCreateInstance terminator.  If we get called this by a layer,
         // we simply re-direct the information back into the standard xrCreateInstance terminator.
@@ -448,228 +358,6 @@ static XRAPI_ATTR XrResult XRAPI_CALL LoaderXrTermGetInstanceProcAddr(XrInstance
     }
 
     return RuntimeInterface::GetInstanceProcAddr(instance, name, function);
-}
-
-// ---- Extension manual loader trampoline functions
-
-static XRAPI_ATTR XrResult XRAPI_CALL
-LoaderTrampolineCreateDebugUtilsMessengerEXT(XrInstance instance, const XrDebugUtilsMessengerCreateInfoEXT *createInfo,
-                                             XrDebugUtilsMessengerEXT *messenger) {
-    LoaderLogger::LogVerboseMessage("xrCreateDebugUtilsMessengerEXT", "Entering loader trampoline");
-
-    if (instance == XR_NULL_HANDLE) {
-        LoaderLogger::LogErrorMessage("xrCreateDebugUtilsMessengerEXT", "Instance handle is XR_NULL_HANDLE.");
-        return XR_ERROR_HANDLE_INVALID;
-    }
-
-    LoaderInstance *loader_instance;
-    XrResult result = ActiveLoaderInstance::Get(&loader_instance, "xrCreateDebugUtilsMessengerEXT");
-    if (XR_FAILED(result)) {
-        return result;
-    }
-
-    result = loader_instance->DispatchTable()->CreateDebugUtilsMessengerEXT(instance, createInfo, messenger);
-    LoaderLogger::LogVerboseMessage("xrCreateDebugUtilsMessengerEXT", "Completed loader trampoline");
-    return result;
-}
-
-    static XRAPI_ATTR XrResult XRAPI_CALL
-    LoaderTrampolineDestroyDebugUtilsMessengerEXT(XrDebugUtilsMessengerEXT messenger) {
-    // TODO: get instance from messenger in loader
-    // Also, is the loader really doing all this every call?
-    LoaderLogger::LogVerboseMessage("xrDestroyDebugUtilsMessengerEXT", "Entering loader trampoline");
-
-    if (messenger == XR_NULL_HANDLE) {
-        LoaderLogger::LogErrorMessage("xrDestroyDebugUtilsMessengerEXT", "Messenger handle is XR_NULL_HANDLE.");
-        return XR_ERROR_HANDLE_INVALID;
-    }
-
-    LoaderInstance *loader_instance;
-    XrResult result = ActiveLoaderInstance::Get(&loader_instance, "xrDestroyDebugUtilsMessengerEXT");
-    if (XR_FAILED(result)) {
-        return result;
-    }
-
-    result = loader_instance->DispatchTable()->DestroyDebugUtilsMessengerEXT(messenger);
-    LoaderLogger::LogVerboseMessage("xrDestroyDebugUtilsMessengerEXT", "Completed loader trampoline");
-    return result;
-}
-
-static XRAPI_ATTR XrResult XRAPI_CALL
-LoaderTrampolineSessionBeginDebugUtilsLabelRegionEXT(XrSession session, const XrDebugUtilsLabelEXT *labelInfo) {
-    if (session == XR_NULL_HANDLE) {
-        LoaderLogger::LogErrorMessage("xrSessionBeginDebugUtilsLabelRegionEXT", "Session handle is XR_NULL_HANDLE.");
-        return XR_ERROR_HANDLE_INVALID;
-    }
-
-    if (nullptr == labelInfo) {
-        LoaderLogger::LogValidationErrorMessage("VUID-xrSessionBeginDebugUtilsLabelRegionEXT-labelInfo-parameter",
-                                                "xrSessionBeginDebugUtilsLabelRegionEXT", "labelInfo must be non-NULL",
-                                                {XrSdkLogObjectInfo{session, XR_OBJECT_TYPE_SESSION}});
-        return XR_ERROR_VALIDATION_FAILURE;
-    }
-
-    LoaderInstance *loader_instance;
-    XrResult result = ActiveLoaderInstance::Get(&loader_instance, "xrSessionBeginDebugUtilsLabelRegionEXT");
-    if (XR_FAILED(result)) {
-        return result;
-    }
-    LoaderLogger::GetInstance().BeginLabelRegion(session, labelInfo);
-    const std::unique_ptr<XrGeneratedDispatchTableCore> &dispatch_table = loader_instance->DispatchTable();
-    if (nullptr != dispatch_table->SessionBeginDebugUtilsLabelRegionEXT) {
-        return dispatch_table->SessionBeginDebugUtilsLabelRegionEXT(session, labelInfo);
-    }
-    return XR_SUCCESS;
-}
-
-static XRAPI_ATTR XrResult XRAPI_CALL LoaderTrampolineSessionEndDebugUtilsLabelRegionEXT(XrSession session) {
-    if (session == XR_NULL_HANDLE) {
-        LoaderLogger::LogErrorMessage("xrSessionEndDebugUtilsLabelRegionEXT", "Session handle is XR_NULL_HANDLE.");
-        return XR_ERROR_HANDLE_INVALID;
-    }
-
-    LoaderInstance *loader_instance;
-    XrResult result = ActiveLoaderInstance::Get(&loader_instance, "xrSessionEndDebugUtilsLabelRegionEXT");
-    if (XR_FAILED(result)) {
-        return result;
-    }
-
-    LoaderLogger::GetInstance().EndLabelRegion(session);
-    const std::unique_ptr<XrGeneratedDispatchTableCore> &dispatch_table = loader_instance->DispatchTable();
-    if (nullptr != dispatch_table->SessionEndDebugUtilsLabelRegionEXT) {
-        return dispatch_table->SessionEndDebugUtilsLabelRegionEXT(session);
-    }
-    return XR_SUCCESS;
-}
-
-static XRAPI_ATTR XrResult XRAPI_CALL
-LoaderTrampolineSessionInsertDebugUtilsLabelEXT(XrSession session, const XrDebugUtilsLabelEXT *labelInfo) {
-    if (session == XR_NULL_HANDLE) {
-        LoaderLogger::LogErrorMessage("xrSessionInsertDebugUtilsLabelEXT", "Session handle is XR_NULL_HANDLE.");
-        return XR_ERROR_HANDLE_INVALID;
-    }
-
-    LoaderInstance *loader_instance;
-    XrResult result = ActiveLoaderInstance::Get(&loader_instance, "xrSessionInsertDebugUtilsLabelEXT");
-    if (XR_FAILED(result)) {
-        return result;
-    }
-
-    if (nullptr == labelInfo) {
-        LoaderLogger::LogValidationErrorMessage("VUID-xrSessionInsertDebugUtilsLabelEXT-labelInfo-parameter",
-                                                "xrSessionInsertDebugUtilsLabelEXT", "labelInfo must be non-NULL",
-                                                {XrSdkLogObjectInfo{session, XR_OBJECT_TYPE_SESSION}});
-        return XR_ERROR_VALIDATION_FAILURE;
-    }
-
-    LoaderLogger::GetInstance().InsertLabel(session, labelInfo);
-
-    const std::unique_ptr<XrGeneratedDispatchTableCore> &dispatch_table = loader_instance->DispatchTable();
-    if (nullptr != dispatch_table->SessionInsertDebugUtilsLabelEXT) {
-        return dispatch_table->SessionInsertDebugUtilsLabelEXT(session, labelInfo);
-    }
-
-    return XR_SUCCESS;
-}
-
-// No-op trampoline needed for xrGetInstanceProcAddr. Work done in terminator.
-static XRAPI_ATTR XrResult XRAPI_CALL
-LoaderTrampolineSetDebugUtilsObjectNameEXT(XrInstance instance, const XrDebugUtilsObjectNameInfoEXT *nameInfo) {
-    LoaderInstance *loader_instance;
-    XrResult result = ActiveLoaderInstance::Get(&loader_instance, "xrSetDebugUtilsObjectNameEXT");
-    if (XR_SUCCEEDED(result)) {
-        result = loader_instance->DispatchTable()->SetDebugUtilsObjectNameEXT(instance, nameInfo);
-    }
-    return result;
-}
-
-// No-op trampoline needed for xrGetInstanceProcAddr. Work done in terminator.
-static XRAPI_ATTR XrResult XRAPI_CALL LoaderTrampolineSubmitDebugUtilsMessageEXT(
-    XrInstance instance, XrDebugUtilsMessageSeverityFlagsEXT messageSeverity, XrDebugUtilsMessageTypeFlagsEXT messageTypes,
-    const XrDebugUtilsMessengerCallbackDataEXT *callbackData) {
-    LoaderInstance *loader_instance;
-    XrResult result = ActiveLoaderInstance::Get(&loader_instance, "xrSubmitDebugUtilsMessageEXT");
-    if (XR_SUCCEEDED(result)) {
-        result =
-            loader_instance->DispatchTable()->SubmitDebugUtilsMessageEXT(instance, messageSeverity, messageTypes, callbackData);
-    }
-    return result;
-}
-
-// ---- Extension manual loader terminator functions
-
-XRAPI_ATTR XrResult XRAPI_CALL LoaderXrTermCreateDebugUtilsMessengerEXT(XrInstance instance,
-                                                                        const XrDebugUtilsMessengerCreateInfoEXT *createInfo,
-                                                                        XrDebugUtilsMessengerEXT *messenger) {
-    LoaderLogger::LogVerboseMessage("xrCreateDebugUtilsMessengerEXT", "Entering loader terminator");
-    if (nullptr == messenger) {
-        LoaderLogger::LogValidationErrorMessage("VUID-xrCreateDebugUtilsMessengerEXT-messenger-parameter",
-                                                "xrCreateDebugUtilsMessengerEXT", "invalid messenger pointer");
-        return XR_ERROR_VALIDATION_FAILURE;
-    }
-    const XrGeneratedDispatchTableCore *dispatch_table = RuntimeInterface::GetDispatchTable(instance);
-    XrResult result = XR_SUCCESS;
-    // This extension is supported entirely by the loader which means the runtime may or may not support it.
-    if (nullptr != dispatch_table->CreateDebugUtilsMessengerEXT) {
-        result = dispatch_table->CreateDebugUtilsMessengerEXT(instance, createInfo, messenger);
-    } else {
-        // Just allocate a character so we have a unique value
-        char *temp_mess_ptr = new char;
-        *messenger = reinterpret_cast<XrDebugUtilsMessengerEXT>(temp_mess_ptr);
-    }
-    if (XR_SUCCEEDED(result)) {
-        LoaderLogger::GetInstance().AddLogRecorderForXrInstance(instance, MakeDebugUtilsLoaderLogRecorder(createInfo, *messenger));
-        RuntimeInterface::GetRuntime().TrackDebugMessenger(instance, *messenger);
-    }
-    LoaderLogger::LogVerboseMessage("xrCreateDebugUtilsMessengerEXT", "Completed loader terminator");
-    return result;
-}
-
-XRAPI_ATTR XrResult XRAPI_CALL LoaderXrTermDestroyDebugUtilsMessengerEXT(XrDebugUtilsMessengerEXT messenger) {
-    LoaderLogger::LogVerboseMessage("xrDestroyDebugUtilsMessengerEXT", "Entering loader terminator");
-    const XrGeneratedDispatchTableCore *dispatch_table = RuntimeInterface::GetDebugUtilsMessengerDispatchTable(messenger);
-    XrResult result = XR_SUCCESS;
-    LoaderLogger::GetInstance().RemoveLogRecorder(XR_HANDLE_TO_U64(messenger));
-    RuntimeInterface::GetRuntime().ForgetDebugMessenger(messenger);
-    // This extension is supported entirely by the loader which means the runtime may or may not support it.
-    if (nullptr != dispatch_table->DestroyDebugUtilsMessengerEXT) {
-        result = dispatch_table->DestroyDebugUtilsMessengerEXT(messenger);
-    } else {
-        // Delete the character we would've created
-        delete (reinterpret_cast<char *>(XR_HANDLE_TO_U64(messenger)));
-    }
-    LoaderLogger::LogVerboseMessage("xrDestroyDebugUtilsMessengerEXT", "Completed loader terminator");
-    return result;
-}
-
-XRAPI_ATTR XrResult XRAPI_CALL LoaderXrTermSubmitDebugUtilsMessageEXT(
-    XrInstance instance, XrDebugUtilsMessageSeverityFlagsEXT messageSeverity, XrDebugUtilsMessageTypeFlagsEXT messageTypes,
-    const XrDebugUtilsMessengerCallbackDataEXT *callbackData) {
-    LoaderLogger::LogVerboseMessage("xrSubmitDebugUtilsMessageEXT", "Entering loader terminator");
-    const XrGeneratedDispatchTableCore *dispatch_table = RuntimeInterface::GetDispatchTable(instance);
-    XrResult result = XR_SUCCESS;
-    if (nullptr != dispatch_table->SubmitDebugUtilsMessageEXT) {
-        result = dispatch_table->SubmitDebugUtilsMessageEXT(instance, messageSeverity, messageTypes, callbackData);
-    } else {
-        // Only log the message from the loader if the runtime doesn't support this extension.  If we did,
-        // then the user would receive multiple instances of the same message.
-        LoaderLogger::GetInstance().LogDebugUtilsMessage(messageSeverity, messageTypes, callbackData);
-    }
-    LoaderLogger::LogVerboseMessage("xrSubmitDebugUtilsMessageEXT", "Completed loader terminator");
-    return result;
-}
-
-XRAPI_ATTR XrResult XRAPI_CALL
-LoaderXrTermSetDebugUtilsObjectNameEXT(XrInstance instance, const XrDebugUtilsObjectNameInfoEXT *nameInfo) {
-    LoaderLogger::LogVerboseMessage("xrSetDebugUtilsObjectNameEXT", "Entering loader terminator");
-    const XrGeneratedDispatchTableCore *dispatch_table = RuntimeInterface::GetDispatchTable(instance);
-    XrResult result = XR_SUCCESS;
-    if (nullptr != dispatch_table->SetDebugUtilsObjectNameEXT) {
-        result = dispatch_table->SetDebugUtilsObjectNameEXT(instance, nameInfo);
-    }
-    LoaderLogger::GetInstance().AddObjectName(nameInfo->objectHandle, nameInfo->objectType, nameInfo->objectName);
-    LoaderLogger::LogVerboseMessage("xrSetDebugUtilsObjectNameEXT", "Completed loader terminator");
-    return result;
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL LoaderXrGetInstanceProcAddr(XrInstance instance, const char *name,
@@ -708,10 +396,6 @@ XRAPI_ATTR XrResult XRAPI_CALL LoaderXrGetInstanceProcAddr(XrInstance instance, 
         return XR_SUCCESS;
     }
 
-    if (strcmp(name, "xrEnumerateApiLayerProperties") == 0) {
-        *function = reinterpret_cast<PFN_xrVoidFunction>(LoaderXrEnumerateApiLayerProperties);
-        return XR_SUCCESS;
-    }
     if (strcmp(name, "xrEnumerateInstanceExtensionProperties") == 0) {
         *function = reinterpret_cast<PFN_xrVoidFunction>(LoaderXrEnumerateInstanceExtensionProperties);
         return XR_SUCCESS;
@@ -745,38 +429,6 @@ XRAPI_ATTR XrResult XRAPI_CALL LoaderXrGetInstanceProcAddr(XrInstance instance, 
         return XR_SUCCESS;
     }
 
-    // XR_EXT_debug_utils is built into the loader and handled partly through the xrGetInstanceProcAddress terminator,
-    // but the check to see if the extension is enabled must be done here where ActiveLoaderInstance is safe to use.
-    {
-        PFN_xrVoidFunction debug_utils_function = nullptr;
-        if (strcmp(name, "xrCreateDebugUtilsMessengerEXT") == 0) {
-            debug_utils_function = reinterpret_cast<PFN_xrVoidFunction>(LoaderTrampolineCreateDebugUtilsMessengerEXT);
-        } else if (strcmp(name, "xrDestroyDebugUtilsMessengerEXT") == 0) {
-            debug_utils_function = reinterpret_cast<PFN_xrVoidFunction>(LoaderTrampolineDestroyDebugUtilsMessengerEXT);
-        } else if (strcmp(name, "xrSessionBeginDebugUtilsLabelRegionEXT") == 0) {
-            debug_utils_function = reinterpret_cast<PFN_xrVoidFunction>(LoaderTrampolineSessionBeginDebugUtilsLabelRegionEXT);
-        } else if (strcmp(name, "xrSessionEndDebugUtilsLabelRegionEXT") == 0) {
-            debug_utils_function = reinterpret_cast<PFN_xrVoidFunction>(LoaderTrampolineSessionEndDebugUtilsLabelRegionEXT);
-        } else if (strcmp(name, "xrSessionInsertDebugUtilsLabelEXT") == 0) {
-            debug_utils_function = reinterpret_cast<PFN_xrVoidFunction>(LoaderTrampolineSessionInsertDebugUtilsLabelEXT);
-        } else if (strcmp(name, "xrSetDebugUtilsObjectNameEXT") == 0) {
-            debug_utils_function = reinterpret_cast<PFN_xrVoidFunction>(LoaderTrampolineSetDebugUtilsObjectNameEXT);
-        } else if (strcmp(name, "xrSubmitDebugUtilsMessageEXT") == 0) {
-            debug_utils_function = reinterpret_cast<PFN_xrVoidFunction>(LoaderTrampolineSubmitDebugUtilsMessageEXT);
-        }
-
-        if (debug_utils_function != nullptr) {
-            if (loader_instance->ExtensionIsEnabled("XR_EXT_debug_utils")) {
-                *function = debug_utils_function;
-
-                return XR_SUCCESS;
-            }
-
-            // The function matches one of the XR_EXT_debug_utils functions but the extension is not enabled.
-            return XR_ERROR_FUNCTION_UNSUPPORTED;
-        }
-    }
-
     // If the function is not supported by the loader, call down to the next layer.
     return loader_instance->GetInstanceProcAddr(name, function);
 }
@@ -786,12 +438,6 @@ XRAPI_ATTR XrResult XRAPI_CALL LoaderXrGetInstanceProcAddr(XrInstance instance, 
 // The application might override these by exporting the same symbols and so we can't use these
 // symbols anywhere in the loader code, and instead the internal non exported functions that these
 // stubs call should be used internally.
-LOADER_EXPORT XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateApiLayerProperties(uint32_t propertyCapacityInput,
-                                                                           uint32_t *propertyCountOutput,
-                                                                           XrApiLayerProperties *properties) {
-    return LoaderXrEnumerateApiLayerProperties(propertyCapacityInput, propertyCountOutput, properties);
-}
-
 LOADER_EXPORT XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateInstanceExtensionProperties(const char *layerName,
                                                                                     uint32_t propertyCapacityInput,
                                                                                     uint32_t *propertyCountOutput,

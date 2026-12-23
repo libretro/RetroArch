@@ -26,7 +26,6 @@ INCLUDES := -I$(LRC)/include -I$(XR)/include -I$(XR)/src -I$(XR)/src/common -I$(
 DEFINES  := -DHAVE_THREADS $(XR_OS)
 
 LOADER_SOURCES := \
-   $(XR)/src/common/object_info.cpp \
    $(XR)/src/common/filesystem_utils.cpp \
    $(XR)/src/loader/api_layer_interface.cpp \
    $(XR)/src/loader/loader_core.cpp \
@@ -37,13 +36,12 @@ LOADER_SOURCES := \
    $(XR)/src/loader/loader_logger_recorders.cpp \
    $(XR)/src/loader/loader_properties.cpp \
    $(XR)/src/loader/manifest_file.cpp \
-   $(XR)/src/loader/runtime_interface.cpp \
-   $(XR)/src/loader/xr_generated_loader.cpp
+   $(XR)/src/loader/runtime_interface.cpp
 
 C_SOURCES := \
    loader_threads_test.c \
-   $(XR)/src/xr_generated_dispatch_table_core.c \
    $(LRC)/rthreads/rthreads.c \
+   $(LRC)/rthreads/retro_eventcount.c \
    $(LRC)/formats/json/rjson.c \
    $(LRC)/file/file_path.c \
    $(LRC)/file/file_path_io.c \

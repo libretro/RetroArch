@@ -25,6 +25,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -53,136 +54,39 @@ static void AddEnvironmentApiLayers(std::vector<std::string>& enabled_layers) {
     }
 }
 
-XrResult ApiLayerInterface::GetApiLayerProperties(const std::string& openxr_command, uint32_t incoming_count,
-                                                  uint32_t* outgoing_count, XrApiLayerProperties* api_layer_properties) {
-    std::vector<std::unique_ptr<ApiLayerManifestFile>> manifest_files;
-    uint32_t manifest_count = 0;
-    // Validate props struct before proceeding
-    if (0 < incoming_count && nullptr != api_layer_properties) {
-        for (uint32_t i = 0; i < incoming_count; i++) {
-            if (XR_TYPE_API_LAYER_PROPERTIES != api_layer_properties[i].type) {
-                LoaderLogger::LogErrorMessage(openxr_command,
-                                              "VUID-XrApiLayerProperties-type-type: unknown type in api_layer_properties");
-                return XR_ERROR_VALIDATION_FAILURE;
-            }
-        }
-    }
-
-    // "Independent of elementCapacityInput or elements parameters, elementCountOutput must be a valid pointer,
-    // and the function sets elementCountOutput." - 2.11
-    if (nullptr == outgoing_count) {
-        LoaderLogger::LogErrorMessage(openxr_command,
-                                      "VUID-xrEnumerateApiLayerProperties-propertyCountOutput-parameter: null propertyCountOutput");
-        return XR_ERROR_VALIDATION_FAILURE;
-    }
-
-    // Find any implicit layers which we may need to report information for.
-    XrResult result = ApiLayerManifestFile::FindManifestFiles(openxr_command, MANIFEST_TYPE_IMPLICIT_API_LAYER, manifest_files);
-    if (XR_SUCCEEDED(result)) {
-        // Find any explicit layers which we may need to report information for.
-        result = ApiLayerManifestFile::FindManifestFiles(openxr_command, MANIFEST_TYPE_EXPLICIT_API_LAYER, manifest_files);
-    }
-    if (XR_FAILED(result)) {
-        LoaderLogger::LogErrorMessage(openxr_command,
-                                      "ApiLayerInterface::GetApiLayerProperties - failed searching for API layer manifest files");
-        return result;
-    }
-
-    // check for potential overflow before static_cast<uint32_t>
-    if (manifest_files.size() >= UINT32_MAX) {
-        LoaderLogger::LogErrorMessage(openxr_command, "ApiLayerInterface::GetApiLayerProperties - too many API layers found");
-        return XR_ERROR_RUNTIME_FAILURE;
-    }
-
-    manifest_count = static_cast<uint32_t>(manifest_files.size());
-
-    *outgoing_count = manifest_count;
-    if (0 == incoming_count) {
-        // capacity check only
-        return XR_SUCCESS;
-    }
-    if (nullptr == api_layer_properties) {
-        // incoming_count is not 0 BUT the api_layer_properties is NULL
-        LoaderLogger::LogErrorMessage(openxr_command,
-                                      "VUID-xrEnumerateApiLayerProperties-properties-parameter: non-zero capacity but null array");
-        return XR_ERROR_VALIDATION_FAILURE;
-    }
-    if (incoming_count < manifest_count) {
-        LoaderLogger::LogErrorMessage(
-            openxr_command, "VUID-xrEnumerateApiLayerProperties-propertyCapacityInput-parameter: insufficient space in array");
-        return XR_ERROR_SIZE_INSUFFICIENT;
-    }
-
-    for (uint32_t prop = 0; prop < incoming_count && prop < manifest_count; ++prop) {
-        manifest_files[prop]->PopulateApiLayerProperties(api_layer_properties[prop]);
-    }
-    return XR_SUCCESS;
-}
-
-XrResult ApiLayerInterface::GetInstanceExtensionProperties(const std::string& openxr_command, const char* layer_name,
+// The extensions of the layers every instance gets: the implicit ones, and the explicit ones the environment enables.
+XrResult ApiLayerInterface::GetInstanceExtensionProperties(const std::string& openxr_command,
                                                            std::vector<XrExtensionProperties>& extension_properties) {
     std::vector<std::unique_ptr<ApiLayerManifestFile>> manifest_files;
 
-    // If a layer name is supplied, only use the information out of that one layer
-    if (nullptr != layer_name && 0 != strlen(layer_name)) {
-        XrResult result = ApiLayerManifestFile::FindManifestFiles(openxr_command, MANIFEST_TYPE_IMPLICIT_API_LAYER, manifest_files);
-        if (XR_SUCCEEDED(result)) {
-            // Find any explicit layers which we may need to report information for.
-            result = ApiLayerManifestFile::FindManifestFiles(openxr_command, MANIFEST_TYPE_EXPLICIT_API_LAYER, manifest_files);
-            if (XR_FAILED(result)) {
-                LoaderLogger::LogErrorMessage(
-                    openxr_command,
-                    "ApiLayerInterface::GetInstanceExtensionProperties - failed searching for API layer manifest files");
-                return result;
-            }
-
-            bool found = false;
-            size_t num_files = manifest_files.size();
-            for (size_t man_file = 0; man_file < num_files; ++man_file) {
-                // If a layer with the provided name exists, get it's instance extension information.
-                if (manifest_files[man_file]->LayerName() == layer_name) {
-                    manifest_files[man_file]->GetInstanceExtensionProperties(extension_properties);
-                    found = true;
-                    break;
-                }
-            }
-
-            // If nothing found, report 0
-            if (!found) {
-                return XR_ERROR_API_LAYER_NOT_PRESENT;
-            }
-        }
-        // Otherwise, we want to add only implicit API layers and explicit API layers enabled using the environment variables
-    } else {
-        XrResult result = ApiLayerManifestFile::FindManifestFiles(openxr_command, MANIFEST_TYPE_IMPLICIT_API_LAYER, manifest_files);
-        if (XR_SUCCEEDED(result)) {
-            // Find any environmentally enabled explicit layers.  If they're present, treat them like implicit layers
-            // since we know that they're going to be enabled.
-            std::vector<std::string> env_enabled_layers;
-            AddEnvironmentApiLayers(env_enabled_layers);
-            if (!env_enabled_layers.empty()) {
-                std::vector<std::unique_ptr<ApiLayerManifestFile>> exp_layer_man_files = {};
-                result =
-                    ApiLayerManifestFile::FindManifestFiles(openxr_command, MANIFEST_TYPE_EXPLICIT_API_LAYER, exp_layer_man_files);
-                if (XR_SUCCEEDED(result)) {
-                    for (auto& exp_layer_man_file : exp_layer_man_files) {
-                        for (std::string& enabled_layer : env_enabled_layers) {
-                            // If this is an enabled layer, transfer it over to the manifest list.
-                            if (enabled_layer == exp_layer_man_file->LayerName()) {
-                                manifest_files.push_back(std::move(exp_layer_man_file));
-                                break;
-                            }
+    XrResult result = ApiLayerManifestFile::FindManifestFiles(openxr_command, MANIFEST_TYPE_IMPLICIT_API_LAYER, manifest_files);
+    if (XR_SUCCEEDED(result)) {
+        // Find any environmentally enabled explicit layers.  If they're present, treat them like implicit layers
+        // since we know that they're going to be enabled.
+        std::vector<std::string> env_enabled_layers;
+        AddEnvironmentApiLayers(env_enabled_layers);
+        if (!env_enabled_layers.empty()) {
+            std::vector<std::unique_ptr<ApiLayerManifestFile>> exp_layer_man_files = {};
+            result =
+                ApiLayerManifestFile::FindManifestFiles(openxr_command, MANIFEST_TYPE_EXPLICIT_API_LAYER, exp_layer_man_files);
+            if (XR_SUCCEEDED(result)) {
+                for (auto& exp_layer_man_file : exp_layer_man_files) {
+                    for (std::string& enabled_layer : env_enabled_layers) {
+                        // If this is an enabled layer, transfer it over to the manifest list.
+                        if (enabled_layer == exp_layer_man_file->LayerName()) {
+                            manifest_files.push_back(std::move(exp_layer_man_file));
+                            break;
                         }
                     }
                 }
             }
         }
+    }
 
-        // Grab the layer instance extensions information
-        size_t num_files = manifest_files.size();
-        for (size_t man_file = 0; man_file < num_files; ++man_file) {
-            manifest_files[man_file]->GetInstanceExtensionProperties(extension_properties);
-        }
+    // Grab the layer instance extensions information
+    size_t num_files = manifest_files.size();
+    for (size_t man_file = 0; man_file < num_files; ++man_file) {
+        manifest_files[man_file]->GetInstanceExtensionProperties(extension_properties);
     }
     return XR_SUCCESS;
 }

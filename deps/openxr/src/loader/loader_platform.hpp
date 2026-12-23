@@ -25,7 +25,7 @@
 #endif
 
 // Environment variables
-#if defined(XR_OS_LINUX) || defined(XR_OS_APPLE) || defined(XR_OS_ANDROID)
+#if defined(XR_OS_LINUX) || defined(XR_OS_ANDROID)
 
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -63,11 +63,6 @@ static inline void *LoaderPlatformLibraryGetProcAddr(LoaderPlatformLibraryHandle
     assert(library);
     assert(!name.empty());
     return dlsym(library, name.c_str());
-}
-
-static inline const char *LoaderPlatformLibraryGetProcAddrError(const std::string &name) {
-    (void)name;
-    return dlerror();
 }
 
 #elif defined(XR_OS_WINDOWS)
@@ -163,12 +158,6 @@ static inline void *LoaderPlatformLibraryGetProcAddr(LoaderPlatformLibraryHandle
     return reinterpret_cast<void *>(GetProcAddress(library, name.c_str()));
 }
 
-static inline std::string LoaderPlatformLibraryGetProcAddrAddrError(const std::string &name) {
-    std::stringstream ss;
-    ss << "Failed to find function " << name << " in dynamic library";
-    return ss.str();
-}
-
 #else  // Not Linux or Windows
 
 #define PATH_SEPARATOR ':'
@@ -194,11 +183,6 @@ static inline void *LoaderPlatformLibraryGetProcAddr(LoaderPlatformLibraryHandle
     // Stub func
     void(library);
     void(name);
-}
-
-static inline const char *LoaderPlatformLibraryGetProcAddrError(const std::string &name) {
-    // Stub func
-    (void)name;
 }
 
 #endif

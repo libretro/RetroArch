@@ -21,8 +21,6 @@
 #include "api_layer_interface.hpp"
 #include "loader_logger.hpp"
 #include "runtime_interface.hpp"
-#include "xr_generated_dispatch_table_core.h"
-#include "xr_generated_loader.hpp"
 
 #include <openxr/openxr.h>
 #include <openxr/openxr_loader_negotiation.h>
@@ -64,80 +62,8 @@ XrResult Get(LoaderInstance** loader_instance, const char* log_function_name) {
     return XR_SUCCESS;
 }
 
-bool IsAvailable() { return retro_atomic_load_acquire_ptr(&loader_active_instance) != NULL; }
-
 void Remove() { delete (LoaderInstance*)retro_atomic_exchange_ptr(&loader_active_instance, NULL); }
 }  // namespace ActiveLoaderInstance
-
-// Extensions that are supported by the loader, but may not be supported
-// the the runtime.
-const std::array<XrExtensionProperties, 1>& LoaderInstance::LoaderSpecificExtensions() {
-    static const std::array<XrExtensionProperties, 1> extensions{{XrExtensionProperties{
-        XR_TYPE_EXTENSION_PROPERTIES, nullptr, {XR_EXT_DEBUG_UTILS_EXTENSION_NAME}, XR_EXT_debug_utils_SPEC_VERSION}}};
-    return extensions;
-}
-
-namespace {
-class InstanceCreateInfoManager {
-   public:
-    explicit InstanceCreateInfoManager(const XrInstanceCreateInfo* info) : original_create_info(info), modified_create_info(*info) {
-        Reset();
-    }
-
-    // Reset the "modified" state to match the original state.
-    void Reset() {
-        enabled_extensions_cstr.clear();
-        enabled_extensions_cstr.reserve(original_create_info->enabledExtensionCount);
-
-        for (uint32_t i = 0; i < original_create_info->enabledExtensionCount; ++i) {
-            enabled_extensions_cstr.push_back(original_create_info->enabledExtensionNames[i]);
-        }
-        Update();
-    }
-
-    // Remove extensions named in the parameter and return a pointer to the current state.
-    const XrInstanceCreateInfo* FilterOutExtensions(const std::vector<const char*>& extensions_to_skip) {
-        if (enabled_extensions_cstr.empty()) {
-            return Get();
-        }
-        if (extensions_to_skip.empty()) {
-            return Get();
-        }
-        for (auto& ext : extensions_to_skip) {
-            FilterOutExtension(ext);
-        }
-        return Update();
-    }
-    // Remove the extension named in the parameter and return a pointer to the current state.
-    const XrInstanceCreateInfo* FilterOutExtension(const char* extension_to_skip) {
-        if (enabled_extensions_cstr.empty()) {
-            return &modified_create_info;
-        }
-        auto b = enabled_extensions_cstr.begin();
-        auto e = enabled_extensions_cstr.end();
-        auto it = std::find_if(b, e, [&](const char* extension) { return strcmp(extension_to_skip, extension) == 0; });
-        if (it != e) {
-            // Just that one element goes away
-            enabled_extensions_cstr.erase(it);
-        }
-        return Update();
-    }
-
-    // Get the current modified XrInstanceCreateInfo
-    const XrInstanceCreateInfo* Get() const { return &modified_create_info; }
-
-   private:
-    const XrInstanceCreateInfo* Update() {
-        modified_create_info.enabledExtensionCount = static_cast<uint32_t>(enabled_extensions_cstr.size());
-        modified_create_info.enabledExtensionNames = enabled_extensions_cstr.empty() ? nullptr : enabled_extensions_cstr.data();
-        return &modified_create_info;
-    }
-    const XrInstanceCreateInfo* original_create_info;
-
-    XrInstanceCreateInfo modified_create_info;
-    std::vector<const char*> enabled_extensions_cstr;
-};
-}  // namespace
 
 // Factory method
 XrResult LoaderInstance::CreateInstance(PFN_xrGetInstanceProcAddr get_instance_proc_addr_term,
@@ -155,15 +81,6 @@ XrResult LoaderInstance::CreateInstance(PFN_xrGetInstanceProcAddr get_instance_p
         // First check the runtime
         if (RuntimeInterface::GetRuntime().SupportsExtension(info->enabledExtensionNames[ext])) {
             found = true;
-        }
-        // Next check the loader
-        if (!found) {
-            for (auto& loader_extension : LoaderInstance::LoaderSpecificExtensions()) {
-                if (strcmp(loader_extension.extensionName, info->enabledExtensionNames[ext]) == 0) {
-                    found = true;
-                    break;
-                }
-            }
         }
         // Finally, check the enabled layers
         if (!found) {
@@ -188,20 +105,6 @@ XrResult LoaderInstance::CreateInstance(PFN_xrGetInstanceProcAddr get_instance_p
     XrInstance instance{XR_NULL_HANDLE};
 
     if (XR_SUCCEEDED(last_error)) {
-        // Remove the loader-supported-extensions (debug utils), if it's in the list of enabled extensions but not supported by
-        // the runtime.
-        InstanceCreateInfoManager create_info_manager{info};
-        const XrInstanceCreateInfo* modified_create_info = info;
-        if (info->enabledExtensionCount > 0) {
-            std::vector<const char*> extensions_to_skip;
-            for (const auto& ext : LoaderInstance::LoaderSpecificExtensions()) {
-                if (!RuntimeInterface::GetRuntime().SupportsExtension(ext.extensionName)) {
-                    extensions_to_skip.emplace_back(ext.extensionName);
-                }
-            }
-            modified_create_info = create_info_manager.FilterOutExtensions(extensions_to_skip);
-        }
-
         // Only start the xrCreateApiLayerInstance stack if we have layers.
         if (!api_layer_interfaces.empty()) {
             // Initialize an array of ApiLayerNextInfo structs
@@ -249,11 +152,11 @@ XrResult LoaderInstance::CreateInstance(PFN_xrGetInstanceProcAddr get_instance_p
             api_layer_ci.nextInfo = next_info_list.get();
             //! @todo do we filter our create info extension list here?
             //! Think that actually each layer might need to filter...
-            last_error = topmost_cali_fp(modified_create_info, &api_layer_ci, &instance);
+            last_error = topmost_cali_fp(info, &api_layer_ci, &instance);
 
         } else {
             // The loader's terminator is the topmost CreateInstance if there are no layers.
-            last_error = create_instance_term(modified_create_info, &instance);
+            last_error = create_instance_term(info, &instance);
         }
 
         if (XR_FAILED(last_error)) {
@@ -262,7 +165,7 @@ XrResult LoaderInstance::CreateInstance(PFN_xrGetInstanceProcAddr get_instance_p
     }
 
     if (XR_SUCCEEDED(last_error)) {
-        loader_instance->reset(new LoaderInstance(instance, info, topmost_gipa, std::move(api_layer_interfaces)));
+        loader_instance->reset(new LoaderInstance(instance, topmost_gipa, std::move(api_layer_interfaces)));
 
         std::ostringstream oss;
         oss << "LoaderInstance::CreateInstance succeeded with ";
@@ -270,7 +173,7 @@ XrResult LoaderInstance::CreateInstance(PFN_xrGetInstanceProcAddr get_instance_p
         oss << " layers enabled and runtime interface - created instance = ";
         {
             char hex[19];
-            snprintf(hex, sizeof(hex), "0x%016" PRIx64, XR_HANDLE_TO_U64((*loader_instance)->GetInstanceHandle()));
+            snprintf(hex, sizeof(hex), "0x%016" PRIx64, (uint64_t)(uintptr_t)(*loader_instance)->GetInstanceHandle());
             oss << hex;
         }
         LoaderLogger::LogInfoMessage("xrCreateInstance", oss.str());
@@ -283,18 +186,11 @@ XrResult LoaderInstance::GetInstanceProcAddr(const char* name, PFN_xrVoidFunctio
     return _topmost_gipa(_runtime_instance, name, function);
 }
 
-LoaderInstance::LoaderInstance(XrInstance instance, const XrInstanceCreateInfo* create_info, PFN_xrGetInstanceProcAddr topmost_gipa,
+LoaderInstance::LoaderInstance(XrInstance instance, PFN_xrGetInstanceProcAddr topmost_gipa,
                                std::vector<std::unique_ptr<ApiLayerInterface>> api_layer_interfaces)
     : _runtime_instance(instance),
       _topmost_gipa(topmost_gipa),
-      _api_layer_interfaces(std::move(api_layer_interfaces)),
-      _dispatch_table(std::make_unique<XrGeneratedDispatchTableCore>()) {
-    for (uint32_t ext = 0; ext < create_info->enabledExtensionCount; ++ext) {
-        _enabled_extensions.push_back(create_info->enabledExtensionNames[ext]);
-    }
-
-    GeneratedXrPopulateDispatchTableCore(_dispatch_table.get(), instance, topmost_gipa);
-}
+      _api_layer_interfaces(std::move(api_layer_interfaces)) {}
 
 LoaderInstance::~LoaderInstance() {
     std::ostringstream oss;
@@ -305,13 +201,4 @@ LoaderInstance::~LoaderInstance() {
         oss << hex;
     }
     LoaderLogger::LogInfoMessage("xrDestroyInstance", oss.str());
-}
-
-bool LoaderInstance::ExtensionIsEnabled(const std::string& extension) const {
-    for (const std::string& cur_enabled : _enabled_extensions) {
-        if (cur_enabled == extension) {
-            return true;
-        }
-    }
-    return false;
 }

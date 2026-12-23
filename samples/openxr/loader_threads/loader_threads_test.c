@@ -1,22 +1,17 @@
 /* The vendored OpenXR loader under concurrent use, against a stand-in
- * runtime. The loader shares a runtime, an active instance, a logger
- * recorder table, a messenger table and a property set between threads
- * without a lock; run under -fsanitize=thread or address, a race or a
- * use-after-free in any of them fails the run.
+ * runtime. The loader shares a runtime and an active instance between
+ * threads without a lock; run under -fsanitize=thread or address, a
+ * race or a use-after-free in either fails the run.
  *
  *   enumerators  xrEnumerateInstanceExtensionProperties in a loop: each
- *                call loads or finds the runtime and dwells inside it,
- *                and every call logs through the recorder table.
+ *                call loads or finds the runtime and dwells inside it.
  *   rival        xrCreateInstance in a loop: refused while the instance
  *                is claimed, otherwise a full create and destroy, which
  *                unloads the runtime under the enumerators.
- *   reinit       xrInitializeLoaderKHR with a property set naming the
- *                runtime manifest: replaces the properties the
- *                enumerators read, and unloads the runtime when it can
+ *   reinit       xrInitializeLoaderKHR: unloads the runtime when it can
  *                take the instance claim.
- *   main         create, a debug messenger made and destroyed (adding
- *                and removing a recorder and a messenger entry), a
- *                message submitted through it, destroy. */
+ *   main         create, a runtime function resolved by name through
+ *                xrGetInstanceProcAddr and called, destroy. */
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -31,13 +26,23 @@
 
 #define ENUMERATORS 3
 #define ROUNDS      150
+/* The main thread goes on past ROUNDS until the other threads have got
+ * in this often, or it has gone this many rounds. */
+#define CONTENDED   50
+#define ROUNDS_MAX  200000
+
+#define STUB_EXTENSION "XR_STUB_loader_threads"
+
+/* The stand-in runtime's own function: the instance it was called with. */
+typedef XrResult (XRAPI_PTR *stub_ping_t)(XrInstance instance,
+      XrInstance *seen);
 
 static retro_atomic_int_t stop_threads;
 static retro_atomic_int_t failures;
 static retro_atomic_int_t enumerations;
 static retro_atomic_int_t rival_creates;
 static retro_atomic_int_t reinits;
-static retro_atomic_int_t messages;
+static retro_atomic_int_t pings;
 static char manifest_path[1024];
 
 static void fail(const char *fmt, ...)
@@ -76,10 +81,9 @@ static void enumerator(void *data)
       uint32_t i;
       uint32_t count     = 0;
       bool has_stub      = false;
-      bool has_debug     = false;
       XrResult res       = xrEnumerateInstanceExtensionProperties(
             NULL, 0, &count, NULL);
-      if (res != XR_SUCCESS || count < 2 || count > 16)
+      if (res != XR_SUCCESS || count < 1 || count > 16)
       {
          fail("enumerate count: result %d, %u extensions", (int)res,
                (unsigned)count);
@@ -98,14 +102,12 @@ static void enumerator(void *data)
       }
       for (i = 0; i < count; i++)
       {
-         if (!strcmp(props[i].extensionName, "XR_STUB_loader_threads"))
+         if (!strcmp(props[i].extensionName, STUB_EXTENSION))
             has_stub  = true;
-         if (!strcmp(props[i].extensionName, XR_EXT_DEBUG_UTILS_EXTENSION_NAME))
-            has_debug = true;
       }
-      if (!has_stub || !has_debug)
+      if (!has_stub)
       {
-         fail("enumerate: the runtime's or the loader's extension is missing");
+         fail("enumerate: the runtime's extension is missing");
          return;
       }
       retro_atomic_fetch_add_int(&enumerations, 1);
@@ -117,7 +119,7 @@ static void rival(void *data)
    const char *exts[1];
    XrInstanceCreateInfo info;
    (void)data;
-   exts[0] = XR_EXT_DEBUG_UTILS_EXTENSION_NAME;
+   exts[0] = STUB_EXTENSION;
    fill_create_info(&info, exts);
    while (running())
    {
@@ -140,8 +142,7 @@ static void rival(void *data)
 static void reinit(void *data)
 {
    PFN_xrInitializeLoaderKHR init = NULL;
-   XrLoaderInitPropertyValueEXT values[2];
-   XrLoaderInitInfoPropertiesEXT props;
+   XrLoaderInitInfoBaseHeaderKHR header;
    (void)data;
    if (     xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrInitializeLoaderKHR",
                (PFN_xrVoidFunction*)&init) != XR_SUCCESS
@@ -150,19 +151,10 @@ static void reinit(void *data)
       fail("reinit: no xrInitializeLoaderKHR");
       return;
    }
-   values[0].name  = "XR_RUNTIME_JSON";
-   values[0].value = manifest_path;
-   values[1].name  = "XR_LOADER_THREADS_ROUND";
-   memset(&props, 0, sizeof(props));
-   props.type               = XR_TYPE_LOADER_INIT_INFO_PROPERTIES_EXT;
-   props.propertyValueCount = 2;
-   props.propertyValues     = values;
+   memset(&header, 0, sizeof(header));
    while (running())
    {
-      XrResult res;
-      values[1].value = (retro_atomic_load_acquire_int(&reinits) & 1)
-            ? "odd" : "even";
-      res = init((const XrLoaderInitInfoBaseHeaderKHR*)&props);
+      XrResult res = init(&header);
       if (res == XR_SUCCESS)
          retro_atomic_fetch_add_int(&reinits, 1);
       else if (res != XR_ERROR_INITIALIZATION_FAILED)
@@ -173,28 +165,11 @@ static void reinit(void *data)
    }
 }
 
-static XrBool32 XRAPI_CALL on_message(
-      XrDebugUtilsMessageSeverityFlagsEXT severity,
-      XrDebugUtilsMessageTypeFlagsEXT types,
-      const XrDebugUtilsMessengerCallbackDataEXT *data, void *user)
-{
-   (void)severity;
-   (void)types;
-   (void)user;
-   if (data && data->message && !strcmp(data->message, "loader_threads"))
-      retro_atomic_fetch_add_int(&messages, 1);
-   return XR_FALSE;
-}
-
 static void one_round(const XrInstanceCreateInfo *info)
 {
-   XrInstance instance                                = XR_NULL_HANDLE;
-   XrDebugUtilsMessengerEXT messenger                 = XR_NULL_HANDLE;
-   PFN_xrCreateDebugUtilsMessengerEXT create_messenger   = NULL;
-   PFN_xrDestroyDebugUtilsMessengerEXT destroy_messenger = NULL;
-   PFN_xrSubmitDebugUtilsMessageEXT submit            = NULL;
-   XrDebugUtilsMessengerCreateInfoEXT mci;
-   XrDebugUtilsMessengerCallbackDataEXT cbd;
+   XrInstance instance = XR_NULL_HANDLE;
+   XrInstance seen     = XR_NULL_HANDLE;
+   stub_ping_t ping    = NULL;
    XrResult res;
 
    while ((res = xrCreateInstance(info, &instance)) == XR_ERROR_LIMIT_REACHED)
@@ -205,36 +180,15 @@ static void one_round(const XrInstanceCreateInfo *info)
       return;
    }
 
-   xrGetInstanceProcAddr(instance, "xrCreateDebugUtilsMessengerEXT",
-         (PFN_xrVoidFunction*)&create_messenger);
-   xrGetInstanceProcAddr(instance, "xrDestroyDebugUtilsMessengerEXT",
-         (PFN_xrVoidFunction*)&destroy_messenger);
-   xrGetInstanceProcAddr(instance, "xrSubmitDebugUtilsMessageEXT",
-         (PFN_xrVoidFunction*)&submit);
-   if (!create_messenger || !destroy_messenger || !submit)
-      fail("debug utils entry points missing");
+   /* A function the loader does not know is the runtime's own. */
+   if (     xrGetInstanceProcAddr(instance, "xrStubPing",
+               (PFN_xrVoidFunction*)&ping) != XR_SUCCESS
+         || !ping)
+      fail("the runtime's function was not handed back");
+   else if (ping(instance, &seen) != XR_SUCCESS || seen != instance)
+      fail("the runtime's function saw another instance");
    else
-   {
-      memset(&mci, 0, sizeof(mci));
-      mci.type              = XR_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
-      mci.messageSeverities = XR_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT;
-      mci.messageTypes      = XR_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT;
-      mci.userCallback      = on_message;
-      if ((res = create_messenger(instance, &mci, &messenger)) != XR_SUCCESS)
-         fail("messenger create returned %d", (int)res);
-      else
-      {
-         memset(&cbd, 0, sizeof(cbd));
-         cbd.type         = XR_TYPE_DEBUG_UTILS_MESSENGER_CALLBACK_DATA_EXT;
-         cbd.messageId    = "loader_threads";
-         cbd.functionName = "one_round";
-         cbd.message      = "loader_threads";
-         submit(instance, XR_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT,
-               XR_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT, &cbd);
-         if ((res = destroy_messenger(messenger)) != XR_SUCCESS)
-            fail("messenger destroy returned %d", (int)res);
-      }
-   }
+      retro_atomic_fetch_add_int(&pings, 1);
 
    if ((res = xrDestroyInstance(instance)) != XR_SUCCESS)
       fail("destroy returned %d", (int)res);
@@ -267,6 +221,7 @@ static bool write_manifest(const char *dir)
 int main(int argc, char *argv[])
 {
    unsigned i;
+   int rounds;
    const char *exts[1];
    XrInstanceCreateInfo info;
    sthread_t *threads[ENUMERATORS + 2];
@@ -285,19 +240,30 @@ int main(int argc, char *argv[])
    threads[ENUMERATORS]     = sthread_create(rival, NULL);
    threads[ENUMERATORS + 1] = sthread_create(reinit, NULL);
 
-   exts[0] = XR_EXT_DEBUG_UTILS_EXTENSION_NAME;
+   exts[0] = STUB_EXTENSION;
    fill_create_info(&info, exts);
-   for (i = 0; i < ROUNDS; i++)
+   for (rounds = 0; rounds < ROUNDS_MAX; rounds++)
+   {
+      if (     rounds >= ROUNDS
+            && retro_atomic_load_acquire_int(&rival_creates) >= CONTENDED
+            && retro_atomic_load_acquire_int(&reinits)       >= CONTENDED)
+         break;
       one_round(&info);
+   }
 
    retro_atomic_store_release_int(&stop_threads, 1);
    for (i = 0; i < ENUMERATORS + 2; i++)
       if (threads[i])
          sthread_join(threads[i]);
 
-   if (retro_atomic_load_acquire_int(&messages) != ROUNDS)
-      fail("%d of %d submitted messages reached the messenger",
-            (int)retro_atomic_load_acquire_int(&messages), ROUNDS);
+   if (retro_atomic_load_acquire_int(&pings) != rounds)
+      fail("%d of %d rounds reached the runtime's function",
+            (int)retro_atomic_load_acquire_int(&pings), rounds);
+   if (     retro_atomic_load_acquire_int(&rival_creates) < CONTENDED
+         || retro_atomic_load_acquire_int(&reinits)       < CONTENDED)
+      fail("the other threads never got in: %d rival creates, %d reinits",
+            (int)retro_atomic_load_acquire_int(&rival_creates),
+            (int)retro_atomic_load_acquire_int(&reinits));
    if (!retro_atomic_load_acquire_int(&enumerations))
       fail("no enumeration completed");
 
@@ -308,7 +274,7 @@ int main(int argc, char *argv[])
       return 1;
    }
    printf("PASS loader_threads_test: %d rounds, %d enumerations, "
-         "%d rival creates, %d reinits\n", ROUNDS,
+         "%d rival creates, %d reinits\n", rounds,
          (int)retro_atomic_load_acquire_int(&enumerations),
          (int)retro_atomic_load_acquire_int(&rival_creates),
          (int)retro_atomic_load_acquire_int(&reinits));

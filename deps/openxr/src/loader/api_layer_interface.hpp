@@ -18,8 +18,6 @@
 
 #include "loader_platform.hpp"
 
-struct XrGeneratedDispatchTable;
-
 class ApiLayerInterface {
    public:
     // Factory method
@@ -27,9 +25,7 @@ class ApiLayerInterface {
                                   const char* const* enabled_api_layer_names,
                                   std::vector<std::unique_ptr<ApiLayerInterface>>& api_layer_interfaces);
     // Static queries
-    static XrResult GetApiLayerProperties(const std::string& openxr_command, uint32_t incoming_count, uint32_t* outgoing_count,
-                                          XrApiLayerProperties* api_layer_properties);
-    static XrResult GetInstanceExtensionProperties(const std::string& openxr_command, const char* layer_name,
+    static XrResult GetInstanceExtensionProperties(const std::string& openxr_command,
                                                    std::vector<XrExtensionProperties>& extension_properties);
 
     ApiLayerInterface(const std::string& layer_name, LoaderPlatformLibraryHandle layer_library,

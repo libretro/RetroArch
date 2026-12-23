@@ -25,7 +25,6 @@ class Value;
 }
 
 class RuntimeManifestFile;
-struct XrGeneratedDispatchTableCore;
 
 class RuntimeInterface {
    public:
@@ -45,16 +44,10 @@ class RuntimeInterface {
     static void EndUse();
     static XrResult GetInstanceProcAddr(XrInstance instance, const char* name, PFN_xrVoidFunction* function);
 
-    // Get the direct dispatch table to this runtime, without API layers or loader terminators.
-    static const XrGeneratedDispatchTableCore* GetDispatchTable(XrInstance instance);
-    static const XrGeneratedDispatchTableCore* GetDebugUtilsMessengerDispatchTable(XrDebugUtilsMessengerEXT messenger);
-
     void GetInstanceExtensionProperties(std::vector<XrExtensionProperties>& extension_properties);
     bool SupportsExtension(const std::string& extension_name);
     XrResult CreateInstance(const XrInstanceCreateInfo* info, XrInstance* instance);
     XrResult DestroyInstance(XrInstance instance);
-    bool TrackDebugMessenger(XrInstance instance, XrDebugUtilsMessengerEXT messenger);
-    void ForgetDebugMessenger(XrDebugUtilsMessengerEXT messenger);
 
     // No default construction
     RuntimeInterface() = delete;
@@ -68,19 +61,8 @@ class RuntimeInterface {
     void SetSupportedExtensions(std::vector<std::string>& supported_extensions);
     static XrResult TryLoadingSingleRuntime(const std::string& openxr_command, std::unique_ptr<RuntimeManifestFile>& manifest_file,
                                            RuntimeInterface** runtime);
-    void PublishMessenger(XrDebugUtilsMessengerEXT messenger, XrInstance instance, bool track);
 
     LoaderPlatformLibraryHandle _runtime_library;
     PFN_xrGetInstanceProcAddr _get_instance_proc_addr;
-    // The loader supports exactly one live runtime XrInstance, so the
-    // dispatch table lives in a single slot (a heap RuntimeDispatchSlot,
-    // defined in runtime_interface.cpp): CreateInstance publishes it with a
-    // release-store and GetDispatchTable acquire-loads it.
-    retro_atomic_ptr_t _dispatch_slot;
-    // Messenger to instance, a published table: lookups walk it with no
-    // lock, tracking replaces it by compare-exchange, and a replaced table
-    // waits on the retire stack until the runtime goes.
-    retro_atomic_ptr_t _messengers;
-    mpsc_stack_t _retired_messengers;
     std::vector<std::string> _supported_extensions;
 };
