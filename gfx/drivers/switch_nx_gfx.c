@@ -537,8 +537,13 @@ typedef struct nxg
 
 static unsigned nxg_mode_dims(int op_mode)
 {
+#ifdef NXG_S2
+   (void)op_mode;
+   return VIDEO_SCALE_PACK(1920, 1080);
+#else
    return op_mode == AppletOperationMode_Console
       ? VIDEO_SCALE_PACK(1920, 1080) : VIDEO_SCALE_PACK(1280, 720);
+#endif
 }
 
 /* ---- the platform: memory, fences, the channel, the window ------------ */
@@ -4392,7 +4397,12 @@ static bool nxg_frame(switch_video_t *sw, const void *frame,
 
 /* ---- driver ----------------------------------------------------------- */
 
-static bool switch_get_metrics(void *data, enum display_metric_types type,
+/* platform_switch.c */
+extern bool switch_ctx_get_metrics(void *data,
+      enum display_metric_types type, float *value);
+
+/* The CPU path's, whose framebuffer is 720p on either console */
+static bool switch_cpu_get_metrics(void *data, enum display_metric_types type,
       float *value)
 {
    (void)data;
@@ -4455,7 +4465,8 @@ static void *switch_init(const video_info_t *video)
        clear_screen(sw);
     }
 
-    switch_fake_ctx.get_metrics = switch_get_metrics;
+    switch_fake_ctx.get_metrics = sw->gpu
+       ? switch_ctx_get_metrics : switch_cpu_get_metrics;
     video_context_driver_set(&switch_fake_ctx);
 
     /* no input driver of this driver's own: the frontend starts the

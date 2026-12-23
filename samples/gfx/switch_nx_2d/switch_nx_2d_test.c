@@ -1098,6 +1098,14 @@ static int next_slot, queued_slot = -1;
 static NvMultiFence queued_fence;
 static NvGraphicBuffer buf_cfg;
 static unsigned queued_count;
+/* The handheld panel */
+#ifdef __SWITCH2__
+#define PANEL_W 1920
+#define PANEL_H 1080
+#else
+#define PANEL_W 1280
+#define PANEL_H 720
+#endif
 static AppletOperationMode op_mode = AppletOperationMode_Handheld;
 
 NWindow *nwindowGetDefault(void) { return (NWindow*)&win_w; }
@@ -1402,7 +1410,10 @@ void   framebufferClose(Framebuffer *fb) { (void)fb; }
 /* --- the frontend ------------------------------------------------------ */
 
 uint64_t cpu_features_get(void) { return 0; }
-bool video_context_driver_set(const gfx_ctx_driver_t *d) { (void)d; return true; }
+static const gfx_ctx_driver_t *ctx_driver;
+bool video_context_driver_set(const gfx_ctx_driver_t *d) { ctx_driver = d; return true; }
+bool switch_ctx_get_metrics(void *data, enum display_metric_types type,
+      float *value) { (void)data; (void)type; *value = 100.0f; return true; }
 static unsigned retired_frames;
 void video_driver_cached_frame_retire(void) { retired_frames++; }
 void video_driver_update_viewport(struct video_viewport *vp,
@@ -1528,7 +1539,7 @@ static uint32_t at(switch_video_t *sw, unsigned x, unsigned y)
          NXG_FB_PITCH, x * 4, y) & 0x00ffffffu;
 }
 
-static bool near(uint32_t a, uint32_t b, unsigned tol)
+static bool close_to(uint32_t a, uint32_t b, unsigned tol)
 {
    unsigned ch;
    for (ch = 0; ch < 24; ch += 8)
@@ -1553,13 +1564,15 @@ static void lane_window(void)
 {
    switch_video_t *sw = driver_new(256, 224, true);
    CHECK(sw && sw->gpu, "no GPU path");
+   CHECK(ctx_driver && ctx_driver->get_metrics == switch_ctx_get_metrics,
+         "the display's metrics are not the platform's");
 #ifdef __SWITCH2__
    CHECK(images_live == NXG_BUFFERS && image_mem_live == NXG_BUFFERS
          && layer_held == 1, "%u images, %u image memories, layer %u",
          images_live, image_mem_live, layer_held);
    frame(sw, core_frame, 256, 224, 1024);
-   CHECK(last_opts.crop_right_inclusive == 1279
-         && last_opts.crop_bottom_inclusive == 719
+   CHECK(last_opts.crop_right_inclusive == PANEL_W - 1
+         && last_opts.crop_bottom_inclusive == PANEL_H - 1
          && last_opts.interval_numerator == 1, "handheld present crop %ux%u",
          last_opts.crop_right_inclusive + 1, last_opts.crop_bottom_inclusive + 1);
    driver_free(sw);
@@ -1576,7 +1589,7 @@ static void lane_window(void)
          && buf_cfg.planes[0].width == NXG_FB_W
          && win_w == NXG_FB_W && win_h == NXG_FB_H,
          "the window's buffers are not libnx's layout");
-   CHECK(crop_w == 1280 && crop_h == 720, "handheld crop %ux%u", crop_w, crop_h);
+   CHECK(crop_w == PANEL_W && crop_h == PANEL_H, "handheld crop %ux%u", crop_w, crop_h);
    driver_free(sw);
    CHECK(!configured, "buffers not released");
 #endif
@@ -1588,7 +1601,7 @@ static void lane_frame(bool rgb32)
 {
    unsigned x, y, bad = 0, bad_border = 0;
    switch_video_t *sw = driver_new(256, 224, rgb32);
-   unsigned x0 = (1280 - 256) / 2, y0 = (720 - 224) / 2;
+   unsigned x0 = (PANEL_W - 256) / 2, y0 = (PANEL_H - 224) / 2;
    for (y = 0; y < 224; y++)
       for (x = 0; x < 256; x++)
       {
@@ -1605,11 +1618,11 @@ static void lane_frame(bool rgb32)
       {
          unsigned r = x & 0xf8, g = y & 0xfc, b = (x + y) & 0xf8;
          uint32_t want = r | (g << 8) | (b << 16);
-         if (!near(at(sw, x0 + x, y0 + y), want, rgb32 ? 0 : 7))
+         if (!close_to(at(sw, x0 + x, y0 + y), want, rgb32 ? 0 : 7))
             bad++;
       }
-   for (y = 0; y < 720; y += 7)
-      for (x = 0; x < 1280; x += 5)
+   for (y = 0; y < PANEL_H; y += 7)
+      for (x = 0; x < PANEL_W; x += 5)
          if ((x < x0 || x >= x0 + 256 || y < y0 || y >= y0 + 224)
                && at(sw, x, y) != 0)
             bad_border++;
@@ -1619,7 +1632,7 @@ static void lane_frame(bool rgb32)
    /* A dupe draws it again, from the slot it was copied into */
    memset(core_frame, 0, sizeof(core_frame));
    frame(sw, NULL, 0, 0, 0);
-   CHECK(near(at(sw, x0 + 100, y0 + 50), (100 & 0xf8) | ((50 & 0xfc) << 8)
+   CHECK(close_to(at(sw, x0 + 100, y0 + 50), (100 & 0xf8) | ((50 & 0xfc) << 8)
             | (((150) & 0xf8) << 16), rgb32 ? 0 : 7),
          "a dupe did not draw the last frame");
    driver_free(sw);
@@ -1652,8 +1665,8 @@ static void lane_in_place(void)
          && g->last_owner->mem.cpu == (uint8_t*)fb.data
          && g->last_iova == g->last_owner->mem.iova,
          "the lent framebuffer was copied");
-   CHECK(at(sw, 640, 360) == 0x302010u, "lent frame drawn as %06x",
-         at(sw, 640, 360));
+   CHECK(at(sw, PANEL_W / 2, PANEL_H / 2) == 0x302010u, "lent frame drawn as %06x",
+         at(sw, PANEL_W / 2, PANEL_H / 2));
 
    /* The wrapper's frame memory: the same */
    mem = (uint8_t*)poke->frame_mem_alloc(sw, 320 * 4 * 240, &id, &cached, &align);
@@ -1665,8 +1678,8 @@ static void lane_in_place(void)
             ((uint32_t*)mem)[y * 320 + x] = 0x00405060u;
       frame(sw, mem, 320, 240, 320 * 4);
       CHECK(g->last_owner == &g->frame_mem[id - 1], "frame memory was copied");
-      CHECK(at(sw, 640, 360) == 0x605040u, "frame memory drawn as %06x",
-            at(sw, 640, 360));
+      CHECK(at(sw, PANEL_W / 2, PANEL_H / 2) == 0x605040u, "frame memory drawn as %06x",
+            at(sw, PANEL_W / 2, PANEL_H / 2));
       frame(sw, NULL, 0, 0, 0);
       frame(sw, NULL, 0, 0, 0);
       frame(sw, NULL, 0, 0, 0);
@@ -1705,35 +1718,35 @@ static void draws_quads(switch_video_t *sw)
    d.coords       = &c;
    d.scale_factor = 1.0f;
 
-   /* a red fill at (100, 100) 50x40, top-down: bottom-up y = 720-140 */
+   /* a red fill at (100, 100) 50x40, top-down: bottom-up y = PANEL_H - 140 */
    c.color = red;
-   d.pos   = VIDEO_POS_PACK(100, 720 - 140);
+   d.pos   = VIDEO_POS_PACK(100, PANEL_H - 140);
    d.dims  = VIDEO_SCALE_PACK(50, 40);
-   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(1280, 720));
+   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
 
    /* a gradient at (300, 100) 64x64 */
    c.color = grad;
-   d.pos   = VIDEO_POS_PACK(300, 720 - 164);
+   d.pos   = VIDEO_POS_PACK(300, PANEL_H - 164);
    d.dims  = VIDEO_SCALE_PACK(64, 64);
-   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(1280, 720));
+   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
 
    /* the texture at (500, 100), 2x, at half alpha, blended */
    gfx_display_ctx_switch.blend_begin(sw);
    c.color   = half;
    d.texture = tex;
-   d.pos     = VIDEO_POS_PACK(500, 720 - 108);
+   d.pos     = VIDEO_POS_PACK(500, PANEL_H - 108);
    d.dims    = VIDEO_SCALE_PACK(8, 8);
-   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(1280, 720));
+   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
 
    /* the scissor cuts a fill to its right half */
-   gfx_display_ctx_switch.scissor_begin(sw, VIDEO_SCALE_PACK(1280, 720),
+   gfx_display_ctx_switch.scissor_begin(sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H),
          720, 100, VIDEO_SCALE_PACK(20, 40));
    c.color   = red;
    d.texture = 0;
-   d.pos     = VIDEO_POS_PACK(700, 720 - 140);
+   d.pos     = VIDEO_POS_PACK(700, PANEL_H - 140);
    d.dims    = VIDEO_SCALE_PACK(40, 40);
-   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(1280, 720));
-   gfx_display_ctx_switch.scissor_end(sw, VIDEO_SCALE_PACK(1280, 720));
+   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
+   gfx_display_ctx_switch.scissor_end(sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
    gfx_display_ctx_switch.blend_end(sw);
 }
 
@@ -1743,7 +1756,7 @@ static void lane_menu(void)
    uint32_t px[4 * 4];
    unsigned i;
    uint32_t top, bot, mid, t, want;
-   switch_video_t *sw = driver_new(1280, 720, true);
+   switch_video_t *sw = driver_new(PANEL_W, PANEL_H, true);
    memset(core_frame, 0, sizeof(core_frame));
    /* a 4x4 texture, opaque green in ARGB */
    for (i = 0; i < 16; i++)
@@ -1768,12 +1781,12 @@ static void lane_menu(void)
    top = at(sw, 330, 100);
    bot = at(sw, 330, 163);
    mid = at(sw, 330, 132);
-   CHECK(near(top, 0xffffff, 6) && near(bot, 0x000000, 6)
-         && near(mid, 0x808080, 6),
+   CHECK(close_to(top, 0xffffff, 6) && close_to(bot, 0x000000, 6)
+         && close_to(mid, 0x808080, 6),
          "gradient %06x / %06x / %06x", top, mid, bot);
    /* green at half alpha over black */
    want = SW_MUL255(255u, 128u, t) << 8;
-   CHECK(near(at(sw, 500, 100), want, 1) && near(at(sw, 507, 107), want, 1),
+   CHECK(close_to(at(sw, 500, 100), want, 1) && close_to(at(sw, 507, 107), want, 1),
          "texture drawn as %06x", at(sw, 500, 100));
    CHECK(at(sw, 508, 100) == 0, "texture beyond its quad");
    CHECK(at(sw, 719, 120) == 0 && at(sw, 720, 120) == 0x0000ff
@@ -1786,11 +1799,11 @@ static void lane_menu(void)
 
 static void lane_text(void)
 {
-   switch_video_t *sw = driver_new(1280, 720, true);
+   switch_video_t *sw = driver_new(PANEL_W, PANEL_H, true);
    uint32_t t, half;
    memset(&next_rp, 0, sizeof(next_rp));
-   next_rp.x          = 100.0f / 1280.0f;
-   next_rp.y          = 1.0f - 200.0f / 720.0f;
+   next_rp.x          = 100.0f / (float)PANEL_W;
+   next_rp.y          = 1.0f - 200.0f / (float)PANEL_H;
    next_rp.scale      = 1.0f;
    next_rp.color[0]   = 1.0f;
    next_rp.color[1]   = 1.0f;
@@ -1806,7 +1819,7 @@ static void lane_text(void)
     * The shadow 2 px right and down: black, then the text over it */
    half = SW_MUL255(255u, 128u, t);
    CHECK(at(sw, 100, 196) == 0x00ffff, "full coverage: %06x", at(sw, 100, 196));
-   CHECK(near(at(sw, 103, 196), half | (half << 8), 1),
+   CHECK(close_to(at(sw, 103, 196), half | (half << 8), 1),
          "half coverage: %06x", at(sw, 103, 196));
    CHECK(at(sw, 105, 199) == 0x00ffff, "second glyph: %06x", at(sw, 105, 199));
    CHECK(at(sw, 101, 201) == 0 && at(sw, 100, 195) == 0,
@@ -1822,7 +1835,7 @@ static void lane_overlay(void)
    uint32_t px[16];
    unsigned i;
    uint32_t t;
-   switch_video_t *sw = driver_new(1280, 720, true);
+   switch_video_t *sw = driver_new(PANEL_W, PANEL_H, true);
    video_switch.overlay_interface(sw, &ov);
    for (i = 0; i < 16; i++)
       px[i] = 0xffff0000u; /* opaque red, ARGB */
@@ -1836,9 +1849,10 @@ static void lane_overlay(void)
    ov->full_screen(sw, true);
    ov->enable(sw, true);
    frame(sw, NULL, 0, 0, 0);
-   CHECK(near(at(sw, 640, 360), SW_MUL255(255u, 128u, t), 1),
-         "overlay drawn as %06x", at(sw, 640, 360));
-   CHECK(at(sw, 319, 360) == 0 && at(sw, 960, 360) == 0,
+   CHECK(close_to(at(sw, PANEL_W / 2, PANEL_H / 2), SW_MUL255(255u, 128u, t), 1),
+         "overlay drawn as %06x", at(sw, PANEL_W / 2, PANEL_H / 2));
+   CHECK(at(sw, PANEL_W / 4 - 1, PANEL_H / 2) == 0
+         && at(sw, PANEL_W * 3 / 4, PANEL_H / 2) == 0,
          "overlay outside its rectangle");
    ov->load(sw, NULL, 0);
    driver_free(sw);
@@ -1860,13 +1874,13 @@ static void lane_rgui(void)
    poke->set_texture_frame(sw, menu, false, VIDEO_SCALE_PACK(320, 240), 1.0f);
    poke->set_texture_enable(sw, true, false);
    frame(sw, core_frame, 320, 240, 320 * 4);
-   /* 3x: 960x720 centred */
-   x0 = (1280 - 960) / 2;
-   y0 = 0;
+   /* The largest whole multiple the panel takes, centred */
+   x0 = (PANEL_W - 320 * (PANEL_H / 240)) / 2;
+   y0 = (PANEL_H - 240 * (PANEL_H / 240)) / 2;
    CHECK(at(sw, x0 + 10, y0 + 10) == 0xffffff, "RGUI's opaque half: %06x",
          at(sw, x0 + 10, y0 + 10));
-   CHECK(at(sw, 640 + 100, 360) == 0xff0000, "the frame behind RGUI: %06x",
-         at(sw, 640 + 100, 360));
+   CHECK(at(sw, PANEL_W / 2 + 100, PANEL_H / 2) == 0xff0000, "the frame behind RGUI: %06x",
+         at(sw, PANEL_W / 2 + 100, PANEL_H / 2));
    poke->set_texture_enable(sw, false, false);
    driver_free(sw);
    printf("[pass] RGUI over the frame, integer-scaled, its alpha kept\n");
@@ -2011,9 +2025,9 @@ static void draws_3d(switch_video_t *sw)
    /* the 2x2 texture turned a quarter, at (200, 200) 64x64 */
    d.texture   = tex4;
    d.matrix_data = &m;
-   d.pos       = VIDEO_POS_PACK(200, 720 - 264);
+   d.pos       = VIDEO_POS_PACK(200, PANEL_H - 264);
    d.dims      = VIDEO_SCALE_PACK(64, 64);
-   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(1280, 720));
+   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
 
    /* a strip of two quads, at (400, 200) 100x50: red, then green */
    d.texture     = 0;
@@ -2022,9 +2036,9 @@ static void draws_3d(switch_video_t *sw)
    c.vertex      = sv;
    c.tex_coord   = st;
    c.color       = sc;
-   d.pos         = VIDEO_POS_PACK(400, 720 - 250);
+   d.pos         = VIDEO_POS_PACK(400, PANEL_H - 250);
    d.dims        = VIDEO_SCALE_PACK(100, 50);
-   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(1280, 720));
+   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
 
    /* a white texture shaded red at the top, blue at the bottom */
    c.vertices  = 4;
@@ -2032,36 +2046,36 @@ static void draws_3d(switch_video_t *sw)
    c.tex_coord = NULL;
    c.color     = shade;
    d.texture   = white_tex;
-   d.pos       = VIDEO_POS_PACK(600, 720 - 164);
+   d.pos       = VIDEO_POS_PACK(600, PANEL_H - 164);
    d.dims      = VIDEO_SCALE_PACK(64, 64);
-   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(1280, 720));
+   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
 
    /* blue by the 2D engine, half white turned over it by the 3D engine,
     * then red by the 2D engine over its right half */
    d.texture = 0;
    c.color   = blue;
-   d.pos     = VIDEO_POS_PACK(800, 720 - 264);
+   d.pos     = VIDEO_POS_PACK(800, PANEL_H - 264);
    d.dims    = VIDEO_SCALE_PACK(64, 64);
-   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(1280, 720));
+   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
    gfx_display_ctx_switch.blend_begin(sw);
    c.color       = half_white;
    d.matrix_data = &m;
-   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(1280, 720));
+   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
    gfx_display_ctx_switch.blend_end(sw);
    c.color       = red;
    d.matrix_data = NULL;
-   d.pos         = VIDEO_POS_PACK(832, 720 - 264);
+   d.pos         = VIDEO_POS_PACK(832, PANEL_H - 264);
    d.dims        = VIDEO_SCALE_PACK(32, 64);
-   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(1280, 720));
+   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
 
    /* the scissor cuts a turned fill to its left half */
-   gfx_display_ctx_switch.scissor_begin(sw, VIDEO_SCALE_PACK(1280, 720),
+   gfx_display_ctx_switch.scissor_begin(sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H),
          1000, 200, VIDEO_SCALE_PACK(32, 64));
    d.matrix_data = &m;
-   d.pos         = VIDEO_POS_PACK(1000, 720 - 264);
+   d.pos         = VIDEO_POS_PACK(1000, PANEL_H - 264);
    d.dims        = VIDEO_SCALE_PACK(64, 64);
-   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(1280, 720));
-   gfx_display_ctx_switch.scissor_end(sw, VIDEO_SCALE_PACK(1280, 720));
+   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
+   gfx_display_ctx_switch.scissor_end(sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
 }
 
 static uintptr_t load_px(switch_video_t *sw, const uint32_t *px,
@@ -2094,7 +2108,7 @@ static void lane_3d(void)
    };
    unsigned fw0 = fw_count, i;
 #endif
-   switch_video_t *sw = driver_new(1280, 720, true);
+   switch_video_t *sw = driver_new(PANEL_W, PANEL_H, true);
    nxg_t *g           = (nxg_t*)sw->gpu;
    CHECK(g && g->has3d, "no 3D engine");
    CHECK(!gfx_display_ctx_switch.handles_transform
@@ -2154,19 +2168,19 @@ static void lane_3d(void)
    top = at(sw, 630, 100);
    bot = at(sw, 630, 163);
    mid = at(sw, 630, 132);
-   CHECK(near(top, 0x0000ff, 6) && near(bot, 0xff0000, 6)
-         && near(mid, 0x7f007f, 6),
+   CHECK(close_to(top, 0x0000ff, 6) && close_to(bot, 0xff0000, 6)
+         && close_to(mid, 0x7f007f, 6),
          "shading %06x / %06x / %06x", top, mid, bot);
 
    /* half white over blue, premultiplied; then red on the right */
    t = SW_MUL255(255u, 128u, t);
-   CHECK(near(at(sw, 810, 230), t | (t << 8) | (0xffu << 16), 2),
+   CHECK(close_to(at(sw, 810, 230), t | (t << 8) | (0xffu << 16), 2),
          "blended %06x", at(sw, 810, 230));
    CHECK(at(sw, 840, 230) == 0x0000ff, "the 2D engine's draw after: %06x",
          at(sw, 840, 230));
 
    /* the scissor */
-   CHECK(near(at(sw, 1031, 230), 0x0000ff, 0) && at(sw, 1032, 230) == 0,
+   CHECK(close_to(at(sw, 1031, 230), 0x0000ff, 0) && at(sw, 1032, 230) == 0,
          "scissor on the 3D engine: %06x | %06x", at(sw, 1031, 230),
          at(sw, 1032, 230));
 
@@ -2200,11 +2214,11 @@ static void draws_many(switch_video_t *sw)
    for (i = 0; i < NXG_3D_TICS + 8; i++)
    {
       d.texture = many[i];
-      d.pos     = VIDEO_POS_PACK((i % 256) * 5, 720 - 8 - (i / 256) * 5);
-      gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(1280, 720));
+      d.pos     = VIDEO_POS_PACK((i % 256) * 5, PANEL_H - 8 - (i / 256) * 5);
+      gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
    }
    /* the same texture again: its descriptor again */
-   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(1280, 720));
+   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
 }
 
 static void draws_one(switch_video_t *sw)
@@ -2222,7 +2236,7 @@ static void draws_one(switch_video_t *sw)
    d.texture      = many[0];
    d.pos          = VIDEO_POS_PACK(10, 10);
    d.dims         = VIDEO_SCALE_PACK(4, 4);
-   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(1280, 720));
+   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
 }
 
 static void lane_3d_pool(void)
@@ -2230,7 +2244,7 @@ static void lane_3d_pool(void)
    uint32_t px = 0xff808080u;
    unsigned i, d0, b0;
    int slices[NXG_FRAMES + 1];
-   switch_video_t *sw = driver_new(1280, 720, true);
+   switch_video_t *sw = driver_new(PANEL_W, PANEL_H, true);
    nxg_t *g           = (nxg_t*)sw->gpu;
    for (i = 0; i < NXG_3D_TICS + 8; i++)
       many[i] = load_px(sw, &px, 1, 1);
@@ -2381,33 +2395,33 @@ static void draws_fx(switch_video_t *sw)
    memcpy(m.data, quarter, sizeof(quarter));
    d.texture      = tex4;
    d.matrix_data  = &m;
-   d.pos          = VIDEO_POS_PACK(300, 720 - 364);
+   d.pos          = VIDEO_POS_PACK(300, PANEL_H - 364);
    d.dims         = VIDEO_SCALE_PACK(64, 64);
    c.color        = NULL;
-   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(1280, 720));
+   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
    c.color        = fx_color;
    d.texture      = 0;
    d.matrix_data  = NULL;
    d.pos          = VIDEO_POS_PACK(0, 0);
-   d.dims         = VIDEO_SCALE_PACK(1280, 720);
+   d.dims         = VIDEO_SCALE_PACK(PANEL_W, PANEL_H);
    for (e = 0; e < 6; e++)
    {
       fx_disp.effect_mesh     = e < 2 ? &fx_ribbon : &fx_quad;
       fx_disp.effect_vertices = e < 2 ? 10 : 4;
       d.effect                = fxh[e];
       gfx_display_ctx_switch.draw_pipeline(&d, &fx_disp, sw,
-            VIDEO_SCALE_PACK(1280, 720));
+            VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
       /* and the draw after it, which an effect leaves to the pipeline */
-      gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(1280, 720));
+      gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
    }
    /* a menu draw after the effects: its own state again */
    c.color       = NULL;
    d.effect      = NULL;
    d.texture     = tex4;
    d.matrix_data = &m;
-   d.pos         = VIDEO_POS_PACK(200, 720 - 264);
+   d.pos         = VIDEO_POS_PACK(200, PANEL_H - 264);
    d.dims        = VIDEO_SCALE_PACK(64, 64);
-   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(1280, 720));
+   gfx_display_ctx_switch.draw(&d, sw, VIDEO_SCALE_PACK(PANEL_W, PANEL_H));
 }
 
 static void lane_3d_effects(void)
@@ -2424,7 +2438,7 @@ static void lane_3d_effects(void)
    unsigned e, i, r0, d0, inv0;
    uint64_t ribbon_va;
    uint32_t used;
-   switch_video_t *sw = driver_new(1280, 720, true);
+   switch_video_t *sw = driver_new(PANEL_W, PANEL_H, true);
    nxg_t *g           = (nxg_t*)sw->gpu;
 
    fx_describe();
@@ -2492,8 +2506,8 @@ static void lane_3d_effects(void)
             "effect %u: %u vertices", e, r->count);
       CHECK(r->ubo_v && r->ubo_v == r->ubo_f && r->ubo_size_v >= 0x400
             && r->ubo_size_f >= 0x400, "effect %u: uniforms not bound", e);
-      CHECK(r->xf[0] == 640.0f && r->xf[1] == -360.0f && r->xf[3] == 640.0f
-            && r->xf[4] == 360.0f, "effect %u: viewport", e);
+      CHECK(r->xf[0] == PANEL_W * 0.5f && r->xf[1] == PANEL_H * -0.5f
+            && r->xf[3] == PANEL_W * 0.5f && r->xf[4] == PANEL_H * 0.5f, "effect %u: viewport", e);
       CHECK(r->shader_invalidates > inv0, "effect %u: code not invalidated",
             e);
       if (e == 0)
@@ -2504,7 +2518,7 @@ static void lane_3d_effects(void)
                "ribbon simple uniforms %f %f %f", r->ubo[0], r->ubo[1],
                r->ubo[2]);
       else
-         CHECK(r->ubo[16] == 1280.0f && r->ubo[17] == 720.0f
+         CHECK(r->ubo[16] == PANEL_W && r->ubo[17] == PANEL_H
                && r->ubo[18] == 1.5f
                && r->ubo[19] == (e >= 4 ? -1.0f : 1.0f),
                "effect %u uniforms %f %f %f %f", e, r->ubo[16], r->ubo[17],
@@ -2544,7 +2558,7 @@ static void lane_3d_effects(void)
 /* The Switch 2 keeps the 2D engine's terms */
 static void lane_3d(void)
 {
-   switch_video_t *sw = driver_new(1280, 720, true);
+   switch_video_t *sw = driver_new(PANEL_W, PANEL_H, true);
    CHECK(gfx_display_ctx_switch.handles_transform
          && !gfx_display_ctx_switch.handles_vertex_strip,
          "the menus hand over matrices with no 3D engine");
