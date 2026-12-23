@@ -172,9 +172,6 @@ enum
    XMB_TEXTURE_RESUME,
    XMB_TEXTURE_SAVESTATE,
    XMB_TEXTURE_LOADSTATE,
-   XMB_TEXTURE_RECORDREPLAY,
-   XMB_TEXTURE_PLAYREPLAY,
-   XMB_TEXTURE_HALTREPLAY,
    XMB_TEXTURE_UNDO,
    XMB_TEXTURE_CORE_INFO,
    XMB_TEXTURE_BLUETOOTH,
@@ -448,6 +445,7 @@ typedef struct
 
 #include "menu_core_aliases.h"
 #include "xmb_monochrome.h"
+#include "menu_icon_size.h"
 
 typedef struct xmb_handle
 {
@@ -6440,19 +6438,16 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_SETTING_ACTION_RESUME_ACHIEVEMENTS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_RESUME]);
       case MENU_SETTING_ACTION_CLOSE:
+      case MENU_SETTING_ACTION_HALTREPLAY:
       case MENU_SETTING_ACTION_CLOSE_HORIZONTAL:
       case MENU_SETTING_ACTION_DELETE_ENTRY:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_CLOSE]);
+      case MENU_SETTING_ACTION_RECORDREPLAY:
       case MENU_SETTING_ACTION_SAVESTATE:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SAVESTATE]);
+      case MENU_SETTING_ACTION_PLAYREPLAY:
       case MENU_SETTING_ACTION_LOADSTATE:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_LOADSTATE]);
-      case MENU_SETTING_ACTION_PLAYREPLAY:
-         return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_PLAYREPLAY]);
-      case MENU_SETTING_ACTION_RECORDREPLAY:
-         return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_RECORDREPLAY]);
-      case MENU_SETTING_ACTION_HALTREPLAY:
-         return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_HALTREPLAY]);
       case MENU_SETTING_ACTION_CORE_OPTIONS:
          /* Exact matches first: an entry whose label *is* one of these
           * must not be captured by a shorter label that happens to be
@@ -9727,12 +9722,6 @@ static const char *xmb_texture_path(unsigned id)
          return "savestate.png";
       case XMB_TEXTURE_LOADSTATE:
          return "loadstate.png";
-      case XMB_TEXTURE_RECORDREPLAY:
-         return "savestate.png";
-      case XMB_TEXTURE_PLAYREPLAY:
-         return "loadstate.png";
-      case XMB_TEXTURE_HALTREPLAY:
-         return "close.png";
       case XMB_TEXTURE_UNDO:
          return "undo.png";
       case XMB_TEXTURE_CORE_INFO:
@@ -9997,16 +9986,60 @@ static void xmb_sync_wideglyph(xmb_handle_t *xmb)
    xmb_compute_wideglyph(xmb);
 }
 
-static void xmb_load_monochrome(xmb_handle_t *xmb, const char *iconpath)
+/* Different filenames in external packs, identical built-in masks.
+ * Each owner precedes its borrower in the fixed texture list. */
+static const uint8_t xmb_mono_shared[][2] = {
+   { XMB_TEXTURE_ADD_FAVORITE, XMB_TEXTURE_FAVORITE },
+   { XMB_TEXTURE_ACHIEVEMENTS, XMB_TEXTURE_ACHIEVEMENT_LIST },
+   { XMB_TEXTURE_EXIT, XMB_TEXTURE_CLOSE },
+   { XMB_TEXTURE_INFO, XMB_TEXTURE_CORE_INFO },
+   { XMB_TEXTURE_NETWORK, XMB_TEXTURE_WIFI },
+#ifdef HAVE_NETWORKING
+   { XMB_TEXTURE_UPDATER, XMB_TEXTURE_ROOM },
+#endif
+   { XMB_TEXTURE_VIDEO, XMB_TEXTURE_MOVIE },
+   { XMB_TEXTURE_INPUT_SETTINGS, XMB_TEXTURE_INPUT_REMAPPING_OPTIONS }
+};
+
+static MENU_ICON_GCC_SIZE void xmb_detach_mono_icons(xmb_handle_t *xmb)
+{
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(xmb_mono_shared); i++)
+   {
+      gfx_surface_t **slot = &xmb->textures.list[xmb_mono_shared[i][0]];
+      if (*slot == xmb->textures.list[xmb_mono_shared[i][1]])
+         *slot = NULL;
+   }
+}
+
+static MENU_ICON_GCC_SIZE void xmb_load_monochrome(xmb_handle_t *xmb, const char *iconpath)
 {
    struct gfx_mono_work *work = (struct gfx_mono_work*)malloc(sizeof(*work));
    enum texture_filter_type filter = gfx_display_texture_filter();
    bool rgba = gfx_surface_wants_rgba();
-   unsigned i;
+   unsigned i, j;
+   /* Share only successful built-in uploads, never file fallbacks. */
+   gfx_surface_t *shared[ARRAY_SIZE(xmb_mono_shared)] = {0};
    for (i = 0; i < XMB_TEXTURE_GLYPH_FIRST; i++)
    {
       const char *name = xmb_texture_path(i);
-      if (name && !xmb_mono_upload(work, &xmb->textures.list[i], name, 0, rgba))
+      if (!name)
+         continue;
+      for (j = 0; j < ARRAY_SIZE(xmb_mono_shared); j++)
+         if (i == xmb_mono_shared[j][0] && shared[j] && !xmb->textures.list[i])
+         {
+            xmb->textures.list[i] = shared[j];
+            break;
+         }
+      if (j < ARRAY_SIZE(xmb_mono_shared))
+         continue;
+      if (xmb_mono_upload(work, &xmb->textures.list[i], name, 0, rgba))
+      {
+         for (j = 0; j < ARRAY_SIZE(xmb_mono_shared); j++)
+            if (i == xmb_mono_shared[j][1])
+               shared[j] = xmb->textures.list[i];
+      }
+      else
       {
          char path[PATH_MAX_LENGTH];
          fill_pathname_join_special(path, iconpath, name, sizeof(path));
@@ -10257,6 +10290,7 @@ static void xmb_context_reset_internal(xmb_handle_t *xmb,
          APPLICATION_SPECIAL_DIRECTORY_ASSETS_XMB_ICONS);
 
    xmb_layout(xmb);
+   xmb_detach_mono_icons(xmb);
    xmb->assets_missing = false;
    if (menu_xmb_theme == XMB_ICON_THEME_MONOCHROME
          || menu_xmb_theme == XMB_ICON_THEME_MONOCHROME_INVERTED)
@@ -13458,6 +13492,7 @@ error:
 static void xmb_free_textures(xmb_handle_t *xmb)
 {
    unsigned i;
+   xmb_detach_mono_icons(xmb);
    menu_core_art_free(&xmb->core_art);
    for (i = 0; i < ARRAY_SIZE(xmb->mono_core_icons); i++)
    {

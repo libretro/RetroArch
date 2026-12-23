@@ -5455,6 +5455,36 @@ static void xmb_test_options_general_group(void)
          "PSP uses a contiguous Options list");
 }
 
+static void xmb_test_shared_icons(xmb_handle_t *xmb)
+{
+   struct gfx_mono_work *work = (struct gfx_mono_work*)malloc(sizeof(*work));
+   uint32_t *pixels = (uint32_t*)malloc(sizeof(work->pixels));
+   gfx_surface_t first = {0}, second = {0};
+   unsigned i;
+   CHECK(work && pixels, "allocate monochrome comparison buffers");
+   for (i = 0; work && pixels && i < ARRAY_SIZE(xmb_mono_shared); i++)
+   {
+      unsigned slot = xmb_mono_shared[i][0];
+      unsigned owner = xmb_mono_shared[i][1];
+      unsigned side = xmb_mono_render(work, xmb_texture_path(owner), 0);
+      CHECK(owner < slot && side == GFX_MONO_SIDE, "monochrome owner loads first");
+      memcpy(pixels, work->pixels, sizeof(work->pixels));
+      CHECK(xmb_mono_render(work, xmb_texture_path(slot), 0) == side &&
+            !memcmp(pixels, work->pixels, sizeof(work->pixels)),
+            "shared monochrome art must match pixel for pixel");
+      xmb->textures.list[owner] = xmb->textures.list[slot] = &first;
+      xmb_detach_mono_icons(xmb);
+      CHECK(!xmb->textures.list[slot] && xmb->textures.list[owner] == &first,
+            "release only the borrowed slot");
+      xmb->textures.list[slot] = &second;
+      xmb_detach_mono_icons(xmb);
+      CHECK(xmb->textures.list[slot] == &second, "preserve independent theme art");
+      xmb->textures.list[slot] = xmb->textures.list[owner] = NULL;
+   }
+   free(pixels);
+   free(work);
+}
+
 int main(int argc, char **argv)
 {
    static menu_handle_t driver;
@@ -5484,6 +5514,7 @@ int main(int argc, char **argv)
    xmb->tabs[1] = XMB_SYSTEM_TAB_SETTINGS;
    menu_rows_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
    menu_rows_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
+   xmb_test_shared_icons(xmb);
    xmb_test_description_spacing();
    xmb_test_browser_preview(xmb, &lists);
    xmb_test_group_thumbnail_targets(xmb, &lists);

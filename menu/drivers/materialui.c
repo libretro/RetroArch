@@ -306,10 +306,6 @@ enum
    MUI_TEXTURE_UNDO_LOAD_STATE,
    MUI_TEXTURE_UNDO_SAVE_STATE,
    MUI_TEXTURE_STATE_SLOT,
-   MUI_TEXTURE_PLAY_REPLAY,
-   MUI_TEXTURE_RECORD_REPLAY,
-   MUI_TEXTURE_HALT_REPLAY,
-   MUI_TEXTURE_REPLAY_SLOT,
    MUI_TEXTURE_TAKE_SCREENSHOT,
    MUI_TEXTURE_CONFIGURATIONS,
    MUI_TEXTURE_LOAD_CONTENT,
@@ -2677,14 +2673,6 @@ static const char *materialui_texture_path(unsigned id)
          return "undo_load_state.png";
       case MUI_TEXTURE_UNDO_SAVE_STATE:
          return "undo_save_state.png";
-      case MUI_TEXTURE_REPLAY_SLOT:
-         return "state_slot.png";
-      case MUI_TEXTURE_PLAY_REPLAY:
-         return "load_state.png";
-      case MUI_TEXTURE_RECORD_REPLAY:
-         return "save_state.png";
-      case MUI_TEXTURE_HALT_REPLAY:
-         return "remove.png";
       case MUI_TEXTURE_DISK:
          return "disk.png";
       case MUI_TEXTURE_EJECT:
@@ -4765,7 +4753,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_VIDEO_PRESENT_TIMING_FROM_DISPLAY:
          return MUI_TEXTURE_LATENCY;
       case MENU_ENUM_LABEL_VIDEO_THREADED_PRESENT_REPEAT:
-         return MUI_TEXTURE_PLAY_REPLAY;
+         return MUI_TEXTURE_LOAD_STATE;
 #ifdef HAVE_VIDEO_FILTER
       case MENU_ENUM_LABEL_VIDEO_FILTER_THREADS:
          return MUI_TEXTURE_SHADERS;
@@ -5259,7 +5247,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_UNDO_SAVE_LOAD_STATE:
          return MUI_TEXTURE_UNDO_SAVE_STATE;
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_REPLAY:
-         return MUI_TEXTURE_PLAY_REPLAY;
+         return MUI_TEXTURE_LOAD_STATE;
 #ifdef HAVE_SCREENSHOTS
 #ifdef HAVE_GFX_WIDGETS
       case MENU_ENUM_LABEL_NOTIFICATION_SHOW_SCREENSHOT_DURATION:
@@ -5580,7 +5568,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_REPLAY_MAX_KEEP:
          return MUI_TEXTURE_HISTORY;
       case MENU_ENUM_LABEL_REPLAY_AUTO_INDEX:
-         return MUI_TEXTURE_PLAY_REPLAY;
+         return MUI_TEXTURE_LOAD_STATE;
       case MENU_ENUM_LABEL_VIDEO_GPU_SCREENSHOT:
          return MUI_TEXTURE_TAKE_SCREENSHOT;
 #ifdef HAVE_COMPRESSION
@@ -18723,18 +18711,18 @@ static void materialui_list_insert(void *userdata,
             }
             else if (string_is_equal(label, MENU_ENUM_LABEL_PLAY_REPLAY_STR))
             {
-               node->layout.icon_texture_index = MUI_TEXTURE_PLAY_REPLAY;
+               node->layout.icon_texture_index = MUI_TEXTURE_LOAD_STATE;
                node->layout.icon_type          = MUI_ICON_TYPE_INTERNAL;
             }
             else if (string_is_equal(label, MENU_ENUM_LABEL_RECORD_REPLAY_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_RECORDING_SETTINGS_STR))
             {
-               node->layout.icon_texture_index = MUI_TEXTURE_RECORD_REPLAY;
+               node->layout.icon_texture_index = MUI_TEXTURE_SAVE_STATE;
                node->layout.icon_type          = MUI_ICON_TYPE_INTERNAL;
             }
             else if (string_is_equal(label, MENU_ENUM_LABEL_HALT_REPLAY_STR))
             {
-               node->layout.icon_texture_index = MUI_TEXTURE_HALT_REPLAY;
+               node->layout.icon_texture_index = MUI_TEXTURE_REMOVE;
                node->layout.icon_type          = MUI_ICON_TYPE_INTERNAL;
             }
             else if (string_is_equal(label, MENU_ENUM_LABEL_DISK_TRAY_EJECT_STR)
@@ -18821,7 +18809,7 @@ static void materialui_list_insert(void *userdata,
             }
             else if (string_is_equal(label, MENU_ENUM_LABEL_REPLAY_SLOT_STR))
             {
-               node->layout.icon_texture_index = MUI_TEXTURE_REPLAY_SLOT;
+               node->layout.icon_texture_index = MUI_TEXTURE_STATE_SLOT;
                node->layout.icon_type          = MUI_ICON_TYPE_INTERNAL;
             }
             else if (string_is_equal(label, MENU_ENUM_LABEL_TAKE_SCREENSHOT_STR)

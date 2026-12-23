@@ -269,7 +269,6 @@ static MUI_ICON_ATTR bool mui_icon_draw(uint32_t *out, int id)
          }
          break;
       case MUI_TEXTURE_REMOVE:
-      case MUI_TEXTURE_HALT_REPLAY:
          for (i = 0; i < 3; i++)
             MUI_ICON_BOX(16, 48 + 32 * i, i ? 64 : 96, 16);
          for (i = 0; i < 34; i++)
@@ -355,7 +354,6 @@ static MUI_ICON_ATTR bool mui_icon_draw(uint32_t *out, int id)
             mui_icon_band(out, 118 + i, i ? 61 + i : 62, 86 - i, MUI_ICON_SOLID);
          break;
       case MUI_TEXTURE_SAVE_STATE:
-      case MUI_TEXTURE_RECORD_REPLAY:
          mui_icon_rounded(out, 24, 16, 144, 144, 16, MUI_ICON_SOLID);
          for (i = 16; i < 47; i++)
             mui_icon_band(out, i, 121 + i, 168, MUI_ICON_CLEAR);
@@ -367,7 +365,6 @@ static MUI_ICON_ATTR bool mui_icon_draw(uint32_t *out, int id)
          break;
 
       case MUI_TEXTURE_STATE_SLOT:
-      case MUI_TEXTURE_REPLAY_SLOT:
          mui_icon_rounded(out, 24, 24, 144, 144, 16, MUI_ICON_SOLID);
          for (i = 48; i < 144; i++)
          {
@@ -3358,7 +3355,6 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
          mui_icon_keyboard_cap(pixels, i == MUI_TEXTURE_KEY_HOVER, rgba);
          break;
       case MUI_TEXTURE_LOAD_STATE:
-      case MUI_TEXTURE_PLAY_REPLAY:
          mui_icon_last_arrows(pixels, 0);
          break;
       case MUI_TEXTURE_UPDATER:
