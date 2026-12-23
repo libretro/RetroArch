@@ -1213,9 +1213,12 @@ static unsigned retro_task_threaded_due_main(retro_task_t *task,
       retro_time_t *now);
 
 /* The running tasks gather() reports on after dropping running_lock;
- * main thread only, grown as needed and freed at deinit. */
-static retro_task_t **task_report    = NULL;
-static size_t         task_report_cap = 0;
+ * main thread only. Keep the first batch off the heap. The array
+ * is refilled each pass, so growth need not copy the initial slots. */
+#define TASK_REPORT_INITIAL 8
+static retro_task_t  *task_report_initial[TASK_REPORT_INITIAL];
+static retro_task_t **task_report     = task_report_initial;
+static size_t         task_report_cap = TASK_REPORT_INITIAL;
 
 static void retro_task_threaded_gather(void)
 {
@@ -1250,12 +1253,14 @@ static void retro_task_threaded_gather(void)
       if (want > task_report_cap && want <= (size_t)-1 / sizeof(*task_report))
       {
          retro_task_t **grown;
-         size_t cap = task_report_cap ? task_report_cap : 8;
-         if (task_report_cap && cap <= (size_t)-1 / sizeof(*grown) / 2)
+         size_t cap = task_report_cap;
+         if (cap <= (size_t)-1 / sizeof(*grown) / 2)
             cap *= 2;
          if (cap < want)
             cap = want;
-         grown = (retro_task_t**)realloc(task_report, cap * sizeof(*grown));
+         grown = (retro_task_t**)realloc(
+               task_report == task_report_initial ? NULL : task_report,
+               cap * sizeof(*grown));
          if (grown)
          {
             task_report     = grown;
@@ -2071,9 +2076,10 @@ static void retro_task_threaded_deinit(void)
    worker_thread   = NULL;
    worker_self     = NULL;
 
-   free(task_report);
-   task_report     = NULL;
-   task_report_cap = 0;
+   if (task_report != task_report_initial)
+      free(task_report);
+   task_report     = task_report_initial;
+   task_report_cap = TASK_REPORT_INITIAL;
 }
 
 static struct retro_task_impl impl_threaded = {
