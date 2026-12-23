@@ -15,7 +15,9 @@
 #define string_is_equal_noncase(a,b) (!strcasecmp(a,b))
 #define string_is_equal(a,b) (!strcmp(a,b))
 #define menu_driver_media_can_open(s) true
-#define menu_paste_viewer_active() false
+#define menu_paste_viewer_active() viewer_active
+#define menu_media_music_supported(s) (!strcasecmp(path_get_extension(s), "mp3"))
+#define path_is_valid(s) true
 #define menu_content_target(row,label) false
 #define menu_load_content_row(i) ((i) == 7)
 #define path_is_empty(a) true
@@ -30,6 +32,8 @@
 #define runloop_msg_queue_push(...) abort()
 #define task_push_http_transfer(...) (abort(), NULL)
 #define MENU_ENVIRON_OPEN_HTTP_MOVIE 1
+#define MENU_ENVIRON_OPEN_MUSIC 3
+#define HAVE_NETWORKING
 
 typedef int retro_task_t;
 typedef struct { int status; } http_transfer_data_t;
@@ -52,7 +56,8 @@ static retro_task_t task_id, *menu_content_download;
 static size_t menu_content_download_row;
 static bool menu_content_download_viewer;
 static const char *expected = "mov";
-static unsigned synchronous, queued, opened;
+static unsigned synchronous, queued, opened, music_opened;
+static bool viewer_active;
 static void *pending;
 static void (*finish)(retro_task_t *, void *, void *, const char *);
 
@@ -80,6 +85,12 @@ struct gfx_anim_preview *menu_driver_take_http_preview(const char *url);
 #endif
 static int open_now(int type, void *url, void *user)
 {
+   if (type == MENU_ENVIRON_OPEN_MUSIC)
+   {
+      assert(!strncmp(url, "cache/", 6));
+      music_opened++;
+      return 0;
+   }
 #ifdef MENU_ASYNC_MOVIE
    if (type == MENU_ENVIRON_HAS_HTTP_MOVIE)
       return live ? 0 : -1;
@@ -210,6 +221,24 @@ int main(void)
          finish(&task_id, &response, pending, NULL);
          assert(opened == 4 + i && !menu_content_download);
       }
+   }
+   {
+      /* The viewer plays music from the cached file, and only while open. */
+      static const char *song = "https://example.org/song.mp3";
+      unsigned was_queued = queued, was_opened = opened;
+      expected = "mp3";
+      viewer_active = true;
+      menu_request_content_url(song, true, 0);
+      assert(queued == was_queued + 1 && !music_opened);
+      finish(&task_id, &response, pending, NULL);
+      assert(music_opened == 1 && !menu_content_download);
+      menu_request_content_url(song, true, 0);
+      assert(music_opened == 2 && queued == was_queued + 1);
+      menu_request_content_url("https://example.org/other.mp3", true, 0);
+      assert(queued == was_queued + 2);
+      viewer_active = false;
+      finish(&task_id, &response, pending, NULL);
+      assert(music_opened == 2 && opened == was_opened && !menu_content_download);
    }
    {
       gfx_thumbnail_t thumb = {true, "https://example.org/a%20b.mp4"};

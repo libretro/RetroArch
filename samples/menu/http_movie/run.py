@@ -10,7 +10,9 @@ source = (here.parents[2] / "menu/menu_driver.c").read_text(encoding="utf-8")
 start = source.rindex("#ifdef MENU_ASYNC_MOVIE", 0, source.index("struct menu_movie_job\n{"))
 end = source.index("static void menu_http_movie_deinit(", start)
 paste = source.index("static void menu_request_content_url(", end)
-code = source[start:end] + source[paste:source.index("\n}", paste) + 2]
+music = source.index("static bool menu_viewer_open_music(")
+code = source[music:source.index("\n}", music) + 2] + "\n"
+code += source[start:end] + source[paste:source.index("\n}", paste) + 2]
 row = source.index("bool menu_driver_http_movie_row(")
 code += "\n" + source[row:source.index("\n}", row) + 2]
 selected = source.index("bool menu_driver_http_movie_selected(")
