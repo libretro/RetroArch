@@ -886,6 +886,8 @@ enum materialui_browser_icon
    MUI_BROWSER_GRID,
    MUI_BROWSER_LIST,
    MUI_BROWSER_CHEVRON,
+   MUI_CHOICE_DOWN,
+   MUI_CHOICE_UP,
    MUI_MEDIA_CAPTIONS,
    MUI_MEDIA_REWIND,
    MUI_MEDIA_FORWARD,
@@ -1019,6 +1021,7 @@ typedef struct materialui_handle
    unsigned entry_divider_width;
    unsigned sublabel_gap;
    unsigned sublabel_padding;
+   unsigned settings_hint_width;
    /* Navigation bar parameters
     * Note: layout width and height are convenience
     * variables used when determining usable width/
@@ -3390,6 +3393,7 @@ static void materialui_init_browser_icons(materialui_handle_t *mui, uint32_t *sc
     * antialiased edge inside the region passed to the rasterizer. */
    static const uint8_t inset[MUI_BROWSER_ICON_COUNT][2] = {
       {2, 4}, {2, 4}, {2, 2}, {2, 4}, {7, 4}, /* sort, grid, list, chevron */
+      {5, 8}, {5, 8}, /* collapsed and expanded choices */
       {1, 4}, {1, 4}, {1, 4}, {3, 4}, {3, 4}  /* captions, seek, skip */
    };
    unsigned icon, i;
@@ -3466,6 +3470,13 @@ static void materialui_init_browser_icons(materialui_handle_t *mui, uint32_t *sc
                   /* The rounded tip ends before the second wedge begins. */
                   edge = menu_media_wedge(u < 11.875f ? u-2 : u-12, v, 10, 0.5, 1.5);
                dx = MAX(0.0f, 1.0f + edge);
+               dy = 0.0f;
+            }
+            else if (icon == MUI_CHOICE_DOWN || icon == MUI_CHOICE_UP)
+            {
+               float v = icon == MUI_CHOICE_DOWN ? py : 24.0f - py;
+               float slope = (fabsf(px - 12.0f) + v - 15.0f) * 0.707107f;
+               dx = MAX(0.0f, 1.0f + MAX(9.0f - v, slope));
                dy = 0.0f;
             }
             else if (icon == MUI_BROWSER_CHEVRON)
@@ -4515,6 +4526,14 @@ static const char *materialui_sublabel_view(materialui_handle_t *mui,
    return mui->row_text;
 }
 
+static int materialui_sublabel_columns(const materialui_handle_t *mui, int width)
+{
+   unsigned advance = mui->font_data.hint.glyph_width;
+   if (mui->settings_page && !mui->settings_results && mui->word_wrap == word_wrap)
+      advance = MAX(advance, mui->settings_hint_width);
+   return MAX(1, width / (int)advance);
+}
+
 /* > Returns number of lines required to display
  *   the sublabel of entry 'entry_idx' */
 static uint8_t materialui_count_sublabel_lines(
@@ -4554,7 +4573,7 @@ static uint8_t materialui_count_sublabel_lines(
    sublabel_width_max = usable_width - (int)mui->sublabel_padding;
 
    return materialui_count_lines(materialui_sublabel_view(mui, &entry,
-         sublabel_width_max / (int)mui->font_data.hint.glyph_width));
+         materialui_sublabel_columns(mui, sublabel_width_max)));
 }
 
 /* Category actions and their visibility switches share the same artwork.
@@ -6262,7 +6281,9 @@ static void materialui_draw_setting_meter(materialui_handle_t *mui,
       int mark, active, rest;
       int radius;
       float ink[16];
+      float *accent = mui->colors.list_icon;
       float alpha = (color & 0xff) / 255.0f;
+      float fraction = menu_setting_meter_fraction(entry);
       /* Keep both the handle and its vertical hit area in the owning row. */
       y = MAX(row_top + (int)height / 2,
             MIN(y, row_top + row_height - 1 - (int)height / 2));
@@ -6270,7 +6291,12 @@ static void materialui_draw_setting_meter(materialui_handle_t *mui,
             MIN(y - row_top, row_top + row_height - 1 - y));
       radius = MIN(radius, MIN(y - (int)disp->header_height,
                   (int)VIDEO_SCALE_H(dims) - (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - 1 - y));
-      mark = menu_slider_track(entry, x, y, width, radius, menu_setting_meter_fraction(entry));
+      /* Only the anchor owns pointer input while the popup is open. */
+      if (mui->popup.rows && entry != &mui->popup.rows[mui->popup.anchor].entry)
+         mark = fraction >= 0.0f && fraction <= 1.0f
+               ? (int)(fraction * (width - thumb) + 0.5f) : -1;
+      else
+         mark = menu_slider_track(entry, x, y, width, radius, fraction);
       if (mark >= 0)
       {
          bool own_blend = !disp->blend_on;
@@ -6278,15 +6304,20 @@ static void materialui_draw_setting_meter(materialui_handle_t *mui,
             gfx_display_blend_begin(disp->dispctx, userdata);
          active = mark - gap;
          rest = mark + (int)thumb + gap;
-         hex32_to_rgba_normalized(color >> 8, ink, alpha);
+         if ((entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
+               && mui->changed_setting_color != MENU_CHANGED_SETTING_COLOR_OFF)
+         {
+            hex32_to_rgba_normalized(color >> 8, ink, alpha);
+            accent = ink;
+         }
          if (active > 0)
             materialui_draw_indicator(mui, disp, userdata, dims, x, y - (int)track / 2,
-                  active, track, MIN((unsigned)active, track) / 2, ink);
+                  active, track, MIN((unsigned)active, track) / 2, accent);
          materialui_draw_indicator(mui, disp, userdata, dims, x + mark, y - (int)height / 2,
-               thumb, height, thumb / 2, ink);
+               thumb, height, thumb / 2, accent);
          if (rest < (int)width)
          {
-            gfx_display_set_alpha(ink, alpha * 0.30f);
+            hex32_to_rgba_normalized(color >> 8, ink, alpha * 0.30f);
             materialui_draw_indicator(mui, disp, userdata, dims, x + rest, y - (int)track / 2,
                   width - rest, track, MIN(width - rest, track) / 2, ink);
          }
@@ -6527,7 +6558,8 @@ static void materialui_compute_entries_box_default(
          const menu_file_list_cbs_t *item = (const menu_file_list_cbs_t*)list->list[i].actiondata;
          node->layout.choice_list = item && menu_setting_opens_choice_list(item->setting);
          node->layout.stacked_slider = item && menu_materialui_slider_index(item->enum_idx) >= 0
-               && usable_width < (int)mui->font_data.list.glyph_width * 44;
+               && (usable_width < (int)mui->font_data.list.glyph_width * 44
+                  || usable_width < (int)mui->icon_size * 8);
       }
 
       num_sublabel_lines = materialui_count_sublabel_lines(
@@ -9424,7 +9456,7 @@ static void materialui_render_default_layout(
       }
 
       sublabel = materialui_sublabel_view(mui, entry,
-            sublabel_width / (int)mui->font_data.hint.glyph_width);
+            materialui_sublabel_columns(mui, sublabel_width));
 
       /* Draw sublabel string
        * > Note: We must allow text to be drawn off-screen
@@ -9512,7 +9544,7 @@ static void materialui_render_default_layout(
                   - (int)mui->landscape_optimization.entry_margin;
 
             unsigned arrow = !key_width && (node->choice_list || menu_shader_slider(entry)) && usable_width > (int)mui->icon_size * 3
-                  ? mui->font_data.list.glyph_width * 2 : 0;
+                  ? MAX(mui->font_data.list.glyph_width * 2, mui->icon_size / 3) : 0;
             entry_value_width_max -= MIN(entry_value_width_max, reserve);
 
             /* Apply ticker */
@@ -9586,16 +9618,16 @@ static void materialui_render_default_layout(
             entry_value_width += arrow;
             if (arrow)
             {
-               float right = entry_x + node->entry_width - mui->margin
-                     - mui->landscape_optimization.entry_margin;
-               gfx_display_draw_text(mui->font_data.list.font,
-                     mui->popup.rows && entry_selected ? "\xe2\x96\xb4" : "\xe2\x96\xbe",
-                     right, label_y, video_dims, entry_value_color, TEXT_ALIGN_RIGHT,
-                     1.0f, false, 0.0f, draw_text_outside);
+               unsigned icon = mui->popup.rows && entry_selected ? MUI_CHOICE_UP : MUI_CHOICE_DOWN;
+               materialui_draw_icon(userdata, p_disp, video_dims, arrow,
+                     GFX_SURFACE_HANDLE(mui->textures.browser_icons[icon]),
+                     value_right - (int)arrow,
+                     label_y - mui->font_data.list.line_centre_offset - arrow * 0.5f,
+                     0, 1, mui->colors.list_icon, mymat);
             }
 
             if ((entry_selected || menu_shader_slider(entry)
-                     || (mui->settings_page && !mui->popup.rows
+                     || ((mui->settings_page || mui->popup.rows)
                          && menu_materialui_slider_index(entry->enum_idx) >= 0))
                   && menu_setting_has_diagram(entry) && usable_width > 0)
             {
@@ -14928,6 +14960,16 @@ MUI_NOINLINE static void materialui_init_fonts(materialui_handle_t *mui,
          video_is_threaded, "a", &paths, face, wideglyph);
    materialui_init_font(p_disp, &mui->font_data.hint, hint_size,
          video_is_threaded, "t", &paths, face, wideglyph);
+   /* A single narrow 't' underestimates prose in proportional fonts. */
+   mui->settings_hint_width = 0;
+   if (mui->font_data.hint.font)
+   {
+      static const char sample[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+      int pixels = font_driver_get_message_width(mui->font_data.hint.font,
+            sample, sizeof(sample) - 1, 1.0f);
+      if (pixels > 0)
+         mui->settings_hint_width = (pixels + (sizeof(sample) - 1) / 2) / (sizeof(sample) - 1);
+   }
 }
 
 /* Compute the positions of the widgets */
