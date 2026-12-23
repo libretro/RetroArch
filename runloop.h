@@ -506,6 +506,8 @@ struct runloop
 
    bool perfcnt_enable;
    bool paused_hotkey;
+   /* runloop_sync_vsync_outruns(), as the rates were last set */
+   bool vsync_outruns;
 
    /* content_closing: true while the core is being torn down, from
     * the first step of closing until the last.
@@ -920,6 +922,20 @@ static INLINE bool runloop_sync_audio_exact(float display_hz,
                   max_timing_skew, true) & RUNLOOP_SYNC_EXACT_RATE) != 0;
 }
 
+/* Whether vsync is kept but cannot hold the content to its rate: the
+ * display presents faster than the content runs, by more than the skew
+ * audio follows - 59.73 fps on a 144 Hz panel. Each present returns
+ * within a refresh, so a blocking audio write is all that holds the
+ * core, and it lets go a device period at a time. */
+static INLINE bool runloop_sync_vsync_outruns(float display_hz,
+      float input_fps, float multiple, float max_timing_skew, bool vrr)
+{
+   if ((input_fps <= 0.0f) || (display_hz <= 0.0f) || (multiple <= 0.0f))
+      return false;
+   return runloop_sync_plan_for(display_hz, input_fps, multiple,
+         max_timing_skew, vrr) == RUNLOOP_SYNC_VSYNC_HOLDS;
+}
+
 /* Everything the pace decision reads, gathered once per iteration into
  * one word. Each bit is one fact about this iteration, named for what
  * it means rather than where it lives: fast-forward is NONBLOCKING
@@ -956,9 +972,11 @@ enum runloop_pace_fact
    PACE_FACT_DRIVER_PACING_MISSING = (1 << 20),/* Driver Pacing is on, but
                                              the driver has no backend
                                              that took it */
-   PACE_FACT_DUPE_SKIP       = (1 << 21)  /* Skip Duplicate Frames is
+   PACE_FACT_DUPE_SKIP       = (1 << 21), /* Skip Duplicate Frames is
                                              leaving the core's repeats
                                              unpresented */
+   PACE_FACT_VSYNC_OUTRUNS   = (1 << 22)  /* runloop_sync_vsync_outruns(),
+                                             with audio that blocks */
 };
 
 typedef unsigned runloop_pace_facts_t;
@@ -1047,6 +1065,26 @@ static INLINE bool runloop_pace_dupe_skip_engages(runloop_pace_facts_t f,
                      | RUNLOOP_PACE_TIMER | RUNLOOP_PACE_NOWINDOW));
 }
 
+/* VSync on a display that outruns the content holds nothing, and the
+ * audio write that does lets the core go a device period at a time - a
+ * frame's worth at a 64 ms latency - so frames reach the display
+ * unevenly. The timer holds the content's period there and rate
+ * control keeps the fill off the write; without rate control the timer
+ * and the device would be two clocks, and audio is left to hold. */
+static INLINE bool runloop_pace_outrun_engages(runloop_pace_facts_t f,
+      unsigned pace)
+{
+   return    (f & PACE_FACT_VSYNC_OUTRUNS)
+          && (f & PACE_FACT_RATE_CONTROL)
+          && (f & PACE_FACT_CORE_RAN)
+          && !(f & PACE_FACT_FASTMOTION)
+          && !(f & PACE_FACT_PAUSED)
+          && !(f & PACE_FACT_MENU_ALIVE)
+          && !(f & PACE_FACT_SCANLINE_SYNC)
+          && !(f & PACE_FACT_DRIVER_PACING)
+          && (pace & ~RUNLOOP_PACE_AUDIO) == RUNLOOP_PACE_VSYNC;
+}
+
 static INLINE unsigned runloop_pace_sources(runloop_pace_facts_t f)
 {
    unsigned pace = RUNLOOP_PACE_NONE;
@@ -1121,6 +1159,8 @@ static INLINE unsigned runloop_pace_decide(runloop_pace_facts_t f)
    else if (runloop_pace_driver_fallback(f, pace))
       pace |= RUNLOOP_PACE_TIMER;
    else if (runloop_pace_dupe_skip_engages(f, pace))
+      pace |= RUNLOOP_PACE_TIMER;
+   else if (runloop_pace_outrun_engages(f, pace))
       pace |= RUNLOOP_PACE_TIMER;
    return pace;
 }

@@ -1218,6 +1218,113 @@ static void test_menu_table(void)
          "period; a timer as well would beat against it)");
 }
 
+/* VSync kept on a display that outruns the content, a blocking audio
+ * write all that holds the core: the timer holds the content's period,
+ * and only there. */
+static void test_outrun(void)
+{
+   runloop_pace_facts_t o = PACE_FACT_FOCUSED | PACE_FACT_CORE_RAN
+      | PACE_FACT_PRESENTABLE | PACE_FACT_VSYNC | PACE_FACT_AUDIO_HOLDING
+      | PACE_FACT_RATE_CONTROL | PACE_FACT_VSYNC_OUTRUNS;
+
+   DRIVER_ROW(o, RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_AUDIO | RUNLOOP_PACE_TIMER,
+         "outrun: the timer at the content's period");
+   DRIVER_ROW(o & ~PACE_FACT_AUDIO_HOLDING,
+         RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_TIMER,
+         "outrun, a frame with no audio written: the timer still");
+   DRIVER_ROW(o | PACE_FACT_WRAPPER,
+         RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_AUDIO | RUNLOOP_PACE_TIMER,
+         "outrun, threaded video without display pacing: the timer");
+   DRIVER_ROW(o & ~PACE_FACT_FOCUSED,
+         RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_AUDIO | RUNLOOP_PACE_TIMER,
+         "outrun, unfocused: the timer");
+
+   DRIVER_ROW(o & ~PACE_FACT_VSYNC_OUTRUNS,
+         RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_AUDIO,
+         "a display that holds the content: VSync and audio, as before");
+   DRIVER_ROW(o & ~PACE_FACT_RATE_CONTROL,
+         RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_AUDIO,
+         "outrun, no rate control: audio holds, never two clocks");
+   DRIVER_ROW(o & ~PACE_FACT_CORE_RAN,
+         RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_AUDIO,
+         "outrun, no content frame: no timer");
+   DRIVER_ROW(o | PACE_FACT_MENU_ALIVE,
+         RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_AUDIO,
+         "outrun, menu up: the menu's own pacing");
+   DRIVER_ROW(o | PACE_FACT_PAUSED,
+         RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_AUDIO,
+         "outrun, paused: no timer");
+   DRIVER_ROW(o | PACE_FACT_PAUSED | PACE_FACT_FRAME_LIMIT,
+         RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_AUDIO | RUNLOOP_PACE_TIMER,
+         "outrun, paused with a frame limit: its timer, once");
+   DRIVER_ROW(o | PACE_FACT_FASTMOTION | PACE_FACT_NONBLOCKING,
+         RUNLOOP_PACE_AUDIO,
+         "outrun, fast-forward: unthrottled by the timer");
+   DRIVER_ROW(o | PACE_FACT_FORCE_NONBLOCK, RUNLOOP_PACE_AUDIO,
+         "outrun, vsync not relied on: audio alone");
+   DRIVER_ROW(o | PACE_FACT_VRR | PACE_FACT_FRAME_LIMIT,
+         RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_AUDIO | RUNLOOP_PACE_TIMER,
+         "outrun, VRR: its own timer, once");
+   DRIVER_ROW(o | PACE_FACT_WRAPPER | PACE_FACT_DISPLAY_PACING,
+         RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_AUDIO | RUNLOOP_PACE_DISPLAY,
+         "outrun, display pacing: the hold alone");
+   DRIVER_ROW(o | PACE_FACT_SCANLINE_SYNC | PACE_FACT_SCANLINE_LOCKED,
+         RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_AUDIO | RUNLOOP_PACE_SCANLINE,
+         "outrun, scanline sync locked: the scanline");
+   DRIVER_ROW(o | PACE_FACT_SCANLINE_SYNC,
+         RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_AUDIO,
+         "outrun, scanline sync between locks: no timer of this kind");
+   DRIVER_ROW(o | PACE_FACT_DRIVER_PACING,
+         RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_AUDIO | RUNLOOP_PACE_DRIVER,
+         "outrun, driver pacing: the driver's release");
+   DRIVER_ROW(o | PACE_FACT_DUPE_SKIP,
+         RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_AUDIO | RUNLOOP_PACE_TIMER,
+         "outrun, dupe skip: one timer");
+   DRIVER_ROW((o & ~PACE_FACT_VSYNC) & ~PACE_FACT_AUDIO_HOLDING,
+         RUNLOOP_PACE_TIMER,
+         "outrun, vsync off: the gap limiter, as before");
+   DRIVER_ROW(o & ~PACE_FACT_VSYNC, RUNLOOP_PACE_AUDIO,
+         "outrun, vsync off, audio holding: audio alone");
+   check(!runloop_pace_outrun_engages(o,
+            RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_TIMER),
+         "outrun: never beside another timer");
+
+   /* What sets the fact: vsync kept, the display past the skew and
+    * faster than the content. */
+   check(runloop_sync_vsync_outruns(144.0f, 59.7275f, 1.0f,
+            PACING_TEST_MAX_SKEW, false),
+         "59.73 fps on 144 Hz: outruns");
+   check(runloop_sync_vsync_outruns(120.0f, 59.7275f, 1.0f,
+            PACING_TEST_MAX_SKEW, false),
+         "59.73 fps on 120 Hz at interval 1: outruns");
+   check(runloop_sync_vsync_outruns(75.0f, 60.0f, 1.0f,
+            PACING_TEST_MAX_SKEW, false),
+         "60 fps on 75 Hz: outruns");
+   check(!runloop_sync_vsync_outruns(120.0f, 59.7275f, 2.0f,
+            PACING_TEST_MAX_SKEW, false),
+         "59.73 fps on 120 Hz at interval 2: vsync holds it");
+   check(!runloop_sync_vsync_outruns(60.0f, 59.7275f, 1.0f,
+            PACING_TEST_MAX_SKEW, false),
+         "59.73 fps on 60 Hz: vsync holds it");
+   check(!runloop_sync_vsync_outruns(60.0f, 75.0f, 1.0f,
+            PACING_TEST_MAX_SKEW, false),
+         "75 fps on 60 Hz: vsync is not relied on");
+   check(!runloop_sync_vsync_outruns(144.0f, 59.7275f, 1.0f,
+            PACING_TEST_MAX_SKEW, true),
+         "59.73 fps on 144 Hz, VRR: the exact rate's own timer");
+   check(!runloop_sync_vsync_outruns(144.0f, 0.0f, 1.0f,
+            PACING_TEST_MAX_SKEW, false)
+         && !runloop_sync_vsync_outruns(0.0f, 60.0f, 1.0f,
+            PACING_TEST_MAX_SKEW, false)
+         && !runloop_sync_vsync_outruns(144.0f, 60.0f, 0.0f,
+            PACING_TEST_MAX_SKEW, false),
+         "no rate known: nothing outruns");
+
+   printf("   outrun: the timer holds the content's period where vsync "
+          "is kept on a display that outruns it, with rate control, and "
+          "nowhere a hold, a release or another timer already paces\n");
+}
+
 int main(void)
 {
    printf("runloop pacing decisions:\n");
@@ -1234,6 +1341,7 @@ int main(void)
    test_swap_interval();
    test_sync_plan();
    test_sync_audio_exact();
+   test_outrun();
    test_content_step();
    test_menu_table();
    test_driver_pacing();

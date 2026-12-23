@@ -1641,6 +1641,7 @@ static void driver_adjust_system_rates(
    unsigned sync_plan                     = RUNLOOP_SYNC_VSYNC_HOLDS
          | (vrr_runloop_enable ? RUNLOOP_SYNC_EXACT_RATE : 0);
    bool audio_exact                       = false;
+   bool vsync_outruns                     = false;
 #ifdef HAVE_OPENXR
    unsigned headset_fit                   = video_timing_changed
       ? video_xr_pace_interval(video_st->headset_hz, (float)input_fps,
@@ -1713,6 +1714,14 @@ static void driver_adjust_system_rates(
             video_driver_thread_wrapper_active()
             && settings->bools.video_threaded_display_pacing,
             settings->bools.video_vsync);
+      /* Black frames and subframes are presents of their own that
+       * vsync holds; a headset that paces has its own interval */
+      vsync_outruns = !black_frame_insertion && shader_subframes <= 1
+            && !video_st->headset_interval
+            && !(video_st->headset_runloop_hz > 0.0f)
+            && runloop_sync_vsync_outruns(timing_skew_hz, (float)input_fps,
+                  (float)video_swap_interval, audio_max_timing_skew,
+                  vrr_runloop_enable);
 
       if (video_timing_changed
             && !(sync_plan & RUNLOOP_SYNC_WITHIN_SKEW) && !vrr_runloop_enable)
@@ -1754,6 +1763,7 @@ static void driver_adjust_system_rates(
       return;
 
    runloop_st->flags &= ~RUNLOOP_FLAG_FORCE_NONBLOCK;
+   runloop_st->vsync_outruns = vsync_outruns;
 
    if (!(sync_plan & RUNLOOP_SYNC_VSYNC_HOLDS))
    {
