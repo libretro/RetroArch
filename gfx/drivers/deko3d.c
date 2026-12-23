@@ -2659,7 +2659,11 @@ static void *dk3d_init(const video_info_t *video)
    matrix_4x4_ortho(dk->mvp_default, 0.0f, 1.0f, 0.0f, 1.0f, -1.0f, 1.0f);
 
    dkDeviceMakerDefaults(&dm);
-   dm.flags   = DkDeviceFlags_DepthZeroToOne | DkDeviceFlags_OriginLowerLeft;
+#ifdef __SWITCH2__
+   dm.flags = DkDeviceFlags_DepthZeroToOne;
+#else
+   dm.flags = DkDeviceFlags_DepthZeroToOne | DkDeviceFlags_OriginLowerLeft;
+#endif
    dm.cbDebug = dk3d_debug_cb;
    if (!(dk->device = dkDeviceCreate(&dm)))
       goto error;
