@@ -311,25 +311,29 @@ $(EXT_INTER_TARGET): $(OBJ)
 
 %.o: %.c
 	@$(if $(Q), $(shell echo echo CC $<),)
-	$(Q)$(CC) $(CFLAGS) -c $(OBJOUT)$@ $<
+	$(Q)$(CC) $(CFLAGS) -MMD -MP -c $(OBJOUT)$@ $<
 
 %.o: %.cpp
 	@$(if $(Q), $(shell echo echo CXX $<),)
-	$(Q)$(CXX) $(CFLAGS) -c $(OBJOUT)$@ $<
+	$(Q)$(CXX) $(CFLAGS) -MMD -MP -c $(OBJOUT)$@ $<
 
 %.o: %.S
 	@$(if $(Q), $(shell echo echo CC $<),)
-	$(Q)$(CC) $(CFLAGS) -c $(OBJOUT)$@ $<
+	$(Q)$(CC) $(CFLAGS) -MMD -MP -c $(OBJOUT)$@ $<
 
 %.binobj: %.bin
 	@$(if $(Q), $(shell echo echo LD $@),)
 	$(Q)$(LD) -r -b binary $(OBJOUT)$@ $<
 
+# An object is out of date when a header it reads is: enums and structs
+# laid out differently from one object to the next, otherwise
+-include $(filter %.d,$(OBJ:.o=.d))
+
 clean:
 	@$(if $(Q), echo $@,)
 	$(Q)rm -f $(EXT_TARGET)
 	$(Q)rm -f $(EXT_INTER_TARGET)
-	$(Q)rm -f $(OBJ)
+	$(Q)rm -f $(OBJ) $(OBJ:.o=.d)
 
 .PHONY: clean
 

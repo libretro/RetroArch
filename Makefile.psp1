@@ -81,9 +81,15 @@ EXTRA_TARGETS = EBOOT.PBP
 PSP_EBOOT_TITLE = RetroArch PSP1
 
 OBJS += griffin/griffin.o
+CFLAGS += -MMD -MP
+EXTRA_CLEAN = $(OBJS:.o=.d)
 
 PSPSDK=$(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
+
+# An object is out of date when a header it reads is: enums and structs
+# laid out differently from one object to the next, otherwise
+-include $(filter %.d,$(OBJS:.o=.d))
 
 pspsh-debug:
 	pspsh -e reset

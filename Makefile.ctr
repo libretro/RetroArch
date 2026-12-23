@@ -338,11 +338,11 @@ ctr-shaders:
 
 %.o: %.cpp
 	@$(if $(Q), $(shell echo echo CXX $<),)
-	$(Q)$(CXX) -c -o $@ $< $(CXXFLAGS) $(INCDIRS)
+	$(Q)$(CXX) -MMD -MP -c -o $@ $< $(CXXFLAGS) $(INCDIRS)
 
 %.o: %.c
 	@$(if $(Q), $(shell echo echo CC $<),)
-	$(Q)$(CC) -c -o $@ $< $(CFLAGS) $(INCDIRS)
+	$(Q)$(CC) -MMD -MP -c -o $@ $< $(CFLAGS) $(INCDIRS)
 
 %.o: %.s
 	@$(if $(Q), $(shell echo echo CC $<),)
@@ -350,7 +350,7 @@ ctr-shaders:
 
 %.o: %.S
 	@$(if $(Q), $(shell echo echo CC $<),)
-	$(Q)$(CC) -c -o $@ $< $(ASFLAGS)
+	$(Q)$(CC) -MMD -MP -c -o $@ $< $(ASFLAGS)
 
 %.a:
 	@$(if $(Q), $(shell echo echo AR $<),)
@@ -386,9 +386,13 @@ $(TARGET).3ds: $(TARGET).elf $(TARGET).bnr $(TARGET).icn $(APP_RSF)
 $(TARGET).cia: $(TARGET).elf $(TARGET).bnr $(TARGET).icn $(APP_RSF)
 	$(MAKEROM) -f cia -o $@ $(MAKEROM_ARGS_COMMON) -DAPP_ENCRYPTED=false
 
+# An object is out of date when a header it reads is: enums and structs
+# laid out differently from one object to the next, otherwise
+-include $(filter %.d,$(OBJ:.o=.d))
+
 clean:
 	@$(if $(Q), echo $@,)
-	$(Q)rm -f $(OBJ)
+	$(Q)rm -f $(OBJ) $(OBJ:.o=.d)
 	$(Q)rm -f $(TARGET).3dsx
 	$(Q)rm -f $(TARGET).elf
 	$(Q)rm -f $(TARGET).3ds

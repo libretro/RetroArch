@@ -327,14 +327,14 @@ $(EXT_INTER_TARGET): $(OBJ)
 
 %.o: %.c
 	@$(if $(Q), $(shell echo echo CC $<),)
-	$(Q)$(CC) $(CFLAGS) -c $(OBJOUT)$@ $<
+	$(Q)$(CC) $(CFLAGS) -MMD -MP -c $(OBJOUT)$@ $<
 
 %.o: %.cpp
-	$(CXX) $(CFLAGS) -c $(OBJOUT)$@ $<
+	$(CXX) $(CFLAGS) -MMD -MP -c $(OBJOUT)$@ $<
 
 %.o: %.S
 	@$(if $(Q), $(shell echo echo CC $<),)
-	$(Q)$(CC) $(CFLAGS) -c $(OBJOUT)$@ $<
+	$(Q)$(CC) $(CFLAGS) -MMD -MP -c $(OBJOUT)$@ $<
 
 %.binobj: %.bin
 	$(LD) -r -b binary $(OBJOUT)$@ $<
@@ -342,11 +342,15 @@ $(EXT_INTER_TARGET): $(OBJ)
 $(APP_BOOTER_DIR)/app_booter.bin:
 	$(MAKE) -C $(APP_BOOTER_DIR)
 
+# An object is out of date when a header it reads is: enums and structs
+# laid out differently from one object to the next, otherwise
+-include $(filter %.d,$(OBJ:.o=.d))
+
 clean:
 	@$(if $(Q), echo $@,)
 	$(Q)rm -f $(EXT_TARGET)
 	$(Q)rm -f $(EXT_INTER_TARGET)
-	$(Q)rm -f $(OBJ)
+	$(Q)rm -f $(OBJ) $(OBJ:.o=.d)
 ifeq ($(HAVE_LIBOGC), 1)
 	$(Q)$(MAKE) -C $(APP_BOOTER_DIR) clean
 endif

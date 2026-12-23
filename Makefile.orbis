@@ -208,15 +208,15 @@ OBJOUT   = -o
 
 %.o: %.c
 	@$(if $(Q), $(shell echo echo CC $<),)
-	$(Q)$(CC) $(CFLAGS) -c $(OBJOUT)$@ $<
+	$(Q)$(CC) $(CFLAGS) -MMD -MP -c $(OBJOUT)$@ $<
 
 %.o: %.cpp
 	@$(if $(Q), $(shell echo echo CXX $<),)
-	$(Q)$(CXX) $(CXXFLAGS) -c $(OBJOUT)$@ $<
+	$(Q)$(CXX) $(CXXFLAGS) -MMD -MP -c $(OBJOUT)$@ $<
 
 %.o: %.S
 	@$(if $(Q), $(shell echo echo CC $<),)
-	$(Q)$(CC) $(CFLAGS) -c $(OBJOUT)$@ $<
+	$(Q)$(CC) $(CFLAGS) -MMD -MP -c $(OBJOUT)$@ $<
 
 %.o: %.s
 	@$(if $(Q), $(shell echo echo CC $<),)
@@ -236,7 +236,11 @@ install:
 	cp $(TARGET).self $(SELF_PATH_INSTALL)/homebrew.self
 	@echo "Installed!"
 
+# An object is out of date when a header it reads is: enums and structs
+# laid out differently from one object to the next, otherwise
+-include $(filter %.d,$(OBJ:.o=.d))
+
 clean:
-	$(Q)rm -f $(OBJ) $(TARGET).elf $(TARGET).oelf $(TARGET).self
+	$(Q)rm -f $(OBJ) $(OBJ:.o=.d) $(TARGET).elf $(TARGET).oelf $(TARGET).self
 
 .PHONY: clean all

@@ -237,11 +237,15 @@ $(OUTPUT): $(OBJ)
 
 %.o: %.c
 	@$(if $(Q), $(shell echo echo CC $<),)
-	$(Q)$(CC) -c -o $@ $(CFLAGS) $<
+	$(Q)$(CC) -MMD -MP -c -o $@ $(CFLAGS) $<
 
 %.o: %.cpp
 	@$(if $(Q), $(shell echo echo CXX $<),)
-	$(Q)$(CXX) -c -o $@ $(CFLAGS) $<
+	$(Q)$(CXX) -MMD -MP -c -o $@ $(CFLAGS) $<
+
+# An object is out of date when a header it reads is: enums and structs
+# laid out differently from one object to the next, otherwise
+-include $(DEPENDS)
 
 clean:
 	@$(if $(Q), $(shell echo echo RM),)

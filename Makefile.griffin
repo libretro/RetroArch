@@ -1306,6 +1306,7 @@ else
 	OBJOUT   = -o
 	LINKOUT  = -o
 	LINK = $(CXX)
+	DEPFLAGS = -MMD -MP
 endif
 
 all: $(EXT_TARGET)
@@ -1334,13 +1335,13 @@ $(EXT_INTER_TARGET): $(OBJ)
 	$(LINK) $(LINKOUT)$@ $(LDFLAGS) $(LIBDIRS) $(OBJ) $(PLATEXTRA) $(LIBS)
 
 %.o: %.c
-	$(CC) $(CFLAGS) -c $(OBJOUT)$@ $<
+	$(CC) $(CFLAGS) $(DEPFLAGS) -c $(OBJOUT)$@ $<
 
 %.o: %.cpp
-	$(CXX) $(CFLAGS) -c $(OBJOUT)$@ $<
+	$(CXX) $(CFLAGS) $(DEPFLAGS) -c $(OBJOUT)$@ $<
 
 %.o: %.S
-	$(CC) $(CFLAGS) -c $(OBJOUT)$@ $<
+	$(CC) $(CFLAGS) $(DEPFLAGS) -c $(OBJOUT)$@ $<
 
 %.bmpobj: %.bmp
 	$(LD) -r -b binary $(OBJOUT)$@ $<
@@ -1421,10 +1422,14 @@ overlays-checkout:
       $(GIT) clone git://github.com/libretro/common-overlays.git $(OVERLAY_DIR); \
    fi
 
+# An object is out of date when a header it reads is: enums and structs
+# laid out differently from one object to the next, otherwise
+-include $(filter %.d,$(OBJ:.o=.d))
+
 clean:
 	rm -f $(EXT_TARGET)
 	rm -f $(EXT_INTER_TARGET)
-	rm -f $(OBJ)
+	rm -f $(OBJ) $(OBJ:.o=.d)
 ifeq ($(platform), wii)
 	$(MAKE) -C $(APP_BOOTER_DIR) clean
 endif

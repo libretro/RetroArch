@@ -130,7 +130,7 @@ endif
 
 clean:
 	@$(if $(Q), $(shell echo echo RM $<),)
-	$(Q)rm -f $(EE_BIN) $(EE_OBJS)
+	$(Q)rm -f $(EE_BIN) $(EE_OBJS) $(EE_OBJS:.o=.d)
 
 prepare:
 	ps2client -h $(PS2_IP) reset
@@ -157,12 +157,16 @@ include $(PS2SDK)/samples/Makefile.eeglobal_cpp
 
 %.o: %.c
 	@$(if $(Q), $(shell echo echo CC $<),)
-	$(Q)$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
+	$(Q)$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -MMD -MP -c $< -o $@
 
 %.o: %.cc
 	@$(if $(Q), $(shell echo echo CXX $<),)
-	$(Q)$(EE_CXX) $(EE_CXXFLAGS) $(EE_INCS) -c $< -o $@
+	$(Q)$(EE_CXX) $(EE_CXXFLAGS) $(EE_INCS) -MMD -MP -c $< -o $@
 
 %.o: %.cpp
 	@$(if $(Q), $(shell echo echo CXX $<),)
-	$(Q)$(EE_CXX) $(EE_CXXFLAGS) $(EE_INCS) -c $< -o $@
+	$(Q)$(EE_CXX) $(EE_CXXFLAGS) $(EE_INCS) -MMD -MP -c $< -o $@
+
+# An object is out of date when a header it reads is: enums and structs
+# laid out differently from one object to the next, otherwise
+-include $(filter %.d,$(EE_OBJS:.o=.d))

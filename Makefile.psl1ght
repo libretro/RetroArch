@@ -131,8 +131,8 @@ SHARED_FLAGS := -DHAVE_GCM \
 		-DHAVE_CHD \
 		-DHAVE_RCHD \
 
-CFLAGS += -std=gnu99 $(SHARED_FLAGS)
-CXXFLAGS += $(SHARED_FLAGS)
+CFLAGS += -std=gnu99 -MMD -MP $(SHARED_FLAGS)
+CXXFLAGS += -MMD -MP $(SHARED_FLAGS)
 
 ifeq ($(DEBUG), 1)
    CFLAGS += -O0 -g
@@ -176,10 +176,14 @@ pkg: create-core
 #	cp $(PACKAGE_BASENAME).pkg $(PACKAGE_BASENAME).gnpdrm.pkg
 #	$(PACKAGE_FINALIZE) $(PACKAGE_BASENAME).gnpdrm.pkg
 
+# An object is out of date when a header it reads is: enums and structs
+# laid out differently from one object to the next, otherwise
+-include $(filter %.d,$(OBJ:.o=.d))
+
 clean:
 	@$(if $(Q), echo $@,)
 	$(Q)rm -f $(ELF_TARGET)
-	$(Q)rm -f $(OBJ)
+	$(Q)rm -f $(OBJ) $(OBJ:.o=.d)
 
 .PHONY: clean
 
