@@ -9466,6 +9466,12 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    config_normalize_speed_scalars(settings);
 
 #ifdef HAVE_OZONE
+   /* Existing full and minimal configurations predate the launcher. */
+   if (!config_get_entry(conf, "ozone_main_menu_layout")
+         && (config_get_entry(conf, "rgui_show_start_screen")
+            || config_get_entry(conf, "menu_driver")))
+      settings->uints.menu_ozone_main_menu_layout = 1;
+
    /* Convert legacy numeric values of Ozone color themes to string identifiers.
     * Necessary to avoid breaking existing configs. */
    {
@@ -11875,6 +11881,10 @@ bool config_save_file(const char *path)
     * TODO: Remove this force-write when the default at line 2095 is fixed. */
    if (minimal)
    {
+#ifdef HAVE_OZONE
+      /* Preserve an explicit Home choice through minimal saves. */
+      config_set_int(conf, "ozone_main_menu_layout", settings->uints.menu_ozone_main_menu_layout);
+#endif
       config_set_string(conf, "rgui_show_start_screen",
             settings->bools.menu_show_start_screen ? "true" : "false");
    }

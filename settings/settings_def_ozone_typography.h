@@ -153,6 +153,11 @@ S_FLOAT_EX(ozone_padding_factor, OZONE_PADDING_FACTOR,
 /* The configuration row lives under defined(HAVE_MENU); other passes are
  * unaffected. */
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
+S_UINT_EX(menu_ozone_main_menu_layout, OZONE_MAIN_MENU_LAYOUT,
+      "ozone_main_menu_layout",
+      0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 1, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_ozone_layout, NULL, NULL, setting_uint_action_left_with_refresh, setting_uint_action_right_with_refresh, 0,
+      "Main Menu Layout",
+      "Choose Home for recent games and shortcuts or Classic for the sidebar and list.")
 S_UINT_EX(menu_ozone_header_icon, OZONE_HEADER_ICON,
       "ozone_header_icon",
       DEFAULT_OZONE_HEADER_ICON, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, OZONE_HEADER_ICON_LAST-1, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_ozone_header_icon, NULL, NULL, setting_uint_action_left_with_refresh, setting_uint_action_right_with_refresh, 0,

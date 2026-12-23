@@ -5369,6 +5369,7 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
       case MENU_ENUM_LABEL_OZONE_CUSTOM_ICONS:
       case MENU_ENUM_LABEL_MATERIALUI_CUSTOM_ICONS:
          return 157;
+      case MENU_ENUM_LABEL_OZONE_MAIN_MENU_LAYOUT:
       case MENU_ENUM_LABEL_OZONE_HEADER_ICON:
       case MENU_ENUM_LABEL_OZONE_HEADER_SEPARATOR:
          return 158;

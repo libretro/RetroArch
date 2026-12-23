@@ -32008,6 +32008,18 @@ MSG_HASH(
    "Replace the content metadata panel with another thumbnail."
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_HOME,
+   "Home"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_CLASSIC,
+   "Classic"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_ALL_GAMES,
+   "All Games"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_OZONE_HEADER_ICON_NONE,
    "None"
    )

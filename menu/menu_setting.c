@@ -7839,6 +7839,14 @@ static size_t setting_get_string_representation_ozone_menu_color_theme(
    return 0;
 }
 
+static size_t setting_get_string_representation_uint_ozone_layout(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   return setting ? setting_copy_message(*setting->value.target.unsigned_integer
+         ? MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_CLASSIC
+         : MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_HOME, s, len) : 0;
+}
+
 static size_t setting_get_string_representation_uint_ozone_header_icon(
       rarch_setting_t *setting, char *s, size_t len)
 {
