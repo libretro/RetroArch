@@ -134,6 +134,45 @@ static void test_pipeline(int s16)
    audio_transfer_free(a, AUDIO_TYPE_VORBIS);
 }
 
+/* Started again on a file with the same headers, in the middle of one:
+ * the decoder is kept, and plays it from the head as a new one does. */
+static void test_restart(void)
+{
+   static float ref[READ_FRAMES], out[READ_FRAMES];
+   void    *a    = open_fixture();
+   uint8_t *copy = (uint8_t*)malloc(sizeof(vorbis_seek_fixture));
+   size_t   n, got = 0;
+   int      i;
+
+   if (!a || !copy)
+   {
+      fprintf(stderr, "FAIL: restart: open\n");
+      failures++;
+      free(copy);
+      if (a)
+         audio_transfer_free(a, AUDIO_TYPE_VORBIS);
+      return;
+   }
+   n = read_frames(a, 0, ref, READ_FRAMES);
+   for (i = 0; i < 2; i++)
+   {
+      read_frames(a, 0, out, 777);
+      memcpy(copy, vorbis_seek_fixture, sizeof(vorbis_seek_fixture));
+      audio_transfer_set_buffer_ptr(a, AUDIO_TYPE_VORBIS, copy,
+            sizeof(vorbis_seek_fixture));
+      if (audio_transfer_start(a, AUDIO_TYPE_VORBIS))
+         got = read_frames(a, 0, out, READ_FRAMES);
+      if (got != n || memcmp(out, ref, n * sizeof(float)))
+      {
+         fprintf(stderr, "FAIL: restart %d: %u frames, or not a new one's\n",
+               i, (unsigned)got);
+         failures++;
+      }
+   }
+   audio_transfer_free(a, AUDIO_TYPE_VORBIS);
+   free(copy);
+}
+
 /* Feed the mono fixture in windows that split the identification,
  * setup and audio packets at different positions. */
 static size_t stream_read(size_t window, int16_t *pcm)
@@ -180,6 +219,7 @@ int main(void)
 {
    test_windows();
    test_pipeline(1);
+   test_restart();
    test_pipeline(0);
    printf("audio_transfer_vorbis_seek: %s (%d failures)\n",
          failures ? "FAIL" : "PASS", failures);

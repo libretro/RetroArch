@@ -5608,6 +5608,12 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
             if (isvorbis && nstreams > 1 && !chained)
             {
                const uint8_t *id, *setup;
+               if (v->stream)
+               {
+                  rvorbis_stream_free(v->stream);
+                  v->stream  = NULL;
+                  v->handle  = NULL;
+               }
                uint32_t id_len, setup_len;
                v->ogg_pkt    = 1;
                v->ogg_serial = ser;
@@ -5637,7 +5643,16 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
                 * residency an open needs; the rest of the file is read
                 * as it plays. */
                size_t rd, wr;
-               if (!(v->stream = rvorbis_stream_new()))
+               if (v->stream)
+               {
+                  /* Started before, on another file or this one: what
+                   * it decodes with may do for this one too. */
+                  rvorbis_stream_reuse(v->stream);
+                  v->handle     = NULL;
+                  v->stream_off = 0;
+                  v->wall       = 0;
+               }
+               else if (!(v->stream = rvorbis_stream_new()))
                   return false;
                for (;;)
                {

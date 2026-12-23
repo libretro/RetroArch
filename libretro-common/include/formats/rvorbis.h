@@ -316,6 +316,16 @@ void rvorbis_stream_reset(rvorbis_stream_t *s);
 void rvorbis_stream_rewind(rvorbis_stream_t *s);
 
 /**
+ * rvorbis_stream_reuse:
+ *
+ * Turns the stream to another file, whose head is to be fed next as to
+ * a new one. Where that file has the identification and setup headers
+ * of the last - as files out of one encoder at one setting do - the
+ * decoder built from them is kept, which is nearly all an open costs.
+ */
+void rvorbis_stream_reuse(rvorbis_stream_t *s);
+
+/**
  * rvorbis_stream_get_error:
  *
  * Returns: the last error, cleared by the call.
