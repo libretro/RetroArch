@@ -5324,9 +5324,49 @@ def close_long_edge(contour):
     return contour
 
 
+def write_edges(words, pos, edges, runs):
+    """Borrow repeated fragments from earlier literal spans only."""
+    # Index pairs of complete edges, keeping two-word deltas indivisible.
+    # Publish spans only once their end is known, so a fragment can
+    # never contain another fragment or cross a contour boundary.
+    def publish(begin, end, offset):
+        for j in range(begin, end - 1):
+            key = edges[j:j + 2]
+            runs.setdefault(key, []).append((offset, edges, j, end))
+            offset += len(edges[j])
+
+    i = begin = 0
+    offset = pos + len(words)
+    while i < len(edges):
+        here = pos + len(words)
+        best = 2  # A reference itself costs two words.
+        for source, other, j, end in runs.get(edges[i:i + 2], ()):
+            if here - source >= 1 << 18:
+                continue
+            size = k = 0
+            while j + k < end and i + k < len(edges):
+                edge = edges[i + k]
+                if edge != other[j + k] or size + len(edge) > 514:
+                    break
+                size += len(edge)
+                k += 1
+            if size > best:
+                best, distance, advance = size, here - source, k
+        if best == 2:
+            words.extend(edges[i])
+            i += 1
+            continue
+        publish(begin, i, offset)
+        words.extend((0x8800 | ((best - 3) << 2) | (distance >> 16),
+                      distance & 0xffff))
+        i += advance
+        begin, offset = i, here + 2
+    publish(begin, i, offset)
+
+
 def encode_contours(drawings, rows):
     """Keep offsets in words and counts in vertices for shared ranges."""
-    offsets, encoded, shapes = {}, [], {}
+    offsets, encoded, shapes, runs = {}, [], {}, {}
     pos = vertex = 0
     for name, points in drawings:
         words = []
@@ -5341,15 +5381,15 @@ def encode_contours(drawings, rows):
                     # Subtract packed 13:13 coordinates so even long
                     # edges can be shared across translated contours.
                     delta = 0x84000000 + ((v - y) << 13) + u - x
-                    assert 0x8000 <= delta >> 16 <= 0x9000
-                    tail.extend((delta >> 16, delta & 0xffff))
+                    assert 0x8000 <= delta >> 16 < 0x8800
+                    tail.append((delta >> 16, delta & 0xffff))
                 else:
-                    tail.append(edge)
+                    tail.append((edge,))
                 x, y = u, v
             # All edges after the start are relative. Only reference
-            # literal runs, never another reference.
+            # original contours, never translated copies.
             x, y, _ = contour[0]
-            if len(tail) > 1:
+            if len(tail) > 1 or (tail and len(tail[0]) > 1):
                 key = tuple(tail)
                 owner = shapes.get(key)
                 if owner is not None and start - owner < (1 << 19):
@@ -5362,7 +5402,7 @@ def encode_contours(drawings, rows):
                     continue
                 shapes[key] = start
             words.extend((0xc000 | x, y))
-            words.extend(tail)
+            write_edges(words, pos, tuple(tail), runs)
             vertex += len(contour)
         encoded.append((name, words))
         pos += len(words)

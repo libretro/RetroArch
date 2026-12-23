@@ -2379,7 +2379,7 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
  * parity across each row preserves holes without a second image buffer. */
 static bool menu_system_outline(uint32_t *p, unsigned id)
 {
-   const uint16_t *resume = NULL;
+   struct gfx_mono_resume resume = {0};
    uint32_t first, next;
    unsigned count, i, y, end;
    const uint16_t *points = menu_system_contour(id, &count);

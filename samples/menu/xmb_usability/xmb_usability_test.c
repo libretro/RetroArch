@@ -5511,13 +5511,16 @@ static void xmb_test_icon_resolution(void)
 
 static void xmb_test_translated_edges(void)
 {
-   /* Two long steps (-512, -8), (+512, +8) and a copy 1024 units
+   /* Two long steps (-512, -8), (+512, +8) in a shared fragment,
+    * then a translated copy 1024 units
     * away on both axes. The first low word resembles a reference. */
    static const uint16_t words[] = {
       0xc400, 1024, 0x83fe, 0xfe00, 0x8401, 0x0200,
-      0xe800, 2048, 6, 0xc000, 0
+      0xc400, 1024, 0x8804, 6,
+      0xe800, 2048, 4, 0xc000, 0
    };
-   const uint16_t *stream = words + 6, *resume = NULL;
+   const uint16_t *stream = words + 10;
+   struct gfx_mono_resume resume = {0};
    uint32_t first = gfx_mono_vertex(&stream, &resume, 0);
    uint32_t next = first, a, b;
    gfx_mono_edge(&stream, &resume, 4, &first, &next, &a, &b);
@@ -5526,7 +5529,7 @@ static void xmb_test_translated_edges(void)
    gfx_mono_edge(&stream, &resume, 3, &first, &next, &a, &b);
    CHECK(b == first, "opposite long delta restores the original position");
    gfx_mono_edge(&stream, &resume, 2, &first, &next, &a, &b);
-   CHECK(!resume && !next && stream == words + ARRAY_SIZE(words),
+   CHECK(!resume.contour && !resume.end && !next && stream == words + ARRAY_SIZE(words),
          "borrowed run resumes at the following contour");
 }
 

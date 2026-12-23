@@ -4,13 +4,33 @@
 #include <stdint.h>
 #include <retro_miscellaneous.h>
 
+/* A translated contour can itself contain a borrowed fragment.
+ * Fragment sources are always literal, so two return slots suffice. */
+struct gfx_mono_resume
+{
+   const uint16_t *contour;
+   const uint16_t *fragment;
+   const uint16_t *end;
+};
+
 /* Only contour starts store absolute x and y. Short edges
  * store biased 8-bit x and 7-bit y deltas in one word. Decode directly
  * into the rasterizers' 13:13 coordinates without an unpack buffer. */
 static INLINE uint32_t gfx_mono_vertex(const uint16_t **stream,
-      const uint16_t **resume, uint32_t prev)
+      struct gfx_mono_resume *resume, uint32_t prev)
 {
-   unsigned word = *(*stream)++;
+   unsigned word = **stream;
+   if ((word & 0xf800) == 0x8800)
+   {
+      /* Nine bits hold the word count minus three, two extend
+       * the backward distance from this marker to 18 bits. */
+      uint32_t distance = ((uint32_t)(word & 3) << 16) | (*stream)[1];
+      resume->fragment = *stream + 2;
+      *stream -= distance;
+      resume->end = *stream + ((word & 0x7ff) >> 2) + 3;
+      word = **stream;
+   }
+   (*stream)++;
    if (word & 0x8000)
    {
       uint32_t y;
@@ -34,7 +54,7 @@ static INLINE uint32_t gfx_mono_vertex(const uint16_t **stream,
           * extend the backward distance beyond 65535 words. */
          uint32_t distance = **stream | ((y >> 13) << 16);
          y &= 8191;
-         *resume = *stream + 1;
+         resume->contour = *stream + 1;
          *stream -= distance;
       }
       return (y << 13) | (word & 8191);
@@ -44,7 +64,7 @@ static INLINE uint32_t gfx_mono_vertex(const uint16_t **stream,
 
 /* Close each contour without reading beyond the current icon's range. */
 static INLINE void gfx_mono_edge(const uint16_t **stream,
-      const uint16_t **resume, unsigned remaining,
+      struct gfx_mono_resume *resume, unsigned remaining,
       uint32_t *first, uint32_t *next, uint32_t *a, uint32_t *b)
 {
    *a = *next;
@@ -52,11 +72,17 @@ static INLINE void gfx_mono_edge(const uint16_t **stream,
       *b = *first;
    else
    {
-      unsigned start = (**stream & 0xc000) == 0xc000;
-      if (start && *resume)
+      unsigned start;
+      if (*stream == resume->end)
       {
-         *stream = *resume;
-         *resume = NULL;
+         *stream = resume->fragment;
+         resume->end = NULL;
+      }
+      start = (**stream & 0xc000) == 0xc000;
+      if (start && resume->contour)
+      {
+         *stream = resume->contour;
+         resume->contour = NULL;
       }
       *next = gfx_mono_vertex(stream, resume, *a);
       if (start)

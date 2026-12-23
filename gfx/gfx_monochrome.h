@@ -41,7 +41,7 @@ static INLINE void gfx_mono_set_hit(unsigned char *p, unsigned i, uint16_t x)
 static bool gfx_mono_band(struct gfx_mono_work *work,
       const uint16_t *points, unsigned count, int offset, int rows, unsigned stride)
 {
-   const uint16_t *resume = NULL;
+   struct gfx_mono_resume resume = {0};
    uint32_t first, next;
    unsigned i, y;
    unsigned char *data = (unsigned char*)work->pixels;
