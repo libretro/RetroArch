@@ -8264,6 +8264,26 @@ static bool check_menu_driver_compatibility(settings_t *settings)
 }
 #endif
 
+#if defined(__linux__) && !defined(ANDROID) && !defined(RARCH_CONSOLE)
+/* Whether RetroArch itself runs from an AppImage.  Whatever an AppImage
+ * starts inherits APPDIR too, so the binary has to be inside of it. */
+static bool config_in_appimage(void)
+{
+   char app_path[PATH_MAX_LENGTH];
+   const char *env = getenv("APPDIR");
+   char *app_dir   = (env && *env) ? realpath(env, NULL) : NULL;
+   bool ret        = false;
+
+   if (app_dir && fill_pathname_application_path(app_path, sizeof(app_path)))
+   {
+      size_t _len = strlen(app_dir);
+      ret         = !strncmp(app_path, app_dir, _len) && app_path[_len] == '/';
+   }
+   free(app_dir);
+   return ret;
+}
+#endif
+
 /**
  * open_default_config_file
  *
@@ -8404,11 +8424,17 @@ static config_file_t *open_default_config_file(void)
       {
          char skeleton_conf[PATH_MAX_LENGTH];
          bool saved          = false;
+         bool use_skeleton   = true;
+#if defined(__linux__) && !defined(ANDROID)
+         /* That one belongs to the RetroArch package of the system:
+          * its folders are not the ones of an AppImage. */
+         use_skeleton        = !config_in_appimage();
+#endif
          /* Build a retroarch.cfg path from the
           * global config directory (/etc). */
          fill_pathname_join_special(skeleton_conf, GLOBAL_CONFIG_DIR,
             FILE_PATH_MAIN_CONFIG, sizeof(skeleton_conf));
-         if ((conf = config_file_new_from_path_to_string(skeleton_conf)))
+         if (use_skeleton && (conf = config_file_new_from_path_to_string(skeleton_conf)))
             RARCH_LOG("[Config] Using skeleton config \"%s\" as base for a new config file.\n", skeleton_conf);
          else
             conf = config_file_new_alloc();
