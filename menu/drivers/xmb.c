@@ -4735,6 +4735,42 @@ static size_t xmb_core_mono_index(const char *display, unsigned platform)
    return menu_mono_index(platform);
 }
 
+/* Equal paths can still have different platform-specific details. */
+static size_t xmb_mono_art_key(size_t id)
+{
+   size_t i;
+   for (i = 0; i < id; i++)
+      if (xmb_mono_icons[i].start == xmb_mono_icons[id].start
+            && xmb_mono_icons[i].count == xmb_mono_icons[id].count
+            && menu_mono_detail_for(xmb_mono_name(i)) ==
+               menu_mono_detail_for(xmb_mono_name(id)))
+         return i;
+   return id;
+}
+
+static gfx_surface_t *xmb_find_playlist_art(xmb_handle_t *xmb,
+      size_t key, bool promote)
+{
+   size_t i;
+   if (GFX_SURFACE_HANDLE(xmb->mono_core_icons[key]))
+      return xmb->mono_core_icons[key];
+   for (i = 0; i < xmb->playlist_art_count; i++)
+      if (xmb->playlist_art[i].index == key)
+      {
+         gfx_surface_t *surface = xmb->playlist_art[i].surface;
+         /* Core rows survive playlist refreshes. Transfer ownership
+          * while existing playlist nodes keep borrowing the surface. */
+         if (promote)
+         {
+            gfx_surface_free(xmb->mono_core_icons[key]);
+            xmb->mono_core_icons[key] = surface;
+            xmb->playlist_art[i] = xmb->playlist_art[--xmb->playlist_art_count];
+         }
+         return surface;
+      }
+   return NULL;
+}
+
 static void xmb_bind_core_art(xmb_handle_t *xmb, const menu_rows_t *list)
 {
    unsigned theme = config_get_ptr()->uints.menu_xmb_theme;
@@ -4768,14 +4804,16 @@ static void xmb_bind_core_art(xmb_handle_t *xmb, const menu_rows_t *list)
       id = xmb_core_mono_index(row->alt, platform);
       if (id < ARRAY_SIZE(xmb_mono_icons))
       {
-         gfx_surface_t **slot = &xmb->mono_core_icons[id];
+         size_t key = xmb_mono_art_key(id);
+         gfx_surface_t **slot = &xmb->mono_core_icons[key];
+         xmb_find_playlist_art(xmb, key, true);
          if (!GFX_SURFACE_HANDLE(*slot) && !work)
             work = (struct gfx_mono_work*)malloc(sizeof(*work));
          if (GFX_SURFACE_HANDLE(*slot) ||
                (work && xmb_mono_draw_icon(work, id)
                && xmb_mono_submit(work, slot, GFX_MONO_SIDE, rgba)))
          {
-            node->core_platform = MENU_PLATFORM_COUNT + (unsigned)id;
+            node->core_platform = MENU_PLATFORM_COUNT + (unsigned)key;
             continue;
          }
       }
@@ -4788,26 +4826,11 @@ static void xmb_bind_core_art(xmb_handle_t *xmb, const menu_rows_t *list)
    free(work);
 }
 
-static gfx_surface_t *xmb_find_playlist_art(const xmb_handle_t *xmb, size_t id)
-{
-   size_t i;
-   for (i = 0; i < xmb->playlist_art_count; i++)
-   {
-      size_t other = xmb->playlist_art[i].index;
-      if (xmb_mono_icons[other].start == xmb_mono_icons[id].start
-            && xmb_mono_icons[other].count == xmb_mono_icons[id].count
-            && menu_mono_detail_for(xmb_mono_name(other)) ==
-               menu_mono_detail_for(xmb_mono_name(id)))
-         return xmb->playlist_art[i].surface;
-   }
-   return NULL;
-}
-
 static MENU_ICON_GCC_SIZE bool xmb_bind_playlist_art(xmb_handle_t *xmb,
       gfx_surface_t **slot, bool *borrowed, struct gfx_mono_work *mono,
       const char *name, size_t len, bool rgba)
 {
-   size_t i, id;
+   size_t i, id, key;
    gfx_surface_t *shared;
    if (!mono)
       return false;
@@ -4817,7 +4840,8 @@ static MENU_ICON_GCC_SIZE bool xmb_bind_playlist_art(xmb_handle_t *xmb,
    /* Pointer and keyboard art have dedicated renderers outside the table. */
    if (id == ARRAY_SIZE(xmb_mono_icons))
       return xmb_mono_upload(mono, slot, name, len, rgba);
-   shared = xmb_find_playlist_art(xmb, id);
+   key = xmb_mono_art_key(id);
+   shared = xmb_find_playlist_art(xmb, key, false);
    if (shared)
    {
       gfx_surface_free(*slot);
@@ -4829,7 +4853,7 @@ static MENU_ICON_GCC_SIZE bool xmb_bind_playlist_art(xmb_handle_t *xmb,
          || !xmb_mono_submit(mono, slot, GFX_MONO_SIDE, rgba))
       return false;
    i = xmb->playlist_art_count++;
-   xmb->playlist_art[i].index = id;
+   xmb->playlist_art[i].index = key;
    xmb->playlist_art[i].surface = *slot;
    *borrowed = true;
    return true;

@@ -5485,22 +5485,29 @@ static void xmb_test_shared_icons(xmb_handle_t *xmb)
       struct xmb_playlist_art art = {0};
       xmb_node_t node = {0};
       size_t cd = xmb_mono_find("Commodore - CD32-content.png");
-      art.index = xmb_mono_find("Atari - Jaguar CD-content.png");
+      art.index = xmb_mono_art_key(xmb_mono_find("Atari - Jaguar CD-content.png"));
       art.surface = &first;
       xmb->playlist_art = &art;
       xmb->playlist_art_count = 1;
       CHECK(art.index < ARRAY_SIZE(xmb_mono_icons) && cd < ARRAY_SIZE(xmb_mono_icons)
-            && xmb_find_playlist_art(xmb, cd) == &first,
+            && xmb_find_playlist_art(xmb, xmb_mono_art_key(cd), false) == &first,
             "CD playlists share the same built-in content art");
-      art.index = xmb_mono_find("Sega - 32X.png");
+      art.index = xmb_mono_art_key(xmb_mono_find("Sega - 32X.png"));
       cd = xmb_mono_find("Sega - Mega Drive - Genesis.png");
       CHECK(art.index < ARRAY_SIZE(xmb_mono_icons) && cd < ARRAY_SIZE(xmb_mono_icons)
-            && !xmb_find_playlist_art(xmb, cd),
+            && !xmb_find_playlist_art(xmb, xmb_mono_art_key(cd), false),
             "keep the Genesis controller detail separate from the 32X");
       cd = xmb_mono_find("Sega - Mega-CD - Sega CD.png");
       CHECK(art.index < ARRAY_SIZE(xmb_mono_icons) && cd < ARRAY_SIZE(xmb_mono_icons)
-            && xmb_find_playlist_art(xmb, cd) == &first,
+            && xmb_find_playlist_art(xmb, xmb_mono_art_key(cd), false) == &first,
             "reuse identical 32X and Mega-CD system artwork");
+      first.handle = 1;
+      CHECK(xmb_find_playlist_art(xmb, xmb_mono_art_key(cd), true) == &first
+            && !xmb->playlist_art_count
+            && xmb->mono_core_icons[art.index] == &first
+            && xmb_find_playlist_art(xmb, art.index, false) == &first,
+            "core owns shared art across playlist rebuilds");
+      xmb->mono_core_icons[art.index] = NULL;
       node.icon = &second;
       node.content_icon = &first;
       node.borrowed_content = true;
