@@ -180,30 +180,23 @@ static int action_scan_input_desc(const char *path,
    {
       size_t first_bind = 0;
       char port_str     = atoi(&label[1]);
-      /* menu_entry_t carries the entry's path/label/value strings
-       * inline -- several KiB even at console path lengths -- so it
-       * is heap-held here rather than framed on the menu task stack. */
-      menu_entry_t *entry = (menu_entry_t*)malloc(sizeof(*entry));
-
-      if (!entry)
-         return -1;
+      struct menu_state *menu_st = menu_state_get_ptr();
+      menu_rows_t *rows = MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu_st, 0);
 
       user_idx = (unsigned)(port_str - 1);
 
-      /* Skip non-bind menu elements */
-      MENU_ENTRY_INITIALIZE((*entry));
-
-      while (first_bind < idx)
+      /* Skip non-bind menu elements. The selection list owns the
+       * callback and setting for the duration of this action. */
+      while (rows && first_bind < idx && first_bind < rows->size)
       {
-         menu_entry_get(entry, 0, first_bind, NULL, false);
-
-         if (entry->setting_type == ST_BIND)
+         const menu_file_list_cbs_t *cbs =
+               (const menu_file_list_cbs_t*)rows->list[first_bind].actiondata;
+         if (cbs && cbs->setting && cbs->setting->type == ST_BIND)
             break;
-
          first_bind++;
       }
-
-      free(entry);
+      if (!rows || first_bind >= rows->size)
+         first_bind = idx;
 
       key = (unsigned)(idx - first_bind);
 
