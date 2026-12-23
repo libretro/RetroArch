@@ -5382,7 +5382,19 @@ static void d3d10_views_draw_pass(d3d10_video_t *d3d10,
    }
    else
    {
+      /* This placement's OutputSize and FinalViewportSize, for this
+       * draw only: the passes ran sized for the first placement */
+      d3d10_pass_t *last = &c->pass[c->shader_preset->passes - 1];
+      float4_t out_size  = last->rt.size_data;
+      float4_t vp_size   = c->output_size;
+      c->output_size.x   = (float)VIDEO_SCALE_W(dst->dims);
+      c->output_size.y   = (float)VIDEO_SCALE_H(dst->dims);
+      c->output_size.z   = 1.0f / c->output_size.x;
+      c->output_size.w   = 1.0f / c->output_size.y;
+      last->rt.size_data = c->output_size;
       d3d10_chain_bind_pass(d3d10, c, c->shader_preset->passes - 1);
+      last->rt.size_data = out_size;
+      c->output_size     = vp_size;
       dev->lpVtbl->IASetPrimitiveTopology(dev,
             D3D10_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
       dev->lpVtbl->IASetVertexBuffers(dev, 0, 1, &d3d10->frame.vbo,

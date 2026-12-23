@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Model queued draws using the shipping Metal constant-binding code."""
+"""Model queued draws, and the sizes a view's placement gives its last
+pass, using the shipping Metal code."""
 import os
 from pathlib import Path
 import re
@@ -18,7 +19,7 @@ while depth:
     end += 1
 binding = source[match.start():end]
 assert "if (!metal_main_view_chain_bind(view, e, i, rce))" in source
-assert "else if (!metal_main_view_chain_bind_last(vs->frameView, c, d->rce))" in source
+assert re.search(r"else if \(!metal_main_view_chain_bind_last\(vs->frameView, c, dst->dims,\s+d->rce\)\)", source)
 assert source.index("if (!data || buffer.length < buffer_sem->size)") < source.index("while (uniform->size)", source.index("static BOOL metal_main_view_chain_bind("))
 assert "commandBufferWithUnretainedReferences" not in source
 
@@ -35,6 +36,11 @@ binding = binding.replace("metal_context_alloc_range(context, &range, size)",
 binding = re.sub(r"(?<!range\.)\bbuffer\.(length|contents)", r"buffer->\1", binding)
 binding = binding.replace("nil", "NULL")
 assert "[rce " not in binding and "[context " not in binding, binding
+
+last_pass = re.search(r"^static BOOL metal_main_view_chain_bind_last\([^;{]*\{(.*?)^\}", source, re.M | re.S)
+assert last_pass, "Metal view placement sizes are missing"
+last_pass = last_pass[1].replace("metal_main_view_chain_bind(view, e, last, rce)", "chain_bind(e, last)")
+assert "metal_main_view" not in last_pass, last_pass
 
 fixture = r'''
 #include <stdio.h>
@@ -102,6 +108,64 @@ static void cleanup(struct device *d)
    }
 }
 BINDING
+#define BOOL int
+#define YES 1
+#define NO 0
+#define VIDEO_SCALE_W(dims) ((dims) & 0xffff)
+#define VIDEO_SCALE_H(dims) ((dims) >> 16)
+typedef struct { float x, y, z, w; } float4_t;
+typedef struct
+{
+   struct { unsigned passes; } *shader;
+   int media;
+   struct { int valid; float4_t output_size; } frame;
+   struct { struct { float4_t size_data; } rt; } pass[2];
+} engine_t;
+typedef struct { engine_t engine; } metal_view_chain_t;
+static float4_t seen_output, seen_viewport;
+static int rotation;
+static int retroarch_get_rotation(void) { return rotation; }
+static BOOL chain_bind(engine_t *e, size_t pass)
+{
+   seen_output   = e->pass[pass].rt.size_data;
+   seen_viewport = e->frame.output_size;
+   return YES;
+}
+static BOOL bind_last(metal_view_chain_t *c, unsigned vp_dims)
+{LAST_PASS}
+/* OutputSize turns with the picture, but not a media view's;
+ * FinalViewportSize stays, and both are given back */
+static int check_last_pass(void)
+{
+   static metal_view_chain_t c;
+   unsigned media;
+   (void)retroarch_get_rotation;
+   c.engine.shader = malloc(sizeof(*c.engine.shader));
+   CHECK(c.engine.shader);
+   c.engine.shader->passes          = 2;
+   c.engine.frame.valid             = 1;
+   c.engine.frame.output_size.x     = 7.0f;
+   c.engine.pass[1].rt.size_data.x  = 9.0f;
+   for (media = 0; media < 2; media++)
+      for (rotation = 0; rotation < 4; rotation++)
+      {
+         float w = 320.0f;
+         float h = 200.0f;
+         int turned = !media && (rotation & 1);
+         c.engine.media = media;
+         CHECK(bind_last(&c, (200u << 16) | 320u));
+         CHECK(seen_viewport.x == w && seen_viewport.y == h);
+         CHECK(seen_viewport.z == 1.0f / w && seen_viewport.w == 1.0f / h);
+         CHECK(seen_output.x == (turned ? h : w));
+         CHECK(seen_output.y == (turned ? w : h));
+         CHECK(seen_output.z == (turned ? 1.0f / h : 1.0f / w));
+         CHECK(seen_output.w == (turned ? 1.0f / w : 1.0f / h));
+         CHECK(c.engine.frame.output_size.x == 7.0f);
+         CHECK(c.engine.pass[1].rt.size_data.x == 9.0f);
+      }
+   free(c.engine.shader);
+   return 0;
+}
 int main(void)
 {
    const unsigned sizes[] = { 16, 4095, 4096, 8192 };
@@ -171,11 +235,13 @@ int main(void)
       CHECK(metal_bind_slang_constants(&encoder, &device, &semantic, NULL));
    }
    cleanup(&device);
+   if (check_last_pass())
+      return 1;
    puts("PASS: queued Metal constants survive staging reuse, boundaries and allocation refusal");
    return 0;
 }
 '''
-code = fixture.replace("BINDING", binding)
+code = fixture.replace("BINDING", binding).replace("LAST_PASS", last_pass)
 cc = shlex.split(os.environ.get("CC", "cc"))
 flags = shlex.split(os.environ.get("CFLAGS", ""))
 with tempfile.TemporaryDirectory(prefix="retroarch-metal-constants-") as directory:
