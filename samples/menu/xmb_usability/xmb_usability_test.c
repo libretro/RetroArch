@@ -5482,7 +5482,7 @@ static void xmb_test_shared_icons(xmb_handle_t *xmb)
       xmb->textures.list[slot] = xmb->textures.list[owner] = NULL;
    }
    {
-      struct xmb_playlist_art art = {0};
+      struct xmb_mono_art art = {0};
       xmb_node_t node = {0};
       size_t cd = xmb_mono_find("Commodore - CD32-content.png");
       art.index = xmb_mono_art_key(xmb_mono_find("Atari - Jaguar CD-content.png"));
@@ -5490,24 +5490,33 @@ static void xmb_test_shared_icons(xmb_handle_t *xmb)
       xmb->playlist_art = &art;
       xmb->playlist_art_count = 1;
       CHECK(art.index < ARRAY_SIZE(xmb_mono_icons) && cd < ARRAY_SIZE(xmb_mono_icons)
-            && xmb_find_playlist_art(xmb, xmb_mono_art_key(cd), false) == &first,
+            && xmb_find_mono_art(xmb, xmb_mono_art_key(cd), false) == &art,
             "CD playlists share the same built-in content art");
       art.index = xmb_mono_art_key(xmb_mono_find("Sega - 32X.png"));
       cd = xmb_mono_find("Sega - Mega Drive - Genesis.png");
       CHECK(art.index < ARRAY_SIZE(xmb_mono_icons) && cd < ARRAY_SIZE(xmb_mono_icons)
-            && !xmb_find_playlist_art(xmb, xmb_mono_art_key(cd), false),
+            && !xmb_find_mono_art(xmb, xmb_mono_art_key(cd), false),
             "keep the Genesis controller detail separate from the 32X");
       cd = xmb_mono_find("Sega - Mega-CD - Sega CD.png");
       CHECK(art.index < ARRAY_SIZE(xmb_mono_icons) && cd < ARRAY_SIZE(xmb_mono_icons)
-            && xmb_find_playlist_art(xmb, xmb_mono_art_key(cd), false) == &first,
+            && xmb_find_mono_art(xmb, xmb_mono_art_key(cd), false) == &art,
             "reuse identical 32X and Mega-CD system artwork");
       CHECK(!xmb->mono_core_icons, "playlists need no core icon table");
       first.handle = 1;
-      CHECK(xmb_find_playlist_art(xmb, xmb_mono_art_key(cd), true) == &first
+      CHECK(xmb_find_mono_art(xmb, xmb_mono_art_key(cd), true) != NULL
             && !xmb->playlist_art_count
-            && xmb->mono_core_icons[art.index] == &first
-            && xmb_find_playlist_art(xmb, art.index, false) == &first,
+            && xmb->mono_core_count == 1 && xmb->mono_core_icons[0].surface == &first
+            && xmb_find_mono_art(xmb, art.index, false) == xmb->mono_core_icons,
             "core owns shared art across playlist rebuilds");
+      for (i = 0; i < 17; i++)
+         if (i != art.index)
+            CHECK(xmb_find_mono_art(xmb, i, true) != NULL,
+                  "grow core cache past its first allocation");
+      CHECK(xmb->mono_core_count >= 17
+            && xmb_find_mono_art(xmb, art.index, true) == xmb->mono_core_icons
+            && xmb->mono_core_icons[0].surface == &first,
+            "existing core row retains its slot after cache growth");
+      xmb->mono_core_count = 0;
       free(xmb->mono_core_icons);
       xmb->mono_core_icons = NULL;
       node.icon = &second;
