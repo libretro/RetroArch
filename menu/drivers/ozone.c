@@ -5810,7 +5810,12 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
                       | MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
       if (cbs && cbs->setting && cbs->setting->type == ST_BIND)
-         menu_entry_get_draw(&e->entry, i, (menu_rows_t*)src);
+      {
+         /* The transition outlives the source list and its borrowed text. */
+         const char *path = menu_entry_get_draw(&e->entry, i, (menu_rows_t*)src);
+         if (path != e->entry.path)
+            strlcpy(e->entry.path, path, sizeof(e->entry.path));
+      }
       else
       {
          menu_entry_get(&e->entry, 0, i, (void*)src, true);

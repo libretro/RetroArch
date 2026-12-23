@@ -817,6 +817,17 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
             path_enabled = true;
       }
 
+      /* The catalog name takes precedence over any callback path.
+       * Keep snapshots independent and let draws use the catalog. */
+      if (path_enabled && cbs->setting
+            && (use_representation || !path || !*path)
+            && cbs->setting->enum_value_idx != MSG_UNKNOWN
+            && !(cbs->setting->flags & SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION))
+      {
+         display_path = msg_hash_to_str(cbs->setting->enum_value_idx);
+         path_enabled = false;
+      }
+
       if (   (path_enabled
           || (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED))
           && cbs->action_get_value
@@ -827,7 +838,7 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
                && (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED))
          {
             if (path_enabled && path)
-               strlcpy(entry->path, path, sizeof(entry->path));
+               display_path = path;
             menu_shader_row(entry);
          }
          else
@@ -835,7 +846,7 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
          if (cbs->file_unit)
          {
             if (path_enabled && path)
-               strlcpy(entry->path, path, sizeof(entry->path));
+               display_path = path;
             if (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED)
             {
                entry->file_metadata = true;
@@ -850,7 +861,7 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
          {
             entry->spacing = 19;
             if (path_enabled && path)
-               strlcpy(entry->path, path, sizeof(entry->path));
+               display_path = path;
          }
 #endif
          else if (mode == MENU_ENTRY_RESOLVE_DRAW
@@ -952,19 +963,13 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
          entry->setting_type = ST_BOOL;
    }
 
-   if (path_enabled)
+   if (!draw)
    {
-      if (path && *path && !use_representation)
-         strlcpy(entry->path, path, sizeof(entry->path));
-      else if (
-                cbs
-            &&  cbs->setting
-            &&  cbs->setting->enum_value_idx != MSG_UNKNOWN
-            && !(cbs->setting->flags
-               & SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION))
-         strlcpy(entry->path,
-               msg_hash_to_str(cbs->setting->enum_value_idx),
-               sizeof(entry->path));
+      if (path_enabled && !use_representation && path && *path)
+         display_path = path;
+      if (display_path != entry->path)
+         strlcpy(entry->path, display_path, sizeof(entry->path));
+      return entry->path;
    }
    return display_path;
 }

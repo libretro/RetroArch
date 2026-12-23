@@ -2723,6 +2723,18 @@ static void lane_settings_search(void)
       struct menu_state *menu = menu_state_get_ptr();
       menu_rows_t *stack = MENU_LIST_GET(menu->entries.list, 0);
       CHECK(cbs->setting == s && cbs->action_select, "search keeps setting callbacks");
+      {
+         struct menu_row_view row;
+         const char *name;
+         MENU_ENTRY_INITIALIZE(row);
+         row.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
+         name = menu_entry_get_draw(&row, i, &list);
+         CHECK(name == msg_hash_to_str(s->enum_value_idx) && !row.path[0],
+               "draw borrows the translated setting name");
+         menu_entry_get(&row, 0, i, &list, true);
+         CHECK(string_is_equal(row.path, name),
+               "snapshot owns the same translated setting name");
+      }
       if (menu_entries_append(stack, "Settings", "settings", MSG_UNKNOWN,
                MENU_SETTING_ACTION, 0, 0, NULL))
       {
