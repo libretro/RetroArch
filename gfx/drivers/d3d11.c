@@ -12753,10 +12753,10 @@ static bool d3d11_gfx_alive(void* data)
 
    win32_check_window(NULL, &quit, &resize_chain, &d3d11->vp.full_dims);
 
+   /* Set until the frame that resizes the chain clears it: this may be
+    * asked again before that frame, and no resize then is not news. */
    if (resize_chain)
       d3d11->flags |=  D3D11_ST_FLAG_RESIZE_CHAIN;
-   else
-      d3d11->flags &= ~D3D11_ST_FLAG_RESIZE_CHAIN;
 
    if (     (d3d11->flags & D3D11_ST_FLAG_RESIZE_CHAIN)
          && (VIDEO_SCALE_W(d3d11->vp.full_dims)  != 0)
