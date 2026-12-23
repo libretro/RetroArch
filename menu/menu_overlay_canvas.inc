@@ -72,7 +72,7 @@ struct canvas_context
 {
    float x, y;
    unsigned focus;
-   bool open, target;
+   bool open, target, preview;
 };
 
 struct canvas_panel
@@ -719,11 +719,12 @@ static bool overlay_canvas_pick(float x, float y, float *cx, float *cy,
    return false;
 }
 
-static void overlay_canvas_panel(unsigned dims, bool target, struct canvas_panel *panel)
+static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx,
+      struct canvas_panel *panel)
 {
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    bool portrait = h > w;
-   panel->count = target ? 5 : 3;
+   panel->count = ctx->target ? (ctx->preview ? 6 : 5) : 3;
    panel->row = MIN(h / 6, MAX(20, MIN(w, h) / 7));
    panel->w = portrait ? w : MIN(w, MAX(w / 3, 2 * h / 3));
    panel->x = w - panel->w;
@@ -734,7 +735,8 @@ static enum msg_hash_enums overlay_canvas_choice(bool target, unsigned focus)
 {
    static const enum msg_hash_enums choices[] = {
       MSG_OVERLAY_EDIT_COPY, MSG_OVERLAY_EDIT_REMOVE,
-      MSG_OVERLAY_EDIT_ADD, MSG_OVERLAY_EDIT_PASTE, MSG_OVERLAY_EDIT_UNDO
+      MSG_OVERLAY_EDIT_ADD, MSG_OVERLAY_EDIT_PASTE, MSG_OVERLAY_EDIT_UNDO,
+      MSG_OVERLAY_EDIT_TEST
    };
    return choices[focus + (target ? 0 : 2)];
 }
@@ -746,7 +748,7 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
    struct canvas_panel panel;
    bool accept = action == MENU_ACTION_OK;
    bool dismiss = right || action == MENU_ACTION_CANCEL || action == MENU_ACTION_SEARCH;
-   overlay_canvas_panel(dims, ctx->target, &panel);
+   overlay_canvas_panel(dims, ctx, &panel);
    if (action == MENU_ACTION_UP)
       ctx->focus = (ctx->focus + panel.count - 1) % panel.count;
    if (action == MENU_ACTION_DOWN)
@@ -853,7 +855,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          }
          return;
       }
-      action = MENU_ACTION_NOOP;
+      action = choice == MSG_OVERLAY_EDIT_TEST ? MENU_ACTION_START : MENU_ACTION_NOOP;
       clip = choice == MSG_OVERLAY_EDIT_COPY ? CANVAS_COPY :
          choice == MSG_OVERLAY_EDIT_PASTE ? CANVAS_PASTE : 0;
       delete_down = choice == MSG_OVERLAY_EDIT_REMOVE;
@@ -879,7 +881,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    if (right && touch)
       action = MENU_ACTION_CANCEL;
    if ((right && !touch) || held || action == MENU_ACTION_SEARCH ||
-         (toolbar_down && pointer_x >= (int)w / 2 && pointer_x < (int)w * 3 / 4))
+         (toolbar_down && pointer_x >= (int)w * 2 / 3))
    {
       float cx, cy, rw, rh;
       overlay_canvas_stop_drag();
@@ -897,6 +899,15 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas.last_pos = hw->pos;
       ctx->open = true;
       ctx->target = !overlay_canvas.bank->empty_box;
+      ctx->preview = overlay_canvas.test_press;
+      if (ctx->target && *overlay_canvas.selection < n)
+      {
+         const struct overlay_v2_motion *motion =
+               &overlay_canvas.bank->sprites[*overlay_canvas.selection].motion;
+         if (motion->duration_ms && !motion->loop &&
+               (motion->scale != 1.0f || motion->opacity != 1.0f))
+            ctx->preview = true;
+      }
       ctx->focus = 0;
       ctx->x = MAX(0.0f, MIN(1.0f, x));
       ctx->y = MAX(0.0f, MIN(1.0f, y));
@@ -928,20 +939,20 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    }
    overlay_canvas.delete_held = delete_down;
    if (action == MENU_ACTION_INFO || (toolbar_down
-            && pointer_x >= (int)w / 4 && pointer_x < (int)w / 2))
+            && pointer_x >= (int)w / 3 && pointer_x < (int)w * 2 / 3))
    {
       overlay_canvas.light = !overlay_canvas.light;
       overlay_canvas.bank->refresh = true;
       overlay_canvas.pressed = down;
    }
-   if (action == MENU_ACTION_START || (toolbar_down && pointer_x >= (int)w * 3 / 4))
+   if (action == MENU_ACTION_START)
    {
       overlay_canvas.bank->refresh = true;
       overlay_canvas.test_press = !overlay_canvas.test_press;
       overlay_canvas.pressed = down;
    }
    if (action == MENU_ACTION_CANCEL
-         || (toolbar_down && pointer_x < (int)w / 4))
+         || (toolbar_down && pointer_x < (int)w / 3))
    {
       overlay_canvas_close();
       menu_st->input_state.select_inhibit = true;
@@ -1214,14 +1225,10 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
    rect(ctx, dims, view.x, view.y, view.w, view.h,
          frame->light ? 0xffe6e2d7u : 0xff191e24u);
    rect(ctx, dims, 0, 0, w, bar, 0xff343c47);
-   label(ctx, dims, w / 8, bar / 2, bar, "<", 0xffffffff);
-   label(ctx, dims, 5 * w / 8, bar / 2, bar, "...", 0xffffffff);
-   rect(ctx, dims, 3 * w / 8 - bar / 4, bar / 4, bar / 2, bar / 2, 0xffe6e2d7);
-   rect(ctx, dims, 3 * w / 8, bar / 4, bar / 4, bar / 2, 0xff191e24);
-   if (frame->pressed)
-      rect(ctx, dims, 3 * w / 4, 0, w / 4, bar, 0xff191e24);
-   label(ctx, dims, 7 * w / 8, bar / 2, MIN(bar, (int)w / 19), msg_hash_to_str(MSG_OVERLAY_EDIT_TEST),
-         frame->pressed ? 0xff48dacc : 0xffffffff);
+   label(ctx, dims, w / 6, bar / 2, bar, "<", 0xffffffff);
+   label(ctx, dims, 5 * w / 6, bar / 2, bar, "...", 0xffffffff);
+   rect(ctx, dims, w / 2 - bar / 4, bar / 4, bar / 2, bar / 2, 0xffe6e2d7);
+   rect(ctx, dims, w / 2, bar / 4, bar / 4, bar / 2, 0xff191e24);
    w = view.w;
    h = view.h;
    for (i = 0; i < n; i++)
@@ -1284,7 +1291,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
    if (frame->context.open)
    {
       struct canvas_panel panel;
-      overlay_canvas_panel(dims, frame->context.target, &panel);
+      overlay_canvas_panel(dims, &frame->context, &panel);
       for (i = 0; i < panel.count; i++)
       {
          int top = panel.y + i * panel.row;
@@ -1292,6 +1299,9 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          enum msg_hash_enums choice = overlay_canvas_choice(frame->context.target, i);
          rect(ctx, dims, panel.x, top, panel.w, panel.row,
                focus ? 0xff48dacc : 0xff343c47);
+         if (choice == MSG_OVERLAY_EDIT_TEST && frame->pressed)
+            rect(ctx, dims, panel.x + panel.row / 4, top + panel.row * 3 / 8,
+                  panel.row / 4, panel.row / 4, focus ? 0xff101418 : 0xff48dacc);
          label(ctx, dims, panel.x + panel.w / 2, top + panel.row / 2,
                MIN(panel.row / 2, panel.w / 9), msg_hash_to_str(choice),
                focus ? 0xff101418 : 0xffffffff);

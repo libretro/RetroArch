@@ -319,8 +319,8 @@ static void choose_first_action(unsigned dims, bool target)
 {
    struct canvas_panel panel;
    int x, y;
-   overlay_canvas_panel(dims, target, &panel);
-   assert(panel.count == (target ? 5u : 3u));
+   overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
+   assert(panel.count == (target ? 6u : 3u));
    x = panel.x + panel.w / 2;
    y = panel.y + panel.row / 2;
    point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
@@ -385,12 +385,26 @@ static void check_context_menu(unsigned dims)
    assert(begins == gestures + 1 && ends == begins);
 
    /* The toolbar also works without waiting for a long press. */
-   x = VIDEO_SCALE_W(dims) * 5 / 8;
+   x = VIDEO_SCALE_W(dims) * 5 / 6;
    y = view.bar / 2;
    point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
    point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
    assert(overlay_canvas.context.open);
    point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+
+   point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+   assert(overlay_canvas.context.preview);
+   point(&menu, dims, x, y, false, MENU_ACTION_UP);
+   point(&menu, dims, x, y, false, MENU_ACTION_OK);
+   assert(!overlay_canvas.context.open && overlay_canvas.test_press);
+   point(&menu, dims, x, y, false, MENU_ACTION_START);
+   assert(!overlay_canvas.test_press);
+
+   overlay_canvas.bank->sprites[selected].motion.duration_ms = 0;
+   point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+   assert(overlay_canvas.context.target && !overlay_canvas.context.preview);
+   point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
 
    /* Touch release may reset both coordinates to zero. */
    point(&menu, dims, view.x + view.w / 20, view.y + view.h / 4, true, MENU_ACTION_NOOP);
