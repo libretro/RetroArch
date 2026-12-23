@@ -15362,7 +15362,7 @@ OZONE_NOINLINE static void ozone_draw_header(
             (ozone->dimensions.header_height - ozone->fonts.title.line_height
                   - 4 * scale_factor) / 2
                   + ozone->fonts.footer.line_centre_offset,
-            video_dims, ozone->theme->text_sidebar_rgba,
+            video_dims, ozone->theme->text_selected_rgba,
             TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
       ticker_x_offset = 0;
    }
@@ -17328,6 +17328,25 @@ static void ozone_set_header(ozone_handle_t *ozone)
       if (context && !string_is_equal(context, ozone->title))
          utf8cpy(ozone->title_context, sizeof(ozone->title_context), context,
                sizeof(ozone->title_context));
+
+      if (*ozone->title_context && ozone->depth > 2
+            && ozone->categories_selection_ptr <= ozone->system_tab_end
+            && ozone_selected_system_tab(ozone) == OZONE_SYSTEM_TAB_SETTINGS
+            && !menu_settings_search_active())
+      {
+         menu_list_t *lists = menu_state_get_ptr()->entries.list;
+         const menu_rows_t *stack = lists ? MENU_LIST_GET(lists, 0) : NULL;
+         const char *name = stack && stack->size > 2
+               ? menu_cbs_plain_title(stack->list[stack->size - 2].label)
+               : NULL;
+         if (!string_is_empty(name) && !string_is_equal(name, context)
+               && !string_is_equal(name, ozone->title)
+               && strlen(context) + strlen(name) + sizeof(" \xe2\x80\xba ") <= sizeof(ozone->title_context))
+         {
+            strlcat(ozone->title_context, " \xe2\x80\xba ", sizeof(ozone->title_context));
+            strlcat(ozone->title_context, name, sizeof(ozone->title_context));
+         }
+      }
    }
 
    ozone_set_header_icon(ozone, header_icon);

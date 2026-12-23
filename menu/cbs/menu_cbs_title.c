@@ -453,6 +453,15 @@ static const title_enum_map_t *title_enum_lookup(const char *label)
    return row < 0 ? NULL : &title_enum_map[row];
 }
 
+/* A parent in the navigation stack need not be the active screen.
+ * Only borrow static titles that do not depend on its path or state. */
+const char *menu_cbs_plain_title(const char *label)
+{
+   const title_enum_map_t *e = label ? title_enum_lookup(label) : NULL;
+   return e && e->variant == TITLE_VARIANT_PLAIN
+         ? msg_hash_to_str((enum msg_hash_enums)e->title) : NULL;
+}
+
 static int action_get_title_from_enum(
       const char *path, const char *label,
       unsigned menu_type, char *s, size_t len)

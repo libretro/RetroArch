@@ -459,6 +459,8 @@ int menu_cbs_init_bind_select(menu_file_list_cbs_t *cbs,
 int menu_cbs_init_bind_scan(menu_file_list_cbs_t *cbs,
       const char *path, const char *label, unsigned type, size_t idx);
 
+const char *menu_cbs_plain_title(const char *label);
+
 int menu_cbs_init_bind_title(menu_file_list_cbs_t *cbs,
       const char *path, const char *label, unsigned type, size_t idx);
 
