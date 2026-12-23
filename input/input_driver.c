@@ -15045,6 +15045,13 @@ void input_overlay_init(void)
       return;
 #endif
 
+#ifdef HAVE_MENU
+   /* Closing the canvas can also request a reload before menu exit. */
+   if (!want_osk && menu_state_get_ptr()->overlay_reload_pending
+         && (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE))
+      return;
+#endif
+
    /* Cancel if overlays disabled or task already done */
    if (     !settings->bools.input_overlay_enable
          || ( want_hidden && overlay_hidden)
@@ -15074,6 +15081,15 @@ void input_overlay_reload_preset(void)
 {
    input_overlay_deinit();
    input_overlay_load_generation++;
+#ifdef HAVE_MENU
+   /* Save and restore select a gameplay preset. Loading it here would
+    * put its controls over the editor and capture menu touches. */
+   if (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
+   {
+      menu_state_get_ptr()->overlay_reload_pending = true;
+      return;
+   }
+#endif
    input_overlay_init();
 }
 

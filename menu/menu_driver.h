@@ -630,6 +630,7 @@ struct menu_state
    uint16_t legend_sticks[MAX_USERS];
 #ifdef HAVE_OVERLAY
    uint8_t overlay_clip_keys, overlay_clip_held;
+   bool overlay_reload_pending; /* Apply the editor preset on menu exit. */
 #endif
    bool legend_keyboard;
    bool legend_pointer;

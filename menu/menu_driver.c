@@ -12223,6 +12223,7 @@ void menu_driver_destroy(
 {
 #ifdef HAVE_OVERLAY
    overlay_canvas_free();
+   menu_st->overlay_reload_pending = false;
 #endif
    color_grid.draft = NULL;
    color_grid.closing = false;
@@ -15388,9 +15389,13 @@ void retroarch_menu_running_finished(bool quit)
       video_st->poke->set_texture_enable(video_st->data,
             false, false);
 #ifdef HAVE_OVERLAY
-   if (!quit)
-      if (settings && settings->bools.input_overlay_hide_in_menu)
+   if (menu_st->overlay_reload_pending
+         || (settings && settings->bools.input_overlay_hide_in_menu))
+   {
+      menu_st->overlay_reload_pending = false;
+      if (!quit && settings)
          input_overlay_init();
+   }
 #endif
 }
 
