@@ -494,10 +494,36 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
    }
    while (bank->next_preview < bank->count)
    {
-      struct canvas_sprite *sprite = &bank->sprites[bank->next_preview++];
+      unsigned index = bank->next_preview++;
+      struct canvas_sprite *sprite = &bank->sprites[index];
       struct canvas_preview *p = sprite->preview;
       unsigned w = sprite->preview_w, h = sprite->preview_h;
       const char *art;
+      /* Native artwork owners identify identical shape and style strings.
+       * Copies may have different sizes, so reuse only a matching preview
+       * already prepared on this pass. Frames retain their own references. */
+      if (w && h && sprite->owner < index)
+      {
+         unsigned j;
+         for (j = sprite->owner; j < index; j++)
+         {
+            struct canvas_sprite *other = &bank->sprites[j];
+            struct canvas_preview *shared = other->preview;
+            if (other->owner != sprite->owner || !shared
+                  || shared->width != w || shared->height != h
+                  || (!shared->image.pixels && !GFX_SURFACE_HANDLE(shared->surface)
+                     && !(shared->surface && shared->surface->inflight)))
+               continue;
+            if (shared != p)
+            {
+               shared->refs++;
+               overlay_canvas_preview_release(p);
+               sprite->preview = p = shared;
+               bank->refresh = true;
+            }
+            break;
+         }
+      }
       if (p && p->width == w && p->height == h)
          continue;
       if (p)
@@ -508,7 +534,7 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
       }
       if (!w || !h)
          continue;
-      art = overlay_editor_art(bank->next_preview - 1);
+      art = overlay_editor_art(index);
       p = (struct canvas_preview*)calloc(1, sizeof(*p));
       if (!p)
          return;

@@ -654,6 +654,44 @@ static void check_button_coverage(void)
    }
 }
 
+static void check_shared_previews(void)
+{
+   struct canvas_bank *bank;
+   struct canvas_view view = {0};
+   struct canvas_preview *ring;
+   unsigned selected = 0;
+   view.w = 600;
+   view.h = 400;
+   control_count = 4;
+   large_radius[0] = large_radius[3] = 0.1f;
+   if (!menu_overlay_canvas_open(&selected))
+      abort();
+   bank = overlay_canvas.bank;
+   while (bank->prepared < bank->count)
+      overlay_canvas_prepare(true);
+   while (bank->next_preview < bank->count)
+      overlay_canvas_resize_preview(&view, true);
+   ring = bank->sprites[0].preview;
+   assert(ring && ring->image.pixels && ring == bank->sprites[3].preview);
+   assert(ring != bank->sprites[1].preview);
+   overlay_canvas_publish();
+
+   /* Resize just the copy, then return it to the original dimensions. */
+   large_radius[3] = 0.2f;
+   bank->geometry_revision++;
+   overlay_canvas_resize_preview(&view, true);
+   assert(bank->sprites[3].preview != ring && bank->sprites[0].preview == ring);
+   assert(bank->sprites[3].preview->width > ring->width);
+   overlay_canvas_publish();
+   large_radius[3] = 0.1f;
+   bank->geometry_revision++;
+   overlay_canvas_resize_preview(&view, true);
+   assert(bank->sprites[3].preview == ring);
+   overlay_canvas_publish();
+   overlay_canvas_free();
+   control_count = 1;
+}
+
 static void check_primitive_coverage(void)
 {
    struct texture_image image = {0};
@@ -793,6 +831,7 @@ int main(void)
       point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
       overlay_canvas_free();
    }
+   check_shared_previews();
    check_primitive_coverage();
    check_button_coverage();
    check_marquee_move(false);
