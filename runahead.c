@@ -1390,6 +1390,11 @@ static enum runahead_copy_status runahead_console_copy_poll(unsigned slot,
    runahead_copy_slot_path[slot] = NULL;
    *out_lib                      = runahead_copy_slot_lib[slot];
    runahead_copy_slot_lib[slot]  = NULL;
+#ifdef RUNAHEAD_INSTANCE_LOAD
+   /* no copy: an instance, loaded by the task's thread */
+   if (*out_lib && !*out_path)
+      core_load_file_instance_adopt(*out_lib);
+#endif
    runahead_console_copy_reset(slot, false);
    return RUNAHEAD_COPY_READY;
    /* note: the generation bump in the reset above also invalidates

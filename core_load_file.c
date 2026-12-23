@@ -106,3 +106,17 @@ dylib_t core_load_file_instance(core_file_t *f, const char *path)
 #endif
 }
 #endif
+
+#ifdef CORE_LOAD_FILE_INSTANCE
+void core_load_file_instance_adopt(dylib_t lib)
+{
+#ifndef ANDROID
+   /* what glibc itself calls on each thread that it starts */
+   function_t init = lib ? dylib_proc(lib, "__ctype_init") : NULL;
+   if (init)
+      init();
+#else
+   (void)lib;
+#endif
+}
+#endif

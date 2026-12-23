@@ -40,6 +40,13 @@ dylib_t core_load_file(core_file_t *f, const char *path);
  * result is not the loaded instance itself, from a linker that ignored
  * the request. f stays open. */
 dylib_t core_load_file_instance(core_file_t *f, const char *path);
+
+/* Before the first call into such an instance, on the thread that will
+ * make it, when another thread loaded it. An instance has a C library of
+ * its own, which has been set up for the thread that loaded it alone:
+ * on any other, its isalpha(), tolower() and the like read through a
+ * NULL table. */
+void core_load_file_instance_adopt(dylib_t lib);
 #endif
 
 RETRO_END_DECLS
