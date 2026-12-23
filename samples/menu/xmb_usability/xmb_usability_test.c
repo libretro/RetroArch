@@ -5591,6 +5591,20 @@ static void xmb_test_shared_icons(xmb_handle_t *xmb)
       CHECK(xmb_mono_render(work, "key.png", 0, 64) == GFX_MONO_SIDE,
             "multicolour keycaps retain their native canvas before filtering");
    }
+   {
+      struct xmb_mono_art scratch[8], core = {0};
+      menu_rows_t rows = {0};
+      menu_rows_append(&rows, "Atari - Jaguar CD.lpl", "", 0, 0, 0);
+      menu_rows_append(&rows, "Commodore - CD32.lpl", "", 0, 0, 0);
+      menu_rows_append(&rows, "Saved view", "View.lvw", MENU_EXPLORE_TAB, 0, 0);
+      CHECK(xmb_playlist_art_count(&rows, scratch, NULL, 0) == 3,
+            "budget two systems and their shared CD artwork once");
+      core.index = xmb_mono_find("Atari - Jaguar CD-content.png");
+      menu_rows_append(&rows, "Custom artwork.lpl", "", 0, 0, 0);
+      CHECK(xmb_playlist_art_count(&rows, scratch, &core, 1) == 5,
+            "count core artwork once and reserve both unknown playlist slots");
+      menu_rows_deinitialize(&rows);
+   }
    for (i = 0; work && pixels && i < ARRAY_SIZE(xmb_mono_shared); i++)
    {
       unsigned slot = xmb_mono_shared[i][0];

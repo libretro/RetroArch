@@ -4916,6 +4916,42 @@ static bool xmb_playlist_file(struct gfx_mono_work *mono, gfx_surface_t **slot,
    return false;
 }
 
+/* Before any uploads, borrow the empty playlist cache as a set of
+ * drawing indices. Use the same geometry and detail comparison as
+ * the real cache. Unknown files still reserve one slot each. */
+static size_t xmb_playlist_art_count(const menu_rows_t *list,
+      struct xmb_mono_art *art, struct xmb_mono_art *cores, size_t core_count)
+{
+   size_t i, unique = 0, count = core_count;
+   for (i = 0; i < list->size; i++)
+   {
+      const char *path = list->list[i].path;
+      char sysname[NAME_MAX_LENGTH];
+      char filename[NAME_MAX_LENGTH + sizeof("-content.png")];
+      unsigned content;
+      if (!path || !string_ends_with_size(path, ".lpl", strlen(path),
+               STRLEN_CONST(".lpl")))
+         continue;
+      fill_pathname(sysname, path_basename(path), "", sizeof(sysname));
+      for (content = 0; content < 2; content++)
+      {
+         size_t len = fill_pathname_join_delim(filename, sysname,
+               content ? FILE_PATH_CONTENT_BASENAME : "png",
+               content ? '-' : '.', sizeof(filename));
+         size_t id = xmb_mono_find_len(filename, len);
+         if (id < ARRAY_SIZE(xmb_mono_icons))
+         {
+            if (xmb_match_mono_art(art, unique, id)
+                  || xmb_match_mono_art(cores, core_count, id))
+               continue;
+            art[unique++].index = id;
+         }
+         count++;
+      }
+   }
+   return count;
+}
+
 static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
 {
    unsigned i;
@@ -4982,6 +5018,10 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
                   capacity = list_size * 2;
                xmb->playlist_art = (struct xmb_mono_art*)malloc(
                      capacity * sizeof(*xmb->playlist_art));
+               /* Skip the extra pass unless sharing could raise the tier. */
+               if (xmb->playlist_art && menu_icon_limit(art_count) < menu_icon_limit(0))
+                  art_count = xmb_playlist_art_count(&xmb->horizontal_list,
+                        xmb->playlist_art, xmb->mono_core_icons, xmb->mono_core_count);
             }
             need_mono = false;
          }
