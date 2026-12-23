@@ -165,6 +165,8 @@ static bool test_popup_text(materialui_handle_t *mui, menu_rows_t *list,
       materialui_list_push(NULL, mui, &info, DISPLAYLIST_DROPDOWN_LIST_VIDEO_SHADER_PARAMETER);
       rows = mui->popup.rows;
       if (!rows || mui->popup.count != 2 || mui->popup.anchor != 1
+            || rows[1].node.y != 100 || rows[1].node.entry_width != 1280
+            || rows[1].node.switch_progress != -1.0f
             || !rows[1].entry.value_buffer
             || (!mode && (rows[0].entry.value_buffer || rows[0].entry.path_buffer))
             || (mode == 2 ? !string_is_equal(rows[0].entry.rich_label, "Details")
@@ -314,9 +316,9 @@ int main(void)
       row[i].actiondata = &cbs;
       row[i].userdata = &nodes[i];
       row[i].label = row[i].path = "test";
-      nodes[i].entry_width  = 1280;
-      nodes[i].entry_height = 100;
-      nodes[i].y = i * 100;
+      nodes[i].layout.entry_width  = 1280;
+      nodes[i].layout.entry_height = 100;
+      nodes[i].layout.y = i * 100;
    }
 
    if (!test_popup_text(&mui, &results, &cbs))
@@ -349,10 +351,10 @@ int main(void)
     * Keep the same centre after layout and clamp a stale selection. */
    mui.last_dims = VIDEO_SCALE_PACK(1280, 100);
    menu->selection_ptr = 2;
-   nodes[1].y = 0;
+   nodes[1].layout.y = 0;
    if (materialui_get_scroll(&mui, disp_get_ptr(), false) != 100.0f)
       return 1;
-   nodes[1].y = 100;
+   nodes[1].layout.y = 100;
    if (materialui_get_scroll(&mui, disp_get_ptr(), true) != 100.0f)
       return 1;
    row[1].userdata = NULL;
@@ -415,7 +417,7 @@ int main(void)
          entry.value_buffer = entry_value_text;
          entry.flags = MENU_ENTRY_FLAG_VALUE_ENABLED;
          menu_entry_get_draw(&entry, 0, &picker);
-         if (node.icon_type != MUI_ICON_TYPE_INTERNAL || node.icon_texture_index != MUI_TEXTURE_SHADERS
+         if (node.layout.icon_type != MUI_ICON_TYPE_INTERNAL || node.layout.icon_texture_index != MUI_TEXTURE_SHADERS
                || !*entry.value || materialui_get_entry_value_type(&mui, entry.value, false,
                      item.type, materialui_default_file_type(&entry, entry.value), 0) != MUI_ENTRY_VALUE_NONE)
             return 1;

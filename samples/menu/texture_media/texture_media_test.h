@@ -263,34 +263,34 @@ static void test_materialui_switch_tween(materialui_node_t *node)
    gfx_animation_t *anim = anim_get_ptr();
    unsigned saved_mode = settings->uints.menu_materialui_transition_animation;
    float saved_delta = anim->delta_time;
-   float saved_phase = node->switch_progress;
+   float saved_phase = node->layout.switch_progress;
    float opening, reversing;
 
    settings->uints.menu_materialui_transition_animation = MATERIALUI_TRANSITION_ANIM_AUTO;
-   node->switch_progress = -1.0f;
+   node->layout.switch_progress = -1.0f;
    CHECK("An initially enabled switch appears at rest",
-         materialui_control_position(&node->switch_progress, true, 160.0f) == 1.0f);
-   node->switch_progress = -1.0f;
+         materialui_control_position(&node->layout.switch_progress, true, 160.0f) == 1.0f);
+   node->layout.switch_progress = -1.0f;
    CHECK("An initially disabled switch appears at rest",
-         materialui_control_position(&node->switch_progress, false, 160.0f) == 0.0f);
+         materialui_control_position(&node->layout.switch_progress, false, 160.0f) == 0.0f);
    anim->delta_time = 80.0f;
-   opening = materialui_control_position(&node->switch_progress, true, 160.0f);
+   opening = materialui_control_position(&node->layout.switch_progress, true, 160.0f);
    anim->delta_time = 40.0f;
-   reversing = materialui_control_position(&node->switch_progress, false, 160.0f);
+   reversing = materialui_control_position(&node->layout.switch_progress, false, 160.0f);
    CHECK("Switch reverses from its current position",
          opening > reversing && opening < 1.0f && reversing > 0.0f);
    anim->delta_time = 250.0f;
    CHECK("A late frame lands on the switch endpoint",
-         materialui_control_position(&node->switch_progress, false, 160.0f) == 0.0f);
+         materialui_control_position(&node->layout.switch_progress, false, 160.0f) == 0.0f);
    anim->delta_time = 40.0f;
-   opening = materialui_control_position(&node->switch_progress, true, 160.0f);
+   opening = materialui_control_position(&node->layout.switch_progress, true, 160.0f);
    settings->uints.menu_materialui_transition_animation = MATERIALUI_TRANSITION_ANIM_NONE;
    CHECK("Disabling transitions finishes an in-flight switch",
-         opening > 0.0f && opening < 1.0f && materialui_control_position(&node->switch_progress, true, 160.0f) == 1.0f);
+         opening > 0.0f && opening < 1.0f && materialui_control_position(&node->layout.switch_progress, true, 160.0f) == 1.0f);
    CHECK("A switch with transitions disabled closes immediately",
-         materialui_control_position(&node->switch_progress, false, 160.0f) == 0.0f);
+         materialui_control_position(&node->layout.switch_progress, false, 160.0f) == 0.0f);
 
-   node->switch_progress = saved_phase;
+   node->layout.switch_progress = saved_phase;
    anim->delta_time = saved_delta;
    settings->uints.menu_materialui_transition_animation = saved_mode;
 }
@@ -393,8 +393,8 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
       for (i = 0; i < rows->size; i++)
       {
          items[i].userdata = &nodes[i];
-         nodes[i].y = i * 64;
-         nodes[i].entry_height = 64;
+         nodes[i].layout.y = i * 64;
+         nodes[i].layout.entry_height = 64;
          gfx_thumbnail_init_blank(&nodes[i].thumbnails.primary);
          gfx_thumbnail_init_blank(&nodes[i].thumbnails.secondary);
       }
@@ -650,8 +650,8 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          }
          items[0].label = (char*)"unused";
          items[1].label = (char*)"core-id";
-         nodes[0].icon_type = MUI_ICON_TYPE_INTERNAL;
-         nodes[1].icon_type = MUI_ICON_TYPE_MENU_CONTENTLESS_CORE;
+         nodes[0].layout.icon_type = MUI_ICON_TYPE_INTERNAL;
+         nodes[1].layout.icon_type = MUI_ICON_TYPE_MENU_CONTENTLESS_CORE;
          materialui_render_menu_entry = test_render_row;
          materialui_render_selected_entry_aux = NULL;
          mui->browser_pane_width = 0;
@@ -860,8 +860,8 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
       mui->thumbnail_scan_size = 0;
       for (i = 0; i < rows->size; i++)
       {
-         nodes[i].y = (i / 2) * 128 + (i % 2) * 48;
-         nodes[i].entry_height = i % 2 ? 80 : 48;
+         nodes[i].layout.y = (i / 2) * 128 + (i % 2) * 48;
+         nodes[i].layout.entry_height = i % 2 ? 80 : 48;
       }
       mui->scroll_y = 32 * 64;
       materialui_render(mui, mui->last_dims, false);
@@ -1033,20 +1033,20 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
             cache->size == ARRAY_SIZE(names));
       for (i = 0; i < ARRAY_SIZE(names); i++)
       {
-         node.icon_type = MUI_ICON_TYPE_INTERNAL;
+         node.layout.icon_type = MUI_ICON_TYPE_INTERNAL;
          materialui_set_playlist_icon_by_name(mui, &node, names[i]);
          CHECK("playlist path resolves to the matching sorted icon",
-               node.icon_type == MUI_ICON_TYPE_PLAYLIST
-               && node.icon_texture_index == i && i < cache->size
+               node.layout.icon_type == MUI_ICON_TYPE_PLAYLIST
+               && node.layout.icon_texture_index == i && i < cache->size
                && string_is_equal(cache->icons[i].playlist_file, names[i]));
       }
-      node.icon_type = MUI_ICON_TYPE_INTERNAL;
-      node.icon_texture_index = MUI_TEXTURE_PLAYLIST;
+      node.layout.icon_type = MUI_ICON_TYPE_INTERNAL;
+      node.layout.icon_texture_index = MUI_TEXTURE_PLAYLIST;
       materialui_set_playlist_icon_by_name(mui, &node, "alpha.lpl");
       materialui_set_playlist_icon_by_name(mui, &node, "Missing.lpl");
       CHECK("unmatched playlist names retain the default icon",
-            node.icon_type == MUI_ICON_TYPE_INTERNAL
-            && node.icon_texture_index == MUI_TEXTURE_PLAYLIST);
+            node.layout.icon_type == MUI_ICON_TYPE_INTERNAL
+            && node.layout.icon_texture_index == MUI_TEXTURE_PLAYLIST);
    }
    if (cache->size == ARRAY_SIZE(names))
    {
@@ -1056,14 +1056,14 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
       materialui_playlist_icon_t *icon = &cache->icons[1];
       mui->textures.list[MUI_TEXTURE_PLAYLIST] = &fallback;
       CHECK("standard playlist reserves space before icon upload",
-            materialui_reserve_playlist_icon(&node));
+            materialui_reserve_playlist_icon(&node.layout));
       materialui_set_playlist_icon_by_name(mui, &node, names[1]);
       CHECK("custom playlist keeps its column while both textures are missing",
-            !materialui_get_playlist_icon(mui, node.icon_texture_index)
-            && materialui_reserve_playlist_icon(&node));
-      node.icon_type = MUI_ICON_TYPE_NONE;
+            !materialui_get_playlist_icon(mui, node.layout.icon_texture_index)
+            && materialui_reserve_playlist_icon(&node.layout));
+      node.layout.icon_type = MUI_ICON_TYPE_NONE;
       CHECK("iconless rows keep their full text width",
-            !materialui_reserve_playlist_icon(&node));
+            !materialui_reserve_playlist_icon(&node.layout));
       fallback.handle = (uintptr_t)&fallback;
       CHECK("missing playlist artwork uses the standard icon",
             materialui_get_playlist_icon(mui, 1) == fallback.handle);
@@ -1237,8 +1237,8 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_LIST),
                "", i, MENU_SETTING_ACTION);
          item = (materialui_node_t*)rows.list[i].userdata;
-         CHECK(paths[i], item && item->icon_type == MUI_ICON_TYPE_INTERNAL
-               && item->icon_texture_index == expected[i]);
+         CHECK(paths[i], item && item->layout.icon_type == MUI_ICON_TYPE_INTERNAL
+               && item->layout.icon_texture_index == expected[i]);
       }
       CHECK("all playlist manager rows installed", i == ARRAY_SIZE(paths));
       if (i == ARRAY_SIZE(paths))
@@ -1251,16 +1251,16 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
                "", last, MENU_SETTING_ACTION);
          item = (materialui_node_t*)rows.list[last].userdata;
          CHECK("custom favorites playlist uses its own artwork",
-               item && item->icon_type == MUI_ICON_TYPE_PLAYLIST
-               && item->icon_texture_index < cache->size
-               && string_is_equal(cache->icons[item->icon_texture_index].playlist_file,
+               item && item->layout.icon_type == MUI_ICON_TYPE_PLAYLIST
+               && item->layout.icon_texture_index < cache->size
+               && string_is_equal(cache->icons[item->layout.icon_texture_index].playlist_file,
                   "Arcade_favorites.lpl"));
          materialui_list_insert(mui, &rows, "nested/Middle.Dot.lpl",
                "", "", last, FILE_TYPE_PLAYLIST_COLLECTION);
          item = (materialui_node_t*)rows.list[last].userdata;
          CHECK("collection paths resolve to the same sorted icon cache",
-               item && item->icon_type == MUI_ICON_TYPE_PLAYLIST
-               && item->icon_texture_index == 2);
+               item && item->layout.icon_type == MUI_ICON_TYPE_PLAYLIST
+               && item->layout.icon_texture_index == 2);
          materialui_free_playlist_icon_list(mui);
       }
       menu_rows_deinitialize(&rows);
@@ -1572,8 +1572,8 @@ static bool test_pad_icon(test_viewer_t *v, enum msg_hash_enums enum_idx,
    materialui_list_insert(mui, &list, "", "", label, 0, type);
    node = (materialui_node_t*)item.userdata;
    pad  =   node
-         && node->icon_type          == MUI_ICON_TYPE_INTERNAL
-         && node->icon_texture_index == MUI_TEXTURE_CONTROLS;
+         && node->layout.icon_type          == MUI_ICON_TYPE_INTERNAL
+         && node->layout.icon_texture_index == MUI_TEXTURE_CONTROLS;
    free(node);
    free(mui);
    return pad;
@@ -2339,10 +2339,10 @@ int main(int argc,char **argv)
          unsigned x = 640;
          unsigned y = disp_get_ptr()->header_height + 10;
          viewer->last_dims = VIDEO_SCALE_PACK(1280, 720);
-         row->x = x - 5;
-         row->y = viewer->scroll_y;
-         row->entry_width = 20;
-         row->entry_height = 30;
+         row->layout.x = x - 5;
+         row->layout.y = viewer->scroll_y;
+         row->layout.entry_width = 20;
+         row->layout.entry_height = 30;
          materialui_pointer_up(viewer, x, y, 0, MENU_INPUT_GESTURE_SHORT_PRESS,
                NULL, NULL, 0);
          CHECK("short press cannot select a hidden playlist row",
@@ -2479,10 +2479,10 @@ int main(int argc,char **argv)
                   return 1;
                }
                movie.type = FILE_TYPE_MOVIE;
-               row->x = 0;
-               row->y = viewer->scroll_y + grab_y - header - 20;
-               row->entry_width = 1280;
-               row->entry_height = 40;
+               row->layout.x = 0;
+               row->layout.y = viewer->scroll_y + grab_y - header - 20;
+               row->layout.entry_width = 1280;
+               row->layout.entry_height = 40;
                CHECK("new movie is under the release point",
                      materialui_pointer_on_row(viewer->scroll_y, list, added, 320, grab_y, header));
                menu_st->input_state.pointer.y_accel = 8.0f;
