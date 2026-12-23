@@ -328,6 +328,10 @@ const char *menu_entry_get_draw(struct menu_row_view *entry, size_t i, menu_rows
 
 void menu_entry_get_dropdown_preview(struct menu_row_view *entry, size_t i, const menu_rows_t *list);
 
+/* Resolve only the visible title. An empty rich label requests the
+ * represented path. Consume before reusing the view or changing the list. */
+const char *menu_entry_title(struct menu_row_view *entry, size_t i, menu_rows_t *list);
+
 /* Caption-only draw of a list whose paths are already display text.
  * Borrows the live path unless PATH_ENABLED requests generated text.
  * Consume before the next entry or list mutation, as with get_draw. */

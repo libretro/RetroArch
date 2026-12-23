@@ -1107,6 +1107,16 @@ void menu_entries_cbs_free(void *actiondata)
    mempool_free(&menu_cbs_pool, cbs);
 }
 
+const char *menu_entry_title(struct menu_row_view *entry,
+      size_t i, menu_rows_t *list)
+{
+   const char *path;
+   MENU_ENTRY_INITIALIZE((*entry));
+   entry->flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+   path = menu_entry_resolve(entry, 0, i, list, true, MENU_ENTRY_RESOLVE_DRAW);
+   return *entry->rich_label ? entry->rich_label : path;
+}
+
 /* Searches current menu list for specified 'needle'
  * string. If string is found, returns true and sets
  * 'idx' to the matching list entry index. */
@@ -1134,37 +1144,23 @@ bool menu_entries_list_search(const char *needle, size_t *idx)
 
    for (i = 0; i < list->size; i++)
    {
-      const char *entry_label = NULL;
+      const char *entry_label;
       struct menu_row_view entry;
-
-      /* Note the we have to get the actual menu
-       * entry here, since we need the exact label
-       * that is currently displayed by the menu
-       * driver */
-      MENU_ENTRY_INITIALIZE(entry);
-      entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
-                   | MENU_ENTRY_FLAG_LABEL_ENABLED
-                   | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
-      menu_entry_get(&entry, 0, i, NULL, true);
+      unsigned type = list->list[i].type;
 
       /* When using the file browser, one or more
        * 'utility' entries will be added to the top
        * of the list (e.g. 'Parent Directory'). These
        * have no bearing on the actual content of the
        * list, and should be excluded from the search */
-      if (   (entry.type == FILE_TYPE_SCAN_DIRECTORY)
-          || (entry.type == FILE_TYPE_MANUAL_SCAN_DIRECTORY)
-          || (entry.type == FILE_TYPE_USE_DIRECTORY)
-          || (entry.type == FILE_TYPE_VULKAN_DRIVER_SYSTEM)
-          || (entry.type == FILE_TYPE_PARENT_DIRECTORY))
+      if (   (type == FILE_TYPE_SCAN_DIRECTORY)
+          || (type == FILE_TYPE_MANUAL_SCAN_DIRECTORY)
+          || (type == FILE_TYPE_USE_DIRECTORY)
+          || (type == FILE_TYPE_VULKAN_DRIVER_SYSTEM)
+          || (type == FILE_TYPE_PARENT_DIRECTORY))
          continue;
 
-      /* Get displayed entry label */
-      if (*entry.rich_label)
-         entry_label = entry.rich_label;
-      else
-         entry_label = entry.path;
-
+      entry_label = menu_entry_title(&entry, i, list);
       if (!entry_label || !*entry_label)
          continue;
 
@@ -10370,17 +10366,8 @@ static size_t get_current_menu_value(
 static size_t menu_driver_get_current_menu_label(struct menu_state *menu_st,
       char *s, size_t len)
 {
-   struct menu_row_view     entry;
-   MENU_ENTRY_INITIALIZE(entry);
-   entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
-                | MENU_ENTRY_FLAG_LABEL_ENABLED
-                | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
-                | MENU_ENTRY_FLAG_VALUE_ENABLED
-                | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
-   menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
-   if (*entry.rich_label)
-      return strlcpy(s, entry.rich_label, len);
-   return strlcpy(s, entry.path, len);
+   struct menu_row_view entry;
+   return strlcpy(s, menu_entry_title(&entry, menu_st->selection_ptr, NULL), len);
 }
 #endif
 
@@ -19544,22 +19531,20 @@ size_t menu_update_fullscreen_thumbnail_label(
       bool is_quick_menu, const char *title)
 {
    struct menu_row_view selected_entry;
-   struct menu_state *menu_st      = &menu_driver_state;
-   /* > Get menu entry */
-   MENU_ENTRY_INITIALIZE(selected_entry);
-   selected_entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
-                         | MENU_ENTRY_FLAG_LABEL_ENABLED
-                         | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
-   menu_entry_get(&selected_entry, 0, menu_st->selection_ptr, NULL, true);
-   /* > Get entry label */
+   struct menu_state *menu_st = &menu_driver_state;
+   menu_rows_t *list = MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu_st, 0);
+   size_t i = menu_st->selection_ptr;
+   const char *label = list && i < list->size && list->list[i].label
+         ? list->list[i].label : "";
+   const char *path = menu_entry_title(&selected_entry, i, list);
    if (*selected_entry.rich_label)
-      return strlcpy(s, selected_entry.rich_label, len);
+      return strlcpy(s, path, len);
    /* > State slot label */
    else if (   is_quick_menu
             && (
-               string_is_equal(selected_entry.label, MENU_ENUM_LABEL_STATE_SLOT_STR)
-            || string_is_equal(selected_entry.label, MENU_ENUM_LABEL_LOAD_STATE_STR)
-            || string_is_equal(selected_entry.label, MENU_ENUM_LABEL_SAVE_STATE_STR)
+               string_is_equal(label, MENU_ENUM_LABEL_STATE_SLOT_STR)
+            || string_is_equal(label, MENU_ENUM_LABEL_LOAD_STATE_STR)
+            || string_is_equal(label, MENU_ENUM_LABEL_SAVE_STATE_STR)
                )
            )
    {
@@ -19576,12 +19561,12 @@ size_t menu_update_fullscreen_thumbnail_label(
             slot, config_get_ptr());
       return _len;
    }
-   else if (string_to_unsigned(selected_entry.label) == MENU_ENUM_LABEL_STATE_SLOT
-         || string_is_equal(selected_entry.label, MENU_ENUM_LABEL_STATE_SLOT_RUN_STR))
+   else if (string_to_unsigned(label) == MENU_ENUM_LABEL_STATE_SLOT
+         || string_is_equal(label, MENU_ENUM_LABEL_STATE_SLOT_RUN_STR))
    {
       size_t _len = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_STATE_SLOT),
             len);
-      _len += snprintf(s + _len, len - _len, " %s", selected_entry.path);
+      _len += snprintf(s + _len, len - _len, " %s", path);
       /* Date appended already in 'setting_get_string_representation_state_slot()'
        * and DISPLAYLIST_STATE_SLOT_RUN respectively */
       return _len;
@@ -19594,23 +19579,19 @@ size_t menu_update_fullscreen_thumbnail_label(
    }
    else
    {
-      if (*selected_entry.path)
-         return strlcpy(s, selected_entry.path, len);
+      if (*path)
+         return strlcpy(s, path, len);
    }
    return 0;
 }
 
 bool menu_is_running_quick_menu(void)
 {
-   struct menu_row_view entry;
-   MENU_ENTRY_INITIALIZE(entry);
-   entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED
-                | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
-   menu_entry_get(&entry, 0, 0, NULL, true);
-   /* memcmp() reads its full count whatever the label's length is, so
-    * a label shorter than the literal is read past its end. */
-   return    string_is_equal(entry.label, "resume_content")
-          || string_is_equal(entry.label, "state_slot");
+   struct menu_state *menu_st = &menu_driver_state;
+   const menu_rows_t *list = MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu_st, 0);
+   const char *label = list && list->size ? list->list[0].label : NULL;
+   return label && (string_is_equal(label, MENU_ENUM_LABEL_RESUME_CONTENT_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_STATE_SLOT_STR));
 }
 
 #ifdef HAVE_RUNAHEAD

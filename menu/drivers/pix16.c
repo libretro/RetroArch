@@ -2983,20 +2983,11 @@ static void pix16_get_entry(pix16_t *pix, size_t i)
    menu_entry_get(&pix->entry, 0, (unsigned)i, NULL, true);
 }
 
-static const char *pix16_entry_label(const struct menu_row_view *entry)
-{
-   return *entry->rich_label ? entry->rich_label : entry->path;
-}
-
 /* The resolver falls back to the represented path for empty titles.
  * The view lasts until the next use of pix->entry. */
 static const char *pix16_display_label(pix16_t *pix, size_t idx)
 {
-   menu_rows_t *list = pix16_selection_buf();
-   MENU_ENTRY_INITIALIZE(pix->entry);
-   pix->entry.flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
-   menu_entry_get(&pix->entry, 0, idx, list, true);
-   return pix16_entry_label(&pix->entry);
+   return menu_entry_title(&pix->entry, idx, pix16_selection_buf());
 }
 
 /* Resolve the selected title once with its description. Both views

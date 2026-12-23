@@ -5805,7 +5805,6 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
 
       MENU_ENTRY_INITIALIZE(e->entry);
       e->entry.flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
-                      | MENU_ENTRY_FLAG_LABEL_ENABLED
                       | MENU_ENTRY_FLAG_BASELINE_ENABLED
                       | MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;

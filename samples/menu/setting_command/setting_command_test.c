@@ -2159,6 +2159,18 @@ static void lane_disc_insert(const char *dir)
     * value and the notification, each cut to its own buffer */
    CHECK(disc_dropdown_is("1", "2", "3: VR-Disc"),
          "the disc list must label only the discs the core names");
+   {
+      struct menu_state *menu = menu_state_get_ptr();
+      size_t previous = menu->selection_ptr;
+      size_t found = 0;
+      char title[64] = {0};
+      CHECK(menu_entries_list_search("vr-disc", &found) && found == 2,
+            "search finds the displayed disc name");
+      menu->selection_ptr = 2;
+      menu_update_fullscreen_thumbnail_label(title, sizeof(title), false, NULL);
+      CHECK(string_is_equal(title, "3: VR-Disc"), "disc thumbnail uses the displayed title");
+      menu->selection_ptr = previous;
+   }
    disc_long_label = true;
    CHECK(disc_row_value_is_bounded(),
          "a long label must be cut to the Disc Index row value");
