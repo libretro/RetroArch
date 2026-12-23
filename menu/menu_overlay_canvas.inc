@@ -759,7 +759,7 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    bool portrait = h > w;
    panel->count = ctx->confirm_discard ? 2 :
-         (ctx->target ? (ctx->preview ? 7 : 6) : 4);
+         (ctx->target ? (ctx->preview ? 8 : 7) : 5);
    panel->row = MIN(h / (int)panel->count, MAX(20, MIN(w, h) / 7));
    panel->w = portrait ? w : MIN(w, MAX(w / 3, 2 * h / 3));
    panel->x = w - panel->w;
@@ -771,13 +771,13 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
    static const enum msg_hash_enums choices[] = {
       MSG_OVERLAY_EDIT_COPY, MSG_OVERLAY_EDIT_REMOVE,
       MSG_OVERLAY_EDIT_ADD, MSG_OVERLAY_EDIT_PASTE, MSG_OVERLAY_EDIT_UNDO,
-      MSG_OVERLAY_EDIT_TEST, MSG_OVERLAY_EDIT_DISCARD
+      MSG_OVERLAY_EDIT_SAVE_COPY, MSG_OVERLAY_EDIT_TEST, MSG_OVERLAY_EDIT_DISCARD
    };
    if (ctx->confirm_discard)
       return focus ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL : MSG_OVERLAY_EDIT_DISCARD;
    if (!ctx->target)
       focus += 2;
-   if (focus == 5 && (!ctx->target || !ctx->preview))
+   if (focus == 6 && (!ctx->target || !ctx->preview))
       return MSG_OVERLAY_EDIT_DISCARD;
    return choices[focus];
 }
@@ -862,8 +862,17 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    int pointer_y = VIDEO_POS_Y(hw->pos);
    struct canvas_context *ctx = &overlay_canvas.context;
    bool delete_down = (menu_st->legend_keys & (1u << RETRO_DEVICE_ID_JOYPAD_Y)) != 0;
-   overlay_canvas_view(dims, overlay_editor_aspect(), &view);
    menu_st->overlay_clip_keys = 0;
+   /* The save task owns the document. Keep the published frame visible
+    * and consume held buttons until the document returns. */
+   if (overlay_editor_busy())
+   {
+      overlay_canvas.pressed = down;
+      overlay_canvas.right_held = right_down;
+      overlay_canvas.delete_held = delete_down;
+      return;
+   }
+   overlay_canvas_view(dims, overlay_editor_aspect(), &view);
    bar = view.bar;
    overlay_canvas.right_held = right_down;
    if (right_down && action == MENU_ACTION_CANCEL)
@@ -889,6 +898,14 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          return;
       x = ctx->x;
       y = ctx->y;
+      if (choice == MSG_OVERLAY_EDIT_SAVE_COPY)
+      {
+         const char *msg = msg_hash_to_str(overlay_editor_save_copy()
+               ? MSG_OVERLAY_EDIT_SAVING : MSG_OVERLAY_EDIT_ERROR);
+         runloop_msg_queue_push(msg, strlen(msg), 1, 120, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         return;
+      }
       if (choice == MSG_OVERLAY_EDIT_ADD)
       {
          if (overlay_editor_add_at(x, y, &added))

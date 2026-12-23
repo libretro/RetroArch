@@ -23,12 +23,12 @@ struct grid_gpu_ctx
 #ifdef HAVE_RPNG
 #include "../../../frontend/clipboard.h"
 #include <streams/image_texture_file.h>
-#define runloop_msg_queue_push(msg, ...) ((void)(msg), abort())
 static enum image_type_enum menu_drop_image_type(const char *src, size_t len)
 {
    return IMAGE_TYPE_PNG;
 }
 #endif
+#define runloop_msg_queue_push(msg, ...) ((void)(msg), assert(overlay_editor_busy()))
 #include "../../../menu/menu_overlay_canvas.inc"
 #include "../../../menu/menu_overlay_blend.h"
 
@@ -158,6 +158,14 @@ bool overlay_editor_add_at(float x, float y, unsigned *index)
    return overlay_editor_place(*index, x, y);
 }
 
+static bool saving;
+bool overlay_editor_busy(void) { return saving; }
+bool overlay_editor_save_copy(void)
+{
+   assert(!saving);
+   saving = true;
+   return true;
+}
 static unsigned discards;
 bool overlay_editor_discard(void)
 {
@@ -327,7 +335,7 @@ static void choose_first_action(unsigned dims, bool target)
    struct canvas_panel panel;
    int x, y;
    overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
-   assert(panel.count == (target ? 7u : 4u));
+   assert(panel.count == (target ? 8u : 5u));
    x = panel.x + panel.w / 2;
    y = panel.y + panel.row / 2;
    point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
@@ -462,6 +470,16 @@ static void check_context_menu(unsigned dims)
    point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
    assert(!overlay_canvas.context.open && copies == before + 2);
+   /* Save a copy without leaving the canvas or editing a lent document. */
+   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+   for (x = 0; x < 5; x++)
+      point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(saving && suspended && !overlay_canvas.context.open);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+   assert(!overlay_canvas.context.open && selected == 2);
+   saving = false;
+
    /* Discard requires explicit confirmation, with Cancel selected first. */
    for (x = 0; x < 2; x++)
    {
@@ -595,7 +613,7 @@ static unsigned imported;
 static bool replaced;
 gfx_display_t *disp_get_ptr(void) { return &display; }
 unsigned video_driver_get_ui_layer_dims(unsigned layer) { return VIDEO_SCALE_PACK(1200, 800); }
-bool overlay_editor_busy(void) { return false; }
+
 bool overlay_editor_redo(void) { return false; }
 bool overlay_editor_trace(unsigned i) { return false; }
 bool overlay_editor_rotate(unsigned i) { return false; }
