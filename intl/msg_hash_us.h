@@ -32028,6 +32028,10 @@ MSG_HASH(
    "Most Played"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_SHOW_MORE,
+   "Show More"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_OZONE_ALL_GAMES,
    "All Games"
    )

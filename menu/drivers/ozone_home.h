@@ -24,7 +24,7 @@ static const struct
    { OZONE_TAB_TEXTURE_MAIN_MENU, MENU_ENUM_LABEL_VALUE_MAIN_MENU, 0x5395BA },
    { OZONE_SHAPE_HOME_CIRCLE, MSG_UNKNOWN, 0 },
    { OZONE_SHAPE_HOUSE, MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_HOME, 0 },
-   { OZONE_SHAPE_GRID_BUTTON, MENU_ENUM_LABEL_VALUE_OZONE_ALL_GAMES, 0 },
+   { OZONE_SHAPE_GRID_BUTTON, MENU_ENUM_LABEL_VALUE_OZONE_SHOW_MORE, 0 },
    { OZONE_SHAPE_PLAYLIST, MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB, 0x368DE8 },
    { OZONE_SHAPE_CARD, MSG_UNKNOWN, 0 },
    { OZONE_SHAPE_GRID_FILTER, MENU_ENUM_LABEL_VALUE_FILTER, 0 },
@@ -1557,7 +1557,7 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
          gfx_display_scissor_begin(disp, userdata, dims, 0, 0,
                VIDEO_SCALE_PACK(w, MAX(1, h->browser.bottom - pad)));
    }
-   else if (!h->lower)
+   else if (!h->lower && h->tiles[h->tile].id != OZ_HOME_GRID)
       ozone_home_text(ozone, dims, h->tiles[h->tile].label, w / 2,
             (ozone->dimensions.header_height + h->top) / 2, w - 4 * gap,
             ozone->theme->text_selected_rgba, true);
@@ -1600,6 +1600,9 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
          ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_GRID,
                cx, cy, d / 2, ink);
          gfx_display_blend_end(disp->dispctx, userdata);
+         if (focused)
+            ozone_home_text(ozone, dims, item->label, cx, y + (size - d) / 4,
+                  size - gap, ozone->theme->text_selected_rgba, true);
          continue;
       }
       if (focused)
