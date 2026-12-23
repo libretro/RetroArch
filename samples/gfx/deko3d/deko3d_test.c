@@ -79,6 +79,10 @@ typedef struct
    uint32_t ubo_v_size, ubo_f_size;
    DkViewport vp;
    DkScissor  sc;
+   DkVtxAttribState attr[3];
+   DkGpuAddr ibo;
+   int       prim;
+   int       tex_stage;
 } op_t;
 
 #define MAX_OPS 512
@@ -180,6 +184,9 @@ void dkCmdBufBarrier(DkCmdBuf c, DkBarrier m, uint32_t fl) { (void)m; push(c, OP
 /* The pipeline state draws are recorded with */
 static const void *cur_vs, *cur_fs;
 static uint32_t cur_stride, cur_attribs;
+static DkVtxAttribState cur_attr[3];
+static DkGpuAddr cur_ibo;
+static int tex_stage;
 static DkBlendState cur_blend;
 static bool cur_blend_on;
 static DkBufExtents cur_ubo[5];
@@ -201,7 +208,7 @@ void dkCmdBufBindUniformBuffers(DkCmdBuf c, DkStage s, uint32_t f, DkBufExtents 
       cur_ubo[s] = b[0];
 }
 static DkResHandle bound_tex;
-void dkCmdBufBindTextures(DkCmdBuf c, DkStage s, uint32_t f, DkResHandle const h[], uint32_t n) { (void)c; (void)s; (void)f; (void)n; bound_tex = h[0]; }
+void dkCmdBufBindTextures(DkCmdBuf c, DkStage s, uint32_t f, DkResHandle const h[], uint32_t n) { (void)c; (void)f; (void)n; bound_tex = h[0]; tex_stage = (int)s; }
 void dkCmdBufBindImageDescriptorSet(DkCmdBuf c, DkGpuAddr a, uint32_t n) { (void)c; (void)a; (void)n; }
 void dkCmdBufBindSamplerDescriptorSet(DkCmdBuf c, DkGpuAddr a, uint32_t n) { (void)c; (void)a; (void)n; }
 void dkCmdBufBindRenderTargets(DkCmdBuf c, DkImageView const *const t[], uint32_t n, DkImageView const *d) { (void)c; (void)t; (void)n; (void)d; }
@@ -210,7 +217,7 @@ void dkCmdBufBindColorState(DkCmdBuf c, DkColorState const *s) { (void)c; cur_bl
 void dkCmdBufBindColorWriteState(DkCmdBuf c, DkColorWriteState const *s) { (void)c; (void)s; }
 void dkCmdBufBindBlendStates(DkCmdBuf c, uint32_t f, DkBlendState const s[], uint32_t n) { (void)c; (void)f; (void)n; cur_blend = s[0]; }
 void dkCmdBufBindDepthStencilState(DkCmdBuf c, DkDepthStencilState const *s) { (void)c; (void)s; }
-void dkCmdBufBindVtxAttribState(DkCmdBuf c, DkVtxAttribState const a[], uint32_t n) { (void)c; (void)a; cur_attribs = n; }
+void dkCmdBufBindVtxAttribState(DkCmdBuf c, DkVtxAttribState const a[], uint32_t n) { (void)c; cur_attribs = n; memcpy(cur_attr, a, MIN(n, 3) * sizeof(*a)); }
 void dkCmdBufBindVtxBufferState(DkCmdBuf c, DkVtxBufferState const b[], uint32_t n) { (void)c; (void)n; cur_stride = b[0].stride; }
 void dkCmdBufBindVtxBuffers(DkCmdBuf c, uint32_t f, DkBufExtents const b[], uint32_t n) { (void)f; (void)n; c->vbo = b[0].addr; c->vbo_size = b[0].size; }
 static DkViewport cur_vp;
@@ -221,8 +228,11 @@ void dkCmdBufClearColor(DkCmdBuf c, uint32_t t, uint32_t m, const void *d) { (vo
 void dkCmdBufDraw(DkCmdBuf c, DkPrimitive p, uint32_t n, uint32_t i, uint32_t fv, uint32_t fi)
 {
    op_t *o = push(c, OP_DRAW);
-   (void)p; (void)i; (void)fv; (void)fi;
+   (void)i; (void)fv; (void)fi;
+   o->prim   = (int)p;
    o->count  = n;
+   o->tex_stage = tex_stage;
+   memcpy(o->attr, cur_attr, sizeof(o->attr));
    o->handle = bound_tex;
    memcpy(o->vtx, (const void*)(uintptr_t)c->vbo,
          MIN(sizeof(float) * 8 * (n < 6 ? n : 6), c->vbo_size));
@@ -246,6 +256,14 @@ void dkCmdBufDraw(DkCmdBuf c, DkPrimitive p, uint32_t n, uint32_t i, uint32_t fv
             sizeof(o->ubo_f));
    last_draw = *o;
    draws++;
+}
+void dkCmdBufBindIdxBuffer(DkCmdBuf c, DkIdxFormat f, DkGpuAddr a) { (void)c; (void)f; cur_ibo = a; }
+void dkCmdBufDrawIndexed(DkCmdBuf c, DkPrimitive p, uint32_t n, uint32_t i,
+      uint32_t fx, int32_t vo, uint32_t fi)
+{
+   (void)fx; (void)vo;
+   dkCmdBufDraw(c, p, n, i, 0, fi);
+   last_draw.ibo = cur_ibo;
 }
 /* Into the buffer, in order with the draws: the model runs them as
  * they are recorded */
@@ -462,13 +480,13 @@ static void lane_init(void)
          "swapchain images");
    /* The generated DKSH: control sections kept, code where the shaders
     * name it */
-   CHECK(dk->vsh.control == DK3D_MENU_VSH
-         && dk->fsh.control == DK3D_MENU_FSH
-         && !memcmp(dk->shader_mem->cpu + dk->vsh.offset,
+   CHECK(dk->shaders[DK3D_SHADER_MENU_V].control == DK3D_MENU_VSH
+         && dk->shaders[DK3D_SHADER_MENU_F].control == DK3D_MENU_FSH
+         && !memcmp(dk->shader_mem->cpu + dk->shaders[DK3D_SHADER_MENU_V].offset,
                DK3D_MENU_VSH + 256, 512)
-         && !memcmp(dk->shader_mem->cpu + dk->fsh.offset,
+         && !memcmp(dk->shader_mem->cpu + dk->shaders[DK3D_SHADER_MENU_F].offset,
                DK3D_MENU_FSH + 256, 512)
-         && dk->fsh.offset + 512 + DK_SHADER_CODE_UNUSABLE_SIZE
+         && dk->shaders[DK3D_SHADER_MENU_F].offset + 512 + DK_SHADER_CODE_UNUSABLE_SIZE
             <= dk->shader_mem->size,
          "the menu shaders not loaded from the generated DKSH");
    driver_free(dk);
@@ -1012,6 +1030,188 @@ static void lane_effects(void)
    printf("[pass] effects: programs, blends, uniforms and meshes, the menu after them\n");
 }
 
+/* --- meshes ------------------------------------------------------------- */
+
+static gfx_display_mesh_vertex_t mesh_v[4];
+static uint16_t mesh_i[6] = { 0, 1, 2, 2, 1, 3 };
+static float mesh_m[16];
+static const float mesh_tint[4] = { 0.5f, 0.25f, 1.0f, 0.75f };
+static float music_params[8] = { 100, 180, 0.5f, 1, 0.5625f, 1, 1, 0 };
+static gfx_display_mesh_t mesh_kept, mesh_streamed;
+static gfx_display_mesh_stream_t mesh_stream;
+static uintptr_t mesh_spectrum;
+static op_t mesh_ops[4];
+static bool mesh_ok[3];
+static unsigned mesh_batches;
+
+static unsigned mesh_write(void *user, gfx_display_mesh_vertex_t *v)
+{
+   unsigned i, n = *(unsigned*)user;
+   for (i = 0; i < n; i++)
+   {
+      v[i]   = mesh_v[i & 3];
+      v[i].x = (float)i;
+   }
+   return n;
+}
+
+static void draws_meshes(dk3d_t *dk)
+{
+   unsigned dims = VIDEO_SCALE_PACK(PANEL_W, PANEL_H);
+   gfx_display_mesh_t music = mesh_kept;
+   gfx_display_ctx_deko3d.blend_begin(dk);
+   mesh_ok[0]  = gfx_display_ctx_deko3d.mesh_draw(dk, dims, &mesh_kept,
+         mesh_m, 0, mesh_tint);
+   mesh_ops[0] = last_draw;
+   mesh_ok[1]  = gfx_display_ctx_deko3d.mesh_draw(dk, dims, &mesh_streamed,
+         mesh_m, 0, mesh_tint);
+   mesh_ops[1] = last_draw;
+   music.music = music_params;
+   mesh_ok[2]  = gfx_display_ctx_deko3d.mesh_draw(dk, dims, &music,
+         mesh_m, mesh_spectrum, mesh_tint);
+   mesh_ops[2] = last_draw;
+   draws_quad(dk);
+   mesh_ops[3] = last_draw;
+   gfx_display_ctx_deko3d.blend_end(dk);
+}
+
+/* What the shared fallback sends for a driver without meshes */
+static void draws_strips(dk3d_t *dk)
+{
+   static float xy[8000 * 2], col[8000 * 4];
+   gfx_display_ctx_draw_t d;
+   struct video_coords c;
+   unsigned i, d0 = draws;
+   memset(&c, 0, sizeof(c));
+   memset(&d, 0, sizeof(d));
+   c.vertices  = 8000;
+   c.vertex    = xy;
+   c.tex_coord = xy;
+   c.color     = col;
+   d.coords    = &c;
+   d.dims      = dk->surface_dims;
+   for (i = 0; i < 24; i++)
+      gfx_display_ctx_deko3d.draw(&d, dk, dk->surface_dims);
+   mesh_batches = draws - d0;
+}
+
+static void lane_meshes(void)
+{
+   struct texture_image img;
+   uint8_t row[484 * 4];
+   uint32_t *px   = (uint32_t*)calloc(484 * 256, 4);
+   unsigned n     = 150000, live, i;
+   math_matrix_4x4 m, want;
+   dk3d_tex_t *t;
+   DkGpuAddr kept;
+   dk3d_t *dk     = driver_new(256, 224, true);
+   for (i = 0; i < 4; i++)
+   {
+      mesh_v[i].x       = (float)(i & 1);
+      mesh_v[i].y       = (float)(i >> 1);
+      mesh_v[i].z       = 0.25f;
+      mesh_v[i].rgba[i] = 200;
+   }
+   for (i = 0; i < 16; i++)
+      mesh_m[i] = 0.1f * (float)(i + 1);
+   memset(&mesh_kept, 0, sizeof(mesh_kept));
+   mesh_kept.vertices        = mesh_v;
+   mesh_kept.indices         = mesh_i;
+   mesh_kept.vertex_count    = 4;
+   mesh_kept.index_count     = 6;
+   mesh_kept.id              = 9;
+   memset(&mesh_streamed, 0, sizeof(mesh_streamed));
+   mesh_stream.write         = mesh_write;
+   mesh_stream.user          = &n;
+   mesh_stream.vertex_count  = n;
+   mesh_streamed.vertices    = (gfx_display_mesh_vertex_t*)&mesh_stream;
+   mesh_streamed.vertex_count = n;
+   memset(&img, 0, sizeof(img));
+   img.pixels    = px;
+   img.width     = 484;
+   img.height    = 256;
+   mesh_spectrum = poke->load_texture(dk, &img, false, TEXTURE_FILTER_LINEAR);
+   t             = (dk3d_tex_t*)mesh_spectrum;
+
+   vfi.menu_st_flags = MENU_ST_FLAG_ALIVE;
+   menu_draws        = draws_meshes;
+   frame(dk, NULL, 0, 0, 0);
+   memcpy(m.data, mesh_m, sizeof(mesh_m));
+   matrix_4x4_multiply(want, dk->mvp_default, m);
+   CHECK(mesh_ok[0] && mesh_ok[1] && mesh_ok[2], "a mesh refused");
+   CHECK(mesh_ops[0].vs == DK3D_MESH_VSH && mesh_ops[0].fs == DK3D_MENU_FSH
+         && mesh_ops[0].stride == sizeof(gfx_display_mesh_vertex_t)
+         && mesh_ops[0].attribs == 3
+         && mesh_ops[0].attr[0].size == DkVtxAttribSize_3x32
+         && mesh_ops[0].attr[1].offset == offsetof(gfx_display_mesh_vertex_t, u)
+         && mesh_ops[0].attr[2].offset == offsetof(gfx_display_mesh_vertex_t, rgba)
+         && mesh_ops[0].attr[2].type == DkVtxAttribType_Unorm,
+         "a mesh drawn with other programs or vertices");
+   CHECK(mesh_ops[0].count == 6 && mesh_ops[0].prim == DkPrimitive_Triangles
+         && mesh_ops[0].ibo == mesh_ops[0].vbo + sizeof(mesh_v)
+         && !memcmp((const void*)(uintptr_t)mesh_ops[0].vbo, mesh_v, sizeof(mesh_v))
+         && !memcmp((const void*)(uintptr_t)mesh_ops[0].ibo, mesh_i, sizeof(mesh_i)),
+         "a kept mesh's vertices and indices");
+   CHECK(!memcmp(mesh_ops[0].ubo_v, want.data, 64)
+         && !memcmp(mesh_ops[0].ubo_v + 16, mesh_tint, 16),
+         "a mesh's matrix and tint");
+   CHECK(mesh_ops[0].blend_on && mesh_ops[0].blend.srcColorBlendFactor
+         == DkBlendFactor_SrcAlpha && (mesh_ops[0].handle & 0xfffff) == DK3D_DESC_BLANK,
+         "a mesh's blend and white texture");
+   CHECK(mesh_ops[1].count == n && mesh_ops[1].vbo_size == n * 20
+         && ((const gfx_display_mesh_vertex_t*)(uintptr_t)mesh_ops[1].vbo)[n - 1].x
+         == (float)(n - 1), "a streamed mesh past the vertex memory");
+   CHECK(mesh_ops[2].vs == DK3D_MUSIC_VSH && mesh_ops[2].fs == DK3D_MUSIC_FSH
+         && mesh_ops[2].tex_stage == DkStage_Vertex
+         && (mesh_ops[2].handle & 0xfffff) == t->desc
+         && mesh_ops[2].ubo_v[20] == 100.0f && mesh_ops[2].ubo_v[27] == 1.0f,
+         "the visualizer's grid, spectra and channel order");
+   CHECK(mesh_ops[3].vs == DK3D_MENU_VSH && mesh_ops[3].attribs == 3
+         && mesh_ops[3].stride == 32 && mesh_ops[3].blend_on
+         && !memcmp(mesh_ops[3].ubo_v, dk->mvp_default.data, 64),
+         "the menu's quad after meshes");
+
+   /* Kept where it is, and nothing more allocated, frame after frame */
+   kept = mesh_ops[0].vbo;
+   for (i = 0; i < 4; i++)
+      frame(dk, NULL, 0, 0, 0);
+   live = blocks_live;
+   for (i = 0; i < 4; i++)
+      frame(dk, NULL, 0, 0, 0);
+   CHECK(mesh_ops[0].vbo == kept && blocks_live == live,
+         "a mesh made again, or memory each frame");
+
+   /* Spectrum rows: ahead of what frames in flight read, or not at all */
+   memset(row, 0x5a, sizeof(row));
+   auto_complete = false;
+   frame(dk, NULL, 0, 0, 0);
+   CHECK(gfx_display_ctx_deko3d.music_upload_row(dk, mesh_spectrum, 108, row)
+         == VIDEO_TEXTURE_UPDATE_DONE && t->cpu[108 * t->pitch + 1935] == 0x5a,
+         "a new row not written where it is sampled");
+   CHECK(gfx_display_ctx_deko3d.music_upload_row(dk, mesh_spectrum, 101, row)
+         == VIDEO_TEXTURE_UPDATE_DROPPED
+         && gfx_display_ctx_deko3d.music_upload_row(dk, mesh_spectrum, 60, row)
+         == VIDEO_TEXTURE_UPDATE_DROPPED && !t->cpu[60 * t->pitch],
+         "a row written under a frame that reads it");
+   completed     = submitted;
+   auto_complete = true;
+   CHECK(gfx_display_ctx_deko3d.music_upload_row(dk, mesh_spectrum, 60, row)
+         == VIDEO_TEXTURE_UPDATE_DONE, "a row refused once idle");
+   CHECK(gfx_display_ctx_deko3d.music_upload_row(dk, mesh_spectrum, 256, row)
+         == VIDEO_TEXTURE_UPDATE_REFUSED, "a row past the ring");
+
+   menu_draws        = draws_strips;
+   frame(dk, NULL, 0, 0, 0);
+   CHECK(mesh_batches == 24, "%u of 24 batches drawn", mesh_batches);
+   menu_draws        = NULL;
+   vfi.menu_st_flags = 0;
+   poke->unload_texture(dk, false, mesh_spectrum);
+   driver_free(dk);
+   free(px);
+   CHECK(!blocks_live, "%u memory blocks left at free", blocks_live);
+   printf("[pass] meshes: kept, streamed, the visualizer's, none dropped\n");
+}
+
 int main(void)
 {
    lane_init();
@@ -1024,6 +1224,7 @@ int main(void)
    lane_rgui();
    lane_sync();
    lane_effects();
+   lane_meshes();
    if (failures)
    {
       printf("FAIL deko3d_test (%d)\n", failures);

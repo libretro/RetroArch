@@ -7,12 +7,14 @@ bad=0
 for gen in tools/gen_deko3d_shaders.sh tools/gen_nak_shaders.sh; do
    DIR=$(sed -n 's/^DIR=//p' "$gen")
    VK=$(sed -n 's/^VK=//p' "$gen")
-   names=$(grep -oE '\$(DIR|VK)/[a-z0-9_]+\.(vert|frag|glsl)' "$gen")
+   MUSIC=$(sed -n 's/^MUSIC=//p' "$gen")
+   names=$(grep -oE '\$(DIR|VK|MUSIC)/[a-z0-9_]+\.(vert|frag|glsl)' "$gen")
    [ -n "$names" ] || { echo "$gen: names no shaders"; bad=1; }
    for n in $names; do
       case "$n" in
-         \$DIR/*) f="$DIR/${n#*/}" ;;
-         *)       f="$VK/${n#*/}" ;;
+         \$DIR/*)   f="$DIR/${n#*/}" ;;
+         \$MUSIC/*) f="$MUSIC/${n#*/}" ;;
+         *)         f="$VK/${n#*/}" ;;
       esac
       [ -f "$f" ] || { echo "$gen: no $f"; bad=1; }
    done

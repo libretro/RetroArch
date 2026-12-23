@@ -102,8 +102,12 @@
 #ifdef HAVE_SHADERPIPELINE
 #define DK3D_FX_MAX         16
 #define DK3D_FX_CODE        0x10000
-#define DK3D_FX_MESHES      4
 #endif
+
+/* Meshes kept on the GPU, and as many of the effects' positions */
+#define DK3D_MESHES         4
+/* The music visualizer's spectra: a row a frame of audio, in a ring */
+#define DK3D_MUSIC_DIMS     VIDEO_SCALE_PACK(484, 256)
 
 enum dk3d_blend
 {
@@ -151,6 +155,8 @@ typedef struct dk3d_tex
    uint16_t   desc;
    uint8_t    sampler;
    uint8_t    bpp;
+   uint8_t    music_head; /* a spectrum's row last drawn as the newest */
+   bool       bgra;
    bool       lent;
 } dk3d_tex_t;
 
@@ -169,15 +175,34 @@ typedef struct dk3d_fx
    DkShader fsh;
    unsigned flags;
 } dk3d_fx_t;
+#endif
 
-/* An effect mesh's positions where the GPU reads them */
+/* A mesh, or an effect mesh's positions, where the GPU reads it */
 typedef struct dk3d_mesh
 {
    DkMemBlock mem;
    uint32_t   id;
    unsigned   count;
 } dk3d_mesh_t;
-#endif
+
+/* The menu's programs, built with the driver */
+enum dk3d_shader
+{
+   DK3D_SHADER_MENU_V = 0,
+   DK3D_SHADER_MENU_F,
+   DK3D_SHADER_MESH_V,
+   DK3D_SHADER_MUSIC_V,
+   DK3D_SHADER_MUSIC_F,
+   DK3D_SHADER_LAST
+};
+
+/* The mesh programs' uniforms, std140 */
+typedef struct dk3d_mesh_ubo
+{
+   math_matrix_4x4 mvp;
+   float tint[4];
+   float music[8];
+} dk3d_mesh_ubo_t;
 
 typedef struct dk3d_frame
 {
@@ -186,12 +211,15 @@ typedef struct dk3d_frame
    DkCmdBuf       cmdbuf;
    DkMemBlock     cmd_mem;
    DkMemBlock     vbo_mem;
+   DkMemBlock     spill_mem;  /* vertices past vbo_mem, grown to fit */
    DkMemBlock     ubo_mem;
    dk3d_retire_t *retire;
    uint8_t       *vbo_cpu;
    DkGpuAddr      vbo_gpu;
    DkGpuAddr      ubo_gpu;
    uint32_t       vbo_off;
+   uint32_t       spill_off;
+   uint32_t       spill_size;
    unsigned       retire_count;
    unsigned       retire_cap;
    bool           done_valid;
@@ -235,8 +263,8 @@ typedef struct dk3d
    DkFence           hw_acquire;
    DkFence           last_done;
    DkImage           hw_img;
-   DkShader          vsh;
-   DkShader          fsh;
+   DkShader          shaders[DK3D_SHADER_LAST];
+   dk3d_mesh_t       meshes[DK3D_MESHES];
    struct retro_hw_render_interface_deko3d hw_iface;
    struct video_viewport vp;
    math_matrix_4x4   mvp_default;
@@ -251,11 +279,11 @@ typedef struct dk3d
    DkMemBlock        shader_mem;
 #ifdef HAVE_SHADERPIPELINE
    dk3d_fx_t         fx[DK3D_FX_MAX];
-   dk3d_mesh_t       meshes[DK3D_FX_MESHES];
+   dk3d_mesh_t       fx_meshes[DK3D_MESHES];
    DkMemBlock        fx_mem;
    uint32_t          fx_used;
    unsigned          fx_count;
-   unsigned          mesh_next;
+   unsigned          fx_mesh_next;
 #endif
    DkMemBlock        desc_mem;
    DkMemBlock        sampler_mem;
@@ -276,6 +304,7 @@ typedef struct dk3d
    unsigned          num_swapchain;
    unsigned          num_frames;
    unsigned          cur;
+   unsigned          mesh_next;
    unsigned          swap_interval;
    unsigned          hard_sync_frames;
    unsigned          desc_free_count;
@@ -323,12 +352,18 @@ typedef struct dk3d_font
  * for the Switch 2, into DKSH (tools/gen_deko3d_shaders.sh) */
 #ifdef __SWITCH2__
 #include "drako3d_shaders/menu_dksh.h"
-#define DK3D_MENU_VSH drako3d_menu_vsh_dksh
-#define DK3D_MENU_FSH drako3d_menu_fsh_dksh
+#define DK3D_MENU_VSH  drako3d_menu_vsh_dksh
+#define DK3D_MENU_FSH  drako3d_menu_fsh_dksh
+#define DK3D_MESH_VSH  drako3d_mesh_vsh_dksh
+#define DK3D_MUSIC_VSH drako3d_music_vsh_dksh
+#define DK3D_MUSIC_FSH drako3d_music_fsh_dksh
 #else
 #include "deko3d_shaders/menu_dksh.h"
-#define DK3D_MENU_VSH deko3d_menu_vsh_dksh
-#define DK3D_MENU_FSH deko3d_menu_fsh_dksh
+#define DK3D_MENU_VSH  deko3d_menu_vsh_dksh
+#define DK3D_MENU_FSH  deko3d_menu_fsh_dksh
+#define DK3D_MESH_VSH  deko3d_mesh_vsh_dksh
+#define DK3D_MUSIC_VSH deko3d_music_vsh_dksh
+#define DK3D_MUSIC_FSH deko3d_music_fsh_dksh
 #endif
 
 /* (pos, uv, color) as the menu vertex shader reads them */
@@ -336,6 +371,13 @@ static const DkVtxAttribState dk3d_menu_attribs[3] = {
    { 0, 0,  0, DkVtxAttribSize_2x32, DkVtxAttribType_Float, 0 },
    { 0, 0,  8, DkVtxAttribSize_2x32, DkVtxAttribType_Float, 0 },
    { 0, 0, 16, DkVtxAttribSize_4x32, DkVtxAttribType_Float, 0 }
+};
+
+/* gfx_display_mesh_vertex_t: position, 1/65535ths, colour bytes */
+static const DkVtxAttribState dk3d_mesh_attribs[3] = {
+   { 0, 0,  0, DkVtxAttribSize_3x32, DkVtxAttribType_Float, 0 },
+   { 0, 0, 12, DkVtxAttribSize_2x16, DkVtxAttribType_Unorm, 0 },
+   { 0, 0, 16, DkVtxAttribSize_4x8,  DkVtxAttribType_Unorm, 0 }
 };
 
 static const float dk3d_default_vertices[8] = {
@@ -571,6 +613,7 @@ static void dk3d_slot_recycle(dk3d_t *dk, unsigned i)
    f->retire_count = 0;
    dkCmdBufClear(f->cmdbuf);
    f->vbo_off      = 0;
+   f->spill_off    = 0;
 }
 
 static bool dk3d_frames_init(dk3d_t *dk)
@@ -620,6 +663,8 @@ static void dk3d_frames_free(dk3d_t *dk)
          dkMemBlockDestroy(f->ubo_mem);
       if (f->vbo_mem)
          dkMemBlockDestroy(f->vbo_mem);
+      if (f->spill_mem)
+         dkMemBlockDestroy(f->spill_mem);
       if (f->cmd_mem)
          dkMemBlockDestroy(f->cmd_mem);
    }
@@ -1009,8 +1054,8 @@ static void dk3d_draw_bind(dk3d_t *dk)
    dk3d_barrier(dk);
    if (dk->draw_bound)
       return;
-   shaders[0] = &dk->vsh;
-   shaders[1] = &dk->fsh;
+   shaders[0] = &dk->shaders[DK3D_SHADER_MENU_V];
+   shaders[1] = &dk->shaders[DK3D_SHADER_MENU_F];
    dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
    dkCmdBufBindVtxAttribState(cmd, dk3d_menu_attribs, 3);
    vb.stride  = DK3D_VTX_FLOATS * sizeof(float);
@@ -1143,19 +1188,44 @@ static void dk3d_draw_rect(dk3d_t *dk, unsigned pos, unsigned dims)
    }
 }
 
-/* Room for @n vertices in the frame's vertex memory */
+/* @size bytes of the frame's vertex memory; what does not fit goes to a
+ * block that keeps the size the largest frame has needed */
+static uint8_t *dk3d_vbo_alloc(dk3d_t *dk, uint32_t size, DkGpuAddr *gpu)
+{
+   dk3d_frame_t *f = &dk->frames[dk->cur];
+   uint32_t off    = DK3D_ALIGN(f->vbo_off, 16);
+   if (off + size <= DK3D_VBO_SIZE)
+   {
+      f->vbo_off = off + size;
+      *gpu       = f->vbo_gpu + off;
+      return f->vbo_cpu + off;
+   }
+   off = DK3D_ALIGN(f->spill_off, 16);
+   if (off + size > f->spill_size)
+   {
+      uint32_t   grown = DK3D_ALIGN(off + size, DK3D_VBO_SIZE);
+      DkMemBlock mem   = dk3d_mem_new(dk->device, grown,
+            DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+      if (!mem)
+         return NULL;
+      /* This frame's draws may read the old one */
+      if (f->spill_mem)
+         dk3d_retire(dk, f->spill_mem, NULL);
+      f->spill_mem  = mem;
+      f->spill_size = grown;
+      off           = 0;
+   }
+   f->spill_off = off + size;
+   *gpu         = dkMemBlockGetGpuAddr(f->spill_mem) + off;
+   return (uint8_t*)dkMemBlockGetCpuAddr(f->spill_mem) + off;
+}
+
+/* Room for @n vertices */
 static float *dk3d_vtx_alloc(dk3d_t *dk, unsigned n, DkGpuAddr *gpu,
       uint32_t *bytes)
 {
-   dk3d_frame_t *f = &dk->frames[dk->cur];
-   uint32_t size   = n * DK3D_VTX_FLOATS * sizeof(float);
-   uint32_t off    = DK3D_ALIGN(f->vbo_off, 16);
-   if (off + size > DK3D_VBO_SIZE)
-      return NULL;
-   f->vbo_off = off + size;
-   *gpu       = f->vbo_gpu + off;
-   *bytes     = size;
-   return (float*)(f->vbo_cpu + off);
+   *bytes = n * DK3D_VTX_FLOATS * sizeof(float);
+   return (float*)dk3d_vbo_alloc(dk, *bytes, gpu);
 }
 
 static void dk3d_draw_vertices(dk3d_t *dk, DkPrimitive prim,
@@ -1285,6 +1355,7 @@ static uintptr_t dk3d_load_texture(void *video_data, void *data,
       dk->desc_free[dk->desc_free_count++] = (uint16_t)desc;
       return 0;
    }
+   t->bgra    = !img->supports_rgba;
    t->sampler = (     filter_type == TEXTURE_FILTER_NEAREST
                    || filter_type == TEXTURE_FILTER_MIPMAP_NEAREST)
       ? DK3D_SAMPLER_NEAREST : DK3D_SAMPLER_LINEAR;
@@ -1462,6 +1533,148 @@ static void gfx_display_dk3d_draw(gfx_display_ctx_draw_t *draw,
          t ? t->sampler : DK3D_SAMPLER_LINEAR);
 }
 
+/* ---- meshes ------------------------------------------------------------ */
+
+/* @mesh in one of @slots, made once: its vertices and then its indices,
+ * or only its positions. The oldest is let go of with the frame. */
+static const dk3d_mesh_t *dk3d_mesh_get(dk3d_t *dk, dk3d_mesh_t *slots,
+      unsigned *next, const gfx_display_mesh_t *mesh, bool positions)
+{
+   dk3d_mesh_t *m;
+   uint8_t *p;
+   unsigned i;
+   uint32_t vbytes = mesh->vertex_count * (positions
+         ? 2 * sizeof(float) : sizeof(gfx_display_mesh_vertex_t));
+   uint32_t ibytes = (!positions && mesh->indices)
+      ? mesh->index_count * sizeof(uint16_t) : 0;
+   for (i = 0; i < DK3D_MESHES; i++)
+      if (     slots[i].mem && slots[i].id == mesh->id
+            && slots[i].count == mesh->vertex_count)
+         return &slots[i];
+   m     = &slots[*next];
+   *next = (*next + 1) % DK3D_MESHES;
+   if (m->mem)
+      dk3d_retire(dk, m->mem, NULL);
+   if (!(m->mem = dk3d_mem_new(dk->device, vbytes + ibytes,
+               DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)))
+      return NULL;
+   p = (uint8_t*)dkMemBlockGetCpuAddr(m->mem);
+   memcpy(p, positions ? (const void*)mesh->positions
+         : (const void*)mesh->vertices, vbytes);
+   if (ibytes)
+      memcpy(p + vbytes, mesh->indices, ibytes);
+   m->id    = mesh->id;
+   m->count = mesh->vertex_count;
+   return m;
+}
+
+static bool gfx_display_dk3d_mesh_draw(void *data, unsigned video_dims,
+      const gfx_display_mesh_t *mesh, const float *mvp,
+      uintptr_t texture, const float *tint)
+{
+   dk3d_t *dk    = (dk3d_t*)data;
+   dk3d_tex_t *t = (dk3d_tex_t*)texture;
+   dk3d_mesh_ubo_t ubo;
+   math_matrix_4x4 user;
+   DkShader const *shaders[2];
+   DkVtxBufferState vb;
+   DkPrimitive prim;
+   DkGpuAddr gpu;
+   DkResHandle handle;
+   DkCmdBuf cmd;
+   uint32_t vbytes;
+
+   if (!dk || !dk->recording || !mesh || !mesh->vertex_count)
+      return false;
+   if (mesh->music && (!t || t->dims != DK3D_MUSIC_DIMS))
+      return false;
+   vbytes = mesh->vertex_count * sizeof(gfx_display_mesh_vertex_t);
+   if (mesh->id)
+   {
+      const dk3d_mesh_t *m = dk3d_mesh_get(dk, dk->meshes,
+            &dk->mesh_next, mesh, false);
+      if (!m)
+         return false;
+      gpu = dkMemBlockGetGpuAddr(m->mem);
+   }
+   else
+   {
+      /* Streamed: written straight into the frame's vertex memory */
+      uint8_t *p = dk3d_vbo_alloc(dk, vbytes, &gpu);
+      if (!p || !gfx_display_mesh_stream_fill(
+               (const gfx_display_mesh_stream_t*)mesh->vertices,
+               mesh->vertex_count, (gfx_display_mesh_vertex_t*)p))
+         return false;
+   }
+
+   memcpy(user.data, mvp, sizeof(user.data));
+   matrix_4x4_multiply(ubo.mvp, dk->mvp_default, user);
+   memcpy(ubo.tint, tint, sizeof(ubo.tint));
+   memset(ubo.music, 0, sizeof(ubo.music));
+   if (mesh->music)
+   {
+      memcpy(ubo.music, mesh->music, sizeof(ubo.music));
+      ubo.music[7]  = t->bgra ? 1.0f : 0.0f;
+      t->music_head = (uint8_t)mesh->music[0];
+   }
+   if (t)
+      t->use_serial = dk->serial + 1;
+
+   dk3d_draw_bind(dk);
+   dk3d_draw_blend(dk, dk->menu_blend ? DK3D_BLEND_ALPHA : DK3D_BLEND_OFF);
+   cmd        = dk->frames[dk->cur].cmdbuf;
+   shaders[0] = &dk->shaders[mesh->music
+      ? DK3D_SHADER_MUSIC_V : DK3D_SHADER_MESH_V];
+   shaders[1] = &dk->shaders[mesh->music
+      ? DK3D_SHADER_MUSIC_F : DK3D_SHADER_MENU_F];
+   dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
+   dkCmdBufBindVtxAttribState(cmd, dk3d_mesh_attribs, 3);
+   vb.stride  = sizeof(gfx_display_mesh_vertex_t);
+   vb.divisor = 0;
+   dkCmdBufBindVtxBufferState(cmd, &vb, 1);
+   dkCmdBufBindVtxBuffer(cmd, 0, gpu, vbytes);
+   dkCmdBufPushConstants(cmd, dk->frames[dk->cur].ubo_gpu, DK3D_UBO_SIZE,
+         0, sizeof(ubo), &ubo);
+   handle = dkMakeTextureHandle(t ? t->desc : DK3D_DESC_BLANK,
+         t ? t->sampler : DK3D_SAMPLER_LINEAR);
+   dkCmdBufBindTexture(cmd, mesh->music ? DkStage_Vertex : DkStage_Fragment,
+         0, handle);
+   dk3d_draw_rect(dk, VIDEO_POS_PACK(0, 0), video_dims);
+   prim = (mesh->topology == GFX_MESH_TRIANGLE_STRIP)
+      ? DkPrimitive_TriangleStrip : DkPrimitive_Triangles;
+   if (mesh->id && mesh->indices)
+   {
+      dkCmdBufBindIdxBuffer(cmd, DkIdxFormat_Uint16, gpu + vbytes);
+      dkCmdBufDrawIndexed(cmd, prim, mesh->index_count, 1, 0, 0, 0);
+   }
+   else
+      dkCmdBufDraw(cmd, prim, mesh->vertex_count, 1, 0, 0);
+   /* The menu's next draw binds its own pipeline and matrix */
+   dk->draw_bound = false;
+   return true;
+}
+
+/* A spectrum's row, written where it is sampled. The frames in flight
+ * read the 200 rows behind the head last drawn and the one after it; the
+ * new ones land up to 32 ahead, on rows no frame reads any more. Nearer
+ * than that, it waits for another frame. */
+static enum video_texture_update gfx_display_dk3d_music_upload(void *data,
+      uintptr_t texture, unsigned row, const void *pixels)
+{
+   dk3d_t *dk    = (dk3d_t*)data;
+   dk3d_tex_t *t = (dk3d_tex_t*)texture;
+   unsigned ahead;
+   if (     !dk || !t || !pixels || t->bpp != 4
+         || t->dims != DK3D_MUSIC_DIMS || row >= 256)
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+   ahead = (row - t->music_head) & 255;
+   if ((ahead < 2 || ahead > 40) && !dk3d_tex_idle(dk, t))
+      return VIDEO_TEXTURE_UPDATE_DROPPED;
+   memcpy(t->cpu + row * t->pitch, pixels, VIDEO_SCALE_W(t->dims) * 4);
+   dk3d_tex_flush(dk, t, row, 1);
+   return VIDEO_TEXTURE_UPDATE_DONE;
+}
+
 #ifdef HAVE_SHADERPIPELINE
 /* ---- menu effects ------------------------------------------------------
  *
@@ -1529,31 +1742,6 @@ static void *gfx_display_dk3d_effect_install(void *data,
    return fx;
 }
 
-/* @mesh's positions where the GPU reads them: made once per mesh, the
- * oldest let go of with the frame */
-static const dk3d_mesh_t *dk3d_fx_mesh(dk3d_t *dk,
-      const gfx_display_mesh_t *mesh)
-{
-   dk3d_mesh_t *m;
-   unsigned i;
-   for (i = 0; i < DK3D_FX_MESHES; i++)
-      if (     dk->meshes[i].mem && dk->meshes[i].id == mesh->id
-            && dk->meshes[i].count == mesh->vertex_count)
-         return &dk->meshes[i];
-   m             = &dk->meshes[dk->mesh_next];
-   dk->mesh_next = (dk->mesh_next + 1) % DK3D_FX_MESHES;
-   if (m->mem)
-      dk3d_retire(dk, m->mem, NULL);
-   if (!(m->mem = dk3d_mem_new(dk->device, mesh->vertex_count * 8,
-               DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)))
-      return NULL;
-   memcpy(dkMemBlockGetCpuAddr(m->mem), mesh->positions,
-         mesh->vertex_count * 8);
-   m->id    = mesh->id;
-   m->count = mesh->vertex_count;
-   return m;
-}
-
 static void gfx_display_dk3d_draw_pipeline(gfx_display_ctx_draw_t *draw,
       gfx_display_t *p_disp, void *data, unsigned video_dims)
 {
@@ -1610,7 +1798,8 @@ static void gfx_display_dk3d_draw_pipeline(gfx_display_ctx_draw_t *draw,
       nubo = 4;
       off  = 64;
    }
-   if (!(m = dk3d_fx_mesh(dk, mesh)))
+   if (!(m = dk3d_mesh_get(dk, dk->fx_meshes, &dk->fx_mesh_next, mesh,
+               true)))
       return;
    /* The frame's state, then the effect's over the menu's */
    dk3d_draw_bind(dk);
@@ -1682,16 +1871,18 @@ gfx_display_ctx_driver_t gfx_display_ctx_deko3d = {
    true,
    gfx_display_dk3d_scissor_begin,
    gfx_display_dk3d_scissor_end,
-   NULL, /* mesh_draw */
+   gfx_display_dk3d_mesh_draw,
    NULL, /* bloom_begin: no glow */
    NULL, /* bloom_end */
    NULL, /* bloom_composite */
 #ifdef HAVE_SHADERPIPELINE
    gfx_display_dk3d_effect_install,
 #else
-   NULL  /* effect_install */,
+   NULL, /* effect_install */
 #endif
-   NULL /* music_upload_row */,
+   NULL, /* media_shader_draw */
+   NULL, /* blur_rect */
+   gfx_display_dk3d_music_upload
 };
 
 /* ---- RGUI ------------------------------------------------------------- */
@@ -2502,26 +2693,29 @@ static bool dk3d_frame(void *data, const void *frame, unsigned dims,
 
 static bool dk3d_shaders_init(dk3d_t *dk)
 {
-   const uint8_t *blobs[2];
-   uint32_t sizes[2];
+   const uint8_t *blobs[DK3D_SHADER_LAST];
+   uint32_t sizes[DK3D_SHADER_LAST];
    uint32_t total = DK_SHADER_CODE_UNUSABLE_SIZE;
    uint32_t off   = 0;
-   DkShader *out[2];
    unsigned i;
 
-   blobs[0] = DK3D_MENU_VSH;
-   blobs[1] = DK3D_MENU_FSH;
-   sizes[0] = (uint32_t)sizeof(DK3D_MENU_VSH);
-   sizes[1] = (uint32_t)sizeof(DK3D_MENU_FSH);
-   out[0]   = &dk->vsh;
-   out[1]   = &dk->fsh;
-   for (i = 0; i < 2; i++)
+   blobs[DK3D_SHADER_MENU_V]  = DK3D_MENU_VSH;
+   sizes[DK3D_SHADER_MENU_V]  = (uint32_t)sizeof(DK3D_MENU_VSH);
+   blobs[DK3D_SHADER_MENU_F]  = DK3D_MENU_FSH;
+   sizes[DK3D_SHADER_MENU_F]  = (uint32_t)sizeof(DK3D_MENU_FSH);
+   blobs[DK3D_SHADER_MESH_V]  = DK3D_MESH_VSH;
+   sizes[DK3D_SHADER_MESH_V]  = (uint32_t)sizeof(DK3D_MESH_VSH);
+   blobs[DK3D_SHADER_MUSIC_V] = DK3D_MUSIC_VSH;
+   sizes[DK3D_SHADER_MUSIC_V] = (uint32_t)sizeof(DK3D_MUSIC_VSH);
+   blobs[DK3D_SHADER_MUSIC_F] = DK3D_MUSIC_FSH;
+   sizes[DK3D_SHADER_MUSIC_F] = (uint32_t)sizeof(DK3D_MUSIC_FSH);
+   for (i = 0; i < DK3D_SHADER_LAST; i++)
       total += DK3D_ALIGN(sizes[i], DK_SHADER_CODE_ALIGNMENT);
    if (!(dk->shader_mem = dk3d_mem_new(dk->device, total,
                DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached
                | DkMemBlockFlags_Code)))
       return false;
-   for (i = 0; i < 2; i++)
+   for (i = 0; i < DK3D_SHADER_LAST; i++)
    {
       /* DKSH: a header of four words (magic, header, control, code
        * sizes), the control section, then the code */
@@ -2534,7 +2728,7 @@ static bool dk3d_shaders_init(dk3d_t *dk)
             blobs[i] + hdr[2], hdr[3]);
       dkShaderMakerDefaults(&sm, dk->shader_mem, off);
       sm.control = blobs[i];
-      dkShaderInitialize(out[i], &sm);
+      dkShaderInitialize(&dk->shaders[i], &sm);
       off += DK3D_ALIGN(hdr[3], DK_SHADER_CODE_ALIGNMENT);
    }
    return true;
@@ -2618,10 +2812,13 @@ static void dk3d_free(void *data)
 #ifdef HAVE_SHADERPIPELINE
    if (dk->fx_mem)
       dkMemBlockDestroy(dk->fx_mem);
-   for (i = 0; i < DK3D_FX_MESHES; i++)
+   for (i = 0; i < DK3D_MESHES; i++)
+      if (dk->fx_meshes[i].mem)
+         dkMemBlockDestroy(dk->fx_meshes[i].mem);
+#endif
+   for (i = 0; i < DK3D_MESHES; i++)
       if (dk->meshes[i].mem)
          dkMemBlockDestroy(dk->meshes[i].mem);
-#endif
    dk3d_swapchain_free(dk);
    if (dk->queue)
       dkQueueDestroy(dk->queue);
