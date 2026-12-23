@@ -10086,6 +10086,7 @@ static void rgui_update_menu_sublabel(rgui_t *rgui, menu_rows_t *list,
 {
    const menu_file_list_cbs_t *cbs;
    struct menu_row_view entry;
+   char sublabel[MENU_LABEL_MAX_LENGTH];
 
    rgui->menu_sublabel[0] = '\0';
    if (!list || selection >= list->size)
@@ -10096,7 +10097,7 @@ static void rgui_update_menu_sublabel(rgui_t *rgui, menu_rows_t *list,
       return;
 
    MENU_ENTRY_INITIALIZE(entry);
-   entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+   entry.sublabel_buffer = sublabel;
    menu_entry_get(&entry, 0, selection, list, true);
    if (*entry.sublabel)
    {

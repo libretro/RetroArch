@@ -622,6 +622,7 @@ typedef struct
 typedef struct
 {
    struct menu_row_view entry;
+   char sublabel[MENU_LABEL_MAX_LENGTH];
    materialui_node_t node;
    float group_top, group_height;
 } materialui_popup_row_t;
@@ -817,6 +818,7 @@ enum materialui_browser_icon
 typedef struct materialui_handle
 {
    char row_text[MENU_LABEL_MAX_LENGTH];
+   char row_sublabel[MENU_LABEL_MAX_LENGTH];
    /* Pointer info */
    menu_input_pointer_t pointer;                      /* int64_t alignment */
    menu_media_controls_t media;
@@ -4460,7 +4462,7 @@ static uint8_t materialui_count_sublabel_lines(
 
    /* Get entry sublabel */
    MENU_ENTRY_INITIALIZE(entry);
-   entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+   entry.sublabel_buffer = mui->row_sublabel;
 
    menu_entry_get(&entry, 0, entry_idx, list, true);
 
@@ -11053,7 +11055,7 @@ MUI_NOINLINE static void materialui_render_menu_list(
          entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_BASELINE_ENABLED;
       if (entry_sublabel_enabled && (!selected_only || entry_selected))
-         entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+         entry.sublabel_buffer = mui->row_sublabel;
 
       entry_path = menu_entry_get_draw(&entry, i, list);
 
@@ -17087,8 +17089,7 @@ static int materialui_menu_entry_action(
       new_entry.flags &= ~(MENU_ENTRY_FLAG_PATH_ENABLED
                          | MENU_ENTRY_FLAG_LABEL_ENABLED
                          | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
-                         | MENU_ENTRY_FLAG_VALUE_ENABLED
-                         | MENU_ENTRY_FLAG_SUBLABEL_ENABLED);
+                         | MENU_ENTRY_FLAG_VALUE_ENABLED);
       menu_entry_get(&new_entry, 0, new_selection, NULL, true);
       entry_ptr                    = &new_entry;
    }
@@ -17188,7 +17189,7 @@ static int materialui_list_push(void *data, void *userdata,
             | MENU_ENTRY_FLAG_VALUE_ENABLED | MENU_ENTRY_FLAG_BASELINE_ENABLED;
       if (config_get_ptr()->bools.menu_show_sublabels &&
             (!config_get_ptr()->bools.menu_show_sublabels_current_selection_only || i == anchor))
-         r->entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+         r->entry.sublabel_buffer = r->sublabel;
       menu_entry_get(&r->entry, 0, i, list, true);
    }
    if (popup->rows)

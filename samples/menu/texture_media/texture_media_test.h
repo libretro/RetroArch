@@ -145,28 +145,28 @@ static void test_sublabel_view(materialui_handle_t *mui)
    strlcpy(mui->row_text, "untouched", sizeof(mui->row_text));
    strlcpy(entry.rich_label, "Title", sizeof(entry.rich_label));
    strlcpy(entry.path, "Path", sizeof(entry.path));
-   strlcpy(entry.sublabel, text, sizeof(entry.sublabel));
+   entry.sublabel = text;
    view = materialui_sublabel_view(mui, &entry, 8);
    CHECK("short sublabel borrows text and preserves explicit lines",
          view == entry.sublabel && materialui_count_lines(view) == 2
          && !strcmp(mui->row_text, "untouched"));
    mui->word_wrap = word_wrap;
-   strlcpy(entry.sublabel, "folder/subfolder/game.zip", sizeof(entry.sublabel));
+   entry.sublabel = "folder/subfolder/game.zip";
    view = materialui_sublabel_view(mui, &entry, 5);
    CHECK("unbroken path sublabel borrows source beyond column limit",
          view == entry.sublabel && materialui_count_lines(view) == 1
          && !strcmp(mui->row_text, "untouched"));
-   strlcpy(entry.sublabel, "first\n\nsecond\n", sizeof(entry.sublabel));
+   entry.sublabel = "first\n\nsecond\n";
    view = materialui_sublabel_view(mui, &entry, 3);
    CHECK("unbroken sublabel preserves blank and trailing lines",
          view == entry.sublabel && materialui_count_lines(view) == 4);
-   strlcpy(entry.sublabel, "one two\nthree\nfour five", sizeof(entry.sublabel));
+   entry.sublabel = "one two\nthree\nfour five";
    view = materialui_sublabel_view(mui, &entry, 10);
    CHECK("short explicit lines borrow the original text",
          view == entry.sublabel && !strcmp(mui->row_text, "untouched"));
    view = materialui_sublabel_view(mui, &entry, 9);
    CHECK("exact-width final line still uses the wrapper", view == mui->row_text);
-   strlcpy(entry.sublabel, "one two", sizeof(entry.sublabel));
+   entry.sublabel = "one two";
    view = materialui_sublabel_view(mui, &entry, 7);
    CHECK("exact width sublabel still wraps",
          view == mui->row_text && !strcmp(view, "one\ntwo"));
@@ -199,7 +199,7 @@ static void test_sublabel_view(materialui_handle_t *mui)
             && !strcmp(entry.sublabel, "one two") && !strcmp(entry.rich_label, "Title"));
    }
    mui->word_wrap = word_wrap_wideglyph;
-   strlcpy(entry.sublabel, wide, sizeof(entry.sublabel));
+   entry.sublabel = wide;
    view = materialui_sublabel_view(mui, &entry, 7);
    CHECK("short wide sublabel borrows source", view == entry.sublabel);
    word_wrap_wideglyph(expected, sizeof(expected), wide, strlen(wide),

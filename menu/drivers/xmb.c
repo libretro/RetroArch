@@ -789,6 +789,7 @@ typedef struct xmb_handle
     * pointer dispatch's scratch entry. */
    struct menu_row_view draw_entry;
    char sublabel_ticker[MENU_LABEL_MAX_LENGTH];
+   char draw_sublabel[MENU_LABEL_MAX_LENGTH];
    xmb_parent_icons_t parent_icons[XMB_PARENT_DEPTHS];
 } xmb_handle_t;
 
@@ -4134,7 +4135,9 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, menu_rows_t *lis
       size_t selection)
 {
    unsigned first = 0, last = 0, i;
-   struct menu_row_view *entry;
+   struct menu_row_view view;
+   struct menu_row_view *entry = &view;
+   char sublabel[MENU_LABEL_MAX_LENGTH];
    xmb_context_clear(xmb);
    if (!list || selection >= list->size)
       return false;
@@ -4145,14 +4148,9 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, menu_rows_t *lis
       first = selection > 15 ? (unsigned)selection - 15 : 0;
       last = MIN((unsigned)list->size - 1, first + 31);
    }
-   if (!(entry = (struct menu_row_view*)malloc(sizeof(*entry))))
-      return false;
    xmb->context_rows = (xmb_context_row_t*)calloc(last - first + 1, sizeof(*xmb->context_rows));
    if (!xmb->context_rows)
-   {
-      free(entry);
       return false;
-   }
    xmb->context_count = last - first + 1;
    for (i = first; i <= last; i++)
    {
@@ -4167,7 +4165,7 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, menu_rows_t *lis
       if (list->list[i].type != FILE_TYPE_RPL_ENTRY || (cbs && cbs->setting))
          entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
       if (i == selection)
-         entry->flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+         entry->sublabel_buffer = sublabel;
       /* Borrow playlist captions until the owned snapshot below is filled. */
       label = menu_entry_get_caption(entry, i, list);
       label = *entry->rich_label ? entry->rich_label
@@ -4184,19 +4182,17 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, menu_rows_t *lis
       row->label = (char*)malloc(label_size + db_size + sublabel_size);
       if (!row->label)
       {
-         free(entry);
          xmb_context_clear(xmb);
          return false;
       }
       row->db_name = row->label + label_size;
-      strlcpy(row->label, label ? label : "", label_size);
-      strlcpy(row->db_name, db_name, db_size);
+      memcpy(row->label, label ? label : "", label_size);
+      memcpy(row->db_name, db_name, db_size);
       row->sublabel = row->db_name + db_size;
-      strlcpy(row->sublabel, entry->sublabel, sublabel_size);
+      memcpy(row->sublabel, entry->sublabel, sublabel_size);
       row->enum_idx = entry->enum_idx;
       row->type = entry->type;
    }
-   free(entry);
    if (!(xmb->context_title = strdup(xmb->title_name)))
    {
       xmb_context_clear(xmb);
@@ -7104,7 +7100,7 @@ XMB_NOINLINE static int xmb_draw_item(
    if (!menu_entry_has_browser_badge(list, i))
       entry->flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
    if (show_sublabels && i == current && width > 320 && height > 240)
-      entry->flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+      entry->sublabel_buffer = xmb->draw_sublabel;
    entry_path = menu_entry_get_draw(entry, i, list);
    entry_type               = entry->type;
    /* The list owns this identifier for the synchronous row draw. */

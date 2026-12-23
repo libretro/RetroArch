@@ -335,7 +335,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
       list->browser_preview = false;
       pix16_help_label(pix, list, 0);
       CHECK("help requests the description without action or value text",
-            (pix->entry.flags & MENU_ENTRY_FLAG_SUBLABEL_ENABLED)
+            pix->entry.sublabel_buffer
             && !(pix->entry.flags & (MENU_ENTRY_FLAG_LABEL_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED)));
       list->browser_sortable = true;
       CHECK("help borrows the entire filename beyond the old scratch limit",

@@ -2970,6 +2970,7 @@ static void session_menu_read_row(size_t i,
 {
    menu_rows_t *buf = session_menu_selection_buf();
    struct menu_row_view *entry;
+   char sublabel_text[MENU_LABEL_MAX_LENGTH];
    if (!buf || i >= buf->size)
    {
       if (value_out && value_len)
@@ -2981,11 +2982,11 @@ static void session_menu_read_row(size_t i,
    entry = (struct menu_row_view*)calloc(1, sizeof(*entry));
    if (!entry)
       return;
+   entry->sublabel_buffer = sublabel_text;
    entry->enum_idx  = MSG_UNKNOWN;
    entry->flags    |= MENU_ENTRY_FLAG_PATH_ENABLED
                     | MENU_ENTRY_FLAG_LABEL_ENABLED
-                    | MENU_ENTRY_FLAG_VALUE_ENABLED
-                    | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+                    | MENU_ENTRY_FLAG_VALUE_ENABLED;
    menu_entry_get(entry, 0, i, NULL, true);
    if (value_out && value_len)
       strlcpy(value_out, entry->value, value_len);
@@ -5563,8 +5564,7 @@ static bool accept_press_ok(const char *needle)
          entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                       | MENU_ENTRY_FLAG_LABEL_ENABLED
                       | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
-                      | MENU_ENTRY_FLAG_VALUE_ENABLED
-                      | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+                      | MENU_ENTRY_FLAG_VALUE_ENABLED;
          menu_entry_get(&entry, 0, i, NULL, true);
          menu_entry_action(&entry, i, MENU_ACTION_OK);
          return true;

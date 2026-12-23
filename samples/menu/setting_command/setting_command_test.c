@@ -2755,13 +2755,20 @@ static void lane_settings_search(void)
       CHECK(cbs->setting == s && cbs->action_select, "search keeps setting callbacks");
       {
          struct menu_row_view row;
+         char help[MENU_LABEL_MAX_LENGTH];
          const char *name;
          MENU_ENTRY_INITIALIZE(row);
          row.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
+         row.sublabel_buffer = help;
          name = menu_entry_get_draw(&row, i, &list);
          CHECK(name == msg_hash_to_str(s->enum_value_idx) && !row.path[0],
                "draw borrows the translated setting name");
+         CHECK(row.sublabel == msg_hash_to_str(MENU_ENUM_SUBLABEL_VIDEO_SMOOTH)
+               && !help[0], "draw borrows static help without filling scratch");
          menu_entry_get(&row, 0, i, &list, true);
+         CHECK(row.sublabel == help && string_is_equal(help,
+               msg_hash_to_str(MENU_ENUM_SUBLABEL_VIDEO_SMOOTH)),
+               "snapshot writes static help to caller storage");
          CHECK(string_is_equal(row.path, name),
                "snapshot owns the same translated setting name");
       }
@@ -2769,6 +2776,7 @@ static void lane_settings_search(void)
                MENU_SETTING_ACTION, 0, 0, NULL))
       {
          struct menu_row_view entry = {0};
+         char sublabel_text[MENU_LABEL_MAX_LENGTH];
          menu_file_list_cbs_t *frame = (menu_file_list_cbs_t*)
                stack->list[stack->size - 1].actiondata;
          terms.settings_scope = true;
@@ -2793,7 +2801,8 @@ static void lane_settings_search(void)
          menu_entries_get_title(entry.rich_label, sizeof(entry.rich_label));
          CHECK(strstr(entry.rich_label, "Settings > video_smooth"),
                "results title shows the active global query");
-         entry.flags = MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+         entry.flags = 0;
+         entry.sublabel_buffer = sublabel_text;
          menu_entry_get(&entry, 0, i, &list, true);
          CHECK(strstr(entry.sublabel, "Video / Scaling") &&
                strstr(entry.sublabel, "pixel edges"), "breadcrumb preserves help");

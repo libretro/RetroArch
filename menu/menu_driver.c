@@ -726,10 +726,16 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
    const char *entry_label     = NULL;
    menu_file_list_cbs_t *cbs   = NULL;
    struct menu_state *menu_st  = &menu_driver_state;
-   menu_rows_t *selection_buf  = MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu_st, stack_idx);
-   menu_rows_t *list           = (userdata) ? (menu_rows_t*)userdata : selection_buf;
+   menu_rows_t *list           = userdata ? (menu_rows_t*)userdata
+         : MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu_st, stack_idx);
    uint8_t entry_flags         = entry->flags;
 
+   entry->sublabel = "";
+   if (entry->sublabel_buffer)
+   {
+      entry->sublabel_buffer[0] = 0;
+      entry->sublabel = entry->sublabel_buffer;
+   }
    /* i is usually selection_ptr, which can run past a list rebuilt
     * shorter before the selection is re-clamped (cf. #18797). */
    if (!list || i >= list->size)
@@ -906,27 +912,31 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
             memset(entry->value, '*', strlen(entry->value));
       }
 
-      if (entry_flags & MENU_ENTRY_FLAG_SUBLABEL_ENABLED)
+      if (entry->sublabel_buffer)
       {
          const char *section = list->list[i].alt;
+         char *out = entry->sublabel_buffer;
          size_t prefix = 0;
+         const char *translated = draw ? menu_cbs_static_sublabel(cbs) : NULL;
          /* Search owns the alternate text on its result rows. Keep
           * dynamic help intact and leave the actual setting label alone. */
          if (cbs->setting && section && *section && menu_settings_search_active())
          {
-            utf8cpy(entry->sublabel, sizeof(entry->sublabel), section,
-                  sizeof(entry->sublabel));
-            prefix = strlen(entry->sublabel);
+            utf8cpy(out, MENU_LABEL_MAX_LENGTH, section,
+                  MENU_LABEL_MAX_LENGTH);
+            prefix = strlen(out);
          }
-         if (cbs->action_sublabel && prefix + 3 < sizeof(entry->sublabel))
+         if (translated && !prefix)
+            entry->sublabel = translated;
+         else if (cbs->action_sublabel && prefix + 3 < MENU_LABEL_MAX_LENGTH)
          {
             size_t offset = prefix ? prefix + 3 : 0;
-            entry->sublabel[offset] = 0;
+            out[offset] = 0;
             cbs->action_sublabel(list, entry->type, (unsigned)i,
-                  label, path, entry->sublabel + offset,
-                  sizeof(entry->sublabel) - offset);
-            if (prefix && entry->sublabel[offset])
-               memcpy(entry->sublabel + prefix, " - ", 3);
+                  label, path, out + offset,
+                  MENU_LABEL_MAX_LENGTH - offset);
+            if (prefix && out[offset])
+               memcpy(out + prefix, " - ", 3);
          }
       }
    }
@@ -10381,14 +10391,18 @@ static size_t menu_driver_get_current_menu_label(struct menu_state *menu_st,
 }
 #endif
 
-static size_t menu_driver_get_current_menu_sublabel(
+static void menu_driver_get_current_menu_sublabel(
       struct menu_state *menu_st, char *s, size_t len)
 {
    struct menu_row_view     entry;
+   char sublabel[MENU_LABEL_MAX_LENGTH];
    MENU_ENTRY_INITIALIZE(entry);
-   entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+   /* The help dialog already has room for a full sublabel. Only the
+    * smaller speech buffer needs a bounded copy. */
+   entry.sublabel_buffer = len >= sizeof(sublabel) ? s : sublabel;
    menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
-   return strlcpy(s, entry.sublabel, len);
+   if (entry.sublabel != s)
+      strlcpy(s, entry.sublabel, len);
 }
 
 void menu_entries_get_last_stack(const char **path, const char **label,

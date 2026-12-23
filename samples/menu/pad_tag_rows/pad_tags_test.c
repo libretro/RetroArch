@@ -344,11 +344,12 @@ static void row_value(int i, char *s, size_t len)
 static void row_sublabel(int i, char *s, size_t len)
 {
    struct menu_row_view entry;
+   char sublabel_text[MENU_LABEL_MAX_LENGTH];
    *s = '\0';
    if (i < 0)
       return;
    MENU_ENTRY_INITIALIZE(entry);
-   entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+   entry.sublabel_buffer = sublabel_text;
    menu_entry_get(&entry, 0, (size_t)i, NULL, true);
    strlcpy(s, entry.sublabel, len);
 }

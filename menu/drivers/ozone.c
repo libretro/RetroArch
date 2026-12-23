@@ -564,6 +564,7 @@ typedef struct ozone_node
 typedef struct
 {
    struct menu_row_view entry;
+   char sublabel[MENU_LABEL_MAX_LENGTH];
    ozone_node_t node;
    size_t       entry_idx;
    /* The source entry may have had no node at all, which the draw
@@ -1016,6 +1017,7 @@ struct ozone_handle
       struct menu_row_view entry;
       char rich_label[NAME_MAX_LENGTH];
       char entry_value_ticker[NAME_MAX_LENGTH];
+      char sublabel[MENU_LABEL_MAX_LENGTH];
       char wrapped_sublabel_str[MENU_LABEL_MAX_LENGTH];
    } draw_entry;
 };
@@ -5823,6 +5825,7 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
       }
 
       MENU_ENTRY_INITIALIZE(e->entry);
+      e->entry.sublabel_buffer = e->sublabel;
       if (src->list[i].label && *src->list[i].label)
       {
          size_t len = strlen(src->list[i].label) + 1;
@@ -5832,8 +5835,7 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
       }
       e->entry.flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                       | MENU_ENTRY_FLAG_BASELINE_ENABLED
-                      | MENU_ENTRY_FLAG_VALUE_ENABLED
-                      | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+                      | MENU_ENTRY_FLAG_VALUE_ENABLED;
       if (cbs && cbs->setting && cbs->setting->type == ST_BIND)
       {
          /* The transition outlives the source list and its borrowed text. */
@@ -7112,7 +7114,7 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
          /* Layout finishes before entry drawing starts. */
          struct menu_row_view *entry = &ozone->draw_entry.entry;
          MENU_ENTRY_INITIALIZE((*entry));
-         entry->flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+         entry->sublabel_buffer = ozone->draw_entry.sublabel;
          menu_entry_get(entry, 0, i, selection_buf, true);
          if (*entry->sublabel)
          {
@@ -7506,13 +7508,12 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
 }
 
 static const char *ozone_resolve_draw_entry(struct menu_row_view *entry,
-      size_t i, menu_rows_t *list, bool show_sublabel)
+      size_t i, menu_rows_t *list, char *sublabel)
 {
    MENU_ENTRY_INITIALIZE((*entry));
    entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                 | MENU_ENTRY_FLAG_BASELINE_ENABLED;
-   if (show_sublabel)
-      entry->flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+   entry->sublabel_buffer = sublabel;
    if (!menu_entry_has_browser_badge(list, i))
       entry->flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
    return menu_entry_get_draw(entry, i, list);
@@ -7977,7 +7978,8 @@ border_iterate:
       }
       else
       {
-         entry_path = ozone_resolve_draw_entry(&ozone->draw_entry.entry, i, selection_buf, show_sublabel);
+         entry_path = ozone_resolve_draw_entry(&ozone->draw_entry.entry, i, selection_buf,
+               show_sublabel ? ozone->draw_entry.sublabel : NULL);
          /* Icon lookup only borrows the live identifier for this draw. */
          entry_label = selection_buf->list[i].label;
          e = &ozone->draw_entry.entry;
@@ -15651,7 +15653,7 @@ static void ozone_draw_footer(
       selected_entry->flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
    if (!ozone->footer_labels.metadata_override.show
          && !(video_info->menu.flags & VIDEO_MENU_FLAG_SHOW_SUBLABELS))
-      selected_entry->flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+      selected_entry->sublabel_buffer = ozone->draw_entry.sublabel;
    if (!ozone->footer_labels.cycle_thumbnails.show || check_reset
          || !ozone->footer_labels.metadata_override.show)
       menu_entry_get(selected_entry, 0, selection, list, true);

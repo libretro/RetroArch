@@ -15290,12 +15290,13 @@ static bool hdr_menu_row_shows(const char *label, const char *rich,
       enum msg_hash_enums sublabel)
 {
    struct menu_row_view entry;
+   char sublabel_text[MENU_LABEL_MAX_LENGTH];
    size_t i = window_menu_index(&window_menu_shown, label);
    if (i >= window_menu_shown.size)
       return false;
    MENU_ENTRY_INITIALIZE(entry);
-   entry.flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
-                | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+   entry.sublabel_buffer = sublabel_text;
+   entry.flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
    menu_entry_get(&entry, 0, i, NULL, true);
    return (!rich || string_is_equal(entry.rich_label, rich))
       && string_is_equal(entry.sublabel, msg_hash_to_str(sublabel));

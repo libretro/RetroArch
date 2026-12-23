@@ -2736,6 +2736,7 @@ static void check_browser_values(void)
    menu_rows_t *rows = &list, *top = &stack;
    struct menu_row item = {0};
    menu_file_list_cbs_t cbs = {0};
+   char sublabel_text[MENU_LABEL_MAX_LENGTH];
    struct menu_row_view entry;
    bool init = !config_get_ptr();
    size_t i;
@@ -2794,11 +2795,11 @@ static void check_browser_values(void)
       item.type = types[i];
       menu_cbs_init_bind_get_string_representation(&cbs, item.path, "", item.type, 0);
       list.browser_sortable = list.browser_preview = false;
-      ozone_resolve_draw_entry(&entry, 0, &list, false);
+      ozone_resolve_draw_entry(&entry, 0, &list, NULL);
       CHECK(entry.value[0], "non-browser row lost its value");
       list.browser_preview = (i & 1) != 0;
       list.browser_sortable = !list.browser_preview;
-      ozone_resolve_draw_entry(&entry, 0, &list, false);
+      ozone_resolve_draw_entry(&entry, 0, &list, NULL);
       CHECK(!entry.value[0] && !(entry.flags & MENU_ENTRY_FLAG_VALUE_ENABLED),
             "browser requested a hidden badge");
       CHECK(!ozone_is_current_entry_settings(0),
@@ -2807,24 +2808,24 @@ static void check_browser_values(void)
    item.label = "browser-id";
    cbs.action_sublabel = browser_sublabel;
    browser_sublabel_calls = 0;
-   ozone_resolve_draw_entry(&entry, 0, &list, true);
+   ozone_resolve_draw_entry(&entry, 0, &list, sublabel_text);
    CHECK(!*entry.label && !(entry.flags & MENU_ENTRY_FLAG_LABEL_ENABLED),
          "live icon identifier was copied");
    CHECK(browser_sublabel_calls == 1 && string_is_equal(entry.sublabel, "Details"),
          "visible browser sublabel missing");
-   ozone_resolve_draw_entry(&entry, 0, &list, false);
+   ozone_resolve_draw_entry(&entry, 0, &list, NULL);
    CHECK(browser_sublabel_calls == 1 && !*entry.sublabel,
          "hidden browser sublabel requested or retained");
    cbs.file_unit = 1;
    cbs.data.file_value = 20000229;
-   ozone_resolve_draw_entry(&entry, 0, &list, false);
+   ozone_resolve_draw_entry(&entry, 0, &list, NULL);
    CHECK(entry.file_metadata && string_is_equal(entry.value, "2000-02-29"),
          "browser lost date metadata");
    CHECK(!ozone_is_current_entry_settings(0),
          "browser date offered Reset to Defaults");
    cbs.file_unit = 3;
    cbs.data.file_value = 15;
-   ozone_resolve_draw_entry(&entry, 0, &list, false);
+   ozone_resolve_draw_entry(&entry, 0, &list, NULL);
    CHECK(entry.file_metadata && string_is_equal(entry.value, "1.5 KiB"),
          "browser lost size metadata");
    CHECK(!ozone_is_current_entry_settings(0),

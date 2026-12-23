@@ -1930,13 +1930,14 @@ static bool hash_trusted(const uint8_t *sha256)
 static bool trust_row_says(const char *value, enum msg_hash_enums sublabel)
 {
    struct menu_row_view entry;
+   char sublabel_text[MENU_LABEL_MAX_LENGTH];
    size_t i = row_type(MENU_SETTING_ACTION_CORE_TRUST);
    if (i == NO_ROW)
       return false;
    MENU_ENTRY_INITIALIZE(entry);
+   entry.sublabel_buffer = sublabel_text;
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
-                | MENU_ENTRY_FLAG_VALUE_ENABLED
-                | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+                | MENU_ENTRY_FLAG_VALUE_ENABLED;
    menu_entry_get(&entry, 0, i, NULL, true);
    return   string_is_equal(entry.path, "Core Trust")
          && string_is_equal(entry.value, value)

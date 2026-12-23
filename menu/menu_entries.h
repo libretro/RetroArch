@@ -42,7 +42,8 @@ RETRO_BEGIN_DECLS
    entry.path[0]            = '\0'; \
    entry.label              = ""; \
    entry.rich_label[0]      = '\0'; \
-   entry.sublabel[0]        = '\0'; \
+   entry.sublabel           = ""; \
+   entry.sublabel_buffer    = NULL; \
    entry.value[0]           = '\0'; \
    entry.enum_idx           = MSG_UNKNOWN; \
    entry.entry_idx          = 0; \
@@ -68,7 +69,6 @@ enum menu_entry_flags
    MENU_ENTRY_FLAG_LABEL_ENABLED      = (1 << 1),
    MENU_ENTRY_FLAG_RICH_LABEL_ENABLED = (1 << 2),
    MENU_ENTRY_FLAG_VALUE_ENABLED      = (1 << 3),
-   MENU_ENTRY_FLAG_SUBLABEL_ENABLED   = (1 << 4),
    MENU_ENTRY_FLAG_CHECKED            = (1 << 5),
    MENU_ENTRY_FLAG_BASELINE_ENABLED   = (1 << 6),
    MENU_ENTRY_FLAG_BASELINE_DIFFERS   = (1 << 7)
@@ -114,6 +114,10 @@ static INLINE void menu_search_set_term(menu_search_terms_t *search,
 struct menu_row_view
 {
    const char *label; /* Borrowed until the list changes. */
+   const char *sublabel;
+   /* Supply MENU_LABEL_MAX_LENGTH bytes to request a sublabel.
+    * Read sublabel afterwards: live draws may borrow catalog text. */
+   char *sublabel_buffer;
    size_t entry_idx;
    unsigned idx;
    unsigned type;
@@ -127,7 +131,6 @@ struct menu_row_view
    enum msg_hash_enums dropdown_id;
    unsigned dropdown_value;
    float shader_fraction; /* Negative for fixed shader rows. */
-   char sublabel[MENU_LABEL_MAX_LENGTH];
    char path[NAME_MAX_LENGTH];
    char rich_label[MENU_LABEL_MAX_LENGTH];
    char value[NAME_MAX_LENGTH];

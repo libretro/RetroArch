@@ -1102,11 +1102,11 @@ static void xmb_test_render(xmb_handle_t *xmb, menu_rows_t *list)
    narrow = value_pixels;
    ctx.video_dims = VIDEO_SCALE_PACK(640, 480);
    xmb_draw_item(&ctx, 1, 1);
-   CHECK(!(xmb->draw_entry.flags & MENU_ENTRY_FLAG_SUBLABEL_ENABLED),
+   CHECK(!(xmb->draw_entry.sublabel_buffer),
          "hidden sublabels must skip the selected row callback");
    video.menu.flags |= VIDEO_MENU_FLAG_SHOW_SUBLABELS;
    xmb_draw_item(&ctx, 1, 1);
-   CHECK(xmb->draw_entry.flags & MENU_ENTRY_FLAG_SUBLABEL_ENABLED,
+   CHECK(xmb->draw_entry.sublabel_buffer,
          "visible selected row must request its sublabel");
    cbs.action_sublabel = xmb_test_parent_sublabel;
    xmb->use_ps3_layout = true;
@@ -1119,7 +1119,7 @@ static void xmb_test_render(xmb_handle_t *xmb, menu_rows_t *list)
    xmb->use_ps3_layout = saved_ps3;
    ctx.video_dims = VIDEO_SCALE_PACK(640, 240);
    xmb_draw_item(&ctx, 1, 1);
-   CHECK(!(xmb->draw_entry.flags & MENU_ENTRY_FLAG_SUBLABEL_ENABLED),
+   CHECK(!(xmb->draw_entry.sublabel_buffer),
          "short viewport must skip the selected row sublabel");
    video.menu.flags &= ~VIDEO_MENU_FLAG_SHOW_SUBLABELS;
    label_borrowed = value_borrowed = false;

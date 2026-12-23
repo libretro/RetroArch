@@ -398,6 +398,8 @@ int menu_cbs_init_bind_get_string_representation(menu_file_list_cbs_t *cbs,
       const char *path, const char *label,
       unsigned type, size_t idx);
 
+const char *menu_cbs_static_sublabel(const menu_file_list_cbs_t *cbs);
+
 bool menu_cbs_plain_playlist_value(const menu_file_list_cbs_t *cbs,
       unsigned *width, char *value, size_t len);
 

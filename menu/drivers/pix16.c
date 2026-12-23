@@ -569,6 +569,7 @@ typedef struct
    size_t cnt_tail;
    struct menu_row_view entry;        /* large: kept off the stack */
    char action_label[MENU_LABEL_MAX_LENGTH];
+   char help_text[MENU_LABEL_MAX_LENGTH];
    pix16_wiz_t wiz;           /* the Add System wizard */
    pix16_hit_t hits[PIX16_MAX_HITS];
    size_t hit_count;
@@ -2998,12 +2999,12 @@ static const char *pix16_help_label(pix16_t *pix, menu_rows_t *list, size_t i)
 {
    const char *path;
    MENU_ENTRY_INITIALIZE(pix->entry);
+   pix->entry.sublabel_buffer = pix->help_text;
    if (!list->browser_sortable && !list->browser_preview)
    {
       /* As in pix16_display_label(), let an empty rich title request
        * its represented path. Help needs neither the OK label nor value. */
-      pix->entry.flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
-                       | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+      pix->entry.flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
       path = menu_entry_get_draw(&pix->entry, i, list);
       return *pix->entry.rich_label ? pix->entry.rich_label : path;
    }
@@ -3011,8 +3012,7 @@ static const char *pix16_help_label(pix16_t *pix, menu_rows_t *list, size_t i)
       return path;
 
    pix->entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED
-                    | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
-                    | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+                    | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
    path = menu_entry_get_draw(&pix->entry, i, list);
    return *pix->entry.rich_label ? pix->entry.rich_label : path;
 }
