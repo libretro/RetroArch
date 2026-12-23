@@ -1924,6 +1924,7 @@ static bool dk3d_font_upload(dk3d_font_t *f)
          dk3d_retire(dk, NULL, f->tex);
       if (!(t = dk3d_tex_new(dk, dims, DkImageFormat_R8_Unorm, 1, desc)))
       {
+         dk->desc_free[dk->desc_free_count++] = (uint16_t)desc;
          f->tex = NULL;
          return false;
       }

@@ -751,6 +751,14 @@ static void lane_text(void)
    CHECK(f->tex && f->tex->cpu[2 * f->tex->pitch + 9] == 200,
          "the glyph's cell not in the sampled image");
    CHECK(last_draw.count == 6, "text drawn as %u vertices", last_draw.count);
+   /* The atlas is 16 wide and its row 32: the glyph is at 8 to 12 */
+   if (f->tex)
+   {
+      float w = (float)dk->desc_cpu[f->tex->desc].image.layout.maker.dimensions[0];
+      CHECK(last_draw.vtx[2] * w == 8.0f && last_draw.vtx[1 * 8 + 2] * w == 12.0f,
+            "the glyph sampled from columns %.1f to %.1f, not its own",
+            last_draw.vtx[2] * w, last_draw.vtx[1 * 8 + 2] * w);
+   }
    driver_free(dk);
    printf("[pass] text: cells written where sampled, kept for frames in flight\n");
 }
