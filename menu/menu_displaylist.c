@@ -575,6 +575,7 @@ static unsigned overlay_editor_list(menu_rows_t *list, bool show_advanced)
    };
    unsigned seq, count = 0;
    bool opened = overlay_editor_open();
+   unsigned controls;
    if (!opened)
    {
       enum msg_hash_enums status = overlay_editor_loading() ? MSG_OVERLAY_EDIT_LOADING
@@ -587,7 +588,8 @@ static unsigned overlay_editor_list(menu_rows_t *list, bool show_advanced)
    }
    if (opened)
       menu_rows_set_strings(list, 1024);
-   if (overlay_editor_selection >= overlay_editor_count())
+   controls = overlay_editor_count();
+   if (overlay_editor_selection >= controls)
       overlay_editor_selection = 0;
    for (seq = 0; seq < ARRAY_SIZE(display_order); seq++)
    {
@@ -599,6 +601,9 @@ static unsigned overlay_editor_list(menu_rows_t *list, bool show_advanced)
       const char *name;
       const char *formatted = "";
       if (!opened && row != EDIT_RESET)
+         continue;
+      if (!controls && ((row >= EDIT_CONTROL && row < EDIT_SAVE && row != EDIT_DISPLAY)
+               || row == EDIT_REMOVE))
          continue;
       /* The canvas handles everyday layout edits. Preset authoring
        * properties follow the frontend's advanced settings preference. */
