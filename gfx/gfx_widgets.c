@@ -249,6 +249,9 @@ static bool gfx_widgets_task_cmds_backlogged(dispgfx_widget_t *widgets)
  * Only a zero count lets us reuse slots: a partial drain says nothing
  * about which slots are still in use. */
 static gfx_widgets_task_cmd_t gfx_widgets_task_slots[8];
+/* Loaned only to the first outstanding command. Its lifetime ends
+ * at the same count decrement as the command slot's. */
+static char gfx_widgets_completion_title[128];
 
 static gfx_widgets_task_cmd_t *gfx_widgets_task_cmd_alloc(
       dispgfx_widget_t *widgets)
@@ -283,7 +286,8 @@ static gfx_widgets_task_cmd_t *gfx_widgets_task_cmds_take(
 static void gfx_widgets_task_cmd_free(dispgfx_widget_t *p_dispwidget,
       gfx_widgets_task_cmd_t *cmd)
 {
-   free(cmd->title);
+   if (cmd->title != gfx_widgets_completion_title)
+      free(cmd->title);
    free(cmd->error);
    if (cmd->heap_owned)
       free(cmd);
@@ -524,6 +528,18 @@ static void gfx_widgets_task_cmd_apply(dispgfx_widget_t *p_dispwidget,
       gfx_widgets_task_rebind(msg_widget, cmd->ident);
    if (cmd->rebind)
       return;
+
+   /* Usually the owner already has this title. If the widget went
+    * away or changed, give it an independent copy before releasing
+    * the command. No widget or animation may retain the loan. */
+   if (cmd->title == gfx_widgets_completion_title)
+   {
+      if (msg_widget && string_is_equal(cmd->title, msg_widget->msg_new
+               ? msg_widget->msg_new : msg_widget->msg))
+         cmd->title = NULL;
+      else if (!(cmd->title = strdup(gfx_widgets_completion_title)))
+         gfx_widgets_task_text_lost();
+   }
 
    if (!msg_widget)
    {
@@ -788,6 +804,7 @@ void gfx_widgets_msg_queue_push(retro_task_t *task, const char *msg,
             && task->frontend_shown_text_gen == text_gen
             && task->frontend_shown_epoch    == epoch;
       bool text_copied    = false;
+      bool buffer_title   = false;
       unsigned state;
 
       if (text_shown)
@@ -800,8 +817,14 @@ void gfx_widgets_msg_queue_push(retro_task_t *task, const char *msg,
          snapshot.flags    = task_get_flags(task);
          snapshot.progress = task_get_progress(task);
          if (snapshot.flags & RETRO_TASK_FLG_FINISHED)
-            text_shown     = gfx_widgets_task_can_finish_without_text(
+         {
+            text_shown = gfx_widgets_task_can_finish_without_text(
                   p_dispwidget, key, task, text_gen);
+            /* Only the main thread pushes. No other producer can
+             * claim the first slot between this load and allocation. */
+            buffer_title = !text_shown && !retro_atomic_load_acquire_int(
+                  &p_dispwidget->task_cmds_count);
+         }
       }
       /* Progress is retried next frame. Avoid taking an owned snapshot
        * just to discard it. A final update must always get through. */
@@ -811,7 +834,10 @@ void gfx_widgets_msg_queue_push(retro_task_t *task, const char *msg,
 
       /* Terminal flags are published even if copying a string fails;
        * the text then counts as not sent */
-      if (!text_shown)
+      if (buffer_title)
+         text_copied = task_get_progress_snapshot_buffered(task, &snapshot,
+               gfx_widgets_completion_title, sizeof(gfx_widgets_completion_title));
+      else if (!text_shown)
          text_copied = task_get_progress_snapshot(task, &snapshot);
 
       /* progress, flags, style and category: all a cmd carries besides
@@ -831,7 +857,8 @@ void gfx_widgets_msg_queue_push(retro_task_t *task, const char *msg,
                   || (snapshot.flags & RETRO_TASK_FLG_MUTE)))
             || !(cmd = gfx_widgets_task_cmd_alloc(p_dispwidget)))
       {
-         free(snapshot.title);
+         if (snapshot.title != gfx_widgets_completion_title)
+            free(snapshot.title);
          free(snapshot.error);
          return;
       }

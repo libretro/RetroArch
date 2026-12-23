@@ -1465,6 +1465,25 @@ int main(void)
    free_snapshot(&snapshot);
    sthread_join(thread);
 
+   {
+      char buf[sizeof("replacement title")];
+      assert(task_get_progress_snapshot_buffered(&task, &snapshot,
+               buf, sizeof(buf)));
+      assert(snapshot.title == buf && !strcmp(buf, "replacement title"));
+      assert(!strcmp(snapshot.error, "replacement error"));
+      free(snapshot.error);
+      assert(task_get_progress_snapshot_buffered(&task, &snapshot,
+               buf, sizeof(buf) - 1));
+      assert(snapshot.title != buf && !strcmp(snapshot.title, "replacement title"));
+      free_snapshot(&snapshot);
+      /* Only the error needs an allocation. Failure must not free buf. */
+      fail_allocation = 1;
+      assert(!task_get_progress_snapshot_buffered(&task, &snapshot,
+               buf, sizeof(buf)));
+      assert(!snapshot.title && !snapshot.error && !snapshot.title_len);
+      assert(snapshot.flags & RETRO_TASK_FLG_FINISHED);
+   }
+
    for (i = 1; i <= 2; i++)
    {
       fail_allocation = i;

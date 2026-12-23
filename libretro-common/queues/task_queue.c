@@ -5168,6 +5168,12 @@ unsigned task_get_text_gen(const retro_task_t *task)
 bool task_get_progress_snapshot(const retro_task_t *task,
       task_progress_snapshot_t *snapshot)
 {
+   return task_get_progress_snapshot_buffered(task, snapshot, NULL, 0);
+}
+
+bool task_get_progress_snapshot_buffered(const retro_task_t *task,
+      task_progress_snapshot_t *snapshot, char *title_buf, size_t capacity)
+{
    bool success = true;
    size_t len;
    const char *title;
@@ -5198,7 +5204,9 @@ bool task_get_progress_snapshot(const retro_task_t *task,
    if (title)
    {
       len = strlen(title) + 1;
-      if ((snapshot->title = (char*)malloc(len)))
+      snapshot->title = title_buf && len <= capacity
+            ? title_buf : (char*)malloc(len);
+      if (snapshot->title)
       {
          memcpy(snapshot->title, title, len);
          snapshot->title_len = len > UINT16_MAX ? UINT16_MAX : (uint16_t)(len - 1);
@@ -5221,7 +5229,8 @@ bool task_get_progress_snapshot(const retro_task_t *task,
 #endif
    if (!success)
    {
-      free(snapshot->title);
+      if (snapshot->title != title_buf)
+         free(snapshot->title);
       free(snapshot->error);
       snapshot->title     = NULL;
       snapshot->error     = NULL;

@@ -641,6 +641,13 @@ typedef struct task_progress_snapshot
 bool task_get_progress_snapshot(const retro_task_t *task,
       task_progress_snapshot_t *snapshot);
 
+/* As task_get_progress_snapshot(), but a title that fits may be
+ * copied into caller storage. Keep that buffer alive while using the
+ * snapshot. Free the title only if it differs from title_buf. The
+ * error, if present, is always separately owned by the caller. */
+bool task_get_progress_snapshot_buffered(const retro_task_t *task,
+      task_progress_snapshot_t *snapshot, char *title_buf, size_t capacity);
+
 /* A value that differs from the last one read whenever the task's
  * title or error may have changed since, so a frontend can skip
  * copying text it already has.  Read it before the snapshot: a change

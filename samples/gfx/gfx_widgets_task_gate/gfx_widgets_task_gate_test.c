@@ -22,7 +22,10 @@
 
 static unsigned snapshots;
 #define task_get_progress_snapshot(t, s) (++snapshots, task_get_progress_snapshot(t, s))
+#define task_get_progress_snapshot_buffered(t, s, b, n) \
+   (++snapshots, task_get_progress_snapshot_buffered(t, s, b, n))
 #include "../../../gfx/gfx_widgets.c"
+#undef task_get_progress_snapshot_buffered
 #undef task_get_progress_snapshot
 
 #include <rthreads/rthreads.h>
@@ -120,7 +123,7 @@ static bool test_command_reuse(void)
 enum completion_case
 {
    TITLE_UNCHANGED, TITLE_QUEUED, TITLE_CHANGED, TITLE_DISCARDED,
-   TITLE_WITH_ERROR, TITLE_ON_WORKER
+   TITLE_WITH_ERROR, TITLE_LOST_AFTER_PUSH, TITLE_ON_WORKER
 };
 
 static bool test_completion(enum completion_case scenario)
@@ -133,7 +136,8 @@ static bool test_completion(enum completion_case scenario)
    bool stable;
    memset(&task, 0, sizeof(task));
    task.ident = 42;
-   fake_video_st.thread_wrapper_active = scenario == TITLE_ON_WORKER;
+   fake_video_st.thread_wrapper_active = scenario == TITLE_ON_WORKER
+         || scenario == TITLE_LOST_AFTER_PUSH;
    task_set_title(&task, title);
    if (scenario == TITLE_WITH_ERROR)
       task_set_error(&task, error);
@@ -148,7 +152,14 @@ static bool test_completion(enum completion_case scenario)
    snapshots = 0;
    task_set_flags(&task, RETRO_TASK_FLG_FINISHED, true);
    gfx_widgets_msg_queue_push(&task, NULL, 60, MESSAGE_QUEUE_CATEGORY_INFO);
+   if (scenario == TITLE_LOST_AFTER_PUSH)
+      gfx_widgets_task_pending_discard(&dispwidget_st);
+   if (stable && fake_video_st.thread_wrapper_active
+         && strcmp(gfx_widgets_completion_title, title))
+      return false;
    gfx_widgets_task_cmds_apply(&dispwidget_st);
+   /* The next burst can immediately overwrite the loan. */
+   gfx_widgets_completion_title[0] = '\0';
    if (snapshots != (unsigned)(!stable || scenario != TITLE_UNCHANGED)
          || dispwidget_st.task_pending_size != 1)
       return false;
@@ -181,6 +192,7 @@ int main(void)
          || !test_completion(TITLE_CHANGED)
          || !test_completion(TITLE_DISCARDED)
          || !test_completion(TITLE_WITH_ERROR)
+         || !test_completion(TITLE_LOST_AFTER_PUSH)
          || !test_completion(TITLE_ON_WORKER))
    {
       printf("FAIL  task completion snapshot or final text\n");
