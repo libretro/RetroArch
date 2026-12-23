@@ -16796,6 +16796,490 @@ static void test_blank_unused_hotkey(void)
    menu_rows_deinitialize(&list);
 }
 
+/* Takes the next queued notification: @expected, or with NULL none */
+static bool screens_test_msg(const char *expected)
+{
+   const struct runloop_notice *entry;
+   if (!(entry = runloop_notice_take(&runloop_state_get_ptr()->notices, true)))
+      return !expected;
+   return expected && string_is_equal(entry->msg, expected);
+}
+
+static const char *const layout_hotkey_one    = "Only one screen is shown";
+static const char *const layout_hotkey_each   =
+   "Each display shows one screen";
+static const char *const layout_hotkey_ticked =
+   "No usable layouts are ticked in Next Layout Includes";
+static bool layout_hotkey_saved_font;
+
+/* The hotkey of @cmd says @expected and nothing else */
+static bool layout_hotkey_says(enum event_command cmd, const char *expected)
+{
+   return command_event(cmd, NULL) && screens_test_msg(expected)
+      && screens_test_msg(NULL);
+}
+
+/* Two shown screens in the main window's layout: @core's, which has
+ * layout settings of its own, or a plain frame cut by Split Screens */
+static void layout_hotkey_begin(bool core)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   settings_t *settings = config_get_ptr();
+   load_fixture("");
+   /* The frame's own OSD would take a notice from the queue */
+   layout_hotkey_saved_font          = settings->bools.video_font_enable;
+   settings->bools.video_font_enable = false;
+   runloop_msg_queue_init();
+   screens_test_core();
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   if (core)
+   {
+      screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+            RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+      CHECK(video_driver_set_views(&map));
+   }
+   else
+   {
+      video_driver_clear_views();
+      screens_test_core();
+      settings->uints.video_split_screens = VIDEO_SPLIT_SCREENS_STACKED;
+   }
+   window_test_run();
+   CHECK(window_test_seen_views.num_screens == 2);
+   CHECK(video_state_get_ptr()->screen_prefs.in_use == core);
+   settings->flags &= ~SETTINGS_FLG_MODIFIED;
+}
+
+static void layout_hotkey_end(void)
+{
+   window_test_end();
+   runloop_msg_queue_deinit();
+   config_get_ptr()->bools.video_font_enable = layout_hotkey_saved_font;
+   screens_test_core_done();
+   load_fixture("");
+}
+
+/* Neither the running core's own layout settings nor the global ones
+ * were written */
+static bool layout_hotkey_wrote_nothing(void)
+{
+   return !video_state_get_ptr()->screen_prefs.layout_set
+      && !(config_get_ptr()->flags & SETTINGS_FLG_MODIFIED);
+}
+
+/* Swap Screens and Next Screen Layout: unbound hotkeys, listed
+ * everywhere, and network commands. Each writes what a menu edit would,
+ * the running core's own value or the global one, and the next frame
+ * has it, a repeated one too. */
+static void test_layout_hotkeys(void)
+{
+   static const struct
+   {
+      unsigned id;
+      const char *base;
+      const char *name;
+      const char *command;
+      enum msg_hash_enums sublabel;
+      const char *text;
+   } binds[2] = {
+      { RARCH_SWAP_SCREENS, "swap_screens", "Swap Screens", "SWAP_SCREENS",
+        MENU_ENUM_SUBLABEL_INPUT_META_SWAP_SCREENS,
+        "Trades the places of the game's two main screens." },
+      { RARCH_SCREEN_LAYOUT_NEXT, "screen_layout_next", "Next Screen Layout",
+        "SCREEN_LAYOUT_NEXT",
+        MENU_ENUM_SUBLABEL_INPUT_META_SCREEN_LAYOUT_NEXT,
+        "Switches to the next layout ticked in Next Layout Includes." }
+   };
+   static const struct
+   {
+      unsigned layout;
+      const char *says;
+   } steps[] = {
+      { VIDEO_SCREEN_LAYOUT_HORIZONTAL,  "Layout: Horizontal" },
+      { VIDEO_SCREEN_LAYOUT_LARGE_SMALL, "Layout: Large + Small" },
+      { VIDEO_SCREEN_LAYOUT_HYBRID,      "Layout: Hybrid" },
+      { VIDEO_SCREEN_LAYOUT_SINGLE,      "Layout: Single" },
+      { VIDEO_SCREEN_LAYOUT_VERTICAL,    "Layout: Vertical" }
+   };
+   static command_t handle;
+   settings_t *settings        = config_get_ptr();
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   const unsigned swap         =
+      VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP);
+   const unsigned layout       =
+      VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT);
+   video_layout_values_t now;
+   menu_rows_t list;
+   unsigned i, c;
+
+   load_fixture("");
+   memset(&list, 0, sizeof(list));
+   menu_displaylist_build_list(&list, settings,
+         DISPLAYLIST_INPUT_HOTKEY_BINDS_LIST, false);
+   for (i = 0; i < ARRAY_SIZE(binds); i++)
+   {
+      const struct retro_keybind *bind = &input_config_binds[0][binds[i].id];
+      CHECK(string_is_equal(input_config_bind_map_get_base(binds[i].id),
+               binds[i].base));
+      CHECK(string_is_equal(input_config_bind_map_get_desc(binds[i].id),
+               binds[i].name));
+      CHECK(string_is_equal(msg_hash_to_str(binds[i].sublabel),
+               binds[i].text));
+      CHECK(window_menu_has(&list, binds[i].base));
+      CHECK(RETRO_KEYBIND_KEY(bind) == RETROK_UNKNOWN && bind->joykey == NO_BTN
+            && bind->joyaxis == AXIS_NONE);
+      memset(&handle, 0, sizeof(handle));
+      CHECK(command_run(&handle, binds[i].command, NULL));
+      CHECK(handle.state[binds[i].id]);
+   }
+   menu_rows_deinitialize(&list);
+
+   for (c = 0; c < 2; c++)
+   {
+      layout_hotkey_begin(c != 0);
+      for (i = 0; i < 2; i++)
+      {
+         settings->flags &= ~SETTINGS_FLG_MODIFIED;
+         CHECK(layout_hotkey_says(CMD_EVENT_SCREENS_SWAP, "Screens swapped"));
+         video_driver_screen_layout_get(&now);
+         CHECK(now.swap == !i);
+         CHECK(prefs->layout_set == (c ? swap : 0));
+         CHECK(settings->bools.video_screen_swap == (!c && !i));
+         CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED) == (c != 0));
+         window_test_repeat();
+         CHECK(window_test_seen_views.swap == (i ? 0u : 0x12u));
+      }
+      for (i = 0; i < ARRAY_SIZE(steps); i++)
+      {
+         settings->flags &= ~SETTINGS_FLG_MODIFIED;
+         CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+                  steps[i].says));
+         video_driver_screen_layout_get(&now);
+         CHECK(now.layout == steps[i].layout);
+         CHECK(prefs->layout_set == (c ? swap | layout : 0));
+         CHECK(settings->uints.video_screen_layout
+               == (c ? VIDEO_SCREEN_LAYOUT_VERTICAL : steps[i].layout));
+         CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED) == (c != 0));
+         window_test_repeat();
+         CHECK(window_test_settings.screen_layout == steps[i].layout);
+      }
+      layout_hotkey_end();
+   }
+
+   /* From a layout that is not ticked, to the next that is */
+   layout_hotkey_begin(true);
+   settings->uints.video_screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
+   CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+            "Layout: Large + Small"));
+   video_driver_screen_layout_set(layout, NULL);
+   /* Only the one in use is ticked: it is named, and stays the global
+    * one's */
+   settings->uints.video_screen_layout          = VIDEO_SCREEN_LAYOUT_HYBRID;
+   settings->bools.video_layout_next_vertical    = false;
+   settings->bools.video_layout_next_horizontal  = false;
+   settings->bools.video_layout_next_large_small = false;
+   settings->bools.video_layout_next_single      = false;
+   CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT, "Layout: Hybrid"));
+   CHECK(layout_hotkey_wrote_nothing());
+   settings->bools.video_layout_next_hybrid      = false;
+   CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+            layout_hotkey_ticked));
+   CHECK(layout_hotkey_wrote_nothing());
+
+   /* A display each is two places too */
+   settings->bools.video_windows_enable = true;
+   window_test_run();
+   CHECK(window_test_seen.plan.separate_mask == 2u);
+   CHECK(layout_hotkey_says(CMD_EVENT_SCREENS_SWAP, "Screens swapped"));
+   window_test_run();
+   CHECK(window_test_seen.plan.separate_mask == 1u);
+   layout_hotkey_end();
+}
+
+/* With one screen in a place of its own, or no views, neither hotkey
+ * changes anything */
+static void test_swap_hotkey_one_screen(void)
+{
+   static const struct
+   {
+      const char *display;   /* Screen 2's */
+      unsigned state;
+   } cases[] = {
+      { VIDEO_WINDOW_DISPLAY_OFF, RETRO_VIDEO_SCREEN_STATE_ACTIVE },
+      { "",                       RETRO_VIDEO_SCREEN_STATE_ABSENT },
+      { "over:1",                 RETRO_VIDEO_SCREEN_STATE_ACTIVE },
+      { "",                       RETRO_VIDEO_SCREEN_STATE_ACTIVE }
+   };
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_layout_values_t now;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   unsigned i, layout;
+   for (i = 0; i < ARRAY_SIZE(cases); i++)
+   {
+      layout_hotkey_begin(true);
+      strlcpy(settings->arrays.video_screen_display[1], cases[i].display,
+            sizeof(settings->arrays.video_screen_display[1]));
+      screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+            cases[i].state);
+      CHECK(video_driver_set_views(&map));
+      /* The last has two screens and then no views at all */
+      if (i + 1 == ARRAY_SIZE(cases))
+      {
+         window_test_run();
+         CHECK(layout_hotkey_says(CMD_EVENT_SCREENS_SWAP, "Screens swapped"));
+         video_driver_screen_layout_set(
+               VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP), NULL);
+         window_test_flags = 0;
+      }
+      window_test_run();
+      CHECK(video_driver_screens_swap() == VIDEO_LAYOUT_ONE_SCREEN);
+      CHECK(video_driver_screen_layout_next(0x3b, &layout)
+            == VIDEO_LAYOUT_ONE_SCREEN);
+      CHECK(layout_hotkey_says(CMD_EVENT_SCREENS_SWAP, layout_hotkey_one));
+      CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+               layout_hotkey_one));
+      video_driver_screen_layout_get(&now);
+      CHECK(!now.swap && now.layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
+      CHECK(layout_hotkey_wrote_nothing());
+      video_driver_clear_views();
+      CHECK(video_driver_screens_swap() == VIDEO_LAYOUT_ONE_SCREEN);
+      CHECK(!video_st->views_presented);
+      layout_hotkey_end();
+   }
+}
+
+/* With one screen on each display every layout looks the same: Next
+ * Screen Layout changes nothing, until a display has two. Swap Screens
+ * trades the displays' screens. */
+static void test_layout_hotkey_displays(void)
+{
+   static struct retro_video_view views[3];
+   static struct retro_video_screen screens[3];
+   video_window_display_t displays[2];
+   struct retro_video_views map;
+   settings_t *settings = config_get_ptr();
+   unsigned c;
+   for (c = 0; c < 2; c++)
+   {
+      layout_hotkey_begin(c != 0);
+      settings->bools.video_windows_enable = true;
+      window_test_run();
+      CHECK(window_test_seen.plan.main_mask == 1u);
+      CHECK(window_test_seen.plan.separate_mask == 2u);
+      CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+               layout_hotkey_each));
+      CHECK(layout_hotkey_wrote_nothing());
+      CHECK(layout_hotkey_says(CMD_EVENT_SCREENS_SWAP, "Screens swapped"));
+      window_test_run();
+      CHECK(window_test_seen.plan.main_mask == 2u);
+      CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+               layout_hotkey_each));
+      /* In the main window too */
+      strlcpy(settings->arrays.video_screen_display[1],
+            VIDEO_WINDOW_DISPLAY_BOTH,
+            sizeof(settings->arrays.video_screen_display[1]));
+      window_test_run();
+      CHECK(window_test_seen.plan.main_mask == 3u);
+      CHECK(window_test_seen.plan.separate_mask);
+      CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+               "Layout: Horizontal"));
+      /* With the windows off, the last frame's go for nothing */
+      settings->arrays.video_screen_display[1][0] = '\0';
+      window_test_run();
+      CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+               layout_hotkey_each));
+      settings->bools.video_windows_enable = false;
+      window_test_run();
+      CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+               "Layout: Large + Small"));
+      layout_hotkey_end();
+   }
+
+   /* Three screens, two of them on the second display, then the third an
+    * inset of the second */
+   layout_hotkey_begin(true);
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   views[1].width   = views[2].width = 4;
+   views[2].height  = 1;
+   views[2].x       = 4;
+   views[2].y       = 1;
+   views[2].screen  = 2;
+   screens[2].state = RETRO_VIDEO_SCREEN_STATE_ACTIVE;
+   screens[2].show  = RETRO_VIDEO_SCREEN_SHOW_SHOWN;
+   map.num_views    = 3;
+   map.num_screens  = 3;
+   CHECK(video_driver_set_views(&map));
+   screens_test_kept_count = window_test_displays(screens_test_kept,
+         VIDEO_WINDOW_DISPLAYS_MAX);
+   window_test_display(&displays[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         true, "Panel");
+   window_test_display(&displays[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, "Second");
+   video_driver_publish_window_displays(displays, 2);
+   settings->bools.video_windows_enable = true;
+   for (c = 1; c < 3; c++)
+      strlcpy(settings->arrays.video_screen_display[c], "Second",
+            sizeof(settings->arrays.video_screen_display[c]));
+   window_test_run();
+   CHECK(window_test_seen.display == 2);
+   CHECK(window_test_seen.plan.main_mask == 1u);
+   CHECK(window_test_seen.window_screens[VIDEO_WINDOWS_PRESENTATION] == 6u);
+   CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+            "Layout: Horizontal"));
+   strlcpy(settings->arrays.video_screen_display[2], "over:2",
+         sizeof(settings->arrays.video_screen_display[2]));
+   window_test_run();
+   CHECK(window_test_seen.window_screens[VIDEO_WINDOWS_PRESENTATION] == 6u);
+   CHECK(window_test_seen.core.over == 4u);
+   CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+            layout_hotkey_each));
+   screens_test_monitors_done();
+   layout_hotkey_end();
+}
+
+/* While the driver draws the map whole no layout shows, and neither
+ * hotkey changes anything */
+static void test_layout_hotkeys_whole(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   layout_hotkey_begin(true);
+   window_test_flags |= 1u << GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK;
+   window_test_run();
+   CHECK(video_st->views_presented && video_st->views_fallback);
+   CHECK(video_driver_screens_swap() == VIDEO_LAYOUT_ONE_SCREEN);
+   CHECK(layout_hotkey_says(CMD_EVENT_SCREENS_SWAP, layout_hotkey_one));
+   CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+            layout_hotkey_one));
+   CHECK(layout_hotkey_wrote_nothing());
+   window_test_flags &= ~(1u << GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK);
+   window_test_run();
+   CHECK(layout_hotkey_says(CMD_EVENT_SCREENS_SWAP, "Screens swapped"));
+   CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+            "Layout: Horizontal"));
+   layout_hotkey_end();
+}
+
+#ifdef HAVE_OPENXR
+/* A headset shows the screens by number, in a row or a column: the
+ * hotkeys do as in a session, whether the window has the layout or, as
+ * gl2's, the map whole. With no headset shown they are the window's. */
+static void test_layout_hotkeys_headset(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   unsigned state                 = VIDEO_XR_HEADSET_PRESENTING
+                                  | VIDEO_XR_HEADSET_VISIBLE;
+   video_layout_values_t now;
+   video_xr_host_t host;
+   unsigned i;
+   memset(&host, 0, sizeof(host));
+   host.state = menu_test_headset_state;
+   host.user  = &state;
+   /* The last with a display for each screen, which it does not follow */
+   for (i = 0; i < 3; i++)
+   {
+      layout_hotkey_begin(true);
+      video_driver_set_xr_host(&host);
+      if (i == 1)
+         window_test_flags |= 1u << GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK;
+      settings->bools.video_windows_enable = i == 2;
+      window_test_run();
+      CHECK(video_st->views_fallback == (i == 1));
+      CHECK(video_driver_screens_swap() == VIDEO_LAYOUT_HEADSET);
+      CHECK(layout_hotkey_says(CMD_EVENT_SCREENS_SWAP,
+               "Swap Screens is not used with a headset"));
+      CHECK(layout_hotkey_wrote_nothing());
+      CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+               "Layout: Horizontal"));
+      CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+               "Layout: Vertical"));
+      video_driver_screen_layout_set(
+            VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT), NULL);
+      settings->bools.video_layout_next_vertical   = false;
+      settings->bools.video_layout_next_horizontal = false;
+      CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+               layout_hotkey_ticked));
+      CHECK(layout_hotkey_wrote_nothing());
+      video_driver_screen_layout_get(&now);
+      CHECK(now.layout == VIDEO_SCREEN_LAYOUT_VERTICAL && !now.swap);
+      video_driver_set_xr_host(NULL);
+      layout_hotkey_end();
+   }
+   /* The headset shows nothing of a session that is idle, or begun and
+    * not yet visible */
+   for (i = 0; i < 2; i++)
+   {
+      static const char *const says[] = { "Layout: Horizontal",
+         "Layout: Large + Small", "Layout: Hybrid", "Layout: Single",
+         "Layout: Vertical" };
+      unsigned l;
+      layout_hotkey_begin(true);
+      state = VIDEO_XR_HEADSET_PRESENTING
+            | (i ? VIDEO_XR_HEADSET_TRACKING : 0);
+      video_driver_set_xr_host(&host);
+      window_test_run();
+      CHECK(layout_hotkey_says(CMD_EVENT_SCREENS_SWAP, "Screens swapped"));
+      for (l = 0; l < ARRAY_SIZE(says); l++)
+         CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT, says[l]));
+      video_driver_set_xr_host(NULL);
+      layout_hotkey_end();
+   }
+}
+#endif
+
+/* A session has no swap and no large screen: Next Screen Layout has
+ * Vertical, Horizontal and Auto there, as far as they are ticked */
+static void test_layout_hotkeys_session(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   video_layout_values_t now;
+   layout_hotkey_begin(true);
+   /* As the merged map of two consoles, a screen each */
+   video_st->views.num_units = 2;
+   video_st->views.unit[1]   = 1;
+   video_st->views_gen++;
+   window_test_run();
+   CHECK(window_test_seen_views.num_units == 2);
+   CHECK(video_driver_screens_swap() == VIDEO_LAYOUT_SESSION);
+   CHECK(layout_hotkey_says(CMD_EVENT_SCREENS_SWAP,
+            "Swap Screens is not used in local multiplayer"));
+   CHECK(layout_hotkey_wrote_nothing());
+   CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+            "Layout: Horizontal"));
+   CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+            "Layout: Vertical"));
+   settings->bools.video_layout_next_auto = true;
+   CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+            "Layout: Horizontal"));
+   CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT, "Layout: Auto"));
+   CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+            "Layout: Vertical"));
+   video_driver_screen_layout_set(
+         VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT), NULL);
+   settings->uints.video_screen_layout = VIDEO_SCREEN_LAYOUT_HYBRID;
+   CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+            "Layout: Vertical"));
+   video_driver_screen_layout_set(
+         VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT), NULL);
+   settings->bools.video_layout_next_vertical   = false;
+   settings->bools.video_layout_next_horizontal = false;
+   settings->bools.video_layout_next_auto       = false;
+   CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
+            layout_hotkey_ticked));
+   CHECK(layout_hotkey_wrote_nothing());
+   video_driver_screen_layout_get(&now);
+   CHECK(now.layout == VIDEO_SCREEN_LAYOUT_HYBRID && !now.swap);
+   layout_hotkey_end();
+}
+
 #ifdef HAVE_THREADS
 static slock_t *snapshot_lock;
 static scond_t *snapshot_ready;
@@ -18753,15 +19237,6 @@ static int screens_own_gen(const video_views_map_t *map, unsigned s)
 {
    unsigned slot = VIDEO_VIEWS_NIBBLE(map->own_slot, s);
    return slot < VIDEO_SCREEN_SHADERS_SLOTS ? map->own_gen[slot] : 0;
-}
-
-/* Takes the next queued notification: @expected, or with NULL none */
-static bool screens_test_msg(const char *expected)
-{
-   const struct runloop_notice *entry;
-   if (!(entry = runloop_notice_take(&runloop_state_get_ptr()->notices, true)))
-      return !expected;
-   return expected && string_is_equal(entry->msg, expected);
 }
 
 /* Each frame's None screens, and every screen's resolved Filter */
@@ -21101,6 +21576,14 @@ int main(int argc, char **argv)
    test_window_menu_one_place();
    test_blank_unused_strings();
    test_blank_unused_hotkey();
+   test_layout_hotkeys();
+   test_swap_hotkey_one_screen();
+   test_layout_hotkey_displays();
+   test_layout_hotkeys_whole();
+#ifdef HAVE_OPENXR
+   test_layout_hotkeys_headset();
+#endif
+   test_layout_hotkeys_session();
    test_window_redraw();
    test_window_redraw_own_moved();
    test_window_redraw_edit();

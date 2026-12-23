@@ -306,6 +306,10 @@ enum event_command
    CMD_EVENT_HEADSET_VIEW_TOGGLE,
    /* Blank or show the unused built-in screens for the running content. */
    CMD_EVENT_BLANK_UNUSED_TOGGLE,
+   /* Trade the places of the game's two main screens. */
+   CMD_EVENT_SCREENS_SWAP,
+   /* Switch to the next screen layout ticked in Next Layout Includes. */
+   CMD_EVENT_SCREEN_LAYOUT_NEXT,
    /* Start or stop moving the headset's screens with its controllers. */
    CMD_EVENT_HEADSET_EDIT_SCREENS,
    /* AI service. */
@@ -1449,6 +1453,8 @@ static const struct cmd_map map[] = {
    { "FULLSCREEN_TOGGLE", RARCH_FULLSCREEN_TOGGLE_KEY, "Switch between fullscreen and windowed.", CMD_INFO_NO_TOOL },
    { "UI_COMPANION_TOGGLE", RARCH_UI_COMPANION_TOGGLE, "Show or hide the desktop companion window.", CMD_INFO_NO_TOOL },
    { "BLANK_UNUSED_TOGGLE", RARCH_BLANK_UNUSED_TOGGLE, "Blank or show the built-in screens RetroArch isn't using, for the running game (Android).", CMD_INFO_NO_TOOL },
+   { "SWAP_SCREENS", RARCH_SWAP_SCREENS, "Trade the places of the game's two main screens.", CMD_INFO_NO_TOOL },
+   { "SCREEN_LAYOUT_NEXT", RARCH_SCREEN_LAYOUT_NEXT, "Switch to the next screen layout ticked in Next Layout Includes.", CMD_INFO_NO_TOOL },
 
    { "VRR_RUNLOOP_TOGGLE", RARCH_VRR_RUNLOOP_TOGGLE, "Turn sync to exact content framerate on or off.", CMD_INFO_NO_TOOL },
    { "RUNAHEAD_TOGGLE", RARCH_RUNAHEAD_TOGGLE, "Turn run-ahead on or off.", CMD_INFO_NO_TOOL },

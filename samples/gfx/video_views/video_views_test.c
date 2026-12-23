@@ -8791,6 +8791,20 @@ static void test_tv_split(void)
    CHECK(t_tv_split_is(&map, 0, 0x6));
 }
 
+/* Next Layout steps to the next ticked one, round again */
+static void test_next_layout(void)
+{
+   CHECK(video_views_next_layout(0, 0x3b) == 1);
+   CHECK(video_views_next_layout(1, 0x3b) == 3);
+   CHECK(video_views_next_layout(1, 0x01) == 0);
+   CHECK(video_views_next_layout(5, 0x3b) == 0);
+   CHECK(video_views_next_layout(2, 0x3b) == 3);
+   CHECK(video_views_next_layout(4, 0x3b) == 5);
+   CHECK(video_views_next_layout(4, 0x07) == 0);
+   CHECK(video_views_next_layout(4, 0)    == 4);
+   CHECK(video_views_next_layout(4, 0x10) == 4);
+}
+
 static void test_layout_swap(void)
 {
    video_views_map_t map;
@@ -11217,6 +11231,7 @@ int main(void)
    test_places();
    test_places_three();
    test_tv_split();
+   test_next_layout();
    test_layout_swap();
    test_layout_large();
    test_layout_large_integer();

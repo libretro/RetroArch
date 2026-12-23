@@ -6523,6 +6523,82 @@ void video_driver_screen_layout_set(unsigned bits,
    settings->flags |= SETTINGS_FLG_MODIFIED;
 }
 
+/* What limits the last frame's layout, an enum video_layout_result. A
+ * headset draws the screens itself, whatever the window does. */
+static unsigned video_driver_layout_limit(
+      const video_driver_state_t *video_st)
+{
+   bool headset   = false;
+   unsigned roots = video_st->views_presented
+      ? video_views_roots(&video_st->views_core) : 0;
+#ifdef HAVE_OPENXR
+   headset        = (video_driver_xr_headset()
+         & VIDEO_XR_HEADSET_VISIBLE) != 0;
+#endif
+   if (!(roots & (roots - 1)) || (video_st->views_fallback && !headset))
+      return VIDEO_LAYOUT_ONE_SCREEN;
+   if (video_st->views_core.num_units >= 2)
+      return VIDEO_LAYOUT_SESSION;
+   return headset ? VIDEO_LAYOUT_HEADSET : VIDEO_LAYOUT_DONE;
+}
+
+/* Whether a display of the last frame has two screens to lay out: one
+ * alone looks the same in every layout */
+static bool video_driver_layout_shows(const video_driver_state_t *video_st)
+{
+#ifdef HAVE_VIDEO_WINDOWS
+   const video_windows_frame_t *f = &video_st->windows;
+   unsigned roots   = video_views_roots(&video_st->views_core);
+   unsigned screens = f->plan.main_mask & roots;
+   unsigned w;
+   if (!video_st->windows_wanted)
+      return true;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX && !(screens & (screens - 1)); w++)
+      screens = f->window_screens[w] & roots;
+   return (screens & (screens - 1)) != 0;
+#else
+   return true;
+#endif
+}
+
+unsigned video_driver_screens_swap(void)
+{
+   video_layout_values_t values;
+   unsigned limit = video_driver_layout_limit(&video_driver_st);
+   if (limit != VIDEO_LAYOUT_DONE)
+      return limit;
+   video_driver_screen_layout_get(&values);
+   values.swap = !values.swap;
+   video_driver_screen_layout_set(
+         VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP), &values);
+   return VIDEO_LAYOUT_DONE;
+}
+
+unsigned video_driver_screen_layout_next(unsigned ticked,
+      unsigned *layout)
+{
+   video_layout_values_t values;
+   unsigned limit = video_driver_layout_limit(&video_driver_st);
+   if (limit == VIDEO_LAYOUT_ONE_SCREEN)
+      return limit;
+   /* Neither a session nor a headset draws the others */
+   if (limit != VIDEO_LAYOUT_DONE)
+      ticked &= (1u << VIDEO_SCREEN_LAYOUT_LARGE_SMALL) - 1u;
+   else if (!video_driver_layout_shows(&video_driver_st))
+      return VIDEO_LAYOUT_ONE_EACH;
+   if (!ticked)
+      return VIDEO_LAYOUT_NONE_TICKED;
+   video_driver_screen_layout_get(&values);
+   *layout = video_views_next_layout(values.layout, ticked);
+   if (*layout != values.layout)
+   {
+      values.layout = *layout;
+      video_driver_screen_layout_set(
+            VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT), &values);
+   }
+   return VIDEO_LAYOUT_DONE;
+}
+
 void video_driver_screen_set_shader(unsigned screen, const char *path)
 {
    video_screen_values_t values;

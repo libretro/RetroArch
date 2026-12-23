@@ -13169,6 +13169,22 @@ MSG_HASH(
    MENU_ENUM_SUBLABEL_INPUT_META_BLANK_UNUSED_TOGGLE,
    "Blank or show the built-in screens RetroArch isn't using, for the running game only. The Blank Unused Screens setting stays as it is."
    )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_INPUT_META_SWAP_SCREENS,
+   "Swap Screens"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_INPUT_META_SWAP_SCREENS,
+   "Trades the places of the game's two main screens."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_INPUT_META_SCREEN_LAYOUT_NEXT,
+   "Next Screen Layout"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_INPUT_META_SCREEN_LAYOUT_NEXT,
+   "Switches to the next layout ticked in Next Layout Includes."
+   )
 
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_INPUT_META_VRR_RUNLOOP_TOGGLE,
@@ -34613,6 +34629,34 @@ MSG_HASH(
 MSG_HASH(
    MSG_BLANK_UNUSED_SCREENS_NONE,
    "No unused screen to blank"
+   )
+MSG_HASH(
+   MSG_SCREENS_SWAPPED,
+   "Screens swapped"
+   )
+MSG_HASH(
+   MSG_SCREEN_LAYOUT,
+   "Layout: %s"
+   )
+MSG_HASH(
+   MSG_SCREEN_LAYOUT_ONE_SCREEN,
+   "Only one screen is shown"
+   )
+MSG_HASH(
+   MSG_SCREEN_LAYOUT_ONE_EACH,
+   "Each display shows one screen"
+   )
+MSG_HASH(
+   MSG_SWAP_SCREENS_SESSION,
+   "Swap Screens is not used in local multiplayer"
+   )
+MSG_HASH(
+   MSG_SWAP_SCREENS_HEADSET,
+   "Swap Screens is not used with a headset"
+   )
+MSG_HASH(
+   MSG_SCREEN_LAYOUT_NONE_TICKED,
+   "No usable layouts are ticked in Next Layout Includes"
    )
 MSG_HASH(
    MSG_HW_RENDERED_MUST_USE_POSTSHADED_RECORDING,

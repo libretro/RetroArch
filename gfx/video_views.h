@@ -637,6 +637,10 @@ typedef struct video_views_emphasis
 unsigned video_views_emphasis_take(video_views_emphasis_t *e,
       unsigned want);
 
+/* The layout Next Layout goes to from @now: the next VIDEO_SCREEN_LAYOUT_
+ * whose bit is in @ticked, round again; @now when no other one's is. */
+unsigned video_views_next_layout(unsigned now, unsigned ticked);
+
 /* The screens shown where @screens would be without the swap. */
 unsigned video_views_swapped(const video_views_map_t *map,
       unsigned screens);

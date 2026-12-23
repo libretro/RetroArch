@@ -3046,6 +3046,29 @@ void video_driver_screen_layout_get(video_layout_values_t *out);
  * entries, or sets the global ones to their defaults. */
 void video_driver_screen_layout_set(unsigned bits,
       const video_layout_values_t *values);
+
+enum video_layout_result
+{
+   VIDEO_LAYOUT_DONE = 0,
+   VIDEO_LAYOUT_ONE_SCREEN,   /* fewer than two roots, or no views drawn */
+   VIDEO_LAYOUT_SESSION,      /* local multiplayer has no swap */
+   VIDEO_LAYOUT_HEADSET,      /* nor has a headset */
+   VIDEO_LAYOUT_ONE_EACH,     /* a screen a display: a swap still shows */
+   VIDEO_LAYOUT_NONE_TICKED
+};
+
+/* Main thread. Trades the places of the last frame's two main screens,
+ * on one display or two, or trades them back; an enum
+ * video_layout_result, nothing written but for DONE. */
+unsigned video_driver_screens_swap(void);
+/* Main thread. Switches to the next layout of @ticked, a bit a
+ * VIDEO_SCREEN_LAYOUT_; in a session or with a headset Vertical,
+ * Horizontal and Auto are all there are. An enum video_layout_result,
+ * nothing written but for DONE: then @layout is the layout in use now,
+ * the same one when no other is ticked. */
+unsigned video_driver_screen_layout_next(unsigned ticked,
+      unsigned *layout);
+
 /* Main thread, only while screen_prefs.in_use: screen @screen's Shader
  * set to the file @path, kept as given. */
 void video_driver_screen_set_shader(unsigned screen, const char *path);
