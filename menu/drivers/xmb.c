@@ -4737,55 +4737,52 @@ static size_t xmb_core_mono_index(const char *display, unsigned platform)
 }
 
 /* Equal paths can still have different platform-specific details. */
-static size_t xmb_mono_art_key(size_t id)
+static XMB_NOINLINE struct xmb_mono_art *xmb_match_mono_art(
+      struct xmb_mono_art *art, size_t count, size_t id)
 {
    size_t i;
-   for (i = 0; i < id; i++)
-      if (xmb_mono_icons[i].start == xmb_mono_icons[id].start
-            && xmb_mono_icons[i].count == xmb_mono_icons[id].count
-            && menu_mono_detail_for(xmb_mono_name(i)) ==
-               menu_mono_detail_for(xmb_mono_name(id)))
-         return i;
-   return id;
+   for (i = 0; i < count; i++)
+   {
+      size_t other = art[i].index;
+      if (xmb_mono_icons[other].start == xmb_mono_icons[id].start
+            && xmb_mono_icons[other].count == xmb_mono_icons[id].count
+            && (other == id || menu_mono_detail_for(xmb_mono_name(other)) ==
+                  menu_mono_detail_for(xmb_mono_name(id))))
+         return &art[i];
+   }
+   return NULL;
 }
 
 /* Core slots are append-only until context teardown. Rows store the
  * slot number so growing the array never invalidates a draw lookup. */
 static struct xmb_mono_art *xmb_find_mono_art(xmb_handle_t *xmb,
-      size_t key, bool core)
+      size_t id, bool core)
 {
-   size_t i;
-   struct xmb_mono_art *slot = NULL;
-   for (i = 0; i < xmb->mono_core_count; i++)
-      if (xmb->mono_core_icons[i].index == key)
-         return &xmb->mono_core_icons[i];
+   size_t count = xmb->mono_core_count;
+   struct xmb_mono_art *playlist;
+   struct xmb_mono_art *slot = xmb_match_mono_art(xmb->mono_core_icons,
+         count, id);
+   if (slot)
+      return slot;
+   playlist = xmb_match_mono_art(xmb->playlist_art, xmb->playlist_art_count, id);
+   if (!core)
+      return playlist;
 
-   if (core)
+   if (!(count % 16))
    {
-      if (!(i % 16))
-      {
-         struct xmb_mono_art *icons = (struct xmb_mono_art*)realloc(
-               xmb->mono_core_icons, (i + 16) * sizeof(*icons));
-         if (!icons)
-            return NULL;
-         xmb->mono_core_icons = icons;
-      }
-      slot = &xmb->mono_core_icons[xmb->mono_core_count++];
-      slot->index = key;
-      slot->surface = NULL;
+      struct xmb_mono_art *icons = (struct xmb_mono_art*)realloc(
+            xmb->mono_core_icons, (count + 16) * sizeof(*icons));
+      if (!icons)
+         return NULL;
+      xmb->mono_core_icons = icons;
    }
-
-   for (i = 0; i < xmb->playlist_art_count; i++)
-      if (xmb->playlist_art[i].index == key)
-      {
-         if (!core)
-            return &xmb->playlist_art[i];
-         /* Core rows survive playlist refreshes. Transfer ownership
-          * while existing playlist nodes keep borrowing the surface. */
-         slot->surface = xmb->playlist_art[i].surface;
-         xmb->playlist_art[i] = xmb->playlist_art[--xmb->playlist_art_count];
-         break;
-      }
+   slot = &xmb->mono_core_icons[xmb->mono_core_count++];
+   slot->index = id;
+   slot->surface = playlist ? playlist->surface : NULL;
+   /* Core rows survive playlist refreshes. Transfer ownership while
+    * existing playlist nodes keep borrowing the surface. */
+   if (playlist)
+      *playlist = xmb->playlist_art[--xmb->playlist_art_count];
    return slot;
 }
 
@@ -4823,8 +4820,7 @@ static void xmb_bind_core_art(xmb_handle_t *xmb, const menu_rows_t *list)
       if (id < ARRAY_SIZE(xmb_mono_icons))
       {
          size_t old_count = xmb->mono_core_count;
-         struct xmb_mono_art *art = xmb_find_mono_art(xmb,
-               xmb_mono_art_key(id), true);
+         struct xmb_mono_art *art = xmb_find_mono_art(xmb, id, true);
          if (!art)
             goto platform_fallback;
          if (!GFX_SURFACE_HANDLE(art->surface) && !work)
@@ -4857,7 +4853,7 @@ static MENU_ICON_GCC_SIZE bool xmb_bind_playlist_art(xmb_handle_t *xmb,
       gfx_surface_t **slot, bool *borrowed, struct gfx_mono_work *mono,
       const char *name, size_t len, bool rgba)
 {
-   size_t i, id, key;
+   size_t i, id;
    struct xmb_mono_art *shared;
    if (!mono)
       return false;
@@ -4867,8 +4863,7 @@ static MENU_ICON_GCC_SIZE bool xmb_bind_playlist_art(xmb_handle_t *xmb,
    /* Pointer and keyboard art have dedicated renderers outside the table. */
    if (id == ARRAY_SIZE(xmb_mono_icons))
       return xmb_mono_upload(mono, slot, name, len, rgba);
-   key = xmb_mono_art_key(id);
-   shared = xmb_find_mono_art(xmb, key, false);
+   shared = xmb_find_mono_art(xmb, id, false);
    if (shared && GFX_SURFACE_HANDLE(shared->surface))
    {
       gfx_surface_free(*slot);
@@ -4880,7 +4875,7 @@ static MENU_ICON_GCC_SIZE bool xmb_bind_playlist_art(xmb_handle_t *xmb,
          || !xmb_mono_submit(mono, slot, GFX_MONO_SIDE, rgba))
       return false;
    i = xmb->playlist_art_count++;
-   xmb->playlist_art[i].index = key;
+   xmb->playlist_art[i].index = id;
    xmb->playlist_art[i].surface = *slot;
    *borrowed = true;
    return true;
