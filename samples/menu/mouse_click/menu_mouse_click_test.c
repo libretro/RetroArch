@@ -1005,7 +1005,9 @@ static void tiles_resize(unsigned dims)
 {
    tiles_dims = dims;
    video_driver_set_output_dims(dims);
-   if (!menu_state_get_ptr()->driver_ctx->set_texture)
+   /* The grid returns before the list drivers refresh framebuf_dims.
+    * Rotate the output without silently fixing the cached input size. */
+   if (!menu_tiles_grid_active() && !menu_state_get_ptr()->driver_ctx->set_texture)
       disp_get_ptr()->framebuf_dims = dims;
 }
 

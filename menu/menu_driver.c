@@ -2511,7 +2511,7 @@ MENU_NOINLINE static bool menu_input_get_touchscreen_hw_state(
     * for framebuffer-based menu drivers, like RGUI. */
    bool menu_has_fb                             =
          (menu && menu->driver_ctx && menu->driver_ctx->set_texture);
-   bool tiles_touch                             = menu_has_fb && menu_tiles_grid_active();
+   bool tiles_touch                             = menu_tiles_grid_active();
    /* With views the window's point is mapped here: the pointer
     * device's is in the core's packed frame. */
    int pointer_device                           =
@@ -2564,8 +2564,9 @@ MENU_NOINLINE static bool menu_input_get_touchscreen_hw_state(
     * NOT be dependent on this */
    fb_width             = VIDEO_SCALE_W(p_disp->framebuf_dims);
    fb_height            = VIDEO_SCALE_H(p_disp->framebuf_dims);
-   /* Keep the same pointer device, but avoid rounding both contacts
-    * through the low-resolution software framebuffer before Tiles. */
+   /* Tiles can return before the list refreshes framebuf_dims on
+    * rotation. Map both contacts to the current grid's UI layer on
+    * every driver, preserving the pointer device and view mapping. */
    if (tiles_touch)
       menu_has_fb = false;
    if (window || (tiles_touch && !layout))
