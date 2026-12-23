@@ -698,9 +698,9 @@ void video_windows_plan(const video_views_map_t *map,
       bool supported, unsigned forced_attached,
       const video_windows_route_t *route, video_windows_plan_t *out);
 
-/* A frame's window_screens into its window_places, then core.swap's
- * pairs traded in window_screens and in the plan; an inset follows its
- * base. Pure. */
+/* Once a frame, on one freshly filled: its window_screens into its
+ * window_places, then core.swap's pairs traded in window_screens and in
+ * the plan; an inset follows its base. Pure. */
 void video_windows_swap(video_windows_frame_t *f);
 
 /* Display @index (< VIDEO_WINDOW_DISPLAYS_MAX) as a screen's display
@@ -913,9 +913,10 @@ video_views_layout_t *video_driver_window_layout_blank(unsigned window,
 const struct video_window_layout *video_driver_published_window_layout(
       unsigned window);
 
-/* The context's thread: window @window, showing @screens, was left at
- * @dims, and at @pos where @moved, while made for edit count @edit;
- * latest wins. The main thread drops it after a later edit. */
+/* The context's thread: window @window, whose window_places are
+ * @screens, was left at @dims, and at @pos where @moved, while made for
+ * edit count @edit; latest wins. The main thread drops it after a later
+ * edit. */
 void video_driver_publish_window_bounds(unsigned window, unsigned screens,
       unsigned edit, unsigned pos, unsigned dims, bool moved);
 

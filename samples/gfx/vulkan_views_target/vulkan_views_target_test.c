@@ -368,7 +368,13 @@ typedef struct
    struct
    {
       struct vk_window win[RETRO_VIDEO_VIEWS_MAX];
-      struct { unsigned display[RETRO_VIDEO_VIEWS_MAX]; } held;
+      struct
+      {
+         unsigned failed;
+         unsigned closed;
+         unsigned closed_edit[RETRO_VIDEO_VIEWS_MAX];
+         unsigned display[RETRO_VIDEO_VIEWS_MAX];
+      } held;
    } windows;
 } vk_t;
 
@@ -383,6 +389,8 @@ typedef struct video_window_layout
 typedef struct
 {
    video_views_map_t core;
+   struct { unsigned edit; } settings[RETRO_VIDEO_VIEWS_MAX];
+   unsigned retry;
    unsigned window_screens[RETRO_VIDEO_VIEWS_MAX];
    unsigned window_places[RETRO_VIDEO_VIEWS_MAX];
    unsigned core_dims;
@@ -1401,6 +1409,29 @@ static void video_driver_publish_window_layout(unsigned window,
    win_last       = win_next + 1;
    win_next      ^= 1;
    win_publishes++;
+}
+
+static unsigned win_attached, win_closed, win_retired;
+
+static void video_driver_attach_windows(unsigned screens, unsigned retry)
+{
+   (void)retry;
+   win_attached |= screens;
+}
+
+static void video_driver_close_windows(const video_windows_frame_t *f,
+      unsigned screens)
+{
+   (void)f;
+   win_closed |= screens;
+}
+
+static void vulkan_window_retire(vk_t *vk, unsigned w, bool keep)
+{
+   (void)vk;
+   (void)w;
+   (void)keep;
+   win_retired++;
 }
 
 #include "driver_code.inc"
@@ -3643,6 +3674,28 @@ static void test_window_repeat_no_input(void)
    CHECK(win_publishes == publishes);
 }
 
+/* Swapped, screen 1's window shows screen 0: a failure and a close are
+ * still screen 1's */
+static void test_window_attach_swapped(void)
+{
+   vk_t vk;
+   video_windows_frame_t f;
+   memset(&vk, 0, sizeof(vk));
+   memset(&f, 0, sizeof(f));
+   win_attached        = win_closed = win_retired = 0;
+   f.settings[1].edit  = 7;
+   f.window_screens[1] = 1u << 0;
+   f.window_places[1]  = 1u << 1;
+   vulkan_window_attach(&vk, &f, 1, false);
+   CHECK(win_attached == 1u << 1 && !win_closed);
+   CHECK(vk.windows.held.failed == 1u << 1);
+   vulkan_window_attach(&vk, &f, 1, true);
+   CHECK(win_closed == 1u << 1);
+   CHECK(vk.windows.held.closed == 1u << 1);
+   CHECK(vk.windows.held.closed_edit[1] == 7);
+   CHECK(win_retired == 2);
+}
+
 /* An image screen's slot is cleared and its picture drawn whole, with
  * no chain: not the whole frame. One not landed is only cleared. */
 static void test_xr_draw_image(void)
@@ -4566,6 +4619,7 @@ int main(void)
    test_xr_draw_repeat_choice();
    test_xr_draw_repeat_no_map();
    test_window_repeat_no_input();
+   test_window_attach_swapped();
    test_xr_draw_image();
    test_xr_draw_image_inset();
    test_xr_draw_image_target();

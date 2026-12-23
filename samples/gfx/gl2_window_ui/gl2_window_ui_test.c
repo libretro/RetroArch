@@ -29,6 +29,8 @@
 extern unsigned stub_menu_frames;
 extern unsigned stub_menu_bound;
 extern unsigned stub_bound_window;
+extern unsigned stub_attached;
+extern unsigned stub_closed;
 extern bool     stub_in_place_ok;
 extern unsigned stub_in_place_begins;
 extern unsigned stub_in_place_ends;
@@ -1033,6 +1035,24 @@ static void test_window_compose_fallback(void)
    gl2_vv_target_drop(&gl, &gl.views.member_target, &gl.views.member);
 }
 
+/* Swapped, screen 1's window shows screen 0: a failure and a close are
+ * still screen 1's */
+static void test_window_attach_swapped(void)
+{
+   printf("[gl2_window_ui] a swapped window fails and closes as its own "
+         "screen's\n");
+   setup(WIN_DIMS, false);
+   gl.windows.held.live    = 0;
+   frame.window_screens[1] = 1u << 0;
+   frame.window_places[1]  = 1u << 1;
+   stub_attached           = 0;
+   stub_closed             = 0;
+   gl2_window_attach(&gl, &frame, 1, false);
+   CHECK(stub_attached == 1u << 1 && !stub_closed, "failed: screen 1's");
+   gl2_window_attach(&gl, &frame, 1, true);
+   CHECK(stub_closed == 1u << 1, "closed: screen 1's");
+}
+
 int main(void)
 {
    unsigned away, draw;
@@ -1118,6 +1138,7 @@ int main(void)
    test_views_copy_argb_alpha();
    test_views_stack_stereo_advance();
    test_window_compose_fallback();
+   test_window_attach_swapped();
    if (fails)
    {
       printf("[gl2_window_ui] %d failure(s)\n", fails);

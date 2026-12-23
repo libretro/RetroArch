@@ -796,6 +796,16 @@ int main(void)
    run_frame(true, main_chains, true);
    CHECK(!d3d11.windows.held.live && fe.attached == (1u << 1) && warnings);
 
+   /* Swapped, screen 1's window shows screen 0: a failure and a close
+    * are still screen 1's */
+   reset(0);
+   frame.window_screens[1] = 1u << 0;
+   fe.create_ok            = false;
+   run_frame(true, main_chains, true);
+   CHECK(fe.attached == (1u << 1));
+   d3d11_window_attach(&d3d11, &frame, 1, true);
+   CHECK(fe.closed == (1u << 1));
+
    /* Stack window: passes stack caps when composable, strips blends on
     * compose target failure, preserves compose_used while kept */
    reset(0);

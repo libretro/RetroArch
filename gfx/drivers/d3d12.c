@@ -12732,13 +12732,13 @@ static void d3d12_window_attach(d3d12_video_t *d3d12,
 {
    if (user)
    {
-      video_driver_close_windows(f, f->window_screens[w]);
+      video_driver_close_windows(f, f->window_places[w]);
       d3d12->windows.held.closed_edit[w] = f->settings[w].edit;
       d3d12->windows.held.closed        |= 1u << w;
    }
    else
    {
-      video_driver_attach_windows(f->window_screens[w], f->retry);
+      video_driver_attach_windows(f->window_places[w], f->retry);
       d3d12->windows.held.failed        |= 1u << w;
    }
    if (d3d12->windows.held.live & (1u << w))

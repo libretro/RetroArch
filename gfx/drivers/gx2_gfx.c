@@ -2193,8 +2193,8 @@ static void gx2_views_seed(const wiiu_video_t *wiiu)
 }
 
 /* Whether this frame draws its views: no preset, and the map fits the
- * frame. Sets views.split, the GamePad taking the screens after the
- * first. */
+ * frame. Sets views.split, the GamePad taking every place but the first
+ * screen's. */
 static bool gx2_views_setup(wiiu_video_t *wiiu,
       const video_views_map_t *map, bool prefer_drc, bool secondary)
 {
@@ -2874,16 +2874,18 @@ static bool gx2_frame(void *data, const void *frame,
    {
       const video_views_map_t *map = &video_info->views;
       unsigned roots               = video_views_roots(map);
+      /* The first screen's place is the TV */
+      unsigned on_tv               = wiiu->views.split
+         ? video_views_swapped(map, roots & 1u) : roots;
       unsigned tv_dims             = VIDEO_SCALE_PACK(
             wiiu->color_buffer.surface.width,
             wiiu->color_buffer.surface.height);
       /* The GamePad's touches land on what it shows */
       gx2_views_place(wiiu, map, &video_info->views_settings,
-            wiiu->views.split ? (roots & 1u) : roots, tv_dims,
-            GX2_VIEWS_TV, !wiiu->views.split);
+            on_tv, tv_dims, GX2_VIEWS_TV, !wiiu->views.split);
       if (wiiu->views.split)
          gx2_views_place(wiiu, map, &video_info->views_settings,
-               roots & ~1u,
+               roots & ~on_tv,
                VIDEO_SCALE_PACK(GX2_VIEWS_DRC_WIDTH, GX2_VIEWS_DRC_HEIGHT),
                GX2_VIEWS_DRC, true);
    }

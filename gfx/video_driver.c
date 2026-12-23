@@ -1832,14 +1832,14 @@ bool video_driver_window_fullscreen_toggle(void)
       unsigned s;
       video_screen_values_t now;
       const video_window_layout_t *slot;
-      unsigned screens = video_st->windows.window_screens[w]
+      unsigned screens = video_st->windows.window_places[w]
          & ~video_st->windows.core.over;
       if (     !screens
             || !(video_st->windows_wanted & (1u << w))
             || !(slot = video_driver_window_drawn(w))
             || !slot->focused)
          continue;
-      /* Its first screen, as its title names */
+      /* The first of the screens whose window it is */
       for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
          if (screens & (1u << s))
             break;
@@ -7851,8 +7851,8 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
    for (i = 1; i < RETRO_VIDEO_VIEWS_MAX; i++)
       if (out->window_screens[i] & route->named)
          out->window_named |= 1u << i;
-   memcpy(out->window_places, out->window_screens,
-         sizeof(out->window_places));
+   /* Last: everything above goes by the screens' own places */
+   video_windows_swap(out);
    if (!redraw)
       video_driver_windows_asked(video_st, out, display_was);
    return out;

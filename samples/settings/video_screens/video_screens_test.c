@@ -17824,6 +17824,14 @@ static void test_layout_swap_redraw(void)
       memset(&window_test_seen_layout, 0, sizeof(window_test_seen_layout));
       window_test_redraw(threaded, data);
       CHECK(screens_layout_first(&window_test_seen_layout) == 1);
+      /* Screen 2 in a window of its own, which shows screen 1 */
+      settings->arrays.video_screen_display[1][0] = '\0';
+      window_test_run();
+      window_test_redraw(threaded, data);
+      CHECK(window_test_seen.window_screens[1] == 1u);
+      CHECK(window_test_seen.window_places[1] == 2u);
+      CHECK(window_test_seen_layout.num_placements == 1);
+      CHECK(window_test_seen_layout.placements[0].view == 1);
       threaded->free(data);
    }
    else
@@ -17832,6 +17840,370 @@ static void test_layout_swap_redraw(void)
    window_test_end();
    screens_test_core_done();
 #endif
+}
+
+/* As window_test_paused(), with the menu open */
+static void window_test_menu_up(void)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   uint16_t flags             = menu_st->flags;
+   menu_st->flags            |= MENU_ST_FLAG_ALIVE;
+   window_test_paused();
+   menu_st->flags             = flags;
+}
+
+static void swap_test_set(bool on)
+{
+   video_layout_values_t values;
+   memset(&values, 0, sizeof(values));
+   values.swap = on;
+   video_driver_screen_layout_set(
+         VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP), &values);
+}
+
+/* @first and @second as the Displays of Game Screens 1 and 2, with
+ * RetroArch on the first of two monitors, or of a phone's two panels */
+static void swap_test_displays(bool monitors, const char *first,
+      const char *second)
+{
+   video_window_display_t displays[2];
+   settings_t *settings = config_get_ptr();
+   window_test_display(&displays[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         true, "RA-A");
+   window_test_display(&displays[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, "RA-B");
+   displays[0].monitor = displays[1].monitor = monitors;
+   strlcpy(settings->arrays.video_screen_display[0], first,
+         sizeof(settings->arrays.video_screen_display[0]));
+   strlcpy(settings->arrays.video_screen_display[1], second,
+         sizeof(settings->arrays.video_screen_display[1]));
+   video_driver_publish_window_displays(displays, 2);
+   window_test_run();
+}
+
+/* Swap Screens and both Displays back at their defaults, and no window */
+static void swap_test_end(void)
+{
+   unsigned w;
+   settings_t *settings = config_get_ptr();
+   video_driver_screen_layout_set(
+         VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP), NULL);
+   settings->uints.video_menu_follows          = 0;
+   settings->arrays.video_screen_display[0][0] = '\0';
+   settings->arrays.video_screen_display[1][0] = '\0';
+   for (w = 1; w < 3; w++)
+      video_driver_publish_window_layout(w, 0, 0, NULL, NULL, 0, 0);
+   video_driver_publish_window_displays(NULL, 0);
+   video_driver_restore_windows();
+   window_test_run();
+   input_driver_hold_clear();
+   window_test_end();
+}
+
+/* A driver that made the last frame's windows, @windows */
+static void swap_test_make(video_windows_held_t *held, unsigned windows)
+{
+   unsigned w, retire, create;
+   memset(held, 0, sizeof(*held));
+   video_windows_steps(held, &window_test_seen, &retire, &create);
+   CHECK(!retire && create == windows);
+   held->live = create;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      if (create & (1u << w))
+         held->display[w] = window_test_seen.display;
+}
+
+/* Whether the last frame leaves that driver's windows as they are */
+static bool swap_test_kept(video_windows_held_t *held)
+{
+   unsigned retire, create;
+   video_windows_steps(held, &window_test_seen, &retire, &create);
+   return !retire && !create && !held->update;
+}
+
+/* Window @w drawn from the last frame as a driver draws it, in the slot
+ * lent for it: the one screen it shows */
+static unsigned swap_test_draw(unsigned w, unsigned generation)
+{
+   const unsigned dims                = VIDEO_SCALE_PACK(640, 480);
+   const video_views_layout_t *layout = video_driver_window_layout_lent(
+         &window_test_seen, &window_test_settings, w,
+         window_test_seen.window_screens[w], dims);
+   unsigned shown                     = (layout->num_placements == 1)
+      ? layout->placements[0].view : RETRO_VIDEO_VIEWS_MAX;
+   video_driver_publish_window_layout(w, generation,
+         window_test_seen.display, layout, &window_test_seen.core,
+         window_test_seen.core_dims, dims);
+   return shown;
+}
+
+/* The screen under the middle of window @w, for a mouse and a touch */
+static unsigned swap_test_touch(unsigned w, unsigned generation)
+{
+   input_pointer_frame_t frame;
+   input_video_window_t window;
+   uint32_t mouse, touch;
+   const uint32_t at = w ? VIDEO_POS_PACK(320, 240)
+      : VIDEO_POS_PACK(400, 240);
+   memset(&frame, 0, sizeof(frame));
+   memset(&window, 0, sizeof(window));
+   frame.pos         = at;
+   window.window     = w;
+   window.generation = generation;
+   input_driver_publish_window_pointers(&frame, &window, 1, 0);
+   mouse = input_driver_device_pos(0, RETRO_DEVICE_POINTER, 0);
+   input_driver_publish_window_touches(&at, &window, 1, 1, 1);
+   touch = input_driver_device_pos(0, RETRO_DEVICE_POINTER, 0);
+   input_driver_publish_pointers(&frame, 0, 0);
+   input_driver_publish_touches(&at, 0, 0, 0);
+   if (mouse != touch || touch == VIDEO_POS_PACK(-0x8000, -0x8000))
+      return RETRO_VIDEO_VIEWS_MAX;
+   return window_test_pixel(VIDEO_POS_X(touch), 8) / 4;
+}
+
+/* Swap Screens trades what the main window and a screen's own window
+ * show in the next frame shown, whichever way that is, and touches
+ * follow. The windows, the route and the settings stay as they are, and
+ * the fullscreen hotkey is for the screen whose window it is. */
+static void test_swap_windows(void)
+{
+   static void (*const shows[])(void) = {
+      window_test_run, window_test_repeat, window_test_paused,
+      window_test_menu_up };
+   /* Game Screen 2 on another monitor; Game Screen 1 there, in the spare
+    * id; Game Screen 2 on a phone's second panel, the menu with it */
+   static const struct
+   {
+      const char *first;
+      const char *second;
+      unsigned window;
+      unsigned own;
+      bool monitors;
+   } cases[] = {
+      { "", "RA-B", 1, 1, true },
+      { "RA-B", VIDEO_WINDOW_DISPLAY_MAIN, 2, 0, true },
+      { "", "", VIDEO_WINDOWS_PRESENTATION, 1, false }
+   };
+   static video_windows_held_t held;
+   static video_windows_route_t route;
+   static video_window_settings_t kept[RETRO_VIDEO_VIEWS_MAX];
+   video_window_ui_target_t menu;
+   unsigned c, i, step, gen, retire, create;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   bool *fullscreen               =
+      settings->bools.video_screen_window_fullscreen;
+   load_fixture("");
+   window_test_begin();
+   window_test_driver.focus = window_test_focus;
+   window_test_has_focus    = true;
+   for (c = 0; c < ARRAY_SIZE(cases); c++)
+   {
+      const unsigned w   = cases[c].window;
+      const unsigned own = cases[c].own;
+      settings->uints.video_menu_follows = cases[c].monitors ? 0 : 1;
+      swap_test_set(false);
+      swap_test_displays(cases[c].monitors, cases[c].first,
+            cases[c].second);
+      CHECK(window_test_seen.monitors == cases[c].monitors);
+      swap_test_make(&held, 1u << w);
+      gen = video_driver_window_generation();
+      CHECK(swap_test_draw(w, gen) == own);
+      window_test_run();
+      for (i = 0; i < ARRAY_SIZE(shows); i++)
+         for (step = 0; step < 3; step++)
+         {
+            const unsigned shown = (step == 1) ? !own : own;
+            swap_test_set(step == 1);
+            shows[i]();
+            CHECK(window_test_seen.window_screens[w] == 1u << shown);
+            CHECK(window_test_seen.window_places[w]  == 1u << own);
+            CHECK(window_test_seen.plan.separate_mask == 1u << shown);
+            CHECK(window_test_seen.plan.main_mask     == 1u << !shown);
+            CHECK(window_test_seen_layout.num_placements == 1);
+            CHECK(window_test_seen_layout.placements[0].view == !shown);
+            CHECK(swap_test_kept(&held));
+            CHECK(swap_test_draw(w, gen)  == shown);
+            CHECK(swap_test_touch(w, gen) == shown);
+            CHECK(swap_test_touch(0, 0)   == !shown);
+            if (!step)
+            {
+               route = video_st->windows_route;
+               menu  = video_st->windows_ui[VIDEO_WINDOW_UI_MENU];
+               memcpy(kept, window_test_seen.settings, sizeof(kept));
+               CHECK(menu.window == (cases[c].monitors ? 0 : w));
+            }
+            CHECK(!memcmp(&route, &video_st->windows_route, sizeof(route)));
+            CHECK(!memcmp(&menu, &video_st->windows_ui[VIDEO_WINDOW_UI_MENU],
+                     sizeof(menu)));
+            CHECK(!memcmp(kept, window_test_seen.settings, sizeof(kept)));
+            CHECK(string_is_equal(settings->arrays.video_screen_display[0],
+                     cases[c].first));
+            CHECK(string_is_equal(settings->arrays.video_screen_display[1],
+                     cases[c].second));
+         }
+      swap_test_set(true);
+      window_test_run();
+      video_driver_publish_window_focus(w, gen, true);
+      CHECK(swap_test_draw(w, gen) == !own);
+      /* A display's Presentation has no windowed mode */
+      CHECK(video_driver_window_fullscreen_toggle() == cases[c].monitors);
+      CHECK(fullscreen[own] == cases[c].monitors && !fullscreen[!own]);
+      window_test_run();
+      video_windows_steps(&held, &window_test_seen, &retire, &create);
+      CHECK(!retire && !create
+            && held.update == (cases[c].monitors ? 1u << w : 0));
+      fullscreen[own] = false;
+      video_driver_publish_window_layout(w, 0, 0, NULL, NULL, 0, 0);
+   }
+   /* Each in a window of its own: those trade, and the main window still
+    * shows neither */
+   settings->uints.video_menu_follows = 0;
+   swap_test_set(false);
+   swap_test_displays(true, "RA-B", "RA-B");
+   swap_test_make(&held, 0x6u);
+   CHECK(window_test_placements() == 0);
+   swap_test_set(true);
+   window_test_run();
+   CHECK(window_test_seen.window_screens[1] == 1u);
+   CHECK(window_test_seen.window_screens[2] == 2u);
+   CHECK(window_test_seen.window_places[1]  == 2u);
+   CHECK(window_test_seen.window_places[2]  == 1u);
+   CHECK(window_test_seen.plan.main_mask == 0u);
+   CHECK(window_test_placements() == 0);
+   CHECK(swap_test_kept(&held));
+   swap_test_end();
+}
+
+/* A window moved while swapped, or just before Swap Screens is toggled,
+ * saves its bounds to the screen whose window it is */
+static void test_swap_window_bounds(void)
+{
+   /* The swap a window is moved under, and that of the frame that saves */
+   static const bool swaps[][2] = {
+      { true, true }, { true, false }, { false, true } };
+   static video_windows_held_t held;
+   settings_t *settings = config_get_ptr();
+   unsigned *pos        = settings->uints.video_screen_window_pos;
+   unsigned *dims       = settings->uints.video_screen_window_dims;
+   bool *pos_set        = settings->bools.video_screen_window_pos_set;
+   unsigned c, i;
+   load_fixture("");
+   window_test_begin();
+   /* Game Screen 2's window, then Game Screen 1's, by its spare id */
+   for (c = 0; c < 2; c++)
+   {
+      const unsigned w   = c ? 2 : 1;
+      const unsigned own = !c;
+      pos[0]     = pos[1]     = 0;
+      dims[0]    = dims[1]    = 0;
+      pos_set[0] = pos_set[1] = false;
+      swap_test_set(true);
+      swap_test_displays(true, c ? "RA-B" : "",
+            c ? VIDEO_WINDOW_DISPLAY_MAIN : "RA-B");
+      CHECK(window_test_seen.window_screens[w] == 1u << !own);
+      swap_test_make(&held, 1u << w);
+      for (i = 0; i < ARRAY_SIZE(swaps); i++)
+      {
+         const unsigned to   = VIDEO_POS_PACK(100 * (i + 1), 50);
+         const unsigned size = VIDEO_SCALE_PACK(600 + i, 400);
+         swap_test_set(swaps[i][0]);
+         window_test_run();
+         CHECK(swap_test_kept(&held));
+         video_driver_publish_window_bounds(w, held.made_screens[w],
+               held.made[w].edit, to, size, true);
+         video_windows_held_saved(&held, w, to, size, true);
+         swap_test_set(swaps[i][1]);
+         window_test_run();
+         CHECK(window_test_seen.window_screens[w]
+               == 1u << (swaps[i][1] ? !own : own));
+         CHECK(pos[own] == to && dims[own] == size && pos_set[own]);
+         CHECK(!pos[!own] && !dims[!own] && !pos_set[!own]);
+         /* Saved where the window is: it is not moved again */
+         CHECK(swap_test_kept(&held));
+      }
+   }
+   pos[0]     = 0;
+   dims[0]    = 0;
+   pos_set[0] = false;
+   swap_test_end();
+}
+
+/* A window closed, or that the renderer could not make or keep, while
+ * swapped: the screen it showed is back in the main window, beside or
+ * without the other as the Displays say, and the window stays gone
+ * until its own screen's rows, a restore or a retry ask for it again */
+static void test_swap_window_close(void)
+{
+   static video_windows_held_t held;
+   unsigned c, i, create, retire;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   load_fixture("");
+   window_test_begin();
+   swap_test_set(true);
+   for (c = 0; c < 6; c++)
+   {
+      /* Game Screen 2's window, Game Screen 1's, and Game Screen 2's
+       * with Game Screen 1 in another */
+      const unsigned w    = (c / 2 == 1) ? 2 : 1;
+      const unsigned own  = (c / 2 != 1);
+      const bool other    = c / 2 == 2;
+      const bool user     = !(c & 1);
+      const unsigned rest = other ? 1u : 3u;
+      swap_test_displays(true, c / 2 ? "RA-B" : "",
+            (c / 2 == 1) ? VIDEO_WINDOW_DISPLAY_MAIN : "RA-B");
+      CHECK(window_test_seen.window_screens[w] == 1u << !own);
+      CHECK(window_test_seen.window_places[w]  == 1u << own);
+      CHECK(window_test_placements() == !other);
+      swap_test_make(&held, (1u << w) | (other ? 4u : 0));
+      if (user)
+      {
+         video_driver_close_windows(&window_test_seen,
+               window_test_seen.window_places[w]);
+         held.closed_edit[w] = window_test_seen.settings[w].edit;
+         held.closed        |= 1u << w;
+      }
+      else
+      {
+         video_driver_attach_windows(window_test_seen.window_places[w],
+               window_test_seen.retry);
+         held.failed        |= 1u << w;
+      }
+      held.live &= ~(1u << w);
+      /* Swap Screens does not open it again, nor the other screen's rows
+       * one that was closed */
+      for (i = 0; i < 6; i++)
+      {
+         if (user && i == 2)
+            video_driver_edit_window(!own);
+         swap_test_set(i != 4);
+         window_test_run();
+         CHECK((user ? video_st->windows_closed_attached
+                  : video_st->windows_forced_attached) == 1u << own);
+         CHECK(window_test_seen.plan.main_mask
+               == ((other && i == 4) ? 2u : rest));
+         CHECK(window_test_placements() == (other ? 1 : 2));
+         CHECK(!window_test_seen.window_screens[w]);
+         CHECK(!window_test_seen.window_places[w]);
+         CHECK(window_test_seen.window_places[2] == (other ? 1u : 0u));
+         video_windows_steps(&held, &window_test_seen, &retire, &create);
+         CHECK(!retire && !create);
+      }
+      CHECK(string_is_equal(settings->arrays.video_screen_display[own],
+               "RA-B"));
+      /* Its own screen's rows do, or the next retry */
+      if (user)
+         video_driver_edit_window(own);
+      else
+         video_driver_retry_windows();
+      window_test_run();
+      CHECK(window_test_seen.window_screens[w] == 1u << !own);
+      CHECK(window_test_seen.window_places[w]  == 1u << own);
+      video_windows_steps(&held, &window_test_seen, &retire, &create);
+      CHECK(!retire && create == 1u << w);
+   }
+   swap_test_end();
 }
 
 /* Which of the two views @layout draws wider; 2 when neither, or when it
@@ -20424,6 +20796,9 @@ int main(int argc, char **argv)
    test_layout_reaches_frame();
    test_layout_swap_at_once();
    test_layout_swap_redraw();
+   test_swap_windows();
+   test_swap_window_bounds();
+   test_swap_window_close();
    test_layout_emphasis_frame();
    test_layout_order_frame();
    test_screens_redraw_image();

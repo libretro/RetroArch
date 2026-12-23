@@ -277,6 +277,7 @@ static struct
    const video_views_layout_t *published[RETRO_VIDEO_VIEWS_MAX];
    unsigned publishes[RETRO_VIDEO_VIEWS_MAX];
    unsigned attached;
+   unsigned closed;
    unsigned retire, create, update;
    unsigned generation;
    bool offscreen;
@@ -331,7 +332,10 @@ video_views_layout_t *video_driver_window_layout_blank(unsigned w,
    return out;
 }
 void video_driver_close_windows(const video_windows_frame_t *f,
-      unsigned screens) { }
+      unsigned screens)
+{
+   fe.closed |= screens;
+}
 unsigned video_driver_window_generation(void)
 {
    return ++fe.generation;
@@ -717,6 +721,16 @@ int main(void)
    pick_main[0] = &chain_a;
    run_frame(false);
    CHECK(!gl.windows.held.live && fe.attached == (1u << 1) && warnings);
+
+   /* Swapped, screen 1's window shows screen 0: a failure and a close
+    * are still screen 1's */
+   reset();
+   frame.window_screens[1] = 1u << 0;
+   cx.create_ok            = false;
+   run_frame(false);
+   CHECK(fe.attached == (1u << 1));
+   gl3_window_attach(&gl, &frame, 1, true);
+   CHECK(fe.closed == (1u << 1));
 
    /* The overlay routed to it: across its whole back buffer, after its
     * screens and their blend, before its swap */

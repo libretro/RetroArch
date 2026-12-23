@@ -8718,6 +8718,79 @@ static void test_places_three(void)
    CHECK(map.place == 0x201);
 }
 
+/* The Wii U's split: the TV shows what is in the first screen's place,
+ * the GamePad the other screens. */
+static int t_tv_split_is(const video_views_map_t *map, unsigned tv,
+      unsigned gamepad)
+{
+   unsigned roots = video_views_roots(map);
+   unsigned on_tv = video_views_swapped(map, roots & 1u);
+   if (on_tv == tv && (roots & ~on_tv) == gamepad)
+      return 1;
+   printf("    got %x and %x, want %x and %x\n", on_tv, roots & ~on_tv,
+         tv, gamepad);
+   return 0;
+}
+
+static void test_tv_split(void)
+{
+   video_views_map_t map;
+   video_views_screens_t screens;
+
+   map_ds(&map);
+   memset(&screens, 0, sizeof(screens));
+   screens.count = 2;
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, false, 0);
+   CHECK(t_tv_split_is(&map, 0x1, 0x2));
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, true, 0);
+   CHECK(t_tv_split_is(&map, 0x2, 0x1));
+
+   map_three(&map);
+   screens.count = 3;
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, true, 0);
+   CHECK(t_tv_split_is(&map, 0x2, 0x5));
+
+   /* Emphasis alone moves none; the swap takes the large screen */
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_LARGE_SMALL,
+         false, 0x4);
+   CHECK(t_tv_split_is(&map, 0x1, 0x6));
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_LARGE_SMALL,
+         true, 0x4);
+   CHECK(t_tv_split_is(&map, 0x4, 0x3));
+
+   /* Nor does the core's order, but the swap goes by it */
+   screens.screens[0].order = 2;
+   screens.screens[1].order = 3;
+   screens.screens[2].order = 1;
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, false, 0);
+   CHECK(t_tv_split_is(&map, 0x1, 0x6));
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, true, 0);
+   CHECK(t_tv_split_is(&map, 0x4, 0x3));
+   screens.screens[0].order = 3;
+   screens.screens[1].order = 2;
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, true, 0);
+   CHECK(t_tv_split_is(&map, 0x1, 0x6));
+
+   /* An inset is on neither by itself: it goes with its base */
+   memset(&screens, 0, sizeof(screens));
+   screens.count = 3;
+   map.over      = 0x2;
+   map.base      = 0;
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, false, 0);
+   CHECK(t_tv_split_is(&map, 0x1, 0x4));
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, true, 0);
+   CHECK(t_tv_split_is(&map, 0x4, 0x1));
+   CHECK(video_views_with_insets(&map, 0x1) == 0x3);
+   map.over      = 0;
+
+   /* The first screen left out: nothing on the TV, swapped or not */
+   map.left_out  = 0x1;
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, false, 0);
+   CHECK(t_tv_split_is(&map, 0, 0x6));
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, true, 0);
+   CHECK(t_tv_split_is(&map, 0, 0x6));
+}
+
 static void test_layout_swap(void)
 {
    video_views_map_t map;
@@ -11143,6 +11216,7 @@ int main(void)
    test_select_screens_screen0_inset();
    test_places();
    test_places_three();
+   test_tv_split();
    test_layout_swap();
    test_layout_large();
    test_layout_large_integer();
