@@ -7083,8 +7083,9 @@ static void ozone_update_scroll(ozone_handle_t *ozone,
 }
 
 static int ozone_get_sublabel_max_width(ozone_handle_t *ozone,
-      unsigned video_info_width, unsigned entry_padding)
+      unsigned video_info_width, unsigned entry_padding, int *indent)
 {
+   int gutter = ozone->dimensions.entry_icon_size + ozone->dimensions.entry_icon_padding;
    int sublabel_max_width = video_info_width
          - (entry_padding * 2)
          - (ozone->dimensions.entry_icon_padding * 2);
@@ -7094,6 +7095,14 @@ static int ozone_get_sublabel_max_width(ozone_handle_t *ozone,
    if (ozone->show_thumbnail_bar)
       sublabel_max_width -= ozone->dimensions.thumbnail_bar_width;
 
+   /* Only reserve the icon gutter if it costs at most 10% of the line.
+    * Measurement and drawing must wrap at the same column. */
+   if (gutter <= sublabel_max_width / 10)
+      sublabel_max_width -= gutter;
+   else
+      gutter = 0;
+   if (indent)
+      *indent = gutter;
    return sublabel_max_width;
 }
 
@@ -7169,7 +7178,7 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
       return;
 
    if (menu_show_sublabels)
-      sublabel_max_width         = ozone_get_sublabel_max_width(ozone, video_info_width, entry_padding);
+      sublabel_max_width         = ozone_get_sublabel_max_width(ozone, video_info_width, entry_padding, NULL);
 
    /* Note which entry sits at the top of the view, and how far it
     * is clipped, while the layout that produced it is still
@@ -7769,6 +7778,7 @@ static void ozone_draw_entries(
          ? ozone_get_entries_padding_old_list(ozone)
          : ozone_get_entries_padding(ozone);
    int sublabel_max_width            = 0;
+   int sublabel_indent               = 0;
    float scale_factor                = ozone->last_scale_factor;
    gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
    size_t entries_end                = old_list
@@ -7793,6 +7803,7 @@ static void ozone_draw_entries(
    menu_list_t *groups_list = menu_state_get_ptr()->entries.list;
    bool grouped = !old_list && groups_list
          && menu_has_settings_groups(MENU_LIST_GET(groups_list, 0), MENU_SETTINGS_TAB);
+   unsigned previous_group = 0;
 
    bottom_boundary                   = video_info_height
          - ozone->dimensions.header_height
@@ -7811,7 +7822,8 @@ static void ozone_draw_entries(
          && (ozone->pointer_entries_selection < entries_end);
 
    if (menu_show_sublabels)
-      sublabel_max_width             = ozone_get_sublabel_max_width(ozone, video_info_width, entry_padding);
+      sublabel_max_width             = ozone_get_sublabel_max_width(ozone,
+            video_info_width, entry_padding, &sublabel_indent);
 
    if (old_list)
    {
@@ -7891,6 +7903,7 @@ static void ozone_draw_entries(
       bool entry_old_selected = selection_old == i;
 
       int border_start_x, border_start_y;
+      unsigned inset = 0;
 
       ozone_node_t *node      = NULL;
 
@@ -7941,14 +7954,26 @@ static void ozone_draw_entries(
          last_border_alpha = alpha;
       }
 
-      /* Borders */
+      /* Keep full-width rules between groups, leaving the icon column
+       * clear between related settings. */
+      if (grouped)
+      {
+         unsigned group = menu_settings_group(selection_buf, i);
+         unsigned gutter = ozone->dimensions.entry_icon_size
+               + 2 * ozone->dimensions.entry_icon_padding;
+         if (i && i == first_entry)
+            previous_group = menu_settings_group(selection_buf, i - 1);
+         if (i && group == previous_group && gutter < entry_width / 4)
+            inset = gutter;
+         previous_group = group;
+      }
       gfx_display_draw_quad(
             p_disp,
             userdata,
             video_dims,
-            border_start_x,
+            border_start_x + (int)inset,
             border_start_y,
-            VIDEO_SCALE_PACK(entry_width, ozone->dimensions.spacer_1px),
+            VIDEO_SCALE_PACK(entry_width - inset, ozone->dimensions.spacer_1px),
             video_dims,
             ozone->theme_dynamic.entries_border,
             NULL);
@@ -8542,6 +8567,7 @@ border_iterate:
                   (unsigned)ozone->dimensions_sidebar_width
                         + x_offset
                         + entry_padding
+                        + (text_offset ? 0 : sublabel_indent)
                         + ozone->dimensions.entry_icon_padding,
                   y
                         + ozone->dimensions.entry_height
