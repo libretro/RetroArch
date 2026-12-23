@@ -76,10 +76,57 @@ static void owner_runs(void *unused)
       owner_frame();
 }
 
+/* Keep the last drained command in use while the producer sends
+ * another. A falling count must not hand that slot out again. */
+static bool test_command_reuse(void)
+{
+   gfx_widgets_task_cmd_t *cmd;
+   gfx_widgets_task_cmd_t *extra;
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(gfx_widgets_task_slots); i++)
+   {
+      cmd = gfx_widgets_task_cmd_alloc(&dispwidget_st);
+      if (!cmd || cmd->heap_owned)
+         return false;
+      cmd->title = cmd->error = NULL;
+      cmd->seq = i;
+      mpsc_stack_push(&dispwidget_st.task_cmds, &cmd->link);
+   }
+   cmd = gfx_widgets_task_cmds_take(&dispwidget_st);
+   for (i = 0; i + 1 < ARRAY_SIZE(gfx_widgets_task_slots); i++)
+   {
+      gfx_widgets_task_cmd_t *next;
+      if (!cmd || cmd->seq != i)
+         return false;
+      next = TASK_CMD_NEXT(cmd);
+      gfx_widgets_task_cmd_free(&dispwidget_st, cmd);
+      cmd = next;
+   }
+   extra = gfx_widgets_task_cmd_alloc(&dispwidget_st);
+   if (!cmd || cmd->seq != i || !extra || !extra->heap_owned)
+      return false;
+   extra->title = extra->error = NULL;
+   gfx_widgets_task_cmd_free(&dispwidget_st, cmd);
+   gfx_widgets_task_cmd_free(&dispwidget_st, extra);
+
+   cmd = gfx_widgets_task_cmd_alloc(&dispwidget_st);
+   if (!cmd || cmd->heap_owned)
+      return false;
+   cmd->title = cmd->error = NULL;
+   gfx_widgets_task_cmd_free(&dispwidget_st, cmd);
+   return true;
+}
+
 int main(void)
 {
    unsigned i;
    sthread_t *owner;
+
+   if (!test_command_reuse())
+   {
+      printf("FAIL  task command reuse across a partial drain\n");
+      return 1;
+   }
 
    fake_video_st.thread_wrapper_active = true;
    dispwidget_st.video_st              = &fake_video_st;

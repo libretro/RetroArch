@@ -225,6 +225,7 @@ typedef struct gfx_widgets_task_cmd
    uint8_t   style;
    int8_t    progress;
    bool      rebind;      /* a transfer: the new owner and nothing else */
+   bool      heap_owned;
    uint16_t  title_len;
 } gfx_widgets_task_cmd_t;
 
@@ -243,19 +244,26 @@ static bool gfx_widgets_task_cmds_backlogged(dispgfx_widget_t *widgets)
          >= TASK_CMDS_SOFT_MAX;
 }
 
-/* The singleton's first outstanding update can use this slot. Count
- * reservations through the last consumer access, including commands
- * already drained from the stack but still being applied. */
-static gfx_widgets_task_cmd_t gfx_widgets_first_cmd;
+/* Only the main thread reserves commands, including transfers. The
+ * owner counts each command through its last access, even after drain.
+ * Only a zero count lets us reuse slots: a partial drain says nothing
+ * about which slots are still in use. */
+static gfx_widgets_task_cmd_t gfx_widgets_task_slots[8];
 
 static gfx_widgets_task_cmd_t *gfx_widgets_task_cmd_alloc(
       dispgfx_widget_t *widgets)
 {
+   static unsigned used;
    gfx_widgets_task_cmd_t *cmd;
    if (!retro_atomic_fetch_add_int(&widgets->task_cmds_count, 1))
-      return &gfx_widgets_first_cmd;
+      used = 0;
+   if (used < ARRAY_SIZE(gfx_widgets_task_slots))
+      return &gfx_widgets_task_slots[used++];
+
    cmd = (gfx_widgets_task_cmd_t*)malloc(sizeof(*cmd));
-   if (!cmd)
+   if (cmd)
+      cmd->heap_owned = true;
+   else
       retro_atomic_fetch_sub_int(&widgets->task_cmds_count, 1);
    return cmd;
 }
@@ -277,7 +285,7 @@ static void gfx_widgets_task_cmd_free(dispgfx_widget_t *p_dispwidget,
 {
    free(cmd->title);
    free(cmd->error);
-   if (cmd != &gfx_widgets_first_cmd)
+   if (cmd->heap_owned)
       free(cmd);
    retro_atomic_fetch_sub_int(&p_dispwidget->task_cmds_count, 1);
 }
