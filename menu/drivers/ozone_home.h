@@ -950,6 +950,12 @@ static int ozone_home_activate(ozone_handle_t *ozone, bool options)
          }
          break;
       case OZ_HOME_SETTINGS:
+         /* Push Settings above Home so the normal menu stack handles
+          * nested pages and returns to the gear without switching tabs. */
+         filebrowser_clear_type();
+         return generic_action_ok_displaylist_push(NULL, NULL,
+               MENU_ENUM_LABEL_SETTINGS_STR, MENU_SETTING_ACTION,
+               menu_state_get_ptr()->selection_ptr, 0, ACTION_OK_DL_PUSH_DEFAULT);
       case OZ_HOME_FAVORITES:
       case OZ_HOME_HISTORY:
       case OZ_HOME_NETPLAY:

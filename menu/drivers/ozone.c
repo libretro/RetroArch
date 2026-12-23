@@ -17410,8 +17410,17 @@ static void ozone_set_header(ozone_handle_t *ozone)
    ozone->title_context[0] = '\0';
    if (ozone->depth > 1)
    {
+      menu_list_t *lists = menu_state_get_ptr()->entries.list;
+      const menu_rows_t *stack = lists ? MENU_LIST_GET(lists, 0) : NULL;
+      bool home_settings = !settings->uints.menu_ozone_main_menu_layout
+            && !ozone->home.classic && !ozone->categories_selection_ptr
+            && stack && stack->size > 1
+            && string_is_equal(stack->list[1].label, MENU_ENUM_LABEL_SETTINGS_STR);
       const char *context = NULL;
-      if (ozone->categories_selection_ptr <= ozone->system_tab_end)
+      if (home_settings)
+         context = msg_hash_to_str(ozone->depth == 2
+               ? MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_HOME : MENU_ENUM_LABEL_VALUE_SETTINGS_TAB);
+      else if (ozone->categories_selection_ptr <= ozone->system_tab_end)
          context = msg_hash_to_str(ozone_system_tabs_value[
                ozone_selected_system_tab(ozone)]);
       else if (ozone->categories_selection_ptr - ozone->system_tab_end - 1
@@ -17429,11 +17438,9 @@ static void ozone_set_header(ozone_handle_t *ozone)
 
       if (*ozone->title_context && ozone->depth > 2
             && ozone->categories_selection_ptr <= ozone->system_tab_end
-            && ozone_selected_system_tab(ozone) == OZONE_SYSTEM_TAB_SETTINGS
+            && (home_settings || ozone_selected_system_tab(ozone) == OZONE_SYSTEM_TAB_SETTINGS)
             && !menu_settings_search_active())
       {
-         menu_list_t *lists = menu_state_get_ptr()->entries.list;
-         const menu_rows_t *stack = lists ? MENU_LIST_GET(lists, 0) : NULL;
          const char *name = stack && stack->size > 2
                ? menu_cbs_plain_title(stack->list[stack->size - 2].label)
                : NULL;
