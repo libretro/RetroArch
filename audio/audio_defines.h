@@ -194,7 +194,11 @@ enum audio_driver_state_flags
     * during a session whose audio driver failed to initialize - are
     * refused at audio_driver_mixer_add_stream() instead of claiming
     * voices whose locks are gone. */
-   AUDIO_FLAG_MIXER_INITED = (1 << 11)
+   AUDIO_FLAG_MIXER_INITED = (1 << 11),
+   /* A session of two or more consoles is up, and their samples are
+    * mixed first. In this word so that the sample entries, which test it
+    * for AUDIO_FLAG_SUSPENDED anyway, ask nothing more without one. */
+   AUDIO_FLAG_SESSION      = (1 << 12)
 };
 
 typedef struct audio_statistics

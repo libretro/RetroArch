@@ -13570,6 +13570,8 @@ void audio_driver_session_begin(unsigned consoles)
    memset(audio_st->session_cursor, 0, sizeof(audio_st->session_cursor));
    audio_st->session_left_out     = 0;
    audio_st->session_consoles     = consoles;
+   if (consoles >= 2)
+      AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_SESSION);
 }
 
 /* Each submit needs one contiguous span. Reclaim a consumed prefix only
@@ -13623,6 +13625,7 @@ void audio_driver_session_end(void)
 {
    audio_driver_state_t *audio_st = &audio_driver_st;
 
+   AUDIO_FLAGS_CLEAR(audio_st, AUDIO_FLAG_SESSION);
    audio_st->session_consoles     = 0;
    free(audio_st->session_mix_storage);
    audio_st->session_mix_storage  = NULL;
@@ -13875,17 +13878,16 @@ static void audio_driver_sample_inst(unsigned slot,
 {
    audio_driver_state_t *audio_st  = &audio_driver_st;
    CORE_INSTANCE_PROBE("audio_sample", NULL, slot);
-#ifdef CORE_INSTANCE_HAVE_CONSOLES
-   if (AUDIO_DRIVER_SESSION(audio_st))
+   if (AUDIO_FLAGS_GET(audio_st) & (AUDIO_FLAG_SUSPENDED | AUDIO_FLAG_SESSION))
    {
-      audio_driver_session_sample(audio_st,
-            CORE_INSTANCE_SLOT_CONSOLE(slot), left, right);
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+      if (AUDIO_DRIVER_SESSION(audio_st))
+         audio_driver_session_sample(audio_st,
+               CORE_INSTANCE_SLOT_CONSOLE(slot), left, right);
+#endif
       return;
    }
-#endif
    if (!audio_st->sample_accum)
-      return;
-   if (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_SUSPENDED)
       return;
 #ifdef HAVE_THREADS
    if (     !audio_st->data_ptr
@@ -13985,13 +13987,16 @@ static size_t audio_driver_sample_batch_inst(unsigned slot,
    int aflags                     = AUDIO_FLAGS_GET(audio_st);
 
    CORE_INSTANCE_PROBE("audio_batch", NULL, slot);
+   if (aflags & (AUDIO_FLAG_SUSPENDED | AUDIO_FLAG_SESSION))
+   {
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
-   if (AUDIO_DRIVER_SESSION(audio_st))
-      return audio_driver_session_add(audio_st,
-            CORE_INSTANCE_SLOT_CONSOLE(slot), data, frames);
+      if (AUDIO_DRIVER_SESSION(audio_st))
+         return audio_driver_session_add(audio_st,
+               CORE_INSTANCE_SLOT_CONSOLE(slot), data, frames);
 #endif
-
-   if ((aflags & AUDIO_FLAG_SUSPENDED) || (frames < 1))
+      return frames;
+   }
+   if (frames < 1)
       return frames;
    if (audio_st->data_ptr)
       audio_driver_sample_accum_flush(audio_st);
@@ -15039,13 +15044,16 @@ static size_t audio_driver_sample_batch_float_inst(unsigned slot,
    float slowmotion_ratio         = 1.0f;
 
    CORE_INSTANCE_PROBE("audio_float", NULL, slot);
+   if (aflags & (AUDIO_FLAG_SUSPENDED | AUDIO_FLAG_SESSION))
+   {
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
-   if (AUDIO_DRIVER_SESSION(audio_st))
-      return audio_driver_session_add_float(audio_st,
-            CORE_INSTANCE_SLOT_CONSOLE(slot), data, frames);
+      if (AUDIO_DRIVER_SESSION(audio_st))
+         return audio_driver_session_add_float(audio_st,
+               CORE_INSTANCE_SLOT_CONSOLE(slot), data, frames);
 #endif
-
-   if ((aflags & AUDIO_FLAG_SUSPENDED) || (frames < 1))
+      return frames;
+   }
+   if (frames < 1)
       return frames;
    audio_driver_inline_settle(audio_st);
    if (audio_st->data_ptr)
