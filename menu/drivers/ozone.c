@@ -17469,24 +17469,20 @@ static void ozone_set_header(ozone_handle_t *ozone)
    {
       menu_list_t *lists = menu_state_get_ptr()->entries.list;
       const menu_rows_t *stack = lists ? MENU_LIST_GET(lists, 0) : NULL;
-      bool home_settings = !settings->uints.menu_ozone_main_menu_layout
-            && !ozone->home.classic && !ozone->categories_selection_ptr
-            && stack && stack->size > 1
-            && string_is_equal(stack->list[1].label, MENU_ENUM_LABEL_SETTINGS_STR);
       const char *context = NULL;
-      if (home_settings && ozone->home.panes.width)
-      {
+      if (ozone->home.panes.width)
          strlcpy(ozone->title, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SETTINGS_TAB),
                sizeof(ozone->title));
-         ozone_set_header_icon(ozone, header_icon);
-         return;
+
+      /* Settings uses a single-line title throughout both entry paths. */
+      if (ozone->categories_selection_ptr <= ozone->system_tab_end)
+      {
+         unsigned tab = ozone_selected_system_tab(ozone);
+         if (tab != OZONE_SYSTEM_TAB_SETTINGS
+               && !(stack && stack->size > 1
+                  && string_is_equal(stack->list[1].label, MENU_ENUM_LABEL_SETTINGS_STR)))
+            context = msg_hash_to_str(ozone_system_tabs_value[tab]);
       }
-      if (home_settings)
-         context = ozone->depth == 2 ? NULL
-               : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SETTINGS_TAB);
-      else if (ozone->categories_selection_ptr <= ozone->system_tab_end)
-         context = msg_hash_to_str(ozone_system_tabs_value[
-               ozone_selected_system_tab(ozone)]);
       else if (ozone->categories_selection_ptr - ozone->system_tab_end - 1
             < ozone->horizontal_list.size)
       {
@@ -17499,23 +17495,6 @@ static void ozone_set_header(ozone_handle_t *ozone)
       if (context && !string_is_equal(context, ozone->title))
          utf8cpy(ozone->title_context, sizeof(ozone->title_context), context,
                sizeof(ozone->title_context));
-
-      if (*ozone->title_context && ozone->depth > 2
-            && ozone->categories_selection_ptr <= ozone->system_tab_end
-            && (home_settings || ozone_selected_system_tab(ozone) == OZONE_SYSTEM_TAB_SETTINGS)
-            && !menu_settings_search_active())
-      {
-         const char *name = stack && stack->size > 2
-               ? menu_cbs_plain_title(stack->list[stack->size - 2].label)
-               : NULL;
-         if (!string_is_empty(name) && !string_is_equal(name, context)
-               && !string_is_equal(name, ozone->title)
-               && strlen(context) + strlen(name) + sizeof(" \xe2\x80\xba ") <= sizeof(ozone->title_context))
-         {
-            strlcat(ozone->title_context, " \xe2\x80\xba ", sizeof(ozone->title_context));
-            strlcat(ozone->title_context, name, sizeof(ozone->title_context));
-         }
-      }
    }
 
    ozone_set_header_icon(ozone, header_icon);
