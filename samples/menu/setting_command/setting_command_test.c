@@ -3018,6 +3018,48 @@ static void lane_menu_views_sublabel(void)
    menu->driver_ctx = saved;
 }
 
+/* Conditional rows still follow the live settings after capacity is
+ * reserved, and global search can see disabled rewind options. */
+static void lane_conditional_settings_rows(void)
+{
+   settings_t *settings = config_get_ptr();
+   bool saved_vsync = settings->bools.video_vsync;
+   bool saved_rewind = settings->bools.rewind_enable;
+   bool saved_advanced = settings->bools.menu_show_advanced_settings;
+   unsigned pass;
+   settings->bools.menu_show_advanced_settings = true;
+   for (pass = 0; pass < 2; pass++)
+   {
+      menu_rows_t list = {0};
+      size_t row;
+      settings->bools.video_vsync = pass != 0;
+      menu_displaylist_build_list(&list, settings,
+            DISPLAYLIST_VIDEO_SYNCHRONIZATION_SETTINGS_LIST, false);
+      row = hdr_list_find(&list, MENU_ENUM_LABEL_VIDEO_SWAP_INTERVAL);
+      CHECK((row < list.size) == (pass != 0),
+            "swap interval follows vsync");
+      menu_rows_deinitialize(&list);
+   }
+   if (menu_setting_find_enum(MENU_ENUM_LABEL_REWIND_BUFFER_SIZE))
+   {
+      for (pass = 0; pass < 3; pass++)
+      {
+         menu_rows_t list = {0};
+         size_t row;
+         settings->bools.rewind_enable = pass == 2;
+         menu_displaylist_build_list(&list, settings,
+               DISPLAYLIST_REWIND_SETTINGS_LIST, pass == 1);
+         row = hdr_list_find(&list, MENU_ENUM_LABEL_REWIND_BUFFER_SIZE);
+         CHECK((row < list.size) == (pass != 0),
+               "rewind options follow enable and search mode");
+         menu_rows_deinitialize(&list);
+      }
+   }
+   settings->bools.video_vsync = saved_vsync;
+   settings->bools.rewind_enable = saved_rewind;
+   settings->bools.menu_show_advanced_settings = saved_advanced;
+}
+
 int main(int argc, char *argv[])
 {
    char dir[512];
@@ -3094,6 +3136,7 @@ int main(int argc, char *argv[])
 
    lane_input_port_rows();
    lane_menu_views_sublabel();
+   lane_conditional_settings_rows();
    lane_numeric_dropdown();
    lane_string_dropdown();
 #ifdef HAVE_LIBRETRODB
