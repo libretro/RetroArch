@@ -61,8 +61,16 @@ typedef struct decompress_manifest_chunk
    char     data[1];
 } decompress_manifest_chunk_t;
 
+#define DECOMPRESS_MANIFEST_INLINE 8
+
 struct decompress_manifest
 {
+   /* Keep small walks in the manifest allocation. Only records and
+    * indices move on growth; stored name pointers must stay valid. */
+   decompress_manifest_line_t local_lines[DECOMPRESS_MANIFEST_INLINE];
+   uint32_t local_map[2 * DECOMPRESS_MANIFEST_INLINE];
+   char local_names[256];
+   size_t local_used;
    uint64_t pending_size;
    char    *path;            /* allocated with the manifest */
    char    *text;            /* the file as read, its names cut in place */
@@ -99,6 +107,14 @@ static const char *decompress_manifest_keep(decompress_manifest_t *m,
 {
    char *copy;
    decompress_manifest_chunk_t *c = m->chunks;
+
+   if (!c && len < sizeof(m->local_names) - m->local_used)
+   {
+      copy = m->local_names + m->local_used;
+      m->local_used += len + 1;
+      memcpy(copy, name, len + 1);
+      return copy;
+   }
 
    if (!c || c->size - c->used <= len)
    {
@@ -178,14 +194,17 @@ static bool decompress_manifest_append(decompress_manifest_t *m,
 
    if (m->count == m->cap)
    {
-      size_t cap = m->cap ? m->cap * 2 : 64;
+      bool local = m->lines == m->local_lines;
+      size_t cap = local ? 64 : m->cap * 2;
       decompress_manifest_line_t *lines;
       if (cap > SIZE_MAX / sizeof(*lines))
          return false;
-      lines = (decompress_manifest_line_t*)realloc(m->lines,
+      lines = (decompress_manifest_line_t*)realloc(local ? NULL : m->lines,
             cap * sizeof(*lines));
       if (!lines)
          return false;
+      if (local)
+         memcpy(lines, m->local_lines, sizeof(m->local_lines));
       m->lines = lines;
       m->cap   = cap;
    }
@@ -310,16 +329,22 @@ static bool decompress_manifest_map_reserve(decompress_manifest_t *m,
    if (needed > UINT32_MAX)
       return false;
    if (!capacity)
-      capacity = 16;
+      capacity = ARRAY_SIZE(m->local_map);
    while (needed > capacity / 2)
    {
       if (capacity > SIZE_MAX / sizeof(*map) / 2)
          return false;
       capacity *= 2;
    }
-   if (!(map = (uint32_t*)calloc(capacity, sizeof(*map))))
+   if (capacity == ARRAY_SIZE(m->local_map))
+   {
+      map = m->local_map;
+      memset(map, 0, sizeof(m->local_map));
+   }
+   else if (!(map = (uint32_t*)calloc(capacity, sizeof(*map))))
       return false;
-   free(m->map);
+   if (m->map != m->local_map)
+      free(m->map);
    m->map          = map;
    m->map_capacity = capacity;
    for (i = 0; i < m->count; i++)
@@ -432,6 +457,8 @@ decompress_manifest_t *decompress_manifest_new(const char *target_dir,
    path_size = dir_len + 2 + base_len + sizeof(".crc");
    if (!(m = (decompress_manifest_t*)calloc(1, sizeof(*m) + path_size)))
       return NULL;
+   m->lines = m->local_lines;
+   m->cap   = ARRAY_SIZE(m->local_lines);
    m->path = (char*)(m + 1);
    dir_len = fill_pathname_join_special(m->path, target_dir, ".",
          path_size);
@@ -444,14 +471,16 @@ void decompress_manifest_free(decompress_manifest_t *m)
 {
    if (!m)
       return;
-   free(m->map);
+   if (m->map != m->local_map)
+      free(m->map);
    while (m->chunks)
    {
       decompress_manifest_chunk_t *next = m->chunks->next;
       free(m->chunks);
       m->chunks = next;
    }
-   free(m->lines);
+   if (m->lines != m->local_lines)
+      free(m->lines);
    free(m->text);
    free(m);
 }
@@ -621,7 +650,8 @@ bool decompress_manifest_save(decompress_manifest_t *m, bool clean)
       }
       if (kept != m->count)
       {
-         free(m->map);
+         if (m->map != m->local_map)
+            free(m->map);
          m->map = NULL;
          m->map_capacity = 0;
          m->count  = kept;
