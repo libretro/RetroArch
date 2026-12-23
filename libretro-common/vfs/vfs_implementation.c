@@ -6414,7 +6414,7 @@ struct libretro_vfs_implementation_dir
    char *orig_path; /* Owned tail storage following the handle. */
 #ifdef VFS_NEED_DIRENT_PATH
    char *entry_path;
-   size_t entry_prefix_len;
+   size_t entry_path_capacity;
 #endif
 #ifdef HAVE_ASSET_MOUNTS
    char *children;
@@ -7855,19 +7855,30 @@ const char *retro_vfs_dirent_get_name_impl(libretro_vfs_implementation_dir *rdir
 static char *vfs_dirent_path(libretro_vfs_implementation_dir *rdir,
       const char *name)
 {
+   size_t dir_len, name_len, need;
    if (!name || !rdir->orig_path)
       return NULL;
-   if (!rdir->entry_path)
+   dir_len = strlen(rdir->orig_path);
+   name_len = strlen(name);
+   if (dir_len >= PATH_MAX_LENGTH || name_len >= PATH_MAX_LENGTH)
+      return NULL;
+   need = dir_len + name_len + 2;
+   if (need > PATH_MAX_LENGTH)
+      need = PATH_MAX_LENGTH;
+   if (need > rdir->entry_path_capacity)
    {
-      rdir->entry_path = (char*)malloc(PATH_MAX_LENGTH);
-      if (!rdir->entry_path)
+      size_t capacity = rdir->entry_path_capacity ? rdir->entry_path_capacity : 64;
+      char *path;
+      while (capacity < need && capacity < PATH_MAX_LENGTH)
+         capacity = capacity > PATH_MAX_LENGTH / 2 ? PATH_MAX_LENGTH : capacity * 2;
+      path = (char*)realloc(rdir->entry_path, capacity);
+      if (!path)
          return NULL;
-      rdir->entry_prefix_len = fill_pathname_join_special(
-            rdir->entry_path, rdir->orig_path, "", PATH_MAX_LENGTH);
+      rdir->entry_path = path;
+      rdir->entry_path_capacity = capacity;
    }
-   if (strlcpy(rdir->entry_path + rdir->entry_prefix_len, name,
-            PATH_MAX_LENGTH - rdir->entry_prefix_len)
-         >= PATH_MAX_LENGTH - rdir->entry_prefix_len)
+   if (fill_pathname_join_special(rdir->entry_path, rdir->orig_path,
+            name, rdir->entry_path_capacity) >= rdir->entry_path_capacity)
       return NULL;
    return rdir->entry_path;
 }
