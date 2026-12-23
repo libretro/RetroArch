@@ -39,7 +39,7 @@ static INLINE void gfx_mono_set_hit(unsigned char *p, unsigned i, uint16_t x)
 /* Collect edge crossings only on the scanlines touched by each edge.
  * Half-open intervals avoid counting a shared vertex twice. */
 static bool gfx_mono_band(struct gfx_mono_work *work,
-      const uint16_t *points, unsigned count, int offset, int rows, unsigned stride)
+      const uint16_t *points, unsigned count, int offset, int rows, unsigned stride, unsigned step)
 {
    struct gfx_mono_resume resume = {0};
    uint32_t first, next;
@@ -101,7 +101,7 @@ static bool gfx_mono_band(struct gfx_mono_work *work,
       /* No crossings in any of the eight subrows means the whole
        * row is transparent white. */
       memcpy(&active, work->counts + y*8, sizeof(active));
-      if (!active)
+      if (!active && step == 1)
       {
          if (rows == GFX_MONO_SIDE)
             for (x = 0; x < GFX_MONO_SIDE; x++)
@@ -146,7 +146,32 @@ static bool gfx_mono_band(struct gfx_mono_work *work,
       for (x = 0; x < ARRAY_SIZE(blocks); x++)
          blocks[x] = retro_cpu_to_le64(blocks[x]);
 #endif
-      if (rows == GFX_MONO_SIDE)
+      if (step > 1)
+      {
+         /* Accumulate in the destination row. Round each native
+          * sample before averaging, exactly like menu_icon_reduce. */
+         unsigned shift = step == 2 ? 1 : 2;
+         unsigned side = GFX_MONO_SIDE >> shift;
+         uint32_t *dst = work->pixels + (y >> shift) * side;
+         if (!(y & (step - 1)))
+            memset(dst, 0, side * sizeof(*dst));
+         for (x = 0; x < GFX_MONO_SIDE; x++)
+            coverage[x] = (coverage[x] * 255u + 64) >> 7;
+         if (step == 2)
+            for (x = 0; x < GFX_MONO_SIDE; x += 2)
+               dst[x / 2] += coverage[x] + coverage[x + 1];
+         else
+            for (x = 0; x < GFX_MONO_SIDE; x += 4)
+               dst[x / 4] += coverage[x] + coverage[x + 1]
+                           + coverage[x + 2] + coverage[x + 3];
+         if (!((y + 1) & (step - 1)))
+            for (x = 0; x < side; x++)
+            {
+               unsigned a = (dst[x] + step * step / 2) >> (2 * shift);
+               dst[x] = (a << 24) | 0xffffffu;
+            }
+      }
+      else if (rows == GFX_MONO_SIDE)
          for (x = 0; x < GFX_MONO_SIDE; x++)
          {
             unsigned a = (coverage[x]*255u + 64) >> 7;
@@ -163,24 +188,36 @@ static bool gfx_mono_band(struct gfx_mono_work *work,
  * power-of-two pitch between subrows. Denser outlines use the
  * first three quarters of the buffer for 96 crossings per subrow in
  * two bands, leaving the last quarter for one coverage byte per pixel. */
-static bool gfx_mono_outline(struct gfx_mono_work *work,
-      const uint16_t *points, unsigned count)
+static unsigned gfx_mono_outline_size(struct gfx_mono_work *work,
+      const uint16_t *points, unsigned count, unsigned side)
 {
    unsigned i;
    const unsigned size = GFX_MONO_SIDE * GFX_MONO_SIDE;
    const unsigned char *coverage = (const unsigned char*)work->pixels + 3*size;
-   if (gfx_mono_band(work, points, count, 0, GFX_MONO_SIDE, GFX_MONO_STRIDE))
-      return true;
+   if (side != 64 && side != 128)
+      side = GFX_MONO_SIDE;
+   if (gfx_mono_band(work, points, count, 0, GFX_MONO_SIDE, GFX_MONO_STRIDE,
+            GFX_MONO_SIDE / side))
+      return side;
+   /* Dense outlines need the output space for crossings. Let the
+    * uploader reduce their full-size result as usual. */
    for (i = 0; i < GFX_MONO_SIDE; i += GFX_MONO_BAND)
-      if (!gfx_mono_band(work, points, count, i * 16, GFX_MONO_BAND, GFX_MONO_CROSSINGS))
-         return false;
+      if (!gfx_mono_band(work, points, count, i * 16, GFX_MONO_BAND,
+               GFX_MONO_CROSSINGS, 1))
+         return 0;
    /* Expanding forwards never overwrites an unread coverage byte. */
    for (i = 0; i < size; i++)
    {
       unsigned a = (coverage[i]*255u + 64) >> 7;
       work->pixels[i] = (a << 24) | 0xffffffu;
    }
-   return true;
+   return GFX_MONO_SIDE;
+}
+
+static INLINE bool gfx_mono_outline(struct gfx_mono_work *work,
+      const uint16_t *points, unsigned count)
+{
+   return gfx_mono_outline_size(work, points, count, GFX_MONO_SIDE) != 0;
 }
 
 #endif

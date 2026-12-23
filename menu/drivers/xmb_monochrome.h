@@ -38,19 +38,22 @@ static void xmb_mono_key(uint32_t *pixels, bool hover)
             GFX_MONO_SIDE * sizeof(*pixels));
 }
 
-static bool xmb_mono_draw_icon(struct gfx_mono_work *work, size_t i)
+static unsigned xmb_mono_draw_icon(struct gfx_mono_work *work, size_t i, unsigned side)
 {
    enum menu_mono_detail detail = menu_mono_detail_for(xmb_mono_name(i));
    if (detail == MENU_MONO_SATURN)
       menu_mono_saturn(work->pixels, GFX_MONO_SIDE);
    else
    {
-      if (!gfx_mono_outline(work, xmb_mono_points + xmb_mono_icons[i].start,
-               xmb_mono_icons[i].count))
-         return false;
+      /* Finish hardware details at native resolution before filtering. */
+      unsigned drawn = gfx_mono_outline_size(work,
+            xmb_mono_points + xmb_mono_icons[i].start, xmb_mono_icons[i].count,
+            detail == MENU_MONO_PLAIN ? side : GFX_MONO_SIDE);
+      if (!drawn || detail == MENU_MONO_PLAIN)
+         return drawn;
       menu_mono_finish(work->pixels, GFX_MONO_SIDE, detail);
    }
-   return true;
+   return GFX_MONO_SIDE;
 }
 
 static unsigned xmb_mono_render(struct gfx_mono_work *work, const char *name,
@@ -70,7 +73,7 @@ static unsigned xmb_mono_render(struct gfx_mono_work *work, const char *name,
    i = xmb_mono_find_len(name, len);
    if (i == ARRAY_SIZE(xmb_mono_icons))
       return 0;
-   return xmb_mono_draw_icon(work, i) ? GFX_MONO_SIDE : 0;
+   return xmb_mono_draw_icon(work, i, GFX_MONO_SIDE);
 }
 
 #ifdef HAVE_GFX_WIDGETS
@@ -88,7 +91,7 @@ bool xmb_monochrome_image(const char *filename, struct texture_image *img)
    work = (struct gfx_mono_work*)malloc(sizeof(*work));
    if (!work)
       return false;
-   if (!xmb_mono_draw_icon(work, i))
+   if (!xmb_mono_draw_icon(work, i, GFX_MONO_SIDE))
    {
       free(work);
       return false;

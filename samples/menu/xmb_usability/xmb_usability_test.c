@@ -5562,6 +5562,27 @@ static void xmb_test_shared_icons(xmb_handle_t *xmb)
    gfx_surface_t first = {0}, second = {0};
    unsigned i;
    CHECK(work && pixels, "allocate monochrome comparison buffers");
+   /* Compare direct output against native rasterization plus the
+    * normal upload filter, including dense and detailed fallbacks. */
+   for (i = 0; work && pixels && i < ARRAY_SIZE(xmb_mono_icons); i++)
+   {
+      unsigned side;
+      for (side = 64; side <= 128; side *= 2)
+      {
+         struct texture_image ref = {0}, actual = {0};
+         ref.width = ref.height = xmb_mono_draw_icon(work, i, GFX_MONO_SIDE);
+         CHECK(ref.width == GFX_MONO_SIDE, "native monochrome icon renders");
+         memcpy(pixels, work->pixels, sizeof(work->pixels));
+         ref.pixels = pixels;
+         menu_icon_reduce(&ref, side);
+         actual.width = actual.height = xmb_mono_draw_icon(work, i, side);
+         actual.pixels = work->pixels;
+         menu_icon_reduce(&actual, side);
+         CHECK(actual.width == side && actual.height == side
+               && !memcmp(pixels, work->pixels, side * side * sizeof(*pixels)),
+               "direct monochrome rendering matches filtered native pixels");
+      }
+   }
    for (i = 0; work && pixels && i < ARRAY_SIZE(xmb_mono_shared); i++)
    {
       unsigned slot = xmb_mono_shared[i][0];

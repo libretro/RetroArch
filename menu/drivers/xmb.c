@@ -4675,6 +4675,13 @@ XMB_NOINLINE static bool xmb_mono_submit(struct gfx_mono_work *work,
          &img, count);
 }
 
+static bool xmb_mono_submit_icon(struct gfx_mono_work *work,
+      gfx_surface_t **slot, size_t id, bool rgba, size_t count)
+{
+   unsigned side = xmb_mono_draw_icon(work, id, menu_icon_limit(count));
+   return xmb_mono_submit(work, slot, side, rgba, count);
+}
+
 static bool xmb_mono_upload(struct gfx_mono_work *work,
       gfx_surface_t **slot, const char *name, size_t len, bool rgba)
 {
@@ -4826,8 +4833,7 @@ static void xmb_bind_core_art(xmb_handle_t *xmb, const menu_rows_t *list)
          if (!GFX_SURFACE_HANDLE(art->surface) && !work)
             work = (struct gfx_mono_work*)malloc(sizeof(*work));
          if (GFX_SURFACE_HANDLE(art->surface) ||
-               (work && xmb_mono_draw_icon(work, id)
-               && xmb_mono_submit(work, &art->surface, GFX_MONO_SIDE, rgba,
+               (work && xmb_mono_submit_icon(work, &art->surface, id, rgba,
                      MAX(list->size, xmb->mono_core_count) + xmb->playlist_art_count)))
          {
             node->core_platform = MENU_PLATFORM_COUNT
@@ -4872,8 +4878,7 @@ static MENU_ICON_GCC_SIZE bool xmb_bind_playlist_art(xmb_handle_t *xmb,
       *borrowed = true;
       return true;
    }
-   if (!xmb_mono_draw_icon(mono, id)
-         || !xmb_mono_submit(mono, slot, GFX_MONO_SIDE, rgba,
+   if (!xmb_mono_submit_icon(mono, slot, id, rgba,
                2 * xmb->horizontal_list.size + xmb->mono_core_count))
       return false;
    i = xmb->playlist_art_count++;
