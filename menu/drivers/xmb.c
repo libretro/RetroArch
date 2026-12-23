@@ -788,6 +788,7 @@ typedef struct xmb_handle
    /* Frame drawing borrows this until the next item, independently of
     * pointer dispatch's scratch entry. */
    struct menu_row_view draw_entry;
+   char sublabel_ticker[MENU_LABEL_MAX_LENGTH];
    xmb_parent_icons_t parent_icons[XMB_PARENT_DEPTHS];
 } xmb_handle_t;
 
@@ -6846,7 +6847,7 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
    const video_frame_info_t *video_info = ctx->video_info;
    bool shadows_enable    = ctx->shadows_enable;
    /* XMB reads the label directly from the list. */
-   char *entry_sublabel = xmb->draw_entry.label;
+   char *entry_sublabel = xmb->sublabel_ticker;
    char entry_sublabel_top_fade[MENU_LABEL_MAX_LENGTH >> 2];
    char entry_sublabel_bottom_fade[MENU_LABEL_MAX_LENGTH >> 2];
    gfx_animation_ctx_line_ticker_t line_ticker;
@@ -6900,7 +6901,7 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
 
       line_ticker_smooth.src_str              = sublabel;
       line_ticker_smooth.dst_str              = entry_sublabel;
-      line_ticker_smooth.dst_str_len          = sizeof(xmb->draw_entry.label);
+      line_ticker_smooth.dst_str_len          = sizeof(xmb->sublabel_ticker);
       line_ticker_smooth.y_offset             = &ticker_y_offset;
 
       line_ticker_smooth.top_fade_str         = entry_sublabel_top_fade;
@@ -6928,7 +6929,7 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
          ? (size_t)(sublabel_height / line_height) : 4;
 
       line_ticker.s         = entry_sublabel;
-      line_ticker.len       = sizeof(xmb->draw_entry.label);
+      line_ticker.len       = sizeof(xmb->sublabel_ticker);
       line_ticker.str       = sublabel;
       line_ticker.wrap_scratch     = &xmb->wrap_scratch;
       line_ticker.wrap_scratch_cap = &xmb->wrap_scratch_cap;

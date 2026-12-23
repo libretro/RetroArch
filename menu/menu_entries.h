@@ -40,7 +40,7 @@ RETRO_BEGIN_DECLS
 
 #define MENU_ENTRY_INITIALIZE(entry) \
    entry.path[0]            = '\0'; \
-   entry.label[0]           = '\0'; \
+   entry.label              = ""; \
    entry.rich_label[0]      = '\0'; \
    entry.sublabel[0]        = '\0'; \
    entry.value[0]           = '\0'; \
@@ -113,6 +113,7 @@ static INLINE void menu_search_set_term(menu_search_terms_t *search,
  * Draw callers may also borrow the resolver's returned path. */
 struct menu_row_view
 {
+   const char *label; /* Borrowed until the list changes. */
    size_t entry_idx;
    unsigned idx;
    unsigned type;
@@ -128,10 +129,14 @@ struct menu_row_view
    float shader_fraction; /* Negative for fixed shader rows. */
    char sublabel[MENU_LABEL_MAX_LENGTH];
    char path[NAME_MAX_LENGTH];
-   char label[MENU_LABEL_MAX_LENGTH];
    char rich_label[MENU_LABEL_MAX_LENGTH];
    char value[NAME_MAX_LENGTH];
 };
+
+/* An action can replace the source list while its callback still uses
+ * the label. Only these callers need a stable copy. */
+void menu_entry_keep_label(struct menu_row_view *entry,
+      char storage[MENU_LABEL_MAX_LENGTH]);
 
 typedef struct menu_file_list_cbs
 {

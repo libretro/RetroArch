@@ -816,6 +816,7 @@ enum materialui_browser_icon
 
 typedef struct materialui_handle
 {
+   char row_text[MENU_LABEL_MAX_LENGTH];
    /* Pointer info */
    menu_input_pointer_t pointer;                      /* int64_t alignment */
    menu_media_controls_t media;
@@ -4395,10 +4396,8 @@ static bool materialui_has_switch_column(const materialui_handle_t *mui,
          && width >= (int)mui->icon_size * 3;
 }
 
-/* The caller owns a temporary entry and has finished any icon lookup
- * that uses its internal label. Reuse that field for wrapped text.
- * The displayed title lives in rich_label or path. */
-static const char *materialui_sublabel_view(const materialui_handle_t *mui,
+/* Wrapped text is consumed before the next row or ticker. */
+static const char *materialui_sublabel_view(materialui_handle_t *mui,
       struct menu_row_view *entry, int columns)
 {
    size_t len = strlen(entry->sublabel);
@@ -4432,10 +4431,10 @@ static const char *materialui_sublabel_view(const materialui_handle_t *mui,
       }
    }
 
-   entry->label[0] = '\0';
-   mui->word_wrap(entry->label, sizeof(entry->label), entry->sublabel, len,
+   mui->row_text[0] = '\0';
+   mui->word_wrap(mui->row_text, sizeof(mui->row_text), entry->sublabel, len,
          columns, mui->font_data.hint.wideglyph_width, 0);
-   return entry->label;
+   return mui->row_text;
 }
 
 /* > Returns number of lines required to display
@@ -7881,9 +7880,11 @@ static MUI_NOINLINE void materialui_popup_cancel(materialui_handle_t *mui,
       menu_rows_t *list, size_t selection)
 {
    struct menu_row_view choice;
+   char action_label[MENU_LABEL_MAX_LENGTH];
    MENU_ENTRY_INITIALIZE(choice);
    choice.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
    menu_entry_get(&choice, 0, selection, list, false);
+   menu_entry_keep_label(&choice, action_label);
    generic_menu_entry_action(mui, &choice, selection, MENU_ACTION_CANCEL);
 }
 
@@ -8985,24 +8986,25 @@ static void materialui_render_switch_icon(
 }
 
 /* Icon lookup and sublabel drawing are complete. Each value or
- * title is drawn before the next ticker reuses the temporary label.
+ * title is drawn before the next ticker reuses the row buffer.
  * Preserve the original NAME_MAX_LENGTH truncation limit. */
-static INLINE bool materialui_entry_ticker(gfx_animation_ctx_ticker_t *ticker,
+static INLINE bool materialui_entry_ticker(materialui_handle_t *mui,
+      gfx_animation_ctx_ticker_t *ticker,
       struct menu_row_view *entry, const char **text)
 {
-   ticker->s     = entry->label;
-   ticker->s_len = MIN(sizeof(entry->label), NAME_MAX_LENGTH);
+   ticker->s     = mui->row_text;
+   ticker->s_len = MIN(sizeof(mui->row_text), NAME_MAX_LENGTH);
    if (menu_entry_is_filename(entry->type) && ticker->str != entry->value)
       return gfx_animation_ticker_filename(ticker, text);
    return gfx_animation_ticker_view(ticker, text);
 }
 
-static INLINE bool materialui_entry_ticker_smooth(
+static INLINE bool materialui_entry_ticker_smooth(materialui_handle_t *mui,
       gfx_animation_ctx_ticker_smooth_t *ticker, struct menu_row_view *entry,
       const char **text)
 {
-   ticker->dst_str     = entry->label;
-   ticker->dst_str_len = MIN(sizeof(entry->label), NAME_MAX_LENGTH);
+   ticker->dst_str     = mui->row_text;
+   ticker->dst_str_len = MIN(sizeof(mui->row_text), NAME_MAX_LENGTH);
    if (menu_entry_is_filename(entry->type) && ticker->src_str != entry->value)
       return gfx_animation_ticker_smooth_filename(ticker, text);
    return gfx_animation_ticker_smooth_view(ticker, text);
@@ -9430,7 +9432,7 @@ static void materialui_render_menu_entry_default(
                mui->ticker_smooth.field_width = entry_value_width_max;
                mui->ticker_smooth.src_str     = entry_value;
 
-               if (materialui_entry_ticker_smooth(&mui->ticker_smooth, entry, &draw_value))
+               if (materialui_entry_ticker_smooth(mui, &mui->ticker_smooth, entry, &draw_value))
                {
                   /* If ticker is active, then value text is effectively
                    * entry_value_width_max pixels wide... */
@@ -9463,7 +9465,7 @@ static void materialui_render_menu_entry_default(
                mui->ticker.len         = entry_value_len;
                mui->ticker.str         = entry_value;
 
-               materialui_entry_ticker(&mui->ticker, entry, &draw_value);
+               materialui_entry_ticker(mui, &mui->ticker, entry, &draw_value);
 
                /* Get effective width of value string
                 * > Approximate value - only the smooth ticker
@@ -9686,7 +9688,7 @@ static void materialui_render_menu_entry_default(
             mui->ticker_smooth.field_width = (unsigned)label_width;
             mui->ticker_smooth.src_str     = entry_label;
 
-            materialui_entry_ticker_smooth(&mui->ticker_smooth, entry, &draw_text);
+            materialui_entry_ticker_smooth(mui, &mui->ticker_smooth, entry, &draw_text);
          }
          else
          {
@@ -9694,7 +9696,7 @@ static void materialui_render_menu_entry_default(
             mui->ticker.len      = (size_t)(label_width / mui->font_data.list.glyph_width);
             mui->ticker.str      = entry_label;
 
-            materialui_entry_ticker(&mui->ticker, entry, &draw_text);
+            materialui_entry_ticker(mui, &mui->ticker, entry, &draw_text);
          }
 
          /* Draw label string */
@@ -9881,7 +9883,7 @@ static void materialui_render_menu_entry_playlist_list(
             mui->ticker_smooth.field_width = (unsigned)usable_width;
             mui->ticker_smooth.src_str     = entry_label;
 
-            materialui_entry_ticker_smooth(&mui->ticker_smooth, entry, &draw_text);
+            materialui_entry_ticker_smooth(mui, &mui->ticker_smooth, entry, &draw_text);
          }
          else
          {
@@ -9889,7 +9891,7 @@ static void materialui_render_menu_entry_playlist_list(
             mui->ticker.len      = (size_t)(usable_width / mui->font_data.list.glyph_width);
             mui->ticker.str      = entry_label;
 
-            materialui_entry_ticker(&mui->ticker, entry, &draw_text);
+            materialui_entry_ticker(mui, &mui->ticker, entry, &draw_text);
          }
 
          /* Draw label string */
@@ -10021,7 +10023,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
             mui->ticker_smooth.src_str     = entry_label;
 
             /* If ticker is inactive, centre the text */
-            if (!materialui_entry_ticker_smooth(&mui->ticker_smooth, entry, &draw_text))
+            if (!materialui_entry_ticker_smooth(mui, &mui->ticker_smooth, entry, &draw_text))
                label_x = (float)(usable_width - mui->ticker_str_width) / 2.0f;
          }
          else
@@ -10031,7 +10033,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
             mui->ticker.str = entry_label;
 
             /* If ticker is inactive, centre the text */
-            if (!materialui_entry_ticker(&mui->ticker, entry, &draw_text))
+            if (!materialui_entry_ticker(mui, &mui->ticker, entry, &draw_text))
             {
                int str_width = (int)(utf8len(draw_text) *
                   mui->font_data.list.glyph_width);
@@ -10111,7 +10113,7 @@ static void materialui_render_menu_entry_playlist_desktop(
             mui->ticker_smooth.field_width = (unsigned)usable_width;
             mui->ticker_smooth.src_str     = entry_label;
 
-            materialui_entry_ticker_smooth(&mui->ticker_smooth, entry, &draw_text);
+            materialui_entry_ticker_smooth(mui, &mui->ticker_smooth, entry, &draw_text);
          }
          else
          {
@@ -10119,7 +10121,7 @@ static void materialui_render_menu_entry_playlist_desktop(
             mui->ticker.len      = (size_t)(usable_width / mui->font_data.list.glyph_width);
             mui->ticker.str      = entry_label;
 
-            materialui_entry_ticker(&mui->ticker, entry, &draw_text);
+            materialui_entry_ticker(mui, &mui->ticker, entry, &draw_text);
          }
 
          /* Draw text */
@@ -10313,7 +10315,7 @@ static void materialui_render_menu_entry_savestate_list(
             mui->ticker.len         = entry_value_len;
             mui->ticker.str         = entry_value;
 
-            materialui_entry_ticker(&mui->ticker, entry, &draw_value);
+            materialui_entry_ticker(mui, &mui->ticker, entry, &draw_value);
 
             /* Get effective width of value string
              * > Approximate value - only the smooth ticker
@@ -10394,7 +10396,7 @@ static void materialui_render_menu_entry_savestate_list(
             mui->ticker_smooth.field_width = (unsigned)label_width;
             mui->ticker_smooth.src_str     = entry_label;
 
-            materialui_entry_ticker_smooth(&mui->ticker_smooth, entry, &draw_text);
+            materialui_entry_ticker_smooth(mui, &mui->ticker_smooth, entry, &draw_text);
          }
          else
          {
@@ -10402,7 +10404,7 @@ static void materialui_render_menu_entry_savestate_list(
             mui->ticker.len      = (size_t)(usable_width / mui->font_data.list.glyph_width);
             mui->ticker.str      = entry_label;
 
-            materialui_entry_ticker(&mui->ticker, entry, &draw_text);
+            materialui_entry_ticker(mui, &mui->ticker, entry, &draw_text);
          }
 
          /* Draw text */
@@ -11042,7 +11044,7 @@ MUI_NOINLINE static void materialui_render_menu_list(
       MENU_ENTRY_INITIALIZE(entry);
 
       /* Titles use the rich label or path. Only contentless core
-       * icons need a copy of the internal ID. */
+       * icons need the internal ID. */
       entry.flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
       if (node->icon_type == MUI_ICON_TYPE_MENU_CONTENTLESS_CORE)
          entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
@@ -11069,17 +11071,17 @@ MUI_NOINLINE static void materialui_render_menu_list(
             x_offset, &dropdown_setting);
    }
 
-   /* Both panes can reuse the label once all rows have been drawn. */
+   /* Both panes can reuse the ticker buffer once all rows have been drawn. */
    if (mui->browser_pane_width && selection < list->size
          && !(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
       materialui_render_browser_pane(mui, userdata, video_dims,
-            header_height, x_offset, &list->list[selection], entry.label);
+            header_height, x_offset, &list->list[selection], mui->row_text);
    else if (materialui_render_selected_entry_aux && selection < list->size)
       materialui_render_selected_entry_aux(
             mui, userdata,
             video_dims,
             header_height, x_offset,
-            list, selection, entry.label);
+            list, selection, mui->row_text);
 
    /* Draw scrollbar */
    if (mui->flags & MUI_FLAG_SCROLLBAR_ACTIVE)
@@ -17696,11 +17698,16 @@ static int materialui_pointer_up(void *userdata,
          return generic_menu_entry_action(mui, entry, selection, MENU_ACTION_CANCEL);
       if (press && hit >= 0 && (size_t)hit + 1 == origin && (size_t)hit < entries_end)
       {
+         int ret;
+         char action_label[MENU_LABEL_MAX_LENGTH];
          MENU_ENTRY_INITIALIZE((*entry));
          entry->flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
          menu_entry_get(entry, 0, hit, rows, false);
+         menu_entry_keep_label(entry, action_label);
          menu_st->selection_ptr = hit;
-         return generic_menu_entry_action(mui, entry, hit, MENU_ACTION_OK);
+         ret = generic_menu_entry_action(mui, entry, hit, MENU_ACTION_OK);
+         entry->label = "";
+         return ret;
       }
       return 0;
    }

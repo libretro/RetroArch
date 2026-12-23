@@ -2161,9 +2161,27 @@ static void lane_disc_insert(const char *dir)
          "the disc list must label only the discs the core names");
    {
       struct menu_state *menu = menu_state_get_ptr();
+      menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
+      struct menu_row_view row;
+      char storage[MENU_LABEL_MAX_LENGTH];
       size_t previous = menu->selection_ptr;
       size_t found = 0;
       char title[64] = {0};
+      if (rows && rows->size > 2)
+      {
+         char *saved = rows->list[2].label;
+         char id[] = "disc-test";
+         rows->list[2].label = id;
+         MENU_ENTRY_INITIALIZE(row);
+         row.flags = MENU_ENTRY_FLAG_LABEL_ENABLED;
+         menu_entry_get(&row, 0, 2, rows, false);
+         CHECK(row.label == id, "row borrows the internal label");
+         menu_entry_keep_label(&row, storage);
+         rows->list[2].label = saved;
+         id[0] = 0;
+         CHECK(row.label == storage && string_is_equal(row.label, "disc-test"),
+               "action label survives replacement of the source row");
+      }
       CHECK(menu_entries_list_search("vr-disc", &found) && found == 2,
             "search finds the displayed disc name");
       menu->selection_ptr = 2;
@@ -2772,8 +2790,8 @@ static void lane_settings_search(void)
             menu_displaylist_info_free(&info);
             menu_rows_deinitialize(&results);
          }
-         menu_entries_get_title(entry.label, sizeof(entry.label));
-         CHECK(strstr(entry.label, "Settings > video_smooth"),
+         menu_entries_get_title(entry.rich_label, sizeof(entry.rich_label));
+         CHECK(strstr(entry.rich_label, "Settings > video_smooth"),
                "results title shows the active global query");
          entry.flags = MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
          menu_entry_get(&entry, 0, i, &list, true);

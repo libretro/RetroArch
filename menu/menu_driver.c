@@ -755,7 +755,7 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
 
    if (    (entry_flags & MENU_ENTRY_FLAG_LABEL_ENABLED)
          && entry_label && *entry_label)
-      strlcpy(entry->label, entry_label, sizeof(entry->label));
+      entry->label = entry_label;
 
    if (cbs)
    {
@@ -972,6 +972,16 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
       return entry->path;
    }
    return display_path;
+}
+
+void menu_entry_keep_label(struct menu_row_view *entry,
+      char storage[MENU_LABEL_MAX_LENGTH])
+{
+   if (entry->label && *entry->label)
+   {
+      strlcpy(storage, entry->label, MENU_LABEL_MAX_LENGTH);
+      entry->label = storage;
+   }
 }
 
 void menu_entry_get(struct menu_row_view *entry, size_t stack_idx,
@@ -14185,6 +14195,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
       retro_time_t current_time)
 {
    struct menu_row_view entry;
+   char action_label[MENU_LABEL_MAX_LENGTH];
    static retro_time_t start_time                  = 0;
    static uint32_t start_pos                       = 0;   /* VIDEO_POS_PACK */
    static uint32_t last_pos                        = 0;
@@ -14221,6 +14232,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                 | MENU_ENTRY_FLAG_LABEL_ENABLED;
    menu_entry_get(&entry, 0, selection, NULL, false);
+   menu_entry_keep_label(&entry, action_label);
 
    /* Check whether a message box is currently
     * being shown
@@ -17084,6 +17096,7 @@ static int generic_menu_iterate(
             entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                          | MENU_ENTRY_FLAG_LABEL_ENABLED;
             menu_entry_get(entry, 0, selection, NULL, false);
+            menu_entry_keep_label(entry, menu_st->iterate_label);
             if ((ret = menu_entry_action(entry,
                   selection, (enum menu_action)action)))
                return -1;

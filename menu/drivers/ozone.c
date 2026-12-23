@@ -5771,19 +5771,38 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
       const menu_rows_t *src, size_t first, size_t last)
 {
    size_t i, j     = 0;
-   size_t count    = (last + 1) - first;
+   size_t count, bytes;
+   char *labels;
+
 
    ozone_release_old_covers(ozone);
    free(ozone->entries_old);
    ozone->entries_old      = NULL;
    ozone->entries_old_size = 0;
 
-   if (!src || !count)
+   if (!src || first > last || last >= src->size)
       return;
 
-   if (!(ozone->entries_old = (ozone_old_entry_t*)
-         calloc(count, sizeof(*ozone->entries_old))))
+   /* Icon lookup still needs the old identifiers after a list change.
+    * Pack them behind the visible rows in the same allocation. */
+   count = last - first + 1;
+   if (count > (size_t)-1 / sizeof(*ozone->entries_old))
       return;
+   bytes = count * sizeof(*ozone->entries_old);
+   for (i = first; i <= last; i++)
+   {
+      const char *label = src->list[i].label;
+      if (label && *label)
+      {
+         size_t len = strlen(label) + 1;
+         if (len > (size_t)-1 - bytes)
+            return;
+         bytes += len;
+      }
+   }
+   if (!(ozone->entries_old = (ozone_old_entry_t*)calloc(1, bytes)))
+      return;
+   labels = (char*)(ozone->entries_old + count);
 
    for (i = first; i <= last; ++i, ++j)
    {
@@ -5804,6 +5823,13 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
       }
 
       MENU_ENTRY_INITIALIZE(e->entry);
+      if (src->list[i].label && *src->list[i].label)
+      {
+         size_t len = strlen(src->list[i].label) + 1;
+         memcpy(labels, src->list[i].label, len);
+         e->entry.label = labels;
+         labels += len;
+      }
       e->entry.flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                       | MENU_ENTRY_FLAG_BASELINE_ENABLED
                       | MENU_ENTRY_FLAG_VALUE_ENABLED

@@ -97,12 +97,17 @@ static int action_select_default(struct menu_row_view *entry, size_t idx)
        * Fill their scratch space before dispatch can rebuild the list. */
       if (entry != &menu_st->iterate_entry)
       {
+         char action_label[MENU_LABEL_MAX_LENGTH];
          MENU_ENTRY_INITIALIZE((*entry));
          entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                        | MENU_ENTRY_FLAG_LABEL_ENABLED;
          menu_entry_get(entry, 0, idx, NULL, false);
+         menu_entry_keep_label(entry, action_label);
+         ret = menu_entry_action(entry, idx, action);
+         entry->label = "";
       }
-      ret = menu_entry_action(entry, idx, action);
+      else
+         ret = menu_entry_action(entry, idx, action);
    }
 
    task_queue_check();

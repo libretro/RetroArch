@@ -568,6 +568,7 @@ typedef struct
    size_t cnt_prefix;
    size_t cnt_tail;
    struct menu_row_view entry;        /* large: kept off the stack */
+   char action_label[MENU_LABEL_MAX_LENGTH];
    pix16_wiz_t wiz;           /* the Add System wizard */
    pix16_hit_t hits[PIX16_MAX_HITS];
    size_t hit_count;
@@ -2981,6 +2982,7 @@ static void pix16_get_entry(pix16_t *pix, size_t i)
                     |  MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                     |  MENU_ENTRY_FLAG_VALUE_ENABLED;
    menu_entry_get(&pix->entry, 0, (unsigned)i, NULL, true);
+   menu_entry_keep_label(&pix->entry, pix->action_label);
 }
 
 /* The resolver falls back to the represented path for empty titles.

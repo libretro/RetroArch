@@ -737,6 +737,7 @@ struct menu_state
     * that frame at 4312 where this tree allows four thousand. One is
     * looked at a time, on the thread that iterates. */
    struct menu_row_view iterate_entry;
+   char iterate_label[MENU_LABEL_MAX_LENGTH];
 
    /* A list of the controllers is shown and two connected ones show one
     * name: Ozone's footer says a press finds one */

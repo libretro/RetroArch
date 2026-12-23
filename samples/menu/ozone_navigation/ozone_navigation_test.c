@@ -493,6 +493,8 @@ static void check_playlist_header_icon(ozone_handle_t *ozone)
    CHECK(cbs != NULL, "cannot allocate playlist snapshot fixture");
    if (cbs)
    {
+      char icon_id[] = "player_joypad_index";
+      categories[0].label = icon_id;
       categories[0].type = FILE_TYPE_PLAYLIST_COLLECTION;
       categories[0].path = "/playlists/Vendor - NES.lpl";
       categories[1].type = MENU_SETTING_ACTION;
@@ -500,11 +502,15 @@ static void check_playlist_header_icon(ozone_handle_t *ozone)
       categories[1].actiondata = cbs;
       cbs->enum_idx = MENU_ENUM_LABEL_PLAYLIST_MANAGER_SETTINGS;
       ozone_snapshot_visible(ozone, &ozone->horizontal_list, 0, 1);
+      icon_id[0] = 0;
+      categories[0].label = NULL;
       categories[0].path = categories[1].path = NULL;
       CHECK(ozone->entries_old_size == 2,
             "playlist transition snapshot has the wrong size");
       if (ozone->entries_old_size == 2)
       {
+         CHECK(string_is_equal(ozone->entries_old[0].entry.label, "player_joypad_index"),
+               "transition loses the identifier used for its icon");
          CHECK(string_is_equal(ozone->entries_old[0].entry.path, "Vendor - NES.lpl"),
                "playlist transition loses the filename used for its icon");
          CHECK(string_is_equal(ozone->entries_old[1].entry.path, "Vendor - Super NES.lpl"),
