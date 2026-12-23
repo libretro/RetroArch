@@ -72,7 +72,7 @@ struct canvas_context
 {
    float x, y;
    unsigned focus;
-   bool open, target, preview;
+   bool open, target, preview, confirm_discard;
 };
 
 struct canvas_panel
@@ -750,21 +750,28 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
 {
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    bool portrait = h > w;
-   panel->count = ctx->target ? (ctx->preview ? 6 : 5) : 3;
-   panel->row = MIN(h / 6, MAX(20, MIN(w, h) / 7));
+   panel->count = ctx->confirm_discard ? 2 :
+         (ctx->target ? (ctx->preview ? 7 : 6) : 4);
+   panel->row = MIN(h / (int)panel->count, MAX(20, MIN(w, h) / 7));
    panel->w = portrait ? w : MIN(w, MAX(w / 3, 2 * h / 3));
    panel->x = w - panel->w;
    panel->y = (h - panel->row * (int)panel->count) / (portrait ? 1 : 2);
 }
 
-static enum msg_hash_enums overlay_canvas_choice(bool target, unsigned focus)
+static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ctx, unsigned focus)
 {
    static const enum msg_hash_enums choices[] = {
       MSG_OVERLAY_EDIT_COPY, MSG_OVERLAY_EDIT_REMOVE,
       MSG_OVERLAY_EDIT_ADD, MSG_OVERLAY_EDIT_PASTE, MSG_OVERLAY_EDIT_UNDO,
-      MSG_OVERLAY_EDIT_TEST
+      MSG_OVERLAY_EDIT_TEST, MSG_OVERLAY_EDIT_DISCARD
    };
-   return choices[focus + (target ? 0 : 2)];
+   if (ctx->confirm_discard)
+      return focus ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL : MSG_OVERLAY_EDIT_DISCARD;
+   if (!ctx->target)
+      focus += 2;
+   if (focus == 5 && (!ctx->target || !ctx->preview))
+      return MSG_OVERLAY_EDIT_DISCARD;
+   return choices[focus];
 }
 
 static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action action,
@@ -810,10 +817,18 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
       overlay_canvas.bank->refresh = true;
    if (dismiss || accept)
    {
-      ctx->open = false;
+      enum msg_hash_enums choice = overlay_canvas_choice(ctx, ctx->focus);
       overlay_canvas.choosing = false;
-      if (!dismiss)
-         return overlay_canvas_choice(ctx->target, ctx->focus);
+      if (!dismiss && choice == MSG_OVERLAY_EDIT_DISCARD && !ctx->confirm_discard)
+      {
+         /* Keep Cancel under the original bottom row in portrait. */
+         ctx->confirm_discard = true;
+         ctx->focus = 1;
+         return MSG_UNKNOWN;
+      }
+      ctx->open = false;
+      if (!dismiss && choice != MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL)
+         return choice;
    }
    return MSG_UNKNOWN;
 }
@@ -872,9 +887,9 @@ static void overlay_canvas_input(struct menu_state *menu_st,
             overlay_canvas_inserted(menu_st, added, false);
          return;
       }
-      if (choice == MSG_OVERLAY_EDIT_UNDO)
+      if (choice == MSG_OVERLAY_EDIT_UNDO || choice == MSG_OVERLAY_EDIT_DISCARD)
       {
-         if (overlay_editor_undo())
+         if (choice == MSG_OVERLAY_EDIT_UNDO ? overlay_editor_undo() : overlay_editor_discard())
          {
             n = overlay_editor_count();
             overlay_canvas_inserted(menu_st, n ? MIN(i, n - 1) : 0, true);
@@ -923,6 +938,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       else
          x = y = 0.5f;
       overlay_canvas.last_pos = hw->pos;
+      ctx->confirm_discard = false;
       ctx->open = true;
       ctx->target = !overlay_canvas.bank->empty_box;
       ctx->preview = overlay_canvas.test_press;
@@ -1322,7 +1338,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
       {
          int top = panel.y + i * panel.row;
          bool focus = i == frame->context.focus;
-         enum msg_hash_enums choice = overlay_canvas_choice(frame->context.target, i);
+         enum msg_hash_enums choice = overlay_canvas_choice(&frame->context, i);
          rect(ctx, dims, panel.x, top, panel.w, panel.row,
                focus ? 0xff48dacc : 0xff343c47);
          if (choice == MSG_OVERLAY_EDIT_TEST && frame->pressed)

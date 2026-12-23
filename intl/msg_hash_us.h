@@ -42361,7 +42361,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_DISCARD,
-   "Discard Edits"
+   "Discard All Edits"
    )
 
 MSG_HASH(

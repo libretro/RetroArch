@@ -158,6 +158,13 @@ bool overlay_editor_add_at(float x, float y, unsigned *index)
    return overlay_editor_place(*index, x, y);
 }
 
+static unsigned discards;
+bool overlay_editor_discard(void)
+{
+   discards++;
+   control_count = 2;
+   return true;
+}
 bool overlay_editor_undo(void) { return false; }
 
 bool overlay_editor_resize(unsigned i, float w, float h)
@@ -320,7 +327,7 @@ static void choose_first_action(unsigned dims, bool target)
    struct canvas_panel panel;
    int x, y;
    overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
-   assert(panel.count == (target ? 6u : 3u));
+   assert(panel.count == (target ? 7u : 4u));
    x = panel.x + panel.w / 2;
    y = panel.y + panel.row / 2;
    point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
@@ -334,6 +341,7 @@ static void check_context_menu(unsigned dims)
    struct canvas_view view;
    unsigned selected = 0;
    unsigned before = copies;
+   unsigned initial_discards = discards;
    unsigned gestures = begins;
    int x, y;
    overlay_canvas_view(dims, overlay_editor_aspect(), &view);
@@ -396,6 +404,7 @@ static void check_context_menu(unsigned dims)
    point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
    assert(overlay_canvas.context.preview);
    point(&menu, dims, x, y, false, MENU_ACTION_UP);
+   point(&menu, dims, x, y, false, MENU_ACTION_UP);
    point(&menu, dims, x, y, false, MENU_ACTION_OK);
    assert(!overlay_canvas.context.open && overlay_canvas.test_press);
    point(&menu, dims, x, y, false, MENU_ACTION_START);
@@ -405,6 +414,23 @@ static void check_context_menu(unsigned dims)
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
    assert(overlay_canvas.context.target && !overlay_canvas.context.preview);
    point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
+
+   /* A second tap in the same spot must never confirm discard. */
+   {
+      struct canvas_panel panel;
+      int tap;
+      point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+      overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
+      x = panel.x + panel.w / 2;
+      y = panel.y + panel.count * panel.row - panel.row / 2;
+      for (tap = 0; tap < 2; tap++)
+      {
+         point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+         assert(overlay_canvas.context.open == (tap == 0));
+      }
+      assert(discards == initial_discards && suspended);
+   }
 
    /* Touch release may reset both coordinates to zero. */
    point(&menu, dims, view.x + view.w / 20, view.y + view.h / 4, true, MENU_ACTION_NOOP);
@@ -436,6 +462,20 @@ static void check_context_menu(unsigned dims)
    point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
    assert(!overlay_canvas.context.open && copies == before + 2);
+   /* Discard requires explicit confirmation, with Cancel selected first. */
+   for (x = 0; x < 2; x++)
+   {
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_UP);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(overlay_canvas.context.open && overlay_canvas.context.confirm_discard);
+      assert(overlay_canvas.context.focus == 1 && discards == initial_discards);
+      if (x)
+         point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(!overlay_canvas.context.open && suspended);
+   }
+   assert(discards == initial_discards + 1 && selected == 1 && overlay_canvas.bank->count == 2);
    point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
    assert(!suspended && !overlay_canvas.selection && begins == ends);
    overlay_canvas_free();
