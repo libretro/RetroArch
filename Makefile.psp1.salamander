@@ -50,16 +50,25 @@ OBJS = frontend/frontend_salamander.o \
 		 libretro-common/time/rtime.o \
 		 verbosity.o
 
+# Objects of its own: RetroArch builds the same sources with other
+# defines, beside these
+OBJS := $(OBJS:.o=.salamander.o)
+
+# The kernel module's stubs are the same in both
 ifeq ($(HAVE_KERNEL_PRX), 1)
 OBJS   += os/psp1/kernel_functions.o
 CFLAGS += -DHAVE_KERNEL_PRX
 endif
 
 CFLAGS += -MMD -MP
+
 EXTRA_CLEAN = $(OBJS:.o=.d)
 
 PSPSDK=$(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
+
+%.salamander.o: %.c
+	$(CC) $(CFLAGS) -c $< -o $@
 
 # An object is out of date when a header it reads is: enums and structs
 # laid out differently from one object to the next, otherwise

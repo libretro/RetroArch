@@ -99,6 +99,10 @@ else
    CXXFLAGS += -03 -g
 endif
 
+# Objects of its own: RetroArch builds the same sources with other
+# defines, beside these
+OBJ := $(OBJ:.o=.salamander.o)
+
 all: create-salamander
 
 $(ELF_TARGET_NONSTRIPPED): $(OBJ)
@@ -115,6 +119,12 @@ pkg: create-salamander
 	$(PKG) --contentid $(CONTENTID) pkg/psl1ght/pkg/ $(PACKAGE_BASENAME).pkg
 #	cp $(PACKAGE_BASENAME).pkg $(PACKAGE_BASENAME).gnpdrm.pkg
 #	$(PACKAGE_FINALIZE) $(PACKAGE_BASENAME).gnpdrm.pkg
+
+%.salamander.o: %.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+%.salamander.o: %.S
+	$(CC) -x assembler-with-cpp $(ASFLAGS) -c $< -o $@
 
 # An object is out of date when a header it reads is: enums and structs
 # laid out differently from one object to the next, otherwise

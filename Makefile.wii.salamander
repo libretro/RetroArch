@@ -118,6 +118,10 @@ LIBS += -ldb
 CFLAGS += -DUSBGECKO
 endif
 
+# Objects of its own: RetroArch builds the same sources with other
+# defines, beside these
+OBJ := $(OBJ:.o=.salamander.o)
+
 all: $(DOL_TARGET)
 
 %.dol: %.elf
@@ -126,10 +130,10 @@ all: $(DOL_TARGET)
 $(ELF_TARGET): $(OBJ)
 	$(CXX) -o $@ $(LDFLAGS) $(LIBDIRS) $(OBJ) $(LIBS)
 
-%.o: %.c
+%.salamander.o: %.c
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-%.o: %.S
+%.salamander.o: %.S
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 %.binobj: %.bin

@@ -54,6 +54,10 @@ OBJS = frontend/frontend_salamander.o \
 		 libretro-common/time/rtime.o \
 		 verbosity.o
 
+# Objects of its own: RetroArch builds the same sources with other
+# defines, beside these
+OBJS := $(OBJS:.o=.salamander.o)
+
 all: $(TARGET).vpk
 
 %.vpk: eboot.bin
@@ -68,6 +72,9 @@ eboot.bin: $(TARGET).velf
 
 $(TARGET).elf: $(OBJS)
 	$(CC) $(CFLAGS) $^ $(LIBS) -o $@
+
+%.salamander.o: %.c
+	$(CC) $(CFLAGS) -c $< -o $@
 
 %.o: %.png
 	$(PREFIX)-ld -r -b binary -o $@ $^

@@ -102,7 +102,17 @@ check Makefile.psl1ght    griffin/griffin.o
 check Makefile.griffin    griffin/griffin.o platform=unix
 # The launchers beside them
 for p in ctr dos orbis ps2 psl1ght psp1 vita wii; do
-   check Makefile.$p.salamander verbosity.o
+   check Makefile.$p.salamander verbosity.salamander.o
+   # RetroArch's objects are not theirs: same sources, other defines
+   objs=$(run -n clean 2>/dev/null | tr ' ' '\n' | grep '\.o$' | sort -u)
+   own=$(echo "$objs" | grep '\.salamander\.o$' || true)
+   shared='/(3dsx_custom_crt0|kernel_functions)\.o$'
+   if [ "$own" != "$(echo "$objs" | grep -vE "$shared")" ]; then
+      echo "FAIL $mk: objects RetroArch's build has too"; bad=1
+   fi
+   if ! run -n $own > "$TMP/log" 2>&1; then
+      tail -2 "$TMP/log"; echo "FAIL $mk: an object with no rule"; bad=1
+   fi
 done
 
 [ $bad = 0 ] && echo "makefile_header_deps_check: ok"

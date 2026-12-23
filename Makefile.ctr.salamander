@@ -129,6 +129,10 @@ endif
 
 .PHONY: $(BUILD) clean all
 
+# Objects of its own: RetroArch builds the same sources with other
+# defines, beside these
+OBJ := $(OBJ:.o=.salamander.o)
+
 all: $(TARGET)
 
 $(TARGET): $(TARGET_3DSX) $(TARGET_3DS) $(TARGET_CIA)
@@ -169,13 +173,14 @@ else
 	MAKEROM = $(CTRMAKEROM)
 endif
 
-%.o: %.c
+%.salamander.o: %.c
 	$(CC) -MMD -MP -c -o $@ $< $(CFLAGS) $(INCDIRS)
 
+# crt0, which the specs name
 %.o: %.s
 	$(CC) -c -o $@ $< $(ASFLAGS)
 
-%.o: %.S
+%.salamander.o: %.S
 	$(CC) -MMD -MP -c -o $@ $< $(ASFLAGS)
 
 %.a:

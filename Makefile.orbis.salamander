@@ -96,20 +96,24 @@ OBJ = frontend/frontend_salamander.o \
 
 TARGETS := $(TARGET).elf
 
+# Objects of its own: RetroArch builds the same sources with other
+# defines, beside these
+OBJ := $(OBJ:.o=.salamander.o)
+
 all: $(TARGETS)
 
 OBJOUT   = -o
 
-%.o: %.c
+%.salamander.o: %.c
 	$(CC) $(CFLAGS) -MMD -MP -c $(OBJOUT)$@ $<
 
-%.o: %.cpp
+%.salamander.o: %.cpp
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $(OBJOUT)$@ $<
 
-%.o: %.S
+%.salamander.o: %.S
 	$(CC) $(CFLAGS) -MMD -MP -c $(OBJOUT)$@ $<
 
-%.o: %.s
+%.salamander.o: %.s
 	$(CC) -c $(OBJOUT)$@ $<
 
 $(TARGET).elf: $(OBJ)

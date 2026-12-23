@@ -72,6 +72,10 @@ EE_INCS = $(INCDIR)
 EE_BIN = $(TARGET)
 EE_GPVAL = $(GPVAL)
 
+# Objects of its own: RetroArch builds the same sources with other
+# defines, beside these
+EE_OBJS := $(EE_OBJS:.o=.salamander.o)
+
 all: $(EE_BIN)
 
 clean:
@@ -88,6 +92,9 @@ release: all
 #Include preferences
 include $(PS2SDK)/samples/Makefile.pref
 include $(PS2SDK)/samples/Makefile.eeglobal_cpp
+
+%.salamander.o: %.c
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
 
 # An object is out of date when a header it reads is: enums and structs
 # laid out differently from one object to the next, otherwise
