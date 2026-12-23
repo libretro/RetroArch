@@ -234,7 +234,7 @@ static int ozone_grid_hit(const ozone_home_t *h, int x, int y)
    const ozone_grid_t *b = &h->browser;
    if (b->popup)
    {
-      int dy = y - b->menu_y - b->line;
+      int dy = y - b->menu_y - b->line / 4;
       if (x >= b->menu_x && x < b->menu_x + b->menu_w && dy >= 0 && dy < b->line * 6)
       {
          unsigned i = ozone_grid_first(b) + dy / b->line;
