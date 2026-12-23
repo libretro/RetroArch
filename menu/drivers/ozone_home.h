@@ -877,6 +877,58 @@ static int ozone_home_dispatch(ozone_handle_t *ozone, enum ozone_home_id id,
    }
 }
 
+/* Keep the real Settings list on the stack. Its rows are replaced
+ * when opening a category, so retain only the translated captions. */
+static int ozone_settings_open(ozone_handle_t *ozone, unsigned category)
+{
+   ozone_settings_panes_t *p = &ozone->home.panes;
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
+   struct menu_row_view entry;
+   unsigned i;
+   int ret;
+   p->count = 0;
+   if (ozone->depth != 2 || !rows || !rows->size
+         || rows->size > ARRAY_SIZE(p->labels))
+      return 0;
+   for (i = 0; i < rows->size; i++)
+   {
+      char title[MENU_LABEL_MAX_LENGTH], fallback[NAME_MAX_LENGTH];
+      const char *name = ozone_cover_title(&entry, rows, i, title, fallback);
+      if (string_is_empty(name))
+         return 0;
+      utf8cpy(p->labels[i], sizeof(p->labels[i]), name, sizeof(p->labels[i]));
+   }
+   p->count = (unsigned)rows->size;
+   p->category = MIN(category, p->count - 1);
+   p->focus = true;
+   menu->selection_ptr = p->category;
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.path_buffer = menu->iterate_path;
+   entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
+   menu_entry_get(&entry, 0, p->category, NULL, false);
+   menu_entry_keep_label(&entry, menu->iterate_label);
+   ret = generic_menu_entry_action(ozone, &entry, p->category, MENU_ACTION_OK);
+   if (ret || ozone->depth != 3)
+      p->count = 0;
+   return ret;
+}
+
+static int ozone_settings_select(ozone_handle_t *ozone,
+      struct menu_row_view *entry, size_t i, unsigned category)
+{
+   int ret;
+   if (category == ozone->home.panes.category)
+   {
+      ozone->home.panes.focus = true;
+      return 0;
+   }
+   /* Refresh the parent even if the category has no selectable rows. */
+   menu_entries_pop_stack(&menu_state_get_ptr()->selection_ptr, 0, true);
+   ret = generic_menu_entry_action(ozone, entry, i, MENU_ACTION_NOOP);
+   return ret ? ret : ozone_settings_open(ozone, category);
+}
+
 static int ozone_home_activate(ozone_handle_t *ozone, bool options)
 {
    ozone_home_t *h = &ozone->home;
@@ -952,10 +1004,21 @@ static int ozone_home_activate(ozone_handle_t *ozone, bool options)
       case OZ_HOME_SETTINGS:
          /* Push Settings above Home so the normal menu stack handles
           * nested pages and returns to the gear without switching tabs. */
-         filebrowser_clear_type();
-         return generic_action_ok_displaylist_push(NULL, NULL,
-               MENU_ENUM_LABEL_SETTINGS_STR, MENU_SETTING_ACTION,
-               menu_state_get_ptr()->selection_ptr, 0, ACTION_OK_DL_PUSH_DEFAULT);
+         {
+            struct menu_row_view current;
+            int ret;
+            filebrowser_clear_type();
+            ret = generic_action_ok_displaylist_push(NULL, NULL,
+                  MENU_ENUM_LABEL_SETTINGS_STR, MENU_SETTING_ACTION,
+                  menu_state_get_ptr()->selection_ptr, 0, ACTION_OK_DL_PUSH_DEFAULT);
+            h->panes.first = 0;
+            /* Resolve the deferred Settings push before reading its rows. */
+            MENU_ENTRY_INITIALIZE(current);
+            if (!ret)
+               ret = generic_menu_entry_action(ozone, &current,
+                     menu_state_get_ptr()->selection_ptr, MENU_ACTION_NOOP);
+            return ret ? ret : ozone_settings_open(ozone, 0);
+         }
       case OZ_HOME_FAVORITES:
       case OZ_HOME_HISTORY:
       case OZ_HOME_NETPLAY:
@@ -1385,6 +1448,51 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
       }
       gfx_display_blend_end(disp->dispctx, userdata);
    }
+}
+
+static void ozone_draw_settings_categories(ozone_handle_t *ozone,
+      gfx_display_t *disp, void *userdata, unsigned dims, math_matrix_4x4 *matrix)
+{
+   ozone_settings_panes_t *p = &ozone->home.panes;
+   int gap = ozone->dimensions.entry_icon_padding;
+   int height = VIDEO_SCALE_H(dims) - ozone->dimensions.header_height
+         - ozone->dimensions.footer_height;
+   int line = MAX(1, ozone->dimensions.spacer_1px);
+   int margin = p->width / 6;
+   unsigned i;
+   if (height <= 0 || p->width <= margin + 6 * gap)
+      return;
+   p->top = ozone->dimensions.header_height + ozone->dimensions.entry_padding_vertical;
+   p->row = MAX(1, ozone->dimensions.entry_height + 2 * gap);
+   p->visible = MIN(p->count, (unsigned)MAX(1,
+         (height - 2 * (int)ozone->dimensions.entry_padding_vertical) / p->row));
+   if (p->category < p->first)
+      p->first = p->category;
+   if (p->category >= p->first + p->visible)
+      p->first = p->category + 1 - p->visible;
+   p->first = MIN(p->first, p->count - p->visible);
+   gfx_display_draw_quad(disp, userdata, dims, p->width - line,
+         ozone->dimensions.header_height, VIDEO_SCALE_PACK(line, height),
+         dims, ozone->theme->entries_border, NULL);
+   for (i = 0; i < p->visible; i++)
+   {
+      int y = p->top + i * p->row;
+      bool current = p->first + i == p->category;
+      if (current)
+      {
+         if (p->focus)
+            ozone_draw_cursor(ozone, disp, userdata, dims, margin,
+                  p->width - margin - 3 * gap, p->row - gap, y, 1.0f, matrix);
+         gfx_display_draw_quad(disp, userdata, dims, margin + gap, y + gap / 2,
+               VIDEO_SCALE_PACK(3 * line, p->row - 2 * gap), dims,
+               ozone->theme_dynamic.cursor_border, NULL);
+      }
+      ozone_home_text_aligned(ozone, dims, p->labels[p->first + i],
+            margin + 2 * gap, y + (p->row - gap) / 2, p->width - margin - 6 * gap,
+            current ? ozone->theme->text_selected_rgba : ozone->theme->text_rgba,
+            true, true);
+   }
+   font_flush(dims, &ozone->fonts.entries_label);
 }
 
 static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,

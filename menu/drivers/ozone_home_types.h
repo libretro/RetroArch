@@ -52,6 +52,14 @@ typedef struct ozone_grid
    bool lists, dirty, reading;
 } ozone_grid_t;
 
+typedef struct ozone_settings_panes
+{
+   char labels[32][128];
+   unsigned count, category, first, visible;
+   int width, top, row;
+   bool focus;
+} ozone_settings_panes_t;
+
 typedef struct ozone_home
 {
    ozone_home_item_t tiles[OZONE_HOME_PAGE];
@@ -67,6 +75,7 @@ typedef struct ozone_home
    bool pending_options;
    unsigned page_start, total, page_size, saved_tile;
    bool grid;
+   ozone_settings_panes_t panes;
    ozone_grid_t browser;
    ozone_grid_t parent;
    struct ozone_home_catalog *parent_catalog;
