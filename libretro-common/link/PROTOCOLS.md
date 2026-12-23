@@ -14,6 +14,7 @@ gives its own. Repositories named RetroXR/... are on github.com, branch
 
 | Id | System and port | Clock rate (Hz) | Defined in |
 | --- | --- | --- | --- |
+| `doom-net` | Doom engine games (Doom, Doom II, Heretic, Hexen): a lockstep game between consoles running the same game | 249512155200, which every frame rate the core offers divides | libretro/libretro-prboom `src/d_link.c`, below |
 | `ethernet` | Ethernet II frames: PlayStation 2 Network Adapter, GameCube Broadband Adapter | PS2: 36864000; Dolphin: 486000000 (GameCube), 729000000 (Wii) | RetroXR/ps2 `pcsx2/DEV9/link_eth.cpp`; RetroXR/dolphin `Source/Core/DolphinLibretro/EthernetLink.cpp` |
 | `gb-sio` | Game Boy and Game Boy Color serial port | 8388608 | Gambatte `libgambatte/libretro/link_serial.cpp`, below |
 | `gba-joy` | Game Boy Advance link port in JOY Bus mode, the GameCube's GBA cable | mGBA: 16777216; Dolphin: 486000000 (GameCube), 729000000 (Wii) | RetroXR/mgba `src/platform/libretro/sio_netlink.c`; RetroXR/dolphin `Source/Core/DolphinLibretro/GBALink.cpp`, below |
@@ -31,6 +32,52 @@ gives its own. Repositories named RetroXR/... are on github.com, branch
 | `vb-comm` | Virtual Boy link port | 20000000 | RetroXR/beetle-vb-libretro `mednafen/vb/comm.c` |
 | `vmu-sio` | Dreamcast VMU serial port | 50000 | RetroXR/vemulator-libretro `main.cpp` |
 | `ws-sio` | WonderSwan serial port | 3072000 | RetroXR/beetle-wswan-libretro `mednafen/wswan/comm.c` |
+
+## doom-net
+
+Defined by PrBoom (libretro/libretro-prboom, `src/d_link.c`). The port is a
+shared medium (`RETRO_LINK_PORT_SHARED_MEDIUM`): a bus joins up to four
+consoles that run the core. A frame of the console that owns the port is its
+clock rate divided by its frame rate, a whole number of ticks.
+
+Every message goes to every peer (`RETRO_LINK_BROADCAST`) and starts with the
+same 8 bytes. Numbers of more than one byte are little-endian. A message of
+another length than its kind's is ignored, and so is one of another version,
+whose sender is shown as a console that cannot be played with.
+
+| Byte | |
+| --- | --- |
+| 0-1 | `D`, `L` |
+| 2 | The version, 1 |
+| 3 | The kind, below |
+| 4-5 | The number of the game the message belongs to, which its START gave. A HELLO's is not read |
+| 6 | ACK: the answer. 0 in every other kind |
+| 7 | ACK: in Hexen, the class the sender plays, 1 to 3. 0 otherwise |
+
+| Kind | | Length | After the header |
+| --- | --- | --- | --- |
+| 1 | HELLO | 16 | The checksum of the sender's WADs (4 bytes); what it is doing: 0 in a game of its own, 1 ready for a link game, 2 in one; 3 bytes of 0 |
+| 2 | START | 20 | The checksum (4); the mode, 0 cooperative or 1 deathmatch; the skill, from 0; the episode; the map; the number of players; in Hexen the sender's class, 0 otherwise; 2 bytes of 0 |
+| 3 | ACK | 8 | Nothing. The answer is 0 to play, 1 for other WADs, 2 for a console that is busy, 3 for a start it cannot play |
+| 4 | GO | 76 | The compatibility level; in Hexen every player's class, two bits each from player 0 in the low bits, 0 otherwise; 2 bytes of 0; the game's 64 option bytes as a PrBoom demo header has them |
+| 5 | ABORT | 8 | Nothing: the start is off |
+| 6 | CMD | 30 | The tic the command is for (4); the last tic the sender played (4), 0xFFFFFFFF before the first, and a hash of its state after it (4); the command: forward, side, turn (2), 2 bytes of 0, chat, buttons, and Raven's artifact and look/fly bytes |
+| 7 | BYE | 8 | Nothing: the sender has left the game |
+| 8 | DESYNC | 8 | Nothing: the sender's state hash differed from a peer's, and it has left |
+
+A console sends a HELLO every 8 frames. Its player number is its index on the
+bus, so a change in the bus's membership ends a game. The console that sends
+a START hosts: every peer answers with an ACK, and when all have answered 0
+the host sends the GO and every console begins the same game at tic 0. Of two
+STARTs that cross, the one from the lower index goes ahead.
+
+In a game each console sends one CMD for each tic, in order, and plays a tic
+only when it has every player's command for it. A console kept from a tic
+for five seconds of frames ends the game.
+
+Everything a frame sends is stamped at the end of that frame, and the port
+promises a frame ahead, so a message takes one frame to arrive and no advance
+waits for a peer of the same frame rate.
 
 ## gb-sio
 
