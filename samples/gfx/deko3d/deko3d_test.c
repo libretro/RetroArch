@@ -648,6 +648,64 @@ static void lane_placement(void)
    printf("[pass] viewport, scissor and hardware frames placed as seen\n");
 }
 
+static op_t mixed[4];
+static void draws_mixed(dk3d_t *dk)
+{
+   gfx_display_ctx_deko3d.blend_begin(dk);
+   draws_quad(dk);
+   mixed[0] = last_draw;
+   dk3d_font_render_msg(dk, the_font, "A", 1, NULL);
+   mixed[1] = last_draw;
+   draws_quad(dk);
+   mixed[2] = last_draw;
+   gfx_display_ctx_deko3d.blend_end(dk);
+   draws_quad(dk);
+   mixed[3] = last_draw;
+}
+
+/* Icons and labels take turns inside one blend_begin; and what a quad
+ * samples is as wide as the texture, not as its padded row */
+static void lane_icons_and_text(void)
+{
+   struct texture_image img;
+   uint32_t px[5 * 2] = { 0 };
+   dk3d_t *dk = driver_new(256, 224, true);
+   CHECK(dk->desc_cpu[DK3D_DESC_BLANK].image.layout.maker.dimensions[0] == 1,
+         "colour fills sample %u texels, one of them white",
+         dk->desc_cpu[DK3D_DESC_BLANK].image.layout.maker.dimensions[0]);
+   memset(&img, 0, sizeof(img));
+   img.pixels = px;
+   img.width  = 5;
+   img.height = 2;
+   quad_tex   = poke->load_texture(dk, &img, false, TEXTURE_FILTER_LINEAR);
+   CHECK(dk->desc_cpu[((dk3d_tex_t*)quad_tex)->desc]
+            .image.layout.maker.dimensions[0] == 5,
+         "a 5 texel wide icon sampled with its row's padding");
+   memset(&next_rp, 0, sizeof(next_rp));
+   next_rp.scale      = 1.0f;
+   next_rp.color[3]   = 1.0f;
+   next_rp.text_align = TEXT_ALIGN_LEFT;
+   vfi.menu_st_flags  = MENU_ST_FLAG_ALIVE;
+   menu_draws         = draws_mixed;
+   frame(dk, NULL, 0, 0, 0);
+   menu_draws         = NULL;
+   vfi.menu_st_flags  = 0;
+   CHECK(mixed[0].blend_on
+         && mixed[0].blend.srcColorBlendFactor == DkBlendFactor_SrcAlpha,
+         "the first icon not blended by its alpha");
+   CHECK(mixed[1].blend_on
+         && mixed[1].blend.srcColorBlendFactor == DkBlendFactor_One,
+         "text not blended premultiplied");
+   CHECK(mixed[2].blend_on
+         && mixed[2].blend.srcColorBlendFactor == DkBlendFactor_SrcAlpha,
+         "an icon after text blended as the text is");
+   CHECK(!mixed[3].blend_on, "blended past blend_end");
+   poke->unload_texture(dk, false, quad_tex);
+   quad_tex = 0;
+   driver_free(dk);
+   printf("[pass] icons between labels keep their blend; textures their width\n");
+}
+
 static void lane_menu_quad(void)
 {
    struct texture_image img;
@@ -953,6 +1011,7 @@ int main(void)
    lane_textures();
    lane_menu_quad();
    lane_placement();
+   lane_icons_and_text();
    lane_text();
    lane_rgui();
    lane_sync();

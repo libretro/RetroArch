@@ -303,6 +303,7 @@ typedef struct dk3d
    bool              menu_full_screen;
    bool              scissor_on;
    bool              draw_bound;
+   bool              menu_blend; /* between blend_begin and blend_end */
    bool              mvp_valid;
    bool              pending_barrier;
    bool              recording;
@@ -759,6 +760,8 @@ static void dk3d_linear_free(dk3d_linear_t *ring, unsigned n)
       }
 }
 
+/* Sampled, the image is as wide as its content; the 2D engine's reach
+ * the row's end, as a source rectangle may start past its first column */
 static void dk3d_linear_image(DkDevice device, DkImage *img,
       DkMemBlock mem, uint32_t offset, uint32_t pitch, unsigned dims,
       DkImageFormat fmt, unsigned bpp, uint32_t flags)
@@ -768,7 +771,8 @@ static void dk3d_linear_image(DkDevice device, DkImage *img,
    dkImageLayoutMakerDefaults(&lm, device);
    lm.flags         = DkImageFlags_PitchLinear | flags;
    lm.format        = fmt;
-   lm.dimensions[0] = pitch / bpp;
+   lm.dimensions[0] = (flags & DkImageFlags_Usage2DEngine)
+      ? pitch / bpp : VIDEO_SCALE_W(dims);
    lm.dimensions[1] = VIDEO_SCALE_H(dims);
    lm.pitchStride   = pitch;
    dkImageLayoutInitialize(&layout, &lm);
@@ -1373,21 +1377,15 @@ static const float *gfx_display_dk3d_get_default_tex_coords(void)
 static void gfx_display_dk3d_blend_begin(void *data)
 {
    dk3d_t *dk = (dk3d_t*)data;
-   if (dk && dk->recording)
-   {
-      dk3d_draw_bind(dk);
-      dk3d_draw_blend(dk, DK3D_BLEND_ALPHA);
-   }
+   if (dk)
+      dk->menu_blend = true;
 }
 
 static void gfx_display_dk3d_blend_end(void *data)
 {
    dk3d_t *dk = (dk3d_t*)data;
-   if (dk && dk->recording)
-   {
-      dk3d_draw_bind(dk);
-      dk3d_draw_blend(dk, DK3D_BLEND_OFF);
-   }
+   if (dk)
+      dk->menu_blend = false;
 }
 
 static void gfx_display_dk3d_scissor_begin(void *data, unsigned video_dims,
@@ -1455,8 +1453,7 @@ static void gfx_display_dk3d_draw(gfx_display_ctx_draw_t *draw,
    if (t)
       t->use_serial = dk->serial + 1;
    dk3d_draw_bind(dk);
-   if (dk->blend == DK3D_BLEND_UNSET)
-      dk3d_draw_blend(dk, DK3D_BLEND_OFF);
+   dk3d_draw_blend(dk, dk->menu_blend ? DK3D_BLEND_ALPHA : DK3D_BLEND_OFF);
    dk3d_draw_mvp(dk, draw->matrix_data
          ? (const float*)draw->matrix_data : dk->mvp_default.data);
    dk3d_draw_rect(dk, draw->pos, draw->dims);
@@ -1822,7 +1819,6 @@ static void dk3d_draw_rgui(dk3d_t *dk)
    unsigned mw      = VIDEO_SCALE_W(l->dims);
    unsigned mh      = VIDEO_SCALE_H(l->dims);
    float x0 = 0.0f, y0 = 0.0f, x1 = 1.0f, y1 = 1.0f;
-   float u1;
    DkGpuAddr gpu;
    uint32_t bytes;
    float *v;
@@ -1844,14 +1840,12 @@ static void dk3d_draw_rgui(dk3d_t *dk)
    }
    if (!(v = dk3d_vtx_alloc(dk, 4, &gpu, &bytes)))
       return;
-   /* The image is the pitch wide, the menu its width */
-   u1 = (float)mw / (float)(l->pitch / l->bpp);
    for (i = 0; i < 4; i++)
    {
       float *p = v + i * DK3D_VTX_FLOATS;
       p[0] = (i & 1) ? x1 : x0;
       p[1] = (i & 2) ? y1 : y0;
-      p[2] = (i & 1) ? u1 : 0.0f;
+      p[2] = (i & 1) ? 1.0f : 0.0f;
       p[3] = (i & 2) ? 0.0f : 1.0f;
       p[4] = 1.0f;
       p[5] = 1.0f;
@@ -2441,6 +2435,7 @@ static bool dk3d_frame(void *data, const void *frame, unsigned dims,
             DkInvalidateFlags_Image);
    }
    dk->draw_bound = false;
+   dk->menu_blend = false;
 
 #ifdef HAVE_MENU
    if (dk->menu_enable && dk->rgui_last >= 0)
