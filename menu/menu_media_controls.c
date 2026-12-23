@@ -652,6 +652,13 @@ bool menu_media_controls_action(
          && !menu_input_dialog_get_display_kb())
    {
       gfx_media_controls_t *c = &media->controls;
+      /* RetroPad X uses the same dual view toggle as the toolbar. */
+      if (action == MENU_ACTION_SEARCH && c->target.spread)
+      {
+         if (c->target.spread(c->target.user, c->target.source_path))
+            c->row_focus = false;
+         return true;
+      }
       /* Consume Home/End even at the boundary, before the file list
        * can move its selection and discard the open document. */
       if (c->target.document_boundary &&
@@ -736,8 +743,7 @@ bool menu_media_controls_action(
    /* Still images keep the viewer's directional file navigation. */
    if (image_navigation)
       return false;
-   /* A picture's toolbar holds Shaders alone: confirm on it is the
-    * only key that is not the viewer's. */
+   /* Leave unhandled picture actions to the viewer. */
    if (media->controls.target.image)
    {
       if (action == MENU_ACTION_CANCEL || action == MENU_ACTION_SELECT)
