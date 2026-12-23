@@ -21,7 +21,7 @@ ROOT=$(pwd)
 DIR=gfx/drivers/deko3d_shaders
 OUT="$DIR/menu_sm86.h"
 FX_OUT="$DIR/menu_effects_sm86.h"
-VK=gfx/drivers/vulkan_shaders
+VK=gfx/drivers/vulkan_shaders/effects
 TMP="${TMPDIR:-/tmp}/gen_nak_shaders.$$"
 CC="${CC:-cc}"
 
@@ -46,7 +46,7 @@ if [ ! -f "$BUILD/build.ninja" ]; then
       -Dmesa-clc=system -Dvulkan-drivers=nouveau -Dgallium-drivers= \
       -Dplatforms= -Dglx=disabled -Degl=disabled -Dgbm=disabled \
       -Dllvm=disabled -Dbuildtype=release -Dzstd=disabled \
-      -Dvalgrind=disabled -Dlibunwind=disabled
+      -Dvalgrind=disabled -Dlibunwind=disabled -Dspirv-tools=disabled
 fi
 LIBS="src/nouveau/compiler/libnak.a src/nouveau/compiler/libnak_rs.a
 src/compiler/spirv/libvtn.a src/compiler/nir/libnir.a

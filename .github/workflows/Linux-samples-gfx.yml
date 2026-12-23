@@ -1503,6 +1503,7 @@ jobs:
         shell: bash
         run: |
           set -eu
+          sh tools/shader_gen_inputs_check.sh
           make -C samples/gfx/deko3d clean
           ASAN_OPTIONS=detect_leaks=1 \
              UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
