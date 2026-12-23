@@ -2995,13 +2995,109 @@ static int audio_transfer_vorbis_pull(struct audio_transfer_vorbis *v,
  * rather than in the decoder because a windowed feeder reads it, and
  * because a seek re-points it. */
 
+/* The next page of @serial from @from on, up to @end, and what its
+ * header says. A capture pattern inside a packet is told apart by the
+ * header and by what follows the page. Returns: its offset, or @end. */
+static size_t audio_transfer_vorbis_next_page(const uint8_t *data,
+      size_t size, size_t from, size_t end, uint32_t serial, uint64_t *granule,
+      unsigned *packets)
+{
+   while (from < end && size - from >= 27)
+   {
+      unsigned k, segs, done = 0;
+      uint32_t sn = 0;
+      uint64_t g  = 0;
+      size_t   next;
+      const uint8_t *h = (const uint8_t*)memchr(data + from, 'O', end - from);
+      if (!h)
+         return end;
+      from = (size_t)(h - data);
+      if (size - from < 27)
+         return end;
+      if (     h[1] != 'g' || h[2] != 'g' || h[3] != 'S'
+            || h[4] || (h[5] & ~0x07))
+      {
+         from++;
+         continue;
+      }
+      segs = h[26];
+      if (size - from < 27 + (size_t)segs)
+         return end;
+      next = from + 27 + segs;
+      for (k = 0; k < segs; k++)
+      {
+         next += h[27 + k];
+         if (h[27 + k] < 255)
+            done++;
+      }
+      for (k = 0; k < 4; k++)
+         sn |= (uint32_t)h[14 + k] << (8 * k);
+      for (k = 0; k < 8; k++)
+         g  |= (uint64_t)h[6 + k] << (8 * k);
+      if (     sn != serial || next > size
+            || (size - next >= 4 && memcmp(data + next, "OggS", 4)))
+      {
+         from++;
+         continue;
+      }
+      /* The end of a packet begun on an earlier page is no use to a
+       * decoder that starts on this one. */
+      if ((h[5] & 0x01) && done)
+         done--;
+      *granule = g;
+      *packets = done;
+      return from;
+   }
+   return end;
+}
+
+/* Where to start decoding so that @frame is reached with the least of
+ * it: the last page that ends at or before it with a packet of its own
+ * to prime the overlap, found from the page headers alone, and in @ends
+ * the frame it ends at. 0 is the head of the stream. */
+static size_t audio_transfer_vorbis_page_before(const uint8_t *data,
+      size_t size, uint64_t frame, uint64_t *ends)
+{
+   size_t   lo    = 0;
+   size_t   hi    = size;
+   size_t   start = 0;
+   uint32_t serial;
+
+   *ends = 0;
+   if (size < 27 || memcmp(data, "OggS", 4))
+      return 0;
+   serial =   (uint32_t)data[14]        | ((uint32_t)data[15] << 8)
+          | ((uint32_t)data[16] << 16)  | ((uint32_t)data[17] << 24);
+
+   while (lo < hi)
+   {
+      uint64_t granule = 0;
+      unsigned packets = 0;
+      size_t   mid = lo + (hi - lo) / 2;
+      size_t   off = audio_transfer_vorbis_next_page(data, size, mid, hi, serial,
+            &granule, &packets);
+      /* On to one that says where it ends: -1 is no packet done. */
+      while (off < hi && (granule == (uint64_t)-1 || !packets))
+         off = audio_transfer_vorbis_next_page(data, size, off + 1, hi, serial,
+               &granule, &packets);
+      if (off < hi && granule <= frame)
+      {
+         start = granule ? off : 0;
+         *ends = granule;
+         lo    = off + 1;
+      }
+      else
+         hi    = mid;
+   }
+   return start;
+}
+
 /* Seek a plain-Ogg stream.  Ogg locates a sample by bisecting on page
  * granule positions - there is no index - and the decoder cannot read,
- * so the bisection is driven from here over the buffer.  Each probe
- * resynchronises at the next page and reports where it landed; the
- * decode forward from the page before the target is what makes the
- * landing exact, since a page boundary is the finest position the
- * container states.
+ * so the bisection is driven from here over the buffer, by the page
+ * headers and with nothing decoded.  The decode forward from the page
+ * before the target is what makes the landing exact, since a page
+ * boundary is the finest position the container states.
  *
  * The frames before the target are decoded and dropped rather than
  * skipped: a Vorbis packet's output depends on its predecessor's
@@ -3011,12 +3107,11 @@ static int audio_transfer_vorbis_pull(struct audio_transfer_vorbis *v,
 static bool audio_transfer_vorbis_stream_seek(
       struct audio_transfer_vorbis *v, uint64_t frame)
 {
-   size_t   lo  = 0;
-   size_t   hi  = v->size;
    unsigned ch  = (unsigned)((v->channels > 0 && v->channels <= 8)
          ? v->channels : 8);
    size_t   cap = 2048 / ch;
    size_t   start;
+   uint64_t ends;
    int      guard;
 
    if (!v->stream)
@@ -3030,50 +3125,18 @@ static bool audio_transfer_vorbis_stream_seek(
       return true;
    }
 
-   for (guard = 0; lo < hi && guard < 64; guard++)
-   {
-      size_t mid = lo + (hi - lo) / 2;
-      size_t off = mid;
-      int    landed = 0;
-
-      rvorbis_stream_reset(v->stream);
-      while (off < v->size)
-      {
-         size_t rd = 0, wr = 0;
-         int    r;
-         rvorbis_stream_set_out_skip(v->stream, cap);
-         rvorbis_stream_set_in(v->stream, (const uint8_t*)v->data + off,
-               v->size - off);
-         r = rvorbis_stream_process(v->stream, &rd, &wr);
-         off += rd;
-         if (rvorbis_stream_pos_known(v->stream))
-         {
-            landed = 1;
-            break;
-         }
-         if (r == RVORBIS_STREAM_ERROR || r == RVORBIS_STREAM_EOS)
-            break;
-         if (r == RVORBIS_STREAM_NEED_IN && !rd)
-            break;
-      }
-      if (landed && rvorbis_stream_tell(v->stream) <= frame)
-         lo = mid + 1;
-      else
-         hi = mid;
-   }
-
-   /* One page back from the boundary, so the target is reached by
-    * decoding forward rather than jumped over. */
-   start = (lo > 65307) ? lo - 65307 : 0;
+   start = audio_transfer_vorbis_page_before((const uint8_t*)v->data,
+         v->size, frame, &ends);
 
    for (guard = 0; guard < 2; guard++)
    {
+      /* Past the last byte there is still what the last packet left. */
       size_t off = start;
       if (start)
          rvorbis_stream_reset(v->stream);
       else
          rvorbis_stream_rewind(v->stream);
-      while (off < v->size)
+      for (;;)
       {
          size_t rd = 0, wr = 0, want = cap;
          int    r;
@@ -3094,6 +3157,10 @@ static bool audio_transfer_vorbis_stream_seek(
             if (frame - at < (uint64_t)want)
                want = (size_t)(frame - at);
          }
+         /* Until then no more than would still not pass it: the
+          * position turns up at the end of the page, within a slice. */
+         else if (frame - ends < (uint64_t)want)
+            want = (frame > ends) ? (size_t)(frame - ends) : 1;
          rvorbis_stream_set_out_skip(v->stream, want);
          rvorbis_stream_set_in(v->stream, (const uint8_t*)v->data + off,
                v->size - off);
@@ -3108,7 +3175,7 @@ static bool audio_transfer_vorbis_stream_seek(
       }
       if (!start)
          break;
-      start = 0;               /* the bisection landed late; take the
+      start = 0;               /* the page did not lead there; take the
                                 * whole stream, which always works */
    }
    return false;

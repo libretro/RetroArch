@@ -74,7 +74,9 @@ static size_t read_frames(void *a, int s16, void *out, size_t frames)
 
 static void test_pipeline(int s16)
 {
-   static const uint64_t targets[] = { 1, 700, 1024, 3000, 6933, 13866 };
+   /* The last is one frame short of the end, where the input has run out
+    * before the target is reached. */
+   uint64_t targets[] = { 1, 700, 1024, 3000, 6933, 13866, 0 };
    size_t   size = s16 ? sizeof(int16_t) : sizeof(float);
    unsigned ch = 0, rate = 0;
    uint64_t total = 0;
@@ -96,6 +98,7 @@ static void test_pipeline(int s16)
       audio_transfer_free(a, AUDIO_TYPE_VORBIS);
       return;
    }
+   targets[sizeof(targets) / sizeof(targets[0]) - 1] = total - 1;
    ref = (unsigned char*)calloc((size_t)total, size);
    out = (unsigned char*)calloc(READ_FRAMES, size);
    n   = ref && out ? read_frames(a, s16, ref, (size_t)total) : 0;
