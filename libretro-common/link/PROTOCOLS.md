@@ -25,6 +25,7 @@ gives its own. Repositories named RetroXR/... are on github.com, branch
 | `ngp-sio` | Neo Geo Pocket serial port | 6144000 | RetroXR/beetle-ngp-libretro `mednafen/ngp/link.c` |
 | `ps2-ilink-1394` | PlayStation 2 i.LINK | 36864000 | RetroXR/ps2 `pcsx2/FW.cpp` |
 | `psx-sio` | PlayStation serial port | 33868800 | RetroXR/pcsx_rearmed `frontend/sio1_netlink.c` |
+| `quake-dgram` | Quake's network datagrams between consoles running the game, in place of a LAN | The console's frame rate | TyrQuake `common/net_link.c`, below |
 | `saturn-sci` | Saturn Communication Connector | 1746818182 (NTSC), 1734687500 (PAL) | RetroXR/beetle-saturn-libretro `link_sci.c` |
 | `vb-comm` | Virtual Boy link port | 20000000 | RetroXR/beetle-vb-libretro `mednafen/vb/comm.c` |
 | `vmu-sio` | Dreamcast VMU serial port | 50000 | RetroXR/vemulator-libretro `main.cpp` |
@@ -134,3 +135,27 @@ The one message, LEVEL, is 8 bytes, sent to every peer when the sender's LED
 Every edge of a burst is stamped the same number of ticks after it happened,
 and never before the sender's promise, so flashes keep their length. A port's
 receiver sees light while its peer's LED is on.
+
+## quake-dgram
+
+Defined by TyrQuake (libretro/tyrquake, `common/net_link.c`). A bus joins up
+to eight ports and is not a shared medium. A tick is one frame of the console
+that owns the port, so each port attaches with its own frame rate.
+
+A message is a 4-byte header and one datagram as Quake puts it in a UDP
+packet, at most 1400 bytes of it. A shorter message is ignored.
+
+| Byte | |
+| --- | --- |
+| 0-1 | The receiving socket's port, big-endian |
+| 2-3 | The sending socket's port, big-endian |
+| 4- | The datagram |
+
+A message goes to one peer's index on the bus, or to every peer
+(`RETRO_LINK_BROADCAST`) from a console looking for a game. A console that
+hosts a game listens on port 26000. A console's address is its index on the
+bus, so every connection over a bus ends when its membership changes.
+
+Everything a frame sends is stamped at the end of that frame, and the port
+promises a frame ahead, so a datagram takes one frame to arrive and no
+advance waits for a peer of the same frame rate.
