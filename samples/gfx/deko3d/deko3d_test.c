@@ -13,15 +13,34 @@
  * flight; RGUI rendered into a lent slot and into the threaded
  * wrapper's menu memory, sampled from there; one wait a frame, on the
  * next slot; the threaded ring's fence; and the menu's effects - their
- * programs, blends, uniforms and meshes, and the menu drawn after them. */
+ * programs, blends, uniforms and meshes, and the menu drawn after them.
+ *
+ * Built twice: for the Switch, whose deko3d shows a lower-left origin's
+ * images flipped, and for the Switch 2 (__SWITCH2__), whose drako3d shows
+ * every image as it is. */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
 
+/* DkViewport has fields of these names */
+#ifdef _WIN32
+#include <windows.h>
+#undef near
+#undef far
+#endif
+
 #include "../../../gfx/drivers/deko3d.c"
 #include "../../../gfx/drivers/deko3d_shaders/menu_effects_dksh.h"
+
+#ifdef __SWITCH2__
+#define PANEL_W 1920
+#define PANEL_H 1080
+#else
+#define PANEL_W 1280
+#define PANEL_H 720
+#endif
 
 static int failures;
 #define CHECK(c, ...) do { if (!(c)) { failures++; \
@@ -58,6 +77,8 @@ typedef struct
    bool     blend_on;
    float    ubo_v[204], ubo_f[204];
    uint32_t ubo_v_size, ubo_f_size;
+   DkViewport vp;
+   DkScissor  sc;
 } op_t;
 
 #define MAX_OPS 512
@@ -72,10 +93,27 @@ static unsigned presents;
 static op_t     last_draw, last_blit;
 static unsigned draws, blits;
 
+static bool lower_left;
+
 DkDevice dkDeviceCreate(DkDeviceMaker const *m)
 {
-   CHECK(m->flags & DkDeviceFlags_OriginLowerLeft, "device without lower-left origin");
+   lower_left = (m->flags & DkDeviceFlags_OriginLowerLeft) != 0;
    return &the_device;
+}
+
+/* Where on the panel, from its top, a span of image rows is seen */
+static int seen_at(int row, int h)
+{
+#ifndef __SWITCH2__
+   if (lower_left)
+      return PANEL_H - row - h;
+#endif
+   return row;
+}
+/* Whether row 0 of what is written there is seen at its bottom */
+static bool seen_flipped(void)
+{
+   return seen_at(0, 1) != 0;
 }
 void dkDeviceDestroy(DkDevice d) { (void)d; }
 
@@ -175,8 +213,10 @@ void dkCmdBufBindDepthStencilState(DkCmdBuf c, DkDepthStencilState const *s) { (
 void dkCmdBufBindVtxAttribState(DkCmdBuf c, DkVtxAttribState const a[], uint32_t n) { (void)c; (void)a; cur_attribs = n; }
 void dkCmdBufBindVtxBufferState(DkCmdBuf c, DkVtxBufferState const b[], uint32_t n) { (void)c; (void)n; cur_stride = b[0].stride; }
 void dkCmdBufBindVtxBuffers(DkCmdBuf c, uint32_t f, DkBufExtents const b[], uint32_t n) { (void)f; (void)n; c->vbo = b[0].addr; c->vbo_size = b[0].size; }
-void dkCmdBufSetViewports(DkCmdBuf c, uint32_t f, DkViewport const v[], uint32_t n) { (void)c; (void)f; (void)v; (void)n; }
-void dkCmdBufSetScissors(DkCmdBuf c, uint32_t f, DkScissor const s[], uint32_t n) { (void)c; (void)f; (void)s; (void)n; }
+static DkViewport cur_vp;
+static DkScissor  cur_sc;
+void dkCmdBufSetViewports(DkCmdBuf c, uint32_t f, DkViewport const v[], uint32_t n) { (void)c; (void)f; (void)n; cur_vp = v[0]; }
+void dkCmdBufSetScissors(DkCmdBuf c, uint32_t f, DkScissor const s[], uint32_t n) { (void)c; (void)f; (void)n; cur_sc = s[0]; }
 void dkCmdBufClearColor(DkCmdBuf c, uint32_t t, uint32_t m, const void *d) { (void)t; (void)m; (void)d; push(c, OP_CLEAR); }
 void dkCmdBufDraw(DkCmdBuf c, DkPrimitive p, uint32_t n, uint32_t i, uint32_t fv, uint32_t fi)
 {
@@ -194,6 +234,8 @@ void dkCmdBufDraw(DkCmdBuf c, DkPrimitive p, uint32_t n, uint32_t i, uint32_t fv
    o->attribs  = cur_attribs;
    o->blend    = cur_blend;
    o->blend_on = cur_blend_on;
+   o->vp       = cur_vp;
+   o->sc       = cur_sc;
    o->ubo_v_size = cur_ubo[DkStage_Vertex].size;
    o->ubo_f_size = cur_ubo[DkStage_Fragment].size;
    if (cur_ubo[DkStage_Vertex].size >= sizeof(o->ubo_v))
@@ -297,12 +339,17 @@ bool video_context_driver_set(const gfx_ctx_driver_t *d) { (void)d; return true;
 void input_driver_video_window(enum input_window_kind w, void *d) { (void)w; (void)d; }
 void video_driver_set_output_dims(unsigned dims) { (void)dims; }
 void video_driver_cached_frame_retire(void) { }
+/* A viewport of the user's, bottom-up; the whole surface without one */
+static unsigned user_vp_pos, user_vp_dims;
 void video_driver_update_viewport(struct video_viewport *vp, bool f, bool k, bool y)
 {
-   (void)f; (void)k; (void)y;
-   vp->pos  = VIDEO_POS_PACK(0, 0);
-   vp->dims = vp->full_dims;
+   (void)f; (void)k;
+   CHECK(!y, "a top-down viewport asked for");
+   vp->pos  = user_vp_dims ? user_vp_pos  : VIDEO_POS_PACK(0, 0);
+   vp->dims = user_vp_dims ? user_vp_dims : vp->full_dims;
 }
+bool switch_ctx_get_metrics(void *data, enum display_metric_types type,
+      float *value) { (void)data; (void)type; *value = 100.0f; return true; }
 static void (*menu_draws)(dk3d_t *dk);
 static dk3d_t *cur;
 void menu_driver_frame(bool alive, video_frame_info_t *vi) { (void)alive; (void)vi; if (menu_draws) menu_draws(cur); }
@@ -409,18 +456,18 @@ static void lane_init(void)
    CHECK(dk && dk->num_frames == 2 && dk->num_swapchain == 3,
          "%u frames over %u images", dk ? dk->num_frames : 0,
          dk ? dk->num_swapchain : 0);
-   CHECK(dk->sc_images[0].layout.maker.dimensions[0] == 1280
+   CHECK(dk->sc_images[0].layout.maker.dimensions[0] == PANEL_W
          && (dk->sc_images[0].layout.maker.flags & DkImageFlags_UsagePresent)
          && (dk->sc_images[0].layout.maker.flags & DkImageFlags_Usage2DEngine),
          "swapchain images");
    /* The generated DKSH: control sections kept, code where the shaders
     * name it */
-   CHECK(dk->vsh.control == deko3d_menu_vsh_dksh
-         && dk->fsh.control == deko3d_menu_fsh_dksh
+   CHECK(dk->vsh.control == DK3D_MENU_VSH
+         && dk->fsh.control == DK3D_MENU_FSH
          && !memcmp(dk->shader_mem->cpu + dk->vsh.offset,
-               deko3d_menu_vsh_dksh + 256, 512)
+               DK3D_MENU_VSH + 256, 512)
          && !memcmp(dk->shader_mem->cpu + dk->fsh.offset,
-               deko3d_menu_fsh_dksh + 256, 512)
+               DK3D_MENU_FSH + 256, 512)
          && dk->fsh.offset + 512 + DK_SHADER_CODE_UNUSABLE_SIZE
             <= dk->shader_mem->size,
          "the menu shaders not loaded from the generated DKSH");
@@ -440,12 +487,12 @@ static void lane_frame(void)
    frame(dk, core_frame, 256, 224, 1024);
    CHECK(blits == 1 && last_blit.src.layout.maker.format == DkImageFormat_BGRX8_Unorm
          && (last_blit.src.layout.maker.flags & DkImageFlags_PitchLinear)
-         && (last_blit.flags & DkBlitFlag_FlipY),
+         && !(last_blit.flags & DkBlitFlag_FlipY) == !seen_flipped(),
          "the frame's blit: format %d, flags %x", last_blit.src.layout.maker.format,
          last_blit.flags);
    CHECK(src_texel(&last_blit.src, 100, 50) == ((100u << 16) | (50u << 8) | 7),
          "the ring slot holds %08x", src_texel(&last_blit.src, 100, 50));
-   CHECK(last_blit.dr.width == 1280 && last_blit.dr.height == 720,
+   CHECK(last_blit.dr.width == PANEL_W && last_blit.dr.height == PANEL_H,
          "blitted into %ux%u", last_blit.dr.width, last_blit.dr.height);
    /* A dupe blits the same source again */
    frame(dk, NULL, 0, 0, 0);
@@ -464,7 +511,7 @@ static void lane_frame(void)
          "the lent framebuffer was copied");
    driver_free(dk);
    blits = 0;
-   printf("[pass] the core's frame: copied once, lent, duped, flipped into the viewport\n");
+   printf("[pass] the core's frame: copied once, lent, duped, upright\n");
 }
 
 static void lane_textures(void)
@@ -540,6 +587,67 @@ static void draws_quad(dk3d_t *dk)
    gfx_display_ctx_deko3d.draw(&d, dk, VIDEO_SCALE_PACK(1280, 720));
 }
 
+static void draws_scissored(dk3d_t *dk)
+{
+   gfx_display_ctx_deko3d.scissor_begin(dk, dk->surface_dims,
+         30, 20, VIDEO_SCALE_PACK(200, 50));
+   draws_quad(dk);
+   gfx_display_ctx_deko3d.scissor_end(dk, dk->surface_dims);
+}
+
+/* Off-centre rectangles, seen where they were asked for and upright */
+static void lane_placement(void)
+{
+   struct retro_deko3d_image hw;
+   DkImage hw_img;
+   unsigned i;
+   dk3d_t *dk;
+   user_vp_pos  = VIDEO_POS_PACK(40, 100);
+   user_vp_dims = VIDEO_SCALE_PACK(640, 480);
+   dk           = driver_new(256, 224, true);
+   frame(dk, core_frame, 256, 224, 1024);
+   CHECK(last_blit.dr.x == 40 && seen_at((int)last_blit.dr.y,
+            (int)last_blit.dr.height) == PANEL_H - 100 - 480,
+         "the frame seen %d rows down", seen_at((int)last_blit.dr.y,
+            (int)last_blit.dr.height));
+
+   /* A core's image, top row first and bottom row first */
+   memset(&hw, 0, sizeof(hw));
+   memset(&hw_img, 0, sizeof(hw_img));
+   hw.image  = &hw_img;
+   hw.width  = hw.image_width  = 256;
+   hw.height = hw.image_height = 224;
+   for (i = 0; i < 2; i++)
+   {
+      dk->hw_bottom_left = i != 0;
+      dk->hw_iface.set_image(dk, &hw, NULL);
+      frame(dk, RETRO_HW_FRAME_BUFFER_VALID, 256, 224, 0);
+      CHECK(((last_blit.flags & DkBlitFlag_FlipY) != 0)
+            == (seen_flipped() != (i != 0)),
+            "a hardware frame %s row first is upside down",
+            i ? "bottom" : "top");
+   }
+
+   /* The menu's quad, 10 rows up; its scissor, 20 rows down */
+   vfi.menu_st_flags = MENU_ST_FLAG_ALIVE;
+   menu_draws        = draws_scissored;
+   frame(dk, NULL, 0, 0, 0);
+   menu_draws        = NULL;
+   vfi.menu_st_flags = 0;
+   CHECK(last_draw.vp.x == 10.0f && seen_at((int)last_draw.vp.y,
+            (int)last_draw.vp.height) == PANEL_H - 10 - 64,
+         "the quad seen %d rows down", seen_at((int)last_draw.vp.y,
+            (int)last_draw.vp.height));
+   CHECK(last_draw.sc.x == 30 && last_draw.sc.height == 50
+         && seen_at((int)last_draw.sc.y, (int)last_draw.sc.height) == 20,
+         "the scissor seen %d rows down", seen_at((int)last_draw.sc.y,
+            (int)last_draw.sc.height));
+   driver_free(dk);
+   user_vp_dims = 0;
+   blits        = 0;
+   printf("[pass] viewport, scissor and hardware frames placed as seen\n");
+}
+
 static void lane_menu_quad(void)
 {
    struct texture_image img;
@@ -563,6 +671,7 @@ static void lane_menu_quad(void)
    CHECK((last_draw.handle & 0xFFFFF) == ((dk3d_tex_t*)quad_tex)->desc,
          "drawn with descriptor %u", last_draw.handle & 0xFFFFF);
    poke->unload_texture(dk, false, quad_tex);
+   quad_tex = 0;
    driver_free(dk);
    printf("[pass] the menu's quads sample textures upright\n");
 }
@@ -813,7 +922,8 @@ static void lane_effects(void)
       else
          CHECK(o->ubo_v[16] == 1280.0f && o->ubo_v[17] == 720.0f
                && o->ubo_v[18] == 1.5f
-               && o->ubo_v[19] == (e >= 4 ? 1.0f : 0.0f),
+               && o->ubo_v[19] == (seen_flipped()
+                  ? (e >= 4 ? 1.0f : 0.0f) : (e >= 4 ? -1.0f : 1.0f)),
                "effect %u uniforms %g %g %g %g", e, o->ubo_v[16],
                o->ubo_v[17], o->ubo_v[18], o->ubo_v[19]);
    }
@@ -822,7 +932,7 @@ static void lane_effects(void)
    if (fx_nops == 7)
    {
       const op_t *o = &fx_ops[6];
-      CHECK(o->vs == deko3d_menu_vsh_dksh && o->fs == deko3d_menu_fsh_dksh
+      CHECK(o->vs == DK3D_MENU_VSH && o->fs == DK3D_MENU_FSH
             && o->stride == 32 && o->attribs == 3
             && !memcmp(o->ubo_v, dk->mvp_default.data, 64),
             "the menu's quad after the effects");
@@ -850,6 +960,7 @@ int main(void)
    lane_frame();
    lane_textures();
    lane_menu_quad();
+   lane_placement();
    lane_text();
    lane_rgui();
    lane_sync();

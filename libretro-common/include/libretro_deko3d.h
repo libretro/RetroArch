@@ -88,7 +88,10 @@ typedef void (*retro_deko3d_wait_sync_index_t)(void *handle);
 
 /* Query with GET_HW_RENDER_INTERFACE from context_reset after requesting
  * RETRO_HW_CONTEXT_DEKO3D. Valid until context_destroy. The core
- * creates its own DkQueue(s) on `device`; the frontend's queue is not
+ * creates its own DkQueue(s) on `device`, whose origin is lower left on
+ * the Switch and upper left on the Switch 2, so what is rendered y-up has
+ * its bottom row first on the one (bottom_left_origin true) and its top
+ * row first on the other (false); the frontend's queue is not
  * shared. All calls are made from the thread that calls retro_run. */
 struct retro_hw_render_interface_deko3d
 {
