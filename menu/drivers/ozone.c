@@ -17249,6 +17249,24 @@ flush_first_layer:
             video_height), &ozone->fonts.sidebar);
    }
 
+   /* Fade the entire Home layer, including the flushed text, across
+    * the switch to All Games. */
+   if (ozone->home.active && ozone->home.grid_open_time)
+   {
+      retro_time_t elapsed = menu_driver_get_current_time() - ozone->home.grid_open_time;
+      if (elapsed > OZ_GRID_FADE_START)
+      {
+         unsigned dims = VIDEO_SCALE_PACK(video_width, video_height);
+         float color[16];
+         float alpha = elapsed < OZ_GRID_SWITCH
+               ? (float)(elapsed - OZ_GRID_FADE_START) / (OZ_GRID_SWITCH - OZ_GRID_FADE_START)
+               : (float)(OZ_GRID_READY - elapsed) / (OZ_GRID_READY - OZ_GRID_REVEAL);
+         memcpy(color, ozone->theme->background, sizeof(color));
+         gfx_display_set_alpha(color, MIN(1.0f, MAX(0.0f, alpha)));
+         gfx_display_draw_quad(p_disp, userdata, dims, 0, 0, dims, dims, color, NULL);
+      }
+   }
+
    /* Draw fullscreen thumbnails, if required */
    ozone_draw_fullscreen_thumbnails(ozone,
          userdata,

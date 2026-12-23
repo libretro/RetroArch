@@ -631,6 +631,23 @@ static void ozone_home_focus(ozone_home_t *h, int hit)
       h->tile = (unsigned)hit;
 }
 
+enum
+{
+   OZ_GRID_FADE_START = 340000,
+   OZ_GRID_SWITCH = 430000,
+   OZ_GRID_REVEAL = 530000,
+   OZ_GRID_READY = 660000
+};
+
+static void ozone_home_enter_grid(ozone_home_t *h)
+{
+   h->active = false;
+   ozone_home_clear(h);
+   h->grid = true;
+   h->saved_tile = h->tile;
+   h->page_start = h->tile = 0;
+}
+
 static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
       const settings_t *settings, unsigned dims, bool pointer)
 {
@@ -651,9 +668,23 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
    if (settings->uints.menu_ozone_main_menu_layout || !ozone_home_root(ozone)
          || h->classic || !rows || !rows->size)
    {
+      h->grid_open_time = 0;
       h->active = false;
       ozone_home_clear(h);
       return;
+   }
+   if (h->grid_open_time)
+   {
+      retro_time_t elapsed = menu_driver_get_current_time() - h->grid_open_time;
+      if (!h->grid && (ozone->reduce_motion || elapsed >= OZ_GRID_SWITCH))
+      {
+         ozone_home_enter_grid(h);
+         initial = true;
+      }
+      if (ozone->reduce_motion || elapsed >= OZ_GRID_READY)
+         h->grid_open_time = 0;
+      else
+         pointer = false;
    }
    if (!settings->bools.history_list_enable || ozone_home_tab(ozone, OZONE_SYSTEM_TAB_HISTORY) < 0)
       pl = NULL;
@@ -976,15 +1007,16 @@ static int ozone_home_activate(ozone_handle_t *ozone, bool options)
             return 0;
       }
    }
-   h->active = false;
-   ozone_home_clear(h);
    if (id == OZ_HOME_GRID)
    {
-      h->grid = true;
-      h->saved_tile = h->tile;
-      h->page_start = h->tile = 0;
+      if (ozone->reduce_motion)
+         ozone_home_enter_grid(h);
+      else
+         h->grid_open_time = menu_driver_get_current_time();
       return 0;
    }
+   h->active = false;
+   ozone_home_clear(h);
    if (h->grid)
    {
       h->grid = false;
@@ -1061,6 +1093,14 @@ static int ozone_home_input(ozone_handle_t *ozone, enum menu_action action,
 {
    ozone_home_t *h = &ozone->home;
    bool wrap = settings->bools.menu_navigation_wraparound_enable;
+   if (h->grid_open_time)
+   {
+      if (action != MENU_ACTION_CANCEL)
+         return 0;
+      h->grid_open_time = 0;
+      if (!h->grid)
+         return 0;
+   }
    if (h->grid)
    {
       if (ozone_grid_input(ozone, action))
@@ -1140,6 +1180,8 @@ static int ozone_home_release(ozone_handle_t *ozone, unsigned x, unsigned y,
    int dy = (int)y - VIDEO_POS_Y(h->press_pos);
    int slop = MAX(6, h->diameter / 6);
    h->press = -1;
+   if (h->grid_open_time)
+      return 0;
    if (h->grid && press == OZ_GRID_ZOOM)
    {
       int origin = VIDEO_POS_X(h->press_pos) - h->browser.zoom_x;
@@ -1599,6 +1641,25 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
                cx, cy, d, focused ? ozone->theme->selection : surface);
          ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_GRID,
                cx, cy, d / 2, ink);
+         if (h->grid_open_time)
+         {
+            retro_time_t elapsed = menu_driver_get_current_time() - h->grid_open_time;
+            int j;
+            /* Match the four cutouts in OZONE_SHAPE_GRID_BUTTON. */
+            for (j = 0; j < 4; j++)
+            {
+               float t = (elapsed - j * 35000) / 65000.0f;
+               int offset = (d * 3 + 16) / 32;
+               int side;
+               if (t <= 0.0f)
+                  break;
+               t = MIN(t, 1.0f);
+               side = (int)ceilf(d * 0.14f * t * (2.0f - t));
+               ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CARD,
+                     cx + (j & 1 ? offset : -offset),
+                     cy + (j & 2 ? offset : -offset), side, ink);
+            }
+         }
          gfx_display_blend_end(disp->dispctx, userdata);
          if (focused)
             ozone_home_text(ozone, dims, item->label, cx, y + (size - d) / 4,

@@ -85,6 +85,6 @@ typedef struct ozone_home
    bool active, lower, classic, dragged;
    float scroll, focus;
    unsigned focus_index;
-   retro_time_t last_time;
+   retro_time_t last_time, grid_open_time;
    char subtitle[NAME_MAX_LENGTH];
 } ozone_home_t;
