@@ -15339,6 +15339,13 @@ void video_driver_reinit(int flags)
       video_driver_modify_disp_flags(0, VIDEO_FLAG_CACHE_CONTEXT);
    video_driver_cache_context_ack_clear();
 
+   /* A driver that failed a frame, as one that lost its device does, is
+    * given no more of them. The one built in its place is, and it is
+    * raised before that one is built: drivers_init() sets the blocking
+    * state only on a driver that is active. */
+   if (flags & DRIVER_VIDEO_MASK)
+      video_st->main_flags |= VIDEO_FLAG_ACTIVE;
+
    video_driver_reinit_context(settings, flags);
    video_driver_modify_disp_flags(0, VIDEO_FLAG_CACHE_CONTEXT);
 
