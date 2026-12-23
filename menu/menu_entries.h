@@ -62,22 +62,6 @@ enum menu_list_type
    MENU_LIST_TABS
 };
 
-enum menu_entry_type
-{
-   MENU_ENTRY_ACTION = 0,
-   MENU_ENTRY_BOOL,
-   MENU_ENTRY_INT,
-   MENU_ENTRY_UINT,
-   MENU_ENTRY_FLOAT,
-   MENU_ENTRY_PATH,
-   MENU_ENTRY_DIR,
-   MENU_ENTRY_STRING,
-   MENU_ENTRY_HEX,
-   MENU_ENTRY_BIND,
-   MENU_ENTRY_ENUM,
-   MENU_ENTRY_SIZE
-};
-
 enum menu_entry_flags
 {
    MENU_ENTRY_FLAG_PATH_ENABLED       = (1 << 0),
