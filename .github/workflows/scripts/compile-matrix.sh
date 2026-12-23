@@ -1433,6 +1433,28 @@ for ci_dbg in "" -DDEBUG; do
 done
 check "core_instance: static" "" core_instance.c led/led_driver.c
 
+# A declaration alone passes syntax checks even when the static build
+# omits the implementation. Resolve the real session callers together.
+session_link()
+{
+   label=$1
+   shift
+   if out=$("$CC" $INC $BASE "$@" -r gfx/video_driver.c runloop.c \
+         core_session.c gfx/video_session_hw.c -o "$CM_TMP/session.o" 2>&1) &&
+         out=$(nm -u "$CM_TMP/session.o" 2>&1) &&
+         ! printf '%s\n' "$out" | grep -q 'video_session_hw_'; then
+      echo "ok    session link: $label"
+   else
+      echo "FAIL  session link: $label"
+      printf '%s\n' "$out" | grep 'video_session_hw_' || show_out "$out"
+      fail=1
+   fi
+}
+session_link "Orbis static" $HOSTOFF -Itools/platform_stubs/orbis \
+   -DORBIS -D__ORBIS__ -D__PS4__ -DHAVE_RUNAHEAD
+session_link "static without run-ahead"
+session_link "dynamic with run-ahead" -DHAVE_RUNAHEAD -DHAVE_DYNAMIC
+
 # The Metal driver, as Objective-C against stand-ins for the parts of the
 # macOS SDK it uses (tools/platform_stubs/metal). No runner here has the
 # SDK, so the Apple jobs used to be the first to compile it. A selector
