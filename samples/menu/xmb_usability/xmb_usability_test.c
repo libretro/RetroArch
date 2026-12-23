@@ -5501,13 +5501,15 @@ static void xmb_test_shared_icons(xmb_handle_t *xmb)
       CHECK(art.index < ARRAY_SIZE(xmb_mono_icons) && cd < ARRAY_SIZE(xmb_mono_icons)
             && xmb_find_playlist_art(xmb, xmb_mono_art_key(cd), false) == &first,
             "reuse identical 32X and Mega-CD system artwork");
+      CHECK(!xmb->mono_core_icons, "playlists need no core icon table");
       first.handle = 1;
       CHECK(xmb_find_playlist_art(xmb, xmb_mono_art_key(cd), true) == &first
             && !xmb->playlist_art_count
             && xmb->mono_core_icons[art.index] == &first
             && xmb_find_playlist_art(xmb, art.index, false) == &first,
             "core owns shared art across playlist rebuilds");
-      xmb->mono_core_icons[art.index] = NULL;
+      free(xmb->mono_core_icons);
+      xmb->mono_core_icons = NULL;
       node.icon = &second;
       node.content_icon = &first;
       node.borrowed_content = true;

@@ -513,7 +513,7 @@ typedef struct xmb_handle
    unsigned controls_input; /* 0: initial mode, 1: gamepad/keyboard, 2: pointer */
    menu_media_controls_t media;
    menu_core_art_t core_art;
-   gfx_surface_t *mono_core_icons[ARRAY_SIZE(xmb_mono_icons)];
+   gfx_surface_t **mono_core_icons;
    struct xmb_playlist_art *playlist_art;
    size_t playlist_art_count;
    menu_tile_icon_set_t browser_icons;
@@ -4752,7 +4752,15 @@ static gfx_surface_t *xmb_find_playlist_art(xmb_handle_t *xmb,
       size_t key, bool promote)
 {
    size_t i;
-   if (GFX_SURFACE_HANDLE(xmb->mono_core_icons[key]))
+   /* Playlist-only sessions need no core lookup table. */
+   if (promote && !xmb->mono_core_icons)
+   {
+      xmb->mono_core_icons = (gfx_surface_t**)calloc(
+            ARRAY_SIZE(xmb_mono_icons), sizeof(*xmb->mono_core_icons));
+      if (!xmb->mono_core_icons)
+         return NULL;
+   }
+   if (xmb->mono_core_icons && GFX_SURFACE_HANDLE(xmb->mono_core_icons[key]))
       return xmb->mono_core_icons[key];
    for (i = 0; i < xmb->playlist_art_count; i++)
       if (xmb->playlist_art[i].index == key)
@@ -4805,8 +4813,11 @@ static void xmb_bind_core_art(xmb_handle_t *xmb, const menu_rows_t *list)
       if (id < ARRAY_SIZE(xmb_mono_icons))
       {
          size_t key = xmb_mono_art_key(id);
-         gfx_surface_t **slot = &xmb->mono_core_icons[key];
+         gfx_surface_t **slot;
          xmb_find_playlist_art(xmb, key, true);
+         if (!xmb->mono_core_icons)
+            goto platform_fallback;
+         slot = &xmb->mono_core_icons[key];
          if (!GFX_SURFACE_HANDLE(*slot) && !work)
             work = (struct gfx_mono_work*)malloc(sizeof(*work));
          if (GFX_SURFACE_HANDLE(*slot) ||
@@ -4817,6 +4828,7 @@ static void xmb_bind_core_art(xmb_handle_t *xmb, const menu_rows_t *list)
             continue;
          }
       }
+platform_fallback:
       node->core_platform = platform;
       if (platform && !GFX_SURFACE_HANDLE(xmb->core_art.icons[platform]))
          xmb_upload_system_art(work, &xmb->core_art.icons[platform],
@@ -7442,7 +7454,9 @@ XMB_NOINLINE static int xmb_draw_item(
       {
          unsigned id = node->core_platform;
          uintptr_t system = id >= MENU_PLATFORM_COUNT
-               ? GFX_SURFACE_HANDLE(xmb->mono_core_icons[id - MENU_PLATFORM_COUNT])
+               ? (xmb->mono_core_icons
+                  ? GFX_SURFACE_HANDLE(xmb->mono_core_icons[id - MENU_PLATFORM_COUNT])
+                  : 0)
                : GFX_SURFACE_HANDLE(xmb->core_art.icons[id]);
          if (system)
             texture = system;
@@ -13619,10 +13633,12 @@ static void xmb_free_textures(xmb_handle_t *xmb)
    xmb_detach_mono_icons(xmb);
    xmb_free_playlist_art(xmb);
    menu_core_art_free(&xmb->core_art);
-   for (i = 0; i < ARRAY_SIZE(xmb->mono_core_icons); i++)
+   if (xmb->mono_core_icons)
    {
-      gfx_surface_free(xmb->mono_core_icons[i]);
-      xmb->mono_core_icons[i] = NULL;
+      for (i = 0; i < ARRAY_SIZE(xmb_mono_icons); i++)
+         gfx_surface_free(xmb->mono_core_icons[i]);
+      free(xmb->mono_core_icons);
+      xmb->mono_core_icons = NULL;
    }
    for (i = 0; i < XMB_TEXTURE_LAST; i++)
    {
