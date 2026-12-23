@@ -5462,6 +5462,7 @@ static void xmb_test_icon_resolution(void)
    struct menu_icon_policy policy;
    struct texture_image image = {0};
    uint32_t pixels[] = {0xffff0000, 0x000000ff, 0x000000ff, 0x000000ff};
+   uint32_t mask[32];
    unsigned i;
    policy = menu_icon_policy_for(0, 1080, 0, 0, 0, false);
    CHECK(policy.limit == 128, "unknown memory uses a conservative default");
@@ -5507,6 +5508,27 @@ static void xmb_test_icon_resolution(void)
    menu_icon_reduce(&image, 1);
    CHECK(image.width == 1 && image.height == 1 && pixels[0] == 0x40ff0000,
          "transparent neighbours preserve edge colour");
+
+   for (i = 0; i < ARRAY_SIZE(mask); i++)
+      mask[i] = 0x00123456;
+   mask[0] = 0xff123456;
+   mask[31] = 0x08123456;
+   image.pixels = mask;
+   image.width = 8;
+   image.height = 4;
+   menu_icon_reduce(&image, 2);
+   CHECK(image.width == 2 && image.height == 1
+         && mask[0] == 0x10123456 && mask[1] == 0x01123456,
+         "quarter-size masks round coverage once across all sixteen samples");
+   image.width = image.height = 4;
+   mask[0] = 0x02123456;
+   mask[1] = 0x00123456;
+   mask[15] = 0xff123456;
+   menu_icon_reduce(&image, 2);
+   CHECK(image.width == 2 && image.height == 2
+         && mask[0] == 0x01123456 && mask[1] == 0x00123456
+         && mask[2] == 0x00123456 && mask[3] == 0x40123456,
+         "half-size masks preserve transparent RGB and round partial coverage");
 }
 
 static void xmb_test_translated_edges(void)

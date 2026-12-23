@@ -560,6 +560,55 @@ unsigned menu_icon_limit(size_t count)
    return menu_icon_policy_limit(&icon_policy, count);
 }
 
+/* A single ink needs only a coverage average. Include transparent
+ * pixels in the colour check to preserve their RGB on empty blocks.
+ * Keep the two common scales constant in the inner loops. */
+static bool menu_icon_reduce_mask(uint32_t *p, unsigned w, unsigned h,
+      unsigned step)
+{
+   uint32_t *out = p;
+   uint32_t rgb = p[0] & 0xffffff;
+   unsigned x, y;
+   for (y = 0; y < h; y++)
+   {
+      uint32_t diff = 0;
+      const uint32_t *row = p + y * w;
+      for (x = 0; x < w; x++)
+         diff |= row[x] ^ rgb;
+      if (diff & 0xffffff)
+         return false;
+   }
+
+   for (y = 0; y < h; y += step)
+   {
+      const uint32_t *row = p + y * w;
+      if (step == 2)
+      {
+         for (x = 0; x < w; x += 2)
+         {
+            unsigned a = (row[x] >> 24) + (row[x + 1] >> 24)
+                       + (row[x + w] >> 24) + (row[x + w + 1] >> 24);
+            *out++ = rgb | (((a + 2) >> 2) << 24);
+         }
+      }
+      else
+      {
+         for (x = 0; x < w; x += 4)
+         {
+            unsigned i, a = 0;
+            for (i = 0; i < 4; i++)
+            {
+               const uint32_t *q = row + x + i * w;
+               a += (q[0] >> 24) + (q[1] >> 24)
+                  + (q[2] >> 24) + (q[3] >> 24);
+            }
+            *out++ = rgb | (((a + 8) >> 4) << 24);
+         }
+      }
+   }
+   return true;
+}
+
 /* Resolve the native canvas into its own prefix before upload. Weight
  * straight RGB by coverage so transparent texels cannot darken edges.
  * All generated canvases divide evenly by the reduction factor. */
@@ -568,8 +617,14 @@ void menu_icon_reduce(struct texture_image *image, unsigned limit)
    unsigned x, y, w = image->width, h = image->height;
    unsigned step = (MAX(w, h) + limit - 1) / limit;
    uint32_t *p = image->pixels, *out = p;
-   if (step <= 1 || w % step || h % step)
+   if (step <= 1 || !w || !h || w % step || h % step)
       return;
+   if ((step == 2 || step == 4) && menu_icon_reduce_mask(p, w, h, step))
+   {
+      image->width  /= step;
+      image->height /= step;
+      return;
+   }
    for (y = 0; y < h; y += step)
       for (x = 0; x < w; x += step)
       {
