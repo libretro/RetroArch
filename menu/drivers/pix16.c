@@ -2748,27 +2748,29 @@ static int pix16_switch_tab(int target)
    if (size < 1)
       return -1;
 
-   menu_rows_free_label(stack, size - 1);
-
    switch (target)
    {
       case PIX16_TAB_SETUP:
-         stack->list[size - 1].label = strdup(MENU_ENUM_LABEL_SETTINGS_TAB_STR);
+         menu_rows_set_label_at_offset(stack, size - 1,
+               MENU_ENUM_LABEL_SETTINGS_TAB_STR);
          stack->list[size - 1].type  = MENU_SETTINGS_TAB;
          break;
       case PIX16_TAB_LISTS:
-         stack->list[size - 1].label = strdup(MENU_ENUM_LABEL_PLAYLISTS_TAB_STR);
+         menu_rows_set_label_at_offset(stack, size - 1,
+               MENU_ENUM_LABEL_PLAYLISTS_TAB_STR);
          stack->list[size - 1].type  = MENU_PLAYLISTS_TAB;
          break;
 #ifdef HAVE_NETWORKING
       case PIX16_TAB_NET:
-         stack->list[size - 1].label = strdup(MENU_ENUM_LABEL_NETPLAY_TAB_STR);
+         menu_rows_set_label_at_offset(stack, size - 1,
+               MENU_ENUM_LABEL_NETPLAY_TAB_STR);
          stack->list[size - 1].type  = MENU_NETPLAY_TAB;
          break;
 #endif
       case PIX16_TAB_MAIN:
       default:
-         stack->list[size - 1].label = strdup(MENU_ENUM_LABEL_MAIN_MENU_STR);
+         menu_rows_set_label_at_offset(stack, size - 1,
+               MENU_ENUM_LABEL_MAIN_MENU_STR);
          stack->list[size - 1].type  = MENU_SETTINGS;
          break;
    }
@@ -2784,7 +2786,7 @@ static void pix16_grid_build(pix16_t *pix);
  * database name) refer to this playlist file? Manual scans store the
  * name the playlist had when it was scanned, which is often shorter
  * than the file's name now. */
-static void pix16_canon_name(char *base, size_t len);
+static const char *pix16_canonical_key(const char *base);
 static bool pix16_same_system(const char *file, const char *db)
 {
    char a[NAME_MAX_LENGTH], b[NAME_MAX_LENGTH];
@@ -2803,9 +2805,7 @@ static bool pix16_same_system(const char *file, const char *db)
       tail = strstr(tail + 3, " - ");
    if (tail && string_is_equal_noncase(tail + 3, b))
       return true;
-   pix16_canon_name(a, sizeof(a));
-   pix16_canon_name(b, sizeof(b));
-   return string_is_equal(a, b);
+   return string_is_equal(pix16_canonical_key(a), pix16_canonical_key(b));
 }
 
 static bool pix16_select_first_system(pix16_t *pix)

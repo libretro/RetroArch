@@ -9867,13 +9867,11 @@ static void rgui_scan_selected_entry_thumbnail(rgui_t *rgui, bool force_load)
    if (     (rgui->flags & RGUI_FLAG_IS_PLAYLIST)
          && (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL))
    {
-      char history_dir[DIR_MAX_LENGTH];
       const char *image = menu_media_selected_history_image(menu_st);
       if (image)
       {
-         fill_pathname_basedir(history_dir, image, sizeof(history_dir));
-         if (gfx_thumbnail_set_content_image(menu_st->thumbnail_path_data,
-                  history_dir, path_basename(image)))
+         if (gfx_thumbnail_set_content_image_path(
+                  menu_st->thumbnail_path_data, image))
          {
             strlcpy(menu_st->thumbnail_path_data->right_path,
                   menu_st->thumbnail_path_data->content_path,

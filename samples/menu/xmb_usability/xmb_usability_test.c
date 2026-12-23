@@ -1920,8 +1920,12 @@ static void xmb_test_context(xmb_handle_t *xmb)
          paths = xmb->icon_paths;
          CHECK(paths && string_is_equal(paths->content_db_name, "Sega - Dreamcast")
                && first->status == GFX_THUMBNAIL_STATUS_MISSING, "resolve first icon at dispatch");
+         if (paths)
+            strlcpy(paths->icon_path, "stale", sizeof(paths->icon_path));
          xmb_request_icon(xmb, &source.list[46], playlist_get_cached(), 46, second, 3, cfg);
-         CHECK(paths && paths == xmb->icon_paths && string_is_equal(paths->content_db_name, "unmapped")
+         CHECK(paths && paths == xmb->icon_paths && !*paths->icon_path
+               && !paths->playlist_use_filename
+               && string_is_equal(paths->content_db_name, "unmapped")
                && first->status == GFX_THUMBNAIL_STATUS_MISSING,
                "reuse resolver without sharing icon state");
          gfx_thumbnail_set_stream_delay(delay);

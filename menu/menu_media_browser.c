@@ -424,9 +424,7 @@ bool menu_media_open_selected_file(struct menu_state *menu_st,
       gfx_thumbnail_t *primary, gfx_thumbnail_t *secondary,
       char *title, size_t title_len)
 {
-#if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
-   char history_dir[DIR_MAX_LENGTH];
-#endif
+   const char *history = NULL;
    menu_rows_t *list, *stack;
    const char *name, *directory;
    enum image_type_enum type;
@@ -435,11 +433,10 @@ bool menu_media_open_selected_file(struct menu_state *menu_st,
    gfx_thumbnail_path_data_t *paths = menu_st ? menu_st->thumbnail_path_data : NULL;
    if (!menu_st || !menu_st->entries.list || !paths || !primary || !secondary) return false;
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
-   if ((name = menu_media_selected_history_image(menu_st)))
+   if ((history = menu_media_selected_history_image(menu_st)))
    {
-      fill_pathname_basedir(history_dir, name, sizeof(history_dir));
-      directory = history_dir;
-      name = path_basename(name);
+      directory = NULL;
+      name = path_basename(history);
    }
    else
 #endif
@@ -463,7 +460,9 @@ bool menu_media_open_selected_file(struct menu_state *menu_st,
       && !string_is_equal_noncase(path_get_extension(name), "iso");
 #endif
    if (!music && !dvd && (type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_DDS)) return false;
-   if (!gfx_thumbnail_set_content_image(paths, directory, name)) return false;
+   if (history ? !gfx_thumbnail_set_content_image_path(paths, history)
+               : !gfx_thumbnail_set_content_image(paths, directory, name))
+      return false;
 #ifdef HAVE_MENU_DVD
    if (dvd)
    {

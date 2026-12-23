@@ -217,6 +217,13 @@ void gfx_thumbnail_reset(gfx_thumbnail_t *t)
 { (void)t; if (!viewer_opening) abort(); }
 void gfx_thumbnail_request_file(const char *path, gfx_thumbnail_t *t, unsigned n)
 { (void)path; (void)t; (void)n; if (!viewer_opening) abort(); viewer_requests++; }
+bool gfx_thumbnail_set_content_image_path(gfx_thumbnail_path_data_t *p,
+      const char *path)
+{
+   if (!viewer_opening) abort();
+   strlcpy(p->content_path, path, sizeof(p->content_path));
+   return true;
+}
 bool gfx_thumbnail_set_content_image(gfx_thumbnail_path_data_t *p,
       const char *dir, const char *name)
 {

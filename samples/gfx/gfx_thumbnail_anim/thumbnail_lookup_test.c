@@ -198,6 +198,11 @@ int gt_thumbnail_lookup_test(void)
             || image_texture_get_type("clip.webp2") != IMAGE_TYPE_NONE
             || image_texture_get_type("dir.webp/clip") != IMAGE_TYPE_NONE)
          bad = 1;
+      if (!gfx_thumbnail_set_content_image_path(pd, "media/clip.part.webp")
+            || strcmp(pd->content_path, "media/clip.part.webp")
+            || strcmp(pd->content_label, "clip.part")
+            || strcmp(pd->content_img, "clip.part.webp"))
+         bad = 1;
       if (!gfx_thumbnail_set_content_image(pd, "media", "clip.part.webp")
             || strcmp(pd->content_label, "clip.part")
             || strcmp(pd->content_img, "clip.part.webp"))

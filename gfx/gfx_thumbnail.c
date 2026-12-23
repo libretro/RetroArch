@@ -4917,9 +4917,10 @@ bool gfx_thumbnail_set_content(gfx_thumbnail_path_data_t *path_data, const char 
 
 /* Sets current thumbnail content to the specified image.
  * Returns true if content is valid */
-bool gfx_thumbnail_set_content_image(
+static bool gfx_thumbnail_set_image_source(
       gfx_thumbnail_path_data_t *path_data,
-      const char *img_dir, const char *img_name)
+      const char *img_dir, const char *img_name,
+      const char *full_path)
 {
    enum rarch_content_type media;
    const char *ext;
@@ -4949,7 +4950,7 @@ bool gfx_thumbnail_set_content_image(
    path_data->playlist_index       = 0;
    path_data->playlist_use_filename = false;
 
-   if ((!img_dir || !*img_dir) || (!img_name || !*img_name))
+   if ((!full_path && (!img_dir || !*img_dir)) || (!img_name || !*img_name))
       return false;
 
    /* Images, and WebM/MP4 files (whose video track the thumbnail
@@ -4970,9 +4971,10 @@ bool gfx_thumbnail_set_content_image(
       return false;
 
    /* Streamed media in archives keeps its content-core load path. */
-   compressed_dir = path_is_compressed_file(img_dir);
+   compressed_dir = !full_path && path_is_compressed_file(img_dir);
    if (media != RARCH_CONTENT_IMAGE
-         && (compressed_dir || path_contains_compressed_file(img_dir)))
+         && (compressed_dir || path_contains_compressed_file(
+               full_path ? full_path : img_dir)))
       return false;
 
    /* Clip before stripping the extension, just as fill_pathname does.
@@ -4986,7 +4988,9 @@ bool gfx_thumbnail_set_content_image(
    path_remove_extension(path_data->content_label);
 
    /* Set file path */
-   if (compressed_dir)
+   if (full_path)
+      strlcpy(path_data->content_path, full_path, sizeof(path_data->content_path));
+   else if (compressed_dir)
       fill_pathname_join_delim(path_data->content_path,
             img_dir, img_name, '#', sizeof(path_data->content_path));
    else
@@ -5014,6 +5018,19 @@ bool gfx_thumbnail_set_content_image(
 
    /* Redundant error check */
    return *path_data->content_path;
+}
+
+bool gfx_thumbnail_set_content_image(gfx_thumbnail_path_data_t *path_data,
+      const char *img_dir, const char *img_name)
+{
+   return gfx_thumbnail_set_image_source(path_data, img_dir, img_name, NULL);
+}
+
+bool gfx_thumbnail_set_content_image_path(gfx_thumbnail_path_data_t *path_data,
+      const char *path)
+{
+   return gfx_thumbnail_set_image_source(path_data, NULL,
+         path && *path ? path_basename(path) : NULL, path);
 }
 
 /* Sets current thumbnail content to the specified playlist entry.

@@ -2985,119 +2985,6 @@ static void xmb_set_thumbnail_content(void *data, const char *s)
    }
 }
 
-static bool gfx_thumbnail_set_icon_playlist(
-      gfx_thumbnail_path_data_t *path_data, playlist_t *playlist, size_t idx)
-{
-   const char *content_path           = NULL;
-   const char *content_label          = NULL;
-   const char *core_name              = NULL;
-   const char *db_name                = NULL;
-   const struct playlist_entry *entry = NULL;
-
-   if (!path_data)
-      return false;
-
-   gfx_thumbnail_path_reset(path_data);
-   path_data->playlist_index = 0;
-   if (!playlist)
-      return false;
-
-   if (idx >= playlist_get_size(playlist))
-      return false;
-
-   /* Read playlist values */
-   playlist_get_index(playlist, idx, &entry);
-
-   if (!entry)
-      return false;
-
-   content_path  = entry->path;
-   content_label = entry->label;
-   core_name     = entry->core_name;
-   db_name       = entry->db_name;
-
-   /* Content without a path is invalid by definition */
-   if (!content_path || !*content_path)
-      return false;
-
-   /* Cache content path
-    * (This is required for imageviewer, history and favourites content) */
-   strlcpy(path_data->content_path,
-            content_path, sizeof(path_data->content_path));
-
-   /* Cache core name
-    * (This is required for imageviewer content) */
-   if (core_name && *core_name)
-      strlcpy(path_data->content_core_name,
-            core_name, sizeof(path_data->content_core_name));
-
-   /* Get content label */
-   if (content_label && *content_label)
-      strlcpy(path_data->content_label,
-            content_label, sizeof(path_data->content_label));
-   else
-      fill_pathname(
-            path_data->content_label,
-            path_basename(content_path),
-            "", sizeof(path_data->content_label));
-
-   /* Determine content image name */
-   {
-      char tmp_buf[NAME_MAX_LENGTH];
-      fill_pathname(tmp_buf, path_basename(path_data->content_path), "",
-            sizeof(tmp_buf));
-
-      gfx_thumbnail_fill_content_img(path_data->content_img_full,
-         sizeof(path_data->content_img_full), tmp_buf, false);
-      gfx_thumbnail_fill_content_img(path_data->content_img,
-         sizeof(path_data->content_img), path_data->content_label, false);
-
-      /* Explicit zero if full name is same as standard name - saves some queries later. */
-      if (string_is_equal(path_data->content_img, path_data->content_img_full))
-         path_data->content_img_full[0] = '\0';
-
-      gfx_thumbnail_fill_content_img(path_data->content_img_short,
-         sizeof(path_data->content_img_short), path_data->content_label, true);
-   }
-
-   /* Store playlist index */
-   path_data->playlist_index = idx;
-
-   /* Redundant error check... */
-   if (!*path_data->content_img)
-      return false;
-
-   /* Thumbnail image name is done -> now check if
-    * per-content database name is defined */
-   if (!db_name || !*db_name)
-      playlist_get_db_name(playlist, idx, &db_name);
-   if (db_name && *db_name)
-   {
-      /* Hack: There is only one MAME thumbnail repo,
-       * so filter any input starting with 'MAME...' */
-      if (strncmp(db_name, "MAME", 4) == 0)
-      {
-         path_data->content_db_name[0] = path_data->content_db_name[2] = 'M';
-         path_data->content_db_name[1] = 'A';
-         path_data->content_db_name[3] = 'E';
-         path_data->content_db_name[4] = '\0';
-      }
-      else
-      {
-         size_t i;
-         char tmp_buf[NAME_MAX_LENGTH];
-         const size_t __len = sizeof(tmp_buf) - 1;
-         for (i = 0; i < __len && db_name[i] && db_name[i] != '|'; i++)
-            tmp_buf[i] = db_name[i];
-         tmp_buf[i] = '\0';
-         fill_pathname(path_data->content_db_name,
-         tmp_buf, "", sizeof(path_data->content_db_name));
-      }
-   }
-
-   return true;
-}
-
 /* Resolve only when the stream delay expires. gfx_thumbnail_request()
  * consumes the metadata synchronously and gives the task its own path. */
 static void xmb_request_icon(xmb_handle_t *xmb, const struct menu_row *row,
@@ -3112,9 +2999,12 @@ static void xmb_request_icon(xmb_handle_t *xmb, const struct menu_row *row,
       return;
    if (!xmb->icon_paths && !(xmb->icon_paths = gfx_thumbnail_path_init()))
       return;
-   gfx_thumbnail_set_icon_playlist(xmb->icon_paths,
+   xmb->icon_paths->icon_path[0] = '\0';
+   gfx_thumbnail_set_content_playlist(xmb->icon_paths,
          xmb->is_playlist && row->type == FILE_TYPE_RPL_ENTRY ? playlist : NULL,
          row->entry_idx);
+   /* Icons follow the global filename policy. */
+   xmb->icon_paths->playlist_use_filename = false;
    gfx_thumbnail_request(xmb->icon_paths, GFX_THUMBNAIL_ICON, playlist, index,
          icon, settings->uints.gfx_thumbnail_upscale_threshold,
          settings->bools.network_on_demand_thumbnails);

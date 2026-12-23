@@ -129,6 +129,9 @@ bool gfx_thumbnail_set_content(gfx_thumbnail_path_data_t *path_data, const char 
 /* Sets current thumbnail content to the specified image.
  * Returns true if content is valid */
 bool gfx_thumbnail_set_content_image(gfx_thumbnail_path_data_t *path_data, const char *img_dir, const char *img_name);
+/* Borrow a complete history path for the duration of this call. */
+bool gfx_thumbnail_set_content_image_path(gfx_thumbnail_path_data_t *path_data,
+      const char *path);
 
 /* Sets current thumbnail content to the specified playlist entry.
  * Returns true if content is valid.
