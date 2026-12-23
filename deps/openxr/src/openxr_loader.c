@@ -1066,22 +1066,11 @@ static XRL_NOINLINE void xrl_layer_scan(xrl_runtime_t *rt, bool implicit,
 #endif
 }
 
-/* An implicit layer is in every instance; an explicit one when the
- * environment's list or the application's names it. */
-static bool xrl_layer_enabled(const xrl_layer_t *layer, const char *env_list,
-      const XrInstanceCreateInfo *info)
-{
-   uint32_t i;
-   if (layer->implicit)
-      return true;
-   if (env_list && xrl_list_has(env_list, XRL_LIST_SEPARATOR, layer->name))
-      return true;
-   if (info && info->enabledApiLayerNames)
-      for (i = 0; i < info->enabledApiLayerCount; i++)
-         if (!strcmp(info->enabledApiLayerNames[i], layer->name))
-            return true;
-   return false;
-}
+/* An implicit layer is in every instance, an explicit one the
+ * environment's list names in every instance too. */
+#define XRL_LAYER_ENABLED(layer, env_list) \
+   (  (layer)->implicit \
+   || ((env_list) && xrl_list_has((env_list), XRL_LIST_SEPARATOR, (layer)->name)))
 
 /* ---- the runtime's manifest ---- */
 
@@ -1841,6 +1830,26 @@ static void xrl_links_unload(xrl_link_t *links, uint32_t count)
    free(links);
 }
 
+/* Adds the first manifest of a name to an instance's layers, unless
+ * the name is among them already: the count of them after. */
+static uint32_t xrl_link_select(xrl_link_t *links, uint32_t selected,
+      const xrl_runtime_t *rt, const char *name, size_t len)
+{
+   uint32_t i;
+   for (i = 0; i < selected; i++)
+      if (     strlen(links[i].layer->name) == len
+            && !memcmp(links[i].layer->name, name, len))
+         return selected;
+   for (i = 0; i < rt->layer_count; i++)
+      if (     strlen(rt->layers[i].name) == len
+            && !memcmp(rt->layers[i].name, name, len))
+      {
+         links[selected++].layer = &rt->layers[i];
+         break;
+      }
+   return selected;
+}
+
 /* Loads and negotiates with the layers an instance gets: the implicit
  * ones, then the explicit ones the environment and the application
  * name, in that order. A layer that will not load is passed over; a
@@ -1902,30 +1911,23 @@ static XRL_NOINLINE XrResult xrl_links_load(const xrl_runtime_t *rt,
    if (!(links = (xrl_link_t*)malloc(rt->layer_count * sizeof(*links))))
       return XR_ERROR_OUT_OF_MEMORY;
 
-   /* Implicit layers in the order they were found, then the named
-    * explicit ones; the first manifest of a name is the layer. */
+   /* Implicit layers in the order they were found, then the explicit
+    * ones in the order the environment and then the application name
+    * them; the first manifest of a name is the layer. */
    for (i = 0; i < rt->layer_count; i++)
+      if (rt->layers[i].implicit)
+         selected = xrl_link_select(links, selected, rt, rt->layers[i].name,
+               strlen(rt->layers[i].name));
+   list = env_list;
+   while ((list = xrl_list_next(list, XRL_LIST_SEPARATOR, &len)))
    {
-      const xrl_layer_t *layer = &rt->layers[i];
-      if (!layer->implicit)
-         continue;
-      for (j = 0; j < selected; j++)
-         if (!strcmp(links[j].layer->name, layer->name))
-            break;
-      if (j == selected)
-         links[selected++].layer = layer;
+      selected = xrl_link_select(links, selected, rt, list, len);
+      list    += len;
    }
-   for (i = 0; i < rt->layer_count; i++)
-   {
-      const xrl_layer_t *layer = &rt->layers[i];
-      if (layer->implicit || !xrl_layer_enabled(layer, env_list, info))
-         continue;
-      for (j = 0; j < selected; j++)
-         if (!strcmp(links[j].layer->name, layer->name))
-            break;
-      if (j == selected)
-         links[selected++].layer = layer;
-   }
+   for (j = 0; j < info->enabledApiLayerCount; j++)
+      selected = xrl_link_select(links, selected, rt,
+            info->enabledApiLayerNames[j],
+            strlen(info->enabledApiLayerNames[j]));
 
    for (i = 0; i < selected; i++)
    {
@@ -2161,7 +2163,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateInstanceExtensionProperties(
       for (i = 0; i < rt->layer_count; i++)
       {
          const xrl_layer_t *layer = &rt->layers[i];
-         if (!xrl_layer_enabled(layer, env_list, NULL))
+         if (!XRL_LAYER_ENABLED(layer, env_list))
             continue;
          for (j = 0; j < layer->ext_count; j++)
          {
@@ -2183,7 +2185,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateInstanceExtensionProperties(
                         && k <  rt->layers[l].ext_first
                               + rt->layers[l].ext_count)
                      other = &rt->layers[l];
-               if (!other || !xrl_layer_enabled(other, env_list, NULL))
+               if (!other || !XRL_LAYER_ENABLED(other, env_list))
                   continue;
                if (k < layer->ext_first + j)
                   seen = true;
@@ -2208,7 +2210,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateInstanceExtensionProperties(
       {
          bool in_layer = false;
          for (j = 0; j < rt->layer_count && !in_layer; j++)
-            if (xrl_layer_enabled(&rt->layers[j], env_list, NULL))
+            if (XRL_LAYER_ENABLED(&rt->layers[j], env_list))
                in_layer = xrl_exts_have(
                      rt->layer_exts + rt->layers[j].ext_first,
                      rt->layers[j].ext_count, rt->exts[i].extensionName);

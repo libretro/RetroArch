@@ -5,7 +5,8 @@
  *
  *   no layers    the runtime's extensions, and a call that reaches it.
  *   explicit     a layer XR_ENABLE_API_LAYERS names, or the
- *                application: its extensions, its place in the chain.
+ *                application: its extensions, its place in the chain,
+ *                and two of them in the order they are named.
  *   implicit     a layer found in the configuration directories, with
  *                the variable that disables it, and above an explicit
  *                one (not on Windows, where these are registry
@@ -54,14 +55,17 @@
 #define LAYER_EXTENSION    "XR_STUB_layer_extension"
 #define IMPLICIT_EXTENSION "XR_STUB_implicit_extension"
 #define LAYER_NAME         "XR_APILAYER_STUB_explicit"
+#define SECOND_NAME        "XR_APILAYER_STUB_second"
 #define IMPLICIT_NAME      "XR_APILAYER_STUB_implicit"
 #define IMPLICIT_DISABLE   "XR_STUB_DISABLE_IMPLICIT"
 
 #if defined(_WIN32)
+#define LIST_SEP    ";"
 #define LIB_RUNTIME "stub_runtime.dll"
 #define LIB_LAYER   "stub_layer.dll"
 #define LIB_LAYER2  "stub_layer2.dll"
 #else
+#define LIST_SEP    ":"
 #define LIB_RUNTIME "libstub_runtime.so"
 #define LIB_LAYER   "libstub_layer.so"
 #define LIB_LAYER2  "libstub_layer2.so"
@@ -254,6 +258,22 @@ static void layer_cases(void)
    fill_create_info(&info, exts, 2, layers, 1);
    if ((marks = traced(&info, &res)) != 1)
       fail("explicit by application: trace %d, result %d", marks, (int)res);
+
+   /* Two named layers: the first named is the first called, and the
+    * second negotiates under the name its manifest gives. */
+   set_env("XR_ENABLE_API_LAYERS", LAYER_NAME LIST_SEP SECOND_NAME);
+   fill_create_info(&info, exts, 2, NULL, 0);
+   if ((marks = traced(&info, &res)) != 21)
+      fail("two layers in order: trace %d, result %d", marks, (int)res);
+   set_env("XR_ENABLE_API_LAYERS", SECOND_NAME LIST_SEP LAYER_NAME);
+   if ((marks = traced(&info, &res)) != 12)
+      fail("two layers reversed: trace %d, result %d", marks, (int)res);
+   /* The application's come after the environment's. */
+   set_env("XR_ENABLE_API_LAYERS", SECOND_NAME);
+   fill_create_info(&info, exts, 2, layers, 1);
+   if ((marks = traced(&info, &res)) != 12)
+      fail("environment then application: trace %d, result %d", marks,
+            (int)res);
 
    /* A layer that does not exist, and the loader usable after. */
    set_env("XR_ENABLE_API_LAYERS", "XR_APILAYER_STUB_absent");
@@ -453,6 +473,22 @@ static bool write_manifests(const char *dir)
          "         { \"name\": \"" LAYER_EXTENSION "\", \"extension_version\": \"3\" },\n"
          "         { \"name\": \"" STUB_EXTENSION "\", \"extension_version\": 7 }\n"
          "      ]\n"
+         "   }\n"
+         "}\n", dir);
+   if (!write_file(path, text))
+      return false;
+   sprintf(path, "%s/gen/explicit/stub_second.json", dir);
+   sprintf(text,
+         "{\n"
+         "   \"file_format_version\": \"1.0.0\",\n"
+         "   \"api_layer\": {\n"
+         "      \"name\": \"" SECOND_NAME "\",\n"
+         "      \"library_path\": \"%s/" LIB_LAYER2 "\",\n"
+         "      \"api_version\": \"1.0\",\n"
+         "      \"implementation_version\": \"1\",\n"
+         "      \"functions\": {\n"
+         "         \"xrNegotiateLoaderApiLayerInterface\": \"stubNegotiateLayer\"\n"
+         "      }\n"
          "   }\n"
          "}\n", dir);
    if (!write_file(path, text))
