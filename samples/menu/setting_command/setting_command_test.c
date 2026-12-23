@@ -2984,6 +2984,40 @@ static void lane_input_port_rows(void)
    settings->uints.input_max_users = saved;
 }
 
+/* Only Ozone and MaterialUI expose the extra sublabel selection row.
+ * Keep that conditional row while reserving the surrounding list. */
+static void lane_menu_views_sublabel(void)
+{
+   static const char *names[] = { "ozone", "glui", "rgui" };
+   struct menu_state *menu = menu_state_get_ptr();
+   const menu_ctx_driver_t *saved = menu->driver_ctx;
+   settings_t *settings = config_get_ptr();
+   bool show = settings->bools.menu_show_sublabels;
+   bool advanced = settings->bools.menu_show_advanced_settings;
+   menu_ctx_driver_t fake;
+   unsigned i;
+   if (!saved)
+      return;
+   fake = *saved;
+   menu->driver_ctx = &fake;
+   settings->bools.menu_show_sublabels = true;
+   settings->bools.menu_show_advanced_settings = true;
+   for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+   {
+      menu_rows_t list = {0};
+      size_t row;
+      fake.ident = names[i];
+      menu_displaylist_build_list(&list, settings,
+            DISPLAYLIST_MENU_VIEWS_SETTINGS_LIST, false);
+      row = hdr_list_find(&list, MENU_ENUM_LABEL_MENU_SHOW_SUBLABELS_CURRENT_SELECTION_ONLY);
+      CHECK((row < list.size) == (i < 2), "driver-specific sublabel row");
+      menu_rows_deinitialize(&list);
+   }
+   settings->bools.menu_show_sublabels = show;
+   settings->bools.menu_show_advanced_settings = advanced;
+   menu->driver_ctx = saved;
+}
+
 int main(int argc, char *argv[])
 {
    char dir[512];
@@ -3059,6 +3093,7 @@ int main(int argc, char *argv[])
 #endif
 
    lane_input_port_rows();
+   lane_menu_views_sublabel();
    lane_numeric_dropdown();
    lane_string_dropdown();
 #ifdef HAVE_LIBRETRODB

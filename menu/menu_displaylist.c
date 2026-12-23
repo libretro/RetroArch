@@ -15090,7 +15090,13 @@ unsigned menu_displaylist_build_list(
                      MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                         build_list[i].enum_idx,  build_list[i].parse_type,
                         false) == 0)
+               {
+                  if (!count)
+                     menu_displaylist_reserve_settings_rows(list,
+                           (unsigned)ARRAY_SIZE(build_list) - i - 1,
+                           settings->bools.menu_show_advanced_settings);
                   count++;
+               }
             }
          }
          break;
@@ -15966,7 +15972,13 @@ unsigned menu_displaylist_build_list(
                if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                         build_list[i].enum_idx,  build_list[i].parse_type,
                         false) == 0)
+               {
+                  if (!count)
+                     menu_displaylist_reserve_settings_rows(list,
+                           (unsigned)ARRAY_SIZE(build_list) - i - 1,
+                           settings->bools.menu_show_advanced_settings);
                   count++;
+               }
 
                if (     build_list[i].enum_idx == MENU_ENUM_LABEL_MENU_SHOW_SUBLABELS
                      && settings->bools.menu_show_sublabels
