@@ -9,7 +9,10 @@
  * audio_driver_start(). Held here on the shipping functions from
  * audio/audio_driver.c, for the int16 batch, the float batch and the
  * per-sample entry, with a device that records every write and the
- * driver's running state at the time. */
+ * driver's running state at the time.
+ *
+ * Also that the underrun count leaves out the silence a device plays
+ * while content loads, before the core's first audio. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +23,7 @@
 static int16_t  source_i[FRAMES * 2];
 static float    source_f[FRAMES * 2];
 static size_t   device_bytes;
+static size_t   device_underruns;
 static unsigned write_calls, writes_while_stopped;
 static bool     device_running;
 static unsigned failures;
@@ -82,6 +86,7 @@ static size_t test_avail(void *data) { (void)data; return device_bytes; }
 static size_t test_wait(void *data, size_t len)
 { (void)data; (void)len; return device_bytes; }
 static bool test_float(void *data) { (void)data; return false; }
+static size_t test_underruns(void *data) { (void)data; return device_underruns; }
 static void test_free(void *data) { (void)data; }
 static void test_nonblock(void *data, bool state) { (void)data; (void)state; }
 
@@ -295,6 +300,29 @@ static void test_session_mix(void)
    record_st->driver = was;
 }
 
+static void test_load_underruns(void)
+{
+   size_t started = device_underruns;
+
+   printf("underruns while loading:\n");
+   device_underruns += 2;
+   expect("a starved core is counted",
+         audio_driver_get_underruns() == device_underruns - 30);
+
+   expect("the driver is carried to the next content",
+         audio_driver_session_carry(44100.0));
+   device_underruns += 40;
+   expect("silence before the core's first audio is not counted",
+         started == 30 && audio_driver_get_underruns() == 0);
+   audio_driver_sample_batch(source_i, FRAMES);
+   expect("the count starts at zero with that audio",
+         audio_driver_get_underruns() == 0);
+   expect("and so do the buffer statistics",
+         audio_driver_st.free_samples_count == 0);
+   device_underruns += 3;
+   expect("it counts from there", audio_driver_get_underruns() == 3);
+}
+
 int main(void)
 {
    audio_driver_state_t *st = &audio_driver_st;
@@ -315,6 +343,7 @@ int main(void)
    audio_null.write_avail       = test_avail;
    audio_null.buffer_size       = test_avail;
    audio_null.wait_writable     = test_wait;
+   audio_null.underruns         = test_underruns;
    for (i = 0; i < FRAMES * 2; i++)
    {
       source_i[i] = (int16_t)((int)(i % 1000) - 500);
@@ -346,6 +375,8 @@ int main(void)
 
    printf("core audio against a stopped driver:\n");
 
+   /* Before any audio */
+   device_underruns = 30;
    submit_all();
    expect("a driver that came up running takes core audio", write_calls > 0);
    expect("recording receives complete PCM from all core callback styles",
@@ -372,6 +403,7 @@ int main(void)
    expect("recording keeps complete PCM after device output resumes",
          recorded_frames == before_recorded + expected_frames && !record_bad);
 
+   test_load_underruns();
    test_session_mix();
    record_st->data = NULL;
    record_st->driver = NULL;

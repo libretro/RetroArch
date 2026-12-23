@@ -1160,6 +1160,10 @@ typedef struct
     * while the device plays down what it queued. See
     * audio_driver_fastforward_end(). */
    retro_atomic_int_t    ff_drain_frames;
+   /* The driver's underrun count when the core's first audio reached the
+    * device, and whether it has: silence while loading is not counted. */
+   size_t                underruns_base;
+   retro_atomic_int_t    underruns_based;
 
    /* The layout the device was opened with - AUDIO_LAYOUT_STEREO
     * unless the driver reports a wider one - its channel count, and
@@ -1915,8 +1919,8 @@ void audio_driver_set_core_multi(bool core_multi);
  * not intercepting. */
 void audio_driver_set_float_gate(audio_driver_float_gate_t gate);
 
-/* Periods the device played silence for want of audio since the driver
- * was initialised, where the driver counts them; 0 otherwise. */
+/* Periods the device played silence for want of audio since the core's
+ * first audio reached it, where the driver counts them; 0 otherwise. */
 size_t audio_driver_get_underruns(void);
 
 enum audio_thread_grant audio_driver_get_thread_grant(void);
