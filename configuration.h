@@ -311,6 +311,9 @@ typedef struct settings
       unsigned video_rotation;
       unsigned video_stereo_mode;
       unsigned video_screen_layout;
+      unsigned video_screen_small_position;
+      unsigned video_screen_small_size;
+      unsigned video_screen_gap;
       unsigned video_split_screens;
       unsigned video_split_gap;
       unsigned video_screen_corner[RETRO_VIDEO_VIEWS_MAX];
@@ -667,6 +670,7 @@ typedef struct settings
       float video_hdr_display_paper_white_nits[VIDEO_HDR_DISPLAYS_MAX];
       float video_hdr_display_menu_nits[VIDEO_HDR_DISPLAYS_MAX];
 #endif
+      float video_screen_ratio;
       float video_openxr_distance;
       float video_openxr_width;
 
@@ -767,6 +771,7 @@ typedef struct settings
       bool video_pal60_enable;
       bool video_smooth;
       bool video_stereo_swap_eyes;
+      bool video_screen_swap;
       bool video_openxr_enable;
       bool video_openxr_menu_follow;
       bool video_openxr_perf_boost;
@@ -1924,7 +1929,8 @@ struct video_screen_prefs;
 struct video_screen_shaders;
 /* $CONFIG/<library_name>/<library_name>.screens.cfg, $CONFIG as
  * overrides and core options find it, into @prefs, which the caller has
- * cleared: each valid entry marked set; in_use when the file was there.
+ * cleared: each valid entry marked set, the layout settings' under their
+ * global keys; in_use when the file was there.
  * A Shader's path goes to @shaders as written; NULL @shaders: a path is
  * no entry. False with no file or no name. */
 bool config_load_video_screen_prefs(const char *library_name,

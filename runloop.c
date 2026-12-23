@@ -7852,6 +7852,7 @@ bool runloop_event_init_core(
 
    /* The core's own screen choices, over its overrides */
    memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+   memset(&video_st->views_emphasis, 0, sizeof(video_st->views_emphasis));
    video_st->screen_prefs.core_loaded = (type != CORE_TYPE_DUMMY);
    if (video_st->screen_prefs.core_loaded)
    {

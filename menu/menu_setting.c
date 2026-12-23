@@ -4266,6 +4266,55 @@ static size_t setting_get_string_representation_video_screen_layout(
          case VIDEO_SCREEN_LAYOUT_AUTO:
             msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO;
             break;
+         case VIDEO_SCREEN_LAYOUT_LARGE_SMALL:
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_LARGE_SMALL;
+            break;
+         case VIDEO_SCREEN_LAYOUT_HYBRID:
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HYBRID;
+            break;
+         case VIDEO_SCREEN_LAYOUT_SINGLE:
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_SINGLE;
+            break;
+         default:
+            return 0;
+      }
+      return setting_copy_message( msg, s, len);
+   }
+   return 0;
+}
+
+static size_t setting_get_string_representation_video_screen_small_position(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   if (setting)
+   {
+      enum msg_hash_enums msg;
+      switch (*setting->value.target.unsigned_integer)
+      {
+         case VIDEO_SMALL_POSITION_RIGHT_TOP:
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_RIGHT_TOP;
+            break;
+         case VIDEO_SMALL_POSITION_RIGHT:
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_RIGHT;
+            break;
+         case VIDEO_SMALL_POSITION_RIGHT_BOTTOM:
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_RIGHT_BOTTOM;
+            break;
+         case VIDEO_SMALL_POSITION_LEFT_TOP:
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_LEFT_TOP;
+            break;
+         case VIDEO_SMALL_POSITION_LEFT:
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_LEFT;
+            break;
+         case VIDEO_SMALL_POSITION_LEFT_BOTTOM:
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_LEFT_BOTTOM;
+            break;
+         case VIDEO_SMALL_POSITION_ABOVE:
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_ABOVE;
+            break;
+         case VIDEO_SMALL_POSITION_BELOW:
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_BELOW;
+            break;
          default:
             return 0;
       }

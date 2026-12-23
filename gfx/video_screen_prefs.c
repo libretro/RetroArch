@@ -617,6 +617,15 @@ static bool video_layout_prefs_take(video_layout_values_t *to,
    return changed;
 }
 
+void video_layout_prefs_check(video_layout_values_t *values,
+      const video_layout_values_t *defaults)
+{
+   unsigned p;
+   for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
+      if (!video_layout_pref_valid(values, p))
+         video_layout_prefs_take(values, defaults, p);
+}
+
 void video_layout_prefs_resolve(const video_screen_prefs_t *prefs,
       const video_layout_values_t *global, video_layout_values_t *out)
 {

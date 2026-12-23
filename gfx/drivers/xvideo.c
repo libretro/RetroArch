@@ -1343,6 +1343,7 @@ static bool xv_views_failed_again(const xv_t *xv,
       && a->rotation       == b->rotation
       && a->stretch        == b->stretch
       && a->swap_eyes      == b->swap_eyes
+      && a->swap_screens   == b->swap_screens
       && a->scale_integer  == b->scale_integer;
 }
 

@@ -530,6 +530,7 @@ typedef struct video_views_layout_settings
    unsigned core_rotation;    /* rotation minus this is the user's turn */
    bool stretch;
    bool swap_eyes;
+   bool swap_screens;    /* the map has the pairs; XVideo compares this */
    bool scale_integer;   /* global; the map's integer bits decide */
 } video_views_layout_settings_t;
 

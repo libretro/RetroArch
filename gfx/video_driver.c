@@ -6461,6 +6461,68 @@ void video_driver_screen_set(unsigned screen, unsigned bits,
          ? video_driver_screens_insets(video_st) : video_st->screens_insets);
 }
 
+static void video_driver_screen_layout_defaults(video_layout_values_t *out)
+{
+   memset(out, 0, sizeof(*out));
+   out->ratio          = VIDEO_SCREEN_RATIO_DEFAULT;
+   out->small_position = VIDEO_SMALL_POSITION_RIGHT;
+   out->small_size     = VIDEO_SMALL_SIZE_MAX;
+}
+
+void video_driver_screen_layout_get(video_layout_values_t *out)
+{
+   video_layout_values_t defaults;
+   const video_screen_prefs_t *prefs = &video_driver_st.screen_prefs;
+   settings_t *settings              = config_get_ptr();
+   video_driver_screen_layout_defaults(&defaults);
+   if (!settings)
+   {
+      *out = defaults;
+      return;
+   }
+   out->layout         = settings->uints.video_screen_layout;
+   out->swap           = settings->bools.video_screen_swap;
+   out->ratio          = settings->floats.video_screen_ratio;
+   out->gap            = settings->uints.video_screen_gap;
+   out->small_position = settings->uints.video_screen_small_position;
+   out->small_size     = settings->uints.video_screen_small_size;
+   video_layout_prefs_check(out, &defaults);
+   video_layout_prefs_resolve(prefs->in_use ? prefs : NULL, out, out);
+}
+
+void video_driver_screen_layout_set(unsigned bits,
+      const video_layout_values_t *values)
+{
+   video_layout_values_t defaults;
+   video_driver_state_t *video_st = &video_driver_st;
+   settings_t *settings           = config_get_ptr();
+   if (video_st->screen_prefs.in_use)
+   {
+      video_layout_prefs_set(&video_st->screen_prefs, bits, values);
+      return;
+   }
+   if (!settings)
+      return;
+   if (!values)
+   {
+      video_driver_screen_layout_defaults(&defaults);
+      values = &defaults;
+   }
+   if (bits & VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT))
+      settings->uints.video_screen_layout         = values->layout;
+   if (bits & VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP))
+      settings->bools.video_screen_swap           = values->swap;
+   if (bits & VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_RATIO))
+      settings->floats.video_screen_ratio         = values->ratio;
+   if (bits & VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_GAP))
+      settings->uints.video_screen_gap            = values->gap;
+   if (bits & VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SMALL_POSITION))
+      settings->uints.video_screen_small_position = values->small_position;
+   if (bits & VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SMALL_SIZE))
+      settings->uints.video_screen_small_size     = values->small_size;
+   settings->flags |= SETTINGS_FLG_MODIFIED;
+}
+
 void video_driver_screen_set_shader(unsigned screen, const char *path)
 {
    video_screen_values_t values;
@@ -6819,16 +6881,23 @@ void video_driver_headset_poll(void)
 static void video_driver_views_params(const settings_t *settings,
       video_views_layout_settings_t *out)
 {
+   video_layout_values_t layout;
    unsigned aspect_idx = settings->uints.video_aspect_ratio_idx;
 
+   video_driver_screen_layout_get(&layout);
    /* The redraw compares and publishes the whole value. */
    memset(out, 0, sizeof(*out));
+   out->ratio          = layout.ratio;
+   out->gap            = layout.gap;
+   out->small_position = layout.small_position;
+   out->small_size     = layout.small_size;
    out->stereo_mode    = settings->uints.video_stereo_mode;
-   out->screen_layout  = settings->uints.video_screen_layout;
+   out->screen_layout  = layout.layout;
    out->rotation       = retroarch_get_rotation() % 4;
    out->core_rotation  = (out->rotation - settings->uints.video_rotation) & 3u;
    out->stretch        = !settings->bools.video_force_aspect;
    out->swap_eyes      = settings->bools.video_stereo_swap_eyes;
+   out->swap_screens   = layout.swap;
    out->scale_integer  = settings->bools.video_scale_integer;
 
    if (aspect_idx == ASPECT_RATIO_CUSTOM)
@@ -7972,6 +8041,7 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
    const size_t bytes  = sizeof(video_views_map_t) - offset;
    unsigned char *frame = (unsigned char*)&video_st->views_frame + offset;
    video_views_map_t *core = &video_st->views_core;
+   video_layout_values_t layout;
    if (!arranged && !upload)
       return;
    if (arranged)
@@ -7997,6 +8067,18 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
       video_screen_prefs_arrange(video_st->screens_resolved,
             video_st->screens_defaults, screens,
             video_st->views_images_arranged, turned, core);
+      video_driver_screen_layout_get(&layout);
+      if (!repeat)
+      {
+         unsigned s;
+         unsigned emphasis = 0;
+         for (s = 0; s < screens->count; s++)
+            if (screens->screens[s].flags & RETRO_VIDEO_SCREEN_FLAG_EMPHASIS)
+               emphasis |= 1u << s;
+         video_views_emphasis_take(&video_st->views_emphasis, emphasis);
+      }
+      video_views_places(core, screens, layout.layout, layout.swap,
+            video_st->views_emphasis.held);
       drawn = ((1u << core->num_screens) - 1u)
             & ~(core->viewless | core->left_out | core->blank | core->image);
       /* The frame repeated has no pixels for a screen it did not draw */

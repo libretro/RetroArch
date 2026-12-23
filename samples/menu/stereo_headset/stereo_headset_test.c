@@ -592,7 +592,8 @@ static void lane_placement(void)
 /* Vertical by default; each value shows its own name. */
 static void lane_screen_layout(void)
 {
-   static const char *const shown[] = { "Vertical", "Horizontal", "Auto" };
+   static const char *const shown[] = { "Vertical", "Horizontal", "Auto",
+      "Large + Small", "Hybrid", "Single" };
    char s[64];
    unsigned i;
    settings_t *settings     = config_get_ptr();
@@ -602,8 +603,8 @@ static void lane_screen_layout(void)
    CHECK(setting != NULL, "fixture: no Screen Layout setting");
    if (!setting)
       return;
-   CHECK(setting->aux.range.max == VIDEO_SCREEN_LAYOUT_AUTO,
-         "Screen Layout stops at %g, want Auto", setting->aux.range.max);
+   CHECK(setting->aux.range.max == VIDEO_SCREEN_LAYOUT_SINGLE,
+         "Screen Layout stops at %g, want Single", setting->aux.range.max);
    CHECK(settings->uints.video_screen_layout
          == VIDEO_SCREEN_LAYOUT_VERTICAL,
          "Screen Layout is %u by default, want Vertical",
@@ -619,6 +620,42 @@ static void lane_screen_layout(void)
    }
    configuration_set_uint(settings, settings->uints.video_screen_layout,
          VIDEO_SCREEN_LAYOUT_VERTICAL);
+}
+
+/* Right by default; each value shows its own name. */
+static void lane_small_position(void)
+{
+   static const char *const shown[] = { "Right, Top", "Right",
+      "Right, Bottom", "Left, Top", "Left", "Left, Bottom", "Above",
+      "Below" };
+   char s[64];
+   unsigned i;
+   settings_t *settings     = config_get_ptr();
+   rarch_setting_t *setting = menu_setting_find_enum(
+         MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_POSITION);
+
+   CHECK(setting != NULL, "fixture: no Small Screen Position setting");
+   if (!setting)
+      return;
+   CHECK(setting->aux.range.max == VIDEO_SMALL_POSITION_BELOW,
+         "Small Screen Position stops at %g, want Below",
+         setting->aux.range.max);
+   CHECK(settings->uints.video_screen_small_position
+         == VIDEO_SMALL_POSITION_RIGHT,
+         "Small Screen Position is %u by default, want Right",
+         settings->uints.video_screen_small_position);
+   for (i = 0; i < ARRAY_SIZE(shown); i++)
+   {
+      configuration_set_uint(settings,
+            settings->uints.video_screen_small_position, i);
+      s[0] = '\0';
+      setting->actions->repr(setting, s, sizeof(s));
+      CHECK(string_is_equal(s, shown[i]),
+            "small position %u shows \"%s\", want \"%s\"", i, s, shown[i]);
+   }
+   configuration_set_uint(settings,
+         settings->uints.video_screen_small_position,
+         VIDEO_SMALL_POSITION_RIGHT);
 }
 
 /* Touch Hands, Touch Button and Touch Passthrough: Both, Trigger and
@@ -2258,6 +2295,7 @@ int main(int argc, char *argv[])
    lane_headset_controls();
    lane_placement();
    lane_screen_layout();
+   lane_small_position();
    lane_touch_rows();
    lane_touch_button_offered();
    lane_touch_button_controller();

@@ -2499,6 +2499,8 @@ typedef struct
    unsigned views_split_core;
    /* The screens the last snapshot drew with pixels, a bit a screen */
    unsigned views_drawn;
+   /* The core's emphasis as the layouts take it, main thread */
+   video_views_emphasis_t views_emphasis;
    /* The view count the driver instance was last told. */
    unsigned views_driver_count;
    /* The status video_driver_views_status_changed() last saw. */
@@ -3034,6 +3036,14 @@ unsigned video_driver_screen_get(unsigned screen, video_screen_values_t *out);
  * of 0, Default, clears the core's entry too. */
 void video_driver_screen_set(unsigned screen, unsigned bits,
       const video_screen_values_t *values);
+/* Main thread. The layout settings as RetroArch uses them: a global one
+ * out of its range is its default. */
+void video_driver_screen_layout_get(video_layout_values_t *out);
+/* Main thread. Writes the VIDEO_LAYOUT_PREF_BIT()s @bits of @values where
+ * video_driver_screen_set() writes. NULL @values clears the core's
+ * entries, or sets the global ones to their defaults. */
+void video_driver_screen_layout_set(unsigned bits,
+      const video_layout_values_t *values);
 /* Main thread, only while screen_prefs.in_use: screen @screen's Shader
  * set to the file @path, kept as given. */
 void video_driver_screen_set_shader(unsigned screen, const char *path);

@@ -9809,9 +9809,25 @@ static float *config_video_screen_prefs_xr(video_screen_xr_t *xr,
    return NULL;
 }
 
+/* @pref's key, the global setting's */
+static const char *config_video_layout_key(unsigned pref)
+{
+   static const char *const keys[VIDEO_LAYOUT_PREF_COUNT] = {
+      "video_screen_layout",
+      "video_screen_swap",
+      "video_screen_ratio",
+      "video_screen_gap",
+      "video_screen_small_position",
+      "video_screen_small_size"
+   };
+   return keys[pref];
+}
+
 bool config_load_video_screen_prefs(const char *library_name,
       video_screen_prefs_t *prefs, video_screen_shaders_t *shaders)
 {
+   video_layout_values_t layout;
+   unsigned layout_bits = 0;
    unsigned i, p;
    config_file_t *conf;
    char *path;
@@ -9825,6 +9841,38 @@ bool config_load_video_screen_prefs(const char *library_name,
       return false;
    }
    free(path);
+   memset(&layout, 0, sizeof(layout));
+   for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
+   {
+      const char *key = config_video_layout_key(p);
+      bool found      = false;
+      switch (p)
+      {
+         case VIDEO_LAYOUT_PREF_LAYOUT:
+            found = config_get_uint(conf, key, &layout.layout);
+            break;
+         case VIDEO_LAYOUT_PREF_SWAP:
+            found = config_get_bool(conf, key, &layout.swap);
+            break;
+         case VIDEO_LAYOUT_PREF_RATIO:
+            found = config_get_float(conf, key, &layout.ratio);
+            break;
+         case VIDEO_LAYOUT_PREF_GAP:
+            found = config_get_uint(conf, key, &layout.gap);
+            break;
+         case VIDEO_LAYOUT_PREF_SMALL_POSITION:
+            found = config_get_uint(conf, key, &layout.small_position);
+            break;
+         case VIDEO_LAYOUT_PREF_SMALL_SIZE:
+            found = config_get_uint(conf, key, &layout.small_size);
+            break;
+         default:
+            break;
+      }
+      if (found && video_layout_pref_valid(&layout, p))
+         layout_bits |= VIDEO_LAYOUT_PREF_BIT(p);
+   }
+   video_layout_prefs_set(prefs, layout_bits, &layout);
    /* Each entry checked as the global load checks its key, if it has one */
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
@@ -12067,7 +12115,7 @@ bool config_save_video_screen_prefs(const char *library_name,
    unsigned i, p;
    config_file_t *conf;
    char *path;
-   bool any = false;
+   bool any = prefs->layout_set != 0;
    bool ret = false;
    if (!prefs->dirty)
       return false;
@@ -12095,6 +12143,36 @@ bool config_save_video_screen_prefs(const char *library_name,
       return false;
    }
    conf->flags |= CONF_FILE_FLG_POOL_STRINGS;
+   for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
+   {
+      const char *key = config_video_layout_key(p);
+      if (!(prefs->layout_set & VIDEO_LAYOUT_PREF_BIT(p)))
+         continue;
+      switch (p)
+      {
+         case VIDEO_LAYOUT_PREF_LAYOUT:
+            config_set_uint(conf, key, prefs->layout.layout);
+            break;
+         case VIDEO_LAYOUT_PREF_SWAP:
+            config_set_string(conf, key,
+                  prefs->layout.swap ? "true" : "false");
+            break;
+         case VIDEO_LAYOUT_PREF_RATIO:
+            config_set_float(conf, key, prefs->layout.ratio);
+            break;
+         case VIDEO_LAYOUT_PREF_GAP:
+            config_set_uint(conf, key, prefs->layout.gap);
+            break;
+         case VIDEO_LAYOUT_PREF_SMALL_POSITION:
+            config_set_uint(conf, key, prefs->layout.small_position);
+            break;
+         case VIDEO_LAYOUT_PREF_SMALL_SIZE:
+            config_set_uint(conf, key, prefs->layout.small_size);
+            break;
+         default:
+            break;
+      }
+   }
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
       video_screen_values_t *values = &prefs->values[i];

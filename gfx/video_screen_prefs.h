@@ -197,6 +197,10 @@ size_t video_screen_prefs_key(unsigned screen, unsigned pref,
 bool video_layout_pref_valid(const video_layout_values_t *values,
       unsigned pref);
 
+/* Pure. Each of @values out of its range becomes @defaults' */
+void video_layout_prefs_check(video_layout_values_t *values,
+      const video_layout_values_t *defaults);
+
 /* Each value from @prefs where set, else @global. @prefs may be NULL.
  * @out may be @global. */
 void video_layout_prefs_resolve(const video_screen_prefs_t *prefs,
