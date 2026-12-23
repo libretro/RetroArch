@@ -605,6 +605,33 @@ static void lifetime_run(HWND w, bool ex)
          ex ? "D3D9Ex" : "D3D9", i, fails - before);
 }
 
+/* A driver that goes with a texture still bound takes its device with
+ * it: the texture let go, nothing the device holds may hold it back. */
+static void unbind_run(HWND w, bool ex)
+{
+   d3d9_video_t *d3d       = (d3d9_video_t*)calloc(1, sizeof(*d3d));
+   LPDIRECT3DTEXTURE9 tex  = NULL;
+   ULONG left              = 1;
+
+   if (d3d && (d3d->dev = make_device(w, ex, D3DSWAPEFFECT_DISCARD)))
+   {
+      if (SUCCEEDED(d3d9_tex_create(d3d->dev, 16, 16, 1, 0,
+                  D3DFMT_A8R8G8B8, &tex)))
+      {
+         IDirect3DDevice9_SetTexture(d3d->dev, 0,
+               (IDirect3DBaseTexture9*)tex);
+         IDirect3DTexture9_Release(tex);
+      }
+      d3d9_hlsl_deinitialize(d3d);
+      left = IDirect3DDevice9_Release(d3d->dev);
+   }
+   if (!tex || left)
+      fails++;
+   printf("[%s] D3D9%s: a bound texture does not keep the device (%lu left)\n",
+         (!tex || left) ? "FAIL" : "pass", ex ? "Ex" : "", (unsigned long)left);
+   free(d3d);
+}
+
 static void recursive_run(void)
 {
    static d3d9_video_t d3d;
@@ -1034,6 +1061,8 @@ int main(void)
    present_run(w);
    layout_run();
    recursive_run();
+   unbind_run(w, false);
+   unbind_run(w, true);
    lifetime_run(w, false);
    lifetime_run(w, true);
    contention_run(w, false);

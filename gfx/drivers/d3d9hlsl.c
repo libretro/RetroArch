@@ -7534,6 +7534,8 @@ static void d3d9_hlsl_hw_init(d3d9_video_t *d3d, const video_info_t *info)
 
 static void d3d9_hlsl_deinitialize(d3d9_video_t *d3d)
 {
+   d3d9_tex_unbind_all(d3d->dev);
+
 #ifdef D3D9_VIEWS
    /* The device objects over frame memory: made again on use */
    d3d9_frame_mem_device_lost(&d3d->sw_fb);

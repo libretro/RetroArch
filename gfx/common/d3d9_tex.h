@@ -272,4 +272,15 @@ static INLINE DWORD d3d9_vbuf_rewrite_flags(LPDIRECT3DVERTEXBUFFER9 vb)
 
 #endif
 
+/* Before the driver lets go of its textures: none left bound. A bound
+ * one outlives its release, its twin with it, and the twin holds the
+ * device: that would never go, nor what it has of the display's memory. */
+static INLINE void d3d9_tex_unbind_all(LPDIRECT3DDEVICE9 dev)
+{
+   DWORD i;
+   if (dev)
+      for (i = 0; i < 16; i++)
+         IDirect3DDevice9_SetTexture(dev, i, NULL);
+}
+
 #endif

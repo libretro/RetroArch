@@ -3460,6 +3460,8 @@ static void d3d9_cg_deinitialize(d3d9_video_t *d3d)
    if (!d3d)
       return;
 
+   d3d9_tex_unbind_all(d3d->dev);
+
 #ifdef D3D9_VIEWS
    /* The device objects over frame memory: made again on use */
    d3d9_frame_mem_device_lost(&d3d->sw_fb);
