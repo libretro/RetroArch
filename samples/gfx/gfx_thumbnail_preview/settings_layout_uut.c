@@ -51,3 +51,13 @@ const void *layout_savestate_entry_setup(void *menu_blob, size_t menu_size,
          sizeof(runloop_st->savestate_dir));
    return &entry;
 }
+
+void layout_savestate_options(bool block, bool by_folder, bool by_core)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   settings_t *settings = config_get_ptr();
+   runloop_st->system.info.block_extract = block;
+   runloop_st->system.info.library_name = "TestCore";
+   settings->bools.sort_savestates_by_content_enable = by_folder;
+   settings->bools.sort_savestates_enable = by_core;
+}

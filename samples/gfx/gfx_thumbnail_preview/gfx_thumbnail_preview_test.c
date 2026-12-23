@@ -419,6 +419,7 @@ static void env_set(const char *name, const char *value)
 extern int stub_playlist_entry_set(const char *savestate_dir,
       const char *entry_path);
 extern void stub_dir_savestate_set(const char *d);
+extern void layout_savestate_options(bool block, bool by_folder, bool by_core);
 static void lane_savestate_thumbnail_path(void)
 {
    int  i;
@@ -487,6 +488,27 @@ static void lane_savestate_thumbnail_path(void)
    gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 2);
    check("savestate path", "configured folder uses only the member leaf",
          ok && !strcmp(path, "./Disc.state2.png"));
+   ok = stub_playlist_entry_set(".", "/roms/System/Game.v2.zip#sub/Disc.bin");
+   layout_savestate_options(false, true, true);
+   gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 0);
+   check("savestate path", "sort by extracted folder and core",
+         ok && !strcmp(path, "./sub/TestCore/Disc.state.png"));
+   layout_savestate_options(true, true, true);
+   gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 0);
+   check("savestate path", "blocked extraction sorts by archive parent",
+         ok && !strcmp(path, "./System/TestCore/Game.v2.state.png"));
+   layout_savestate_options(true, false, false);
+   stub_dir_savestate_set("");
+   gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 4);
+   check("savestate path", "blocked extraction beside the archive",
+         ok && !strcmp(path, "/roms/System/Game.v2.state4.png"));
+   stub_dir_savestate_set(".");
+   ok = stub_playlist_entry_set(".", "/roms/System/Game.zip#Disc.bin");
+   layout_savestate_options(false, true, false);
+   gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 0);
+   check("savestate path", "flat member sorts by archive parent",
+         ok && !strcmp(path, "./System/Disc.state.png"));
+   layout_savestate_options(false, false, false);
    stub_dir_savestate_set(NULL);
    stub_playlist_entry_set(NULL, NULL);
 }

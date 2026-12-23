@@ -5475,7 +5475,16 @@ static void gfx_savestate_content_dir(char *dir, size_t capacity,
    if (member)
    {
       size_t prefix = member - path - 1;
-      size_t folders = base - member;
+      size_t folders;
+      /* Blocked extraction uses the archive's own directory. */
+      if (base < member)
+      {
+         prefix = base - path;
+         memcpy(dir, path, prefix);
+         dir[prefix] = '\0';
+         return;
+      }
+      folders = base - member;
       memcpy(dir, path, prefix);
       dir[prefix] = '\0';
       prefix = path_basedir(dir);
@@ -5496,7 +5505,7 @@ static size_t gfx_savestate_playlist_path(char *out, size_t len,
    const char *path = entry_path;
    const char *member = NULL;
    const char *base = path_basename(path);
-   const char *dot;
+   const char *dot = NULL;
    const char *configured = dir_get_ptr(RARCH_DIR_SAVESTATE);
    size_t path_len = strlen(path);
    size_t capacity = MIN(len, PATH_MAX_LENGTH);
@@ -5508,23 +5517,43 @@ static size_t gfx_savestate_playlist_path(char *out, size_t len,
    bool expand = *path == '~' || *path == ':'
          || path_len >= PATH_MAX_LENGTH;
 
-   /* Borrow the leaf for both flat and nested members. Parent sorting
-    * still needs the complete extracted path. */
+   /* A core that opens the archive uses its stem, even when the
+    * playlist identifies a member several directories deep. */
    if (!expand && base > path && base[-1] == '#')
    {
-      expand = runloop_st->system.info.block_extract
-            || settings->bools.sort_savestates_by_content_enable
-            || strchr(base, '#') != NULL;
-      if (!expand)
+      const char *leaf = path_basename_nocompression(base);
+      if (runloop_st->system.info.block_extract)
       {
-         const char *leaf = path_basename_nocompression(base);
+         member = base;
+         dot = member - 1;
+         while (dot > path && *dot != '.')
+            dot--;
+         base = dot;
+         while (base > path && !PATH_CHAR_IS_SLASH(base[-1]))
+            base--;
+         /* Sorting needs the archive's parent, not the member's. */
+         expand = base == path
+               || (settings->bools.sort_savestates_by_content_enable
+                  && strpbrk(member, "/\\"));
+      }
+      else
+      {
          if (leaf != base)
             member = base;
+         expand = !*leaf || strchr(base, '#') != NULL;
+         if (settings->bools.sort_savestates_by_content_enable && !member)
+         {
+            /* A flat member shares the archive's parent. Relative
+             * names and drive roots need the extracted path rules. */
+            const char *slash = find_last_slash(path);
+            expand = expand || !slash || (slash > path && slash[-1] == ':')
+                  || strchr(base, '\\') != NULL;
+         }
          base = leaf;
-         expand = !*base;
       }
    }
-   dot = path_get_extension_mutable(base);
+   if (!dot)
+      dot = path_get_extension_mutable(base);
    if (dot == base)
       expand = true;
 
@@ -5585,8 +5614,9 @@ static size_t gfx_savestate_playlist_path(char *out, size_t len,
       if (settings->bools.sort_savestates_by_content_enable)
       {
          offset = fill_pathname_slash(dir, capacity);
+         /* An extracted subfolder is relative to the archive. */
          fill_pathname_parent_dir_name(dir + offset,
-               path, capacity - offset);
+               member && base > member ? member : path, capacity - offset);
       }
       if (settings->bools.sort_savestates_enable)
          fill_pathname_join(dir, dir,
