@@ -499,6 +499,14 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
       struct canvas_preview *p = sprite->preview;
       unsigned w = sprite->preview_w, h = sprite->preview_h;
       const char *art;
+      const struct canvas_sprite *owner = &bank->sprites[sprite->owner];
+      /* Published frames already use the native art without a preview.
+       * Keep the planned size in the page budget when dropping a copy. */
+      if (software
+            ? owner->raster.pixels && owner->raster.width == w && owner->raster.height == h
+            : owner->surface && (owner->surface->handle || owner->surface->inflight)
+               && owner->surface->dims == VIDEO_SCALE_PACK(w, h))
+         w = h = 0;
       /* Native artwork owners identify identical shape and style strings.
        * Copies may have different sizes, so reuse only a matching preview
        * already prepared on this pass. Frames retain their own references. */

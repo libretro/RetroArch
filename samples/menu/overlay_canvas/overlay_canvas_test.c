@@ -701,7 +701,7 @@ static void check_shared_previews(void)
    struct canvas_preview *ring;
    unsigned selected = 0;
    view.w = 600;
-   view.h = 400;
+   view.h = 320;
    control_count = 4;
    large_radius[0] = large_radius[3] = 0.1f;
    if (!menu_overlay_canvas_open(&selected))
@@ -728,6 +728,21 @@ static void check_shared_previews(void)
    overlay_canvas_resize_preview(&view, true);
    assert(bank->sprites[3].preview == ring);
    overlay_canvas_publish();
+   /* Both rings now match the original 128x128 image. The D-pad
+    * still needs its preview since its native height is 158. */
+   view.h = 400;
+   do
+      overlay_canvas_resize_preview(&view, true);
+   while (bank->next_preview < bank->count);
+   assert(!bank->sprites[0].preview && !bank->sprites[3].preview);
+   assert(bank->sprites[1].preview && bank->sprites[1].preview->height == 128);
+   overlay_canvas_publish();
+   {
+      const struct canvas_frame *frame = (const struct canvas_frame*)
+            retro_triple_buffer_front(&canvas_exchange);
+      assert(frame->controls[0].software == &bank->sprites[0].raster);
+      assert(frame->controls[3].software == frame->controls[0].software);
+   }
    overlay_canvas_free();
    control_count = 1;
 }
