@@ -52,6 +52,34 @@ S_UINT_EX(video_screen_gap, VIDEO_SCREEN_GAP,
       0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, VIDEO_SCREEN_GAP_MAX, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
       "Screen Gap",
       "Space between screens, in the game's pixels.")
+S_ACTION(VIDEO_LAYOUT_NEXT_SETTINGS,
+      "video_layout_next_settings",
+      "Next Layout Includes",
+      "Choose the layouts the Next Screen Layout hotkey steps through.")
+S_BOOL_NS(video_layout_next_vertical, VIDEO_LAYOUT_NEXT_VERTICAL,
+      "video_layout_next_vertical",
+      true, SD_FLAG_NONE, 0, 0,
+      "Vertical")
+S_BOOL_NS(video_layout_next_horizontal, VIDEO_LAYOUT_NEXT_HORIZONTAL,
+      "video_layout_next_horizontal",
+      true, SD_FLAG_NONE, 0, 0,
+      "Horizontal")
+S_BOOL_NS(video_layout_next_auto, VIDEO_LAYOUT_NEXT_AUTO,
+      "video_layout_next_auto",
+      false, SD_FLAG_NONE, 0, 0,
+      "Auto")
+S_BOOL_NS(video_layout_next_large_small, VIDEO_LAYOUT_NEXT_LARGE_SMALL,
+      "video_layout_next_large_small",
+      true, SD_FLAG_NONE, 0, 0,
+      "Large + Small")
+S_BOOL_NS(video_layout_next_hybrid, VIDEO_LAYOUT_NEXT_HYBRID,
+      "video_layout_next_hybrid",
+      true, SD_FLAG_NONE, 0, 0,
+      "Hybrid")
+S_BOOL_NS(video_layout_next_single, VIDEO_LAYOUT_NEXT_SINGLE,
+      "video_layout_next_single",
+      true, SD_FLAG_NONE, 0, 0,
+      "Single")
 S_UINT_EX(video_split_screens, VIDEO_SPLIT_SCREENS,
       "video_split_screens",
       0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 2, 1, 0, setting_action_ok_uint, setting_get_string_representation_video_split_screens, NULL, NULL, setting_uint_action_left_with_refresh, setting_uint_action_right_with_refresh, ST_UI_TYPE_UINT_COMBOBOX,

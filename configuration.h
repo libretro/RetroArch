@@ -772,6 +772,12 @@ typedef struct settings
       bool video_smooth;
       bool video_stereo_swap_eyes;
       bool video_screen_swap;
+      bool video_layout_next_vertical;
+      bool video_layout_next_horizontal;
+      bool video_layout_next_auto;
+      bool video_layout_next_large_small;
+      bool video_layout_next_hybrid;
+      bool video_layout_next_single;
       bool video_openxr_enable;
       bool video_openxr_menu_follow;
       bool video_openxr_perf_boost;

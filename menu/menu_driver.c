@@ -4398,6 +4398,9 @@ bool menu_settings_groups_at_root(const menu_rows_t *stack, size_t root)
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_SETTINGS_LIST_STR))
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_MANAGER_LIST_STR)
              && string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_MANAGER_SETTINGS_STR);
+      if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR))
+         return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST_STR)
+             && string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_NEXT_SETTINGS_LIST_STR);
       if (!string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR))
          return false;
       if (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_ONSCREEN_NOTIFICATIONS_SETTINGS_LIST_STR))
@@ -6057,6 +6060,7 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
       case MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_POSITION:
       case MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_SIZE:
       case MENU_ENUM_LABEL_VIDEO_SCREEN_GAP:
+      case MENU_ENUM_LABEL_VIDEO_LAYOUT_NEXT_SETTINGS:
          return 290;
       case MENU_ENUM_LABEL_VIDEO_SPLIT_SCREENS:
       case MENU_ENUM_LABEL_VIDEO_SPLIT_GAP:

@@ -15915,7 +15915,7 @@ static const unsigned layout_menu_listed[VIDEO_SCREEN_LAYOUT_LAST] = {
    0x19u, 0x19u, 0x11u, 0x17u, 0x17u, 0x01u };
 
 /* @list has the rows of the bits @listed directly under Screen Layout,
- * each once, and none of the others */
+ * each once, and none of the others; Next Layout Includes ends them */
 static bool layout_menu_lists(const menu_rows_t *list, unsigned listed)
 {
    size_t i;
@@ -15932,7 +15932,8 @@ static bool layout_menu_lists(const menu_rows_t *list, unsigned listed)
       if (count && window_menu_index(list, layout_menu_rows[r]) != next++)
          return false;
    }
-   return window_menu_index(list, "video_split_screens") == next;
+   return window_menu_index(list, "video_layout_next_settings") == next
+      && window_menu_index(list, "video_split_screens") == next + 1;
 }
 
 /* Whether the last list built was the one shown, its rows changed in
@@ -15958,13 +15959,13 @@ static void layout_menu_open(void)
    window_menu_go("video_screen_layout");
 }
 
+static const char *const layout_menu_names[VIDEO_SCREEN_LAYOUT_LAST] = {
+   "Vertical", "Horizontal", "Auto", "Large + Small", "Hybrid", "Single" };
+
 /* Game Screens is shown with @layout's rows, the cursor on Screen
  * Layout, which shows @layout */
 static bool layout_menu_shows(unsigned layout)
 {
-   static const char *const names[VIDEO_SCREEN_LAYOUT_LAST] = {
-      "Vertical", "Horizontal", "Auto", "Large + Small", "Hybrid",
-      "Single" };
    struct menu_row_text fields;
    char title_text[MENU_LABEL_MAX_LENGTH];
    struct menu_row_view entry;
@@ -15972,7 +15973,7 @@ static bool layout_menu_shows(unsigned layout)
    return window_menu_top(
             MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST)
       && window_menu_on("video_screen_layout")
-      && string_is_equal(entry.value, names[layout])
+      && string_is_equal(entry.value, layout_menu_names[layout])
       && layout_menu_lists(&window_menu_shown, layout_menu_listed[layout]);
 }
 
@@ -16200,7 +16201,8 @@ static void test_layout_rows_reset(void)
    video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
    unsigned left               =
       VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1;
-   unsigned i;
+   unsigned hinted             = 0;
+   unsigned i, l;
    screen_menu_begin(&map, views, screens);
    settings->uints.video_screen_layout         = VIDEO_SCREEN_LAYOUT_HYBRID;
    settings->bools.video_screen_swap           = true;
@@ -16227,16 +16229,25 @@ static void test_layout_rows_reset(void)
    }
    video_driver_screen_layout_get(&now);
    CHECK(screens_layout_is(&now, &global));
-   layout_menu_open();
-   CHECK(layout_menu_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
-   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   /* Hybrid lists every row but Small Screen Size, Vertical that one too */
+   for (l = VIDEO_SCREEN_LAYOUT_VERTICAL; l <= VIDEO_SCREEN_LAYOUT_HYBRID;
+         l += VIDEO_SCREEN_LAYOUT_HYBRID)
    {
-      size_t at = window_menu_index(shown, rows[i].name);
-      if (at < shown->size)
+      settings->uints.video_screen_layout = l;
+      layout_menu_open();
+      CHECK(layout_menu_shows(l));
+      for (i = 0; i < ARRAY_SIZE(rows); i++)
+      {
+         size_t at = window_menu_index(shown, rows[i].name);
+         if (at == shown->size)
+            continue;
+         hinted |= VIDEO_LAYOUT_PREF_BIT(rows[i].pref);
          CHECK(menu_cbs_start_resets_setting(
                   (const menu_file_list_cbs_t*)shown->list[at].actiondata));
+      }
+      hdr_menu_close();
    }
-   hdr_menu_close();
+   CHECK(hinted == VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1);
    settings->uints.video_split_screens = 2;
    CHECK(menu_setting_reset_to_default(
             menu_setting_find("video_split_screens")));
@@ -16259,6 +16270,130 @@ static void test_layout_rows_reset(void)
    CHECK(now.small_size == VIDEO_SMALL_SIZE_MAX);
    screens_test_core_done();
    load_fixture("");
+}
+
+/* Next Layout Includes opens from Game Screens: a row a layout, in the
+ * layouts' order and called as they are, each a global setting of its
+ * own. Auto alone starts off. */
+static void test_layout_next_page(void)
+{
+   static const char *const rows[VIDEO_SCREEN_LAYOUT_LAST] = {
+      "video_layout_next_vertical", "video_layout_next_horizontal",
+      "video_layout_next_auto", "video_layout_next_large_small",
+      "video_layout_next_hybrid", "video_layout_next_single" };
+   const char *page          = "video_layout_next_settings";
+   const char *label         = msg_hash_to_str(
+         MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_NEXT_SETTINGS_LIST);
+   const menu_rows_t *shown  = &window_menu_shown;
+   settings_t *settings      = config_get_ptr();
+   const bool *const values[VIDEO_SCREEN_LAYOUT_LAST] = {
+      &settings->bools.video_layout_next_vertical,
+      &settings->bools.video_layout_next_horizontal,
+      &settings->bools.video_layout_next_auto,
+      &settings->bools.video_layout_next_large_small,
+      &settings->bools.video_layout_next_hybrid,
+      &settings->bools.video_layout_next_single };
+   menu_file_list_cbs_t cbs;
+   struct menu_row_text fields;
+   char title_text[MENU_LABEL_MAX_LENGTH];
+   struct menu_row_view entry;
+   char title[64];
+   unsigned l, r, type;
+   load_fixture("");
+   for (l = 0; l < VIDEO_SCREEN_LAYOUT_LAST; l++)
+      CHECK(*values[l] == (l != VIDEO_SCREEN_LAYOUT_AUTO));
+
+   layout_menu_open();
+   window_menu_entry(page, &entry, title_text, &fields);
+   CHECK(string_is_equal(entry.path, "Next Layout Includes"));
+   CHECK(hdr_menu_row_shows(page, NULL,
+            MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_NEXT_SETTINGS));
+   CHECK(string_is_equal(msg_hash_to_str(
+               MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_NEXT_SETTINGS),
+            "Choose the layouts the Next Screen Layout hotkey steps through."));
+   window_menu_go(page);
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_NEXT_SETTINGS_LIST));
+   memset(&cbs, 0, sizeof(cbs));
+   title[0] = '\0';
+   menu_cbs_init_bind_title(&cbs, "", label, 0, 0);
+   CHECK(cbs.action_get_title != NULL);
+   if (cbs.action_get_title)
+      cbs.action_get_title("", label, 0, title, sizeof(title));
+   CHECK(string_is_equal(title, "Next Layout Includes"));
+   CHECK(shown->size == VIDEO_SCREEN_LAYOUT_LAST);
+   for (l = 0; l < VIDEO_SCREEN_LAYOUT_LAST; l++)
+   {
+      bool was = *values[l];
+      CHECK(window_menu_index(shown, rows[l]) == l);
+      if (window_menu_index(shown, rows[l]) != l)
+         continue;
+      window_menu_entry(rows[l], &entry, title_text, &fields);
+      CHECK(string_is_equal(entry.path, layout_menu_names[l]));
+      CHECK(string_is_equal(entry.value, was ? "ON" : "OFF"));
+      window_menu_go(rows[l]);
+      window_menu_press(MENU_ACTION_RIGHT);
+      for (r = 0; r < VIDEO_SCREEN_LAYOUT_LAST; r++)
+         CHECK(*values[r] == ((r == l) ? !was
+                  : r != VIDEO_SCREEN_LAYOUT_AUTO));
+      window_menu_press(MENU_ACTION_START);
+      CHECK(*values[l] == was);
+   }
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+   CHECK(window_menu_on(page));
+   hdr_menu_close();
+
+   load_fixture("video_layout_next_auto = \"true\"\n"
+         "video_layout_next_hybrid = \"false\"\n");
+   for (l = 0; l < VIDEO_SCREEN_LAYOUT_LAST; l++)
+      CHECK(*values[l] == (l != VIDEO_SCREEN_LAYOUT_HYBRID));
+   load_fixture("");
+
+   /* Neither Video nor another of its pages lists them, for the menu or
+    * the companion */
+   for (type = DISPLAYLIST_VIDEO_FULLSCREEN_MODE_SETTINGS_LIST;
+         type <= DISPLAYLIST_VIDEO_SETTINGS_LIST; type++)
+      for (r = 0; r < 2; r++)
+      {
+         menu_rows_t list;
+         memset(&list, 0, sizeof(list));
+         menu_displaylist_build_list(&list, settings,
+               (enum menu_displaylist_ctl_state)type, r != 0);
+         for (l = 0; l < VIDEO_SCREEN_LAYOUT_LAST; l++)
+            CHECK(window_menu_has(&list, rows[l])
+                  == (type == DISPLAYLIST_VIDEO_LAYOUT_NEXT_SETTINGS_LIST));
+         menu_rows_deinitialize(&list);
+      }
+}
+
+/* Game Screens and Next Layout Includes have the grouped look of
+ * Video's other pages, a page of another parent has not */
+static void test_layout_next_grouped(void)
+{
+   static const enum msg_hash_enums labels[4] = {
+      MENU_ENUM_LABEL_SETTINGS,
+      MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST,
+      MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST,
+      MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_NEXT_SETTINGS_LIST };
+   struct menu_row rows[4];
+   menu_rows_t stack;
+   unsigned i;
+   memset(rows, 0, sizeof(rows));
+   memset(&stack, 0, sizeof(stack));
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+      rows[i].label = (char*)msg_hash_to_str(labels[i]);
+   stack.list = rows;
+   for (i = 1; i <= ARRAY_SIZE(rows); i++)
+   {
+      stack.size = i;
+      CHECK(menu_settings_groups_at_root(&stack, 0));
+   }
+   rows[2].label = (char*)msg_hash_to_str(
+         MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_SETTINGS_LIST);
+   CHECK(!menu_settings_groups_at_root(&stack, 0));
 }
 
 /* Whether the value the row @name shows differs from the saved
@@ -20784,6 +20919,8 @@ int main(int argc, char **argv)
    test_layout_rows();
    test_layout_rows_per_core();
    test_layout_rows_reset();
+   test_layout_next_page();
+   test_layout_next_grouped();
    test_layout_rows_changed();
    test_window_menu_one_place();
    test_blank_unused_strings();

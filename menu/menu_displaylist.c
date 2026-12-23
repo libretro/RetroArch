@@ -12096,6 +12096,8 @@ static VIDEO_NOINLINE unsigned menu_displaylist_screen_layout_rows(
          || values.layout != VIDEO_SCREEN_LAYOUT_SINGLE)
       count += menu_displaylist_add_setting(list, settings,
             MENU_ENUM_LABEL_VIDEO_SCREEN_GAP, PARSE_ONLY_UINT, false);
+   count += menu_displaylist_add_setting(list, settings,
+         MENU_ENUM_LABEL_VIDEO_LAYOUT_NEXT_SETTINGS, PARSE_ACTION, false);
    return count;
 }
 
@@ -15682,6 +15684,20 @@ unsigned menu_displaylist_build_list(
          }
          count += menu_displaylist_add_setting(list, settings,
                MENU_ENUM_LABEL_VIDEO_STEREO_SWAP_EYES, PARSE_ONLY_BOOL, false);
+         break;
+      case DISPLAYLIST_VIDEO_LAYOUT_NEXT_SETTINGS_LIST:
+         {
+            static const menu_displaylist_settings_row_t dl_rows_next[] = {
+               { MENU_ENUM_LABEL_VIDEO_LAYOUT_NEXT_VERTICAL, PARSE_ONLY_BOOL, false },
+               { MENU_ENUM_LABEL_VIDEO_LAYOUT_NEXT_HORIZONTAL, PARSE_ONLY_BOOL, false },
+               { MENU_ENUM_LABEL_VIDEO_LAYOUT_NEXT_AUTO, PARSE_ONLY_BOOL, false },
+               { MENU_ENUM_LABEL_VIDEO_LAYOUT_NEXT_LARGE_SMALL, PARSE_ONLY_BOOL, false },
+               { MENU_ENUM_LABEL_VIDEO_LAYOUT_NEXT_HYBRID, PARSE_ONLY_BOOL, false },
+               { MENU_ENUM_LABEL_VIDEO_LAYOUT_NEXT_SINGLE, PARSE_ONLY_BOOL, false },
+            };
+            count += menu_displaylist_parse_settings_rows(list, settings,
+                  dl_rows_next, (unsigned)ARRAY_SIZE(dl_rows_next));
+         }
          break;
       case DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST:
          count += menu_displaylist_screen_layout_rows(list, settings,
@@ -20687,6 +20703,7 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST:
          case DISPLAYLIST_VIDEO_STEREO_SETTINGS_LIST:
          case DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST:
+         case DISPLAYLIST_VIDEO_LAYOUT_NEXT_SETTINGS_LIST:
          case DISPLAYLIST_VIDEO_HEADSET_SETTINGS_LIST:
          case DISPLAYLIST_VIDEO_DLSS_NR_SETTINGS_LIST:
          case DISPLAYLIST_VIDEO_SYNCHRONIZATION_SETTINGS_LIST:
