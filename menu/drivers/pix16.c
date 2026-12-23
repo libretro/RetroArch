@@ -2782,30 +2782,53 @@ static int pix16_switch_tab(int target)
  * systems: put the cursor on the first system instead */
 static void pix16_grid_build(pix16_t *pix);
 
+/* Borrow unmodified names. Only a clipped or unterminated stem needs
+ * caller storage. Preserve clipping before extension removal. */
+static const char *pix16_stem(const char *name, char *scratch)
+{
+   const char *dot;
+   size_t len;
+   if (!name)
+      return "";
+   dot = path_get_extension_mutable(name);
+   len = dot ? (size_t)(dot - name) : strlen(name);
+   if (len >= NAME_MAX_LENGTH)
+   {
+      memcpy(scratch, name, NAME_MAX_LENGTH - 1);
+      scratch[NAME_MAX_LENGTH - 1] = '\0';
+      path_remove_extension(scratch);
+      return scratch;
+   }
+   if (!dot)
+      return name;
+   memcpy(scratch, name, len);
+   scratch[len] = '\0';
+   return scratch;
+}
+
+static const char *pix16_canonical_key(const char *base);
+
 /* Does a History entry's db_name ("NES.lpl", "Capcom.lpl", or the full
  * database name) refer to this playlist file? Manual scans store the
  * name the playlist had when it was scanned, which is often shorter
  * than the file's name now. */
-static const char *pix16_canonical_key(const char *base);
-static bool pix16_same_system(const char *file, const char *db)
+static bool pix16_same_system(const char *file, const char *db,
+      const char *db_stem, const char *db_key)
 {
-   char a[NAME_MAX_LENGTH], b[NAME_MAX_LENGTH];
-   const char *tail;
+   char scratch[NAME_MAX_LENGTH];
+   const char *stem, *tail;
    if (string_is_empty(file) || string_is_empty(db))
       return false;
    if (string_is_equal(file, db))
       return true;
-   strlcpy(a, file, sizeof(a));
-   strlcpy(b, db,   sizeof(b));
-   path_remove_extension(a);
-   path_remove_extension(b);
+   stem = pix16_stem(file, scratch);
    /* "Arcade - Capcom" vs "Capcom" */
-   tail = strstr(a, " - ");
+   tail = strstr(stem, " - ");
    while (tail && strstr(tail + 3, " - "))
       tail = strstr(tail + 3, " - ");
-   if (tail && string_is_equal_noncase(tail + 3, b))
+   if (tail && string_is_equal_noncase(tail + 3, db_stem))
       return true;
-   return string_is_equal(pix16_canonical_key(a), pix16_canonical_key(b));
+   return string_is_equal(pix16_canonical_key(stem), db_key);
 }
 
 static bool pix16_select_first_system(pix16_t *pix)
@@ -2824,11 +2847,15 @@ static bool pix16_select_first_system(pix16_t *pix)
       playlist_get_index(g_defaults.content_history, 0, &last);
       if (last && !string_is_empty(last->db_name))
       {
+         char scratch[NAME_MAX_LENGTH];
+         const char *stem = pix16_stem(last->db_name, scratch);
+         const char *key  = pix16_canonical_key(stem);
          for (i = 0; i < list->size; i++)
          {
             const char *p = list->list[i].path;
             if (     list->list[i].type == FILE_TYPE_PLAYLIST_COLLECTION
-                  && p && pix16_same_system(path_basename(p), last->db_name))
+                  && p && pix16_same_system(path_basename(p),
+                        last->db_name, stem, key))
             {
                menu_st->selection_ptr = i;
                menu_st->entries.begin = 0;
@@ -2914,19 +2941,18 @@ static const char *pix16_canonical_key(const char *base)
    return base;
 }
 
-static void pix16_canon_name(char *base, size_t len)
+static const char *pix16_system_base(const char *name, char *scratch)
 {
-   const char *key = pix16_canonical_key(base);
-   if (key != base)
-      strlcpy(base, key, len);
+   return pix16_canonical_key(pix16_stem(name, scratch));
 }
 
-/* A playlist file name as the tables know it: no extension, canonical */
-static void pix16_system_base(const char *name, char *base, size_t len)
+static int pix16_key_rank(const char *key)
 {
-   strlcpy(base, name ? name : "", len);
-   path_remove_extension(base);
-   pix16_canon_name(base, len);
+   int i;
+   for (i = 0; pix16_systems[i].playlist; i++)
+      if (string_is_equal(key, pix16_systems[i].playlist))
+         return i;
+   return -1;
 }
 
 /* base as pix16_system_base gives it */
@@ -2958,17 +2984,15 @@ static const char *pix16_system_colors(pix16_t *pix, const char *base,
  * the last " - " ("Capcom - CP System II" -> "CP System II") */
 static void pix16_system_title(const char *playlist, char *out, size_t len)
 {
-   char base[NAME_MAX_LENGTH];
+   char scratch[NAME_MAX_LENGTH];
+   const char *base = pix16_system_base(playlist, scratch);
+   int rank = pix16_key_rank(base);
    const char *after;
-   size_t i;
-
-   pix16_system_base(playlist, base, sizeof(base));
-   for (i = 0; pix16_systems[i].playlist; i++)
-      if (string_is_equal(base, pix16_systems[i].playlist))
-      {
-         strlcpy(out, pix16_systems[i].title, len);
-         return;
-      }
+   if (rank >= 0)
+   {
+      strlcpy(out, pix16_systems[rank].title, len);
+      return;
+   }
    after = strstr(base, " - ");
    while (after && strstr(after + 3, " - "))
       after = strstr(after + 3, " - ");
@@ -4478,7 +4502,6 @@ static const char *pix16_tile_name(pix16_t *pix, const char *base,
 
 /* the first rows of pix16_systems are the arcade boards */
 #define PIX16_ARCADE_ROWS 5
-static int pix16_system_rank(const char *path);
 
 /* Where each system's tile goes, as the + button set it up:
  * pix16_groups.txt in the config folder, one line per playlist,
@@ -5051,21 +5074,19 @@ static bool pix16_is_arcade_builtin(const char *path)
       "Daphne", NULL
    };
    const char *base = path ? path_basename(path) : NULL;
+   char scratch[NAME_MAX_LENGTH];
+   const char *stem;
    size_t i;
    int rank;
    if (!base)
       return false;
+   stem = pix16_stem(base, scratch);
    /* Neo Geo (MVS/AES carts) lives in the ARCADE list */
-   {
-      char nb[NAME_MAX_LENGTH];
-      strlcpy(nb, base, sizeof(nb));
-      path_remove_extension(nb);
-      if (     string_is_equal_noncase(nb, "SNK - Neo Geo")
-            || string_is_equal_noncase(nb, "Neo Geo"))
-         return true;
-   }
+   if (     string_is_equal_noncase(stem, "SNK - Neo Geo")
+         || string_is_equal_noncase(stem, "Neo Geo"))
+      return true;
    /* a playlist that names a console gets its own tile */
-   rank = pix16_system_rank(path);
+   rank = pix16_key_rank(pix16_canonical_key(stem));
    if (rank >= PIX16_ARCADE_ROWS)
       return false;
    if (rank >= 0)
@@ -5587,8 +5608,8 @@ static void pix16_grid_build(pix16_t *pix)
       /* Find both PC Engine playlists before filtering grouped rows. */
       if (path && !pix16_pce_grouped(pix))
       {
-         char base[NAME_MAX_LENGTH];
-         pix16_system_base(path_basename(path), base, sizeof(base));
+         char scratch[NAME_MAX_LENGTH];
+         const char *base = pix16_system_base(path_basename(path), scratch);
          if (pix->pce_cart == PIX16_TOP_NONE
                && string_is_equal_noncase(base, "NEC - PC Engine - TurboGrafx 16"))
             pix->pce_cart = i;
@@ -5675,15 +5696,8 @@ static void pix16_grid_build(pix16_t *pix)
 /* Position of a playlist in the systems table (grid order), or -1 */
 static int pix16_system_rank(const char *path)
 {
-   char base[NAME_MAX_LENGTH];
-   int i;
-   if (!path)
-      return -1;
-   pix16_system_base(path_basename(path), base, sizeof(base));
-   for (i = 0; pix16_systems[i].playlist; i++)
-      if (string_is_equal(base, pix16_systems[i].playlist))
-         return i;
-   return -1;
+   char scratch[NAME_MAX_LENGTH];
+   return path ? pix16_key_rank(pix16_system_base(path_basename(path), scratch)) : -1;
 }
 
 /* Grid order: the ARCADE tile, then known systems by maker, consoles
@@ -5779,7 +5793,6 @@ static void pix16_tile_info(pix16_t *pix, size_t list_idx,
       pix16_tile_info_t *t)
 {
    const char *label;
-   char base[NAME_MAX_LENGTH];
 
    label         = pix16_display_label(pix, list_idx);
    t->is_sys     = pix->entry.type == FILE_TYPE_PLAYLIST_COLLECTION;
@@ -5799,7 +5812,8 @@ static void pix16_tile_info(pix16_t *pix, size_t list_idx,
    if (t->is_sys)
    {
       const char *name = NULL, *icon = NULL;
-      pix16_system_base(label, base, sizeof(base));
+      char scratch[NAME_MAX_LENGTH];
+      const char *base = pix16_system_base(label, scratch);
       pix16_ovr_ready();
       if (pix16_names.count || pix16_icons.count)
       {
@@ -13744,8 +13758,8 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
          uint16_t fg = pix->colors[PIX16_C_YELLOW];
          if (tab == PIX16_TAB_LISTS && depth == 2)
          {
-            char base[NAME_MAX_LENGTH];
-            pix16_system_base(pix->title, base, sizeof(base));
+            char scratch[NAME_MAX_LENGTH];
+            const char *base = pix16_system_base(pix->title, scratch);
             pix16_system_colors(pix, base, &bg, &fg);
             hl_bg = bg;
             hl_fg = fg;

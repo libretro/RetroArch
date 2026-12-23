@@ -164,6 +164,20 @@ int main(int argc, char **argv)
    unsigned preview_dims = 0;
    uintptr_t still = 0;
    unsigned tick;
+   {
+      char scratch[NAME_MAX_LENGTH];
+      const char *plain = "Custom";
+      if (pix16_system_base(plain, scratch) != plain
+            || strcmp(pix16_system_base("Custom.v2.lpl", scratch), "Custom.v2")
+            || strcmp(pix16_system_base("genesis.lpl", scratch), "Sega - Mega Drive - Genesis")
+            || !pix16_is_arcade_builtin("SNK - Neo Geo.lpl")
+            || pix16_is_arcade_builtin("Genesis.lpl")
+            || !pix16_same_system("Arcade - Capcom.lpl", "Capcom.lpl", "Capcom", "Capcom"))
+      {
+         fprintf(stderr, "Pix16 playlist name resolution failed\n");
+         return 1;
+      }
+   }
    setvbuf(stdout, NULL, _IONBF, 0);
    if (argc != 3) return 2;
    printf("launch path: %s\n", argv[1]);
