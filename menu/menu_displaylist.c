@@ -11504,6 +11504,22 @@ typedef struct menu_displaylist_settings_row
    uint8_t add_empty;
 } menu_displaylist_settings_row_t;
 
+/* Table builders know how many candidates remain after a successful
+ * append. Limit spare rows for tables with many hidden settings. */
+static VIDEO_NOINLINE void menu_displaylist_reserve_settings_rows(
+      menu_rows_t *list, unsigned remaining, bool allow_wide)
+{
+   size_t limit = allow_wide && remaining <= 63 ? 39 : 31;
+   size_t extra = remaining < limit ? remaining : limit;
+   /* Some pages append a few rows outside their table. Leave room for
+    * them without over-reserving tables with many hidden candidates. */
+   if (extra >= 8 && remaining <= limit)
+      extra += 4;
+   if (extra && list->size && list->size == list->capacity
+         && list->size <= SIZE_MAX - extra)
+      menu_rows_reserve(list, list->size + extra);
+}
+
 /* One loop for the runs of settings entries the displaylist switch
  * used to spell out call by call; a run is a readable table now. */
 static VIDEO_NOINLINE unsigned menu_displaylist_parse_settings_rows(
@@ -11518,7 +11534,11 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_settings_rows(
             menu_setting_find_enum((enum msg_hash_enums)rows[i].label),
             (enum msg_hash_enums)rows[i].label, true,
             settings->bools.menu_show_advanced_settings) == 0)
+      {
+         if (!count)
+            menu_displaylist_reserve_settings_rows(list, n - i - 1, true);
          count++;
+      }
    return count;
 }
 
@@ -11530,7 +11550,11 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_build_list(
    for (i = 0; i < n; i++)
       if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                rows[i].enum_idx, rows[i].parse_type, false) == 0)
+      {
+         if (!count)
+            menu_displaylist_reserve_settings_rows(list, n - i - 1, true);
          count++;
+      }
    return count;
 }
 
@@ -11940,6 +11964,9 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
                && picker_row(list, id))
          {
             i += 2;
+            if (!count)
+               menu_displaylist_reserve_settings_rows(list, n - i - 1,
+                     settings->bools.menu_show_advanced_settings);
             count++;
             continue;
          }
@@ -11947,7 +11974,12 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
       if ((include_everything || rows[i].checked)
             && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                rows[i].enum_idx, rows[i].parse_type, false) == 0)
+      {
+         if (!count)
+            menu_displaylist_reserve_settings_rows(list, n - i - 1,
+                     settings->bools.menu_show_advanced_settings);
          count++;
+      }
    }
    return count;
 }
@@ -12708,13 +12740,26 @@ unsigned menu_displaylist_build_list(
       case DISPLAYLIST_INPUT_RETROPAD_BINDS_LIST:
          {
             unsigned user;
+            bool tried_pool             = false;
             unsigned max_users          = settings->uints.input_max_users;
             for (user = 0; user < max_users; user++)
             {
+               size_t before = list->size;
                if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                         (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_USER_1_BINDS + user),
                         PARSE_ACTION, false) != -1)
+               {
+                  if (!count)
+                     menu_displaylist_reserve_settings_rows(list, max_users - user - 1, true);
                   count++;
+               }
+               /* Search scans have no action callbacks and do not copy labels. */
+               if (!tried_pool && !list->strings && list->actiondata_free
+                     && list->size > before && max_users - user > 1)
+               {
+                  tried_pool = true;
+                  menu_rows_set_strings(list, 512);
+               }
             }
          }
          break;

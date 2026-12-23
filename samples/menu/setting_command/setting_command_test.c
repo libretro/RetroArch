@@ -2954,6 +2954,36 @@ static void lane_network_growth(void)
 }
 #endif
 
+/* One port does not need a string pool. Several port labels must stay
+ * valid while the list owns and later releases their storage. */
+static void lane_input_port_rows(void)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned saved = settings->uints.input_max_users;
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      menu_rows_t list = {0};
+      unsigned users = pass == 0 ? 0 : pass == 1 ? 1 :
+            (MAX_USERS < 3 ? MAX_USERS : 3);
+      unsigned count;
+      size_t i;
+      list.userdata_free = free;
+      settings->uints.input_max_users = users;
+      count = menu_displaylist_build_list(&list, settings,
+            DISPLAYLIST_INPUT_RETROPAD_BINDS_LIST, false);
+      CHECK(count == users && list.size == users, "input port row count");
+      CHECK(users > 1 ? list.strings != NULL : list.strings == NULL,
+            "input port string pool follows list size");
+      for (i = 0; i < list.size; i++)
+         CHECK(list.list[i].path && *list.list[i].path &&
+               list.list[i].label && *list.list[i].label,
+               "input port strings remain valid");
+      menu_rows_deinitialize(&list);
+   }
+   settings->uints.input_max_users = saved;
+}
+
 int main(int argc, char *argv[])
 {
    char dir[512];
@@ -3028,6 +3058,7 @@ int main(int argc, char *argv[])
    }
 #endif
 
+   lane_input_port_rows();
    lane_numeric_dropdown();
    lane_string_dropdown();
 #ifdef HAVE_LIBRETRODB
