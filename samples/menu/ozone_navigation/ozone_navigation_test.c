@@ -1168,8 +1168,8 @@ static void check_footer_font_refresh(ozone_handle_t *ozone)
    CHECK(!ozone_footer_pages_fit(ozone, 40, 35, 1.6f, 8),
          "drop both controls with the caption before they overlap Press to Find");
    ozone->depth = 0;
-   original_width = ozone->footer_labels.back_default.width;
-   original_label = ozone->footer_labels.back_default.str;
+   original_width = ozone->footer_labels.back.width;
+   original_label = ozone->footer_labels.back.str;
    footer_width_calls = 0;
    ozone->more_items[0].label = "Fullscreen thumbnails";
    ozone->more_items[1].label = "Sort";
@@ -1187,13 +1187,13 @@ static void check_footer_font_refresh(ozone_handle_t *ozone)
    CHECK(ozone->footer_labels.key_width == 5 * footer_width_unit,
          "rebuilt footer font retains stale keyboard width");
    CHECK(footer_width_calls && original_width
-         && ozone->footer_labels.back_default.width == original_width * 2,
+         && ozone->footer_labels.back.width == original_width * 2,
          "rebuilt footer font retains stale label widths");
    CHECK(ozone->more_open && ozone->more_count == 2 && ozone->more_selection == 1,
          "rebuilt footer font loses the focused More action");
    CHECK(ozone->more_label_width == (int)strlen(ozone->more_items[0].label) * footer_width_unit,
          "rebuilt footer font retains More's old label width");
-   CHECK(original_label && ozone->footer_labels.back_default.str == original_label,
+   CHECK(original_label && ozone->footer_labels.back.str == original_label,
          "footer font refresh does not borrow the cached translation");
    footer_width_calls = 0;
    ozone->more_open = true;
@@ -1208,7 +1208,7 @@ static void check_compact_reset(ozone_handle_t *ozone)
 {
    ozone_footer_label_t *reset = &ozone->footer_labels.reset_to_default;
    ozone->last_scale_factor = 1.0f;
-   ozone->footer_labels.ok.width = ozone->footer_labels.back_default.width = 30;
+   ozone->footer_labels.ok.width = ozone->footer_labels.back.width = 30;
    ozone->footer_labels.reset_short.width = 45;
    reset->width = 210;
    reset->show = true;
@@ -1255,7 +1255,6 @@ static void check_footer(ozone_handle_t *ozone, unsigned width,
       labels[i]->width = (i == 2) ? 0 : (int)(60 * scale);
       labels[i]->show = true;
    }
-   ozone->footer_labels.back_default.width = (int)(60 * scale);
    ozone_layout_footer(ozone, width, 40 * scale, 35 * scale,
          1.6f * scale, 51 * scale, swap, false);
    ok_x   = ozone->footer_labels.ok.x;
@@ -1550,7 +1549,7 @@ static void check_confirmation(ozone_handle_t *ozone)
 
    ozone->last_scale_factor = 1.0f;
    ozone->footer_labels.ok.width = 100;
-   ozone->footer_labels.back_default.width = 60;
+   ozone->footer_labels.back.width = 60;
    for (kind = 0; kind < OZONE_CONFIRM_LAST; kind++)
       ozone->footer_labels.confirm[kind].width = 20 + kind * 20;
    for (swap = 0; swap < 2; swap++)
@@ -1741,7 +1740,7 @@ static void check_more(ozone_handle_t *ozone)
    ozone->fonts.footer.line_height = 30;
    ozone->fonts.entries_label.line_height = 30;
    ozone->footer_labels.ok.width = 60;
-   ozone->footer_labels.back_default.width = 60;
+   ozone->footer_labels.back.width = 60;
    ozone->footer_labels.more.width = 60;
    ozone->footer_labels.search.show = true;
    ozone->footer_labels.search.width = 1000;
@@ -2177,7 +2176,7 @@ static void check_primary_fit(ozone_handle_t *ozone)
       ozone->last_scale_factor = 1;
       ozone->footer_labels.ok.width = 1000;
       ozone->footer_labels.confirm[OZONE_CONFIRM_OK].width = 1000;
-      ozone->footer_labels.back_default.width = 900;
+      ozone->footer_labels.back.width = 900;
       ozone->footer_labels.more.width = 90;
       ozone->footer_labels.search.width = 1000;
       ozone->footer_labels.search.str = "Search";
@@ -3043,8 +3042,6 @@ int main(void)
    size_t i;
    if (!ozone)
       return 1;
-   /* The footer reads the main menu layout */
-   retroarch_config_init();
    check_settings_links();
    check_settings_groups();
    check_settings_spans(ozone);
@@ -3090,7 +3087,6 @@ int main(void)
    check_primary_fit(ozone);
    check_sidebar_index(ozone);
    check_button_icons(ozone);
-   retroarch_config_deinit();
    free(ozone);
    if (failures)
       return 1;
