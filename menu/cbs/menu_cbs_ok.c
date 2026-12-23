@@ -827,6 +827,10 @@ int generic_action_ok_displaylist_push(
 
    menu_entries_get_last_stack(&menu_path, &menu_label, NULL, NULL, NULL);
 
+#ifdef HAVE_OVERLAY
+   if (action_type == ACTION_OK_DL_OVERLAY_EDITOR_LIST)
+      menu_st->overlay_canvas_pending = true;
+#endif
    switch (action_type)
    {
       case ACTION_OK_DL_BROWSE_URL_START:

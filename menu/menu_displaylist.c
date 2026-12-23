@@ -431,11 +431,8 @@ enum overlay_editor_row
    EDIT_UNDO, EDIT_DISCARD, EDIT_SAVE_COPY
 };
 
-static int overlay_editor_row_ok(const char *path, const char *label,
-      unsigned type, size_t idx, size_t entry_idx)
+static int overlay_editor_apply_row(unsigned row, int delta)
 {
-   unsigned row = (unsigned)(entry_idx / 2);
-   int delta = entry_idx & 1 ? 1 : -1;
    unsigned n = overlay_editor_count();
    bool ok = true;
 
@@ -487,8 +484,20 @@ static int overlay_editor_row_ok(const char *path, const char *label,
       runloop_msg_queue_push(msg, strlen(msg), 1, 120, true, NULL,
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
    }
-   menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   /* Ordinary adjustments only change the value column. Shape, page
+    * and control changes may also change the available parameters. */
+   if (ok && (row == EDIT_PAGE || row == EDIT_CONTROL || row == EDIT_SHAPE
+            || (row >= EDIT_SAVE && row != EDIT_LAYOUT)))
+      menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+            | MENU_ST_FLAG_PREVENT_POPULATE;
    return 0;
+}
+
+static int overlay_editor_row_ok(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   return overlay_editor_apply_row((unsigned)entry_idx,
+         menu_state_get_ptr()->overlay_parameter_left ? -1 : 1);
 }
 
 /* Direction callbacks receive no row index. Borrow the selected row to
@@ -503,10 +512,10 @@ static int overlay_editor_row_step(unsigned side)
 
    if (!rows || idx >= rows->size)
       return 0;
-   row = rows->list[idx].entry_idx / 2;
+   row = rows->list[idx].entry_idx;
    if (row >= EDIT_SAVE)
       return 0;
-   return overlay_editor_row_ok(NULL, NULL, 0, idx, row * 2 + side);
+   return overlay_editor_apply_row((unsigned)row, side ? 1 : -1);
 }
 
 static int overlay_editor_row_left(unsigned type, const char *label, bool wraparound)
@@ -546,36 +555,27 @@ static unsigned overlay_editor_source_row(menu_rows_t *list)
    return 0;
 }
 
-/* Keep both actions in one block. The byte limit can fall within the
- * translated label, the two spaces after it, or the value. */
-static VIDEO_NOINLINE char *overlay_editor_pair(menu_rows_t *list,
-      const char *name, const char *value, size_t capacity, size_t *stride)
+static size_t overlay_editor_row_value(menu_rows_t *list, unsigned *spacing,
+      unsigned type, unsigned i, const char *label, char *s, size_t len,
+      const char *path, char *s2, size_t len2)
 {
-   size_t n = strlen(name);
-   size_t spaces, v, len;
-   char *pair;
-   if (n > capacity - 3)
-      n = capacity - 3;
-   spaces = capacity - 3 - n;
-   if (spaces > 2)
-      spaces = 2;
-   len = 3 + n + spaces;
-   v = value && len < capacity ? strlen(value) : 0;
-   if (v > capacity - len)
-      v = capacity - len;
-   len += v;
-   if (!(pair = menu_string_store_alloc(list->strings, len * 2)))
-      return NULL;
-   memcpy(pair, "- ", 2);
-   memmove(pair + 2, name, n);
-   memcpy(pair + 2 + n, "  ", spaces);
-   if (v)
-      memmove(pair + 4 + n, value, v);
-   pair[len - 1] = '\0';
-   memmove(pair + len, pair, len);
-   pair[len] = '+';
-   *stride = len;
-   return pair;
+   unsigned row = (unsigned)list->list[i].entry_idx;
+   const char *value;
+   if (len2)
+      strlcpy(s2, path, len2);
+   *spacing = 16;
+   if (!len)
+      return 0;
+   if (row == EDIT_PAGE)
+      value = overlay_editor_page_name();
+   else if (row == EDIT_CONTROL)
+      value = overlay_editor_name(overlay_editor_selection);
+   else
+      value = overlay_editor_value(overlay_editor_selection,
+            (enum overlay_editor_property)(row - EDIT_X), s, len);
+   if (value == s)
+      return strlen(s);
+   return strlcpy(s, value ? value : "", len);
 }
 
 static unsigned overlay_editor_list(menu_rows_t *list, bool show_advanced)
@@ -602,6 +602,7 @@ static unsigned overlay_editor_list(menu_rows_t *list, bool show_advanced)
       EDIT_UNDO, EDIT_SAVE, EDIT_SAVE_COPY, EDIT_DISCARD, EDIT_RESET
    };
    unsigned seq, count = 0;
+   struct menu_state *menu_st = menu_state_get_ptr();
    bool opened = overlay_editor_open();
    unsigned controls;
    if (!opened)
@@ -619,15 +620,17 @@ static unsigned overlay_editor_list(menu_rows_t *list, bool show_advanced)
    controls = overlay_editor_count();
    if (overlay_editor_selection >= controls)
       overlay_editor_selection = 0;
+   /* A refresh after Back must leave the parameter list accessible. */
+   if (menu_st->overlay_canvas_pending)
+   {
+      menu_st->overlay_canvas_pending = false;
+      if (opened && controls)
+         menu_overlay_canvas_open(&overlay_editor_selection);
+   }
    for (seq = 0; seq < ARRAY_SIZE(display_order); seq++)
    {
       unsigned row = display_order[seq];
-      unsigned side;
-      char value[64], text[256];
-      size_t len = 0;
-      char *stored = NULL;
-      const char *name;
-      const char *formatted = "";
+      menu_file_list_cbs_t *cbs;
       if (!opened && row != EDIT_RESET)
          continue;
       if (!controls && ((row >= EDIT_CONTROL && row < EDIT_SAVE && row != EDIT_DISPLAY)
@@ -637,50 +640,25 @@ static unsigned overlay_editor_list(menu_rows_t *list, bool show_advanced)
        * properties follow the frontend's advanced settings preference. */
       if (!show_advanced && row >= EDIT_SHAPE && row < EDIT_SAVE && row != EDIT_BINDING)
          continue;
-      name = msg_hash_to_str(labels[row]);
-      if (row == EDIT_PAGE)
-         formatted = overlay_editor_page_name();
-      else if (row == EDIT_CONTROL)
-         formatted = overlay_editor_name(overlay_editor_selection);
-      else if (row < EDIT_SAVE)
+      if (row >= EDIT_X && row < EDIT_SAVE &&
+            !overlay_editor_can_adjust(overlay_editor_selection,
+                  (enum overlay_editor_property)(row - EDIT_X)))
+         continue;
+      if (!menu_entries_append(list, msg_hash_to_str(labels[row]), "", MSG_UNKNOWN,
+               MENU_SETTING_ACTION, 0, row, NULL))
+         continue;
+      cbs = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata;
+      if (cbs)
       {
-         enum overlay_editor_property prop = (enum overlay_editor_property)(row - EDIT_X);
-         if (!overlay_editor_can_adjust(overlay_editor_selection, prop))
-            continue;
-         formatted = overlay_editor_value(overlay_editor_selection, prop, value, sizeof(value));
-      }
-      if (row < EDIT_SAVE)
-      {
-         stored = overlay_editor_pair(list, name, formatted, sizeof(text), &len);
-         if (!stored)
+         cbs->action_ok = overlay_editor_row_ok;
+         if (row < EDIT_SAVE)
          {
-            snprintf(text, sizeof(text), "- %s  %s", name, formatted ? formatted : "");
-            name = text;
+            cbs->action_get_value = overlay_editor_row_value;
+            cbs->action_left      = overlay_editor_row_left;
+            cbs->action_right     = overlay_editor_row_right;
          }
       }
-      for (side = 0; side < (row < EDIT_SAVE ? 2u : 1u); side++)
-      {
-         menu_file_list_cbs_t *cbs;
-         if (side && !stored)
-            text[0] = '+';
-         if (!(stored
-                  ? menu_entries_append_owned(list, stored + side * len, "", MSG_UNKNOWN,
-                     MENU_SETTING_ACTION, 0, row * 2 + side, NULL)
-                  : menu_entries_append(list, name, "", MSG_UNKNOWN,
-                     MENU_SETTING_ACTION, 0, row * 2 + side, NULL)))
-            continue;
-         cbs = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata;
-         if (cbs)
-         {
-            cbs->action_ok = overlay_editor_row_ok;
-            if (row < EDIT_SAVE)
-            {
-               cbs->action_left  = overlay_editor_row_left;
-               cbs->action_right = overlay_editor_row_right;
-            }
-         }
-         count++;
-      }
+      count++;
       /* Keep the canvas action first for gamepad and touch navigation. */
       if (row == EDIT_LAYOUT)
          count += overlay_editor_source_row(list);

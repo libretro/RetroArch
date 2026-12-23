@@ -15665,11 +15665,17 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
                point->retcode = 0;
                return false;
             }
+#ifdef HAVE_OVERLAY
+            menu_st->overlay_parameter_left = (unsigned)point->x < VIDEO_SCALE_W(dims) / 2;
+#endif
             point->retcode = menu_st->driver_ctx->pointer_up(
                   menu_st->userdata,
                   point->x, point->y, point->ptr,
                   point->gesture,
                   point->cbs, point->entry, point->action);
+#ifdef HAVE_OVERLAY
+            menu_st->overlay_parameter_left = false;
+#endif
          }
          break;
       case RARCH_MENU_CTL_OSK_PTR_AT_POS:
