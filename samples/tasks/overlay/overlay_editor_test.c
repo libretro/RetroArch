@@ -93,7 +93,7 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_bounds(1, true, &x, &y, &w, &h) && w > dw * 1.14f);
    REQUIRE(overlay_editor_undo());
    {
-      unsigned diagonal, combo;
+      unsigned diagonal, area;
       for (diagonal = 0; diagonal < n; diagonal++)
          if (!strcmp(overlay_editor_value(diagonal, OVERLAY_EDIT_BINDING,
                      value, sizeof(value)), "down|left"))
@@ -103,17 +103,17 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(!strcmp(overlay_editor_value(diagonal, OVERLAY_EDIT_BINDING,
                   value, sizeof(value)), "down|right"));
       REQUIRE(overlay_editor_undo());
-      for (combo = 0; combo < n; combo++)
-         if (!strcmp(overlay_editor_value(combo, OVERLAY_EDIT_BINDING,
-                     value, sizeof(value)), "a|b"))
+      for (area = 0; area < n; area++)
+         if (!strcmp(overlay_editor_value(area, OVERLAY_EDIT_BINDING,
+                     value, sizeof(value)), "abxy_area"))
             break;
-      REQUIRE(combo < n);
-      REQUIRE(overlay_editor_adjust(combo, OVERLAY_EDIT_BINDING, -1));
-      REQUIRE(!strcmp(overlay_editor_value(combo, OVERLAY_EDIT_BINDING,
+      REQUIRE(area < n);
+      REQUIRE(overlay_editor_adjust(area, OVERLAY_EDIT_BINDING, -1));
+      REQUIRE(!strcmp(overlay_editor_value(area, OVERLAY_EDIT_BINDING,
                   value, sizeof(value)), "nul"));
       REQUIRE(overlay_editor_undo());
-      REQUIRE(!strcmp(overlay_editor_value(combo, OVERLAY_EDIT_BINDING,
-                  value, sizeof(value)), "a|b"));
+      REQUIRE(!strcmp(overlay_editor_value(area, OVERLAY_EDIT_BINDING,
+                  value, sizeof(value)), "abxy_area"));
    }
    REQUIRE(overlay_editor_add(&added) && added == n);
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_SHAPE, 1));
@@ -232,6 +232,15 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_undo() && strstr(overlay_editor_art(added), ".png"));
       REQUIRE(overlay_editor_redo());
    }
+   /* Give the traced artwork a Neo-Retropad face-button chord. */
+   for (ticks = 0; ticks < 64; ticks++)
+   {
+      if (!strcmp(overlay_editor_value(added, OVERLAY_EDIT_BINDING,
+                  value, sizeof(value)), "a|b"))
+         break;
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_BINDING, 1));
+   }
+   REQUIRE(ticks < 64);
    REQUIRE(overlay_editor_save());
    REQUIRE(!overlay_editor_open());
    for (ticks = 0; !activated && ticks < 1000; ticks++)
@@ -251,6 +260,8 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_undo() && strstr(overlay_editor_art(0), "overlay-2x1-"));
    REQUIRE(!overlay_editor_trace(0));
    REQUIRE(!overlay_editor_rotate(added));
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_BINDING,
+               value, sizeof(value)), "a|b"));
    REQUIRE(!strcmp(overlay_editor_value(14, OVERLAY_EDIT_ANIM_TRIGGER, value, sizeof(value)), "press"));
    overlay_editor_close();
    pack.path = saved;

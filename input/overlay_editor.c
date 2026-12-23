@@ -1822,10 +1822,13 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
 bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, int delta)
 {
    static const char *const bindings[] = {
-      "a", "b", "x", "y", "up", "down", "left", "right",
+      "a", "b", "x", "y", "a|b", "x|y", "y|b", "x|a",
+      "up", "down", "left", "right",
       "up|left", "up|right", "down|left", "down|right", "start", "select",
       "l", "r", "l2", "r2", "l3", "r3", "menu_toggle", "pause_toggle",
-      "retrok_enter", "retrok_space", "retrok_escape", "analog_left", "analog_right", "nul"
+      "hold_enable", "turbo_enable", "toggle_fast_forward", "save_state", "load_state",
+      "osk_toggle", "retrok_enter", "retrok_space", "retrok_escape",
+      "analog_left", "analog_right", "nul"
    };
    char key[64];
    float x, y, w, h;
