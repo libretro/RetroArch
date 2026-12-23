@@ -423,7 +423,7 @@ static void lane_savestate_thumbnail_path(void)
 {
    int  i;
    int  wrong = 0;
-   char path[512];
+   static char path[PATH_MAX_LENGTH];
    int  ok;
 
    /* The configured folder is the base, not the current one, which
@@ -454,6 +454,19 @@ static void lane_savestate_thumbnail_path(void)
    gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 0);
    check("savestate path", "beside the content when the folder is missing",
          ok && !strcmp(path, "/roms/Some Game.state.png"));
+   stub_dir_savestate_set(".");
+   ok = stub_playlist_entry_set(".", "/roms/Game.v2.bin");
+   gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", -1);
+   check("savestate path", "auto slot preserves dots in the stem",
+         ok && !strcmp(path, "./Game.v2.state.auto.png"));
+   path[8] = '!';
+   gfx_savestate_thumbnail_get_path(path, 8, "ignored", 12);
+   check("savestate path", "short destination stays bounded",
+         !strcmp(path, "./Game.") && path[8] == '!');
+   ok = stub_playlist_entry_set(".", "/roms/Game.zip#Disc.bin");
+   gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 1);
+   check("savestate path", "archive member supplies the stem",
+         ok && !strcmp(path, "./Disc.state1.png"));
    stub_dir_savestate_set(NULL);
    stub_playlist_entry_set(NULL, NULL);
 }

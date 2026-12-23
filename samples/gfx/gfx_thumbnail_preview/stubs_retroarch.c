@@ -574,6 +574,7 @@ uint32_t *rpdf_render_view(const rpdf_t *pdf, unsigned page,
       unsigned zoom, int *w, int *h)
 { (void)pdf; (void)page; (void)zoom; (void)w; (void)h; return NULL; }
 void *task_init(void) { return NULL; }
+void *task_init_with_state(size_t size) { (void)size; return NULL; }
 bool task_queue_push(void *t) { (void)t; return false; }
 uint8_t task_get_flags(void *t) { (void)t; return 0; }
 size_t task_image_source_size(void *t) { (void)t; return 0; }

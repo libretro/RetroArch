@@ -5456,16 +5456,112 @@ size_t gfx_thumbnail_get_content_dir(gfx_thumbnail_path_data_t *path_data,
    return name_len;
 }
 
+#ifdef HAVE_MENU
+/* Assemble the state name in the driver's path buffer. Ordinary playlist
+ * paths can be borrowed through the directory lookup and stem append. */
+static size_t gfx_savestate_playlist_path(char *out, size_t len,
+      const char *entry_path, const runloop_state_t *runloop_st)
+{
+   settings_t *settings = config_get_ptr();
+   const char *core = runloop_st->system.info.library_name;
+   const char *path = entry_path;
+   const char *base = path_basename(path);
+   const char *dot = path_get_extension_mutable(path);
+   bool sorted = false;
+   bool expand = *path == '~' || *path == ':' || dot == base
+         || path_get_archive_delim(path) || strlen(path) >= PATH_MAX_LENGTH;
+   size_t offset, stem_len;
+   char *dir = out;
+   char *scratch = NULL;
+
+   /* Directory tests need the complete name even for short outputs.
+    * Only special paths need a separate mutable content path. */
+   if (expand || len < PATH_MAX_LENGTH)
+   {
+      size_t count = (expand && len < PATH_MAX_LENGTH) ? 2 : 1;
+      if (!(scratch = (char*)malloc(count * PATH_MAX_LENGTH)))
+         return 0;
+      if (len < PATH_MAX_LENGTH)
+         dir = scratch + (count - 1) * PATH_MAX_LENGTH;
+   }
+
+   if (expand)
+   {
+      char *delim;
+      fill_pathname_expand_special(scratch, entry_path, PATH_MAX_LENGTH);
+      if ((delim = (char*)path_get_archive_delim(scratch)))
+      {
+         *delim = '\0';
+         if (!runloop_st->system.info.block_extract)
+         {
+            path_basedir(scratch);
+            fill_pathname_dir(scratch, entry_path, "", PATH_MAX_LENGTH);
+         }
+      }
+      path_remove_extension(scratch);
+      path = scratch;
+      base = path_basename(path);
+      dot  = NULL;
+   }
+
+   /* Use the configured folder, not the last content's redirection. */
+   strlcpy(dir, dir_get_ptr(RARCH_DIR_SAVESTATE), PATH_MAX_LENGTH);
+   if (settings->bools.savestates_in_content_dir || !*dir)
+      fill_pathname_basedir(dir, path, PATH_MAX_LENGTH);
+
+   offset = strcspn(path, "/\\");
+
+   if (     *dir
+         && core && *core
+         && !string_is_equal(core, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_CORE))
+         && !(   settings->bools.sort_savestates_by_content_enable
+              && offset && path[offset - 1] == ':'
+              && base == path + offset + 1))
+   {
+      if (settings->bools.sort_savestates_by_content_enable)
+      {
+         offset = fill_pathname_slash(dir, PATH_MAX_LENGTH);
+         fill_pathname_parent_dir_name(dir + offset,
+               path, PATH_MAX_LENGTH - offset);
+      }
+      if (settings->bools.sort_savestates_enable)
+         fill_pathname_join(dir, dir,
+               core, PATH_MAX_LENGTH);
+      sorted =    settings->bools.sort_savestates_enable
+               || settings->bools.sort_savestates_by_content_enable;
+   }
+
+   /* A load creates a sorted folder; an unsorted one that is
+    * missing leaves states named after the content, beside it */
+   if (!sorted && !path_is_directory(dir))
+      fill_pathname_basedir(dir, path, PATH_MAX_LENGTH);
+
+   offset = *dir ? fill_pathname_slash(dir, PATH_MAX_LENGTH) : 0;
+   stem_len = dot ? (size_t)(dot - base) : strlen(base);
+   stem_len = MIN(stem_len, PATH_MAX_LENGTH - 1 - offset);
+   memcpy(dir + offset, base, stem_len);
+   offset += stem_len;
+   offset += strlcpy_lit(dir + offset, ".state", PATH_MAX_LENGTH - offset);
+   if (dir != out)
+      offset = strlcpy(out, dir, len);
+   else if (offset >= PATH_MAX_LENGTH)
+      offset = PATH_MAX_LENGTH - 1;
+   if (scratch)
+      free(scratch);
+   return offset;
+}
+#endif
+
 /* Gets the common savestate thumbnail path. */
 void gfx_savestate_thumbnail_get_path(
       char *s, size_t len,
       const char *state_name,
       int state_slot)
 {
-   size_t _len;
+   size_t _len = 0;
+#ifdef HAVE_MENU
    playlist_t *playlist = playlist_get_cached();
-   /* Holds the path state_name points into, when it is built here */
-   void *owned          = NULL;
+#endif
 
    if (!s || !len)
       return;
@@ -5484,94 +5580,19 @@ void gfx_savestate_thumbnail_get_path(
 
       if (entry && *entry->path)
       {
-         size_t _len;
-         /* Three path buffers in one heap block: even at the console
-          * PATH_MAX_LENGTH of 512 the set is most of a 2 KiB stack
-          * budget, and this runs from the menu task path.  On
-          * allocation failure the thumbnail path is simply not
-          * resolved -- the caller already treats an empty result as
-          * "no savestate thumbnail". */
-         struct gfx_ss_thumb_paths
-         {
-            char new_path[PATH_MAX_LENGTH];
-            char entry_basename[PATH_MAX_LENGTH];
-            char new_savestate_dir[PATH_MAX_LENGTH];
-         } *pb = (struct gfx_ss_thumb_paths*)calloc(1, sizeof(*pb));
-         char *new_path          = pb ? pb->new_path : NULL;
-         char *entry_basename    = pb ? pb->entry_basename : NULL;
-         char *new_savestate_dir = pb ? pb->new_savestate_dir : NULL;
-         settings_t *settings    = config_get_ptr();
-         const char *core        = runloop_st->system.info.library_name;
-         bool sorted             = false;
-         char *delim;
-
-         if (!pb)
+         _len = gfx_savestate_playlist_path(s, len, entry->path, runloop_st);
+         if (!_len)
             return;
-
-         /* The configured folder, as a content load starts from: the
-          * current one is whatever the last content was redirected to,
-          * or empty when none has run. */
-         strlcpy(new_savestate_dir, dir_get_ptr(RARCH_DIR_SAVESTATE),
-               PATH_MAX_LENGTH);
-
-         fill_pathname_expand_special(new_path, entry->path, PATH_MAX_LENGTH);
-         if ((delim = (char*)path_get_archive_delim(new_path)))
-         {
-            *delim = '\0';
-            if (!runloop_st->system.info.block_extract)
-            {
-               path_basedir(new_path);
-               fill_pathname_dir(new_path, entry->path, "", PATH_MAX_LENGTH);
-            }
-         }
-         path_remove_extension(new_path);
-
-         _len = strlcpy(entry_basename, path_basename(new_path), PATH_MAX_LENGTH);
-         _len = strlcpy_lit(entry_basename + _len, ".state", PATH_MAX_LENGTH - _len);
-
-         if (settings->bools.savestates_in_content_dir || !*new_savestate_dir)
-            fill_pathname_basedir(new_savestate_dir, new_path, PATH_MAX_LENGTH);
-
-         _len = strcspn(new_path, "/\\");
-
-         if (     *new_savestate_dir
-               && core && *core
-               && !string_is_equal(core, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_CORE))
-               && !(   settings->bools.sort_savestates_by_content_enable
-                    && _len && new_path[_len - 1] == ':'
-                    && path_basename(new_path) == new_path + _len + 1))
-         {
-            if (settings->bools.sort_savestates_by_content_enable)
-            {
-               _len = fill_pathname_slash(new_savestate_dir, PATH_MAX_LENGTH);
-               fill_pathname_parent_dir_name(new_savestate_dir + _len,
-                     new_path, PATH_MAX_LENGTH - _len);
-            }
-            if (settings->bools.sort_savestates_enable)
-               fill_pathname_join(new_savestate_dir, new_savestate_dir,
-                     core, PATH_MAX_LENGTH);
-            sorted =    settings->bools.sort_savestates_enable
-                     || settings->bools.sort_savestates_by_content_enable;
-         }
-
-         /* A load creates a sorted folder; an unsorted one that is
-          * missing leaves states named after the content, beside it */
-         if (!sorted && !path_is_directory(new_savestate_dir))
-            fill_pathname_basedir(new_savestate_dir, new_path, PATH_MAX_LENGTH);
-
-         fill_pathname_join_special(new_path,
-               new_savestate_dir, entry_basename, PATH_MAX_LENGTH);
-
-         state_name = new_path;
-         owned      = pb;
       }
    }
 #endif /* HAVE_MENU */
 
-   if (!state_name || !*state_name)
-      return;
-
-   _len = strlcpy(s, state_name, len);
+   if (!_len)
+   {
+      if (!state_name || !*state_name)
+         return;
+      _len = strlcpy(s, state_name, len);
+   }
 
    /* The historical implementation accumulated _len from
     * strlcpy / snprintf returns and used `len - _len` as the
@@ -5595,21 +5616,17 @@ void gfx_savestate_thumbnail_get_path(
    {
       int n = snprintf(s + _len, len - _len, "%d", state_slot);
       if (n < 0)
-      {
-         free(owned);
          return;
-      }
       _len += (size_t)n;
       if (_len >= len)
          _len = len - 1;
    }
    else if (state_slot < 0)
    {
-      _len = fill_pathname_join_delim(s, state_name, "auto", '.', len);
+      _len = fill_pathname_join_delim(s, s, "auto", '.', len);
       if (_len >= len)
          _len = len - 1;
    }
 
    strlcpy(s + _len, FILE_PATH_PNG_EXTENSION, len - _len);
-   free(owned);
 }
