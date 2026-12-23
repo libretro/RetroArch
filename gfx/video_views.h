@@ -44,6 +44,9 @@ enum video_screen_layout
    VIDEO_SCREEN_LAYOUT_VERTICAL = 0,
    VIDEO_SCREEN_LAYOUT_HORIZONTAL,
    VIDEO_SCREEN_LAYOUT_AUTO,
+   VIDEO_SCREEN_LAYOUT_LARGE_SMALL,
+   VIDEO_SCREEN_LAYOUT_HYBRID,
+   VIDEO_SCREEN_LAYOUT_SINGLE,
    VIDEO_SCREEN_LAYOUT_LAST
 };
 
@@ -251,6 +254,11 @@ typedef struct video_views_map
    /* The frontend's, set by arrange. */
    unsigned integer;       /* resolved Integer Scale On, INTEGER included */
    unsigned integer_core;  /* integer's value came from the core's INTEGER */
+   /* The frontend's, set by video_views_places(); validation leaves
+    * them 0. */
+   uint32_t place;         /* 4 bits a screen: its rank from 1; all 0: by number */
+   uint32_t swap;          /* 4 bits a screen: 1 + the one it trades with; 0 none */
+   unsigned emphasis;      /* screens to put first where one is larger */
    /* The frontend's, set per frame; validation leaves it 0. */
    unsigned unshaded;      /* drawn without a shader: None, or a file that cannot run */
    /* The frontend's, set per frame by video_screen_shaders_frame();
@@ -573,6 +581,17 @@ unsigned video_views_with_insets(const video_views_map_t *map,
  * separately routing layers. */
 unsigned video_views_stack_members(const video_views_map_t *map,
       unsigned roots);
+
+/* The places of @map's screens from the core's @screens (NULL: by
+ * number), and with @swap the pairs that trade them. @emphasis: the
+ * emphasised screens to honour. A session's map gets none. */
+void video_views_places(video_views_map_t *map,
+      const video_views_screens_t *screens, unsigned screen_layout,
+      bool swap, unsigned emphasis);
+
+/* The screens shown where @screens would be without the swap. */
+unsigned video_views_swapped(const video_views_map_t *map,
+      unsigned screens);
 
 /* The size the menu and widgets lay out at: one eye's UI size when
  * @layout draws the UI per eye, else @dims. NULL is a frame drawn

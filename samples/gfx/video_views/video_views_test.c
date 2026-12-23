@@ -8355,6 +8355,290 @@ static void test_roots_with_insets(void)
    CHECK(video_views_with_insets(&map, 0x1) == 0x3);
 }
 
+/* @l places @n screens, the views @a, @b and @c in that order. */
+static int t_order_is(const video_views_layout_t *l, unsigned n,
+      unsigned a, unsigned b, unsigned c)
+{
+   if (     l->num_placements == n
+         && l->placements[0].view == a
+         && l->placements[1].view == b
+         && (n < 3 || l->placements[2].view == c))
+      return 1;
+   printf("    got %u: %u %u %u, want %u: %u %u %u\n", l->num_placements,
+         l->placements[0].view, l->placements[1].view,
+         l->placements[2].view, n, a, b, c);
+   return 0;
+}
+
+static void test_places(void)
+{
+   video_views_map_t map;
+   video_views_screens_t screens;
+
+   map_ds(&map);
+   memset(&screens, 0, sizeof(screens));
+   screens.count = 2;
+
+   /* No order, no swap */
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, false, 0);
+   CHECK(!map.swap && video_views_swapped(&map, 0x1) == 0x1);
+   /* Swap, no declared pair: the first two */
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, true, 0);
+   CHECK(VIDEO_VIEWS_NIBBLE(map.swap, 0) == 2);
+   CHECK(VIDEO_VIEWS_NIBBLE(map.swap, 1) == 1);
+   CHECK(video_views_swapped(&map, 0x1) == 0x2);
+   CHECK(video_views_swapped(&map, 0x3) == 0x3);
+   /* No screen information: the same, by number */
+   video_views_places(&map, NULL, VIDEO_SCREEN_LAYOUT_VERTICAL, true, 0);
+   CHECK(VIDEO_VIEWS_NIBBLE(map.place, 0) == 1);
+   CHECK(VIDEO_VIEWS_NIBBLE(map.place, 1) == 2);
+   CHECK(video_views_swapped(&map, 0x2) == 0x1);
+   /* One screen left out: no pair */
+   map.left_out = 0x2;
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, true, 0);
+   CHECK(!map.swap);
+
+   /* A session's map gets none */
+   map.left_out  = 0;
+   map.num_units = 2;
+   map.place     = map.swap = 0x21;
+   map.emphasis  = 0x2;
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_LARGE_SMALL,
+         true, 0x2);
+   CHECK(!map.place && !map.swap && !map.emphasis);
+}
+
+static void test_places_three(void)
+{
+   video_views_map_t map;
+   video_views_screens_t screens;
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+
+   map_three(&map);
+   memset(&screens, 0, sizeof(screens));
+   screens.count = 3;
+   params_init(&p, &map, 1600, 960);
+
+   /* A pair one side declares */
+   screens.screens[2].swap_with = 1;
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, true, 0);
+   CHECK(VIDEO_VIEWS_NIBBLE(map.swap, 0) == 3);
+   CHECK(VIDEO_VIEWS_NIBBLE(map.swap, 1) == 0);
+   CHECK(VIDEO_VIEWS_NIBBLE(map.swap, 2) == 1);
+   video_views_layout(&p, &l);
+   CHECK(t_order_is(&l, 3, 2, 1, 0));
+   /* One of it left out: the first two */
+   map.left_out = 0x4;
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, true, 0);
+   CHECK(map.swap == 0x12);
+   /* The one it names left out: the first two of the rest */
+   screens.screens[2].swap_with = 0;
+   screens.screens[0].swap_with = 2;
+   map.left_out = 0x2;
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, true, 0);
+   CHECK(map.swap == 0x103);
+   video_views_layout(&p, &l);
+   CHECK(t_order_is(&l, 2, 2, 0, 0));
+   map.left_out = 0;
+
+   /* No pair: the large screen and the first of the others */
+   screens.screens[0].swap_with = 0;
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_LARGE_SMALL,
+         true, 0x4);
+   CHECK(map.swap == 0x103);
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_LARGE_SMALL;
+   video_views_layout(&p, &l);
+   CHECK(t_order_is(&l, 3, 0, 2, 1));
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_LARGE_SMALL,
+         false, 0x6);
+   video_views_layout(&p, &l);
+   CHECK(t_order_is(&l, 3, 1, 0, 2));
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_LARGE_SMALL,
+         true, 0x1);
+   CHECK(map.swap == 0x12);
+   /* No large screen: the first two */
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL,
+         true, 0x4);
+   CHECK(map.swap == 0x12);
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_VERTICAL;
+   video_views_layout(&p, &l);
+   CHECK(t_order_is(&l, 3, 1, 0, 2));
+
+   /* The core's order, which the first two go by */
+   screens.screens[0].order = 3;
+   screens.screens[1].order = 1;
+   screens.screens[2].order = 2;
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, false, 0);
+   CHECK(map.place == 0x213);
+   video_views_layout(&p, &l);
+   CHECK(t_order_is(&l, 3, 1, 2, 0));
+   CHECK(   VIDEO_POS_Y(l.placements[0].dst.pos)
+         <  VIDEO_POS_Y(l.placements[1].dst.pos));
+   CHECK(   VIDEO_POS_Y(l.placements[1].dst.pos)
+         <  VIDEO_POS_Y(l.placements[2].dst.pos));
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, true, 0);
+   CHECK(map.swap == 0x230);
+   /* Equal orders go by number, and a LAYER has no place */
+   screens.screens[0].order = 2;
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, false, 0);
+   CHECK(map.place == 0x312);
+   map.layer = 0x2;
+   screens.screens[1].order = 0;
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL, false, 0);
+   CHECK(map.place == 0x201);
+}
+
+static void test_layout_swap(void)
+{
+   video_views_map_t map;
+   video_views_layout_params_t p;
+   video_views_layout_t l, want;
+   unsigned layout, i;
+
+   for (layout = VIDEO_SCREEN_LAYOUT_VERTICAL;
+         layout <= VIDEO_SCREEN_LAYOUT_HORIZONTAL; layout++)
+   {
+      map_ds(&map);
+      params_init(&p, &map, 1600, 960);
+      p.screen_layout = layout;
+      video_views_layout(&p, &want);
+      CHECK(t_order_is(&want, 2, 0, 1, 0));
+      video_views_places(&map, NULL, layout, true, 0);
+      video_views_layout(&p, &l);
+      CHECK(t_order_is(&l, 2, 1, 0, 0));
+      for (i = 0; i < 2; i++)
+         CHECK(t_dst_same(&l.placements[i], &want.placements[i]));
+   }
+
+   /* Screen 0 alone on a display */
+   p.exclude_screens = 0x2;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 1 && l.placements[0].view == 0);
+   CHECK(rect_is(&l.placements[0].dst, 160, 0, 1280, 960));
+}
+
+/* A screen whose partner is on another display takes its place there. */
+static void test_select_screens_swap(void)
+{
+   video_views_map_t map, sub;
+   video_views_screens_t screens;
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+   unsigned index[RETRO_VIDEO_VIEWS_MAX];
+
+   map_three(&map);
+   memset(&screens, 0, sizeof(screens));
+   screens.count                = 3;
+   screens.screens[0].swap_with = 3;
+   video_views_places(&map, &screens, VIDEO_SCREEN_LAYOUT_VERTICAL,
+         true, 0x4);
+   params_init(&p, &sub, 1600, 960);
+
+   CHECK(video_views_select_screens(&map, 0x3, &sub, index));
+   CHECK(sub.place == 0x23 && !sub.swap && sub.emphasis == 0x1);
+   video_views_layout(&p, &l);
+   CHECK(t_order_is(&l, 2, 1, 0, 0));
+
+   CHECK(video_views_select_screens(&map, 0x6, &sub, index));
+   CHECK(sub.place == 0x12 && !sub.swap && !sub.emphasis);
+   video_views_layout(&p, &l);
+   CHECK(t_order_is(&l, 2, 1, 0, 0));
+
+   /* The pair, renumbered */
+   CHECK(video_views_select_screens(&map, 0x5, &sub, index));
+   CHECK(sub.place == 0x31 && sub.swap == 0x12 && sub.emphasis == 0x2);
+   video_views_layout(&p, &l);
+   CHECK(t_order_is(&l, 2, 1, 0, 0));
+
+   CHECK(video_views_select_screens(&map, 0x7, &sub, index));
+   CHECK(   sub.place == map.place && sub.swap == map.swap
+         && sub.emphasis == 0x4);
+   video_views_layout(&p, &l);
+   CHECK(t_order_is(&l, 3, 2, 1, 0));
+
+   /* Places not given count by number */
+   map.place = 0;
+   CHECK(video_views_select_screens(&map, 0x3, &sub, index));
+   video_views_layout(&p, &l);
+   CHECK(t_order_is(&l, 2, 1, 0, 0));
+}
+
+/* Whether @map's screens @roots, selected, lay out as they do with the
+ * others excluded. @large gets the screen in the first slot. */
+static bool t_select_same(const video_views_map_t *map, unsigned layout,
+      unsigned roots, unsigned *large)
+{
+   unsigned i;
+   video_views_map_t sub;
+   video_views_layout_params_t p;
+   video_views_layout_t l, want;
+   unsigned index[RETRO_VIDEO_VIEWS_MAX];
+
+   params_init(&p, map, 1600, 960);
+   p.screen_layout   = layout;
+   p.exclude_screens = ~roots;
+   video_views_layout(&p, &want);
+   if (!video_views_select_screens(map, roots, &sub, index))
+      return false;
+   p.map             = &sub;
+   p.exclude_screens = 0;
+   video_views_layout(&p, &l);
+   *large = map->views[want.placements[0].view].screen;
+   if (!want.num_placements || l.num_placements != want.num_placements)
+      return false;
+   for (i = 0; i < l.num_placements; i++)
+      if (     index[l.placements[i].view] != want.placements[i].view
+            || !t_dst_same(&l.placements[i], &want.placements[i]))
+         return false;
+   return true;
+}
+
+/* A selection keeps the large screen excluding the others gives. */
+static void test_select_screens_emphasis(void)
+{
+   video_views_map_t map;
+   video_views_screens_t screens;
+   unsigned layout, n, a, b, emphasis, roots, large;
+
+   for (layout = VIDEO_SCREEN_LAYOUT_LARGE_SMALL;
+         layout <= VIDEO_SCREEN_LAYOUT_SINGLE; layout++)
+   {
+      /* Screen 1 does not come before 2, in 0's place. */
+      map_three(&map);
+      memset(&screens, 0, sizeof(screens));
+      screens.count                = 3;
+      screens.screens[0].swap_with = 3;
+      video_views_places(&map, &screens, layout, true, 0x3);
+      CHECK(t_select_same(&map, layout, 0x6, &large) && large == 2);
+
+      /* Every pair (a == b: none), emphasis and subset */
+      for (n = 3; n <= 4; n++)
+         for (a = 0; a < n; a++)
+            for (b = a; b < n; b++)
+            {
+               unsigned bad = 0;
+               map_row(&map, n, 256, 192);
+               memset(&screens, 0, sizeof(screens));
+               screens.count = n;
+               if (a != b)
+                  screens.screens[a].swap_with = b + 1;
+               for (emphasis = 0; emphasis < (1u << n); emphasis++)
+               {
+                  video_views_places(&map, &screens, layout, a != b,
+                        emphasis);
+                  for (roots = 1; roots < (1u << n); roots++)
+                     if (!t_select_same(&map, layout, roots, &large))
+                        bad++;
+               }
+               if (bad)
+                  printf("    layout %u, %u screens, pair %u %u: %u differ\n",
+                        layout, n, a, b, bad);
+               CHECK(!bad);
+            }
+   }
+}
+
 /* Screen 0 an inset of screen 1: the top LCD's or TV's share is empty,
  * and the other display takes both. */
 static void test_select_screens_screen0_inset(void)
@@ -9696,6 +9980,11 @@ int main(void)
    test_draw_placements_image_no_hook();
    test_roots_with_insets();
    test_select_screens_screen0_inset();
+   test_places();
+   test_places_three();
+   test_layout_swap();
+   test_select_screens_swap();
+   test_select_screens_emphasis();
    test_map_point_inset();
    test_map_point_inset_no_input();
    test_map_point_inset_tie();

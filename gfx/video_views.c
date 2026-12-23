@@ -896,10 +896,17 @@ bool video_views_eye_pair(const video_views_map_t *map, int eyes[2])
    return true;
 }
 
+/* @s's rank in the layout, by number where none is given. */
+static unsigned video_views_rank(const video_views_map_t *map, unsigned s)
+{
+   unsigned place = VIDEO_VIEWS_NIBBLE(map->place, s);
+   return place ? place : s + 1;
+}
+
 bool video_views_select_screens(const video_views_map_t *map,
       unsigned roots, video_views_map_t *out, unsigned *index)
 {
-   unsigned i, s, sel, n = 0;
+   unsigned i, s, sel, large, n = 0;
    unsigned num[RETRO_VIDEO_VIEWS_MAX];
    memset(out, 0, sizeof(*out));
    if (!map)
@@ -923,13 +930,28 @@ bool video_views_select_screens(const video_views_map_t *map,
       return false;
    /* Selected screens with no view count too; viewless marks them. */
    out->num_screens = n;
+   /* Only the lowest-numbered emphasised one: a screen in its partner's
+    * place has another number. */
+   large  = video_views_swapped(map, video_views_roots(map) & sel)
+         & map->emphasis;
+   large &= ~large + 1;
    for (s = 0; s < map->num_screens; s++)
    {
-      unsigned j, b;
+      unsigned j, b, partner;
+      unsigned held = s;   /* whose place it takes */
       if (!(sel & (1u << s)))
          continue;
       j              = num[s];
       b              = VIDEO_VIEWS_NIBBLE(map->base, s);
+      if ((partner = VIDEO_VIEWS_NIBBLE(map->swap, s)))
+      {
+         if (sel & (1u << (partner - 1)))
+            out->swap |= (uint32_t)(num[partner - 1] + 1) << (j * 4);
+         else
+            held = partner - 1;
+      }
+      out->place    |= (uint32_t)video_views_rank(map, held) << (j * 4);
+      out->emphasis |= ((large >> held) & 1u) << j;
       out->no_input |= ((map->no_input >> s) & 1u) << j;
       out->viewless |= ((map->viewless >> s) & 1u) << j;
       out->left_out |= ((map->left_out >> s) & 1u) << j;
@@ -1606,6 +1628,94 @@ unsigned video_views_with_insets(const video_views_map_t *map,
    return out;
 }
 
+/* Adds @s to the @count screens of @list, kept by @key, then number. */
+static void video_views_insert(unsigned *list, unsigned count,
+      const unsigned *key, unsigned s)
+{
+   for (; count && key[list[count - 1]] > key[s]; count--)
+      list[count] = list[count - 1];
+   list[count] = s;
+}
+
+static void video_views_pair(video_views_map_t *map, unsigned a, unsigned b)
+{
+   map->swap |= (uint32_t)(b + 1) << (a * 4);
+   map->swap |= (uint32_t)(a + 1) << (b * 4);
+}
+
+void video_views_places(video_views_map_t *map,
+      const video_views_screens_t *screens, unsigned screen_layout,
+      bool swap, unsigned emphasis)
+{
+   unsigned i, s, roots, first;
+   unsigned order[RETRO_VIDEO_VIEWS_MAX];
+   unsigned ranked[RETRO_VIDEO_VIEWS_MAX];
+   unsigned count = 0;
+
+   map->place     = 0;
+   map->swap      = 0;
+   map->emphasis  = 0;
+   if (map->num_units >= 2)
+      return;
+   map->emphasis  = emphasis;
+
+   for (s = 0; s < map->num_screens; s++)
+   {
+      order[s] = (screens && s < screens->count)
+         ? screens->screens[s].order : 0;
+      if (!(map->layer & (1u << s)))
+         video_views_insert(ranked, count++, order, s);
+   }
+   for (i = 0; i < count; i++)
+      map->place |= (uint32_t)(i + 1) << (ranked[i] * 4);
+   if (!swap)
+      return;
+
+   roots = video_views_roots(map);
+   for (s = 0; screens && s < screens->count; s++)
+   {
+      unsigned partner = screens->screens[s].swap_with;
+      if (     partner && (roots & (1u << s))
+            && (roots & (1u << (partner - 1))))
+         video_views_pair(map, s, partner - 1);
+   }
+   if (map->swap)
+      return;
+
+   /* The large screen, or the first, with the first of the others */
+   first = map->num_screens;
+   if (screen_layout >= VIDEO_SCREEN_LAYOUT_LARGE_SMALL)
+      for (first = 0; first < map->num_screens; first++)
+         if (roots & emphasis & (1u << first))
+            break;
+   for (i = 0; i < count; i++)
+   {
+      s = ranked[i];
+      if (!(roots & (1u << s)) || s == first)
+         continue;
+      if (first < map->num_screens)
+      {
+         video_views_pair(map, first, s);
+         return;
+      }
+      first = s;
+   }
+}
+
+unsigned video_views_swapped(const video_views_map_t *map,
+      unsigned screens)
+{
+   unsigned s;
+   unsigned out = 0;
+   for (s = 0; s < map->num_screens; s++)
+      if (screens & (1u << s))
+      {
+         unsigned partner = VIDEO_VIEWS_NIBBLE(map->swap, s);
+         out |= 1u << (partner ? partner - 1 : s);
+      }
+   return out;
+}
+
 unsigned video_views_stack_members(const video_views_map_t *map,
       unsigned roots)
 {
@@ -1980,11 +2090,34 @@ static void video_views_layout_stacks(const video_views_layout_params_t *p,
 static unsigned video_views_slots(const video_views_layout_params_t *p,
       unsigned roots, unsigned slots[VIDEO_VIEWS_MAX_SLOTS])
 {
-   unsigned s;
+   unsigned i, s;
+   unsigned rank[RETRO_VIDEO_VIEWS_MAX];
    unsigned count = 0;
-   for (s = 0; s < p->map->num_screens; s++)
-      if (roots & (1u << s))
-         slots[count++] = s;
+   const video_views_map_t *map = p->map;
+   /* Whose places these are; their partners can be on another display */
+   unsigned held = video_views_swapped(map, roots);
+   bool first    = p->screen_layout >= VIDEO_SCREEN_LAYOUT_LARGE_SMALL;
+   for (s = 0; s < map->num_screens; s++)
+   {
+      unsigned bit = 1u << s;
+      if (!(held & bit))
+         continue;
+      rank[s] = video_views_rank(map, s);
+      /* The lowest-numbered emphasised one is the large screen */
+      if (first && (map->emphasis & bit))
+      {
+         rank[s] = 0;
+         first   = false;
+      }
+      video_views_insert(slots, count++, rank, s);
+   }
+   /* Then who holds them */
+   for (i = 0; i < count; i++)
+   {
+      unsigned partner = VIDEO_VIEWS_NIBBLE(map->swap, slots[i]);
+      if (partner && (roots & (1u << (partner - 1))))
+         slots[i] = partner - 1;
+   }
    return count;
 }
 
