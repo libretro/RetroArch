@@ -3898,13 +3898,11 @@ static bool d3d9_cg_initialize(d3d9_video_t *d3d, const video_info_t *info)
       d3d9_make_d3dpp(d3d, info, &d3dpp);
       if (!d3d9_reset(d3d->dev, &d3dpp))
       {
-         d3d9_cg_deinitialize(d3d);
-         IDirect3D9_Release(d3d->d3d9);
-         d3d->d3d9 = NULL;
-
-         ret = d3d9_cg_init_base(d3d, info);
-         if (ret)
-            RARCH_LOG("[D3D9 Cg] Recovered from dead state.\n");
+         /* Not replaced here: the menu's, the fonts' and the overlays'
+          * textures are made on this device, hold it, and work on no
+          * other. The frontend builds the driver anew. */
+         video_driver_modify_disp_flags(VIDEO_FLAG_GPU_DEVICE_LOST, 0);
+         return false;
       }
 
 #ifdef HAVE_MENU

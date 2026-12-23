@@ -7974,6 +7974,25 @@ static void d3d9_hlsl_set_osd_msg(void *data,
    IDirect3DDevice9_EndScene(dev);
 }
 
+/* A device that will not reset is not replaced here. The menu's, the
+ * fonts' and the overlays' textures are made on it, and so is what a core
+ * has: they hold it, and none of them works on another. The frontend is
+ * asked to build the driver anew, which gives all of it back first. */
+static bool d3d9_hlsl_reset(d3d9_video_t *d3d, D3DPRESENT_PARAMETERS *d3dpp)
+{
+   if (!d3d9_reset(d3d->dev, d3dpp))
+   {
+#ifdef D3D9_HW_RENDER
+      if (d3d->hw.enable && d3d->hw.shared)
+         d3d->hw.reinit_asked = true;
+#endif
+      video_driver_modify_disp_flags(VIDEO_FLAG_GPU_DEVICE_LOST, 0);
+      return false;
+   }
+   d3d->present_interval = d3dpp->PresentationInterval;
+   return true;
+}
+
 static bool d3d9_hlsl_initialize(
       d3d9_video_t *d3d, const video_info_t *info)
 {
@@ -7993,28 +8012,8 @@ static bool d3d9_hlsl_initialize(
       D3DPRESENT_PARAMETERS d3dpp;
 
       d3d9_make_d3dpp(d3d, info, &d3dpp);
-      if (!d3d9_reset(d3d->dev, &d3dpp))
-      {
-#ifdef D3D9_HW_RENDER
-         /* A new device: under the wrapper, the main thread's to make */
-         if (d3d->hw.enable && d3d->hw.shared)
-         {
-            d3d->hw.reinit_asked = true;
-            video_driver_modify_disp_flags(VIDEO_FLAG_GPU_DEVICE_LOST, 0);
-            return false;
-         }
-         d3d9_hlsl_hw_context_destroy(d3d);
-#endif
-         d3d9_hlsl_deinitialize(d3d);
-         IDirect3D9_Release(d3d->d3d9);
-         d3d->d3d9 = NULL;
-
-         ret     = d3d9_hlsl_init_base(d3d, info);
-         if (ret)
-            RARCH_LOG("[D3D9 HLSL] Recovered from dead state.\n");
-      }
-      else
-         d3d->present_interval = d3dpp.PresentationInterval;
+      if (!d3d9_hlsl_reset(d3d, &d3dpp))
+         return false;
 
 #ifdef HAVE_MENU
       menu_driver_init(info->is_threaded);

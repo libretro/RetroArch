@@ -50,6 +50,12 @@ struct retro_hw_render_callback *video_driver_get_hw_context(void)
 
 void video_driver_cached_frame_retire(void)     { retires++; }
 
+static uint32_t disp_flags;
+void video_driver_modify_disp_flags(uint32_t set, uint32_t clear)
+{
+   disp_flags = (disp_flags | set) & ~clear;
+}
+
 /* d3d9_present times itself on the perf counter, told in microseconds
  * at its rate: QPC here, as the real one is where there is no rdtsc */
 retro_time_t cpu_features_get_time_usec(void)
@@ -632,6 +638,47 @@ static void unbind_run(HWND w, bool ex)
    free(d3d);
 }
 
+/* A device that will not reset, here for a target in the default pool
+ * that something still holds: the frontend is asked for a new driver, and
+ * the device is still the driver's to give back, not one left behind. */
+static void dead_run(HWND w)
+{
+   D3DPRESENT_PARAMETERS pp;
+   d3d9_video_t *d3d       = (d3d9_video_t*)calloc(1, sizeof(*d3d));
+   LPDIRECT3DDEVICE9 dev   = NULL;
+   LPDIRECT3DTEXTURE9 held = NULL;
+   ULONG left              = 1;
+   bool refused = false, reset = false;
+
+   memset(&pp, 0, sizeof(pp));
+   pp.Windowed             = TRUE;
+   pp.SwapEffect           = D3DSWAPEFFECT_DISCARD;
+   pp.BackBufferFormat     = D3DFMT_X8R8G8B8;
+   pp.BackBufferWidth      = pp.BackBufferHeight = 64;
+   pp.hDeviceWindow        = w;
+   pp.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+
+   disp_flags = 0;
+   if (d3d && (dev = d3d->dev = make_device(w, false, D3DSWAPEFFECT_DISCARD))
+         && SUCCEEDED(IDirect3DDevice9_CreateTexture(dev, 16, 16, 1,
+               D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT,
+               &held, NULL)))
+   {
+      refused = !d3d9_hlsl_reset(d3d, &pp) && d3d->dev == dev
+         && (disp_flags & VIDEO_FLAG_GPU_DEVICE_LOST);
+      IDirect3DTexture9_Release(held);
+      disp_flags = 0;
+      reset   = d3d9_hlsl_reset(d3d, &pp) && !disp_flags
+         && d3d->present_interval == D3DPRESENT_INTERVAL_IMMEDIATE;
+      d3d9_hlsl_deinitialize(d3d);
+      left    = IDirect3DDevice9_Release(d3d->dev);
+   }
+   CHECK(refused, "a device that will not reset asks for a new driver");
+   CHECK(reset, "and resets once nothing holds it back");
+   CHECK(!left, "and is given back");
+   free(d3d);
+}
+
 static void recursive_run(void)
 {
    static d3d9_video_t d3d;
@@ -1063,6 +1110,7 @@ int main(void)
    recursive_run();
    unbind_run(w, false);
    unbind_run(w, true);
+   dead_run(w);
    lifetime_run(w, false);
    lifetime_run(w, true);
    contention_run(w, false);
