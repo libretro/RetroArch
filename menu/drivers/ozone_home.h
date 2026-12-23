@@ -908,7 +908,9 @@ static int ozone_settings_open(ozone_handle_t *ozone, unsigned category)
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
    menu_entry_get(&entry, 0, p->category, NULL, false);
    menu_entry_keep_label(&entry, menu->iterate_label);
+   menu->settings_category_preview = true;
    ret = generic_menu_entry_action(ozone, &entry, p->category, MENU_ACTION_OK);
+   menu->settings_category_preview = false;
    if (ret || ozone->depth != 3)
       p->count = 0;
    return ret;

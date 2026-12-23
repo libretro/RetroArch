@@ -680,6 +680,7 @@ struct menu_state
 #endif
    bool legend_keyboard;
    bool legend_pointer;
+   bool settings_category_preview; /* Scoped to a passive category push. */
    menu_input_t input_state;               /* retro_time_t alignment */
 
    /* How long a held direction has been repeating, in real time: held

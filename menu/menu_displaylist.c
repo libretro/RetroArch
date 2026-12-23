@@ -12991,9 +12991,10 @@ unsigned menu_displaylist_build_list(
          {
             if (!string_is_equal(settings->arrays.bluetooth_driver, "null"))
             {
-               /* looked for again each time, the last scan's list shown
-                * meanwhile: a pad put in pairing mode since is found */
-               task_push_bluetooth_scan(bluetooth_scan_callback);
+               /* A category preview shows cached devices and the Scan
+                * action without starting discovery while browsing. */
+               if (!menu_st->settings_category_preview)
+                  task_push_bluetooth_scan(bluetooth_scan_callback);
                count += bluetooth_list_fill(list);
             }
          }
