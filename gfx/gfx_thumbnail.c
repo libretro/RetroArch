@@ -178,13 +178,14 @@ typedef struct gfx_thumbnail_tag
 
 /* Queued requests outlive the caller's path. Keep a copy with the tag
  * so cancellation and completion still release both with one free. */
-static gfx_thumbnail_tag_t *gfx_thumbnail_new_tag(const char *path, size_t len)
+static gfx_thumbnail_tag_t *gfx_thumbnail_new_tag(const char *path, size_t len,
+      size_t extra)
 {
    gfx_thumbnail_tag_t *tag;
    char *copy;
-   if (len > (size_t)-1 - sizeof(*tag) - 1)
+   if (len > (size_t)-1 - sizeof(*tag) - 1 - extra)
       return NULL;
-   tag = (gfx_thumbnail_tag_t*)malloc(sizeof(*tag) + len + 1);
+   tag = (gfx_thumbnail_tag_t*)malloc(sizeof(*tag) + len + 1 + extra);
    if (!tag)
       return NULL;
    copy = (char*)(tag + 1);
@@ -2302,7 +2303,7 @@ void gfx_thumbnail_request(
                gfx_thumbnail_upscale_threshold))
          goto end;
 
-      if (!(thumbnail_tag = gfx_thumbnail_new_tag(thumbnail_path, path_len)))
+      if (!(thumbnail_tag = gfx_thumbnail_new_tag(thumbnail_path, path_len, 0)))
          goto end;
 
       /* Configure user data */
@@ -2575,7 +2576,9 @@ static void gfx_thumbnail_folder_scan(retro_task_t *task)
    gfx_thumbnail_tag_t *tag = (gfx_thumbnail_tag_t*)task->user_data;
    struct RDIR *dir = NULL;
    unsigned remaining = 32, best = 0;
-   char *child = NULL;
+   char *child = (char*)task->state;
+   size_t folder_len = (size_t)(child - tag->path) - 1;
+   size_t prefix = 0;
    if (!(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
       dir = retro_opendir(tag->path);
    while (dir && remaining-- && !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
@@ -2584,6 +2587,7 @@ static void gfx_thumbnail_folder_scan(retro_task_t *task)
       const char *name = retro_dirent_get_name(dir);
       enum image_type_enum type;
       unsigned rank;
+      size_t len;
       if (!name || !*name || *name == '.')
          continue;
       type = image_texture_get_type(name);
@@ -2595,19 +2599,34 @@ static void gfx_thumbnail_folder_scan(retro_task_t *task)
             || string_is_equal_noncase(name,"folder.jpg")
             || string_is_equal_noncase(name,"folder.png")))
          rank = 3;
-      if (rank <= best || retro_dirent_is_dir(dir,NULL)
-            || strlen(tag->path) + strlen(name) + 2 > PATH_MAX_LENGTH)
+      if (rank <= best || retro_dirent_is_dir(dir, NULL))
          continue;
-      if (!child && !(child = (char*)malloc(PATH_MAX_LENGTH)))
-         break;
-      fill_pathname_join(child,tag->path,name,PATH_MAX_LENGTH);
+      len = strlen(name);
+      if (folder_len + len + 2 > PATH_MAX_LENGTH)
+         continue;
+      /* Keep the prefix across candidates. A long path spills once,
+       * even if a better cover appears later in the scan. */
+      if (child == task->state && len >= NAME_MAX_LENGTH)
+      {
+         char *large = (char*)malloc(PATH_MAX_LENGTH);
+         if (!large)
+            break;
+         child = large;
+         prefix = 0;
+      }
+      if (!prefix)
+      {
+         memcpy(child, tag->path, folder_len + 1);
+         prefix = fill_pathname_slash(child, folder_len + 2);
+      }
+      memcpy(child + prefix, name, len + 1);
       best = rank;
       if (best == 3)
          break;
    }
    if (dir)
       retro_closedir(dir);
-   task->task_data = child;
+   task->task_data = best ? child : NULL;
    task_set_flags(task,RETRO_TASK_FLG_FINISHED,true);
 }
 
@@ -2615,20 +2634,26 @@ static void gfx_thumbnail_folder_done(retro_task_t *task,
       void *data, void *userdata, const char *err)
 {
    gfx_thumbnail_tag_t *tag = (gfx_thumbnail_tag_t*)userdata;
+   bool borrowed = data == task->state;
+   bool queued = false;
    if (tag->list_id == gfx_thumb_st.list_id &&
-         gfx_thumbnail_has_file(tag->thumbnail,tag->path))
+         gfx_thumbnail_has_file(tag->thumbnail, tag->path))
    {
-      if (data && !err && !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
-            && task_push_image_load_ex((const char*)data,
-               GFX_THUMBNAIL_LOAD_FLAGS,0,192,gfx_thumbnail_poster_done,tag))
-      {
-         free(data);
-         return;
-      }
-      gfx_thumbnail_set_missing(tag->thumbnail);
+      /* The tag survives through image completion. Only a name too
+       * long for its tail needs the image task to take a copy. */
+      unsigned flags = GFX_THUMBNAIL_LOAD_FLAGS;
+      if (borrowed)
+         flags |= TASK_IMAGE_LOAD_BORROW_PATHS;
+      queued = data && !err && !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+            && task_push_image_load_ex((const char*)data, flags, 0, 192,
+                  gfx_thumbnail_poster_done, tag);
+      if (!queued)
+         gfx_thumbnail_set_missing(tag->thumbnail);
    }
-   free(data);
-   free(tag);
+   if (!borrowed)
+      free(data);
+   if (!queued)
+      free(tag);
 }
 
 /* Move an active poster on the menu thread. The decoder worker keeps
@@ -2734,7 +2759,10 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
    thumbnail->file_hash = gfx_thumbnail_file_hash(path, &len);
    if (duration_us)
       *duration_us = 0;
-   if (!(tag = gfx_thumbnail_new_tag(path, len)))
+   /* Keep the folder identity and a writable child path together.
+    * The scan and the subsequent decode share this allocation. */
+   if (!(tag = gfx_thumbnail_new_tag(path, len, !duration_us && !bytes
+            ? MIN(len, PATH_MAX_LENGTH) + NAME_MAX_LENGTH + 1 : 0)))
       return;
    tag->poster_duration = duration_us;
    tag->poster_bytes = bytes;
@@ -2749,6 +2777,7 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
       retro_task_t *scan = task_queue_is_threaded() ? task_init() : NULL;
       if (scan)
       {
+         scan->state = (char*)(tag + 1) + len + 1;
          scan->handler = gfx_thumbnail_folder_scan;
          scan->callback = gfx_thumbnail_folder_done;
          scan->user_data = tag;
@@ -3583,7 +3612,7 @@ void gfx_thumbnail_request_file_ex(
    /* Load thumbnail */
    if (gfx_thumbnail_unpark(thumbnail, file_path, gfx_thumbnail_upscale_threshold))
       return;
-   if (!(thumbnail_tag = gfx_thumbnail_new_tag(file_path, path_len)))
+   if (!(thumbnail_tag = gfx_thumbnail_new_tag(file_path, path_len, 0)))
       return;
 
    /* Configure user data.

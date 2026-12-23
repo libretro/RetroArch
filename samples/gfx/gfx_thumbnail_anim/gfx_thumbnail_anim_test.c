@@ -59,6 +59,7 @@
  */
 
 #include <features/features_cpu.h>
+#include <file/file_path.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -334,6 +335,53 @@ static int test_live(void)
              "turned, queued one at a time with their turn, and the "
              "source ended once by the reset or the next live thumbnail\n");
    return ok;
+}
+
+static int test_folder_poster(void)
+{
+   const char *folder = "lookup-fixture/poster";
+   const char *cover = "lookup-fixture/poster/cover.webp";
+   const char *other = "lookup-fixture/poster/other.txt";
+   gfx_thumbnail_t th;
+   FILE *file;
+   int bad = 0;
+   unsigned pass;
+   path_mkdir(folder);
+   if (!(file = fopen(other, "wb")))
+      return 1;
+   fclose(file);
+   if (!(file = fopen(cover, "wb")))
+      return 1;
+   fclose(file);
+   task_queue_init(true, NULL);
+   gt_still_capture = 1;
+   for (pass = 0; pass < 2; pass++)
+   {
+      reset_thumb(&th);
+      gt_still_cb = NULL;
+      gfx_thumbnail_request_poster(folder, &th, 192, NULL, NULL);
+      if (pass)
+         gfx_thumbnail_reset(&th);
+      if (!task_queue_wait_timeout(NULL, NULL, 5000000))
+         bad = 1;
+      /* The scanner is retired. The queued image still owns its path
+       * through the tag, while the tile identifies the folder. */
+      if (!pass && (!gt_still_cb || !gt_still_path
+               || strcmp(path_basename(gt_still_path), "cover.webp")
+               || !gfx_thumbnail_has_file(&th, folder)))
+         bad = 1;
+      if (pass && gt_still_cb)
+         bad = 1;
+      if (gt_still_cb)
+         gt_still_cb(NULL, NULL, gt_still_ud, NULL);
+      gfx_thumbnail_reset(&th);
+   }
+   gt_still_capture = 0;
+   task_queue_deinit();
+   remove(cover);
+   remove(other);
+   printf("[%s] folder cover lifetime and stale slot\n", bad ? "FAIL" : "ok");
+   return bad;
 }
 
 static int test_poster_return(const char *path)
@@ -1590,6 +1638,7 @@ int main(void)
    if (!test_live())
       bad = 1;
 
+   if (test_folder_poster()) bad = 1;
    if (test_poster_return(path)) bad = 1;
    if (test_canvas_close(path)) bad = 1;
    remove(path);
