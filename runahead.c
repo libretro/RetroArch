@@ -2936,9 +2936,115 @@ void runahead_clear_variables(void *data)
    runloop_st->runahead_last_frame_count  = 0;
 }
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+static void runahead_session_msg(enum msg_hash_enums msg, unsigned duration)
+{
+   const char *_msg = msg_hash_to_str(msg);
+   runloop_msg_queue_push(_msg, strlen(_msg), 0, duration, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   RARCH_WARN("[Run-Ahead] %s\n", _msg);
+}
+
+static bool runahead_session_create(runloop_state_t *runloop_st, bool hide)
+{
+   if (!core_info_current_supports_runahead())
+   {
+      runahead_err(runloop_st);
+      RARCH_WARN("[Run-Ahead] %s\n", msg_hash_to_str(
+               MSG_RUNAHEAD_CORE_DOES_NOT_SUPPORT_RUNAHEAD));
+      return false;
+   }
+   if (!runahead_savestate_info_init(runloop_st, core_session_ahead_size()))
+   {
+      runahead_err(runloop_st);
+      if (hide)
+         RARCH_WARN("[Run-Ahead] %s\n", msg_hash_to_str(
+                  MSG_RUNAHEAD_CORE_DOES_NOT_SUPPORT_SAVESTATES));
+      else
+         runahead_session_msg(MSG_RUNAHEAD_CORE_DOES_NOT_SUPPORT_SAVESTATES,
+               2 * 60);
+      return false;
+   }
+   if (video_state_get_ptr()->main_flags & VIDEO_FLAG_ACTIVE)
+      video_driver_modify_disp_flags(VIDEO_FLAG_RUNAHEAD_IS_ACTIVE, 0);
+   else
+      video_driver_modify_disp_flags(0, VIDEO_FLAG_RUNAHEAD_IS_ACTIVE);
+   runahead_add_closing_hooks(runloop_st);
+   return true;
+}
+
+/* Every console and the link between them run ahead together and are put
+ * back together. One instance of each: a second one of every console
+ * would need a link of its own beside the first. */
+static bool runahead_run_session(runloop_state_t *runloop_st, int count,
+      bool hide)
+{
+   retro_ctx_serialize_info_t *info = &runloop_st->runahead_savestate_info;
+   video_driver_state_t *video_st   = video_state_get_ptr();
+   audio_driver_state_t *audio_st   = audio_state_get_ptr();
+   bool advanced                    = false;
+   int i;
+
+   video_screen_images_show_main();
+   if (     count <= 0
+         || !core_session_up()
+         || !(runloop_st->flags & RUNLOOP_FLAG_RUNAHEAD_AVAILABLE)
+         || (     !(runloop_st->flags & RUNLOOP_FLAG_RUNAHEAD_SAVE_STATE_SIZE_KNOWN)
+               && !runahead_session_create(runloop_st, hide)))
+      return core_run();
+
+   for (i = 0; i <= count; i++)
+   {
+      if (i < count)
+      {
+         AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_SUSPENDED);
+         video_st->main_flags &= ~VIDEO_FLAG_ACTIVE;
+      }
+      serialization_phase_value = i
+            ? RETRO_EXECUTION_PHASE_SPECULATIVE : RETRO_EXECUTION_PHASE_RETAINED;
+      if (i)
+         core_run_session_ahead();
+      else
+         advanced = core_run();
+      if (i < count)
+      {
+         RUNAHEAD_VIDEO_RESTORE(video_st);
+         AUDIO_FLAGS_CLEAR(audio_st, AUDIO_FLAG_SUSPENDED);
+      }
+      if (i)
+         continue;
+      /* closing, or linked by packets from this frame on: no state */
+      if (!advanced || core_session_linked())
+         return advanced;
+      if (!core_session_ahead_save(info->data, info->size))
+      {
+         runahead_err(runloop_st);
+         runahead_session_msg(MSG_RUNAHEAD_FAILED_TO_SAVE_STATE, 3 * 60);
+         return advanced;
+      }
+   }
+
+   serialization_phase_value = RETRO_EXECUTION_PHASE_RETAINED;
+   if (!core_session_ahead_load(info->data_const, info->size))
+   {
+      runahead_err(runloop_st);
+      runahead_session_msg(MSG_RUNAHEAD_FAILED_TO_LOAD_STATE, 3 * 60);
+   }
+   return advanced;
+}
+#endif
+
 bool runahead_run(void *data, int count, bool hide, bool secondary)
 {
    bool result;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (core_session_pending())
+   {
+      result = runahead_run_session((runloop_state_t*)data, count, hide);
+      serialization_phase_value = RETRO_EXECUTION_PHASE_RETAINED;
+      return result;
+   }
+#endif
    /* Managed states belong to one core instance. */
    if (secondary && serialization_interface.release)
    {

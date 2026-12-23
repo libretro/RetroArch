@@ -14779,8 +14779,9 @@ static void video_driver_frame_inst(unsigned slot, const void *data,
    {
       unsigned k                   = CORE_INSTANCE_SLOT_CONSOLE(slot);
       video_session_frame_t *frame = &video_driver_st.session_frames[k];
-      /* a duplicate keeps the previous borrow */
-      if (data)
+      /* a duplicate keeps the previous borrow, as does a frame that
+       * run-ahead hides */
+      if (data && (video_driver_st.main_flags & VIDEO_FLAG_ACTIVE))
       {
          /* its rectangles move at the next present */
          if (frame->width != width || frame->height != height)
@@ -15070,6 +15071,10 @@ void video_driver_session_present(void)
    unsigned every                 = (1u << video_st->session_consoles) - 1;
    unsigned keep;
    bool own;
+
+   /* a frame that run-ahead hides: what is new is shown by the next */
+   if (!(video_st->main_flags & VIDEO_FLAG_ACTIVE))
+      return;
 
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
    if (video_session_hw_active())

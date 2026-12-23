@@ -1,4 +1,5 @@
 # Future
+- RUN-AHEAD/SESSION: Run-ahead works in a multi-console session (--session): every console and the link cable between them run ahead together, for software, OpenGL and Vulkan cores; Preemptive Frames, asked for in a session, runs ahead too. It was silently off. Sessions linked by netpackets stay without, as they do without rewind
 - RUN-AHEAD: Preemptive Frames is no longer turned off for good when a core refuses the states from before a change it cannot go back across, such as a map it has loaded since; they are dropped and it carries on from the frame at hand
 - LIBRETRO-COMMON/ZAR: zar_lend, for a caller that has the archive in memory (a mapping): a compressed block is decoded from where it lies instead of being copied out of the mapping first; zar_feed is unchanged
 - LIBRETRO-COMMON/RSLC: texelFetch of a 1D or 2D texture reads the level it is given in the Direct3D 11 and 12 bytecode. The level was put after the coordinates, where Direct3D takes it from the address's last component alone: the texels came from whatever level was left in that register, most often from none

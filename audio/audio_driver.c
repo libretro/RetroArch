@@ -13881,7 +13881,8 @@ static void audio_driver_sample_inst(unsigned slot,
    if (AUDIO_FLAGS_GET(audio_st) & (AUDIO_FLAG_SUSPENDED | AUDIO_FLAG_SESSION))
    {
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
-      if (AUDIO_DRIVER_SESSION(audio_st))
+      if (     AUDIO_DRIVER_SESSION(audio_st)
+            && !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_SUSPENDED))
          audio_driver_session_sample(audio_st,
                CORE_INSTANCE_SLOT_CONSOLE(slot), left, right);
 #endif
@@ -13990,7 +13991,8 @@ static size_t audio_driver_sample_batch_inst(unsigned slot,
    if (aflags & (AUDIO_FLAG_SUSPENDED | AUDIO_FLAG_SESSION))
    {
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
-      if (AUDIO_DRIVER_SESSION(audio_st))
+      if (     AUDIO_DRIVER_SESSION(audio_st)
+            && !(aflags & AUDIO_FLAG_SUSPENDED))
          return audio_driver_session_add(audio_st,
                CORE_INSTANCE_SLOT_CONSOLE(slot), data, frames);
 #endif
@@ -14804,8 +14806,9 @@ static size_t audio_driver_sample_batch_multi_int16_inst(
       return 0;
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
    if (AUDIO_DRIVER_SESSION(audio_st))
-      return audio_driver_session_skip(audio_st,
-            CORE_INSTANCE_SLOT_CONSOLE(slot), frames);
+      return (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_SUSPENDED) ? frames
+         : audio_driver_session_skip(audio_st,
+               CORE_INSTANCE_SLOT_CONSOLE(slot), frames);
 #endif
    audio_st->core_layout = layout;
 #ifdef HAVE_REWIND
@@ -14894,8 +14897,9 @@ static size_t audio_driver_sample_batch_multi_float_inst(
       return 0;
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
    if (AUDIO_DRIVER_SESSION(audio_st))
-      return audio_driver_session_skip(audio_st,
-            CORE_INSTANCE_SLOT_CONSOLE(slot), frames);
+      return (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_SUSPENDED) ? frames
+         : audio_driver_session_skip(audio_st,
+               CORE_INSTANCE_SLOT_CONSOLE(slot), frames);
 #endif
    audio_st->core_layout = layout;
 #ifdef HAVE_REWIND
@@ -15047,7 +15051,8 @@ static size_t audio_driver_sample_batch_float_inst(unsigned slot,
    if (aflags & (AUDIO_FLAG_SUSPENDED | AUDIO_FLAG_SESSION))
    {
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
-      if (AUDIO_DRIVER_SESSION(audio_st))
+      if (     AUDIO_DRIVER_SESSION(audio_st)
+            && !(aflags & AUDIO_FLAG_SUSPENDED))
          return audio_driver_session_add_float(audio_st,
                CORE_INSTANCE_SLOT_CONSOLE(slot), data, frames);
 #endif

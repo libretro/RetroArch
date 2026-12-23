@@ -4716,6 +4716,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 #if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
                settings_t *settings = config_get_ptr();
                if (      settings->bools.run_ahead_secondary_instance
+                     && !core_session_pending()
                      && (runloop_st->flags & RUNLOOP_FLAG_RUNAHEAD_SECONDARY_CORE_AVAILABLE)
                      && (secondary_core_ensure_exists(runloop_st, settings)
                          == RUNAHEAD_COPY_READY))
@@ -11767,7 +11768,14 @@ int runloop_iterate(void)
       want_runahead                     = want_runahead && !netplay_is_enabled;
 #endif
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
-      want_runahead                     = want_runahead && !core_session_pending();
+      if (core_session_pending())
+         /* Preemptive Frames run ahead in a session. Packets between the
+          * consoles lie in no state, as for rewind. */
+         want_runahead                  = (run_ahead_enabled
+                  || settings->bools.preemptive_frames_enable)
+            && (run_ahead_num_frames > 0)
+            && (runloop_st->flags & RUNLOOP_FLAG_RUNAHEAD_AVAILABLE)
+            && !core_session_linked();
 #endif
 
       /* GET_VARIABLE consumes the update. Until then, history is dropped
@@ -13048,6 +13056,25 @@ bool core_run(void)
 #endif
    return ran;
 }
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* A frame of a session past the iteration's own, for run-ahead: every
+ * console once, on the input the iteration has polled */
+void core_run_session_ahead(void)
+{
+   core_session_polled               = true;
+   runloop_state.current_core.flags &= ~RETRO_CORE_FLAG_INPUT_POLLED;
+#ifdef HAVE_THREADS
+   video_thread_core_context_take();
+#endif
+   core_session_run();
+   video_driver_session_present();
+#ifdef HAVE_THREADS
+   video_thread_core_context_release();
+#endif
+   audio_driver_frame_end();
+}
+#endif
 
 bool core_has_set_input_descriptor(void)
 {

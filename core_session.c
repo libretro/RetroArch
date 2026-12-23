@@ -1256,6 +1256,159 @@ bool core_session_unserialize(unsigned console, const void *data,
 #endif
 }
 
+#ifdef CORE_SESSION_STARTS
+/* The sizes the consoles gave when run-ahead's buffer was made */
+static size_t core_session_ahead_sizes[RUNLOOP_CONSOLES];
+
+#define CORE_SESSION_AHEAD_ALIGN(n) (((n) + 15) & ~(size_t)15)
+
+/* The bytes run-ahead's state keeps for the link bus */
+static size_t core_session_ahead_bus(void)
+{
+#ifdef CORE_SESSION_BUS
+   if (core_session_bus_get())
+      return core_session_bus_state_size(true);
+#endif
+   return 0;
+}
+#endif
+
+size_t core_session_ahead_size(void)
+{
+#ifdef CORE_SESSION_STARTS
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   size_t total                = 0;
+   unsigned k;
+
+   if (!core_session_is_up || core_session_is_linked)
+      return 0;
+   for (k = 0; k < core_session_count && k < RUNLOOP_CONSOLES; k++)
+   {
+      if (!k)
+         core_session_ahead_sizes[k] = core_serialize_size_special();
+      else
+      {
+         runloop_st->flags          |=  RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
+         core_session_ahead_sizes[k] = core_session_serialize_size(k);
+         runloop_st->flags          &= ~RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
+      }
+      if (!core_session_ahead_sizes[k])
+         return 0;
+      total += CORE_SESSION_AHEAD_ALIGN(core_session_ahead_sizes[k]);
+   }
+   return total + core_session_ahead_bus();
+#else
+   return 0;
+#endif
+}
+
+bool core_session_ahead_save(void *data, size_t len)
+{
+#ifdef CORE_SESSION_STARTS
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned char *out          = (unsigned char*)data;
+   unsigned k;
+
+   if (!core_session_is_up || core_session_is_linked)
+      return false;
+   for (k = 0; k < core_session_count && k < RUNLOOP_CONSOLES; k++)
+   {
+      size_t size = core_session_ahead_sizes[k];
+      bool ok;
+      if (!size || CORE_SESSION_AHEAD_ALIGN(size) > len)
+         return false;
+      if (!k)
+      {
+         retro_ctx_serialize_info_t info;
+         info.data       = out;
+         info.data_const = out;
+         info.size       = size;
+         ok              = core_serialize_special(&info);
+      }
+      else
+      {
+         runloop_st->flags |=  RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
+         ok                 = core_session_serialize(k, out, size);
+         runloop_st->flags &= ~RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
+      }
+      if (!ok)
+         return false;
+      out += CORE_SESSION_AHEAD_ALIGN(size);
+      len -= CORE_SESSION_AHEAD_ALIGN(size);
+   }
+#ifdef CORE_SESSION_BUS
+   if (core_session_bus_get())
+      return core_session_bus_state_save(out, len);
+#endif
+   return true;
+#else
+   return false;
+#endif
+}
+
+bool core_session_ahead_load(const void *data, size_t len)
+{
+#ifdef CORE_SESSION_STARTS
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   const unsigned char *in     = (const unsigned char*)data;
+   bool ret                    = true;
+   unsigned k;
+
+   if (!core_session_is_up)
+      return false;
+#ifdef CORE_SESSION_BUS
+   /* the bus before any core, as a state's load */
+   if (core_session_bus_get())
+   {
+      size_t bus = core_session_ahead_bus();
+      if (bus > len || !core_session_bus_state_load(in + len - bus, bus))
+         return false;
+   }
+#endif
+   for (k = 0; k < core_session_count && k < RUNLOOP_CONSOLES; k++)
+   {
+      size_t size = core_session_ahead_sizes[k];
+      if (!size || CORE_SESSION_AHEAD_ALIGN(size) > len)
+         return false;
+      if (!k)
+      {
+         retro_ctx_serialize_info_t info;
+         info.data       = NULL;
+         info.data_const = in;
+         info.size       = size;
+         ret             = core_unserialize_special(&info) && ret;
+      }
+      else
+      {
+         runloop_st->flags |=  RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
+         ret                = core_session_unserialize(k, in, size) && ret;
+         runloop_st->flags &= ~RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
+      }
+      in  += CORE_SESSION_AHEAD_ALIGN(size);
+      len -= CORE_SESSION_AHEAD_ALIGN(size);
+   }
+   /* The first packet was sent in a frame that is taken back: the save
+    * had none waiting and no console ahead. It is sent again, for good,
+    * in the next iteration's own frame. */
+   if (core_session_is_linked)
+   {
+      for (k = 0; k < RUNLOOP_CONSOLES; k++)
+      {
+         core_session_rings[k].read = 0;
+         core_session_rings[k].used = 0;
+#ifdef CORE_SESSION_BUS
+         if (core_session_npco_started[k] > core_session_npco_iter)
+            core_session_npco_started[k] = core_session_npco_iter;
+#endif
+      }
+      core_session_is_linked = false;
+   }
+   return ret;
+#else
+   return false;
+#endif
+}
+
 void core_session_reset(void)
 {
 #ifdef CORE_SESSION_STARTS

@@ -13505,8 +13505,9 @@ static void lane_session_iteration(void)
 
 /* The session run, --session a.bin b.bin a.bin: the ROMs are kept,
  * consoles 1 and 2 have their content lists, and a session refuses
- * another request, netplay, run-ahead, preemptive frames and a new pixel
- * format. */
+ * another request, netplay, a second instance and a new pixel format.
+ * Run-ahead takes every console back each frame; preemptive frames, asked
+ * for in a session, run ahead the same way. */
 static void lane_session_start(void)
 {
 #if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
@@ -13522,6 +13523,8 @@ static void lane_session_start(void)
    bool     saved_hide         = settings->bools.run_ahead_hide_warnings;
    bool     saved_preempt      = settings->bools.preemptive_frames_enable;
    unsigned saved_frames       = settings->uints.run_ahead_frames;
+   const unsigned *back;
+   unsigned was;
    unsigned had                = failures;
    unsigned i;
    enum msg_hash_enums why;
@@ -13731,8 +13734,10 @@ static void lane_session_start(void)
 #endif
 
    /* available, as the second-instance lane makes it: only the session
-    * keeps it off */
+    * keeps the second instance off */
    runahead_clear_variables(runloop_st);
+   back = (const unsigned*)lane_session_sym(2, "harness_unserialized");
+   was  = back ? *back : 0;
    settings->bools.run_ahead_enabled            = true;
    settings->bools.run_ahead_secondary_instance = true;
    settings->bools.run_ahead_hide_warnings      = true;
@@ -13742,17 +13747,24 @@ static void lane_session_start(void)
       runloop_iterate();
       task_queue_check();
    }
+   CHECK(back && *back == was + 30,
+         "session start: run-ahead did not take console 3 back each frame");
    /* as the menu's run-ahead toggle asks for one, and again once a copy
     * it pushed has landed */
    command_event(CMD_EVENT_LOAD_SECOND_CORE, NULL);
    runahead_wait_tasks();
    command_event(CMD_EVENT_LOAD_SECOND_CORE, NULL);
    run_loop_frames(5);
+   settings->bools.run_ahead_enabled            = false;
    settings->bools.preemptive_frames_enable     = true;
    command_event(CMD_EVENT_PREEMPT_UPDATE, NULL);
+   was = back ? *back : 0;
    run_loop_frames(5);
+   CHECK(back && *back == was + 5,
+         "session start: preemptive frames did not run ahead");
    CHECK(!runloop_st->secondary_lib_handle && !runloop_st->preempt_data,
-         "session start: run-ahead or preemptive frames ran");
+         "session start: a second instance or preemptive frames' own"
+         " history was made");
 
    settings->bools.run_ahead_enabled            = saved_on;
    settings->bools.run_ahead_secondary_instance = saved_second;
@@ -13764,8 +13776,9 @@ static void lane_session_start(void)
    run_loop_frames(5);
    if (failures == had)
       printf("[pass] session start: three ROMs kept in order, consoles 1"
-            " and 2 have their lists, requests, netplay, run-ahead,"
-            " preemptive frames and a new pixel format refused\n");
+            " and 2 have their lists, requests, netplay, a second"
+            " instance and a new pixel format refused, run-ahead and"
+            " preemptive frames ran every console ahead\n");
 #endif
 }
 
@@ -14250,10 +14263,14 @@ static void lane_session_states(void)
    CHECK(   core_session_serialize_size(1) == 16
          && core_session_serialize_size(2) == 16,
          "session states: a console's state size");
+   /* run-ahead took it back before this lane */
+   u2 = *unserialized2;
    CHECK(   core_session_serialize(2, buf, 16)
-         && core_session_unserialize(2, buf, 16) && *unserialized2 == 1,
+         && core_session_unserialize(2, buf, 16)
+         && *unserialized2 == u2 + 1,
          "session states: console 3's state did not round-trip");
-   CHECK(   !core_session_unserialize(2, buf, 8) && *unserialized2 == 1
+   CHECK(   !core_session_unserialize(2, buf, 8)
+         && *unserialized2 == u2 + 1
          && core_session_serialize_size(7) == 0,
          "session states: a bad size was taken");
 
@@ -17701,6 +17718,108 @@ static void lane_link_padding(void)
             " a longer last blob only its own bytes\n");
 }
 
+/* Console k's picture, as it was last given */
+static uint64_t lane_link_picture(unsigned k)
+{
+   const video_session_frame_t *frame =
+      &video_state_get_ptr()->session_frames[k];
+   const uint8_t *row = (const uint8_t*)frame->data;
+   uint64_t h         = LANE_LINK_FNV_BASIS;
+   unsigned x;
+   unsigned y;
+   for (y = 0; row && y < frame->height; y++, row += frame->pitch)
+      for (x = 0; x < frame->width; x++)
+         h = (h ^ row[x]) * LANE_LINK_FNV_PRIME;
+   return h;
+}
+
+#define LANE_LINK_AHEAD 2
+
+/* Run-ahead in a linked session: play is the same as without, frame by
+ * frame, each console and the bus; the picture is that of a frame
+ * LANE_LINK_AHEAD further on; the sound is one frame's an iteration.
+ * Preemptive Frames, asked for in a session, are the same. */
+static void lane_link_ahead(void)
+{
+   settings_t *settings           = config_get_ptr();
+   audio_driver_state_t *audio_st = audio_state_get_ptr();
+   link_sched_t *sched            = core_session_bus_sched();
+   uint64_t h[60];
+   uint64_t p[60][RUNLOOP_CONSOLES];
+   unsigned base                  = lane_link_frame;
+   unsigned had                   = failures;
+   unsigned pass;
+   unsigned i;
+   unsigned k;
+
+   if (!core_session_bus_get() || !sched || !core_session_up())
+   {
+      CHECK(0, "link ahead: no bus");
+      return;
+   }
+   CHECK(command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL),
+         "link ahead: no state to start from");
+   task_queue_check();
+   for (i = 0; i < 60; i++)
+   {
+      lane_link_run_to(lane_link_frame + 1);
+      h[i] = lane_link_hash();
+      for (k = 0; k < core_session_pending(); k++)
+         p[i][k] = lane_link_picture(k);
+   }
+   for (pass = 0; pass < 2; pass++)
+   {
+      bool same    = true;
+      bool ahead   = true;
+      bool pic     = true;
+      bool sound   = true;
+      CHECK(command_event(CMD_EVENT_LOAD_STATE_FROM_RAM, NULL),
+            "link ahead: the state was not loaded");
+      task_queue_check();
+      /* the program's main() makes run-ahead available */
+      runahead_clear_variables(runloop_state_get_ptr());
+      settings->uints.run_ahead_frames          = LANE_LINK_AHEAD;
+      settings->bools.run_ahead_enabled         = !pass;
+      /* one instance of each console all the same */
+      settings->bools.run_ahead_secondary_instance = !pass;
+      settings->bools.preemptive_frames_enable  = pass != 0;
+      for (i = 0; i < 60; i++)
+      {
+         uint64_t was = link_sched_frames(sched, 0);
+         runloop_iterate();
+         task_queue_check();
+         if (link_sched_frames(sched, 0) - was != 1 + LANE_LINK_AHEAD)
+            ahead = false;
+         if (lane_link_hash() != h[i])
+            same = false;
+         for (k = 0; k < core_session_pending(); k++)
+            if (     i + LANE_LINK_AHEAD < 60
+                  && lane_link_picture(k) != p[i + LANE_LINK_AHEAD][k])
+               pic = false;
+         if (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_SUSPENDED)
+            sound = false;
+      }
+      settings->bools.run_ahead_enabled            = false;
+      settings->bools.run_ahead_secondary_instance = false;
+      settings->bools.preemptive_frames_enable     = false;
+      CHECK(ahead, "link ahead: the consoles did not run ahead");
+      CHECK(same, "link ahead: a frame played differs from one without");
+      CHECK(pic, "link ahead: the picture is not that of the frame ahead");
+      CHECK(sound, "link ahead: the sound was left off");
+      CHECK(!runloop_state_get_ptr()->secondary_lib_handle,
+            "link ahead: a second instance was made");
+   }
+   /* the rewind lane counts on the frame it starts at */
+   CHECK(command_event(CMD_EVENT_LOAD_STATE_FROM_RAM, NULL),
+         "link ahead: the state was not loaded again");
+   task_queue_check();
+   lane_link_frame = base;
+   if (failures == had)
+      printf("[pass] link ahead: 60 frames run %d ahead, each played as"
+            " without, the picture that of the frame ahead, on one"
+            " instance of each console\n", LANE_LINK_AHEAD);
+}
+
 static void lane_link_one(void)
 {
    lane_link_up();
@@ -17710,6 +17829,7 @@ static void lane_link_one(void)
    lane_link_states();
    /* before the rewind lane sets the ceiling down to what it measured */
    lane_link_padding();
+   lane_link_ahead();
    lane_link_rewind();
 }
 
