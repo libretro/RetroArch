@@ -5740,8 +5740,6 @@ static void ozone_release_old_covers(ozone_handle_t *ozone)
    size_t i;
    /* Requests were cancelled when the visible rows changed owners. */
    bool cancelled = true;
-   if (!ozone->old_cover_list)
-      return;
    for (i = 0; i < ozone->entries_old_size; i++)
       ozone_free_cover(&ozone->entries_old[i].node, &cancelled);
    ozone->old_cover_list = false;
@@ -5942,6 +5940,25 @@ text_iterate:
    ozone->old_list_offset_y = (first_node) ? first_node->position_y : 0;
 
    ozone_snapshot_visible(ozone, selection_buf, first, last);
+
+   /* Icon thumbnails go with the outgoing rows until the fade ends;
+    * the few the snapshot left out are dropped */
+   {
+      size_t j;
+      bool cancelled = false;
+      for (j = 0; j < ozone->entries_old_size; j++)
+      {
+         ozone_node_t *node = (ozone_node_t*)selection_buf->list[first + j].userdata;
+         if (node && node->cover)
+         {
+            ozone_cancel_cover_requests(&cancelled);
+            ozone->entries_old[j].node.cover = node->cover;
+            node->cover = NULL;
+         }
+      }
+      for (j = ozone->cover_first; j < ozone->cover_end && j < selection_buf->size; j++)
+         ozone_free_cover((ozone_node_t*)selection_buf->list[j].userdata, &cancelled);
+   }
 }
 
 static void ozone_change_tab(ozone_handle_t *ozone,
@@ -8315,7 +8332,17 @@ border_iterate:
 
          gfx_display_set_alpha(icon_color, alpha);
 
-         if (dispctx)
+         if (     e->type == FILE_TYPE_RPL_ENTRY && node && node->cover
+               && node->cover->image.status == GFX_THUMBNAIL_STATUS_AVAILABLE)
+            gfx_thumbnail_draw(userdata, video_dims, &node->cover->image,
+                  ozone->dimensions_sidebar_width + x_offset + entry_padding
+                        + ozone->dimensions.entry_icon_padding,
+                  y + scroll_y + ozone->dimensions.entry_height / 2
+                        - ozone->dimensions.entry_icon_size / 2,
+                  VIDEO_SCALE_PACK(ozone->dimensions.entry_icon_size,
+                        ozone->dimensions.entry_icon_size),
+                  GFX_THUMBNAIL_ALIGN_CENTRE, alpha, 1.0f, NULL);
+         else if (dispctx)
          {
             if (dispctx->draw)
                ozone_draw_icon(
@@ -13894,6 +13921,100 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    }
 }
 
+static bool ozone_icon_thumbnails_active(const ozone_handle_t *ozone,
+      const settings_t *settings)
+{
+   return !ozone->cover_list && settings->uints.menu_icon_thumbnails
+         && (ozone->flags & OZONE_FLAG_IS_PLAYLIST);
+}
+
+/* Icon Thumbnail in the list view: each visible playlist row streams
+ * its icon into node->cover, which only Cover List uses otherwise. */
+static void ozone_update_icon_thumbnails(ozone_handle_t *ozone,
+      file_list_t *list, struct menu_state *menu_st, settings_t *settings,
+      gfx_animation_t *p_anim)
+{
+   size_t i;
+   unsigned thumbnail_type;
+   bool refresh;
+   bool requests_cancelled = false;
+   size_t first            = 0;
+   size_t end              = 0;
+   playlist_t *playlist    = playlist_get_cached();
+   retro_time_t now        = menu_driver_get_current_time();
+   int top = ozone->dimensions.header_height
+         + ozone->dimensions.entry_padding_vertical
+         + ozone->dimensions.spacer_1px;
+   int bottom = VIDEO_SCALE_H(ozone->last_dims) - ozone->dimensions.footer_height;
+
+   for (i = 0; playlist && i < list->size; i++)
+   {
+      ozone_node_t *node = (ozone_node_t*)list->list[i].userdata;
+      float y;
+      if (!node)
+         continue;
+      y = top + node->position_y + ozone->animations.scroll_y;
+      if (y >= bottom)
+         break;
+      if (y + OZONE_NODE_HEIGHT(node) <= top)
+         continue;
+      if (first == end)
+         first = i;
+      end = i + 1;
+   }
+   if (first != ozone->cover_first || end != ozone->cover_end)
+      for (i = ozone->cover_first; i < ozone->cover_end && i < list->size; i++)
+         if (i < first || i >= end)
+            ozone_free_cover((ozone_node_t*)list->list[i].userdata, &requests_cancelled);
+   ozone->cover_first = first;
+   ozone->cover_end   = end;
+   if (first == end || !menu_st->thumbnail_path_data)
+      return;
+   if (!ozone->cover_path)
+      ozone->cover_path = gfx_thumbnail_path_init();
+   if (!ozone->cover_path)
+      return;
+   gfx_thumbnail_set_system(ozone->cover_path,
+         menu_st->thumbnail_path_data->system, playlist);
+   thumbnail_type = gfx_thumbnail_resolve_type(ozone->cover_path->playlist_icon_mode,
+         settings->uints.menu_icon_thumbnails);
+   refresh = ozone->cover_thumbnail_type != thumbnail_type;
+   /* Cancel before queuing any replacement, including newly visible rows. */
+   if (refresh && !requests_cancelled)
+      for (i = first; i < end; i++)
+      {
+         ozone_node_t *node = (ozone_node_t*)list->list[i].userdata;
+         if (node && node->cover)
+         {
+            ozone_cancel_cover_requests(&requests_cancelled);
+            break;
+         }
+      }
+   ozone->cover_thumbnail_type = thumbnail_type;
+   for (i = first; i < end; i++)
+   {
+      ozone_node_t *node = (ozone_node_t*)list->list[i].userdata;
+      if (!node || list->list[i].type != FILE_TYPE_RPL_ENTRY)
+         continue;
+      if (!node->cover)
+      {
+         if (!(node->cover = (ozone_cover_t*)calloc(1, sizeof(*node->cover))))
+            continue;
+         gfx_thumbnail_init_blank(&node->cover->image);
+      }
+      else if (refresh)
+         gfx_thumbnail_reset(&node->cover->image);
+      /* A selection change cancels loads still in flight */
+      gfx_thumbnail_reset_if_orphaned(&node->cover->image);
+      gfx_thumbnail_process_stream(ozone->cover_path, p_anim,
+            GFX_THUMBNAIL_ICON, playlist, list->list[i].entry_idx,
+            &node->cover->image, true,
+            settings->uints.gfx_thumbnail_upscale_threshold,
+            settings->bools.network_on_demand_thumbnails);
+      gfx_thumbnail_advance(&node->cover->image, now);
+   }
+}
+
 /* Match the shared playlist actions: an already-loaded path opens its
  * Quick Menu, whose first action resumes only when Resume is enabled. */
 static enum ozone_confirm_action ozone_playlist_confirm_action(
@@ -14728,8 +14849,11 @@ static void ozone_render(void *data,
          (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
                && menu_media_selected_history_image(menu_st) != NULL);
 
+   if (ozone_icon_thumbnails_active(ozone, settings))
+      ozone_update_icon_thumbnails(ozone, MENU_LIST_GET_SELECTION(menu_list, 0),
+            menu_st, settings, p_anim);
    /* Give the previous cover range one update to retire after leaving the list. */
-   if (ozone->cover_list || ozone->cover_first < ozone->cover_end)
+   else if (ozone->cover_list || ozone->cover_first < ozone->cover_end)
       ozone_update_covers(ozone, MENU_LIST_GET_SELECTION(menu_list, 0),
             menu_st, settings);
 

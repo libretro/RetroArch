@@ -20812,6 +20812,10 @@ static void settings_build_menu(
          (*list)[list_info->index - 1].detail.offset_by = 30;
          menu_settings_list_current_add_range(list, list_info, (*list)[list_info->index - 1].detail.offset_by, 100, 1, true, true);
       }
+      /* Icon Thumbnail, the first row, without XMB's vertical layout */
+      else if (string_is_equal(settings->arrays.menu_driver, "ozone"))
+         settings_list_add_desc(list, list_info, settings,
+               menu_desc_36, 1, &group_info, &subgroup_info, parent_group);
 
       if (     memcmp(settings->arrays.menu_driver, "glui", 5) == 0
             || memcmp(settings->arrays.menu_driver, "xmb", 4) == 0

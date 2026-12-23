@@ -843,6 +843,46 @@ int main(int argc, char *argv[])
             CHECK(!((ozone_node_t*)entries()->list[idx].userdata)->cover,
                   "switching to text retains cover resources", 0, 0);
          config_get_ptr()->bools.ozone_playlist_cover_list = false;
+         /* Icon Thumbnail: text rows stream icons for the visible rows only */
+         {
+            unsigned saved_icons = config_get_ptr()->uints.menu_icon_thumbnails;
+            size_t outgoing      = 0;
+            allocated            = 0;
+            CHECK(menu_setting_find_enum(MENU_ENUM_LABEL_ICON_THUMBNAILS)
+                  && !menu_setting_find_enum(MENU_ENUM_LABEL_XMB_VERTICAL_THUMBNAILS),
+                  "Ozone settings lack Icon Thumbnail or show XMB's layout", 0, 0);
+            config_get_ptr()->uints.menu_icon_thumbnails =
+                  PLAYLIST_THUMBNAIL_MODE_BOXARTS - PLAYLIST_THUMBNAIL_MODE_OFF;
+            ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
+            render();
+            for (idx = 0; idx < entries()->size; idx++)
+               allocated += ((ozone_node_t*)entries()->list[idx].userdata)->cover != NULL;
+            CHECK(allocated > 0 && allocated < entries()->size,
+                  "icon thumbnails are not limited to visible rows",
+                  allocated, entries()->size);
+            CHECK(ozone->cover_end > ozone->cover_first
+                  && ((ozone_node_t*)entries()->list[ozone->cover_first].userdata)->cover,
+                  "first visible row has no icon thumbnail", 0, 0);
+            ozone_list_cache(ozone, MENU_LIST_PLAIN, 0);
+            for (idx = 0; idx < ozone->entries_old_size; idx++)
+               outgoing += ozone->entries_old[idx].node.cover != NULL;
+            for (idx = 0; idx < entries()->size; idx++)
+               CHECK(!((ozone_node_t*)entries()->list[idx].userdata)->cover,
+                     "outgoing rows share icon thumbnails with the live list", 0, 0);
+            CHECK(outgoing > 0 && outgoing <= allocated,
+                  "outgoing rows did not take the icon thumbnails", outgoing, allocated);
+            ozone_release_old_covers(ozone);
+            for (idx = 0; idx < ozone->entries_old_size; idx++)
+               CHECK(!ozone->entries_old[idx].node.cover,
+                     "finished transition retains icon thumbnails", 0, 0);
+            render();
+            config_get_ptr()->uints.menu_icon_thumbnails = 0;
+            render();
+            for (idx = 0; idx < entries()->size; idx++)
+               CHECK(!((ozone_node_t*)entries()->list[idx].userdata)->cover,
+                     "turning Icon Thumbnail off retains icons", 0, 0);
+            config_get_ptr()->uints.menu_icon_thumbnails = saved_icons;
+         }
          {
             size_t saved_size = entries()->size;
             size_t saved_selection = menu_st->selection_ptr;
