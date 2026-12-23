@@ -9065,6 +9065,24 @@ static void vkept_map(unsigned w)
    video_driver_set_views(&views);
 }
 
+/* Another place, swap or emphasis, @change 0 to 2, in @map */
+static void vkept_rearrange(video_views_map_t *map, unsigned change)
+{
+   switch (change)
+   {
+      case 0:  map->place    ^= 0x33; break;
+      case 1:  map->swap     ^= 0x12; break;
+      default: map->emphasis ^= 0x2;  break;
+   }
+}
+
+static bool vkept_arranged_same(const video_views_map_t *a,
+      const video_views_map_t *b)
+{
+   return a->place == b->place && a->swap == b->swap
+      && a->emphasis == b->emphasis;
+}
+
 #define VKEPT_SENTINEL 0x5a5a5a5au
 
 /* One frame of (2 * w) x 32; whether the kept layout was laid out
@@ -9085,13 +9103,16 @@ static bool vkept_frame(const char *what, uint32_t *pixels, unsigned w)
 
 static void lane_views_layout_kept(void)
 {
+   static const char *const changes[] = {
+      "Large Screen Ratio", "Screen Gap", "Small Screen Position",
+      "Small Screen Size", "place", "swap", "emphasis" };
    static uint32_t pixels[128 * 32];
    settings_t *settings           = config_get_ptr();
    video_driver_state_t *video_st = video_state_get_ptr();
    uint32_t (*get_flags)(void*)   = video_st->current_video_context.get_flags;
    unsigned layout                = settings->uints.video_screen_layout;
    unsigned out_dims              = video_driver_get_output_dims();
-   unsigned gen;
+   unsigned gen, i;
    uint32_t row0, row1;
    unsigned had = failures;
 
@@ -9127,7 +9148,45 @@ static void lane_views_layout_kept(void)
    CHECK(video_st->views_core_gen == gen,
          "views kept lane: a setting snapshotted the map again");
 
+   /* Each on a frame drawn and on a paused one. The other value goes
+    * into the last frame's copy, so the frame differs from it whatever
+    * the settings are. */
+   for (i = 0; i < 2 * ARRAY_SIZE(changes); i++)
+   {
+      video_views_layout_params_t *key = &video_st->views_layout_key;
+      unsigned change                  = i % ARRAY_SIZE(changes);
+      bool paused                      = i >= ARRAY_SIZE(changes);
+      uint32_t *frame                  = paused ? NULL : pixels;
+      gen = video_st->views_core_gen;
+      switch (change)
+      {
+         case 0:  key->ratio          += 1.0f; break;
+         case 1:  key->gap            += 8;    break;
+         case 2:  key->small_position += 1;    break;
+         case 3:  key->small_size     += 50;   break;
+         default:
+            vkept_rearrange(&video_st->views_frame, change - 4);
+            vkept_rearrange(&video_st->views_published.core, change - 4);
+            break;
+      }
+      CHECK(vkept_frame(changes[change], frame, 32),
+            "views kept lane: another %s kept the old layout (paused %d)",
+            changes[change], (int)paused);
+      CHECK((video_st->views_core_gen != gen) == (change >= 4),
+            "views kept lane: another %s moved the map's generation by %u",
+            changes[change], video_st->views_core_gen - gen);
+      CHECK(video_st->views_published.core_gen == video_st->views_core_gen
+            && vkept_arranged_same(&video_st->views_published.core,
+               &video_st->views_core),
+            "views kept lane: a redraw was left the old %s (paused %d)",
+            changes[change], (int)paused);
+      CHECK(!vkept_frame(changes[change], frame, 32),
+            "views kept lane: the same %s was laid out again (paused %d)",
+            changes[change], (int)paused);
+   }
+
    /* A new map */
+   gen = video_st->views_core_gen;
    vkept_map(16);
    CHECK(vkept_frame("new map", pixels, 16),
          "views kept lane: a new map kept the old layout");
@@ -9214,6 +9273,7 @@ static void lane_window_layout_lent(void)
    struct retro_video_view v[2];
    unsigned dims = VIDEO_SCALE_PACK(640, 480);
    unsigned had  = failures;
+   unsigned i;
    bool laid, copied;
 
    memset(v, 0, sizeof(v));
@@ -9250,6 +9310,23 @@ static void lane_window_layout_lent(void)
    CHECK(laid && !copied,
          "window lent lane: Screen Layout's change (laid %d, copied %d)",
          (int)laid, (int)copied);
+   for (i = 0; i < 4; i++)
+   {
+      switch (i)
+      {
+         case 0:  wlent_settings.ratio          = 3.0f; break;
+         case 1:  wlent_settings.gap            = 8;    break;
+         case 2:  wlent_settings.small_position = VIDEO_SMALL_POSITION_LEFT; break;
+         default: wlent_settings.small_size     = 50;   break;
+      }
+      wlent_rounds(&f, 3, dims, &laid, &copied);
+      CHECK(laid && !copied,
+            "window lent lane: layout setting %u's change (laid %d, copied %d)",
+            i, (int)laid, (int)copied);
+      wlent_rounds(&f, 3, dims, &laid, &copied);
+      CHECK(!laid && !copied,
+            "window lent lane: layout setting %u unchanged was laid out again", i);
+   }
 
    /* A new core map: laid out and copied */
    f.core.views[1].width = 16;
@@ -9428,6 +9505,78 @@ static void test_window_redraw_restriction(void)
    settings->bools.video_windows_enable    = saved_windows;
    if (failures == had)
       fprintf(stderr, "[pass] window redraw restriction (both caches follow eligibility and restore)\n");
+}
+
+/* Another arrangement of the same screens reaches the windows' copy of
+ * the map, a redraw's, and each window's layout, on a frame drawn and
+ * on a paused one. */
+static void test_window_rearranged(void)
+{
+   static const char *const changes[] = { "place", "swap", "emphasis" };
+   static uint32_t pixels[64 * 32];
+   static video_frame_info_t info;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   uint32_t (*get_flags)(void*)   = video_st->current_video_context.get_flags;
+   const video_views_redraw_t *rd = &video_st->views_published;
+   bool saved_windows             = settings->bools.video_windows_enable;
+   unsigned dims                  = VIDEO_SCALE_PACK(640, 480);
+   unsigned had                   = failures;
+   unsigned i;
+   bool laid, copied;
+
+   settings->bools.video_windows_enable      = true;
+   video_st->current_video_context.get_flags = wlent_redraw_flags;
+   vkept_map(32);
+   for (i = 0; i < 2 + 2 * ARRAY_SIZE(changes); i++)
+   {
+      /* Two rounds first fill the copies: the main thread holds one of a
+       * window's three slots, and its next frame hands it back */
+      bool fill        = i < 2;
+      unsigned change  = fill ? 0 : (i - 2) % ARRAY_SIZE(changes);
+      const char *what = fill ? "map" : changes[change];
+      bool paused      = i >= 2 + ARRAY_SIZE(changes);
+      if (!fill)
+      {
+         vkept_rearrange(&video_st->views_frame, change);
+         vkept_rearrange(&video_st->views_published.core, change);
+         vkept_rearrange(&video_st->windows.core, change);
+         vkept_rearrange(&video_st->windows_redraw.core, change);
+      }
+      video_driver_frame(paused ? NULL : pixels, 64, 32,
+            64 * sizeof(uint32_t));
+      CHECK(video_st->views_presented
+            && video_st->windows.core_gen == video_st->views_core_gen
+            && vkept_arranged_same(&video_st->windows.core,
+               &video_st->views_core),
+            "window rearranged: the windows kept the old %s (paused %d)",
+            what, (int)paused);
+      wlent_settings = rd->settings;
+      wlent_rounds(&video_st->windows, 2, dims, &laid, &copied);
+      CHECK(fill || (laid && copied),
+            "window rearranged: another %s (paused %d, laid %d, copied %d)",
+            what, (int)paused, (int)laid, (int)copied);
+      wlent_rounds(&video_st->windows, 2, dims, &laid, &copied);
+      CHECK(!laid && !copied,
+            "window rearranged: the same %s was laid out again", what);
+
+      memset(&info, 0, sizeof(info));
+      info.dims = dims;
+      video_driver_redraw_views(&info, rd->core_dims, rd);
+      CHECK(info.windows && info.windows->core_gen == video_st->views_core_gen
+            && vkept_arranged_same(&info.windows->core, &video_st->views_core),
+            "window rearranged: a redraw kept the old %s (paused %d)",
+            what, (int)paused);
+   }
+
+   video_driver_publish_window_layout(1, 0, 0, NULL, NULL, 0, 0);
+   settings->bools.video_windows_enable      = saved_windows;
+   video_st->current_video_context.get_flags = get_flags;
+   vkept_map(0);
+   video_driver_clear_views();
+   run_frames(2);
+   if (failures == had)
+      fprintf(stderr, "[pass] window rearranged (each window and a redraw follow the screens' places)\n");
 }
 #endif
 
@@ -21613,6 +21762,7 @@ int main(int argc, char *argv[])
 #ifdef HAVE_VIDEO_WINDOWS
       lane_window_layout_lent();
       test_window_redraw_restriction();
+      test_window_rearranged();
 #endif
       lane_movie_ring();
       lane_suppress_screensaver();

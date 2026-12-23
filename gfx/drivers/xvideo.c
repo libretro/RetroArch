@@ -1334,6 +1334,10 @@ static bool xv_views_failed_again(const xv_t *xv,
       && a->custom_vp.pos  == b->custom_vp.pos
       && a->custom_vp.dims == b->custom_vp.dims
       && a->single_aspect  == b->single_aspect
+      && a->ratio          == b->ratio
+      && a->gap            == b->gap
+      && a->small_position == b->small_position
+      && a->small_size     == b->small_size
       && a->stereo_mode    == b->stereo_mode
       && a->screen_layout  == b->screen_layout
       && a->rotation       == b->rotation

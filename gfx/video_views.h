@@ -50,6 +50,23 @@ enum video_screen_layout
    VIDEO_SCREEN_LAYOUT_LAST
 };
 
+/* Where Large + Small and Hybrid put the small screens */
+enum video_small_position
+{
+   VIDEO_SMALL_POSITION_RIGHT_TOP = 0,
+   VIDEO_SMALL_POSITION_RIGHT,          /* the default */
+   VIDEO_SMALL_POSITION_RIGHT_BOTTOM,
+   VIDEO_SMALL_POSITION_LEFT_TOP,
+   VIDEO_SMALL_POSITION_LEFT,
+   VIDEO_SMALL_POSITION_LEFT_BOTTOM,
+   VIDEO_SMALL_POSITION_ABOVE,
+   VIDEO_SMALL_POSITION_BELOW,
+   VIDEO_SMALL_POSITION_LAST
+};
+
+/* The widest gap between screens, in core pixels */
+#define VIDEO_SCREEN_GAP_MAX 256
+
 /* video_split_screens: a frame from a core that gives no view map, cut
  * into two screens of its own (video_views_split()) */
 enum video_split_screens
@@ -424,9 +441,11 @@ bool video_views_eye_pair(const video_views_map_t *map, int eyes[2]);
 
 /* The views of @roots and their insets as a map of their own in @out,
  * their screens counted from 0 in @map's order, bases renumbered with
- * them; @index[i] is @out's view i's index in @map. For a driver that
- * shows some screens on one display and the rest on another. False,
- * with @out emptied, when none of those screens has a place. */
+ * them; @index[i] is @out's view i's index in @map. A screen without
+ * its swap partner takes that partner's place; one emphasis bit
+ * survives, the large screen's. For a driver that shows some screens on
+ * one display and the rest on another. False, with @out emptied, when
+ * none of those screens has a place. */
 bool video_views_select_screens(const video_views_map_t *map,
       unsigned roots, video_views_map_t *out, unsigned *index);
 
@@ -501,6 +520,10 @@ typedef struct video_views_layout_settings
 {
    video_views_rect_t custom_vp;   /* window pixels; dims 0: none */
    float single_aspect;
+   float ratio;                    /* this to small_size: as in the params */
+   unsigned gap;
+   unsigned small_position;
+   unsigned small_size;
    unsigned stereo_mode;
    unsigned screen_layout;
    unsigned rotation;
@@ -518,6 +541,14 @@ typedef struct video_views_layout_params
     * value, or 0 for the view's own; stretch fills the area instead. */
    const video_views_rect_t *custom_vp;
    float single_aspect;
+   /* Large + Small and Hybrid: the large screen's scale is this many
+    * times the others', which sit at small_position; below 1 is 1 */
+   float ratio;
+   unsigned gap;              /* core pixels between neighbours */
+   unsigned small_position;   /* enum video_small_position */
+   /* Vertical and Horizontal: percent of the shared scale for the
+    * screens after the first; 0 is 100 */
+   unsigned small_size;
    bool stretch;
    unsigned dims;
    unsigned stereo_mode;
@@ -583,8 +614,9 @@ unsigned video_views_stack_members(const video_views_map_t *map,
       unsigned roots);
 
 /* The places of @map's screens from the core's @screens (NULL: by
- * number), and with @swap the pairs that trade them. @emphasis: the
- * emphasised screens to honour. A session's map gets none. */
+ * number), and with @swap the pairs that trade them: in Hybrid and
+ * Single one of them has the large screen. @emphasis: the emphasised
+ * screens to honour. A session's map gets none. */
 void video_views_places(video_views_map_t *map,
       const video_views_screens_t *screens, unsigned screen_layout,
       bool swap, unsigned emphasis);

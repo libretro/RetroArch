@@ -1471,17 +1471,21 @@ video_views_layout_t *video_driver_lend_window_layout(unsigned window)
 static bool video_window_layout_key_same(const video_window_layout_key_t *a,
       const video_window_layout_key_t *b)
 {
-   return     a->single_aspect == b->single_aspect
-           && a->core_gen      == b->core_gen
-           && a->screens       == b->screens
-           && a->dims          == b->dims
-           && a->stereo_mode   == b->stereo_mode
-           && a->screen_layout == b->screen_layout
-           && a->rotation      == b->rotation
-           && a->core_rotation == b->core_rotation
-           && a->stretch       == b->stretch
-           && a->swap_eyes     == b->swap_eyes
-           && a->scale_integer == b->scale_integer;
+   return     a->single_aspect  == b->single_aspect
+           && a->ratio          == b->ratio
+           && a->gap            == b->gap
+           && a->small_position == b->small_position
+           && a->small_size     == b->small_size
+           && a->core_gen       == b->core_gen
+           && a->screens        == b->screens
+           && a->dims           == b->dims
+           && a->stereo_mode    == b->stereo_mode
+           && a->screen_layout  == b->screen_layout
+           && a->rotation       == b->rotation
+           && a->core_rotation  == b->core_rotation
+           && a->stretch        == b->stretch
+           && a->swap_eyes      == b->swap_eyes
+           && a->scale_integer  == b->scale_integer;
 }
 
 static void video_driver_views_layout(
@@ -1535,21 +1539,25 @@ video_views_layout_t *video_driver_window_layout_lent_caps(
    video_window_layout_t *slot;
    if (!window || window >= RETRO_VIDEO_VIEWS_MAX)
       return NULL;
-   slot              = &video_driver_st.window_layouts[window - 1].slot[
+   slot               = &video_driver_st.window_layouts[window - 1].slot[
       video_driver_st.window_layouts[window - 1].next];
-   key.single_aspect = settings->single_aspect;
-   key.core_gen      = frame->core_gen;
-   key.screens       = screens;
-   key.dims          = dims;
-   key.stereo_mode   = settings->stereo_mode;
-   key.screen_layout = settings->screen_layout;
-   key.rotation      = settings->rotation;
-   key.core_rotation = settings->core_rotation;
-   key.stretch       = settings->stretch;
-   key.swap_eyes     = settings->swap_eyes;
-   key.scale_integer = settings->scale_integer;
-   effective_caps    = frame->core.stack.caps & caps;
-   restricted        = effective_caps != frame->core.stack.caps;
+   key.single_aspect  = settings->single_aspect;
+   key.ratio          = settings->ratio;
+   key.gap            = settings->gap;
+   key.small_position = settings->small_position;
+   key.small_size     = settings->small_size;
+   key.core_gen       = frame->core_gen;
+   key.screens        = screens;
+   key.dims           = dims;
+   key.stereo_mode    = settings->stereo_mode;
+   key.screen_layout  = settings->screen_layout;
+   key.rotation       = settings->rotation;
+   key.core_rotation  = settings->core_rotation;
+   key.stretch        = settings->stretch;
+   key.swap_eyes      = settings->swap_eyes;
+   key.scale_integer  = settings->scale_integer;
+   effective_caps     = frame->core.stack.caps & caps;
+   restricted         = effective_caps != frame->core.stack.caps;
    if (restricted)
    {
       slot->core_map = frame->core;
@@ -6850,6 +6858,10 @@ static void video_driver_views_layout_params(
    params->custom_vp       = (custom_vp && settings->custom_vp.dims)
       ? &settings->custom_vp : NULL;
    params->single_aspect   = settings->single_aspect;
+   params->ratio           = settings->ratio;
+   params->gap             = settings->gap;
+   params->small_position  = settings->small_position;
+   params->small_size      = settings->small_size;
    params->stretch         = settings->stretch;
    params->dims            = dims;
    params->stereo_mode     = stereo_mode;
@@ -6895,6 +6907,10 @@ static bool video_driver_views_params_same(
 {
    if (     a->map             != b->map
          || a->single_aspect   != b->single_aspect
+         || a->ratio           != b->ratio
+         || a->gap             != b->gap
+         || a->small_position  != b->small_position
+         || a->small_size      != b->small_size
          || a->stretch         != b->stretch
          || a->dims            != b->dims
          || a->stereo_mode     != b->stereo_mode

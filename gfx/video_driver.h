@@ -1888,6 +1888,10 @@ typedef struct video_window_bounds
 typedef struct video_window_layout_key
 {
    float single_aspect;
+   float ratio;
+   unsigned gap;
+   unsigned small_position;
+   unsigned small_size;
    unsigned core_gen;
    unsigned screens;
    unsigned dims;
