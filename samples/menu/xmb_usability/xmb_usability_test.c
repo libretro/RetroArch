@@ -334,6 +334,9 @@ bool xmb_test_basic_ticker_view(gfx_animation_ctx_ticker_t *ticker, const char *
    return active;
 }
 
+/* The test's include-time substitution also renamed the declaration. */
+void gfx_display_blend_begin(gfx_display_ctx_driver_t *backend, void *userdata);
+
 void xmb_test_blend_begin(gfx_display_ctx_driver_t *backend, void *userdata)
 {
    dialog_legend_draw_state = true;
@@ -723,6 +726,7 @@ static void xmb_test_group_thumbnail_targets(xmb_handle_t *xmb, menu_list_t *lis
    bool saved_playlist = xmb->is_playlist;
    menu_rows_t list = {0};
    static playlist_config_t cfg;
+   const struct playlist_entry *selected = NULL;
    struct playlist_entry entry = {0};
    unsigned i;
    menu->thumbnail_path_data = gfx_thumbnail_path_init();
@@ -741,10 +745,14 @@ static void xmb_test_group_thumbnail_targets(xmb_handle_t *xmb, menu_list_t *lis
    lists->selection_buf[0] = &list;
    menu->selection_ptr = 0;
    xmb->is_playlist = true;
+   /* The playlist may expand relative paths on insertion. */
+   playlist_get_index(playlist_get_cached(), 1, &selected);
    xmb_set_thumbnail_content(xmb, NULL);
    CHECK(xmb->fullscreen_thumbnails_available
          && menu->thumbnail_path_data->playlist_index == 1
-         && string_is_equal(menu->thumbnail_path_data->content_path, "selected.rom")
+         && selected && selected->path
+         && string_is_equal(path_basename(selected->path), "selected.rom")
+         && string_is_equal(menu->thumbnail_path_data->content_path, selected->path)
          && string_is_equal(menu->thumbnail_path_data->content_label, "Selected Game")
          && string_is_equal(menu->thumbnail_path_data->content_db_name, "Selected System"),
          "sorted group artwork resolves the source entry, not its display row");
