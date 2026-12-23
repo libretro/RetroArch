@@ -978,7 +978,7 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
       size_t option_index             = entry->type - MENU_SETTINGS_CORE_OPTION_START;
       retroarch_ctl(RARCH_CTL_CORE_OPTIONS_LIST_GET, &coreopts);
 
-      if (coreopts)
+      if (coreopts && option_index < coreopts->size)
          option                       = (struct core_option*)&coreopts->opts[option_index];
 
       if (option && option->vals && option->num_values == 2)

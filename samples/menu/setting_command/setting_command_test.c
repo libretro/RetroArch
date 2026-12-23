@@ -2595,6 +2595,45 @@ static void lane_core_option_highlight(void)
    menu_rows_deinitialize(&list);
 }
 
+/* A row outliving a shorter option set names no option. The slot past
+ * the end is one the row would show as a changed switch. */
+static void lane_core_option_stale(void)
+{
+   struct menu_row_view entry;
+   settings_t *settings = config_get_ptr();
+   runloop_state_t *runloop = runloop_state_get_ptr();
+   core_option_manager_t *saved = runloop->core_options;
+   int source = settings->ints.menu_changed_setting_source;
+   unsigned color = settings->uints.menu_changed_setting_color;
+   core_option_manager_t manager = {0};
+   struct core_option options[2] = {{0}};
+   struct retro_core_option_value elems[2] = {{"disabled", "OFF"}, {"enabled", "ON"}};
+   menu_rows_t list = {0};
+
+   options[1].vals = elems;
+   options[1].num_values = ARRAY_SIZE(elems);
+   options[1].index = 1;
+   manager.opts = options;
+   manager.size = 1;
+   runloop->core_options = &manager;
+   settings->ints.menu_changed_setting_source = MENU_CHANGED_SETTING_SOURCE_DEFAULT;
+   settings->uints.menu_changed_setting_color = MENU_CHANGED_SETTING_COLOR_AUTO;
+   menu_entries_append(&list, "Option", "", MENU_ENUM_LABEL_CORE_OPTION_ENTRY,
+         MENU_SETTINGS_CORE_OPTION_START + 1, 0, 0, NULL);
+
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.flags |= MENU_ENTRY_FLAG_BASELINE_ENABLED;
+   menu_entry_get_draw(&entry, 0, &list);
+   CHECK(entry.setting_type != ST_BOOL
+         && !(entry.flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS),
+         "a row past the option set reads no option");
+
+   settings->ints.menu_changed_setting_source = source;
+   settings->uints.menu_changed_setting_color = color;
+   runloop->core_options = saved;
+   menu_rows_deinitialize(&list);
+}
+
 static void lane_setting_meter(void)
 {
    struct menu_row_view entry = {0};
@@ -3083,6 +3122,7 @@ int main(int argc, char *argv[])
 #endif
    lane_core_option_dropdown();
    lane_core_option_highlight();
+   lane_core_option_stale();
    lane_setting_meter();
    lane_settings_search();
    if (argc > 1 && !strcmp(argv[1], "--settings-search"))
