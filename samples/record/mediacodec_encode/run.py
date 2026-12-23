@@ -32,7 +32,8 @@ with tempfile.TemporaryDirectory(prefix="mediacodec-encode-") as directory:
     shipping_audio = (root / "audio/audio_driver.c").read_text(encoding="utf-8")
     audio_fragment = ['#include "audio_sample_convert.h"']
     # History runs after the tap and belongs to the separate pause tests.
-    audio_fragment.append("#define audio_driver_pause_history(st, buf, frames, fp, stride) ((void)0)")
+    audio_fragment.append("#define audio_driver_pause_history(st, buf, frames, fp, stride) "
+                          "((void)(st), (void)(buf), (void)(frames), (void)(fp), (void)(stride))")
     for signature in ("static INLINE int16_t audio_driver_resume_s16(",
                       "static void audio_driver_pause_track_from(",
                       "static INLINE void audio_driver_pause_track(",
