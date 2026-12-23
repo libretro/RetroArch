@@ -1362,10 +1362,17 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
                : ozone_grid_filter_text(b, i, buf, sizeof(buf));
          if (focus)
          {
-            ozone_grid_panel(ozone, disp, userdata, dims, matrix, b->menu_x + inset,
-                  y, b->menu_w - 2 * inset, b->line, ring);
-            ozone_grid_panel(ozone, disp, userdata, dims, matrix, b->menu_x + inset + pad,
-                  y + pad, b->menu_w - 2 * (inset + pad), b->line - 2 * pad, panel);
+            int x = b->menu_x + inset;
+            int width = MAX(1, b->menu_w - 2 * inset);
+            /* Keep the row outline square even on wide popup menus. */
+            gfx_display_blend_end(disp->dispctx, userdata);
+            gfx_display_draw_quad(disp, userdata, dims, x, y,
+                  VIDEO_SCALE_PACK(width, b->line), dims, ring, NULL);
+            if (width > 2 * pad && b->line > 2 * pad)
+               gfx_display_draw_quad(disp, userdata, dims, x + pad, y + pad,
+                     VIDEO_SCALE_PACK(width - 2 * pad, b->line - 2 * pad),
+                     dims, panel, NULL);
+            gfx_display_blend_begin(disp->dispctx, userdata);
          }
          ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
                cx, y + b->line / 2, 2 * radius, checked ? accent : ink);
