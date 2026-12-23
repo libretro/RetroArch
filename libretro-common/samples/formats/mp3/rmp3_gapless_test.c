@@ -5,7 +5,9 @@
  * is no whole number of frames: the pull API must give exactly the
  * samples that went in, the same ones ffmpeg's own decoder gives when
  * it trims (to a rounding step), and seek in those terms. A stream
- * without the tag decodes as before. Tags built here check the side
+ * without the tag decodes as before. The stream API, asked to
+ * (rmp3_stream_set_gapless), gives the same samples from any window into
+ * any room, with an ID3v2 tag in front or not. Tags built here check the side
  * information offsets (MPEG-1/2, mono, CRC), VBRI and a cut-off tag.
  *
  * The tag's delay is set to LAME's 576 where the encoder wrote another.
@@ -138,6 +140,162 @@ static int tag_set_lame_delay(uint8_t *mp3, size_t size, unsigned frames)
    return 1;
 }
 
+/* The stream API over @in, @window bytes at a time, into @cap frames at
+ * a time (0: counted, not decoded). With @seek, a tag's bytes are gone
+ * past instead of handed over. Returns the frames that came out, or -1
+ * when it stops anywhere but at the end. */
+static long stream_run(rmp3_stream_t *s, const uint8_t *in, size_t size,
+      size_t at, size_t window, size_t cap, int f32, int seek, void *out,
+      size_t *handed)
+{
+   size_t   filled = 0;
+   uint64_t done   = 0;
+   unsigned ch     = 1;
+   long     idle   = 0;
+   *handed = 0;
+   for (;;)
+   {
+      size_t rd = 0, wr = 0;
+      int    r;
+      rmp3_stream_info(s, &ch, NULL);
+      if (f32)
+         rmp3_stream_set_out_f32(s, cap ? (float*)out + done * ch : NULL, cap);
+      else
+         rmp3_stream_set_out_s16(s, cap ? (int16_t*)out + done * ch : NULL, cap);
+      rmp3_stream_set_in(s, in + at, filled);
+      r       = rmp3_stream_process(s, &rd, &wr);
+      at     += rd;
+      filled -= rd;
+      done   += wr;
+      if (r == RMP3_STREAM_END)
+         return (long)done;
+      if (r == RMP3_STREAM_ERROR || (idle = rd || wr ? 0 : idle + 1) > 8)
+         return -1;
+      if (r == RMP3_STREAM_NEED_IN)
+      {
+         size_t more = window;
+         if (seek && !filled)
+            at += (size_t)rmp3_stream_skip_in(s, size - at);
+         if (more > size - at - filled)
+            more = size - at - filled;
+         if (!more)
+            rmp3_stream_set_eof(s);
+         filled  += more;
+         *handed += more;
+      }
+   }
+}
+
+/* The stream gives what the pull API does, however it is fed. */
+static void test_streaming(const char *name, const uint8_t *mp3, size_t size,
+      unsigned channels)
+{
+   static const size_t windows[] = { 1, 417, 4096, 16384, (size_t)-1 };
+   static const size_t caps[]    = { 1, 100, 1152, 5000 };
+   const size_t   tag   = 300000;
+   rmp3          *dec   = (rmp3*)calloc(1, sizeof(*dec));
+   uint8_t       *file  = (uint8_t*)calloc(1, tag + size);
+   size_t         max   = 0, handed = 0;
+   int16_t       *ref   = NULL, *got = NULL;
+   float         *reff  = NULL, *gotf = NULL;
+   long           total = 0, n;
+   unsigned       w, c;
+   int            same = 1, samef = 1, counted = 1, again = 1;
+   int            tagged = 1, sought = 1, plain;
+   rmp3_stream_t *s    = rmp3_stream_new();
+   char           what[160];
+
+   /* a tag of 299990 bytes behind its header, in 7-bit digits, with a
+    * frame's header in it */
+   memcpy(file, "ID3\4", 4);
+   file[6] = (uint8_t)((299990 >> 21) & 127);
+   file[7] = (uint8_t)((299990 >> 14) & 127);
+   file[8] = (uint8_t)((299990 >> 7) & 127);
+   file[9] = (uint8_t)(299990 & 127);
+   memcpy(file + 5000, mp3, 2000);
+   memcpy(file + tag, mp3, size);
+
+   if (!s || !rmp3_init_memory(dec, mp3, size))
+   {
+      check("the stream opens", 0);
+      goto done;
+   }
+   max   = (size_t)dec->totalFrames + 120000;
+   ref   = (int16_t*)malloc(max * channels * sizeof(int16_t));
+   got   = (int16_t*)malloc((max + 5000) * channels * sizeof(int16_t));
+   reff  = (float*)malloc(max * channels * sizeof(float));
+   gotf  = (float*)malloc((max + 5000) * channels * sizeof(float));
+   total = (long)rmp3_read_s16(dec, max, ref);
+   rmp3_init_memory(dec, mp3, size);
+   rmp3_read_f32(dec, max, reff);
+
+   for (w = 0; w < sizeof(windows) / sizeof(windows[0]); w++)
+      for (c = 0; c < sizeof(caps) / sizeof(caps[0]); c++)
+      {
+         size_t bytes = (size_t)total * channels;
+         if (windows[w] == 1 && caps[c] < 1152)
+            continue;
+         rmp3_stream_reset(s);
+         rmp3_stream_set_gapless(s, 1);
+         n     = stream_run(s, mp3, size, 0, windows[w], caps[c], 0, 0, got,
+               &handed);
+         same &= n == total && !memcmp(got, ref, bytes * sizeof(int16_t));
+         rmp3_stream_reset(s);
+         n      = stream_run(s, mp3, size, 0, windows[w], caps[c], 1, 0, gotf,
+               &handed);
+         samef &= n == total && !memcmp(gotf, reff, bytes * sizeof(float));
+      }
+   snprintf(what, sizeof(what), "%s: the stream gives the same samples", name);
+   check(what, same);
+   check("... and the same in float", samef);
+
+   rmp3_stream_reset(s);
+   counted = stream_run(s, mp3, size, 0, 16384, 0, 0, 0, NULL, &handed) == total
+      && rmp3_stream_length(s) == dec->totalFrames;
+   check("a walk without decoding counts as many", counted);
+
+   /* from what the walk found: neither the tag frame nor a tag again */
+   n     = (long)rmp3_stream_rewind(s);
+   again = n == (long)((dec->pData - mp3) + dec->dataStart)
+      && stream_run(s, mp3, size, (size_t)n, 16384, 1152, 0, 0, got, &handed)
+         == total
+      && !memcmp(got, ref, (size_t)total * channels * sizeof(int16_t));
+   check("a rewound stream plays the same again", again);
+
+   for (w = 1; w < sizeof(windows) / sizeof(windows[0]); w++)
+   {
+      rmp3_stream_reset(s);
+      n       = stream_run(s, file, tag + size, 0, windows[w], 1152, 0, 0, got,
+            &handed);
+      tagged &= n == total
+         && !memcmp(got, ref, (size_t)total * channels * sizeof(int16_t));
+      rmp3_stream_reset(s);
+      n       = stream_run(s, file, tag + size, 0, windows[w], 1152, 0, 1, got,
+            &handed);
+      sought &= n == total
+         && !memcmp(got, ref, (size_t)total * channels * sizeof(int16_t))
+         && (windows[w] > tag || handed < size + 2 * 16384);
+   }
+   check("a long ID3v2 tag in front is passed over", tagged);
+   check("... without reading it where the caller seeks", sought);
+
+   /* not asked for: every sample of every frame, as ever */
+   rmp3_stream_reset(s);
+   rmp3_stream_set_gapless(s, 0);
+   n     = stream_run(s, mp3, size, 0, 16384, 1152, 0, 0, got, &handed);
+   plain = n % 576 == 0 && n >= total && !rmp3_stream_length(s);
+   check("without it, whole frames", plain);
+
+done:
+   rmp3_stream_free(s);
+   free(gotf);
+   free(reff);
+   free(got);
+   free(ref);
+   free(file);
+   free(dec);
+}
+
 /* A stream through ffmpeg: encoded from @frames samples of a sine, and
  * decoded again by ffmpeg, which trims by the tag. */
 static void test_stream(const char *name, const char *args,
@@ -230,6 +388,7 @@ static void test_stream(const char *name, const char *args,
       check("nothing past the end",
             rmp3_read_s16(dec, 16, pcm) == 0);
    }
+   test_streaming(name, mp3, mp3_size, channels);
 
 done:
    free(pcm);
@@ -270,6 +429,7 @@ static void test_untagged(void)
       got = rmp3_read_s16(dec, 65536, pcm);
       check("whole frames, delay and padding kept",
             got % 1152 == 0 && got >= 50000 + RMP3_DECODER_DELAY);
+      test_streaming("untagged", mp3, size, 1);
    }
    free(pcm);
    free(dec);
