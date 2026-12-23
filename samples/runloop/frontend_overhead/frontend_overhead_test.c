@@ -1623,7 +1623,8 @@ static void lane_core_view(void)
       { "A and B swapped",          0x0a584cc9u },
       { "left stick as d-pad",      0xe57635edu },
       { "turbo",                    0xf8656af0u },
-      { "hold",                     0x1c41ffe0u },
+      /* a held button pressed again is let go for three frames */
+      { "hold",                     0xc041a652u },
       { "turbo, toggle",            0x10fe621fu },
       { "turbo, single button",     0xf9115f00u },
       { "turbo, single button hold", 0x288eb83au },
