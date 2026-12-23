@@ -370,7 +370,7 @@ struct dir_list_sort_keys
 #define DIR_LIST_SORT_KEY_BATCH 64
 
 static dir_list_sort_keys_t *dir_list_sort_keys_alloc(struct dir_listing *list,
-      enum dir_list_key_mode mode, size_t skip)
+      enum dir_list_key_mode mode, size_t skip, void *local, size_t capacity)
 {
    size_t header = sizeof(char*) + (mode == DIR_LIST_KEY_BOTH ? sizeof(size_t) : 0);
    size_t i, total;
@@ -391,7 +391,9 @@ static dir_list_sort_keys_t *dir_list_sort_keys_alloc(struct dir_listing *list,
    }
    if (total > (size_t)-1 - sizeof(*keys))
       return NULL;
-   if (!(keys = (dir_list_sort_keys_t*)malloc(sizeof(*keys) + total)))
+   keys = sizeof(*keys) + total <= capacity ? (dir_list_sort_keys_t*)local
+      : (dir_list_sort_keys_t*)malloc(sizeof(*keys) + total);
+   if (!keys)
       return NULL;
    keys->mode   = mode;
    keys->rec    = (char*)(keys + 1);
@@ -404,14 +406,14 @@ static dir_list_sort_keys_t *dir_list_sort_keys_alloc(struct dir_listing *list,
 
 dir_list_sort_keys_t *dir_paths_sort_keys_new(struct dir_listing *list)
 {
-   return dir_list_sort_keys_alloc(list, DIR_LIST_KEY_BOTH, 0);
+   return dir_list_sort_keys_alloc(list, DIR_LIST_KEY_BOTH, 0, NULL, 0);
 }
 
 dir_list_sort_keys_t *dir_paths_sort_keys_new_for_sort(struct dir_listing *list,
       bool ignore_ext)
 {
    return dir_list_sort_keys_alloc(list,
-         ignore_ext ? DIR_LIST_KEY_STEM : DIR_LIST_KEY_FULL, 0);
+         ignore_ext ? DIR_LIST_KEY_STEM : DIR_LIST_KEY_FULL, 0, NULL, 0);
 }
 
 static bool dir_list_sort_keys_fill_internal(struct dir_listing *list,
@@ -467,7 +469,7 @@ bool dir_paths_sort_keys_fill(struct dir_listing *list,
          keys ? keys->mode : DIR_LIST_KEY_BOTH, 0);
 }
 
-void dir_paths_sort_keys_free(struct dir_listing *list,
+static void dir_list_sort_keys_restore(struct dir_listing *list,
       dir_list_sort_keys_t *keys)
 {
    size_t i;
@@ -481,6 +483,11 @@ void dir_paths_sort_keys_free(struct dir_listing *list,
          const char *key = list->entries[i].name;
          memcpy(&list->entries[i].name, key - sizeof(char*), sizeof(char*));
       }
+}
+
+void dir_paths_sort_keys_free(struct dir_listing *list, dir_list_sort_keys_t *keys)
+{
+   dir_list_sort_keys_restore(list, keys);
    free(keys);
 }
 
@@ -566,6 +573,7 @@ dir_list_sort_cmp_t dir_paths_sort_keys_cmp(bool dir_first, bool ignore_ext)
 static void dir_list_sort_by(struct dir_listing *list, bool dir_first,
       bool ignore_ext)
 {
+   union { dir_list_sort_keys_t align; unsigned char bytes[1024]; } local;
    size_t shift = dir_paths_sort_shift(list);
    size_t skip = 0;
    const char *first;
@@ -615,14 +623,16 @@ static void dir_list_sort_by(struct dir_listing *list, bool dir_first,
       goto sort;
    }
    keys = dir_list_sort_keys_alloc(list,
-         ignore_ext ? DIR_LIST_KEY_STEM : DIR_LIST_KEY_FULL, skip);
+         ignore_ext ? DIR_LIST_KEY_STEM : DIR_LIST_KEY_FULL, skip, local.bytes, sizeof(local.bytes));
    dir_list_sort_keys_fill_internal(list, keys, NULL, NULL,
          ignore_ext ? DIR_LIST_KEY_STEM : DIR_LIST_KEY_FULL, skip);
 sort:
    qsort(list->entries, list->size, sizeof(struct dir_listing_entry),
          keys ? (dir_first ? qstrcmp_key_dir_short : qstrcmp_key_short)
               : cmp);
-   dir_paths_sort_keys_free(list, keys);
+   dir_list_sort_keys_restore(list, keys);
+   if (keys != (dir_list_sort_keys_t*)local.bytes)
+      free(keys);
    dir_paths_sort_unshift(list, shift);
 }
 
