@@ -89,6 +89,41 @@ static size_t pull(file_t *f, const zar_request_t *req)
    return n;
 }
 
+/* the lanes run a second time with the archive's octets lent */
+static bool     lending;
+static unsigned kept;        /* requests whose @dst was left alone */
+
+/* Answers @req: fed, or lent from memory that ends where the octets do
+ * and is gone once @step has returned (hold keeps it until then) */
+static uint8_t *hold;
+
+static void supply(file_t *f, zar_t *z, const zar_request_t *req)
+{
+   uint8_t *was;
+   size_t   n;
+   if (!lending)
+   {
+      zar_feed(z, pull(f, req));
+      return;
+   }
+   free(hold);
+   hold = NULL;
+   was  = (uint8_t*)malloc(req->length);
+   memset(req->dst, 0xA5, req->length);
+   memset(was, 0xA5, req->length);
+   n    = pull(f, req);
+   if (n)
+   {
+      hold = (uint8_t*)malloc(n);
+      memcpy(hold, req->dst, n);
+      memset(req->dst, 0xA5, req->length);
+   }
+   zar_lend(z, hold, n);
+   if (n && !memcmp(req->dst, was, req->length))
+      kept++;
+   free(was);
+}
+
 /* the tree, each directory in name order: the root holds default.xex,
  * FILLERS files and media/, which holds a.bin and intro.wmv */
 #define N_NODES (1 + FILLERS + 2 + 2)
@@ -268,7 +303,7 @@ static int open_zar(file_t *f, zar_t **out)
    int err;
    *out = zar_new(f->size);
    while ((err = zar_open_step(*out, &req)) == ZAR_PENDING)
-      zar_feed(*out, pull(f, &req));
+      supply(f, *out, &req);
    return err;
 }
 
@@ -279,7 +314,7 @@ static int lookup(file_t *f, zar_t *z, const char *path, zar_file_t *out)
    if ((err = zar_lookup_begin(z, path)) != ZAR_OK)
       return err;
    while ((err = zar_lookup_step(z, &req, out)) == ZAR_PENDING)
-      zar_feed(z, pull(f, &req));
+      supply(f, z, &req);
    return err;
 }
 
@@ -298,7 +333,7 @@ static int read_file(file_t *f, zar_t *z, const zar_file_t *zf,
       if (     req.length != 40
             && (req.dst < dst || req.dst + req.length > dst + len))
          (*outside)++;
-      zar_feed(z, pull(f, &req));
+      supply(f, z, &req);
    }
    return err;
 }
@@ -421,7 +456,7 @@ static int list(file_t *f, zar_t *z, const char *path,
    for (;;)
    {
       while ((err = zar_dir_step(z, &req, &ent)) == ZAR_PENDING)
-         zar_feed(z, pull(f, &req));
+         supply(f, z, &req);
       if (err != ZAR_OK)
          break;
       if (     i >= n || strcmp(ent.name, names[i])
@@ -758,7 +793,7 @@ static void writer_lane(void)
       for (;;)
       {
          while ((err = zar_dir_step(z, &req, &e)) == ZAR_PENDING)
-            zar_feed(z, pull(&f, &req));
+            supply(&f, z, &req);
          if (err != ZAR_OK)
             break;
          if (n++ && name_cmp(prev, e.name) >= 0)
@@ -768,7 +803,7 @@ static void writer_lane(void)
       check(ok && err == ZAR_END && n == 8, "entries sorted");
       ok = zar_dir_begin(z, "content/sub/deep") == ZAR_OK;
       while ((err = zar_dir_step(z, &req, &e)) == ZAR_PENDING)
-         zar_feed(z, pull(&f, &req));
+         supply(&f, z, &req);
       check(ok && err == ZAR_OK && !strcmp(e.name, "z") && e.file.size == BLOCK,
             "a nested directory");
    }
@@ -803,12 +838,19 @@ static void writer_lane(void)
 
 int main(void)
 {
-   lookup_lane();
-   unordered_lane();
-   list_lane();
-   read_lane();
-   broken_lanes();
-   writer_lane();
+   int i;
+   for (i = 0; i < 2; i++)
+   {
+      lending = i != 0;
+      lookup_lane();
+      unordered_lane();
+      list_lane();
+      read_lane();
+      broken_lanes();
+      writer_lane();
+      check(lending ? kept > 0 : !kept, "compressed blocks decoded where lent");
+   }
+   free(hold);
    free(stream);
 
    if (failures)

@@ -104,6 +104,8 @@ struct zar
    uint64_t      rd_off;      /* in the stream */
    uint8_t      *rd_dst;
    uint8_t      *packed;      /* a compressed block, as stored */
+   const uint8_t *lent;       /* the same where the caller has it */
+   uint8_t      *ask_dst;     /* the request's */
    uint8_t      *block;       /* a decoded block, for partial reads */
 #ifdef HAVE_RZSTD
    rzstd_decoder_t *decoder;
@@ -209,6 +211,7 @@ static int zar_ask(zar_t *z, zar_request_t *req, int to, uint64_t off,
    req->offset  = off + z->got;
    req->length  = cap - z->got;
    req->dst     = dst + z->got;
+   z->ask_dst   = req->dst;
    z->fetching  = true;
    return ZAR_PENDING;
 }
@@ -227,6 +230,22 @@ int zar_feed(zar_t *z, size_t len)
       len = z->cap - z->got;
    z->got += len;
    return ZAR_OK;
+}
+
+int zar_lend(zar_t *z, const uint8_t *data, size_t len)
+{
+   if (z && z->fetching && data && len)
+   {
+      size_t want = z->cap - z->got;
+      if (len > want)
+         len = want;
+      /* the whole of a compressed block: decoded from where it is */
+      if (z->to == ZAR_TO_PACKED && !z->got && len == want)
+         z->lent = data;
+      else
+         memcpy(z->ask_dst, data, len);
+   }
+   return zar_feed(z, len);
 }
 
 static int zar_open_run(zar_t *z, zar_request_t *req)
@@ -589,6 +608,7 @@ int zar_read_begin(zar_t *z, const zar_file_t *file, uint64_t off,
    z->rd_len   = len;
    z->rd_done  = 0;
    z->got      = 0;
+   z->lent     = NULL;
    z->fetching = false;
    z->failed   = false;
    return ZAR_OK;
@@ -650,20 +670,24 @@ static int zar_read_run(zar_t *z, zar_request_t *req)
          req->offset  = base + within;
          req->length  = step;
          req->dst     = z->rd_dst + z->rd_done;
+         z->ask_dst   = req->dst;
          z->fetching  = true;
          return ZAR_PENDING;
       }
 
 #ifdef HAVE_RZSTD
       {
-         size_t   wrote = 0;
-         uint8_t *into;
+         size_t         wrote = 0;
+         const uint8_t *from;
+         uint8_t       *into;
 
          if (!z->packed && !(z->packed = (uint8_t*)malloc(ZAR_BLOCK)))
             return ZAR_ERROR_MEM;
          if (z->got < size)
             return zar_ask(z, req, ZAR_TO_PACKED, base, z->packed, size);
-         z->got = 0;
+         z->got  = 0;
+         from    = z->lent ? z->lent : z->packed;
+         z->lent = NULL;
          if (!z->decoder && !(z->decoder = rzstd_decoder_new()))
             return ZAR_ERROR_MEM;
          /* the whole block wanted: decoded where the read goes */
@@ -677,7 +701,7 @@ static int zar_read_run(zar_t *z, zar_request_t *req)
             into         = z->block;
          }
          if (     rzstd_decode_reuse(z->decoder, into, ZAR_BLOCK,
-                     z->packed, size, &wrote) != RZSTD_PROCESS_END
+                     from, size, &wrote) != RZSTD_PROCESS_END
                || wrote != ZAR_BLOCK)
             return ZAR_ERROR_DATA;
          if (into == z->block)

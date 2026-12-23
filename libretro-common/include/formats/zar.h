@@ -118,6 +118,21 @@ int zar_open_step(zar_t *z, zar_request_t *req);
 int zar_feed(zar_t *z, size_t len);
 
 /**
+ * zar_lend:
+ * @data : the octets the last request asks for, where the caller has
+ *         them (a mapping of the file)
+ * @len  : octets there, from the request's @offset
+ *
+ * zar_feed() for a caller that has the file in memory, which leaves the
+ * request's @dst alone: a compressed block supplied whole is decoded
+ * from @data with no copy made of it, and anything else is copied to
+ * @dst here. @data must stay valid until the next step has returned.
+ *
+ * Returns: as zar_feed().
+ **/
+int zar_lend(zar_t *z, const uint8_t *data, size_t len);
+
+/**
  * zar_lookup_begin:
  * @path : '/' or '\' separated, matched without regard to ASCII case;
  *         it must stay valid until the lookup is over. A file or a
