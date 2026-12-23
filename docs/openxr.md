@@ -12,10 +12,12 @@ drivers, and on the Meta Quest with `vulkan` and `gl`.
 
 ## Building and enabling
 
-- Linux: `./configure --enable-openxr`. OpenXR is off by default. It
-  needs Vulkan or OpenGL, threads and dynamic loading. The loader
-  (`deps/openxr`, C89, with the Khronos headers) is built
-  in-tree, so nothing has to be installed to build.
+- Linux and Windows (MSYS2, mingw-w64): `./configure` builds it by
+  default; `--disable-openxr` leaves it out. It needs Vulkan (or, on
+  Linux, OpenGL), threads and dynamic loading. The loader
+  (`deps/openxr`, C89, with the Khronos headers) is built in-tree, so
+  nothing has to be installed to build. Windows has the Vulkan driver's
+  headset output only.
 - Quest: the `quest` gradle flavour.
 
 ### The loader
@@ -44,6 +46,8 @@ frontend calls is the runtime's own, handed back by
 `samples/openxr/loader_threads` runs it against a stand-in runtime and
 stand-in layers.
 
+Building it in turns nothing on: Headset Output is off until it is
+turned on in the settings, and until then the loader is never called.
 At run time an OpenXR runtime has to be active (SteamVR or Monado on
 Linux). Then turn on **Settings > Video > Headset > Headset
 Output (OpenXR)**. Under it come Edit Screens, Snap to Screens, Snap to
