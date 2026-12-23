@@ -519,6 +519,30 @@ static void check_button_coverage(void)
    }
 }
 
+static void check_primitive_coverage(void)
+{
+   struct texture_image image = {0};
+   if (!input_overlay_v2_render_art_sized(&image,
+            "rounded-rect/ff2080a0/80f030b3/4", 17, 13))
+      abort();
+   assert(!image.pixels[0] && image.pixels[1] == 0x2d80f030u);
+   assert(image.pixels[18] == 0xaabb8d55u && image.pixels[19] == 0xa0ff2080u);
+   free(image.pixels);
+
+   /* The outer samples lie exactly on the inclusive border at 8x8. */
+   if (!input_overlay_v2_render_art_sized(&image,
+            "square/11223300/445566ff/4", 8, 8))
+      abort();
+   assert(image.pixels[0] == 0xbf445566u && image.pixels[63] == image.pixels[0]);
+   assert(!image.pixels[27]);
+   free(image.pixels);
+
+   if (!input_overlay_v2_render_art_sized(&image, "ring", 16, 16))
+      abort();
+   assert(image.pixels[128] == 0x80c0c0c0u && !image.pixels[136]);
+   free(image.pixels);
+}
+
 int main(void)
 {
    menu_ctx_driver_t driver = {0};
@@ -634,6 +658,7 @@ int main(void)
       point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
       overlay_canvas_free();
    }
+   check_primitive_coverage();
    check_button_coverage();
    check_marquee_move(false);
    check_marquee_move(true);

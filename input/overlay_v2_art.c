@@ -63,12 +63,10 @@ static const uint16_t *overlay_art_edges(const uint16_t *recipe,
    return recipe + 1;
 }
 
-static bool overlay_art_contours(struct texture_image *image,
-      const struct overlay_contour_art *art, const struct overlay_v2_style *style,
-      unsigned width, unsigned height)
+static void overlay_art_resolve(struct texture_image *image,
+      const struct overlay_v2_style *style, unsigned width, unsigned height)
 {
    unsigned y;
-   const uint16_t *recipe;
    uint32_t fill = style->fill;
    uint32_t ink = style->stroke;
    unsigned rs = image->supports_rgba ? 0 : 16, bs = 16 - rs;
@@ -76,11 +74,6 @@ static bool overlay_art_contours(struct texture_image *image,
          | ((fill >> 8) & 0xff00) | (((fill >> 8) & 255) << bs);
    uint32_t solid_ink = ((ink & 255) << 24) | ((ink >> 24) << rs)
          | ((ink >> 8) & 0xff00) | (((ink >> 8) & 255) << bs);
-   image->pixels = (uint32_t*)calloc(width * height, sizeof(*image->pixels));
-   if (!image->pixels)
-      return false;
-   recipe = overlay_art_edges(art->contours, image->pixels, width, height, 0);
-   overlay_art_edges(recipe, image->pixels, width, height, 16);
    for (y = 0; y < height; y++)
    {
       unsigned x;
@@ -121,7 +114,6 @@ static bool overlay_art_contours(struct texture_image *image,
    image->width  = width;
    image->height = height;
    image->pix10  = false;
-   return true;
 }
 
 static const char *const primitives[] = {
@@ -217,78 +209,99 @@ bool input_overlay_v2_style_format(const struct overlay_v2_style *style,
    return n >= 0 && (size_t)n < size;
 }
 
-/* Signed distance tests in quarter pixels about the texture centre.
- * The rounded rectangle is the sum of an axis-aligned box and a disc. */
-static bool overlay_art_inside(int x, int y, int extent, int flat)
+/* Mark a rounded box on the original 2x2 grid. Duplicate each sample
+ * into a 2x2 block so the contour resolver can blend both layers. */
+static void overlay_art_box(uint32_t *pixels, unsigned width, unsigned height,
+      int extent, int flat, uint32_t layers)
 {
-   int radius;
-   if (extent <= 0 || x > extent || y > extent)
-      return false;
-   if (flat >= extent)
-      return true;
-   radius = extent - flat;
-   x = x > flat ? x - flat : 0;
-   y = y > flat ? y - flat : 0;
-   return x * x + y * y <= radius * radius;
+   unsigned y;
+   if (extent <= 0)
+      return;
+   for (y = 0; y < 2 * height; y++)
+   {
+      int dy = abs((int)((2 * y + 1) * 2048 / height) - 4096);
+      int x = extent;
+      unsigned left, right;
+      uint32_t *row;
+      uint32_t mask;
+      if (dy > extent)
+         continue;
+      if (dy > flat)
+      {
+         int radius = extent - flat;
+         int limit = radius * radius - (dy - flat) * (dy - flat);
+         int lo = 0, hi = radius;
+         while (lo < hi)
+         {
+            int mid = (lo + hi + 1) / 2;
+            if (mid * mid <= limit)
+               lo = mid;
+            else
+               hi = mid - 1;
+         }
+         x = flat + lo;
+      }
+      /* Invert floor((2*s+1)*2048/width) for the inclusive interval
+       * [4096-x,4096+x]. The first excluded sample can be off the row. */
+      left  = ((4096 - x) * width + 2047) >> 12;
+      right = ((4097 + x) * width + 2047) >> 12;
+      if (left == right)
+         continue;
+      row = pixels + (y >> 1) * width;
+      mask = layers << ((y & 1) * 8);
+      row[left >> 1] ^= mask * ((left & 1) ? 0xccu : 0xffu);
+      if (right < 2 * width)
+         row[right >> 1] ^= mask * ((right & 1) ? 0xccu : 0xffu);
+   }
 }
 
 bool input_overlay_v2_render_art_sized(struct texture_image *image, const char *name,
       unsigned width, unsigned height)
 {
    struct overlay_v2_style style;
-   unsigned x, y;
-   int flat, inner;
-   unsigned rs = image->supports_rgba ? 0 : 16;
-   unsigned bs = 16 - rs;
+   const struct overlay_contour_art *art = NULL;
+   size_t i;
    if (!name || width > 4096 || height > 4096 || ((width == 0) != (height == 0)))
       return false;
    if (!strncmp(name, "@shape/", 7))
       name += 7;
    if (!input_overlay_v2_style_parse(name, &style))
       return false;
-   {
-      size_t i;
-      for (i = 0; i < sizeof(controls) / sizeof(controls[0]); i++)
-         if (!strcmp(controls[i].name, style.kind))
-            return overlay_art_contours(image, &controls[i], &style,
-                  width ? width : controls[i].width, height ? height : controls[i].height);
-   }
-   flat = !strcmp(style.kind, "square") ? 240
-      : (!strcmp(style.kind, "rounded-rect") ? 175 : 0);
-   inner = 240 - (int)((style.width * 512 + 50) / 100);
+   for (i = 0; i < sizeof(controls) / sizeof(controls[0]); i++)
+      if (!strcmp(controls[i].name, style.kind))
+      {
+         art = &controls[i];
+         break;
+      }
    if (!width)
-      width = height = 128;
-   image->pixels = (uint32_t*)malloc(width * height * sizeof(*image->pixels));
+   {
+      width  = art ? art->width  : 128;
+      height = art ? art->height : 128;
+   }
+   image->pixels = (uint32_t*)calloc(width * height, sizeof(*image->pixels));
    if (!image->pixels)
       return false;
-   for (y = 0; y < height; y++)
-      for (x = 0; x < width; x++)
-      {
-         unsigned sx, sy, alpha = 0, red = 0, green = 0, blue = 0;
-         for (sy = 0; sy < 2; sy++)
-            for (sx = 0; sx < 2; sx++)
-            {
-               int dx = abs((int)((4 * x + 2 * sx + 1) * 2048 / width) - 4096);
-               int dy = abs((int)((4 * y + 2 * sy + 1) * 2048 / height) - 4096);
-               uint32_t c;
-               unsigned a;
-               if (!overlay_art_inside(dx, dy, 240 * 16, flat * 16))
-                  continue;
-               c = overlay_art_inside(dx, dy, inner * 16, flat * 16)
-                  ? style.fill : style.stroke;
-               a = c & 255;
-               alpha += a;
-               red   += a * (c >> 24);
-               green += a * ((c >> 16) & 255);
-               blue  += a * ((c >> 8) & 255);
-            }
-         image->pixels[y * width + x] = alpha
-            ? ((uint32_t)((alpha + 2) / 4) << 24) | ((red / alpha) << rs)
-               | ((green / alpha) << 8) | ((blue / alpha) << bs) : 0;
-      }
-   image->width  = width;
-   image->height = height;
-   image->pix10  = false;
+   if (art)
+   {
+      const uint16_t *recipe = overlay_art_edges(art->contours,
+            image->pixels, width, height, 0);
+      overlay_art_edges(recipe, image->pixels, width, height, 16);
+   }
+   else
+   {
+      int flat = !strcmp(style.kind, "square") ? 240
+         : (!strcmp(style.kind, "rounded-rect") ? 175 : 0);
+      int inner = 240 - (int)((style.width * 512 + 50) / 100);
+      /* The outer box paints ink. The inner box toggles ink off and
+       * fill on. Transparent primitives have always stored zero RGB. */
+      overlay_art_box(image->pixels, width, height, 240 * 16, flat * 16, 0x10000u);
+      overlay_art_box(image->pixels, width, height, inner * 16, flat * 16, 0x10001u);
+      if (!(style.fill & 255))
+         style.fill = 0;
+      if (!(style.stroke & 255))
+         style.stroke = 0;
+   }
+   overlay_art_resolve(image, &style, width, height);
    return true;
 }
 
