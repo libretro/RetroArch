@@ -13,7 +13,7 @@
 #endif
 S_FLOAT(video_refresh_rate, VIDEO_REFRESH_RATE,
       "video_refresh_rate",
-      DEFAULT_REFRESH_RATE, "%.3f Hz", SD_FLAG_ALLOW_INPUT | SD_FLAG_LAKKA_ADVANCED, SDESC_FLG_HAS_RANGE | SDESC_FLG_ENFORCE_MIN, CMD_EVENT_NONE, 0, 0, 0.001, NULL, NULL,
+      DEFAULT_REFRESH_RATE, SETTING_FMT_HZ, SD_FLAG_ALLOW_INPUT | SD_FLAG_LAKKA_ADVANCED, SDESC_FLG_HAS_RANGE | SDESC_FLG_ENFORCE_MIN, CMD_EVENT_NONE, 0, 0, 0.001, NULL, NULL,
       "Vertical Refresh Rate",
       "Vertical refresh rate of your screen. Used to calculate a suitable audio input rate, and as the display period Threaded Video paces on where the driver cannot report one.")
 /* config key "video_refresh_rate" differs from the label string; the
@@ -21,7 +21,7 @@ S_FLOAT(video_refresh_rate, VIDEO_REFRESH_RATE,
 #ifndef SETTINGS_DEF_CONFIG_PASS
 S_FLOAT_EX_H(video_refresh_rate, VIDEO_REFRESH_RATE_AUTO,
       "video_refresh_rate_auto",
-      DEFAULT_REFRESH_RATE, "%.3f Hz", SD_FLAG_LAKKA_ADVANCED, 0, CMD_EVENT_NONE, 0, 0, 0, setting_action_ok_video_refresh_rate_auto, setting_get_string_representation_st_float_video_refresh_rate_auto, setting_action_start_video_refresh_rate_auto, setting_action_ok_video_refresh_rate_auto, NULL, NULL, 0,
+      DEFAULT_REFRESH_RATE, SETTING_FMT_HZ, SD_FLAG_LAKKA_ADVANCED, 0, CMD_EVENT_NONE, 0, 0, 0, setting_action_ok_video_refresh_rate_auto, setting_get_string_representation_st_float_video_refresh_rate_auto, setting_action_start_video_refresh_rate_auto, setting_action_ok_video_refresh_rate_auto, NULL, NULL, 0,
       "Estimated Screen Refresh Rate",
       "The accurate estimated refresh rate of the screen in Hz.")
 #endif

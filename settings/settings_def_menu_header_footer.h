@@ -25,7 +25,7 @@ S_UINT_EX(menu_screensaver_animation, MENU_SCREENSAVER_ANIMATION,
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU) && (defined(HAVE_MATERIALUI) || defined(HAVE_XMB) || defined(HAVE_OZONE)))
 S_FLOAT_EX(menu_screensaver_animation_speed, MENU_SCREENSAVER_ANIMATION_SPEED,
       "menu_screensaver_animation_speed",
-      DEFAULT_MENU_SCREENSAVER_ANIMATION_SPEED, "%.1fx", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.1, 10.0, 0.1, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_MENU_SCREENSAVER_ANIMATION_SPEED, SETTING_FMT_1X, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.1, 10.0, 0.1, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Menu Screensaver Animation Speed",
       "Adjust speed of menu screensaver animation effect.")
 #endif

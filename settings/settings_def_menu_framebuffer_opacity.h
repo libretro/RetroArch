@@ -9,7 +9,7 @@
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
 S_FLOAT_EX(menu_framebuffer_opacity, MENU_FRAMEBUFFER_OPACITY,
       "menu_framebuffer_opacity",
-      DEFAULT_MENU_FRAMEBUFFER_OPACITY, "%.3f", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 1.0, 0.010, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_MENU_FRAMEBUFFER_OPACITY, SETTING_FMT_3, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 1.0, 0.010, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Opacity",
       "Modify the opacity of the default menu background.")
 #endif

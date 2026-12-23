@@ -11,7 +11,7 @@ S_UINT_EX(video_aspect_ratio_idx, VIDEO_ASPECT_RATIO_INDEX,
       "Set display aspect ratio.")
 S_FLOAT(video_aspect_ratio, VIDEO_ASPECT_RATIO,
       "video_aspect_ratio",
-      DEFAULT_ASPECT_RATIO, "%.2f", SD_FLAG_NONE, SDESC_FLG_HAS_RANGE | SDESC_FLG_ENFORCE_MIN, CMD_EVENT_VIDEO_SET_ASPECT_RATIO, 0.1, 16.0, 0.01, NULL, NULL,
+      DEFAULT_ASPECT_RATIO, SETTING_FMT_2, SD_FLAG_NONE, SDESC_FLG_HAS_RANGE | SDESC_FLG_ENFORCE_MIN, CMD_EVENT_VIDEO_SET_ASPECT_RATIO, 0.1, 16.0, 0.01, NULL, NULL,
       "Config Aspect Ratio",
       "Floating point value for video aspect ratio (width / height).")
 S_INT_AT(offsetof(settings_t, video_vp_custom.pos)

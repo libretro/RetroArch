@@ -235,15 +235,28 @@ struct rarch_setting
    unsigned free_flags             : 7;
 };
 
-/* Index zero represents an unspecified format. */
-extern const char *setting_float_formats[128];
+enum setting_float_format_id
+{
+   SETTING_FMT_NONE,
+   SETTING_FMT_0,
+   SETTING_FMT_1,
+   SETTING_FMT_2,
+   SETTING_FMT_3,
+   SETTING_FMT_1X,
+   SETTING_FMT_2X,
+   SETTING_FMT_HZ,
+   SETTING_FMT_METRES,
+   SETTING_FMT_DEGREES,
+   SETTING_FMT_PERCENT,
+   SETTING_FMT_COUNT
+};
+
+extern const char setting_float_formats[SETTING_FMT_COUNT][9];
 
 static INLINE const char *setting_float_format(const rarch_setting_t *setting)
 {
-   if (setting->type != ST_FLOAT)
-      return NULL;
-   return setting->detail.format == UINT16_MAX
-         ? "%f" : setting_float_formats[setting->detail.format];
+   return setting->type == ST_FLOAT && setting->detail.format
+         ? setting_float_formats[setting->detail.format] : NULL;
 }
 
 /* An ST_UINT or ST_INT row's value. Most rows own the word their

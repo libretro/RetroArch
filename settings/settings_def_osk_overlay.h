@@ -22,7 +22,7 @@ S_BOOL_EX(input_osk_overlay_auto_scale, INPUT_OSK_OVERLAY_AUTO_SCALE,
       "Automatically scale the on-screen keyboard overlay to fit the screen and adjust for aspect ratios.")
 S_FLOAT_EX(input_osk_overlay_opacity, OSK_OVERLAY_OPACITY,
       "input_osk_overlay_opacity",
-      DEFAULT_INPUT_OVERLAY_OPACITY, "%.2f", SD_FLAG_CMD_APPLY_AUTO, SDESC_RANGE_MINMAX, CMD_EVENT_OVERLAY_SET_ALPHA_MOD, 0.0f, 1.0f, 0.01f, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_INPUT_OVERLAY_OPACITY, SETTING_FMT_2, SD_FLAG_CMD_APPLY_AUTO, SDESC_RANGE_MINMAX, CMD_EVENT_OVERLAY_SET_ALPHA_MOD, 0.0f, 1.0f, 0.01f, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "OSK Overlay Opacity",
       "Opacity of the on-screen keyboard overlay.")
 #endif

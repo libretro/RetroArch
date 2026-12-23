@@ -6,12 +6,12 @@
 
 S_FLOAT_EX(input_sensor_accelerometer_sensitivity, INPUT_SENSOR_ACCELEROMETER_SENSITIVITY,
       "input_sensor_accelerometer_sensitivity",
-      DEFAULT_SENSOR_ACCELEROMETER_SENSITIVITY, "%.1f", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, -5.0, 5.0, 0.1, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_SENSOR_ACCELEROMETER_SENSITIVITY, SETTING_FMT_1, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, -5.0, 5.0, 0.1, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Accelerometer Sensitivity",
       "Adjust the sensitivity of the Accelerometer.")
 S_FLOAT_EX(input_sensor_gyroscope_sensitivity, INPUT_SENSOR_GYROSCOPE_SENSITIVITY,
       "input_sensor_gyroscope_sensitivity",
-      DEFAULT_SENSOR_GYROSCOPE_SENSITIVITY, "%.1f", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, -5.0, 5.0, 0.1, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_SENSOR_GYROSCOPE_SENSITIVITY, SETTING_FMT_1, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, -5.0, 5.0, 0.1, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Gyroscope Sensitivity",
       "Adjust the sensitivity of the Gyroscope.")
 S_UINT_EX(input_bind_timeout, INPUT_BIND_TIMEOUT,

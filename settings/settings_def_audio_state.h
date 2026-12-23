@@ -46,7 +46,7 @@ S_BOOL(audio_rewind_mute, AUDIO_REWIND_MUTE,
       "Automatically mute audio when using rewind.")
 S_FLOAT_EX_H(audio_volume, AUDIO_VOLUME,
       "audio_volume",
-      DEFAULT_AUDIO_VOLUME, "%.1f", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, -80, 12, 1.0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_AUDIO_VOLUME, SETTING_FMT_1, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, -80, 12, 1.0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Volume Gain (dB)",
       "Audio volume (in dB). 0 dB is normal volume, and no gain is applied.")
 /* Descriptor and configuration rows are #ifdef HAVE_AUDIOMIXER; the string
@@ -57,7 +57,7 @@ S_FLOAT_EX_H(audio_volume, AUDIO_VOLUME,
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_AUDIOMIXER))
 S_FLOAT_EX(audio_mixer_volume, AUDIO_MIXER_VOLUME,
       "audio_mixer_volume",
-      DEFAULT_AUDIO_MIXER_VOLUME, "%.1f", SD_FLAG_LAKKA_ADVANCED, SDESC_RANGE_MINMAX, 0, -80, 12, 1.0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_AUDIO_MIXER_VOLUME, SETTING_FMT_1, SD_FLAG_LAKKA_ADVANCED, SDESC_RANGE_MINMAX, 0, -80, 12, 1.0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Mixer Volume Gain (dB)",
       "Global audio mixer volume (in dB). 0 dB is normal volume, and no gain is applied.")
 #endif

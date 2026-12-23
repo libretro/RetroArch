@@ -443,7 +443,7 @@ unsigned menu_displaylist_build_list(menu_rows_t *list, settings_t *settings,
 }
 /* As in the menu's table: Watch is a value, the Save Game override an
  * action setting */
-const char *setting_float_formats[128] = {NULL, "%.2f"};
+const char setting_float_formats[SETTING_FMT_COUNT][9] = {"", "%.0f", "%.1f", "%.2f"};
 static rarch_setting_t stub_watch_setting;
 /* The shader settings of the Shader Options window, in its order:
  * enable, save reference, watch, remember folder, simulated input
@@ -510,7 +510,7 @@ static rarch_setting_t *stub_controls_setting(enum msg_hash_enums enum_idx)
    stub_deadzone_setting.aux.range.min = 0.0f;
    stub_deadzone_setting.aux.range.max = 1.0f;
    stub_deadzone_setting.data.number.step = 0.01f;
-   stub_deadzone_setting.detail.format = 1;
+   stub_deadzone_setting.detail.format = SETTING_FMT_2;
    stub_deadzone_setting.value.target.fraction = &stub_deadzone;
    switch (enum_idx)
    {

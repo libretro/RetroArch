@@ -97,7 +97,7 @@ S_BOOL_EX(desktop_menu_toggle_cycle, DESKTOP_MENU_TOGGLE_CYCLE,
 #if (defined(HAVE_QT) || defined(HAVE_COCOA) || (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__))) || defined(SETTINGS_DEF_STRINGS_PASS)
 S_FLOAT_EX(desktop_menu_quick_menu_opacity, DESKTOP_MENU_QUICK_MENU_OPACITY,
       "desktop_menu_quick_menu_opacity",
-      DEFAULT_DESKTOP_MENU_QUICK_MENU_OPACITY, "%.2f", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.2, 1.0, 0.01,
+      DEFAULT_DESKTOP_MENU_QUICK_MENU_OPACITY, SETTING_FMT_2, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.2, 1.0, 0.01,
       setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Desktop Menu: Quick Menu Windows Opacity",
       "Opacity of the Core Options, Controls and Shaders windows, from 0.20 (most see-through) to 1.00 (opaque).")

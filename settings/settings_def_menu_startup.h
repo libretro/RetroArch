@@ -18,7 +18,7 @@ S_UINT_EX(menu_ticker_type, MENU_TICKER_TYPE,
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
 S_FLOAT_EX(menu_ticker_speed, MENU_TICKER_SPEED,
       "menu_ticker_speed",
-      DEFAULT_MENU_TICKER_SPEED, "%.1fx", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.1, 10.0, 0.1, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_MENU_TICKER_SPEED, SETTING_FMT_1X, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.1, 10.0, 0.1, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Ticker Text Speed",
       "The animation speed when scrolling long menu text.")
 #endif

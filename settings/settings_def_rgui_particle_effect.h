@@ -9,7 +9,7 @@
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
 S_FLOAT_EX(menu_scale_factor, MENU_SCALE_FACTOR,
       "menu_scale_factor",
-      DEFAULT_MENU_SCALE_FACTOR, "%.2fx", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.2, 5.0, 0.01, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_MENU_SCALE_FACTOR, SETTING_FMT_2X, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.2, 5.0, 0.01, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Scale Factor",
       "Scale the size of user interface elements in the menu.")
 #endif

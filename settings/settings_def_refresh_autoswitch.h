@@ -11,6 +11,6 @@ S_UINT_EX(video_autoswitch_refresh_rate, VIDEO_AUTOSWITCH_REFRESH_RATE,
       "Switch screen refresh rate automatically based on current content.")
 S_FLOAT(video_autoswitch_pal_threshold, VIDEO_AUTOSWITCH_PAL_THRESHOLD,
       "video_autoswitch_pal_threshold",
-      DEFAULT_AUTOSWITCH_PAL_THRESHOLD, "%.3f Hz", SD_FLAG_ALLOW_INPUT, SDESC_RANGE_MINMAX, CMD_EVENT_NONE, 50, 56, 0.1, NULL, NULL,
+      DEFAULT_AUTOSWITCH_PAL_THRESHOLD, SETTING_FMT_HZ, SD_FLAG_ALLOW_INPUT, SDESC_RANGE_MINMAX, CMD_EVENT_NONE, 50, 56, 0.1, NULL, NULL,
       "Automatic Refresh Rate PAL Threshold",
       "Maximum refresh rate to be considered PAL.")

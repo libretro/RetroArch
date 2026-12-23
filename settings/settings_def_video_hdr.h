@@ -6,17 +6,17 @@
 
 S_FLOAT_EX(video_hdr_menu_nits, MENU_HDR_BRIGHTNESS_NITS,
       "video_hdr_menu_nits",
-      DEFAULT_MENU_HDR_BRIGHTNESS_NITS, "%.0f", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 40.0, 1000.0, 10.0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_MENU_HDR_BRIGHTNESS_NITS, SETTING_FMT_0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 40.0, 1000.0, 10.0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Brightness",
       "Brightness of the menu in cd/m2 (nits) when using an HDR display. Only visible when HDR is enabled in Settings > Video > HDR.")
 S_FLOAT_EX(video_hdr_paper_white_nits, VIDEO_HDR_PAPER_WHITE_NITS,
       "video_hdr_paper_white_nits",
-      DEFAULT_VIDEO_HDR_PAPER_WHITE_NITS, "%.0f", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 10000.0, 10.0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_VIDEO_HDR_PAPER_WHITE_NITS, SETTING_FMT_0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 10000.0, 10.0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Brightness",
       "Sets the HDR brightness level in nits. Use in combination with your display's physical brightness settings. For a starting point, set this to 80 and your display's brightness to full. Alternatively, set this to the max nits of your display and turn your display's brightness down until it looks right.")
 S_FLOAT_EX(video_hdr_max_nits, VIDEO_HDR_MAX_NITS,
       "video_hdr_max_nits",
-      DEFAULT_VIDEO_HDR_MAX_NITS, "%.0f", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 100.0, 10000.0, 50.0, setting_action_ok_uint, setting_get_string_representation_video_hdr_max_nits, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_VIDEO_HDR_MAX_NITS, SETTING_FMT_0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 100.0, 10000.0, 50.0, setting_action_ok_uint, setting_get_string_representation_video_hdr_max_nits, NULL, NULL, NULL, NULL, 0,
       "Peak Brightness",
       "The brightest your display can go, in nits. Sets how much room there is above Brightness for highlights, so cores that render HDR themselves know how far they can push before rolling off. Check your display's specification; if in doubt, leave it at 1000. Setting this higher than the display can actually reach makes bright detail clip instead of rolling off.")
 S_BOOL(video_hdr_use_display_peak, VIDEO_HDR_USE_DISPLAY_PEAK,

@@ -25,7 +25,7 @@ S_UINT_EX(menu_ozone_font_scale, OZONE_FONT_SCALE,
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
 S_FLOAT_EX(ozone_font_scale_factor_global, OZONE_FONT_SCALE_FACTOR_GLOBAL,
       "ozone_font_scale_factor_global",
-      DEFAULT_OZONE_FONT_SCALE_FACTOR_GLOBAL, "%.2fx", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 3.0, 0.05, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_OZONE_FONT_SCALE_FACTOR_GLOBAL, SETTING_FMT_2X, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 3.0, 0.05, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Font Scale Factor",
       "Scale the font size linearly across the menu.")
 #endif
@@ -38,7 +38,7 @@ S_FLOAT_EX(ozone_font_scale_factor_global, OZONE_FONT_SCALE_FACTOR_GLOBAL,
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
 S_FLOAT_EX(ozone_font_scale_factor_title, OZONE_FONT_SCALE_FACTOR_TITLE,
       "ozone_font_scale_factor_title",
-      DEFAULT_OZONE_FONT_SCALE_FACTOR_TITLE, "%.2fx", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 3.0, 0.05, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_OZONE_FONT_SCALE_FACTOR_TITLE, SETTING_FMT_2X, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 3.0, 0.05, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Title Font Scale Factor",
       "Scale the font size for the title text in the menu header.")
 #endif
@@ -51,7 +51,7 @@ S_FLOAT_EX(ozone_font_scale_factor_title, OZONE_FONT_SCALE_FACTOR_TITLE,
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
 S_FLOAT_EX(ozone_font_scale_factor_sidebar, OZONE_FONT_SCALE_FACTOR_SIDEBAR,
       "ozone_font_scale_factor_sidebar",
-      DEFAULT_OZONE_FONT_SCALE_FACTOR_SIDEBAR, "%.2fx", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 3.0, 0.05, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_OZONE_FONT_SCALE_FACTOR_SIDEBAR, SETTING_FMT_2X, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 3.0, 0.05, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Left Sidebar Font Scale Factor",
       "Scale the font size for the text in the left sidebar.")
 #endif
@@ -64,7 +64,7 @@ S_FLOAT_EX(ozone_font_scale_factor_sidebar, OZONE_FONT_SCALE_FACTOR_SIDEBAR,
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
 S_FLOAT_EX(ozone_font_scale_factor_label, OZONE_FONT_SCALE_FACTOR_LABEL,
       "ozone_font_scale_factor_label",
-      DEFAULT_OZONE_FONT_SCALE_FACTOR_LABEL, "%.2fx", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 3.0, 0.05, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_OZONE_FONT_SCALE_FACTOR_LABEL, SETTING_FMT_2X, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 3.0, 0.05, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Labels Font Scale Factor",
       "Scale the font size for the labels of menu options and playlist entries. Also affects text size in the help boxes.")
 #endif
@@ -77,7 +77,7 @@ S_FLOAT_EX(ozone_font_scale_factor_label, OZONE_FONT_SCALE_FACTOR_LABEL,
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
 S_FLOAT_EX(ozone_font_scale_factor_sublabel, OZONE_FONT_SCALE_FACTOR_SUBLABEL,
       "ozone_font_scale_factor_sublabel",
-      DEFAULT_OZONE_FONT_SCALE_FACTOR_SUBLABEL, "%.2fx", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 3.0, 0.05, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_OZONE_FONT_SCALE_FACTOR_SUBLABEL, SETTING_FMT_2X, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 3.0, 0.05, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Sublabels Font Scale Factor",
       "Scale the font size for the sublabels of menu options and playlist entries.")
 #endif
@@ -90,7 +90,7 @@ S_FLOAT_EX(ozone_font_scale_factor_sublabel, OZONE_FONT_SCALE_FACTOR_SUBLABEL,
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
 S_FLOAT_EX(ozone_font_scale_factor_time, OZONE_FONT_SCALE_FACTOR_TIME,
       "ozone_font_scale_factor_time",
-      DEFAULT_OZONE_FONT_SCALE_FACTOR_TIME, "%.2fx", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 3.0, 0.05, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_OZONE_FONT_SCALE_FACTOR_TIME, SETTING_FMT_2X, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 3.0, 0.05, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Timedate Font Scale Factor",
       "Scale the font size of the time and date indicator in the top-right corner of the menu.")
 #endif
@@ -103,7 +103,7 @@ S_FLOAT_EX(ozone_font_scale_factor_time, OZONE_FONT_SCALE_FACTOR_TIME,
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
 S_FLOAT_EX(ozone_font_scale_factor_footer, OZONE_FONT_SCALE_FACTOR_FOOTER,
       "ozone_font_scale_factor_footer",
-      DEFAULT_OZONE_FONT_SCALE_FACTOR_FOOTER, "%.2fx", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 3.0, 0.05, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_OZONE_FONT_SCALE_FACTOR_FOOTER, SETTING_FMT_2X, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 3.0, 0.05, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Footer Font Scale Factor",
       "Scale the font size of the text in the menu footer. Also affects text size in the right thumbnail sidebar.")
 #endif
@@ -129,7 +129,7 @@ S_BOOL(ozone_scroll_content_metadata, OZONE_SCROLL_CONTENT_METADATA,
 #ifndef SETTINGS_DEF_CONFIG_PASS
 S_FLOAT_EX(ozone_thumbnail_scale_factor, OZONE_THUMBNAIL_SCALE_FACTOR,
       "ozone_menu_thumbnail_scale_factor",
-      DEFAULT_OZONE_THUMBNAIL_SCALE_FACTOR, "%.2fx", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 1.0, 2.0, 0.05, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_OZONE_THUMBNAIL_SCALE_FACTOR, SETTING_FMT_2X, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 1.0, 2.0, 0.05, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Thumbnail Scale Factor",
       "Scale the size of the thumbnail bar.")
 #endif
@@ -142,7 +142,7 @@ S_FLOAT_EX(ozone_thumbnail_scale_factor, OZONE_THUMBNAIL_SCALE_FACTOR,
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
 S_FLOAT_EX(ozone_padding_factor, OZONE_PADDING_FACTOR,
       "ozone_padding_factor",
-      DEFAULT_OZONE_PADDING_FACTOR, "%.2fx", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 2.0, 0.01, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_OZONE_PADDING_FACTOR, SETTING_FMT_2X, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 2.0, 0.01, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Padding Factor",
       "Scale the horizontal padding size.")
 #endif

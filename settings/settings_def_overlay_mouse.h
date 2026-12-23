@@ -9,7 +9,7 @@
 #if defined(HAVE_OVERLAY) || defined(SETTINGS_DEF_STRINGS_PASS)
 S_FLOAT_EX(input_overlay_mouse_speed, INPUT_OVERLAY_MOUSE_SPEED,
       "input_overlay_mouse_speed",
-      DEFAULT_INPUT_OVERLAY_MOUSE_SPEED, "%.1fx", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.1, 5.0, 0.1, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_INPUT_OVERLAY_MOUSE_SPEED, SETTING_FMT_1X, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.1, 5.0, 0.1, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Mouse Speed",
       "Adjust cursor movement speed.")
 #endif
@@ -54,7 +54,7 @@ S_UINT_EX(input_overlay_mouse_dtap_msec, INPUT_OVERLAY_MOUSE_DTAP_MSEC,
 #if defined(HAVE_OVERLAY) || defined(SETTINGS_DEF_STRINGS_PASS)
 S_FLOAT_EX(input_overlay_mouse_swipe_threshold, INPUT_OVERLAY_MOUSE_SWIPE_THRESHOLD,
       "input_overlay_mouse_swipe_threshold",
-      DEFAULT_INPUT_OVERLAY_MOUSE_SWIPE_THRESHOLD, "%.1f%%", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 10.0, 0.1, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_INPUT_OVERLAY_MOUSE_SWIPE_THRESHOLD, SETTING_FMT_PERCENT, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 10.0, 0.1, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Swipe Threshold",
       "Adjust the allowable drift range when detecting a long press or tap. Expressed as a percentage of the smaller screen dimension.")
 #endif

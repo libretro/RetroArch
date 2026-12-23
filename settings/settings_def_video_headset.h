@@ -20,12 +20,12 @@ S_UINT_EX(video_openxr_refresh_rate, VIDEO_OPENXR_REFRESH_RATE,
       "The refresh rate to ask the headset for. Auto picks the one that fits the content best; Headset's Choice never asks. The content runs in step with the headset whenever its rate fits.")
 S_FLOAT(video_openxr_distance, VIDEO_OPENXR_DISTANCE,
       "video_openxr_distance",
-      1.8f, "%.1f m", SD_FLAG_ALLOW_INPUT, SDESC_RANGE_MINMAX, CMD_EVENT_NONE, 0.5, 10.0, 0.1, NULL, NULL,
+      1.8f, SETTING_FMT_METRES, SD_FLAG_ALLOW_INPUT, SDESC_RANGE_MINMAX, CMD_EVENT_NONE, 0.5, 10.0, 0.1, NULL, NULL,
       "Screen Distance",
       "How far in front of you the headset shows the screens.")
 S_FLOAT(video_openxr_width, VIDEO_OPENXR_WIDTH,
       "video_openxr_width",
-      1.6f, "%.1f m", SD_FLAG_ALLOW_INPUT, SDESC_RANGE_MINMAX, CMD_EVENT_NONE, 0.3, 10.0, 0.1, NULL, NULL,
+      1.6f, SETTING_FMT_METRES, SD_FLAG_ALLOW_INPUT, SDESC_RANGE_MINMAX, CMD_EVENT_NONE, 0.3, 10.0, 0.1, NULL, NULL,
       "Screen Width",
       "The width of the main screen in the headset. Other screens are sized to match it.")
 S_UINT_EX(video_openxr_placement, VIDEO_OPENXR_PLACEMENT,

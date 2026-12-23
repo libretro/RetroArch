@@ -27,7 +27,7 @@ S_UINT_EX(menu_rgui_particle_effect, MENU_RGUI_PARTICLE_EFFECT,
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU) && defined(HAVE_RGUI))
 S_FLOAT_EX(menu_rgui_particle_effect_speed, MENU_RGUI_PARTICLE_EFFECT_SPEED,
       "rgui_particle_effect_speed",
-      DEFAULT_RGUI_PARTICLE_EFFECT_SPEED, "%.1fx", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.1, 10.0, 0.1, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_RGUI_PARTICLE_EFFECT_SPEED, SETTING_FMT_1X, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.1, 10.0, 0.1, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Background Animation Speed",
       "Adjust speed of background particle animation effects.")
 #endif

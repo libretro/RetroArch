@@ -2348,34 +2348,16 @@ static VIDEO_NOINLINE const setting_actions_t *setting_default_actions(
    return settings_actions_intern(&actions);
 }
 
-/* Float descriptors and runtime rows supply static format literals.
- * Share them across lists and rebuilds, even without literal merging. */
-const char *setting_float_formats[128];
-
-static uint16_t setting_float_format_id(const char *format)
-{
-   unsigned i;
-   if (!format)
-      return 0;
-   for (i = 1; i < ARRAY_SIZE(setting_float_formats); i++)
-   {
-      const char *known = setting_float_formats[i];
-      if (!known)
-      {
-         setting_float_formats[i] = format;
-         return (uint16_t)i;
-      }
-      if (known == format || string_is_equal(known, format))
-         return (uint16_t)i;
-   }
-   /* Keep a valid printf format even if future descriptors exhaust
-    * the table. Current builds use fewer than a dozen formats. */
-   return UINT16_MAX;
-}
+/* Keep in setting_float_format_id order. Fixed-width literals need
+ * no pointer relocations or registration when a list opens. */
+const char setting_float_formats[SETTING_FMT_COUNT][9] = {
+   "", "%.0f", "%.1f", "%.2f", "%.3f", "%.1fx", "%.2fx",
+   "%.3f Hz", "%.1f m", "%.0f deg", "%.1f%%"
+};
 
 static void setting_init_float(rarch_setting_t *row, const char *name,
       const char *short_description, float *target, float default_value,
-      const char *rounding,
+      uint16_t format,
       change_handler_t change_handler, change_handler_t read_handler,
       bool dont_use_enum_idx)
 {
@@ -2397,7 +2379,7 @@ static void setting_init_float(rarch_setting_t *row, const char *name,
    row->name                            = name;
    row->short_description               = short_description;
 
-   row->detail.format                   = setting_float_format_id(rounding);
+   row->detail.format                   = format;
 
    row->value.target.fraction           = target;
    row->data.number.initial.fraction          = default_value;
@@ -2997,7 +2979,7 @@ static VIDEO_NOINLINE void config_float(
       float *target,
       enum msg_hash_enums name_enum_idx,
       enum msg_hash_enums SHORT_enum_idx,
-      float default_value, const char *rounding,
+      float default_value, uint16_t format,
       rarch_setting_group_info_t *group_info,
       rarch_setting_group_info_t *subgroup_info,
       const char *parent_group,
@@ -3011,7 +2993,7 @@ static VIDEO_NOINLINE void config_float(
    setting_init_float(&(*list)[list_info->index++],
          msg_hash_to_str(name_enum_idx),
          msg_hash_to_str(SHORT_enum_idx),
-         target, default_value, list_info->indexing ? NULL : rounding,
+         target, default_value, format,
          change_handler, read_handler, false);
    (*list)[list_info->index - 1].ui_type   = ST_UI_TYPE_FLOAT_SPINBOX;
 
@@ -14616,11 +14598,11 @@ typedef struct setting_desc
    float                       min;
    float                       max;
    float                       step;
-   /* Integer default, resolver index, string/directory capacity or path
+   /* Integer default, float format ID, resolver index, string/directory capacity or path
     * offset (into settings_t or the default/filter string pair). */
    int32_t                     def_i;
    float                       def_f;
-   const char                 *text;          /* float format, string/dir default,
+   const char                 *text;          /* string/dir default,
                                                  or path strings (see below) */
    get_string_representation_t repr;           /* NULL = class default    */
    msg_hash_id_t               name_enum;
@@ -14694,8 +14676,8 @@ typedef char setting_desc_class_fits[(SDESC_ACTION < 8) ? 1 : -1];
      (uint16_t)(cmd), (dflags), 0 }
 #define SDESC_FLOAT_ROW_LV(field, label, value, def, _rounding, sd_flags, dflags, cmd) \
    { (uint32_t)offsetof(settings_t, floats.field), SDESC_FLOAT, 0, \
-     0.0f, 0.0f, 0.0f, 0, (float)(def), \
-     (_rounding), NULL, \
+     0.0f, 0.0f, 0.0f, (_rounding), (float)(def), \
+     NULL, NULL, \
      (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##value, (uint16_t)(sd_flags), \
      0, 0, 0, 0, 0, 0, \
      (uint16_t)(cmd), (dflags), 0 }
@@ -14742,8 +14724,8 @@ typedef char setting_desc_class_fits[(SDESC_ACTION < 8) ? 1 : -1];
 
 #define SDESC_FLOAT_ROW(field, label, def, _rounding, sd_flags, dflags, cmd, _min, _max, _step, ok, _repr) \
    { (uint32_t)offsetof(settings_t, floats.field), SDESC_FLOAT, 0, \
-     (float)(_min), (float)(_max), (float)(_step), 0, (float)(def), \
-     (_rounding), (_repr), \
+     (float)(_min), (float)(_max), (float)(_step), (_rounding), (float)(def), \
+     NULL, (_repr), \
      (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
      (ok), 0, 0, 0, 0, 0, \
      (uint16_t)(cmd), (dflags), 0 }
@@ -14816,8 +14798,8 @@ typedef char setting_desc_class_fits[(SDESC_ACTION < 8) ? 1 : -1];
 
 #define SDESC_FLOAT_ROW_EX(field, label, def, _rounding, sd_flags, dflags, cmd, _min, _max, _step, ok, _repr, _start, _select, _left, _right, _uitype) \
    { (uint32_t)offsetof(settings_t, floats.field), SDESC_FLOAT, (uint8_t)(_uitype), \
-     (float)(_min), (float)(_max), (float)(_step), 0, (float)(def), \
-     (_rounding), (_repr), \
+     (float)(_min), (float)(_max), (float)(_step), (_rounding), (float)(def), \
+     NULL, (_repr), \
      (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
      (ok), (_start), (_select), (_left), (_right), 0, \
      (uint16_t)(cmd), (dflags), 0 }
@@ -15109,7 +15091,7 @@ static void settings_list_add_desc(
                   d->name_enum,
                   d->short_enum,
                   d->def_f,
-                  d->text,
+                  (uint16_t)d->def_i,
                   group_info,
                   subgroup_info,
                   parent_group,
@@ -19212,7 +19194,7 @@ static void settings_build_video(
                   MENU_ENUM_LABEL_VIDEO_REFRESH_RATE_POLLED,
                   MENU_ENUM_LABEL_VALUE_VIDEO_REFRESH_RATE_POLLED,
                   actual_refresh_rate,
-                  "%.3f Hz",
+                  SETTING_FMT_HZ,
                   &group_info,
                   &subgroup_info,
                   parent_group,
@@ -21238,7 +21220,7 @@ static void settings_build_cheevos_appearance(
          MENU_ENUM_LABEL_CHEEVOS_APPEARANCE_PADDING_H,
          MENU_ENUM_LABEL_VALUE_CHEEVOS_APPEARANCE_PADDING_H,
          DEFAULT_CHEEVOS_APPEARANCE_PADDING_H,
-         "%.2f",
+         SETTING_FMT_2,
          &group_info,
          &subgroup_info,
          parent_group,
@@ -21253,7 +21235,7 @@ static void settings_build_cheevos_appearance(
          MENU_ENUM_LABEL_CHEEVOS_APPEARANCE_PADDING_V,
          MENU_ENUM_LABEL_VALUE_CHEEVOS_APPEARANCE_PADDING_V,
          DEFAULT_CHEEVOS_APPEARANCE_PADDING_V,
-         "%.2f",
+         SETTING_FMT_2,
          &group_info,
          &subgroup_info,
          parent_group,

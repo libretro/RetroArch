@@ -8,6 +8,6 @@
 #if !defined(SETTINGS_DEF_STRINGS_PASS) && !defined(SETTINGS_DEF_CONFIG_PASS) && !defined(SETTINGS_DEF_ENUM_PASS)
 SDESC_FLOAT_ROW_LV(menu_widget_scale_factor, MENU_WIDGET_SCALE_FACTOR,
                      MENU_WIDGET_SCALE_FACTOR_FULLSCREEN,
-                     DEFAULT_MENU_WIDGET_SCALE_FACTOR, "%.2fx",
+                     DEFAULT_MENU_WIDGET_SCALE_FACTOR, SETTING_FMT_2X,
                      SD_FLAG_NONE, 0, 0)
 #endif

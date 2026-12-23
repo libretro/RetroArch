@@ -42,7 +42,7 @@ S_INT_EX(bottom_font_color_opacity, BOTTOM_FONT_COLOR_OPACITY,
 #ifdef _3DS
 S_FLOAT_EX(bottom_font_scale, BOTTOM_FONT_SCALE,
       "bottom_font_scale",
-      DEFAULT_BOTTOM_FONT_SCALE, "%.2f", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 1, 2, 0.01, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_BOTTOM_FONT_SCALE, SETTING_FMT_2, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 1, 2, 0.01, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Font Scale",
       "Adjust bottom screen font scale.")
 #endif
