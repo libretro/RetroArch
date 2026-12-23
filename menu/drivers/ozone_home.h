@@ -22,7 +22,8 @@ static const struct
    { OZONE_TAB_TEXTURE_SETTINGS, MENU_ENUM_LABEL_VALUE_SETTINGS_TAB, 0x8693A6 },
    { OZONE_SHAPE_SHUTDOWN, MENU_ENUM_LABEL_VALUE_QUIT_RETROARCH, 0xED5860 },
    { OZONE_TAB_TEXTURE_MAIN_MENU, MENU_ENUM_LABEL_VALUE_MAIN_MENU, 0x5395BA },
-   { OZONE_SHAPE_HOME_CIRCLE, MSG_UNKNOWN, 0 }
+   { OZONE_SHAPE_HOME_CIRCLE, MSG_UNKNOWN, 0 },
+   { OZONE_SHAPE_HOUSE, MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_HOME, 0 }
 };
 
 /* Small, reusable pixel landscapes for titles with no local art.
@@ -132,6 +133,17 @@ static bool ozone_home_root(const ozone_handle_t *ozone)
 {
    return ozone->depth == 1 && !ozone->categories_selection_ptr
          && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+         && !menu_entries_search_get_terms() && !menu_settings_search_active();
+}
+
+/* Use one destination for controller cancel, header taps and the footer. */
+static bool ozone_back_to_home(const ozone_handle_t *ozone)
+{
+   return !config_get_ptr()->uints.menu_ozone_main_menu_layout
+         && ozone->depth == 1 && !ozone->more_open
+         && (ozone->home.classic || ozone->categories_selection_ptr
+            || (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
+         && !(ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
          && !menu_entries_search_get_terms() && !menu_settings_search_active();
 }
 
@@ -286,8 +298,6 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
    bool initial = !h->active;
    if (settings->uints.menu_ozone_main_menu_layout || ozone->categories_selection_ptr)
       h->classic = false;
-   if (settings->uints.menu_ozone_main_menu_layout || !ozone->categories_selection_ptr)
-      h->return_home = false;
    if (settings->uints.menu_ozone_main_menu_layout || !ozone_home_root(ozone)
          || h->classic || !rows || !rows->size)
    {
@@ -407,7 +417,6 @@ static int ozone_home_activate(ozone_handle_t *ozone, bool options)
       case OZ_HOME_IMPORT:
          if (row <= ozone->system_tab_end)
          {
-            h->return_home = true;
             ozone_sidebar_goto(ozone, row);
             ozone->categories_active_idx_old = ozone->categories_selection_ptr;
          }
@@ -416,7 +425,6 @@ static int ozone_home_activate(ozone_handle_t *ozone, bool options)
          tab = ozone_home_tab(ozone, OZONE_SYSTEM_TAB_HISTORY);
          if (tab < 0)
             return 0;
-         h->return_home = true;
          ozone_sidebar_goto(ozone, (unsigned)tab);
          ozone->categories_active_idx_old = ozone->categories_selection_ptr;
          rows = MENU_LIST_GET_SELECTION(menu->entries.list, 0);

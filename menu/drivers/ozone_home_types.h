@@ -7,7 +7,7 @@ enum ozone_home_id
    OZ_HOME_RECENT, OZ_HOME_RESUME, OZ_HOME_LOAD, OZ_HOME_CORE,
    OZ_HOME_IMPORT, OZ_HOME_LIBRARY, OZ_HOME_FAVORITES, OZ_HOME_HISTORY,
    OZ_HOME_NETPLAY, OZ_HOME_UPDATE, OZ_HOME_SETTINGS, OZ_HOME_QUIT,
-   OZ_HOME_MENU, OZ_HOME_CIRCLE, OZ_HOME_COUNT
+   OZ_HOME_MENU, OZ_HOME_CIRCLE, OZ_HOME_BACK, OZ_HOME_COUNT
 };
 
 typedef struct ozone_home_item
@@ -28,7 +28,7 @@ typedef struct ozone_home
    unsigned count, shortcuts, tile, button, first, columns, dock_columns;
    unsigned pointer_pos, press_pos;
    int press, pitch, size, top, left, step, row_step, diameter, dock_y, dock_x;
-   bool active, lower, classic, return_home, dragged;
+   bool active, lower, classic, dragged;
    float scroll;
    retro_time_t last_time;
    char subtitle[NAME_MAX_LENGTH];

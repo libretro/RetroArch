@@ -124,6 +124,7 @@ enum ozone_entry_shape
    OZONE_SHAPE_UI,
    OZONE_SHAPE_MENU_APPLY_TOGGLE,
    OZONE_SHAPE_MENU_APPLY_COG,
+   OZONE_SHAPE_HOUSE,
    OZONE_SHAPE_HOME_CIRCLE,
    OZONE_SHAPE_DIALOG,
    OZONE_SHAPE_SETTINGS_FIRST,
@@ -938,6 +939,17 @@ static MENU_ICON_GCC_SIZE void ozone_sidebar_mask(uint32_t *p, unsigned icon)
          OZ_BOX(32,32,25.6,25.6,3.2,false);
          OZ_BOX(32,32,23.2,23.2,.8,true);
          break;
+      case OZONE_SHAPE_HOUSE:
+      {
+         static const ozone_point_t roof[] = {
+            {5,30}, {32,7}, {59,30}, {55,35}, {32,15}, {9,35}
+         };
+         OZ_POLY(roof,false);
+         OZ_BOX(32,42,18,13,3,false);
+         OZ_BOX(32,37,12,12,1,true);
+         OZ_BOX(32,49,5,8,1,true);
+         break;
+      }
       case OZONE_SHAPE_HOME_CIRCLE:
          OZ_BOX(32,32,31,31,31,false);
          break;
