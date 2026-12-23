@@ -716,6 +716,7 @@ struct ozone_handle
    } thumbnails;
    gfx_surface_t *textures[OZONE_THEME_TEXTURE_LAST];
    gfx_surface_t *icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_LAST];
+   bool borrowed_icon[OZONE_ENTRIES_ICONS_TEXTURE_LAST];
    gfx_surface_t *tab_textures[OZONE_TAB_TEXTURE_LAST];
    /* Context-owned fallbacks, borrowed by nodes with SHARED attr bits. */
    gfx_surface_t *system_icons[OZONE_SHAPE_LAST - OZ_SYS_CPC];
@@ -3622,9 +3623,23 @@ static void ozone_icons_snapshot(gfx_surface_t *const *slots,
 }
 
 /* The context's own stills, the header's borrowed handle with them */
+/* Only built-in entries borrow surfaces. Detach before a new icon pack
+ * can write through a shared slot, and before releasing the owners. */
+static void ozone_detach_icons(ozone_handle_t *ozone)
+{
+   unsigned i;
+   for (i = 0; i < OZONE_ENTRIES_ICONS_TEXTURE_LAST; i++)
+      if (ozone->borrowed_icon[i])
+      {
+         ozone->icons_textures[i] = NULL;
+         ozone->borrowed_icon[i] = false;
+      }
+}
+
 static void ozone_free_context_textures(ozone_handle_t *ozone)
 {
    unsigned i;
+   ozone_detach_icons(ozone);
    menu_tile_icons_free(&ozone->browser_icons);
    ozone->header_icon = 0;
    for (i = 0; i < ARRAY_SIZE(ozone->system_icons); i++)
@@ -3773,12 +3788,32 @@ static bool ozone_upload_mask(gfx_surface_t **slot, unsigned shape,
 
 /* Synchronous uploads let all shapes borrow one context-reset buffer. */
 static void ozone_generate_icons(gfx_surface_t **slots,
-      unsigned count, bool sidebar, bool supports_rgba, uint32_t **scratch)
+      unsigned count, bool sidebar, bool supports_rgba, uint32_t **scratch,
+      ozone_handle_t *shared)
 {
+   /* One-based entry indices keep the lookup small on 64-bit targets.
+    * Custom packs may assign distinct images to any two slots. */
+   uint16_t owners[OZONE_SHAPE_LAST] = {0};
    unsigned i;
    for (i = 0; i < count; i++)
    {
       unsigned shape = sidebar ? i : ozone_entry_shape(i);
+      if (shared && shape < OZONE_SHAPE_LAST)
+      {
+         gfx_surface_t *owner = NULL;
+         if (shape < OZONE_TAB_TEXTURE_LAST)
+            owner = shared->tab_textures[shape];
+         else if (owners[shape])
+            owner = slots[owners[shape] - 1];
+         else
+            owners[shape] = i + 1;
+         if (!slots[i] && owner && (owner->handle || owner->inflight))
+         {
+            slots[i] = owner;
+            shared->borrowed_icon[i] = true;
+            continue;
+         }
+      }
       if (slots[i] && (slots[i]->handle || slots[i]->inflight))
          continue;
       if (shape != OZONE_SHAPE_LAST || i == OZONE_ENTRIES_ICONS_TEXTURE_POINTER)
@@ -13430,7 +13465,7 @@ static void ozone_reset_layout_and_textures(void *data)
       gfx_surface_submit_named_now(ozone->tab_textures, OZONE_TAB_TEXTURE_LAST,
             gfx_display_texture_filter(), ozone_tab_texture_path, ozone, supports_rgba);
    ozone_generate_icons(ozone->tab_textures, OZONE_TAB_TEXTURE_LAST,
-         true, supports_rgba, &work->scratch);
+         true, supports_rgba, &work->scratch, NULL);
 
    /* Theme textures */
    ozone_unload_theme_textures(ozone);
@@ -13459,7 +13494,7 @@ static void ozone_context_reset(void *data, bool is_threaded)
       if (settings->bools.menu_ignore_missing_assets)
          ozone->flags2 |= OZONE_FLAG2_IGNORE_MISSING_ASSETS;
 
-      /* The default entry set no longer needs a file decode batch. */
+      ozone_detach_icons(ozone);
       if (settings->bools.ozone_custom_icons)
          gfx_surface_submit_named_now_with_work(ozone->icons_textures,
                OZONE_ENTRIES_ICONS_TEXTURE_LAST, gfx_display_texture_filter(),
@@ -13476,7 +13511,8 @@ static void ozone_context_reset(void *data, bool is_threaded)
 #endif
       }
       ozone_generate_icons(ozone->icons_textures,
-            OZONE_ENTRIES_ICONS_TEXTURE_LAST, false, work.supports_rgba, &work.scratch);
+            OZONE_ENTRIES_ICONS_TEXTURE_LAST, false, work.supports_rgba, &work.scratch,
+            settings->bools.ozone_custom_icons ? NULL : ozone);
 
       /* Horizontal list */
       ozone_context_reset_horizontal_list(ozone, &work.scratch);

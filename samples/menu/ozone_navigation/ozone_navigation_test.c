@@ -626,6 +626,39 @@ static void check_core_icons(ozone_handle_t *ozone)
    free(scratch);
 }
 
+static void check_shared_icons(ozone_handle_t *ozone)
+{
+   gfx_surface_t tab = {0}, play = {0}, other = {0};
+   uint32_t *scratch = NULL;
+   unsigned i;
+   memset(ozone, 0, sizeof(*ozone));
+   tab.handle = 1;
+   play.inflight = 1;
+   other.handle = 2;
+   for (i = 0; i < OZONE_ENTRIES_ICONS_TEXTURE_LAST; i++)
+      ozone->icons_textures[i] = &other;
+   ozone->tab_textures[OZONE_TAB_TEXTURE_HISTORY] = &tab;
+   ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_RUN] = &play;
+   for (i = 0; i < 2; i++)
+   {
+      ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_HISTORY] = NULL;
+      ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_RESUME] = NULL;
+      ozone_generate_icons(ozone->icons_textures, OZONE_ENTRIES_ICONS_TEXTURE_LAST,
+            false, false, &scratch, ozone);
+      CHECK(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_HISTORY] == &tab &&
+            ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_RESUME] == &play,
+            "built-in shapes reuse sidebar and pending entry uploads");
+      ozone_detach_icons(ozone);
+      CHECK(!ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_HISTORY] &&
+            !ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_RESUME] &&
+            ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_RUN] == &play &&
+            ozone->tab_textures[OZONE_TAB_TEXTURE_HISTORY] == &tab,
+            "reset detaches only borrowed surfaces");
+   }
+   free(scratch);
+   memset(ozone, 0, sizeof(*ozone));
+}
+
 static void check_playlist_category_icons(ozone_handle_t *ozone)
 {
    uintptr_t icons[OZONE_ENTRIES_ICONS_TEXTURE_LAST];
@@ -3045,6 +3078,7 @@ int main(void)
    check_playlist_header_icon(ozone);
    check_sidebar_name_borrow(ozone);
    check_core_icons(ozone);
+   check_shared_icons(ozone);
    check_playlist_category_icons(ozone);
    check_cover_details(ozone);
    check_cover_footer(ozone);
