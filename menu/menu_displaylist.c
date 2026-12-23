@@ -8148,7 +8148,8 @@ static int menu_displaylist_parse_horizontal_content_actions(
    }
 
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
-   if (entry && !string_is_empty(entry->path))
+   if (settings->bools.quick_menu_show_session_start_with_content
+         && entry && !string_is_empty(entry->path))
       menu_entries_append(list,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_START_WITH_CONTENT),
             MENU_ENUM_LABEL_SESSION_START_WITH_CONTENT_STR,
@@ -17137,6 +17138,9 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_START_STREAMING,        PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_ADD_TO_FAVORITES,       PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_ADD_TO_PLAYLIST,        PARSE_ONLY_BOOL},
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+               {MENU_ENUM_LABEL_QUICK_MENU_SHOW_SESSION_START_WITH_CONTENT, PARSE_ONLY_BOOL},
+#endif
                {MENU_ENUM_LABEL_CONTENT_SHOW_OVERLAYS,                  PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_CONTENT_SHOW_LATENCY,                   PARSE_ONLY_BOOL},
 #ifdef HAVE_REWIND

@@ -4,6 +4,13 @@
  * matches SDESC_<kind>_ROW; row order is menu display order;
  * h2json.py parses these rows for the Crowdin source upload. */
 
+#if (defined(HAVE_RUNAHEAD) && defined(HAVE_DYNAMIC)) || defined(SETTINGS_DEF_STRINGS_PASS)
+S_BOOL(quick_menu_show_session_start_with_content, QUICK_MENU_SHOW_SESSION_START_WITH_CONTENT,
+      "quick_menu_show_session_start_with_content",
+      true, SD_FLAG_NONE, 0, 0,
+      "Show 'Start Session with Content'",
+      "Show 'Start Session with Content' before launching content and in the Quick Menu.")
+#endif
 S_BOOL(quick_menu_show_take_screenshot, QUICK_MENU_SHOW_TAKE_SCREENSHOT,
       "quick_menu_show_take_screenshot",
       DEFAULT_QUICK_MENU_SHOW_TAKE_SCREENSHOT, SD_FLAG_NONE, 0, 0,

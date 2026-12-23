@@ -1099,6 +1099,9 @@ typedef struct settings
       bool quick_menu_show_resume_content;
       bool quick_menu_show_restart_content;
       bool quick_menu_show_close_content;
+#if defined(HAVE_RUNAHEAD) && defined(HAVE_DYNAMIC)
+      bool quick_menu_show_session_start_with_content;
+#endif
       bool quick_menu_show_take_screenshot;
 #ifdef HAVE_PYROWAVE
       bool quick_menu_show_pyrowave_devices;

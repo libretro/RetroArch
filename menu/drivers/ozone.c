@@ -2615,6 +2615,7 @@ static uintptr_t ozone_entries_icon_get_texture(
       case MENU_ENUM_LABEL_START_CORE:
       case MENU_ENUM_LABEL_CHEAT_START_OR_CONT:
       case MENU_ENUM_LABEL_SESSION_START:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SESSION_START_WITH_CONTENT:
       case MENU_ENUM_LABEL_SESSION_START_WITH_CONTENT:
             return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_RUN];
       case MENU_ENUM_LABEL_CORE_ENABLE:
@@ -6682,6 +6683,36 @@ typedef struct ozone_value_labels
    const char *disabled, *off, *enabled, *on, *more;
 } ozone_value_labels_t;
 
+/* Quick Menu links may be appended directly without a settings descriptor. */
+static bool ozone_is_quick_menu_link(enum msg_hash_enums id)
+{
+   switch (id)
+   {
+      case MENU_ENUM_LABEL_SAVESTATE_LIST:
+      case MENU_ENUM_LABEL_CORE_OPTIONS:
+      case MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS:
+      case MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS:
+      case MENU_ENUM_LABEL_DISK_OPTIONS:
+#ifdef HAVE_PYROWAVE
+      case MENU_ENUM_LABEL_PYROWAVE_DEVICES:
+#endif
+      case MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS:
+      case MENU_ENUM_LABEL_LATENCY_SETTINGS:
+#ifdef HAVE_REWIND
+      case MENU_ENUM_LABEL_REWIND_SETTINGS:
+#endif
+      case MENU_ENUM_LABEL_QUICK_MENU_OVERRIDE_OPTIONS:
+      case MENU_ENUM_LABEL_ACHIEVEMENT_LIST:
+      case MENU_ENUM_LABEL_CORE_CHEAT_OPTIONS:
+      case MENU_ENUM_LABEL_SHADER_OPTIONS:
+      case MENU_ENUM_LABEL_INFORMATION:
+      case MENU_ENUM_LABEL_SESSION_START_WITH_CONTENT:
+         return true;
+      default:
+         return false;
+   }
+}
+
 OZONE_NOINLINE static void ozone_draw_entry_value(
       ozone_value_labels_t *labels,
       ozone_handle_t *ozone,
@@ -6716,11 +6747,10 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
             h, COLOR_TEXT_ALPHA(value_color, alpha_uint32));
       x -= MIN(x, w + ozone->dimensions.entry_icon_padding);
    }
-   if (!value || !*value)
+   if ((!value || !*value) && *entry->value)
       return;
 
-   /* Borrow the catalog strings for this draw pass. Lists without text
-    * values never need to resolve them. */
+   /* Borrow the catalog strings for this draw pass. */
    if (!labels->disabled)
    {
       labels->disabled = msg_hash_to_str(MENU_ENUM_LABEL_DISABLED);
@@ -6728,6 +6758,18 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
       labels->enabled = msg_hash_to_str(MENU_ENUM_LABEL_ENABLED);
       labels->on = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ON);
       labels->more = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE);
+   }
+
+   if (!*entry->value || string_is_equal(entry->value, labels->more))
+   {
+      if (ozone_is_quick_menu_link(entry->enum_idx)
+            || (*entry->value && menu_entry_is_settings_link(entry)))
+         gfx_display_draw_text(ozone->fonts.entries_label.font,
+               "\xe2\x80\xba", x,
+               (int)y + ozone->fonts.entries_label.line_centre_offset * 0.6f,
+               video_dims, COLOR_TEXT_ALPHA(value_color, alpha_uint32),
+               TEXT_ALIGN_RIGHT, 1.6f, false, 1.0f, false);
+      return;
    }
 
    /* Text value */
@@ -6740,17 +6782,6 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
    {
       if (*entry->value)
       {
-         if (string_is_equal(entry->value, labels->more))
-         {
-            if (!menu_entry_is_settings_link(entry))
-               return;
-            gfx_display_draw_text(ozone->fonts.entries_label.font,
-                  "\xe2\x80\xba", x,
-                  (int)y + ozone->fonts.entries_label.line_centre_offset * 0.6f,
-                  video_dims, COLOR_TEXT_ALPHA(value_color, alpha_uint32),
-                  TEXT_ALIGN_RIGHT, 1.6f, false, 1.0f, false);
-            return;
-         }
          if (string_starts_with_size(entry->value, "(", STRLEN_CONST("("))
                && string_ends_with  (entry->value, ")"))
          {
@@ -6801,8 +6832,9 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
             x,
             y,
             video_dims,
-            COLOR_TEXT_ALPHA(value_color, switch_is_on ? alpha_uint32
-                  : alpha_uint32 - (alpha_uint32 >> 2)),
+            switch_is_on ? COLOR_TEXT_ALPHA(value_color, alpha_uint32)
+                  : COLOR_TEXT_ALPHA((entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS
+                        ? value_color : ozone->theme->text_rgba), alpha_uint32 * 9 / 16),
             TEXT_ALIGN_RIGHT,
             1.0f,
             false,
@@ -7919,11 +7951,13 @@ border_iterate:
       if (ozone_settings_rail(ozone, selection_buf, first_entry, i, focus,
                scroll_y, video_info_height, &top, &bottom))
       {
-         gfx_display_set_alpha(ozone->theme_dynamic.cursor_border, alpha);
+         float rail[16];
+         memcpy(rail, ozone->theme->header_footer_separator, sizeof(rail));
+         gfx_display_set_alpha(rail, alpha * 0.35f);
          gfx_display_draw_quad(p_disp, userdata, video_dims,
                (int)ozone->dimensions_sidebar_width + x_offset + entry_padding - 2 * gap,
                top, VIDEO_SCALE_PACK(ozone->dimensions.spacer_2px, bottom - top),
-               video_dims, ozone->theme_dynamic.cursor_border, NULL);
+               video_dims, rail, NULL);
       }
    }
 
