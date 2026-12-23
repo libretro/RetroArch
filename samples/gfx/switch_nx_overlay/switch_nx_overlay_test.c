@@ -75,6 +75,8 @@ void video_driver_update_viewport(struct video_viewport *vp,
    (void)vp; (void)force_full; (void)keep_aspect; (void)y_down;
 }
 void video_driver_set_viewport_core(void) { }
+static unsigned menu_dims;
+void video_driver_set_output_dims(unsigned dims) { menu_dims = dims; }
 void input_driver_video_window(enum input_window_kind window,
       void *window_data)
 {
@@ -133,6 +135,8 @@ static switch_video_t *driver_new(unsigned w, unsigned h, bool smooth)
    info.rgb32  = true;
    info.smooth = smooth;
    sw          = (switch_video_t*)video_switch.init(&info);
+   CHECK(menu_dims == VIDEO_SCALE_PACK(1280, 720),
+         "the menu is not given the framebuffer's size");
    video_switch.overlay_interface(sw, &iface);
    return sw;
 }

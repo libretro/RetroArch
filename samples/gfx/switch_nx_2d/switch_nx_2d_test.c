@@ -1529,6 +1529,9 @@ void video_driver_update_viewport(struct video_viewport *vp,
    vp->dims = vp->full_dims;
 }
 void video_driver_set_viewport_core(void) { }
+/* What the menu lays itself out in */
+static unsigned menu_dims;
+void video_driver_set_output_dims(unsigned dims) { menu_dims = dims; }
 void input_driver_video_window(enum input_window_kind window, void *d)
 {
    (void)window; (void)d;
@@ -1667,8 +1670,13 @@ static void frame(switch_video_t *sw, const void *data, unsigned w,
 
 static void lane_window(void)
 {
-   switch_video_t *sw = driver_new(256, 224, true);
+   switch_video_t *sw;
+   menu_dims = 0;
+   sw        = driver_new(256, 224, true);
    CHECK(sw && sw->gpu, "no GPU path");
+   CHECK(menu_dims == VIDEO_SCALE_PACK(PANEL_W, PANEL_H),
+         "the menu is given %ux%u to draw in", VIDEO_SCALE_W(menu_dims),
+         VIDEO_SCALE_H(menu_dims));
    CHECK(ctx_driver && ctx_driver->get_metrics == switch_ctx_get_metrics,
          "the display's metrics are not the platform's");
 #ifdef __SWITCH2__
@@ -2024,6 +2032,9 @@ static void lane_dock_and_fences(void)
    CHECK(queued_fence.fences[0].value == v0 + 2, "fence went %u -> %u",
          v0, queued_fence.fences[0].value);
 #endif
+   CHECK(menu_dims == VIDEO_SCALE_PACK(1920, 1080),
+         "docked, the menu still draws in %ux%u", VIDEO_SCALE_W(menu_dims),
+         VIDEO_SCALE_H(menu_dims));
    /* The blue frame lane_rgui left, centred at 1080p */
    CHECK(at(sw, (1920 - 256) / 2, (1080 - 224) / 2) == 0xff0000
          && at(sw, (1920 - 256) / 2 - 1, (1080 - 224) / 2) == 0

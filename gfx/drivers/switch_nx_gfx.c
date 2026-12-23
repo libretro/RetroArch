@@ -4612,6 +4612,7 @@ static bool nxg_frame(switch_video_t *sw, const void *frame,
             VIDEO_SCALE_H(g->out_dims));
 #endif
       sw->should_resize = true;
+      video_driver_set_output_dims(g->out_dims);
    }
    sw->out_dims = g->out_dims;
    if (!g->swap_interval_set || sw->vsync_changed)
@@ -4778,6 +4779,13 @@ static void *switch_init(const video_info_t *video)
              MIN(VIDEO_SCALE_H(sw->vp.dims), VIDEO_SCALE_H(sw->vp.full_dims)));
        clear_screen(sw);
     }
+
+#ifdef SWITCH_NX_GPU
+    if (sw->gpu)
+       sw->out_dims = ((nxg_t*)sw->gpu)->out_dims;
+#endif
+    /* What the menu and the widgets lay themselves out in */
+    video_driver_set_output_dims(sw->out_dims);
 
     switch_fake_ctx.get_metrics = sw->gpu
        ? switch_ctx_get_metrics : switch_cpu_get_metrics;
