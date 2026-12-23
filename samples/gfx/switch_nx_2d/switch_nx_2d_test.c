@@ -16,7 +16,8 @@
  * deko3d's definitions: its state checked at every draw, the menu
  * shaders' arithmetic run over the strip - turned textures, strips,
  * vertex shading, blending, the scissor, the wait between engines and
- * the frames' descriptor slices - and the macro engine its setup's
+ * the frames' descriptor slices; meshes, and the visualizer's grid with
+ * its spectrum, constants and scratch memory - and the macro engine its setup's
  * firmware register writes run through.
  *
  * Built three times: for the Switch (libnx's channel, nvmap and window
@@ -64,7 +65,7 @@ Result nvInitialize(void) { return 0; }
 void   nvExit(void) { }
 Result nvGpuInit(void) { return 0; }
 void   nvGpuExit(void) { }
-static nvioctl_gpu_characteristics chars = { 0x20000 };
+static nvioctl_gpu_characteristics chars = { 0x20000, 1, 2, 128 };
 const nvioctl_gpu_characteristics *nvGpuGetCharacteristics(void) { return &chars; }
 Result nvFenceInit(void) { return 0; }
 void   nvFenceExit(void) { }
@@ -474,6 +475,10 @@ static void sample3d(double u, double v, double *out)
 }
 
 typedef struct { double x, y, u, v, c[4]; } vtx3d_t;
+/* The draw is a mesh's: its colour by the tint after the matrix */
+static bool mesh3d;
+/* Triangles not run: frames whose pixels no lane reads */
+static bool unshaded3d;
 
 static void vertex3d(unsigned i, vtx3d_t *o)
 {
@@ -485,28 +490,44 @@ static void vertex3d(unsigned i, vtx3d_t *o)
    for (a = 0; a < 3; a++)
    {
       uint32_t s = reg3d[0x458 + a];
-      unsigned n = ((s >> 21) & 63) == 0x04 ? 2 : 4;
+      unsigned size = (s >> 21) & 63;
+      unsigned n    = size == 0x04 || size == 0x0F ? 2 : size == 0x02 ? 3 : 4;
+      unsigned unit = size == 0x0F ? 2 : size == 0x0A ? 1 : 4;
       uint64_t at = base + (uint64_t)i * (reg3d[0x700] & 0xFFF)
                   + ((s >> 7) & 0x3FFF);
-      const float *f = (const float*)xlat(at);
+      const uint8_t *f = xlat(at);
 #ifdef __SWITCH2__
-      if (at + n * 4 > base + raddr(0x180))
+      if (at + n * unit > base + raddr(0x180))
 #else
-      if (at + n * 4 - 1 > raddr(0x7C0))
+      if (at + n * unit - 1 > raddr(0x7C0))
 #endif
          bad_state("vertex beyond its limit");
       for (k = 0; k < 4; k++)
-         in[a][k] = k < n ? f[k] : (k == 3 ? 1.0 : 0.0);
+      {
+         float v = k == 3 ? 1.0f : 0.0f;
+         uint16_t half;
+         if (k < n && unit == 4)
+            memcpy(&v, f + k * 4, 4);
+         else if (k < n && unit == 2)
+         {
+            memcpy(&half, f + k * 2, 2);
+            v = half / 65535.0f;
+         }
+         else if (k < n)
+            v = f[k] / 255.0f;
+         in[a][k] = v;
+      }
    }
-   /* mvp * vec4(pos, 0, 1), the matrix column-major */
+   /* mvp * vec4(pos, 1), the matrix column-major */
    for (r = 0; r < 4; r++)
-      p[r] = m[r] * in[0][0] + m[4 + r] * in[0][1] + m[12 + r];
+      p[r] = m[r] * in[0][0] + m[4 + r] * in[0][1] + m[8 + r] * in[0][2]
+           + m[12 + r];
    o->x = rf(0x280) * (p[0] / p[3]) + rf(0x283);
    o->y = rf(0x281) * (p[1] / p[3]) + rf(0x284);
    o->u = in[1][0];
    o->v = in[1][1];
    for (k = 0; k < 4; k++)
-      o->c[k] = in[2][k];
+      o->c[k] = in[2][k] * (mesh3d ? m[16 + k] : 1.0f);
 }
 
 static double edge3d(const vtx3d_t *a, const vtx3d_t *b, double px, double py)
@@ -573,7 +594,7 @@ static void triangle3d(const vtx3d_t *v0, const vtx3d_t *v1,
          d = (uint32_t*)bl_addr(dst, pitch, (unsigned)x * 4, (unsigned)y);
          for (ch = 0; ch < 4; ch++)
          {
-            double v = s[ch];
+            double v = s[ch] * (reg3d[0x782] == 5 && ch < 3 ? s[3] : 1.0);
             if (reg3d[0x4D8])
                v += ((*d >> (ch * 8)) & 255) / 255.0 * (1.0 - s[3]);
             v = v < 0 ? 0 : v > 1 ? 1 : v;
@@ -693,6 +714,57 @@ static void effect3d(void)
 
 #endif
 
+#ifdef NXG_3D_MESH
+/* A visualizer's draw: what its vertex program reads */
+static struct
+{
+   uint64_t va, limit, scratch, scratch_size;
+   uint32_t count, prim, handle, window;
+   float    ubo[28];
+   bool     ok;
+} musrec;
+static unsigned musrecs;
+
+/* The state a mesh draw takes: its vertices' layout and its blend */
+static bool check_mesh(const uint8_t *fs)
+{
+   static const uint32_t attribs[3] = {
+      (0u << 7) | (0x02u << 21) | (7u << 27),  /* three floats at 0 */
+      (12u << 7) | (0x0Fu << 21) | (2u << 27), /* two unorm16 at 12 */
+      (16u << 7) | (0x0Au << 21) | (2u << 27)  /* four unorm8 at 16 */
+   };
+   static const uint32_t blend[6] = { 1, 5, 6, 1, 2, 6 };
+   if (     memcmp(&reg3d[0x458], attribs, sizeof(attribs))
+         || memcmp(&reg3d[0x781], blend, sizeof(blend))
+         || reg3d[0x700] != ((1u << 12) | sizeof(gfx_display_mesh_vertex_t))
+         || (reg3d[0x586] != 4 && reg3d[0x586] != 5)
+         || reg3d[0x35D] || reg3d[0x380] != 1 || !cbs[0][2].valid
+         || cbs[0][2].size < 112 || cbs[0][1].valid || cbs[4][1].valid
+         || reg3d[0x0D8] != nxg_le32(prog_hdr(fs) + 44))
+   {
+      bad_state("a mesh's state");
+      return false;
+   }
+   return true;
+}
+
+static void music3d(void)
+{
+   memset(&musrec, 0, sizeof(musrec));
+   musrecs++;
+   musrec.ok      = check_mesh(deko3d_music_fsh_dksh);
+   musrec.va      = raddr(0x701);
+   musrec.limit   = raddr(0x7C0);
+   musrec.count   = reg3d[0x35E];
+   musrec.prim    = reg3d[0x586];
+   musrec.window  = reg3d[0x1DF];
+   musrec.scratch = raddr(0x1E4);
+   musrec.scratch_size = raddr(0x1E6);
+   memcpy(&musrec.handle, xlat(cbs[0][0].addr + 0x010), 4);
+   memcpy(musrec.ubo, xlat(cbs[0][2].addr), sizeof(musrec.ubo));
+}
+#endif
+
 static void draw3d(void)
 {
    unsigned n = reg3d[0x35E], i;
@@ -701,6 +773,37 @@ static void draw3d(void)
    if (pending2d)
       hazards++;
    pending3d = true;
+#ifdef NXG_3D_MESH
+   mesh3d = false;
+   if (     program_is(1, deko3d_music_vsh_dksh)
+         && program_is(5, deko3d_music_fsh_dksh))
+   {
+      music3d();
+      return;
+   }
+   if (     program_is(1, deko3d_mesh_vsh_dksh)
+         && program_is(5, deko3d_menu_fsh_dksh))
+   {
+      if (!check_mesh(deko3d_menu_fsh_dksh))
+         return;
+      if (unshaded3d)
+         return;
+      mesh3d = true;
+      if (reg3d[0x586] == 4)
+      {
+         for (i = 0; i + 3 <= n; i += 3)
+         {
+            vertex3d(i, &a);
+            vertex3d(i + 1, &b);
+            vertex3d(i + 2, &c);
+            triangle3d(&a, &b, &c);
+         }
+         mesh3d = false;
+         return;
+      }
+   }
+   else
+#endif
 #ifdef NXG_3D_FX
    /* An effect's programs: its state recorded, not shaded */
 #ifdef __SWITCH2__
@@ -716,11 +819,13 @@ static void draw3d(void)
    }
 #endif
    if (reg3d[0x586] != NXG_3D_PRIM_STRIP || reg3d[0x35D] != 0 || n < 3
-         || !check_state())
+         || (!mesh3d && !check_state()))
    {
       bad_words++;
       return;
    }
+   if (unshaded3d)
+      return;
    vertex3d(0, &a);
    vertex3d(1, &b);
    for (i = 2; i < n; i++)
@@ -2554,6 +2659,225 @@ static void lane_3d_effects(void)
    printf("[pass] effects: programs, blends, uniforms and the meshes, the menu after them\n");
 }
 #endif
+#ifdef NXG_3D_MESH
+/* --- meshes and the visualizer ----------------------------------------- */
+
+static gfx_display_mesh_t kept, grid;
+static gfx_display_mesh_vertex_t kept_v[6], grid_v[300];
+static uintptr_t spec_tex, clear_tex;
+static float music_p[8] = { 7, 0, 0.5f, 1, 0.5625f, 1, 1, 0 };
+static bool drawn[5];
+#define STREAM_N 150000
+
+/* Two triangles over x0..x1, y0..y1 of the display's 0..1 */
+static void mesh_box(gfx_display_mesh_vertex_t *v, float x0, float y0,
+      float x1, float y1, uint32_t rgba)
+{
+   static const uint8_t cx[6] = { 0, 1, 0, 1, 1, 0 };
+   static const uint8_t cy[6] = { 0, 0, 1, 0, 1, 1 };
+   unsigned i;
+   for (i = 0; i < 6; i++)
+   {
+      memset(&v[i], 0, sizeof(v[i]));
+      v[i].x = cx[i] ? x1 : x0;
+      v[i].y = cy[i] ? y1 : y0;
+      v[i].u = cx[i] ? 65535 : 0;
+      v[i].v = cy[i] ? 0 : 65535;
+      memcpy(v[i].rgba, &rgba, 4);
+   }
+}
+
+/* Small boxes, the last one where the lane looks */
+static unsigned stream_boxes(void *user, gfx_display_mesh_vertex_t *out)
+{
+   unsigned i;
+   (void)user;
+   for (i = 0; i < STREAM_N; i += 6)
+      mesh_box(out + i, 0.0f, 0.0f, 0.001f, 0.001f, 0xffffffffu);
+   mesh_box(out + STREAM_N - 6, 0.5f, 0.5f, 0.6f, 0.6f, 0xff00ff00u);
+   return STREAM_N;
+}
+
+static void draws_meshes(switch_video_t *sw)
+{
+   static const float tint[4] = { 1.0f, 1.0f, 1.0f, 0.5f };
+   static const float full[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+   static float strip[8000 * 2], tc[8000 * 2], col[8000 * 4];
+   static const float unit[16] = {
+      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1
+   };
+   gfx_display_mesh_stream_t st;
+   gfx_display_mesh_t streamed;
+   gfx_display_ctx_draw_t d;
+   struct video_coords c;
+   math_matrix_4x4 m;
+   unsigned i;
+   unsigned dims = VIDEO_SCALE_PACK(PANEL_W, PANEL_H);
+   memset(&st, 0, sizeof(st));
+   memset(&streamed, 0, sizeof(streamed));
+   st.vertex_count       = STREAM_N;
+   st.write              = stream_boxes;
+   streamed.vertices     = (gfx_display_mesh_vertex_t*)&st;
+   streamed.vertex_count = STREAM_N;
+   gfx_display_ctx_switch.blend_begin(sw);
+   drawn[0] = gfx_display_ctx_switch.mesh_draw(sw, dims, &kept, unit, 0, tint);
+   drawn[1] = gfx_display_ctx_switch.mesh_draw(sw, dims, &streamed, unit,
+         white_tex, full);
+   drawn[2] = gfx_display_ctx_switch.mesh_draw(sw, dims, &grid, unit,
+         spec_tex, tint);
+   /* a texture not opaque is left to the strips */
+   drawn[3] = gfx_display_ctx_switch.mesh_draw(sw, dims, &kept, unit,
+         clear_tex, full);
+   /* a visualizer's mesh without its spectrum */
+   drawn[4] = gfx_display_ctx_switch.mesh_draw(sw, dims, &grid, unit,
+         white_tex, full);
+   gfx_display_ctx_switch.blend_end(sw);
+
+   /* the menu's own draws after: its state, and past the arena */
+   memset(&c, 0, sizeof(c));
+   memset(&d, 0, sizeof(d));
+   for (i = 0; i < 8000; i++)
+   {
+      strip[2 * i]     = (float)(i / 2) / 3999.0f;
+      strip[2 * i + 1] = (float)(i & 1);
+      col[4 * i]       = 1.0f;
+      col[4 * i + 3]   = 1.0f;
+   }
+   memcpy(m.data, quarter, sizeof(quarter));
+   d.coords       = &c;
+   d.scale_factor = 1.0f;
+   c.vertices     = 8000;
+   c.vertex       = strip;
+   c.tex_coord    = tc;
+   c.color        = col;
+   d.dims         = VIDEO_SCALE_PACK(4, 4);
+   for (i = 0; i < 24; i++)
+   {
+      d.pos = VIDEO_POS_PACK(10 * i, PANEL_H - 700);
+      gfx_display_ctx_switch.draw(&d, sw, dims);
+   }
+   memset(&c, 0, sizeof(c));
+   c.vertices    = 4;
+   d.texture     = tex4;
+   d.matrix_data = &m;
+   d.pos         = VIDEO_POS_PACK(200, PANEL_H - 264);
+   d.dims        = VIDEO_SCALE_PACK(64, 64);
+   gfx_display_ctx_switch.draw(&d, sw, dims);
+}
+
+static void lane_3d_meshes(void)
+{
+   static const uint32_t px4[4] = {
+      0xffff0000u, 0xff00ff00u, 0xff0000ffu, 0xffffffffu
+   };
+   static uint32_t zero[484 * 256], row[484];
+   static const uint32_t clear_px = 0x80ffffffu, white_px = 0xffffffffu;
+   unsigned i, d0, m0, live, want;
+   uint64_t va;
+   switch_video_t *sw = driver_new(PANEL_W, PANEL_H, true);
+   nxg_t *g           = (nxg_t*)sw->gpu;
+   const sw_surf_t *spec;
+#define UPLOAD(r) gfx_display_ctx_switch.music_upload_row(sw, spec_tex, r, row)
+
+   CHECK(g->has_mesh, "no mesh programs");
+   /* deko3d's sizing: every warp of both SMs its share */
+   CHECK(g->scratch3d.size >= 0x1400 * 128 * 2 && g->warp_scratch >= 0x1400,
+         "scratch %u, %u a warp", g->scratch3d.size, g->warp_scratch);
+   mesh_box(kept_v, 0.1f, 0.5f, 0.2f, 0.6f, 0xff0000ffu);
+   kept.vertices     = kept_v;
+   kept.vertex_count = 6;
+   kept.id           = 5;
+   grid.vertices     = grid_v;
+   grid.vertex_count = 300;
+   grid.id           = 6;
+   grid.music        = music_p;
+   tex4      = load_px(sw, px4, 2, 2);
+   white_tex = load_px(sw, &white_px, 1, 1);
+   clear_tex = load_px(sw, &clear_px, 1, 1);
+   spec_tex  = load_px(sw, zero, 484, 256);
+   spec      = (const sw_surf_t*)spec_tex;
+   for (i = 0; i < 484; i++)
+      row[i] = 0x10203040u + i;
+   CHECK(UPLOAD(200) == VIDEO_TEXTURE_UPDATE_DONE
+         && !memcmp(spec->pixels + 200 * spec->pitch, row, sizeof(row)),
+         "a row before any draw");
+   CHECK(gfx_display_ctx_switch.music_upload_row(sw, white_tex, 0, row)
+         == VIDEO_TEXTURE_UPDATE_REFUSED, "a row to another texture");
+
+   d0 = draws3d;
+   m0 = musrecs;
+   vfi.menu_st_flags = MENU_ST_FLAG_ALIVE;
+   menu_draws        = draws_meshes;
+   frame(sw, NULL, 0, 0, 0);
+   CHECK(drawn[0] && drawn[1] && drawn[2] && !drawn[3] && !drawn[4],
+         "meshes taken: %d %d %d %d %d", drawn[0], drawn[1], drawn[2],
+         drawn[3], drawn[4]);
+   CHECK(draws3d - d0 == 3 + 24 + 1, "%u draws, not 28: some dropped",
+         draws3d - d0);
+   CHECK(!bad3d && !hazards, "state %u, hazards %u", bad3d, hazards);
+   /* red at half over black, straight colours; the stream's last box */
+   CHECK(close_to(at(sw, PANEL_W * 15 / 100, PANEL_H * 45 / 100), 0x000080, 1),
+         "the kept mesh: %06x", at(sw, PANEL_W * 15 / 100, PANEL_H * 45 / 100));
+   CHECK(at(sw, PANEL_W * 55 / 100, PANEL_H * 45 / 100) == 0x00ff00,
+         "the stream's end: %06x", at(sw, PANEL_W * 55 / 100, PANEL_H * 45 / 100));
+   CHECK(at(sw, 231, 698) == 0x0000ff, "the last strip: %06x",
+         at(sw, 231, 698));
+   CHECK(at(sw, 202, 202) == 0x00ff00 && at(sw, 261, 261) == 0xff0000,
+         "the menu after them: %06x", at(sw, 202, 202));
+
+   /* the visualizer: its grid, its constants, its spectrum by the
+    * vertex stage's handle, memory to work in */
+   CHECK(musrecs - m0 == 1 && musrec.ok && musrec.count == 300
+         && musrec.prim == 4
+         && musrec.limit == musrec.va + sizeof(grid_v) - 1
+         && !memcmp(xlat(musrec.va), grid_v, sizeof(grid_v)),
+         "the visualizer's grid");
+   CHECK(!memcmp(&musrec.ubo[20], music_p, sizeof(music_p))
+         && musrec.ubo[19] == 0.5f && musrec.ubo[0] == 2.0f
+         && musrec.ubo[12] == -1.0f, "the visualizer's constants");
+   want = (uint32_t)spec->mem.iova;
+   CHECK(((const uint32_t*)xlat(raddr(0x55D)
+               + (musrec.handle & 0xFFFFF) * 32))[1] == want,
+         "the vertex stage's texture is not the spectrum");
+   CHECK(musrec.scratch == g->scratch3d.iova && !(musrec.scratch & 0xFFF)
+         && musrec.scratch_size == g->scratch3d.size
+         && musrec.window == 0x01000000, "the scratch memory");
+
+   /* rows: none a frame in flight reads */
+   ((sw_surf_t*)spec_tex)->use_serial = ~(uint64_t)0;
+   CHECK(UPLOAD(7) == VIDEO_TEXTURE_UPDATE_DROPPED
+         && UPLOAD(8) == VIDEO_TEXTURE_UPDATE_DROPPED
+         && UPLOAD(200) == VIDEO_TEXTURE_UPDATE_DROPPED
+         && UPLOAD(9) == VIDEO_TEXTURE_UPDATE_DONE
+         && UPLOAD(39) == VIDEO_TEXTURE_UPDATE_DONE,
+         "rows a frame in flight reads");
+   ((sw_surf_t*)spec_tex)->use_serial = 0;
+
+   /* played on: the grid where it was, nothing allocated */
+   va         = musrec.va;
+   unshaded3d = true;
+   for (i = 0; i < 4 * NXG_FRAMES; i++)
+      frame(sw, NULL, 0, 0, 0);
+   live = maps_live;
+   for (i = 0; i < 2 * NXG_FRAMES; i++)
+      frame(sw, NULL, 0, 0, 0);
+   CHECK(musrec.va == va && maps_live == live,
+         "%u maps, then %u; the grid made again: %d", live, maps_live,
+         musrec.va != va);
+   CHECK(!bad3d && !hazards, "state %u, hazards %u", bad3d, hazards);
+   unshaded3d        = false;
+   menu_draws        = NULL;
+   vfi.menu_st_flags = 0;
+   poke->unload_texture(sw, false, tex4);
+   poke->unload_texture(sw, false, white_tex);
+   poke->unload_texture(sw, false, clear_tex);
+   poke->unload_texture(sw, false, spec_tex);
+   driver_free(sw);
+   CHECK(maps_live == 0, "%u maps left", maps_live);
+   printf("[pass] meshes: kept, streamed, the visualizer's, none dropped\n");
+#undef UPLOAD
+}
+#endif
 #else
 /* The Switch 2 keeps the 2D engine's terms */
 static void lane_3d(void)
@@ -2597,6 +2921,9 @@ int main(void)
 #endif
 #ifdef NXG_3D_FX
    lane_3d_effects();
+#endif
+#ifdef NXG_3D_MESH
+   lane_3d_meshes();
 #endif
    CHECK(!bad_words, "%u words or blits the engine model rejected", bad_words);
 #if defined(__SWITCH2__) && defined(NXG_3D)

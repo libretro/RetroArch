@@ -134,6 +134,10 @@ typedef struct sw_surf
 #endif
    uint32_t  pitch;
    unsigned  dims;
+   /* A spectrum: the frame that last read it, and its head there */
+   uint64_t  use_serial;
+   uint8_t   music_head;
+   bool      opaque; /* every texel: premultiplied or not is the same */
 } sw_surf_t;
 
 /* One draw: a source rectangle in texels (a negative size flips it),
@@ -221,6 +225,10 @@ static INLINE uint32_t sw_over(uint32_t s, uint32_t d)
 /* The menu's effects: DKSH on the Switch, NAK's on the Switch 2 */
 #if defined(NXG_3D) && defined(HAVE_SHADERPIPELINE)
 #define NXG_3D_FX
+#endif
+/* Meshes and the music visualizer, from the same DKSH as deko3d's */
+#if defined(NXG_3D_FX) && !defined(NXG_S2)
+#define NXG_3D_MESH
 #endif
 
 #define NXG_FRAMES      3
@@ -370,6 +378,7 @@ typedef struct nxg_frame
    uint64_t   serial;
    nxg_mem_t  cmd;
    nxg_mem_t  arena;
+   nxg_mem_t  spill;       /* past the arena, grown to fit and kept */
    nxg_mem_t *retire;
    nxg_hretire_t *hretire;
    unsigned   retire_count;
@@ -378,6 +387,7 @@ typedef struct nxg_frame
    unsigned   hretire_cap;
    uint32_t   used;
    uint32_t   arena_off;
+   uint32_t   spill_off;
    bool       fence_valid;
 } nxg_frame_t;
 
@@ -472,8 +482,18 @@ typedef struct nxg
     * factors (an enum nxg_blendfn), the vertices an effect's */
    int             prog3d;
    int             blendfn3d;
-   bool            layout_fx;
+   int             layout3d; /* an enum nxg_layout */
    bool            code3d_dirty;
+#endif
+#ifdef NXG_3D_MESH
+   nxg_mesh_t      vmeshes[NXG_3D_MESHES];
+   nxg_mem_t       scratch3d;
+   nxg_prog_t      mesh_vsh;
+   nxg_prog_t      music_vsh;
+   nxg_prog_t      music_fsh;
+   uint32_t        warp_scratch; /* bytes a program may use */
+   unsigned        vmesh_next;
+   bool            has_mesh;
 #endif
 #endif
 #ifdef NXG_S2
@@ -1389,6 +1409,7 @@ static void nxg_frame_recycle(nxg_t *g, unsigned i)
    f->hretire_count = 0;
    f->used          = 0;
    f->arena_off     = 0;
+   f->spill_off     = 0;
 }
 
 static void nxg_free(nxg_t *g, NWindow *win)
@@ -1409,6 +1430,7 @@ static void nxg_free(nxg_t *g, NWindow *win)
       free(f->retire);
       free(f->hretire);
       nxg_mem_free(g, &f->arena);
+      nxg_mem_free(g, &f->spill);
       nxg_mem_free(g, &f->cmd);
    }
    for (i = 0; i < NXG_SW_SLOTS; i++)
@@ -1422,6 +1444,11 @@ static void nxg_free(nxg_t *g, NWindow *win)
 #ifdef NXG_3D_FX
    for (i = 0; i < NXG_3D_MESHES; i++)
       nxg_mem_free(g, &g->meshes[i].mem);
+#endif
+#ifdef NXG_3D_MESH
+   for (i = 0; i < NXG_3D_MESHES; i++)
+      nxg_mem_free(g, &g->vmeshes[i].mem);
+   nxg_mem_free(g, &g->scratch3d);
 #endif
    nxg_mem_free(g, &g->code3d);
    nxg_mem_free(g, &g->pool3d);
@@ -1674,6 +1701,8 @@ static void nxg_frame_end(nxg_t *g, NWindow *win)
    armDCacheFlush(f->cmd.cpu, f->used * 4);
    if (f->arena_off)
       armDCacheFlush(f->arena.cpu, f->arena_off);
+   if (f->spill_off)
+      armDCacheFlush(f->spill.cpu, f->spill_off);
    entry[0] = (u32)f->cmd.iova;
    entry[1] = (u32)(f->cmd.iova >> 32) | (1u << 9) /* not main */
             | (f->used << 10);
@@ -1733,6 +1762,8 @@ static void nxg_frame_end(nxg_t *g, NWindow *win)
    armDCacheFlush(f->cmd.cpu, f->used * 4);
    if (f->arena_off)
       armDCacheFlush(f->arena.cpu, f->arena_off);
+   if (f->spill_off)
+      armDCacheFlush(f->spill.cpu, f->spill_off);
    nvGpuChannelGetFence(&g->ch, &f->fence);
    nvGpuChannelAppendEntry(&g->ch, f->cmd.iova, f->used,
          GPFIFO_ENTRY_NOT_MAIN, 0);
@@ -1754,7 +1785,27 @@ static uint8_t *nxg_arena(nxg_t *g, uint32_t size, uint32_t align,
    nxg_frame_t *f = &g->frames[g->cur];
    uint32_t off   = SW_ALIGN(f->arena_off, align);
    if (off + size > NXG_ARENA_SIZE)
-      return NULL;
+   {
+      off = SW_ALIGN(f->spill_off, align);
+      if (!f->spill.cpu || off + size > f->spill.size)
+      {
+         nxg_mem_t mem;
+         uint32_t grown = f->spill.cpu ? f->spill.size * 2 : NXG_ARENA_SIZE * 2;
+         while (grown < size)
+            grown *= 2;
+         if (!nxg_mem_new(g, &mem, grown, false, false))
+            return NULL;
+         /* What this frame already draws from the smaller one */
+         if (f->spill_off)
+            armDCacheFlush(f->spill.cpu, f->spill_off);
+         nxg_retire(g, &f->spill);
+         f->spill = mem;
+         off      = 0;
+      }
+      f->spill_off = off + size;
+      *iova        = f->spill.iova + off;
+      return f->spill.cpu + off;
+   }
    f->arena_off = off + size;
    *iova        = f->arena.iova + off;
    return f->arena.cpu + off;
@@ -1806,6 +1857,8 @@ static bool nxg_linear_fit(nxg_t *g, nxg_linear_t *l, uint32_t size)
 #define NXG_3D_FRAGMENT_D8       0x0D8
 #define NXG_3D_RASTERIZER        0x0DF
 #define NXG_3D_SAMPLE_SHADING    0x1D5
+#define NXG_3D_SCRATCH_WINDOW    0x1DF
+#define NXG_3D_SCRATCH           0x1E4 /* address, size */
 #define NXG_3D_RT0               0x200 /* address, size, format, tiling */
 #define NXG_3D_RT_STRIDE         0x10
 #define NXG_3D_VIEWPORT_XFORM    0x280 /* scale xyz, translate xyz */
@@ -1868,6 +1921,7 @@ static bool nxg_linear_fit(nxg_t *g, nxg_linear_t *l, uint32_t size)
 #define NXG_3D_BINDLESS_SLOT     0x982
 #define NXG_3D_MACRO0            0xE00 /* register; value, mask to 0xE01 */
 
+#define NXG_3D_PRIM_TRIANGLES    4
 #define NXG_3D_PRIM_STRIP        5
 #define NXG_3D_FILL              0x1B02
 #define NXG_3D_BLEND_ADD         1
@@ -1875,9 +1929,11 @@ static bool nxg_linear_fit(nxg_t *g, nxg_linear_t *l, uint32_t size)
 #define NXG_3D_STAGE_FRAGMENT    5
 
 /* The shaders' resources, where uam's code finds them: textures by
- * handle in the driver's c[0], the fragment stage's from 0x690;
+ * handle in the driver's c[0], the vertex stage's from 0x010, the
+ * fragment stage's from 0x690;
  * uniform block 0 in c[2] */
 #define NXG_3D_DRIVER_CB_SIZE    0x1000
+#define NXG_3D_VERTEX_TEXTURE    0x010
 #define NXG_3D_FRAGMENT_TEXTURE  0x690
 #define NXG_3D_UBO_SIZE          0x400 /* the ribbon's 816 bytes */
 #define NXG_3D_UBO_SLOT          2
@@ -1885,12 +1941,15 @@ static bool nxg_linear_fit(nxg_t *g, nxg_linear_t *l, uint32_t size)
 /* Memory: code and its tail no code may sit in; the sampler and the
  * frames' texture descriptors; constants and the vertex runout */
 #define NXG_3D_CODE_ALIGN        0x100
-#ifdef NXG_3D_FX
+#if defined(NXG_3D_MESH)
+#define NXG_3D_CODE_SIZE         0x18000 /* and the visualizer's, 29 KB */
+#elif defined(NXG_3D_FX)
 #define NXG_3D_CODE_SIZE         0x10000 /* and the menu effects' */
 #else
 #define NXG_3D_CODE_SIZE         0x1000
 #endif
 #define NXG_3D_CODE_TAIL         0x400
+#define NXG_3D_WARP_SCRATCH      0x1400 /* the visualizer's */
 #define NXG_3D_TICS              512
 #define NXG_3D_TIC_OFF           0x100
 #define NXG_3D_POOL_SIZE         (NXG_3D_TIC_OFF + NXG_FRAMES * NXG_3D_TICS * 32)
@@ -1941,7 +2000,8 @@ static uint32_t nxg_f32(float v)
 
 /* A program of @type from DKSH @blob, its code copied to @off of the
  * code memory. Only what these shaders need: no compiler constants, no
- * scratch, no VertexA, no fragment table - anything else stays 2D. */
+ * more scratch than there is, no VertexA, no fragment table - anything
+ * else stays 2D. */
 #ifdef NXG_S2
 /* A program as NAK made it - its 128-byte header, then its code - copied
  * to @off of the code memory. What its fragment stage runs with: one
@@ -1969,8 +2029,11 @@ static bool nxg_3d_program_sm86(nxg_t *g, const uint32_t *words,
 static bool nxg_3d_program(nxg_t *g, const uint8_t *blob, size_t size,
       uint32_t type, uint32_t off, nxg_prog_t *p)
 {
-   uint32_t ctrl, code, progs;
+   uint32_t ctrl, code, progs, scratch = 0;
    const uint8_t *h;
+#ifdef NXG_3D_MESH
+   scratch = g->warp_scratch;
+#endif
    if (size < 24 || nxg_le32(blob) != NXG_3D_DKSH_MAGIC)
       return false;
    ctrl  = nxg_le32(blob + 8);
@@ -1981,7 +2044,7 @@ static bool nxg_3d_program(nxg_t *g, const uint8_t *blob, size_t size,
       return false;
    h = blob + progs;
    if (     nxg_le32(h) != type
-         || nxg_le32(h + 16) /* constants */ || nxg_le32(h + 20) /* scratch */
+         || nxg_le32(h + 16) /* constants */ || nxg_le32(h + 20) > scratch
          || (type == 0 && nxg_le32(h + 28)) /* VertexA */
          || (type == 1 && h[24]) /* fragment table */)
       return false;
@@ -2065,6 +2128,78 @@ static uint32_t *nxg_3d_bind_program(uint32_t *w, unsigned slot,
 #endif
    /* No compiler constants: c[1] unbound */
    return nxg_3d_m(w, NXG_3D_CB_BIND + (slot - 1) * 8, 1u << 4);
+}
+
+#ifdef NXG_3D_FX
+/* What prog3d holds besides an effect's index */
+#define NXG_PROG_MENU  -1
+#define NXG_PROG_MESH  -2
+#define NXG_PROG_MUSIC -3
+
+/* A vertex: how far apart, its position, texture coordinates, colour */
+enum nxg_layout
+{
+   NXG_LAYOUT_MENU = 0,
+   NXG_LAYOUT_POSITIONS,
+   NXG_LAYOUT_MESH
+};
+
+static uint32_t *nxg_3d_layout(nxg_t *g, uint32_t *w, int layout)
+{
+#define NXG_ATTR(off, size, type) \
+   (((off) << 7) | ((uint32_t)(size) << 21) | ((uint32_t)(type) << 27))
+   static const uint32_t l[3][4] = {
+      { NXG_3D_VTX_FLOATS * 4, NXG_ATTR(0, 0x04, 7),
+        NXG_ATTR(8, 0x04, 7), NXG_ATTR(16, 0x01, 7) },
+      /* Alone, the others fixed: nothing fetched past it */
+      { 8, NXG_ATTR(0, 0x04, 7),
+        (1u << 6) | NXG_ATTR(0, 0x12, 7), (1u << 6) | NXG_ATTR(0, 0x12, 7) },
+      /* gfx_display_mesh_vertex_t: three floats, two 16-bit and four
+       * 8-bit normalised */
+      { sizeof(gfx_display_mesh_vertex_t), NXG_ATTR(0, 0x02, 7),
+        NXG_ATTR(12, 0x0F, 2), NXG_ATTR(16, 0x0A, 2) }
+   };
+#undef NXG_ATTR
+   if (g->layout3d == layout)
+      return w;
+   w    = nxg_3d_m(w, NXG_3D_VERTEX_ARRAY, (1u << 12) | l[layout][0]);
+   *w++ = NXG_HDR(NXG_INCR, 3, NXG_SUB_3D, NXG_3D_ATTRIBS);
+   *w++ = l[layout][1];
+   *w++ = l[layout][2];
+   *w++ = l[layout][3];
+   g->layout3d = layout;
+   return w;
+}
+#endif
+
+/* Texture @handle in the driver's constants, at @slot */
+static uint32_t *nxg_3d_put_texture(nxg_t *g, uint32_t *w, unsigned slot,
+      uint32_t handle)
+{
+   *w++ = NXG_HDR(NXG_INCR, 4, NXG_SUB_3D, NXG_3D_CB_SELECT);
+   *w++ = NXG_3D_DRIVER_CB_SIZE;
+   *w++ = (uint32_t)(g->cb3d.iova >> 32);
+   *w++ = (uint32_t)g->cb3d.iova;
+   *w++ = slot;
+   *w++ = NXG_HDR(NXG_INLINE, 0, NXG_SUB_3D, NXG_3D_PIPE_NOP);
+   *w++ = NXG_HDR(NXG_NONINCR, 1, NXG_SUB_3D, NXG_3D_CB_DATA);
+   *w++ = handle;
+   return w;
+}
+
+/* @count vertices at @iova, @stride apart */
+static uint32_t *nxg_3d_draw_array(uint32_t *w, uint64_t iova,
+      unsigned count, unsigned stride, unsigned prim)
+{
+   w = nxg_3d_addr(w, NXG_3D_VERTEX_ARRAY + 1, iova);
+#ifdef NXG_S2
+   w = nxg_3d_addr(w, NXG_3D_VERTEX_SIZE, count * stride);
+#else
+   w = nxg_3d_addr(w, NXG_3D_VERTEX_LIMIT, iova + count * stride - 1);
+#endif
+   w = nxg_3d_m(w, NXG_3D_VERTEX_BEGIN, prim);
+   w = nxg_3d_m(w, NXG_3D_DRAW_COUNT, count);
+   return nxg_3d_m(w, NXG_3D_VERTEX_END, 0);
 }
 
 /* Blend factors: the menu's premultiplied, and the effects' */
@@ -2171,7 +2306,7 @@ static uint32_t *nxg_3d_hw_reg(uint32_t *w, uint32_t reg, uint32_t v,
  * with */
 static void nxg_3d_setup(nxg_t *g)
 {
-   uint32_t *w0 = nxg_cmd(g, 368), *w = w0;
+   uint32_t *w0 = nxg_cmd(g, 376), *w = w0;
    uint64_t cb  = g->cb3d.iova;
    unsigned i;
    if (!w)
@@ -2288,10 +2423,57 @@ static void nxg_3d_setup(nxg_t *g)
    for (i = 2; i < NXG_3D_STAGE_FRAGMENT; i++)
       w = nxg_3d_m(w, NXG_3D_PROGRAM + i * NXG_3D_PROGRAM_STRIDE, i << 4);
    w = nxg_3d_m(w, NXG_3D_GEOMETRY_47C, 0);
+#ifdef NXG_3D_MESH
+   if (g->has_mesh)
+   {
+      w    = nxg_3d_m(w, NXG_3D_SCRATCH_WINDOW, 0x01000000);
+      *w++ = NXG_HDR(NXG_INCR, 4, NXG_SUB_3D, NXG_3D_SCRATCH);
+      *w++ = (uint32_t)(g->scratch3d.iova >> 32);
+      *w++ = (uint32_t)g->scratch3d.iova;
+      *w++ = 0;
+      *w++ = g->scratch3d.size;
+   }
+#endif
    w = nxg_3d_bind_pair(w, &g->vsh, &g->fsh);
    w = nxg_3d_m(w, NXG_3D_INVALIDATE_SHADER, 1u | (1u << 4) | (1u << 12));
-   nxg_cmd_trim(g, w0, 368, w);
+   nxg_cmd_trim(g, w0, 376, w);
 }
+
+#ifdef NXG_3D_MESH
+/* The meshes' programs after the menu's, and the memory the
+ * visualizer's works in: a share for every warp the GPU runs, sized as
+ * deko3d sizes a queue's. Without them meshes come as strips. */
+static void nxg_3d_mesh_init(nxg_t *g)
+{
+   const nvioctl_gpu_characteristics *chars = nvGpuGetCharacteristics();
+   uint32_t warps = chars->sm_arch_warp_count;
+   uint32_t sms   = chars->num_gpc * chars->num_tpc_per_gpc;
+   uint32_t off   = g->code3d_used;
+   if (     !warps || !sms
+         || !nxg_mem_new(g, &g->scratch3d, SW_ALIGN(
+               NXG_3D_WARP_SCRATCH * warps * sms, 0x20000), true, false))
+      return;
+   g->warp_scratch = (((g->scratch3d.size / sms) & ~0x7FFFu) / warps)
+      & ~0x1FFu;
+   if (     !nxg_3d_program(g, deko3d_mesh_vsh_dksh,
+               sizeof(deko3d_mesh_vsh_dksh), 0,
+               SW_ALIGN(off, NXG_3D_CODE_ALIGN), &g->mesh_vsh)
+         || !nxg_3d_program(g, deko3d_music_vsh_dksh,
+               sizeof(deko3d_music_vsh_dksh), 0,
+               SW_ALIGN(g->mesh_vsh.end, NXG_3D_CODE_ALIGN), &g->music_vsh)
+         || !nxg_3d_program(g, deko3d_music_fsh_dksh,
+               sizeof(deko3d_music_fsh_dksh), 1,
+               SW_ALIGN(g->music_vsh.end, NXG_3D_CODE_ALIGN), &g->music_fsh)
+         || g->music_fsh.end + NXG_3D_CODE_TAIL > g->code3d.size)
+   {
+      g->warp_scratch = 0;
+      nxg_mem_free(g, &g->scratch3d);
+      return;
+   }
+   g->code3d_used = g->music_fsh.end;
+   g->has_mesh    = true;
+}
+#endif
 
 /* The memory, the shaders and the sampler; false leaves the menu 2D */
 static bool nxg_3d_init(nxg_t *g)
@@ -2318,6 +2500,14 @@ static bool nxg_3d_init(nxg_t *g)
          || g->fsh.end + NXG_3D_CODE_TAIL > g->code3d.size)
       return false;
 #endif
+#ifdef NXG_3D_FX
+   g->code3d_used  = g->fsh.end;
+   g->prog3d       = NXG_PROG_MENU;
+   g->blendfn3d    = NXG_BLENDFN_PREMUL;
+#endif
+#ifdef NXG_3D_MESH
+   nxg_3d_mesh_init(g);
+#endif
    armDCacheFlush(g->code3d.cpu, g->code3d.size);
    if (     !nxg_mem_new(g, &g->pool3d, NXG_3D_POOL_SIZE, false, false)
          || !nxg_mem_new(g, &g->cb3d, NXG_3D_CB_MEM, false, false))
@@ -2341,11 +2531,6 @@ static bool nxg_3d_init(nxg_t *g)
    g->tex_handle   = ~0u;
    g->blend3d      = -1;
    g->scissor3d[0] = g->scissor3d[1] = ~0u;
-#ifdef NXG_3D_FX
-   g->code3d_used  = g->fsh.end;
-   g->prog3d       = -1;
-   g->blendfn3d    = NXG_BLENDFN_PREMUL;
-#endif
    g->has3d        = true;
    nxg_3d_setup(g);
    return true;
@@ -2453,30 +2638,22 @@ static bool nxg_3d_draw(switch_video_t *sw, const float *vert,
       v[7] = a;
    }
    nxg_3d_turn(g, true);
-   if (!(c0 = nxg_cmd(g, 100)))
+   if (!(c0 = nxg_cmd(g, 128)))
       return false;
    c = c0;
 #ifdef NXG_3D_FX
    /* The menu's own state again, after an effect */
-   if (g->prog3d != -1)
+   if (g->prog3d != NXG_PROG_MENU)
    {
       c         = nxg_3d_bind_pair(c, &g->vsh, &g->fsh);
-      g->prog3d = -1;
+      g->prog3d = NXG_PROG_MENU;
    }
    if (g->blendfn3d != NXG_BLENDFN_PREMUL)
    {
       c            = nxg_3d_blendfn(c, NXG_BLENDFN_PREMUL);
       g->blendfn3d = NXG_BLENDFN_PREMUL;
    }
-   if (g->layout_fx)
-   {
-      c    = nxg_3d_m(c, NXG_3D_VERTEX_ARRAY,
-            (1u << 12) | (NXG_3D_VTX_FLOATS * 4));
-      *c++ = NXG_HDR(NXG_INCR, 2, NXG_SUB_3D, NXG_3D_ATTRIBS + 1);
-      *c++ = 0 | (8u << 7) | (0x04u << 21) | (7u << 27);
-      *c++ = 0 | (16u << 7) | (0x01u << 21) | (7u << 27);
-      g->layout_fx = false;
-   }
+   c = nxg_3d_layout(g, c, NXG_LAYOUT_MENU);
 #endif
    if (g->blend3d != (int)sw->blend)
    {
@@ -2510,27 +2687,12 @@ static bool nxg_3d_draw(switch_video_t *sw, const float *vert,
    /* Image and sampler 0 */
    if (handle != g->tex_handle)
    {
-      *c++ = NXG_HDR(NXG_INCR, 4, NXG_SUB_3D, NXG_3D_CB_SELECT);
-      *c++ = NXG_3D_DRIVER_CB_SIZE;
-      *c++ = (uint32_t)(g->cb3d.iova >> 32);
-      *c++ = (uint32_t)g->cb3d.iova;
-      *c++ = NXG_3D_FRAGMENT_TEXTURE;
-      *c++ = NXG_HDR(NXG_INLINE, 0, NXG_SUB_3D, NXG_3D_PIPE_NOP);
-      *c++ = NXG_HDR(NXG_NONINCR, 1, NXG_SUB_3D, NXG_3D_CB_DATA);
-      *c++ = handle;
+      c = nxg_3d_put_texture(g, c, NXG_3D_FRAGMENT_TEXTURE, handle);
       g->tex_handle = handle;
    }
-   c = nxg_3d_addr(c, NXG_3D_VERTEX_ARRAY + 1, iova);
-#ifdef NXG_S2
-   c = nxg_3d_addr(c, NXG_3D_VERTEX_SIZE, n * NXG_3D_VTX_FLOATS * 4);
-#else
-   c = nxg_3d_addr(c, NXG_3D_VERTEX_LIMIT,
-         iova + n * NXG_3D_VTX_FLOATS * 4 - 1);
-#endif
-   c = nxg_3d_m(c, NXG_3D_VERTEX_BEGIN, NXG_3D_PRIM_STRIP);
-   c = nxg_3d_m(c, NXG_3D_DRAW_COUNT, n);
-   c = nxg_3d_m(c, NXG_3D_VERTEX_END, 0);
-   nxg_cmd_trim(g, c0, 100, c);
+   c = nxg_3d_draw_array(c, iova, n, NXG_3D_VTX_FLOATS * 4,
+         NXG_3D_PRIM_STRIP);
+   nxg_cmd_trim(g, c0, 128, c);
    return true;
 }
 #endif /* NXG_3D */
@@ -2621,6 +2783,7 @@ static void sw_surf_fill_argb(sw_surf_t *s, const uint32_t *src,
       unsigned w, unsigned h, bool rgba)
 {
    unsigned x, y;
+   uint32_t all = 0xffffffffu;
    for (y = 0; y < h; y++)
    {
       uint32_t *d = (uint32_t*)(s->pixels + (size_t)y * s->pitch);
@@ -2628,6 +2791,7 @@ static void sw_surf_fill_argb(sw_surf_t *s, const uint32_t *src,
       for (x = 0; x < w; x++)
       {
          uint32_t p = in[x], t, r, g, b, a = p >> 24;
+         all &= p;
          if (rgba)
          {
             r = p & 0xffu;
@@ -2648,6 +2812,7 @@ static void sw_surf_fill_argb(sw_surf_t *s, const uint32_t *src,
          d[x] = r | (g << 8) | (b << 16) | (a << 24);
       }
    }
+   s->opaque = (all >> 24) == 255u;
 }
 
 /* ---- drawing ---------------------------------------------------------- */
@@ -3190,23 +3355,27 @@ static void *gfx_display_switch_effect_install(void *data,
    return fx;
 }
 
-/* @mesh's positions where the GPU reads them: made once per mesh, the
- * oldest let go of with the frame */
-static const nxg_mesh_t *nxg_3d_mesh(nxg_t *g, const gfx_display_mesh_t *mesh)
+/* @mesh where the GPU reads it, in one of @slots: its positions alone
+ * or its vertices, made once, the oldest let go of with the frame */
+static const nxg_mesh_t *nxg_3d_mesh(nxg_t *g, nxg_mesh_t *slots,
+      unsigned *next, const gfx_display_mesh_t *mesh, bool positions)
 {
    nxg_mesh_t *m;
    unsigned i;
+   uint32_t size = mesh->vertex_count * (positions
+         ? 2 * sizeof(float) : sizeof(gfx_display_mesh_vertex_t));
    for (i = 0; i < NXG_3D_MESHES; i++)
-      if (     g->meshes[i].mem.cpu && g->meshes[i].id == mesh->id
-            && g->meshes[i].count == mesh->vertex_count)
-         return &g->meshes[i];
-   m            = &g->meshes[g->mesh_next];
-   g->mesh_next = (g->mesh_next + 1) % NXG_3D_MESHES;
+      if (     slots[i].mem.cpu && slots[i].id == mesh->id
+            && slots[i].count == mesh->vertex_count)
+         return &slots[i];
+   m     = &slots[*next];
+   *next = (*next + 1) % NXG_3D_MESHES;
    nxg_retire(g, &m->mem);
-   if (!nxg_mem_new(g, &m->mem, mesh->vertex_count * 8, false, false))
+   if (!nxg_mem_new(g, &m->mem, size, false, false))
       return NULL;
-   memcpy(m->mem.cpu, mesh->positions, mesh->vertex_count * 8);
-   armDCacheFlush(m->mem.cpu, mesh->vertex_count * 8);
+   memcpy(m->mem.cpu, positions ? (const void*)mesh->positions
+         : (const void*)mesh->vertices, size);
+   armDCacheFlush(m->mem.cpu, size);
    m->id    = mesh->id;
    m->count = mesh->vertex_count;
    return m;
@@ -3267,7 +3436,7 @@ static void gfx_display_switch_draw_pipeline(gfx_display_ctx_draw_t *draw,
    fn = (fx->flags & GFX_EFFECT_BLEND_ADD)    ? NXG_BLENDFN_ADD
       : (fx->flags & GFX_EFFECT_BLEND_SCREEN) ? NXG_BLENDFN_SCREEN
       :                                         NXG_BLENDFN_ALPHA;
-   if (!(m = nxg_3d_mesh(g, mesh)))
+   if (!(m = nxg_3d_mesh(g, g->meshes, &g->mesh_next, mesh, true)))
       return;
    nxg_3d_turn(g, true);
    if (!(c0 = nxg_cmd(g, 300)))
@@ -3313,24 +3482,8 @@ static void gfx_display_switch_draw_pipeline(gfx_display_ctx_draw_t *draw,
    /* Over the menu's MVP: sent again with its next draw */
    if (off < 64)
       g->mvp3d_valid = false;
-   if (!g->layout_fx)
-   {
-      /* Positions alone, eight bytes apart; nothing fetched past them */
-      c    = nxg_3d_m(c, NXG_3D_VERTEX_ARRAY, (1u << 12) | 8);
-      *c++ = NXG_HDR(NXG_INCR, 2, NXG_SUB_3D, NXG_3D_ATTRIBS + 1);
-      *c++ = (1u << 6) | (0x12u << 21) | (7u << 27);
-      *c++ = (1u << 6) | (0x12u << 21) | (7u << 27);
-      g->layout_fx = true;
-   }
-   c = nxg_3d_addr(c, NXG_3D_VERTEX_ARRAY + 1, m->mem.iova);
-#ifdef NXG_S2
-   c = nxg_3d_addr(c, NXG_3D_VERTEX_SIZE, n * 8);
-#else
-   c = nxg_3d_addr(c, NXG_3D_VERTEX_LIMIT, m->mem.iova + n * 8 - 1);
-#endif
-   c = nxg_3d_m(c, NXG_3D_VERTEX_BEGIN, NXG_3D_PRIM_STRIP);
-   c = nxg_3d_m(c, NXG_3D_DRAW_COUNT, n);
-   c = nxg_3d_m(c, NXG_3D_VERTEX_END, 0);
+   c = nxg_3d_layout(g, c, NXG_LAYOUT_POSITIONS);
+   c = nxg_3d_draw_array(c, m->mem.iova, n, 8, NXG_3D_PRIM_STRIP);
    nxg_cmd_trim(g, c0, 300, c);
 }
 #else
@@ -3338,6 +3491,167 @@ static void gfx_display_switch_draw_pipeline(gfx_display_ctx_draw_t *draw,
       gfx_display_t *p_disp, void *data, unsigned video_dims)
 {
    (void)draw; (void)p_disp; (void)data; (void)video_dims;
+}
+#endif
+
+#ifdef NXG_3D_MESH
+/* ---- meshes ------------------------------------------------------------
+ *
+ * Kept ones on the GPU once, streamed ones written into the frame's
+ * memory; the visualizer's grid is bent by its vertex program over the
+ * spectrum. Their colours are straight, so a texture that is not opaque
+ * comes as strips instead, premultiplied. */
+
+#define NXG_MUSIC_DIMS VIDEO_SCALE_PACK(484, 256)
+
+typedef struct
+{
+   math_matrix_4x4 mvp;
+   float tint[4];
+   float music[8];
+} nxg_mesh_ubo_t;
+
+static bool gfx_display_switch_mesh_draw(void *data, unsigned video_dims,
+      const gfx_display_mesh_t *mesh, const float *mvp, uintptr_t texture,
+      const float *tint)
+{
+   switch_video_t *sw = (switch_video_t*)data;
+   sw_surf_t *tex     = (sw_surf_t*)texture;
+   nxg_t *g           = sw ? (nxg_t*)sw->gpu : NULL;
+   nxg_mesh_ubo_t ubo;
+   math_matrix_4x4 user;
+   uint64_t iova;
+   uint32_t handle, sc[2], *c0, *c;
+   float w, h;
+   int prog;
+
+   if (     !g || !g->has3d || !g->has_mesh || !g->recording || !mesh
+         || mesh->vertex_count < 3 || mesh->indices)
+      return false;
+   if (mesh->music ? (!tex || tex->dims != NXG_MUSIC_DIMS)
+         : (tex && !tex->opaque))
+      return false;
+   if (!nxg_3d_scissor(sw, sc))
+      return true;
+   if ((handle = nxg_3d_tic(g, tex ? tex : &g->white)) == ~0u)
+      return false;
+   if (mesh->id)
+   {
+      const nxg_mesh_t *m = nxg_3d_mesh(g, g->vmeshes, &g->vmesh_next,
+            mesh, false);
+      if (!m)
+         return false;
+      iova = m->mem.iova;
+   }
+   else
+   {
+      uint8_t *p = nxg_arena(g, mesh->vertex_count
+            * sizeof(gfx_display_mesh_vertex_t), 16, &iova);
+      if (!p || !gfx_display_mesh_stream_fill(
+               (const gfx_display_mesh_stream_t*)mesh->vertices,
+               mesh->vertex_count, (gfx_display_mesh_vertex_t*)p))
+         return false;
+   }
+   memcpy(user.data, mvp, sizeof(user.data));
+   matrix_4x4_multiply(ubo.mvp, sw->mvp, user);
+   memcpy(ubo.tint, tint, sizeof(ubo.tint));
+   memset(ubo.music, 0, sizeof(ubo.music));
+   if (mesh->music)
+      memcpy(ubo.music, mesh->music, sizeof(ubo.music));
+
+   nxg_3d_turn(g, true);
+   if (!(c0 = nxg_cmd(g, 160)))
+      return false;
+   c    = c0;
+   prog = mesh->music ? NXG_PROG_MUSIC : NXG_PROG_MESH;
+   if (g->code3d_dirty)
+   {
+      c = nxg_3d_m(c, NXG_3D_INVALIDATE_SHADER, 1u | (1u << 4) | (1u << 12));
+      g->code3d_dirty = false;
+   }
+   if (g->prog3d != prog)
+   {
+      c = mesh->music
+         ? nxg_3d_bind_pair(c, &g->music_vsh, &g->music_fsh)
+         : nxg_3d_bind_pair(c, &g->mesh_vsh, &g->fsh);
+      g->prog3d = prog;
+   }
+   if (g->blendfn3d != NXG_BLENDFN_ALPHA)
+   {
+      c            = nxg_3d_blendfn(c, NXG_BLENDFN_ALPHA);
+      g->blendfn3d = NXG_BLENDFN_ALPHA;
+   }
+   if (g->blend3d != (int)sw->blend)
+   {
+      c          = nxg_3d_m(c, NXG_3D_BLEND_ENABLE, sw->blend);
+      g->blend3d = sw->blend;
+   }
+   c    = nxg_3d_layout(g, c, NXG_LAYOUT_MESH);
+   c    = nxg_3d_put_scissor(g, c, sc);
+   w    = (float)VIDEO_SCALE_W(video_dims);
+   h    = (float)VIDEO_SCALE_H(video_dims);
+   *c++ = NXG_HDR(NXG_INCR, 6, NXG_SUB_3D, NXG_3D_VIEWPORT_XFORM);
+   *c++ = nxg_f32(w * 0.5f);
+   *c++ = nxg_f32(-h * 0.5f);
+   *c++ = nxg_f32(0.5f);
+   *c++ = nxg_f32(w * 0.5f);
+   *c++ = nxg_f32(h * 0.5f);
+   *c++ = nxg_f32(0.5f);
+   *c++ = NXG_HDR(NXG_INCR, 4, NXG_SUB_3D, NXG_3D_CB_SELECT);
+   *c++ = NXG_3D_UBO_SIZE;
+   *c++ = (uint32_t)((g->cb3d.iova + NXG_3D_UBO_OFF) >> 32);
+   *c++ = (uint32_t)(g->cb3d.iova + NXG_3D_UBO_OFF);
+   *c++ = 0;
+   *c++ = NXG_HDR(NXG_INLINE, 0, NXG_SUB_3D, NXG_3D_PIPE_NOP);
+   *c++ = NXG_HDR(NXG_NONINCR, sizeof(ubo) / 4, NXG_SUB_3D, NXG_3D_CB_DATA);
+   memcpy(c, &ubo, sizeof(ubo));
+   c   += sizeof(ubo) / 4;
+   /* Over the menu's MVP: sent again with its next draw */
+   g->mvp3d_valid = false;
+   if (mesh->music)
+   {
+      c = nxg_3d_put_texture(g, c, NXG_3D_VERTEX_TEXTURE, handle);
+      tex->use_serial = g->serial + 1;
+      tex->music_head = (uint8_t)mesh->music[0];
+   }
+   else if (handle != g->tex_handle)
+   {
+      c = nxg_3d_put_texture(g, c, NXG_3D_FRAGMENT_TEXTURE, handle);
+      g->tex_handle = handle;
+   }
+   c = nxg_3d_draw_array(c, iova, mesh->vertex_count,
+         sizeof(gfx_display_mesh_vertex_t),
+         mesh->topology == GFX_MESH_TRIANGLE_STRIP
+         ? NXG_3D_PRIM_STRIP : NXG_3D_PRIM_TRIANGLES);
+   nxg_cmd_trim(g, c0, 160, c);
+   return true;
+}
+
+/* A spectrum's row, written where it is sampled. The frames in flight
+ * read the 200 rows behind the head last drawn and the one after it; the
+ * new ones land up to 32 ahead, on rows no frame reads any more. Nearer
+ * than that, it waits for another frame. */
+static enum video_texture_update gfx_display_switch_music_upload(void *data,
+      uintptr_t texture, unsigned row, const void *pixels)
+{
+   switch_video_t *sw = (switch_video_t*)data;
+   sw_surf_t *tex     = (sw_surf_t*)texture;
+   nxg_t *g           = sw ? (nxg_t*)sw->gpu : NULL;
+   unsigned ahead;
+   if (     !g || !g->has_mesh || !tex || !pixels
+         || tex->dims != NXG_MUSIC_DIMS || row >= 256)
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+   ahead = (row - tex->music_head) & 255;
+   if ((ahead < 2 || ahead > 40) && tex->use_serial > g->done_serial)
+   {
+      nxg_poll_done(g);
+      if (tex->use_serial > g->done_serial)
+         return VIDEO_TEXTURE_UPDATE_DROPPED;
+   }
+   memcpy(tex->pixels + (size_t)row * tex->pitch, pixels,
+         VIDEO_SCALE_W(tex->dims) * 4);
+   sw_surf_flush(sw, tex, row, 1);
+   return VIDEO_TEXTURE_UPDATE_DONE;
 }
 #endif
 
@@ -5122,14 +5436,24 @@ gfx_display_ctx_driver_t gfx_display_ctx_switch = {
    false, /* handles_vertex_strip */
    gfx_display_switch_scissor_begin,
    gfx_display_switch_scissor_end,
+#ifdef NXG_3D_MESH
+   gfx_display_switch_mesh_draw,
+#else
    NULL,  /* mesh_draw */
+#endif
    NULL,  /* bloom_begin: no glow */
    NULL,  /* bloom_end */
    NULL,  /* bloom_composite */
 #ifdef NXG_3D_FX
    gfx_display_switch_effect_install,
 #else
-   NULL   /* effect_install */,
+   NULL,  /* effect_install */
 #endif
-   NULL /* music_upload_row */,
+   NULL,  /* media_shader_draw */
+   NULL,  /* blur_rect */
+#ifdef NXG_3D_MESH
+   gfx_display_switch_music_upload
+#else
+   NULL   /* music_upload_row */
+#endif
 };

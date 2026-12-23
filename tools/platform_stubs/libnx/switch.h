@@ -78,7 +78,13 @@ typedef struct
    u32 fence_incr;
    u32 num_entries;
 } NvGpuChannel;
-typedef struct { u32 big_page_size; } nvioctl_gpu_characteristics;
+typedef struct
+{
+   u32 big_page_size;
+   u32 num_gpc;
+   u32 num_tpc_per_gpc;
+   u32 sm_arch_warp_count;
+} nvioctl_gpu_characteristics;
 
 #define GPFIFO_ENTRY_NOT_MAIN (1u << 9)
 
