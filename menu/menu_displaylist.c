@@ -10497,6 +10497,49 @@ static void menu_displaylist_keep_plays_as_row(
       menu->plays_as_row = PLAYS_AS_ROW_HEADSET;
 }
 
+/* The row the cursor is on in Game Screens, as @list holds it, about to
+ * be made again in place: the rows of a layout from elsewhere move it. 0
+ * for none, as after a dropdown pick, when @list is the dropdown's. */
+static unsigned menu_displaylist_game_screens_row(
+      const struct menu_state *menu_st, const menu_rows_t *list)
+{
+   const menu_file_list_cbs_t *cbs;
+   size_t sel = menu_st->selection_ptr;
+
+   if (     !(menu_st->flags & MENU_ST_FLAG_PREVENT_POPULATE)
+         || sel >= list->size
+         || !string_is_equal(list->list[0].label,
+               MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT_STR))
+      return 0;
+   cbs = (const menu_file_list_cbs_t*)list->list[sel].actiondata;
+   return cbs ? (unsigned)cbs->enum_idx : 0;
+}
+
+/* The cursor back on @row; on Screen Layout, the first, when it is gone */
+static void menu_displaylist_restore_game_screens_row(
+      struct menu_state *menu_st, const menu_rows_t *list, unsigned row)
+{
+   size_t i;
+   size_t to = 0;
+
+   if (!row)
+      return;
+   for (i = 0; i < list->size; i++)
+   {
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
+            list->list[i].actiondata;
+      if (!cbs || (unsigned)cbs->enum_idx != row)
+         continue;
+      to = i;
+      break;
+   }
+   if (to == menu_st->selection_ptr)
+      return;
+   menu_st->selection_ptr = to;
+   if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)
+      menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
+}
+
 bool menu_displaylist_process(menu_displaylist_info_t *info)
 {
 #ifdef HAVE_NETWORKING
@@ -12078,6 +12121,8 @@ static VIDEO_NOINLINE unsigned menu_displaylist_screen_layout_rows(
    count += menu_displaylist_add_setting(list, settings,
          MENU_ENUM_LABEL_VIDEO_SCREEN_SWAP, PARSE_ONLY_BOOL, false);
    video_driver_screen_layout_get(&values);
+   if (!include_everything)
+      menu_state_get_ptr()->screen_layout_listed = values.layout;
    if (     include_everything
          || values.layout == VIDEO_SCREEN_LAYOUT_LARGE_SMALL
          || values.layout == VIDEO_SCREEN_LAYOUT_HYBRID)
@@ -18442,10 +18487,13 @@ static bool menu_displaylist_ctl_internal(
       const char *browser_exts    = NULL;
       char ext_names[32];
       unsigned count              = 0;
+      unsigned kept_row           = 0;
       int ret                     = 0;
 
       if (type == DISPLAYLIST_INPUT_CONTROLLERS_LIST)
          menu_displaylist_keep_plays_as_row(menu_st, info->list);
+      else if (type == DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST)
+         kept_row = menu_displaylist_game_screens_row(menu_st, info->list);
       switch (type)
       {
          case DISPLAYLIST_NETWORK_HOSTING_SETTINGS_LIST:
@@ -20913,6 +20961,10 @@ static bool menu_displaylist_ctl_internal(
                case DISPLAYLIST_INPUT_CONTROLLERS_LIST:
                   menu_displaylist_restore_plays_as_row(menu_st, info->list,
                         0);
+                  break;
+               case DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST:
+                  menu_displaylist_restore_game_screens_row(menu_st,
+                        info->list, kept_row);
                   break;
                default:
                   break;

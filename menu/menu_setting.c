@@ -5673,6 +5673,24 @@ static bool setting_video_layout_take(void)
    return moved;
 }
 
+/* Game Screens lists its layout's rows: a layout written elsewhere has it
+ * built again, in place, while the menu shows it. A list already to be
+ * built is left alone: after a dropdown pick it is not the one shown. */
+static void setting_video_layout_relist(void)
+{
+   const char *label          = NULL;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   if (     setting_video_layout_value.layout == menu_st->screen_layout_listed
+         || !(menu_st->flags & MENU_ST_FLAG_ALIVE)
+         || (menu_st->flags & MENU_ST_FLAG_ENTRIES_NEED_REFRESH))
+      return;
+   menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+   if (string_is_equal(label,
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST_STR))
+      menu_st->flags |= MENU_ST_FLAG_PREVENT_POPULATE
+                      | MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+}
+
 static bool setting_video_screen_xr_take(unsigned moved);
 
 void menu_setting_video_screens_shown(void)
@@ -5727,6 +5745,7 @@ void menu_setting_video_screens_shown(void)
       disp_get_ptr()->flags |= GFX_DISP_FLAG_FB_DIRTY;
    if (setting_video_layout_take())
       disp_get_ptr()->flags |= GFX_DISP_FLAG_FB_DIRTY;
+   setting_video_layout_relist();
 }
 
 #ifdef HAVE_VIDEO_WINDOWS

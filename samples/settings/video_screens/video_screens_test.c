@@ -16043,6 +16043,180 @@ static void test_layout_rows(void)
    load_fixture("");
 }
 
+/* A layout from elsewhere, as a hotkey, a network command or the desktop
+ * companion writes it, lists its rows in place as the menu iterates. The
+ * list a dropdown pick goes back to is built as any other, and once. */
+static void test_layout_rows_elsewhere(void)
+{
+   const uint32_t refresh     = MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                              | MENU_ST_FLAG_PREVENT_POPULATE;
+   settings_t *settings       = config_get_ptr();
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_rows_t list;
+   rarch_setting_t *row;
+   unsigned l;
+   load_fixture("");
+   layout_menu_open();
+   menu_st->flags |= MENU_ST_FLAG_ALIVE;
+   menu_setting_video_screens_shown();
+   CHECK(!(menu_st->flags & refresh));
+   for (l = VIDEO_SCREEN_LAYOUT_LAST; l-- > 0; )
+   {
+      settings->uints.video_screen_layout = l;
+      menu_setting_video_screens_shown();
+      CHECK((menu_st->flags & refresh) == refresh);
+      window_menu_press(MENU_ACTION_NOOP);
+      CHECK(layout_menu_in_place);
+      CHECK(layout_menu_shows(l));
+      menu_setting_video_screens_shown();
+      CHECK(!(menu_st->flags & refresh));
+   }
+   /* A list already to be built stays as it is asked for, and the
+    * companion's own is not the one shown */
+   settings->uints.video_screen_layout = VIDEO_SCREEN_LAYOUT_SINGLE;
+   menu_st->flags                     |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   menu_setting_video_screens_shown();
+   CHECK(!(menu_st->flags & MENU_ST_FLAG_PREVENT_POPULATE));
+   menu_st->flags                     &= ~refresh;
+   memset(&list, 0, sizeof(list));
+   menu_displaylist_build_list(&list, settings,
+         DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
+   menu_rows_deinitialize(&list);
+   menu_setting_video_screens_shown();
+   CHECK((menu_st->flags & refresh) == refresh);
+   window_menu_press(MENU_ACTION_NOOP);
+   CHECK(layout_menu_shows(VIDEO_SCREEN_LAYOUT_SINGLE));
+   /* The companion writes the row itself */
+   row = menu_setting_find("video_screen_layout");
+   CHECK(row != NULL);
+   if (row)
+   {
+      *row->value.target.unsigned_integer = VIDEO_SCREEN_LAYOUT_HYBRID;
+      row->actions->change(row);
+      menu_setting_video_screens_shown();
+      CHECK((menu_st->flags & refresh) == refresh);
+      window_menu_press(MENU_ACTION_NOOP);
+      CHECK(layout_menu_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
+   }
+   for (l = 0; l < VIDEO_SCREEN_LAYOUT_LAST; l++)
+   {
+      layout_menu_pick(l);
+      CHECK(layout_menu_shows(l));
+      menu_setting_video_screens_shown();
+      CHECK(!(menu_st->flags & refresh));
+   }
+   /* Written while the dropdown is shown, then a pick, then Cancel */
+   for (l = 0; l < 2; l++)
+   {
+      window_menu_press(MENU_ACTION_OK);
+      CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST));
+      settings->uints.video_screen_layout = VIDEO_SCREEN_LAYOUT_LARGE_SMALL;
+      menu_setting_video_screens_shown();
+      CHECK(!(menu_st->flags & MENU_ST_FLAG_PREVENT_POPULATE));
+      menu_st->selection_ptr = VIDEO_SCREEN_LAYOUT_SINGLE;
+      window_menu_press(l ? MENU_ACTION_CANCEL : MENU_ACTION_OK);
+      CHECK(!layout_menu_in_place);
+      CHECK(layout_menu_shows(l ? VIDEO_SCREEN_LAYOUT_LARGE_SMALL
+               : VIDEO_SCREEN_LAYOUT_SINGLE));
+   }
+   /* Closed, nothing is asked for until the menu opens again */
+   menu_st->flags                     &= ~MENU_ST_FLAG_ALIVE;
+   settings->uints.video_screen_layout = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+   menu_setting_video_screens_shown();
+   CHECK(!(menu_st->flags & refresh));
+   menu_st->flags                     |= MENU_ST_FLAG_ALIVE;
+   menu_setting_video_screens_shown();
+   CHECK((menu_st->flags & refresh) == refresh);
+   window_menu_press(MENU_ACTION_NOOP);
+   CHECK(layout_menu_in_place);
+   CHECK(layout_menu_shows(VIDEO_SCREEN_LAYOUT_HORIZONTAL));
+   /* Another page is left alone */
+   window_menu_press(MENU_ACTION_CANCEL);
+   settings->uints.video_screen_layout = VIDEO_SCREEN_LAYOUT_VERTICAL;
+   menu_setting_video_screens_shown();
+   CHECK(!(menu_st->flags & refresh));
+   hdr_menu_close();
+   load_fixture("");
+}
+
+static unsigned layout_menu_navigated;
+
+static void layout_menu_navigation_set(void *data, bool scroll)
+{
+   layout_menu_navigated++;
+}
+
+/* A layout from elsewhere moves the rows under Screen Layout: the cursor
+ * stays on its row, or goes to Screen Layout when the row is gone, and
+ * the menu driver is told of a move */
+static void test_layout_rows_cursor(void)
+{
+   static const struct
+   {
+      unsigned from, to;
+      const char *on;
+      const char *then;
+   } cases[] = {
+      { VIDEO_SCREEN_LAYOUT_HYBRID,   VIDEO_SCREEN_LAYOUT_VERTICAL,
+        "video_screen_gap",           "video_screen_gap" },
+      { VIDEO_SCREEN_LAYOUT_VERTICAL, VIDEO_SCREEN_LAYOUT_HYBRID,
+        "video_split_screens",        "video_split_screens" },
+      { VIDEO_SCREEN_LAYOUT_VERTICAL, VIDEO_SCREEN_LAYOUT_HORIZONTAL,
+        "video_screen_small_size",    "video_screen_small_size" },
+      { VIDEO_SCREEN_LAYOUT_HYBRID,   VIDEO_SCREEN_LAYOUT_SINGLE,
+        "video_screen_gap",           "video_screen_layout" },
+      { VIDEO_SCREEN_LAYOUT_VERTICAL, VIDEO_SCREEN_LAYOUT_HYBRID,
+        "video_screen_small_size",    "video_screen_layout" },
+      { VIDEO_SCREEN_LAYOUT_HYBRID,   VIDEO_SCREEN_LAYOUT_SINGLE,
+        "video_screen2_display",      "video_screen2_display" }
+   };
+   settings_t *settings       = config_get_ptr();
+   struct menu_state *menu_st = menu_state_get_ptr();
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(cases); i++)
+   {
+      size_t was;
+      load_fixture("");
+      settings->uints.video_screen_layout = cases[i].from;
+      layout_menu_open();
+      window_menu_ctx.navigation_set      = layout_menu_navigation_set;
+      menu_st->flags                     |= MENU_ST_FLAG_ALIVE;
+      menu_setting_video_screens_shown();
+      window_menu_go(cases[i].on);
+      was                                 = menu_st->selection_ptr;
+      layout_menu_navigated               = 0;
+      settings->uints.video_screen_layout = cases[i].to;
+      menu_setting_video_screens_shown();
+      window_menu_press(MENU_ACTION_NOOP);
+      CHECK(layout_menu_in_place);
+      CHECK(layout_menu_lists(&window_menu_shown,
+               layout_menu_listed[cases[i].to]));
+      CHECK(window_menu_on(cases[i].then));
+      CHECK(layout_menu_navigated == (was != menu_st->selection_ptr));
+      hdr_menu_close();
+   }
+   /* Moved after the layout was seen, before the list is built */
+   load_fixture("");
+   settings->uints.video_screen_layout = VIDEO_SCREEN_LAYOUT_HYBRID;
+   layout_menu_open();
+   menu_st->flags                     |= MENU_ST_FLAG_ALIVE;
+   window_menu_go("video_screen_gap");
+   settings->uints.video_screen_layout = VIDEO_SCREEN_LAYOUT_VERTICAL;
+   menu_setting_video_screens_shown();
+   window_menu_go("video_layout_next_settings");
+   window_menu_press(MENU_ACTION_NOOP);
+   CHECK(window_menu_on("video_layout_next_settings"));
+   /* Another page's list is not taken for this one's */
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_NEXT_SETTINGS_LIST));
+   window_menu_go("video_layout_next_single");
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_on("video_layout_next_settings"));
+   hdr_menu_close();
+   load_fixture("");
+}
+
 /* The rows show and set the running views core's own values, Start gives
  * back the global ones, and with no such core they are the global
  * settings' */
@@ -20917,6 +21091,8 @@ int main(int argc, char **argv)
    test_screen_menu_follows_published();
    test_screen_menu_rows_offer_values();
    test_layout_rows();
+   test_layout_rows_elsewhere();
+   test_layout_rows_cursor();
    test_layout_rows_per_core();
    test_layout_rows_reset();
    test_layout_next_page();

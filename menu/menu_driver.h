@@ -730,6 +730,8 @@ struct menu_state
    /* unsigned alignment */
    unsigned input_dialog_kb_idx;
    unsigned video_screen_selected;
+   /* The layout whose rows Game Screens was last built with */
+   unsigned screen_layout_listed;
    /* The slots whose rows read "Pressed", a bit each */
    uint32_t pads_marked;
    /* Each slot's buttons and hats down at the last scan, folded */
