@@ -71,6 +71,56 @@ static void test_fixture_decodes(void)
    rvorbis_close(v);
 }
 
+/* What the decoder hands out is its channels' samples frame by frame,
+ * however many frames a call takes and whatever is asked for: its own
+ * channels, fewer, or more (the rest silent). */
+static void test_drain(void)
+{
+   enum { FRAMES = 61 };
+   static float left[FRAMES], right[FRAMES], out[FRAMES * 3 + 8];
+   rvorbis *v = (rvorbis *)calloc(1, sizeof(*v));
+   int want, step, i, c;
+   CHECK(v != NULL);
+   if (!v)
+      return;
+   for (i = 0; i < FRAMES; i++)
+   {
+      left[i]  = (float)(i + 1);
+      right[i] = (float)-(i + 1) * 0.5f;
+   }
+   v->channels           = 2;
+   v->channel_buffers[0] = left;
+   v->channel_buffers[1] = right;
+   for (want = 1; want <= 3; want++)
+      for (step = 1; step <= 9; step++)
+      {
+         float *at  = out;
+         int    got = 0, n;
+         v->channel_buffer_start = 0;
+         v->channel_buffer_end   = FRAMES;
+         for (i = 0; i < FRAMES * 3 + 8; i++)
+            out[i] = 99.0f;
+         while ((n = rvorbis_drain_float(v, want, &at, step)) > 0)
+            got += n;
+         CHECK(got == FRAMES && at == out + FRAMES * want);
+         for (i = 0; i < FRAMES; i++)
+            for (c = 0; c < want; c++)
+            {
+               float expect = c == 0 ? left[i] : c == 1 ? right[i] : 0.0f;
+               if (out[i * want + c] != expect)
+               {
+                  fprintf(stderr, "FAIL drain: %d channels, %d a call, frame %d\n",
+                        want, step, i);
+                  failures++;
+                  i = FRAMES;
+                  break;
+               }
+            }
+         CHECK(out[FRAMES * want] == 99.0f);
+      }
+   free(v);
+}
+
 /* Vorbis packs header fields from the low bit up */
 struct bitw { unsigned char *p; int bit; };
 
@@ -482,6 +532,7 @@ int main(void)
 {
    test_bounds();
    test_fixture_decodes();
+   test_drain();
    test_sparse_unused_lookup();
    test_lookup_range();
    test_longest_code();
