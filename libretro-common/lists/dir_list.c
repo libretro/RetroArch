@@ -266,7 +266,9 @@ static INLINE char *dir_listing_add_name(struct dir_listing *list,
    if (list->available <= len)
    {
       struct dir_listing_block *block;
-      size_t bytes = list->capacity < 64 ? list->capacity * 64 : 4096;
+      /* Grow name blocks with the row table up to 16 KiB. Keep
+       * published pointers stable while amortizing large scans. */
+      size_t bytes = list->capacity < 256 ? list->capacity * 64 : 16384;
       if (bytes <= len)
          bytes = len + 1;
       if (!(block = (struct dir_listing_block*)malloc(sizeof(*block) + bytes)))
