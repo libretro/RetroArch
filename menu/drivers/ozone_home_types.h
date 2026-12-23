@@ -55,9 +55,11 @@ typedef struct ozone_grid
 typedef struct ozone_settings_panes
 {
    char labels[32][128];
-   unsigned count, category, first, visible;
+   unsigned count, category, visible;
    int width, label_width, top, row;
-   bool focus;
+   float scroll;
+   int last_y;
+   bool focus, pressed, dragged, coasting, reveal;
 } ozone_settings_panes_t;
 
 typedef struct ozone_home

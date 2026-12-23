@@ -951,6 +951,7 @@ static int ozone_settings_select(ozone_handle_t *ozone,
       struct menu_row_view *entry, size_t i, unsigned category)
 {
    int ret;
+   ozone->home.panes.reveal = true;
    if (category == ozone->home.panes.category)
    {
       ozone->home.panes.focus = true;
@@ -1045,7 +1046,7 @@ static int ozone_home_activate(ozone_handle_t *ozone, bool options)
             ret = generic_action_ok_displaylist_push(NULL, NULL,
                   MENU_ENUM_LABEL_SETTINGS_STR, MENU_SETTING_ACTION,
                   menu_state_get_ptr()->selection_ptr, 0, ACTION_OK_DL_PUSH_DEFAULT);
-            h->panes.first = 0;
+            h->panes.scroll = 0;
             /* Resolve the deferred Settings push before reading its rows. */
             MENU_ENTRY_INITIALIZE(current);
             if (!ret)
@@ -1524,25 +1525,42 @@ static void ozone_draw_settings_categories(ozone_handle_t *ozone,
          - ozone->dimensions.footer_height;
    int line = MAX(1, ozone->dimensions.spacer_1px);
    int margin = p->width / 6;
+   bool clip = disp->dispctx && disp->dispctx->scissor_begin && disp->dispctx->scissor_end;
+   int viewport = MAX(1, height - 2 * (int)ozone->dimensions.entry_padding_vertical);
+   int limit, offset;
    unsigned i;
    if (height <= 0 || p->width <= margin + 6 * gap)
       return;
    p->top = ozone->dimensions.header_height + ozone->dimensions.entry_padding_vertical;
    p->row = MAX(1, ozone->dimensions.entry_height + 2 * gap);
-   p->visible = MIN(p->count, (unsigned)MAX(1,
-         (height - 2 * (int)ozone->dimensions.entry_padding_vertical) / p->row));
-   if (p->category < p->first)
-      p->first = p->category;
-   if (p->category >= p->first + p->visible)
-      p->first = p->category + 1 - p->visible;
-   p->first = MIN(p->first, p->count - p->visible);
+   p->visible = MIN(p->count, (unsigned)MAX(1, viewport / p->row));
+   limit = MAX(0, (int)p->count * p->row - viewport);
+   /* Only navigation follows the selection. A swipe can move the
+    * active category out of view without changing the controls. */
+   if (p->reveal)
+   {
+      int y = (int)p->category * p->row;
+      p->scroll = MAX(y + p->row - viewport, MIN(p->scroll, y));
+      p->reveal = false;
+   }
+   p->scroll = MAX(0.0f, MIN(p->scroll, limit));
+   offset = (int)roundf(p->scroll);
+   if (clip)
+      gfx_display_scissor_begin(disp, userdata, dims, 0,
+            ozone->dimensions.header_height, VIDEO_SCALE_PACK(p->width, height));
    gfx_display_draw_quad(disp, userdata, dims, p->width - line,
          ozone->dimensions.header_height, VIDEO_SCALE_PACK(line, height),
          dims, ozone->theme->entries_border, NULL);
-   for (i = 0; i < p->visible; i++)
+   for (i = 0; i < p->count; i++)
    {
-      int y = p->top + i * p->row;
-      bool current = p->first + i == p->category;
+      int y = p->top + (int)i * p->row - offset;
+      bool current = i == p->category;
+      if (y + p->row <= ozone->dimensions.header_height
+            || y >= ozone->dimensions.header_height + height)
+         continue;
+      if (!clip && (y < ozone->dimensions.header_height
+            || y + p->row - gap > ozone->dimensions.header_height + height))
+         continue;
       if (current)
       {
          if (p->focus)
@@ -1552,12 +1570,14 @@ static void ozone_draw_settings_categories(ozone_handle_t *ozone,
                VIDEO_SCALE_PACK(3 * line, p->row - 2 * gap), dims,
                ozone->theme_dynamic.cursor_border, NULL);
       }
-      ozone_home_text_aligned(ozone, dims, p->labels[p->first + i],
+      ozone_home_text_aligned(ozone, dims, p->labels[i],
             margin + 2 * gap, y + (p->row - gap) / 2, p->width - margin - 6 * gap,
             current ? ozone->theme->text_selected_rgba : ozone->theme->text_rgba,
             true, true);
    }
    font_flush(dims, &ozone->fonts.entries_label);
+   if (clip)
+      disp->dispctx->scissor_end(userdata, dims);
 }
 
 static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,

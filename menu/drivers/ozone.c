@@ -12666,6 +12666,11 @@ static int ozone_menu_entry_action(
    }
    if (!settings->uints.menu_ozone_main_menu_layout && !ozone->more_open)
    {
+      /* A pop can restore the Home root before the next render
+       * rebuilds its tiles. Never pass a second Back to Classic. */
+      if (action == MENU_ACTION_CANCEL && !ozone->home.active
+            && !ozone->home.classic && ozone_home_root(ozone))
+         return 0;
       if (ozone->home.active && ozone_home_root(ozone)
             && action != MENU_ACTION_NOOP && action != MENU_ACTION_SEARCH && action != MENU_ACTION_RESUME)
          return ozone_home_input(ozone, action, settings);
@@ -12680,6 +12685,12 @@ static int ozone_menu_entry_action(
          && !menu_input_dialog_get_display_kb())
    {
       ozone_settings_panes_t *p = &ozone->home.panes;
+      p->reveal = true;
+      if (p->coasting)
+      {
+         menu_st->input_state.pointer.y_accel = 0.0f;
+         p->coasting = false;
+      }
       if (action == MENU_ACTION_CANCEL ||
             (action == MENU_ACTION_LEFT && !p->focus && !ozone_is_current_entry_settings(i)))
       {
@@ -14658,6 +14669,41 @@ static void ozone_render(void *data,
    ozone_home_update(ozone, MENU_LIST_GET_SELECTION(menu_list, 0), settings, dims, pointer_enabled);
    if (ozone->home.panes.width)
    {
+      ozone_settings_panes_t *p = &ozone->home.panes;
+      int y = VIDEO_POS_Y(ozone->pointer.pos);
+      bool over = VIDEO_POS_X(ozone->pointer.pos) < p->width
+            && y > ozone->dimensions.header_height
+            && y < (int)VIDEO_SCALE_H(dims) - ozone->dimensions.footer_height;
+      if (pointer_enabled && over && ozone->wheel_notches)
+      {
+         p->scroll += 3.0f * ozone->wheel_notches * p->row;
+         ozone->wheel_notches = 0;
+         p->reveal = false;
+      }
+      if (p->pressed && !(ozone->pointer.flags & MENU_INP_PTR_FLG_PRESSED))
+         p->pressed = false;
+      if (p->pressed || p->coasting)
+      {
+         if (p->pressed && (ozone->pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+         {
+            p->dragged = true;
+            p->scroll += p->last_y - y;
+            p->last_y = y;
+         }
+         else if (p->coasting)
+         {
+            if (fabsf(pointer_y_accel_norm) < ozone->last_scale_factor || ozone->reduce_motion)
+            {
+               menu_input->pointer.y_accel = 0.0f;
+               p->coasting = false;
+            }
+            else
+               p->scroll -= ozone->pointer.y_accel;
+         }
+         ozone->pointer.y_accel = pointer_y_accel_norm = 0.0f;
+         p->reveal = false;
+         pointer_enabled = false;
+      }
       ozone->home.panes.width = ozone_settings_pane_width(ozone, dims);
       ozone->sidebar_offset = ozone->home.panes.width - ozone->dimensions_sidebar_width;
    }
@@ -17897,6 +17943,8 @@ static void ozone_populate_entries(
    ozone->home.panes.width = new_depth == 3 && ozone->home.panes.count
          && !menu_settings_search_active() && !menu_entries_search_get_terms()
          ? ozone_settings_pane_width(ozone, ozone->last_dims) : 0;
+   if (!ozone->home.panes.width)
+      ozone->home.panes.pressed = ozone->home.panes.coasting = false;
 
    if (!strcmp(label, MENU_ENUM_LABEL_DEFERRED_DATABASE_MANAGER_LIST_STR))
       ozone->flags            |=  OZONE_FLAG_IS_DB_MANAGER_LIST;
@@ -18612,6 +18660,17 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
       ozone->home.press_pos = VIDEO_POS_PACK(x, y);
       return 0;
    }
+   if (ozone->home.panes.width && !ozone->more_open)
+   {
+      ozone_settings_panes_t *p = &ozone->home.panes;
+      p->pressed = (int)x < p->width && (int)y > ozone->dimensions.header_height
+            && y < VIDEO_SCALE_H(ozone->last_dims) - ozone->dimensions.footer_height;
+      p->last_y = y;
+      p->dragged = p->coasting;
+      p->coasting = false;
+      if (p->pressed)
+         return 0;
+   }
    ozone->touch_stopped_scroll = ozone->entries_coasting && !ozone->more_open
          && !(ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
          && menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN
@@ -18676,30 +18735,35 @@ static int ozone_pointer_up(void *userdata,
                && y < height - ozone->dimensions.footer_height)))
       return ozone_home_release(ozone, x, y, gesture);
 
-   if (ozone->home.panes.width && !ozone->more_open
-         && (int)y > ozone->dimensions.header_height
-         && y < height - ozone->dimensions.footer_height)
+   if (ozone->home.panes.width && !ozone->more_open)
    {
       ozone_settings_panes_t *p = &ozone->home.panes;
-      if ((int)x < p->width)
+      bool inside = (int)y > ozone->dimensions.header_height
+            && y < height - ozone->dimensions.footer_height;
+      if (p->pressed)
       {
-         if (gesture == MENU_INPUT_GESTURE_SWIPE_UP || gesture == MENU_INPUT_GESTURE_SWIPE_DOWN)
+         int local = (int)y - p->top + (int)roundf(p->scroll);
+         p->pressed = false;
+         if (p->dragged || (menu_input->pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
+               || gesture == MENU_INPUT_GESTURE_SWIPE_UP || gesture == MENU_INPUT_GESTURE_SWIPE_DOWN)
          {
-            p->focus = true;
-            return ozone_menu_entry_action(ozone, entry, selection,
-                  gesture == MENU_INPUT_GESTURE_SWIPE_UP
-                  ? MENU_ACTION_SCROLL_DOWN : MENU_ACTION_SCROLL_UP);
+            p->scroll += p->last_y - (int)y;
+            p->coasting = menu_input->pointer.y_accel != 0.0f;
+            return 0;
          }
-         if ((gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
-               && (int)y >= p->top && p->row > 0)
+         if (inside && (int)x < p->width && local >= 0 && p->row > 0
+               && (gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS))
          {
-            unsigned row = (y - p->top) / p->row;
-            if (row < p->visible)
-               return ozone_settings_select(ozone, entry, selection, p->first + row);
+            unsigned row = local / p->row;
+            if (row < p->count)
+               return ozone_settings_select(ozone, entry, selection, row);
          }
          return 0;
       }
-      p->focus = false;
+      if (inside && (int)x < p->width)
+         return 0;
+      if (inside)
+         p->focus = false;
    }
 
    press_node = ozone->search_press_node;
