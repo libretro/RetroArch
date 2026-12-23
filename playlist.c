@@ -3183,7 +3183,9 @@ bool playlist_view_append(playlist_t *view, const struct playlist_entry *entry,
    dst = &view->entries[view->entries_len];
    memset(dst, 0, sizeof(*dst));
    db = !string_is_empty(entry->db_name) ? entry->db_name : fallback_db;
-   if ((entry->path && !(dst->path = strdup(entry->path)))
+   if ((entry->core_name && !(dst->core_name = strdup(entry->core_name)))
+         || (entry->core_path && !(dst->core_path = strdup(entry->core_path)))
+         || (entry->path && !(dst->path = strdup(entry->path)))
          || (entry->label && !(dst->label = strdup(entry->label)))
          || (db && !(dst->db_name = strdup(db))))
    {

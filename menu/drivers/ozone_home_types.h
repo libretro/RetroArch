@@ -1,7 +1,8 @@
 /* Home is a projection of visible menu entries and tabs. Only the main
  * thread resolves playlists and dispatches actions. */
 #define OZONE_HOME_RECENT 12
-#define OZONE_HOME_PAGE 18
+/* 9 x 6 plus a partial row on 4:3 screens. Control hits begin at 64. */
+#define OZONE_HOME_PAGE 63
 #define OZONE_HOME_DOCK 8
 enum ozone_home_id
 {
@@ -9,7 +10,7 @@ enum ozone_home_id
    OZ_HOME_IMPORT, OZ_HOME_LIBRARY, OZ_HOME_FAVORITES, OZ_HOME_HISTORY,
    OZ_HOME_NETPLAY, OZ_HOME_UPDATE, OZ_HOME_SETTINGS, OZ_HOME_QUIT,
    OZ_HOME_MENU, OZ_HOME_CIRCLE, OZ_HOME_BACK, OZ_HOME_GRID, OZ_HOME_COLLECTION,
-   OZ_HOME_CARD, OZ_HOME_COUNT
+   OZ_HOME_CARD, OZ_HOME_FILTER, OZ_HOME_SORT, OZ_HOME_COUNT
 };
 
 typedef struct ozone_home_item
@@ -18,6 +19,36 @@ typedef struct ozone_home_item
    unsigned index, seed;
    char label[NAME_MAX_LENGTH];
 } ozone_home_item_t;
+
+enum ozone_grid_control
+{
+   OZ_GRID_TILES = 0, OZ_GRID_GAMES = 64, OZ_GRID_LISTS,
+   OZ_GRID_FILTER, OZ_GRID_SORT, OZ_GRID_ZOOM, OZ_GRID_DISMISS, OZ_GRID_CHOICE
+};
+
+typedef struct ozone_grid_choice
+{
+   unsigned kind;
+   const char *name;
+} ozone_grid_choice_t;
+
+typedef struct ozone_grid_row
+{
+   unsigned index;
+   const char *name;
+   uint64_t value;
+} ozone_grid_row_t;
+
+typedef struct ozone_grid
+{
+   ozone_grid_row_t *order;
+   ozone_grid_choice_t *choices;
+   unsigned saved[2];
+   unsigned matches, next, choice_count, choice, filter, sort, focus, popup;
+   int zoom_x, zoom_y, zoom_w, zoom_pad;
+   int tab_x, tab_y, tab_w, rail, bottom, menu_x, menu_y, menu_w, line;
+   bool lists, dirty, reading;
+} ozone_grid_t;
 
 typedef struct ozone_home
 {
@@ -34,6 +65,7 @@ typedef struct ozone_home
    bool pending_options;
    unsigned page_start, total, page_size, saved_tile;
    bool grid;
+   ozone_grid_t browser;
    unsigned pointer_pos, press_pos;
    int press, pitch, size, top, left, step, row_step, diameter, dock_y, dock_x;
    bool active, lower, classic, dragged;

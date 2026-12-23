@@ -124,6 +124,8 @@ enum ozone_entry_shape
    OZONE_SHAPE_UI,
    OZONE_SHAPE_MENU_APPLY_TOGGLE,
    OZONE_SHAPE_MENU_APPLY_COG,
+   OZONE_SHAPE_GRID_FILTER,
+   OZONE_SHAPE_GRID_SORT,
    OZONE_SHAPE_GRID_BUTTON,
    OZONE_SHAPE_CARD,
    OZONE_SHAPE_HOUSE,
@@ -944,6 +946,28 @@ static MENU_ICON_GCC_SIZE void ozone_sidebar_mask(uint32_t *p, unsigned icon)
       case OZONE_SHAPE_CARD:
          OZ_BOX(32,32,32,32,2,false);
          break;
+      case OZONE_SHAPE_GRID_FILTER:
+      {
+         static const ozone_point_t outer[] = {
+            {7,10},{57,10},{57,15},{36,36},{36,51},{27,56},{27,36},{7,15}
+         };
+         static const ozone_point_t inner[] = {{13,14},{51,14},{32,34}};
+         OZ_POLY(outer,false);
+         OZ_POLY(inner,true);
+         break;
+      }
+      case OZONE_SHAPE_GRID_SORT:
+      {
+         static const ozone_point_t down[] = {
+            {18,12},{22,12},{22,46},{31,37},{34,40},{20,54},{6,40},{9,37},{18,46}
+         };
+         static const ozone_point_t up[] = {
+            {42,52},{46,52},{46,18},{55,27},{58,24},{44,10},{30,24},{33,27},{42,18}
+         };
+         OZ_POLY(down,false);
+         OZ_POLY(up,false);
+         break;
+      }
       case OZONE_SHAPE_GRID_BUTTON:
          for (i = 0; i < 4; i++)
          {

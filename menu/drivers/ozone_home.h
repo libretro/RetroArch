@@ -26,7 +26,9 @@ static const struct
    { OZONE_SHAPE_HOUSE, MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_HOME, 0 },
    { OZONE_SHAPE_GRID_BUTTON, MENU_ENUM_LABEL_VALUE_OZONE_ALL_GAMES, 0 },
    { OZONE_SHAPE_PLAYLIST, MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB, 0x368DE8 },
-   { OZONE_SHAPE_CARD, MSG_UNKNOWN, 0 }
+   { OZONE_SHAPE_CARD, MSG_UNKNOWN, 0 },
+   { OZONE_SHAPE_GRID_FILTER, MENU_ENUM_LABEL_VALUE_FILTER, 0 },
+   { OZONE_SHAPE_GRID_SORT, MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SORT, 0 }
 };
 
 /* Small, reusable pixel landscapes for titles with no local art.
@@ -160,6 +162,9 @@ static void ozone_home_clear(ozone_home_t *h)
 {
    ozone_home_catalog_t *c = h->catalog;
    ozone_home_clear_covers(h);
+   free(h->browser.order);
+   free(h->browser.choices);
+   memset(&h->browser, 0, sizeof(h->browser));
    if (c)
    {
       ozone_home_catalog_stop(c);
@@ -247,8 +252,17 @@ static playlist_t *ozone_home_catalog_step(ozone_handle_t *ozone,
          duplicate = !e || string_is_empty(e->path)
                || playlist_dedup_check_add(c->seen, c->view, e->path, true);
          /* Preserve native History indexes, including duplicate paths. */
-         if ((!duplicate || !c->tab) && !playlist_view_append(c->view, e, name))
-            goto finish;
+         if (e && (!duplicate || !c->tab))
+         {
+            struct playlist_entry copy = *e;
+            if (string_is_empty(e->core_path) || string_is_equal(e->core_path, "DETECT"))
+            {
+               copy.core_path = (char*)playlist_get_default_core_path(source);
+               copy.core_name = (char*)playlist_get_default_core_name(source);
+            }
+            if (!playlist_view_append(c->view, &copy, name))
+               goto finish;
+         }
          c->ends[c->tab] = (unsigned)playlist_size(c->view);
          if (!(c->next % 32) && !ozone_catalog_budget(&deadline))
             return c->view;
@@ -345,10 +359,27 @@ static void ozone_home_build(ozone_handle_t *ozone, const menu_rows_t *rows,
    h->last_time = 0;
 }
 
+static void ozone_home_move(ozone_home_t *h, int delta, bool wrap);
+#include "ozone_grid.h"
+
 static unsigned ozone_home_grid_columns(unsigned dims)
 {
+   static const unsigned wide[] = {10, 8, 6, 4};
+   static const unsigned standard[] = {9, 7, 5, 4};
+   static const unsigned portrait[] = {5, 4, 3, 2};
+   unsigned zoom = MIN(config_get_ptr()->uints.menu_ozone_grid_zoom, 3u);
    unsigned w = VIDEO_SCALE_W(dims), height = VIDEO_SCALE_H(dims);
-   return w < height ? 3 : w * 2 >= height * 3 ? 6 : 5;
+   return w < height ? portrait[zoom] : w * 2 >= height * 3 ? wide[zoom] : standard[zoom];
+}
+
+static unsigned ozone_home_grid_rows(unsigned dims)
+{
+   static const unsigned wide[] = {5, 4, 3, 2};
+   static const unsigned standard[] = {6, 4, 3, 3};
+   static const unsigned portrait[] = {10, 8, 6, 4};
+   unsigned zoom = MIN(config_get_ptr()->uints.menu_ozone_grid_zoom, 3u);
+   unsigned w = VIDEO_SCALE_W(dims), height = VIDEO_SCALE_H(dims);
+   return w < height ? portrait[zoom] : w * 2 >= height * 3 ? wide[zoom] : standard[zoom];
 }
 
 /* Only the visible page owns tiles and thumbnails. Indexes into the
@@ -357,28 +388,34 @@ static void ozone_home_grid_page(ozone_handle_t *ozone, playlist_t *pl,
       const menu_rows_t *rows, unsigned dims)
 {
    ozone_home_t *h = &ozone->home;
-   unsigned games = (unsigned)playlist_size(pl);
+   ozone_grid_t *b = &h->browser;
+   unsigned games = b->order ? b->matches : (unsigned)playlist_size(pl);
    unsigned i, absolute = h->page_start + h->tile;
    int library = ozone_home_row(rows, MENU_ENUM_LABEL_PLAYLISTS_TAB);
    h->columns = ozone_home_grid_columns(dims);
-   h->page_size = h->columns * (h->columns == 3 ? 6 : 3);
-   h->total = games;
-   if (!games || !h->catalog || h->catalog->done)
-      h->total += (unsigned)ozone->horizontal_list.size + (library >= 0);
+   h->page_size = h->columns * ozone_home_grid_rows(dims);
+   h->total = b->lists ? (unsigned)ozone->horizontal_list.size + (library >= 0) : games;
    absolute = MIN(absolute, h->total ? h->total - 1 : 0);
-   h->page_start = absolute / h->page_size * h->page_size;
+   h->page_start -= h->page_start % h->columns;
+   if (absolute < h->page_start)
+      h->page_start = absolute / h->columns * h->columns;
+   if (absolute >= h->page_start + h->page_size)
+      h->page_start = (absolute / h->columns + 1) * h->columns - h->page_size;
    h->tile = absolute - h->page_start;
    h->first = h->count = h->shortcuts = 0;
-   h->press = -1;
+   if (h->press != OZ_GRID_ZOOM)
+      h->press = -1;
    h->lower = false;
-   for (i = h->page_start; i < h->total && h->count < h->page_size; i++)
+   for (i = h->page_start; i < h->total && h->count < h->page_size + h->columns; i++)
    {
-      unsigned idx = i < games ? 0 : i - games;
-      if (i < games)
+      unsigned idx = i;
+      if (!b->lists)
       {
          const struct playlist_entry *e = NULL;
-         playlist_get_index(pl, i, &e);
-         ozone_home_add(h, false, OZ_HOME_RECENT, i,
+         if (b->order)
+            idx = b->order[i].index;
+         playlist_get_index(pl, idx, &e);
+         ozone_home_add(h, false, OZ_HOME_RECENT, idx,
                e && !string_is_empty(e->label) ? e->label :
                e && !string_is_empty(e->path) ? path_basename(e->path) : NULL);
       }
@@ -417,13 +454,29 @@ static void ozone_home_layout(ozone_handle_t *ozone, unsigned dims)
    h->last_time = now;
    if (h->grid)
    {
+      ozone_grid_t *b = &h->browser;
       int rows = h->page_size / h->columns;
-      gap = MAX(4, gap * 2 / 3);
-      h->pitch = MAX(gap + 1, MIN((w - gap * 4) / (int)h->columns,
-               (body * 85 / 100) / rows));
+      gap = MAX(3, gap * 2 / (rows > 4 ? 5 : 3));
+      b->bottom = height - ozone->dimensions.footer_height;
+      b->tab_w = MAX(1, MIN(w * 2 / 5, start * 4));
+      b->tab_x = w / 2 - b->tab_w;
+      b->tab_y = MAX(start, MIN(height / 10, 44));
+      b->rail = MAX(1, MIN(w / 7, b->tab_y));
+      h->top = b->tab_y + MAX(36, MAX(3 * gap, start * 2 / 3));
+      h->pitch = MAX(gap + 1, MIN((w - b->rail - 4 * gap) / (int)h->columns,
+               (b->bottom - h->top) * 10 / (rows * 10 + 2)));
       h->size = h->pitch - gap;
-      h->left = (w - (int)h->columns * h->pitch + gap) / 2;
-      h->top = start + (body - rows * h->pitch + gap) / 2;
+      h->left = (w + b->rail - (int)h->columns * h->pitch + gap) / 2;
+      if (h->top + rows * h->pitch < b->bottom - h->pitch / 3)
+         h->top += (b->bottom - h->top - rows * h->pitch - h->pitch / 3) / 2;
+      b->zoom_pad = MAX(1, MIN((h->top - b->tab_y) / 2, w / 20));
+      b->zoom_w = MAX(1, MIN(w / 5, b->zoom_pad * 6));
+      b->zoom_x = (w - b->zoom_w) / 2;
+      b->zoom_y = (h->top + b->tab_y) / 2;
+      b->line = MAX(1, MIN(b->tab_y, body / 8));
+      b->menu_w = MAX(1, MIN(w - 4 * gap, b->line * 9));
+      b->menu_x = (w - b->menu_w) / 2;
+      b->menu_y = start + (body - 7 * b->line) / 2;
       h->diameter = h->size / 3;
       return;
    }
@@ -475,6 +528,11 @@ static int ozone_home_hit(const ozone_home_t *h, int x, int y)
    if (h->grid)
    {
       int dx = x - h->left, dy = y - h->top;
+      int control = ozone_grid_hit(h, x, y);
+      if (control >= 0)
+         return control;
+      if (y >= h->browser.bottom)
+         return -1;
       if (dx < 0 || dy < 0 || dx / h->pitch >= (int)h->columns
             || dx % h->pitch >= h->size || dy % h->pitch >= h->size)
          return -1;
@@ -502,6 +560,18 @@ static void ozone_home_focus(ozone_home_t *h, int hit)
 {
    if (hit < 0)
       return;
+   if (h->grid)
+   {
+      if (hit >= OZ_GRID_CHOICE)
+         h->browser.choice = hit - OZ_GRID_CHOICE;
+      else if (hit >= OZ_GRID_GAMES && hit != OZ_GRID_DISMISS)
+         h->browser.focus = hit;
+      if (hit >= OZ_GRID_GAMES)
+         return;
+      h->browser.focus = 0;
+      if ((unsigned)hit >= h->page_size)
+         return;
+   }
    h->lower = (unsigned)hit >= h->count;
    if (h->lower)
       h->button = (unsigned)hit - h->count;
@@ -537,41 +607,43 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
       pl = NULL;
    if (h->grid)
    {
+      ozone_grid_t *b = &h->browser;
       ozone_home_catalog_t *c = h->catalog;
-      /* Keep the pressed page stable until release. */
-      if (c && c->view && !initial && h->press >= 0)
-         pl = c->view;
-      else if (!c || !c->done)
+      if (h->press == OZ_GRID_ZOOM && (ozone->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
+            && (ozone->pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+         ozone_grid_zoom_at(b, VIDEO_POS_X(ozone->pointer.pos), true);
+      if (c && (c->done || (!initial && h->press >= 0)))
+      {
+         if (c->view)
+            pl = c->view;
+      }
+      else
       {
          size_t before = c ? playlist_size(c->view) : 0;
          pl = ozone_home_catalog_step(ozone, settings, pl);
-         if (h->catalog && (h->catalog->done || before != playlist_size(pl)))
+         if (h->catalog && h->catalog->view && !b->lists && before != playlist_size(pl))
          {
-            if (h->count < h->page_size || !before)
+            if (h->count < h->page_size + h->columns)
                initial = true;
             else
-            {
                h->total = (unsigned)playlist_size(pl);
-               if (h->catalog->done)
-                  h->total += (unsigned)ozone->horizontal_list.size
-                        + (ozone_home_row(rows, MENU_ENUM_LABEL_PLAYLISTS_TAB) >= 0);
-            }
          }
       }
-      else if (c->view)
-         pl = c->view;
+      if (b->dirty)
+      {
+         ozone_grid_rebuild(h, pl);
+         initial = true;
+      }
+      if (b->reading && h->press < 0 && !b->lists
+            && ozone_grid_runtime_step(h, pl, settings))
+         initial = true;
    }
-   if (h->grid && (initial || h->tile >= h->count
-         || h->columns != ozone_home_grid_columns(dims)))
+   if (h->grid && (initial || (h->count && h->tile >= h->count)
+         || h->columns != ozone_home_grid_columns(dims)
+         || h->page_size != h->columns * ozone_home_grid_rows(dims)))
    {
       ozone_home_clear_covers(h);
       ozone_home_grid_page(ozone, pl, rows, dims);
-      if (!h->count)
-      {
-         ozone_home_clear(h);
-         h->grid = false;
-         pl = g_defaults.content_history;
-      }
       initial = true;
    }
    if (initial && !h->grid)
@@ -648,15 +720,26 @@ static void ozone_home_move(ozone_home_t *h, int delta, bool wrap)
    if (h->grid)
    {
       int target = pos + (int)h->page_start;
+      if (h->browser.popup)
+      {
+         ozone_grid_choice_move(&h->browser, delta);
+         return;
+      }
+      if (!h->total)
+         return;
+      h->browser.focus = 0;
       if (wrap)
          target = (target % (int)h->total + (int)h->total) % (int)h->total;
       target = MAX(0, MIN(target, (int)h->total - 1));
-      if (target < (int)h->page_start || target >= (int)(h->page_start + h->count))
+      if (target < (int)h->page_start || target >= (int)(h->page_start + h->page_size))
       {
+         unsigned start = (unsigned)target / h->columns * h->columns;
+         if ((unsigned)target >= h->page_start + h->page_size)
+            start = start + h->columns - h->page_size;
          h->press = -1;
          h->active = false;
-         h->page_start = target;
-         h->tile = 0;
+         h->page_start = start;
+         h->tile = (unsigned)target - start;
       }
       else
          h->tile = target - h->page_start;
@@ -832,6 +915,8 @@ static int ozone_home_input(ozone_handle_t *ozone, enum menu_action action,
    bool wrap = settings->bools.menu_navigation_wraparound_enable;
    if (h->grid)
    {
+      if (ozone_grid_input(ozone, action))
+         return 0;
       if (action == MENU_ACTION_CANCEL)
       {
          ozone_home_clear(h);
@@ -839,17 +924,13 @@ static int ozone_home_input(ozone_handle_t *ozone, enum menu_action action,
          h->tile = h->saved_tile;
          return 0;
       }
-      if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN
-            || action == MENU_ACTION_SCROLL_UP || action == MENU_ACTION_SCROLL_DOWN)
+      if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
       {
          unsigned pos = h->page_start + h->tile;
-         int step = (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
-               ? (int)h->columns : (int)h->page_size;
-         if ((action == MENU_ACTION_UP && pos < h->columns)
-               || (action == MENU_ACTION_DOWN && pos / h->columns == (h->total - 1) / h->columns))
+         if (action == MENU_ACTION_DOWN && pos / h->columns == (h->total - 1) / h->columns)
             return 0;
-         ozone_home_move(h, action == MENU_ACTION_UP || action == MENU_ACTION_SCROLL_UP
-               ? -step : step, false);
+         ozone_home_move(h, action == MENU_ACTION_UP
+               ? -(int)h->columns : (int)h->columns, false);
          return 0;
       }
    }
@@ -912,19 +993,41 @@ static int ozone_home_release(ozone_handle_t *ozone, unsigned x, unsigned y,
    int dy = (int)y - VIDEO_POS_Y(h->press_pos);
    int slop = MAX(6, h->diameter / 6);
    h->press = -1;
+   if (h->grid && press == OZ_GRID_ZOOM)
+   {
+      ozone_grid_zoom_at(&h->browser, (int)x, h->dragged || abs(dx) > slop);
+      return 0;
+   }
+   if (h->grid && (gesture == MENU_INPUT_GESTURE_SWIPE_UP
+            || gesture == MENU_INPUT_GESTURE_SWIPE_DOWN))
+   {
+      int delta = gesture == MENU_INPUT_GESTURE_SWIPE_UP ? 1 : -1;
+      ozone_home_move(h, delta * (h->browser.popup ? 1 : (int)h->columns), false);
+      return 0;
+   }
    if (gesture == MENU_INPUT_GESTURE_SWIPE_UP || gesture == MENU_INPUT_GESTURE_SWIPE_DOWN)
       return ozone_home_input(ozone, gesture == MENU_INPUT_GESTURE_SWIPE_UP
             ? MENU_ACTION_DOWN : MENU_ACTION_UP, config_get_ptr());
    else if (gesture == MENU_INPUT_GESTURE_SWIPE_LEFT || gesture == MENU_INPUT_GESTURE_SWIPE_RIGHT
          || (press >= 0 && abs(dx) > h->pitch / 4 && abs(dx) > abs(dy)))
    {
-      if (press >= 0)
+      if (press >= 0 && !h->grid)
          h->lower = (unsigned)press >= h->count;
       ozone_home_move(h, (dx < 0 ? 1 : -1) * (h->grid ? (int)h->page_size : 1), false);
    }
    else if (!h->dragged && press >= 0 && abs(dx) <= slop && abs(dy) <= slop
          && press == ozone_home_hit(h, x, y))
    {
+      if (h->grid && press >= OZ_GRID_GAMES)
+      {
+         ozone_grid_control(ozone, press);
+         return 0;
+      }
+      if (h->grid && (unsigned)press >= h->page_size)
+      {
+         ozone_home_move(h, press - (int)h->tile, false);
+         return 0;
+      }
       ozone_home_focus(h, press);
       if (gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
          return ozone_home_activate(ozone, false);
@@ -967,6 +1070,144 @@ static void ozone_home_glyph(ozone_handle_t *ozone, gfx_display_t *disp,
             0.0f, 1.0f, tint, matrix);
 }
 
+static const char *ozone_grid_filter_text(const ozone_grid_t *b, unsigned i,
+      char *buf, size_t len)
+{
+   const ozone_grid_choice_t *c;
+   if (!i)
+      return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_ALL);
+   c = &b->choices[i];
+   if (c->kind < OZ_FILTER_SYSTEM)
+      return c->name;
+   snprintf(buf, len, "%s  /  %s", msg_hash_to_str(c->kind == OZ_FILTER_SYSTEM
+         ? MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SYSTEM : MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_CORE),
+         c->name);
+   if (c->kind == OZ_FILTER_SYSTEM && string_is_equal_noncase(path_get_extension(buf), "lpl"))
+      path_remove_extension(buf);
+   return buf;
+}
+
+static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
+      void *userdata, unsigned dims, math_matrix_4x4 *matrix,
+      float *ink, float *accent, float *surface)
+{
+   ozone_home_t *h = &ozone->home;
+   ozone_grid_t *b = &h->browser;
+   int w = VIDEO_SCALE_W(dims);
+   int pad = MAX(2, b->tab_y / 16);
+   uint32_t normal = ozone->theme->text_rgba;
+   uint32_t selected = ozone->theme->text_selected_rgba;
+   unsigned i;
+   char buf[NAME_MAX_LENGTH];
+   for (i = 0; i < 2; i++)
+   {
+      int x = b->tab_x + (int)i * b->tab_w;
+      bool focused = b->focus == OZ_GRID_GAMES + i;
+      bool current = i == (unsigned)b->lists;
+      if (focused)
+         gfx_display_draw_quad(disp, userdata, dims, x, pad,
+               VIDEO_SCALE_PACK(b->tab_w, b->tab_y - pad * 2), dims, ozone->theme->selection, NULL);
+      if (current || focused)
+         gfx_display_draw_quad(disp, userdata, dims, x + pad, b->tab_y - pad,
+               VIDEO_SCALE_PACK(b->tab_w - pad * 2, pad), dims, focused ? ink : accent, NULL);
+      ozone_home_text(ozone, dims, msg_hash_to_str(i
+               ? MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB : MENU_ENUM_LABEL_VALUE_OZONE_ALL_GAMES),
+            x + b->tab_w / 2, b->tab_y / 2, b->tab_w - pad * 4,
+            current || focused ? selected : normal, true);
+   }
+   if (b->tab_x > b->tab_y / 2)
+   {
+      int side = b->tab_y / 2;
+      for (i = 0; i < 2; i++)
+      {
+         int cx = i ? w - b->tab_x / 2 : b->tab_x / 2;
+         int cy = b->tab_y / 2;
+         gfx_display_draw_quad(disp, userdata, dims, cx - side / 2, cy - side / 2,
+               VIDEO_SCALE_PACK(side, side), dims, surface, NULL);
+         ozone_home_text(ozone, dims, i ? "R" : "L", cx, cy, side, normal, false);
+      }
+   }
+   {
+      int x = b->zoom_x, y = b->zoom_y, len = b->zoom_w;
+      int r = MAX(3, b->zoom_pad / 2);
+      int mark = MAX(1, r / 4);
+      int knob = x + len * (int)MIN(config_get_ptr()->uints.menu_ozone_grid_zoom, 3u) / 3;
+      float *color = b->focus == OZ_GRID_ZOOM ? accent : ink;
+      gfx_display_draw_quad(disp, userdata, dims, x, y - mark / 2,
+            VIDEO_SCALE_PACK(len, mark), dims, color, NULL);
+      for (i = 0; i < 2; i++)
+      {
+         int cx = i ? x + len + b->zoom_pad : x - b->zoom_pad;
+         gfx_display_draw_quad(disp, userdata, dims, cx - r / 2, y - mark / 2,
+               VIDEO_SCALE_PACK(r + 1, mark), dims, color, NULL);
+         if (i)
+            gfx_display_draw_quad(disp, userdata, dims, cx - mark / 2, y - r / 2,
+                  VIDEO_SCALE_PACK(mark, r + 1), dims, color, NULL);
+      }
+      gfx_display_blend_begin(disp->dispctx, userdata);
+      ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
+            knob, y, 2 * r, color);
+      ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
+            knob, y, 2 * r - 2 * mark, ozone->theme->selection);
+      gfx_display_blend_end(disp->dispctx, userdata);
+   }
+   if (b->lists)
+      return;
+   gfx_display_blend_begin(disp->dispctx, userdata);
+   for (i = 0; i < 2; i++)
+   {
+      int cy = h->top + b->rail / 2 + (int)i * b->rail;
+      bool focused = b->focus == OZ_GRID_FILTER + i;
+      bool active = i ? b->sort != 0 : b->filter != 0;
+      if (focused)
+         ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
+               h->left / 2, cy, b->rail, accent);
+      ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
+            h->left / 2, cy, b->rail - 2 * pad, focused ? ozone->theme->selection : surface);
+      ozone_home_glyph(ozone, disp, userdata, dims, matrix, i ? OZ_HOME_SORT : OZ_HOME_FILTER,
+            h->left / 2, cy, b->rail / 2, active && !focused ? accent : ink);
+   }
+   gfx_display_blend_end(disp->dispctx, userdata);
+   {
+      int cy = (b->tab_y + h->top) / 2;
+      int span = MAX(1, b->zoom_x - 2 * b->zoom_pad - pad * 2);
+      bool busy = b->reading || (h->catalog && !h->catalog->done);
+      const char *filter = ozone_grid_filter_text(b, b->filter, buf, sizeof(buf));
+      ozone_home_text(ozone, dims, b->focus == OZ_GRID_FILTER
+               ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FILTER) : filter,
+            span / 2 + pad, cy, span - pad, b->focus == OZ_GRID_FILTER ? selected : normal, false);
+      ozone_home_text(ozone, dims, busy ? "..." : msg_hash_to_str(b->focus == OZ_GRID_SORT
+               ? MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SORT : ozone_grid_sorts[b->sort]),
+            w - span / 2 - pad, cy, span - pad, b->focus == OZ_GRID_SORT ? selected : normal, false);
+   }
+   if (b->popup)
+   {
+      unsigned first = ozone_grid_first(b);
+      unsigned n = ozone_grid_options(b);
+      bool sort = b->popup == OZ_GRID_SORT;
+      snprintf(buf, sizeof(buf), "%s   %u / %u", msg_hash_to_str(sort
+               ? MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SORT : MENU_ENUM_LABEL_VALUE_FILTER),
+            b->choice + 1, n);
+      ozone_home_text(ozone, dims, buf, w / 2, b->menu_y + b->line / 2, b->menu_w, normal, true);
+      for (i = first; i < n && i < first + 6; i++)
+      {
+         int y = b->menu_y + (int)(i - first + 1) * b->line;
+         bool focus = b->choice == i;
+         const char *label = sort ? msg_hash_to_str(ozone_grid_sorts[i])
+               : ozone_grid_filter_text(b, i, buf, sizeof(buf));
+         if (focus)
+         {
+            gfx_display_draw_quad(disp, userdata, dims, b->menu_x, y,
+                  VIDEO_SCALE_PACK(b->menu_w, b->line), dims, ozone->theme->selection, NULL);
+            gfx_display_draw_quad(disp, userdata, dims, b->menu_x, y,
+                  VIDEO_SCALE_PACK(pad, b->line), dims, accent, NULL);
+         }
+         ozone_home_text(ozone, dims, label, w / 2, y + b->line / 2,
+               b->menu_w - pad * 4, focus ? selected : normal, true);
+      }
+   }
+}
+
 static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
       void *userdata, unsigned dims, math_matrix_4x4 *matrix)
 {
@@ -976,6 +1217,8 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
    int size = h->size;
    int gap = h->pitch - size;
    int pad = MAX(2, (int)roundf(gap * (0.18f + h->focus * 0.16f)));
+   bool clip = h->grid && disp->dispctx && disp->dispctx->scissor_begin
+         && disp->dispctx->scissor_end;
    float ink[16], accent[16], surface[16];
    memcpy(ink, ozone->theme->text, sizeof(ink));
    memcpy(accent, ozone->theme_dynamic.cursor_border, sizeof(accent));
@@ -987,7 +1230,23 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
    else
       gfx_display_set_alpha(surface, 0.08f);
 
-   if (!h->lower)
+   if (h->grid)
+   {
+      ozone_grid_bar(ozone, disp, userdata, dims, matrix, ink, accent, surface);
+      if (h->browser.popup)
+         return;
+      if (!h->count)
+      {
+         ozone_home_text(ozone, dims, h->catalog && !h->catalog->done ? "..."
+                  : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ENTRIES_TO_DISPLAY),
+               w / 2, VIDEO_SCALE_H(dims) / 2, w - gap * 4, ozone->theme->text_rgba, true);
+         return;
+      }
+      if (clip)
+         gfx_display_scissor_begin(disp, userdata, dims, 0, 0,
+               VIDEO_SCALE_PACK(w, MAX(1, h->browser.bottom - pad)));
+   }
+   else if (!h->lower)
       ozone_home_text(ozone, dims, h->tiles[h->tile].label, w / 2,
             (ozone->dimensions.header_height + h->top) / 2, w - 4 * gap,
             ozone->theme->text_selected_rgba, true);
@@ -997,7 +1256,7 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
       const ozone_home_item_t *item = &h->tiles[i];
       int x = ozone_home_tile_x(h, i);
       int y = h->top + (h->grid ? (int)(i / h->columns) * h->pitch : 0);
-      bool focused = !h->lower && h->tile == i;
+      bool focused = !h->lower && !h->browser.focus && h->tile == i;
       static const unsigned palette[] = {
          0xFF9864, 0x65BDF6, 0xAE94FF, 0x57DBBC, 0xFF7096, 0xFFD269
       };
@@ -1014,7 +1273,7 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
             tint[j + 2] *= 0.74f;
          }
       }
-      if (x + size < 0 || x >= w)
+      if (x + size < 0 || x >= w || (h->grid && !clip && i >= h->page_size))
          continue;
       gfx_display_blend_begin(disp->dispctx, userdata);
       if (item->id == OZ_HOME_GRID)
@@ -1061,20 +1320,45 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
             ozone_home_glyph(ozone, disp, userdata, dims, matrix, item->id,
                   center, middle, size / 2, tint);
          gfx_display_blend_end(disp->dispctx, userdata);
-         ozone_home_text(ozone, dims, item->id == OZ_HOME_RESUME
-               ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RESUME_CONTENT) : item->label,
-               center, y + size * 4 / 5, size - gap, ozone->theme->text_rgba, true);
+         if (!h->grid || i < h->page_size)
+            ozone_home_text(ozone, dims, item->id == OZ_HOME_RESUME
+                  ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RESUME_CONTENT) : item->label,
+                  center, y + size * 4 / 5, size - gap, h->grid && focused
+                  ? ozone->theme->text_selected_rgba : ozone->theme->text_rgba,
+                  !h->grid || size > h->browser.line * 2);
       }
    }
    if (h->grid)
    {
-      char page[64];
-      int bottom = VIDEO_SCALE_H(dims) - ozone->dimensions.footer_height;
-      int end = h->top + (int)(h->page_size / h->columns) * h->pitch - gap;
-      snprintf(page, sizeof(page), "%u / %u%s", h->page_start + h->tile + 1, h->total,
-            h->catalog && !h->catalog->done ? " ..." : "");
-      ozone_home_text(ozone, dims, page, w / 2, (bottom + end) / 2,
-            w - gap * 2, ozone->theme->text_rgba, false);
+      if (clip)
+         disp->dispctx->scissor_end(userdata, dims);
+      if (!h->browser.focus)
+      {
+         const char *label = h->tiles[h->tile].label;
+         int line = MAX(1, h->browser.line * 3 / 4);
+         int cx = ozone_home_tile_x(h, h->tile) + size / 2;
+         int y = h->top + (int)(h->tile / h->columns) * h->pitch + size + pad;
+         int text_width = font_driver_get_message_width(ozone->fonts.entries_label.font,
+               label, strlen(label), 1.0f);
+         int width = MIN(w - 2 * gap, MAX(size, text_width + 2 * gap));
+         /* Short titles already fit on procedural tiles. */
+         if (!h->covers || h->tiles[h->tile].id != OZ_HOME_RECENT
+               || h->covers[h->tile].status != GFX_THUMBNAIL_STATUS_AVAILABLE)
+         {
+            int label_width = size > h->browser.line * 2 ? text_width
+                  : font_driver_get_message_width(ozone->fonts.footer.font,
+                        label, strlen(label), 1.0f);
+            if (label_width <= size - gap)
+               return;
+         }
+         cx = MAX(width / 2, MIN(w - width / 2, cx));
+         if (y + line >= h->browser.bottom)
+            y -= line + 2 * pad;
+         gfx_display_draw_quad(disp, userdata, dims, cx - width / 2, y,
+               VIDEO_SCALE_PACK(width, line), dims, ozone->theme->selection, NULL);
+         ozone_home_text(ozone, dims, label, cx, y + line / 2, width - gap,
+               ozone->theme->text_selected_rgba, true);
+      }
       return;
    }
    if (!h->lower)
