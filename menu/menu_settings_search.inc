@@ -310,6 +310,10 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
    settings_search_prepare(&query, terms);
    queue[0].screen = DISPLAYLIST_SETTINGS_ALL;
    queue[0].group  = NULL;
+   /* The scratch list is reused for each page and released after the
+    * search. Most pages fit without repeated row-array growth. */
+   if (!settings->bools.kiosk_mode_enable)
+      menu_rows_reserve(&settings_scan, 80);
    while (head < tail && !settings->bools.kiosk_mode_enable)
    {
       unsigned page = head++, ancestor;
