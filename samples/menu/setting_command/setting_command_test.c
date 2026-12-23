@@ -2547,6 +2547,54 @@ static void lane_core_option_dropdown(void)
    menu_rows_deinitialize(&list);
 }
 
+static bool core_option_highlighted(menu_rows_t *list)
+{
+   struct menu_row_view entry;
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.flags |= MENU_ENTRY_FLAG_BASELINE_ENABLED;
+   menu_entry_get_draw(&entry, 0, list);
+   return (entry.flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) != 0;
+}
+
+static void lane_core_option_highlight(void)
+{
+   settings_t *settings = config_get_ptr();
+   runloop_state_t *runloop = runloop_state_get_ptr();
+   core_option_manager_t *saved = runloop->core_options;
+   int source = settings->ints.menu_changed_setting_source;
+   unsigned color = settings->uints.menu_changed_setting_color;
+   core_option_manager_t manager = {0};
+   struct core_option option = {0};
+   struct retro_core_option_value elems[2] = {{"disabled", NULL}, {"enabled", NULL}};
+   menu_rows_t list = {0};
+
+   option.vals = elems;
+   option.num_values = ARRAY_SIZE(elems);
+   option.default_index = 1;
+   option.index = 1;
+   manager.opts = &option;
+   manager.size = 1;
+   runloop->core_options = &manager;
+   settings->ints.menu_changed_setting_source = MENU_CHANGED_SETTING_SOURCE_DEFAULT;
+   settings->uints.menu_changed_setting_color = MENU_CHANGED_SETTING_COLOR_AUTO;
+   menu_entries_append(&list, "Option", "", MENU_ENUM_LABEL_CORE_OPTION_ENTRY,
+         MENU_SETTINGS_CORE_OPTION_START, 0, 0, NULL);
+
+   CHECK(!core_option_highlighted(&list), "core option at its default is not highlighted");
+   option.index = 0;
+   CHECK(core_option_highlighted(&list), "core option off its default is highlighted");
+   settings->uints.menu_changed_setting_color = MENU_CHANGED_SETTING_COLOR_OFF;
+   CHECK(!core_option_highlighted(&list), "highlight color off");
+   settings->uints.menu_changed_setting_color = MENU_CHANGED_SETTING_COLOR_AUTO;
+   settings->ints.menu_changed_setting_source = MENU_CHANGED_SETTING_SOURCE_CONFIG;
+   CHECK(!core_option_highlighted(&list), "the global configuration holds no core options");
+
+   settings->ints.menu_changed_setting_source = source;
+   settings->uints.menu_changed_setting_color = color;
+   runloop->core_options = saved;
+   menu_rows_deinitialize(&list);
+}
+
 static void lane_setting_meter(void)
 {
    struct menu_row_view entry = {0};
@@ -3034,6 +3082,7 @@ int main(int argc, char *argv[])
    lane_manual_scan_names(dir);
 #endif
    lane_core_option_dropdown();
+   lane_core_option_highlight();
    lane_setting_meter();
    lane_settings_search();
    if (argc > 1 && !strcmp(argv[1], "--settings-search"))
