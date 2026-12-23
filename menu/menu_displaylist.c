@@ -491,6 +491,34 @@ static int overlay_editor_row_ok(const char *path, const char *label,
    return 0;
 }
 
+/* Direction callbacks receive no row index. Borrow the selected row to
+ * resolve its stable property ID, independent of filters or list order. */
+static int overlay_editor_row_step(unsigned side)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_list_t *list = menu_st->entries.list;
+   menu_rows_t *rows = list ? MENU_LIST_GET_SELECTION(list, 0) : NULL;
+   size_t idx = menu_st->selection_ptr;
+   size_t row;
+
+   if (!rows || idx >= rows->size)
+      return 0;
+   row = rows->list[idx].entry_idx / 2;
+   if (row >= EDIT_SAVE)
+      return 0;
+   return overlay_editor_row_ok(NULL, NULL, 0, idx, row * 2 + side);
+}
+
+static int overlay_editor_row_left(unsigned type, const char *label, bool wraparound)
+{
+   return overlay_editor_row_step(0);
+}
+
+static int overlay_editor_row_right(unsigned type, const char *label, bool wraparound)
+{
+   return overlay_editor_row_step(1);
+}
+
 static unsigned overlay_editor_source_row(menu_rows_t *list)
 {
    const char *path = overlay_editor_source();
@@ -643,7 +671,14 @@ static unsigned overlay_editor_list(menu_rows_t *list, bool show_advanced)
             continue;
          cbs = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata;
          if (cbs)
+         {
             cbs->action_ok = overlay_editor_row_ok;
+            if (row < EDIT_SAVE)
+            {
+               cbs->action_left  = overlay_editor_row_left;
+               cbs->action_right = overlay_editor_row_right;
+            }
+         }
          count++;
       }
       /* Keep the canvas action first for gamepad and touch navigation. */
