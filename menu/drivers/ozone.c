@@ -4205,6 +4205,23 @@ static void ozone_draw_cursor_fallback(
          NULL);
 }
 
+/* Fade the accent towards the value column. Keep the animated border
+ * and theme colours untouched when drawing outgoing rows. */
+static void ozone_draw_row_accent(gfx_display_t *p_disp, void *userdata,
+      unsigned video_dims, int x, int y, unsigned width, unsigned height,
+      const float *accent, float alpha)
+{
+   float color[16];
+   if (alpha <= 0.0f || width > VIDEO_SCALE_W(video_dims))
+      return;
+
+   memcpy(color, accent, sizeof(color));
+   color[3] = color[11] = alpha;
+   color[7] = color[15] = 0.0f;
+   gfx_display_draw_quad(p_disp, userdata, video_dims, x, y,
+         VIDEO_SCALE_PACK(width, height), video_dims, color, NULL);
+}
+
 static void ozone_draw_cursor(
       ozone_handle_t *ozone,
       gfx_display_t *p_disp,
@@ -4219,6 +4236,7 @@ static void ozone_draw_cursor(
 {
    int new_x = x_offset;
    int new_y = y;
+   const float *accent = ozone->theme_dynamic.cursor_border;
 
    /* Apply wiggle animation if needed */
    if (ozone->flags2 & OZONE_FLAG2_CURSOR_WIGGLING)
@@ -4241,6 +4259,8 @@ static void ozone_draw_cursor(
             alpha,
             mymat);
    else
+   {
+      accent = ozone->theme_dynamic.selection_border;
       ozone_draw_cursor_fallback(ozone,
             p_disp,
             userdata,
@@ -4250,6 +4270,12 @@ static void ozone_draw_cursor(
             height,
             new_y,
             alpha);
+   }
+
+   ozone_draw_row_accent(p_disp, userdata, video_dims,
+         new_x - ozone->dimensions.spacer_3px, new_y,
+         width + 2 * ozone->dimensions.spacer_3px, height,
+         accent, 0.12f * alpha);
 }
 
 const enum msg_hash_enums ozone_system_tabs_label[OZONE_SYSTEM_TAB_LAST] = {
@@ -4636,6 +4662,11 @@ OZONE_NOINLINE static void ozone_draw_sidebar(
       int top    = (int)((float)selection_y + ozone->animations.scroll_y_sidebar)
             + (ozone->dimensions.sidebar_entry_height - height) / 2;
       float color[16];
+      ozone_draw_row_accent(p_disp, userdata, video_dims,
+            ozone->sidebar_offset + ozone->dimensions.sidebar_padding_horizontal,
+            (int)((float)selection_y + ozone->animations.scroll_y_sidebar),
+            entry_width, ozone->dimensions.sidebar_entry_height,
+            ozone->theme->text_selected, 0.08f * ozone->animations.alpha);
       memcpy(color, ozone->theme->text_selected, sizeof(color));
       gfx_display_set_alpha(color, 0.6f * ozone->animations.alpha);
       gfx_display_draw_quad(p_disp, userdata, video_dims,
