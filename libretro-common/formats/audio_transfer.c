@@ -5608,13 +5608,13 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
             if (isvorbis && nstreams > 1 && !chained)
             {
                const uint8_t *id, *setup;
+               uint32_t id_len, setup_len;
                if (v->stream)
                {
                   rvorbis_stream_free(v->stream);
                   v->stream  = NULL;
                   v->handle  = NULL;
                }
-               uint32_t id_len, setup_len;
                v->ogg_pkt    = 1;
                v->ogg_serial = ser;
                v->pg_off     = 0;

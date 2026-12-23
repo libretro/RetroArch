@@ -1155,6 +1155,20 @@ static const char *ozone_grid_filter_text(const ozone_grid_t *b, unsigned i,
    return buf;
 }
 
+/* An opaque colour's four vertices; a colour known only at run time
+ * cannot initialise an array in C89. */
+static void ozone_home_tint(float *tint, uint32_t rgb)
+{
+   unsigned j;
+   for (j = 0; j < 16; j += 4)
+   {
+      tint[j]     = HEX_R(rgb);
+      tint[j + 1] = HEX_G(rgb);
+      tint[j + 2] = HEX_B(rgb);
+      tint[j + 3] = 1.0f;
+   }
+}
+
 static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
       void *userdata, unsigned dims, math_matrix_4x4 *matrix,
       float *ink, float *accent, float *surface)
@@ -1342,7 +1356,8 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
       };
       uint32_t rgb = item->id == OZ_HOME_RECENT ? palette[item->seed % ARRAY_SIZE(palette)]
             : ozone_home_style[item->id].color;
-      float tint[16] = COLOR_HEX_TO_FLOAT(rgb, 1.0f);
+      float tint[16];
+      ozone_home_tint(tint, rgb);
       if (item->id == OZ_HOME_RECENT && ozone->theme == &ozone_theme_light)
       {
          unsigned j;
@@ -1467,7 +1482,8 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
       int cy = ozone_home_button_y(h, i) + h->diameter / 2;
       bool focused = h->lower && h->button == i;
       uint32_t rgb = ozone_home_style[id].color;
-      float tint[16] = COLOR_HEX_TO_FLOAT(rgb, 1.0f);
+      float tint[16];
+      ozone_home_tint(tint, rgb);
       if (focused)
          ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
                cx, cy, h->diameter + pad * 2, accent);
