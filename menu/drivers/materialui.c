@@ -16296,7 +16296,7 @@ static int materialui_drop_playlist_image(materialui_handle_t *mui,
       }
       for (slot = 0; slot < (secondary ? 2u : 1u); slot++)
       {
-         gfx_thumbnail_path_data_t *path;
+         gfx_thumbnail_path_data_t *path = menu->thumbnail_path_data;
          enum gfx_thumbnail_id id = slot ? GFX_THUMBNAIL_LEFT : GFX_THUMBNAIL_RIGHT;
          if (slot && desktop)
             y += h + mui->margin;
@@ -16306,13 +16306,14 @@ static int materialui_drop_playlist_image(materialui_handle_t *mui,
                   : &node->thumbnails->primary, x, y, VIDEO_SCALE_PACK(w, h),
                   GFX_THUMBNAIL_ALIGN_CENTRE))
             continue;
-         path = gfx_thumbnail_path_init();
-         if (path && gfx_thumbnail_set_system(path, menu->thumbnail_path_data->system, mui->playlist)
-               && gfx_thumbnail_set_content_playlist(path, mui->playlist, list->list[row].entry_idx)
+         /* Use the same per-row scratch as the thumbnail streams.
+          * The system is already set and the drop consumes the path
+          * synchronously or copies it for the HTTP task. */
+         if (path->system[0] && gfx_thumbnail_set_content_playlist(
+                  path, mui->playlist, list->list[row].entry_idx)
                && gfx_thumbnail_update_path(path, id)
                && menu_thumbnail_replace(drop, slot ? path->left_path : path->right_path, path))
             gfx_thumbnail_reset(slot ? &node->thumbnails->secondary : &node->thumbnails->primary);
-         free(path);
          return 0;
       }
    }

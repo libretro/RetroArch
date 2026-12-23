@@ -11439,8 +11439,9 @@ bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown
 {
 #ifdef HAVE_RPNG
    const char *root = config_get_ptr()->paths.directory_thumbnails;
-   char dst[PATH_MAX_LENGTH], relative[PATH_MAX_LENGTH];
-   char *system_end, *type_end;
+   char dst[PATH_MAX_LENGTH];
+   const char *relative, *category, *end;
+   size_t category_len;
    enum image_type_enum type;
    const char *src;
    void *bytes = NULL;
@@ -11460,23 +11461,25 @@ bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown
          return false;
       while (n && PATH_CHAR_IS_SLASH(root[n-1]))
          n--;
-      if (strncmp(root, dst, n) || !PATH_CHAR_IS_SLASH(dst[n])
-            || strlcpy(relative, dst + n + 1, sizeof(relative)) >= sizeof(relative))
+      if (strncmp(root, dst, n) || !PATH_CHAR_IS_SLASH(dst[n]))
          return false;
+      relative = dst + n + 1;
    }
-   system_end = strpbrk(relative, "/\\");
-   if (!system_end || system_end == relative)
+   category = strpbrk(relative, "/\\");
+   if (!category || category == relative
+         || (relative[0] == '.' && (category == relative + 1
+               || (relative[1] == '.' && category == relative + 2))))
       return false;
-   *system_end++ = 0;
-   type_end = strpbrk(system_end, "/\\");
-   if (!type_end || !type_end[1] || strpbrk(type_end + 1, "/\\")
-         || string_is_equal(relative, "..") || string_is_equal(relative, "."))
+   category++;
+   end = strpbrk(category, "/\\");
+   if (!end || !end[1] || strpbrk(end + 1, "/\\"))
       return false;
-   *type_end = 0;
-   if (!string_is_equal(system_end, "Named_Boxarts")
-         && !string_is_equal(system_end, "Named_Snaps")
-         && !string_is_equal(system_end, "Named_Titles"))
+   category_len = end - category;
+#define CATEGORY_IS(str) (category_len == STRLEN_CONST(str) && !memcmp(category, str, category_len))
+   if (!CATEGORY_IS("Named_Boxarts") && !CATEGORY_IS("Named_Snaps")
+         && !CATEGORY_IS("Named_Titles"))
       return false;
+#undef CATEGORY_IS
    src = drop->data;
 #ifdef HAVE_NETWORKING
    if (drop->url)
