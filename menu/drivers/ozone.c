@@ -964,6 +964,7 @@ struct ozone_handle
    bool cover_load_visible;
    bool cover_list;
    bool old_cover_list;
+   bool old_grouped;
    bool cover_details_open;
    unsigned cover_row_height;
    unsigned cover_thumbnail_type;
@@ -5993,6 +5994,8 @@ static void ozone_list_cache(void *data,
 
    scale_factor               = ozone->last_scale_factor;
    ozone->selection_old_list  = ozone->selection;
+   ozone->old_grouped         = menu_has_settings_groups(
+         MENU_LIST_GET(menu_list, 0), MENU_SETTINGS_TAB);
    ozone->scroll_old          = ozone->animations.scroll_y;
 
    ozone->flags              |=  OZONE_FLAG_NEED_COMPUTE;
@@ -7821,7 +7824,7 @@ static void ozone_draw_entries(
          && (ozone->pointer_entries_selection != OZONE_ENTRY_NONE)
          && (ozone->pointer_entries_selection < entries_end);
 
-   if (menu_show_sublabels)
+   if (menu_show_sublabels || grouped || (old_list && ozone->old_grouped))
       sublabel_max_width             = ozone_get_sublabel_max_width(ozone,
             video_info_width, entry_padding, &sublabel_indent);
 
@@ -7959,8 +7962,7 @@ static void ozone_draw_entries(
       if (grouped)
       {
          unsigned group = menu_settings_group(selection_buf, i);
-         unsigned gutter = ozone->dimensions.entry_icon_size
-               + 2 * ozone->dimensions.entry_icon_padding;
+         unsigned gutter = ozone->dimensions.entry_icon_padding + sublabel_indent;
          if (i && i == first_entry)
             previous_group = menu_settings_group(selection_buf, i - 1);
          if (i && group == previous_group && gutter < entry_width / 4)
@@ -8083,7 +8085,11 @@ border_iterate:
       const char *entry_rich_label = NULL;
       const char *entry_value      = NULL;
       bool entry_selected          = false;
-      int text_offset              = -ozone->dimensions.entry_icon_padding - ozone->dimensions.entry_icon_size;
+      /* Keep iconless settings in the same column as their neighbours,
+       * including when the previous page slides out. */
+      int text_offset              = (old_list ? ozone->old_grouped : grouped)
+            && sublabel_indent ? 0
+            : -ozone->dimensions.entry_icon_padding - ozone->dimensions.entry_icon_size;
       float *icon_color            = NULL;
 
       node                           = old_list
