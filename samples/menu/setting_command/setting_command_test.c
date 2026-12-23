@@ -2984,6 +2984,81 @@ static void lane_input_port_rows(void)
    settings->uints.input_max_users = saved;
 }
 
+/* Hotkeys and numbered network rows keep labels in their destination
+ * list when there is more than one, including with a driver destructor. */
+static void lane_generated_settings_rows(void)
+{
+   settings_t *settings = config_get_ptr();
+   bool advanced = settings->bools.menu_show_advanced_settings;
+   unsigned saved = settings->uints.input_max_users;
+   rarch_setting_t *token;
+   menu_rows_t hotkeys = {0};
+   settings->uints.input_max_users = MAX_USERS;
+   token = menu_setting_new();
+   CHECK(token != NULL, "generated settings index built");
+   if (token)
+   {
+      hotkeys.userdata_free = free;
+      menu_displaylist_build_list(&hotkeys, settings,
+            DISPLAYLIST_INPUT_HOTKEY_BINDS_LIST, false);
+      CHECK(hotkeys.size > 1 && hotkeys.strings, "hotkey labels share storage");
+      menu_rows_deinitialize(&hotkeys);
+      menu_setting_free(token);
+      free(token);
+   }
+#if defined(HAVE_NETWORKING) && defined(HAVE_NETWORK_CMD)
+   {
+      unsigned pass;
+      settings->bools.menu_show_advanced_settings = true;
+      for (pass = 0; pass < 3; pass++)
+      {
+         menu_rows_t list = {0};
+         unsigned users = pass == 0 ? 0 : pass == 1 ? 1 :
+               (MAX_USERS < 3 ? MAX_USERS : 3);
+         unsigned count;
+         settings->uints.input_max_users = users;
+         token = menu_setting_new();
+         CHECK(token != NULL, "network settings index built");
+         if (!token)
+            continue;
+         list.userdata_free = free;
+         count = menu_displaylist_build_list(&list, settings,
+               DISPLAYLIST_NETWORK_REMOTE_USERS_LIST, false);
+         CHECK(count == users && list.size == users, "network user row count");
+         CHECK(users > 1 ? list.strings != NULL : list.strings == NULL,
+               "network user string pool follows list size");
+         menu_rows_deinitialize(&list);
+         menu_setting_free(token);
+         free(token);
+      }
+   }
+#endif
+#ifdef HAVE_NETWORKING
+   {
+      menu_rows_t list = {0};
+      unsigned count;
+      settings->uints.input_max_users = MAX_USERS;
+      settings->bools.menu_show_advanced_settings = true;
+      token = menu_setting_new();
+      CHECK(token != NULL, "netplay settings index built");
+      if (token)
+      {
+         list.userdata_free = free;
+         count = menu_displaylist_build_list(&list, settings,
+               DISPLAYLIST_NETPLAY_REQUEST_DEVICES_LIST, false);
+         CHECK(count == MAX_USERS && list.size == MAX_USERS, "netplay request row count");
+         CHECK(MAX_USERS > 1 ? list.strings != NULL : list.strings == NULL,
+               "netplay request strings share storage");
+         menu_rows_deinitialize(&list);
+         menu_setting_free(token);
+         free(token);
+      }
+   }
+#endif
+   settings->uints.input_max_users = saved;
+   settings->bools.menu_show_advanced_settings = advanced;
+}
+
 /* Only Ozone and MaterialUI expose the extra sublabel selection row.
  * Keep that conditional row while reserving the surrounding list. */
 static void lane_menu_views_sublabel(void)
@@ -3133,6 +3208,13 @@ int main(int argc, char *argv[])
       return failures ? 1 : 0;
    }
 #endif
+
+   if (argc > 1 && !strcmp(argv[1], "--generated-rows"))
+   {
+      lane_generated_settings_rows();
+      scratch_remove(dir);
+      return failures ? 1 : 0;
+   }
 
    lane_input_port_rows();
    lane_menu_views_sublabel();

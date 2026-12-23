@@ -510,6 +510,7 @@ jobs:
           samples/menu/setting_command/build.sh
           ./samples/menu/setting_command/setting_command_test
           ./samples/menu/setting_command/setting_command_test --network-growth
+          ./samples/menu/setting_command/setting_command_test --generated-rows
           make -C samples/menu/setting_command clean
 
       - name: Hot function budget

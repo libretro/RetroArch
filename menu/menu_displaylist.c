@@ -11520,6 +11520,35 @@ static VIDEO_NOINLINE void menu_displaylist_reserve_settings_rows(
       menu_rows_reserve(list, list->size + extra);
 }
 
+/* Numbered user rows share their lifetime with the destination list.
+ * Search scans do not install action callbacks or copy row strings. */
+static VIDEO_NOINLINE unsigned menu_displaylist_numbered_settings(
+      menu_rows_t *list, settings_t *settings, enum msg_hash_enums base,
+      unsigned max_users, enum menu_displaylist_parse_type parse_type)
+{
+   unsigned user, count = 0;
+   bool tried_pool = false;
+   for (user = 0; user < max_users; user++)
+   {
+      size_t before = list->size;
+      if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+               (enum msg_hash_enums)(base + user), parse_type, false) == 0)
+      {
+         if (!count)
+            menu_displaylist_reserve_settings_rows(list,
+                  max_users - user - 1, true);
+         count++;
+      }
+      if (!tried_pool && !list->strings && list->actiondata_free
+            && list->size > before && max_users - user > 1)
+      {
+         tried_pool = true;
+         menu_rows_set_strings(list, 512);
+      }
+   }
+   return count;
+}
+
 /* One loop for the runs of settings entries the displaylist switch
  * used to spell out call by call; a run is a readable table now. */
 static VIDEO_NOINLINE unsigned menu_displaylist_parse_settings_rows(
@@ -12685,26 +12714,14 @@ unsigned menu_displaylist_build_list(
          break;
 #ifdef HAVE_NETWORKING
       case DISPLAYLIST_NETWORK_REMOTE_USERS_LIST:
-         {
-            unsigned user;
-            for (user = 0; user < settings->uints.input_max_users; user++)
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     (enum msg_hash_enums)
-                        (MENU_ENUM_LABEL_NETWORK_REMOTE_USER_1_ENABLE + user),
-                     PARSE_ONLY_BOOL, false) == 0)
-                  count++;
-         }
+         count = menu_displaylist_numbered_settings(list, settings,
+               MENU_ENUM_LABEL_NETWORK_REMOTE_USER_1_ENABLE,
+               settings->uints.input_max_users, PARSE_ONLY_BOOL);
          break;
       case DISPLAYLIST_NETPLAY_REQUEST_DEVICES_LIST:
-         {
-            unsigned user;
-            for (user = 0; user < MAX_USERS; user++)
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                     (enum msg_hash_enums)
-                        (MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICE_1 + user),
-                     PARSE_ONLY_BOOL, false) == 0)
-                  count++;
-         }
+         count = menu_displaylist_numbered_settings(list, settings,
+               MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICE_1,
+               MAX_USERS, PARSE_ONLY_BOOL);
          break;
 #endif
       case DISPLAYLIST_INPUT_SENSOR_SETTINGS_LIST:
@@ -12743,33 +12760,13 @@ unsigned menu_displaylist_build_list(
          break;
 #endif
       case DISPLAYLIST_INPUT_RETROPAD_BINDS_LIST:
-         {
-            unsigned user;
-            bool tried_pool             = false;
-            unsigned max_users          = settings->uints.input_max_users;
-            for (user = 0; user < max_users; user++)
-            {
-               size_t before = list->size;
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_USER_1_BINDS + user),
-                        PARSE_ACTION, false) != -1)
-               {
-                  if (!count)
-                     menu_displaylist_reserve_settings_rows(list, max_users - user - 1, true);
-                  count++;
-               }
-               /* Search scans have no action callbacks and do not copy labels. */
-               if (!tried_pool && !list->strings && list->actiondata_free
-                     && list->size > before && max_users - user > 1)
-               {
-                  tried_pool = true;
-                  menu_rows_set_strings(list, 512);
-               }
-            }
-         }
+         count = menu_displaylist_numbered_settings(list, settings,
+               MENU_ENUM_LABEL_INPUT_USER_1_BINDS,
+               settings->uints.input_max_users, PARSE_ACTION);
          break;
       case DISPLAYLIST_INPUT_HOTKEY_BINDS_LIST:
          {
+            size_t start = list->size;
             /* "Hotkey Enable" */
             if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                      (enum msg_hash_enums)(
@@ -12785,6 +12782,18 @@ unsigned menu_displaylist_build_list(
                };
                count += menu_displaylist_parse_settings_rows(list, settings,
                      dl_rows_1, (unsigned)ARRAY_SIZE(dl_rows_1));
+            }
+
+            /* Most binds remain after the first settings rows. Reserve
+             * their common span and pool names for ordinary menu lists. */
+            if (list->size > start)
+            {
+               size_t extra = RARCH_BIND_LIST_END - RARCH_FIRST_META_KEY + 4;
+               if (list->size <= SIZE_MAX - extra
+                     && list->capacity < list->size + extra)
+                  menu_rows_reserve(list, list->size + extra);
+               if (list->actiondata_free && !list->strings)
+                  menu_rows_set_strings(list, 512);
             }
 
             /* All other binds come last */
