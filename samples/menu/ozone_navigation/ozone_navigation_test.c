@@ -423,6 +423,17 @@ static void check_unicode_headers(ozone_handle_t *ozone)
    free(cbs);
 }
 
+static unsigned browser_sublabel_calls;
+
+static int browser_sublabel(menu_rows_t *list, unsigned type, unsigned i,
+      const char *label, const char *path, char *s, size_t len)
+{
+   (void)list; (void)type; (void)i; (void)label; (void)path;
+   browser_sublabel_calls++;
+   strlcpy(s, "Details", len);
+   return 0;
+}
+
 static void check_playlist_header_icon(ozone_handle_t *ozone)
 {
    static const char *paths[] = {
@@ -501,6 +512,8 @@ static void check_playlist_header_icon(ozone_handle_t *ozone)
       categories[1].path = "/playlists/Vendor - Super NES.lpl";
       categories[1].actiondata = cbs;
       cbs->enum_idx = MENU_ENUM_LABEL_PLAYLIST_MANAGER_SETTINGS;
+      cbs->action_label = browser_sublabel;
+      cbs->action_sublabel = browser_sublabel;
       ozone_snapshot_visible(ozone, &ozone->horizontal_list, 0, 1);
       icon_id[0] = 0;
       categories[0].label = NULL;
@@ -509,6 +522,12 @@ static void check_playlist_header_icon(ozone_handle_t *ozone)
             "playlist transition snapshot has the wrong size");
       if (ozone->entries_old_size == 2)
       {
+         CHECK(!ozone->entries_old[0].entry.rich_label
+               && !ozone->entries_old[0].entry.sublabel_buffer,
+               "plain transition row reserves generated text");
+         CHECK(string_is_equal(ozone->entries_old[1].entry.rich_label, "Details")
+               && string_is_equal(ozone->entries_old[1].entry.sublabel, "Details"),
+               "transition loses generated title or help");
          CHECK(string_is_equal(ozone->entries_old[0].entry.label, "player_joypad_index"),
                "transition loses the identifier used for its icon");
          CHECK(string_is_equal(ozone->entries_old[0].entry.path, "Vendor - NES.lpl"),
@@ -2613,16 +2632,6 @@ static void check_settings_search_right(ozone_handle_t *ozone)
       retroarch_config_deinit();
 }
 
-static unsigned browser_sublabel_calls;
-
-static int browser_sublabel(menu_rows_t *list, unsigned type, unsigned i,
-      const char *label, const char *path, char *s, size_t len)
-{
-   (void)list; (void)type; (void)i; (void)label; (void)path;
-   browser_sublabel_calls++;
-   strlcpy(s, "Details", len);
-   return 0;
-}
 
 static size_t preview_copy_path(menu_rows_t *list, unsigned *width,
       unsigned type, unsigned i, const char *label, char *value,

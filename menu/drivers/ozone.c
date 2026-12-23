@@ -564,9 +564,7 @@ typedef struct ozone_node
 typedef struct
 {
    struct menu_row_view entry;
-   char title[MENU_LABEL_MAX_LENGTH];
    struct menu_row_text fields;
-   char sublabel[MENU_LABEL_MAX_LENGTH];
    ozone_node_t node;
    size_t       entry_idx;
    /* The source entry may have had no node at all, which the draw
@@ -5749,6 +5747,33 @@ static void ozone_release_old_covers(ozone_handle_t *ozone)
    ozone->old_cover_list = false;
 }
 
+/* Measure or assign the writable buffers used by the row resolver.
+ * Plain rows only need the represented path already stored in fields. */
+static size_t ozone_snapshot_text(const struct menu_row *item,
+      struct menu_row_view *entry, char *text)
+{
+   const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)item->actiondata;
+   size_t bytes = 0;
+   if (!cbs)
+      return 0;
+   if (cbs->action_label ||
+         cbs->file_extension_state != MENU_FILE_BROWSER_EXTENSION_STATE_FULL)
+   {
+      if (entry)
+         entry->rich_label = text;
+      bytes += MENU_LABEL_MAX_LENGTH;
+   }
+   else if (entry)
+      entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
+   if (cbs->action_sublabel || (cbs->setting && !string_is_empty(item->alt)))
+   {
+      if (entry)
+         entry->sublabel_buffer = text + bytes;
+      bytes += MENU_LABEL_MAX_LENGTH;
+   }
+   return bytes;
+}
+
 /* Capture the visible range of the outgoing list.
  *
  * This used to be ozone_list_deep_copy(): a second menu_rows_t with
@@ -5794,6 +5819,10 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
    for (i = first; i <= last; i++)
    {
       const char *label = src->list[i].label;
+      size_t extra = ozone_snapshot_text(&src->list[i], NULL, NULL);
+      if (extra > (size_t)-1 - bytes)
+         return;
+      bytes += extra;
       if (label && *label)
       {
          size_t len = strlen(label) + 1;
@@ -5810,7 +5839,6 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
    {
       ozone_old_entry_t *e     = &ozone->entries_old[j];
       const ozone_node_t *node = (const ozone_node_t*)src->list[i].userdata;
-      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)src->list[i].actiondata;
 
       e->entry_idx             = src->list[i].entry_idx;
 
@@ -5825,7 +5853,7 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
       }
 
       MENU_ENTRY_INITIALIZE(e->entry);
-      e->entry.sublabel_buffer = e->sublabel;
+      labels += ozone_snapshot_text(&src->list[i], &e->entry, labels);
       if (src->list[i].label && *src->list[i].label)
       {
          size_t len = strlen(src->list[i].label) + 1;
@@ -5833,7 +5861,14 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
          e->entry.label = labels;
          labels += len;
       }
-      e->entry.rich_label = e->title;
+   }
+
+   /* Finish laying out the tail before invoking any callbacks. */
+   for (i = first; i <= last; ++i)
+   {
+      ozone_old_entry_t *e = &ozone->entries_old[i - first];
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)src->list[i].actiondata;
+
       e->entry.path_buffer = e->fields.path;
       e->entry.value_buffer = e->fields.value;
       e->entry.flags |= MENU_ENTRY_FLAG_BASELINE_ENABLED
@@ -7463,7 +7498,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
          if (old_list)
          {
             entry = &ozone->entries_old[i].entry;
-            ticker.src_str = *entry->rich_label ? entry->rich_label : entry->path;
+            ticker.src_str = !string_is_empty(entry->rich_label) ? entry->rich_label : entry->path;
          }
          else
             ticker.src_str = ozone_cover_title(entry, list, i, ozone->draw_entry.title,
@@ -8005,7 +8040,7 @@ border_iterate:
       }
 
       /* Prepare text */
-      if (*e->rich_label)
+      if (!string_is_empty(e->rich_label))
          entry_rich_label  = e->rich_label;
       else
          entry_rich_label  = entry_path;
