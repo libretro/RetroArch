@@ -623,7 +623,6 @@ typedef struct
 {
    struct menu_row_view entry;
    materialui_node_t node;
-   struct menu_row_text fields;
    float group_top, group_height;
 } materialui_popup_row_t;
 
@@ -17164,7 +17163,7 @@ static int materialui_list_push(void *data, void *userdata,
    for (i = begin; i < end; i++)
    {
       size_t extra = menu_entry_snapshot_text(&list->list[i],
-            show_help && (!selected_only || i == anchor), NULL, NULL);
+            show_help && (!selected_only || i == anchor), i == anchor, NULL, NULL);
       if (!list->list[i].userdata || extra > SIZE_MAX - bytes)
          return -1;
       bytes += extra;
@@ -17204,12 +17203,10 @@ static int materialui_list_push(void *data, void *userdata,
          r->node.switch_progress = -1.0f;
       }
       MENU_ENTRY_INITIALIZE(r->entry);
-      r->entry.path_buffer = r->fields.path;
-      r->entry.value_buffer = r->fields.value;
       r->entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED
             | MENU_ENTRY_FLAG_VALUE_ENABLED | MENU_ENTRY_FLAG_BASELINE_ENABLED;
       text += menu_entry_snapshot_text(&list->list[i],
-            show_help && (!selected_only || i == anchor), &r->entry, text);
+            show_help && (!selected_only || i == anchor), i == anchor, &r->entry, text);
    }
    /* Bind the entire tail before running callbacks on the source list. */
    for (i = begin; i < end; i++)

@@ -58,19 +58,34 @@ RETRO_BEGIN_DECLS
 #endif
 
 /* Measure or assign the writable buffers used by the row resolver.
- * Plain rows only need the represented path already stored in fields. */
+ * Playlist icons need the filename even without a value callback. A
+ * popup slider can replace its anchor value after capture. */
 static INLINE size_t menu_entry_snapshot_text(const struct menu_row *item,
-      bool show_help, struct menu_row_view *entry, char *text)
+      bool show_help, bool anchor, struct menu_row_view *entry, char *text)
 {
    const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)item->actiondata;
    size_t bytes = 0;
+   if (item->type == FILE_TYPE_PLAYLIST_COLLECTION
+         || (cbs && (cbs->setting || cbs->action_get_value
+               || cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_MANAGER_SETTINGS)))
+   {
+      if (entry)
+         entry->path_buffer = text;
+      bytes += NAME_MAX_LENGTH;
+   }
+   if (anchor || (cbs && cbs->action_get_value))
+   {
+      if (entry)
+         entry->value_buffer = text + bytes;
+      bytes += NAME_MAX_LENGTH;
+   }
    if (!cbs)
-      return 0;
+      return bytes;
    if (cbs->action_label ||
          cbs->file_extension_state != MENU_FILE_BROWSER_EXTENSION_STATE_FULL)
    {
       if (entry)
-         entry->rich_label = text;
+         entry->rich_label = text + bytes;
       bytes += MENU_LABEL_MAX_LENGTH;
    }
    else if (entry)

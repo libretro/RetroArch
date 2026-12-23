@@ -154,19 +154,21 @@ static bool test_popup_text(materialui_handle_t *mui, menu_rows_t *list,
    mui->last_dims = VIDEO_SCALE_PACK(1280, 720);
    mui->last_onscreen_entry = 1;
    mui->list_view_type = MUI_LIST_VIEW_DEFAULT;
-   cbs->action_get_value = popup_value;
    cbs->action_sublabel = browser_details;
    for (mode = 0; mode < 3; mode++)
    {
       materialui_popup_row_t *rows;
       settings->bools.menu_show_sublabels = mode != 0;
       settings->bools.menu_show_sublabels_current_selection_only = mode == 1;
+      cbs->action_get_value = mode ? popup_value : NULL;
       cbs->action_label = mode == 2 ? browser_details : NULL;
       materialui_list_push(NULL, mui, &info, DISPLAYLIST_DROPDOWN_LIST_VIDEO_SHADER_PARAMETER);
       rows = mui->popup.rows;
       if (!rows || mui->popup.count != 2 || mui->popup.anchor != 1
+            || !rows[1].entry.value_buffer
+            || (!mode && (rows[0].entry.value_buffer || rows[0].entry.path_buffer))
             || (mode == 2 ? !string_is_equal(rows[0].entry.rich_label, "Details")
-                          : rows[0].entry.rich_label || strcmp(rows[0].entry.path, "test"))
+                          : rows[0].entry.rich_label || strcmp(rows[0].entry.path, mode ? "test" : ""))
             || (mode == 2 ? !string_is_equal(rows[0].entry.sublabel, "Details")
                           : rows[0].entry.sublabel_buffer != NULL)
             || (mode ? !string_is_equal(rows[1].entry.sublabel, "Details")
@@ -585,6 +587,7 @@ int main(void)
       materialui_popup_row_t parent = {0};
       struct menu_row values[101] = {{0}};
       char id[16];
+      char slider_value[NAME_MAX_LENGTH] = {0};
       rarch_setting_t *opacity;
       menu->entries.list_settings = menu_setting_new();
       opacity = menu_setting_find_enum(MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY);
@@ -599,7 +602,7 @@ int main(void)
       }
       results.list = values;
       results.size = ARRAY_SIZE(values);
-      parent.entry.value = parent.entry.value_buffer = parent.fields.value;
+      parent.entry.value = parent.entry.value_buffer = slider_value;
       parent.entry.enum_idx = opacity->enum_idx;
       mui.popup.rows = &parent;
       mui.popup.slots = 4;

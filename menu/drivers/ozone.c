@@ -564,7 +564,6 @@ typedef struct ozone_node
 typedef struct
 {
    struct menu_row_view entry;
-   struct menu_row_text fields;
    ozone_node_t node;
    size_t       entry_idx;
    /* The source entry may have had no node at all, which the draw
@@ -5792,7 +5791,7 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
    for (i = first; i <= last; i++)
    {
       const char *label = src->list[i].label;
-      size_t extra = menu_entry_snapshot_text(&src->list[i], true, NULL, NULL);
+      size_t extra = menu_entry_snapshot_text(&src->list[i], true, false, NULL, NULL);
       if (extra > (size_t)-1 - bytes)
          return;
       bytes += extra;
@@ -5826,7 +5825,7 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
       }
 
       MENU_ENTRY_INITIALIZE(e->entry);
-      labels += menu_entry_snapshot_text(&src->list[i], true, &e->entry, labels);
+      labels += menu_entry_snapshot_text(&src->list[i], true, false, &e->entry, labels);
       if (src->list[i].label && *src->list[i].label)
       {
          size_t len = strlen(src->list[i].label) + 1;
@@ -5842,8 +5841,6 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
       ozone_old_entry_t *e = &ozone->entries_old[i - first];
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)src->list[i].actiondata;
 
-      e->entry.path_buffer = e->fields.path;
-      e->entry.value_buffer = e->fields.value;
       e->entry.flags |= MENU_ENTRY_FLAG_BASELINE_ENABLED
                       | MENU_ENTRY_FLAG_VALUE_ENABLED;
       if (cbs && cbs->setting && cbs->setting->type == ST_BIND)
@@ -5851,7 +5848,7 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
          /* The transition outlives the source list and its borrowed text. */
          const char *path = menu_entry_get_draw(&e->entry, i, (menu_rows_t*)src);
          if (path != e->entry.path)
-            strlcpy(e->fields.path, path, sizeof(e->fields.path));
+            strlcpy(e->entry.path_buffer, path, NAME_MAX_LENGTH);
       }
       else
       {
@@ -5863,8 +5860,8 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
       if ((e->entry.type == FILE_TYPE_PLAYLIST_COLLECTION
                || e->entry.enum_idx == MENU_ENUM_LABEL_PLAYLIST_MANAGER_SETTINGS)
             && !string_is_empty(src->list[i].path))
-         strlcpy(e->fields.path, path_basename_nocompression(src->list[i].path),
-               sizeof(e->fields.path));
+         strlcpy(e->entry.path_buffer, path_basename_nocompression(src->list[i].path),
+               NAME_MAX_LENGTH);
    }
 
    ozone->entries_old_size = j;
