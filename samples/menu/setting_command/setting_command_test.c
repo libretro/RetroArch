@@ -2798,8 +2798,8 @@ static void lane_settings_search(void)
             menu_displaylist_info_free(&info);
             menu_rows_deinitialize(&results);
          }
-         menu_entries_get_title(entry.rich_label, sizeof(entry.rich_label));
-         CHECK(strstr(entry.rich_label, "Settings > video_smooth"),
+         menu_entries_get_title(sublabel_text, sizeof(sublabel_text));
+         CHECK(strstr(sublabel_text, "Settings > video_smooth"),
                "results title shows the active global query");
          entry.flags = 0;
          entry.sublabel_buffer = sublabel_text;

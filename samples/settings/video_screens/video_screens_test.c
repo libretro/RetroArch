@@ -11898,11 +11898,12 @@ static bool window_menu_on(const char *label)
 }
 
 /* The row @label of the list shown, as a menu driver reads it */
-static void window_menu_entry(const char *label, struct menu_row_view *entry)
+static void window_menu_entry(const char *label, struct menu_row_view *entry,
+      char title[MENU_LABEL_MAX_LENGTH])
 {
    MENU_ENTRY_INITIALIZE((*entry));
+   entry->rich_label = title;
    entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED
-                 | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                  | MENU_ENTRY_FLAG_VALUE_ENABLED;
    menu_entry_get(entry, 0, window_menu_index(&window_menu_shown, label),
          NULL, true);
@@ -12463,6 +12464,7 @@ static void test_window_menu_screen_page(void)
    size_t saved_selection             = menu_st->selection_ptr;
    uint16_t saved_menu_flags          = menu_st->flags;
    menu_rows_t *shown                 = &window_menu_shown;
+   char title_text[MENU_LABEL_MAX_LENGTH];
    struct menu_row_view entry;
    char s[64];
    unsigned tries;
@@ -12486,7 +12488,7 @@ static void test_window_menu_screen_page(void)
    CHECK(!window_menu_has(shown, "video_screen2_window_fullscreen"));
 
    /* Called Screen N, its value its Display's */
-   window_menu_entry("video_screen2_settings", &entry);
+   window_menu_entry("video_screen2_settings", &entry, title_text);
    CHECK(string_is_equal(entry.path, "Screen 2"));
    CHECK(string_is_equal(entry.value,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO)));
@@ -12506,13 +12508,13 @@ static void test_window_menu_screen_page(void)
    CHECK(!window_menu_has(shown, "video_screen1_display"));
    CHECK(!window_menu_has(shown, "video_screen_windows_restore"));
    /* Short labels on the page */
-   window_menu_entry("video_screen2_display", &entry);
+   window_menu_entry("video_screen2_display", &entry, title_text);
    CHECK(string_is_equal(entry.rich_label, "Display"));
-   window_menu_entry("video_screen2_window_fullscreen", &entry);
+   window_menu_entry("video_screen2_window_fullscreen", &entry, title_text);
    CHECK(string_is_equal(entry.rich_label, "Fullscreen"));
-   window_menu_entry("video_screen2_window_width", &entry);
+   window_menu_entry("video_screen2_window_width", &entry, title_text);
    CHECK(string_is_equal(entry.rich_label, "Window Width"));
-   window_menu_entry("video_screen2_window_height", &entry);
+   window_menu_entry("video_screen2_window_height", &entry, title_text);
    CHECK(string_is_equal(entry.rich_label, "Window Height"));
    /* X and Y once it has a size */
    settings->uints.video_screen_window_dims[1] = VIDEO_SCALE_PACK(640, 480);
@@ -12524,9 +12526,9 @@ static void test_window_menu_screen_page(void)
    if (     window_menu_has(shown, "video_screen2_window_x")
          && window_menu_has(shown, "video_screen2_window_y"))
    {
-      window_menu_entry("video_screen2_window_x", &entry);
+      window_menu_entry("video_screen2_window_x", &entry, title_text);
       CHECK(string_is_equal(entry.rich_label, "Window X"));
-      window_menu_entry("video_screen2_window_y", &entry);
+      window_menu_entry("video_screen2_window_y", &entry, title_text);
       CHECK(string_is_equal(entry.rich_label, "Window Y"));
    }
    settings->uints.video_screen_window_dims[1] = 0;
@@ -15291,12 +15293,13 @@ static bool hdr_menu_row_shows(const char *label, const char *rich,
 {
    struct menu_row_view entry;
    char sublabel_text[MENU_LABEL_MAX_LENGTH];
+   char title_text[MENU_LABEL_MAX_LENGTH];
    size_t i = window_menu_index(&window_menu_shown, label);
    if (i >= window_menu_shown.size)
       return false;
    MENU_ENTRY_INITIALIZE(entry);
    entry.sublabel_buffer = sublabel_text;
-   entry.flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+   entry.rich_label = title_text;
    menu_entry_get(&entry, 0, i, NULL, true);
    return (!rich || string_is_equal(entry.rich_label, rich))
       && string_is_equal(entry.sublabel, msg_hash_to_str(sublabel));

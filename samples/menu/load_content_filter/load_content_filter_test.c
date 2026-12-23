@@ -261,7 +261,6 @@ static void act_on(size_t i, enum menu_action action)
    MENU_ENTRY_INITIALIZE(entry);
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                 | MENU_ENTRY_FLAG_LABEL_ENABLED
-                | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                 | MENU_ENTRY_FLAG_VALUE_ENABLED;
    menu_entry_get(&entry, 0, i, NULL, true);
    menu_entry_action(&entry, i, action);

@@ -2737,6 +2737,7 @@ static void check_browser_values(void)
    struct menu_row item = {0};
    menu_file_list_cbs_t cbs = {0};
    char sublabel_text[MENU_LABEL_MAX_LENGTH];
+   char title_text[MENU_LABEL_MAX_LENGTH];
    struct menu_row_view entry;
    bool init = !config_get_ptr();
    size_t i;
@@ -2754,14 +2755,16 @@ static void check_browser_values(void)
    item.type = FILE_TYPE_RPL_ENTRY;
    {
       struct menu_row_view snapshot;
+      char snapshot_text[MENU_LABEL_MAX_LENGTH];
       const char *title;
       cbs.enum_idx = MENU_ENUM_LABEL_PLAYLIST_ENTRY;
       menu_cbs_init_bind_get_string_representation(&cbs, item.path, "", item.type, 0);
       MENU_ENTRY_INITIALIZE(snapshot);
-      snapshot.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED
-                     | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+      snapshot.rich_label = snapshot_text;
+      snapshot.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
       menu_entry_get(&snapshot, 0, 0, &list, true);
       MENU_ENTRY_INITIALIZE(entry);
+      entry.rich_label = title_text;
       entry.flags = snapshot.flags;
       title = menu_entry_get_draw(&entry, 0, &list);
       CHECK(title == item.path && !*entry.path && string_is_equal(title, snapshot.path)
@@ -2769,13 +2772,14 @@ static void check_browser_values(void)
             && *entry.value && string_is_equal(entry.value, snapshot.value),
             "playlist redraw should borrow the title and preserve spacing");
       MENU_ENTRY_INITIALIZE(entry);
-      entry.flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+      entry.rich_label = title_text;
       CHECK(menu_entry_get_draw(&entry, 0, &list) == item.path && !*entry.path,
             "title-only playlist redraw copied its path");
       cbs.enum_idx = MSG_UNKNOWN;
       menu_cbs_init_bind_get_string_representation(&cbs, item.path, "",
             FILE_TYPE_USE_DIRECTORY, 0);
       MENU_ENTRY_INITIALIZE(entry);
+      entry.rich_label = title_text;
       entry.flags = snapshot.flags;
       title = menu_entry_get_draw(&entry, 0, &list);
       CHECK(title == entry.path && string_is_equal(title, item.path)
@@ -2783,11 +2787,17 @@ static void check_browser_values(void)
             "playlist redraw ignored a replacement value callback");
    }
    cbs.action_get_value = preview_copy_path;
-   CHECK(ozone_cover_title(&entry, &list, 0) == item.path && !*entry.path,
+   CHECK(ozone_cover_title(&entry, &list, 0, title_text) == item.path && !*entry.path,
          "live playlist title was copied");
    cbs.action_label = browser_sublabel;
-   CHECK(string_is_equal(ozone_cover_title(&entry, &list, 0), "Details"),
-         "playlist title lost the rich label");
+   browser_sublabel_calls = 0;
+   MENU_ENTRY_INITIALIZE(entry);
+   menu_entry_get_draw(&entry, 0, &list);
+   CHECK(!entry.rich_label && !browser_sublabel_calls,
+         "row without title storage requested a generated label");
+   CHECK(ozone_cover_title(&entry, &list, 0, title_text) == title_text
+         && string_is_equal(title_text, "Details") && browser_sublabel_calls == 1,
+         "playlist title did not use the caller buffer");
    cbs.action_label = NULL;
    cbs.action_get_value = NULL;
    for (i = 0; i < ARRAY_SIZE(types); i++)
@@ -2795,11 +2805,11 @@ static void check_browser_values(void)
       item.type = types[i];
       menu_cbs_init_bind_get_string_representation(&cbs, item.path, "", item.type, 0);
       list.browser_sortable = list.browser_preview = false;
-      ozone_resolve_draw_entry(&entry, 0, &list, NULL);
+      ozone_resolve_draw_entry(&entry, 0, &list, title_text, NULL);
       CHECK(entry.value[0], "non-browser row lost its value");
       list.browser_preview = (i & 1) != 0;
       list.browser_sortable = !list.browser_preview;
-      ozone_resolve_draw_entry(&entry, 0, &list, NULL);
+      ozone_resolve_draw_entry(&entry, 0, &list, title_text, NULL);
       CHECK(!entry.value[0] && !(entry.flags & MENU_ENTRY_FLAG_VALUE_ENABLED),
             "browser requested a hidden badge");
       CHECK(!ozone_is_current_entry_settings(0),
@@ -2808,24 +2818,24 @@ static void check_browser_values(void)
    item.label = "browser-id";
    cbs.action_sublabel = browser_sublabel;
    browser_sublabel_calls = 0;
-   ozone_resolve_draw_entry(&entry, 0, &list, sublabel_text);
+   ozone_resolve_draw_entry(&entry, 0, &list, title_text, sublabel_text);
    CHECK(!*entry.label && !(entry.flags & MENU_ENTRY_FLAG_LABEL_ENABLED),
          "live icon identifier was copied");
    CHECK(browser_sublabel_calls == 1 && string_is_equal(entry.sublabel, "Details"),
          "visible browser sublabel missing");
-   ozone_resolve_draw_entry(&entry, 0, &list, NULL);
+   ozone_resolve_draw_entry(&entry, 0, &list, title_text, NULL);
    CHECK(browser_sublabel_calls == 1 && !*entry.sublabel,
          "hidden browser sublabel requested or retained");
    cbs.file_unit = 1;
    cbs.data.file_value = 20000229;
-   ozone_resolve_draw_entry(&entry, 0, &list, NULL);
+   ozone_resolve_draw_entry(&entry, 0, &list, title_text, NULL);
    CHECK(entry.file_metadata && string_is_equal(entry.value, "2000-02-29"),
          "browser lost date metadata");
    CHECK(!ozone_is_current_entry_settings(0),
          "browser date offered Reset to Defaults");
    cbs.file_unit = 3;
    cbs.data.file_value = 15;
-   ozone_resolve_draw_entry(&entry, 0, &list, NULL);
+   ozone_resolve_draw_entry(&entry, 0, &list, title_text, NULL);
    CHECK(entry.file_metadata && string_is_equal(entry.value, "1.5 KiB"),
          "browser lost size metadata");
    CHECK(!ozone_is_current_entry_settings(0),

@@ -567,9 +567,10 @@ typedef struct
    char *cnt_buf;
    size_t cnt_prefix;
    size_t cnt_tail;
-   struct menu_row_view entry;        /* large: kept off the stack */
+   struct menu_row_view entry;
    char action_label[MENU_LABEL_MAX_LENGTH];
    char help_text[MENU_LABEL_MAX_LENGTH];
+   char row_title[MENU_LABEL_MAX_LENGTH];
    pix16_wiz_t wiz;           /* the Add System wizard */
    pix16_hit_t hits[PIX16_MAX_HITS];
    size_t hit_count;
@@ -2980,7 +2981,6 @@ static void pix16_get_entry(pix16_t *pix, size_t i)
     * file path, which tells RetroArch which game is running) */
    pix->entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                     |  MENU_ENTRY_FLAG_LABEL_ENABLED
-                    |  MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                     |  MENU_ENTRY_FLAG_VALUE_ENABLED;
    menu_entry_get(&pix->entry, 0, (unsigned)i, NULL, true);
    menu_entry_keep_label(&pix->entry, pix->action_label);
@@ -2990,7 +2990,7 @@ static void pix16_get_entry(pix16_t *pix, size_t i)
  * The view lasts until the next use of pix->entry. */
 static const char *pix16_display_label(pix16_t *pix, size_t idx)
 {
-   return menu_entry_title(&pix->entry, idx, pix16_selection_buf());
+   return menu_entry_title(&pix->entry, idx, pix16_selection_buf(), pix->row_title);
 }
 
 /* Resolve the selected title once with its description. Both views
@@ -2999,20 +2999,19 @@ static const char *pix16_help_label(pix16_t *pix, menu_rows_t *list, size_t i)
 {
    const char *path;
    MENU_ENTRY_INITIALIZE(pix->entry);
+   pix->entry.rich_label = pix->row_title;
    pix->entry.sublabel_buffer = pix->help_text;
    if (!list->browser_sortable && !list->browser_preview)
    {
       /* As in pix16_display_label(), let an empty rich title request
        * its represented path. Help needs neither the OK label nor value. */
-      pix->entry.flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
       path = menu_entry_get_draw(&pix->entry, i, list);
       return *pix->entry.rich_label ? pix->entry.rich_label : path;
    }
    if (i < list->size && (path = menu_cbs_get_file_caption(&list->list[i])))
       return path;
 
-   pix->entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED
-                    | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+   pix->entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED;
    path = menu_entry_get_draw(&pix->entry, i, list);
    return *pix->entry.rich_label ? pix->entry.rich_label : path;
 }
@@ -3024,8 +3023,8 @@ static const char *pix16_list_row(pix16_t *pix, menu_rows_t *list,
    const struct menu_row *item = &list->list[i];
    const char *path, *badge = NULL;
    MENU_ENTRY_INITIALIZE(pix->entry);
-   pix->entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED
-                    | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+   pix->entry.rich_label = pix->row_title;
+   pix->entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED;
    if (!(split && menu_entry_is_filename(item->type)
             && menu_entry_has_browser_badge(list, i)))
    {
@@ -13411,7 +13410,6 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
                && list && list->size > 0
                && list->list[0].type == FILE_TYPE_PLAYLIST_ENTRY)
          {
-            /* pix->entry: a struct menu_row_view is too big for the stack */
             MENU_ENTRY_INITIALIZE(pix->entry);
             menu_entry_get(&pix->entry, 0, menu_st->selection_ptr, NULL, true);
             generic_menu_entry_action(pix, &pix->entry, menu_st->selection_ptr,

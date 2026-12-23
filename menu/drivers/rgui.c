@@ -467,12 +467,9 @@ typedef struct
    char theme_preset_path[PATH_MAX_LENGTH];       /* Must be a fixed length array... */
    char theme_dynamic_path[PATH_MAX_LENGTH];      /* Must be a fixed length array... */
    char last_theme_dynamic_path[PATH_MAX_LENGTH]; /* Must be a fixed length array... */
-   /* What rendering one entry needs. Here rather than in the loop that
-    * renders them: a resolved row uses several KiB on its own, and with
-    * the sublabel buffer beside it the frame came to 5912 - past what
-    * this tree allows, on a function that runs every frame. One entry
-    * is rendered at a time. */
+   /* Reuse the same view and title storage for each visible row. */
    struct menu_row_view render_entry;
+   char row_title[MENU_LABEL_MAX_LENGTH];
    char render_sublabel_buf[MENU_LABEL_MAX_LENGTH];
    char menu_sublabel[MENU_LABEL_MAX_LENGTH];     /* Must be a fixed length array... */
 } rgui_t;
@@ -7902,8 +7899,8 @@ static void rgui_render(void *data, unsigned dims,
          MENU_ENTRY_INITIALIZE((*entry));
          badge = i < rows->size && (rows->browser_sortable || rows->browser_preview)
                ? menu_cbs_get_file_badge(&rows->list[i], &entry->spacing) : NULL;
-         entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
-                      | MENU_ENTRY_FLAG_BASELINE_ENABLED;
+         entry->rich_label = rgui->row_title;
+         entry->flags |= MENU_ENTRY_FLAG_BASELINE_ENABLED;
          if (!badge)
             entry->flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
          title = menu_entry_get_draw(entry, i, rows);

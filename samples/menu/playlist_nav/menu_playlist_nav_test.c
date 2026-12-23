@@ -265,8 +265,7 @@ static bool press_ok_at(size_t index)
       return false;
    menu_state_get_ptr()->selection_ptr = index;
    MENU_ENTRY_INITIALIZE(entry);
-   entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED
-         | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
+   entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
    menu_entry_get(&entry, 0, index, NULL, true);
    menu_entry_action(&entry, index, MENU_ACTION_OK);
    return true;
@@ -296,7 +295,6 @@ static bool press_ok_on_match(const char *needle, bool match_label)
           * dispatches an action. */
          entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                       | MENU_ENTRY_FLAG_LABEL_ENABLED
-                      | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                       | MENU_ENTRY_FLAG_VALUE_ENABLED;
          menu_entry_get(&entry, 0, i, NULL, true);
          menu_entry_action(&entry, i, MENU_ACTION_OK);

@@ -266,11 +266,14 @@ static void smb_cached_back(unsigned kind)
    if (!selected) goto finish;
    {
       struct menu_row_view snapshot, draw;
+      char snapshot_text[MENU_LABEL_MAX_LENGTH], draw_text[MENU_LABEL_MAX_LENGTH];
       const char *view;
       MENU_ENTRY_INITIALIZE(snapshot);
       MENU_ENTRY_INITIALIZE(draw);
+      snapshot.rich_label = snapshot_text;
+      draw.rich_label = draw_text;
       snapshot.flags = draw.flags = MENU_ENTRY_FLAG_PATH_ENABLED
-            | MENU_ENTRY_FLAG_VALUE_ENABLED | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+            | MENU_ENTRY_FLAG_VALUE_ENABLED;
       menu_entry_get(&snapshot, 0, selected, list, true);
       view = menu_entry_get_draw(&draw, selected, list);
       CHECK(list->list[selected].type == FILE_TYPE_DIRECTORY
@@ -698,8 +701,10 @@ static void smb_progressive_browser(enum menu_action completion_action,
          if (string_is_equal(name, "README"))
          {
             struct menu_row_view entry;
+            char title_text[MENU_LABEL_MAX_LENGTH];
             MENU_ENTRY_INITIALIZE(entry);
-            entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+            entry.rich_label = title_text;
+            entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED;
             saw_readme = menu_entry_get_draw(&entry, index, buf) == name
                   && !entry.rich_label[0] && !entry.path[0];
             if (extension_mode != MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS)
@@ -720,10 +725,12 @@ static void smb_progressive_browser(enum menu_action completion_action,
                && (string_is_equal(name, "LICENSE") || string_is_equal(name, "LICENSE.rom")))
          {
             struct menu_row_view entry;
+            char title_text[MENU_LABEL_MAX_LENGTH];
             char hint[256];
             expected = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
             MENU_ENTRY_INITIALIZE(entry);
-            entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+            entry.rich_label = title_text;
+            entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED;
             menu_entry_get_draw(&entry, index, buf);
             snprintf(hint, sizeof(hint), "LICENSE (%s)", string_is_equal(name, "LICENSE")
                   ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_EXTENSION) : "rom");
@@ -745,9 +752,11 @@ static void smb_progressive_browser(enum menu_action completion_action,
             for (draw = 0; draw < 2; draw++)
             {
                struct menu_row_view entry;
+               char title_text[MENU_LABEL_MAX_LENGTH];
                const char *view;
                MENU_ENTRY_INITIALIZE(entry);
-               entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+               entry.rich_label = title_text;
+               entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED;
                view = menu_entry_get_draw(&entry, index, buf);
                if (view != name)
                   correct = false;
@@ -1498,6 +1507,7 @@ static void check_browser_badges(void)
    {
       menu_file_list_cbs_t cbs = {0};
       struct menu_row_view entry;
+      char title_text[MENU_LABEL_MAX_LENGTH];
       unsigned width = 99;
       const char *badge;
       item.type = cases[i].type;
@@ -1510,7 +1520,7 @@ static void check_browser_badges(void)
          CHECK(!cbs.action_label && menu_cbs_get_file_caption(&item) == item.path,
                "plain caption borrows the browser path without a label callback");
          MENU_ENTRY_INITIALIZE(entry);
-         entry.flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+         entry.rich_label = title_text;
          menu_entry_get(&entry, 0, 0, &list, true);
          CHECK(string_is_equal(entry.path, item.path),
                "plain title falls back to the represented path");
@@ -1518,7 +1528,7 @@ static void check_browser_badges(void)
          CHECK(!menu_cbs_get_file_caption(&item), "formatted captions require resolution");
          item.path = "Example.rom";
          MENU_ENTRY_INITIALIZE(entry);
-         entry.flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+         entry.rich_label = title_text;
          menu_entry_get_draw(&entry, 0, &list);
          CHECK(string_is_equal(entry.rich_label, "Example"),
                "hidden extension works without a label callback");
@@ -1751,10 +1761,11 @@ int main(int argc, char *argv[])
                CHECK(string_is_equal(entry.path, "Example (USA).rom"), "path survives sort");
                {
                   struct menu_row_view draw;
+                  char title_text[MENU_LABEL_MAX_LENGTH];
                   const char *view;
                   MENU_ENTRY_INITIALIZE(draw);
-                  draw.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED
-                        | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+                  draw.rich_label = title_text;
+                  draw.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
                   view = menu_entry_get_draw(&draw, i, list);
                   CHECK(view == list->list[i].path && !draw.path[0],
                         "live draw borrows the row without copying its path");

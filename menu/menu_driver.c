@@ -730,6 +730,8 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
          : MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu_st, stack_idx);
    uint8_t entry_flags         = entry->flags;
 
+   if (entry->rich_label)
+      entry->rich_label[0] = 0;
    entry->sublabel = "";
    if (entry->sublabel_buffer)
    {
@@ -809,15 +811,15 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
 
       /* Extension formatting and the represented path fallback also
        * apply to rows without a custom label callback. */
-      if (entry_flags & MENU_ENTRY_FLAG_RICH_LABEL_ENABLED)
+      if (entry->rich_label)
       {
          if (cbs->file_extension_state != MENU_FILE_BROWSER_EXTENSION_STATE_FULL
                && path && *path)
             menu_file_browser_format_display_name(path, cbs,
-                  entry->rich_label, sizeof(entry->rich_label), display_path == path);
+                  entry->rich_label, MENU_LABEL_MAX_LENGTH, display_path == path);
          else if (cbs->action_label)
             cbs->action_label(list, entry->type, (unsigned)i,
-                  label, path, entry->rich_label, sizeof(entry->rich_label));
+                  label, path, entry->rich_label, MENU_LABEL_MAX_LENGTH);
 
          if (!path_enabled && display_path == entry->path && !*entry->rich_label)
             path_enabled = true;
@@ -1128,11 +1130,11 @@ void menu_entries_cbs_free(void *actiondata)
 }
 
 const char *menu_entry_title(struct menu_row_view *entry,
-      size_t i, menu_rows_t *list)
+      size_t i, menu_rows_t *list, char title[MENU_LABEL_MAX_LENGTH])
 {
    const char *path;
    MENU_ENTRY_INITIALIZE((*entry));
-   entry->flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+   entry->rich_label = title;
    path = menu_entry_resolve(entry, 0, i, list, true, MENU_ENTRY_RESOLVE_DRAW);
    return *entry->rich_label ? entry->rich_label : path;
 }
@@ -1165,6 +1167,7 @@ bool menu_entries_list_search(const char *needle, size_t *idx)
    for (i = 0; i < list->size; i++)
    {
       const char *entry_label;
+      char title[MENU_LABEL_MAX_LENGTH];
       struct menu_row_view entry;
       unsigned type = list->list[i].type;
 
@@ -1180,7 +1183,7 @@ bool menu_entries_list_search(const char *needle, size_t *idx)
           || (type == FILE_TYPE_PARENT_DIRECTORY))
          continue;
 
-      entry_label = menu_entry_title(&entry, i, list);
+      entry_label = menu_entry_title(&entry, i, list, title);
       if (!entry_label || !*entry_label)
          continue;
 
@@ -10387,7 +10390,8 @@ static size_t menu_driver_get_current_menu_label(struct menu_state *menu_st,
       char *s, size_t len)
 {
    struct menu_row_view entry;
-   return strlcpy(s, menu_entry_title(&entry, menu_st->selection_ptr, NULL), len);
+   char title[MENU_LABEL_MAX_LENGTH];
+   return strlcpy(s, menu_entry_title(&entry, menu_st->selection_ptr, NULL, title), len);
 }
 #endif
 
@@ -19563,7 +19567,8 @@ size_t menu_update_fullscreen_thumbnail_label(
    size_t i = menu_st->selection_ptr;
    const char *label = list && i < list->size && list->list[i].label
          ? list->list[i].label : "";
-   const char *path = menu_entry_title(&selected_entry, i, list);
+   char caption[MENU_LABEL_MAX_LENGTH];
+   const char *path = menu_entry_title(&selected_entry, i, list, caption);
    if (*selected_entry.rich_label)
       return strlcpy(s, path, len);
    /* > State slot label */

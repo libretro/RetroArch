@@ -1450,7 +1450,9 @@ static char *command_menu_answer(bool has_from, unsigned from,
    size_t             i;
    size_t             first;
    char              *out;
-   struct menu_row_view      *entry;
+   struct menu_row_view view;
+   struct menu_row_view *entry = &view;
+   char row_title[MENU_LABEL_MAX_LENGTH];
 
    if (!(out = (char*)malloc(size)))
       return NULL;
@@ -1458,11 +1460,6 @@ static char *command_menu_answer(bool has_from, unsigned from,
    {
       *out_len = strlcpy(out, "CLOSED\n", size);
       return out;
-   }
-   if (!(entry = (struct menu_row_view*)malloc(sizeof(*entry))))
-   {
-      free(out);
-      return NULL;
    }
    {
       menu_rows_t *stack = MENU_LIST_GET(list, 0);
@@ -1513,8 +1510,8 @@ static char *command_menu_answer(bool has_from, unsigned from,
       char       *value;
       const char *shown;
       MENU_ENTRY_INITIALIZE((*entry));
+      entry->rich_label = row_title;
       entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED
-                    | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                     | MENU_ENTRY_FLAG_VALUE_ENABLED;
       menu_entry_get(entry, 0, i, NULL, true);
       label = *entry->rich_label ? entry->rich_label : entry->path;
@@ -1533,7 +1530,6 @@ static char *command_menu_answer(bool has_from, unsigned from,
    if (i < count)
       _len += (size_t)snprintf(out + _len, size - _len, "MORE %u\n",
             (unsigned)i);
-   free(entry);
    *out_len = _len;
    return out;
 }

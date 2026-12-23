@@ -143,7 +143,7 @@ static void test_sublabel_view(materialui_handle_t *mui)
    const char *view;
    MENU_ENTRY_INITIALIZE(entry);
    strlcpy(mui->row_text, "untouched", sizeof(mui->row_text));
-   strlcpy(entry.rich_label, "Title", sizeof(entry.rich_label));
+   entry.rich_label = "Title";
    strlcpy(entry.path, "Path", sizeof(entry.path));
    entry.sublabel = text;
    view = materialui_sublabel_view(mui, &entry, 8);
@@ -251,7 +251,7 @@ static void test_render_row(materialui_handle_t *mui, void *userdata,
    (void)dropdown_setting;
    if (*count == 0)
       CHECK("render row skips unused internal label",
-            !*entry->label && (entry->flags & MENU_ENTRY_FLAG_RICH_LABEL_ENABLED));
+            !*entry->label && entry->rich_label);
    else if (*count == 1)
       CHECK("render row retains contentless core ID", !strcmp(entry->label, "core-id"));
    (*count)++;

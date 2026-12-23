@@ -1177,7 +1177,8 @@ int main(int argc, char *argv[])
             focus_frontend.accessibility_speak = ozone_harness_focus_speak;
             frontend_st->current_frontend_ctx = &focus_frontend;
             MENU_ENTRY_INITIALIZE((*entry));
-            entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+            entry->rich_label = ozone->draw_entry.title;
+            entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
             menu_entry_get(entry, 0, menu_st->selection_ptr, NULL, true);
             label = *entry->rich_label ? entry->rich_label : entry->path;
             speech_count = 0;

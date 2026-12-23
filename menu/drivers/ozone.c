@@ -564,6 +564,7 @@ typedef struct ozone_node
 typedef struct
 {
    struct menu_row_view entry;
+   char title[MENU_LABEL_MAX_LENGTH];
    char sublabel[MENU_LABEL_MAX_LENGTH];
    ozone_node_t node;
    size_t       entry_idx;
@@ -1007,16 +1008,13 @@ struct ozone_handle
     * reinit under threaded video. */
    uint32_t context_generation;
 
-   /* What drawing one entry needs. Here rather than in the loop that
-    * draws them: a resolved row takes several KiB on its own,
-    * and with the label buffers the frame came to 9960 bytes - more
-    * than twice what this tree allows, on a function that runs every
-    * frame, on the thread that draws. One entry is drawn at a time. */
+   /* Reuse these buffers for live rows. Outgoing rows own their text. */
    struct
    {
       struct menu_row_view entry;
       char rich_label[NAME_MAX_LENGTH];
       char entry_value_ticker[NAME_MAX_LENGTH];
+      char title[MENU_LABEL_MAX_LENGTH];
       char sublabel[MENU_LABEL_MAX_LENGTH];
       char wrapped_sublabel_str[MENU_LABEL_MAX_LENGTH];
    } draw_entry;
@@ -5833,8 +5831,8 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
          e->entry.label = labels;
          labels += len;
       }
-      e->entry.flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
-                      | MENU_ENTRY_FLAG_BASELINE_ENABLED
+      e->entry.rich_label = e->title;
+      e->entry.flags |= MENU_ENTRY_FLAG_BASELINE_ENABLED
                       | MENU_ENTRY_FLAG_VALUE_ENABLED;
       if (cbs && cbs->setting && cbs->setting->type == ST_BIND)
       {
@@ -7275,13 +7273,13 @@ static size_t ozone_cover_selection(const ozone_handle_t *ozone, const menu_rows
 /* Consume the live playlist caption in the ticker before the next row.
  * Transition snapshots keep their own strings. */
 static const char *ozone_cover_title(struct menu_row_view *entry,
-      menu_rows_t *list, size_t i)
+      menu_rows_t *list, size_t i, char title[MENU_LABEL_MAX_LENGTH])
 {
    const menu_file_list_cbs_t *cbs =
          (const menu_file_list_cbs_t*)list->list[i].actiondata;
    const char *caption;
    MENU_ENTRY_INITIALIZE((*entry));
-   entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+   entry->rich_label = title;
    if (list->list[i].type == FILE_TYPE_RPL_ENTRY
          && !string_is_empty(list->list[i].path) && !(cbs && cbs->setting))
       caption = menu_entry_get_caption(entry, i, list);
@@ -7462,7 +7460,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
             ticker.src_str = *entry->rich_label ? entry->rich_label : entry->path;
          }
          else
-            ticker.src_str = ozone_cover_title(entry, list, i);
+            ticker.src_str = ozone_cover_title(entry, list, i, ozone->draw_entry.title);
          gfx_animation_ticker_smooth_view(&ticker, &label);
          gfx_display_draw_text(ozone->fonts.entries_label.font, label,
                x + box_width + padding * 2 + text_offset,
@@ -7508,11 +7506,11 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
 }
 
 static const char *ozone_resolve_draw_entry(struct menu_row_view *entry,
-      size_t i, menu_rows_t *list, char *sublabel)
+      size_t i, menu_rows_t *list, char title[MENU_LABEL_MAX_LENGTH], char *sublabel)
 {
    MENU_ENTRY_INITIALIZE((*entry));
-   entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
-                | MENU_ENTRY_FLAG_BASELINE_ENABLED;
+   entry->rich_label = title;
+   entry->flags |= MENU_ENTRY_FLAG_BASELINE_ENABLED;
    entry->sublabel_buffer = sublabel;
    if (!menu_entry_has_browser_badge(list, i))
       entry->flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
@@ -7979,7 +7977,7 @@ border_iterate:
       else
       {
          entry_path = ozone_resolve_draw_entry(&ozone->draw_entry.entry, i, selection_buf,
-               show_sublabel ? ozone->draw_entry.sublabel : NULL);
+               ozone->draw_entry.title, show_sublabel ? ozone->draw_entry.sublabel : NULL);
          /* Icon lookup only borrows the live identifier for this draw. */
          entry_label = selection_buf->list[i].label;
          e = &ozone->draw_entry.entry;

@@ -3392,7 +3392,7 @@ static void xmb_test_context_captions(xmb_handle_t *xmb)
          "PS3 option captions use the reference inset from the panel edge");
    xmb->use_ps3_layout = saved_ps3;
    MENU_ENTRY_INITIALIZE(xmb->draw_entry);
-   xmb->draw_entry.flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+   xmb->draw_entry.rich_label = xmb->draw_title;
    CHECK(menu_entry_get_draw(&xmb->draw_entry, 0, &list) == xmb->draw_entry.path
          && string_is_equal(xmb->draw_entry.path, row.path) && value_requests == 1,
          "ordinary row draws retain their representation callback fallback");

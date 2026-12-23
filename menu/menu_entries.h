@@ -41,7 +41,7 @@ RETRO_BEGIN_DECLS
 #define MENU_ENTRY_INITIALIZE(entry) \
    entry.path[0]            = '\0'; \
    entry.label              = ""; \
-   entry.rich_label[0]      = '\0'; \
+   entry.rich_label         = NULL; \
    entry.sublabel           = ""; \
    entry.sublabel_buffer    = NULL; \
    entry.value[0]           = '\0'; \
@@ -67,7 +67,6 @@ enum menu_entry_flags
 {
    MENU_ENTRY_FLAG_PATH_ENABLED       = (1 << 0),
    MENU_ENTRY_FLAG_LABEL_ENABLED      = (1 << 1),
-   MENU_ENTRY_FLAG_RICH_LABEL_ENABLED = (1 << 2),
    MENU_ENTRY_FLAG_VALUE_ENABLED      = (1 << 3),
    MENU_ENTRY_FLAG_CHECKED            = (1 << 5),
    MENU_ENTRY_FLAG_BASELINE_ENABLED   = (1 << 6),
@@ -114,6 +113,8 @@ static INLINE void menu_search_set_term(menu_search_terms_t *search,
 struct menu_row_view
 {
    const char *label; /* Borrowed until the list changes. */
+   /* Optional writable title storage, MENU_LABEL_MAX_LENGTH bytes. */
+   char *rich_label;
    const char *sublabel;
    /* Supply MENU_LABEL_MAX_LENGTH bytes to request a sublabel.
     * Read sublabel afterwards: live draws may borrow catalog text. */
@@ -132,7 +133,6 @@ struct menu_row_view
    unsigned dropdown_value;
    float shader_fraction; /* Negative for fixed shader rows. */
    char path[NAME_MAX_LENGTH];
-   char rich_label[MENU_LABEL_MAX_LENGTH];
    char value[NAME_MAX_LENGTH];
 };
 
@@ -338,7 +338,8 @@ void menu_entry_get_dropdown_preview(struct menu_row_view *entry, size_t i, cons
 
 /* Resolve only the visible title. An empty rich label requests the
  * represented path. Consume before reusing the view or changing the list. */
-const char *menu_entry_title(struct menu_row_view *entry, size_t i, menu_rows_t *list);
+const char *menu_entry_title(struct menu_row_view *entry, size_t i,
+      menu_rows_t *list, char title[MENU_LABEL_MAX_LENGTH]);
 
 /* Caption-only draw of a list whose paths are already display text.
  * Borrows the live path unless PATH_ENABLED requests generated text.

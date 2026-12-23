@@ -780,16 +780,14 @@ typedef struct xmb_handle
    char  *wrap_scratch;
    size_t wrap_scratch_cap;
 
-   /* What a pointer press needs to look at an entry with. Here rather
-    * than on the frame of xmb_render(), which runs every frame: a
-    * struct menu_row_view is 3872 bytes, and the frame measured 4312 where this
-    * tree allows four thousand. One is looked at a time. */
+   /* Pointer dispatch can run independently of row drawing. */
    struct menu_row_view render_entry;
    /* Frame drawing borrows this until the next item, independently of
     * pointer dispatch's scratch entry. */
    struct menu_row_view draw_entry;
    char sublabel_ticker[MENU_LABEL_MAX_LENGTH];
    char draw_sublabel[MENU_LABEL_MAX_LENGTH];
+   char draw_title[MENU_LABEL_MAX_LENGTH];
    xmb_parent_icons_t parent_icons[XMB_PARENT_DEPTHS];
 } xmb_handle_t;
 
@@ -4137,6 +4135,7 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, menu_rows_t *lis
    unsigned first = 0, last = 0, i;
    struct menu_row_view view;
    struct menu_row_view *entry = &view;
+   char title[MENU_LABEL_MAX_LENGTH];
    char sublabel[MENU_LABEL_MAX_LENGTH];
    xmb_context_clear(xmb);
    if (!list || selection >= list->size)
@@ -4161,7 +4160,7 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, menu_rows_t *lis
       size_t label_size, db_size, sublabel_size;
       xmb_context_row_t *row = &xmb->context_rows[i - first];
       MENU_ENTRY_INITIALIZE((*entry));
-      entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+      entry->rich_label = title;
       if (list->list[i].type != FILE_TYPE_RPL_ENTRY || (cbs && cbs->setting))
          entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
       if (i == selection)
@@ -7094,8 +7093,8 @@ XMB_NOINLINE static int xmb_draw_item(
       return 0;
 
    MENU_ENTRY_INITIALIZE((*entry));
+   entry->rich_label = xmb->draw_title;
    entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED
-                | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                 | MENU_ENTRY_FLAG_BASELINE_ENABLED;
    if (!menu_entry_has_browser_badge(list, i))
       entry->flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
@@ -8804,7 +8803,7 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
       caption = list->list[i].path;
       cbs = (const menu_file_list_cbs_t*)list->list[i].actiondata;
       MENU_ENTRY_INITIALIZE((*entry));
-      entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+      entry->rich_label = xmb->draw_title;
       if (string_is_empty(caption) || (cbs && cbs->setting))
          entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
       caption = menu_entry_get_caption(entry, i, list);
