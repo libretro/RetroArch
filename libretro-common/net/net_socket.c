@@ -139,6 +139,7 @@ bool socket_receive_all_blocking(int fd, void *data_, size_t len)
    return true;
 }
 
+#ifndef RETRO_DISABLE_HOST_CLOCK
 bool socket_receive_all_blocking_with_timeout(int fd,
       void *data_, size_t len, int timeout)
 {
@@ -181,6 +182,7 @@ bool socket_receive_all_blocking_with_timeout(int fd,
 
    return true;
 }
+#endif
 
 bool socket_set_block(int fd, bool block)
 {
@@ -686,6 +688,7 @@ bool socket_send_all_blocking(int fd, const void *data_, size_t len,
    return true;
 }
 
+#ifndef RETRO_DISABLE_HOST_CLOCK
 bool socket_send_all_blocking_with_timeout(int fd,
       const void *data_, size_t len,
       int timeout, bool no_signal)
@@ -730,6 +733,7 @@ bool socket_send_all_blocking_with_timeout(int fd,
 
    return true;
 }
+#endif
 
 ssize_t socket_send_all_nonblocking(int fd, const void *data_, size_t len,
       bool no_signal)

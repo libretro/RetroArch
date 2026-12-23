@@ -90,16 +90,20 @@ bool socket_wait(int fd, bool *rd, bool *wr, int timeout);
 
 bool socket_send_all_blocking(int fd, const void *data_, size_t len, bool no_signal);
 
+#ifndef RETRO_DISABLE_HOST_CLOCK
 bool socket_send_all_blocking_with_timeout(int fd,
       const void *data_, size_t len, int timeout, bool no_signal);
+#endif
 
 ssize_t socket_send_all_nonblocking(int fd, const void *data_, size_t len,
       bool no_signal);
 
 bool socket_receive_all_blocking(int fd, void *data_, size_t len);
 
+#ifndef RETRO_DISABLE_HOST_CLOCK
 bool socket_receive_all_blocking_with_timeout(int fd,
       void *data_, size_t len, int timeout);
+#endif
 
 ssize_t socket_receive_all_nonblocking(int fd, bool *error,
       void *data_, size_t len);
