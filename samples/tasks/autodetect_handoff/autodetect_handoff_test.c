@@ -9,6 +9,9 @@
  * same pad reported twice queues one connect.  task_queue_find() and
  * task_queue_push() are wrapped to see which thread calls them.  Run
  * on the unthreaded queue, then on the threaded one.
+ *
+ * Remaps sorted by gamepad are loaded again once the pad is known, after
+ * the core was told its device types: it is told again if they changed.
  */
 
 #include <stdio.h>
@@ -73,7 +76,14 @@ void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 void RARCH_DBG(const char *fmt, ...) { (void)fmt; }
 
-bool command_event(enum event_command action, void *data) { return false; }
+static unsigned controller_inits;
+
+bool command_event(enum event_command action, void *data)
+{
+   if (action == CMD_EVENT_CONTROLLER_INIT)
+      controller_inits++;
+   return false;
+}
 /* All zero: autoconfig off, so a connect scans no directory, and no
  * notification or pause. */
 settings_t *config_get_ptr(void)
@@ -87,6 +97,24 @@ runloop_state_t *runloop_state_get_ptr(void)
    return &state;
 }
 const char *msg_hash_to_str(enum msg_hash_enums msg) { return ""; }
+
+/* A core is loaded.  The remap file sets the first port's device type
+ * and the port the first user is mapped to. */
+static bool     remap_found;
+static unsigned remap_device;
+static unsigned remap_port;
+
+bool retroarch_ctl(enum rarch_ctl_state state, void *data) { return false; }
+bool config_load_remap(const char *directory_input_remapping, void *data)
+{
+   settings_t *settings = config_get_ptr();
+
+   if (!remap_found)
+      return false;
+   settings->uints.input_libretro_device[0] = remap_device;
+   settings->uints.input_remap_ports[0]     = remap_port;
+   return true;
+}
 
 void config_file_free(config_file_t *conf) { }
 config_file_t *config_file_new(const char *path) { return NULL; }
@@ -368,16 +396,57 @@ static void lanes(bool threaded)
    task_queue_deinit();
 }
 
+/* How often the core is told its device types when a pad connects. */
+static unsigned inits_on_connect(const char *name)
+{
+   controller_inits = 0;
+   if (     !input_autoconfigure_connect(name, NULL, NULL, "hid", 0, 1, 1)
+         || !settle())
+      return ~0U;
+   return controller_inits;
+}
+
+static void sorted_remaps(void)
+{
+   settings_t *settings = config_get_ptr();
+
+   printf("remaps sorted by gamepad\n");
+   task_queue_init(false, NULL);
+   settings->bools.auto_remaps_enable                    = true;
+   settings->bools.input_remap_sort_by_controller_enable = true;
+
+   remap_found  = false;
+   check(inits_on_connect("pad A") == 0,
+         "without a remap for the pad the core is not told again");
+   remap_found  = true;
+   remap_device = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 1);
+   check(inits_on_connect("pad B") == 1,
+         "a remap that changes the device type is handed to the core");
+   check(inits_on_connect("pad C") == 0,
+         "a remap that changes nothing is not");
+   remap_port   = 1;
+   check(inits_on_connect("pad D") == 1,
+         "a remap that changes the port mapping is handed to the core");
+
+   settings->bools.input_remap_sort_by_controller_enable = false;
+   remap_port   = 0;
+   check(inits_on_connect("pad E") == 0,
+         "no remap is loaded when they are not sorted by gamepad");
+   task_queue_deinit();
+}
+
 int main(void)
 {
    lanes(false);
    lanes(true);
+   sorted_remaps();
 
    if (failures)
    {
       printf("%u failure(s)\n", failures);
       return 1;
    }
-   printf("autoconfig reports from other threads are made on the main thread\n");
+   printf("autoconfig reports from other threads are made on the main thread,\n"
+         "and the core is told of a remap found for the pad\n");
    return 0;
 }

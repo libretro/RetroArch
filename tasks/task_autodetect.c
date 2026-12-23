@@ -29,6 +29,7 @@
 #include <file/config_file.h>
 #include <streams/file_stream.h>
 
+#include "../command.h"
 #include "../configuration.h"
 #include "../file_path_special.h"
 #include "../list_special.h"
@@ -1476,8 +1477,18 @@ static void cb_input_autoconfigure_connect(
             && settings->bools.input_remap_sort_by_controller_enable)
       {
          runloop_state_t *runloop_st = runloop_state_get_ptr();
+         unsigned devices[MAX_USERS];
+         unsigned ports[MAX_USERS];
 
-         config_load_remap(settings->paths.directory_input_remapping, &runloop_st->system);
+         memcpy(devices, settings->uints.input_libretro_device, sizeof(devices));
+         memcpy(ports,   settings->uints.input_remap_ports,     sizeof(ports));
+
+         /* The core was told the device types before this remap was
+          * found: tell it again if the remap has changed them */
+         if (     config_load_remap(settings->paths.directory_input_remapping, &runloop_st->system)
+               && (   memcmp(devices, settings->uints.input_libretro_device, sizeof(devices))
+                   || memcmp(ports,   settings->uints.input_remap_ports,     sizeof(ports))))
+            command_event(CMD_EVENT_CONTROLLER_INIT, NULL);
       }
    }
 #endif
