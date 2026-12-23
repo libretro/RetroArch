@@ -11713,6 +11713,8 @@ static bool vulkan_present_retained_once(vk_t *vk)
    struct vk_image *backbuffer;
 
    if (     !(vk->context->flags & VK_CTX_FLAG_HAS_ACQUIRED_SWAPCHAIN)
+         || (vk->context->flags & VK_CTX_FLAG_INVALID_SWAPCHAIN)
+         || vk->retained.image  == VK_NULL_HANDLE
          || vk->retained_dims   != vk->context->swapchain_dims)
       return false;
 
@@ -18502,6 +18504,7 @@ static bool vulkan_frame(void *data, const void *frame,
    bool windows_drawn                            = false;
 #endif
    bool movie_frame                              = vk->movie_pending;
+   bool repeats_interval                         = false;
 
 #ifdef HAVE_OPENXR
    bool xr_window = (vk->flags & VK_FLAG_OPEN_XR) != 0;
@@ -20413,9 +20416,18 @@ pick_views:
       }
    }
 
+   /* Settled now that a pending resize has set the interval */
+   repeats_interval = (vk->context->swap_interval > 1)
+         && !(video_info->shader_subframes > 1)
+         && !black_frame_insertion
+#ifdef HAVE_OPENXR
+         && !(vk->flags & VK_FLAG_OPEN_XR)
+#endif
+         && !(vk->context->flags & VK_CTX_FLAG_SWAP_INTERVAL_EMULATION_LOCK);
+
    /* Not from the BFI light dupes, which recurse in here with the
     * emulation lock held and would only copy the same image again. */
-   if (     video_info->retain_output
+   if (     (video_info->retain_output || repeats_interval)
          && (backbuffer->image != VK_NULL_HANDLE)
          && (vk->context->flags & VK_CTX_FLAG_HAS_ACQUIRED_SWAPCHAIN)
          && !(vk->context->flags & VK_CTX_FLAG_SWAP_INTERVAL_EMULATION_LOCK)
@@ -20889,18 +20901,15 @@ pick_views:
     * so we fake it by duping out more frames. Shader subframes
       uses same concept but split above so sub_frame logic the
       same as the other apis that do support real swap_interval  */
-   if (      (vk->context->swap_interval > 1)
-         &&  !(video_info->shader_subframes > 1)
-         &&  !black_frame_insertion
-#ifdef HAVE_OPENXR
-         &&  !(vk->flags & VK_FLAG_OPEN_XR)
-#endif
-         &&  (!(vk->context->flags & VK_CTX_FLAG_SWAP_INTERVAL_EMULATION_LOCK)))
+   if (repeats_interval)
    {
       vk->context->flags |= VK_CTX_FLAG_SWAP_INTERVAL_EMULATION_LOCK;
       for (k = 1; k < (int) vk->context->swap_interval; k++)
       {
-         if (!vulkan_frame(vk, NULL, 0, frame_count, 0, msg,
+         /* The same picture again: drawn anew it would run the shaders'
+          * history and feedback on by a frame the core never made */
+         if (     !vulkan_present_retained_once(vk)
+               && !vulkan_frame(vk, NULL, 0, frame_count, 0, msg,
                   video_info))
          {
             vk->context->flags &= ~VK_CTX_FLAG_SWAP_INTERVAL_EMULATION_LOCK;
