@@ -310,8 +310,8 @@ static bool ozone_home_root(const ozone_handle_t *ozone)
          && !menu_entries_search_get_terms() && !menu_settings_search_active();
 }
 
-/* Use one destination for controller cancel, header taps and the footer. */
-static bool ozone_back_to_home(const ozone_handle_t *ozone)
+/* Only explicit Home controls may switch out of the classic list. */
+static bool ozone_home_link_visible(const ozone_handle_t *ozone)
 {
    return !config_get_ptr()->uints.menu_ozone_main_menu_layout
          && ozone->depth == 1 && !ozone->more_open
@@ -321,6 +321,21 @@ static bool ozone_back_to_home(const ozone_handle_t *ozone)
          && !(ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
                | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS))
          && !menu_entries_search_get_terms() && !menu_settings_search_active();
+}
+
+static bool ozone_home_start_available(const ozone_handle_t *ozone)
+{
+   return !ozone->categories_selection_ptr
+         && (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+         && ozone_home_link_visible(ozone);
+}
+
+static void ozone_home_return(ozone_handle_t *ozone)
+{
+   ozone->home.classic = false;
+   if (ozone->categories_selection_ptr)
+      ozone_sidebar_goto(ozone, 0);
+   ozone->flags &= ~OZONE_FLAG_CURSOR_IN_SIDEBAR;
 }
 
 static void ozone_home_build(ozone_handle_t *ozone, const menu_rows_t *rows,
@@ -1037,12 +1052,6 @@ static int ozone_home_input(ozone_handle_t *ozone, enum menu_action action,
             h->lower = false;
          else if (runloop_content_loaded())
             command_event(CMD_EVENT_MENU_TOGGLE, NULL);
-         else
-         {
-            h->active = false;
-            ozone_go_to_sidebar(ozone, settings->bools.ozone_collapse_sidebar,
-                  (uintptr_t)MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0));
-         }
          break;
       default:
          break;

@@ -673,7 +673,7 @@ struct ozone_handle
       ozone_footer_label_t more;
       ozone_footer_label_t ok;
       ozone_footer_label_t confirm[OZONE_CONFIRM_LAST];
-      ozone_footer_label_t back, back_default, home;
+      ozone_footer_label_t back, home;
       ozone_footer_label_t cancel;
       ozone_footer_label_t scan;
       ozone_footer_label_t clear_setting;
@@ -693,7 +693,7 @@ struct ozone_handle
       ozone_footer_label_t combo_left;   /* a combination row: Left chooses what it does */
       ozone_footer_label_t combo_right;  /* ... Right sets its buttons */
       ozone_footer_label_t pad_find;     /* two controllers of one name: a press finds one */
-      ozone_footer_label_t manage;
+      ozone_footer_label_t manage, manage_default;
       ozone_footer_label_t metadata_override;
       ozone_footer_label_t toggle_metadata;
       ozone_footer_label_t show_details;
@@ -12665,12 +12665,9 @@ static int ozone_menu_entry_action(
       if (ozone->home.active && ozone_home_root(ozone)
             && action != MENU_ACTION_NOOP && action != MENU_ACTION_SEARCH && action != MENU_ACTION_RESUME)
          return ozone_home_input(ozone, action, settings);
-      if (action == MENU_ACTION_CANCEL && ozone_back_to_home(ozone))
+      if (action == MENU_ACTION_START && ozone_home_start_available(ozone))
       {
-         ozone->home.classic = false;
-         if (ozone->categories_selection_ptr)
-            ozone_sidebar_goto(ozone, 0);
-         ozone->flags &= ~OZONE_FLAG_CURSOR_IN_SIDEBAR;
+         ozone_home_return(ozone);
          return 0;
       }
    }
@@ -13228,7 +13225,7 @@ static void ozone_cache_footer_labels(ozone_handle_t *ozone)
    }
 
    ozone_cache_footer_label(ozone,
-         &ozone->footer_labels.back_default,
+         &ozone->footer_labels.back,
          MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK);
    ozone_cache_footer_label(ozone, &ozone->footer_labels.home,
          MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_HOME);
@@ -13291,7 +13288,7 @@ static void ozone_cache_footer_labels(ozone_handle_t *ozone)
          MENU_ENUM_LABEL_VALUE_SCAN_ENTRY);
 
    ozone_cache_footer_label(ozone,
-         &ozone->footer_labels.manage,
+         &ozone->footer_labels.manage_default,
          MENU_ENUM_LABEL_VALUE_MANAGE);
 
    ozone_cache_footer_label(ozone,
@@ -15206,7 +15203,7 @@ OZONE_NOINLINE static void ozone_draw_header(
       header_icon = fallback_logo;
 
    if (video_info->menu.ozone_header_icon != OZONE_HEADER_ICON_NONE
-         && ozone_back_to_home(ozone) && ozone->home.icons[OZ_HOME_BACK])
+         && ozone_home_link_visible(ozone) && ozone->home.icons[OZ_HOME_BACK])
       header_icon = GFX_SURFACE_HANDLE(ozone->home.icons[OZ_HOME_BACK]);
 
    logo_icon_size                           = (header_icon) ? 60 * scale_factor : 0;
@@ -15582,8 +15579,6 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
 
    ozone->footer_labels.compact_reset = false;
    ozone->footer_labels.ok.action   = MENU_ACTION_OK;
-   ozone->footer_labels.back = ozone_back_to_home(ozone)
-         ? ozone->footer_labels.home : ozone->footer_labels.back_default;
    ozone->footer_labels.back.action = MENU_ACTION_CANCEL;
    labels[0]  = &ozone->footer_labels.resume;
    labels[1]  = &ozone->footer_labels.search;
@@ -15961,8 +15956,10 @@ static void ozone_draw_footer(
             !ozone->footer_labels.metadata_override.show
          && ozone_help_available(ozone, selected_entry);
 
-   ozone->footer_labels.manage.show                =
-         ozone_manage_available(ozone, selection,
+   ozone->footer_labels.manage = ozone_home_start_available(ozone)
+         ? ozone->footer_labels.home : ozone->footer_labels.manage_default;
+   ozone->footer_labels.manage.show = ozone_home_start_available(ozone)
+         || ozone_manage_available(ozone, selection,
                ((video_info->menu.flags & VIDEO_MENU_FLAG_KIOSK_MODE_ENABLE) ? true : false));
 
    ozone->footer_labels.search.show                =
@@ -18689,7 +18686,15 @@ static int ozone_pointer_up(void *userdata,
    {
       case MENU_INPUT_GESTURE_TAP:
       case MENU_INPUT_GESTURE_SHORT_PRESS:
-         /* Tap/press header or footer: Menu back/cancel */
+         /* Keep the rest of the header and the footer on normal Back. */
+         if ((int)y < ozone->dimensions.header_height
+               && (int)x < ozone->dimensions.header_height * 3 / 2
+               && config_get_ptr()->uints.menu_ozone_header_icon != OZONE_HEADER_ICON_NONE
+               && ozone->home.icons[OZ_HOME_BACK] && ozone_home_link_visible(ozone))
+         {
+            ozone_home_return(ozone);
+            return 0;
+         }
          if ((int)y < ozone->dimensions.header_height)
             return ozone_menu_entry_action(ozone, entry, selection, MENU_ACTION_CANCEL);
          else if ((int)y > (int)height - ozone->dimensions.footer_height)
