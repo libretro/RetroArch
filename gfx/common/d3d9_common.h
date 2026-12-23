@@ -368,6 +368,32 @@ void d3d9_present_init(d3d9_video_t *d3d, bool vsync);
  * 0 where neither can say. Never blocks. */
 retro_time_t d3d9_last_present_time(d3d9_video_t *d3d);
 
+/* The matrix that puts [0,1] coordinates on a viewport of @vp_dims, with
+ * @y_sign 1 for y up and -1 for y down, for mul(vector, matrix); with
+ * @columns the transpose, which the Cg shaders take. Direct3D 9 has a
+ * pixel's centre at its whole coordinate, so everything goes half a pixel
+ * left and up for texels to land on pixels. */
+static INLINE void d3d9_ortho_pixels(float *ortho, unsigned vp_dims,
+      float y_sign, bool columns)
+{
+   unsigned vp_width  = VIDEO_SCALE_W(vp_dims);
+   unsigned vp_height = VIDEO_SCALE_H(vp_dims);
+   float move_x       = -1.0f;
+   float move_y       = -y_sign;
+   if (vp_width && vp_height)
+   {
+      move_x         -= 1.0f / (float)vp_width;
+      move_y         += 1.0f / (float)vp_height;
+   }
+   memset(ortho, 0, 16 * sizeof(*ortho));
+   ortho[0]                 = 2.0f;
+   ortho[5]                 = 2.0f * y_sign;
+   ortho[10]                = 1.0f;
+   ortho[15]                = 1.0f;
+   ortho[columns ? 3 : 12]  = move_x;
+   ortho[columns ? 7 : 13]  = move_y;
+}
+
 /* Copies the back buffer for the read_viewport that asked for this frame,
  * before Present: what the buffer holds after it is not defined, and it
  * was drawn with the menu. read_dest left set says there is no copy. */

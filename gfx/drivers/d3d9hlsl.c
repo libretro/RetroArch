@@ -1062,12 +1062,9 @@ static void gfx_display_d3d9_hlsl_draw(gfx_display_ctx_draw_t *draw,
        * Row-major layout for mul(vector, matrix) in the stock HLSL vertex shader.
        * Translation goes in the 4th row (D3D convention). */
       {
-         static const float topdown_ortho[16] = {
-             2.0f,  0.0f, 0.0f, 0.0f,
-             0.0f, -2.0f, 0.0f, 0.0f,
-             0.0f,  0.0f, 1.0f, 0.0f,
-            -1.0f,  1.0f, 0.0f, 1.0f
-         };
+         float topdown_ortho[16];
+         d3d9_ortho_pixels(topdown_ortho, video_dims,
+               -1.0f, false);
          IDirect3DDevice9_SetVertexShaderConstantF(d3d->dev,
                0, topdown_ortho, 4);
       }
@@ -1152,12 +1149,9 @@ static void gfx_display_d3d9_hlsl_draw(gfx_display_ctx_draw_t *draw,
     * Use bottom-up ortho: X [0,1]→[-1,1], Y [0,1]→[-1,1]. */
    {
       /* Row-major layout for mul(vector, matrix) in the stock HLSL vertex shader. */
-      static const float bottomup_ortho[16] = {
-          2.0f,  0.0f, 0.0f, 0.0f,
-          0.0f,  2.0f, 0.0f, 0.0f,
-          0.0f,  0.0f, 1.0f, 0.0f,
-         -1.0f, -1.0f, 0.0f, 1.0f
-      };
+      float bottomup_ortho[16];
+      d3d9_ortho_pixels(bottomup_ortho, video_dims,
+            1.0f, false);
       IDirect3DDevice9_SetVertexShaderConstantF(d3d->dev,
             0, bottomup_ortho, 4);
    }
@@ -1728,12 +1722,9 @@ static void d3d9_font_render_msg(
    /* Use top-down ortho: Y=0→top, Y=1→bottom, matching Ozone coords.
     * Row-major layout for mul(vector, matrix) in the stock HLSL vertex shader. */
    {
-      static const float topdown_ortho[16] = {
-          2.0f,  0.0f, 0.0f, 0.0f,
-          0.0f, -2.0f, 0.0f, 0.0f,
-          0.0f,  0.0f, 1.0f, 0.0f,
-         -1.0f,  1.0f, 0.0f, 1.0f
-      };
+      float topdown_ortho[16];
+      d3d9_ortho_pixels(topdown_ortho, d3d->vp.full_dims,
+            -1.0f, false);
       IDirect3DDevice9_SetVertexShaderConstantF(d3d->dev,
             0, topdown_ortho, 4);
    }
@@ -8712,6 +8703,23 @@ static void d3d9_hlsl_overlay_render(d3d9_video_t *d3d,
       vp_full.MinZ   = 0.0f;
       vp_full.MaxZ   = 1.0f;
       IDirect3DDevice9_SetViewport(dev, (D3DVIEWPORT9*)&vp_full);
+   }
+
+   /* Texels on pixels, as d3d9_ortho_pixels() has it. The menu's matrix
+    * may have been moved. Whatever is drawn next sets its own. */
+   {
+      float overlay_mvp[16];
+      unsigned vp_width  = overlay->fullscreen ? width  : d3d->out_vp.Width;
+      unsigned vp_height = overlay->fullscreen ? height : d3d->out_vp.Height;
+      memcpy(overlay_mvp, (overlay == d3d->menu)
+            ? (const void*)&d3d->mvp : (const void*)&d3d->mvp_transposed,
+            sizeof(overlay_mvp));
+      if (vp_width && vp_height)
+      {
+         overlay_mvp[12] -= 1.0f / (float)vp_width;
+         overlay_mvp[13] += 1.0f / (float)vp_height;
+      }
+      IDirect3DDevice9_SetVertexShaderConstantF(dev, 0, overlay_mvp, 4);
    }
 
    filter_type = D3DTEXF_LINEAR;

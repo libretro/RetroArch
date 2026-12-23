@@ -1024,15 +1024,12 @@ static void gfx_display_d3d9_cg_draw(gfx_display_ctx_draw_t *draw,
        * uses mul(matrix, vector).  This is the transpose of the HLSL
        * driver's row-major topdown_ortho. */
       {
-         static const float topdown_ortho[16] = {
-             2.0f,  0.0f, 0.0f, -1.0f,
-             0.0f, -2.0f, 0.0f,  1.0f,
-             0.0f,  0.0f, 1.0f,  0.0f,
-             0.0f,  0.0f, 0.0f,  1.0f
-         };
+         float topdown_ortho[16];
          cg_renderchain_t *_chain = (cg_renderchain_t*)d3d->renderchain_data;
          CGparameter cgp = cgGetNamedParameter(
                (CGprogram)_chain->stock_shader.vprg, "modelViewProj");
+         d3d9_ortho_pixels(topdown_ortho, video_dims,
+               -1.0f, true);
          if (cgp)
             cgD3D9SetUniformMatrix(cgp, (const D3DMATRIX*)topdown_ortho);
          /* Re-bind programs to commit the updated MVP to the GPU.
@@ -1121,13 +1118,10 @@ static void gfx_display_d3d9_cg_draw(gfx_display_ctx_draw_t *draw,
     * normalised space (see gfx_display_draw_texture_slice comment:
     * "vertex coords are specified bottom-up"). */
    {
-      static const float bottomup_ortho[16] = {
-          2.0f,  0.0f, 0.0f, -1.0f,
-          0.0f,  2.0f, 0.0f, -1.0f,
-          0.0f,  0.0f, 1.0f,  0.0f,
-          0.0f,  0.0f, 0.0f,  1.0f
-      };
+      float bottomup_ortho[16];
       cg_renderchain_t *_chain = (cg_renderchain_t*)d3d->renderchain_data;
+      d3d9_ortho_pixels(bottomup_ortho, video_dims,
+            1.0f, true);
       {
          CGparameter cgp = cgGetNamedParameter(
                (CGprogram)_chain->stock_shader.vprg, "modelViewProj");
@@ -1665,15 +1659,12 @@ static void d3d9_cg_font_render_msg(
    /* Use top-down ortho: Y=0->top, Y=1->bottom, matching Ozone coords.
     * Transposed for the Cg stock shader's mul(matrix, vector) order. */
    {
-      static const float topdown_ortho[16] = {
-          2.0f,  0.0f, 0.0f, -1.0f,
-          0.0f, -2.0f, 0.0f,  1.0f,
-          0.0f,  0.0f, 1.0f,  0.0f,
-          0.0f,  0.0f, 0.0f,  1.0f
-      };
+      float topdown_ortho[16];
       cg_renderchain_t *_chain = (cg_renderchain_t*)d3d->renderchain_data;
       CGparameter cgp = cgGetNamedParameter(
             (CGprogram)_chain->stock_shader.vprg, "modelViewProj");
+      d3d9_ortho_pixels(topdown_ortho, d3d->vp.full_dims,
+            -1.0f, true);
       if (cgp)
          cgD3D9SetUniformMatrix(cgp, (const D3DMATRIX*)topdown_ortho);
    }
@@ -4549,13 +4540,13 @@ static void d3d9_cg_overlay_render(
    /* Set the stock Cg program and the MVP via the Cg API.
     * Use the same bottom-up [0,1] ortho as the menu display draw. */
    {
-      static const float bottomup_ortho[16] = {
-          2.0f,  0.0f, 0.0f, -1.0f,
-          0.0f,  2.0f, 0.0f, -1.0f,
-          0.0f,  0.0f, 1.0f,  0.0f,
-          0.0f,  0.0f, 0.0f,  1.0f
-      };
+      float bottomup_ortho[16];
       cg_renderchain_t *_chain = (cg_renderchain_t*)d3d->renderchain_data;
+      /* the viewport it is drawn on, set below */
+      d3d9_ortho_pixels(bottomup_ortho, overlay->fullscreen
+            ? VIDEO_SCALE_PACK(video_width, video_height)
+            : VIDEO_SCALE_PACK(d3d->out_vp.Width, d3d->out_vp.Height),
+            1.0f, true);
       {
          CGparameter cgp = cgGetNamedParameter(
                (CGprogram)_chain->stock_shader.vprg, "modelViewProj");
