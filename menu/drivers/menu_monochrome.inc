@@ -535,17 +535,47 @@ static void menu_mono_xbox_s(uint32_t *p, unsigned side)
    }
 }
 
-static void menu_mono_finish(uint32_t *p, unsigned side, const char *name)
+/* Equal contour ranges can have different final artwork. Keep the
+ * renderer and playlist texture cache on the same classification. */
+enum menu_mono_detail
+{
+   MENU_MONO_PLAIN,
+   MENU_MONO_GENESIS,
+   MENU_MONO_XBOX,
+   MENU_MONO_X360,
+   MENU_MONO_C128,
+   MENU_MONO_ST_TAPES,
+   MENU_MONO_SATURN
+};
+
+static enum menu_mono_detail menu_mono_detail_for(const char *name)
+{
+   if (string_is_equal(name, "Sega - Mega Drive - Genesis.png"))
+      return MENU_MONO_GENESIS;
+   if (string_is_equal(name, "Microsoft - Xbox.png"))
+      return MENU_MONO_XBOX;
+   if (string_is_equal(name, "Microsoft - Xbox 360.png"))
+      return MENU_MONO_X360;
+   if (string_is_equal(name, "Commodore - 128.png"))
+      return MENU_MONO_C128;
+   if (string_is_equal(name, "Atari - ST (Tapes).png"))
+      return MENU_MONO_ST_TAPES;
+   if (string_is_equal(name, "Sega - Saturn.png"))
+      return MENU_MONO_SATURN;
+   return MENU_MONO_PLAIN;
+}
+
+static void menu_mono_finish(uint32_t *p, unsigned side, enum menu_mono_detail detail)
 {
    unsigned x, y;
    unsigned step = 256 / side;
-   if (string_is_equal(name, "Sega - Mega Drive - Genesis.png"))
+   if (detail == MENU_MONO_GENESIS)
       menu_mono_genesis_pad(p, side);
-   else if (string_is_equal(name, "Microsoft - Xbox.png"))
+   else if (detail == MENU_MONO_XBOX)
       menu_mono_xbox_s(p, side);
-   else if (string_is_equal(name, "Microsoft - Xbox 360.png"))
+   else if (detail == MENU_MONO_X360)
       menu_mono_x360(p, side);
-   else if (string_is_equal(name, "Commodore - 128.png"))
+   else if (detail == MENU_MONO_C128)
    {
       /* Preserve the traced keybed inside the translucent rim. */
       for (y = 44 / step; y < 216 / step; y++)
@@ -580,7 +610,7 @@ static void menu_mono_finish(uint32_t *p, unsigned side, const char *name)
          }
       }
    }
-   else if (string_is_equal(name, "Atari - ST (Tapes).png"))
+   else if (detail == MENU_MONO_ST_TAPES)
    {
       /* Square key corners before applying the source's soft edge
        * once along each axis. Retain the unfiltered previous sample. */
@@ -635,6 +665,7 @@ void menu_system_finish_mask(uint32_t *pixels, unsigned id)
    {
       size_t index = menu_mono_index(id);
       if (index < ARRAY_SIZE(xmb_mono_icons))
-         menu_mono_finish(pixels, MENU_ART_SIZE, xmb_mono_name(index));
+         menu_mono_finish(pixels, MENU_ART_SIZE,
+               menu_mono_detail_for(xmb_mono_name(index)));
    }
 }

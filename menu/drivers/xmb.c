@@ -514,8 +514,8 @@ typedef struct xmb_handle
    menu_media_controls_t media;
    menu_core_art_t core_art;
    gfx_surface_t *mono_core_icons[ARRAY_SIZE(xmb_mono_icons)];
-   struct xmb_content_art *content_art;
-   size_t content_art_count;
+   struct xmb_playlist_art *playlist_art;
+   size_t playlist_art_count;
    menu_tile_icon_set_t browser_icons;
 
    /* Touch drag state for direction locking */
@@ -4516,20 +4516,19 @@ static void xmb_list_open_horizontal_list(xmb_handle_t *xmb, bool animate)
    }
 }
 
-/* Only the horizontal list owns these built-in media silhouettes.
- * Console artwork may add name-specific details to the same outline. */
-struct xmb_content_art
+/* The horizontal list owns each distinct built-in drawing once. */
+struct xmb_playlist_art
 {
    size_t index;
    gfx_surface_t *surface;
 };
 
-static void xmb_free_content_art(xmb_handle_t *xmb)
+static void xmb_free_playlist_art(xmb_handle_t *xmb)
 {
-   while (xmb->content_art_count)
-      gfx_surface_free(xmb->content_art[--xmb->content_art_count].surface);
-   free(xmb->content_art);
-   xmb->content_art = NULL;
+   while (xmb->playlist_art_count)
+      gfx_surface_free(xmb->playlist_art[--xmb->playlist_art_count].surface);
+   free(xmb->playlist_art);
+   xmb->playlist_art = NULL;
 }
 
 static void xmb_context_destroy_horizontal_list(xmb_handle_t *xmb)
@@ -4551,7 +4550,7 @@ static void xmb_context_destroy_horizontal_list(xmb_handle_t *xmb)
          xmb_node_free_icons(node);
       }
    }
-   xmb_free_content_art(xmb);
+   xmb_free_playlist_art(xmb);
 }
 
 /* Saved views use the localized prefix for sorting, but display the
@@ -4789,46 +4788,50 @@ static void xmb_bind_core_art(xmb_handle_t *xmb, const menu_rows_t *list)
    free(work);
 }
 
-static gfx_surface_t *xmb_find_content_art(const xmb_handle_t *xmb, size_t id)
+static gfx_surface_t *xmb_find_playlist_art(const xmb_handle_t *xmb, size_t id)
 {
    size_t i;
-   for (i = 0; i < xmb->content_art_count; i++)
+   for (i = 0; i < xmb->playlist_art_count; i++)
    {
-      size_t other = xmb->content_art[i].index;
+      size_t other = xmb->playlist_art[i].index;
       if (xmb_mono_icons[other].start == xmb_mono_icons[id].start
-            && xmb_mono_icons[other].count == xmb_mono_icons[id].count)
-         return xmb->content_art[i].surface;
+            && xmb_mono_icons[other].count == xmb_mono_icons[id].count
+            && menu_mono_detail_for(xmb_mono_name(other)) ==
+               menu_mono_detail_for(xmb_mono_name(id)))
+         return xmb->playlist_art[i].surface;
    }
    return NULL;
 }
 
-static bool xmb_bind_content_art(xmb_handle_t *xmb, xmb_node_t *node,
-      struct gfx_mono_work *mono, const char *name, size_t len, bool rgba)
+static MENU_ICON_GCC_SIZE bool xmb_bind_playlist_art(xmb_handle_t *xmb,
+      gfx_surface_t **slot, bool *borrowed, struct gfx_mono_work *mono,
+      const char *name, size_t len, bool rgba)
 {
    size_t i, id;
    gfx_surface_t *shared;
    if (!mono)
       return false;
-   if (!xmb->content_art)
-      return xmb_mono_upload(mono, &node->content_icon, name, len, rgba);
+   if (!xmb->playlist_art)
+      return xmb_mono_upload(mono, slot, name, len, rgba);
    id = xmb_mono_find_len(name, len);
+   /* Pointer and keyboard art have dedicated renderers outside the table. */
    if (id == ARRAY_SIZE(xmb_mono_icons))
-      return false;
-   shared = xmb_find_content_art(xmb, id);
+      return xmb_mono_upload(mono, slot, name, len, rgba);
+   shared = xmb_find_playlist_art(xmb, id);
    if (shared)
    {
-      gfx_surface_free(node->content_icon);
-      node->content_icon = shared;
-      node->borrowed_content = true;
+      gfx_surface_free(*slot);
+      *slot = shared;
+      *borrowed = true;
       return true;
    }
    if (!xmb_mono_draw_icon(mono, id)
-         || !xmb_mono_submit(mono, &node->content_icon, GFX_MONO_SIDE, rgba))
+         || !xmb_mono_submit(mono, slot, GFX_MONO_SIDE, rgba))
       return false;
-   i = xmb->content_art_count++;
-   xmb->content_art[i].index = id;
-   xmb->content_art[i].surface = node->content_icon;
-   node->borrowed_content = true;
+   i = xmb->playlist_art_count++;
+   xmb->playlist_art[i].index = id;
+   xmb->playlist_art[i].surface = *slot;
+   *borrowed = true;
    return true;
 }
 
@@ -4892,7 +4895,7 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
 
    xmb->x                          = xmb->icon_size * (xmb->use_ps3_layout ? 1.1f : 0.7f) * -(depth * 2 - 2);
 
-   xmb_free_content_art(xmb);
+   xmb_free_playlist_art(xmb);
    menu_playlist_index_begin(&xmb->playlist_node_index, list_size);
 
    for (i = 0; i < list_size; i++)
@@ -4917,10 +4920,15 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
          if (need_mono)
          {
             mono = (struct gfx_mono_work*)malloc(sizeof(*mono));
-            /* At most one new drawing per playlist and per table entry. */
+            /* Two drawings per playlist, bounded by the contour table. */
             if (mono && list_size > 1)
-               xmb->content_art = (struct xmb_content_art*)malloc(
-                     MIN(list_size, ARRAY_SIZE(xmb_mono_icons)) * sizeof(*xmb->content_art));
+            {
+               size_t capacity = ARRAY_SIZE(xmb_mono_icons);
+               if (list_size <= capacity / 2)
+                  capacity = list_size * 2;
+               xmb->playlist_art = (struct xmb_playlist_art*)malloc(
+                     capacity * sizeof(*xmb->playlist_art));
+            }
             need_mono = false;
          }
 
@@ -4929,8 +4937,8 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
          fill_pathname(sysname, path_basename(path), "", sizeof(sysname));
          filename_len = fill_pathname_join_delim(filename, sysname,
                "png", '.', sizeof(filename));
-         if (!xmb_mono_upload(mono, &node->icon, filename,
-                  filename_len, supports_rgba)
+         if (!xmb_bind_playlist_art(xmb, &node->icon, &node->borrowed_icon,
+                  mono, filename, filename_len, supports_rgba)
                && (custom || !xmb_upload_system_art(mono, &node->icon,
                      menu_playlist_icon_id(sysname), style, &scratch)))
             node->borrowed_icon = xmb_playlist_file(mono, &node->icon,
@@ -4939,7 +4947,8 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
 
          filename_len = fill_pathname_join_delim(filename, sysname,
                FILE_PATH_CONTENT_BASENAME, '-', sizeof(filename));
-         if (!xmb_bind_content_art(xmb, node, mono, filename, filename_len, supports_rgba))
+         if (!xmb_bind_playlist_art(xmb, &node->content_icon, &node->borrowed_content,
+                  mono, filename, filename_len, supports_rgba))
             node->borrowed_content = xmb_playlist_file(mono, &node->content_icon,
                   xmb->textures.list[XMB_TEXTURE_DEFAULT_CONTENT], iconpath,
                   filename, "default-content.png", supports_rgba);
@@ -13584,7 +13593,7 @@ static void xmb_free_textures(xmb_handle_t *xmb)
 {
    unsigned i;
    xmb_detach_mono_icons(xmb);
-   xmb_free_content_art(xmb);
+   xmb_free_playlist_art(xmb);
    menu_core_art_free(&xmb->core_art);
    for (i = 0; i < ARRAY_SIZE(xmb->mono_core_icons); i++)
    {

@@ -40,15 +40,15 @@ static void xmb_mono_key(uint32_t *pixels, bool hover)
 
 static bool xmb_mono_draw_icon(struct gfx_mono_work *work, size_t i)
 {
-   const char *name = xmb_mono_name(i);
-   if (string_is_equal(name, "Sega - Saturn.png"))
+   enum menu_mono_detail detail = menu_mono_detail_for(xmb_mono_name(i));
+   if (detail == MENU_MONO_SATURN)
       menu_mono_saturn(work->pixels, GFX_MONO_SIDE);
    else
    {
       if (!gfx_mono_outline(work, xmb_mono_points + xmb_mono_icons[i].start,
                xmb_mono_icons[i].count))
          return false;
-      menu_mono_finish(work->pixels, GFX_MONO_SIDE, name);
+      menu_mono_finish(work->pixels, GFX_MONO_SIDE, detail);
    }
    return true;
 }

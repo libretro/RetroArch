@@ -5482,24 +5482,33 @@ static void xmb_test_shared_icons(xmb_handle_t *xmb)
       xmb->textures.list[slot] = xmb->textures.list[owner] = NULL;
    }
    {
-      struct xmb_content_art art = {0};
+      struct xmb_playlist_art art = {0};
       xmb_node_t node = {0};
       size_t cd = xmb_mono_find("Commodore - CD32-content.png");
       art.index = xmb_mono_find("Atari - Jaguar CD-content.png");
       art.surface = &first;
-      xmb->content_art = &art;
-      xmb->content_art_count = 1;
+      xmb->playlist_art = &art;
+      xmb->playlist_art_count = 1;
       CHECK(art.index < ARRAY_SIZE(xmb_mono_icons) && cd < ARRAY_SIZE(xmb_mono_icons)
-            && xmb_find_content_art(xmb, cd) == &first,
+            && xmb_find_playlist_art(xmb, cd) == &first,
             "CD playlists share the same built-in content art");
+      art.index = xmb_mono_find("Sega - 32X.png");
+      cd = xmb_mono_find("Sega - Mega Drive - Genesis.png");
+      CHECK(art.index < ARRAY_SIZE(xmb_mono_icons) && cd < ARRAY_SIZE(xmb_mono_icons)
+            && !xmb_find_playlist_art(xmb, cd),
+            "keep the Genesis controller detail separate from the 32X");
+      cd = xmb_mono_find("Sega - Mega-CD - Sega CD.png");
+      CHECK(art.index < ARRAY_SIZE(xmb_mono_icons) && cd < ARRAY_SIZE(xmb_mono_icons)
+            && xmb_find_playlist_art(xmb, cd) == &first,
+            "reuse identical 32X and Mega-CD system artwork");
       node.icon = &second;
       node.content_icon = &first;
       node.borrowed_content = true;
       xmb_node_detach_icons(&node);
       CHECK(!node.content_icon && !node.borrowed_content && node.icon == &second,
             "detach content without touching the independent system icon");
-      xmb->content_art = NULL;
-      xmb->content_art_count = 0;
+      xmb->playlist_art = NULL;
+      xmb->playlist_art_count = 0;
    }
    free(pixels);
    free(work);
