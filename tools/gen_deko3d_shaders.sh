@@ -13,7 +13,7 @@ UAM="${DEVKITPRO:-/opt/devkitpro}/tools/bin/uam"
 DIR=gfx/drivers/deko3d_shaders
 OUT="$DIR/menu_dksh.h"
 FX_OUT="$DIR/menu_effects_dksh.h"
-VK=gfx/drivers/vulkan_shaders
+VK=gfx/drivers/vulkan_shaders/effects
 TMP="${TMPDIR:-/tmp}/gen_deko3d_shaders.$$"
 
 if [ ! -x "$UAM" ] && [ ! -x "$UAM.exe" ]; then
@@ -32,7 +32,7 @@ fx() {
    src=$2
    name=$3
    sed -e 's/set = 0, //' -e '/GL_GOOGLE_include_directive/d' \
-       -e '/#include "..\/menu_ribbon_shader.h"/{
+       -e '/#include "..\/..\/menu_ribbon_shader.h"/{
 r gfx/drivers/menu_ribbon_shader.h
 d
 }' "$src" > "$TMP/$name.glsl"
