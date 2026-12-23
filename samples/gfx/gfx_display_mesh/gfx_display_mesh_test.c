@@ -134,6 +134,7 @@ static float        rec_effect_time;
 static unsigned rec_dust_draws;
 static unsigned rec_dust_soft_lights;
 static unsigned rec_dust_airborne;
+static unsigned rec_dust_undersampled;
 static const float *rec_dust_source;
 static float rec_dust_x;
 static unsigned rec_distinct_dust;
@@ -161,6 +162,13 @@ static void rec_pipeline(gfx_display_ctx_draw_t *d, gfx_display_t *p,
                + sinf(particle->age * (0.24f + 0.18f * particle->depth)
                      + particle->phase) * 0.018f * (0.4f + particle->depth);
          float sheet = menu_ribbon_height(x, z, light[0]) / (1.0f + 0.10f * z);
+         float radius = light[(1 + i) * 4 + 2];
+         /* With a centre at a pixel corner, the nearest sample is
+          * sqrt(0.5) pixels away. Keep at least a quarter of the bright
+          * core's peak there, independently of its lifetime fade. */
+         float sample = MAX(0.0f, 1.0f - 0.5f / (radius * radius));
+         if (powf(sample, 10.0f) < 0.25f)
+            rec_dust_undersampled++;
          if (light[(1 + i) * 4 + 2] > 3.3f * MAX(0.5f, MIN(2.0f,
                      (float)VIDEO_SCALE_H(gfx_display_output_dims(p, vd)) / 1080.0f)))
             rec_dust_soft_lights++;
@@ -1290,6 +1298,21 @@ int main(void)
                   "fine lights borrow the existing strip without copying geometry");
             CHECK(gfx_display_ribbon_data(p_disp)[49 * 4 + 2] == md.color[3],
                   "fine-light draws restore the main ribbon uniforms");
+            {
+               static const unsigned heights[] = {480, 720, 1080, 2160};
+               unsigned output;
+               for (output = 0; output < sizeof(heights) / sizeof(heights[0]); output++)
+               {
+                  unsigned height = heights[output];
+                  rec_dust_undersampled = 0;
+                  gfx_display_set_output_dims(p_disp,
+                        VIDEO_SCALE_PACK(height * 16 / 9, height));
+                  gfx_display_mesh_draw(p_disp, NULL, vd, stars, &md);
+                  CHECK(rec_dust_undersampled == 0,
+                        "fine lights retain a sampled core between pixels at every output scale");
+               }
+               gfx_display_set_output_dims(p_disp, 0);
+            }
             rec_ctx.bloom_composite = rec_bloom_composite;
             gfx_display_mesh_draw(p_disp, NULL, vd, stars, &md);
             gfx_display_bloom_prepass(NULL, test_time);

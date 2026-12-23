@@ -1078,7 +1078,9 @@ static void gfx_display_ribbon_draw_dust(gfx_display_t *p_disp,
          /* Retain soft near lights and breathing glints among the fine dust. */
          if (i % 8 == 3 || !(i % 4))
             radius = MAX(radius, dust->data[1 + i][2]);
-         dust->data[1 + i][2] = radius;
+         /* A two-pixel radius keeps the narrow core sampled even when
+          * its centre falls between four pixels on a small output. */
+         dust->data[1 + i][2] = MAX(2.0f, radius);
          if (particle->depth < 0.35f)
             dust->data[1 + i][1] += (particle->phase * 0.15915494f - 0.35f) * 1.1f;
          dust->data[1 + i][3] *= 0.5f + 0.3f * dust->particles[i].depth;
