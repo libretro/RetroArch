@@ -63,7 +63,7 @@ EE_OBJS = frontend/frontend_salamander.o \
 		 libretro-common/time/rtime.o \
 		 verbosity.o
 
-EE_CFLAGS = $(CFLAGS)
+EE_CFLAGS = $(CFLAGS) -MMD -MP
 EE_CXXFLAGS = $(CFLAGS)
 EE_LDFLAGS = $(LDFLAGS)
 EE_LIBS = $(LIBS)
@@ -75,7 +75,7 @@ EE_GPVAL = $(GPVAL)
 all: $(EE_BIN)
 
 clean:
-	rm -f $(EE_BIN) $(EE_OBJS)
+	rm -f $(EE_BIN) $(EE_OBJS) $(EE_OBJS:.o=.d)
 
 debug: clean all run
 
@@ -88,3 +88,7 @@ release: all
 #Include preferences
 include $(PS2SDK)/samples/Makefile.pref
 include $(PS2SDK)/samples/Makefile.eeglobal_cpp
+
+# An object is out of date when a header it reads is: enums and structs
+# laid out differently from one object to the next, otherwise
+-include $(filter %.d,$(EE_OBJS:.o=.d))

@@ -35,12 +35,21 @@ for r in libnx/switch_rules libounce/switch2_rules; do
    printf '%%.o: %%.c\n\t$(CC) -MMD -MP -MF $(DEPSDIR)/$*.d $(CFLAGS) -c $< -o $@\n' \
       > "$sdk/$r"
 done
-for r in ppu_rules samples/Makefile.pref samples/Makefile.eeglobal_cpp \
-      lib/build.mak; do
+for r in ppu_rules samples/Makefile.pref lib/build.mak; do
    printf '%%.o: %%.c\n\t$(CC) $(CFLAGS) -c $< -o $@\n' > "$sdk/$r"
 done
+printf '%%.o: %%.c\n\t$(EE_CC) $(EE_CFLAGS) -c $< -o $@\n' \
+   > "$sdk/samples/Makefile.eeglobal_cpp"
+printf 'clean:\n\trm -f $(OBJS) $(EXTRA_CLEAN)\n' >> "$sdk/lib/build.mak"
 printf '#!/bin/sh\necho "%s"\n' "$sdk" > "$TMP/psp-config"
 chmod +x "$TMP/psp-config"
+
+# make in the check's own tree of the makefile
+run() {
+   PATH="$TMP:$PATH" make -C "$tree" -f "$mk" CC="$TMP/cc" CXX="$TMP/cc" \
+      EE_CC="$TMP/cc" EE_CXX="$TMP/cc" DEVKITPRO="$sdk" DEVKITARM="$sdk" \
+      DEVKITPPC="$sdk" ORBISDEV="$sdk" PS2SDK="$sdk" PSL1GHT="$sdk" "$@"
+}
 
 # check <makefile> <object> [make arguments]
 check() {
@@ -57,13 +66,15 @@ check() {
    mkdir "$tree/griffin"
    ln -s "$ROOT"/griffin/*.c "$ROOT"/griffin/*.cpp "$tree/griffin/"
    touch -t 202001010000 "$tree/deps_probe.h"
+   # Cleaned, so in the list the build links
+   case "$(run "$@" -n clean 2>/dev/null)" in
+      *"${obj##*/}"*|*'rm -rf obj-emscripten'*) ;;
+      *) echo "FAIL $mk: $obj not cleaned"; bad=1 ;;
+   esac
    for step in new same header; do
       : > "$tree/built.log"
       [ $step = header ] && touch -t 203101010000 "$tree/deps_probe.h"
-      if ! PATH="$TMP:$PATH" make -C "$tree" -f "$mk" CC="$TMP/cc" \
-            CXX="$TMP/cc" EE_CC="$TMP/cc" EE_CXX="$TMP/cc" DEVKITPRO="$sdk" \
-            DEVKITARM="$sdk" DEVKITPPC="$sdk" ORBISDEV="$sdk" PS2SDK="$sdk" \
-            PSL1GHT="$sdk" "$@" "$obj" > "$TMP/log" 2>&1; then
+      if ! run "$@" "$obj" > "$TMP/log" 2>&1; then
          tail -5 "$TMP/log"; echo "FAIL $mk: make"; bad=1; return 0
       fi
       n=$(grep -c "^built $obj\$" "$tree/built.log" || true)
@@ -89,6 +100,10 @@ check Makefile.emscripten obj-emscripten/msg_hash.o
 check Makefile.psp1       griffin/griffin.o
 check Makefile.psl1ght    griffin/griffin.o
 check Makefile.griffin    griffin/griffin.o platform=unix
+# The launchers beside them
+for p in ctr dos orbis ps2 psl1ght psp1 vita wii; do
+   check Makefile.$p.salamander verbosity.o
+done
 
 [ $bad = 0 ] && echo "makefile_header_deps_check: ok"
 exit $bad

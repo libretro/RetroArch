@@ -30,7 +30,7 @@ ifeq ($(HAVE_FILE_LOGGER), 1)
 CFLAGS		+= -DHAVE_FILE_LOGGER
 endif
 
-CFLAGS += $(RARCH_DEFINES)
+CFLAGS += $(RARCH_DEFINES) -MMD -MP
 
 OBJS = frontend/frontend_salamander.o \
 		 frontend/frontend_driver.o \
@@ -72,8 +72,13 @@ $(TARGET).elf: $(OBJS)
 %.o: %.png
 	$(PREFIX)-ld -r -b binary -o $@ $^
 
+# An object is out of date when a header it reads is: enums and structs
+# laid out differently from one object to the next, otherwise
+-include $(filter %.d,$(OBJS:.o=.d))
+
 clean:
 	@rm -rf $(TARGET).vpk $(TARGET).velf $(TARGET).elf $(OBJS) \
+		$(OBJS:.o=.d) \
 		eboot.bin param.sfo
 
 vpksend: $(TARGET).vpk

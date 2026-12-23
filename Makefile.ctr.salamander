@@ -170,13 +170,13 @@ else
 endif
 
 %.o: %.c
-	$(CC) -c -o $@ $< $(CFLAGS) $(INCDIRS)
+	$(CC) -MMD -MP -c -o $@ $< $(CFLAGS) $(INCDIRS)
 
 %.o: %.s
 	$(CC) -c -o $@ $< $(ASFLAGS)
 
 %.o: %.S
-	$(CC) -c -o $@ $< $(ASFLAGS)
+	$(CC) -MMD -MP -c -o $@ $< $(ASFLAGS)
 
 %.a:
 	$(AR) -rc $@ $^
@@ -208,8 +208,12 @@ $(TARGET).3ds: $(TARGET).elf $(TARGET).bnr $(TARGET).icn $(APP_RSF)
 $(TARGET).cia: $(TARGET).elf $(TARGET).bnr $(TARGET).icn $(APP_RSF)
 	$(MAKEROM) -f cia -o $@ $(MAKEROM_ARGS_COMMON) -DAPP_ENCRYPTED=false
 
+# An object is out of date when a header it reads is: enums and structs
+# laid out differently from one object to the next, otherwise
+-include $(filter %.d,$(OBJ:.o=.d))
+
 clean:
-	rm -f $(OBJ)
+	rm -f $(OBJ) $(OBJ:.o=.d)
 	rm -f $(TARGET).3dsx
 	rm -f $(TARGET).elf
 	rm -f $(TARGET).3ds
