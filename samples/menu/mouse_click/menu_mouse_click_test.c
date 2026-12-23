@@ -49,6 +49,10 @@
 #include "../../../menu/menu_media_controls.h"
 #include "../../../input/input_driver.h"
 #include "../../../gfx/video_driver.h"
+#ifdef HAVE_VIDEO_WINDOWS
+#include "../../../input/drivers/android_pointers.h"
+static bool android_pixels;
+#endif
 #include "../../../gfx/gfx_display.h"
 #include "../../../configuration.h"
 #include "../../../retroarch.h"
@@ -122,6 +126,19 @@ static void scripted_poll(void *data)
 {
    (void)data;
    latched         = held;
+#ifdef HAVE_VIDEO_WINDOWS
+   if (android_pixels)
+   {
+      struct android_main_pointers slots = {0};
+      android_pointers_t pointers = {0};
+      slots.pos[0] = VIDEO_POS_PACK(held.touch_x, held.touch_y);
+      slots.placed = held.touch;
+      pointers.main_slots = &slots;
+      pointers.main_count = held.touch;
+      android_pointers_publish(&pointers);
+      latched.touch = false;
+   }
+#endif
    /* A wheel notch is one poll long. */
    held.wheel_up   = false;
    held.wheel_down = false;
@@ -211,6 +228,7 @@ static void scripted_viewport_info(void *data, struct video_viewport *vp)
    (void)data;
    memset(vp, 0, sizeof(*vp));
    vp->dims = tiles_dims ? tiles_dims : disp_get_ptr()->framebuf_dims;
+   vp->full_dims = vp->dims;
 }
 
 static bool scripted_frame(void *data, const void *frame, unsigned dims,
@@ -1492,6 +1510,34 @@ static void lane_tiles(const char *driver, const char *fixture)
    depth = stack_depth();
    CHECK(menu_tiles_grid_active() && entries()->size == 65,
          "%s did not open the fixture in Tiles", driver);
+
+#ifdef HAVE_VIDEO_WINDOWS
+   /* Android supplies window pixels. Exercise both axes beyond the old
+    * short edge through the frontend's actual pointer conversion. */
+   android_pixels = true;
+   for (i = 0; i < 2; i++)
+   {
+      int x = i ? 1800 : 540;
+      int y = i ? 810 : 1800;
+      tiles_resize(i ? VIDEO_SCALE_PACK(2400, 1080) : VIDEO_SCALE_PACK(1080, 2400));
+      touch_at(x, y);
+      CHECK(abs(VIDEO_POS_X(st->input_state.pointer.pos) - x) <= 1 &&
+            abs(VIDEO_POS_Y(st->input_state.pointer.pos) - y) <= 1,
+            "Android touch missed (%d,%d) after rotation", x, y);
+      touch_at(x, y - 180);
+      CHECK(abs((int)menu_tiles_scroll_position() - 180) <= 1,
+            "Android drag after rotation %u moved %d pixels", i,
+            (int)menu_tiles_scroll_position());
+      frames(6);
+      lift_touch();
+      menu_tiles_action(MENU_ACTION_SCROLL_UP);
+      st->selection_ptr = 0;
+      frames(3);
+   }
+   android_pixels = false;
+   tiles_resize(VIDEO_SCALE_PACK(960, 720));
+   frames(3);
+#endif
 
    if (string_is_equal(driver, "glui"))
    {
