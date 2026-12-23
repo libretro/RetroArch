@@ -35,13 +35,21 @@
 /* Room for the names of lines a walk adds, a chunk at a time */
 #define DECOMPRESS_MANIFEST_CHUNK  (16 * 1024)
 
+/* Both loaded and newly written names are shorter than PATH_MAX_LENGTH.
+ * Leave room for the seen flag without another word of padding. */
+#if PATH_MAX_LENGTH <= 65536
+typedef uint16_t decompress_manifest_length_t;
+#else
+typedef uint32_t decompress_manifest_length_t;
+#endif
+
 typedef struct
 {
    int64_t  mtime;
    uint64_t size;
    const char *name;   /* borrowed from the read file or a chunk */
    uint32_t crc;
-   uint32_t name_len;
+   decompress_manifest_length_t name_len;
    bool     seen;   /* asked about, or written, by this walk */
 } decompress_manifest_line_t;
 
@@ -171,8 +179,11 @@ static bool decompress_manifest_append(decompress_manifest_t *m,
    if (m->count == m->cap)
    {
       size_t cap = m->cap ? m->cap * 2 : 64;
-      decompress_manifest_line_t *lines = (decompress_manifest_line_t*)
-         realloc(m->lines, cap * sizeof(*lines));
+      decompress_manifest_line_t *lines;
+      if (cap > SIZE_MAX / sizeof(*lines))
+         return false;
+      lines = (decompress_manifest_line_t*)realloc(m->lines,
+            cap * sizeof(*lines));
       if (!lines)
          return false;
       m->lines = lines;
@@ -184,7 +195,7 @@ static bool decompress_manifest_append(decompress_manifest_t *m,
    line->size  = size;
    line->name     = name;
    line->crc      = crc;
-   line->name_len = (uint32_t)name_len;
+   line->name_len = (decompress_manifest_length_t)name_len;
    line->seen     = false;
    return true;
 }
