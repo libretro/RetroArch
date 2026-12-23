@@ -34,6 +34,7 @@ struct shader_pass
 typedef struct
 {
    LPDIRECT3DDEVICE9 dev;
+   LPDIRECT3DSURFACE9 read_dest;
    struct menu { LPDIRECT3DTEXTURE9 tex; float alpha_mod; } *menu;
    struct { unsigned full_dims; } vp;
    struct { unsigned X,Y,Width,Height; } out_vp;
@@ -82,6 +83,19 @@ static void upload_menu(d3d9_video_t *d3d, unsigned dims, bool rgb32, float alph
 #include "menu.inc"
 }
 #include "texture.inc"
+/* A screenshot asks for its frame again; the frame takes the copy where
+ * @redraw_copies, as d3d9_read_dest_take() does before Present. */
+static struct { uint8_t *record_gpu_buffer; } video_state;
+#define video_state_get_ptr() (&video_state)
+static d3d9_video_t *redraw_drv;
+static unsigned redraws, redraw_copies;
+static void video_driver_cached_frame(void)
+{
+   redraws++;
+   assert(redraw_drv->read_dest);
+   if (redraw_copies)
+      redraw_drv->read_dest=NULL;
+}
 #include "readback.inc"
 int main(void)
 {
@@ -124,12 +138,20 @@ int main(void)
    assert(locks==2 && unlocks==1 && id==(uintptr_t)&tex && tex.refs==2);
    release((LPDIRECT3DTEXTURE9)id);
    memset(out,0xa5,sizeof(out)); locks=unlocks=0; fail_lock=1;
+   redraw_drv=&drv;
    assert(!d3d9_hlsl_read_viewport(&drv,out,false));
    for(mode=0;mode<sizeof(out);mode++) assert(out[mode]==0xa5);
    assert(locks==1 && unlocks==0 && back_surface.refs==0 && read_surface.refs==0);
    fail_lock=0; assert(d3d9_hlsl_read_viewport(&drv,out,false));
    assert(locks==2 && unlocks==1 && back_surface.refs==0 && read_surface.refs==0);
    assert(out[0]==0x90 && out[1]==0x80 && out[2]==0x70);
+   /* both redrew, and neither got its copy: the back buffer was read */
+   assert(redraws==2 && !drv.read_dest);
+   redraw_copies=1; assert(d3d9_hlsl_read_viewport(&drv,out,false));
+   assert(redraws==3 && !drv.read_dest && back_surface.refs==0);
+   assert(d3d9_hlsl_read_viewport(&drv,out,true) && redraws==3);
+   video_state.record_gpu_buffer=out; assert(d3d9_hlsl_read_viewport(&drv,out,false));
+   assert(redraws==3 && !drv.read_dest && read_surface.refs==0);
    release(menu.tex); assert(tex.refs==0);
    puts("D3D9 failed locks: vertex retry, 16/32-bit menu, texture cleanup and readback PASS");
    return 0;
