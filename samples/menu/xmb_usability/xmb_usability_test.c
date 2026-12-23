@@ -1804,7 +1804,7 @@ static void xmb_test_category_caption_visibility(void)
 static void xmb_test_context(xmb_handle_t *xmb)
 {
    static playlist_config_t playlist_config;
-   static char long_title[NAME_MAX_LENGTH * 2];
+   static char long_title[MENU_LABEL_MAX_LENGTH * 6];
    struct playlist_entry playlist_entry;
    struct menu_state *menu_st = menu_state_get_ptr();
    const menu_ctx_driver_t *saved_driver = menu_st->driver_ctx;
@@ -1905,6 +1905,9 @@ static void xmb_test_context(xmb_handle_t *xmb)
          "parent snapshot is bounded and retains the selected row");
    menu_rows_deinitialize(&source);
    playlist_free_cached();
+   CHECK(xmb->context_title == (char*)(xmb->context_rows + xmb->context_count)
+         && string_is_equal(xmb->context_title, "parent-wallpaper"),
+         "packed parent title survives growth and source destruction");
    CHECK(xmb->context_selection > 0
          && string_is_equal(xmb->context_rows[xmb->context_selection - 1].label, long_title),
          "snapshot owns the complete long playlist caption after source destruction");

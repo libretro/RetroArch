@@ -4111,7 +4111,6 @@ static const char *xmb_category_label(xmb_handle_t *xmb)
 static void xmb_context_clear(xmb_handle_t *xmb)
 {
    uintptr_t tag = (uintptr_t)&xmb->context_progress;
-   unsigned i;
    gfx_animation_kill_by_tag(&tag);
    tag = (uintptr_t)&xmb->context_focus;
    gfx_animation_kill_by_tag(&tag);
@@ -4121,10 +4120,7 @@ static void xmb_context_clear(xmb_handle_t *xmb)
    xmb->context_first = 0;
    xmb->context_general_rows = 0;
    xmb->context_pointer_pos = UINT32_MAX;
-   for (i = 0; i < xmb->context_count; i++)
-      free(xmb->context_rows[i].label);
    free(xmb->context_rows);
-   free(xmb->context_title);
    xmb->context_title = NULL;
    xmb->context_rows = NULL;
    xmb->context_count = 0;
@@ -4138,33 +4134,44 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, menu_rows_t *lis
       size_t selection)
 {
    unsigned first = 0, last = 0, i;
+   size_t offsets[32][2];
+   size_t used, capacity, count, help_offset = 0;
+   xmb_context_row_t *rows;
+   char *text;
    struct menu_row_view view;
    struct menu_row_view *entry = &view;
    char context_path[NAME_MAX_LENGTH];
    char title[MENU_LABEL_MAX_LENGTH];
    char sublabel[MENU_LABEL_MAX_LENGTH];
    xmb_context_clear(xmb);
-   if (!list || selection >= list->size)
+   if (!list || selection >= list->size || list->size > UINT_MAX)
       return false;
    xmb_calculate_visible_range(xmb, VIDEO_SCALE_H(xmb->last_dims),
          list->size, (unsigned)selection, &first, &last);
-   if (last - first >= 32)
+   if (first > selection || last < selection || last >= list->size
+         || last - first >= ARRAY_SIZE(offsets))
    {
       first = selection > 15 ? (unsigned)selection - 15 : 0;
-      last = MIN((unsigned)list->size - 1, first + 31);
+      last = first + MIN(list->size - first, ARRAY_SIZE(offsets)) - 1;
    }
-   xmb->context_rows = (xmb_context_row_t*)calloc(last - first + 1, sizeof(*xmb->context_rows));
-   if (!xmb->context_rows)
+   /* Resolve each caption once. Keep offsets until the block can no
+    * longer move, then lend the packed strings to the draw code. */
+   count = last - first + 1;
+   used = strlen(xmb->title_name) + 1;
+   capacity = used + count * 128 + NAME_MAX_LENGTH;
+   rows = (xmb_context_row_t*)malloc(count * sizeof(*rows) + capacity);
+   if (!rows)
       return false;
-   xmb->context_count = last - first + 1;
+   text = (char*)(rows + count);
+   memcpy(text, xmb->title_name, used);
    for (i = first; i <= last; i++)
    {
       const char *label;
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)list->list[i].actiondata;
       const struct playlist_entry *pl_entry = NULL;
       const char *db_name = "";
-      size_t label_size, db_size, sublabel_size;
-      xmb_context_row_t *row = &xmb->context_rows[i - first];
+      size_t label_size, db_size, sublabel_size, needed;
+      size_t index = i - first;
       MENU_ENTRY_INITIALIZE((*entry));
       entry->rich_label = title;
       entry->path_buffer = context_path;
@@ -4182,31 +4189,55 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, menu_rows_t *lis
          db_name = pl_entry->db_name;
       label_size = strlen(label ? label : "") + 1;
       db_size = strlen(db_name) + 1;
-      sublabel_size = strlen(entry->sublabel) + 1;
-      /* These strings outlive the source list/playlist. One allocation owns
-       * them; database and sublabel views share its trailing storage. */
-      row->label = (char*)malloc(label_size + db_size + sublabel_size);
-      if (!row->label)
+      sublabel_size = i == selection ? strlen(entry->sublabel) + 1 : 0;
+      if (label_size > SIZE_MAX - used || db_size > SIZE_MAX - used - label_size
+            || sublabel_size > SIZE_MAX - used - label_size - db_size)
+         goto error;
+      needed = used + label_size + db_size + sublabel_size;
+      if (needed > capacity)
       {
-         xmb_context_clear(xmb);
-         return false;
+         xmb_context_row_t *grown;
+         capacity = capacity <= SIZE_MAX / 2 ? MAX(needed, capacity * 2) : needed;
+         if (capacity > SIZE_MAX - count * sizeof(*rows))
+            goto error;
+         grown = (xmb_context_row_t*)realloc(rows, count * sizeof(*rows) + capacity);
+         if (!grown)
+            goto error;
+         rows = grown;
+         text = (char*)(rows + count);
       }
-      row->db_name = row->label + label_size;
-      memcpy(row->label, label ? label : "", label_size);
-      memcpy(row->db_name, db_name, db_size);
-      row->sublabel = row->db_name + db_size;
-      memcpy(row->sublabel, entry->sublabel, sublabel_size);
-      row->enum_idx = entry->enum_idx;
-      row->type = entry->type;
+      offsets[index][0] = used;
+      memcpy(text + used, label ? label : "", label_size);
+      used += label_size;
+      offsets[index][1] = used;
+      memcpy(text + used, db_name, db_size);
+      used += db_size;
+      if (sublabel_size)
+      {
+         help_offset = used;
+         memcpy(text + used, entry->sublabel, sublabel_size);
+         used += sublabel_size;
+      }
+      rows[index].enum_idx = entry->enum_idx;
+      rows[index].type = entry->type;
    }
-   if (!(xmb->context_title = strdup(xmb->title_name)))
+   for (i = 0; i < count; i++)
    {
-      xmb_context_clear(xmb);
-      return false;
+      rows[i].label = text + offsets[i][0];
+      rows[i].db_name = text + offsets[i][1];
+      rows[i].sublabel = i == selection - first && help_offset
+            ? text + help_offset : NULL;
    }
+   xmb->context_rows = rows;
+   xmb->context_title = text;
+   xmb->context_count = count;
    xmb->context_selection = selection - first;
    xmb->context_depth = xmb->depth;
    return true;
+
+error:
+   free(rows);
+   return false;
 }
 
 static bool xmb_playlist_options_row(const menu_rows_t *list, size_t selection)
