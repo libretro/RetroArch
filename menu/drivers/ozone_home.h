@@ -899,6 +899,7 @@ static int ozone_settings_open(ozone_handle_t *ozone, unsigned category)
          return 0;
       utf8cpy(p->labels[i], sizeof(p->labels[i]), name, sizeof(p->labels[i]));
    }
+   p->label_width = 0;
    p->count = (unsigned)rows->size;
    p->category = MIN(category, p->count - 1);
    p->focus = true;
@@ -1450,6 +1451,27 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
       }
       gfx_display_blend_end(disp->dispctx, userdata);
    }
+}
+
+static int ozone_settings_pane_width(ozone_handle_t *ozone, unsigned dims)
+{
+   ozone_settings_panes_t *p = &ozone->home.panes;
+   int limit = VIDEO_SCALE_W(dims) / 2;
+   int content;
+   if (!p->label_width && ozone->fonts.entries_label.font)
+   {
+      unsigned i;
+      for (i = 0; i < p->count; i++)
+      {
+         int width = font_driver_get_message_width(ozone->fonts.entries_label.font,
+               p->labels[i], strlen(p->labels[i]), 1.0f);
+         p->label_width = MAX(p->label_width, width);
+      }
+   }
+   /* The label field excludes six gaps and a one-sixth outer margin.
+    * Leave at least half the screen for controls on narrow displays. */
+   content = p->label_width + 6 * ozone->dimensions.entry_icon_padding;
+   return MIN(limit, content + content / 5);
 }
 
 static void ozone_draw_settings_categories(ozone_handle_t *ozone,

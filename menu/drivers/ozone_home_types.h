@@ -56,7 +56,7 @@ typedef struct ozone_settings_panes
 {
    char labels[32][128];
    unsigned count, category, first, visible;
-   int width, top, row;
+   int width, label_width, top, row;
    bool focus;
 } ozone_settings_panes_t;
 

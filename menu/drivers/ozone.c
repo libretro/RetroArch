@@ -13547,6 +13547,7 @@ static void ozone_set_layout(
       ozone->flags &= ~OZONE_FLAG_HAS_ALL_ASSETS;
 
    /* Entries */
+   ozone->home.panes.label_width = 0;
    font_inited = ozone_init_font(&ozone->fonts.entries_label,
          is_threaded, font_path, FONT_SIZE_ENTRIES_LABEL * scale_factor * font_scale_factor_global * font_scale_factor_label);
    if (!(((ozone->flags & OZONE_FLAG_HAS_ALL_ASSETS) > 0) && font_inited))
@@ -14657,7 +14658,7 @@ static void ozone_render(void *data,
    ozone_home_update(ozone, MENU_LIST_GET_SELECTION(menu_list, 0), settings, dims, pointer_enabled);
    if (ozone->home.panes.width)
    {
-      ozone->home.panes.width = VIDEO_SCALE_W(dims) * 32 / 100;
+      ozone->home.panes.width = ozone_settings_pane_width(ozone, dims);
       ozone->sidebar_offset = ozone->home.panes.width - ozone->dimensions_sidebar_width;
    }
 
@@ -17898,7 +17899,7 @@ static void ozone_populate_entries(
       ozone->home.panes.count = 0;
    ozone->home.panes.width = new_depth == 3 && ozone->home.panes.count
          && !menu_settings_search_active() && !menu_entries_search_get_terms()
-         ? VIDEO_SCALE_W(ozone->last_dims) * 32 / 100 : 0;
+         ? ozone_settings_pane_width(ozone, ozone->last_dims) : 0;
 
    if (!strcmp(label, MENU_ENUM_LABEL_DEFERRED_DATABASE_MANAGER_LIST_STR))
       ozone->flags            |=  OZONE_FLAG_IS_DB_MANAGER_LIST;
