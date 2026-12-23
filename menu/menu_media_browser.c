@@ -528,7 +528,7 @@ opened:
 #include <memory/mem_stats.h>
 #include "menu_icon_policy.h"
 
-static struct menu_icon_policy icon_policy = {256, 0};
+static struct menu_icon_policy icon_policy = {256, 0, 256, 256};
 
 void menu_icon_configure(void)
 {
@@ -548,6 +548,11 @@ void menu_icon_configure(void)
    icon_policy = menu_icon_policy_for(choice, MIN(VIDEO_SCALE_W(dims),
             VIDEO_SCALE_H(dims)), total, available, local,
          settings->bools.menu_texture_mipmapping);
+}
+
+void menu_icon_layout(unsigned pixels)
+{
+   menu_icon_policy_layout(&icon_policy, pixels);
 }
 
 unsigned menu_icon_limit(size_t count)
@@ -592,10 +597,9 @@ void menu_icon_reduce(struct texture_image *image, unsigned limit)
 /* Synchronous icon uploads borrow writable scratch. A rejected
  * texture can be retried at a smaller size without another allocation.
  * Never retry a busy surface or alter the user's configured ceiling. */
-bool menu_icon_submit(gfx_surface_t *surface, struct texture_image *image,
-      size_t count)
+static bool menu_icon_submit_limit(gfx_surface_t *surface,
+      struct texture_image *image, unsigned limit)
 {
-   unsigned limit = menu_icon_limit(count);
    if (!surface || surface->inflight)
       return false;
    menu_icon_reduce(image, limit);
@@ -610,6 +614,12 @@ bool menu_icon_submit(gfx_surface_t *surface, struct texture_image *image,
       if (MAX(image->width, image->height) >= side)
          return false;
    }
+}
+
+bool menu_icon_submit(gfx_surface_t *surface, struct texture_image *image,
+      size_t count)
+{
+   return menu_icon_submit_limit(surface, image, menu_icon_limit(count));
 }
 
 #include "menu_tiles.inc"
@@ -975,8 +985,9 @@ void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid)
       for (y = rows; y < img.height; y++)
          memmove(pixels + y * img.width, pixels + (img.height - 1 - y) * img.width,
                img.width * sizeof(*pixels));
-      menu_icon_submit(gfx_surface_still(&icons->surfaces[i],
-               pixel_grid ? TEXTURE_FILTER_NEAREST : filter), &img, 0);
+      menu_icon_submit_limit(gfx_surface_still(&icons->surfaces[i],
+               pixel_grid ? TEXTURE_FILTER_NEAREST : filter), &img,
+            icon_policy.grid_limit);
    }
    free(pixels);
    theme->userdata = icons;

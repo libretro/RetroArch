@@ -5472,18 +5472,33 @@ static void xmb_test_icon_resolution(void)
          && menu_icon_policy_limit(&policy, 193) == 128
          && menu_icon_policy_limit(&policy, 769) == 64,
          "large icon sets scale down at the texture budget thresholds");
+   menu_icon_policy_layout(&policy, 46);
+   CHECK(policy.limit == 64 && policy.grid_limit == 256,
+         "small menu icons leave the browser grid at display resolution");
+   menu_icon_policy_layout(&policy, 92);
+   CHECK(policy.limit == 128, "standard DPI sidebar icons have filtering headroom");
+   menu_icon_policy_layout(&policy, 184);
+   CHECK(policy.limit == 256 && menu_icon_policy_limit(&policy, 193) == 128,
+         "high DPI restores resolution within the list budget");
+   menu_icon_policy_layout(&policy, 0);
+   CHECK(policy.limit == policy.grid_limit, "missing metrics use display size");
    policy = menu_icon_policy_for(0, 1080, 4096*mib, 1024*mib, 0, true);
    CHECK(menu_icon_policy_limit(&policy, 145) == 128,
          "reserve space for mipmaps");
    policy = menu_icon_policy_for(0, 2160, 16384*mib, 4096*mib, 256, false);
-   CHECK(policy.limit == 128, "dedicated VRAM limits a high RAM host");
+   menu_icon_policy_layout(&policy, 256);
+   CHECK(policy.limit == 128, "dedicated VRAM limits a high DPI display");
    policy = menu_icon_policy_for(0, 2160, 16384*mib, 64*mib, 8192, false);
    CHECK(policy.limit == 64, "low available RAM limits a large discrete GPU");
    policy = menu_icon_policy_for(0, 480, 4096*mib, 2048*mib, 0, false);
    CHECK(policy.limit == 64, "small displays avoid large textures");
+   menu_icon_policy_layout(&policy, 150);
+   CHECK(policy.limit == 256 && policy.grid_limit == 64,
+         "high DPI can raise the menu tier independently of the short edge");
    for (i = 1; i <= 3; i++)
    {
       policy = menu_icon_policy_for(i, 480, 0, 0, 0, true);
+      menu_icon_policy_layout(&policy, i == 1 ? 256 : 32);
       CHECK(menu_icon_policy_limit(&policy, 1000) == (32u << i),
             "explicit resolution overrides automatic sizing");
    }

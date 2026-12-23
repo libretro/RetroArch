@@ -26,7 +26,7 @@ S_UINT(menu_icon_resolution, MENU_ICON_RESOLUTION,
       0, SD_FLAG_CMD_APPLY_AUTO, SDESC_RANGE_MINMAX, CMD_EVENT_REINIT, 0, 3, 1, 0,
       setting_action_ok_uint, setting_get_string_representation_menu_icon_resolution,
       "Procedural Icon Resolution",
-      "Set the maximum texture size for generated menu icons. Auto adjusts to screen size and available memory. Halving the resolution uses a quarter of the texture memory. Custom images keep their original resolution.")
+      "Set the maximum texture size for generated menu icons. Auto uses display size, menu scaling, DPI where supported, and available memory. Halving the resolution uses a quarter of the texture memory. Custom images keep their original resolution.")
 S_BOOL(menu_texture_mipmapping, MENU_TEXTURE_MIPMAPPING,
       "menu_texture_mipmapping",
       DEFAULT_MENU_TEXTURE_MIPMAPPING, SD_FLAG_CMD_APPLY_AUTO, 0, CMD_EVENT_REINIT,

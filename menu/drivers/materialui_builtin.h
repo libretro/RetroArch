@@ -3564,11 +3564,12 @@ static MUI_ICON_ATTR void materialui_builtin_icons(materialui_handle_t *mui,
       img.supports_rgba = rgba;
       if (threaded)
       {
+         menu_icon_reduce(&img, menu_icon_limit(0));
          if (!gfx_surface_take_image(gfx_surface_still(slot, filter), &img))
             image_texture_free(&img);
       }
       else
-         gfx_surface_submit_image_now_borrowed(gfx_surface_still(slot, filter), &img);
+         menu_icon_submit(gfx_surface_still(slot, filter), &img, 0);
    }
    free(scratch);
 }

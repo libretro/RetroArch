@@ -9785,6 +9785,7 @@ static void xmb_layout(xmb_handle_t *xmb)
       xmb_layout_ps3(xmb, settings);
    else
       xmb_layout_psp(xmb, settings);
+   menu_icon_layout(xmb->icon_size);
 
    for (i = 0; i < end; i++)
    {

@@ -6,6 +6,7 @@ RETRO_BEGIN_DECLS
 
 /* Generated icons only. The driver owns the scratch pixels. */
 void menu_icon_configure(void);
+void menu_icon_layout(unsigned pixels);
 unsigned menu_icon_limit(size_t count);
 void menu_icon_reduce(struct texture_image *image, unsigned limit);
 struct gfx_surface;

@@ -15010,6 +15010,7 @@ static void materialui_layout(materialui_handle_t *mui,
 
    mui->margin               = VIDEO_PX(mui->dip_base_unit_size / 9);
    mui->icon_size            = VIDEO_PX(mui->dip_base_unit_size / 3);
+   menu_icon_layout(mui->icon_size);
 
    mui->sys_bar_margin       = VIDEO_PX(mui->dip_base_unit_size / 12);
    mui->sys_bar_icon_size    = VIDEO_PX(mui->dip_base_unit_size / 7);
