@@ -378,9 +378,9 @@ enum xmb_drag_mode
 
 typedef struct
 {
-   char *category;
    char *path;
    char *label;
+   size_t capacity;
    size_t selection;
    unsigned system_tab;
    unsigned type;
@@ -4406,14 +4406,20 @@ static void xmb_list_switch_horizontal_list(xmb_handle_t *xmb,
    }
 }
 
+/* A NULL item only looks up the current tab. The saved strings outlive
+ * both the horizontal list and the selection buffer. */
 static xmb_tab_selection_t *xmb_tab_selection_get(
-      xmb_handle_t *xmb, bool create)
+      xmb_handle_t *xmb, const struct menu_row *item)
 {
    unsigned i;
    unsigned system_tab = xmb_get_system_tab(xmb,
          (unsigned)xmb->categories_selection_ptr);
    const char *category = "";
    xmb_tab_selection_t **slot = NULL;
+   xmb_tab_selection_t *saved;
+   const char *path, *label;
+   size_t path_size, label_size;
+   bool path_changed, label_changed;
 
    if (system_tab == UINT_MAX)
    {
@@ -4426,74 +4432,73 @@ static xmb_tab_selection_t *xmb_tab_selection_get(
    }
    for (i = 0; i < XMB_TAB_MAX_LENGTH; i++)
    {
-      xmb_tab_selection_t *saved = xmb->tab_selection[i];
-      if (!saved)
+      saved = xmb->tab_selection[i];
+      if (!saved || (saved->system_tab == system_tab
+            && string_is_equal((const char*)(saved + 1), category)))
       {
-         if (!slot)
-            slot = &xmb->tab_selection[i];
+         slot = &xmb->tab_selection[i];
+         break;
       }
-      else if (saved->system_tab == system_tab
-            && string_is_equal(saved->category, category))
-         return saved;
    }
-   if (!create || !slot)
+   if (!slot || !item)
+      return slot ? *slot : NULL;
+
+   saved = *slot;
+   path = item->path ? item->path : "";
+   label = item->label ? item->label : "";
+   path_changed = !saved || !string_is_equal(saved->path, path);
+   label_changed = !saved || !string_is_equal(saved->label, label);
+   if (!path_changed && !label_changed)
+      return saved;
+
+   /* Grow the path and label from opposite ends of the same space so
+    * changing one leaves the other in place while both still fit. */
+   path_size = strlen(path) + 1;
+   label_size = strlen(label) + 1;
+   if (path_size > SIZE_MAX - label_size)
       return NULL;
-   *slot = (xmb_tab_selection_t*)calloc(1, sizeof(**slot));
-   if (*slot)
+   if (!saved || path_size + label_size > saved->capacity)
    {
-      (*slot)->category = strdup(category);
-      if (!(*slot)->category)
-      {
-         free(*slot);
-         *slot = NULL;
-      }
-      else
-         (*slot)->system_tab = system_tab;
+      size_t category_size = strlen(category) + 1;
+      size_t capacity = path_size + label_size;
+      bool create = !saved;
+      xmb_tab_selection_t *grown;
+      if (saved && saved->capacity <= SIZE_MAX / 2)
+         capacity = MAX(capacity, saved->capacity * 2);
+      if (category_size > SIZE_MAX - sizeof(*saved)
+            || capacity > SIZE_MAX - sizeof(*saved) - category_size)
+         return NULL;
+      grown = (xmb_tab_selection_t*)realloc(saved,
+            sizeof(*saved) + category_size + capacity);
+      if (!grown)
+         return NULL;
+      if (create)
+         memcpy(grown + 1, category, category_size);
+      *slot = saved = grown;
+      saved->system_tab = system_tab;
+      saved->capacity = capacity;
+      saved->path = (char*)(saved + 1) + category_size;
+      label_changed = true;
    }
-   return *slot;
+   if (path_changed)
+      memcpy(saved->path, path, path_size);
+   if (label_changed)
+   {
+      saved->label = saved->path + saved->capacity - label_size;
+      memcpy(saved->label, label, label_size);
+   }
+   return saved;
 }
 
 static void xmb_tab_remember_selection(xmb_handle_t *xmb,
       const menu_rows_t *list, size_t selection)
 {
    xmb_tab_selection_t *saved;
-   const char *path;
-   const char *label;
-   char *new_path, *new_label;
-   bool path_changed, label_changed;
-
    if (!list || selection >= list->size)
       return;
-   saved = xmb_tab_selection_get(xmb, true);
+   saved = xmb_tab_selection_get(xmb, &list->list[selection]);
    if (!saved)
       return;
-   path  = list->list[selection].path;
-   label = list->list[selection].label;
-   if (!path)
-      path = "";
-   if (!label)
-      label = "";
-   path_changed  = !string_is_equal(saved->path, path);
-   label_changed = !string_is_equal(saved->label, label);
-   if (path_changed || label_changed)
-   {
-      new_path  = path_changed ? strdup(path) : saved->path;
-      new_label = label_changed ? strdup(label) : saved->label;
-      if (!new_path || !new_label)
-      {
-         if (path_changed)
-            free(new_path);
-         if (label_changed)
-            free(new_label);
-         return;
-      }
-      if (path_changed)
-         free(saved->path);
-      if (label_changed)
-         free(saved->label);
-      saved->path  = new_path;
-      saved->label = new_label;
-   }
    saved->selection = selection;
    saved->type      = list->list[selection].type;
 }
@@ -4504,26 +4509,23 @@ static void xmb_tab_set_selection(void *data)
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_rows_t *list = menu_st->entries.list
          ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
-   xmb_tab_selection_t *saved = xmb ? xmb_tab_selection_get(xmb, false) : NULL;
+   xmb_tab_selection_t *saved = xmb ? xmb_tab_selection_get(xmb, NULL) : NULL;
    size_t i, selection;
 
    if (!saved || !list || !list->size)
       return;
    selection = menu_entries_restorable_selection(list, saved->selection);
-   if (saved->path && saved->label)
+   /* Prefer the old position when duplicate content is present. */
+   for (i = 0; i < list->size; i++)
    {
-      /* Prefer the old position when duplicate content is present. */
-      for (i = 0; i < list->size; i++)
+      size_t candidate = (i == 0) ? selection
+            : ((i <= selection) ? i - 1 : i);
+      if (list->list[candidate].type == saved->type
+            && string_is_equal(list->list[candidate].path, saved->path)
+            && string_is_equal(list->list[candidate].label, saved->label))
       {
-         size_t candidate = (i == 0) ? selection
-               : ((i <= selection) ? i - 1 : i);
-         if (list->list[candidate].type == saved->type
-               && string_is_equal(list->list[candidate].path, saved->path)
-               && string_is_equal(list->list[candidate].label, saved->label))
-         {
-            selection = candidate;
-            break;
-         }
+         selection = candidate;
+         break;
       }
    }
    menu_st->selection_ptr = selection;
@@ -13802,15 +13804,7 @@ static void xmb_free(void *data)
       {
          unsigned i;
          for (i = 0; i < XMB_TAB_MAX_LENGTH; i++)
-         {
-            xmb_tab_selection_t *saved = xmb->tab_selection[i];
-            if (!saved)
-               continue;
-            free(saved->category);
-            free(saved->path);
-            free(saved->label);
-            free(saved);
-         }
+            free(xmb->tab_selection[i]);
       }
 
       menu_screensaver_free(xmb->screensaver);

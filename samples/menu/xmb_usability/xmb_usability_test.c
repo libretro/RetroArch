@@ -828,7 +828,7 @@ static void xmb_test_snapshot_storage(xmb_handle_t *xmb)
    memset(&list, 0, sizeof(list));
    menu_rows_append(&list, "game-a", "title-a", FILE_TYPE_PLAIN, 0, 0);
    xmb_tab_remember_selection(xmb, &list, 0);
-   saved = xmb_tab_selection_get(xmb, false);
+   saved = xmb_tab_selection_get(xmb, NULL);
    CHECK(saved != NULL, "selection snapshot exists");
    if (saved)
    {
@@ -845,9 +845,23 @@ static void xmb_test_snapshot_storage(xmb_handle_t *xmb)
       xmb_tab_remember_selection(xmb, &list, 0);
       CHECK(saved->label == unchanged && string_is_equal(saved->path, "game-b"),
             "path-only updates must keep the owned label allocation");
+      menu_rows_set_label_at_offset(&list, 0, "a much longer title for the same game");
+      xmb_tab_remember_selection(xmb, &list, 0);
+      saved = xmb_tab_selection_get(xmb, NULL);
+      CHECK(saved && string_is_equal(saved->path, "game-b")
+            && string_is_equal(saved->label, "a much longer title for the same game"),
+            "growing the title preserves the path");
+      menu_rows_set_label_at_offset(&list, 0, "short");
+      xmb_tab_remember_selection(xmb, &list, 0);
+      CHECK(saved == xmb_tab_selection_get(xmb, NULL), "shorter titles reuse the tab storage");
+      free(list.list[0].path);
+      list.list[0].path = strdup("a longer path that fits");
+      xmb_tab_remember_selection(xmb, &list, 0);
       menu_rows_deinitialize(&list);
-      CHECK(string_is_equal(saved->path, "game-b") && string_is_equal(saved->label, "title-b"),
-            "selection snapshot must retain ownership after list destruction");
+      CHECK(saved && saved == xmb_tab_selection_get(xmb, NULL)
+            && string_is_equal(saved->path, "a longer path that fits")
+            && string_is_equal(saved->label, "short"),
+            "path reuses spare title space and survives list destruction");
    }
    else
       menu_rows_deinitialize(&list);
