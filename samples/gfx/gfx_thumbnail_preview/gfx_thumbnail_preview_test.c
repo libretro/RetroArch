@@ -479,6 +479,14 @@ static void lane_savestate_thumbnail_path(void)
    gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 0);
    check("savestate path", "nested member keeps its directory",
          ok && !strcmp(path, "/roms/sub/Disc.state.png"));
+   ok = stub_playlist_entry_set(".", "Game.zip#sub/v2.0/Disc.bin");
+   gfx_savestate_thumbnail_get_path(path, 32, "ignored", -1);
+   check("savestate path", "relative archive preserves nested folders",
+         ok && !strcmp(path, "./sub/v2.0/Disc.state.auto.png"));
+   stub_dir_savestate_set(".");
+   gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 2);
+   check("savestate path", "configured folder uses only the member leaf",
+         ok && !strcmp(path, "./Disc.state2.png"));
    stub_dir_savestate_set(NULL);
    stub_playlist_entry_set(NULL, NULL);
 }

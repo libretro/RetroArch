@@ -5466,6 +5466,26 @@ size_t gfx_thumbnail_get_content_dir(gfx_thumbnail_path_data_t *path_data,
 }
 
 #ifdef HAVE_MENU
+/* An extracted member lives beside the archive, under its own subfolders.
+ * Both spans fit since the full entry path fits and we omit the archive
+ * filename and '#'. */
+static void gfx_savestate_content_dir(char *dir, size_t capacity,
+      const char *path, const char *member, const char *base)
+{
+   if (member)
+   {
+      size_t prefix = member - path - 1;
+      size_t folders = base - member;
+      memcpy(dir, path, prefix);
+      dir[prefix] = '\0';
+      prefix = path_basedir(dir);
+      memcpy(dir + prefix, member, folders);
+      dir[prefix + folders] = '\0';
+   }
+   else
+      fill_pathname_basedir(dir, path, capacity);
+}
+
 /* Assemble the state name in the driver's path buffer. Ordinary playlist
  * paths can be borrowed through the directory lookup and stem append. */
 static size_t gfx_savestate_playlist_path(char *out, size_t len,
@@ -5474,8 +5494,9 @@ static size_t gfx_savestate_playlist_path(char *out, size_t len,
    settings_t *settings = config_get_ptr();
    const char *core = runloop_st->system.info.library_name;
    const char *path = entry_path;
+   const char *member = NULL;
    const char *base = path_basename(path);
-   const char *dot = path_get_extension_mutable(path);
+   const char *dot;
    const char *configured = dir_get_ptr(RARCH_DIR_SAVESTATE);
    size_t path_len = strlen(path);
    size_t capacity = MIN(len, PATH_MAX_LENGTH);
@@ -5484,16 +5505,28 @@ static size_t gfx_savestate_playlist_path(char *out, size_t len,
    char *scratch = NULL;
    bool sorted = false;
    bool need_dir;
-   bool expand = *path == '~' || *path == ':' || dot == base
+   bool expand = *path == '~' || *path == ':'
          || path_len >= PATH_MAX_LENGTH;
 
-   /* path_basename already lends the member after '#'. A flat member
-    * shares the archive's directory. Keep the full resolution for
-    * nested members, blocked extraction and parent-based sorting. */
-   if (base > path && base[-1] == '#')
-      expand = expand || !*base || runloop_st->system.info.block_extract
+   /* Borrow the leaf for both flat and nested members. Parent sorting
+    * still needs the complete extracted path. */
+   if (!expand && base > path && base[-1] == '#')
+   {
+      expand = runloop_st->system.info.block_extract
             || settings->bools.sort_savestates_by_content_enable
-            || strpbrk(base, "/\\#") != NULL;
+            || strchr(base, '#') != NULL;
+      if (!expand)
+      {
+         const char *leaf = path_basename_nocompression(base);
+         if (leaf != base)
+            member = base;
+         base = leaf;
+         expand = !*base;
+      }
+   }
+   dot = path_get_extension_mutable(base);
+   if (dot == base)
+      expand = true;
 
    /* Never test a truncated directory for existence. An unsorted
     * directory fits when both possible inputs fit (including "./"). */
@@ -5528,15 +5561,17 @@ static size_t gfx_savestate_playlist_path(char *out, size_t len,
          }
       }
       path_remove_extension(scratch);
+      member = NULL;
       path = scratch;
       base = path_basename(path);
       dot  = NULL;
    }
 
    /* Use the configured folder, not the last content's redirection. */
-   strlcpy(dir, configured, capacity);
-   if (settings->bools.savestates_in_content_dir || !*dir)
-      fill_pathname_basedir(dir, path, capacity);
+   if (settings->bools.savestates_in_content_dir || !*configured)
+      gfx_savestate_content_dir(dir, capacity, path, member, base);
+   else
+      strlcpy(dir, configured, capacity);
 
    offset = strcspn(path, "/\\");
 
@@ -5562,8 +5597,9 @@ static size_t gfx_savestate_playlist_path(char *out, size_t len,
 
    /* A load creates a sorted folder; an unsorted one that is
     * missing leaves states named after the content, beside it */
-   if (!sorted && !path_is_directory(dir))
-      fill_pathname_basedir(dir, path, capacity);
+   if (!sorted && !settings->bools.savestates_in_content_dir
+         && *configured && !path_is_directory(dir))
+      gfx_savestate_content_dir(dir, capacity, path, member, base);
 
    offset = *dir ? fill_pathname_slash(dir, capacity) : 0;
    stem_len = dot ? (size_t)(dot - base) : strlen(base);
