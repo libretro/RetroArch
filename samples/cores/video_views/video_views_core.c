@@ -136,7 +136,13 @@
  * been back 120 frames; hide_churn likewise, hiding it every other 10
  * frames from 181 to 540, and sending Top SHARP every other 45;
  * sharp_late sends it SHOWN and both screens SHARP from frame 301,
- * logging then and 120 frames later. The modes besides rules log their map's
+ * logging then and 120 frames later. pair, emphasis, order, three and
+ * emphasis-flip send both SHOWN for the screen layouts: with a third
+ * screen of the ds map, red, that names Top its swap pair, which names
+ * none back; the bottom one with EMPHASIS; the bottom one first by order;
+ * with that third screen and no pair; and EMPHASIS on the bottom one for
+ * 10 frames, then on Top and on none in turn, 29 frames each, logging
+ * once when it has moved for 40. The modes besides rules log their map's
  * screens_left_out each time it changes.
  *
  * VIDEO_VIEWS_TEST_LIBRARY_NAME in the environment replaces the library
@@ -527,6 +533,23 @@ static unsigned stack_prev_sent, stack_phase, stack_switch_send;
 #define TURN_ALWAYS 1
 #define TURN_EARLY  2
 
+/* A mode's word on where the screen layouts put its screens: screen 2 of
+ * the ds map alone names screen 0 its swap pair, screen 1 has EMPHASIS,
+ * it moves, screen 1 is first by order, or the ds map has a screen 2 in
+ * no pair. */
+#define PLACE_PAIR     1
+#define PLACE_EMPHASIS 2
+#define PLACE_FLIP     3
+#define PLACE_ORDER    4
+#define PLACE_THREE    5
+/* PLACE_FLIP's EMPHASIS: on screen 1 until SCR_FLIP_FROM, then on screen 0
+ * and on none in turn, SCR_FLIP_PERIOD frames each, too short to be taken.
+ * Either one taken makes screen 0 large for good, so every frame after
+ * SCR_FLIP_SEEN tells whether it was. */
+#define SCR_FLIP_FROM   10
+#define SCR_FLIP_PERIOD 29
+#define SCR_FLIP_SEEN   50
+
 /* video_views_test_screens' modes besides rules: how the ds map's
  * screen 1 is sent, @late being its state from SCR_SWITCH_FRAME on.
  * @both gives screen 0 the same show. @opacity is screen 1's. A @null
@@ -542,7 +565,7 @@ static unsigned stack_prev_sent, stack_phase, stack_switch_send;
  * turns the core. @upright_base sends an image mode's screen 1 SHOWN
  * with UPRIGHT, as the picture's base; @shown_base, SHOWN without it.
  * @gap hides or blanks screen 1 for a while, as SCR_GAP_FROM says.
- * @aspect is the picture's aspect_ratio. */
+ * @aspect is the picture's aspect_ratio. @place is a PLACE_ value. */
 static const struct
 {
    const char *name;
@@ -565,6 +588,7 @@ static const struct
    bool shown_base;
    unsigned gap;
    float aspect;
+   unsigned place;
 } scr_modes[] = {
    { "no_input",     RETRO_VIDEO_SCREEN_FLAG_NO_INPUT,
       RETRO_VIDEO_SCREEN_SHOW_SHOWN,
@@ -716,7 +740,27 @@ static const struct
    { "sharp_late",   0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
       RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
       false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
-      false, SCR_GAP_SHARP }
+      false, SCR_GAP_SHARP },
+   { "pair",         0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
+      false, 0, 0.0f, PLACE_PAIR },
+   { "emphasis",     0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
+      false, 0, 0.0f, PLACE_EMPHASIS },
+   { "order",        0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
+      false, 0, 0.0f, PLACE_ORDER },
+   { "three",        0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
+      false, 0, 0.0f, PLACE_THREE },
+   { "emphasis-flip", 0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
+      false, 0, 0.0f, PLACE_FLIP }
 };
 
 /* The image modes' picture, and the core's own rows of it, padded as a
@@ -1295,6 +1339,14 @@ static bool grid_sized(void)
       && (map_kind == MAP_3DS || map_kind == MAP_3DS_FORCE);
 }
 
+/* The ds map has a third screen, right of the top one in the frame. */
+static bool ds_three(void)
+{
+   return map_kind == MAP_DS && screens_kind == SCREENS_MODE
+      && (   scr_modes[screens_mode].place == PLACE_THREE
+          || scr_modes[screens_mode].place == PLACE_PAIR);
+}
+
 static void frame_size(unsigned *fw, unsigned *fh)
 {
    if (eye_w)
@@ -1305,7 +1357,7 @@ static void frame_size(unsigned *fw, unsigned *fh)
    }
    switch (map_kind)
    {
-      case MAP_DS: *fw = 256; *fh = 384; break;
+      case MAP_DS: *fw = ds_three() ? 512 : 256; *fh = 384; break;
       case MAP_VB: *fw = 768; *fh = 224; break;
       case MAP_CROP: *fw = CROP_W; *fh = CROP_H; break;
       default:     *fw = 800; *fh = 480; break;
@@ -1322,7 +1374,11 @@ static unsigned build_map(struct retro_video_view *v, uint32_t *c,
          v[1] = mkview(0, 192, 256, 192, 1, RETRO_VIDEO_VIEW_EYE_NONE);
          c[0] = COL_GREEN;
          c[1] = COL_YELLOW;
-         return 2;
+         if (!ds_three())
+            return 2;
+         v[2] = mkview(256, 0, 256, 192, 2, RETRO_VIDEO_VIEW_EYE_NONE);
+         c[2] = COL_RED;
+         return 3;
       case MAP_VB:
          if (!stereo)
          {
@@ -1630,6 +1686,7 @@ void retro_set_environment(retro_environment_t cb)
         "|image_upright_turned|upright_turned|upright_over|noshader"
         "|noshader_inset|noshader_restart|sharp_view|integer|hide_back"
         "|blank_back|hide_churn|sharp_late|image_aspect"
+        "|pair|emphasis|order|three|emphasis-flip"
         "|stack_styles|stack_order|stack_alpha|stack_blank|stack_blank_root"
         "|stack_placement|stack_absent|stack_layer_off|stack_crop|stack_derived"
         "|stack_over_game|stack_over_art|stack_turn|stack_turn_back"
@@ -3663,6 +3720,41 @@ static const char *screens_add(struct retro_video_views *in,
       in->num_screens = 2;
       scr_left_out         = SCR_LEFT_OUT_NONE;
       in->screens_left_out = &scr_left_out;
+      switch (scr_modes[screens_mode].place)
+      {
+         case PLACE_EMPHASIS:
+            scr_screens[1].flags |= RETRO_VIDEO_SCREEN_FLAG_EMPHASIS;
+            break;
+         case PLACE_FLIP:
+            if (frames_run <= SCR_FLIP_FROM)
+               scr_screens[1].flags |= RETRO_VIDEO_SCREEN_FLAG_EMPHASIS;
+            else if (!(((frames_run - SCR_FLIP_FROM - 1)
+                        / SCR_FLIP_PERIOD) & 1))
+               scr_screens[0].flags |= RETRO_VIDEO_SCREEN_FLAG_EMPHASIS;
+            if (frames_run == SCR_FLIP_SEEN)
+               log_cb(RETRO_LOG_INFO,
+                     "[video_views] emphasis has moved for %u frames\n",
+                     frames_run - SCR_FLIP_FROM);
+            break;
+         case PLACE_ORDER:
+            scr_screens[0].order = 2;
+            scr_screens[1].order = 1;
+            break;
+         case PLACE_PAIR:
+         case PLACE_THREE:
+            if (!ds_three())
+               break;
+            scr_screens[2]  = mkscreen("Third", 0,
+                  RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+                  RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+                  0, 0.0f, 0, 0.0f, 0, 0, 0, 0);
+            if (scr_modes[screens_mode].place == PLACE_PAIR)
+               scr_screens[2].swap_with = 1;
+            in->num_screens = 3;
+            break;
+         default:
+            break;
+      }
       if (image)
       {
          bool upright = scr_modes[screens_mode].upright_base;
