@@ -2690,6 +2690,8 @@ static bool vulkan_context_init_device(gfx_ctx_vulkan_data_t *vk)
 #endif
    vk->display_timing_query = NULL;
    vk->present_id           = 0;
+   vk->display_timed_at     = 0;
+   vk->display_timed_frame  = 0;
    if (vk->display_timing_supported)
       vk->display_timing_query = vkGetDeviceProcAddr(vk->context.device,
                "vkGetPastPresentationTimingGOOGLE");
@@ -7157,28 +7159,49 @@ void vulkan_context_destroy(gfx_ctx_vulkan_data_t *vk,
 #endif
 }
 
-/* When the most recent present the driver has timed reached the display,
- * in microseconds on the platform's monotonic clock - the clock
- * cpu_features_get_time_usec() reads on the platforms that have this
- * extension. 0 without the extension or before the first timed present. */
-retro_time_t vulkan_last_present_time(gfx_ctx_vulkan_data_t *vk)
+/* When the first present of the most recent frame the device has timed
+ * reached the display, in microseconds on the platform's monotonic
+ * clock - the clock cpu_features_get_time_usec() reads on the platforms
+ * that have this extension - and through @frame, which may be NULL,
+ * which frame that was by the video driver's count. The device hands
+ * each report over once: between reports the last one stands. 0 without
+ * the extension or before the first timed present. */
+retro_time_t vulkan_last_present_time(gfx_ctx_vulkan_data_t *vk,
+      uint32_t *frame)
 {
    PFN_vkGetPastPresentationTimingGOOGLE query;
    VkPastPresentationTimingGOOGLE timings[8];
    uint32_t count = 8;
    uint32_t i;
-   uint64_t latest = 0;
 
-   if (!vk || !vk->display_timing_supported || !vk->display_timing_query
-         || vk->swapchain == VK_NULL_HANDLE)
+   if (frame)
+      *frame = 0;
+   if (!vk || !vk->display_timing_supported || !vk->display_timing_query)
       return 0;
    query = (PFN_vkGetPastPresentationTimingGOOGLE)vk->display_timing_query;
-   if (query(vk->context.device, vk->swapchain, &count, timings) < 0)
-      return 0;
+   if (     vk->swapchain == VK_NULL_HANDLE
+         || query(vk->context.device, vk->swapchain, &count, timings) < 0)
+      count = 0;
    for (i = 0; i < count; i++)
-      if (timings[i].actualPresentTime > latest)
-         latest = timings[i].actualPresentTime;
-   return (retro_time_t)(latest / 1000);
+   {
+      uint32_t id    = timings[i].presentID;
+      uint32_t shown = vk->present_frames[id & (VULKAN_PRESENT_FRAMES - 1)];
+      /* Its own frame and the one of the present before it are both
+       * still on file, and they differ */
+      if (     vk->present_id - id < VULKAN_PRESENT_FRAMES - 1
+            && shown != vk->present_frames[
+               (id - 1) & (VULKAN_PRESENT_FRAMES - 1)]
+            && (     !vk->display_timed_at
+                  || (int32_t)(shown - vk->display_timed_frame) > 0))
+      {
+         vk->display_timed_frame = shown;
+         vk->display_timed_at    =
+            (retro_time_t)(timings[i].actualPresentTime / 1000);
+      }
+   }
+   if (frame)
+      *frame = vk->display_timed_frame;
+   return vk->display_timed_at;
 }
 
 /* Whether the device was made with VK_NV_low_latency2 and what it
@@ -8000,6 +8023,8 @@ void vulkan_present(gfx_ctx_vulkan_data_t *vk, unsigned index)
       times.swapchainCount       = 1;
       times.pTimes               = &ptime;
       ptime.presentID            = ++vk->present_id;
+      vk->present_frames[vk->present_id & (VULKAN_PRESENT_FRAMES - 1)] =
+         vk->present_frame;
       ptime.desiredPresentTime   = 0;
       present.pNext              = &times;
    }

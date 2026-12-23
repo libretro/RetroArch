@@ -1080,11 +1080,17 @@ static int test_suboptimal_present(void)
  * the extension is added to the device's list and taken off again on
  * the way to the real one, whose presents never see the timing struct.
  * Each present names itself, and vulkan_last_present_time() answers
- * with what the driver says of the last. The query was once resolved in
- * a Windows-only block, so nowhere else did either happen. */
+ * with what the driver says of the last frame it has timed.
+ *
+ * A real driver hands each present's time over once, late, and several
+ * at a time: the stand-in holds back the presents past s_timed_ready.
+ * A present is 1000 us after the one before it. */
 static bool s_timing;                /* the stand-in is in place */
 static unsigned s_timed_presents;
 static uint32_t s_timed_id;
+static uint32_t s_timed_ready;       /* presents up to this are reported */
+static uint32_t s_timed_given;       /* and up to this they have been */
+static uint32_t s_timed_lost;        /* but this one never is */
 static PFN_vkGetInstanceProcAddr s_timing_gipa;
 static PFN_vkGetDeviceProcAddr s_timing_gdpa;
 static PFN_vkEnumerateDeviceExtensionProperties s_timing_enumerate;
@@ -1150,20 +1156,25 @@ static VKAPI_ATTR VkResult VKAPI_CALL timing_query(VkDevice device,
       VkSwapchainKHR swapchain, uint32_t *count,
       VkPastPresentationTimingGOOGLE *timings)
 {
+   uint32_t n = 0;
    (void)device;
    (void)swapchain;
-   if (!s_timed_presents)
-      *count = 0;
-   else if (timings && *count)
+   if (!timings)
    {
-      memset(timings, 0, sizeof(*timings));
-      timings->presentID         = s_timed_id;
-      timings->actualPresentTime = (uint64_t)s_timed_id * 1000000;
-      *count                     = 1;
+      *count = s_timed_ready - s_timed_given;
+      return VK_SUCCESS;
    }
-   else
-      *count = 1;
-   return VK_SUCCESS;
+   while (n < *count && s_timed_given < s_timed_ready)
+   {
+      if (++s_timed_given == s_timed_lost)
+         continue;
+      memset(&timings[n], 0, sizeof(timings[n]));
+      timings[n].presentID         = s_timed_given;
+      timings[n].actualPresentTime = (uint64_t)s_timed_given * 1000000;
+      n++;
+   }
+   *count = n;
+   return s_timed_given < s_timed_ready ? VK_INCOMPLETE : VK_SUCCESS;
 }
 
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL timing_gdpa(VkDevice device,
@@ -1220,11 +1231,16 @@ static int test_display_timing(void)
    VkCommandPool pool   = VK_NULL_HANDLE;
    VkCommandBuffer cmd  = VK_NULL_HANDLE;
    int fail             = 0;
+   retro_time_t last_at = 0;
+   uint32_t last_frame  = 0;
    unsigned i;
 
    reset_counts();
    s_timing         = true;
    s_timed_presents = 0;
+   s_timed_ready    = 0;
+   s_timed_given    = 0;
+   s_timed_lost     = 0;
 
    if (!context_up(&vk))
    {
@@ -1245,22 +1261,75 @@ static int test_display_timing(void)
    cmd_info.commandBufferCount = 1;
    vkAllocateCommandBuffers(vk.context.device, &cmd_info, &cmd);
 
+   /* A frame a present, each reported as soon as it is made */
    for (i = 1; i <= 3 && !fail; i++)
    {
       retro_time_t shown;
+      uint32_t frame = 0;
       if (!(vk.context.flags & VK_CTX_FLAG_HAS_ACQUIRED_SWAPCHAIN))
          vulkan_acquire_next_image(&vk);
       vk.context.flags &= ~VK_CTX_FLAG_INVALID_SWAPCHAIN;
       vkDeviceWaitIdle(vk.context.device);
+      vk.present_frame = i;
       mailbox_frame(&vk, cmd);
-      shown = vulkan_last_present_time(&vk);
-      if (s_timed_presents != i || s_timed_id != i || shown != (retro_time_t)i * 1000)
+      s_timed_ready = s_timed_id;
+      shown = vulkan_last_present_time(&vk, &frame);
+      if (     s_timed_presents != i || s_timed_id != i
+            || shown != (retro_time_t)i * 1000 || frame != i)
       {
          fprintf(stderr, "FAIL: present %u: %u carried an ID, the last %u,"
-               " and it was shown at %ld\n", i, s_timed_presents,
-               (unsigned)s_timed_id, (long)shown);
+               " and frame %u was shown at %ld\n", i, s_timed_presents,
+               (unsigned)s_timed_id, (unsigned)frame, (long)shown);
          fail = 1;
       }
+   }
+
+   /* Two presents a frame, as at a swap interval of 2, reported two
+    * presents late - the newest is then a frame's second - and nothing
+    * at all on every third ask, so the next brings several. The answer
+    * is always of a frame's first present,
+    * so two answers are as far apart as their frames; with nothing new
+    * it is the last one again. Frame f's presents are 2f - 4 and
+    * 2f - 3 here, after the three above. The driver never reports
+    * frame 9's first present, and its second does not stand in. */
+   s_timed_lost = 2 * 9 - 4;
+   for (i = 4; i <= 15 && !fail; i++)
+   {
+      retro_time_t shown;
+      uint32_t frame = 0;
+      unsigned k;
+      for (k = 0; k < 2; k++)
+      {
+         if (!(vk.context.flags & VK_CTX_FLAG_HAS_ACQUIRED_SWAPCHAIN))
+            vulkan_acquire_next_image(&vk);
+         vk.context.flags &= ~VK_CTX_FLAG_INVALID_SWAPCHAIN;
+         vkDeviceWaitIdle(vk.context.device);
+         vk.present_frame = i;
+         mailbox_frame(&vk, cmd);
+      }
+      if (i % 3)
+         s_timed_ready = s_timed_id - 2;
+      shown = vulkan_last_present_time(&vk, &frame);
+      if (     !frame || frame > i || frame == 9
+            || shown != (retro_time_t)(frame > 3 ? 2 * frame - 4 : frame) * 1000
+            || (!(i % 3) && (shown != last_at || frame != last_frame))
+            || (int32_t)(frame - last_frame) < 0)
+      {
+         fprintf(stderr, "FAIL: after frame %u the driver's last report,"
+               " of present %u, gave frame %u shown at %ld (before it"
+               " frame %u at %ld)\n", i, (unsigned)s_timed_given,
+               (unsigned)frame, (long)shown, (unsigned)last_frame,
+               (long)last_at);
+         fail = 1;
+      }
+      last_at    = shown;
+      last_frame = frame;
+   }
+   if (!fail && last_frame < 12)
+   {
+      fprintf(stderr, "FAIL: the reports stopped at frame %u\n",
+            (unsigned)last_frame);
+      fail = 1;
    }
 
    vulkan_surface_destroy(&vk);
@@ -1271,7 +1340,7 @@ static int test_display_timing(void)
 
    if (fail)
       return 1;
-   return report("a present the device reports the time of");
+   return report("presents the device reports the time of, late and several at a time");
 }
 
 /* Emulated mailbox: with vsync on and a swap interval of 0 asked for

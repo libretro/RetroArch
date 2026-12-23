@@ -7554,6 +7554,101 @@ static double pacing_rate_measure(thread_video_t *thr, float display_hz,
    return took > 0 ? (double)frames * 1000000.0 / (double)took : 0.0;
 }
 
+/* Frame time sampled from the display, from a driver whose reports of
+ * its presents come late and several at a time, as a device's own
+ * presentation timing does: every third frame brings none and the next
+ * one two frames' worth. Such a driver says which frame a report is
+ * of, and each sample is the display's time for one frame whatever the
+ * number of frames between two reports. */
+static retro_time_t dftlane_at;
+static uint32_t dftlane_frame;
+
+static retro_time_t dftlane_last_present(void *data)
+{
+   (void)data;
+   return dftlane_at;
+}
+
+static uint32_t dftlane_last_frame(void *data)
+{
+   (void)data;
+   return dftlane_frame;
+}
+
+static void lane_display_frame_time(void)
+{
+   static video_poke_interface_t poke;
+   unsigned had                         = failures;
+   settings_t *settings                 = config_get_ptr();
+   video_driver_state_t *video_st       = video_state_get_ptr();
+   const video_poke_interface_t *saved  = NULL;
+   bool saved_sample                    =
+      settings->bools.video_frame_time_sample_from_display;
+   bool saved_gated                     =
+      settings->bools.video_frame_time_sample_gated;
+   const retro_time_t period            = 16667;
+   unsigned n, sampled = 0, exact = 0;
+   retro_time_t worst                   = 0;
+
+   set_threaded_via_setting(false);
+   run_frames(3);
+   expect_wrapper(false, "display frame time lane");
+   if (menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   CHECK(!menu_is_up(), "display frame time lane: menu still up");
+   run_frames(8);
+
+   video_st = video_state_get_ptr();
+   saved    = video_st->poke;
+   if (saved)
+      poke  = *saved;
+   else
+      memset(&poke, 0, sizeof(poke));
+   poke.get_last_present_time  = dftlane_last_present;
+   poke.get_last_present_frame = dftlane_last_frame;
+   dftlane_at                  = 0;
+   dftlane_frame               = 0;
+   video_st->poke              = &poke;
+   settings->bools.video_frame_time_sample_from_display = true;
+   settings->bools.video_frame_time_sample_gated        = false;
+
+   for (n = 1; n <= 90; n++)
+   {
+      /* The report of the frame two back, but none on every third */
+      if (n > 2 && n % 3)
+      {
+         dftlane_frame = n - 2;
+         dftlane_at    = 1000000 + (retro_time_t)dftlane_frame * period;
+      }
+      run_frames(1);
+      if (video_st->frame_time_from_display)
+      {
+         retro_time_t sample = video_st->frame_time_samples[
+            (video_st->frame_time_count - 1)
+               & (MEASURE_FRAME_TIME_SAMPLES_COUNT - 1)];
+         sampled++;
+         if (sample == period)
+            exact++;
+         else
+            worst = sample;
+      }
+   }
+
+   video_st->poke = saved;
+   settings->bools.video_frame_time_sample_from_display = saved_sample;
+   settings->bools.video_frame_time_sample_gated        = saved_gated;
+   run_frames(2);
+
+   CHECK(sampled >= 50 && exact == sampled,
+         "display frame time lane: %u of %u samples from the display were "
+         "one frame's %ld us (one was %ld)", exact, sampled,
+         (long)period, (long)worst);
+   fprintf(stderr, "   display frame time: %u samples from reports up to two "
+         "frames apart, %u of them %ld us\n", sampled, exact, (long)period);
+   if (failures == had)
+      fprintf(stderr, "[pass] display frame time lane\n");
+}
+
 static void lane_pacing_rate(void)
 {
    static const struct
@@ -21144,6 +21239,7 @@ int main(int argc, char *argv[])
       lane_pacing_fast_display();
       lane_pacing_after_stall();
       lane_pacing_rate();
+      lane_display_frame_time();
       goto shutdown;
    }
    if (getenv("HARNESS_GEOMETRY_ONLY"))
@@ -21289,6 +21385,7 @@ int main(int argc, char *argv[])
       lane_pacing_fast_display();
       lane_pacing_after_stall();
       lane_pacing_rate();
+      lane_display_frame_time();
    }
    if (!real_driver())
       lane_cached_framebuffer();

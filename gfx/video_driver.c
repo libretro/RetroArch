@@ -13785,6 +13785,45 @@ static INLINE size_t video_status_append(char *dst, size_t capacity,
    return used + len;
 }
 
+/* The frame time measured from the display: the delta between
+ * consecutive reported presents is the display's period with the
+ * core's cadence and the loop's own jitter removed. A report that has
+ * not moved (compositor bypassed, driver cannot say yet) leaves the
+ * loop measurement, @frame_time, in place. Where the driver says which
+ * frame a report is of, two reports are that many frames apart: its
+ * reports come late and several at a time, and the delta is spread
+ * over the frames between. Kept out of the frame function's body: it
+ * runs only when the setting asks for it. */
+static VIDEO_NOINLINE retro_time_t video_driver_frame_time_from_display(
+      video_driver_state_t *video_st, retro_time_t frame_time)
+{
+   retro_time_t present   = video_st->poke->get_last_present_time(
+         video_st->data);
+   uint32_t present_frame = video_st->poke->get_last_present_frame
+      ? video_st->poke->get_last_present_frame(video_st->data) : 0;
+
+   video_st->frame_time_from_display = false;
+   if (present <= 0)
+      return frame_time;
+   /* Not across a change of who reports: a counted report and an
+    * uncounted one are from different sources */
+   if (     video_st->last_present_time > 0
+         && present > video_st->last_present_time
+         && !present_frame == !video_st->last_present_frame)
+   {
+      uint32_t frames = present_frame
+         ? present_frame - video_st->last_present_frame : 1;
+      if (frames)
+      {
+         frame_time = (present - video_st->last_present_time) / frames;
+         video_st->frame_time_from_display = true;
+      }
+   }
+   video_st->last_present_time  = present;
+   video_st->last_present_frame = present_frame;
+   return frame_time;
+}
+
 static bool video_driver_frame_present(const void *data, unsigned width,
       unsigned height, size_t pitch, unsigned repeat)
 {
@@ -14087,37 +14126,20 @@ static bool video_driver_frame_present(const void *data, unsigned width,
       frame_time                                = new_time - fps_time;
       fps_time                                  = new_time;
 
-      /* Measure the estimate from the display rather than the frame
-       * loop, when asked and when something can report it. The delta
-       * between consecutive reported presents is the display's period
-       * with the core's cadence and the loop's own jitter removed. Not
-       * under the threaded wrapper: the video thread owns the query
-       * there, and this thread's frame boundaries are not presents.
-       * A report that has not moved (compositor bypassed, driver
-       * cannot say yet) leaves the loop measurement in place. */
+      /* From the display rather than the frame loop, when asked and
+       * when something can report it. Not under the threaded wrapper:
+       * the video thread owns the query there, and this thread's frame
+       * boundaries are not presents. */
       if (     settings->bools.video_frame_time_sample_from_display
             && !video_driver_thread_wrapper_active()
             && video_st->poke
             && video_st->poke->get_last_present_time)
-      {
-         retro_time_t present = video_st->poke->get_last_present_time(
-               video_st->data);
-
-         video_st->frame_time_from_display = false;
-         if (present > 0)
-         {
-            if (     video_st->last_present_time > 0
-                  && present > video_st->last_present_time)
-            {
-               frame_time = present - video_st->last_present_time;
-               video_st->frame_time_from_display = true;
-            }
-            video_st->last_present_time = present;
-         }
-      }
+         frame_time = video_driver_frame_time_from_display(video_st,
+               frame_time);
       else
       {
          video_st->last_present_time       = 0;
+         video_st->last_present_frame      = 0;
          video_st->frame_time_from_display = false;
       }
 

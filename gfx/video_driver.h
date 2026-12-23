@@ -1570,6 +1570,15 @@ typedef struct video_poke_interface
     * loaded. The driver may present on, as after hw_context_destroying.
     * The main thread calls it, or waits while the video thread runs it. */
    void (*hw_context_destroyed)(void *data);
+
+   /* Which frame the time get_last_present_time() last gave is of, by
+    * the driver's own count of the frames it drew; 0 when the driver
+    * cannot tell. A driver whose reports arrive late or several at a
+    * time has this: two reports are then this many frames apart, where
+    * without it they are taken as one frame apart. Read right after
+    * get_last_present_time(), on its thread. Placed last, so drivers
+    * using positional initializers leave it NULL. */
+   uint32_t (*get_last_present_frame)(void *data);
 } video_poke_interface_t;
 
 /* dims is the frame's size, VIDEO_SCALE_PACK'd; msg is for showing a
@@ -2067,6 +2076,9 @@ typedef struct
     * estimate is measured from the display rather than the frame loop;
     * 0 when it is not, or before the driver reports one. */
    retro_time_t last_present_time;
+   /* The frame that present was of, where the driver counts them
+    * (get_last_present_frame); 0 where it does not. */
+   uint32_t last_present_frame;
    /* Where the most recent frame-time sample came from: the display's
     * reported present times (true) or the frame loop (false). Stats. */
    bool frame_time_from_display;

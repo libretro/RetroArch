@@ -28,6 +28,8 @@
 #define VULKAN_BUFFER_BLOCK_SIZE                (64 * 1024)
 
 #define VULKAN_MAX_SWAPCHAIN_IMAGES             16
+/* Presents whose frame is kept on file for the display's reports */
+#define VULKAN_PRESENT_FRAMES                   32
 
 #define VULKAN_DIRTY_DYNAMIC_BIT                0x0001
 
@@ -577,9 +579,18 @@ typedef struct gfx_ctx_vulkan_data
    PFN_vkVoidFunction fse_release;
    /* VK_GOOGLE_display_timing, when the device has it: each present
     * carries a present ID and the driver reports when it actually
-    * reached the display, on the platform's monotonic clock. */
+    * reached the display, on the platform's monotonic clock. The
+    * reports come late and several at a time, so each present is filed
+    * under the frame it showed (present_frame, which the video driver
+    * counts) and the report kept is of a frame's first present: two of
+    * them are then a whole number of frames apart, whatever else was
+    * presented in between. */
+   retro_time_t display_timed_at;
    PFN_vkVoidFunction display_timing_query;
+   uint32_t present_frames[VULKAN_PRESENT_FRAMES];
    uint32_t present_id;
+   uint32_t present_frame;
+   uint32_t display_timed_frame;
    bool display_timing_supported;
 #ifdef __APPLE__
    /* Bound on the acquire fence wait, from the display's rate. */
@@ -737,7 +748,8 @@ bool vulkan_surface_destroy(gfx_ctx_vulkan_data_t *vk);
 
 void vulkan_present(gfx_ctx_vulkan_data_t *vk, unsigned index);
 
-retro_time_t vulkan_last_present_time(gfx_ctx_vulkan_data_t *vk);
+retro_time_t vulkan_last_present_time(gfx_ctx_vulkan_data_t *vk,
+      uint32_t *frame);
 
 /* The context driver hands the video driver &data->vk.context and keeps
  * the swapchain beside it; every context embeds gfx_ctx_vulkan_data_t

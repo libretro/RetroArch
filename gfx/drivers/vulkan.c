@@ -528,6 +528,9 @@ typedef struct vk
    bool pyrowave_quiescing;
 #endif
    retro_time_t presented_at;
+   /* The frame the time vulkan_get_last_present_time() last gave is
+    * of, 0 when its source does not say */
+   uint32_t present_time_frame;
 #if defined(_WIN32) && !defined(__WINRT__)
    /* The swapchain whose window's output was last asked whether it
     * flips a fullscreen window itself, and the one it said so for
@@ -12066,18 +12069,27 @@ static retro_time_t vulkan_get_last_present_time(void *data)
    vk_t *vk = (vk_t*)data;
    if (!vk || !vk->context)
       return 0;
+   vk->present_time_frame = 0;
    if (vk->presented_at > 0)
       return vk->presented_at;
    /* The device's own report first, where it has one; failing that,
     * whatever the window system context can say. On Windows that is
     * the compositor's vertical blank, which covers drivers that do not
     * expose display timing. */
-   t = vulkan_last_present_time(VULKAN_CTX_DATA_FROM_CONTEXT(vk->context));
+   t = vulkan_last_present_time(VULKAN_CTX_DATA_FROM_CONTEXT(vk->context),
+         &vk->present_time_frame);
    if (t > 0)
       return t;
+   vk->present_time_frame = 0;
    if (vk->ctx_driver && vk->ctx_driver->last_present_time)
       return vk->ctx_driver->last_present_time(vk->ctx_data);
    return 0;
+}
+
+static uint32_t vulkan_get_last_present_frame(void *data)
+{
+   vk_t *vk = (vk_t*)data;
+   return vk ? vk->present_time_frame : 0;
 }
 
 static unsigned vulkan_driver_pacing_set(void *data, unsigned mode)
@@ -18726,6 +18738,10 @@ static bool vulkan_frame(void *data, const void *frame,
    /* Bookkeeping on start of frame. */
    chain                                         = &vk->swapchain[frame_index];
    chain->texture_read                           = 0;
+   /* Its presents are filed under it for the display's reports; a
+    * repeat or a dark frame is the same frame presented again */
+   if (!(vk->context->flags & VK_CTX_FLAG_SWAP_INTERVAL_EMULATION_LOCK))
+      VULKAN_CTX_DATA_FROM_CONTEXT(vk->context)->present_frame++;
    backbuffer                                    = &vk->backbuffers[swapchain_index];
    manager                                       = &chain->descriptor_manager;
    buff_chain_vbo                                = &chain->vbo;
@@ -23983,7 +23999,8 @@ static const video_poke_interface_t vulkan_poke_interface = {
 #endif
    NULL, /* frame_mem_map */
    vulkan_present_immediate,
-   vulkan_hw_context_destroyed
+   vulkan_hw_context_destroyed,
+   vulkan_get_last_present_frame
 };
 
 static void vulkan_get_poke_interface(void *data,
