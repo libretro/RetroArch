@@ -99,9 +99,8 @@ HAVE_RSLC = 1
 HAVE_LANGEXTRA = 1
 HAVE_GFX_WIDGETS = 1
 
-# uses the switchbrew provided deko3d but with SW2 specifics from drako3d
+# the deko3d driver, on drako3d: deko3d's API for the Switch 2
 HAVE_DEKO3D ?= 1
-HAVE_DRAKO3D ?= 1
 HAVE_DRAKO3D_STATIC ?= 1
 
 ifeq ($(HAVE_NETWORKGAMEPAD), 1)
@@ -199,20 +198,18 @@ LIBS := -lswresample -lavformat -lavcodec -lavutil -lswscale -lstdc++ -lbz2 -lpn
 ifeq ($(HAVE_OPENGL), 1)
   LIBS := -lGLESv2 -lEGL -lglapi -ldrm_nouveau $(LIBS)
 endif
-
 ifeq ($(HAVE_VULKAN), 1)
-  LIBS += -lvulkan
+  LIBS := -lvulkan $(LIBS)
 endif
 
-ifeq ($(HAVE_DRAKO3D), 1)
-  ifeq ($(HAVE_DRAKO3D_STATIC), 1)
-    ifeq ($(DEBUG), 1)
-      LIBS += $(DEVKITPRO)/libounce/lib/libdrako3dd.a
-    else
-      LIBS += $(DEVKITPRO)/libounce/lib/libdrako3d.a
-    endif
+# ahead of the -lnx its references resolve from
+ifeq ($(HAVE_DEKO3D), 1)
+  ifneq ($(HAVE_DRAKO3D_STATIC), 1)
+    LIBS := -ldrako3d $(LIBS)
+  else ifeq ($(DEBUG), 1)
+    LIBS := $(LIBNX)/lib/libdrako3dd.a $(LIBS)
   else
-    LIBS += -ldrako3d
+    LIBS := $(LIBNX)/lib/libdrako3d.a $(LIBS)
   endif
 endif
 

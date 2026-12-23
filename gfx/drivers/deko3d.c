@@ -33,7 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef HAVE_DRAKO3D
+#ifdef __SWITCH2__
 #include <drako3d.h>
 #else
 #include <deko3d.h>

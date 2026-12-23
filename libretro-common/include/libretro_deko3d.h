@@ -29,7 +29,8 @@
 
 #include "libretro.h"
 
-#ifdef HAVE_DRAKO3D
+/* The Switch 2's drako3d keeps deko3d's API and names */
+#ifdef __SWITCH2__
 #include <drako3d.h>
 #else
 #include <deko3d.h>

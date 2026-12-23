@@ -1344,9 +1344,6 @@ ifeq ($(HAVE_SWITCH), 1)
       DEFINES += -DHAVE_DEKO3D
       OBJ += gfx/drivers/deko3d.o
    endif
-   ifeq ($(HAVE_DRAKO3D), 1)
-      DEFINES += -DHAVE_DRAKO3D
-   endif
    OBJ += audio/drivers/switch_audio.o \
           input/drivers/switch_input.o \
           input/drivers_joypad/switch_joypad.o \
