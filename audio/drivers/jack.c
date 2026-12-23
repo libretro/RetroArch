@@ -1164,7 +1164,9 @@ typedef struct
    jack_port_t *port;
 
    retro_spsc_t ring;
+#ifdef HAVE_THREADS
    retro_eventcount_t park;
+#endif
    retro_atomic_size_t discard_until;
    retro_atomic_int_t discard_pending;
    retro_atomic_int_t offline;
@@ -1175,8 +1177,11 @@ static int ja_mic_process(jack_nframes_t frames, void *data)
 {
    ja_mic_t *mic = (ja_mic_t*)data;
    const void *input = mic->jk->port_get_buffer(mic->port, frames);
-   if (input && retro_spsc_write(&mic->ring, input, (size_t)frames * sizeof(float)))
-      retro_eventcount_notify(&mic->park);
+   if (!input || !retro_spsc_write(&mic->ring, input, (size_t)frames * sizeof(float)))
+      return 0;
+#ifdef HAVE_THREADS
+   retro_eventcount_notify(&mic->park);
+#endif
    return 0;
 }
 
@@ -1184,7 +1189,9 @@ static void ja_mic_shutdown(void *data)
 {
    ja_mic_t *mic = (ja_mic_t*)data;
    retro_atomic_store_release_int(&mic->offline, 1);
+#ifdef HAVE_THREADS
    retro_eventcount_notify(&mic->park);
+#endif
 }
 
 static void *ja_mic_init(void)
@@ -1201,7 +1208,9 @@ static void ja_mic_close(void *driver_context, void *context)
       return;
    if (mic->client)
       mic->jk->client_close(mic->client);
+#ifdef HAVE_THREADS
    retro_eventcount_free(&mic->park);
+#endif
    retro_spsc_free(&mic->ring);
    free(mic);
 }
@@ -1219,11 +1228,13 @@ static void *ja_mic_open(void *driver_context, const char *device, unsigned rate
    if (!driver_context || !new_rate || !(mic = (ja_mic_t*)calloc(1, sizeof(*mic) + name_len + 1)))
       return NULL;
    mic->jk = ja_api_get();
+#ifdef HAVE_THREADS
    if (!retro_eventcount_init(&mic->park))
    {
       free(mic);
       return NULL;
    }
+#endif
    retro_atomic_int_init(&mic->offline, 0);
    retro_atomic_size_init(&mic->discard_until, 0);
    retro_atomic_int_init(&mic->discard_pending, 0);
@@ -1333,6 +1344,7 @@ static size_t ja_mic_available(ja_mic_t *mic, size_t want)
    if (!ja_mic_reader_ready(mic))
       return 0;
    avail = retro_spsc_read_avail(&mic->ring);
+#ifdef HAVE_THREADS
    if (avail < want)
    {
       int key = retro_eventcount_prepare_wait(&mic->park);
@@ -1343,6 +1355,9 @@ static size_t ja_mic_available(ja_mic_t *mic, size_t want)
          retro_eventcount_commit_wait_timeout(&mic->park, key, 10000);
       avail = ja_mic_reader_ready(mic) ? retro_spsc_read_avail(&mic->ring) : 0;
    }
+#else
+   (void)want;
+#endif
    return avail;
 }
 
