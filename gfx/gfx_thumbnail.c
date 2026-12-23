@@ -5467,22 +5467,42 @@ static size_t gfx_savestate_playlist_path(char *out, size_t len,
    const char *path = entry_path;
    const char *base = path_basename(path);
    const char *dot = path_get_extension_mutable(path);
-   bool sorted = false;
-   bool expand = *path == '~' || *path == ':' || dot == base
-         || path_get_archive_delim(path) || strlen(path) >= PATH_MAX_LENGTH;
+   const char *configured = dir_get_ptr(RARCH_DIR_SAVESTATE);
+   size_t path_len = strlen(path);
+   size_t capacity = MIN(len, PATH_MAX_LENGTH);
    size_t offset, stem_len;
    char *dir = out;
    char *scratch = NULL;
+   bool sorted = false;
+   bool need_dir;
+   bool expand = *path == '~' || *path == ':' || dot == base
+         || path_len >= PATH_MAX_LENGTH;
 
-   /* Directory tests need the complete name even for short outputs.
-    * Only special paths need a separate mutable content path. */
-   if (expand || len < PATH_MAX_LENGTH)
+   /* path_basename already lends the member after '#'. A flat member
+    * shares the archive's directory. Keep the full resolution for
+    * nested members, blocked extraction and parent-based sorting. */
+   if (base > path && base[-1] == '#')
+      expand = expand || !*base || runloop_st->system.info.block_extract
+            || settings->bools.sort_savestates_by_content_enable
+            || strpbrk(base, "/\\#") != NULL;
+
+   /* Never test a truncated directory for existence. An unsorted
+    * directory fits when both possible inputs fit (including "./"). */
+   need_dir = capacity < PATH_MAX_LENGTH
+         && (expand || capacity < 3 || path_len >= capacity
+            || strlen(configured) >= capacity
+            || settings->bools.sort_savestates_enable
+            || settings->bools.sort_savestates_by_content_enable);
+   if (expand || need_dir)
    {
-      size_t count = (expand && len < PATH_MAX_LENGTH) ? 2 : 1;
+      size_t count = (expand && need_dir) ? 2 : 1;
       if (!(scratch = (char*)malloc(count * PATH_MAX_LENGTH)))
          return 0;
-      if (len < PATH_MAX_LENGTH)
+      if (need_dir)
+      {
          dir = scratch + (count - 1) * PATH_MAX_LENGTH;
+         capacity = PATH_MAX_LENGTH;
+      }
    }
 
    if (expand)
@@ -5505,9 +5525,9 @@ static size_t gfx_savestate_playlist_path(char *out, size_t len,
    }
 
    /* Use the configured folder, not the last content's redirection. */
-   strlcpy(dir, dir_get_ptr(RARCH_DIR_SAVESTATE), PATH_MAX_LENGTH);
+   strlcpy(dir, configured, capacity);
    if (settings->bools.savestates_in_content_dir || !*dir)
-      fill_pathname_basedir(dir, path, PATH_MAX_LENGTH);
+      fill_pathname_basedir(dir, path, capacity);
 
    offset = strcspn(path, "/\\");
 
@@ -5520,13 +5540,13 @@ static size_t gfx_savestate_playlist_path(char *out, size_t len,
    {
       if (settings->bools.sort_savestates_by_content_enable)
       {
-         offset = fill_pathname_slash(dir, PATH_MAX_LENGTH);
+         offset = fill_pathname_slash(dir, capacity);
          fill_pathname_parent_dir_name(dir + offset,
-               path, PATH_MAX_LENGTH - offset);
+               path, capacity - offset);
       }
       if (settings->bools.sort_savestates_enable)
          fill_pathname_join(dir, dir,
-               core, PATH_MAX_LENGTH);
+               core, capacity);
       sorted =    settings->bools.sort_savestates_enable
                || settings->bools.sort_savestates_by_content_enable;
    }
@@ -5534,18 +5554,18 @@ static size_t gfx_savestate_playlist_path(char *out, size_t len,
    /* A load creates a sorted folder; an unsorted one that is
     * missing leaves states named after the content, beside it */
    if (!sorted && !path_is_directory(dir))
-      fill_pathname_basedir(dir, path, PATH_MAX_LENGTH);
+      fill_pathname_basedir(dir, path, capacity);
 
-   offset = *dir ? fill_pathname_slash(dir, PATH_MAX_LENGTH) : 0;
+   offset = *dir ? fill_pathname_slash(dir, capacity) : 0;
    stem_len = dot ? (size_t)(dot - base) : strlen(base);
-   stem_len = MIN(stem_len, PATH_MAX_LENGTH - 1 - offset);
+   stem_len = MIN(stem_len, capacity - 1 - offset);
    memcpy(dir + offset, base, stem_len);
    offset += stem_len;
-   offset += strlcpy_lit(dir + offset, ".state", PATH_MAX_LENGTH - offset);
+   offset += strlcpy_lit(dir + offset, ".state", capacity - offset);
    if (dir != out)
       offset = strlcpy(out, dir, len);
-   else if (offset >= PATH_MAX_LENGTH)
-      offset = PATH_MAX_LENGTH - 1;
+   else if (offset >= capacity)
+      offset = capacity - 1;
    if (scratch)
       free(scratch);
    return offset;

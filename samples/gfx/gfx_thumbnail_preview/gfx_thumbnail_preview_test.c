@@ -467,6 +467,18 @@ static void lane_savestate_thumbnail_path(void)
    gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 1);
    check("savestate path", "archive member supplies the stem",
          ok && !strcmp(path, "./Disc.state1.png"));
+   gfx_savestate_thumbnail_get_path(path, 32, "ignored", -1);
+   check("savestate path", "flat member fits a smaller destination",
+         ok && !strcmp(path, "./Disc.state.auto.png"));
+   stub_dir_savestate_set("./no-such-state-folder");
+   ok = stub_playlist_entry_set(".", "/roms/Game.zip#Disc");
+   gfx_savestate_thumbnail_get_path(path, 32, "ignored", 0);
+   check("savestate path", "extensionless member beside the archive",
+         ok && !strcmp(path, "/roms/Disc.state.png"));
+   ok = stub_playlist_entry_set(".", "/roms/Game.zip#sub/Disc.bin");
+   gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 0);
+   check("savestate path", "nested member keeps its directory",
+         ok && !strcmp(path, "/roms/sub/Disc.state.png"));
    stub_dir_savestate_set(NULL);
    stub_playlist_entry_set(NULL, NULL);
 }
