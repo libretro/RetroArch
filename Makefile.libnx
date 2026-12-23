@@ -277,6 +277,10 @@ endif
 
 $(OUTPUT).elf	:	$(OBJ)
 
+# An object is out of date when a header it reads is: enums and structs
+# laid out differently from one object to the next, otherwise
+-include $(DEPENDS)
+
 clean:
 	rm -f $(DEPENDS) $(OBJ) $(OUTPUT).pfs0 $(OUTPUT).nro $(OUTPUT).elf
 
