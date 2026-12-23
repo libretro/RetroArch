@@ -9,6 +9,11 @@ from collections import Counter
 from pathlib import Path
 from PIL import Image, ImageOps
 
+if __package__:
+    from .controller_geometry import ellipse, rotate_pad, rounded_box
+else:
+    from controller_geometry import ellipse, rotate_pad, rounded_box
+
 root = Path(__file__).resolve().parents[1] / "menu/drivers"
 assets = Path(sys.argv[1]) / "xmb/monochrome/png"
 
@@ -761,12 +766,6 @@ def settings_paths(name):
             yield box(120, 156, 16, 16)
 
 
-def rotate_pad(path, turns):
-    for _ in range(turns):
-        path = [(256-y, x) for x, y in path]
-    return path
-
-
 def stick_arrow():
     return (arc(118, 114, 2, 1, 2) + [(116, 96)]
             + arc(106, 94, 2, 1, 2.43) + arc(128, 66, 2, 2.43, 3.57)
@@ -778,21 +777,21 @@ def direction_paths(control):
     # Draw Up once. Rotating the whole mask also rotates its cutouts.
     if control == "DPAD":
         arm = arc(110, 62, 10, 2, 3) + arc(146, 62, 10, 3, 4) + [(156, 100)]
-        yield [point for i in range(4) for point in rotate_pad(arm, i)]
+        yield [point for i in range(4) for point in rotate_pad(arm, i, 256)]
         yield (arc(194, 110, 2, 3, 4) + arc(194, 146, 2, 0, 1)
                + [(148, 148)] + arc(146, 194, 2, 0, 1)
                + arc(110, 194, 2, 1, 2) + [(108, 148)]
                + arc(62, 146, 2, 1, 2) + arc(62, 110, 2, 2, 3))
     elif control == "BTN":
         for x, y in ((128, 72), (72, 128), (184, 128), (128, 184)):
-            yield arc(x, y, 32, 0, 4, 96)[:-1]
+            yield ellipse(x, y, 32, 32)
             if y != 72:
-                yield arc(x, y, 24, 0, 4, 80)[:-1]
+                yield ellipse(x, y, 24, 24, 80)
     else:
         from math import sqrt
         d = 36/sqrt(2)
         yield stick_arrow()
-        yield arc(128, 144, 24, 0, 4, 80)[:-1]
+        yield ellipse(128, 144, 24, 24, 80)
         yield (arc(128, 152, 40, -0.5, 2.5, 80)
                + arc(128-d, 152-d, 4, 2.5, 4.5, 16)
                + arc(128, 152, 32, 2.5, -0.5, 80)
@@ -827,14 +826,15 @@ def input_paths(key):
     elif key.startswith(("DPAD-", "STCK-", "BTN-")):
         control, direction = key.split("-")
         for path in direction_paths(control):
-            yield rotate_pad(path, "URDL".index(direction))
+            yield rotate_pad(path, "URDL".index(direction), 256)
     elif key in ("LB", "RB", "LT", "RT"):
         for path in shoulder_paths(key[1] == "T"):
             yield mirrored(path) if key[0] == "R" else path
     elif key in ("SELECT", "START"):
         for x in (64, 136):
-            yield box(x, 112, 56, 32, 16)
-        yield box(144 if key == "SELECT" else 72, 120, 40, 16, 8)
+            yield rounded_box(x, 112, x + 56, 144, 16)
+        x = 144 if key == "SELECT" else 72
+        yield rounded_box(x, 120, x + 40, 136, 8)
     elif key == "MOUSE":
         button = (curve((92, 112), (91, 85), (90, 73), (126, 72))
                   + arc(128, 88, 8, 2.84, 2) + arc(128, 96, 8, 2, 1.16)

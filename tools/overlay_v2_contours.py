@@ -5,23 +5,10 @@ python tools/overlay_v2_contours.py > input/overlay_v2_contours.inc
 
 import math
 
-
-def ellipse(cx, cy, rx, ry):
-    return [
-        (cx + rx * math.cos(i * math.tau / 96), cy + ry * math.sin(i * math.tau / 96))
-        for i in range(96)
-    ]
-
-
-def rounded_box(x0, y0, x1, y1, r):
-    points = []
-    for i, (x, y) in enumerate(
-        ((x1 - r, y1 - r), (x0 + r, y1 - r), (x0 + r, y0 + r), (x1 - r, y0 + r))
-    ):
-        for j in range(9):
-            a = (i + j / 8) * math.pi / 2
-            points.append((x + r * math.cos(a), y + r * math.sin(a)))
-    return points
+if __package__:
+    from .controller_geometry import ellipse, rotate_pad, rounded_box
+else:
+    from controller_geometry import ellipse, rotate_pad, rounded_box
 
 
 def glyph_loop(points):
@@ -186,14 +173,13 @@ def button_geometry(name, width, height):
     }
     if name.startswith("dpad_"):
 
+        turns = ("up", "right", "down", "left").index(name[5:])
+
         def orient(loop):
-            if name == "dpad_down":
-                return [(x, 1 - y) for x, y in loop]
-            if name == "dpad_left":
-                return [(y, x) for x, y in loop]
-            if name == "dpad_right":
-                return [(1 - y, x) for x, y in loop]
-            return loop
+            # Preserve the original point order of the reflected plates.
+            if turns >= 2:
+                loop = [(1 - x, y) for x, y in loop]
+            return rotate_pad(loop, turns, 1)
 
         loops = [
             [
