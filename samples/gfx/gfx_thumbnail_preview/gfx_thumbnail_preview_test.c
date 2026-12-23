@@ -524,6 +524,10 @@ static void lane_still_sets(void)
          ok = 0;
    check("sets", "requests wait for the frame's end", ok
          && hp.still_loads == 0 && hp.still_sets == 0);
+   check("sets", "dispatch borrows the content path", !*pd->right_path);
+   check("sets", "explicit path update retains the resolved file",
+         gfx_thumbnail_update_path(pd, GFX_THUMBNAIL_RIGHT)
+         && !strcmp(pd->right_path, pd->content_path));
    gfx_thumbnail_flush_requests();
    if (width > 1)
       check("sets", "the frame's stills go out in sets of the cores",

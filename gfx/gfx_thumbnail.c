@@ -3544,6 +3544,7 @@ void gfx_thumbnail_request_file_ex(
    gfx_thumbnail_tag_t *thumbnail_tag = NULL;
    bool audio_only = false;
    size_t path_len;
+   enum image_type_enum type;
 
    if (!thumbnail)
       return;
@@ -3559,9 +3560,10 @@ void gfx_thumbnail_request_file_ex(
       return;
 
    thumbnail->file_hash = gfx_thumbnail_file_hash(file_path, &path_len);
+   type = image_texture_get_type_len(file_path, path_len);
 
 #ifdef HAVE_MENU
-   if (image_texture_get_type_len(file_path, path_len) == IMAGE_TYPE_PDF)
+   if (type == IMAGE_TYPE_PDF)
    {
       gfx_thumbnail_open_document(thumbnail, file_path);
       return;
@@ -3571,7 +3573,7 @@ void gfx_thumbnail_request_file_ex(
    /* Video containers take the sliding window before the still task
     * is ever queued; see gfx_thumbnail_try_video_open. */
    if (gfx_thumbnail_try_video_open(thumbnail, file_path,
-            image_texture_get_type_len(file_path, path_len), allow_music ? &audio_only : NULL))
+            type, allow_music ? &audio_only : NULL))
       return;
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
    if (audio_only && gfx_thumbnail_request_music_file(file_path, thumbnail))
@@ -4841,14 +4843,22 @@ bool gfx_thumbnail_set_system(gfx_thumbnail_path_data_t *path_data,
                || (string_is_equal(system, "favorites")
                    && string_is_equal(playlist_file, FILE_PATH_CONTENT_FAVORITES));
 
-            /* This means we have to work a little harder
-             * i.e. check whether the cached playlist file
-             * matches the database name */
+            /* Match the clipped filename stem without staging a copy.
+             * A dot before an archive delimiter belongs to the archive. */
             if (!playlist_valid)
             {
-               char playlist_name[NAME_MAX_LENGTH];
-               fill_pathname(playlist_name, playlist_file, "", sizeof(playlist_name));
-               playlist_valid = string_is_equal(playlist_name, system);
+               const char *member = path_get_archive_delim(playlist_file);
+               size_t n = 0, dot = NAME_MAX_LENGTH;
+               while (n < NAME_MAX_LENGTH - 1 && playlist_file[n])
+               {
+                  if (playlist_file[n] == '.')
+                     dot = n;
+                  n++;
+               }
+               if (dot < n && (!member || member >= playlist_file + n
+                        || member < playlist_file + dot))
+                  n = dot;
+               playlist_valid = !strncmp(playlist_file, system, n) && !system[n];
             }
 
             /* If we have a valid playlist, extract thumbnail modes */
@@ -5074,13 +5084,7 @@ bool gfx_thumbnail_set_content_playlist(
    path_data->playlist_index          = 0;
    path_data->playlist_use_filename   = false;
 
-   if (!playlist)
-      return false;
-
-   if (idx >= playlist_get_size(playlist))
-      return false;
-
-   /* Read playlist values */
+   /* The getter leaves entry NULL for a missing playlist or row. */
    playlist_get_index(playlist, idx, &entry);
 
    if (!entry)
@@ -5303,10 +5307,7 @@ static const char *gfx_thumbnail_update_path_values(
       const char *ext = path_get_extension(path_data->content_path);
       enum rarch_content_type media = path_is_media_type_ext(
             path_data->content_path, ext);
-      /* imageviewer content is identical for left and right thumbnails */
-      if (media == RARCH_CONTENT_IMAGE || media == RARCH_CONTENT_MUSIC)
-         strlcpy(thumbnail_path,
-               path_data->content_path, PATH_MAX_LENGTH * sizeof(char));
+      bool admitted = media == RARCH_CONTENT_IMAGE || media == RARCH_CONTENT_MUSIC;
       /* A WebM or MP4 file is likewise its own (animated) thumbnail.
        *
        * Where the platform can reserve address space the load opens
@@ -5323,14 +5324,22 @@ static const char *gfx_thumbnail_update_path_values(
        * Without reservation support the open degrades to a whole-file
        * read, so the length-based test is still the right one there.
        * This mirrors the admission in gfx_thumbnail_anim_open. */
-      else if (gfx_thumbnail_is_video(image_texture_get_type_ext(ext))
-               && (data_transfer_reserve_supported()
-                     ? gfx_anim_preview_window_admit(0)
-                     : gfx_anim_preview_admit(
-                        (uint64_t)path_get_size(
-                           path_data->content_path), 0)))
-         strlcpy(thumbnail_path,
-               path_data->content_path, PATH_MAX_LENGTH * sizeof(char));
+      if (!admitted && gfx_thumbnail_is_video(image_texture_get_type_ext(ext)))
+         admitted = data_transfer_reserve_supported()
+               ? gfx_anim_preview_window_admit(0)
+               : gfx_anim_preview_admit(
+                     (uint64_t)path_get_size(path_data->content_path), 0);
+      if (!admitted)
+      {
+         *thumbnail_path = '\0';
+         return NULL;
+      }
+
+      /* Dispatch consumes the path here or gives its task an owned tag.
+       * Only explicit path updates need a persistent slot copy. */
+      if (lookup)
+         return path_data->content_path;
+      strlcpy(thumbnail_path, path_data->content_path, PATH_MAX_LENGTH);
    }
    else
    {

@@ -123,6 +123,7 @@ int gt_thumbnail_lookup_test(void)
    }
    {
       extern void *gt_playlist_entry;
+      extern const char *gt_playlist_path;
       struct playlist_entry entry = {0};
       playlist_t *pl = (playlist_t*)&entry;
       entry.path     = "/roms/A&B (USA).nes";
@@ -148,6 +149,17 @@ int gt_thumbnail_lookup_test(void)
       if (!gfx_thumbnail_set_content_playlist(pd, pl, 0)
             || *pd->content_img_full)
          bad = 1;
+      gt_playlist_path = "/lists/Game.v2.lpl";
+      if (!gfx_thumbnail_set_system(pd, "Game.v2", pl)
+            || pd->playlist_right_mode != 1
+            || !gfx_thumbnail_set_system(pd, "Game", pl)
+            || pd->playlist_right_mode != PLAYLIST_THUMBNAIL_MODE_DEFAULT)
+         bad = 1;
+      gt_playlist_path = NULL;
+      if (gfx_thumbnail_set_content_playlist(pd, pl, 1)
+            || gfx_thumbnail_set_content_playlist(pd, NULL, 0))
+         bad = 1;
+      gfx_thumbnail_path_reset(pd);
       gt_playlist_entry = NULL;
    }
    {
