@@ -41,7 +41,7 @@ static void ozone_grid_choices(ozone_handle_t *ozone, playlist_t *pl)
    if (!choices)
       return;
    choices[n++].name = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_ALL);
-   if (config_get_ptr()->bools.history_list_enable
+   if (!ozone->home.collection && config_get_ptr()->bools.history_list_enable
          && ozone_home_tab(ozone, OZONE_SYSTEM_TAB_HISTORY) >= 0)
    {
       choices[n].kind = OZ_FILTER_HISTORY;
@@ -247,7 +247,7 @@ static int ozone_grid_hit(const ozone_home_t *h, int x, int y)
          && x <= b->zoom_x + b->zoom_w + 2 * b->zoom_pad)
       return OZ_GRID_ZOOM;
    if (y < b->tab_y && (x < b->tab_x || x >= b->tab_x + 2 * b->tab_w))
-      return b->lists ? OZ_GRID_GAMES : OZ_GRID_LISTS;
+      return (b->lists || h->collection) ? OZ_GRID_GAMES : OZ_GRID_LISTS;
    if (y < b->tab_y)
       return x < b->tab_x + b->tab_w ? OZ_GRID_GAMES : OZ_GRID_LISTS;
    if (!b->lists && x >= (h->left - b->rail) / 2 && x < (h->left + b->rail) / 2
@@ -259,6 +259,8 @@ static int ozone_grid_hit(const ozone_home_t *h, int x, int y)
 static void ozone_grid_tab(ozone_home_t *h, bool lists)
 {
    ozone_grid_t *b = &h->browser;
+   if (h->collection)
+      ozone_home_leave_collection(h);
    if (lists != b->lists)
    {
       b->saved[b->lists] = h->page_start + h->tile;
@@ -328,7 +330,7 @@ static bool ozone_grid_input(ozone_handle_t *ozone, enum menu_action action)
    }
    if (action == MENU_ACTION_SCROLL_UP || action == MENU_ACTION_SCROLL_DOWN)
    {
-      ozone_grid_tab(h, !b->lists);
+      ozone_grid_tab(h, !b->lists && !h->collection);
       return true;
    }
    if (action == MENU_ACTION_SCROLL_HOME || action == MENU_ACTION_SCROLL_END)
@@ -343,7 +345,7 @@ static bool ozone_grid_input(ozone_handle_t *ozone, enum menu_action action)
          ozone_grid_zoom(ozone_grid_target()
                + (action == MENU_ACTION_LEFT ? -0.15f : 0.15f));
       else if (action == MENU_ACTION_UP)
-         b->focus = b->lists ? OZ_GRID_LISTS : OZ_GRID_GAMES;
+         b->focus = (b->lists || h->collection) ? OZ_GRID_LISTS : OZ_GRID_GAMES;
       else if (action == MENU_ACTION_CANCEL || action == MENU_ACTION_DOWN || action == MENU_ACTION_OK)
          b->focus = 0;
       return true;

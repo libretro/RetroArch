@@ -68,6 +68,9 @@ typedef struct ozone_home
    unsigned page_start, total, page_size, saved_tile;
    bool grid;
    ozone_grid_t browser;
+   ozone_grid_t parent;
+   struct ozone_home_catalog *parent_catalog;
+   unsigned collection; /* One-based sidebar source, zero for the library. */
    unsigned pointer_pos, press_pos;
    int press, pitch, size, top, left, step, row_step, diameter, dock_y, dock_x;
    bool active, lower, classic, dragged;

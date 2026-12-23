@@ -158,7 +158,7 @@ static void ozone_home_catalog_stop(ozone_home_catalog_t *c)
    c->done = true;
 }
 
-static void ozone_home_clear(ozone_home_t *h)
+static void ozone_home_clear_view(ozone_home_t *h)
 {
    ozone_home_catalog_t *c = h->catalog;
    ozone_home_clear_covers(h);
@@ -173,6 +173,27 @@ static void ozone_home_clear(ozone_home_t *h)
       free(c);
       h->catalog = NULL;
    }
+}
+
+/* The parent owns the mixed catalog and its filter/sort indexes while
+ * the child reads just one playlist, including games also in History. */
+static void ozone_home_leave_collection(ozone_home_t *h)
+{
+   ozone_home_clear_view(h);
+   h->browser = h->parent;
+   h->catalog = h->parent_catalog;
+   memset(&h->parent, 0, sizeof(h->parent));
+   h->parent_catalog = NULL;
+   h->page_start = h->collection - 1;
+   h->collection = h->tile = 0;
+   h->active = false;
+}
+
+static void ozone_home_clear(ozone_home_t *h)
+{
+   if (h->collection)
+      ozone_home_leave_collection(h);
+   ozone_home_clear_view(h);
 }
 
 static bool ozone_catalog_budget(void *data)
@@ -194,11 +215,13 @@ static playlist_t *ozone_home_catalog_step(ozone_handle_t *ozone,
       if (!c)
          return history;
       h->catalog = c;
-      c->tabs = (unsigned)ozone->horizontal_list.size;
+      c->tab = h->collection;
+      c->tabs = h->collection ? h->collection : (unsigned)ozone->horizontal_list.size;
       c->ends = (unsigned*)calloc(c->tabs + 1, sizeof(*c->ends));
       c->view = playlist_view_new();
-      c->seen = playlist_dedup_init();
-      if (!c->ends || !c->view || !c->seen)
+      if (!h->collection)
+         c->seen = playlist_dedup_init();
+      if (!c->ends || !c->view || (!h->collection && !c->seen))
       {
          ozone_home_catalog_stop(c);
          playlist_free(c->view);
@@ -250,7 +273,7 @@ static playlist_t *ozone_home_catalog_step(ozone_handle_t *ozone,
          bool duplicate;
          playlist_get_index(source, c->next++, &e);
          duplicate = !e || string_is_empty(e->path)
-               || playlist_dedup_check_add(c->seen, c->view, e->path, true);
+               || (!h->collection && playlist_dedup_check_add(c->seen, c->view, e->path, true));
          /* Preserve native History indexes, including duplicate paths. */
          if (e && (!duplicate || !c->tab))
          {
@@ -628,6 +651,8 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
                || (VIDEO_POS_X(h->press_pos) >= b->zoom_x
                   && VIDEO_POS_X(h->press_pos) <= b->zoom_x + b->zoom_w)))
          ozone_grid_zoom_at(b, VIDEO_POS_X(ozone->pointer.pos), true);
+      if (h->collection)
+         pl = NULL;
       if (c && (c->done || (!initial && h->press >= 0)))
       {
          if (c->view)
@@ -840,14 +865,33 @@ static int ozone_home_dispatch(ozone_handle_t *ozone, enum ozone_home_id id,
 static int ozone_home_activate(ozone_handle_t *ozone, bool options)
 {
    ozone_home_t *h = &ozone->home;
-   const ozone_home_item_t *item = h->lower ? &h->dock[h->button] : &h->tiles[h->tile];
-   enum ozone_home_id id = item->id;
-   size_t row = item->index;
+   const ozone_home_item_t *item;
+   enum ozone_home_id id;
+   size_t row;
    int tab;
    unsigned source = 0;
    char *game_path = NULL;
    if (!ozone_home_root(ozone) || !h->active)
       return 0;
+   if (h->grid && h->tile >= h->count)
+      return 0;
+   item = h->lower ? &h->dock[h->button] : &h->tiles[h->tile];
+   id = item->id;
+   row = item->index;
+   if (id == OZ_HOME_COLLECTION)
+   {
+      if (!h->browser.lists || row <= ozone->system_tab_end
+            || row > ozone->system_tab_end + ozone->horizontal_list.size)
+         return 0;
+      h->collection = (unsigned)row - ozone->system_tab_end;
+      h->parent = h->browser;
+      h->parent_catalog = h->catalog;
+      h->catalog = NULL;
+      memset(&h->browser, 0, sizeof(h->browser));
+      h->page_start = h->tile = 0;
+      h->active = false;
+      return 0;
+   }
    if (id == OZ_HOME_RECENT && h->grid && h->catalog && h->catalog->view)
    {
       ozone_home_catalog_t *c = h->catalog;
@@ -878,10 +922,6 @@ static int ozone_home_activate(ozone_handle_t *ozone, bool options)
    }
    switch (id)
    {
-      case OZ_HOME_COLLECTION:
-         if (row > ozone->system_tab_end && row <= ozone->system_tab_end + ozone->horizontal_list.size)
-            ozone_sidebar_goto(ozone, row);
-         return 0;
       case OZ_HOME_MENU:
          h->classic = true;
          ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
@@ -940,6 +980,11 @@ static int ozone_home_input(ozone_handle_t *ozone, enum menu_action action,
          return 0;
       if (action == MENU_ACTION_CANCEL)
       {
+         if (h->collection)
+         {
+            ozone_grid_tab(h, true);
+            return 0;
+         }
          ozone_home_clear(h);
          h->active = h->grid = false;
          h->tile = h->saved_tile;
@@ -1126,7 +1171,7 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
    {
       int x = b->tab_x + (int)i * b->tab_w;
       bool focused = b->focus == OZ_GRID_GAMES + i;
-      bool current = i == (unsigned)b->lists;
+      bool current = i == (unsigned)(b->lists || h->collection);
       if (focused)
          gfx_display_draw_quad(disp, userdata, dims, x, pad,
                VIDEO_SCALE_PACK(b->tab_w, b->tab_y - pad * 2), dims, ozone->theme->selection, NULL);
@@ -1197,11 +1242,21 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
       int span = MAX(1, b->zoom_x - 2 * b->zoom_pad - pad * 2);
       bool busy = b->reading || (h->catalog && !h->catalog->done);
       const char *filter = ozone_grid_filter_text(b, b->filter, buf, sizeof(buf));
+      if (h->collection && h->collection <= ozone->horizontal_list.size && !b->filter)
+      {
+         const char *name = ozone->horizontal_list.list[h->collection - 1].alt;
+         if (string_is_empty(name))
+            name = ozone->horizontal_list.list[h->collection - 1].path;
+         if (!string_is_empty(name))
+            filter = name;
+      }
       ozone_home_text(ozone, dims, b->focus == OZ_GRID_FILTER
                ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FILTER) : filter,
             span / 2 + pad, cy, span - pad, b->focus == OZ_GRID_FILTER ? selected : normal, false);
       ozone_home_text(ozone, dims, busy ? "..." : msg_hash_to_str(b->focus == OZ_GRID_SORT
-               ? MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SORT : ozone_grid_sorts[b->sort]),
+               ? MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SORT : (h->collection && !b->sort
+                  ? MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_SORT_MODE_DEFAULT
+                  : ozone_grid_sorts[b->sort])),
             w - span / 2 - pad, cy, span - pad, b->focus == OZ_GRID_SORT ? selected : normal, false);
    }
    if (b->popup)
@@ -1217,7 +1272,8 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
       {
          int y = b->menu_y + (int)(i - first + 1) * b->line;
          bool focus = b->choice == i;
-         const char *label = sort ? msg_hash_to_str(ozone_grid_sorts[i])
+         const char *label = sort ? msg_hash_to_str(h->collection && !i
+               ? MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_SORT_MODE_DEFAULT : ozone_grid_sorts[i])
                : ozone_grid_filter_text(b, i, buf, sizeof(buf));
          if (focus)
          {
@@ -1329,6 +1385,17 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
       {
          int center = x + size / 2;
          int middle = y + size * 2 / 5;
+         uintptr_t icon = 0;
+         if (item->id == OZ_HOME_COLLECTION && item->index > ozone->system_tab_end)
+         {
+            size_t idx = item->index - ozone->system_tab_end - 1;
+            if (idx < ozone->horizontal_list.size)
+            {
+               ozone_node_t *node = (ozone_node_t*)ozone->horizontal_list.list[idx].userdata;
+               if (node && node->icon && node->icon != ozone->playlist_default_icon)
+                  icon = GFX_SURFACE_HANDLE(node->icon);
+            }
+         }
          gfx_display_set_alpha(tint, focused ? 0.21f : 0.11f);
          gfx_display_blend_begin(disp->dispctx, userdata);
          ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CARD,
@@ -1340,6 +1407,9 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
             ozone_draw_icon(disp, userdata, dims, size, size,
                   GFX_SURFACE_HANDLE(h->scenes[scene]), x, y, 0, 1, tint, matrix);
          }
+         else if (icon)
+            ozone_draw_icon(disp, userdata, dims, size / 2, size / 2,
+                  icon, center - size / 4, middle - size / 4, 0, 1, tint, matrix);
          else
             ozone_home_glyph(ozone, disp, userdata, dims, matrix, item->id,
                   center, middle, size / 2, tint);
