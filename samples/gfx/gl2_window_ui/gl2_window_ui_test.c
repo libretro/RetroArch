@@ -951,6 +951,7 @@ static void test_window_compose_fallback(void)
    setup(WIN_DIMS, false);
    frame.window_ui[1]           = 0;
    frame.window_screens[1]      = 1u;
+   frame.window_places[1]       = 1u;
    gl.flags                    &= ~GL2_FLAG_MENU_TEXTURE_ENABLE;
    shader.use                   = fake_shader_use;
    shader.get_prev_textures     = fake_prev_textures;

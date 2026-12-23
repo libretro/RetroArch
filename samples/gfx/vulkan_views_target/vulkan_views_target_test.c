@@ -384,6 +384,7 @@ typedef struct
 {
    video_views_map_t core;
    unsigned window_screens[RETRO_VIDEO_VIEWS_MAX];
+   unsigned window_places[RETRO_VIDEO_VIEWS_MAX];
    unsigned core_dims;
 } video_windows_frame_t;
 
@@ -3616,6 +3617,7 @@ static void test_window_repeat_no_input(void)
    win_laid.placements[0].dst.dims  = VIDEO_SCALE_PACK(64, 32);
    win_laid.canvas_dims             = VIDEO_SCALE_PACK(64, 32);
    f.window_screens[1]              = 0x2;
+   f.window_places[1]               = 0x2;
    info.windows                     = &f;
    /* The frame with data, as vulkan_windows_present publishes it */
    win->layout  = &win_slots[win_next].layout;
@@ -4202,6 +4204,7 @@ static void test_windows_images_wanted(void)
    memset(&windows, 0, sizeof(windows));
    info.windows                         = &windows;
    windows.window_screens[2]            = 1u << 3;
+   windows.window_places[2]             = 1u << 3;
    vk.windows.win[2].picks.images_wanted = (1u << 3) | (1u << 5);
    info.views.image                     = (1u << 3) | (1u << 5);
    CHECK(vulkan_views_windows_images_wanted(&vk, &info) == 1u << 3);

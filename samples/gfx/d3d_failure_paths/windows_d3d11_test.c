@@ -600,6 +600,7 @@ static void reset(unsigned flags)
    d3d11.context          = fake_new();
    fe.create_ok           = true;
    frame.window_screens[1] = 1u << 1;
+   frame.window_places[1] = frame.window_screens[1];
    info.windows           = &frame;
 }
 
@@ -739,6 +740,7 @@ int main(void)
     * the window, but neither names it nor is asked for */
    reset(0);
    frame.window_screens[1] = (1u << 0) | (1u << 1);
+   frame.window_places[1]  = frame.window_screens[1];
    frame.core.over         = 1u << 0;
    run_frame(true, main_chains, true);
    CHECK(!strcmp(fe.request.name, "Bottom"));

@@ -589,6 +589,7 @@ static void reset(void)
    cx.bind_ok            = true;
    cx.create_ok          = true;
    frame.window_screens[1] = 1u << 1;
+   frame.window_places[1] = frame.window_screens[1];
    info.windows          = &frame;
    info.dims             = VIDEO_SCALE_PACK(640, 480);
    gl.video_dims         = info.dims;
@@ -791,6 +792,7 @@ int main(void)
    reset();
    pick_main[0]            = &chain_a;
    frame.window_screens[1] = 0;
+   frame.window_places[1]  = 0;
    frame.window_ui[1]      = VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU);
    gl.flags               |= GL3_FLAG_MENU_TEXTURE_ENABLE;
    gl.menu_texture         = 9;
@@ -866,6 +868,7 @@ int main(void)
    reset();
    pick_main[0]            = &chain_a;
    frame.window_screens[1] = 0;
+   frame.window_places[1]  = 0;
    frame.window_ui[1]      = VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU);
    gl.flags               |= GL3_FLAG_MENU_TEXTURE_ENABLE;
    gl.menu_texture         = 9;
@@ -886,6 +889,7 @@ int main(void)
     * the window, but neither names it nor is asked for */
    reset();
    frame.window_screens[1] = (1u << 0) | (1u << 1);
+   frame.window_places[1]  = frame.window_screens[1];
    frame.core.over         = 1u << 0;
    run_frame(false);
    CHECK(!strcmp(cx.request.name, "Bottom"));

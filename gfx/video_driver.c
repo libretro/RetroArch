@@ -7851,6 +7851,8 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
    for (i = 1; i < RETRO_VIDEO_VIEWS_MAX; i++)
       if (out->window_screens[i] & route->named)
          out->window_named |= 1u << i;
+   memcpy(out->window_places, out->window_screens,
+         sizeof(out->window_places));
    if (!redraw)
       video_driver_windows_asked(video_st, out, display_was);
    return out;

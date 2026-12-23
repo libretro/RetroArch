@@ -645,6 +645,10 @@ typedef struct video_windows_frame
    /* The screens each window shows, insets with their base, by window
     * id; [0] is the main window's and stays 0 */
    unsigned window_screens[RETRO_VIDEO_VIEWS_MAX];
+   /* The screens whose windows these are: window_screens before a swap.
+    * A window's settings, bounds, close and making go by them, what it
+    * draws and its touches by window_screens. */
+   unsigned window_places[RETRO_VIDEO_VIEWS_MAX];
    /* Each UI layer's window and size */
    video_window_ui_target_t ui[VIDEO_WINDOW_UI_LAYERS];
    /* By window id, VIDEO_WINDOW_UI_BIT()s: the layers it shows */
@@ -653,7 +657,8 @@ typedef struct video_windows_frame
    unsigned window_keep;
    /* With @monitors: the route's present */
    unsigned monitors_present;
-   /* By window id: shows a screen whose Display names a listed monitor */
+   /* By window id: has the place of a screen whose Display names a listed
+    * monitor */
    unsigned window_named;
    /* The idle logo's texture, 0 for black only */
    uintptr_t logo_texture;
@@ -692,6 +697,11 @@ void video_windows_plan(const video_views_map_t *map,
       const video_window_settings_t *settings, bool enabled,
       bool supported, unsigned forced_attached,
       const video_windows_route_t *route, video_windows_plan_t *out);
+
+/* A frame's window_screens into its window_places, then core.swap's
+ * pairs traded in window_screens and in the plan; an inset follows its
+ * base. Pure. */
+void video_windows_swap(video_windows_frame_t *f);
 
 /* Display @index (< VIDEO_WINDOW_DISPLAYS_MAX) as a screen's display
  * setting names it: its name, or "Monitor N" by its ordinal without
@@ -974,7 +984,7 @@ typedef struct video_windows_held
    /* Each live id's video_window_request_t::display */
    unsigned display[RETRO_VIDEO_VIEWS_MAX];
    /* With video_windows_frame_t::monitors: what each id was made for,
-    * its screens insets aside, and the ids that have it */
+    * its window_places insets aside, and the ids that have it */
    video_window_settings_t made[RETRO_VIDEO_VIEWS_MAX];
    unsigned made_screens[RETRO_VIDEO_VIEWS_MAX];
    unsigned made_known;
@@ -1013,7 +1023,7 @@ unsigned video_windows_wanted(const video_windows_frame_t *frame);
 
 /* @frame is NULL while windows are off. *@retire: the live ids to let
  * go of, those with nothing to show now or made for another display, or
- * on a monitors frame made for another mode or other screens, for
+ * on a monitors frame made for another mode or other window_places, for
  * another monitor after an edit (not an Auto window that stays a window
  * and that edit gives saved bounds), or on a monitor gone or other than
  * its named one. held->update: the others an edit changed the position,

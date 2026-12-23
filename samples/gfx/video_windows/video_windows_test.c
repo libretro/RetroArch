@@ -2977,6 +2977,14 @@ static void test_window_place(void)
    CHECK(video_window_rect_overlap(&a, &b) == 0);
 }
 
+/* Window @w's screens, in a frame without a swap */
+static void frame_screens(video_windows_frame_t *f, unsigned w,
+      unsigned screens)
+{
+   f->window_screens[w] = screens;
+   f->window_places[w]  = screens;
+}
+
 /* A renderer's windows across frames */
 static void test_windows_steps(void)
 {
@@ -2989,7 +2997,7 @@ static void test_windows_steps(void)
    /* Screen 1 on display 2, its window id 1: made */
    frame.display           = 2;
    frame.restore           = 5;
-   frame.window_screens[1] = 1u << 1;
+   frame_screens(&frame, 1, 1u << 1);
    video_windows_steps(&held, &frame, &retire, &create);
    CHECK(retire == 0 && create == 2u);
    held.live       = 2u;
@@ -2998,7 +3006,7 @@ static void test_windows_steps(void)
    video_windows_steps(&held, &frame, &retire, &create);
    CHECK(retire == 0 && create == 0);
    /* Screens 0 and 1 share it: still kept */
-   frame.window_screens[1] = 3u;
+   frame_screens(&frame, 1, 3u);
    video_windows_steps(&held, &frame, &retire, &create);
    CHECK(retire == 0 && create == 0);
    /* Another display: let go of and made again */
@@ -3007,7 +3015,7 @@ static void test_windows_steps(void)
    CHECK(retire == 2u && create == 2u);
    held.display[1] = 3;
    /* No screens: let go of */
-   frame.window_screens[1] = 0;
+   frame_screens(&frame, 1, 0);
    video_windows_steps(&held, &frame, &retire, &create);
    CHECK(retire == 2u && create == 0);
    /* Windows off: every live one let go of */
@@ -3017,7 +3025,7 @@ static void test_windows_steps(void)
    held.live = 0;
 
    /* A failure stays out until the retry count moves */
-   frame.window_screens[1] = 2u;
+   frame_screens(&frame, 1, 2u);
    video_windows_steps(&held, &frame, &retire, &create);
    CHECK(create == 2u);
    held.failed |= 2u;
@@ -3052,7 +3060,7 @@ static void test_windows_steps(void)
    /* ... or the id has no screens */
    held.failed = 2u;
    held.closed = 2u;
-   frame.window_screens[1] = 0;
+   frame_screens(&frame, 1, 0);
    video_windows_steps(&held, &frame, &retire, &create);
    CHECK(held.failed == 0 && held.closed == 0 && create == 0);
    /* ... or windows go off */
@@ -3063,8 +3071,8 @@ static void test_windows_steps(void)
 
    /* A window a screen, as on a desktop: ids 1 and 2 */
    frame.display           = 0;
-   frame.window_screens[1] = 1u << 1;
-   frame.window_screens[2] = 1u << 2;
+   frame_screens(&frame, 1, 1u << 1);
+   frame_screens(&frame, 2, 1u << 2);
    video_windows_steps(&held, &frame, &retire, &create);
    CHECK(retire == 0 && create == 6u);
    held.live       = 2u;
@@ -3084,8 +3092,8 @@ static void test_windows_steps_follow(void)
    memset(&held, 0, sizeof(held));
    memset(&frame, 0, sizeof(frame));
    frame.monitors            = true;
-   frame.window_screens[1]   = 2u;
-   frame.window_screens[2]   = 4u;
+   frame_screens(&frame, 1, 2u);
+   frame_screens(&frame, 2, 4u);
    frame.settings[1].mode    = VIDEO_WINDOW_SEPARATE;
    frame.settings[2].mode    = VIDEO_WINDOW_SEPARATE;
    frame.settings[1].monitor = 2;
@@ -3142,7 +3150,7 @@ static void test_windows_steps_follow(void)
    frame.window_named = 0u;
    /* An id that now shows another screen, as Game Screen 1's spare id
     * can */
-   frame.window_screens[2] = 1u;
+   frame_screens(&frame, 2, 1u);
    video_windows_steps(&held, &frame, &retire, &create);
    CHECK(retire == 4u && create == 4u);
    /* A kept window is left */
@@ -3153,7 +3161,7 @@ static void test_windows_steps_follow(void)
    frame.window_keep         = 0u;
    /* Android (no monitors): a changed window is left as it is */
    frame.monitors            = false;
-   frame.window_screens[2]   = 4u;
+   frame_screens(&frame, 2, 4u);
    video_windows_steps(&held, &frame, &retire, &create);
    CHECK(retire == 0u && create == 0u);
    /* One taken over from another driver is kept as it is first seen */
@@ -3181,7 +3189,7 @@ static void test_windows_steps_update(void)
    frame.monitors            = true;
    frame.monitors_present    = VIDEO_WINDOWS_ORDINAL_BIT(1)
       | VIDEO_WINDOWS_ORDINAL_BIT(2);
-   frame.window_screens[2]   = 4u;
+   frame_screens(&frame, 2, 4u);
    frame.settings[2].mode    = VIDEO_WINDOW_SEPARATE;
    frame.settings[2].monitor = 1;
    video_windows_steps(&held, &frame, &retire, &create);
@@ -3231,12 +3239,12 @@ static void test_windows_steps_update(void)
    CHECK(retire == 4u && create == 4u && held.update == 0u);
    frame.settings[2].mode       = VIDEO_WINDOW_SEPARATE;
    video_windows_steps(&held, &frame, &retire, &create);
-   frame.window_screens[2]      = 5u;
+   frame_screens(&frame, 2, 5u);
    frame.settings[2].fullscreen = false;
    frame.settings[2].edit++;
    video_windows_steps(&held, &frame, &retire, &create);
    CHECK(retire == 4u && create == 4u && held.update == 0u);
-   frame.window_screens[2]      = 4u;
+   frame_screens(&frame, 2, 4u);
    video_windows_steps(&held, &frame, &retire, &create);
    /* Named or not, changed with a placement edit: made again; alone,
     * recorded */
@@ -3301,7 +3309,7 @@ static void test_windows_steps_auto_flip(void)
    frame.monitors          = true;
    frame.monitors_present  = VIDEO_WINDOWS_ORDINAL_BIT(1)
       | VIDEO_WINDOWS_ORDINAL_BIT(2);
-   frame.window_screens[2] = 4u;
+   frame_screens(&frame, 2, 4u);
    s->mode                 = VIDEO_WINDOW_SEPARATE;
    s->monitor              = 2;
    s->dims                 = VIDEO_SCALE_PACK(640, 480);
@@ -3463,7 +3471,7 @@ static void test_windows_steps_update_not_live(void)
    memset(&frame, 0, sizeof(frame));
    frame.monitors            = true;
    frame.monitors_present    = VIDEO_WINDOWS_ORDINAL_BIT(1);
-   frame.window_screens[2]   = 4u;
+   frame_screens(&frame, 2, 4u);
    frame.settings[2].mode    = VIDEO_WINDOW_SEPARATE;
    frame.settings[2].monitor = 1;
    video_windows_steps(&held, &frame, &retire, &create);
@@ -3489,10 +3497,10 @@ static void test_windows_steps_update_not_live(void)
    held.live           = 0u;
    held.closed         = 4u;
    held.closed_edit[2] = frame.settings[2].edit;
-   frame.window_screens[2] = 0u;
+   frame_screens(&frame, 2, 0u);
    video_windows_steps(&held, &frame, &retire, &create);
    CHECK(retire == 0u && create == 0u && held.closed == 0u);
-   frame.window_screens[2]   = 4u;
+   frame_screens(&frame, 2, 4u);
    frame.settings[2].pos     = VIDEO_POS_PACK(10, 20);
    frame.settings[2].pos_set = true;
    frame.settings[2].edit++;
@@ -3529,8 +3537,8 @@ static void test_windows_held_saved(void)
    frame.monitors            = true;
    frame.monitors_present    = VIDEO_WINDOWS_ORDINAL_BIT(1)
       | VIDEO_WINDOWS_ORDINAL_BIT(2);
-   frame.window_screens[1]   = 2u;
-   frame.window_screens[2]   = 4u;
+   frame_screens(&frame, 1, 2u);
+   frame_screens(&frame, 2, 4u);
    frame.window_named        = 4u;
    frame.settings[1].mode    = VIDEO_WINDOW_SEPARATE;
    frame.settings[2].mode    = VIDEO_WINDOW_SEPARATE;
@@ -3659,7 +3667,7 @@ static void test_windows_steps_ui(void)
    held.live         = 2u;
    held.display[1]   = 2;
    frame.display     = 2;
-   frame.window_screens[VIDEO_WINDOWS_PRESENTATION] = 2u;
+   frame_screens(&frame, VIDEO_WINDOWS_PRESENTATION, 2u);
    video_windows_steps(&held, &frame, &retire, &create);
    CHECK(retire == 0 && create == 0);
    frame.display     = 3;
@@ -3954,18 +3962,18 @@ static void test_windows_steps_inset(void)
    frame.core.num_screens  = 3;
    frame.core.over         = 0x4u;
    frame.core.base         = 1u << 8;
-   frame.window_screens[1] = 0x6u;
+   frame_screens(&frame, 1, 0x6u);
    video_windows_steps(&held, &frame, &retire, &create);
    CHECK(retire == 0 && create == 0x2u);
    CHECK(held.made_screens[1] == 0x2u);
    held.live               = 0x2u;
    /* ... and leaving it */
    frame.core.over         = 0;
-   frame.window_screens[1] = 0x2u;
+   frame_screens(&frame, 1, 0x2u);
    video_windows_steps(&held, &frame, &retire, &create);
    CHECK(retire == 0 && create == 0);
    /* Another root is another window */
-   frame.window_screens[1] = 0x6u;
+   frame_screens(&frame, 1, 0x6u);
    video_windows_steps(&held, &frame, &retire, &create);
    CHECK(retire == 0x2u);
 }
@@ -4222,20 +4230,218 @@ static void test_stack_window_route(void)
    memset(&held, 0, sizeof(held));
    frame.monitors          = true;
    frame.core              = map;
-   frame.window_screens[1] = 0x2u;
-   frame.window_screens[2] = 0x4u;
+   frame_screens(&frame, 1, 0x2u);
+   frame_screens(&frame, 2, 0x4u);
    video_windows_steps(&held, &frame, &retire, &create);
    CHECK(retire == 0u && create == 0x6u);
    held.live               = 0x6u;
    /* Closing window 1 retires only window 1; reopening creates only 1. */
-   frame.window_screens[1] = 0u;
+   frame_screens(&frame, 1, 0u);
    video_windows_steps(&held, &frame, &retire, &create);
    CHECK(retire == 0x2u && create == 0u);
    held.live              &= ~retire;
-   frame.window_screens[1] = 0x2u;
+   frame_screens(&frame, 1, 0x2u);
    frame.restore++;
    video_windows_steps(&held, &frame, &retire, &create);
    CHECK(retire == 0u && create == 0x2u);
+}
+
+/* @f with @count screens, each but 0 in a window on a monitor of its
+ * own */
+static void swap_init(video_windows_frame_t *f, unsigned count)
+{
+   unsigned s;
+   memset(f, 0, sizeof(*f));
+   mono_map(&f->core, count);
+   f->monitors = true;
+   for (s = 0; s < count; s++)
+   {
+      f->settings[s].mode    = s ? VIDEO_WINDOW_SEPARATE
+         : VIDEO_WINDOW_ATTACHED;
+      f->settings[s].monitor = s ? s + 1 : 0;
+      f->monitors_present   |= VIDEO_WINDOWS_ORDINAL_BIT(s + 1);
+   }
+}
+
+/* @f's windows from its map and settings as the frontend fills them,
+ * all in one on a display's Presentation, then @swap */
+static void swap_frame(video_windows_frame_t *f,
+      const video_views_screens_t *screens, bool swap)
+{
+   unsigned w;
+   video_views_places(&f->core, screens, VIDEO_SCREEN_LAYOUT_VERTICAL,
+         swap, 0);
+   video_windows_plan(&f->core, f->settings, true, true, 0, NULL,
+         &f->plan);
+   memset(f->window_screens, 0, sizeof(f->window_screens));
+   if (f->display)
+      f->window_screens[VIDEO_WINDOWS_PRESENTATION] =
+         video_views_with_insets(&f->core, f->plan.separate_mask);
+   else
+      for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+         if (f->plan.separate_mask & (1u << w))
+            f->window_screens[w] =
+               video_views_with_insets(&f->core, 1u << w);
+   video_windows_swap(f);
+}
+
+/* video_windows_steps(), and its windows made and let go of */
+static void swap_steps(video_windows_held_t *held,
+      const video_windows_frame_t *f, unsigned *retire, unsigned *create)
+{
+   unsigned w;
+   video_windows_steps(held, f, retire, create);
+   held->live = (held->live & ~*retire) | *create;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      if (*create & (1u << w))
+         held->display[w] = f->display;
+}
+
+/* Whether @f's windows, made before a swap and then during one, stay
+ * as it comes and goes. Leaves @f swapped. */
+static bool swap_keeps(video_windows_frame_t *f,
+      const video_views_screens_t *screens)
+{
+   unsigned i, retire, create;
+   video_windows_held_t held;
+   bool keeps = true;
+   memset(&held, 0, sizeof(held));
+   for (i = 0; i < 6; i++)
+   {
+      /* Off, on, off; then on, off, on */
+      if (i == 3)
+         memset(&held, 0, sizeof(held));
+      swap_frame(f, screens, (i & 1) != 0);
+      swap_steps(&held, f, &retire, &create);
+      if (     retire || held.update
+            || create != ((i % 3) ? 0u : video_windows_wanted(f)))
+         keeps = false;
+   }
+   return keeps;
+}
+
+#define CHECK_PLAN(main_m, separate_m, hidden_m) \
+   CHECK(   frame.plan.main_mask     == (main_m) \
+         && frame.plan.separate_mask == (separate_m) \
+         && frame.plan.hidden_mask   == (hidden_m))
+#define CHECK_WINDOW(w, shown, places) \
+   CHECK(   frame.window_screens[w] == (shown) \
+         && frame.window_places[w]  == (places))
+
+/* A swap trades what the windows show and nothing else */
+static void test_swap_plan(void)
+{
+   static video_windows_frame_t frame;
+   static video_views_screens_t screens;
+   video_windows_held_t held;
+   unsigned retire, create;
+
+   /* Screen 0 in the main window, 1 in window 1 */
+   swap_init(&frame, 2);
+   swap_frame(&frame, NULL, false);
+   CHECK_PLAN(0x1u, 0x2u, 0u);
+   CHECK_WINDOW(1, 0x2u, 0x2u);
+   CHECK(swap_keeps(&frame, NULL));
+   CHECK_PLAN(0x2u, 0x1u, 0u);
+   CHECK_WINDOW(1, 0x1u, 0x2u);
+
+   /* Screen 1 on Both: the main window shows the two either way */
+   frame.settings[1].both = true;
+   CHECK(swap_keeps(&frame, NULL));
+   CHECK_PLAN(0x3u, 0x1u, 0u);
+   CHECK_WINDOW(1, 0x1u, 0x2u);
+
+   /* Screen 1 Hidden: its partner is instead */
+   swap_init(&frame, 2);
+   frame.settings[1].mode = VIDEO_WINDOW_HIDDEN;
+   CHECK(swap_keeps(&frame, NULL));
+   CHECK_PLAN(0x2u, 0u, 0x1u);
+   CHECK_WINDOW(1, 0u, 0u);
+
+   /* An inset over screen 1 goes to the main window with it */
+   swap_init(&frame, 3);
+   frame.core.over = 0x4u;
+   frame.core.base = 1u << 8;
+   CHECK(swap_keeps(&frame, NULL));
+   CHECK_PLAN(0x2u, 0x1u, 0u);
+   CHECK_WINDOW(1, 0x1u, 0x6u);
+   CHECK(video_views_with_insets(&frame.core, frame.plan.main_mask) == 0x6u);
+   /* ... and one over screen 0 comes to window 1 */
+   frame.core.base = 0u;
+   CHECK(swap_keeps(&frame, NULL));
+   CHECK_PLAN(0x2u, 0x1u, 0u);
+   CHECK_WINDOW(1, 0x5u, 0x2u);
+   /* ... and one over a screen not traded stays */
+   swap_init(&frame, 4);
+   frame.core.over = 0x8u;
+   frame.core.base = 2u << 12;
+   CHECK(swap_keeps(&frame, NULL));
+   CHECK_PLAN(0x2u, 0x5u, 0u);
+   CHECK_WINDOW(1, 0x1u, 0x2u);
+   CHECK_WINDOW(2, 0xcu, 0xcu);
+
+   /* Screens 1 and 2 on a display's one window */
+   swap_init(&frame, 3);
+   frame.monitors = false;
+   frame.display  = 2;
+   CHECK(swap_keeps(&frame, NULL));
+   CHECK_PLAN(0x2u, 0x5u, 0u);
+   CHECK_WINDOW(1, 0x5u, 0x6u);
+
+   /* A core's pair of screens 1 and 2, both there: the same two */
+   screens.count                = 3;
+   screens.screens[1].swap_with = 3;
+   CHECK(swap_keeps(&frame, &screens));
+   CHECK_PLAN(0x1u, 0x6u, 0u);
+   CHECK_WINDOW(1, 0x6u, 0x6u);
+   /* ... with a window each */
+   swap_init(&frame, 3);
+   CHECK(swap_keeps(&frame, &screens));
+   CHECK_PLAN(0x1u, 0x6u, 0u);
+   CHECK_WINDOW(1, 0x4u, 0x2u);
+   CHECK_WINDOW(2, 0x2u, 0x4u);
+   /* ... with screen 2 Hidden: window 1 shows it, and 1 is hidden */
+   frame.settings[2].mode = VIDEO_WINDOW_HIDDEN;
+   CHECK(swap_keeps(&frame, &screens));
+   CHECK_PLAN(0x1u, 0x4u, 0x2u);
+   CHECK_WINDOW(1, 0x4u, 0x2u);
+   CHECK_WINDOW(2, 0u, 0u);
+   /* ... and with screen 1 on Both, 2 in the main window */
+   frame.settings[2].mode = VIDEO_WINDOW_ATTACHED;
+   frame.settings[1].both = true;
+   CHECK(swap_keeps(&frame, &screens));
+   CHECK_PLAN(0x7u, 0x4u, 0u);
+   CHECK_WINDOW(1, 0x4u, 0x2u);
+
+   /* A Display setting changed in the swap's frame: its own window
+    * follows it, the partner's stays */
+   memset(&held, 0, sizeof(held));
+   swap_init(&frame, 3);
+   swap_frame(&frame, &screens, false);
+   swap_steps(&held, &frame, &retire, &create);
+   CHECK(retire == 0u && create == 0x6u);
+   frame.settings[1].monitor = 1;
+   frame.settings[1].edit++;
+   swap_frame(&frame, &screens, true);
+   swap_steps(&held, &frame, &retire, &create);
+   CHECK(retire == 0x2u && create == 0x2u && !held.update);
+   frame.settings[1].mode = VIDEO_WINDOW_ATTACHED;
+   frame.settings[1].edit++;
+   swap_frame(&frame, &screens, false);
+   swap_steps(&held, &frame, &retire, &create);
+   CHECK(retire == 0x2u && create == 0u && !held.update);
+   frame.settings[1].mode = VIDEO_WINDOW_SEPARATE;
+   frame.settings[1].edit++;
+   swap_frame(&frame, &screens, true);
+   CHECK_WINDOW(1, 0x4u, 0x2u);
+   swap_steps(&held, &frame, &retire, &create);
+   CHECK(retire == 0u && create == 0x2u && !held.update);
+   /* A size: updated in place */
+   frame.settings[2].dims = VIDEO_SCALE_PACK(640, 480);
+   frame.settings[2].edit++;
+   swap_frame(&frame, &screens, false);
+   swap_steps(&held, &frame, &retire, &create);
+   CHECK(retire == 0u && create == 0u && held.update == 0x4u);
 }
 
 int main(void)
@@ -4299,6 +4505,7 @@ int main(void)
    test_plan_image_screen();
    test_plan_image_alone();
    test_stack_window_route();
+   test_swap_plan();
    if (failures)
       return 1;
    puts("video_windows: ok");
