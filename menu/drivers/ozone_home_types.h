@@ -60,6 +60,7 @@ typedef struct ozone_settings_panes
    float scroll;
    int last_y;
    bool focus, pressed, dragged, coasting, reveal;
+   bool controls_pressed, suppress_release;
 } ozone_settings_panes_t;
 
 typedef struct ozone_home

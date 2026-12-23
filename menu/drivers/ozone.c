@@ -11797,7 +11797,7 @@ static enum menu_action ozone_parse_menu_entry_action(
          && (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT
             || action == MENU_ACTION_OK || action == MENU_ACTION_START)
          && !OZONE_ENTRY_ONSCREEN(ozone, selection)
-         && menu_settings_search_active())
+         && (menu_settings_search_active() || ozone->home.panes.width))
    {
       size_t first = ozone->first_onscreen_entry;
       size_t last  = ozone->last_onscreen_entry;
@@ -12685,15 +12685,22 @@ static int ozone_menu_entry_action(
          && !menu_input_dialog_get_display_kb())
    {
       ozone_settings_panes_t *p = &ozone->home.panes;
+      /* A navigation action takes ownership from a scroll or held tap. */
       p->reveal = true;
-      if (p->coasting)
+      if (p->pressed || p->controls_pressed)
       {
-         menu_st->input_state.pointer.y_accel = 0.0f;
-         p->coasting = false;
+         p->pressed = p->controls_pressed = false;
+         p->suppress_release = true;
       }
-      if (action == MENU_ACTION_CANCEL ||
-            (action == MENU_ACTION_LEFT && !p->focus && !ozone_is_current_entry_settings(i)))
+      menu_st->input_state.pointer.y_accel = 0.0f;
+      ozone->pointer.y_accel = 0.0f;
+      ozone->wheel_notches = 0;
+      ozone->entries_coasting = p->coasting = false;
+      if (action == MENU_ACTION_LEFT || action == MENU_ACTION_CANCEL)
       {
+         ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
+         if (action == MENU_ACTION_LEFT && p->focus)
+            return 0;
          if (!p->focus)
          {
             p->focus = true;
@@ -12708,6 +12715,12 @@ static int ozone_menu_entry_action(
       {
          if (action == MENU_ACTION_OK || action == MENU_ACTION_RIGHT)
          {
+            size_t first = ozone->first_onscreen_entry;
+            size_t last  = ozone->last_onscreen_entry;
+            if (first <= last && last < MENU_LIST_GET_SELECTION(menu_st->entries.list, 0)->size
+                  && !OZONE_ENTRY_ONSCREEN(ozone, menu_st->selection_ptr))
+               menu_st->selection_ptr = first + (last - first) / 2;
+            ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
             p->focus = false;
             return 0;
          }
@@ -14674,8 +14687,14 @@ static void ozone_render(void *data,
       bool over = VIDEO_POS_X(ozone->pointer.pos) < p->width
             && y > ozone->dimensions.header_height
             && y < (int)VIDEO_SCALE_H(dims) - ozone->dimensions.footer_height;
+      if (p->suppress_release)
+      {
+         menu_input->pointer.y_accel = 0.0f;
+         ozone->pointer.y_accel = pointer_y_accel_norm = 0.0f;
+      }
       if (pointer_enabled && over && ozone->wheel_notches)
       {
+         p->focus = true;
          p->scroll += 3.0f * ozone->wheel_notches * p->row;
          ozone->wheel_notches = 0;
          p->reveal = false;
@@ -14756,6 +14775,10 @@ static void ozone_render(void *data,
        *   generates a false positive when ozone->depth > 1.
        *   We therefore must also check whether the sidebar
        *   is currently being drawn */
+      /* Home categories handle their own input. Never hand their
+       * pointer events to the Classic sidebar during transitions. */
+      if (ozone->home.panes.width)
+         ozone->flags2 &= ~OZONE_FLAG2_POINTER_IN_SIDEBAR;
       if (ozone->flags2 & OZONE_FLAG2_POINTER_IN_SIDEBAR)
          ozone->flags2 |=  OZONE_FLAG2_LAST_POINTER_IN_SIDEBAR;
       else
@@ -14763,7 +14786,7 @@ static void ozone_render(void *data,
       if (pointer_in_body && ((ozone->pointer.type == MENU_POINTER_MOUSE)
                || (ozone->pointer.flags & MENU_INP_PTR_FLG_PRESSED)))
       {
-         if ((ozone->flags & OZONE_FLAG_DRAW_SIDEBAR)
+         if (!ozone->home.panes.width && (ozone->flags & OZONE_FLAG_DRAW_SIDEBAR)
                && (VIDEO_POS_X(ozone->pointer.pos) < ozone->dimensions_sidebar_width
                 +  ozone->sidebar_offset))
             ozone->flags2 |=  OZONE_FLAG2_POINTER_IN_SIDEBAR;
@@ -14959,6 +14982,7 @@ static void ozone_render(void *data,
                    * so have to wait until pointer acceleration
                    * drops below a 'sensible' level... */
                   if (     (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
+                        && !(ozone->home.panes.width && ozone->home.panes.focus)
                         && (i != ozone->selection)
                         && (pointer_y_accel_norm < ozone->last_scale_factor)
                         && (pointer_y_accel_norm > -ozone->last_scale_factor))
@@ -17943,8 +17967,13 @@ static void ozone_populate_entries(
    ozone->home.panes.width = new_depth == 3 && ozone->home.panes.count
          && !menu_settings_search_active() && !menu_entries_search_get_terms()
          ? ozone_settings_pane_width(ozone, ozone->last_dims) : 0;
-   if (!ozone->home.panes.width)
+   if (ozone->home.panes.width)
+      ozone->flags &= ~OZONE_FLAG_CURSOR_IN_SIDEBAR;
+   else
+   {
       ozone->home.panes.pressed = ozone->home.panes.coasting = false;
+      ozone->home.panes.controls_pressed = ozone->home.panes.suppress_release = false;
+   }
 
    if (!strcmp(label, MENU_ENUM_LABEL_DEFERRED_DATABASE_MANAGER_LIST_STR))
       ozone->flags            |=  OZONE_FLAG_IS_DB_MANAGER_LIST;
@@ -18663,13 +18692,19 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
    if (ozone->home.panes.width && !ozone->more_open)
    {
       ozone_settings_panes_t *p = &ozone->home.panes;
+      p->suppress_release = false;
       p->pressed = (int)x < p->width && (int)y > ozone->dimensions.header_height
+            && y < VIDEO_SCALE_H(ozone->last_dims) - ozone->dimensions.footer_height;
+      p->controls_pressed = (int)x >= p->width && (int)y > ozone->dimensions.header_height
             && y < VIDEO_SCALE_H(ozone->last_dims) - ozone->dimensions.footer_height;
       p->last_y = y;
       p->dragged = p->coasting;
       p->coasting = false;
       if (p->pressed)
+      {
+         p->focus = true;
          return 0;
+      }
    }
    ozone->touch_stopped_scroll = ozone->entries_coasting && !ozone->more_open
          && !(ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
@@ -18740,6 +18775,13 @@ static int ozone_pointer_up(void *userdata,
       ozone_settings_panes_t *p = &ozone->home.panes;
       bool inside = (int)y > ozone->dimensions.header_height
             && y < height - ozone->dimensions.footer_height;
+      p->controls_pressed = false;
+      if (p->suppress_release)
+      {
+         p->suppress_release = false;
+         menu_input->pointer.y_accel = 0.0f;
+         return 0;
+      }
       if (p->pressed)
       {
          int local = (int)y - p->top + (int)roundf(p->scroll);
