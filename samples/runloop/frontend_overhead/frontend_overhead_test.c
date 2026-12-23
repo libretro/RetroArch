@@ -16000,7 +16000,8 @@ static void lane_session_nosave(void)
 }
 
 /* The gpu run, --session a.bin b.bin from a core that draws with the
- * GPU only: its game does not load once SET_HW_RENDER is refused, and
+ * GPU only, in OpenGL ES 2, which has no blit for the consoles' frames
+ * (samples/runloop/session_hw has the ones that do): its game does not load once SET_HW_RENDER is refused, and
  * the one message still names the core. */
 static void lane_session_gpu(void)
 {

@@ -344,6 +344,8 @@ OBJ += \
        gfx/video_driver.o \
        gfx/common/video_mode_select.o \
        gfx/video_views.o \
+       gfx/video_session_hw.o \
+       gfx/video_session_vulkan.o \
        gfx/video_screen_prefs.o \
        gfx/gfx_display.o \
        gfx/gfx_animation.o \

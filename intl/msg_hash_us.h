@@ -35775,7 +35775,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_SESSION_HW_RENDER,
-   "Session closed: %s draws with the GPU."
+   "Session closed: %s draws with a graphics API that sessions do not support."
    )
 MSG_HASH(
    MSG_SESSION_GNU_UNIQUE,

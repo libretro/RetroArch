@@ -1126,12 +1126,13 @@ bool   retro_load_game(const struct retro_game_info *game)
             environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &harness_link);
          }
       }
-      /* HARNESS_CORE_HW_RENDER: a core that draws with the GPU only */
+      /* HARNESS_CORE_HW_RENDER: a core that draws with the GPU only, in
+       * a context that a session's consoles cannot share */
       if (getenv("HARNESS_CORE_HW_RENDER"))
       {
          struct retro_hw_render_callback hw;
          memset(&hw, 0, sizeof(hw));
-         hw.context_type = RETRO_HW_CONTEXT_OPENGL;
+         hw.context_type = RETRO_HW_CONTEXT_OPENGLES2;
          if (!environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw))
             return false;
       }

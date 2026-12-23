@@ -52,8 +52,10 @@ const char *core_session_rom(unsigned console);
  * reload named them after ROM 0. */
 void core_session_names(void);
 
-/* Console 0 asked for SET_HW_RENDER: the session closes. */
+/* Console 0's SET_HW_RENDER asked for a context that the consoles cannot
+ * share: the session closes, unless a later one is granted. */
 void core_session_refuse_hw_render(void);
+void core_session_grant_hw_render(void);
 
 /* Console 0's game loaded: consoles 1+ start loading side by side. */
 void core_session_game_loaded(void);

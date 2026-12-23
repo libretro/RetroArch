@@ -38,6 +38,10 @@
 #include "verbosity.h"
 #include "audio/audio_driver.h"
 #include "gfx/video_driver.h"
+#include "gfx/video_session_hw.h"
+#ifdef HAVE_THREADS
+#include "gfx/video_thread_wrapper.h"
+#endif
 #include "input/input_driver.h"
 #include "input/input_remapping.h"
 #include "tasks/task_content.h"
@@ -213,6 +217,14 @@ void core_session_refuse_hw_render(void)
 #endif
 }
 
+void core_session_grant_hw_render(void)
+{
+#ifdef CORE_SESSION_STARTS
+   core_session_hw_render = false;
+   video_session_hw_begin();
+#endif
+}
+
 #ifdef CORE_SESSION_STARTS
 /* The first failure is the one the message names. */
 static void core_session_fail(unsigned k, enum msg_hash_enums msg)
@@ -324,7 +336,12 @@ static bool core_session_bring_up(runloop_state_t *runloop_st, unsigned k)
    path_init_savefile_rtc_console(k, rec->savefile);
    event_load_save_files_console(k,
          runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED);
-   return true;
+
+   /* The driver is up: what init_video does for console 0 */
+   core_session_console_enter(k);
+   loaded = video_session_hw_console_up(k);
+   core_session_console_leave(k);
+   return loaded;
 }
 
 /* As command_event_init_controllers: a port no user plays has none */
@@ -416,6 +433,12 @@ static void core_session_console_unload(runloop_state_t *runloop_st,
    dylib_t lib               = rec->lib_handle;
    char *library_path        = rec->library_path;
 
+#ifdef HAVE_THREADS
+   video_thread_core_context_take();
+#endif
+   core_session_console_enter(k);
+   video_session_hw_console_down(k);
+   core_session_console_leave(k);
    if (core->flags & RETRO_CORE_FLAG_GAME_LOADED)
    {
       core_session_console_enter(k);
@@ -429,6 +452,9 @@ static void core_session_console_unload(runloop_state_t *runloop_st,
       core->retro_deinit();
       core_session_console_leave(k);
    }
+#ifdef HAVE_THREADS
+   video_thread_core_context_release();
+#endif
    runloop_instance_release(CORE_INSTANCE_CONSOLE_SLOT(k));
    /* console 0's files are written by console 0 alone */
    if (rec->core_options)
@@ -981,6 +1007,7 @@ bool core_session_poll(void)
 #ifdef CORE_SESSION_STARTS
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    unsigned k;
+   bool up;
 #ifdef CORE_SESSION_BUS
    unsigned left;
    int released;
@@ -1033,7 +1060,14 @@ bool core_session_poll(void)
       if (     !core_session_landed[k]
             && (!core_session_load(runloop_st, k) || !core_session_landed[k]))
          return false;
-      if (!core_session_bring_up(runloop_st, k))
+#ifdef HAVE_THREADS
+      video_thread_core_context_take();
+#endif
+      up = core_session_bring_up(runloop_st, k);
+#ifdef HAVE_THREADS
+      video_thread_core_context_release();
+#endif
+      if (!up)
       {
          core_session_fail(k, MSG_SESSION_CONSOLE_FAILED);
          return false;
@@ -1136,6 +1170,13 @@ void core_session_unload(void)
       runahead_console_load_cancel(CORE_INSTANCE_CONSOLE_SLOT(k));
    for (k = core_session_count - 1; k >= 1; k--)
       core_session_console_unload(runloop_st, k);
+#ifdef HAVE_THREADS
+   video_thread_core_context_take();
+#endif
+   video_session_hw_end();
+#ifdef HAVE_THREADS
+   video_thread_core_context_release();
+#endif
 
    memset(core_session_landed, 0, sizeof(core_session_landed));
    core_session_count     = 0;
@@ -1453,8 +1494,10 @@ static bool core_session_environment_inst(unsigned console, unsigned cmd,
                   == RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL)
             return config_get_ptr()->bools.core_option_category_enable;
          return true;
-      /* what a console may not have */
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_HW_RENDER):
+         return video_session_hw_request(console,
+               (struct retro_hw_render_callback*)data);
+      /* what a console may not have */
       case CORE_SESSION_ENV_BASE(
             RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE):
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_AUDIO_CALLBACK):

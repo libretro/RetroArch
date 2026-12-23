@@ -84,6 +84,15 @@ jobs:
             xvfb-run -a python3 samples/gfx/pyrowave_session/lan_menu_oracle.py --retroarch "$PWD/retroarch" --core "$PWD/samples/gfx/pyrowave_session/frontend_core.so" --shader-directory "$RUNNER_TEMP/pyrowave-shaders" --embedded-shaders --output "$RUNNER_TEMP/pyrowave-lan-menu-full-$backend" --backend "$backend" --threaded --frontend-only --pixels --transition --resize --media "$RUNNER_TEMP/pyrowave-media.mp4"
             xvfb-run -a python3 samples/gfx/pyrowave_session/frontend_oracle.py --retroarch "$PWD/retroarch" --core "$PWD/samples/gfx/pyrowave_session/frontend_core.so" --codec "$PWD/samples/gfx/pyrowave_session/frontend_codec.so" --shader-directory "$RUNNER_TEMP/pyrowave-shaders" --embedded-shaders --output "$RUNNER_TEMP/pyrowave-full-audio-$backend" --backend "$backend" --threaded --full-output --audio-driver alsa --audio-device null
           done
+      - name: Console sessions of a core that draws with the GPU
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          make -C samples/runloop/session_hw
+          for icd in /usr/share/vulkan/icd.d/lvp*.json; do
+            if [ -f "$icd" ]; then export VK_ICD_FILENAMES="$icd"; break; fi
+          done
+          xvfb-run -a -s '-screen 0 1024x768x24' python3 samples/runloop/session_hw/session_hw_test.py --retroarch ./retroarch --core samples/runloop/session_hw/session_hw_core.so --output "$RUNNER_TEMP/session-hw" --validation
       - name: Preserve PyroWave LAN menu diagnostics
         if: failure()
         uses: actions/upload-artifact@v4

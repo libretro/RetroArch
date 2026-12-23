@@ -310,6 +310,7 @@ CRYPTO
 #include "../gfx/video_driver.c"
 #include "../gfx/common/video_mode_select.c"
 #include "../gfx/video_views.c"
+#include "../gfx/video_session_hw.c"
 #include "../gfx/video_screen_prefs.c"
 #if defined(HAVE_VIDEO_WINDOWS)
 #include "../gfx/video_windows.c"
@@ -431,6 +432,7 @@ VIDEO CONTEXT
 #include "../record/record_android_capture_device.c"
 #endif
 #include "../gfx/common/vulkan_common.c"
+#include "../gfx/video_session_vulkan.c"
 #include "../gfx/common/vulkan_encode_device.c"
 #include "../libretro-common/vulkan/vulkan_symbol_wrapper.c"
 #if defined(HAVE_VULKAN_CUSTOM_DRIVER) && !defined(ANDROID)

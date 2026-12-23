@@ -140,6 +140,7 @@ bool android_get_vfs_authorized_locations(
 #include "runloop.h"
 #include "core_instance.h"
 #include "core_session.h"
+#include "gfx/video_session_hw.h"
 #include "core_session_bus.h"
 #include "calendar_time.h"
 #include "camera/camera_driver.h"
@@ -3664,6 +3665,22 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                *cb = RETRO_HW_CONTEXT_NONE;
                RARCH_LOG("[Environ] GET_PREFERRED_HW_RENDER: RETRO_HW_CONTEXT_NONE.\n");
             }
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+            /* what a session's consoles can share, a driver switch away */
+            if (     core_session_pending()
+                  && *cb != RETRO_HW_CONTEXT_NONE
+                  && !video_session_hw_supported(
+                     (enum retro_hw_context_type)*cb))
+            {
+#ifdef HAVE_VULKAN
+               *cb = RETRO_HW_CONTEXT_VULKAN;
+               RARCH_LOG("[Environ] GET_PREFERRED_HW_RENDER: RETRO_HW_CONTEXT_VULKAN for the session.\n");
+#else
+               *cb = RETRO_HW_CONTEXT_OPENGL_CORE;
+               RARCH_LOG("[Environ] GET_PREFERRED_HW_RENDER: RETRO_HW_CONTEXT_OPENGL_CORE for the session.\n");
+#endif
+            }
+#endif
             if (!driver_switch_enable)
             {
                RARCH_LOG("[Environ] Driver switching disabled, GET_PREFERRED_HW_RENDER will be ignored.\n");
@@ -3675,8 +3692,13 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
       case RETRO_ENVIRONMENT_SET_HW_RENDER:
       case RETRO_ENVIRONMENT_SET_HW_RENDER | RETRO_ENVIRONMENT_EXPERIMENTAL:
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
-         /* the session closes outside the core's call */
-         if (core_session_pending())
+         /* the session closes outside the core's call, unless the core
+          * goes on to ask for a context that its consoles can share */
+         if (     core_session_pending()
+               && (    !data
+                    || !video_session_hw_supported(
+                        ((const struct retro_hw_render_callback*)data)
+                           ->context_type)))
          {
             core_session_refuse_hw_render();
             return false;
@@ -3750,6 +3772,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
           * landed; see hw_context_type in video_driver.h. */
          retro_atomic_store_release_int(
                &video_st->hw_context_type, (int)cb->context_type);
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         if (core_session_pending())
+            core_session_grant_hw_render();
+#endif
 #ifdef DEBUG
          RARCH_DBG("[Environ] Reached end of SET_HW_RENDER.\n");
 #endif
@@ -4414,6 +4440,14 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          {
             /* what the core holds from here on */
             video_driver_hw_render_interface_note(*iface);
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+            if (video_session_hw_active())
+            {
+               *iface = video_session_hw_interface(
+                     CORE_INSTANCE_SLOT_CONSOLE(slot), *iface);
+               return *iface != NULL;
+            }
+#endif
             return true;
          }
 
@@ -4438,6 +4472,11 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 #ifdef HAVE_TEMPORAL_UPSCALER
          const struct retro_hw_render_upscaler_interface **iface =
             (const struct retro_hw_render_upscaler_interface **)data;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         /* one frame's inputs, not several consoles' */
+         if (core_session_pending())
+            return false;
+#endif
          video_upscaler_note_wanted();
          if (iface && (*iface = video_upscaler_get_interface()))
             return true;
@@ -4478,6 +4517,12 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
       }
 
       case RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT:
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         /* The consoles draw in one context: none can expect to find its
+          * state as it left it. */
+         if (core_session_pending())
+            return false;
+#endif
 #if defined(HAVE_LIBNX) && !defined(__SWITCH2__)
          RARCH_LOG("[Environ] SET_HW_SHARED_CONTEXT: Ignored for now.\n");
          /* TODO/FIXME - Force this off for now for Switch

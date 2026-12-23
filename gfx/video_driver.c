@@ -44,6 +44,7 @@
 #include <formats/video_hw_frame.h>
 #include "../cores/internal_cores.h"
 #include "video_driver.h"
+#include "video_session_hw.h"
 #include "common/video_mode_select.h"
 #include "video_hdr_metadata.h"
 #include "video_screen_images.h"
@@ -5037,6 +5038,15 @@ static uintptr_t video_driver_get_current_framebuffer_inst(unsigned slot)
    video_driver_state_t *video_st     = &video_driver_st;
    const video_poke_interface_t *poke = video_st->poke;
    CORE_INSTANCE_PROBE("framebuffer", NULL, slot);
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (video_session_hw_active())
+   {
+      uintptr_t target = video_session_hw_framebuffer(
+            CORE_INSTANCE_SLOT_CONSOLE(slot));
+      if (target)
+         return target;
+   }
+#endif
    if (poke && poke->get_current_framebuffer)
       return poke->get_current_framebuffer(video_st->data);
    return 0;
@@ -5307,12 +5317,21 @@ void video_driver_free_hw_context(void)
             && video_st->poke->hw_context_destroying)
          video_st->poke->hw_context_destroying(video_st->data);
    }
-   if (video_st->hw_render.context_destroy)
+   if (     video_st->hw_render.context_destroy
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         || video_session_hw_active()
+#endif
+      )
    {
 #ifdef HAVE_THREADS
       video_thread_core_context_take();
 #endif
-      video_st->hw_render.context_destroy();
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+      if (had_context)
+         video_session_hw_context_destroy();
+#endif
+      if (video_st->hw_render.context_destroy)
+         video_st->hw_render.context_destroy();
 #ifdef HAVE_THREADS
       video_thread_core_context_release();
 #endif
@@ -14771,6 +14790,8 @@ static void video_driver_frame_inst(unsigned slot, const void *data,
          frame->width  = width;
          frame->height = height;
          video_driver_st.session_fresh |= 1u << k;
+         if (video_session_hw_active())
+            video_session_hw_staged(k);
       }
       return;
    }
@@ -14815,7 +14836,8 @@ static void video_driver_session_alloc_fallback(
    video_st->session_fallback_held  = 0;
    video_st->session_fallback_pitch = VIDEO_SCALE_W(dims)
          * video_driver_session_bpp(video_st->pix_fmt);
-   if (dims)
+   /* consoles that draw with the GPU have no pixels here */
+   if (dims && !video_session_hw_active())
       video_st->session_fallback = calloc(VIDEO_SCALE_H(dims),
             video_st->session_fallback_pitch);
 }
@@ -15044,6 +15066,25 @@ void video_driver_session_present(void)
    unsigned every                 = (1u << video_st->session_consoles) - 1;
    unsigned keep;
    bool own;
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (video_session_hw_active())
+   {
+      const void *data = NULL;
+      if (video_st->session_fresh || video_st->session_map_dirty)
+      {
+         if (video_session_hw_compose(video_st->session_fresh,
+                  video_st->session_map_dirty))
+            data                 = RETRO_HW_FRAME_BUFFER_VALID;
+         if (video_st->session_map_dirty)
+            video_driver_session_merge(video_st);
+         video_st->session_fresh = 0;
+      }
+      video_driver_frame_present(data, VIDEO_SCALE_W(dims),
+            VIDEO_SCALE_H(dims), 0, false);
+      return;
+   }
+#endif
 
    /* a changed map packs too: a re-pack moves the cells under it */
    if (video_st->session_fresh || video_st->session_map_dirty)

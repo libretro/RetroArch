@@ -225,6 +225,7 @@
 #include "content.h"
 #include "core_info.h"
 #include "core_session.h"
+#include "gfx/video_session_hw.h"
 #include "dynamic.h"
 #include "defaults.h"
 #include "driver.h"
@@ -2042,9 +2043,18 @@ void drivers_init(
             if (hwr->context_reset)
                hwr->context_reset();
          }
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         video_session_hw_context_reset(true);
+#endif
       }
-      else if (hwr->context_reset)
-         hwr->context_reset();
+      else
+      {
+         if (hwr->context_reset)
+            hwr->context_reset();
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         video_session_hw_context_reset(false);
+#endif
+      }
 #ifdef HAVE_THREADS
       /* Taken for context_reset by video_thread_hw_bind_core_context;
        * the core's next run takes it again. */
