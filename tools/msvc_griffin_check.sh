@@ -40,7 +40,8 @@ EOF
       continue
    fi
    if out=$(cd "$root" && $cc -w -fsyntax-only -I. -Ilibretro-common/include \
-         -Ideps -Ideps/stb -Ideps/rcheevos/include -Igfx/include \
+         -Ideps -Ideps/stb -Ideps/rcheevos/include \
+         -Ideps/openxr/include -Igfx/include \
          -Igfx/include/d3d9 -isystem gfx/include/dxsdk $defs \
          griffin/griffin.c 2>&1); then
       echo "ok    msvc griffin Debug|$plat"
