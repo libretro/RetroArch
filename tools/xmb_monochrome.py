@@ -5301,6 +5301,20 @@ def shared_ranges(drawings):
     return kept, [(name, offsets[start], count) for name, start, count in index]
 
 
+def short_edge(dx, dy):
+    return -128 <= dx < 128 and -64 <= dy < 64
+
+
+def close_long_edge(contour):
+    """Leave a two-word edge to the rasterizer's implicit close."""
+    x, y, _ = contour[-1]
+    for i, (u, v, _) in enumerate(contour):
+        if not short_edge(u - x, v - y):
+            return contour[i:] + contour[:i]
+        x, y = u, v
+    return contour
+
+
 def encode_contours(drawings, rows):
     """Keep offsets in words and counts in vertices for shared ranges."""
     offsets, encoded, shapes = {}, [], {}
@@ -5308,12 +5322,13 @@ def encode_contours(drawings, rows):
     for name, points in drawings:
         words = []
         for contour in split_contours(points, 0, len(points)):
+            contour = close_long_edge(contour)
             start = offsets[vertex] = pos + len(words)
             x, y, _ = contour[0]
             tail = []
             for u, v, _ in contour[1:]:
                 dx, dy = u - x, v - y
-                if -128 <= dx < 128 and -64 <= dy < 64:
+                if short_edge(dx, dy):
                     tail.append((dx + 128) | ((dy + 64) << 8))
                 else:
                     tail.extend((0x8000 | u, v))
@@ -5324,8 +5339,12 @@ def encode_contours(drawings, rows):
             key = tuple(tail)
             if len(tail) > 1 and max(tail) < 0x8000:
                 owner = shapes.get(key)
-                if owner is not None and start - owner <= 65535:
-                    words.extend((0xe000 | x, y, start - owner))
+                if owner is not None and start - owner < (1 << 19):
+                    distance = start - owner
+                    # The 13-bit y coordinate leaves three bits for distance.
+                    assert y < (1 << 13)
+                    words.extend((0xe000 | x, y | ((distance >> 16) << 13),
+                                  distance & 0xffff))
                     vertex += len(contour)
                     continue
                 shapes[key] = start

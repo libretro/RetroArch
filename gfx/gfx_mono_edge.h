@@ -18,7 +18,10 @@ static INLINE uint32_t gfx_mono_vertex(const uint16_t **stream,
        * The next contour start terminates the run in both streams. */
       if (word >= 0xe000)
       {
-         unsigned distance = **stream;
+         /* The high three bits of the 13-bit coordinate's word
+          * extend the backward distance beyond 65535 words. */
+         uint32_t distance = **stream | ((y >> 13) << 16);
+         y &= 8191;
          *resume = *stream + 1;
          *stream -= distance;
       }
