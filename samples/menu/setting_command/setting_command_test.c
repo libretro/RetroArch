@@ -50,6 +50,7 @@
 #include "../../../file_path_special.h"
 #include "../../../input/overlay_v2_builtin.h"
 #include "../../../retroarch.h"
+#include "../../../list_special.h"
 #include "../../../setting_list.h"
 #include "../../../menu/menu_defines.h"
 #include "../../../menu/menu_setting.h"
@@ -2777,6 +2778,74 @@ static void lane_settings_search(void)
    settings->bools.settings_show_audio = show_audio;
 }
 
+/* The caller-owned driver list must match the allocating API, including
+ * its NULL / empty distinction, with no writes beyond the supplied span. */
+static void lane_driver_options_buffer(void)
+{
+   static const enum driver_option_type types[] = {
+      STRING_LIST_MENU_DRIVERS, STRING_LIST_CAMERA_DRIVERS,
+      STRING_LIST_LOCATION_DRIVERS, STRING_LIST_AUDIO_DRIVERS,
+#ifdef HAVE_BLUETOOTH
+      STRING_LIST_BLUETOOTH_DRIVERS,
+#endif
+#ifdef HAVE_WIFI
+      STRING_LIST_WIFI_DRIVERS,
+#endif
+#ifdef HAVE_COMPANION_WIMP
+      STRING_LIST_UI_COMPANION_DRIVERS,
+#endif
+#ifdef HAVE_MICROPHONE
+      STRING_LIST_MICROPHONE_DRIVERS,
+#endif
+      STRING_LIST_AUDIO_RESAMPLER_DRIVERS, STRING_LIST_VIDEO_DRIVERS,
+      STRING_LIST_INPUT_DRIVERS, STRING_LIST_INPUT_JOYPAD_DRIVERS,
+      STRING_LIST_INPUT_HID_DRIVERS, STRING_LIST_RECORD_DRIVERS,
+      STRING_LIST_CLOUD_SYNC_DRIVERS, STRING_LIST_MIDI_DRIVERS
+   };
+   size_t i;
+   for (i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+   {
+      char buffer[2048];
+      const char *expected = char_list_new_special(types[i], NULL);
+      const char *actual;
+      size_t n = expected ? strlen(expected) + 1 : 0;
+      size_t written = 0;
+      memset(buffer, 0x5a, sizeof(buffer));
+      actual = char_list_special_into(types[i], buffer, sizeof(buffer) - 1, &written);
+      if (n >= sizeof(buffer))
+      {
+         CHECK(!actual, "oversized driver options are rejected");
+         CHECK(buffer[sizeof(buffer) - 1] == 0x5a,
+               "oversized options stay in bounds");
+         free((void*)expected);
+         continue;
+      }
+      CHECK((!expected && !actual) || (expected && actual &&
+               !strcmp(expected, actual)), "driver option buffer matches");
+      CHECK(!actual || written == n, "driver option length matches");
+      CHECK(buffer[sizeof(buffer) - 1] == 0x5a,
+            "driver option buffer stays in bounds");
+      if (n)
+      {
+         memset(buffer, 0x5a, sizeof(buffer));
+         written = 0;
+         actual = char_list_special_into(types[i], buffer, n, &written);
+         CHECK(actual && written == n && !strcmp(actual, expected),
+               "exact driver option buffer fits");
+         CHECK(buffer[n] == 0x5a, "exact buffer stays in bounds");
+      }
+      if (n > 1)
+      {
+         memset(buffer, 0x5a, sizeof(buffer));
+         actual = char_list_special_into(types[i], buffer, n - 1, NULL);
+         CHECK(!actual, "short driver option buffer is rejected");
+         CHECK(buffer[n - 1] == 0x5a, "short buffer stays in bounds");
+      }
+      free((void*)expected);
+   }
+}
+
+
 int main(int argc, char *argv[])
 {
    char dir[512];
@@ -2867,6 +2936,7 @@ int main(int argc, char *argv[])
    lane_overlay_opacity_start();
 #endif
 
+   lane_driver_options_buffer();
    lane_fullscreen();
 #ifndef RARCH_MOBILE
    lane_window_scale();

@@ -2800,17 +2800,25 @@ void rarch_perf_register(struct retro_perf_counter *perf)
 
 /* Build the final, caller-owned option string as identifiers arrive. */
 static bool driver_options_append(char **options, size_t *used, size_t *capacity,
-      const char *name)
+      const char *name, char *storage, size_t storage_size)
 {
+   bool had_options = *options != NULL;
    size_t len = strlen(name);
    size_t need;
    if (*used > SIZE_MAX - 2 || len > SIZE_MAX - *used - 2)
       return false;
-   need = *used + (*options != NULL) + len + 1;
+   need = *used + had_options + len + 1;
+   if (!had_options && storage)
+   {
+      *options = storage;
+      *capacity = storage_size;
+   }
    if (need > *capacity)
    {
       size_t cap = *capacity <= SIZE_MAX / 2 ? *capacity * 2 : need;
       char *buf;
+      if (storage)
+         return false;
       if (cap < 64)
          cap = 64;
       if (cap < need)
@@ -2827,7 +2835,8 @@ static bool driver_options_append(char **options, size_t *used, size_t *capacity
    return true;
 }
 
-const char *char_list_new_special(enum driver_option_type type, void *data)
+static const char *char_list_special_build(enum driver_option_type type,
+      void *data, char *storage, size_t storage_size, size_t *written)
 {
    size_t used = 0, capacity = 0;
    char *options = NULL;
@@ -2847,7 +2856,7 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
                filtered = true;
                continue;
             }
-            if (!driver_options_append(&options, &used, &capacity, opt))
+            if (!driver_options_append(&options, &used, &capacity, opt, storage, storage_size))
                goto error;
          }
          break;
@@ -2856,7 +2865,7 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
          for (i = 0; camera_drivers[i]; i++)
          {
             const char *opt  = camera_drivers[i]->ident;
-            if (!driver_options_append(&options, &used, &capacity, opt))
+            if (!driver_options_append(&options, &used, &capacity, opt, storage, storage_size))
                goto error;
          }
          break;
@@ -2866,7 +2875,7 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
             const char *opt  = ui_companion_wimp_find_ident(i);
             if (!opt)
                break;
-            if (!driver_options_append(&options, &used, &capacity, opt))
+            if (!driver_options_append(&options, &used, &capacity, opt, storage, storage_size))
                goto error;
          }
          break;
@@ -2875,7 +2884,7 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
          for (i = 0; bluetooth_drivers[i]; i++)
          {
             const char *opt  = bluetooth_drivers[i]->ident;
-            if (!driver_options_append(&options, &used, &capacity, opt))
+            if (!driver_options_append(&options, &used, &capacity, opt, storage, storage_size))
                goto error;
          }
          break;
@@ -2885,7 +2894,7 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
          for (i = 0; wifi_drivers[i]; i++)
          {
             const char *opt  = wifi_drivers[i]->ident;
-            if (!driver_options_append(&options, &used, &capacity, opt))
+            if (!driver_options_append(&options, &used, &capacity, opt, storage, storage_size))
                goto error;
          }
          break;
@@ -2894,7 +2903,7 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
          for (i = 0; location_drivers[i]; i++)
          {
             const char *opt  = location_drivers[i]->ident;
-            if (!driver_options_append(&options, &used, &capacity, opt))
+            if (!driver_options_append(&options, &used, &capacity, opt, storage, storage_size))
                goto error;
          }
          break;
@@ -2902,7 +2911,7 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
          for (i = 0; audio_drivers[i]; i++)
          {
             const char *opt  = audio_drivers[i]->ident;
-            if (!driver_options_append(&options, &used, &capacity, opt))
+            if (!driver_options_append(&options, &used, &capacity, opt, storage, storage_size))
                goto error;
          }
          break;
@@ -2911,7 +2920,7 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
          for (i = 0; microphone_drivers[i]; i++)
          {
             const char *opt  = microphone_drivers[i]->ident;
-            if (!driver_options_append(&options, &used, &capacity, opt))
+            if (!driver_options_append(&options, &used, &capacity, opt, storage, storage_size))
                goto error;
          }
          break;
@@ -2920,7 +2929,7 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
          for (i = 0; audio_resampler_driver_find_handle(i); i++)
          {
             const char *opt  = audio_resampler_driver_find_ident(i);
-            if (!driver_options_append(&options, &used, &capacity, opt))
+            if (!driver_options_append(&options, &used, &capacity, opt, storage, storage_size))
                goto error;
          }
          break;
@@ -2935,7 +2944,7 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
                filtered = true;
                continue;
             }
-            if (!driver_options_append(&options, &used, &capacity, opt))
+            if (!driver_options_append(&options, &used, &capacity, opt, storage, storage_size))
                goto error;
          }
          break;
@@ -2950,7 +2959,7 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
                filtered = true;
                continue;
             }
-            if (!driver_options_append(&options, &used, &capacity, opt))
+            if (!driver_options_append(&options, &used, &capacity, opt, storage, storage_size))
                goto error;
          }
          break;
@@ -2966,7 +2975,7 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
                filtered = true;
                continue;
             }
-            if (!driver_options_append(&options, &used, &capacity, opt))
+            if (!driver_options_append(&options, &used, &capacity, opt, storage, storage_size))
                goto error;
          }
 #endif
@@ -2982,7 +2991,7 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
                filtered = true;
                continue;
             }
-            if (!driver_options_append(&options, &used, &capacity, opt))
+            if (!driver_options_append(&options, &used, &capacity, opt, storage, storage_size))
                goto error;
          }
          break;
@@ -2990,7 +2999,7 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
          for (i = 0; record_drivers[i]; i++)
          {
             const char *opt  = record_drivers[i]->ident;
-            if (!driver_options_append(&options, &used, &capacity, opt))
+            if (!driver_options_append(&options, &used, &capacity, opt, storage, storage_size))
                goto error;
          }
          break;
@@ -2998,7 +3007,7 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
          for (i = 0; midi_driver_find_handle(i); i++)
          {
             const char *opt  = midi_drivers[i]->ident;
-            if (!driver_options_append(&options, &used, &capacity, opt))
+            if (!driver_options_append(&options, &used, &capacity, opt, storage, storage_size))
                goto error;
          }
          break;
@@ -3007,7 +3016,7 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
          for (i = 0; cloud_sync_drivers[i]; i++)
          {
             const char *opt  = cloud_sync_drivers[i]->ident;
-            if (!driver_options_append(&options, &used, &capacity, opt))
+            if (!driver_options_append(&options, &used, &capacity, opt, storage, storage_size))
                goto error;
          }
 #endif
@@ -3018,7 +3027,7 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
             FILE *zones_file;
             const char *opt  = DEFAULT_TIMEZONE;
 
-            if (!driver_options_append(&options, &used, &capacity, opt))
+            if (!driver_options_append(&options, &used, &capacity, opt, storage, storage_size))
                goto error;
 
             zones_file = popen("grep -v ^# /usr/share/zoneinfo/zone.tab | "
@@ -3036,7 +3045,7 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
                      if (zone_desc[--_len] == '\n')
                         zone_desc[_len] = '\0';
 
-                  if (*zone_desc && !driver_options_append(&options, &used, &capacity, zone_desc))
+                  if (*zone_desc && !driver_options_append(&options, &used, &capacity, zone_desc, storage, storage_size))
                   {
                      pclose(zones_file);
                      goto error;
@@ -3053,11 +3062,38 @@ const char *char_list_new_special(enum driver_option_type type, void *data)
    }
    /* A registry containing only the hidden null driver has an empty option string. */
    if (!options && filtered)
-      return strdup("");
+   {
+      if (!storage)
+         return strdup("");
+      if (!storage_size)
+         return NULL;
+      storage[0] = '\0';
+      if (written)
+         *written = 1;
+      return storage;
+   }
+   if (options && written)
+      *written = used + 1;
    return options;
 error:
-   free(options);
+   if (options != storage)
+      free(options);
    return NULL;
+}
+
+const char *char_list_new_special(enum driver_option_type type, void *data)
+{
+   return char_list_special_build(type, data, NULL, 0, NULL);
+}
+
+/* The caller owns storage and may fall back to char_list_new_special
+ * when the complete option string does not fit. */
+const char *char_list_special_into(enum driver_option_type type,
+      char *storage, size_t storage_size, size_t *written)
+{
+   if (!storage)
+      return NULL;
+   return char_list_special_build(type, NULL, storage, storage_size, written);
 }
 
 char *path_get_ptr(enum rarch_path_type type)

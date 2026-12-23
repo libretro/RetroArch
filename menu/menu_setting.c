@@ -15728,18 +15728,6 @@ static void setting_append_list_input_port_options(
    GROUP_END();
 }
 
-/**
- * config_get_audio_resampler_driver_options:
- *
- * Get an enumerated list of all resampler driver names, separated by '|'.
- *
- * Returns: string listing of all resampler driver names, separated by '|'.
- **/
-static const char* config_get_audio_resampler_driver_options(void)
-{
-   return char_list_new_special(STRING_LIST_AUDIO_RESAMPLER_DRIVERS, NULL);
-}
-
 static int directory_action_start_generic(rarch_setting_t *setting)
 {
    if (!setting)
@@ -15755,19 +15743,7 @@ static int directory_action_start_generic(rarch_setting_t *setting)
    return 0;
 }
 
-/**
- * config_get_menu_driver_options:
- *
- * Get an enumerated list of all menu driver names,
- * separated by '|'.
- *
- * Returns: string listing of all menu driver names,
- * separated by '|'.
- **/
-static const char *config_get_menu_driver_options(void)
-{
-   return char_list_new_special(STRING_LIST_MENU_DRIVERS, NULL);
-}
+
 
 
 /* --- Generated settings descriptor tables -------------------------
@@ -17678,46 +17654,49 @@ static void settings_build_drivers(
    static const struct driver_row
    {
       const char *(*get_default)(void);
-      const char *(*get_options)(void);
       uint32_t offset;
       uint32_t len;
       msg_hash_id_t name;
       msg_hash_id_t value;
+      enum driver_option_type options;
    } rows[] = {
-#define DRIVER_ROW(field, label, driver) \
-      { config_get_default_##driver, config_get_##driver##_driver_options, \
+#define DRIVER_ROW(field, label, driver, kind) \
+      { config_get_default_##driver, \
         offsetof(settings_t, arrays.field), sizeof(((settings_t*)0)->arrays.field), \
-        MENU_ENUM_LABEL_##label, MENU_ENUM_LABEL_VALUE_##label }
-      DRIVER_ROW(input_driver, INPUT_DRIVER, input),
-      DRIVER_ROW(input_joypad_driver, JOYPAD_DRIVER, joypad),
-      DRIVER_ROW(video_driver, VIDEO_DRIVER, video),
-      DRIVER_ROW(audio_driver, AUDIO_DRIVER, audio),
+        MENU_ENUM_LABEL_##label, MENU_ENUM_LABEL_VALUE_##label, kind }
+      DRIVER_ROW(input_driver, INPUT_DRIVER, input, STRING_LIST_INPUT_DRIVERS),
+      DRIVER_ROW(input_joypad_driver, JOYPAD_DRIVER, joypad, STRING_LIST_INPUT_JOYPAD_DRIVERS),
+      DRIVER_ROW(video_driver, VIDEO_DRIVER, video, STRING_LIST_VIDEO_DRIVERS),
+      DRIVER_ROW(audio_driver, AUDIO_DRIVER, audio, STRING_LIST_AUDIO_DRIVERS),
 #ifdef HAVE_MICROPHONE
-      DRIVER_ROW(microphone_driver, MICROPHONE_DRIVER, microphone),
+      DRIVER_ROW(microphone_driver, MICROPHONE_DRIVER, microphone, STRING_LIST_MICROPHONE_DRIVERS),
 #endif
-      DRIVER_ROW(audio_resampler, AUDIO_RESAMPLER_DRIVER, audio_resampler),
+      DRIVER_ROW(audio_resampler, AUDIO_RESAMPLER_DRIVER, audio_resampler, STRING_LIST_AUDIO_RESAMPLER_DRIVERS),
 #ifdef HAVE_MICROPHONE
-      DRIVER_ROW(microphone_resampler, MICROPHONE_RESAMPLER_DRIVER, audio_resampler),
+      DRIVER_ROW(microphone_resampler, MICROPHONE_RESAMPLER_DRIVER, audio_resampler, STRING_LIST_AUDIO_RESAMPLER_DRIVERS),
 #endif
-      DRIVER_ROW(camera_driver, CAMERA_DRIVER, camera),
+      DRIVER_ROW(camera_driver, CAMERA_DRIVER, camera, STRING_LIST_CAMERA_DRIVERS),
 #ifdef HAVE_BLUETOOTH
-      DRIVER_ROW(bluetooth_driver, BLUETOOTH_DRIVER, bluetooth),
+      DRIVER_ROW(bluetooth_driver, BLUETOOTH_DRIVER, bluetooth, STRING_LIST_BLUETOOTH_DRIVERS),
 #endif
 #ifdef HAVE_WIFI
-      DRIVER_ROW(wifi_driver, WIFI_DRIVER, wifi),
+      DRIVER_ROW(wifi_driver, WIFI_DRIVER, wifi, STRING_LIST_WIFI_DRIVERS),
 #endif
-      DRIVER_ROW(location_driver, LOCATION_DRIVER, location),
-      DRIVER_ROW(menu_driver, MENU_DRIVER, menu),
-      DRIVER_ROW(record_driver, RECORD_DRIVER, record),
-      DRIVER_ROW(midi_driver, MIDI_DRIVER, midi),
+      DRIVER_ROW(location_driver, LOCATION_DRIVER, location, STRING_LIST_LOCATION_DRIVERS),
+      DRIVER_ROW(menu_driver, MENU_DRIVER, menu, STRING_LIST_MENU_DRIVERS),
+      DRIVER_ROW(record_driver, RECORD_DRIVER, record, STRING_LIST_RECORD_DRIVERS),
+      DRIVER_ROW(midi_driver, MIDI_DRIVER, midi, STRING_LIST_MIDI_DRIVERS),
 #ifdef HAVE_COMPANION_WIMP
-      DRIVER_ROW(ui_companion_driver, UI_COMPANION_DRIVER, ui_companion),
+      DRIVER_ROW(ui_companion_driver, UI_COMPANION_DRIVER, ui_companion, STRING_LIST_UI_COMPANION_DRIVERS),
 #endif
 #undef DRIVER_ROW
    };
    rarch_setting_group_info_t group_info;
    rarch_setting_group_info_t subgroup_info;
    unsigned i;
+   size_t options_used = 0;
+   char *options_storage = list_info->label_bytes
+         ? (char*)(*list + list_info->size) : NULL;
    group_info.name    = NULL;
    subgroup_info.name = NULL;
 
@@ -17733,20 +17712,39 @@ static void settings_build_drivers(
    {
       const struct driver_row *row = &rows[i];
       const char *default_value    = row->get_default();
+      const char *values = NULL;
+      bool owned = false;
+      size_t written = 0;
+      if (!list_info->indexing)
+      {
+         if (options_storage && options_used < list_info->label_bytes)
+            values = char_list_special_into(row->options,
+                  options_storage + options_used,
+                  list_info->label_bytes - options_used, &written);
+         if (values)
+            options_used += written;
+         else
+         {
+            values = char_list_new_special(row->options, NULL);
+            owned = true;
+         }
+      }
 
-      CONFIG_STRING_OPTIONS(
+      CONFIG_STRING_OPTIONS_BORROWED(
             list, list_info,
             (char*)settings + row->offset,
             row->len,
             (enum msg_hash_enums)row->name,
             (enum msg_hash_enums)row->value,
             default_value,
-            row->get_options(),
+            values,
             &group_info,
             &subgroup_info,
             parent_group,
             general_write_handler,
             general_read_handler);
+      if (owned)
+         SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, SD_FREE_FLAG_VALUES);
       SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_IS_DRIVER);
       {
          rarch_setting_t *entry = &(*list)[list_info->index - 1];
@@ -19526,8 +19524,6 @@ static void settings_build_video(
    }
 }
 
-
-
 static void settings_build_audio(
       settings_t *settings,
       rarch_setting_t **list, rarch_setting_info_t *list_info,
@@ -20454,8 +20450,6 @@ static void settings_build_osk_overlay(
    }
 }
 
-
-
 static void settings_build_menu(
       settings_t *settings,
       rarch_setting_t **list, rarch_setting_info_t *list_info,
@@ -20813,8 +20807,6 @@ static void settings_build_menu(
       GROUP_END();
    }
 }
-
-
 
 static void settings_build_power_management(
       settings_t *settings,
@@ -22921,6 +22913,8 @@ static rarch_setting_t *settings_lazy_get(unsigned k)
          li.label_bytes = 784;
       else if (settings_build_registry[builder].build == settings_build_input)
          li.label_bytes = MAX_USERS * 48;
+      else if (settings_build_registry[builder].build == settings_build_drivers)
+         li.label_bytes = 512;
    }
 #endif
    sl = (rarch_setting_t*)malloc(li.size * sizeof(*sl) + li.label_bytes);

@@ -52,6 +52,11 @@ enum driver_option_type
 };
 
 const char *char_list_new_special(enum driver_option_type type, void *data);
+/* Returns storage on success, NULL when empty or too small. On success
+ * written receives the byte count including the terminator, if non-NULL.
+ * The caller owns storage. */
+const char *char_list_special_into(enum driver_option_type type,
+      char *storage, size_t storage_size, size_t *written);
 
 RETRO_END_DECLS
 
