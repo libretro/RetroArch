@@ -4633,6 +4633,10 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_DTAP_TO_DRAG:
       case MENU_ENUM_LABEL_OVERLAY_MOUSE_SETTINGS:
          return MUI_TEXTURE_MOUSE;
+      case MENU_ENUM_LABEL_OVERLAY_EDITOR:
+         return MUI_TEXTURE_ONSCREEN_OVERLAY;
+      case MENU_ENUM_LABEL_OVERLAY_PARAMETERS:
+         return MUI_TEXTURE_SETTINGS;
       case MENU_ENUM_LABEL_INPUT_OVERLAY_ALLOW_ANIMATED_IMAGES:
          return MUI_TEXTURE_IMAGE;
       case MENU_ENUM_LABEL_INPUT_OVERLAY_AUTO_ROTATE:
@@ -18999,7 +19003,8 @@ static void materialui_list_insert(void *userdata,
                node->layout.icon_texture_index = MUI_TEXTURE_ONSCREEN_NOTIFICATIONS;
                node->layout.icon_type          = MUI_ICON_TYPE_INTERNAL;
             }
-            else if (string_is_equal(label, MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS_STR))
+            else if (string_is_equal(label, MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_OVERLAY_EDITOR_STR))
             {
                node->layout.icon_texture_index = MUI_TEXTURE_ONSCREEN_OVERLAY;
                node->layout.icon_type          = MUI_ICON_TYPE_INTERNAL;
@@ -19058,6 +19063,7 @@ static void materialui_list_insert(void *userdata,
                   || string_is_equal(label, MENU_ENUM_LABEL_LAKKA_SERVICES_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_USER_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_PRIVACY_SETTINGS_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_OVERLAY_PARAMETERS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_OSK_OVERLAY_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_OVERLAY_LIGHTGUN_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_OVERLAY_MOUSE_SETTINGS_STR)

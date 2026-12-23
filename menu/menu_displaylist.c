@@ -451,6 +451,7 @@ static int overlay_editor_apply_row(unsigned row, int delta)
          ok = overlay_editor_discard();
          break;
       case EDIT_LAYOUT:
+         menu_state_get_ptr()->overlay_canvas_direct = false;
          ok = menu_overlay_canvas_open(&overlay_editor_selection);
          break;
       case EDIT_PAGE:
@@ -620,12 +621,12 @@ static unsigned overlay_editor_list(menu_rows_t *list, bool show_advanced)
    controls = overlay_editor_count();
    if (overlay_editor_selection >= controls)
       overlay_editor_selection = 0;
-   /* A refresh after Back must leave the parameter list accessible. */
+   /* Only the direct visual entry skips the list on Back. */
    if (menu_st->overlay_canvas_pending)
    {
       menu_st->overlay_canvas_pending = false;
-      if (opened && controls)
-         menu_overlay_canvas_open(&overlay_editor_selection);
+      menu_st->overlay_canvas_direct = opened && controls
+            && menu_overlay_canvas_open(&overlay_editor_selection);
    }
    for (seq = 0; seq < ARRAY_SIZE(display_order); seq++)
    {
@@ -16094,6 +16095,7 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_INPUT_OVERLAY_ENABLE,                      PARSE_ONLY_BOOL,  true  },
                {MENU_ENUM_LABEL_OVERLAY_AUTOLOAD_PREFERRED,                PARSE_ONLY_BOOL,  false },
                {MENU_ENUM_LABEL_OVERLAY_EDITOR, PARSE_ACTION, true},
+               {MENU_ENUM_LABEL_OVERLAY_PARAMETERS, PARSE_ACTION, true},
                {MENU_ENUM_LABEL_OVERLAY_PRESET,                            PARSE_ONLY_PATH,  false },
                {MENU_ENUM_LABEL_OVERLAY_OPACITY,                           PARSE_ONLY_FLOAT, false },
                {MENU_ENUM_LABEL_INPUT_OVERLAY_BEHIND_MENU,                 PARSE_ONLY_BOOL,  false },

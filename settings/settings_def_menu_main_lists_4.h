@@ -30,7 +30,11 @@ S_ACTION_EX(OVERLAY_LIGHTGUN_SETTINGS,
 S_ACTION_EX(OVERLAY_EDITOR,
       "overlay_editor", SD_FLAG_NONE, NULL, NULL, 0,
       "Edit Overlay",
-      "Edit control geometry and save a procedural overlay preset.")
+      "Move, resize, add or remove controls on the visual layout.")
+S_ACTION_EX(OVERLAY_PARAMETERS,
+      "overlay_parameters", SD_FLAG_NONE, NULL, NULL, 0,
+      "Overlay Parameters",
+      "Choose a page and control, change its input binding and fine-tune its position and size.")
 S_ACTION_EX(OVERLAY_MOUSE_SETTINGS,
       "overlay_mouse_settings", SD_FLAG_LAKKA_ADVANCED, NULL, NULL, 0,
       "Overlay Mouse",

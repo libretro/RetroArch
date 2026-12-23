@@ -16684,6 +16684,11 @@ static int generic_menu_iterate(
    {
       overlay_canvas_input(menu_st, action, menu_st->driver_ctx->set_texture
             ? p_disp->framebuf_dims : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU));
+      if (!overlay_canvas.selection && menu_st->overlay_canvas_direct)
+      {
+         menu_st->overlay_canvas_direct = false;
+         menu_entries_pop_stack(&menu_st->selection_ptr, 0, true);
+      }
       menu_input_set_pointer_visibility(&menu_st->input_pointer_hw_state,
             &menu_st->input_state, current_time);
       BIT64_SET(menu->state, MENU_STATE_RENDER_FRAMEBUFFER);

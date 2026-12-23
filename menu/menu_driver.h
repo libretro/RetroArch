@@ -674,6 +674,7 @@ struct menu_state
 #ifdef HAVE_OVERLAY
    uint8_t overlay_clip_keys, overlay_clip_held;
    bool overlay_parameter_left; /* Scoped to pointer-up dispatch. */
+   bool overlay_canvas_direct; /* Skip the underlying parameter list on Back. */
    bool overlay_canvas_pending; /* Enter once, after the preset loads. */
    bool overlay_reload_pending; /* Apply the editor preset on menu exit. */
 #endif
