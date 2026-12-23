@@ -2014,6 +2014,15 @@ static VkResult vulkan_context_create_own_device(gfx_ctx_vulkan_data_t *vk,
 #endif
 }
 
+/* With create_device2, which goes before it, a core need not have a
+ * create_device at all */
+static bool vulkan_context_core_makes_device(
+      const struct retro_hw_render_context_negotiation_interface_vulkan *iface)
+{
+   return iface->create_device
+      || (iface->interface_version >= 2 && iface->create_device2);
+}
+
 static bool vulkan_context_init_device(gfx_ctx_vulkan_data_t *vk)
 {
    uint32_t queue_count;
@@ -2108,7 +2117,8 @@ static bool vulkan_context_init_device(gfx_ctx_vulkan_data_t *vk)
 
 #ifdef __SWITCH2__
    /* Keep the NWindow surface, but negotiate a new core's device. */
-   if (cached_device_vk && iface && iface->create_device
+   if (cached_device_vk && iface
+         && vulkan_context_core_makes_device(iface)
          && !video_st->hw_render.cache_context)
    {
       vk->context.device = cached_device_vk;
@@ -2135,7 +2145,8 @@ static bool vulkan_context_init_device(gfx_ctx_vulkan_data_t *vk)
 
    vk->low_latency.core_device = false;
    vk->low_latency.noted       = false;
-   if (!cached_device_vk && iface && iface->create_device)
+   if (     !cached_device_vk && iface
+         && vulkan_context_core_makes_device(iface))
    {
       struct retro_vulkan_context context = { 0 };
 
