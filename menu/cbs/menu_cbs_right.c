@@ -183,15 +183,15 @@ static int action_right_input_desc(unsigned type, const char *label,
             break;
       }
 
-      /* If pressed from unmapped bind, start from the top */
+      /* The value renderer displays an unbound marker when the
+       * mapped descriptor is missing. Read the same data in place. */
       if (label)
       {
-         struct menu_state *menu_st = menu_state_get_ptr();
-         menu_entry_t entry;
-         MENU_ENTRY_INITIALIZE(entry);
-         entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
-         menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
-         if (string_is_equal(entry.value, RARCH_NO_BIND))
+         const char *descriptor = remap_idx == RARCH_UNMAPPED ? NULL
+               : sys_info->input_desc_btn[mapped_port][remap_idx];
+         if (!descriptor || !*descriptor
+               || (remap_idx < RARCH_FIRST_CUSTOM_BIND
+                  && string_is_equal(descriptor, RARCH_NO_BIND)))
             bind_idx = RARCH_UNMAPPED;
       }
 
