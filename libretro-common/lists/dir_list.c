@@ -1056,7 +1056,7 @@ struct dir_list_iter
    dir_list_entry_cb entry_cb;
    dir_list_emit_t emit;
    void *emit_ctx;
-   char *ext;
+   const char *ext;
    unsigned char *lengths;
    struct dir_listing *list;             /* borrowed                 */
    char               *path;             /* shared prefix buffer     */
@@ -1132,6 +1132,10 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
    base = sizeof(*iter) + frames * sizeof(struct dir_list_iter_frame)
          + (names_only ? 0 : prefix_only ? dir_len + 2 : PATH_MAX_LENGTH);
    count = dir_list_filter_size(ext, &ext_bytes);
+   /* Local storage is supplied only by synchronous snapshot collection.
+    * Its internal callback retains names and never changes the filter. */
+   if (local)
+      ext_bytes = 0;
    if (ext_bytes > (size_t)-1 - base || count > (size_t)-1 - base - ext_bytes)
       return NULL;
    iter = base + ext_bytes + count <= capacity ? (dir_list_iter_t*)local
@@ -1149,14 +1153,15 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
       memcpy(iter->path, dir, dir_len + 1);
    }
 
-   /* The caller can reuse its filter buffer between steps. */
+   /* Iterators that outlive this call keep their own filter copy. */
    if (ext)
    {
-      iter->ext = storage;
-      memcpy(iter->ext, ext, ext_bytes);
+      iter->ext = local ? ext : storage;
+      if (ext_bytes)
+         memcpy(storage, ext, ext_bytes);
       if (count)
       {
-         iter->lengths = (unsigned char*)iter->ext + ext_bytes;
+         iter->lengths = (unsigned char*)storage + ext_bytes;
          dir_list_filter_index(ext, iter->lengths);
       }
    }
