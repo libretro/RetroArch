@@ -580,8 +580,7 @@ bool video_layout_pref_valid(const video_layout_values_t *values,
    return false;
 }
 
-/* Copies @pref from @from into @to; true when it differed */
-static bool video_layout_prefs_take(video_layout_values_t *to,
+bool video_layout_prefs_take(video_layout_values_t *to,
       const video_layout_values_t *from, unsigned pref)
 {
    bool changed = false;

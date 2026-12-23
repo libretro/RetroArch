@@ -12067,6 +12067,38 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
    return count;
 }
 
+/* Screen Layout, then the settings the layout in use has. The companion
+ * builds its pages once, so its list has them all. */
+static VIDEO_NOINLINE unsigned menu_displaylist_screen_layout_rows(
+      menu_rows_t *list, settings_t *settings, bool include_everything)
+{
+   video_layout_values_t values;
+   unsigned count = menu_displaylist_add_setting(list, settings,
+         MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT, PARSE_ONLY_UINT, false);
+   count += menu_displaylist_add_setting(list, settings,
+         MENU_ENUM_LABEL_VIDEO_SCREEN_SWAP, PARSE_ONLY_BOOL, false);
+   video_driver_screen_layout_get(&values);
+   if (     include_everything
+         || values.layout == VIDEO_SCREEN_LAYOUT_LARGE_SMALL
+         || values.layout == VIDEO_SCREEN_LAYOUT_HYBRID)
+   {
+      count += menu_displaylist_add_setting(list, settings,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_RATIO, PARSE_ONLY_FLOAT, false);
+      count += menu_displaylist_add_setting(list, settings,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_POSITION, PARSE_ONLY_UINT, false);
+   }
+   if (     include_everything
+         || values.layout == VIDEO_SCREEN_LAYOUT_VERTICAL
+         || values.layout == VIDEO_SCREEN_LAYOUT_HORIZONTAL)
+      count += menu_displaylist_add_setting(list, settings,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_SIZE, PARSE_ONLY_UINT, false);
+   if (     include_everything
+         || values.layout != VIDEO_SCREEN_LAYOUT_SINGLE)
+      count += menu_displaylist_add_setting(list, settings,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_GAP, PARSE_ONLY_UINT, false);
+   return count;
+}
+
 /* The screen page and inline lists share these rows in display order. */
 static VIDEO_NOINLINE unsigned menu_displaylist_screen_rows(
       menu_rows_t *list, settings_t *settings, unsigned screen)
@@ -15652,8 +15684,8 @@ unsigned menu_displaylist_build_list(
                MENU_ENUM_LABEL_VIDEO_STEREO_SWAP_EYES, PARSE_ONLY_BOOL, false);
          break;
       case DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST:
-         count += menu_displaylist_add_setting(list, settings,
-               MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT, PARSE_ONLY_UINT, false);
+         count += menu_displaylist_screen_layout_rows(list, settings,
+               include_everything);
          count += menu_displaylist_add_setting(list, settings,
                MENU_ENUM_LABEL_VIDEO_SPLIT_SCREENS, PARSE_ONLY_UINT, false);
          if (     settings->uints.video_split_screens

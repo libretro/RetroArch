@@ -614,6 +614,8 @@ static void lane_screen_layout(void)
       configuration_set_uint(settings,
             settings->uints.video_screen_layout, i);
       s[0] = '\0';
+      /* The row takes the setting's value as it is found */
+      menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT);
       setting->actions->repr(setting, s, sizeof(s));
       CHECK(string_is_equal(s, shown[i]),
             "screen layout %u shows \"%s\", want \"%s\"", i, s, shown[i]);
@@ -649,6 +651,7 @@ static void lane_small_position(void)
       configuration_set_uint(settings,
             settings->uints.video_screen_small_position, i);
       s[0] = '\0';
+      menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_POSITION);
       setting->actions->repr(setting, s, sizeof(s));
       CHECK(string_is_equal(s, shown[i]),
             "small position %u shows \"%s\", want \"%s\"", i, s, shown[i]);

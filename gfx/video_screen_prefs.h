@@ -197,6 +197,10 @@ size_t video_screen_prefs_key(unsigned screen, unsigned pref,
 bool video_layout_pref_valid(const video_layout_values_t *values,
       unsigned pref);
 
+/* Pure. Copies @pref from @from into @to; true when it differed */
+bool video_layout_prefs_take(video_layout_values_t *to,
+      const video_layout_values_t *from, unsigned pref);
+
 /* Pure. Each of @values out of its range becomes @defaults' */
 void video_layout_prefs_check(video_layout_values_t *values,
       const video_layout_values_t *defaults);

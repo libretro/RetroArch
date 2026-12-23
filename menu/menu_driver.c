@@ -6052,6 +6052,11 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
 
       /* Game Screens: leave the indexed display rows together. */
       case MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT:
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_SWAP:
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_RATIO:
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_POSITION:
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_SIZE:
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_GAP:
          return 290;
       case MENU_ENUM_LABEL_VIDEO_SPLIT_SCREENS:
       case MENU_ENUM_LABEL_VIDEO_SPLIT_GAP:

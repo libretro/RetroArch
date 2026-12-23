@@ -24,7 +24,7 @@ S_ACTION(VIDEO_GAME_SCREENS_SETTINGS,
       "Arrange a game's screens and choose where each appears, or split one image into two screens.")
 S_UINT_EX(video_screen_layout, VIDEO_SCREEN_LAYOUT,
       "video_screen_layout",
-      0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 5, 1, 0, setting_action_ok_uint, setting_get_string_representation_video_screen_layout, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 5, 1, 0, setting_action_ok_uint, setting_get_string_representation_video_screen_layout, NULL, NULL, setting_uint_action_left_with_refresh, setting_uint_action_right_with_refresh, ST_UI_TYPE_UINT_COMBOBOX,
       "Screen Layout",
       "How to arrange the screens of multi-screen systems.")
 S_BOOL(video_screen_swap, VIDEO_SCREEN_SWAP,

@@ -381,6 +381,10 @@ static unsigned setting_video_screen_inset_value[3][RETRO_VIDEO_VIEWS_MAX];
  * each action from what RetroArch uses for each screen */
 static unsigned setting_video_screen_draw_value[3][RETRO_VIDEO_VIEWS_MAX];
 
+/* The screen layout rows step these, read before each action from what
+ * RetroArch uses */
+static video_layout_values_t setting_video_layout_value;
+
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
 static bool setting_video_screen_fullscreen_value[RETRO_VIDEO_VIEWS_MAX];
 #endif
@@ -2076,11 +2080,14 @@ static void setting_reset_setting(rarch_setting_t *setting)
    setting_reset_setting_internal(setting, true);
 }
 
+static int setting_video_layout_start(rarch_setting_t *setting);
+
 bool menu_setting_reset_to_default(rarch_setting_t *setting)
 {
    if (!setting || !setting->actions)
       return false;
-   if (setting->type == ST_BIND)
+   if (     setting->type == ST_BIND
+         || setting->actions->start == setting_video_layout_start)
    {
       if (!setting->actions->start || setting->actions->start(setting) != 0)
          return false;
@@ -2124,7 +2131,8 @@ static int setting_generic_action_start_default(rarch_setting_t *setting)
 bool menu_setting_start_resets(const rarch_setting_t *setting)
 {
    return setting && setting->actions
-         && setting->actions->start == setting_generic_action_start_default;
+         && (  setting->actions->start == setting_generic_action_start_default
+            || setting->actions->start == setting_video_layout_start);
 }
 
 static size_t setting_get_string_representation_default(rarch_setting_t *setting,
@@ -5558,6 +5566,113 @@ static size_t setting_get_string_representation_video_screen_window_pos(
 }
 #endif
 
+/* Row @id's member of @values and its VIDEO_LAYOUT_PREF_; NULL for any
+ * other row */
+static void *setting_video_layout_member(enum msg_hash_enums id,
+      video_layout_values_t *values, unsigned *pref)
+{
+   switch (id)
+   {
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT:
+         *pref = VIDEO_LAYOUT_PREF_LAYOUT;
+         return &values->layout;
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_SWAP:
+         *pref = VIDEO_LAYOUT_PREF_SWAP;
+         return &values->swap;
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_RATIO:
+         *pref = VIDEO_LAYOUT_PREF_RATIO;
+         return &values->ratio;
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_POSITION:
+         *pref = VIDEO_LAYOUT_PREF_SMALL_POSITION;
+         return &values->small_position;
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_SIZE:
+         *pref = VIDEO_LAYOUT_PREF_SMALL_SIZE;
+         return &values->small_size;
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_GAP:
+         *pref = VIDEO_LAYOUT_PREF_GAP;
+         return &values->gap;
+      default:
+         break;
+   }
+   return NULL;
+}
+
+static void setting_video_layout_read(rarch_setting_t *setting)
+{
+   video_layout_values_t values;
+   unsigned pref;
+   if (!setting_video_layout_member(setting->enum_idx, &values, &pref))
+      return;
+   video_driver_screen_layout_get(&values);
+   video_layout_prefs_take(&setting_video_layout_value, &values, pref);
+}
+
+/* Writes only a new value: the menu calls this again after every action,
+ * a Start included */
+static void setting_video_layout_change(rarch_setting_t *setting)
+{
+   video_layout_values_t values;
+   unsigned pref;
+   if (!setting_video_layout_member(setting->enum_idx, &values, &pref))
+      return;
+   video_driver_screen_layout_get(&values);
+   if (     video_layout_prefs_take(&values, &setting_video_layout_value, pref)
+         && video_layout_pref_valid(&values, pref))
+      video_driver_screen_layout_set(VIDEO_LAYOUT_PREF_BIT(pref), &values);
+   setting_video_layout_read(setting);
+}
+
+/* Start: this core's entry goes, or the global value is reset */
+static int setting_video_layout_start(rarch_setting_t *setting)
+{
+   unsigned pref;
+   if (     !setting
+         || !setting_video_layout_member(setting->enum_idx,
+            &setting_video_layout_value, &pref))
+      return -1;
+   video_driver_screen_layout_set(VIDEO_LAYOUT_PREF_BIT(pref), NULL);
+   setting_video_layout_read(setting);
+   menu_state_get_ptr()->flags |= MENU_ST_FLAG_PREVENT_POPULATE
+                               |  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   return 0;
+}
+
+/* A layout row steps the copy: with a views core running, its value is
+ * not the global setting's */
+static void setting_video_layout_bind(rarch_setting_t *setting)
+{
+   setting_actions_t actions;
+   unsigned pref;
+   void *member = setting_video_layout_member(setting->enum_idx,
+         &setting_video_layout_value, &pref);
+   if (!member)
+      return;
+   if (setting->type == ST_BOOL)
+      setting->value.target.boolean          = (bool*)member;
+   else if (setting->type == ST_FLOAT)
+      setting->value.target.fraction         = (float*)member;
+   else
+      setting->value.target.unsigned_integer = (unsigned*)member;
+   actions          = *setting->actions;
+   actions.change   = setting_video_layout_change;
+   actions.read     = setting_video_layout_read;
+   actions.start    = setting_video_layout_start;
+   setting->actions = settings_actions_intern(&actions);
+}
+
+/* The rows take what RetroArch uses; true when one moved */
+static bool setting_video_layout_take(void)
+{
+   video_layout_values_t values;
+   unsigned p;
+   bool moved = false;
+   video_driver_screen_layout_get(&values);
+   for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
+      if (video_layout_prefs_take(&setting_video_layout_value, &values, p))
+         moved = true;
+   return moved;
+}
+
 static bool setting_video_screen_xr_take(unsigned moved);
 
 void menu_setting_video_screens_shown(void)
@@ -5609,6 +5724,8 @@ void menu_setting_video_screens_shown(void)
       moved |= 1u << s;
    }
    if (setting_video_screen_xr_take(moved) || moved)
+      disp_get_ptr()->flags |= GFX_DISP_FLAG_FB_DIRTY;
+   if (setting_video_layout_take())
       disp_get_ptr()->flags |= GFX_DISP_FLAG_FB_DIRTY;
 }
 
@@ -11313,6 +11430,8 @@ int menu_action_handle_setting(rarch_setting_t *setting,
       setting_video_screen_inset_read(setting);
    if (setting->actions->read == setting_video_screen_draw_read)
       setting_video_screen_draw_read(setting);
+   if (setting->actions->read == setting_video_layout_read)
+      setting_video_layout_read(setting);
    if (setting->actions->read == setting_video_screen_display_read)
       setting_video_screen_display_read(setting);
 
@@ -18749,6 +18868,21 @@ static unsigned settings_screen_count(rarch_setting_info_t *info,
 #endif
 }
 
+/* Stereo 3D's and Game Screens' rows, the layout ones bound */
+static void setting_append_list_video_stereo(
+      settings_t *settings,
+      rarch_setting_t **list, rarch_setting_info_t *list_info,
+      rarch_setting_group_info_t *group_info,
+      rarch_setting_group_info_t *subgroup_info,
+      const char *parent_group)
+{
+   int i = list_info->index;
+   settings_list_add_desc(list, list_info, settings, stereo_desc,
+         ARRAY_SIZE(stereo_desc), group_info, subgroup_info, parent_group);
+   for (; i < list_info->index; i++)
+      setting_video_layout_bind(&(*list)[i]);
+}
+
 /* Each screen's Display, then its Corner, Size and Opacity, then its
  * Shader, Filter and Integer Scale */
 static void setting_append_list_video_screen_display(
@@ -19476,7 +19610,8 @@ static void settings_build_video(
 
          START_SUB_GROUP(list, list_info, "Stereo 3D & Screens", &group_info, &subgroup_info, parent_group);
 
-         ADD_DESC(stereo_desc);
+         setting_append_list_video_stereo(settings, list, list_info,
+               &group_info, &subgroup_info, parent_group);
          setting_append_list_video_screen_display(list, list_info,
                &group_info, &subgroup_info, parent_group);
 #ifdef HAVE_VIDEO_WINDOWS

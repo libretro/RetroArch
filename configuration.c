@@ -8020,6 +8020,32 @@ static bool config_baseline_path_differs(const char *a, const char *b,
    return a_len != b_len || memcmp(a, b, a_len) != 0;
 }
 
+/* Where in @current the baseline keeps what @setting is compared with. A
+ * screen layout row's @value is a copy: the running core's own, where it
+ * has one. */
+static const void *config_baseline_field(const struct settings *current,
+      const struct rarch_setting *setting, const void *value)
+{
+   switch (setting->enum_idx)
+   {
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT:
+         return &current->uints.video_screen_layout;
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_SWAP:
+         return &current->bools.video_screen_swap;
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_RATIO:
+         return &current->floats.video_screen_ratio;
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_POSITION:
+         return &current->uints.video_screen_small_position;
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_SIZE:
+         return &current->uints.video_screen_small_size;
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_GAP:
+         return &current->uints.video_screen_gap;
+      default:
+         break;
+   }
+   return value;
+}
+
 /* Any thread drawing the menu */
 bool config_baseline_compare_setting(const struct settings *current,
       const struct rarch_setting *setting, int source, bool *differs)
@@ -8130,7 +8156,7 @@ bool config_baseline_compare_setting(const struct settings *current,
 
    if (!value)
       return false;
-   at = (uintptr_t)value;
+   at = (uintptr_t)config_baseline_field(current, setting, value);
    if (at < start || at - start >= sizeof(*current))
    {
       uint32_t i;

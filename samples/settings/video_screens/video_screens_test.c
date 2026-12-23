@@ -20,6 +20,7 @@
 #include <retro_timers.h>
 
 #include "../../../configuration.h"
+#include "../../../configuration_baseline.h"
 #include "../../../config.def.h"
 #include "../../../verbosity.h"
 #include "../../../gfx/video_windows.h"
@@ -15905,6 +15906,459 @@ static void test_hdr_menu_sdr_main(void)
    hdr_menu_learn(true);
 }
 
+/* The rows of the screen layouts, in the order listed, and the ones each
+ * layout has */
+static const char *const layout_menu_rows[5] = {
+   "video_screen_swap", "video_screen_ratio", "video_screen_small_position",
+   "video_screen_small_size", "video_screen_gap" };
+static const unsigned layout_menu_listed[VIDEO_SCREEN_LAYOUT_LAST] = {
+   0x19u, 0x19u, 0x11u, 0x17u, 0x17u, 0x01u };
+
+/* @list has the rows of the bits @listed directly under Screen Layout,
+ * each once, and none of the others */
+static bool layout_menu_lists(const menu_rows_t *list, unsigned listed)
+{
+   size_t i;
+   unsigned r;
+   size_t next = window_menu_index(list, "video_screen_layout") + 1;
+   for (r = 0; r < ARRAY_SIZE(layout_menu_rows); r++)
+   {
+      unsigned count = 0;
+      for (i = 0; i < list->size; i++)
+         if (string_is_equal(list->list[i].label, layout_menu_rows[r]))
+            count++;
+      if (count != ((listed >> r) & 1u))
+         return false;
+      if (count && window_menu_index(list, layout_menu_rows[r]) != next++)
+         return false;
+   }
+   return window_menu_index(list, "video_split_screens") == next;
+}
+
+/* Whether the last list built was the one shown, its rows changed in
+ * place: a menu driver leaves its depth alone then */
+static bool layout_menu_in_place;
+
+static void layout_menu_populate(void *data, const char *path,
+      const char *label, unsigned type)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   layout_menu_in_place       =
+      (menu_st->flags & MENU_ST_FLAG_PREVENT_POPULATE) != 0;
+   menu_st->flags            &= ~MENU_ST_FLAG_PREVENT_POPULATE;
+}
+
+/* Game Screens as the menu opens it, the cursor on Screen Layout */
+static void layout_menu_open(void)
+{
+   hdr_menu_video();
+   window_menu_ctx.populate_entries = layout_menu_populate;
+   window_menu_go("video_game_screens_settings");
+   window_menu_press(MENU_ACTION_OK);
+   window_menu_go("video_screen_layout");
+}
+
+/* Game Screens is shown with @layout's rows, the cursor on Screen
+ * Layout, which shows @layout */
+static bool layout_menu_shows(unsigned layout)
+{
+   static const char *const names[VIDEO_SCREEN_LAYOUT_LAST] = {
+      "Vertical", "Horizontal", "Auto", "Large + Small", "Hybrid",
+      "Single" };
+   struct menu_row_text fields;
+   char title_text[MENU_LABEL_MAX_LENGTH];
+   struct menu_row_view entry;
+   window_menu_entry("video_screen_layout", &entry, title_text, &fields);
+   return window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST)
+      && window_menu_on("video_screen_layout")
+      && string_is_equal(entry.value, names[layout])
+      && layout_menu_lists(&window_menu_shown, layout_menu_listed[layout]);
+}
+
+/* @layout picked in the list OK opens on Screen Layout */
+static void layout_menu_pick(unsigned layout)
+{
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST));
+   CHECK(window_menu_shown.size == VIDEO_SCREEN_LAYOUT_LAST);
+   menu_state_get_ptr()->selection_ptr = layout;
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(!layout_menu_in_place);
+}
+
+/* Each layout lists the rows it uses, and the desktop companion, which
+ * builds its pages once, them all. Left, Right, Start and the dropdown
+ * of Screen Layout list the new layout's at once, the cursor where it
+ * was. */
+static void test_layout_rows(void)
+{
+   settings_t *settings = config_get_ptr();
+   menu_rows_t list;
+   unsigned l;
+   load_fixture("");
+   for (l = 0; l < VIDEO_SCREEN_LAYOUT_LAST; l++)
+   {
+      settings->uints.video_screen_layout = l;
+      screen_menu_list(&list);
+      CHECK(layout_menu_lists(&list, layout_menu_listed[l]));
+      menu_rows_deinitialize(&list);
+      memset(&list, 0, sizeof(list));
+      menu_displaylist_build_list(&list, settings,
+            DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
+      CHECK(layout_menu_lists(&list, 0x1fu));
+      menu_rows_deinitialize(&list);
+   }
+   settings->uints.video_screen_layout = VIDEO_SCREEN_LAYOUT_VERTICAL;
+   layout_menu_open();
+   CHECK(layout_menu_shows(VIDEO_SCREEN_LAYOUT_VERTICAL));
+   for (l = 1; l < VIDEO_SCREEN_LAYOUT_LAST; l++)
+   {
+      window_menu_press(MENU_ACTION_RIGHT);
+      CHECK(settings->uints.video_screen_layout == l);
+      CHECK(layout_menu_in_place);
+      CHECK(layout_menu_shows(l));
+   }
+   while (l-- > 1)
+   {
+      window_menu_press(MENU_ACTION_LEFT);
+      CHECK(settings->uints.video_screen_layout == l - 1);
+      CHECK(layout_menu_in_place);
+      CHECK(layout_menu_shows(l - 1));
+   }
+   for (l = VIDEO_SCREEN_LAYOUT_LAST; l-- > 0; )
+   {
+      layout_menu_pick(l);
+      CHECK(settings->uints.video_screen_layout == l);
+      CHECK(layout_menu_shows(l));
+   }
+   layout_menu_pick(VIDEO_SCREEN_LAYOUT_HYBRID);
+   window_menu_press(MENU_ACTION_START);
+   CHECK(settings->uints.video_screen_layout
+         == VIDEO_SCREEN_LAYOUT_VERTICAL);
+   CHECK(layout_menu_in_place);
+   CHECK(layout_menu_shows(VIDEO_SCREEN_LAYOUT_VERTICAL));
+   hdr_menu_close();
+   load_fixture("");
+}
+
+/* The rows show and set the running views core's own values, Start gives
+ * back the global ones, and with no such core they are the global
+ * settings' */
+static void test_layout_rows_per_core(void)
+{
+   static const struct
+   {
+      const char *name;
+      const char *value;     /* the global one */
+      const char *stepped;   /* Right, once */
+      unsigned pref;
+   } rows[] = {
+      { "video_screen_swap", "ON", "OFF", VIDEO_LAYOUT_PREF_SWAP },
+      { "video_screen_ratio", "3.0", "3.5", VIDEO_LAYOUT_PREF_RATIO },
+      { "video_screen_small_position", "Left, Top", "Left",
+        VIDEO_LAYOUT_PREF_SMALL_POSITION },
+      { "video_screen_small_size", "70%", "75%",
+        VIDEO_LAYOUT_PREF_SMALL_SIZE },
+      { "video_screen_gap", "4", "5", VIDEO_LAYOUT_PREF_GAP }
+   };
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   static video_screen_prefs_t kept;
+   struct retro_video_views map;
+   video_layout_values_t global, now;
+   rarch_setting_t *row;
+   settings_t *settings        = config_get_ptr();
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   const unsigned all          =
+      VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1;
+   const unsigned layout       =
+      VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT);
+   char s[64];
+   unsigned i;
+   screen_menu_begin(&map, views, screens);
+   layout_menu_open();
+   CHECK(layout_menu_shows(VIDEO_SCREEN_LAYOUT_VERTICAL));
+   settings->flags &= ~SETTINGS_FLG_MODIFIED;
+   for (i = 0; i < VIDEO_SCREEN_LAYOUT_HYBRID; i++)
+      window_menu_press(MENU_ACTION_RIGHT);
+   CHECK(prefs->layout_set == layout);
+   CHECK(prefs->layout.layout == VIDEO_SCREEN_LAYOUT_HYBRID);
+   CHECK(settings->uints.video_screen_layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
+   CHECK(layout_menu_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
+   window_menu_press(MENU_ACTION_START);
+   CHECK(!prefs->layout_set);
+   CHECK(layout_menu_shows(VIDEO_SCREEN_LAYOUT_VERTICAL));
+   layout_menu_pick(VIDEO_SCREEN_LAYOUT_HYBRID);
+   CHECK(prefs->layout_set == layout);
+   CHECK(prefs->layout.layout == VIDEO_SCREEN_LAYOUT_HYBRID);
+   CHECK(settings->uints.video_screen_layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
+   CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
+   CHECK(layout_menu_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
+   hdr_menu_close();
+   video_driver_screen_layout_set(all, NULL);
+
+   /* Another global value for each of the rest */
+   settings->bools.video_screen_swap          = true;
+   settings->floats.video_screen_ratio        = 3.0f;
+   settings->uints.video_screen_small_position =
+      VIDEO_SMALL_POSITION_LEFT_TOP;
+   settings->uints.video_screen_small_size    = 70;
+   settings->uints.video_screen_gap           = 4;
+   video_driver_screen_layout_get(&global);
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      menu_value(rows[i].name, rows[i].value);
+      menu_action(rows[i].name, MENU_ACTION_RIGHT);
+      menu_value(rows[i].name, rows[i].stepped);
+      CHECK(prefs->layout_set == VIDEO_LAYOUT_PREF_BIT(rows[i].pref));
+      kept          = *prefs;
+      prefs->in_use = false;
+      video_driver_screen_layout_get(&now);
+      CHECK(screens_layout_is(&now, &global));
+      menu_value(rows[i].name, rows[i].value);
+      *prefs        = kept;
+      menu_action(rows[i].name, MENU_ACTION_START);
+      CHECK(!prefs->layout_set);
+      menu_value(rows[i].name, rows[i].value);
+   }
+   CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
+
+   /* A row left listed, or shown by the desktop companion, takes a value
+    * written elsewhere as the menu iterates */
+   row = menu_setting_find("video_screen_gap");
+   CHECK(row != NULL);
+   now     = global;
+   now.gap = 9;
+   video_driver_screen_layout_set(
+         VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_GAP), &now);
+   menu_setting_video_screens_shown();
+   if (row)
+   {
+      row->actions->repr(row, s, sizeof(s));
+      CHECK(string_is_equal(s, "9"));
+      /* And one written since, as the row is stepped */
+      now.gap = 20;
+      video_driver_screen_layout_set(
+            VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_GAP), &now);
+      CHECK(menu_action_handle_setting(row, 0, MENU_ACTION_RIGHT, false)
+            == 0);
+      CHECK(prefs->layout.gap == 21);
+   }
+   screen_menu_end();
+
+   /* No views core: the global settings, and Start their defaults */
+   screens_test_core();
+   menu_value("video_screen_gap", "4");
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      settings->flags &= ~SETTINGS_FLG_MODIFIED;
+      menu_action(rows[i].name, MENU_ACTION_RIGHT);
+      menu_value(rows[i].name, rows[i].stepped);
+      CHECK(settings->flags & SETTINGS_FLG_MODIFIED);
+   }
+   CHECK(!prefs->layout_set);
+   CHECK(!settings->bools.video_screen_swap);
+   CHECK(settings->floats.video_screen_ratio == 3.5f);
+   CHECK(settings->uints.video_screen_small_position
+         == VIDEO_SMALL_POSITION_LEFT);
+   CHECK(settings->uints.video_screen_small_size == 75);
+   CHECK(settings->uints.video_screen_gap == 5);
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+      menu_action(rows[i].name, MENU_ACTION_START);
+   video_driver_screen_layout_get(&now);
+   CHECK(!now.swap && now.ratio == VIDEO_SCREEN_RATIO_DEFAULT && !now.gap);
+   CHECK(now.small_position == VIDEO_SMALL_POSITION_RIGHT);
+   CHECK(now.small_size == VIDEO_SMALL_SIZE_MAX);
+   screens_test_core_done();
+   load_fixture("");
+}
+
+/* The desktop companion's Reset to default is a layout row's Start: the
+ * running core's own value goes and the global one stays. The menu
+ * drivers that say what Start does say it resets the row. */
+static void test_layout_rows_reset(void)
+{
+   static const struct
+   {
+      const char *name;
+      unsigned pref;
+   } rows[VIDEO_LAYOUT_PREF_COUNT] = {
+      { "video_screen_layout", VIDEO_LAYOUT_PREF_LAYOUT },
+      { "video_screen_swap", VIDEO_LAYOUT_PREF_SWAP },
+      { "video_screen_ratio", VIDEO_LAYOUT_PREF_RATIO },
+      { "video_screen_small_position", VIDEO_LAYOUT_PREF_SMALL_POSITION },
+      { "video_screen_small_size", VIDEO_LAYOUT_PREF_SMALL_SIZE },
+      { "video_screen_gap", VIDEO_LAYOUT_PREF_GAP }
+   };
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_layout_values_t global, own, now;
+   const menu_rows_t *shown    = &window_menu_shown;
+   settings_t *settings        = config_get_ptr();
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   unsigned left               =
+      VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1;
+   unsigned i;
+   screen_menu_begin(&map, views, screens);
+   settings->uints.video_screen_layout         = VIDEO_SCREEN_LAYOUT_HYBRID;
+   settings->bools.video_screen_swap           = true;
+   settings->floats.video_screen_ratio         = 3.0f;
+   settings->uints.video_screen_small_position =
+      VIDEO_SMALL_POSITION_LEFT_TOP;
+   settings->uints.video_screen_small_size     = 70;
+   settings->uints.video_screen_gap            = 4;
+   video_driver_screen_layout_get(&global);
+   own.layout         = VIDEO_SCREEN_LAYOUT_SINGLE;
+   own.swap           = false;
+   own.ratio          = 4.0f;
+   own.small_position = VIDEO_SMALL_POSITION_LEFT;
+   own.small_size     = 80;
+   own.gap            = 8;
+   video_driver_screen_layout_set(left, &own);
+   CHECK(prefs->layout_set == left);
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      rarch_setting_t *row = menu_setting_find(rows[i].name);
+      CHECK(menu_setting_reset_to_default(row));
+      left &= ~VIDEO_LAYOUT_PREF_BIT(rows[i].pref);
+      CHECK(prefs->layout_set == left);
+   }
+   video_driver_screen_layout_get(&now);
+   CHECK(screens_layout_is(&now, &global));
+   layout_menu_open();
+   CHECK(layout_menu_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      size_t at = window_menu_index(shown, rows[i].name);
+      if (at < shown->size)
+         CHECK(menu_cbs_start_resets_setting(
+                  (const menu_file_list_cbs_t*)shown->list[at].actiondata));
+   }
+   hdr_menu_close();
+   settings->uints.video_split_screens = 2;
+   CHECK(menu_setting_reset_to_default(
+            menu_setting_find("video_split_screens")));
+   CHECK(!settings->uints.video_split_screens);
+   prefs->in_use = false;
+   video_driver_screen_layout_get(&now);
+   CHECK(screens_layout_is(&now, &global));
+   prefs->in_use = true;
+   screen_menu_end();
+
+   /* No views core: the global values go to their defaults */
+   screens_test_core();
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+      CHECK(menu_setting_reset_to_default(menu_setting_find(rows[i].name)));
+   CHECK(!prefs->layout_set);
+   video_driver_screen_layout_get(&now);
+   CHECK(now.layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
+   CHECK(!now.swap && now.ratio == VIDEO_SCREEN_RATIO_DEFAULT && !now.gap);
+   CHECK(now.small_position == VIDEO_SMALL_POSITION_RIGHT);
+   CHECK(now.small_size == VIDEO_SMALL_SIZE_MAX);
+   screens_test_core_done();
+   load_fixture("");
+}
+
+/* Whether the value the row @name shows differs from the saved
+ * configuration's (bit 0) and from the default (bit 1); ~0u when one of
+ * them has nothing to compare it with */
+static unsigned layout_menu_differs(const char *name)
+{
+   bool saved = false, original = false;
+   const settings_t *settings = config_get_ptr();
+   const rarch_setting_t *row = menu_setting_find(name);
+   if (     !row
+         || !config_baseline_compare_setting(settings, row,
+            MENU_CHANGED_SETTING_SOURCE_CONFIG, &saved)
+         || !config_baseline_compare_setting(settings, row,
+            MENU_CHANGED_SETTING_SOURCE_DEFAULT, &original))
+      return ~0u;
+   return (saved ? 1u : 0) | (original ? 2u : 0);
+}
+
+/* The menu marks a changed layout row as it marks any other, by the value
+ * the row shows: the running views core's own where it has one */
+static void test_layout_rows_changed(void)
+{
+   static const char *const saved =
+      "video_screen_layout = \"1\"\n"
+      "video_screen_swap = \"true\"\n"
+      "video_screen_ratio = \"3.0\"\n"
+      "video_screen_small_position = \"3\"\n"
+      "video_screen_small_size = \"70\"\n"
+      "video_screen_gap = \"4\"\n"
+      "video_split_screens = \"1\"\n";
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_layout_values_t values;
+   settings_t *settings        = config_get_ptr();
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   const unsigned bits         =
+        VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT)
+      | VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_GAP);
+   unsigned i;
+
+   /* No views core: the global settings */
+   load_fixture(saved);
+   screens_test_core();
+   CHECK(layout_menu_differs("video_split_screens") == 2);
+   CHECK(layout_menu_differs("video_screen_layout") == 2);
+   for (i = 0; i < ARRAY_SIZE(layout_menu_rows); i++)
+      CHECK(layout_menu_differs(layout_menu_rows[i]) == 2);
+   settings->uints.video_split_screens = 2;
+   settings->uints.video_screen_layout = VIDEO_SCREEN_LAYOUT_HYBRID;
+   settings->uints.video_screen_gap    = 8;
+   CHECK(layout_menu_differs("video_split_screens") == 3);
+   CHECK(layout_menu_differs("video_screen_layout") == 3);
+   CHECK(layout_menu_differs("video_screen_gap") == 3);
+   settings->uints.video_split_screens = 0;
+   settings->uints.video_screen_layout = VIDEO_SCREEN_LAYOUT_VERTICAL;
+   settings->uints.video_screen_gap    = 0;
+   CHECK(layout_menu_differs("video_split_screens") == 1);
+   CHECK(layout_menu_differs("video_screen_layout") == 1);
+   CHECK(layout_menu_differs("video_screen_gap") == 1);
+   screens_test_core_done();
+
+   /* A views core without an entry, then with its own */
+   screen_menu_begin(&map, views, screens);
+   load_fixture(saved);
+   CHECK(prefs->in_use && !prefs->layout_set);
+   CHECK(layout_menu_differs("video_split_screens") == 2);
+   CHECK(layout_menu_differs("video_screen_layout") == 2);
+   CHECK(layout_menu_differs("video_screen_gap") == 2);
+   video_driver_screen_layout_get(&values);
+   values.layout = VIDEO_SCREEN_LAYOUT_VERTICAL;
+   values.gap    = 0;
+   video_driver_screen_layout_set(bits, &values);
+   CHECK(settings->uints.video_screen_layout
+         == VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+   CHECK(settings->uints.video_screen_gap == 4);
+   CHECK(layout_menu_differs("video_split_screens") == 2);
+   CHECK(layout_menu_differs("video_screen_layout") == 1);
+   CHECK(layout_menu_differs("video_screen_gap") == 1);
+   values.layout = VIDEO_SCREEN_LAYOUT_HYBRID;
+   values.gap    = 8;
+   video_driver_screen_layout_set(bits, &values);
+   CHECK(layout_menu_differs("video_screen_layout") == 3);
+   CHECK(layout_menu_differs("video_screen_gap") == 3);
+   /* Its entry as saved, over global values that are not */
+   settings->uints.video_screen_layout = VIDEO_SCREEN_LAYOUT_SINGLE;
+   settings->uints.video_screen_gap    = 9;
+   values.layout = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+   values.gap    = 4;
+   video_driver_screen_layout_set(bits, &values);
+   CHECK(layout_menu_differs("video_screen_layout") == 2);
+   CHECK(layout_menu_differs("video_screen_gap") == 2);
+   video_driver_screen_layout_set(bits, NULL);
+   CHECK(layout_menu_differs("video_screen_layout") == 3);
+   CHECK(layout_menu_differs("video_screen_gap") == 3);
+   screen_menu_end();
+   load_fixture("");
+}
+
 /* Each of these settings is listed in one list: Video's entries, Stereo
  * 3D, Game Screens, Headset and the Screen N pages */
 static void test_window_menu_one_place(void)
@@ -15919,6 +16373,8 @@ static void test_window_menu_one_place(void)
    static const char *const names[] = {
       "video_stereo_settings", "video_game_screens_settings",
       "video_stereo_mode", "video_stereo_swap_eyes", "video_screen_layout",
+      "video_screen_swap", "video_screen_ratio",
+      "video_screen_small_position", "video_screen_gap",
       "video_windows_enable", "video_screen_windows_restore",
       "video_screen1_settings", "video_screen2_settings",
       "video_screen1_display", "video_screen2_display",
@@ -15949,6 +16405,7 @@ static void test_window_menu_one_place(void)
    select_headset_driver(settings);
 #endif
    settings->uints.video_screen_window_dims[1] = VIDEO_SCALE_PACK(640, 480);
+   settings->uints.video_screen_layout = VIDEO_SCREEN_LAYOUT_LARGE_SMALL;
    for (l = 0; l < ARRAY_SIZE(lists) + 2; l++)
    {
       memset(&list, 0, sizeof(list));
@@ -15969,6 +16426,7 @@ static void test_window_menu_one_place(void)
          CHECK(seen[n] == 1);
       }
    settings->uints.video_screen_window_dims[1] = 0;
+   settings->uints.video_screen_layout = VIDEO_SCREEN_LAYOUT_VERTICAL;
 #ifdef HAVE_OPENXR
    strlcpy(settings->arrays.video_driver, driver,
          sizeof(settings->arrays.video_driver));
@@ -19951,6 +20409,10 @@ int main(int argc, char **argv)
    test_screen_shown_load_close();
    test_screen_menu_follows_published();
    test_screen_menu_rows_offer_values();
+   test_layout_rows();
+   test_layout_rows_per_core();
+   test_layout_rows_reset();
+   test_layout_rows_changed();
    test_window_menu_one_place();
    test_blank_unused_strings();
    test_blank_unused_hotkey();
