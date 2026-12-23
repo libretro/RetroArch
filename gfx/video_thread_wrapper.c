@@ -334,11 +334,13 @@ static INLINE bool video_thread_mem_held(thread_video_t *thr, int i)
 #define VIDEO_THREAD_STOCK_CONSUMED INT_MIN
 
 /* Main thread: whether frame buffer @i may be written now. One held
- * twice is read through each holder: never written. */
+ * twice is read through each holder: never written; nor is one with no
+ * room for a frame (hw_token_slots). */
 static INLINE bool video_thread_mem_writable(thread_video_t *thr, int i)
 {
    int loan = retro_atomic_load_acquire_int(&thr->frame.stock_loan);
-   return i >= 0 && !retro_atomic_load_acquire_int(&thr->frame.mem[i].busy)
+   return i >= 0 && thr->frame.mem[i].size >= thr->frame.buffer_size
+      && !retro_atomic_load_acquire_int(&thr->frame.mem[i].busy)
       && loan != i + 1 && loan != -(i + 1)
       && (i == thr->frame.slot[0].mem) + (i == thr->frame.slot[1].mem)
          + (i == thr->frame.spare_mem) < 2;
@@ -512,7 +514,8 @@ static void video_thread_mapping_prepare(thread_video_t *thr)
    video_thread_private_t *priv = (video_thread_private_t*)thr;
    const video_poke_interface_t *poke = thr->frame.mem_poke;
    unsigned i;
-   if (!poke || !poke->frame_mem_map || !poke->frame_mem_alloc
+   if (     thr->frame.hw_token_slots
+         || !poke || !poke->frame_mem_map || !poke->frame_mem_alloc
          || !poke->frame_mem_free || !poke->frame_mem_ready)
       return;
    for (i = 0; i < VIDEO_THREAD_FRAME_MEM_DRIVER; i++)
@@ -694,14 +697,16 @@ static void video_thread_mem_release(thread_video_t *thr, int i)
  * driver's frame memory, so a frame the push copied in, or the core
  * rendered into, goes up from where it lies. What is too small for the
  * slots goes first; the host buffers stay, for when every one of the
- * driver's is in flight. A driver without frame memory keeps them. */
+ * driver's is in flight. A driver without frame memory keeps them, and
+ * so does a hardware core, which has no use for either. */
 static void video_thread_mem_provision(thread_video_t *thr)
 {
    const video_poke_interface_t *poke = thr->frame.mem_poke;
    unsigned have = 0;
    int i, s;
 
-   if (     !thr->driver_data || !poke || !poke->frame_mem_alloc
+   if (     thr->frame.hw_token_slots
+         || !thr->driver_data || !poke || !poke->frame_mem_alloc
          || !poke->frame_mem_ready || !poke->frame_mem_free)
       return;
    if (poke->frame_mem_map)
@@ -4811,7 +4816,7 @@ static VIDEO_NOINLINE int video_thread_frame_held(thread_video_t *thr,
       uintptr_t b = (uintptr_t)thr->frame.slot[s].buffer;
       if (m < 0)
          continue;
-      if (f >= b && f - b < thr->frame.buffer_size)
+      if (f >= b && f - b < thr->frame.mem[m].size)
       {
          *off    = (size_t)(f - b);
          *stride = pitch;
@@ -5465,6 +5470,8 @@ static bool video_thread_init(thread_video_t *thr,
       max_size              *= max_size;
       max_size              *= info.source_fp16 ? 8 :
          (info.rgb32 ? sizeof(uint32_t) : sizeof(uint16_t));
+      thr->frame.hw_token_slots =
+         thr->video_st->hw_render.context_type != RETRO_HW_CONTEXT_NONE;
 
       /* The main thread copies core frames in here and the video
        * thread reads them back for upload; a cache-line start keeps
@@ -5479,10 +5486,12 @@ static bool video_thread_init(thread_video_t *thr,
          retro_atomic_int_init(&priv->mapping_pending[i].ready, 0);
       for (i = 0; i < 2; i++)
       {
-         if (!(thr->frame.slot[i].buffer = video_thread_host_alloc(max_size)))
+         size_t slot_size = thr->frame.hw_token_slots
+            ? VIDEO_THREAD_FRAME_MEM_TOKEN : max_size;
+         if (!(thr->frame.slot[i].buffer = video_thread_host_alloc(slot_size)))
             return false;
          thr->frame.mem[i].ptr     = thr->frame.slot[i].buffer;
-         thr->frame.mem[i].size    = max_size;
+         thr->frame.mem[i].size    = slot_size;
          thr->frame.mem[i].cached  = true;
          thr->frame.slot[i].mem    = (int)i;
       }
@@ -6452,6 +6461,7 @@ static bool video_thread_frame_slots_fit(thread_video_t *thr,
    unsigned i;
    bool withdrawn;
    uint8_t *buf[2];
+   size_t slot_size;
    size_t size = (size_t)input_scale * RARCH_SCALE_BASE;
    size       *= size;
    size       *= thr->info.source_fp16 ? 8 :
@@ -6465,8 +6475,9 @@ static bool video_thread_frame_slots_fit(thread_video_t *thr,
    if (!withdrawn || thr->frame.lent >= 0)
       return false;
 
-   buf[0] = video_thread_host_alloc(size);
-   buf[1] = buf[0] ? video_thread_host_alloc(size) : NULL;
+   slot_size = thr->frame.hw_token_slots ? VIDEO_THREAD_FRAME_MEM_TOKEN : size;
+   buf[0] = video_thread_host_alloc(slot_size);
+   buf[1] = buf[0] ? video_thread_host_alloc(slot_size) : NULL;
    if (!buf[1])
    {
       video_thread_host_free(buf[0]);
@@ -6494,7 +6505,7 @@ static bool video_thread_frame_slots_fit(thread_video_t *thr,
       while (thr->frame.mem[e].ptr)
          e++;
       thr->frame.mem[e].ptr     = buf[i];
-      thr->frame.mem[e].size    = size;
+      thr->frame.mem[e].size    = slot_size;
       thr->frame.mem[e].cached  = true;
       thr->frame.slot[i].mem    = e;
       thr->frame.slot[i].buffer = buf[i];

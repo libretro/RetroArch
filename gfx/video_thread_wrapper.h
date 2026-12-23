@@ -410,6 +410,8 @@ enum video_thread_vp_slot
 /* Driver frame memory taken at once: the slots, the spare, and enough
  * besides for the frames the GPU may still be reading */
 #define VIDEO_THREAD_FRAME_MEM_DRIVER 5
+/* Bytes in a slot buffer that stands for one until a frame needs it */
+#define VIDEO_THREAD_FRAME_MEM_TOKEN 64
 
 /* The frame ring's bookkeeping, one word: the slot the video thread
  * claims next, how many filled slots wait for it, and whether it is
@@ -925,10 +927,17 @@ typedef struct thread_video
        * place, which a copy into it is padded to; set with the main
        * thread waiting on the video thread */
       unsigned pitch_align;
-      /* Bytes allocated for each slot buffer at thread_init, from the
-       * core's declared maximum geometry. A core that hands over a
-       * larger frame than it declared is clamped to this. */
+      /* Bytes a slot buffer has for a frame, from the core's declared
+       * maximum geometry. A core that hands over a larger frame than it
+       * declared is clamped to this. */
       size_t   buffer_size;
+      /* The core renders with a hardware context, so its frames are not
+       * in the slots: these start with VIDEO_THREAD_FRAME_MEM_TOKEN
+       * bytes, never written, and the driver is asked for no frame
+       * memory. A frame it does hand over in memory takes a buffer of
+       * buffer_size bytes then, as any slot whose buffer is not
+       * writable does. Set at thread_init. */
+      bool     hw_token_slots;
       /* Main thread: buffer_size / current bytes per pixel. */
       size_t   pixel_capacity;
       struct video_thread_frame_slot

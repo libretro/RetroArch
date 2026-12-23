@@ -228,6 +228,48 @@ static void mappings(void)
    backend.phase = false;
    puts("PASS: renewable pointers, producer publication, tight core loans and deferred preparation");
 }
+/* A hardware core's slots stand for buffers: the driver is asked for
+ * none, and a frame in memory gets one of the whole size, a slot at a
+ * time and without the video thread. */
+static void hardware_tokens(void)
+{
+   static video_thread_private_t priv;
+   thread_video_t *thr = &priv.base;
+   struct retro_framebuffer fb;
+   unsigned i;
+   init_wrapper(&priv);
+   backend.enabled = backend.phase = true;
+   thr->frame.hw_token_slots = true;
+   thr->frame.mem[0].size = thr->frame.mem[1].size = VIDEO_THREAD_FRAME_MEM_TOKEN;
+   video_thread_mem_provision(thr);
+   video_thread_mapping_prepare(thr);
+   assert(!backend.calls && !priv.mapping_mask);
+   backend.phase = false;
+   for (i = 2; i < VIDEO_THREAD_FRAME_MEM; i++)
+      assert(!thr->frame.mem[i].ptr);
+   /* a frame the push copies in */
+   assert(video_thread_slot_writable(thr, 0, VIDEO_THREAD_TAKE_DRIVER));
+   i = (unsigned)thr->frame.slot[0].mem;
+   assert(i >= 2 && thr->frame.mem[i].size == 512);
+   assert(thr->frame.slot[0].buffer == thr->frame.mem[i].ptr);
+   assert(thr->frame.slot[1].mem == 1);
+   memset(thr->frame.slot[0].buffer, 1, 512);
+   /* the next one stays there */
+   assert(video_thread_slot_writable(thr, 0, VIDEO_THREAD_TAKE_DRIVER));
+   assert(thr->frame.slot[0].mem == (int)i);
+   /* and one the core renders into the loan */
+   retro_atomic_int_init(&thr->frame.state, VIDEO_THREAD_RING_MAKE(1, 0, false));
+   memset(&fb, 0, sizeof(fb));
+   fb.width = fb.height = 16;
+   fb.access_flags = RETRO_MEMORY_ACCESS_WRITE;
+   assert(thread_get_mapped_framebuffer(thr, &fb));
+   assert(fb.data != storage[1] && thr->frame.mem[thr->frame.slot[1].mem].size == 512);
+   memset(fb.data, 2, 512);
+   assert(!backend.calls);
+   for (i = 2; i < VIDEO_THREAD_FRAME_MEM; i++)
+      video_thread_host_free(thr->frame.mem[i].ptr);
+   puts("PASS: a hardware core's slots take whole buffers only for frames in memory");
+}
 static unsigned char cache_pixels[256], cache_other[256];
 static void pinned(void *data, const void *pixels, unsigned dims, size_t pitch)
 {
@@ -410,6 +452,7 @@ int main(void)
    }
    retirement();
    mappings();
+   hardware_tokens();
 #ifdef _WIN32
    device_memory();
 #endif
