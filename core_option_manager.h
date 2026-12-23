@@ -40,10 +40,10 @@ struct core_option
    /* val_hashes[i]: hash of vals[i].value; points
     * into the storage following the option array */
    uint32_t *val_hashes;
-   /* default_index, index: correspond to
-    * option *value* indices */
+   /* All three correspond to option *value* indices. */
    size_t default_index;
    size_t index;
+   size_t config_index;
    struct core_category *category;
    uint32_t key_hash;
    uint32_t next_member; /* One-based option index, zero ends the category. */

@@ -879,10 +879,14 @@ static void core_option_manager_apply_config(core_option_manager_t *opt,
    struct core_option *option = &opt->opts[idx];
    struct config_entry_list *entry;
    if (!option->key)
+   {
+      option->config_index = option->index;
       return;
+   }
    entry = config_get_entry(config_src ? config_src : opt->conf, option->key);
    if (entry)
       core_option_manager_get_val_idx(opt, idx, entry->value, &option->index);
+   option->config_index = option->index;
 }
 
 /* Parses a single legacy core options interface

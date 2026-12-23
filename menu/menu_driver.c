@@ -966,6 +966,37 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
                &differs) && differs)
          entry->flags |= MENU_ENTRY_FLAG_BASELINE_DIFFERS;
    }
+
+   {
+      core_option_manager_t *coreopts = NULL;
+      settings_t *settings            = config_get_ptr();
+
+      if (     settings->uints.menu_changed_setting_color
+                  != MENU_CHANGED_SETTING_COLOR_OFF
+            && (unsigned)settings->ints.menu_changed_setting_source
+                  < MENU_CHANGED_SETTING_SOURCE_LAST
+            && entry->type >= MENU_SETTINGS_CORE_OPTION_START
+            && entry->type < MENU_SETTINGS_CHEEVOS_START)
+      {
+         size_t option_index = entry->type - MENU_SETTINGS_CORE_OPTION_START;
+
+         if (     retroarch_ctl(RARCH_CTL_CORE_OPTIONS_LIST_GET, &coreopts)
+               && coreopts
+               && option_index < coreopts->size)
+         {
+            const struct core_option *option = &coreopts->opts[option_index];
+            size_t baseline_index = settings->ints.menu_changed_setting_source
+                  == MENU_CHANGED_SETTING_SOURCE_DEFAULT
+               ? option->default_index : option->config_index;
+
+            if (     option->num_values
+                  && option->index < option->num_values
+                  && baseline_index < option->num_values
+                  && option->index != baseline_index)
+               entry->flags |= MENU_ENTRY_FLAG_BASELINE_DIFFERS;
+         }
+      }
+   }
 #endif
 
    /* Inspect core options and set entries with only 2 options as

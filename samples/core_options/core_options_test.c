@@ -188,8 +188,14 @@ static void t_v2(void)
    if (i != (size_t)-1)
    {
       CHECK(opt->opts[i].index == 1, "t_flag config value not applied");
+      CHECK(opt->opts[i].config_index == 1
+            && opt->opts[i].default_index == 0,
+            "t_flag config and default baselines");
       CHECK(!strcmp(core_option_manager_get_val_label(opt, i), "ON"),
             "t_flag label not sanitised");
+      core_option_manager_set_val(opt, i, 0, false);
+      CHECK(opt->opts[i].index == 0 && opt->opts[i].config_index == 1,
+            "t_flag current value changed the config baseline");
    }
 
    i = find_option(opt, "t_full");
