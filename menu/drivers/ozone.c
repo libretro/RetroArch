@@ -12638,6 +12638,22 @@ static int ozone_menu_entry_action(
    /* Process input action */
    enum menu_action new_action;
    size_t new_selection;
+   /* A large playlist can finish several frames after the tile press.
+    * Only follow the original request while still idle on that tab. */
+   if (ozone->home.pending_path)
+   {
+      if (action != MENU_ACTION_NOOP || ozone->depth != 1
+            || ozone->categories_selection_ptr != ozone->home.pending_tab
+            || ozone->more_open || settings->uints.menu_ozone_main_menu_layout)
+         ozone_home_cancel_pending(&ozone->home);
+      else if (!playlist_init_cached_pending())
+      {
+         char *path = ozone->home.pending_path;
+         ozone->home.pending_path = NULL;
+         return ozone_home_dispatch(ozone, OZ_HOME_RECENT, 0, path,
+               ozone->home.pending_options);
+      }
+   }
    if (ozone->more_open)
    {
       action = ozone_more_input(ozone, menu_st, action);
@@ -12927,6 +12943,7 @@ static void ozone_free(void *data)
    {
       gfx_thumbnail_reset(&ozone->thumbnails.previous_picture);
       menu_displaylist_playlist_view_set_title_order(false);
+      ozone_home_cancel_pending(&ozone->home);
       ozone_home_clear(&ozone->home);
       free(ozone->cover_path);
       ozone->cover_path = NULL;
@@ -13790,6 +13807,7 @@ static void ozone_context_destroy(void *data)
    ozone->more_open = false;
    ozone->more_count = 0;
 
+   ozone_home_cancel_pending(&ozone->home);
    ozone_home_clear(&ozone->home);
    ozone->home.active = false;
    /* Signal the render path to stop using textures/fonts.
@@ -18028,6 +18046,7 @@ static void ozone_toggle(void *userdata, bool menu_on)
    ozone->more_count = 0;
 
    ozone->home.active = false;
+   ozone_home_cancel_pending(&ozone->home);
    ozone_home_clear(&ozone->home);
    if (menu_on && ozone->omarchy_active)
       ozone_omarchy_reload();
@@ -18491,6 +18510,7 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
    if (!ozone)
       return -1;
 
+   ozone_home_cancel_pending(&ozone->home);
    if (ozone->home.active && ozone_home_root(ozone)
          && y >= (unsigned)ozone->dimensions.header_height
          && y < VIDEO_SCALE_H(ozone->last_dims) - ozone->dimensions.footer_height)

@@ -28,6 +28,10 @@ typedef struct ozone_home
    unsigned char attempts[OZONE_HOME_PAGE];
    gfx_surface_t *scenes[4];
    unsigned count, shortcuts, tile, button, first, columns, dock_columns;
+   struct ozone_home_catalog *catalog;
+   char *pending_path;
+   unsigned pending_tab;
+   bool pending_options;
    unsigned page_start, total, page_size, saved_tile;
    bool grid;
    unsigned pointer_pos, press_pos;

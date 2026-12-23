@@ -259,6 +259,12 @@ playlist_config_t *playlist_get_config(playlist_t *playlist);
  **/
 playlist_t *playlist_init(const playlist_config_t *config);
 
+/* In-memory thumbnail metadata for mixed-source views. Never saved.
+ * Entries own copies of the strings and are released by playlist_free(). */
+playlist_t *playlist_view_new(void);
+bool playlist_view_append(playlist_t *view, const struct playlist_entry *entry,
+      const char *fallback_db);
+
 /* Resumable playlist parse.
  *
  * playlist_parse_begin() opens and sniffs the playlist file and

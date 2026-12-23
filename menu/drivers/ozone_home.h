@@ -120,7 +120,7 @@ static void ozone_home_add(ozone_home_t *h, bool lower, enum ozone_home_id id,
          ? msg_hash_to_str(ozone_home_style[id].label) : label, sizeof(item->label));
 }
 
-static void ozone_home_clear(ozone_home_t *h)
+static void ozone_home_clear_covers(ozone_home_t *h)
 {
    unsigned i;
    if (!h->covers)
@@ -130,6 +130,140 @@ static void ozone_home_clear(ozone_home_t *h)
       gfx_thumbnail_reset(&h->covers[i]);
    free(h->covers);
    h->covers = NULL;
+}
+
+/* One resumable reader, one metadata view, and an exclusive end offset
+ * per source (History first). No library scan runs on the carousel. */
+typedef struct ozone_home_catalog
+{
+   playlist_t *view, *source;
+   playlist_parse_t *reader;
+   playlist_dedup_t *seen;
+   unsigned *ends;
+   unsigned tab, tabs;
+   size_t next;
+   bool done;
+} ozone_home_catalog_t;
+
+static void ozone_home_catalog_stop(ozone_home_catalog_t *c)
+{
+   playlist_parse_abort(c->reader);
+   playlist_free(c->source);
+   playlist_dedup_free(c->seen);
+   c->reader = NULL;
+   c->source = NULL;
+   c->seen = NULL;
+   c->done = true;
+}
+
+static void ozone_home_clear(ozone_home_t *h)
+{
+   ozone_home_catalog_t *c = h->catalog;
+   ozone_home_clear_covers(h);
+   if (c)
+   {
+      ozone_home_catalog_stop(c);
+      playlist_free(c->view);
+      free(c->ends);
+      free(c);
+      h->catalog = NULL;
+   }
+}
+
+static bool ozone_catalog_budget(void *data)
+{
+   return cpu_features_get_time_usec() < *(retro_time_t*)data;
+}
+
+static playlist_t *ozone_home_catalog_step(ozone_handle_t *ozone,
+      const settings_t *settings, playlist_t *history)
+{
+   ozone_home_t *h = &ozone->home;
+   ozone_home_catalog_t *c = h->catalog;
+   retro_time_t deadline;
+   if (!c)
+   {
+      if (!ozone->horizontal_list.size)
+         return history;
+      c = (ozone_home_catalog_t*)calloc(1, sizeof(*c));
+      if (!c)
+         return history;
+      h->catalog = c;
+      c->tabs = (unsigned)ozone->horizontal_list.size;
+      c->ends = (unsigned*)calloc(c->tabs + 1, sizeof(*c->ends));
+      c->view = playlist_view_new();
+      c->seen = playlist_dedup_init();
+      if (!c->ends || !c->view || !c->seen)
+      {
+         ozone_home_catalog_stop(c);
+         playlist_free(c->view);
+         c->view = NULL;
+      }
+   }
+   if (c->done)
+      return c->view ? c->view : history;
+   deadline = cpu_features_get_time_usec() + 1500;
+   do
+   {
+      const char *name = NULL;
+      playlist_t *source = history;
+      if (c->tab)
+      {
+         if (c->tab > ozone->horizontal_list.size)
+            goto finish;
+         name = ozone->horizontal_list.list[c->tab - 1].path;
+         if (!c->source && !string_is_empty(name)
+               && string_is_equal_noncase(path_get_extension(name), "lpl"))
+         {
+            if (!c->reader)
+            {
+               playlist_config_t cfg = {0};
+               cfg.capacity = COLLECTION_SIZE;
+               cfg.old_format = settings->bools.playlist_use_old_format;
+               cfg.compress = settings->bools.playlist_compression;
+               cfg.fuzzy_archive_match = settings->bools.playlist_fuzzy_archive_match;
+               playlist_config_set_base_content_directory(&cfg,
+                     settings->bools.playlist_portable_paths
+                     ? settings->paths.directory_menu_content : NULL);
+               fill_pathname_join(cfg.path, settings->paths.directory_playlist,
+                     name, sizeof(cfg.path));
+               c->reader = playlist_parse_begin(&cfg);
+            }
+            if (c->reader)
+            {
+               if (!playlist_parse_step(c->reader, ozone_catalog_budget, &deadline))
+                  return c->view;
+               c->source = playlist_parse_end(c->reader);
+               c->reader = NULL;
+            }
+         }
+         source = c->source;
+      }
+      while (c->next < playlist_size(source))
+      {
+         const struct playlist_entry *e = NULL;
+         bool duplicate;
+         playlist_get_index(source, c->next++, &e);
+         duplicate = !e || string_is_empty(e->path)
+               || playlist_dedup_check_add(c->seen, c->view, e->path, true);
+         /* Preserve native History indexes, including duplicate paths. */
+         if ((!duplicate || !c->tab) && !playlist_view_append(c->view, e, name))
+            goto finish;
+         c->ends[c->tab] = (unsigned)playlist_size(c->view);
+         if (!(c->next % 32) && !ozone_catalog_budget(&deadline))
+            return c->view;
+      }
+      c->ends[c->tab] = (unsigned)playlist_size(c->view);
+      playlist_free(c->source);
+      c->source = NULL;
+      c->next = 0;
+      if (++c->tab > c->tabs)
+         goto finish;
+   } while (ozone_catalog_budget(&deadline));
+   return c->view;
+finish:
+   ozone_home_catalog_stop(c);
+   return c->view;
 }
 
 static bool ozone_home_root(const ozone_handle_t *ozone)
@@ -217,18 +351,20 @@ static unsigned ozone_home_grid_columns(unsigned dims)
    return w < height ? 3 : w * 2 >= height * 3 ? 6 : 5;
 }
 
-/* Only materialise the visible page. History indexes stay absolute for
- * native playlist dispatch, while thumbnails are indexed by page slot. */
+/* Only the visible page owns tiles and thumbnails. Indexes into the
+ * mixed-source view stay absolute across page and orientation changes. */
 static void ozone_home_grid_page(ozone_handle_t *ozone, playlist_t *pl,
       const menu_rows_t *rows, unsigned dims)
 {
    ozone_home_t *h = &ozone->home;
-   unsigned history = pl ? (unsigned)playlist_size(pl) : 0;
+   unsigned games = (unsigned)playlist_size(pl);
    unsigned i, absolute = h->page_start + h->tile;
    int library = ozone_home_row(rows, MENU_ENUM_LABEL_PLAYLISTS_TAB);
    h->columns = ozone_home_grid_columns(dims);
    h->page_size = h->columns * (h->columns == 3 ? 6 : 3);
-   h->total = history + (unsigned)ozone->horizontal_list.size + (library >= 0);
+   h->total = games;
+   if (!games || !h->catalog || h->catalog->done)
+      h->total += (unsigned)ozone->horizontal_list.size + (library >= 0);
    absolute = MIN(absolute, h->total ? h->total - 1 : 0);
    h->page_start = absolute / h->page_size * h->page_size;
    h->tile = absolute - h->page_start;
@@ -237,8 +373,8 @@ static void ozone_home_grid_page(ozone_handle_t *ozone, playlist_t *pl,
    h->lower = false;
    for (i = h->page_start; i < h->total && h->count < h->page_size; i++)
    {
-      unsigned idx = i < history ? 0 : i - history;
-      if (i < history)
+      unsigned idx = i < games ? 0 : i - games;
+      if (i < games)
       {
          const struct playlist_entry *e = NULL;
          playlist_get_index(pl, i, &e);
@@ -399,13 +535,43 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
    }
    if (!settings->bools.history_list_enable || ozone_home_tab(ozone, OZONE_SYSTEM_TAB_HISTORY) < 0)
       pl = NULL;
+   if (h->grid)
+   {
+      ozone_home_catalog_t *c = h->catalog;
+      /* Keep the pressed page stable until release. */
+      if (c && c->view && !initial && h->press >= 0)
+         pl = c->view;
+      else if (!c || !c->done)
+      {
+         size_t before = c ? playlist_size(c->view) : 0;
+         pl = ozone_home_catalog_step(ozone, settings, pl);
+         if (h->catalog && (h->catalog->done || before != playlist_size(pl)))
+         {
+            if (h->count < h->page_size || !before)
+               initial = true;
+            else
+            {
+               h->total = (unsigned)playlist_size(pl);
+               if (h->catalog->done)
+                  h->total += (unsigned)ozone->horizontal_list.size
+                        + (ozone_home_row(rows, MENU_ENUM_LABEL_PLAYLISTS_TAB) >= 0);
+            }
+         }
+      }
+      else if (c->view)
+         pl = c->view;
+   }
    if (h->grid && (initial || h->tile >= h->count
          || h->columns != ozone_home_grid_columns(dims)))
    {
-      ozone_home_clear(h);
+      ozone_home_clear_covers(h);
       ozone_home_grid_page(ozone, pl, rows, dims);
       if (!h->count)
+      {
+         ozone_home_clear(h);
          h->grid = false;
+         pl = g_defaults.content_history;
+      }
       initial = true;
    }
    if (initial && !h->grid)
@@ -501,18 +667,97 @@ static void ozone_home_move(ozone_home_t *h, int delta, bool wrap)
    *index = (unsigned)MAX(0, MIN(pos, count - 1));
 }
 
+static void ozone_home_cancel_pending(ozone_home_t *h)
+{
+   free(h->pending_path);
+   h->pending_path = NULL;
+}
+
+static int ozone_home_dispatch(ozone_handle_t *ozone, enum ozone_home_id id,
+      size_t index, char *game_path, bool options)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
+   struct menu_row_view entry;
+   size_t row = index;
+   if (id == OZ_HOME_RECENT)
+   {
+      /* Native lists may be sorted or filtered after parsing. */
+      for (row = 0; row < rows->size; row++)
+      {
+         const struct playlist_entry *e = NULL;
+         if (rows->list[row].type != FILE_TYPE_RPL_ENTRY)
+            continue;
+         if (game_path)
+         {
+            playlist_get_index(playlist_get_cached(), rows->list[row].entry_idx, &e);
+            if (e && string_is_equal(e->path, game_path))
+               break;
+         }
+         else if (rows->list[row].entry_idx == index)
+            break;
+      }
+      free(game_path);
+   }
+   if (row >= rows->size)
+      return 0;
+   menu->selection_ptr = row;
+   ozone_selection_changed(ozone, false);
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.path_buffer = menu->iterate_path;
+   entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
+   menu_entry_get(&entry, 0, row, NULL, false);
+   menu_entry_keep_label(&entry, menu->iterate_label);
+   {
+      int ret = generic_menu_entry_action(ozone, &entry, row, MENU_ACTION_OK);
+      /* Use the playlist's Run action, including its core selection
+       * and content checks. Never assume that the first row is Run. */
+      if (!ret && id == OZ_HOME_RECENT && !options && menu->userdata == ozone
+            && menu->entries.list && ozone->depth == 2)
+      {
+         int run;
+         rows = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
+         run = ozone_home_row(rows, MENU_ENUM_LABEL_RUN);
+         if (run >= 0)
+         {
+            menu->selection_ptr = (size_t)run;
+            MENU_ENTRY_INITIALIZE(entry);
+            entry.path_buffer = menu->iterate_path;
+            entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
+            menu_entry_get(&entry, 0, run, NULL, false);
+            menu_entry_keep_label(&entry, menu->iterate_label);
+            return generic_menu_entry_action(ozone, &entry, run, MENU_ACTION_OK);
+         }
+      }
+      return ret;
+   }
+}
+
 static int ozone_home_activate(ozone_handle_t *ozone, bool options)
 {
    ozone_home_t *h = &ozone->home;
    const ozone_home_item_t *item = h->lower ? &h->dock[h->button] : &h->tiles[h->tile];
    enum ozone_home_id id = item->id;
-   struct menu_state *menu = menu_state_get_ptr();
-   menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
-   struct menu_row_view entry;
    size_t row = item->index;
    int tab;
+   unsigned source = 0;
+   char *game_path = NULL;
    if (!ozone_home_root(ozone) || !h->active)
       return 0;
+   if (id == OZ_HOME_RECENT && h->grid && h->catalog && h->catalog->view)
+   {
+      ozone_home_catalog_t *c = h->catalog;
+      while (source <= c->tabs && row >= c->ends[source])
+         source++;
+      if (source)
+      {
+         const struct playlist_entry *e = NULL;
+         playlist_get_index(c->view, row, &e);
+         if (source > ozone->horizontal_list.size || !e || string_is_empty(e->path)
+               || !(game_path = strdup(e->path)))
+            return 0;
+      }
+   }
    h->active = false;
    ozone_home_clear(h);
    if (id == OZ_HOME_GRID)
@@ -557,53 +802,27 @@ static int ozone_home_activate(ozone_handle_t *ozone, bool options)
          }
          return 0;
       case OZ_HOME_RECENT:
-         tab = ozone_home_tab(ozone, OZONE_SYSTEM_TAB_HISTORY);
+         tab = source ? (int)(ozone->system_tab_end + source)
+               : ozone_home_tab(ozone, OZONE_SYSTEM_TAB_HISTORY);
          if (tab < 0)
+         {
+            free(game_path);
             return 0;
+         }
          ozone_sidebar_goto(ozone, (unsigned)tab);
          ozone->categories_active_idx_old = ozone->categories_selection_ptr;
-         rows = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
-         /* History can be filtered or sorted. Match its playlist index. */
-         for (row = 0; row < rows->size; row++)
-            if (rows->list[row].type == FILE_TYPE_RPL_ENTRY
-                  && rows->list[row].entry_idx == item->index)
-               break;
+         if (game_path && playlist_init_cached_pending())
+         {
+            h->pending_path = game_path;
+            h->pending_tab = (unsigned)tab;
+            h->pending_options = options;
+            return 0;
+         }
          break;
       default:
          break;
    }
-   if (row >= rows->size)
-      return 0;
-   menu->selection_ptr = row;
-   ozone_selection_changed(ozone, false);
-   MENU_ENTRY_INITIALIZE(entry);
-   entry.path_buffer = menu->iterate_path;
-   entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
-   menu_entry_get(&entry, 0, row, NULL, false);
-   menu_entry_keep_label(&entry, menu->iterate_label);
-   {
-      int ret = generic_menu_entry_action(ozone, &entry, row, MENU_ACTION_OK);
-      /* Use the playlist's Run action, including its core selection
-       * and content checks. Never assume that the first row is Run. */
-      if (!ret && id == OZ_HOME_RECENT && !options && menu->userdata == ozone
-            && menu->entries.list && ozone->depth == 2)
-      {
-         int run;
-         rows = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
-         run = ozone_home_row(rows, MENU_ENUM_LABEL_RUN);
-         if (run >= 0)
-         {
-            menu->selection_ptr = (size_t)run;
-            MENU_ENTRY_INITIALIZE(entry);
-            entry.path_buffer = menu->iterate_path;
-            entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
-            menu_entry_get(&entry, 0, run, NULL, false);
-            menu_entry_keep_label(&entry, menu->iterate_label);
-            return generic_menu_entry_action(ozone, &entry, run, MENU_ACTION_OK);
-         }
-      }
-      return ret;
-   }
+   return ozone_home_dispatch(ozone, id, row, game_path, options);
 }
 
 static int ozone_home_input(ozone_handle_t *ozone, enum menu_action action,
@@ -852,7 +1071,8 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
       char page[64];
       int bottom = VIDEO_SCALE_H(dims) - ozone->dimensions.footer_height;
       int end = h->top + (int)(h->page_size / h->columns) * h->pitch - gap;
-      snprintf(page, sizeof(page), "%u / %u", h->page_start + h->tile + 1, h->total);
+      snprintf(page, sizeof(page), "%u / %u%s", h->page_start + h->tile + 1, h->total,
+            h->catalog && !h->catalog->done ? " ..." : "");
       ozone_home_text(ozone, dims, page, w / 2, (bottom + end) / 2,
             w - gap * 2, ozone->theme->text_rgba, false);
       return;

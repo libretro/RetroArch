@@ -3163,6 +3163,37 @@ void playlist_clear(playlist_t *playlist)
    playlist->flags      &= ~CNT_PLAYLIST_FLG_STRINGS_SET;
 }
 
+playlist_t *playlist_view_new(void)
+{
+   playlist_t *view = (playlist_t*)calloc(1, sizeof(*view));
+   if (view)
+      view->config.capacity = COLLECTION_SIZE;
+   return view;
+}
+
+bool playlist_view_append(playlist_t *view, const struct playlist_entry *entry,
+      const char *fallback_db)
+{
+   struct playlist_entry *dst;
+   const char *db;
+   if (!view || !entry || view->config.path[0]
+         || view->entries_len >= view->config.capacity
+         || !playlist_entries_fit(view, view->entries_len + 1))
+      return false;
+   dst = &view->entries[view->entries_len];
+   memset(dst, 0, sizeof(*dst));
+   db = !string_is_empty(entry->db_name) ? entry->db_name : fallback_db;
+   if ((entry->path && !(dst->path = strdup(entry->path)))
+         || (entry->label && !(dst->label = strdup(entry->label)))
+         || (db && !(dst->db_name = strdup(db))))
+   {
+      playlist_free_entry(view, dst);
+      return false;
+   }
+   view->entries_len++;
+   return true;
+}
+
 /**
  * playlist_size:
  * @playlist           : Playlist handle.
