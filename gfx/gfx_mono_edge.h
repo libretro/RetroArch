@@ -14,9 +14,14 @@ static INLINE uint32_t gfx_mono_vertex(const uint16_t **stream,
    if (word & 0x8000)
    {
       uint32_t y;
-      /* Long vertical edges retain x and store absolute y in one word. */
-      if ((word & 0xe000) == 0xa000)
-         return (prev & 8191) | ((uint32_t)(word & 8191) << 13);
+      /* Absolute x includes 4096 (0x9000). The remaining words
+       * before a contour start encode one signed axis delta. */
+      if (word > 0x9000 && word < 0xc000)
+      {
+         if (word < 0xac00)
+            return prev + word - 0x9e00u;
+         return prev + (((uint32_t)word - 0xb600u) << 13);
+      }
       y = *(*stream)++;
       /* A contour can borrow literal deltas and absolute vertices.
        * The next contour start terminates the run in both streams. */

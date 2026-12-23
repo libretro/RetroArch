@@ -5301,15 +5301,24 @@ def shared_ranges(drawings):
     return kept, [(name, offsets[start], count) for name, start, count in index]
 
 
-def short_edge(dx, dy):
-    return -128 <= dx < 128 and -64 <= dy < 64
+def compact_edge(dx, dy):
+    """Return a single word, or None for an absolute vertex."""
+    if -128 <= dx < 128 and -64 <= dy < 64:
+        return (dx + 128) | ((dy + 64) << 8)
+    # Absolute x ends at 0x9000 (4096). Split the remaining words
+    # before 0xc000 between horizontal and vertical displacements.
+    if dy == 0 and -3584 < dx < 3584:
+        return 0x9e00 + dx
+    if dx == 0 and -2560 <= dy < 2560:
+        return 0xb600 + dy
+    return None
 
 
 def close_long_edge(contour):
     """Leave a two-word edge to the rasterizer's implicit close."""
     x, y, _ = contour[-1]
     for i, (u, v, _) in enumerate(contour):
-        if x != u and not short_edge(u - x, v - y):
+        if compact_edge(u - x, v - y) is None:
             return contour[i:] + contour[:i]
         x, y = u, v
     return contour
@@ -5327,14 +5336,11 @@ def encode_contours(drawings, rows):
             x, y, _ = contour[0]
             tail = []
             for u, v, _ in contour[1:]:
-                dx, dy = u - x, v - y
-                if short_edge(dx, dy):
-                    tail.append((dx + 128) | ((dy + 64) << 8))
-                elif dx == 0:
-                    # A vertical edge needs only the new 13-bit y.
-                    tail.append(0xa000 | v)
-                else:
+                edge = compact_edge(u - x, v - y)
+                if edge is None:
                     tail.extend((0x8000 | u, v))
+                else:
+                    tail.append(edge)
                 x, y = u, v
             # Match the entire encoded tail. Relative edges follow the new
             # start, and identical absolute edges reset both paths to the
