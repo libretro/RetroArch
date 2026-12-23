@@ -5303,21 +5303,35 @@ def shared_ranges(drawings):
 
 def encode_contours(drawings, rows):
     """Keep offsets in words and counts in vertices for shared ranges."""
-    offsets, encoded = {}, []
+    offsets, encoded, shapes = {}, [], {}
     pos = vertex = 0
     for name, points in drawings:
         words = []
-        prev_x = prev_y = 0
-        for x, y, first in points:
-            dx, dy = x - prev_x, y - prev_y
-            if first:
-                offsets[vertex] = pos + len(words)
-            if not first and -128 <= dx < 128 and -64 <= dy < 64:
-                words.append((dx + 128) | ((dy + 64) << 8))
-            else:
-                words.extend((0x8000 | (int(first) << 14) | x, y))
-            prev_x, prev_y = x, y
-            vertex += 1
+        for contour in split_contours(points, 0, len(points)):
+            start = offsets[vertex] = pos + len(words)
+            x, y, _ = contour[0]
+            tail = []
+            for u, v, _ in contour[1:]:
+                dx, dy = u - x, v - y
+                if -128 <= dx < 128 and -64 <= dy < 64:
+                    tail.append((dx + 128) | ((dy + 64) << 8))
+                else:
+                    tail.extend((0x8000 | u, v))
+                x, y = u, v
+            # Repeated controls can share a sequence of relative edges.
+            # Only reference literal runs, never another reference.
+            x, y, _ = contour[0]
+            key = tuple(tail)
+            if len(tail) > 1 and max(tail) < 0x8000:
+                owner = shapes.get(key)
+                if owner is not None and start - owner <= 65535:
+                    words.extend((0xe000 | x, y, start - owner))
+                    vertex += len(contour)
+                    continue
+                shapes[key] = start
+            words.extend((0xc000 | x, y))
+            words.extend(tail)
+            vertex += len(contour)
         encoded.append((name, words))
         pos += len(words)
     return encoded, [(name, offsets[start], count) for name, start, count in rows]

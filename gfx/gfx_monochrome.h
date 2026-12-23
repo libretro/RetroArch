@@ -41,6 +41,7 @@ static INLINE void gfx_mono_set_hit(unsigned char *p, unsigned i, uint16_t x)
 static bool gfx_mono_band(struct gfx_mono_work *work,
       const uint16_t *points, unsigned count, int offset, int rows, unsigned stride)
 {
+   const uint16_t *resume = NULL;
    uint32_t first, next;
    unsigned i, y;
    unsigned char *data = (unsigned char*)work->pixels;
@@ -48,12 +49,12 @@ static bool gfx_mono_band(struct gfx_mono_work *work,
    if (rows == GFX_MONO_SIDE)
       data += sizeof(work->pixels) - GFX_MONO_SIDE * 8 * GFX_MONO_STRIDE * sizeof(uint16_t);
    memset(work->counts, 0, sizeof(work->counts));
-   first = next = gfx_mono_vertex(&points, 0);
+   first = next = gfx_mono_vertex(&points, &resume, 0);
    for (i = 0; i < count; i++)
    {
       uint32_t a, b;
       int x0, y0, x1, y1, row, numerator, dx, dy;
-      gfx_mono_edge(&points, count - i, &first, &next, &a, &b);
+      gfx_mono_edge(&points, &resume, count - i, &first, &next, &a, &b);
       if ((a >> 13) > (b >> 13))
       {
          uint32_t temp = a;
