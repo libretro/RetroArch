@@ -1,4 +1,5 @@
 # Future
+- RUN-AHEAD: Preemptive Frames is no longer turned off for good when a core refuses the states from before a change it cannot go back across, such as a map it has loaded since; they are dropped and it carries on from the frame at hand
 - LIBRETRO-COMMON/ZAR: zar_lend, for a caller that has the archive in memory (a mapping): a compressed block is decoded from where it lies instead of being copied out of the mapping first; zar_feed is unchanged
 - LIBRETRO-COMMON/RSLC: texelFetch of a 1D or 2D texture reads the level it is given in the Direct3D 11 and 12 bytecode. The level was put after the coordinates, where Direct3D takes it from the address's last component alone: the texels came from whatever level was left in that register, most often from none
 - VIDEO: A lost GPU device (a driver reset or crash) is recovered from with a core that asks for its context to be kept (cache_context) too: Vulkan and Direct3D 11 kept the lost device for it, came back up on it and lost it again until the recovery gave up. The core gets context_destroy and context_reset instead

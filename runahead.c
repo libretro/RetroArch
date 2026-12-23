@@ -77,6 +77,8 @@ static struct retro_savestate_lifetime serialization_interface;
 static enum retro_execution_phase serialization_phase_value;
 static bool serialization_managed;
 static bool serialization_secondary_logged;
+/* Preemptive Frames' last load was refused */
+static bool preempt_load_refused;
 
 enum retro_execution_phase runahead_get_execution_phase(void)
 {
@@ -2648,6 +2650,8 @@ bool preempt_init(void *data)
       audio_driver_frame_end();
    }
 
+   preempt_load_refused = false;
+
    /* Allocate - same 'frames' setting as runahead */
    if ((_msg = preempt_allocate(runloop_st, run_ahead_frames)))
       goto error;
@@ -2827,9 +2831,22 @@ static bool preempt_run_impl(preempt_t *preempt, void *data)
       if (!serialization_load(
             preempt->buffer[preempt->start_ptr], preempt->state_size))
       {
+         /* A core may refuse the states from before a change it cannot go
+          * back across, as a map it has loaded since: they are dropped,
+          * and this frame runs with no replay. Refused again with none
+          * loaded in between, it takes no states. */
+         if (!preempt_load_refused && !serialization_interface.release)
+         {
+            AUDIO_FLAGS_CLEAR(audio_st, AUDIO_FLAG_SUSPENDED);
+            video_state_get_ptr()->main_flags |=  VIDEO_FLAG_ACTIVE;
+            preempt_load_refused = true;
+            preempt->frame_count  = 0;
+            goto run;
+         }
          _msg = msg_hash_to_str(MSG_PREEMPT_FAILED_TO_LOAD_STATE);
          goto error;
       }
+      preempt_load_refused = false;
 
       /* The frames since start_ptr again, with the input that changed:
        * kept in place of their first run. */
@@ -2864,6 +2881,7 @@ static bool preempt_run_impl(preempt_t *preempt, void *data)
          goto error;
    }
 
+run:
    serialization_phase_value = RETRO_EXECUTION_PHASE_RETAINED;
    /* Save current state and set start_ptr to oldest state. A rewind
     * push left for this point serializes it for both; a managed state
