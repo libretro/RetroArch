@@ -207,7 +207,7 @@ enum menu_art_style
 
 /* Playlist-only IDs are for rendering, never platform cache indices. */
 unsigned menu_playlist_icon_id(const char *name);
-const uint32_t *menu_system_contour(unsigned id, unsigned *count);
+const uint16_t *menu_system_contour(unsigned id, unsigned *count);
 
 void menu_mono_saturn(uint32_t *pixels, unsigned side);
 void menu_system_finish_mask(uint32_t *pixels, unsigned id);

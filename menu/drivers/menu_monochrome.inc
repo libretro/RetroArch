@@ -105,7 +105,7 @@ static size_t menu_mono_index(unsigned id)
    return xmb_mono_find(name);
 }
 
-const uint32_t *menu_system_contour(unsigned id, unsigned *count)
+const uint16_t *menu_system_contour(unsigned id, unsigned *count)
 {
    size_t index = menu_mono_index(id);
    if (index >= ARRAY_SIZE(xmb_mono_icons))

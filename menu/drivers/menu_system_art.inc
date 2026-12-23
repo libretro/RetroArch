@@ -2372,24 +2372,25 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
 #include "menu_monochrome.inc"
 #endif
 
+#include "../../gfx/gfx_mono_edge.h"
+
 /* Mark crossings in the destination's 4 x 8 sample masks. Propagating
  * parity across each row preserves holes without a second image buffer. */
 static bool menu_system_outline(uint32_t *p, unsigned id)
 {
-   unsigned count, i, first = 0, y, end;
-   const uint32_t *points = menu_system_contour(id, &count);
+   uint32_t first, next;
+   unsigned count, i, y, end;
+   const uint16_t *points = menu_system_contour(id, &count);
    const int unit = 4096 / (MENU_ART_SIZE * 8);
    if (!points)
       return false;
+   first = next = gfx_mono_vertex(&points, 0);
    for (i = 0; i < count; i++)
    {
-      uint32_t a = points[i], b;
+      uint32_t a, b;
       int x0, x1, y0, y1, dx, span, numerator;
-      if (a & (1u << 26))
-         first = i;
-      b = i + 1 == count || (points[i + 1] & (1u << 26))
-            ? points[first] : points[i + 1];
-      if ((a & 0x3ffe000u) > (b & 0x3ffe000u))
+      gfx_mono_edge(&points, count - i, &first, &next, &a, &b);
+      if ((a >> 13) > (b >> 13))
       {
          uint32_t tmp = a;
          a = b;

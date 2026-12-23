@@ -34,26 +34,27 @@ static INLINE void gfx_mono_set_hit(unsigned char *p, unsigned i, uint16_t x)
    p[2*i+1] = src[1];
 }
 
+#include "gfx_mono_edge.h"
+
 /* Collect edge crossings only on the scanlines touched by each edge.
  * Half-open intervals avoid counting a shared vertex twice. */
 static bool gfx_mono_band(struct gfx_mono_work *work,
-      const uint32_t *points, unsigned count, int offset, int rows, unsigned stride)
+      const uint16_t *points, unsigned count, int offset, int rows, unsigned stride)
 {
-   unsigned i, first = 0, y;
+   uint32_t first, next;
+   unsigned i, y;
    unsigned char *data = (unsigned char*)work->pixels;
    unsigned char *saved = data + 3 * GFX_MONO_SIDE * GFX_MONO_SIDE;
    if (rows == GFX_MONO_SIDE)
       data += sizeof(work->pixels) - GFX_MONO_SIDE * 8 * GFX_MONO_STRIDE * sizeof(uint16_t);
    memset(work->counts, 0, sizeof(work->counts));
+   first = next = gfx_mono_vertex(&points, 0);
    for (i = 0; i < count; i++)
    {
-      uint32_t a = points[i], b;
+      uint32_t a, b;
       int x0, y0, x1, y1, row, numerator, dx, dy;
-      if (a & (1u << 26))
-         first = i;
-      b = i+1 == count || (points[i+1] & (1u << 26))
-            ? points[first] : points[i+1];
-      if ((a & 0x3ffe000u) > (b & 0x3ffe000u))
+      gfx_mono_edge(&points, count - i, &first, &next, &a, &b);
+      if ((a >> 13) > (b >> 13))
       {
          uint32_t temp = a;
          a = b;
@@ -162,7 +163,7 @@ static bool gfx_mono_band(struct gfx_mono_work *work,
  * first three quarters of the buffer for 96 crossings per subrow in
  * two bands, leaving the last quarter for one coverage byte per pixel. */
 static bool gfx_mono_outline(struct gfx_mono_work *work,
-      const uint32_t *points, unsigned count)
+      const uint16_t *points, unsigned count)
 {
    unsigned i;
    const unsigned size = GFX_MONO_SIDE * GFX_MONO_SIDE;
