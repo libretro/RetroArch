@@ -14837,7 +14837,11 @@ static void video_driver_session_alloc_fallback(
    video_st->session_fallback_pitch = VIDEO_SCALE_W(dims)
          * video_driver_session_bpp(video_st->pix_fmt);
    /* consoles that draw with the GPU have no pixels here */
-   if (dims && !video_session_hw_active())
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (video_session_hw_active())
+      dims = 0;
+#endif
+   if (dims)
       video_st->session_fallback = calloc(VIDEO_SCALE_H(dims),
             video_st->session_fallback_pitch);
 }
