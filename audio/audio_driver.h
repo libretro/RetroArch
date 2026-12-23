@@ -1038,6 +1038,7 @@ typedef struct
                                           by the thread that closes the windows. */
    uint64_t sink_offered_raw;          /* output frames offered, as offered */
    uint64_t sink_accepted;             /* output frames the driver took */
+   uint64_t sink_accepted_seen;        /* sink_accepted at the last write */
    /* The estimate: windows of a few seconds, each read as a change in
     * the counts above and in the device's consumption, kept when it
     * measures the clocks and summed; the bias is the summed ratio.
@@ -1160,8 +1161,9 @@ typedef struct
     * while the device plays down what it queued. See
     * audio_driver_fastforward_end(). */
    retro_atomic_int_t    ff_drain_frames;
-   /* The driver's underrun count when the core's first audio reached the
-    * device, and whether it has: silence while loading is not counted. */
+   /* The driver's underrun count at the first write the device took
+    * frames from after the stream was reset, and whether there has been
+    * one: silence while loading is not counted. */
    size_t                underruns_base;
    retro_atomic_int_t    underruns_based;
 
@@ -1919,8 +1921,9 @@ void audio_driver_set_core_multi(bool core_multi);
  * not intercepting. */
 void audio_driver_set_float_gate(audio_driver_float_gate_t gate);
 
-/* Periods the device played silence for want of audio since the core's
- * first audio reached it, where the driver counts them; 0 otherwise. */
+/* Periods the device played silence for want of audio since it first
+ * took frames after the stream was reset, where the driver counts them;
+ * 0 otherwise. */
 size_t audio_driver_get_underruns(void);
 
 enum audio_thread_grant audio_driver_get_thread_grant(void);

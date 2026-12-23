@@ -3920,9 +3920,12 @@ static void audio_driver_sink_refused(audio_driver_state_t *audio_st)
 {
    uint64_t offered  = audio_st->sink_offered_raw;
    uint64_t accepted = audio_st->sink_accepted;
-   if (accepted && !retro_atomic_load_acquire_int(&audio_st->underruns_based))
+   bool     took     = accepted > audio_st->sink_accepted_seen;
+   audio_st->sink_accepted_seen = accepted;
+   if (took && !retro_atomic_load_acquire_int(&audio_st->underruns_based))
    {
-      /* The core's first audio: the overlay's figures start here */
+      /* The first frames the device took since the stream was reset:
+       * the overlay's figures start here */
       const audio_driver_t *audio  = audio_st->current_audio;
       audio_st->underruns_base     = audio->underruns
             ? audio->underruns(audio_st->context_audio_data) : 0;
@@ -9672,6 +9675,7 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
    audio_driver_st.sink_offered        = 0.0;
    audio_driver_st.sink_offered_raw    = 0;
    audio_driver_st.sink_accepted       = 0;
+   audio_driver_st.sink_accepted_seen  = 0;
    audio_driver_st.sink_applied        = 0;
    audio_driver_st.sink_rate_hz        = 0.0;
    audio_driver_st.sink_source_hz      = 0.0;
@@ -17420,6 +17424,7 @@ static void audio_driver_rate_apply(void *userdata)
    audio_st->sink_offered            = 0.0;
    audio_st->sink_offered_raw        = 0;
    audio_st->sink_accepted           = 0;
+   audio_st->sink_accepted_seen      = 0;
    audio_st->sink_applied            = 0;
    audio_st->sink_rate_hz            = 0.0;
    audio_st->sink_source_hz          = 0.0;

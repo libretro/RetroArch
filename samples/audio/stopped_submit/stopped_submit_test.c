@@ -12,7 +12,8 @@
  * driver's running state at the time.
  *
  * Also that the underrun count leaves out the silence a device plays
- * while content loads, before the core's first audio. */
+ * while content loads, until it next takes frames, across a carried
+ * driver and a reopened one. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,7 +24,8 @@
 static int16_t  source_i[FRAMES * 2];
 static float    source_f[FRAMES * 2];
 static size_t   device_bytes;
-static size_t   device_underruns;
+static size_t   device_underruns, first_audio_underruns;
+static bool     device_refuses;
 static unsigned write_calls, writes_while_stopped;
 static bool     device_running;
 static unsigned failures;
@@ -64,7 +66,7 @@ static ssize_t test_write(void *data, const void *buf, size_t len)
    write_calls++;
    if (!device_running)
       writes_while_stopped++;
-   return (ssize_t)len;
+   return device_refuses ? 0 : (ssize_t)len;
 }
 
 static bool test_stop(void *data)
@@ -302,25 +304,55 @@ static void test_session_mix(void)
 
 static void test_load_underruns(void)
 {
-   size_t started = device_underruns;
+   audio_driver_state_t *st = &audio_driver_st;
 
    printf("underruns while loading:\n");
    device_underruns += 2;
    expect("a starved core is counted",
-         audio_driver_get_underruns() == device_underruns - 30);
+         audio_driver_get_underruns() == device_underruns - first_audio_underruns);
 
+   st->free_samples_count = 5;
    expect("the driver is carried to the next content",
          audio_driver_session_carry(44100.0));
    device_underruns += 40;
-   expect("silence before the core's first audio is not counted",
-         started == 30 && audio_driver_get_underruns() == 0);
-   audio_driver_sample_batch(source_i, FRAMES);
-   expect("the count starts at zero with that audio",
+   expect("silence before the first audio is not counted",
          audio_driver_get_underruns() == 0);
-   expect("and so do the buffer statistics",
-         audio_driver_st.free_samples_count == 0);
+   device_refuses = true;
+   audio_driver_sample_batch(source_i, FRAMES);
+   device_refuses = false;
+   device_underruns += 4;
+   expect("a write the device refuses does not start the count",
+         audio_driver_get_underruns() == 0 && st->free_samples_count == 5);
+   audio_driver_sample_batch(source_i, FRAMES);
+   expect("the count starts at zero with the first frames it takes",
+         audio_driver_get_underruns() == 0);
+   expect("and so do the buffer statistics", st->free_samples_count == 0);
    device_underruns += 3;
    expect("it counts from there", audio_driver_get_underruns() == 3);
+}
+
+/* The device's count runs on across the reopen, as a kept device's does. */
+static void test_reopen_underruns(settings_t *settings)
+{
+   printf("underruns across a reopened driver:\n");
+   audio_driver_deinit();
+   device_underruns += 7;
+   if (!audio_driver_init_internal(settings, false))
+      abort();
+   audio_driver_publish_runloop();
+   expect("silence before the first audio is not counted",
+         audio_driver_get_underruns() == 0);
+   device_refuses = true;
+   audio_driver_sample_batch(source_i, FRAMES);
+   device_refuses = false;
+   device_underruns += 4;
+   expect("a write the device refuses does not start the count",
+         audio_driver_get_underruns() == 0);
+   audio_driver_sample_batch(source_i, FRAMES);
+   expect("the count starts at zero with the first frames it takes",
+         audio_driver_get_underruns() == 0);
+   device_underruns += 2;
+   expect("it counts from there", audio_driver_get_underruns() == 2);
 }
 
 int main(void)
@@ -376,7 +408,7 @@ int main(void)
    printf("core audio against a stopped driver:\n");
 
    /* Before any audio */
-   device_underruns = 30;
+   device_underruns = first_audio_underruns = 30;
    submit_all();
    expect("a driver that came up running takes core audio", write_calls > 0);
    expect("recording receives complete PCM from all core callback styles",
@@ -407,6 +439,7 @@ int main(void)
    test_session_mix();
    record_st->data = NULL;
    record_st->driver = NULL;
+   test_reopen_underruns(settings);
    audio_driver_deinit();
 
    if (failures)
