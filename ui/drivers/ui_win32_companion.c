@@ -154,7 +154,8 @@ static void cw_t_into(cw_tchar *dst, int cap, const char *utf8)
       /* through UTF-16 on the stack, as utf8_to_local_string_alloc goes
        * through the heap; Windows 95 has no UTF-8 and takes it as is */
       wchar_t wide[CW_TEXT_STACK];
-      char   *local;
+      char short_text[CW_TEXT_STACK];
+      char *local;
       if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, CW_TEXT_STACK) > 0)
       {
          if (WideCharToMultiByte(CP_ACP, 0, wide, -1, dst, cap, NULL, NULL) > 0)
@@ -166,10 +167,11 @@ static void cw_t_into(cw_tchar *dst, int cap, const char *utf8)
          return;
       }
       dst[0] = 0;
-      if ((local = utf8_to_local_string_alloc(utf8)))
+      if ((local = utf8_to_local_string_buf_or_alloc(utf8, short_text, sizeof(short_text))))
       {
          strlcpy(dst, local, (size_t)cap);
-         free(local);
+         if (local != short_text)
+            free(local);
       }
    }
 #else
@@ -226,12 +228,14 @@ static void cw_u8_into(char *dst, size_t cap, const cw_tchar *src)
    /* straight into @dst; only one that does not fit goes through a copy */
    if (!WideCharToMultiByte(CP_UTF8, 0, src, -1, dst, (int)cap, NULL, NULL))
    {
-      char *u8 = utf16_to_utf8_string_alloc(src);
+      char local[CW_TEXT_STACK];
+      char *u8 = utf16_to_utf8_string_buf_or_alloc(src, local, sizeof(local));
       dst[0]   = '\0';
       if (u8)
       {
          strlcpy(dst, u8, cap);
-         free(u8);
+         if (u8 != local)
+            free(u8);
       }
    }
 #endif

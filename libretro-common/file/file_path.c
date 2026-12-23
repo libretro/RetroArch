@@ -1075,6 +1075,7 @@ char *path_resolve_lexical(char *s, size_t len)
 static size_t path_copy_wide(char *s, size_t len, const wchar_t *path)
 {
    int bytes = WideCharToMultiByte(CP_UTF8, 0, path, -1, NULL, 0, NULL, NULL);
+   char local[256];
    char *tmp;
    size_t used;
 
@@ -1083,10 +1084,11 @@ static size_t path_copy_wide(char *s, size_t len, const wchar_t *path)
       return (size_t)bytes - 1;
 
    /* Preserve byte-wise truncation and the code page fallback. */
-   if (!(tmp = utf16_to_utf8_string_alloc(path)))
+   if (!(tmp = utf16_to_utf8_string_buf_or_alloc(path, local, sizeof(local))))
       return 0;
    used = strlcpy(s, tmp, len);
-   free(tmp);
+   if (tmp != local)
+      free(tmp);
    return used;
 }
 #endif
