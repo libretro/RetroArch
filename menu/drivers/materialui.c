@@ -622,7 +622,6 @@ typedef struct
 typedef struct
 {
    struct menu_row_view entry;
-   char sublabel[MENU_LABEL_MAX_LENGTH];
    char title[MENU_LABEL_MAX_LENGTH];
    materialui_node_t node;
    struct menu_row_text fields;
@@ -17112,7 +17111,9 @@ static int materialui_list_push(void *data, void *userdata,
 {
    materialui_handle_t *mui = (materialui_handle_t*)userdata;
    menu_rows_t *list = info->list;
-   size_t i, begin, end, anchor;
+   size_t i, begin, end, anchor, count, help_count, bytes;
+   const settings_t *settings;
+   char *help;
    enum msg_hash_enums setting_id;
    int top, bottom, above, below, left, right, gap;
    unsigned row;
@@ -17153,10 +17154,22 @@ static int materialui_list_push(void *data, void *userdata,
    if (MAX(above, below) < (int)row || right - left < (int)(mui->margin * 5 + row * 2))
       return -1;
    popup = &mui->popup;
-   popup->rows = (materialui_popup_row_t*)calloc(end - begin, sizeof(*popup->rows));
+   /* Keep help in the snapshot tail only for rows that display it. */
+   settings = config_get_ptr();
+   count = end - begin;
+   help_count = !settings->bools.menu_show_sublabels ? 0
+         : settings->bools.menu_show_sublabels_current_selection_only ? 1 : count;
+   if (count > SIZE_MAX / sizeof(*popup->rows))
+      return -1;
+   bytes = count * sizeof(*popup->rows);
+   if (help_count > (SIZE_MAX - bytes) / MENU_LABEL_MAX_LENGTH)
+      return -1;
+   popup->rows = (materialui_popup_row_t*)calloc(1,
+         bytes + help_count * MENU_LABEL_MAX_LENGTH);
    if (!popup->rows)
       return -1;
-   popup->count = end - begin;
+   help = (char*)(popup->rows + count);
+   popup->count = count;
    popup->anchor = anchor - begin;
    popup->dims = mui->last_dims;
    popup->parent_scroll = mui->scroll_y;
@@ -17197,9 +17210,11 @@ static int materialui_list_push(void *data, void *userdata,
       r->entry.value_buffer = r->fields.value;
       r->entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED
             | MENU_ENTRY_FLAG_VALUE_ENABLED | MENU_ENTRY_FLAG_BASELINE_ENABLED;
-      if (config_get_ptr()->bools.menu_show_sublabels &&
-            (!config_get_ptr()->bools.menu_show_sublabels_current_selection_only || i == anchor))
-         r->entry.sublabel_buffer = r->sublabel;
+      if (help_count == count || (help_count && i == anchor))
+      {
+         r->entry.sublabel_buffer = help;
+         help += MENU_LABEL_MAX_LENGTH;
+      }
       menu_entry_get(&r->entry, 0, i, list, true);
    }
    if (popup->rows)
