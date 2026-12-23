@@ -181,7 +181,7 @@ twice a second, and are not answered:
 
 | Text | Sent while |
 | --- | --- |
-| `linkHere "<game>" <protocol> "<player>" ""` | The console's head to head menu is up |
+| `linkHere "<game>" <protocol> "<player>" ""` | The console's Link Play menu is up |
 | `linkHost "<game>" <protocol> "<player>" "<map>"` | It runs a match that others can join |
 
 `<game>` and `<protocol>` are the engine's `com_gamename` and `protocol`; one
