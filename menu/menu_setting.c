@@ -11377,6 +11377,9 @@ static uint8_t settings_bind_rows[MAX_USERS][RARCH_FIRST_META_KEY];
 typedef char settings_bind_limit[(RARCH_FIRST_META_KEY < SETTINGS_BIND_SLOTS) ? 1 : -1];
 static uint8_t settings_bind_ids[SETTINGS_BIND_SLOTS];
 static unsigned         settings_lazy_screen_base;
+#ifdef HAVE_NETWORKING
+static unsigned         settings_lazy_netplay_variable_rows;
+#endif
 #endif
 static unsigned         settings_lazy_nbuilders;
 static unsigned         settings_lazy_peak;
@@ -18067,23 +18070,41 @@ static void settings_build_cloud_sync(
 
             ADD_DESC(cs_desc_0);
 
-      CONFIG_STRING_OPTIONS(
-            list, list_info,
-            settings->arrays.cloud_sync_driver,
-            sizeof(settings->arrays.cloud_sync_driver),
-            MENU_ENUM_LABEL_CLOUD_SYNC_DRIVER,
-            MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_DRIVER,
-            "null",
-            config_get_cloud_sync_driver_options(),
-            &group_info,
-            &subgroup_info,
-            parent_group,
-            general_write_handler,
-            general_read_handler);
-      SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_IS_DRIVER);
-      setting_direction_actions(&(*list)[list_info->index - 1],
-            setting_string_action_left_driver, setting_string_action_right_driver,
-            setting_action_ok_uint, NULL);
+      {
+         const char *values = NULL;
+         bool owned = false;
+         if (!list_info->indexing)
+         {
+            if (list_info->label_bytes)
+               values = char_list_special_into(STRING_LIST_CLOUD_SYNC_DRIVERS,
+                     (char*)(*list + list_info->size), list_info->label_bytes, NULL);
+            if (!values)
+            {
+               values = config_get_cloud_sync_driver_options();
+               owned = true;
+            }
+         }
+
+         CONFIG_STRING_OPTIONS_BORROWED(
+               list, list_info,
+               settings->arrays.cloud_sync_driver,
+               sizeof(settings->arrays.cloud_sync_driver),
+               MENU_ENUM_LABEL_CLOUD_SYNC_DRIVER,
+               MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_DRIVER,
+               "null",
+               values,
+               &group_info,
+               &subgroup_info,
+               parent_group,
+               general_write_handler,
+               general_read_handler);
+         if (owned)
+            SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, SD_FREE_FLAG_VALUES);
+         SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_IS_DRIVER);
+         setting_direction_actions(&(*list)[list_info->index - 1],
+               setting_string_action_left_driver, setting_string_action_right_driver,
+               setting_action_ok_uint, NULL);
+      }
 
             ADD_DESC(cs_desc_1);
 
@@ -21487,10 +21508,9 @@ static void settings_build_netplay(
 
             ADD_DESC(np_desc_4);
 
-         pair.block.next = NULL;
-         pair.block.remaining = 0;
-         /* Smaller batches than player bindings, with only two short
-          * strings per user. Limit slack in the final block. */
+         /* Keep the common case in the same allocation as the rows.
+          * Long translations can still use separate owned blocks. */
+         setting_label_pool_init(&pair.block, *list, list_info);
          pair.block.block_size = 384;
          list_info->screen_labels = &pair;
          memcpy(pair.scratch, MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICE_I_STR,
@@ -22840,6 +22860,25 @@ void menu_setting_free(rarch_setting_t *setting)
 }
 
 #ifndef RETROARCH_VALIDATION_DUMPS
+#ifdef HAVE_NETWORKING
+/* These rows depend on settings that can change after the index was built. */
+static unsigned settings_netplay_variable_rows(const settings_t *settings)
+{
+   unsigned rows = 0;
+#ifdef HAVE_NETWORK_CMD
+   rows = settings->uints.input_max_users;
+   if (rows > MAX_USERS)
+      rows = MAX_USERS;
+#endif
+#ifdef HAVE_SMBCLIENT
+   if (settings->bools.settings_show_smb_client)
+      rows += ARRAY_SIZE(np_desc_0);
+#endif
+   (void)settings;
+   return rows;
+}
+#endif
+
 /* Only hidden binds vary after indexing. Count them against the live
  * descriptors before taking pointers into the allocation. */
 static unsigned settings_player_row_count(const settings_t *settings,
@@ -22915,6 +22954,19 @@ static rarch_setting_t *settings_lazy_get(unsigned k)
          li.label_bytes = MAX_USERS * 48;
       else if (settings_build_registry[builder].build == settings_build_drivers)
          li.label_bytes = 512;
+#ifdef HAVE_NETWORKING
+      else if (settings_build_registry[builder].build == settings_build_netplay)
+      {
+         unsigned rows = settings_netplay_variable_rows(config_get_ptr());
+         if (rows > settings_lazy_netplay_variable_rows)
+            li.size += rows - settings_lazy_netplay_variable_rows;
+         li.label_bytes = MAX_USERS * 72;
+      }
+#endif
+#ifdef HAVE_CLOUDSYNC
+      else if (settings_build_registry[builder].build == settings_build_cloud_sync)
+         li.label_bytes = 64;
+#endif
    }
 #endif
    sl = (rarch_setting_t*)malloc(li.size * sizeof(*sl) + li.label_bytes);
@@ -23764,6 +23816,9 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
 #ifndef RETROARCH_VALIDATION_DUMPS
    struct setting_index deferred;
    info.indexing = true;
+#ifdef HAVE_NETWORKING
+   settings_lazy_netplay_variable_rows = settings_netplay_variable_rows(settings);
+#endif
 #endif
 
    /* Rows grow from the front and compact keys from the back. Reuse

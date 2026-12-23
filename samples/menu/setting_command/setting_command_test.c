@@ -2913,6 +2913,45 @@ static void lane_driver_options_buffer(void)
 }
 
 
+#if defined(HAVE_NETWORKING) && defined(HAVE_NETWORK_CMD)
+/* The network list is indexed with one user, then built with all users.
+ * Its rows and inline labels must still fit after the setting changes. */
+static void lane_network_growth(void)
+{
+   settings_t *settings = config_get_ptr();
+   rarch_setting_t *token, *row;
+   unsigned users = 0;
+   settings->uints.input_max_users = 1;
+#ifdef HAVE_SMBCLIENT
+   settings->bools.settings_show_smb_client = false;
+#endif
+   token = menu_setting_new();
+   CHECK(token != NULL, "network growth index built");
+   if (!token)
+      return;
+   settings->uints.input_max_users = MAX_USERS;
+#ifdef HAVE_SMBCLIENT
+   settings->bools.settings_show_smb_client = true;
+#endif
+   row = menu_setting_find_enum(MENU_ENUM_LABEL_NETWORK_CMD_PORT);
+   CHECK(row != NULL, "network growth list built");
+   if (row)
+   {
+      for (; row->type != ST_NONE; row++)
+         if (row->enum_idx >= MENU_ENUM_LABEL_NETWORK_REMOTE_USER_1_ENABLE
+               && row->enum_idx < MENU_ENUM_LABEL_NETWORK_REMOTE_USER_1_ENABLE + MAX_USERS)
+         {
+            CHECK(row->name && row->short_description,
+                  "network user labels are present");
+            users++;
+         }
+      CHECK(users == MAX_USERS, "all network users are present");
+   }
+   menu_setting_free(token);
+   free(token);
+}
+#endif
+
 int main(int argc, char *argv[])
 {
    char dir[512];
@@ -2977,6 +3016,15 @@ int main(int argc, char *argv[])
 
    retroarch_menu_running();
    CHECK(inits > 0, "fixture: the counting init never ran");
+
+#if defined(HAVE_NETWORKING) && defined(HAVE_NETWORK_CMD)
+   if (argc > 1 && !strcmp(argv[1], "--network-growth"))
+   {
+      lane_network_growth();
+      scratch_remove(dir);
+      return failures ? 1 : 0;
+   }
+#endif
 
    lane_numeric_dropdown();
    lane_string_dropdown();
