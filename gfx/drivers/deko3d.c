@@ -310,7 +310,11 @@ typedef struct dk3d_font
 
 /* The menu shaders: the GLSL beside it, compiled by uam into DKSH
  * (tools/gen_deko3d_shaders.sh) */
+#ifdef __SWITCH2__
+#include "drako3d_shaders/menu_dksh.h"
+#else
 #include "deko3d_shaders/menu_dksh.h"
+#endif
 
 /* (pos, uv, color) as the menu vertex shader reads them */
 static const DkVtxAttribState dk3d_menu_attribs[3] = {
@@ -2483,10 +2487,17 @@ static bool dk3d_shaders_init(dk3d_t *dk)
    DkShader *out[2];
    unsigned i;
 
+#ifdef __SWITCH2__
+   blobs[0] = drako3d_menu_vsh_dksh;
+   blobs[1] = drako3d_menu_fsh_dksh;
+   sizes[0] = (uint32_t)sizeof(drako3d_menu_vsh_dksh);
+   sizes[1] = (uint32_t)sizeof(drako3d_menu_fsh_dksh);
+#else
    blobs[0] = deko3d_menu_vsh_dksh;
    blobs[1] = deko3d_menu_fsh_dksh;
    sizes[0] = (uint32_t)sizeof(deko3d_menu_vsh_dksh);
    sizes[1] = (uint32_t)sizeof(deko3d_menu_fsh_dksh);
+#endif
    out[0]   = &dk->vsh;
    out[1]   = &dk->fsh;
    for (i = 0; i < 2; i++)
