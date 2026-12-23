@@ -41,6 +41,7 @@ typedef void (*DkDebugFunc)(void *userData, const char *context,
 enum
 {
    DkDeviceFlags_DepthZeroToOne  = 0U << 8,
+   DkDeviceFlags_OriginUpperLeft = 0U << 9,
    DkDeviceFlags_OriginLowerLeft = 1U << 9
 };
 

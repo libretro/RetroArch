@@ -1499,6 +1499,17 @@ jobs:
              timeout 120 make check SANITIZER=address,undefined
           make clean
 
+      - name: deko3d driver on a model of the device, Switch and Switch 2 (ASan + UBSan)
+        shell: bash
+        run: |
+          set -eu
+          make -C samples/gfx/deko3d clean
+          ASAN_OPTIONS=detect_leaks=1 \
+             UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+             make -C samples/gfx/deko3d check SANITIZER=address,undefined
+          make -C samples/gfx/deko3d clean all CC=x86_64-w64-mingw32-gcc
+          make -C samples/gfx/deko3d clean
+
       - name: XMB menu effects through gl2's Cg backend (Mesa GLX on Xvfb, ASan + UBSan)
         shell: bash
         working-directory: samples/gfx/menu_effects

@@ -99,6 +99,10 @@ HAVE_RSLC = 1
 HAVE_LANGEXTRA = 1
 HAVE_GFX_WIDGETS = 1
 
+# the deko3d driver, on drako3d: deko3d's API for the Switch 2
+HAVE_DEKO3D ?= 1
+HAVE_DRAKO3D_STATIC ?= 1
+
 ifeq ($(HAVE_NETWORKGAMEPAD), 1)
    DEFINES += -DHAVE_NETWORKGAMEPAD
 endif
@@ -196,6 +200,17 @@ ifeq ($(HAVE_OPENGL), 1)
 endif
 ifeq ($(HAVE_VULKAN), 1)
   LIBS := -lvulkan $(LIBS)
+endif
+
+# ahead of the -lnx its references resolve from
+ifeq ($(HAVE_DEKO3D), 1)
+  ifneq ($(HAVE_DRAKO3D_STATIC), 1)
+    LIBS := -ldrako3d $(LIBS)
+  else ifeq ($(DEBUG), 1)
+    LIBS := $(LIBNX)/lib/libdrako3dd.a $(LIBS)
+  else
+    LIBS := $(LIBNX)/lib/libdrako3d.a $(LIBS)
+  endif
 endif
 
 #---------------------------------------------------------------------------------

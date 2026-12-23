@@ -33,7 +33,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef __SWITCH2__
+#include <drako3d.h>
+#else
 #include <deko3d.h>
+#endif
+
 #include <switch.h>
 
 #ifdef HAVE_CONFIG_H
@@ -78,6 +83,16 @@
 
 #define DK3D_SAMPLER_LINEAR  0
 #define DK3D_SAMPLER_NEAREST 1
+
+/* deko3d shows images flipped, so row 0 is the bottom one; drako3d
+ * shows them as they are */
+#ifdef __SWITCH2__
+#define DK3D_TOP_DOWN 1
+#define DK3D_ORIGIN   DkDeviceFlags_OriginUpperLeft
+#else
+#define DK3D_TOP_DOWN 0
+#define DK3D_ORIGIN   DkDeviceFlags_OriginLowerLeft
+#endif
 
 #define DK3D_ALIGN(v, a) (((v) + ((a) - 1)) & ~((a) - 1))
 /* The frame's uniforms: the menu's matrix, or an effect's - the
@@ -303,9 +318,17 @@ typedef struct dk3d_font
    unsigned                      tex_dims;
 } dk3d_font_t;
 
-/* The menu shaders: the GLSL beside it, compiled by uam into DKSH
- * (tools/gen_deko3d_shaders.sh) */
+/* The menu shaders: deko3d_shaders' GLSL, compiled by uam, or by uam2
+ * for the Switch 2, into DKSH (tools/gen_deko3d_shaders.sh) */
+#ifdef __SWITCH2__
+#include "drako3d_shaders/menu_dksh.h"
+#define DK3D_MENU_VSH drako3d_menu_vsh_dksh
+#define DK3D_MENU_FSH drako3d_menu_fsh_dksh
+#else
 #include "deko3d_shaders/menu_dksh.h"
+#define DK3D_MENU_VSH deko3d_menu_vsh_dksh
+#define DK3D_MENU_FSH deko3d_menu_fsh_dksh
+#endif
 
 /* (pos, uv, color) as the menu vertex shader reads them */
 static const DkVtxAttribState dk3d_menu_attribs[3] = {
@@ -326,6 +349,10 @@ static const float dk3d_default_colors[16] = {
 };
 
 static gfx_ctx_driver_t dk3d_gfx_ctx;
+
+/* platform_switch.c */
+extern bool switch_ctx_get_metrics(void *data,
+      enum display_metric_types type, float *value);
 static font_renderer_t  deko3d_font;
 
 /* ---- memory ----------------------------------------------------------- */
@@ -333,9 +360,33 @@ static font_renderer_t  deko3d_font;
 static void dk3d_debug_cb(void *user, const char *context,
       DkResult result, const char *message)
 {
+   const char *result_str;
    (void)user;
-   RARCH_ERR("[deko3d] %s: %d %s\n", context ? context : "",
-         (int)result, message ? message : "");
+
+   switch (result)
+   {
+      case DkResult_Success:
+         result_str = "Success";
+         RARCH_LOG("[deko3d] %s: %s %s\n",
+               context ? context : "", result_str,
+               message ? message : "");
+         break;
+
+      case DkResult_Timeout:
+         result_str = "Timeout";
+         RARCH_WARN("[deko3d] %s: %s %s\n",
+               context ? context : "", result_str,
+               message ? message : "");
+         break;
+
+      case DkResult_Fail:
+      default:
+         result_str = "Fail";
+         RARCH_ERR("[deko3d] %s: %s (%d) %s\n",
+               context ? context : "", result_str,
+               (int)result, message ? message : "");
+         break;
+   }
 }
 
 static DkMemBlock dk3d_mem_new(DkDevice device, uint32_t size,
@@ -577,8 +628,13 @@ static void dk3d_frames_free(dk3d_t *dk)
 
 static unsigned dk3d_mode_dims(int op_mode)
 {
+#ifdef __SWITCH2__
+   (void)op_mode;
+   return VIDEO_SCALE_PACK(1920, 1080);
+#else
    return op_mode == AppletOperationMode_Console
       ? VIDEO_SCALE_PACK(1920, 1080) : VIDEO_SCALE_PACK(1280, 720);
+#endif
 }
 
 static void dk3d_swapchain_free(dk3d_t *dk)
@@ -1015,6 +1071,13 @@ static void dk3d_draw_mvp(dk3d_t *dk, const float *mvp)
    dk->mvp_valid = true;
 }
 
+/* The image row a span of @h rows starts at, @y up from the bottom */
+static int dk3d_row(const dk3d_t *dk, int y, unsigned h)
+{
+   return DK3D_TOP_DOWN
+      ? (int)VIDEO_SCALE_H(dk->surface_dims) - y - (int)h : y;
+}
+
 /* Viewport @pos/@dims bottom-up, and the scissor when one is set */
 static void dk3d_draw_rect(dk3d_t *dk, unsigned pos, unsigned dims)
 {
@@ -1026,7 +1089,8 @@ static void dk3d_draw_rect(dk3d_t *dk, unsigned pos, unsigned dims)
    {
       DkViewport vp;
       vp.x      = (float)VIDEO_POS_X(pos);
-      vp.y      = (float)VIDEO_POS_Y(pos);
+      vp.y      = (float)dk3d_row(dk, VIDEO_POS_Y(pos),
+            VIDEO_SCALE_H(dims));
       vp.width  = (float)VIDEO_SCALE_W(dims);
       vp.height = (float)VIDEO_SCALE_H(dims);
       vp.near   = 0.0f;
@@ -1054,7 +1118,7 @@ static void dk3d_draw_rect(dk3d_t *dk, unsigned pos, unsigned dims)
          x1 = x;
       if (y1 < y)
          y1 = y;
-      spos  = VIDEO_POS_PACK(x, (int)sh - y1);
+      spos  = VIDEO_POS_PACK(x, dk3d_row(dk, (int)sh - y1, y1 - y));
       sdims = VIDEO_SCALE_PACK(x1 - x, y1 - y);
    }
    else
@@ -1408,8 +1472,8 @@ static void gfx_display_dk3d_draw(gfx_display_ctx_draw_t *draw,
  * header the Switch driver draws them from): programs appended to a
  * code block of their own, drawn over the effect mesh's positions -
  * kept on the GPU once per mesh - with the uniforms and blends the
- * other drivers give them. The origin is lower left, as GL's: GL's y
- * flips. */
+ * other drivers give them. The y flips are GL's where the origin is
+ * lower left, Vulkan's where it is upper left. */
 
 static uint32_t dk3d_le32(const uint8_t *p)
 {
@@ -1541,7 +1605,10 @@ static void gfx_display_dk3d_draw_pipeline(gfx_display_ctx_draw_t *draw,
       u[0] = (float)VIDEO_SCALE_W(video_dims);
       u[1] = (float)VIDEO_SCALE_H(video_dims);
       u[2] = p_disp->effect_time;
-      u[3] = (fx->flags & GFX_EFFECT_YFLIP) ? 1.0f : 0.0f;
+      if (DK3D_TOP_DOWN)
+         u[3] = (fx->flags & GFX_EFFECT_YFLIP) ? -1.0f : 1.0f;
+      else
+         u[3] = (fx->flags & GFX_EFFECT_YFLIP) ? 1.0f : 0.0f;
       ubo  = u;
       nubo = 4;
       off  = 64;
@@ -2222,7 +2289,7 @@ static void dk3d_set_viewport(void *data, unsigned dims,
    if (!dk)
       return;
    dk->vp.full_dims = dims;
-   /* The swapchain is shown flipped: blits land bottom-up */
+   /* Bottom-up: dk3d_row() has the image's rows */
    video_driver_update_viewport(&dk->vp, force_full, dk->keep_aspect,
          false);
    if (VIDEO_POS_X(dk->vp.pos) < 0)
@@ -2239,6 +2306,8 @@ static void dk3d_blit_content(dk3d_t *dk, const DkImage *dst,
    DkImageView sv, dv;
    DkImageRect sr, dr;
    DkImage img;
+   bool bottom_up = false;
+   int row;
    uint32_t flags = dk->smooth ? DkBlitFlag_FilterLinear
                                : DkBlitFlag_FilterNearest;
 
@@ -2249,8 +2318,7 @@ static void dk3d_blit_content(dk3d_t *dk, const DkImage *dst,
       sr.y      = VIDEO_SCALE_H(dk->hw_pos);
       sr.width  = VIDEO_SCALE_W(dk->hw_dims);
       sr.height = VIDEO_SCALE_H(dk->hw_dims);
-      if (!dk->hw_bottom_left)
-         flags |= DkBlitFlag_FlipY;
+      bottom_up = dk->hw_bottom_left;
    }
    else
    {
@@ -2262,13 +2330,16 @@ static void dk3d_blit_content(dk3d_t *dk, const DkImage *dst,
       sr.y      = 0;
       sr.width  = VIDEO_SCALE_W(src->dims);
       sr.height = VIDEO_SCALE_H(src->dims);
-      flags    |= DkBlitFlag_FlipY;
    }
+   if (bottom_up == (DK3D_TOP_DOWN != 0))
+      flags |= DkBlitFlag_FlipY;
    sr.z      = 0;
    sr.depth  = 1;
    dkImageViewDefaults(&dv, dst);
    dr.x      = (uint32_t)VIDEO_POS_X(dk->vp.pos);
-   dr.y      = (uint32_t)VIDEO_POS_Y(dk->vp.pos);
+   row       = dk3d_row(dk, VIDEO_POS_Y(dk->vp.pos),
+         VIDEO_SCALE_H(dk->vp.dims));
+   dr.y      = row > 0 ? (uint32_t)row : 0;
    dr.z      = 0;
    dr.width  = VIDEO_SCALE_W(dk->vp.dims);
    dr.height = VIDEO_SCALE_H(dk->vp.dims);
@@ -2433,18 +2504,6 @@ static bool dk3d_frame(void *data, const void *frame, unsigned dims,
 
 /* ---- driver ----------------------------------------------------------- */
 
-static bool dk3d_get_metrics(void *data, enum display_metric_types type,
-      float *value)
-{
-   (void)data;
-   if (type != DISPLAY_METRIC_DPI)
-      return false;
-   /* Docked: 1080p over an assumed 39" TV; handheld: the 6.2" 720p panel */
-   *value = (appletGetOperationMode() == AppletOperationMode_Console)
-      ? 56.48480f : 236.8717f;
-   return true;
-}
-
 static bool dk3d_shaders_init(dk3d_t *dk)
 {
    const uint8_t *blobs[2];
@@ -2454,10 +2513,10 @@ static bool dk3d_shaders_init(dk3d_t *dk)
    DkShader *out[2];
    unsigned i;
 
-   blobs[0] = deko3d_menu_vsh_dksh;
-   blobs[1] = deko3d_menu_fsh_dksh;
-   sizes[0] = (uint32_t)sizeof(deko3d_menu_vsh_dksh);
-   sizes[1] = (uint32_t)sizeof(deko3d_menu_fsh_dksh);
+   blobs[0] = DK3D_MENU_VSH;
+   blobs[1] = DK3D_MENU_FSH;
+   sizes[0] = (uint32_t)sizeof(DK3D_MENU_VSH);
+   sizes[1] = (uint32_t)sizeof(DK3D_MENU_FSH);
    out[0]   = &dk->vsh;
    out[1]   = &dk->fsh;
    for (i = 0; i < 2; i++)
@@ -2615,11 +2674,11 @@ static void *dk3d_init(const video_info_t *video)
    dk->vp.pos           = VIDEO_POS_PACK(0, 0);
    dk->vp.full_dims     = dk->surface_dims;
    dk->vp.dims          = dk->surface_dims;
-   /* ortho over the unit square, bottom-up as the device's origin is */
+   /* ortho over the unit square, bottom-up */
    matrix_4x4_ortho(dk->mvp_default, 0.0f, 1.0f, 0.0f, 1.0f, -1.0f, 1.0f);
 
    dkDeviceMakerDefaults(&dm);
-   dm.flags   = DkDeviceFlags_DepthZeroToOne | DkDeviceFlags_OriginLowerLeft;
+   dm.flags   = DkDeviceFlags_DepthZeroToOne | DK3D_ORIGIN;
    dm.cbDebug = dk3d_debug_cb;
    if (!(dk->device = dkDeviceCreate(&dm)))
       goto error;
@@ -2646,7 +2705,7 @@ static void *dk3d_init(const video_info_t *video)
    dk->hw_iface.wait_sync_index     = dk3d_hw_wait_sync_index;
 
    video_driver_set_output_dims(dk->surface_dims);
-   dk3d_gfx_ctx.get_metrics = dk3d_get_metrics;
+   dk3d_gfx_ctx.get_metrics = switch_ctx_get_metrics;
    video_context_driver_set(&dk3d_gfx_ctx);
    /* no input driver of this driver's own: the frontend starts the
     * platform's */
