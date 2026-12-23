@@ -1789,11 +1789,13 @@ typedef struct video_driver
 /* What the headset's host says of it. */
 enum video_xr_headset_bits
 {
-   /* Its frames reach the headset. */
+   /* Its session is alive and the driver doesn't hide it. */
    VIDEO_XR_HEADSET_PRESENTING = (1 << 0),
    VIDEO_XR_HEADSET_FOCUSED    = (1 << 1),
    /* The pose calls answer: a core's RETRO_VIDEO_VIEWS_STATUS_HMD. */
-   VIDEO_XR_HEADSET_TRACKING   = (1 << 2)
+   VIDEO_XR_HEADSET_TRACKING   = (1 << 2),
+   /* The headset shows its frames. */
+   VIDEO_XR_HEADSET_VISIBLE    = (1 << 3)
 };
 
 /* What owns the OpenXR session: the desktop's XR thread, or a Quest

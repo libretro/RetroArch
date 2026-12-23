@@ -4678,6 +4678,32 @@ static void t_push_shown(void)
    t_push_state(T_SESSION, XR_SESSION_STATE_FOCUSED);
 }
 
+/* The host says that the headset shows its frames in VISIBLE and FOCUSED
+ * alone, and that its session is alive in each of these. */
+static void t_host_visible_states(openxr_session_t *s, const char *name)
+{
+   static const XrSessionState states[] = {
+      XR_SESSION_STATE_UNKNOWN, XR_SESSION_STATE_IDLE,
+      XR_SESSION_STATE_READY,   XR_SESSION_STATE_SYNCHRONIZED,
+      XR_SESSION_STATE_VISIBLE, XR_SESSION_STATE_FOCUSED,
+      XR_SESSION_STATE_STOPPING };
+   unsigned i;
+   int was = retro_atomic_load_acquire_int(&s->state);
+   for (i = 0; i < sizeof(states) / sizeof(states[0]); i++)
+   {
+      unsigned bits;
+      bool visible = states[i] == XR_SESSION_STATE_VISIBLE
+         || states[i] == XR_SESSION_STATE_FOCUSED;
+      retro_atomic_store_release_int(&s->state, states[i]);
+      bits = t_xr_host.state(t_xr_host.user);
+      CHECK(     (bits & VIDEO_XR_HEADSET_PRESENTING)
+            && !(bits & VIDEO_XR_HEADSET_VISIBLE) == !visible,
+            "%s: state %x while %s", name, bits,
+            openxr_session_state_name(states[i]));
+   }
+   retro_atomic_store_release_int(&s->state, was);
+}
+
 /* The Quest's Vulkan host: vulkan_openxr.c in-line, each headset frame
  * begun and ended inside the video frame. */
 static void test_vulkan_inline(void)
@@ -4701,7 +4727,8 @@ static void test_vulkan_inline(void)
    unsigned ht          = 0;
    uint32_t flags       = 0;
    const unsigned shown = VIDEO_XR_HEADSET_PRESENTING
-      | VIDEO_XR_HEADSET_FOCUSED | VIDEO_XR_HEADSET_TRACKING;
+      | VIDEO_XR_HEADSET_FOCUSED | VIDEO_XR_HEADSET_TRACKING
+      | VIDEO_XR_HEADSET_VISIBLE;
 
    memset(&loader, 0, sizeof(loader));
    loader.type = XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR;
@@ -4790,11 +4817,12 @@ static void test_vulkan_inline(void)
    CHECK(t_begun == 1 && t_xr_host.state(t_xr_host.user) == shown,
          "%u sessions begun, state %x", t_begun,
          t_xr_host.state(t_xr_host.user));
+   t_host_visible_states(&xr->session, "Vulkan");
    /* A headset the driver shows nothing (HDR output) gives no HMD. */
    vulkan_openxr_set_hidden(xr, true);
    CHECK(!(t_xr_host.state(t_xr_host.user) & (VIDEO_XR_HEADSET_PRESENTING
-         | VIDEO_XR_HEADSET_TRACKING)), "state %x while hidden",
-         t_xr_host.state(t_xr_host.user));
+         | VIDEO_XR_HEADSET_TRACKING | VIDEO_XR_HEADSET_VISIBLE)),
+         "state %x while hidden", t_xr_host.state(t_xr_host.user));
    vulkan_openxr_set_hidden(xr, false);
 
    /* The runtime ends the session: the platform hears it, nothing asks
@@ -7687,6 +7715,11 @@ static void test_gl_host_records(void)
    CHECK(t_gate_step(2), "frames");
    CHECK(!t_gl_copies && !t_gl_shown(NULL), "copied %u before a record",
          t_gl_copies);
+   t_host_visible_states(&xr->session, "GL");
+   gl_openxr_set_hidden(xr, true);
+   CHECK(!(t_xr_host.state(t_xr_host.user) & VIDEO_XR_HEADSET_VISIBLE),
+         "state %x while hidden", t_xr_host.state(t_xr_host.user));
+   gl_openxr_set_hidden(xr, false);
 
    /* A record: waited on, copied, released and shown with its quad
     * alone. */
