@@ -5302,11 +5302,11 @@ def shared_ranges(drawings):
 
 
 def compact_edge(dx, dy):
-    """Return a single word, or None for an absolute vertex."""
+    """Return a single word, or None for a two-word displacement."""
     if -128 <= dx < 128 and -64 <= dy < 64:
         return (dx + 128) | ((dy + 64) << 8)
-    # Absolute x ends at 0x9000 (4096). Split the remaining words
-    # before 0xc000 between horizontal and vertical displacements.
+    # Words above 0x9000 and below the 0xc000 contour marker
+    # encode horizontal and vertical displacements.
     if dy == 0 and -3584 < dx < 3584:
         return 0x9e00 + dx
     if dx == 0 and -2560 <= dy < 2560:
@@ -5338,13 +5338,16 @@ def encode_contours(drawings, rows):
             for u, v, _ in contour[1:]:
                 edge = compact_edge(u - x, v - y)
                 if edge is None:
-                    tail.extend((0x8000 | u, v))
+                    # Subtract packed 13:13 coordinates so even long
+                    # edges can be shared across translated contours.
+                    delta = 0x84000000 + ((v - y) << 13) + u - x
+                    assert 0x8000 <= delta >> 16 <= 0x9000
+                    tail.extend((delta >> 16, delta & 0xffff))
                 else:
                     tail.append(edge)
                 x, y = u, v
-            # Match the entire encoded tail. Relative edges follow the new
-            # start, and identical absolute edges reset both paths to the
-            # same point. Only reference literal runs, never references.
+            # All edges after the start are relative. Only reference
+            # literal runs, never another reference.
             x, y, _ = contour[0]
             if len(tail) > 1:
                 key = tuple(tail)

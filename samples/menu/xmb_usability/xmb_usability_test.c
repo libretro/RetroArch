@@ -5509,6 +5509,27 @@ static void xmb_test_icon_resolution(void)
          "transparent neighbours preserve edge colour");
 }
 
+static void xmb_test_translated_edges(void)
+{
+   /* Two long steps (-512, -8), (+512, +8) and a copy 1024 units
+    * away on both axes. The first low word resembles a reference. */
+   static const uint16_t words[] = {
+      0xc400, 1024, 0x83fe, 0xfe00, 0x8401, 0x0200,
+      0xe800, 2048, 6, 0xc000, 0
+   };
+   const uint16_t *stream = words + 6, *resume = NULL;
+   uint32_t first = gfx_mono_vertex(&stream, &resume, 0);
+   uint32_t next = first, a, b;
+   gfx_mono_edge(&stream, &resume, 4, &first, &next, &a, &b);
+   CHECK(a == ((2048u << 13) | 2048u) && b == ((2040u << 13) | 1536u),
+         "borrowed long delta keeps its translated origin");
+   gfx_mono_edge(&stream, &resume, 3, &first, &next, &a, &b);
+   CHECK(b == first, "opposite long delta restores the original position");
+   gfx_mono_edge(&stream, &resume, 2, &first, &next, &a, &b);
+   CHECK(!resume && !next && stream == words + ARRAY_SIZE(words),
+         "borrowed run resumes at the following contour");
+}
+
 static void xmb_test_shared_icons(xmb_handle_t *xmb)
 {
    struct gfx_mono_work *work = (struct gfx_mono_work*)malloc(sizeof(*work));
@@ -5616,6 +5637,7 @@ int main(int argc, char **argv)
    menu_rows_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
    menu_rows_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
    xmb_test_icon_resolution();
+   xmb_test_translated_edges();
    xmb_test_shared_icons(xmb);
    xmb_test_description_spacing();
    xmb_test_browser_preview(xmb, &lists);

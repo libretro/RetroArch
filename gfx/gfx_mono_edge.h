@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <retro_miscellaneous.h>
 
-/* Contour starts and general long edges store absolute x and y. Short edges
+/* Only contour starts store absolute x and y. Short edges
  * store biased 8-bit x and 7-bit y deltas in one word. Decode directly
  * into the rasterizers' 13:13 coordinates without an unpack buffer. */
 static INLINE uint32_t gfx_mono_vertex(const uint16_t **stream,
@@ -14,8 +14,7 @@ static INLINE uint32_t gfx_mono_vertex(const uint16_t **stream,
    if (word & 0x8000)
    {
       uint32_t y;
-      /* Absolute x includes 4096 (0x9000). The remaining words
-       * before a contour start encode one signed axis delta. */
+      /* One signed axis delta. */
       if (word > 0x9000 && word < 0xc000)
       {
          if (word < 0xac00)
@@ -23,7 +22,11 @@ static INLINE uint32_t gfx_mono_vertex(const uint16_t **stream,
          return prev + (((uint32_t)word - 0xb600u) << 13);
       }
       y = *(*stream)++;
-      /* A contour can borrow literal deltas and absolute vertices.
+      /* The low word of a long delta is data, even when its high
+       * bits resemble a contour marker. Undo the bias modulo 2^32. */
+      if (word < 0xc000)
+         return prev + ((uint32_t)word << 16) + y - UINT32_C(0x84000000);
+      /* A contour can borrow an earlier sequence of deltas.
        * The next contour start terminates the run in both streams. */
       if (word >= 0xe000)
       {
