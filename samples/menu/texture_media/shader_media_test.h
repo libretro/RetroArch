@@ -191,6 +191,7 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
          render(menu_st);
          if (!movie)
          {
+            unsigned step;
             gfx_media_target_t *target = &viewer->media.controls.target;
             CHECK("enter dual view", target->spread
                   && target->spread(target->user, target->source_path));
@@ -212,6 +213,25 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
             CHECK("Home displays the first pair", thumbnail->spread
                   && thumbnail->document_page == 0 && test_showing(viewer)
                   && thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE);
+            /* Three files leave one picture in the last spread. Try
+             * both boundaries before returning to the first pair. */
+            for (step = 0; step < 4; step++)
+            {
+               unsigned expected = step < 2 ? 2 : 0;
+               CHECK("dual view consumes horizontal navigation",
+                     test_action(viewer, step < 2 ? MENU_ACTION_RIGHT : MENU_ACTION_LEFT)
+                     == MENU_ACTION_NOOP);
+               for (tick = 0; tick < 300; tick++)
+               {
+                  task_queue_check();
+                  render(menu_st);
+                  if (!thumbnail->spread_job && thumbnail->document_page == expected)
+                     break;
+               }
+               CHECK("navigate by pairs without leaving dual view",
+                     thumbnail->spread && thumbnail->document_page == expected
+                     && test_showing(viewer));
+            }
             texture = thumbnail->texture;
          }
          CHECK("open the viewer shader picker",

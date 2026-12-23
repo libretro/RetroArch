@@ -669,6 +669,15 @@ bool menu_media_controls_action(
       }
       if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
       {
+         /* A file spread owns horizontal navigation even at its ends.
+          * Falling through would load a single image from the browser. */
+         if (!c->row_focus && c->target.spread_active
+               && c->target.scroll_spread && !c->target.document_page)
+         {
+            c->target.scroll_spread(c->target.user,
+                  action == MENU_ACTION_RIGHT ? 1.0f : -1.0f);
+            return true;
+         }
          if (!c->row_focus)
             return c->target.document_page &&
                   c->target.document_page(c->target.user, action == MENU_ACTION_RIGHT);
