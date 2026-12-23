@@ -256,9 +256,13 @@ static bool open_list(const char *label, enum msg_hash_enums enum_idx,
 
 static void act_on(size_t i, enum menu_action action)
 {
+   char entry_path_text[NAME_MAX_LENGTH];
+   char entry_value_text[NAME_MAX_LENGTH];
    struct menu_row_view entry;
    menu_state_get_ptr()->selection_ptr = i;
    MENU_ENTRY_INITIALIZE(entry);
+   entry.path_buffer = entry_path_text;
+   entry.value_buffer = entry_value_text;
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                 | MENU_ENTRY_FLAG_LABEL_ENABLED
                 | MENU_ENTRY_FLAG_VALUE_ENABLED;

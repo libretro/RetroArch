@@ -217,11 +217,13 @@ static size_t stack_size(void)
 /* The entry as menu_driver_iterate() fetches it for an action */
 static void act_on(size_t i, enum menu_action action)
 {
+   char entry_path_text[NAME_MAX_LENGTH];
    struct menu_row_view entry;
    if (i == NO_ROW)
       return;
    menu_state_get_ptr()->selection_ptr = i;
    MENU_ENTRY_INITIALIZE(entry);
+   entry.path_buffer = entry_path_text;
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                 | MENU_ENTRY_FLAG_LABEL_ENABLED;
    menu_entry_get(&entry, 0, i, NULL, false);
@@ -708,11 +710,13 @@ static void lane_synthetic(void)
 /* The row is an On/Off switch showing value; false with no row */
 static bool setting_shows(enum msg_hash_enums value)
 {
+   char entry_value_text[NAME_MAX_LENGTH];
    struct menu_row_view entry;
    size_t i = row(MENU_ENUM_LABEL_CORE_SIGNATURE_CHECK);
    if (i == NO_ROW)
       return false;
    MENU_ENTRY_INITIALIZE(entry);
+   entry.value_buffer = entry_value_text;
    entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
    menu_entry_get(&entry, 0, i, NULL, true);
    return   entry.setting_type == ST_BOOL
@@ -1929,12 +1933,16 @@ static bool hash_trusted(const uint8_t *sha256)
 /* The Core Trust row is there, showing value and sublabel's text */
 static bool trust_row_says(const char *value, enum msg_hash_enums sublabel)
 {
+   char entry_path_text[NAME_MAX_LENGTH];
+   char entry_value_text[NAME_MAX_LENGTH];
    struct menu_row_view entry;
    char sublabel_text[MENU_LABEL_MAX_LENGTH];
    size_t i = row_type(MENU_SETTING_ACTION_CORE_TRUST);
    if (i == NO_ROW)
       return false;
    MENU_ENTRY_INITIALIZE(entry);
+   entry.path_buffer = entry_path_text;
+   entry.value_buffer = entry_value_text;
    entry.sublabel_buffer = sublabel_text;
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                 | MENU_ENTRY_FLAG_VALUE_ENABLED;

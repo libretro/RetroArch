@@ -100,9 +100,13 @@ static void run_frame(void)
 static void press_ok_at(size_t i)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
+   char entry_path_text[NAME_MAX_LENGTH];
+   char entry_value_text[NAME_MAX_LENGTH];
    struct menu_row_view entry;
    menu_st->selection_ptr = i;
    MENU_ENTRY_INITIALIZE(entry);
+   entry.path_buffer = entry_path_text;
+   entry.value_buffer = entry_value_text;
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                 | MENU_ENTRY_FLAG_LABEL_ENABLED
                 | MENU_ENTRY_FLAG_VALUE_ENABLED;

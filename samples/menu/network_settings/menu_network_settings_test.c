@@ -265,11 +265,20 @@ static void smb_cached_back(unsigned kind)
          "cached Back fixture selects a folder beyond the first window");
    if (!selected) goto finish;
    {
-      struct menu_row_view snapshot, draw;
+      char snapshot_path_text[NAME_MAX_LENGTH];
+      char snapshot_value_text[NAME_MAX_LENGTH];
+      struct menu_row_view snapshot;
+      char draw_path_text[NAME_MAX_LENGTH];
+      char draw_value_text[NAME_MAX_LENGTH];
+      struct menu_row_view draw;
       char snapshot_text[MENU_LABEL_MAX_LENGTH], draw_text[MENU_LABEL_MAX_LENGTH];
       const char *view;
       MENU_ENTRY_INITIALIZE(snapshot);
+      snapshot.path_buffer = snapshot_path_text;
+      snapshot.value_buffer = snapshot_value_text;
       MENU_ENTRY_INITIALIZE(draw);
+      draw.path_buffer = draw_path_text;
+      draw.value_buffer = draw_value_text;
       snapshot.rich_label = snapshot_text;
       draw.rich_label = draw_text;
       snapshot.flags = draw.flags = MENU_ENTRY_FLAG_PATH_ENABLED
@@ -287,6 +296,7 @@ static void smb_cached_back(unsigned kind)
             "folder redraw borrows the path before entering the child");
 #endif
       MENU_ENTRY_INITIALIZE(draw);
+      draw.value_buffer = draw_value_text;
       draw.flags = snapshot.flags;
       view = menu_entry_get_draw(&draw, 0, list);
       CHECK(list->list[0].type == FILE_TYPE_PARENT_DIRECTORY
@@ -342,9 +352,13 @@ static void smb_cached_back(unsigned kind)
             "cached Back restores the selected filename in a bounded window without network results");
    if (hit && list && menu_st->selection_ptr < list->size)
    {
+      char draw_path_text[NAME_MAX_LENGTH];
+      char draw_value_text[NAME_MAX_LENGTH];
       struct menu_row_view draw;
       const char *view;
       MENU_ENTRY_INITIALIZE(draw);
+      draw.path_buffer = draw_path_text;
+      draw.value_buffer = draw_value_text;
       draw.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
       view = menu_entry_get_draw(&draw, menu_st->selection_ptr, list);
       CHECK(menu_string_store_has(list->strings, list->list[menu_st->selection_ptr].path),
@@ -595,9 +609,13 @@ static void smb_progressive_browser(enum menu_action completion_action,
    CHECK(selected, "an initial SMB result can be selected");
    if (selected)
    {
+      char draw_path_text[NAME_MAX_LENGTH];
+      char draw_value_text[NAME_MAX_LENGTH];
       struct menu_row_view draw;
       const char *view;
       MENU_ENTRY_INITIALIZE(draw);
+      draw.path_buffer = draw_path_text;
+      draw.value_buffer = draw_value_text;
       draw.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
       view = menu_entry_get_draw(&draw, old_index, buf);
       CHECK(buf->browser_preview && !buf->browser_sortable
@@ -700,9 +718,11 @@ static void smb_progressive_browser(enum menu_action completion_action,
             ? MENU_FILE_BROWSER_EXTENSION_STATE_FULL : MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
          if (string_is_equal(name, "README"))
          {
+            char entry_path_text[NAME_MAX_LENGTH];
             struct menu_row_view entry;
             char title_text[MENU_LABEL_MAX_LENGTH];
             MENU_ENTRY_INITIALIZE(entry);
+            entry.path_buffer = entry_path_text;
             entry.rich_label = title_text;
             entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED;
             saw_readme = menu_entry_get_draw(&entry, index, buf) == name
@@ -724,11 +744,13 @@ static void smb_progressive_browser(enum menu_action completion_action,
          if (!search && extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY
                && (string_is_equal(name, "LICENSE") || string_is_equal(name, "LICENSE.rom")))
          {
+            char entry_path_text[NAME_MAX_LENGTH];
             struct menu_row_view entry;
             char title_text[MENU_LABEL_MAX_LENGTH];
             char hint[256];
             expected = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
             MENU_ENTRY_INITIALIZE(entry);
+            entry.path_buffer = entry_path_text;
             entry.rich_label = title_text;
             entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED;
             menu_entry_get_draw(&entry, index, buf);
@@ -751,10 +773,12 @@ static void smb_progressive_browser(enum menu_action completion_action,
                      ? "a_001same (bin)" : "a_001same (rom)") : stem;
             for (draw = 0; draw < 2; draw++)
             {
+               char entry_path_text[NAME_MAX_LENGTH];
                struct menu_row_view entry;
                char title_text[MENU_LABEL_MAX_LENGTH];
                const char *view;
                MENU_ENTRY_INITIALIZE(entry);
+               entry.path_buffer = entry_path_text;
                entry.rich_label = title_text;
                entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED;
                view = menu_entry_get_draw(&entry, index, buf);
@@ -1506,6 +1530,8 @@ static void check_browser_badges(void)
    for (i = 0; i < ARRAY_SIZE(cases); i++)
    {
       menu_file_list_cbs_t cbs = {0};
+      char entry_path_text[NAME_MAX_LENGTH];
+      char entry_value_text[NAME_MAX_LENGTH];
       struct menu_row_view entry;
       char title_text[MENU_LABEL_MAX_LENGTH];
       unsigned width = 99;
@@ -1520,6 +1546,7 @@ static void check_browser_badges(void)
          CHECK(!cbs.action_label && menu_cbs_get_file_caption(&item) == item.path,
                "plain caption borrows the browser path without a label callback");
          MENU_ENTRY_INITIALIZE(entry);
+         entry.path_buffer = entry_path_text;
          entry.rich_label = title_text;
          menu_entry_get(&entry, 0, 0, &list, true);
          CHECK(string_is_equal(entry.path, item.path),
@@ -1528,6 +1555,7 @@ static void check_browser_badges(void)
          CHECK(!menu_cbs_get_file_caption(&item), "formatted captions require resolution");
          item.path = "Example.rom";
          MENU_ENTRY_INITIALIZE(entry);
+         entry.path_buffer = entry_path_text;
          entry.rich_label = title_text;
          menu_entry_get_draw(&entry, 0, &list);
          CHECK(string_is_equal(entry.rich_label, "Example"),
@@ -1537,6 +1565,7 @@ static void check_browser_badges(void)
       }
       badge = menu_cbs_get_file_badge(&item, &width);
       MENU_ENTRY_INITIALIZE(entry);
+      entry.value_buffer = entry_value_text;
       entry.flags = MENU_ENTRY_FLAG_VALUE_ENABLED;
       menu_entry_get_draw(&entry, 0, &list);
       CHECK(badge && string_is_equal(badge, cases[i].text)
@@ -1546,12 +1575,14 @@ static void check_browser_badges(void)
       if (item.type == FILE_TYPE_PARENT_DIRECTORY)
       {
          MENU_ENTRY_INITIALIZE(entry);
+         entry.path_buffer = entry_path_text;
          entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED;
          CHECK(menu_entry_has_browser_badge(&list, 0),
                "parent row skips the standard empty value");
          CHECK(menu_entry_get_draw(&entry, 0, &list) == item.path
                && !*entry.value, "parent row borrows its title without a value");
          MENU_ENTRY_INITIALIZE(entry);
+         entry.path_buffer = entry_path_text;
          entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED;
          menu_entry_get(&entry, 0, 0, &list, true);
          CHECK(string_is_equal(entry.path, item.path), "parent action retains its path");
@@ -1753,17 +1784,25 @@ int main(int argc, char *argv[])
          for (i = 0; i < list->size; i++)
             if (string_is_equal(list->list[i].path, "Example (USA).rom"))
             {
+               char entry_path_text[NAME_MAX_LENGTH];
+               char entry_value_text[NAME_MAX_LENGTH];
                struct menu_row_view entry;
                MENU_ENTRY_INITIALIZE(entry);
+               entry.path_buffer = entry_path_text;
+               entry.value_buffer = entry_value_text;
                entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED | MENU_ENTRY_FLAG_PATH_ENABLED;
                menu_entry_get(&entry, 0, (unsigned)i, list, true);
                found = true;
                CHECK(string_is_equal(entry.path, "Example (USA).rom"), "path survives sort");
                {
+                  char draw_path_text[NAME_MAX_LENGTH];
+                  char draw_value_text[NAME_MAX_LENGTH];
                   struct menu_row_view draw;
                   char title_text[MENU_LABEL_MAX_LENGTH];
                   const char *view;
                   MENU_ENTRY_INITIALIZE(draw);
+                  draw.path_buffer = draw_path_text;
+                  draw.value_buffer = draw_value_text;
                   draw.rich_label = title_text;
                   draw.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
                   view = menu_entry_get_draw(&draw, i, list);

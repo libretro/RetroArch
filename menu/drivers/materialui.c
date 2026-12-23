@@ -625,6 +625,7 @@ typedef struct
    char sublabel[MENU_LABEL_MAX_LENGTH];
    char title[MENU_LABEL_MAX_LENGTH];
    materialui_node_t node;
+   struct menu_row_text fields;
    float group_top, group_height;
 } materialui_popup_row_t;
 
@@ -821,6 +822,7 @@ typedef struct materialui_handle
    char row_text[MENU_LABEL_MAX_LENGTH];
    char row_sublabel[MENU_LABEL_MAX_LENGTH];
    char row_title[MENU_LABEL_MAX_LENGTH];
+   struct menu_row_text row_fields;
    /* Pointer info */
    menu_input_pointer_t pointer;                      /* int64_t alignment */
    menu_media_controls_t media;
@@ -7884,8 +7886,10 @@ static MUI_NOINLINE void materialui_popup_cancel(materialui_handle_t *mui,
       menu_rows_t *list, size_t selection)
 {
    struct menu_row_view choice;
+   char choice_path[NAME_MAX_LENGTH];
    char action_label[MENU_LABEL_MAX_LENGTH];
    MENU_ENTRY_INITIALIZE(choice);
+   choice.path_buffer = choice_path;
    choice.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
    menu_entry_get(&choice, 0, selection, list, false);
    menu_entry_keep_label(&choice, action_label);
@@ -7949,7 +7953,7 @@ void materialui_popup_slider_changed(struct menu_state *menu_st, rarch_setting_t
    if (i >= list->size || !list->list[i].path)
       return;
    entry = &mui->popup.rows[mui->popup.anchor].entry;
-   strlcpy(entry->value, list->list[i].path, sizeof(entry->value));
+   strlcpy(entry->value_buffer, list->list[i].path, NAME_MAX_LENGTH);
    mui->popup.slider_choice = i + 1;
    menu_st->selection_ptr = i;
    if (i < mui->popup.first || i >= mui->popup.first + mui->popup.slots)
@@ -11050,6 +11054,8 @@ MUI_NOINLINE static void materialui_render_menu_list(
       /* Titles use the rich label or path. Only contentless core
        * icons need the internal ID. */
       entry.rich_label = mui->row_title;
+      entry.path_buffer = mui->row_fields.path;
+      entry.value_buffer = mui->row_fields.value;
       if (node->icon_type == MUI_ICON_TYPE_MENU_CONTENTLESS_CORE)
          entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
       if (entry_value_enabled
@@ -17187,6 +17193,8 @@ static int materialui_list_push(void *data, void *userdata,
       }
       MENU_ENTRY_INITIALIZE(r->entry);
       r->entry.rich_label = r->title;
+      r->entry.path_buffer = r->fields.path;
+      r->entry.value_buffer = r->fields.value;
       r->entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED
             | MENU_ENTRY_FLAG_VALUE_ENABLED | MENU_ENTRY_FLAG_BASELINE_ENABLED;
       if (config_get_ptr()->bools.menu_show_sublabels &&
@@ -17549,6 +17557,7 @@ static int materialui_pointer_up_swipe_horz_default(
       if (selection == menu_st->selection_ptr)
       {
          struct menu_row_view last_entry;
+         char last_value[NAME_MAX_LENGTH];
          const char *entry_value                           = NULL;
          unsigned entry_type                               = 0;
          enum msg_file_type entry_file_type                = FILE_TYPE_NONE;
@@ -17556,6 +17565,7 @@ static int materialui_pointer_up_swipe_horz_default(
 
          /* Get entry */
          MENU_ENTRY_INITIALIZE(last_entry);
+         last_entry.value_buffer = last_value;
          last_entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
 
          menu_entry_get(&last_entry, 0, selection, NULL, true);
@@ -17701,16 +17711,16 @@ static int materialui_pointer_up(void *userdata,
          return generic_menu_entry_action(mui, entry, selection, MENU_ACTION_CANCEL);
       if (press && hit >= 0 && (size_t)hit + 1 == origin && (size_t)hit < entries_end)
       {
-         int ret;
+         struct menu_row_view choice;
          char action_label[MENU_LABEL_MAX_LENGTH];
-         MENU_ENTRY_INITIALIZE((*entry));
-         entry->flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
-         menu_entry_get(entry, 0, hit, rows, false);
-         menu_entry_keep_label(entry, action_label);
+         char action_path[NAME_MAX_LENGTH];
+         MENU_ENTRY_INITIALIZE(choice);
+         choice.path_buffer = action_path;
+         choice.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
+         menu_entry_get(&choice, 0, hit, rows, false);
+         menu_entry_keep_label(&choice, action_label);
          menu_st->selection_ptr = hit;
-         ret = generic_menu_entry_action(mui, entry, hit, MENU_ACTION_OK);
-         entry->label = "";
-         return ret;
+         return generic_menu_entry_action(mui, &choice, hit, MENU_ACTION_OK);
       }
       return 0;
    }

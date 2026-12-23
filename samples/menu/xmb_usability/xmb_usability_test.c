@@ -799,18 +799,20 @@ static void xmb_test_borrowed_paths(void)
       "/folder/.hidden.ext", "/folder/", "archive.tar.gz", "", "."
    };
    static struct menu_row_view entry;
-   char expected[sizeof(entry.path)];
+   char expected[NAME_MAX_LENGTH], path[NAME_MAX_LENGTH];
    unsigned i;
    for (i = 0; i < sizeof(paths) / sizeof(paths[0]); i++)
    {
       const char *view;
-      strlcpy(entry.path, paths[i], sizeof(entry.path));
+      strlcpy(path, paths[i], sizeof(path));
+      entry.path_buffer = path;
+      entry.path = path;
       fill_pathname(expected, path_basename(paths[i]), "", sizeof(expected));
       if (!*expected)
          strlcpy(expected, paths[i], sizeof(expected));
       view = xmb_content_entry_path(&entry);
       CHECK(string_is_equal(view, expected), "borrowed path must preserve basename/extension display rules");
-      CHECK(view >= entry.path && view < entry.path + sizeof(entry.path),
+      CHECK(view >= entry.path && view < entry.path + sizeof(path),
             "display path must borrow draw-entry storage rather than another buffer");
       if (i == 0)
          CHECK(view == entry.path + STRLEN_CONST("/folder/"),
@@ -899,8 +901,8 @@ static void xmb_test_render(xmb_handle_t *xmb, menu_rows_t *list)
    list->list[1].actiondata = &cbs;
    cbs.action_get_value = xmb_test_value;
    menu_rows_set_label_at_offset(list, 1, "internal-render-label");
-   expected_label_source = xmb->draw_entry.path;
-   expected_value_source = xmb->draw_entry.value;
+   expected_label_source = xmb->draw_fields.path;
+   expected_value_source = xmb->draw_fields.value;
    ctx.xmb = xmb;
    ctx.list = list;
    ctx.menu_st = menu_state_get_ptr();
@@ -1802,7 +1804,7 @@ static void xmb_test_category_caption_visibility(void)
 static void xmb_test_context(xmb_handle_t *xmb)
 {
    static playlist_config_t playlist_config;
-   static char long_title[sizeof(((struct menu_row_view*)0)->path) * 2];
+   static char long_title[NAME_MAX_LENGTH * 2];
    struct playlist_entry playlist_entry;
    struct menu_state *menu_st = menu_state_get_ptr();
    const menu_ctx_driver_t *saved_driver = menu_st->driver_ctx;
@@ -3392,6 +3394,7 @@ static void xmb_test_context_captions(xmb_handle_t *xmb)
          "PS3 option captions use the reference inset from the panel edge");
    xmb->use_ps3_layout = saved_ps3;
    MENU_ENTRY_INITIALIZE(xmb->draw_entry);
+   xmb->draw_entry.path_buffer = xmb->draw_fields.path;
    xmb->draw_entry.rich_label = xmb->draw_title;
    CHECK(menu_entry_get_draw(&xmb->draw_entry, 0, &list) == xmb->draw_entry.path
          && string_is_equal(xmb->draw_entry.path, row.path) && value_requests == 1,
@@ -3409,7 +3412,7 @@ static void xmb_test_context_captions(xmb_handle_t *xmb)
    row.type = MENU_SETTING_ACTION_CORE_OPTIONS;
    cbs.enum_idx = MENU_ENUM_LABEL_CORE_OPTIONS;
    menu_cbs_init_bind_get_string_representation(&cbs, row.path, row.label, row.type, 0);
-   expected_caption = xmb->draw_entry.path;
+   expected_caption = xmb->draw_fields.path;
    caption_draws = 0;
    caption_borrowed = false;
    xmb_draw_context_panel(xmb, &video, false, NULL, disp_get_ptr(), &list, 0, NULL);

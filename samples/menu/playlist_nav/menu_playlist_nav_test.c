@@ -259,12 +259,16 @@ static size_t open_playlists_screen(void)
  * menu bound to that entry. */
 static bool press_ok_at(size_t index)
 {
+   char entry_path_text[NAME_MAX_LENGTH];
+   char entry_value_text[NAME_MAX_LENGTH];
    struct menu_row_view entry;
    menu_rows_t *list = selection_buf();
    if (!list || index >= list->size)
       return false;
    menu_state_get_ptr()->selection_ptr = index;
    MENU_ENTRY_INITIALIZE(entry);
+   entry.path_buffer = entry_path_text;
+   entry.value_buffer = entry_value_text;
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
    menu_entry_get(&entry, 0, index, NULL, true);
    menu_entry_action(&entry, index, MENU_ACTION_OK);
@@ -286,13 +290,11 @@ static bool press_ok_on_match(const char *needle, bool match_label)
       if (s && strstr(s, needle))
       {
          struct menu_row_view entry;
+         struct menu_row_text fields;
          menu_st->selection_ptr = i;
          MENU_ENTRY_INITIALIZE(entry);
-         /* The macro zeroes flags, and menu_entry_get() fills only
-          * what the flags enable - so without these the action is
-          * handed an empty path and the rebuild that follows
-          * dereferences it.  Same set the menu enables before it
-          * dispatches an action. */
+         entry.path_buffer = fields.path;
+         entry.value_buffer = fields.value;
          entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                       | MENU_ENTRY_FLAG_LABEL_ENABLED
                       | MENU_ENTRY_FLAG_VALUE_ENABLED;
@@ -506,8 +508,10 @@ static void press_back(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    size_t sel                 = menu_st->selection_ptr;
+   char entry_path_text[NAME_MAX_LENGTH];
    struct menu_row_view entry;
    MENU_ENTRY_INITIALIZE(entry);
+   entry.path_buffer = entry_path_text;
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
    menu_entry_get(&entry, 0, sel, NULL, true);
    menu_entry_action(&entry, sel, MENU_ACTION_CANCEL);

@@ -144,7 +144,7 @@ static void test_sublabel_view(materialui_handle_t *mui)
    MENU_ENTRY_INITIALIZE(entry);
    strlcpy(mui->row_text, "untouched", sizeof(mui->row_text));
    entry.rich_label = "Title";
-   strlcpy(entry.path, "Path", sizeof(entry.path));
+   entry.path = "Path";
    entry.sublabel = text;
    view = materialui_sublabel_view(mui, &entry, 8);
    CHECK("short sublabel borrows text and preserves explicit lines",
@@ -177,7 +177,7 @@ static void test_sublabel_view(materialui_handle_t *mui)
       gfx_animation_ctx_ticker_t ticker = {0};
       gfx_animation_ctx_ticker_smooth_t smooth = {0};
       unsigned offset = 0;
-      strlcpy(entry.value, "Long value", sizeof(entry.value));
+      entry.value = "Long value";
       ticker.str = entry.value;
       ticker.len = 6;
       materialui_entry_ticker(mui, &ticker, &entry, &view);
@@ -512,7 +512,7 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          enum materialui_list_view_type layout = mui->list_view_type;
          unsigned pane = mui->browser_pane_width;
          void (*aux)(materialui_handle_t*, void*, unsigned, unsigned, int,
-               menu_rows_t*, size_t) = materialui_render_selected_entry_aux;
+               menu_rows_t*, size_t, char*) = materialui_render_selected_entry_aux;
          /* Keep a third allocated row as a sentinel outside the live list. */
          rows->size = 2;
          {

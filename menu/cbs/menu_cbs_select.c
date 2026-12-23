@@ -94,17 +94,18 @@ static int action_select_default(struct menu_row_view *entry, size_t idx)
    {
       /* The iterate loop already resolved the raw action fields.
        * Pointer and search callers may supply a display-only view.
-       * Fill their scratch space before dispatch can rebuild the list. */
+       * Keep the nested action independent of that view and its lifetime. */
       if (entry != &menu_st->iterate_entry)
       {
+         struct menu_row_view nested;
          char action_label[MENU_LABEL_MAX_LENGTH];
-         MENU_ENTRY_INITIALIZE((*entry));
-         entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED
-                       | MENU_ENTRY_FLAG_LABEL_ENABLED;
-         menu_entry_get(entry, 0, idx, NULL, false);
-         menu_entry_keep_label(entry, action_label);
-         ret = menu_entry_action(entry, idx, action);
-         entry->label = "";
+         char action_path[NAME_MAX_LENGTH];
+         MENU_ENTRY_INITIALIZE(nested);
+         nested.path_buffer = action_path;
+         nested.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
+         menu_entry_get(&nested, 0, idx, NULL, false);
+         menu_entry_keep_label(&nested, action_label);
+         ret = menu_entry_action(&nested, idx, action);
       }
       else
          ret = menu_entry_action(entry, idx, action);

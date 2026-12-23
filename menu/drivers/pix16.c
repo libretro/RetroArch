@@ -571,6 +571,7 @@ typedef struct
    char action_label[MENU_LABEL_MAX_LENGTH];
    char help_text[MENU_LABEL_MAX_LENGTH];
    char row_title[MENU_LABEL_MAX_LENGTH];
+   struct menu_row_text row_fields;
    pix16_wiz_t wiz;           /* the Add System wizard */
    pix16_hit_t hits[PIX16_MAX_HITS];
    size_t hit_count;
@@ -2979,6 +2980,8 @@ static void pix16_get_entry(pix16_t *pix, size_t i)
    MENU_ENTRY_INITIALIZE(pix->entry);
    /* LABEL too: RetroArch's OK actions take it (a game's label is its
     * file path, which tells RetroArch which game is running) */
+   pix->entry.path_buffer = pix->row_fields.path;
+   pix->entry.value_buffer = pix->row_fields.value;
    pix->entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                     |  MENU_ENTRY_FLAG_LABEL_ENABLED
                     |  MENU_ENTRY_FLAG_VALUE_ENABLED;
@@ -2990,7 +2993,8 @@ static void pix16_get_entry(pix16_t *pix, size_t i)
  * The view lasts until the next use of pix->entry. */
 static const char *pix16_display_label(pix16_t *pix, size_t idx)
 {
-   return menu_entry_title(&pix->entry, idx, pix16_selection_buf(), pix->row_title);
+   return menu_entry_title(&pix->entry, idx, pix16_selection_buf(), pix->row_title,
+         pix->row_fields.path);
 }
 
 /* Resolve the selected title once with its description. Both views
@@ -3000,6 +3004,7 @@ static const char *pix16_help_label(pix16_t *pix, menu_rows_t *list, size_t i)
    const char *path;
    MENU_ENTRY_INITIALIZE(pix->entry);
    pix->entry.rich_label = pix->row_title;
+   pix->entry.path_buffer = pix->row_fields.path;
    pix->entry.sublabel_buffer = pix->help_text;
    if (!list->browser_sortable && !list->browser_preview)
    {
@@ -3024,6 +3029,8 @@ static const char *pix16_list_row(pix16_t *pix, menu_rows_t *list,
    const char *path, *badge = NULL;
    MENU_ENTRY_INITIALIZE(pix->entry);
    pix->entry.rich_label = pix->row_title;
+   pix->entry.path_buffer = pix->row_fields.path;
+   pix->entry.value_buffer = pix->row_fields.value;
    pix->entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED;
    if (!(split && menu_entry_is_filename(item->type)
             && menu_entry_has_browser_badge(list, i)))

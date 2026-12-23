@@ -565,6 +565,7 @@ typedef struct
 {
    struct menu_row_view entry;
    char title[MENU_LABEL_MAX_LENGTH];
+   struct menu_row_text fields;
    char sublabel[MENU_LABEL_MAX_LENGTH];
    ozone_node_t node;
    size_t       entry_idx;
@@ -1016,6 +1017,7 @@ struct ozone_handle
       char entry_value_ticker[NAME_MAX_LENGTH];
       char title[MENU_LABEL_MAX_LENGTH];
       char sublabel[MENU_LABEL_MAX_LENGTH];
+      struct menu_row_text fields;
       char wrapped_sublabel_str[MENU_LABEL_MAX_LENGTH];
    } draw_entry;
 };
@@ -5832,6 +5834,8 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
          labels += len;
       }
       e->entry.rich_label = e->title;
+      e->entry.path_buffer = e->fields.path;
+      e->entry.value_buffer = e->fields.value;
       e->entry.flags |= MENU_ENTRY_FLAG_BASELINE_ENABLED
                       | MENU_ENTRY_FLAG_VALUE_ENABLED;
       if (cbs && cbs->setting && cbs->setting->type == ST_BIND)
@@ -5839,7 +5843,7 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
          /* The transition outlives the source list and its borrowed text. */
          const char *path = menu_entry_get_draw(&e->entry, i, (menu_rows_t*)src);
          if (path != e->entry.path)
-            strlcpy(e->entry.path, path, sizeof(e->entry.path));
+            strlcpy(e->fields.path, path, sizeof(e->fields.path));
       }
       else
       {
@@ -5851,8 +5855,8 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
       if ((e->entry.type == FILE_TYPE_PLAYLIST_COLLECTION
                || e->entry.enum_idx == MENU_ENUM_LABEL_PLAYLIST_MANAGER_SETTINGS)
             && !string_is_empty(src->list[i].path))
-         strlcpy(e->entry.path, path_basename_nocompression(src->list[i].path),
-               sizeof(e->entry.path));
+         strlcpy(e->fields.path, path_basename_nocompression(src->list[i].path),
+               sizeof(e->fields.path));
    }
 
    ozone->entries_old_size = j;
@@ -7273,13 +7277,15 @@ static size_t ozone_cover_selection(const ozone_handle_t *ozone, const menu_rows
 /* Consume the live playlist caption in the ticker before the next row.
  * Transition snapshots keep their own strings. */
 static const char *ozone_cover_title(struct menu_row_view *entry,
-      menu_rows_t *list, size_t i, char title[MENU_LABEL_MAX_LENGTH])
+      menu_rows_t *list, size_t i, char title[MENU_LABEL_MAX_LENGTH],
+      char fallback[NAME_MAX_LENGTH])
 {
    const menu_file_list_cbs_t *cbs =
          (const menu_file_list_cbs_t*)list->list[i].actiondata;
    const char *caption;
    MENU_ENTRY_INITIALIZE((*entry));
    entry->rich_label = title;
+   entry->path_buffer = fallback;
    if (list->list[i].type == FILE_TYPE_RPL_ENTRY
          && !string_is_empty(list->list[i].path) && !(cbs && cbs->setting))
       caption = menu_entry_get_caption(entry, i, list);
@@ -7460,7 +7466,8 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
             ticker.src_str = *entry->rich_label ? entry->rich_label : entry->path;
          }
          else
-            ticker.src_str = ozone_cover_title(entry, list, i, ozone->draw_entry.title);
+            ticker.src_str = ozone_cover_title(entry, list, i, ozone->draw_entry.title,
+                  ozone->draw_entry.fields.path);
          gfx_animation_ticker_smooth_view(&ticker, &label);
          gfx_display_draw_text(ozone->fonts.entries_label.font, label,
                x + box_width + padding * 2 + text_offset,
@@ -7506,10 +7513,13 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
 }
 
 static const char *ozone_resolve_draw_entry(struct menu_row_view *entry,
-      size_t i, menu_rows_t *list, char title[MENU_LABEL_MAX_LENGTH], char *sublabel)
+      size_t i, menu_rows_t *list, char title[MENU_LABEL_MAX_LENGTH],
+      struct menu_row_text *fields, char *sublabel)
 {
    MENU_ENTRY_INITIALIZE((*entry));
    entry->rich_label = title;
+   entry->path_buffer = fields->path;
+   entry->value_buffer = fields->value;
    entry->flags |= MENU_ENTRY_FLAG_BASELINE_ENABLED;
    entry->sublabel_buffer = sublabel;
    if (!menu_entry_has_browser_badge(list, i))
@@ -7977,7 +7987,8 @@ border_iterate:
       else
       {
          entry_path = ozone_resolve_draw_entry(&ozone->draw_entry.entry, i, selection_buf,
-               ozone->draw_entry.title, show_sublabel ? ozone->draw_entry.sublabel : NULL);
+               ozone->draw_entry.title, &ozone->draw_entry.fields,
+               show_sublabel ? ozone->draw_entry.sublabel : NULL);
          /* Icon lookup only borrows the live identifier for this draw. */
          entry_label = selection_buf->list[i].label;
          e = &ozone->draw_entry.entry;
@@ -10695,8 +10706,10 @@ static void ozone_set_thumbnail_content(void *data, const char *s)
       if (!s || !*s)
       {
          struct menu_row_view entry;
+         char path_text[NAME_MAX_LENGTH];
 
          MENU_ENTRY_INITIALIZE(entry);
+         entry.path_buffer = path_text;
          entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
          menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
          if (*entry.path)
@@ -10734,8 +10747,10 @@ static void ozone_set_thumbnail_content(void *data, const char *s)
       if (node && node->fullpath && *node->fullpath)
       {
          struct menu_row_view entry;
+         char path_text[NAME_MAX_LENGTH];
          const char *path;
          MENU_ENTRY_INITIALIZE(entry);
+         entry.path_buffer = path_text;
          entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
          /* Consume the borrowed filename while the row is live. */
          path = menu_entry_get_draw(&entry, selection, list);
@@ -11116,9 +11131,11 @@ static OZONE_NOINLINE bool ozone_is_current_entry_settings(size_t current_select
    const menu_rows_t *list = menu_st->entries.list
          ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
    struct menu_row_view entry;
+   char value_text[NAME_MAX_LENGTH];
    if (ozone_browser_value_is_readonly(list, current_selection))
       return false;
    MENU_ENTRY_INITIALIZE(entry);
+   entry.value_buffer = value_text;
    entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
    menu_entry_get(&entry, 0, current_selection, NULL, true);
    return ozone_entry_is_settings(&entry);
@@ -15647,6 +15664,7 @@ static void ozone_draw_footer(
    check_reset = !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
          && !ozone->footer_labels.fullscreen_thumbnails.show;
    MENU_ENTRY_INITIALIZE((*selected_entry));
+   selected_entry->value_buffer = ozone->draw_entry.fields.value;
    if (check_reset && !ozone_browser_value_is_readonly(list, selection))
       selected_entry->flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
    if (!ozone->footer_labels.metadata_override.show

@@ -735,6 +735,7 @@ struct menu_state
    /* Keep the active action and its label stable across list changes. */
    struct menu_row_view iterate_entry;
    char iterate_label[MENU_LABEL_MAX_LENGTH];
+   char iterate_path[NAME_MAX_LENGTH];
 
    /* A list of the controllers is shown and two connected ones show one
     * name: Ozone's footer says a press finds one */

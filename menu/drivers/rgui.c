@@ -470,6 +470,7 @@ typedef struct
    /* Reuse the same view and title storage for each visible row. */
    struct menu_row_view render_entry;
    char row_title[MENU_LABEL_MAX_LENGTH];
+   struct menu_row_text row_fields;
    char render_sublabel_buf[MENU_LABEL_MAX_LENGTH];
    char menu_sublabel[MENU_LABEL_MAX_LENGTH];     /* Must be a fixed length array... */
 } rgui_t;
@@ -7590,11 +7591,11 @@ static void rgui_render(void *data, unsigned dims,
          else if (is_state_slot)
          {
             /* Fullscreen thumbnails replace the entry list. */
-            char *slot_title = rgui->render_entry.path;
+            char *slot_title = rgui->row_fields.path;
             slot_title[0] = '\0';
             menu_update_fullscreen_thumbnail_label(
                   slot_title,
-                  sizeof(rgui->render_entry.path),
+                  sizeof(rgui->row_fields.path),
                   (rgui->flags & RGUI_FLAG_IS_QUICK_MENU) ? true : false,
                   NULL);
             thumbnail_title = slot_title;
@@ -7900,6 +7901,8 @@ static void rgui_render(void *data, unsigned dims,
          badge = i < rows->size && (rows->browser_sortable || rows->browser_preview)
                ? menu_cbs_get_file_badge(&rows->list[i], &entry->spacing) : NULL;
          entry->rich_label = rgui->row_title;
+         entry->path_buffer = rgui->row_fields.path;
+         entry->value_buffer = rgui->row_fields.value;
          entry->flags |= MENU_ENTRY_FLAG_BASELINE_ENABLED;
          if (!badge)
             entry->flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;

@@ -1612,6 +1612,7 @@ static int menu_tiles_item_action(enum menu_action action)
    const char *path;
    struct menu_row_view entry;
    char action_label[MENU_LABEL_MAX_LENGTH];
+   char action_path[NAME_MAX_LENGTH];
    size_t index = menu_state_get_ptr()->selection_ptr;
    unsigned count = panel->actions;
    tiles_press = -1;
@@ -1658,6 +1659,7 @@ static int menu_tiles_item_action(enum menu_action action)
          return 0;
       }
       MENU_ENTRY_INITIALIZE(entry);
+      entry.path_buffer = action_path;
       entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
       menu_entry_get(&entry, 0, index, NULL, true);
       menu_entry_keep_label(&entry, action_label);
@@ -1979,6 +1981,7 @@ static int menu_tiles_header_action(struct menu_state *st, const char *path, int
 {
    struct menu_row_view entry;
    char action_label[MENU_LABEL_MAX_LENGTH];
+   char action_path[NAME_MAX_LENGTH];
    if (hit <= TILE_PATH_HIT)
    {
       int index = TILE_PATH_HIT-hit;
@@ -2006,6 +2009,7 @@ static int menu_tiles_header_action(struct menu_state *st, const char *path, int
    else if (hit != -3)
       return 0;
    MENU_ENTRY_INITIALIZE(entry);
+   entry.path_buffer = action_path;
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
    menu_entry_get(&entry, 0, st->selection_ptr, NULL, true);
    menu_entry_keep_label(&entry, action_label);
@@ -2095,6 +2099,7 @@ static bool menu_tiles_handle_pointer(int x, int y, unsigned dims, bool down,
    const char *path;
    struct menu_row_view entry;
    char action_label[MENU_LABEL_MAX_LENGTH];
+   char action_path[NAME_MAX_LENGTH];
    if (!tiles.available || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims)
          || !menu_tiles_context(&list, &path))
       return false;
@@ -2336,6 +2341,7 @@ static bool menu_tiles_handle_pointer(int x, int y, unsigned dims, bool down,
       }
    }
    MENU_ENTRY_INITIALIZE(entry);
+   entry.path_buffer = action_path;
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
    menu_entry_get(&entry, 0, st->selection_ptr, NULL, true);
    menu_entry_keep_label(&entry, action_label);

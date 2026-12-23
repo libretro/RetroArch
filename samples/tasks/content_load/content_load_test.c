@@ -2970,6 +2970,7 @@ static void session_menu_read_row(size_t i,
 {
    menu_rows_t *buf = session_menu_selection_buf();
    struct menu_row_view *entry;
+   struct menu_row_text fields;
    char sublabel_text[MENU_LABEL_MAX_LENGTH];
    if (!buf || i >= buf->size)
    {
@@ -2984,6 +2985,8 @@ static void session_menu_read_row(size_t i,
       return;
    entry->sublabel_buffer = sublabel_text;
    entry->enum_idx  = MSG_UNKNOWN;
+   entry->path_buffer = fields.path;
+   entry->value_buffer = fields.value;
    entry->flags    |= MENU_ENTRY_FLAG_PATH_ENABLED
                     | MENU_ENTRY_FLAG_LABEL_ENABLED
                     | MENU_ENTRY_FLAG_VALUE_ENABLED;
@@ -2999,6 +3002,7 @@ static void session_menu_press(size_t i, enum menu_action action, bool wait_idle
 {
    menu_rows_t *buf           = session_menu_selection_buf();
    struct menu_row_view *entry;
+   struct menu_row_text fields;
    struct menu_state *menu_st = menu_state_get_ptr();
    if (!buf || i >= buf->size)
       return;
@@ -3007,6 +3011,8 @@ static void session_menu_press(size_t i, enum menu_action action, bool wait_idle
       return;
    menu_st->selection_ptr     = i;
    entry->enum_idx            = MSG_UNKNOWN;
+   entry->path_buffer = fields.path;
+   entry->value_buffer = fields.value;
    entry->flags              |= MENU_ENTRY_FLAG_PATH_ENABLED
                               | MENU_ENTRY_FLAG_LABEL_ENABLED;
    menu_entry_get(entry, 0, i, NULL, false);
@@ -5558,9 +5564,13 @@ static bool accept_press_ok(const char *needle)
       const char *p = buf->list[i].path;
       if (p && strstr(p, needle))
       {
+         char entry_path_text[NAME_MAX_LENGTH];
+         char entry_value_text[NAME_MAX_LENGTH];
          struct menu_row_view entry;
          menu_st->selection_ptr = i;
          MENU_ENTRY_INITIALIZE(entry);
+         entry.path_buffer = entry_path_text;
+         entry.value_buffer = entry_value_text;
          entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                       | MENU_ENTRY_FLAG_LABEL_ENABLED
                       | MENU_ENTRY_FLAG_VALUE_ENABLED;

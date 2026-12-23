@@ -2736,8 +2736,11 @@ static void check_browser_values(void)
    menu_rows_t *rows = &list, *top = &stack;
    struct menu_row item = {0};
    menu_file_list_cbs_t cbs = {0};
+   struct menu_row_text draw_fields;
    char sublabel_text[MENU_LABEL_MAX_LENGTH];
    char title_text[MENU_LABEL_MAX_LENGTH];
+   char entry_path_text[NAME_MAX_LENGTH];
+   char entry_value_text[NAME_MAX_LENGTH];
    struct menu_row_view entry;
    bool init = !config_get_ptr();
    size_t i;
@@ -2754,16 +2757,22 @@ static void check_browser_values(void)
    cbs.enum_idx = MSG_UNKNOWN;
    item.type = FILE_TYPE_RPL_ENTRY;
    {
+      char snapshot_path_text[NAME_MAX_LENGTH];
+      char snapshot_value_text[NAME_MAX_LENGTH];
       struct menu_row_view snapshot;
       char snapshot_text[MENU_LABEL_MAX_LENGTH];
       const char *title;
       cbs.enum_idx = MENU_ENUM_LABEL_PLAYLIST_ENTRY;
       menu_cbs_init_bind_get_string_representation(&cbs, item.path, "", item.type, 0);
       MENU_ENTRY_INITIALIZE(snapshot);
+      snapshot.path_buffer = snapshot_path_text;
+      snapshot.value_buffer = snapshot_value_text;
       snapshot.rich_label = snapshot_text;
       snapshot.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
       menu_entry_get(&snapshot, 0, 0, &list, true);
       MENU_ENTRY_INITIALIZE(entry);
+      entry.path_buffer = entry_path_text;
+      entry.value_buffer = entry_value_text;
       entry.rich_label = title_text;
       entry.flags = snapshot.flags;
       title = menu_entry_get_draw(&entry, 0, &list);
@@ -2772,6 +2781,7 @@ static void check_browser_values(void)
             && *entry.value && string_is_equal(entry.value, snapshot.value),
             "playlist redraw should borrow the title and preserve spacing");
       MENU_ENTRY_INITIALIZE(entry);
+      entry.path_buffer = entry_path_text;
       entry.rich_label = title_text;
       CHECK(menu_entry_get_draw(&entry, 0, &list) == item.path && !*entry.path,
             "title-only playlist redraw copied its path");
@@ -2779,6 +2789,8 @@ static void check_browser_values(void)
       menu_cbs_init_bind_get_string_representation(&cbs, item.path, "",
             FILE_TYPE_USE_DIRECTORY, 0);
       MENU_ENTRY_INITIALIZE(entry);
+      entry.path_buffer = entry_path_text;
+      entry.value_buffer = entry_value_text;
       entry.rich_label = title_text;
       entry.flags = snapshot.flags;
       title = menu_entry_get_draw(&entry, 0, &list);
@@ -2787,15 +2799,16 @@ static void check_browser_values(void)
             "playlist redraw ignored a replacement value callback");
    }
    cbs.action_get_value = preview_copy_path;
-   CHECK(ozone_cover_title(&entry, &list, 0, title_text) == item.path && !*entry.path,
+   CHECK(ozone_cover_title(&entry, &list, 0, title_text, draw_fields.path) == item.path && !*entry.path,
          "live playlist title was copied");
    cbs.action_label = browser_sublabel;
    browser_sublabel_calls = 0;
    MENU_ENTRY_INITIALIZE(entry);
    menu_entry_get_draw(&entry, 0, &list);
-   CHECK(!entry.rich_label && !browser_sublabel_calls,
+   CHECK(!entry.rich_label && !entry.path_buffer && !entry.value_buffer
+         && !*entry.path && !*entry.value && !browser_sublabel_calls,
          "row without title storage requested a generated label");
-   CHECK(ozone_cover_title(&entry, &list, 0, title_text) == title_text
+   CHECK(ozone_cover_title(&entry, &list, 0, title_text, draw_fields.path) == title_text
          && string_is_equal(title_text, "Details") && browser_sublabel_calls == 1,
          "playlist title did not use the caller buffer");
    cbs.action_label = NULL;
@@ -2805,11 +2818,11 @@ static void check_browser_values(void)
       item.type = types[i];
       menu_cbs_init_bind_get_string_representation(&cbs, item.path, "", item.type, 0);
       list.browser_sortable = list.browser_preview = false;
-      ozone_resolve_draw_entry(&entry, 0, &list, title_text, NULL);
+      ozone_resolve_draw_entry(&entry, 0, &list, title_text, &draw_fields, NULL);
       CHECK(entry.value[0], "non-browser row lost its value");
       list.browser_preview = (i & 1) != 0;
       list.browser_sortable = !list.browser_preview;
-      ozone_resolve_draw_entry(&entry, 0, &list, title_text, NULL);
+      ozone_resolve_draw_entry(&entry, 0, &list, title_text, &draw_fields, NULL);
       CHECK(!entry.value[0] && !(entry.flags & MENU_ENTRY_FLAG_VALUE_ENABLED),
             "browser requested a hidden badge");
       CHECK(!ozone_is_current_entry_settings(0),
@@ -2818,24 +2831,24 @@ static void check_browser_values(void)
    item.label = "browser-id";
    cbs.action_sublabel = browser_sublabel;
    browser_sublabel_calls = 0;
-   ozone_resolve_draw_entry(&entry, 0, &list, title_text, sublabel_text);
+   ozone_resolve_draw_entry(&entry, 0, &list, title_text, &draw_fields, sublabel_text);
    CHECK(!*entry.label && !(entry.flags & MENU_ENTRY_FLAG_LABEL_ENABLED),
          "live icon identifier was copied");
    CHECK(browser_sublabel_calls == 1 && string_is_equal(entry.sublabel, "Details"),
          "visible browser sublabel missing");
-   ozone_resolve_draw_entry(&entry, 0, &list, title_text, NULL);
+   ozone_resolve_draw_entry(&entry, 0, &list, title_text, &draw_fields, NULL);
    CHECK(browser_sublabel_calls == 1 && !*entry.sublabel,
          "hidden browser sublabel requested or retained");
    cbs.file_unit = 1;
    cbs.data.file_value = 20000229;
-   ozone_resolve_draw_entry(&entry, 0, &list, title_text, NULL);
+   ozone_resolve_draw_entry(&entry, 0, &list, title_text, &draw_fields, NULL);
    CHECK(entry.file_metadata && string_is_equal(entry.value, "2000-02-29"),
          "browser lost date metadata");
    CHECK(!ozone_is_current_entry_settings(0),
          "browser date offered Reset to Defaults");
    cbs.file_unit = 3;
    cbs.data.file_value = 15;
-   ozone_resolve_draw_entry(&entry, 0, &list, title_text, NULL);
+   ozone_resolve_draw_entry(&entry, 0, &list, title_text, &draw_fields, NULL);
    CHECK(entry.file_metadata && string_is_equal(entry.value, "1.5 KiB"),
          "browser lost size metadata");
    CHECK(!ozone_is_current_entry_settings(0),
@@ -2906,8 +2919,7 @@ static void check_settings_links(void)
 {
    struct menu_row_view entry = {0};
    entry.type = MENU_SETTING_ACTION;
-   strlcpy(entry.value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE),
-         sizeof(entry.value));
+   entry.value = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE);
    entry.enum_idx = MENU_ENUM_LABEL_CORE_MANAGER_LIST;
    CHECK(menu_entry_is_settings_link(&entry), "Manage Cores has no descriptor");
    entry.enum_idx = MENU_ENUM_LABEL_PLAYLIST_MANAGER_LIST;
@@ -2922,7 +2934,7 @@ static void check_settings_links(void)
    entry.flags |= MENU_ENTRY_FLAG_CHECKED;
    CHECK(!menu_entry_is_settings_link(&entry), "retain the checkmark");
    entry.flags = 0;
-   entry.value[0] = '\0';
+   entry.value = "";
    CHECK(!menu_entry_is_settings_link(&entry), "only replace the More marker");
 }
 

@@ -3119,6 +3119,7 @@ static bool session_park_press_start(void)
    struct menu_state *menu_st = menu_state_get_ptr();
    size_t row                 = session_park_find_start();
    struct menu_row_view *entry;
+   struct menu_row_text fields;
    if (row == (size_t)-1)
       return false;
    entry = (struct menu_row_view*)calloc(1, sizeof(*entry));
@@ -3126,6 +3127,8 @@ static bool session_park_press_start(void)
       return false;
    menu_st->selection_ptr  = row;
    entry->enum_idx         = MSG_UNKNOWN;
+   entry->path_buffer = fields.path;
+   entry->value_buffer = fields.value;
    entry->flags           |= MENU_ENTRY_FLAG_PATH_ENABLED
                            | MENU_ENTRY_FLAG_LABEL_ENABLED;
    menu_entry_get(entry, 0, row, NULL, false);

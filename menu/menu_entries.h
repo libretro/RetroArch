@@ -39,12 +39,14 @@ RETRO_BEGIN_DECLS
 #define MENU_SEARCH_FILTER_MAX_LENGTH 64
 
 #define MENU_ENTRY_INITIALIZE(entry) \
-   entry.path[0]            = '\0'; \
+   entry.path               = ""; \
+   entry.path_buffer        = NULL; \
    entry.label              = ""; \
    entry.rich_label         = NULL; \
    entry.sublabel           = ""; \
    entry.sublabel_buffer    = NULL; \
-   entry.value[0]           = '\0'; \
+   entry.value              = ""; \
+   entry.value_buffer       = NULL; \
    entry.enum_idx           = MSG_UNKNOWN; \
    entry.entry_idx          = 0; \
    entry.idx                = 0; \
@@ -108,10 +110,22 @@ static INLINE void menu_search_set_term(menu_search_terms_t *search,
          MENU_SEARCH_FILTER_MAX_LENGTH, term, MENU_SEARCH_FILTER_MAX_LENGTH);
 }
 
+/* Scratch for consumers that need both a represented path and a value. */
+struct menu_row_text
+{
+   char path[NAME_MAX_LENGTH];
+   char value[NAME_MAX_LENGTH];
+};
+
 /* Consumer-owned output for generated text and row metadata.
  * Draw callers may also borrow the resolver's returned path. */
 struct menu_row_view
 {
+   const char *path;
+   const char *value;
+   /* Optional NAME_MAX_LENGTH outputs. Metadata-only callers omit both. */
+   char *path_buffer;
+   char *value_buffer;
    const char *label; /* Borrowed until the list changes. */
    /* Optional writable title storage, MENU_LABEL_MAX_LENGTH bytes. */
    char *rich_label;
@@ -132,8 +146,6 @@ struct menu_row_view
    enum msg_hash_enums dropdown_id;
    unsigned dropdown_value;
    float shader_fraction; /* Negative for fixed shader rows. */
-   char path[NAME_MAX_LENGTH];
-   char value[NAME_MAX_LENGTH];
 };
 
 /* An action can replace the source list while its callback still uses
@@ -339,7 +351,7 @@ void menu_entry_get_dropdown_preview(struct menu_row_view *entry, size_t i, cons
 /* Resolve only the visible title. An empty rich label requests the
  * represented path. Consume before reusing the view or changing the list. */
 const char *menu_entry_title(struct menu_row_view *entry, size_t i,
-      menu_rows_t *list, char title[MENU_LABEL_MAX_LENGTH]);
+      menu_rows_t *list, char title[MENU_LABEL_MAX_LENGTH], char path[NAME_MAX_LENGTH]);
 
 /* Caption-only draw of a list whose paths are already display text.
  * Borrows the live path unless PATH_ENABLED requests generated text.

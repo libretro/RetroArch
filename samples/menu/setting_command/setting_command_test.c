@@ -1365,12 +1365,14 @@ static size_t hdr_list_find(const menu_rows_t *list,
 static void hdr_list_shows(menu_rows_t *list, enum msg_hash_enums idx,
       const char *what, const char *want)
 {
+   char entry_value_text[NAME_MAX_LENGTH];
    struct menu_row_view entry;
    size_t i = hdr_list_find(list, idx);
    CHECK(i < list->size, "%s: no row", what);
    if (i >= list->size)
       return;
    MENU_ENTRY_INITIALIZE(entry);
+   entry.value_buffer = entry_value_text;
    entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
    menu_entry_get(&entry, 0, i, list, true);
    CHECK(string_is_equal(entry.value, want),
@@ -1912,12 +1914,14 @@ static bool disc_row_value_is_bounded(void)
    for (i = 0; i < buf->size; i++)
       if (string_is_equal(buf->list[i].label, "core_disk_index"))
       {
+         static char entry_value_text[NAME_MAX_LENGTH];
          static struct menu_row_view entry;
          MENU_ENTRY_INITIALIZE(entry);
+         entry.value_buffer = entry_value_text;
          entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
          menu_entry_get(&entry, 0, i, NULL, true);
          return strncmp(entry.value, "2: LLL", 6) == 0
-             && strlen(entry.value) < sizeof(entry.value);
+             && strlen(entry.value) < NAME_MAX_LENGTH;
       }
    return false;
 }
@@ -1995,8 +1999,10 @@ static void lane_disc_insert(const char *dir)
             preferences++;
          if (string_is_equal(buf->list[i].label, "core_disk_index"))
          {
+            static char entry_value_text[NAME_MAX_LENGTH];
             static struct menu_row_view entry;
             MENU_ENTRY_INITIALIZE(entry);
+            entry.value_buffer = entry_value_text;
             entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
             menu_entry_get(&entry, 0, i, NULL, true);
             labelled = string_is_equal(entry.value, "3: VR-Disc");
@@ -2014,8 +2020,10 @@ static void lane_disc_insert(const char *dir)
       for (i = 0; i < buf->size; i++)
          if (disc_preference(buf->list[i].label))
          {
+            static char entry_value_text[NAME_MAX_LENGTH];
             static struct menu_row_view entry;
             MENU_ENTRY_INITIALIZE(entry);
+            entry.value_buffer = entry_value_text;
             entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
             menu_entry_get(&entry, 0, i, NULL, true);
             CHECK(*entry.value, "disc preferences must display their values");
@@ -2616,10 +2624,12 @@ static void lane_settings_search(void)
       unsigned id = cbs->setting->detail.bind_type - MENU_SETTINGS_BIND_BEGIN;
       struct retro_keybind *bind = input_config_bind_edit(cbs->setting->index_offset, id);
       struct retro_keybind saved = *bind;
+      char entry_value_text[NAME_MAX_LENGTH];
       struct menu_row_view entry;
       bind->joykey = 16;
       RETRO_KEYBIND_SET_KEY(bind, RETROK_F1);
       MENU_ENTRY_INITIALIZE(entry);
+      entry.value_buffer = entry_value_text;
       entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
       menu_entry_get_draw(&entry, i, &list);
       CHECK(entry.bind_key == MENU_SYMBOL_KEY_F1 && strstr(entry.value, "16")
@@ -2676,9 +2686,11 @@ static void lane_settings_search(void)
       unsigned id = cbs->setting->detail.bind_type - MENU_SETTINGS_BIND_BEGIN;
       struct retro_keybind *bind = input_config_bind_edit(0, id);
       struct retro_keybind saved = *bind;
+      char entry_value_text[NAME_MAX_LENGTH];
       struct menu_row_view entry;
       RETRO_KEYBIND_SET_KEY(bind, RETROK_h);
       MENU_ENTRY_INITIALIZE(entry);
+      entry.value_buffer = entry_value_text;
       entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
       menu_entry_get_draw(&entry, i, &list);
       CHECK(entry.bind_key == MENU_SYMBOL_KEY_A + 7, "player one bind draws a keyboard H");
@@ -2754,10 +2766,14 @@ static void lane_settings_search(void)
       menu_rows_t *stack = MENU_LIST_GET(menu->entries.list, 0);
       CHECK(cbs->setting == s && cbs->action_select, "search keeps setting callbacks");
       {
+         char row_path_text[NAME_MAX_LENGTH];
+         char row_value_text[NAME_MAX_LENGTH];
          struct menu_row_view row;
          char help[MENU_LABEL_MAX_LENGTH];
          const char *name;
          MENU_ENTRY_INITIALIZE(row);
+         row.path_buffer = row_path_text;
+         row.value_buffer = row_value_text;
          row.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
          row.sublabel_buffer = help;
          name = menu_entry_get_draw(&row, i, &list);

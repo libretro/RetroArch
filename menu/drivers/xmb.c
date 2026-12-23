@@ -788,6 +788,7 @@ typedef struct xmb_handle
    char sublabel_ticker[MENU_LABEL_MAX_LENGTH];
    char draw_sublabel[MENU_LABEL_MAX_LENGTH];
    char draw_title[MENU_LABEL_MAX_LENGTH];
+   struct menu_row_text draw_fields;
    xmb_parent_icons_t parent_icons[XMB_PARENT_DEPTHS];
 } xmb_handle_t;
 
@@ -2921,6 +2922,7 @@ XMB_NOINLINE static bool xmb_set_file_preview(menu_rows_t *list,
 {
    const xmb_node_t *node;
    struct menu_row_view entry;
+   char path_text[NAME_MAX_LENGTH];
    const char *path;
 
    if (!list || selection >= list->size)
@@ -2930,6 +2932,7 @@ XMB_NOINLINE static bool xmb_set_file_preview(menu_rows_t *list,
       return false;
 
    MENU_ENTRY_INITIALIZE(entry);
+   entry.path_buffer = path_text;
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
    path = menu_entry_get_draw(&entry, selection, list);
    if (!*path || (entry.type != FILE_TYPE_IMAGEVIEWER
@@ -2990,7 +2993,9 @@ static void xmb_set_thumbnail_content(void *data, const char *s)
       if (!s || !*s)
       {
          struct menu_row_view entry;
+         char path_text[NAME_MAX_LENGTH];
          MENU_ENTRY_INITIALIZE(entry);
+         entry.path_buffer = path_text;
          entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
          menu_entry_get(&entry, 0, selection, NULL, true);
 
@@ -4135,6 +4140,7 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, menu_rows_t *lis
    unsigned first = 0, last = 0, i;
    struct menu_row_view view;
    struct menu_row_view *entry = &view;
+   char context_path[NAME_MAX_LENGTH];
    char title[MENU_LABEL_MAX_LENGTH];
    char sublabel[MENU_LABEL_MAX_LENGTH];
    xmb_context_clear(xmb);
@@ -4161,6 +4167,7 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, menu_rows_t *lis
       xmb_context_row_t *row = &xmb->context_rows[i - first];
       MENU_ENTRY_INITIALIZE((*entry));
       entry->rich_label = title;
+      entry->path_buffer = context_path;
       if (list->list[i].type != FILE_TYPE_RPL_ENTRY || (cbs && cbs->setting))
          entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
       if (i == selection)
@@ -6966,7 +6973,7 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
 /* The caller owns entry's scratch path until this row finishes drawing. */
 static const char *xmb_content_entry_path(struct menu_row_view *entry)
 {
-   char *base = (char*)path_basename(entry->path);
+   char *base = (char*)path_basename(entry->path_buffer);
    char *extension = strrchr(base, '.');
    if (*base && extension != base)
    {
@@ -7094,6 +7101,8 @@ XMB_NOINLINE static int xmb_draw_item(
 
    MENU_ENTRY_INITIALIZE((*entry));
    entry->rich_label = xmb->draw_title;
+   entry->path_buffer = xmb->draw_fields.path;
+   entry->value_buffer = xmb->draw_fields.value;
    entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                 | MENU_ENTRY_FLAG_BASELINE_ENABLED;
    if (!menu_entry_has_browser_badge(list, i))
@@ -8804,6 +8813,7 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
       cbs = (const menu_file_list_cbs_t*)list->list[i].actiondata;
       MENU_ENTRY_INITIALIZE((*entry));
       entry->rich_label = xmb->draw_title;
+      entry->path_buffer = xmb->draw_fields.path;
       if (string_is_empty(caption) || (cbs && cbs->setting))
          entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
       caption = menu_entry_get_caption(entry, i, list);

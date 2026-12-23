@@ -187,6 +187,7 @@ int main(void)
    struct menu_row tab = {0}, row[2] = {0};
    menu_file_list_cbs_t frame = {0}, cbs = {0};
    menu_search_terms_t search = {0};
+   char entry_value_text[NAME_MAX_LENGTH];
    struct menu_row_view entry = {0};
    materialui_node_t nodes[2] = {0};
    unsigned i, device;
@@ -341,6 +342,7 @@ int main(void)
          materialui_list_insert(&mui, &picker, item.path, "shaders", "", 0, item.type);
          menu_cbs_init_bind_get_string_representation(&file, item.path, "", item.type, 0);
          MENU_ENTRY_INITIALIZE(entry);
+         entry.value_buffer = entry_value_text;
          entry.flags = MENU_ENTRY_FLAG_VALUE_ENABLED;
          menu_entry_get_draw(&entry, 0, &picker);
          if (node.icon_type != MUI_ICON_TYPE_INTERNAL || node.icon_texture_index != MUI_TEXTURE_SHADERS
@@ -370,6 +372,7 @@ int main(void)
          row[0].type = types[i];
          menu_cbs_init_bind_get_string_representation(&file, "test", "", types[i], 0);
          MENU_ENTRY_INITIALIZE(entry);
+         entry.value_buffer = entry_value_text;
          entry.flags = MENU_ENTRY_FLAG_VALUE_ENABLED;
          menu_entry_get_draw(&entry, 0, &results);
          tag = msg_hash_to_file_type(entry.value);
@@ -386,6 +389,7 @@ int main(void)
          file.file_unit = 1;
          file.data.file_value = 20000229;
          MENU_ENTRY_INITIALIZE(entry);
+         entry.value_buffer = entry_value_text;
          entry.flags = MENU_ENTRY_FLAG_VALUE_ENABLED;
          menu_entry_get_draw(&entry, 0, &results);
          if (menu_entry_has_browser_badge(&results, 0)
@@ -527,6 +531,7 @@ int main(void)
       }
       results.list = values;
       results.size = ARRAY_SIZE(values);
+      parent.entry.value = parent.entry.value_buffer = parent.fields.value;
       parent.entry.enum_idx = opacity->enum_idx;
       mui.popup.rows = &parent;
       mui.popup.slots = 4;

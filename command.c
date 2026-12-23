@@ -1453,6 +1453,7 @@ static char *command_menu_answer(bool has_from, unsigned from,
    struct menu_row_view view;
    struct menu_row_view *entry = &view;
    char row_title[MENU_LABEL_MAX_LENGTH];
+   char row_path[NAME_MAX_LENGTH], row_value[NAME_MAX_LENGTH];
 
    if (!(out = (char*)malloc(size)))
       return NULL;
@@ -1511,11 +1512,13 @@ static char *command_menu_answer(bool has_from, unsigned from,
       const char *shown;
       MENU_ENTRY_INITIALIZE((*entry));
       entry->rich_label = row_title;
+      entry->path_buffer = row_path;
+      entry->value_buffer = row_value;
       entry->flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                     | MENU_ENTRY_FLAG_VALUE_ENABLED;
       menu_entry_get(entry, 0, i, NULL, true);
-      label = *entry->rich_label ? entry->rich_label : entry->path;
-      value = entry->value;
+      label = *row_title ? row_title : row_path;
+      value = row_value;
       command_menu_clean(label);
       command_menu_clean(value);
       /* a choice in a list of them has no value, only whether it is the

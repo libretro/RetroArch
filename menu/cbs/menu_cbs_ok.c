@@ -8132,6 +8132,7 @@ int action_ok_push_filebrowser_list_dir_select(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
    struct menu_row_view source;
+   char source_value[NAME_MAX_LENGTH];
    const char *current_value;
 #if TARGET_OS_IPHONE
    char tmp[PATH_MAX_LENGTH];
@@ -8149,6 +8150,7 @@ int action_ok_push_filebrowser_list_dir_select(const char *path,
    else
    {
       MENU_ENTRY_INITIALIZE(source);
+      source.value_buffer = source_value;
       source.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
       menu_entry_get(&source, 0, menu_st->selection_ptr, NULL, true);
       current_value = source.value;

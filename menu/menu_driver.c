@@ -698,7 +698,7 @@ static void menu_shader_row(struct menu_row_view *entry)
 {
    video_shader_ctx_t live = {0};
    unsigned index = menu_shader_index(entry->type);
-   entry->value[0] = '\0';
+   entry->value_buffer[0] = '\0';
    video_shader_driver_get_current_shader(&live);
    if (live.data && index < live.data->num_parameters)
    {
@@ -709,7 +709,7 @@ static void menu_shader_row(struct menu_row_view *entry)
          float f = (v - p->minimum) / (p->maximum - p->minimum);
          entry->shader_fraction = MAX(0.0f, MIN(f, 1.0f));
          entry->spacing = 7;
-         snprintf(entry->value, sizeof(entry->value), menu_shader_value_format(v), v);
+         snprintf(entry->value_buffer, NAME_MAX_LENGTH, menu_shader_value_format(v), v);
       }
    }
 }
@@ -721,7 +721,11 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
 {
    bool path_enabled;
    bool draw                  = mode != MENU_ENTRY_RESOLVE_COPY;
-   const char *display_path    = entry->path;
+   const char *display_path;
+   /* Some value callbacks clear the first byte even with zero capacity. */
+   char unused_value = 0, unused_path = 0;
+   char *value_out = entry->value_buffer ? entry->value_buffer : &unused_value;
+   char *path_out = entry->path_buffer ? entry->path_buffer : &unused_path;
    const char *path            = NULL;
    const char *entry_label     = NULL;
    menu_file_list_cbs_t *cbs   = NULL;
@@ -730,6 +734,12 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
          : MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu_st, stack_idx);
    uint8_t entry_flags         = entry->flags;
 
+   *path_out = *value_out = 0;
+   entry->path = entry->path_buffer ? entry->path_buffer : "";
+   entry->value = entry->value_buffer ? entry->value_buffer : "";
+   display_path = entry->path;
+   if (!entry->value_buffer)
+      entry_flags &= ~MENU_ENTRY_FLAG_VALUE_ENABLED;
    if (entry->rich_label)
       entry->rich_label[0] = 0;
    entry->sublabel = "";
@@ -743,7 +753,7 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
    if (!list || i >= list->size)
       return display_path;
 
-   path_enabled               = (entry_flags & MENU_ENTRY_FLAG_PATH_ENABLED) ? true : false;
+   path_enabled = entry->path_buffer && (entry_flags & MENU_ENTRY_FLAG_PATH_ENABLED);
 
    path                       = list->list[i].path;
    /* Caption-only draws consume the list's path in place. */
@@ -821,7 +831,7 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
             cbs->action_label(list, entry->type, (unsigned)i,
                   label, path, entry->rich_label, MENU_LABEL_MAX_LENGTH);
 
-         if (!path_enabled && display_path == entry->path && !*entry->rich_label)
+         if (entry->path_buffer && !path_enabled && display_path == entry->path && !*entry->rich_label)
             path_enabled = true;
       }
 
@@ -858,14 +868,14 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
             if (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED)
             {
                entry->file_metadata = true;
-               entry->spacing = menu_file_browser_write_value(entry->value, cbs);
+               entry->spacing = menu_file_browser_write_value(value_out, cbs);
             }
          }
 #ifndef RARCH_CONSOLE
          else if (mode == MENU_ENTRY_RESOLVE_DRAW && entry->setting_type == ST_BIND
                && (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED)
-               && menu_setting_bind_draw(cbs->setting, entry->value,
-                  sizeof(entry->value), &entry->bind_key))
+               && menu_setting_bind_draw(cbs->setting, value_out,
+                  NAME_MAX_LENGTH, &entry->bind_key))
          {
             entry->spacing = 19;
             if (path_enabled && path)
@@ -874,44 +884,44 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
 #endif
          else if (mode == MENU_ENTRY_RESOLVE_DRAW
                && entry->type == FILE_TYPE_RPL_ENTRY && path && *path
-               && menu_cbs_plain_playlist_value(cbs, &entry->spacing, entry->value,
-                  (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED) ? sizeof(entry->value) : 0))
+               && menu_cbs_plain_playlist_value(cbs, &entry->spacing, value_out,
+                  (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED) ? NAME_MAX_LENGTH : 0))
             display_path = path;
          else
             cbs->action_get_value(list,
                &entry->spacing, entry->type,
                (unsigned)i, label,
-               entry->value,
+               value_out,
                (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED)
-               ? sizeof(entry->value)
+               ? NAME_MAX_LENGTH
                : 0,
                path,
-               entry->path,
-               path_enabled ? sizeof(entry->path) : 0);
+               path_out,
+               path_enabled ? NAME_MAX_LENGTH : 0);
 
          /* Keep the downloader's textual marker for non-drawing callers.
           * Locked cores have a distinct value and must remain identifiable. */
          if (entry->enum_idx == MENU_ENUM_LABEL_CORE_UPDATER_ENTRY
                && mode == MENU_ENTRY_RESOLVE_DRAW
                && (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED)
-               && string_is_equal(entry->value, "[#]"))
+               && string_is_equal(value_out, "[#]"))
          {
             entry->bind_key = MENU_SYMBOL_INSTALLED;
             entry->spacing  = 0;
-            *entry->value   = '\0';
+            *value_out   = '\0';
          }
 
-         if (entry->setting_type == ST_DIR && !*entry->value
+         if (entry->setting_type == ST_DIR && !*value_out
                && (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED)
                && cbs->setting->value.target.string && !*cbs->setting->value.target.string
                && menu_directory_settings_active())
-            strlcpy(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DIRECTORY_NONE),
-                  sizeof(entry->value));
+            strlcpy(value_out, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DIRECTORY_NONE),
+                  NAME_MAX_LENGTH);
 
          /* Mask once before any display, command or speech consumer
           * sees the value. The setting owns the original text. */
          if (entry->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
-            memset(entry->value, '*', strlen(entry->value));
+            memset(value_out, '*', strlen(value_out));
       }
 
       if (entry->sublabel_buffer)
@@ -980,7 +990,7 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
       if (path_enabled && !use_representation && path && *path)
          display_path = path;
       if (display_path != entry->path)
-         strlcpy(entry->path, display_path, sizeof(entry->path));
+         strlcpy(path_out, display_path, NAME_MAX_LENGTH);
       return entry->path;
    }
    return display_path;
@@ -1130,11 +1140,13 @@ void menu_entries_cbs_free(void *actiondata)
 }
 
 const char *menu_entry_title(struct menu_row_view *entry,
-      size_t i, menu_rows_t *list, char title[MENU_LABEL_MAX_LENGTH])
+      size_t i, menu_rows_t *list, char title[MENU_LABEL_MAX_LENGTH],
+      char fallback[NAME_MAX_LENGTH])
 {
    const char *path;
    MENU_ENTRY_INITIALIZE((*entry));
    entry->rich_label = title;
+   entry->path_buffer = fallback;
    path = menu_entry_resolve(entry, 0, i, list, true, MENU_ENTRY_RESOLVE_DRAW);
    return *entry->rich_label ? entry->rich_label : path;
 }
@@ -1168,6 +1180,7 @@ bool menu_entries_list_search(const char *needle, size_t *idx)
    {
       const char *entry_label;
       char title[MENU_LABEL_MAX_LENGTH];
+      char fallback[NAME_MAX_LENGTH];
       struct menu_row_view entry;
       unsigned type = list->list[i].type;
 
@@ -1183,7 +1196,7 @@ bool menu_entries_list_search(const char *needle, size_t *idx)
           || (type == FILE_TYPE_PARENT_DIRECTORY))
          continue;
 
-      entry_label = menu_entry_title(&entry, i, list, title);
+      entry_label = menu_entry_title(&entry, i, list, title, fallback);
       if (!entry_label || !*entry_label)
          continue;
 
@@ -10380,7 +10393,9 @@ static size_t get_current_menu_value(
       struct menu_state *menu_st, char *s, size_t len)
 {
    struct menu_row_view     entry;
+   char value_text[NAME_MAX_LENGTH];
    MENU_ENTRY_INITIALIZE(entry);
+   entry.value_buffer = value_text;
    entry.flags    |= MENU_ENTRY_FLAG_VALUE_ENABLED;
    menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
    return strlcpy(s, entry.value, len);
@@ -10391,7 +10406,8 @@ static size_t menu_driver_get_current_menu_label(struct menu_state *menu_st,
 {
    struct menu_row_view entry;
    char title[MENU_LABEL_MAX_LENGTH];
-   return strlcpy(s, menu_entry_title(&entry, menu_st->selection_ptr, NULL, title), len);
+   char fallback[NAME_MAX_LENGTH];
+   return strlcpy(s, menu_entry_title(&entry, menu_st->selection_ptr, NULL, title, fallback), len);
 }
 #endif
 
@@ -14016,7 +14032,9 @@ unsigned menu_event(
          uint8_t setting_type   = 0;
          struct menu_row_view     entry;
 
+         char value_text[NAME_MAX_LENGTH];
          MENU_ENTRY_INITIALIZE(entry);
+         entry.value_buffer = value_text;
          entry.flags    = MENU_ENTRY_FLAG_VALUE_ENABLED;
          menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
          setting_type   = entry.setting_type;
@@ -14214,6 +14232,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
 {
    struct menu_row_view entry;
    char action_label[MENU_LABEL_MAX_LENGTH];
+   char action_path[NAME_MAX_LENGTH];
    static retro_time_t start_time                  = 0;
    static uint32_t start_pos                       = 0;   /* VIDEO_POS_PACK */
    static uint32_t last_pos                        = 0;
@@ -14247,6 +14266,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
       video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
 
    MENU_ENTRY_INITIALIZE(entry);
+   entry.path_buffer = action_path;
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                 | MENU_ENTRY_FLAG_LABEL_ENABLED;
    menu_entry_get(&entry, 0, selection, NULL, false);
@@ -17108,6 +17128,7 @@ static int generic_menu_iterate(
             selection = MAX(MIN(selection, (menu_list_size - 1)), 0);
 
             MENU_ENTRY_INITIALIZE((*entry));
+            entry->path_buffer = menu_st->iterate_path;
             /* NOTE: If menu_entry_action() is modified,
              * will have to verify that these parameters
              * remain unused... */
@@ -19568,7 +19589,8 @@ size_t menu_update_fullscreen_thumbnail_label(
    const char *label = list && i < list->size && list->list[i].label
          ? list->list[i].label : "";
    char caption[MENU_LABEL_MAX_LENGTH];
-   const char *path = menu_entry_title(&selected_entry, i, list, caption);
+   char fallback[NAME_MAX_LENGTH];
+   const char *path = menu_entry_title(&selected_entry, i, list, caption, fallback);
    if (*selected_entry.rich_label)
       return strlcpy(s, path, len);
    /* > State slot label */
