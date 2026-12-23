@@ -650,8 +650,40 @@ static bool materialui_ensure_thumbnails(materialui_node_t *node)
          return false;
       gfx_thumbnail_init_blank(&node->thumbnails->primary);
       gfx_thumbnail_init_blank(&node->thumbnails->secondary);
+      /* No request has targeted these slots, even in generation zero. */
+      node->thumbnails->primary.list_id = node->thumbnails->secondary.list_id =
+            gfx_thumb_get_ptr()->list_id - 1;
    }
    return true;
+}
+
+static bool materialui_current_targets(const materialui_thumbnails_t *images)
+{
+   uint64_t id = gfx_thumb_get_ptr()->list_id;
+   return images->primary.list_id == id || images->secondary.list_id == id;
+}
+
+static void materialui_release_images(materialui_node_t *node)
+{
+   gfx_thumbnail_reset(&node->thumbnails->primary);
+   gfx_thumbnail_reset(&node->thumbnails->secondary);
+   mempool_free(&materialui_images, node->thumbnails);
+   node->thumbnails = NULL;
+}
+
+/* A fast scroll can retire a row before its delay timer expires.
+ * Recycle these slots without cancelling loads on other rows. Keep
+ * current targets stable even if a pending request was reset earlier. */
+static bool materialui_prepare_stream(materialui_node_t *node, bool visible)
+{
+   if (visible)
+      return materialui_ensure_thumbnails(node);
+   if (!node->thumbnails)
+      return false;
+   if (materialui_current_targets(node->thumbnails))
+      return true;
+   materialui_release_images(node);
+   return false;
 }
 
 static void materialui_free_node(void *data)
@@ -661,13 +693,9 @@ static void materialui_free_node(void *data)
    {
       /* List clear invalidates the batch up front. A single pop may
        * bypass it, so invalidate outstanding targets before reuse. */
-      uint64_t id = gfx_thumb_get_ptr()->list_id;
-      if (node->thumbnails->primary.list_id == id
-            || node->thumbnails->secondary.list_id == id)
+      if (materialui_current_targets(node->thumbnails))
          gfx_thumbnail_cancel_pending_requests();
-      gfx_thumbnail_reset(&node->thumbnails->primary);
-      gfx_thumbnail_reset(&node->thumbnails->secondary);
-      mempool_free(&materialui_images, node->thumbnails);
+      materialui_release_images(node);
    }
    mempool_free(&materialui_nodes, node);
    materialui_release_idle_pools();
@@ -7193,7 +7221,7 @@ static bool materialui_render_process_entry_playlist_thumb_list(
    gfx_animation_t *p_anim = anim_get_ptr();
    bool on_screen          = first_entry_found && !last_entry_found;
 
-   if (!node->thumbnails && (!on_screen || !materialui_ensure_thumbnails(node)))
+   if (!materialui_prepare_stream(node, on_screen))
       return true;
 
    /* Advance animated thumbnails for on-screen entries (no-op for
@@ -7248,7 +7276,7 @@ static bool materialui_render_process_entry_playlist_dual_icon(
    gfx_animation_t *p_anim = anim_get_ptr();
    bool on_screen          = first_entry_found && !last_entry_found;
 
-   if (!node->thumbnails && (!on_screen || !materialui_ensure_thumbnails(node)))
+   if (!materialui_prepare_stream(node, on_screen))
       return true;
 
    /* Advance animated thumbnails for on-screen entries (no-op for
@@ -7315,7 +7343,7 @@ static bool materialui_render_process_entry_playlist_desktop(
          || (entry_idx > 0 && entry_idx - 1 == selection)
          || entry_idx == mui->desktop_thumbnail_last_selection;
 
-   if (!node->thumbnails && (!is_on_screen || !materialui_ensure_thumbnails(node)))
+   if (!materialui_prepare_stream(node, is_on_screen))
       return true;
 
    /* Advance animated thumbnails for on-screen entries (no-op for

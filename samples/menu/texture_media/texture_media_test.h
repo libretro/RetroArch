@@ -382,7 +382,7 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
    uint32_t flags = mui->flags;
    size_t i;
    struct menu_row *items = (struct menu_row*)calloc(64, sizeof(*items));
-   materialui_node_t *nodes = (materialui_node_t*)calloc(64, sizeof(*nodes) + sizeof(materialui_thumbnails_t));
+   materialui_node_t *nodes = (materialui_node_t*)calloc(64, sizeof(*nodes));
 
    bool (*process)(materialui_handle_t*, struct menu_state*, materialui_node_t*,
          size_t, size_t, size_t, bool, bool, unsigned, bool) = materialui_render_process_entry;
@@ -393,12 +393,17 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
       rows->size = 64;
       for (i = 0; i < rows->size; i++)
       {
-         nodes[i].thumbnails = (materialui_thumbnails_t*)(nodes + 64) + i;
          items[i].userdata = &nodes[i];
          nodes[i].layout.y = i * 64;
          nodes[i].layout.entry_height = 64;
-         gfx_thumbnail_init_blank(&nodes[i].thumbnails->primary);
-         gfx_thumbnail_init_blank(&nodes[i].thumbnails->secondary);
+         if (!materialui_ensure_thumbnails(&nodes[i]))
+         {
+            CHECK("allocate stream targets", false);
+            *rows = saved;
+            goto cleanup;
+         }
+         /* This fixture follows the same targets across multiple scans. */
+         nodes[i].thumbnails->primary.list_id = gfx_thumb_get_ptr()->list_id;
       }
       {
          gfx_thumbnail_t *right = &nodes[0].thumbnails->primary;
@@ -898,6 +903,11 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
       mui->last_onscreen_entry = last;
       mui->thumbnail_scan_size = 0;
    }
+cleanup:
+   if (nodes)
+      for (i = 0; i < 64; i++)
+         if (nodes[i].thumbnails)
+            materialui_release_images(&nodes[i]);
    free(nodes);
    free(items);
 }

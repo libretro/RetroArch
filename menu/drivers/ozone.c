@@ -5647,6 +5647,7 @@ static void ozone_leave_sidebar(ozone_handle_t *ozone,
  * driver, so once it is freed the pool is released by the last node
  * back. Main thread only. */
 static mempool_t ozone_node_pool;
+static mempool_t ozone_cover_pool;
 static bool      ozone_node_pool_ready;
 static bool      ozone_node_pool_release;
 
@@ -5654,8 +5655,9 @@ static void ozone_node_pool_release_if_idle(void)
 {
    if (     ozone_node_pool_ready
          && ozone_node_pool_release
-         && !ozone_node_pool.live)
+         && !ozone_node_pool.live && !ozone_cover_pool.live)
    {
+      mempool_deinit(&ozone_cover_pool);
       mempool_deinit(&ozone_node_pool);
       ozone_node_pool_ready   = false;
       ozone_node_pool_release = false;
@@ -5672,14 +5674,32 @@ static void ozone_cancel_cover_requests(bool *requests_cancelled)
       *requests_cancelled = true;
 }
 
+/* Covers move from live nodes to transition snapshots. Keep their
+ * addresses stable until the owner cancels requests and returns them. */
+static ozone_cover_t *ozone_alloc_cover(void)
+{
+   ozone_cover_t *cover;
+   if (!ozone_cover_pool.block_size)
+      mempool_init(&ozone_cover_pool, sizeof(*cover), 16);
+   if (!(cover = (ozone_cover_t*)mempool_alloc(&ozone_cover_pool)))
+      return NULL;
+   gfx_thumbnail_init_blank(&cover->image);
+   /* The ticker establishes its starting position on first selection. */
+   cover->ticker_selected = false;
+   cover->current_content = false;
+   cover->sublabel[0] = '\0';
+   return cover;
+}
+
 static void ozone_free_cover(ozone_node_t *node, bool *requests_cancelled)
 {
    if (!node || !node->cover)
       return;
    ozone_cancel_cover_requests(requests_cancelled);
    gfx_thumbnail_reset(&node->cover->image);
-   free(node->cover);
+   mempool_free(&ozone_cover_pool, node->cover);
    node->cover = NULL;
+   ozone_node_pool_release_if_idle();
 }
 
 static void ozone_free_node(ozone_node_t *node, bool *requests_cancelled)
@@ -13915,13 +13935,8 @@ static void ozone_update_covers(ozone_handle_t *ozone,
          continue;
       if (node->cover && refresh)
          gfx_thumbnail_reset(&node->cover->image);
-      if (!node->cover)
-      {
-         node->cover = (ozone_cover_t*)calloc(1, sizeof(*node->cover));
-         if (!node->cover)
-            continue;
-         gfx_thumbnail_init_blank(&node->cover->image);
-      }
+      if (!node->cover && !(node->cover = ozone_alloc_cover()))
+         continue;
       if (initial_range || refresh)
       {
          float y = top + node->position_y + ozone->animations.scroll_y;

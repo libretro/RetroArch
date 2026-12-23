@@ -134,13 +134,12 @@ static ozone_node_t *pending_cover_node(void)
    ozone_node_t *node = ozone_alloc_node();
    if (!node)
       return NULL;
-   node->cover = (ozone_cover_t*)calloc(1, sizeof(*node->cover));
+   node->cover = ozone_alloc_cover();
    if (!node->cover)
    {
       ozone_free_node_cb(node);
       return NULL;
    }
-   gfx_thumbnail_init_blank(&node->cover->image);
    node->cover->image.status = GFX_THUMBNAIL_STATUS_PENDING;
    return node;
 }
@@ -153,9 +152,24 @@ static void check_cover_retirement(void)
    CHECK(node, "individual cover fixture allocation failed", 0, 0);
    if (node)
    {
+      ozone_cover_t *original = node->cover;
       cover_cancel_count = 0;
       cover_cancel_saw_live = false;
+      original->ticker_selected = true;
+      original->current_content = true;
+      strlcpy(original->sublabel, "old", sizeof(original->sublabel));
       cover_cancel_expected_node = node;
+      ozone_free_cover(node, NULL);
+      CHECK(cover_cancel_count == 1 && cover_cancel_saw_live,
+            "cover storage reused before cancellation", 0, 0);
+      node->cover = ozone_alloc_cover();
+      CHECK(node->cover && node->cover == original
+            && !node->cover->ticker_selected && !node->cover->current_content
+            && !*node->cover->sublabel
+            && node->cover->image.status == GFX_THUMBNAIL_STATUS_UNKNOWN,
+            "reused cover retains old row state", 0, 0);
+      cover_cancel_count = 0;
+      cover_cancel_saw_live = false;
       ozone_free_node_cb(node);
       cover_cancel_expected_node = NULL;
       CHECK(cover_cancel_count == 1 && cover_cancel_saw_live,

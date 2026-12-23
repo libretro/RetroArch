@@ -267,11 +267,51 @@ static bool test_node_storage(materialui_handle_t *mui)
    if (materialui_images.chunks || first != rows.list[0].userdata
          || !materialui_ensure_thumbnails(first))
       goto done;
-   first->thumbnails->primary.list_id = gfx_thumb_get_ptr()->list_id;
+   {
+      materialui_thumbnails_t *images = first->thumbnails;
+      uint64_t id = gfx_thumb_get_ptr()->list_id;
+      images->primary.delay_timer = 1;
+      if (materialui_prepare_stream(first, false) || first->thumbnails
+            || materialui_images.live || gfx_thumb_get_ptr()->list_id != id
+            || !materialui_prepare_stream(first, true)
+            || first->thumbnails != images || images->primary.delay_timer)
+         goto done;
+      images->secondary.list_id = id;
+      if (!materialui_prepare_stream(first, false) || first->thumbnails != images
+            || gfx_thumb_get_ptr()->list_id != id)
+         goto done;
+   }
    {
       uint64_t id = gfx_thumb_get_ptr()->list_id;
       menu_rows_free_userdata(&rows, 0);
       if (gfx_thumb_get_ptr()->list_id == id || materialui_images.live)
+         goto done;
+   }
+   /* Scroll past every remaining row before a request can start.
+    * Only the eight rows in the viewport should retain targets. */
+   {
+      struct mempool_chunk *images = materialui_images.chunks;
+      float delay = gfx_thumb_get_ptr()->stream_delay;
+      float delta = anim_get_ptr()->delta_time;
+      uint64_t id = gfx_thumb_get_ptr()->list_id;
+      anim_get_ptr()->delta_time = 1;
+      gfx_thumbnail_set_stream_delay(100);
+      for (i = 1; i < rows.size; i++)
+      {
+         if (i > 8)
+            materialui_render_process_entry_playlist_thumb_list(mui,
+                  menu_state_get_ptr(), (materialui_node_t*)rows.list[i - 8].userdata,
+                  i - 8, i, i - 8, false, false, 0, false);
+         materialui_render_process_entry_playlist_thumb_list(mui,
+               menu_state_get_ptr(), (materialui_node_t*)rows.list[i].userdata,
+               i, i, i, true, false, 0, false);
+         if (materialui_images.live != MIN(i, 8))
+            break;
+      }
+      gfx_thumbnail_set_stream_delay(delay);
+      anim_get_ptr()->delta_time = delta;
+      if (i != rows.size || images != materialui_images.chunks
+            || gfx_thumb_get_ptr()->list_id != id)
          goto done;
    }
    chunks = materialui_nodes.chunks;
