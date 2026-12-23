@@ -1618,15 +1618,22 @@ static bool editor_write_assets(config_file_t *doc, const char *dir)
 }
 #endif
 
-bool overlay_editor_add(unsigned *new_index)
+bool overlay_editor_add_at(float x, float y, unsigned *new_index)
 {
    unsigned n = overlay_editor_count();
-   char key[64], value[32];
-   if (!editor_doc || editor_saving || n >= 65535)
+   unsigned cx, cy;
+   char key[64], value[64];
+   if (!editor_doc || editor_saving || n >= 65535 || !new_index
+         || !(x >= 0 && x <= 1 && y >= 0 && y <= 1))
       return false;
+   /* Write the centre directly into the descriptor, independent of locale. */
+   cx = (unsigned)(x * 10000000.0 + 0.5);
+   cy = (unsigned)(y * 10000000.0 + 0.5);
+   snprintf(value, sizeof(value), "a,%u.%07u,%u.%07u,radial,0.05,0.075",
+         cx / 10000000, cx % 10000000, cy / 10000000, cy % 10000000);
    editor_start_change();
    editor_key(key, sizeof(key), n, "");
-   if (!editor_set(key, "a,0.5,0.5,radial,0.05,0.075"))
+   if (!editor_set(key, value))
       return false;
    editor_key(key, sizeof(key), n, "_normalized");
    if (!editor_set(key, "true"))
@@ -1640,6 +1647,11 @@ bool overlay_editor_add(unsigned *new_index)
       return false;
    *new_index = n;
    return true;
+}
+
+bool overlay_editor_add(unsigned *new_index)
+{
+   return overlay_editor_add_at(0.5f, 0.5f, new_index);
 }
 
 static bool editor_move_descriptor(unsigned i, unsigned dest, bool drop)

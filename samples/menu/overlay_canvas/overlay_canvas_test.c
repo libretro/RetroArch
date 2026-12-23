@@ -23,7 +23,7 @@ struct grid_gpu_ctx
 #ifdef HAVE_RPNG
 #include "../../../frontend/clipboard.h"
 #include <streams/image_texture_file.h>
-#define runloop_msg_queue_push(...) abort()
+#define runloop_msg_queue_push(msg, ...) ((void)(msg), abort())
 static enum image_type_enum menu_drop_image_type(const char *src, size_t len)
 {
    return IMAGE_TYPE_PNG;
@@ -150,6 +150,15 @@ bool overlay_editor_remove(unsigned i)
    control_count--;
    return true;
 }
+
+bool overlay_editor_add_at(float x, float y, unsigned *index)
+{
+   assert(marquee_fixture && control_count < 5);
+   *index = control_count++;
+   return overlay_editor_place(*index, x, y);
+}
+
+bool overlay_editor_undo(void) { return false; }
 
 bool overlay_editor_resize(unsigned i, float w, float h)
 {
@@ -306,6 +315,119 @@ static struct menu_state menu;
 
 struct menu_state *menu_state_get_ptr(void) { return &menu; }
 
+static void choose_first_action(unsigned dims, bool target)
+{
+   struct canvas_panel panel;
+   int x, y;
+   overlay_canvas_panel(dims, target, &panel);
+   assert(panel.count == (target ? 5u : 3u));
+   x = panel.x + panel.w / 2;
+   y = panel.y + panel.row / 2;
+   point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+   assert(overlay_canvas.context.open);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+   assert(!overlay_canvas.context.open && suspended);
+}
+
+static void check_context_menu(unsigned dims)
+{
+   struct canvas_view view;
+   unsigned selected = 0;
+   unsigned before = copies;
+   unsigned gestures = begins;
+   int x, y;
+   overlay_canvas_view(dims, overlay_editor_aspect(), &view);
+   marquee_fixture = true;
+   control_count = 2;
+   group_x[0] = 0.20f;
+   group_x[1] = 0.80f;
+   group_y[0] = group_y[1] = 0.50f;
+   x = view.x + (int)(view.w * group_x[1]);
+   y = view.y + view.h / 2;
+   menu.input_state.pointer.type = MENU_POINTER_MOUSE;
+   assert(menu_overlay_canvas_open(&selected));
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+
+   /* Right-click targets the pointed control even if another was selected.
+    * Holding the button across frames must leave the menu open. */
+   menu.input_pointer_hw_state.flags = MENU_INP_PTR_FLG_PRESS_CANCEL;
+   overlay_canvas_input(&menu, MENU_ACTION_NOOP, dims);
+   assert(overlay_canvas.context.open && selected == 1);
+   overlay_canvas_input(&menu, MENU_ACTION_NOOP, dims);
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+   assert(overlay_canvas.context.open);
+   assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
+   assert(!overlay_canvas.context.open && suspended);
+
+   /* Opening by touch must consume the release. */
+   menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+   menu.current_time_us = 1000000;
+   point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+   menu.current_time_us += 200000;
+   point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+   assert(!overlay_canvas.context.open);
+   menu.current_time_us += 400000;
+   point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+   assert(overlay_canvas.context.open && begins == gestures && begins == ends);
+   assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   choose_first_action(dims, true);
+   assert(copies == before + 1);
+
+   /* A deliberate drag can pause without turning into a long press. */
+   point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+   point(&menu, dims, x - 40, y, true, MENU_ACTION_NOOP);
+   menu.current_time_us += 700000;
+   point(&menu, dims, x - 40, y, true, MENU_ACTION_NOOP);
+   point(&menu, dims, x - 40, y, false, MENU_ACTION_NOOP);
+   assert(!overlay_canvas.context.open && group_x[1] < 0.80f);
+   assert(begins == gestures + 1 && ends == begins);
+
+   /* The toolbar also works without waiting for a long press. */
+   x = VIDEO_SCALE_W(dims) * 5 / 8;
+   y = view.bar / 2;
+   point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+   assert(overlay_canvas.context.open);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+
+   /* Touch release may reset both coordinates to zero. */
+   point(&menu, dims, view.x + view.w / 20, view.y + view.h / 4, true, MENU_ACTION_NOOP);
+   point(&menu, dims, view.x + view.w * 9 / 10, view.y + view.h * 3 / 4, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+   assert(overlay_canvas.bank->marked_count == 2);
+
+   /* Add at the original click, even when the action is elsewhere. */
+   menu.input_state.pointer.type = MENU_POINTER_MOUSE;
+   x = view.x + view.w / 4;
+   y = view.y + view.h / 4;
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+   menu.input_pointer_hw_state.flags = MENU_INP_PTR_FLG_PRESS_CANCEL;
+   overlay_canvas_input(&menu, MENU_ACTION_NOOP, dims);
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+   assert(overlay_canvas.context.open && !overlay_canvas.context.target);
+   choose_first_action(dims, false);
+   assert(selected == 2 && control_count == 3);
+   assert(fabsf(group_x[2] - 0.25f) < 0.01f);
+   assert(fabsf(group_y[2] - 0.25f) < 0.01f);
+
+   menu.input_state.pointer.type = MENU_POINTER_DISABLED;
+   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+   assert(overlay_canvas.context.open && selected == 2);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+   assert(overlay_canvas.context.focus == 1 && selected == 2);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+   assert(!overlay_canvas.context.open && suspended);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(!overlay_canvas.context.open && copies == before + 2);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+   assert(!suspended && !overlay_canvas.selection && begins == ends);
+   overlay_canvas_free();
+   marquee_fixture = false;
+}
+
 static void check_marquee_move(bool reverse)
 {
    unsigned selected = 2;
@@ -421,7 +543,6 @@ gfx_display_t *disp_get_ptr(void) { return &display; }
 unsigned video_driver_get_ui_layer_dims(unsigned layer) { return VIDEO_SCALE_PACK(1200, 800); }
 bool overlay_editor_busy(void) { return false; }
 bool overlay_editor_redo(void) { return false; }
-bool overlay_editor_undo(void) { return false; }
 bool overlay_editor_trace(unsigned i) { return false; }
 bool overlay_editor_rotate(unsigned i) { return false; }
 bool overlay_editor_background(unsigned i) { return false; }
@@ -664,6 +785,8 @@ int main(void)
    check_marquee_move(true);
    check_marquee_delete(false);
    check_marquee_delete(true);
+   check_context_menu(VIDEO_SCALE_PACK(800, 360));
+   check_context_menu(VIDEO_SCALE_PACK(360, 800));
    puts("PASS overlay canvas input, preview, animation and teardown");
    return 0;
 }

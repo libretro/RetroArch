@@ -115,7 +115,20 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(!strcmp(overlay_editor_value(area, OVERLAY_EDIT_BINDING,
                   value, sizeof(value)), "abxy_area"));
    }
+   REQUIRE(overlay_editor_add_at(0.2f, 0.8f, &added) && added == n);
+   REQUIRE(overlay_editor_bounds(added, true, &x, &y, &w, &h));
+   REQUIRE(x == 0.2f && y == 0.8f);
+   REQUIRE(overlay_editor_hitbox(added, &x, &y, &w, &h));
+   REQUIRE(x == 0.2f && y == 0.8f);
+   REQUIRE(!overlay_editor_add_at(-0.1f, 0.5f, &added));
+   REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
+   REQUIRE(overlay_editor_add_at(1.0f, 0.0f, &added));
+   REQUIRE(overlay_editor_bounds(added, true, &x, &y, &w, &h));
+   REQUIRE(x == 1.0f && y == 0.0f);
+   REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
    REQUIRE(overlay_editor_add(&added) && added == n);
+   REQUIRE(overlay_editor_bounds(added, true, &x, &y, &w, &h));
+   REQUIRE(x == 0.5f && y == 0.5f);
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_SHAPE, 1));
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_FILL, 1));
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_BINDING, 1));

@@ -42390,6 +42390,14 @@ MSG_HASH(
    )
 
 MSG_HASH(
+   MSG_OVERLAY_EDIT_COPY,
+   "Copy"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_PASTE,
+   "Paste"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_TEST,
    "Test Press"
    )
