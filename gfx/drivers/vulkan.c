@@ -341,6 +341,13 @@ struct vk_per_frame
 
    VkCommandPool cmd_pool; /* ptr alignment */
    VkCommandBuffer cmd;    /* ptr alignment */
+   /* A redraw samples the last frame from the texture of the slot that
+    * took it, and its own slot's fence is the only one that covers
+    * that read. The slot whose texture this slot's submission sampled,
+    * and the last slot whose submission sampled this one's; each one
+    * more than the slot, 0 for none. */
+   uint8_t texture_read;
+   uint8_t texture_reader;
 };
 
 struct vk_draw_quad
@@ -11685,6 +11692,25 @@ static void vulkan_retain_backbuffer(vk_t *vk, struct vk_image *backbuffer)
 /* One swap of the retained image: copy it into the swapchain image
  * acquired by the previous swap_buffers() and present. Same submit shape
  * as vulkan_inject_black_frame(), with the copy where the clear is. */
+/* Before slot @slot's frame texture is written from the CPU: waits out
+ * the redraw that sampled it from another slot, when that submission
+ * is still the other slot's last. The frame's own slot was waited by
+ * the acquire that handed it over; a redraw of it sits on a later one. */
+static void vulkan_frame_texture_settle(vk_t *vk, unsigned slot)
+{
+   struct vk_per_frame *pf = &vk->swapchain[slot];
+   unsigned reader         = pf->texture_reader;
+   if (!reader)
+      return;
+   pf->texture_reader      = 0;
+   reader--;
+   if (     vk->swapchain[reader].texture_read == slot + 1
+         && vk->context->swapchain_fences_signalled[reader]
+         && vk->context->swapchain_fences[reader] != VK_NULL_HANDLE)
+      vkWaitForFences(vk->context->device, 1,
+            &vk->context->swapchain_fences[reader], VK_TRUE, UINT64_MAX);
+}
+
 /* A frame whose GPU work is still pending is not presented while the
  * queue lock is held.
  *
@@ -11745,6 +11771,7 @@ static bool vulkan_present_retained_once(vk_t *vk)
       return false;
 
    vk->chain                           = chain;
+   chain->texture_read                 = 0;
    vk->cmd                             = chain->cmd;
 
    begin_info.sType                    = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -18698,6 +18725,7 @@ static bool vulkan_frame(void *data, const void *frame,
 
    /* Bookkeeping on start of frame. */
    chain                                         = &vk->swapchain[frame_index];
+   chain->texture_read                           = 0;
    backbuffer                                    = &vk->backbuffers[swapchain_index];
    manager                                       = &chain->descriptor_manager;
    buff_chain_vbo                                = &chain->vbo;
@@ -18906,6 +18934,7 @@ static bool vulkan_frame(void *data, const void *frame,
          if (frame != chain->texture.mapped)
          {
             GFX_INSTR_INC(GFX_INSTR_FRAME_COPY_HOST);
+            vulkan_frame_texture_settle(vk, frame_index);
             dst = (uint8_t*)chain->texture.mapped;
             if (chain->texture.stride == pitch)
                /* Stride matches pitch â€” single contiguous copy regardless
@@ -19664,8 +19693,18 @@ pick_views:
          if (vk->swapchain[vk->last_valid_index].texture_optimal.memory
                != VK_NULL_HANDLE)
             tex = &vk->swapchain[vk->last_valid_index].texture_optimal;
-         else if (tex->image)
-            vulkan_transition_texture(vk, vk->cmd, tex);
+         else
+         {
+            if (tex->image)
+               vulkan_transition_texture(vk, vk->cmd, tex);
+            /* Another slot's texture, sampled where the CPU writes it */
+            if (vk->last_valid_index != frame_index)
+            {
+               chain->texture_read = (uint8_t)(vk->last_valid_index + 1);
+               vk->swapchain[vk->last_valid_index].texture_reader =
+                  (uint8_t)(frame_index + 1);
+            }
+         }
 
          /* If the texture hasn't been uploaded yet (e.g. after
           * reinit from HDR toggle with no cached frame),
@@ -21131,6 +21170,8 @@ static bool vulkan_get_current_sw_framebuffer(void *data,
          return false;
    }
 
+   /* The core draws in it from here on */
+   vulkan_frame_texture_settle(vk, vk->context->current_frame_index);
    framebuffer->data         = chain->texture.mapped;
    framebuffer->pitch        = chain->texture.stride;
    framebuffer->format       = vk->video.source_fp16

@@ -21,6 +21,10 @@
 # layer minimises the window for a while - is not followed by copies of
 # a picture kept before it.
 #
+# Those frames redraw the last one from the texture of the slot that
+# took it. Run on a ThreadSanitizer build of the frontend, the next
+# frame's upload into that texture does not race the redraw's read.
+#
 # Usage: run.sh [directory with retroarch]   (default: the repo root)
 # Needs: xvfb-run, xwd, python3, a C compiler, a software Vulkan
 # driver (Mesa's lavapipe).
@@ -181,6 +185,9 @@ stop() {
    kill $app 2>/dev/null; wait $app 2>/dev/null; app=
    counts
    errs=$(grep -ac 'VUID\|Validation Error' "$log")
+   # ThreadSanitizer reports of a copy made by vulkan_frame itself
+   raced=$(awk '/ vulkan_frame / && last ~ / memcpy / { n++ } { last = $0 }
+                END { print n + 0 }' "$log")
 }
 
 fail() {
@@ -249,11 +256,12 @@ for i in $(seq 1 240); do
    sleep 0.25
 done
 stop
-if [ "$back" -ge 6 ] && [ "$copied" -gt 0 ] && [ "$stale" = 0 ] && [ "$errs" = 0 ]; then
+if [ "$back" -ge 6 ] && [ "$copied" -gt 0 ] && [ "$stale" = 0 ] && [ "$errs" = 0 ] \
+      && [ "$raced" = 0 ]; then
    echo "[pass] minimised and back $back times at interval 2: $copied copied, each of its own frame;" \
         "validation layers: $valid"
 else
-   fail "minimised and back at interval 2: back $back times (want 6 or more), copied $copied, stale $stale (want 0), validation errors $errs (want 0)"
+   fail "minimised and back at interval 2: back $back times (want 6 or more), copied $copied, stale $stale (want 0), validation errors $errs (want 0), upload races $raced (want 0)"
 fi
 
 if [ "$failures" != 0 ]; then
