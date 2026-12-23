@@ -362,38 +362,77 @@ static void ozone_home_build(ozone_handle_t *ozone, const menu_rows_t *rows,
 static void ozone_home_move(ozone_home_t *h, int delta, bool wrap);
 #include "ozone_grid.h"
 
-static unsigned ozone_home_grid_columns(unsigned dims)
+/* Interpolate the cell pitch independently of the number of whole
+ * cells that fit. Keep the slider stationary throughout a drag. */
+static void ozone_home_grid_layout(ozone_handle_t *ozone, unsigned dims)
 {
-   static const unsigned wide[] = {10, 8, 6, 4};
-   static const unsigned standard[] = {9, 7, 5, 4};
-   static const unsigned portrait[] = {5, 4, 3, 2};
-   unsigned zoom = MIN(config_get_ptr()->uints.menu_ozone_grid_zoom, 3u);
-   unsigned w = VIDEO_SCALE_W(dims), height = VIDEO_SCALE_H(dims);
-   return w < height ? portrait[zoom] : w * 2 >= height * 3 ? wide[zoom] : standard[zoom];
-}
+   static const unsigned wide[][2] = {{10,5}, {8,4}, {6,3}, {4,2}};
+   static const unsigned standard[][2] = {{9,6}, {7,4}, {5,3}, {4,2}};
+   static const unsigned portrait[][2] = {{5,10}, {4,8}, {3,6}, {2,4}};
+   ozone_home_t *h = &ozone->home;
+   ozone_grid_t *b = &h->browser;
+   int w = VIDEO_SCALE_W(dims), height = VIDEO_SCALE_H(dims);
+   int start = ozone->dimensions.header_height;
+   int body = height - start - ozone->dimensions.footer_height;
+   int gap = MAX(4, MIN(w, body) / 42);
+   const unsigned (*layout)[2] = w < height ? portrait :
+         w * 2 >= height * 3 ? wide : standard;
+   retro_time_t now = menu_driver_get_current_time();
+   float target = ozone_grid_target();
+   float blend = b->zoom_time && now >= b->zoom_time && !ozone->reduce_motion
+         ? 1.0f - expf(-(now - b->zoom_time) / 55000.0f) : 1.0f;
+   unsigned lo, hi, visible;
+   float t, cols, rows, pitch, left;
 
-static unsigned ozone_home_grid_rows(unsigned dims)
-{
-   static const unsigned wide[] = {5, 4, 3, 2};
-   static const unsigned standard[] = {6, 4, 3, 3};
-   static const unsigned portrait[] = {10, 8, 6, 4};
-   unsigned zoom = MIN(config_get_ptr()->uints.menu_ozone_grid_zoom, 3u);
-   unsigned w = VIDEO_SCALE_W(dims), height = VIDEO_SCALE_H(dims);
-   return w < height ? portrait[zoom] : w * 2 >= height * 3 ? wide[zoom] : standard[zoom];
+   b->zoom_time = now;
+   b->zoom += (target - b->zoom) * blend;
+   if (fabsf(target - b->zoom) < 0.001f)
+      b->zoom = target;
+   lo = (unsigned)b->zoom;
+   hi = MIN(3u, lo + 1);
+   t = b->zoom - lo;
+   cols = layout[lo][0] * (1.0f - t) + layout[hi][0] * t;
+   rows = layout[lo][1] * (1.0f - t) + layout[hi][1] * t;
+
+   b->bottom = height - ozone->dimensions.footer_height;
+   b->tab_w = MAX(1, MIN(w * 2 / 5, start * 4));
+   b->tab_x = w / 2 - b->tab_w;
+   b->tab_y = MAX(start, MIN(height / 10, 44));
+   b->rail = MAX(1, MIN(w / 7, b->tab_y));
+   h->top = b->tab_y + MAX(36, MAX(2 * gap, start * 2 / 3));
+   pitch = MIN((w - b->rail - 4 * gap) / cols,
+         (b->bottom - h->top) / (rows + 0.2f));
+   h->columns = (unsigned)cols;
+   h->pitch = MAX(4, (int)roundf(pitch));
+   gap = MAX(3, h->pitch / 22);
+   h->size = h->pitch - gap;
+   /* Reserve one extra row for the clipped preview. */
+   visible = MAX(1, (b->bottom - h->top + gap) / h->pitch);
+   h->page_size = h->columns * MIN(visible, OZONE_HOME_PAGE / h->columns - 1);
+   left = (w + b->rail - (int)h->columns * h->pitch + gap) * 0.5f;
+   b->grid_left += (left - b->grid_left) * blend;
+   h->left = (int)roundf(MAX((float)b->rail, MIN(b->grid_left, 2 * left - b->rail)));
+   b->zoom_pad = MAX(1, MIN((h->top - b->tab_y) / 2, w / 20));
+   b->zoom_w = MAX(1, MIN(w / 5, b->zoom_pad * 6));
+   b->zoom_x = (w - b->zoom_w) / 2;
+   b->zoom_y = (h->top + b->tab_y) / 2;
+   b->line = MAX(1, MIN(b->tab_y, body / 8));
+   b->menu_w = MAX(1, MIN(w - 4 * gap, b->line * 9));
+   b->menu_x = (w - b->menu_w) / 2;
+   b->menu_y = start + (body - 7 * b->line) / 2;
+   h->diameter = h->size / 3;
 }
 
 /* Only the visible page owns tiles and thumbnails. Indexes into the
  * mixed-source view stay absolute across page and orientation changes. */
 static void ozone_home_grid_page(ozone_handle_t *ozone, playlist_t *pl,
-      const menu_rows_t *rows, unsigned dims)
+      const menu_rows_t *rows)
 {
    ozone_home_t *h = &ozone->home;
    ozone_grid_t *b = &h->browser;
    unsigned games = b->order ? b->matches : (unsigned)playlist_size(pl);
    unsigned i, absolute = h->page_start + h->tile;
    int library = ozone_home_row(rows, MENU_ENUM_LABEL_PLAYLISTS_TAB);
-   h->columns = ozone_home_grid_columns(dims);
-   h->page_size = h->columns * ozone_home_grid_rows(dims);
    h->total = b->lists ? (unsigned)ozone->horizontal_list.size + (library >= 0) : games;
    absolute = MIN(absolute, h->total ? h->total - 1 : 0);
    h->page_start -= h->page_start % h->columns;
@@ -453,33 +492,8 @@ static void ozone_home_layout(ozone_handle_t *ozone, unsigned dims)
    h->focus += (1.0f - h->focus) * blend;
    h->last_time = now;
    if (h->grid)
-   {
-      ozone_grid_t *b = &h->browser;
-      int rows = h->page_size / h->columns;
-      gap = MAX(3, gap * 2 / (rows > 4 ? 5 : 3));
-      b->bottom = height - ozone->dimensions.footer_height;
-      b->tab_w = MAX(1, MIN(w * 2 / 5, start * 4));
-      b->tab_x = w / 2 - b->tab_w;
-      b->tab_y = MAX(start, MIN(height / 10, 44));
-      b->rail = MAX(1, MIN(w / 7, b->tab_y));
-      h->top = b->tab_y + MAX(36, MAX(3 * gap, start * 2 / 3));
-      h->pitch = MAX(gap + 1, MIN((w - b->rail - 4 * gap) / (int)h->columns,
-               (b->bottom - h->top) * 10 / (rows * 10 + 2)));
-      h->size = h->pitch - gap;
-      h->left = (w + b->rail - (int)h->columns * h->pitch + gap) / 2;
-      if (h->top + rows * h->pitch < b->bottom - h->pitch / 3)
-         h->top += (b->bottom - h->top - rows * h->pitch - h->pitch / 3) / 2;
-      b->zoom_pad = MAX(1, MIN((h->top - b->tab_y) / 2, w / 20));
-      b->zoom_w = MAX(1, MIN(w / 5, b->zoom_pad * 6));
-      b->zoom_x = (w - b->zoom_w) / 2;
-      b->zoom_y = (h->top + b->tab_y) / 2;
-      b->line = MAX(1, MIN(b->tab_y, body / 8));
-      b->menu_w = MAX(1, MIN(w - 4 * gap, b->line * 9));
-      b->menu_x = (w - b->menu_w) / 2;
-      b->menu_y = start + (body - 7 * b->line) / 2;
-      h->diameter = h->size / 3;
       return;
-   }
+   h->browser.zoom_time = 0;
    h->columns = MIN(capacity, h->count);
    h->size = MAX(1, MIN(body * 46 / 100, (w - gap * 4) / (int)h->columns - gap));
    h->pitch = h->size + gap;
@@ -610,7 +624,9 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
       ozone_grid_t *b = &h->browser;
       ozone_home_catalog_t *c = h->catalog;
       if (h->press == OZ_GRID_ZOOM && (ozone->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
-            && (ozone->pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+            && ((ozone->pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
+               || (VIDEO_POS_X(h->press_pos) >= b->zoom_x
+                  && VIDEO_POS_X(h->press_pos) <= b->zoom_x + b->zoom_w)))
          ozone_grid_zoom_at(b, VIDEO_POS_X(ozone->pointer.pos), true);
       if (c && (c->done || (!initial && h->press >= 0)))
       {
@@ -637,14 +653,19 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
       if (b->reading && h->press < 0 && !b->lists
             && ozone_grid_runtime_step(h, pl, settings))
          initial = true;
-   }
-   if (h->grid && (initial || (h->count && h->tile >= h->count)
-         || h->columns != ozone_home_grid_columns(dims)
-         || h->page_size != h->columns * ozone_home_grid_rows(dims)))
-   {
-      ozone_home_clear_covers(h);
-      ozone_home_grid_page(ozone, pl, rows, dims);
-      initial = true;
+      {
+         unsigned columns = h->columns, size = h->page_size;
+         unsigned first = h->page_start;
+         ozone_home_grid_layout(ozone, dims);
+         if (initial || (h->count && h->tile >= h->count)
+               || columns != h->columns || size != h->page_size)
+         {
+            ozone_home_grid_page(ozone, pl, rows);
+            if (initial || first != h->page_start)
+               ozone_home_clear_covers(h);
+            initial = true;
+         }
+      }
    }
    if (initial && !h->grid)
       ozone_home_build(ozone, rows, settings);
@@ -995,7 +1016,9 @@ static int ozone_home_release(ozone_handle_t *ozone, unsigned x, unsigned y,
    h->press = -1;
    if (h->grid && press == OZ_GRID_ZOOM)
    {
-      ozone_grid_zoom_at(&h->browser, (int)x, h->dragged || abs(dx) > slop);
+      int origin = VIDEO_POS_X(h->press_pos) - h->browser.zoom_x;
+      ozone_grid_zoom_at(&h->browser, (int)x, h->dragged || abs(dx) > slop
+            || (origin >= 0 && origin <= h->browser.zoom_w));
       return 0;
    }
    if (h->grid && (gesture == MENU_INPUT_GESTURE_SWIPE_UP
@@ -1131,7 +1154,8 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
       int x = b->zoom_x, y = b->zoom_y, len = b->zoom_w;
       int r = MAX(3, b->zoom_pad / 2);
       int mark = MAX(1, r / 4);
-      int knob = x + len * (int)MIN(config_get_ptr()->uints.menu_ozone_grid_zoom, 3u) / 3;
+      int knob = x + (int)roundf(len * (h->press == OZ_GRID_ZOOM
+               ? ozone_grid_target() : b->zoom) / 3.0f);
       float *color = b->focus == OZ_GRID_ZOOM ? accent : ink;
       gfx_display_draw_quad(disp, userdata, dims, x, y - mark / 2,
             VIDEO_SCALE_PACK(len, mark), dims, color, NULL);

@@ -204,22 +204,29 @@ static void ozone_grid_choice_move(ozone_grid_t *b, int delta)
    b->choice = (unsigned)MAX(0, MIN(max, (int)b->choice + delta));
 }
 
-static void ozone_grid_zoom(int level)
+/* Keep the original 0..3 scale so existing presets remain valid. */
+static float ozone_grid_target(void)
+{
+   float value = config_get_ptr()->floats.menu_ozone_grid_zoom;
+   return value >= 0.0f ? MIN(value, 3.0f) : 0.0f;
+}
+
+static void ozone_grid_zoom(float level)
 {
    settings_t *settings = config_get_ptr();
-   unsigned zoom = (unsigned)MAX(0, MIN(3, level));
-   if (zoom != settings->uints.menu_ozone_grid_zoom)
-      configuration_set_uint(settings, settings->uints.menu_ozone_grid_zoom, zoom);
+   float zoom = MAX(0.0f, MIN(3.0f, level));
+   if (zoom != settings->floats.menu_ozone_grid_zoom)
+      configuration_set_float(settings, settings->floats.menu_ozone_grid_zoom, zoom);
 }
 
 static void ozone_grid_zoom_at(const ozone_grid_t *b, int x, bool drag)
 {
    int dx = x - b->zoom_x;
    if (!drag && (dx < 0 || dx > b->zoom_w))
-      ozone_grid_zoom((int)MIN(config_get_ptr()->uints.menu_ozone_grid_zoom, 3u)
-            + (dx < 0 ? -1 : 1));
+      ozone_grid_zoom(ozone_grid_target()
+            + (dx < 0 ? -0.15f : 0.15f));
    else if (b->zoom_w)
-      ozone_grid_zoom((dx * 3 + b->zoom_w / 2) / b->zoom_w);
+      ozone_grid_zoom(3.0f * dx / b->zoom_w);
 }
 
 static int ozone_grid_hit(const ozone_home_t *h, int x, int y)
@@ -333,8 +340,8 @@ static bool ozone_grid_input(ozone_handle_t *ozone, enum menu_action action)
    if (b->focus == OZ_GRID_ZOOM)
    {
       if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
-         ozone_grid_zoom((int)MIN(config_get_ptr()->uints.menu_ozone_grid_zoom, 3u)
-               + (action == MENU_ACTION_LEFT ? -1 : 1));
+         ozone_grid_zoom(ozone_grid_target()
+               + (action == MENU_ACTION_LEFT ? -0.15f : 0.15f));
       else if (action == MENU_ACTION_UP)
          b->focus = b->lists ? OZ_GRID_LISTS : OZ_GRID_GAMES;
       else if (action == MENU_ACTION_CANCEL || action == MENU_ACTION_DOWN || action == MENU_ACTION_OK)

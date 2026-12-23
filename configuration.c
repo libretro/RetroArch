@@ -3980,6 +3980,7 @@ static struct config_float_setting *populate_settings_float_into(
    SETTING_FLOAT("menu_footer_opacity",          &settings->floats.menu_footer_opacity,      true, DEFAULT_MENU_FOOTER_OPACITY, false);
    SETTING_FLOAT("menu_header_opacity",          &settings->floats.menu_header_opacity,      true, DEFAULT_MENU_HEADER_OPACITY, false);
 #ifdef HAVE_OZONE
+   SETTING_FLOAT("ozone_grid_zoom",             &settings->floats.menu_ozone_grid_zoom, true, 2.0f, false);
    SETTING_FLOAT("ozone_thumbnail_scale_factor", &settings->floats.ozone_thumbnail_scale_factor, true, DEFAULT_OZONE_THUMBNAIL_SCALE_FACTOR, false);
 #endif
 #endif /* HAVE_MENU */
@@ -4677,7 +4678,6 @@ static struct config_uint_setting *populate_settings_uint_into(
    SETTING_UINT("menu_thumbnails",               &settings->uints.gfx_thumbnails, true, DEFAULT_GFX_THUMBNAILS_DEFAULT, false);
    SETTING_UINT("menu_left_thumbnails",          &settings->uints.menu_left_thumbnails, true, DEFAULT_MENU_LEFT_THUMBNAILS_DEFAULT, false);
 #ifdef HAVE_OZONE
-   SETTING_UINT("ozone_grid_zoom",               &settings->uints.menu_ozone_grid_zoom, true, 2, false);
 #endif
    SETTING_UINT("menu_icon_thumbnails",          &settings->uints.menu_icon_thumbnails, true, DEFAULT_MENU_ICON_THUMBNAILS_DEFAULT, false);
 #ifdef HAVE_XMB

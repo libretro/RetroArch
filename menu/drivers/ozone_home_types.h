@@ -45,6 +45,8 @@ typedef struct ozone_grid
    ozone_grid_choice_t *choices;
    unsigned saved[2];
    unsigned matches, next, choice_count, choice, filter, sort, focus, popup;
+   float zoom, grid_left;
+   retro_time_t zoom_time;
    int zoom_x, zoom_y, zoom_w, zoom_pad;
    int tab_x, tab_y, tab_w, rail, bottom, menu_x, menu_y, menu_w, line;
    bool lists, dirty, reading;
