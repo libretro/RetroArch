@@ -576,6 +576,8 @@ static void dir_list_sort_by(struct dir_listing *list, bool dir_first,
       bool ignore_ext)
 {
    union { dir_list_sort_keys_t align; unsigned char bytes[1024]; } local;
+   void *scratch = local.bytes;
+   size_t scratch_size = sizeof(local.bytes);
    size_t shift = dir_paths_sort_shift(list);
    size_t skip = 0;
    const char *first;
@@ -624,8 +626,23 @@ static void dir_list_sort_by(struct dir_listing *list, bool dir_first,
       keys = NULL;
       goto sort;
    }
+#ifdef UINTPTR_MAX
+   /* Only unused name storage is borrowed, until original name pointers
+    * are restored below. Whole key-header multiples preserve alignment. */
+   if (list->next_name && list->available > scratch_size)
+   {
+      size_t offset = (size_t)((uintptr_t)list->next_name % sizeof(*keys));
+      if (offset)
+         offset = sizeof(*keys) - offset;
+      if (list->available - offset > scratch_size)
+      {
+         scratch = list->next_name + offset;
+         scratch_size = list->available - offset;
+      }
+   }
+#endif
    keys = dir_list_sort_keys_alloc(list,
-         ignore_ext ? DIR_LIST_KEY_STEM : DIR_LIST_KEY_FULL, skip, local.bytes, sizeof(local.bytes));
+         ignore_ext ? DIR_LIST_KEY_STEM : DIR_LIST_KEY_FULL, skip, scratch, scratch_size);
    dir_list_sort_keys_fill_internal(list, keys, NULL, NULL,
          ignore_ext ? DIR_LIST_KEY_STEM : DIR_LIST_KEY_FULL, skip);
 sort:
@@ -633,7 +650,7 @@ sort:
          keys ? (dir_first ? qstrcmp_key_dir_short : qstrcmp_key_short)
               : cmp);
    dir_list_sort_keys_restore(list, keys);
-   if (keys != (dir_list_sort_keys_t*)local.bytes)
+   if (keys != (dir_list_sort_keys_t*)scratch)
       free(keys);
    dir_paths_sort_unshift(list, shift);
 }
