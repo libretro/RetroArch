@@ -497,6 +497,28 @@ static void check_image_input(unsigned dims)
 }
 #endif
 
+/* Check a solid run and both sides of the A cutout at an odd size. */
+static void check_button_coverage(void)
+{
+   unsigned i;
+   for (i = 0; i < 2; i++)
+   {
+      struct texture_image image = {0};
+      const uint32_t *row;
+      image.supports_rgba = (bool)i;
+      if (!input_overlay_v2_render_art_sized(&image,
+               "button_a/ff2080a0/80f030b3/4", 113, 79))
+         abort();
+      row = image.pixels + 39 * 113;
+      assert(!row[0] && !row[112]);
+      assert(row[3] == (i ? 0xb330f080u : 0xb380f030u));
+      assert(row[10] == (i ? 0xa08020ffu : 0xa0ff2080u));
+      assert(row[43] == (i ? 0xa2743cedu : 0xa2ed3c74u));
+      assert(row[51] == (i ? 0xa85a80c3u : 0xa8c3805au));
+      free(image.pixels);
+   }
+}
+
 int main(void)
 {
    menu_ctx_driver_t driver = {0};
@@ -612,6 +634,7 @@ int main(void)
       point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
       overlay_canvas_free();
    }
+   check_button_coverage();
    check_marquee_move(false);
    check_marquee_move(true);
    check_marquee_delete(false);

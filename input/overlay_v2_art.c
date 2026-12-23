@@ -7,6 +7,7 @@
  * https://creativecommons.org/licenses/by/4.0/
  */
 #include "overlay_v2_art.h"
+#include "../gfx/gfx_icon_coverage.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +28,7 @@ struct overlay_contour_art
 /* Each pixel temporarily stores the crossing bits of its 4x4 samples.
  * Mark only the scanlines spanned by an edge, then resolve in place. */
 static const uint16_t *overlay_art_edges(const uint16_t *recipe,
-      uint32_t *pixels, unsigned width, unsigned height, unsigned bit)
+      uint32_t *pixels, unsigned width, unsigned height, unsigned shift)
 {
    while (*recipe != 65535)
    {
@@ -54,7 +55,7 @@ static const uint16_t *overlay_art_edges(const uint16_t *recipe,
             unsigned k = (unsigned)(x * (width * 4.0f / 4095.0f) + 0.5f);
             if (k < width * 4)
                pixels[(j >> 2) * width + (k >> 2)] ^=
-                     bit << ((j & 3) * 8 + (k & 3) * 2);
+                     gfx_icon_crossing(k) << ((j & 3) * 4 + shift);
          }
          prev = p;
       }
@@ -78,34 +79,32 @@ static bool overlay_art_contours(struct texture_image *image,
    image->pixels = (uint32_t*)calloc(width * height, sizeof(*image->pixels));
    if (!image->pixels)
       return false;
-   recipe = overlay_art_edges(art->contours, image->pixels, width, height, 1);
-   overlay_art_edges(recipe, image->pixels, width, height, 2);
+   recipe = overlay_art_edges(art->contours, image->pixels, width, height, 0);
+   overlay_art_edges(recipe, image->pixels, width, height, 16);
    for (y = 0; y < height; y++)
    {
-      unsigned x, state = 0;
+      unsigned x;
+      uint32_t state = 0;
       uint32_t *row = image->pixels + y * width;
-      for (x = 0; x < width; x++)
+      for (x = 0; x < width;)
       {
-         unsigned marks = row[x];
-         unsigned f = 0, k = 0, a, sample;
-         if (!marks && (state == 0 || state == 0x01010101u
-                  || (state & 0x02020202u) == 0x02020202u))
+         uint32_t mask = row[x];
+         unsigned f, k, a;
+         /* Low half holds fill samples, high half holds ink samples.
+          * Only crossings change the coverage of the following pixel. */
+         if (!mask && (state == 0 || state == 0xffffu
+                  || (state >> 16) == 0xffffu))
          {
-            row[x] = !state ? 0 : state == 0x01010101u ? solid_fill : solid_ink;
+            uint32_t color = !state ? 0 : state == 0xffffu ? solid_fill : solid_ink;
+            do
+               row[x++] = color;
+            while (x < width && !row[x]);
             continue;
          }
-         /* Each byte tracks one subpixel row. Count four rows together. */
-         for (sample = 0; sample < 4; sample++, marks >>= 2)
-         {
-            unsigned ink_rows, fill_rows;
-            state ^= marks & 0x03030303u;
-            ink_rows = (state >> 1) & 0x01010101u;
-            fill_rows = state & ~ink_rows & 0x01010101u;
-            k += (ink_rows * 0x01010101u) >> 24;
-            f += (fill_rows * 0x01010101u) >> 24;
-         }
-         k *= ink & 255;
-         f *= fill & 255;
+         mask ^= state;
+         state = gfx_icon_carry(mask);
+         k = gfx_icon_samples(mask >> 16) * (ink & 255);
+         f = gfx_icon_samples(mask & ~(mask >> 16) & 0xffffu) * (fill & 255);
          a = f + k;
          if (a)
          {
@@ -116,6 +115,7 @@ static bool overlay_art_contours(struct texture_image *image,
          }
          else
             row[x] = 0;
+         x++;
       }
    }
    image->width  = width;

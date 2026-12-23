@@ -2,6 +2,7 @@
 #define MENU_ICON_RASTER_H
 
 #include <string.h>
+#include "../../gfx/gfx_icon_coverage.h"
 
 #define OZONE_ICON_SIZE MENU_ART_SIZE
 #define OZONE_ICON_X_SCALE (OZONE_ICON_SIZE * 4 / 64)
@@ -332,10 +333,7 @@ static INLINE void ozone_icon_contour(uint32_t *p, const ozone_point_t *path,
 
 static uint32_t ozone_icon_color(uint32_t bits)
 {
-   bits -= (bits >> 1) & 0x55555555u;
-   bits = (bits & 0x33333333u) + ((bits >> 2) & 0x33333333u);
-   bits = ((bits + (bits >> 4)) & 0x0f0f0f0fu) * 0x01010101u;
-   bits = ((((bits >> 24) * 255 + 16) >> 5) << 24);
+   bits = ((gfx_icon_samples(bits) * 255 + 16) >> 5) << 24;
    return bits | 0x00ffffffu;
 }
 
