@@ -174,6 +174,9 @@ typedef struct d3d9_video
    LPDIRECT3DDEVICE9 dev;
    LPDIRECT3D9 d3d9;
    D3DVIEWPORT9 out_vp;
+   /* A screenshot's surface, while the frame it is of is drawn again:
+    * see d3d9_read_dest_take(). Borrowed from read_viewport. */
+   LPDIRECT3DSURFACE9 read_dest;
    float translate_x;
    float translate_y;
 
@@ -364,6 +367,25 @@ void d3d9_present_init(d3d9_video_t *d3d, bool vsync);
  * under Direct3D 9Ex Presentation, else the compositor's last vblank;
  * 0 where neither can say. Never blocks. */
 retro_time_t d3d9_last_present_time(d3d9_video_t *d3d);
+
+/* Copies the back buffer for the read_viewport that asked for this frame,
+ * before Present: what the buffer holds after it is not defined, and it
+ * was drawn with the menu. read_dest left set says there is no copy. */
+static INLINE void d3d9_read_dest_take(d3d9_video_t *d3d)
+{
+#ifndef _XBOX
+   LPDIRECT3DSURFACE9 d3d9_back = NULL;
+   if (     !d3d->read_dest
+         || FAILED(IDirect3DDevice9_GetBackBuffer(d3d->dev, 0, 0,
+               D3DBACKBUFFER_TYPE_MONO, (LPDIRECT3DSURFACE9*)&d3d9_back))
+         || !d3d9_back)
+      return;
+   if (SUCCEEDED(IDirect3DDevice9_GetRenderTargetData(d3d->dev,
+               d3d9_back, d3d->read_dest)))
+      d3d->read_dest = NULL;
+   IDirect3DSurface9_Release(d3d9_back);
+#endif
+}
 
 /* A frame's Present, as d3d9_present_init set it up. Under Direct3D
  * 9Ex Presentation it is timed for the threaded presenter

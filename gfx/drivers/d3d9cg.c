@@ -5017,6 +5017,7 @@ static bool d3d9_cg_frame(void *data, const void *frame,
 
    video_driver_update_title(NULL);
 
+   d3d9_read_dest_take(d3d);
    {
       HRESULT hr = d3d9_present(d3d);
       if (hr == D3DERR_DEVICELOST)
@@ -5474,15 +5475,28 @@ bool d3d9_cg_read_viewport(void *data, uint8_t *buffer, bool is_idle)
    unsigned width            = VIDEO_SCALE_W(d3d->vp.full_dims);
    unsigned height           = VIDEO_SCALE_H(d3d->vp.full_dims);
 
-   if (
-            !SUCCEEDED(IDirect3DDevice9_GetRenderTarget(d3dr, 0, (LPDIRECT3DSURFACE9*)&target))
+   if (     !d3dr
          || !SUCCEEDED(IDirect3DDevice9_CreateOffscreenPlainSurface(d3dr,
             width, height,
             D3DFMT_X8R8G8B8,
             (D3DPOOL)D3DPOOL_SYSTEMMEM,
-            (LPDIRECT3DSURFACE9*)&dest, NULL))
-         || !d3d9_cg_device_get_render_target_data(d3dr, target, dest)
-         )
+            (LPDIRECT3DSURFACE9*)&dest, NULL)))
+   {
+      ret = false;
+      goto end;
+   }
+
+   /* A screenshot: the frame drawn again, without the menu, and copied
+    * before Present. Not for a recorder, which reads every frame. */
+   d3d->read_dest = dest;
+   if (!is_idle && !video_state_get_ptr()->record_gpu_buffer)
+      video_driver_cached_frame();
+   d3dr           = d3d->dev;
+
+   if (     d3d->read_dest
+         && (  !(d3dr && SUCCEEDED(IDirect3DDevice9_GetRenderTarget(
+                     d3dr, 0, (LPDIRECT3DSURFACE9*)&target)))
+            || !d3d9_cg_device_get_render_target_data(d3dr, target, dest)))
    {
       ret = false;
       goto end;
@@ -5522,6 +5536,7 @@ bool d3d9_cg_read_viewport(void *data, uint8_t *buffer, bool is_idle)
    }
 
 end:
+   d3d->read_dest = NULL;
    if (target)
       IDirect3DSurface9_Release(target);
    if (dest)
