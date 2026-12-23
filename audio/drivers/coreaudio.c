@@ -452,6 +452,10 @@ typedef struct coreaudio
     * than instead of it, so the two can be compared on hardware. */
    retro_atomic_int_t ct_scalar_ppm; /* AUDIO_CLOCK_PPM_NONE until known */
    unsigned output_rate;  /* Hardware output rate */
+   /* Starts the unit refused, and times it was found stopped by the
+    * system while wanted. Writer thread only; logged at teardown. */
+   unsigned start_failures;
+   unsigned unit_revivals;
    /* The layout the output unit's input bus was set to, as the
     * frontend's mask, and its channel count: the unit routes each
     * position to the hardware's speaker of that position, or mixes
@@ -1049,6 +1053,10 @@ static void coreaudio_free(void *data)
    if ((n = retro_atomic_load_acquire_size(&dev->format_errors)))
       RARCH_WARN("[CoreAudio] %u render callback%s had invalid output buffers.\n",
             (unsigned)n, n == 1 ? "" : "s");
+   if (dev->start_failures || dev->unit_revivals)
+      RARCH_WARN("[CoreAudio] The output unit refused %u start%s and was found stopped by the system %u time%s.\n",
+            dev->start_failures, dev->start_failures == 1 ? "" : "s",
+            dev->unit_revivals, dev->unit_revivals == 1 ? "" : "s");
 
 #if !TARGET_OS_IPHONE
    /* Before anything else: the HAL calls the listener on a thread of
@@ -1987,6 +1995,8 @@ static void coreaudio_run(coreaudio_t *dev, bool force)
 #endif
    if (AudioOutputUnitStart(dev->dev) == noErr)
       dev->unit_running = true;
+   else
+      dev->start_failures++;
 }
 
 /* Whether the unit is rendering, for the writer's bail-out. A unit that
@@ -2002,9 +2012,18 @@ static bool coreaudio_unit_stalled(coreaudio_t *dev)
 #endif
    if (!dev->unit_running)
       return false;
-   return AudioUnitGetProperty(dev->dev,
-         kAudioOutputUnitProperty_IsRunning,
-         kAudioUnitScope_Global, 0, &running, &size) == noErr && !running;
+   if (     AudioUnitGetProperty(dev->dev,
+            kAudioOutputUnitProperty_IsRunning,
+            kAudioUnitScope_Global, 0, &running, &size) != noErr
+         || running)
+      return false;
+   /* Stopped by the system, not by stop(): an iOS session that was
+    * reconfigured or interrupted under a running unit. The flag follows
+    * the unit, so the next coreaudio_run() starts it again; this caller
+    * still gives up, and waits for nothing. */
+   dev->unit_running = false;
+   dev->unit_revivals++;
+   return true;
 }
 
 static ssize_t coreaudio_write(void *data, const void *buf_, size_t len)
@@ -2132,6 +2151,8 @@ static bool coreaudio_start(void *data, bool is_shutdown)
        * unpause and every device change. */
       dev->want_running = true;
       dev->is_paused    = false;
+      /* A unit the system stopped is started again by the same rule. */
+      coreaudio_unit_stalled(dev);
       return true;
    }
    return false;

@@ -30,7 +30,7 @@ typedef struct coreaudio
 {
    float *buffer;
    size_t usable, read_ptr, write_ptr, period_pull, max_pull_frames;
-   unsigned channels, output_rate;
+   unsigned channels, output_rate, start_failures, unit_revivals;
    retro_atomic_size_t filled, consumed, underruns, max_pull_observed;
    retro_atomic_size_t oversized_pulls, format_errors;
    retro_atomic_int_t worst_short;
@@ -60,7 +60,13 @@ static float output[48000 * 6];
 static int semaphore_signal(coreaudio_t *dev) { (void)dev; signals++; return 0; }
 static int semaphore_timedwait(coreaudio_t *dev, mach_timespec_t ts);
 static OSStatus AudioOutputUnitStart(coreaudio_t *dev)
-{ (void)dev; starts++; return start_fails ? -1 : noErr; }
+{
+   (void)dev; starts++;
+   if (start_fails)
+      return -1;
+   stopped = false;
+   return noErr;
+}
 static OSStatus AudioUnitGetProperty(coreaudio_t *dev, unsigned prop,
       unsigned scope, unsigned bus, UInt32 *running, UInt32 *size)
 {
@@ -457,6 +463,34 @@ static void resume_full_lend(void)
    free(dev.buffer);
 }
 
+/* A unit the system stops while it is wanted: the wait that finds it
+ * returns at once, and the next one starts it and gets its room. */
+static void system_stop_restarts(void)
+{
+   coreaudio_t dev;
+   size_t bytes;
+   init(&dev, 8, 2);
+   bytes = dev.period_pull * dev.channels * sizeof(float);
+   rb_write(&dev, input, dev.usable);
+   coreaudio_run(&dev, false);
+   CHECK(dev.unit_running && starts == 1, "a full ring starts the unit");
+   stopped = true;
+   CHECK(coreaudio_wait_writable(&dev, bytes) == 0 && waits == 0,
+         "a unit the system stopped ends the wait without sleeping");
+   CHECK(!dev.unit_running && dev.unit_revivals == 1,
+         "a unit the system stopped is no longer counted as running");
+   CHECK(coreaudio_wait_writable(&dev, bytes) >= bytes && starts == 2,
+         "the next wait starts the unit again and gets room");
+   start_fails = true;
+   stopped     = true;
+   CHECK(coreaudio_wait_writable(&dev, dev.usable * sizeof(float)) == 0,
+         "stopped again, the wait gives up");
+   coreaudio_wait_writable(&dev, dev.usable * sizeof(float));
+   CHECK(dev.start_failures == starts - 2 && dev.start_failures > 0,
+         "refused starts are counted");
+   free(dev.buffer);
+}
+
 int main(int argc, char **argv)
 {
    coreaudio_t dev;
@@ -467,7 +501,10 @@ int main(int argc, char **argv)
    for (i = 0; i < sizeof(input) / sizeof(input[0]); i++)
       input[i] = (float)(i + 1);
    if (argc == 1)
+   {
       resume_full_lend();
+      system_stop_restarts();
+   }
    if (argc > 1 && !strcmp(argv[1], "null-output"))
    {
       AudioBufferList list;
