@@ -5333,11 +5333,12 @@ def encode_contours(drawings, rows):
                 else:
                     tail.extend((0x8000 | u, v))
                 x, y = u, v
-            # Repeated controls can share a sequence of relative edges.
-            # Only reference literal runs, never another reference.
+            # Match the entire encoded tail. Relative edges follow the new
+            # start, and identical absolute edges reset both paths to the
+            # same point. Only reference literal runs, never references.
             x, y, _ = contour[0]
-            key = tuple(tail)
-            if len(tail) > 1 and max(tail) < 0x8000:
+            if len(tail) > 1:
+                key = tuple(tail)
                 owner = shapes.get(key)
                 if owner is not None and start - owner < (1 << 19):
                     distance = start - owner

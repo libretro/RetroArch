@@ -14,7 +14,7 @@ static INLINE uint32_t gfx_mono_vertex(const uint16_t **stream,
    if (word & 0x8000)
    {
       uint32_t y = *(*stream)++;
-      /* A translated contour borrows the earlier run of deltas.
+      /* A contour can borrow literal deltas and absolute vertices.
        * The next contour start terminates the run in both streams. */
       if (word >= 0xe000)
       {
