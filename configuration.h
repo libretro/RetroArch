@@ -445,6 +445,7 @@ typedef struct settings
       unsigned menu_startup_page;
       unsigned menu_file_browser_remote_video;
       unsigned menu_file_browser_view;
+      unsigned menu_icon_resolution;
       unsigned menu_file_browser_tile_density;
       unsigned menu_file_browser_sort;
       unsigned menu_file_browser_extension_display;

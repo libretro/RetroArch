@@ -4,6 +4,14 @@
 #include "../gfx/gfx_thumbnail.h"
 RETRO_BEGIN_DECLS
 
+/* Generated icons only. The driver owns the scratch pixels. */
+void menu_icon_configure(void);
+unsigned menu_icon_limit(size_t count);
+void menu_icon_reduce(struct texture_image *image, unsigned limit);
+struct gfx_surface;
+bool menu_icon_submit(struct gfx_surface *surface,
+      struct texture_image *image, size_t count);
+
 void menu_tiles_media_icon(const char *path, struct texture_image *image);
 
 typedef struct menu_tiles_theme

@@ -17539,6 +17539,7 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_XMB_PLASTIC_EFFECT_ENABLE,                    PARSE_ONLY_BOOL,   true},
                {MENU_ENUM_LABEL_MENU_BACKDROP_BLUR,                           PARSE_ONLY_BOOL,   false},
                {MENU_ENUM_LABEL_MENU_TEXTURE_MIPMAPPING,                      PARSE_ONLY_BOOL,   true},
+               {MENU_ENUM_LABEL_MENU_ICON_RESOLUTION,                         PARSE_ONLY_UINT,   false},
                {MENU_ENUM_LABEL_MATERIALUI_ICONS_ENABLE,                      PARSE_ONLY_BOOL,   true},
                {MENU_ENUM_LABEL_MATERIALUI_PLAYLIST_ICONS_ENABLE,             PARSE_ONLY_BOOL,   false},
                {MENU_ENUM_LABEL_XMB_TITLE_ICONS,                              PARSE_ONLY_BOOL,   true},
@@ -17623,6 +17624,13 @@ unsigned menu_displaylist_build_list(
                   case MENU_ENUM_LABEL_XMB_RIBBON_BLOOM_ENABLE:
                   case MENU_ENUM_LABEL_XMB_RIBBON_PARTICLES_ENABLE:
                      build_list[i].checked = (xmb_shader_pipeline == XMB_SHADER_PIPELINE_RIBBON);
+                     break;
+                  case MENU_ENUM_LABEL_MENU_ICON_RESOLUTION:
+                     build_list[i].checked =
+                           string_is_equal(settings->arrays.menu_driver, "xmb")
+                        || string_is_equal(settings->arrays.menu_driver, "ozone")
+                        || string_is_equal(settings->arrays.menu_driver, "glui")
+                        || string_is_equal(settings->arrays.menu_driver, "pix16");
                      break;
                   case MENU_ENUM_LABEL_MENU_BACKDROP_BLUR:
                      /* The menus that blur behind their dialogs */

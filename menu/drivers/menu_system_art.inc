@@ -1936,6 +1936,7 @@ void menu_tiles_media_icon(const char *path, struct texture_image *image)
    image->pixels = p;
    image->width = image->height = MENU_ART_SIZE;
    image->supports_rgba = rgba;
+   menu_icon_reduce(image, menu_icon_limit(0));
 }
 
 #undef OZ_BOX

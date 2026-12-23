@@ -11182,6 +11182,8 @@ static void *gl2_init(const video_info_t *video)
       }
    }
 
+   video_state_get_ptr()->local_memory_mb = gl_local_memory_mb();
+
    /* Block-compressed upload support, asked of the extension list once
     * here rather than walked again for every DDS image loaded */
    if (gl_check_capability(GL_CAPS_TEX_BC1))

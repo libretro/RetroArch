@@ -2960,7 +2960,8 @@ static void materialui_submit_playlist_icons(
          memcpy(name, icon->playlist_file, len);
          name[len] = '\0';
          icon->generated = menu_core_art_upload(&icon->image,
-               menu_playlist_icon_id(name), MENU_ART_MATERIAL, &scratch);
+               menu_playlist_icon_id(name), MENU_ART_MATERIAL, &scratch,
+               mui->textures.playlist.size);
          if (icon->generated)
             continue;
       }
@@ -3511,7 +3512,13 @@ static void materialui_init_browser_icons(materialui_handle_t *mui, uint32_t *sc
             if (mirror)
                img.pixels[(size - 1 - y) * size + x] = img.pixels[y * size + x];
          }
-      materialui_submit_mask(surface, &img, scratch);
+      if (img.pixels == scratch)
+         menu_icon_submit(surface, &img, 0);
+      else
+      {
+         menu_icon_reduce(&img, menu_icon_limit(0));
+         materialui_submit_mask(surface, &img, scratch);
+      }
    }
 }
 
@@ -5043,6 +5050,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_MENU_LINEAR_FILTER:
       case MENU_ENUM_LABEL_MENU_BACKDROP_BLUR:
       case MENU_ENUM_LABEL_MENU_TEXTURE_MIPMAPPING:
+      case MENU_ENUM_LABEL_MENU_ICON_RESOLUTION:
       case MENU_ENUM_LABEL_MATERIALUI_CUSTOM_ICONS:
       case MENU_ENUM_LABEL_MATERIALUI_MENU_THUMBNAIL_VIEW_PORTRAIT:
       case MENU_ENUM_LABEL_MATERIALUI_MENU_THUMBNAIL_VIEW_LANDSCAPE:

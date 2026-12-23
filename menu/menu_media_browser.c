@@ -525,6 +525,93 @@ opened:
 #define MENU_TILES_NATIVE_MOVE
 #endif
 #include "../tasks/task_image_art_path.h"
+#include <memory/mem_stats.h>
+#include "menu_icon_policy.h"
+
+static struct menu_icon_policy icon_policy = {256, 0};
+
+void menu_icon_configure(void)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned choice = settings->uints.menu_icon_resolution;
+   unsigned dims = video_driver_get_ui_dims();
+   unsigned local = video_state_get_ptr()->local_memory_mb;
+   uint64_t total = 0, available = 0;
+   if (!choice || choice > 3)
+   {
+      total = mem_stats_total();
+#ifndef PS2
+      /* PS2 estimates free space by allocating most of the heap. */
+      available = mem_stats_free();
+#endif
+   }
+   icon_policy = menu_icon_policy_for(choice, MIN(VIDEO_SCALE_W(dims),
+            VIDEO_SCALE_H(dims)), total, available, local,
+         settings->bools.menu_texture_mipmapping);
+}
+
+unsigned menu_icon_limit(size_t count)
+{
+   return menu_icon_policy_limit(&icon_policy, count);
+}
+
+/* Resolve the native canvas into its own prefix before upload. Weight
+ * straight RGB by coverage so transparent texels cannot darken edges.
+ * All generated canvases divide evenly by the reduction factor. */
+void menu_icon_reduce(struct texture_image *image, unsigned limit)
+{
+   unsigned x, y, w = image->width, h = image->height;
+   unsigned step = (MAX(w, h) + limit - 1) / limit;
+   uint32_t *p = image->pixels, *out = p;
+   if (step <= 1 || w % step || h % step)
+      return;
+   for (y = 0; y < h; y += step)
+      for (x = 0; x < w; x += step)
+      {
+         unsigned row, col, a = 0, r = 0, g = 0, b = 0;
+         for (row = y; row < y + step; row++)
+            for (col = x; col < x + step; col++)
+            {
+               uint32_t c = p[row * w + col];
+               unsigned alpha = c >> 24;
+               a += alpha;
+               r += ((c >> 16) & 255) * alpha;
+               g += ((c >> 8) & 255) * alpha;
+               b += (c & 255) * alpha;
+            }
+         *out++ = a
+            ? (((a + step * step / 2) / (step * step)) << 24)
+            | (((r + a / 2) / a) << 16) | (((g + a / 2) / a) << 8)
+            | ((b + a / 2) / a)
+            : p[y * w + x] & 0xffffff;
+      }
+   image->width  /= step;
+   image->height /= step;
+}
+
+/* Synchronous icon uploads borrow writable scratch. A rejected
+ * texture can be retried at a smaller size without another allocation.
+ * Never retry a busy surface or alter the user's configured ceiling. */
+bool menu_icon_submit(gfx_surface_t *surface, struct texture_image *image,
+      size_t count)
+{
+   unsigned limit = menu_icon_limit(count);
+   if (!surface || surface->inflight)
+      return false;
+   menu_icon_reduce(image, limit);
+   for (;;)
+   {
+      unsigned side = MAX(image->width, image->height);
+      if (gfx_surface_submit_image_now_borrowed(surface, image))
+         return true;
+      if (side <= 64 || surface->inflight || !image->pixels)
+         return false;
+      menu_icon_reduce(image, side / 2);
+      if (MAX(image->width, image->height) >= side)
+         return false;
+   }
+}
+
 #include "menu_tiles.inc"
 #if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI) || defined(HAVE_PIX16)
 #include "drivers/menu_system_art.inc"
@@ -888,9 +975,8 @@ void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid)
       for (y = rows; y < img.height; y++)
          memmove(pixels + y * img.width, pixels + (img.height - 1 - y) * img.width,
                img.width * sizeof(*pixels));
-      gfx_surface_submit_image_now_borrowed(
-            gfx_surface_still(&icons->surfaces[i],
-                  pixel_grid ? TEXTURE_FILTER_NEAREST : filter), &img);
+      menu_icon_submit(gfx_surface_still(&icons->surfaces[i],
+               pixel_grid ? TEXTURE_FILTER_NEAREST : filter), &img, 0);
    }
    free(pixels);
    theme->userdata = icons;

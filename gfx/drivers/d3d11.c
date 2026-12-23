@@ -5629,6 +5629,19 @@ static bool d3d11_init_swapchain(d3d11_video_t* d3d11,
    d3d11->device->lpVtbl->QueryInterface(
          d3d11->device, uuidof(IDXGIDevice), (void**)&dxgiDevice);
    dxgiDevice->lpVtbl->GetAdapter(dxgiDevice, &adapter);
+#if defined(__ID3D11Device3_INTERFACE_DEFINED__) \
+      || (defined(__MINGW64_VERSION_MAJOR) && __MINGW64_VERSION_MAJOR >= 12)
+   if (adapter)
+   {
+      D3D11_FEATURE_DATA_D3D11_OPTIONS2 caps;
+      DXGI_ADAPTER_DESC gpu;
+      if (SUCCEEDED(d3d11->device->lpVtbl->CheckFeatureSupport(d3d11->device,
+                  D3D11_FEATURE_D3D11_OPTIONS2, &caps, sizeof(caps)))
+            && !caps.UnifiedMemoryArchitecture
+            && SUCCEEDED(adapter->lpVtbl->GetDesc(adapter, &gpu)))
+         video_state_get_ptr()->local_memory_mb = (unsigned)(gpu.DedicatedVideoMemory >> 20);
+   }
+#endif
 
 #ifdef __WINRT__
 #if defined(WINAPI_FAMILY) && (WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP)

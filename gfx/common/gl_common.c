@@ -32,6 +32,28 @@
 #include "video_import_color.h"
 #endif
 
+#if defined(HAVE_OPENGL) && !defined(HAVE_OPENGLES)
+#include <gfx/gl_capabilities.h>
+#ifndef GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX
+#define GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX 0x9047
+#endif
+#endif
+
+unsigned gl_local_memory_mb(void)
+{
+#if defined(HAVE_OPENGL) && !defined(HAVE_OPENGLES)
+   /* Dedicated memory only. Total available memory can include RAM. */
+   if (gl_query_extension("NVX_gpu_memory_info"))
+   {
+      GLint kib = 0;
+      glGetIntegerv(GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX, &kib);
+      if (kib > 0)
+         return (unsigned)kib >> 10;
+   }
+#endif
+   return 0;
+}
+
 void gl_flush(void)
 {
    glFlush();

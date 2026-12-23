@@ -5356,6 +5356,7 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
       case MENU_ENUM_LABEL_XMB_PLASTIC_EFFECT_ENABLE:
       case MENU_ENUM_LABEL_MENU_BACKDROP_BLUR:
       case MENU_ENUM_LABEL_MENU_TEXTURE_MIPMAPPING:
+      case MENU_ENUM_LABEL_MENU_ICON_RESOLUTION:
          return 156;
       case MENU_ENUM_LABEL_MATERIALUI_ICONS_ENABLE:
       case MENU_ENUM_LABEL_MATERIALUI_PLAYLIST_ICONS_ENABLE:
@@ -12503,6 +12504,7 @@ bool menu_driver_init(bool video_is_threaded)
    settings_t             *settings  = config_get_ptr();
    struct menu_state       *menu_st  = &menu_driver_state;
 
+   menu_icon_configure();
    command_event(CMD_EVENT_CORE_INFO_INIT, NULL);
    /* With a core up, its system info came from its own handle at
     * init; the probe would only reopen it and replay its
@@ -12550,6 +12552,7 @@ void menu_driver_context_rebuild(void)
    menu_tiles_reset();
    if (menu_st->driver_ctx->context_destroy)
       menu_st->driver_ctx->context_destroy(menu_st->userdata);
+   menu_icon_configure();
    if (menu_st->driver_ctx->context_reset)
       menu_st->driver_ctx->context_reset(menu_st->userdata,
             video_driver_is_threaded());

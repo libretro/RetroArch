@@ -4663,7 +4663,7 @@ static enum menu_art_style xmb_system_style(void)
 }
 
 XMB_NOINLINE static bool xmb_mono_submit(struct gfx_mono_work *work,
-      gfx_surface_t **slot, unsigned side, bool rgba)
+      gfx_surface_t **slot, unsigned side, bool rgba, size_t count)
 {
    struct texture_image img = {0};
    if (!side)
@@ -4671,28 +4671,28 @@ XMB_NOINLINE static bool xmb_mono_submit(struct gfx_mono_work *work,
    img.width = img.height = side;
    img.pixels = work->pixels;
    img.supports_rgba = rgba;
-   return gfx_surface_submit_image_now_borrowed(
-         gfx_surface_still(slot, gfx_display_texture_filter()), &img);
+   return menu_icon_submit(gfx_surface_still(slot, gfx_display_texture_filter()),
+         &img, count);
 }
 
 static bool xmb_mono_upload(struct gfx_mono_work *work,
       gfx_surface_t **slot, const char *name, size_t len, bool rgba)
 {
    return work && xmb_mono_submit(work, slot,
-         xmb_mono_render(work, name, len), rgba);
+         xmb_mono_render(work, name, len), rgba, 0);
 }
 
 /* System art uploads finish before the next monochrome rasterization.
  * Keep the separately owned scratch for callers without a fitting canvas. */
 static bool xmb_upload_system_art(struct gfx_mono_work *mono, gfx_surface_t **slot,
-      unsigned id, enum menu_art_style style, uint32_t **scratch)
+      unsigned id, enum menu_art_style style, uint32_t **scratch, size_t count)
 {
    if (mono && MENU_ART_SIZE <= GFX_MONO_SIDE)
    {
       uint32_t *pixels = mono->pixels;
-      return menu_core_art_upload(slot, id, style, &pixels);
+      return menu_core_art_upload(slot, id, style, &pixels, count);
    }
-   return menu_core_art_upload(slot, id, style, scratch);
+   return menu_core_art_upload(slot, id, style, scratch, count);
 }
 
 /* Keep exact variants ahead of their parent system. Only match the
@@ -4827,7 +4827,8 @@ static void xmb_bind_core_art(xmb_handle_t *xmb, const menu_rows_t *list)
             work = (struct gfx_mono_work*)malloc(sizeof(*work));
          if (GFX_SURFACE_HANDLE(art->surface) ||
                (work && xmb_mono_draw_icon(work, id)
-               && xmb_mono_submit(work, &art->surface, GFX_MONO_SIDE, rgba)))
+               && xmb_mono_submit(work, &art->surface, GFX_MONO_SIDE, rgba,
+                     MAX(list->size, xmb->mono_core_count) + xmb->playlist_art_count)))
          {
             node->core_platform = MENU_PLATFORM_COUNT
                   + (unsigned)(art - xmb->mono_core_icons);
@@ -4843,7 +4844,7 @@ platform_fallback:
       node->core_platform = platform;
       if (platform && !GFX_SURFACE_HANDLE(xmb->core_art.icons[platform]))
          xmb_upload_system_art(work, &xmb->core_art.icons[platform],
-               platform, MENU_ART_SILVER, &scratch);
+               platform, MENU_ART_SILVER, &scratch, list->size);
    }
    free(scratch);
    free(work);
@@ -4872,7 +4873,8 @@ static MENU_ICON_GCC_SIZE bool xmb_bind_playlist_art(xmb_handle_t *xmb,
       return true;
    }
    if (!xmb_mono_draw_icon(mono, id)
-         || !xmb_mono_submit(mono, slot, GFX_MONO_SIDE, rgba))
+         || !xmb_mono_submit(mono, slot, GFX_MONO_SIDE, rgba,
+               2 * xmb->horizontal_list.size + xmb->mono_core_count))
       return false;
    i = xmb->playlist_art_count++;
    xmb->playlist_art[i].index = id;
@@ -4986,7 +4988,7 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
          if (!xmb_bind_playlist_art(xmb, &node->icon, &node->borrowed_icon,
                   mono, filename, filename_len, supports_rgba)
                && (custom || !xmb_upload_system_art(mono, &node->icon,
-                     menu_playlist_icon_id(sysname), style, &scratch)))
+                     menu_playlist_icon_id(sysname), style, &scratch, list_size)))
             node->borrowed_icon = xmb_playlist_file(mono, &node->icon,
                   xmb->textures.list[XMB_TEXTURE_DEFAULT], iconpath,
                   filename, "default.png", supports_rgba);
@@ -10200,7 +10202,7 @@ static MENU_ICON_GCC_SIZE void xmb_load_monochrome(xmb_handle_t *xmb, const char
       {
          menu_settings_icon_render(work->pixels, i);
          xmb_mono_submit(work, &xmb->textures.list[XMB_TEXTURE_GLYPH_FIRST + i],
-               MENU_ART_SIZE, rgba);
+               MENU_ART_SIZE, rgba, 0);
       }
    free(work);
 }

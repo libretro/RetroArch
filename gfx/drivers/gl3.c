@@ -4742,6 +4742,8 @@ static void *gl3_init(const video_info_t *video)
    RARCH_LOG("[GLCore] Views copied by %s.\n", gl->views.copy_image
          ? "glCopyImageSubData" : "framebuffer blits");
 
+   video_state_get_ptr()->local_memory_mb = gl_local_memory_mb();
+
    /* Block-compressed upload support, asked of the extension list once
     * here rather than walked again for every DDS image loaded */
    if (gl_check_capability(GL_CAPS_TEX_BC1))

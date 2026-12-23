@@ -14,6 +14,7 @@
 #define gfx_surface_submit_path_capped xmb_test_wallpaper_submit
 #define task_push_image_load xmb_test_wallpaper_legacy
 #include "../../../menu/drivers/xmb.c"
+#include "../../../menu/menu_icon_policy.h"
 #include "../../../menu/menu_cbs.h"
 #undef gfx_animation_ticker_smooth_view
 #undef gfx_animation_ticker_view
@@ -5455,6 +5456,44 @@ static void xmb_test_options_general_group(void)
          "PSP uses a contiguous Options list");
 }
 
+static void xmb_test_icon_resolution(void)
+{
+   const uint64_t mib = 1ULL << 20;
+   struct menu_icon_policy policy;
+   struct texture_image image = {0};
+   uint32_t pixels[] = {0xffff0000, 0x000000ff, 0x000000ff, 0x000000ff};
+   unsigned i;
+   policy = menu_icon_policy_for(0, 1080, 0, 0, 0, false);
+   CHECK(policy.limit == 128, "unknown memory uses a conservative default");
+   policy = menu_icon_policy_for(0, 1080, 4096*mib, 1024*mib, 0, false);
+   CHECK(policy.limit == 256 && policy.list_kib == 48*1024,
+         "unified memory uses the system budget once");
+   CHECK(menu_icon_policy_limit(&policy, 192) == 256
+         && menu_icon_policy_limit(&policy, 193) == 128
+         && menu_icon_policy_limit(&policy, 769) == 64,
+         "large icon sets scale down at the texture budget thresholds");
+   policy = menu_icon_policy_for(0, 1080, 4096*mib, 1024*mib, 0, true);
+   CHECK(menu_icon_policy_limit(&policy, 145) == 128,
+         "reserve space for mipmaps");
+   policy = menu_icon_policy_for(0, 2160, 16384*mib, 4096*mib, 256, false);
+   CHECK(policy.limit == 128, "dedicated VRAM limits a high RAM host");
+   policy = menu_icon_policy_for(0, 2160, 16384*mib, 64*mib, 8192, false);
+   CHECK(policy.limit == 64, "low available RAM limits a large discrete GPU");
+   policy = menu_icon_policy_for(0, 480, 4096*mib, 2048*mib, 0, false);
+   CHECK(policy.limit == 64, "small displays avoid large textures");
+   for (i = 1; i <= 3; i++)
+   {
+      policy = menu_icon_policy_for(i, 480, 0, 0, 0, true);
+      CHECK(menu_icon_policy_limit(&policy, 1000) == (32u << i),
+            "explicit resolution overrides automatic sizing");
+   }
+   image.pixels = pixels;
+   image.width = image.height = 2;
+   menu_icon_reduce(&image, 1);
+   CHECK(image.width == 1 && image.height == 1 && pixels[0] == 0x40ff0000,
+         "transparent neighbours preserve edge colour");
+}
+
 static void xmb_test_shared_icons(xmb_handle_t *xmb)
 {
    struct gfx_mono_work *work = (struct gfx_mono_work*)malloc(sizeof(*work));
@@ -5561,6 +5600,7 @@ int main(int argc, char **argv)
    xmb->tabs[1] = XMB_SYSTEM_TAB_SETTINGS;
    menu_rows_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
    menu_rows_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
+   xmb_test_icon_resolution();
    xmb_test_shared_icons(xmb);
    xmb_test_description_spacing();
    xmb_test_browser_preview(xmb, &lists);

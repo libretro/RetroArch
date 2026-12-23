@@ -7332,6 +7332,16 @@ static void d3d12_init_base(d3d12_video_t* d3d12)
                   uuidof(ID3D12Device),
                   (void**)&d3d12->device)))
          return;
+      if (d3d12->adapter)
+      {
+         D3D12_FEATURE_DATA_ARCHITECTURE caps = {0};
+         DXGI_ADAPTER_DESC gpu;
+         if (SUCCEEDED(d3d12->device->lpVtbl->CheckFeatureSupport(d3d12->device,
+                     D3D12_FEATURE_ARCHITECTURE, &caps, sizeof(caps)))
+               && !caps.UMA
+               && SUCCEEDED(d3d12->adapter->lpVtbl->GetDesc(d3d12->adapter, &gpu)))
+            video_state_get_ptr()->local_memory_mb = (unsigned)(gpu.DedicatedVideoMemory >> 20);
+      }
    }
 
 #ifdef DEVICE_DEBUG

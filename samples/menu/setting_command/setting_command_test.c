@@ -95,6 +95,29 @@ static void *harness_init(const video_info_t *video)
    return ret;
 }
 
+static void lane_icon_resolution(void)
+{
+   unsigned i;
+   rarch_setting_t *s = menu_setting_find_enum(MENU_ENUM_LABEL_MENU_ICON_RESOLUTION);
+   CHECK(s && s->type == ST_UINT && s->cmd_trigger_idx == CMD_EVENT_REINIT,
+         "icon resolution must rebuild menu textures");
+   if (!s)
+      return;
+   CHECK(setting_uint_get(s) == 0, "icon resolution defaults to Auto");
+   for (i = 1; i <= 3; i++)
+   {
+      char label[32], expected[32];
+      unsigned before = inits;
+      menu_action_handle_setting(s, 0, MENU_ACTION_RIGHT, false);
+      s->actions->repr(s, label, sizeof(label));
+      snprintf(expected, sizeof(expected), "%u px", 32u << i);
+      CHECK(setting_uint_get(s) == i && !strcmp(label, expected)
+            && inits == before + 1, "icon resolution %u applied once", i);
+   }
+   menu_action_handle_setting(s, 0, MENU_ACTION_START, false);
+   CHECK(setting_uint_get(s) == 0, "Start restores automatic icon sizing");
+}
+
 /* Presses a row with OK, right, left and Start; each press has to
  * move the setting and bring the video driver up once. */
 static void lane(enum msg_hash_enums idx, const char *name, bool apply_auto)
@@ -3230,6 +3253,7 @@ int main(int argc, char *argv[])
    if (argc > 1 && !strcmp(argv[1], "--settings-search"))
       return failures ? 1 : 0;
    lane(MENU_ENUM_LABEL_VIDEO_SMOOTH, "video_smooth", false);
+   lane_icon_resolution();
    lane(MENU_ENUM_LABEL_MENU_TEXTURE_MIPMAPPING,
          "menu_texture_mipmapping", true);
 #ifndef RARCH_MOBILE

@@ -2604,6 +2604,9 @@ typedef struct
    retro_atomic_int_t hdr_main_read;
    bool hdr_main_set;
    bool hdr_main_held;
+   /* Device-local capacity reported at driver init, in MiB. Zero
+    * means unknown. Never add shared system memory to this figure. */
+   unsigned local_memory_mb;
 } video_driver_state_t;
 
 typedef struct video_frame_delay_auto

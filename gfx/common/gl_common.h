@@ -17,6 +17,8 @@
 #ifndef __GL_COMMON_H
 #define __GL_COMMON_H
 
+unsigned gl_local_memory_mb(void);
+
 void gl_clear(void);
 
 void gl_enable(unsigned cap);

@@ -1497,6 +1497,15 @@ static size_t setting_get_string_representation_color_rgb(rarch_setting_t *setti
 #endif
 
 #ifdef HAVE_MENU
+static size_t setting_get_string_representation_menu_icon_resolution(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   unsigned value = *setting->value.target.unsigned_integer;
+   if (!value || value > 3)
+      return setting_copy_message(MENU_ENUM_LABEL_VALUE_AUTO, s, len);
+   return snprintf(s, len, "%u px", 32u << value);
+}
+
 static size_t setting_get_string_representation_menu_changed_setting_source(
       rarch_setting_t *setting, char *s, size_t len)
 {

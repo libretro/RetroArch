@@ -12557,6 +12557,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
    video_driver_hdr_outcomes_clear();
    retro_atomic_store_release_int(&video_st->hdr_main_read, 0);
    video_driver_hdr_main_adopt();
+   video_st->local_memory_mb = 0;
    video_st->movie_refused = false;
 #if defined(HAVE_SLANG) && defined(HAVE_GLSLANG)
    /* before the video thread and the shader tasks exist */

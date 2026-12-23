@@ -10290,6 +10290,20 @@ static void *vulkan_init(const video_info_t *video)
       goto error;
    }
 
+   /* Integrated devices can expose the same RAM through several heaps.
+    * Only use a discrete GPU's largest local heap as a separate limit. */
+   if (vk->context->gpu_properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+   {
+      const VkPhysicalDeviceMemoryProperties *mem = &vk->context->memory_properties;
+      VkDeviceSize largest = 0;
+      unsigned heap;
+      for (heap = 0; heap < mem->memoryHeapCount; heap++)
+         if ((mem->memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+               && mem->memoryHeaps[heap].size > largest)
+            largest = mem->memoryHeaps[heap].size;
+      video_state_get_ptr()->local_memory_mb = (unsigned)(largest >> 20);
+   }
+
 #ifdef HAVE_RECORD_VULKAN
    if (vk->context->recording_device)
    {

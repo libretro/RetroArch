@@ -23,7 +23,7 @@ static void menu_core_art_free(menu_core_art_t *art)
 }
 
 static bool menu_core_art_upload(gfx_surface_t **slot, unsigned id,
-      enum menu_art_style style, uint32_t **scratch)
+      enum menu_art_style style, uint32_t **scratch, size_t count)
 {
    struct texture_image img = {0};
    if (!id)
@@ -36,8 +36,8 @@ static bool menu_core_art_upload(gfx_surface_t **slot, unsigned id,
    img.width = img.height = MENU_ART_SIZE;
    img.pixels = *scratch;
    img.supports_rgba = gfx_surface_wants_rgba();
-   return gfx_surface_submit_image_now_borrowed(
-         gfx_surface_still(slot, gfx_display_texture_filter()), &img);
+   return menu_icon_submit(gfx_surface_still(slot, gfx_display_texture_filter()),
+         &img, count);
 }
 
 static void menu_core_art_bind(menu_core_art_t *art, const menu_rows_t *list,
@@ -60,7 +60,7 @@ static void menu_core_art_bind(menu_core_art_t *art, const menu_rows_t *list,
       id = menu_core_art_platform(row->alt);
       set_platform(row->userdata, id);
       if (id && !GFX_SURFACE_HANDLE(art->icons[id]))
-         menu_core_art_upload(&art->icons[id], id, style, &scratch);
+         menu_core_art_upload(&art->icons[id], id, style, &scratch, list->size);
    }
    free(scratch);
 }
