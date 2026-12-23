@@ -173,7 +173,9 @@ bool overlay_editor_discard(void)
    control_count = 2;
    return true;
 }
-static bool can_redo;
+static bool can_redo, edited;
+bool overlay_editor_can_undo(void) { return edited && !can_redo; }
+bool overlay_editor_can_discard(void) { return edited; }
 bool overlay_editor_can_redo(void) { return can_redo; }
 bool overlay_editor_undo(void)
 {
@@ -348,7 +350,7 @@ static void choose_first_action(unsigned dims, bool target)
    struct canvas_panel panel;
    int x, y;
    overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
-   assert(panel.count == (target ? 8u : 5u));
+   assert(panel.count == (target ? 6u : 5u));
    x = panel.x + panel.w / 2;
    y = panel.y + panel.row / 2;
    point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
@@ -377,11 +379,14 @@ static void check_context_menu(unsigned dims)
    assert(menu_overlay_canvas_open(&selected));
    point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
 
+   edited = false;
    /* Right-click targets the pointed control even if another was selected.
     * Holding the button across frames must leave the menu open. */
    menu.input_pointer_hw_state.flags = MENU_INP_PTR_FLG_PRESS_CANCEL;
    overlay_canvas_input(&menu, MENU_ACTION_NOOP, dims);
    assert(overlay_canvas.context.open && selected == 1);
+   assert(overlay_canvas_choice(&overlay_canvas.context, 4) == MSG_OVERLAY_EDIT_SAVE_COPY);
+   assert(overlay_canvas_choice(&overlay_canvas.context, 5) == MSG_OVERLAY_EDIT_TEST);
    overlay_canvas_input(&menu, MENU_ACTION_NOOP, dims);
    point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
    assert(overlay_canvas.context.open);
@@ -413,6 +418,7 @@ static void check_context_menu(unsigned dims)
    assert(!overlay_canvas.context.open && group_x[1] < 0.80f);
    assert(begins == gestures + 1 && ends == begins);
 
+   edited = true;
    /* The toolbar also works without waiting for a long press. */
    x = VIDEO_SCALE_W(dims) * 5 / 6;
    y = view.bar / 2;

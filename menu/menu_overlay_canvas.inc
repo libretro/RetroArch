@@ -72,7 +72,7 @@ struct canvas_context
 {
    float x, y;
    unsigned focus;
-   bool open, target, preview, confirm_discard, redo;
+   bool open, target, preview, confirm_discard, history, redo, discard;
 };
 
 struct canvas_panel
@@ -759,7 +759,8 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    bool portrait = h > w;
    panel->count = ctx->confirm_discard ? 2 :
-         (ctx->target ? (ctx->preview ? 8 : 7) : 5);
+         3 + (ctx->target ? 2 : 0) + ctx->history
+         + (ctx->target && ctx->preview) + ctx->discard;
    panel->row = MIN(h / (int)panel->count, MAX(20, MIN(w, h) / 7));
    panel->w = portrait ? w : MIN(w, MAX(w / 3, 2 * h / 3));
    panel->x = w - panel->w;
@@ -777,6 +778,8 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
       return focus ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL : MSG_OVERLAY_EDIT_DISCARD;
    if (!ctx->target)
       focus += 2;
+   if (focus >= 4 && !ctx->history)
+      focus++;
    if (focus == 6 && (!ctx->target || !ctx->preview))
       return MSG_OVERLAY_EDIT_DISCARD;
    if (ctx->redo && choices[focus] == MSG_OVERLAY_EDIT_UNDO)
@@ -976,14 +979,26 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       ctx->open = true;
       ctx->target = !overlay_canvas.bank->empty_box;
       ctx->redo = overlay_editor_can_redo();
+      ctx->history = ctx->redo || overlay_editor_can_undo();
+      ctx->discard = overlay_editor_can_discard();
       ctx->preview = overlay_canvas.test_press;
       if (ctx->target && *overlay_canvas.selection < n)
       {
-         const struct overlay_v2_motion *motion =
-               &overlay_canvas.bank->sprites[*overlay_canvas.selection].motion;
-         if (motion->duration_ms && !motion->loop &&
-               (motion->scale != 1.0f || motion->opacity != 1.0f))
-            ctx->preview = true;
+         unsigned index = *overlay_canvas.selection;
+         if (index < overlay_canvas.bank->prepared)
+         {
+            const struct overlay_v2_motion *motion = &overlay_canvas.bank->sprites[index].motion;
+            ctx->preview |= motion->duration_ms && !motion->loop &&
+                  (motion->scale != 1.0f || motion->opacity != 1.0f);
+         }
+         else
+         {
+            /* The menu may open before the first raster pass reaches this control. */
+            unsigned trigger, duration;
+            float scale, opacity;
+            overlay_editor_animation(index, &trigger, &duration, &scale, &opacity);
+            ctx->preview |= trigger == 1 && duration && (scale != 1.0f || opacity != 1.0f);
+         }
       }
       ctx->focus = 0;
       ctx->x = MAX(0.0f, MIN(1.0f, x));

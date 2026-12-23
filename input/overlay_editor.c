@@ -177,6 +177,16 @@ bool overlay_editor_undo(void)
    return editor_replay(&editor_previous, &editor_redo);
 }
 
+bool overlay_editor_can_undo(void)
+{
+   return editor_previous && !editor_saving && !editor_gesture;
+}
+
+bool overlay_editor_can_discard(void)
+{
+   return editor_original && !editor_saving && !editor_gesture;
+}
+
 bool overlay_editor_can_redo(void)
 {
    return editor_redo && !editor_saving && !editor_gesture;

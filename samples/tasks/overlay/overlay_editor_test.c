@@ -182,8 +182,11 @@ bool overlay_editor_test(const char *dir)
    }
    REQUIRE(overlay_editor_remove(0) && overlay_editor_count() == n);
    REQUIRE(overlay_editor_undo() && overlay_editor_count() == n + 1);
+   REQUIRE(overlay_editor_can_discard() && !overlay_editor_can_undo());
    REQUIRE(overlay_editor_discard() && overlay_editor_count() == n);
+   REQUIRE(!overlay_editor_can_discard() && !overlay_editor_can_redo());
    REQUIRE(overlay_editor_resize(14, 0.09f, 0.12f));
+   REQUIRE(overlay_editor_can_undo() && overlay_editor_can_discard());
    REQUIRE(overlay_editor_bounds(14, false, &x, &y, &w, &h) && w < 0.04f);
    REQUIRE(overlay_editor_adjust(14, OVERLAY_EDIT_DISPLAY, 1));
    REQUIRE(overlay_editor_adjust(14, OVERLAY_EDIT_ANIM_TRIGGER, 1));

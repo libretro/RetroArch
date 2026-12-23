@@ -41,6 +41,8 @@ bool overlay_editor_resize(unsigned index, float half_w, float half_h);
 void overlay_editor_begin_gesture(void);
 void overlay_editor_end_gesture(void);
 bool overlay_editor_undo(void);
+bool overlay_editor_can_undo(void);
+bool overlay_editor_can_discard(void);
 bool overlay_editor_can_redo(void);
 bool overlay_editor_redo(void);
 bool overlay_editor_discard(void);
