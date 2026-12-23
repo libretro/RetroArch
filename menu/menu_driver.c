@@ -17639,13 +17639,18 @@ int generic_menu_entry_action(
          unsigned old_type     = 0;
          uint32_t old_hash     = 0;
          bool keep_cursor      = false;
-         /* Staged playlist or database rows keep their places: row k
-          * is the same row as the list grows, so the cursor holds
-          * across the size. */
+         /* Unsorted staged rows retain their positions as the list
+          * grows. Playlist views may move rows, so retain their source
+          * index below. */
          bool rows_in_place    = menu_displaylist_staged_pending();
+         bool xmb_view = string_is_equal(menu_driver_ident(), "xmb");
          bool keep_sorted_game = rows_in_place && old_selection < old_size
-               && selection_buf->list[old_selection].type == FILE_TYPE_RPL_ENTRY
-               && menu_displaylist_playlist_view_title_order();
+               && (selection_buf->list[old_selection].type == FILE_TYPE_RPL_ENTRY
+                  || (xmb_view && selection_buf->list[old_selection].type == FILE_TYPE_DIRECTORY
+                     && selection_buf->list[old_selection].actiondata
+                     && ((menu_file_list_cbs_t*)selection_buf->list[old_selection].actiondata)->enum_idx
+                           == MENU_ENUM_LABEL_PLAYLIST_VIEW_FOLDER))
+               && (xmb_view || menu_displaylist_playlist_view_title_order());
          size_t game_index     = keep_sorted_game
                ? selection_buf->list[old_selection].entry_idx : 0;
          const char *preview_path = NULL;
@@ -17717,7 +17722,7 @@ int generic_menu_entry_action(
             const menu_rows_t *stack = lists ? MENU_LIST_GET(lists, 0) : NULL;
             size_t index;
             for (index = 0; games && stack && stack->size == old_depth && index < games->size; index++)
-               if (games->list[index].type == FILE_TYPE_RPL_ENTRY
+               if (games->list[index].type == old_type
                      && games->list[index].entry_idx == game_index)
                {
                   menu_st->selection_ptr = index;

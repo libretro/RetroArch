@@ -1247,6 +1247,35 @@ int generic_action_ok_displaylist_push(
          p_dialog->current_type = (enum menu_dialog_type)type;
          p_dialog->pending_push = true;
          break;
+      case ACTION_OK_DL_PLAYLIST_VIEW_FOLDER:
+         info.type = FILE_TYPE_DIRECTORY;
+         info_label = MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_FOLDER_STR;
+         info.enum_idx = MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_FOLDER;
+         info.directory_ptr = idx;
+         info_path = label;
+         dl_type = DISPLAYLIST_GENERIC;
+         break;
+      case ACTION_OK_DL_PLAYLIST_VIEW_OPTIONS:
+         info_label = MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_OPTIONS_STR;
+         info.enum_idx = MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_OPTIONS;
+         info.directory_ptr = idx;
+         info_path = NULL;
+         dl_type = DISPLAYLIST_GENERIC;
+         break;
+      case ACTION_OK_DL_PLAYLIST_VIEW_SORT:
+         info_label = MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_SORT_STR;
+         info.enum_idx = MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_SORT;
+         info.directory_ptr = idx;
+         info_path = NULL;
+         dl_type = DISPLAYLIST_GENERIC;
+         break;
+      case ACTION_OK_DL_PLAYLIST_VIEW_GROUP:
+         info_label = MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_GROUP_STR;
+         info.enum_idx = MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_GROUP;
+         info.directory_ptr = idx;
+         info_path = NULL;
+         dl_type = DISPLAYLIST_GENERIC;
+         break;
       case ACTION_OK_DL_RPL_ENTRY:
          fill_pathname_expand_special(menu->deferred_path, label, sizeof(menu->deferred_path));
          info_label = MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR;
@@ -8676,6 +8705,32 @@ static int action_ok_push_dropdown_item_playlist_left_thumbnail_mode(
    return generic_set_thumbnail_mode(PLAYLIST_THUMBNAIL_LEFT, idx);
 }
 
+static int action_ok_playlist_view_choice(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   playlist_t *playlist = playlist_get_cached();
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+   bool group = type == MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_VIEW_GROUP;
+   if (!playlist)
+      return 0;
+   if (group)
+      playlist_set_view_group_mode(playlist, (enum playlist_view_group_mode)idx);
+   else
+      playlist_set_view_sort_mode(playlist, (enum playlist_view_sort_mode)idx);
+   playlist_write_file(playlist);
+   action_cancel_pop_default(NULL, NULL, 0, 0);
+   action_cancel_pop_default(NULL, NULL, 0, 0);
+   if (group && stack->size && string_is_equal(
+            stack->list[stack->size - 1].label,
+            MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_FOLDER_STR))
+      action_cancel_pop_default(NULL, NULL, 0, 0);
+   menu_st->selection_ptr = 0;
+   menu_st->flags &= ~MENU_ST_FLAG_PREVENT_POPULATE;
+   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   return 0;
+}
+
 static int action_ok_push_dropdown_item_playlist_sort_mode(
       const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
@@ -9417,6 +9472,32 @@ static int action_ok_playlist_left_thumbnail_mode(const char *path,
 {
    return generic_dropdown_box_list(idx,
          ACTION_OK_DL_DROPDOWN_BOX_LIST_PLAYLIST_LEFT_THUMBNAIL_MODE);
+}
+
+int menu_action_ok_playlist_view_options(size_t idx)
+{
+   return generic_dropdown_box_list(idx, ACTION_OK_DL_PLAYLIST_VIEW_OPTIONS);
+}
+
+static int action_ok_playlist_view_folder(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   return generic_action_ok_displaylist_push(path, NULL, label, type,
+         idx, entry_idx, ACTION_OK_DL_PLAYLIST_VIEW_FOLDER);
+}
+
+static int action_ok_playlist_view_sort(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   return generic_action_ok_displaylist_push(path, NULL, label, type,
+         idx, entry_idx, ACTION_OK_DL_PLAYLIST_VIEW_SORT);
+}
+
+static int action_ok_playlist_view_group(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   return generic_action_ok_displaylist_push(path, NULL, label, type,
+         idx, entry_idx, ACTION_OK_DL_PLAYLIST_VIEW_GROUP);
 }
 
 static int action_ok_playlist_sort_mode(const char *path,
@@ -10656,6 +10737,9 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_PLAYLIST_MANAGER_LABEL_DISPLAY_MODE, action_ok_playlist_label_display_mode},
          {MENU_ENUM_LABEL_PLAYLIST_MANAGER_RIGHT_THUMBNAIL_MODE,action_ok_playlist_right_thumbnail_mode},
          {MENU_ENUM_LABEL_PLAYLIST_MANAGER_LEFT_THUMBNAIL_MODE,action_ok_playlist_left_thumbnail_mode},
+         {MENU_ENUM_LABEL_PLAYLIST_VIEW_FOLDER, action_ok_playlist_view_folder},
+         {MENU_ENUM_LABEL_PLAYLIST_VIEW_SORT, action_ok_playlist_view_sort},
+         {MENU_ENUM_LABEL_PLAYLIST_VIEW_GROUP, action_ok_playlist_view_group},
          {MENU_ENUM_LABEL_PLAYLIST_MANAGER_SORT_MODE,          action_ok_playlist_sort_mode},
 #ifdef HAVE_NETWORKING
          {MENU_ENUM_LABEL_UPDATE_CORE_INFO_FILES,              action_ok_update_core_info_files},
@@ -10860,6 +10944,9 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_PLAYLIST_MANAGER_LABEL_DISPLAY_MODE, action_ok_playlist_label_display_mode},
          {MENU_ENUM_LABEL_PLAYLIST_MANAGER_RIGHT_THUMBNAIL_MODE,action_ok_playlist_right_thumbnail_mode},
          {MENU_ENUM_LABEL_PLAYLIST_MANAGER_LEFT_THUMBNAIL_MODE,action_ok_playlist_left_thumbnail_mode},
+         {MENU_ENUM_LABEL_PLAYLIST_VIEW_FOLDER, action_ok_playlist_view_folder},
+         {MENU_ENUM_LABEL_PLAYLIST_VIEW_SORT, action_ok_playlist_view_sort},
+         {MENU_ENUM_LABEL_PLAYLIST_VIEW_GROUP, action_ok_playlist_view_group},
          {MENU_ENUM_LABEL_PLAYLIST_MANAGER_SORT_MODE,          action_ok_playlist_sort_mode},
          {MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_SYSTEM_NAME,     action_ok_manual_content_scan_system_name},
          {MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_CORE_NAME,       action_ok_manual_content_scan_core_name},
@@ -11037,6 +11124,10 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
             break;
          case MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_LEFT_THUMBNAIL_MODE:
             BIND_ACTION_OK(cbs, action_ok_push_dropdown_item_playlist_left_thumbnail_mode);
+            break;
+         case MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_VIEW_SORT:
+         case MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_VIEW_GROUP:
+            BIND_ACTION_OK(cbs, action_ok_playlist_view_choice);
             break;
          case MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_SORT_MODE:
             BIND_ACTION_OK(cbs, action_ok_push_dropdown_item_playlist_sort_mode);

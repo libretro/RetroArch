@@ -114,6 +114,8 @@ struct content_playlist
    enum playlist_thumbnail_mode left_thumbnail_mode;
    enum playlist_thumbnail_match_mode thumbnail_match_mode;
    enum playlist_sort_mode sort_mode;
+   enum playlist_view_sort_mode view_sort_mode;
+   enum playlist_view_group_mode view_group_mode;
 
    /* Size of the file this playlist was read from, at the moment it was
     * read.  Used only to decide whether a cached playlist may be reused
@@ -168,6 +170,7 @@ typedef struct
    bool *current_meta_bool_val;
    playlist_t *playlist;
 
+   unsigned current_meta_view;
    unsigned array_depth;
    unsigned object_depth;
 
@@ -2508,6 +2511,17 @@ static void playlist_write_json_header(rjsonwriter_t *writer,
    rjsonwriter_rawf(writer, "%d", (int)playlist->sort_mode);
    rjsonwriter_raw(writer, ",\n", 2);
 
+   rjsonwriter_add_spaces(writer, 2);
+   rjsonwriter_add_string(writer, "view_sort_mode");
+   rjsonwriter_raw(writer, ": ", 2);
+   rjsonwriter_rawf(writer, "%d", (int)playlist->view_sort_mode);
+   rjsonwriter_raw(writer, ",\n", 2);
+   rjsonwriter_add_spaces(writer, 2);
+   rjsonwriter_add_string(writer, "view_group_mode");
+   rjsonwriter_raw(writer, ": ", 2);
+   rjsonwriter_rawf(writer, "%d", (int)playlist->view_group_mode);
+   rjsonwriter_raw(writer, ",\n", 2);
+
    if (playlist->scan_record.content_dir && *playlist->scan_record.content_dir)
    {
       rjsonwriter_add_spaces(writer, 2);
@@ -2904,12 +2918,13 @@ bool playlist_write_end(playlist_write_t *w, playlist_t *playlist)
             "default_core_name = \"%s\"\n"
             "label_display_mode = \"%d\"\n"
             "thumbnail_mode = \"%d|%d\"\n"
-            "sort_mode = \"%d\"\n",
+            "sort_mode = \"%d\" view_sort_mode = \"%d\" view_group_mode = \"%d\"\n",
             playlist->default_core_path ? playlist->default_core_path : "",
             playlist->default_core_name ? playlist->default_core_name : "",
             playlist->label_display_mode,
             playlist->right_thumbnail_mode, playlist->left_thumbnail_mode,
-            playlist->sort_mode);
+            playlist->sort_mode,
+            playlist->view_sort_mode, playlist->view_group_mode);
 #endif
    if (w->writer)
    {
@@ -3387,6 +3402,14 @@ static bool JSONNumberHandler(void *context, const char *pValue, size_t len)
                *pCtx->current_meta_thumbnail_match_mode_val = (enum playlist_thumbnail_match_mode)strtoul(pValue, NULL, 10);
             else if (pCtx->current_meta_sort_mode_val)
                *pCtx->current_meta_sort_mode_val            = (enum playlist_sort_mode)strtoul(pValue, NULL, 10);
+            else if (pCtx->current_meta_view)
+            {
+               unsigned long value = strtoul(pValue, NULL, 10);
+               if (pCtx->current_meta_view == 1 && value < PLAYLIST_VIEW_SORT_LAST)
+                  pCtx->playlist->view_sort_mode = (enum playlist_view_sort_mode)value;
+               else if (pCtx->current_meta_view == 2 && value < PLAYLIST_VIEW_GROUP_LAST)
+                  pCtx->playlist->view_group_mode = (enum playlist_view_group_mode)value;
+            }
             else if (pCtx->current_meta_db_usage_val)
                *pCtx->current_meta_db_usage_val             = (enum playlist_sort_mode)strtoul(pValue, NULL, 10);
          }
@@ -3399,6 +3422,7 @@ static bool JSONNumberHandler(void *context, const char *pValue, size_t len)
    pCtx->current_meta_thumbnail_mode_val       = NULL;
    pCtx->current_meta_thumbnail_match_mode_val = NULL;
    pCtx->current_meta_sort_mode_val            = NULL;
+   pCtx->current_meta_view                     = 0;
    pCtx->current_meta_db_usage_val             = NULL;
 
    return true;
@@ -3509,6 +3533,7 @@ static bool JSONObjectMemberHandler(void *context, const char *pValue, size_t le
       pCtx->current_meta_thumbnail_mode_val       = NULL;
       pCtx->current_meta_thumbnail_match_mode_val = NULL;
       pCtx->current_meta_sort_mode_val            = NULL;
+      pCtx->current_meta_view                     = 0;
       pCtx->current_meta_db_usage_val             = NULL;
       pCtx->current_meta_bool_val                 = NULL;
       pCtx->flags                                &= ~(JSON_CTX_FLG_IN_ITEMS);
@@ -3568,6 +3593,12 @@ static bool JSONObjectMemberHandler(void *context, const char *pValue, size_t le
                pCtx->current_meta_bool_val      = &pCtx->playlist->scan_record.overwrite_playlist;
             else if (!strcmp(pValue, "sort_mode"))
                pCtx->current_meta_sort_mode_val = &pCtx->playlist->sort_mode;
+            break;
+         case 'v':
+            if (!strcmp(pValue, "view_sort_mode"))
+               pCtx->current_meta_view = 1;
+            else if (!strcmp(pValue, "view_group_mode"))
+               pCtx->current_meta_view = 2;
             break;
          case 't':
             if (!strcmp(pValue, "thumbnail_match_mode"))
@@ -4051,6 +4082,26 @@ static int playlist_parse_step_old(playlist_parse_t *p,
                      STRLEN_CONST("sort_mode")) == 0)
             {
                char sort_mode_str[4];
+               char *view_sort = strstr(line_buf[4], "view_sort_mode");
+               char *view_group = strstr(line_buf[4], "view_group_mode");
+               char view_value[16];
+               /* Keep five metadata lines: older readers still read only
+                * the first quoted sort value. Cache the suffix pointers
+                * before the value reader terminates that first string. */
+               if (view_sort && playlist_get_old_format_metadata_value(
+                        view_sort, view_value, sizeof(view_value)))
+               {
+                  unsigned long value = strtoul(view_value, NULL, 10);
+                  if (value < PLAYLIST_VIEW_SORT_LAST)
+                     playlist->view_sort_mode = (enum playlist_view_sort_mode)value;
+               }
+               if (view_group && playlist_get_old_format_metadata_value(
+                        view_group, view_value, sizeof(view_value)))
+               {
+                  unsigned long value = strtoul(view_value, NULL, 10);
+                  if (value < PLAYLIST_VIEW_GROUP_LAST)
+                     playlist->view_group_mode = (enum playlist_view_group_mode)value;
+               }
                if (playlist_get_old_format_metadata_value(
                      line_buf[4], sort_mode_str, sizeof(sort_mode_str)) > 0)
                {
@@ -4197,6 +4248,8 @@ static playlist_parse_t *playlist_parse_begin_ex(
    playlist->left_thumbnail_mode            = PLAYLIST_THUMBNAIL_MODE_DEFAULT;
    playlist->thumbnail_match_mode           = PLAYLIST_THUMBNAIL_MATCH_MODE_DEFAULT;
    playlist->sort_mode                      = PLAYLIST_SORT_MODE_DEFAULT;
+   playlist->view_sort_mode                 = PLAYLIST_VIEW_SORT_DEFAULT;
+   playlist->view_group_mode                = PLAYLIST_VIEW_GROUP_NONE;
 
    playlist->scan_record.search_recursively = false;
    playlist->scan_record.search_archives    = false;
@@ -5255,6 +5308,76 @@ void playlist_set_sort_mode(playlist_t *playlist,
       playlist->sort_mode = sort_mode;
       playlist->flags    |=  CNT_PLAYLIST_FLG_MOD;
    }
+}
+
+enum playlist_view_sort_mode playlist_get_view_sort_mode(const playlist_t *playlist)
+{
+   return playlist ? playlist->view_sort_mode : PLAYLIST_VIEW_SORT_DEFAULT;
+}
+
+enum playlist_view_group_mode playlist_get_view_group_mode(const playlist_t *playlist)
+{
+   return playlist ? playlist->view_group_mode : PLAYLIST_VIEW_GROUP_NONE;
+}
+
+void playlist_set_view_sort_mode(playlist_t *playlist, enum playlist_view_sort_mode mode)
+{
+   if (playlist && (unsigned)mode < PLAYLIST_VIEW_SORT_LAST
+         && playlist->view_sort_mode != mode)
+   {
+      playlist->view_sort_mode = mode;
+      playlist->flags |= CNT_PLAYLIST_FLG_MOD;
+   }
+}
+
+void playlist_set_view_group_mode(playlist_t *playlist, enum playlist_view_group_mode mode)
+{
+   if (playlist && (unsigned)mode < PLAYLIST_VIEW_GROUP_LAST
+         && playlist->view_group_mode != mode)
+   {
+      playlist->view_group_mode = mode;
+      playlist->flags |= CNT_PLAYLIST_FLG_MOD;
+   }
+}
+
+const char *playlist_entry_group_key(const playlist_t *playlist,
+      const struct playlist_entry *entry, enum playlist_view_group_mode mode,
+      size_t *length)
+{
+   const char *key = "";
+   size_t len = 0;
+   if (entry)
+   {
+      if (mode == PLAYLIST_VIEW_GROUP_SYSTEM)
+         key = entry->db_name ? entry->db_name : "";
+      else if (mode == PLAYLIST_VIEW_GROUP_CORE)
+      {
+         key = entry->core_name;
+         if (string_is_empty(key) || string_is_equal(key, FILE_PATH_DETECT))
+            key = playlist ? playlist->default_core_name : NULL;
+         if (string_is_empty(key) || string_is_equal(key, FILE_PATH_DETECT))
+            key = "";
+      }
+      else if (mode == PLAYLIST_VIEW_GROUP_FOLDER && entry->path)
+      {
+         const char *end = strchr(entry->path, '#');
+         key = entry->path;
+         if (!end)
+            end = key + strlen(key);
+         while (end > key && end[-1] != '/' && end[-1] != '\\')
+            end--;
+         len = end - key;
+         if (len > 1 && !(len == 3 && key[1] == ':'))
+            len--;
+         if (length)
+            *length = len;
+         return key;
+      }
+      len = strlen(key);
+   }
+   if (length)
+      *length = len;
+   return key;
 }
 
 void playlist_set_scan_content_dir(playlist_t *playlist, const char *content_dir)

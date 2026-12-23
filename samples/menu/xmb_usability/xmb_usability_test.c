@@ -1870,6 +1870,27 @@ static void xmb_test_context(xmb_handle_t *xmb)
    xmb->alpha_list = 1.0f;
    CHECK(xmb_parse_menu_entry_action(xmb, MENU_ACTION_RIGHT) == MENU_ACTION_NOOP,
          "Right cannot switch categories behind the panel");
+   {
+      bool ps3 = xmb->use_ps3_layout;
+      xmb->use_ps3_layout = true;
+      xmb->context_first = 2;
+      menu_rows_append(stack, "", MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_SORT_STR, 0, 0, 0);
+      xmb_context_sync(xmb, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_SORT_STR, 3);
+      CHECK(xmb->context_active && xmb->context_choice,
+            "Sort By choices retain the PS3 Options panel and parent snapshot");
+      xmb_context_layout(xmb, video.dims, 1, &layout);
+      CHECK(layout.first == 0, "view choices show All instead of inheriting Options scroll");
+      CHECK(layout.y == 180 && !layout.general_rows,
+            "view choices occupy the panel's upper group");
+      CHECK(xmb_context_dismiss(xmb) == MENU_ACTION_CANCEL
+            && !xmb->context_closing && xmb->context_progress == 1,
+            "Back from a view choice keeps the Options panel open");
+      menu_rows_pop(stack, NULL);
+      xmb_context_sync(xmb, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 2);
+      CHECK(xmb->context_active && !xmb->context_choice,
+            "Back restores the game Options group");
+      xmb->use_ps3_layout = ps3;
+   }
    menu_rows_append(stack, "", "chooser", 0, 3, 0);
    xmb_context_sync(xmb, "chooser", 3);
    CHECK(!xmb->context_active && xmb->context_rows,
@@ -2971,6 +2992,33 @@ static void xmb_test_options_hint(xmb_handle_t *xmb, menu_rows_t *list)
    list->list[0].type = FILE_TYPE_PLAIN;
    CHECK(xmb_test_options_hint_alpha(xmb, list, 0, 1000000) == 0,
          "ordinary files do not advertise playlist options");
+   {
+      menu_file_list_cbs_t folder;
+      void *saved_binding = list->list[0].actiondata;
+      memset(&folder, 0, sizeof(folder));
+      folder.enum_idx = MENU_ENUM_LABEL_PLAYLIST_VIEW_FOLDER;
+      list->list[0].type = FILE_TYPE_DIRECTORY;
+      list->list[0].actiondata = &folder;
+      CHECK(xmb_test_options_hint_alpha(xmb, list, 0, 1000000) == 1,
+            "group folders advertise the Options action needed to return to All");
+      {
+         xmb_action_bar_t bar;
+         bool active = xmb->action_bar_active;
+         struct menu_state *menu = menu_state_get_ptr();
+         retro_time_t saved_time = menu->current_time_us;
+         menu->current_time_us = xmb->action_bar_last_activity;
+         settings->uints.menu_xmb_controls = 1;
+         xmb->action_bar_active = true;
+         xmb_action_bar_layout(xmb, VIDEO_SCALE_PACK(1280,720), &bar);
+         CHECK(bar.count == 3 && bar.actions[2] == MENU_ACTION_SELECT
+               && bar.labels[2] == MSG_OZONE_CONFIRM_OPTIONS,
+               "the optional bottom bar exposes folder Options without replacing Search");
+         settings->uints.menu_xmb_controls = 0;
+         xmb->action_bar_active = active;
+         menu->current_time_us = saved_time;
+      }
+      list->list[0].actiondata = saved_binding;
+   }
    list->list[0].type = FILE_TYPE_RPL_ENTRY;
    xmb->context_active = true;
    CHECK(xmb_test_options_hint_alpha(xmb, list, 0, 1000000) == 0,
@@ -5116,6 +5164,56 @@ static void xmb_test_button_labels(void)
    menu->input_state.pointer.type = MENU_POINTER_DISABLED;
 }
 
+
+static void xmb_test_options_general_group(void)
+{
+   static xmb_handle_t state;
+   xmb_context_layout_t layout;
+   size_t selection = 0;
+   unsigned dims = VIDEO_SCALE_PACK(1280,720);
+   memset(&state, 0, sizeof(state));
+   state.context_count = 1;
+   state.context_general_rows = 2;
+   state.context_progress = 1;
+   state.context_active = true;
+   state.use_ps3_layout = true;
+   state.font_size = 24;
+   state.margins_screen_top = 180;
+   state.margins_label_top = 8;
+   state.icon_spacing_vertical = 43;
+   state.active_item_factor = 3;
+   xmb_context_layout(&state, dims, 0, &layout);
+   CHECK(layout.general_rows == 2 && layout.first == 2,
+         "Sort By and Group By occupy a separate upper group");
+   CHECK(xmb_context_hit(&state, dims, 0, 20, layout.x + 1,
+            layout.general_y + layout.row_height / 2) == 0,
+         "Sort By hit target");
+   CHECK(xmb_context_hit(&state, dims, 0, 20, layout.x + 1,
+            layout.general_y + layout.row_height * 3 / 2) == 1,
+         "Group By hit target");
+   CHECK(xmb_context_hit(&state, dims, 0, 20, layout.x + 1,
+            layout.y + layout.row_height / 2) == 2,
+         "first game action retains lower item anchor");
+   CHECK(xmb_context_hit(&state, dims, 0, 20, layout.x + 1,
+            layout.general_y + layout.row_height * 2 + 1) == SIZE_MAX,
+         "the gap between groups cannot activate a row");
+   CHECK(xmb_context_scroll_cues(&layout, 2) == 0,
+         "folder-only Options has no phantom content scroll arrows");
+   xmb_context_focus_update(&state, dims, selection, false);
+   CHECK(state.context_focus < 0, "upper group focus follows its own origin");
+   selection = 3;
+   CHECK(xmb_context_scroll(&state, dims, 40, 1, &selection),
+         "lower game actions page independently");
+   xmb_context_layout(&state, dims, selection, &layout);
+   CHECK(xmb_context_hit(&state, dims, selection, 40, layout.x + 1,
+            layout.general_y + layout.row_height / 2) == 0,
+         "upper controls remain reachable when game actions are paged");
+   state.use_ps3_layout = false;
+   xmb_context_layout(&state, dims, 0, &layout);
+   CHECK(layout.general_rows == 0 && layout.y == 180,
+         "PSP uses a contiguous Options list");
+}
+
 int main(int argc, char **argv)
 {
    static menu_handle_t driver;
@@ -5156,6 +5254,7 @@ int main(int argc, char **argv)
    xmb_test_status_options();
    xmb_test_options_proportions();
    xmb_test_options_item_anchor();
+   xmb_test_options_general_group();
    xmb_test_category_caption_visibility();
    xmb_test_options_parent_text_focus();
    xmb_test_context_icons(xmb);

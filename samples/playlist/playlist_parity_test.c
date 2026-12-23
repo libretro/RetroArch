@@ -2344,6 +2344,82 @@ static void lane_sort(void)
       fprintf(stderr, "[pass] sort lane\n");
 }
 
+
+static void lane_view_metadata(void)
+{
+   char src[512], dest[512];
+   unsigned format;
+   const struct playlist_entry *entry;
+   struct playlist_entry key_entry;
+   static playlist_config_t cfg;
+   playlist_t *pl;
+   const char *key;
+   size_t length;
+   snprintf(src, sizeof(src), "%s/view_src.lpl", fixture_dir);
+   snprintf(dest, sizeof(dest), "%s/view_dest.lpl", fixture_dir);
+   CHECK(write_whole(src, "{\"items\":[{\"path\":\"/a/z.rom\",\"label\":\"Zulu\"},"
+            "{\"path\":\"/b/a.rom\",\"label\":\"Alpha\"}]}"), "view fixture");
+   for (format = 0; format < 3; format++)
+   {
+      pl = write_steps_load(&cfg, src, dest, format);
+      CHECK(pl != NULL, "view load");
+      if (!pl)
+         continue;
+      CHECK(playlist_get_view_sort_mode(pl) == PLAYLIST_VIEW_SORT_DEFAULT
+            && playlist_get_view_group_mode(pl) == PLAYLIST_VIEW_GROUP_NONE,
+            "old files default to ungrouped playlist order");
+      playlist_set_view_sort_mode(pl, PLAYLIST_VIEW_SORT_TITLE_DESCENDING);
+      playlist_set_view_group_mode(pl, PLAYLIST_VIEW_GROUP_FOLDER);
+      playlist_set_view_sort_mode(pl, (enum playlist_view_sort_mode)-1);
+      playlist_set_view_group_mode(pl, PLAYLIST_VIEW_GROUP_LAST);
+      playlist_write_file(pl);
+      playlist_free(pl);
+      pl = playlist_init(&cfg);
+      CHECK(pl && playlist_size(pl) == 2, "view roundtrip format %u", format);
+      CHECK(playlist_get_view_sort_mode(pl) == PLAYLIST_VIEW_SORT_TITLE_DESCENDING
+            && playlist_get_view_group_mode(pl) == PLAYLIST_VIEW_GROUP_FOLDER,
+            "view metadata roundtrip format %u", format);
+      if (pl && playlist_size(pl) == 2)
+      {
+         playlist_get_index(pl, 0, &entry);
+         CHECK(streq(entry->label, "Zulu"), "view choice changed saved entry order");
+      }
+      playlist_free(pl);
+   }
+   config_defaults(&cfg, src);
+   CHECK(write_whole(src, "{\"view_sort_mode\":99,\"view_group_mode\":4294967299,\"items\":[]}"),
+         "invalid view metadata fixture");
+   pl = playlist_init(&cfg);
+   CHECK(playlist_get_view_sort_mode(pl) == PLAYLIST_VIEW_SORT_DEFAULT
+         && playlist_get_view_group_mode(pl) == PLAYLIST_VIEW_GROUP_NONE,
+         "invalid view enums ignored");
+   memset(&key_entry, 0, sizeof(key_entry));
+   key_entry.path = "/games/set/archive.zip#nested/game.rom";
+   key = playlist_entry_group_key(pl, &key_entry, PLAYLIST_VIEW_GROUP_FOLDER, &length);
+   CHECK(length == strlen("/games/set") && !memcmp(key, "/games/set", length),
+         "archive groups by containing folder");
+   key_entry.path = "C:\\game.rom";
+   key = playlist_entry_group_key(pl, &key_entry, PLAYLIST_VIEW_GROUP_FOLDER, &length);
+   CHECK(length == 3 && !memcmp(key, "C:\\", length), "drive root folder");
+   key_entry.path = "/game.rom";
+   key = playlist_entry_group_key(pl, &key_entry, PLAYLIST_VIEW_GROUP_FOLDER, &length);
+   CHECK(length == 1 && *key == '/', "POSIX root folder");
+   key_entry.path = "game.rom";
+   playlist_entry_group_key(pl, &key_entry, PLAYLIST_VIEW_GROUP_FOLDER, &length);
+   CHECK(length == 0, "relative filename has no folder");
+   key_entry.db_name = "System.lpl";
+   key = playlist_entry_group_key(pl, &key_entry, PLAYLIST_VIEW_GROUP_SYSTEM, &length);
+   CHECK(key == key_entry.db_name && length == 10, "system key borrows database name");
+   key_entry.core_name = "DETECT";
+   playlist_set_default_core_name(pl, "Fallback Core");
+   key = playlist_entry_group_key(pl, &key_entry, PLAYLIST_VIEW_GROUP_CORE, &length);
+   CHECK(length == 13 && !memcmp(key, "Fallback Core", length), "default core group");
+   key_entry.core_name = "Specific Core";
+   key = playlist_entry_group_key(pl, &key_entry, PLAYLIST_VIEW_GROUP_CORE, &length);
+   CHECK(key == key_entry.core_name && length == 13, "entry core takes precedence");
+   playlist_free(pl);
+}
+
 int main(int argc, char *argv[])
 {
    char cmd[600];
@@ -2399,6 +2475,7 @@ int main(int argc, char *argv[])
    lane_dedup_push();
    lane_write_steps();
    lane_sort();
+   lane_view_metadata();
 
 #ifdef _WIN32
    {

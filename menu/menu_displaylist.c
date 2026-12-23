@@ -6098,18 +6098,61 @@ static unsigned menu_displaylist_parse_system_info(menu_rows_t *list)
 typedef struct menu_playlist_row_ctx
 {
    const char *path_playlist;
+   const char *group_filter; /* stack path; staged rows own their snapshot */
+   size_t *group_index;      /* source entry + 1, compared with full keys */
    const void *terms;
    size_t (*sanitization)(char*);
+   size_t group_capacity;
+   size_t group_count;
+   size_t group_filter_length;
+   enum playlist_view_group_mode group_mode;
    uint8_t term_count;
    bool packed;
    bool show_inline_core_name;
    bool compact_spacer;
 } menu_playlist_row_ctx_t;
 
+static uint32_t menu_playlist_group_hash(const char *key, size_t length)
+{
+   size_t i;
+   uint32_t hash = 2166136261U;
+   for (i = 0; i < length; i++)
+      hash = (hash ^ (unsigned char)key[i]) * 16777619U;
+   return hash;
+}
+
+static bool menu_playlist_group_grow(menu_playlist_row_ctx_t *ctx,
+      playlist_t *playlist)
+{
+   size_t i, capacity = ctx->group_capacity ? ctx->group_capacity * 2 : 64;
+   size_t *index;
+   if (capacity < ctx->group_capacity || capacity > (size_t)-1 / sizeof(*index))
+      return false;
+   if (!(index = (size_t*)calloc(capacity, sizeof(*index))))
+      return false;
+   for (i = 0; i < ctx->group_capacity; i++)
+      if (ctx->group_index[i])
+      {
+         const struct playlist_entry *entry;
+         const char *key;
+         size_t length, slot;
+         playlist_get_index(playlist, ctx->group_index[i] - 1, &entry);
+         key = playlist_entry_group_key(playlist, entry, ctx->group_mode, &length);
+         slot = menu_playlist_group_hash(key, length) & (capacity - 1);
+         while (index[slot])
+            slot = (slot + 1) & (capacity - 1);
+         index[slot] = ctx->group_index[i];
+      }
+   free(ctx->group_index);
+   ctx->group_index = index;
+   ctx->group_capacity = capacity;
+   return true;
+}
+
 /* One playlist entry as a menu row: 1 appended, 0 filtered out by the
  * search terms, -1 when the append failed. */
 static int menu_displaylist_playlist_row(menu_rows_t *info_list,
-      playlist_t *playlist, size_t i, const menu_playlist_row_ctx_t *ctx)
+      playlist_t *playlist, size_t i, menu_playlist_row_ctx_t *ctx)
 {
    char menu_entry_lbl[NAME_MAX_LENGTH];
    const struct playlist_entry *entry = NULL;
@@ -6189,6 +6232,72 @@ static int menu_displaylist_playlist_row(menu_rows_t *info_list,
    if (ctx->term_count && !menu_row_matches(lbl, ctx->terms,
             ctx->term_count, ctx->packed))
       return 0;
+   if (ctx->group_mode != PLAYLIST_VIEW_GROUP_NONE)
+   {
+      size_t length;
+      const char *key = playlist_entry_group_key(playlist, entry,
+            ctx->group_mode, &length);
+      if (ctx->group_filter)
+      {
+         if (ctx->group_filter_length != length
+               || memcmp(ctx->group_filter, key, length))
+            return 0;
+      }
+      else
+      {
+         size_t j, slot;
+         const char *owned_key, *title;
+         size_t title_length = length;
+         if (ctx->group_count >= ctx->group_capacity / 2
+               && !menu_playlist_group_grow(ctx, playlist))
+            return -1;
+         slot = menu_playlist_group_hash(key, length) & (ctx->group_capacity - 1);
+         while (ctx->group_index[slot])
+         {
+            size_t other_length;
+            const struct playlist_entry *other;
+            const char *other_key;
+            playlist_get_index(playlist, ctx->group_index[slot] - 1, &other);
+            other_key = playlist_entry_group_key(playlist, other,
+                  ctx->group_mode, &other_length);
+            if (other_length == length && !memcmp(key, other_key, length))
+               return 0;
+            slot = (slot + 1) & (ctx->group_capacity - 1);
+         }
+         /* A folder's identity must survive a playlist edit/refresh.
+          * Copy its borrowed key once into the row's string owner. */
+         owned_key = menu_string_store_dup_len(info_list->strings, key, length);
+         if (!owned_key)
+            return -1;
+         title = owned_key;
+         if (!length)
+            title = msg_hash_to_str(ctx->group_mode == PLAYLIST_VIEW_GROUP_FOLDER
+                  ? MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_NO_FOLDER
+                  : MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_UNKNOWN);
+         else if (ctx->group_mode == PLAYLIST_VIEW_GROUP_FOLDER)
+         {
+            for (j = 0; j < length; j++)
+               if ((owned_key[j] == '/' || owned_key[j] == '\\') && j + 1 < length)
+                  title = owned_key + j + 1;
+         }
+         else if (ctx->group_mode == PLAYLIST_VIEW_GROUP_SYSTEM
+               && length > 4 && !strcmp(owned_key + length - 4, ".lpl"))
+         {
+            title_length -= 4;
+            title = menu_string_store_dup_len(info_list->strings,
+                  owned_key, title_length);
+            if (!title)
+               return -1;
+         }
+         if (!menu_entries_append(info_list, title, owned_key,
+                  MENU_ENUM_LABEL_PLAYLIST_VIEW_FOLDER, FILE_TYPE_DIRECTORY,
+                  0, i, NULL))
+            return -1;
+         ctx->group_index[slot] = i + 1;
+         ctx->group_count++;
+         return 1;
+      }
+   }
    /* A filtered list grows with its matches. At a growth boundary,
     * reserve only the rows still possible if normal growth would
     * exceed that bound. */
@@ -6235,21 +6344,36 @@ static int playlist_view_title_cmp(const void *a, const void *b)
    return order ? order : playlist_view_index_cmp(a, b);
 }
 
+static int playlist_view_title_desc_cmp(const void *a, const void *b)
+{
+   const struct menu_row *left = (const struct menu_row*)a;
+   const struct menu_row *right = (const struct menu_row*)b;
+   int order = strcasecmp(right->path ? right->path : "",
+         left->path ? left->path : "");
+   return order ? order : playlist_view_index_cmp(a, b);
+}
+
 /* The display row owns its menu callbacks and driver node. Move the
  * complete row, leaving its underlying playlist index untouched. */
-size_t menu_displaylist_playlist_view_sort(menu_rows_t *list,
-      size_t selection, bool by_title)
+size_t menu_displaylist_playlist_view_sort_mode(menu_rows_t *list,
+      size_t selection, enum playlist_view_sort_mode mode)
 {
    size_t start = 0;
    size_t i;
-   int (*compare)(const void*, const void*) = by_title
+   bool by_title = mode > PLAYLIST_VIEW_SORT_ORIGINAL;
+   int (*compare)(const void*, const void*) = mode == PLAYLIST_VIEW_SORT_TITLE_DESCENDING
+         ? playlist_view_title_desc_cmp : by_title
          ? playlist_view_title_cmp : playlist_view_index_cmp;
    if (!list)
       return selection;
    while (start < list->size)
    {
       size_t end = start;
-      while (end < list->size && list->list[end].type == FILE_TYPE_RPL_ENTRY)
+      while (end < list->size && (list->list[end].type == FILE_TYPE_RPL_ENTRY
+               || (list->list[end].type == FILE_TYPE_DIRECTORY
+                  && list->list[end].actiondata
+                  && ((menu_file_list_cbs_t*)list->list[end].actiondata)->enum_idx
+                     == MENU_ENUM_LABEL_PLAYLIST_VIEW_FOLDER)))
          end++;
       if (end - start > 1)
       {
@@ -6257,9 +6381,7 @@ size_t menu_displaylist_playlist_view_sort(menu_rows_t *list,
          size_t index = selected ? list->list[selection].entry_idx : 0;
          /* A refreshed playlist may already be in display order. */
          for (i = start + 1; i < end; i++)
-            if (by_title
-                  ? playlist_view_title_cmp(&list->list[i - 1], &list->list[i]) > 0
-                  : list->list[i - 1].entry_idx > list->list[i].entry_idx)
+            if (compare(&list->list[i - 1], &list->list[i]) > 0)
             {
                qsort(list->list + start, end - start, sizeof(*list->list), compare);
                break;
@@ -6292,14 +6414,21 @@ size_t menu_displaylist_playlist_view_sort(menu_rows_t *list,
    return selection;
 }
 
+size_t menu_displaylist_playlist_view_sort(menu_rows_t *list,
+      size_t selection, bool by_title)
+{
+   return menu_displaylist_playlist_view_sort_mode(list, selection,
+         by_title ? PLAYLIST_VIEW_SORT_TITLE : PLAYLIST_VIEW_SORT_ORIGINAL);
+}
+
 /* A playlist or database query over twice MENU_FILEBROWSER_ROW_BATCH
  * entries shown in the live menu builds its rows in steps, like a
  * large folder: the view shows the first batch at once, the rest is
  * built a time budget per frame into a staged list, which then takes
  * the old one's place by ownership transfer - no row is copied.  The
- * staged list is built from the same source in the same order as the
- * first batch, so row k is the same row in both and the cursor stays
- * where it was.  Any other rebuild of the view starts the staging
+ * staged list is built from the same source as the first batch. View
+ * sorting and grouping preserve source indexes, so a selected row can
+ * be restored by identity when the completed list takes its place.  Any other rebuild of the view starts the staging
  * over, so an edited source is never swapped in stale. */
 enum menu_staged_rows_kind
 {
@@ -6345,6 +6474,7 @@ static void menu_staged_rows_retire(void)
       }
    }
    menu_rows_deinitialize(&rows->list);
+   free(rows->ctx.group_index);
    free(rows);
 }
 
@@ -6505,11 +6635,16 @@ static unsigned menu_staged_rows_first_batch(menu_staged_rows_t *rows,
    size_t i;
    unsigned count = 0;
    const char *shared_label = NULL;
+   menu_rows_set_strings(info_list, MENU_FILEBROWSER_ROW_BATCH * 64);
    if (!rows->ctx.term_count)
       menu_rows_reserve(info_list, MENU_FILEBROWSER_ROW_BATCH + 1);
    for (i = 0; i < MENU_FILEBROWSER_ROW_BATCH; i++)
       if (menu_staged_rows_row(rows, info_list, i, &shared_label) > 0)
          count++;
+   if (rows->ctx.group_index)
+      memset(rows->ctx.group_index, 0,
+            rows->ctx.group_capacity * sizeof(*rows->ctx.group_index));
+   rows->ctx.group_count = 0;
    if (rows->kind != MENU_STAGED_ROWS_PLAYLIST
          || !string_is_equal(menu_driver_ident(), "ozone"))
    {
@@ -6581,7 +6716,7 @@ static int menu_displaylist_parse_playlist(
       settings_t *settings,
       const char *path_playlist,
       size_t path_playlist_size,
-      bool is_collection)
+      bool is_collection, bool sort_enabled)
 {
    unsigned i;
    bool compact_spacer               = false;
@@ -6684,8 +6819,20 @@ static int menu_displaylist_parse_playlist(
          ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
       /* Refreshes restore selection separately. Pass (size_t)-1 to skip
        * tracking a row through the title sort. */
-      bool title_order = info_list == live && is_collection
-            && menu_displaylist_playlist_view_title_order();
+      enum playlist_view_sort_mode view_sort = info_list == live
+            && string_is_equal(menu_driver, "xmb")
+            ? playlist_get_view_sort_mode(playlist)
+            : (is_collection && menu_displaylist_playlist_view_title_order()
+                  ? PLAYLIST_VIEW_SORT_TITLE : PLAYLIST_VIEW_SORT_ORIGINAL);
+      memset(&ctx, 0, sizeof(ctx));
+      if (view_sort == PLAYLIST_VIEW_SORT_DEFAULT)
+      {
+         enum playlist_sort_mode sort_mode = playlist_get_sort_mode(playlist);
+         view_sort = sort_enabled && (sort_mode == PLAYLIST_SORT_MODE_ALPHABETICAL
+               || (sort_mode == PLAYLIST_SORT_MODE_DEFAULT
+                  && settings->bools.playlist_sort_alphabetical))
+               ? PLAYLIST_VIEW_SORT_TITLE : PLAYLIST_VIEW_SORT_ORIGINAL;
+      }
       ctx.compact_spacer        = compact_spacer;
       ctx.path_playlist         = path_playlist;
       ctx.terms                 = search_terms;
@@ -6696,14 +6843,28 @@ static int menu_displaylist_parse_playlist(
 
       if (info_list == live)
       {
-         int taken = menu_staged_rows_take(info_list,
-               MENU_STAGED_ROWS_PLAYLIST);
+         int taken = menu_staged_rows_take(info_list, MENU_STAGED_ROWS_PLAYLIST);
          if (taken >= 0)
          {
-            if (title_order)
-               menu_displaylist_playlist_view_sort(info_list, (size_t)-1, true);
+            if (view_sort != PLAYLIST_VIEW_SORT_ORIGINAL)
+               menu_displaylist_playlist_view_sort_mode(info_list, (size_t)-1, view_sort);
             return (unsigned)taken;
          }
+      }
+
+      if (info_list == live && string_is_equal(menu_driver, "xmb"))
+      {
+         const menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+         ctx.group_mode = playlist_get_view_group_mode(playlist);
+         if (stack->size && string_is_equal(stack->list[stack->size - 1].label,
+                  MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_FOLDER_STR))
+         {
+            ctx.group_filter = stack->list[stack->size - 1].path
+                  ? stack->list[stack->size - 1].path : "";
+            ctx.group_filter_length = strlen(ctx.group_filter);
+         }
+         if (ctx.group_mode != PLAYLIST_VIEW_GROUP_NONE)
+            reserve = 0;
       }
 
       if (     info_list == live
@@ -6715,6 +6876,8 @@ static int menu_displaylist_parse_playlist(
          playlist_lend_strings(playlist, &rows->list);
          playlist_lend_strings(playlist, info_list);
          rows->ctx = ctx;
+         if (ctx.group_filter)
+            rows->ctx.group_filter = rows->stack_path;
          if (dynamic_name)
             rows->ctx.path_playlist = rows->source_path;
          rows->ctx.terms = rows + 1;
@@ -6728,8 +6891,8 @@ static int menu_displaylist_parse_playlist(
                || menu_st->selection_ptr < count
                || !string_is_equal(menu_driver, "ozone"))
          {
-            if (title_order)
-               menu_displaylist_playlist_view_sort(info_list, (size_t)-1, true);
+            if (view_sort != PLAYLIST_VIEW_SORT_ORIGINAL)
+               menu_displaylist_playlist_view_sort_mode(info_list, (size_t)-1, view_sort);
             return count;
          }
          menu_staged_rows_retire();
@@ -6744,8 +6907,9 @@ static int menu_displaylist_parse_playlist(
       for (i = first_row; i < list_size; i++)
          if (menu_displaylist_playlist_row(info_list, playlist, i, &ctx) > 0)
             count++;
-      if (title_order)
-         menu_displaylist_playlist_view_sort(info_list, (size_t)-1, true);
+      if (view_sort != PLAYLIST_VIEW_SORT_ORIGINAL)
+         menu_displaylist_playlist_view_sort_mode(info_list, (size_t)-1, view_sort);
+      free(ctx.group_index);
    }
    return count;
 }
@@ -7473,6 +7637,7 @@ static size_t menu_displaylist_set_new_playlist(
 
       /* Sort playlist, if required */
       if (     sort_enabled
+          && !string_is_equal(menu_driver_ident(), "xmb")
           && ((playlist_sort_alphabetical && (current_sort_mode == PLAYLIST_SORT_MODE_DEFAULT))
           || (current_sort_mode == PLAYLIST_SORT_MODE_ALPHABETICAL)))
          playlist_qsort(playlist);
@@ -7535,7 +7700,7 @@ static int menu_displaylist_parse_horizontal_list(
       {
          if (menu_displaylist_parse_playlist(info->list, info->path,
                playlist, settings, MENU_ENUM_LABEL_COLLECTION_STR,
-               STRLEN_CONST(MENU_ENUM_LABEL_COLLECTION_STR), true) == 0)
+               STRLEN_CONST(MENU_ENUM_LABEL_COLLECTION_STR), true, true) == 0)
             info->flags |= MD_FLAG_NEED_PUSH_NO_PLAYLIST_ENTRIES;
       }
    }
@@ -10055,7 +10220,7 @@ static int menu_displaylist_parse_playlist_generic(
    {
       if ((count = menu_displaylist_parse_playlist(info->list, info->path,
             playlist, settings, playlist_name,
-            playlist_name ? playlist_name_size : path_len, is_collection)) == 0)
+            playlist_name ? playlist_name_size : path_len, is_collection, sort_enabled)) == 0)
          info->flags |= MD_FLAG_NEED_PUSH_NO_PLAYLIST_ENTRIES;
       *ret  = 0;
    }
@@ -19293,7 +19458,7 @@ static bool menu_displaylist_ctl_internal(
                {
                   if (menu_displaylist_parse_playlist(info->list, info->path,
                         playlist, settings, MENU_ENUM_LABEL_COLLECTION_STR,
-                        STRLEN_CONST(MENU_ENUM_LABEL_COLLECTION_STR), true) == 0)
+                        STRLEN_CONST(MENU_ENUM_LABEL_COLLECTION_STR), true, true) == 0)
                      info->flags |= MD_FLAG_NEED_PUSH_NO_PLAYLIST_ENTRIES;
                   ret = 0;
                }
@@ -20550,10 +20715,78 @@ static bool menu_displaylist_ctl_internal(
             info->flags       |=  MD_FLAG_NEED_REFRESH
                                |  MD_FLAG_NEED_PUSH;
             break;
+         case DISPLAYLIST_PLAYLIST_VIEW_FOLDER:
+            {
+               playlist_t *playlist = playlist_get_cached();
+               const char *path = playlist_get_conf_path(playlist);
+               const char *name = NULL;
+               if (string_is_equal(path, settings->paths.path_content_history))
+                  name = "history";
+               else if (string_is_equal(path, settings->paths.path_content_favorites))
+                  name = "favorites";
+               else if (string_is_equal(path, settings->paths.path_content_image_history))
+                  name = "images_history";
+               else if (string_is_equal(path, settings->paths.path_content_music_history))
+                  name = "music_history";
+               else if (string_is_equal(path, settings->paths.path_content_video_history))
+                  name = "video_history";
+               menu_entries_clear(info->list);
+               count = menu_displaylist_parse_playlist(info->list, path, playlist, settings,
+                     name, name ? strlen(name) : PATH_MAX_LENGTH,
+                     !name, !name || string_is_equal(name, "favorites"));
+               menu_displaylist_no_entries_fallback(info->list, count, FILE_TYPE_NONE);
+               info->flags &= ~MD_FLAG_NEED_SORT;
+               info->flags |= MD_FLAG_NEED_REFRESH | MD_FLAG_NEED_PUSH;
+               ret = 0;
+            }
+            break;
+         case DISPLAYLIST_PLAYLIST_VIEW_SORT:
+         case DISPLAYLIST_PLAYLIST_VIEW_GROUP:
+            menu_entries_clear(info->list);
+            {
+               bool group = type == DISPLAYLIST_PLAYLIST_VIEW_GROUP;
+               playlist_t *playlist = playlist_get_cached();
+               static const enum msg_hash_enums sorts[] = {
+                  MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_SORT_MODE_DEFAULT,
+                  MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_ORIGINAL,
+                  MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_ASCENDING,
+                  MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_DESCENDING };
+               static const enum msg_hash_enums groups[] = {
+                  MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_ALL,
+                  MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SYSTEM,
+                  MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_CORE,
+                  MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_CONTENT_FOLDER };
+               unsigned current = group ? (unsigned)playlist_get_view_group_mode(playlist)
+                     : (unsigned)playlist_get_view_sort_mode(playlist);
+               unsigned i, total = group ? PLAYLIST_VIEW_GROUP_LAST : PLAYLIST_VIEW_SORT_LAST;
+               for (i = 0; i < total; i++)
+                  menu_entries_append_dropdown(info->list,
+                        msg_hash_to_str(group ? groups[i] : sorts[i]), "",
+                        MENU_ENUM_LABEL_NO_ITEMS,
+                        group ? MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_VIEW_GROUP
+                              : MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_VIEW_SORT,
+                        0, 0, current == i);
+            }
+            info->flags |= MD_FLAG_NEED_REFRESH | MD_FLAG_NEED_PUSH;
+            ret = 0;
+            break;
+         case DISPLAYLIST_PLAYLIST_VIEW_OPTIONS:
          case DISPLAYLIST_HORIZONTAL_CONTENT_ACTIONS:
             menu_entries_clear(info->list);
-            ret = menu_displaylist_parse_horizontal_content_actions(menu,
-                  settings, info->list);
+            if (string_is_equal(menu_driver_ident(), "xmb"))
+            {
+               menu_entries_append(info->list,
+                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SORT),
+                     MENU_ENUM_LABEL_PLAYLIST_VIEW_SORT_STR,
+                     MENU_ENUM_LABEL_PLAYLIST_VIEW_SORT, MENU_SETTING_ACTION, 0, 0, NULL);
+               menu_entries_append(info->list,
+                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_GROUP),
+                     MENU_ENUM_LABEL_PLAYLIST_VIEW_GROUP_STR,
+                     MENU_ENUM_LABEL_PLAYLIST_VIEW_GROUP, MENU_SETTING_ACTION, 0, 0, NULL);
+            }
+            ret = type == DISPLAYLIST_PLAYLIST_VIEW_OPTIONS ? 0
+                  : menu_displaylist_parse_horizontal_content_actions(menu,
+                        settings, info->list);
             info->flags       |=  MD_FLAG_NEED_REFRESH
                                |  MD_FLAG_NEED_PUSH;
             break;

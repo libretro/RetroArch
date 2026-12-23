@@ -421,6 +421,8 @@ static const title_enum_map_t title_enum_map[] = {
    { MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_MANUAL_CONTENT_SCAN_CORE_NAME, MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_CORE_NAME, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_DISK_INDEX, MENU_ENUM_LABEL_VALUE_DISK_INDEX, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_INPUT_PLAYS_AS_ADD, MENU_ENUM_LABEL_VALUE_INPUT_PLAYS_AS_ADD, TITLE_VARIANT_PLAIN },
+   { MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_SORT, MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SORT, TITLE_VARIANT_PLAIN },
+   { MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_GROUP, MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_GROUP, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS, MENU_ENUM_LABEL_VALUE_QUICK_MENU_VIEWS_SETTINGS, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_PLAYLISTS_TAB, MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB, TITLE_VARIANT_PLAIN },
 };
@@ -750,6 +752,37 @@ static int action_get_title_mixer_stream_actions(const char *path, const char *l
    return 0;
 }
 #endif
+
+static int action_get_title_playlist_view_folder(const char *path,
+      const char *label, unsigned menu_type, char *s, size_t len)
+{
+   enum playlist_view_group_mode mode = playlist_get_view_group_mode(playlist_get_cached());
+   const char *title = path ? path : "";
+   size_t title_len, used;
+   if (!*title)
+      title = msg_hash_to_str(mode == PLAYLIST_VIEW_GROUP_FOLDER
+            ? MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_NO_FOLDER
+            : MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_UNKNOWN);
+   else if (mode == PLAYLIST_VIEW_GROUP_FOLDER)
+   {
+      const char *p;
+      for (p = title; *p; p++)
+         if ((*p == '/' || *p == '\\') && p[1])
+            title = p + 1;
+   }
+   title_len = strlen(title);
+   if (mode == PLAYLIST_VIEW_GROUP_SYSTEM && title_len > 4
+         && !strcmp(title + title_len - 4, ".lpl"))
+      title_len -= 4;
+   used = MIN(title_len, len ? len - 1 : 0);
+   if (len)
+   {
+      memcpy(s, title, used);
+      s[used] = '\0';
+      menu_entries_search_append_terms_len(s, len, used);
+   }
+   return 0;
+}
 
 static int action_get_title_deferred_playlist_list(const char *path, const char *label, unsigned menu_type, char *s, size_t len)
 {
@@ -1377,6 +1410,7 @@ int menu_cbs_init_bind_title(menu_file_list_cbs_t *cbs,
 #ifdef HAVE_NETWORKING
       {MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_NETPLAY_MITM_SERVER,                      action_get_title_dropdown_item},
 #endif
+      {MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_FOLDER, action_get_title_playlist_view_folder},
       {MENU_ENUM_LABEL_DEFERRED_PLAYLIST_LIST,                                              action_get_title_deferred_playlist_list},
       {MENU_ENUM_LABEL_DEFERRED_PLAYLIST_MANAGER_SETTINGS,                                  action_get_title_deferred_playlist_list},
    };

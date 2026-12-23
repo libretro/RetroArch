@@ -22,6 +22,7 @@
 #include <retro_miscellaneous.h>
 #include <retro_common_api.h>
 #include "menu_rows.h"
+#include "../playlist.h"
 
 #include "../configuration.h"
 #include "../msg_hash.h"
@@ -79,6 +80,11 @@ enum menu_displaylist_ctl_state
    DISPLAYLIST_DROPDOWN_LIST_PLAYLIST_RIGHT_THUMBNAIL_MODE,
    DISPLAYLIST_DROPDOWN_LIST_PLAYLIST_LEFT_THUMBNAIL_MODE,
    DISPLAYLIST_DROPDOWN_LIST_PLAYLIST_SORT_MODE,
+   DISPLAYLIST_PLAYLIST_VIEW_FOLDER,
+   DISPLAYLIST_PLAYLIST_VIEW_OPTIONS,
+   DISPLAYLIST_PLAYLIST_VIEW_SORT,
+   DISPLAYLIST_PLAYLIST_VIEW_GROUP,
+
    DISPLAYLIST_DROPDOWN_LIST_SCAN_METHOD,
    DISPLAYLIST_DROPDOWN_LIST_SCAN_USE_DB,
    DISPLAYLIST_DROPDOWN_LIST_SCAN_DB_SELECT,
@@ -466,6 +472,8 @@ enum filebrowser_enums filebrowser_get_type(void);
 void menu_displaylist_filebrowser_poll(void);
 /* The same for a large playlist or database query in the live menu. */
 void menu_displaylist_staged_poll(void);
+size_t menu_displaylist_playlist_view_sort_mode(menu_rows_t *list,
+      size_t selection, enum playlist_view_sort_mode mode);
 size_t menu_displaylist_playlist_view_sort(menu_rows_t *list,
       size_t selection, bool by_title);
 bool menu_displaylist_playlist_view_title_order(void);
