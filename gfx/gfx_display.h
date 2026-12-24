@@ -161,13 +161,9 @@ typedef struct gfx_display_effect_desc
    /* Cg for GL, with main_vertex and main_fragment: what gl2 draws
     * with where it has no GLSL */
    const char *cg_gl;
-   /* Metal: functions of the stock library, the fragment one
-    * specialised by these float function constants */
+   /* Metal: functions of the stock library */
    const char *metal_vertex;
    const char *metal_fragment;
-   const char *const *metal_constant_names;
-   const float *metal_constants;
-   unsigned metal_constant_count;
    /* Wii U: the GX2 shader group */
    const void *gx2;
    /* DKSH from uam (deko3d_shaders/menu_effects_dksh.h), for deko3d

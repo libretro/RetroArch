@@ -336,7 +336,7 @@ METAL_AIR_FILES  := $(METAL_SHADER_SRCS:.metal=.air)
 
 %.air: %.metal
 	@$(if $(Q), $(shell echo echo METAL $<),)
-	$(Q)xcrun -sdk macosx metal $(ARCHFLAGS) -c $< -o $@
+	$(Q)xcrun -sdk macosx metal $(ARCHFLAGS) $(MINVERFLAGS) -c $< -o $@
 
 default.metallib: $(METAL_AIR_FILES)
 	@$(if $(Q), $(shell echo echo METALLIB $@),)

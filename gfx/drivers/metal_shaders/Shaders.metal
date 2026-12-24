@@ -283,13 +283,11 @@ fragment float4 ribbon_fragment(RibbonOutIn in [[ stage_in ]])
 }
 
 
-#pragma mark - snow constants
+#pragma mark - snow
 
-constant float snowBaseScale [[ function_constant(0) ]]; //  [1.0  .. 10.0]
-constant float snowDensity   [[ function_constant(1) ]]; //  [0.01 ..  1.0]
-constant float snowSpeed     [[ function_constant(2) ]]; //  [0.1  ..  1.0]
-
-#pragma mark - snow simple
+/* scale: [1.0 .. 10.0], density: [0.01 .. 1.0], speed: [0.1 .. 1.0].
+ * Arguments, which the compiler folds, and not function constants, which
+ * would take macOS 10.12 and iOS 10. */
 
 namespace snow
 {
@@ -299,21 +297,21 @@ float rand(float2 co)
    return fract(sin(dot(co.xy, float2(12.9898, 78.233))) * 43758.5453);
 }
 
-float dist_func(float2 distv)
+float dist_func(float2 distv, float base_scale)
 {
-   float dist = sqrt((distv.x * distv.x) + (distv.y * distv.y)) * (40.0 / snowBaseScale);
+   float dist = sqrt((distv.x * distv.x) + (distv.y * distv.y)) * (40.0 / base_scale);
    dist = clamp(dist, 0.0, 1.0);
    return cos(dist * (3.14159265358 * 0.5)) * 0.5;
 }
 
-float random_dots(float2 co)
+float random_dots(float2 co, float base_scale, float density)
 {
    float part = 1.0 / 20.0;
    float2 cd = floor(co / part);
    cd -= 256.0 * floor(cd / 256.0);
    float p = rand(cd);
 
-   if (p > 0.005 * (snowDensity * 40.0))
+   if (p > 0.005 * (density * 40.0))
       return 0.0;
 
    float2 dpos = (float2(fract(p * 2.0) , p) + float2(2.0, 2.0)) * 0.25;
@@ -321,10 +319,10 @@ float random_dots(float2 co)
    float2 cellpos = fract(co / part);
    float2 distv = (cellpos - dpos);
 
-   return dist_func(distv);
+   return dist_func(distv, base_scale);
 }
 
-float snow(float2 pos, float time, float scale)
+float snow(float2 pos, float time, float scale, float base_scale, float density)
 {
    // add wobble
    pos.x += cos(pos.y * 1.2 + time * 3.14159 * 2.0 + 1.0 / scale) / (8.0 / scale) * 4.0;
@@ -333,31 +331,43 @@ float snow(float2 pos, float time, float scale)
    // and the offset stays small however long it has run
    float2 fall = time * float2(-0.5, 1.0) * 4.0;
    pos += (fall - 12.8 * floor(fall / 12.8)) * scale;
-   return random_dots(pos / scale) * (scale * 0.5 + 0.5);
+   return random_dots(pos / scale, base_scale, density) * (scale * 0.5 + 0.5);
 }
 
-}
-
-fragment float4 snow_fragment(FontFragmentIn        in         [[ stage_in ]],
-                              const device Uniforms &constants [[ buffer(BufferIndexUniforms) ]])
+float4 layers(float2 position, const device Uniforms &constants,
+      float base_scale, float density, float speed)
 {
-   float tim = constants.time * 0.4 * snowSpeed;
-   float2 pos = in.position.xy / constants.outputSize.xx;
+   float tim = constants.time * 0.4 * speed;
+   float2 pos = position / constants.outputSize.xx;
    pos.y = 1.0 - pos.y; // Flip Y
    float a = 0.0;
    // Each of these is a layer of snow
    // Remove some for better performance
    // Changing the scale (3rd value) will mess with the looping
-   a += snow::snow(pos, tim, 1.0);
-   a += snow::snow(pos, tim, 0.7);
-   a += snow::snow(pos, tim, 0.6);
-   a += snow::snow(pos, tim, 0.5);
-   a += snow::snow(pos, tim, 0.4);
-   a += snow::snow(pos, tim, 0.3);
-   a += snow::snow(pos, tim, 0.25);
-   a += snow::snow(pos, tim, 0.125);
+   a += snow(pos, tim, 1.0,   base_scale, density);
+   a += snow(pos, tim, 0.7,   base_scale, density);
+   a += snow(pos, tim, 0.6,   base_scale, density);
+   a += snow(pos, tim, 0.5,   base_scale, density);
+   a += snow(pos, tim, 0.4,   base_scale, density);
+   a += snow(pos, tim, 0.3,   base_scale, density);
+   a += snow(pos, tim, 0.25,  base_scale, density);
+   a += snow(pos, tim, 0.125, base_scale, density);
    a = a * min(pos.y * 4.0, 1.0);
    return float4(1.0, 1.0, 1.0, a);
+}
+
+}
+
+fragment float4 snow_simple_fragment(FontFragmentIn        in         [[ stage_in ]],
+                                     const device Uniforms &constants [[ buffer(BufferIndexUniforms) ]])
+{
+   return snow::layers(in.position.xy, constants, 1.25, 0.50, 0.15);
+}
+
+fragment float4 snow_fragment(FontFragmentIn        in         [[ stage_in ]],
+                              const device Uniforms &constants [[ buffer(BufferIndexUniforms) ]])
+{
+   return snow::layers(in.position.xy, constants, 3.50, 0.70, 0.25);
 }
 
 fragment float4 bokeh_fragment(FontFragmentIn        in         [[ stage_in ]],

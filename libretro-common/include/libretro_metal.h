@@ -69,16 +69,23 @@ typedef void (*retro_metal_wait_sync_index_t)(void *handle);
 /* From RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE, in context_reset or
  * after, for a core that asked for RETRO_HW_CONTEXT_METAL. Valid until
  * context_destroy. The calls are made from the thread that calls
- * retro_run.
+ * retro_run. The system can be as old as macOS 10.11, iOS 9 or tvOS 9,
+ * with Metal 1.1: ask before using more.
  *
  * `device` is the frontend's id<MTLDevice> and `command_queue` its
  * id<MTLCommandQueue>, which the core renders on: it commits the command
  * buffers a frame is made of before it calls video_refresh. Command
  * buffers on a queue run in the order they were committed and Metal keeps
  * track of who writes a texture, so no fence or wait is needed on either
- * side. A core that renders on a queue of its own, or with untracked
- * resources, commits a command buffer here that waits for an MTLEvent the
- * other work signals.
+ * side.
+ *
+ * A core can render on a queue of its own, for work beside the frontend's,
+ * with an MTLEvent (macOS 10.14, iOS 12) between the two. Around each frame
+ * it commits two empty command buffers on `command_queue`: before it draws
+ * into an index's texture again, one that signals the event, which runs
+ * once the frontend has read the texture and which the core's queue waits
+ * for; and before video_refresh, one that waits for what the core's queue
+ * signals when the frame is done.
  *
  * Metal has the first row of a texture at the top, and so does the frame:
  * retro_hw_render_callback::bottom_left_origin is not looked at, nor are

@@ -116,15 +116,6 @@ enum xmb_effect
 
 static gfx_display_effect_desc_t xmb_effect_descs[XMB_EFFECT_COUNT];
 
-#ifdef __APPLE__
-static const char *const xmb_effect_snow_constant_names[3] = {
-   "snowBaseScale", "snowDensity", "snowSpeed" };
-static const float xmb_effect_snow_simple_constants[3] = {
-   1.25f, 0.50f, 0.15f };
-static const float xmb_effect_snow_constants[3] = {
-   3.50f, 0.70f, 0.25f };
-#endif
-
 /* Fills the descriptions once: some sources are assembled at run time */
 static void xmb_effects_describe(void)
 {
@@ -250,14 +241,8 @@ static void xmb_effects_describe(void)
    d[XMB_EFFECT_RIBBON_SIMPLE].metal_fragment = "ribbon_simple_fragment";
    for (i = XMB_EFFECT_SNOW_SIMPLE; i < XMB_EFFECT_COUNT; i++)
       d[i].metal_vertex = "stock_vertex";
-   d[XMB_EFFECT_SNOW_SIMPLE].metal_fragment       = "snow_fragment";
-   d[XMB_EFFECT_SNOW_SIMPLE].metal_constant_names = xmb_effect_snow_constant_names;
-   d[XMB_EFFECT_SNOW_SIMPLE].metal_constants      = xmb_effect_snow_simple_constants;
-   d[XMB_EFFECT_SNOW_SIMPLE].metal_constant_count = 3;
+   d[XMB_EFFECT_SNOW_SIMPLE].metal_fragment       = "snow_simple_fragment";
    d[XMB_EFFECT_SNOW].metal_fragment              = "snow_fragment";
-   d[XMB_EFFECT_SNOW].metal_constant_names        = xmb_effect_snow_constant_names;
-   d[XMB_EFFECT_SNOW].metal_constants             = xmb_effect_snow_constants;
-   d[XMB_EFFECT_SNOW].metal_constant_count        = 3;
    d[XMB_EFFECT_BOKEH].metal_fragment             = "bokeh_fragment";
    d[XMB_EFFECT_SNOWFLAKE].metal_fragment         = "snowflake_fragment";
 #endif

@@ -105,6 +105,27 @@
 static MTLPixelFormat glslang_format_to_metal(glslang_format fmt);
 static MTLPixelFormat SelectOptimalPixelFormat(MTLPixelFormat fmt);
 
+/* The language version preset passes are written in, up to 2.0: the
+ * system compiles them, so it has to know it */
+static unsigned metal_msl_version(void)
+{
+   if (apple_runtime_available(APPLE_RUNTIME_VER(10, 13, 0),
+            APPLE_RUNTIME_VER(11, 0, 0), APPLE_RUNTIME_VER(11, 0, 0)))
+      return 20000;
+   if (apple_runtime_available(APPLE_RUNTIME_VER(10, 12, 0),
+            APPLE_RUNTIME_VER(10, 0, 0), APPLE_RUNTIME_VER(10, 0, 0)))
+      return 10200;
+   return 10100;
+}
+
+/* MTLPixelFormatBGR10A2Unorm, which 10-bit frames and images go into.
+ * Without it the frontend narrows them to 8 bits. */
+static bool metal_has_bgr10a2(void)
+{
+   return apple_runtime_available(APPLE_RUNTIME_VER(10, 13, 0),
+         APPLE_RUNTIME_VER(11, 0, 0), APPLE_RUNTIME_VER(11, 0, 0));
+}
+
 /* When a drawable reached the display (macOS 10.15.4, iOS/tvOS 10.3).
  * Declared here rather than taken from the SDK, so the driver builds
  * against any SDK and decides at runtime whether to ask. */
@@ -1881,7 +1902,7 @@ static void buffer_chain_discard(buffer_chain_t *chain);
 #endif
 #if TARGET_OS_OSX
       _layer.framebufferOnly     = NO;
-      _layer.displaySyncEnabled  = YES;
+      [self setDisplaySyncEnabled:YES];
 #endif
       /* Configure drawable pool for triple-buffering */
       if (apple_runtime_available(APPLE_RUNTIME_VER(10, 15, 4), APPLE_RUNTIME_VER(13, 0, 0), APPLE_RUNTIME_VER(13, 0, 0)))
@@ -2216,14 +2237,17 @@ static void buffer_chain_discard(buffer_chain_t *chain);
 - (void)setDisplaySyncEnabled:(bool)displaySyncEnabled
 {
 #if TARGET_OS_OSX
-   _layer.displaySyncEnabled = displaySyncEnabled;
+   /* Before macOS 10.13 a layer always waits for the display */
+   if ([_layer respondsToSelector:@selector(setDisplaySyncEnabled:)])
+      _layer.displaySyncEnabled = displaySyncEnabled;
 #endif
 }
 
 - (bool)displaySyncEnabled
 {
 #if TARGET_OS_OSX
-   return _layer.displaySyncEnabled;
+   return ![_layer respondsToSelector:@selector(displaySyncEnabled)]
+      || _layer.displaySyncEnabled;
 #else
    return NO;
 #endif
@@ -2259,7 +2283,6 @@ static void buffer_chain_discard(buffer_chain_t *chain);
 - (void *)installEffect:(const gfx_display_effect_desc_t *)desc
 {
    NSError *err = nil;
-   unsigned i;
    MetalEffect *fx;
    MTLRenderPipelineDescriptor *psd;
    MTLRenderPipelineColorAttachmentDescriptor *ca;
@@ -2280,20 +2303,9 @@ static void buffer_chain_discard(buffer_chain_t *chain);
    psd.label                      = [NSString stringWithUTF8String:desc->metal_fragment];
    psd.vertexFunction             = RARCH_AUTORELEASE_R([_library
          newFunctionWithName:[NSString stringWithUTF8String:desc->metal_vertex]]);
-   if (desc->metal_constant_count)
-   {
-      MTLFunctionConstantValues *vals = RARCH_AUTORELEASE_R([MTLFunctionConstantValues new]);
-      for (i = 0; i < desc->metal_constant_count; i++)
-         [vals setConstantValue:&desc->metal_constants[i] type:MTLDataTypeFloat
-            withName:[NSString stringWithUTF8String:desc->metal_constant_names[i]]];
-      psd.fragmentFunction = RARCH_AUTORELEASE_R([_library
-            newFunctionWithName:[NSString stringWithUTF8String:desc->metal_fragment]
-            constantValues:vals error:&err]);
-   }
-   else
-      psd.fragmentFunction = RARCH_AUTORELEASE_R([_library
-            newFunctionWithName:[NSString stringWithUTF8String:desc->metal_fragment]]);
-   if (!psd.vertexFunction || !psd.fragmentFunction || err != nil)
+   psd.fragmentFunction           = RARCH_AUTORELEASE_R([_library
+         newFunctionWithName:[NSString stringWithUTF8String:desc->metal_fragment]]);
+   if (!psd.vertexFunction || !psd.fragmentFunction)
       return NULL;
 
    fx         = RARCH_AUTORELEASE_R([MetalEffect new]);
@@ -7212,7 +7224,7 @@ static void metal_hw_wait_sync_index(void *handle) { (void)handle; }
       /* Framebuffer view */
       {
          ViewDescriptor *vd  = RARCH_AUTORELEASE_R([ViewDescriptor new]);
-         vd.format           = _video.source_10bit
+         vd.format           = (_video.source_10bit && metal_has_bgr10a2())
                ? RPixelFormatBGR10A2Unorm
                : (_video.rgb32 ? RPixelFormatBGRX8Unorm : RPixelFormatB5G6R5Unorm);
          vd.size             = CGSizeMake(VIDEO_SCALE_W(video->dims), VIDEO_SCALE_H(video->dims));
@@ -8450,7 +8462,11 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
 #if defined(HAVE_COCOATOUCH)
             sd.sAddressMode = MTLSamplerAddressModeClampToZero;
 #else
-            sd.sAddressMode = MTLSamplerAddressModeClampToBorderColor;
+            /* The border is transparent black; before macOS 10.12 there
+             * is the mode that says so */
+            sd.sAddressMode = apple_runtime_available(APPLE_RUNTIME_VER(10, 12, 0), 0, 0)
+                  ? MTLSamplerAddressModeClampToBorderColor
+                  : MTLSamplerAddressModeClampToZero;
 #endif
             break;
 
@@ -10154,7 +10170,7 @@ error:
          if (!(lent
                ? slang_process_lent(shader, lent, i, RARCH_SHADER_METAL,
                   20000, &semantics_map, sem)
-               : slang_process(owned, i, RARCH_SHADER_METAL, 20000,
+               : slang_process(owned, i, RARCH_SHADER_METAL, metal_msl_version(),
                   &semantics_map, sem)))
             return NO;
 
@@ -11778,7 +11794,8 @@ static uint32_t metal_get_flags(void *data)
    BIT32_SET(flags, GFX_CTX_FLAGS_CUSTOMIZABLE_SWAPCHAIN_IMAGES);
    BIT32_SET(flags, GFX_CTX_FLAGS_MENU_FRAME_FILTERING);
    BIT32_SET(flags, GFX_CTX_FLAGS_SCREENSHOTS_SUPPORTED);
-   BIT32_SET(flags, GFX_CTX_FLAGS_SCREEN_10BPC_SOURCE);
+   if (metal_has_bgr10a2())
+      BIT32_SET(flags, GFX_CTX_FLAGS_SCREEN_10BPC_SOURCE);
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
    BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_SLANG);
@@ -11865,9 +11882,9 @@ static bool metal_supports_texture_format(void *video_data,
       enum texture_gpu_format fmt)
 {
    /* A pix10 image loads as BGR10A2Unorm and updates as raw 32-bit
-    * words into it, on every Apple target. */
+    * words into it. */
    if (fmt == TEXTURE_GPU_FORMAT_RGB10A2)
-      return video_data != NULL;
+      return video_data != NULL && metal_has_bgr10a2();
    /* RGBA16Float from half floats loads and updates on every Apple
     * target */
    if (fmt == TEXTURE_GPU_FORMAT_RGBA16F)
