@@ -1708,16 +1708,21 @@ static void rpng_copy_line_rgba_sse2(uint32_t *data,
  * plus a channel swap.  Bounds and scalar tails as the SSE2 versions,
  * so the output is identical. */
 #if defined(RPNG_SSSE3)
-static RPNG_SSSE3_TARGET void rpng_copy_line_rgb_ssse3(uint32_t *data,
-      const uint8_t *src, unsigned width, bool supports_rgba)
+static RPNG_SSSE3_TARGET INLINE __m128i rpng_rgb8_mask(bool supports_rgba)
 {
-   unsigned i = 0;
    /* ABGR32 wants R,G,B in memory order, ARGB32 B,G,R; -1 zeroes */
-   const __m128i shuf = supports_rgba
+   return supports_rgba
          ? _mm_setr_epi8(0, 1, 2, -1, 3, 4, 5, -1,
                          6, 7, 8, -1, 9, 10, 11, -1)
          : _mm_setr_epi8(2, 1, 0, -1, 5, 4, 3, -1,
                          8, 7, 6, -1, 11, 10, 9, -1);
+}
+
+static RPNG_SSSE3_TARGET void rpng_copy_line_rgb_ssse3(uint32_t *data,
+      const uint8_t *src, unsigned width, bool supports_rgba)
+{
+   unsigned i = 0;
+   const __m128i shuf = rpng_rgb8_mask(supports_rgba);
    const __m128i ma   = _mm_set1_epi32((int)0xFF000000u);
 
    /* the load reads 4 bytes past the 12 consumed */
@@ -2094,6 +2099,48 @@ static RPNG_SSSE3_TARGET void rpng_copy_line_rgb16_ssse3(uint32_t *dst,
       rpng_reverse_filter_copy_line_rgb(dst, src, width, 16, rgba, false);
 }
 
+/* Retain the reconstructed bytes for the next row's predictor. */
+static RPNG_SSSE3_TARGET INLINE __m128i rpng_up_vector(uint8_t *raw,
+      const uint8_t *prev)
+{
+   __m128i v = _mm_add_epi8(_mm_loadu_si128((const __m128i*)raw),
+         _mm_loadu_si128((const __m128i*)prev));
+   _mm_storeu_si128((__m128i*)raw, v);
+   return v;
+}
+
+/* Three vectors hold sixteen RGB8 pixels. Align four 12-byte
+ * groups in registers without loading beyond the end of the row. */
+static RPNG_SSSE3_TARGET void rpng_filter_up_rgb8_ssse3(uint32_t *dst,
+      uint8_t *raw, const uint8_t *prev, unsigned width, bool rgba)
+{
+   const __m128i mask = rpng_rgb8_mask(rgba);
+   const __m128i alpha = _mm_set1_epi32((int)0xff000000);
+   while (width >= 16)
+   {
+      __m128i a = rpng_up_vector(raw, prev);
+      __m128i b = rpng_up_vector(raw + 16, prev + 16);
+      __m128i c = rpng_up_vector(raw + 32, prev + 32);
+      _mm_storeu_si128((__m128i*)dst,
+            _mm_or_si128(alpha, _mm_shuffle_epi8(a, mask)));
+      _mm_storeu_si128((__m128i*)(dst + 4),
+            _mm_or_si128(alpha, _mm_shuffle_epi8(_mm_alignr_epi8(b, a, 12), mask)));
+      _mm_storeu_si128((__m128i*)(dst + 8),
+            _mm_or_si128(alpha, _mm_shuffle_epi8(_mm_alignr_epi8(c, b, 8), mask)));
+      _mm_storeu_si128((__m128i*)(dst + 12),
+            _mm_or_si128(alpha, _mm_shuffle_epi8(_mm_srli_si128(c, 4), mask)));
+      dst += 16;
+      raw += 48;
+      prev += 48;
+      width -= 16;
+   }
+   if (width)
+   {
+      rpng_filter_up(raw, raw, prev, width * 3);
+      rpng_copy_line_rgb_ssse3(dst, raw, width, rgba);
+   }
+}
+
 /* Eight RGB16 pixels occupy exactly three vectors. Reconstruct each
  * byte once for the next row and align the two four-pixel windows
  * in registers for display. */
@@ -2102,15 +2149,9 @@ static RPNG_SSSE3_TARGET void rpng_filter_up_rgb16_ssse3(uint32_t *dst,
 {
    while (width >= 8)
    {
-      __m128i a = _mm_add_epi8(_mm_loadu_si128((const __m128i*)raw),
-            _mm_loadu_si128((const __m128i*)prev));
-      __m128i b = _mm_add_epi8(_mm_loadu_si128((const __m128i*)(raw + 16)),
-            _mm_loadu_si128((const __m128i*)(prev + 16)));
-      __m128i c = _mm_add_epi8(_mm_loadu_si128((const __m128i*)(raw + 32)),
-            _mm_loadu_si128((const __m128i*)(prev + 32)));
-      _mm_storeu_si128((__m128i*)raw, a);
-      _mm_storeu_si128((__m128i*)(raw + 16), b);
-      _mm_storeu_si128((__m128i*)(raw + 32), c);
+      __m128i a = rpng_up_vector(raw, prev);
+      __m128i b = rpng_up_vector(raw + 16, prev + 16);
+      __m128i c = rpng_up_vector(raw + 32, prev + 32);
       _mm_storeu_si128((__m128i*)dst,
             rpng_rgb16_pixels(a, _mm_alignr_epi8(b, a, 8), rgba));
       _mm_storeu_si128((__m128i*)(dst + 4),
@@ -3383,12 +3424,17 @@ static int rpng_reverse_filter_copy_line(uint32_t *data,
       case PNG_FILTER_UP:
 #ifdef RPNG_SSSE3
          if (pngp->ssse3 && ihdr->color_type == PNG_IHDR_COLOR_RGB
-               && ihdr->depth == 16 && ihdr->width >= 8 && !ihdr->interlace
+               && !ihdr->interlace && ((ihdr->depth == 8 && ihdr->width >= 16)
+                  || (ihdr->depth == 16 && ihdr->width >= 8))
                && !pngp->want_10bit && !pngp->cms
                && !(pngp->flags & RPNG_PROCESS_FLAG_TRNS_KEY))
          {
-            rpng_filter_up_rgb16_ssse3(data, dec, pngp->prev_line,
-                  ihdr->width, pngp->supports_rgba);
+            if (ihdr->depth == 8)
+               rpng_filter_up_rgb8_ssse3(data, dec, pngp->prev_line,
+                     ihdr->width, pngp->supports_rgba);
+            else
+               rpng_filter_up_rgb16_ssse3(data, dec, pngp->prev_line,
+                     ihdr->width, pngp->supports_rgba);
             pngp->prev_line = dec;
             return IMAGE_PROCESS_NEXT;
          }

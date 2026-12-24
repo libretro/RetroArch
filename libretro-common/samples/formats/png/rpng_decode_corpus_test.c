@@ -920,6 +920,7 @@ int main(void)
    /* Split the zlib header before the first pixel. Exercise partial
     * input, multiple wraps and a final short fill with every filter. */
    decode_rgba = split_idat = 1;
+   check_image_mode(&formats[5], 701, 301, 2, 0);
    check_image_mode(&formats[6], 701, 301, 2, 0);
    for (ft = 0; ft < 5; ft++)
    {
@@ -931,6 +932,7 @@ int main(void)
    check_image_mode(&formats[13], 733, 301, -1, 0);
    check_image_mode(&formats[13], 113, 119, -1, 0);
    decode_rgba = 0;
+   check_image_mode(&formats[5], 701, 301, 2, 0);
    check_image_mode(&formats[6], 701, 301, 2, 0);
    /* In-place RGB rows hold their predecessor across ring wraps. */
    for (ft = 3; ft <= 4; ft++)
