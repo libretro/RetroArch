@@ -2083,7 +2083,7 @@ fast_again:
                      if (!prefix)
                         goto suspend;
                      if (s->output_ring)
-                        memcpy(s->out + s->out_pos,
+                        memmove(s->out + s->out_pos,
                               s->out + (s->output_ring - back), prefix);
                      else
                         rinf_copy_history(s->out + s->out_pos, s->window,
