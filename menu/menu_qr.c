@@ -11,7 +11,7 @@
 #include "../gfx/gfx_display.h"
 #include "../runloop.h"
 #include "menu_qr.h"
-#ifdef MENU_QR_SELECTION
+#if defined(MENU_QR_SELECTION) || defined(MENU_QR_COCOA)
 #include <encodings/crc32.h>
 #include <encodings/deflate.h>
 #endif
@@ -201,7 +201,7 @@ static bool qr_paste(void)
    return ok;
 }
 
-#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+#if defined(HAVE_CLIPBOARD_IMAGE_WRITE) && !defined(MENU_QR_COCOA)
 struct qr_canvas
 {
    uint32_t *pixels;
@@ -327,7 +327,10 @@ void menu_qr_poll(void)
          bool ok = false;
          if (session.ready && action == QR_COPY)
             ok = qr_copy_text();
-#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+#ifdef MENU_QR_COCOA
+         if (session.ready && action == QR_IMAGE)
+            ok = cocoa_qr_copy_image(&session.grid);
+#elif defined(HAVE_CLIPBOARD_IMAGE_WRITE)
          if (session.ready && action == QR_IMAGE)
             ok = qr_copy_image();
 #endif
@@ -413,7 +416,7 @@ void *menu_qr_drag_export(unsigned ticket, bool text,
       else
       {
          view.grid = &session.grid;
-#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+#if defined(HAVE_CLIPBOARD_IMAGE_WRITE) && !defined(MENU_QR_COCOA)
          view.side = qr_export_side();
          view.paint = qr_paint;
 #endif
@@ -425,7 +428,7 @@ void *menu_qr_drag_export(unsigned ticket, bool text,
 }
 #endif
 
-#ifdef MENU_QR_SELECTION
+#if defined(MENU_QR_SELECTION) || defined(MENU_QR_COCOA)
 /* A one-bit square at most 640 pixels across fits in a single stored
  * DEFLATE block, including one filter byte per scanline. Write the runs
  * into IDAT itself, with no second image or compression workspace. */
@@ -465,15 +468,21 @@ static void qr_png_u32(uint8_t *p, uint32_t v)
    p[3] = (uint8_t)v;
 }
 
-static unsigned qr_png_write(uint8_t *buf, const rqr_grid_t *grid)
+unsigned menu_qr_png_write(uint8_t *buf, size_t capacity, const rqr_grid_t *grid)
 {
    struct qr_png_rows rows;
-   unsigned n = grid->bytes[0]+8;
-   unsigned side = QR_PNG_LIMIT/n*n;
-   unsigned len;
+   unsigned n, side, len;
+   if (!grid || !grid->bytes[0])
+      return 0;
+   n = grid->bytes[0]+8;
+   side = QR_PNG_LIMIT/n*n;
    rows.pitch = 1+(side+7)/8;
-   rows.pixels = buf+48;
    len = rows.pitch*side;
+   if (!buf)
+      return len+68;
+   if (capacity < len+68)
+      return 0;
+   rows.pixels = buf+48;
    if (rqr_draw(grid, side, qr_png_rect, &rows) != side)
       return 0;
    memcpy(buf, "\211PNG\r\n\032\n\0\0\0\015IHDR", 16);
@@ -492,7 +501,9 @@ static unsigned qr_png_write(uint8_t *buf, const rqr_grid_t *grid)
    memcpy(buf+56+len, "\0\0\0\0IEND\256\102\140\202", 12);
    return len+68;
 }
+#endif
 
+#ifdef MENU_QR_SELECTION
 static retro_atomic_int_t qr_transfer_busy;
 static menu_qr_transfer_t qr_transfer;
 static uint8_t qr_transfer_bytes[QR_PNG_BYTES];
@@ -507,7 +518,8 @@ static void *qr_pack_transfer(const menu_qr_export_t *view)
       qr_transfer.length = (unsigned)view->length;
    }
    else
-      qr_transfer.length = qr_png_write(qr_transfer_bytes, view->grid);
+      qr_transfer.length = menu_qr_png_write(qr_transfer_bytes,
+            sizeof(qr_transfer_bytes), view->grid);
    qr_transfer.bytes = qr_transfer_bytes;
    return qr_transfer.length ? &qr_transfer : NULL;
 }

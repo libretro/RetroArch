@@ -508,7 +508,7 @@ static ui_application_t ui_application_cocoa = {
 
 @end /* @implementation CommandPerformer */
 
-#if defined(HAVE_MENU) && defined(HAVE_RQR)
+#if defined(HAVE_MENU) && defined(HAVE_RQR) && defined(HAVE_COCOA)
 #include "../../menu/menu_qr.h"
 
 /* Keep the newer selectors visible even to the Tiger SDK. No references
@@ -541,11 +541,45 @@ static ui_application_t ui_application_cocoa = {
 - (BOOL)ignoreModifierKeysForDraggingSession:(id)session { return YES; }
 @end
 
+/* Write directly into the pasteboard representation. Neither the grid
+ * nor the UTF-8 loan escapes into the native drag session. */
+static NSData *cocoa_qr_png(const struct rqr_grid *grid)
+{
+   unsigned size = menu_qr_png_write(NULL, 0, grid);
+   NSMutableData *data = size ? [NSMutableData dataWithLength:size] : nil;
+   uint8_t *bytes = (uint8_t*)[data mutableBytes];
+   return bytes && menu_qr_png_write(bytes, size, grid) == size ? data : nil;
+}
+
+bool cocoa_qr_copy_image(const struct rqr_grid *grid)
+{
+   NSData *png = cocoa_qr_png(grid);
+   NSPasteboard *board;
+   if (!png)
+      return false;
+   board = [NSPasteboard generalPasteboard];
+   [board declareTypes:[NSArray arrayWithObject:@"public.png"] owner:nil];
+   return [board setData:png forType:@"public.png"];
+}
+
+static void *cocoa_qr_pack(const menu_qr_export_t *view)
+{
+   id payload;
+   if (view->text)
+      payload = RARCH_AUTORELEASE_R([[NSString alloc]
+            initWithBytes:view->text length:view->length
+            encoding:NSUTF8StringEncoding]);
+   else
+      payload = cocoa_qr_png(view->grid);
+   return RARCH_BRIDGE_RETAINED(payload);
+}
+
 static void cocoa_qr_drag(NSView *view, NSEvent *event, NSPoint point,
       unsigned ticket, BOOL text)
 {
    static RAQRDragSource *source;
-   const menu_qr_transfer_t *transfer = menu_qr_drag_acquire(ticket, text);
+   void *owned = menu_qr_drag_export(ticket, text, cocoa_qr_pack);
+   id payload = RARCH_BRIDGE_TRANSFER(id, owned);
    NSString *string = nil;
    NSData *png = nil;
    NSImage *preview;
@@ -553,19 +587,12 @@ static void cocoa_qr_drag(NSView *view, NSEvent *event, NSPoint point,
    Class itemClass, writerClass;
    id<RAQRDragging> target = (id)view;
 
-   if (!transfer)
+   if (!payload)
       return;
-   /* AppKit can retain the writer beyond the session. Give it one
-    * owned representation and return the loan before entering AppKit. */
    if (text)
-      string = RARCH_AUTORELEASE_R([[NSString alloc]
-            initWithBytes:transfer->bytes length:transfer->length
-            encoding:NSUTF8StringEncoding]);
+      string = payload;
    else
-      png = [NSData dataWithBytes:transfer->bytes length:transfer->length];
-   menu_qr_drag_release(transfer);
-   if (!string && !png)
-      return;
+      png = payload;
 
    preview = text ? [[NSWorkspace sharedWorkspace] iconForFileType:@"txt"]
          : RARCH_AUTORELEASE_R([[NSImage alloc] initWithData:png]);
@@ -625,7 +652,7 @@ static void cocoa_qr_drag(NSView *view, NSEvent *event, NSPoint point,
  * means we don't depend on NSPrincipalClass being set in Info.plist,
  * and every video driver shares one event-dispatch architecture. */
 @interface RAWindow : NSWindow
-#if defined(HAVE_MENU) && defined(HAVE_RQR)
+#if defined(HAVE_MENU) && defined(HAVE_RQR) && defined(HAVE_COCOA)
 {
    NSPoint qr_press;
    unsigned qr_ticket;
@@ -666,7 +693,7 @@ static void cocoa_qr_drag(NSView *view, NSEvent *event, NSPoint point,
     * identical code for either form. */
    NSEventType event_type = [event type];
 
-#if defined(HAVE_MENU) && defined(HAVE_RQR)
+#if defined(HAVE_MENU) && defined(HAVE_RQR) && defined(HAVE_COCOA)
    if (event_type == NSEventTypeLeftMouseDown)
    {
       qr_ticket = 0;

@@ -6,6 +6,7 @@
 #include <stddef.h>
 
 struct video_frame_info;
+struct rqr_grid;
 
 void menu_qr_enable(bool enabled);
 bool menu_qr_active(void);
@@ -16,12 +17,23 @@ void menu_qr_draw(struct video_frame_info *info);
 #ifdef __APPLE__
 #include <defines/cocoa_defines.h>
 #endif
-#if defined(HAVE_X11) || defined(HAVE_WAYLAND) || (defined(__APPLE__) && TARGET_OS_OSX)
+#if defined(__APPLE__) && TARGET_OS_OSX && defined(HAVE_COCOA)
+#define MENU_QR_COCOA
+#endif
+#if defined(HAVE_X11) || defined(HAVE_WAYLAND)
 #define MENU_QR_SELECTION
 #endif
-#if defined(MENU_QR_SELECTION) || (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__))
+#if defined(MENU_QR_SELECTION) || defined(MENU_QR_COCOA)
+/* A NULL destination measures the exact native payload. An undersized
+ * destination is rejected before the first byte is written. */
+unsigned menu_qr_png_write(uint8_t *dst, size_t capacity,
+      const struct rqr_grid *grid);
+#endif
+#ifdef MENU_QR_COCOA
+bool cocoa_qr_copy_image(const struct rqr_grid *grid);
+#endif
+#if defined(MENU_QR_SELECTION) || defined(MENU_QR_COCOA) || (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__))
 #define MENU_QR_DRAG
-struct rqr_grid;
 /* The ticket identifies the symbol under the press. No frame or payload
  * is held across mouse tracking. Consume the view inside the callback. */
 typedef struct menu_qr_export

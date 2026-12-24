@@ -76,8 +76,12 @@ static void check_large_image(void)
    for (i = 0; i < sizeof(bytes); i++)
       bytes[i] = (uint8_t)i;
    assert(rqr_encode(&session.grid, &session.work.scratch, bytes, sizeof(bytes), RQR_LOW));
-   len = qr_png_write(qr_transfer_bytes, &session.grid);
+   len = menu_qr_png_write(NULL, 0, &session.grid);
    assert(len && len <= sizeof(qr_transfer_bytes));
+   qr_transfer_bytes[48] = 0xff;
+   assert(!menu_qr_png_write(qr_transfer_bytes, len-1, &session.grid));
+   assert(qr_transfer_bytes[48] == 0xff);
+   assert(menu_qr_png_write(qr_transfer_bytes, len, &session.grid) == len);
    check_png(qr_transfer_bytes, len, bytes, sizeof(bytes));
 }
 
