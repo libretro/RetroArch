@@ -714,7 +714,7 @@ static void gfx_display_wiiu_draw_pipeline(
       wiiu->menu_shader_ubo = MEM2_alloc(
             sizeof(*wiiu->menu_shader_ubo),
             GX2_UNIFORM_BLOCK_ALIGNMENT);
-      video_mvp_ortho(wiiu->menu_shader_ubo->mvp.data, 0, 1, 1, 0, -1, 1);
+      video_mvp_unit(wiiu->menu_shader_ubo->mvp.data, 1);
       wiiu->menu_shader_ubo->OutputSize.width = wiiu->color_buffer.surface.width;
       wiiu->menu_shader_ubo->OutputSize.height = wiiu->color_buffer.surface.height;
       wiiu->menu_shader_ubo->time = 0.0f;

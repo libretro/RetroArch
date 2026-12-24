@@ -235,7 +235,8 @@ typedef struct gl1
 {
    struct video_viewport vp;
    struct video_coords coords;
-   math_matrix_4x4 mvp, mvp_no_rot;
+   math_matrix_4x4 mvp_rotated, mvp_no_rot;
+   const math_matrix_4x4 *mvp;
 
    void *ctx_data;
    const gfx_ctx_driver_t *ctx_driver;
@@ -500,8 +501,6 @@ static const GLfloat gl1_menu_tex_coords[8]  = {
    0, 0,
    1, 0
 };
-
-static struct video_ortho gl1_default_ortho = {0, 1, 0, 1, -1, 1};
 
 /* Used for the last pass when rendering to the back buffer. */
 static const GLfloat gl1_vertexes_flipped[8] = {
@@ -915,7 +914,7 @@ static void gl1_raster_font_draw_vertices(
 
    glMatrixMode(GL_PROJECTION);
    glPushMatrix();
-   glLoadMatrixf(gl->mvp.data);
+   glLoadMatrixf(gl->mvp->data);
 
    glMatrixMode(GL_MODELVIEW);
    glPushMatrix();
@@ -1413,6 +1412,17 @@ static bool gl1_extension_listed(const char *exts, const char *name)
    return false;
 }
 
+/* The unit projection is independent of viewport dimensions. */
+static void gl1_update_rotation(gl1_t *gl1)
+{
+   float radians = M_PI * gl1->rotation / 180.0f;
+   float cosine  = cosf(radians);
+   float sine    = sinf(radians);
+   video_mvp_affine(gl1->mvp_rotated.data, gl1->mvp_no_rot.data,
+         cosine, -sine, sine, cosine, 0, 0, 0);
+   gl1->mvp = &gl1->mvp_rotated;
+}
+
 static void *gl1_init(const video_info_t *video)
 {
    unsigned full_x, full_y;
@@ -1438,7 +1448,8 @@ static void *gl1_init(const video_info_t *video)
    if (!gl1)
       return NULL;
 
-
+   video_mvp_unit(gl1->mvp_no_rot.data, 0);
+   gl1_update_rotation(gl1);
    gl1->frame_dims                      = video->dims;
 
    if (video->rgb32)
@@ -1665,27 +1676,7 @@ error:
    return NULL;
 }
 
-static void gl1_set_projection(gl1_t *gl1,
-      struct video_ortho *ortho, bool allow_rotate)
-{
-   float radians, cosine, sine;
-
-   /* Calculate projection. */
-   video_mvp_ortho(gl1->mvp_no_rot.data, ortho->left, ortho->right,
-         ortho->bottom, ortho->top, ortho->znear, ortho->zfar);
-
-   if (!allow_rotate)
-   {
-      gl1->mvp = gl1->mvp_no_rot;
-      return;
-   }
-
-   radians                 = M_PI * gl1->rotation / 180.0f;
-   cosine                  = cosf(radians);
-   sine                    = sinf(radians);
-   video_mvp_affine(gl1->mvp.data, gl1->mvp_no_rot.data,
-         cosine, -sine, sine, cosine, 0, 0, 0);
-}
+/* The unit projection is independent of viewport dimensions. */
 
 static void gl1_set_viewport(gl1_t *gl1,
       unsigned dims,
@@ -1696,7 +1687,7 @@ static void gl1_set_viewport(gl1_t *gl1,
          (gl1->flags & GL1_FLAG_KEEP_ASPECT) ? true : false, false);
 
    glViewport(VIDEO_POS_X(gl1->vp.pos), VIDEO_POS_Y(gl1->vp.pos), VIDEO_SCALE_W(gl1->vp.dims), VIDEO_SCALE_H(gl1->vp.dims));
-   gl1_set_projection(gl1, &gl1_default_ortho, allow_rotate);
+   gl1->mvp = allow_rotate ? &gl1->mvp_rotated : &gl1->mvp_no_rot;
 
    /* Set last backbuffer viewport. */
    if (!force_full)
@@ -3785,7 +3776,7 @@ static void gl1_set_rotation(void *data,
       return;
 
    gl1->rotation = 90 * rotation;
-   gl1_set_projection(gl1, &gl1_default_ortho, true);
+   gl1_update_rotation(gl1);
 }
 
 static void gl1_viewport_info(void *data, struct video_viewport *vp)

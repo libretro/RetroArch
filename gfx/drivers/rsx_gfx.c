@@ -1479,14 +1479,9 @@ static void rsx_frame_mem_view(rsx_t *gcm, rsx_texture_t *view, int block,
          gcm->smooth ? TEXTURE_FILTER_LINEAR : TEXTURE_FILTER_NEAREST);
 }
 
-static void rsx_set_projection(rsx_t *rsx,
-      struct video_ortho *ortho, bool allow_rotate)
+static void rsx_set_projection(rsx_t *rsx, bool allow_rotate)
 {
    float radians, cosine, sine;
-
-   /* Calculate projection. */
-   video_mvp_ortho(rsx->mvp_no_rot.data, ortho->left, ortho->right,
-         ortho->bottom, ortho->top, ortho->znear, ortho->zfar);
 
    if (!allow_rotate)
    {
@@ -1506,7 +1501,6 @@ static void rsx_set_viewport(void *data, unsigned dims,
 {
    int i;
    rsx_viewport_t vp;
-   struct video_ortho ortho  = {0, 1, 0, 1, -1, 1};
    rsx_t *rsx                = (rsx_t*)data;
 
    rsx->vp.full_dims          = dims;
@@ -1539,7 +1533,7 @@ static void rsx_set_viewport(void *data, unsigned dims,
          VIDEO_POS_Y(vp.pos), VIDEO_SCALE_W(vp.dims),
          VIDEO_SCALE_H(vp.dims));
 
-   rsx_set_projection(rsx, &ortho, allow_rotate);
+   rsx_set_projection(rsx, allow_rotate);
 }
 
 static const gfx_ctx_driver_t* rsx_get_context(rsx_t* rsx)
@@ -1932,6 +1926,7 @@ static void* rsx_init(const video_info_t* video)
       return NULL;
 
    memset(rsx, 0, sizeof(rsx_t));
+   video_mvp_unit(rsx->mvp_no_rot.data, 0);
 
    if (!(rsx->context = rsx_init_screen(rsx)))
       goto error;
@@ -3446,14 +3441,13 @@ static void rsx_set_texture_enable(void* data, bool state, bool full_screen)
 static void rsx_set_rotation(void* data, unsigned rotation)
 {
    rsx_t* gcm               = (rsx_t*)data;
-   struct video_ortho ortho = {0, 1, 0, 1, -1, 1};
 
    if (!gcm)
       return;
 
    gcm->rotation            = 90 * rotation;
    gcm->should_resize       = true;
-   rsx_set_projection(gcm, &ortho, true);
+   rsx_set_projection(gcm, true);
 }
 
 static void rsx_set_filtering(void* data, unsigned index, bool smooth, bool ctx_scaling)

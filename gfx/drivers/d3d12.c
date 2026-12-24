@@ -3303,7 +3303,7 @@ static bool gfx_display_d3d12_mesh_draw_static(void *data, unsigned video_dims,
     * space lands where theirs does */
    ubo = (struct mesh_ubo*)(d3d12->mesh_cb_mapped
          + (size_t)cb * D3D12_MESH_CB_SIZE);
-   video_mvp_unit_mesh(ubo->mvp.data, mvp);
+   video_mvp_unit_mesh(ubo->mvp.data, mvp, 0);
    memcpy(ubo->tint, tint, sizeof(ubo->tint));
    memset(ubo->music, 0, sizeof(ubo->music));
    if (mesh->music)
@@ -8340,7 +8340,7 @@ static void *d3d12_gfx_init(const video_info_t* video)
    d3d12->frame.ubo_view.BufferLocation =
       d3d12_create_buffer(d3d12->device, d3d12->cpu_write_heap, d3d12->frame.ubo_view.SizeInBytes, &d3d12->frame.ubo);
 
-   video_mvp_ortho(d3d12->ubo_values.mvp.data, 0.0f, 1.0f, 0.0f, 1.0f, -1.0f, 1.0f);
+   video_mvp_unit(d3d12->ubo_values.mvp.data, 0);
 
    d3d12->ubo_values.OutputSize.width  = d3d12->chain.viewport.Width;
    d3d12->ubo_values.OutputSize.height = d3d12->chain.viewport.Height;

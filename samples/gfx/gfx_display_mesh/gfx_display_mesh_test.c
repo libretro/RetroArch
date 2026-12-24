@@ -39,6 +39,7 @@
 
 #include "gfx/gfx_display.h"
 #include "../matrix_reference.h"
+#include "gfx/common/video_mvp.h"
 #include "gfx/common/menu_ribbon.h"
 #include "gfx/common/menu_bloom.h"
 #include "gfx/video_driver.h"
@@ -850,6 +851,32 @@ static void *record_default_mvp(void *data)
    return data;
 }
 
+static void test_unit_projection(void)
+{
+   static const float mesh[16] = {
+      1, 2, 3, 0, -4, 5, 6, 1, 7, -8, 9, -2, 10, 11, -12, 0.5f
+   };
+   unsigned flip, i;
+   for (flip = 0; flip < 2; flip++)
+   {
+      float projection[16], expected[16], actual[16];
+      float transform[16] = {
+         0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0.25f, -0.5f, 0, 1
+      };
+      video_mvp_unit(projection, flip);
+      test_matrix_product(expected, projection, mesh);
+      video_mvp_unit_mesh(actual, mesh, flip);
+      for (i = 0; i < 16; i++)
+         CHECK(TEST_NEAR(actual[i], expected[i]), "homogeneous mesh projection");
+
+      transform[10] = (float)flip;
+      test_matrix_product(expected, transform, projection);
+      video_mvp_affine(actual, projection, 0, -1, 1, 0, 0.25f, -0.5f, flip);
+      for (i = 0; i < 16; i++)
+         CHECK(TEST_NEAR(actual[i], expected[i]), "rotated viewport projection");
+   }
+}
+
 static void test_rotate_z(gfx_display_t *display)
 {
    static const float angles[][2] = {
@@ -972,6 +999,7 @@ int main(void)
    p_disp->dispctx                = &rec_ctx;
 
    test_osk_hits();
+   test_unit_projection();
    test_rotate_z(p_disp);
    test_slices(p_disp);
    mesh_streams(p_disp);

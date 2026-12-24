@@ -3552,7 +3552,7 @@ static bool gfx_display_switch_mesh_draw(void *data, unsigned video_dims,
                mesh->vertex_count, (gfx_display_mesh_vertex_t*)p))
          return false;
    }
-   video_mvp_unit_mesh(ubo.mvp.data, mvp);
+   video_mvp_unit_mesh(ubo.mvp.data, mvp, 0);
    memcpy(ubo.tint, tint, sizeof(ubo.tint));
    memset(ubo.music, 0, sizeof(ubo.music));
    if (mesh->music)
@@ -4735,7 +4735,7 @@ static void *switch_init(const video_info_t *video)
         return NULL;
 
    sw->win = nwindowGetDefault();
-   video_mvp_ortho(sw->mvp.data, 0.0f, 1.0f, 0.0f, 1.0f, -1.0f, 1.0f);
+   video_mvp_unit(sw->mvp.data, 0);
 
     sw->vp.pos          = VIDEO_POS_PACK(0, 0);
     sw->o_dims          = video->dims;

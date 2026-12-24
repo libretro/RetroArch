@@ -579,9 +579,9 @@ typedef struct gl3
    void  *hw_ring_done_sync; /* taken ahead of the swap */
 
    float menu_texture_alpha;
-   math_matrix_4x4 mvp;                /* float alignment */
+   math_matrix_4x4 mvp_rotated, mvp_no_rot;
+   const math_matrix_4x4 *mvp;
    math_matrix_4x4 mvp_yflip;
-   math_matrix_4x4 mvp_no_rot;
    math_matrix_4x4 mvp_no_rot_yflip;
 
    uint32_t flags;
@@ -624,8 +624,6 @@ typedef struct gl3_video_shader_ctx_init
    void *shader_data;
    enum rarch_shader_type shader_type;
 } gl3_video_shader_ctx_init_t;
-
-static const struct video_ortho gl3_default_ortho = {0, 1, 0, 1, -1, 1};
 
 static const float gl3_vertexes_flipped[8] = {
    0, 1,
@@ -1968,7 +1966,7 @@ static bool gfx_display_gl3_mesh_draw_static(void *data, unsigned video_dims,
       ibo = gl->meshes[slot].ibo;
    }
 
-   video_mvp_mesh(ubo, gl->mvp_no_rot.data, mvp, 0);
+   video_mvp_unit_mesh(ubo, mvp, 0);
    memcpy(ubo + 16, tint, 4 * sizeof(float));
    if (mesh->music)
    {
@@ -3408,38 +3406,17 @@ static bool gl3_recreate_fbo(
    return false;
 }
 
-static void gl3_set_projection(gl3_t *gl,
-      const struct video_ortho *ortho, bool allow_rotate)
+/* The unit projection is independent of viewport dimensions. */
+static void gl3_update_rotation(gl3_t *gl)
 {
-   float radians, cosine, sine;
-
-   /* Calculate projection. */
-   video_mvp_ortho(gl->mvp_no_rot.data, ortho->left, ortho->right,
-                    ortho->bottom, ortho->top, ortho->znear, ortho->zfar);
-
-   if (!allow_rotate)
-   {
-      gl->mvp = gl->mvp_no_rot;
-      return;
-   }
-
-   radians                 = M_PI * gl->rotation / 180.0f;
-   cosine                  = cosf(radians);
-   sine                    = sinf(radians);
-   video_mvp_affine(gl->mvp.data, gl->mvp_no_rot.data,
+   float radians = M_PI * gl->rotation / 180.0f;
+   float cosine  = cosf(radians);
+   float sine    = sinf(radians);
+   video_mvp_affine(gl->mvp_rotated.data, gl->mvp_no_rot.data,
          cosine, -sine, sine, cosine, 0, 0, 0);
-
-   memcpy(gl->mvp_no_rot_yflip.data, gl->mvp_no_rot.data, sizeof(gl->mvp_no_rot.data));
-   MAT_ELEM_4X4(gl->mvp_no_rot_yflip, 1, 0) *= -1.0f;
-   MAT_ELEM_4X4(gl->mvp_no_rot_yflip, 1, 1) *= -1.0f;
-   MAT_ELEM_4X4(gl->mvp_no_rot_yflip, 1, 2) *= -1.0f;
-   MAT_ELEM_4X4(gl->mvp_no_rot_yflip, 1, 3) *= -1.0f;
-
-   memcpy(gl->mvp_yflip.data, gl->mvp.data, sizeof(gl->mvp.data));
-   MAT_ELEM_4X4(gl->mvp_yflip, 1, 0) *= -1.0f;
-   MAT_ELEM_4X4(gl->mvp_yflip, 1, 1) *= -1.0f;
-   MAT_ELEM_4X4(gl->mvp_yflip, 1, 2) *= -1.0f;
-   MAT_ELEM_4X4(gl->mvp_yflip, 1, 3) *= -1.0f;
+   video_mvp_affine(gl->mvp_yflip.data, gl->mvp_no_rot.data,
+         cosine, -sine, -sine, -cosine, 0, 0, 0);
+   gl->mvp = &gl->mvp_rotated;
 }
 
 static void gl3_set_viewport(gl3_t *gl,
@@ -3453,7 +3430,7 @@ static void gl3_set_viewport(gl3_t *gl,
          (gl->flags & GL3_FLAG_KEEP_ASPECT) ? true : false, false);
 
    glViewport(VIDEO_POS_X(gl->vp.pos), VIDEO_POS_Y(gl->vp.pos), VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims));
-   gl3_set_projection(gl, &gl3_default_ortho, allow_rotate);
+   gl->mvp = allow_rotate ? &gl->mvp_rotated : &gl->mvp_no_rot;
 
    /* Set last backbuffer viewport. */
    if (!force_full)
@@ -4557,6 +4534,9 @@ static void *gl3_init(const video_info_t *video)
    /* gl must exist before the context lookup writes its flags. */
    if (!gl || !(ctx_driver = gl3_get_context(gl)))
       goto error;
+   video_mvp_unit(gl->mvp_no_rot.data, 0);
+   video_mvp_unit(gl->mvp_no_rot_yflip.data, 1);
+   gl3_update_rotation(gl);
 #ifdef HAVE_RECORD_PYROWAVE_GL
    retro_atomic_int_init(&gl->pyrowave_format, 0);
 #endif
@@ -5655,7 +5635,7 @@ static void gl3_set_rotation(void *data, unsigned rotation)
       gl->rotation = 90 * rotation;
    else
       gl->rotation = 270 * rotation;
-   gl3_set_projection(gl, &gl3_default_ortho, true);
+   gl3_update_rotation(gl);
 }
 
 static void gl3_viewport_info(void *data, struct video_viewport *vp)
@@ -6433,7 +6413,7 @@ static GL3_NOINLINE void gl3_renderchain_render(
       gl->chain.coords.vertices = 4;
 
       gl->chain.shader->set_coords(gl->chain.shader_data, &gl->chain.coords);
-      gl->chain.shader->set_mvp(gl->chain.shader_data, &gl->mvp);
+      gl->chain.shader->set_mvp(gl->chain.shader_data, gl->mvp);
 
       glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
    }
@@ -6500,7 +6480,7 @@ static GL3_NOINLINE void gl3_renderchain_render(
    gl->chain.coords.vertices  = 4;
 
    gl->chain.shader->set_coords(gl->chain.shader_data, &gl->chain.coords);
-   gl->chain.shader->set_mvp(gl->chain.shader_data, &gl->mvp);
+   gl->chain.shader->set_mvp(gl->chain.shader_data, gl->mvp);
 
    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
@@ -8589,7 +8569,7 @@ static void gl3_views_render(gl3_t *gl,
    const video_views_layout_t *layout = &video_info->views_layout;
    /* View textures keep the frame's orientation, so its mvp. */
    const float *mvp = (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT)
-      ? gl->mvp.data : gl->mvp_yflip.data;
+      ? gl->mvp->data : gl->mvp_yflip.data;
    unsigned target_dims   = blend ? layout->canvas_dims : dims;
    unsigned target_height = VIDEO_SCALE_H(target_dims);
    bool views_stack       = gl3_views_blends_ready(gl)
@@ -10545,7 +10525,7 @@ pick_views:
       gl->chain.coords.vertices = 4;
 
       gl->chain.shader->set_coords(gl->chain.shader_data, &gl->chain.coords);
-      gl->chain.shader->set_mvp(gl->chain.shader_data, &gl->mvp);
+      gl->chain.shader->set_mvp(gl->chain.shader_data, gl->mvp);
 
       glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
@@ -10723,7 +10703,7 @@ pick_views:
                && (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT),
                &gl->filter_chain_vp, &gl->filter_chain_vp,
                (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT)
-               ? gl->mvp.data
+               ? gl->mvp->data
                : gl->mvp_yflip.data, gl->video_info.smooth);
          glBindFramebuffer(GL_FRAMEBUFFER, 0);
       }
@@ -10740,7 +10720,7 @@ pick_views:
          gl3_filter_chain_build_viewport_pass(filter_chain,
                &gl->filter_chain_vp,
                (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT)
-               ? gl->mvp.data
+               ? gl->mvp->data
                : gl->mvp_yflip.data);
          gl3_filter_chain_end_frame(filter_chain);
       }
@@ -10752,7 +10732,7 @@ pick_views:
    if (xr_draw)
    {
       memcpy(gl->xr.mvp, (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT)
-            ? gl->mvp.data : gl->mvp_yflip.data, sizeof(gl->xr.mvp));
+            ? gl->mvp->data : gl->mvp_yflip.data, sizeof(gl->xr.mvp));
       xr_frame_dims = views ? gl->vp.dims : gl->filter_chain_vp.dims;
    }
 #endif

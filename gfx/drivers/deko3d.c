@@ -1607,7 +1607,7 @@ static bool gfx_display_dk3d_mesh_draw(void *data, unsigned video_dims,
          return false;
    }
 
-   video_mvp_unit_mesh(ubo.mvp.data, mvp);
+   video_mvp_unit_mesh(ubo.mvp.data, mvp, 0);
    memcpy(ubo.tint, tint, sizeof(ubo.tint));
    memset(ubo.music, 0, sizeof(ubo.music));
    if (mesh->music)
@@ -2867,7 +2867,7 @@ static void *dk3d_init(const video_info_t *video)
    dk->vp.full_dims     = dk->surface_dims;
    dk->vp.dims          = dk->surface_dims;
    /* ortho over the unit square, bottom-up */
-   video_mvp_ortho(dk->mvp_default.data, 0.0f, 1.0f, 0.0f, 1.0f, -1.0f, 1.0f);
+   video_mvp_unit(dk->mvp_default.data, 0);
 
    dkDeviceMakerDefaults(&dm);
    dm.flags   = DkDeviceFlags_DepthZeroToOne | DK3D_ORIGIN;

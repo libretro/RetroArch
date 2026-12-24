@@ -639,16 +639,6 @@ struct video_fbo_rect
    unsigned dims;
 };
 
-struct video_ortho
-{
-   float left;
-   float right;
-   float bottom;
-   float top;
-   float znear;
-   float zfar;
-};
-
 struct video_tex_info
 {
    unsigned int tex;

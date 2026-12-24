@@ -13,7 +13,8 @@ SRC    := gfx_display_mesh_test.c $(RA)/gfx/gfx_display.c \
 
 all: gfx_display_mesh_test stream_driver_test stream_driver_nohdr_test
 
-gfx_display_mesh_test: $(SRC) $(RA)/gfx/gfx_display.h $(RA)/gfx/gfx_mesh_types.h $(RA)/gfx/common/menu_ribbon.h \
+gfx_display_mesh_test: $(SRC) ../matrix_reference.h $(RA)/gfx/common/video_mvp.h \
+                      $(RA)/gfx/gfx_display.h $(RA)/gfx/gfx_mesh_types.h $(RA)/gfx/common/menu_ribbon.h \
                       $(RA)/gfx/common/menu_bloom.h
 	$(CC) $(CFLAGS) -no-pie -o $@ $(SRC) -no-pie \
 	   -Wl,--unresolved-symbols=ignore-all -lm

@@ -4253,7 +4253,7 @@ static bool gfx_display_vk_mesh_draw(void *data, unsigned video_dims,
 
    /* The display's 0..1 space is bottom-up, as draw() bakes it: y
     * becomes w - y, the homogeneous 1 - y, before the display's MVP */
-   video_mvp_mesh(ubo->mvp.data, vk->mvp_no_rot.data, mvp, 1);
+   video_mvp_unit_mesh(ubo->mvp.data, mvp, 1);
 
    /* The whole display, as draw() sets it for a strip at the origin;
     * the viewport a quad before this one left is its own */
@@ -10181,6 +10181,8 @@ static void *vulkan_init(const video_info_t *video)
 
    if (!(vk = (vk_t*)calloc(1, sizeof(*vk))))
       return NULL;
+   video_mvp_unit(vk->mvp_no_rot.data, 0);
+   vk->mvp_menu = vk->mvp_no_rot;
 #ifdef HAVE_PYROWAVE
    retro_atomic_int_init(&vk->pyrowave_format, 0);
 #endif
@@ -11304,21 +11306,15 @@ static bool vulkan_set_shader(void *data,
    return ok;
 }
 
-static void vulkan_set_projection(vk_t *vk,
-      struct video_ortho *ortho, bool allow_rotate)
+static void vulkan_set_projection(vk_t *vk, bool allow_rotate)
 {
    float radians, cosine, sine;
    float tx = vk->translate_x / (float)VIDEO_SCALE_W(vk->vp.dims);
    float ty = vk->translate_y / (float)VIDEO_SCALE_H(vk->vp.dims);
 
-   /* Calculate projection. */
-   video_mvp_ortho(vk->mvp_no_rot.data, ortho->left, ortho->right,
-         ortho->bottom, ortho->top, ortho->znear, ortho->zfar);
-
    /* Negative offsets also apply to the unrotated menu. */
-   vk->mvp_menu = vk->mvp_no_rot;
-   vk->mvp_menu.data[12] += tx;
-   vk->mvp_menu.data[13] += ty;
+   vk->mvp_menu.data[12] = tx - 1.0f;
+   vk->mvp_menu.data[13] = ty - 1.0f;
    if (!allow_rotate)
       vk->mvp = vk->mvp_menu;
    else
@@ -11334,7 +11330,6 @@ static void vulkan_set_projection(vk_t *vk,
 static void vulkan_set_rotation(void *data, unsigned rotation)
 {
    vk_t *vk               = (vk_t*)data;
-   struct video_ortho ortho = {0, 1, 0, 1, -1, 1};
 
    if (!vk)
       return;
@@ -11343,7 +11338,7 @@ static void vulkan_set_rotation(void *data, unsigned rotation)
     * spelling of this comment. */
    vk->rotation_raw = rotation;
    vk->rotation = 270 * rotation;
-   vulkan_set_projection(vk, &ortho, true);
+   vulkan_set_projection(vk, true);
 }
 
 static void vulkan_set_video_mode(void *data,
@@ -11378,7 +11373,6 @@ static void vulkan_set_video_mode(void *data,
 static void vulkan_set_viewport(void *data, unsigned dims,
       bool force_full, bool allow_rotate)
 {
-   struct video_ortho ortho  = {0, 1, 0, 1, -1, 1};
    vk_t *vk                  = (vk_t*)data;
 
    vk->vp.full_dims   = dims;
@@ -11401,7 +11395,7 @@ static void vulkan_set_viewport(void *data, unsigned dims,
    else
       vk->translate_y = 0.0;
 
-   vulkan_set_projection(vk, &ortho, allow_rotate);
+   vulkan_set_projection(vk, allow_rotate);
 
    /* Set last backbuffer viewport. */
    if (!force_full)

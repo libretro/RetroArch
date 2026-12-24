@@ -635,8 +635,6 @@ static const shader_backend_t *gl2_shader_ctx_drivers[] = {
    NULL
 };
 
-static struct video_ortho default_ortho = {0, 1, 0, 1, -1, 1};
-
 /* Used for the last pass when rendering to the back buffer. */
 static const GLfloat vertexes_flipped[8] = {
    0, 1,
@@ -1353,7 +1351,7 @@ static bool gfx_display_gl2_mesh_draw_static(void *data, unsigned video_dims,
       ibo = gl->meshes[slot].ibo;
    }
 
-   video_mvp_mesh(out.data, gl->mvp_no_rot.data, mvp, 0);
+   video_mvp_unit_mesh(out.data, mvp, 0);
 
    /* The whole display, as draw() sets it for a strip at the origin */
    glViewport(0, 0, VIDEO_SCALE_W(video_dims), VIDEO_SCALE_H(video_dims));
@@ -2147,26 +2145,15 @@ static bool gl2_recreate_fbo(
    return false;
 }
 
-static void gl2_set_projection(gl2_t *gl,
-      struct video_ortho *ortho, bool allow_rotate)
+/* The unit projection is independent of viewport dimensions. */
+static void gl2_update_rotation(gl2_t *gl)
 {
-   float radians, cosine, sine;
-
-   /* Calculate projection. */
-   video_mvp_ortho(gl->mvp_no_rot.data, ortho->left, ortho->right,
-         ortho->bottom, ortho->top, ortho->znear, ortho->zfar);
-
-   if (!allow_rotate)
-   {
-      gl->mvp = gl->mvp_no_rot;
-      return;
-   }
-
-   radians                 = M_PI * gl->rotation / 180.0f;
-   cosine                  = cosf(radians);
-   sine                    = sinf(radians);
-   video_mvp_affine(gl->mvp.data, gl->mvp_no_rot.data,
+   float radians = M_PI * gl->rotation / 180.0f;
+   float cosine  = cosf(radians);
+   float sine    = sinf(radians);
+   video_mvp_affine(gl->mvp_rotated.data, gl->mvp_no_rot.data,
          cosine, -sine, sine, cosine, 0, 0, 0);
+   gl->mvp = &gl->mvp_rotated;
 }
 
 static void gl2_set_viewport(gl2_t *gl,
@@ -2180,7 +2167,7 @@ static void gl2_set_viewport(gl2_t *gl,
          (gl->flags & GL2_FLAG_KEEP_ASPECT) ? true : false, false);
 
    glViewport(VIDEO_POS_X(gl->vp.pos), VIDEO_POS_Y(gl->vp.pos), VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims));
-   gl2_set_projection(gl, &default_ortho, allow_rotate);
+   gl->mvp = allow_rotate ? &gl->mvp_rotated : &gl->mvp_no_rot;
 
    /* Set last backbuffer viewport. */
    if (!force_full)
@@ -2276,7 +2263,7 @@ static GL2_NOINLINE void gl2_renderchain_render(
       gl->coords.vertices = 4;
 
       gl->shader->set_coords(gl->shader_data, &gl->coords);
-      gl->shader->set_mvp(gl->shader_data, &gl->mvp);
+      gl->shader->set_mvp(gl->shader_data, gl->mvp);
 
       glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
    }
@@ -2350,7 +2337,7 @@ static GL2_NOINLINE void gl2_renderchain_render(
    gl->coords.vertices  = 4;
 
    gl->shader->set_coords(gl->shader_data, &gl->coords);
-   gl->shader->set_mvp(gl->shader_data, &gl->mvp);
+   gl->shader->set_mvp(gl->shader_data, gl->mvp);
 
    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
@@ -4402,7 +4389,7 @@ static void gl2_set_rotation(void *data, unsigned rotation)
       return;
 
    gl->rotation = 90 * rotation;
-   gl2_set_projection(gl, &default_ortho, true);
+   gl2_update_rotation(gl);
 }
 
 static void gl2_set_video_mode(void *data, unsigned dims,
@@ -6940,7 +6927,7 @@ static void gl2_views_draw_direct(gl2_t *gl,
       glUniform4f(gl->views.rect.loc_clamp,
             s0 + 0.5f / tw, MIN(t0, t1) + 0.5f / th,
             s1 - 0.5f / tw, MAX(t0, t1) - 0.5f / th);
-   gl2_views_quad(gl, &gl->views.rect, &gl->mvp, coords);
+   gl2_views_quad(gl, &gl->views.rect, gl->mvp, coords);
    glDisable(GL_SCISSOR_TEST);
    /* The frame's own, which a preset's first pass reads */
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_filter);
@@ -8848,8 +8835,7 @@ static void gl2_window_ui_direct(gl2_t *gl, video_frame_info_t *video_info,
 {
    video_views_ui_dims_t saved;
    struct video_viewport vp    = gl->vp;
-   math_matrix_4x4 mvp         = gl->mvp;
-   math_matrix_4x4 mvp_no_rot  = gl->mvp_no_rot;
+   const math_matrix_4x4 *mvp  = gl->mvp;
    unsigned out_vp_dims        = gl->out_vp_dims;
    glDisable(GL_SCISSOR_TEST);
    video_views_ui_enter(&saved, &video_info->dims, &gl->video_dims, dims);
@@ -8859,7 +8845,6 @@ static void gl2_window_ui_direct(gl2_t *gl, video_frame_info_t *video_info,
    video_views_ui_leave(&saved, &video_info->dims, &gl->video_dims);
    gl->vp          = vp;
    gl->mvp         = mvp;
-   gl->mvp_no_rot  = mvp_no_rot;
    gl->out_vp_dims = out_vp_dims;
    glViewport(VIDEO_POS_X(gl->vp.pos), VIDEO_POS_Y(gl->vp.pos),
          VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims));
@@ -9808,7 +9793,7 @@ pick_views:
    gl->coords.vertices  = 4;
 
    gl->shader->set_coords(gl->shader_data, &gl->coords);
-   gl->shader->set_mvp(gl->shader_data, &gl->mvp);
+   gl->shader->set_mvp(gl->shader_data, gl->mvp);
 
    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
@@ -10947,6 +10932,8 @@ static void *gl2_init(const video_info_t *video)
    /* gl must exist before the context lookup writes its flags. */
    if (!gl)
       goto error;
+   video_mvp_unit(gl->mvp_no_rot.data, 0);
+   gl2_update_rotation(gl);
    retro_atomic_int_init(&gl->hw_ring, 0);
    if (!(ctx_driver = gl2_get_context(gl)))
       goto error;

@@ -339,8 +339,7 @@ static void vertex_usse_free(SceUID uid);
 static void gxm_render_overlay(void *data);
 static uintptr_t gxm_load_texture(void *video_data, void *data,
       bool threaded, enum texture_filter_type filter_type);
-static void gxm_set_projection(vita_video_t *vita,
-      struct video_ortho *ortho, bool allow_rotate);
+static void gxm_set_projection(vita_video_t *vita, bool allow_rotate);
 
 
 static void *gpu_alloc(SceKernelMemBlockType type, unsigned int size,
@@ -1857,7 +1856,6 @@ static void gxm_font_render_message(
 static void gxm_set_viewport_wrapper(void *data, unsigned dims,
       bool force_full, bool allow_rotate)
 {
-   struct video_ortho ortho  = {0, 1, 0, 1, -1, 1};
    vita_video_t *vita        = (vita_video_t*)data;
 
    vita->vp.full_dims   = dims;
@@ -1866,7 +1864,7 @@ static void gxm_set_viewport_wrapper(void *data, unsigned dims,
 
    gxm_set_viewport(VIDEO_POS_X(vita->vp.pos), VIDEO_POS_Y(vita->vp.pos), VIDEO_SCALE_W(vita->vp.dims),
    VIDEO_SCALE_H(vita->vp.dims));
-   gxm_set_projection(vita, &ortho, allow_rotate);
+   gxm_set_projection(vita, allow_rotate);
 }
 
 static void gxm_font_render_msg(
@@ -1978,6 +1976,7 @@ static void *gxm_gfx_init(const video_info_t *video)
 
    if (!vita)
       return NULL;
+   video_mvp_unit(vita->mvp_no_rot.data, 0);
 
 
    gxm_init_internal((1 * 1024 * 1024), SCE_GXM_MULTISAMPLE_4X,
@@ -2406,14 +2405,9 @@ static void gxm_free(void *data)
    }
 }
 
-static void gxm_set_projection(vita_video_t *vita,
-      struct video_ortho *ortho, bool allow_rotate)
+static void gxm_set_projection(vita_video_t *vita, bool allow_rotate)
 {
    float radians, cosine, sine;
-
-   /* Calculate projection. */
-   video_mvp_ortho(vita->mvp_no_rot.data, ortho->left, ortho->right,
-         ortho->bottom, ortho->top, ortho->znear, ortho->zfar);
 
    if (!allow_rotate)
    {
@@ -2432,14 +2426,13 @@ static void gxm_set_rotation(void *data,
       unsigned rotation)
 {
   vita_video_t *vita       = (vita_video_t*)data;
-  struct video_ortho ortho = {0, 1, 0, 1, -1, 1};
 
   if (!vita)
      return;
 
   vita->rotation           = rotation;
   vita->should_resize      = true;
-  gxm_set_projection(vita, &ortho, true);
+  gxm_set_projection(vita, true);
 }
 
 static void gxm_viewport_info(void *data,

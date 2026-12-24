@@ -2541,7 +2541,7 @@ static bool gfx_display_d3d11_mesh_draw_static(void *data, unsigned video_dims,
                D3D11_MAP_WRITE_DISCARD, 0, &mapped)) || !mapped.pData)
       return false;
    ubo = (struct mesh_ubo*)mapped.pData;
-   video_mvp_unit_mesh(ubo->mvp.data, mvp);
+   video_mvp_unit_mesh(ubo->mvp.data, mvp, 0);
    memcpy(ubo->tint, tint, sizeof(ubo->tint));
    memset(ubo->music, 0, sizeof(ubo->music));
    if (mesh->music)
@@ -6032,7 +6032,7 @@ static void *d3d11_gfx_init(const video_info_t* video)
 
    d3d11->menu.texture.desc.Usage = D3D11_USAGE_DEFAULT;
 
-   video_mvp_ortho(d3d11->ubo_values.mvp.data, 0.0f, 1.0f, 0.0f, 1.0f, -1.0f, 1.0f);
+   video_mvp_unit(d3d11->ubo_values.mvp.data, 0);
 
    d3d11->ubo_values.OutputSize.width  = d3d11->viewport.Width;
    d3d11->ubo_values.OutputSize.height = d3d11->viewport.Height;

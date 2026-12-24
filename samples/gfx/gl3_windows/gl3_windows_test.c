@@ -103,7 +103,7 @@ typedef struct gl3
    GLuint menu_texture;
    unsigned video_dims;
    unsigned out_vp_dims;
-   struct { float data[16]; } mvp, mvp_yflip, mvp_no_rot;
+   struct { float data[16]; } mvp_rotated, mvp_yflip, mvp_no_rot, *mvp;
    struct video_viewport vp;
    struct gl3_viewport filter_chain_vp;
    struct { bool active; bool tex_fp16; unsigned content_hdr_mode; } scrgb;
@@ -568,6 +568,7 @@ static void reset(void)
       if (gl.windows.held.live & (1u << w))
          gl3_window_retire(&gl, w, false);
    memset(&gl, 0, sizeof(gl));
+   gl.mvp = &gl.mvp_rotated;
    memset(&cx, 0, sizeof(cx));
    memset(&fe, 0, sizeof(fe));
    memset(&frame, 0, sizeof(frame));
