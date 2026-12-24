@@ -4100,7 +4100,7 @@ static bool avr_audio(void *data, const struct record_audio_data *audio)
 }
 
 static const record_driver_t avr_driver = {
-   avr_init, avr_free, avr_video, avr_audio, avr_finalize, "av-info-test", NULL
+   avr_init, avr_free, avr_video, avr_audio, avr_finalize, "av-info-test", NULL, NULL
 };
 
 static void lane_av_info_recording(void)
@@ -16302,7 +16302,7 @@ static bool reclane_push_audio(void *data,
 }
 
 static const record_driver_t reclane_driver = {
-   NULL, NULL, reclane_push_video, reclane_push_audio, NULL, "reclane", NULL
+   NULL, NULL, reclane_push_video, reclane_push_audio, NULL, "reclane", NULL, NULL
 };
 
 static void record_format_once(bool threaded)
@@ -16696,7 +16696,7 @@ static bool pixlane_skip_record(void *data, const struct record_video_data *v)
 }
 
 static const record_driver_t pixlane_skip_recorder = {
-   NULL, NULL, pixlane_skip_record, NULL, NULL, "conversion-skip", NULL
+   NULL, NULL, pixlane_skip_record, NULL, NULL, "conversion-skip", NULL, NULL
 };
 
 static void pixlane_skip_cache(void *userdata, const void *data,
@@ -17081,7 +17081,7 @@ static bool recread_push_video(void *data,
 }
 
 static const record_driver_t recread_rec_driver = {
-   NULL, NULL, recread_push_video, reclane_push_audio, NULL, "recread", NULL
+   NULL, NULL, recread_push_video, reclane_push_audio, NULL, "recread", NULL, NULL
 };
 
 static void record_reader_once(thread_video_t *thr, bool bgrx)

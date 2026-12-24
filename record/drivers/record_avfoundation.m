@@ -61,6 +61,7 @@ typedef struct record_avfoundation
    unsigned scaler_in_height;
 
    /* Audio properties */
+   CMAudioFormatDescriptionRef pcmFormat;
    unsigned channels;
 
    /* Dispatch queue for encoding */
@@ -73,6 +74,8 @@ static void avfoundation_release_handle(record_avfoundation_t *handle)
 {
    if (!handle)
       return;
+   if (handle->pcmFormat)
+      CFRelease(handle->pcmFormat);
    scaler_ctx_gen_reset(&handle->scaler);
 
    /* Release (MRC) / auto-release (ARC) the owned Objective-C objects,
@@ -470,7 +473,7 @@ static bool avfoundation_record_push_video(void *data,
 
          scaler->in_width   = src_w;
          scaler->in_height  = src_h;
-         scaler->in_stride  = abs(video_data->pitch);
+         scaler->in_stride  = video_data->pitch;
          scaler->out_width  = dst_w;
          scaler->out_height = dst_h;
          scaler->out_stride = (int)bytesPerRow;
@@ -506,39 +509,11 @@ static bool avfoundation_record_push_video(void *data,
 
       {
          struct scaler_ctx *scaler = &handle->scaler;
-         const void *frame_data    = video_data->data;
-         bool flip                 = video_data->pitch < 0;
-
-         /* Negative pitch means the frame is bottom-up (GPU readback).
-          * The data pointer is at the last row; walk back to the first
-          * so the scaler can read forward without overrunning the buffer. */
-         if (flip)
-            frame_data = (const uint8_t*)video_data->data
-                       + (int)video_data->pitch * ((int)src_h - 1);
-
-         scaler->in_stride  = abs(video_data->pitch);
+         /* data points at the logical first row even for bottom-up
+          * readback. Let the scaler walk the source in display order. */
+         scaler->in_stride  = video_data->pitch;
          scaler->out_stride = (int)bytesPerRow;
-         scaler_ctx_scale_direct(scaler, baseAddress, frame_data);
-
-         /* The scaler wrote rows top-to-bottom from the buffer start,
-          * but the negative pitch meant the image should be flipped.
-          * Swap rows in-place to restore correct orientation. */
-         if (flip)
-         {
-            uint8_t *top = (uint8_t*)baseAddress;
-            uint8_t *bot = top + bytesPerRow * (dst_h - 1);
-            while (top < bot)
-            {
-               for (size_t i = 0; i < bytesPerRow; i++)
-               {
-                  uint8_t tmp = top[i];
-                  top[i]      = bot[i];
-                  bot[i]      = tmp;
-               }
-               top += bytesPerRow;
-               bot -= bytesPerRow;
-            }
-         }
+         scaler_ctx_scale_direct(scaler, baseAddress, video_data->data);
       }
 
       CVPixelBufferUnlockBaseAddress(pixelBuffer, 0);
@@ -557,82 +532,94 @@ static bool avfoundation_record_push_video(void *data,
    return success;
 }
 
-static bool avfoundation_record_push_audio(void *data,
-      const struct record_audio_data *audio_data)
+static bool avfoundation_push_pcm(void *data, size_t frames,
+      record_audio_fill_t fill, const void *source)
 {
    record_avfoundation_t *handle = (record_avfoundation_t*)data;
    CMSampleBufferRef sampleBuffer       = NULL;
    CMBlockBufferRef blockBuffer         = NULL;
-   CMFormatDescriptionRef formatDesc    = NULL;
    OSStatus status;
    __block bool success                = false;
 
-   if (!handle || !handle->audioInput || !audio_data || !audio_data->data)
+   if (!handle || !handle->audioInput || !source)
       return false;
 
-   if (!handle->hasStarted)
+   if (!handle->hasStarted || !handle->channels
+         || frames > SIZE_MAX / sizeof(int16_t) / handle->channels)
       return false;
 
    @autoreleasepool
    {
-      size_t dataSize = audio_data->frames * sizeof(int16_t) * handle->channels;
+      size_t dataSize = frames * sizeof(int16_t) * handle->channels;
 
       /* Presentation time from cumulative sample count at source rate */
       CMTime presentationTime = CMTimeMake(
             handle->audioSampleCount, (int32_t)handle->sourceSampleRate);
-      handle->audioSampleCount += (int64_t)audio_data->frames;
+      handle->audioSampleCount += (int64_t)frames;
 
-      /* Create format description for raw PCM input at source rate.
-       * AVAssetWriter handles conversion to the AAC output rate. */
-      AudioStreamBasicDescription audioFormat;
-      audioFormat.mSampleRate       = handle->sourceSampleRate;
-      audioFormat.mFormatID         = kAudioFormatLinearPCM;
-      audioFormat.mFormatFlags      = kAudioFormatFlagIsSignedInteger
-                                    | kAudioFormatFlagIsPacked;
-      audioFormat.mBytesPerPacket   = sizeof(int16_t) * handle->channels;
-      audioFormat.mFramesPerPacket  = 1;
-      audioFormat.mBytesPerFrame    = sizeof(int16_t) * handle->channels;
-      audioFormat.mChannelsPerFrame = handle->channels;
-      audioFormat.mBitsPerChannel   = 16;
-      audioFormat.mReserved         = 0;
-
-      status = CMAudioFormatDescriptionCreate(NULL, &audioFormat,
-            0, NULL, 0, NULL, NULL, &formatDesc);
-      if (status != noErr)
+      if (!handle->pcmFormat)
       {
-         RARCH_WARN("[AVFoundation] Failed to create audio format description\n");
-         return false;
+         /* Create format description for raw PCM input at source rate.
+          * AVAssetWriter handles conversion to the AAC output rate. */
+         CMAudioFormatDescriptionRef format = NULL;
+         AudioStreamBasicDescription audioFormat;
+         audioFormat.mSampleRate       = handle->sourceSampleRate;
+         audioFormat.mFormatID         = kAudioFormatLinearPCM;
+         audioFormat.mFormatFlags      = kAudioFormatFlagIsSignedInteger
+                                       | kAudioFormatFlagIsPacked;
+         audioFormat.mBytesPerPacket   = sizeof(int16_t) * handle->channels;
+         audioFormat.mFramesPerPacket  = 1;
+         audioFormat.mBytesPerFrame    = sizeof(int16_t) * handle->channels;
+         audioFormat.mChannelsPerFrame = handle->channels;
+         audioFormat.mBitsPerChannel   = 16;
+         audioFormat.mReserved         = 0;
+
+         status = CMAudioFormatDescriptionCreate(NULL, &audioFormat,
+               0, NULL, 0, NULL, NULL, &format);
+         if (status != noErr)
+         {
+            RARCH_WARN("[AVFoundation] Failed to create audio format description\n");
+            return false;
+         }
+         handle->pcmFormat = format;
       }
 
-      /* Create block buffer with copy of audio data */
+      /* The writer may retain the samples after this push returns. */
       status = CMBlockBufferCreateWithMemoryBlock(NULL,
             NULL, dataSize, NULL, NULL, 0, dataSize,
             kCMBlockBufferAssureMemoryNowFlag, &blockBuffer);
       if (status != noErr)
       {
-         CFRelease(formatDesc);
          RARCH_WARN("[AVFoundation] Failed to create block buffer\n");
          return false;
       }
 
-      status = CMBlockBufferReplaceDataBytes(
-            audio_data->data, blockBuffer, 0, dataSize);
-      if (status != noErr)
+      if (fill)
+      {
+         char *dst = NULL;
+         size_t span = 0;
+         status = CMBlockBufferGetDataPointer(blockBuffer, 0, &span, NULL, &dst);
+         if (status != noErr || !dst || span < dataSize)
+         {
+            CFRelease(blockBuffer);
+            return false;
+         }
+         fill((int16_t*)dst, source, 0, frames);
+      }
+      else if (CMBlockBufferReplaceDataBytes(source, blockBuffer, 0, dataSize) != noErr)
       {
          CFRelease(blockBuffer);
-         CFRelease(formatDesc);
          RARCH_WARN("[AVFoundation] Failed to copy audio data\n");
          return false;
       }
 
       /* Create sample buffer */
       status = CMAudioSampleBufferCreateWithPacketDescriptions(NULL,
-            blockBuffer, true, NULL, NULL, formatDesc,
-            (CMItemCount)audio_data->frames,
+            blockBuffer, true, NULL, NULL, handle->pcmFormat,
+            (CMItemCount)frames,
             presentationTime, NULL, &sampleBuffer);
 
       CFRelease(blockBuffer);
-      CFRelease(formatDesc);
 
       if (status != noErr)
       {
@@ -651,6 +638,24 @@ static bool avfoundation_record_push_audio(void *data,
    }
 
    return success;
+}
+
+static bool avfoundation_record_push_audio(void *data,
+      const struct record_audio_data *audio_data)
+{
+   return audio_data && avfoundation_push_pcm(data, audio_data->frames,
+         NULL, audio_data->data);
+}
+
+static enum record_audio_convert_result avfoundation_push_audio_convert(
+      void *data, size_t frames, unsigned channels,
+      record_audio_fill_t fill, const void *source)
+{
+   record_avfoundation_t *handle = (record_avfoundation_t*)data;
+   if (!handle || !fill || !channels || channels != handle->channels)
+      return RECORD_CONVERT_FALLBACK;
+   return avfoundation_push_pcm(data, frames, fill, source)
+      ? RECORD_CONVERT_HANDLED : RECORD_CONVERT_FAILED;
 }
 
 static bool avfoundation_record_finalize(void *data)
@@ -710,5 +715,5 @@ const record_driver_t record_avfoundation = {
    avfoundation_record_push_video,
    avfoundation_record_push_audio,
    avfoundation_record_finalize,
-   "avfoundation", NULL
+   "avfoundation", avfoundation_push_audio_convert, NULL
 };

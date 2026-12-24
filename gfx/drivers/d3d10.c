@@ -56,6 +56,7 @@
 #include "../common/win32_common.h"
 #include "../video_shader_parse.h"
 #include "../common/dxgi_common.h"
+#include <gfx/scaler/pixconv.h>
 #include <d3d10.h>
 #include "../common/d3dcompiler_common.h"
 #include "../common/d3d_builtin.h"
@@ -6334,7 +6335,42 @@ static void d3d10_record_capture(d3d10_video_t *d3d10)
    Release(back_buffer);
 }
 
-static bool d3d10_gfx_read_viewport(void* data, uint8_t* buffer, bool is_idle)
+static bool d3d10_read_bgrx(uint8_t *dst, const uint8_t *src, unsigned pitch,
+      DXGI_FORMAT format, unsigned tex_w, unsigned tex_h,
+      const struct video_viewport *vp)
+{
+   int w = (int)VIDEO_SCALE_W(vp->dims);
+   int h = (int)VIDEO_SCALE_H(vp->dims);
+   int x = VIDEO_POS_X(vp->pos);
+   int y = VIDEO_POS_Y(vp->pos);
+   int left = x < 0 ? -x : 0;
+   int top = y < 0 ? -y : 0;
+   int right = (int)tex_w - x;
+   int bottom = (int)tex_h - y;
+
+   if (format != DXGI_FORMAT_B8G8R8A8_UNORM
+         && format != DXGI_FORMAT_R8G8B8A8_UNORM)
+      return false;
+   if (right > w)
+      right = w;
+   if (bottom > h)
+      bottom = h;
+   if (left || top || right < w || bottom < h)
+      memset(dst, 0, (size_t)w * h * 4);
+   if (right <= left || bottom <= top)
+      return true;
+
+   dst += ((size_t)top * w + left) * 4;
+   src += (size_t)(y + top) * pitch + (x + left) * 4;
+   if (format == DXGI_FORMAT_B8G8R8A8_UNORM)
+      conv_copy_32(dst, src, right - left, bottom - top, w * 4, pitch);
+   else
+      conv_argb8888_abgr8888(dst, src, right - left, bottom - top, w * 4, pitch);
+   return true;
+}
+
+static bool d3d10_read_viewport(void* data, uint8_t* buffer, bool is_idle,
+      bool bgrx)
 {
    d3d10_video_t* d3d10 = (d3d10_video_t*)data;
    D3D10Texture2D staging;
@@ -6405,6 +6441,13 @@ static bool d3d10_gfx_read_viewport(void* data, uint8_t* buffer, bool is_idle)
 
    staging->lpVtbl->GetDesc(staging, &desc);
    src       = (const uint8_t*)mapped.pData;
+   if (bgrx)
+   {
+      ret = d3d10_read_bgrx(buffer, src, mapped.RowPitch, desc.Format,
+            desc.Width, desc.Height, &d3d10->vp);
+      staging->lpVtbl->Unmap(staging, 0);
+      return ret;
+   }
    vp_x      = (VIDEO_POS_X(d3d10->vp.pos) > 0) ? VIDEO_POS_X(d3d10->vp.pos) : 0;
    vp_y      = (VIDEO_POS_Y(d3d10->vp.pos) > 0) ? VIDEO_POS_Y(d3d10->vp.pos) : 0;
    vp_width  = VIDEO_SCALE_W(d3d10->vp.dims);
@@ -6455,6 +6498,18 @@ static bool d3d10_gfx_read_viewport(void* data, uint8_t* buffer, bool is_idle)
 
    staging->lpVtbl->Unmap(staging, 0);
    return ret;
+}
+
+static bool d3d10_gfx_read_viewport(void* data, uint8_t* buffer, bool is_idle)
+{
+   return d3d10_read_viewport(data, buffer, is_idle, false);
+}
+
+static bool d3d10_gfx_read_viewport_bgrx(void *data, uint8_t *buffer,
+      bool is_idle, bool *bottom_up)
+{
+   *bottom_up = false;
+   return d3d10_read_viewport(data, buffer, is_idle, true);
 }
 
 static void d3d10_set_menu_texture_frame(
@@ -7192,7 +7247,7 @@ video_driver_t video_d3d10 = {
 #ifdef HAVE_OPENXR
    NULL, /* set_vr_content_info */
 #endif
-   NULL, /* read_viewport_bgrx */
+   d3d10_gfx_read_viewport_bgrx,
    false, /* max_geometry_in_place */
    false, /* views_images */
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))

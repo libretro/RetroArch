@@ -560,7 +560,7 @@ static bool record_pyrowave_tap_remove(record_pyrowave_context_t *c)
 
 const record_driver_t record_pyrowave = {
    record_pyrowave_init, record_pyrowave_release_context, NULL, record_pyrowave_audio,
-   record_pyrowave_finalize, "pyrowave", record_pyrowave_audio_convert
+   record_pyrowave_finalize, "pyrowave", record_pyrowave_audio_convert, NULL
 };
 
 bool record_pyrowave_frame_info(struct video_frame_info *info, bool capture)
@@ -961,7 +961,7 @@ void record_pyrowave_poll(void)
    }
 }
 #else
-const record_driver_t record_pyrowave = { NULL, NULL, NULL, NULL, NULL, "pyrowave", NULL };
+const record_driver_t record_pyrowave = { NULL, NULL, NULL, NULL, NULL, "pyrowave", NULL, NULL };
 bool record_pyrowave_frontend_active(void) { return false; }
 bool record_pyrowave_frontend_pause(void) { return false; }
 bool record_pyrowave_reset_pending(void) { return false; }

@@ -86,6 +86,15 @@ static void paint(uint32_t *fb, ptrdiff_t stride, unsigned n)
    }
 }
 
+static bool paint_readback(void *data, uint8_t *dst, bool idle, bool *bottom_up)
+{
+   unsigned n = *(unsigned*)data;
+   *bottom_up = (n & 2) != 0;
+   paint((uint32_t*)dst + (*bottom_up ? (H - 1) * W : 0),
+         *bottom_up ? -(ptrdiff_t)W : W, n);
+   return !idle; /* simulate a written but unavailable frame */
+}
+
 /* Exercise both row packing and whole-frame copies in either orientation. */
 #define PAD 24
 
@@ -369,6 +378,7 @@ static int run(bool drop, bool rotated_dupes)
    memset(pcm, 0, sizeof(pcm));
    for (n = 0; n < FRAMES; n++)
    {
+      bool handled = false;
       {
          unsigned stride = (n & 1) ? W + PAD : W;
          uint32_t *pixels = (n & 1) ? fbp : fb;
@@ -386,7 +396,14 @@ static int run(bool drop, bool rotated_dupes)
       vid.is_dupe = rotated_dupes && n % 3 == 2;
       if (vid.is_dupe)
          vid.data = NULL;
-      if (!record_ffmpeg.push_video(rec, &vid))
+      if (!fault_mode && !rotated_dupes && !drop && !n
+            && !record_ffmpeg.push_video_readback(rec, vid.dims, &n,
+               paint_readback, true))
+         return 1;
+      if (!fault_mode && !rotated_dupes && !(n & 1))
+         handled = record_ffmpeg.push_video_readback(rec, vid.dims, &n,
+               paint_readback, false);
+      if (!handled && !record_ffmpeg.push_video(rec, &vid))
       {
          if (fault_mode >= 14)
          {

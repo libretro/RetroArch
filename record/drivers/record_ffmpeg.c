@@ -1944,7 +1944,7 @@ static void ffmpeg_video_fifo_write(ffmpeg_t *handle,
 }
 
 static bool ffmpeg_push_video_impl(void *data,
-      const struct record_video_data *vid)
+      const struct record_video_data *vid, bool *reserved)
 {
    unsigned rows;
    size_t video_bytes;
@@ -1992,7 +1992,7 @@ static bool ffmpeg_push_video_impl(void *data,
    handle->video_frames_in++;
 
    /* Drop mode: a full queue costs this frame, never the frontend. */
-   if (     handle->allow_frame_drop
+   if (     !reserved && handle->allow_frame_drop
          && !ffmpeg_video_fifo_has_room(handle, video_bytes))
    {
       /* Counted, and said once when the recording ends */
@@ -2007,7 +2007,7 @@ static bool ffmpeg_push_video_impl(void *data,
       if (!retro_atomic_load_acquire_int(&handle->alive))
          return false;
 
-      if (ffmpeg_video_fifo_has_room(handle, video_bytes))
+      if (reserved || ffmpeg_video_fifo_has_room(handle, video_bytes))
          break;
 
       key = retro_eventcount_prepare_wait(&handle->space);
@@ -2039,8 +2039,16 @@ static bool ffmpeg_push_video_impl(void *data,
    /* Frame first, attr last: the encoder takes the attr as the
     * signal that a whole frame is behind it, and the ring's
     * release/acquire on each write orders the rows before it. */
-   ffmpeg_video_fifo_write(handle, (const uint8_t*)vid->data,
-         vid->pitch, rows, (size_t)attr.vid.pitch);
+   if (reserved)
+   {
+      if (vid->pitch < 0)
+         attr.vid.pitch = -attr.vid.pitch;
+      retro_spsc_write_end(&handle->video_fifo, video_bytes);
+      *reserved = false;
+   }
+   else
+      ffmpeg_video_fifo_write(handle, (const uint8_t*)vid->data,
+            vid->pitch, rows, (size_t)attr.vid.pitch);
 
    retro_spsc_write(&handle->attr_fifo, &attr, sizeof(attr));
    retro_eventcount_notify(&handle->data);
@@ -2145,13 +2153,46 @@ static bool ffmpeg_push_audio_impl(void *data,
 
 }
 
+/* Lend the producer's unpublished span for this read only. The encoder
+ * cannot consume it until the attribute is published. A split or busy
+ * ring uses the normal frontend buffer and queue policy. */
+static bool ffmpeg_push_video_readback(void *data, unsigned dims, void *video,
+      bool (*read_bgrx)(void *, uint8_t *, bool, bool *), bool idle)
+{
+   ffmpeg_t *handle = (ffmpeg_t*)data;
+   struct record_video_data vid;
+   bool bottom_up = false;
+   bool reserved  = true;
+   void *dst;
+   size_t pixels = (size_t)VIDEO_SCALE_W(dims) * VIDEO_SCALE_H(dims);
+   if (!handle || handle->video.pix_size != 4 || handle->params.rotation
+         || !pixels || pixels > SIZE_MAX / 4
+         || !retro_atomic_load_acquire_int(&handle->alive)
+         || !ffmpeg_video_fifo_has_room(handle, pixels * 4)
+         || !retro_spsc_write_reserve(&handle->video_fifo, &dst, pixels * 4))
+      return false;
+
+   if (read_bgrx(video, (uint8_t*)dst, idle, &bottom_up))
+   {
+      vid.data    = dst;
+      vid.dims    = dims;
+      vid.pitch   = (int)VIDEO_SCALE_W(dims) * (bottom_up ? -4 : 4);
+      vid.is_dupe = false;
+      ffmpeg_push_video_impl(data, &vid, &reserved);
+   }
+   /* A pending GPU read, a skipped frame or shutdown publishes nothing. */
+   if (reserved)
+      retro_spsc_write_end(&handle->video_fifo, 0);
+   return true;
+}
+
 static bool ffmpeg_push_video(void *data,
       const struct record_video_data *vid)
 {
    bool ret;
    bool perf = ffmpeg_perf_enabled();
    performance_counter_start_plus(perf, ffmpeg_perf_push_video);
-   ret = ffmpeg_push_video_impl(data, vid);
+   ret = ffmpeg_push_video_impl(data, vid, NULL);
    performance_counter_stop_plus(perf, ffmpeg_perf_push_video);
    return ret;
 }
@@ -2292,6 +2333,10 @@ static void ffmpeg_scale_input(ffmpeg_t *handle,
             handle->video.conv_frame->linesize);
    }
    else
+   {
+      /* A split ring can alternate packed copies and bottom-up lends
+       * at the same dimensions. Refresh the stride on both paths. */
+      handle->video.scaler.in_stride = vid->pitch;
       video_frame_record_scale(
             &handle->video.scaler,
             handle->video.conv_frame->data[0],
@@ -2303,6 +2348,7 @@ static void ffmpeg_scale_input(ffmpeg_t *handle,
             src_h,
             vid->pitch,
             shrunk);
+   }
 }
 
 /* Rotate a packed frame by rot quarter turns counter-clockwise
@@ -2878,7 +2924,7 @@ static void ffmpeg_video_fifo_take(ffmpeg_t *handle, void *scratch, bool wake_pr
    bool borrowed;
 
    retro_spsc_read(&handle->attr_fifo, &attr, sizeof(attr));
-   bytes = (size_t)VIDEO_SCALE_H(attr.vid.dims) * attr.vid.pitch;
+   bytes = (size_t)VIDEO_SCALE_H(attr.vid.dims) * abs(attr.vid.pitch);
 
    borrowed = bytes && retro_spsc_read_begin(&handle->video_fifo, &src) >= bytes;
    if (borrowed)
@@ -2890,6 +2936,9 @@ static void ffmpeg_video_fifo_take(ffmpeg_t *handle, void *scratch, bool wake_pr
       attr.vid.data = scratch;
    }
 
+   if (attr.vid.pitch < 0)
+      attr.vid.data = (const uint8_t*)attr.vid.data
+         + (bytes - (size_t)abs(attr.vid.pitch));
    ffmpeg_prepare_video_frame(handle, &attr.vid);
    /* Conversion has finished reading the ring. Encoding and muxing
     * consume conv_frame and can overlap the producer's next write. */
@@ -3102,5 +3151,5 @@ const record_driver_t record_ffmpeg = {
    ffmpeg_push_video,
    ffmpeg_push_audio,
    ffmpeg_finalize,
-   "ffmpeg", ffmpeg_push_audio_convert,
+   "ffmpeg", ffmpeg_push_audio_convert, ffmpeg_push_video_readback,
 };

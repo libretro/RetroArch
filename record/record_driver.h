@@ -137,6 +137,10 @@ typedef struct record_driver
    const char *ident;
    enum record_audio_convert_result (*push_audio_convert)(void *data, size_t frames, unsigned channels,
          record_audio_fill_t fill, const void *source);
+   /* Return false only if no read was attempted. The reader fills a
+    * contiguous BGRX frame synchronously, or declines this frame. */
+   bool (*push_video_readback)(void *data, unsigned dims, void *video,
+         bool (*read_bgrx)(void *, uint8_t *, bool, bool *), bool idle);
 } record_driver_t;
 
 

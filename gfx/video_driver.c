@@ -4348,8 +4348,18 @@ static void recording_dump_frame(
          performance_counter_init(record_perf_readback, "record_readback");
          performance_counter_start_plus(perf, record_perf_readback);
          if (record_st->gpu_bgrx && vid->read_viewport_bgrx)
+         {
+            if (record_st->driver->push_video_readback
+                  && record_st->driver->push_video_readback(record_st->data,
+                     record_st->gpu_dims, video_st->data,
+                     vid->read_viewport_bgrx, is_idle))
+            {
+               performance_counter_stop_plus(perf, record_perf_readback);
+               return;
+            }
             ok = vid->read_viewport_bgrx(video_st->data,
                   video_st->record_gpu_buffer, is_idle, &bottom_up);
+         }
          else
          {
             /* BGR24, as the driver now up reads it back: widened when
