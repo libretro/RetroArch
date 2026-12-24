@@ -1411,11 +1411,16 @@ static void hwfft_init(hwfft_t *fft, void *scratch)
 
    window_mod = 1.0 / besseli0(KAISER_BETA);
 
-   for (i = 0; i < HWFFT_SIZE; i++)
+   /* Evaluate the nonnegative half of the periodic Kaiser window.
+    * Mirroring avoids both duplicate Bessel calls and unsigned underflow. */
+   for (i = 0; i <= HWFFT_SIZE / 2; i++)
    {
-      double phase = (double)(i - (int)(HWFFT_SIZE) / 2) / ((int)(HWFFT_SIZE) / 2);
-      double     w = besseli0(KAISER_BETA * sqrtf(1 - phase * phase));
-      window[i]    = round(0xffff * w * window_mod);
+      double phase = (double)i / (HWFFT_SIZE / 2);
+      double w = besseli0(KAISER_BETA * sqrtf(1 - phase * phase));
+      GLushort value = (GLushort)round(0xffff * w * window_mod);
+      window[HWFFT_SIZE / 2 - i] = value;
+      if (i && i < HWFFT_SIZE / 2)
+         window[HWFFT_SIZE / 2 + i] = value;
    }
    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
    glBindTexture(GL_TEXTURE_2D, fft->window_tex);
