@@ -1039,6 +1039,9 @@ typedef struct
    uint64_t sink_offered_raw;          /* output frames offered, as offered */
    uint64_t sink_accepted;             /* output frames the driver took */
    uint64_t sink_accepted_seen;        /* sink_accepted at the last write */
+   /* The driver's underrun count at the first write the device took
+    * frames from after the stream was reset; see underruns_based. */
+   size_t   underruns_base;
    /* The estimate: windows of a few seconds, each read as a change in
     * the counts above and in the device's consumption, kept when it
     * measures the clocks and summed; the bias is the summed ratio.
@@ -1161,10 +1164,9 @@ typedef struct
     * while the device plays down what it queued. See
     * audio_driver_fastforward_end(). */
    retro_atomic_int_t    ff_drain_frames;
-   /* The driver's underrun count at the first write the device took
-    * frames from after the stream was reset, and whether there has been
-    * one: silence while loading is not counted. */
-   size_t                underruns_base;
+   /* Set at the first write the device took frames from after the
+    * stream was reset, with underruns_base: silence while loading is
+    * not counted. */
    retro_atomic_int_t    underruns_based;
 
    /* The layout the device was opened with - AUDIO_LAYOUT_STEREO

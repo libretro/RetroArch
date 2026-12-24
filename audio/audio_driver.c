@@ -1647,8 +1647,15 @@ size_t audio_driver_get_underruns(void)
    if (     audio_st->current_audio && audio_st->current_audio->underruns
          && audio_st->context_audio_data
          && retro_atomic_load_acquire_int(&audio_st->underruns_based))
-      return audio_st->current_audio->underruns(audio_st->context_audio_data)
-            - audio_st->underruns_base;
+   {
+      /* The count, then what it is counted from: a stream that starts
+       * over between the two reads as nothing counted yet. */
+      size_t count = audio_st->current_audio->underruns(
+            audio_st->context_audio_data);
+      size_t base  = audio_st->underruns_base;
+      if (count > base)
+         return count - base;
+   }
    return 0;
 }
 

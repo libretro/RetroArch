@@ -25,7 +25,7 @@ static int16_t  source_i[FRAMES * 2];
 static float    source_f[FRAMES * 2];
 static size_t   device_bytes;
 static size_t   device_underruns, first_audio_underruns;
-static bool     device_refuses;
+static bool     device_refuses, device_restarts;
 static unsigned write_calls, writes_while_stopped;
 static bool     device_running;
 static unsigned failures;
@@ -88,7 +88,18 @@ static size_t test_avail(void *data) { (void)data; return device_bytes; }
 static size_t test_wait(void *data, size_t len)
 { (void)data; (void)len; return device_bytes; }
 static bool test_float(void *data) { (void)data; return false; }
-static size_t test_underruns(void *data) { (void)data; return device_underruns; }
+static size_t test_underruns(void *data)
+{
+   size_t count = device_underruns;
+   (void)data;
+   /* The stream starting over while the count is being read */
+   if (device_restarts)
+   {
+      device_underruns          += 9;
+      audio_driver_st.underruns_base = device_underruns;
+   }
+   return count;
+}
 static void test_free(void *data) { (void)data; }
 static void test_nonblock(void *data, bool state) { (void)data; (void)state; }
 
@@ -329,6 +340,13 @@ static void test_load_underruns(void)
    expect("and so do the buffer statistics", st->free_samples_count == 0);
    device_underruns += 3;
    expect("it counts from there", audio_driver_get_underruns() == 3);
+   device_restarts = true;
+   expect("a count read across a restart is nothing counted yet",
+         audio_driver_get_underruns() == 0);
+   device_restarts = false;
+   expect("and counts from the restart", audio_driver_get_underruns() == 0);
+   device_underruns += 2;
+   expect("as before", audio_driver_get_underruns() == 2);
 }
 
 /* The device's count runs on across the reopen, as a kept device's does. */
