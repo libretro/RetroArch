@@ -54,8 +54,8 @@ struct editor_clip_control;
 typedef char overlay_qr_binding_t[65];
 size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
       const bool *marked);
-/* Consumes mutable text in place. The returned selection owns its fields. */
-struct editor_clip_control *overlay_editor_qr_read(char *text);
+/* Borrows text during parsing. Release the result with overlay_editor_qr_free. */
+struct editor_clip_control *overlay_editor_qr_read(const char *text);
 /* Copy only the requested bindings and return the total control count. */
 unsigned overlay_editor_qr_page(const struct editor_clip_control *selection,
       unsigned first, overlay_qr_binding_t *rows, unsigned limit);

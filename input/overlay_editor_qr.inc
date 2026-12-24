@@ -162,32 +162,64 @@ size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
    return visible ? used : 0;
 }
 
-struct editor_clip_control *overlay_editor_qr_read(char *text)
+/* One aligned slot per row and per field. Reserve tail space for the
+ * variable-length key in overlay_editor_change. Values point into the
+ * private payload following the slots and live until confirmation. */
+union editor_qr_slot
+{
+   struct editor_clip_control control;
+   struct overlay_editor_change change;
+   char storage[sizeof(struct overlay_editor_change) + sizeof("_range_mod_exclusive")];
+};
+
+struct editor_clip_control *overlay_editor_qr_read(const char *payload)
 {
    struct editor_clip_control *head = NULL, **tail = &head;
-   unsigned count = 0, visible = 0;
-   if (!text || strncmp(text, EDITOR_QR_TAG, sizeof(EDITOR_QR_TAG)-1)
-         || strlen(text) > 2953)
+   union editor_qr_slot *slots, *slot;
+   unsigned rows = 0, fields = 0, visible = 0;
+   size_t len;
+   char *text;
+   if (!payload || strncmp(payload, EDITOR_QR_TAG, sizeof(EDITOR_QR_TAG)-1))
       return NULL;
-   text += sizeof(EDITOR_QR_TAG)-1;
+   payload += sizeof(EDITOR_QR_TAG)-1;
+   /* Every newline terminates a descriptor and each tab adds one field. */
+   for (len = 0; payload[len]; len++)
+   {
+      if (len >= 2953 - (sizeof(EDITOR_QR_TAG)-1))
+         return NULL;
+      if (payload[len] == '\n')
+         rows++;
+      else if (payload[len] == '\t')
+         fields++;
+   }
+   if (!rows || rows > EDITOR_QR_MAX || payload[len-1] != '\n'
+         || fields > rows * (ARRAY_SIZE(editor_qr_fields) - 1))
+      return NULL;
+   slot = slots = (union editor_qr_slot*)malloc(
+         (2 * rows + fields) * sizeof(*slots) + len + 1);
+   if (!slots)
+      return NULL;
+   text = (char*)(slots + 2 * rows + fields);
+   memcpy(text, payload, len + 1);
    while (*text)
    {
       char *end = strchr(text, '\n'), *field = text;
       unsigned id = 0;
       struct editor_clip_control *c;
-      if (!end || ++count > EDITOR_QR_MAX)
+      if (!end)
          goto fail;
       *end = 0;
       text = end + 1;
-      c = (struct editor_clip_control*)calloc(1, sizeof(*c));
-      if (!c)
-         goto fail;
+      c = &slot++->control;
+      memset(c, 0, sizeof(*c));
       *tail = c;
       tail = &c->next;
       for (;;)
       {
          struct overlay_editor_change *f;
          const char *key = editor_qr_fields[id];
+         size_t key_size = strlen(key) + 1;
+         size_t offset = offsetof(struct overlay_editor_change, key);
          char *next = strchr(field, '\t');
          if (next)
             *next++ = 0;
@@ -195,15 +227,13 @@ struct editor_clip_control *overlay_editor_qr_read(char *text)
             goto fail;
          if (id == 1)
             visible++;
-         f = (struct overlay_editor_change*)malloc(sizeof(*f) + strlen(key));
-         if (!f)
+         if (key_size > sizeof(*slot) - offset)
             goto fail;
-         strcpy(f->key, key);
-         f->value = strdup(field);
+         f = &slot->change;
+         memcpy((char*)slot++ + offset, key, key_size);
+         f->value = field;
          f->next = c->fields;
          c->fields = f;
-         if (!f->value)
-            goto fail;
          if (!next)
             break;
          if (*next <= (int)('A' + id) || *next >= (int)('A' + ARRAY_SIZE(editor_qr_fields)))
@@ -215,7 +245,7 @@ struct editor_clip_control *overlay_editor_qr_read(char *text)
    if (visible)
       return head;
 fail:
-   editor_free_clip(head);
+   free(slots);
    return NULL;
 }
 
@@ -237,7 +267,7 @@ unsigned overlay_editor_qr_page(const struct editor_clip_control *selection,
 
 void overlay_editor_qr_free(struct editor_clip_control *selection)
 {
-   editor_free_clip(selection);
+   free(selection);
 }
 
 bool overlay_editor_qr_insert(struct editor_clip_control *selection,

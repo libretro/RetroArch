@@ -392,7 +392,7 @@ size_t overlay_editor_qr_write(char *dst, size_t cap, unsigned i, const bool *ma
 struct editor_clip_control { int unused; };
 static struct editor_clip_control pending;
 static unsigned qr_count;
-struct editor_clip_control *overlay_editor_qr_read(char *text)
+struct editor_clip_control *overlay_editor_qr_read(const char *text)
 {
    assert(!strcmp(text, "selection"));
    return &pending;

@@ -129,6 +129,8 @@ bool overlay_editor_test(const char *dir)
       result.bytes[len] = 0;
       pending = overlay_editor_qr_read((char*)result.bytes);
       REQUIRE(pending && overlay_editor_count() == n);
+      REQUIRE(!memcmp(result.bytes, text, len));
+      memset(result.bytes, 0, len); /* QR session released before review. */
       REQUIRE(overlay_editor_qr_page(pending, 0, rows, 5) == 5);
       REQUIRE(!strcmp(rows[0], "dpad_area"));
       REQUIRE(overlay_editor_qr_page(pending, 4, rows, 1) == 5);
@@ -144,8 +146,13 @@ bool overlay_editor_test(const char *dir)
       text[len - 1] = 0;
       REQUIRE(!overlay_editor_qr_read(text));
       REQUIRE(overlay_editor_qr_write(text, sizeof(text), 1, NULL));
-      for (j = 0; j < 32; j++)
-         REQUIRE(strlcat(text, "a,0.5,0.5,rect,0.1,0.1\n", sizeof(text)) < sizeof(text));
+      for (j = 0; j < 31; j++)
+         REQUIRE(strlcat(text, "a,0.5,0.5,rect,0.1,0.1\tQtrue\n", sizeof(text)) < sizeof(text));
+      pending = overlay_editor_qr_read(text);
+      REQUIRE(pending && overlay_editor_qr_page(pending, 31, rows, 1) == 32);
+      REQUIRE(!strcmp(rows[0], "a"));
+      overlay_editor_qr_free(pending);
+      REQUIRE(strlcat(text, "a,0.5,0.5,rect,0.1,0.1\n", sizeof(text)) < sizeof(text));
       REQUIRE(!overlay_editor_qr_read(text));
       REQUIRE(overlay_editor_count() == n);
       REQUIRE(!overlay_editor_qr_write(text, 20, 1, NULL));

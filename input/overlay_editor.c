@@ -1288,20 +1288,25 @@ static bool editor_append_control(const struct editor_clip_control *c, unsigned 
 {
    struct overlay_editor_change *field;
    char prefix[64], key[64];
+   size_t prefix_len;
    editor_key(prefix, sizeof(prefix), n, "");
+   prefix_len = strlen(prefix);
    for (field = c->fields; field; field = field->next)
    {
       const char *suffix = field->key + c->prefix;
-      size_t cap = strlen(prefix) + strlen(suffix) + 1;
+      size_t cap = prefix_len + strlen(suffix) + 1;
       char *name;
       /* A single pasted control moves independently of its source group. */
       if (!strcmp(suffix, "_group"))
          continue;
-      if (!(name = (char*)malloc(cap)))
+      name = cap <= sizeof(key) ? key : (char*)malloc(cap);
+      if (!name)
          return false;
-      snprintf(name, cap, "%s%s", prefix, suffix);
+      memcpy(name, prefix, prefix_len);
+      memcpy(name + prefix_len, suffix, cap - prefix_len);
       editor_set(name, field->value);
-      free(name);
+      if (name != key)
+         free(name);
       if (editor_change_failed)
          return false;
    }
