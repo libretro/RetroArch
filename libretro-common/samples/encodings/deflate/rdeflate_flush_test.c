@@ -147,6 +147,47 @@ static void check_reset(const uint8_t *src, uint8_t *out, uint8_t *ref)
    rdeflate_free(reuse);
 }
 
+/* Compare buffered and direct stored blocks. Reuse the first input
+ * immediately after consumption, including its partially filled block. */
+static void check_stored(const uint8_t *src, uint8_t *out, uint8_t *ref)
+{
+   static const size_t steps[] = {1, 16396, 16397, 32784, TOTAL};
+   const size_t first = 32769, second = 16382;
+   uint8_t *input = (uint8_t*)malloc(first);
+   void *z = rdeflate_new(0, 31);
+   size_t i, expected = 0;
+   CHECK(input && z);
+   if (input && z)
+   {
+      for (i = 0; i < sizeof(steps) / sizeof(steps[0]); i++)
+      {
+         int ended = 0;
+         size_t len = 0;
+         rdeflate_reset(z, 0, 31);
+         memcpy(input, src, first);
+         rdeflate_set_in(z, input, first);
+         CHECK(pump(z, out, TOTAL, &len, steps[i], &ended));
+         CHECK(!ended);
+         memset(input, 0, first);
+         rdeflate_set_in(z, src + first, second);
+         rdeflate_finish(z);
+         CHECK(pump(z, out, TOTAL, &len, steps[i], &ended));
+         CHECK(ended);
+         if (!i)
+         {
+            CHECK(decode(out, len, ref, TOTAL, 1) == first + second);
+            CHECK(!memcmp(ref, src, first + second));
+            expected = len;
+            memcpy(ref, out, len);
+         }
+         else
+            CHECK(expected == len && !memcmp(ref, out, len));
+      }
+   }
+   free(input);
+   rdeflate_free(z);
+}
+
 int main(void)
 {
    static const int    levels[] = { 0, 1, 3, 6, 9 };
@@ -164,6 +205,7 @@ int main(void)
       return 1;
    gen(src, TOTAL);
    check_reset(src, out, back);
+   check_stored(src, out, back);
 
    for (li = 0; li < sizeof(levels) / sizeof(levels[0]); li++)
    {

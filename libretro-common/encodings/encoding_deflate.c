@@ -3797,6 +3797,45 @@ static void rd_configure(struct rdeflate *s, int level, int window_bits)
    rd_set_level(s);
 }
 
+static void rd_checksum_input(struct rdeflate *s, size_t n)
+{
+   if (s->wrap == RINF_WRAP_ZLIB)
+      s->adler = rd_adler32_update(s->adler, s->in + s->in_pos, n);
+   else if (s->wrap == RINF_WRAP_GZIP)
+   {
+      s->crc      = encoding_crc32(s->crc, s->in + s->in_pos, n);
+      s->total_in += (uint32_t)n;
+   }
+}
+
+/* Level zero has no history. Borrow complete blocks only while the
+ * entire header and payload fit in this call's output. The regular
+ * window owns any remainder across suspension or a change of input. */
+static void rd_store_direct(struct rdeflate *s)
+{
+   size_t left = s->in_size - s->in_pos;
+   size_t room = s->out_size - s->out_pos;
+   while (left && (left >= RD_BLOCK_SYMS - 2 || s->final_in))
+   {
+      size_t n = left < RD_BLOCK_SYMS - 2 ? left : RD_BLOCK_SYMS - 2;
+      uint8_t *dst;
+      if (room < n + 5)
+         break;
+      dst = s->out + s->out_pos;
+      dst[0] = (uint8_t)(s->final_in && n == left);
+      retro_set_unaligned_16le(dst + 1, (uint16_t)n);
+      retro_set_unaligned_16le(dst + 3, (uint16_t)~n);
+      memcpy(dst + 5, s->in + s->in_pos, n);
+      rd_checksum_input(s, n);
+      s->in_pos += n;
+      s->out_pos += n + 5;
+      room -= n + 5;
+      left -= n;
+      if (!left && s->final_in)
+         s->emit_phase = 10;
+   }
+}
+
 static void rd_fill_window(struct rdeflate *s)
 {
    if (s->in_pos < s->in_size && s->win_len < RD_WIN_CAP)
@@ -3805,13 +3844,7 @@ static void rd_fill_window(struct rdeflate *s)
       if (n > RD_WIN_CAP - s->win_len)
          n = RD_WIN_CAP - s->win_len;
       memcpy(s->win + s->win_len, s->in + s->in_pos, n);
-      if (s->wrap == RINF_WRAP_ZLIB)
-         s->adler = rd_adler32_update(s->adler, s->in + s->in_pos, n);
-      else if (s->wrap == RINF_WRAP_GZIP)
-      {
-         s->crc      = encoding_crc32(s->crc, s->in + s->in_pos, n);
-         s->total_in += (uint32_t)n;
-      }
+      rd_checksum_input(s, n);
       s->win_len += (uint32_t)n;
       s->in_pos  += n;
    }
@@ -3901,24 +3934,43 @@ static int rd_emit_current_block(struct rdeflate *s)
    return rd_emit_block_fixed(s);
 }
 
+/* Headers and trailers can span multiple output buffers. */
+static int rd_write_wrapper(struct rdeflate *s, const uint8_t *bytes,
+      int len, int *cursor)
+{
+   size_t room = s->out_size - s->out_pos;
+   size_t n = (size_t)(len - *cursor);
+   if (n > room)
+      n = room;
+   if (n)
+   {
+      memcpy(s->out + s->out_pos, bytes + *cursor, n);
+      s->out_pos += n;
+      *cursor += (int)n;
+   }
+   return *cursor == len;
+}
+
 int rdeflate_process(void *data, size_t *read, size_t *wrote)
 {
    struct rdeflate *s = (struct rdeflate*)data;
    size_t in_start    = s->in_pos;
    size_t out_start   = s->out_pos;
 
-   /* 0) container header once, at stream start, resumable byte by byte */
-   if (s->wrap == RINF_WRAP_GZIP || s->wrap == RINF_WRAP_ZLIB)
+   /* 0) container header, resumable across output buffers */
+   if (s->wrapped && s->header_done < (s->wrap == RINF_WRAP_GZIP ? 10 : 2))
    {
       /* RFC 1952: ID1 ID2 CM FLG MTIME[4] XFL OS.  No optional fields,
        * no mtime (0 means "not available"), OS 255 "unknown" - the same
        * minimal header zlib emits when it is not given a gz_header. */
       static const uint8_t gz_hdr[10] =
          { 0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xff };
-      uint8_t hdr[10];
-      int     hdr_len = 10;
+      uint8_t hdr[2];
       if (s->wrap == RINF_WRAP_GZIP)
-         memcpy(hdr, gz_hdr, sizeof(gz_hdr));
+      {
+         if (!rd_write_wrapper(s, gz_hdr, 10, &s->header_done))
+            goto suspend;
+      }
       else
       {
          /* FLG: FLEVEL 2 (default compression), no preset dict, and the
@@ -3926,16 +3978,14 @@ int rdeflate_process(void *data, size_t *read, size_t *wrote)
           * 32K window. */
          hdr[0]  = s->cmf;
          hdr[1]  = (uint8_t)(0x80 + 31 - (s->cmf * 256 + 0x80) % 31);
-         hdr_len = 2;
-      }
-      while (s->header_done < hdr_len)
-      {
-         if (s->out_pos >= s->out_size)
+         if (!rd_write_wrapper(s, hdr, 2, &s->header_done))
             goto suspend;
-         s->out[s->out_pos++] = hdr[s->header_done++];
       }
    }
 
+   if (!s->level && !s->emitting && !s->emit_phase && !s->flush_req
+         && !s->nsyms && s->pos == s->win_len)
+      rd_store_direct(s);
    rd_fill_window(s);
 
    /* We only emit once we know the block is complete: either the symbol
@@ -4067,7 +4117,7 @@ int rdeflate_process(void *data, size_t *read, size_t *wrote)
       }
    }
 
-   /* trailer: flush bits + (wrapped) adler32, byte-aligned big-endian */
+   /* Align before the optional zlib or gzip trailer. */
    if (s->emit_phase == 10)
    {
       if (!rd_align(s))
@@ -4076,29 +4126,19 @@ int rdeflate_process(void *data, size_t *read, size_t *wrote)
    }
    if (s->emit_phase == 11)
    {
+      uint8_t trailer[8];
       if (s->wrap == RINF_WRAP_ZLIB)
       {
-         while (s->trailer_cursor < 4)
-         {
-            uint32_t byte = (s->adler >> (24 - 8*s->trailer_cursor)) & 0xff;
-            if (s->out_pos >= s->out_size)
-               goto suspend;
-            s->out[s->out_pos++] = (uint8_t)byte;
-            s->trailer_cursor++;
-         }
+         retro_set_unaligned_32be(trailer, s->adler);
+         if (!rd_write_wrapper(s, trailer, 4, &s->trailer_cursor))
+            goto suspend;
       }
       else if (s->wrap == RINF_WRAP_GZIP)
       {
-         /* crc32 then ISIZE, both little-endian, unlike zlib's adler */
-         while (s->trailer_cursor < 8)
-         {
-            const uint32_t v = (s->trailer_cursor < 4) ? s->crc : s->total_in;
-            const int      i = s->trailer_cursor & 3;
-            if (s->out_pos >= s->out_size)
-               goto suspend;
-            s->out[s->out_pos++] = (uint8_t)((v >> (8 * i)) & 0xff);
-            s->trailer_cursor++;
-         }
+         retro_set_unaligned_32le(trailer, s->crc);
+         retro_set_unaligned_32le(trailer + 4, s->total_in);
+         if (!rd_write_wrapper(s, trailer, 8, &s->trailer_cursor))
+            goto suspend;
       }
       s->emit_phase = 12;
       s->done = 1;
