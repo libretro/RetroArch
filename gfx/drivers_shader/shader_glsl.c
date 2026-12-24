@@ -257,28 +257,29 @@ typedef struct glsl_shader_data
 
 /* Select immutable program metadata by borrow, without swapping its arrays
  * into the core chain for each viewer draw. */
-static const struct shader_program_glsl_data *gl_glsl_program(
+static const struct glsl_in_place_pass *gl_glsl_variant(
       const glsl_shader_data_t *glsl, unsigned index)
 {
-   const struct glsl_in_place_pass *pass = glsl->viewer_pass[index];
 #ifdef HAVE_GL_PLANAR
    if (glsl->planar_active && index && index <= glsl->planar->count
          && glsl->planar->pass[index - 1].prg.id)
-      return &glsl->planar->pass[index - 1].prg;
+      return &glsl->planar->pass[index - 1];
 #endif
-   return glsl->viewer_active && pass ? &pass->prg : &glsl->prg[index];
+   return glsl->viewer_active ? glsl->viewer_pass[index] : NULL;
+}
+
+static const struct shader_program_glsl_data *gl_glsl_program(
+      const glsl_shader_data_t *glsl, unsigned index)
+{
+   const struct glsl_in_place_pass *pass = gl_glsl_variant(glsl, index);
+   return pass ? &pass->prg : &glsl->prg[index];
 }
 
 static const struct shader_uniforms *gl_glsl_uniforms(
       const glsl_shader_data_t *glsl, unsigned index)
 {
-   const struct glsl_in_place_pass *pass = glsl->viewer_pass[index];
-#ifdef HAVE_GL_PLANAR
-   if (glsl->planar_active && index && index <= glsl->planar->count
-         && glsl->planar->pass[index - 1].prg.id)
-      return &glsl->planar->pass[index - 1].uni;
-#endif
-   return glsl->viewer_active && pass ? &pass->uni : &glsl->uniforms[index];
+   const struct glsl_in_place_pass *pass = gl_glsl_variant(glsl, index);
+   return pass ? &pass->uni : &glsl->uniforms[index];
 }
 
 /* Pass @i's vertex and fragment text: a lent preset's are kept here */
@@ -1621,7 +1622,9 @@ static void gl_glsl_set_params(void *dat, void *shader_data)
    const void *_fbo_info                      = params->fbo_info;
    unsigned fbo_info_cnt                      = params->fbo_info_cnt;
    unsigned                           texunit = 1;
-   const struct          shader_uniforms *uni = NULL;
+   const struct glsl_in_place_pass *variant;
+   const struct shader_uniforms *uni;
+   GLuint program;
    size_t                                size = 0;
    size_t                        attribs_size = 0;
    const struct video_tex_info          *info = (const struct video_tex_info*)_info;
@@ -1634,9 +1637,10 @@ static void gl_glsl_set_params(void *dat, void *shader_data)
    if (!glsl)
       return;
 
-   uni = gl_glsl_uniforms(glsl, glsl->active_idx);
-
-   if (gl_glsl_program(glsl, glsl->active_idx)->id == 0)
+   variant = gl_glsl_variant(glsl, glsl->active_idx);
+   program = variant ? variant->prg.id : glsl->prg[glsl->active_idx].id;
+   uni     = variant ? &variant->uni : &glsl->uniforms[glsl->active_idx];
+   if (!program)
       return;
 
    input_size [0]   = (float)width;
@@ -1887,30 +1891,26 @@ static void gl_glsl_set_params(void *dat, void *shader_data)
 
    glActiveTexture(GL_TEXTURE0);
 
-   gl_glsl_set_parameters(glsl,
-         gl_glsl_program(glsl, glsl->active_idx)->id,
-         gl_glsl_uniforms(glsl, glsl->active_idx));
+   gl_glsl_set_parameters(glsl, program, uni);
 
+   if (     uni->gyroscope          >= 0
+         || uni->accelerometer      >= 0
+         || uni->accelerometer_rest >= 0)
    {
-      const struct shader_uniforms *uni = gl_glsl_uniforms(glsl, glsl->active_idx);
-      if (     uni->gyroscope          >= 0
-            || uni->accelerometer      >= 0
-            || uni->accelerometer_rest >= 0)
-      {
-         const float *v = input_driver_sensor_snapshot_borrow(
-               params->frame_counter);
-         if (uni->gyroscope >= 0)
-            glUniform3fv(uni->gyroscope, 1, v + INPUT_SENSOR_SNAP_GYRO);
-         if (uni->accelerometer >= 0)
-            glUniform3fv(uni->accelerometer, 1, v + INPUT_SENSOR_SNAP_ACCEL);
-         if (uni->accelerometer_rest >= 0)
-            glUniform3fv(uni->accelerometer_rest, 1, v + INPUT_SENSOR_SNAP_REST);
-      }
+      const float *v = input_driver_sensor_snapshot_borrow(
+            params->frame_counter);
+      if (uni->gyroscope >= 0)
+         glUniform3fv(uni->gyroscope, 1, v + INPUT_SENSOR_SNAP_GYRO);
+      if (uni->accelerometer >= 0)
+         glUniform3fv(uni->accelerometer, 1, v + INPUT_SENSOR_SNAP_ACCEL);
+      if (uni->accelerometer_rest >= 0)
+         glUniform3fv(uni->accelerometer_rest, 1, v + INPUT_SENSOR_SNAP_REST);
    }
 }
 
 static bool gl_glsl_set_mvp(void *shader_data, const void *mat_data)
 {
+   const struct glsl_in_place_pass *variant;
    int loc;
    glsl_shader_data_t *glsl   = (glsl_shader_data_t*)shader_data;
 
@@ -1918,11 +1918,12 @@ static bool gl_glsl_set_mvp(void *shader_data, const void *mat_data)
          || !gl_glsl_modern(glsl))
       return false;
 
-   loc = gl_glsl_uniforms(glsl, glsl->active_idx)->mvp;
+   variant = gl_glsl_variant(glsl, glsl->active_idx);
+   loc = variant ? variant->uni.mvp : glsl->uniforms[glsl->active_idx].mvp;
    if (loc >= 0)
    {
       const math_matrix_4x4 *mat = (const math_matrix_4x4*)mat_data;
-      GLuint program = gl_glsl_program(glsl, glsl->active_idx)->id;
+      GLuint program = variant ? variant->prg.id : glsl->prg[glsl->active_idx].id;
 
       /* A caller may reuse the same storage for different transforms.
        * Pass indices can also alias a single linked program. */
