@@ -10,6 +10,9 @@ WINE     := $(shell command -v wine 2>/dev/null)
 
 SOURCES := nfc_reader_test.c \
 	$(ROOT)/nfc/nfc_reader.c \
+	$(LIBRETRO_COMM_DIR)/queues/retro_spsc.c \
+	$(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
+	$(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
 	$(LIBRETRO_COMM_DIR)/streams/file_stream.c \
 	$(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c \
 	$(LIBRETRO_COMM_DIR)/file/file_path.c \
@@ -23,9 +26,10 @@ SOURCES := nfc_reader_test.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strcasestr.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_posix_string.c
 
-TEST_CFLAGS := -std=gnu89 -Wall -g1 -O1 \
+TEST_CFLAGS := -std=gnu89 -Wall -g1 -O1 -DHAVE_THREADS \
                -I$(ROOT) -I$(LIBRETRO_COMM_DIR)/include
 CFLAGS  += $(TEST_CFLAGS)
+LDFLAGS += -lpthread
 ifneq ($(SANITIZER),)
 CFLAGS  += -fsanitize=$(SANITIZER) -fno-omit-frame-pointer
 LDFLAGS += -fsanitize=$(SANITIZER)

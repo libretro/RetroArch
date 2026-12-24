@@ -1,7 +1,9 @@
 /* The reader RETRO_ENVIRONMENT_GET_NFC_INTERFACE hands a core
  * (nfc/nfc_reader.c): negotiation, which file sizes are tags, the lent
  * memory and its serial, the ranges commit takes, what reaches the file
- * and when, and the reader held empty.
+ * and when, and the reader held empty. Then a physical reader, scripted:
+ * the worker is let through one look at a time, so every check is of a
+ * state that cannot move.
  */
 
 #include <stdarg.h>
@@ -12,6 +14,7 @@
 #include <boolean.h>
 #include <libretro.h>
 #include <streams/file_stream.h>
+#include <rthreads/rthreads.h>
 
 #include "nfc/nfc_reader.h"
 
@@ -287,6 +290,298 @@ static void test_held(struct retro_nfc_interface *nfc)
    nfc_reader_deinit();
 }
 
+/* A reader the test scripts. The worker's look for a tag waits until
+ * step() lets one more through, and step() returns once that look has
+ * reached its idle wait. */
+static struct
+{
+   slock_t *lock;
+   scond_t *cond;
+   unsigned allowed;
+   unsigned started;
+   unsigned idled;
+   unsigned connects;
+   unsigned size;
+   unsigned uid_len;
+   bool woken;
+   bool closed;
+   bool in_field;
+   bool no_fast;
+   bool halted;
+   uint8_t mem[924];
+} fake;
+
+static void *fake_open(void) { return &fake; }
+
+static void fake_close(void *io)
+{
+   slock_lock(fake.lock);
+   fake.closed = true;
+   scond_broadcast(fake.cond);
+   slock_unlock(fake.lock);
+}
+
+static int fake_detect(void *io, uint8_t *uid, unsigned *uid_len)
+{
+   int found;
+   slock_lock(fake.lock);
+   while (fake.started >= fake.allowed && !fake.woken)
+      scond_wait(fake.cond, fake.lock);
+   if (fake.started >= fake.allowed)
+   {
+      fake.woken = false;
+      slock_unlock(fake.lock);
+      return -1;
+   }
+   fake.woken = false;
+   fake.started++;
+   found    = fake.in_field ? 1 : 0;
+   *uid_len = fake.uid_len;
+   memcpy(uid, fake.mem, 3);
+   memcpy(uid + 3, fake.mem + 4, 4);
+   slock_unlock(fake.lock);
+   return found;
+}
+
+static bool fake_connect(void *io)
+{
+   fake.connects++;
+   fake.halted = false;
+   return fake.in_field;
+}
+
+static void fake_disconnect(void *io) { }
+
+static int fake_transceive(void *io, const uint8_t *tx, unsigned tx_len,
+      uint8_t *rx, unsigned rx_cap)
+{
+   unsigned i;
+   if (fake.halted || !fake.in_field || tx_len < 2 || tx[1] * 4u >= fake.size)
+      return -1;
+   switch (tx[0])
+   {
+      case 0x30:
+         if (rx_cap < 16)
+            return -1;
+         for (i = 0; i < 16; i++)
+            rx[i] = fake.mem[(tx[1] * 4u + i) % fake.size];
+         return 16;
+      case 0x3A:
+         if (     fake.no_fast || tx_len < 3 || tx[2] < tx[1]
+               || (tx[2] + 1u) * 4u > fake.size
+               || rx_cap < (tx[2] - tx[1] + 1u) * 4u)
+         {
+            fake.halted = true;
+            return -1;
+         }
+         memcpy(rx, fake.mem + tx[1] * 4u, (tx[2] - tx[1] + 1u) * 4u);
+         return (int)((tx[2] - tx[1] + 1u) * 4u);
+      case 0xA2:
+         /* This reader stores to any page and keeps the tag's
+          * acknowledgement to itself */
+         if (tx_len < 6)
+            return -1;
+         memcpy(fake.mem + tx[1] * 4u, tx + 2, 4);
+         return 0;
+      default:
+         break;
+   }
+   fake.halted = true;
+   return -1;
+}
+
+static void fake_idle(void *io)
+{
+   slock_lock(fake.lock);
+   fake.idled = fake.started;
+   scond_broadcast(fake.cond);
+   slock_unlock(fake.lock);
+}
+
+static void fake_wake(void *io)
+{
+   slock_lock(fake.lock);
+   fake.woken = true;
+   scond_broadcast(fake.cond);
+   slock_unlock(fake.lock);
+}
+
+static const nfc_transport_t fake_io = {
+   fake_open, fake_close, fake_detect, fake_connect, fake_disconnect,
+   fake_transceive, fake_idle, fake_wake
+};
+
+static void step(void)
+{
+   slock_lock(fake.lock);
+   fake.allowed++;
+   scond_broadcast(fake.cond);
+   while (fake.idled < fake.allowed)
+      scond_wait(fake.cond, fake.lock);
+   slock_unlock(fake.lock);
+}
+
+/* A tag of @size bytes in the field, each byte its page number but for
+ * the UID's last byte and the capability container given */
+static void fake_tag(unsigned size, uint8_t uid_last, uint8_t cc0,
+      uint8_t cc2)
+{
+   unsigned i;
+   slock_lock(fake.lock);
+   for (i = 0; i < sizeof(fake.mem); i++)
+      fake.mem[i] = (uint8_t)(i / 4);
+   fake.mem[7]   = uid_last;
+   fake.mem[12]  = cc0;
+   fake.mem[14]  = cc2;
+   fake.size     = size;
+   fake.uid_len  = 7;
+   fake.in_field = true;
+   slock_unlock(fake.lock);
+}
+
+static void fake_field(bool in_field)
+{
+   slock_lock(fake.lock);
+   fake.in_field = in_field;
+   slock_unlock(fake.lock);
+}
+
+static void test_hardware(struct retro_nfc_interface *nfc)
+{
+   struct retro_nfc_tag tag;
+   struct retro_nfc_tag other;
+   uint32_t serial;
+   unsigned connects;
+   unsigned i;
+
+   memset(&fake, 0, sizeof(fake));
+   fake.lock = slock_new();
+   fake.cond = scond_new();
+   memset(&tag, 0, sizeof(tag));
+   memset(&other, 0, sizeof(other));
+   nfc->interface_version = RETRO_NFC_INTERFACE_VERSION;
+   nfc_reader_get_interface(nfc, held);
+
+   CHECK(!nfc_reader_hw_start(NULL), "a reader from nothing");
+   CHECK(nfc_reader_hw_start(&fake_io) && nfc_reader_hw_start(&fake_io),
+         "reader not started");
+   CHECK(nfc_reader_flags()
+         == (NFC_READER_FLAG_REQUESTED | NFC_READER_FLAG_HARDWARE),
+         "flags %u with a reader", nfc_reader_flags());
+   step();
+   CHECK(!nfc->get_tag(&tag), "a tag from an empty field");
+
+   /* A figure: no capability container, taken for an NTAG215 */
+   fake_tag(540, 0x01, 0xF1, 0xFF);
+   CHECK(!nfc->get_tag(&tag), "a tag before the reader looked");
+   step();
+   CHECK(nfc->get_tag(&tag) && tag.size == 540
+         && tag.type == RETRO_NFC_TAG_TYPE2 && tag.serial != 0,
+         "no figure: size %u", (unsigned)tag.size);
+   CHECK(tag.data && !memcmp(tag.data, fake.mem, 540), "figure misread");
+   serial   = tag.serial;
+   connects = fake.connects;
+
+   /* Still there: not read again, the same tag to the core */
+   step();
+   step();
+   CHECK(nfc->get_tag(&other) && other.serial == serial
+         && other.data == tag.data, "a tag that stayed changed");
+   CHECK(fake.connects == connects, "a tag that stayed was read again");
+
+   /* Pages a core may store to reach the tag, the others never do */
+   for (i = 0; i < 540; i++)
+      tag.data[i] = 0xAA;
+   CHECK(nfc->commit(serial, 0, 540), "commit refused");
+   CHECK(!nfc->commit(serial, 0, 541) && !nfc->commit(serial + 1, 16, 4),
+         "a commit that fits no tag");
+   step();
+   for (i = 0; i < 540; i++)
+   {
+      bool user = i >= 16 && i < 520;
+      if (fake.mem[i] != (user ? 0xAA : (uint8_t)(i / 4))
+            && i != 7 && i != 12 && i != 14)
+      {
+         CHECK(0, "byte %u is %02x after the commit", i, fake.mem[i]);
+         break;
+      }
+   }
+   CHECK(fake.mem[7] == 0x01 && fake.mem[12] == 0xF1, "UID or CC written");
+
+   /* Off the reader */
+   fake_field(false);
+   step();
+   CHECK(!nfc->get_tag(&other), "a tag that left");
+   CHECK(!nfc->commit(serial, 16, 4), "commit to a tag that left");
+
+   /* Another tag, sized by its capability container */
+   fake_tag(180, 0x02, 0xE1, 0x12);
+   step();
+   CHECK(nfc->get_tag(&tag) && tag.size == 180 && tag.serial != serial,
+         "no NTAG213: size %u", (unsigned)tag.size);
+   CHECK(tag.data[160] == 40 && tag.data[179] == 44, "NTAG213 misread");
+   serial = tag.serial;
+
+   /* What was committed to a tag does not go to the one after it */
+   tag.data[20] = 0xBB;
+   CHECK(nfc->commit(serial, 20, 1), "commit refused");
+   fake_tag(924, 0x03, 0xE1, 0x6D);
+   step();
+   step();
+   CHECK(nfc->get_tag(&tag) && tag.size == 924 && tag.serial != serial,
+         "no NTAG216: size %u", (unsigned)tag.size);
+   CHECK(fake.mem[20] == 5, "a page went to the wrong tag");
+   CHECK(tag.data[923] == 230, "NTAG216 misread");
+
+   /* A tag without FAST_READ takes a second look, with READ */
+   fake_field(false);
+   step();
+   fake.no_fast = true;
+   fake_tag(64, 0x04, 0xE1, 0x06);
+   step();
+   CHECK(!nfc->get_tag(&tag), "a tag read with a command it refused");
+   step();
+   CHECK(nfc->get_tag(&tag) && tag.size == 64 && tag.data[63] == 15,
+         "no tag read with READ: size %u", (unsigned)tag.size);
+   tag.data[60] = 0xCC;
+   CHECK(nfc->commit(tag.serial, 60, 4), "commit refused");
+   step();
+   CHECK(fake.mem[60] == 0xCC, "last page not written");
+   fake.no_fast = false;
+   serial       = tag.serial;
+
+   /* A tag file placed comes before the tag in the field */
+   write_tag(540, 0x77);
+   CHECK(nfc_reader_place(TAG_PATH) && nfc->get_tag(&other)
+         && other.size == 540 && other.data[0] == 0x77
+         && other.serial != serial, "the tag file not served");
+   nfc_reader_remove();
+   CHECK(nfc->get_tag(&tag) && tag.size == 64
+         && tag.serial != other.serial && tag.serial != serial,
+         "the tag in the field not back");
+
+   /* Held, and a UID that is no Type 2 tag's */
+   held_now = true;
+   CHECK(!nfc->get_tag(&tag), "tag while held");
+   held_now = false;
+   slock_lock(fake.lock);
+   fake.uid_len = 4;
+   slock_unlock(fake.lock);
+   step();
+   CHECK(!nfc->get_tag(&tag), "a tag with a 4 byte UID");
+
+   /* The worker ends without being waited for; the wait here is the
+    * test's, for the leak check */
+   nfc_reader_deinit();
+   CHECK(nfc_reader_flags() == 0, "flags %u after deinit", nfc_reader_flags());
+   slock_lock(fake.lock);
+   while (!fake.closed)
+      scond_wait(fake.cond, fake.lock);
+   slock_unlock(fake.lock);
+   scond_free(fake.cond);
+   slock_free(fake.lock);
+}
+
 int main(void)
 {
    struct retro_nfc_interface nfc;
@@ -296,6 +591,7 @@ int main(void)
    test_serial(&nfc);
    test_commit(&nfc);
    test_held(&nfc);
+   test_hardware(&nfc);
 
    filestream_delete(TAG_PATH);
    filestream_delete(TAG_PATH ".tmp");

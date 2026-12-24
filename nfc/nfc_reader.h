@@ -23,10 +23,36 @@
 RETRO_BEGIN_DECLS
 
 /* The reader behind RETRO_ENVIRONMENT_GET_NFC_INTERFACE: one tag, served
- * from a tag file. Main thread only. */
+ * from a tag file or, with no file placed, from a physical reader.
+ * Main thread only. */
 
 #define NFC_READER_FLAG_REQUESTED (1 << 0) /* the core has the interface */
-#define NFC_READER_FLAG_TAG       (1 << 1) /* a tag is on the reader */
+#define NFC_READER_FLAG_TAG       (1 << 1) /* a tag file is on the reader */
+#define NFC_READER_FLAG_HARDWARE  (1 << 2) /* a physical reader is in use */
+
+/* A physical reader for NFC Forum Type 2 tags. The reader's worker thread
+ * calls everything but wake, and each call waits no longer than a bound
+ * of its own. */
+typedef struct nfc_transport
+{
+   /* Makes the handle the calls below take; reaches for no adapter yet. */
+   void *(*open)(void);
+   /* On either thread, once nothing else is in a call. */
+   void (*close)(void *io);
+   /* Looks for a tag afresh: 1 with its @uid, 0 with none in the field,
+    * -1 if woken or the field could not be told. */
+   int (*detect)(void *io, uint8_t *uid, unsigned *uid_len);
+   bool (*connect)(void *io);
+   void (*disconnect)(void *io);
+   /* Sends one command to the connected tag: the bytes of its reply, 0
+    * for a reply with none, -1 on failure. */
+   int (*transceive)(void *io, const uint8_t *tx, unsigned tx_len,
+         uint8_t *rx, unsigned rx_cap);
+   /* The wait between two looks. */
+   void (*idle)(void *io);
+   /* Main thread: ends a detect or idle wait early. Never blocks. */
+   void (*wake)(void *io);
+} nfc_transport_t;
 
 /* @held is asked on each get_tag and commit; while it returns true the
  * reader is empty to the core. May be NULL. */
@@ -43,7 +69,17 @@ void nfc_reader_remove(void);
 /* NFC_READER_FLAG_* */
 unsigned nfc_reader_flags(void);
 
-/* Core unload: takes the tag off and forgets the core. */
+#ifdef HAVE_NFC_LINUX
+extern const nfc_transport_t nfc_transport_linux;
+#endif
+
+/* Starts serving tags from @io on a worker thread; true if it is, or
+ * already was, in use. Stopping never waits for the worker. */
+bool nfc_reader_hw_start(const nfc_transport_t *io);
+void nfc_reader_hw_stop(void);
+
+/* Core unload: takes the tag off, lets the physical reader go and
+ * forgets the core. */
 void nfc_reader_deinit(void);
 
 RETRO_END_DECLS

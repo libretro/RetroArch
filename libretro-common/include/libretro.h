@@ -4346,6 +4346,8 @@ typedef bool (RETRO_CALLCONV *retro_nfc_get_tag_t)(struct retro_nfc_tag *tag);
  * Has the frontend store bytes the core changed at \c retro_nfc_tag::data.
  * The frontend stores them later; until then they are only in the lent
  * memory. Bytes the core changes and does not commit may be stored or lost.
+ * On a physical tag the bytes that can lock it for good are never stored:
+ * its first four pages, and the last five of an NTAG21x.
  *
  * @param serial The tag the core changed.
  * @param offset First changed byte.
