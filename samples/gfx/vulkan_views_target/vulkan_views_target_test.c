@@ -4453,8 +4453,44 @@ static void test_xr_warm_compose(void)
    warmed_clear();
 }
 
+static void test_member_projection(void)
+{
+   static const float xy[4][2] = {{1,0}, {0,1}, {-1,0}, {0,-1}};
+   static vk_t vk;
+   video_views_placement_t p = {0};
+   math_matrix_4x4 expected, scratch;
+   unsigned turn, i;
+   video_mvp_unit(vk.mvp_no_rot.data, 0);
+   CHECK(vulkan_views_turn_mvp(&vk, 0) == &vk.mvp_no_rot);
+   for (turn = 0; turn < 4; turn++)
+   {
+      float c = xy[turn][0], s = xy[turn][1];
+      const math_matrix_4x4 *mvp;
+      p.flags = VIDEO_VIEWS_PLACEMENT_TURN_BITS(turn);
+      mvp = vulkan_views_member_mvp(&vk, &p, &scratch);
+      CHECK(mvp == vulkan_views_turn_mvp(&vk, turn + 4));
+      video_mvp_affine(expected.data, vk.mvp_no_rot.data,
+            c, s, -s, c, 0, 0, 1);
+      for (i = 0; i < 16; i++)
+         CHECK(mvp->data[i] == expected.data[i]);
+
+      p.flags |= VIDEO_VIEWS_PLACEMENT_CUT;
+      p.src.width = 0.5f;
+      p.src.height = 0.25f;
+      p.src.x = 0.25f;
+      p.src.y = 0.125f;
+      mvp = vulkan_views_member_mvp(&vk, &p, &scratch);
+      CHECK(mvp == &scratch);
+      video_mvp_affine(expected.data, vk.mvp_no_rot.data,
+            2*c, 2*s, -4*s, 4*c, 0, 2, 1);
+      for (i = 0; i < 16; i++)
+         CHECK(mvp->data[i] == expected.data[i]);
+   }
+}
+
 int main(void)
 {
+   test_member_projection();
    test_desktop_failure(false);
    test_desktop_failure(true);
    test_compose_setup_failure();

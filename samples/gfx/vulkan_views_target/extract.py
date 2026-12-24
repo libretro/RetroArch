@@ -15,7 +15,7 @@ def function(source, name):
     masked = re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"',
                     lambda m: ' ' * len(m[0]), source, flags=re.S)
     match = re.search(r'(?:static )?(?:VIDEO_NOINLINE )?'
-                      r'(?:bool|void|int|unsigned|uint32_t|VkFormat|VkRenderPass|VkPipeline|vulkan_filter_chain_t \*) *'
+                      r'(?:const math_matrix_4x4 \*|bool|void|int|unsigned|uint32_t|VkFormat|VkRenderPass|VkPipeline|vulkan_filter_chain_t \*) *'
                       + re.escape(name)
                       + r'\([^;]*?\)\s*\{', masked)
     if not match:
@@ -75,7 +75,8 @@ parts.append(function(driver, 'vulkan_views_sci'))
 parts.append(function(driver, 'vulkan_xr_inset'))
 parts.append(function(driver, 'vulkan_views_target_use'))
 parts.append(function(driver, 'vulkan_views_image_passes'))
-parts.append(function(driver, 'vulkan_xr_turn_mvp'))
+parts.append(function(driver, 'vulkan_views_turn_mvp'))
+parts.append(function(driver, 'vulkan_views_member_mvp'))
 parts.append(function(driver, 'vulkan_xr_stack_chain'))
 parts.append(function(driver, 'vulkan_xr_stage_member'))
 parts.append(function(driver, 'vulkan_xr_draw_member'))

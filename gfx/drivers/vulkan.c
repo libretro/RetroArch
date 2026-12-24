@@ -13389,28 +13389,45 @@ static void vulkan_views_draw_pass(vk_t *vk, vulkan_filter_chain_t *fc,
    vulkan_views_draw_final(vk, fc, &vp, &sci, &vk->mvp, again);
 }
 
+/* Borrow the unit projection for upright views. The other three are
+ * quarter turns about the centre in clip space. */
+static const math_matrix_4x4 *vulkan_views_turn_mvp(const vk_t *vk,
+      unsigned turn)
+{
+   static const math_matrix_4x4 rotated[3] = {
+      {{ 0,-2,0,0,  2, 0,0,0,  0,0,-1,0, -1, 1,0,1 }},
+      {{-2, 0,0,0,  0,-2,0,0,  0,0,-1,0,  1, 1,0,1 }},
+      {{ 0, 2,0,0, -2, 0,0,0,  0,0,-1,0,  1,-1,0,1 }}
+   };
+   turn &= 3u;
+   return turn ? &rotated[turn - 1] : &vk->mvp_no_rot;
+}
+
 /* The cut describes a rectangle after the turn, in normalized units. */
-static void vulkan_views_member_mvp(const vk_t *vk,
+static const math_matrix_4x4 *vulkan_views_member_mvp(const vk_t *vk,
       const video_views_placement_t *p, math_matrix_4x4 *mvp)
 {
    static const float turn_xy[4][2] = {
       { 1.0f, 0.0f }, { 0.0f, 1.0f }, { -1.0f, 0.0f }, { 0.0f, -1.0f }
    };
    unsigned turn = VIDEO_VIEWS_PLACEMENT_TURN(p->flags);
-   float c       = turn_xy[turn][0];
-   float s       = turn_xy[turn][1];
-   float xx = c, xy = s, yx = -s, yy = c;
-   float tx = 0.0f, ty = 0.0f;
-   if (p->flags & VIDEO_VIEWS_PLACEMENT_CUT)
+   if (!(p->flags & VIDEO_VIEWS_PLACEMENT_CUT))
+      return vulkan_views_turn_mvp(vk, turn);
    {
+      float c = turn_xy[turn][0];
+      float s = turn_xy[turn][1];
+      float xx = c, xy = s, yx = -s, yy = c;
+      float tx, ty;
       xx /= p->src.width;
       xy /= p->src.width;
       yx /= p->src.height;
       yy /= p->src.height;
       tx = (1.0f - 2.0f * p->src.x) / p->src.width - 1.0f;
       ty = (1.0f - 2.0f * p->src.y) / p->src.height - 1.0f;
+      video_mvp_affine(mvp->data, vk->mvp_no_rot.data,
+            xx, xy, yx, yy, tx, ty, 1);
    }
-   video_mvp_affine(mvp->data, vk->mvp_no_rot.data, xx, xy, yx, yy, tx, ty, 1);
+   return mvp;
 }
 
 static void vulkan_views_texture(const struct vk_image *img,
@@ -13438,7 +13455,8 @@ static void vulkan_views_compose(vk_t *vk,
    struct vk_texture shaded, *tex;
    struct retro_video_view whole;
    const struct retro_video_view *src;
-   math_matrix_4x4 mvp;
+   math_matrix_4x4 cut_mvp;
+   const math_matrix_4x4 *mvp;
    VkViewport vp;
    VkRect2D sci;
    float opts[4];
@@ -13449,15 +13467,15 @@ static void vulkan_views_compose(vk_t *vk,
             || (!vk->views.on_unorm && !vk->views.compose_direct)))
       return;
    if (staged)
-      mvp = vk->mvp_no_rot;
+      mvp = &vk->mvp_no_rot;
    else
-      vulkan_views_member_mvp(vk, p, &mvp);
+      mvp = vulkan_views_member_mvp(vk, p, &cut_mvp);
    vulkan_views_vp(dst, &vp);
    vulkan_views_sci(cut, &sci);
    if (fc && !staged)
    {
       if (!layer)
-         vulkan_views_draw_final(vk, fc, &vp, &sci, &mvp, again);
+         vulkan_views_draw_final(vk, fc, &vp, &sci, mvp, again);
       return;
    }
    if (staged || blank || image)
@@ -13505,7 +13523,7 @@ static void vulkan_views_compose(vk_t *vk,
    opts[2] = blank ? -1.0f
       : (float)(image && (map->image_argb & (1u << p->view)));
    opts[3] = (float)(!nearest) + (encode ? 2.0f : 0.0f);
-   vulkan_views_draw_stock(vk, tex, src, &vp, &sci, &mvp,
+   vulkan_views_draw_stock(vk, tex, src, &vp, &sci, mvp,
          nearest ? vk->samplers.nearest : vk->samplers.linear,
          member && (vk->views.on_unorm || vk->views.compose_direct)
             ? opts : NULL);
@@ -13881,7 +13899,8 @@ static void vulkan_views_shade_members_for(vk_t *vk,
       video_views_rect_t rect;
       VkViewport vp;
       VkRect2D sci;
-      math_matrix_4x4 mvp;
+      math_matrix_4x4 cut_mvp;
+      const math_matrix_4x4 *mvp;
       unsigned *drawn, bit;
       if (!(shaded_members & slot_bit))
          continue;
@@ -13896,9 +13915,9 @@ static void vulkan_views_shade_members_for(vk_t *vk,
       rect.dims = p->dst.dims;
       vulkan_views_vp(&rect, &vp);
       vulkan_views_sci(&rect, &sci);
-      vulkan_views_member_mvp(vk, p, &mvp);
+      mvp = vulkan_views_member_mvp(vk, p, &cut_mvp);
       vulkan_views_begin(vk, img, rect.dims, vk->views.compose_pass);
-      vulkan_views_draw_final(vk, fc, &vp, &sci, &mvp, (*drawn & bit) != 0);
+      vulkan_views_draw_final(vk, fc, &vp, &sci, mvp, (*drawn & bit) != 0);
       vulkan_views_end(vk, img);
       vulkan_filter_chain_use_final_target(fc, VK_NULL_HANDLE);
       *drawn |= bit;
@@ -16957,18 +16976,6 @@ static bool vulkan_xr_inset(const vk_t *vk, unsigned s, unsigned l,
    return true;
 }
 
-/* Turn-only MVP for a stack member in a headset slot. */
-static void vulkan_xr_turn_mvp(const vk_t *vk, unsigned turn,
-      math_matrix_4x4 *mvp)
-{
-   static const float turn_xy[4][2] = {
-      { 1.0f, 0.0f }, { 0.0f, 1.0f }, { -1.0f, 0.0f }, { 0.0f, -1.0f }
-   };
-   float c = turn_xy[turn & 3u][0];
-   float s = turn_xy[turn & 3u][1];
-   video_mvp_affine(mvp->data, vk->mvp_no_rot.data, c, s, -s, c, 0, 0, 1);
-}
-
 static VIDEO_NOINLINE unsigned vulkan_xr_slot_dims(
       const video_xr_slot_t *slot)
 {
@@ -17014,7 +17021,7 @@ static bool vulkan_xr_stage_member(vk_t *vk, vulkan_filter_chain_t *fc,
    video_views_rect_t local;
    VkViewport vp;
    VkRect2D sci;
-   math_matrix_4x4 mvp;
+   const math_matrix_4x4 *mvp;
    bool replay             = !image && !new_frame
       && vulkan_filter_chain_replay_ready(fc);
 
@@ -17032,7 +17039,7 @@ static bool vulkan_xr_stage_member(vk_t *vk, vulkan_filter_chain_t *fc,
    local.dims = dst->dims;
    vulkan_views_vp(&local, &vp);
    vulkan_views_sci(&local, &sci);
-   vulkan_xr_turn_mvp(vk, turn, &mvp);
+   mvp = vulkan_views_turn_mvp(vk, turn);
    if (!replay)
    {
       if (image)
@@ -17044,9 +17051,9 @@ static bool vulkan_xr_stage_member(vk_t *vk, vulkan_filter_chain_t *fc,
    vulkan_filter_chain_set_scissor(fc, &sci);
    if (replay)
       vulkan_filter_chain_build_viewport_pass_replay(fc, vk->cmd, &vp,
-            mvp.data);
+            mvp->data);
    else
-      vulkan_filter_chain_build_viewport_pass(fc, vk->cmd, &vp, mvp.data);
+      vulkan_filter_chain_build_viewport_pass(fc, vk->cmd, &vp, mvp->data);
    vulkan_filter_chain_set_scissor(fc, NULL);
    vulkan_views_end(vk, img);
    vulkan_filter_chain_use_final_target(fc, VK_NULL_HANDLE);
@@ -17060,7 +17067,7 @@ static void vulkan_xr_draw_member(vk_t *vk, const video_views_rect_t *dst,
 {
    struct vk_texture shaded, *tex;
    struct retro_video_view src;
-   math_matrix_4x4 mvp;
+   const math_matrix_4x4 *mvp = vulkan_views_turn_mvp(vk, staged ? 0 : turn);
    VkViewport vp;
    VkRect2D sci;
    float opts[4];
@@ -17071,13 +17078,11 @@ static void vulkan_xr_draw_member(vk_t *vk, const video_views_rect_t *dst,
             vk->views.member_targets[slot_idx].dims,
             VK_FORMAT_R8G8B8A8_UNORM, &shaded);
       tex     = &shaded;
-      mvp     = vk->mvp_no_rot;
       nearest = true;
    }
    else if (blank)
    {
       tex = &vk->default_texture;
-      vulkan_xr_turn_mvp(vk, turn, &mvp);
       nearest = true;
    }
    else if (image)
@@ -17085,14 +17090,12 @@ static void vulkan_xr_draw_member(vk_t *vk, const video_views_rect_t *dst,
       if (!image_tex)
          return;
       tex = (struct vk_texture*)image_tex;
-      vulkan_xr_turn_mvp(vk, turn, &mvp);
    }
    else
    {
       if (view < 0)
          return;
       tex = &vk->swapchain[vk->views.last_index].view_images[view];
-      vulkan_xr_turn_mvp(vk, turn, &mvp);
    }
    src.x            = 0;
    src.y            = 0;
@@ -17108,7 +17111,7 @@ static void vulkan_xr_draw_member(vk_t *vk, const video_views_rect_t *dst,
    opts[1] = (float)blend;
    opts[2] = blank ? -1.0f : (float)(image && image_argb);
    opts[3] = staged ? 0.0f : (float)!nearest;
-   vulkan_views_draw_stock(vk, tex, &src, &vp, &sci, &mvp,
+   vulkan_views_draw_stock(vk, tex, &src, &vp, &sci, mvp,
          nearest ? vk->samplers.nearest : vk->samplers.linear,
          (vk->views.on_unorm || vk->views.compose_ready) ? opts : NULL);
 }
