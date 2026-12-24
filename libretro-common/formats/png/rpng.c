@@ -2431,6 +2431,49 @@ static RPNG_SSSE3_TARGET void rpng_copy_line_rgba16_ssse3(uint32_t *dst,
 #endif
 
 #if defined(RPNG_AVX2) && defined(RPNG_SSSE3)
+/* Expand eight gray samples per shuffle. Repeat the input in both
+ * lanes so each half can select four consecutive samples. */
+__attribute__((target("avx2")))
+static void rpng_gray_up_avx2(uint32_t *dst, uint8_t *raw,
+      const uint8_t *prev, unsigned width, unsigned depth)
+{
+   const __m256i alpha = _mm256_set1_epi32((int)0xff000000);
+   const __m256i indices = _mm256_setr_epi8(
+         0,0,0,0, 1,1,1,1, 2,2,2,2, 3,3,3,3,
+         4,4,4,4, 5,5,5,5, 6,6,6,6, 7,7,7,7);
+   const __m256i high = _mm256_add_epi8(indices, _mm256_set1_epi8(8));
+   const __m256i even = _mm256_add_epi8(indices, indices);
+   size_t i = 0;
+   unsigned x = 0;
+   if (depth == 8)
+   {
+      for (; width - x >= 16; x += 16, i += 16)
+      {
+         __m256i g = _mm256_broadcastsi128_si256(rpng_up_vector(raw + i, prev + i));
+         _mm256_storeu_si256((__m256i*)(dst + x),
+               _mm256_or_si256(alpha, _mm256_shuffle_epi8(g, indices)));
+         _mm256_storeu_si256((__m256i*)(dst + x + 8),
+               _mm256_or_si256(alpha, _mm256_shuffle_epi8(g, high)));
+      }
+   }
+   else
+   {
+      for (; width - x >= 8; x += 8, i += 16)
+      {
+         __m256i g = _mm256_broadcastsi128_si256(rpng_up_vector(raw + i, prev + i));
+         _mm256_storeu_si256((__m256i*)(dst + x),
+               _mm256_or_si256(alpha, _mm256_shuffle_epi8(g, even)));
+      }
+   }
+   for (; x < width; x++, i += depth / 8)
+   {
+      raw[i] += prev[i];
+      if (depth == 16)
+         raw[i + 1] += prev[i + 1];
+      dst[x] = 0xff000000u | (raw[i] * 0x010101u);
+   }
+}
+
 __attribute__((target("avx2")))
 static void rpng_filter_up_rgba16_avx2(uint32_t *dst, uint8_t *raw,
       const uint8_t *prev, unsigned width, bool rgba)
@@ -3581,6 +3624,14 @@ static int rpng_reverse_filter_copy_line(uint32_t *data,
 #endif
       case PNG_FILTER_UP:
 #if defined(RPNG_AVX2) && defined(RPNG_SSSE3)
+         if (pngp->avx2 && ihdr->color_type == PNG_IHDR_COLOR_GRAY
+               && ihdr->depth >= 8 && ihdr->width >= 16 && !ihdr->interlace
+               && !pngp->cms && !(pngp->flags & RPNG_PROCESS_FLAG_TRNS_KEY))
+         {
+            rpng_gray_up_avx2(data, dec, pngp->prev_line, ihdr->width, ihdr->depth);
+            pngp->prev_line = dec;
+            return IMAGE_PROCESS_NEXT;
+         }
          if (pngp->avx2 && !pngp->cms && !ihdr->interlace
                && ihdr->color_type == PNG_IHDR_COLOR_RGBA
                && ihdr->depth == 16 && ihdr->width >= 8)
