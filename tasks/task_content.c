@@ -5037,6 +5037,12 @@ bool task_push_load_content_with_new_core_from_companion_ui(
    if (task_content_warning_waits(core_path))
       return false;
 #endif
+#if !defined(HAVE_DYNAMIC) && defined(HAVE_MENU)
+   /* A static build runs another core only by starting its
+    * executable, which the menu's loader does. */
+   return task_push_load_content_with_new_core_from_menu(core_path,
+         fullpath, content_info, CORE_TYPE_PLAIN, cb, user_data);
+#else
    if (content_load_in_flight())
       return false;
 #ifdef HAVE_MENU
@@ -5068,6 +5074,7 @@ bool task_push_load_content_with_new_core_from_companion_ui(
       runloop_st->name.label[0] = '\0';
 
    return task_load_content_internal_wrap(content_info, CORE_TYPE_PLAIN, true);
+#endif
 }
 
 bool task_push_load_content_from_cli(
