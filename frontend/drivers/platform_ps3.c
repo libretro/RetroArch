@@ -58,6 +58,9 @@
 #include "../../paths.h"
 #include "../../verbosity.h"
 #include "platform_ps3_paths.h"
+#ifndef IS_SALAMANDER
+#include "../../retrorsx/playlists.h"
+#endif
 #if defined(HAVE_PS3_USB_DRIVES) && !defined(IS_SALAMANDER)
 #include <ps3_usb_drives.h>
 #endif

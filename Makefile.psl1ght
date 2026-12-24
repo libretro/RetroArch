@@ -98,11 +98,13 @@ RSX_SHADER_SOURCES := $(wildcard gfx/drivers/rsx_shaders/modern_*.vcg gfx/driver
 
 LIBCO_OBJ = libretro-common/libco/ps3.o
 
+include retrorsx/retrorsx.mk
+
 # memmap.o is not listed here: griffin.c includes memmap.c, so
 # building it separately as well would define every symbol twice.
 OBJ = $(SHADER_OBJS) $(LIBCO_OBJ) \
       frontend/drivers/platform_ps3_userinfo.o \
-      frontend/drivers/platform_ps3_locks.o $(TLS_OBJ) \
+      frontend/drivers/platform_ps3_locks.o $(TLS_OBJ) $(RETRORSX_OBJ) \
       libretro-common/audio/resampler/drivers/sinc_resampler.o griffin/griffin.o
 
 ifeq ($(HAVE_LOGGER), 1)
