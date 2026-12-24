@@ -6145,7 +6145,18 @@ static int generic_action_ok_network(const char *path,
 
 DEFAULT_ACTION_OK_LIST(action_ok_core_content_list, MENU_ENUM_LABEL_CB_CORE_CONTENT_LIST)
 DEFAULT_ACTION_OK_LIST(action_ok_core_content_dirs_list, MENU_ENUM_LABEL_CB_CORE_CONTENT_DIRS_LIST)
+#ifdef PS3_BIOS_URL
+/* The list comes from the install directory, not from a server */
+static int action_ok_core_system_files_list(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   generic_action_ok_command(CMD_EVENT_NETWORK_INIT);
+   return generic_action_ok_displaylist_push(path, NULL, label, type,
+         idx, entry_idx, ACTION_OK_DL_CORE_SYSTEM_FILES_LIST);
+}
+#else
 DEFAULT_ACTION_OK_LIST(action_ok_core_system_files_list, MENU_ENUM_LABEL_CB_CORE_SYSTEM_FILES_LIST)
+#endif
 DEFAULT_ACTION_OK_LIST(action_ok_lakka_list, MENU_ENUM_LABEL_CB_LAKKA_LIST)
 
 /* A Content Downloader category: '<assets>/cores/<path>', pushed
@@ -6815,7 +6826,107 @@ int action_ok_download_bundle(enum msg_hash_enums enum_idx)
    return action_ok_download_generic("", "", NULL, 0, 0, 0, enum_idx);
 }
 
+#ifdef PS3_BIOS_URL
+/* bios-sources.txt and the place reached in it while every missing
+ * file is fetched, one transfer at a time */
+typedef struct
+{
+   char *sources;
+   const char *pos;
+} ps3_bios_all_t;
+
+static bool ps3_bios_fetch(const char *dest, const char *src,
+      retro_task_callback_t cb, void *user_data)
+{
+   char raw[PATH_MAX_LENGTH];
+   char url[PATH_MAX_LENGTH];
+   char sink[PATH_MAX_LENGTH];
+   char dir[PATH_MAX_LENGTH];
+   char title[NAME_MAX_LENGTH];
+   size_t _len;
+   const char *dir_system = config_get_ptr()->paths.directory_system;
+
+   fill_pathname_join_special(raw, PS3_BIOS_URL, src, sizeof(raw));
+   net_http_urlencode_full(url, raw, sizeof(url));
+   fill_pathname_join_special(sink, dir_system, dest, sizeof(sink));
+   strlcpy(dir, sink, sizeof(dir));
+   path_basedir_wrapper(dir);
+   if (!path_mkdir(dir))
+      return false;
+
+   _len  = strlcpy(title, msg_hash_to_str(MSG_DOWNLOADING), sizeof(title));
+   _len += strlcpy(title + _len, ": ", sizeof(title) - _len);
+   strlcpy(title + _len, dest, sizeof(title) - _len);
+
+   return task_push_http_download_file(url, sink, false, title,
+         cb, user_data) != NULL;
+}
+
+/* A fetched file leaves the list of missing ones; with @user_data,
+ * goes on to the next file */
+static void cb_ps3_bios_download(retro_task_t *task,
+      void *task_data, void *user_data, const char *err)
+{
+   char dest[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   ps3_bios_all_t *all        = (ps3_bios_all_t*)user_data;
+   struct menu_state *menu_st = menu_state_get_ptr();
+
+   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+
+   if (!all)
+      return;
+
+   while ((all->pos = ps3_bios_sources_next(all->pos, dest, sizeof(dest),
+               src, sizeof(src))))
+   {
+      if (ps3_bios_fetch(dest, src, cb_ps3_bios_download, all))
+         return;
+   }
+   free(all->sources);
+   free(all);
+}
+
+static int action_ok_core_system_files_download(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   char dest[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char *sources   = ps3_bios_sources_load();
+   const char *pos = sources;
+
+   if (string_is_equal(label, "ps3_bios_all"))
+   {
+      ps3_bios_all_t *all = (ps3_bios_all_t*)malloc(sizeof(*all));
+
+      if (all && sources)
+      {
+         all->sources = sources;
+         all->pos     = sources;
+         /* Starts the first transfer and owns the list from here */
+         cb_ps3_bios_download(NULL, NULL, all, NULL);
+         return 0;
+      }
+      free(all);
+   }
+   else
+   {
+      while ((pos = ps3_bios_sources_next(pos, dest, sizeof(dest),
+                  src, sizeof(src))))
+      {
+         if (string_is_equal(dest, path))
+         {
+            ps3_bios_fetch(dest, src, cb_ps3_bios_download, NULL);
+            break;
+         }
+      }
+   }
+   free(sources);
+   return 0;
+}
+#else
 DEFAULT_ACTION_OK_DOWNLOAD(action_ok_core_system_files_download, MENU_ENUM_LABEL_CB_CORE_SYSTEM_FILES_DOWNLOAD)
+#endif
 #ifdef HAVE_LAKKA
 DEFAULT_ACTION_OK_DOWNLOAD(action_ok_lakka_download, MENU_ENUM_LABEL_CB_LAKKA_DOWNLOAD)
 #endif

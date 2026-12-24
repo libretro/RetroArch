@@ -414,6 +414,17 @@ bool menu_displaylist_ctl(enum menu_displaylist_ctl_state type, menu_displaylist
 
 bool menu_displaylist_has_subsystems(void);
 
+#ifdef PS3_BIOS_URL
+/* bios-sources.txt of the install directory; the caller frees it */
+char *ps3_bios_sources_load(void);
+
+/* The first file from @pos on that the system directory lacks: its
+ * path there in @dest, its path below PS3_BIOS_URL in @src.  Returns
+ * where to go on from, NULL once the list ends. */
+const char *ps3_bios_sources_next(const char *pos,
+      char *dest, size_t dest_len, char *src, size_t src_len);
+#endif
+
 #ifdef HAVE_BLUETOOTH
 /* A Bluetooth scan, its list shown again when it ends. */
 bool menu_displaylist_bluetooth_scan(void);

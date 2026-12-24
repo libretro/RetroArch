@@ -17464,6 +17464,86 @@ static void menu_displaylist_mark_downloaded(file_list_t *list,
 }
 #endif
 
+#ifdef PS3_BIOS_URL
+char *ps3_bios_sources_load(void)
+{
+   char path[PATH_MAX_LENGTH];
+   void *buf   = NULL;
+   int64_t len = 0;
+
+   fill_pathname_join_special(path, g_defaults.dirs[DEFAULT_DIR_PORT],
+         "bios-sources.txt", sizeof(path));
+   /* filestream_read_file() terminates the buffer */
+   if (!filestream_read_file(path, &buf, &len))
+      return NULL;
+   return (char*)buf;
+}
+
+const char *ps3_bios_sources_next(const char *pos,
+      char *dest, size_t dest_len, char *src, size_t src_len)
+{
+   char path[PATH_MAX_LENGTH];
+   const char *dir_system = config_get_ptr()->paths.directory_system;
+
+   while (pos && *pos)
+   {
+      const char *eol  = strchr(pos, '\n');
+      const char *next = eol ? eol + 1 : pos + strlen(pos);
+      const char *tab1 = (const char*)memchr(pos, '\t', next - pos);
+      const char *tab2 = tab1
+         ? (const char*)memchr(tab1 + 1, '\t', next - tab1 - 1) : NULL;
+
+      if (     *pos != '#' && tab2
+            && (size_t)(tab1 - pos)      < dest_len
+            && (size_t)(tab2 - tab1 - 1) < src_len)
+      {
+         strlcpy(dest, pos, tab1 - pos + 1);
+         strlcpy(src, tab1 + 1, tab2 - tab1);
+         fill_pathname_join_special(path, dir_system, dest, sizeof(path));
+         if (!path_is_valid(path))
+            return next;
+      }
+      pos = next;
+   }
+   return NULL;
+}
+
+/* Files of bios-sources.txt the system directory lacks, after an
+ * entry that fetches them all */
+static unsigned ps3_bios_list(file_list_t *list)
+{
+   char dest[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   unsigned count    = 0;
+   char *sources     = ps3_bios_sources_load();
+   const char *pos   = sources;
+
+   while ((pos = ps3_bios_sources_next(pos, dest, sizeof(dest),
+               src, sizeof(src))))
+   {
+      if (     count == 0
+            && menu_entries_append(list, "Download All Missing Files",
+               "ps3_bios_all", MENU_ENUM_LABEL_URL_ENTRY,
+               FILE_TYPE_DOWNLOAD_CORE_SYSTEM_FILES, 0, 0, NULL))
+         count++;
+      if (menu_entries_append(list, dest, "",
+               MENU_ENUM_LABEL_URL_ENTRY,
+               FILE_TYPE_DOWNLOAD_CORE_SYSTEM_FILES, 0, 0, NULL))
+         count++;
+   }
+   /* Nothing to fetch: say so, not "No Entries to Display" */
+   if (     count == 0
+         && sources
+         && menu_entries_append(list, "All BIOS files are already installed.",
+            MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY_STR,
+            MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY,
+            FILE_TYPE_NONE, 0, 0, NULL))
+      count++;
+   free(sources);
+   return count;
+}
+#endif
+
 static size_t print_buf_lines(file_list_t *list, const char *label,
       char *s, size_t len, enum msg_file_type type, bool append)
 {
@@ -18981,9 +19061,13 @@ static bool menu_displaylist_ctl_internal(
 
                menu_entries_clear(info->list);
 #ifdef HAVE_NETWORKING
+#ifdef PS3_BIOS_URL
+               count = ps3_bios_list(info->list);
+#else
                count = (unsigned)print_buf_lines(info->list, "", menu->core_buf,
                      menu->core_len, FILE_TYPE_DOWNLOAD_CORE_SYSTEM_FILES,
                      true);
+#endif
 
                menu_displaylist_no_entries_fallback(info->list, count, FILE_TYPE_NONE);
 
