@@ -3167,6 +3167,11 @@ static int rchd_read_step_bytes(rchd_t *chd, rchd_request_t *req)
          uint8_t *into  = whole ? chd->rd_dst + chd->rd_done : chd->cache;
          e = &chd->map[src_hunk];
 
+         /* The cache names no hunk until this one is built in it: a
+          * decode that fails leaves it half written. */
+         if (!whole)
+            chd->cached = (uint32_t)-1;
+
          /* A parent reference is read from the bound parent rather
           * than from here. Version 5 names the parent's data by unit;
           * versions 3 and 4 by hunk, whatever unit the metadata

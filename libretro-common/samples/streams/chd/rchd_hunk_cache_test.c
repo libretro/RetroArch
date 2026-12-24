@@ -13,11 +13,16 @@
  *
  * and a byte read of part of a hunk still lands in its own buffer. A
  * byte read (rchd_read_begin) still refuses a NULL destination.
+ *
+ * Then a version 4 image whose second hunk does not match its CRC-32: the
+ * read of it fails, and the first hunk, read before and after it, is the
+ * same bytes both times.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include <encodings/crc32.h>
 #include <formats/rchd.h>
 
 #define UNIT   2048u
@@ -66,6 +71,82 @@ static int drive(rchd_t *chd, int opening)
       if (rchd_feed(chd, image + req.offset, req.length) != RCHD_OK)
          return RCHD_ERROR_DATA;
    }
+}
+
+static void put_be(uint8_t *p, uint32_t v, unsigned bytes)
+{
+   while (bytes--)
+   {
+      p[bytes] = (uint8_t)v;
+      v      >>= 8;
+   }
+}
+
+/* Hunk 0 read, hunk 1 failing its CRC-32, hunk 0 read again */
+static void failed_hunk(int in_place)
+{
+   static uint8_t v4[108 + 2 * 16 + 16 + 2 * HUNK];
+   uint8_t  part[100];
+   rchd_t  *chd;
+   unsigned h;
+
+   memset(v4, 0, sizeof(v4));
+   memcpy(v4, "MComprHD", 8);
+   put_be(v4 +  8, 108, 4);         /* header length */
+   put_be(v4 + 12, 4, 4);           /* version */
+   put_be(v4 + 24, 2, 4);           /* hunks */
+   put_be(v4 + 32, 2 * HUNK, 4);    /* logical bytes, low half */
+   put_be(v4 + 44, HUNK, 4);
+   for (h = 0; h < 2; h++)
+   {
+      uint8_t *map  = v4 + 108 + h * 16;
+      uint32_t at   = 108 + 2 * 16 + 16 + h * HUNK;
+      memcpy(v4 + at, src + h * HUNK, HUNK);
+      put_be(map +  4, at, 4);
+      put_be(map +  8, encoding_crc32(0, v4 + at, HUNK) ^ h, 4);
+      put_be(map + 12, HUNK & 0xFFFF, 2);
+      map[14] = (uint8_t)(HUNK >> 16);
+      map[15] = 2;                  /* uncompressed */
+   }
+   memcpy(v4 + 108 + 2 * 16, "EndOfListCookie", 16);
+
+   free(image);
+   image     = (uint8_t*)malloc(sizeof(v4));
+   image_len = sizeof(v4);
+   chd       = rchd_new();
+   CHECK(image && chd, "a version 4 decoder");
+   if (!image || !chd)
+   {
+      image_len = 0;
+      rchd_free(chd);
+      return;
+   }
+   memcpy(image, v4, sizeof(v4));
+   CHECK(drive(chd, 1) == RCHD_OK, "the version 4 image opens");
+
+   for (h = 0; h < 3; h++)
+   {
+      int err;
+      if (in_place)
+         err = rchd_read_hunk_begin(chd, h & 1, NULL);
+      else
+         err = rchd_read_begin(chd, (uint64_t)(h & 1) * HUNK, part, sizeof(part));
+      CHECK(err == RCHD_OK, "a version 4 read armed");
+      err = drive(chd, 0);
+      if (h & 1)
+         CHECK(err == RCHD_ERROR_CRC, "the hunk that fails its CRC-32 is refused");
+      else
+      {
+         CHECK(err == RCHD_OK, "the good hunk reads");
+         if (in_place)
+            CHECK(!memcmp(rchd_hunk_cache(chd), src, HUNK),
+                  "the good hunk in place is the hunk written");
+         else
+            CHECK(!memcmp(part, src, sizeof(part)),
+                  "part of the good hunk is the bytes written");
+      }
+   }
+   rchd_free(chd);
 }
 
 int main(void)
@@ -145,6 +226,8 @@ int main(void)
          "a byte read with no buffer is refused");
 
    rchd_free(chd);
+   failed_hunk(0);
+   failed_hunk(1);
    free(buf);
    free(image);
    if (fails)
