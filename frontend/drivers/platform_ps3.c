@@ -92,10 +92,45 @@ SYS_PROCESS_PARAM(1001, 0x100000)
 SYS_PROCESS_PARAM(1001, 0x200000)
 #endif
 
-#ifndef __PSL1GHT__
 #ifdef HAVE_MULTIMAN
 #define MULTIMAN_SELF_FILE "/dev_hdd0/game/BLES80608/USRDIR/RELOAD.SELF"
+#ifndef __PSL1GHT__
 static bool multiman_detected  = false;
+#elif !defined(IS_SALAMANDER)
+static bool multiman_detected  = false;
+/* Put after the content when this frontend restarts into another core on
+ * its own (a playlist, history), so that core can tell the restart from
+ * a launcher's start. When multiMAN started the session, the restart
+ * passes MULTIMAN_SELF_FILE there instead, and the return carries over. */
+#define PS3_RELAUNCH_ARG "--ps3-relaunch"
+
+/* multiMAN's Retro column starts a core with the ROM as its only argument
+ * and expects to be started again (its RELOAD.SELF) when the core quits.
+ * A launcher may also name RELOAD.SELF after the content. */
+static bool ps3_started_by_multiman(int argc, char *argv[])
+{
+   int i;
+   int args              = 0;
+   const char *content   = NULL;
+
+   if (!path_is_valid(MULTIMAN_SELF_FILE))
+      return false;
+
+   for (i = 1; i < argc; i++)
+   {
+      if (!argv[i] || !*argv[i])
+         continue;
+      if (string_is_equal(argv[i], MULTIMAN_SELF_FILE))
+         return true;
+      if (string_is_equal(argv[i], PS3_RELAUNCH_ARG))
+         return false;
+      if (!content)
+         content = argv[i];
+      args++;
+   }
+
+   return args == 1 && path_is_valid(content);
+}
 #endif
 #endif
 
@@ -379,6 +414,9 @@ static void frontend_ps3_get_env(int *argc, char *argv[],
    if (!*ps3_self_path && *argc >= 1 && argv && argv[0] && *argv[0]
          && path_is_valid(argv[0]))
       strlcpy(ps3_self_path, argv[0], sizeof(ps3_self_path));
+#if defined(__PSL1GHT__) && defined(HAVE_MULTIMAN)
+   multiman_detected = argv && ps3_started_by_multiman(*argc, argv);
+#endif
 #endif
 
 #ifdef __PSL1GHT__
@@ -457,6 +495,11 @@ static void frontend_ps3_get_env(int *argc, char *argv[],
    if (!user_paths)
       RARCH_WARN("[PS3] The current user's directory is unusable, "
             "using the shared one.\n");
+#if defined(__PSL1GHT__) && defined(HAVE_MULTIMAN) && !defined(IS_SALAMANDER)
+   if (multiman_detected)
+      RARCH_LOG("[PS3] Started by multiMAN: quitting returns to %s.\n",
+            MULTIMAN_SELF_FILE);
+#endif
 
 #ifndef IS_SALAMANDER
    if (verbosity)
@@ -625,7 +668,7 @@ static void frontend_ps3_exec(const char *path, bool should_load_game)
 #ifdef HAVE_NETWORKING
    const char *arg_data[NETPLAY_FORK_MAX_ARGS];
 #else
-   const char *arg_data[2];
+   const char *arg_data[3];
 #endif
    char game_path[PATH_MAX_LENGTH];
    bool verbosity = verbosity_is_enabled();
@@ -650,7 +693,14 @@ static void frontend_ps3_exec(const char *path, bool should_load_game)
       {
          strlcpy(game_path, content, sizeof(game_path));
          arg_data[0] = game_path;
+#if defined(__PSL1GHT__) && defined(HAVE_MULTIMAN)
+         /* Tell the next core who started the session */
+         arg_data[1] = multiman_detected
+               ? MULTIMAN_SELF_FILE : PS3_RELAUNCH_ARG;
+         arg_data[2] = NULL;
+#else
          arg_data[1] = NULL;
+#endif
       }
    }
 #endif
@@ -685,6 +735,22 @@ static void frontend_ps3_exitspawn(char *s, size_t len, char *args)
    if (ps3_fork_mode == FRONTEND_FORK_NONE)
    {
       frontend_ctx_driver_t *frontend = frontend_get_ptr();
+
+#if defined(__PSL1GHT__) && defined(HAVE_MULTIMAN)
+      /* Quit back to multiMAN when it started us. Not when the PS
+       * button's Quit asked for the XMB. Returns only if the spawn
+       * failed; then quit as usual. */
+      if (     multiman_detected
+#ifdef HAVE_SYSUTILS
+            && retro_atomic_load_acquire_int(&ps3_sysutil_exit_state)
+               == PS3_SYSUTIL_EXIT_NONE
+#endif
+            && path_is_valid(MULTIMAN_SELF_FILE))
+      {
+         RARCH_LOG("[PS3] Returning to multiMAN.\n");
+         frontend_ps3_exec(MULTIMAN_SELF_FILE, false);
+      }
+#endif
 
       if (frontend)
          frontend->shutdown = frontend_ps3_shutdown;
