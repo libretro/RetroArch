@@ -33,7 +33,7 @@ $(TARGET)_sdl1: $(SOURCES)
 # Windows, run under Wine: the Windows and SDL 3 window choices
 $(TARGET).exe: $(SOURCES)
 	$(MINGW_CC) -Wall -std=gnu99 -O1 $(INCLUDES) $(DEFINES) \
-	   -D_WIN32_WINNT=0x0601 -DHAVE_WINRAWINPUT -DHAVE_DINPUT -DHAVE_SDL3 \
+	   -D_WIN32_WINNT=0x0601 -DHAVE_WINRAWINPUT -DHAVE_DINPUT -DHAVE_WIN32INPUT -DHAVE_SDL3 \
 	   -o $@ $(SOURCES)
 
 check: all

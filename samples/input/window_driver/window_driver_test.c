@@ -25,6 +25,7 @@ input_driver_t input_x;
 input_driver_t input_linuxraw;
 input_driver_t input_winraw;
 input_driver_t input_dinput;
+input_driver_t input_win32;
 input_driver_t input_sdl3;
 input_driver_t input_sdl1;
 input_driver_t input_wayland;
@@ -39,6 +40,7 @@ settings_t *config_get_ptr(void) { return test_settings; }
 #define D_DINPUT   16
 #define D_SDL3     32
 #define D_SDL1     64
+#define D_WIN32    128
 
 static unsigned starts;          /* which drivers start */
 static char tried[64];           /* the attempts, in order */
@@ -50,6 +52,7 @@ static const char *name_of(const input_driver_t *d)
    if (d == &input_linuxraw) return "linuxraw";
    if (d == &input_winraw)   return "raw";
    if (d == &input_dinput)   return "dinput";
+   if (d == &input_win32)    return "win32";
    if (d == &input_sdl3)     return "sdl3";
    if (d == &input_sdl1)     return "sdl";
    if (d == &input_wayland)  return "wayland";
@@ -63,6 +66,7 @@ static unsigned bit_of(const input_driver_t *d)
    if (d == &input_linuxraw) return D_LINUXRAW;
    if (d == &input_winraw)   return D_WINRAW;
    if (d == &input_dinput)   return D_DINPUT;
+   if (d == &input_win32)    return D_WIN32;
    if (d == &input_sdl3)     return D_SDL3;
    if (d == &input_sdl1)     return D_SDL1;
    return 0;
@@ -153,12 +157,15 @@ int main(void)
 
 #if defined(_WIN32)
    /* raw input when it is the setting and it starts; DirectInput
-    * otherwise, including when raw input fails to start */
+    * by default and Win32 when selected or as a fallback */
    expect("windows", input_driver_init_windows, "raw",    D_WINRAW | D_DINPUT, "raw",    "raw");
    expect("windows", input_driver_init_windows, "raw",    D_DINPUT,            "dinput", "raw,dinput");
    expect("windows", input_driver_init_windows, "dinput", D_WINRAW | D_DINPUT, "dinput", "dinput");
    expect("windows", input_driver_init_windows, "sdl2",   D_WINRAW | D_DINPUT, "dinput", "dinput");
-   expect("windows", input_driver_init_windows, "raw",    0,                   "none",   "raw,dinput");
+   expect("windows", input_driver_init_windows, "raw",    0,                   "none",   "raw,dinput,win32");
+   expect("windows", input_driver_init_windows, "win32",  D_WIN32 | D_DINPUT,  "win32",  "win32");
+   expect("windows", input_driver_init_windows, "win32",  D_DINPUT,            "dinput", "win32,dinput");
+   expect("windows", input_driver_init_windows, "dinput", D_WIN32,             "win32",  "dinput,win32");
    /* a driver left running across a video driver restart is handed
     * back, and none is started */
    kept = &input_winraw;
