@@ -5457,7 +5457,8 @@ static INLINE bool d3d9_cg_device_get_render_target_data(
                dev, src, dst)));
 }
 
-bool d3d9_cg_read_viewport(void *data, uint8_t *buffer, bool is_idle)
+static bool d3d9_cg_read_viewport_internal(void *data, uint8_t *buffer,
+      bool is_idle, bool bgrx)
 {
    D3DLOCKED_RECT rect;
    LPDIRECT3DSURFACE9 target = NULL;
@@ -5468,6 +5469,8 @@ bool d3d9_cg_read_viewport(void *data, uint8_t *buffer, bool is_idle)
    bool recording            = d3d->read_recording;
    unsigned width            = VIDEO_SCALE_W(d3d->vp.full_dims);
    unsigned height           = VIDEO_SCALE_H(d3d->vp.full_dims);
+   unsigned w                = d3d->out_vp.Width;
+   unsigned h                = d3d->out_vp.Height;
 
    if (!d3dr || !(dest = d3d9_read_surface_take(d3d,
                D3DFMT_X8R8G8B8)))
@@ -5477,7 +5480,16 @@ bool d3d9_cg_read_viewport(void *data, uint8_t *buffer, bool is_idle)
     * before Present. Not for a recorder, which reads every frame. */
    d3d->read_dest = dest;
    if (!is_idle && !recording)
+   {
       video_driver_cached_frame();
+      if (w != d3d->out_vp.Width || h != d3d->out_vp.Height
+            || width != VIDEO_SCALE_W(d3d->vp.full_dims)
+            || height != VIDEO_SCALE_H(d3d->vp.full_dims))
+      {
+         ret = false;
+         goto end;
+      }
+   }
    d3dr           = d3d->dev;
 
    if (     d3d->read_dest
@@ -5495,32 +5507,9 @@ bool d3d9_cg_read_viewport(void *data, uint8_t *buffer, bool is_idle)
       goto end;
    }
 
-   {
-      unsigned x, y;
-      /* The viewport's rows bottom up, kept inside the surface */
-      unsigned vp_x           = MIN(d3d->out_vp.X, width);
-      unsigned vp_y           = MIN(d3d->out_vp.Y, height);
-      unsigned vp_width       = MIN(d3d->out_vp.Width,  width  - vp_x);
-      unsigned vp_height      = MIN(d3d->out_vp.Height, height - vp_y);
-      unsigned pitchpix       = rect.Pitch / 4;
-      const uint32_t *pixels  = (const uint32_t*)rect.pBits;
-
-      pixels                 += vp_x;
-      pixels                 += (size_t)(vp_y + vp_height - 1) * pitchpix;
-
-      for (y = 0; y < vp_height; y++, pixels -= pitchpix)
-      {
-         for (x = 0; x < vp_width; x++)
-         {
-            uint32_t px = pixels[x];
-            *buffer++ = (px >>  0) & 0xff;
-            *buffer++ = (px >>  8) & 0xff;
-            *buffer++ = (px >> 16) & 0xff;
-         }
-      }
-
-      IDirect3DSurface9_UnlockRect(dest);
-   }
+   ret = d3d_read_locked_pixels(buffer, rect.pBits, rect.Pitch,
+         width, height, d3d->out_vp.X, d3d->out_vp.Y, w, h, true, bgrx);
+   IDirect3DSurface9_UnlockRect(dest);
 
 end:
    d3d->read_dest = NULL;
@@ -5534,6 +5523,18 @@ end:
    else
       IDirect3DSurface9_Release(dest);
    return ret;
+}
+
+bool d3d9_cg_read_viewport(void *data, uint8_t *buffer, bool is_idle)
+{
+   return d3d9_cg_read_viewport_internal(data, buffer, is_idle, false);
+}
+
+static bool d3d9_cg_read_viewport_bgrx(void *data, uint8_t *buffer,
+      bool is_idle, bool *bottom_up)
+{
+   *bottom_up = false;
+   return d3d9_cg_read_viewport_internal(data, buffer, is_idle, true);
 }
 
 static bool d3d9_cg_has_windowed(void *data)
@@ -5580,7 +5581,11 @@ video_driver_t video_d3d9_cg = {
 #endif
    NULL, /* invalidate_hw_render_cache */
    NULL, /* read_viewport_hdr */
-   &d3d9_cg_font
+   &d3d9_cg_font,
+#ifdef HAVE_OPENXR
+   NULL, /* set_vr_content_info */
+#endif
+   d3d9_cg_read_viewport_bgrx,
 };
 
 gfx_display_ctx_driver_t gfx_display_ctx_d3d9_cg = {

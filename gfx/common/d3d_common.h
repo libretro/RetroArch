@@ -33,6 +33,9 @@
 #endif
 
 #include <boolean.h>
+#include <stddef.h>
+#include <string.h>
+#include <gfx/scaler/pixconv.h>
 #include <retro_atomic.h>
 #include <retro_common_api.h>
 
@@ -41,6 +44,49 @@
 #include "d3d_driver_pacing.h"
 
 RETRO_BEGIN_DECLS
+
+/* D3D8/9 lock pitch belongs to the source. Keep the requested output
+ * pitch when the viewport extends past the locked surface. */
+static INLINE bool d3d_read_locked_pixels(uint8_t *dst, const void *pixels,
+      int pitch, unsigned width, unsigned height, unsigned x, unsigned y,
+      unsigned w, unsigned h, bool wide, bool bgrx)
+{
+   const uint8_t *src = (const uint8_t*)pixels;
+   int stride = (int)w * (bgrx ? 4 : 3);
+
+   if (!src || !dst || !w || !h)
+      return false;
+   if (x >= width || y >= height || w > width - x || h > height - y)
+   {
+      memset(dst, 0, (size_t)stride * h);
+      if (x >= width || y >= height)
+         return true;
+   }
+   if (!bgrx)
+   {
+      dst += (size_t)(h - 1) * stride;
+      stride = -stride;
+   }
+   if (w > width - x)
+      w = width - x;
+   if (h > height - y)
+      h = height - y;
+   src += (ptrdiff_t)y * pitch + (ptrdiff_t)x * (wide ? 4 : 2);
+   if (wide)
+   {
+      if (bgrx && pitch == stride && (int)w * 4 == stride)
+         memcpy(dst, src, (size_t)stride * h);
+      else if (bgrx)
+         conv_copy_32(dst, src, w, h, stride, pitch);
+      else
+         conv_argb8888_bgr24(dst, src, w, h, stride, pitch);
+   }
+   else if (bgrx)
+      conv_rgb565_argb8888(dst, src, w, h, stride, pitch);
+   else
+      conv_rgb565_bgr24(dst, src, w, h, stride, pitch);
+   return true;
+}
 
 typedef struct Vertex
 {

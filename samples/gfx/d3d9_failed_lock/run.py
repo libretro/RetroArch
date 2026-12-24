@@ -24,7 +24,10 @@ start = source.index('   d3d->menu->alpha_mod = alpha;',
 end = source.index('\n}', start)
 menu = source[start:end]
 texture = block(source.index('static void d3d9_hlsl_video_texture_load_d3d('))
-readback = block(source.index('static bool d3d9_hlsl_read_viewport('))
+readback = '\n'.join(block(source.index('static bool d3d9_hlsl_read_viewport' + suffix + '('))
+                     for suffix in ('_internal', '', '_bgrx'))
+source = (root / 'gfx/common/d3d_common.h').read_text()
+readback = block(source.index('static INLINE bool d3d_read_locked_pixels(')) + '\n' + readback
 source = (root / 'gfx/common/d3d9_common.h').read_text()
 readback = (block(source.index('static INLINE void d3d9_read_surface_free(')) + '\n' +
             block(source.index('static INLINE LPDIRECT3DSURFACE9 d3d9_read_surface_take(')) +
@@ -37,7 +40,10 @@ with tempfile.TemporaryDirectory() as directory:
     cc = shlex.split(os.environ.get('CC', 'cc'))
     flags = shlex.split(os.environ.get('CFLAGS', '-O1 -g -std=c89 -Wall -Wextra'))
     exe = tmp / ('test.exe' if os.name == 'nt' or 'mingw' in cc[0] else 'test')
-    subprocess.run(cc + flags + ['-I' + str(tmp), '-I' + str(root / 'libretro-common/include'),
+    pixconv = tmp / 'pixconv.o'
+    subprocess.run(cc + flags + ['-Wno-unused-parameter', '-I' + str(root / 'libretro-common/include'), '-c',
+                         str(root / 'libretro-common/gfx/scaler/pixconv.c'), '-o', str(pixconv)], check=True)
+    subprocess.run(cc + flags + [str(pixconv), '-I' + str(tmp), '-I' + str(root / 'libretro-common/include'),
                    str(Path(__file__).with_name('test.c')), '-o', str(exe)], check=True)
     subprocess.run(shlex.split(os.environ.get('RUNNER', '')) + [str(exe)], check=True)
     for backend in ('hlsl', 'cg'):

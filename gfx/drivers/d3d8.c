@@ -3941,16 +3941,16 @@ static bool d3d8_set_shader(void *data,
 }
 
 #ifndef _XBOX
-/* The out viewport's pixels, bottom row first as BGR24. A presented
+/* Read the output viewport for screenshots or recording. A presented
  * back buffer holds nothing, and D3D8 reads back no render target but
  * by a copy into system memory, so the last frame - or its views - is
  * drawn again first; the menu and messages are not. Nothing is
  * presented: the next frame clears it. */
-static bool d3d8_read_viewport(void *data, uint8_t *buffer, bool is_idle)
+static bool d3d8_read_viewport_internal(void *data, uint8_t *buffer,
+      bool is_idle, bool bgrx)
 {
    D3DSURFACE_DESC desc;
    D3DLOCKED_RECT lr;
-   unsigned x, y;
    LPDIRECT3DSURFACE8 back = NULL;
    LPDIRECT3DSURFACE8 surf = NULL;
    d3d8_video_t *d3d       = (d3d8_video_t*)data;
@@ -4005,37 +4005,10 @@ static bool d3d8_read_viewport(void *data, uint8_t *buffer, bool is_idle)
       unsigned h   = d3d->out_vp.Height;
       bool wide    = desc.Format == D3DFMT_X8R8G8B8
                   || desc.Format == D3DFMT_A8R8G8B8;
-      for (y = 0; y < h; y++)
-      {
-         unsigned sy = d3d->out_vp.Y + (h - 1 - y);
-         const uint8_t *row = (const uint8_t*)lr.pBits + (size_t)sy * lr.Pitch;
-         for (x = 0; x < w; x++)
-         {
-            unsigned sx = d3d->out_vp.X + x;
-            uint32_t px = 0;
-            if (sy < desc.Height && sx < desc.Width)
-            {
-               if (wide)
-                  px = ((const uint32_t*)row)[sx];
-               else
-               {
-                  /* R5G6B5, its bits repeated */
-                  uint16_t p = ((const uint16_t*)row)[sx];
-                  uint32_t r = (p >> 11) & 0x1f;
-                  uint32_t g = (p >> 5)  & 0x3f;
-                  uint32_t b =  p        & 0x1f;
-                  px = (((r << 3) | (r >> 2)) << 16)
-                     | (((g << 2) | (g >> 4)) << 8)
-                     |  ((b << 3) | (b >> 2));
-               }
-            }
-            *buffer++ = (uint8_t)(px);
-            *buffer++ = (uint8_t)(px >> 8);
-            *buffer++ = (uint8_t)(px >> 16);
-         }
-      }
+      ok = d3d_read_locked_pixels(buffer, lr.pBits, lr.Pitch,
+            desc.Width, desc.Height, d3d->out_vp.X, d3d->out_vp.Y,
+            w, h, wide, bgrx);
       IDirect3DSurface8_UnlockRect(surf);
-      ok = true;
    }
 end:
    if (d3d->read_surface && (!ok || !d3d->read_recording))
@@ -4045,6 +4018,18 @@ end:
    }
    IDirect3DSurface8_Release(back);
    return ok;
+}
+
+static bool d3d8_read_viewport(void *data, uint8_t *buffer, bool is_idle)
+{
+   return d3d8_read_viewport_internal(data, buffer, is_idle, false);
+}
+
+static bool d3d8_read_viewport_bgrx(void *data, uint8_t *buffer,
+      bool is_idle, bool *bottom_up)
+{
+   *bottom_up = false;
+   return d3d8_read_viewport_internal(data, buffer, is_idle, true);
 }
 #endif
 
@@ -4639,7 +4624,13 @@ video_driver_t video_d3d8 = {
 #endif
    NULL, /* invalidate_hw_render_cache */
    NULL, /* read_viewport_hdr */
-   &d3d8_font
+   &d3d8_font,
+#ifdef HAVE_OPENXR
+   NULL, /* set_vr_content_info */
+#endif
+#ifndef _XBOX
+   d3d8_read_viewport_bgrx,
+#endif
 };
 
 gfx_display_ctx_driver_t gfx_display_ctx_d3d8 = {
