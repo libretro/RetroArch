@@ -10492,9 +10492,6 @@ static enum runloop_state_enum runloop_check_state(
          static bool old_rewind_pressed = false;
          bool rewind_pressed = BIT256_GET(current_bits, RARCH_REWIND);
          unsigned t          = 0;
-#ifdef HAVE_MENU
-         bool menu_blocked   = false;
-#endif
 
          s[0]                = '\0';
 
@@ -10536,18 +10533,6 @@ static enum runloop_state_enum runloop_check_state(
             runloop_st->rewind_st.flags &= ~STATE_MGR_REWIND_ST_FLAG_DEFER_PUSH;
 #endif
 
-#ifdef HAVE_MENU
-         /* Behind the menu the core has no input, in the state it
-          * writes here as in its frame: a core that runs on to a point
-          * it can be saved at reads its pads from retro_serialize. */
-         if (     (menu_st->flags & MENU_ST_FLAG_ALIVE)
-               && !(input_st->flags & INP_FLAG_BLOCK_LIBRETRO_INPUT))
-         {
-            input_st->flags |= INP_FLAG_BLOCK_LIBRETRO_INPUT;
-            menu_blocked     = true;
-         }
-#endif
-
          rewinding           = state_manager_check_rewind(
                &runloop_st->rewind_st,
                &runloop_st->current_core,
@@ -10560,11 +10545,6 @@ static enum runloop_state_enum runloop_check_state(
 #endif
                ,
                s, sizeof(s), &t);
-
-#ifdef HAVE_MENU
-         if (menu_blocked)
-            input_st->flags &= ~INP_FLAG_BLOCK_LIBRETRO_INPUT;
-#endif
 
          if (rewind_pressed != old_rewind_pressed)
          {

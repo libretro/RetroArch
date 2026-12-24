@@ -51,6 +51,9 @@
 #include "../runloop.h"
 #include "../verbosity.h"
 #include "../autosave.h"
+#ifdef HAVE_MENU
+#include "../menu/menu_driver.h"
+#endif
 #include "tasks_internal.h"
 #ifdef HAVE_RUNAHEAD
 #include "../runahead.h"
@@ -837,7 +840,7 @@ static void content_write_block_header(unsigned char* output, const char* header
    output[7] = ((len >> 24) & 0xFF);
 }
 
-static bool content_write_serialized_state(void* buffer,
+static bool content_write_serialized_state_blocks(void* buffer,
                                            rastate_size_info_t* size,
                                            bool rewind)
 {
@@ -977,6 +980,35 @@ static bool content_write_serialized_state_captured(void* buffer,
 
    content_write_block_header(output, RASTATE_END_BLOCK, 0);
    return true;
+}
+
+/* The main thread's writer, for a save and for rewind's state alike.
+ *
+ * Behind the menu the core has no input, in a state it writes as in
+ * its frame: a core that runs on to a point it can be saved at reads
+ * its pads from retro_serialize, and what is down then is the menu's -
+ * the press that picked Save State, or whatever is held while rewind
+ * takes its state of a core the menu does not pause. */
+static bool content_write_serialized_state(void* buffer,
+                                           rastate_size_info_t* size,
+                                           bool rewind)
+{
+#ifdef HAVE_MENU
+   input_driver_state_t *input_st = input_state_get_ptr();
+   bool ret;
+
+   if (     !(menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
+         || (input_st->flags & INP_FLAG_BLOCK_LIBRETRO_INPUT))
+      return content_write_serialized_state_blocks(buffer, size, rewind);
+
+   input_st->flags |=  INP_FLAG_BLOCK_LIBRETRO_INPUT;
+   ret              = content_write_serialized_state_blocks(buffer, size,
+         rewind);
+   input_st->flags &= ~INP_FLAG_BLOCK_LIBRETRO_INPUT;
+   return ret;
+#else
+   return content_write_serialized_state_blocks(buffer, size, rewind);
+#endif
 }
 
 bool content_serialize_state_rewind(void* buffer, size_t buffer_size)

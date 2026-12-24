@@ -3590,7 +3590,8 @@ static void lane_menu_combo_gate(void)
  * - the B that closed the menu does not reach the core while it is
  *   held; let go and pressed again, it does;
  * - a core running behind the menu reads nothing pressed there, in the
- *   state rewind has it write every frame as in the frame itself. */
+ *   state rewind has it write every frame as in the frame itself; nor
+ *   does a core, paused or not, in a state saved from the menu. */
 static void (*pm_trace)(int, int);
 static void (*pm_trace_last)(unsigned*, int*);
 static long (*pm_runs)(void);
@@ -4454,6 +4455,42 @@ static void lane_menu_pause(void)
             with, pause_in_menu ? "ran" : "did not run");
       CHECK(pause_in_menu ? (r1 == r0) : (r1 > r0), msg);
 
+      /* A state saved from the menu, the core paused or not: a core
+       * that reads its pad from retro_serialize reads nothing pressed
+       * in the menu there; with the menu closed it reads it. */
+      {
+         uint32_t r_bit  = 1u << (input_autoconf_binds[0][RETRO_DEVICE_ID_JOYPAD_R].joykey & 31);
+         unsigned r_seen = 1u << RETRO_DEVICE_ID_JOYPAD_R;
+         /* R scrolls the menu: the selection is put back */
+         size_t   sel    = menu_state_get_ptr()->selection_ptr;
+
+         pm_serialize_reads(1);
+         syn_buttons = r_bit;
+         run_loop_frames(3);
+         (void)pm_serialize_seen();
+         snprintf(msg, sizeof(msg), "menu pause, %s: a state could not be saved from the menu", with);
+         CHECK(content_save_state("menu-pause-lane", false), msg);
+         snprintf(msg, sizeof(msg), "menu pause, %s: the core, writing a state saved from the menu, read the R pressed in the menu", with);
+         CHECK(!(pm_serialize_seen() & r_seen), msg);
+         syn_buttons = 0;
+         run_loop_frames(3);
+         menu_state_get_ptr()->selection_ptr = sel;
+         pm_set_menu(false);
+         run_loop_frames(5);
+         syn_buttons = r_bit;
+         run_loop_frames(3);
+         (void)pm_serialize_seen();
+         snprintf(msg, sizeof(msg), "menu pause, %s: a state could not be saved with the menu closed", with);
+         CHECK(content_save_state("menu-pause-lane", false), msg);
+         snprintf(msg, sizeof(msg), "menu pause, %s: the core, writing a state, did not read the R pressed with the menu closed", with);
+         CHECK((pm_serialize_seen() & r_seen) != 0, msg);
+         syn_buttons = 0;
+         pm_serialize_reads(0);
+         run_loop_frames(3);
+         pm_set_menu(true);
+         run_loop_frames(2);
+      }
+
 #ifdef HAVE_REWIND
       /* Rewind on, the core running behind the menu: rewind has it
        * write a state every frame, outside its frame. A core that
@@ -4464,6 +4501,7 @@ static void lane_menu_pause(void)
          uint32_t r_bit    = 1u << (input_autoconf_binds[0][RETRO_DEVICE_ID_JOYPAD_R].joykey & 31);
          unsigned r_seen   = 1u << RETRO_DEVICE_ID_JOYPAD_R;
          bool saved_rewind = settings->bools.rewind_enable;
+         size_t sel        = menu_state_get_ptr()->selection_ptr;
 
          settings->bools.rewind_enable = true;
          command_event(CMD_EVENT_REWIND_INIT, NULL);
@@ -4479,6 +4517,7 @@ static void lane_menu_pause(void)
          CHECK(!(pm_serialize_seen() & r_seen), msg);
          syn_buttons = 0;
          run_loop_frames(3);
+         menu_state_get_ptr()->selection_ptr = sel;
          pm_set_menu(false);
          run_loop_frames(5);
          (void)pm_serialize_seen();
@@ -4671,8 +4710,8 @@ static void lane_menu_pause(void)
             " runs the core unless the pause hotkey paused it; the B or the"
             " Return that closed the menu does not reach the core until let"
             " go and pressed again - with the setting on and off; a core"
-            " running behind the menu reads nothing pressed there as rewind"
-            " writes its state\n");
+            " behind the menu reads nothing pressed there as rewind writes"
+            " its state, or as a state is saved from the menu\n");
 #else
    printf("[skip] menu pause: needs the test drivers\n");
 #endif
