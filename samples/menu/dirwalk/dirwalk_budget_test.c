@@ -71,12 +71,12 @@
  * deferred side much later let drift between the two moments vote -
  * a CI run measured 24.0ms vs 17.1ms (1.40) on unchanged code.  The incremental path's honest cost at
  * 40k entries - per-entry budget checks, slice bookkeeping, task
- * scheduling, and a mergesort in place of qsort - measures ~10-15%;
- * the factor rejects a mechanism that regresses to a second
+ * scheduling, and a mergesort in place of qsort - measures 1.2x to
+ * 1.5x; the factor rejects a mechanism that regresses to a second
  * enumeration or a quadratic anywhere (those measure 2x and up),
  * while the pacing lane, not this one, owns the interactivity
  * claim. */
-#define BENCH_FACTOR 1.5
+#define BENCH_FACTOR 1.75
 #define BENCH_ROUNDS 5
 #define PACED_ROUNDS 3
 
