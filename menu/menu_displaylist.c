@@ -5190,9 +5190,15 @@ static bool menu_staged_rows_current(const menu_staged_rows_t *rows)
    struct menu_state *menu_st = menu_state_get_ptr();
    const file_list_t *stack   = menu_st->entries.list
       ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
-   if (!(   stack && stack->size && stack->size == rows->depth
-         && string_is_equal(stack->list[stack->size - 1].path, rows->stack_path)
-         && string_is_equal(stack->list[stack->size - 1].label, rows->stack_label)))
+   const char *path;
+   const char *label;
+   if (!stack || !stack->size || stack->size != rows->depth)
+      return false;
+   /* A tab's entry has no path: NULL there, "" in the copy */
+   path  = stack->list[stack->size - 1].path;
+   label = stack->list[stack->size - 1].label;
+   if (     strcmp(path  ? path  : "", rows->stack_path)
+         || strcmp(label ? label : "", rows->stack_label))
       return false;
 #ifdef HAVE_LIBRETRODB
    if (rows->kind == MENU_STAGED_ROWS_DATABASE)
