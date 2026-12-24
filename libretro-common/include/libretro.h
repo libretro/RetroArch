@@ -3969,9 +3969,11 @@ struct retro_hw_upscaler_inputs
 {
    /** RETRO_HW_UPSCALER_* bits. */
    unsigned flags;
-   /** Two-channel float (RG16F or RG32F): for every pixel, how far the
-    * surface seen there moved from the previous frame to this one, in
-    * pixels, after mv_scale. Required. */
+   /** Two-channel float (RG16F or RG32F): for every pixel, the way from
+    * where the surface seen there is to where it was the frame before
+    * (previous position less current), in pixels, after mv_scale: a
+    * surface that moved right by 2 has -2 in x. This is what DLSS, FSR
+    * and XeSS take; the frontend passes it on as it is. Required. */
    struct retro_hw_upscaler_image motion_vectors;
    /** Depth: any one-channel or depth(-stencil) format. Required. */
    struct retro_hw_upscaler_image depth;
