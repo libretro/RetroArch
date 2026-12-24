@@ -3045,6 +3045,101 @@ static void check_settings_groups(void)
 #endif
 }
 
+/* Only Start on the Main Menu sidebar item and the header link leave the
+ * classic list for Home; Back never does. */
+static void check_home_return(ozone_handle_t *ozone)
+{
+   struct menu_row_view entry;
+   bool init = !config_get_ptr();
+   unsigned layout;
+   if (init)
+      retroarch_config_init();
+   layout = config_get_ptr()->uints.menu_ozone_main_menu_layout;
+   config_get_ptr()->uints.menu_ozone_main_menu_layout = 0;
+   memset(ozone, 0, sizeof(*ozone));
+   MENU_ENTRY_INITIALIZE(entry);
+   ozone->depth = 1;
+
+   CHECK(!ozone_home_link_visible(ozone), "Home links to itself");
+   CHECK(ozone_menu_entry_action(ozone, &entry, 0, MENU_ACTION_CANCEL) == 0
+         && !ozone->home.classic, "Back before Home is rebuilt opens Classic");
+
+   ozone->home.classic = true;
+   CHECK(ozone_home_link_visible(ozone) && !ozone_home_start_available(ozone),
+         "the classic list links Home but keeps Start");
+   ozone->flags |= OZONE_FLAG_CURSOR_IN_SIDEBAR;
+   CHECK(ozone_home_start_available(ozone), "Start returns Home from Main Menu");
+   ozone->categories_selection_ptr = 1;
+   CHECK(!ozone_home_start_available(ozone), "Start is another tab's own");
+   ozone->categories_selection_ptr = 0;
+   ozone->depth = 2;
+   CHECK(!ozone_home_link_visible(ozone), "a submenu links Home");
+   ozone->depth = 1;
+   config_get_ptr()->uints.menu_ozone_main_menu_layout = 1;
+   CHECK(!ozone_home_link_visible(ozone), "the Classic layout links Home");
+   config_get_ptr()->uints.menu_ozone_main_menu_layout = 0;
+
+   CHECK(ozone_menu_entry_action(ozone, &entry, 0, MENU_ACTION_START) == 0
+         && !ozone->home.classic && ozone_home_root(ozone),
+         "Start does not return Home");
+
+   config_get_ptr()->uints.menu_ozone_main_menu_layout = layout;
+   if (init)
+      retroarch_config_deinit();
+}
+
+static void check_home_grid_scroll(ozone_handle_t *ozone)
+{
+   ozone_home_t *h = &ozone->home;
+   ozone_grid_t *b = &h->browser;
+   memset(ozone, 0, sizeof(*ozone));
+   ozone->depth = 1;
+   h->active    = h->grid = true;
+   h->columns   = 10;
+   h->page_size = 50;
+   h->total     = 95;
+   h->tile      = 49;
+   h->pitch     = 40;
+   h->diameter  = 12;
+
+   b->focus = OZ_GRID_SORT;
+   CHECK(ozone_wheel_scroll(ozone, 1) && ozone_wheel_scroll(ozone, 1)
+         && b->scroll_rows == 2, "wheel notches are lost between frames");
+   CHECK(ozone_grid_scroll(h) && h->page_start == 20 && h->tile == 49
+         && !b->focus && !b->scroll_rows, "the wheel moves the viewport by rows");
+   CHECK(!ozone_grid_scroll(h), "a scroll is applied twice");
+   b->scroll_rows = 100;
+   CHECK(ozone_grid_scroll(h) && h->page_start == 50 && h->tile == 44,
+         "the last row ends the scroll with the selection on a game");
+   b->scroll_rows = -100;
+   CHECK(ozone_grid_scroll(h) && !h->page_start, "the first row ends the scroll");
+   h->total       = 50;
+   b->scroll_rows = 1;
+   CHECK(!ozone_grid_scroll(h) && !h->page_start && !b->scroll_rows,
+         "a grid that fits scrolls");
+
+   b->tracking  = true;
+   h->press     = 3;
+   h->press_pos = VIDEO_POS_PACK(100, 300);
+   ozone_grid_drag(h, 100, 297, false);
+   ozone_grid_drag(h, 20, 260, false);
+   CHECK(!b->scrolling && !b->scroll_rows, "a tap or a sideways drag scrolls");
+   ozone_grid_drag(h, 100, 215, false);
+   ozone_grid_drag(h, 100, 215, false);
+   CHECK(b->scrolling && b->scroll_rows == 2, "a held drag scrolls by its distance");
+   CHECK(ozone_home_release(ozone, 100, 215, MENU_INPUT_GESTURE_SWIPE_UP) == 0
+         && b->scroll_rows == 2 && !b->tracking && !b->scrolling,
+         "the release scrolls a second time");
+
+   b->scroll_rows    = b->drag_rows = 0;
+   b->tracking       = true;
+   h->press          = 3;
+   h->grid_open_time = 1;
+   ozone_home_release(ozone, 100, 300, MENU_INPUT_GESTURE_TAP);
+   CHECK(!b->tracking && h->press < 0,
+         "a tap while the grid opens leaves the mouse without hover");
+}
+
 int main(void)
 {
    static const unsigned widths[] = {320, 640, 1280, 1920};
@@ -3097,6 +3192,8 @@ int main(void)
    check_primary_fit(ozone);
    check_sidebar_index(ozone);
    check_button_icons(ozone);
+   check_home_return(ozone);
+   check_home_grid_scroll(ozone);
    free(ozone);
    if (failures)
       return 1;

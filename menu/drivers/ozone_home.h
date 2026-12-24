@@ -1271,7 +1271,10 @@ static int ozone_home_release(ozone_handle_t *ozone, unsigned x, unsigned y,
    int slop = MAX(6, h->diameter / 6);
    h->press = -1;
    if (h->grid_open_time)
+   {
+      h->browser.tracking = false;
       return 0;
+   }
    if (h->grid && h->browser.tracking)
    {
       ozone_grid_t *b = &h->browser;
