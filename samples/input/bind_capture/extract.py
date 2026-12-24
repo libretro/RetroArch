@@ -9,6 +9,9 @@ parts = []
 for path, names in (
     ('input/input_driver.c', (
         'input_driver_has_device_state',
+        'input_driver_device_pos',
+        'input_driver_device_state',
+        'input_bind_capture_joypad_info',
         'input_driver_bind_capture_state',
         'input_driver_bind_capture_keys',
         'input_driver_companion_key',

@@ -19125,17 +19125,17 @@ uint32_t input_driver_device_pos(unsigned port, unsigned device,
 {
    rarch_joypad_info_t joypad_info;
    input_driver_state_t *input_st          = &input_driver_st;
-   const input_device_driver_t *joypad     = INPUT_JOYPAD_FOR_READ(
-         input_st, input_st->primary_joypad);
+   const input_device_driver_t *joypad;
    bool mouse     = device == RARCH_DEVICE_MOUSE_SCREEN
                  || device == RETRO_DEVICE_MOUSE;
    uint32_t held;
-   int16_t x, y;
+   int x, y;
 
    /* published by the driver at the poll: one read, no call into it */
    if (input_pointer_frame_pos(port, device, idx, &held))
       return held;
 
+   joypad = INPUT_JOYPAD_FOR_READ(input_st, input_st->primary_joypad);
    joypad_info.joy_idx        = 0;
    joypad_info.auto_binds     = NULL;
    joypad_info.axis_threshold = 0.0f;
@@ -19154,13 +19154,13 @@ int16_t input_driver_device_state(unsigned port,
 {
    rarch_joypad_info_t joypad_info;
    input_driver_state_t *input_st          = &input_driver_st;
-   const input_device_driver_t *joypad     = INPUT_JOYPAD_FOR_READ(
-         input_st, input_st->primary_joypad);
+   const input_device_driver_t *joypad;
    int16_t held;
 
    if (input_pointer_frame_read(port, device, idx, id, &held))
       return held;
 
+   joypad = INPUT_JOYPAD_FOR_READ(input_st, input_st->primary_joypad);
    joypad_info.joy_idx        = 0;
    joypad_info.auto_binds     = NULL;
    joypad_info.axis_threshold = 0.0f;
@@ -19170,6 +19170,16 @@ int16_t input_driver_device_state(unsigned port,
          joypad, &joypad_info,
          NULL,
          port, device, idx, id);
+}
+
+static void input_bind_capture_joypad_info(rarch_joypad_info_t *info,
+      unsigned joy_idx)
+{
+   if (joy_idx >= MAX_USERS)
+      joy_idx = 0;
+   info->axis_threshold = config_get_ptr()->floats.input_axis_threshold;
+   info->joy_idx        = joy_idx;
+   info->auto_binds     = input_autoconf_binds[joy_idx];
 }
 
 /* The same for the capture of a bind. A mouse is read from the pointer
@@ -19182,19 +19192,11 @@ int16_t input_driver_bind_capture_state(unsigned joy_idx, unsigned port,
    rarch_joypad_info_t joypad_info;
    int16_t held;
    input_driver_state_t *input_st          = &input_driver_st;
-   settings_t *settings                    = config_get_ptr();
-   const input_device_driver_t *joypad     = input_st->primary_joypad;
 
    /* a driver that publishes its mice does not answer for them */
    if (     device == RETRO_DEVICE_MOUSE
          && input_pointer_frame_read(port, device, idx, id, &held))
       return held;
-
-   if (joy_idx >= MAX_USERS)
-      joy_idx                 = 0;
-   joypad_info.axis_threshold = settings->floats.input_axis_threshold;
-   joypad_info.joy_idx        = joy_idx;
-   joypad_info.auto_binds     = input_autoconf_binds[joy_idx];
 
    if (     device == RETRO_DEVICE_JOYPAD && port < MAX_USERS
          && input_st->current_driver->keys_down)
@@ -19206,9 +19208,10 @@ int16_t input_driver_bind_capture_state(unsigned joy_idx, unsigned port,
       return input_analog_from_keys(input_st->current_driver,
             input_st->current_data, port, idx, id);
 
+   input_bind_capture_joypad_info(&joypad_info, joy_idx);
    return input_st->current_driver->input_state(
          input_st->current_data,
-         joypad, &joypad_info,
+         input_st->primary_joypad, &joypad_info,
          (const retro_keybind_set *)input_config_binds,
          port, device, idx, id);
 }
@@ -19261,10 +19264,16 @@ void input_driver_bind_capture_keys(unsigned joy_idx, uint32_t *down)
 #endif
    }
    else
+   {
+      rarch_joypad_info_t joypad_info;
+      input_bind_capture_joypad_info(&joypad_info, joy_idx);
       for (b = RETROK_BACKSPACE; b < RETROK_LAST; b++)
-         if (input_driver_bind_capture_state(joy_idx, 0,
-                  RETRO_DEVICE_KEYBOARD, 0, b))
+         if (input_st->current_driver->input_state(input_st->current_data,
+                  input_st->primary_joypad, &joypad_info,
+                  (const retro_keybind_set *)input_config_binds,
+                  0, RETRO_DEVICE_KEYBOARD, 0, b))
             down[b >> 5] |= (1u << (b & 31));
+   }
 
    /* and those held in a companion window, which the driver cannot
     * see; those let go meanwhile are seen this once */

@@ -43,9 +43,15 @@ static uint16_t own_hot_key[MAX_USERS][HOTKEYS];
 static uint32_t own_hot_axis[MAX_USERS][HOTKEYS];
 static unsigned driver_mouse_reads;
 static unsigned driver_key;
+static unsigned settings_reads;
+static unsigned joypad_lookups;
+static unsigned key_reads;
+static unsigned capture_slot;
+static bool check_scan;
 
 settings_t *config_get_ptr(void)
 {
+   settings_reads++;
    return &settings;
 }
 
@@ -182,7 +188,19 @@ static int16_t driver_state(void *data,
       return id < 32 && ((driver_mice[info->joy_idx] >> id) & 1);
    }
    if (device == RETRO_DEVICE_KEYBOARD)
+   {
+      if (check_scan)
+      {
+         CHECK(id == RETROK_BACKSPACE + key_reads);
+         CHECK(!port && !idx && pad == &joypad);
+         CHECK(info->joy_idx == capture_slot);
+         CHECK(info->auto_binds == input_autoconf_binds[capture_slot]);
+         CHECK(info->axis_threshold == settings.floats.input_axis_threshold);
+         CHECK(all_binds == (const retro_keybind_set *)input_config_binds);
+         key_reads++;
+      }
       return id == driver_key;
+   }
    return 0;
 }
 
@@ -238,6 +256,7 @@ static int menu_input_key_bind_set_mode_common(struct menu_state *menu_st,
    return 0;
 }
 
+#define INPUT_JOYPAD_FOR_READ(st, drv) (joypad_lookups++, (drv))
 #include "driver_code.inc"
 
 static void reset(void)
@@ -306,6 +325,44 @@ static bool bind_start(unsigned user, unsigned id)
    setting.detail.bind_type    = MENU_SETTINGS_BIND_BEGIN + id;
    return menu_input_key_bind_set_mode(MENU_INPUT_BINDS_CTL_BIND_SINGLE,
          &setting) && !bind_step();
+}
+
+static void test_frame_reads(void)
+{
+   reset();
+   frames[0].buttons = INPUT_POINTER_LEFT;
+   frames[0].rel     = VIDEO_POS_PACK(-3, 5);
+   input_pointer_frames_set(frames, NULL, 1, 0);
+   joypad_lookups = 0;
+   CHECK(input_driver_device_pos(0, RETRO_DEVICE_MOUSE, 0) == frames[0].rel);
+   CHECK(input_driver_device_state(0, RETRO_DEVICE_MOUSE, 0,
+            RETRO_DEVICE_ID_MOUSE_LEFT) == 1);
+   CHECK(!joypad_lookups && !driver_mouse_reads);
+   settings_reads = 0;
+   CHECK(input_driver_bind_capture_state(0, 0, RETRO_DEVICE_MOUSE,
+            0, RETRO_DEVICE_ID_MOUSE_LEFT) == 1);
+   CHECK(!settings_reads);
+   input_pointer_frames_clear();
+   CHECK(!input_driver_device_pos(0, RETRO_DEVICE_MOUSE, 0));
+   CHECK(!input_driver_device_state(0, RETRO_DEVICE_MOUSE, 0,
+            RETRO_DEVICE_ID_MOUSE_LEFT));
+   CHECK(joypad_lookups == 2 && driver_mouse_reads == 3);
+}
+
+static void test_key_scan(unsigned slot)
+{
+   uint32_t down[(RETROK_LAST + 31) / 32] = {0};
+   reset();
+   driver_key = RETROK_x;
+   settings.floats.input_axis_threshold = 0.75f;
+   capture_slot = slot < MAX_USERS ? slot : 0;
+   check_scan = true;
+   settings_reads = key_reads = 0;
+   input_driver_bind_capture_keys(slot, down);
+   check_scan = false;
+   CHECK(settings_reads == 1);
+   CHECK(key_reads == RETROK_LAST - RETROK_BACKSPACE);
+   CHECK(down[driver_key >> 5] & (1u << (driver_key & 31)));
 }
 
 static void test_mouse_frames(void)
@@ -630,6 +687,9 @@ static void test_get_buttons(void)
 
 int main(void)
 {
+   test_frame_reads();
+   test_key_scan(1);
+   test_key_scan(MAX_USERS);
    test_mouse_frames();
    test_reassigned_pad(0, 1);
    test_reassigned_pad(1, 0);
