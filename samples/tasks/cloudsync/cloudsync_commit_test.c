@@ -84,7 +84,9 @@ static char local_path[128], fetching_path[160];
 static retro_atomic_int_t off_main, ownership_checks;
 static int live, retired, failures, expect_old, expect_failure, wait_checks;
 static unsigned polls;
-static void *pending_fetch;
+/* The downloads asked for and not yet answered */
+static void *pending[8];
+static unsigned pending_count, fetches;
 
 #define CHECK(c) do { if (!(c)) { \
    fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); failures++; } } while (0)
@@ -115,7 +117,12 @@ bool cloud_sync_end(cloud_sync_complete_handler_t cb, void *ud)
 { cb(ud, NULL, true, NULL); return true; }
 bool cloud_sync_read(const char *path, const char *file,
       cloud_sync_complete_handler_t cb, void *ud)
-{ (void)path; (void)file; (void)cb; pending_fetch = ud; return true; }
+{ (void)path; (void)file; (void)cb;
+  fetches++;
+  if (pending_count == 8)
+     return false;
+  pending[pending_count++] = ud;
+  return true; }
 /* What the server is asked to store and delete, and how it answers */
 enum { SERVER_AWAY = 0, SERVER_REFUSES, SERVER_OK };
 static int server;
@@ -229,13 +236,13 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    if (!deletion)
    {
       sthread_t *worker;
-      pending_fetch = NULL;
+      pending_count = 0;
       task_cloud_sync_fetch_server_file(st);
-      CHECK(pending_fetch != NULL);
+      CHECK(pending_count == 1);
       CHECK(holds(local_path, "old"));
       CHECK(filestream_write_file(fetching_path, "new", 3));
       retro_atomic_store_relaxed_int(&worker_allocs, 0);
-      worker = sthread_create(complete_fetch, pending_fetch);
+      worker = sthread_create(complete_fetch, pending[0]);
       CHECK(worker != NULL);
       if (worker)
          sthread_join(worker);
@@ -413,7 +420,8 @@ static void diff(const char *name, const struct entry *on_server,
    st->cb_data             = (void*)name;
    retired                 = 0;
    live                    = 0;
-   pending_fetch           = NULL;
+   pending_count           = 0;
+   fetches                 = 0;
    *sent = *deleted        = '\0';
    task_cloud_sync_task_setup(task, st, "Cloud Sync");
    task_queue_init(false, NULL);
@@ -421,10 +429,9 @@ static void diff(const char *name, const struct entry *on_server,
    for (i = 0; i < 2000 && !retired; i++)
    {
       task_queue_check();
-      if (pending_fetch)
+      while (pending_count)
       {
-         void *fetch   = pending_fetch;
-         pending_fetch = NULL;
+         void *fetch = pending[--pending_count];
          task_cloud_sync_fetch_cb(fetch, CS_FILE_KEY(
                ((task_cloud_sync_fetch_state_t*)fetch)->server_file),
                false, NULL);
@@ -550,6 +557,60 @@ static void diff_lanes(void)
    put("sub/b.srm", NULL);
 }
 
+/* A card that is not mounted: the directory is there and empty, or holds
+ * what was saved since */
+static void emptied_lanes(void)
+{
+   static const struct entry five[] = {
+      { "saves/a.srm", ONE }, { "saves/b.srm", ONE }, { "saves/c.srm", ONE },
+      { "saves/d.srm", ONE }, { "saves/e.srm", ONE }, { NULL, NULL } };
+   static const struct entry five_gone[] = {
+      { "saves/a.srm", "" }, { "saves/b.srm", "" }, { "saves/c.srm", "" },
+      { "saves/d.srm", "" }, { "saves/e.srm", "" }, { NULL, NULL } };
+   static const struct entry none[] = { { NULL, NULL } };
+   static const struct entry two_left[] = {
+      { "saves/a.srm", ONE }, { "saves/b.srm", ONE }, { "saves/c.srm", "" },
+      { "saves/d.srm", "" }, { "saves/e.srm", "" }, { NULL, NULL } };
+   server = SERVER_OK;
+
+   WANT(five, five, true);
+   diff("emptied", five, five, 0);
+   CHECK(!*sent && !*deleted && !fetches);
+
+   /* one of them begun anew, and a new one */
+   put("a.srm", "two");
+   put("new.srm", "two");
+   diff("emptied, a new save", five, five, 0);
+   CHECK(!*sent && !*deleted && !fetches);
+   put("a.srm", NULL);
+   put("new.srm", NULL);
+
+   /* The player says they are deleted, or that they are not */
+   WANT(five_gone, five_gone, false);
+   diff("emptied, keep local", five, five, 1);
+   CHECK(!*sent && !fetches && strstr(deleted, "saves/e.srm"));
+   WANT(five, none, true);
+   diff("emptied, keep server", five, five, 2);
+   CHECK(!*sent && !*deleted && fetches == 5);
+
+   /* Nothing is asked where the server has nothing to lose */
+   WANT(five_gone, five_gone, false);
+   diff("emptied, gone there too", five_gone, five, 0);
+   CHECK(!*sent && !*deleted);
+
+   /* and more than a quarter left is a player tidying up */
+   put("a.srm", "one");
+   put("b.srm", "one");
+   WANT(two_left, two_left, false);
+   diff("two left of five", five, five, 0);
+   CHECK(!*sent && !strcmp(deleted, "saves/c.srm saves/d.srm saves/e.srm "));
+   put("b.srm", NULL);
+   WANT(five, five, true);
+   diff("one left of five", five, five, 0);
+   CHECK(!*sent && !*deleted);
+   put("a.srm", NULL);
+}
+
 /* A directory that is not set is none to sync: "" with a slash is "/" */
 static void empty_root_lane(void)
 {
@@ -590,6 +651,7 @@ int main(void)
       across_volumes = 0;
    }
    diff_lanes();
+   emptied_lanes();
    empty_root_lane();
    puts(failures ? "FAIL cloudsync_commit_test" : "PASS cloudsync_commit_test");
    return failures ? 1 : 0;

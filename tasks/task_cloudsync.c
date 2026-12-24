@@ -149,8 +149,9 @@ typedef struct
    size_t walk_cap;
    size_t walk_root_idx;
    char *walk_bufs;
-   /* The directories the walk could not open, as keys ending in a slash.
-    * What is under them is not known, so it is left out of the diff. */
+   /* The directories the walk could not open, or that lost their files
+    * (task_cloud_sync_check_emptied()), as keys ending in a slash. What
+    * is under them is left out of the diff. */
    cloud_manifest_t *unread;
    bool need_manifest_uploaded;
    bool failures;
@@ -752,6 +753,95 @@ static size_t task_cloud_sync_count_out_of_scope(
    return count;
 }
 
+/* The entries of @root taken out of @list */
+static void task_cloud_sync_forget_root(cloud_manifest_t *list,
+      const char *root)
+{
+   size_t i, n = 0;
+   for (i = 0; i < list->size; i++)
+   {
+      struct cloud_file row = list->list[i];
+      if (row.key && string_starts_with(row.key, root))
+      {
+         free(row.path);
+         free(row.key);
+         free(row.hash);
+      }
+      else
+         list->list[n++] = row;
+   }
+   list->size = n;
+}
+
+/* A directory that opens and has next to nothing of what the last sync
+ * left there is more likely a card or a share that is not mounted than
+ * one its files were deleted from, and the diff would delete the
+ * server's. With less than a quarter left it is a conflict: left alone on
+ * both sides until the player keeps the local side, which deletes them,
+ * or the server's, which brings them back. False when out of memory. */
+static bool task_cloud_sync_check_emptied(task_cloud_sync_state_t *sync_state)
+{
+   const cloud_manifest_t *server  = sync_state->server_manifest;
+   const cloud_manifest_t *current = sync_state->current_manifest;
+   cloud_manifest_t       *local   = sync_state->local_manifest;
+   const struct tcs_root  *root;
+
+   if (!server || !local || sync_state->conflict_resolution == 1)
+      return true;
+
+   for (root = sync_state->dirlist; root->name; root++)
+   {
+      char   key[32];
+      size_t i, s = 0, c = 0, known = 0, left = 0;
+      size_t _len = strlcpy(key, root->name, sizeof(key));
+      strlcpy_lit(key + _len, "/", sizeof(key) - _len);
+
+      /* All three are sorted */
+      for (i = 0; i < local->size; i++)
+      {
+         const struct cloud_file *row = &local->list[i];
+         if (     string_is_empty(row->hash)
+               || !task_cloud_sync_key_in_scope(sync_state, row->key)
+               || !string_starts_with(row->key, key))
+            continue;
+         while (     s < server->size
+               && cloud_manifest_compare(&server->list[s], row) < 0)
+            s++;
+         /* only what the server could lose */
+         if (     s >= server->size
+               || cloud_manifest_compare(&server->list[s], row) != 0
+               || string_is_empty(server->list[s].hash))
+            continue;
+         known++;
+         while (     c < current->size
+               && cloud_manifest_compare(&current->list[c], row) < 0)
+            c++;
+         if (     c < current->size
+               && cloud_manifest_compare(&current->list[c], row) == 0)
+            left++;
+      }
+
+      if (left * 4 >= known)
+         continue;
+
+      if (sync_state->conflict_resolution == 2)
+      {
+         RARCH_LOG(CSPFX "%u of %u files are gone from \"%s\", keeping the server's.\n",
+               (unsigned)(known - left), (unsigned)known, root->path);
+         /* Never synced, as far as the diff knows: the server has them */
+         task_cloud_sync_forget_root(local, key);
+         continue;
+      }
+
+      RARCH_WARN(CSPFX "%u of %u files are gone from \"%s\", leaving the server's alone. Is it mounted?\n",
+            (unsigned)(known - left), (unsigned)known, root->path);
+      sync_state->conflicts = true;
+      if (!cloud_manifest_append(sync_state->unread, NULL, key, NULL))
+         return false;
+   }
+   return true;
+}
+
 /**
  * task_cloud_sync_build_current_manifest:
  * @sync_state       : pointer to the current sync state
@@ -833,6 +923,12 @@ static void task_cloud_sync_build_current_manifest(
 
    task_cloud_sync_walk_free(sync_state);
    cloud_manifest_sort(sync_state->current_manifest);
+   if (!task_cloud_sync_check_emptied(sync_state))
+   {
+      sync_state->failures = true;
+      task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
+      return;
+   }
    sync_state->server_out_of_scope =
       task_cloud_sync_count_out_of_scope(sync_state);
    task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_DIFF);
@@ -1889,6 +1985,15 @@ static void task_cloud_sync_maybe_ignore(task_cloud_sync_state_t *sync_state)
    if (!sync_state->dirlist)
       return;
 
+   /* What a directory left alone does have is not sent either: a save
+    * begun without the one the server has must not replace it */
+   if (sync_state->current_manifest && sync_state->unread
+         && sync_state->unread->size)
+      while (     sync_state->current_idx < sync_state->current_manifest->size
+            && !task_cloud_sync_key_in_scope(sync_state, CS_FILE_KEY(
+                  &sync_state->current_manifest->list[sync_state->current_idx])))
+         sync_state->current_idx++;
+
    if (sync_state->local_manifest)
    {
       for (found = false; !found && sync_state->local_idx < sync_state->local_manifest->size; )
@@ -1934,8 +2039,9 @@ static void task_cloud_sync_diff_next(task_cloud_sync_state_t *sync_state)
    struct cloud_file *local_file   = NULL;
    struct cloud_file *current_file = NULL;
 
-   /* Move past files that are deliberately not being sync'd. There would not be
-    * any in the current state, but there may be in the server or local state.
+   /* Move past files that are deliberately not being sync'd. In the current
+    * state only a directory left alone has any, but there may be in the server
+    * or local state.
     * If there are in the server state, make sure to leave them in the server's
     * manifest. */
    task_cloud_sync_maybe_ignore(sync_state);
