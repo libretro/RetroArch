@@ -272,6 +272,11 @@ typedef NS_ENUM(NSUInteger, ViewportResetMode) {
 @property (nonatomic, readonly) id<MTLCommandBuffer> commandBuffer;
 @property (nonatomic, readonly) id<CAMetalDrawable> nextDrawable;
 
+/*! @brief A pass into @texture on @cb; the caller ends it */
+- (id<MTLRenderCommandEncoder>)passInto:(id<MTLTexture>)texture
+      load:(MTLLoadAction)load clear:(MTLClearColor)clear
+      on:(id<MTLCommandBuffer>)cb;
+
 /*! @brief Main render encoder to back buffer */
 @property (nonatomic, readonly) id<MTLRenderCommandEncoder> rce;
 
@@ -1723,8 +1728,11 @@ static void metal_effect_free(metal_effect_t *fx)
 {
    /* The installed menu effects, kept for as long as the context */
    metal_effect_t *_effects;
-   MTLRenderPassDescriptor *_renderPass;
-   MTLRenderPassDescriptor *_bloomRestore;
+   /* Every pass is begun from this one, which holds no texture between */
+   MTLRenderPassDescriptor *_pass;
+   /* What _rce draws into, and what it did before a glow */
+   id<MTLTexture> _target;
+   id<MTLTexture> _bloomRestore;
    id<MTLTexture> _bloomTex[2];
    id<MTLRenderPipelineState> _bloomState;
    id<MTLRenderPipelineState> _bloomSmallAddState;
@@ -1868,6 +1876,8 @@ static void metal_effect_free(metal_effect_t *fx)
       _commandQueue              = queue
             ? RARCH_RETAIN(queue) : [_device newCommandQueue];
       _clearColor                = MTLClearColorMake(0, 0, 0, 1);
+      _pass                      = [MTLRenderPassDescriptor new];
+      _pass.colorAttachments[0].storeAction = MTLStoreActionStore;
       _uniformsNoRotate.projectionMatrix = metal_unit_projection();
       _uniforms.projectionMatrix         = _uniformsNoRotate.projectionMatrix;
       _rotation                          = 0;
@@ -1979,8 +1989,9 @@ static void metal_effect_free(metal_effect_t *fx)
          [(id)_statesF16[i][j] release];
       }
    }
-   [_renderPass release];
-   [_bloomRestore release];
+   [_pass release];
+   [(id)_target release];
+   [(id)_bloomRestore release];
    [_bloomTex[0] release];
    [_bloomTex[1] release];
    [_bloomState release];
@@ -2866,11 +2877,7 @@ static void metal_effect_free(metal_effect_t *fx)
 
    /* Close the SDR overlay encoder so Metal flushes menu/OSD draws
     * before the menu-composite pass samples _sdrOverlayTex. */
-   if (_rce)
-   {
-      [_rce endEncoding];
-      RARCH_RELEASE_NIL(_rce);
-   }
+   [self _endDrawing];
 
    id<CAMetalDrawable> drawable = self.nextDrawable;
    if (!drawable || !drawable.texture)
@@ -2883,20 +2890,17 @@ static void metal_effect_free(metal_effect_t *fx)
 
    const BOOL scRGB = (_hdrOutputMode == METAL_HDR_OUTPUT_SCRGB);
 
-   /* --- Pass 1: core composite (blending off, clear).
-    * Runs when a core source is available.  When source is nil (no core
-    * has rendered yet — e.g. fresh driver init / post-reinit first
-    * frame), we still need to clear the drawable to a known state
-    * before pass 2 loads it, otherwise the drawable is presented with
-    * uninitialised memory (visible as full green / blue on HDR). */
+   /* One pass into the drawable: the core encoded into it, then the UI
+    * blended over that. It is cleared first, so that with no source (no
+    * core has rendered yet, as in a new driver's first frame) nothing
+    * uninitialised is presented. */
+   id<MTLRenderCommandEncoder> cre = [self passInto:drawable.texture
+         load:MTLLoadActionClear clear:_clearColor on:_commandBuffer];
+   cre.label = @"HDR composite";
+   [cre setFragmentSamplerState:_hdrSamplerLinear atIndex:0];
+
    if (source)
    {
-      MTLRenderPassDescriptor *rpd        = RARCH_AUTORELEASE_R([MTLRenderPassDescriptor new]);
-      rpd.colorAttachments[0].texture     = drawable.texture;
-      rpd.colorAttachments[0].loadAction  = MTLLoadActionClear;
-      rpd.colorAttachments[0].clearColor  = _clearColor;
-      rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-
       id<MTLRenderPipelineState> state = scRGB
          ? (movieLinear ? _hdrMovieCompositeStateSCRGB : _hdrCompositeStateSCRGB)
          : (movieLinear ? _hdrMovieCompositeStateHDR10 : _hdrCompositeStateHDR10);
@@ -2912,38 +2916,15 @@ static void metal_effect_free(metal_effect_t *fx)
       local.Rotation     = rotation & 3u;
       if (movieLinear) local.HDRMode = scRGB ? 2u : 1u;
 
-      id<MTLRenderCommandEncoder> cre = [_commandBuffer renderCommandEncoderWithDescriptor:rpd];
-      cre.label = @"HDR composite (core)";
       [cre setRenderPipelineState:state];
       [cre setFragmentBytes:&local length:sizeof(local) atIndex:0];
       [cre setFragmentTexture:source atIndex:0];
-      [cre setFragmentSamplerState:_hdrSamplerLinear atIndex:0];
       [cre drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-      [cre endEncoding];
-   }
-   else
-   {
-      /* Clear-only pass.  MTLLoadActionClear with no draws gives us a
-       * drawable filled with _clearColor, which pass 2's load=Load can
-       * then alpha-blend the menu over. */
-      MTLRenderPassDescriptor *rpd        = RARCH_AUTORELEASE_R([MTLRenderPassDescriptor new]);
-      rpd.colorAttachments[0].texture     = drawable.texture;
-      rpd.colorAttachments[0].loadAction  = MTLLoadActionClear;
-      rpd.colorAttachments[0].clearColor  = _clearColor;
-      rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-      id<MTLRenderCommandEncoder> cre = [_commandBuffer renderCommandEncoderWithDescriptor:rpd];
-      cre.label = @"HDR composite (clear-only)";
-      [cre endEncoding];
    }
 
-   /* --- Pass 2: menu composite (alpha blending, load) --- */
+   /* The UI, alpha blended */
    if (_sdrOverlayTex && _sdrOverlayDirty)
    {
-      MTLRenderPassDescriptor *rpd        = RARCH_AUTORELEASE_R([MTLRenderPassDescriptor new]);
-      rpd.colorAttachments[0].texture     = drawable.texture;
-      rpd.colorAttachments[0].loadAction  = MTLLoadActionLoad;
-      rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-
       id<MTLRenderPipelineState> state = scRGB
          ? _hdrMenuCompositeStateSCRGB
          : _hdrMenuCompositeStateHDR10;
@@ -2985,15 +2966,12 @@ static void metal_effect_free(metal_effect_t *fx)
        * it's always SDR, so suppress scanline-mode too. */
       menuUni.Scanlines      = 0.0f;
 
-      id<MTLRenderCommandEncoder> cre = [_commandBuffer renderCommandEncoderWithDescriptor:rpd];
-      cre.label = @"HDR composite (menu)";
       [cre setRenderPipelineState:state];
       [cre setFragmentBytes:&menuUni length:sizeof(menuUni) atIndex:0];
       [cre setFragmentTexture:_sdrOverlayTex atIndex:0];
-      [cre setFragmentSamplerState:_hdrSamplerLinear atIndex:0];
       [cre drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-      [cre endEncoding];
    }
+   [cre endEncoding];
    /* Reset the overlay-dirty flag so next frame starts fresh.  If the
     * next frame has no UI draws, pass 2 will skip and core-only content
     * appears. */
@@ -3022,12 +3000,8 @@ static void metal_effect_free(metal_effect_t *fx)
    id<MTLCommandBuffer> cb = [_commandQueue commandBuffer];
    cb.label = @"HDR tonemap (readback)";
 
-   MTLRenderPassDescriptor *rpd        = RARCH_AUTORELEASE_R([MTLRenderPassDescriptor new]);
-   rpd.colorAttachments[0].texture     = dst;
-   rpd.colorAttachments[0].loadAction  = MTLLoadActionDontCare;
-   rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-
-   id<MTLRenderCommandEncoder> cre = [cb renderCommandEncoderWithDescriptor:rpd];
+   id<MTLRenderCommandEncoder> cre = [self passInto:dst
+         load:MTLLoadActionDontCare clear:_clearColor on:cb];
    cre.label = @"HDR tonemap";
    [cre setRenderPipelineState:_hdrTonemapState];
    MTLViewport vp = { 0, 0, (double)dst.width, (double)dst.height, 0.0, 1.0 };
@@ -3653,6 +3627,39 @@ static void metal_effect_free(metal_effect_t *fx)
    _drawableBegun = false;
 }
 
+- (id<MTLRenderCommandEncoder>)passInto:(id<MTLTexture>)texture
+      load:(MTLLoadAction)load clear:(MTLClearColor)clear
+      on:(id<MTLCommandBuffer>)cb
+{
+   MTLRenderPassColorAttachmentDescriptor *color = _pass.colorAttachments[0];
+   id<MTLRenderCommandEncoder> encoder;
+   color.texture    = texture;
+   color.loadAction = load;
+   color.clearColor = clear;
+   /* The encoder has a copy of it */
+   encoder          = [cb renderCommandEncoderWithDescriptor:_pass];
+   color.texture    = nil;
+   return encoder;
+}
+
+/* The frame's drawing goes into @texture from here on */
+- (void)_drawInto:(id<MTLTexture>)texture load:(MTLLoadAction)load
+      clear:(MTLClearColor)clear
+{
+   RARCH_ASSIGN(_target, texture);
+   RARCH_ASSIGN(_rce, [self passInto:texture load:load clear:clear
+         on:_commandBuffer]);
+}
+
+- (void)_endDrawing
+{
+   if (_rce)
+   {
+      [_rce endEncoding];
+      RARCH_RELEASE_NIL(_rce);
+   }
+}
+
 - (id<MTLRenderCommandEncoder>)rce
 {
    if (_commandBuffer == nil)
@@ -3677,15 +3684,11 @@ static void metal_effect_free(metal_effect_t *fx)
             RARCH_ERR("[Metal] HDR: SDR overlay offscreen missing.\n");
             return nil;
          }
-         MTLRenderPassDescriptor *rpd = RARCH_AUTORELEASE_R([MTLRenderPassDescriptor new]);
          /* Clear to fully-transparent black so the core video shows
           * through where no UI is drawn. */
-         rpd.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
-         rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
-         rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-         rpd.colorAttachments[0].texture    = _sdrOverlayTex;
-         RARCH_ASSIGN(_renderPass, rpd);
-         RARCH_ASSIGN(_rce, [_commandBuffer renderCommandEncoderWithDescriptor:rpd]);
+         [self _drawInto:_sdrOverlayTex
+                    load:_sdrOverlayDirty ? MTLLoadActionLoad : MTLLoadActionClear
+                   clear:MTLClearColorMake(0, 0, 0, 0)];
          _rce.label = @"SDR overlay encoder (HDR frame)";
          _sdrOverlayDirty = true;
          return _rce;
@@ -3699,17 +3702,12 @@ static void metal_effect_free(metal_effect_t *fx)
          return nil;
       }
 
-      MTLRenderPassDescriptor *rpd = RARCH_AUTORELEASE_R([MTLRenderPassDescriptor new]);
-      rpd.colorAttachments[0].clearColor = _clearColor;
-      rpd.colorAttachments[0].loadAction = _drawableBegun
-         ? MTLLoadActionLoad : MTLLoadActionClear;
-      rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-      rpd.colorAttachments[0].texture = drawable.texture;
+      [self _drawInto:drawable.texture
+                 load:_drawableBegun ? MTLLoadActionLoad : MTLLoadActionClear
+                clear:_clearColor];
       _drawableBegun = true;
       if (_captureEnabled)
          RARCH_ASSIGN(_backBuffer, drawable.texture);
-      RARCH_ASSIGN(_renderPass, rpd);
-      RARCH_ASSIGN(_rce, [_commandBuffer renderCommandEncoderWithDescriptor:rpd]);
       _rce.label = @"Frame command encoder";
    }
    return _rce;
@@ -3778,7 +3776,7 @@ static void metal_effect_free(metal_effect_t *fx)
       return 0;
    }
    if (!defer && ![self bloomAddStateFor:
-         _renderPass.colorAttachments[0].texture.pixelFormat])
+         _target.pixelFormat])
    {
       _bloomFailed = YES;
       return 0;
@@ -3806,7 +3804,7 @@ static void metal_effect_free(metal_effect_t *fx)
       _bloomPasses = menu_bloom_plan(_bloomPlan, small_dims, true);
    }
    if (!defer)
-      RARCH_ASSIGN(_bloomRestore, _renderPass);
+      RARCH_ASSIGN(_bloomRestore, _target);
    _bloomDims = small_dims;
    [self beginLayer:_bloomTex[0]];
    return small_dims;
@@ -3827,23 +3825,17 @@ static void metal_effect_free(metal_effect_t *fx)
       {
          if (defer)
             continue;
-         _bloomRestore.colorAttachments[0].loadAction = MTLLoadActionLoad;
-         RARCH_ASSIGN(_renderPass, _bloomRestore);
-         RARCH_ASSIGN(_rce, [_commandBuffer renderCommandEncoderWithDescriptor:_renderPass]);
+         [self _drawInto:_bloomRestore load:MTLLoadActionLoad
+                   clear:_clearColor];
          vp.width = VIDEO_SCALE_W(dims);
          vp.height = VIDEO_SCALE_H(dims);
       }
       else if (pass->add)
-      {
-         MTLRenderPassDescriptor *rpd = RARCH_AUTORELEASE_R([MTLRenderPassDescriptor new]);
-         rpd.colorAttachments[0].loadAction  = MTLLoadActionLoad;
-         rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-         rpd.colorAttachments[0].texture     = _bloomTex[pass->dst];
-         RARCH_ASSIGN(_renderPass, rpd);
-         RARCH_ASSIGN(_rce, [_commandBuffer renderCommandEncoderWithDescriptor:rpd]);
-      }
-      else
-         [self beginLayer:_bloomTex[pass->dst]];
+         [self _drawInto:_bloomTex[pass->dst] load:MTLLoadActionLoad
+                   clear:_clearColor];
+      else /* covered whole */
+         [self _drawInto:_bloomTex[pass->dst] load:MTLLoadActionDontCare
+                   clear:_clearColor];
       encoder = _rce;
       [encoder setViewport:vp];
       [encoder setRenderPipelineState:output ? _bloomAddState
@@ -3867,7 +3859,7 @@ static void metal_effect_free(metal_effect_t *fx)
    MTLViewport vp = {0, 0, VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), 0, 1};
    if (     !encoder || !_bloomPasses
          || ![self bloomAddStateFor:
-            _renderPass.colorAttachments[0].texture.pixelFormat])
+            _target.pixelFormat])
       return;
    pass = &_bloomPlan[_bloomPasses - 1];
    [encoder setViewport:vp];
@@ -3894,7 +3886,7 @@ static void metal_effect_free(metal_effect_t *fx)
       params:(const float *)params
 {
    MTLViewport vp = {0, 0, dst.width, dst.height, 0, 1};
-   [self beginLayer:dst];
+   [self _drawInto:dst load:MTLLoadActionDontCare clear:_clearColor];
    [_rce setViewport:vp];
    [_rce setRenderPipelineState:_bloomState];
    [_rce setFragmentTexture:src atIndex:0];
@@ -3908,15 +3900,14 @@ static void metal_effect_free(metal_effect_t *fx)
 {
    static const float still[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
    menu_bloom_pass_t plan[MENU_BLUR_PASSES];
-   MTLRenderPassDescriptor *restore;
    id<MTLTexture> target, src;
    id<MTLRenderCommandEncoder> encoder;
    float params[4], c;
    unsigned i, blur_size, rect;
    int x0, y0, x1, y1;
-   if (_blurFailed || _bloomDims || !_commandBuffer || !_rce || !_renderPass)
+   if (_blurFailed || _bloomDims || !_commandBuffer || !_rce || !_target)
       return NO;
-   target = _renderPass.colorAttachments[0].texture;
+   target = _target;
    if (!target || target.framebufferOnly || target.sampleCount > 1)
       return NO;
    /* Clipped to the output and the target; nothing left, nothing to
@@ -3976,7 +3967,8 @@ static void metal_effect_free(metal_effect_t *fx)
       _blurDims = blur_size;
    }
 
-   restore = RARCH_RETAIN(_renderPass);
+   /* Drawn into again below; the passes between let go of it */
+   target = RARCH_RETAIN(target);
    [self endLayer];
    /* The target read in place where it can be and is drawn whole; else
     * the rect copied out of it */
@@ -4022,10 +4014,8 @@ static void metal_effect_free(metal_effect_t *fx)
    }
 
    /* Back into the frame's pass, which loads what it holds */
-   restore.colorAttachments[0].loadAction = MTLLoadActionLoad;
-   RARCH_ASSIGN(_renderPass, restore);
-   RARCH_ASSIGN(_rce, [_commandBuffer renderCommandEncoderWithDescriptor:_renderPass]);
-   RARCH_RELEASE(restore);
+   [self _drawInto:target load:MTLLoadActionLoad clear:_clearColor];
+   RARCH_RELEASE(target);
    encoder = _rce;
    if (src)
    {
@@ -4052,32 +4042,18 @@ static void metal_effect_free(metal_effect_t *fx)
 
 - (void)beginLayer:(id<MTLTexture>)tex
 {
-   MTLRenderPassDescriptor *rpd;
    if (_commandBuffer == nil)
       return;
-   if (_rce)
-   {
-      [_rce endEncoding];
-      RARCH_RELEASE_NIL(_rce);
-   }
-   rpd = RARCH_AUTORELEASE_R([MTLRenderPassDescriptor new]);
-   rpd.colorAttachments[0].clearColor  = MTLClearColorMake(0, 0, 0, 0);
-   rpd.colorAttachments[0].loadAction  = MTLLoadActionClear;
-   rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-   rpd.colorAttachments[0].texture     = tex;
-   RARCH_ASSIGN(_renderPass, rpd);
-   RARCH_ASSIGN(_rce, [_commandBuffer renderCommandEncoderWithDescriptor:rpd]);
+   [self _endDrawing];
+   [self _drawInto:tex load:MTLLoadActionClear
+             clear:MTLClearColorMake(0, 0, 0, 0)];
    _rce.label = @"Views UI layer";
 }
 
 - (void)endLayer
 {
-   if (_rce)
-   {
-      [_rce endEncoding];
-      RARCH_RELEASE_NIL(_rce);
-   }
-   RARCH_RELEASE_NIL(_renderPass);
+   [self _endDrawing];
+   RARCH_RELEASE_NIL(_target);
 }
 
 - (void)resetRenderViewport:(ViewportResetMode)mode
@@ -4164,13 +4140,9 @@ static void metal_effect_free(metal_effect_t *fx)
       RARCH_RELEASE_NIL(_blitCommandBuffer);
    }
 
-   if (_rce)
-   {
-      [_rce endEncoding];
-      RARCH_RELEASE_NIL(_rce);
-   }
+   [self _endDrawing];
 
-   RARCH_RELEASE_NIL(_renderPass);
+   RARCH_RELEASE_NIL(_target);
 
    id<CAMetalDrawable> drawable = self.nextDrawable;
 #ifdef HAVE_RECORD_METAL
@@ -6483,13 +6455,9 @@ static void metal_views_render(metal_views_t *vs,
 
    if (blend)
    {
-      MTLRenderPassDescriptor *rpd = RARCH_AUTORELEASE_R(
-            [MTLRenderPassDescriptor new]);
-      rpd.colorAttachments[0].clearColor  = MTLClearColorMake(0, 0, 0, 0);
-      rpd.colorAttachments[0].loadAction  = MTLLoadActionClear;
-      rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-      rpd.colorAttachments[0].texture     = vs->canvas.tex;
-      rce = [ctx.blitCommandBuffer renderCommandEncoderWithDescriptor:rpd];
+      rce = [ctx passInto:vs->canvas.tex load:MTLLoadActionClear
+                    clear:MTLClearColorMake(0, 0, 0, 0)
+                       on:ctx.blitCommandBuffer];
       rce.label = @"Views canvas";
       dims      = layout->canvas_dims;
    }
@@ -7365,13 +7333,15 @@ static void metal_hw_driver_down(bool keep)
       retro_atomic_store_release_int(&_views.allowed,
             metal_views_allowed(&_views) ? 1 : 0);
 
-      /* Acquire the frame encoder.  In SDR mode this lazily opens a pass
-       * on the drawable (BGRA8).  In HDR mode it lazily opens a pass on
-       * the BGRA8 SDR overlay offscreen — menu / overlay / OSD / widgets
-       * all render there, and the HDR composite at end-of-frame reads the
-       * overlay texture, alpha-blends it over the encoded core, and
-       * writes the result into the HDR drawable. */
-      rce = _context.rce;
+      /* In SDR mode the frame's encoder draws into the drawable, which it
+       * clears, and is begun whatever the frame has in it. In HDR mode it
+       * draws into the UI's texture, the size of the screen, which the
+       * composite at the end of the frame blends over the core. Whatever
+       * is drawn there begins it (Context.rce): with nothing on the
+       * screen but the core, that texture is neither cleared, stored nor
+       * blended. */
+      if (!hdrOn)
+         rce = _context.rce;
 
       /* Draw core: back buffer + optional encoder pass. */
       if (views)
@@ -7385,21 +7355,13 @@ static void metal_hw_driver_down(bool keep)
       else
          [_frameView drawWithContext:_context];
 
-      /* Bind uniforms once for all subsequent encoder work on the main
-       * command encoder. FrameView's shader passes can rebind vertex
-       * slots at shader-reflection-driven indices on the back-buffer
-       * pass, so bind AFTER drawWithContext: returns, not before.
-       * All subsequent blocks (core encoder pass, menu, overlay) reuse
-       * this binding instead of each rebinding the same uniforms. */
-      if (rce)
-         [rce setVertexBytes:_context.uniforms length:sizeof(*_context.uniforms) atIndex:BufferIndexUniforms];
-
       /* SDR no-shader blit into drawable.  In HDR mode the composite
        * pass at end-of-frame reads the core frame texture directly, so
        * we skip the blit here; the core never writes into the SDR
        * overlay. */
       if (!hdrOn && !views && (_frameView.drawState & ViewDrawStateEncoder) != 0)
       {
+         rce = [self _drawEncoder];
          [rce setRenderPipelineState:(_context.hdrEnabled
                && _t_pipelineStateNoAlphaF16)
             ? _t_pipelineStateNoAlphaF16 : _t_pipelineStateNoAlpha];
@@ -7427,10 +7389,7 @@ static void metal_hw_driver_down(bool keep)
          && metal_vv_target_ensure(&_views, &_views.ui_target, &_views.ui,
                video_info->views_layout.ui_dims);
       if (views_ui)
-      {
          [self _viewsUIBegin:video_info];
-         rce = _context.rce;
-      }
 
       /* Draw menu: textured menu frame if present, otherwise delegate to
        * the menu driver for widget-based menus. */
@@ -7439,6 +7398,7 @@ static void metal_hw_driver_down(bool keep)
          if (_menu.has_frame)
          {
             metal_menu_convert(&_menu);
+            rce = [self _drawEncoder];
             [rce setRenderPipelineState:(_context.hdrEnabled
                   && _t_pipelineStateF16)
                ? _t_pipelineStateF16 : _t_pipelineState];
@@ -7478,6 +7438,8 @@ static void metal_hw_driver_down(bool keep)
       if (_overlay.enabled && !views_per_eye)
       {
          [_context resetRenderViewport:_overlay.fullscreen ? kFullscreenViewport : kVideoViewport];
+         /* The one there is now: a menu's glow and blur begin others */
+         rce = [self _drawEncoder];
          [rce setRenderPipelineState:[_context getStockShader:VIDEO_SHADER_STOCK_BLEND blend:YES]];
          [rce setFragmentSamplerState:_samplerStateLinear atIndex:SamplerIndexDraw];
          metal_overlay_draw(&_overlay, rce);
@@ -7532,6 +7494,16 @@ static void metal_hw_driver_down(bool keep)
    }
 
    return YES;
+}
+
+/* The frame's encoder, with the driver's own matrix in place: a preset's
+ * last pass and what gfx_display draws put others there */
+- (id<MTLRenderCommandEncoder>)_drawEncoder
+{
+   id<MTLRenderCommandEncoder> rce = _context.rce;
+   [rce setVertexBytes:_context.uniforms length:sizeof(*_context.uniforms)
+               atIndex:BufferIndexUniforms];
+   return rce;
 }
 
 - (void)_endFrame:(video_frame_info_t *)video_info { [_context endWithRecording:video_info]; }
@@ -8859,8 +8831,7 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
       return NO;
    [rce setRenderPipelineState:e->pass[i]._state];
 
-   NSURL *shaderPath = [NSURL fileURLWithPath:e->pass[i]._state.label];
-   rce.label = shaderPath.lastPathComponent.stringByDeletingPathExtension;
+   rce.label = e->pass[i]._state.label;
 
    e->pass[i].frame_count = (uint32_t)_frameCount;
    if (e->shader->pass[i].frame_count_mod)
@@ -8982,10 +8953,6 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
    id<MTLCommandBuffer> cb = ctx.blitCommandBuffer;
 
    e->frame.valid = false;
-   MTLRenderPassDescriptor *rpd        = RARCH_AUTORELEASE_R([MTLRenderPassDescriptor new]);
-   rpd.colorAttachments[0].loadAction  = MTLLoadActionDontCare;
-   rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-
    for (i = 0; i < e->shader->passes; i++)
    {
       id<MTLRenderCommandEncoder> rce = nil;
@@ -8998,10 +8965,8 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
          rce = _context.rce;
       }
       else
-      {
-         rpd.colorAttachments[0].texture = e->pass[i].rt.view;
-         rce = [cb renderCommandEncoderWithDescriptor:rpd];
-      }
+         rce = [ctx passInto:e->pass[i].rt.view load:MTLLoadActionDontCare
+                       clear:ctx.clearColor on:cb];
 
       if (![self _chainBind:e pass:i encoder:rce])
       {
@@ -9652,12 +9617,9 @@ error:
    /* the main preset, which slang_process writes; never a lent one */
    struct video_shader *owned   = lent ? NULL : (struct video_shader *)shader;
    texture_t *source            = i ? &e->pass[i - 1].rt : &e->frame.texture[0];
-   settings_t        *settings  = config_get_ptr();
-   const char *dir_video_shader = settings->paths.directory_video_shader;
 
    @autoreleasepool
    {
-      NSString *shadersPath = [NSString stringWithFormat:@"%s/", dir_video_shader];
       matrix_float4x4 *mvp = (i == shader->passes-1)
          ? &e->mvp_last_pass
          : &e->mvp;
@@ -9777,8 +9739,11 @@ error:
 
             MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
 
-            psd.label = [[NSString stringWithUTF8String:shader->pass[i].source.path]
-                          stringByReplacingOccurrencesOfString:shadersPath withString:@""];
+            /* The file's name, for the pass that draws with it as well */
+            NSString *source_path = [NSString stringWithUTF8String:
+                  shader->pass[i].source.path];
+            psd.label = source_path.lastPathComponent
+                  .stringByDeletingPathExtension;
 
             MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
 
