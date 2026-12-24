@@ -713,15 +713,24 @@ typedef struct
       UINT64                   capture_value;
    } hw_ring;
    /* libretro_d3d12.h version 2, served by the driver itself (no
-    * threaded wrapper in front). The frame is consumed inside
-    * video_refresh, so there is one sync index; `done` is signalled
-    * behind the frame that read the core's texture, and is what
-    * wait_sync_index waits. */
+    * threaded wrapper in front). The frame is recorded inside
+    * video_refresh and read by the GPU after it, so there is a sync
+    * index a frame slot (D3D12_FRAMES): with one, the core waited for
+    * the last frame to be off the GPU before it could give the GPU the
+    * next. `done` is signalled behind each frame that reads a core's
+    * texture; slot_value is the signal behind the last to read each
+    * index's, which wait_sync_index waits. `index` is the next frame's,
+    * `shown` that of the texture on screen, which repeats read again,
+    * and `handed` a frame's texture not drawn yet. */
    struct
    {
       D3D12Fence done;
       HANDLE     done_event;
       UINT64     done_value;     /* last value queued for signal    */
+      UINT64     slot_value[D3D12_FRAMES];
+      unsigned   index;
+      unsigned   shown;
+      bool       handed;
       bool       frame_took_texture;
    } hw_v2;
    /* Interface version 2, no shader preset: the frame is drawn straight
@@ -729,19 +738,22 @@ typedef struct
     * filter.history[0] first and draw from that. A version 2 core keeps a
     * texture per sync index and leaves one alone until the frontend is
     * done with it, which is what makes this safe. A descriptor per
-    * texture is made once and found again; four are kept, with the
-    * resources they are of, until another wants the place. `eligible` is
+    * texture is made once and found again; eight are kept, with the
+    * resources they are of, and the one unread longest makes room for
+    * another. A core goes through its indices' textures and one or two
+    * it draws into meanwhile. `eligible` is
     * set by whoever handed the frame's texture over; `current` is what
     * the frame on screen is drawn from, repeats of it included, until a
     * frame arrives another way. */
    struct
    {
-      d3d12_frame_srv_t           cache[4];
+      d3d12_frame_srv_t           cache[8];
+      /* queue.fence behind the last frame that read each */
+      UINT64                      cache_read[8];
 #ifdef HAVE_TEMPORAL_UPSCALER
       d3d12_frame_srv_t           output[D3D12_FRAMES];
       uint64_t                    last_read[D3D12_FRAMES];
 #endif
-      unsigned                    next;
       D3D12Resource               current;
       D3D12_GPU_DESCRIPTOR_HANDLE current_gpu;
       bool                        eligible;
@@ -848,6 +860,8 @@ typedef struct
    struct
    {
       HANDLE                      frameLatencyWaitableObject;
+      /* Turns on it frames took ahead of it (d3d12_latency_wait) */
+      unsigned                    latency_owed;
       DXGISwapChain               handle;
       D3D12Resource               renderTargets[2];
       /* Copy of the last presented backbuffer, taken before the present
@@ -1285,6 +1299,35 @@ static D3D12_RENDER_TARGET_BLEND_DESC d3d12_blend_factor_desc = {
 
 /* Every present of the swapchain, with Driver Pacing's markers
  * around it: the frame's own, or one out of band on the same frame */
+/* A frame's turn on the swap chain's latency object, which each present
+ * that leaves the queue gives one of. @block waits for it, so the last
+ * frame is off the GPU before this one starts. A fast-forward goes on
+ * without, which has the CPU and the GPU at work on different frames,
+ * and owes the turn: it is taken as soon as it is there, and what is
+ * still owed at the first frame that waits is waited for then, or the
+ * queue, and the latency, would stay that much longer for good. */
+static void d3d12_latency_wait(d3d12_video_t *d3d12, bool block)
+{
+   HANDLE turn = d3d12->chain.frameLatencyWaitableObject;
+   if (!(d3d12->flags & D3D12_ST_FLAG_WAITABLE_SWAPCHAINS) || !turn)
+      return;
+   /* (the most DXGI has a chain queue: past it they are presents the
+    * window did not take, which give none back) */
+   if (d3d12->chain.latency_owed < 16)
+      d3d12->chain.latency_owed++;
+   while (d3d12->chain.latency_owed)
+   {
+      if (WaitForSingleObjectEx(turn, block ? 1000 : 0, block)
+            == WAIT_TIMEOUT)
+      {
+         if (block)
+            d3d12->chain.latency_owed = 0;
+         return;
+      }
+      d3d12->chain.latency_owed--;
+   }
+}
+
 static void d3d12_present(d3d12_video_t *d3d12, unsigned sync_interval,
       unsigned flags)
 {
@@ -7200,6 +7243,7 @@ static bool d3d12_init_swapchain(d3d12_video_t* d3d12,
 #endif
 
    d3d12->chain.frame_index = DXGIGetCurrentBackBufferIndex(d3d12->chain.handle);
+   d3d12->chain.latency_owed = 0;
 
    d3d12_chain_buffers(d3d12);
 
@@ -7777,15 +7821,24 @@ static bool d3d12_output_lookup(d3d12_video_t *d3d12,
    return true;
 }
 
-static void d3d12_output_submitted(d3d12_video_t *d3d12)
+#endif
+
+/* The frame just given the GPU may read the current texture: its
+ * descriptor stays until that has executed */
+static void d3d12_hw_direct_submitted(d3d12_video_t *d3d12)
 {
    unsigned i;
-   if (d3d12->hw_direct.current)
-      for (i = 0; i < D3D12_FRAMES; i++)
-         if (d3d12->hw_direct.output[i].resource == d3d12->hw_direct.current)
-            d3d12->hw_direct.last_read[i] = d3d12->queue.frameSignal;
-}
+   if (!d3d12->hw_direct.current)
+      return;
+   for (i = 0; i < countof(d3d12->hw_direct.cache); i++)
+      if (d3d12->hw_direct.cache[i].resource == d3d12->hw_direct.current)
+         d3d12->hw_direct.cache_read[i] = d3d12->queue.frameSignal;
+#ifdef HAVE_TEMPORAL_UPSCALER
+   for (i = 0; i < D3D12_FRAMES; i++)
+      if (d3d12->hw_direct.output[i].resource == d3d12->hw_direct.current)
+         d3d12->hw_direct.last_read[i] = d3d12->queue.frameSignal;
 #endif
+}
 
 /* The descriptor to draw the core's texture through, in the driver's
  * own heap. False if there is none to be had; the frame is copied then. */
@@ -7793,7 +7846,7 @@ static bool d3d12_hw_direct_lookup(d3d12_video_t *d3d12,
       D3D12Resource resource, DXGI_FORMAT format,
       D3D12_GPU_DESCRIPTOR_HANDLE *gpu)
 {
-   unsigned i;
+   unsigned i, take = 0;
 
 #ifdef HAVE_TEMPORAL_UPSCALER
    if (resource == d3d12->ngx_out.texture)
@@ -7806,22 +7859,31 @@ static bool d3d12_hw_direct_lookup(d3d12_video_t *d3d12,
          *gpu = d3d12->hw_direct.cache[i].gpu;
          return true;
       }
+      /* The first free place, or the one unread longest */
+      if (     d3d12->hw_direct.cache[take].resource
+            && (!d3d12->hw_direct.cache[i].resource
+               || d3d12->hw_direct.cache_read[i]
+                  < d3d12->hw_direct.cache_read[take]))
+         take = i;
    }
 
-   i = d3d12->hw_direct.next;
+   i = take;
    if (d3d12->hw_direct.cache[i].resource)
    {
-      /* The place is taken: a core's textures changed, which is a change
-       * of resolution. Work recorded with the old descriptor may still be
-       * on the queue, and it is about to be written over. */
-      d3d12_queue_drain(d3d12);
+      /* All taken: a core's textures changed, which is a change of
+       * resolution. The descriptor unread longest is written over, which
+       * a frame still on the queue may have been recorded with. */
+      if (     d3d12->queue.fence
+            && d3d12->queue.fence->lpVtbl->GetCompletedValue(
+                  d3d12->queue.fence) < d3d12->hw_direct.cache_read[i])
+         d3d12_queue_drain(d3d12);
       d3d12_hw_direct_slot_free(d3d12, &d3d12->hw_direct.cache[i]);
    }
 
    if (!d3d12_frame_srv_make(d3d12, resource, format,
             &d3d12->hw_direct.cache[i]))
       return false;
-   d3d12->hw_direct.next = (i + 1) % countof(d3d12->hw_direct.cache);
+   d3d12->hw_direct.cache_read[i] = d3d12->queue.fenceValue + 1;
    *gpu = d3d12->hw_direct.cache[i].gpu;
    return true;
 }
@@ -7893,7 +7955,6 @@ static bool d3d12_pyrowave_attach(void *data, void *codec, bool source)
       for (k = 0; k < countof(d3d12->hw_direct.cache); k++)
          if (!d3d12->hw_direct.cache[k].resource) break;
       if (k == countof(d3d12->hw_direct.cache)) break;
-      d3d12->hw_direct.next = k;
       if (!d3d12_hw_direct_lookup(d3d12, resource, DXGI_FORMAT_R32G32B32A32_FLOAT, &gpu)) break;
       d3d12->pyrowave_views[i] = d3d12->hw_direct.cache[k].cpu;
    }
@@ -8040,31 +8101,35 @@ static void d3d12_hw_direct_free(d3d12_video_t *d3d12)
 
 /* --- libretro_d3d12.h version 2, without the threaded wrapper ---------
  *
- * The driver's frame runs inside video_refresh and reads the core's
- * texture there, so one sync index is all there is, and the texture is
- * the core's again once the frame that read it has executed. */
+ * The driver's frame is recorded inside video_refresh and reads the
+ * core's texture on the GPU after it. An index a frame slot: the texture
+ * is the core's again once the last frame that read it has executed,
+ * and the core draws the next meanwhile. The driver's own wait
+ * (d3d12_slot_begin) is what keeps the frames in flight to its depth. */
 
 static unsigned d3d12_hw_v2_get_sync_index(void *data)
 {
-   (void)data;
-   return 0;
+   d3d12_video_t *d3d12 = (d3d12_video_t*)data;
+   return d3d12 ? d3d12->hw_v2.index : 0;
 }
 
 static unsigned d3d12_hw_v2_get_sync_index_mask(void *data)
 {
    (void)data;
-   return 1;
+   return (1u << D3D12_FRAMES) - 1u;
 }
 
 static void d3d12_hw_v2_wait_sync_index(void *data)
 {
    d3d12_video_t *d3d12 = (d3d12_video_t*)data;
    D3D12Fence fence;
-   if (!d3d12 || !(fence = d3d12->hw_v2.done) || !d3d12->hw_v2.done_value)
+   UINT64 value;
+   if (     !d3d12 || !(fence = d3d12->hw_v2.done)
+         || !(value = d3d12->hw_v2.slot_value[d3d12->hw_v2.index]))
       return;
-   if (fence->lpVtbl->GetCompletedValue(fence) >= d3d12->hw_v2.done_value)
+   if (fence->lpVtbl->GetCompletedValue(fence) >= value)
       return;
-   fence->lpVtbl->SetEventOnCompletion(fence, d3d12->hw_v2.done_value,
+   fence->lpVtbl->SetEventOnCompletion(fence, value,
          d3d12->hw_v2.done_event);
    if (WaitForSingleObject(d3d12->hw_v2.done_event, D3D12_FENCE_WAIT_MS)
          != WAIT_OBJECT_0)
@@ -8085,6 +8150,7 @@ static void d3d12_hw_v2_set_texture_fenced(void *data, ID3D12Resource *texture,
    d3d12->hw_render_texture        = texture;
    d3d12->hw_render_texture_format = format;
    d3d12->hw_direct.eligible       = texture != NULL;
+   d3d12->hw_v2.handed             = true;
    if (texture && fence)
       d3d12->queue.handle->lpVtbl->Wait(d3d12->queue.handle, fence, value);
 }
@@ -9153,8 +9219,7 @@ static bool d3d12_present_retained_once(d3d12_video_t *d3d12)
    D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
    D3D12Resource backbuffer;
 
-   if (d3d12->flags & D3D12_ST_FLAG_WAITABLE_SWAPCHAINS)
-      WaitForSingleObjectEx(d3d12->chain.frameLatencyWaitableObject, 1000, true);
+   d3d12_latency_wait(d3d12, true);
 
    d3d12_cmd_begin(d3d12, d3d12->pipes[VIDEO_SHADER_STOCK_BLEND]);
 
@@ -9201,8 +9266,7 @@ static unsigned d3d12_present_last(void *data)
    }
    for (i = 0; i < d3d12->chain.retained_dark; i++)
    {
-      if (d3d12->flags & D3D12_ST_FLAG_WAITABLE_SWAPCHAINS)
-         WaitForSingleObjectEx(d3d12->chain.frameLatencyWaitableObject, 1000, true);
+      d3d12_latency_wait(d3d12, true);
       dx12_inject_black_frame(d3d12);
       done++;
    }
@@ -13215,20 +13279,19 @@ static bool d3d12_gfx_frame_body(
    d3d_driver_pacing_frame_begin(&d3d12->driver_pacing, d3d12->device,
          video_info->driver_pacing_id, video_info->driver_pacing_interval_us);
 
-   if (d3d12->flags & D3D12_ST_FLAG_WAITABLE_SWAPCHAINS)
-      WaitForSingleObjectEx(
-            d3d12->chain.frameLatencyWaitableObject,
-            1000,
-            true);
+   d3d12_latency_wait(d3d12, !nonblock_state);
 
    /* What the last frame read - its constants, its upload buffers - is
     * free once its own signal is reached; the queue is not drained, so
     * a hardware core's work queued since runs on. A frame Driver
     * Pacing released waits only for the frame before the last, whose
     * slot it takes: the driver's sleep keeps the queue short in the
-    * wait's place, and the last frame runs on. */
-   d3d12->queue.depth = d3d_driver_pacing_paced(&d3d12->driver_pacing,
-         video_info->driver_pacing_id) ? D3D12_FRAMES : 1;
+    * wait's place, and the last frame runs on. So does a frame of a
+    * fast-forward, which is after throughput and not latency: the core
+    * makes the next while the GPU has the last. */
+   d3d12->queue.depth = (nonblock_state
+         || d3d_driver_pacing_paced(&d3d12->driver_pacing,
+            video_info->driver_pacing_id)) ? D3D12_FRAMES : 1;
    d3d12_slot_begin(d3d12);
 #ifdef HAVE_PYROWAVE
    /* Waiting for the previous slot can discover asynchronous removal. */
@@ -13492,6 +13555,15 @@ recording_resize_deferred:;
       bool history = d3d12->filter.shader_preset
          && d3d12->filter.shader_preset->history_size;
       bool borrowed;
+
+      /* The core's next frame goes by the next index, and this one's
+       * texture is read until another is shown. */
+      if (frame == RETRO_HW_FRAME_BUFFER_VALID && d3d12->hw_v2.handed)
+      {
+         d3d12->hw_v2.handed = false;
+         d3d12->hw_v2.shown  = d3d12->hw_v2.index;
+         d3d12->hw_v2.index  = (d3d12->hw_v2.index + 1) % D3D12_FRAMES;
+      }
 
       /* A frame that arrives any other way is drawn from
        * filter.history[0] as always, which is its size. */
@@ -14518,8 +14590,8 @@ recording_resize_deferred:;
    else
 #endif
       d3d12_cmd_execute(d3d12);
+   d3d12_hw_direct_submitted(d3d12);
 #ifdef HAVE_TEMPORAL_UPSCALER
-   d3d12_output_submitted(d3d12);
    if (d3d12->ngx)
       d3d12_upscaler_frame_done(d3d12->ngx);
 #endif
@@ -14542,8 +14614,11 @@ recording_resize_deferred:;
    {
       d3d12->hw_v2.frame_took_texture = false;
       if (d3d12->hw_v2.done)
+      {
          d3d12->queue.handle->lpVtbl->Signal(d3d12->queue.handle,
                d3d12->hw_v2.done, ++d3d12->hw_v2.done_value);
+         d3d12->hw_v2.slot_value[d3d12->hw_v2.shown] = d3d12->hw_v2.done_value;
+      }
    }
 
    if (vsync && d3d12->wait_for_vblank < 0)
