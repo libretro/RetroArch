@@ -3232,6 +3232,91 @@ static void check_home_grid_scroll(ozone_handle_t *ozone)
    *now = saved;
 }
 
+static unsigned slider_cursors;
+
+static void count_slider_cursor(gfx_display_ctx_draw_t *draw, void *data,
+      unsigned dims)
+{
+   (void)data;
+   (void)dims;
+   if (VIDEO_SCALE_W(draw->dims) > 300 && VIDEO_SCALE_H(draw->dims) == 51)
+      slider_cursors++;
+}
+
+/* The thumb is a slider row's focus. A row with no slider to show, its
+ * value out of range or its space too narrow, keeps the cursor. */
+static void check_slider_focus(ozone_handle_t *ozone)
+{
+   gfx_display_t *disp = disp_get_ptr();
+   gfx_display_ctx_driver_t *saved = disp->dispctx;
+   gfx_display_ctx_driver_t ctx = {0};
+   static uintptr_t icons[OZONE_ENTRIES_ICONS_TEXTURE_LAST];
+   static video_frame_info_t video;
+   ozone_theme_t theme = ozone_theme_dark;
+   math_matrix_4x4 mat = {0};
+   menu_file_list_cbs_t cbs;
+   struct menu_row item;
+   menu_rows_t list, title;
+   menu_rows_t *stack = &title, *rows = &list;
+   struct menu_row heading;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_list_t *saved_list = menu_st->entries.list;
+   menu_list_t lists = {0};
+   ozone_node_t node;
+   rarch_setting_t setting;
+   int unit = footer_width_unit;
+   bool init = !config_get_ptr();
+   if (init)
+      retroarch_config_init();
+   memset(ozone, 0, sizeof(*ozone));
+   memset(&cbs, 0, sizeof(cbs));
+   memset(&item, 0, sizeof(item));
+   memset(&list, 0, sizeof(list));
+   memset(&title, 0, sizeof(title));
+   memset(&heading, 0, sizeof(heading));
+   memset(&node, 0, sizeof(node));
+   memset(&setting, 0, sizeof(setting));
+   /* No such setting is listed, so its fraction is unknown */
+   setting.enum_idx              = MENU_ENUM_LABEL_AUDIO_VOLUME;
+   cbs.setting                   = &setting;
+   cbs.enum_idx                  = MENU_ENUM_LABEL_AUDIO_VOLUME;
+   item.actiondata               = &cbs;
+   item.userdata                 = &node;
+   list.list                     = &item;
+   list.size                     = 1;
+   item.path                     = "Volume";
+   heading.label                 = "";
+   title.list                    = &heading;
+   title.size                    = 1;
+   lists.menu_stack              = &stack;
+   lists.selection_buf           = &rows;
+   lists.menu_stack_size         = lists.selection_buf_size = 1;
+   menu_st->entries.list         = &lists;
+   node.attr                     = 50;
+   theme.name                    = NULL;
+   ozone->theme                  = &theme;
+   ozone->last_scale_factor      = 1.0f;
+   ozone->last_dims              = VIDEO_SCALE_PACK(640, 480);
+   ozone->dimensions.entry_height = 50;
+   ozone->dimensions.spacer_1px  = 1;
+   ozone->fonts.entries_label.glyph_width = 10;
+   ozone->animations.alpha       = 1.0f;
+   ozone->animations.cursor_alpha = 1.0f;
+   footer_width_unit             = 10;
+   ctx.draw                      = count_slider_cursor;
+   disp->dispctx                 = &ctx;
+   slider_cursors                = 0;
+   ozone_draw_entries(ozone, icons, disp, anim_get_ptr(), &video, NULL,
+         ozone->last_dims, 0, 0, &list, 1.0f, 0.0f, false, false, &mat);
+   CHECK(slider_cursors, "a slider row without its slider shows no focus");
+   footer_width_unit             = unit;
+   disp->dispctx                 = saved;
+   menu_st->entries.list         = saved_list;
+   if (init)
+      retroarch_config_deinit();
+   memset(ozone, 0, sizeof(*ozone));
+}
+
 int main(void)
 {
    static const unsigned widths[] = {320, 640, 1280, 1920};
@@ -3287,6 +3372,7 @@ int main(void)
    check_home_return(ozone);
    check_home_dock_press(ozone);
    check_home_grid_scroll(ozone);
+   check_slider_focus(ozone);
    free(ozone);
    if (failures)
       return 1;

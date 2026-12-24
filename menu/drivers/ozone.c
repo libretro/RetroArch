@@ -8404,6 +8404,20 @@ border_iterate:
             label_width -= w + digits + 2 * gap;
          }
       }
+
+      /* Without its slider the row takes the cursor after all */
+      if (     focused
+            && !(diagram_width && slider >= 0.0f && slider <= 1.0f)
+            && !(ozone->home.panes.width && ozone->home.panes.focus)
+            && ozone_slider_row(selection_buf, i))
+         ozone_draw_cursor(ozone, p_disp, userdata, video_dims,
+               ozone->dimensions_sidebar_width + x_offset + entry_padding
+                  + ozone->dimensions.spacer_3px,
+               entry_width - ozone->dimensions.spacer_5px,
+               button_height + ozone->dimensions.spacer_1px,
+               (int)((float)y + scroll_y),
+               ozone->animations.cursor_alpha * alpha, mymat);
+
       if (e->file_metadata)
       {
          unsigned gap = ozone->dimensions.entry_icon_padding;
@@ -8796,7 +8810,7 @@ border_iterate:
                      + measured_value_width + diagram_width),
                (int)((float)y + scroll_y + button_height * 0.5f),
                diagram_width, button_height, slider, alpha,
-               entry_selected && !cursor_in_sidebar &&
+               focused &&
                !(ozone->home.panes.width && ozone->home.panes.focus));
       else if (diagram_width)
          menu_setting_meter_draw_row(p_disp, userdata, video_dims, e,
