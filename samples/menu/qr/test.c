@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <string.h>
 #include "../../../menu/menu_qr.c"
+#include "camera_stub.h"
 #include "../../../gfx/common/win32_qr_drag.h"
 
 static uint32_t dib[768*768];
@@ -288,9 +289,36 @@ int main(void)
       assert(!menu_qr_consume(test_receive, selection));
       menu_qr_request_paste(true);
       menu_qr_poll();
+      assert(test_camera.preview_on && test_camera.preview.raw && test_camera.preview.planar);
       menu_qr_preview(dib, side, side, side*4, false);
       assert(menu_qr_consume(test_receive, selection));
+      menu_qr_poll();
+      assert(!test_camera.preview_on);
+      test_camera_status = CAMERA_PREVIEW_DISALLOWED;
+      menu_qr_request_paste(true);
+      menu_qr_poll();
+      assert(!test_camera.preview_on && !session.until);
+      test_camera_status = CAMERA_PREVIEW_OWN;
+      menu_qr_request_paste(true);
+      menu_qr_poll();
+      assert(test_camera.preview_on);
+      now += 11000000;
+      menu_qr_poll();
+      assert(!test_camera.preview_on);
+      test_camera.preview_on = true;
+      menu_qr_request_paste(true);
+      menu_qr_poll();
       menu_qr_close();
+      menu_qr_poll();
+      assert(test_camera.preview_on && !test_camera.preview.raw);
+      test_camera.preview_on = false;
+      assert(menu_qr_open(NULL, NULL));
+      menu_qr_request_paste(true);
+      menu_qr_poll();
+      assert(test_camera.preview_on);
+      menu_qr_close();
+      menu_qr_poll();
+      assert(!test_camera.preview_on);
    }
    menu_qr_enable(false);
    assert(!menu_qr_key(true, RETROK_k, true, true));

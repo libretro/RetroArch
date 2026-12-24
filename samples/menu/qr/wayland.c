@@ -5,6 +5,7 @@
 #include <sys/socket.h>
 #include "../../../input/common/wayland_common.c"
 #include "../../../menu/menu_qr.c"
+#include "camera_stub.h"
 
 static retro_time_t now;
 static struct wl_data_device_manager *manager;

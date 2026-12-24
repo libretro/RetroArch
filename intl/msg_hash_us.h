@@ -42484,7 +42484,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_OVERLAY_QR_HELP,
-   "Paste or drop a QR image, or scan an open camera preview."
+   "Paste or drop a QR image, or use the camera."
    )
 MSG_HASH(
    MSG_OVERLAY_QR_INVALID,

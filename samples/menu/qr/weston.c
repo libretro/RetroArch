@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include "input/common/wayland_common.c"
 #include "menu/menu_qr.c"
+#include "camera_stub.h"
 #include <assert.h>
 #include <stdio.h>
 #include <time.h>

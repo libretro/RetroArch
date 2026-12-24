@@ -4,6 +4,7 @@
 #include "../../../gfx/common/x11_common.c"
 #include <X11/extensions/XTest.h>
 #include "../../../menu/menu_qr.c"
+#include "camera_stub.h"
 
 static Display *receiver;
 static Window target;

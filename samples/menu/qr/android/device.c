@@ -1,5 +1,6 @@
 /* Host only the activity fields used by the production JNI visitors. */
 #include "menu/menu_qr.c"
+#include "../camera_stub.h"
 #include <android/bitmap.h>
 #include <jni.h>
 #define JNI_EXCEPTION(e)                                                                     \

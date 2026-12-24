@@ -10,6 +10,7 @@
 #include <formats/image.h>
 #include <features/features_cpu.h>
 #include <libretro.h>
+#include "../camera/camera_driver.h"
 #include "../frontend/clipboard.h"
 #include "../gfx/gfx_display.h"
 #include "../runloop.h"
@@ -66,12 +67,40 @@ bool menu_qr_active(void)
    return retro_atomic_load_acquire_int(&qr_active) != 0;
 }
 
+/* Camera dispatch lends frames to menu_qr_preview before calling the
+ * sink. Request both CPU formats without staging a display texture. */
+static void qr_sink_raw(void *user, const uint32_t *pixels,
+      unsigned width, unsigned height, size_t pitch)
+{
+   (void)user;
+   (void)pixels;
+   (void)width;
+   (void)height;
+   (void)pitch;
+}
+
+static void qr_sink_planar(void *user, const struct retro_camera_planar_frame *frame)
+{
+   (void)user;
+   (void)frame;
+}
+
+static bool qr_camera_owned;
+
+static void qr_camera_stop(void)
+{
+   if (qr_camera_owned && camera_state_get_ptr()->preview.raw == qr_sink_raw)
+      camera_driver_preview_close();
+   qr_camera_owned = false;
+}
+
 void menu_qr_enable(bool enabled)
 {
    unsigned i;
    retro_atomic_store_release_int(&qr_enabled, enabled);
    if (enabled)
       return;
+   qr_camera_stop();
 #ifdef QR_PNG_SPARE
    free(retro_atomic_exchange_ptr(&qr_png_spare, NULL));
 #endif
@@ -496,8 +525,13 @@ static bool qr_copy_text(void)
 void menu_qr_poll(void)
 {
    int action;
-   if ((!menu_qr_active() && !retro_atomic_load_acquire_int(&qr_pending))
-         || !retro_atomic_cas_int(&qr_busy, 0, 1))
+   bool scan;
+   if (!menu_qr_active() && !retro_atomic_load_acquire_int(&qr_pending))
+   {
+      qr_camera_stop();
+      return;
+   }
+   if (!retro_atomic_cas_int(&qr_busy, 0, 1))
       return;
    action = retro_atomic_exchange_int(&qr_pending, 0);
    if (action == QR_TOGGLE)
@@ -517,7 +551,7 @@ void menu_qr_poll(void)
          session.ready = false;
          session.next  = 0;
          session.until = cpu_features_get_time_usec() + 10000000;
-         qr_message("Scanning open camera preview for 10 seconds.");
+         qr_message("Scanning for a QR code for 10 seconds.");
       }
       else if (action == QR_COPY || action == QR_IMAGE)
       {
@@ -542,7 +576,40 @@ void menu_qr_poll(void)
          qr_message("No QR found in camera preview.");
       }
    }
+   scan = menu_qr_active() && session.embedded && session.until;
    retro_atomic_store_release_int(&qr_busy, 0);
+
+   /* Poll outside qr_busy so the synchronous frame callback can scan.
+    * An existing preview already has a poll owner. */
+   if (!scan)
+      qr_camera_stop();
+   else
+   {
+      camera_driver_state_t *camera = camera_state_get_ptr();
+      if (!camera->preview_on)
+      {
+         static const camera_preview_sink_t sink = {
+            qr_sink_planar, qr_sink_raw, NULL
+         };
+         camera_driver_preview_open(&sink);
+         qr_camera_owned = true;
+      }
+      if (camera->preview.raw == qr_sink_raw)
+      {
+         enum camera_preview_state state = camera_driver_preview_poll();
+         if (state != CAMERA_PREVIEW_SHARED && state != CAMERA_PREVIEW_OWN)
+         {
+            if (retro_atomic_cas_int(&qr_busy, 0, 1))
+            {
+               session.until = 0;
+               retro_atomic_store_release_int(&qr_busy, 0);
+               qr_camera_stop();
+               qr_message(state == CAMERA_PREVIEW_DISALLOWED
+                     ? "Camera access is disabled." : "Camera unavailable.");
+            }
+         }
+      }
+   }
 }
 
 void menu_qr_draw(struct video_frame_info *info)
