@@ -149,6 +149,9 @@ typedef struct
    size_t walk_cap;
    size_t walk_root_idx;
    char *walk_bufs;
+   /* The directories the walk could not open, as keys ending in a slash.
+    * What is under them is not known, so it is left out of the diff. */
+   cloud_manifest_t *unread;
    bool need_manifest_uploaded;
    bool failures;
    bool conflicts;
@@ -254,6 +257,7 @@ static INLINE enum task_cloud_sync_phase task_cloud_sync_phase_get(
 /* Forward declarations for conflict resolution */
 static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_state);
 static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_state);
+static void task_cloud_sync_delete_server_file(task_cloud_sync_state_t *sync_state);
 /* Defined below task_cloud_sync_write_updated_manifest(), used above it
  * by the server-manifest upload callback. */
 static void task_cloud_sync_commit_local_manifest(task_cloud_sync_state_t *sync_state);
@@ -569,13 +573,24 @@ static bool task_cloud_sync_walk_push(task_cloud_sync_state_t *sync_state,
    return true;
 }
 
+/* CS_WALK_ALT(sync_state): the key of CS_WALK_PATH(sync_state) */
+static void task_cloud_sync_walk_key(task_cloud_sync_state_t *sync_state)
+{
+   path_relative_to(CS_WALK_REL(sync_state), CS_WALK_PATH(sync_state),
+         CS_WALK_ROOT(sync_state), PATH_MAX_LENGTH);
+   fill_pathname_join_special(CS_WALK_ALT(sync_state),
+         sync_state->dirlist[sync_state->walk_root_idx].name,
+         CS_WALK_REL(sync_state), PATH_MAX_LENGTH);
+}
+
 /* One entry of the walk: the next name in the deepest open directory,
  * which adds a file to current_manifest or opens a subdirectory, or
  * the end of that directory. Lists what dir_list_new() lists for the
  * root, recursively, hidden entries included and directories left
- * out; a subdirectory that cannot be opened is skipped as it skips
- * one. */
-static void task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
+ * out; a subdirectory that cannot be opened is noted in unread. False
+ * when an entry could not be: a file missing from current_manifest is
+ * one the diff takes for deleted. */
+static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
 {
    struct tcs_walk_dir *top  = &sync_state->walk[sync_state->walk_depth - 1];
    char                *path = CS_WALK_PATH(sync_state);
@@ -587,19 +602,19 @@ static void task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
    {
       retro_closedir(top->dir);
       sync_state->walk_depth--;
-      return;
+      return true;
    }
    name = retro_dirent_get_name(top->dir);
    if (     (name[0] == '.' || name[0] == '$')
          && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0')))
-      return;
+      return true;
 
    len = top->len;
    if (len && path[len - 1] != '/' && path[len - 1] != '\\')
       path[len++] = '/';
    len += strlcpy(path + len, name, PATH_MAX_LENGTH - len);
    if (len >= PATH_MAX_LENGTH)
-      return;
+      return true;
 
    is_dir = retro_dirent_is_dir(top->dir, NULL);
 #if TARGET_OS_IPHONE || TARGET_OS_OSX
@@ -609,26 +624,29 @@ static void task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
 #endif
    if (is_dir)
    {
-      task_cloud_sync_walk_push(sync_state, len);
-      return;
+      if (task_cloud_sync_walk_push(sync_state, len))
+         return true;
+      RARCH_ERR(CSPFX "Could not read \"%s\", leaving what is in it alone.\n", path);
+      sync_state->failures = true;
+      task_cloud_sync_walk_key(sync_state);
+      pathname_make_slashes_portable(CS_WALK_ALT(sync_state));
+      return strlcat(CS_WALK_ALT(sync_state), "/", PATH_MAX_LENGTH)
+               < PATH_MAX_LENGTH
+            && cloud_manifest_append(sync_state->unread, NULL,
+                  CS_WALK_ALT(sync_state), NULL);
    }
 
-   path_relative_to(CS_WALK_REL(sync_state), path, CS_WALK_ROOT(sync_state),
-         PATH_MAX_LENGTH);
-   fill_pathname_join_special(CS_WALK_ALT(sync_state),
-         sync_state->dirlist[sync_state->walk_root_idx].name,
-         CS_WALK_REL(sync_state), PATH_MAX_LENGTH);
+   task_cloud_sync_walk_key(sync_state);
    if (task_cloud_sync_should_ignore_file(CS_WALK_ALT(sync_state)))
-      return;
+      return true;
 
    /* The "alt" refers to the relative path of whatever we're syncing relative to the retroarch folder
     * whereas the full_path is the absolute disk path of the file. When building the manifest, adhere
     * to a portable standard, but use that as the portable representation of paths. While the actual
     * "manifest" is comprised of full, local-style paths associated with "alt"s which are portable. */
    pathname_make_slashes_portable(CS_WALK_ALT(sync_state));
-   if (!cloud_manifest_append(sync_state->current_manifest, path,
-            CS_WALK_ALT(sync_state), NULL))
-      sync_state->failures = true;
+   return cloud_manifest_append(sync_state->current_manifest, path,
+         CS_WALK_ALT(sync_state), NULL);
 }
 
 /* Root names are literals; paths must survive changes to the main-thread
@@ -642,7 +660,8 @@ static struct tcs_root *task_cloud_sync_copy_roots(
    for (i = 0; i < count; i++)
    {
       size_t len;
-      if (!roots[i].path)
+      /* "" is a directory that is not set, and not one to sync */
+      if (string_is_empty(roots[i].path))
          continue;
       len = strlen(roots[i].path) + 1;
       if (len > SIZE_MAX - sizeof(*map) ||
@@ -658,7 +677,7 @@ static struct tcs_root *task_cloud_sync_copy_roots(
    for (i = 0; i < count; i++)
    {
       size_t len;
-      if (!roots[i].path)
+      if (string_is_empty(roots[i].path))
          continue;
       len = strlen(roots[i].path) + 1;
       memcpy(out, roots[i].path, len);
@@ -698,11 +717,17 @@ static struct tcs_root *task_cloud_sync_directory_map_new(settings_t *settings)
    return task_cloud_sync_copy_roots(roots, ARRAY_SIZE(roots));
 }
 
-/* True when @key lies under one of the directories this sync covers. */
-static bool task_cloud_sync_key_in_scope(const struct tcs_root *dirlist,
-      const char *key)
+/* True when @key lies under one of the directories this sync covers, and
+ * not under one of those it could not read. */
+static bool task_cloud_sync_key_in_scope(
+      const task_cloud_sync_state_t *sync_state, const char *key)
 {
    size_t i;
+   const struct tcs_root *dirlist = sync_state->dirlist;
+   if (sync_state->unread)
+      for (i = 0; i < sync_state->unread->size; i++)
+         if (string_starts_with(key, sync_state->unread->list[i].key))
+            return false;
    for (i = 0; dirlist[i].name; i++)
       if (string_starts_with(key, dirlist[i].name))
          return true;
@@ -712,16 +737,15 @@ static bool task_cloud_sync_key_in_scope(const struct tcs_root *dirlist,
 static size_t task_cloud_sync_count_out_of_scope(
       const task_cloud_sync_state_t *sync_state)
 {
-   const struct tcs_root *dirlist = sync_state->dirlist;
    const cloud_manifest_t        *server  = sync_state->server_manifest;
    size_t                    count   = 0;
    size_t                    i;
 
-   if (!dirlist || !server)
+   if (!sync_state->dirlist || !server)
       return 0;
 
    for (i = 0; i < server->size; i++)
-      if (!task_cloud_sync_key_in_scope(dirlist,
+      if (!task_cloud_sync_key_in_scope(sync_state,
                CS_FILE_KEY(&server->list[i])))
          count++;
 
@@ -754,6 +778,7 @@ static void task_cloud_sync_build_current_manifest(
       if (     !(sync_state->current_manifest        = (cloud_manifest_t *)calloc(1, sizeof(cloud_manifest_t)))
             || !(sync_state->updated_server_manifest = (cloud_manifest_t *)calloc(1, sizeof(cloud_manifest_t)))
             || !(sync_state->updated_local_manifest  = (cloud_manifest_t *)calloc(1, sizeof(cloud_manifest_t)))
+            || !(sync_state->unread                  = (cloud_manifest_t *)calloc(1, sizeof(cloud_manifest_t)))
             || !(sync_state->walk_bufs               = (char*)malloc(4 * PATH_MAX_LENGTH)))
       {
          task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
@@ -766,7 +791,14 @@ static void task_cloud_sync_build_current_manifest(
    {
       if (sync_state->walk_depth)
       {
-         task_cloud_sync_walk_step(sync_state);
+         if (!task_cloud_sync_walk_step(sync_state))
+         {
+            RARCH_ERR(CSPFX "Not syncing, the current state of the disk could not be established.\n");
+            task_cloud_sync_walk_free(sync_state);
+            sync_state->failures = true;
+            task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
+            return;
+         }
          if (!sync_state->walk_depth)
             sync_state->walk_root_idx++;
          continue;
@@ -927,6 +959,21 @@ static void task_cloud_sync_add_to_updated_manifest(task_cloud_sync_state_t *syn
 #define task_cloud_sync_fold_manifest_adds(sync_state) ((void)0)
 #endif
 
+/* Records for @key what the two manifests hold for it now, for a file this
+ * sync did not get to change on either side: the next one sees the same
+ * difference and tries again. */
+static void task_cloud_sync_keep_records(
+      task_cloud_sync_state_t *sync_state, const char *key)
+{
+   size_t idx;
+   if (cloud_manifest_search(sync_state->server_manifest, key, &idx))
+      task_cloud_sync_add_to_updated_manifest(sync_state, key,
+            CS_FILE_HASH(&sync_state->server_manifest->list[idx]), true);
+   if (cloud_manifest_search(sync_state->local_manifest, key, &idx))
+      task_cloud_sync_add_to_updated_manifest(sync_state, key,
+            CS_FILE_HASH(&sync_state->local_manifest->list[idx]), false);
+}
+
 /* @md5's digest as 32 hex digits into @hash (33 bytes). */
 static void task_cloud_sync_md5_hex(char *hash, MD5_CTX *md5)
 {
@@ -945,6 +992,8 @@ static void task_cloud_sync_md5_hex(char *hash, MD5_CTX *md5)
 /* Octets per chunk of a file's hash. */
 #define CS_HASH_CHUNK (256 * 1024)
 
+/* NULL when the file could not be read to its end: an entry with no hash
+ * is one that says the file is deleted. */
 static char *task_cloud_sync_md5_rfile(RFILE *file)
 {
    MD5_CTX        md5;
@@ -989,7 +1038,13 @@ static char *task_cloud_sync_md5_rfile(RFILE *file)
          n   = filestream_read(file, buf, CS_HASH_CHUNK);
          ptr = buf;
       }
-      if (n <= 0)
+      if (n < 0)
+      {
+         free(buf);
+         free(hash);
+         return NULL;
+      }
+      if (!n)
          break;
       MD5_Update(&md5, ptr, (unsigned long)n);
    }
@@ -1008,8 +1063,8 @@ static void task_cloud_sync_hash_begin(tcs_hash_t *h, RFILE *file)
 }
 
 /* Hashes @h's file a chunk at a time while @b allows. True once it is
- * done, with the digest in @hash (33 bytes); the stream is left to its
- * owner. False when the budget ran out first: the next call carries on.
+ * done, with the digest in @hash (33 bytes), or "" where the file could
+ * not be read to its end; the stream is left to its owner. False when the budget ran out first: the next call carries on.
  * Reads and hashes the same bytes as task_cloud_sync_md5_rfile(). */
 static bool task_cloud_sync_hash_step(tcs_hash_t *h, uint8_t *buf,
       nbio_budget_t *b, char *hash)
@@ -1025,7 +1080,13 @@ static bool task_cloud_sync_hash_step(tcs_hash_t *h, uint8_t *buf,
          n   = filestream_read(h->file, buf, CS_HASH_CHUNK);
          ptr = buf;
       }
-      if (n <= 0)
+      if (n < 0)
+      {
+         hash[0] = '\0';
+         h->file = NULL;
+         return true;
+      }
+      if (!n)
          break;
       MD5_Update(&h->md5, ptr, (unsigned long)n);
    }
@@ -1068,7 +1129,9 @@ static bool task_cloud_sync_hash_current(task_cloud_sync_state_t *sync_state,
             sync_state->hash_buf, b, hash))
       return false;
    filestream_close(file);
-   item->hash = strdup(hash);
+   /* None: the step tries once more, then leaves the file be */
+   if (hash[0])
+      item->hash = strdup(hash);
    return true;
 }
 
@@ -1243,7 +1306,11 @@ static bool task_cloud_sync_fetch_commit(
    {
       RARCH_WARN(CSPFX "Could not move the download of \"%s\" into place.\n", key);
       filestream_delete(tmp);
-      task_cloud_sync_add_to_updated_manifest(sync_state, key, server_hash, true);
+      /* Backed up and so gone, it must not look deleted by the player */
+      if (path_is_valid(fetch_state->local))
+         task_cloud_sync_keep_records(sync_state, key);
+      else
+         task_cloud_sync_add_to_updated_manifest(sync_state, key, server_hash, true);
       sync_state->failures = true;
       return false;
    }
@@ -1390,7 +1457,14 @@ static void task_cloud_sync_fetched_run(task_cloud_sync_state_t *sync_state,
          free(h);
       }
       filestream_close(rec->file);
-      if (task_cloud_sync_fetch_commit(rec, key))
+      if (!hash[0])
+      {
+         RARCH_WARN(CSPFX "Could not read the download of \"%s\" back.\n", key);
+         task_cloud_sync_fetch_discard(rec);
+         task_cloud_sync_keep_records(sync_state, key);
+         sync_state->failures = true;
+      }
+      else if (task_cloud_sync_fetch_commit(rec, key))
          task_cloud_sync_fetched(sync_state, rec->server_file, key, hash);
       sync_state->fetched = rec->next;
       free(rec);
@@ -1402,13 +1476,11 @@ static void task_cloud_sync_fetch_cb(void *user_data, const char *path, bool suc
 {
    task_cloud_sync_fetch_state_t *fetch_state = (task_cloud_sync_fetch_state_t *)user_data;
    task_cloud_sync_state_t       *sync_state;
-   struct cloud_file              *server_file;
 
    if (!fetch_state)
       return;
 
    sync_state = fetch_state->sync_state;
-   server_file = fetch_state->server_file;
 
    if (success && file)
    {
@@ -1430,12 +1502,14 @@ static void task_cloud_sync_fetch_cb(void *user_data, const char *path, bool suc
    }
    else
    {
-      /* on failure, don't add it to local manifest, that will cause a fetch again next time */
+      /* On failure both manifests stay as they are, and the next sync
+       * fetches again. Without its local record, a file we have would be
+       * a conflict then. */
       RARCH_WARN(CSPFX "Failed to fetch \"%s\".\n", path);
       if (file)
          filestream_close(file);
       task_cloud_sync_fetch_discard(fetch_state);
-      task_cloud_sync_add_to_updated_manifest(sync_state, path, CS_FILE_HASH(server_file), true);
+      task_cloud_sync_keep_records(sync_state, path);
       sync_state->failures = true;
    }
 
@@ -1510,7 +1584,7 @@ static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_stat
                sizeof(*fetch_state) + 2 * cap + STRLEN_CONST(CS_FETCHING_SUFFIX))))
    {
       RARCH_WARN(CSPFX "Wanted to fetch %s but failed to malloc.\n", key);
-      task_cloud_sync_add_to_updated_manifest(sync_state, key, CS_FILE_HASH(server_file), true);
+      task_cloud_sync_keep_records(sync_state, key);
       sync_state->failures = true;
       return;
    }
@@ -1540,13 +1614,15 @@ static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_stat
    else
    {
       RARCH_WARN(CSPFX "Wanted to fetch %s but failed.\n", key);
-      task_cloud_sync_add_to_updated_manifest(sync_state, key, CS_FILE_HASH(server_file), true);
+      task_cloud_sync_keep_records(sync_state, key);
       sync_state->failures = true;
       free(fetch_state);
    }
 }
 
-static void task_cloud_sync_resolve_conflict(task_cloud_sync_state_t *sync_state)
+/* @deleted: we no longer have the file, and the current one is another */
+static void task_cloud_sync_resolve_conflict(
+      task_cloud_sync_state_t *sync_state, bool deleted)
 {
    struct cloud_file *server_file = &sync_state->server_manifest->list[sync_state->server_idx];
 
@@ -1554,7 +1630,10 @@ static void task_cloud_sync_resolve_conflict(task_cloud_sync_state_t *sync_state
    {
       /* Keep local: upload local file to server */
       RARCH_LOG(CSPFX "Conflict on %s, keeping local.\n", CS_FILE_KEY(server_file));
-      task_cloud_sync_upload_current_file(sync_state);
+      if (deleted)
+         task_cloud_sync_delete_server_file(sync_state);
+      else
+         task_cloud_sync_upload_current_file(sync_state);
    }
    else if (sync_state->conflict_resolution == 2)
    {
@@ -1598,12 +1677,7 @@ static void task_cloud_sync_upload_cb(void *user_data, const char *path, bool su
    }
    else
    {
-      /* if the upload fails, try to resurrect the hash from the last sync */
-      if (cloud_manifest_search(sync_state->local_manifest, path, &idx))
-      {
-         struct cloud_file *local_file = &sync_state->local_manifest->list[idx];
-         task_cloud_sync_add_to_updated_manifest(sync_state, path, CS_FILE_HASH(local_file), false);
-      }
+      task_cloud_sync_keep_records(sync_state, path);
       RARCH_WARN(CSPFX "Uploading \"%s\" failed.\n", path);
       sync_state->failures = true;
    }
@@ -1635,25 +1709,31 @@ static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_st
 
    file = filestream_open(filename,
          RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS);
-   if (!file)
+   if (file && !item->hash)
+      item->hash = task_cloud_sync_md5_rfile(file);
+   if (!file || !item->hash)
+   {
+      size_t idx;
+      RARCH_WARN(CSPFX "Could not read \"%s\", not uploading.\n", path);
+      if (file)
+         filestream_close(file);
+      /* One never synced is no failure, a dangling link say */
+      if (     cloud_manifest_search(sync_state->server_manifest, path, &idx)
+            || cloud_manifest_search(sync_state->local_manifest, path, &idx))
+      {
+         task_cloud_sync_keep_records(sync_state, path);
+         sync_state->failures = true;
+      }
       return;
+   }
 
    RARCH_LOG(CSPFX "Uploading \"%s\".\n", path);
-
-   if (!item->hash)
-      item->hash = task_cloud_sync_md5_rfile(file);
 
    filestream_seek(file, 0, SEEK_SET);
    task_cloud_sync_waiting_inc(sync_state);
    if (!cloud_sync_update(path, file, task_cloud_sync_upload_cb, sync_state))
    {
-      /* if the upload fails, try to resurrect the hash from the last sync */
-      size_t idx;
-      if (cloud_manifest_search(sync_state->local_manifest, path, &idx))
-      {
-         struct cloud_file *local_file = &sync_state->local_manifest->list[idx];
-         task_cloud_sync_add_to_updated_manifest(sync_state, path, CS_FILE_HASH(local_file), false);
-      }
+      task_cloud_sync_keep_records(sync_state, path);
       filestream_close(file);
       task_cloud_sync_waiting_dec(sync_state);
       sync_state->failures = true;
@@ -1710,10 +1790,18 @@ static void task_cloud_sync_check_server_current(task_cloud_sync_state_t *sync_s
    {
       file = filestream_open(filename,
             RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS);
-      if (!file)
+      if (file)
+      {
+         current_file->hash = task_cloud_sync_md5_rfile(file);
+         filestream_close(file);
+      }
+      if (!current_file->hash)
+      {
+         RARCH_WARN(CSPFX "Could not read \"%s\", leaving it alone.\n", filename);
+         task_cloud_sync_keep_records(sync_state, CS_FILE_KEY(server_file));
+         sync_state->failures = true;
          return;
-      current_file->hash = task_cloud_sync_md5_rfile(file);
-      filestream_close(file);
+      }
    }
 
    if (string_is_equal(CS_FILE_HASH(server_file), CS_FILE_HASH(current_file)))
@@ -1726,7 +1814,7 @@ static void task_cloud_sync_check_server_current(task_cloud_sync_state_t *sync_s
 
    if (!include_local)
    {
-      task_cloud_sync_resolve_conflict(sync_state);
+      task_cloud_sync_resolve_conflict(sync_state, false);
       return;
    }
 
@@ -1735,7 +1823,7 @@ static void task_cloud_sync_check_server_current(task_cloud_sync_state_t *sync_s
    current_changed = !string_is_equal(CS_FILE_HASH(local_file), CS_FILE_HASH(current_file));
 
    if (server_changed && current_changed)
-      task_cloud_sync_resolve_conflict(sync_state);
+      task_cloud_sync_resolve_conflict(sync_state, false);
    else if (current_changed)
       task_cloud_sync_upload_current_file(sync_state);
    else if (!string_is_empty(CS_FILE_HASH(server_file)))
@@ -1753,13 +1841,7 @@ static void task_cloud_sync_delete_cb(void *user_data, const char *path, bool su
 
    if (!success)
    {
-      /* if the delete fails, resurrect the hash from the last sync */
-      size_t idx;
-      if (cloud_manifest_search(sync_state->local_manifest, path, &idx))
-      {
-         struct cloud_file *local_file = &sync_state->local_manifest->list[idx];
-         task_cloud_sync_add_to_updated_manifest(sync_state, path, CS_FILE_HASH(local_file), false);
-      }
+      task_cloud_sync_keep_records(sync_state, path);
       RARCH_WARN(CSPFX "Deleting \"%s\" failed.\n", path);
       sync_state->failures = true;
       task_cloud_sync_waiting_dec(sync_state);
@@ -1784,6 +1866,7 @@ static void task_cloud_sync_delete_server_file(task_cloud_sync_state_t *sync_sta
    if (task_cloud_sync_should_ignore_file(key))
    {
       RARCH_LOG(CSPFX "Ignoring \"%s\", instead of removing from server.\n", key);
+      task_cloud_sync_keep_records(sync_state, key);
       return;
    }
 
@@ -1792,25 +1875,18 @@ static void task_cloud_sync_delete_server_file(task_cloud_sync_state_t *sync_sta
    task_cloud_sync_waiting_inc(sync_state);
    if (!cloud_sync_free(key, task_cloud_sync_delete_cb, sync_state))
    {
-      /* if the delete fails, resurrect the hash from the last sync */
-      size_t idx;
-      if (cloud_manifest_search(sync_state->local_manifest, key, &idx))
-      {
-         struct cloud_file *local_file = &sync_state->local_manifest->list[idx];
-         task_cloud_sync_add_to_updated_manifest(sync_state, key, CS_FILE_HASH(local_file), false);
-      }
-      task_cloud_sync_add_to_updated_manifest(sync_state, key, CS_FILE_HASH(server_file), true);
+      task_cloud_sync_keep_records(sync_state, key);
       /* we don't mark need_manifest_uploaded here, nothing has changed */
+      sync_state->failures = true;
       task_cloud_sync_waiting_dec(sync_state);
    }
 }
 
 static void task_cloud_sync_maybe_ignore(task_cloud_sync_state_t *sync_state)
 {
-   struct tcs_root *dirlist = sync_state->dirlist;
    bool found;
 
-   if (!dirlist)
+   if (!sync_state->dirlist)
       return;
 
    if (sync_state->local_manifest)
@@ -1819,7 +1895,7 @@ static void task_cloud_sync_maybe_ignore(task_cloud_sync_state_t *sync_state)
       {
          struct cloud_file *local_file  = &sync_state->local_manifest->list[sync_state->local_idx];
          const char *key = CS_FILE_KEY(local_file);
-         found = task_cloud_sync_key_in_scope(dirlist, key);
+         found = task_cloud_sync_key_in_scope(sync_state, key);
          /* we have a record of doing a sync for this file but now no longer
           * wish to sync it. keep the record? might as well, in case the option
           * gets turned back on later. */
@@ -1837,7 +1913,7 @@ static void task_cloud_sync_maybe_ignore(task_cloud_sync_state_t *sync_state)
       {
          struct cloud_file *server_file  = &sync_state->server_manifest->list[sync_state->server_idx];
          const char *key = CS_FILE_KEY(server_file);
-         found = task_cloud_sync_key_in_scope(dirlist, key);
+         found = task_cloud_sync_key_in_scope(sync_state, key);
          /* must keep the server's manifest complete */
          if (!found)
          {
@@ -1948,7 +2024,7 @@ static void task_cloud_sync_diff_next(task_cloud_sync_state_t *sync_state)
                task_cloud_sync_delete_server_file(sync_state);
             else
                /* the server changed and local deleted, that's a conflict */
-               task_cloud_sync_resolve_conflict(sync_state);
+               task_cloud_sync_resolve_conflict(sync_state, true);
          }
          else
          {
@@ -2410,6 +2486,8 @@ static void task_cloud_sync_cleanup(retro_task_t *task)
       cloud_manifest_free(sync_state->updated_server_manifest);
    if (sync_state->updated_local_manifest)
       cloud_manifest_free(sync_state->updated_local_manifest);
+   if (sync_state->unread)
+      cloud_manifest_free(sync_state->unread);
    free(sync_state->dirlist);
    task_cloud_sync_walk_free(sync_state);
    if (sync_state->hash_cur.file)

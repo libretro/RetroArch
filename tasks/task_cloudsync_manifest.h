@@ -4,7 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <compat/posix_string.h>
-#include <compat/strcasestr.h>
 #include <retro_inline.h>
 #include <boolean.h>
 
@@ -93,26 +92,20 @@ static INLINE void cloud_manifest_sort(cloud_manifest_t *m)
       qsort(m->list, m->size, sizeof(*m->list), cloud_manifest_compare);
 }
 
+/* The entry whose key is @needle, as cloud_manifest_compare() has it. One
+ * that only contains it is another file's: "a.state1" is not "a.state". */
 static INLINE bool cloud_manifest_search(const cloud_manifest_t *m,
       const char *needle, size_t *idx)
 {
-   size_t i, len;
-   bool found = false;
+   size_t i;
    if (!m || !needle)
       return false;
-   len = strlen(needle);
    for (i = 0; i < m->size; i++)
-   {
-      const char *key = m->list[i].key ? m->list[i].key : m->list[i].path;
-      const char *match;
-      if (!key || !(match = compat_strcasestr_len(key, needle, len)))
-         continue;
-      if (match == key || !found)
+      if (m->list[i].key && !strcasecmp(m->list[i].key, needle))
+      {
          *idx = i;
-      if (match == key)
          return true;
-      found = true;
-   }
-   return found;
+      }
+   return false;
 }
 #endif

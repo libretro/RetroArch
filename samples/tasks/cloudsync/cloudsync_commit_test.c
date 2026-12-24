@@ -29,11 +29,55 @@ static int test_rename(const char *old_path, const char *new_path)
    return filestream_rename(old_path, new_path);
 }
 
+/* A directory that cannot be opened, a file that cannot be, and one that
+ * fails as it is read. */
+#include <retro_dirent.h>
+static const char *no_dir, *no_file, *no_read;
+static RFILE *no_read_file;
+static struct RDIR *test_opendir(const char *path, bool hidden)
+{
+   if (no_dir && strstr(path, no_dir))
+      return NULL;
+   return retro_opendir_include_hidden(path, hidden);
+}
+static RFILE *test_open(const char *path, unsigned mode, unsigned hints)
+{
+   RFILE *f = no_file && strstr(path, no_file) ? NULL
+      : filestream_open(path, mode, hints);
+   if (f && no_read && strstr(path, no_read))
+      no_read_file = f;
+   return f;
+}
+static int64_t test_view(RFILE *f, uint64_t len, const uint8_t **ptr)
+{
+   return f == no_read_file ? -1 : filestream_view(f, len, ptr);
+}
+static int64_t test_read(RFILE *f, void *s, int64_t len)
+{
+   return f == no_read_file ? -1 : filestream_read(f, s, len);
+}
+static int test_close(RFILE *f)
+{
+   if (f == no_read_file)
+      no_read_file = NULL;
+   return filestream_close(f);
+}
+
 #define malloc test_malloc
+#define retro_opendir_include_hidden test_opendir
+#define filestream_open test_open
+#define filestream_view test_view
+#define filestream_read test_read
+#define filestream_close test_close
 #define filestream_rename test_rename
 #include "../../../tasks/task_cloudsync.c"
 #undef filestream_rename
 #undef malloc
+#undef retro_opendir_include_hidden
+#undef filestream_open
+#undef filestream_view
+#undef filestream_read
+#undef filestream_close
 
 static const char *directory = "cloudsync_commit_test_files";
 static char local_path[128], fetching_path[160];
@@ -72,11 +116,32 @@ bool cloud_sync_end(cloud_sync_complete_handler_t cb, void *ud)
 bool cloud_sync_read(const char *path, const char *file,
       cloud_sync_complete_handler_t cb, void *ud)
 { (void)path; (void)file; (void)cb; pending_fetch = ud; return true; }
+/* What the server is asked to store and delete, and how it answers */
+enum { SERVER_AWAY = 0, SERVER_REFUSES, SERVER_OK };
+static int server;
+static char sent[256], deleted[256];
 bool cloud_sync_update(const char *path, RFILE *file,
       cloud_sync_complete_handler_t cb, void *ud)
-{ (void)path; (void)file; (void)cb; (void)ud; return false; }
+{
+   if (server == SERVER_AWAY)
+      return false;
+   if (strcmp(path, CLOUD_SYNC_SERVER_MANIFEST))
+   {
+      strlcat(sent, path, sizeof(sent));
+      strlcat(sent, " ", sizeof(sent));
+   }
+   cb(ud, path, server == SERVER_OK, file);
+   return true;
+}
 bool cloud_sync_free(const char *path, cloud_sync_complete_handler_t cb, void *ud)
-{ (void)path; (void)cb; (void)ud; return false; }
+{
+   if (server == SERVER_AWAY)
+      return false;
+   strlcat(deleted, path, sizeof(deleted));
+   strlcat(deleted, " ", sizeof(deleted));
+   cb(ud, path, server == SERVER_OK, NULL);
+   return true;
+}
 void cloud_sync_poll(cloud_sync_poll_budget_t within, void *budget)
 { (void)within; (void)budget; polls++; }
 void cloud_sync_wake_set(uint32_t ident) { (void)ident; }
@@ -269,6 +334,231 @@ static void park_lane(void)
    task_queue_deinit();
 }
 
+/* ---- whole diffs: what is on disk against the two manifests ---- */
+
+struct entry { const char *key, *hash; };
+
+static struct entry want_server[8], want_local[8];
+static bool want_failure;
+
+static void check_manifest(const char *name, cloud_manifest_t *m,
+      const struct entry *want)
+{
+   size_t i, n;
+   for (n = 0; want[n].key; n++);
+   cloud_manifest_sort(m);
+   if (m->size != n)
+   {
+      fprintf(stderr, "FAIL %s: %u entries, not %u\n", name,
+            (unsigned)m->size, (unsigned)n);
+      failures++;
+   }
+   for (i = 0; i < m->size; i++)
+      if (i >= n || strcmp(m->list[i].key, want[i].key)
+            || strcmp(m->list[i].hash ? m->list[i].hash : "", want[i].hash))
+      {
+         fprintf(stderr, "FAIL %s: has %s \"%s\"\n", name, m->list[i].key,
+               m->list[i].hash ? m->list[i].hash : "");
+         failures++;
+      }
+}
+
+static void diff_done(retro_task_t *task, void *data, void *ud, const char *error)
+{
+   task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)task->state;
+   (void)data;
+   CHECK((error != NULL) == want_failure);
+   task_cloud_sync_fold_manifest_adds(st);
+   if (st->updated_server_manifest)
+   {
+      check_manifest((const char*)ud, st->updated_server_manifest, want_server);
+      check_manifest((const char*)ud, st->updated_local_manifest, want_local);
+   }
+   retired++;
+}
+
+static cloud_manifest_t *manifest_of(const struct entry *e)
+{
+   cloud_manifest_t *m = (cloud_manifest_t*)calloc(1, sizeof(*m));
+   for (; e->key; e++)
+      cloud_manifest_append(m, NULL, e->key, *e->hash ? e->hash : NULL);
+   cloud_manifest_sort(m);
+   return m;
+}
+
+/* MD5 of "one" and "two", which the files hold */
+#define ONE "f97c5d29941bfb1b2fdab0874906ab82"
+#define TWO "b8a9f715dbb64fd5c56e7783c6820a61"
+#define OLD "00000000000000000000000000000000"
+
+/* Syncs the files under directory/disk as "saves" */
+static void diff(const char *name, const struct entry *on_server,
+      const struct entry *on_local, int resolution)
+{
+   unsigned i;
+   char root_path[160], manifest[160];
+   struct tcs_root root    = { "saves", NULL };
+   retro_task_t *task      = task_init();
+   task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+   snprintf(root_path, sizeof(root_path), "%s/disk", directory);
+   root.path               = root_path;
+   st->dirlist             = task_cloud_sync_copy_roots(&root, 1);
+   st->server_manifest     = manifest_of(on_server);
+   st->local_manifest      = manifest_of(on_local);
+   st->conflict_resolution = resolution;
+   strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
+   retro_atomic_int_init(&st->waiting, 0);
+   retro_atomic_int_init(&st->phase, CLOUD_SYNC_PHASE_BUILD_CURRENT_MANIFEST);
+   st->cb                  = diff_done;
+   st->cb_data             = (void*)name;
+   retired                 = 0;
+   live                    = 0;
+   pending_fetch           = NULL;
+   *sent = *deleted        = '\0';
+   task_cloud_sync_task_setup(task, st, "Cloud Sync");
+   task_queue_init(false, NULL);
+   task_queue_push(task);
+   for (i = 0; i < 2000 && !retired; i++)
+   {
+      task_queue_check();
+      if (pending_fetch)
+      {
+         void *fetch   = pending_fetch;
+         pending_fetch = NULL;
+         task_cloud_sync_fetch_cb(fetch, CS_FILE_KEY(
+               ((task_cloud_sync_fetch_state_t*)fetch)->server_file),
+               false, NULL);
+      }
+   }
+   CHECK(retired == 1);
+   task_queue_deinit();
+   snprintf(manifest, sizeof(manifest), "%s/manifest.local", directory);
+   filestream_delete(manifest);
+   snprintf(manifest, sizeof(manifest), "%s/%s", directory, CLOUD_SYNC_SERVER_MANIFEST);
+   filestream_delete(manifest);
+}
+
+static void put(const char *name, const char *text)
+{
+   char path[160], dir[160];
+   snprintf(path, sizeof(path), "%s/disk/%s", directory, name);
+   fill_pathname_basedir(dir, path, sizeof(dir));
+   path_mkdir(dir);
+   if (text)
+      CHECK(filestream_write_file(path, text, 3));
+   else
+      filestream_delete(path);
+}
+
+#define WANT(srv, loc, fails) do { \
+   memset(want_server, 0, sizeof(want_server)); \
+   memset(want_local, 0, sizeof(want_local)); \
+   memcpy(want_server, srv, sizeof(srv)); \
+   memcpy(want_local, loc, sizeof(loc)); \
+   want_failure = fails; } while (0)
+
+static void diff_lanes(void)
+{
+   static const struct entry both[] = {
+      { "saves/a.srm", ONE }, { "saves/sub/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry a_new[] = {
+      { "saves/a.srm", OLD }, { "saves/sub/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry with_long[] = {
+      { "saves/a.srm1", OLD }, { "saves/sub/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry b_only[] = {
+      { "saves/sub/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry b_gone[] = {
+      { "saves/a.srm", ONE }, { "saves/sub/b.srm", "" }, { NULL, NULL } };
+   static const struct entry b_old[] = {
+      { "saves/a.srm", ONE }, { "saves/sub/b.srm", OLD }, { NULL, NULL } };
+   int s;
+
+   put("a.srm", "one");
+   put("sub/b.srm", "two");
+   server = SERVER_OK;
+
+   WANT(both, both, false);
+   diff("in step", both, both, 0);
+   CHECK(!*sent && !*deleted);
+
+   /* A directory that cannot be read has not lost its files */
+   no_dir = "sub";
+   WANT(both, both, true);
+   diff("unread directory", both, both, 0);
+   CHECK(!*sent && !*deleted);
+   no_dir = NULL;
+
+   /* A file that cannot be read is left as it is on both sides, and not
+    * sent, nor recorded as deleted */
+   for (s = 0; s < 2; s++)
+   {
+      no_file = s ? NULL : "a.srm";
+      no_read = s ? "a.srm" : NULL;
+      WANT(both, both, true);
+      diff("unread file", both, both, 0);
+      CHECK(!*sent && !*deleted);
+      WANT(b_only, both, true);
+      diff("unread file the server lacks", b_only, both, 0);
+      CHECK(!*sent && !*deleted);
+   }
+   no_file = no_read = NULL;
+
+   /* An upload or a delete that fails leaves the server's entry */
+   for (server = SERVER_AWAY; server <= SERVER_REFUSES; server++)
+   {
+      WANT(a_new, a_new, true);
+      diff("failed upload", a_new, a_new, 0);
+      put("sub/b.srm", NULL);
+      WANT(both, both, true);
+      diff("failed delete", both, both, 0);
+      put("sub/b.srm", "two");
+   }
+   server = SERVER_OK;
+
+   /* A failed download of a file we have is one to download again */
+   WANT(a_new, both, true);
+   diff("failed download", a_new, both, 0);
+   CHECK(!*sent && !*deleted);
+
+   /* A longer name is another file's */
+   put("a.srm1", "one");
+   no_file = "a.srm";
+   {
+      static const struct entry want[] = { { "saves/a.srm", OLD },
+         { "saves/a.srm1", OLD }, { "saves/sub/b.srm", TWO }, { NULL, NULL } };
+      WANT(want, with_long, true);
+      diff("longer name", want, with_long, 0);
+   }
+   no_file = NULL;
+   put("a.srm1", NULL);
+
+   /* Changed on the server and deleted here, the choice being ours: the
+    * server's goes, and nothing else does or is sent */
+   put("sub/b.srm", NULL);
+   WANT(b_gone, b_gone, false);
+   diff("keep local, deleted", b_old, both, 1);
+   CHECK(!*sent && !strcmp(deleted, "saves/sub/b.srm "));
+   put("a.srm", NULL);
+   put("sub/b.srm", "two");
+   {
+      static const struct entry want[] = {
+         { "saves/a.srm", "" }, { "saves/sub/b.srm", TWO }, { NULL, NULL } };
+      WANT(want, want, false);
+      diff("keep local, deleted, another next", a_new, both, 1);
+      CHECK(!*sent && !strcmp(deleted, "saves/a.srm "));
+   }
+   put("sub/b.srm", NULL);
+}
+
+/* A directory that is not set is none to sync: "" with a slash is "/" */
+static void empty_root_lane(void)
+{
+   struct tcs_root roots[2] = { { "saves", "" }, { "states", "x" } };
+   struct tcs_root *map     = task_cloud_sync_copy_roots(roots, 2);
+   CHECK(map && !strcmp(map[0].name, "states") && !map[1].name);
+   free(map);
+}
+
 int main(void)
 {
    unsigned t;
@@ -299,6 +589,8 @@ int main(void)
       lane(t != 0, true, false, false);
       across_volumes = 0;
    }
+   diff_lanes();
+   empty_root_lane();
    puts(failures ? "FAIL cloudsync_commit_test" : "PASS cloudsync_commit_test");
    return failures ? 1 : 0;
 }

@@ -216,6 +216,9 @@ static void test_manifest_key_lookup(void)
 
    check(!cloud_manifest_search(manifest, "saves/absent.srm", &idx),
          "a key with no entry is not found");
+   check(!cloud_manifest_search(manifest, "saves/foo", &idx)
+         && !cloud_manifest_search(manifest, "foo.srm", &idx),
+         "a key with no entry is not taken for one it is a part of");
    check(!cloud_manifest_search(NULL, "saves/foo.srm", &idx),
          "a NULL manifest is handled, so the carry-forward needs no guard");
 
