@@ -3406,6 +3406,55 @@ static void lane_conditional_settings_rows(void)
    settings->bools.menu_show_advanced_settings = saved_advanced;
 }
 
+/* The reserved playlist table still follows its three live toggles,
+ * while global search can see rows hidden by those toggles. */
+static void lane_playlist_and_sensor_rows(void)
+{
+   settings_t *settings = config_get_ptr();
+   bool saved_advanced = settings->bools.menu_show_advanced_settings;
+   bool saved_history = settings->bools.history_list_enable;
+   bool saved_sublabels = settings->bools.playlist_show_sublabels;
+   bool saved_truncate = settings->bools.ozone_truncate_playlist_name;
+   unsigned pass;
+   settings->bools.menu_show_advanced_settings = true;
+   for (pass = 0; pass < 3; pass++)
+   {
+      menu_rows_t list = {0};
+      bool show = pass == 2;
+      bool search = pass == 1;
+      settings->bools.history_list_enable = show;
+      settings->bools.playlist_show_sublabels = show;
+      settings->bools.ozone_truncate_playlist_name = show;
+      menu_displaylist_build_list(&list, settings,
+            DISPLAYLIST_PLAYLIST_SETTINGS_LIST, search);
+      CHECK((hdr_list_find(&list, MENU_ENUM_LABEL_CONTENT_HISTORY_SIZE) < list.size)
+               == (show || search), "history size follows playlist settings");
+      CHECK((hdr_list_find(&list, MENU_ENUM_LABEL_PLAYLIST_SUBLABEL_RUNTIME_TYPE) < list.size)
+               == (show || search), "runtime sublabel follows playlist settings");
+      if (menu_setting_find_enum(MENU_ENUM_LABEL_OZONE_SORT_AFTER_TRUNCATE_PLAYLIST_NAME))
+         CHECK((hdr_list_find(&list, MENU_ENUM_LABEL_OZONE_SORT_AFTER_TRUNCATE_PLAYLIST_NAME) < list.size)
+                  == (show || search), "truncated sorting follows playlist settings");
+      menu_rows_deinitialize(&list);
+   }
+   if (menu_setting_find_enum(MENU_ENUM_LABEL_INPUT_SENSORS_ENABLE))
+   {
+      menu_rows_t list = {0};
+      size_t enable, accel, gyro;
+      menu_displaylist_build_list(&list, settings,
+            DISPLAYLIST_INPUT_SENSOR_SETTINGS_LIST, false);
+      enable = hdr_list_find(&list, MENU_ENUM_LABEL_INPUT_SENSORS_ENABLE);
+      accel = hdr_list_find(&list, MENU_ENUM_LABEL_INPUT_SENSOR_ACCELEROMETER_SENSITIVITY);
+      gyro = hdr_list_find(&list, MENU_ENUM_LABEL_INPUT_SENSOR_GYROSCOPE_SENSITIVITY);
+      CHECK(enable < accel && accel < gyro && gyro < list.size,
+            "sensor settings retain their order");
+      menu_rows_deinitialize(&list);
+   }
+   settings->bools.menu_show_advanced_settings = saved_advanced;
+   settings->bools.history_list_enable = saved_history;
+   settings->bools.playlist_show_sublabels = saved_sublabels;
+   settings->bools.ozone_truncate_playlist_name = saved_truncate;
+}
+
 int main(int argc, char *argv[])
 {
    char dir[512];
@@ -3490,6 +3539,7 @@ int main(int argc, char *argv[])
    lane_input_port_rows();
    lane_menu_views_sublabel();
    lane_conditional_settings_rows();
+   lane_playlist_and_sensor_rows();
    lane_numeric_dropdown();
    lane_string_dropdown();
 #ifdef HAVE_LIBRETRODB

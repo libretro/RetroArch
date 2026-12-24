@@ -12630,6 +12630,10 @@ unsigned menu_displaylist_build_list(
                }
             }
 
+            if (list->size && list->size == list->capacity)
+               menu_displaylist_reserve_settings_rows(list,
+                     (unsigned)ARRAY_SIZE(build_list),
+                     settings->bools.menu_show_advanced_settings);
             count += menu_displaylist_parse_selective_list(list, settings,
                   build_list, ARRAY_SIZE(build_list), include_everything);
          }
@@ -12709,18 +12713,17 @@ unsigned menu_displaylist_build_list(
 #endif
       case DISPLAYLIST_INPUT_SENSOR_SETTINGS_LIST:
          {
-            count += menu_displaylist_add_setting(list, settings,
-                  MENU_ENUM_LABEL_INPUT_SENSORS_ENABLE, PARSE_ONLY_BOOL, false);
-            /* iOS handles sensor rotation at the driver level,
-             * so the manual orientation setting is not needed */
+            static const menu_displaylist_settings_row_t sensor_rows[] = {
+               { MENU_ENUM_LABEL_INPUT_SENSORS_ENABLE, PARSE_ONLY_BOOL, false },
 #ifndef HAVE_COCOATOUCH
-            count += menu_displaylist_add_setting(list, settings,
-                  MENU_ENUM_LABEL_INPUT_SENSOR_ORIENTATION, PARSE_ONLY_UINT, false);
+               /* iOS handles sensor rotation in the driver. */
+               { MENU_ENUM_LABEL_INPUT_SENSOR_ORIENTATION, PARSE_ONLY_UINT, false },
 #endif
-            count += menu_displaylist_add_setting(list, settings,
-                  MENU_ENUM_LABEL_INPUT_SENSOR_ACCELEROMETER_SENSITIVITY, PARSE_ONLY_FLOAT, false);
-            count += menu_displaylist_add_setting(list, settings,
-                  MENU_ENUM_LABEL_INPUT_SENSOR_GYROSCOPE_SENSITIVITY, PARSE_ONLY_FLOAT, false);
+               { MENU_ENUM_LABEL_INPUT_SENSOR_ACCELEROMETER_SENSITIVITY, PARSE_ONLY_FLOAT, false },
+               { MENU_ENUM_LABEL_INPUT_SENSOR_GYROSCOPE_SENSITIVITY, PARSE_ONLY_FLOAT, false }
+            };
+            count += menu_displaylist_parse_settings_rows(list, settings,
+                  sensor_rows, (unsigned)ARRAY_SIZE(sensor_rows));
          }
          break;
       case DISPLAYLIST_INPUT_CONTROLLERS_LIST:
@@ -16383,6 +16386,10 @@ unsigned menu_displaylist_build_list(
                }
             }
 #endif
+            if (settings->bools.menu_show_advanced_settings
+                  && list->size && list->size == list->capacity)
+               menu_displaylist_reserve_settings_rows(list,
+                     (unsigned)ARRAY_SIZE(build_list), true);
             count += menu_displaylist_parse_selective_list(list, settings,
                   build_list, ARRAY_SIZE(build_list), include_everything);
 
@@ -17215,6 +17222,10 @@ unsigned menu_displaylist_build_list(
                count++;
 #endif
 
+            if (settings->bools.menu_show_advanced_settings
+                  && list->size && list->size == list->capacity)
+               menu_displaylist_reserve_settings_rows(list,
+                     (unsigned)ARRAY_SIZE(build_list), true);
             count += menu_displaylist_parse_build_list(list, settings,
                   build_list, ARRAY_SIZE(build_list));
          }
