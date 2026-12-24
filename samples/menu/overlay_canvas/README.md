@@ -81,6 +81,12 @@ again to change it. **Remove Page Link** leaves a standalone switch
 unbound and keeps other actions on a combined button. Save the preset
 to keep the changes.
 
+Choose **New Page...** and select **New Landscape Page** or **New Portrait Page**.
+The initial choice follows the screen orientation. The new page opens blank.
+Add a button or paste a selection, then link a button back to the original
+page so you can return during play. On the original page, link a button to
+the new page. Save the preset to keep both links.
+
 **Rename Page** opens the keyboard with the current name. Enter a unique
 name. The editor keeps the existing orientation marker, so typing
 `Arcade` on a landscape page gives you `landscape-Arcade`. The full name

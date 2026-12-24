@@ -25,6 +25,7 @@ unsigned overlay_editor_page_count(void);
 unsigned overlay_editor_page_index(void);
 const char *overlay_editor_page_label(unsigned page);
 bool overlay_editor_select_page(unsigned page);
+bool overlay_editor_new_page(bool portrait);
 bool overlay_editor_duplicate_page(void);
 bool overlay_editor_page_linked(void);
 bool overlay_editor_rename_page(const char *name);

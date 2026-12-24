@@ -341,7 +341,7 @@ static bool write_fixture(const char *path, unsigned overlays,
          fprintf(f, "overlay%u_rect = \"0.125,0.25,0.5,0.75\"\n", o);
       else
          fprintf(f, "overlay%u_rect = \"0.0,0.0,1.0,1.0\"\n", o);
-      if (check_bindings)
+      if (check_bindings || !descs)
          fprintf(f, "overlay%u_normalized = true\n", o);
       else
          fprintf(f, "overlay%u_overlay = img.png\n", o);
@@ -1048,6 +1048,9 @@ int main(void)
 
    lane_shape_style();
    lane_motion_time();
+   run_load(2, 0, 0);
+   CHECK(loaded_overlays == 2 && !loaded_descs && !images_loaded,
+         "blank pages must load without controls or artwork");
    check_bindings = true;
    run_load(1, 2, 0);
    CHECK(loaded_descs == 2, "binding descriptors missing");

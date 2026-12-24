@@ -42331,6 +42331,18 @@ MSG_HASH(
    "Pages..."
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_NEW_PAGE,
+   "New Page..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_NEW_LANDSCAPE,
+   "New Landscape Page"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_NEW_PORTRAIT,
+   "New Portrait Page"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_RENAME_PAGE,
    "Rename Page"
    )

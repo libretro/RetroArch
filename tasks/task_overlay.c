@@ -1376,10 +1376,10 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
          goto error;
       }
 
-      overlay_desc = (struct overlay_desc*)
-         calloc(desc_count, sizeof(*overlay->descs));
+      overlay_desc = desc_count ? (struct overlay_desc*)
+         calloc(desc_count, sizeof(*overlay->descs)) : NULL;
 
-      if (!overlay_desc)
+      if (desc_count && !overlay_desc)
       {
          RARCH_ERR("[Overlay] Failed to allocate descs.\n");
          goto error;

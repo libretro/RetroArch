@@ -113,6 +113,19 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-digital"));
    REQUIRE(overlay_editor_page_count() == 12 && !overlay_editor_select_page(12));
    REQUIRE(overlay_editor_page_linked() && !overlay_editor_remove_page());
+   REQUIRE(overlay_editor_new_page(true) && !overlay_editor_count());
+   REQUIRE(!strcmp(overlay_editor_page_name(), "portrait-page-1"));
+   REQUIRE(overlay_editor_aspect() < 1.0f);
+   REQUIRE(overlay_editor_undo() && overlay_editor_page_index() == 0);
+   REQUIRE(overlay_editor_redo() && overlay_editor_page_index() == 12);
+   REQUIRE(overlay_editor_add(&added) && added == 0);
+   REQUIRE(overlay_editor_link_page(added, 0));
+   REQUIRE(overlay_editor_new_page(true) && !overlay_editor_count());
+   REQUIRE(!strcmp(overlay_editor_page_name(), "portrait-page-2"));
+   REQUIRE(overlay_editor_select_page(0) && overlay_editor_link_page(14, 12));
+   REQUIRE(overlay_editor_select_page(12) && overlay_editor_page_linked());
+   REQUIRE(overlay_editor_page_target(0) == 0);
+   REQUIRE(overlay_editor_discard() && overlay_editor_page_index() == 0);
    REQUIRE(overlay_editor_duplicate_page() && overlay_editor_page_index() == 12);
    REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-digital-copy-1"));
    REQUIRE(overlay_editor_count() == 40);
@@ -717,6 +730,8 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_select_page(0));
    REQUIRE(overlay_editor_duplicate_page() && overlay_editor_page_count() == 14);
    REQUIRE(!strcmp(overlay_editor_art(n), "@shape/circle/ff4040e6/ff4040e6/0"));
+   REQUIRE(overlay_editor_new_page(false) && !overlay_editor_count());
+   REQUIRE(overlay_editor_aspect() > 1.0f);
    overlay_editor_page(1);
    REQUIRE(overlay_editor_save());
    for (ticks = 0; activated < 2 && ticks < 1000; ticks++)
@@ -732,6 +747,8 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_open() && !strcmp(overlay_editor_source(), saved));
    REQUIRE(overlay_editor_page_target(15) == 12);
    overlay_editor_page(-1);
+   REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-page-1"));
+   REQUIRE(!overlay_editor_count() && overlay_editor_remove_page());
    REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-digital-copy-1"));
    REQUIRE(!strcmp(overlay_editor_art(n), "@shape/circle/ff4040e6/ff4040e6/0"));
    REQUIRE(overlay_editor_remove_page() && overlay_editor_page_count() == 13);

@@ -527,6 +527,14 @@ bool overlay_editor_select_page(unsigned page)
    test_page = page;
    return true;
 }
+static bool new_portrait;
+bool overlay_editor_new_page(bool portrait)
+{
+   new_portrait = portrait;
+   test_page = test_pages++;
+   control_count = 0;
+   return true;
+}
 bool overlay_editor_duplicate_page(void) { test_page = test_pages++; return true; }
 bool overlay_editor_page_linked(void) { return false; }
 bool overlay_editor_remove_page(void) { test_page = --test_pages - 1; return true; }
@@ -941,6 +949,19 @@ static void check_pages(unsigned dims)
    assert(ctx->confirm_page && ctx->focus == 1);
    choose_context_item(dims, MSG_OVERLAY_EDIT_CONFIRM_PAGE);
    assert(test_pages == 12 && !ctx->open);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_NEW_PAGE);
+   assert(ctx->new_page && ctx->focus == (VIDEO_SCALE_H(dims) > VIDEO_SCALE_W(dims)));
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(new_portrait == (VIDEO_SCALE_H(dims) > VIDEO_SCALE_W(dims)));
+   assert(test_page == 12 && overlay_canvas.bank->empty_box);
+   assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   marquee_fixture = true;
+   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_ADD);
+   assert(control_count == 1 && selected == 0);
+   marquee_fixture = false;
    point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
    overlay_canvas_free();
 }

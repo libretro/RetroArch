@@ -71,7 +71,7 @@ static void overlay_canvas_preview_release(struct canvas_preview *p)
 #define CANVAS_PAGE_ROWS 5
 struct canvas_context
 {
-   bool pages, confirm_page, linking, can_link, linked;
+   bool pages, new_page, confirm_page, linking, can_link, linked;
    unsigned destination;
    unsigned page_first, page_count, page_current;
    float x, y;
@@ -911,8 +911,8 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    rows++;
 #endif
    if (ctx->pages)
-      rows = overlay_canvas_page_rows(ctx) + 1 + (ctx->page_count > CANVAS_PAGE_ROWS)
-            + (ctx->linking ? 0 : 2 + (ctx->page_count > 1) + ctx->can_link + 2 * ctx->linked);
+      rows = ctx->new_page ? 3 : overlay_canvas_page_rows(ctx) + 1 + (ctx->page_count > CANVAS_PAGE_ROWS)
+            + (ctx->linking ? 0 : 3 + (ctx->page_count > 1) + ctx->can_link + 2 * ctx->linked);
    /* Keep finger-sized rows on small screens without scaling the
     * whitespace to a fixed fraction of a desktop or TV display. */
    panel->row = MAX(44, sheet ? w / 9 : MIN(w, h) / 20);
@@ -961,6 +961,9 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
    if (ctx->pages)
    {
       unsigned entries = overlay_canvas_page_rows(ctx);
+      if (ctx->new_page)
+         return !focus ? MSG_OVERLAY_EDIT_NEW_LANDSCAPE : focus == 1
+               ? MSG_OVERLAY_EDIT_NEW_PORTRAIT : MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
       if (ctx->confirm_page)
          return focus ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL : MSG_OVERLAY_EDIT_CONFIRM_PAGE;
       if (focus < entries)
@@ -983,6 +986,8 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
          if (!focus--)
             return MSG_OVERLAY_EDIT_UNLINK_PAGE;
       }
+      if (!focus--)
+         return MSG_OVERLAY_EDIT_NEW_PAGE;
       if (!focus--)
          return MSG_OVERLAY_EDIT_RENAME_PAGE;
       if (!focus)
@@ -1078,6 +1083,12 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
          return MSG_UNKNOWN;
       }
 #endif
+      if (!dismiss && choice == MSG_OVERLAY_EDIT_NEW_PAGE)
+      {
+         ctx->new_page = true;
+         ctx->focus = VIDEO_SCALE_H(dims) > VIDEO_SCALE_W(dims);
+         return MSG_UNKNOWN;
+      }
       if (!dismiss && choice == MSG_OVERLAY_EDIT_LINK_PAGE)
       {
          unsigned row = ctx->linked ? ctx->destination - (ctx->destination > ctx->page_current) : 0;
@@ -1359,6 +1370,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       if (choice == MSG_OVERLAY_EDIT_PAGE || choice == MSG_OVERLAY_EDIT_DUPLICATE_PAGE
             || choice == MSG_OVERLAY_EDIT_FOLLOW_PAGE || choice == MSG_OVERLAY_EDIT_LINK_TO
             || choice == MSG_OVERLAY_EDIT_UNLINK_PAGE
+            || choice == MSG_OVERLAY_EDIT_NEW_LANDSCAPE || choice == MSG_OVERLAY_EDIT_NEW_PORTRAIT
             || choice == MSG_OVERLAY_EDIT_CONFIRM_PAGE)
       {
          unsigned selected = *overlay_canvas.selection;
@@ -1371,7 +1383,10 @@ static void overlay_canvas_input(struct menu_state *menu_st,
                : choice == MSG_OVERLAY_EDIT_PAGE
                ? overlay_editor_select_page(ctx->page_first + ctx->focus)
                : choice == MSG_OVERLAY_EDIT_DUPLICATE_PAGE
-               ? overlay_editor_duplicate_page() : overlay_editor_remove_page();
+               ? overlay_editor_duplicate_page()
+               : choice == MSG_OVERLAY_EDIT_CONFIRM_PAGE
+               ? overlay_editor_remove_page()
+               : overlay_editor_new_page(choice == MSG_OVERLAY_EDIT_NEW_PORTRAIT);
          if (changed)
             overlay_canvas_inserted(menu_st, choice == MSG_OVERLAY_EDIT_LINK_TO ||
                   choice == MSG_OVERLAY_EDIT_UNLINK_PAGE ? selected : 0, true);
@@ -1463,7 +1478,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas.last_pos = hw->pos;
       ctx->at_pointer = right && menu_st->input_state.pointer.type == MENU_POINTER_MOUSE;
       ctx->anchor = hw->pos;
-      ctx->pages = ctx->confirm_page = ctx->linking = false;
+      ctx->pages = ctx->new_page = ctx->confirm_page = ctx->linking = false;
       ctx->confirm_discard = false;
 #ifdef HAVE_RQR
       ctx->qr_options = false;

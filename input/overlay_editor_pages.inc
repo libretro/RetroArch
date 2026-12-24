@@ -107,19 +107,35 @@ bool overlay_editor_rename_page(const char *name)
    return editor_page_set(editor_page, "_name", name);
 }
 
-static bool editor_change_page_count(bool duplicate)
+enum editor_page_operation
 {
+   EDITOR_PAGE_REMOVE, EDITOR_PAGE_DUPLICATE,
+   EDITOR_PAGE_LANDSCAPE, EDITOR_PAGE_PORTRAIT
+};
+
+static bool editor_change_page_count(enum editor_page_operation op)
+{
+   bool append = op != EDITOR_PAGE_REMOVE;
+   bool blank = append && op != EDITOR_PAGE_DUPLICATE;
    struct editor_page_state next = {0};
    const struct config_entry_list *entry;
-   unsigned count = duplicate ? editor_pages + 1 : editor_pages - 1;
+   unsigned count = append ? editor_pages + 1 : editor_pages - 1;
    char name[64], number[16];
    const char *source;
    if (!editor_doc || editor_saving || editor_gesture || !editor_pages ||
-         (duplicate ? editor_pages >= 65535 : editor_pages == 1 || overlay_editor_page_linked()))
+         (append ? editor_pages >= 65535 : editor_pages == 1 || overlay_editor_page_linked()))
       return false;
 
    source = overlay_editor_page_name();
-   if (duplicate)
+   if (blank)
+   {
+      unsigned serial = 1;
+      const char *orientation = op == EDITOR_PAGE_PORTRAIT ? "portrait" : "landscape";
+      do
+         snprintf(name, sizeof(name), "%s-page-%u", orientation, serial++);
+      while (editor_has_page(name));
+   }
+   else if (append)
    {
       unsigned serial = 1;
       const char *base = *source && strlen(source) < 46 ? source :
@@ -129,7 +145,7 @@ static bool editor_change_page_count(bool duplicate)
       while (editor_has_page(name));
    }
 
-   next.page = duplicate ? editor_pages : MIN(editor_page, count - 1);
+   next.page = append ? editor_pages : MIN(editor_page, count - 1);
    next.active = true;
    if (editor_source_dims)
    {
@@ -140,9 +156,9 @@ static bool editor_change_page_count(bool duplicate)
       next.count = count;
       for (i = 0; i < count; i++)
       {
-         unsigned from = duplicate ? (i == editor_pages ? editor_page : i)
+         unsigned from = append ? (i == editor_pages ? editor_page : i)
                : (i >= editor_page ? i + 1 : i);
-         if (from < editor_source_pages)
+         if (!(blank && i == editor_pages) && from < editor_source_pages)
             next.dims[i] = editor_source_dims[from];
       }
    }
@@ -165,7 +181,15 @@ static bool editor_change_page_count(bool duplicate)
    }
 
    editor_start_change();
-   if (duplicate)
+   if (blank)
+   {
+      /* Orientation in the name supplies the default aspect ratio. */
+      if (!editor_page_set(editor_pages, "_name", name) ||
+            !editor_page_set(editor_pages, "_normalized", "true") ||
+            !editor_page_set(editor_pages, "_descs", "0"))
+         goto fail;
+   }
+   else if (append)
    {
       for (entry = editor_doc->entries; entry; entry = entry->next)
       {
@@ -219,12 +243,17 @@ fail:
    return false;
 }
 
+bool overlay_editor_new_page(bool portrait)
+{
+   return editor_change_page_count(portrait ? EDITOR_PAGE_PORTRAIT : EDITOR_PAGE_LANDSCAPE);
+}
+
 bool overlay_editor_duplicate_page(void)
 {
-   return editor_change_page_count(true);
+   return editor_change_page_count(EDITOR_PAGE_DUPLICATE);
 }
 
 bool overlay_editor_remove_page(void)
 {
-   return editor_change_page_count(false);
+   return editor_change_page_count(EDITOR_PAGE_REMOVE);
 }
