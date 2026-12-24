@@ -855,6 +855,61 @@ static bool encode_to(const char *path, const uint8_t *base, unsigned w,
    return r == 1;
 }
 
+/* Compare incremental thumbnail sampling to an explicitly packed image
+ * at the same fixed-point pixel centres. Exercise padding and both pitches. */
+static void test_thumbnail(const char *path, enum rpng_pixfmt fmt,
+      unsigned bpp, bool bottom_up)
+{
+   uint32_t src[20 * 11], packed[9 * 5];
+   unsigned x, y, steps;
+   int pitch = bottom_up ? -80 : 80;
+   const uint8_t *base = (const uint8_t*)src + (bottom_up ? 800 : 0);
+   size_t alen = 0, blen = 0;
+   uint8_t *a = NULL, *b = NULL;
+   intfstream_t *stream;
+   int result = -1;
+   for (x = 0; x < sizeof(src); x++)
+      ((uint8_t*)src)[x] = (uint8_t)(x * 37 + x / 11);
+   for (y = 0; y < 5; y++)
+   {
+      unsigned sy = (((11 << 15) / 5) + y * ((11 << 16) / 5)) >> 16;
+      for (x = 0; x < 9; x++)
+      {
+         unsigned sx = (((17 << 15) / 9) + x * ((17 << 16) / 9)) >> 16;
+         memcpy((uint8_t*)packed + (y * 9 + x) * bpp,
+               base + (int)sy * pitch + sx * bpp, bpp);
+      }
+   }
+   if (encode_to(path, (const uint8_t*)packed, 9, 5, 9 * bpp, fmt,
+            NULL, false, &steps))
+      a = read_whole(path, &alen);
+   stream = intfstream_open_file(path, RETRO_VFS_FILE_ACCESS_WRITE,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   if (stream)
+   {
+      rpng_encoder_t *enc = rpng_encode_begin_thumbnail(base, stream,
+            17, 11, pitch, fmt, 9, 5);
+      if (enc)
+      {
+         do
+            result = rpng_encode_step(enc, step_one_row, NULL);
+         while (result == 0);
+         rpng_encode_free(enc);
+      }
+      intfstream_close(stream);
+      free(stream);
+   }
+   if (result == 1)
+      b = read_whole(path, &blen);
+   if (!a || !b || alen != blen || memcmp(a, b, alen))
+   {
+      printf("[ERROR] thumbnail format %d pitch %d\n", fmt, pitch);
+      failures++;
+   }
+   free(a);
+   free(b);
+}
+
 /* The stepped encode writes exactly the file the one-go encode does,
  * in one step per row; begun and abandoned, it frees what it took. */
 static void test_stepped_identical(const char *path, enum rpng_pixfmt fmt,
@@ -1016,6 +1071,13 @@ int main(int argc, char *argv[])
       path = argv[1];
 
    printf("Writing temp PNG to: %s\n", path);
+
+   for (p = 0; p < 2; p++)
+   {
+      test_thumbnail(path, RPNG_PIXFMT_RGB565, 2, p != 0);
+      test_thumbnail(path, RPNG_PIXFMT_BGR24, 3, p != 0);
+      test_thumbnail(path, RPNG_PIXFMT_XRGB8888, 4, p != 0);
+   }
 
    pngcheck_probe();
    if (pngcheck_available)

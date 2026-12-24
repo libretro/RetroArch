@@ -28,7 +28,8 @@ typedef struct
 typedef struct
 {
    const video_poke_interface_t *poke;
-   void *data, *state_filter, *record_gpu_buffer;
+   void *data, *state_filter;
+   size_t record_gpu_size;
    bool movie_frame, movie_refused;
 } video_driver_state_t;
 #include "gfx/video_thread_movie.h"
@@ -203,9 +204,9 @@ static void frontend(void)
    video_driver_st.state_filter = &imports;
    CHECK(!video_driver_movie_refresh(NULL, NULL)); video_driver_st.state_filter = NULL;
    recorder.enable = true; CHECK(!video_driver_movie_refresh(NULL, NULL));
-   video_driver_st.record_gpu_buffer = &imports;
+   video_driver_st.record_gpu_size = 4;
    CHECK(video_driver_movie_refresh(NULL, NULL)); recorder.enable = false;
-   video_driver_st.record_gpu_buffer = NULL; recorder.streaming_enable = true;
+   video_driver_st.record_gpu_size = 0; recorder.streaming_enable = true;
    CHECK(!video_driver_movie_refresh(NULL, NULL)); recorder.streaming_enable = false;
    device_ok = false; CHECK(!video_driver_movie_refresh(NULL, NULL)); device_ok = true;
    formats = 0; CHECK(!video_driver_movie_refresh(NULL, NULL)); formats = IMAGE_PIXFMT_NV12 | IMAGE_PIXFMT_P010;

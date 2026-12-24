@@ -4249,6 +4249,7 @@ void video_driver_gpu_record_deinit(void)
    if (video_st->record_gpu_buffer)
       free(video_st->record_gpu_buffer);
    video_st->record_gpu_buffer = NULL;
+   video_st->record_gpu_size   = 0;
 }
 
 /* Main thread GPU readback while recording, for perfcnt_enable. */
@@ -4287,7 +4288,7 @@ static void recording_dump_frame(
    ffemu_data.pitch    = (int)pitch;
    ffemu_data.is_dupe  = false;
 
-   if (video_st->record_gpu_buffer)
+   if (video_st->record_gpu_size)
    {
       const uint8_t *gpu_frame = video_st->record_gpu_buffer;
       bool bottom_up           = true;
@@ -4347,23 +4348,36 @@ static void recording_dump_frame(
           * it might take 3-4 times before this returns true. */
          performance_counter_init(record_perf_readback, "record_readback");
          performance_counter_start_plus(perf, record_perf_readback);
-         if (record_st->gpu_bgrx && vid->read_viewport_bgrx)
+         if (record_st->gpu_bgrx && vid->read_viewport_bgrx
+               && record_st->driver->push_video_readback
+               && record_st->driver->push_video_readback(record_st->data,
+                  record_st->gpu_dims, video_st->data,
+                  vid->read_viewport_bgrx, is_idle))
          {
-            if (record_st->driver->push_video_readback
-                  && record_st->driver->push_video_readback(record_st->data,
-                     record_st->gpu_dims, video_st->data,
-                     vid->read_viewport_bgrx, is_idle))
+            performance_counter_stop_plus(perf, record_perf_readback);
+            return;
+         }
+
+         if (!gpu_frame)
+         {
+            video_st->record_gpu_buffer = (uint8_t*)malloc(video_st->record_gpu_size);
+            gpu_frame = video_st->record_gpu_buffer;
+            if (!gpu_frame)
             {
                performance_counter_stop_plus(perf, record_perf_readback);
+               RARCH_ERR("[Recording] Failed to allocate viewport buffer.\n");
+               command_event(CMD_EVENT_RECORD_DEINIT, NULL);
                return;
             }
+         }
+         if (record_st->gpu_bgrx && vid->read_viewport_bgrx)
+         {
             ok = vid->read_viewport_bgrx(video_st->data,
                   video_st->record_gpu_buffer, is_idle, &bottom_up);
          }
          else
          {
-            /* BGR24, as the driver now up reads it back: widened when
-             * the recording was opened for 32-bit frames. */
+            /* Widen BGR24 in place for a recording opened at 32 bits. */
             ok = vid->read_viewport
                && vid->read_viewport(
                      video_st->data, video_st->record_gpu_buffer, is_idle);
@@ -10010,7 +10024,7 @@ static bool video_driver_movie_ready(uint32_t pixfmt)
    return video_driver_get_device(&info) && (info.import_formats & pixfmt)
       && ((!recording_state_get_ptr()->enable
             && !recording_state_get_ptr()->streaming_enable)
-         || video_st->record_gpu_buffer);
+         || video_st->record_gpu_size);
 }
 
 #ifdef HAVE_THREADS
@@ -14474,7 +14488,7 @@ static bool video_driver_frame_present(const void *data, unsigned width,
 #endif
              !video_info.post_filter_record
           || !data
-          || video_st->record_gpu_buffer
+          || video_st->record_gpu_size
          ) && recording_st->data
            && recording_st->driver
            && recording_st->driver->push_video)

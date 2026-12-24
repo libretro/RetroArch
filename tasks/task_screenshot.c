@@ -28,7 +28,7 @@
 
 #include <file/file_path.h>
 #include <compat/strl.h>
-#include <gfx/video_frame.h>
+#include <stddef.h>
 #include <streams/file_stream.h>
 #include <encodings/base64.h>
 #include <string/stdstring.h>
@@ -92,8 +92,6 @@ typedef struct screenshot_task_state screenshot_task_state_t;
 
 struct screenshot_task_state
 {
-   struct scaler_ctx scaler;
-   uint8_t *out_buffer;
    const void *frame;
    void *userbuf;
 
@@ -110,7 +108,6 @@ struct screenshot_task_state
    int   image_b64_len;
    /* SS_TASK_FLAG_MEMORY: what the encoder writes into */
    uint8_t *png;
-   size_t   png_size;
    char filename[PATH_MAX_LENGTH];
    char shotname[NAME_MAX_LENGTH];
    /* Colour-space metadata for an HDR screenshot (SS_TASK_FLAG_HDR). The
@@ -152,21 +149,27 @@ static bool screenshot_png_begin(screenshot_task_state_t *state,
    {
       /* the rows, a filter byte each, with room for deflate's own
        * framing and the chunks: what a frame cannot compress still fits */
-      state->png_size = (size_t)VIDEO_SCALE_H(dims)
+      size_t png_size = (size_t)VIDEO_SCALE_H(dims)
          * (VIDEO_SCALE_W(dims) * 3 + 1);
-      state->png_size += state->png_size / 16 + 1024;
-      if (     !(state->png = (uint8_t*)malloc(state->png_size))
+      png_size += png_size / 16 + 1024;
+      if (     !(state->png = (uint8_t*)malloc(png_size))
             || !(state->enc_s = intfstream_open_memory(state->png,
                   RETRO_VFS_FILE_ACCESS_WRITE,
-                  RETRO_VFS_FILE_ACCESS_HINT_NONE, state->png_size)))
+                  RETRO_VFS_FILE_ACCESS_HINT_NONE, png_size)))
          return false;
    }
    else if (!(state->enc_s = intfstream_open_file(state->filename,
          RETRO_VFS_FILE_ACCESS_WRITE,
          RETRO_VFS_FILE_ACCESS_HINT_NONE)))
       return false;
-   if (!(state->enc = rpng_encode_begin(data, state->enc_s,
-         VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), pitch, fmt, hdr)))
+   if (!hdr && state->dims != dims)
+      state->enc = rpng_encode_begin_thumbnail(data, state->enc_s,
+            VIDEO_SCALE_W(state->dims), VIDEO_SCALE_H(state->dims),
+            pitch, fmt, VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
+   else
+      state->enc = rpng_encode_begin(data, state->enc_s,
+            VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), pitch, fmt, hdr);
+   if (!state->enc)
    {
       intfstream_close(state->enc_s);
       free(state->enc_s);
@@ -178,9 +181,7 @@ static bool screenshot_png_begin(screenshot_task_state_t *state,
    return true;
 }
 
-/* Closes the file and lets go of the encoder and the scaled copy.  A
- * file not written through (@done false) is removed rather than left
- * half-written. */
+/* Release the encoder and remove incomplete files. */
 static void screenshot_png_end(screenshot_task_state_t *state, bool done)
 {
    rpng_encode_free(state->enc);
@@ -202,8 +203,6 @@ static void screenshot_png_end(screenshot_task_state_t *state, bool done)
    }
    free(state->png);
    state->png = NULL;
-   free(state->out_buffer);
-   state->out_buffer = NULL;
 }
 #elif defined(HAVE_RBMP)
 static bool screenshot_save_bmp(const char *path, const void *frame,
@@ -234,87 +233,29 @@ static bool screenshot_save_bmp(const char *path, const void *frame,
 #endif
 
 #if defined(HAVE_RPNG)
-/* Chooses what the encoder reads - the source itself where no
- * resampling is needed, the scaled BGR24 copy where it is - and begins
- * the encode. */
+/* Keep the original frame for the encoder, including thumbnails. */
 static bool screenshot_encode_begin(screenshot_task_state_t *state)
 {
-   struct scaler_ctx *scaler     = (struct scaler_ctx*)&state->scaler;
-   const uint8_t* input          = (const uint8_t*)state->frame
-      + ((int)VIDEO_SCALE_H(state->dims) - 1) * state->pitch;
+   enum rpng_pixfmt fmt;
+   const uint8_t *input;
 
    if (!state->frame)
       return false;
+   input = (const uint8_t*)state->frame
+      + (ptrdiff_t)(VIDEO_SCALE_H(state->dims) - 1) * state->pitch;
 
-   /* HDR screenshot: the frame is 48-bit RGB (three uint16_t per pixel),
-    * bottom-up, and carries colour-space metadata. Encode a 16-bit PNG
-    * tagged with the HDR chunks, using the same negative-pitch top-down
-    * trick as the BGR24 fast path. Never resampled. */
    if (state->flags & SS_TASK_FLAG_HDR)
       return screenshot_png_begin(state, input, state->out_dims,
             -state->pitch, RPNG_PIXFMT_RGB48, &state->hdr);
 
-   /* Fast path: source is already BGR24 and no resampling is
-    * needed, so hand the source buffer directly to the PNG
-    * encoder. The encoder walks rows via `data += pitch` with a
-    * signed pitch, so a bottom-up source is encoded top-down for
-    * free by starting at the last row and passing a negative row
-    * stride (same trick take_screenshot_raw uses via
-    * screenshot_dump's pitch argument).
-    *
-    * This avoids allocating a second full-frame BGR24 buffer and
-    * the flip-and-copy the scaler would otherwise do between them;
-    * at 4K that is ~48 MiB of allocation and copy per screenshot. */
-   if (     (state->flags & SS_TASK_FLAG_BGR24)
-         &&  state->out_dims == state->dims)
-      return screenshot_png_begin(state, input, state->out_dims,
-            -state->pitch, RPNG_PIXFMT_BGR24, NULL);
-
-   /* Same idea for the raw-framebuffer formats: when no resampling is
-    * needed, feed the core's XRGB8888/RGB565 rows straight to the
-    * encoder (which converts per row) instead of converting the whole
-    * frame into a BGR24 buffer first - that is a width*height*3
-    * allocation plus a full extra pass over every pixel (~24 MiB at
-    * 4K), for output that is pixel-identical. */
-   if (     !(state->flags & SS_TASK_FLAG_BGR24)
-         &&  state->out_dims == state->dims)
-      return screenshot_png_begin(state, input, state->out_dims,
-            -state->pitch,
-            (state->pixel_format_type == RETRO_PIXEL_FORMAT_XRGB8888)
-                  ? RPNG_PIXFMT_XRGB8888
-                  : RPNG_PIXFMT_RGB565,
-            NULL);
-
-   /* Resampled (a save state's thumbnail at the core's own size): the
-    * scaled copy is made here, in one go, and encoded in steps.  It is
-    * the output's size, which for a thumbnail is the core's. */
    if (state->flags & SS_TASK_FLAG_BGR24)
-      scaler->in_fmt             = SCALER_FMT_BGR24;
+      fmt = RPNG_PIXFMT_BGR24;
    else if (state->pixel_format_type == RETRO_PIXEL_FORMAT_XRGB8888)
-      scaler->in_fmt             = SCALER_FMT_ARGB8888;
+      fmt = RPNG_PIXFMT_XRGB8888;
    else
-      scaler->in_fmt             = SCALER_FMT_RGB565;
-
-   if (!video_frame_convert_to_bgr24(
-         scaler,
-         state->out_buffer,
-         input,
-         VIDEO_SCALE_W(state->dims),
-         VIDEO_SCALE_H(state->dims),
-         -state->pitch,
-         VIDEO_SCALE_W(state->out_dims),
-         VIDEO_SCALE_H(state->out_dims),
-         VIDEO_SCALE_W(state->out_dims) * 3))
-   {
-      scaler_ctx_gen_reset(&state->scaler);
-      return false;
-   }
-
-   scaler_ctx_gen_reset(&state->scaler);
-
-   return screenshot_png_begin(state, state->out_buffer, state->out_dims,
-         (signed)(VIDEO_SCALE_W(state->out_dims) * 3),
-         RPNG_PIXFMT_BGR24, NULL);
+      fmt = RPNG_PIXFMT_RGB565;
+   return screenshot_png_begin(state, input, state->out_dims,
+         -state->pitch, fmt, NULL);
 }
 #endif
 
@@ -871,24 +812,6 @@ static bool screenshot_dump(
       }
    }
 
-#if defined(HAVE_RPNG)
-   /* Only allocate the BGR24 output buffer when screenshot_dump_direct
-    * will actually use the scaler, i.e. when the output dimensions
-    * differ from the source.  At matching dimensions every source
-    * format (BGR24 viewport read-backs, XRGB8888 and RGB565 core
-    * framebuffers, HDR) is encoded directly with a negative pitch and
-    * no intermediate buffer is needed. */
-   if (   !(state->flags & SS_TASK_FLAG_HDR)
-       && state->out_dims != dims)
-   {
-      if (!(state->out_buffer = (uint8_t*)malloc(
-            VIDEO_SCALE_AREA(state->out_dims) * 3)))
-      {
-         free(allocation);
-         return false;
-      }
-   }
-#endif
 
    if (task)
    {
@@ -944,7 +867,6 @@ static bool screenshot_dump(
       if (task->title)
          task_free_title(task);
 
-      free(state->out_buffer);
       free(task);
 
       return false;

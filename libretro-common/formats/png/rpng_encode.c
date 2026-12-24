@@ -841,7 +841,8 @@ struct rpng_encoder
    const struct trans_stream_backend *backend;
    void *stream;
    intfstream_t *intf_s;
-   const uint8_t *data;      /* the next row */
+   const uint8_t *data;      /* next row, or first row for thumbnails */
+   uint64_t x_step, y_step;  /* 16 fractional bits, zero for 1:1 */
    uint8_t *row_arena;
    uint8_t *rgba_line;
    uint8_t *prev_encoded;
@@ -1067,6 +1068,61 @@ rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
          fmt, hdr, NULL, 0);
 }
 
+rpng_encoder_t *rpng_encode_begin_thumbnail(const uint8_t *data,
+      intfstream_t *intf_s, unsigned src_width, unsigned src_height,
+      signed pitch, enum rpng_pixfmt fmt, unsigned width, unsigned height)
+{
+   rpng_encoder_t *e;
+   if (!data || !width || !height || width > src_width || height > src_height
+         || (fmt != RPNG_PIXFMT_BGR24 && fmt != RPNG_PIXFMT_RGB565
+            && fmt != RPNG_PIXFMT_XRGB8888))
+      return NULL;
+   e = rpng_encode_begin(data, intf_s, width, height, pitch, fmt, NULL);
+   if (e && (src_width != width || src_height != height))
+   {
+      e->x_step = ((uint64_t)src_width << 16) / width;
+      e->y_step = ((uint64_t)src_height << 16) / height;
+   }
+   return e;
+}
+
+/* Match the screenshot point scaler's pixel centres. The PNG filters
+ * need only the current and previous RGB rows, even across yields. */
+static void rpng_thumbnail_row(rpng_encoder_t *e)
+{
+   uint64_t pos = e->x_step >> 1;
+   uint64_t y = (e->y_step >> 1) + e->row * e->y_step;
+   const uint8_t *src = e->data + (ptrdiff_t)(y >> 16) * e->pitch;
+   uint8_t *dst = e->rgba_line;
+   unsigned x;
+
+   for (x = 0; x < e->width; x++, pos += e->x_step, dst += 3)
+   {
+      size_t col = (size_t)(pos >> 16);
+      if (e->fmt == RPNG_PIXFMT_BGR24)
+      {
+         dst[0] = src[3 * col + 2];
+         dst[1] = src[3 * col + 1];
+         dst[2] = src[3 * col];
+      }
+      else
+      {
+         uint32_t rgb;
+         if (e->fmt == RPNG_PIXFMT_RGB565)
+         {
+            uint16_t pixel;
+            memcpy(&pixel, src + 2 * col, sizeof(pixel));
+            rgb = pixconv_rgb565_to_xrgb8888(pixel);
+         }
+         else
+            memcpy(&rgb, src + 4 * col, sizeof(rgb));
+         dst[0] = (uint8_t)(rgb >> 16);
+         dst[1] = (uint8_t)(rgb >> 8);
+         dst[2] = (uint8_t)rgb;
+      }
+   }
+}
+
 /* Consume one borrowed span before returning. Full IDAT chunks can
  * split a span, including exactly at the end of its last byte. */
 static bool rpng_feed(rpng_encoder_t *e, const uint8_t *src, uint32_t len)
@@ -1106,7 +1162,9 @@ static bool rpng_encode_row(rpng_encoder_t *e)
    size_t line_len             = e->line_len;
    const uint8_t *data         = e->data;
 
-   switch (e->fmt)
+   if (e->x_step)
+      rpng_thumbnail_row(e);
+   else switch (e->fmt)
    {
       case RPNG_PIXFMT_ARGB32:
          copy_argb_line(e->rgba_line, (const uint32_t*)data, width);
@@ -1200,7 +1258,7 @@ static bool rpng_encode_row(rpng_encoder_t *e)
       e->prev_encoded = e->rgba_line;
       e->rgba_line    = tmp;
    }
-   if (++e->row < e->height)
+   if (++e->row < e->height && !e->x_step)
       e->data += e->pitch;
 
 end:

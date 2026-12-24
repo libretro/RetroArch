@@ -16312,6 +16312,7 @@ static void record_format_once(bool threaded)
    recording_state_t    *rec_st   = recording_state_get_ptr();
    const char *mode               = threaded ? "threaded" : "unthreaded";
    recording_state_t saved;
+   size_t saved_size = video_st->record_gpu_size;
    uint8_t *saved_buf;
    uint8_t *buf;
    size_t   area;
@@ -16344,6 +16345,7 @@ static void record_format_once(bool threaded)
    rec_st->gpu_dims          = vp.dims;
    rec_st->gpu_bgrx          = true;
    rec_st->enable            = true;
+   video_st->record_gpu_size   = area * 4;
    video_st->record_gpu_buffer = buf;
    rec_st->data              = (void*)&reclane_driver;
 
@@ -16355,6 +16357,7 @@ static void record_format_once(bool threaded)
    if (threaded)
       video_thread_wait_idle();
    *rec_st                   = saved;
+   video_st->record_gpu_size   = saved_size;
    video_st->record_gpu_buffer = saved_buf;
 
    CHECK(reclane_pushes > 0, "record format lane (%s): no frame recorded",
@@ -16403,6 +16406,7 @@ static void record_stop_in_flight(void)
    video_driver_state_t *video_st = video_state_get_ptr();
    recording_state_t    *rec_st   = recording_state_get_ptr();
    recording_state_t saved;
+   size_t saved_size = video_st->record_gpu_size;
    uint8_t *saved_buf;
    uint8_t *buf;
    thread_video_t *thr;
@@ -16431,6 +16435,7 @@ static void record_stop_in_flight(void)
    rec_st->gpu_dims            = vp.dims;
    rec_st->gpu_bgrx            = true;
    rec_st->enable              = true;
+   video_st->record_gpu_size   = area * 4;
    video_st->record_gpu_buffer = buf;
    rec_st->data                = (void*)&reclane_driver;
    for (i = 0; i < 32 && !reclane_pushes; i++)
@@ -16460,11 +16465,12 @@ static void record_stop_in_flight(void)
    CHECK(took < 200000,
          "record stop lane: the stop waited %lld us for the frame",
          (long long)took);
-   CHECK(!rec_st->data && !video_st->record_gpu_buffer,
+   CHECK(!rec_st->data && !video_st->record_gpu_buffer && !video_st->record_gpu_size,
          "record stop lane: the recording is still open");
 
    /* recording_deinit() freed buf as the recording's buffer */
    *rec_st                     = saved;
+   video_st->record_gpu_size   = saved_size;
    video_st->record_gpu_buffer = saved_buf;
 }
 
@@ -17051,7 +17057,6 @@ static void recread_get_poke(void *data, const video_poke_interface_t **iface)
 }
 
 static int            recread_pitch;
-static const uint8_t *recread_data;
 static unsigned       recread_pushes;
 static unsigned       recread_bad;
 
@@ -17065,7 +17070,6 @@ static bool recread_push_video(void *data,
       return true;
    recread_pushes++;
    recread_pitch = v->pitch;
-   recread_data  = (const uint8_t*)v->data;
    bpp           = (unsigned)((v->pitch < 0 ? -v->pitch : v->pitch)
          / RECREAD_W);
    /* Every pixel, walked with the pitch the encoder is handed */
@@ -17089,15 +17093,12 @@ static void record_reader_once(thread_video_t *thr, bool bgrx)
    video_driver_state_t *video_st = video_state_get_ptr();
    recording_state_t    *rec_st   = recording_state_get_ptr();
    const char *mode               = bgrx ? "BGRX" : "BGR24";
-   size_t      size               = (size_t)RECREAD_W * RECREAD_H * 4;
+   size_t      size               = (size_t)RECREAD_W * RECREAD_H * (bgrx ? 4 : 3);
    recording_state_t saved;
+   size_t saved_size = video_st->record_gpu_size;
    uint8_t *saved_buf;
-   uint8_t *buf;
    unsigned i;
 
-   if (!(buf = (uint8_t*)malloc(size)))
-      return;
-   memset(buf, 0, size);
    retro_atomic_store_release_int(&recread_bgrx_reads, 0);
    retro_atomic_store_release_int(&recread_bgr24_reads, 0);
    recread_pushes = 0;
@@ -17109,7 +17110,8 @@ static void record_reader_once(thread_video_t *thr, bool bgrx)
    rec_st->gpu_dims            = VIDEO_SCALE_PACK(RECREAD_W, RECREAD_H);
    rec_st->gpu_bgrx            = bgrx;
    rec_st->enable              = true;
-   video_st->record_gpu_buffer = buf;
+   video_st->record_gpu_size   = size;
+   video_st->record_gpu_buffer = NULL;
    rec_st->data                = (void*)&recread_rec_driver;
 
    /* The wrapper's readback starts a few frames behind */
@@ -17119,7 +17121,11 @@ static void record_reader_once(thread_video_t *thr, bool bgrx)
    rec_st->data                = NULL;
    video_thread_wait_idle();
    video_thread_record_stop(thr);
+   CHECK(!video_st->record_gpu_buffer,
+         "record reader lane (%s): allocated an unused fallback frame", mode);
+   free(video_st->record_gpu_buffer);
    *rec_st                     = saved;
+   video_st->record_gpu_size   = saved_size;
    video_st->record_gpu_buffer = saved_buf;
 
    CHECK(recread_pushes > 0, "record reader lane (%s): no frame recorded",
@@ -17133,15 +17139,11 @@ static void record_reader_once(thread_video_t *thr, bool bgrx)
       CHECK(!recread_bad,
             "record reader lane (%s): %u pixels not as the driver read "
             "them", mode, recread_bad);
-      CHECK(recread_data < buf || recread_data >= buf + size,
-            "record reader lane (%s): the frame went through the main "
-            "thread's buffer rather than straight from the read", mode);
    }
    CHECK(retro_atomic_load_acquire_int(bgrx
             ? &recread_bgr24_reads : &recread_bgrx_reads) == 0,
          "record reader lane (%s): the driver was asked for the other "
          "format", mode);
-   free(buf);
 }
 
 static void lane_record_reader(void)

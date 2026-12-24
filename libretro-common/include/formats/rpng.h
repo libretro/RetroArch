@@ -246,6 +246,12 @@ typedef struct rpng_encoder rpng_encoder_t;
 rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
       intfstream_t *intf_s, unsigned width, unsigned height, signed pitch,
       enum rpng_pixfmt fmt, const struct rpng_hdr_metadata *hdr);
+/* Point sample a BGR24, XRGB8888 or RGB565 source directly into the
+ * encoder rows. Both output axes must fit the source. Same borrowed
+ * input lifetime and signed pitch as rpng_encode_begin. */
+rpng_encoder_t *rpng_encode_begin_thumbnail(const uint8_t *data,
+      intfstream_t *intf_s, unsigned src_width, unsigned src_height,
+      signed pitch, enum rpng_pixfmt fmt, unsigned width, unsigned height);
 int rpng_encode_step(rpng_encoder_t *e,
       bool (*within)(void *userdata), void *userdata);
 void rpng_encode_free(rpng_encoder_t *e);

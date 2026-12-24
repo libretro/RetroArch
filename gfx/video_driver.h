@@ -2082,6 +2082,9 @@ typedef struct
    /* Where the most recent frame-time sample came from: the display's
     * reported present times (true) or the frame loop (false). Stats. */
    bool frame_time_from_display;
+   /* Nonzero for viewport recording. The fallback buffer is only
+    * needed when neither the wrapper nor the recorder lends storage. */
+   size_t record_gpu_size;
    uint8_t *record_gpu_buffer;
    /* By console, the frame it last handed over: a borrow of its core's
     * memory until it hands over another, resets or unloads (a duplicate
