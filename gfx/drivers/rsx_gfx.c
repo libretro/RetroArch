@@ -61,6 +61,8 @@
 #include "../../frontend/drivers/platform_ps3.h"
 #endif
 
+#include "../../retrorsx/crt_tv.h"
+
 #define RSX_MAX_BUFFERS 2
 #define RSX_MAX_MENU_BUFFERS 2
 #define RSX_MAX_TEXTURES 4
@@ -101,6 +103,11 @@ extern const u32 modern_alpha_blend_fpo_size;
 extern const u8 crt_vpo[];
 extern const u8 crt_scanlines_fpo[];
 extern const u8 crt_crt_fpo[];
+/* The same for a real CRT TV (video_rsx_crt_tv): no look of its own,
+ * smooth across and crisp down. After the filter's modes in crt_fpo. */
+#define RSX_CRT_PROGRAMS (RSX_CRT_MODES + 1)
+#define RSX_CRT_TV_MODE  RSX_CRT_PROGRAMS
+extern const u8 crt_tv_fpo[];
 
 typedef struct
 {
@@ -251,13 +258,19 @@ typedef struct
    rsxVertexProgram   *crt_vpo;
    void               *crt_vp_ucode;
    rsxProgramConst    *crt_proj_matrix;
-   rsxFragmentProgram *crt_fpo[RSX_CRT_MODES];
-   rsxProgramAttrib   *crt_tex_unit[RSX_CRT_MODES];
-   u32                *crt_fp_buffer[RSX_CRT_MODES];
-   u32                 crt_fp_offset[RSX_CRT_MODES];
+   rsxFragmentProgram *crt_fpo[RSX_CRT_PROGRAMS];
+   rsxProgramAttrib   *crt_tex_unit[RSX_CRT_PROGRAMS];
+   u32                *crt_fp_buffer[RSX_CRT_PROGRAMS];
+   u32                 crt_fp_offset[RSX_CRT_PROGRAMS];
    unsigned            crt_mode;
+   /* This frame goes line by line on an SD screen (rsx_crt_tv_viewport) */
+   bool                crt_tv;
+   float               tv_aspect;
    u32                 frame_tex_width;
    u32                 frame_tex_height;
+   /* The game's last frame, for the frames that repeat it */
+   unsigned            frame_width;
+   unsigned            frame_height;
 
 #ifdef HAVE_OVERLAY
    rsx_overlay_t *overlay;
@@ -1841,6 +1854,9 @@ static gcmContextData *rsx_init_screen(rsx_t* gcm)
    if (videoGetState(0, 0, &state) != 0)
       goto error;
 
+   gcm->tv_aspect     = state.displayMode.aspect == VIDEO_ASPECT_16_9
+      ? 16.0f / 9.0f : 4.0f / 3.0f;
+
    gcmSetFlipMode(GCM_FLIP_VSYNC); /* Wait for VSYNC to flip */
 #ifdef HAVE_THREADS
    if (!rsx_flip_ec_live)
@@ -2009,7 +2025,8 @@ static bool rsx_init_shader(rsx_t *rsx)
  * quad binds its vertex arrays the same way for both. */
 static void rsx_init_crt_shaders(rsx_t *rsx)
 {
-   static const u8 *fp[RSX_CRT_MODES] = { crt_scanlines_fpo, crt_crt_fpo };
+   static const u8 *fp[RSX_CRT_PROGRAMS] = { crt_scanlines_fpo, crt_crt_fpo,
+      crt_tv_fpo };
    unsigned i;
    u32 size                 = 0;
    rsxProgramAttrib *pos, *uv, *col;
@@ -2030,7 +2047,7 @@ static void rsx_init_crt_shaders(rsx_t *rsx)
       rsx->crt_vpo          = NULL;
       return;
    }
-   for (i = 0; i < RSX_CRT_MODES; i++)
+   for (i = 0; i < RSX_CRT_PROGRAMS; i++)
    {
       void *ucode           = NULL;
       size                  = 0;
@@ -2170,7 +2187,7 @@ error:
    for (i = 0; i < RSX_MAX_SHADERS; i++)
       if (rsx->fp_buffer[i])
          rsxFree(rsx->fp_buffer[i]);
-   for (i = 0; i < RSX_CRT_MODES; i++)
+   for (i = 0; i < RSX_CRT_PROGRAMS; i++)
       if (rsx->crt_fp_buffer[i])
          rsxFree(rsx->crt_fp_buffer[i]);
    if (rsx->vertices)
@@ -2187,6 +2204,40 @@ static void rsx_update_viewport(rsx_t* rsx)
    video_driver_update_viewport(&rsx->vp, false, rsx->keep_aspect, true);
 
    rsx->should_resize  = false;
+}
+
+/* This frame's place on a real CRT TV (video_rsx_crt_tv), over the usual
+ * one. Every frame: a game can change its line count at any time, and text
+ * puts the usual viewport back. */
+static void rsx_crt_tv_viewport(rsx_t *rsx)
+{
+   rsx_crt_tv_rect_t rect;
+   settings_t *settings = config_get_ptr();
+   bool sideways        = (rsx->rotation / 90) & 1;
+   bool was_on          = rsx->crt_tv;
+
+   rsx->crt_tv          = false;
+   if (     !settings
+         || !settings->bools.video_rsx_crt_tv
+         || settings->uints.video_aspect_ratio_idx == ASPECT_RATIO_CUSTOM
+         || !rsx_crt_tv_rect(rsx->width, rsx->height,
+               sideways ? rsx->frame_width : rsx->frame_height,
+               video_driver_get_aspect_ratio(), rsx->tv_aspect, &rect))
+   {
+      /* The game's new line count does not fit: back to the usual place */
+      if (was_on)
+         rsx_update_viewport(rsx);
+      return;
+   }
+
+   rsx->crt_tv          = true;
+   /* A real tube has its own scanlines and mask */
+   rsx->crt_mode        = (!sideways && rsx->crt_vpo
+         && rsx->crt_fpo[RSX_CRT_TV_MODE - 1]) ? RSX_CRT_TV_MODE : 0;
+   rsx->vp.pos          = VIDEO_POS_PACK(rect.x, rect.y);
+   rsx->vp.dims         = VIDEO_SCALE_PACK(rect.width, rect.height);
+   /* Text left the scissor on the usual viewport, which can be smaller */
+   rsxSetScissor(rsx->context, 0, 0, rsx->width, rsx->height);
 }
 
 static unsigned rsx_wrap_type_to_enum(enum gfx_wrap_type type)
@@ -2599,6 +2650,11 @@ static void rsx_blit_buffer(
 /* The game picture's texture, for rsx_draw_vertices next */
 static void rsx_set_texture(rsx_t* rsx, rsx_texture_t *texture)
 {
+   /* The CRT TV program picks the line itself and blends only across. A
+    * picture turned sideways has the plain program, and must not blend. */
+   u32 min_filter = !rsx->crt_tv ? texture->min_filter
+      : rsx->crt_mode ? GCM_TEXTURE_LINEAR : GCM_TEXTURE_NEAREST;
+   u32 mag_filter = !rsx->crt_tv ? texture->mag_filter : min_filter;
    u8 unit = rsx->crt_mode
       ? rsx->crt_tex_unit[rsx->crt_mode - 1]->index
       : rsx->tex_unit[RSX_SHADER_MENU]->index;
@@ -2607,7 +2663,7 @@ static void rsx_set_texture(rsx_t* rsx, rsx_texture_t *texture)
    rsxInvalidateTextureCache(rsx->context, GCM_INVALIDATE_TEXTURE);
    rsxLoadTexture(rsx->context, unit, &texture->tex);
    rsxTextureControl(rsx->context, unit, GCM_TRUE, 0 << 8, 12 << 8, GCM_TEXTURE_MAX_ANISO_1);
-   rsxTextureFilter(rsx->context, unit, 0, texture->min_filter, texture->mag_filter, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
+   rsxTextureFilter(rsx->context, unit, 0, min_filter, mag_filter, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
    rsxTextureWrapMode(rsx->context, unit, texture->wrap_s, texture->wrap_t, GCM_TEXTURE_CLAMP_TO_EDGE,
          0, GCM_TEXTURE_ZFUNC_LESS, 0);
 }
@@ -3317,6 +3373,16 @@ static bool rsx_frame(void* data, const void* frame,
    rsx_collect_retired_memory();
    rsx_fence_retired_memory(gcm->context);
    gcm->crt_mode                    = rsx_crt_mode(gcm);
+   if (frame && frame != RETRO_HW_FRAME_BUFFER_VALID && width && height)
+   {
+      gcm->frame_width              = width;
+      gcm->frame_height             = height;
+   }
+   else if (gcm->hw_render && gcm->hw_image_valid)
+   {
+      gcm->frame_width              = gcm->hw_image.width;
+      gcm->frame_height             = gcm->hw_image.height;
+   }
    /* Core work overlaps the previous flip; UI buffers cannot. */
    if (frame || draw_cached)
    {
@@ -3351,6 +3417,7 @@ static bool rsx_frame(void* data, const void* frame,
 
    if (gcm->should_resize)
       rsx_update_viewport(gcm);
+   rsx_crt_tv_viewport(gcm);
 
    if (frame || draw_cached)
       rsx_clear_surface(gcm);
@@ -3562,7 +3629,7 @@ static void rsx_free(void* data)
    for (i = 0; i < RSX_MAX_SHADERS; i++)
       if (gcm->fp_buffer[i])
          rsxFree(gcm->fp_buffer[i]);
-   for (i = 0; i < RSX_CRT_MODES; i++)
+   for (i = 0; i < RSX_CRT_PROGRAMS; i++)
       if (gcm->crt_fp_buffer[i])
          rsxFree(gcm->crt_fp_buffer[i]);
    free (gcm);

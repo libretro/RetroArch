@@ -1,0 +1,24 @@
+!!ARBfp1.0
+OPTION NV_fragment_program2;
+# RetroRSX "CRT TV Picture": hand-written fp40 assembly for cgcomp -f -a.
+# Inputs as crt_scanlines.fpa. Samples each source line at its centre:
+# smooth across, and never a mix of two lines, which would differ between the
+# TV's two fields and flicker.
+#profile fp40
+#program main
+#semantic main.texture
+#var sampler2D texture :  : texunit 0 : 0 : 1
+#var float2 texcoord : $vin.TEXCOORD0 : TEX0 : 1 : 1
+#var float2 source : $vin.TEXCOORD1 : TEX1 : 2 : 1
+#var float4 oColor : $vout.COLOR : COLR : 3 : 1
+#const c[0] = 0.5 0 0 1
+MOV R6.x, f[TEX0].y;
+MUL R6.x, R6.x, f[TEX1].x;
+FLR R1.x, R6.x;
+ADD R1.x, R1.x, c[0].x;
+MUL R2.y, R1.x, f[TEX1].y;
+MOV R2.x, f[TEX0].x;
+TEX R3, R2, texture[0], 2D;
+MOV o[COLR].xyz, R3;
+MOV o[COLR].w, c[0].w;
+END

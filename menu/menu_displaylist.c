@@ -15219,6 +15219,7 @@ unsigned menu_displaylist_build_list(
                   { MENU_ENUM_LABEL_VIDEO_SMOOTH, PARSE_ONLY_BOOL, false },
 #ifdef HAVE_GCM
                   { MENU_ENUM_LABEL_VIDEO_RSX_CRT, PARSE_ONLY_UINT, false },
+                  { MENU_ENUM_LABEL_VIDEO_RSX_CRT_TV, PARSE_ONLY_BOOL, false },
 #endif
                   { MENU_ENUM_LABEL_VIDEO_CROP_OVERSCAN, PARSE_ONLY_BOOL, false },
                   { MENU_ENUM_LABEL_VIDEO_OVERSCAN_CORRECTION_TOP, PARSE_ONLY_UINT, false },

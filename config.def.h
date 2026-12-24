@@ -649,6 +649,9 @@
  * 0 off, 1 scanlines, 2 scanlines and an aperture-grille mask. */
 #define DEFAULT_VIDEO_RSX_CRT 0
 
+/* RSX (PS3): on an SD output, draw each game line on exactly two rows */
+#define DEFAULT_VIDEO_RSX_CRT_TV false
+
 /* Graphics context specific scaling */
 #define DEFAULT_VIDEO_CTX_SCALING false
 

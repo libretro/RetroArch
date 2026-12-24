@@ -15,3 +15,8 @@ S_UINT(video_rsx_crt, VIDEO_RSX_CRT,
       setting_action_ok_uint, setting_get_string_representation_video_rsx_crt,
       "CRT Filter",
       "Draw the game like a CRT TV: Scanlines darkens the gaps between the game's lines, CRT also adds an aperture-grille mask. Drawn by the RSX in the same pass as the picture. Looks best with Integer Scale or at 1080p.")
+S_BOOL(video_rsx_crt_tv, VIDEO_RSX_CRT_TV,
+      "video_rsx_crt_tv",
+      DEFAULT_VIDEO_RSX_CRT_TV, SD_FLAG_NONE, 0, CMD_EVENT_VIDEO_SET_ASPECT_RATIO,
+      "CRT TV Picture (240p)",
+      "For a real CRT TV on AV Multi Out in 480i, 576i, 240p or 288p: every game line fills exactly two rows, so both fields show the same picture. Replaces Integer Scale and the CRT Filter there. Does not switch the TV to 240p, and does nothing at 720p or 1080p.")

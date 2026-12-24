@@ -770,6 +770,7 @@ typedef struct settings
       bool video_crop_overscan;
       bool video_aspect_ratio_auto;
       bool video_dingux_ipu_keep_aspect;
+      bool video_rsx_crt_tv;
       bool video_scale_integer;
       bool video_shader_enable;
       bool video_shader_simulated_input_resolution;
