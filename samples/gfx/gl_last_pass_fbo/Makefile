@@ -16,6 +16,7 @@ SHARED_C := \
 	../gl2_pbo_readback/stubs.c \
 	$(CORE_DIR)/gfx/common/gl_common.c \
 	$(CORE_DIR)/gfx/video_views.c \
+	$(CORE_DIR)/gfx/common/hdr_readback.c \
 	$(LIBRETRO_COMM_DIR)/gfx/gl_capabilities.c \
 	$(LIBRETRO_COMM_DIR)/glsym/glsym_gl.c \
 	$(LIBRETRO_COMM_DIR)/gfx/scaler/scaler.c \

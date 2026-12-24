@@ -310,6 +310,7 @@ CRYPTO
 #include "../gfx/video_driver.c"
 #include "../gfx/common/video_mode_select.c"
 #include "../gfx/video_views.c"
+#include "../gfx/common/hdr_readback.c"
 #include "../gfx/video_session_hw.c"
 #include "../gfx/video_screen_prefs.c"
 #if defined(HAVE_VIDEO_WINDOWS)

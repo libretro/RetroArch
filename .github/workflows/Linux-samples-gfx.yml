@@ -3986,6 +3986,9 @@ jobs:
           echo "[pass] hw_ring_fence_test (TSan)"
           make clean
 
+      - name: HDR read-back rows against ST 2084
+        run: make -C samples/gfx/hdr_readback check
+
       - name: Build and run hw_ring_queue_test (ASan + UBSan, TSan)
         working-directory: samples/gfx/hw_ring_queue
         shell: bash

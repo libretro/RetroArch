@@ -44,6 +44,7 @@
 #include <compat/strl.h>
 #include <gfx/scaler/scaler.h>
 #include <gfx/math/matrix_types.h>
+#include "../common/hdr_readback.h"
 #include "../common/video_views_mvp.h"
 #include <formats/image.h>
 #include <streams/image_texture_file.h>
@@ -13108,31 +13109,6 @@ static bool gl2_focus(void *data)
    return true;
 }
 
-/* CPU-side scRGB -> PQ helpers; same (vulkan-verbatim) math as the
- * other drivers' native HDR read-backs. */
-static float gl2_hdr_pq_encode(float v)
-{
-   const float m1 = 0.1593017578125f, m2 = 78.84375f;
-   const float c1 = 0.8359375f, c2 = 18.8515625f, c3 = 18.6875f;
-   float yp;
-   if (v < 0.0f) v = 0.0f;
-   else if (v > 1.0f) v = 1.0f;
-   yp = powf(v, m1);
-   return powf((c1 + c2 * yp) / (1.0f + c3 * yp), m2);
-}
-
-static uint16_t gl2_hdr_scrgb_to_pq16(float scrgb)
-{
-   float nits = scrgb * 80.0f;
-   float pq;
-   if (nits < 0.0f) nits = 0.0f;
-   else if (nits > 10000.0f) nits = 10000.0f;
-   pq = gl2_hdr_pq_encode(nits / 10000.0f);
-   if (pq < 0.0f) pq = 0.0f;
-   else if (pq > 1.0f) pq = 1.0f;
-   return (uint16_t)(pq * 65535.0f + 0.5f);
-}
-
 /* Native (no tone-map) HDR read-back of the encoded FP16 scRGB
  * backbuffer, row by row as floats; GL rows arrive bottom-up matching
  * the 48-bit buffer convention. Metadata matches the shared scRGB
@@ -13143,11 +13119,10 @@ static bool gl2_read_viewport_hdr(void *data, uint16_t *buffer,
 {
    gl2_t *gl = (gl2_t*)data;
    int      vp_x, vp_y;
-   unsigned w, h, x;
+   unsigned w, h;
    size_t   y;
    float   *row;
-   float    max_cll  = 0.0f;
-   double   sum_fall = 0.0;
+   hdr_readback_light_t light = {0};
 
    /* Reads the backbuffer as FP16 scRGB; a PQ one is not */
    if (!gl || !(gl->scrgb.active) || gl->scrgb.pq_out || !buffer)
@@ -13178,55 +13153,13 @@ static bool gl2_read_viewport_hdr(void *data, uint16_t *buffer,
    {
       uint16_t *dst = buffer + y * (size_t)w * 3;
       glReadPixels(vp_x, vp_y + (int)y, w, 1, GL_RGBA, GL_FLOAT, row);
-      for (x = 0; x < w; x++)
-      {
-         float r        = row[4 * x + 0];
-         float g        = row[4 * x + 1];
-         float b        = row[4 * x + 2];
-         float lvl;
-         dst[3 * x + 0] = gl2_hdr_scrgb_to_pq16(r);
-         dst[3 * x + 1] = gl2_hdr_scrgb_to_pq16(g);
-         dst[3 * x + 2] = gl2_hdr_scrgb_to_pq16(b);
-         lvl = r;
-         if (g > lvl)
-            lvl = g;
-         if (b > lvl)
-            lvl = b;
-         lvl *= 80.0f;
-         if (lvl < 0.0f)
-            lvl = 0.0f;
-         else if (lvl > 10000.0f)
-            lvl = 10000.0f;
-         if (lvl > max_cll)
-            max_cll = lvl;
-         sum_fall += lvl;
-      }
+      hdr_readback_row_float(dst, row, w, &light);
    }
 
    free(row);
 
    if (out_meta)
-   {
-      memset(out_meta, 0, sizeof(*out_meta));
-      out_meta->colour_primaries      = 1;  /* BT.709 (scRGB) */
-      out_meta->transfer_function     = 16; /* SMPTE ST 2084 (PQ) */
-      out_meta->matrix_coefficients   = 0;  /* RGB */
-      out_meta->video_full_range_flag = 1;
-      out_meta->max_cll               = max_cll;
-      out_meta->max_fall              = (float)(sum_fall
-            / ((double)w * (double)h));
-      out_meta->write_mdcv            = 1;
-      out_meta->primary_chromaticity[0][0] = 0.640f;
-      out_meta->primary_chromaticity[0][1] = 0.330f;
-      out_meta->primary_chromaticity[1][0] = 0.300f;
-      out_meta->primary_chromaticity[1][1] = 0.600f;
-      out_meta->primary_chromaticity[2][0] = 0.150f;
-      out_meta->primary_chromaticity[2][1] = 0.060f;
-      out_meta->white_point[0] = 0.3127f;
-      out_meta->white_point[1] = 0.3290f; /* D65 */
-      out_meta->max_luminance  = 1000.0f;
-      out_meta->min_luminance  = 0.001f;
-   }
+      hdr_readback_meta_scrgb(out_meta, &light, w, h);
    return true;
 }
 

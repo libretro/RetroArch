@@ -14,6 +14,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "../common/hdr_readback.h"
 #include "../common/media_history.h"
 #include <limits.h>
 #include <stddef.h>
@@ -24412,57 +24413,6 @@ static bool vulkan_read_viewport_bgrx(void *data, uint8_t *buffer,
 }
 
 #ifdef VULKAN_HDR_SWAPCHAIN
-/* ST.2084 (PQ) inverse-EOTF: normalised linear (v = nits/10000, [0,1]) ->
- * PQ code [0,1]. Same constants as the forward HDR pipeline. */
-static float vulkan_pq_encode(float v)
-{
-   const float m1 = 0.1593017578125f, m2 = 78.84375f;
-   const float c1 = 0.8359375f, c2 = 18.8515625f, c3 = 18.6875f;
-   float yp;
-   if (v < 0.0f) v = 0.0f;
-   else if (v > 1.0f) v = 1.0f;
-   yp = powf(v, m1);
-   return powf((c1 + c2 * yp) / (1.0f + c3 * yp), m2);
-}
-
-/* One scRGB (Rec.709 linear, 1.0 = 80 nits) channel -> 16-bit PQ code. */
-static uint16_t vulkan_scrgb_channel_to_pq16(float scrgb)
-{
-   float nits = scrgb * 80.0f; /* kscRGBWhiteNits, matching hdr_common.glsl */
-   float pq;
-   if (nits < 0.0f) nits = 0.0f;             /* extended-gamut negatives clamp */
-   else if (nits > 10000.0f) nits = 10000.0f;
-   pq = vulkan_pq_encode(nits / 10000.0f);
-   if (pq < 0.0f) pq = 0.0f;
-   else if (pq > 1.0f) pq = 1.0f;
-   return (uint16_t)(pq * 65535.0f + 0.5f);
-}
-
-/* 10-bit PQ code -> absolute nits, for deriving MaxCLL / MaxFALL from an
- * HDR10 read-back. Lazily built; the HDR10 backbuffer is 10-bit so a
- * 1024-entry table is exact. */
-static float vulkan_pq10_to_nits_lut[1024];
-static bool  vulkan_pq10_lut_ready = false;
-
-static void vulkan_build_pq10_lut(void)
-{
-   const float m1 = 0.1593017578125f, m2 = 78.84375f;
-   const float c1 = 0.8359375f, c2 = 18.8515625f, c3 = 18.6875f;
-   int i;
-   for (i = 0; i < 1024; i++)
-   {
-      float e   = (float)i / 1023.0f;
-      float ep  = powf(e, 1.0f / m2);
-      float num = ep - c1;
-      float den = c2 - c3 * ep;
-      if (num < 0.0f) num = 0.0f;
-      vulkan_pq10_to_nits_lut[i] = powf(num / den, 1.0f / m1) * 10000.0f;
-   }
-   vulkan_pq10_lut_ready = true;
-}
-#endif /* VULKAN_HDR_SWAPCHAIN */
-
-#ifdef VULKAN_HDR_SWAPCHAIN
 /* HDR screenshot read-back. Copies the HDR backbuffer straight into the
  * read-back staging buffer WITHOUT the hdr_to_sdr tone-map that
  * vulkan_read_viewport applies (VK_FLAG_READBACK_HDR tells the frame path to
@@ -24572,88 +24522,30 @@ static bool vulkan_read_viewport_hdr(void *data, uint16_t *buffer,
       unsigned vp_height = MIN(VIDEO_SCALE_H(vk->vp.dims),
             VIDEO_SCALE_H(vk->video_dims));
       const uint8_t *src = (const uint8_t*)staging->mapped;
-      /* Per-pixel light level (nits of the brightest channel), accumulated
-       * to derive MaxCLL (peak) and MaxFALL (frame average) for the cLLI
-       * chunk. */
-      float max_cll      = 0.0f;
-      double sum_fall    = 0.0;
-
-      if (is_scrgb)
-      { /* nothing extra to prepare */ }
-      else if (!vulkan_pq10_lut_ready)
-         vulkan_build_pq10_lut();
+      hdr_readback_light_t light = {0};
+      /* The copy keeps the swapchain's order: [29:20] is B in
+       * A2B10G10R10, R in A2R10G10B10. */
+      bool red_high = staging->format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
 
       /* Bottom-up: start at the last output row and walk backwards, reading
        * the (top-down) staging rows forwards - mirrors vulkan_read_viewport. */
       buffer += (size_t)3 * (vp_height - 1) * vp_width;
 
-      if (is_scrgb)
+      for (y = 0; y < (int)vp_height; y++,
+            src += staging->stride, buffer -= 3 * vp_width)
       {
-         /* RGBA16F: 4 halves per pixel; take R,G,B, drop A. Decode the
-          * halves, scale to nits and PQ-encode. */
-         for (y = 0; y < (int)vp_height; y++,
-               src += staging->stride, buffer -= 3 * vp_width)
-         {
-            const uint16_t *row = (const uint16_t*)src;
-            int x;
-            for (x = 0; x < (int)vp_width; x++)
-            {
-               float r = retro_half_to_float(row[x * 4 + 0]);
-               float g = retro_half_to_float(row[x * 4 + 1]);
-               float b = retro_half_to_float(row[x * 4 + 2]);
-               float lvl;
-               buffer[x * 3 + 0] = vulkan_scrgb_channel_to_pq16(r);
-               buffer[x * 3 + 1] = vulkan_scrgb_channel_to_pq16(g);
-               buffer[x * 3 + 2] = vulkan_scrgb_channel_to_pq16(b);
-               /* Light level = brightest channel in nits (scRGB 1.0 = 80). */
-               lvl = r; if (g > lvl) lvl = g; if (b > lvl) lvl = b;
-               lvl *= 80.0f;
-               if (lvl < 0.0f) lvl = 0.0f;
-               else if (lvl > 10000.0f) lvl = 10000.0f;
-               if (lvl > max_cll) max_cll = lvl;
-               sum_fall += lvl;
-            }
-         }
-      }
-      else
-      {
-         /* The copy keeps the swapchain's order: [29:20] is B in
-          * A2B10G10R10, R in A2R10G10B10. */
-         unsigned r_shift = (staging->format
-               == VK_FORMAT_A2R10G10B10_UNORM_PACK32) ? 20 : 0;
-         unsigned b_shift = 20 - r_shift;
-         for (y = 0; y < (int)vp_height; y++,
-               src += staging->stride, buffer -= 3 * vp_width)
-         {
-            const uint32_t *row = (const uint32_t*)src;
-            int x;
-            for (x = 0; x < (int)vp_width; x++)
-            {
-               uint32_t w = row[x];
-               uint32_t r = (w >> r_shift) & 0x3FF;
-               uint32_t g = (w >> 10     ) & 0x3FF;
-               uint32_t b = (w >> b_shift) & 0x3FF;
-               uint32_t mx;
-               float lvl;
-               /* 10->16 bit, replicating high bits so 0x3FF -> 0xFFFF. */
-               buffer[x * 3 + 0] = (uint16_t)((r << 6) | (r >> 4));
-               buffer[x * 3 + 1] = (uint16_t)((g << 6) | (g >> 4));
-               buffer[x * 3 + 2] = (uint16_t)((b << 6) | (b >> 4));
-               /* Light level = brightest channel decoded from PQ to nits. */
-               mx = r; if (g > mx) mx = g; if (b > mx) mx = b;
-               lvl = vulkan_pq10_to_nits_lut[mx];
-               if (lvl > max_cll) max_cll = lvl;
-               sum_fall += lvl;
-            }
-         }
+         if (is_scrgb)
+            hdr_readback_row_half(buffer, (const uint16_t*)src, vp_width,
+                  &light);
+         else
+            hdr_readback_row_pq10(buffer, (const uint32_t*)src, vp_width,
+                  red_high, &light);
       }
 
       /* Stash the derived light levels so the metadata block below (outside
        * this scope) can write the cLLI chunk. */
-      vk->hdr.max_cll  = max_cll;
-      vk->hdr.max_fall = (vp_width && vp_height)
-         ? (float)(sum_fall / ((double)vp_width * (double)vp_height))
-         : 0.0f;
+      vk->hdr.max_cll  = light.max;
+      vk->hdr.max_fall = hdr_readback_average(&light, vp_width, vp_height);
    }
 
    /* Both encodings are PQ-coded and full range. HDR10 keeps its BT.2100

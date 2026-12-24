@@ -68,6 +68,7 @@
 #include "../video_thread_hw_fence.h"
 
 #include "metal.h"
+#include "../common/hdr_readback.h"
 #include "../common/rgba16_pack.h"
 #include "../common/music_visualizer_shader.h"
 #include "../gfx_display.h"
@@ -3492,77 +3493,6 @@ static void metal_effect_free(metal_effect_t *fx)
 }
 
 #if METAL_HDR_AVAILABLE
-/* CPU-side HDR pixel helpers for the native HDR read-back.  Verbatim
- * ports of the vulkan driver's (unit-tested) helpers -- see
- * vulkan_read_viewport_hdr -- so every driver produces equivalent HDR
- * PNGs from identical backbuffers. */
-static float metal_hdr_half_to_float(uint16_t h)
-{
-   uint32_t sign = (uint32_t)(h & 0x8000) << 16;
-   uint32_t exp  = (h >> 10) & 0x1F;
-   uint32_t mant = h & 0x3FF;
-   uint32_t f;
-   float    out;
-   if (exp == 0)
-   {
-      if (mant == 0)
-         f = sign;
-      else
-      {
-         exp = 127 - 15 + 1;
-         while (!(mant & 0x400)) { mant <<= 1; exp--; }
-         mant &= 0x3FF;
-         f = sign | (exp << 23) | (mant << 13);
-      }
-   }
-   else if (exp == 0x1F)
-      f = sign | 0x7F800000 | (mant << 13);
-   else
-      f = sign | ((exp - 15 + 127) << 23) | (mant << 13);
-   memcpy(&out, &f, sizeof(out));
-   return out;
-}
-
-/* ST.2084 (PQ) inverse-EOTF: normalised linear [0,1] -> PQ code [0,1]. */
-static float metal_hdr_pq_encode(float v)
-{
-   const float m1 = 0.1593017578125f, m2 = 78.84375f;
-   const float c1 = 0.8359375f, c2 = 18.8515625f, c3 = 18.6875f;
-   float yp;
-   if (v < 0.0f) v = 0.0f;
-   else if (v > 1.0f) v = 1.0f;
-   yp = powf(v, m1);
-   return powf((c1 + c2 * yp) / (1.0f + c3 * yp), m2);
-}
-
-/* One scRGB (Rec.709 linear, 1.0 = 80 nits) channel -> 16-bit PQ code. */
-static uint16_t metal_hdr_scrgb_to_pq16(float scrgb)
-{
-   float nits = scrgb * 80.0f;
-   float pq;
-   if (nits < 0.0f) nits = 0.0f;
-   else if (nits > 10000.0f) nits = 10000.0f;
-   pq = metal_hdr_pq_encode(nits / 10000.0f);
-   if (pq < 0.0f) pq = 0.0f;
-   else if (pq > 1.0f) pq = 1.0f;
-   return (uint16_t)(pq * 65535.0f + 0.5f);
-}
-
-/* ST.2084 EOTF: PQ code [0,1] -> nits, for MaxCLL / MaxFALL. */
-static float metal_hdr_pq_to_nits(float pq)
-{
-   const float m1 = 0.1593017578125f, m2 = 78.84375f;
-   const float c1 = 0.8359375f, c2 = 18.8515625f, c3 = 18.6875f;
-   float np, num, den;
-   if (pq <= 0.0f)
-      return 0.0f;
-   np  = powf(pq, 1.0f / m2);
-   num = np - c1;
-   den = c2 - c3 * np;
-   if (num < 0.0f) num = 0.0f;
-   return powf(num / den, 1.0f / m1) * 10000.0f;
-}
-
 - (bool)readViewportHDR:(uint16_t *)buffer
                  maxCLL:(float *)outMaxCLL
                 maxFALL:(float *)outMaxFALL
@@ -3577,8 +3507,7 @@ static float metal_hdr_pq_to_nits(float pq)
    uint8_t *row     = stackRow;
    uint8_t *heapRow = NULL;
    bool     isSCRGB;
-   float    maxCLL  = 0.0f;
-   double   sumFALL = 0.0;
+   hdr_readback_light_t light = {0};
    id<MTLTexture> srcTex = _backBuffer;
 
    if (!buffer || !_hdrEnabled || !_captureEnabled || srcTex == nil
@@ -3633,7 +3562,6 @@ static float metal_hdr_pq_to_nits(float pq)
 
       for (y = 0; y < VIDEO_SCALE_H(_viewport.dims); y++, dst -= dstStride)
       {
-         size_t x;
          const uint8_t *src_row;
          int    srcRow = VIDEO_POS_Y(_viewport.pos) + (int)y;
 
@@ -3661,49 +3589,15 @@ static float metal_hdr_pq_to_nits(float pq)
          if (colStart > 0 || colEnd < (int)VIDEO_SCALE_W(_viewport.dims))
             memset(dst, 0, dstStride * sizeof(uint16_t));
 
-         if (isSCRGB)
          {
-            const uint16_t *srcPx = (const uint16_t *)src_row;
-            for (x = (size_t)colStart; x < (size_t)colEnd; x++)
-            {
-               int   srcCol = VIDEO_POS_X(_viewport.pos) + (int)x;
-               float r      = metal_hdr_half_to_float(srcPx[4 * srcCol + 0]);
-               float g      = metal_hdr_half_to_float(srcPx[4 * srcCol + 1]);
-               float b      = metal_hdr_half_to_float(srcPx[4 * srcCol + 2]);
-               float lvl;
-               dst[3 * x + 0] = metal_hdr_scrgb_to_pq16(r);
-               dst[3 * x + 1] = metal_hdr_scrgb_to_pq16(g);
-               dst[3 * x + 2] = metal_hdr_scrgb_to_pq16(b);
-               lvl = r; if (g > lvl) lvl = g; if (b > lvl) lvl = b;
-               lvl *= 80.0f;
-               if (lvl < 0.0f) lvl = 0.0f;
-               else if (lvl > 10000.0f) lvl = 10000.0f;
-               if (lvl > maxCLL) maxCLL = lvl;
-               sumFALL += lvl;
-            }
-         }
-         else
-         {
-            const uint32_t *srcPx = (const uint32_t *)src_row;
-            for (x = (size_t)colStart; x < (size_t)colEnd; x++)
-            {
-               /* MTLPixelFormatRGB10A2Unorm: R[9:0] G[19:10] B[29:20]
-                * A[31:30] -- same placement as DXGI R10G10B10A2 and
-                * Vulkan A2B10G10R10. */
-               uint32_t w = srcPx[VIDEO_POS_X(_viewport.pos) + (int)x];
-               uint32_t r = (w      ) & 0x3FF;
-               uint32_t g = (w >> 10) & 0x3FF;
-               uint32_t b = (w >> 20) & 0x3FF;
-               uint32_t mx;
-               float    lvl;
-               dst[3 * x + 0] = (uint16_t)((r << 6) | (r >> 4));
-               dst[3 * x + 1] = (uint16_t)((g << 6) | (g >> 4));
-               dst[3 * x + 2] = (uint16_t)((b << 6) | (b >> 4));
-               mx  = r; if (g > mx) mx = g; if (b > mx) mx = b;
-               lvl = metal_hdr_pq_to_nits((float)mx * (1.0f / 1023.0f));
-               if (lvl > maxCLL) maxCLL = lvl;
-               sumFALL += lvl;
-            }
+            size_t   at    = (size_t)(VIDEO_POS_X(_viewport.pos) + colStart);
+            unsigned count = (unsigned)(colEnd - colStart);
+            if (isSCRGB)
+               hdr_readback_row_half(dst + 3 * colStart,
+                     (const uint16_t *)src_row + 4 * at, count, &light);
+            else
+               hdr_readback_row_pq10(dst + 3 * colStart,
+                     (const uint32_t *)src_row + at, count, false, &light);
          }
       }
    }
@@ -3712,12 +3606,10 @@ static float metal_hdr_pq_to_nits(float pq)
 #undef METAL_READBACK_CHUNK
 
    if (outMaxCLL)
-      *outMaxCLL  = maxCLL;
+      *outMaxCLL  = light.max;
    if (outMaxFALL)
-      *outMaxFALL = (VIDEO_SCALE_W(_viewport.dims) && VIDEO_SCALE_H(_viewport.dims))
-            ? (float)(sumFALL / ((double)VIDEO_SCALE_W(_viewport.dims)
-                               * (double)VIDEO_SCALE_H(_viewport.dims)))
-            : 0.0f;
+      *outMaxFALL = hdr_readback_average(&light,
+            VIDEO_SCALE_W(_viewport.dims), VIDEO_SCALE_H(_viewport.dims));
    if (outIsSCRGB)
       *outIsSCRGB = isSCRGB;
    return YES;

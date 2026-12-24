@@ -1,0 +1,166 @@
+/*  RetroArch - A frontend for libretro.
+ *  Copyright (C) 2026 - The RetroArch team
+ *
+ *  RetroArch is free software: you can redistribute it and/or modify it under the terms
+ *  of the GNU General Public License as published by the Free Software Found-
+ *  ation, either version 3 of the License, or (at your option) any later version.
+ *
+ *  RetroArch is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ *  without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
+ *  PURPOSE.  See the GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License along with RetroArch.
+ *  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include <math.h>
+#include <string.h>
+
+#include <math/float16.h>
+
+#include "hdr_readback.h"
+
+/* SMPTE ST 2084 */
+#define HDR_READBACK_M1 0.1593017578125f
+#define HDR_READBACK_M2 78.84375f
+#define HDR_READBACK_C1 0.8359375f
+#define HDR_READBACK_C2 18.8515625f
+#define HDR_READBACK_C3 18.6875f
+
+/* A 10-bit PQ code in nits */
+static float hdr_readback_nits[1024];
+static bool hdr_readback_nits_made;
+
+static void hdr_readback_make_nits(void)
+{
+   int i;
+   for (i = 0; i < 1024; i++)
+   {
+      float e   = powf((float)i / 1023.0f, 1.0f / HDR_READBACK_M2);
+      float num = e - HDR_READBACK_C1;
+      float den = HDR_READBACK_C2 - HDR_READBACK_C3 * e;
+      if (num < 0.0f)
+         num = 0.0f;
+      hdr_readback_nits[i] = powf(num / den, 1.0f / HDR_READBACK_M1)
+         * 10000.0f;
+   }
+   hdr_readback_nits_made = true;
+}
+
+/* A NaN is black */
+static float hdr_readback_scrgb_nits(float v)
+{
+   float nits = v * 80.0f;
+   if (!(nits > 0.0f))
+      return 0.0f;
+   return nits > 10000.0f ? 10000.0f : nits;
+}
+
+static uint16_t hdr_readback_pq16(float nits)
+{
+   float y  = powf(nits / 10000.0f, HDR_READBACK_M1);
+   float pq = powf((HDR_READBACK_C1 + HDR_READBACK_C2 * y)
+         / (1.0f + HDR_READBACK_C3 * y), HDR_READBACK_M2);
+   if (pq > 1.0f)
+      pq = 1.0f;
+   return (uint16_t)(pq * 65535.0f + 0.5f);
+}
+
+static void hdr_readback_scrgb(uint16_t *dst, float r, float g, float b,
+      hdr_readback_light_t *light)
+{
+   float level;
+
+   r      = hdr_readback_scrgb_nits(r);
+   g      = hdr_readback_scrgb_nits(g);
+   b      = hdr_readback_scrgb_nits(b);
+   dst[0] = hdr_readback_pq16(r);
+   dst[1] = hdr_readback_pq16(g);
+   dst[2] = hdr_readback_pq16(b);
+   level  = r > g ? r : g;
+   if (b > level)
+      level = b;
+   if (level > light->max)
+      light->max = level;
+   light->sum += level;
+}
+
+void hdr_readback_row_half(uint16_t *dst, const uint16_t *src,
+      unsigned width, hdr_readback_light_t *light)
+{
+   unsigned x;
+   for (x = 0; x < width; x++, src += 4, dst += 3)
+      hdr_readback_scrgb(dst, retro_half_to_float(src[0]),
+            retro_half_to_float(src[1]), retro_half_to_float(src[2]), light);
+}
+
+void hdr_readback_row_float(uint16_t *dst, const float *src,
+      unsigned width, hdr_readback_light_t *light)
+{
+   unsigned x;
+   for (x = 0; x < width; x++, src += 4, dst += 3)
+      hdr_readback_scrgb(dst, src[0], src[1], src[2], light);
+}
+
+void hdr_readback_row_pq10(uint16_t *dst, const uint32_t *src,
+      unsigned width, bool red_high, hdr_readback_light_t *light)
+{
+   unsigned x;
+   unsigned red  = red_high ? 20 : 0;
+   unsigned blue = 20 - red;
+
+   if (!hdr_readback_nits_made)
+      hdr_readback_make_nits();
+   for (x = 0; x < width; x++, dst += 3)
+   {
+      uint32_t r = (src[x] >> red)  & 0x3FF;
+      uint32_t g = (src[x] >> 10)   & 0x3FF;
+      uint32_t b = (src[x] >> blue) & 0x3FF;
+      uint32_t most;
+      float level;
+
+      /* The high bits again below, so that 0x3FF is 0xFFFF */
+      dst[0] = (uint16_t)((r << 6) | (r >> 4));
+      dst[1] = (uint16_t)((g << 6) | (g >> 4));
+      dst[2] = (uint16_t)((b << 6) | (b >> 4));
+      most   = r > g ? r : g;
+      if (b > most)
+         most = b;
+      level  = hdr_readback_nits[most];
+      if (level > light->max)
+         light->max = level;
+      light->sum += level;
+   }
+}
+
+float hdr_readback_average(const hdr_readback_light_t *light,
+      unsigned width, unsigned height)
+{
+   if (!width || !height)
+      return 0.0f;
+   return (float)(light->sum / ((double)width * (double)height));
+}
+
+void hdr_readback_meta_scrgb(struct rpng_hdr_metadata *meta,
+      const hdr_readback_light_t *light, unsigned width, unsigned height)
+{
+   memset(meta, 0, sizeof(*meta));
+   meta->colour_primaries           = 1;  /* BT.709 */
+   meta->transfer_function          = 16; /* SMPTE ST 2084 (PQ) */
+   meta->matrix_coefficients        = 0;  /* RGB */
+   meta->video_full_range_flag      = 1;
+   meta->max_cll                    = light->max;
+   meta->max_fall                   = hdr_readback_average(light, width,
+         height);
+   meta->write_mdcv                 = 1;
+   meta->primary_chromaticity[0][0] = 0.640f;
+   meta->primary_chromaticity[0][1] = 0.330f;
+   meta->primary_chromaticity[1][0] = 0.300f;
+   meta->primary_chromaticity[1][1] = 0.600f;
+   meta->primary_chromaticity[2][0] = 0.150f;
+   meta->primary_chromaticity[2][1] = 0.060f;
+   meta->white_point[0]             = 0.3127f; /* D65 */
+   meta->white_point[1]             = 0.3290f;
+   meta->max_luminance              = 1000.0f;
+   meta->min_luminance              = 0.001f;
+}
