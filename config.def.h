@@ -1817,7 +1817,7 @@
 #define DEFAULT_SAVESTATE_SLOT_SIZE 1000
 
 /* Take screenshots for save states */
-#if defined(__x86_64__) || defined(_M_X64)
+#if defined(__x86_64__) || defined(_M_X64) || defined(__PS3__)
 #define DEFAULT_SAVESTATE_THUMBNAIL_ENABLE true
 #else
 #define DEFAULT_SAVESTATE_THUMBNAIL_ENABLE false
@@ -1919,7 +1919,12 @@
  * replaced core is moved into the backups as it is) */
 #define DEFAULT_CORE_UPDATER_AUTO_BACKUP_COMPRESS true
 
+#if defined(__PS3__)
+/* Thumbnails are fetched as a playlist is browsed */
+#define DEFAULT_NETWORK_ON_DEMAND_THUMBNAILS true
+#else
 #define DEFAULT_NETWORK_ON_DEMAND_THUMBNAILS false
+#endif
 
 /* Number of entries that will be kept in content history playlist file. */
 #define DEFAULT_CONTENT_HISTORY_SIZE 200
@@ -1939,7 +1944,12 @@
 
 #ifdef HAVE_MENU
 /* Specify when to display 'core name' inline on playlist entries */
+#if defined(__PS3__)
+/* A static build: the core a game starts in is worth seeing */
+#define DEFAULT_PLAYLIST_SHOW_INLINE_CORE_NAME PLAYLIST_INLINE_CORE_DISPLAY_ALWAYS
+#else
 #define DEFAULT_PLAYLIST_SHOW_INLINE_CORE_NAME PLAYLIST_INLINE_CORE_DISPLAY_HIST_FAV
+#endif
 
 /* Specifies which runtime record to use on playlist sublabels */
 #define DEFAULT_PLAYLIST_SUBLABEL_RUNTIME_TYPE PLAYLIST_RUNTIME_PER_CORE
@@ -2133,7 +2143,12 @@
 
 #define DEFAULT_GFX_THUMBNAILS_DEFAULT 3
 
+#if defined(__PS3__)
+/* Title screens beside the box art */
+#define DEFAULT_MENU_LEFT_THUMBNAILS_DEFAULT 2
+#else
 #define DEFAULT_MENU_LEFT_THUMBNAILS_DEFAULT 0
+#endif
 #define DEFAULT_MENU_ICON_THUMBNAILS_DEFAULT 0
 
 #define DEFAULT_GFX_THUMBNAIL_UPSCALE_THRESHOLD 0
