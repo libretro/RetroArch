@@ -920,6 +920,12 @@ int main(void)
    /* Split the zlib header before the first pixel. Exercise partial
     * input, multiple wraps and a final short fill with every filter. */
    decode_rgba = split_idat = 1;
+   /* Exercise complete Sub blocks and every possible trailing pixel count. */
+   for (wi = 0; wi < 16; wi++)
+   {
+      check_image_mode(&formats[5], 32 + wi, 9, 1, 0);
+      check_image_mode(&formats[6], 32 + wi, 9, 1, 0);
+   }
    check_image_mode(&formats[5], 701, 301, 2, 0);
    check_image_mode(&formats[6], 701, 301, 2, 0);
    for (ft = 0; ft < 5; ft++)
