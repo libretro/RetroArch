@@ -3069,6 +3069,7 @@ struct gfx_spread_reader
    unsigned count,start,width,height,first[2];
    double position;
    bool rgba;
+   bool borrow_first;
    struct gfx_spread_load *load;
    struct gfx_spread_animation animations[2][2];
    struct texture_image rows[2];
@@ -3282,6 +3283,7 @@ static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned
 {
    gfx_anim_preview_t *sessions[2]={NULL,NULL};
    unsigned first=r->start+row*2,slot=row%2,split,side;
+   bool preserve = !slot && r->borrow_first && !r->view.pixels;
    struct texture_image image={0};
    struct gfx_spread_load local;
    image.supports_rgba=r->rgba;
@@ -3289,7 +3291,7 @@ static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned
    if (!r->load) gfx_spread_load_init(&local);
    if (!gfx_thumbnail_compose_view(&image,r->pdf,first,r->files ? r->files[first] : NULL,
          r->files && first+1<r->count ? r->files[first+1] : NULL,true,&split,r->files ? sessions : NULL,
-         r->load ? r->load : &local, &r->rows[slot]))
+         r->load ? r->load : &local, preserve ? NULL : &r->rows[slot]))
    { image_texture_free(&image); return NULL; }
    if (!split) gfx_anim_preview_close(sessions[1]);
    gfx_spread_clear_animations(r,slot);
@@ -3300,7 +3302,15 @@ static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned
       a->x=side ? split+4 : 0;
       a->width=side ? image.width-a->x : (split ? split : image.width);
    }
-   image_texture_free(&r->rows[slot]);
+   /* Keep the displayed row available if the next decode fails.
+    * Its allocation becomes the viewport when the cache evicts it. */
+   if (preserve)
+   {
+      r->view = r->rows[slot];
+      r->borrow_first = false;
+   }
+   else
+      image_texture_free(&r->rows[slot]);
    r->rows[slot]=image; r->first[slot]=first;
    return &r->rows[slot];
 }
@@ -3308,7 +3318,7 @@ static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned
 /* Borrow a viewport assembled from the two rows intersecting the scroll position. */
 const struct texture_image *gfx_spread_view(const struct gfx_spread_reader *reader)
 {
-   return &reader->view;
+   return reader->borrow_first ? &reader->rows[0] : &reader->view;
 }
 
 /* Draw the visible strip of one spread. The first three scanlines
@@ -3390,23 +3400,38 @@ bool gfx_spread_move(struct gfx_spread_reader *r,float rows,struct texture_image
    row=(unsigned)position;
    if (!(top=gfx_spread_row(r,row))) return false;
    if (position>row && row<last && !(bottom=gfx_spread_row(r,row+1))) return false;
-   if (!r->view.pixels)
+   if (!r->width)
    {
       r->width=MIN(top->width,2560u);
       r->height=MAX(1u,(unsigned)((uint64_t)top->height*r->width/top->width));
       if (r->height>4096) { r->width=MAX(1u,r->width*4096/r->height); r->height=4096; }
-      r->view.pixels=(uint32_t*)malloc((size_t)r->width*r->height*4);
-      if (!r->view.pixels) return false;
-      r->view.width=r->width; r->view.height=r->height; r->view.supports_rgba=r->rgba;
    }
    offset=(unsigned)((position-row)*r->height);
-   gfx_spread_draw_strip(r, top, row, offset, r->height - offset, r->view.pixels);
-   if (offset)
-      gfx_spread_draw_strip(r, bottom, row + 1, 0, offset,
-            r->view.pixels + (size_t)(r->height - offset) * r->width);
+   /* Only the first row has no separator. Lend it directly until a
+    * scaled or scrolling view needs its own writable pixels. */
+   if (!r->view.pixels && !row && !offset && top->width == r->width
+         && top->height == r->height && !top->compressed)
+      r->borrow_first = true;
+   else
+   {
+      if (!r->view.pixels)
+      {
+         r->view.pixels = gfx_spread_pixels(NULL, r->width, r->height);
+         if (!r->view.pixels)
+            return false;
+         r->view.width = r->width;
+         r->view.height = r->height;
+         r->view.supports_rgba = r->rgba;
+      }
+      r->borrow_first = false;
+      gfx_spread_draw_strip(r, top, row, offset, r->height - offset, r->view.pixels);
+      if (offset)
+         gfx_spread_draw_strip(r, bottom, row + 1, 0, offset,
+               r->view.pixels + (size_t)(r->height - offset) * r->width);
+   }
    r->position=position;
    *page=r->start+2*row;
-   *out=r->view;
+   *out = *gfx_spread_view(r);
    return true;
 }
 

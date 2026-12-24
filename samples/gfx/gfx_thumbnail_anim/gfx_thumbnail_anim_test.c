@@ -366,6 +366,7 @@ static int test_spread_paths(void)
    }
    reader = gfx_spread_open(NULL, 0, "lookup-fixture/spread/page2.webp", false);
    if (!reader || !gfx_spread_move(reader, 0, &view, &page) || page != 1
+         || gfx_spread_view(reader)->pixels != view.pixels
          || view.width != 12 || view.height != 4 || !view.pixels[0]
          || view.pixels[4] || view.pixels[7] || view.pixels[0] != view.pixels[8]
          || !gfx_spread_animate(reader, 1000000)
@@ -406,6 +407,19 @@ static int test_spread_paths(void)
       gfx_spread_close(reader);
       task_queue_deinit();
    }
+   /* Transition from the first pair to a two-row viewport. The last
+    * two scanlines come from the separator above the second pair. */
+   reader = gfx_spread_open(NULL, 0, "lookup-fixture/spread/page1.webp", true);
+   if (!reader || !gfx_spread_move(reader, 0, &view, &page)
+         || view.width != 12 || view.height != 4
+         || !view.supports_rgba || !view.pixels[36]
+         || !gfx_spread_move(reader, 0.5f, &view, &page)
+         || gfx_spread_view(reader)->pixels != view.pixels
+         || !view.pixels[0] || view.pixels[24] || view.pixels[36]
+         || !gfx_spread_move(reader, GFX_SPREAD_HOME, &view, &page)
+         || !view.pixels[36])
+      bad = 1;
+   gfx_spread_close(reader);
    /* A failed replacement in slot zero must leave the current pair intact. */
    reader = gfx_spread_open(NULL, 0, "lookup-fixture/spread/page1.webp", false);
    if (!reader || !gfx_spread_move(reader, 0, &view, &page)
