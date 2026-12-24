@@ -159,6 +159,11 @@ typedef struct
    void*         uniforms[SLANG_NUM_BASE_SEMANTICS];
    bool          frame_smooth;
    bool          viewer_colour;
+   /* RARCH_SHADER_METAL: the stages as Metal's own binary where rslc can
+    * make it, left in pass_semantics_t.air; air_target is an RSLC_AIR_*.
+    * A pass it cannot make comes back as MSL, both stages together. */
+   bool          air;
+   unsigned      air_target;
 } semantics_map_t;
 
 typedef struct
@@ -194,6 +199,8 @@ typedef struct
    uniform_sem_t* uniforms;
 } cbuffer_sem_t;
 
+struct slang_blob;
+
 typedef struct
 {
    int            texture_count;
@@ -213,6 +220,10 @@ typedef struct
    bool                frame_smooth;
    /* A uniform's source is a sensor: one reader of them while live */
    bool                reads_sensors;
+   /* The stages' .metallib, [0] vertex and [1] fragment, one reference
+    * each for the driver to drop; both or neither, and with them there
+    * is no source text. See semantics_map_t.air. */
+   struct slang_blob  *air[2];
 } pass_semantics_t;
 
 
@@ -347,8 +358,6 @@ typedef struct glslang_meta
    char name[64];                      /* '\0' terminated, empty if unset */
 } glslang_meta;
 
-struct slang_blob;
-
 typedef struct glslang_output
 {
    struct slang_blob *vertex_blob;     /* one reference each; the words
@@ -381,6 +390,9 @@ struct slang_text_target
    bool        es;
    bool        hlsl;
    bool        msl;
+   /* not text: a .metallib for @version, an RSLC_AIR_*, hung on each
+    * stage's blob (slang_blob.air); the text pointers stay NULL */
+   bool        air;
    const char *attr_prefix;
    const char *varying_prefix;
    const char *sampler_prefix;

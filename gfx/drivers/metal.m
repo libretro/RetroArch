@@ -72,6 +72,10 @@
 #include "../common/rgba16_pack.h"
 #include "../gfx_display.h"
 #include "../drivers_shader/slang_process.h"
+#include "../drivers_shader/slang_blob.h"
+#ifdef HAVE_RSLC
+#include <gfx/shaders/rslc.h>
+#endif
 
 #ifdef HAVE_COCOATOUCH
 #define PLATFORM_METAL_RESOURCE_STORAGE_MODE MTLResourceStorageModeShared
@@ -8990,6 +8994,71 @@ static unsigned metal_mip_levels(unsigned _width, unsigned _height)
    return levels;
 }
 
+#if defined(HAVE_RSLC) && !TARGET_OS_SIMULATOR \
+   && !(defined(TARGET_OS_MACCATALYST) && TARGET_OS_MACCATALYST)
+#define METAL_HAVE_AIR
+#endif
+
+#ifdef METAL_HAVE_AIR
+#if TARGET_OS_OSX
+#define METAL_AIR_TARGET RSLC_AIR_MACOS
+#else
+#define METAL_AIR_TARGET RSLC_AIR_IOS
+#endif
+
+/* Set for the rest of the session by the first library or pipeline
+ * Metal turns down: every pass after it goes the way of the source. */
+static bool metal_air_refused;
+
+/* Whether presets' passes are given to Metal as its own binary, which
+ * rslc makes, rather than as source for its compiler. Asked for by
+ * RETROARCH_METAL_AIR=1; the binary is for macOS 10.13, iOS 11. */
+static bool metal_air_wanted(void)
+{
+   const char *want;
+   if (metal_air_refused || metal_msl_version() < 20000)
+      return false;
+   want = getenv("RETROARCH_METAL_AIR");
+   return want && want[0] == '1' && !want[1];
+}
+
+/* The entry point of the .metallib in @air, whose reference is taken:
+ * Metal reads the bytes where they are and drops it when done. */
+static id<MTLFunction> metal_air_function(id<MTLDevice> device,
+      struct slang_blob *air)
+{
+   NSError *err         = nil;
+   id<MTLLibrary> lib   = nil;
+   id<MTLFunction> func = nil;
+   dispatch_data_t data = dispatch_data_create(air->words,
+         air->nwords * sizeof(*air->words),
+         dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
+         ^{ slang_blob_unref(air); });
+   if (!data)
+      return nil;
+   lib = RARCH_AUTORELEASE_R([device newLibraryWithData:data error:&err]);
+#if !__has_feature(objc_arc)
+   dispatch_release(data);
+#endif
+   if (lib)
+      func = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"main0"]);
+   if (!func)
+      RARCH_WARN("[Metal] A pass's binary was refused: %s.\n",
+            err ? err.localizedDescription.UTF8String : "no main0 in it");
+   return func;
+}
+
+/* What slang_process() allocated in @sem, for the pass to be made again */
+static void metal_pass_semantics_clear(pass_semantics_t *sem)
+{
+   unsigned i;
+   free(sem->textures);
+   for (i = 0; i < SLANG_CBUFFER_MAX; i++)
+      free(sem->cbuffers[i].uniforms);
+   memset(sem, 0, sizeof(*sem));
+}
+#endif
+
 /* Pass @i of @shader built into @e; see metal_main_view_build_shader. */
 static BOOL metal_main_view_build_pass(metal_main_view_t *view, unsigned i,
       const struct video_shader *shader, slang_lent_t *lent, engine_t *e)
@@ -9073,11 +9142,15 @@ static BOOL metal_main_view_build_pass(metal_main_view_t *view, unsigned i,
 #ifdef HAVE_RSLC
       if (view->hdr_enabled && !lent) variants = 2;
 #endif
-      for (unsigned variant = 0; variant < variants; variant++)
+      for (unsigned variant = 0; variant < variants; )
       {
          pass_semantics_t *sem = variant ? &e->pass[i].viewer_semantics
             : &e->pass[i].semantics;
          semantics_map.viewer_colour = variant != 0;
+#ifdef METAL_HAVE_AIR
+         semantics_map.air        = metal_air_wanted();
+         semantics_map.air_target = METAL_AIR_TARGET;
+#endif
          if (variant)
          {
             semantics_map.uniforms[SLANG_SEMANTIC_VIEWER_COLOUR0] = e->pass[i].viewer_colour_rows;
@@ -9100,8 +9173,10 @@ static BOOL metal_main_view_build_pass(metal_main_view_t *view, unsigned i,
             : &owned->pass[i].source.string.vertex;
          char **fs_text   = lent ? &lent->fragment[i]
             : &owned->pass[i].source.string.fragment;
-         NSString *vs_src = [NSString stringWithUTF8String:*vs_text];
-         NSString *fs_src = [NSString stringWithUTF8String:*fs_text];
+         bool air         = sem->air[0] && sem->air[1];
+         /* a pass that is Metal's binary already has no source */
+         NSString *vs_src = air ? nil : [NSString stringWithUTF8String:*vs_text];
+         NSString *fs_src = air ? nil : [NSString stringWithUTF8String:*fs_text];
 
          /* Vertex descriptor */
          @try
@@ -9190,40 +9265,67 @@ static BOOL metal_main_view_build_pass(metal_main_view_t *view, unsigned i,
             psd.sampleCount                = 1;
             psd.vertexDescriptor           = vd;
 
-            id<MTLLibrary>             lib = RARCH_AUTORELEASE_R([view->context->device newLibraryWithSource:vs_src options:nil error:&err]);
-            if (err != nil)
+#ifdef METAL_HAVE_AIR
+            if (air)
             {
-               if (lib == nil)
-               {
-                  save_msl = true;
-                  RARCH_ERR("[Metal] Unable to compile vertex shader: %s.\n", err.localizedDescription.UTF8String);
-                  return NO;
-               }
-#if DEBUG
-               RARCH_WARN("[Metal] Warnings compiling vertex shader: %s.\n", err.localizedDescription.UTF8String);
-#endif
+               struct slang_blob *vs_air = sem->air[0];
+               struct slang_blob *fs_air = sem->air[1];
+               sem->air[0]          = NULL;
+               sem->air[1]          = NULL;
+               psd.vertexFunction   = metal_air_function(view->context->device, vs_air);
+               psd.fragmentFunction = metal_air_function(view->context->device, fs_air);
             }
-
-            psd.vertexFunction = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"main0"]);
-
-            lib = RARCH_AUTORELEASE_R([view->context->device newLibraryWithSource:fs_src options:nil error:&err]);
-            if (err != nil)
+            else
+#endif
             {
-               if (lib == nil)
+               id<MTLLibrary> lib = RARCH_AUTORELEASE_R([view->context->device newLibraryWithSource:vs_src options:nil error:&err]);
+               if (err != nil)
                {
-                  save_msl = true;
-                  RARCH_ERR("[Metal] Unable to compile fragment shader: %s.\n", err.localizedDescription.UTF8String);
-                  return NO;
-               }
+                  if (lib == nil)
+                  {
+                     save_msl = true;
+                     RARCH_ERR("[Metal] Unable to compile vertex shader: %s.\n", err.localizedDescription.UTF8String);
+                     return NO;
+                  }
 #if DEBUG
-               RARCH_WARN("[Metal] Warnings compiling fragment shader: %s.\n", err.localizedDescription.UTF8String);
+                  RARCH_WARN("[Metal] Warnings compiling vertex shader: %s.\n", err.localizedDescription.UTF8String);
 #endif
+               }
+
+               psd.vertexFunction = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"main0"]);
+
+               lib = RARCH_AUTORELEASE_R([view->context->device newLibraryWithSource:fs_src options:nil error:&err]);
+               if (err != nil)
+               {
+                  if (lib == nil)
+                  {
+                     save_msl = true;
+                     RARCH_ERR("[Metal] Unable to compile fragment shader: %s.\n", err.localizedDescription.UTF8String);
+                     return NO;
+                  }
+#if DEBUG
+                  RARCH_WARN("[Metal] Warnings compiling fragment shader: %s.\n", err.localizedDescription.UTF8String);
+#endif
+               }
+               psd.fragmentFunction = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"main0"]);
             }
-            psd.fragmentFunction = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"main0"]);
 
             err = nil; /* not a warning of the library's */
-            id<MTLRenderPipelineState> state = RARCH_AUTORELEASE_R(
-                  [view->context->device newRenderPipelineStateWithDescriptor:psd error:&err]);
+            id<MTLRenderPipelineState> state = nil;
+            if (!air || (psd.vertexFunction && psd.fragmentFunction))
+               state = RARCH_AUTORELEASE_R(
+                     [view->context->device newRenderPipelineStateWithDescriptor:psd error:&err]);
+#ifdef METAL_HAVE_AIR
+            if (air && !state)
+            {
+               RARCH_WARN("[Metal] Pass %u's binary makes no pipeline: %s."
+                     " Passes go to Metal as source from here on.\n", i,
+                     err ? err.localizedDescription.UTF8String : "no function");
+               metal_air_refused = true;
+               metal_pass_semantics_clear(sem);
+               continue; /* the same variant again, as source */
+            }
+#endif
             if (variant)
                RARCH_STRUCT_ASSIGN(e->pass[i]._viewerState, state);
             else
@@ -9238,7 +9340,7 @@ static BOOL metal_main_view_build_pass(metal_main_view_t *view, unsigned i,
 
          } @finally
          {
-            if (save_msl && !lent)
+            if (save_msl && !lent && vs_src)
             {
                NSError *err = nil;
                NSString *basePath = [[NSString stringWithUTF8String:shader->pass[i].source.path] stringByDeletingPathExtension];
@@ -9272,6 +9374,7 @@ static BOOL metal_main_view_build_pass(metal_main_view_t *view, unsigned i,
             *vs_text = NULL;
             *fs_text = NULL;
          }
+         variant++;
       }
       for (unsigned j = 0; j < SLANG_CBUFFER_MAX; j++)
       {

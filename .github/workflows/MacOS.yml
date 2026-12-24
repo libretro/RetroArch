@@ -208,3 +208,9 @@ jobs:
       run: |
         set -o pipefail
         HARNESS_CORE_HW_METAL=1 SAN=none GFX_INSTRUMENT=1 DRIVER=metal CYCLES=1 make -C samples/gfx/threaded_video MINVERFLAGS="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" check-driver
+
+    - name: Presets as rslc's binaries and as source, one picture
+      if: ${{ !cancelled() }}
+      run: |
+        python3 samples/gfx/metal_air/run.py --retroarch ./retroarch \
+          --output "$RUNNER_TEMP/metal-air"

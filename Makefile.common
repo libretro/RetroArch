@@ -2257,6 +2257,11 @@ ifeq ($(HAVE_RSLC),1)
    OBJ += $(LIBRETRO_COMM_DIR)/gfx/shaders/rslc_front.o \
           $(LIBRETRO_COMM_DIR)/gfx/shaders/rslc_ir.o \
           $(LIBRETRO_COMM_DIR)/gfx/shaders/rslc_emit.o
+   # Metal's binary shader format, for the Metal driver
+   ifeq ($(HAVE_METAL),1)
+      DEFINES += -DRSLC_AIR
+      OBJ += $(LIBRETRO_COMM_DIR)/gfx/shaders/rslc_air.o
+   endif
 endif
 
 ifeq ($(HAVE_SHADERS_COMMON), 1)

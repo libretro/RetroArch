@@ -440,6 +440,8 @@ jobs:
           ./rh265_lossless_test_volatile
       - name: Retained Metal lease ownership and completion
         run: python3 samples/gfx/metal_frame/run.py --mock
+      - name: Metal pass builder on rslc's binaries, and its way back to source
+        run: python3 samples/gfx/metal_air/metal_air.py
 
   video-thread-state:
     name: The video thread reads its snapshot
@@ -924,6 +926,19 @@ jobs:
         with:
           path: ~/.apt-cache
           key: ${{ steps.apt.outputs.key }}
+
+      - name: Build and run slang_air_test (ASan + UBSan)
+        shell: bash
+        working-directory: samples/gfx/metal_air
+        run: |
+          set -eu
+          # The real slang_process(): a pass for the Metal driver as the
+          # .metallib rslc makes, bound as its source is, or as source
+          # when a stage has no such form.
+          make clean SANITIZER=address,undefined && make -j$(nproc) all SANITIZER=address,undefined
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+             timeout 300 make check SANITIZER=address,undefined
+          make clean
 
       - name: Build and run slang_hlsl_backend_test (ASan + UBSan)
         shell: bash

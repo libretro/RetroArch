@@ -1491,6 +1491,38 @@ static char *slang_rslc_print_stage(const char *source,
    return text;
 }
 
+/* Hangs one stage's .metallib on @blob, its SPIR-V; one already there,
+ * from a pass that shares the blob, stands. */
+static bool slang_rslc_air_stage(const char *source,
+      enum glslang_compile_stage stage, const struct slang_text_target *t,
+      const struct rslc_remap *rm, struct slang_blob *blob)
+{
+   struct rslc_opts   opts;
+   struct rslc_result res;
+   char               err[256];
+
+   if (!blob)
+      return false;
+   if (blob->air)
+      return true;
+   memset(&opts, 0, sizeof(opts));
+   opts.dst     = RSLC_DST_AIR;
+   opts.version = t->version;
+   opts.remap   = rm;
+   opts.err     = err;
+   opts.err_cap = sizeof(err);
+   err[0]       = '\0';
+   if (!slang_rslc_run(source, NULL, strlen(source),
+            stage == GLSLANG_COMPILE_STAGE_VERTEX
+            ? RSLC_STAGE_VERTEX : RSLC_STAGE_FRAGMENT, &opts, &res))
+   {
+      RARCH_WARN("[Slang] No Metal binary for the stage: %s\n", err);
+      return false;
+   }
+   blob->air = slang_blob_adopt_result(&res, &opts);
+   return blob->air != NULL;
+}
+
 char *slang_print_stage(const char *source, bool fragment,
       const struct slang_text_target *t)
 {
@@ -1529,6 +1561,14 @@ static void slang_output_print_text(glslang_output *output,
       const char *vertex_source, const char *fragment_source,
       const struct slang_text_target *text)
 {
+   if (text->air)
+   {
+      if (slang_rslc_air_stage(vertex_source, GLSLANG_COMPILE_STAGE_VERTEX,
+               text, NULL, output->vertex_blob))
+         slang_rslc_air_stage(fragment_source, GLSLANG_COMPILE_STAGE_FRAGMENT,
+               text, NULL, output->fragment_blob);
+      return;
+   }
    output->vertex_text = slang_rslc_print_stage(vertex_source,
          GLSLANG_COMPILE_STAGE_VERTEX, text, NULL);
    if (output->vertex_text)
@@ -1776,8 +1816,14 @@ static bool slang_compile_pass(const char *shader_path,
       glslang_output_set_blob(output, false, blob);
 #if defined(HAVE_RSLC)
       if (text && !strcmp(used, "rslc"))
-         output->vertex_text = slang_rslc_print_stage(vertex_source,
-               GLSLANG_COMPILE_STAGE_VERTEX, text, NULL);
+      {
+         if (text->air)
+            slang_rslc_air_stage(vertex_source, GLSLANG_COMPILE_STAGE_VERTEX,
+                  text, NULL, output->vertex_blob);
+         else
+            output->vertex_text = slang_rslc_print_stage(vertex_source,
+                  GLSLANG_COMPILE_STAGE_VERTEX, text, NULL);
+      }
 #endif
 
       /* The vertex source is dead now; release it before the fragment
@@ -1794,6 +1840,10 @@ static bool slang_compile_pass(const char *shader_path,
       }
       glslang_output_set_blob(output, true, blob);
 #if defined(HAVE_RSLC)
+      if (text && text->air && output->vertex_blob->air
+            && !strcmp(used, "rslc"))
+         slang_rslc_air_stage(fragment_source, GLSLANG_COMPILE_STAGE_FRAGMENT,
+               text, NULL, output->fragment_blob);
       if (text && !strcmp(used, "rslc") && output->vertex_text)
          output->fragment_text = slang_rslc_print_stage(fragment_source,
                GLSLANG_COMPILE_STAGE_FRAGMENT, text, NULL);
@@ -1913,6 +1963,8 @@ static bool slang_remap_stage(const char *source,
    }
    if (!(*blob = slang_blob_adopt_result(&res, &opts)))
       return false;
+   if (text && text->air)
+      return slang_rslc_air_stage(source, stage, text, rm, *blob);
    if (text && !(*printed = slang_rslc_print_stage(source, stage, text, rm)))
       return false;
    return true;
@@ -2570,14 +2622,17 @@ error:
 #endif
 
 
-/* With @lent, @shader_info is only read */
-static bool slang_process_pass(
+/* With @lent, @shader_info is only read.  With @air_refused the pass is
+ * made as Metal's binary: set when it cannot be, with nothing kept in
+ * @out, and the caller makes the pass again without. */
+static bool slang_process_pass_as(
       struct video_shader*   shader_info,
       slang_lent_t*          lent,
       unsigned               pass_number,
       enum rarch_shader_type dst_type,
       unsigned               version,
       const semantics_map_t* semantics_map,
+      bool                  *air_refused,
       pass_semantics_t*      out)
 {
    glslang_output          output;
@@ -2591,11 +2646,12 @@ static bool slang_process_pass(
    /* D3D and Metal take the compiler's own HLSL / MSL when it prints
     * one; the other destinations cross the SPIR-V */
    memset(&text, 0, sizeof(text));
-   text.version = version;
+   text.air     = air_refused != NULL;
+   text.version = text.air ? semantics_map->air_target : version;
    text.hlsl    = dst_type == RARCH_SHADER_HLSL;
-   text.msl     = dst_type == RARCH_SHADER_METAL;
+   text.msl     = dst_type == RARCH_SHADER_METAL && !text.air;
    if (!glslang_compile_shader_text(pass->source.path, &output, NULL,
-            text.hlsl || text.msl ? &text : NULL))
+            text.hlsl || text.msl || text.air ? &text : NULL))
       return false;
 
    if (!slang_parameters_merge(&output.meta, shader_info, pass_number,
@@ -2623,7 +2679,12 @@ static bool slang_process_pass(
       if (!slang_compile_colour(pass->source.path, output.vertex, output.vertex_len,
                output.fragment, output.fragment_len, pass_number == 0, &text,
                &result, &vb, &fb, &vt, &ft)
-            || result == SLANG_RECT_UNSUPPORTED) goto error;
+            || result == SLANG_RECT_UNSUPPORTED)
+      {
+         if (text.air)
+            goto no_air;
+         goto error;
+      }
       if (vb)
       {
          glslang_output_set_blob(&output, false, vb);
@@ -2678,7 +2739,7 @@ static bool slang_process_pass(
       }
 #if defined(HAVE_RSLC)
       /* the compiler printed the stages: it prints them remapped too */
-      if (     output.vertex_text
+      if (     (output.vertex_text || text.air)
             && slang_compile_remapped(pass->source.path,
                   output.vertex, output.vertex_len,
                   output.fragment, output.fragment_len,
@@ -2698,6 +2759,8 @@ static bool slang_process_pass(
             output.fragment_text = ft;
          }
       }
+      else if (text.air)
+         goto no_air;
       else
 #endif
 #if !defined(SLANG_RSLC_ONLY)
@@ -2758,6 +2821,24 @@ static bool slang_process_pass(
    *vs_text = NULL;
    *fs_text = NULL;
 
+   if (text.air)
+   {
+      if (     !slang_output_has_tables(&output)
+            || !output.vertex_blob->air || !output.fragment_blob->air)
+         goto no_air;
+      if (!slang_process_reflection(NULL, &output,
+               shader_info, lent, pass_number, semantics_map, out))
+         goto error;
+      /* rslc's Metal binary has the buffers its MSL has */
+      out->cbuffers[SLANG_CBUFFER_UBO].binding = 0;
+      out->cbuffers[SLANG_CBUFFER_PC].binding  = 1;
+      out->air[0] = slang_blob_ref(output.vertex_blob->air);
+      out->air[1] = slang_blob_ref(output.fragment_blob->air);
+      RARCH_LOG("[Slang] Made Metal's binary of the pass.\n");
+      glslang_output_free(&output);
+      return true;
+   }
+
    if (output.vertex_text && output.fragment_text
          && slang_output_has_tables(&output))
    {
@@ -2800,6 +2881,36 @@ error:
    *fs_text = NULL;
    glslang_output_free(&output);
    return false;
+
+no_air:
+   *air_refused = true;
+   glslang_output_free(&output);
+   return false;
+}
+
+static bool slang_process_pass(
+      struct video_shader*   shader_info,
+      slang_lent_t*          lent,
+      unsigned               pass_number,
+      enum rarch_shader_type dst_type,
+      unsigned               version,
+      const semantics_map_t* semantics_map,
+      pass_semantics_t*      out)
+{
+   out->air[0] = NULL;
+   out->air[1] = NULL;
+   if (semantics_map->air && dst_type == RARCH_SHADER_METAL)
+   {
+      bool refused = false;
+      if (slang_process_pass_as(shader_info, lent, pass_number, dst_type,
+               version, semantics_map, &refused, out))
+         return true;
+      if (!refused)
+         return false;
+      RARCH_LOG("[Slang] The pass goes to Metal as source.\n");
+   }
+   return slang_process_pass_as(shader_info, lent, pass_number, dst_type,
+         version, semantics_map, NULL, out);
 }
 
 bool slang_process(

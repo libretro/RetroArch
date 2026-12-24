@@ -15,6 +15,16 @@ typedef void (^dispatch_block_t)(void);
 #define QOS_CLASS_USER_INITIATED 0x19
 #define DISPATCH_QUEUE_PRIORITY_DEFAULT 0
 dispatch_queue_t dispatch_get_global_queue(long identifier, unsigned long flags);
+#ifdef __OBJC__
+typedef id dispatch_data_t; /* an object there, as the SDK has it */
+#else
+typedef struct dispatch_data_s *dispatch_data_t;
+#endif
+dispatch_data_t dispatch_data_create(const void *buffer, unsigned long size,
+      dispatch_queue_t queue, dispatch_block_t destructor);
+#if !__has_feature(objc_arc)
+#define dispatch_release(x) ((void)(x))
+#endif
 void dispatch_async(dispatch_queue_t queue, dispatch_block_t block);
 dispatch_queue_t dispatch_queue_create(const char *, dispatch_queue_attr_t);
 void dispatch_async_f(dispatch_queue_t, void *, dispatch_function_t);

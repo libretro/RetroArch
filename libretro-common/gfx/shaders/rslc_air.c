@@ -2441,7 +2441,7 @@ static uint32_t air_pack(struct air_emit *e, uint32_t v, uint32_t n, bool sgn)
 
 static uint32_t air_unpack(struct air_emit *e, uint32_t v, uint32_t n, bool sgn)
 {
-   uint32_t s[4], i, bits = 32 / n;
+   uint32_t s[4] = { 0, 0, 0, 0 }, i, bits = 32 / n;
    for (i = 0; i < n; i++)
       s[i] = air_bin(e, sgn ? AIR_ASHR : AIR_LSHR,
             air_bin(e, AIR_SHL, v, air_ci(e, 32 - bits * (i + 1))), air_ci(e, 32 - bits));

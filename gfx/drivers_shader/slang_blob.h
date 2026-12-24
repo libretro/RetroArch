@@ -49,6 +49,8 @@ struct slang_blob
    const struct rslc_reflect *refl;     /* NULL: a module without tables */
    const uint32_t            *words;    /* into mem */
    size_t                     nwords;
+   struct slang_blob         *air;      /* the stage as Metal's binary, one
+                                           reference; NULL unless asked for */
    retro_atomic_int_t         refs;
    char                       key[32];  /* the pass key it is listed under */
    bool                       fragment;

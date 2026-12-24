@@ -76,6 +76,7 @@ struct slang_blob *slang_blob_ref(struct slang_blob *b)
 
 static void slang_blob_free(struct slang_blob *b)
 {
+   slang_blob_unref(b->air);
    if (b->free_fn)
       b->free_fn(b->ud, b->mem);
    else
