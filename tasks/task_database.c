@@ -153,13 +153,6 @@ static bool scan_results_add_internal(scan_results_t *sr,
    return true;
 }
 
-static bool scan_results_add_owned_path(scan_results_t *sr,
-   char *entry_path, const char *entry_label,
-   const char *db_crc, const char *db_name)
-{
-   return scan_results_add_internal(sr, entry_path, false, entry_label, db_crc, db_name);
-}
-
 static void scan_result_drop_path(scan_result_t *result)
 {
    if (!result->entry_label[-1])
@@ -3149,7 +3142,9 @@ static bool task_database_result_add(manual_scan_handle_t *_db,
    char* db_crc                   = (db_crc_len <= sizeof(db_crc_buf))
       ? db_crc_buf
       : (char*)malloc(db_crc_len);
+   char entry_path_buf[512];
    char *entry_path_str;
+   size_t entry_path_size;
    char *hash                     = NULL;
    const char *db_ref             = db_playlist_base_str;
    const char         *db_path    =
@@ -3161,16 +3156,18 @@ static bool task_database_result_add(manual_scan_handle_t *_db,
    bool join_member  = member_len
          && path_len < PATH_MAX_LENGTH - 1;
 
-   /* Build the retained path once, with the same limit as the file
-    * browser. Include the member for the multidisk test below. */
+   /* Short paths are copied into result metadata after identification.
+    * Longer paths transfer their allocation. Keep the browser's limit. */
    if (path_len >= PATH_MAX_LENGTH)
       path_len = PATH_MAX_LENGTH - 1;
    if (!join_member)
       member_len = 0;
    else if (member_len > PATH_MAX_LENGTH - path_len - 2)
       member_len = PATH_MAX_LENGTH - path_len - 2;
-   if (!db_crc || !db_path || !(entry_path_str = (char*)malloc(
-               path_len + member_len + (join_member ? 2 : 1))))
+   entry_path_size = path_len + member_len + (join_member ? 2 : 1);
+   if (!db_crc || !db_path || !(entry_path_str =
+            entry_path_size <= sizeof(entry_path_buf) ? entry_path_buf
+            : (char*)malloc(entry_path_size)))
    {
       if (db_crc != db_crc_buf)
          free(db_crc);
@@ -3239,8 +3236,8 @@ static bool task_database_result_add(manual_scan_handle_t *_db,
 
    /* Accumulate result instead of immediately updating playlist */
 
-   if (!scan_results_add_owned_path(&_db->scan_results, entry_path_str,
-            entry_lbl, db_crc, db_ref))
+   if (!scan_results_add_internal(&_db->scan_results, entry_path_str,
+            entry_path_str == entry_path_buf, entry_lbl, db_crc, db_ref))
       RARCH_ERR("[Scanner] Failed to add result for: \"%s\".\n", entry_lbl);
 
    if (db_crc != db_crc_buf)
