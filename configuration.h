@@ -1374,6 +1374,7 @@ typedef struct settings
 
       bool ai_service_enable;
       bool ai_service_pause;
+      bool nfc_hardware_reader;
 
       bool gamemode_enable;
       bool win32_power_plan;

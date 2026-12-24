@@ -1676,6 +1676,7 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_MENU_WALLPAPER_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_MENU_WALLPAPER)
 #define MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN)
 #define MENU_ENUM_LABEL_NFC_TAG_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_NFC_TAG)
+#define MENU_ENUM_LABEL_NFC_HARDWARE_READER_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_NFC_HARDWARE_READER)
 #define MENU_ENUM_LABEL_VIDEO_FILTER_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_VIDEO_FILTER)
 #define MENU_ENUM_LABEL_OVERLAY_DIRECTORY_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_OVERLAY_DIRECTORY)
 #define MENU_ENUM_LABEL_OSK_OVERLAY_DIRECTORY_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_OSK_OVERLAY_DIRECTORY)
@@ -3598,6 +3599,7 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_MENU_WALLPAPER_STR "menu_wallpaper"
 #define MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN_STR "audio_dsp_plugin"
 #define MENU_ENUM_LABEL_NFC_TAG_STR "nfc_tag"
+#define MENU_ENUM_LABEL_NFC_HARDWARE_READER_STR "nfc_hardware_reader"
 #define MENU_ENUM_LABEL_VIDEO_FILTER_STR "video_filter"
 #define MENU_ENUM_LABEL_OVERLAY_DIRECTORY_STR "overlay_directory"
 #define MENU_ENUM_LABEL_OSK_OVERLAY_DIRECTORY_STR "osk_overlay_directory"

@@ -5189,6 +5189,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          if (!nfc_reader_get_interface(
                   (struct retro_nfc_interface*)data, runloop_calendar_held))
             return false;
+         command_event(CMD_EVENT_NFC_HARDWARE, NULL);
          break;
       case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT:
          {

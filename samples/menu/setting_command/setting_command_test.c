@@ -2410,6 +2410,28 @@ static void lane_nfc_tag(const char *dir)
    CHECK(!*settings->paths.path_nfc_tag, "nfc tag: row shows \"%s\" for no tag",
          settings->paths.path_nfc_tag);
 
+#ifdef HAVE_NFC_LINUX
+   /* The physical reader is used only once its row says so */
+   {
+      rarch_setting_t *hw = menu_setting_find_enum(
+            MENU_ENUM_LABEL_NFC_HARDWARE_READER);
+      CHECK(hw && !settings->bools.nfc_hardware_reader
+            && !(nfc_reader_flags() & NFC_READER_FLAG_HARDWARE),
+            "nfc tag: physical reader in use unasked");
+      if (hw)
+      {
+         menu_action_handle_setting(hw, 0, MENU_ACTION_RIGHT, false);
+         CHECK(settings->bools.nfc_hardware_reader
+               && (nfc_reader_flags() & NFC_READER_FLAG_HARDWARE),
+               "nfc tag: physical reader not started by its row");
+         menu_action_handle_setting(hw, 0, MENU_ACTION_START, false);
+         CHECK(!settings->bools.nfc_hardware_reader
+               && !(nfc_reader_flags() & NFC_READER_FLAG_HARDWARE),
+               "nfc tag: physical reader not stopped by its row");
+      }
+   }
+#endif
+
    nfc_reader_deinit();
    CHECK(!nfc_quick_menu_has_row(), "nfc tag: row after the core left");
    filestream_delete(tag_path);

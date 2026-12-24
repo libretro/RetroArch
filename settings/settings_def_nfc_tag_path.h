@@ -11,3 +11,8 @@ S_PATH_DS(path_nfc_tag, NFC_TAG,
       "NFC Tag",
       "The tag file on the core's NFC reader. Start takes the tag off.")
 #endif
+S_BOOL(nfc_hardware_reader, NFC_HARDWARE_READER,
+      "nfc_hardware_reader",
+      DEFAULT_NFC_HARDWARE_READER, SD_FLAG_NONE, 0, CMD_EVENT_NFC_HARDWARE,
+      "NFC Hardware Reader",
+      "Read and write the tag on the NFC reader of this device while no tag file is placed.")

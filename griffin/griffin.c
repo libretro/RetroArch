@@ -1745,6 +1745,9 @@ RETROARCH
 #endif
 #include "../calendar_time.c"
 #include "../nfc/nfc_reader.c"
+#ifdef HAVE_NFC_LINUX
+#include "../nfc/drivers/nfc_linux.c"
+#endif
 #ifdef HAVE_RUNAHEAD
 #include "../runahead.c"
 #endif

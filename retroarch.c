@@ -4268,6 +4268,15 @@ bool command_event(enum event_command cmd, void *data)
          }
          break;
       }
+      case CMD_EVENT_NFC_HARDWARE:
+#ifdef HAVE_NFC_LINUX
+         if (     config_get_ptr()->bools.nfc_hardware_reader
+               && (nfc_reader_flags() & NFC_READER_FLAG_REQUESTED))
+            nfc_reader_hw_start(&nfc_transport_linux);
+         else
+            nfc_reader_hw_stop();
+#endif
+         break;
       case CMD_EVENT_VIDEO_FILTER_INIT:
       {
 #ifdef HAVE_VIDEO_FILTER

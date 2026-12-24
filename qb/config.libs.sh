@@ -193,6 +193,13 @@ fi
 
 check_platform 'Linux Win32' CDROM 'CD-ROM is' user
 
+if [ "$OS" = 'Linux' ]; then
+   check_header '' NFC_LINUX linux/netlink.h linux/genetlink.h
+fi
+
+check_platform Linux NFC_LINUX 'The Linux NFC reader is' true
+check_enabled THREADS NFC_LINUX 'the Linux NFC reader' 'Threads are' false
+
 if [ "$OS" = 'Win32' ]; then
    add_opt DYLIB yes
 else

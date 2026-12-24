@@ -2414,6 +2414,10 @@
 
 #define DEFAULT_AI_SERVICE_PAUSE false
 
+/* Serve the NFC reader of a core from a physical one while no tag file
+ * is placed */
+#define DEFAULT_NFC_HARDWARE_READER false
+
 #define DEFAULT_AI_SERVICE_MODE 1
 
 #define DEFAULT_AI_SERVICE_URL "http://localhost:4404/"

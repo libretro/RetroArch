@@ -44,6 +44,7 @@ HAVE_IMAGEVIEWER=no        # Built-in image viewer support
 HAVE_VIDEOPROCESSOR=auto   # Enable video processor core
 HAVE_WEBMPLAYER=no         # Built-in WebM/MP4 movie player
 HAVE_CDROM=auto            # CD-ROM support
+HAVE_NFC_LINUX=auto        # NFC reader on the Linux NFC stack
 HAVE_BLUETOOTH=no          # Bluetooth support
 HAVE_WIFI=no               # wifi driver support
 HAVE_GAME_AI=no

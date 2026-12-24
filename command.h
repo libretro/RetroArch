@@ -133,6 +133,8 @@ enum event_command
    CMD_EVENT_VIDEO_FILTER_INIT,
    /* Puts the NFC Tag setting's file on the reader, or empties it. */
    CMD_EVENT_NFC_TAG,
+   /* Starts or stops the physical NFC reader, as its setting says. */
+   CMD_EVENT_NFC_HARDWARE,
    /* Initializes overlay. */
    CMD_EVENT_OVERLAY_INIT,
    /* Frees or caches overlay. */

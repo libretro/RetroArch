@@ -7833,8 +7833,14 @@ static int menu_displaylist_parse_load_content_settings(
             count++;
 
       if (nfc_reader_flags() & NFC_READER_FLAG_REQUESTED)
+      {
          count += menu_displaylist_add_setting(list, settings,
                MENU_ENUM_LABEL_NFC_TAG, PARSE_ONLY_PATH, false);
+#ifdef HAVE_NFC_LINUX
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_NFC_HARDWARE_READER, PARSE_ONLY_BOOL, false);
+#endif
+      }
 
 #ifdef HAVE_SCREENSHOTS
       if (settings->bools.quick_menu_show_take_screenshot)
