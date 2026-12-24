@@ -71,7 +71,8 @@
 #define RSX_MAX_TEXTURE_VERTICES 4096 /* Set > 0 for preallocated texture vertices */
 #define RSX_MAX_FONT_VERTICES 8192
 #define RSX_FONT_VERTEX_PAGES 8
-#define RSX_FONT_VERTEX_LABEL 198
+/* A label of its own: RSX_FRAME_LABEL (198) counts on another serial */
+#define RSX_FONT_VERTEX_LABEL 197
 /* Largest triangle-list draw that fits a page */
 #define RSX_FONT_VERTEX_CHUNK (RSX_MAX_FONT_VERTICES - RSX_MAX_FONT_VERTICES % 3)
 
