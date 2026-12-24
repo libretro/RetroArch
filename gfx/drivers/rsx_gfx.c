@@ -114,7 +114,8 @@ typedef struct
    float offset[4];
 } rsx_viewport_t;
 
-typedef struct __attribute__((aligned(128)))
+/* Packed: each font keeps 64K of these. The RSX takes any stride. */
+typedef struct
 {
    float x, y;
    float u, v;
@@ -378,6 +379,8 @@ static uint32_t rsx_retired_memory_serial;
 static bool rsx_retired_memory_queued;
 static bool rsx_labels_initialized;
 
+static void rsx_wait_rsx_idle(gcmContextData *context);
+
 static void rsx_collect_retired_memory(void)
 {
    uint32_t done;
@@ -439,7 +442,7 @@ static void rsx_release_memory(rsx_t *rsx, void *memory)
    if (here && rsx_retire_memory(memory))
       return;
    if (rsx && rsx->context)
-      rsxFinish(rsx->context, 0);
+      rsx_wait_rsx_idle(rsx->context);
    rsxFree(memory);
 }
 
@@ -798,7 +801,7 @@ static void rsx_font_free(void *data,
     *
     * Previously #if 0'd out, leaking font RSX memory on every
     * font scale change or context reset. */
-   rsxFinish(font->rsx->context, 0);
+   rsx_wait_rsx_idle(font->rsx->context);
 
    /* Kept in texture memory, the atlas's last buffer went to
     * rsx_font_storage_free with the font driver's */
@@ -1638,12 +1641,37 @@ static bool rsx_tasks_finder(retro_task_t *task,void *userdata) { return task; }
 task_finder_data_t rsx_tasks_finder_data = {rsx_tasks_finder, NULL};
 #endif
 
+/* The display buffers and the depth buffer (the last slot) outlive the
+ * driver: one may be on screen while it restarts, and the next driver
+ * takes them over instead of 40 MB more at 1080p. */
+#define RSX_SCREEN_SLOTS (RSX_MAX_BUFFERS + RSX_MAX_MENU_BUFFERS + 1)
+static struct
+{
+   void *memory;
+   u32 size;
+} rsx_screen_memory[RSX_SCREEN_SLOTS];
+
+static void *rsx_screen_memalign(unsigned slot, u32 size)
+{
+   if (rsx_screen_memory[slot].memory)
+   {
+      if (rsx_screen_memory[slot].size == size)
+         return rsx_screen_memory[slot].memory;
+      /* Another screen mode: freed some frames later. Left alone when
+       * the queue is full, as it may be on screen. */
+      rsx_retire_memory(rsx_screen_memory[slot].memory);
+   }
+   rsx_screen_memory[slot].memory = rsxMemalign(64, size);
+   rsx_screen_memory[slot].size   = size;
+   return rsx_screen_memory[slot].memory;
+}
+
 static int rsx_make_buffer(rsx_buffer *buffer, u16 width, u16 height, int id)
 {
    int depth         = sizeof(u32);
    int pitch         = depth * width;
    int size          = depth * width * height;
-   if (!(buffer->ptr = (uint32_t*)rsxMemalign (64, size)))
+   if (!(buffer->ptr = (uint32_t*)rsx_screen_memalign(id, size)))
       goto error;
 
    if (rsxAddressToOffset(buffer->ptr, &buffer->offset) != 0)
@@ -1660,8 +1688,6 @@ static int rsx_make_buffer(rsx_buffer *buffer, u16 width, u16 height, int id)
    return 1;
 
 error:
-   if (buffer->ptr)
-      rsxFree (buffer->ptr);
    buffer->ptr = NULL;
    return 0;
 }
@@ -1698,28 +1724,21 @@ static int rsx_flip(gcmContextData *context, s32 buffer)
 
 #define GCM_LABEL_INDEX		255
 
-static void rsx_wait_finish(gcmContextData *context, u32 sLabelVal)
-{
-  rsxSetWriteBackendLabel(context, GCM_LABEL_INDEX, sLabelVal);
-
-  rsxFlushBuffer(context);
-
-  while(*(vu32 *)gcmGetLabelAddress(GCM_LABEL_INDEX) != sLabelVal)
-    usleep(30);
-
-  sLabelVal++;
-}
-
+/* Until the RSX is past everything issued. Each wait has a value of its
+ * own: with a constant, the one the last wait left ended the next at
+ * once. */
 static void rsx_wait_rsx_idle(gcmContextData *context)
 {
-  u32 sLabelVal = 1;
-
-  rsxSetWriteBackendLabel(context, GCM_LABEL_INDEX, sLabelVal);
-  rsxSetWaitLabel(context, GCM_LABEL_INDEX, sLabelVal);
-
-  sLabelVal++;
-
-  rsx_wait_finish(context, sLabelVal);
+   static u32 serial;
+   volatile u32 *label = (volatile u32*)gcmGetLabelAddress(GCM_LABEL_INDEX);
+   if (!serial)
+      *label = 0;
+   if (!++serial)
+      serial = 1;
+   rsxSetWriteBackendLabel(context, GCM_LABEL_INDEX, serial);
+   rsxFlushBuffer(context);
+   while (*label != serial)
+      usleep(30);
 }
 
 /* Until every flip queued has happened: parked on the flip handler's
@@ -1832,7 +1851,7 @@ static gcmContextData *rsx_init_screen(rsx_t* gcm)
 #endif
 
    gcm->depth_pitch  = res.width * sizeof(u32);
-   if (!(gcm->depth_buffer = (u32 *)rsxMemalign(64, (res.height * gcm->depth_pitch))))  /* Beware, if was (res.height * gcm->depth_pitch) * 2 */
+   if (!(gcm->depth_buffer = (u32 *)rsx_screen_memalign(RSX_SCREEN_SLOTS - 1, (res.height * gcm->depth_pitch))))  /* Beware, if was (res.height * gcm->depth_pitch) * 2 */
       goto error;
 
    rsxAddressToOffset(gcm->depth_buffer, &gcm->depth_offset);
@@ -1844,7 +1863,7 @@ static gcmContextData *rsx_init_screen(rsx_t* gcm)
 error:
 #if 0
    if (context)
-      rsxFinish(context, 0);
+      rsx_wait_rsx_idle(context);
 
    if (gcm->host_addr)
       free(gcm->host_addr);
@@ -3507,6 +3526,7 @@ static bool rsx_suppress_screensaver(void* data, bool enable) { return false; }
 
 static void rsx_free(void* data)
 {
+   unsigned i;
    rsx_t* gcm = (rsx_t*)data;
 
    if (!gcm)
@@ -3514,35 +3534,33 @@ static void rsx_free(void* data)
 
    rsxClearSurface(gcm->context, GCM_CLEAR_Z);
    gcmSetWaitFlip(gcm->context);
-#if 0
-   /* TODO fix crash on loading core */
+   /* Nothing below is read by the RSX any more. The screen's own
+    * memory stays (rsx_screen_memalign()). */
+   rsx_wait_rsx_idle(gcm->context);
+
+#ifdef HAVE_OVERLAY
+   rsx_free_overlay(gcm);
+#endif
+   for (i = 0; i < RSX_MAX_TEXTURES; i++)
+      if (gcm->texture[i].data)
+         rsxFree(gcm->texture[i].data);
+   if (gcm->menu_texture.data)
+      rsxFree(gcm->menu_texture.data);
+   if (gcm->white_texture)
+   {
+      rsxFree(gcm->white_texture->data);
+      free(gcm->white_texture);
+   }
    if (gcm->vertices)
       rsxFree(gcm->vertices);
    if (gcm->texture_vertices)
       rsxFree(gcm->texture_vertices);
-   for (i = 0; i < RSX_MAX_TEXTURES; i++)
-   {
-      if (gcm->texture[i].data)
-         rsxFree(gcm->texture[i].data);
-   }
-   if (gcm->menu_texture.data)
-     rsxFree(gcm->menu_texture.data);
-   if (gcm->white_texture)
-     rsx_unload_texture_internal(gcm, (uintptr_t)gcm->white_texture);
-   for (i = 0; i < RSX_MAX_BUFFERS; i++)
-     rsxFree(gcm->buffers[i].ptr);
-#if defined(HAVE_MENU_BUFFER)
-   for (i = 0; i < RSX_MAX_MENU_BUFFERS; i++)
-     rsxFree(gcm->menuBuffers[i].ptr);
-#endif
-   if (gcm->depth_buffer)
-     rsxFree(gcm->depth_buffer);
-   if (gcm->fp_buffer)
-     rsxFree(gcm->fp_buffer);
-
-   rsxFinish(gcm->context, 1);
-   free(gcm->host_addr);
-#endif
+   for (i = 0; i < RSX_MAX_SHADERS; i++)
+      if (gcm->fp_buffer[i])
+         rsxFree(gcm->fp_buffer[i]);
+   for (i = 0; i < RSX_CRT_MODES; i++)
+      if (gcm->crt_fp_buffer[i])
+         rsxFree(gcm->crt_fp_buffer[i]);
    free (gcm);
 }
 
