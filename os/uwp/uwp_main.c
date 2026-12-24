@@ -94,6 +94,16 @@
 /* An activation factory of the runtime class named by a wide literal. */
 #define UWP_FACTORY(cls, iid) uwp_get_factory(cls, UWP_STRLEN(cls), iid)
 
+/* How many waits on an asynchronous operation can be under way without
+ * one of them allocating its state. */
+#define UWP_AWAIT_POOL 4
+
+/* The CoreWindow, lent to the thread that owns it; NULL on any other,
+ * which has none. Not counted. */
+#define UWP_THREAD_WINDOW() \
+   ((uwp_app.window && GetCurrentThreadId() == uwp_app.window_thread) \
+    ? uwp_app.window : NULL)
+
 #define UWP_KEY_DOWN(win, key) \
    (uwp_key_state(win, key) & CoreVirtualKeyStates_Down)
 #define UWP_KEY_LOCKED(win, key) \
@@ -119,7 +129,6 @@ typedef __x_ABI_CWindows_CApplicationModel_CISuspendingDeferral uwp_ISuspendingD
 typedef __x_ABI_CWindows_CApplicationModel_CActivation_CIActivatedEventArgs uwp_IActivatedEventArgs;
 typedef __x_ABI_CWindows_CApplicationModel_CActivation_CIProtocolActivatedEventArgs uwp_IProtocolActivatedEventArgs;
 typedef __x_ABI_CWindows_CUI_CCore_CICoreWindow uwp_ICoreWindow;
-typedef __x_ABI_CWindows_CUI_CCore_CICoreWindowStatic uwp_ICoreWindowStatic;
 typedef __x_ABI_CWindows_CUI_CCore_CICoreDispatcher uwp_ICoreDispatcher;
 typedef __x_ABI_CWindows_CUI_CCore_CICoreAcceleratorKeys uwp_ICoreAcceleratorKeys;
 typedef __x_ABI_CWindows_CUI_CCore_CIAcceleratorKeyEventArgs uwp_IAcceleratorKeyEventArgs;
@@ -216,8 +225,6 @@ static const GUID uwp_iid_IPackageCatalogStatics =
    {0xa18c9696,0xe65b,0x4634,{0xba,0x21,0x5e,0x63,0xeb,0x72,0x44,0xa7}};
 static const GUID uwp_iid_IProtocolActivatedEventArgs =
    {0x6095f4dd,0xb7c0,0x46ab,{0x81,0xfe,0xd9,0x0f,0x36,0xd0,0x0d,0x24}};
-static const GUID uwp_iid_ICoreWindowStatic =
-   {0x4d239005,0x3c2a,0x41b1,{0x90,0x22,0x53,0x6b,0xb9,0xcf,0x93,0xb1}};
 static const GUID uwp_iid_ICoreAcceleratorKeys =
    {0x9ffdf7f5,0xb8c9,0x4ef0,{0xb7,0xd2,0x1d,0xe6,0x26,0x56,0x1f,0xc8}};
 static const GUID uwp_iid_ISystemNavigationManagerStatics =
@@ -352,7 +359,8 @@ struct uwp_await_vtbl
 };
 
 /* The operation may still hold the delegate after the waiter has
- * returned, so the waiter's state is counted and lives on the heap. */
+ * returned, so the waiter's state is counted and outlives the wait: a
+ * slot of uwp_await_pool, or an allocation when all of them are held. */
 struct uwp_await
 {
    const struct uwp_await_vtbl *lpVtbl;
@@ -360,7 +368,10 @@ struct uwp_await
    retro_eventcount_t ec;
    retro_atomic_int_t refs;
    retro_atomic_int_t done;
+   retro_atomic_int_t claimed;   /* a pool slot in use */
    int status;
+   bool pooled;
+   bool ec_ready;                /* a pool slot's ec, made on first use */
 };
 
 /* IAsyncOperation<T> has one layout whatever T is, and IAsyncAction
@@ -448,13 +459,15 @@ struct uwp_input_state
 struct uwp_app
 {
    uwp_handler_t handlers[UWP_HANDLER_LAST];
-   uwp_ICoreWindowStatic *window_statics;
    uwp_ICoreWindow *window;
    uwp_ICoreDispatcher *dispatcher;
    uwp_IDisplayInformation *display_info;
    uwp_IPackageCatalog *package_catalog;
    HSTRING launch_on_exit;
+   DWORD window_thread;     /* the thread window and dispatcher belong to */
    unsigned display_dims;   /* VIDEO_SCALE_PACK, 0 until read */
+   float display_dpi;       /* 0 until read, and when the display changes */
+   bool is_xbox;
    bool initialized;
    bool window_closed;
    bool window_visible;
@@ -588,6 +601,7 @@ static uwp_IFrameworkView uwp_view               = { &uwp_view_vtbl };
 static uwp_IFrameworkViewSource uwp_view_source  = { &uwp_source_vtbl };
 
 static struct uwp_app uwp_app;
+static uwp_await_t uwp_await_pool[UWP_AWAIT_POOL];
 static struct uwp_input_state uwp_current_input;
 static struct uwp_input_state uwp_next_input;
 static char uwp_cpu_model_name[128];
@@ -782,18 +796,6 @@ static HSTRING uwp_folder_path(uwp_IStorageFolder *folder)
    return path;
 }
 
-/* The CoreWindow of the calling thread, or NULL on a thread that owns
- * none. The caller releases it. */
-static uwp_ICoreWindow *uwp_thread_window(void)
-{
-   uwp_ICoreWindow *window = NULL;
-   if (     !uwp_app.window_statics
-         || FAILED(uwp_app.window_statics->lpVtbl->GetForCurrentThread(
-               uwp_app.window_statics, &window)))
-      return NULL;
-   return window;
-}
-
 static int uwp_key_state(uwp_ICoreWindow *window, int key)
 {
    enum __x_ABI_CWindows_CUI_CCore_CCoreVirtualKeyStates state =
@@ -898,8 +900,13 @@ static ULONG STDMETHODCALLTYPE uwp_await_release(uwp_await_t *self)
    int refs = retro_atomic_fetch_sub_int(&self->refs, 1) - 1;
    if (!refs)
    {
-      retro_eventcount_free(&self->ec);
-      free(self);
+      if (self->pooled)
+         retro_atomic_store_release_int(&self->claimed, 0);
+      else
+      {
+         retro_eventcount_free(&self->ec);
+         free(self);
+      }
    }
    return (ULONG)refs;
 }
@@ -912,6 +919,48 @@ static HRESULT STDMETHODCALLTYPE uwp_await_invoke(
    retro_atomic_store_release_int(&self->done, 1);
    retro_eventcount_notify(&self->ec);
    return S_OK;
+}
+
+/* A waiter's state, holding the one reference its waiter has. */
+static uwp_await_t *uwp_await_new(const GUID *handler_iid)
+{
+   uwp_await_t *self = NULL;
+   unsigned i;
+
+   for (i = 0; i < UWP_AWAIT_POOL && !self; i++)
+   {
+      uwp_await_t *slot = &uwp_await_pool[i];
+      if (     retro_atomic_load_acquire_int(&slot->claimed)
+            || !retro_atomic_cas_int(&slot->claimed, 0, 1))
+         continue;
+      if (!slot->ec_ready && !(slot->ec_ready = retro_eventcount_init(&slot->ec)))
+      {
+         retro_atomic_store_release_int(&slot->claimed, 0);
+         break;
+      }
+      slot->pooled = true;
+      self         = slot;
+   }
+
+   if (!self)
+   {
+      if (!(self = (uwp_await_t*)malloc(sizeof(*self))))
+         return NULL;
+      if (!retro_eventcount_init(&self->ec))
+      {
+         free(self);
+         return NULL;
+      }
+      self->pooled   = false;
+      self->ec_ready = true;
+   }
+
+   self->lpVtbl = &uwp_await_vtbl;
+   self->iid    = handler_iid;
+   self->status = (int)Started;
+   retro_atomic_store_release_int(&self->refs, 1);
+   retro_atomic_store_release_int(&self->done, 0);
+   return self;
 }
 
 /**
@@ -938,35 +987,17 @@ static bool uwp_async_wait(void *async, const GUID *handler_iid, void *result)
    if (!op)
       return false;
 
-   if (!(self = (uwp_await_t*)malloc(sizeof(*self))))
+   if (!(self = uwp_await_new(handler_iid)))
    {
       op->lpVtbl->Release(op);
       return false;
    }
-
-   if (!retro_eventcount_init(&self->ec))
-   {
-      free(self);
-      op->lpVtbl->Release(op);
-      return false;
-   }
-
-   self->lpVtbl = &uwp_await_vtbl;
-   self->iid    = handler_iid;
-   self->status = (int)Started;
-   retro_atomic_int_init(&self->refs, 1);
-   retro_atomic_int_init(&self->done, 0);
 
    if (SUCCEEDED(op->lpVtbl->put_Completed(op, self)))
    {
-      uwp_ICoreDispatcher *dispatcher = NULL;
-      uwp_ICoreWindow *window         = uwp_thread_window();
-
-      if (window)
-      {
-         window->lpVtbl->get_Dispatcher(window, &dispatcher);
-         window->lpVtbl->Release(window);
-      }
+      /* Lent by the window's thread to itself: not counted */
+      uwp_ICoreDispatcher *dispatcher = UWP_THREAD_WINDOW()
+         ? uwp_app.dispatcher : NULL;
 
       for (;;)
       {
@@ -986,8 +1017,6 @@ static bool uwp_async_wait(void *async, const GUID *handler_iid, void *result)
          else
             retro_eventcount_commit_wait(&self->ec, key);
       }
-
-      UWP_RELEASE(dispatcher);
 
       if (self->status == (int)Completed)
          ret = !result || SUCCEEDED(op->lpVtbl->GetResults(op, result));
@@ -1099,7 +1128,7 @@ static HRESULT STDMETHODCALLTYPE uwp_display_query_invoke(
 
       if (width == -1 || height == -1)
       {
-         uwp_ICoreWindow *window = uwp_thread_window();
+         uwp_ICoreWindow *window = UWP_THREAD_WINDOW();
          enum __x_ABI_CWindows_CGraphics_CDisplay_CResolutionScale scale =
             ResolutionScale_Invalid;
          info->lpVtbl->get_ResolutionScale(info, &scale);
@@ -1114,7 +1143,6 @@ static HRESULT STDMETHODCALLTYPE uwp_display_query_invoke(
                if (height == -1)
                   height = (int)(bounds.Height * surface_scale);
             }
-            window->lpVtbl->Release(window);
          }
       }
 
@@ -1135,8 +1163,25 @@ static bool uwp_display_query(unsigned *dims, float *refresh_rate, float *dpi)
 {
    uwp_ICoreDispatcher *dispatcher = uwp_app.dispatcher;
    uwp_display_query_t *query;
-   boolean has_access              = FALSE;
+   uwp_IAsyncAction *action        = NULL;
    bool ret                        = false;
+
+   /* The window's own thread reads it in place, with nothing allocated */
+   if (UWP_THREAD_WINDOW())
+   {
+      uwp_display_query_t local;
+      local.dims         = 0;
+      local.refresh_rate = 0.0f;
+      local.dpi          = 0.0f;
+      uwp_display_query_invoke(&local);
+      if (dims)
+         *dims           = local.dims;
+      if (refresh_rate)
+         *refresh_rate   = local.refresh_rate;
+      if (dpi)
+         *dpi            = local.dpi;
+      return true;
+   }
 
    if (dispatcher)
       dispatcher->lpVtbl->AddRef(dispatcher);
@@ -1168,29 +1213,18 @@ static bool uwp_display_query(unsigned *dims, float *refresh_rate, float *dpi)
          return false;
    }
 
+   /* Any other thread has the window's thread run it. The dispatcher
+    * holds the query for as long as it may still run it. */
    if ((query = (uwp_display_query_t*)calloc(1, sizeof(*query))))
    {
       query->lpVtbl = &uwp_display_query_vtbl;
       retro_atomic_int_init(&query->refs, 1);
 
-      dispatcher->lpVtbl->get_HasThreadAccess(dispatcher, &has_access);
-
-      if (has_access)
-      {
-         uwp_display_query_invoke(query);
-         ret = true;
-      }
-      else
-      {
-         uwp_IAsyncAction *action = NULL;
-         if (SUCCEEDED(dispatcher->lpVtbl->RunAsync(dispatcher,
-                     CoreDispatcherPriority_Normal,
-                     (uwp_IDispatchedHandler*)query, &action)))
-            ret = uwp_async_wait(action,
-                  &uwp_iid_IAsyncActionCompletedHandler, NULL);
-      }
-
-      if (ret)
+      if (     SUCCEEDED(dispatcher->lpVtbl->RunAsync(dispatcher,
+                  CoreDispatcherPriority_Normal,
+                  (uwp_IDispatchedHandler*)query, &action))
+            && uwp_async_wait(action,
+               &uwp_iid_IAsyncActionCompletedHandler, NULL))
       {
          if (dims)
             *dims         = query->dims;
@@ -1198,6 +1232,7 @@ static bool uwp_display_query(unsigned *dims, float *refresh_rate, float *dpi)
             *refresh_rate = query->refresh_rate;
          if (dpi)
             *dpi          = query->dpi;
+         ret              = true;
       }
 
       uwp_display_query_release(query);
@@ -1466,15 +1501,6 @@ static void uwp_on_activated(void *sender, void *data)
    /* Run() won't start until the CoreWindow is activated. */
    if (uwp_app.window)
       uwp_app.window->lpVtbl->Activate(uwp_app.window);
-   else
-   {
-      uwp_ICoreWindow *window = uwp_thread_window();
-      if (window)
-      {
-         window->lpVtbl->Activate(window);
-         window->lpVtbl->Release(window);
-      }
-   }
 
    free(cmd_argv);
    free(cmd);
@@ -1555,10 +1581,16 @@ static void uwp_on_back_requested(void *sender, void *data)
 
 /* Window event handlers. */
 
-/* The window's size, the display's DPI and its orientation all end in
- * a resize. */
+/* The window's size changing ends in a resize, as the display's DPI
+ * and orientation do. */
 static void uwp_on_resized(void *sender, void *args)
 {
+   uwp_app.window_resized = true;
+}
+
+static void uwp_on_display_changed(void *sender, void *args)
+{
+   uwp_app.display_dpi    = 0.0f;
    uwp_app.window_resized = true;
 }
 
@@ -1962,6 +1994,7 @@ static HRESULT STDMETHODCALLTYPE uwp_view_set_window(
    uwp_app.dispatcher   = NULL;
    uwp_app.display_info = NULL;
    uwp_app.window       = window;
+   uwp_app.window_thread = GetCurrentThreadId();
    window->lpVtbl->AddRef(window);
    window->lpVtbl->get_Dispatcher(window, &uwp_app.dispatcher);
 
@@ -2015,7 +2048,7 @@ static HRESULT STDMETHODCALLTYPE uwp_view_set_window(
    if (uwp_app.display_info)
    {
       handler = uwp_handler(UWP_HANDLER_DISPLAY_CHANGED,
-            &uwp_iid_H_DisplayInfo, uwp_on_resized);
+            &uwp_iid_H_DisplayInfo, uwp_on_display_changed);
       uwp_app.display_info->lpVtbl->add_DpiChanged(uwp_app.display_info,
             (uwp_H_DisplayInfo*)handler, &token);
       uwp_app.display_info->lpVtbl->add_OrientationChanged(
@@ -2237,8 +2270,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev_instance,
 
    uwp_app.window_visible = true;
    uwp_app.window_focused = true;
-   uwp_app.window_statics = (uwp_ICoreWindowStatic*)UWP_FACTORY(
-         L"Windows.UI.Core.CoreWindow", &uwp_iid_ICoreWindowStatic);
 
    if ((data_statics = (uwp_IApplicationDataStatics*)UWP_FACTORY(
                L"Windows.Storage.ApplicationData",
@@ -2342,6 +2373,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev_instance,
    uwp_hstring_to_utf8(device_family, uwp_device_family,
          sizeof(uwp_device_family));
    WindowsDeleteString(device_family);
+   uwp_app.is_xbox = string_is_equal(uwp_device_family, "Windows.Xbox");
 
    RARCH_LOG("[UWP] Data dir: %s\n", uwp_dir_data);
    RARCH_LOG("[UWP] Install dir: %s\n", uwp_dir_install);
@@ -2360,7 +2392,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev_instance,
 
 bool is_running_on_xbox(void)
 {
-   return string_is_equal(uwp_device_family, "Windows.Xbox");
+   return uwp_app.is_xbox;
 }
 
 bool win32_has_focus(void *data)
@@ -2454,7 +2486,7 @@ bool win32_set_video_mode(void *data, unsigned dims, bool fullscreen)
 
 void win32_show_cursor(void *data, bool state)
 {
-   uwp_ICoreWindow *window = uwp_thread_window();
+   uwp_ICoreWindow *window = UWP_THREAD_WINDOW();
    uwp_ICoreCursor *cursor = NULL;
 
    if (!window)
@@ -2474,7 +2506,6 @@ void win32_show_cursor(void *data, bool state)
 
    window->lpVtbl->put_PointerCursor(window, cursor);
    UWP_RELEASE(cursor);
-   window->lpVtbl->Release(window);
 }
 
 bool win32_get_client_rect(RECT *rect)
@@ -2580,9 +2611,7 @@ void win32_check_window(void *data,
 void *uwp_get_corewindow(void)
 {
    /* Not counted: the window outlives every caller */
-   uwp_ICoreWindow *window = uwp_thread_window();
-   UWP_RELEASE(window);
-   return window;
+   return UWP_THREAD_WINDOW();
 }
 
 /* The size of the display is read once and kept */
@@ -2614,8 +2643,10 @@ float uwp_get_refresh_rate(void)
 
 float uwp_get_dpi(void)
 {
-   float ret = 0.0f;
-   uwp_display_query(NULL, NULL, &ret);
+   /* Read once for a display; a change of display asks again */
+   float ret = uwp_app.display_dpi;
+   if (ret <= 0.0f && uwp_display_query(NULL, NULL, &ret))
+      uwp_app.display_dpi = ret;
    return ret;
 }
 
@@ -2665,16 +2696,24 @@ void uwp_visit_core_packages(void (*visit)(const char*, void*), void *ctx)
             && SUCCEEDED(package->lpVtbl->get_InstalledLocation(
                   package, &folder)))
       {
+         /* A UTF-16 path needs at most three UTF-8 bytes per code unit */
+         char local[3 * (MAX_PATH - 1) + sizeof("\\cores")];
          HSTRING location = uwp_folder_path(folder);
-         char *path       = uwp_hstring_to_utf8_alloc(location,
-               STRLEN_CONST("\\cores"));
+         char *path       = local;
          folder->lpVtbl->Release(folder);
+         if (WindowsGetStringLen(location) >= MAX_PATH)
+            path = uwp_hstring_to_utf8_alloc(location,
+                  STRLEN_CONST("\\cores"));
+         else if (!uwp_hstring_to_utf8(location, local,
+                  sizeof(local) - STRLEN_CONST("\\cores")))
+            path = NULL;
          WindowsDeleteString(location);
          if (path)
          {
             strcat(path, "\\cores");
             visit(path, ctx);
-            free(path);
+            if (path != local)
+               free(path);
          }
       }
 
@@ -2697,7 +2736,6 @@ bool uwp_keyboard_pressed(unsigned key)
 {
    unsigned sym = rarch_keysym_lut[(enum retro_key)key];
    uwp_ICoreWindow *window;
-   bool ret;
 
    if (sym == (unsigned)VirtualKey_None)
       return false;
@@ -2705,12 +2743,10 @@ bool uwp_keyboard_pressed(unsigned key)
    /* At times CoreWindow will return NULL while running Dolphin core
     * Dolphin core runs on its own CPU thread separate from the UI-thread
     * and so we must do a check for this. */
-   if (!(window = uwp_thread_window()))
+   if (!(window = UWP_THREAD_WINDOW()))
       return false;
 
-   ret = UWP_KEY_DOWN(window, sym) ? true : false;
-   window->lpVtbl->Release(window);
-   return ret;
+   return UWP_KEY_DOWN(window, sym) ? true : false;
 }
 
 int16_t uwp_mouse_state(unsigned port, unsigned id, bool screen)
@@ -2994,13 +3030,13 @@ const char *uwp_get_cpu_model_name(void)
        * Then get the name (description) of that Device
        * We have to do this because the DeviceInterface we get doesn't
        * have a proper description. */
-      UINT32 id_len    = 0;
-      const WCHAR *id  = WindowsGetStringRawBuffer(cpu_id, &id_len);
-      UINT32 pre_len   = UWP_STRLEN(id_prefix);
-      WCHAR *filter    = (WCHAR*)malloc(
-            (pre_len + id_len + 2) * sizeof(WCHAR));
+      WCHAR filter[320];
+      UINT32 id_len   = 0;
+      const WCHAR *id = WindowsGetStringRawBuffer(cpu_id, &id_len);
+      UINT32 pre_len  = UWP_STRLEN(id_prefix);
 
-      if (filter)
+      /* A device instance ID is 200 characters at most */
+      if (pre_len + id_len + 2 <= sizeof(filter) / sizeof(filter[0]))
       {
          memcpy(filter, id_prefix, pre_len * sizeof(WCHAR));
          memcpy(filter + pre_len, id, id_len * sizeof(WCHAR));
@@ -3016,7 +3052,6 @@ const char *uwp_get_cpu_model_name(void)
                collection->lpVtbl->GetAt(collection, 0, &device);
             collection->lpVtbl->Release(collection);
          }
-         free(filter);
       }
    }
    WindowsDeleteString(cpu_id);
@@ -3114,19 +3149,36 @@ bool frontend_clipboard_set_text(const char *text)
    IInspectable *instance           = NULL;
    uwp_IDataPackage *package        = NULL;
    uwp_IClipboardStatics *clipboard = NULL;
-   WCHAR *wide                      = NULL;
    bool ret                         = false;
 
    if (!text)
       return false;
 
-   /* An empty string is text too, and a NULL HSTRING is one */
-   if (*text && !(wide = utf8_to_utf16_string_alloc(text)))
-      return false;
+   /* An empty string is text too, and a NULL HSTRING is one. Anything
+    * else is converted into the buffer of the string itself. */
+   if (*text)
+   {
+      HSTRING_BUFFER buffer = NULL;
+      WCHAR *wide           = NULL;
+      int text_len          = (int)strlen(text);
+      int wide_len          = MultiByteToWideChar(CP_UTF8, 0,
+            text, text_len, NULL, 0);
 
-   if (     SUCCEEDED(WindowsCreateString(wide,
-               wide ? (UINT32)wcslen(wide) : 0, &str))
-         && SUCCEEDED(WindowsCreateStringReference(
+      if (     wide_len <= 0
+            || FAILED(WindowsPreallocateStringBuffer((UINT32)wide_len,
+                  &wide, &buffer)))
+         return false;
+
+      MultiByteToWideChar(CP_UTF8, 0, text, text_len, wide, wide_len);
+
+      if (FAILED(WindowsPromoteStringBuffer(buffer, &str)))
+      {
+         WindowsDeleteStringBuffer(buffer);
+         return false;
+      }
+   }
+
+   if (     SUCCEEDED(WindowsCreateStringReference(
                L"Windows.ApplicationModel.DataTransfer.DataPackage",
                UWP_STRLEN(L"Windows.ApplicationModel.DataTransfer.DataPackage"),
                &hdr, &cls))
@@ -3149,7 +3201,6 @@ bool frontend_clipboard_set_text(const char *text)
    }
 
    WindowsDeleteString(str);
-   free(wide);
    return ret;
 }
 

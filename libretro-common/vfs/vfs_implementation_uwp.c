@@ -112,12 +112,11 @@ struct libretro_vfs_implementation_dir
     WIN32_FIND_DATAW entry;
     /* A UTF-16 filename needs at most three UTF-8 bytes per code unit. */
     char name_utf8[3 * (MAX_PATH - 1) + 1];
-    char path[PATH_MAX_LENGTH];
 #ifdef HAVE_SMBCLIENT
-    char smb_path[PATH_MAX_LENGTH];
     bool smb_is_dir;
 #endif
     bool next;
+    bool name_valid;   /* name_utf8 is the current entry's name */
 };
 
 /* UWP deals with paths containing / instead of
@@ -453,7 +452,9 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
     const char* path, unsigned mode, unsigned hints)
 {
     HANDLE file_handle;
-    wchar_t local[MAX_PATH];
+    LARGE_INTEGER file_size;
+    /* The prefix, then the path */
+    wchar_t local[4 + MAX_PATH];
     wchar_t *wide                            = NULL;
     wchar_t *wide_path                       = NULL;
     DWORD desireAccess;
@@ -520,17 +521,29 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
    }
 #endif
 
-    if (!(wide = uwp_wide_path(path, local, true)))
+    /* The path is converted behind the room its prefix takes, so the
+     * two are one string without a copy */
+    if (!(wide = uwp_wide_path(path, local + 4, true)))
         goto error;
 
-    /* Every run of backslashes becomes one, behind the prefix that has
-     * the path taken as it is written */
-    if ((wide_path = (wchar_t*)malloc(
-                (wcslen(wide) + 5) * sizeof(wchar_t))))
+    if (wide == local + 4)
+        wide_path = local;
+    else
     {
-        const wchar_t *src = wide;
+        /* Too long for that: the same in an allocation */
+        size_t len = wcslen(wide) + 1;
+        if ((wide_path = (wchar_t*)malloc((len + 4) * sizeof(wchar_t))))
+            memcpy(wide_path + 4, wide, len * sizeof(wchar_t));
+        free(wide);
+        if (!wide_path)
+            goto error;
+    }
+
+    /* Every run of backslashes becomes one, in place, behind the prefix
+     * that has the path taken as it is written */
+    {
+        const wchar_t *src = wide_path + 4;
         wchar_t *dst       = wide_path + 4;
-        memcpy(wide_path, L"\\\\?\\", 4 * sizeof(wchar_t));
         while (*src)
         {
             *dst++ = *src;
@@ -542,12 +555,8 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
             src++;
         }
         *dst = L'\0';
+        memcpy(wide_path, L"\\\\?\\", 4 * sizeof(wchar_t));
     }
-
-    UWP_WIDE_PATH_FREE(wide, local);
-
-    if (!wide_path)
-        goto error;
 
     stream->orig_path = strdup(path);
 
@@ -606,14 +615,16 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
         if (!retro_vfs_file_open_smb(stream, path, mode, hints))
             goto error;
 
-        free(wide_path);
+        if (wide_path != local)
+            free(wide_path);
         return stream;
     }
 #endif
 
     file_handle = CreateFile2FromAppW(wide_path, desireAccess,
           FILE_SHARE_READ, creationDisposition, NULL);
-    free(wide_path);
+    if (wide_path != local)
+        free(wide_path);
     wide_path   = NULL;
 
     if (file_handle == INVALID_HANDLE_VALUE)
@@ -654,17 +665,21 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
             setvbuf(stream->fp, NULL, _IOFBF, 0x4000);
     }
 
-    retro_vfs_file_seek_internal(stream, 0, SEEK_SET);
-    retro_vfs_file_seek_internal(stream, 0, SEEK_END);
-
-    stream->size = retro_vfs_file_tell_impl(stream);
-
-    retro_vfs_file_seek_internal(stream, 0, SEEK_SET);
+    /* A handle just opened stands at the start, and knows its size */
+    if (GetFileSizeEx(stream->fh, &file_size))
+        stream->size = (int64_t)file_size.QuadPart;
+    else
+    {
+        retro_vfs_file_seek_internal(stream, 0, SEEK_END);
+        stream->size = retro_vfs_file_tell_impl(stream);
+        retro_vfs_file_seek_internal(stream, 0, SEEK_SET);
+    }
 
     return stream;
 
 error:
-    free(wide_path);
+    if (wide_path != local)
+        free(wide_path);
     retro_vfs_file_close_impl(stream);
     return NULL;
 }
@@ -1413,10 +1428,11 @@ int retro_vfs_stat_impl(const char *path, int32_t *size)
 libretro_vfs_implementation_dir* retro_vfs_opendir_impl(
     const char* name, bool include_hidden)
 {
-    size_t _len;
-    char* path_buf;
-    wchar_t local[MAX_PATH];
+    /* The path, a separator and the "*" the search appends */
+    wchar_t local[MAX_PATH + 2];
     wchar_t *wide;
+    wchar_t *pattern;
+    size_t len;
     libretro_vfs_implementation_dir* rdir;
 
     /* Reject NULL or empty string paths*/
@@ -1424,65 +1440,71 @@ libretro_vfs_implementation_dir* retro_vfs_opendir_impl(
         return NULL;
 
     /*Allocate RDIR struct. Tidied later with retro_closedir*/
-    if (!(rdir = (libretro_vfs_implementation_dir*)calloc(1, sizeof(*rdir))))
+    if (!(rdir = (libretro_vfs_implementation_dir*)malloc(sizeof(*rdir))))
         return NULL;
 
-    rdir->orig_path = strdup(name);
-
+    rdir->orig_path  = strdup(name);
+    rdir->directory  = INVALID_HANDLE_VALUE;
+    rdir->next       = false;
+    rdir->name_valid = false;
 #ifdef HAVE_SMBCLIENT
+    rdir->smb_handle = NULL;
+    rdir->smb_is_dir = false;
+
     if (name[0]=='s' && name[1]=='m' && name[2]=='b' &&
         name[3]==':' && name[4]=='/' && name[5]=='/' && name[6] != '\0')
     {
-        smb_dir_handle *dh = retro_vfs_opendir_smb(name, include_hidden);
-        if (!dh)
+        if (!(rdir->smb_handle = retro_vfs_opendir_smb(name, include_hidden)))
         {
             free(rdir->orig_path);
             free(rdir);
             return NULL;
         }
-        rdir->smb_handle = dh;
-        rdir->smb_path[0] = '\0';
-        rdir->smb_is_dir = false;
         return rdir;
     }
 #endif
 
-    /* The path, a separator and the "*" the search appends */
-    _len = strlen(name);
-    if (!(path_buf = (char*)malloc(_len + 3)))
-    {
-        free(rdir->orig_path);
-        free(rdir);
-        return NULL;
-    }
-    memcpy(path_buf, name, _len);
-
-    /* Non-NT platforms don't like extra slashes in the path */
-    if (path_buf[_len - 1] != '\\')
-        path_buf[_len++]   = '\\';
-
-    path_buf[_len]         = '*';
-    path_buf[_len + 1]     = '\0';
-
-    wide = uwp_wide_path(path_buf, local, false);
-    free(path_buf);
-    if (!wide)
+    /* The name is searched as it was given: its slashes are not turned */
+    if (!(wide = uwp_wide_path(name, local, false)))
     {
         retro_vfs_closedir_impl(rdir);
         return NULL;
     }
-    rdir->directory        = FindFirstFileExFromAppW(
-          wide, FindExInfoStandard, &rdir->entry,
-          FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+
+    len     = wcslen(wide);
+    pattern = wide;
+
+    if (wide != local)
+    {
+        /* Too long for the buffer: room for the pattern is made */
+        if ((pattern = (wchar_t*)realloc(wide,
+                    (len + 3) * sizeof(wchar_t))))
+            wide = pattern;
+    }
+
+    if (pattern)
+    {
+        /* Non-NT platforms don't like extra slashes in the path */
+        if (pattern[len - 1] != L'\\')
+            pattern[len++] = L'\\';
+        pattern[len]       = L'*';
+        pattern[len + 1]   = L'\0';
+
+        rdir->directory    = FindFirstFileExFromAppW(
+              pattern, FindExInfoStandard, &rdir->entry,
+              FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+    }
+
     UWP_WIDE_PATH_FREE(wide, local);
 
-    if (include_hidden)
-        rdir->entry.dwFileAttributes |= FILE_ATTRIBUTE_HIDDEN;
-    else
-        rdir->entry.dwFileAttributes &= ~FILE_ATTRIBUTE_HIDDEN;
-
     if (rdir->directory && rdir->directory != INVALID_HANDLE_VALUE)
+    {
+        if (include_hidden)
+            rdir->entry.dwFileAttributes |= FILE_ATTRIBUTE_HIDDEN;
+        else
+            rdir->entry.dwFileAttributes &= ~FILE_ATTRIBUTE_HIDDEN;
         return rdir;
+    }
 
     retro_vfs_closedir_impl(rdir);
     return NULL;
@@ -1497,7 +1519,6 @@ bool retro_vfs_readdir_impl(libretro_vfs_implementation_dir* rdir)
         if (!de)
             return false;
 
-        strlcpy(rdir->smb_path, de->name, sizeof(rdir->smb_path));
         rdir->smb_is_dir = (de->type == RETRO_SMB_DIRENT_DIR);
        return true;
     }
@@ -1508,6 +1529,8 @@ bool retro_vfs_readdir_impl(libretro_vfs_implementation_dir* rdir)
         return false;
 #endif
 
+    rdir->name_valid = false;
+
     if (rdir->next)
         return (FindNextFileW(rdir->directory, &rdir->entry) != 0);
 
@@ -1517,13 +1540,22 @@ bool retro_vfs_readdir_impl(libretro_vfs_implementation_dir* rdir)
 
 const char* retro_vfs_dirent_get_name_impl(libretro_vfs_implementation_dir* rdir)
 {
-#ifdef HAVE_SMBCLIENT
-    if (rdir && rdir->smb_handle)
-       return rdir->smb_path;
-#endif
-    if (!rdir || !WideCharToMultiByte(CP_UTF8, 0, rdir->entry.cFileName,
-             -1, rdir->name_utf8, sizeof(rdir->name_utf8), NULL, NULL))
+    if (!rdir)
         return NULL;
+#ifdef HAVE_SMBCLIENT
+    /* The listing's own entry, lent until the next one is read */
+    if (rdir->smb_handle)
+       return rdir->smb_handle->entry_valid
+          ? rdir->smb_handle->ent.name : NULL;
+#endif
+    /* Converted once an entry, however often it is asked for */
+    if (!rdir->name_valid)
+    {
+        if (!WideCharToMultiByte(CP_UTF8, 0, rdir->entry.cFileName,
+                 -1, rdir->name_utf8, sizeof(rdir->name_utf8), NULL, NULL))
+            return NULL;
+        rdir->name_valid = true;
+    }
     return rdir->name_utf8;
 }
 
@@ -1575,16 +1607,9 @@ int retro_vfs_dirent_stat_impl(libretro_vfs_implementation_dir* rdir,
     if (!rdir)
         return 0;
 #ifdef HAVE_SMBCLIENT
+    /* What the listing already holds for the entry: no request */
     if (rdir->smb_handle)
-    {
-       char full[PATH_MAX_LENGTH];
-       const char *name = retro_vfs_dirent_get_name_impl(rdir);
-       if (!name)
-          return 0;
-       fill_pathname_join_special(full, rdir->orig_path, name, sizeof(full));
-       /* The SMB stat helper carries no mtime. */
-       return retro_vfs_stat_smb(full, size);
-    }
+       return retro_vfs_dirent_stat_smb(rdir->smb_handle, size, mtime);
 #endif
     /* All of it is already in the find data: no I/O. */
     if (size)
