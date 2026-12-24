@@ -61,7 +61,12 @@ typedef float vec3_t[3];
    dst[1] = src[1]; \
    dst[2] = src[2]
 
-#define vec3_normalize(dst) vec3_scale(dst,1.0f / vec3_length(dst))
+/* The length is taken once: it changes with the first element scaled. */
+#define vec3_normalize(dst) \
+{ \
+   float vec3_inv_length = 1.0f / vec3_length(dst); \
+   vec3_scale(dst, vec3_inv_length); \
+}
 
 RETRO_END_DECLS
 

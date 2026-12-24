@@ -197,6 +197,10 @@ RETRO_BEGIN_DECLS
    MAT_ELEM_4X4(mat, 3, 3) =  1.0f; \
 }
 
+/*
+ * Creates a view matrix: eye goes to the origin, center
+ * onto the negative Z axis.
+ */
 #define matrix_4x4_lookat(out, eye, center, up) \
 { \
    vec3_t zaxis;   /* the "forward" vector */ \
@@ -209,21 +213,21 @@ RETRO_BEGIN_DECLS
    vec3_normalize(xaxis); \
    vec3_cross(yaxis, xaxis, zaxis); \
    MAT_ELEM_4X4(out, 0, 0) = xaxis[0]; \
-   MAT_ELEM_4X4(out, 0, 1) = yaxis[0]; \
-   MAT_ELEM_4X4(out, 0, 2) = -zaxis[0]; \
-   MAT_ELEM_4X4(out, 0, 3) = 0.0; \
-   MAT_ELEM_4X4(out, 1, 0) = xaxis[1]; \
+   MAT_ELEM_4X4(out, 0, 1) = xaxis[1]; \
+   MAT_ELEM_4X4(out, 0, 2) = xaxis[2]; \
+   MAT_ELEM_4X4(out, 0, 3) = -vec3_dot(xaxis, eye); \
+   MAT_ELEM_4X4(out, 1, 0) = yaxis[0]; \
    MAT_ELEM_4X4(out, 1, 1) = yaxis[1]; \
-   MAT_ELEM_4X4(out, 1, 2) = -zaxis[1]; \
-   MAT_ELEM_4X4(out, 1, 3) = 0.0f; \
-   MAT_ELEM_4X4(out, 2, 0) = xaxis[2]; \
-   MAT_ELEM_4X4(out, 2, 1) = yaxis[2]; \
+   MAT_ELEM_4X4(out, 1, 2) = yaxis[2]; \
+   MAT_ELEM_4X4(out, 1, 3) = -vec3_dot(yaxis, eye); \
+   MAT_ELEM_4X4(out, 2, 0) = -zaxis[0]; \
+   MAT_ELEM_4X4(out, 2, 1) = -zaxis[1]; \
    MAT_ELEM_4X4(out, 2, 2) = -zaxis[2]; \
-   MAT_ELEM_4X4(out, 2, 3) = 0.0f; \
-   MAT_ELEM_4X4(out, 3, 0) = -(xaxis[0] * eye[0] + xaxis[1] * eye[1] + xaxis[2] * eye[2]); \
-   MAT_ELEM_4X4(out, 3, 1) = -(yaxis[0] * eye[0] + yaxis[1] * eye[1] + yaxis[2] * eye[2]); \
-   MAT_ELEM_4X4(out, 3, 2) = (zaxis[0] * eye[0] + zaxis[1] * eye[1] + zaxis[2] * eye[2]); \
-   MAT_ELEM_4X4(out, 3, 3) = 1.f; \
+   MAT_ELEM_4X4(out, 2, 3) = vec3_dot(zaxis, eye); \
+   MAT_ELEM_4X4(out, 3, 0) = 0.0f; \
+   MAT_ELEM_4X4(out, 3, 1) = 0.0f; \
+   MAT_ELEM_4X4(out, 3, 2) = 0.0f; \
+   MAT_ELEM_4X4(out, 3, 3) = 1.0f; \
 }
 
 /*
@@ -343,7 +347,7 @@ RETRO_BEGIN_DECLS
    MAT_ELEM_4X4(mat, 0, 3) = x; \
    MAT_ELEM_4X4(mat, 1, 0) = 0.0f; \
    MAT_ELEM_4X4(mat, 1, 1) = 1.0f; \
-   MAT_ELEM_4X4(mat, 1, 2) = 1.0f; \
+   MAT_ELEM_4X4(mat, 1, 2) = 0.0f; \
    MAT_ELEM_4X4(mat, 1, 3) = y; \
    MAT_ELEM_4X4(mat, 2, 0) = 0.0f; \
    MAT_ELEM_4X4(mat, 2, 1) = 0.0f; \
@@ -355,7 +359,8 @@ RETRO_BEGIN_DECLS
    MAT_ELEM_4X4(mat, 3, 3) = 1.0f
 
 /*
- * Creates a perspective projection matrix.
+ * Creates a perspective projection matrix. y_fov is in radians,
+ * depth ends up in -1..1 as with matrix_4x4_ortho.
  */
 
 #define  matrix_4x4_projection(mat, y_fov, aspect, znear, zfar) \
@@ -373,10 +378,10 @@ RETRO_BEGIN_DECLS
    MAT_ELEM_4X4(mat, 2, 0) = 0.0f; \
    MAT_ELEM_4X4(mat, 2, 1) = 0.0f; \
    MAT_ELEM_4X4(mat, 2, 2) = -(((zfar) + (znear)) / delta_z); \
-   MAT_ELEM_4X4(mat, 2, 3) = -1.f; \
+   MAT_ELEM_4X4(mat, 2, 3) = -((2.f * (zfar) * (znear)) / delta_z); \
    MAT_ELEM_4X4(mat, 3, 0) = 0.0f; \
    MAT_ELEM_4X4(mat, 3, 1) = 0.0f; \
-   MAT_ELEM_4X4(mat, 3, 2) = -((2.f * (zfar) * (znear)) / delta_z); \
+   MAT_ELEM_4X4(mat, 3, 2) = -1.f; \
    MAT_ELEM_4X4(mat, 3, 3) = 0.0f; \
 }
 
