@@ -2075,7 +2075,7 @@ static MTLVertexDescriptor *metal_context_sprite_vertex_descriptor(metal_context
 
 static bool metal_context_init_clear_state(metal_context_t *context)
 {
-   NSError *err;
+   NSError *err = nil;
    MTLVertexDescriptor          *vd = metal_context_sprite_vertex_descriptor(context);
    MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
    psd.label                        = @"clear_state";
@@ -2110,7 +2110,7 @@ static bool metal_context_init_clear_state(metal_context_t *context)
 
 static bool metal_context_init_menu_states(metal_context_t *context)
 {
-   NSError *err;
+   NSError *err = nil;
    MTLVertexDescriptor          *vd = metal_context_sprite_vertex_descriptor(context);
    MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
    psd.label                      = @"stock";
@@ -6873,7 +6873,7 @@ static void metal_hw_driver_down(bool keep)
       return NO;
 
    {
-      NSError *err;
+      NSError *err = nil;
       MTLRenderPipelineDescriptor *psd;
       MTLRenderPipelineColorAttachmentDescriptor *ca;
       MTLVertexDescriptor *vd        = RARCH_AUTORELEASE_R([MTLVertexDescriptor new]);
@@ -9312,7 +9312,7 @@ static BOOL metal_main_view_build_pass(metal_main_view_t *view, unsigned i,
          /* Vertex descriptor */
          @try
          {
-            NSError *err;
+            NSError *err = nil;
             MTLVertexDescriptor *vd      = RARCH_AUTORELEASE_R([MTLVertexDescriptor new]);
             vd.attributes[0].offset      = offsetof(VertexSlang, position);
             vd.attributes[0].format      = MTLVertexFormatFloat4;
@@ -9427,6 +9427,7 @@ static BOOL metal_main_view_build_pass(metal_main_view_t *view, unsigned i,
             }
             psd.fragmentFunction = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"main0"]);
 
+            err = nil; /* not a warning of the library's */
             id<MTLRenderPipelineState> state = RARCH_AUTORELEASE_R(
                   [view->context->device newRenderPipelineStateWithDescriptor:psd error:&err]);
             if (variant)
