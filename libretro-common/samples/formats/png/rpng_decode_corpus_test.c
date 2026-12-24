@@ -1068,6 +1068,11 @@ int main(void)
       check_image_mode(&formats[fi], 137, 67, -1, 1);
    }
 
+   /* At 256 RGBA8 pixels the ring holds 128 full-width lines.
+    * Adam7 filter tags push height 128 just beyond that capacity. */
+   check_image_mode(&formats[13], 256, 127, 4, 1);
+   check_image_mode(&formats[13], 256, 128, 4, 1);
+
    /* Adam7 reuses the buffer from its base at each pass boundary.
     * Cover exact fills, empty passes and a streaming seventh pass. */
    {

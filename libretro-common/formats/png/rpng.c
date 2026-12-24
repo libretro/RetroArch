@@ -4207,6 +4207,12 @@ static int rpng_reverse_filter_adam7_iterate(uint32_t **data_,
    if (!to_next)
       return IMAGE_PROCESS_END;
 
+   /* A single contiguous Adam7 output can supply inflate history.
+    * Keep its raw bytes intact until all passes have arrived. */
+   if (pngp->borrowed_end && pngp->avail_out
+         && !(pngp->flags & RPNG_PROCESS_FLAG_INFLATE_INITIALIZED))
+      return RPNG_FILTER_WAIT;
+
    if ((ret = rpng_reverse_filter_init(ihdr, pngp)) == 1)
       return IMAGE_PROCESS_NEXT;
    else if (ret == RPNG_FILTER_WAIT)
@@ -4444,8 +4450,8 @@ static int rpng_load_image_argb_process_inflate_init(
                ((rpng->flags & RPNG_FLAG_HAS_IEND) && !rpng->idat_base))
          && rpng_unfilter_direct(&rpng->ihdr, process);
       /* A single binding can supply its own history even below the
-       * wrap minimum. Leave row callbacks and Adam7 incremental. */
-      bool single = (!rpng->rows || direct_ring) && !rpng->ihdr.interlace
+       * wrap minimum. Keep non-direct row callbacks incremental. */
+      bool single = (!rpng->rows || direct_ring)
          && process->ring_size == process->inflate_buf_size
          && process->ring_size <= 2 * RPNG_INFLATE_SLICE + 1024;
       /* Leave room for 32 KiB of history, a held predictor and two
