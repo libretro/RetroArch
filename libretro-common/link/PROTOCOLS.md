@@ -25,6 +25,7 @@ gives its own. Repositories named RetroXR/... are on github.com, branch
 | `lynx-comlynx` | Lynx ComLynx | 16000000 | RetroXR/beetle-lynx-libretro `mednafen/lynx/link.cpp` |
 | `ngp-sio` | Neo Geo Pocket serial port | 6144000 | RetroXR/beetle-ngp-libretro `mednafen/ngp/link.c` |
 | `ps2-ilink-1394` | PlayStation 2 i.LINK | 36864000 | RetroXR/ps2 `pcsx2/FW.cpp` |
+| `psp-adhoc` | PlayStation Portable wireless LAN in ad hoc mode | 60000000 | libretro-fork/parallel-psp `libretro/libretro_link.c` and `Core/HLE/adhoc_link.c`, below |
 | `psx-sio` | PlayStation serial port | 33868800 | RetroXR/pcsx_rearmed `frontend/sio1_netlink.c` |
 | `quake-dgram` | Quake's network datagrams between consoles running the game, in place of a LAN | The console's frame rate | TyrQuake `common/net_link.c`, below |
 | `quake3-net` | Quake III Arena engine: its network | 1000 a frame: 60000 at 60 frames per second | libretro/vitaquake3 `code/libretro/net_link.c`, below |
@@ -183,6 +184,66 @@ The one message, LEVEL, is 8 bytes, sent to every peer when the sender's LED
 Every edge of a burst is stamped the same number of ticks after it happened,
 and never before the sender's promise, so flashes keep their length. A port's
 receiver sees light while its peer's LED is on.
+
+## psp-adhoc
+
+Defined by parallel-psp (libretro-fork/parallel-psp, `libretro/libretro_link.c`
+for the header and BEACON, `Core/HLE/adhoc_link.c` for the rest). The port is a
+shared medium (`RETRO_LINK_PORT_SHARED_MEDIUM`), attached while the console's
+wireless LAN switch is on: a bus joins every console in the air. A frame is
+1001000 ticks.
+
+It carries the PSP's ad hoc libraries, not radio frames: groups, datagrams
+(PDP) and streams (PTP). Matching and GameMode are datagrams. Numbers of more
+than one byte are little-endian. Every message starts with the same 16 bytes,
+and one of another version is ignored.
+
+| Byte | |
+| --- | --- |
+| 0-1 | `P`, `A` |
+| 2 | The version, 1 |
+| 3 | The kind, below |
+| 4-9 | The sender's MAC address |
+| 10-15 | The receiver's, or six bytes 0xFF for every console |
+
+A message goes to the receiver's index on the bus once that is known and to
+every peer (`RETRO_LINK_BROADCAST`) before, so a console ignores one with
+another console's address. Consoles are told apart by their addresses, which
+have to differ, and not by their indexes, which can change with the bus's
+membership.
+
+| Kind | | After the header |
+| --- | --- | --- |
+| 1 | BEACON | The console's nickname, 128 bytes, padded with 0 |
+| 2 | GROUP | The game's product code (9 bytes); 1 in a group, 0 otherwise; the group's name (8); the group's address, that of the console that made it (6); the frames since the sender joined (4) |
+| 3 | PDP | The sender's port (2); the receiver's (2); the datagram's length (2), at most 10240; where in it this piece goes (2); the piece, at most 4072 bytes |
+| 4 | PTP | What it is, below; 1 from the end that connected, 0 from the other; 2 bytes of 0; the stream's number (4); the sender's port (2); the receiver's (2); a number (4), 0 where none is given below; DATA's bytes, at most 4064 |
+
+BEACON and GROUP go to every console, each every 30 frames. A BEACON is also
+sent when the bus's membership changes, and a GROUP when what it says changes
+or a console is heard for the first time. A console not heard for 150 frames
+is gone, and so is one that is silent for 10 frames after a change of
+membership. Consoles are in the same group if both product code and name
+match. Of two that make the same group, the one that joined first gives it
+its address, and the lower MAC address does if they joined in the same frame.
+
+The pieces of a datagram follow each other in order.
+
+| PTP | | The number |
+| --- | --- | --- |
+| 1 | CONNECT: asks for a stream, again every 6 frames until answered. The end that connects gives the stream its number | |
+| 2 | ACCEPT: the receiver listens on that port | |
+| 3 | DATA | Where in the stream its bytes go |
+| 4 | WINDOW: sent as the sender's program reads | How many of the stream's bytes it has read |
+| 5 | CLOSE: the stream is over | |
+
+A stream is known by the two addresses, its number and which end connected.
+An end has at most 65536 bytes under way that the other has not read. DATA
+that does not follow what came before ends the stream.
+
+Everything a frame sends is stamped at the end of that frame, and the port
+promises a frame ahead, so a message takes one frame to arrive and no advance
+waits for a peer of the same frame rate.
 
 ## quake-dgram
 

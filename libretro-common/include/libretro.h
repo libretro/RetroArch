@@ -4717,6 +4717,7 @@ struct retro_memory_status
 #define RETRO_LINK_PROTOCOL_LYNX_COMLYNX   "lynx-comlynx"
 #define RETRO_LINK_PROTOCOL_NGP_SIO        "ngp-sio"
 #define RETRO_LINK_PROTOCOL_PS2_ILINK_1394 "ps2-ilink-1394"
+#define RETRO_LINK_PROTOCOL_PSP_ADHOC      "psp-adhoc"
 #define RETRO_LINK_PROTOCOL_PSX_SIO        "psx-sio"
 #define RETRO_LINK_PROTOCOL_QUAKE_DGRAM    "quake-dgram"
 #define RETRO_LINK_PROTOCOL_QUAKE3_NET     "quake3-net"
