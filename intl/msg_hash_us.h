@@ -42311,6 +42311,22 @@ MSG_HASH(
    )
 
 MSG_HASH(
+   MSG_OVERLAY_EDIT_LINK_PAGE,
+   "Link Button to Page..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_LINK_TO,
+   "Link to"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_FOLLOW_PAGE,
+   "Go to Linked Page %u"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_UNLINK_PAGE,
+   "Remove Page Link"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_PAGES,
    "Pages..."
    )

@@ -53,22 +53,6 @@ static bool editor_qr_binding(const char *s, size_t len)
    return true;
 }
 
-/* A reassigned button may still have the previous binding's target. */
-static bool editor_qr_switches_page(const char *desc)
-{
-   const char *p = desc;
-   while (*p)
-   {
-      size_t n = strcspn(p, "|,");
-      if (n == sizeof("overlay_next") - 1 && !memcmp(p, "overlay_next", n))
-         return true;
-      if (p[n] != '|')
-         break;
-      p += n + 1;
-   }
-   return false;
-}
-
 static bool editor_qr_valid(unsigned id, const char *s, bool page)
 {
    if (!*s || strpbrk(s, "\t\r\n\""))
@@ -264,7 +248,7 @@ static size_t editor_qr_write(char *out, size_t cap, unsigned index,
       {
          const char *value = editor_desc(i, editor_qr_fields[j]);
          size_t size;
-         if (!*value || (j == 22 && !editor_qr_switches_page(desc)))
+         if (!*value || (j == 22 && !editor_switches_page(desc)))
             continue;
          size = strlen(value);
          if (j == 1 && strncmp(value, "@shape/", 7))
@@ -399,7 +383,7 @@ struct editor_clip_control *overlay_editor_qr_read(const char *payload)
          if (next)
             *next++ = 0;
          if (!editor_qr_valid(id, field, page != NULL)
-               || (id == 22 && !editor_qr_switches_page(editor_clip_field(c, ""))))
+               || (id == 22 && !editor_switches_page(editor_clip_field(c, ""))))
             goto fail;
          if (id == 1)
             visible++;

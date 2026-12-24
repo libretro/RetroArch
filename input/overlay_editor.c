@@ -1056,9 +1056,37 @@ static unsigned editor_binding_index(const char *desc, size_t len)
    return i;
 }
 
-static bool editor_set_binding(unsigned index, const char *binding)
+static bool editor_switches_page(const char *desc)
+{
+   const char *p = desc;
+   while (*p)
+   {
+      size_t n = strcspn(p, "|,");
+      if (n == sizeof("overlay_next") - 1 && !memcmp(p, "overlay_next", n))
+         return true;
+      if (p[n] != '|')
+         break;
+      p += n + 1;
+   }
+   return false;
+}
+
+static bool editor_write_binding(unsigned index, const char *desc)
 {
    char key[64];
+   editor_key(key, sizeof(key), index, "");
+   if (!editor_set(key, desc))
+      return false;
+   if (!editor_switches_page(desc) && *editor_desc(index, "_next_target"))
+   {
+      editor_key(key, sizeof(key), index, "_next_target");
+      return editor_set(key, NULL);
+   }
+   return true;
+}
+
+static bool editor_set_binding(unsigned index, const char *binding)
+{
    const char *desc = editor_desc(index, "");
    const char *tail = strchr(desc, ',');
    char *s;
@@ -1079,9 +1107,115 @@ static bool editor_set_binding(unsigned index, const char *binding)
          memcpy(box + 1, "radial", 6);
       }
    }
-   editor_key(key, sizeof(key), index, "");
-   ok = editor_set(key, s);
+   ok = editor_write_binding(index, s);
    free(s);
+   return ok;
+}
+
+bool overlay_editor_can_link(unsigned index)
+{
+   const char *desc;
+   if (!editor_doc || editor_saving || editor_pages < 2 ||
+         index >= overlay_editor_count() || editor_led(index))
+      return false;
+   desc = editor_desc(index, "");
+   return strchr(desc, ',') && strncmp(desc, "analog_", 7) &&
+         strncmp(desc, "dpad_area,", 10) && strncmp(desc, "abxy_area,", 10);
+}
+
+unsigned overlay_editor_page_target(unsigned index)
+{
+   const char *name;
+   unsigned page;
+   if (!overlay_editor_can_link(index) || !editor_switches_page(editor_desc(index, "")))
+      return editor_pages;
+   name = editor_desc(index, "_next_target");
+   if (!*name)
+      return (editor_page + 1) % editor_pages;
+   for (page = 0; page < editor_pages; page++)
+      if (!strcmp(name, overlay_editor_page_label(page)))
+         return page;
+   return editor_pages;
+}
+
+bool overlay_editor_link_page(unsigned index, unsigned page)
+{
+   char key[64], generated[64];
+   const char *name;
+   unsigned i;
+   bool switching;
+   if (editor_gesture || !overlay_editor_can_link(index) ||
+         page >= editor_pages || page == editor_page)
+      return false;
+   name = overlay_editor_page_label(page);
+   if (strlen(name) >= 64)
+      return false;
+   if (*name)
+   {
+      /* The loader resolves a name to its first occurrence. */
+      for (i = 0; i < page; i++)
+         if (!strcmp(name, overlay_editor_page_label(i)))
+            return false;
+   }
+   else
+   {
+      unsigned serial = page + 1;
+      do
+         snprintf(generated, sizeof(generated), "page-%u", serial++);
+      while (editor_has_page(generated));
+      name = generated;
+   }
+
+   switching = editor_switches_page(editor_desc(index, ""));
+   if (switching && !strcmp(name, editor_desc(index, "_next_target")))
+      return true;
+   editor_start_change();
+   if (!switching && !editor_set_binding(index, "overlay_next"))
+      return false;
+   if (name == generated && !editor_page_set(page, "_name", name))
+      return false;
+   editor_key(key, sizeof(key), index, "_next_target");
+   return editor_set(key, name);
+}
+
+bool overlay_editor_unlink_page(unsigned index)
+{
+   const char *desc, *token;
+   char *result, *out;
+   bool ok;
+   if (editor_gesture || !overlay_editor_can_link(index))
+      return false;
+   desc = editor_desc(index, "");
+   if (!editor_switches_page(desc) || !(result = (char*)malloc(strlen(desc) + 1)))
+      return false;
+
+   /* Keep the geometry and all other actions in a combined binding. */
+   out = result;
+   token = desc;
+   for (;;)
+   {
+      size_t n = strcspn(token, "|,");
+      if (n != sizeof("overlay_next") - 1 || memcmp(token, "overlay_next", n))
+      {
+         if (out != result)
+            *out++ = '|';
+         memcpy(out, token, n);
+         out += n;
+      }
+      token += n;
+      if (*token != '|')
+         break;
+      token++;
+   }
+   if (out == result)
+   {
+      memcpy(out, "nul", 3);
+      out += 3;
+   }
+   memcpy(out, token, strlen(token) + 1);
+   editor_start_change();
+   ok = editor_write_binding(index, result);
+   free(result);
    return ok;
 }
 

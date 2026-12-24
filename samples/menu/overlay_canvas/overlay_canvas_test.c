@@ -491,6 +491,16 @@ static void check_qr_actions(unsigned dims)
 #endif
 
 static unsigned test_page, test_pages = 12;
+static unsigned destination = 99;
+bool overlay_editor_can_link(unsigned index) { return index < control_count; }
+unsigned overlay_editor_page_target(unsigned index) { return destination; }
+bool overlay_editor_link_page(unsigned index, unsigned page)
+{
+   assert(index < control_count && page != test_page && page < test_pages);
+   destination = page;
+   return true;
+}
+bool overlay_editor_unlink_page(unsigned index) { destination = 99; return true; }
 unsigned overlay_editor_page_count(void) { return test_pages; }
 unsigned overlay_editor_page_index(void) { return test_page; }
 const char *overlay_editor_page_label(unsigned page) { return "landscape-digital"; }
@@ -861,6 +871,23 @@ static void check_pages(unsigned dims)
    point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
    assert(test_page == CANVAS_PAGE_ROWS + 1 && !ctx->open);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_LINK_PAGE);
+   assert(ctx->linking && ctx->page_count == 11);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_MORE_PAGES);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(destination == 7 && test_page == 6);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_FOLLOW_PAGE);
+   assert(test_page == 7);
+   test_page = 6;
+   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_UNLINK_PAGE);
+   assert(destination == 99);
    point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
    choose_context_item(dims, MSG_OVERLAY_EDIT_DUPLICATE_PAGE);

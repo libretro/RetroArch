@@ -73,6 +73,14 @@ Choose **Pages...** in the canvas menu. The current page is marked with
 `>`. Select a page to edit it or choose **More Pages** to cycle through
 groups of five. Browsing the list leaves the active page unchanged.
 
+Select one button and choose **Pages...** → **Link Button to Page...**.
+Choose a destination to replace the button's action with a page switch.
+The canvas stays on the source page. Undo restores the previous action.
+Use **Go to Linked Page** to inspect the destination, or open the picker
+again to change it. **Remove Page Link** leaves a standalone switch
+unbound and keeps other actions on a combined button. Save the preset
+to keep the changes.
+
 **Duplicate Page** opens a separately editable copy of the active page.
 It keeps custom manifest fields and shares existing artwork files.
 **Remove Page** asks for confirmation with Cancel selected. The last page

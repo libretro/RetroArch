@@ -27,6 +27,11 @@ const char *overlay_editor_page_label(unsigned page);
 bool overlay_editor_select_page(unsigned page);
 bool overlay_editor_duplicate_page(void);
 bool overlay_editor_page_linked(void);
+bool overlay_editor_can_link(unsigned index);
+/* Returns page count when no destination is available. */
+unsigned overlay_editor_page_target(unsigned index);
+bool overlay_editor_link_page(unsigned index, unsigned page);
+bool overlay_editor_unlink_page(unsigned index);
 bool overlay_editor_remove_page(void);
 float overlay_editor_aspect(void);
 const char *overlay_editor_page_name(void);

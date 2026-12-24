@@ -129,6 +129,20 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_remove_page() && overlay_editor_page_count() == 12);
    REQUIRE(overlay_editor_discard() && overlay_editor_page_count() == 12);
    REQUIRE(overlay_editor_page_index() == 0 && !overlay_editor_can_undo());
+   REQUIRE(overlay_editor_duplicate_page() && overlay_editor_select_page(0));
+   REQUIRE(!overlay_editor_link_page(14, 0) && !overlay_editor_link_page(14, 13));
+   REQUIRE(overlay_editor_link_page(14, 12) && overlay_editor_page_target(14) == 12);
+   REQUIRE(overlay_editor_select_page(12) && !overlay_editor_remove_page());
+   REQUIRE(overlay_editor_select_page(0) && overlay_editor_link_page(14, 1));
+   REQUIRE(overlay_editor_page_target(14) == 1);
+   REQUIRE(overlay_editor_undo() && overlay_editor_page_target(14) == 12);
+   REQUIRE(overlay_editor_redo() && overlay_editor_unlink_page(14));
+   REQUIRE(overlay_editor_page_target(14) == 13);
+   REQUIRE(overlay_editor_undo() && overlay_editor_page_target(14) == 1);
+   REQUIRE(overlay_editor_link_page(14, 12));
+   REQUIRE(overlay_editor_adjust(14, OVERLAY_EDIT_BINDING, 1));
+   REQUIRE(overlay_editor_select_page(12) && !overlay_editor_page_linked());
+   REQUIRE(overlay_editor_select_page(0) && overlay_editor_discard());
    n = overlay_editor_count();
    REQUIRE(n > 14 && overlay_editor_bounds(0, true, &x, &y, &w, &h));
    REQUIRE(overlay_editor_bounds(1, true, &dx, &dy, &dw, &dh));
@@ -687,6 +701,7 @@ bool overlay_editor_test(const char *dir)
    /* The first save makes the built-in editable. The next one must
     * update that same preset, without duplicating its artwork. */
    REQUIRE(overlay_editor_adjust(14, OVERLAY_EDIT_ANIM_MS, 1));
+   REQUIRE(overlay_editor_link_page(15, 12));
    REQUIRE(overlay_editor_duplicate_page() && overlay_editor_page_count() == 14);
    REQUIRE(!strcmp(overlay_editor_art(n), "@shape/circle/ff4040e6/ff4040e6/0"));
    overlay_editor_page(1);
@@ -702,6 +717,7 @@ bool overlay_editor_test(const char *dir)
    for (ticks = 0; overlay_editor_loading() && ticks < 1000; ticks++)
       task_queue_check();
    REQUIRE(overlay_editor_open() && !strcmp(overlay_editor_source(), saved));
+   REQUIRE(overlay_editor_page_target(15) == 12);
    overlay_editor_page(-1);
    REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-digital-copy-1"));
    REQUIRE(!strcmp(overlay_editor_art(n), "@shape/circle/ff4040e6/ff4040e6/0"));
