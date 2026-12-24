@@ -139,7 +139,7 @@ struct rpng_apng_stream
    /* Cache global chunks once. Only frame dimensions change. */
    uint8_t  *synth;
    size_t    synth_cap;
-   /* The decoder's buffers - inflate ring, scanlines, Adam7 pass, the
+   /* The decoder's buffers - inflate ring, Adam7 pass, the
     * frame's pixels - handed back after each frame for the next to
     * take, so a playing animation stops allocating once every size it
     * needs has been seen. */
