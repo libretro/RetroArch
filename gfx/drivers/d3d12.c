@@ -941,15 +941,6 @@ typedef struct
    struct
    {
       dxgi_hdr_uniform_t               ubo_values;
-      D3D12Resource                    ubo;
-      D3D12_CONSTANT_BUFFER_VIEW_DESC  ubo_view;
-      D3D12Resource                    ubo_post;
-      D3D12_CONSTANT_BUFFER_VIEW_DESC  ubo_post_view;
-      /* Tiny per-frame CB for the HDR-aware sprite/font entries
-       * (SpriteHDR at register b1, bound via ROOT_ID_PC):
-       * { mode, paper_white_nits, expand_gamut, pad } */
-      D3D12Resource                    ubo_sprites;
-      D3D12_CONSTANT_BUFFER_VIEW_DESC  ubo_sprites_view;
       D3D12PipelineState               pso_readback; /* lazy: HDR -> SDR tonemap PSO for read_viewport */
       float                            menu_nits;
       float                            max_output_nits;
@@ -1517,26 +1508,14 @@ static D3D12_GPU_VIRTUAL_ADDRESS d3d12_cb_slot(
       + (D3D12_GPU_VIRTUAL_ADDRESS)slot * D3D12_CB_STRIDE(view->SizeInBytes);
 }
 
+/* Root CBVs share one fenced upload slot. Keep queued draws disjoint. */
 #ifdef HAVE_DXGI_HDR
-/* @len bytes of @src into slot @slot of @buffer; false when it could
- * not be mapped, and the slot keeps what it had */
-static bool d3d12_cb_write_slot(D3D12Resource buffer,
-      const D3D12_CONSTANT_BUFFER_VIEW_DESC *view, unsigned slot,
-      const void *src, size_t len)
-{
-   D3D12_RANGE none;
-   uint8_t *mapped = NULL;
-   none.Begin      = 0;
-   none.End        = 0;
-   if (     !buffer
-         || FAILED(buffer->lpVtbl->Map(buffer, 0, &none, (void**)&mapped))
-         || !mapped)
-      return false;
-   memcpy(mapped + (size_t)slot * D3D12_CB_STRIDE(view->SizeInBytes),
-         src, len);
-   buffer->lpVtbl->Unmap(buffer, 0, NULL);
-   return true;
-}
+#define D3D12_HDR_GAME_OFFSET D3D12_CB_STRIDE(sizeof(d3d12_uniform_t))
+#define D3D12_HDR_POST_OFFSET (D3D12_HDR_GAME_OFFSET + D3D12_CB_STRIDE(sizeof(dxgi_hdr_uniform_t)))
+#define D3D12_HDR_SPRITE_OFFSET (D3D12_HDR_POST_OFFSET + D3D12_CB_STRIDE(sizeof(dxgi_hdr_uniform_t)))
+#define D3D12_SLOT_BYTES (D3D12_HDR_SPRITE_OFFSET + D3D12_CB_STRIDE(4 * sizeof(float)))
+#else
+#define D3D12_SLOT_BYTES sizeof(d3d12_uniform_t)
 #endif
 
 /* The frame fence protects this slot. Its projection stays fixed. */
@@ -1557,14 +1536,24 @@ static void d3d12_effect_write(d3d12_video_t *d3d12, unsigned slot,
 }
 
 #ifdef HAVE_DXGI_HDR
-/* The same into every slot: what a buffer starts with */
-static void d3d12_cb_write_all(D3D12Resource buffer,
-      const D3D12_CONSTANT_BUFFER_VIEW_DESC *view, const void *src,
-      size_t len)
+static void d3d12_hdr_init_slots(d3d12_video_t *d3d12)
 {
    unsigned slot;
    for (slot = 0; slot < D3D12_FRAMES; slot++)
-      d3d12_cb_write_slot(buffer, view, slot, src, len);
+   {
+      uint8_t *base = (uint8_t*)d3d12_effect_slot(d3d12, slot);
+      memcpy(base + D3D12_HDR_GAME_OFFSET, &d3d12->hdr.ubo_values, sizeof(dxgi_hdr_uniform_t));
+      memcpy(base + D3D12_HDR_POST_OFFSET, &d3d12->hdr.ubo_values, sizeof(dxgi_hdr_uniform_t));
+   }
+}
+
+static void d3d12_hdr_write(d3d12_video_t *d3d12, size_t offset)
+{
+   /* The unit projection never changes after initialization. */
+   const size_t start = offsetof(dxgi_hdr_uniform_t, source_size);
+   uint8_t *base = (uint8_t*)d3d12_effect_slot(d3d12, d3d12->queue.slot);
+   memcpy(base + offset + start, (const uint8_t*)&d3d12->hdr.ubo_values + start,
+         sizeof(dxgi_hdr_uniform_t) - start);
 }
 #endif
 
@@ -6865,9 +6854,6 @@ static void d3d12_gfx_free(void* data)
    d3d12_sw_fb_free(d3d12);
 
 #ifdef HAVE_DXGI_HDR
-   Release(d3d12->hdr.ubo);
-   Release(d3d12->hdr.ubo_sprites);
-   Release(d3d12->hdr.ubo_post);
    Release(d3d12->hdr.pso_readback);
 #endif
 
@@ -8323,7 +8309,7 @@ static void *d3d12_gfx_init(const video_info_t* video)
          d3d12->sprites.vbo_view.SizeInBytes, &d3d12->sprites.vbo);
 
    d3d12_cb_create(d3d12->device, d3d12->cpu_write_heap, &d3d12->ubo_view,
-         sizeof(d3d12_uniform_t), &d3d12->ubo);
+         D3D12_SLOT_BYTES, &d3d12->ubo);
 
    d3d12->frame.ubo_view.SizeInBytes = sizeof(d3d12_uniform_t);
    d3d12->frame.ubo_view.BufferLocation =
@@ -8360,13 +8346,6 @@ static void *d3d12_gfx_init(const video_info_t* video)
       d3d12->flags             &= ~D3D12_ST_FLAG_SOURCE_FP16;
 
 #ifdef HAVE_DXGI_HDR
-   d3d12_cb_create(d3d12->device, d3d12->cpu_write_heap, &d3d12->hdr.ubo_view,
-         sizeof(dxgi_hdr_uniform_t), &d3d12->hdr.ubo);
-   d3d12_cb_create(d3d12->device, d3d12->cpu_write_heap, &d3d12->hdr.ubo_post_view,
-         sizeof(dxgi_hdr_uniform_t), &d3d12->hdr.ubo_post);
-   d3d12_cb_create(d3d12->device, d3d12->cpu_write_heap, &d3d12->hdr.ubo_sprites_view,
-         256, &d3d12->hdr.ubo_sprites);
-
    d3d12->hdr.ubo_values.mvp                 = d3d12->unit_mvp;
    d3d12->hdr.menu_nits           = video_driver_hdr_main()->menu_nits;
    d3d12->hdr.ubo_values.paper_white_nits    = video_driver_hdr_main()->paper_white_nits;
@@ -8385,10 +8364,7 @@ static void *d3d12_gfx_init(const video_info_t* video)
          &d3d12->hdr.ubo_values.hdr10,
          &d3d12->hdr.ubo_values.hdr_mode);
 
-   d3d12_cb_write_all(d3d12->hdr.ubo, &d3d12->hdr.ubo_view,
-         &d3d12->hdr.ubo_values, sizeof(d3d12->hdr.ubo_values));
-   d3d12_cb_write_all(d3d12->hdr.ubo_post, &d3d12->hdr.ubo_post_view,
-         &d3d12->hdr.ubo_values, sizeof(d3d12->hdr.ubo_values));
+   d3d12_hdr_init_slots(d3d12);
 #endif
 
    {
@@ -12041,7 +12017,8 @@ static void d3d12_sprites_begin(d3d12_video_t *d3d12)
          d3d12_cb_slot(&d3d12->ubo_view, d3d12->queue.slot));
 #ifdef HAVE_DXGI_HDR
    cmd->lpVtbl->SetGraphicsRootConstantBufferView(cmd, ROOT_ID_PC,
-         d3d12_cb_slot(&d3d12->hdr.ubo_sprites_view, d3d12->queue.slot));
+         d3d12_cb_slot(&d3d12->ubo_view, d3d12->queue.slot)
+            + D3D12_HDR_SPRITE_OFFSET);
 #endif
    cmd->lpVtbl->RSSetViewports(cmd, 1, &d3d12->chain.viewport);
    cmd->lpVtbl->RSSetScissorRects(cmd, 1, &d3d12->chain.scissorRect);
@@ -13261,22 +13238,19 @@ static bool d3d12_gfx_frame_body(
     * (mode 0) and the composite encodes. The two cases never mix
     * within one frame. */
    {
-      float vals[4];
-
-      vals[0] = 0.0f;
-      vals[1] = d3d12->hdr.menu_nits;
-      vals[2] = (float)d3d12->hdr.ubo_values.expand_gamut;
-      vals[3] = 0.0f;
+      float *vals = (float*)((uint8_t*)d3d12_effect_slot(d3d12, d3d12->queue.slot)
+            + D3D12_HDR_SPRITE_OFFSET);
+      float mode = 0.0f;
 
       if (     (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE)
             && !(d3d12->flags & D3D12_ST_FLAG_MENU_ENABLE)
             && !(d3d12->flags & D3D12_ST_FLAG_OVERLAYS_ENABLE))
-         vals[0] = (back_buffer_format == DXGI_FORMAT_R16G16B16A16_FLOAT)
+         mode = (back_buffer_format == DXGI_FORMAT_R16G16B16A16_FLOAT)
                ? 2.0f : 1.0f;
-
-      d3d12_cb_write_slot(d3d12->hdr.ubo_sprites,
-            &d3d12->hdr.ubo_sprites_view, d3d12->queue.slot, vals,
-            sizeof(vals));
+      vals[0] = mode;
+      vals[1] = d3d12->hdr.menu_nits;
+      vals[2] = (float)d3d12->hdr.ubo_values.expand_gamut;
+      vals[3] = 0.0f;
    }
 
    {
@@ -13909,13 +13883,12 @@ recording_resize_deferred:;
                   &d3d12->hdr.ubo_values.hdr10,
                   &d3d12->hdr.ubo_values.hdr_mode);
 
-            d3d12_cb_write_slot(d3d12->hdr.ubo, &d3d12->hdr.ubo_view,
-                  d3d12->queue.slot, &d3d12->hdr.ubo_values,
-                  sizeof(d3d12->hdr.ubo_values));
+            d3d12_hdr_write(d3d12, D3D12_HDR_GAME_OFFSET);
 
             cmd->lpVtbl->SetGraphicsRootConstantBufferView(
                   cmd, ROOT_ID_UBO,
-                  d3d12_cb_slot(&d3d12->hdr.ubo_view, d3d12->queue.slot));
+                  d3d12_cb_slot(&d3d12->ubo_view, d3d12->queue.slot)
+                     + D3D12_HDR_GAME_OFFSET);
          }     
       }
       else
@@ -14121,7 +14094,8 @@ recording_resize_deferred:;
       cmd->lpVtbl->SetGraphicsRootSignature(cmd, d3d12->desc.rootSignature);
 #ifdef HAVE_DXGI_HDR
    cmd->lpVtbl->SetGraphicsRootConstantBufferView(cmd, ROOT_ID_PC,
-         d3d12_cb_slot(&d3d12->hdr.ubo_sprites_view, d3d12->queue.slot));
+         d3d12_cb_slot(&d3d12->ubo_view, d3d12->queue.slot)
+            + D3D12_HDR_SPRITE_OFFSET);
 #endif
       cmd->lpVtbl->SetGraphicsRootDescriptorTable(cmd, ROOT_ID_TEXTURE_T,
             d3d12->chain.back_buffer.gpu_descriptor[0]);
@@ -14149,14 +14123,13 @@ recording_resize_deferred:;
                &d3d12->hdr.ubo_values.hdr_mode);
 
          /* The game draw did not use the HDR UBO on this path. The UI
-          * composite uses ubo_post; sharing it rewrites this queued draw. */
-         d3d12_cb_write_slot(d3d12->hdr.ubo, &d3d12->hdr.ubo_view,
-               d3d12->queue.slot, &d3d12->hdr.ubo_values,
-               sizeof(d3d12->hdr.ubo_values));
+          * composite must leave this queued draw intact. */
+         d3d12_hdr_write(d3d12, D3D12_HDR_GAME_OFFSET);
 
          cmd->lpVtbl->SetGraphicsRootConstantBufferView(
                cmd, ROOT_ID_UBO,
-               d3d12_cb_slot(&d3d12->hdr.ubo_view, d3d12->queue.slot));
+               d3d12_cb_slot(&d3d12->ubo_view, d3d12->queue.slot)
+                  + D3D12_HDR_GAME_OFFSET);
 
          d3d12->hdr.ubo_values.scanlines           = prev_iscanlines;
          d3d12->hdr.ubo_values.inverse_tonemap     = prev_inverse_tonemap;
@@ -14213,7 +14186,8 @@ recording_resize_deferred:;
    cmd->lpVtbl->SetGraphicsRootSignature(cmd, d3d12->desc.rootSignature);
 #ifdef HAVE_DXGI_HDR
    cmd->lpVtbl->SetGraphicsRootConstantBufferView(cmd, ROOT_ID_PC,
-         d3d12_cb_slot(&d3d12->hdr.ubo_sprites_view, d3d12->queue.slot));
+         d3d12_cb_slot(&d3d12->ubo_view, d3d12->queue.slot)
+            + D3D12_HDR_SPRITE_OFFSET);
 #endif
 
    message_visible                    = ((statistics_show) && (osd_params)) || (msg && *msg);
@@ -14404,7 +14378,8 @@ recording_resize_deferred:;
       cmd->lpVtbl->SetGraphicsRootSignature(cmd, d3d12->desc.rootSignature);
 #ifdef HAVE_DXGI_HDR
    cmd->lpVtbl->SetGraphicsRootConstantBufferView(cmd, ROOT_ID_PC,
-         d3d12_cb_slot(&d3d12->hdr.ubo_sprites_view, d3d12->queue.slot));
+         d3d12_cb_slot(&d3d12->ubo_view, d3d12->queue.slot)
+            + D3D12_HDR_SPRITE_OFFSET);
 #endif
       cmd->lpVtbl->SetGraphicsRootDescriptorTable(cmd, ROOT_ID_TEXTURE_T,
             d3d12->chain.ui_buffer.gpu_descriptor[0]);
@@ -14444,13 +14419,12 @@ recording_resize_deferred:;
             d3d12->hdr.ubo_values.hdr_mode         = 0;
          }
 
-         d3d12_cb_write_slot(d3d12->hdr.ubo_post, &d3d12->hdr.ubo_post_view,
-               d3d12->queue.slot, &d3d12->hdr.ubo_values,
-               sizeof(d3d12->hdr.ubo_values));
+         d3d12_hdr_write(d3d12, D3D12_HDR_POST_OFFSET);
 
          cmd->lpVtbl->SetGraphicsRootConstantBufferView(
                cmd, ROOT_ID_UBO,
-               d3d12_cb_slot(&d3d12->hdr.ubo_post_view, d3d12->queue.slot));
+               d3d12_cb_slot(&d3d12->ubo_view, d3d12->queue.slot)
+                  + D3D12_HDR_POST_OFFSET);
 
          d3d12->hdr.ubo_values.scanlines           = prev_iscanlines;
          d3d12->hdr.ubo_values.inverse_tonemap     = prev_inverse_tonemap;

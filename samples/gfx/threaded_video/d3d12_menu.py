@@ -136,7 +136,8 @@ static void dxgi_copy(unsigned w, unsigned h, DXGI_FORMAT src_format,
    copied_src_pitch = pitch;
    copied_format = src_format;
 }
-#define D3D12Map(vbo, sub, range, out) ((void)(vbo), (void)(sub), (void)(range), *(out) = vertices)
+#define SUCCEEDED(hr) ((hr) >= 0)
+#define D3D12Map(vbo, sub, range, out) ((void)(vbo), (void)(sub), (void)(range), *(out) = vertices, 0)
 #define D3D12Unmap(vbo, sub, range) ((void)(vbo), (void)(sub), (void)(range))
 static void *d3d12_texture_lend(void *data, uintptr_t id, unsigned slot,
       size_t tight_pitch, size_t *out_pitch)
@@ -369,12 +370,12 @@ typedef struct {
  struct { D3D12GraphicsCommandList cmd; unsigned slot; } queue;
  struct { int rootSignature; } desc;
  int ubo_view;
- struct { int ubo_sprites_view; } hdr;
  struct { int viewport, scissorRect; } chain;
  struct { int vbo_view, pipe, pipe_noblend, pipe_noblend_hdr, pipe_noblend_f16; } sprites;
  unsigned flags;
 } d3d12_video_t;
 static unsigned seen, constants;
+#define D3D12_HDR_SPRITE_OFFSET 100
 static unsigned d3d12_cb_slot(const int *view, unsigned slot) { return *view + slot; }
 #ifdef HAVE_DXGI_HDR
 static int d3d12_rt_pipe(d3d12_video_t *d, int plain, int hdr, int f16)
@@ -416,7 +417,6 @@ int main(void)
  driver.queue.slot = 2;
  driver.desc.rootSignature = 17;
  driver.ubo_view = 100;
- driver.hdr.ubo_sprites_view = 200;
  driver.chain.viewport = 3;
  driver.chain.scissorRect = 4;
  driver.sprites.vbo_view = 5;
