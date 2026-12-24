@@ -1199,16 +1199,19 @@ void rinflate_set_in(void *data, const uint8_t *in, size_t size)
    s->in = in; s->in_size = size; s->in_pos = 0;
 }
 
-int rinflate_use_output_ring(void *data, uint32_t size)
+int rinflate_use_output_history(void *data, uint32_t size)
 {
    struct rinflate *s = (struct rinflate*)data;
-   /* Keep the old 32 KiB tail out of reach of speculative stores
-    * until even a maximum-distance match uses only new output. */
-   if (!s || !s->out || s->out_pos || s->whave || size < 65536
+   if (!s || !s->out || s->out_pos || s->whave || !size
          || size != s->out_size)
       return 0;
    s->output_ring = size;
    return 1;
+}
+
+int rinflate_use_output_ring(void *data, uint32_t size)
+{
+   return size >= 65536 && rinflate_use_output_history(data, size);
 }
 
 void rinflate_set_out(void *data, uint8_t *out, size_t size)
@@ -1216,7 +1219,9 @@ void rinflate_set_out(void *data, uint8_t *out, size_t size)
    struct rinflate *s = (struct rinflate*)data;
    if (s->output_ring)
    {
-      if (out != s->out || s->out_pos != s->output_ring
+      /* Only a full-size ring keeps its old 32 KiB tail clear of
+       * speculative stores while new output replaces the history. */
+      if (s->output_ring < 65536 || out != s->out || s->out_pos != s->output_ring
             || size > s->output_ring)
       {
          s->error = 1;

@@ -4493,10 +4493,12 @@ static int rpng_load_image_argb_process_inflate_init(
          && (process->inflate_alloc ||
                ((rpng->flags & RPNG_FLAG_HAS_IEND) && !rpng->idat_base))
          && rpng_unfilter_direct(&rpng->ihdr, process);
-      if (bound > RPNG_INFLATE_SLICE + 1024 && !direct_ring
-            && (rpng->rows || rpng->ihdr.interlace || rpng->idat_buf.n != 1
-               || process->ring_size > 2 * RPNG_INFLATE_SLICE + 1024
-               || process->inflate_buf_size > process->ring_size))
+      /* A single binding can supply its own history even below the
+       * wrap minimum. Leave row callbacks and Adam7 incremental. */
+      bool single = !rpng->rows && !rpng->ihdr.interlace
+         && process->ring_size == process->inflate_buf_size
+         && process->ring_size <= 2 * RPNG_INFLATE_SLICE + 1024;
+      if (bound > RPNG_INFLATE_SLICE + 1024 && !direct_ring && !single)
          bound = RPNG_INFLATE_SLICE;
       if (bound > contig)
          bound = contig;
@@ -4512,11 +4514,11 @@ static int rpng_load_image_argb_process_inflate_init(
          process->stream_backend->set_out(process->stream,
                process->inflate_base + wpos, slice);
          if (process->borrowed_end ||
-               (!process->inflated_total && direct_ring
-                && slice == process->ring_size && slice >= RPNG_INFLATE_SLICE
+               (!process->inflated_total && (single || direct_ring)
+                && slice == process->ring_size
                 && process->stream_backend->define
                 && process->stream_backend->define(process->stream,
-                      "output_ring", slice)))
+                      single ? "output_history" : "output_ring", slice)))
             process->borrowed_end = process->inflated_total + slice;
       }
    }
@@ -5728,13 +5730,18 @@ int rpng_process_image(rpng_t *rpng,
       size_t ready = p->total_out - p->restore_buf_size - p->held;
       bool streaming = !rpng->rows && !rpng->idat_base
          && !(rpng->flags & RPNG_FLAG_HAS_IEND);
-      if (ready < line || (streaming && p->avail_in
+      /* In-place unfiltering would destroy back-reference bytes.
+       * Finish the single binding before writing any pixels. */
+      bool finish_binding = p->borrowed_end && p->avail_out
+         && p->ring_size == p->inflate_buf_size;
+      if (finish_binding || ready < line || (streaming && p->avail_in
                && rpng_pair_incomplete(p, ready, line)))
       {
          if (rpng_load_image_argb_process_inflate_init(rpng, data) == -1)
             goto error;
          ready = p->total_out - p->restore_buf_size - p->held;
-         if (ready < line)
+         if (ready < line || (p->borrowed_end && p->ring_size == p->inflate_buf_size
+                  && p->avail_out))
             return IMAGE_PROCESS_NEXT;
          if (streaming && !p->avail_in && rpng_pair_incomplete(p, ready, line))
             return IMAGE_PROCESS_NEXT;

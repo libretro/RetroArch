@@ -93,6 +93,12 @@ void  rinflate_free(void *stream);
  **/
 void  rinflate_reset(void *stream, int window_bits);
 void  rinflate_set_in(void *stream, const uint8_t *in, size_t in_size);
+/* Borrow the first output as history across input refills. Keep all
+ * produced bytes intact until completion or reset. No dictionary.
+ * Outputs below 65536 bytes cannot wrap. For larger buffers the same
+ * wrap rules as rinflate_use_output_ring apply. */
+int   rinflate_use_output_history(void *stream, uint32_t size);
+
 /* After binding the first output, opt into borrowing its history until
  * reset. Requires an unchanged buffer of at least 65536 bytes, no
  * dictionary and rebinding only after a full wrap at the same address.

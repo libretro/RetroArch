@@ -418,6 +418,23 @@ static void check_ring_limits(uint8_t *dst)
    CHECK(z != NULL, "ring allocation");
    if (!z)
       return;
+   /* A final stored block split after its first payload byte. */
+   {
+      static const uint8_t input[] = { 1, 3, 0, 252, 255, 'a', 'b', 'c' };
+      rinflate_set_out(z, dst, 3);
+      CHECK(!rinflate_use_output_history(z, 4), "mismatched history size accepted");
+      CHECK(rinflate_use_output_history(z, 3), "short output history rejected");
+      rinflate_set_in(z, input, 6);
+      CHECK(rinflate_process(z, &rd, &wr) == RDEFLATE_PROCESS_NEXT && wr == 1,
+            "short output suspension failed");
+      rinflate_set_in(z, input + 6, 2);
+      CHECK(rinflate_process(z, &rd, &wr) == RDEFLATE_PROCESS_END && wr == 2
+            && !memcmp(dst, "abc", 3), "short output resume failed");
+      rinflate_set_out(z, dst, 3);
+      CHECK(rinflate_process(z, &rd, &wr) == RDEFLATE_PROCESS_ERROR,
+            "short history wrap accepted");
+      rinflate_reset(z, -15);
+   }
    rinflate_set_out(z, dst, 65535);
    CHECK(!rinflate_use_output_ring(z, 65535), "short ring accepted");
    rinflate_set_out(z, dst, 65536);
