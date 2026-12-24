@@ -854,6 +854,49 @@ static void lane_sync(void)
    printf("[pass] one wait a frame, frames in flight bounded; the ring's fence\n");
 }
 
+/* The image on screen is never one the core is told to write, however
+ * often it is repeated, and repeating it costs no wait more */
+static void lane_core_repeats(void)
+{
+   struct retro_deko3d_image hw;
+   DkImage img[DK3D_MAX_FRAMES];
+   uint64_t read[DK3D_MAX_FRAMES];
+   unsigned i, w0;
+   unsigned shown = 0;
+   dk3d_t *dk     = driver_new(256, 224, true);
+   memset(&hw, 0, sizeof(hw));
+   memset(img, 0, sizeof(img));
+   memset(read, 0, sizeof(read));
+   hw.width      = hw.image_width  = 256;
+   hw.height     = hw.image_height = 224;
+   auto_complete = false;
+   w0            = blocking_waits;
+   for (i = 0; i < 60; i++)
+   {
+      unsigned index = dk->hw_iface.get_sync_index(dk);
+      /* A new image, then none to eight repeats of it */
+      bool fresh     = i < 10 || !(i % 9);
+      CHECK(read[index] <= completed, "frame %u: image %u is read still",
+            i, index);
+      CHECK(!i || index != shown, "frame %u: image %u is on screen",
+            i, index);
+      if (fresh)
+      {
+         hw.image = &img[index];
+         shown    = index;
+         dk->hw_iface.set_image(dk, &hw, NULL);
+      }
+      frame(dk, fresh ? RETRO_HW_FRAME_BUFFER_VALID : NULL, 256, 224, 0);
+      read[shown] = submitted;
+   }
+   CHECK(blocking_waits - w0 <= 60, "%u waits in 60 frames",
+         blocking_waits - w0);
+   auto_complete = true;
+   completed     = submitted;
+   driver_free(dk);
+   printf("[pass] an image that is repeated is not given back to the core\n");
+}
+
 /* The core frees its images once this returns */
 static void lane_core_teardown(void)
 {
@@ -1257,6 +1300,7 @@ int main(void)
    lane_text();
    lane_rgui();
    lane_sync();
+   lane_core_repeats();
    lane_core_teardown();
    lane_effects();
    lane_meshes();

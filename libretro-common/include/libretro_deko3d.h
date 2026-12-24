@@ -80,7 +80,8 @@ typedef void (*retro_deko3d_set_image_t)(void *handle,
 /* Bit N of get_sync_index_mask() set means N is a valid index. The
  * frontend has waited the current index before retro_run, so a core
  * keeping per-index resources may write that index's resources without
- * waiting. */
+ * waiting. It need not move on with a frame that repeats the last
+ * image. */
 typedef uint32_t (*retro_deko3d_get_sync_index_t)(void *handle);
 typedef uint32_t (*retro_deko3d_get_sync_index_mask_t)(void *handle);
 

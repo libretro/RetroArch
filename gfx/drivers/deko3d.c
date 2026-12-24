@@ -254,6 +254,9 @@ typedef struct dk3d_src
 typedef struct dk3d
 {
    dk3d_frame_t      frames[DK3D_MAX_FRAMES];
+   /* Done with the last frame that read the image a core set under each
+    * sync index */
+   DkFence           hw_done[DK3D_MAX_FRAMES];
    dk3d_linear_t     sw[DK3D_SW_SLOTS];
    dk3d_linear_t     rgui[DK3D_SW_SLOTS];
    dk3d_linear_t     frame_mem[DK3D_FRAME_MEM_MAX];
@@ -302,6 +305,7 @@ typedef struct dk3d
    unsigned          scissor_dims;
    unsigned          hw_pos;
    unsigned          hw_dims;
+   unsigned          hw_index; /* the sync index a core is given */
    unsigned          num_swapchain;
    unsigned          num_frames;
    unsigned          cur;
@@ -319,6 +323,7 @@ typedef struct dk3d
    dk3d_linear_t    *rgui_owner;
    int               blend;
    int               src_kind;
+   int               hw_slot;  /* the one hw_img was set under, or -1 */
    float             menu_alpha;
    bool              vsync;
    bool              smooth;
@@ -328,6 +333,7 @@ typedef struct dk3d
    bool              hard_sync;
    bool              hw_bottom_left;
    bool              hw_has_image;
+   bool              hw_new;   /* and no frame has shown it yet */
    bool              hw_has_acquire;
    bool              menu_enable;
    bool              menu_full_screen;
@@ -2377,14 +2383,34 @@ static void dk3d_hw_take(dk3d_t *dk, const struct retro_deko3d_image *img,
 static void dk3d_hw_set_image(void *handle,
       const struct retro_deko3d_image *image, const DkFence *acquire)
 {
-   if (handle)
-      dk3d_hw_take((dk3d_t*)handle, image, acquire);
+   dk3d_t *dk = (dk3d_t*)handle;
+   if (!dk)
+      return;
+   dk3d_hw_take(dk, image, acquire);
+   dk->hw_slot = dk->hw_has_image ? (int)dk->hw_index : -1;
+   dk->hw_new  = dk->hw_has_image;
+}
+
+/* After the submit of a frame whose fence is @done. The core's index
+ * moves on with its images, not with the frames: one that is shown
+ * again and again is read under none that the core is given. */
+static void dk3d_hw_advance(dk3d_t *dk, const DkFence *done)
+{
+   if (dk->src_kind != DK3D_SRC_HW || dk->hw_slot < 0)
+      return;
+   dk->hw_done[dk->hw_slot] = *done;
+   if (dk->hw_new)
+      dk->hw_index = (dk->hw_index + 1) % dk->num_frames;
+   /* Waited before retro_run renders into what the index names */
+   if (dk->hw_new || dk->hw_slot == (int)dk->hw_index)
+      dkFenceWait(&dk->hw_done[dk->hw_index], -1);
+   dk->hw_new = false;
 }
 
 static uint32_t dk3d_hw_get_sync_index(void *handle)
 {
    dk3d_t *dk = (dk3d_t*)handle;
-   return dk ? dk->cur : 0;
+   return dk ? dk->hw_index : 0;
 }
 
 static uint32_t dk3d_hw_get_sync_index_mask(void *handle)
@@ -2393,16 +2419,12 @@ static uint32_t dk3d_hw_get_sync_index_mask(void *handle)
    return dk ? (1u << dk->num_frames) - 1 : 0;
 }
 
-/* The slot being recorded was waited before retro_run: nothing left */
+/* It was waited before retro_run: nothing left */
 static void dk3d_hw_wait_sync_index(void *handle)
 {
    dk3d_t *dk = (dk3d_t*)handle;
-   dk3d_frame_t *f;
-   if (!dk)
-      return;
-   f = &dk->frames[dk->cur];
-   if (f->done_valid)
-      dkFenceWait(&f->done, -1);
+   if (dk)
+      dkFenceWait(&dk->hw_done[dk->hw_index], -1);
 }
 
 static bool dk3d_get_hw_render_interface(void *data,
@@ -2695,8 +2717,8 @@ static bool dk3d_frame(void *data, const void *frame, unsigned dims,
          dkFenceWait(&w->done, -1);
    }
 
-   /* The next slot is waited now, before retro_run renders into what
-    * its sync index names */
+   dk3d_hw_advance(dk, &f->done);
+
    dk->cur = (dk->cur + 1) % dk->num_frames;
    dk3d_slot_recycle(dk, dk->cur);
    return true;
@@ -2897,6 +2919,7 @@ static void *dk3d_init(const video_info_t *video)
          || !dk3d_shaders_init(dk)
          || !dk3d_descriptors_init(dk))
       goto error;
+   dk->hw_slot = -1;
    dk3d_slot_recycle(dk, 0);
    if (!dk3d_blank_init(dk))
       goto error;
