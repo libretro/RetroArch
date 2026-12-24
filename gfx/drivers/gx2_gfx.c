@@ -24,7 +24,7 @@
 
 #include <encodings/utf.h>
 #include <formats/image.h>
-#include "../common/video_mvp.h"
+#include <gfx/math/matrix_4x4.h>
 #include <streams/image_texture_file.h>
 #include <file/file_path.h>
 #include <string/stdstring.h>
@@ -714,7 +714,8 @@ static void gfx_display_wiiu_draw_pipeline(
       wiiu->menu_shader_ubo = MEM2_alloc(
             sizeof(*wiiu->menu_shader_ubo),
             GX2_UNIFORM_BLOCK_ALIGNMENT);
-      video_mvp_unit(wiiu->menu_shader_ubo->mvp.data, 1);
+      /* Keep the GX2 type on the stores for little-endian uniforms. */
+      matrix_4x4_ortho(wiiu->menu_shader_ubo->mvp, 0, 1, 1, 0, -1, 1);
       wiiu->menu_shader_ubo->OutputSize.width = wiiu->color_buffer.surface.width;
       wiiu->menu_shader_ubo->OutputSize.height = wiiu->color_buffer.surface.height;
       wiiu->menu_shader_ubo->time = 0.0f;
@@ -762,10 +763,7 @@ static bool gx2_bloom_shader(wiiu_video_t *wiiu)
       return false;
    memcpy(wiiu->bloom.ps.program, code, size);
    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_SHADER, wiiu->bloom.ps.program, size);
-   {
-      static const math_matrix_4x4 identity = VIDEO_MVP_IDENTITY;
-      (*wiiu->bloom.mvp) = identity;
-   }
+   matrix_4x4_identity((*wiiu->bloom.mvp));
    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_UNIFORM_BLOCK,
          wiiu->bloom.mvp, sizeof(*wiiu->bloom.mvp));
    return true;
@@ -1433,16 +1431,21 @@ static void gx2_set_tex_coords(frame_vertex_t *v,
 
 static void gx2_set_projection(wiiu_video_t *wiiu)
 {
-   float radians, cosine, sine;
-   static const float proj[16] = {
-      2,0,0,0, 0,-2,0,0, 0,0,-1,0, -1,1,0,1
-   };
+   GX2_mat4x4 *mvp = wiiu->ubo_mvp;
+   float radians   = wiiu->rotation * M_PI_2;
+   float cosine    = cosf(radians);
+   float sine      = sinf(radians);
 
-   radians                 = wiiu->rotation * M_PI_2;
-   cosine                  = cosf(radians);
-   sine                    = sinf(radians);
-   video_mvp_affine(wiiu->ubo_mvp->data, proj,
-         cosine, -sine, sine, cosine, 0, 0, 0);
+   /* Rotate the Y-flipped unit projection, flattening Z. A float *
+    * would lose GX2's scalar storage order on PowerPC. */
+   memset(mvp, 0, sizeof(*mvp));
+   mvp->data[0]  = 2.0f * cosine;
+   mvp->data[1]  = 2.0f * sine;
+   mvp->data[4]  = 2.0f * sine;
+   mvp->data[5]  = -2.0f * cosine;
+   mvp->data[12] = -cosine - sine;
+   mvp->data[13] = cosine - sine;
+   mvp->data[15] = 1.0f;
    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_UNIFORM_BLOCK, wiiu->ubo_mvp, sizeof(*wiiu->ubo_mvp));
 }
 
