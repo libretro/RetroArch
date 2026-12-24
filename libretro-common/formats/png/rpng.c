@@ -5815,6 +5815,22 @@ error:
    return IMAGE_PROCESS_ERROR;
 }
 
+/* Streaming inputs replace one consumed span at a time. Keep the
+ * descriptor in place across refills, including APNG slices. */
+static INLINE bool rpng_refill(rpng_t *r, size_t off, uint32_t size)
+{
+   struct idat_spans *sp = &r->idat_buf;
+   sp->n = 0;
+   if (!rpng_idat_append_span(sp, off, size, false))
+      return false;
+   if (r->process)
+   {
+      r->process->span_idx = r->process->span_pos = 0;
+      r->process->avail_in = size;
+   }
+   return true;
+}
+
 /* Interleave the ordinary chunk parser and pixel decoder. Only one
  * borrowed IDAT span is live, even when a chunk crosses many refills.
  * The file cursor points just beyond that span, the inflater's cursor
@@ -5829,15 +5845,14 @@ int rpng_stream_step(rpng_t *r, void **pixels, unsigned *width,
       return IMAGE_PROCESS_ERROR;
    p = r->process;
    len = (size_t)(r->buff_end - r->buff_start) + 1;
-   if (!r->pixels_done && ((p && p->avail_in)
-            || (r->flags & RPNG_FLAG_HAS_IEND)))
-   {
-      ret = rpng_process_image(r, pixels, len, width, height, rgba);
-      if (ret != IMAGE_PROCESS_END) return ret;
-      r->pixels_done = true;
-   }
    if (r->flags & RPNG_FLAG_HAS_IEND)
-      return IMAGE_PROCESS_END;
+   {
+      if (r->pixels_done)
+         return IMAGE_PROCESS_END;
+      goto process;
+   }
+   if (!r->pixels_done && p && p->avail_in)
+      goto process;
 
    available = r->buff_data <= r->avail_end
          ? (size_t)(r->avail_end - r->buff_data) + 1 : 0;
@@ -5879,26 +5894,30 @@ int rpng_stream_step(rpng_t *r, void **pixels, unsigned *width,
    }
    if (!available) goto wait;
    if (available > r->idat_left) available = r->idat_left;
-   if (!r->pixels_done)
-   {
-      /* Reuse the descriptor only after the backend consumed the
-       * previous span, retaining its bit accumulator and history. */
-      r->idat_buf.n = 0;
-      if (!rpng_idat_append_span(&r->idat_buf,
-               (size_t)(r->buff_data - r->buff_start), (uint32_t)available, false))
-         return IMAGE_PROCESS_ERROR;
-      if (p)
-      {
-         p->span_idx = p->span_pos = 0;
-         p->avail_in = available;
-      }
-   }
+   if (!r->pixels_done && !rpng_refill(r,
+            (size_t)(r->buff_data - r->buff_start), (uint32_t)available))
+      return IMAGE_PROCESS_ERROR;
    r->buff_data += available;
    r->idat_left -= (uint32_t)available;
    if (!r->idat_left) r->buff_data += 4; /* CRC, as in the chunk walk */
-   if (!p && !r->pixels_done)
-      return rpng_process_image(r, pixels, len, width, height, rgba);
-   return IMAGE_PROCESS_NEXT;
+   if (r->pixels_done)
+      return IMAGE_PROCESS_NEXT;
+
+process:
+   /* Consume a fresh span in this step. When it drains at the
+    * resident frontier, request more input without an empty step. */
+   ret = rpng_process_image(r, pixels, len, width, height, rgba);
+   if (ret == IMAGE_PROCESS_END)
+   {
+      r->pixels_done = true;
+      if (!(r->flags & RPNG_FLAG_HAS_IEND))
+         return IMAGE_PROCESS_NEXT;
+   }
+   if (ret == IMAGE_PROCESS_NEXT && p && !p->avail_in
+         && r->buff_data > r->avail_end && r->avail_end < r->buff_end
+         && !(r->flags & RPNG_FLAG_HAS_IEND))
+      return IMAGE_PROCESS_WAIT;
+   return ret;
 wait:
    return r->avail_end < r->buff_end ? IMAGE_PROCESS_WAIT : IMAGE_PROCESS_ERROR;
 }
@@ -5968,14 +5987,8 @@ int rpng_process_slice(rpng_t *r, const uint8_t *base, size_t off,
    if (size)
    {
       r->idat_base  = base;
-      r->idat_buf.n = 0;
-      if (!rpng_idat_append_span(&r->idat_buf, off, size, false))
+      if (!rpng_refill(r, off, size))
          return IMAGE_PROCESS_ERROR;
-      if (r->process)
-      {
-         r->process->span_idx = r->process->span_pos = 0;
-         r->process->avail_in = size;
-      }
    }
    else if (!r->process)
       return IMAGE_PROCESS_ERROR;

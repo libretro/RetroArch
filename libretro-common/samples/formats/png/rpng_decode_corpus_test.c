@@ -944,6 +944,27 @@ int main(void)
    /* Split the zlib header before the first pixel. Exercise partial
     * input, multiple wraps and a final short fill with every filter. */
    decode_rgba = split_idat = 1;
+   /* Draining the last pixel must not signal END before IEND.
+    * Truncate within IEND and the preceding IDAT CRC. */
+   {
+      size_t len, cut;
+      unsigned w, h;
+      uint8_t *png = build_png(&formats[5], 71, 37, 0, &len);
+      if (!png)
+         return 1;
+      for (cut = 1; cut <= 16; cut++)
+      {
+         uint32_t *pixels = decode(png, len - cut, true, &w, &h);
+         if (pixels)
+         {
+            printf("FAIL streaming accepted PNG missing %u bytes\n",
+                  (unsigned)cut);
+            failures++;
+            free(pixels);
+         }
+      }
+      free(png);
+   }
    /* One-fill grayscale rings share the output. Exercise the final
     * predictor and paired rows with fragmented input near the limit. */
    for (fi = 0; fi <= 4; fi++)
