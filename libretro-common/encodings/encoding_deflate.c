@@ -1049,31 +1049,30 @@ static int rinf_window_commit(struct rinflate *s)
       return 1;
    if (!rinf_window_reserve(s))
       return 0;
-   src = s->out + s->wcur;
-   if (n > 32768)
+   /* A complete replacement has no surviving prefix. Start at zero
+    * even if the previous commit or dictionary ended mid-window. */
+   if (n >= 32768)
    {
-      src += n - 32768;
-      n    = 32768;
+      memcpy(s->window, s->out + (s->out_pos - 32768), 32768);
+      s->wnext  = 0;
+      s->whave  = 32768;
+      s->wcur   = (uint32_t)s->out_pos;
+      s->wprior = 0;
+      return 1;
    }
-   /* Append n bytes into the ring at wnext, in at most two memcpys.
-    * n is bounded by the ring size above, so the copy wraps at most
-    * once.  This runs once per process() call over the whole slice -
-    * a byte loop here costs as much as the inflate that produced the
-    * data when the caller feeds small slices (rpng uses 32 KB). */
+
+   src = s->out + s->wcur;
    {
       size_t first = 32768 - s->wnext;
-      if (first > n)
-         first = n;
-      memcpy(s->window + s->wnext, src, first);
-      s->wnext += (uint32_t)first;
-      if (s->wnext == 32768)
-         s->wnext = 0;
-      if (first < n)
+      if (n <= first)
+         memcpy(s->window + s->wnext, src, n);
+      else
       {
+         memcpy(s->window + s->wnext, src, first);
          memcpy(s->window, src + first, n - first);
-         s->wnext = (uint32_t)(n - first);
       }
    }
+   s->wnext = (s->wnext + (uint32_t)n) & 32767;
    s->whave += (uint32_t)n;
    if (s->whave > 32768) s->whave = 32768;
    s->wcur   = (uint32_t)s->out_pos;

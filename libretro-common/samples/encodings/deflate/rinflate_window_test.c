@@ -496,6 +496,16 @@ int main(void)
             "borrowed output ring differs");
    }
 
+   /* Replace a non-aligned dictionary in one commit, then decode
+    * across the new history boundary at and above the window size. */
+   for (i = 32768; i <= 32769; i++)
+   {
+      size_t got = decode(comp, comp_len, dst, DATA_SIZE, i, comp_len,
+            false, false, orig, 123);
+      CHECK(got == DATA_SIZE && !memcmp(dst, orig, DATA_SIZE),
+            "full window replacement after a dictionary differs");
+   }
+
    /* Suspend within dynamic headers while the two alphabets share storage. */
    lane("byte", comp, comp_len, orig, DATA_SIZE, dst, DATA_SIZE, 1, false);
    lane("slice", comp, comp_len, orig, DATA_SIZE, dst, 1000, 4096, true);
