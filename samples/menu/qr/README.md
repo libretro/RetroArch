@@ -160,6 +160,21 @@ writes during selection replacement. The slow reader verifies every
 byte and the test checks that the final reader releases the payload
 exactly once before the selection slot is reused.
 
+## Live Wayland round trip
+
+On Linux, generate the Wayland protocol headers as above. Install Weston
+with its X11 backend and kiosk shell, Xvfb, xauth, xwininfo and xdotool.
+Run from the repository root with Bash.
+
+    bash samples/menu/qr/weston.sh
+
+The script runs Weston inside a private X server with its own Wayland
+socket. It moves the pointer from the source surface to a receiving
+subsurface, then requests clipboard data. The client exercises the
+RetroArch source callbacks and supplies the Shift state for text drag.
+It scans both received PNGs and compares both UTF-8 transfers with the
+original message. The receiver is a test client within the same process.
+
 ## Codec allocation check
 
 Run the round-trip suite with GNU ld or LLD. Any allocation or free
