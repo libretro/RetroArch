@@ -1523,31 +1523,89 @@ bool overlay_editor_rotate(unsigned index)
    return ok;
 }
 
+/* Validate the rim separately: a thin border contributes too little to
+ * the total error to distinguish a key from a plain rounded rectangle. */
+static bool editor_fit_keycap(const struct texture_image *img,
+      struct overlay_v2_style *style)
+{
+   unsigned x, y, misses = 0;
+   unsigned w = img->width, h = img->height;
+   uint32_t face, rim;
+   if (w < 128 || h < 128)
+      return false;
+   face = img->pixels[(h / 2) * w + w / 2];
+   rim  = img->pixels[(h / 2) * w + w / 16];
+   if (face == rim || (face >> 24) != 255 || (rim >> 24) != 255)
+      return false;
+   for (y = 0; y < 256; y += 2)
+   {
+      const uint32_t *row = img->pixels + (y * h / 256) * w;
+      for (x = 0; x < 256; x += 2)
+      {
+         int dx = abs((int)x - 128) - 96;
+         int dy = abs((int)y - 128) - 96;
+         int d = (dx > 0 ? dx * dx : 0) + (dy > 0 ? dy * dy : 0);
+         uint32_t pixel = row[x * w / 256];
+         bool match = d > 17 * 17 ? !(pixel >> 24)
+               : d > 15 * 15 ? pixel == rim : pixel == face
+               || (y == 18 && (pixel >> 24) == 255);
+         /* Allow antialiasing only around the curved corners. */
+         if (!match && (dx < 0 || dy < 0 || ++misses > 96))
+            return false;
+      }
+   }
+   strlcpy(style->kind, "keycap", sizeof(style->kind));
+   style->fill = (face << 8) | 255;
+   style->stroke = (rim << 8) | 255;
+   style->width = 0;
+   return true;
+}
+
 /* Compare the alpha mask against the actual procedural renderer on a
- * bounded grid. Reject multicolour art and poor fits before editing. */
+ * bounded grid. */
 static bool editor_fit_shape(unsigned index, const struct texture_image *img)
 {
-   static const char *const kinds[] = {"circle", "square", "rounded-rect", "star-circle"};
+   static const char *const kinds[] = {
+      "circle", "square", "rounded-rect", "star-circle", "archive", "back", "add", "information"
+   };
    const unsigned filled = sizeof(kinds) / sizeof(kinds[0]);
    struct overlay_v2_style style;
    char best[64], ref[64], key[64];
    unsigned i, j, total = 0, error, peak = 0;
    uint32_t ink = 0;
    uint8_t mask[32 * 32];
+   /* Compare coverage with the antialiased renderer. A single centre
+    * sample can miss most of a thin stroke in a large source image. */
+   unsigned samples = img->width > 32 || img->height > 32 ? 4 : 1;
+   unsigned grid = 64 * samples;
    for (i = 0; i < sizeof(mask); i++)
    {
-      unsigned x = ((i % 32) * 2 + 1) * img->width / 64;
-      unsigned y = ((i / 32) * 2 + 1) * img->height / 64;
-      uint32_t pixel = img->pixels[y * img->width + x];
-      unsigned alpha = pixel >> 24;
-      mask[i] = alpha;
-      if (!alpha)
-         continue;
-      if (peak && (pixel & 0xffffff) != ink)
-         return false;
-      ink = pixel & 0xffffff;
-      peak = MAX(peak, alpha);
-      total += alpha;
+      unsigned sx, sy, sum = 0;
+      for (sy = 0; sy < samples; sy++)
+      {
+         unsigned y = ((i / 32 * samples + sy) * 2 + 1) * img->height / grid;
+         const uint32_t *row = img->pixels + y * img->width;
+         for (sx = 0; sx < samples; sx++)
+         {
+            unsigned x = ((i % 32 * samples + sx) * 2 + 1) * img->width / grid;
+            uint32_t pixel = row[x];
+            unsigned alpha = pixel >> 24;
+            if (!alpha)
+               continue;
+            if (peak && (pixel & 0xffffff) != ink)
+            {
+               if (!editor_fit_keycap(img, &style)
+                     || !input_overlay_v2_style_format(&style, best, sizeof(best)))
+                  return false;
+               goto apply_shape;
+            }
+            ink = pixel & 0xffffff;
+            peak = MAX(peak, alpha);
+            sum += alpha;
+         }
+      }
+      mask[i] = (sum + samples * samples / 2) / (samples * samples);
+      total += mask[i];
    }
    if (!total)
       return false;
@@ -1577,6 +1635,7 @@ static bool editor_fit_shape(unsigned index, const struct texture_image *img)
    }
    if (!*best)
       return false;
+apply_shape:
    editor_start_change();
    editor_key(key, sizeof(key), index, "_overlay");
    return editor_set(key, best);

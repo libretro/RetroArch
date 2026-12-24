@@ -118,7 +118,8 @@ static void overlay_art_resolve(struct texture_image *image,
 }
 
 static const char *const primitives[] = {
-   "ring", "thumb", "circle", "square", "rounded-rect", "star-circle"
+   "ring", "thumb", "circle", "square", "rounded-rect", "star-circle",
+   "archive", "back", "add", "information", "keycap"
 };
 
 static bool overlay_art_hex(const char *s, uint32_t *value)
@@ -288,6 +289,53 @@ bool input_overlay_v2_render_art_sized(struct texture_image *image, const char *
             image->pixels, width, height, 0);
       overlay_art_edges(contour_points, recipe, image->pixels, width, height, 16);
    }
+   else if (!strcmp(style.kind, "keycap"))
+   {
+      /* 15 units of padding and a two-unit rim on a 256-unit key. */
+      overlay_art_box(image->pixels, width, height, 113 * 32, 96 * 32, 0x10000u);
+      overlay_art_box(image->pixels, width, height, 111 * 32, 96 * 32, 0x10001u);
+   }
+   else if (!strcmp(style.kind, "archive") || !strcmp(style.kind, "back")
+         || !strcmp(style.kind, "add") || !strcmp(style.kind, "information"))
+   {
+      /* Pack the 192-unit icon grid into the renderer's 12-bit coordinates.
+       * The archive lid, body and handle share one even-odd layer. */
+#define ICON_POS(v) (((v) * 4095 + 96) / 192)
+#define ICON_PT(x,y) (ICON_POS(x) >> 4), (((ICON_POS(x) & 15) << 4) | (ICON_POS(y) >> 8)), (ICON_POS(y) & 255)
+      static const uint8_t archive[] = {
+         4, ICON_PT(24,24), ICON_PT(168,24), ICON_PT(168,56), ICON_PT(24,56),
+         4, ICON_PT(32,64), ICON_PT(160,64), ICON_PT(160,168), ICON_PT(32,168),
+         12, ICON_PT(72,104), ICON_PT(72,96), ICON_PT(73,93), ICON_PT(74,90),
+         ICON_PT(77,89), ICON_PT(80,88), ICON_PT(112,88), ICON_PT(115,89),
+         ICON_PT(118,90), ICON_PT(119,93), ICON_PT(120,96), ICON_PT(120,104)
+      };
+      static const uint8_t back[] = {
+         9, ICON_PT(64,96), ICON_PT(96,64), ICON_PT(102,70),
+         ICON_PT(80,92), ICON_PT(128,92), ICON_PT(128,100),
+         ICON_PT(80,100), ICON_PT(102,122), ICON_PT(96,128)
+      };
+      static const uint8_t add[] = {
+         12, ICON_PT(88,40), ICON_PT(104,40), ICON_PT(104,88), ICON_PT(152,88),
+         ICON_PT(152,104), ICON_PT(104,104), ICON_PT(104,152), ICON_PT(88,152),
+         ICON_PT(88,104), ICON_PT(40,104), ICON_PT(40,88), ICON_PT(88,88)
+      };
+      static const uint8_t info[] = {
+         4, ICON_PT(88,56), ICON_PT(104,56), ICON_PT(104,72), ICON_PT(88,72),
+         4, ICON_PT(88,88), ICON_PT(104,88), ICON_PT(104,136), ICON_PT(88,136)
+      };
+#undef ICON_PT
+#undef ICON_POS
+      static const uint16_t layers[] = {0, 13, 26, 65535};
+      static const uint16_t holes[] = {0, 13, 65535};
+      const uint8_t *points = !strcmp(style.kind, "archive") ? archive
+            : !strcmp(style.kind, "back") ? back
+            : !strcmp(style.kind, "add") ? add : info;
+      static const uint16_t single[] = {0, 65535};
+      if (points == info)
+         overlay_art_box(image->pixels, width, height, 3413, 0, 1);
+      overlay_art_edges(points, points == archive ? layers : points == info ? holes : single,
+            image->pixels, width, height, 0);
+   }
    else if (!strcmp(style.kind, "star-circle"))
    {
       /* Material-style 24-unit disc with a five-point knockout. Toggle
@@ -320,6 +368,25 @@ bool input_overlay_v2_render_art_sized(struct texture_image *image, const char *
          style.stroke = 0;
    }
    overlay_art_resolve(image, &style, width, height);
+   if (!strcmp(style.kind, "keycap"))
+   {
+      /* Shade the top lip in place, keeping the resolved alpha. */
+      unsigned y;
+      for (y = (17 * height + 128) / 256; y < (19 * height + 128) / 256; y++)
+      {
+         unsigned x;
+         for (x = (32 * width + 128) / 256; x < (224 * width + 128) / 256; x++)
+         {
+            uint32_t *p = image->pixels + y * width + x;
+            unsigned shift;
+            for (shift = 0; shift < 24; shift += 8)
+            {
+               unsigned c = (*p >> shift) & 255;
+               *p += (c > 235 ? 255 - c : 20) << shift;
+            }
+         }
+      }
+   }
    return true;
 }
 

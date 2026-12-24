@@ -42439,7 +42439,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_TRACE_FAILED,
-   "Image unchanged. No matching single-color shape found."
+   "Image unchanged. No matching procedural shape found."
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_TEST,

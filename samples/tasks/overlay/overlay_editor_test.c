@@ -261,6 +261,35 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_trace(added));
       REQUIRE(!strcmp(overlay_editor_art(added), "@shape/star-circle/ffffffff/ffffffff/0"));
    }
+   {
+      static const char *const icons[] = {
+         "archive/ffffffff/ffffffff/0", "back/ffffffff/ffffffff/0",
+         "add/ffffffff/ffffffff/0", "information/ffffffff/ffffffff/0",
+         "keycap/2e3436ff/1c1f1fff/0", "keycap/454f52ff/ffffffff/0"
+      };
+      unsigned j;
+      for (j = 0; j < sizeof(icons) / sizeof(icons[0]); j++)
+      {
+         struct texture_image image = {0};
+         unsigned size = j < 4 ? 192 : 256;
+         REQUIRE(input_overlay_v2_render_art_sized(&image, icons[j], size, size));
+         REQUIRE(overlay_editor_import(&image, 1, 0, 0, 100, 50, true, &added));
+         REQUIRE(overlay_editor_trace(added));
+         REQUIRE(!strncmp(overlay_editor_art(added), "@shape/", 7));
+         REQUIRE(!strcmp(overlay_editor_art(added) + 7, icons[j]));
+         if (j == 4)
+         {
+            unsigned k;
+            struct texture_image marked = {0};
+            REQUIRE(input_overlay_v2_render_art_sized(&marked, icons[j], size, size));
+            for (k = 100; k < 156; k++)
+               marked.pixels[128 * size + k] = 0xff00ff00u;
+            REQUIRE(overlay_editor_import(&marked, 1, 0, 0, 100, 50, true, &added));
+            REQUIRE(!overlay_editor_trace(added));
+            REQUIRE(strstr(overlay_editor_art(added), ".png"));
+         }
+      }
+   }
    /* Give the traced artwork a Neo-Retropad face-button chord. */
    for (ticks = 0; ticks < 64; ticks++)
    {
@@ -297,7 +326,7 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_undo() && strstr(overlay_editor_art(0), "overlay-2x1-"));
    REQUIRE(!overlay_editor_trace(0));
    REQUIRE(!overlay_editor_rotate(added));
-   REQUIRE(!strcmp(overlay_editor_art(added), "@shape/star-circle/ffffffff/ffffffff/0"));
+   REQUIRE(!strcmp(overlay_editor_art(added), "@shape/keycap/454f52ff/ffffffff/0"));
    REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_BINDING,
                value, sizeof(value)), "a|b"));
    REQUIRE(!strcmp(overlay_editor_value(14, OVERLAY_EDIT_ANIM_TRIGGER, value, sizeof(value)), "press"));
