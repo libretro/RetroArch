@@ -381,7 +381,7 @@ static int add_trns(struct buf *b, const struct fmt *f)
       key[c * 2 + 1] = (uint8_t)(f->depth == 16 ? (v ^ 0x5a) : v);
    }
    if (trns_low_mismatch)
-      key[1] ^= 1;
+      key[2 * trns_low_mismatch - 1] ^= 1;
    if (trns_oor) /* depth < 16: one past the largest sample */
    {
       unsigned oor = (f->depth == 8) ? 256u : (1u << f->depth);
@@ -1071,6 +1071,21 @@ int main(void)
          check_image_mode(&formats[4], wi, 9, 2, 1);
          n += 2;
       }
+      /* Flip one discarded bit in each RGB16 channel in turn.
+       * Include exact matches in all three output layouts. */
+      for (trns_low_mismatch = 0; trns_low_mismatch <= 3; trns_low_mismatch++)
+         for (wi = 3; wi <= 9; wi++)
+         {
+            decode_rgba = 0;
+            check_image_mode(&formats[6], wi, 9, 0, 0);
+            decode_rgba = 1;
+            check_image_mode(&formats[6], wi, 9, 1, 1);
+            decode_rgba = 0;
+            decode_10bit = 1;
+            check_image_mode(&formats[6], wi, 9, 2, 0);
+            decode_10bit = 0;
+            n += 3;
+         }
       trns_low_mismatch = 0;
       /* The transparent sample retains its original RGB. All other
        * samples follow the same transform as a full output row. */
@@ -1081,7 +1096,7 @@ int main(void)
          test_cms = image_cms_new(&sp, 0);
          if (!test_cms)
             return 1;
-         for (fi = 0; fi < 6; fi++)
+         for (fi = 0; fi < 7; fi++)
          {
             check_image_mode(&formats[fi], 47, 17, 1, 0);
             check_image_mode(&formats[fi], 47, 17, 2, 1);

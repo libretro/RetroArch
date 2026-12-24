@@ -2309,10 +2309,9 @@ static RPNG_SSSE3_TARGET void rpng_sub_rgb(uint8_t *row, size_t pitch,
 /* Each load covers two complete RGB16 pixels. Shuffle the big-endian
  * samples into native words, then pack the ten high bits of each.
  * The multiply-add combines adjacent blue and green words as B + 1024*G. */
-static RPNG_SSSE3_TARGET void rpng_copy_line_rgb10_ssse3(uint32_t *dst,
-      const uint8_t *src, unsigned width)
+static RPNG_SSSE3_TARGET INLINE void rpng_rgb16_channels(
+      __m128i lo, __m128i hi, __m128i *bg, __m128i *red)
 {
-   const __m128i opaque = _mm_set1_epi32((int)0xc0000000u);
    const __m128i bg0 = _mm_setr_epi8(5, 4, 3, 2, 11, 10, 9, 8,
          -1, -1, -1, -1, -1, -1, -1, -1);
    const __m128i bg1 = _mm_setr_epi8(9, 8, 7, 6, 15, 14, 13, 12,
@@ -2321,24 +2320,62 @@ static RPNG_SSSE3_TARGET void rpng_copy_line_rgb10_ssse3(uint32_t *dst,
          -1, -1, -1, -1, -1, -1, -1, -1);
    const __m128i red1 = _mm_setr_epi8(5, 4, -1, -1, 11, 10, -1, -1,
          -1, -1, -1, -1, -1, -1, -1, -1);
+   *bg = _mm_unpacklo_epi64(_mm_shuffle_epi8(lo, bg0),
+         _mm_shuffle_epi8(hi, bg1));
+   *red = _mm_unpacklo_epi64(_mm_shuffle_epi8(lo, red0),
+         _mm_shuffle_epi8(hi, red1));
+}
+
+static RPNG_SSSE3_TARGET INLINE __m128i rpng_pack_rgb10(__m128i bg, __m128i red)
+{
    const __m128i weights = _mm_set1_epi32((1024 << 16) | 1);
+   bg = _mm_madd_epi16(_mm_srli_epi16(bg, 6), weights);
+   red = _mm_slli_epi32(_mm_srli_epi32(red, 6), 20);
+   return _mm_or_si128(red, bg);
+}
+
+static RPNG_SSSE3_TARGET void rpng_copy_line_rgb10_ssse3(uint32_t *dst,
+      const uint8_t *src, unsigned width)
+{
+   const __m128i opaque = _mm_set1_epi32((int)0xc0000000u);
    while (width >= 4)
    {
       __m128i lo = _mm_loadu_si128((const __m128i*)src);
       __m128i hi = _mm_loadu_si128((const __m128i*)(src + 8));
-      __m128i bg = _mm_unpacklo_epi64(_mm_shuffle_epi8(lo, bg0),
-            _mm_shuffle_epi8(hi, bg1));
-      __m128i red = _mm_unpacklo_epi64(_mm_shuffle_epi8(lo, red0),
-            _mm_shuffle_epi8(hi, red1));
-      bg = _mm_madd_epi16(_mm_srli_epi16(bg, 6), weights);
-      red = _mm_slli_epi32(_mm_srli_epi32(red, 6), 20);
-      _mm_storeu_si128((__m128i*)dst, _mm_or_si128(opaque, _mm_or_si128(red, bg)));
+      __m128i bg, red;
+      rpng_rgb16_channels(lo, hi, &bg, &red);
+      _mm_storeu_si128((__m128i*)dst, _mm_or_si128(opaque, rpng_pack_rgb10(bg, red)));
       src += 24;
       dst += 4;
       width -= 4;
    }
    if (width)
       rpng_reverse_filter_copy_line_rgb(dst, src, width, 16, false, true);
+}
+
+/* Compare all 48 source bits before either output format drops precision. */
+static RPNG_SSSE3_TARGET unsigned rpng_rgb16_key_ssse3(uint32_t *dst,
+      const uint8_t *src, unsigned width, const struct rpng_process *pngp)
+{
+   const uint16_t *key = pngp->trns_key;
+   const __m128i key_bg = _mm_set1_epi32((int)(((uint32_t)key[1] << 16) | key[2]));
+   const __m128i key_red = _mm_set1_epi32(key[0]);
+   const __m128i alpha = _mm_set1_epi32(pngp->want_10bit
+         ? (int)0xc0000000u : (int)0xff000000u);
+   unsigned i = 0;
+   for (; width - i >= 4; i += 4, src += 24)
+   {
+      __m128i lo = _mm_loadu_si128((const __m128i*)src);
+      __m128i hi = _mm_loadu_si128((const __m128i*)(src + 8));
+      __m128i bg, red, match, pixels;
+      rpng_rgb16_channels(lo, hi, &bg, &red);
+      match = _mm_and_si128(_mm_cmpeq_epi32(bg, key_bg), _mm_cmpeq_epi32(red, key_red));
+      pixels = pngp->want_10bit ? _mm_or_si128(alpha, rpng_pack_rgb10(bg, red))
+            : rpng_rgb16_pixels(lo, hi, pngp->supports_rgba);
+      _mm_storeu_si128((__m128i*)(dst + i),
+            _mm_andnot_si128(_mm_and_si128(match, alpha), pixels));
+   }
+   return i;
 }
 #endif
 
@@ -3673,6 +3710,30 @@ static void rpng_reverse_filter_convert_line(uint32_t *data,
                   ? decoded[0] | (decoded[1] << 8) | (decoded[2] << 16)
                   : decoded[2] | (decoded[1] << 8) | (decoded[0] << 16);
             data[i] = rgb | (rgb == pngp->trns_px ? 0u : 0xff000000u);
+         }
+         return;
+      }
+      else
+      {
+         unsigned i = 0;
+         const uint16_t *key = pngp->trns_key;
+#if defined(RPNG_SSSE3)
+         if (pngp->ssse3)
+            i = rpng_rgb16_key_ssse3(data, decoded, ihdr->width, pngp);
+#endif
+         decoded += (size_t)i * 6;
+         for (; i < ihdr->width; i++, decoded += 6)
+         {
+            uint32_t r = rpng_word_be(decoded);
+            uint32_t g = rpng_word_be(decoded + 2);
+            uint32_t b = rpng_word_be(decoded + 4);
+            if (r == key[0] && g == key[1] && b == key[2])
+               data[i] = pngp->trns_px;
+            else if (pngp->want_10bit)
+               data[i] = 0xc0000000u | ((r >> 6) << 20) | ((g >> 6) << 10) | (b >> 6);
+            else
+               data[i] = 0xff000000u | (g & 0xff00u) | (pngp->supports_rgba
+                     ? ((b >> 8) << 16) | (r >> 8) : ((r >> 8) << 16) | (b >> 8));
          }
          return;
       }
