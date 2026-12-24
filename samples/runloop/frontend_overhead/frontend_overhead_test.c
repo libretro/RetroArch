@@ -8833,7 +8833,7 @@ static void lane_entry_capture(void)
    spec[0] = '\0';
    input_entry_spec(2, spec, sizeof(spec));
    {
-      char why[300];
+      char why[sizeof(spec) + 128];
       snprintf(why, sizeof(why), "entry capture: L3, L3 and R3, R3, R3 and Down, with A and B, held made"
             " \"%s\", not \"b+down+a+l3+r3+key_g held 1s : pause\"", spec);
       CHECK(!strcmp(spec, "b+down+a+l3+r3+key_g held 1s : pause"), why);
@@ -9027,7 +9027,7 @@ static void lane_entry_target_pick(void)
    spec[0] = '\0';
    input_entry_spec(5, spec, sizeof(spec));
    {
-      char why[200];
+      char why[sizeof(spec) + 128];
       snprintf(why, sizeof(why), "target pick: picking Menu Toggle made \"%s\", not \"l3+r3 : menu_toggle\"", spec);
       CHECK(!strcmp(spec, "l3+r3 : menu_toggle"), why);
    }
@@ -9068,7 +9068,7 @@ static void lane_entry_target_pick(void)
    spec[0] = '\0';
    input_entry_spec(5, spec, sizeof(spec));
    {
-      char why[200];
+      char why[sizeof(spec) + 128];
       snprintf(why, sizeof(why), "target pick: holding for two seconds picked made \"%s\"", spec);
       CHECK(!strcmp(spec, "l3+r3 held 2s : menu_toggle"), why);
    }
@@ -9118,7 +9118,7 @@ static void lane_entry_target_pick(void)
    spec[0] = '\0';
    input_entry_spec(5, spec, sizeof(spec));
    {
-      char why[200];
+      char why[sizeof(spec) + 128];
       snprintf(why, sizeof(why), "target pick: 80%% picked made \"%s\"", spec);
       CHECK(!strcmp(spec, "l3+r3 held 2s pressed 80% : macro_2")
             && stack && stack->size == depth, why);

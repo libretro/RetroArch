@@ -102,7 +102,7 @@ ifneq ($(GIT_VERSION),)
    $(OBJDIR)/version_git.o: DEFINES += -DGIT_VERSION=$(GIT_VERSION)
 endif
 
-ifeq ($(shell $(CC) -v 2>&1 | grep -c "clang"),1)
+ifeq ($(shell $(CC) --version 2>&1 | head -n 1 | grep -c "clang"),1)
    DEF_FLAGS += -Wno-invalid-source-encoding -Wno-incompatible-ms-struct
 endif
 

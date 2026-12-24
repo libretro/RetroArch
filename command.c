@@ -4035,7 +4035,7 @@ static void command_run_frames_end(const char *how)
    char   last[48];
    size_t _len;
    /* a queue run dry pauses, with nothing to tell */
-   if (command_run_frames_st.queued && string_is_equal(how, "DONE"))
+   if (command_run_frames_st.queued && !strcmp(how, "DONE"))
    {
       command_run_frames_finish();
       command_run_frames_st.dry_since = cpu_features_get_time_usec();
@@ -4049,7 +4049,7 @@ static void command_run_frames_end(const char *how)
       size_t n = (size_t)snprintf(command_run_frames_st.prev,
             sizeof(command_run_frames_st.prev), "PREVIOUS %s %u", how,
             command_run_frames_st.ran);
-      if (string_is_equal(how, "STOPPED") && n < sizeof(command_run_frames_st.prev))
+      if (!strcmp(how, "STOPPED") && n < sizeof(command_run_frames_st.prev))
          n += (size_t)snprintf(command_run_frames_st.prev + n,
                sizeof(command_run_frames_st.prev) - n, " STOP %u",
                command_run_frames_st.stopped);
@@ -4075,7 +4075,7 @@ static void command_run_frames_end(const char *how)
          /* which stop held, where one did, then the step it ended on,
           * from 1: the last when all ran */
          _len = 0;
-         if (string_is_equal(how, "STOPPED"))
+         if (!strcmp(how, "STOPPED"))
             _len = (size_t)snprintf(last, sizeof(last), "STOP %u\n",
                   command_run_frames_st.stopped);
          snprintf(last + _len, sizeof(last) - _len, "STEP %u\n",

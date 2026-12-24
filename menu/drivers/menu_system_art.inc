@@ -2069,7 +2069,7 @@ static void menu_art_material(uint32_t *p, unsigned id)
       uint32_t lower = menu_art_mix(accent,0x101627,48*(side-1-y)/side);
       int dy = MAX(0,side/2-1-2*(int)y);
       int radius = side*7/16;
-      unsigned limit = y < pad ? side/2 : pad;
+      unsigned limit = y < pad ? side/2u : pad;
       for (x = 0; x < limit; x++)
       {
          int dx = MAX(0,side/2-1-2*(int)x);
