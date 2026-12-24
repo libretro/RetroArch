@@ -23,20 +23,18 @@ assert source.index("if (!data || buffer.length < buffer_sem->size)") < source.i
 assert "commandBufferWithUnretainedReferences" not in source
 
 for metal, native in (("id<MTLRenderCommandEncoder>", "struct encoder *"),
-                      ("id<MTLDevice>", "struct device *"),
+                      ("Context *context", "struct device *context"),
                       ("id<MTLBuffer>", "struct buffer *")):
     binding = binding.replace(metal, native)
 binding = re.sub(r"\[rce set(Vertex|Fragment)Bytes:data\s+length:size atIndex:buffer_sem->binding\]",
                  lambda m: f"set_bytes(rce, {0 if m[1] == 'Vertex' else 1}, data, size, buffer_sem->binding)", binding)
-binding = re.sub(r"\[rce set(Vertex|Fragment)Buffer:(buffer|snapshot) offset:0 atIndex:buffer_sem->binding\]",
+binding = re.sub(r"\[rce set(Vertex|Fragment)Buffer:(range\.buffer) offset:range\.offset atIndex:buffer_sem->binding\]",
                  lambda m: f"set_buffer(rce, {0 if m[1] == 'Vertex' else 1}, {m[2]}, buffer_sem->binding)", binding)
-binding = re.sub(r"\[device newBufferWithBytes:data\s+length:size options:PLATFORM_METAL_RESOURCE_STORAGE_MODE\]",
-                 "new_buffer(device, data, size)", binding)
-binding = re.sub(r"\[(buffer|snapshot) didModifyRange:NSMakeRange\(0, (size|buffer.length)\)\]",
-                 lambda m: f"modify_buffer({m[1]}, {m[2]})", binding)
-binding = re.sub(r"\b(buffer|snapshot)\.(length|contents)", r"\1->\2", binding)
+binding = binding.replace("[context allocRange:&range length:size]",
+                          "alloc_range(context, &range, size)")
+binding = re.sub(r"(?<!range\.)\bbuffer\.(length|contents)", r"buffer->\1", binding)
 binding = binding.replace("nil", "NULL")
-assert "[rce " not in binding and "[device " not in binding, binding
+assert "[rce " not in binding and "[context " not in binding, binding
 
 fixture = r'''
 #include <stdio.h>
@@ -51,7 +49,8 @@ typedef size_t NSUInteger;
 #define SLANG_STAGE_FRAGMENT_MASK 2
 #define RARCH_AUTORELEASE_R(x) (x)
 typedef struct { unsigned stage_mask, binding, size; } cbuffer_sem_t;
-struct buffer { unsigned char *contents; size_t length; unsigned modified; struct buffer *next; };
+struct buffer { unsigned char *contents; size_t length; struct buffer *next; };
+typedef struct { void *data; size_t offset; struct buffer *buffer; } BufferRange;
 struct device { struct buffer *buffers; unsigned large_calls; int fail; };
 struct encoder { struct device *device; struct buffer *stage[2]; unsigned index[2]; unsigned bytes_calls, buffer_calls; };
 static struct buffer *copy_buffer(struct device *d, const void *data, size_t length)
@@ -65,12 +64,20 @@ static struct buffer *copy_buffer(struct device *d, const void *data, size_t len
    d->buffers = b;
    return b;
 }
-static struct buffer *new_buffer(struct device *d, const void *data, size_t length)
+/* The frame's ring: a range of its own for each call */
+static int alloc_range(struct device *d, BufferRange *range, size_t length)
 {
-   if (!d)
-      return NULL;
+   unsigned char *blank;
    d->large_calls++;
-   return d->fail ? NULL : copy_buffer(d, data, length);
+   if (d->fail)
+      return 0;
+   if (!(blank = (unsigned char*)calloc(1, length)))
+      exit(2);
+   range->buffer = copy_buffer(d, blank, length);
+   range->data   = range->buffer->contents;
+   range->offset = 0;
+   free(blank);
+   return 1;
 }
 static void set_bytes(struct encoder *e, unsigned stage, const void *data, size_t length, unsigned index)
 {
@@ -83,12 +90,6 @@ static void set_buffer(struct encoder *e, unsigned stage, struct buffer *b, unsi
    e->stage[stage] = b;
    e->index[stage] = index;
    e->buffer_calls++;
-}
-static void modify_buffer(struct buffer *b, size_t length)
-{
-   if (length != b->length)
-      exit(2);
-   b->modified++;
 }
 static void cleanup(struct device *d)
 {
@@ -107,7 +108,6 @@ int main(void)
    struct device device = { 0 };
    struct buffer staging = { 0 };
    unsigned n, mask, stage;
-   (void)modify_buffer;
    staging.contents = (unsigned char*)malloc(8192);
    staging.length = 8192;
    CHECK(staging.contents);
@@ -138,11 +138,6 @@ int main(void)
                CHECK(first.stage[stage]->contents[semantic.size - 1] == 0x11);
                CHECK(second.stage[stage]->contents[0] == 0x22);
                CHECK(first.index[stage] == 7 && second.index[stage] == 7);
-#ifdef HAVE_COCOATOUCH
-               CHECK(first.stage[stage]->modified == 0);
-#else
-               CHECK(first.stage[stage]->modified == (semantic.size < 4096 ? 0u : 1u));
-#endif
             }
             else
                CHECK(!first.stage[stage] && !second.stage[stage]);

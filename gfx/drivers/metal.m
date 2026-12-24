@@ -82,7 +82,10 @@
 
 /*! @brief maximum inflight frames for triple buffering */
 #define MAX_INFLIGHT 3
-#define CHAIN_LENGTH 3
+/* One more than can be in flight, so that the next is free */
+#define CHAIN_LENGTH (MAX_INFLIGHT + 1)
+/* Frames a buffer of a chain lies unused before it is let go of */
+#define CHAIN_IDLE_FRAMES 240
 
 /* macOS requires constants in a buffer to have a 256 byte alignment. */
 #ifdef TARGET_OS_MAC
@@ -1621,6 +1624,7 @@ typedef struct buffer_node
 {
    __unsafe_unretained id<MTLBuffer> src; /* owned: one ref per node */
    NSUInteger allocated;
+   unsigned idle;                       /* times unused in a row */
    struct buffer_node *next;
 } buffer_node_t;
 
@@ -1637,6 +1641,7 @@ typedef struct buffer_chain
 
 static void buffer_chain_init(buffer_chain_t *chain,
       id<MTLDevice> device, NSUInteger block_len);
+static bool buffer_chain_begin(buffer_chain_t *chain);
 static void buffer_chain_destroy(buffer_chain_t *chain);
 static bool buffer_chain_alloc_range(buffer_chain_t *chain,
       BufferRange *range, NSUInteger length);
@@ -1761,6 +1766,9 @@ static void metal_effect_free(metal_effect_t *fx)
 
    NSUInteger _currentChain;
    buffer_chain_t _chain[CHAIN_LENGTH];
+   /* The command buffer that last read each: it is written again once
+    * that has completed */
+   id<MTLCommandBuffer> _chainReader[CHAIN_LENGTH];
    MTLClearColor _clearColor;
 
    id<MTLRenderPipelineState> _states[VIDEO_SHADER_PROGRAM_COUNT][2];
@@ -1895,7 +1903,10 @@ static void metal_effect_free(metal_effect_t *fx)
          RARCH_RETURN_INIT_FAILURE();
 
       for (i = 0; i < CHAIN_LENGTH; i++)
+      {
          buffer_chain_init(&_chain[i], _device, 65536);
+         buffer_chain_begin(&_chain[i]);
+      }
 
 #if METAL_HDR_AVAILABLE
       /* HDR composite & tonemap pipelines are compiled lazily the first
@@ -1948,7 +1959,10 @@ static void metal_effect_free(metal_effect_t *fx)
    /* The buffer chains are C aggregates whose MTLBuffer references are
     * owned through RARCH_STRUCT_ASSIGN; drop them explicitly in both modes. */
    for (i = 0; i < CHAIN_LENGTH; i++)
+   {
       buffer_chain_destroy(&_chain[i]);
+      RARCH_RELEASE_NIL(_chainReader[i]);
+   }
 #if !__has_feature(objc_arc)
    {
    int j;
@@ -3293,8 +3307,10 @@ static void metal_effect_free(metal_effect_t *fx)
    return _blitCommandBuffer;
 }
 
-- (void)_nextChain
+/* What the frame in @cb was drawn from is not touched before it is done */
+- (void)_nextChainAfter:(id<MTLCommandBuffer>)cb
 {
+   RARCH_ASSIGN(_chainReader[_currentChain], cb);
    _currentChain = (_currentChain + 1) % CHAIN_LENGTH;
    buffer_chain_discard(&_chain[_currentChain]);
 }
@@ -4202,9 +4218,8 @@ static void metal_effect_free(metal_effect_t *fx)
    }
 
    [_commandBuffer commit];
-
+   [self _nextChainAfter:_commandBuffer];
    RARCH_RELEASE_NIL(_commandBuffer);
-   [self _nextChain];
 }
 
 - (void)swapBuffers
@@ -4246,6 +4261,15 @@ static void metal_effect_free(metal_effect_t *fx)
 
 - (bool)allocRange:(BufferRange *)range length:(NSUInteger)length
 {
+   id<MTLCommandBuffer> reader = _chainReader[_currentChain];
+   if (reader)
+   {
+      /* Only with a GPU that is as many frames behind as there are
+       * drawables, where nextDrawable would wait as well */
+      if (reader.status < MTLCommandBufferStatusCompleted)
+         [reader waitUntilCompleted];
+      RARCH_RELEASE_NIL(_chainReader[_currentChain]);
+   }
    return buffer_chain_alloc_range(&_chain[_currentChain], range, length);
 }
 
@@ -4304,6 +4328,19 @@ static buffer_node_t *buffer_node_new(id<MTLBuffer> src)
    return n;
 }
 
+/* The first block, made ahead of the first frame that needs it */
+static bool buffer_chain_begin(buffer_chain_t *chain)
+{
+   if (!(chain->head = buffer_node_new(RARCH_AUTORELEASE_R(
+                  [chain->device newBufferWithLength:chain->block_len
+                     options:PLATFORM_METAL_RESOURCE_STORAGE_MODE]))))
+      return false;
+   chain->length = chain->block_len;
+   chain->cur    = chain->head;
+   chain->offset = 0;
+   return true;
+}
+
 static void buffer_chain_commit_ranges(buffer_chain_t *chain)
 {
 #if TARGET_OS_OSX
@@ -4319,52 +4356,26 @@ static void buffer_chain_commit_ranges(buffer_chain_t *chain)
 static void buffer_chain_discard(buffer_chain_t *chain)
 {
    buffer_node_t *n;
+   buffer_node_t *keep = chain->head;
 
-   /* Trim the tail: any node that wasn't touched during this
-    * chain's previous use (allocated == 0) is dropped. Nodes are
-    * appended in alloc order, so once we see the first trailing
-    * unused node the whole tail is unused. We only trim when the
-    * chain was actually used (allocated > 0) so that a single
-    * quiescent frame doesn't drop the entire chain and force
-    * reallocation on the next use.
-    *
-    * This bounds retained memory to the recent high-water mark
-    * rather than the all-time high-water mark, which previously
-    * grew monotonically: any one-off large allocation (e.g. a
-    * heavy shader pass or a brief geometry spike) kept its
-    * oversized backing node alive for the lifetime of the driver,
-    * across all CHAIN_LENGTH chains. */
-   if (chain->head && chain->allocated > 0)
-   {
-      buffer_node_t *keep = chain->head;
-      for (n = chain->head; n; n = n->next)
-      {
-         if (n->allocated > 0)
-            keep = n;
-      }
-      if (keep->next)
-      {
-         NSUInteger dropped = 0;
-         buffer_node_t *t   = keep->next;
-         for (n = t; n; n = n->next)
-            dropped += n->src.length;
-         chain->length -= dropped;
-         keep->next     = NULL;
-         while (t)
-         {
-            n = t->next;
-            RARCH_STRUCT_ASSIGN(t->src, nil);
-            free(t);
-            t = n;
-         }
-      }
-   }
-
-   /* Reset per-node allocated so commit_ranges on the next use of
-    * this chain does not didModifyRange: a stale range from this
-    * cycle into a node that gets partially refilled. */
+   /* What a frame needed is kept for the next ones: a buffer made and let
+    * go of again and again costs more than it holds. One that has not been
+    * used for some seconds goes, with those behind it. */
    for (n = chain->head; n; n = n->next)
+   {
+      n->idle      = n->allocated ? 0 : n->idle + 1;
       n->allocated = 0;
+      if (n->idle < CHAIN_IDLE_FRAMES / CHAIN_LENGTH)
+         keep      = n;
+   }
+   while (keep && keep->next)
+   {
+      n             = keep->next;
+      keep->next    = n->next;
+      chain->length -= n->src.length;
+      RARCH_STRUCT_ASSIGN(n->src, nil);
+      free(n);
+   }
 
    chain->cur       = chain->head;
    chain->offset    = 0;
@@ -4395,16 +4406,8 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
    MTLResourceOptions opts = PLATFORM_METAL_RESOURCE_STORAGE_MODE;
    memset(range, 0, sizeof(*range));
 
-   if (!chain->head)
-   {
-      chain->head = buffer_node_new(RARCH_AUTORELEASE_R(
-            [chain->device newBufferWithLength:chain->block_len options:opts]));
-      if (!chain->head)
-         return false;
-      chain->length += chain->block_len;
-      chain->cur     = chain->head;
-      chain->offset  = 0;
-   }
+   if (!chain->head && !buffer_chain_begin(chain))
+      return false;
 
    if (buffer_chain_sub_alloc(chain, range, length))
       return true;
@@ -4432,8 +4435,7 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
 
    chain->cur    = chain->cur->next;
    chain->offset = 0;
-   retro_assert(buffer_chain_sub_alloc(chain, range, length));
-   return true;
+   return buffer_chain_sub_alloc(chain, range, length);
 }
 
 /*
@@ -7696,11 +7698,11 @@ static bool metal_engine_feedback(const engine_t *e, unsigned i)
 
 /* Capture constants before CPU staging is reused by another draw. */
 static bool metal_bind_slang_constants(
-      id<MTLRenderCommandEncoder> rce, id<MTLDevice> device,
+      id<MTLRenderCommandEncoder> rce, Context *context,
       const cbuffer_sem_t *buffer_sem, id<MTLBuffer> buffer)
 {
    const void *data;
-   id<MTLBuffer> snapshot;
+   BufferRange range;
    NSUInteger size = buffer_sem->size;
 
    if (!buffer_sem->stage_mask || !size)
@@ -7716,17 +7718,13 @@ static bool metal_bind_slang_constants(
       return true;
    }
 
-   snapshot = RARCH_AUTORELEASE_R([device newBufferWithBytes:data
-         length:size options:PLATFORM_METAL_RESOURCE_STORAGE_MODE]);
-   if (!snapshot)
+   if (![context allocRange:&range length:size])
       return false;
-#if !defined(HAVE_COCOATOUCH)
-   [snapshot didModifyRange:NSMakeRange(0, size)];
-#endif
+   memcpy(range.data, data, size);
    if (buffer_sem->stage_mask & SLANG_STAGE_VERTEX_MASK)
-      [rce setVertexBuffer:snapshot offset:0 atIndex:buffer_sem->binding];
+      [rce setVertexBuffer:range.buffer offset:range.offset atIndex:buffer_sem->binding];
    if (buffer_sem->stage_mask & SLANG_STAGE_FRAGMENT_MASK)
-      [rce setFragmentBuffer:snapshot offset:0 atIndex:buffer_sem->binding];
+      [rce setFragmentBuffer:range.buffer offset:range.offset atIndex:buffer_sem->binding];
    return true;
 }
 
@@ -8948,7 +8946,7 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
             uniform++;
          }
 
-         if (!metal_bind_slang_constants(rce, _context.device,
+         if (!metal_bind_slang_constants(rce, _context,
                   buffer_sem, buffer))
             return NO;
       }
@@ -10045,9 +10043,6 @@ error:
             || !video_shader_check_hdr_output(shader, _context.hdrOutputMode)
             || ![self _buildShader:shader lent:NULL engine:&_engine])
          return NO;
-      [_context.commandBuffer commit];
-      [_context.commandBuffer waitUntilCompleted];
-      
       _shader        = shader;
       _engine.shader = shader;
       shader         = nil;
