@@ -1637,9 +1637,10 @@ static void mcp_reply_image_to(command_t *cmd, void *dest, const char *text,
       mcp_conn_close(c);
       return;
    }
-   MCP_RAW(w, "\"result\":{\"content\":[{\"type\":\"image\",\"data\":");
-   rjsonwriter_add_string_len(w, image, (int)image_len);
-   MCP_RAW(w, ",\"mimeType\":");
+   /* The image is base64, whose alphabet needs no JSON escapes. */
+   MCP_RAW(w, "\"result\":{\"content\":[{\"type\":\"image\",\"data\":\"");
+   rjsonwriter_raw(w, image, (int)image_len);
+   MCP_RAW(w, "\",\"mimeType\":");
    rjsonwriter_add_string(w, mime);
    MCP_RAW(w, "},{\"type\":\"text\",\"text\":");
    {

@@ -38,7 +38,7 @@ static runloop_state_t *runloop_state_get_ptr(void) { return &runloop; }
 static void video_driver_cached_frame_read(void*, void (*)(void*, const void*, unsigned, size_t));
 static bool screenshot_dump(const char*, const char*, const void*, unsigned, int,
       bool, void*, bool, uint32_t, bool, bool, unsigned,
-      const struct rpng_hdr_metadata*, unsigned, retro_task_callback_t, void*);
+      const struct rpng_hdr_metadata*, unsigned, bool, retro_task_callback_t, void*);
 static void *snapshot_malloc(size_t);
 static void *snapshot_calloc(size_t, size_t);
 static void snapshot_free(void*);
@@ -111,7 +111,7 @@ static void video_driver_cached_frame_read(void *ud,
 static bool screenshot_dump(const char *dir, const char *name, const void *frame,
       unsigned dims, int pitch, bool bgr, void *userbuf, bool savestate,
       uint32_t flags, bool fullpath, bool threaded, unsigned fmt,
-      const struct rpng_hdr_metadata *hdr, unsigned frame_max,
+      const struct rpng_hdr_metadata *hdr, unsigned frame_max, bool want_image,
       retro_task_callback_t cb, void *ud)
 {
    dump_calls++;
@@ -136,7 +136,7 @@ static bool capture(unsigned bpp)
    return take_screenshot_raw(NULL, "", "", false, 0, false, true,
          format_override != RETRO_PIXEL_FORMAT_UNKNOWN ? format_override
             : (bpp == 4 ? RETRO_PIXEL_FORMAT_XRGB8888 : RETRO_PIXEL_FORMAT_RGB565),
-         0, NULL, NULL);
+         0, false, NULL, NULL);
 }
 static void lane(unsigned w, unsigned h, unsigned bpp, unsigned padding,
       unsigned rotation, int fail_alloc, int fail_dump, int full_last_row)

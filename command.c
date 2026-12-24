@@ -992,7 +992,7 @@ static bool command_screenshot(command_t *cmd)
    if (!take_screenshot_notify(settings->paths.directory_screenshot,
             runloop_st->runtime_content_path_basename, false,
             video_driver_cached_frame_is_hw_render(), false, true,
-            command_screenshot_done, d))
+            cmd->reply_image_to && cmd->reply_dest, command_screenshot_done, d))
    {
       free(d);
       return false;

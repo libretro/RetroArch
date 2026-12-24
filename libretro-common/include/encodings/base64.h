@@ -21,6 +21,11 @@ RETRO_BEGIN_DECLS
  */
 char* base64(const void* binaryData, int len, int *flen);
 
+/* Expand len bytes at the start of buffer into a NUL-terminated string.
+ * Return the encoded length excluding the terminator, or (size_t)-1
+ * without writing if capacity is insufficient. */
+size_t base64_inplace(unsigned char *buffer, size_t len, size_t capacity);
+
 /**
  * Decodes a base64-encoded string into binary data.
  *

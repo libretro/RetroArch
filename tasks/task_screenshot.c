@@ -220,14 +220,25 @@ static void screenshot_png_end(screenshot_task_state_t *state, bool done)
    if (state->enc_s)
    {
       int64_t len = intfstream_tell(state->enc_s);
+      size_t capacity = state->png ? (size_t)intfstream_get_size(state->enc_s) : 0;
       intfstream_close(state->enc_s);
       free(state->enc_s);
       state->enc_s = NULL;
       if (state->flags & SS_TASK_FLAG_MEMORY)
       {
          if (done && len > 0 && len <= SCREENSHOT_IMAGE_MAX)
-            state->image_b64 = base64(state->png, (int)len,
-                  &state->image_b64_len);
+         {
+            size_t encoded = base64_inplace(state->png, (size_t)len, capacity);
+            if (encoded != (size_t)-1)
+            {
+               state->image_b64 = (char*)state->png;
+               state->image_b64_len = (int)encoded;
+               state->png = NULL;
+            }
+            else
+               state->image_b64 = base64(state->png, (int)len,
+                     &state->image_b64_len);
+         }
       }
       else if (!done)
          filestream_delete(state->filename);
@@ -637,7 +648,7 @@ static bool screenshot_dump(
       unsigned pixel_format_type,
       const struct rpng_hdr_metadata *hdr,
       unsigned frame_max,
-      retro_task_callback_t cb, void *user_data)
+      bool want_image, retro_task_callback_t cb, void *user_data)
 {
    settings_t *settings           = config_get_ptr();
    bool history_list_enable       = settings->bools.history_list_enable
@@ -683,7 +694,7 @@ static bool screenshot_dump(
    state->frame                  = frame;
    state->userbuf                = userbuf;
    state->cb                     = cb;
-   if (cb && use_thread)
+   if (want_image && cb && use_thread)
       state->flags              |= SS_TASK_FLAG_WANT_IMAGE;
 #if defined(HAVE_GFX_WIDGETS)
    if (gfx_widgets_ready())
@@ -922,7 +933,7 @@ static bool take_screenshot_viewport(
       bool use_thread,
       unsigned pixel_format_type,
       unsigned frame_max,
-      retro_task_callback_t cb, void *user_data)
+      bool want_image, retro_task_callback_t cb, void *user_data)
 {
    struct video_viewport vp;
    unsigned output_size;
@@ -968,7 +979,7 @@ static bool take_screenshot_viewport(
                      hdr_buffer, vp.dims,
                      VIDEO_SCALE_W(vp.dims) * 6, false, hdr_buffer,
                      savestate, runloop_flags, fullpath, use_thread,
-                     pixel_format_type, &hdr, 0, cb, user_data))
+                     pixel_format_type, &hdr, 0, want_image, cb, user_data))
                return true;
          }
          free(hdr_buffer);
@@ -1000,7 +1011,7 @@ static bool take_screenshot_viewport(
                buffer, vp.dims,
                VIDEO_SCALE_W(vp.dims) * 3, true, buffer,
                savestate, runloop_flags, fullpath, use_thread,
-               pixel_format_type, NULL, frame_max, cb, user_data))
+               pixel_format_type, NULL, frame_max, want_image, cb, user_data))
          return true;
    }
 
@@ -1060,7 +1071,7 @@ static bool take_screenshot_raw(
       bool fullpath, bool use_thread,
       unsigned pixel_format_type,
       unsigned frame_max,
-      retro_task_callback_t cb, void *user_data)
+      bool want_image, retro_task_callback_t cb, void *user_data)
 {
    /* Pull a heap-owned copy of the cached frame's pixels via the
     * lifetime-safe callback API.  The screenshot task is deferred
@@ -1110,7 +1121,7 @@ static bool take_screenshot_raw(
             pixel_format_type,
             NULL,
             frame_max,
-            cb, user_data))
+            want_image, cb, user_data))
       return true;
 
    /* screenshot_dump only takes ownership on success; on failure
@@ -1131,7 +1142,7 @@ static bool take_screenshot_choice(
       bool supports_vp_read,
       unsigned pixel_format_type,
       unsigned frame_max,
-      retro_task_callback_t cb, void *user_data
+      bool want_image, retro_task_callback_t cb, void *user_data
       )
 {
    if (supports_vp_read)
@@ -1144,13 +1155,13 @@ static bool take_screenshot_choice(
          video_driver_cached_frame();
       return take_screenshot_viewport(screenshot_dir,
             name_base, savestate, runloop_flags, fullpath, use_thread,
-            pixel_format_type, frame_max, cb, user_data);
+            pixel_format_type, frame_max, want_image, cb, user_data);
    }
 
    if (!has_valid_framebuffer)
       return take_screenshot_raw(video_st, screenshot_dir,
             name_base, savestate, runloop_flags, fullpath, use_thread,
-            pixel_format_type, frame_max, cb, user_data);
+            pixel_format_type, frame_max, want_image, cb, user_data);
 
    return false;
 }
@@ -1162,7 +1173,7 @@ bool take_screenshot(
       bool fullpath, bool use_thread)
 {
    return take_screenshot_notify(screenshot_dir, name_base, savestate,
-         has_valid_framebuffer, fullpath, use_thread, NULL, NULL);
+         has_valid_framebuffer, fullpath, use_thread, false, NULL, NULL);
 }
 
 static bool take_screenshot_or_frame(
@@ -1170,7 +1181,7 @@ static bool take_screenshot_or_frame(
       const char *name_base,
       bool savestate, bool has_valid_framebuffer,
       bool fullpath, bool use_thread, unsigned frame_max,
-      retro_task_callback_t cb, void *user_data)
+      bool want_image, retro_task_callback_t cb, void *user_data)
 {
    bool ret                       = false;
    uint32_t runloop_flags         = runloop_get_flags();
@@ -1215,6 +1226,7 @@ static bool take_screenshot_or_frame(
          prefer_vp_read,
          video_st->pix_fmt,
          frame_max,
+         want_image,
          cb,
          user_data
          );
@@ -1229,10 +1241,10 @@ bool take_screenshot_notify(
       const char *name_base,
       bool savestate, bool has_valid_framebuffer,
       bool fullpath, bool use_thread,
-      retro_task_callback_t cb, void *user_data)
+      bool want_image, retro_task_callback_t cb, void *user_data)
 {
    return take_screenshot_or_frame(screenshot_dir, name_base, savestate,
-         has_valid_framebuffer, fullpath, use_thread, 0, cb, user_data);
+         has_valid_framebuffer, fullpath, use_thread, 0, want_image, cb, user_data);
 }
 
 bool take_frame_notify(unsigned max_width, unsigned max_height,
@@ -1250,6 +1262,6 @@ bool take_frame_notify(unsigned max_width, unsigned max_height,
       return false;
    return take_screenshot_or_frame(NULL, NULL, false,
          video_driver_cached_frame_is_hw_render(), false, true,
-         VIDEO_SCALE_PACK(max_width, max_height), cb, user_data);
+         VIDEO_SCALE_PACK(max_width, max_height), true, cb, user_data);
 #endif
 }

@@ -111,6 +111,45 @@ char* base64(const void* binaryData, int len, int *flen)
    return res;
 }
 
+/* Work back from the padded group. Each group is fully loaded before
+ * its four output bytes can overwrite any of its three inputs. */
+size_t base64_inplace(unsigned char *buffer, size_t len, size_t capacity)
+{
+   size_t tail = len % 3;
+   size_t groups = len / 3 + (tail != 0);
+   size_t out;
+   if (!buffer || !capacity || groups > (capacity - 1) / 4)
+      return (size_t)-1;
+   out = 4 * groups;
+   buffer[out] = 0;
+   if (tail)
+   {
+      unsigned bits;
+      len -= tail;
+      out -= 4;
+      bits = (unsigned)buffer[len] << 8;
+      if (tail == 2)
+         bits |= buffer[len + 1];
+      buffer[out]     = b64[bits >> 10];
+      buffer[out + 1] = b64[(bits >> 4) & 63];
+      buffer[out + 2] = tail == 2 ? b64[(bits & 15) << 2] : '=';
+      buffer[out + 3] = '=';
+   }
+   while (len)
+   {
+      uint32_t bits;
+      len -= 3;
+      out -= 4;
+      bits = ((uint32_t)buffer[len] << 16)
+           | ((uint32_t)buffer[len + 1] << 8) | buffer[len + 2];
+      buffer[out]     = b64[bits >> 18];
+      buffer[out + 1] = b64[(bits >> 12) & 63];
+      buffer[out + 2] = b64[(bits >> 6) & 63];
+      buffer[out + 3] = b64[bits & 63];
+   }
+   return groups * 4;
+}
+
 unsigned char* unbase64(const char* ascii, int len, int *flen)
 {
    int charNo;

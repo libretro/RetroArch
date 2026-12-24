@@ -597,12 +597,12 @@ struct screenshot_result
 /* @cb, when it returns true, is told once the screenshot is written:
  * task_data is a struct screenshot_result, and error is set if it could
  * not be. Without @use_thread that is before this returns, with no task
- * and no image. */
+ * and no image. Set @want_image only for callbacks that need the PNG. */
 bool take_screenshot_notify(
       const char *screenshot_dir,
       const char *path, bool silence,
       bool has_valid_framebuffer, bool fullpath, bool use_thread,
-      retro_task_callback_t cb, void *user_data);
+      bool want_image, retro_task_callback_t cb, void *user_data);
 
 /* The frame on screen, scaled to fit @max_width by @max_height and never
  * up, as a PNG for @cb alone: struct screenshot_result's png_base64,

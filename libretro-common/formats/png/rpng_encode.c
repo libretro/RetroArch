@@ -41,6 +41,7 @@
  * the decoder in rpng.c: retro_environment.h spells MSVC's SSE2
  * targets as __SSE2__. */
 #include <retro_environment.h>
+#include <retro_endianness.h>
 
 #if defined(__SSE2__)
 #include <emmintrin.h>
@@ -238,16 +239,38 @@ static unsigned rpng_pixfmt_bpp(enum rpng_pixfmt fmt)
    return 3;
 }
 
+#if defined(RPNG_ENC_SSE2)
+static INLINE __m128i rpng_swap_rb(__m128i v, __m128i keep)
+{
+   const __m128i rb = _mm_set1_epi32(0x00ff00ff);
+   __m128i t = _mm_or_si128(_mm_slli_epi32(v, 16), _mm_srli_epi32(v, 16));
+   return _mm_or_si128(_mm_and_si128(t, rb), _mm_and_si128(v, keep));
+}
+#endif
+
 static void copy_argb_line(uint8_t *dst, const uint32_t *src, unsigned width)
 {
-   unsigned i;
-   for (i = 0; i < width; i++)
+   unsigned i = 0;
+#if defined(RPNG_ENC_SSE2)
+   for (; i + 4 <= width; i += 4)
+      _mm_storeu_si128((__m128i*)(dst + (size_t)i * 4),
+            rpng_swap_rb(_mm_loadu_si128((const __m128i*)(src + i)),
+               _mm_set1_epi32((int)0xff00ff00)));
+#elif defined(RPNG_ENC_NEON) && !defined(MSB_FIRST)
+   for (; i + 16 <= width; i += 16)
+   {
+      uint8x16x4_t p = vld4q_u8((const uint8_t*)(src + i));
+      uint8x16_t b = p.val[0];
+      p.val[0] = p.val[2];
+      p.val[2] = b;
+      vst4q_u8(dst + (size_t)i * 4, p);
+   }
+#endif
+   for (; i < width; i++)
    {
       uint32_t col = src[i];
-      *dst++ = (uint8_t)(col >> 16);
-      *dst++ = (uint8_t)(col >>  8);
-      *dst++ = (uint8_t)(col >>  0);
-      *dst++ = (uint8_t)(col >> 24);
+      uint32_t rgba = retro_cpu_to_be32((col << 8) | (col >> 24));
+      memcpy(dst + (size_t)i * 4, &rgba, sizeof(rgba));
    }
 }
 
@@ -348,15 +371,11 @@ static void copy_xrgb8888_line(uint8_t *dst, const uint32_t *src,
    unsigned i = 0;
 #if defined(RPNG_ENC_SSE2)
    {
-      const __m128i m_rb = _mm_set1_epi32(0x00FF00FF);
-      const __m128i m_g  = _mm_set1_epi32(0x0000FF00);
       for (; i + 6 <= width; i += 4)
       {
          __m128i v = _mm_loadu_si128((const __m128i*)(src + i));
-         /* rotate by 16: 0xXXRRGGBB -> 0xGGBBXXRR, keep B and R */
-         __m128i t = _mm_or_si128(_mm_slli_epi32(v, 16), _mm_srli_epi32(v, 16));
-         _mm_storeu_si128((__m128i*)(dst + (size_t)i * 3), rpng_pack_rgb0x4(
-                  _mm_or_si128(_mm_and_si128(t, m_rb), _mm_and_si128(v, m_g))));
+         _mm_storeu_si128((__m128i*)(dst + (size_t)i * 3),
+               rpng_pack_rgb0x4(rpng_swap_rb(v, _mm_set1_epi32(0x0000ff00))));
       }
    }
 #elif defined(RPNG_ENC_NEON) && !defined(__ARM_BIG_ENDIAN)
@@ -468,16 +487,28 @@ static void copy_rgb565_line(uint8_t *dst, const uint16_t *src,
  * host-order R,G,B sample is written most-significant byte first. Input is
  * three uint16_t per pixel in R,G,B order (already the PNG channel order,
  * unlike the BGR 8-bit path). */
+#ifndef MSB_FIRST
 static void copy_rgb48_line(uint8_t *dst, const uint16_t *src, unsigned width)
 {
-   unsigned i;
-   for (i = 0; i < width; i++, dst += 6, src += 3)
+   size_t i = 0, samples = (size_t)width * 3;
+#if defined(RPNG_ENC_SSE2)
+   for (; i + 8 <= samples; i += 8)
    {
-      dst[0] = (uint8_t)(src[0] >> 8); dst[1] = (uint8_t)(src[0] & 0xff);
-      dst[2] = (uint8_t)(src[1] >> 8); dst[3] = (uint8_t)(src[1] & 0xff);
-      dst[4] = (uint8_t)(src[2] >> 8); dst[5] = (uint8_t)(src[2] & 0xff);
+      __m128i v = _mm_loadu_si128((const __m128i*)(src + i));
+      _mm_storeu_si128((__m128i*)(dst + 2 * i),
+            _mm_or_si128(_mm_slli_epi16(v, 8), _mm_srli_epi16(v, 8)));
+   }
+#elif defined(RPNG_ENC_NEON)
+   for (; i + 8 <= samples; i += 8)
+      vst1q_u8(dst + 2 * i, vrev16q_u8(vld1q_u8((const uint8_t*)(src + i))));
+#endif
+   for (; i < samples; i++)
+   {
+      uint16_t sample = retro_cpu_to_be16(src[i]);
+      memcpy(dst + 2 * i, &sample, sizeof(sample));
    }
 }
+#endif
 
 /* Forward filtering, fused with the sum-of-absolute-differences score
  * that picks between the results.
@@ -968,6 +999,10 @@ rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
     * a spare tag byte before it. RGBA borrows both source rows.
     * Other formats alternate two conversion buffers. */
    rows = fmt == RPNG_PIXFMT_RGBA32 ? 2 : 4;
+#ifdef MSB_FIRST
+   if (fmt == RPNG_PIXFMT_RGB48)
+      rows = 2;
+#endif
    row_stride = ROW_ARENA_NEXT(64, e->line_len + 1);
    e->row_arena = (uint8_t*)malloc(rows * row_stride
          + (e->memory ? 0 : IDAT_CHUNK_SIZE + 8));
@@ -1159,14 +1194,19 @@ static bool rpng_encode_row(rpng_encoder_t *e)
       case RPNG_PIXFMT_ARGB32:
          copy_argb_line(e->rgba_line, (const uint32_t*)data, width);
          break;
+#ifdef MSB_FIRST
+      case RPNG_PIXFMT_RGB48:
+#endif
       case RPNG_PIXFMT_RGBA32:
          line = data;
          if (e->row)
             prev = data - e->pitch;
          break;
+#ifndef MSB_FIRST
       case RPNG_PIXFMT_RGB48:
          copy_rgb48_line(e->rgba_line, (const uint16_t*)data, width);
          break;
+#endif
       case RPNG_PIXFMT_XRGB8888:
          copy_xrgb8888_line(e->rgba_line, (const uint32_t*)(const void*)data, width);
          break;

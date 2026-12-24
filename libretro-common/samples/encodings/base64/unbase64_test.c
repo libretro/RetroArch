@@ -105,8 +105,35 @@ static void expect_into(const char *ascii, const char *want, int want_len)
    printf("[SUCCESS] unbase64_into \"%s\"\n", ascii);
 }
 
+static void check_inplace_encode(void)
+{
+   unsigned char src[1024], buf[1370];
+   size_t n;
+   for (n = 0; n < sizeof(src); n++)
+      src[n] = (unsigned char)(n * 137 + n / 7);
+   for (n = 0; n <= sizeof(src); n++)
+   {
+      int len;
+      char *expected = base64(src, (int)n, &len);
+      memset(buf, 0xa5, sizeof(buf));
+      memcpy(buf, src, n);
+      if (!expected
+            || base64_inplace(buf, n, len) != (size_t)-1
+            || memcmp(buf, src, n)
+            || base64_inplace(buf, n, len + 1) != (size_t)len
+            || memcmp(buf, expected, len + 1)
+            || buf[len + 1] != 0xa5)
+      {
+         printf("[FAILED] in-place base64 length %u\n", (unsigned)n);
+         failures++;
+      }
+      free(expected);
+   }
+}
+
 int main(void)
 {
+   check_inplace_encode();
    /* --- Malformed inputs that used to overflow or misbehave --- */
    expect_reject("AB=", 3);            /* canonical repro: 1-byte OOB write */
    expect_reject("A==", 3);            /* another 3-char pad case          */
