@@ -238,6 +238,9 @@
 #include "gfx/video_thread_wrapper.h"
 #include "gfx/video_thread_hw.h"
 #include "frontend/thread_elevation.h"
+#ifdef __PSL1GHT__
+#include "frontend/drivers/platform_ps3.h"
+#endif
 #endif
 #ifdef HAVE_BLUETOOTH
 #include "bluetooth/bluetooth_driver.h"
@@ -9377,6 +9380,12 @@ static bool retroarch_parse_input_and_config(
        * config file first (sets RARCH_PATH_CORE) */
 #if !defined(HAVE_DYNAMIC)
       config_load_file_salamander();
+#ifdef __PSL1GHT__
+      /* A game started from a playlist: that file still names the core
+       * before this one, and its info would decide on rewind and netplay */
+      if (*frontend_ps3_self_path())
+         path_set(RARCH_PATH_CORE, frontend_ps3_self_path());
+#endif
 #endif
       config_load();
       /* The network clients took their settings before the file was

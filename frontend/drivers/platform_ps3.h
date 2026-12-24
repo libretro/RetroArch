@@ -30,6 +30,9 @@ void frontend_ps3_sysutil_pump(void);
 #ifndef IS_SALAMANDER
 /* Started to run a game, not to show the menu */
 bool frontend_ps3_started_with_content(void);
+
+/* The running SELF's own path, empty when the system gave none */
+const char *frontend_ps3_self_path(void);
 #endif
 
 RETRO_END_DECLS

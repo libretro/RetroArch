@@ -151,6 +151,11 @@ static char ps3_self_path[PATH_MAX_LENGTH];
 #ifndef IS_SALAMANDER
 static bool ps3_content_start = false;
 
+const char *frontend_ps3_self_path(void)
+{
+   return ps3_self_path;
+}
+
 bool frontend_ps3_started_with_content(void)
 {
    return ps3_content_start;
