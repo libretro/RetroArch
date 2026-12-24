@@ -6582,7 +6582,15 @@ static int action_ok_download_generic(const char *path,
 #endif
          break;
       case MENU_ENUM_LABEL_CB_UPDATE_ASSETS:
+#if defined(__PS3__)
+         /* RetroRSX's own: the XMB menu's font and icons, which the
+          * portable package leaves out, from this version's release */
+         frontend_base = false;
+         strlcpy(s, network_buildbot_url, sizeof(s));
+         path = "xmb-assets.zip";
+#else
          path = FILE_PATH_ASSETS_ZIP;
+#endif
          break;
       case MENU_ENUM_LABEL_CB_UPDATE_AUTOCONFIG_PROFILES:
          path = FILE_PATH_AUTOCONFIG_ZIP;

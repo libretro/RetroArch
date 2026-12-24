@@ -64,6 +64,10 @@
 #include "../../input/input_osk.h"
 #include "../../tasks/tasks_internal.h"
 #include "../../msg_hash_lbl_str.h"
+#if defined(__PS3__) && defined(HAVE_NETWORKING)
+#include "../../command.h"
+#include "../menu_cbs.h"
+#endif
 
 #ifdef HAVE_AUDIOMIXER
 #include "../../audio/audio_driver.h"
@@ -7720,6 +7724,24 @@ static void xmb_context_reset_internal(xmb_handle_t *xmb,
 
    fill_pathname_application_special(iconpath, sizeof(iconpath),
          APPLICATION_SPECIAL_DIRECTORY_ASSETS_XMB_ICONS);
+
+#if defined(__PS3__) && defined(HAVE_NETWORKING)
+   /* The portable package leaves out XMB's font and its own icons:
+    * fetched once a run (Update Assets), when the font is missing, and
+    * taken into use by the context rebuild that follows the download */
+   {
+      static bool asked = false;
+      char font[PATH_MAX_LENGTH];
+      fill_pathname_application_special(font, sizeof(font),
+            APPLICATION_SPECIAL_DIRECTORY_ASSETS_XMB_FONT);
+      if (!asked && !path_is_valid(font))
+      {
+         asked = true;
+         command_event(CMD_EVENT_NETWORK_INIT, NULL);
+         action_ok_download_bundle(MENU_ENUM_LABEL_CB_UPDATE_ASSETS);
+      }
+   }
+#endif
 
    xmb_layout(xmb);
    xmb_rebuild_fonts(xmb, is_threaded, false);
