@@ -928,7 +928,17 @@ int main(void)
    }
    /* Alternate runs of Average and Paeth across odd-sized ring fills. */
    check_image_mode(&formats[13], 733, 301, -1, 0);
-   decode_rgba = split_idat = 0;
+   check_image_mode(&formats[13], 113, 119, -1, 0);
+   decode_rgba = 0;
+   /* In-place rows hold their predecessor. RGB can switch from
+    * in-place Average on row zero to rotating scratch lines. */
+   for (ft = 3; ft <= 4; ft++)
+   {
+      check_image_mode(&formats[5], 701, 301, ft, 0);
+      check_image_mode(&formats[13], 701, 301, ft, 0);
+      check_image_mode(&formats[14], 16385, 5, ft, 0);
+   }
+   split_idat = 0;
 
    /* Adam7 streams past a slice beyond their largest pass: the decode
     * then holds one pass at a time, sliding what the inflate made past

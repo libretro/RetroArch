@@ -277,8 +277,7 @@ struct rpng_process
     * remaining filter/bpp combinations keep their wide window stores
     * and decode out of place into three rotating scratch lines -
     * three, because the wavefront pair needs two fresh lines while a
-    * third may still be the pair's prev. If row 0 is filtered,
-    * scratch[0] is its zero predecessor. scratch_cur indexes the most
+    * third may still be the pair's prev. scratch_cur indexes the most
     * recently written line, so (cur + 1) % 3 and (cur + 2) % 3 are
     * always free. */
    uint8_t       *scratch[3];
@@ -3014,7 +3013,7 @@ static int rpng_reverse_filter_init(const struct png_ihdr *ihdr,
          unsigned full_pitch = 0, bpp = 0;
          rpng_pass_geom(ihdr, ihdr->width, ihdr->height,
                &bpp, &full_pitch, NULL);
-         if (!rpng_lines_reserve(pngp, full_pitch, bpp))
+         if (rpng_needs_scratch(bpp) && !rpng_lines_reserve(pngp, full_pitch, bpp))
             return -1;
       }
       /* Pass 7 (x 0, stride 1) is whole image rows - every odd one - so
@@ -3434,7 +3433,7 @@ static int rpng_reverse_filter_copy_line(uint32_t *data,
    if (direct)
       dec = (uint8_t*)data;
 #if defined(RPNG_SIMD_SSE2) || defined(RPNG_SIMD_NEON)
-   else if (rpng_filter_needs_scratch(filter, pngp->bpp))
+   else if (pngp->scratch[0] && rpng_filter_needs_scratch(filter, pngp->bpp))
    {
       pngp->scratch_cur = (pngp->scratch_cur + 1) % 3;
       dec = pngp->scratch[pngp->scratch_cur];
@@ -3482,6 +3481,17 @@ static int rpng_reverse_filter_copy_line(uint32_t *data,
          rpng_filter_up(dec, raw, pngp->prev_line, pngp->pitch);
          break;
       case PNG_FILTER_AVERAGE:
+         if (!pngp->prev_line)
+         {
+            /* The upper neighbour is zero. Read each sample before
+             * overwriting it, even at RGB strides of three or six. */
+            size_t j;
+            if (dec != raw)
+               memcpy(dec, raw, pngp->bpp);
+            for (j = pngp->bpp; j < pngp->pitch; j++)
+               dec[j] = (uint8_t)(raw[j] + (dec[j - pngp->bpp] >> 1));
+            break;
+         }
 #if defined(RPNG_SIMD_SSE2) || defined(RPNG_SIMD_NEON)
          rpng_filter_avg_simd(dec, raw, pngp->prev_line,
                pngp->pitch, pngp->bpp);
@@ -3523,35 +3533,28 @@ static int rpng_reverse_filter_copy_line(uint32_t *data,
    return IMAGE_PROCESS_NEXT;
 }
 
-/* Only Average needs an explicit zero predecessor. On the first
- * row of a pass Up adds nothing and Paeth picks the left byte. */
+/* On the first row Up adds nothing, Paeth picks the left byte
+ * and Average needs only the left sample. */
 static int rpng_prepare_filter(struct rpng_process *pngp, unsigned filter)
 {
    if (!pngp->prev_line)
    {
       if (filter == PNG_FILTER_UP)
          return PNG_FILTER_NONE;
+      if (filter == PNG_FILTER_AVERAGE)
+         return PNG_FILTER_AVERAGE;
       if (filter == PNG_FILTER_PAETH)
          filter = PNG_FILTER_SUB;
    }
-   if ((pngp->prev_line || filter != PNG_FILTER_AVERAGE)
-         && !rpng_filter_needs_scratch(filter, pngp->bpp))
+   if (!rpng_filter_needs_scratch(filter, pngp->bpp))
       return (int)filter;
 
    if (!rpng_lines_reserve(pngp, pngp->pitch, pngp->bpp))
       return -1;
    pngp->scratch[0] = pngp->lines;
-   if (rpng_needs_scratch(pngp->bpp))
-   {
-      pngp->scratch[1] = pngp->lines + pngp->pitch;
-      pngp->scratch[2] = pngp->scratch[1] + pngp->pitch;
-   }
+   pngp->scratch[1] = pngp->lines + pngp->pitch;
+   pngp->scratch[2] = pngp->scratch[1] + pngp->pitch;
    pngp->scratch_cur = 0;
-   if (!pngp->prev_line)
-   {
-      memset(pngp->scratch[0], 0, pngp->pitch);
-      pngp->prev_line = pngp->scratch[0];
-   }
    return (int)filter;
 }
 
@@ -3583,7 +3586,8 @@ static int rpng_reverse_filter_regular_iterate(
     * Contiguity: the ring recycles only at whole-line boundaries, so
     * two lines are contiguous unless the second would start past the
     * ring end. */
-   if (   (filter == PNG_FILTER_PAETH || filter == PNG_FILTER_AVERAGE)
+   if (   pngp->prev_line
+       && (filter == PNG_FILTER_PAETH || filter == PNG_FILTER_AVERAGE)
        && pngp->h + 2 <= ihdr->height)
    {
       size_t line = (size_t)pngp->pitch + 1;
@@ -5061,18 +5065,18 @@ void rpng_lend_cms(rpng_t *rpng, const image_cms_t *cms)
 }
 
 /* Fragmented input can leave one row ready just before its partner.
- * Direct RGBA keeps the raw bytes in the borrowed ring. Only wait
- * when both rows fit in this binding and their known tags agree. */
+ * Wait only when both rows fit contiguously without recycling a
+ * held predecessor, and their known filter tags agree. */
 static INLINE bool rpng_pair_incomplete(const struct rpng_process *p,
       size_t ready, size_t line)
 {
 #if defined(RPNG_HAVE_PAIR_KERNELS)
-   if (p->borrowed_end && ready < 2 * line
-         && p->borrowed_end - p->restore_buf_size >= 2 * line)
+   if (p->avail_out && line <= (p->ring_size - p->held) / 2
+         && ready < 2 * line
+         && p->ring_size - (size_t)(p->inflate_buf - p->inflate_base) >= 2 * line)
    {
       unsigned filter = p->inflate_buf[0];
-      return (filter == PNG_FILTER_AVERAGE ||
-             (filter == PNG_FILTER_PAETH && p->h))
+      return p->h && (filter == PNG_FILTER_AVERAGE || filter == PNG_FILTER_PAETH)
          && (ready == line || p->inflate_buf[line] == filter);
    }
 #else
@@ -5188,15 +5192,17 @@ int rpng_process_image(rpng_t *rpng,
       struct rpng_process *p = rpng->process;
       size_t line = (size_t)p->pitch + 1;
       size_t ready = p->total_out - p->restore_buf_size - p->held;
-      if (ready < line || (p->avail_in && rpng_pair_incomplete(p, ready, line)))
+      bool streaming = !rpng->rows && !rpng->idat_base
+         && !(rpng->flags & RPNG_FLAG_HAS_IEND);
+      if (ready < line || (streaming && p->avail_in
+               && rpng_pair_incomplete(p, ready, line)))
       {
          if (rpng_load_image_argb_process_inflate_init(rpng, data) == -1)
             goto error;
          ready = p->total_out - p->restore_buf_size - p->held;
          if (ready < line)
             return IMAGE_PROCESS_NEXT;
-         if (!p->avail_in && !(rpng->flags & RPNG_FLAG_HAS_IEND)
-               && !rpng->idat_base && rpng_pair_incomplete(p, ready, line))
+         if (streaming && !p->avail_in && rpng_pair_incomplete(p, ready, line))
             return IMAGE_PROCESS_NEXT;
       }
    }
