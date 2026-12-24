@@ -3200,8 +3200,9 @@ static INLINE void rd_parse_until(struct rdeflate *s, uint32_t limit, int bounde
    }
 
    /* Fast greedy path (no lazy) for low levels: mirrors zlib deflate_fast.
-    * Lower per-byte overhead since there is no deferred-match state. */
-   if (s->lazy == 0)
+    * Use it only with full lookahead. The bounded loop below already
+    * accepts every match immediately when lazy is zero. */
+   if (!bounded && s->lazy == 0)
    {
       while (s->pos < limit)
       {
@@ -3355,7 +3356,9 @@ static INLINE void rd_parse_until(struct rdeflate *s, uint32_t limit, int bounde
                uint32_t stop;
                RD_PARSE_MATCH(mlen, mdist);
                stop = pos + mlen;
-               rd_insert_range(s, pos + 1, rd_insert_end(stop, end), bounded);
+               /* Preserve the greedy loop's insertion limit for long matches. */
+               rd_insert_range(s, pos + 1, rd_insert_end(
+                     !lazy && mlen > 32 ? pos + 8 : stop, end), bounded);
                pos = stop;
             }
             else
@@ -3392,6 +3395,10 @@ static INLINE void rd_parse_until(struct rdeflate *s, uint32_t limit, int bounde
    }
 }
 
+/* Keep the shared bounded loop out of the bulk parser. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
 static void rd_parse_tail(struct rdeflate *s)
 {
    rd_parse_until(s, s->win_len, 1);
