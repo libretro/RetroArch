@@ -4117,40 +4117,27 @@ static int frontend_unix_parse_drive_list(void *data, bool load_content)
             enum_idx,
             FILE_TYPE_DIRECTORY, 0, 0, NULL);
 #else
-   char base_path[PATH_MAX] = {0};
-   char udisks_media_path[PATH_MAX] = {0};
+   /* The menu copies each path, so one buffer serves them all */
+   char path[PATH_MAX_LENGTH];
    const char *home         = getenv("HOME");
    const char *user         = getenv("USER");
-
-#if defined(DINGUX)
-   dingux_get_base_path(base_path, sizeof(base_path));
-#else
+#if !defined(DINGUX)
    const char *xdg          = getenv("XDG_CONFIG_HOME");
-
-   if (xdg)
-   {
-      size_t _len = strlcpy(base_path, xdg, sizeof(base_path));
-      strlcpy_lit(base_path + _len, "/retroarch", sizeof(base_path) - _len);
-   }
-   else if (home)
-   {
-      size_t _len = strlcpy(base_path, home, sizeof(base_path));
-      strlcpy_lit(base_path + _len, "/.config/retroarch", sizeof(base_path) - _len);
-   }
 #endif
 
-   {
-      size_t _len = strlcpy_lit(udisks_media_path, "/run/media", sizeof(udisks_media_path));
-      if (user)
-      {
-         _len += strlcpy_lit(udisks_media_path + _len, "/", sizeof(udisks_media_path) - _len);
-         strlcpy(udisks_media_path + _len, user, sizeof(udisks_media_path) - _len);
-      }
-   }
+   path[0] = '\0';
+#if defined(DINGUX)
+   dingux_get_base_path(path, sizeof(path));
+#else
+   if (xdg && *xdg)
+      fill_pathname_join(path, xdg, "retroarch", sizeof(path));
+   else if (home && *home)
+      fill_pathname_join(path, home, ".config/retroarch", sizeof(path));
+#endif
 
-   if (*base_path)
+   if (*path)
    {
-      menu_entries_append(list, base_path,
+      menu_entries_append(list, path,
             MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR_STR,
             enum_idx,
             FILE_TYPE_DIRECTORY, 0, 0, NULL);
@@ -4162,9 +4149,13 @@ static int frontend_unix_parse_drive_list(void *data, bool load_content)
             enum_idx,
             FILE_TYPE_DIRECTORY, 0, 0, NULL);
    }
-   if (path_is_directory(udisks_media_path))
+   if (user && *user)
+      fill_pathname_join(path, "/run/media", user, sizeof(path));
+   else
+      strlcpy_lit(path, "/run/media", sizeof(path));
+   if (path_is_directory(path))
    {
-      menu_entries_append(list, udisks_media_path,
+      menu_entries_append(list, path,
             MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR_STR,
             enum_idx,
             FILE_TYPE_DIRECTORY, 0, 0, NULL);
