@@ -53,12 +53,15 @@
 #define NFC_LINUX_EVENT_TARGETS_FOUND   9
 #define NFC_LINUX_EVENT_DEVICE_REMOVED  11
 #define NFC_LINUX_ATTR_DEVICE_INDEX     1
+#define NFC_LINUX_ATTR_PROTOCOLS        3
 #define NFC_LINUX_ATTR_TARGET_INDEX     4
 #define NFC_LINUX_ATTR_TARGET_SEL_RES   6
 #define NFC_LINUX_ATTR_TARGET_NFCID1    7
 #define NFC_LINUX_ATTR_IM_PROTOCOLS     13
 #define NFC_LINUX_ATTR_MAX              16
-/* Type 2 tags are polled for and connected to as NFC_PROTO_MIFARE */
+/* Type 2 tags are polled for and connected to as NFC_PROTO_MIFARE,
+ * Type 1 tags as NFC_PROTO_JEWEL */
+#define NFC_LINUX_PROTO_JEWEL           1
 #define NFC_LINUX_PROTO_MIFARE          2
 #define NFC_LINUX_SOCKPROTO_RAW         0
 
@@ -92,6 +95,8 @@ typedef struct nfc_linux
    uint32_t seq;
    uint32_t dev_idx;
    uint32_t target_idx;
+   uint32_t protocols;      /* the adapter's, a bit each */
+   uint32_t protocol;       /* the target's */
    int wake_fd[2];
    int nl_fd;               /* -1 with no adapter in use */
    int tag_fd;              /* -1 with no tag connected */
@@ -378,6 +383,9 @@ static bool nfc_linux_adapter(nfc_linux_t *nl)
             && attrs.len[NFC_LINUX_ATTR_DEVICE_INDEX] >= 4)
       {
          memcpy(&nl->dev_idx, attrs.data[NFC_LINUX_ATTR_DEVICE_INDEX], 4);
+         nl->protocols = 0;
+         if (attrs.len[NFC_LINUX_ATTR_PROTOCOLS] >= 4)
+            memcpy(&nl->protocols, attrs.data[NFC_LINUX_ATTR_PROTOCOLS], 4);
          found = true;
       }
    }
@@ -404,7 +412,7 @@ fail:
    return false;
 }
 
-/* The first target the adapter holds: its index, UID and SAK */
+/* The first target the adapter holds: its index, protocol, UID and SAK */
 static bool nfc_linux_target(nfc_linux_t *nl, uint8_t *uid,
       unsigned *uid_len, uint8_t *sak)
 {
@@ -433,9 +441,14 @@ static bool nfc_linux_target(nfc_linux_t *nl, uint8_t *uid,
          break;
       if (!found && attrs.len[NFC_LINUX_ATTR_TARGET_INDEX] >= 4)
       {
-         int id_len = attrs.len[NFC_LINUX_ATTR_TARGET_NFCID1];
+         uint32_t protocols = 0;
+         int id_len         = attrs.len[NFC_LINUX_ATTR_TARGET_NFCID1];
          if (id_len > 10)
             id_len = 10;
+         if (attrs.len[NFC_LINUX_ATTR_PROTOCOLS] >= 4)
+            memcpy(&protocols, attrs.data[NFC_LINUX_ATTR_PROTOCOLS], 4);
+         nl->protocol = (protocols & (1u << NFC_LINUX_PROTO_JEWEL))
+               ? NFC_LINUX_PROTO_JEWEL : NFC_LINUX_PROTO_MIFARE;
          memcpy(&nl->target_idx,
                attrs.data[NFC_LINUX_ATTR_TARGET_INDEX], 4);
          if (id_len > 0)
@@ -485,8 +498,10 @@ static int nfc_linux_detect(void *data, uint8_t *uid, unsigned *uid_len,
    }
    nl->up      = true;
    nl->refused = false;
+   /* Type 1 tags too where the adapter says it reads them */
    if (!nfc_linux_send(nl, NFC_LINUX_CMD_START_POLL, 0, true,
-            NFC_LINUX_ATTR_IM_PROTOCOLS, 1u << NFC_LINUX_PROTO_MIFARE))
+            NFC_LINUX_ATTR_IM_PROTOCOLS, (1u << NFC_LINUX_PROTO_MIFARE)
+            | (nl->protocols & (1u << NFC_LINUX_PROTO_JEWEL))))
       return 0;
 
    for (wakeups = 0; wakeups < NFC_LINUX_WAKEUPS; wakeups++)
@@ -509,7 +524,11 @@ static int nfc_linux_detect(void *data, uint8_t *uid, unsigned *uid_len,
          return 0;
       }
       if (cmd == NFC_LINUX_EVENT_TARGETS_FOUND)
-         return nfc_linux_target(nl, uid, uid_len, sak) ? 1 : 0;
+      {
+         if (!nfc_linux_target(nl, uid, uid_len, sak))
+            return 0;
+         return nl->protocol == NFC_LINUX_PROTO_JEWEL ? 2 : 1;
+      }
    }
    return 0;
 }
@@ -529,7 +548,7 @@ static bool nfc_linux_connect(void *data)
    addr.family     = AF_NFC;
    addr.dev_idx    = nl->dev_idx;
    addr.target_idx = nl->target_idx;
-   addr.protocol   = NFC_LINUX_PROTO_MIFARE;
+   addr.protocol   = nl->protocol;
    if (connect(nl->tag_fd, (struct sockaddr*)&addr, sizeof(addr)) < 0)
    {
       nfc_linux_disconnect(nl);

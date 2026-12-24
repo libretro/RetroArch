@@ -313,6 +313,9 @@ static struct
    bool in_field;
    bool no_fast;
    bool halted;
+   bool type1;
+   bool no_rseg;
+   unsigned rsegs;
    uint8_t sak;
    uint8_t keys[40][7];
    uint8_t mem[4096];
@@ -343,10 +346,10 @@ static int fake_detect(void *io, uint8_t *uid, unsigned *uid_len,
    }
    fake.woken = false;
    fake.started++;
-   found    = fake.in_field ? 1 : 0;
+   found    = fake.in_field ? (fake.type1 ? 2 : 1) : 0;
    *uid_len = fake.uid_len;
    *sak     = fake.sak;
-   if (fake.sak)
+   if (fake.sak || fake.type1)
       memcpy(uid, fake.mem, 4);
    else
    {
@@ -370,6 +373,46 @@ static int fake_transceive(void *io, const uint8_t *tx, unsigned tx_len,
       uint8_t *rx, unsigned rx_cap)
 {
    unsigned i;
+   if (fake.type1)
+   {
+      /* A Topaz 512: every command but RID names the tag by its UID,
+       * and every reply starts with the address asked */
+      if (!fake.in_field)
+         return -1;
+      if (tx_len == 7 && tx[0] == 0x78 && rx_cap >= 6)
+      {
+         rx[0] = 0x12;
+         rx[1] = 0x4C;
+         memcpy(rx + 2, fake.mem, 4);
+         return 6;
+      }
+      if (tx_len != 14 || memcmp(tx + 10, fake.mem, 4))
+         return -1;
+      rx[0] = tx[1];
+      switch (tx[0])
+      {
+         case 0x10:
+            if (fake.no_rseg || (tx[1] & 0x0f) || tx[1] > 0x30 || rx_cap < 129)
+               return -1;
+            fake.rsegs++;
+            memcpy(rx + 1, fake.mem + (tx[1] >> 4) * 128u, 128);
+            return 129;
+         case 0x02:
+            if (tx[1] >= 64 || rx_cap < 9)
+               return -1;
+            memcpy(rx + 1, fake.mem + tx[1] * 8u, 8);
+            return 9;
+         case 0x54:
+            /* This reader stores to any block */
+            if (tx[1] >= 64 || rx_cap < 9)
+               return -1;
+            memcpy(fake.mem + tx[1] * 8u, tx + 2, 8);
+            memcpy(rx + 1, tx + 2, 8);
+            return 9;
+         default:
+            return -1;
+      }
+   }
    if (fake.halted || !fake.in_field || tx_len < 2 || tx[1] * 4u >= fake.size)
       return -1;
    switch (tx[0])
@@ -488,6 +531,24 @@ static void fake_tag(unsigned size, uint8_t uid_last, uint8_t cc0,
    fake.size     = size;
    fake.uid_len  = 7;
    fake.sak      = 0;
+   fake.type1    = false;
+   fake.in_field = true;
+   slock_unlock(fake.lock);
+}
+
+/* A Topaz 512 in the field: each byte its block number but for the
+ * UID's first byte given */
+static void fake_type1(uint8_t uid_first)
+{
+   unsigned i;
+   slock_lock(fake.lock);
+   for (i = 0; i < 512; i++)
+      fake.mem[i] = (uint8_t)(i / 8);
+   fake.mem[0]   = uid_first;
+   fake.size     = 512;
+   fake.uid_len  = 4;
+   fake.sak      = 0;
+   fake.type1    = true;
    fake.in_field = true;
    slock_unlock(fake.lock);
 }
@@ -512,6 +573,7 @@ static void fake_classic(struct retro_nfc_mifare_key *keys)
    fake.size     = 1024;
    fake.uid_len  = 4;
    fake.sak      = 0x08;
+   fake.type1    = false;
    fake.in_field = true;
    slock_unlock(fake.lock);
 }
@@ -712,6 +774,67 @@ static void test_hardware(struct retro_nfc_interface *nfc)
       step();
       CHECK(!nfc->get_tag(&tag) && !nfc->get_locked_tag(&locked),
             "a MIFARE Classic that left");
+   }
+
+   /* A Type 1 tag: read a segment at a time, stored a block at a time */
+   {
+      uint8_t before[512];
+      unsigned rsegs = fake.rsegs;
+
+      fake_type1(0xD1);
+      step();
+      CHECK(nfc->get_tag(&tag) && tag.size == 512
+            && tag.type == RETRO_NFC_TAG_TYPE1,
+            "no Type 1 tag: size %u", (unsigned)tag.size);
+      CHECK(tag.data && !memcmp(tag.data, fake.mem, 512),
+            "Type 1 tag misread");
+      CHECK(fake.rsegs == rsegs + 4, "%u segments read",
+            fake.rsegs - rsegs);
+      serial = tag.serial;
+
+      /* Blocks a core may store to reach the tag, the others never do */
+      memcpy(before, fake.mem, sizeof(before));
+      for (i = 0; i < 512; i++)
+         tag.data[i] = 0xDD;
+      CHECK(nfc->commit(serial, 0, 512) && !nfc->commit(serial, 0, 513),
+            "Type 1 commit");
+      step();
+      for (i = 0; i < 512; i++)
+      {
+         bool kept = i < 8 || (i >= 0x68 && i < 0x80);
+         if (fake.mem[i] != (kept ? before[i] : 0xDD))
+         {
+            CHECK(0, "byte %u is %02x after the commit", i, fake.mem[i]);
+            break;
+         }
+      }
+      /* One byte takes its block with it and no more */
+      memcpy(before, fake.mem, sizeof(before));
+      memset(tag.data + 0x100, 0x99, 24);
+      CHECK(nfc->commit(serial, 0x10b, 1), "commit refused");
+      step();
+      CHECK(!memcmp(fake.mem + 0x100, before + 0x100, 8)
+            && fake.mem[0x108] == 0x99 && fake.mem[0x10f] == 0x99
+            && !memcmp(fake.mem + 0x110, before + 0x110, 8),
+            "a block that was not committed was written");
+
+      /* A reader that passes no RSEG on takes a second look, with
+       * READ8 */
+      fake_field(false);
+      step();
+      fake.no_rseg = true;
+      fake_type1(0xD2);
+      step();
+      CHECK(!nfc->get_tag(&tag), "a tag read with a command refused");
+      step();
+      CHECK(nfc->get_tag(&tag) && tag.size == 512
+            && tag.type == RETRO_NFC_TAG_TYPE1 && tag.serial != serial
+            && !memcmp(tag.data, fake.mem, 512),
+            "no Type 1 tag read with READ8");
+      fake.no_rseg = false;
+      fake_field(false);
+      step();
+      CHECK(!nfc->get_tag(&tag), "a Type 1 tag that left");
    }
 
    /* The worker ends without being waited for; the wait here is the

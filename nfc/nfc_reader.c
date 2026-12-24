@@ -43,6 +43,11 @@ enum nfc_reader_source
 #define NFC_HW_PAGE        4
 #define NFC_HW_BLOCK       16
 #define NFC_HW_FAST_PAGES  16   /* pages a FAST_READ asks for */
+#define NFC_HW_T1_BLOCK    8
+#define NFC_HW_T1_SIZE     512  /* Topaz 512 */
+#define NFC_HW_T1_SEGMENT  128  /* what an RSEG reads */
+/* A Type 1 command: its code, an address, 8 bytes, the UID's first 4 */
+#define NFC_HW_T1_CMD      14
 #define NFC_HW_DIRTY       4    /* in nfc_hw::middle: not taken yet */
 /* A write: generation, page or block, its bytes */
 #define NFC_HW_WRITE_SIZE  20
@@ -67,6 +72,7 @@ typedef struct nfc_hw_image
    uint8_t uid[10];
    uint8_t uid_len;
    bool classic;
+   bool type1;
    bool locked;                  /* a MIFARE Classic not read yet */
    uint8_t data[NFC_HW_TAG_MAX];
 } nfc_hw_image_t;
@@ -91,10 +97,11 @@ typedef struct nfc_hw
    unsigned back;
    uint8_t uid[10];
    uint8_t uid_len;
-   uint8_t slow_uid[10];         /* its FAST_READ failed */
+   uint8_t slow_uid[10];         /* its FAST_READ or RSEG failed */
    uint8_t keys[NFC_HW_SECTORS_MAX * NFC_HW_KEY_SIZE];
    bool present;
    bool classic;
+   bool type1;
    bool locked;
    bool slow;
    /* Main thread */
@@ -183,13 +190,16 @@ static void nfc_hw_release(nfc_hw_t *hw)
 /* What a core may store to. On a Type 2 tag not the UID, lock and
  * capability pages at the start, nor the lock and configuration pages
  * an NTAG21x ends with; on a MIFARE Classic not the manufacturer block,
- * nor a sector's trailer with its keys and access bits. A wrong byte in
- * any of those locks a tag for good. */
+ * nor a sector's trailer with its keys and access bits; on a Type 1 tag
+ * not the UID block, the reserved one, nor the two with the lock bytes.
+ * A wrong byte in any of those locks a tag for good. */
 static bool nfc_hw_unit_writable(const nfc_hw_image_t *img, uint32_t unit)
 {
    uint32_t pages;
    if (img->classic)
       return unit && !NFC_HW_CLASSIC_TRAILER(unit);
+   if (img->type1)
+      return unit && (unit < 0xd || unit > 0xf);
    pages = img->size / NFC_HW_PAGE;
    if (img->size == 180 || img->size == 540 || img->size == 924)
       pages -= 5;
@@ -204,6 +214,7 @@ static void nfc_hw_publish(nfc_hw_t *hw, nfc_hw_image_t *img)
    img->gen     = hw->gen;
    img->size    = hw->size;
    img->classic = hw->classic;
+   img->type1   = hw->type1;
    img->locked  = hw->locked;
    img->uid_len = hw->uid_len;
    memcpy(img->uid, hw->uid, sizeof(img->uid));
@@ -291,6 +302,72 @@ static bool nfc_hw_read(nfc_hw_t *hw, nfc_hw_image_t *img)
    return true;
 }
 
+/* Worker: a Type 1 command to the connected tag, which answers with the
+ * address and then its bytes: whether @len of them came, into @out */
+static bool nfc_hw_type1(nfc_hw_t *hw, unsigned code, unsigned address,
+      const uint8_t *data, uint8_t *out, unsigned len)
+{
+   uint8_t cmd[NFC_HW_T1_CMD];
+   uint8_t reply[1 + NFC_HW_T1_SEGMENT];
+   cmd[0] = (uint8_t)code;
+   cmd[1] = (uint8_t)address;
+   if (data)
+      memcpy(cmd + 2, data, NFC_HW_T1_BLOCK);
+   else
+      memset(cmd + 2, 0, NFC_HW_T1_BLOCK);
+   memcpy(cmd + 10, hw->uid, 4);
+   if (     hw->io->transceive(hw->io_data, cmd, sizeof(cmd), reply, len + 1)
+            != (int)(len + 1)
+         || reply[0] != (uint8_t)address)
+      return false;
+   memcpy(out, reply + 1, len);
+   return true;
+}
+
+/* Worker: the connected Type 1 tag's memory into @img, false if it is
+ * no Topaz 512 or did not answer throughout. */
+static bool nfc_hw_read_type1(nfc_hw_t *hw, nfc_hw_image_t *img)
+{
+   uint8_t rid[7];
+   uint8_t id[6];
+   unsigned i;
+
+   /* RID: the header ROM says which kind, 1 in its high half for a Type
+    * 1 tag and anything but 1 in its low half for one with more than
+    * the 120 bytes of a static one */
+   memset(rid, 0, sizeof(rid));
+   rid[0] = 0x78;
+   if (     hw->io->transceive(hw->io_data, rid, sizeof(rid), id, sizeof(id))
+            != (int)sizeof(id)
+         || (id[0] >> 4) != 1
+         || (id[0] & 0xf) == 1)
+      return false;
+   hw->size = NFC_HW_T1_SIZE;
+
+   if (!hw->slow)
+   {
+      /* RSEG: a segment of 16 blocks */
+      for (i = 0; i < NFC_HW_T1_SIZE / NFC_HW_T1_SEGMENT; i++)
+      {
+         if (nfc_hw_type1(hw, 0x10, i << 4, NULL,
+                  img->data + i * NFC_HW_T1_SEGMENT, NFC_HW_T1_SEGMENT))
+            continue;
+         /* A reader that does not pass it on: the next look reads the
+          * tag a block at a time */
+         hw->slow = true;
+         memcpy(hw->slow_uid, hw->uid, sizeof(hw->slow_uid));
+         return false;
+      }
+      return true;
+   }
+   /* READ8: one block */
+   for (i = 0; i < NFC_HW_T1_SIZE / NFC_HW_T1_BLOCK; i++)
+      if (!nfc_hw_type1(hw, 0x02, i, NULL,
+               img->data + i * NFC_HW_T1_BLOCK, NFC_HW_T1_BLOCK))
+         return false;
+   return true;
+}
+
 /* Worker: the MIFARE Classic in the field read with the keys the core
  * gave for it, if it gave any since the last look. The image has the
  * keys where a tag keeps them to itself, as a dump has. */
@@ -363,6 +440,13 @@ static void nfc_hw_writes(nfc_hw_t *hw, bool store)
          stored = hw->io->mifare_read(hw->io_data, unit, key, back)
                && !memcmp(back, rec + 4, NFC_HW_BLOCK);
       }
+      else if (hw->type1)
+      {
+         /* WRITE-E8: one block, erased first */
+         nfc_hw_type1(hw, 0x54, unit, rec + 4, back, NFC_HW_T1_BLOCK);
+         stored = nfc_hw_type1(hw, 0x02, unit, NULL, back, NFC_HW_T1_BLOCK)
+               && !memcmp(back, rec + 4, NFC_HW_T1_BLOCK);
+      }
       else
       {
          cmd[0] = 0xA2; /* WRITE: one page */
@@ -378,7 +462,7 @@ static void nfc_hw_writes(nfc_hw_t *hw, bool store)
       if (!stored)
       {
          RARCH_WARN("[NFC] %s %u was not written.\n",
-               hw->classic ? "Block" : "Page", unit);
+               (hw->classic || hw->type1) ? "Block" : "Page", unit);
          store = false;
       }
    }
@@ -396,10 +480,11 @@ static void nfc_hw_thread(void *userdata)
       unsigned uid_len = 0;
       uint8_t sak      = 0;
       int found        = hw->io->detect(hw->io_data, uid, &uid_len, &sak);
+      bool type1       = found == 2;
       /* The SAK tells a MIFARE Classic from a Type 2 tag */
-      bool classic     = (sak & 0x08) != 0;
+      bool classic     = !type1 && (sak & 0x08) != 0;
       bool tag         = found > 0 && uid_len >= 4 && uid_len <= 10
-            && (classic || !sak);
+            && (type1 || classic || !sak);
 
       /* Woken: for the stop above, or for something to store */
       if (found < 0)
@@ -425,6 +510,7 @@ static void nfc_hw_thread(void *userdata)
             memcpy(hw->uid, uid, uid_len);
             hw->uid_len = (uint8_t)uid_len;
             hw->classic = classic;
+            hw->type1   = type1;
             hw->locked  = classic;
             if (classic)
                hw->size = (sak & 0x10) ? 4096 : (sak & 0x01) ? 320 : 1024;
@@ -433,7 +519,8 @@ static void nfc_hw_thread(void *userdata)
                tag = hw->io->connect(hw->io_data);
                if (tag)
                {
-                  tag = nfc_hw_read(hw, img);
+                  tag = type1 ? nfc_hw_read_type1(hw, img)
+                        : nfc_hw_read(hw, img);
                   hw->io->disconnect(hw->io_data);
                }
             }
@@ -485,7 +572,8 @@ static nfc_hw_image_t *nfc_hw_image(nfc_hw_t *hw)
 static bool nfc_hw_commit(nfc_hw_t *hw, const nfc_hw_image_t *img,
       uint32_t offset, uint32_t len)
 {
-   uint32_t unit_size = img->classic ? NFC_HW_BLOCK : NFC_HW_PAGE;
+   uint32_t unit_size = img->classic ? NFC_HW_BLOCK
+         : img->type1 ? NFC_HW_T1_BLOCK : NFC_HW_PAGE;
    uint32_t first     = offset / unit_size;
    uint32_t last      = (offset + len - 1) / unit_size;
    uint32_t unit;
@@ -637,7 +725,9 @@ static bool RETRO_CALLCONV nfc_reader_get_tag(struct retro_nfc_tag *tag)
          tag->data = ((nfc_hw_image_t*)hw_img)->data;
          tag->size = ((nfc_hw_image_t*)hw_img)->size;
          tag->type = ((nfc_hw_image_t*)hw_img)->classic
-               ? RETRO_NFC_TAG_MIFARE_CLASSIC : RETRO_NFC_TAG_TYPE2;
+               ? RETRO_NFC_TAG_MIFARE_CLASSIC
+               : ((nfc_hw_image_t*)hw_img)->type1
+               ? RETRO_NFC_TAG_TYPE1 : RETRO_NFC_TAG_TYPE2;
          break;
 #endif
       default:

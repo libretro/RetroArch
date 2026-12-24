@@ -4351,7 +4351,8 @@ typedef bool (RETRO_CALLCONV *retro_nfc_get_tag_t)(struct retro_nfc_tag *tag);
  * memory. Bytes the core changes and does not commit may be stored or lost.
  * On a physical tag the bytes that can lock it for good are never stored:
  * the first four pages of a Type 2 tag and the last five of an NTAG21x,
- * the first block of a MIFARE Classic and each sector's trailer.
+ * the first block of a MIFARE Classic and each sector's trailer, blocks
+ * 0 and 13 to 15 of a Type 1 tag.
  *
  * @param serial The tag the core changed.
  * @param offset First changed byte.

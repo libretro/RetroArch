@@ -30,7 +30,7 @@ RETRO_BEGIN_DECLS
 #define NFC_READER_FLAG_TAG       (1 << 1) /* a tag file is on the reader */
 #define NFC_READER_FLAG_HARDWARE  (1 << 2) /* a physical reader is in use */
 
-/* A physical reader for NFC Forum Type 2 and MIFARE Classic tags. The
+/* A physical reader for NFC Forum Type 1 and 2 and MIFARE Classic tags. The
  * reader's worker thread calls everything but wake, and each call waits
  * no longer than a bound of its own. */
 typedef struct nfc_transport
@@ -39,13 +39,14 @@ typedef struct nfc_transport
    void *(*open)(void);
    /* On either thread, once nothing else is in a call. */
    void (*close)(void *io);
-   /* Looks for a tag afresh: 1 with its @uid and @sak, 0 with none in
-    * the field, -1 if woken. */
+   /* Looks for a tag afresh: 1 with its @uid and @sak, 2 for a Type 1
+    * tag with the first four bytes of its UID, 0 with none in the
+    * field, -1 if woken. */
    int (*detect)(void *io, uint8_t *uid, unsigned *uid_len, uint8_t *sak);
    bool (*connect)(void *io);
    void (*disconnect)(void *io);
-   /* Sends one command to the connected tag: the bytes of its reply, 0
-    * for a reply with none, -1 on failure. */
+   /* Sends one command to the connected tag, without its checksum: the
+    * bytes of its reply, 0 for a reply with none, -1 on failure. */
    int (*transceive)(void *io, const uint8_t *tx, unsigned tx_len,
          uint8_t *rx, unsigned rx_cap);
    /* One block of the connected MIFARE Classic, authenticated with @key:
