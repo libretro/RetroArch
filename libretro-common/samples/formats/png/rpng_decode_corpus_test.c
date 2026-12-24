@@ -338,6 +338,7 @@ static unsigned pixel_stride(const struct fmt *f)
 static int trns_key;
 static int trns_oor;
 static int decode_rgba;
+static int split_idat;
 static int decode_10bit;
 
 static int has_key(const struct fmt *f)
@@ -439,7 +440,20 @@ static uint8_t *build_png(const struct fmt *f, unsigned width, unsigned height,
       goto done;
    if (!(comp = deflate_all(stream, slen, &clen)))
       goto done;
-   if (!chunk(&b, "IDAT", comp, clen))
+   if (split_idat)
+   {
+      size_t off = 0;
+      while (off < clen)
+      {
+         size_t n = off ? 1021 : 1;
+         if (n > clen - off)
+            n = clen - off;
+         if (!chunk(&b, "IDAT", comp + off, n))
+            goto done;
+         off += n;
+      }
+   }
+   else if (!chunk(&b, "IDAT", comp, clen))
       goto done;
    if (!chunk(&b, "IEND", NULL, 0))
       goto done;
@@ -902,6 +916,17 @@ int main(void)
          }
       printf("%u interlaced combinations checked\n", n);
    }
+
+   /* Split the zlib header before the first pixel. Exercise partial
+    * input, multiple wraps and a final short fill with every filter. */
+   decode_rgba = split_idat = 1;
+   for (ft = 0; ft < 5; ft++)
+   {
+      check_image_mode(&formats[13], 701, 301, ft, 0);
+      check_image_mode(&formats[13], 256, 256, ft, 0);
+      check_image_mode(&formats[13], 16385, 5, ft, 0);
+   }
+   decode_rgba = split_idat = 0;
 
    /* Adam7 streams past a slice beyond their largest pass: the decode
     * then holds one pass at a time, sliding what the inflate made past

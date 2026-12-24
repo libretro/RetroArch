@@ -318,9 +318,8 @@ struct rpng_process
    uint32_t *pass_buf;
    size_t    pass_cap;
    size_t inflate_buf_size;   /* expected total inflated bytes (geometry) */
-   size_t ring_size;          /* allocation size of inflate_base.  Equal to
-                               * inflate_buf_size for interlaced images and
-                               * images at or below the ring floor; smaller
+   size_t ring_size;          /* active capacity of inflate_base. Equal to
+                               * inflate_buf_size below the ring floor; smaller
                                * for regular images, where the window
                                * recycles: writes land at
                                * inflated_total % ring_size and the read
@@ -333,6 +332,7 @@ struct rpng_process
    uint32_t span_pos;        /* bytes of it already consumed            */
    size_t inflate_alloc;     /* inflate_base's allocation (ring_size may
                               * narrow to whole pass-7 lines within it) */
+   size_t borrowed_end;      /* end of bound output, zero for owned history */
    size_t inflated_total;    /* monotone bytes produced by the stream   */
    size_t adam7_slid;        /* of those, the consumed passes slid off  */
    size_t total_out;
@@ -3951,16 +3951,19 @@ static int rpng_load_image_argb_process_inflate_init(
       size_t free_sp = flat ? contig
          : process->ring_size - (rel - process->restore_buf_size);
       size_t bound   = process->avail_out;
-      /* A single IDAT fitting the ring can finish without copying
-       * inflate history. Direct RGBA unfiltering retains the previous
-       * row in the output, leaving the raw ring intact for history.
-       * Keep each step bounded to two slices plus tags. */
-      if (bound > RPNG_INFLATE_SLICE + 1024
+      /* Direct RGBA unfilters into separate pixels. A complete raw
+       * ring can double as inflate history across any number of fills.
+       * If pixels share the ring allocation, require the full input
+       * up front so no partial fill is unfiltered over live history. */
+      bool direct_ring = !rpng->rows && !flat
+         && process->ring_size <= 2 * RPNG_INFLATE_SLICE + 1024
+         && (process->inflate_alloc ||
+               ((rpng->flags & RPNG_FLAG_HAS_IEND) && !rpng->idat_base))
+         && rpng_unfilter_direct(&rpng->ihdr, process);
+      if (bound > RPNG_INFLATE_SLICE + 1024 && !direct_ring
             && (rpng->rows || rpng->ihdr.interlace || rpng->idat_buf.n != 1
                || process->ring_size > 2 * RPNG_INFLATE_SLICE + 1024
-               || (process->inflate_buf_size > process->ring_size
-                  && (process->inflate_buf_size > 2 * process->ring_size
-                     || !rpng_unfilter_direct(&rpng->ihdr, process)))))
+               || process->inflate_buf_size > process->ring_size))
          bound = RPNG_INFLATE_SLICE;
       if (bound > contig)
          bound = contig;
@@ -3969,14 +3972,20 @@ static int rpng_load_image_argb_process_inflate_init(
       slice = (uint32_t)bound;
       if (!slice)  /* ring momentarily full; filters must drain first */
          return 0;
-      process->stream_backend->set_out(process->stream,
-            process->inflate_base + wpos, slice);
-      if (!process->inflated_total && slice == process->ring_size
-            && process->inflate_buf_size > slice && rpng->idat_buf.n == 1
-            && !rpng->rows && !rpng->ihdr.interlace
-            && rpng_unfilter_direct(&rpng->ihdr, process)
-            && process->stream_backend->define)
-         process->stream_backend->define(process->stream, "output_ring", slice);
+      /* A partial fill only exhausted the input span. Continue in the
+       * same backend output until it reaches the ring boundary. */
+      if (!process->borrowed_end || process->inflated_total == process->borrowed_end)
+      {
+         process->stream_backend->set_out(process->stream,
+               process->inflate_base + wpos, slice);
+         if (process->borrowed_end ||
+               (!process->inflated_total && direct_ring
+                && slice == process->ring_size && slice >= RPNG_INFLATE_SLICE
+                && process->stream_backend->define
+                && process->stream_backend->define(process->stream,
+                      "output_ring", slice)))
+            process->borrowed_end = process->inflated_total + slice;
+      }
    }
 
    zstatus = process->stream_backend->trans(
@@ -4440,6 +4449,17 @@ static struct rpng_process *rpng_process_init(rpng_t *rpng,
       process->ring_size = k * line;
       if (process->ring_size > process->inflate_buf_size)
          process->ring_size = process->inflate_buf_size;
+   }
+
+   /* Direct RGBA holds its previous line in the output. One slice
+    * rounded up to whole lines is enough, including the inflater's
+    * 64 KiB minimum. Preserve layouts that already avoid allocation. */
+   if (!rpng->rows && process->inflate_buf_size > process->ring_size
+         && rpng_unfilter_direct(&rpng->ihdr, process)
+         && !rpng_ring_in_output(rpng, process))
+   {
+      size_t line = (size_t)rpng->ihdr.width * 4 + 1;
+      process->ring_size = (1 + (RPNG_INFLATE_SLICE - 1) / line) * line;
    }
 
    if (!(process->stream = rpng_pool_take_stream(rpng->pool,
