@@ -4154,6 +4154,10 @@ static void xmb_refresh_horizontal_list(xmb_handle_t *xmb)
    xmb_init_horizontal_list(xmb);
 
    xmb_context_reset_horizontal_list(xmb);
+
+   /* The title may have borrowed one of the icons just freed */
+   xmb->current_menu_icon = 0;
+   xmb_set_title(xmb);
 }
 
 static void xmb_refresh_system_tabs_list(xmb_handle_t *xmb)

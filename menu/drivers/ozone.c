@@ -5924,6 +5924,10 @@ static void ozone_refresh_horizontal_list(ozone_handle_t *ozone,
    ozone_init_horizontal_list(ozone, settings);
 
    ozone_context_reset_horizontal_list(ozone);
+
+   /* The header may have borrowed one of the icons just freed */
+   ozone->header_icon = 0;
+   ozone_set_header_icon(ozone, settings->uints.menu_ozone_header_icon);
 }
 
 static void ozone_refresh_system_tabs_list(ozone_handle_t * ozone)
@@ -11816,7 +11820,11 @@ static void ozone_render(void *data,
     * free retires: taken again then, before the frame can draw it */
    if (     ozone->header_icon
          && ozone->header_retired != gfx_surface_retired())
+   {
+      /* Not every page picks an icon: the old one must not stay */
+      ozone->header_icon = 0;
       ozone_set_header_icon(ozone, settings->uints.menu_ozone_header_icon);
+   }
 
    if (!menu_media_controls_settings_active(&ozone->media)
          && (ozone->flags & OZONE_FLAG_IS_FILE_LIST) && !(ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
