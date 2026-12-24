@@ -467,19 +467,6 @@ const char *overlay_editor_qr_page_name(const struct editor_clip_control *select
    return selection ? selection->page_header : NULL;
 }
 
-static bool editor_qr_has_page(const char *name)
-{
-   unsigned i;
-   for (i = 0; i < editor_pages; i++)
-   {
-      char key[48];
-      snprintf(key, sizeof(key), "overlay%u_name", i);
-      if (!strcmp(name, editor_field(key)))
-         return true;
-   }
-   return false;
-}
-
 const char *overlay_editor_qr_missing_target(const struct editor_clip_control *selection)
 {
    const char *page = overlay_editor_qr_page_name(selection);
@@ -488,7 +475,7 @@ const char *overlay_editor_qr_missing_target(const struct editor_clip_control *s
       const char *target = editor_clip_field(selection, "_next_target");
       if (!*target || (page && !strcmp(page, target)))
          continue;
-      if (!editor_doc || editor_saving || !editor_qr_has_page(target))
+      if (!editor_doc || editor_saving || !editor_has_page(target))
          return target;
    }
    return NULL;
@@ -506,12 +493,12 @@ static bool editor_qr_append_page(const struct editor_clip_control *selection,
    if (editor_pages >= 65535 || editor_gesture)
       return false;
    strlcpy(name, source, sizeof(name));
-   if (!*name || editor_qr_has_page(name))
+   if (!*name || editor_has_page(name))
    {
       const char *orientation = strstr(source, "portrait") ? "portrait" : "landscape";
       do
          snprintf(name, sizeof(name), "%s-qr-%u", orientation, ++serial);
-      while (editor_qr_has_page(name));
+      while (editor_has_page(name));
    }
    editor_start_change();
    for (i = 0; i < ARRAY_SIZE(editor_qr_page_keys); i++)

@@ -42311,6 +42311,30 @@ MSG_HASH(
    )
 
 MSG_HASH(
+   MSG_OVERLAY_EDIT_PAGES,
+   "Pages..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_DUPLICATE_PAGE,
+   "Duplicate Page %u"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_REMOVE_PAGE,
+   "Remove Page %u"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_CONFIRM_PAGE,
+   "Remove Page %u?"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_PAGE_LINKED,
+   "Another page links to this page. Change that link before removing it."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_MORE_PAGES,
+   "More Pages"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_PAGE,
    "Page"
    )

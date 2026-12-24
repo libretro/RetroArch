@@ -490,12 +490,26 @@ static void check_qr_actions(unsigned dims)
 #define QR_ROWS 0
 #endif
 
+static unsigned test_page, test_pages = 12;
+unsigned overlay_editor_page_count(void) { return test_pages; }
+unsigned overlay_editor_page_index(void) { return test_page; }
+const char *overlay_editor_page_label(unsigned page) { return "landscape-digital"; }
+bool overlay_editor_select_page(unsigned page)
+{
+   assert(page < test_pages);
+   test_page = page;
+   return true;
+}
+bool overlay_editor_duplicate_page(void) { test_page = test_pages++; return true; }
+bool overlay_editor_page_linked(void) { return false; }
+bool overlay_editor_remove_page(void) { test_page = --test_pages - 1; return true; }
+
 static void choose_first_action(unsigned dims, bool target)
 {
    struct canvas_panel panel;
    int x, y;
    overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
-   assert(panel.count == (target ? 8u : 7u) + QR_ROWS);
+   assert(panel.count == (target ? 9u : 8u) + QR_ROWS);
    x = panel.x + panel.w / 2;
    y = panel.y + panel.row / 2;
    point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
@@ -511,13 +525,13 @@ static void check_panel_size(void)
    int corner;
    ctx.target = true;
    overlay_canvas_panel(VIDEO_SCALE_PACK(3840, 2160), &ctx, &panel);
-   assert(panel.count == 7 + QR_ROWS && panel.w <= 800 && panel.row <= 120);
+   assert(panel.count == 8 + QR_ROWS && panel.w <= 800 && panel.row <= 120);
    assert(panel.x + panel.w / 2 == 3360 && panel.y == 180);
    ctx.history = ctx.preview = ctx.discard = true;
    overlay_canvas_panel(VIDEO_SCALE_PACK(800, 360), &ctx, &panel);
-   assert(panel.row >= 330 / (10 + QR_ROWS) && panel.y + (10 + QR_ROWS) * panel.row <= 360);
+   assert(panel.row >= 330 / (11 + QR_ROWS) && panel.y + (11 + QR_ROWS) * panel.row <= 360);
    overlay_canvas_panel(VIDEO_SCALE_PACK(360, 800), &ctx, &panel);
-   assert(panel.row >= 44 && panel.y + (10 + QR_ROWS) * panel.row == 800);
+   assert(panel.row >= 44 && panel.y + (11 + QR_ROWS) * panel.row == 800);
    ctx.at_pointer = true;
    for (corner = 0; corner < 4; corner++)
    {
@@ -716,6 +730,7 @@ static void check_context_menu(unsigned dims)
    assert(overlay_canvas.context.preview);
    point(&menu, dims, x, y, false, MENU_ACTION_UP);
    point(&menu, dims, x, y, false, MENU_ACTION_UP);
+   point(&menu, dims, x, y, false, MENU_ACTION_UP);
    point(&menu, dims, x, y, false, MENU_ACTION_OK);
    assert(!overlay_canvas.context.open && overlay_canvas.test_press);
    point(&menu, dims, x, y, false, MENU_ACTION_START);
@@ -811,6 +826,64 @@ static void check_context_menu(unsigned dims)
    assert(!suspended && !overlay_canvas.selection && begins == ends);
    overlay_canvas_free();
    marquee_fixture = false;
+}
+
+static void choose_context_item(unsigned dims, enum msg_hash_enums id)
+{
+   struct canvas_context *ctx = &overlay_canvas.context;
+   struct canvas_panel panel;
+   unsigned i;
+   assert(ctx->open);
+   overlay_canvas_panel(dims, ctx, &panel);
+   for (i = 0; i < panel.count && overlay_canvas_choice(ctx, ctx->focus) != id; i++)
+      point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+   assert(i < panel.count);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+}
+
+static void check_pages(unsigned dims)
+{
+   struct canvas_context *ctx = &overlay_canvas.context;
+   struct canvas_panel panel;
+   unsigned selected = 0;
+   int x, y, i;
+   menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+   test_page = 0;
+   test_pages = 12;
+   control_count = 2;
+   assert(menu_overlay_canvas_open(&selected));
+   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
+   assert(ctx->pages && ctx->focus == 0 && ctx->page_count == 12);
+   assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   choose_context_item(dims, MSG_OVERLAY_EDIT_MORE_PAGES);
+   assert(ctx->page_first == CANVAS_PAGE_ROWS);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(test_page == CANVAS_PAGE_ROWS + 1 && !ctx->open);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_DUPLICATE_PAGE);
+   assert(test_page == 12 && test_pages == 13);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
+   overlay_canvas_panel(dims, ctx, &panel);
+   x = panel.x + panel.w / 2;
+   y = panel.y + (panel.count - 2) * panel.row + panel.row / 2;
+   for (i = 0; i < 2; i++)
+   {
+      point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(ctx->open == !i && test_pages == 13);
+   }
+   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_REMOVE_PAGE);
+   assert(ctx->confirm_page && ctx->focus == 1);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_CONFIRM_PAGE);
+   assert(test_pages == 12 && !ctx->open);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+   overlay_canvas_free();
 }
 
 static void check_marquee_move(bool reverse)
@@ -1247,6 +1320,8 @@ int main(void)
    check_panel_size();
    check_context_menu(VIDEO_SCALE_PACK(800, 360));
    check_context_menu(VIDEO_SCALE_PACK(360, 800));
+   check_pages(VIDEO_SCALE_PACK(800, 360));
+   check_pages(VIDEO_SCALE_PACK(360, 800));
    puts("PASS overlay canvas input, preview, animation and teardown");
    return 0;
 }

@@ -67,6 +67,18 @@ Image tools require PNG support. File drops require a frontend with menu drop
 support. A drop accepts up to 32 files. Each image can contain up to 16 Mi
 pixels, with 32 Mi pixels available for distinct staged images in a session.
 
+## Managing pages
+
+Choose **Pages...** in the canvas menu. The current page is marked with
+`>`. Select a page to edit it or choose **More Pages** to cycle through
+groups of five. Browsing the list leaves the active page unchanged.
+
+**Duplicate Page** opens a separately editable copy of the active page.
+It keeps custom manifest fields and shares existing artwork files.
+**Remove Page** asks for confirmation with Cancel selected. The last page
+and pages targeted by other pages are protected. Undo and Redo apply to
+the entire operation. Save the overlay to keep the changes.
+
 ## Sharing a procedural page
 
 Open **QR Code...** on the canvas and choose **Share Page via QR**.

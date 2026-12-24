@@ -33,6 +33,33 @@ static config_file_t *editor_doc;
 static unsigned editor_page, editor_pages;
 static unsigned *editor_source_dims;
 static unsigned editor_source_pages, editor_return_page;
+
+/* Pixel dimensions belong to page indices, not to the editable CFG.
+ * Swap their ownership alongside undo/redo only when pages are reordered. */
+struct editor_page_state
+{
+   unsigned *dims;
+   unsigned count, page;
+   bool active;
+};
+static struct editor_page_state editor_page_alt, editor_page_original;
+
+static void editor_page_forget(struct editor_page_state *state)
+{
+   free(state->dims);
+   memset(state, 0, sizeof(*state));
+}
+
+static void editor_page_swap(struct editor_page_state *state)
+{
+   struct editor_page_state current = {
+      editor_source_dims, editor_source_pages, editor_page, true
+   };
+   editor_source_dims = state->dims;
+   editor_source_pages = state->count;
+   editor_page = state->page;
+   *state = current;
+}
 static bool editor_saving, editor_reading;
 static char *editor_failed_path;
 static char editor_origin[PATH_MAX_LENGTH];
@@ -125,6 +152,7 @@ static void editor_start_change(void)
 {
    if (!editor_gesture)
    {
+      editor_page_forget(&editor_page_alt);
       editor_clear_changes(&editor_redo, false);
       editor_clear_changes(&editor_previous, false);
    }
@@ -161,7 +189,7 @@ void overlay_editor_end_gesture(void)
    editor_gesture = false;
 }
 
-/* A replay can remove or restore an appended QR page. */
+/* A replay can remove or restore pages. */
 static void editor_sync_pages(void)
 {
    unsigned pages;
@@ -188,7 +216,13 @@ static bool editor_replay(struct overlay_editor_change **from,
          return false;
       }
    editor_clear_changes(from, true);
-   editor_sync_pages();
+   if (editor_page_alt.active)
+   {
+      editor_page_swap(&editor_page_alt);
+      config_get_uint(editor_doc, "overlays", &editor_pages);
+   }
+   else
+      editor_sync_pages();
    return true;
 }
 
@@ -225,6 +259,13 @@ bool overlay_editor_discard(void)
    editor_clear_changes(&editor_redo, false);
    editor_clear_changes(&editor_original, true);
    editor_sync_pages();
+   if (editor_page_original.active)
+   {
+      editor_page_swap(&editor_page_original);
+      editor_page = MIN(editor_page, editor_pages - 1);
+      editor_page_forget(&editor_page_original);
+   }
+   editor_page_forget(&editor_page_alt);
    return true;
 }
 
@@ -540,12 +581,37 @@ void overlay_editor_page(int delta)
       editor_page = (editor_page + (delta < 0 ? editor_pages - 1 : 1)) % editor_pages;
 }
 
-const char *overlay_editor_page_name(void)
+unsigned overlay_editor_page_count(void)
+{
+   return editor_pages;
+}
+
+unsigned overlay_editor_page_index(void)
+{
+   return editor_page;
+}
+
+bool overlay_editor_select_page(unsigned page)
+{
+   if (!editor_doc || editor_saving || editor_gesture || page >= editor_pages)
+      return false;
+   editor_page = page;
+   return true;
+}
+
+const char *overlay_editor_page_label(unsigned page)
 {
    char key[48];
-   snprintf(key, sizeof(key), "overlay%u_name", editor_page);
-   return editor_doc && !editor_saving ? editor_field(key) : "";
+   snprintf(key, sizeof(key), "overlay%u_name", page);
+   return editor_doc && !editor_saving && page < editor_pages ? editor_field(key) : "";
 }
+
+const char *overlay_editor_page_name(void)
+{
+   return overlay_editor_page_label(editor_page);
+}
+
+#include "overlay_editor_pages.inc"
 
 float overlay_editor_aspect(void)
 {
@@ -2605,6 +2671,8 @@ static void editor_written(retro_task_t *task, void *data, void *user_data,
    {
       editor_clear_changes(&editor_previous, false);
       editor_clear_changes(&editor_original, false);
+      editor_page_forget(&editor_page_alt);
+      editor_page_forget(&editor_page_original);
       editor_clear_changes(&editor_redo, false);
 #ifdef HAVE_RPNG
       editor_release_assets(NULL);

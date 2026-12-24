@@ -111,6 +111,24 @@ bool overlay_editor_test(const char *dir)
    strlcpy(settings.paths.directory_overlay, dir, sizeof(settings.paths.directory_overlay));
    REQUIRE(overlay_editor_open());
    REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-digital"));
+   REQUIRE(overlay_editor_page_count() == 12 && !overlay_editor_select_page(12));
+   REQUIRE(overlay_editor_page_linked() && !overlay_editor_remove_page());
+   REQUIRE(overlay_editor_duplicate_page() && overlay_editor_page_index() == 12);
+   REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-digital-copy-1"));
+   REQUIRE(overlay_editor_count() == 40);
+   REQUIRE(overlay_editor_undo() && overlay_editor_page_count() == 12);
+   REQUIRE(overlay_editor_redo() && overlay_editor_page_index() == 12);
+   REQUIRE(overlay_editor_select_page(1) && overlay_editor_duplicate_page());
+   REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-analog-copy-1"));
+   REQUIRE(overlay_editor_select_page(12) && overlay_editor_remove_page());
+   REQUIRE(overlay_editor_page_count() == 13 && overlay_editor_page_index() == 12);
+   REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-analog-copy-1"));
+   REQUIRE(overlay_editor_count() == 29);
+   REQUIRE(overlay_editor_undo() && overlay_editor_count() == 40);
+   REQUIRE(overlay_editor_redo() && overlay_editor_count() == 29);
+   REQUIRE(overlay_editor_remove_page() && overlay_editor_page_count() == 12);
+   REQUIRE(overlay_editor_discard() && overlay_editor_page_count() == 12);
+   REQUIRE(overlay_editor_page_index() == 0 && !overlay_editor_can_undo());
    n = overlay_editor_count();
    REQUIRE(n > 14 && overlay_editor_bounds(0, true, &x, &y, &w, &h));
    REQUIRE(overlay_editor_bounds(1, true, &dx, &dy, &dw, &dh));
@@ -669,6 +687,9 @@ bool overlay_editor_test(const char *dir)
    /* The first save makes the built-in editable. The next one must
     * update that same preset, without duplicating its artwork. */
    REQUIRE(overlay_editor_adjust(14, OVERLAY_EDIT_ANIM_MS, 1));
+   REQUIRE(overlay_editor_duplicate_page() && overlay_editor_page_count() == 14);
+   REQUIRE(!strcmp(overlay_editor_art(n), "@shape/circle/ff4040e6/ff4040e6/0"));
+   overlay_editor_page(1);
    REQUIRE(overlay_editor_save());
    for (ticks = 0; activated < 2 && ticks < 1000; ticks++)
       task_queue_check();
@@ -682,6 +703,9 @@ bool overlay_editor_test(const char *dir)
       task_queue_check();
    REQUIRE(overlay_editor_open() && !strcmp(overlay_editor_source(), saved));
    overlay_editor_page(-1);
+   REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-digital-copy-1"));
+   REQUIRE(!strcmp(overlay_editor_art(n), "@shape/circle/ff4040e6/ff4040e6/0"));
+   REQUIRE(overlay_editor_remove_page() && overlay_editor_page_count() == 13);
    REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-qr-13"));
    REQUIRE(overlay_editor_count() == 40);
    REQUIRE(overlay_editor_bounds(1, false, &x, &y, &w, &h));
