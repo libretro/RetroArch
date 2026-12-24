@@ -114,6 +114,7 @@ static void test_sizes(const struct retro_nfc_interface *nfc)
       {  540,  540, RETRO_NFC_TAG_TYPE2 },
       {  572,  540, RETRO_NFC_TAG_TYPE2 },
       {  924,  924, RETRO_NFC_TAG_TYPE2 },
+      {  512,  512, RETRO_NFC_TAG_TYPE1 },
       {  320,  320, RETRO_NFC_TAG_MIFARE_CLASSIC },
       { 1024, 1024, RETRO_NFC_TAG_MIFARE_CLASSIC },
       { 4096, 4096, RETRO_NFC_TAG_MIFARE_CLASSIC },

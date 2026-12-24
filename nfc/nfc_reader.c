@@ -145,6 +145,9 @@ static uint32_t nfc_reader_tag_size(uint32_t file_size,
       case 572:  /* NTAG215 followed by its signature */
          *type = RETRO_NFC_TAG_TYPE2;
          return 540;
+      case 512:  /* Topaz 512 */
+         *type = RETRO_NFC_TAG_TYPE1;
+         return file_size;
       case 320:  /* MIFARE Mini */
       case 1024: /* MIFARE Classic 1K */
       case 4096: /* MIFARE Classic 4K */

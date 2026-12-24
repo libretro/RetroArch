@@ -4306,6 +4306,9 @@ enum retro_nfc_tag_type
     */
    RETRO_NFC_TAG_MIFARE_CLASSIC,
 
+   /** NFC Forum Type 1 (Topaz): 8-byte blocks. */
+   RETRO_NFC_TAG_TYPE1,
+
    RETRO_NFC_TAG_DUMMY = INT_MAX
 };
 
