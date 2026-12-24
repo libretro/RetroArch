@@ -1124,9 +1124,17 @@ char *frontend_clipboard_get_file(void)
 }
 
 #if TARGET_OS_OSX || (TARGET_OS_IPHONE && !TARGET_OS_TV)
+#if TARGET_OS_OSX && MAC_OS_X_VERSION_MAX_ALLOWED < 1060
+@interface NSPasteboard (RetroArchClipboardItems)
+- (NSArray *)pasteboardItems;
+@end
+#endif
+
 /* Keep native file lists separate from single-file consumers such as Paste Path. */
 char *frontend_clipboard_get_files(void)
 {
+   /* Fast enumeration requires the Leopard Objective-C runtime. */
+   NSUInteger i, count;
    NSArray *files = nil;
 #if TARGET_OS_OSX
    NSPasteboard *board = [NSPasteboard generalPasteboard];
@@ -1146,10 +1154,8 @@ char *frontend_clipboard_get_files(void)
       NSArray *items = nil;
       NSMutableArray *paths = [NSMutableArray array];
 #if TARGET_OS_OSX
-#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1060
       if ([board respondsToSelector:@selector(pasteboardItems)])
          items = [board pasteboardItems];
-#endif
       if (![items count])
          items = [NSArray arrayWithObject:board];
 #else
@@ -1157,8 +1163,9 @@ char *frontend_clipboard_get_files(void)
       if (![items count])
          return NULL;
 #endif
-      for (id item in items)
+      for (i = 0, count = [items count]; i < count; i++)
       {
+         id item = [items objectAtIndex:i];
 #if TARGET_OS_OSX
          NSString *value = [item stringForType:@"public.file-url"];
          NSURL *url = value ? [NSURL URLWithString:value] : nil;
@@ -1173,11 +1180,14 @@ char *frontend_clipboard_get_files(void)
       }
       files = paths;
    }
-   for (id path in files)
+   for (i = 0, count = [files count]; i < count; i++)
+   {
+      id path = [files objectAtIndex:i];
       if (![path isKindOfClass:[NSString class]] || ![path hasPrefix:@"/"] ||
             [path rangeOfString:@"\n"].location != NSNotFound ||
             [path rangeOfString:@"\r"].location != NSNotFound)
          return NULL;
+   }
 
    joined = [files componentsJoinedByString:@"\n"];
    utf8 = [joined UTF8String];
