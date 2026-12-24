@@ -341,6 +341,7 @@ struct android_app
    jmethodID readClipboardImage;
 #ifdef HAVE_RQR
    jmethodID readClipboardPng;
+   jmethodID startQrDrag;
 #endif
    jmethodID getControllerIme;
    jmethodID getAudioDefaults;

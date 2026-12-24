@@ -233,6 +233,19 @@ public class RetroActivityCommon extends NativeActivity
    private native boolean qrDropActive(boolean requireSession);
    private native boolean postQrDrop(byte[] text, Object image);
 
+   public void startQrDrag(final java.nio.ByteBuffer payload, final boolean text)
+   {
+      if (Build.VERSION.SDK_INT >= 24)
+         runOnUiThread(new Runnable()
+         {
+            @Override public void run()
+            {
+               if (!isFinishing() && qrDropActive(true))
+                  QrDrop.start(RetroActivityCommon.this, payload, text);
+            }
+         });
+   }
+
    /* Keep drag grants out of the verifier path on pre-N devices. */
    @android.annotation.TargetApi(24)
    private static final class QrDrop implements View.OnDragListener
@@ -240,6 +253,47 @@ public class RetroActivityCommon extends NativeActivity
       private final RetroActivityCommon activity;
       private final Uri uri;
       private android.view.DragAndDropPermissions grant;
+
+      static void start(RetroActivityCommon activity, java.nio.ByteBuffer payload,
+            boolean text)
+      {
+         View view = activity.findViewById(android.R.id.content);
+         if (view == null || !view.isAttachedToWindow())
+            return;
+         int flags = View.DRAG_FLAG_GLOBAL;
+         android.content.ClipData clip;
+         Uri published = null;
+         boolean started = false;
+         try
+         {
+            if (text)
+               clip = android.content.ClipData.newPlainText("QR",
+                     java.nio.charset.StandardCharsets.UTF_8.decode(payload).toString());
+            else
+            {
+               published = com.retroarch.browser.provider.QrImageProvider.publish(
+                     activity.getPackageName(), payload);
+               clip = new android.content.ClipData("QR", new String[]{"image/png"},
+                     new android.content.ClipData.Item(published));
+               flags |= View.DRAG_FLAG_GLOBAL_URI_READ;
+            }
+            android.widget.TextView label = new android.widget.TextView(activity);
+            label.setText(text ? "QR · TXT" : "QR · PNG");
+            label.setTextColor(android.graphics.Color.BLACK);
+            label.setBackgroundColor(android.graphics.Color.WHITE);
+            label.setPadding(12, 8, 12, 8);
+            label.measure(0, 0);
+            label.layout(0, 0, label.getMeasuredWidth(), label.getMeasuredHeight());
+            started = view.startDragAndDrop(clip, new View.DragShadowBuilder(label),
+                  new QrDrop(activity, published), flags);
+         }
+         catch (RuntimeException ignored) { /* Window lost during dispatch. */ }
+         finally
+         {
+            if (!started)
+               com.retroarch.browser.provider.QrImageProvider.discard(published);
+         }
+      }
 
       static void install(RetroActivityCommon activity)
       {
@@ -277,6 +331,13 @@ public class RetroActivityCommon extends NativeActivity
       public boolean onDrag(View view, android.view.DragEvent event)
       {
          int action = event.getAction();
+         if (event.getLocalState() instanceof QrDrop)
+         {
+            if (action == android.view.DragEvent.ACTION_DRAG_ENDED && !event.getResult())
+               com.retroarch.browser.provider.QrImageProvider.discard(
+                     ((QrDrop)event.getLocalState()).uri);
+            return action != android.view.DragEvent.ACTION_DROP;
+         }
          if (action == android.view.DragEvent.ACTION_DRAG_ENDED)
             return true;
          if (!activity.qrDropActive(true))

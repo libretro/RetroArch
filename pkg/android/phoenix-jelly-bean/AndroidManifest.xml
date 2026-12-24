@@ -59,6 +59,11 @@
             </intent-filter>
         </receiver>
       <provider
+        android:name="com.retroarch.browser.provider.QrImageProvider"
+        android:authorities="${applicationId}.qr"
+        android:exported="false"
+        android:grantUriPermissions="true" />
+      <provider
         android:name="com.retroarch.browser.provider.RetroDocumentsProvider"
         android:authorities="${applicationId}.documents"
         android:grantUriPermissions="true"

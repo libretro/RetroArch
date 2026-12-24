@@ -3815,6 +3815,9 @@ static void frontend_unix_init(void *data)
 #ifdef HAVE_RQR
    GET_METHOD_ID(env, android_app->readClipboardPng, class,
          "readClipboardPng", "()Ljava/nio/ByteBuffer;");
+   if (android_app->activity->sdkVersion >= 24)
+      GET_METHOD_ID(env, android_app->startQrDrag, class,
+            "startQrDrag", "(Ljava/nio/ByteBuffer;Z)V");
 #endif
    GET_METHOD_ID(env, android_app->getLaunchPaths, class,
          "getLaunchPaths", "(Landroid/content/Intent;)[Ljava/lang/String;");

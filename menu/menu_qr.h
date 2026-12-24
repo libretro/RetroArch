@@ -37,7 +37,8 @@ unsigned menu_qr_png_write(uint8_t *dst, size_t capacity,
 #ifdef MENU_QR_COCOA
 bool cocoa_qr_copy_image(const struct rqr_grid *grid);
 #endif
-#if defined(MENU_QR_SELECTION) || defined(MENU_QR_COCOA) || (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__))
+#if defined(MENU_QR_SELECTION) || defined(MENU_QR_COCOA) || defined(ANDROID) || \
+      (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__))
 #define MENU_QR_DRAG
 /* The ticket identifies the symbol under the press. No frame or payload
  * is held across mouse tracking. Consume the view inside the callback. */

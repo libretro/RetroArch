@@ -44,6 +44,9 @@
 
 #include "../../command.h"
 #include "../../frontend/drivers/platform_unix.h"
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+#include "../../menu/menu_qr.h"
+#endif
 #include "android_pad_removed.h"
 #include "android_groups.h"
 #include "android_poll_wait.h"
@@ -267,6 +270,13 @@ typedef struct android_input
    unsigned second_generation;
    /* What this poll has changed */
    android_poll_changes_t changes;
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+   unsigned qr_ticket;
+   int32_t qr_device;
+   float qr_x, qr_y;
+   bool qr_text;
+   bool qr_tracking;
+#endif
    char device_model[256];
 } android_input_t;
 
@@ -1466,6 +1476,97 @@ static void android_stylus_event(android_input_t *android,
    if (res.pointer_count != ANDROID_STYLUS_COUNT_KEEP)
       android->pointer_count = res.pointer_count;
 }
+
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+/* Only the immutable payload crosses to the UI thread. The grid loan ends
+ * before posting the drag, even if Android dispatches it synchronously. */
+static void *android_qr_payload(const menu_qr_export_t *view)
+{
+   JNIEnv *env = jni_thread_getenv();
+   unsigned size = view->text ? (unsigned)view->length :
+         menu_qr_png_write(NULL, 0, view->grid);
+   jclass cls;
+   jmethodID alloc;
+   jobject buffer;
+   uint8_t *dst;
+   if (!env || !size)
+      return NULL;
+   cls = (*env)->FindClass(env, "java/nio/ByteBuffer");
+   if (!cls)
+      return NULL;
+   alloc = (*env)->GetStaticMethodID(env, cls, "allocateDirect",
+         "(I)Ljava/nio/ByteBuffer;");
+   buffer = alloc ? (*env)->CallStaticObjectMethod(env, cls, alloc,
+         (jint)size) : NULL;
+   (*env)->DeleteLocalRef(env, cls);
+   if ((*env)->ExceptionCheck(env) || !buffer)
+      return NULL;
+   dst = (uint8_t*)(*env)->GetDirectBufferAddress(env, buffer);
+   if (dst)
+   {
+      if (view->text)
+         memcpy(dst, view->text, size);
+      else if (!menu_qr_png_write(dst, size, view->grid))
+         dst = NULL;
+   }
+   if (!dst)
+      (*env)->DeleteLocalRef(env, buffer);
+   return dst ? buffer : NULL;
+}
+
+static bool android_qr_motion(android_input_t *android,
+      struct android_app *app, const android_input_event_t *ev)
+{
+   int action = ev->fields.action & AMOTION_EVENT_ACTION_MASK;
+   if (action == AMOTION_EVENT_ACTION_DOWN)
+   {
+      unsigned dims;
+      android->qr_tracking = false;
+      if (ev->pointer_count != 1 || !menu_qr_active() ||
+            (ev->fields.source & AINPUT_SOURCE_CLASS_MASK) != AINPUT_SOURCE_CLASS_POINTER ||
+            (ev->button_state && !(ev->button_state & AMOTION_EVENT_BUTTON_PRIMARY)))
+         return false;
+      dims = video_driver_get_output_dims();
+      android->qr_x = android_input_event_x(ev, 0);
+      android->qr_y = android_input_event_y(ev, 0);
+      android->qr_ticket = menu_qr_drag_hit((int)android->qr_x,
+            (int)android->qr_y, VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
+      if (!android->qr_ticket)
+         return false;
+      android->qr_device = ev->fields.device_id;
+      android->qr_tracking = true;
+      android->qr_text = (ev->fields.meta_state & AMETA_SHIFT_ON) != 0;
+      return true;
+   }
+   if (!android->qr_tracking || android->qr_device != ev->fields.device_id)
+      return false;
+   if (action == AMOTION_EVENT_ACTION_CANCEL || action == AMOTION_EVENT_ACTION_UP)
+      android->qr_tracking = false;
+   else if (ev->pointer_count != 1)
+      android->qr_ticket = 0;
+   else if (action == AMOTION_EVENT_ACTION_MOVE && android->qr_ticket)
+   {
+      float dx = android_input_event_x(ev, 0) - android->qr_x;
+      float dy = android_input_event_y(ev, 0) - android->qr_y;
+      if (dx * dx + dy * dy >= 64.0f)
+      {
+         JNIEnv *env = jni_thread_getenv();
+         jobject buffer = env ? (jobject)menu_qr_drag_export(android->qr_ticket,
+               android->qr_text, android_qr_payload) : NULL;
+         android->qr_ticket = 0;
+         if (buffer)
+         {
+            (*env)->CallVoidMethod(env, app->activity->clazz, app->startQrDrag,
+                  buffer, (jboolean)android->qr_text);
+            (*env)->DeleteLocalRef(env, buffer);
+         }
+         if (env && (*env)->ExceptionCheck(env))
+            (*env)->ExceptionClear(env);
+      }
+   }
+   return true;
+}
+#endif
 
 static INLINE void android_input_poll_event_type_motion(
       android_input_t *android, const android_input_event_t *ev,
@@ -2732,7 +2833,12 @@ static int android_input_reader_take(android_input_ring_writer_t *w,
             ev->fields.action     = action;
             ev->fields.keycode    = 0;
             ev->fields.flags      = 0;
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+            ev->fields.meta_state = (action == AMOTION_EVENT_ACTION_DOWN)
+                  ? AMotionEvent_getMetaState(event) : 0;
+#else
             ev->fields.meta_state = 0;
+#endif
          }
          break;
       default:
@@ -3065,6 +3171,10 @@ static bool android_input_event_apply(android_input_t *android,
                ? android_input_event_mouse_change(android, ev)
                : android_input_event_pointers_change(android, ev)))
          return false;
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+      if (android_app->startQrDrag && android_qr_motion(android, android_app, ev))
+         return true;
+#endif
       android_input_poll_event_type_motion(android, ev, port, source);
    }
    else
