@@ -625,7 +625,7 @@ static unsigned overlay_editor_list(menu_rows_t *list, bool show_advanced)
    if (menu_st->overlay_canvas_pending)
    {
       menu_st->overlay_canvas_pending = false;
-      menu_st->overlay_canvas_direct = opened && controls
+      menu_st->overlay_canvas_direct = opened
             && menu_overlay_canvas_open(&overlay_editor_selection);
    }
    for (seq = 0; seq < ARRAY_SIZE(display_order); seq++)

@@ -636,7 +636,17 @@ static void check_marquee_delete(bool all)
    point(&menu, dims, 575, 297, false, MENU_ACTION_SCAN);
    assert(selected == 0 && control_count == (all ? 0u : 1u));
    if (all)
-      assert(!overlay_canvas.selection && !suspended);
+   {
+      assert(overlay_canvas.selection && suspended && overlay_canvas.bank->empty_box);
+      assert(!overlay_canvas.bank->sprites && !overlay_canvas.bank->marked);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      menu.legend_keys = 0;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+      assert(overlay_canvas.context.open && !overlay_canvas.context.target);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(control_count == 1 && selected == 0 && suspended);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+   }
    else
    {
       assert(overlay_canvas.selection && group_x[0] == 0.20f);

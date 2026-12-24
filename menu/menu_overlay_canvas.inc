@@ -391,21 +391,26 @@ bool menu_overlay_canvas_open(unsigned *selection)
    struct canvas_bank *bank;
    menu_state_get_ptr()->overlay_clip_keys = 0;
    overlay_canvas_close();
-   if (!count || SIZE_MAX / count < sizeof(struct canvas_control))
+   if (count && SIZE_MAX / count < sizeof(struct canvas_control))
       return false;
    bank = (struct canvas_bank*)calloc(1, sizeof(*bank));
    if (!bank)
       return false;
    bank->refs = 1;
-   bank->sprites = (struct canvas_sprite*)calloc(count, sizeof(*bank->sprites));
-   bank->marked = (bool*)calloc(count, sizeof(*bank->marked));
-   if (!bank->sprites || !bank->marked)
+   if (count)
    {
-      free(bank->marked);
-      free(bank->sprites);
-      free(bank);
-      return false;
+      bank->sprites = (struct canvas_sprite*)calloc(count, sizeof(*bank->sprites));
+      bank->marked = (bool*)calloc(count, sizeof(*bank->marked));
+      if (!bank->sprites || !bank->marked)
+      {
+         free(bank->marked);
+         free(bank->sprites);
+         free(bank);
+         return false;
+      }
    }
+   else
+      bank->empty_box = true;
    bank->count = count;
    bank->refresh = true;
    if (!canvas_initialized)
@@ -1126,7 +1131,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       float cx, cy, rw, rh;
       float grip_x = (float)bar / (2 * view.w);
       float grip_y = (float)bar / (2 * view.h);
-      bool selected = overlay_editor_bounds(i, true, &cx, &cy, &rw, &rh);
+      bool selected = i < n && overlay_editor_bounds(i, true, &cx, &cy, &rw, &rh);
       overlay_canvas.resizing = !overlay_canvas.bank->empty_box && overlay_canvas.bank->marked_count < 2 && selected &&
          x > cx && y > cy && fabsf(x - cx - rw) < grip_x && fabsf(y - cy - rh) < grip_y;
       overlay_canvas.tap_parent = false;
