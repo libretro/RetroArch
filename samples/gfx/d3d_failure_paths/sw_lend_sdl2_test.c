@@ -19,7 +19,6 @@ typedef struct
 {
    SDL_Texture *tex;
    unsigned dims;
-   unsigned pitch;
    bool rgb32;
    bool active;
 } sdl2_tex_t;
@@ -159,6 +158,21 @@ int main(void)
    frame = own; pitch = W * 4;
    CHECK(!sdl2_sw_lend_take(&v, &frame, VIDEO_SCALE_PACK(W, H), &pitch));
    CHECK(frame == own && !v.sw_lend.pixels && retired == frames);
+
+   /* Switching between padded uploads and tight loans must preserve the
+    * streaming texture. A recreation would reset its colour modulation. */
+   {
+      static uint32_t padded[H][W + 5];
+      Uint8 r, g, b;
+      CHECK(!SDL_SetTextureColorMod(v.frame.tex, 1, 2, 3));
+      paint(padded, sizeof(padded[0]), W, H, 101);
+      sdl_refresh_input_size(&v, false, true, VIDEO_SCALE_PACK(W, H));
+      CHECK(!SDL_UpdateTexture(v.frame.tex, NULL, padded, sizeof(padded[0])));
+      CHECK(!SDL_GetTextureColorMod(v.frame.tex, &r, &g, &b));
+      CHECK(r == 1 && g == 2 && b == 3);
+      CHECK(!SDL_SetTextureColorMod(v.frame.tex, 255, 255, 255));
+      CHECK(on_screen(&v, W, H, 101));
+   }
 
    /* Another size closes the open loan and remakes the texture */
    ask(&fb, W, H);

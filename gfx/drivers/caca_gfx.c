@@ -180,10 +180,33 @@ static void caca_font_render_msg(
 /*
  * VIDEO DRIVER
  */
+/* Only the dither depends on the source layout. Keep the terminal and
+ * its canvas alive, and leave the old layout usable on allocation failure. */
+static bool caca_set_layout(caca_t *caca, unsigned width, unsigned height,
+      unsigned pitch)
+{
+   caca_dither_t *dither = caca->rgb32
+      ? caca_create_dither(32, width, height, pitch, 0x00FF0000, 0xFF00, 0xFF, 0)
+      : caca_create_dither(16, width, height, pitch, 0xF800, 0x7E0, 0x1F, 0);
+   if (!dither)
+      return false;
+   if (caca->dither)
+      caca_free_dither(caca->dither);
+   caca->dither       = dither;
+   caca->frame_width  = width;
+   caca->frame_height = height;
+   caca->frame_pitch  = pitch;
+   return true;
+}
+
 static void caca_create(caca_t *caca)
 {
    caca->display = caca_create_display(NULL);
-   caca->cv      = caca_get_canvas(caca->display);
+   if (!caca->display)
+      return;
+   caca->cv = caca_get_canvas(caca->display);
+   if (!caca->cv)
+      return;
 
    if (!caca->frame_width || !caca->frame_height)
    {
@@ -191,14 +214,8 @@ static void caca_create(caca_t *caca)
       caca->frame_height = caca_get_canvas_height(caca->cv);
    }
 
-   if (caca->rgb32)
-      caca->dither = caca_create_dither(32, caca->frame_width,
-            caca->frame_height, caca->frame_pitch,
-            0x00FF0000, 0xFF00, 0xFF, 0x0);
-   else
-      caca->dither = caca_create_dither(16, caca->frame_width,
-            caca->frame_height, caca->frame_pitch,
-            0xF800, 0x7E0, 0x1F, 0x0);
+   caca_set_layout(caca, caca->frame_width, caca->frame_height,
+         caca->frame_width * (caca->rgb32 ? 4 : 2));
 
    /* Publish the canvas (terminal grid) size as the surface size,
     * not the core's frame size.  video_driver_set_output_dims feeds the
@@ -220,16 +237,11 @@ static void *caca_init(const video_info_t *video)
    caca->frame_height   = VIDEO_SCALE_H(video->dims);
    caca->rgb32          = video->rgb32;
 
-   if (video->rgb32)
-      caca->frame_pitch = VIDEO_SCALE_W(video->dims) * 4;
-   else
-      caca->frame_pitch = VIDEO_SCALE_W(video->dims) * 2;
-
    caca_create(caca);
 
    if (!caca->cv || !caca->dither || !caca->display)
    {
-      free(caca);
+      caca_free(caca);
       return NULL;
    }
 
@@ -243,8 +255,6 @@ static bool caca_frame(void *data, const void *frame,
 {
    unsigned frame_width = VIDEO_SCALE_W(dims);
    unsigned frame_height = VIDEO_SCALE_H(dims);
-   size_t _len               = 0;
-   void *buffer              = NULL;
    const void *frame_to_copy = frame;
    unsigned width            = 0;
    unsigned height           = 0;
@@ -256,20 +266,6 @@ static bool caca_frame(void *data, const void *frame,
 
    if (!frame || !frame_width || !frame_height)
       return true;
-
-   if (     (caca->frame_width  != frame_width)
-         || (caca->frame_height != frame_height)
-         || (caca->frame_pitch  != pitch))
-   {
-      if (frame_width > 4 && frame_height > 4)
-      {
-         caca->frame_width  = frame_width;
-         caca->frame_height = frame_height;
-         caca->frame_pitch  = pitch;
-         caca_free(caca);
-         caca_create(caca);
-      }
-   }
 
    if (!caca->cv)
       return true;
@@ -304,20 +300,17 @@ static bool caca_frame(void *data, const void *frame,
 
    if (draw)
    {
+      if ((caca->frame_width != frame_width || caca->frame_height != frame_height
+               || caca->frame_pitch != pitch)
+            && !caca_set_layout(caca, frame_width, frame_height, pitch))
+         return true;
+
       caca_dither_bitmap(caca->cv, 0, 0,
             width,
             height,
             caca->dither, frame_to_copy);
 
-      buffer = caca_export_canvas_to_memory(caca->cv, "caca", &_len);
-
-      if (buffer)
-      {
-         if (_len > 0)
-            caca_refresh_display(caca->display);
-
-         free(buffer);
-      }
+      caca_refresh_display(caca->display);
    }
 
    return true;
@@ -349,9 +342,8 @@ static void caca_free(void *data)
       caca_free_dither(caca->dither);
    caca->dither = NULL;
 
-   if (caca->menu_frame)
-      free(caca->menu_frame);
-   caca->menu_frame = NULL;
+   free(caca->menu_frame);
+   free(caca);
 }
 
 static bool caca_set_shader(void *data,

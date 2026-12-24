@@ -76,7 +76,6 @@ static INLINE void sdl_tex_zero(sdl2_tex_t *t)
 
    t->tex = NULL;
    t->dims  = 0;
-   t->pitch = 0;
 }
 
 /* Brings the OSD font's texture up to its atlas: made at the atlas's
@@ -343,13 +342,14 @@ static void sdl_refresh_viewport(sdl2_video_t *vid)
    sdl_refresh_renderer(vid);
 }
 
+/* Source pitch belongs to the upload. SDL owns the texture stride. */
 static void sdl_refresh_input_size(sdl2_video_t *vid, bool menu, bool rgb32,
-      unsigned dims, unsigned pitch)
+      unsigned dims)
 {
    sdl2_tex_t *target = menu ? &vid->menu : &vid->frame;
 
    if (!target->tex || target->dims != dims
-       || target->rgb32 != rgb32 || target->pitch != pitch)
+       || target->rgb32 != rgb32)
    {
       unsigned format;
 
@@ -379,7 +379,6 @@ static void sdl_refresh_input_size(sdl2_video_t *vid, bool menu, bool rgb32,
          SDL_SetTextureBlendMode(target->tex, SDL_BLENDMODE_BLEND);
 
       target->dims  = dims;
-      target->pitch = pitch;
       target->rgb32 = rgb32;
 
       /* If target is menu, do not override 'active'
@@ -1155,7 +1154,6 @@ static bool sdl2_sw_lend_take(sdl2_video_t *vid, const void **frame,
          && *pitch == vid->sw_lend.pitch)
    {
       sdl2_sw_lend_close(vid, true);
-      vid->frame.pitch = *pitch;
       return true;
    }
    if (held)
@@ -1220,8 +1218,7 @@ static bool sdl2_get_current_software_framebuffer(void *data,
          vid->sw_lend.scratch      = tmp;
          vid->sw_lend.scratch_size = size;
       }
-      sdl_refresh_input_size(vid, false, vid->video.rgb32, dims,
-            (unsigned)tight);
+      sdl_refresh_input_size(vid, false, vid->video.rgb32, dims);
       if (     !vid->frame.tex
             || SDL_LockTexture(vid->frame.tex, NULL, &pixels, &pitch) != 0)
          return false;
@@ -1310,7 +1307,7 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
          SDL_RenderClear(vid->renderer);
          if (!in_place)
          {
-            sdl_refresh_input_size(vid, false, vid->video.rgb32, dims, pitch);
+            sdl_refresh_input_size(vid, false, vid->video.rgb32, dims);
             SDL_UpdateTexture(vid->frame.tex, NULL, frame, pitch);
          }
       }
@@ -1800,9 +1797,9 @@ static void sdl2_poke_set_texture_frame(void *data,
       if (borrowed)
          return;
    }
-   sdl_refresh_input_size(vid, true, rgb32, dims,
-         VIDEO_SCALE_W(dims) * (rgb32 ? 4 : 2));
-   SDL_UpdateTexture(vid->menu.tex, NULL, frame, (int)vid->menu.pitch);
+   sdl_refresh_input_size(vid, true, rgb32, dims);
+   SDL_UpdateTexture(vid->menu.tex, NULL, frame,
+         (int)VIDEO_SCALE_W(dims) * (rgb32 ? 4 : 2));
 }
 
 static void sdl2_poke_texture_enable(void *data,

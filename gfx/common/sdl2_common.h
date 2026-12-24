@@ -44,7 +44,6 @@ typedef struct sdl2_tex
    SDL_Texture *tex;
 
    unsigned dims;
-   size_t pitch;
    bool active;
    bool rgb32;
 } sdl2_tex_t;
