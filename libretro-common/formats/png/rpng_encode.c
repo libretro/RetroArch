@@ -55,10 +55,12 @@
 
 #if defined(RPNG_ENC_SSE2) && (defined(__i386__) || defined(__x86_64__) || defined(_M_X64) || defined(_M_IX86))
 #if defined(_MSC_VER) && !defined(__clang__) && _MSC_VER >= 1920
+#define RPNG_TARGET_SSSE3 __declspec(noinline)
 #define RPNG_TARGET_AVX2 __declspec(noinline)
 #define RPNG_TARGET_AVX512 __declspec(noinline)
 #elif !defined(_MSC_VER) && !defined(__SCE__) && !defined(__ORBIS__) && \
       ((defined(__clang__) && __clang_major__ >= 6) || (!defined(__clang__) && defined(__GNUC__) && __GNUC__ >= 7))
+#define RPNG_TARGET_SSSE3 __attribute__((target("ssse3")))
 #define RPNG_TARGET_AVX2 __attribute__((target("avx2")))
 #define RPNG_TARGET_AVX512 __attribute__((target("avx512f,avx512bw")))
 #endif
@@ -289,6 +291,29 @@ static void copy_argb_line(uint8_t *dst, const uint32_t *src, unsigned width)
       memcpy(dst + (size_t)i * 4, &rgba, sizeof(rgba));
    }
 }
+
+#ifdef RPNG_ENC_WIDE
+/* Each shuffle completes five pixels. The following store replaces
+ * byte 15, so neither the load nor the store needs row padding. */
+RPNG_TARGET_SSSE3
+static void rpng_bgr24_ssse3(uint8_t *dst, const uint8_t *src, size_t len)
+{
+   const __m128i swap = _mm_setr_epi8(2,1,0, 5,4,3, 8,7,6,
+         11,10,9, 14,13,12, -1);
+   size_t i = 0;
+   for (; i + 16 <= len; i += 15)
+   {
+      __m128i v = _mm_loadu_si128((const __m128i*)(src + i));
+      _mm_storeu_si128((__m128i*)(dst + i), _mm_shuffle_epi8(v, swap));
+   }
+   for (; i < len; i += 3)
+   {
+      dst[i]     = src[i + 2];
+      dst[i + 1] = src[i + 1];
+      dst[i + 2] = src[i];
+   }
+}
+#endif
 
 /* B,G,R -> R,G,B: the outer two bytes of every pixel trade places.  This
  * ran a byte at a time ahead of filters that are all vectorised, and on
@@ -754,7 +779,7 @@ static unsigned filter_sub(uint8_t *target, const uint8_t *line,
    return cnt;
 }
 
-static unsigned filter_avg(uint8_t *target, const uint8_t *line,
+static INLINE unsigned filter_avg(uint8_t *target, const uint8_t *line,
       const uint8_t *prev, unsigned width, unsigned bpp)
 {
    size_t i, len = (size_t)width * bpp;
@@ -818,7 +843,110 @@ static unsigned filter_avg(uint8_t *target, const uint8_t *line,
    return cnt;
 }
 
+typedef struct rpng_scores
+{
+   unsigned none, sub, up, avg;
+} rpng_scores_t;
+
 #ifdef RPNG_ENC_WIDE
+RPNG_TARGET_AVX2
+static unsigned rpng_sum256(__m256i acc)
+{
+   return rpng_sad_final(_mm_add_epi64(_mm256_castsi256_si128(acc),
+            _mm256_extracti128_si256(acc, 1)));
+}
+
+RPNG_TARGET_AVX512
+static unsigned rpng_sum512(__m512i acc)
+{
+   uint64_t sums[8];
+   unsigned i, score = 0;
+   _mm512_storeu_si512(sums, acc);
+   for (i = 0; i < 8; i++)
+      score += (unsigned)sums[i];
+   return score;
+}
+
+/* Score all four simple predictors in one pass. Keep Sub and Up in
+ * the two scratch slots. Average only needs storing if it wins. */
+RPNG_TARGET_AVX2
+static void rpng_score_avx2(rpng_scores_t *scores, uint8_t *sub,
+      uint8_t *up, const uint8_t *line, const uint8_t *prev,
+      size_t end, unsigned bpp)
+{
+   size_t i;
+   const __m256i z = _mm256_setzero_si256();
+   const __m256i one = _mm256_set1_epi8(1);
+   __m256i sn = z, ss = z, su = z, sa = z;
+   for (i = bpp; i < end; i += 32)
+   {
+      __m256i x = _mm256_loadu_si256((const __m256i*)(line + i));
+      __m256i l = _mm256_loadu_si256((const __m256i*)(line + i - bpp));
+      __m256i p = _mm256_loadu_si256((const __m256i*)(prev + i));
+      __m256i s = _mm256_sub_epi8(x, l);
+      __m256i u = _mm256_sub_epi8(x, p);
+      __m256i a = _mm256_add_epi8(_mm256_sub_epi8(x, _mm256_avg_epu8(l, p)),
+            _mm256_and_si256(_mm256_xor_si256(l, p), one));
+      _mm256_storeu_si256((__m256i*)(sub + i), s);
+      _mm256_storeu_si256((__m256i*)(up + i), u);
+      sn = _mm256_add_epi64(sn, _mm256_sad_epu8(_mm256_abs_epi8(x), z));
+      ss = _mm256_add_epi64(ss, _mm256_sad_epu8(_mm256_abs_epi8(s), z));
+      su = _mm256_add_epi64(su, _mm256_sad_epu8(_mm256_abs_epi8(u), z));
+      sa = _mm256_add_epi64(sa, _mm256_sad_epu8(_mm256_abs_epi8(a), z));
+   }
+   scores->none = rpng_sum256(sn);
+   scores->sub = rpng_sum256(ss);
+   scores->up = rpng_sum256(su);
+   scores->avg = rpng_sum256(sa);
+}
+
+RPNG_TARGET_AVX512
+static void rpng_score_avx512(rpng_scores_t *scores, uint8_t *sub,
+      uint8_t *up, const uint8_t *line, const uint8_t *prev,
+      size_t end, unsigned bpp)
+{
+   size_t i;
+   const __m512i z = _mm512_setzero_si512();
+   const __m512i one = _mm512_set1_epi8(1);
+   __m512i sn = z, ss = z, su = z, sa = z;
+   for (i = bpp; i < end; i += 64)
+   {
+      __m512i x = _mm512_loadu_si512((line + i));
+      __m512i l = _mm512_loadu_si512((line + i - bpp));
+      __m512i p = _mm512_loadu_si512((prev + i));
+      __m512i s = _mm512_sub_epi8(x, l);
+      __m512i u = _mm512_sub_epi8(x, p);
+      __m512i a = _mm512_add_epi8(_mm512_sub_epi8(x, _mm512_avg_epu8(l, p)),
+            _mm512_and_si512(_mm512_xor_si512(l, p), one));
+      _mm512_storeu_si512((sub + i), s);
+      _mm512_storeu_si512((up + i), u);
+      sn = _mm512_add_epi64(sn, _mm512_sad_epu8(_mm512_abs_epi8(x), z));
+      ss = _mm512_add_epi64(ss, _mm512_sad_epu8(_mm512_abs_epi8(s), z));
+      su = _mm512_add_epi64(su, _mm512_sad_epu8(_mm512_abs_epi8(u), z));
+      sa = _mm512_add_epi64(sa, _mm512_sad_epu8(_mm512_abs_epi8(a), z));
+   }
+   scores->none = rpng_sum512(sn);
+   scores->sub = rpng_sum512(ss);
+   scores->up = rpng_sum512(su);
+   scores->avg = rpng_sum512(sa);
+}
+
+static void rpng_score_pixels(rpng_scores_t *scores, uint8_t *sub,
+      uint8_t *up, const uint8_t *line, const uint8_t *prev,
+      size_t i, size_t end, unsigned bpp)
+{
+   for (; i < end; i++)
+   {
+      unsigned l = i < bpp ? 0 : line[i - bpp];
+      sub[i] = (uint8_t)(line[i] - l);
+      up[i]  = (uint8_t)(line[i] - prev[i]);
+      scores->none += rpng_abs8(line[i]);
+      scores->sub  += rpng_abs8(sub[i]);
+      scores->up   += rpng_abs8(up[i]);
+      scores->avg  += rpng_abs8((uint8_t)(line[i] - ((l + prev[i]) >> 1)));
+   }
+}
+
 /* Paeth chooses a on ties, then b, then c. The upper-left c can
  * win only between a and b. There its distance is |pa - pb|, so
  * all three distances fit in bytes without widening. Each kernel
@@ -851,8 +979,7 @@ static unsigned rpng_paeth_avx2(uint8_t *dst, const uint8_t *row,
       _mm256_storeu_si256((__m256i*)(dst + i), v);
       acc = _mm256_add_epi64(acc, _mm256_sad_epu8(_mm256_abs_epi8(v), z));
    }
-   return rpng_sad_final(_mm_add_epi64(_mm256_castsi256_si128(acc),
-            _mm256_extracti128_si256(acc, 1)));
+   return rpng_sum256(acc);
 }
 
 RPNG_TARGET_AVX512
@@ -862,8 +989,6 @@ static unsigned rpng_paeth_avx512(uint8_t *dst, const uint8_t *row,
    size_t i;
    const __m512i z = _mm512_setzero_si512();
    __m512i acc = z;
-   uint64_t sums[8];
-   unsigned score = 0;
    for (i = bpp; i < end; i += 64)
    {
       __m512i a = _mm512_loadu_si512(row + i - bpp);
@@ -880,10 +1005,7 @@ static unsigned rpng_paeth_avx512(uint8_t *dst, const uint8_t *row,
       _mm512_storeu_si512(dst + i, v);
       acc = _mm512_add_epi64(acc, _mm512_sad_epu8(_mm512_abs_epi8(v), z));
    }
-   _mm512_storeu_si512(sums, acc);
-   for (i = 0; i < 8; i++)
-      score += (unsigned)sums[i];
-   return score;
+   return rpng_sum512(acc);
 }
 #endif
 
@@ -984,7 +1106,8 @@ struct rpng_encoder
    size_t capacity;
    size_t chunk_limit;
    size_t line_len;
-   unsigned paeth_bytes;
+   unsigned filter_bytes;
+   bool shuffle_bgr;
    /* How many bytes deflate has produced into the current chunk_buf
     * since the last set_out.  Reset by rpng_start_chunk. */
    size_t chunk_fill;
@@ -1078,10 +1201,11 @@ rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
    if (e->line_len >= 256 && height > 1)
    {
       uint64_t features = cpu_features_get();
+      e->shuffle_bgr = (features & RETRO_SIMD_SSSE3) != 0;
       if (e->line_len >= 4096 && (features & RETRO_SIMD_AVX512))
-         e->paeth_bytes = 64;
+         e->filter_bytes = 64;
       else if (features & RETRO_SIMD_AVX2)
-         e->paeth_bytes = 32;
+         e->filter_bytes = 32;
    }
 #endif
    e->backend  = trans_stream_get_zlib_deflate_backend();
@@ -1286,6 +1410,8 @@ static bool rpng_encode_row(rpng_encoder_t *e)
    unsigned score;
    unsigned min_sad;
    uint8_t *chosen_filtered;
+   rpng_scores_t scores;
+   bool fused = false;
    unsigned slot = 0;
    const uint8_t *line = e->rgba_line;
    const uint8_t *prev = e->row ? e->prev_encoded : NULL;
@@ -1326,53 +1452,83 @@ static bool rpng_encode_row(rpng_encoder_t *e)
          break;
       case RPNG_PIXFMT_BGR24:
       default:
-         copy_bgr24_line(e->rgba_line, data, width);
+#ifdef RPNG_ENC_WIDE
+         if (e->shuffle_bgr)
+            rpng_bgr24_ssse3(e->rgba_line, data, line_len);
+         else
+#endif
+            copy_bgr24_line(e->rgba_line, data, width);
          break;
    }
 
-   /* Test in tie-break order. Only a new winner changes which buffer
-    * the next filter may overwrite. */
+   /* Keep Sub and Up in separate slots until their scores are known.
+    * Strict comparisons preserve PNG filter order on ties. */
    filter = 0;
-   min_sad = count_sad(line, line_len);
-   chosen_filtered = NULL;
-   score = filter_sub(e->filtered[slot], line, width, bpp);
-   if (score < min_sad)
+#ifdef RPNG_ENC_WIDE
+   if (prev && e->filter_bytes)
    {
-      filter = 1;
-      min_sad = score;
-      chosen_filtered = e->filtered[slot];
-      slot ^= 1;
+      size_t end = bpp + ((line_len - bpp) & ~(size_t)(e->filter_bytes - 1));
+      if (e->filter_bytes == 64)
+         rpng_score_avx512(&scores, e->filtered[0], e->filtered[1],
+               line, prev, end, bpp);
+      else
+         rpng_score_avx2(&scores, e->filtered[0], e->filtered[1],
+               line, prev, end, bpp);
+      rpng_score_pixels(&scores, e->filtered[0], e->filtered[1],
+            line, prev, 0, bpp, bpp);
+      rpng_score_pixels(&scores, e->filtered[0], e->filtered[1],
+            line, prev, end, line_len, bpp);
+      fused = true;
    }
-   /* On row zero Up ties None and Paeth ties Sub. */
-   if (prev)
+   else
+#endif
    {
-      score = filter_up(e->filtered[slot], line, prev, width, bpp);
-      if (score < min_sad)
+      scores.none = count_sad(line, line_len);
+      scores.sub  = filter_sub(e->filtered[0], line, width, bpp);
+      /* On row zero Up ties None and Paeth ties Sub. */
+      scores.up   = prev ? filter_up(e->filtered[1], line, prev, width, bpp)
+                         : scores.none;
+   }
+   min_sad = scores.none;
+   chosen_filtered = NULL;
+   if (scores.sub < min_sad)
+   {
+      min_sad = scores.sub;
+      filter = 1;
+      chosen_filtered = e->filtered[0];
+      slot = 1;
+   }
+   if (scores.up < min_sad)
+   {
+      min_sad = scores.up;
+      filter = 2;
+      chosen_filtered = e->filtered[1];
+      slot = 0;
+   }
+   if (min_sad)
+   {
+      if (!fused)
+         scores.avg = filter_avg(e->filtered[slot], line, prev, width, bpp);
+      if (scores.avg < min_sad)
       {
-         filter = 2;
-         min_sad = score;
+         min_sad = scores.avg;
+         filter = 3;
          chosen_filtered = e->filtered[slot];
          slot ^= 1;
       }
    }
-   score = filter_avg(e->filtered[slot], line, prev, width, bpp);
-   if (score < min_sad)
-   {
-      filter = 3;
-      min_sad = score;
-      chosen_filtered = e->filtered[slot];
-      slot ^= 1;
-   }
-   if (prev)
+   if (prev && min_sad)
    {
       score = filter_paeth(e->filtered[slot], line, prev, width, bpp,
-            e->paeth_bytes);
+            e->filter_bytes);
       if (score < min_sad)
       {
          filter = 4;
          chosen_filtered = e->filtered[slot];
       }
    }
+   if (fused && filter == 3)
+      filter_avg(chosen_filtered, line, prev, width, bpp);
    if (chosen_filtered)
    {
       chosen_filtered[-1] = filter;
