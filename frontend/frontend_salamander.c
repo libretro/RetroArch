@@ -172,6 +172,12 @@ static void salamander_init(char *s, size_t len)
             RARCH_WARN("\"%s\" did not start when last launched; "
                   "looking for another core.\n", libretro_path);
          }
+         /* Gone since it was saved (removed, or an update shipped
+          * other cores): launching it would fail before any core
+          * could correct the config. */
+         else if (!path_is_valid(libretro_path))
+            RARCH_WARN("\"%s\" is missing; looking for another core.\n",
+                  libretro_path);
          else
          {
             strlcpy(s, libretro_path, len);
