@@ -16920,6 +16920,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
    bool draw_osk                          = menu_input_dialog_get_display_kb();
    static bool draw_osk_old               = false;
    enum ozone_artwork_coverage coverage;
+   float settings_color[16], settings_alpha = 0.0f;
    float *background_color                = NULL;
    float background_color_buf[16]; /* stack copy to avoid mutating static theme struct */
    void *userdata                         = video_info->userdata;
@@ -17183,6 +17184,39 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
          background_color,
          NULL);
 
+   /* Fade through the actual Home backdrop. With no core the menu
+    * blends onto black, so bake its opacity into the opaque midpoint
+    * instead of flashing the unblended theme colour. */
+   if (ozone->home.settings_fade_time && !ozone->reduce_motion)
+   {
+      retro_time_t elapsed = menu_driver_get_current_time() - ozone->home.settings_fade_time;
+      bool out = ozone->home.settings_fading_out;
+      float t = (float)elapsed / (out ? OZ_SETTINGS_OUT : OZ_SETTINGS_IN);
+      bool light_home = ozone->theme == &ozone_theme_light && !runloop_content_loaded();
+      t = MIN(1.0f, MAX(0.0f, t));
+      t = t * t * (3.0f - 2.0f * t);
+      settings_alpha = out ? t : 1.0f - t;
+      memcpy(settings_color, ozone->theme->background, sizeof(settings_color));
+      if (!libretro_running && !light_home && menu_framebuffer_opacity < 1.0f)
+      {
+         unsigned j;
+         for (j = 0; j < 16; j += 4)
+         {
+            settings_color[j]     = background_color[j]     * background_color[j + 3];
+            settings_color[j + 1] = background_color[j + 1] * background_color[j + 3];
+            settings_color[j + 2] = background_color[j + 2] * background_color[j + 3];
+         }
+      }
+      gfx_display_set_alpha(settings_color, settings_alpha);
+      /* Light Home forces full opacity. Ease the Settings footer
+       * background to match it before drawing the stationary controls. */
+      if (light_home && menu_framebuffer_opacity < 1.0f)
+         gfx_display_draw_quad(p_disp, userdata, video_info->dims, 0,
+               video_height - ozone->dimensions.footer_height,
+               VIDEO_SCALE_PACK(video_width, ozone->dimensions.footer_height),
+               video_info->dims, settings_color, NULL);
+   }
+
 setup_transform:
    if (dispctx && !dispctx->handles_transform)
    {
@@ -17353,25 +17387,10 @@ flush_first_layer:
             video_height), &ozone->fonts.sidebar);
    }
 
-   /* The footer stays in place while Home and Settings fade through
-    * the theme background. Ease both ends without holding a blank frame. */
-   if (ozone->home.settings_fade_time && !ozone->reduce_motion)
-   {
-      retro_time_t elapsed = menu_driver_get_current_time() - ozone->home.settings_fade_time;
-      bool out = ozone->home.settings_fading_out;
-      if (out || elapsed < OZ_SETTINGS_IN)
-      {
-         float color[16];
-         float t = (float)elapsed / (out ? OZ_SETTINGS_OUT : OZ_SETTINGS_IN);
-         t = MIN(1.0f, MAX(0.0f, t));
-         t = t * t * (3.0f - 2.0f * t);
-         memcpy(color, ozone->theme->background, sizeof(color));
-         gfx_display_set_alpha(color, out ? t : 1.0f - t);
-         gfx_display_draw_quad(p_disp, userdata, video_info->dims, 0, 0,
-               VIDEO_SCALE_PACK(video_width, video_height - ozone->dimensions.footer_height),
-               video_info->dims, color, NULL);
-      }
-   }
+   if (settings_alpha > 0.0f)
+      gfx_display_draw_quad(p_disp, userdata, video_info->dims, 0, 0,
+            VIDEO_SCALE_PACK(video_width, video_height - ozone->dimensions.footer_height),
+            video_info->dims, settings_color, NULL);
 
    /* Fade the entire Home layer, including the flushed text, across
     * the switch to All Games. */
