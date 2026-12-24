@@ -6,6 +6,7 @@
 co_swap_asm:
       mfcr    8
       std     1,40(4)
+      std     2,8(4)
       mflr    9
       std     14,72(4)
       std     15,80(4)
@@ -52,4 +53,5 @@ swap: stw     8,48(4)
       ld      30,200(3)
       ld      31,208(3)
       mtcr    6
+      ld      2,8(3)
       bctr

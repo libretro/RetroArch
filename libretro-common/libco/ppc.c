@@ -555,6 +555,13 @@ cothread_t co_create(unsigned int size, void (*entry_)(void))
          have proper values when thread is begun */
       CO_SWAP_ASM(t, t);
 
+#if LIBCO_PPCDESC && defined(LIBCO_PPC_ASM)
+      /* co_swap_asm keeps r2 in the second word, where the entry's
+         descriptor put its TOC; the swap above saved this function's
+         TOC over it. In a program with several TOCs they differ. */
+      ((void**)t)[1] = ((void**)entry)[1];
+#endif
+
 #if LIBCO_PPCDESC
       /* Get real address */
       entry     = (uintptr_t) *(void**)entry;
