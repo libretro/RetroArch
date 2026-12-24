@@ -1694,11 +1694,16 @@ static int action_bind_sublabel_core_updater_entry(
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_SYSTEM_NAME), len);
       _len += strlcpy_lit(s + _len, ": ", len - _len);
       _len += strlcpy(s + _len, entry->system_name, len - _len);
+      /* The name is the server's, and may fill @s */
+      if (_len + 1 >= len)
+         return 1;
       _len += strlcpy_lit(s + _len, "\n", len - _len);
    }
 
    _len += strlcpy(s + _len,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_LICENSES), len - _len);
+   if (_len + 2 >= len)
+      return 1;
    _len += strlcpy_lit(s + _len, ": ", len - _len);
 
    if (entry && entry->licenses)

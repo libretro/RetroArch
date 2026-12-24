@@ -2608,6 +2608,8 @@ bool companion_core_playlist_new(companion_core_t *core, const char *name,
    fill_pathname_slash(path, sizeof(path));
    l  = strlen(path);
    l += strlcpy(path + l, name, sizeof(path) - l);
+   if (l + STRLEN_CONST(".lpl") >= sizeof(path))
+      return false;
    if (!string_is_equal_case_insensitive(path_get_extension(path), "lpl"))
       strlcpy(path + l, ".lpl", sizeof(path) - l);
    if (path_is_valid(path))

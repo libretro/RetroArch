@@ -299,11 +299,11 @@ static void rcheevos_show_completion_placard(const char* title, const char* badg
          /* badge image = "iBADGENAME" */
          badge[0] = 'i';
          strlcpy(&badge[1], badge_name, sizeof(badge) - 1);
-         gfx_widgets_push_achievement(title, msg, badge);
+         gfx_widgets_push_achievement(message, msg, badge);
       }
       else
 #endif
-         runloop_msg_queue_push(title, _len, 0, 3 * 60, false, NULL,
+         runloop_msg_queue_push(message, _len, 0, 3 * 60, false, NULL,
                MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
    }
 }
@@ -553,14 +553,23 @@ static void rcheevos_lboard_submitted(const rc_client_leaderboard_t* lboard,
       {
          _len = snprintf(buffer, sizeof(buffer), msg_hash_to_str(MSG_LEADERBOARD_SUBMISSION),
             scoreboard->submitted_score, lboard->title);
-         _len += strlcpy_lit(buffer + _len, " (", sizeof(buffer) - _len);
-         if (strcmp(scoreboard->best_score, scoreboard->submitted_score) == 0)
-            _len += snprintf(buffer + _len, sizeof(buffer) - _len,
-                  msg_hash_to_str(MSG_LEADERBOARD_RANK), scoreboard->new_rank);
-         else
-            _len += snprintf(buffer + _len, sizeof(buffer) - _len,
-                  msg_hash_to_str(MSG_LEADERBOARD_BEST), scoreboard->best_score);
-         _len += strlcpy_lit(buffer + _len, ")", sizeof(buffer) - _len);
+         /* The title is the server's, and may fill the buffer */
+         if (_len < sizeof(buffer) - 4)
+         {
+            buffer[_len++] = ' ';
+            buffer[_len++] = '(';
+            if (strcmp(scoreboard->best_score, scoreboard->submitted_score) == 0)
+               _len += snprintf(buffer + _len, sizeof(buffer) - _len,
+                     msg_hash_to_str(MSG_LEADERBOARD_RANK), scoreboard->new_rank);
+            else
+               _len += snprintf(buffer + _len, sizeof(buffer) - _len,
+                     msg_hash_to_str(MSG_LEADERBOARD_BEST), scoreboard->best_score);
+            if (_len < sizeof(buffer) - 1)
+            {
+               buffer[_len++] = ')';
+               buffer[_len]   = '\0';
+            }
+         }
       }
       else
          _len = snprintf(buffer, sizeof(buffer), msg_hash_to_str(MSG_LEADERBOARD_SUBMISSION),
@@ -596,7 +605,7 @@ static void rcheevos_lboard_started(const rc_client_leaderboard_t* lboard)
             sizeof(buffer));
       _len += strlcpy_lit(buffer + _len, ": ", sizeof(buffer) - _len);
       _len += strlcpy(buffer + _len, lboard->title, sizeof(buffer) - _len);
-      if (lboard->description && *lboard->description)
+      if (lboard->description && *lboard->description && _len < sizeof(buffer))
          _len += snprintf(buffer + _len, sizeof(buffer) - _len, "- %s",
             lboard->description);
 

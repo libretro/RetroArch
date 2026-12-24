@@ -535,6 +535,8 @@ static void explore_load_icons(explore_state_t *state)
       __len       += strlcpy(path + _len,
                  state->by[EXPLORE_BY_SYSTEM][i]->str,
                  sizeof(path)     - _len);
+      if (__len >= sizeof(path))
+         continue;
       strlcpy_lit(path + __len, ".png", sizeof(path) - __len);
       if (!path_is_valid(path))
          continue;
