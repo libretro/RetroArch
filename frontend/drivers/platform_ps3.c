@@ -331,7 +331,10 @@ static bool frontend_ps3_init_user_paths(void)
       writable = false;
    if (filestream_delete(path) != 0 || !writable)
       return false;
-   return ps3_user_data_migrate(g_defaults.dirs[DEFAULT_DIR_PORT]);
+   if (!ps3_user_data_migrate(g_defaults.dirs[DEFAULT_DIR_PORT]))
+      return false;
+   ps3_user_defaults_seed(g_defaults.dirs[DEFAULT_DIR_PORT]);
+   return true;
 }
 
 static void use_app_path(char *content_info_path)

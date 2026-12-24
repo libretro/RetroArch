@@ -14,6 +14,9 @@ void ps3_legacy_paths_init(const char *root);
 /* Copies the shared layout's personal data to a user without a
  * configuration yet; false leaves them without one */
 bool ps3_user_data_migrate(const char *root);
+/* Copies root's defaults/config (per-core overrides and options) to
+ * the user's config directory, skipping files the user already has */
+bool ps3_user_defaults_seed(const char *root);
 bool ps3_config_import(const char *path, char *dest, size_t len);
 
 RETRO_END_DECLS

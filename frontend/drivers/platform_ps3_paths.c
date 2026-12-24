@@ -315,3 +315,11 @@ end:
    free(src);
    return ret;
 }
+
+bool ps3_user_defaults_seed(const char *root)
+{
+   char src[PATH_MAX_LENGTH];
+
+   fill_pathname_join(src, root, "defaults/config", sizeof(src));
+   return ps3_copy_tree(src, g_defaults.dirs[DEFAULT_DIR_MENU_CONFIG], 0);
+}
