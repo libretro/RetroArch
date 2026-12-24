@@ -1,4 +1,5 @@
-/* Core info cache: a late info file is read, and a rebuild keeps every cached entry whole */
+/* Core info: a late info file is read, a rebuild keeps every cached entry
+ * whole, and "savestate = false" does not hold back a core that has them */
 
 /* Run with: make core_info_cache_test && ./core_info_cache_test <writable dir> */
 
@@ -274,6 +275,67 @@ static int check_truncated_cache(const char *root)
    return 0;
 }
 
+static bool can_serialize;
+static bool probe(void) { return can_serialize; }
+
+/* What the frontend allows for each thing an info file can say, with a
+ * core that can serialize and one that cannot: "none" gives way to the
+ * core, a named level does not. */
+static int check_savestate_levels(const char *root)
+{
+   static const struct
+   {
+      const char *info;
+      int with, without;      /* highest level allowed */
+   } cases[] = {
+      { "",                                                          3, 3 },
+      { "savestate = \"false\"\n",                                   3, 0 },
+      { "savestate = \"true\"\n",                                    3, 3 },
+      { "savestate = \"true\"\nsavestate_features = \"basic\"\n",      1, 1 },
+      { "savestate = \"true\"\nsavestate_features = \"serialized\"\n", 2, 2 }
+   };
+   size_t i;
+   int pass;
+
+   use_dir(root, "savestates");
+   core_info_init_current_core();
+   core_info_set_savestate_probe(probe);
+   for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      char name[64], text[256], core_path[1100];
+      snprintf(name, sizeof(name), "s%d_libretro.so", (int)i);
+      snprintf(core_path, sizeof(core_path), "%s/%s", dir, name);
+      if (!write_file(name, "\177ELF"))
+         return 1;
+      snprintf(name, sizeof(name), "s%d_libretro.info", (int)i);
+      snprintf(text, sizeof(text), "display_name = \"S\"\n%s", cases[i].info);
+      if (!write_file(name, text))
+         return 1;
+      build_list();
+      if (!core_info_load(core_path))
+         return 1;
+      for (pass = 0; pass < 2; pass++)
+      {
+         int want      = pass ? cases[i].with : cases[i].without;
+         can_serialize = pass != 0;
+         if (     core_info_current_supports_savestate() != (want >= CORE_INFO_SAVESTATE_BASIC)
+               || core_info_current_supports_rewind()    != (want >= CORE_INFO_SAVESTATE_SERIALIZED)
+               || core_info_current_supports_netplay()   != (want >= CORE_INFO_SAVESTATE_DETERMINISTIC)
+               || core_info_current_supports_runahead()  != (want >= CORE_INFO_SAVESTATE_DETERMINISTIC))
+         {
+            fprintf(stderr, "FAIL  savestate level: case %d, core %s serialize\n",
+                  (int)i, pass ? "can" : "cannot");
+            return 1;
+         }
+      }
+   }
+   core_info_set_savestate_probe(NULL);
+   core_info_free_current_core();
+   core_info_deinit_list();
+   printf("ok    core_info: a core that can serialize is not held back by \"savestate = false\"\n");
+   return 0;
+}
+
 int main(int argc, char **argv)
 {
    int i;
@@ -353,7 +415,8 @@ int main(int argc, char **argv)
    core_info_deinit_list();
    printf("ok    core_info_cache: a late info file is read, and rebuilds keep the cache whole\n");
 
-   if (check_many_cores(argv[1]) || check_truncated_cache(argv[1]))
+   if (check_many_cores(argv[1]) || check_truncated_cache(argv[1])
+         || check_savestate_levels(argv[1]))
       return 1;
    return 0;
 }

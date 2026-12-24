@@ -10228,13 +10228,15 @@ static void retroarch_validate_cpu_features(void)
  *
  * @return true on success, otherwise false if there was an error.
  **/
-/* Runtime savestate probe for core_info. A running core that reports a
- * nonzero serializable size can save/load state even if its info file
- * declares otherwise; core_info.c consults this via a registered seam so
- * it need not depend on the runloop/retroarch backend directly. */
+/* Runtime savestate probe for core_info. A core that reports a nonzero
+ * serializable size can save/load state even if its info file declares
+ * otherwise; core_info.c consults this via a registered seam so it need
+ * not depend on the runloop/retroarch backend directly. Asked from the
+ * moment content is loaded: the rewind buffer is made before the first
+ * frame, when RUNLOOP_FLAG_CORE_RUNNING is not up yet. */
 static bool retroarch_core_info_savestate_probe(void)
 {
-   return (runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING)
+   return runloop_content_loaded()
          && core_serialize_size() > 0;
 }
 

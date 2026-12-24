@@ -1491,7 +1491,8 @@ jobs:
           set -eu
           # core_info.cache: an info file added after its core was
           # cached is read, a rewrite keeps the entries served from the
-          # cache whole, and an unchanged core set rewrites nothing.
+          # cache whole, and an unchanged core set rewrites nothing. An
+          # info file that denies savestates gives way to the core.
           make clean SANITIZER=address,undefined && make -j$(nproc) core_info_cache_test SANITIZER=address,undefined
           root="$(mktemp -d)"
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \

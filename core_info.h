@@ -228,9 +228,9 @@ bool core_info_list_get_info(core_info_list_t *core_info_list,
  * loaded, will return 'true' (since full
  * savestate functionality is assumed by default) */
 /* Runtime savestate probe seam. The frontend may register a callback that
- * reports whether the currently running core can serialize its state (a
- * nonzero retro_serialize_size()). When registered, it lets a running core
- * override stale info-file metadata for BASIC savestate support. It is
+ * reports whether the current core can serialize its state (a nonzero
+ * retro_serialize_size()). When registered, it lets a core override an
+ * info file that says it has no savestates, at every level. It is
  * optional: core_info.c stays linkable without the runloop/retroarch
  * backend (e.g. the database-task CI sample) when no probe is set. */
 typedef bool (*core_info_savestate_probe_t)(void);
