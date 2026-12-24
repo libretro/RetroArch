@@ -714,6 +714,17 @@ int intfstream_printf(intfstream_internal_t *intf,
    return 0;
 }
 
+uint8_t *intfstream_writable_memory(intfstream_internal_t *intf, size_t *capacity)
+{
+   if (intf && intf->type == INTFSTREAM_MEMORY && intf->u.memory.writing)
+   {
+      *capacity = (size_t)intf->u.memory.size;
+      return intf->u.memory.buf;
+   }
+   *capacity = 0;
+   return NULL;
+}
+
 int64_t intfstream_get_ptr(intfstream_internal_t* intf)
 {
    if (!intf)

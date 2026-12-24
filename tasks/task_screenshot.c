@@ -17,6 +17,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -28,7 +29,6 @@
 
 #include <file/file_path.h>
 #include <compat/strl.h>
-#include <stddef.h>
 #include <streams/file_stream.h>
 #include <encodings/base64.h>
 #include <string/stdstring.h>
@@ -120,16 +120,6 @@ struct screenshot_task_state
 #endif
 };
 
-/* The image encoders are pure (bytes in -> bytes out); this task owns
- * all file I/O at the edge.  The preferred shape is encode-to-memory
- * followed by one open/bulk-write/close (filestream_write_file): the
- * compressor is never interleaved with many small VFS writes, the file
- * handle is held for the shortest possible time, and slow media (SD
- * cards, console filesystems) see a single large sequential write.
- * When the in-memory encode cannot allocate (very large frames on
- * memory-constrained platforms), we fall back to streaming the encode
- * straight into the file, which needs only a few rows of scratch. */
-
 #if defined(HAVE_RPNG)
 /* Opens the file and begins the encode: the header is written, the
  * rows follow in steps. */
@@ -181,6 +171,47 @@ static bool screenshot_png_begin(screenshot_task_state_t *state,
    return true;
 }
 
+/* The encoder is finished and the task owns its packed source until
+ * cleanup. Reuse it for a read when the VFS cannot lend the PNG. */
+static void screenshot_png_callback_image(screenshot_task_state_t *state,
+      int64_t len)
+{
+   RFILE *file;
+   const uint8_t *png;
+   int64_t mapped = 0;
+   uint8_t *scratch = NULL;
+
+   if (len > SCREENSHOT_IMAGE_MAX)
+      return;
+   file = filestream_open(state->filename, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS);
+   if (!file)
+      file = filestream_open(state->filename, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   if (!file)
+      return;
+
+   if (len <= 0)
+      len = filestream_get_size(file);
+   if (len > 0 && len <= SCREENSHOT_IMAGE_MAX)
+   {
+      png = filestream_get_mapped_ptr(file, &mapped);
+      if (!png || mapped != len)
+      {
+         size_t capacity = (size_t)abs(state->pitch) * VIDEO_SCALE_H(state->dims);
+         void *dst = state->userbuf;
+         if (!dst || (size_t)len > capacity)
+            dst = scratch = (uint8_t*)malloc((size_t)len);
+         png = dst && filestream_read(file, dst, len) == len
+            ? (const uint8_t*)dst : NULL;
+      }
+      if (png)
+         state->image_b64 = base64(png, (int)len, &state->image_b64_len);
+      free(scratch);
+   }
+   filestream_close(file);
+}
+
 /* Release the encoder and remove incomplete files. */
 static void screenshot_png_end(screenshot_task_state_t *state, bool done)
 {
@@ -200,6 +231,9 @@ static void screenshot_png_end(screenshot_task_state_t *state, bool done)
       }
       else if (!done)
          filestream_delete(state->filename);
+      else if ((state->flags & SS_TASK_FLAG_WANT_IMAGE)
+            && string_is_equal_noncase(path_get_extension(state->filename), "png"))
+         screenshot_png_callback_image(state, len);
    }
    free(state->png);
    state->png = NULL;
@@ -366,21 +400,6 @@ static void task_screenshot_handler(retro_task_t *task)
 
    if (ret)
       state->flags |= SS_TASK_FLAG_WRITTEN;
-
-   /* The PNG for the callback, read back here on the task's thread
-    * rather than on the main one: the encoder streams it into the
-    * file and keeps no copy, and the file has just been written */
-   if (     ret
-         && (state->flags & SS_TASK_FLAG_WANT_IMAGE)
-         && string_is_equal_noncase(path_get_extension(state->filename), "png"))
-   {
-      void    *png = NULL;
-      int64_t  len = 0;
-      if (     filestream_read_file(state->filename, &png, &len)
-            && len > 0 && len <= SCREENSHOT_IMAGE_MAX)
-         state->image_b64 = base64(png, (int)len, &state->image_b64_len);
-      free(png);
-   }
 
    /* Report any errors; the frame's are its caller's to report */
    if (!ret && !(state->flags & SS_TASK_FLAG_MEMORY))
@@ -664,7 +683,7 @@ static bool screenshot_dump(
    state->frame                  = frame;
    state->userbuf                = userbuf;
    state->cb                     = cb;
-   if (cb)
+   if (cb && use_thread)
       state->flags              |= SS_TASK_FLAG_WANT_IMAGE;
 #if defined(HAVE_GFX_WIDGETS)
    if (gfx_widgets_ready())

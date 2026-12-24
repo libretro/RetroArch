@@ -921,10 +921,9 @@ static bool rpng_flush_chunk(rpng_encoder_t *e, bool more)
    return !more || rpng_start_chunk(e);
 }
 
-static rpng_encoder_t *rpng_encode_begin_internal(const uint8_t *data,
+rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
       intfstream_t *intf_s, unsigned width, unsigned height, signed pitch,
-      enum rpng_pixfmt fmt, const struct rpng_hdr_metadata *hdr,
-      uint8_t *memory, size_t capacity)
+      enum rpng_pixfmt fmt, const struct rpng_hdr_metadata *hdr)
 {
    struct png_ihdr ihdr = {0};
    bool ret             = true;
@@ -937,8 +936,7 @@ static rpng_encoder_t *rpng_encode_begin_internal(const uint8_t *data,
    if (!(e = (rpng_encoder_t*)calloc(1, sizeof(*e))))
       GOTO_END_ERROR();
 
-   e->memory   = memory;
-   e->capacity = capacity;
+   e->memory   = intfstream_writable_memory(intf_s, &e->capacity);
    e->intf_s   = intf_s;
    e->data     = data;
    e->width    = width;
@@ -972,7 +970,7 @@ static rpng_encoder_t *rpng_encode_begin_internal(const uint8_t *data,
    rows = fmt == RPNG_PIXFMT_RGBA32 ? 2 : 4;
    row_stride = ROW_ARENA_NEXT(64, e->line_len + 1);
    e->row_arena = (uint8_t*)malloc(rows * row_stride
-         + (memory ? 0 : IDAT_CHUNK_SIZE + 8));
+         + (e->memory ? 0 : IDAT_CHUNK_SIZE + 8));
    if (!e->row_arena)
       GOTO_END_ERROR();
    e->filtered[0]  = e->row_arena + 64;
@@ -1058,14 +1056,6 @@ end:
       return NULL;
    }
    return e;
-}
-
-rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
-      intfstream_t *intf_s, unsigned width, unsigned height, signed pitch,
-      enum rpng_pixfmt fmt, const struct rpng_hdr_metadata *hdr)
-{
-   return rpng_encode_begin_internal(data, intf_s, width, height, pitch,
-         fmt, hdr, NULL, 0);
 }
 
 rpng_encoder_t *rpng_encode_begin_thumbnail(const uint8_t *data,
@@ -1393,8 +1383,7 @@ static uint8_t *rpng_encode_memory(const uint8_t *data,
          RETRO_VFS_FILE_ACCESS_HINT_NONE, capacity);
    if (stream)
    {
-      e = rpng_encode_begin_internal(data, stream, width, height, pitch,
-            fmt, hdr, buf, capacity);
+      e = rpng_encode_begin(data, stream, width, height, pitch, fmt, hdr);
       if (e && rpng_encode_step(e, NULL, NULL) == 1)
          written = intfstream_get_ptr(stream);
       rpng_encode_free(e);

@@ -267,6 +267,7 @@ static void stream_lines(size_t window)
 static void memory_view_resize(void)
 {
    static uint8_t   other[64];
+   size_t capacity = 1;
    const uint8_t   *p = NULL;
    intfstream_info_t info;
    intfstream_t    *s = intfstream_open_memory(data,
@@ -278,6 +279,7 @@ static void memory_view_resize(void)
    if (!s)
       return;
    CHECK(intfstream_seek(s, 10, SEEK_SET) == 0);
+   CHECK(!intfstream_writable_memory(s, &capacity) && capacity == 0);
    n = intfstream_view(s, 40, &p);
    CHECK(n == 40 && p == data + 10);
    CHECK(intfstream_tell(s) == 50);
@@ -293,6 +295,7 @@ static void memory_view_resize(void)
    info.memory.writable = true;
    CHECK(intfstream_resize(s, &info));
    CHECK(intfstream_eof(s) == 0);
+   CHECK(intfstream_writable_memory(s, &capacity) == other && capacity == 32);
    CHECK(intfstream_tell(s) == 0 && intfstream_get_size(s) == 32);
    CHECK(intfstream_write(s, "ab", 2) == 2 && other[0] == 'a' && other[1] == 'b');
    /* Hash the whole binding from a nonzero cursor. A complete read

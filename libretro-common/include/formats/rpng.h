@@ -240,7 +240,8 @@ bool rpng_save_image_stream_fmt(const uint8_t *data,
  * rpng_encode_begin returns NULL on failure; rpng_encode_step returns 0
  * with rows left, 1 once the file is complete, -1 on an error; free the
  * encoder with rpng_encode_free either way, done or abandoned.  The
- * stream stays the caller's. */
+ * stream stays the caller's. Keep its cursor and memory binding
+ * exclusive to the encoder until it is freed. */
 typedef struct rpng_encoder rpng_encoder_t;
 
 rpng_encoder_t *rpng_encode_begin(const uint8_t *data,

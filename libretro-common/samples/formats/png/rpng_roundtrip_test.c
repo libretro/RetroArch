@@ -976,6 +976,54 @@ static void test_stepped_identical(const char *path, enum rpng_pixfmt fmt,
             (int)fmt, w, h, bottom_up ? "bottom-up" : "top-down",
             with_hdr ? " hdr" : "", steps);
 
+   /* A caller-owned memory stream may begin at a nonzero offset.
+    * Try the exact capacity and one byte short, with guard bytes. */
+   if (a && alen)
+   {
+      unsigned cut;
+      for (cut = 0; cut <= 1; cut++)
+      {
+         int result = -1;
+         uint8_t *buf = (uint8_t*)malloc(alen + 2);
+         intfstream_t *stream;
+         if (!buf)
+         {
+            failures++;
+            break;
+         }
+         memset(buf, 0xa5, alen + 2);
+         stream = intfstream_open_memory(buf, RETRO_VFS_FILE_ACCESS_WRITE,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE, alen + 1 - cut);
+         if (stream && intfstream_seek(stream, 1, SEEK_SET) == 0)
+         {
+            rpng_encoder_t *enc = rpng_encode_begin(base, stream, w, h,
+                  pitch, fmt, with_hdr ? &hdr : NULL);
+            if (enc)
+            {
+               do
+                  result = rpng_encode_step(enc, step_one_row, NULL);
+               while (result == 0);
+               rpng_encode_free(enc);
+            }
+         }
+         if (!stream || buf[0] != 0xa5 || buf[alen + 1 - cut] != 0xa5
+               || (cut ? result != -1 : (result != 1
+                     || intfstream_tell(stream) != (int64_t)alen + 1
+                     || memcmp(a, buf + 1, alen))))
+         {
+            printf("[ERROR] stepped memory output fmt %d %ux%u cut %u\n",
+                  fmt, w, h, cut);
+            failures++;
+         }
+         if (stream)
+         {
+            intfstream_close(stream);
+            free(stream);
+         }
+         free(buf);
+      }
+   }
+
    /* Memory output writes IDAT payloads straight into the result. */
    if (fmt == RPNG_PIXFMT_BGR24 || fmt == RPNG_PIXFMT_RGB48)
    {
