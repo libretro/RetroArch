@@ -36,17 +36,16 @@ start = s11.index('       D3D11Texture2D back_buffer', end)
 buffer11 = block(s11, s11.rfind('{', 0, start))
 chain11 = block(s11, s11.index(
     'static enum dxgi_swapchain_bit_depth d3d11_chain_bit_depth('))
-hdr = []
-for match in re.finditer(r'D3D11_MAPPED_SUBRESOURCE mapped_ubo;', s11[frame11:]):
-    start = frame11 + match.start()
-    hdr.append(block(s11, s11.rfind('{', frame11, start)))
-assert len(hdr) == 3
+# Every HDR constant upload goes through the one function
+hdr = block(s11, s11.index('static void d3d11_hdr_ubo_update('))
+assert not re.search(r'D3D11Resource\)d3d11->hdr\.ubo', s11.replace(hdr, ''))
 
 with tempfile.TemporaryDirectory() as directory:
     tmp = Path(directory)
     for name, text in [('upload', upload), ('rotation', rotation),
                        ('resize10', resize10), ('resize11', resize11),
-                       ('buffer11', buffer11), ('chain11', chain11)] + list(zip(('hdr0', 'hdr1', 'hdr2'), hdr)):
+                       ('buffer11', buffer11), ('chain11', chain11),
+                       ('hdr', hdr)]:
         (tmp / (name + '.inc')).write_text(text)
     cc = shlex.split(os.environ.get('CC', 'cc'))
     flags = shlex.split(os.environ.get('CFLAGS', '-O1 -g -std=c89 -Wall -Wextra'))

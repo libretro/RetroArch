@@ -1,4 +1,6 @@
 #include <assert.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <boolean.h>
@@ -27,7 +29,9 @@
 typedef unsigned UINT;
 typedef unsigned DXGI_FORMAT;
 typedef int math_matrix_4x4;
-typedef int dxgi_hdr_uniform_t;
+/* The fixed projection, then what the draws change; an int in all, as
+ * the memory the fake maps is */
+typedef struct { uint8_t mvp[2]; uint8_t source_size[2]; } dxgi_hdr_uniform_t;
 typedef struct { void *pData; unsigned RowPitch; } D3D10_MAPPED_TEXTURE2D;
 typedef D3D10_MAPPED_TEXTURE2D D3D11_MAPPED_SUBRESOURCE;
 typedef struct { unsigned left, top, front, right, bottom, back; } D3D10_BOX;
@@ -106,7 +110,13 @@ typedef struct
    struct { unsigned Width, Height; } viewport;
    struct { unsigned right, bottom; } scissor;
    struct { struct { unsigned width, height; } OutputSize; } ubo_values;
-   struct { object *ubo; int ubo_values; } hdr;
+   struct
+   {
+      object *ubo;
+      dxgi_hdr_uniform_t ubo_values;
+      uint8_t uploaded[sizeof(dxgi_hdr_uniform_t) - offsetof(dxgi_hdr_uniform_t, source_size)];
+      bool uploaded_valid;
+   } hdr;
    unsigned flags, chain_bit_depth, chain_formats[DXGI_SWAPCHAIN_BIT_DEPTH_COUNT];
    unsigned hdr_mode_latched, swapchain_bit_depth_latched;
    math_matrix_4x4 mvp;
@@ -167,12 +177,7 @@ static void rotation(d3d10_video_t *d3d10)
    void *mapped_ubo = NULL;
 #include "rotation.inc"
 }
-static void hdr0(d3d11_video_t *d3d11)
-#include "hdr0.inc"
-static void hdr1(d3d11_video_t *d3d11)
-#include "hdr1.inc"
-static void hdr2(d3d11_video_t *d3d11)
-#include "hdr2.inc"
+#include "hdr.inc"
 static bool resize10(d3d10_video_t *d3d10)
 {
    unsigned video_width=800, video_height=600;
@@ -206,11 +211,13 @@ int main(void)
    device dev={&dv}; staging stage={&sv}; buffer buf={&bv}; swapchain swap={&swv};
    d3d10_texture_t texture;
    d3d10_video_t drv;
+   dxgi_hdr_uniform_t seen;
+   object hdr_buffer={0};
    unsigned i;
    memset(&texture,0,sizeof(texture)); memset(&drv,0,sizeof(drv));
    texture.staging=&stage; texture.desc.MiscFlags=1;
    drv.device=&dev; drv.context=&dev; drv.swapChain=&swap; drv.frame.ubo=&buf;
-   drv.mvp=9; drv.hdr.ubo_values=11;
+   drv.mvp=9; drv.hdr.ubo_values.source_size[0]=11;
    drv.chain_formats[DXGI_SWAPCHAIN_BIT_DEPTH_8]=8;
    drv.chain_formats[DXGI_SWAPCHAIN_BIT_DEPTH_10]=10;
    drv.chain_formats[DXGI_SWAPCHAIN_BIT_DEPTH_16]=16;
@@ -219,13 +226,28 @@ int main(void)
 #endif
    fail_map=1;
    d3d10_update_texture(&dev,1,1,4,0,NULL,&texture);
-   rotation(&drv); hdr0(&drv); hdr1(&drv); hdr2(&drv);
+   d3d11_hdr_ubo_update(&drv); /* no buffer while HDR is off */
+   drv.hdr.ubo=&hdr_buffer;
+   rotation(&drv); d3d11_hdr_ubo_update(&drv);
+   assert(!drv.hdr.uploaded_valid);
    assert(memory==0 && unmaps==0 && copies==0 && mips==0);
    fail_map=0;
    d3d10_update_texture(&dev,1,1,4,0,NULL,&texture);
    assert(memory==7 && unmaps==1 && copies==1 && mips==1);
    rotation(&drv); assert(memory==9 && unmaps==2);
-   hdr0(&drv); hdr1(&drv); hdr2(&drv); assert(memory==11 && unmaps==5);
+   /* What failed to map is written the next time, once */
+   for(i=0;i<3;i++)
+      d3d11_hdr_ubo_update(&drv);
+   memcpy(&seen,&memory,sizeof(seen));
+   assert(seen.source_size[0]==11 && unmaps==3);
+   /* A change that does not map is not taken for written */
+   drv.hdr.ubo_values.source_size[1]=5; fail_map=1;
+   d3d11_hdr_ubo_update(&drv);
+   memcpy(&seen,&memory,sizeof(seen));
+   assert(seen.source_size[1]==0 && unmaps==3);
+   fail_map=0; d3d11_hdr_ubo_update(&drv);
+   memcpy(&seen,&memory,sizeof(seen));
+   assert(seen.source_size[1]==5 && unmaps==4);
    for(i=0;i<4;i++)
    {
       fail_resize=i==0; fail_get=i==1; fail_view=i==2;
