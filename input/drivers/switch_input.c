@@ -881,6 +881,12 @@ static float switch_input_get_sensor_input(void *data,
    if (id >= RETRO_SENSOR_ACCELEROMETER_X && id <= RETRO_SENSOR_GYROSCOPE_Z
       && port < DEFAULT_MAX_PADS)
    {
+#ifdef __SWITCH2__
+      /* Ignore console tilt while the Joy-Con 2 are attached. Keep the
+       * sensors running so detached controllers work immediately. */
+      if (port == 0 && switch_joypad_is_handheld())
+         return 0.0f;
+#endif
       for (i = 0; i < sw->sixaxis_handles_count[port]; i++)
       {
          hidGetSixAxisSensorStates(sw->sixaxis_handles[port][i], &sixaxis, 1);
