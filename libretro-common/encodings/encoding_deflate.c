@@ -2380,36 +2380,24 @@ struct rdeflate
  * that remain in bitbuf/bitcnt persist across calls. */
 static int rd_flush_bytes(struct rdeflate *s)
 {
-   int nbytes = s->bitcnt >> 3;
-   if (s->out_pos + (size_t)nbytes <= s->out_size)
+   unsigned n = (unsigned)s->bitcnt >> 3;
+   size_t room = s->out_size - s->out_pos;
+   if (n > room)
+      n = (unsigned)room;
+   if (n)
    {
-      uint8_t *dst = s->out + s->out_pos;
-      while (nbytes-- > 0)
-      {
-         *dst++ = (uint8_t)(s->bitbuf & 0xff);
-         s->bitbuf >>= 8;
-         s->bitcnt  -= 8;
-      }
-      s->out_pos = dst - s->out;
-      return 1;
+      uint64_t word = retro_cpu_to_le64(s->bitbuf);
+      if (n == 1)
+         s->out[s->out_pos] = (uint8_t)s->bitbuf;
+      else
+         memcpy(s->out + s->out_pos, &word, n);
+      s->out_pos += n;
+      s->bitcnt -= n * 8;
+      s->bitbuf = n == 8 ? 0 : s->bitbuf >> (n * 8);
    }
-   while (s->bitcnt >= 8)
-   {
-      if (s->out_pos >= s->out_size)
-         return 0;
-      s->out[s->out_pos++] = (uint8_t)(s->bitbuf & 0xff);
-      s->bitbuf >>= 8;
-      s->bitcnt  -= 8;
-   }
-   return 1;
+   return s->bitcnt < 8;
 }
 
-/* Accumulate n bits (n <= 32) into the bit buffer.  This never suspends: the
- * 64-bit buffer always has room for one symbol's worth of bits between
- * flushes.  We opportunistically drain whole bytes when the buffer gets
- * full enough that another putbits could overflow, but ignore a full output
- * here -- the emit loop flushes explicitly at symbol boundaries where a
- * suspend can be cleanly resumed. */
 /* Accumulate up to 32 bits.  Pure buffer write, no draining -- the 64-bit
  * buffer holds a full symbol.  The caller drains between symbols. */
 static INLINE void rd_putbits(struct rdeflate *s, uint32_t val, int n)
@@ -2419,19 +2407,27 @@ static INLINE void rd_putbits(struct rdeflate *s, uint32_t val, int n)
    s->bitcnt += n;
 }
 
-/* Drain whole bytes from the buffer, assuming output has room (caller has
- * checked the margin).  bitcnt drops below 8. */
+/* A match takes at most 15 + 5 + 15 + 13 bits. Keeping up to
+ * 15 pending bits leaves room for the next symbol in the 64-bit
+ * accumulator. Store only complete words within the caller's span. */
 static INLINE void rd_drain_fast(struct rdeflate *s)
 {
-   uint8_t *dst = s->out + s->out_pos;
-   while (s->bitcnt >= 8)
+   if (s->bitcnt >= 32)
    {
-      *dst++ = (uint8_t)(s->bitbuf & 0xff);
-      s->bitbuf >>= 8;
-      s->bitcnt  -= 8;
+      retro_set_unaligned_32le(s->out + s->out_pos, (uint32_t)s->bitbuf);
+      s->out_pos += 4;
+      s->bitbuf >>= 32;
+      s->bitcnt -= 32;
    }
-   s->out_pos = (size_t)(dst - s->out);
+   if (s->bitcnt >= 16)
+   {
+      retro_set_unaligned_16le(s->out + s->out_pos, (uint16_t)s->bitbuf);
+      s->out_pos += 2;
+      s->bitbuf >>= 16;
+      s->bitcnt -= 16;
+   }
 }
+
 /* align to a byte boundary (pad with zero bits) */
 static int rd_align(struct rdeflate *s)
 {
@@ -2938,25 +2934,18 @@ static int rd_emit_block_fixed(struct rdeflate *s)
    {
       if (!rd_flush_bytes(s))
          return 0;
-      /* Each symbol emits at most ~48 bits (6 bytes); keeping an 8-byte
+      /* Each symbol emits at most ~48 bits (6 bytes); keeping a 6-byte
        * output margin lets us emit and drain without per-byte bounds checks.
        * When the margin is gone, fall back to the careful path so we can
        * suspend cleanly at a symbol boundary. */
       while (s->sym_cursor < s->nsyms)
       {
-         if (s->out_pos + 8 <= s->out_size)
-         {
-            rd_emit_sym_fixed(s, &s->syms[s->sym_cursor]);
-            s->sym_cursor++;
+         rd_emit_sym_fixed(s, &s->syms[s->sym_cursor]);
+         s->sym_cursor++;
+         if (s->out_size - s->out_pos >= 6)
             rd_drain_fast(s);
-         }
-         else
-         {
-            rd_emit_sym_fixed(s, &s->syms[s->sym_cursor]);
-            s->sym_cursor++;
-            if (!rd_flush_bytes(s))
-               return 0;
-         }
+         else if (s->bitcnt >= 16 && !rd_flush_bytes(s))
+            return 0;
       }
       s->emit_phase = 2;
    }
@@ -3697,12 +3686,11 @@ static int rd_emit_block_dynamic(struct rdeflate *s)
    {
       if (!rd_flush_bytes(s))
          return 0;
+      /* All 19 three-bit lengths fit alongside at most seven bits. */
       while (s->sym_cursor < (uint32_t)s->dyn_hclen)
       {
          rd_putbits(s, s->dyn_cl_len[rd_clc_order[s->sym_cursor]], 3);
          s->sym_cursor++;
-         if (!rd_flush_bytes(s))
-            return 0;
       }
       s->sym_cursor = 0;
       s->emit_phase = 3;
@@ -3722,7 +3710,8 @@ static int rd_emit_block_dynamic(struct rdeflate *s)
          else if (sym == 18)
             rd_putbits(s, s->dyn_rle_extra[s->sym_cursor], 7);
          s->sym_cursor++;
-         if (!rd_flush_bytes(s))
+         /* A repeat needs at most seven code bits and seven extra. */
+         if (s->bitcnt >= 48 && !rd_flush_bytes(s))
             return 0;
       }
       s->sym_cursor = 0;
@@ -3734,19 +3723,12 @@ static int rd_emit_block_dynamic(struct rdeflate *s)
          return 0;
       while (s->sym_cursor < s->nsyms)
       {
-         if (s->out_pos + 8 <= s->out_size)
-         {
-            rd_emit_sym_dynamic(s, &s->syms[s->sym_cursor]);
-            s->sym_cursor++;
+         rd_emit_sym_dynamic(s, &s->syms[s->sym_cursor]);
+         s->sym_cursor++;
+         if (s->out_size - s->out_pos >= 6)
             rd_drain_fast(s);
-         }
-         else
-         {
-            rd_emit_sym_dynamic(s, &s->syms[s->sym_cursor]);
-            s->sym_cursor++;
-            if (!rd_flush_bytes(s))
-               return 0;
-         }
+         else if (s->bitcnt >= 16 && !rd_flush_bytes(s))
+            return 0;
       }
       rd_putbits(s, s->dyn_lit_code[256], s->dyn_lit_len[256]);
       s->emit_phase = 6;

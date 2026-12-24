@@ -111,6 +111,7 @@ static int pump(void *z, uint8_t *out, size_t cap, size_t *len, size_t step,
 static void check_reset(const uint8_t *src, uint8_t *out, uint8_t *ref)
 {
    static const int bits[] = {15, -12, 31, -15};
+   static const size_t spans[] = {1, 2, 3, 4, 5, 6, 7, 8, 997};
    static const size_t sizes[] = {0, 9, 32767, 65544, 131072, 33};
    void *reuse = rdeflate_new(6, 15);
    unsigned i;
@@ -139,7 +140,9 @@ static void check_reset(const uint8_t *src, uint8_t *out, uint8_t *ref)
       rdeflate_set_in(fresh, src + i, n);
       rdeflate_finish(reuse);
       rdeflate_finish(fresh);
-      CHECK(pump(reuse, out, TOTAL, &a, 997, &end_a));
+      /* Cross the word writer's six-byte threshold in both directions.
+       * Compare every suspended stream against uninterrupted output. */
+      CHECK(pump(reuse, out, TOTAL, &a, spans[i % 9], &end_a));
       CHECK(pump(fresh, ref, TOTAL, &b, TOTAL, &end_b));
       CHECK(end_a && end_b && a == b && !memcmp(out, ref, a));
       rdeflate_free(fresh);
