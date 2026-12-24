@@ -2932,10 +2932,19 @@ static bool gfx_spread_read_image(struct texture_image *image,struct rpdf *pdf,
    return gfx_thumbnail_read_page(image,pdf,page,path,load);
 }
 
+/* Round the 32.32 step up to preserve exact pixel boundaries.
+ * For scaled widths up to 4092, accumulated error is less than
+ * width / 2^32 < 1 / width, the smallest nonzero fractional gap. */
+static uint64_t gfx_spread_step(unsigned source, unsigned width)
+{
+   return (((uint64_t)source << 32) + width - 1) / width;
+}
+
 /* Write directly into the spread while the decoder still lends its frame. */
 static void gfx_spread_blit(uint32_t *pixels, unsigned pitch, unsigned width,
       unsigned height, const uint32_t *frame, unsigned w, unsigned h, bool swap)
 {
+   uint64_t step = width && width != w ? gfx_spread_step(w, width) : 0;
    unsigned x, y;
    for (y = 0; y < height; y++)
    {
@@ -2950,8 +2959,11 @@ static void gfx_spread_blit(uint32_t *pixels, unsigned pitch, unsigned width,
                dst[x] = gfx_spread_pixel(src[x], true);
       }
       else
-         for (x = 0; x < width; x++)
-            dst[x] = gfx_spread_pixel(src[(uint64_t)x * w / width], swap);
+      {
+         uint64_t pos = 0;
+         for (x = 0; x < width; x++, pos += step)
+            dst[x] = gfx_spread_pixel(src[pos >> 32], swap);
+      }
    }
 }
 
@@ -3368,6 +3380,7 @@ static void gfx_spread_draw_strip(const struct gfx_spread_reader *r,
       unsigned dx = (r->width - sw) / 2;
       unsigned dy = (r->height - sh) / 2;
       unsigned right = r->width - sw - dx;
+      uint64_t step = sw != src->width ? gfx_spread_step(src->width, sw) : 0;
       for (y = first; y < first + lines; y++, dst += r->width)
       {
          const uint32_t *line;
@@ -3382,8 +3395,11 @@ static void gfx_spread_draw_strip(const struct gfx_spread_reader *r,
          if (sw == src->width)
             memcpy(dst + dx, line, sw * sizeof(*dst));
          else
-            for (x = 0; x < sw; x++)
-               dst[dx + x] = line[(uint64_t)x * src->width / sw];
+         {
+            uint64_t pos = 0;
+            for (x = 0; x < sw; x++, pos += step)
+               dst[dx + x] = line[pos >> 32];
+         }
          if (right)
             memset(dst + dx + sw, 0, right * sizeof(*dst));
       }
