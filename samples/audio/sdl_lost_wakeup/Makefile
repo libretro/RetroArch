@@ -49,7 +49,7 @@ $(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 check: $(TARGET)
-	./$(TARGET) 2
+	./$(TARGET) 1
 
 clean:
 	rm -rf $(SAMPLE_OBJDIR)

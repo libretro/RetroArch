@@ -107,8 +107,10 @@ stubs_retroarch.o: ../../../state_manager.h ../../../core_info.h ../../../conten
 $(TARGET): $(OBJS)
 	$(CC) -o$@ $(OBJS) $(LDFLAGS)
 
+# Under ThreadSanitizer the lane with a core submitting from a thread
+# of its own is the one that has two threads to report on.
 check: $(TARGET)
-	./$(TARGET)
+	$(if $(findstring thread,$(SANITIZER)),DM_ONLY=inlinethread )./$(TARGET)
 
 clean:
 	rm -rf $(SAMPLE_OBJDIR)
