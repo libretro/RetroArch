@@ -992,6 +992,7 @@ typedef struct vk
        * render_pass, [1] for sdr_render_pass */
       struct vk_effect_template effect_tpl[2];
       struct vk_effect effects[VK_EFFECTS_MAX];
+      float effect_params[4];
       unsigned effect_count;
       /* gfx_display meshes: [0] triangle list, [1] strip, blended */
       VkPipeline mesh_pipelines[2];
@@ -1912,9 +1913,10 @@ static bool vulkan_draw_bind(vk_t *vk, const struct vk_draw_triangles *call)
    return vulkan_draw_bind_lent(vk, call, NULL);
 }
 
-static void vulkan_draw_triangles(vk_t *vk, const struct vk_draw_triangles *call)
+static void vulkan_draw_triangles(vk_t *vk, const struct vk_draw_triangles *call,
+      const struct vk_buffer_range *lent)
 {
-   if (!vulkan_draw_bind(vk, call))
+   if (!vulkan_draw_bind_lent(vk, call, lent))
       return;
    /* VBO is already uploaded. */
    vkCmdBindVertexBuffers(vk->cmd, 0, 1,
@@ -3834,80 +3836,49 @@ static void gfx_display_vk_draw_pipeline(
       gfx_display_t *p_disp,
       void *data, unsigned video_dims)
 {
-   static uint8_t ubo_scratch_data[768];
    static struct video_coords blank_coords;
    static struct video_coords mesh_coords;
-   float t                          = p_disp ? p_disp->effect_time : 0.0f;
-   float output_size[2];
-   float yflip                      = 1.0f;
    unsigned flags;
-   vk_t *vk                         = (vk_t*)data;
+   float *params;
+   vk_t *vk = (vk_t*)data;
 
-   if (!vk || !draw)
+   if (!vk || !draw || !draw->effect)
       return;
 
-   draw->pos                        = VIDEO_POS_PACK(0, 0);
-   draw->matrix_data                = NULL;
-
-   output_size[0]                   = (float)VIDEO_SCALE_W(vulkan_display_dims(vk));
-   output_size[1]                   = (float)VIDEO_SCALE_H(vulkan_display_dims(vk));
-
-   if (!draw->effect)
-      return;
-   flags                            = ((struct vk_effect*)draw->effect)->desc->flags;
+   draw->pos         = VIDEO_POS_PACK(0, 0);
+   draw->matrix_data = NULL;
+   params            = vk->display.effect_params;
+   flags             = ((struct vk_effect*)draw->effect)->desc->flags;
    if (flags & GFX_EFFECT_MESH)
    {
-      float alpha                   = draw->color ? draw->color[3] : 1.0f;
-      /* Ribbon computes its own clip-space Y from noise,
-       * bypassing the VBO Y-flip that normally handles
-       * Vulkan's inverted clip Y.  Negate yflip so
-       * gl_Position.y *= yflip corrects for this. */
-      float ribbon_yflip            = -yflip;
-      /* Drawn from the mesh's own buffer; the count is all
-       * the draw takes from here */
       if (!p_disp || !p_disp->effect_mesh)
          return;
-      mesh_coords.vertices          = p_disp->effect_vertices;
-      draw->coords                  = &mesh_coords;
+      mesh_coords.vertices = p_disp->effect_vertices;
+      draw->coords         = &mesh_coords;
+      /* The ribbons compute clip-space Y without the VBO's Y flip. */
       if (flags & GFX_EFFECT_RIBBON)
       {
-         draw->backend_data = (void*)gfx_display_ribbon_ubo(p_disp, ribbon_yflip);
+         draw->backend_data = (void*)gfx_display_ribbon_ubo(p_disp, -1.0f);
          draw->backend_data_size = 51 * 4 * sizeof(float);
+         return;
       }
-      else
-      {
-         draw->backend_data = ubo_scratch_data;
-         draw->backend_data_size = 3 * sizeof(float);
-         memcpy(ubo_scratch_data, &t, sizeof(t));
-         memcpy(ubo_scratch_data + sizeof(float), &ribbon_yflip, sizeof(ribbon_yflip));
-         memcpy(ubo_scratch_data + 2 * sizeof(float), &alpha, sizeof(alpha));
-      }
+      params[0] = p_disp->effect_time;
+      params[1] = -1.0f;
+      params[2] = draw->color ? draw->color[3] : 1.0f;
+      draw->backend_data_size = 3 * sizeof(float);
    }
    else
    {
-      draw->backend_data               = ubo_scratch_data;
-      draw->backend_data_size          = sizeof(math_matrix_4x4)
-         + 4 * sizeof(float);
-
-      /* Match UBO layout in shader. */
-      memcpy(ubo_scratch_data,
-            &vk->mvp_no_rot,
-            sizeof(math_matrix_4x4));
-      memcpy(ubo_scratch_data + sizeof(math_matrix_4x4),
-            output_size,
-            sizeof(output_size));
-
-      /* Shader uses FragCoord, need to fix up. */
-      if (flags & GFX_EFFECT_YFLIP)
-         yflip = -1.0f;
-
-      memcpy(ubo_scratch_data + sizeof(math_matrix_4x4)
-            + 2 * sizeof(float), &t, sizeof(t));
-      memcpy(ubo_scratch_data + sizeof(math_matrix_4x4)
-            + 3 * sizeof(float), &yflip, sizeof(yflip));
+      unsigned dims = vulkan_display_dims(vk);
+      params[0] = (float)VIDEO_SCALE_W(dims);
+      params[1] = (float)VIDEO_SCALE_H(dims);
+      params[2] = p_disp ? p_disp->effect_time : 0.0f;
+      params[3] = (flags & GFX_EFFECT_YFLIP) ? -1.0f : 1.0f;
+      draw->backend_data_size = sizeof(vk->display.effect_params);
       draw->coords          = &blank_coords;
       blank_coords.vertices = 4;
    }
+   draw->backend_data = params;
 }
 #endif
 
@@ -4316,11 +4287,26 @@ static bool gfx_display_vk_mesh_draw(void *data, unsigned video_dims,
    return true;
 }
 
+#if defined(HAVE_SHADERPIPELINE) || defined(VULKAN_HDR_SWAPCHAIN)
+/* Fullscreen effects and linear UI textures share an MVP plus one vec4. */
+static float *vulkan_display_map_params(vk_t *vk, struct vk_draw_triangles *call,
+      struct vk_buffer_range *uniform, const void *mvp)
+{
+   call->uniform_size = sizeof(math_matrix_4x4) + 4 * sizeof(float);
+   if (!vulkan_buffer_chain_alloc(vk->context, &vk->chain->ubo,
+            call->uniform_size, uniform))
+      return NULL;
+   memcpy(uniform->data, mvp, sizeof(math_matrix_4x4));
+   call->uniform = NULL;
+   return (float*)((uint8_t*)uniform->data + sizeof(math_matrix_4x4));
+}
+#endif
+
 /* Unclipped display quads belong to the display target, not the core's
  * letterboxed viewport. Keep an explicit menu clip when one is active,
  * and leave the core's default clip unchanged after this draw. */
 static void vulkan_display_draw_triangles(vk_t *vk,
-      const struct vk_draw_triangles *call)
+      const struct vk_draw_triangles *call, const struct vk_buffer_range *lent)
 {
    bool clipped = (vk->flags & VK_FLAG_TRACKER_USE_SCISSOR) != 0;
    VkRect2D saved = vk->tracker.scissor;
@@ -4334,7 +4320,7 @@ static void vulkan_display_draw_triangles(vk_t *vk,
       vk->flags |= VK_FLAG_TRACKER_USE_SCISSOR;
       vk->tracker.dirty |= VULKAN_DIRTY_DYNAMIC_BIT;
    }
-   vulkan_draw_triangles(vk, call);
+   vulkan_draw_triangles(vk, call, lent);
    if (!clipped)
    {
       vk->tracker.scissor = saved;
@@ -4348,6 +4334,9 @@ static void gfx_display_vk_draw(gfx_display_ctx_draw_t *draw,
 {
    int use_default_tc, use_default_color;
    bool is_effect;
+#ifdef HAVE_SHADERPIPELINE
+   bool is_mesh;
+#endif
    struct vk_buffer_range range;
    struct vk_texture *texture    = NULL;
    const float *vertex           = NULL;
@@ -4403,9 +4392,9 @@ static void gfx_display_vk_draw(gfx_display_ctx_draw_t *draw,
    /* The mesh effects read the mesh as it is stored, from the buffer
     * the mesh keeps; without one there is nothing they can be given,
     * and no effect this frame */
-   if (     is_effect
-         && (((struct vk_effect*)draw->effect)->desc->flags
-            & GFX_EFFECT_MESH))
+   is_mesh = is_effect && (((struct vk_effect*)draw->effect)->desc->flags
+         & GFX_EFFECT_MESH);
+   if (is_mesh)
    {
       const gfx_display_mesh_t *mesh = disp_get_ptr()->effect_mesh;
       int slot;
@@ -4451,6 +4440,8 @@ static void gfx_display_vk_draw(gfx_display_ctx_draw_t *draw,
       case 1:
          {
             struct vk_draw_triangles call;
+            struct vk_buffer_range uniform;
+            const struct vk_buffer_range *lent = NULL;
 
             call.pipeline = vulkan_effect_pipeline(vk,
                   (struct vk_effect*)draw->effect,
@@ -4466,7 +4457,16 @@ static void gfx_display_vk_draw(gfx_display_ctx_draw_t *draw,
             call.vbo          = &range;
             call.vertices     = draw->coords->vertices;
 
-            vulkan_display_draw_triangles(vk, &call);
+            if (!is_mesh)
+            {
+               float *params = vulkan_display_map_params(vk, &call,
+                     &uniform, &vk->mvp_no_rot);
+               if (!params)
+                  return;
+               memcpy(params, draw->backend_data, 4 * sizeof(float));
+               lent = &uniform;
+            }
+            vulkan_display_draw_triangles(vk, &call, lent);
          }
          break;
 #endif
@@ -4516,25 +4516,21 @@ static void gfx_display_vk_draw(gfx_display_ctx_draw_t *draw,
                   && texture->format == VK_FORMAT_R16G16B16A16_SFLOAT
                   && vk->display.pipeline_linear_sdr != VK_NULL_HANDLE)
             {
-               struct
-               {
-                  math_matrix_4x4 mvp;
-                  float params[4];
-               } lin_ubo;
-               memcpy(&lin_ubo.mvp, call.uniform, sizeof(lin_ubo.mvp));
-               lin_ubo.params[0] = vk->hdr.menu_nits;
-               lin_ubo.params[1] = (float)vk->hdr.ubo_values.expand_gamut;
-               lin_ubo.params[2] = 0.0f;
-               lin_ubo.params[3] = 0.0f;
-               call.pipeline     = vk->display.pipeline_linear_sdr;
-               call.uniform      = &lin_ubo;
-               call.uniform_size = sizeof(lin_ubo);
-               vulkan_display_draw_triangles(vk, &call);
+               struct vk_buffer_range uniform;
+               float *params = vulkan_display_map_params(vk, &call,
+                     &uniform, call.uniform);
+               if (!params)
+                  return;
+               params[0] = vk->hdr.menu_nits;
+               params[1] = (float)vk->hdr.ubo_values.expand_gamut;
+               params[2] = params[3] = 0.0f;
+               call.pipeline = vk->display.pipeline_linear_sdr;
+               vulkan_display_draw_triangles(vk, &call, &uniform);
                break;
             }
 #endif
 
-            vulkan_display_draw_triangles(vk, &call);
+            vulkan_display_draw_triangles(vk, &call, NULL);
          }
          break;
    }

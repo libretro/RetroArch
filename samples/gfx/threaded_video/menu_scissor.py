@@ -16,10 +16,11 @@ def function(name):
 
 
 draw = function("static void gfx_display_vk_draw(")
-assert draw.count("vulkan_display_draw_triangles(vk, &call)") == 3
-assert "vulkan_draw_triangles(vk, &call)" not in draw
+assert draw.count("vulkan_display_draw_triangles(vk, &call, ") == 3
+assert "vulkan_draw_triangles(vk, &call," not in draw
 functions = "\n".join(function(name) for name in (
     "static bool vulkan_draw_bind_lent(", "static bool vulkan_draw_bind(",
+    "static float *vulkan_display_map_params(",
     "static void vulkan_draw_triangles(",
     "static void vulkan_display_draw_triangles("))
 fixture = r'''
@@ -46,6 +47,7 @@ typedef struct { float x,y,width,height,minDepth,maxDepth; } VkViewport;
 struct vk_texture { unsigned image; struct { struct vk_texture *texture; } *media_version; };
 static struct vk_texture *vulkan_media_sample_texture(struct vk_texture *t){return t;}
 static void vulkan_media_read(void *owner){(void)owner;}
+typedef struct { float data[16]; } math_matrix_4x4;
 struct vk_buffer_range { void *data; unsigned buffer,offset; };
 struct vk_draw_triangles {
    struct vk_texture *texture;
@@ -76,7 +78,7 @@ static void vkCmdBindPipeline(unsigned c,unsigned b,unsigned p) { (void)c;(void)
 static void vkCmdSetViewport(unsigned c,unsigned f,unsigned n,const VkViewport *v) { (void)c;(void)f;(void)n;(void)v; }
 static void vkCmdSetScissor(unsigned c,unsigned f,unsigned n,const VkRect2D *s) { (void)c;(void)f;assert(n==1);recorded=*s; }
 static bool vulkan_buffer_chain_alloc(struct context *c,unsigned *chain,size_t n,struct vk_buffer_range *r)
-{ static unsigned ubo; (void)c;(void)chain;assert(n==sizeof(ubo));r->data=&ubo;return !fail_alloc; }
+{ static float ubo[20]; (void)c;(void)chain;assert(n<=sizeof(ubo));r->data=ubo;return !fail_alloc; }
 static unsigned vulkan_descriptor_manager_alloc(unsigned d,unsigned *m) { (void)d;(void)m;return 1; }
 static void vulkan_write_quad_descriptors(unsigned d,unsigned s,unsigned b,unsigned o,size_t z,struct vk_texture *t,unsigned p)
 { (void)d;(void)s;(void)b;(void)o;(void)z;(void)t;(void)p; }
@@ -107,13 +109,13 @@ int main(void)
       vk.vp.pos=i?VIDEO_SCALE_PACK(0,h/8):VIDEO_SCALE_PACK(w/8,0);
       vk.vp.dims=i?VIDEO_SCALE_PACK(w,h*3/4):VIDEO_SCALE_PACK(w*3/4,h);
       vk.tracker.scissor=saved; vk.flags=0;
-      MENU_DRAW(&vk,&call);
+      MENU_DRAW(&vk,&call,NULL);
       assert(recorded.offset.x==0 && recorded.offset.y==0);
       assert(recorded.extent.width==w && recorded.extent.height==h);
       assert(!vk.flags && !memcmp(&vk.tracker.scissor,&saved,sizeof(saved)));
       assert(vk.tracker.dirty & VULKAN_DIRTY_DYNAMIC_BIT);
       /* The following core draw still uses its own viewport clip. */
-      vulkan_draw_triangles(&vk,&call);
+      vulkan_draw_triangles(&vk,&call,NULL);
       assert(recorded.offset.x==(int)VIDEO_POS_X(vk.vp.pos)
             && recorded.offset.y==(int)VIDEO_POS_Y(vk.vp.pos)
             && recorded.extent.width==VIDEO_SCALE_W(vk.vp.dims)
@@ -121,16 +123,28 @@ int main(void)
       /* Explicit menu/list clipping remains intact. */
       vk.flags=VK_FLAG_TRACKER_USE_SCISSOR;
       vk.tracker.dirty=VULKAN_DIRTY_DYNAMIC_BIT;
-      MENU_DRAW(&vk,&call);
+      MENU_DRAW(&vk,&call,NULL);
       assert(!memcmp(&recorded,&saved,sizeof(saved)));
       assert(vk.flags==VK_FLAG_TRACKER_USE_SCISSOR);
       /* Allocation failure still restores the previous clip policy. */
       vk.flags=0; fail_alloc=true;
-      MENU_DRAW(&vk,&call);
+      MENU_DRAW(&vk,&call,NULL);
       assert(!vk.flags && !memcmp(&vk.tracker.scissor,&saved,sizeof(saved)));
       fail_alloc=false;
    }
    assert(rendered==6);
+   {
+      struct vk_buffer_range lent = {0};
+      math_matrix_4x4 mvp = {{2,0,0,0,0,2,0,0,0,0,-1,0,-1,-1,0,1}};
+      float *params = vulkan_display_map_params(&vk,&call,&lent,&mvp);
+      assert(params && params==(float*)lent.data+16);
+      assert(!memcmp(lent.data,&mvp,sizeof(mvp)));
+      assert(!call.uniform && call.uniform_size==20*sizeof(float));
+      fail_alloc=true;
+      MENU_DRAW(&vk,&call,&lent);
+      assert(rendered==7);
+      assert(!vulkan_display_map_params(&vk,&call,&lent,&mvp));
+   }
    puts("PASS: menu covers letterboxed edges, explicit clips and core state preserved");
    return 0;
 }

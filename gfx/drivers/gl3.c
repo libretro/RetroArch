@@ -427,6 +427,7 @@ typedef struct gl3
       /* The ribbon's uniform block, and the menu effects' programs,
        * cross-compiled when installed */
       GLuint ribbon_ubo;
+      float effect_params[4];
       struct gl3_effect
       {
          GLuint prog;
@@ -1462,62 +1463,42 @@ static void gfx_display_gl3_draw_pipeline(
 #if defined(HAVE_SHADERPIPELINE) && defined(HAVE_SLANG)
    {
    static struct video_coords blank_coords;
-   static uint8_t ubo_scratch_data[768];
-   static float ribbon_ubo[4];
-   float output_size[2];
-   float t                       = p_disp ? p_disp->effect_time : 0.0f;
-   float yflip                   = 0.0f;
-   gl3_t *gl                     = (gl3_t*)data;
+   gl3_t *gl = (gl3_t*)data;
    const struct gl3_effect *fx;
+   float *params;
 
    if (!gl || !draw || !(fx = (const struct gl3_effect*)draw->effect))
       return;
 
    draw->pos                     = VIDEO_POS_PACK(0, 0);
    draw->matrix_data             = NULL;
-   output_size[0]                = (float)VIDEO_SCALE_W(video_dims);
-   output_size[1]                = (float)VIDEO_SCALE_H(video_dims);
-
+   params = gl->pipelines.effect_params;
    if (fx->flags & GFX_EFFECT_MESH)
    {
       if (!(draw->coords = gfx_display_effect_coords(p_disp)))
          return;
-      ribbon_ubo[0]                   = t;
-      ribbon_ubo[1]                   = 1.0f;
-      ribbon_ubo[2]                   = draw->color ? draw->color[3] : 1.0f;
-      ribbon_ubo[3]                   = 0.0f;
-      draw->backend_data              = ribbon_ubo;
-      draw->backend_data_size         = sizeof(ribbon_ubo);
       if (fx->flags & GFX_EFFECT_RIBBON)
       {
          draw->backend_data = (void*)gfx_display_ribbon_ubo(p_disp, 1.0f);
          draw->backend_data_size = 51 * 4 * sizeof(float);
+         return;
       }
+      params[0] = p_disp ? p_disp->effect_time : 0.0f;
+      params[1] = 1.0f;
+      params[2] = draw->color ? draw->color[3] : 1.0f;
+      params[3] = 0.0f;
    }
    else
    {
-      draw->backend_data               = ubo_scratch_data;
-      draw->backend_data_size          = sizeof(math_matrix_4x4)
-         + 4 * sizeof(float);
-
-      /* Match UBO layout in shader. */
-      memcpy(ubo_scratch_data,
-            &gl->mvp_no_rot,
-            sizeof(math_matrix_4x4));
-      memcpy(ubo_scratch_data + sizeof(math_matrix_4x4),
-            output_size,
-            sizeof(output_size));
-
-      if (fx->flags & GFX_EFFECT_YFLIP)
-         yflip = 1.0f;
-
-      memcpy(ubo_scratch_data + sizeof(math_matrix_4x4)
-            + 2 * sizeof(float), &t, sizeof(t));
-      memcpy(ubo_scratch_data + sizeof(math_matrix_4x4)
-            + 3 * sizeof(float), &yflip, sizeof(yflip));
+      params[0] = (float)VIDEO_SCALE_W(video_dims);
+      params[1] = (float)VIDEO_SCALE_H(video_dims);
+      params[2] = p_disp ? p_disp->effect_time : 0.0f;
+      params[3] = (fx->flags & GFX_EFFECT_YFLIP) ? 1.0f : 0.0f;
       draw->coords          = &blank_coords;
       blank_coords.vertices = 4;
    }
+   draw->backend_data      = params;
+   draw->backend_data_size = sizeof(gl->pipelines.effect_params);
    }
 #endif
 }
@@ -3510,8 +3491,21 @@ static void *gl3_effect_install_spirv(gl3_t *gl,
          || gl->pipelines.effect_count >= ARRAY_SIZE(gl->pipelines.effects))
       return NULL;
    fx = &gl->pipelines.effects[gl->pipelines.effect_count];
+   if (!(desc->flags & GFX_EFFECT_MESH))
+   {
+      fx->prog = gl3_split_program(desc->spirv_vertex, desc->spirv_vertex_size,
+            desc->spirv_fragment, desc->spirv_fragment_size, &fx->loc);
+      if (!fx->prog)
+         return NULL;
+      /* Fullscreen effects share a fixed projection. Only the fragment
+       * parameters change on subsequent draws. */
+      glUseProgram(fx->prog);
+      glUniform4fv(fx->loc.flat_ubo_vertex, 4, gl->mvp_no_rot.data);
+      glUseProgram(0);
+      fx->loc.flat_ubo_vertex = -1;
+   }
    /* The ribbon's 51 vec4s go in a real uniform block */
-   if (!(fx->prog = gl3_cross_compile_program(
+   else if (!(fx->prog = gl3_cross_compile_program(
                desc->spirv_vertex, desc->spirv_vertex_size,
                desc->spirv_fragment, desc->spirv_fragment_size,
                &fx->loc, !(desc->flags & GFX_EFFECT_RIBBON))))
