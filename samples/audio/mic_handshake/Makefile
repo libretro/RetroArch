@@ -80,7 +80,7 @@ $(TARGET): $(OBJS)
 	$(CC) -o$@ $(OBJS) $(LDFLAGS)
 
 check: $(TARGET)
-	./$(TARGET)
+	./$(TARGET) 1
 
 clean:
 	rm -rf $(SAMPLE_OBJDIR)

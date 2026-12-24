@@ -34,7 +34,9 @@
  * one; audio_paced_16, _32
  * or _64, setpoint_16, _32 or _64 and rate_control_32 or _64 one device
  * latency of it, and ff_exit_1 to _5 one of its five transitions, so CI
- * can run every setting at once. A name that matches nothing fails.
+ * can run every setting at once. PACED_ONLY=sweep is the latency sweep
+ * alone and PACED_ONLY=stall the stall, so 'make check' runs the whole
+ * of it that way too. A name that matches nothing fails.
  * JITTER_US makes the display-paced core up to that late on each frame,
  * its schedule kept.
  *
@@ -1850,6 +1852,18 @@ int main(int argc, char **argv)
       /* PACED_ONLY=1 runs them all; a lane's name runs that one, so a
        * runner can take the lanes in parallel, each in real time */
       bool all = !strcmp(only, "1");
+      /* What no lane above covers, by name only */
+      if (!strcmp(only, "sweep"))
+      {
+         for (i = 0; i < sizeof(sweep) / sizeof(sweep[0]); i++)
+            run_one(sweep[i], seconds);
+         return 0;
+      }
+      if (!strcmp(only, "stall"))
+      {
+         stall_case();
+         return (CLOCK_MEASURED && stall_failures) ? 1 : 0;
+      }
       if (all || !strcmp(only, "audio_paced"))
       {
          audio_paced_case(seconds, 0);

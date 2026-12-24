@@ -7,6 +7,7 @@ set -u
 [ $# -eq 1 ] || { echo "usage: $0 audio/drivers/<driver>.c"; exit 2; }
 base=$(basename "$1")
 fail=0; found=0
+jobs=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 for d in samples/audio/*/; do
    [ -f "$d/Makefile" ] || continue
    if grep -rqs "$base" "$d"Makefile "$d"*.c "$d"*.h 2>/dev/null; then
@@ -22,12 +23,12 @@ for d in samples/audio/*/; do
         for san in "" address,undefined thread; do
            [ -n "$san" ] && ! grep -q SANITIZER Makefile && continue
            make clean >/dev/null 2>&1
-           if ! timeout 240 make SANITIZER=$san >/tmp/asc.log 2>&1; then
+           if ! timeout 240 make -j"$jobs" SANITIZER=$san >/tmp/asc.log 2>&1; then
               echo "BUILD-FAIL $d (SANITIZER=$san)"
               grep -m2 "error\|undefined" /tmp/asc.log; exit 1
            fi
-           t=$(ls *_test 2>/dev/null | head -1)
-           if [ -n "$t" ] && ! timeout 900 "./$t" >/tmp/asc_run.log 2>&1; then
+           # The suite's own check: its Makefile says how it is run.
+           if ! timeout 900 make -j"$jobs" check SANITIZER=$san >/tmp/asc_run.log 2>&1; then
               echo "RUN-FAIL $d (SANITIZER=$san)"
               grep -m6 "ThreadSanitizer\|AddressSanitizer\|runtime error" /tmp/asc_run.log || tail -3 /tmp/asc_run.log
               exit 1

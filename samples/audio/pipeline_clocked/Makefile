@@ -76,12 +76,23 @@ $(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
 $(TARGET): $(OBJS)
 	$(CC) -o$@ $(OBJS) $(LDFLAGS)
 
+# Every lane of the whole run at once: each runs in real time on next
+# to no CPU, so the check takes as long as the longest of them.
+LANES := sweep stall audio_paced_16 audio_paced_32 audio_paced_64 \
+	setpoint_16 setpoint_32 setpoint_64 rate_control_32 rate_control_64 \
+	sync_off pass low_latency setting \
+	ff_exit_1 ff_exit_2 ff_exit_3 ff_exit_4 ff_exit_5
+
 check: $(TARGET)
-	./$(TARGET)
+	+$(MAKE) --no-print-directory -Otarget -j$(words $(LANES)) \
+		$(addprefix lane-,$(LANES))
+
+$(addprefix lane-,$(LANES)): lane-%:
+	PACED_ONLY=$* ./$(TARGET)
 
 clean:
 	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(OBJS)
 	rm -f $(TARGET)
 
-.PHONY: clean all check
+.PHONY: clean all check $(addprefix lane-,$(LANES))
