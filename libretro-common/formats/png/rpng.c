@@ -2848,6 +2848,52 @@ static void rpng_palette_avx2(uint32_t *dst, const uint8_t *src,
 }
 #endif
 
+#if defined(RPNG_AVX2)
+/* Keep all sixteen colors in two registers. The low three index bits
+ * select a color in each half and bit three selects the half. */
+__attribute__((target("avx2")))
+static INLINE __m256i rpng_palette4_lookup(__m256i low, __m256i high, __m128i indices)
+{
+   __m256i v = _mm256_cvtepu8_epi32(indices);
+   return _mm256_castps_si256(_mm256_blendv_ps(
+         _mm256_castsi256_ps(_mm256_permutevar8x32_epi32(low, v)),
+         _mm256_castsi256_ps(_mm256_permutevar8x32_epi32(high, v)),
+         _mm256_castsi256_ps(_mm256_slli_epi32(v, 28))));
+}
+
+__attribute__((target("avx2")))
+static unsigned rpng_palette4_avx2(uint32_t *dst, const uint8_t *src,
+      unsigned width, const uint32_t *palette)
+{
+   const __m256i low = _mm256_loadu_si256((const __m256i*)palette);
+   const __m256i high = _mm256_loadu_si256((const __m256i*)(palette + 8));
+   unsigned x = 0;
+   for (; width - x >= 16; x += 16, src += 8, dst += 16)
+   {
+      uint64_t block;
+      __m128i bytes, indices;
+      /* Repeating index pairs include solid fills. */
+      memcpy(&block, src, sizeof(block));
+      if (((block << 8) | (block >> 56)) == block)
+      {
+         __m128i pair = _mm_set_epi32(0, 0, (int)palette[src[0] & 15],
+               (int)palette[src[0] >> 4]);
+         __m256i colors = _mm256_broadcastq_epi64(pair);
+         _mm256_storeu_si256((__m256i*)dst, colors);
+         _mm256_storeu_si256((__m256i*)(dst + 8), colors);
+         continue;
+      }
+      /* Only the low nibble matters, so the shifts need no mask. */
+      bytes = _mm_loadl_epi64((const __m128i*)src);
+      indices = _mm_unpacklo_epi8(_mm_srli_epi16(bytes, 4), bytes);
+      _mm256_storeu_si256((__m256i*)dst, rpng_palette4_lookup(low, high, indices));
+      _mm256_storeu_si256((__m256i*)(dst + 8),
+            rpng_palette4_lookup(low, high, _mm_srli_si128(indices, 8)));
+   }
+   return x;
+}
+#endif
+
 static void rpng_reverse_filter_copy_line_plt(uint32_t *data,
       const uint8_t *decoded, unsigned width,
       unsigned depth, const uint32_t *palette)
@@ -3521,6 +3567,16 @@ static void rpng_reverse_filter_convert_line(uint32_t *data,
                ihdr->depth, pngp->supports_rgba, pngp->want_10bit);
          break;
       case PNG_IHDR_COLOR_PLT:
+#if defined(RPNG_AVX2)
+         if (pngp->avx2 && ihdr->depth == 4 && ihdr->width >= 32)
+         {
+            unsigned x = rpng_palette4_avx2(data, decoded, ihdr->width, pngp->palette);
+            if (x < ihdr->width)
+               rpng_reverse_filter_copy_line_plt(data + x, decoded + x / 2,
+                     ihdr->width - x, 4, pngp->palette);
+            break;
+         }
+#endif
          rpng_reverse_filter_copy_line_plt(
                data, decoded, ihdr->width, ihdr->depth, pngp->palette);
          break;

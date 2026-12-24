@@ -193,9 +193,13 @@ static uint8_t *deflate_all(const uint8_t *in, size_t in_len, size_t *out_len)
 
 /* Sample values are a deterministic function of position and channel so
  * the expected ARGB output can be recomputed without storing it. */
+static int palette_runs;
+
 static unsigned sample_at(unsigned x, unsigned y, unsigned ch, unsigned maxv)
 {
    unsigned v = (x * 37u + y * 101u + ch * 17u);
+   if (palette_runs && x < 64)
+      return (y + (x < 32 ? 0 : (x & 1) * 9)) & maxv;
    v ^= (v >> 5);
    return v % (maxv + 1u);
 }
@@ -920,6 +924,13 @@ int main(void)
    /* Split the zlib header before the first pixel. Exercise partial
     * input, multiple wraps and a final short fill with every filter. */
    decode_rgba = split_idat = 1;
+   /* Solid, repeating-pair and mixed 4-bit indices in the same row. */
+   palette_runs = 1;
+   for (wi = 96; wi < 112; wi++)
+      check_image_mode(&formats[9], wi, 17, 0, 0);
+   palette_runs = 0;
+   for (ft = 0; ft < 5; ft++)
+      check_image_mode(&formats[9], 701, 301, ft, 0);
    /* Exercise gray and gray-alpha Sub and Up with every vector remainder. */
    for (ft = 1; ft <= 2; ft++)
    {
