@@ -372,7 +372,13 @@ static int test_spread_paths(void)
          || !gfx_spread_animate(reader, 1000000)
          || !gfx_spread_move(reader, 0, &view, &page)
          || view.pixels[0] != view.pixels[8] || view.pixels[5]
-         || !gfx_spread_move(reader, 2, &view, &page) || page != 5
+         || !gfx_spread_move(reader, 1, &view, &page) || page != 3
+         || view.pixels[0] || view.pixels[24] || !view.pixels[36]
+         || !gfx_spread_animate(reader, 2000000)
+         || gfx_spread_view(reader)->pixels[0] || gfx_spread_view(reader)->pixels[32]
+         || !gfx_spread_move(reader, 2, &view, &page) || page != 7
+         || view.pixels[0] || !view.pixels[36]
+         || !gfx_spread_move(reader, -1, &view, &page) || page != 5
          || !gfx_spread_move(reader, GFX_SPREAD_HOME, &view, &page) || page != 0
          || !gfx_spread_move(reader, 4, &view, &page) || page != 8)
       bad = 1;

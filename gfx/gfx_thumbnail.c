@@ -3069,7 +3069,7 @@ struct gfx_spread_reader
    unsigned count,start,width,height,first[2];
    double position;
    bool rgba;
-   bool borrow_first;
+   uint8_t borrowed_slot; /* One-based, zero for the composed viewport. */
    struct gfx_spread_load *load;
    struct gfx_spread_animation animations[2][2];
    struct texture_image rows[2];
@@ -3082,6 +3082,14 @@ static void gfx_spread_clear_animations(struct gfx_spread_reader *r,unsigned slo
    for (i=0;i<2;i++)
       gfx_anim_preview_close(r->animations[slot][i].session);
    memset(r->animations[slot],0,sizeof(r->animations[slot]));
+}
+
+/* An unscaled row always hides these lines, even during fractional
+ * scrolling. Its cache key fixes the row number across Home changes. */
+static void gfx_spread_separator(struct texture_image *image)
+{
+   memset(image->pixels, 0, (size_t)MIN(image->height, 3u)
+         * image->width * sizeof(*image->pixels));
 }
 
 bool gfx_spread_animate(struct gfx_spread_reader *r,int64_t now)
@@ -3124,6 +3132,8 @@ bool gfx_spread_animate(struct gfx_spread_reader *r,int64_t now)
          a->due=now+(int64_t)duration*1000;
          changed=true;
       }
+      if (changed && row && r->borrowed_slot == slot + 1)
+         gfx_spread_separator(image);
    }
    return changed;
 }
@@ -3283,7 +3293,7 @@ static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned
 {
    gfx_anim_preview_t *sessions[2]={NULL,NULL};
    unsigned first=r->start+row*2,slot=row%2,split,side;
-   bool preserve = !slot && r->borrow_first && !r->view.pixels;
+   bool preserve = r->borrowed_slot == slot + 1;
    struct texture_image image={0};
    struct gfx_spread_load local;
    image.supports_rgba=r->rgba;
@@ -3291,7 +3301,7 @@ static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned
    if (!r->load) gfx_spread_load_init(&local);
    if (!gfx_thumbnail_compose_view(&image,r->pdf,first,r->files ? r->files[first] : NULL,
          r->files && first+1<r->count ? r->files[first+1] : NULL,true,&split,r->files ? sessions : NULL,
-         r->load ? r->load : &local, preserve ? NULL : &r->rows[slot]))
+         r->load ? r->load : &local, preserve ? &r->view : &r->rows[slot]))
    { image_texture_free(&image); return NULL; }
    if (!split) gfx_anim_preview_close(sessions[1]);
    gfx_spread_clear_animations(r,slot);
@@ -3306,8 +3316,9 @@ static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned
     * Its allocation becomes the viewport when the cache evicts it. */
    if (preserve)
    {
+      image_texture_free(&r->view);
       r->view = r->rows[slot];
-      r->borrow_first = false;
+      r->borrowed_slot = 0;
    }
    else
       image_texture_free(&r->rows[slot]);
@@ -3318,7 +3329,8 @@ static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned
 /* Borrow a viewport assembled from the two rows intersecting the scroll position. */
 const struct texture_image *gfx_spread_view(const struct gfx_spread_reader *reader)
 {
-   return reader->borrow_first ? &reader->rows[0] : &reader->view;
+   return reader->borrowed_slot
+      ? &reader->rows[reader->borrowed_slot - 1] : &reader->view;
 }
 
 /* Draw the visible strip of one spread. The first three scanlines
@@ -3407,11 +3419,14 @@ bool gfx_spread_move(struct gfx_spread_reader *r,float rows,struct texture_image
       if (r->height>4096) { r->width=MAX(1u,r->width*4096/r->height); r->height=4096; }
    }
    offset=(unsigned)((position-row)*r->height);
-   /* Only the first row has no separator. Lend it directly until a
-    * scaled or scrolling view needs its own writable pixels. */
-   if (!r->view.pixels && !row && !offset && top->width == r->width
-         && top->height == r->height && !top->compressed)
-      r->borrow_first = true;
+   if (!offset && top->width == r->width && top->height == r->height
+         && !top->compressed)
+   {
+      unsigned slot = row % 2;
+      if (row && r->borrowed_slot != slot + 1)
+         gfx_spread_separator(top);
+      r->borrowed_slot = slot + 1;
+   }
    else
    {
       if (!r->view.pixels)
@@ -3423,7 +3438,7 @@ bool gfx_spread_move(struct gfx_spread_reader *r,float rows,struct texture_image
          r->view.height = r->height;
          r->view.supports_rgba = r->rgba;
       }
-      r->borrow_first = false;
+      r->borrowed_slot = 0;
       gfx_spread_draw_strip(r, top, row, offset, r->height - offset, r->view.pixels);
       if (offset)
          gfx_spread_draw_strip(r, bottom, row + 1, 0, offset,
