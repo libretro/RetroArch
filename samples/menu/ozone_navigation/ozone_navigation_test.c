@@ -3088,6 +3088,56 @@ static void check_home_return(ozone_handle_t *ozone)
       retroarch_config_deinit();
 }
 
+/* A dock press opens its shortcut once, after its pulse. Back, or closing
+ * the menu before it ends, drops it. */
+static void check_home_dock_press(ozone_handle_t *ozone)
+{
+   struct menu_row_view entry;
+   ozone_home_t *h = &ozone->home;
+   retro_time_t *now = &menu_state_get_ptr()->current_time_us;
+   retro_time_t saved = *now;
+   bool init = !config_get_ptr();
+   unsigned layout, i;
+   if (init)
+      retroarch_config_init();
+   layout = config_get_ptr()->uints.menu_ozone_main_menu_layout;
+   config_get_ptr()->uints.menu_ozone_main_menu_layout = 0;
+   MENU_ENTRY_INITIALIZE(entry);
+   for (i = 0; i < 4; i++)
+   {
+      memset(ozone, 0, sizeof(*ozone));
+      ozone->depth  = 1;
+      h->active     = h->lower = true;
+      h->shortcuts  = 1;
+      h->dock[0].id = i == 3 ? OZ_HOME_SETTINGS : OZ_HOME_MENU;
+      *now          = 1000000;
+      ozone_home_activate(ozone, false);
+      *now         += OZ_DOCK_PRESS / 2;
+      CHECK(ozone_wheel_scroll(ozone, 1) && !h->button,
+            "the wheel moves off a pressed shortcut");
+      ozone_menu_entry_action(ozone, &entry, 0, MENU_ACTION_OK);
+      CHECK(h->active && !h->classic && h->dock_press_time,
+            "a shortcut opens before its pulse ends");
+      if (i == 1 || i == 3)
+         ozone_menu_entry_action(ozone, &entry, 0, MENU_ACTION_CANCEL);
+      else if (i == 2)
+         ozone_toggle(ozone, false);
+      else
+      {
+         *now += OZ_DOCK_PRESS;
+         ozone_menu_entry_action(ozone, &entry, 0, MENU_ACTION_NOOP);
+      }
+      CHECK(!h->dock_press_time && !h->settings_fading_out,
+            "a finished or dropped press stays pending");
+      CHECK(h->classic == !i, i ? "a dropped press opens its shortcut"
+            : "a press opens nothing");
+   }
+   *now = saved;
+   config_get_ptr()->uints.menu_ozone_main_menu_layout = layout;
+   if (init)
+      retroarch_config_deinit();
+}
+
 static void check_home_grid_scroll(ozone_handle_t *ozone)
 {
    ozone_home_t *h = &ozone->home;
@@ -3193,6 +3243,7 @@ int main(void)
    check_sidebar_index(ozone);
    check_button_icons(ozone);
    check_home_return(ozone);
+   check_home_dock_press(ozone);
    check_home_grid_scroll(ozone);
    free(ozone);
    if (failures)
