@@ -186,6 +186,8 @@ struct dl_mod
    uint32_t nvalues;            /* instruction results so far */
    uint32_t nblocks;            /* blocks begun so far */
    uint32_t nmd;                /* metadata that has a number so far */
+   uint32_t precise;            /* the node a call that must not be done another way
+                                 * points to, or DL_NONE */
    bool     terminated;         /* the block being written has ended */
    uint32_t gen;                /* which block: what is remembered of slots is a block's */
 
@@ -812,6 +814,26 @@ static void dl_write_consts(struct dl_mod *d)
    dl_leave(d, at, outer);
 }
 
+/* The number of dx.precise among the kinds of what an instruction can
+ * have attached: the first after LLVM's own. */
+#define DL_MD_KIND_PRECISE 14
+
+/* Whether a call is arithmetic a driver could do in more than one way. A
+ * plain addition or product, with no fast-math flags on it, is done as
+ * written already. */
+static bool dl_is_arith(struct dl_mod *d, const struct dl_inst *in)
+{
+   const char *name;
+   uint32_t fn;
+   if (in->op != DL_I_CALL
+         || DL_AT(d->types, struct dl_type, in->type)->b != d->t_float)
+      return false;
+   fn   = *DL_AT(d->ops, uint32_t, in->ops) & DL_REF_MASK;
+   name = DL_AT(d->fns, struct dl_fn, fn)->name;
+   return !strncmp(name, "dx.op.dot", 9) || !strncmp(name, "dx.op.tertiary", 14)
+      || !strncmp(name, "dx.op.unary", 11) || !strncmp(name, "dx.op.binary", 12);
+}
+
 static void dl_write_metadata(struct dl_mod *d)
 {
    unsigned outer;
@@ -832,6 +854,8 @@ static void dl_write_metadata(struct dl_mod *d)
       else
          dl_rec32(d, m->code, ops, m->n);
    }
+   if (d->precise != DL_NONE)
+      dl_rec_str(d, 6 /* METADATA_KIND */, DL_MD_KIND_PRECISE, true, "dx.precise");
    dl_leave(d, at, outer);
 }
 
@@ -989,6 +1013,27 @@ static void dl_write_function(struct dl_mod *d)
             break;
       }
 #undef DL_REL
+   }
+   if (d->precise != DL_NONE)
+   {
+      /* the instruction by its place in the function, the kind, the node */
+      unsigned inner;
+      uint32_t att = dl_enter(d, 16 /* METADATA_ATTACHMENT */, &inner);
+      r[1] = DL_MD_KIND_PRECISE;
+      r[2] = d->precise;
+      for (i = 0, k = 0; i < n && !d->failed; i++)
+      {
+         const struct dl_inst *in = DL_AT(d->insts, struct dl_inst, i);
+         if (in->op == DL_I_LABEL)   /* a place, not an instruction */
+            continue;
+         if (dl_is_arith(d, in))
+         {
+            r[0] = k;
+            dl_rec(d, 11 /* ATTACHMENT */, r, 3);
+         }
+         k++;
+      }
+      dl_leave(d, att, inner);
    }
    dl_leave(d, at, outer);
 }
@@ -1179,6 +1224,7 @@ struct dl_cv
    struct dl_mod d;
 
    unsigned stage;      /* 0 pixel, 1 vertex */
+   bool     precise;    /* the arithmetic is done as written: an output is invariant */
    struct dl_sig isig[DL_MAX_SIG];
    struct dl_sig osig[DL_MAX_SIG];
    unsigned nisig, nosig;
@@ -3211,6 +3257,9 @@ static void dl_declare(struct dl_cv *v, const struct dl_ins *in, const uint32_t 
 
    switch (in->op)
    {
+      case 106:   /* dcl_globalFlags: bit 11 is refactoring allowed */
+         v->precise = !(in->tok & (1u << 11));
+         break;
       case 155:   /* dcl_thread_group: the workgroup's size */
          if (p + 3 < in->next)
          {
@@ -3552,6 +3601,7 @@ static void dl_metadata(struct dl_cv *v, uint32_t main_fn, uint32_t main_type)
    uint64_t flags;
 
    f[0] = dl_md_i32(d, 1);
+   d->precise = v->precise ? dl_md_node(d, f, 1) : DL_NONE;
    f[1] = dl_md_i32(d, 0);
    node = dl_md_node(d, f, 2);
    dl_md_named(d, "dx.version", &node, 1);

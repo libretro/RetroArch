@@ -1126,6 +1126,95 @@ static unsigned count_op(const uint32_t *w, size_t n, uint32_t op, size_t *at)
    return k;
 }
 
+/* --- the bitcode of a DXIL program, as rslc writes it: no abbreviations --- */
+
+struct bits
+{
+   const uint8_t *p;
+   size_t at, end;   /* in bits */
+};
+
+static uint32_t bits_fixed(struct bits *s, unsigned n)
+{
+   uint32_t v = 0;
+   unsigned i;
+   for (i = 0; i < n && s->at < s->end; i++, s->at++)
+      v |= (uint32_t)((s->p[s->at >> 3] >> (s->at & 7)) & 1) << i;
+   return v;
+}
+
+static uint32_t bits_vbr(struct bits *s, unsigned n)
+{
+   uint32_t v = 0, hi = 1u << (n - 1), w;
+   unsigned at = 0;
+   do
+   {
+      w = bits_fixed(s, n);
+      if (at < 32)
+         v |= (w & (hi - 1)) << at;
+      at += n - 1;
+   } while ((w & hi) && s->at < s->end);
+   return v;
+}
+
+/* How many instructions are marked dx.precise, and how many of those are
+ * not calls: an instruction is marked by its place in the function. */
+static bool dxil_marks(const uint8_t *p, size_t len, unsigned *marks, unsigned *off)
+{
+   static uint8_t code[65536];
+   struct bits s;
+   uint32_t ninst = 0, block[8], width[8], depth = 0, kind = ~0u;
+   s.p   = p;
+   s.at  = 32;
+   s.end = len * 8;
+   width[0] = 2;
+   block[0] = ~0u;
+   while (s.at < s.end)
+   {
+      uint32_t id = bits_fixed(&s, width[depth]);
+      if (id == 1)
+      {
+         if (depth == 7)
+            return false;
+         block[++depth] = bits_vbr(&s, 8);
+         width[depth]   = bits_vbr(&s, 4);
+         s.at = (s.at + 31) & ~(size_t)31;
+         bits_fixed(&s, 32);
+      }
+      else if (id == 0)
+      {
+         s.at = (s.at + 31) & ~(size_t)31;
+         if (!depth)
+            return false;
+         if (!--depth)
+            return true;
+      }
+      else if (id == 3)
+      {
+         uint32_t c = bits_vbr(&s, 6), n = bits_vbr(&s, 6), i, op[3] = { 0, 0, 0 };
+         for (i = 0; i < n && s.at < s.end; i++)
+         {
+            uint32_t v = bits_vbr(&s, 6);
+            if (i < 3)
+               op[i] = v;
+         }
+         if (block[depth] == 15 && c == 6)
+            kind = op[0];
+         else if (block[depth] == 12 && c != 1 && ninst < sizeof(code))
+            code[ninst++] = (uint8_t)c;
+         else if (block[depth] == 16 && c == 11)
+         {
+            (*marks)++;
+            if (op[1] != kind || op[0] >= ninst || code[op[0]] != 34)
+               (*off)++;
+         }
+      }
+      else
+         return false;
+   }
+   return false;
+}
+
 /* A DXIL container as Direct3D takes it: its own byte count. */
 static void write_dxil(const char *dir, const char *name, const struct rslc_result *res)
 {
@@ -1821,6 +1910,14 @@ int main(int argc, char **argv)
                   CHECK(le32(b + at + 8) == 0x4C495844u && le32(b + at + 12) == 0x100);
                   CHECK(le32(b + at + 16) == 16 && le32(b + at + 20) + 24 == le32(b + at - 4));
                   CHECK(le32(b + at + 24) == 0xDEC04342u);
+                  /* with a position made invariant, and only then, the
+                   * arithmetic is marked to be done as written: marks
+                   * that are on calls, all of them */
+                  {
+                     unsigned marks = 0, off = 0;
+                     CHECK(dxil_marks(b + at + 24, le32(b + at + 20), &marks, &off));
+                     CHECK((marks != 0) == (dx[i].src == vs_dx_clip6) && !off);
+                  }
                }
                rslc_result_free(&r, &o);
             }
