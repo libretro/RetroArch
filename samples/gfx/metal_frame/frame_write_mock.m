@@ -1,6 +1,7 @@
 /* A frame's pixels on their way into the texture it is drawn from: where
  * the GPU is told to read them, against what it then finds there. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <Foundation/Foundation.h>
 #include <boolean.h>
@@ -150,33 +151,25 @@ static unsigned bpp, open_encoders;
 
 typedef struct { void *data; NSUInteger offset; __unsafe_unretained id<MTLBuffer> buffer; } BufferRange;
 
-@interface Context : NSObject
+typedef struct
 {
-@public
-   id<MTLDevice> _device;
-   id<MTLComputePipelineState> _bufferFilters[RPixelFormatCount], _filters[RPixelFormatCount];
-   id<MTLTexture> _filterSrc;
+   __unsafe_unretained id<MTLDevice> device;
+   __unsafe_unretained id<MTLComputePipelineState> buffer_filters[RPixelFormatCount], filters[RPixelFormatCount];
+   __unsafe_unretained id<MTLTexture> filter_src;
    WriteCommands *commands;
    WriteBuffer *ring;
    bool full;
-}
-@property(nonatomic, readonly) id<MTLCommandBuffer> blitCommandBuffer;
-@end
-@interface Context ()
-- (bool)writeInto:(id<MTLTexture>)dst dims:(unsigned)dims from:(id<MTLBuffer>)buffer
-      offset:(NSUInteger)offset pitch:(NSUInteger)pitch format:(RPixelFormat)format;
-@end
-@implementation Context
-- (id<MTLCommandBuffer>)blitCommandBuffer { return commands; }
-- (bool)allocRange:(BufferRange *)range length:(NSUInteger)length
+} metal_context_t;
+static id<MTLCommandBuffer> metal_context_blit_command_buffer(metal_context_t *context) { return context->commands; }
+static bool metal_context_alloc_range(metal_context_t *context, BufferRange *range, NSUInteger length)
 {
-   if (full || length + 256 > sizeof(ring->bytes))
+   WriteBuffer *ring = context->ring;
+   if (context->full || length + 256 > sizeof(ring->bytes))
       return false;
    range->buffer = ring; range->offset = 256; range->data = ring->bytes + 256;
    return true;
 }
 /* SHIPPING_WRITE */
-@end
 
 static bool shows(WriteTexture *t, const uint8_t *from, NSUInteger pitch)
 {
@@ -197,14 +190,14 @@ int main(void)
    @autoreleasepool
    {
       static const RPixelFormat formats[] = { RPixelFormatBGRA8Unorm, RPixelFormatB5G6R5Unorm, RPixelFormatBGRA4Unorm };
-      Context *context  = [Context new];
+      metal_context_t *context = (metal_context_t *)calloc(1, sizeof(*context));
       WriteTexture *dst = [WriteTexture new];
       WriteBuffer *mem  = [WriteBuffer new];
       WriteKernel *from_buffer = [WriteKernel new], *from_texture = [WriteKernel new];
       unsigned i, k, extra, dims = VIDEO_SCALE_PACK(WIDTH, HEIGHT);
 
       from_buffer->from_buffer = true;
-      context->_device  = [WriteDevice new];
+      context->device  = [WriteDevice new];
       context->commands = [WriteCommands new];
       context->ring     = [WriteBuffer new];
       for (i = 0; i < sizeof(mem->bytes); i++)
@@ -215,31 +208,32 @@ int main(void)
          for (i = 0; i < 3; i++)
          {
             RPixelFormat format = formats[i];
-            context->_bufferFilters[format] = (k || !i) ? nil : from_buffer;
-            context->_filters[format]       = (k && i) ? from_texture : nil;
+            context->buffer_filters[format] = (k || !i) ? nil : from_buffer;
+            context->filters[format]       = (k && i) ? from_texture : nil;
             bpp = RPixelFormatToBPP(format);
             for (extra = 0; extra < 4; extra++)
             {
                NSUInteger pitch = (WIDTH + extra * 3) * bpp;
                NSUInteger at    = 1000 * bpp + extra * bpp;
                memset(dst->pixels, 0, sizeof(dst->pixels));
-               CHECK([context writeInto:dst dims:dims from:mem offset:at pitch:pitch format:format]
+               CHECK(metal_context_write_buffer(context, dst, dims, mem, at, pitch, format)
                      && shows(dst, mem->bytes + at, pitch), "frame memory is read where it lies");
                memset(dst->pixels, 0, sizeof(dst->pixels));
-               CHECK([context writeInto:dst dims:dims pixels:mem->bytes + at pitch:pitch format:format]
+               CHECK(metal_context_write_pixels(context, dst, dims, mem->bytes + at, pitch, format)
                      && shows(dst, mem->bytes + at, pitch), "a frame of the core's own");
             }
          }
       }
       bpp = 2;
-      context->_filters[RPixelFormatB5G6R5Unorm] = nil;
-      CHECK(![context writeInto:dst dims:dims from:mem offset:0 pitch:WIDTH * 2 format:RPixelFormatB5G6R5Unorm], "no kernel");
-      CHECK(![context writeInto:nil dims:dims from:mem offset:0 pitch:WIDTH * 2 format:RPixelFormatBGRA8Unorm], "no texture");
-      CHECK(![context writeInto:dst dims:VIDEO_SCALE_PACK(WIDTH + 1, HEIGHT) from:mem offset:0 pitch:WIDTH * 8
-            format:RPixelFormatBGRA8Unorm], "a frame larger than its texture");
+      context->filters[RPixelFormatB5G6R5Unorm] = nil;
+      CHECK(!metal_context_write_buffer(context, dst, dims, mem, 0, WIDTH * 2, RPixelFormatB5G6R5Unorm), "no kernel");
+      CHECK(!metal_context_write_buffer(context, nil, dims, mem, 0, WIDTH * 2, RPixelFormatBGRA8Unorm), "no texture");
+      CHECK(!metal_context_write_buffer(context, dst, VIDEO_SCALE_PACK(WIDTH + 1, HEIGHT), mem, 0, WIDTH * 8,
+            RPixelFormatBGRA8Unorm), "a frame larger than its texture");
       context->full = true;
-      CHECK(![context writeInto:dst dims:dims pixels:mem->bytes pitch:WIDTH * 4 format:RPixelFormatBGRA8Unorm], "no memory");
+      CHECK(!metal_context_write_pixels(context, dst, dims, mem->bytes, WIDTH * 4, RPixelFormatBGRA8Unorm), "no memory");
       CHECK(!open_encoders, "every encoder is ended");
+      free(context);
    }
    if (!failures)
       printf("Metal frame writes: every format, pitch and offset, by either kernel\n");

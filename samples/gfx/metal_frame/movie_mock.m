@@ -9,7 +9,7 @@ static void test_movie_history_storage_mock(void)
    FrameView *view = [FrameView new];
    struct frame_shader shader = { 2 };
    id<MTLTexture> first[3];
-   context->_device = device; view->_context = context;
+   context->device = device; view->_context = context;
    view->_shader = &shader; view->init_history = YES;
    view->_movieFrame = YES; view.size = CGSizeMake(7, 5);
    [view _updateHistory];
@@ -62,7 +62,7 @@ static void test_core_texture_mock(void)
    FrameView *view      = [FrameView new];
    struct frame_shader shader = { 2 };
    MockTexture *a = [MockTexture new], *b = [MockTexture new];
-   context->_device = device; context->_buffer = buffer;
+   context->device = device; context->blit = buffer;
    buffer->_device  = [device retain]; view->_context = context;
    a->_device = [device retain]; a->_width = 8; a->_height = 6;
    b->_device = [device retain]; b->_width = 8; b->_height = 6;
@@ -145,7 +145,7 @@ static void test_movie_planes_mock(void)
          MockContext *context = [MockContext new];
          FrameView *view = [FrameView new];
          video_frame_import_t f;
-         context->_device = device; view->_context = context;
+         context->device = device; view->_context = context;
          view->_pendingSrc = (const void*)1; view->_loanLast = 3;
          view.size = CGSizeMake(3, 3);
          memset(&f, 0, sizeof(f));
@@ -221,9 +221,9 @@ static void test_movie_import_mock(void)
          metal_frame_source_t source;
          video_hw_frame_t frame;
          video_frame_import_t imported;
-         context->_device = device; context->_buffer = buffer;
-         context->disable_hdr = action == 6; device->fail_alloc = action == 7;
-         context->_frameSDRPipeline = action == 4 ? NULL : pipeline;
+         context->device = device; context->blit = buffer;
+         context->hdr_enabled = action != 6; device->fail_alloc = action == 7;
+         context->frame_sdr_pipeline = action == 4 ? NULL : pipeline;
          view->_context = context; RARCH_STRUCT_ASSIGN(view->_engine.frame.texture[0].view, out);
          view->_pendingSrc = (const void*)1; view->_loanLast = 3;
          assert([view importMovieFrame:NULL] == VIDEO_TEXTURE_UPDATE_DONE);

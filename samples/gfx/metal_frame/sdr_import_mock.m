@@ -19,8 +19,8 @@ static void test_sdr_import_mock(void)
          Texture *previous = [Texture new];
          previous.texture = out;
          handle = (uintptr_t)previous;
-         context->_device = device; context->_buffer = buffer;
-         context->_frameSDRPipeline = pipeline;
+         context->device = device; context->blit = buffer;
+         context->frame_sdr_pipeline = pipeline;
          driver->_context = context;
          metal_frame_source_t source;
          video_hw_frame_t frame;
@@ -55,7 +55,7 @@ static void test_sdr_import_mock(void)
          imported.output_pixfmt = hdr ? IMAGE_PIXFMT_FP16 : IMAGE_PIXFMT_8888;
          out->_width = 6;
          out->_pixelFormat = MTLPixelFormatBGRA8Unorm;
-         if (action == 4) context->_frameSDRPipeline = NULL;
+         if (action == 4) context->frame_sdr_pipeline = NULL;
          if (action == 5) context->fail_texture = YES;
          buffer->fail_encoder = action == 1;
          if (action == 1 || action >= 3)

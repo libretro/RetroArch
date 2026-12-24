@@ -14,31 +14,22 @@
 @interface NativeContext : NSObject
 {
 @public
-   void *_frameSDRPipeline;
-   id<MTLDevice> _device;
-   id<MTLSamplerState> _samplers[4];
-   id<MTLCommandBuffer> _buffer;
+   void *frame_sdr_pipeline;
+   id<MTLDevice> device;
+   id<MTLSamplerState> samplers[4];
+   id<MTLCommandBuffer> blit;
+   BOOL hdr_enabled;
 }
-@property(readonly) id<MTLDevice> device;
-@property(readonly) id<MTLCommandBuffer> blitCommandBuffer;
-@property(readonly) BOOL hdrEnabled;
-@property(readonly) void *frameSDRPipeline;
-@property(readonly) BOOL movieHDRSupported;
-- (bool)planarAvailable;
-- (id)linearShader;
-- (Texture *)newImportedTexture:(MTLPixelFormat)format width:(unsigned)width
-      height:(unsigned)height filter:(enum texture_filter_type)filter;
 @end
 @implementation NativeContext
-- (void *)frameSDRPipeline { return _frameSDRPipeline; }
-- (BOOL)movieHDRSupported { return YES; }
-- (bool)planarAvailable { return true; }
-- (id<MTLDevice>)device { return _device; }
-- (id<MTLCommandBuffer>)blitCommandBuffer { return _buffer; }
-- (BOOL)hdrEnabled { return YES; }
-- (id)linearShader { return self; }
-/* SHIPPING_IMPORT_ALLOCATION */
+- (id)init { if ((self = [super init])) hdr_enabled = YES; return self; }
 @end
+typedef NativeContext metal_context_t;
+static id<MTLCommandBuffer> metal_context_blit_command_buffer(metal_context_t *context) { return context->blit; }
+static BOOL metal_context_movie_hdr_supported(metal_context_t *context) { return context != nil; }
+static bool metal_context_planar_available(metal_context_t *context) { return context != nil; }
+static id metal_context_linear_shader(metal_context_t *context) { return context; }
+/* SHIPPING_IMPORT_ALLOCATION */
 
 @interface MetalDriver : NSObject
 @property(nonatomic, strong) NativeContext *context;
@@ -68,17 +59,17 @@ static void test_import(id<MTLDevice> device, MTLPixelFormat next_format,
       unsigned i, j;
       __weak id<MTLTexture> previous = nil;
       assert(producer && consumer && ready && listener);
-      context->_device = device;
-      context->_buffer = [consumer commandBuffer];
-      assert(context->_buffer && context->_buffer.retainedReferences);
+      context->device = device;
+      context->blit = [consumer commandBuffer];
+      assert(context->blit && context->blit.retainedReferences);
       driver.context = context;
       for (i = 0; i < 2; i++)
       {
          MTLSamplerDescriptor *sampler = [MTLSamplerDescriptor new];
          sampler.minFilter = sampler.magFilter = i == TEXTURE_FILTER_LINEAR
             ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
-         context->_samplers[i] = [device newSamplerStateWithDescriptor:sampler];
-         assert(context->_samplers[i]);
+         context->samplers[i] = [device newSamplerStateWithDescriptor:sampler];
+         assert(context->samplers[i]);
       }
       for (i = 0; i < 2; i++)
       {
@@ -132,13 +123,13 @@ static void test_import(id<MTLDevice> device, MTLPixelFormat next_format,
          {
             bool replaced = widths[i] != widths[0] || heights[i] != heights[0] || formats[i] != formats[0];
             assert(previous && (texture.texture != previous) == replaced);
-            assert(texture.sampler == context->_samplers[replaced ? TEXTURE_FILTER_NEAREST : TEXTURE_FILTER_LINEAR]);
+            assert(texture.sampler == context->samplers[replaced ? TEXTURE_FILTER_NEAREST : TEXTURE_FILTER_LINEAR]);
          }
          previous = texture.texture;
          desc.width = widths[i]; desc.height = heights[i];
          readback[i] = [device newTextureWithDescriptor:desc];
          assert(readback[i]);
-         id<MTLBlitCommandEncoder> blit = [context->_buffer blitCommandEncoder];
+         id<MTLBlitCommandEncoder> blit = [context->blit blitCommandEncoder];
          assert(blit);
          [blit copyFromTexture:texture.texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
             sourceSize:MTLSizeMake(widths[i], heights[i], 1) toTexture:readback[i]
@@ -149,15 +140,15 @@ static void test_import(id<MTLDevice> device, MTLPixelFormat next_format,
       CFRelease((CFTypeRef)(void *)handle);
       /* Test-only bounded completion and readback. */
       dispatch_semaphore_t finished = dispatch_semaphore_create(0);
-      [context->_buffer addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
+      [context->blit addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
          (void)buffer; dispatch_semaphore_signal(finished);
       }];
-      [context->_buffer commit];
+      [context->blit commit];
       assert(previous && !done[0].signaledValue && !done[1].signaledValue);
       id<MTLCommandBuffer> write = [producer commandBuffer];
       [write encodeSignalEvent:ready value:3]; [write commit];
       assert(!dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)));
-      assert(context->_buffer.status == MTLCommandBufferStatusCompleted);
+      assert(context->blit.status == MTLCommandBufferStatusCompleted);
       assert(done[0].signaledValue == 7 && done[1].signaledValue == 7);
       for (i = 0; i < 2; i++)
       {

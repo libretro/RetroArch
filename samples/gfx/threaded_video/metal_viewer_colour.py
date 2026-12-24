@@ -23,7 +23,7 @@ clone = clone.replace("- (metal_view_chain_t *)_chainFrom:(engine_t *)from media
 history = method("static unsigned metal_engine_history(const engine_t *e)\n{")
 clone = clone.replace("[self freeViewChain:c]", "free_chain(c)")
 clone = clone.replace("id<MTLBuffer>", "object *").replace("src.length", "src->length")
-clone, n = re.subn(r'RARCH_AUTORELEASE_R\(\[_context.device\s+newBufferWithLength:src->length\s+options:PLATFORM_METAL_RESOURCE_STORAGE_MODE\]\)', "new_buffer(src->length)", clone)
+clone, n = re.subn(r'RARCH_AUTORELEASE_R\(\[_context->device\s+newBufferWithLength:src->length\s+options:PLATFORM_METAL_RESOURCE_STORAGE_MODE\]\)', "new_buffer(src->length)", clone)
 assert n == 1
 release = method("- (void)freeViewChain:(metal_view_chain_t *)c\n{")
 release = release.replace("- (void)freeViewChain:(metal_view_chain_t *)c", "static void free_chain(metal_view_chain_t *c)")

@@ -91,7 +91,7 @@ static void test_hdr_native(id<MTLDevice> device)
             NativeContext *context = [NativeContext new];
             FrameView *view = [FrameView new];
             struct frame_shader history = { 2 };
-            context->_device = device; context->_buffer = buffer; context->_frameSDRPipeline = pipeline;
+            context->device = device; context->blit = buffer; context->frame_sdr_pipeline = pipeline;
             view->_context = context; view->_shader = &history; view->init_history = YES;
             assert([view importMovieFrame:&imported] == VIDEO_TEXTURE_UPDATE_DONE && view->_movieHDR);
             for (unsigned i = 0; i < 3; i++)
@@ -104,7 +104,7 @@ static void test_hdr_native(id<MTLDevice> device)
             assert([view importMovieFrame:NULL] == VIDEO_TEXTURE_UPDATE_DONE && !view->_movieHDR);
             [view _ensureFront];
             assert(view->_engine.frame.texture[0].view.pixelFormat == MTLPixelFormatBGRA8Unorm);
-            context->_frameSDRPipeline = NULL;
+            context->frame_sdr_pipeline = NULL;
          }
          else
             assert(metal_frame_convert_hdr(&imported, (__bridge void*)device, (__bridge void*)buffer,

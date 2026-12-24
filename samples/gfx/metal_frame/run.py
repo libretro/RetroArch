@@ -65,7 +65,7 @@ def main():
         text = fixture.read_text(encoding="utf-8").replace("/* SHIPPING_LEASE */", preamble + section)
         if args.native:
             native_import = (HERE / "native_import.m").read_text(encoding="utf-8")
-            allocation = "- (Texture *)newImportedTexture:" + source.rsplit("- (Texture *)newImportedTexture:", 1)[1].split("\n}", 1)[0] + "\n}"
+            allocation = "static Texture *metal_context_new_imported_texture(" + source.rsplit("static Texture *metal_context_new_imported_texture(", 1)[1].split("\n}", 1)[0] + "\n}"
             native_import = native_import.replace("/* SHIPPING_IMPORT_ALLOCATION */", allocation)
         cv = source.split("/* METAL_FRAME_CV_BEGIN */", 1)[1].split("/* METAL_FRAME_CV_END */", 1)[0]
         cv += source.split("/* METAL_FRAME_CV_POOL_BEGIN */", 1)[1].split("/* METAL_FRAME_CV_POOL_END */", 1)[0]

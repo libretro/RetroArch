@@ -23,14 +23,14 @@ assert source.index("if (!data || buffer.length < buffer_sem->size)") < source.i
 assert "commandBufferWithUnretainedReferences" not in source
 
 for metal, native in (("id<MTLRenderCommandEncoder>", "struct encoder *"),
-                      ("Context *context", "struct device *context"),
+                      ("metal_context_t *context", "struct device *context"),
                       ("id<MTLBuffer>", "struct buffer *")):
     binding = binding.replace(metal, native)
 binding = re.sub(r"\[rce set(Vertex|Fragment)Bytes:data\s+length:size atIndex:buffer_sem->binding\]",
                  lambda m: f"set_bytes(rce, {0 if m[1] == 'Vertex' else 1}, data, size, buffer_sem->binding)", binding)
 binding = re.sub(r"\[rce set(Vertex|Fragment)Buffer:(range\.buffer) offset:range\.offset atIndex:buffer_sem->binding\]",
                  lambda m: f"set_buffer(rce, {0 if m[1] == 'Vertex' else 1}, {m[2]}, buffer_sem->binding)", binding)
-binding = binding.replace("[context allocRange:&range length:size]",
+binding = binding.replace("metal_context_alloc_range(context, &range, size)",
                           "alloc_range(context, &range, size)")
 binding = re.sub(r"(?<!range\.)\bbuffer\.(length|contents)", r"buffer->\1", binding)
 binding = binding.replace("nil", "NULL")

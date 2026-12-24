@@ -85,34 +85,22 @@ typedef struct { void *data; NSUInteger offset; id buffer; } BufferRange;
 @end
 struct mesh_viewport { unsigned full_dims; };
 @interface MeshContext : NSObject
-{ @public NSMutableArray *stores; MeshEncoder *encoder; BOOL refuse; MeshBlit *blit; struct mesh_viewport vp; }
-- (id<MTLRenderCommandEncoder>)rce;
-- (BOOL)hdrEnabled;
-- (MeshContext *)blitCommandBuffer;
+{ @public NSMutableArray *stores; MeshEncoder *encoder; BOOL refuse, hdr_enabled; MeshBlit *blit; struct mesh_viewport viewport; }
 - (id<MTLBlitCommandEncoder>)blitCommandEncoder;
-- (struct mesh_viewport *)viewport;
-- (bool)allocRange:(BufferRange *)range length:(NSUInteger)length;
-- (void)resetRenderViewport:(unsigned)v;
-- (void)drawQuadX:(float)x y:(float)y w:(float)w h:(float)h r:(float)r g:(float)g b:(float)b a:(float)a;
 @end
 @implementation MeshContext
-- (id)init { if ((self = [super init])) { stores = [NSMutableArray new]; encoder = [MeshEncoder new]; blit = [MeshBlit new]; vp.full_dims = VIDEO_SCALE_PACK(640, 480); } return self; }
+- (id)init { if ((self = [super init])) { stores = [NSMutableArray new]; encoder = [MeshEncoder new]; blit = [MeshBlit new]; viewport.full_dims = VIDEO_SCALE_PACK(640, 480); } return self; }
 - (void)dealloc { [stores release]; [encoder release]; [blit release]; [super dealloc]; }
-- (id<MTLRenderCommandEncoder>)rce { return encoder; }
-- (BOOL)hdrEnabled { return NO; }
-- (MeshContext *)blitCommandBuffer { return self; }
 - (id<MTLBlitCommandEncoder>)blitCommandEncoder { return blit; }
-- (struct mesh_viewport *)viewport { return &vp; }
-- (bool)allocRange:(BufferRange *)range length:(NSUInteger)length
-{ if (refuse) return false; assert(length == 60 || length == 2048); MeshBuffer *b = [MeshBuffer new]; memset(b->bytes, 0xab, sizeof(b->bytes)); [stores addObject:b]; range->buffer = b; range->offset = 128; range->data = b->bytes + 128; [b release]; return true; }
-- (void)resetRenderViewport:(unsigned)v { (void)v; }
-- (void)drawQuadX:(float)x y:(float)y w:(float)w h:(float)h r:(float)r g:(float)g b:(float)b a:(float)a
-{ (void)x; (void)y; (void)w; (void)h; (void)r; (void)g; (void)b; (void)a; }
 @end
-typedef MeshContext Context;
+typedef MeshContext metal_context_t;
+static id<MTLRenderCommandEncoder> metal_context_rce(metal_context_t *context) { return context->encoder; }
+static MeshContext *metal_context_blit_command_buffer(metal_context_t *context) { return context; }
+static bool metal_context_alloc_range(metal_context_t *context, BufferRange *range, NSUInteger length)
+{ if (context->refuse) return false; assert(length == 60 || length == 2048); MeshBuffer *b = [MeshBuffer new]; memset(b->bytes, 0xab, sizeof(b->bytes)); [context->stores addObject:b]; range->buffer = b; range->offset = 128; range->data = b->bytes + 128; [b release]; return true; }
 typedef struct
 {
-   Context *context;
+   metal_context_t *context;
    id mesh_state, mesh_state_f16, music_state, music_state_f16;
    id mesh_vbo[4], mesh_ibo[4];
    uint64_t mesh_last[4], mesh_draws;

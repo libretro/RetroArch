@@ -117,33 +117,29 @@ static bool fails;
 - (NSUInteger)status { return state; }
 @end
 
-@interface Context : NSObject
+typedef struct
 {
-@public
-   id<MTLTexture> _backBuffer;
-   id<MTLBuffer> _readBuffer;
-   unsigned _readIdle;
-   id<MTLDevice> _device;
-   id<MTLCommandQueue> _commandQueue;
-   bool _captureEnabled;
-   struct { unsigned pos, dims; } _viewport;
-}
-@end
-@implementation Context
+   id<MTLTexture> back_buffer;
+   id<MTLBuffer> read_buffer;
+   unsigned read_idle;
+   id<MTLDevice> device;
+   id<MTLCommandQueue> command_queue;
+   bool capture_enabled;
+   struct { unsigned pos, dims; } viewport;
+} metal_context_t;
 /* SHIPPING_READBACK */
-@end
 
-static void check(Context *ctx, int ox, int oy, int w, int h)
+static void check(metal_context_t *ctx, int ox, int oy, int w, int h)
 {
-   ctx->_viewport.pos = VIDEO_POS_PACK(ox, oy);
-   ctx->_viewport.dims = VIDEO_SCALE_PACK(w, h);
+   ctx->viewport.pos = VIDEO_POS_PACK(ox, oy);
+   ctx->viewport.dims = VIDEO_SCALE_PACK(w, h);
    for (int n = 3; n <= 4; n++)
    {
       uint8_t out[9 * 6 * 4 + 2];
       unsigned visible = 0;
       memset(out, 123, sizeof(out));
       calls = made = 0;
-      assert([ctx readBackBuffer:out + 1 bgrx:(n == 4)]);
+      assert(metal_context_read_back_buffer(ctx, out + 1, (n == 4)));
       for (int y = 0; y < h; y++)
          for (int x = 0; x < w; x++)
          {
@@ -164,10 +160,10 @@ static void check(Context *ctx, int ox, int oy, int w, int h)
       if (n == 4) /* a recording keeps its buffer */
       {
          calls = made = 0;
-         assert([ctx readBackBuffer:out + 1 bgrx:true] && !made && calls == visible);
+         assert(metal_context_read_back_buffer(ctx, out + 1, true) && !made && calls == visible);
       }
       else        /* a screenshot does not */
-         assert(!visible || !ctx->_readBuffer);
+         assert(!visible || !ctx->read_buffer);
    }
 }
 
@@ -175,11 +171,11 @@ int main(void)
 {
    @autoreleasepool
    {
-      Context *ctx = [Context new];
-      ctx->_backBuffer = [Texture new];
-      ctx->_captureEnabled = true;
-      ctx->_device = [Device new];
-      ctx->_commandQueue = [Queue new];
+      metal_context_t context = {0}, *ctx = &context;
+      ctx->back_buffer = [Texture new];
+      ctx->capture_enabled = true;
+      ctx->device = [Device new];
+      ctx->command_queue = [Queue new];
       check(ctx, 0, 0, 5, 3);
       check(ctx, 1, 1, 3, 2);
       check(ctx, -2, -1, 9, 6);
@@ -187,16 +183,15 @@ int main(void)
       check(ctx, 0, -4, 3, 3);
       {
          uint8_t out[60];
-         ctx->_viewport.pos  = 0;
-         ctx->_viewport.dims = VIDEO_SCALE_PACK(5, 3);
+         ctx->viewport.pos  = 0;
+         ctx->viewport.dims = VIDEO_SCALE_PACK(5, 3);
          fails = true;
-         assert(![ctx readBackBuffer:out bgrx:true]);
+         assert(!metal_context_read_back_buffer(ctx, out, true));
       }
-      [ctx->_readBuffer release];
-      [(id)ctx->_device release];
-      [(id)ctx->_commandQueue release];
-      [ctx->_backBuffer release];
-      [ctx release];
+      [ctx->read_buffer release];
+      [(id)ctx->device release];
+      [(id)ctx->command_queue release];
+      [ctx->back_buffer release];
    }
    return 0;
 }

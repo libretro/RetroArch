@@ -80,12 +80,12 @@ static void test_sdr_native_mode(id<MTLDevice> device, bool batch, bool movie)
    movie_view->init_history = YES;
    uintptr_t handle = 0, original = 0;
    __weak id<MTLTexture> previous = nil;
-   context->_device = device; context->_frameSDRPipeline = pipeline;
+   context->device = device; context->frame_sdr_pipeline = pipeline;
    driver.context = context;
-   context->_buffer = buffer;
+   context->blit = buffer;
    assert(producer && consumer && buffer.retainedReferences);
    MTLSamplerDescriptor *sampler = [MTLSamplerDescriptor new];
-   context->_samplers[TEXTURE_FILTER_LINEAR] = [device newSamplerStateWithDescriptor:sampler];
+   context->samplers[TEXTURE_FILTER_LINEAR] = [device newSamplerStateWithDescriptor:sampler];
    assert(pipeline && !metal_frame_sdr_pipeline_create(NULL));
    assert(CVMetalTextureCacheCreate(NULL, NULL, device, NULL, &cache) == kCVReturnSuccess);
    for (unsigned f = 0; f < 4; f++) for (unsigned srgb = 0; srgb < 2; srgb++)
@@ -198,7 +198,7 @@ static void test_sdr_native_mode(id<MTLDevice> device, bool batch, bool movie)
             if (index < 7)
             {
                buffer = [consumer commandBuffer];
-               context->_buffer = buffer;
+               context->blit = buffer;
             }
          }
       }
@@ -214,7 +214,7 @@ static void test_sdr_native_mode(id<MTLDevice> device, bool batch, bool movie)
       movie_view->_format = RPixelFormatBGR10A2Unorm; [movie_view _ensureFront];
       assert(movie_view->_engine.frame.texture[0].view.pixelFormat == MTLPixelFormatBGR10A2Unorm);
    }
-   context->_frameSDRPipeline = NULL;
+   context->frame_sdr_pipeline = NULL;
    CFRelease((CFTypeRef)pipeline);
    if (batch)
    {

@@ -251,44 +251,35 @@ static id mock_compute_encoder(MockBuffer *buffer);
 @interface MockContext : NSObject
 {
 @public
-   id<MTLDevice> _device;
-   MockBuffer *_buffer;
-   void *_frameSDRPipeline;
-   BOOL fail_texture, disable_hdr, disable_planar;
+   MockDevice *device;
+   MockBuffer *blit;
+   void *frame_sdr_pipeline;
+   BOOL hdr_enabled, fail_texture, disable_planar;
    unsigned allocations;
 }
-@property(readonly) id<MTLDevice> device;
-@property(readonly) id<MTLCommandBuffer> blitCommandBuffer;
-@property(readonly) BOOL hdrEnabled;
-@property(readonly) void *frameSDRPipeline;
-@property(readonly) BOOL movieHDRSupported;
-- (bool)planarAvailable;
-- (id)linearShader;
-- (Texture *)newImportedTexture:(MTLPixelFormat)format width:(unsigned)width
-      height:(unsigned)height filter:(enum texture_filter_type)filter;
 @end
 @implementation MockContext
-- (void *)frameSDRPipeline { return _frameSDRPipeline; }
-- (BOOL)movieHDRSupported { return !disable_hdr; }
-- (bool)planarAvailable { return !disable_planar; }
-- (BOOL)hdrEnabled { return !disable_hdr; }
-- (id)linearShader { return disable_hdr ? nil : self; }
-- (id<MTLDevice>)device { return _device; }
-- (id<MTLCommandBuffer>)blitCommandBuffer { return _buffer; }
-- (Texture *)newImportedTexture:(MTLPixelFormat)format width:(unsigned)width
-      height:(unsigned)height filter:(enum texture_filter_type)filter
+- (id)init { if ((self = [super init])) hdr_enabled = YES; return self; }
+@end
+typedef MockContext metal_context_t;
+static id<MTLCommandBuffer> metal_context_blit_command_buffer(metal_context_t *context) { return context->blit; }
+static BOOL metal_context_movie_hdr_supported(metal_context_t *context) { return context->hdr_enabled; }
+static bool metal_context_planar_available(metal_context_t *context) { return !context->disable_planar; }
+static id metal_context_linear_shader(metal_context_t *context) { return context->hdr_enabled ? context : nil; }
+static Texture *metal_context_new_imported_texture(metal_context_t *context,
+      MTLPixelFormat format, unsigned width, unsigned height,
+      enum texture_filter_type filter)
 {
    Texture *result;
    MockTexture *image;
    (void)filter;
-   allocations++;
-   if (fail_texture) return nil;
+   context->allocations++;
+   if (context->fail_texture) return nil;
    result = [Texture new]; image = [MockTexture new];
-   image->_device = [_device retain]; image->_width = width; image->_height = height;
+   image->_device = [context->device retain]; image->_width = width; image->_height = height;
    image->_pixelFormat = format; result->_texture = image;
    return result;
 }
-@end
 @interface MetalDriver : NSObject
 {
 @public
@@ -446,7 +437,7 @@ static void test(unsigned format, unsigned action)
          uintptr_t handle = 0, original_handle;
          MockTexture *old_image = nil;
          Texture *texture;
-         context->_device = device; context->_buffer = buffer; driver->_context = context;
+         context->device = device; context->blit = buffer; driver->_context = context;
          imported.output_pixfmt = format;
          {
             MockTexture *target = [MockTexture new];
@@ -468,10 +459,10 @@ static void test(unsigned format, unsigned action)
          }
          if (format == IMAGE_PIXFMT_FP16)
          {
-            context->disable_hdr = YES;
+            context->hdr_enabled = NO;
             assert(metal_import_texture(driver, &handle, &imported, TEXTURE_FILTER_LINEAR)
                   == VIDEO_TEXTURE_UPDATE_REFUSED && !handle && !buffer->sequence);
-            context->disable_hdr = NO;
+            context->hdr_enabled = YES;
          }
          context->fail_texture = YES;
          assert(metal_import_texture(driver, &handle, &imported, TEXTURE_FILTER_LINEAR)
@@ -479,7 +470,7 @@ static void test(unsigned format, unsigned action)
          context->fail_texture = NO;
          if (action >= 8)
          {
-            handle = (uintptr_t)[context newImportedTexture:y->_pixelFormat width:7 height:5 filter:TEXTURE_FILTER_LINEAR];
+            handle = (uintptr_t)metal_context_new_imported_texture(context, y->_pixelFormat, 7, 5, TEXTURE_FILTER_LINEAR);
             memset(((MockTexture *)((Texture *)handle).texture)->pixels, 0xa5, 1024);
             if (action >= 11)
             {
