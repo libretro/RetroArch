@@ -310,13 +310,13 @@ static void glBindTexture(GLenum target, GLuint tex)
 }
 static void gl3_draw_textured_quad(gl3_t *gl, GLuint prog,
       const struct gl3_buffer_locations *loc, const float *mvp,
-      const float *vbo_data)
+      float alpha)
 {
    (void)gl;
    (void)prog;
    (void)loc;
    (void)mvp;
-   (void)vbo_data;
+   (void)alpha;
    quads_drawn++;
 }
 

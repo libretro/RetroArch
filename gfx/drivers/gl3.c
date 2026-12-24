@@ -534,6 +534,7 @@ typedef struct gl3
    unsigned pbo_readback_index;
    unsigned hw_render_max_dims;
    unsigned menu_texture_dims;
+   GLuint unit_quad_vbo;
    GLuint scratch_vbos[GL_CORE_NUM_VBOS];
    /* gfx_display meshes kept on the GPU, by mesh id: vertices, and
     * indices where the mesh has them. GL retires a deleted buffer once
@@ -2713,6 +2714,11 @@ static void gl3_fence_iterate(gl3_t *gl, unsigned hard_sync_frames)
 static void gl3_free_scratch_vbos(gl3_t *gl)
 {
    int i;
+   if (gl->unit_quad_vbo)
+   {
+      glDeleteBuffers(1, &gl->unit_quad_vbo);
+      gl->unit_quad_vbo = 0;
+   }
    for (i = 0; i < (int)ARRAY_SIZE(gl->mesh_stream); i++)
    {
       if (gl->mesh_stream[i].fence) glDeleteSync(gl->mesh_stream[i].fence);
@@ -6037,37 +6043,62 @@ static void gl3_update_cpu_texture(gl3_t *gl,
 }
 
 #ifdef HAVE_SLANG
-/* A four-vertex strip of (x, y, u, v, r, g, b, a) with the program bound. */
-static void gl3_draw_bound_quad(gl3_t *gl,
-      const struct gl3_buffer_locations *loc, const float *mvp,
-      const float *vbo_data)
+/* Reuse the unit positions as texture coordinates for whole images.
+ * Subrectangles need only the eight varying texture coordinates. */
+static void gl3_draw_unit_quad(gl3_t *gl, const float *uv)
 {
-   if (loc->flat_ubo_vertex >= 0)
-      glUniform4fv(loc->flat_ubo_vertex, 4, mvp);
-
+   if (!gl->unit_quad_vbo)
+   {
+      glGenBuffers(1, &gl->unit_quad_vbo);
+      if (!gl->unit_quad_vbo)
+         return;
+      glBindBuffer(GL_ARRAY_BUFFER, gl->unit_quad_vbo);
+      glBufferData(GL_ARRAY_BUFFER, sizeof(gl3_vertexes), gl3_vertexes,
+            GL_STATIC_DRAW);
+   }
+   else
+      glBindBuffer(GL_ARRAY_BUFFER, gl->unit_quad_vbo);
    glEnableVertexAttribArray(0);
    glEnableVertexAttribArray(1);
-   glEnableVertexAttribArray(2);
-   gl3_bind_scratch_vbo(gl, vbo_data, 32 * sizeof(float));
-   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE,
-         8 * sizeof(float), (void *)(uintptr_t)0);
-   glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE,
-         8 * sizeof(float), (void *)(uintptr_t)(2 * sizeof(float)));
-   glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE,
-         8 * sizeof(float), (void *)(uintptr_t)(4 * sizeof(float)));
+   glDisableVertexAttribArray(2);
+   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+   if (uv)
+      gl3_bind_scratch_vbo(gl, uv, 8 * sizeof(float));
+   glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, NULL);
    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
    glDisableVertexAttribArray(0);
    glDisableVertexAttribArray(1);
-   glDisableVertexAttribArray(2);
    glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+static void gl3_draw_bound_quad(gl3_t *gl,
+      const struct gl3_buffer_locations *loc, const float *mvp,
+      float u0, float v0, float u1, float v1)
+{
+   if (loc->flat_ubo_vertex >= 0)
+      glUniform4fv(loc->flat_ubo_vertex, 4, mvp);
+   if (u0 == 0.0f && v0 == 0.0f && u1 == 1.0f && v1 == 1.0f)
+      gl3_draw_unit_quad(gl, NULL);
+   else
+   {
+      float uv[8];
+      uv[0] = uv[4] = u0;
+      uv[1] = uv[3] = v0;
+      uv[2] = uv[6] = u1;
+      uv[5] = uv[7] = v1;
+      gl3_draw_unit_quad(gl, uv);
+   }
 }
 
 static void gl3_draw_textured_quad(gl3_t *gl, GLuint prog,
       const struct gl3_buffer_locations *loc, const float *mvp,
-      const float *vbo_data)
+      float alpha)
 {
    glUseProgram(prog);
-   gl3_draw_bound_quad(gl, loc, mvp, vbo_data);
+   if (loc->flat_ubo_vertex >= 0)
+      glUniform4fv(loc->flat_ubo_vertex, 4, mvp);
+   glVertexAttrib4f(2, 1.0f, 1.0f, 1.0f, alpha);
+   gl3_draw_unit_quad(gl, NULL);
 }
 #endif
 
@@ -6075,15 +6106,7 @@ static void gl3_draw_textured_quad(gl3_t *gl, GLuint prog,
 static void gl3_draw_menu_texture(gl3_t *gl,
       unsigned width, unsigned height)
 {
-   /* C89: the alpha is not a constant; set after declaration. */
-   float vbo_data[32] = {
-      0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f,
-      1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f,
-      0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
-      1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
-   };
    struct video_viewport vp;
-   vbo_data[7] = vbo_data[15] = vbo_data[23] = vbo_data[31] = gl->menu_texture_alpha;
 
    glEnable(GL_BLEND);
    glDisable(GL_CULL_FACE);
@@ -6124,7 +6147,7 @@ static void gl3_draw_menu_texture(gl3_t *gl,
    else
       gl3_draw_textured_quad(gl, gl->pipelines.alpha_blend,
             &gl->pipelines.alpha_blend_loc, gl->mvp_no_rot_yflip.data,
-            vbo_data);
+            gl->menu_texture_alpha);
 #endif
 
    glDisable(GL_BLEND);
@@ -6497,12 +6520,6 @@ static void gl3_encode_pq_to_sdr(gl3_t *gl, unsigned width, unsigned height)
 {
 #ifdef HAVE_SLANG
    float ubo_data[8];
-   static const float quad_pos[8] = {
-      0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f
-   };
-   static const float quad_tex[8] = {
-      0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f
-   };
    static bool warned = false;
 
    if (!gl->scrgb.fbo || !gl->pipelines.hdr_scrgb)
@@ -6540,20 +6557,7 @@ static void gl3_encode_pq_to_sdr(gl3_t *gl, unsigned width, unsigned height)
    glActiveTexture(GL_TEXTURE2);
    glBindTexture(GL_TEXTURE_2D, gl->scrgb.tex);
 
-   glEnableVertexAttribArray(0);
-   glEnableVertexAttribArray(1);
-   glDisableVertexAttribArray(2);
-   gl3_bind_scratch_vbo(gl, quad_pos, sizeof(quad_pos));
-   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE,
-         2 * sizeof(float), (void *)(uintptr_t)0);
-   gl3_bind_scratch_vbo(gl, quad_tex, sizeof(quad_tex));
-   glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE,
-         2 * sizeof(float), (void *)(uintptr_t)0);
-
-   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-
-   glDisableVertexAttribArray(0);
-   glDisableVertexAttribArray(1);
+   gl3_draw_unit_quad(gl, NULL);
    glBindTexture(GL_TEXTURE_2D, 0);
    glActiveTexture(GL_TEXTURE1);
    glBindTexture(GL_TEXTURE_2D, 0);
@@ -7983,16 +7987,10 @@ static void gl3_views_vp(const video_views_rect_t *r,
 static void gl3_views_quad(gl3_t *gl, GLuint prog,
       const struct gl3_buffer_locations *loc, GLuint tex)
 {
-   static const float vbo_data[32] = {
-      0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f,
-      1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f,
-      0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
-      1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
-   };
 
    glActiveTexture(GL_TEXTURE0 + 1);
    glBindTexture(GL_TEXTURE_2D, tex);
-   gl3_draw_textured_quad(gl, prog, loc, gl->mvp_no_rot.data, vbo_data);
+   gl3_draw_textured_quad(gl, prog, loc, gl->mvp_no_rot.data, 1.0f);
    glBindTexture(GL_TEXTURE_2D, 0);
 }
 
@@ -8078,11 +8076,7 @@ static void gl3_stock_rect_draw(gl3_t *gl,
       const struct gl3_viewport *vp, const struct gl3_viewport *cut,
       const float *mvp, bool smooth)
 {
-   static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-   unsigned k;
-   float vbo_data[32];
-   /* The fragment UBO: the mvp, then the first and last texel
-    * centres. */
+   /* The first and last texel centres. */
    float ubo[4];
    float tw = (float)VIDEO_SCALE_W(src->padded_dims);
    float th = (float)VIDEO_SCALE_H(src->padded_dims);
@@ -8091,15 +8085,6 @@ static void gl3_stock_rect_draw(gl3_t *gl,
    float v0 = (float)gl3_views_src_y(src, v, bottom_up) / th;
    float v1 = v0 + (float)v->height / th;
 
-   for (k = 0; k < 4; k++)
-   {
-      float *d = &vbo_data[k * 8];
-      d[0]     = (float)(k & 1);
-      d[1]     = (float)(k >> 1);
-      d[2]     = (k & 1)  ? u1 : u0;
-      d[3]     = (k >> 1) ? v1 : v0;
-      memcpy(&d[4], white, sizeof(white));
-   }
    ubo[0] = u0 + 0.5f / tw;
    ubo[1] = v0 + 0.5f / th;
    ubo[2] = u1 - 0.5f / tw;
@@ -8123,7 +8108,7 @@ static void gl3_stock_rect_draw(gl3_t *gl,
    glUseProgram(gl->pipelines.stock_rect);
    glUniform4fv(gl->pipelines.stock_rect_loc.flat_ubo_fragment, 1, ubo);
    gl3_draw_bound_quad(gl,
-         &gl->pipelines.stock_rect_loc, mvp, vbo_data);
+         &gl->pipelines.stock_rect_loc, mvp, u0, v0, u1, v1);
    glBindSampler(1, 0);
    glBindTexture(GL_TEXTURE_2D, 0);
    glDisable(GL_SCISSOR_TEST);
@@ -8286,10 +8271,7 @@ static void gl3_views_compose_draw(gl3_t *gl, GLuint target,
       const struct gl3_viewport *vp, const struct gl3_viewport *cut,
       const float *mvp, bool smooth, const float *compose)
 {
-   static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-   unsigned k;
    unsigned style = (unsigned)compose[1];
-   float vbo_data[32];
    float ubo[8];
    unsigned pdims = src->padded_dims ? src->padded_dims : src->dims;
    float tw = (float)VIDEO_SCALE_W(pdims);
@@ -8299,15 +8281,6 @@ static void gl3_views_compose_draw(gl3_t *gl, GLuint target,
    float v0 = (float)gl3_views_src_y(src, v, bottom_up) / th;
    float v1 = v0 + (float)v->height / th;
 
-   for (k = 0; k < 4; k++)
-   {
-      float *d = &vbo_data[k * 8];
-      d[0]     = (float)(k & 1);
-      d[1]     = (float)(k >> 1);
-      d[2]     = (k & 1)  ? u1 : u0;
-      d[3]     = (k >> 1) ? v1 : v0;
-      memcpy(&d[4], white, sizeof(white));
-   }
    ubo[0] = u0 + 0.5f / tw;
    ubo[1] = v0 + 0.5f / th;
    ubo[2] = u1 - 0.5f / tw;
@@ -8351,7 +8324,7 @@ static void gl3_views_compose_draw(gl3_t *gl, GLuint target,
    glUseProgram(gl->pipelines.views_compose);
    glUniform4fv(gl->pipelines.views_compose_loc.flat_ubo_fragment, 2, ubo);
    gl3_draw_bound_quad(gl,
-         &gl->pipelines.views_compose_loc, mvp, vbo_data);
+         &gl->pipelines.views_compose_loc, mvp, u0, v0, u1, v1);
    glBindSampler(1, 0);
    glBindTexture(GL_TEXTURE_2D, 0);
    glUseProgram(0);
@@ -9551,12 +9524,6 @@ static void gl3_xr_copy_ui(gl3_t *gl, unsigned s, GLuint tex,
 static bool gl3_xr_draw_projection(gl3_t *gl,
       const video_frame_info_t *video_info)
 {
-   static const float vbo_data[32] = {
-      0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f,
-      1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f,
-      0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
-      1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
-   };
    unsigned e, w, h;
    uint32_t tex[2];
    openxr_projection_t p;
@@ -9611,7 +9578,7 @@ static bool gl3_xr_draw_projection(gl3_t *gl,
             (w == rv->width && h == rv->height) ? 0 : 1]);
       /* Opaque: the compositor takes no alpha from the eyes. */
       gl3_draw_textured_quad(gl, gl->pipelines.alpha_blend,
-            &gl->pipelines.alpha_blend_loc, mvp, vbo_data);
+            &gl->pipelines.alpha_blend_loc, mvp, 1.0f);
       glBindSampler(1, 0);
       glBindTexture(GL_TEXTURE_2D, 0);
    }
@@ -10876,12 +10843,6 @@ pick_views:
    {
       float ubo_data[8];
       bool ui_visible      = false;
-      static const float quad_pos[8] = {
-         0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f
-      };
-      static const float quad_tex[8] = {
-         0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f
-      };
 
       /* Same semantics as the vulkan composite's is_menu_composite:
        * when any UI is composited this frame (menu, overlay, OSD
@@ -10956,20 +10917,7 @@ pick_views:
                && gl->scrgb.ui_tex)
             ? gl->scrgb.ui_tex : gl->scrgb.tex);
 
-      glEnableVertexAttribArray(0);
-      glEnableVertexAttribArray(1);
-      glDisableVertexAttribArray(2);
-      gl3_bind_scratch_vbo(gl, quad_pos, sizeof(quad_pos));
-      glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE,
-            2 * sizeof(float), (void *)(uintptr_t)0);
-      gl3_bind_scratch_vbo(gl, quad_tex, sizeof(quad_tex));
-      glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE,
-            2 * sizeof(float), (void *)(uintptr_t)0);
-
-      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-
-      glDisableVertexAttribArray(0);
-      glDisableVertexAttribArray(1);
+      gl3_draw_unit_quad(gl, NULL);
       glBindTexture(GL_TEXTURE_2D, 0);
       glActiveTexture(GL_TEXTURE1);
       glBindTexture(GL_TEXTURE_2D, 0);
