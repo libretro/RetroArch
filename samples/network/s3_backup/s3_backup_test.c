@@ -338,6 +338,62 @@ static void test_nothing_to_keep(const char *tmp)
          "delete: 404 on the copy must still delete");
 }
 
+/* Answers the one request pending with @status and @body */
+static void answer(int status, const char *body)
+{
+   http_transfer_data_t resp;
+   stub_request_t       req = stub_pending;
+
+   memset(&resp, 0, sizeof(resp));
+   resp.status      = status;
+   resp.data        = (char*)body;
+   resp.len         = body ? strlen(body) : 0;
+   CHECK(stub_has_pending, "a request must be waiting for its answer");
+   stub_has_pending = false;
+   req.cb(NULL, &resp, req.user_data, NULL);
+}
+
+/* What counts as "no such object": for a read, success with no file, on
+ * which cloud sync takes the server for empty; for a delete, done. */
+static void test_missing_or_failed(const char *tmp)
+{
+   static const struct { int status; const char *body; bool missing; } c[] = {
+      { 404, NULL, true },
+      { 404, "<Error><Code>NoSuchKey</Code></Error>", true },
+      { 400, "<Error><Code>NoSuchKey</Code></Error>", true },
+      { 404, "<Error><Code>NoSuchBucket</Code></Error>", false },
+      { 400, NULL, false },
+      { 400, "<Error><Code>RequestTimeout</Code></Error>", false },
+      { 400, "<Error><Code>ExpiredToken</Code></Error>", false },
+      { 403, "<Error><Code>AccessDenied</Code></Error>", false },
+      { 503, NULL, false }
+   };
+   unsigned i;
+   run_t    run;
+
+   use_endpoint("https://bucket.s3.us-east-1.amazonaws.com/retroarch/");
+   config_get_ptr()->bools.cloud_sync_destructive = true;
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      const char *body = c[i].body ? c[i].body : "no body";
+
+      memset(&run, 0, sizeof(run));
+      stub_has_pending = false;
+      CHECK(s3_read(CLOUD_SYNC_SERVER_MANIFEST, tmp, on_done, &run), "read must start");
+      answer(c[i].status, c[i].body);
+      CHECK(run.calls == 1 && run.success == c[i].missing,
+            "read: %d, %s: must %s", c[i].status, body,
+            c[i].missing ? "count as no such object" : "fail");
+
+      memset(&run, 0, sizeof(run));
+      CHECK(s3_free("saves/a.srm", on_done, &run), "delete must start");
+      answer(c[i].status, c[i].body);
+      CHECK(run.calls == 1 && run.success == c[i].missing,
+            "delete: %d, %s: must %s", c[i].status, body,
+            c[i].missing ? "count as removed" : "fail");
+   }
+}
+
 static void test_copy_fails(const char *tmp)
 {
    static const char error_body[] =
@@ -700,6 +756,7 @@ int main(void)
    test_delete(tmp);
    test_nothing_to_keep(tmp);
    test_copy_fails(tmp);
+   test_missing_or_failed(tmp);
    test_no_backup_wanted(tmp);
    test_names_out_of_memory(tmp);
 

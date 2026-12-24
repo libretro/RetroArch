@@ -24,6 +24,10 @@ typedef struct
    long     fail_write_after;   /* total bytes after which writes fail */
    unsigned fail_rename_number; /* 1-based: which rename call fails */
    bool     fail_unlink;        /* unlinks of real files fail */
+   const char *fail_stat_of;    /* a stat of this path gets EIO */
+   bool     fail_close;         /* closes report a failed write */
+   bool     short_writes;       /* writes take less than they are given */
+   long     read_ends_at;       /* reads end here, short of the size */
    size_t   written;
    unsigned renames;
 } fake_smb_t;
@@ -33,6 +37,7 @@ extern fake_smb_t fake_smb;
 struct smb2_context *fake_smb_ctx(void);
 void         fake_smb_reset(void);
 fake_node_t *fake_smb_find(const char *path);
+void         fake_smb_add_dir(const char *path);
 void         fake_smb_put(const char *path, const char *text);
 bool         fake_smb_is(const char *path, const char *text);
 

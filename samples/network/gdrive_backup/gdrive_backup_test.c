@@ -278,6 +278,119 @@ static void test_no_backup_wanted(const char *tmp)
          "the server manifest must be replaced without a copy");
 }
 
+/* Only a whole list says that a file is not there: taken from anything
+ * else, a read would call the server empty, an upload would make a second
+ * file of the same name and a delete would be called done. */
+static void test_answer_without_a_list(const char *tmp)
+{
+   static const struct { const char *body; bool ok; } c[] = {
+      { "{\"files\":[]}", true },
+      { "{\"incompleteSearch\":false,\"files\":[]}", true },
+      { "", false },
+      { "{}", false },
+      { "{\"files\":[", false },
+      { "{\"files\":[{\"id\":\"FI", false },
+      { "<html>Sign in</html>", false }
+   };
+   unsigned i, op;
+
+   config_get_ptr()->bools.cloud_sync_destructive = true;
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+      for (op = 0; op < 4; op++)
+      {
+         http_transfer_data_t resp;
+         stub_request_t       req;
+         run_t                run;
+         RFILE               *rfile = NULL;
+
+         memset(&run, 0, sizeof(run));
+         stub_has_pending = false;
+         if (op == 0)
+            gdrive_read("saves/a.srm", tmp, on_done, &run);
+         else if (op == 1)
+            gdrive_delete("saves/a.srm", on_done, &run);
+         else
+         {
+            rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
+                  RETRO_VFS_FILE_ACCESS_HINT_NONE);
+            gdrive_update(op == 2 ? "saves/a.srm" : "newdir/a.srm",
+                  rfile, on_done, &run);
+         }
+         req = stub_pending;
+         CHECK(stub_has_pending && classify(&req) == REQ_SEARCH, "a search comes first");
+         stub_has_pending = false;
+         memset(&resp, 0, sizeof(resp));
+         resp.status = 200;
+         resp.data   = (char*)c[i].body;
+         resp.len    = strlen(c[i].body);
+         req.cb(NULL, &resp, req.user_data, NULL);
+
+         if (!c[i].ok)
+            CHECK(run.calls == 1 && !run.success && !stub_has_pending,
+                  "op %u, \"%s\": must fail and send nothing more", op, c[i].body);
+         else if (op < 2)
+            CHECK(run.calls == 1 && run.success && !stub_has_pending,
+                  "op %u, \"%s\": no such file is no failure", op, c[i].body);
+         else
+         {
+            CHECK(!run.calls && stub_has_pending
+                  && classify(&stub_pending) == REQ_CREATE,
+                  "op %u, \"%s\": must go on to create it", op, c[i].body);
+            /* let it end */
+            req              = stub_pending;
+            stub_has_pending = false;
+            req.cb(NULL, NULL, req.user_data, NULL);
+            CHECK(run.calls == 1 && !run.success, "a failed create is reported");
+         }
+         if (rfile)
+            filestream_close(rfile);
+      }
+}
+
+/* The same for the folder everything is in: a second one would hide all
+ * that the first holds. */
+static void test_root_search_without_a_list(void)
+{
+   static const struct { const char *body; bool create; } c[] = {
+      { "{\"files\":[]}", true },
+      { "{}", false },
+      { "{\"files\":[{\"id\":\"FI", false }
+   };
+   unsigned i;
+
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      http_transfer_data_t resp;
+      stub_request_t       req;
+      run_t                run;
+      gdrive_begin_ctx_t  *ctx = (gdrive_begin_ctx_t*)calloc(1, sizeof(*ctx));
+
+      memset(&run, 0, sizeof(run));
+      stub_has_pending = false;
+      ctx->cb          = on_done;
+      ctx->user_data   = &run;
+      gdrive_find_folder(ctx);
+      req              = stub_pending;
+      stub_has_pending = false;
+      memset(&resp, 0, sizeof(resp));
+      resp.status = 200;
+      resp.data   = (char*)c[i].body;
+      resp.len    = strlen(c[i].body);
+      req.cb(NULL, &resp, req.user_data, NULL);
+      if (c[i].create)
+      {
+         CHECK(stub_has_pending && !run.calls, "no folder yet: must create it");
+         req              = stub_pending;
+         stub_has_pending = false;
+         req.cb(NULL, NULL, req.user_data, NULL);
+      }
+      CHECK(run.calls == 1 && !run.success && !stub_has_pending
+            && !gdrive_st.folder_id[0],
+            "root search, \"%s\": must fail and create nothing", c[i].body);
+   }
+   strlcpy(gdrive_st.folder_id, "ROOT", sizeof(gdrive_st.folder_id));
+}
+
 /* ---- concurrent folder resolution regression ---- */
 
 typedef struct
@@ -1068,6 +1181,8 @@ int main(void)
    test_copy_fails(tmp);
    test_token_refresh(tmp);
    test_no_backup_wanted(tmp);
+   test_answer_without_a_list(tmp);
+   test_root_search_without_a_list();
    test_concurrent_folder_resolution();
    test_concurrent_folder_stress();
    test_create_failure_and_retry();

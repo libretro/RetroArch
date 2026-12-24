@@ -493,7 +493,8 @@ static bool gdrive_json_int(const char *json_data, size_t json_len,
 
 /*
  * Extract the ID of the first file from a Google Drive file list response.
- * Sets id_out to empty string if the files array is empty.
+ * Sets id_out to empty string if the files array is empty.  False when the
+ * response holds no complete list: that does not say there is no such file.
  */
 static bool gdrive_extract_first_id(const char *data, size_t len,
       char *id_out, size_t id_size)
@@ -571,7 +572,7 @@ static bool gdrive_extract_first_id(const char *data, size_t len,
    }
 
    rjson_free(json);
-   return true;
+   return false;
 }
 
 /* ========== Token Refresh and Retry ========== */
@@ -711,8 +712,15 @@ static void gdrive_find_folder_cb(retro_task_t *task, void *task_data,
       return;
    }
 
-   gdrive_extract_first_id(data->data, data->len,
-         gdrive_st.folder_id, sizeof(gdrive_st.folder_id));
+   if (!gdrive_extract_first_id(data->data, data->len,
+         gdrive_st.folder_id, sizeof(gdrive_st.folder_id)))
+   {
+      RARCH_WARN(GDPFX "No list of files in the answer to the folder search\n");
+      gdrive_st.folder_id[0] = '\0';
+      ctx->cb(ctx->user_data, NULL, false, NULL);
+      free(ctx);
+      return;
+   }
 
    if (gdrive_st.folder_id[0])
    {
@@ -1043,9 +1051,13 @@ static void gdrive_folder_search_cb(retro_task_t *task, void *task_data,
       return;
    }
 
-   folder_id[0] = '\0';
-   gdrive_extract_first_id(data->data, data->len,
-         folder_id, sizeof(folder_id));
+   if (!gdrive_extract_first_id(data->data, data->len,
+         folder_id, sizeof(folder_id)))
+   {
+      RARCH_WARN(GDPFX "No list of files in the answer to the folder search\n");
+      gdrive_walk_fail(walk);
+      return;
+   }
 
    if (folder_id[0])
       gdrive_folder_walk_resolved(walk, folder_id);
@@ -1573,8 +1585,13 @@ static void gdrive_read_search_cb(retro_task_t *task, void *task_data,
       return;
    }
 
-   gdrive_extract_first_id(data->data, data->len,
-         cb_st->file_id, sizeof(cb_st->file_id));
+   if (!gdrive_extract_first_id(data->data, data->len,
+         cb_st->file_id, sizeof(cb_st->file_id)))
+   {
+      RARCH_WARN(GDPFX "No list of files in the answer for %s\n", cb_st->path);
+      gdrive_cb_state_finish(cb_st, false);
+      return;
+   }
 
    if (!cb_st->file_id[0])
    {
@@ -1885,8 +1902,13 @@ static void gdrive_update_search_cb(retro_task_t *task, void *task_data,
       return;
    }
 
-   gdrive_extract_first_id(data->data, data->len,
-         cb_st->file_id, sizeof(cb_st->file_id));
+   if (!gdrive_extract_first_id(data->data, data->len,
+         cb_st->file_id, sizeof(cb_st->file_id)))
+   {
+      RARCH_WARN(GDPFX "No list of files in the answer for %s\n", cb_st->path);
+      gdrive_cb_state_finish(cb_st, false);
+      return;
+   }
 
    if (!cb_st->file_id[0])
       gdrive_create_file(cb_st);
@@ -1950,6 +1972,10 @@ static void gdrive_delete_action_cb(retro_task_t *task, void *task_data,
       return;
    }
 
+   /* Gone since the search: as removed as asked */
+   if (data && data->status == 404)
+      success = true;
+
    if (!success && data)
       gdrive_log_http_failure(cb_st->path, data);
 
@@ -1979,8 +2005,13 @@ static void gdrive_delete_search_cb(retro_task_t *task, void *task_data,
       return;
    }
 
-   gdrive_extract_first_id(data->data, data->len,
-         cb_st->file_id, sizeof(cb_st->file_id));
+   if (!gdrive_extract_first_id(data->data, data->len,
+         cb_st->file_id, sizeof(cb_st->file_id)))
+   {
+      RARCH_WARN(GDPFX "No list of files in the answer for %s\n", cb_st->path);
+      gdrive_cb_state_finish(cb_st, false);
+      return;
+   }
 
    if (!cb_st->file_id[0])
    {

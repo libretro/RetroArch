@@ -85,7 +85,8 @@ void *task_push_webdav_stat(const char *url, bool head,
    /* The caller owns this until the task completes; nothing here does,
     * so release it now and keep the harness leak-clean under ASan. */
    free(user_data);
-   return NULL;
+   /* started, or the driver would free it too */
+   return &webdav_stub_stat_calls;
 }
 
 void *task_push_webdav_mkdir(const char *url, bool suppress,

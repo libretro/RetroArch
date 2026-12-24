@@ -20,6 +20,11 @@
  * - a write that fails part way, a backup that cannot be made and a
  *   final rename that fails all leave the old file exactly as it was
  *   and no temporary file behind, reported as one failure;
+ * - a server that does not answer whether there is an old file, or that
+ *   only says at the close that the write failed, stops the upload;
+ * - an upload cut off between its renames loses neither copy, and a
+ *   delete after it does not bring the file back;
+ * - a download that ends early is a failure;
  * - an empty upload, a subdirectory, and every result reported once.
  *
  * Includes the driver's translation unit so it is tested as shipped.
@@ -234,11 +239,11 @@ static void test_failed_backup_keeps_old(void)
 
    fresh_share("");
    fake_smb_put("saves/a.srm", "OLD-SAVE-DATA");
-   fake_smb.fail_unlink = true;
+   fake_smb.fail_rename_number = 1; /* old -> .rareplaced */
    upload("saves/a.srm", "NEW-SAVE-DATA!", true, &done);
    CHECK(done.calls == 1 && !done.success && fake_smb_is("saves/a.srm", "OLD-SAVE-DATA")
          && no_temp_files(),
-         "destructive: an old file that cannot be removed must fail the upload and stay");
+         "destructive: an old file that cannot be moved must fail the upload and stay");
 }
 
 static void test_failed_final_rename_restores_old(void)
@@ -258,6 +263,121 @@ static void test_failed_final_rename_restores_old(void)
    CHECK(!backups_of("saves/a.srm", &backup),
          "the old file must be back in place, not left under the backup name");
    CHECK(no_temp_files(), "a failed final rename must not leave a temporary file");
+
+   fresh_share("");
+   fake_smb_put("saves/a.srm", "OLD-SAVE-DATA");
+   fake_smb.fail_rename_number = 2;
+   upload("saves/a.srm", "NEW-SAVE-DATA!", true, &done);
+   CHECK(done.calls == 1 && !done.success && fake_smb_is("saves/a.srm", "OLD-SAVE-DATA")
+         && no_temp_files(),
+         "destructive: a final rename that fails must put the old file back");
+}
+
+static void test_no_answer_about_old(void)
+{
+   done_t done;
+   int    destructive;
+
+   for (destructive = 0; destructive < 2; destructive++)
+   {
+      fresh_share("");
+      fake_smb_add_dir("saves");
+      fake_smb_put("saves/a.srm", "OLD-SAVE-DATA");
+      fake_smb.fail_stat_of = "saves/a.srm";
+      upload("saves/a.srm", "NEW-SAVE-DATA!", destructive != 0, &done);
+      CHECK(done.calls == 1 && !done.success
+            && fake_smb_is("saves/a.srm", "OLD-SAVE-DATA") && no_temp_files()
+            && !fake_smb.renames,
+            "a stat that fails must stop the upload before any rename");
+   }
+
+   fresh_share("");
+   fake_smb_put("saves/a.srm", "OLD-SAVE-DATA");
+   fake_smb.fail_close = true;
+   upload("saves/a.srm", "NEW-SAVE-DATA!", true, &done);
+   CHECK(done.calls == 1 && !done.success
+         && fake_smb_is("saves/a.srm", "OLD-SAVE-DATA") && no_temp_files(),
+         "a write that fails at the close must leave the old file in place");
+}
+
+static void test_partial_writes(void)
+{
+   done_t done;
+
+   fresh_share("");
+   fake_smb.short_writes = true;
+   upload("saves/a.srm", "ABCDEFGHIJKLMNOPQRS", true, &done);
+   CHECK(done.calls == 1 && done.success
+         && fake_smb_is("saves/a.srm", "ABCDEFGHIJKLMNOPQRS"),
+         "writes that take part of a chunk must still send every byte, in order");
+}
+
+static char got[64];
+
+static void on_read(void *user_data, const char *path, bool success,
+      RFILE *file)
+{
+   done_t *d = (done_t*)user_data;
+   (void)path;
+   d->calls++;
+   d->success = success;
+   strlcpy(got, "(no file)", sizeof(got));
+   if (file)
+   {
+      int64_t n = filestream_read(file, got, sizeof(got) - 1);
+      got[n > 0 ? n : 0] = '\0';
+      filestream_close(file);
+   }
+}
+
+static void test_cut_off_between_renames(void)
+{
+   done_t done;
+
+   /* the old file set aside, the new one not yet in place */
+   fresh_share("");
+   fake_smb_put("saves/a.srm.rareplaced", "OLD-SAVE-DATA");
+   memset(&done, 0, sizeof(done));
+   remove(tmp);
+   smb_read("saves/a.srm", tmp, on_read, &done);
+   CHECK(done.calls == 1 && done.success && !strcmp(got, "OLD-SAVE-DATA"),
+         "the file set aside must still be read, got \"%s\"", got);
+
+   fresh_share("");
+   fake_smb_put("saves/a.srm.rareplaced", "OLD-SAVE-DATA");
+   upload("saves/a.srm", "NEW", true, &done);
+   CHECK(done.success && fake_smb_is("saves/a.srm", "NEW")
+         && !fake_smb_find("saves/a.srm.rareplaced"),
+         "the next upload must clear away the file set aside");
+
+   fresh_share("");
+   fake_smb_put("saves/a.srm.rareplaced", "OLD-SAVE-DATA");
+   memset(&done, 0, sizeof(done));
+   smb_free("saves/a.srm", on_done, &done);
+   CHECK(done.calls == 1 && done.success
+         && !fake_smb_find("saves/a.srm.rareplaced")
+         && !fake_smb_find("saves/a.srm"),
+         "a delete must take the file set aside with it");
+}
+
+static void test_download_ends_early(void)
+{
+   done_t done;
+
+   fresh_share("");
+   fake_smb_put("saves/a.srm", "WHOLE-SAVE-DATA");
+   memset(&done, 0, sizeof(done));
+   remove(tmp);
+   smb_read("saves/a.srm", tmp, on_read, &done);
+   CHECK(done.calls == 1 && done.success && !strcmp(got, "WHOLE-SAVE-DATA"),
+         "a whole download must succeed, got \"%s\"", got);
+
+   fake_smb.read_ends_at = 6;
+   memset(&done, 0, sizeof(done));
+   remove(tmp);
+   smb_read("saves/a.srm", tmp, on_read, &done);
+   CHECK(done.calls == 1 && !done.success,
+         "a download that ends early must fail, got \"%s\"", got);
 }
 
 static void test_empty_and_subdir(void)
@@ -286,6 +406,10 @@ int main(void)
    test_failed_write_keeps_old(true);
    test_failed_backup_keeps_old();
    test_failed_final_rename_restores_old();
+   test_no_answer_about_old();
+   test_partial_writes();
+   test_cut_off_between_renames();
+   test_download_ends_early();
    test_empty_and_subdir();
 
    fake_smb_reset();

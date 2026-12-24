@@ -59,11 +59,14 @@ settings_t *config_get_ptr(void)
 
 stub_request_t stub_pending;
 bool           stub_has_pending;
+unsigned       stub_fail_start;
 
 static void *stub_record(const char *method, const char *url,
       const char *dest, const char *headers,
       retro_task_callback_t cb, void *user_data)
 {
+   if (stub_fail_start && !--stub_fail_start)
+      return NULL;
    /* The driver starts one request at a time and waits for its
     * answer, so one slot is enough; a second start before the answer
     * would be a driver bug the test reports. */

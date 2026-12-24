@@ -842,11 +842,37 @@ static void s3_log_http_failure(const char *path,
       RARCH_WARN(S3_PFX "%.*s\n", (int)data->len, (const char*)data->data);
 }
 
+static bool s3_body_has(const http_transfer_data_t *data, const char *tag)
+{
+   size_t i, len = strlen(tag);
+
+   if (!data->data || data->len < len)
+      return false;
+   for (i = 0; i + len <= data->len; i++)
+      if (!memcmp(data->data + i, tag, len))
+         return true;
+   return false;
+}
+
+/* The server's answer that there is no such object. Any other 400 - a
+ * timeout, a token that ran out, a wrong region - says nothing about it,
+ * and a bucket that is not there is no empty one: taken for a missing
+ * manifest, either would have every local file sent over the server's. */
+static bool s3_object_missing(const http_transfer_data_t *data)
+{
+   if (!data)
+      return false;
+   if (data->status == 404)
+      return !s3_body_has(data, "NoSuchBucket");
+   return data->status == 400 && s3_body_has(data, "NoSuchKey");
+}
+
 static void s3_read_cb(retro_task_t *task, void *task_data, void *user_data, const char *err)
 {
    s3_cb_state_t *s3_cb_st       = (s3_cb_state_t*)user_data;
    http_transfer_data_t *data    = (http_transfer_data_t*)task_data;
-   bool success                  = (data && ((data->status >= 200 && data->status < 300) || data->status == 404 || data->status == 400));
+   bool success                  = (data && data->status >= 200 && data->status < 300)
+      || s3_object_missing(data);
    RFILE *file                   = NULL;
 
    (void)task;
@@ -909,6 +935,10 @@ static void s3_delete_cb(retro_task_t *task, void *task_data, void *user_data, c
 
    if (!s3_cb_st)
       return;
+
+   /* Not there: as removed as asked */
+   if (s3_object_missing(data))
+      success = true;
 
    if (!data)
       RARCH_WARN(S3_PFX "Did not get HTTP data for delete '%s'%s%s\n",
@@ -2083,21 +2113,6 @@ static bool s3_copy_source(char *s, size_t len, s3_state_t *s3_st,
    return strlcpy(s, canonical_uri, len) < len;
 }
 
-/* A CopyObject that fails part way can still answer 200, with an
- * <Error> document for a body. */
-static bool s3_body_has_error(const http_transfer_data_t *data)
-{
-   static const char tag[] = "<Error>";
-   size_t i;
-
-   if (!data->data || data->len < sizeof(tag) - 1)
-      return false;
-   for (i = 0; i + sizeof(tag) - 1 <= data->len; i++)
-      if (!memcmp(data->data + i, tag, sizeof(tag) - 1))
-         return true;
-   return false;
-}
-
 static void s3_backup_cb(retro_task_t *task, void *task_data, void *user_data, const char *err)
 {
    s3_backup_state_t    *st   = (s3_backup_state_t*)user_data;
@@ -2109,10 +2124,12 @@ static void s3_backup_cb(retro_task_t *task, void *task_data, void *user_data, c
    if (!st)
       return;
 
+   /* A CopyObject that fails part way can still answer 200, with an
+    * <Error> document for a body. */
    copied  = data && data->status >= 200 && data->status < 300
-          && !s3_body_has_error(data);
+          && !s3_body_has(data, "<Error>");
    /* 404: nothing on the server yet, so nothing to keep. */
-   missing = data && data->status == 404;
+   missing = s3_object_missing(data);
 
    if (copied || missing)
    {

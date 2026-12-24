@@ -294,6 +294,117 @@ static void test_collection_cache(void)
    CHECK(!webdav_dir_find(st, BASE "saves/01/", NULL), "reset clears collections");
 }
 
+/* Answers a MOVE or DELETE with @status and the rest with 201; the first
+ * @challenge request, if any, gets a Digest challenge first */
+static void serve_all(run_t *run, int status, const char *challenge)
+{
+   while (stub_has_pending && run->steps < MAX_STEPS)
+   {
+      http_transfer_data_t resp;
+      stub_request_t req = stub_pending;
+      bool last          = !strcmp(req.method, "MOVE")
+                        || !strcmp(req.method, "DELETE");
+
+      stub_has_pending = false;
+      snprintf(run->trace[run->steps++], sizeof(run->trace[0]),
+            "%s %s", req.method, rel(req.url));
+      memset(&resp, 0, sizeof(resp));
+      resp.status = last ? status : 201;
+      if (challenge && !strcmp(req.method, challenge))
+      {
+         challenge    = NULL;
+         resp.status  = 401;
+         resp.headers = challenge_headers;
+      }
+      req.cb(NULL, &resp, req.user_data, NULL);
+   }
+}
+
+static void start_fresh(run_t *run, bool destructive)
+{
+   webdav_state_t *webdav_st = webdav_state_get_ptr();
+   memset(run, 0, sizeof(*run));
+   config_get_ptr()->bools.cloud_sync_destructive = destructive;
+   webdav_cleanup_digest();
+   webdav_st->basic        = true;
+   webdav_dirs_free(webdav_st);
+   stub_has_pending        = false;
+   stub_fail_start         = 0;
+}
+
+/* A file that is already gone from the server is removed */
+static void test_delete_already_gone(void)
+{
+   static const int status[] = { 204, 404, 410, 403, 409, 500 };
+   unsigned i, destructive;
+   run_t    run;
+
+   for (destructive = 0; destructive < 2; destructive++)
+      for (i = 0; i < sizeof(status) / sizeof(status[0]); i++)
+      {
+         bool want = status[i] == 204 || status[i] == 404 || status[i] == 410;
+         start_fresh(&run, destructive != 0);
+         CHECK(webdav_delete("saves/a.srm", on_done, &run), "delete must start");
+         serve_all(&run, status[i], NULL);
+         CHECK(run.calls == 1 && run.success == want,
+               "%s: %d must report %s once, got %u reports, success %d",
+               destructive ? "DELETE" : "MOVE", status[i],
+               want ? "success" : "failure", run.calls, run.success);
+      }
+}
+
+/* A request that cannot start is reported, wherever in the sequence it
+ * is: unreported, the sync would wait for it for good. */
+static void test_requests_that_cannot_start(const char *tmp)
+{
+   /* upload, delete to deleted/, delete, and each with a challenge */
+   static const struct { bool upload, destructive; const char *challenge; }
+   c[] = {
+      { true,  false, NULL },    { false, false, NULL },
+      { false, true,  NULL },    { true,  false, "MKCOL" },
+      { true,  false, "COPY" },  { true,  false, "PUT" },
+      { false, false, "MOVE" },  { false, true,  "DELETE" }
+   };
+   unsigned n, op;
+   run_t    run;
+
+   for (op = 0; op < sizeof(c) / sizeof(c[0]); op++)
+      for (n = 1; n < MAX_STEPS; n++)
+      {
+         RFILE *rfile = NULL;
+         bool   fired, started;
+
+         start_fresh(&run, c[op].destructive);
+         stub_fail_start = n;
+         if (c[op].upload)
+         {
+            rfile   = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
+                  RETRO_VFS_FILE_ACCESS_HINT_NONE);
+            started = webdav_update("saves/a.srm", rfile, on_done, &run);
+         }
+         else
+            started = webdav_delete("saves/a.srm", on_done, &run);
+         serve_all(&run, 201, c[op].challenge);
+         fired           = !stub_fail_start;
+         stub_fail_start = 0;
+         if (rfile)
+            filestream_close(rfile);
+         CHECK(run.calls + !started == 1 && (run.calls && run.success) == !fired,
+               "op %u, request %u: %u reports, success %d", op, n,
+               run.calls, run.success);
+         if (!fired)
+            break;
+      }
+
+   start_fresh(&run, false);
+   strlcpy(config_get_ptr()->arrays.webdav_url, BASE,
+         sizeof(config_get_ptr()->arrays.webdav_url));
+   stub_fail_start = 1;
+   CHECK(!webdav_sync_begin(on_done, &run) && !run.calls,
+         "a sync whose first request cannot start must not begin");
+   stub_fail_start = 0;
+}
+
 int main(void)
 {
    settings_t     *settings  = config_get_ptr();
@@ -323,6 +434,8 @@ int main(void)
    test_destructive(tmp);
    test_manifest(tmp);
    test_each_request_reauths(tmp);
+   test_delete_already_gone();
+   test_requests_that_cannot_start(tmp);
 
    webdav_dirs_free(webdav_st);
    webdav_cleanup_digest();

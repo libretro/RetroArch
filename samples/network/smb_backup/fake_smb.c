@@ -31,6 +31,7 @@ void fake_smb_reset(void)
       free(fake_smb.nodes[i].data);
    memset(&fake_smb, 0, sizeof(fake_smb));
    fake_smb.fail_write_after = -1;
+   fake_smb.read_ends_at     = -1;
 }
 
 fake_node_t *fake_smb_find(const char *path)
@@ -56,6 +57,11 @@ static fake_node_t *fake_smb_add(const char *path, bool dir)
          return n;
       }
    return NULL;
+}
+
+void fake_smb_add_dir(const char *path)
+{
+   fake_smb_add(path, true);
 }
 
 void fake_smb_put(const char *path, const char *text)
@@ -102,6 +108,8 @@ int smb2_stat(struct smb2_context *smb2, const char *path,
 {
    fake_node_t *n = fake_smb_find(path);
    (void)smb2;
+   if (fake_smb.fail_stat_of && !strcmp(path, fake_smb.fail_stat_of))
+      return -EIO;
    if (!n)
       return -ENOENT;
    memset(st, 0, sizeof(*st));
@@ -149,7 +157,7 @@ int smb2_close(struct smb2_context *smb2, struct smb2fh *fh)
 {
    (void)smb2;
    free(fh);
-   return 0;
+   return fake_smb.fail_close ? -EIO : 0;
 }
 
 int smb2_ftruncate(struct smb2_context *smb2, struct smb2fh *fh,
@@ -169,6 +177,9 @@ int smb2_read(struct smb2_context *smb2, struct smb2fh *fh,
    fake_node_t *n = fh->node;
    size_t left    = n->len - n->pos;
    (void)smb2;
+   if (fake_smb.read_ends_at >= 0)
+      left = n->pos < (size_t)fake_smb.read_ends_at
+         ? (size_t)fake_smb.read_ends_at - n->pos : 0;
    if (count > left)
       count = (uint32_t)left;
    memcpy(buf, n->data + n->pos, count);
@@ -181,6 +192,9 @@ int smb2_write(struct smb2_context *smb2, struct smb2fh *fh,
 {
    fake_node_t *n = fh->node;
    (void)smb2;
+
+   if (fake_smb.short_writes && count > 1)
+      count--;
 
    /* Fail once this many bytes have been written in total. */
    if (fake_smb.fail_write_after >= 0

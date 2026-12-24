@@ -276,6 +276,24 @@ static bool smb_sync_end(cloud_sync_complete_handler_t cb, void *user_data)
    return true;
 }
 
+/* Where smb_update() has the old file while the new one takes its place */
+static void smb_replaced_path(char *s, size_t len, const char *smb_path)
+{
+   strlcpy(s, smb_path, len);
+   strlcat(s, ".rareplaced", len);
+}
+
+/* Removes the copy at @smb_path's .rareplaced name, or with @restore
+ * puts it back at @smb_path.  True if there was one. */
+static bool smb_settle_replaced(const char *smb_path, bool restore)
+{
+   char old_path[PATH_MAX_LENGTH];
+   smb_replaced_path(old_path, sizeof(old_path), smb_path);
+   if (restore)
+      return smb2_rename(smb_st.ctx, old_path, smb_path) >= 0;
+   return smb2_unlink(smb_st.ctx, old_path) >= 0;
+}
+
 static bool smb_read(const char *path, const char *file,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
@@ -294,6 +312,9 @@ static bool smb_read(const char *path, const char *file,
 
    /* Check if file exists */
    rc = smb2_stat(smb_st.ctx, smb_path, &st);
+   /* An upload cut off between its two renames left the old one */
+   if (-rc == ENOENT && smb_settle_replaced(smb_path, true))
+      rc = smb2_stat(smb_st.ctx, smb_path, &st);
    if (rc < 0)
    {
       if (-rc == ENOENT)
@@ -370,6 +391,12 @@ static bool smb_read(const char *path, const char *file,
    free(buf);
    smb2_close(smb_st.ctx, fh);
 
+   if (!failed && offset < file_size)
+   {
+      RARCH_ERR(SMBPFX "'%s' ended after %u of %u bytes\n",
+            smb_path, (unsigned)offset, (unsigned)file_size);
+      failed = true;
+   }
    if (failed)
    {
       filestream_close(rfile);
@@ -400,17 +427,28 @@ static void smb_backup_path(char *s, size_t len, const char *smb_path)
    strlcat(s, ts, len);
 }
 
-/* Write the whole of @buf to a new remote file at @smb_path. */
-static bool smb_write_file(const char *smb_path, const uint8_t *buf,
+/* Write the @size bytes of @rfile to a new remote file at @smb_path,
+ * through one buffer the size of a write. */
+static bool smb_write_file(const char *smb_path, RFILE *rfile,
       uint64_t size)
 {
    uint64_t       offset = 0;
    uint32_t       chunk  = smb2_get_max_write_size(smb_st.ctx);
-   struct smb2fh *fh     = smb2_open(smb_st.ctx, smb_path,
-         O_WRONLY | O_CREAT | O_TRUNC);
+   uint8_t       *buf    = NULL;
+   struct smb2fh *fh;
 
-   if (!fh)
+   if ((uint64_t)chunk > size)
+      chunk = (uint32_t)size;
+   if (     filestream_seek(rfile, 0, SEEK_SET) < 0
+         || (size && (!chunk || !(buf = (uint8_t *)malloc(chunk)))))
    {
+      RARCH_ERR(SMBPFX "Could not read local file for '%s'\n", smb_path);
+      return false;
+   }
+
+   if (!(fh = smb2_open(smb_st.ctx, smb_path, O_WRONLY | O_CREAT | O_TRUNC)))
+   {
+      free(buf);
       RARCH_ERR(SMBPFX "Failed to open '%s' for writing: %s\n",
             smb_path, smb2_get_error(smb_st.ctx));
       return false;
@@ -422,21 +460,43 @@ static bool smb_write_file(const char *smb_path, const uint8_t *buf,
 
    while (offset < size)
    {
+      uint32_t done     = 0;
       uint32_t to_write = (uint32_t)((size - offset) < chunk
             ? (size - offset) : chunk);
-      int n = smb2_write(smb_st.ctx, fh, buf + offset, to_write);
-      /* 0 would loop here forever. */
-      if (n <= 0)
+      if (filestream_read(rfile, buf, to_write) != (int64_t)to_write)
       {
-         RARCH_ERR(SMBPFX "Write error on '%s': %s\n",
-               smb_path, smb2_get_error(smb_st.ctx));
-         smb2_close(smb_st.ctx, fh);
-         return false;
+         RARCH_ERR(SMBPFX "Could not read local file for '%s'\n", smb_path);
+         break;
       }
-      offset += (uint32_t)n;
+      while (done < to_write)
+      {
+         int n = smb2_write(smb_st.ctx, fh, buf + done, to_write - done);
+         /* 0 would loop here forever. */
+         if (n <= 0)
+         {
+            RARCH_ERR(SMBPFX "Write error on '%s': %s\n",
+                  smb_path, smb2_get_error(smb_st.ctx));
+            break;
+         }
+         done += (uint32_t)n;
+      }
+      if (done < to_write)
+         break;
+      offset += to_write;
    }
+   free(buf);
 
-   smb2_close(smb_st.ctx, fh);
+   if (offset < size)
+   {
+      smb2_close(smb_st.ctx, fh);
+      return false;
+   }
+   if (smb2_close(smb_st.ctx, fh) < 0)
+   {
+      RARCH_ERR(SMBPFX "Could not finish '%s': %s\n",
+            smb_path, smb2_get_error(smb_st.ctx));
+      return false;
+   }
    return true;
 }
 
@@ -448,9 +508,10 @@ static bool smb_write_file(const char *smb_path, const uint8_t *buf,
  * Before the rename, the file being replaced is moved aside:
  * with destructive sync off it becomes <path>-<yymmdd-hhmmss>, the copy
  * a non-destructive delete keeps, so an upload no longer destroys the
- * server's copy either; with it on, it is removed.  If the final rename
- * fails, the old file is put back.  The server manifest is rewritten
- * every sync and is never kept. */
+ * server's copy either; with it on, it becomes <path>.rareplaced until
+ * the new one is there, and is then removed.  If the final rename fails,
+ * the old file is put back.  The server manifest is rewritten every sync
+ * and is never kept. */
 static bool smb_update(const char *path, RFILE *rfile,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
@@ -461,7 +522,6 @@ static bool smb_update(const char *path, RFILE *rfile,
    bool keep_old;
    bool had_old;
    int64_t file_size;
-   uint8_t *buf = NULL;
 
    smb_sync_build_path(smb_path, sizeof(smb_path), smb_st.subdir, path);
    strlcpy(tmp_path, smb_path, sizeof(tmp_path));
@@ -475,52 +535,52 @@ static bool smb_update(const char *path, RFILE *rfile,
       return true;
    }
 
-   /* Read the local file into memory, from the start. */
    file_size = filestream_get_size(rfile);
    if (file_size < 0)
-      file_size = 0;
-   if (file_size > 0)
    {
-      if (   !(buf = (uint8_t *)malloc((size_t)file_size))
-          || filestream_seek(rfile, 0, SEEK_SET) < 0
-          || filestream_read(rfile, buf, file_size) != file_size)
-      {
-         RARCH_ERR(SMBPFX "Could not read local file for '%s'\n", smb_path);
-         free(buf);
-         cb(user_data, path, false, rfile);
-         return true;
-      }
+      RARCH_ERR(SMBPFX "Could not read local file for '%s'\n", smb_path);
+      cb(user_data, path, false, rfile);
+      return true;
    }
 
-   if (!smb_write_file(tmp_path, buf, (uint64_t)file_size))
+   if (!smb_write_file(tmp_path, rfile, (uint64_t)file_size))
    {
-      free(buf);
       smb2_unlink(smb_st.ctx, tmp_path);
       cb(user_data, path, false, rfile);
       return true;
    }
-   free(buf);
 
-   had_old  = smb2_stat(smb_st.ctx, smb_path, &st) >= 0;
+   {
+      int rc  = smb2_stat(smb_st.ctx, smb_path, &st);
+      had_old = rc >= 0;
+      /* No answer is not an answer that it is not there */
+      if (rc < 0 && -rc != ENOENT)
+      {
+         RARCH_ERR(SMBPFX "Stat '%s' failed: %s\n",
+               smb_path, smb2_get_error(smb_st.ctx));
+         smb2_unlink(smb_st.ctx, tmp_path);
+         cb(user_data, path, false, rfile);
+         return true;
+      }
+   }
    keep_old = had_old
            && !smb_set.destructive
            && !string_is_equal(path, CLOUD_SYNC_SERVER_MANIFEST);
 
    if (had_old)
    {
-      int rc;
       if (keep_old)
-      {
          smb_backup_path(backup_path, sizeof(backup_path), smb_path);
-         rc = smb2_rename(smb_st.ctx, smb_path, backup_path);
-      }
       else
-         rc = smb2_unlink(smb_st.ctx, smb_path);
-      if (rc < 0)
       {
-         RARCH_ERR(SMBPFX "Not replacing '%s': could not %s the old copy: %s\n",
-               smb_path, keep_old ? "back up" : "remove",
-               smb2_get_error(smb_st.ctx));
+         smb_replaced_path(backup_path, sizeof(backup_path), smb_path);
+         /* left by an upload that got no further */
+         smb2_unlink(smb_st.ctx, backup_path);
+      }
+      if (smb2_rename(smb_st.ctx, smb_path, backup_path) < 0)
+      {
+         RARCH_ERR(SMBPFX "Not replacing '%s': could not move the old copy: %s\n",
+               smb_path, smb2_get_error(smb_st.ctx));
          smb2_unlink(smb_st.ctx, tmp_path);
          cb(user_data, path, false, rfile);
          return true;
@@ -533,12 +593,16 @@ static bool smb_update(const char *path, RFILE *rfile,
    {
       RARCH_ERR(SMBPFX "Rename '%s' -> '%s' failed: %s\n",
             tmp_path, smb_path, smb2_get_error(smb_st.ctx));
-      if (keep_old)
+      if (had_old)
          smb2_rename(smb_st.ctx, backup_path, smb_path);
       smb2_unlink(smb_st.ctx, tmp_path);
       cb(user_data, path, false, rfile);
       return true;
    }
+
+   /* With no old file there may still be one from an upload cut off */
+   if (smb_set.destructive || (had_old && !keep_old))
+      smb_settle_replaced(smb_path, false);
 
    RARCH_DBG(SMBPFX "Updated %s (%u bytes)\n",
          smb_path, (unsigned)file_size);
@@ -557,6 +621,10 @@ static bool smb_free(const char *path,
 
    /* Check if file exists */
    rc = smb2_stat(smb_st.ctx, smb_path, &st);
+   /* What an upload cut off has set aside is this file too: left there,
+    * the next read would bring it back */
+   if (-rc == ENOENT && smb_settle_replaced(smb_path, true))
+      rc = smb2_stat(smb_st.ctx, smb_path, &st);
    if (rc < 0)
    {
       if (-rc == ENOENT)
