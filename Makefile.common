@@ -1799,7 +1799,8 @@ ifeq ($(HAVE_METAL), 1)
    # it with a per-file -fobjc-arc override â€” ARC is the preferred mode
    # for the standalone object â€” but the griffin_objc.m unity TU may
    # compile it either way depending on the Xcode configuration.
-   OBJ += gfx/drivers/metal.o
+   OBJ += gfx/drivers/metal.o \
+          gfx/video_session_metal.o
    ifeq ($(HAVE_AVF), 1)
       OBJ += record/record_gpu_queue.o \
              record/record_audio_queue.o \

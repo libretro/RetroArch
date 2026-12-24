@@ -81,6 +81,7 @@
 
 #ifdef HAVE_METAL
 #import "../gfx/drivers/metal.m"
+#include "../gfx/video_session_metal.m"
 #ifdef HAVE_RECORD_METAL
 #include "../record/record_gpu_capture_metal.m"
 #include "../record/record_mux_avfoundation.m"

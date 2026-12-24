@@ -26,6 +26,9 @@
 #ifdef HAVE_VULKAN
 #include "video_session_vulkan.h"
 #endif
+#ifdef HAVE_METAL
+#include "video_session_metal.h"
+#endif
 
 #include "video_driver.h"
 #include "../core_instance.h"
@@ -166,6 +169,26 @@ static bool session_gl_load(void)
 #else
 #define SESSION_HW_IS_VULKAN() false
 #endif
+#ifdef HAVE_METAL
+#define SESSION_HW_IS_METAL() \
+   (video_driver_get_hw_context()->context_type == RETRO_HW_CONTEXT_METAL)
+#else
+#define SESSION_HW_IS_METAL() false
+#endif
+
+#if defined(HAVE_VULKAN) || defined(HAVE_METAL)
+/* NULL while the driver has none to give */
+static const struct retro_hw_render_interface *session_hw_driver(void)
+{
+   const video_driver_state_t *video_st           = video_state_get_ptr();
+   const struct retro_hw_render_interface *driver = NULL;
+   if (     !video_st->poke || !video_st->poke->get_hw_render_interface
+         || !video_st->poke->get_hw_render_interface(video_st->data,
+            &driver))
+      return NULL;
+   return driver;
+}
+#endif
 
 static void session_hw_target_free(session_hw_console_t *hw)
 {
@@ -191,7 +214,8 @@ static bool session_hw_target_make(session_hw_console_t *hw)
    unsigned mask = SESSION_GL_COLOR_BUFFER_BIT;
    unsigned status;
 
-   if (SESSION_HW_IS_VULKAN() || (hw->framebuffer && hw->dims == dims))
+   if (     SESSION_HW_IS_VULKAN() || SESSION_HW_IS_METAL()
+         || (hw->framebuffer && hw->dims == dims))
       return true;
    if (!width || !height || (!session_gl.clear && !session_gl_load()))
       return false;
@@ -260,6 +284,9 @@ bool video_session_hw_supported(enum retro_hw_context_type type)
 #ifdef HAVE_VULKAN
       case RETRO_HW_CONTEXT_VULKAN:
 #endif
+#ifdef HAVE_METAL
+      case RETRO_HW_CONTEXT_METAL:
+#endif
          return true;
       default:
          break;
@@ -284,6 +311,9 @@ void video_session_hw_end(void)
       session_hw_target_free(&session_hw_consoles[0]);
 #ifdef HAVE_VULKAN
    video_session_vulkan_free();
+#endif
+#ifdef HAVE_METAL
+   video_session_metal_free();
 #endif
    memset(session_hw_consoles, 0, sizeof(session_hw_consoles));
    memset(&session_gl, 0, sizeof(session_gl));
@@ -335,12 +365,8 @@ static bool session_hw_console_tell(session_hw_console_t *hw)
 #ifdef HAVE_VULKAN
    if (hw->negotiation)
    {
-      const video_driver_state_t *video_st           = video_state_get_ptr();
-      const struct retro_hw_render_interface *driver = NULL;
-      if (     !video_st->poke || !video_st->poke->get_hw_render_interface
-            || !video_st->poke->get_hw_render_interface(video_st->data,
-               &driver)
-            || !video_session_vulkan_adopt(hw->negotiation, driver))
+      const struct retro_hw_render_interface *driver = session_hw_driver();
+      if (!driver || !video_session_vulkan_adopt(hw->negotiation, driver))
       {
          RARCH_ERR("[Session] Console %u does not take the first one's"
                " device.\n", (unsigned)(hw - session_hw_consoles) + 1);
@@ -378,6 +404,9 @@ void video_session_hw_console_down(unsigned console)
 #ifdef HAVE_VULKAN
    video_session_vulkan_drop(console);
 #endif
+#ifdef HAVE_METAL
+   video_session_metal_drop(console);
+#endif
    memset(hw, 0, sizeof(*hw));
 }
 
@@ -405,18 +434,25 @@ void video_session_hw_context_destroy(void)
 #ifdef HAVE_VULKAN
    video_session_vulkan_free();
 #endif
+#ifdef HAVE_METAL
+   video_session_metal_free();
+#endif
 }
 
 const struct retro_hw_render_interface *video_session_hw_interface(
       unsigned console, const struct retro_hw_render_interface *driver)
 {
-#ifdef HAVE_VULKAN
-   return video_session_vulkan_interface(console, driver);
-#else
+   const struct retro_hw_render_interface *iface = NULL;
    (void)console;
    (void)driver;
-   return NULL;
+#ifdef HAVE_VULKAN
+   iface = video_session_vulkan_interface(console, driver);
 #endif
+#ifdef HAVE_METAL
+   if (!iface)
+      iface = video_session_metal_interface(console, driver);
+#endif
+   return iface;
 }
 
 void video_session_hw_context_reset(bool kept)
@@ -427,13 +463,23 @@ void video_session_hw_context_reset(bool kept)
       return;
 #ifdef HAVE_VULKAN
    if (kept && SESSION_HW_IS_VULKAN())
+      video_session_vulkan_refresh(session_hw_driver());
+#endif
+#ifdef HAVE_METAL
+   if (kept && SESSION_HW_IS_METAL())
    {
-      const video_driver_state_t *video_st = video_state_get_ptr();
-      const struct retro_hw_render_interface *driver = NULL;
-      if (     video_st->poke && video_st->poke->get_hw_render_interface
-            && video_st->poke->get_hw_render_interface(video_st->data,
-               &driver))
-         video_session_vulkan_refresh(driver);
+      const struct retro_hw_render_interface *driver = session_hw_driver();
+      /* on another GPU; the caller did the same for console 0 */
+      for (k = 1; k < VIDEO_SESSION_CONSOLES; k++)
+      {
+         session_hw_console_t *hw = &session_hw_consoles[k];
+         if (!video_session_metal_refresh(k, driver) || !hw->up)
+            continue;
+         if (hw->told && hw->cb.context_destroy)
+            hw->cb.context_destroy();
+         hw->told = false;
+         session_hw_console_tell(hw);
+      }
    }
 #endif
    if (!kept)
@@ -463,11 +509,14 @@ void video_session_hw_context_reset(bool kept)
 
 void video_session_hw_staged(unsigned console)
 {
+   (void)console;
 #ifdef HAVE_VULKAN
    if (SESSION_HW_IS_VULKAN())
       video_session_vulkan_staged(console);
-#else
-   (void)console;
+#endif
+#ifdef HAVE_METAL
+   if (SESSION_HW_IS_METAL())
+      video_session_metal_staged(console);
 #endif
 }
 
@@ -484,6 +533,10 @@ bool video_session_hw_compose(unsigned fresh, bool all)
 #ifdef HAVE_VULKAN
    if (SESSION_HW_IS_VULKAN())
       return video_session_vulkan_compose(fresh, all);
+#endif
+#ifdef HAVE_METAL
+   if (SESSION_HW_IS_METAL())
+      return video_session_metal_compose(fresh, all);
 #endif
    (void)fresh;
    (void)all;

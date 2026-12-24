@@ -1,7 +1,8 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: GPL-3.0-or-later */
 
-/* A core that draws with the GPU, in OpenGL or Vulkan as
- * SESSION_HW_CONTEXT says (gl, glcore, vulkan). Its picture is two bands
+/* A core that draws with the GPU, in OpenGL, Vulkan or Metal as
+ * SESSION_HW_CONTEXT says (gl, glcore, vulkan, metal; the last built as
+ * Objective-C). Its picture is two bands
  * whose colors come from the first letter of the content's name, so
  * session_hw_test.py can tell the consoles' pictures apart, and which way
  * up each is. */
@@ -15,6 +16,11 @@
 #ifdef HAVE_VULKAN
 #define VK_NO_PROTOTYPES
 #include <libretro_vulkan.h>
+#endif
+#ifdef HAVE_METAL
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#include <libretro_metal.h>
 #endif
 
 #define FIXTURE_WIDTH  160
@@ -358,8 +364,97 @@ static void fixture_vk_draw(void)
 }
 #endif
 
+#ifdef HAVE_METAL
+#define FIXTURE_METAL_SLOTS 32
+
+/* Without ARC: each is released by hand */
+static const struct retro_hw_render_interface_metal *fixture_metal;
+static id<MTLTexture> fixture_metal_slots[FIXTURE_METAL_SLOTS];
+static id<MTLBuffer> fixture_metal_pixels;
+
+static void fixture_metal_reset(void)
+{
+   uint32_t *pixels;
+   unsigned i;
+
+   if (     !fixture_environment(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE,
+               (void*)&fixture_metal)
+         || fixture_metal->interface_type != RETRO_HW_RENDER_INTERFACE_METAL)
+      abort();
+   fixture_metal_pixels = [(id<MTLDevice>)fixture_metal->device
+      newBufferWithLength:FIXTURE_WIDTH * FIXTURE_HEIGHT * 4
+                  options:MTLResourceStorageModeShared];
+   pixels = (uint32_t*)[fixture_metal_pixels contents];
+   for (i = 0; i < FIXTURE_WIDTH * FIXTURE_HEIGHT; i++)
+      pixels[i] = 0xFF000000u
+         | fixture_color(i >= FIXTURE_WIDTH * FIXTURE_HEIGHT / 2);
+}
+
+static void fixture_metal_destroy(void)
+{
+   unsigned i;
+
+   if (!fixture_metal)
+      return;
+   fixture_metal->set_texture(fixture_metal->handle, NULL);
+   for (i = 0; i < FIXTURE_METAL_SLOTS; i++)
+   {
+      [fixture_metal_slots[i] release];
+      fixture_metal_slots[i] = nil;
+   }
+   [fixture_metal_pixels release];
+   fixture_metal_pixels = nil;
+   fixture_metal        = NULL;
+}
+
+static void fixture_metal_draw(void)
+{
+   NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+   unsigned index          = fixture_metal->get_sync_index(
+         fixture_metal->handle);
+   id<MTLCommandBuffer> commands;
+   id<MTLBlitCommandEncoder> blit;
+
+   if (     index >= FIXTURE_METAL_SLOTS
+         || !(fixture_metal->get_sync_index_mask(fixture_metal->handle)
+            & (1u << index)))
+      abort();
+   if (!fixture_metal_slots[index])
+   {
+      MTLTextureDescriptor *info = [MTLTextureDescriptor
+         texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+         width:FIXTURE_WIDTH height:FIXTURE_HEIGHT mipmapped:NO];
+      info.storageMode           = MTLStorageModePrivate;
+      info.usage                 = MTLTextureUsageShaderRead;
+      fixture_metal_slots[index] = [(id<MTLDevice>)fixture_metal->device
+         newTextureWithDescriptor:info];
+   }
+   fixture_metal->wait_sync_index(fixture_metal->handle);
+   commands = [(id<MTLCommandQueue>)fixture_metal->command_queue
+      commandBuffer];
+   blit     = [commands blitCommandEncoder];
+   [blit copyFromBuffer:fixture_metal_pixels sourceOffset:0
+      sourceBytesPerRow:FIXTURE_WIDTH * 4 sourceBytesPerImage:0
+      sourceSize:MTLSizeMake(FIXTURE_WIDTH, FIXTURE_HEIGHT, 1)
+      toTexture:fixture_metal_slots[index] destinationSlice:0
+      destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+   [blit endEncoding];
+   [commands commit];
+   fixture_metal->set_texture(fixture_metal->handle,
+         fixture_metal_slots[index]);
+   [pool release];
+}
+#endif
+
 static void fixture_context_reset(void)
 {
+#ifdef HAVE_METAL
+   if (fixture_hw.context_type == RETRO_HW_CONTEXT_METAL)
+   {
+      fixture_metal_reset();
+      return;
+   }
+#endif
 #ifdef HAVE_VULKAN
    if (fixture_hw.context_type == RETRO_HW_CONTEXT_VULKAN)
    {
@@ -383,6 +478,13 @@ static void fixture_context_reset(void)
 
 static void fixture_context_destroy(void)
 {
+#ifdef HAVE_METAL
+   if (fixture_hw.context_type == RETRO_HW_CONTEXT_METAL)
+   {
+      fixture_metal_destroy();
+      return;
+   }
+#endif
 #ifdef HAVE_VULKAN
    if (fixture_hw.context_type == RETRO_HW_CONTEXT_VULKAN)
    {
@@ -395,6 +497,15 @@ static void fixture_context_destroy(void)
 
 static void fixture_present(void)
 {
+#ifdef HAVE_METAL
+   if (fixture_hw.context_type == RETRO_HW_CONTEXT_METAL)
+   {
+      if (!fixture_metal)
+         return;
+      fixture_metal_draw();
+   }
+   else
+#endif
 #ifdef HAVE_VULKAN
    if (fixture_hw.context_type == RETRO_HW_CONTEXT_VULKAN)
    {
@@ -469,6 +580,11 @@ bool retro_load_game(const struct retro_game_info *game)
    fixture_hw.context_reset      = fixture_context_reset;
    fixture_hw.context_destroy    = fixture_context_destroy;
    fixture_hw.bottom_left_origin = true;
+#ifdef HAVE_METAL
+   if (context && !strcmp(context, "metal"))
+      fixture_hw.context_type       = RETRO_HW_CONTEXT_METAL;
+   else
+#endif
    if (context && !strcmp(context, "vulkan"))
    {
       fixture_hw.context_type       = RETRO_HW_CONTEXT_VULKAN;

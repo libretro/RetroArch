@@ -1483,6 +1483,18 @@ if command -v clang > /dev/null 2>&1; then
    fi
    done
    done
+   for metal_ownership in "" "-fobjc-arc"; do
+   if ! out=$(clang -x objective-c -fobjc-runtime=macosx-10.13 -fblocks $metal_ownership \
+         -fsyntax-only -Wall -Werror=objc-method-access $HOSTOFF -D__APPLE__ -D__MACH__ \
+         -DHAVE_METAL -DHAVE_RUNAHEAD -DHAVE_DYNAMIC -Itools/platform_stubs/metal \
+         -Itools/platform_stubs/gcd $INC $BASE gfx/video_session_metal.m 2>&1); then
+      echo "FAIL  metal session consoles (stubs) $metal_ownership"
+      show_out "$out"
+      fail=1
+   else
+      echo "ok    metal session consoles (stubs) $metal_ownership"
+   fi
+   done
 else
    echo "skip  metal video (stubs) (no clang)"
 fi

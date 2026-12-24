@@ -25,8 +25,9 @@ RETRO_BEGIN_DECLS
 /* The consoles of a session whose core draws with the GPU.
  *
  * All of them draw in the context that console 0 asked for. With OpenGL,
- * each has a target of its own, of the session's cell size; with Vulkan,
- * a render interface of its own (video_session_vulkan.h). The present
+ * each has a target of its own, of the session's cell size; with Vulkan
+ * and Metal, a render interface of its own (video_session_vulkan.h,
+ * video_session_metal.h). The present
  * copies every console's picture into its cell of one that the driver is
  * handed, as any core's frame: the video drivers know nothing of the
  * consoles.

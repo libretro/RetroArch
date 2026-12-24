@@ -152,6 +152,13 @@ def main():
             write_unit.write_text(write, encoding="utf-8")
             run([os.environ.get("OBJC", "clang")] + flags + ["-std=gnu99", str(write_unit), "-o", str(write_exe)] + libs)
             run([str(write_exe)])
+        if args.mock:
+            (tmp / "Metal").mkdir()
+            (tmp / "Metal/Metal.h").write_text('#include "' + (HERE / "session_metal_stub.h").as_posix() + '"\n', encoding="utf-8")
+            session_exe = tmp / "session"
+            run([os.environ.get("OBJC", "clang")] + flags + ["-std=gnu99", "-Wno-unused-parameter", "-Wno-sign-compare",
+                 "-I" + str(ROOT), "-I" + str(ROOT / "deps"), str(HERE / "session_mock.m"), "-o", str(session_exe)] + libs)
+            run([str(session_exe)])
         # Compile the shipping selector and Texture teardown as Objective-C,
         # checking actual retained references in MRC (--mock) and ARC (--native).
         pool = (HERE / "history_pool.m").read_text(encoding="utf-8")

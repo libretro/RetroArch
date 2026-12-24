@@ -187,6 +187,14 @@ jobs:
         SAN=none GFX_INSTRUMENT=1 DRIVER=metal CYCLES=1 make -C samples/gfx/threaded_video MINVERFLAGS="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" check-driver
         HARNESS_CORE_XRGB8888=1 SAN=none GFX_INSTRUMENT=1 DRIVER=metal CYCLES=1 make -C samples/gfx/threaded_video MINVERFLAGS="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" check-driver
 
+    - name: Sessions of 2 and 4 consoles that draw with Metal
+      run: |
+        set -o pipefail
+        make -C samples/runloop/session_hw
+        python3 samples/runloop/session_hw/session_hw_test.py --retroarch ./retroarch \
+          --core samples/runloop/session_hw/session_hw_core.so \
+          --output "$RUNNER_TEMP/session-hw" --drivers metal
+
     - name: Metal hardware core (libretro_metal.h), threaded video off and on
       run: |
         set -o pipefail
