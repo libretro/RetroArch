@@ -195,12 +195,13 @@ struct idat_span
 {
    size_t   off;             /* payload start, relative to buff_start   */
    uint32_t len;
+   uint32_t repeat;          /* additional equal-sized adjacent IDATs */
 };
 
 struct idat_spans
 {
    struct idat_span *v;
-   struct idat_span first;
+   struct idat_span first[3];
    size_t n;
    size_t cap;               /* elements allocated                      */
    size_t total;             /* summed payload bytes across all spans   */
@@ -4343,6 +4344,23 @@ static int rpng_reverse_filter_adam7(uint32_t **data_,
  * it is half of them. */
 #define RPNG_INFLATE_SLICE 65536
 
+/* Advance through a run without handing chunk headers or CRCs to
+ * the inflater. Only the ordinary chunk walk builds runs. */
+static INLINE bool rpng_next_span(struct idat_spans *sp,
+      struct rpng_process *p)
+{
+   struct idat_span *cur = &sp->v[p->span_idx];
+   p->span_pos = 0;
+   if (cur->repeat)
+   {
+      cur->repeat--;
+      cur->off += (size_t)cur->len + 12;
+   }
+   else
+      p->span_idx++;
+   return p->span_idx < sp->n;
+}
+
 static int rpng_load_image_argb_process_inflate_init(
       rpng_t *rpng, uint32_t **data)
 {
@@ -4375,8 +4393,7 @@ static int rpng_load_image_argb_process_inflate_init(
    while (   process->span_idx < rpng->idat_buf.n
           && process->span_pos >= rpng->idat_buf.v[process->span_idx].len)
    {
-      process->span_idx++;
-      process->span_pos = 0;
+      rpng_next_span(&rpng->idat_buf, process);
    }
    if (process->span_idx < rpng->idat_buf.n)
    {
@@ -4500,12 +4517,12 @@ static int rpng_load_image_argb_process_inflate_init(
       uint32_t rd_all = rd, wn_all = wn;
       while (   zstatus && err == TRANS_STREAM_ERROR_AGAIN
              && wn_all < slice
-             && process->span_idx + 1 < rpng->idat_buf.n
+             && process->span_idx < rpng->idat_buf.n
              && process->span_pos >= rpng->idat_buf.v[process->span_idx].len)
       {
          const struct idat_span *sp;
-         process->span_idx++;
-         process->span_pos = 0;
+         if (!rpng_next_span(&rpng->idat_buf, process))
+            break;
          sp = &rpng->idat_buf.v[process->span_idx];
          process->stream_backend->set_in(process->stream,
                (rpng->idat_base ? rpng->idat_base : rpng->buff_start)
@@ -4784,8 +4801,7 @@ static int rpng_load_image_argb_process_output_init(
  * inflate time regardless of how much of it accumulated. */
 #define RPNG_IDAT_MAX ((size_t)-1 / 2)
 
-/* Keep the first span inline. The streaming decoder reuses it
- * for every refill, and single-IDAT files need no vector either. */
+/* Inline a short first chunk, a run of full chunks and a final tail. */
 /* Record one IDAT payload.  Both caps mirror the copying path this
  * replaces: total payload bytes stay bounded by RPNG_IDAT_MAX exactly
  * as before (the overflow-guarded accumulation was the subject of a
@@ -4794,28 +4810,41 @@ static int rpng_load_image_argb_process_output_init(
  * cannot make the bookkeeping allocation exceed what the old payload
  * copy could ever have reached. */
 static bool rpng_idat_append_span(struct idat_spans *sp,
-      size_t off, uint32_t chunk_size)
+      size_t off, uint32_t chunk_size, bool file_chunk)
 {
    if (chunk_size > RPNG_IDAT_MAX - sp->total)
       return false;
    if (!sp->v)
    {
-      sp->v = &sp->first;
-      sp->cap = 1;
+      sp->v = sp->first;
+      sp->cap = ARRAY_SIZE(sp->first);
+   }
+   else if (file_chunk && sp->n)
+   {
+      struct idat_span *last = &sp->v[sp->n - 1];
+      /* The parser has already bounded each chunk by the file size. */
+      if (last->len == chunk_size && last->repeat < UINT32_MAX
+            && off - last->off == ((size_t)last->repeat + 1)
+               * ((size_t)chunk_size + 12))
+      {
+         last->repeat++;
+         sp->total += chunk_size;
+         return true;
+      }
    }
    if (sp->n >= sp->cap)
    {
       struct idat_span *nv;
-      size_t ncap = sp->cap == 1 ? 8 : sp->cap * 2;
+      size_t ncap = sp->cap < 8 ? 8 : sp->cap * 2;
       if (sp->n >= RPNG_IDAT_MAX / sizeof(*sp->v))
          return false;
       if (ncap > RPNG_IDAT_MAX / sizeof(*sp->v))
          ncap = RPNG_IDAT_MAX / sizeof(*sp->v);
-      if (sp->v == &sp->first)
+      if (sp->v == sp->first)
       {
          if (!(nv = (struct idat_span*)malloc(ncap * sizeof(*nv))))
             return false;
-         nv[0] = sp->first;
+         memcpy(nv, sp->first, sizeof(sp->first));
       }
       else if (!(nv = (struct idat_span*)realloc(sp->v, ncap * sizeof(*nv))))
          return false;
@@ -4824,6 +4853,7 @@ static bool rpng_idat_append_span(struct idat_spans *sp,
    }
    sp->v[sp->n].off = off;
    sp->v[sp->n].len = chunk_size;
+   sp->v[sp->n].repeat = 0;
    sp->n++;
    sp->total += chunk_size;
    return true;
@@ -5387,7 +5417,7 @@ bool rpng_iterate_image(rpng_t *rpng)
          if (chunk_size)
          {
             if (!rpng_idat_append_span(&rpng->idat_buf,
-                  (size_t)(buf - rpng->buff_start), chunk_size))
+                  (size_t)(buf - rpng->buff_start), chunk_size, true))
                return false;
          }
 
@@ -5855,7 +5885,7 @@ int rpng_stream_step(rpng_t *r, void **pixels, unsigned *width,
        * previous span, retaining its bit accumulator and history. */
       r->idat_buf.n = 0;
       if (!rpng_idat_append_span(&r->idat_buf,
-               (size_t)(r->buff_data - r->buff_start), (uint32_t)available))
+               (size_t)(r->buff_data - r->buff_start), (uint32_t)available, false))
          return IMAGE_PROCESS_ERROR;
       if (p)
       {
@@ -5898,7 +5928,7 @@ void rpng_free(rpng_t *rpng)
 
    image_cms_free(rpng->cms);
 
-   if (rpng->idat_buf.v != &rpng->idat_buf.first)
+   if (rpng->idat_buf.v != rpng->idat_buf.first)
       free(rpng->idat_buf.v);
    if (rpng->process)
    {
@@ -5939,7 +5969,7 @@ int rpng_process_slice(rpng_t *r, const uint8_t *base, size_t off,
    {
       r->idat_base  = base;
       r->idat_buf.n = 0;
-      if (!rpng_idat_append_span(&r->idat_buf, off, size))
+      if (!rpng_idat_append_span(&r->idat_buf, off, size, false))
          return IMAGE_PROCESS_ERROR;
       if (r->process)
       {
@@ -5985,7 +6015,7 @@ bool rpng_add_idat_spans(rpng_t *rpng, const uint8_t *base,
       if (v[i].len != (uint32_t)v[i].len)
          return false;
       if (v[i].len && !rpng_idat_append_span(&rpng->idat_buf,
-               v[i].off, (uint32_t)v[i].len))
+               v[i].off, (uint32_t)v[i].len, false))
          return false;
    }
    return true;

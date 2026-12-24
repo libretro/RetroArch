@@ -460,6 +460,12 @@ static uint8_t *build_png(const struct fmt *f, unsigned width, unsigned height,
       while (off < clen)
       {
          size_t n = off ? 1021 : 1;
+         if (split_idat == 2 && off)
+         {
+            n = 127;
+            if ((off - 1) % (3 * n) == 0 && !chunk(&b, "IDAT", comp, 0))
+               goto done;
+         }
          if (n > clen - off)
             n = clen - off;
          if (!chunk(&b, "IDAT", comp + off, n))
@@ -1022,6 +1028,10 @@ int main(void)
    }
    check_image_mode(&formats[5], 733, 301, 1, 0);
    check_image_mode(&formats[6], 733, 301, 1, 0);
+   /* Empty chunks interrupt runs of equal-sized payloads. Cross
+    * both the inline descriptor limit and the first heap capacity. */
+   split_idat = 2;
+   check_image_mode(&formats[13], 701, 301, 0, 0);
    split_idat = 0;
 
    /* Height one has no odd row to borrow. Cross the 64-pixel
