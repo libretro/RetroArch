@@ -1318,9 +1318,6 @@ static const struct cmd_rows cmd_rows_frames    = { cmd_cols_watch, cmd_trailers
 static const struct cmd_rows cmd_rows_press     = { cmd_cols_watch, cmd_trailers_press, 0, 0, NULL, NULL, true };
 static const struct cmd_rows cmd_rows_until     = { cmd_cols_watch, cmd_trailers_until, 0, 0, NULL, NULL, true };
 static const struct cmd_rows cmd_rows_steps     = { cmd_cols_watch, cmd_trailers_steps, 0, 0, NULL, NULL, true };
-/* No columns: the lines are the text, and splitting a 60k page into a
- * row apiece would answer with it twice over. What a client cannot read
- * off the text is how far the log got, which is what the trailers say. */
 /* "GET_STATUS PLAYING nes,Super Mario Bros.": a comma in the game's
  * name stays in it, as the last field takes the rest */
 static const struct cmd_column cmd_cols_status[] = {

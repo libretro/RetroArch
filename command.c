@@ -7285,8 +7285,9 @@ bool command_read_memory(command_t *cmd, const char *arg)
 bool command_dump_memory(command_t *cmd, const char *arg)
 {
    static const char name[]  = "DUMP_CORE_MEMORY";
-   char           path[PATH_MAX_LENGTH];
+   /* the answer, the file's path in its place in it */
    char           reply[PATH_MAX_LENGTH + 64];
+   char          *path;
    char           why[128];
    char           file[COMMAND_DUMP_NAME_MAX + 2];
    const char    *dir        = config_get_ptr()->paths.directory_screenshot;
@@ -7326,9 +7327,10 @@ bool command_dump_memory(command_t *cmd, const char *arg)
       command_reply_error(cmd, name, "no screenshot directory to write in");
       return false;
    }
-   fill_pathname_join_special(path, dir, file, sizeof(path));
+   path = reply + snprintf(reply, sizeof(reply), "%s %x ", name, address);
+   fill_pathname_join_special(path, dir, file, PATH_MAX_LENGTH);
    if (!string_ends_with_size(path, ".bin", strlen(path), 4))
-      strlcat(path, ".bin", sizeof(path));
+      strlcat(path, ".bin", PATH_MAX_LENGTH);
 
    COMMAND_MEM_INIT(&mem);
    if (!(data = command_memory_get_pointer(&mem, address, &max_bytes, 0,
@@ -7359,8 +7361,9 @@ bool command_dump_memory(command_t *cmd, const char *arg)
       return false;
    }
    free(buf);
-   _len = (size_t)snprintf(reply, sizeof(reply), "%s %x %s\nWROTE %u\n",
-         name, address, path, copied);
+   _len  = strlen(reply);
+   _len += (size_t)snprintf(reply + _len, sizeof(reply) - _len,
+         "\nWROTE %u\n", copied);
    cmd->replier(cmd, reply, _len);
    return true;
 }
