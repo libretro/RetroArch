@@ -449,27 +449,6 @@ typedef NS_ENUM(NSUInteger, ViewportResetMode) {
 
 @end
 
-@interface MenuDisplay : NSObject
-
-@property (nonatomic, readwrite) BOOL blend;
-@property (nonatomic, readwrite) MTLClearColor clearColor;
-
-- (instancetype)initWithContext:(Context *)context;
-- (void)drawPipeline:(gfx_display_ctx_draw_t *)draw;
-- (void)draw:(gfx_display_ctx_draw_t *)draw;
-- (BOOL)drawMesh:(const gfx_display_mesh_t *)mesh mvp:(const float *)mvp
-      texture:(uintptr_t)texture tint:(const float *)tint dims:(unsigned)video_dims;
-- (void)setScissorRect:(MTLScissorRect)rect;
-- (void)clearScissorRect;
-
-#pragma mark - static methods
-
-+ (const float *)defaultVertices;
-+ (const float *)defaultTexCoords;
-+ (const float *)defaultColor;
-
-@end
-
 typedef NS_ENUM(NSInteger, ViewDrawState)
 {
    ViewDrawStateNone    = 0x00,
@@ -643,17 +622,45 @@ typedef struct
    bool fullscreen;
 } metal_overlay_t;
 
+#define METAL_DISPLAY_MESHES 4
+
+/* What gfx_display draws with */
+typedef struct
+{
+   __unsafe_unretained Context *context;
+   MTLScissorRect scissor;
+   Uniforms uniforms;
+   /* gfx_display meshes: the pipelines, and each mesh's buffers by id */
+   __unsafe_unretained id<MTLRenderPipelineState> mesh_state;
+   __unsafe_unretained id<MTLRenderPipelineState> mesh_state_f16; /* the HDR UI overlay's */
+   __unsafe_unretained id<MTLRenderPipelineState> music_state;
+   __unsafe_unretained id<MTLRenderPipelineState> music_state_f16;
+   __unsafe_unretained id<MTLBuffer> mesh_vbo[METAL_DISPLAY_MESHES];
+   __unsafe_unretained id<MTLBuffer> mesh_ibo[METAL_DISPLAY_MESHES];
+   uint64_t mesh_last[METAL_DISPLAY_MESHES];
+   uint32_t mesh_id[METAL_DISPLAY_MESHES];
+   uint64_t mesh_draws;
+   __unsafe_unretained id<MTLBuffer> ribbon_vbo;
+   uint32_t ribbon_mesh_id;
+   /* Sampled by a quad drawn with no texture: solid colour */
+   __unsafe_unretained Texture *white;
+   bool blend;
+   bool scissor_on;
+   bool mesh_state_failed;
+   bool music_state_failed;
+} metal_display_t;
+
 @interface MetalDriver : NSObject<MTKViewDelegate>
 {
 @public
    metal_menu_t _menu;
    metal_overlay_t _overlay;
+   metal_display_t _display;
 }
 
 @property(nonatomic, readonly) video_viewport_t *viewport;
 @property(nonatomic, readwrite) bool keepAspect;
 @property(nonatomic, readonly) FrameView *frameView;
-@property(nonatomic, readonly) MenuDisplay *display;
 @property(nonatomic, readonly) Context *context;
 @property(nonatomic, readonly) Uniforms *viewportMVP;
 
@@ -4636,67 +4643,35 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
 
 @end
 
-#ifdef HAVE_MENU
-@implementation MenuDisplay
+/*
+ * GFX_DISPLAY
+ */
+
+static void metal_display_init(metal_display_t *disp, Context *context)
 {
-   Context *_context;
-   MTLClearColor _clearColor;
-   MTLScissorRect _scissorRect;
-   BOOL _useScissorRect;
-   Uniforms _uniforms;
-   bool _clearNextRender;
-   /* gfx_display meshes: the pipeline, and each mesh's buffers by id */
-   id<MTLRenderPipelineState> _meshState;
-   id<MTLRenderPipelineState> _meshStateF16; /* the HDR UI overlay's */
-   BOOL _meshStateFailed;
-   id<MTLRenderPipelineState> _musicState, _musicStateF16;
-   BOOL _musicStateFailed;
-   id<MTLBuffer> _meshVbo[4];
-   id<MTLBuffer> _meshIbo[4];
-   uint32_t _meshId[4];
-   uint64_t _meshLast[4];
-   uint64_t _meshDraws;
-   id<MTLBuffer> _ribbonVbo;
-   uint32_t _ribbonMeshId;
-   /* Sampled by a quad drawn with no texture: solid colour */
-   Texture *_white;
+   disp->context                   = context;
+   disp->uniforms.projectionMatrix = metal_unit_projection();
 }
 
-- (instancetype)initWithContext:(Context *)context
-{
-   if (self = [super init])
-   {
-      _context                   = RARCH_RETAIN(context);
-      _clearColor                = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
-      _uniforms.projectionMatrix = metal_unit_projection();
-      _useScissorRect            = NO;
-   }
-   return self;
-}
-
-#if !__has_feature(objc_arc)
-- (void)dealloc
+static void metal_display_free(metal_display_t *disp)
 {
    unsigned i;
-   for (i = 0; i < 4; i++)
+   for (i = 0; i < METAL_DISPLAY_MESHES; i++)
    {
-      [_meshVbo[i] release];
-      [_meshIbo[i] release];
+      RARCH_STRUCT_ASSIGN(disp->mesh_vbo[i], nil);
+      RARCH_STRUCT_ASSIGN(disp->mesh_ibo[i], nil);
    }
-   [_ribbonVbo release];
-   [_musicState release];
-   [_musicStateF16 release];
-   [_meshState release];
-   [_meshStateF16 release];
-   [_white release];
-   [_context release];
-   [super dealloc];
+   RARCH_STRUCT_ASSIGN(disp->ribbon_vbo, nil);
+   RARCH_STRUCT_ASSIGN(disp->music_state, nil);
+   RARCH_STRUCT_ASSIGN(disp->music_state_f16, nil);
+   RARCH_STRUCT_ASSIGN(disp->mesh_state, nil);
+   RARCH_STRUCT_ASSIGN(disp->mesh_state_f16, nil);
+   RARCH_STRUCT_ASSIGN(disp->white, nil);
 }
-#endif
 
-- (Texture *)_whiteTexture
+static Texture *metal_display_white(metal_display_t *disp)
 {
-   if (!_white)
+   if (!disp->white)
    {
       static const uint32_t white = 0xffffffffu;
       struct texture_image image;
@@ -4704,75 +4679,42 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
       image.pixels = (uint32_t *)&white;
       image.width  = 1;
       image.height = 1;
-      _white = [_context newTexture:image filter:TEXTURE_FILTER_NEAREST];
+      RARCH_STRUCT_ASSIGN(disp->white, RARCH_AUTORELEASE_R(
+               [disp->context newTexture:image filter:TEXTURE_FILTER_NEAREST]));
    }
-   return _white;
+   return disp->white;
 }
 
-+ (const float *)defaultVertices
-{
-   static float dummy[8] = {
-      0.0f, 0.0f,
-      1.0f, 0.0f,
-      0.0f, 1.0f,
-      1.0f, 1.0f,
-   };
-   return &dummy[0];
-}
+static const float metal_display_vertices[8] = {
+   0.0f, 0.0f,
+   1.0f, 0.0f,
+   0.0f, 1.0f,
+   1.0f, 1.0f
+};
 
-+ (const float *)defaultTexCoords
-{
-   static float dummy[8] = {
-      0.0f, 1.0f,
-      1.0f, 1.0f,
-      0.0f, 0.0f,
-      1.0f, 0.0f,
-   };
-   return &dummy[0];
-}
+static const float metal_display_tex_coords[8] = {
+   0.0f, 1.0f,
+   1.0f, 1.0f,
+   0.0f, 0.0f,
+   1.0f, 0.0f
+};
 
-+ (const float *)defaultColor
-{
-   static float dummy[16] = {
-      1.0f, 0.0f, 1.0f, 1.0f,
-      1.0f, 0.0f, 1.0f, 1.0f,
-      1.0f, 0.0f, 1.0f, 1.0f,
-      1.0f, 0.0f, 1.0f, 1.0f,
-   };
-   return &dummy[0];
-}
+static const float metal_display_colors[16] = {
+   1.0f, 0.0f, 1.0f, 1.0f,
+   1.0f, 0.0f, 1.0f, 1.0f,
+   1.0f, 0.0f, 1.0f, 1.0f,
+   1.0f, 0.0f, 1.0f, 1.0f
+};
 
-- (void)setClearColor:(MTLClearColor)clearColor
-{
-   _clearColor      = clearColor;
-   _clearNextRender = YES;
-}
-
-- (MTLClearColor)clearColor
-{
-   return _clearColor;
-}
-
-- (void)setScissorRect:(MTLScissorRect)rect
-{
-   _scissorRect = rect;
-   _useScissorRect = YES;
-}
-
-- (void)clearScissorRect
-{
-   _useScissorRect = NO;
-   [_context resetScissorRect];
-}
-
-- (void)drawPipeline:(gfx_display_ctx_draw_t *)draw
+static void metal_display_draw_pipeline(metal_display_t *disp,
+      gfx_display_ctx_draw_t *draw)
 {
    static struct video_coords blank_coords;
    draw->pos               = VIDEO_POS_PACK(0, 0);
    draw->matrix_data       = NULL;
-   _uniforms.outputSize    = simd_make_float2(VIDEO_SCALE_W(_context.viewport->full_dims), VIDEO_SCALE_H(_context.viewport->full_dims));
-   draw->backend_data      = &_uniforms;
-   draw->backend_data_size = sizeof(_uniforms);
+   disp->uniforms.outputSize    = simd_make_float2(VIDEO_SCALE_W(disp->context.viewport->full_dims), VIDEO_SCALE_H(disp->context.viewport->full_dims));
+   draw->backend_data      = &disp->uniforms;
+   draw->backend_data_size = sizeof(disp->uniforms);
 
    if (!draw->effect)
       return;
@@ -4787,16 +4729,16 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
       blank_coords.vertices = 4;
    }
 
-   _uniforms.time = disp_get_ptr()->effect_time;
+   disp->uniforms.time = disp_get_ptr()->effect_time;
 }
 
 /* gfx_display meshes. The shader is compiled here from its source
  * rather than taken from the library the others come from, so a device
  * or OS that cannot compile it draws its meshes streamed instead. */
-- (BOOL)_initMeshState
+static bool metal_display_init_mesh(metal_display_t *disp)
 {
    NSError *err                     = nil;
-   id<MTLDevice> device             = _context.device;
+   id<MTLDevice> device             = disp->context.device;
    id<MTLLibrary> lib;
    MTLVertexDescriptor *vd;
    MTLRenderPipelineDescriptor *psd;
@@ -4817,7 +4759,7 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
       "{ return in.color * tex.sample(samp, in.texCoord); }\n",
       (int)BufferIndexUniforms, (int)TextureIndexColor, (int)SamplerIndexDraw];
 
-   _meshStateFailed = YES;
+   disp->mesh_state_failed = YES;
    if (!device)
       return NO;
    lib = RARCH_AUTORELEASE_R([device newLibraryWithSource:src options:nil error:&err]);
@@ -4857,15 +4799,17 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
    psd.fragmentFunction           = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"mesh_fragment"]);
    if (!psd.vertexFunction || !psd.fragmentFunction)
       return NO;
-   _meshState = [_context sdrState:psd error:&err];
-   _meshStateF16 = [_context twinF16:psd];
-   if (!_meshState)
+   RARCH_STRUCT_ASSIGN(disp->mesh_state, RARCH_AUTORELEASE_R(
+            [disp->context sdrState:psd error:&err]));
+   RARCH_STRUCT_ASSIGN(disp->mesh_state_f16,
+         RARCH_AUTORELEASE_R([disp->context twinF16:psd]));
+   if (!disp->mesh_state)
    {
       RARCH_WARN("[Metal] Mesh pipeline unavailable, meshes are streamed: %s.\n",
             err ? err.localizedDescription.UTF8String : "");
       return NO;
    }
-   _meshStateFailed = NO;
+   disp->mesh_state_failed = NO;
    return YES;
 }
 
@@ -4873,7 +4817,7 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
  * the one drawn longest ago gives way when all are taken. A command
  * buffer keeps what it draws from alive, so letting go of a buffer here
  * is safe while a frame still reads it. -1 when none can be had. */
-- (BOOL)_initMusicState
+static bool metal_display_init_music(metal_display_t *disp)
 {
    NSError *err = nil;
    char bindings[160];
@@ -4892,8 +4836,8 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
    MTLVertexDescriptor *vd;
    MTLRenderPipelineDescriptor *psd;
    unsigned i;
-   _musicStateFailed = YES;
-   if (!_context.device) return NO;
+   disp->music_state_failed = YES;
+   if (!disp->context.device) return NO;
    snprintf(bindings, sizeof(bindings), "#define MUSIC_UNIFORMS %u\n#define MUSIC_TEXTURE %u\n#define MUSIC_SAMPLER %u\n",
          (unsigned)BufferIndexUniforms, (unsigned)TextureIndexColor, (unsigned)SamplerIndexDraw);
    prefix[0] = bindings;
@@ -4902,7 +4846,7 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
    code = gfx_music_deform_source(prefix, suffix);
    if (!code) return NO;
    src = [NSString stringWithUTF8String:code]; free(code);
-   lib = RARCH_AUTORELEASE_R([_context.device newLibraryWithSource:src options:nil error:&err]);
+   lib = RARCH_AUTORELEASE_R([disp->context.device newLibraryWithSource:src options:nil error:&err]);
    if (!lib) return NO;
    vd = RARCH_AUTORELEASE_R([MTLVertexDescriptor new]);
    vd.attributes[0].format = MTLVertexFormatFloat3; vd.attributes[0].offset = 0;
@@ -4921,25 +4865,28 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
    psd.vertexFunction = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"music_vertex"]);
    psd.fragmentFunction = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"music_fragment"]);
    if (!psd.vertexFunction || !psd.fragmentFunction) return NO;
-   _musicState = [_context sdrState:psd error:&err];
-   _musicStateF16 = [_context twinF16:psd];
-   _musicStateFailed = _musicState == nil;
-   return _musicState != nil;
+   RARCH_STRUCT_ASSIGN(disp->music_state, RARCH_AUTORELEASE_R(
+            [disp->context sdrState:psd error:&err]));
+   RARCH_STRUCT_ASSIGN(disp->music_state_f16,
+         RARCH_AUTORELEASE_R([disp->context twinF16:psd]));
+   disp->music_state_failed = disp->music_state == nil;
+   return disp->music_state != nil;
 }
 
-- (enum video_texture_update)updateMusicTexture:(Texture *)texture
-      row:(unsigned)row pixels:(const void *)pixels
+static enum video_texture_update metal_display_update_music(
+      metal_display_t *disp, Texture *texture, unsigned row,
+      const void *pixels)
 {
    BufferRange range;
    id<MTLBlitCommandEncoder> bce;
-   if (!_musicState && !_musicStateFailed) [self _initMusicState];
-   if (!_musicState || !texture || !pixels || row >= 256
+   if (!disp->music_state && !disp->music_state_failed) metal_display_init_music(disp);
+   if (!disp->music_state || !texture || !pixels || row >= 256
          || texture.texture.width != 484 || texture.texture.height != 256
          || (texture.texture.pixelFormat != MTLPixelFormatBGRA8Unorm
             && texture.texture.pixelFormat != MTLPixelFormatRGBA8Unorm)) return VIDEO_TEXTURE_UPDATE_REFUSED;
-   if (![_context allocRange:&range length:2048]) return VIDEO_TEXTURE_UPDATE_DROPPED;
+   if (![disp->context allocRange:&range length:2048]) return VIDEO_TEXTURE_UPDATE_DROPPED;
    memcpy(range.data, pixels, 484 * 4);
-   bce = [_context.blitCommandBuffer blitCommandEncoder];
+   bce = [disp->context.blitCommandBuffer blitCommandEncoder];
    if (!bce) return VIDEO_TEXTURE_UPDATE_DROPPED;
    [bce copyFromBuffer:range.buffer sourceOffset:range.offset sourceBytesPerRow:2048
          sourceBytesPerImage:2048 sourceSize:MTLSizeMake(484,1,1) toTexture:texture.texture
@@ -4948,59 +4895,60 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
    return VIDEO_TEXTURE_UPDATE_DONE;
 }
 
-- (int)_meshSlot:(const gfx_display_mesh_t *)mesh
+static int metal_display_mesh_slot(metal_display_t *disp,
+      const gfx_display_mesh_t *mesh)
 {
-   id<MTLDevice> device = _context.device;
+   id<MTLDevice> device = disp->context.device;
    uint64_t oldest      = (uint64_t)-1;
    int slot             = -1;
    unsigned i;
 
-   for (i = 0; i < 4; i++)
+   for (i = 0; i < METAL_DISPLAY_MESHES; i++)
    {
-      if (_meshVbo[i] && _meshId[i] == mesh->id)
+      if (disp->mesh_vbo[i] && disp->mesh_id[i] == mesh->id)
          return (int)i;
-      if (!_meshVbo[i])
+      if (!disp->mesh_vbo[i])
       {
-         if (slot < 0 || _meshVbo[slot])
+         if (slot < 0 || disp->mesh_vbo[slot])
             slot = (int)i;
       }
-      else if ((slot < 0 || _meshVbo[slot]) && _meshLast[i] < oldest)
+      else if ((slot < 0 || disp->mesh_vbo[slot]) && disp->mesh_last[i] < oldest)
       {
-         oldest = _meshLast[i];
+         oldest = disp->mesh_last[i];
          slot   = (int)i;
       }
    }
    if (slot < 0 || !device)
       return -1;
-   RARCH_RELEASE(_meshVbo[slot]);
-   _meshVbo[slot] = nil;
-   RARCH_RELEASE(_meshIbo[slot]);
-   _meshIbo[slot] = nil;
-   _meshId[slot]  = 0;
+   RARCH_STRUCT_ASSIGN(disp->mesh_vbo[slot], nil);
+   RARCH_STRUCT_ASSIGN(disp->mesh_ibo[slot], nil);
+   disp->mesh_id[slot]  = 0;
 
-   _meshVbo[slot] = [device newBufferWithBytes:mesh->vertices
-      length:mesh->vertex_count * sizeof(gfx_display_mesh_vertex_t)
-      options:MTLResourceStorageModeShared];
-   if (!_meshVbo[slot])
+   RARCH_STRUCT_ASSIGN(disp->mesh_vbo[slot], RARCH_AUTORELEASE_R(
+            [device newBufferWithBytes:mesh->vertices
+               length:mesh->vertex_count * sizeof(gfx_display_mesh_vertex_t)
+               options:MTLResourceStorageModeShared]));
+   if (!disp->mesh_vbo[slot])
       return -1;
    if (mesh->indices)
    {
-      _meshIbo[slot] = [device newBufferWithBytes:mesh->indices
-         length:mesh->index_count * sizeof(uint16_t)
-         options:MTLResourceStorageModeShared];
-      if (!_meshIbo[slot])
+      RARCH_STRUCT_ASSIGN(disp->mesh_ibo[slot], RARCH_AUTORELEASE_R(
+               [device newBufferWithBytes:mesh->indices
+                  length:mesh->index_count * sizeof(uint16_t)
+                  options:MTLResourceStorageModeShared]));
+      if (!disp->mesh_ibo[slot])
       {
-         RARCH_RELEASE(_meshVbo[slot]);
-         _meshVbo[slot] = nil;
+         RARCH_STRUCT_ASSIGN(disp->mesh_vbo[slot], nil);
          return -1;
       }
    }
-   _meshId[slot] = mesh->id;
+   disp->mesh_id[slot] = mesh->id;
    return slot;
 }
 
-- (BOOL)drawMesh:(const gfx_display_mesh_t *)mesh mvp:(const float *)mvp
-      texture:(uintptr_t)texture tint:(const float *)tint dims:(unsigned)video_dims
+static bool metal_display_draw_mesh(metal_display_t *disp,
+      const gfx_display_mesh_t *mesh, const float *mvp, uintptr_t texture,
+      const float *tint, unsigned video_dims)
 {
    /* The vertex stage's constants: a float4x4, then a float4 */
    struct
@@ -5015,34 +4963,34 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
    BufferRange range;
    MTLPrimitiveType prim;
    Texture *tex                    = texture
-      ? (__bridge Texture *)(void *)texture : [self _whiteTexture];
-   id<MTLRenderCommandEncoder> rce = _context.rce;
+      ? (__bridge Texture *)(void *)texture : metal_display_white(disp);
+   id<MTLRenderCommandEncoder> rce = disp->context.rce;
 
    if (!mesh || tex == nil || !rce)
       return NO;
    if (mesh->music)
    {
-      if (!_musicState && !_musicStateFailed) [self _initMusicState];
-      state = (_context.hdrEnabled && _musicStateF16) ? _musicStateF16 : _musicState;
+      if (!disp->music_state && !disp->music_state_failed) metal_display_init_music(disp);
+      state = (disp->context.hdrEnabled && disp->music_state_f16) ? disp->music_state_f16 : disp->music_state;
    }
    else
    {
-      if (!_meshState && !_meshStateFailed) [self _initMeshState];
-      state = (_context.hdrEnabled && _meshStateF16) ? _meshStateF16 : _meshState;
+      if (!disp->mesh_state && !disp->mesh_state_failed) metal_display_init_mesh(disp);
+      state = (disp->context.hdrEnabled && disp->mesh_state_f16) ? disp->mesh_state_f16 : disp->mesh_state;
    }
    if (!state) return NO;
    if (!mesh->id)
    {
       const gfx_display_mesh_stream_t *stream = (const gfx_display_mesh_stream_t*)mesh->vertices;
-      if (![_context allocRange:&range length:(NSUInteger)mesh->vertex_count * sizeof(gfx_display_mesh_vertex_t)]
+      if (![disp->context allocRange:&range length:(NSUInteger)mesh->vertex_count * sizeof(gfx_display_mesh_vertex_t)]
             || !gfx_display_mesh_stream_fill(stream, mesh->vertex_count,
                (gfx_display_mesh_vertex_t*)range.data)) return NO;
    }
    else
    {
-      if ((slot = [self _meshSlot:mesh]) < 0) return NO;
-      _meshLast[slot] = ++_meshDraws;
-      range.buffer = _meshVbo[slot];
+      if ((slot = metal_display_mesh_slot(disp, mesh)) < 0) return NO;
+      disp->mesh_last[slot] = ++disp->mesh_draws;
+      range.buffer = disp->mesh_vbo[slot];
       range.offset = 0;
    }
 
@@ -5064,25 +5012,11 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
       [rce setVertexTexture:tex.texture atIndex:TextureIndexColor];
       [rce setVertexSamplerState:tex.sampler atIndex:SamplerIndexDraw];
    }
-   if (_clearNextRender)
-   {
-      [_context resetRenderViewport:kFullscreenViewport];
-      [_context drawQuadX:0
-                        y:0
-                        w:1
-                        h:1
-                        r:(float)_clearColor.red
-                        g:(float)_clearColor.green
-                        b:(float)_clearColor.blue
-                        a:(float)_clearColor.alpha
-      ];
-      _clearNextRender = NO;
-   }
    {
       /* The whole display, as draw: sets it for a strip at the origin */
       MTLViewport vp = {
          .originX = 0,
-         .originY = VIDEO_SCALE_H(_context.viewport->full_dims)
+         .originY = VIDEO_SCALE_H(disp->context.viewport->full_dims)
                   - VIDEO_SCALE_H(video_dims),
          .width   = VIDEO_SCALE_W(video_dims),
          .height  = VIDEO_SCALE_H(video_dims),
@@ -5091,8 +5025,8 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
       };
       [rce setViewport:vp];
    }
-   if (_useScissorRect)
-      [rce setScissorRect:_scissorRect];
+   if (disp->scissor_on)
+      [rce setScissorRect:disp->scissor];
 
    prim = (mesh->topology == GFX_MESH_TRIANGLE_STRIP)
       ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle;
@@ -5104,22 +5038,23 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
    [rce setFragmentSamplerState:tex.sampler atIndex:SamplerIndexDraw];
    if (mesh->id && mesh->indices)
       [rce drawIndexedPrimitives:prim indexCount:mesh->index_count
-         indexType:MTLIndexTypeUInt16 indexBuffer:_meshIbo[slot]
+         indexType:MTLIndexTypeUInt16 indexBuffer:disp->mesh_ibo[slot]
          indexBufferOffset:0];
    else
       [rce drawPrimitives:prim vertexStart:0 vertexCount:mesh->vertex_count];
    return YES;
 }
 
-- (void)draw:(gfx_display_ctx_draw_t *)draw
+static void metal_display_draw(metal_display_t *disp,
+      gfx_display_ctx_draw_t *draw)
 {
    unsigned i;
    BufferRange range;
    NSUInteger vertex_count = draw->coords->vertices;
    SpriteVertex *pv;
-   const float *vertex    = draw->coords->vertex ?: MenuDisplay.defaultVertices;
-   const float *tex_coord = draw->coords->tex_coord ?: MenuDisplay.defaultTexCoords;
-   const float *color     = draw->coords->color ?: MenuDisplay.defaultColor;
+   const float *vertex    = draw->coords->vertex ?: metal_display_vertices;
+   const float *tex_coord = draw->coords->tex_coord ?: metal_display_tex_coords;
+   const float *color     = draw->coords->color ?: metal_display_colors;
    NSUInteger needed      = vertex_count * sizeof(SpriteVertex);
    if (     draw->effect
          && (((__bridge MetalEffect *)draw->effect)->_flags & GFX_EFFECT_MESH))
@@ -5128,15 +5063,14 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
       if (!mesh)
          return;
       /* The whole mesh, once: effects draw the first vertex_count */
-      if (!_ribbonVbo || _ribbonMeshId != mesh->id)
+      if (!disp->ribbon_vbo || disp->ribbon_mesh_id != mesh->id)
       {
-         RARCH_RELEASE_NIL(_ribbonVbo);
-         _ribbonVbo = [_context.device
-            newBufferWithLength:mesh->vertex_count * sizeof(SpriteVertex)
-            options:MTLResourceStorageModeShared];
-         if (!_ribbonVbo)
+         RARCH_STRUCT_ASSIGN(disp->ribbon_vbo, RARCH_AUTORELEASE_R([disp->context.device
+                  newBufferWithLength:mesh->vertex_count * sizeof(SpriteVertex)
+                  options:MTLResourceStorageModeShared]));
+         if (!disp->ribbon_vbo)
             return;
-         pv     = (SpriteVertex *)_ribbonVbo.contents;
+         pv     = (SpriteVertex *)disp->ribbon_vbo.contents;
          vertex = mesh->positions;
          for (i = 0; i < mesh->vertex_count; i++, pv++, vertex += 2)
          {
@@ -5144,14 +5078,14 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
             pv->texCoord = simd_make_float2(0.0f, 0.0f);
             pv->color = RGBA16_WHITE;
          }
-         _ribbonMeshId = mesh->id;
+         disp->ribbon_mesh_id = mesh->id;
       }
-      range.buffer = _ribbonVbo;
+      range.buffer = disp->ribbon_vbo;
       range.offset = 0;
    }
    else
    {
-      if (![_context allocRange:&range length:needed])
+      if (![disp->context allocRange:&range length:needed])
          return;
       pv = (SpriteVertex *)range.data;
       for (i = 0; i < vertex_count; i++, pv++)
@@ -5165,26 +5099,12 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
       }
    }
 
-   id<MTLRenderCommandEncoder> rce = _context.rce;
-   if (_clearNextRender)
-   {
-      [_context resetRenderViewport:kFullscreenViewport];
-      [_context drawQuadX:0
-                        y:0
-                        w:1
-                        h:1
-                        r:(float)_clearColor.red
-                        g:(float)_clearColor.green
-                        b:(float)_clearColor.blue
-                        a:(float)_clearColor.alpha
-      ];
-      _clearNextRender = NO;
-   }
+   id<MTLRenderCommandEncoder> rce = disp->context.rce;
 
    MTLViewport vp = {
       .originX = VIDEO_POS_X(draw->pos),
-      .originY = _context.bloomDims ? 0 : VIDEO_POS_FLIP_Y(
-            VIDEO_SCALE_H(_context.viewport->full_dims), draw->pos, draw->dims),
+      .originY = disp->context.bloomDims ? 0 : VIDEO_POS_FLIP_Y(
+            VIDEO_SCALE_H(disp->context.viewport->full_dims), draw->pos, draw->dims),
       .width   = VIDEO_SCALE_W(draw->dims),
       .height  = VIDEO_SCALE_H(draw->dims),
       .znear   = 0,
@@ -5192,15 +5112,15 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
    };
    [rce setViewport:vp];
 
-   if (_useScissorRect && !_context.bloomDims)
-      [rce setScissorRect:_scissorRect];
+   if (disp->scissor_on && !disp->context.bloomDims)
+      [rce setScissorRect:disp->scissor];
 
    switch (draw->effect ? 1 : 0)
    {
 #if HAVE_SHADERPIPELINE
       case 1:
       {
-         id<MTLRenderPipelineState> state = [_context effectState:draw->effect blend:_blend];
+         id<MTLRenderPipelineState> state = [disp->context effectState:draw->effect blend:disp->blend];
          if (!state)
             return;
          [rce setRenderPipelineState:state];
@@ -5225,26 +5145,26 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
    }
 
    Texture *tex = draw->texture
-      ? (__bridge Texture *)(void *)draw->texture : [self _whiteTexture];
+      ? (__bridge Texture *)(void *)draw->texture : metal_display_white(disp);
    if (tex == nil)
       return;
 
    /* A half-float texture is linear scRGB: into the HDR overlay through
     * the inverse of the menu composite's encode */
    if (     tex.texture.pixelFormat == MTLPixelFormatRGBA16Float
-         && [_context linearShader] != nil)
+         && [disp->context linearShader] != nil)
    {
       simd_float4 linParams = simd_make_float4(
-            [_context hdrMenuNits], (float)[_context hdrExpandGamut],
+            [disp->context hdrMenuNits], (float)[disp->context hdrExpandGamut],
             0.0f, 0.0f);
-      [rce setRenderPipelineState:[_context linearShader]];
+      [rce setRenderPipelineState:[disp->context linearShader]];
       [rce setFragmentBytes:&linParams length:sizeof(linParams) atIndex:0];
    }
    else
-      [rce setRenderPipelineState:[_context getStockShader:
+      [rce setRenderPipelineState:[disp->context getStockShader:
             draw->pipeline_id == VIDEO_SHADER_XMB_PLASTIC
                ? VIDEO_SHADER_XMB_PLASTIC : VIDEO_SHADER_STOCK_BLEND
-            blend:_blend]];
+            blend:disp->blend]];
 
    /* Stock vertex shaders read only the projection. Keep the full
     * Uniforms binding for the compiled shader layout. */
@@ -5257,14 +5177,12 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
       [rce setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:BufferIndexUniforms];
    }
    else
-      [rce setVertexBytes:&_uniforms length:sizeof(_uniforms) atIndex:BufferIndexUniforms];
+      [rce setVertexBytes:&disp->uniforms length:sizeof(disp->uniforms) atIndex:BufferIndexUniforms];
    [rce setVertexBuffer:range.buffer offset:range.offset atIndex:BufferIndexPositions];
    [rce setFragmentTexture:tex.texture atIndex:TextureIndexColor];
    [rce setFragmentSamplerState:tex.sampler atIndex:SamplerIndexDraw];
    [rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:vertex_count];
 }
-@end
-#endif
 
 #pragma mark - menu frame
 
@@ -5489,12 +5407,12 @@ static void metal_overlay_draw(metal_overlay_t *overlay,
 
 static const float *gfx_display_metal_get_default_vertices(void)
 {
-   return [MenuDisplay defaultVertices];
+   return metal_display_vertices;
 }
 
 static const float *gfx_display_metal_get_default_tex_coords(void)
 {
-   return [MenuDisplay defaultTexCoords];
+   return metal_display_tex_coords;
 }
 
 static void *gfx_display_metal_get_default_mvp(void *data)
@@ -5510,14 +5428,14 @@ static void gfx_display_metal_blend_begin(void *data)
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
    if (md)
-      md.display.blend = YES;
+      md->_display.blend = true;
 }
 
 static void gfx_display_metal_blend_end(void *data)
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
    if (md)
-      md.display.blend = NO;
+      md->_display.blend = false;
 }
 
 static void gfx_display_metal_draw(gfx_display_ctx_draw_t *draw,
@@ -5526,7 +5444,7 @@ static void gfx_display_metal_draw(gfx_display_ctx_draw_t *draw,
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
    if (md && draw)
-      [md.display draw:draw];
+      metal_display_draw(&md->_display, draw);
 }
 
 static bool gfx_display_metal_mesh_draw_static(void *data, unsigned video_dims,
@@ -5534,10 +5452,8 @@ static bool gfx_display_metal_mesh_draw_static(void *data, unsigned video_dims,
       uintptr_t texture, const float *tint)
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
-   if (!md || !md.display)
-      return false;
-   return [md.display drawMesh:mesh mvp:mvp texture:texture tint:tint
-      dims:video_dims] ? true : false;
+   return md && metal_display_draw_mesh(&md->_display, mesh, mvp, texture,
+         tint, video_dims);
 }
 static bool gfx_display_metal_mesh_draw(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
@@ -5585,7 +5501,7 @@ static void gfx_display_metal_draw_pipeline(
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
    if (md && draw)
-      [md.display drawPipeline:draw];
+      metal_display_draw_pipeline(&md->_display, draw);
 }
 
 static void *gfx_display_metal_effect_install(void *data,
@@ -5609,14 +5525,17 @@ static void gfx_display_metal_scissor_begin(void *data, unsigned video_dims,
    r.y      = (NSUInteger)y;
    r.width  = width;
    r.height = height;
-   [md.display setScissorRect:r];
+   md->_display.scissor    = r;
+   md->_display.scissor_on = true;
 }
 
 static void gfx_display_metal_scissor_end(void *data, unsigned video_dims)
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
-   if (md)
-      [md.display clearScissorRect];
+   if (!md)
+      return;
+   md->_display.scissor_on = false;
+   [md->_display.context resetScissorRect];
 }
 
 /*
@@ -7285,7 +7204,7 @@ static void metal_hw_driver_down(bool keep)
                 fullscreen:_video.fullscreen];
 
       /* graphics display driver */
-      _display       = [[MenuDisplay alloc] initWithContext:_context];
+      metal_display_init(&_display, _context);
       /* menu view */
       _menu.context  = _context;
 
@@ -7396,6 +7315,7 @@ static void metal_hw_driver_down(bool keep)
 #endif
    metal_views_release(&_views);
    metal_menu_free(&_menu);
+   metal_display_free(&_display);
 #ifdef HAVE_OVERLAY
    metal_overlay_free(&_overlay);
 #endif
@@ -7429,7 +7349,6 @@ static void metal_hw_driver_down(bool keep)
 
 #if !__has_feature(objc_arc)
    [_frameView release];
-   [_display release];
    [_context release];
    [(id)_t_pipelineState release];
    [(id)_t_pipelineStateNoAlpha release];
@@ -12213,8 +12132,9 @@ static enum video_texture_update gfx_display_metal_music_upload(void *data,
       uintptr_t texture, unsigned row, const void *pixels)
 {
    MetalDriver *md = (__bridge MetalDriver*)data;
-   if (!md || !md.display || !texture) return VIDEO_TEXTURE_UPDATE_REFUSED;
-   return [md.display updateMusicTexture:(__bridge Texture*)(void*)texture row:row pixels:pixels];
+   if (!md || !texture) return VIDEO_TEXTURE_UPDATE_REFUSED;
+   return metal_display_update_music(&md->_display,
+         (__bridge Texture*)(void*)texture, row, pixels);
 }
 
 gfx_display_ctx_driver_t gfx_display_ctx_metal = {

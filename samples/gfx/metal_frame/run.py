@@ -126,11 +126,11 @@ def main():
             run([str(exe_capture)])
 
             mesh = (HERE / "mesh_stream_mock.m").read_text(encoding="utf-8")
-            start = source.index('- (BOOL)drawMesh:', source.index('@implementation MenuDisplay'))
-            method = source[start:source.index('- (void)draw:', start)]
+            start = source.index('static bool metal_display_draw_mesh(')
+            method = source[start:source.index('static void metal_display_draw(', start)]
             mesh = mesh.replace('/* SHIPPING_MESH_DRAW */', method)
-            upload_start = source.index('- (enum video_texture_update)updateMusicTexture:')
-            upload_method = source[upload_start:source.index('- (int)_meshSlot:', upload_start)]
+            upload_start = source.index('static enum video_texture_update metal_display_update_music(')
+            upload_method = source[upload_start:source.index('static int metal_display_mesh_slot(', upload_start)]
             mesh = mesh.replace('/* SHIPPING_MUSIC_UPLOAD */', upload_method)
             mesh = mesh.replace('/* DISPLAY_HEADER */', '#include "' + (ROOT / 'gfx/gfx_display.h').as_posix() + '"')
             mesh_unit, mesh_exe = tmp / 'mesh.m', tmp / 'mesh'
