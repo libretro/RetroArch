@@ -973,22 +973,58 @@ static int rinf_emit(struct rinflate *s, uint8_t b)
    return 1;
 }
 
-/* Fetch one already-produced byte that lies `dist` bytes behind the current
- * output position, consulting the current output buffer first and then the
- * ring window of output that precedes it.  The ring ends at out[wcur]. */
-static uint8_t rinf_back(struct rinflate *s, uint32_t dist)
+/* Stored blocks are byte aligned. Drain only payload bytes, leaving
+ * any prefetched next block header in the accumulator. */
+static unsigned rinf_stored_prefix(uint8_t *dst, size_t room,
+      uint64_t *bits, unsigned count, uint32_t *left)
 {
-   if (dist > s->out_pos)
-   {
-      uint32_t back = dist - (uint32_t)s->out_pos + s->wcur;
-      uint32_t idx  = (s->wnext + 32768 - back) & 32767;
-      if (s->output_ring)
-         return s->out[s->output_ring - back];
-      return s->window[idx];
-   }
-   return s->out[s->out_pos - dist];
+   uint64_t word = retro_cpu_to_le64(*bits);
+   unsigned n = count >> 3;
+   if (n > *left)
+      n = *left;
+   if (n > room)
+      n = (unsigned)room;
+   memcpy(dst, &word, n);
+   *bits = n == 8 ? 0 : *bits >> (n * 8);
+   *left -= n;
+   return n;
 }
 
+/* Expand an LZ match whose source is already in this output span.
+ * Every copied period is also a source for the next copy. Doubling
+ * the span keeps each memcpy disjoint even for short distances. */
+static INLINE void rinf_copy_match(uint8_t *dst, size_t dist, size_t len)
+{
+   const uint8_t *src = dst - dist;
+   if (dist == 1)
+   {
+      memset(dst, *src, len);
+      return;
+   }
+   while (len > dist)
+   {
+      memcpy(dst, src, dist);
+      dst  += dist;
+      len  -= dist;
+      dist += dist;
+   }
+   memcpy(dst, src, len);
+}
+
+/* Read a contiguous run of history, wrapping at most once. */
+static INLINE void rinf_copy_history(uint8_t *dst, const uint8_t *ring,
+      uint32_t size, uint32_t index, size_t len)
+{
+   size_t first = size - index;
+   if (len > first)
+   {
+      memcpy(dst, ring + index, first);
+      dst += first;
+      len -= first;
+      index = 0;
+   }
+   memcpy(dst, ring + index, len);
+}
 
 /* A one-shot decode resolves every match in the bound output.
  * Allocate history only for a dictionary or a suspended stream,
@@ -1469,29 +1505,20 @@ int rinflate_process(void *data, size_t *read, size_t *wrote)
             break;
 
          case RINF_STORED_DATA:
-            if (s->have_pending_lit)
+            /* Keep prefetched bytes in the accumulator until output
+             * is available, including across suspension. */
+            if (s->stored_len && s->bitcnt >= 8)
             {
-               if (!rinf_emit(s, s->pending_lit)) goto suspend;
-               s->have_pending_lit = 0;
-               s->stored_len--;
-            }
-            /* The whole bytes the bit buffer holds come first (the
-             * block is byte-aligned, so it holds nothing else): after
-             * a Huffman block the fast loop leaves up to seven of
-             * them. Then the payload goes straight from input to
-             * output. */
-            while (s->stored_len > 0 && s->bitcnt >= 8)
-            {
-               uint8_t b = (uint8_t)rinf_getbits(s, 8);
-               if (!rinf_emit(s, b))
-               {
-                  /* output full: stash the already-decoded byte so we do
-                   * not re-read it, and resume here next call */
-                  s->pending_lit = b;
-                  s->have_pending_lit = 1;
+               unsigned n;
+               if (s->out_pos == s->out_size)
                   goto suspend;
-               }
-               s->stored_len--;
+               n = rinf_stored_prefix(s->out + s->out_pos,
+                     s->out_size - s->out_pos, &s->bitbuf,
+                     (unsigned)s->bitcnt, &s->stored_len);
+               s->out_pos += n;
+               s->bitcnt -= (int)(n * 8);
+               if (s->stored_len && s->bitcnt >= 8)
+                  goto suspend;
             }
             if (s->stored_len > 0)
             {
@@ -1896,7 +1923,7 @@ fast_again:
                          * the match end - covered by the loop guard's
                          * pad.  Short distances replicate the pattern:
                          * 1/2/4 broadcast into a 64-bit word; 3/5/6/7
-                         * prime 16 bytes serially, after which 8-byte
+                         * prime up to 16 bytes, after which 8-byte
                          * chunks at distance dist*(16/dist) >= 9 both
                          * preserve the period and never load a byte
                          * stored in the same step. */
@@ -1956,10 +1983,7 @@ fast_again:
                         }
                         else /* dist 3, 5, 6, 7 */
                         {
-                           size_t k;
-                           size_t prime = length < 16 ? (size_t)length : 16;
-                           for (k = 0; k < prime; k++)
-                              dst[k] = srcp[k];
+                           rinf_copy_match(dst, dist, length < 16 ? length : 16);
                            if (length > 16)
                            {
                               uint32_t D        = dist * (16 / dist);
@@ -2045,41 +2069,37 @@ fast_again:
                /* finish any pending back-reference copy first */
                if (s->copy_active)
                {
-                  if (s->copy_dist <= s->out_pos)
+                  size_t room = s->out_size - s->out_pos;
+                  size_t n = s->copy_len < room ? s->copy_len : room;
+                  if (s->copy_dist > s->out_pos)
                   {
-                     /* Source lies within the current output buffer. */
-                     while (s->copy_len > 0 && s->out_pos < s->out_size)
+                     uint32_t back = s->copy_dist - (uint32_t)s->out_pos;
+                     size_t prefix = n < back ? n : back;
+                     if (back > s->wprior)
                      {
-                        size_t room  = s->out_size - s->out_pos;
-                        size_t chunk = s->copy_len < room ? s->copy_len : room;
-                        uint8_t       *dst  = s->out + s->out_pos;
-                        const uint8_t *srcp = s->out + s->out_pos - s->copy_dist;
-                        if (s->copy_dist >= chunk)
-                           memcpy(dst, srcp, chunk);
-                        else
-                        {
-                           size_t k;
-                           for (k = 0; k < chunk; k++)
-                              dst[k] = srcp[k];
-                        }
-                        s->out_pos  += chunk;
-                        s->copy_len -= (uint32_t)chunk;
+                        s->error = 1;
+                        goto error;
                      }
-                     if (s->copy_len > 0) goto suspend;
+                     if (!prefix)
+                        goto suspend;
+                     if (s->output_ring)
+                        memcpy(s->out + s->out_pos,
+                              s->out + (s->output_ring - back), prefix);
+                     else
+                        rinf_copy_history(s->out + s->out_pos, s->window,
+                              32768, (s->wnext - s->wcur - back) & 32767, prefix);
+                     s->out_pos  += prefix;
+                     s->copy_len -= (uint32_t)prefix;
+                     n -= prefix;
                   }
-                  else
+                  if (n)
                   {
-                     /* Source starts in previously-flushed output (ring). */
-                     while (s->copy_len > 0)
-                     {
-                        uint8_t b;
-                        if (s->copy_dist > s->out_pos + s->wprior)
-                           { s->error = 1; goto error; }
-                        b = rinf_back(s, s->copy_dist);
-                        if (!rinf_emit(s, b)) goto suspend;
-                        s->copy_len--;
-                     }
+                     rinf_copy_match(s->out + s->out_pos, s->copy_dist, n);
+                     s->out_pos  += n;
+                     s->copy_len -= (uint32_t)n;
                   }
+                  if (s->copy_len)
+                     goto suspend;
                   s->copy_active = 0;
                   s->ld_step = 0;
                   /* Back to the hand-back check above before decoding
@@ -2088,7 +2108,7 @@ fast_again:
                    * long as it lasted: only a literal ever reached the
                    * check again, and smooth image data - long runs of
                    * matches with no literal between them - spent most
-                   * of its decode in the per-byte copy above after a
+                   * of its decode in the slow path above after a
                    * single match had straddled a slice edge. */
                   continue;
                }
@@ -4185,7 +4205,7 @@ struct rinf64
    int                 last;            /* the block in hand is the last */
    int                 held;            /* a literal the out had no room
                                            for, or -1 */
-   uint8_t             ring[RINF64_WINDOW]; /* what came before the out */
+   uint8_t            *ring;           /* streaming history, NULL for one-shot */
 };
 
 static const uint16_t rinf64_len_base[29] = {
@@ -4388,9 +4408,10 @@ static int rinf64_tables(struct rinf64 *s, int dynamic)
    return 0;
 }
 
-void *rinflate64_new(void)
+static struct rinf64 *rinf64_alloc(int streaming)
 {
-   struct rinf64 *s = (struct rinf64*)malloc(sizeof(*s));
+   struct rinf64 *s = (struct rinf64*)malloc(sizeof(*s)
+         + (streaming ? RINF64_WINDOW : 0));
    if (!s)
       return NULL;
    s->p           = NULL;
@@ -4403,10 +4424,16 @@ void *rinflate64_new(void)
    s->copy_dist   = 0;
    s->stored_left = 0;
    s->rpos        = 0;
+   s->ring        = streaming ? (uint8_t*)(s + 1) : NULL;
    s->state       = RINF64_HEADER;
    s->last        = 0;
    s->held        = -1;
    return s;
+}
+
+void *rinflate64_new(void)
+{
+   return rinf64_alloc(1);
 }
 
 void rinflate64_free(void *stream)
@@ -4420,32 +4447,17 @@ void rinflate64_free(void *stream)
 static INLINE size_t rinf64_copy(struct rinf64 *s, uint8_t *o, size_t a,
       uint32_t dist, uint32_t len)
 {
-   if (dist <= a)
+   if (dist > a && len)
    {
-      const uint8_t *f = o + a - dist;
-      if (dist >= len)
-         memmove(o + a, f, len);
-      else
-      {
-         uint32_t k;
-         for (k = 0; k < len; k++)
-            o[a + k] = f[k];
-      }
-      return a + len;
-   }
-   {
-      /* the part before the out, from the ring, then on in the out */
       uint32_t back = dist - (uint32_t)a;
-      uint32_t r    = (s->rpos - back) & (RINF64_WINDOW - 1);
-      uint32_t k    = 0;
-      for (; k < len && k < back; k++)
-      {
-         o[a + k] = s->ring[r];
-         r        = (r + 1) & (RINF64_WINDOW - 1);
-      }
-      for (; k < len; k++)
-         o[a + k] = o[a + k - dist];
+      uint32_t prefix = len < back ? len : back;
+      rinf_copy_history(o + a, s->ring, RINF64_WINDOW,
+            (s->rpos - back) & (RINF64_WINDOW - 1), prefix);
+      a += prefix;
+      len -= prefix;
    }
+   if (len)
+      rinf_copy_match(o + a, dist, len);
    return a + len;
 }
 
@@ -4550,12 +4562,12 @@ int rinflate64_process(void *stream, const uint8_t *in, size_t in_len,
       if (s->state == RINF64_STORED)
       {
          /* what the bit buffer holds first, then the input itself */
-         while (s->stored_left && s->n >= 8 && at < out_len)
+         if (s->stored_left && s->n >= 8 && at < out_len)
          {
-            out[at++]  = (uint8_t)s->bits;
-            s->bits  >>= 8;
-            s->n      -= 8;
-            s->stored_left--;
+            unsigned n = rinf_stored_prefix(out + at, out_len - at,
+                  &s->bits, s->n, &s->stored_left);
+            at += n;
+            s->n -= n * 8;
          }
          if (s->stored_left && at < out_len)
          {
@@ -4619,18 +4631,7 @@ int rinflate64_process(void *stream, const uint8_t *in, size_t in_len,
                dist = rinf64_dist_base[dsym] + rinf64_bits(s, rinf64_dist_extra[dsym]);
                if (dist <= at && len <= out_len - at)
                {
-                  /* within the out, and room for it: as a whole
-                   * stream decoded at once always is */
-                  uint8_t       *o = out + at;
-                  const uint8_t *f = o - dist;
-                  if (dist >= len)
-                     memmove(o, f, len);
-                  else
-                  {
-                     uint32_t k;
-                     for (k = 0; k < len; k++)
-                        o[k] = f[k];
-                  }
+                  rinf_copy_match(out + at, dist, len);
                   at += len;
                   continue;
                }
@@ -4660,7 +4661,8 @@ suspend:
          && s->p == s->end && s->state != RINF64_DONE
          && !s->copy_len && s->held < 0)
       goto error;
-   rinf64_keep(s, out, at);
+   if (ret == RDEFLATE_PROCESS_NEXT && s->ring)
+      rinf64_keep(s, out, at);
    s->total += at;
    if (consumed)
       *consumed = (size_t)(s->p - in);
@@ -4678,7 +4680,8 @@ error:
 int rinflate64_decode(uint8_t *dst, size_t dst_len,
       const uint8_t *src, size_t src_len, size_t *wrote)
 {
-   void  *z   = rinflate64_new();
+   /* All valid distances resolve in dst. There is no next call. */
+   void  *z   = rinf64_alloc(0);
    size_t got = 0;
    int    ret;
    if (wrote)

@@ -482,6 +482,8 @@ int main(void)
    /* Suspend within dynamic headers while the two alphabets share storage. */
    lane("byte", comp, comp_len, orig, DATA_SIZE, dst, DATA_SIZE, 1, false);
    lane("slice", comp, comp_len, orig, DATA_SIZE, dst, 1000, 4096, true);
+   /* Split long matches across short buffers and wrap the history ring. */
+   lane("short", comp, comp_len, orig, DATA_SIZE, dst, 127, 4096, true);
 
    /* dict: a primed ring ahead of the stream must not shift where the
     * stream's own history lies once the window is rebound */
