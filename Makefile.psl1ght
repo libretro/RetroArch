@@ -163,6 +163,13 @@ endif
 
 all: $(SELF_TARGET)
 
+# Language packs (PS3_LANG_PACKS): one object per intl header, compiled
+# with the build's own flags so its ids are this build's enum values.
+# A script cuts the pack out of the object.
+lang-obj/%.o: tools/ps3/lang_pack.c intl/msg_hash_%.h
+	@mkdir -p lang-obj
+	$(Q)$(CC) $(CFLAGS) -DLANG_HEADER=\"intl/msg_hash_$*.h\" -DLANG_IDS=msg_hash_$*_ids -DLANG_BLOB=msg_hash_$*_blob -c $< -o $@
+
 define INFO
 CXX: $(CXX)
 LDFLAGS: $(LDFLAGS)

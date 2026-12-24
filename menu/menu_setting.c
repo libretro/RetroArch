@@ -12984,6 +12984,51 @@ static void write_handler_logging_verbosity(rarch_setting_t *setting)
       command_event(rarch_cmd, NULL);
 }
 
+#ifdef PS3_LANG_PACKS
+#include <file/file_path.h>
+#include "../tasks/task_file_transfer.h"
+
+static void cb_ps3_lang_pack(retro_task_t *task, void *task_data,
+      void *user_data, const char *err)
+{
+   /* Read the pack that has arrived for the language now chosen */
+   struct menu_state *menu_st = menu_state_get_ptr();
+   msg_hash_set_uint(MSG_HASH_USER_LANGUAGE,
+         *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE));
+   font_driver_reload_fonts();
+   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+}
+
+/* Takes the chosen language's pack into use, after fetching it from
+ * this version's release when the install directory has none for
+ * this version */
+static void ps3_lang_pack_use(void)
+{
+   char path[PATH_MAX_LENGTH];
+   char dir[PATH_MAX_LENGTH];
+   char url[PATH_MAX_LENGTH];
+   char name[32];
+   settings_t *settings = config_get_ptr();
+   unsigned lang        = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE);
+
+   msg_hash_set_uint(MSG_HASH_USER_LANGUAGE, lang);
+   if (lang == RETRO_LANGUAGE_ENGLISH)
+      return;
+   if (msg_hash_ps3_lang_pack_held(lang))
+      return;
+   msg_hash_ps3_lang_pack_path(lang, path, sizeof(path));
+
+   msg_hash_ps3_lang_pack_name(lang, name, sizeof(name));
+   fill_pathname_join(url, settings->paths.network_buildbot_url, name,
+         sizeof(url));
+   fill_pathname_basedir(dir, path, sizeof(dir));
+   path_mkdir(dir);
+   command_event(CMD_EVENT_NETWORK_INIT, NULL);
+   task_push_http_download_file(url, path, false,
+         "Downloading language", cb_ps3_lang_pack, NULL);
+}
+#endif
+
 static void general_write_handler(rarch_setting_t *setting)
 {
    int reinit_flags = DRIVERS_CMD_ALL;
@@ -13165,6 +13210,9 @@ static void general_write_handler(rarch_setting_t *setting)
           * makes the derived metrics recompute on the next frame.
           * A context reset would do it too, at the cost of tearing
           * down video, audio and input to change a typeface. */
+#ifdef PS3_LANG_PACKS
+         ps3_lang_pack_use();
+#endif
          font_driver_reload_fonts();
          break;
       case MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER:

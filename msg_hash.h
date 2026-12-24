@@ -35609,6 +35609,15 @@ unsigned *msg_hash_get_uint(enum msg_hash_action type);
 
 void msg_hash_set_uint(enum msg_hash_action type, unsigned val);
 
+#ifdef PS3_LANG_PACKS
+/* A language's pack: its file name, and its place in the install
+ * directory */
+void msg_hash_ps3_lang_pack_name(unsigned lang, char *s, size_t len);
+void msg_hash_ps3_lang_pack_path(unsigned lang, char *s, size_t len);
+/* False as well for a pack another version left behind */
+bool msg_hash_ps3_lang_pack_held(unsigned lang);
+#endif
+
 /* Changes whenever msg_hash_to_str() may return other strings for the
  * same ids (a language switch); never zero.  Lets a cache keyed by
  * those strings know when to rebuild. */
