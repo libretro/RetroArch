@@ -884,13 +884,12 @@ typedef struct
 
    struct
    {
-      D3D12Resource                   ubo;
-      D3D12_CONSTANT_BUFFER_VIEW_DESC ubo_view;
       D3D12Resource                   vbo;
       D3D12_VERTEX_BUFFER_VIEW        vbo_view;
       D3D12_VIEWPORT                  viewport;
       D3D12_RECT                      scissorRect;
-      int                             rotation;
+      unsigned                        rotation;
+      unsigned                        mvp_stale;
    } frame;
 
    /* GET_CURRENT_SOFTWARE_FRAMEBUFFER's upload buffers, lent to the core
@@ -1513,16 +1512,30 @@ static D3D12_GPU_VIRTUAL_ADDRESS d3d12_cb_slot(
 #define D3D12_HDR_GAME_OFFSET D3D12_CB_STRIDE(sizeof(d3d12_uniform_t))
 #define D3D12_HDR_POST_OFFSET (D3D12_HDR_GAME_OFFSET + D3D12_CB_STRIDE(sizeof(dxgi_hdr_uniform_t)))
 #define D3D12_HDR_SPRITE_OFFSET (D3D12_HDR_POST_OFFSET + D3D12_CB_STRIDE(sizeof(dxgi_hdr_uniform_t)))
-#define D3D12_SLOT_BYTES (D3D12_HDR_SPRITE_OFFSET + D3D12_CB_STRIDE(4 * sizeof(float)))
+#define D3D12_MVP_OFFSET (D3D12_HDR_SPRITE_OFFSET + D3D12_CB_STRIDE(4 * sizeof(float)))
 #else
-#define D3D12_SLOT_BYTES sizeof(d3d12_uniform_t)
+#define D3D12_MVP_OFFSET D3D12_CB_STRIDE(sizeof(d3d12_uniform_t))
 #endif
+#define D3D12_SLOT_BYTES (D3D12_MVP_OFFSET + D3D12_CB_STRIDE(sizeof(math_matrix_4x4)))
 
 /* The frame fence protects this slot. Its projection stays fixed. */
 static d3d12_uniform_t *d3d12_effect_slot(d3d12_video_t *d3d12, unsigned slot)
 {
    return (d3d12_uniform_t*)(d3d12->ubo_mapped
          + (size_t)slot * D3D12_CB_STRIDE(d3d12->ubo_view.SizeInBytes));
+}
+
+/* Upload only when the stock draw uses this slot after a rotation. */
+static D3D12_GPU_VIRTUAL_ADDRESS d3d12_frame_mvp(d3d12_video_t *d3d12)
+{
+   unsigned slot = d3d12->queue.slot;
+   if (d3d12->frame.mvp_stale & (1u << slot))
+   {
+      uint8_t *base = (uint8_t*)d3d12_effect_slot(d3d12, slot);
+      memcpy(base + D3D12_MVP_OFFSET, &d3d12->mvp, sizeof(d3d12->mvp));
+      d3d12->frame.mvp_stale &= ~(1u << slot);
+   }
+   return d3d12_cb_slot(&d3d12->ubo_view, slot) + D3D12_MVP_OFFSET;
 }
 
 static void d3d12_effect_write(d3d12_video_t *d3d12, unsigned slot,
@@ -4857,34 +4870,25 @@ static void d3d12_set_filtering(void* data, unsigned index, bool smooth, bool ct
 
 static void d3d12_gfx_set_rotation(void* data, unsigned rotation)
 {
-   math_matrix_4x4* mvp;
-   float radians, cosine, sine;
-   D3D12_RANGE      read_range;
-   d3d12_video_t*   d3d12      = (d3d12_video_t*)data;
-
-   if (!d3d12)
+   d3d12_video_t *d3d12 = (d3d12_video_t*)data;
+   if (!d3d12 || rotation == d3d12->frame.rotation)
       return;
 
-   /* frame.ubo is rewritten below: the last frame is done reading it */
-   d3d12_fence_wait(d3d12, d3d12->queue.frameSignal);
-   d3d12->frame.rotation = rotation;
-
-   radians                 = d3d12->frame.rotation * (M_PI / 2.0f);
-   cosine                  = cosf(radians);
-   sine                    = sinf(radians);
-   video_mvp_affine(d3d12->mvp.data, d3d12->unit_mvp.data,
-         cosine, -sine, sine, cosine, 0, 0, 0);
-
-   read_range.Begin            = 0;
-   read_range.End              = 0;
-   /* (a removed device maps nothing) */
-   mvp                         = NULL;
-   if (     SUCCEEDED(D3D12Map(d3d12->frame.ubo, 0, &read_range, (void**)&mvp))
-         && mvp)
+   if (!rotation)
    {
-      *mvp                     = d3d12->mvp;
-      D3D12Unmap(d3d12->frame.ubo, 0, NULL);
+      d3d12->mvp = d3d12->unit_mvp;
+      d3d12->mvp.data[10] = 0.0f;
    }
+   else
+   {
+      float radians = rotation * (M_PI / 2.0f);
+      float cosine  = cosf(radians);
+      float sine    = sinf(radians);
+      video_mvp_affine(d3d12->mvp.data, d3d12->unit_mvp.data,
+            cosine, -sine, sine, cosine, 0, 0, 0);
+   }
+   d3d12->frame.rotation  = rotation;
+   d3d12->frame.mvp_stale = (1u << D3D12_FRAMES) - 1u;
 }
 
 static void d3d12_update_viewport(d3d12_video_t *d3d12, bool force_full)
@@ -6857,7 +6861,6 @@ static void d3d12_gfx_free(void* data)
    Release(d3d12->hdr.pso_readback);
 #endif
 
-   Release(d3d12->frame.ubo);
    Release(d3d12->frame.vbo);
    Release(d3d12->filter.history[0].handle);
    Release(d3d12->filter.history[0].upload_buffer);
@@ -8311,10 +8314,6 @@ static void *d3d12_gfx_init(const video_info_t* video)
    d3d12_cb_create(d3d12->device, d3d12->cpu_write_heap, &d3d12->ubo_view,
          D3D12_SLOT_BYTES, &d3d12->ubo);
 
-   d3d12->frame.ubo_view.SizeInBytes = sizeof(d3d12_uniform_t);
-   d3d12->frame.ubo_view.BufferLocation =
-      d3d12_create_buffer(d3d12->device, d3d12->cpu_write_heap, d3d12->frame.ubo_view.SizeInBytes, &d3d12->frame.ubo);
-
    video_mvp_unit(d3d12->unit_mvp.data, 0);
 
    d3d12->effect_width  = d3d12->chain.viewport.Width;
@@ -8372,6 +8371,7 @@ static void *d3d12_gfx_init(const video_info_t* video)
       d3d12->identity = identity;
    }
 
+   d3d12->frame.rotation = ~0u;
    d3d12_gfx_set_rotation(d3d12, 0);
    video_driver_set_output_dims(d3d12->vp.full_dims);
    d3d12->chain.viewport.Width  = VIDEO_SCALE_W(d3d12->vp.full_dims);
@@ -12377,13 +12377,14 @@ static void d3d12_window_hdr_encode(d3d12_video_t *d3d12,
    unsigned made                = win->hdr_made;
    if (!ubo)
       return;
-   *ubo                         = d3d12->hdr.ubo_values;
    ubo->mvp                     = d3d12->unit_mvp;
    ubo->source_size.width       = (float)VIDEO_SCALE_W(dims);
    ubo->source_size.height      = (float)VIDEO_SCALE_H(dims);
    ubo->output_size.width       = (float)VIDEO_SCALE_W(dims);
    ubo->output_size.height      = (float)VIDEO_SCALE_H(dims);
    ubo->paper_white_nits        = values->paper_white_nits;
+   ubo->subpixel_layout         = d3d12->hdr.ubo_values.subpixel_layout;
+   ubo->expand_gamut            = d3d12->hdr.ubo_values.expand_gamut;
    ubo->scanlines               = 0.0f;
    ubo->inverse_tonemap         = 0.0f;
    ubo->hdr10                   = 0.0f;
@@ -13899,7 +13900,7 @@ recording_resize_deferred:;
 
          cmd->lpVtbl->SetGraphicsRootConstantBufferView(
                cmd, ROOT_ID_UBO,
-               d3d12->frame.ubo_view.BufferLocation);
+               d3d12_frame_mvp(d3d12));
       }
 
       /* The core's own texture when the frame was handed over that way

@@ -35,7 +35,7 @@ struct resource
       HRESULT (*Map)(resource_t*, UINT, const D3D12_RANGE*, void**);
       void (*Unmap)(resource_t*, UINT, const D3D12_RANGE*);
    } *lpVtbl;
-   uint8_t data[3584];
+   uint8_t data[4096];
 };
 typedef resource_t *D3D12Resource;
 static unsigned buffer_maps;
@@ -197,6 +197,8 @@ typedef struct
    struct { dxgi_hdr_uniform_t ubo_values; } hdr;
    uint8_t *ubo_mapped;
    d3d12_effect_params_t ubo_written;
+   math_matrix_4x4 mvp;
+   struct { unsigned mvp_stale; } frame;
    unsigned ubo_stale;
 } d3d12_video_t;
 
@@ -413,7 +415,13 @@ int main(void)
       float ribbon[200] = {1.0f};
       dxgi_hdr_uniform_t game, post, other;
       assert(D3D12_HDR_GAME_OFFSET == 1024 && D3D12_HDR_POST_OFFSET == 1280);
-      assert(D3D12_HDR_SPRITE_OFFSET == 1536 && D3D12_SLOT_BYTES == 1792);
+      assert(D3D12_HDR_SPRITE_OFFSET == 1536 && D3D12_MVP_OFFSET == 1792);
+      assert(D3D12_SLOT_BYTES == 2048);
+      d3d12.frame.mvp_stale = 3u;
+      d3d12.mvp.data[0] = 2.0f;
+      assert(d3d12_frame_mvp(&d3d12) == 0x10000 + slot * D3D12_SLOT_BYTES + D3D12_MVP_OFFSET);
+      assert(!memcmp((uint8_t*)current + D3D12_MVP_OFFSET, &d3d12.mvp, sizeof(d3d12.mvp)));
+      assert(d3d12.frame.mvp_stale == (1u << (slot ^ 1)));
       d3d12.hdr.ubo_values.mvp.data[0] = 2.0f;
       d3d12_hdr_init_slots(&d3d12);
       d3d12.hdr.ubo_values.mvp.data[0] = 9.0f;
@@ -444,7 +452,10 @@ int main(void)
       assert(!memcmp(&next->params, &current->params, sizeof(next->params)));
       assert(current->mvp.data[0] == 2.0f && next->mvp.data[0] == 2.0f);
       assert(next->ribbon[0][0] == 3.0f);
-      assert(d3d12_cb_slot(&d3d12.ubo_view, 1) == 0x10000 + 1792);
+      assert(d3d12_cb_slot(&d3d12.ubo_view, 1) == 0x10000 + 2048);
+      d3d12_frame_mvp(&d3d12);
+      assert(!d3d12.frame.mvp_stale);
+      assert(!memcmp((uint8_t*)next + D3D12_MVP_OFFSET, &d3d12.mvp, sizeof(d3d12.mvp)));
    }
 
    /* An upload buffer still read by a frame in flight */

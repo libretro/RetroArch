@@ -980,7 +980,8 @@ typedef struct
       D3D11Buffer     vbo;
       D3D11Buffer     ubo;
       D3D11_VIEWPORT  viewport;
-      int             rotation;
+      unsigned        rotation;
+      bool            rotation_valid;
    } frame;
 
 
@@ -4006,7 +4007,7 @@ static void d3d11_gfx_set_rotation(void* data, unsigned rotation)
    D3D11_MAPPED_SUBRESOURCE mapped_ubo;
    d3d11_video_t*  d3d11   = (d3d11_video_t*)data;
 
-   if (!d3d11)
+   if (!d3d11 || (d3d11->frame.rotation_valid && d3d11->frame.rotation == rotation))
       return;
 
    radians                 = rotation * (M_PI / 2.0f);
@@ -4015,12 +4016,16 @@ static void d3d11_gfx_set_rotation(void* data, unsigned rotation)
    video_mvp_affine(d3d11->mvp.data, d3d11->ubo_values.mvp.data,
          cosine, -sine, sine, cosine, 0, 0, 0);
 
-   d3d11->context->lpVtbl->Map(
-         d3d11->context, (D3D11Resource)d3d11->frame.ubo, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped_ubo);
-   if (mapped_ubo.pData)
+   /* Retry after a failed upload, even if the caller switches back. */
+   d3d11->frame.rotation_valid = false;
+   if (SUCCEEDED(d3d11->context->lpVtbl->Map(
+            d3d11->context, (D3D11Resource)d3d11->frame.ubo, 0,
+            D3D11_MAP_WRITE_DISCARD, 0, &mapped_ubo)))
    {
       *(math_matrix_4x4*)mapped_ubo.pData = d3d11->mvp;
       d3d11->context->lpVtbl->Unmap(d3d11->context, (D3D11Resource)d3d11->frame.ubo, 0);
+      d3d11->frame.rotation       = rotation;
+      d3d11->frame.rotation_valid = true;
    }
 }
 
@@ -6040,6 +6045,7 @@ static void *d3d11_gfx_init(const video_info_t* video)
    {
       D3D11_SUBRESOURCE_DATA ubo_data;
       D3D11_BUFFER_DESC      desc;
+      const float unit_z       = d3d11->ubo_values.mvp.data[10];
       desc.ByteWidth           = sizeof(d3d11->ubo_values);
       desc.Usage               = D3D11_USAGE_DYNAMIC;
       desc.BindFlags           = D3D11_BIND_CONSTANT_BUFFER;
@@ -6053,11 +6059,18 @@ static void *d3d11_gfx_init(const video_info_t* video)
 
       d3d11->device->lpVtbl->CreateBuffer(d3d11->device, &desc, &ubo_data,
             &d3d11->ubo);
-      d3d11->device->lpVtbl->CreateBuffer(d3d11->device, &desc, NULL,
-            &d3d11->frame.ubo);
-   }
 
-   d3d11_gfx_set_rotation(d3d11, 0);
+      /* The stock shader uses the prefix only. Flatten Z for rotation. */
+      desc.ByteWidth = offsetof(d3d11_uniform_t, ribbon);
+      d3d11->ubo_values.mvp.data[10] = 0.0f;
+      d3d11->mvp = d3d11->ubo_values.mvp;
+      if (FAILED(d3d11->device->lpVtbl->CreateBuffer(d3d11->device,
+                  &desc, &ubo_data, &d3d11->frame.ubo)))
+         goto error;
+      d3d11->ubo_values.mvp.data[10] = unit_z;
+      d3d11->frame.rotation       = 0;
+      d3d11->frame.rotation_valid = true;
+   }
 
 #ifdef HAVE_DXGI_HDR
    if (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
@@ -10478,14 +10491,15 @@ static void d3d11_window_hdr_encode(d3d11_video_t *d3d11,
       return;
    {
       dxgi_hdr_uniform_t *ubo     = (dxgi_hdr_uniform_t*)mapped.pData;
-      *ubo                        = d3d11->hdr.ubo_values;
       ubo->mvp                    = d3d11->ubo_values.mvp;
       ubo->source_size.width      = (float)VIDEO_SCALE_W(dims);
       ubo->source_size.height     = (float)VIDEO_SCALE_H(dims);
       ubo->output_size.width      = (float)VIDEO_SCALE_W(dims);
       ubo->output_size.height     = (float)VIDEO_SCALE_H(dims);
       ubo->paper_white_nits       = values->paper_white_nits;
+      ubo->subpixel_layout        = d3d11->hdr.ubo_values.subpixel_layout;
       ubo->scanlines              = 0.0f;
+      ubo->expand_gamut           = d3d11->hdr.ubo_values.expand_gamut;
       ubo->inverse_tonemap        = 0.0f;
       ubo->hdr10                  = 0.0f;
       ubo->hdr_mode               = 0;
