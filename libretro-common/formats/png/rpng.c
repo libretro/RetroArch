@@ -3357,6 +3357,10 @@ static int rpng_reverse_filter_init(const struct png_ihdr *ihdr,
           * full image does not fit. Earlier passes have released it. */
          if (pngp->pass_pos == ARRAY_SIZE(rpng_passes) - 1)
          {
+            /* Full-width odd rows have a regular output stride.
+             * Callback buffers cannot retain a direct predictor. */
+            if (!pngp->half)
+               pngp->ihdr.interlace = 0;
             if (pngp->ring_size < pngp->inflate_buf_size)
             {
                size_t line = (size_t)pass_pitch + 1;
@@ -3852,7 +3856,7 @@ static INLINE void rpng_reverse_filter_convert(uint32_t *data,
  * identity (rpng_reverse_filter_copy_line_rgba's memcpy).  Every
  * kernel reads raw and writes the line it is given, so the output row
  * is that line and the row above it the prev, and the copy out of the
- * inflate ring is gone.  Interlaced images keep the ring path. */
+ * inflate ring is gone.  Scattered passes keep the ring path. */
 static INLINE int rpng_unfilter_direct(const struct png_ihdr *ihdr,
       const struct rpng_process *pngp)
 {
@@ -4210,7 +4214,8 @@ static int rpng_reverse_filter_adam7_iterate(uint32_t **data_,
    /* Keep borrowed output intact until the inflater has saved its
     * history at the slice boundary, or the whole image is ready. */
    if (pngp->borrowed_end && pngp->avail_out
-         && !(pngp->flags & RPNG_PROCESS_FLAG_INFLATE_INITIALIZED))
+         && !(pngp->flags & (RPNG_PROCESS_FLAG_INFLATE_INITIALIZED
+               | RPNG_PROCESS_FLAG_P7_RING)))
       return RPNG_FILTER_WAIT;
 
    if ((ret = rpng_reverse_filter_init(ihdr, pngp)) == 1)
@@ -4483,6 +4488,9 @@ static int rpng_load_image_argb_process_inflate_init(
       slice = (uint32_t)bound;
       if (!slice)  /* ring momentarily full; filters must drain first */
          return 0;
+      /* The seventh pass saves its raw history at each full wrap. */
+      if (bounded && !flat && !wpos)
+         process->borrowed_end = 0;
       /* After wrapping, only the space released by the filter is
        * writable. Grow that binding as more rows are released, so
        * backward distances still address the same ring. */
@@ -4502,12 +4510,14 @@ static int rpng_load_image_argb_process_inflate_init(
              && process->stream_backend->define(process->stream,
                    single ? "output_history" : "output_ring", slice)))
          process->borrowed_end = process->inflated_total + slice;
-      /* Passes 1-6 already wait for all their samples. Pass 7
-       * filters rows as they arrive, so it cannot promise this. */
-      else if (bounded && flat && process->pass_size <= UINT32_MAX
+      /* Passes 1-6 retain every sample. In pass 7 only direct RGBA
+       * leaves the raw samples intact as each row is delivered. */
+      else if (bounded && (flat || rpng_unfilter_direct(&process->ihdr, process))
+            && process->pass_size <= UINT32_MAX
             && process->stream_backend->define
             && process->stream_backend->define(process->stream,
-                  "defer_window", (uint32_t)process->pass_size))
+                  "defer_window", (uint32_t)(flat ? process->pass_size
+                                                 : process->ring_size)))
          process->borrowed_end = process->inflated_total + slice;
    }
 

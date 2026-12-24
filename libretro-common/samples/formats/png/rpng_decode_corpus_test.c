@@ -1085,6 +1085,15 @@ int main(void)
             check_image_mode(&formats[big_fmts[i]],  701, 300, ft, 1);
             n += 2;
          }
+      /* Direct RGBA8 keeps pass seven's raw history across input
+       * fragments, output extensions and a wrap on an odd width. */
+      decode_rgba = 1;
+      for (ft = 0; ft < 5; ft++)
+      {
+         check_image_mode(&formats[13], 701, 301, ft, 1);
+         n++;
+      }
+      decode_rgba = 0;
       check_image_mode(&formats[14], 1, 32769, 4, 1);
       check_image_mode(&formats[13], 65537, 1, 1, 1);
       check_image_mode(&formats[4], 701, 301, 3, 1);
