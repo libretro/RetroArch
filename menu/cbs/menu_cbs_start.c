@@ -785,7 +785,8 @@ static int action_start_core_load(
          sizeof(core_path));
 
    return action_ok_push_core_information_list(
-         core_path, label, type, idx, entry_idx);
+         path_is_absolute(path) ? path : core_path,
+         label, type, idx, entry_idx);
 }
 
 #ifdef HAVE_NETWORKING
