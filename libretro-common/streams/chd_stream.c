@@ -142,12 +142,14 @@ chdstream_get_meta(chd_file *chd, int idx, metadata_t *md)
    uint32_t meta_size = 0;
    chd_error err;
 
-   meta[0] = '\0';
+   /* The entries are the file's and need not end in a NUL, so the last
+    * byte is kept out of their reach */
+   memset(meta, 0, sizeof(meta));
 
    memset(md, 0, sizeof(*md));
 
    err = chd_get_metadata(chd, CDROM_TRACK_METADATA2_TAG, idx, meta,
-         sizeof(meta), &meta_size, NULL, NULL);
+         sizeof(meta) - 1, &meta_size, NULL, NULL);
 
    if (err == CHDERR_NONE)
    {
@@ -197,7 +199,7 @@ chdstream_get_meta(chd_file *chd, int idx, metadata_t *md)
    }
 
    err = chd_get_metadata(chd, CDROM_TRACK_METADATA_TAG, idx, meta,
-         sizeof(meta), &meta_size, NULL, NULL);
+         sizeof(meta) - 1, &meta_size, NULL, NULL);
 
    if (err == CHDERR_NONE)
    {
@@ -243,7 +245,7 @@ chdstream_get_meta(chd_file *chd, int idx, metadata_t *md)
    }
 
    err = chd_get_metadata(chd, GDROM_TRACK_METADATA_TAG, idx, meta,
-         sizeof(meta), &meta_size, NULL, NULL);
+         sizeof(meta) - 1, &meta_size, NULL, NULL);
 
    if (err == CHDERR_NONE)
    {
@@ -330,7 +332,7 @@ chdstream_get_meta(chd_file *chd, int idx, metadata_t *md)
    }
 
    err = chd_get_metadata(chd, DVD_METADATA_TAG, idx, meta,
-         sizeof(meta), &meta_size, NULL, NULL);
+         sizeof(meta) - 1, &meta_size, NULL, NULL);
 
    if (err == CHDERR_NONE)
    {

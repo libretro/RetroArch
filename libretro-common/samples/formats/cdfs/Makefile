@@ -8,8 +8,6 @@ TARGET_TEST4 := cdfs_file_test$(EXE)
 
 LIBRETRO_COMM_DIR := ../../..
 
-SOURCES := cdfs_dir_record_test.c
-
 # The pure-API test links the real cdfs.c and drives it entirely over
 # memory streams, so it needs the intfstream stack (which in turn pulls
 # in the file/rzip/deflate backends it can dispatch to at runtime).
@@ -41,7 +39,8 @@ TEST2_SOURCES := \
 	$(LIBRETRO_COMM_DIR)/time/rtime.c \
 	$(LIBRETRO_COMM_DIR)/lists/string_list.c
 
-OBJS := $(SAMPLE_OBJDIR)/cdfs_dir_record_test.o
+OBJS := $(SAMPLE_OBJDIR)/cdfs_dir_record_test.o \
+	$(call sample_objs,$(LIBRETRO_COMM_DIR)/compat/compat_strl.o)
 TEST2_OBJS := $(SAMPLE_OBJDIR)/cdfs_pure_api_test.o $(call sample_objs,$(filter-out cdfs_pure_api_test.o,$(TEST2_SOURCES:.c=.o)))
 
 CFLAGS += -Wall -pedantic -std=gnu99 -g1 -O0 -I$(LIBRETRO_COMM_DIR)/include
@@ -61,6 +60,10 @@ TEST4_OBJS := $(SAMPLE_OBJDIR)/cdfs_file_test.o $(call sample_objs,$(filter-out 
 ifeq ($(OS),Windows_NT)
    LDLIBS += -lwinmm
 endif
+
+$(SAMPLE_OBJDIR)/cdfs_dir_record_test.o: cdfs_dir_record_test.c $(LIBRETRO_COMM_DIR)/formats/cdfs/cdfs.c $(LIBRETRO_COMM_DIR)/include/formats/cdfs.h
+	@mkdir -p $(@D)
+	$(CC) -c -o $@ $< $(CFLAGS)
 
 $(SAMPLE_OBJDIR)/cdfs_io_error_test.o: cdfs_io_error_test.c $(LIBRETRO_COMM_DIR)/formats/cdfs/cdfs.c $(LIBRETRO_COMM_DIR)/include/formats/cdfs.h
 	@mkdir -p $(@D)

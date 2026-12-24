@@ -11,9 +11,7 @@ TARGET_TEST6   := rchd_write_test$(EXE)
 
 LIBRETRO_COMM_DIR := ../../..
 
-SOURCES := chd_meta_overflow_test.c
-
-OBJS := $(SOURCES:.c=.o)
+OBJS := chd_meta_overflow_test.o
 
 # chd_stream.c over rchd, opened and read on two threads at once, and
 # decoding ahead; rchd with the codecs Makefile.common builds it with.
@@ -87,7 +85,11 @@ $(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
 	@mkdir -p $(@D)
 	$(CC) -c -o $@ $< $(CFLAGS) $(THREADS_CFLAGS)
 
-$(TARGET): $(OBJS)
+# chd_stream.c in its libchdr build, over a libchdr that is the test
+chd_meta_overflow_test.o: chd_meta_overflow_test.c $(LIBRETRO_COMM_DIR)/streams/chd_stream.c
+	$(CC) -c -o $@ $< $(CFLAGS) -Wno-unused-function -I$(LIBRETRO_COMM_DIR)/include -DHAVE_CHD
+
+$(TARGET): $(OBJS) $(call sample_objs,$(LIBRETRO_COMM_DIR)/compat/compat_strl.o)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
 $(TARGET_TEST): $(SAMPLE_OBJDIR)/chd_stream_threads_test.o $(THREADS_OBJS)

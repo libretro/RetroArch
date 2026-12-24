@@ -20,252 +20,247 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-/* Regression test for the directory-record iterator bounds in
- * libretro-common/formats/cdfs/cdfs.c::cdfs_find_file.
+/* The directory records of libretro-common/formats/cdfs/cdfs.c.
  *
- * The function reads a 2048-byte ECMA-119 directory sector
- * from the disc image into a stack buffer and walks the
- * variable-length records:
+ * A record's length, name length, extent and size are the disc image's
+ * (.iso, .bin, .cue, .chd), and the sector they are in is walked in a
+ * buffer of exactly its 2048 bytes: under ASan a step past it fails.
  *
- *   while (tmp < buffer + sizeof(buffer))
- *   {
- *      if (!*tmp) break;
- *      if (tmp[33 + path_length] == ';' || tmp[33 + path_length] == '\0')
- *         ...
- *      tmp += tmp[0];
- *   }
- *
- * Pre-this-patch the loop had three composable issues:
- *
- *  1. The guard tmp < buffer + sizeof(buffer) only confirmed
- *     the record header byte was in bounds.  tmp[33 +
- *     path_length] could read past the buffer end, leaking
- *     up to ~32 bytes of adjacent stack into the comparison.
- *
- *  2. tmp[2..4] and tmp[10..13] were read after a successful
- *     filename comparison, with the same shape problem -- a
- *     record positioned near the buffer end produced
- *     attacker-influenced stack bytes flowing into `sector`
- *     (which redirects the next intfstream_read) and
- *     `file->size`.
- *
- *  3. The advance "tmp += tmp[0]" with tmp[0] attacker-
- *     controlled could land tmp anywhere up to 255 bytes
- *     past the safe range.  A record that claimed length
- *     less than 33 + filename_length + 1 (the minimum legal
- *     ECMA-119 record size) was a primitive for jumping the
- *     iterator to an unsafe offset.
- *
- * Reachability: user loads a malicious .iso/.bin/.cue.  Same
- * threat class as other disc-image bugs (CHD, BSV).
- *
- * Fix: tighten the loop guard to require the entire record
- * (header through tmp[33 + path_length]) to fit, and require
- * the record's claimed length to be >= 33 + path_length + 1
- * before doing the filename comparison.
- *
- * IMPORTANT: this test keeps a verbatim copy of the post-fix
- * loop predicate.  If cdfs.c's loop amends, the copy below
- * must follow.  Convention used by the other regression
- * tests under libretro-common/samples/.
+ * The test includes cdfs.c and is the stream that it reads from.
  */
 
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>   /* strncasecmp */
 
-#define SECTOR_SIZE 2048
+#include "../../../formats/cdfs/cdfs.c"
 
-static int failures = 0;
+#define SECTOR_SIZE  2048
+#define ROOT_SECTOR  18
+#define SECTORS      32
 
-/* === verbatim copy of the post-fix iterator from
- *     libretro-common/formats/cdfs/cdfs.c::cdfs_find_file.
- *     If cdfs.c amends, this copy must follow. ===
- *
- * Returns the matched record's "sector" value (tmp[2..4])
- * on success, -1 if no record matches, -2 if the loop
- * would have run off the buffer. */
-static int find_dir_record(const uint8_t *buffer,
-      size_t buffer_size, const char *path)
+static int      failures = 0;
+static uint8_t  image[SECTORS * SECTOR_SIZE];
+static int64_t  image_pos;
+static unsigned reads;
+
+int64_t intfstream_seek(intfstream_t *stream, int64_t offset, int whence)
 {
-   const uint8_t *tmp = buffer;
-   size_t path_length = strlen(path);
-
-   while (   tmp < buffer + buffer_size
-          && (size_t)(tmp - buffer) + 33 + path_length < buffer_size)
-   {
-      if (!*tmp)
-         break;
-
-      if (tmp[0] < 33 + path_length + 1)
-         break;
-
-      if (        (tmp[33 + path_length] == ';'
-               || (tmp[33 + path_length] == '\0'))
-               &&  strncasecmp((const char*)(tmp + 33), path, path_length) == 0)
-      {
-         return tmp[2] | (tmp[3] << 8) | (tmp[4] << 16);
-      }
-
-      tmp += tmp[0];
-   }
-
-   return -1;
+   (void)stream; (void)whence;
+   image_pos = offset;
+   return offset <= (int64_t)sizeof(image) ? 0 : -1;
 }
-/* === end verbatim copy === */
-
-/* Build a single legitimate directory record into `out`.
- * Returns the record's length. */
-static size_t build_record(uint8_t *out, const char *filename,
-      uint32_t sector, uint32_t size)
+int64_t intfstream_read(intfstream_t *stream, void *s, uint64_t len)
 {
-   size_t fn_len    = strlen(filename);
-   size_t total     = 33 + fn_len + 1;  /* +1 for ';' */
+   (void)stream;
+   reads++;
+   if (image_pos + (int64_t)len > (int64_t)sizeof(image))
+      return -1;
+   memcpy(s, image + image_pos, (size_t)len);
+   return (int64_t)len;
+}
+int64_t intfstream_get_size(intfstream_t *stream)
+{
+   (void)stream;
+   return sizeof(image);
+}
+uint32_t intfstream_get_frame_size(intfstream_t *stream)
+{
+   (void)stream;
+   return 0;
+}
+int intfstream_close(intfstream_t *stream)
+{
+   (void)stream;
+   return 0;
+}
+
+static void put32(uint8_t *at, uint32_t v)
+{
+   int i;
+   for (i = 0; i < 4; i++)
+      at[i] = (uint8_t)(v >> (i * 8));
+}
+
+static uint8_t *sector(unsigned n) { return image + n * SECTOR_SIZE; }
+
+/* An empty disc whose root directory is @size bytes at ROOT_SECTOR */
+static void new_disc(uint32_t size)
+{
+   memset(image, 0, sizeof(image));
+   put32(sector(16) + 158, ROOT_SECTOR);
+   put32(sector(16) + 166, size);
+}
+
+/* Writes a record for @name and returns its length */
+static size_t build_record(uint8_t *out, const char *name,
+      uint32_t extent, uint32_t size)
+{
+   size_t name_len = strlen(name);
+   size_t total    = 33 + name_len;
    memset(out, 0, total);
-   out[0]           = (uint8_t)total;
-   /* sector at bytes 2..4 (little-endian 24-bit) */
-   out[2]           = (uint8_t)(sector & 0xff);
-   out[3]           = (uint8_t)((sector >> 8) & 0xff);
-   out[4]           = (uint8_t)((sector >> 16) & 0xff);
-   /* size at bytes 10..13 */
-   out[10]          = (uint8_t)(size & 0xff);
-   out[11]          = (uint8_t)((size >> 8) & 0xff);
-   out[12]          = (uint8_t)((size >> 16) & 0xff);
-   out[13]          = (uint8_t)((size >> 24) & 0xff);
-   memcpy(out + 33, filename, fn_len);
-   out[33 + fn_len] = ';';
+   out[0]          = (uint8_t)total;
+   put32(out + 2, extent);
+   put32(out + 10, size);
+   out[32]         = (uint8_t)name_len;
+   memcpy(out + 33, name, name_len);
    return total;
 }
 
-/* ---- tests ---- */
-
-static void test_finds_legitimate_record(void)
+/* The extent @path is found at, or -1 */
+static int find(const char *path, uint64_t *size)
 {
-   uint8_t buffer[SECTOR_SIZE];
-   size_t  off;
-   int     rv;
-   memset(buffer, 0, sizeof(buffer));
-   off = build_record(buffer, "FOO", 0x123456, 1024);
-   /* terminator: a 0-length record marks end-of-records */
-   buffer[off] = 0;
+   static cdfs_file_t file;
+   cdfs_track_t track;
+   memset(&track, 0, sizeof(track));
+   track.stream             = (intfstream_t*)&track;
+   track.stream_sector_size = SECTOR_SIZE;
+   reads                    = 0;
+   if (!cdfs_open_file(&file, &track, path))
+      return -1;
+   if (size)
+      *size = file.size;
+   return file.first_sector;
+}
 
-   rv = find_dir_record(buffer, sizeof(buffer), "FOO");
-   if (rv != 0x123456)
+static void check(const char *what, int cond)
+{
+   if (cond)
+      printf("[SUCCESS] %s\n", what);
+   else
    {
-      printf("[ERROR] legitimate record: rv=0x%x, want 0x123456\n", rv);
+      printf("[ERROR] %s\n", what);
       failures++;
    }
-   else
-      printf("[SUCCESS] legitimate record found and decoded correctly\n");
 }
 
-static void test_record_at_buffer_end_does_not_oob(void)
+static void test_finds_records(void)
 {
-   /* Fill the buffer with single-byte-length records so the
-    * iterator walks 1 byte at a time, then place a non-zero
-    * byte close to the end so the guard would have allowed
-    * the body to run pre-fix.  Allocate the buffer as exactly
-    * SECTOR_SIZE bytes on the heap with no slack so ASan
-    * flags any read past the end. */
-   uint8_t *buffer = (uint8_t*)malloc(SECTOR_SIZE);
-   int rv;
-   if (!buffer) { printf("[ERROR] alloc\n"); failures++; return; }
+   uint64_t size = 0;
+   uint8_t *at;
 
-   /* Records of length 1 from offset 0 to SECTOR_SIZE - 5. */
-   memset(buffer, 1, SECTOR_SIZE - 4);
-   /* The last 4 bytes are zero, terminating the chain. */
-   memset(buffer + SECTOR_SIZE - 4, 0, 4);
+   new_disc(2 * SECTOR_SIZE);
+   at  = sector(ROOT_SECTOR);
+   at += build_record(at, "\1", ROOT_SECTOR, 2 * SECTOR_SIZE);
+   at += build_record(at, "FOOBAR;1", 99, 1);
+   at += build_record(at, "FOO;1", 0x123456, 1024);
+   at += build_record(at, "DIR", 20, SECTOR_SIZE);
+   build_record(sector(ROOT_SECTOR + 1), "LAST.BIN;1", 77, 5);
+   build_record(sector(20), "IN.DIR", 78, 6);
 
-   /* Search for a 0-length filename: path_length = 0, so the
-    * pre-fix bug fires when tmp + 33 > buffer + 2048, i.e.
-    * tmp > buffer + 2015.  The iterator walks single-byte
-    * records right up to the boundary; pre-fix it would have
-    * read tmp[33] for tmp >= buffer + 2016. */
-   rv = find_dir_record(buffer, SECTOR_SIZE, "");
-   /* Behavioural check: no match should be found, and (under
-    * ASan) no OOB read should have occurred. */
-   if (rv >= 0)
+   check("a file with a version",
+         find("FOO", &size) == 0x123456 && size == 1024);
+   check("in any case", find("foo", NULL) == 0x123456);
+   check("in the directory's second sector",
+         find("LAST.BIN", &size) == 77 && size == 5);
+   check("in a directory, either slash",
+         find("DIR/IN.DIR", &size) == 78 && size == 6
+         && find("DIR\\IN.DIR", NULL) == 78);
+   check("no part of a name, nor more than it",
+         find("FO", NULL) < 0 && find("FOO;", NULL) < 0
+         && find("FOO.X", NULL) < 0 && find("NODIR/IN.DIR", NULL) < 0
+         && find("", NULL) < 0);
+}
+
+static void test_damaged_records(void)
+{
+   static const uint8_t lengths[] = { 1, 5, 32, 33 };
+   uint8_t *root = sector(ROOT_SECTOR);
+   size_t i, n;
+   int ok = 1;
+
+   /* Shorter than a record can be, all the way along the sector */
+   for (i = 0; i < sizeof(lengths); i++)
    {
-      /* "" matches if tmp[33] == ';' or '\0'.  Some matches are
-       * possible from random buffer content -- accept any rv,
-       * the point of the test is that ASan didn't fire. */
+      new_disc(SECTOR_SIZE);
+      memset(root, lengths[i], SECTOR_SIZE);
+      ok &= find("FOO", NULL) < 0;
    }
-   printf("[SUCCESS] record-near-buffer-end iteration stayed in bounds\n");
+   check("records too short", ok);
 
-   free(buffer);
-}
-
-static void test_short_record_length_rejected(void)
-{
-   /* A record claiming length 5 (less than the 33-byte
-    * minimum) used to advance the iterator only 5 bytes,
-    * letting subsequent reads of tmp[33+plen] reach into
-    * undefined territory.  The post-fix guard
-    *    if (tmp[0] < 33 + path_length + 1) break;
-    * stops the iterator. */
-   uint8_t *buffer = (uint8_t*)malloc(SECTOR_SIZE);
-   int rv;
-   if (!buffer) { printf("[ERROR] alloc\n"); failures++; return; }
-
-   memset(buffer, 0, SECTOR_SIZE);
-   buffer[0] = 5;  /* claimed length way below 33 */
-   /* Subsequent bytes are zero so even if the iterator
-    * advances we hit the !*tmp break. */
-
-   rv = find_dir_record(buffer, SECTOR_SIZE, "FOO");
-   if (rv != -1)
+   /* A record that starts in the sector and ends past it, at every place
+    * the end of the sector can cut it */
+   for (ok = 1, n = 1; n < 40; n++)
    {
-      printf("[ERROR] short-length record produced rv=%d\n", rv);
-      failures++;
+      uint8_t rec[64];
+      size_t  at = 0;
+      size_t  len = build_record(rec, "FOO;1", 50, 1);
+      new_disc(SECTOR_SIZE);
+      while (at < SECTOR_SIZE - n)
+      {
+         size_t pad = SECTOR_SIZE - n - at;
+         if (pad > 200)
+            pad = 100;
+         if (pad < 34)
+            break;
+         root[at]      = (uint8_t)pad;
+         root[at + 32] = 1;
+         at           += pad;
+      }
+      memcpy(root + at, rec, SECTOR_SIZE - at < len ? SECTOR_SIZE - at : len);
+      if (SECTOR_SIZE - at < len)
+         ok &= find("FOO", NULL) < 0;
+      else
+         ok &= find("FOO", NULL) == 50;
    }
-   else
-      printf("[SUCCESS] short-length record rejected without iteration\n");
+   check("records cut by the sector's end", ok);
 
-   free(buffer);
+   new_disc(SECTOR_SIZE);
+   build_record(root, "FOO;1", 50, 1);
+   root[32] = 255;
+   check("a name longer than its record", find("FOO", NULL) < 0);
+
+   new_disc(SECTOR_SIZE);
+   build_record(root, "FOO;1", 0x80000000u, 1);
+   check("an extent past any disc", find("FOO", NULL) < 0);
+
+   new_disc(0xFFFFFFFFu);
+   check("a directory longer than the disc",
+         find("FOO", NULL) < 0 && reads <= SECTORS);
 }
 
-static void test_pathological_record_at_2046(void)
+static void test_random_records(void)
 {
-   /* Place a record claiming length 1 at buffer[2046].  Pre-fix
-    * the loop guard tmp < buffer + 2048 admitted this iteration
-    * but tmp[33 + path_length] = buffer[2079 + plen] read way
-    * off the end.  Heap-alloc with exact SECTOR_SIZE so ASan
-    * catches the read.
-    *
-    * To get there the iterator needs to walk to offset 2046.
-    * Single-byte records all the way is the simplest path. */
-   uint8_t *buffer = (uint8_t*)malloc(SECTOR_SIZE);
-   int rv;
-   if (!buffer) { printf("[ERROR] alloc\n"); failures++; return; }
+   unsigned x = 2463534242u;
+   int t;
 
-   memset(buffer, 1, SECTOR_SIZE);
-   /* Make sure the byte at 2046 is non-zero (it already is from
-    * the memset). */
-   buffer[2046] = 1;
-   buffer[2047] = 0;  /* any value */
-
-   rv = find_dir_record(buffer, SECTOR_SIZE, "BAR");
-   /* Behaviour: no match.  Under ASan: no OOB. */
-   (void)rv;
-   printf("[SUCCESS] iterator at offset 2046 stayed in bounds\n");
-
-   free(buffer);
+   for (t = 0; t < 20000; t++)
+   {
+      uint8_t *at  = sector(ROOT_SECTOR);
+      uint8_t *end = at + SECTOR_SIZE;
+      new_disc(1 + t % SECTOR_SIZE);
+      while (at < end)
+      {
+         size_t len;
+         x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+         len = (x & 7) ? 34 + (x >> 8) % 30 : (x >> 8) & 0xff;
+         if (!len)
+            len = 1;
+         at[0] = (uint8_t)len;
+         if (end - at > 32)
+            at[32] = (x & 0x700000) ? (uint8_t)(len - 33) : (uint8_t)(x >> 24);
+         if (end - at > 40)
+            memcpy(at + 33, "FOO;1", 5);
+         at += len;
+      }
+      find("FOO", NULL);
+      find("FOOBARFOOBAR", NULL);
+   }
+   printf("[SUCCESS] 20000 directories of random records\n");
 }
 
 int main(void)
 {
-   test_finds_legitimate_record();
-   test_record_at_buffer_end_does_not_oob();
-   test_short_record_length_rejected();
-   test_pathological_record_at_2046();
+   test_finds_records();
+   test_damaged_records();
+   test_random_records();
 
    if (failures)
    {
       printf("\n%d cdfs_dir_record test(s) failed\n", failures);
       return 1;
    }
-   printf("\nAll cdfs_dir_record regression tests passed.\n");
+   printf("\nAll cdfs_dir_record tests passed.\n");
    return 0;
 }

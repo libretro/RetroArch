@@ -61,9 +61,8 @@
  *
  * Apply the same predicate to all four GDROM-format fields.
  *
- * IMPORTANT: this test keeps a verbatim copy of the post-fix
- * predicate from chd_stream.c.  If chd_stream.c amends, the
- * copy below must follow.
+ * The parser is chd_stream.c's own, in its libchdr build, and the test
+ * is the file it reads its metadata from.
  */
 
 #include <stdio.h>
@@ -71,105 +70,61 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Mirror of the metadata struct from chd_stream.c (subset
- * of the fields touched by this parser).  Field sizes
- * match the production layout. */
-typedef struct {
-   uint32_t track;
-   uint32_t frames;
-   uint32_t pad;
-   uint32_t pregap;
-   uint32_t postgap;
-   char type[64];
-   char subtype[32];
-   char pgtype[32];
-   char pgsub[32];
-} mock_metadata_t;
-
-#ifndef ARRAY_SIZE
-#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
-#endif
+#include "../../../streams/chd_stream.c"
 
 static int failures = 0;
 
-/* === verbatim copy of the post-fix GDROM parser from
- *     libretro-common/streams/chd_stream.c.  Returns true
- *     on a fully-parsed metadata blob, false on malformed
- *     input.  If chd_stream.c amends the predicates, this
- *     copy must follow. === */
-static int parse_gdrom_meta(mock_metadata_t *md, const char *meta)
-{
-   const char *p = meta;
-   while (*p)
-   {
-      size_t len;
+/* The one metadata entry of the image: its tag, its bytes, its length */
+static uint32_t    entry_tag;
+static const char *entry_data;
+static uint32_t    entry_len;
 
-      if (strncmp(p, "TRACK:", 6) == 0)
-      {
-         char *end;
-         md->track = strtoul(p + 6, &end, 10);
-         p = end;
-      }
-      else if (strncmp(p, "TYPE:", 5) == 0)
-      {
-         p   += 5;
-         len  = 0;
-         while (p[len] && p[len] != ' ')
-            len++;
-         if (len >= sizeof(md->type))
-            return 0;
-         memcpy(md->type, p, len);
-         md->type[len] = '\0';
-         p += len;
-      }
-      else if (strncmp(p, "SUBTYPE:", 8) == 0)
-      {
-         p   += 8;
-         len  = 0;
-         while (p[len] && p[len] != ' ')
-            len++;
-         if (len >= sizeof(md->subtype))
-            return 0;
-         memcpy(md->subtype, p, len);
-         md->subtype[len] = '\0';
-         p += len;
-      }
-      else if (strncmp(p, "PGTYPE:", 7) == 0)
-      {
-         p   += 7;
-         len  = 0;
-         while (p[len] && p[len] != ' ')
-            len++;
-         if (len >= sizeof(md->pgtype))
-            return 0;
-         memcpy(md->pgtype, p, len);
-         md->pgtype[len] = '\0';
-         p += len;
-      }
-      else if (strncmp(p, "PGSUB:", 6) == 0)
-      {
-         p   += 6;
-         len  = 0;
-         while (p[len] && p[len] != ' ')
-            len++;
-         if (len >= sizeof(md->pgsub))
-            return 0;
-         memcpy(md->pgsub, p, len);
-         md->pgsub[len] = '\0';
-         p += len;
-      }
-      else
-         p++;
-   }
-   return 1;
+/* As libchdr's: as much of the entry as fits, and nothing after it */
+chd_error chd_get_metadata(chd_file *chd, uint32_t searchtag,
+      uint32_t searchindex, void *output, uint32_t outputlen,
+      uint32_t *resultlen, uint32_t *resulttag, uint8_t *resultflags)
+{
+   (void)chd; (void)resulttag; (void)resultflags;
+   if (searchtag != entry_tag || searchindex)
+      return CHDERR_METADATA_NOT_FOUND;
+   memcpy(output, entry_data, outputlen < entry_len ? outputlen : entry_len);
+   *resultlen = entry_len;
+   return CHDERR_NONE;
 }
-/* === end verbatim copy === */
+/* Not reached */
+chd_error chd_open(const char *filename, int mode, chd_file *parent,
+      chd_file **chd)
+{
+   (void)filename; (void)mode; (void)parent; (void)chd;
+   return CHDERR_FILE_NOT_FOUND;
+}
+void chd_close(chd_file *chd) { (void)chd; }
+const chd_header *chd_get_header(chd_file *chd) { (void)chd; return NULL; }
+chd_error chd_read(chd_file *chd, uint32_t hunknum, void *buffer)
+{
+   (void)chd; (void)hunknum; (void)buffer;
+   return CHDERR_READ_ERROR;
+}
+
+static bool parse_meta(uint32_t tag, metadata_t *md, const char *data,
+      size_t len)
+{
+   entry_tag  = tag;
+   entry_data = data;
+   entry_len  = (uint32_t)len;
+   return chdstream_get_meta(NULL, 0, md);
+}
+
+static bool parse_gdrom_meta(metadata_t *md, const char *meta)
+{
+   return parse_meta(GDROM_TRACK_METADATA_TAG, md, meta, strlen(meta) + 1);
+}
 
 /* ---- tests ---- */
 
 static void test_legitimate_metadata(void)
 {
-   mock_metadata_t md;
+   metadata_t md;
    const char *meta = "TRACK:1 TYPE:MODE2_RAW SUBTYPE:NONE PGTYPE:MODE2_RAW PGSUB:NONE";
    memset(&md, 0, sizeof(md));
    if (!parse_gdrom_meta(&md, meta))
@@ -196,7 +151,7 @@ static void test_oversize_type_rejected(void)
     * Allocate the metadata struct on the heap with no slack
     * so ASan flags any reintroduction of the unbounded
     * memcpy. */
-   mock_metadata_t *md = (mock_metadata_t*)malloc(sizeof(*md));
+   metadata_t *md = (metadata_t*)malloc(sizeof(*md));
    char meta[256];
    int rv;
    if (!md) { printf("[ERROR] alloc\n"); failures++; return; }
@@ -220,7 +175,7 @@ static void test_oversize_type_rejected(void)
 
 static void test_oversize_subtype_rejected(void)
 {
-   mock_metadata_t *md = (mock_metadata_t*)malloc(sizeof(*md));
+   metadata_t *md = (metadata_t*)malloc(sizeof(*md));
    char meta[256];
    int rv;
    if (!md) { printf("[ERROR] alloc\n"); failures++; return; }
@@ -244,7 +199,7 @@ static void test_oversize_subtype_rejected(void)
 
 static void test_oversize_pgtype_rejected(void)
 {
-   mock_metadata_t *md = (mock_metadata_t*)malloc(sizeof(*md));
+   metadata_t *md = (metadata_t*)malloc(sizeof(*md));
    char meta[256];
    int rv;
    if (!md) { printf("[ERROR] alloc\n"); failures++; return; }
@@ -268,7 +223,7 @@ static void test_oversize_pgtype_rejected(void)
 
 static void test_oversize_pgsub_rejected(void)
 {
-   mock_metadata_t *md = (mock_metadata_t*)malloc(sizeof(*md));
+   metadata_t *md = (metadata_t*)malloc(sizeof(*md));
    char meta[256];
    int rv;
    if (!md) { printf("[ERROR] alloc\n"); failures++; return; }
@@ -294,7 +249,7 @@ static void test_field_at_exact_size_boundary(void)
 {
    /* TYPE: with exactly sizeof(type) - 1 = 63 chars (the
     * largest legitimate length).  Should still parse. */
-   mock_metadata_t md;
+   metadata_t md;
    char meta[80];
    int rv;
    memset(&md, 0, sizeof(md));
@@ -311,16 +266,50 @@ static void test_field_at_exact_size_boundary(void)
    }
    else if (strlen(md.type) != 63)
    {
-      printf("[ERROR] boundary-size TYPE: parsed wrong length %zu\n",
-            strlen(md.type));
+      printf("[ERROR] boundary-size TYPE: parsed wrong length %u\n",
+            (unsigned)strlen(md.type));
       failures++;
    }
    else
       printf("[SUCCESS] boundary-size TYPE: (63 chars) accepted\n");
 }
 
+static void test_unterminated(void)
+{
+   /* Entries of every size with no NUL at their end: nothing past them is
+    * read, and nothing left over from elsewhere is taken for their text */
+   static const uint32_t tags[4] = { CDROM_TRACK_METADATA2_TAG,
+      CDROM_TRACK_METADATA_TAG, GDROM_TRACK_METADATA_TAG, DVD_METADATA_TAG };
+   static const char head[] = "TRACK:2 TYPE:MODE1 SUBTYPE:NONE FRAMES:123";
+   static char data[600];
+   metadata_t  md;
+   size_t      t, len;
+   int         bad = 0;
+
+   memset(data, ' ', sizeof(data));
+   memcpy(data, head, sizeof(head) - 1);
+   for (t = 0; t < 4; t++)
+      for (len = sizeof(head) - 1; len <= sizeof(data); len++)
+         if (     !parse_meta(tags[t], &md, data, len)
+               || (t < 3 && (md.track != 2 || md.frames != 123
+                     || strcmp(md.type, "MODE1") || strcmp(md.subtype, "NONE"))))
+            bad++;
+   /* A key all the way to the end of the buffer */
+   memset(data, 'X', sizeof(data));
+   for (t = 0; t < 3; t++)
+      parse_meta(tags[t], &md, data, sizeof(data));
+   if (bad)
+   {
+      printf("[ERROR] %d unterminated entries read wrong\n", bad);
+      failures++;
+   }
+   else
+      printf("[SUCCESS] entries without a terminator\n");
+}
+
 int main(void)
 {
+   test_unterminated();
    test_legitimate_metadata();
    test_oversize_type_rejected();
    test_oversize_subtype_rejected();
