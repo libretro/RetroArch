@@ -323,3 +323,131 @@ bool ps3_user_defaults_seed(const char *root)
    fill_pathname_join(src, root, "defaults/config", sizeof(src));
    return ps3_copy_tree(src, g_defaults.dirs[DEFAULT_DIR_MENU_CONFIG], 0);
 }
+
+/* The ROMS folders a template's "@ROMS@" may stand for, in order */
+static const char *const ps3_roms_roots[] = {
+   "/dev_usb000/ROMS", "/dev_usb001/ROMS", "/dev_usb002/ROMS",
+   "/dev_usb003/ROMS", "/dev_usb004/ROMS", "/dev_usb005/ROMS",
+   "/dev_usb006/ROMS", "/dev_usb007/ROMS", "/dev_hdd0/ROMS"
+};
+
+/* Whether a folder holds any file or folder (hidden ones aside) */
+static bool ps3_dir_has_entries(const char *dir)
+{
+   struct string_list *list = dir_list_new(dir, NULL, true, false,
+         false, false);
+   bool ret                 = list && list->size > 0;
+   if (list)
+      string_list_free(list);
+   return ret;
+}
+
+/* Removes a system list that still has no games when its folder is
+ * empty or gone, so the menu shows only systems with games; it is
+ * seeded again once its folder holds something */
+static void ps3_playlist_prune_empty(const char *path)
+{
+   static const char key[] = "\"scan_content_dir\": \"";
+   char folder[PATH_MAX_LENGTH];
+   void *buf      = NULL;
+   int64_t len    = 0;
+   const char *at;
+   const char *end;
+   bool empty     = false;
+
+   if (!filestream_read_file(path, &buf, &len))
+      return;
+   if (     (at = strstr((const char*)buf, "\"items\""))
+         && (at = strchr(at, '[')))
+   {
+      for (at++; *at == ' ' || *at == '\t' || *at == '\r' || *at == '\n'; at++);
+      empty = *at == ']';
+   }
+   if (     empty
+         && (at = strstr((const char*)buf, key))
+         && (end = strchr(at += STRLEN_CONST(key), '"'))
+         && end > at
+         && (size_t)(end - at) < sizeof(folder))
+   {
+      strlcpy(folder, at, (size_t)(end - at) + 1);
+      if (!ps3_dir_has_entries(folder))
+         filestream_delete(path);
+   }
+   free(buf);
+}
+
+static bool ps3_playlist_seed_one(const char *src, const char *dst,
+      const bool *roots)
+{
+   char folder[PATH_MAX_LENGTH];
+   void *buf      = NULL;
+   int64_t len    = 0;
+   const char *at;
+   const char *end;
+   size_t i;
+   bool ret       = false;
+
+   if (!filestream_read_file(src, &buf, &len))
+      return false;
+   if (     !(at = strstr((const char*)buf, "@ROMS@/"))
+         || !(end = strchr(at, '"'))
+         || (size_t)(end - at) >= sizeof(folder) - 32)
+   {
+      free(buf);
+      return false;
+   }
+   for (i = 0; i < PS3_ARRAY_SIZE(ps3_roms_roots); i++)
+   {
+      char *text;
+      size_t _len;
+      if (!roots[i])
+         continue;
+      _len = strlcpy(folder, ps3_roms_roots[i], sizeof(folder));
+      strlcpy(folder + _len, at + STRLEN_CONST("@ROMS@"),
+            (size_t)(end - at) - STRLEN_CONST("@ROMS@") + 1);
+      /* An empty folder gets no list: the menu shows only systems
+       * with games */
+      if (!ps3_dir_has_entries(folder))
+         continue;
+      if ((text = string_replace_substring((const char*)buf, (size_t)len,
+            "@ROMS@", STRLEN_CONST("@ROMS@"),
+            ps3_roms_roots[i], strlen(ps3_roms_roots[i]))))
+      {
+         ret = filestream_write_file_atomic(dst, text, strlen(text));
+         free(text);
+      }
+      break;
+   }
+   free(buf);
+   return ret;
+}
+
+void ps3_user_playlists_seed(const char *root)
+{
+   bool roots[PS3_ARRAY_SIZE(ps3_roms_roots)];
+   bool any = false;
+   struct string_list *list;
+   char path[PATH_MAX_LENGTH];
+   size_t i;
+
+   fill_pathname_join(path, root, "defaults/playlists", sizeof(path));
+   if (     !path_is_directory(path)
+         || !(list = dir_list_new(path, "lpl", false, false, false, false)))
+      return;
+   for (i = 0; i < PS3_ARRAY_SIZE(ps3_roms_roots); i++)
+      any |= (roots[i] = path_is_directory(ps3_roms_roots[i]));
+   if (any && path_mkdir(g_defaults.dirs[DEFAULT_DIR_PLAYLIST]))
+   {
+      for (i = 0; i < list->size; i++)
+      {
+         const char *src = list->elems[i].data;
+         fill_pathname_join(path, g_defaults.dirs[DEFAULT_DIR_PLAYLIST],
+               path_basename(src), sizeof(path));
+         if (path_is_valid(path))
+            ps3_playlist_prune_empty(path);
+         if (!path_is_valid(path))
+            ps3_playlist_seed_one(src, path, roots);
+      }
+   }
+   string_list_free(list);
+}

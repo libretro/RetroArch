@@ -17,6 +17,11 @@ bool ps3_user_data_migrate(const char *root);
 /* Copies root's defaults/config (per-core overrides and options) to
  * the user's config directory, skipping files the user already has */
 bool ps3_user_defaults_seed(const char *root);
+/* Copies root's defaults/playlists to the user's playlist directory
+ * for each system whose ROMS folder on a drive holds something, skipping
+ * playlists the user has, and removes the empty ones whose folder is
+ * empty or gone */
+void ps3_user_playlists_seed(const char *root);
 bool ps3_config_import(const char *path, char *dest, size_t len);
 
 RETRO_END_DECLS
