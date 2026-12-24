@@ -20,6 +20,7 @@ bool input_overlay_v2_style_format(const struct overlay_v2_style *style,
  * A dot separates closed contours. */
 #define OVERLAY_PATH_DIGITS "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 #define OVERLAY_PATH_LIMIT 4096
+#define OVERLAY_PATH_COLORS 4
 
 /* Render a comparison tile in caller-owned storage. */
 bool input_overlay_v2_render_tile(uint32_t *pixels, const char *name);

@@ -48,9 +48,10 @@ stars cut out of circles, archive boxes, back arrows, plus signs and
 information badges. Keyboard caps are checked separately for their face
 and rim colours. For other single-colour icons, the editor traces the
 silhouette on a grid up to 256 × 256, including holes and detached parts.
-Two-tone icons with the same peak opacity for both colours can use a
-second contour for the accent. The editor checks the silhouette and
-accent separately against the original before applying the conversion.
+Flat icons can use up to four distinct RGB colours, each with its own
+opacity. The editor checks the silhouette and each accent separately
+against the original before applying the conversion. Each accent
+replaces the underlying colour so translucent details stay translucent.
 Overly complex outlines, poor matches and other multicolour artwork stay
 unchanged. Use Undo and Redo to compare the result on the canvas.
 Save writes referenced raster artwork as relative PNG

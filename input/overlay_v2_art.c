@@ -28,7 +28,7 @@ struct overlay_contour_art
 /* Each pixel temporarily stores the crossing bits of its 4x4 samples.
  * Mark only the scanlines spanned by an edge, then resolve in place. */
 static void overlay_art_edge(uint32_t *pixels, unsigned width, unsigned height,
-      unsigned shift, int x0, int y0, int x1, int y1)
+      unsigned shift, unsigned rows, int x0, int y0, int x1, int y1)
 {
    unsigned first, end, j;
    if (y0 > y1)
@@ -40,8 +40,8 @@ static void overlay_art_edge(uint32_t *pixels, unsigned width, unsigned height,
       y0 = y1;
       y1 = tmp;
    }
-   y0 *= height * 8;
-   y1 *= height * 8;
+   y0 *= height * rows * 2;
+   y1 *= height * rows * 2;
    first = (y0 + 4094) / 8190;
    end   = (y1 + 4094) / 8190;
    for (j = first; j < end; j++)
@@ -50,8 +50,8 @@ static void overlay_art_edge(uint32_t *pixels, unsigned width, unsigned height,
       float x = x0 + t * (x1 - x0);
       unsigned k = (unsigned)(x * (width * 4.0f / 4095.0f) + 0.5f);
       if (k < width * 4)
-         pixels[(j >> 2) * width + (k >> 2)] ^=
-               gfx_icon_crossing(k) << ((j & 3) * 4 + shift);
+         pixels[(j >> (rows == 4 ? 2 : 1)) * width + (k >> 2)] ^=
+               gfx_icon_crossing(k) << ((j & (rows - 1)) * 4 + shift);
    }
 }
 
@@ -66,7 +66,7 @@ static const uint16_t *overlay_art_edges(const uint8_t *points,
       const uint8_t *prev = p + (n - 1) * 3;
       for (; n; n--, p += 3)
       {
-         overlay_art_edge(pixels, width, height, shift,
+         overlay_art_edge(pixels, width, height, shift, 4,
                (prev[0] << 4) | (prev[1] >> 4), ((prev[1] & 15) << 8) | prev[2],
                (p[0] << 4) | (p[1] >> 4), ((p[1] & 15) << 8) | p[2]);
          prev = p;
@@ -268,13 +268,56 @@ static void overlay_art_box(uint32_t *pixels, unsigned width, unsigned height,
    }
 }
 
+/* Three or four colours share a 4x2 sample grid. Each byte holds
+ * one contour so crossings and resolved pixels use the same storage. */
+static void overlay_art_resolve_palette(struct texture_image *image,
+      const uint32_t *colors, unsigned width, unsigned height)
+{
+   unsigned x, y, rs = image->supports_rgba ? 0 : 16;
+   for (y = 0; y < height; y++)
+   {
+      uint32_t *row = image->pixels + y * width;
+      uint32_t state = 0;
+      for (x = 0; x < width; x++)
+      {
+         uint32_t mask = row[x] ^ state;
+         bool uniform = !row[x];
+         unsigned left = 255, a = 0, r = 0, g = 0, b = 0;
+         unsigned i = OVERLAY_PATH_COLORS;
+         state = gfx_icon_carry(mask);
+         while (i && left && mask)
+         {
+            uint32_t color = colors[--i];
+            unsigned bits = (mask >> (i * 8)) & left;
+            unsigned weight = gfx_icon_samples(bits) * (color & 255);
+            left ^= bits;
+            a += weight;
+            r += weight * (color >> 24);
+            g += weight * ((color >> 16) & 255);
+            b += weight * ((color >> 8) & 255);
+         }
+         row[x] = a ? (((a + 4u) / 8) << 24) | ((r / a) << rs)
+               | ((g / a) << 8) | ((b / a) << (16 - rs)) : 0;
+         if (uniform)
+            while (x + 1 < width && !row[x + 1])
+            {
+               row[x + 1] = row[x];
+               x++;
+            }
+      }
+   }
+   image->width = width;
+   image->height = height;
+   image->pix10 = false;
+}
+
 /* Read the preset directly, retaining only the first and previous
  * vertices. Even-odd coverage handles holes regardless of winding. */
 static bool overlay_art_path(const char *p, uint32_t *pixels,
-      unsigned width, unsigned height, uint32_t *accent)
+      unsigned width, unsigned height, uint32_t *colors, unsigned rows)
 {
    static const char digits[] = OVERLAY_PATH_DIGITS;
-   unsigned remaining = OVERLAY_PATH_LIMIT, shift = 0;
+   unsigned remaining = OVERLAY_PATH_LIMIT, shift = 0, layer = 0;
    for (;;)
    {
       unsigned n = 0;
@@ -293,7 +336,7 @@ static bool overlay_art_path(const char *p, uint32_t *pixels,
             v = (v << 6) | (unsigned)(d - digits);
          }
          if (n++)
-            overlay_art_edge(pixels, width, height, shift, x, y, v >> 12, v & 4095);
+            overlay_art_edge(pixels, width, height, shift, rows, x, y, v >> 12, v & 4095);
          else
          {
             first_x = v >> 12;
@@ -304,17 +347,16 @@ static bool overlay_art_path(const char *p, uint32_t *pixels,
       }
       if (n < 3)
          return false;
-      overlay_art_edge(pixels, width, height, shift, x, y, first_x, first_y);
+      overlay_art_edge(pixels, width, height, shift, rows, x, y, first_x, first_y);
       if (!*p)
          return true;
-      /* A second path uses the upper 16 coverage bits. Its samples
-       * replace the base colour, including along shared edges. */
       if (*p == '/')
       {
-         if (shift || remaining < 15 || strncmp(p, "/path/", 6)
-               || !overlay_art_hex(p + 6, accent))
+         if (++layer >= OVERLAY_PATH_COLORS || remaining < 15
+               || strncmp(p, "/path/", 6)
+               || !overlay_art_hex(p + 6, colors + layer))
             return false;
-         shift = 16;
+         shift += rows * 4;
          remaining -= 15;
          p += 15;
          continue;
@@ -338,21 +380,33 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
       name += 7;
    if (!strncmp(name, "path/", 5))
    {
-      if (!overlay_art_hex(name + 5, &style.fill))
+      uint32_t colors[OVERLAY_PATH_COLORS] = {0};
+      const char *next;
+      unsigned rows = 4;
+      if (!overlay_art_hex(name + 5, colors))
          return false;
-      style.stroke = 0;
+      next = strstr(name + 14, "/path/");
+      if (next && strstr(next + 6, "/path/"))
+         rows = 2;
       if (!width)
          width = height = 256;
       image->pixels = tile ? tile : (uint32_t*)calloc(width * height, sizeof(uint32_t));
       if (!image->pixels || !overlay_art_path(name + 14, image->pixels,
-               width, height, &style.stroke))
+               width, height, colors, rows))
       {
          if (!tile)
             free(image->pixels);
          image->pixels = NULL;
          return false;
       }
-      overlay_art_resolve(image, &style, width, height);
+      if (rows == 2)
+         overlay_art_resolve_palette(image, colors, width, height);
+      else
+      {
+         style.fill = colors[0];
+         style.stroke = colors[1];
+         overlay_art_resolve(image, &style, width, height);
+      }
       return true;
    }
    if (!input_overlay_v2_style_parse(name, &style))

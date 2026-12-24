@@ -71,7 +71,7 @@ bool overlay_editor_test(const char *dir)
 {
    struct input_overlay pack;
    float x, y, w, h, dx, dy, dw, dh;
-   unsigned n, added, ticks, indicator, traced, layered;
+   unsigned n, added, ticks, indicator, traced, layered, palette[3];
    char saved[PATH_MAX_LENGTH], value[64];
    config_file_t *saved_doc;
    memset(&pack, 0, sizeof(pack));
@@ -336,6 +336,22 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_undo() && strstr(overlay_editor_art(layered), ".png"));
       REQUIRE(overlay_editor_redo());
    }
+   /* Distinct opacities must survive every supported palette size. */
+   for (ticks = 0; ticks < 3; ticks++)
+   {
+      struct texture_image image = {0};
+      unsigned row, col;
+      image.width = image.height = 96;
+      image.pixels = (uint32_t*)calloc(96 * 96, sizeof(uint32_t));
+      REQUIRE(image.pixels);
+      for (row = 12; row < 84; row++)
+         for (col = 12; col < 84; col++)
+            image.pixels[row * 96 + col] = col < 30 ? 0x80e04020u
+                  : ticks && col < 48 ? 0x4000ccffu
+                  : ticks == 2 && col < 66 ? 0xfffedc01u : 0xc0184299u;
+      REQUIRE(overlay_editor_import(&image, 1, 0.5f, 0.5f, 100, 100, false, &palette[ticks]));
+      REQUIRE(overlay_editor_trace(palette[ticks]));
+   }
    /* Give the traced artwork a Neo-Retropad face-button chord. */
    for (ticks = 0; ticks < 64; ticks++)
    {
@@ -388,9 +404,23 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(image.pixels[48 * 193 + 96] == 0xffea4030u);
       REQUIRE((image.pixels[48 * 193 + 72] >> 24) == 255);
       image_texture_free(&image);
+      for (ticks = 0; ticks < 3; ticks++)
+      {
+         REQUIRE(input_overlay_v2_render_art_sized(&image,
+                  overlay_editor_art(palette[ticks]), 192, 96));
+         REQUIRE(!image.pixels[0]);
+         REQUIRE(image.pixels[48 * 192 + 42] == 0x80e04020u);
+         REQUIRE(image.pixels[48 * 192 + 150] == 0xc0184299u);
+         if (ticks)
+            REQUIRE(image.pixels[48 * 192 + 78] == 0x4000ccffu);
+         if (ticks == 2)
+            REQUIRE(image.pixels[48 * 192 + 114] == 0xfffedc01u);
+         image_texture_free(&image);
+      }
       REQUIRE(!input_overlay_v2_render_art(&image, "path/ffffffff/AAAABBBBCCCC/path/"));
       REQUIRE(!input_overlay_v2_render_art(&image,
-               "path/ffffffff/AAAABBBBCCCC/path/ff0000ff/AAAABBBBCCCC/path/000000ff/AAAABBBBCCCC"));
+               "path/ffffffff/AAAABBBBCCCC/path/ff0000ff/AAAABBBBCCCC/path/000000ff/AAAABBBBCCCC"
+               "/path/ffffffff/AAAABBBBCCCC/path/556677ff/AAAABBBBCCCC"));
       REQUIRE(!input_overlay_v2_render_art(&image, "path/ffffffff/AAAA"));
       REQUIRE(!input_overlay_v2_render_art(&image, "path/ffffffff/AAAABBBBCCCC."));
       REQUIRE(!input_overlay_v2_render_art(&image, "path/ffffffff/AAAABBBBCCC!"));
