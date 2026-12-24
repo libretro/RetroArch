@@ -591,28 +591,41 @@ static void gfx_display_rsx_draw(gfx_display_ctx_draw_t *draw,
    if (!texture)
       return;
 
-   vp.pos                   = VIDEO_POS_PACK(abs(VIDEO_POS_X(draw->pos)),
-         abs(VIDEO_POS_FLIP_Y(rsx->height, draw->pos, draw->dims)));
-   vp.dims                  = VIDEO_SCALE_PACK(
-         MIN(VIDEO_SCALE_W(draw->dims), rsx->width),
-         MIN(VIDEO_SCALE_H(draw->dims), rsx->height));
-   vp.min                   = 0.0f;
-   vp.max                   = 1.0f;
-   vp.scale[0]              = VIDEO_SCALE_W(vp.dims) *  0.5f;
-   vp.scale[1]              = VIDEO_SCALE_H(vp.dims) * -0.5f;
-   vp.scale[2]              = (vp.max - vp.min) * 0.5f;
-   vp.scale[3]              = 0.0f;
-   vp.offset[0]             = VIDEO_POS_X(vp.pos)
-         + VIDEO_SCALE_W(vp.dims) * 0.5f;
-   vp.offset[1]             = VIDEO_POS_Y(vp.pos)
-         + VIDEO_SCALE_H(vp.dims) * 0.5f;
-   vp.offset[2]             = (vp.max + vp.min) * 0.5f;
-   vp.offset[3]             = 0.0f;
+   {
+      /* The element's own rectangle, top-down: past the screen's edge it
+       * goes negative or beyond the size, where the viewport's transform
+       * (scale, offset) keeps it, and only the viewport's clip rectangle
+       * is held to the screen. Mirroring it back with abs() drew menu
+       * entries scrolled past the top back over the screen. */
+      int x = VIDEO_POS_X(draw->pos);
+      int y = VIDEO_POS_FLIP_Y(rsx->height, draw->pos, draw->dims);
+      int w = (int)VIDEO_SCALE_W(draw->dims);
+      int h = (int)VIDEO_SCALE_H(draw->dims);
+      int cx0, cy0, cx1, cy1;
 
-   rsxSetViewport(rsx->context, VIDEO_POS_X(vp.pos),
-         VIDEO_POS_Y(vp.pos), VIDEO_SCALE_W(vp.dims),
-         VIDEO_SCALE_H(vp.dims), vp.min, vp.max,
-         vp.scale, vp.offset);
+      if (     w <= 0 || h <= 0
+            || x >= (int)rsx->width || y >= (int)rsx->height
+            || x + w <= 0 || y + h <= 0)
+         return;
+      cx0 = MAX(x, 0);
+      cy0 = MAX(y, 0);
+      cx1 = MIN(x + w, (int)rsx->width);
+      cy1 = MIN(y + h, (int)rsx->height);
+
+      vp.min                = 0.0f;
+      vp.max                = 1.0f;
+      vp.scale[0]           = w *  0.5f;
+      vp.scale[1]           = h * -0.5f;
+      vp.scale[2]           = (vp.max - vp.min) * 0.5f;
+      vp.scale[3]           = 0.0f;
+      vp.offset[0]          = x + w * 0.5f;
+      vp.offset[1]          = y + h * 0.5f;
+      vp.offset[2]          = (vp.max + vp.min) * 0.5f;
+      vp.offset[3]          = 0.0f;
+
+      rsxSetViewport(rsx->context, cx0, cy0, cx1 - cx0, cy1 - cy0,
+            vp.min, vp.max, vp.scale, vp.offset);
+   }
 
    rsxInvalidateTextureCache(rsx->context, GCM_INVALIDATE_TEXTURE);
    rsxLoadTexture(rsx->context, rsx->tex_unit[RSX_SHADER_STOCK_BLEND]->index, &texture->tex);
@@ -684,11 +697,13 @@ static void gfx_display_rsx_draw(gfx_display_ctx_draw_t *draw,
 static void gfx_display_rsx_scissor_begin(void *data, unsigned video_dims,
       int x, int y, unsigned dims)
 {
-   unsigned video_height = VIDEO_SCALE_H(video_dims);
    unsigned width        = VIDEO_SCALE_W(dims);
    unsigned height       = VIDEO_SCALE_H(dims);
    rsx_t *rsx = (rsx_t *)data;
-   rsxSetScissor(rsx->context, x, video_height - y - height, width, height);
+   /* @y counts from the top, as the surface does (the draw flips the
+    * menu's bottom-up positions the same way) */
+   (void)video_dims;
+   rsxSetScissor(rsx->context, x, y, width, height);
 }
 
 static void gfx_display_rsx_scissor_end(void *data, unsigned video_dims)
