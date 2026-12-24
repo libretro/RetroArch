@@ -513,6 +513,39 @@ int main(void)
          (unsigned long)DATA_SIZE, (unsigned long)comp_len);
    CHECK(comp_len < DATA_SIZE * 3 / 4, "fixture has too few matches");
 
+   /* Force an output suspension during the first borrowed window.
+    * Immediately overwrite each consumed prefix. Resuming must give
+    * the same stream as uninterrupted input, including stored blocks. */
+   {
+      uint8_t *out = (uint8_t*)malloc(comp_len + 1);
+      void *z = rdeflate_new(6, -15);
+      size_t used = 0, pos = 0;
+      int st = RDEFLATE_PROCESS_NEXT;
+      memcpy(dst, orig, DATA_SIZE);
+      if (out && z)
+      {
+         rdeflate_set_in(z, dst, DATA_SIZE);
+         rdeflate_finish(z);
+         while (st == RDEFLATE_PROCESS_NEXT && used < comp_len + 1)
+         {
+            size_t r = 0, w = 0;
+            size_t room = comp_len + 1 - used;
+            rdeflate_set_out(z, out + used, room > 113 ? 113 : room);
+            st = rdeflate_process(z, &r, &w);
+            if ((!r && !w) || r > DATA_SIZE - pos)
+               break;
+            memset(dst + pos, 0xa5, r);
+            pos += r;
+            used += w;
+         }
+      }
+      CHECK(st == RDEFLATE_PROCESS_END && pos == DATA_SIZE
+            && used == comp_len && !memcmp(out, comp, comp_len),
+            "deflater retained consumed input after suspension");
+      rdeflate_free(z);
+      free(out);
+   }
+
    for (j = 0; j < sizeof(slices) / sizeof(slices[0]); j++)
       lane("whole", comp, comp_len, orig, DATA_SIZE, dst,
             DATA_SIZE, slices[j], false);

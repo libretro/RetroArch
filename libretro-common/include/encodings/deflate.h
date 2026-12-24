@@ -222,6 +222,10 @@ int   rinflate64_process(void *stream, const uint8_t *in, size_t in_len,
 
 /* -------- compression (deflate) -------- */
 
+/* Allocate a compressor and caller storage together. Call rdeflate_reset
+ * before first use. rdeflate_free releases both. */
+void *rdeflate_alloc_with_tail(size_t bytes, void **tail);
+
 /* level: 0 (store) .. 9 (maximum). */
 void *rdeflate_new(int level, int window_bits);
 /* Start an independent stream, discarding previous buffers and history

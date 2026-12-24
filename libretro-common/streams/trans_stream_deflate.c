@@ -44,10 +44,13 @@ struct deflate_trans_stream
 
 static void *deflate_trans_stream_new(void)
 {
-   struct deflate_trans_stream *st = (struct deflate_trans_stream*)
-      calloc(1, sizeof(*st));
-   if (!st)
+   struct deflate_trans_stream *st;
+   void *tail;
+   void *codec = rdeflate_alloc_with_tail(sizeof(*st), &tail);
+   if (!codec)
       return NULL;
+   st = (struct deflate_trans_stream*)tail;
+   st->idle = codec;
    st->window_bits = 15;   /* zlib-wrapped by default                     */
    st->level       = 9;
    st->is_inflate  = 0;
@@ -83,7 +86,6 @@ static void deflate_trans_stream_free(void *data)
       return;
    }
    rdeflate_free(st->stream ? st->stream : st->idle);
-   free(st);
 }
 
 static bool deflate_define(void *data, const char *prop, uint32_t val)
@@ -138,17 +140,12 @@ static bool inflate_define(void *data, const char *prop, uint32_t val)
  * first. A caller may change window_bits between frames. */
 static void deflate_prepare(struct deflate_trans_stream *st)
 {
-   if (st->idle)
-   {
-      st->stream = st->idle;
-      st->idle = NULL;
-      if (st->is_inflate)
-         rinflate_reset(st->stream, st->window_bits);
-      else
-         rdeflate_reset(st->stream, st->level, st->window_bits);
-   }
+   st->stream = st->idle;
+   st->idle = NULL;
+   if (st->is_inflate)
+      rinflate_reset(st->stream, st->window_bits);
    else
-      st->stream = rdeflate_new(st->level, st->window_bits);
+      rdeflate_reset(st->stream, st->level, st->window_bits);
 }
 
 static void deflate_set_in(void *data, const uint8_t *in, uint32_t in_size)

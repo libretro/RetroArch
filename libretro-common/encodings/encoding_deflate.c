@@ -2382,8 +2382,8 @@ struct rdeflate
    uint32_t max_dist;  /* the window window_bits asked for, <= RD_WINDOW */
    uint8_t  cmf;       /* zlib header: CM=8 with CINFO for max_dist     */
 
-   /* input history: a linear buffer holding the sliding window + lookahead.
-    * We keep it simple: accumulate into `win`, slide when it fills. */
+   /* view points into win except while processing a contiguous loan. */
+   const uint8_t *view;
    uint8_t  win[RD_WIN_CAP + 8];  /* +8: over-read margin for word cmp */
    uint32_t win_len;    /* valid bytes in win                              */
    uint32_t pos;        /* current parse position within win               */
@@ -2721,8 +2721,8 @@ static void rd_fixed_lit_lengths(uint8_t *ll)
  * dropped, in place of three byte loads, two shifts and two ors - the
  * key is built at every position inserted, which on the content
  * screenshots hold is nearly every position.  The fourth byte read
- * always lies inside win[]: a key is only taken where three bytes
- * remain before win_len, and win[] carries an 8-byte margin past its
+ * stays inside the window: a key is only taken where three bytes
+ * remain before win_len, and each view has an 8-byte margin past its
  * largest win_len for the word compares in rd_longest_match(). */
 static INLINE uint32_t rd_key3(const uint8_t *p)
 {
@@ -2809,7 +2809,7 @@ static uint32_t rd_hash(struct rdeflate *s, const uint8_t *p)
  * rewritten to did (see the slide in rdeflate_process). */
 static INLINE int32_t rd_insert(struct rdeflate *s, uint32_t pos)
 {
-   uint32_t h    = rd_hash(s, s->win + pos);
+   uint32_t h    = rd_hash(s, s->view + pos);
    int32_t  prev = s->head[h];
    s->prev[pos & RD_WMASK] = prev;
    s->head[h] = (int32_t)pos + s->hoff;
@@ -2828,7 +2828,7 @@ static INLINE int32_t rd_insert(struct rdeflate *s, uint32_t pos)
  * stop so every position has its three bytes. */
 static void rd_insert_range(struct rdeflate *s, uint32_t q, uint32_t stop)
 {
-   const uint8_t *w    = s->win;
+   const uint8_t *w    = s->view;
    int32_t       *head = s->head;
    int32_t       *prev = s->prev;
    int32_t        off  = s->hoff;
@@ -2885,7 +2885,7 @@ static INLINE uint32_t rd_longest_match(struct rdeflate *s, uint32_t pos,
    int      chain;
    uint32_t limit;
    uint16_t scan_end;   /* the two bytes scan[best_len-1..best_len]         */
-   const uint8_t *win  = s->win;
+   const uint8_t *win  = s->view;
    const uint8_t *scan = win + pos;
    uint32_t best_len   = best_start;   /* only a longer match is interesting */
    uint32_t best_dist  = 0;
@@ -3209,7 +3209,7 @@ static void rd_parse(struct rdeflate *s)
          }
          else
          {
-            rd_record_lit(s, s->win[s->pos]);
+            rd_record_lit(s, s->view[s->pos]);
             s->pos++;
          }
       }
@@ -3239,7 +3239,7 @@ static void rd_parse(struct rdeflate *s)
       uint32_t       prev_lit  = s->prev_lit;
       const uint32_t nice      = (uint32_t)s->nice;
       const uint32_t lazy      = (uint32_t)s->lazy;
-      const uint8_t *win       = s->win;
+      const uint8_t *win       = s->view;
       struct rd_sym *syms      = s->syms;
       uint32_t      *freq_lit  = s->freq_lit;
 
@@ -3405,7 +3405,7 @@ static int rd_emit_block_stored(struct rdeflate *s)
          n = s->out_size - s->out_pos;
          if (n > (size_t)s->trailer_cursor)
             n = (size_t)s->trailer_cursor;
-         memcpy(s->out + s->out_pos, s->win + s->sym_cursor, n);
+         memcpy(s->out + s->out_pos, s->view + s->sym_cursor, n);
          s->out_pos        += n;
          s->sym_cursor     += (uint32_t)n;
          s->trailer_cursor -= (int)n;
@@ -3925,6 +3925,15 @@ static void rd_store_direct(struct rdeflate *s)
    }
 }
 
+static void rd_own_window(struct rdeflate *s)
+{
+   if (s->view != s->win)
+   {
+      memcpy(s->win, s->view, s->win_len);
+      s->view = s->win;
+   }
+}
+
 static void rd_fill_window(struct rdeflate *s)
 {
    if (s->in_pos < s->in_size && s->win_len < RD_WIN_CAP)
@@ -3932,25 +3941,51 @@ static void rd_fill_window(struct rdeflate *s)
       size_t n = s->in_size - s->in_pos;
       if (n > RD_WIN_CAP - s->win_len)
          n = RD_WIN_CAP - s->win_len;
-      memcpy(s->win + s->win_len, s->in + s->in_pos, n);
+      /* The key and match loads may read into the next word. Only
+       * borrow complete windows with that margin inside this input.
+       * Subsequent slides advance view until the last partial fill. */
+      if (s->in_size - s->in_pos - n >= 8 && s->level
+            && (!s->win_len || s->view != s->win))
+      {
+         if (!s->win_len)
+            s->view = s->in + s->in_pos;
+      }
+      else
+      {
+         rd_own_window(s);
+         memcpy(s->win + s->win_len, s->in + s->in_pos, n);
+      }
       rd_checksum_input(s, n);
       s->win_len += (uint32_t)n;
       s->in_pos  += n;
    }
 }
 
-void *rdeflate_new(int level, int window_bits)
+void *rdeflate_alloc_with_tail(size_t bytes, void **tail)
 {
-   struct rdeflate *s = (struct rdeflate*)calloc(1, sizeof(*s));
+   struct rdeflate *s;
+   if (bytes > (size_t)-1 - sizeof(*s))
+      return NULL;
+   s = (struct rdeflate*)calloc(1, sizeof(*s) + bytes);
    if (!s)
       return NULL;
-   rd_configure(s, level, window_bits);
+   if (tail)
+      *tail = s + 1;
+   s->view = s->win;
 #if defined(RD_CRC32_HASH_RUNTIME)
    s->use_crc_hash = (cpu_features_get() & RETRO_SIMD_SSE42) ? 1 : 0;
 #endif
    /* head[]/prev[] need no initialisation: calloc's zeroes already
     * mean "empty chain" (see rd_insert). */
    s->hoff = 1;
+   return s;
+}
+
+void *rdeflate_new(int level, int window_bits)
+{
+   struct rdeflate *s = (struct rdeflate*)rdeflate_alloc_with_tail(0, NULL);
+   if (s)
+      rd_configure(s, level, window_bits);
    return s;
 }
 
@@ -4116,9 +4151,11 @@ int rdeflate_process(void *data, size_t *read, size_t *wrote)
             s->win_len     -= slide;
             s->pos         -= slide;
             s->block_start -= slide;
-            /* Keep unparsed input and only the history a later match
-             * can reach. Stored blocks never reference history. */
+            if (s->view != s->win)
+               s->view += slide;
+            else
             {
+               /* Only keep history reachable by a later match. */
                uint32_t keep = s->level ? s->max_dist : 0;
                uint32_t start = s->pos > keep ? s->pos - keep : 0;
                if (start < s->win_len)
@@ -4234,6 +4271,8 @@ int rdeflate_process(void *data, size_t *read, size_t *wrote)
    }
 
 suspend:
+   /* The caller can overwrite consumed input as soon as we return. */
+   rd_own_window(s);
    if (read)
       *read  = s->in_pos  - in_start;
    if (wrote)
