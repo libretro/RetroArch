@@ -2163,16 +2163,46 @@ static void task_ep_leave(int e)
 struct task_str_node
 {
    struct task_str_node *next;
-   char                 *s;
+   retro_atomic_ptr_t    s;
 };
+/* A non-NULL string reserves the slot through both the published
+ * stack and the reader grace period. Never reset slots on a switch. */
+#define TASK_STR_SLOTS 8
+static struct task_str_node task_str_slots[TASK_STR_SLOTS];
 static retro_atomic_ptr_t    task_str_retired;
 static struct task_str_node *task_str_limbo[2] = { NULL, NULL };
+
+static TASK_NOINLINE void task_str_defer(char *s)
+{
+   struct task_str_node *node;
+   void                 *head;
+   unsigned i;
+
+   /* Try one reservation. A failed CAS goes directly to the heap. */
+   for (i = 0; i < TASK_STR_SLOTS; i++)
+      if (!retro_atomic_load_relaxed_ptr(&task_str_slots[i].s))
+         break;
+   if (i < TASK_STR_SLOTS
+         && retro_atomic_cas_ptr(&task_str_slots[i].s, NULL, s))
+      node = &task_str_slots[i];
+   else
+   {
+      /* On contention or a full pool use the heap. Out of memory,
+       * leak the string rather than wait for a reader. */
+      if (!(node = (struct task_str_node*)malloc(sizeof(*node))))
+         return;
+      retro_atomic_ptr_init(&node->s, s);
+   }
+   do
+   {
+      head       = retro_atomic_load_acquire_ptr(&task_str_retired);
+      node->next = (struct task_str_node*)head;
+   } while (!retro_atomic_cas_ptr(&task_str_retired, head, node));
+}
 
 /* After unpublishing: with no reader inside it goes now. */
 static void task_str_retire(char *s)
 {
-   struct task_str_node *node;
-   void                 *head;
    if (!s)
       return;
    retro_atomic_thread_fence_seq_cst();
@@ -2182,15 +2212,7 @@ static void task_str_retire(char *s)
       free(s);
       return;
    }
-   /* Out of memory, the string is leaked rather than waited on. */
-   if (!(node = (struct task_str_node*)malloc(sizeof(*node))))
-      return;
-   node->s = s;
-   do
-   {
-      head       = retro_atomic_load_acquire_ptr(&task_str_retired);
-      node->next = (struct task_str_node*)head;
-   } while (!retro_atomic_cas_ptr(&task_str_retired, head, node));
+   task_str_defer(s);
 }
 
 static void task_str_free_list(struct task_str_node *node)
@@ -2198,8 +2220,13 @@ static void task_str_free_list(struct task_str_node *node)
    while (node)
    {
       struct task_str_node *next = node->next;
-      free(node->s);
-      free(node);
+      void *s = retro_atomic_load_relaxed_ptr(&node->s);
+      /* The producer may reuse next as soon as we clear the slot. */
+      if ((uintptr_t)node - (uintptr_t)task_str_slots < sizeof(task_str_slots))
+         retro_atomic_store_release_ptr(&node->s, NULL);
+      else
+         free(node);
+      free(s);
       node = next;
    }
 }
