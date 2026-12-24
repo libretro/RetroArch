@@ -3020,25 +3020,20 @@ static bool gl1_frame(void *data, const void *frame,
 
    do_swap = frame || draw;
 
-   if (     (gl1->frame_dims  != dims)
-         || (gl1->frame_pitch  != pitch))
+   /* A worker replay has no source pixels. Keep the geometry and
+    * pitch of the texture actually uploaded by the video thread. */
+   if (draw && frame_width > 4 && frame_height > 4)
    {
-      if (frame_width > 4 && frame_height > 4)
+      /* Staging storage depends on the dimensions, not the source stride. */
+      if (!gl1->video_buf || gl1->frame_dims != dims)
       {
-         gl1->frame_dims   = dims;
-         gl1->frame_pitch  = pitch;
-
-         pot_width         = GET_POT(frame_width);
-         pot_height        = GET_POT(frame_height);
-
-         if (draw)
-         {
-            if (gl1->video_buf)
-               free(gl1->video_buf);
-
-            gl1->video_buf = (unsigned char*)malloc(pot_width * pot_height * 4);
-         }
+         pot_width  = GET_POT(frame_width);
+         pot_height = GET_POT(frame_height);
+         free(gl1->video_buf);
+         gl1->video_buf = (unsigned char*)malloc(pot_width * pot_height * 4);
+         gl1->frame_dims = dims;
       }
+      gl1->frame_pitch = pitch;
    }
 
    width         = VIDEO_SCALE_W(gl1->frame_dims);
@@ -3145,11 +3140,16 @@ static bool gl1_frame(void *data, const void *frame,
                width, height, gl1->tex, frame_to_copy, src_row, src_fmt,
                true, true);
    }
-   /* A duped frame that carries frontend layers, or takes them off, is
-    * drawn whole again over the core image the texture still holds;
-    * one that does neither stays unpresented */
+#ifdef GL1_VIEWS
+   else if (!frame && views && gl1->readback_buffer_screenshot)
+      gl1_views_render(gl1, video_info, view_chains, &view_picks, views_blend);
+#endif
+   /* The back buffer after a swap is undefined. A threaded readback
+    * needs the retained texture even without frontend layers, but
+    * reading it alone should not present another frame. */
    else if (!frame
-         && (ui_now || (gl1->flags & GL1_FLAG_UI_PRESENTED))
+         && (gl1->readback_buffer_screenshot || ui_now
+            || (gl1->flags & GL1_FLAG_UI_PRESENTED))
 #ifdef GL1_VIEWS
          && !views
 #endif
@@ -3164,7 +3164,7 @@ static bool gl1_frame(void *data, const void *frame,
          gl1_draw_tex(gl1, pot_width, pot_height,
                width, height, gl1->tex, NULL, 0, src_fmt, true, true);
       }
-      do_swap = true;
+      do_swap = ui_now || (gl1->flags & GL1_FLAG_UI_PRESENTED);
    }
 
    /* Record Game Only: a recording's readback takes the core's image

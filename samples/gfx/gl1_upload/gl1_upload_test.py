@@ -188,11 +188,12 @@ def main():
     ok = True
     for name, fmt, env, resize in cases:
         ok = run(retroarch, name, fmt, env, resize) and ok
-    # The threaded wrapper hands gl1 its own copy of the frame at its
-    # own pitch rather than the core's.
-    for name, fmt, env in (("8888 threaded", "8888", {}),
-                           ("565 threaded", "565", {})):
-        ok = run(retroarch, name, fmt, env, False, True) and ok
+    # A worker screenshot redraws the retained texture without a new
+    # source frame. Exercise both stable and respecified storage.
+    for fmt in ("8888", "565"):
+        for resize in (False, True):
+            name = fmt + " threaded" + (" resize" if resize else "")
+            ok = run(retroarch, name, fmt, {}, resize, True) and ok
     sys.exit(0 if ok else 1)
 
 
