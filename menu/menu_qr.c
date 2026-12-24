@@ -17,6 +17,10 @@ enum qr_action { QR_TOGGLE = 1, QR_PASTE, QR_CAMERA, QR_COPY, QR_IMAGE };
  * never wait for the renderer, and the renderer never waits for them. */
 static retro_atomic_int_t qr_enabled, qr_active, qr_pending, qr_busy;
 static retro_atomic_int_t qr_keys[3];
+#if defined(_WIN32) && defined(HAVE_CLIPBOARD_IMAGE_WRITE)
+#define MENU_QR_DRAG
+static unsigned qr_serial;
+#endif
 static struct
 {
    rqr_grid_t grid;
@@ -26,6 +30,9 @@ static struct
       rqr_result_t result;
    } work;
    bool ready, decoded;
+#ifdef MENU_QR_DRAG
+   unsigned ticket, dims, side;
+#endif
    retro_time_t until, next;
 } session;
 
@@ -107,6 +114,9 @@ static bool qr_scan_pixels(const void *pixels, unsigned width, unsigned height,
 
 static void qr_received(bool ok)
 {
+#ifdef MENU_QR_DRAG
+   session.ticket = 0;
+#endif
    session.ready = ok;
    session.until = 0;
    qr_message(ok ? "QR ready. Copy text or Shift+Copy for image."
@@ -211,10 +221,15 @@ static void qr_paint(uint32_t *pixels, unsigned side)
    rqr_draw(&session.grid, side, qr_fill, &canvas);
 }
 
-static bool qr_copy_image(void)
+static unsigned qr_export_side(void)
 {
    unsigned modules = session.grid.bytes[0]+8;
-   unsigned side = modules * (768/modules);
+   return modules * (768/modules);
+}
+
+static bool qr_copy_image(void)
+{
+   unsigned side = qr_export_side();
 #ifdef _WIN32
    return frontend_clipboard_draw_square(side, qr_paint);
 #else
@@ -259,14 +274,18 @@ static bool qr_is_text(const uint8_t *p, size_t len)
    return len != 0;
 }
 
-static bool qr_copy_text(void)
+static bool qr_prepare_text(void)
 {
    rqr_result_t *result = &session.work.result;
    if (!session.decoded)
       session.decoded = rqr_decode(&session.grid, result);
-   if (!session.decoded || !qr_is_text(result->bytes, result->length))
-      return false;
-   return frontend_clipboard_set_text((const char*)result->bytes);
+   return session.decoded && qr_is_text(result->bytes, result->length);
+}
+
+static bool qr_copy_text(void)
+{
+   return qr_prepare_text() &&
+         frontend_clipboard_set_text((const char*)session.work.result.bytes);
 }
 
 void menu_qr_poll(void)
@@ -328,11 +347,69 @@ void menu_qr_draw(struct video_frame_info *info)
       unsigned side = ((w < h ? w : h)/n)*n;
       if (video->current_video && video->current_video->set_viewport)
          video->current_video->set_viewport(video->data, info->dims, true, false);
-      gfx_display_draw_qr(disp, info->userdata, info->dims,
+      side = gfx_display_draw_qr(disp, info->userdata, info->dims,
             (w-side)/2, (h-side)/2, side, &session.grid);
       gfx_display_flush_batch(disp);
+#ifdef MENU_QR_DRAG
+      if (!session.ticket || session.dims != info->dims || session.side != side)
+      {
+         if (!++qr_serial)
+            ++qr_serial;
+         session.ticket = qr_serial;
+         session.dims = info->dims;
+         session.side = side;
+      }
+#endif
       if (video->current_video && video->current_video->set_viewport)
          video->current_video->set_viewport(video->data, info->dims, false, true);
    }
    retro_atomic_store_release_int(&qr_busy, 0);
 }
+
+#ifdef MENU_QR_DRAG
+unsigned menu_qr_drag_hit(int x, int y, unsigned width, unsigned height)
+{
+   unsigned ticket = 0;
+   if (x < 0 || y < 0 || (unsigned)x >= width || (unsigned)y >= height ||
+         !menu_qr_active() || !retro_atomic_cas_int(&qr_busy, 0, 1))
+      return 0;
+   if (session.ready && session.ticket && session.side)
+   {
+      unsigned w = VIDEO_SCALE_W(session.dims);
+      unsigned h = VIDEO_SCALE_H(session.dims);
+      unsigned px = (unsigned)(((uint64_t)x*w)/width);
+      unsigned py = (unsigned)(((uint64_t)y*h)/height);
+      if (px - (w-session.side)/2 < session.side &&
+            py - (h-session.side)/2 < session.side)
+         ticket = session.ticket;
+   }
+   retro_atomic_store_release_int(&qr_busy, 0);
+   return ticket;
+}
+
+void *menu_qr_drag_export(unsigned ticket, bool text,
+      void *(*consume)(const menu_qr_export_t *view))
+{
+   void *result = NULL;
+   if (!ticket || !consume || !menu_qr_active() ||
+         !retro_atomic_cas_int(&qr_busy, 0, 1))
+      return NULL;
+   if (session.ready && session.ticket == ticket && (!text || qr_prepare_text()))
+   {
+      menu_qr_export_t view = {0};
+      if (text)
+      {
+         view.text = (const char*)session.work.result.bytes;
+         view.length = session.work.result.length;
+      }
+      else
+      {
+         view.side = qr_export_side();
+         view.paint = qr_paint;
+      }
+      result = consume(&view);
+   }
+   retro_atomic_store_release_int(&qr_busy, 0);
+   return result;
+}
+#endif

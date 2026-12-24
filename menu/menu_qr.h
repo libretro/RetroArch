@@ -12,6 +12,22 @@ bool menu_qr_active(void);
 bool menu_qr_key(bool down, unsigned code, bool command, bool shift);
 void menu_qr_poll(void);
 void menu_qr_draw(struct video_frame_info *info);
+
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+/* The ticket identifies the symbol under the press. No frame or payload
+ * is held across mouse tracking. Consume the view inside the callback. */
+typedef struct menu_qr_export
+{
+   const char *text;
+   size_t length;
+   unsigned side;
+   void (*paint)(uint32_t *pixels, unsigned side);
+} menu_qr_export_t;
+
+unsigned menu_qr_drag_hit(int x, int y, unsigned width, unsigned height);
+void *menu_qr_drag_export(unsigned ticket, bool text,
+      void *(*consume)(const menu_qr_export_t *view));
+#endif
 /* Acquire before decoding dropped files. A successful loan ends at
  * the call to menu_qr_text or menu_qr_image, including failed input. */
 bool menu_qr_begin_drop(void);

@@ -1,7 +1,9 @@
 /* Windows menu smoke test. Never touches the system clipboard or camera. */
+#include <windows.h>
 #include <assert.h>
 #include <string.h>
 #include "../../../menu/menu_qr.c"
+#include "../../../gfx/common/win32_qr_drag.h"
 
 static uint32_t dib[768*768];
 static uint8_t y_plane[768*768];
@@ -103,6 +105,73 @@ static void key(unsigned code, bool shift)
    assert(menu_qr_key(false, code, false, false));
 }
 
+static void test_drag(video_frame_info_t *info, const char *payload)
+{
+   FORMATETC fmt = {CF_DIB, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+   STGMEDIUM medium = {0};
+   const BITMAPINFOHEADER *dib_header;
+   const wchar_t *wide;
+   IDataObject *picture, *string;
+   HMODULE shell;
+   unsigned ticket = menu_qr_drag_hit(400, 300, 800, 600);
+   rqr_image_t image;
+   static rqr_result_t result;
+   assert(ticket && !menu_qr_drag_hit(0, 0, 800, 600));
+   assert(menu_qr_drag_hit(800, 600, 1600, 1200) == ticket);
+   assert(!menu_qr_drag_hit(-1, 0, 800, 600));
+   assert(!menu_qr_drag_hit(0, 0, 0, 0));
+   assert(qr_source_continue(&qr_drag_source, TRUE, MK_LBUTTON) == DRAGDROP_S_CANCEL);
+   assert(qr_source_continue(&qr_drag_source, FALSE, MK_LBUTTON) == S_OK);
+   assert(qr_source_continue(&qr_drag_source, FALSE, 0) == DRAGDROP_S_DROP);
+   menu_qr_draw(info);
+   assert(menu_qr_drag_hit(400, 300, 800, 600) == ticket);
+   /* The standalone harness lacks the window driver shell imports. */
+   shell = LoadLibraryA("shell32.dll");
+   assert(shell);
+   picture = win32_qr_object(ticket, false);
+   string = win32_qr_object(ticket, true);
+   assert(picture && string);
+   assert(picture->lpVtbl->QueryGetData(picture, &fmt) == S_OK);
+   assert(string->lpVtbl->QueryGetData(string, &fmt) != S_OK);
+   fmt.cfFormat = CF_UNICODETEXT;
+   assert(string->lpVtbl->QueryGetData(string, &fmt) == S_OK);
+   assert(picture->lpVtbl->QueryGetData(picture, &fmt) != S_OK);
+   fmt.cfFormat = CF_DIB;
+   /* Replace the symbol before the target retrieves either medium. */
+   assert(menu_qr_begin_drop());
+   menu_qr_text("a\0b", 3);
+   menu_qr_draw(info);
+   assert(!win32_qr_object(ticket, false));
+   ticket = menu_qr_drag_hit(400, 300, 800, 600);
+   assert(ticket && !win32_qr_object(ticket, true));
+   info->dims = VIDEO_SCALE_PACK(640, 480);
+   menu_qr_draw(info);
+   assert(!win32_qr_object(ticket, false));
+   assert(SUCCEEDED(picture->lpVtbl->GetData(picture, &fmt, &medium)));
+   picture->lpVtbl->Release(picture);
+   dib_header = (const BITMAPINFOHEADER*)GlobalLock(medium.hGlobal);
+   assert(dib_header && dib_header->biHeight < 0 && dib_header->biBitCount == 32);
+   image.pixels = (const uint8_t*)(dib_header+1);
+   image.width = dib_header->biWidth;
+   image.height = -dib_header->biHeight;
+   image.pitch = image.width*4;
+   image.format = RQR_BGRA32;
+   image.size = GlobalSize(medium.hGlobal)-sizeof(*dib_header);
+   assert(rqr_scan(&image, &result));
+   assert(result.length == strlen(payload) && !memcmp(result.bytes, payload, result.length));
+   GlobalUnlock(medium.hGlobal);
+   ReleaseStgMedium(&medium);
+   fmt.cfFormat = CF_UNICODETEXT;
+   assert(SUCCEEDED(string->lpVtbl->GetData(string, &fmt, &medium)));
+   string->lpVtbl->Release(string);
+   wide = (const wchar_t*)GlobalLock(medium.hGlobal);
+   assert(wide && !wcscmp(wide, L"test \x2603"));
+   GlobalUnlock(medium.hGlobal);
+   ReleaseStgMedium(&medium);
+   FreeLibrary(shell);
+   key(RETROK_v, false);
+}
+
 int main(void)
 {
    static video_frame_info_t info;
@@ -118,6 +187,9 @@ int main(void)
    info.dims = VIDEO_SCALE_PACK(800, 600);
    menu_qr_draw(&info);
    assert(draws == 1);
+   assert(SUCCEEDED(OleInitialize(NULL)));
+   test_drag(&info, payload);
+   OleUninitialize();
    key(RETROK_c, true);
    assert(side);
    text = NULL;

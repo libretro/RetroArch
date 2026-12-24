@@ -11,6 +11,14 @@ existing menu. Use Command instead of Ctrl on Apple keyboards.
 | Ctrl+Shift+C | Copy a rendered QR image on image-capable platforms. |
 | Ctrl+Shift+V | Scan an open camera preview for up to ten seconds. |
 
+On Windows with the native OLE drop target, drag the displayed square
+to a bitmap-aware application to copy its image. Hold Shift when pressing
+the left button to drag Unicode text instead. Escape cancels the drag.
+Only valid UTF-8 without embedded NUL can be dragged as text. The drag
+uses a single native transfer block for the selected format. It leaves
+the clipboard alone and creates no temporary file. The Windows shell
+must provide SHCreateDataObject.
+
 To scan, first select Settings > Camera > Preview and wait for a live
 picture. The scanner borrows at most five preview frames per second.
 It does not start a camera, take over a core, or request permissions.
@@ -35,7 +43,8 @@ DIBs and draws directly into the outgoing clipboard block.
 Run from the repository root in an MSVC developer prompt with assertions
 enabled. This test substitutes clipboard, time, display and notification
 callbacks. It exercises the real codec, camera sampling and shortcut
-state without touching desktop data.
+state without touching desktop data. It also reads native OLE transfer
+objects after replacing the displayed symbol.
 
-    cl /TC /DHAVE_RQR /DHAVE_MENU /I. /Ilibretro-common/include /Ideps samples\menu\qr\test.c libretro-common\formats\qr\rqr.c libretro-common\formats\qr\rqr_scan.c
+    cl /DHAVE_RQR /DHAVE_MENU /I. /Ilibretro-common/include /Ideps samples\menu\qr\test.c libretro-common\formats\qr\rqr.c libretro-common\formats\qr\rqr_scan.c libretro-common\encodings\encoding_utf.c libretro-common\compat\compat_strl.c ole32.lib user32.lib
     test.exe

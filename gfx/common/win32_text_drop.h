@@ -57,6 +57,10 @@ static FORMATETC *win32_drop_format(IDataObject *data)
 #endif
    };
    unsigned i;
+#ifdef HAVE_RQR
+   if (qr_drag_running)
+      return NULL;
+#endif
    if (!data)
       return NULL;
    if (menu_driver_accepts_drop_text())

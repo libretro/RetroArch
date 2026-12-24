@@ -242,62 +242,33 @@ static HWND win32_clipboard_owner(void)
 }
 
 #ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+#include "../../gfx/common/win32_dib.h"
+
 static bool win32_publish_image(const struct texture_image *image,
       void (*paint)(uint32_t *pixels, unsigned side))
 {
    HWND owner = win32_clipboard_owner();
-   size_t pixels, i;
    HGLOBAL block;
-   BITMAPINFOHEADER *header;
-   uint32_t *dst;
-   if (!owner || (!paint && !image->pixels) || !image->width || !image->height
-         || image->width > CLIPBOARD_MAX_PIXELS / image->height
-         || image->pix10 || image->fp16)
+   if (!owner || !(block = win32_make_dib(image, paint)))
       return false;
-   pixels = (size_t)image->width * image->height;
-   block = GlobalAlloc(GHND, sizeof(*header) + pixels * sizeof(*dst));
-   if (!block)
-      return false;
-   header = (BITMAPINFOHEADER*)GlobalLock(block);
-   if (header)
+   /* The foreground window may be on the video thread. EmptyClipboard
+    * synchronously notifies the old owner, so making that window the
+    * owner can make a later copy wait for a busy renderer. Publish
+    * eagerly from a hidden window belonging to this thread instead.
+    * Windows keeps the DIB after the temporary owner is destroyed. */
+   owner = CreateWindowExA(0, "STATIC", NULL, WS_POPUP,
+         0, 0, 0, 0, NULL, NULL, GetModuleHandle(NULL), NULL);
+   if (owner)
    {
-      header->biSize = sizeof(*header);
-      header->biWidth = image->width;
-      header->biHeight = -(LONG)image->height;
-      header->biPlanes = 1;
-      header->biBitCount = 32;
-      header->biCompression = BI_RGB;
-      dst = (uint32_t*)(header + 1);
-      if (paint)
-         paint(dst, image->width);
-      else if (!image->supports_rgba)
-         memcpy(dst, image->pixels, pixels * sizeof(*dst));
-      else
-         for (i = 0; i < pixels; i++)
-         {
-            uint32_t v = image->pixels[i];
-            dst[i] = (v & 0xff00ff00u) | ((v & 0xff) << 16) | ((v >> 16) & 0xff);
-         }
-      GlobalUnlock(block);
-      /* The foreground window may be on the video thread. EmptyClipboard
-       * synchronously notifies the old owner, so making that window the
-       * owner can make a later copy wait for a busy renderer. Publish
-       * eagerly from a hidden window belonging to this thread instead.
-       * Windows keeps the DIB after the temporary owner is destroyed. */
-      owner = CreateWindowExA(0, "STATIC", NULL, WS_POPUP,
-            0, 0, 0, 0, NULL, NULL, GetModuleHandle(NULL), NULL);
-      if (owner)
+      bool ok = false;
+      if (OpenClipboard(owner))
       {
-         bool ok = false;
-         if (OpenClipboard(owner))
-         {
-            ok = EmptyClipboard() && SetClipboardData(CF_DIB, block);
-            CloseClipboard();
-         }
-         DestroyWindow(owner);
-         if (ok)
-            return true;
+         ok = EmptyClipboard() && SetClipboardData(CF_DIB, block);
+         CloseClipboard();
       }
+      DestroyWindow(owner);
+      if (ok)
+         return true;
    }
    GlobalFree(block);
    return false;

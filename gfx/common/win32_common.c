@@ -163,6 +163,9 @@ typedef char win32_dwm_timing_info_size_check[
 #ifdef HAVE_MENU
 #include "../../menu/menu_driver.h"
 #if !defined(__WINRT__)
+#ifdef HAVE_RQR
+#include "win32_qr_drag.h"
+#endif
 #include "win32_text_drop.h"
 #endif
 #endif
@@ -1904,6 +1907,11 @@ LRESULT CALLBACK win32_window_proc(HWND hwnd, UINT message,
 #if defined(HAVE_MENU) && !defined(_XBOX) && !defined(__WINRT__)
    if (message == WM_CREATE)
       win32_text_drop_sync(hwnd, true);
+#ifdef HAVE_RQR
+   else if (message == WM_LBUTTONDOWN && hwnd == win32_text_drop_window &&
+         win32_qr_drag(hwnd, wparam, lparam))
+      return 0;
+#endif
 #endif
    if (message == WIN32_WM_TEXT_ENTRY)
    {
