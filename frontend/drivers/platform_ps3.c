@@ -378,7 +378,11 @@ static bool frontend_ps3_init_user_paths(void)
    if (!ps3_user_data_migrate(g_defaults.dirs[DEFAULT_DIR_PORT]))
       return false;
    ps3_user_defaults_seed(g_defaults.dirs[DEFAULT_DIR_PORT]);
+#ifndef IS_SALAMANDER
+   /* Not in the launcher: it cannot see NTFS and exFAT drives, and would
+    * point the lists at /dev_hdd0/ROMS before the menu mounts them */
    ps3_user_playlists_seed(g_defaults.dirs[DEFAULT_DIR_PORT]);
+#endif
    return true;
 }
 
