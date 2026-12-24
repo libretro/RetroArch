@@ -351,17 +351,14 @@ runtime_log_t *runtime_log_init(
       const char *dir_playlist,
       bool log_per_core)
 {
-   char log_file_dir[DIR_MAX_LENGTH];
-   char content_name[NAME_MAX_LENGTH];
-   char core_name[NAME_MAX_LENGTH];
-   char log_file_path[PATH_MAX_LENGTH];
-   char tmp_buf[PATH_MAX_LENGTH];
+   char core_id[NAME_MAX_LENGTH];
+   size_t _len, room;
+   const char *core_name      = NULL;
+   const char *content_name   = NULL;
+   char *content_dir          = NULL;
    bool supports_no_game      = false;
    core_info_t *core_info     = NULL;
    runtime_log_t *runtime_log = NULL;
-
-   content_name[0]            = '\0';
-   core_name[0]               = '\0';
 
    if (     (!dir_runtime_log || !*dir_runtime_log)
          && (!dir_playlist || !*dir_playlist))
@@ -372,8 +369,8 @@ runtime_log_t *runtime_log_init(
    }
 
    if (     (!core_path || !*core_path)
-         || !memcmp(core_path, "builtin", 8)
-         || !memcmp(core_path, "DETECT", 7))
+         || string_is_equal(core_path, "builtin")
+         || string_is_equal(core_path, "DETECT"))
       return NULL;
 
    /* Get core info:
@@ -383,56 +380,24 @@ runtime_log_t *runtime_log_init(
     * Note: An annoyance - core name is required even when
     * we are performing aggregate logging, since content
     * name is sometimes dependent upon core
-    * (e.g. see TyrQuake below) */
+    * (e.g. see TyrQuake below)
+    * The name is borrowed from the info list. */
    if (core_info_find(core_path, &core_info))
    {
       supports_no_game = (core_info->flags & CORE_INFO_FLAG_SUPPORTS_NO_GAME);
-      if (core_info->core_name && *core_info->core_name)
-         strlcpy(core_name, core_info->core_name, sizeof(core_name));
+      core_name        = core_info->core_name;
    }
 
    /* A core without an info file, or whose info names no core,
     * goes by its file id. Every reader derives the same name from
     * the same core path. */
-   if (     !*core_name
-         && !core_info_get_file_id(path_basename_nocompression(core_path),
-               core_name, sizeof(core_name)))
-      return NULL;
-
-   /* Get runtime log directory
-    * If 'custom' runtime log path is undefined,
-    * use default 'playlists/logs' directory... */
-   if (!dir_runtime_log || !*dir_runtime_log)
-      fill_pathname_join_special(
-            tmp_buf,
-            dir_playlist,
-            "logs",
-            sizeof(tmp_buf));
-   else
-      strlcpy(tmp_buf, dir_runtime_log, sizeof(tmp_buf));
-
-   if (!*tmp_buf)
-      return NULL;
-
-   if (log_per_core)
-      fill_pathname_join_special(
-            log_file_dir,
-            tmp_buf,
-            core_name,
-            sizeof(log_file_dir));
-   else
-      strlcpy(log_file_dir, tmp_buf, sizeof(log_file_dir));
-
-   if (!*log_file_dir)
-      return NULL;
-
-   /* Note: the log directory is not created here - reading an
-    * existing log does not need it to exist, and this function
-    * runs on read-only paths that never write one (playlist
-    * sublabels init a log per entry).  runtime_log_save()
-    * creates it when a log is actually written, so the read
-    * paths no longer pay a stat (plus a possible mkdir) per
-    * call. */
+   if (!core_name || !*core_name)
+   {
+      if (!core_info_get_file_id(path_basename_nocompression(core_path),
+               core_id, sizeof(core_id)))
+         return NULL;
+      core_name = core_id;
+   }
 
    /* Get content name */
    if (!content_path || !*content_path)
@@ -440,53 +405,60 @@ runtime_log_t *runtime_log_init(
       /* If core supports contentless operation and
        * no content is provided, 'content' is simply
        * the name of the core itself */
-      if (supports_no_game)
-         fill_pathname(content_name,
-               core_name,
-               FILE_PATH_RUNTIME_EXTENSION,
-               sizeof(content_name));
+      if (!supports_no_game)
+         return NULL;
+      content_name = core_name;
    }
    /* NOTE: TyrQuake requires a specific hack, since all
-    * content has the same name... */
+    * content has the same name: its directory names it */
    else if (   string_is_equal(core_name, "TyrQuake")
             || string_is_equal(core_name, "tyrquake_libretro"))
    {
-      char *last_slash = find_last_slash(content_path);
-      if (last_slash)
-      {
-         size_t _len = last_slash + 1 - content_path;
-         if (_len < PATH_MAX_LENGTH)
-         {
-            memset(tmp_buf, 0, sizeof(tmp_buf));
-            strlcpy(tmp_buf,
-                  content_path, _len * sizeof(char));
-            fill_pathname(content_name,
-                  path_basename(tmp_buf),
-                  FILE_PATH_RUNTIME_EXTENSION,
-                  sizeof(content_name));
-         }
-      }
+      const char *last_slash = find_last_slash(content_path);
+      if (     !last_slash
+            || !(content_dir = strldup(content_path,
+                  last_slash + 1 - content_path)))
+         return NULL;
+      content_name = path_basename(content_dir);
    }
    else
-      fill_pathname(content_name,
-            path_basename(content_path),
-            FILE_PATH_RUNTIME_EXTENSION,
-            sizeof(content_name));
+      content_name = path_basename(content_path);
 
-   if (!*content_name)
-      return NULL;
-
-   /* Build final log file path */
-   fill_pathname_join_special(log_file_path, log_file_dir,
-         content_name, sizeof(log_file_path));
-
-   if (!*log_file_path)
-      return NULL;
-
-   /* Phew... If we get this far then all is well.
-    * > Create 'runtime_log' object */
    if (!(runtime_log = (runtime_log_t*)malloc(sizeof(*runtime_log))))
+   {
+      free(content_dir);
       return NULL;
+   }
+
+   /* Build the path in the log that keeps it.
+    * If 'custom' runtime log path is undefined,
+    * use default 'playlists/logs' directory...
+    * Note: the log directory is not created here - reading an
+    * existing log does not need it to exist, and this function
+    * runs on read-only paths that never write one (playlist
+    * sublabels init a log per entry).  runtime_log_save()
+    * creates it when a log is actually written, so the read
+    * paths no longer pay a stat (plus a possible mkdir) per
+    * call. */
+   if (!dir_runtime_log || !*dir_runtime_log)
+      fill_pathname_join(runtime_log->path, dir_playlist, "logs",
+            sizeof(runtime_log->path));
+   else
+      strlcpy(runtime_log->path, dir_runtime_log,
+            sizeof(runtime_log->path));
+
+   if (log_per_core)
+      fill_pathname_join(runtime_log->path, runtime_log->path, core_name,
+            sizeof(runtime_log->path));
+
+   _len = fill_pathname_slash(runtime_log->path, sizeof(runtime_log->path));
+   room = sizeof(runtime_log->path) - _len;
+   /* No file name longer than file systems take */
+   if (room > NAME_MAX_LENGTH)
+      room = NAME_MAX_LENGTH;
+   fill_pathname(runtime_log->path + _len, content_name,
+         FILE_PATH_RUNTIME_EXTENSION, room);
+   free(content_dir);
 
    /* > Populate default values */
    runtime_log->runtime.hours      = 0;
@@ -503,10 +475,6 @@ runtime_log_t *runtime_log_init(
    runtime_log->play_count         = 0;
 
    runtime_log->state_slot         = UINT_MAX;
-
-   runtime_log->path[0]            = '\0';
-
-   strlcpy(runtime_log->path, log_file_path, sizeof(runtime_log->path));
 
    /* Load existing log file, if it exists (a missing file is
     * handled - silently - inside) */
@@ -630,6 +598,9 @@ size_t runtime_log_get_runtime_str(runtime_log_t *runtime_log,
    size_t _len = strlcpy(s,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_RUNTIME),
          len);
+   /* A label longer than @s: see runtime_log_get_last_played_str() */
+   if (_len >= len)
+      return len ? len - 1 : 0;
    if (runtime_log)
       _len += snprintf(s + _len, len - _len, " %02u:%02u:%02u",
             runtime_log->runtime.hours, runtime_log->runtime.minutes,
@@ -1212,12 +1183,10 @@ bool runtime_log_has_runtime(runtime_log_t *runtime_log)
 /* Saves specified runtime log to disk */
 void runtime_log_save(runtime_log_t *runtime_log)
 {
-   char value_string[64]; /* 64 characters should be
-                             enough for a very long runtime... :) */
-   char dir[DIR_MAX_LENGTH];
+   /* Fixed text and eleven numbers of at most ten digits */
+   char buf[384];
+   char *dir_end;
    int _len;
-   const char *buf;
-   rjsonwriter_t* writer;
 
    if (!runtime_log)
       return;
@@ -1226,113 +1195,45 @@ void runtime_log_save(runtime_log_t *runtime_log)
 
    /* Create the log directory, if required (deferred from
     * runtime_log_init(), which also runs on read-only paths
-    * that never write a log) */
-   fill_pathname_basedir(dir, runtime_log->path, sizeof(dir));
-
-   if (     !path_is_directory(dir)
-         && !path_mkdir(dir))
+    * that never write a log).  The path stands in for its
+    * directory, cut after the last slash. */
+   if ((dir_end = find_last_slash(runtime_log->path)))
    {
-      RARCH_ERR("[Runtime] Failed to create directory for"
-            " runtime log: \"%s\".\n", dir);
-      return;
+      char first = *++dir_end;
+      *dir_end   = '\0';
+      if (     !path_is_directory(runtime_log->path)
+            && !path_mkdir(runtime_log->path))
+      {
+         RARCH_ERR("[Runtime] Failed to create directory for"
+               " runtime log: \"%s\".\n", runtime_log->path);
+         *dir_end = first;
+         return;
+      }
+      *dir_end = first;
    }
 
-   /* Serialise the whole log in memory and write it with a
-    * single filestream_write_file() call.  Opening the output
-    * before the JSON exists truncates the previous log, and any
-    * failure past that point - writer allocation, a write error,
-    * a crash mid-save - left a zero-length file behind in place
-    * of the log it destroyed.  The log is a few hundred bytes;
-    * nothing here needs to stream. */
-   if (!(writer = rjsonwriter_open_memory()))
-   {
-      RARCH_ERR("[Runtime] Failed to create JSON writer.\n");
-      return;
-   }
-
-   /* Write output file */
-   rjsonwriter_raw(writer, "{", 1);
-   rjsonwriter_raw(writer, "\n", 1);
-
-   /* > Version entry */
-   rjsonwriter_add_spaces(writer, 2);
-   rjsonwriter_add_string(writer, "version");
-   rjsonwriter_raw(writer, ":", 1);
-   rjsonwriter_raw(writer, " ", 1);
-   rjsonwriter_add_string(writer, "1.0");
-   rjsonwriter_raw(writer, ",", 1);
-   rjsonwriter_raw(writer, "\n", 1);
-
-   /* > Runtime entry */
-   snprintf(value_string,
-         sizeof(value_string),
-         "%u:%02u:%02u",
+   /* The whole log is formatted before the file is opened, which
+    * truncates the previous one.  Every value is a number, so
+    * nothing needs escaping. */
+   _len = snprintf(buf, sizeof(buf),
+         "{\n"
+         "  \"version\": \"1.0\",\n"
+         "  \"runtime\": \"%u:%02u:%02u\",\n"
+         "  \"last_played\": \"%04u-%02u-%02u %02u:%02u:%02u\",\n"
+         "  \"play_count\": \"%u\",\n"
+         "  \"state_slot\": \"%u\"\n"
+         "}\n",
          runtime_log->runtime.hours, runtime_log->runtime.minutes,
-         runtime_log->runtime.seconds);
-
-   rjsonwriter_add_spaces(writer, 2);
-   rjsonwriter_add_string(writer, "runtime");
-   rjsonwriter_raw(writer, ":", 1);
-   rjsonwriter_raw(writer, " ", 1);
-   rjsonwriter_add_string(writer, value_string);
-   rjsonwriter_raw(writer, ",", 1);
-   rjsonwriter_raw(writer, "\n", 1);
-
-   /* > Last played entry */
-   value_string[0] = '\0';
-   snprintf(value_string, sizeof(value_string),
-         "%04u-%02u-%02u %02u:%02u:%02u",
+         runtime_log->runtime.seconds,
          runtime_log->last_played.year, runtime_log->last_played.month,
          runtime_log->last_played.day,
          runtime_log->last_played.hour, runtime_log->last_played.minute,
-         runtime_log->last_played.second);
+         runtime_log->last_played.second,
+         runtime_log->play_count, runtime_log->state_slot);
 
-   rjsonwriter_add_spaces(writer, 2);
-   rjsonwriter_add_string(writer, "last_played");
-   rjsonwriter_raw(writer, ":", 1);
-   rjsonwriter_raw(writer, " ", 1);
-   rjsonwriter_add_string(writer, value_string);
-   rjsonwriter_raw(writer, ",", 1);
-   rjsonwriter_raw(writer, "\n", 1);
-
-   /* > Play count */
-   value_string[0] = '\0';
-   snprintf(value_string, sizeof(value_string),
-         "%u",
-         runtime_log->play_count);
-
-   rjsonwriter_add_spaces(writer, 2);
-   rjsonwriter_add_string(writer, "play_count");
-   rjsonwriter_raw(writer, ":", 1);
-   rjsonwriter_raw(writer, " ", 1);
-   rjsonwriter_add_string(writer, value_string);
-   rjsonwriter_raw(writer, ",", 1);
-   rjsonwriter_raw(writer, "\n", 1);
-
-   /* > Current state slot */
-   value_string[0] = '\0';
-   snprintf(value_string, sizeof(value_string),
-         "%u",
-         runtime_log->state_slot);
-
-   rjsonwriter_add_spaces(writer, 2);
-   rjsonwriter_add_string(writer, "state_slot");
-   rjsonwriter_raw(writer, ":", 1);
-   rjsonwriter_raw(writer, " ", 1);
-   rjsonwriter_add_string(writer, value_string);
-   rjsonwriter_raw(writer, "\n", 1);
-
-   /* > Finalise */
-   rjsonwriter_raw(writer, "}", 1);
-   rjsonwriter_raw(writer, "\n", 1);
-
-   /* NULL means the writer hit an error while serialising */
-   buf = rjsonwriter_get_memory_buffer(writer, &_len);
-
-   if (!buf || !filestream_write_file(runtime_log->path, buf, _len))
+   if (     _len < 0 || (size_t)_len >= sizeof(buf)
+         || !filestream_write_file(runtime_log->path, buf, _len))
       RARCH_ERR("[Runtime] Error writing runtime log file: \"%s\".\n", runtime_log->path);
-
-   rjsonwriter_free(writer);
 }
 
 /* Utility functions */
