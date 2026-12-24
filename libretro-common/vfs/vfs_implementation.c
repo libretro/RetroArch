@@ -188,6 +188,16 @@
 #define sysFsClosedir cellFsClosedir
 #endif
 #endif
+#if defined(__PSL1GHT__) && defined(HAVE_PS3_USB_DRIVES)
+/* NTFS and exFAT USB drives (/ntfs0a:/, /exfat1:/): their paths go to
+ * the drives' own code, every other path to sysFs as before. File
+ * reads take them through newlib, which the same library hooks. */
+#include <ps3_usb_drives.h>
+#define sysFsStat     ps3_usb_fs_stat
+#define sysFsOpendir  ps3_usb_fs_opendir
+#define sysFsReaddir  ps3_usb_fs_readdir
+#define sysFsClosedir ps3_usb_fs_closedir
+#endif
 #endif
 
 #if defined(VITA)

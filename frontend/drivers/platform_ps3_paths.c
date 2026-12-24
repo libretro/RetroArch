@@ -324,12 +324,36 @@ bool ps3_user_defaults_seed(const char *root)
    return ps3_copy_tree(src, g_defaults.dirs[DEFAULT_DIR_MENU_CONFIG], 0);
 }
 
-/* The ROMS folders a template's "@ROMS@" may stand for, in order */
-static const char *const ps3_roms_roots[] = {
-   "/dev_usb000/ROMS", "/dev_usb001/ROMS", "/dev_usb002/ROMS",
-   "/dev_usb003/ROMS", "/dev_usb004/ROMS", "/dev_usb005/ROMS",
-   "/dev_usb006/ROMS", "/dev_usb007/ROMS", "/dev_hdd0/ROMS"
-};
+/* The ROMS folders a template's "@ROMS@" may stand for, in order: the
+ * system's USB drives, the NTFS and exFAT ones, the internal drive */
+#ifdef HAVE_PS3_USB_DRIVES
+#include <ps3_usb_drives.h>
+#define PS3_ROMS_ROOTS_MAX (9 + PS3_USB_DRIVES_MAX)
+#else
+#define PS3_ROMS_ROOTS_MAX 9
+#endif
+static char ps3_roms_roots[PS3_ROMS_ROOTS_MAX][32];
+static size_t ps3_roms_roots_count;
+
+static void ps3_roms_roots_init(void)
+{
+   size_t i;
+   ps3_roms_roots_count = 0;
+   for (i = 0; i < 8; i++)
+      snprintf(ps3_roms_roots[ps3_roms_roots_count++],
+            sizeof(ps3_roms_roots[0]), "/dev_usb%03u/ROMS", (unsigned)i);
+#ifdef HAVE_PS3_USB_DRIVES
+   {
+      struct ps3_usb_drive drives[PS3_USB_DRIVES_MAX];
+      size_t n = ps3_usb_drives_list(drives, PS3_USB_DRIVES_MAX);
+      for (i = 0; i < n; i++)
+         snprintf(ps3_roms_roots[ps3_roms_roots_count++],
+               sizeof(ps3_roms_roots[0]), "%sROMS", drives[i].root);
+   }
+#endif
+   strlcpy(ps3_roms_roots[ps3_roms_roots_count++], "/dev_hdd0/ROMS",
+         sizeof(ps3_roms_roots[0]));
+}
 
 /* Whether a folder holds any file or folder (hidden ones aside) */
 static bool ps3_dir_has_entries(const char *dir)
@@ -396,7 +420,7 @@ static bool ps3_playlist_seed_one(const char *src, const char *dst,
       free(buf);
       return false;
    }
-   for (i = 0; i < PS3_ARRAY_SIZE(ps3_roms_roots); i++)
+   for (i = 0; i < ps3_roms_roots_count; i++)
    {
       char *text;
       size_t _len;
@@ -424,17 +448,18 @@ static bool ps3_playlist_seed_one(const char *src, const char *dst,
 
 void ps3_user_playlists_seed(const char *root)
 {
-   bool roots[PS3_ARRAY_SIZE(ps3_roms_roots)];
+   bool roots[PS3_ROMS_ROOTS_MAX];
    bool any = false;
    struct string_list *list;
    char path[PATH_MAX_LENGTH];
    size_t i;
 
+   ps3_roms_roots_init();
    fill_pathname_join(path, root, "defaults/playlists", sizeof(path));
    if (     !path_is_directory(path)
          || !(list = dir_list_new(path, "lpl", false, false, false, false)))
       return;
-   for (i = 0; i < PS3_ARRAY_SIZE(ps3_roms_roots); i++)
+   for (i = 0; i < ps3_roms_roots_count; i++)
       any |= (roots[i] = path_is_directory(ps3_roms_roots[i]));
    if (any && path_mkdir(g_defaults.dirs[DEFAULT_DIR_PLAYLIST]))
    {

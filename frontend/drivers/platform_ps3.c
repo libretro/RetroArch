@@ -58,6 +58,9 @@
 #include "../../paths.h"
 #include "../../verbosity.h"
 #include "platform_ps3_paths.h"
+#if defined(HAVE_PS3_USB_DRIVES) && !defined(IS_SALAMANDER)
+#include <ps3_usb_drives.h>
+#endif
 
 #if !defined(IS_SALAMANDER) && defined(HAVE_NETWORKING)
 #include "../../network/netplay/netplay.h"
@@ -379,6 +382,24 @@ static bool frontend_ps3_init_user_paths(void)
    return true;
 }
 
+#if defined(HAVE_PS3_USB_DRIVES) && !defined(IS_SALAMANDER)
+static void ps3_usb_drives_say(const char *msg)
+{
+   RARCH_LOG("[USB] %s.\n", msg);
+}
+
+/* Logs the NTFS and exFAT drives mounted so far */
+static void ps3_usb_drives_log_list(void)
+{
+   struct ps3_usb_drive drives[PS3_USB_DRIVES_MAX];
+   size_t n = ps3_usb_drives_list(drives, PS3_USB_DRIVES_MAX);
+   size_t i;
+   for (i = 0; i < n; i++)
+      RARCH_LOG("[USB] %s: %s \"%s\" on USB %d, read-only.\n",
+            drives[i].root, drives[i].kind, drives[i].label, drives[i].port);
+}
+#endif
+
 static void use_app_path(char *content_info_path)
 {
     fill_pathname_join(content_info_path, "/dev_hdd0/game/",
@@ -478,6 +499,11 @@ static void frontend_ps3_get_env(int *argc, char *argv[],
    }
 #endif
 
+#if defined(HAVE_PS3_USB_DRIVES) && !defined(IS_SALAMANDER)
+   /* NTFS and exFAT drives, before the ROMS folders are looked for
+    * and the content is loaded. Quiet: the log file starts below. */
+   ps3_usb_drives_scan();
+#endif
    fill_derived_paths();
    if (!(user_paths = frontend_ps3_init_user_paths()))
       ps3_legacy_paths_init(g_defaults.dirs[DEFAULT_DIR_PORT]);
@@ -495,6 +521,10 @@ static void frontend_ps3_get_env(int *argc, char *argv[],
    if (!user_paths)
       RARCH_WARN("[PS3] The current user's directory is unusable, "
             "using the shared one.\n");
+#if defined(HAVE_PS3_USB_DRIVES) && !defined(IS_SALAMANDER)
+   ps3_usb_drives_log_list();
+   ps3_usb_drives_log = ps3_usb_drives_say;
+#endif
 #if defined(__PSL1GHT__) && defined(HAVE_MULTIMAN) && !defined(IS_SALAMANDER)
    if (multiman_detected)
       RARCH_LOG("[PS3] Started by multiMAN: quitting returns to %s.\n",
@@ -580,6 +610,9 @@ static void frontend_ps3_deinit(void *data)
 {
    (void)data;
 #ifndef IS_SALAMANDER
+#ifdef HAVE_PS3_USB_DRIVES
+   ps3_usb_drives_unmount();
+#endif
 
 #if defined(HAVE_SYSMODULES)
 #ifdef HAVE_FREETYPE
@@ -646,6 +679,11 @@ static int frontend_ps3_exec_exitspawn(const char *path,
    for (i = 0; i < sizeof(spawn_data); ++i)
       spawn_data[i] = i & 0xff;
 
+#if defined(HAVE_PS3_USB_DRIVES) && !defined(IS_SALAMANDER)
+   /* The next process mounts the drives again */
+   ps3_usb_drives_unmount();
+#endif
+
 #ifndef __PSL1GHT__
    ret = sceNpDrmProcessExitSpawn(license_data, path,
          (const char** const)argv, envp, (sys_addr_t)spawn_data,
@@ -659,6 +697,10 @@ static int frontend_ps3_exec_exitspawn(const char *path,
             envp, NULL, 0, 1000, SYS_PROCESS_SPAWN_STACK_SIZE_1M);
    }
 
+#if defined(HAVE_PS3_USB_DRIVES) && !defined(IS_SALAMANDER)
+   /* Back only if the spawn failed */
+   ps3_usb_drives_scan();
+#endif
    return ret;
 }
 
@@ -860,6 +902,22 @@ static int frontend_ps3_parse_drive_list(void *data, bool load_content)
          msg_hash_to_str(MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR),
          enum_idx,
          FILE_TYPE_DIRECTORY, 0, 0, NULL);
+#ifdef HAVE_PS3_USB_DRIVES
+   {
+      /* NTFS and exFAT drives, with the ones plugged in since the last
+       * look */
+      struct ps3_usb_drive drives[PS3_USB_DRIVES_MAX];
+      size_t i, n;
+      ps3_usb_drives_scan();
+      n = ps3_usb_drives_list(drives, PS3_USB_DRIVES_MAX);
+      for (i = 0; i < n; i++)
+         menu_entries_append(list,
+               drives[i].root,
+               msg_hash_to_str(MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR),
+               enum_idx,
+               FILE_TYPE_DIRECTORY, 0, 0, NULL);
+   }
+#endif
 #endif
 
    return 0;

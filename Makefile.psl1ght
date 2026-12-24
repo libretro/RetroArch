@@ -50,6 +50,14 @@ else
    LIBS := -lretro_psl1ght
 endif
 
+# NTFS and exFAT USB drives, read-only: the library RetroRSX's build.sh makes
+# from src/usb-drives (libntfs_ext and FatFs)
+ifneq ($(PS3_USB_DRIVES),)
+   DEFINES += -DHAVE_PS3_USB_DRIVES
+   INCLUDE += -I$(PS3_USB_DRIVES)/include
+   LIBS += $(PS3_USB_DRIVES)/libps3usbdrives.a
+endif
+
 MACHDEP := -D__PSL1GHT__ -D__PS3__ -mcpu=cell
 DEFINES += -DRARCH_SINC_OBJECT
 CFLAGS += -Wall $(DEFINES) $(MACHDEP) $(INCLUDE)
