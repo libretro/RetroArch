@@ -1181,7 +1181,12 @@ AUDIO RESAMPLER
 ============================================================ */
 #include "../libretro-common/audio/resampler/audio_resampler.c"
 #include "../libretro-common/audio/resampler/audio_resampler_int16.c"
+/* The PS3 build compiles sinc_resampler.c on its own (Makefile.psl1ght): its
+ * "#pragma GCC optimize" would otherwise turn -fmerge-constants back on for the
+ * rest of griffin and give every string its own TOC entry. */
+#ifndef RARCH_SINC_OBJECT
 #include "../libretro-common/audio/resampler/drivers/sinc_resampler.c"
+#endif
 #include "../libretro-common/audio/resampler/drivers/sinc_resampler_int16.c"
 #ifdef HAVE_NEAREST_RESAMPLER
 #include "../libretro-common/audio/resampler/drivers/nearest_resampler.c"
