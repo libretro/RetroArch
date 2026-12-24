@@ -1338,30 +1338,73 @@ static bool editor_append_control(const struct editor_clip_control *c, unsigned 
    return true;
 }
 
+static float editor_clip_extent(const struct editor_clip_control *c,
+      const char *range, const char *layout, const char *visual, unsigned units)
+{
+   const char *scale = editor_clip_field(c, layout);
+   float extent = (float)rstrtod(range, NULL);
+   if (*scale)
+      extent *= (float)rstrtod(scale, NULL);
+   extent /= units;
+   scale = editor_clip_field(c, visual);
+   if (*scale)
+      extent *= (float)rstrtod(scale, NULL);
+   return extent > 0 ? extent : 0;
+}
+
+/* Keep the original pointer anchor. If the artwork cannot fit on this
+ * axis, keep the centres reachable without squeezing the selection. */
+static float editor_clip_offset(float target, float low, float high,
+      float start, float end)
+{
+   float offset = target - (low + high) * 0.5f;
+   if (end - start > 1)
+      return MAX(-low, MIN(1 - high, offset));
+   return MAX(-start, MIN(1 - end, offset));
+}
+
 static bool editor_insert_clip(struct editor_clip_control *clip,
       float x, float y, unsigned *new_index)
 {
    struct editor_clip_control *c;
    unsigned first = overlay_editor_count(), n = first, serial = 0;
    float left = 400, right = -400, top = 400, bottom = -400, cx, cy;
+   float x0 = 400, x1 = -400, y0 = 400, y1 = -400;
    char key[64], value[32];
    if (!editor_doc || editor_saving || !clip || !(x >= 0 && x <= 1 && y >= 0 && y <= 1))
       return false;
    for (c = clip; c; c = c->next)
    {
+      const char *desc, *rw, *rh;
+      float w = 0, h = 0;
       if (n++ >= 65535 || !editor_clip_center(c, &cx, &cy))
          return false;
+      if (*editor_clip_field(c, "_overlay"))
+      {
+         desc = editor_clip_field(c, "");
+         rw = editor_component(desc, 4);
+         rh = editor_component(desc, 5);
+         if (rw && rh)
+         {
+            w = editor_clip_extent(c, rw, "_layout_scale_x", "_visual_scale_x",
+                  c->dims ? VIDEO_SCALE_W(c->dims) : 1);
+            h = editor_clip_extent(c, rh, "_layout_scale_y", "_visual_scale_y",
+                  c->dims ? VIDEO_SCALE_H(c->dims) : 1);
+         }
+      }
+      x0 = MIN(x0, cx - w);
+      x1 = MAX(x1, cx + w);
+      y0 = MIN(y0, cy - h);
+      y1 = MAX(y1, cy + h);
       left = MIN(left, cx);
       right = MAX(right, cx);
       top = MIN(top, cy);
       bottom = MAX(bottom, cy);
    }
-   /* Anchor the centre of the selection at the pointer. Translate every
-    * member equally and keep both extreme centres on the page. */
    if (right-left > 1 || bottom-top > 1)
       return false;
-   x = MAX(-left, MIN(1-right, x - (left+right)*0.5f));
-   y = MAX(-top, MIN(1-bottom, y - (top+bottom)*0.5f));
+   x = editor_clip_offset(x, left, right, x0, x1);
+   y = editor_clip_offset(y, top, bottom, y0, y1);
    editor_start_change();
    n = first;
    for (c = clip; c; c = c->next, n++)

@@ -80,6 +80,11 @@ larger selections. **Insert Controls** adds every page as one group.
 **Close** cancels the import without making changes. The controls keep
 their relative positions and a single Undo removes the entire import.
 
+When pasting or importing controls near an edge, the editor shifts the
+selection just enough to keep the artwork on the page. If the selection
+is wider or taller than the page, the editor keeps the control centres on
+the page along that axis and preserves the original size and spacing.
+
 A selection must fit in one QR code (up to 2,953 bytes and 32 controls).
 Include at least one visible procedural shape. Raster images and external
 files cannot be transferred this way.

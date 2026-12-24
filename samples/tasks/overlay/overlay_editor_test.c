@@ -136,13 +136,32 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_qr_page(pending, 4, rows, 1) == 5);
       REQUIRE(!strcmp(rows[0], rows[4]));
       REQUIRE(overlay_editor_qr_insert(pending, 0.5f, 0.5f, &added) && added == n);
-      overlay_editor_qr_free(pending);
       REQUIRE(overlay_editor_count() == n + 5);
       REQUIRE(!strcmp(overlay_editor_art(n+1), overlay_editor_art(1)));
       REQUIRE(overlay_editor_bounds(n+1, true, &qx, &qy, &qw, &qh));
       REQUIRE(qy > 0.58f && qy < 0.60f);
       REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
+      REQUIRE(overlay_editor_qr_insert(pending, 0, 1, &added));
+      overlay_editor_qr_free(pending);
+      for (j = 1; j < 5; j++)
+      {
+         REQUIRE(overlay_editor_bounds(added + j, true, &qx, &qy, &qw, &qh));
+         REQUIRE(qx - qw >= -0.00001f && qy + qh <= 1.00001f);
+      }
+      REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
+      /* Width exceeds the page. Height still fits after visual scaling. */
+      snprintf(text, sizeof(text),
+            "RAO1\na,0.5,0.5,rect,0.3,0.1\tB%s\tD2\tE2\n",
+            overlay_editor_art(1));
+      pending = overlay_editor_qr_read(text);
+      REQUIRE(pending && overlay_editor_qr_insert(pending, 0.75f, 0, &added));
+      overlay_editor_qr_free(pending);
+      REQUIRE(overlay_editor_bounds(added, true, &qx, &qy, &qw, &qh));
+      REQUIRE(qx == 0.75f && qw > 0.5f && qy == qh && qh == 0.2f);
+      REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
       REQUIRE(!overlay_editor_qr_read(bad));
+      len = overlay_editor_qr_write(text, sizeof(text), 0, marks);
+      REQUIRE(len);
       text[len - 1] = 0;
       REQUIRE(!overlay_editor_qr_read(text));
       REQUIRE(overlay_editor_qr_write(text, sizeof(text), 1, NULL));
@@ -257,7 +276,8 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_count() == n + 4);
       REQUIRE(overlay_editor_group_parent(added + 1) == added);
       REQUIRE(overlay_editor_group_parent(added + 2) == added + 2);
-      REQUIRE(overlay_editor_bounds(added + 2, false, &x, &y, &w, &h) && x == 1.0f);
+      REQUIRE(overlay_editor_bounds(added + 2, true, &x, &y, &w, &h));
+      REQUIRE(x + w > 0.99999f && x + w < 1.00001f);
       moved = x - added_x;
       REQUIRE(overlay_editor_bounds(added, false, &x, &y, &w, &h));
       REQUIRE(x > parent_x + moved - 0.001f && x < parent_x + moved + 0.001f);
