@@ -4386,10 +4386,9 @@ static int rpng_load_image_argb_process_inflate_init(
     * one IDAT span at a time (the accumulated idat_buf copy this
     * replaces was ~20% of a decode's DRAM traffic on a small cache,
     * and its allocation the decode's largest after the inflate
-    * buffer).  Skip any spans already fully consumed, then hand the
-    * backend the remainder of the current one; set_in only
-    * resets the backend's input window, so re-declaring the remainder each
-    * call is the normal streaming usage. */
+    * buffer).  Skip any spans already fully consumed, then bind a fresh
+    * span once. Both inflate backends keep their input cursor when
+    * the output fills before the span is consumed. */
    while (   process->span_idx < rpng->idat_buf.n
           && process->span_pos >= rpng->idat_buf.v[process->span_idx].len)
    {
@@ -4397,11 +4396,13 @@ static int rpng_load_image_argb_process_inflate_init(
    }
    if (process->span_idx < rpng->idat_buf.n)
    {
-      const struct idat_span *sp = &rpng->idat_buf.v[process->span_idx];
-      process->stream_backend->set_in(process->stream,
-            (rpng->idat_base ? rpng->idat_base : rpng->buff_start)
-            + sp->off + process->span_pos,
-            sp->len - process->span_pos);
+      if (!process->span_pos)
+      {
+         const struct idat_span *sp = &rpng->idat_buf.v[process->span_idx];
+         process->stream_backend->set_in(process->stream,
+               (rpng->idat_base ? rpng->idat_base : rpng->buff_start)
+               + sp->off, sp->len);
+      }
    }
    else
    {
@@ -4412,6 +4413,12 @@ static int rpng_load_image_argb_process_inflate_init(
             rpng->buff_start, 0);
    }
 
+   /* A partial fill leaves the backend bound to the same writable
+    * range. Filtering can only release more space. Recompute the ring
+    * position and limits once that range has been exhausted. */
+   if (process->inflated_total < process->borrowed_end)
+      slice = (uint32_t)(process->borrowed_end - process->inflated_total);
+   else
    {
       /* Bounded Adam7 reuses the base for every pass. total_out is
        * relative to the current pass, including pass 7's ring. */
@@ -4466,32 +4473,25 @@ static int rpng_load_image_argb_process_inflate_init(
       slice = (uint32_t)bound;
       if (!slice)  /* ring momentarily full; filters must drain first */
          return 0;
-      /* A partial fill only exhausted the input span. Continue in the
-       * same backend output until it reaches the ring boundary. */
-      if (!process->borrowed_end || process->inflated_total == process->borrowed_end)
+      /* After wrapping, only the space released by the filter is
+       * writable. Grow that binding as more rows are released, so
+       * backward distances still address the same ring. */
+      if (process->borrowed_end && wpos)
       {
-         /* After wrapping, only the space released by the filter is
-          * writable. Grow that binding as more rows are released, so
-          * backward distances still address the same ring. */
-         if (process->borrowed_end && wpos)
-         {
-            if (!process->stream_backend->define(process->stream,
-                     "extend_out", (uint32_t)(wpos + slice)))
-               goto error;
-         }
-         else
-            process->stream_backend->set_out(process->stream,
-                  process->inflate_base + wpos, slice);
-         if (process->borrowed_end ||
-               (!process->inflated_total && (single || direct_ring || delayed)
-                && slice == process->ring_size
-                && process->stream_backend->define
-                && process->stream_backend->define(process->stream,
-                      single ? "output_history" : "output_ring", slice)))
-            process->borrowed_end = process->inflated_total + slice;
+         if (!process->stream_backend->define(process->stream,
+                  "extend_out", (uint32_t)(wpos + slice)))
+            goto error;
       }
-      else if (slice > process->borrowed_end - process->inflated_total)
-         slice = (uint32_t)(process->borrowed_end - process->inflated_total);
+      else
+         process->stream_backend->set_out(process->stream,
+               process->inflate_base + wpos, slice);
+      if (process->borrowed_end ||
+            (!process->inflated_total && (single || direct_ring || delayed)
+             && slice == process->ring_size
+             && process->stream_backend->define
+             && process->stream_backend->define(process->stream,
+                   single ? "output_history" : "output_ring", slice)))
+         process->borrowed_end = process->inflated_total + slice;
    }
 
    zstatus = process->stream_backend->trans(
