@@ -804,6 +804,18 @@ static void set_menu_map(unsigned screens)
 }
 
 #ifdef HAVE_OPENXR
+/* The headset menu follows the configured driver. A Windows build
+ * can have OpenXR through Vulkan alone. */
+static void select_headset_driver(settings_t *settings)
+{
+   const char *driver = video_driver_has_headset_path("glcore") ? "glcore"
+                      : video_driver_has_headset_path("vulkan") ? "vulkan"
+                      : "gl";
+   CHECK(video_driver_has_headset_path(driver));
+   strlcpy(settings->arrays.video_driver, driver,
+         sizeof(settings->arrays.video_driver));
+}
+
 static bool menu_has_setting(const char *name)
 {
    settings_t *settings = config_get_ptr();
@@ -877,7 +889,10 @@ static void test_xr_screen_menu(void)
    settings_t *settings = config_get_ptr();
    struct retro_video_views map;
    video_screen_values_t values;
-   load_fixture("video_driver = \"glcore\"\n");
+   load_fixture("");
+#ifdef HAVE_OPENXR
+   select_headset_driver(settings);
+#endif
    set_menu_map(2);
 #ifdef HAVE_OPENXR
    CHECK(menu_has_setting("video_screen_selected"));
@@ -961,7 +976,10 @@ static void test_xr_menu_map_change(void)
    settings_t *settings = config_get_ptr();
    video_driver_state_t *video_st = video_state_get_ptr();
    rarch_setting_t *x;
-   load_fixture("video_driver = \"glcore\"\n");
+   load_fixture("");
+#ifdef HAVE_OPENXR
+   select_headset_driver(settings);
+#endif
    set_menu_map(2);
    settings->floats.video_screen_xr_x[1] = 4.0f;
    video_st->views_core.views[0].screen = 1;
@@ -1171,7 +1189,8 @@ static void test_xr_menu_tracked_screen(void)
    host.user = &state;
    video_st->current_video = &driver;
    video_driver_set_xr_host(&host);
-   load_fixture("video_driver = \"glcore\"\n");
+   load_fixture("");
+   select_headset_driver(settings);
    set_menu_map(3);
    video_st->views_core.views[0].eye = RETRO_VIDEO_VIEW_EYE_LEFT;
    video_st->views_core.views[1].eye = RETRO_VIDEO_VIEW_EYE_RIGHT;
@@ -1239,7 +1258,8 @@ static void test_xr_edit_rows(void)
    settings_t *settings = config_get_ptr();
    const char *base     = NULL;
    unsigned i;
-   load_fixture("video_driver = \"glcore\"\nvideo_openxr_enable = \"false\"\n");
+   load_fixture("video_openxr_enable = \"false\"\n");
+   select_headset_driver(settings);
    set_menu_map(1);
    CHECK(!menu_has_setting("video_screen_xr_edit"));
    CHECK(!menu_has_setting("video_openxr_edit_pause"));
@@ -1342,7 +1362,8 @@ static void test_xr_edit_rows(void)
 static void test_xr_laser_beam_row(void)
 {
    settings_t *settings = config_get_ptr();
-   load_fixture("video_driver = \"glcore\"\n");
+   load_fixture("");
+   select_headset_driver(settings);
    CHECK(!menu_has_setting("video_openxr_laser_beam"));
    CHECK(settings->uints.video_openxr_laser_beam
          == VIDEO_OPENXR_LASER_BEAM_EDIT);
@@ -15643,8 +15664,7 @@ static void test_window_menu_one_place(void)
    /* After the windows' start, which may name its own driver; the lists
     * read only the name */
    strlcpy(driver, settings->arrays.video_driver, sizeof(driver));
-   strlcpy(settings->arrays.video_driver, "glcore",
-         sizeof(settings->arrays.video_driver));
+   select_headset_driver(settings);
 #endif
    settings->uints.video_screen_window_dims[1] = VIDEO_SCALE_PACK(640, 480);
    for (l = 0; l < ARRAY_SIZE(lists) + 2; l++)
