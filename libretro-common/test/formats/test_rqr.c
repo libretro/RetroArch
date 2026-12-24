@@ -98,19 +98,19 @@ static void raster(void *ctx, unsigned x, unsigned y,
          uint8_t *p = pixels + (i+3)*im->pitch + (im->width-6-j)*step;
          memset(p, dark ? 37 : 210, step);
          if (step == 4)
-            p[3] = 0;
+            p[im->format == RQR_ARGB32 ? 0 : 3] = 0;
       }
 }
 
 static void check_scan(void)
 {
-   static const unsigned steps[] = {1, 3, 3, 4, 4};
+   static const unsigned steps[] = {1, 3, 3, 4, 4, 4};
    rqr_image_t im;
    unsigned i;
    im.pixels = pixels;
    im.width = 256;
    im.height = 256;
-   for (i = 0; i < 5; i++)
+   for (i = 0; i < sizeof(steps)/sizeof(steps[0]); i++)
    {
       size_t row = im.width*steps[i];
       im.pitch = row+7;

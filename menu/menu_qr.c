@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <retro_atomic.h>
+#include <retro_endianness.h>
 #include <formats/rqr.h>
 #include <formats/image.h>
 #include <features/features_cpu.h>
@@ -105,7 +106,11 @@ static bool qr_scan_pixels(const void *pixels, unsigned width, unsigned height,
    image.height = height;
    image.pitch  = pitch;
    image.size   = pitch * height;
+#ifdef MSB_FIRST
+   image.format = planar ? RQR_Y8 : RQR_ARGB32;
+#else
    image.format = planar ? RQR_Y8 : RQR_BGRA32;
+#endif
    session.decoded = rqr_scan(&image, result);
    if (!session.decoded)
       return false;

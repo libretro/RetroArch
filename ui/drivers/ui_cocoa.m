@@ -35,6 +35,7 @@
 #include <retro_timers.h>
 
 #include <defines/cocoa_defines.h>
+#include <pthread.h>
 #include "cocoa/cocoa_common.h"
 #include "cocoa/apple_platform.h"
 
@@ -87,6 +88,15 @@
  * old SDK (each call is behind -respondsToSelector: or a version
  * check): declared for -Wundeclared-selector only where the SDK has
  * none, and never implemented, so @selector() stays a constant. */
+#if !defined(MAC_OS_X_VERSION_10_5) || MAC_OS_X_VERSION_MAX_ALLOWED < MAC_OS_X_VERSION_10_5
+@interface NSView (RetroArchSelectors105)
+- (void)setWantsLayer:(BOOL)wantsLayer;
+- (void)setLayer:(id)layer;
+@end
+@interface NSWindow (RetroArchSelectors105)
+- (void)setCollectionBehavior:(NSUInteger)behavior;
+@end
+#endif
 #if !defined(MAC_OS_X_VERSION_10_6) || MAC_OS_X_VERSION_MAX_ALLOWED < MAC_OS_X_VERSION_10_6
 @interface NSObject (RetroArchSelectors106)
 - (void)setDirectoryURL:(NSURL *)url;
@@ -193,7 +203,7 @@ static void ui_window_cocoa_set_title(void *data, const char *buf)
     * that AppKit state belongs. The perform retains title until it has
     * run, so the alloc above is released here under MRC either way; a
     * no-op under ARC. */
-   if ([NSThread isMainThread])
+   if (pthread_main_np())
       [cocoa_view setWindowTitle:title];
    else
       [cocoa_view performSelectorOnMainThread:@selector(setWindowTitle:)
@@ -498,12 +508,130 @@ static ui_application_t ui_application_cocoa = {
 
 @end /* @implementation CommandPerformer */
 
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+#include "../../menu/menu_qr.h"
+
+/* Keep the newer selectors visible even to the Tiger SDK. No references
+ * to post-Tiger AppKit classes or pasteboard constants at link time. */
+@protocol RAQRDragging
+- (id)initWithPasteboardWriter:(id)writer;
+- (void)setDraggingFrame:(NSRect)frame contents:(id)contents;
+- (id)beginDraggingSessionWithItems:(NSArray *)items event:(NSEvent *)event
+      source:(id)source;
+- (void)dragImage:(NSImage *)image at:(NSPoint)point offset:(NSSize)offset
+      event:(NSEvent *)event pasteboard:(NSPasteboard *)board
+      source:(id)source slideBack:(BOOL)slide;
+@end
+
+@interface RAQRDragSource : NSObject
+@end
+
+@implementation RAQRDragSource
+- (NSDragOperation)draggingSourceOperationMaskForLocal:(BOOL)local
+{
+   return local ? NSDragOperationNone : NSDragOperationCopy;
+}
+- (NSDragOperation)draggingSession:(id)session
+      sourceOperationMaskForDraggingContext:(NSInteger)context
+{
+   /* NSDraggingContextOutsideApplication is zero. */
+   return [self draggingSourceOperationMaskForLocal:context != 0];
+}
+- (BOOL)ignoreModifierKeysWhileDragging { return YES; }
+- (BOOL)ignoreModifierKeysForDraggingSession:(id)session { return YES; }
+@end
+
+static void cocoa_qr_drag(NSView *view, NSEvent *event, NSPoint point,
+      unsigned ticket, BOOL text)
+{
+   static RAQRDragSource *source;
+   const menu_qr_transfer_t *transfer = menu_qr_drag_acquire(ticket, text);
+   NSString *string = nil;
+   NSData *png = nil;
+   NSImage *preview;
+   NSRect frame;
+   Class itemClass, writerClass;
+   id<RAQRDragging> target = (id)view;
+
+   if (!transfer)
+      return;
+   /* AppKit can retain the writer beyond the session. Give it one
+    * owned representation and return the loan before entering AppKit. */
+   if (text)
+      string = RARCH_AUTORELEASE_R([[NSString alloc]
+            initWithBytes:transfer->bytes length:transfer->length
+            encoding:NSUTF8StringEncoding]);
+   else
+      png = [NSData dataWithBytes:transfer->bytes length:transfer->length];
+   menu_qr_drag_release(transfer);
+   if (!string && !png)
+      return;
+
+   preview = text ? [[NSWorkspace sharedWorkspace] iconForFileType:@"txt"]
+         : RARCH_AUTORELEASE_R([[NSImage alloc] initWithData:png]);
+   if (!preview)
+      return;
+   if (!source)
+      source = [[RAQRDragSource alloc] init];
+   frame.size = text ? NSMakeSize(32, 32) : NSMakeSize(96, 96);
+   frame.origin = NSMakePoint(point.x - frame.size.width / 2,
+         point.y - frame.size.height / 2);
+
+   itemClass   = NSClassFromString(@"NSDraggingItem");
+   writerClass = NSClassFromString(@"NSPasteboardItem");
+   if (itemClass && writerClass && [view respondsToSelector:
+         @selector(beginDraggingSessionWithItems:event:source:)])
+   {
+      id writer = RARCH_AUTORELEASE_R([[writerClass alloc] init]);
+      if (text ? [writer setString:string forType:@"public.utf8-plain-text"]
+               : [writer setData:png forType:@"public.png"])
+      {
+         id<RAQRDragging> item = RARCH_AUTORELEASE_R(
+               [(id<RAQRDragging>)[itemClass alloc] initWithPasteboardWriter:writer]);
+         if (item)
+         {
+            [item setDraggingFrame:frame contents:preview];
+            [target beginDraggingSessionWithItems:[NSArray arrayWithObject:item]
+                  event:event source:source];
+            return;
+         }
+      }
+   }
+
+   if ([view respondsToSelector:
+         @selector(dragImage:at:offset:event:pasteboard:source:slideBack:)])
+   {
+      NSPasteboard *board = [NSPasteboard pasteboardWithName:NSDragPboard];
+      NSString *type = text ? NSStringPboardType : @"public.png";
+      [board declareTypes:[NSArray arrayWithObject:type] owner:nil];
+      if (text ? [board setString:string forType:type]
+               : [board setData:png forType:type])
+      {
+         if (!text)
+            [preview setSize:frame.size];
+         if ([view isFlipped])
+            frame.origin.y += frame.size.height;
+         [target dragImage:preview at:frame.origin offset:NSZeroSize
+               event:event pasteboard:board source:source slideBack:YES];
+      }
+   }
+}
+#endif
+
+
 /* RAWindow : NSWindow override.  This is the NSWindow-level sendEvent:
  * hook that AppKit calls unconditionally for every event destined for
  * this window.  Doing it here (rather than subclassing NSApplication)
  * means we don't depend on NSPrincipalClass being set in Info.plist,
  * and every video driver shares one event-dispatch architecture. */
 @interface RAWindow : NSWindow
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+{
+   NSPoint qr_press;
+   unsigned qr_ticket;
+   BOOL qr_text;
+}
+#endif
 @end
 
 @implementation RAWindow
@@ -538,6 +666,47 @@ static ui_application_t ui_application_cocoa = {
     * identical code for either form. */
    NSEventType event_type = [event type];
 
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+   if (event_type == NSEventTypeLeftMouseDown)
+   {
+      qr_ticket = 0;
+      if (cocoa_started && menu_qr_active())
+      {
+         NSView *view = [apple_platform renderView];
+         NSRect bounds = [view bounds];
+         qr_press = CONVERT_POINT();
+         if (NSPointInRect(qr_press, bounds))
+            qr_ticket = menu_qr_drag_hit((int)(qr_press.x - bounds.origin.x),
+                  (int)(qr_press.y - bounds.origin.y),
+                  (unsigned)bounds.size.width, (unsigned)bounds.size.height);
+         if (qr_ticket)
+         {
+            qr_text = ([event modifierFlags] & NSEventModifierFlagShift) != 0;
+            return;
+         }
+      }
+   }
+   else if (qr_ticket && event_type == NSEventTypeLeftMouseUp)
+   {
+      qr_ticket = 0;
+      return;
+   }
+   else if (qr_ticket && event_type == NSEventTypeLeftMouseDragged)
+   {
+      NSPoint point = CONVERT_POINT();
+      CGFloat dx = point.x - qr_press.x;
+      CGFloat dy = point.y - qr_press.y;
+      if (dx * dx + dy * dy >= 25)
+      {
+         unsigned ticket = qr_ticket;
+         qr_ticket = 0;
+         if (cocoa_started)
+            cocoa_qr_drag([apple_platform renderView], event, point,
+                  ticket, qr_text);
+      }
+      return;
+   }
+#endif
    [super sendEvent:event];
 
    if (!cocoa_started)
@@ -971,8 +1140,10 @@ static ui_application_t ui_application_cocoa = {
 
    if (_renderView)
    {
-      [_renderView setWantsLayer:NO];
-      [_renderView setLayer:nil];
+      if ([_renderView respondsToSelector:@selector(setWantsLayer:)])
+         [_renderView setWantsLayer:NO];
+      if ([_renderView respondsToSelector:@selector(setLayer:)])
+         [_renderView setLayer:nil];
       [_renderView removeFromSuperview];
       [host setContentView:nil];
       /* _renderView holds a +1 retain regardless of which path created

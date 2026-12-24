@@ -559,7 +559,7 @@ static void frontend_darwin_get_env(int *argc, char *argv[],
              application_data
        );
        NSString *bundleVersionString = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"];
-       NSInteger bundleVersion = [bundleVersionString integerValue] || 1;
+       NSInteger bundleVersion = [bundleVersionString intValue] || 1;
        configuration_set_uint(settings, settings->uints.bundle_assets_extract_version_current, (uint)bundleVersion);
     }
 
@@ -1188,7 +1188,7 @@ char *frontend_clipboard_get_files(void)
 #endif
 
 #if TARGET_OS_OSX
-#import <AppKit/NSBitmapImageRep.h>
+#import <ApplicationServices/ApplicationServices.h>
 #endif
 #ifdef HAVE_CLIPBOARD_PNG_WRITE
 bool frontend_clipboard_set_image(const struct texture_image *image)
@@ -1214,24 +1214,30 @@ bool frontend_clipboard_get_image(struct clipboard_image *image)
    size_t w, h;
 #if TARGET_OS_OSX
    NSData *data = [[NSPasteboard generalPasteboard] dataForType:@"public.png"];
-#if __has_feature(objc_arc)
-   __attribute__((objc_precise_lifetime))
-#endif
-   NSBitmapImageRep *rep;
+   CGImageSourceRef decoder;
    if (!data)
       data = [[NSPasteboard generalPasteboard] dataForType:NSTIFFPboardType];
-   rep = data ? [NSBitmapImageRep imageRepWithData:data] : nil;
-   source = [rep CGImage];
+   if (!data)
+      return false;
+   /* ImageIO reads pasteboard data directly on Tiger and later. */
+#if __has_feature(objc_arc)
+   decoder = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+#else
+   decoder = CGImageSourceCreateWithData((CFDataRef)data, NULL);
+#endif
+   if (!decoder)
+      return false;
+   source = CGImageSourceCreateImageAtIndex(decoder, 0, NULL);
+   CFRelease(decoder);
 #else
 #if __has_feature(objc_arc)
    __attribute__((objc_precise_lifetime))
 #endif
    UIImage *value = [[UIPasteboard generalPasteboard] image];
-   source = [value CGImage];
+   source = CGImageRetain([value CGImage]);
 #endif
    if (!source)
       return false;
-   CGImageRetain(source);
    w = CGImageGetWidth(source);
    h = CGImageGetHeight(source);
    if (!w || !h || w > CLIPBOARD_MAX_PIXELS / h ||

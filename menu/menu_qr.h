@@ -13,7 +13,10 @@ bool menu_qr_key(bool down, unsigned code, bool command, bool shift);
 void menu_qr_poll(void);
 void menu_qr_draw(struct video_frame_info *info);
 
-#if defined(HAVE_X11) || defined(HAVE_WAYLAND)
+#ifdef __APPLE__
+#include <defines/cocoa_defines.h>
+#endif
+#if defined(HAVE_X11) || defined(HAVE_WAYLAND) || (defined(__APPLE__) && TARGET_OS_OSX)
 #define MENU_QR_SELECTION
 #endif
 #if defined(MENU_QR_SELECTION) || (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__))

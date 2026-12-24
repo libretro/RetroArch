@@ -35,16 +35,18 @@ static int qr_luma(const struct qr_frame *f, int x, int y)
       return *p;
    if (im->format == RQR_BGR24 || im->format == RQR_BGRA32)
       return (29*p[0] + 150*p[1] + 77*p[2]) >> 8;
+   if (im->format == RQR_ARGB32)
+      p++;
    return (77*p[0] + 150*p[1] + 29*p[2]) >> 8;
 }
 
 static int qr_frame_init(struct qr_frame *f, const rqr_image_t *im)
 {
-   static const int steps[] = {1, 3, 3, 4, 4};
+   static const int steps[] = {1, 3, 3, 4, 4, 4};
    int lo = 255, hi = 0;
    unsigned x, y, dx, dy;
    size_t row;
-   if (!im || !im->pixels || (unsigned)im->format > RQR_BGRA32 ||
+   if (!im || !im->pixels || (unsigned)im->format > RQR_ARGB32 ||
          im->width < 21 || im->height < 21 ||
          im->width > 65535 || im->height > 65535)
       return 0;

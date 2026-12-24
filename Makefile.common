@@ -3256,7 +3256,7 @@ ifeq ($(HAVE_COCOA), 1)
    ifeq ($(HAVE_RETROARCH_PLAYLIST_MANAGER), 1)
       OBJ += ui/drivers/cocoa/RetroArchPlaylistManager.o
    endif
-   LIBS += -framework Cocoa -framework AppKit -framework Foundation
+   LIBS += -framework Cocoa -framework AppKit -framework Foundation -framework ApplicationServices
 
    ifeq ($(HAVE_OPENGL), 1)
            DEFINES += -DGL_SILENCE_DEPRECATION
