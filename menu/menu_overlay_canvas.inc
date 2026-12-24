@@ -73,7 +73,7 @@ struct canvas_context
    float x, y;
    unsigned focus;
    uint32_t anchor;
-   bool at_pointer, open, target, preview, confirm_discard, history, redo, discard;
+   bool at_pointer, open, target, trace, preview, confirm_discard, history, redo, discard;
 };
 
 struct canvas_panel
@@ -770,7 +770,7 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    bool sheet = h > w && !ctx->at_pointer;
    int bar = overlay_canvas_bar(h);
-   int rows = 4 + (ctx->target ? 2 : 0) + ctx->history
+   int rows = 4 + ctx->trace + (ctx->target ? 2 : 0) + ctx->history
          + (ctx->target && ctx->preview) + ctx->discard;
    int height;
    /* Keep finger-sized rows on small screens without scaling the
@@ -812,6 +812,12 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
    };
    if (ctx->confirm_discard)
       return focus ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL : MSG_OVERLAY_EDIT_DISCARD;
+   if (ctx->trace && focus)
+   {
+      if (focus == 1)
+         return MSG_OVERLAY_EDIT_TRACE;
+      focus--;
+   }
    if (!ctx->target)
       focus += 2;
    if (focus >= 4 && !ctx->history)
@@ -977,6 +983,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       }
       action = choice == MSG_OVERLAY_EDIT_TEST ? MENU_ACTION_START : MENU_ACTION_NOOP;
       clip = choice == MSG_OVERLAY_EDIT_COPY ? CANVAS_COPY :
+         choice == MSG_OVERLAY_EDIT_TRACE ? CANVAS_TRACE :
          choice == MSG_OVERLAY_EDIT_PASTE ? CANVAS_PASTE : 0;
       delete_down = choice == MSG_OVERLAY_EDIT_REMOVE;
       overlay_canvas.delete_held = false;
@@ -1026,6 +1033,16 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       ctx->history = ctx->redo || overlay_editor_can_undo();
       ctx->discard = overlay_editor_can_discard();
       ctx->preview = overlay_canvas.test_press;
+#ifdef HAVE_RPNG
+      ctx->trace = false;
+      if (ctx->target && overlay_canvas.bank->marked_count < 2
+            && *overlay_canvas.selection < n)
+      {
+         const char *art = overlay_editor_art(*overlay_canvas.selection);
+         ctx->trace = *art && strncmp(art, "@shape/", 7)
+               && image_texture_get_type(art) == IMAGE_TYPE_PNG;
+      }
+#endif
       if (ctx->target && *overlay_canvas.selection < n)
       {
          unsigned index = *overlay_canvas.selection;
@@ -1108,6 +1125,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
             CANVAS_ROTATE | CANVAS_BACKGROUND)) && !overlay_canvas.dragging)
    {
       bool changed = false;
+      enum msg_hash_enums feedback = MSG_OVERLAY_EDIT_ERROR;
       if (clip & CANVAS_UNDO)
          changed = overlay_editor_undo();
       else if (clip & CANVAS_REDO)
@@ -1122,16 +1140,19 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          else if (clip & CANVAS_ROTATE)
             changed = overlay_editor_rotate(i);
          else
+         {
             changed = overlay_editor_trace(i);
+            feedback = changed ? MSG_OVERLAY_EDIT_TRACED : MSG_OVERLAY_EDIT_TRACE_FAILED;
+         }
       }
       if (changed)
       {
          n = overlay_editor_count();
          overlay_canvas_inserted(menu_st, n && i >= n ? n - 1 : i, true);
       }
-      else
+      if (!changed || feedback == MSG_OVERLAY_EDIT_TRACED)
       {
-         const char *msg = msg_hash_to_str(MSG_OVERLAY_EDIT_ERROR);
+         const char *msg = msg_hash_to_str(feedback);
          runloop_msg_queue_push(msg, strlen(msg), 1, 120, true, NULL,
                MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
       }

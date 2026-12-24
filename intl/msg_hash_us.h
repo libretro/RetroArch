@@ -42430,6 +42430,18 @@ MSG_HASH(
    "Paste"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_TRACE,
+   "Convert to Procedural"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TRACED,
+   "Converted to a procedural shape."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TRACE_FAILED,
+   "Image unchanged. Try a single-color circle, ring, square or rounded rectangle."
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_TEST,
    "Test Press"
    )

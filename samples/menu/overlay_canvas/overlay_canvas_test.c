@@ -28,7 +28,8 @@ static enum image_type_enum menu_drop_image_type(const char *src, size_t len)
    return IMAGE_TYPE_PNG;
 }
 #endif
-#define runloop_msg_queue_push(msg, ...) ((void)(msg), assert(overlay_editor_busy()))
+static enum msg_hash_enums last_message;
+#define runloop_msg_queue_push(msg, ...) ((void)(msg), assert(overlay_editor_busy() || last_message == MSG_OVERLAY_EDIT_TRACED || last_message == MSG_OVERLAY_EDIT_TRACE_FAILED))
 #include "../../../menu/menu_overlay_canvas.inc"
 #include "../../../menu/menu_overlay_blend.h"
 
@@ -46,7 +47,8 @@ static float large_radius[5] = {0.10f, 0.10f, 0.10f};
 
 float overlay_editor_aspect(void) { return 600.0f / 367.0f; }
 unsigned overlay_editor_count(void) { return control_count; }
-const char *overlay_editor_art(unsigned i) { static const char *names[] = {"@shape/ring", "@shape/dpad_up", "@shape/hotkey_menu"}; return names[i % 3]; }
+static bool raster, match_shape;
+const char *overlay_editor_art(unsigned i) { static const char *names[] = {"@shape/ring", "@shape/dpad_up", "@shape/hotkey_menu"}; return raster && i == 1 ? "import.png" : names[i % 3]; }
 unsigned overlay_editor_group_parent(unsigned i) { return i; }
 
 bool overlay_editor_bounds(unsigned i, bool visual, float *x, float *y,
@@ -227,7 +229,7 @@ void overlay_editor_begin_gesture(void) { begins++; }
 void overlay_editor_end_gesture(void) { ends++; }
 void input_overlay_editor_suspend(bool suspend) { suspended = suspend; }
 bool overlay_editor_image_path(unsigned i, char *p, size_t n) { return false; }
-const char *msg_hash_to_str(enum msg_hash_enums msg) { return "Test Press"; }
+const char *msg_hash_to_str(enum msg_hash_enums msg) { last_message = msg; return "Test Press"; }
 
 retro_time_t cpu_features_get_time_usec(void)
 {
@@ -436,6 +438,23 @@ static void check_context_menu(unsigned dims)
    assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
    point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
    assert(!overlay_canvas.context.open && suspended);
+
+   /* A raster selection offers tracing just after Copy. A poor match
+    * leaves the image available for another attempt via Ctrl+T. */
+   assert(!overlay_canvas.context.trace);
+   raster = true;
+   point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+   assert(overlay_canvas_choice(&overlay_canvas.context, 1) == MSG_OVERLAY_EDIT_TRACE);
+   assert(overlay_canvas_choice(&overlay_canvas.context, 2) == MSG_OVERLAY_EDIT_REMOVE);
+   point(&menu, dims, x, y, false, MENU_ACTION_DOWN);
+   point(&menu, dims, x, y, false, MENU_ACTION_OK);
+   assert(raster && last_message == MSG_OVERLAY_EDIT_TRACE_FAILED);
+   match_shape = true;
+   menu.overlay_clip_keys = CANVAS_TRACE;
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+   assert(!raster && last_message == MSG_OVERLAY_EDIT_TRACED);
+   match_shape = false;
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
 
    /* Opening by touch must consume the release. */
    menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
@@ -707,7 +726,13 @@ static bool replaced;
 gfx_display_t *disp_get_ptr(void) { return &display; }
 unsigned video_driver_get_ui_layer_dims(unsigned layer) { return VIDEO_SCALE_PACK(1200, 800); }
 
-bool overlay_editor_trace(unsigned i) { return false; }
+
+bool overlay_editor_trace(unsigned i)
+{
+   assert(i == 1 && raster);
+   raster = !match_shape;
+   return match_shape;
+}
 bool overlay_editor_rotate(unsigned i) { return false; }
 bool overlay_editor_background(unsigned i) { return false; }
 bool overlay_editor_preview(const char *name, struct texture_image *img) { return false; }

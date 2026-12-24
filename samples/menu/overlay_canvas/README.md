@@ -26,6 +26,10 @@ selection. Rotation and shape fitting also work on saved PNG artwork.
 | Ctrl+Z | Undo the last edit |
 | Ctrl+Y | Redo that edit |
 
+Select one imported image and choose **Convert to Procedural** below Copy
+in the canvas menu. Open it with a right-click, a long press or the toolbar
+ellipsis. Ctrl+T runs the same conversion.
+
 Conversion compares a 32 × 32 sample with the built-in renderer. Multicolour
 artwork and poor matches stay unchanged. Use Undo and Redo to compare the
 result on the canvas. Save writes referenced raster artwork as relative PNG
