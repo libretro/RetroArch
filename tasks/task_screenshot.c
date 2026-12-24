@@ -121,6 +121,23 @@ struct screenshot_task_state
 };
 
 #if defined(HAVE_RPNG)
+/* Each active task owns its encoder exclusively. Keep at most one
+ * completed workspace between captures, even when tasks overlap. */
+static rpng_encoder_t *screenshot_png_swap(rpng_encoder_t *enc)
+{
+#ifdef RETRO_ATOMIC_HAS_PTR
+   static retro_atomic_ptr_t idle;
+   return (rpng_encoder_t*)retro_atomic_exchange_ptr(&idle, enc);
+#else
+   return enc;
+#endif
+}
+
+void screenshot_png_cache_free(void)
+{
+   rpng_encode_free(screenshot_png_swap(NULL));
+}
+
 /* Opens the file and begins the encode: the header is written, the
  * rows follow in steps. */
 static bool screenshot_png_begin(screenshot_task_state_t *state,
@@ -152,13 +169,11 @@ static bool screenshot_png_begin(screenshot_task_state_t *state,
          RETRO_VFS_FILE_ACCESS_WRITE,
          RETRO_VFS_FILE_ACCESS_HINT_NONE)))
       return false;
-   if (!hdr && state->dims != dims)
-      state->enc = rpng_encode_begin_thumbnail(data, state->enc_s,
-            VIDEO_SCALE_W(state->dims), VIDEO_SCALE_H(state->dims),
-            pitch, fmt, VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
-   else
-      state->enc = rpng_encode_begin(data, state->enc_s,
-            VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), pitch, fmt, hdr);
+   state->enc = rpng_encode_restart(screenshot_png_swap(NULL),
+         data, state->enc_s,
+         VIDEO_SCALE_W(hdr ? dims : state->dims),
+         VIDEO_SCALE_H(hdr ? dims : state->dims),
+         pitch, fmt, VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), hdr);
    if (!state->enc)
    {
       intfstream_close(state->enc_s);
@@ -179,7 +194,6 @@ static void screenshot_png_callback_image(screenshot_task_state_t *state,
    RFILE *file;
    const uint8_t *png;
    int64_t mapped = 0;
-   uint8_t *scratch = NULL;
 
    if (len > SCREENSHOT_IMAGE_MAX)
       return;
@@ -200,14 +214,28 @@ static void screenshot_png_callback_image(screenshot_task_state_t *state,
       {
          size_t capacity = (size_t)abs(state->pitch) * VIDEO_SCALE_H(state->dims);
          void *dst = state->userbuf;
-         if (!dst || (size_t)len > capacity)
-            dst = scratch = (uint8_t*)malloc((size_t)len);
-         png = dst && filestream_read(file, dst, len) == len
-            ? (const uint8_t*)dst : NULL;
+         if (dst && (size_t)len <= capacity)
+            png = filestream_read(file, dst, len) == len
+               ? (const uint8_t*)dst : NULL;
+         else
+         {
+            /* The packed source is too small. Read straight into the
+             * callback allocation and expand backwards in place. */
+            size_t bytes = ((size_t)len + 2) / 3 * 4 + 1;
+            uint8_t *out = (uint8_t*)malloc(bytes);
+            png = NULL;
+            if (out && filestream_read(file, out, len) == len
+                  && base64_inplace(out, (size_t)len, bytes) == bytes - 1)
+            {
+               state->image_b64 = (char*)out;
+               state->image_b64_len = (int)(bytes - 1);
+            }
+            else
+               free(out);
+         }
       }
       if (png)
          state->image_b64 = base64(png, (int)len, &state->image_b64_len);
-      free(scratch);
    }
    filestream_close(file);
 }
@@ -215,7 +243,7 @@ static void screenshot_png_callback_image(screenshot_task_state_t *state,
 /* Release the encoder and remove incomplete files. */
 static void screenshot_png_end(screenshot_task_state_t *state, bool done)
 {
-   rpng_encode_free(state->enc);
+   rpng_encode_free(done ? screenshot_png_swap(state->enc) : state->enc);
    state->enc = NULL;
    if (state->enc_s)
    {

@@ -2442,7 +2442,6 @@ struct rdeflate
    uint16_t fix_lit_code[288];
    uint8_t  fix_lit_len[288];
    uint16_t fix_dist_code[30];
-   uint8_t  fix_dist_len[30];
    int      fixed_ready;
    int      use_stored;
    int      use_dynamic;
@@ -2461,20 +2460,11 @@ struct rdeflate
    uint8_t  dyn_rle_extra[288 + 30];
    int      dyn_rle_n;
 
-   /* Huffman length-generation scratch.  These were locals in
-    * rd_gen_lengths(), which made that a 12768-byte frame - the
-    * two-queue tree needs 2*288 nodes of weight, left, right and
-    * depth, on top of the 288-entry sort arrays.  A frame that size
-    * does not belong on a stack whatever the target: it sits under
-    * whatever called it, and the state struct here is calloc'd once
-    * per stream, so the arrays cost nothing extra to keep. */
-   int      gl_idx[288];
-   uint32_t gl_fr[288];
-   int      gl_lc[288];
-   uint32_t gl_wt[2 * 288];
-   int      gl_left[2 * 288];
-   int      gl_right[2 * 288];
-   int      gl_depth[2 * 288];
+   /* A block has at most RD_BLOCK_SYMS symbols plus EOB. Each
+    * weight fits in 16 bits, as do the 575 possible node indices.
+    * After sorting, the unused weights become the parent table. */
+   uint16_t gl_idx[2][288];
+   uint16_t gl_nodes[2][2 * 288];
 };
 
 /* ------- bit writer (LSB-first) -------
@@ -2857,6 +2847,10 @@ static void rd_insert_run(struct rdeflate *s, uint32_t q, uint32_t stop)
 #if defined(RD_CRC32_HASH_RUNTIME)
    if (s->use_crc_hash)
    {
+      /* Expose independent CRC calculations across match interiors. */
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
+#pragma GCC unroll 4
+#endif
       for (; q < stop; q++)
       {
          uint32_t h = rd_hash_crc(w + q);
@@ -2881,10 +2875,11 @@ static void rd_insert_run(struct rdeflate *s, uint32_t q, uint32_t stop)
 static INLINE void rd_insert_range(struct rdeflate *s, uint32_t q,
       uint32_t stop, int bounded)
 {
-   if (bounded)
+   /* Only the last three-byte key can lack the fourth load byte. */
+   if (bounded && q < stop && stop + RD_MIN_MATCH - 1 == s->win_len)
    {
-      for (; q < stop; q++)
-         rd_insert(s, q, 1);
+      rd_insert_run(s, q, stop - 1);
+      rd_insert(s, stop - 1, 1);
    }
    else
       rd_insert_run(s, q, stop);
@@ -3027,7 +3022,6 @@ static void rd_build_fixed(struct rdeflate *s)
    rd_fixed_lit_lengths(s->fix_lit_len);
    rd_codes_from_lengths(s->fix_lit_len, 288, s->fix_lit_code);
    for (i = 0; i < 30; i++) dl[i] = 5;
-   memcpy(s->fix_dist_len, dl, 30);
    rd_codes_from_lengths(dl, 30, s->fix_dist_code);
    s->fixed_ready = 1;
 }
@@ -3046,7 +3040,7 @@ static void rd_emit_sym_fixed(struct rdeflate *s, const struct rd_sym *y)
       rd_putbits(s, s->fix_lit_code[lc], s->fix_lit_len[lc]);
       if (rd_len_extra[ls])
          rd_putbits(s, y->value - rd_len_base[ls], rd_len_extra[ls]);
-      rd_putbits(s, s->fix_dist_code[ds], s->fix_dist_len[ds]);
+      rd_putbits(s, s->fix_dist_code[ds], 5);
       if (rd_dist_extra[ds])
          rd_putbits(s, y->dist - rd_dist_base[ds], rd_dist_extra[ds]);
    }
@@ -3474,16 +3468,22 @@ static void rd_gen_lengths(struct rdeflate *s,
       const uint32_t *freq, int n, int max_bits,
       uint8_t *lengths_out)
 {
-   int      *idx = s->gl_idx;
-   uint32_t *fr  = s->gl_fr;
-   int      *lc  = s->gl_lc;
+   uint16_t *idx = s->gl_idx[0];
+   uint16_t *fr  = s->gl_nodes[0];
+   uint16_t *lc  = s->gl_nodes[1];
+   uint32_t all = 0;
    int      m = 0;
    int      i;
 
    for (i = 0; i < n; i++)
       lengths_out[i] = 0;
    for (i = 0; i < n; i++)
-      if (freq[i]) { idx[m] = i; fr[m] = freq[i]; m++; }
+      if (freq[i])
+      {
+         all |= freq[i];
+         idx[m] = (uint16_t)i;
+         fr[m++] = (uint16_t)freq[i];
+      }
 
    if (m == 0)
       return;
@@ -3499,14 +3499,13 @@ static void rd_gen_lengths(struct rdeflate *s,
     * literal of a noisy block - took ~m*m/4 moves that way, so it goes
     * by a stable byte-wise radix sort instead, one pass per byte the
     * largest frequency uses (one or two, as a block holds at most
-    * RD_BLOCK_SYMS symbols).  gl_wt and gl_left are free until the
-    * tree build below and serve as the other half of the ping-pong. */
+    * RD_BLOCK_SYMS symbols). */
    if (m <= 48)
    {
       for (i = 1; i < m; i++)
       {
-         int      ti = idx[i];
-         uint32_t tf = fr[i];
+         uint16_t ti = idx[i];
+         uint16_t tf = fr[i];
          int      j  = i - 1;
          while (j >= 0 && fr[j] > tf)
          {
@@ -3520,24 +3519,18 @@ static void rd_gen_lengths(struct rdeflate *s,
    }
    else
    {
-      uint32_t *sf   = fr;
-      int      *si   = idx;
-      uint32_t *df   = s->gl_wt;
-      int      *di   = s->gl_left;
-      uint32_t all   = 0;
+      uint16_t *df = lc;
+      uint16_t *di = s->gl_idx[1];
       unsigned shift = 0;
-      for (i = 0; i < m; i++)
-         all |= fr[i];
       do
       {
          unsigned cnt[256];
          unsigned sum = 0;
-         uint32_t *tf;
-         int      *ti;
+         uint16_t *tmp;
          for (i = 0; i < 256; i++)
             cnt[i] = 0;
          for (i = 0; i < m; i++)
-            cnt[(sf[i] >> shift) & 0xFF]++;
+            cnt[(fr[i] >> shift) & 0xFF]++;
          for (i = 0; i < 256; i++)
          {
             unsigned c = cnt[i];
@@ -3546,19 +3539,15 @@ static void rd_gen_lengths(struct rdeflate *s,
          }
          for (i = 0; i < m; i++)
          {
-            unsigned d = cnt[(sf[i] >> shift) & 0xFF]++;
-            df[d]      = sf[i];
-            di[d]      = si[i];
+            unsigned d = cnt[(fr[i] >> shift) & 0xFF]++;
+            df[d]      = fr[i];
+            di[d]      = idx[i];
          }
-         tf = sf; sf = df; df = tf;
-         ti = si; si = di; di = ti;
+         tmp = fr; fr = df; df = tmp;
+         tmp = idx; idx = di; di = tmp;
          shift += 8;
-      } while (shift < 32 && (all >> shift));
-      if (sf != fr)
-      {
-         memcpy(fr,  sf, (size_t)m * sizeof(*fr));
-         memcpy(idx, si, (size_t)m * sizeof(*idx));
-      }
+      } while (all >> shift);
+      lc = df;
    }
 
    /* Build the Huffman tree with the two-queue method.  The previous
@@ -3579,58 +3568,39 @@ static void rd_gen_lengths(struct rdeflate *s,
     * once assigns every depth without the per-leaf parent-chain
     * walk the old code did. */
    {
-      uint32_t *wt    = s->gl_wt;
-      int      *left  = s->gl_left;
-      int      *right = s->gl_right;
-      int      *depth = s->gl_depth;
-      int      lq = 0;   /* front of the leaf queue                   */
-      int      iq = 288; /* front of the internal queue (base 288)    */
-      int      node_used;
-
-      for (i = 0; i < m; i++)
-         wt[i] = fr[i];
-      /* internal nodes live at 288.. so the two queues never alias */
-      node_used = 288;
-      iq        = 288;
+      int lq = 0, iq = m, node_used = m;
+      /* Leaves already occupy fr[0..m). Append the internal queue
+       * and record just one parent per child. */
 
       while ((m - lq) + (node_used - iq) > 1)
       {
          int x, y, nd;
-         if (lq < m && (iq >= node_used || wt[lq] <= wt[iq]))
+         if (lq < m && (iq >= node_used || fr[lq] <= fr[iq]))
             x = lq++;
          else
             x = iq++;
-         if (lq < m && (iq >= node_used || wt[lq] <= wt[iq]))
+         if (lq < m && (iq >= node_used || fr[lq] <= fr[iq]))
             y = lq++;
          else
             y = iq++;
-         nd        = node_used++;
-         wt[nd]    = wt[x] + wt[y];
-         left[nd]  = x;
-         right[nd] = y;
+         nd = node_used++;
+         fr[nd] = (uint16_t)(fr[x] + fr[y]);
+         lc[x] = lc[y] = (uint16_t)nd;
       }
 
-      depth[node_used - 1] = 0;
-      for (i = node_used - 1; i >= 288; i--)
-      {
-         int d = depth[i] + 1;
-         depth[left[i]]  = d;
-         depth[right[i]] = d;
-      }
-      for (i = 0; i < m; i++)
-         lc[i] = depth[i] ? depth[i] : 1;
+      /* Parents come after their children. Replace links with depths
+       * from the root down, leaving leaf lengths in the first m slots. */
+      lc[node_used - 1] = 0;
+      for (i = node_used - 2; i >= 0; i--)
+         lc[i] = (uint16_t)(lc[lc[i]] + 1);
    }
 
    /* enforce max_bits via Kraft-sum redistribution */
    {
-      int      bl[64];
-      int      over = 0;
-      for (i = 0; i <= 63; i++)
-         bl[i] = 0;
-      for (i = 0; i < m; i++)
-         if (lc[i] > max_bits) over = 1;
-      if (over)
+      for (i = 0; i < m && lc[i] <= max_bits; i++) { }
+      if (i < m)
       {
+         int bl[16] = {0};
          uint32_t one   = 1u << max_bits;
          uint32_t kraft = 0;
          for (i = 0; i < m; i++)
@@ -3638,9 +3608,8 @@ static void rd_gen_lengths(struct rdeflate *s,
             if (lc[i] > max_bits)
                lc[i] = max_bits;
             bl[lc[i]]++;
-         }
-         for (i = 0; i < m; i++)
             kraft += one >> lc[i];
+         }
          while (kraft > one)
          {
             int l2 = max_bits - 1;
@@ -3681,20 +3650,28 @@ static const uint8_t rd_clc_order[19] = {
  * accumulates CL-symbol frequencies. */
 static void rd_rle_lengths(struct rdeflate *s, uint32_t *cl_freq)
 {
-   uint8_t all[288 + 30];
+   const uint8_t *lens = s->dyn_lit_len;
+   int base = 0, end = s->dyn_hlit;
    int total = s->dyn_hlit + s->dyn_hdist;
    int i = 0, n = 0;
    int k;
-   for (k = 0; k < s->dyn_hlit; k++)  all[k] = s->dyn_lit_len[k];
-   for (k = 0; k < s->dyn_hdist; k++) all[s->dyn_hlit + k] = s->dyn_dist_len[k];
    for (k = 0; k < 19; k++) cl_freq[k] = 0;
 
    while (i < total)
    {
-      int len = all[i];
-      int run = 1;
-      while (i + run < total && all[i + run] == len)
+      int len, run = 1;
+      len = lens[i - base];
+      while (i + run < end && lens[i + run - base] == len)
          run++;
+      /* Runs can cross the literal/distance boundary. */
+      if (i + run == end && end < total)
+      {
+         base = end;
+         end = total;
+         lens = s->dyn_dist_len;
+         while (i + run < end && lens[i + run - base] == len)
+            run++;
+      }
       if (len == 0)
       {
          while (run >= 11)

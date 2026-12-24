@@ -7621,6 +7621,9 @@ void main_exit(void *args)
    retroarch_ctl(RARCH_CTL_STATE_FREE,  NULL);
    global_free(p_rarch);
    task_queue_deinit();
+#if defined(HAVE_SCREENSHOTS) && defined(HAVE_RPNG)
+   screenshot_png_cache_free();
+#endif
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
    gfx_music_player_reap();
 #endif

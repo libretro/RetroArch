@@ -29,6 +29,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <limits.h>
 #include <string.h>
 
 #include <libretro.h>
@@ -928,12 +929,7 @@ static unsigned rpng_sum256(__m256i acc)
 RPNG_TARGET_AVX512
 static unsigned rpng_sum512(__m512i acc)
 {
-   uint64_t sums[8];
-   unsigned i, score = 0;
-   _mm512_storeu_si512(sums, acc);
-   for (i = 0; i < 8; i++)
-      score += (unsigned)sums[i];
-   return score;
+   return (unsigned)_mm512_reduce_add_epi64(acc);
 }
 
 /* Score all four simple predictors in one pass. Keep Sub and Up in
@@ -1167,11 +1163,14 @@ struct rpng_encoder
    uint8_t *chunk_buf;
    uint8_t *memory;
    size_t capacity;
+   size_t workspace_size;
    size_t chunk_limit;
    size_t line_len;
    unsigned filter_bytes;
    bool shuffle_bgr;
    bool pack_avx2;
+   bool previous_zero;
+   bool complete;
    /* How many bytes deflate has produced into the current chunk_buf
     * since the last set_out.  Reset by rpng_start_chunk. */
    size_t chunk_fill;
@@ -1236,20 +1235,28 @@ static bool rpng_flush_chunk(rpng_encoder_t *e, bool more)
    return !more || rpng_start_chunk(e);
 }
 
-rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
-      intfstream_t *intf_s, unsigned width, unsigned height, signed pitch,
-      enum rpng_pixfmt fmt, const struct rpng_hdr_metadata *hdr)
+rpng_encoder_t *rpng_encode_restart(rpng_encoder_t *e, const uint8_t *data,
+      intfstream_t *intf_s, unsigned src_width, unsigned src_height,
+      signed pitch, enum rpng_pixfmt fmt, unsigned width, unsigned height,
+      const struct rpng_hdr_metadata *hdr)
 {
    struct png_ihdr ihdr = {0};
    bool ret             = true;
    unsigned bpp = rpng_pixfmt_bpp(fmt);
    size_t capacity, line_len, row_stride, rows, fixed;
    uint8_t *memory;
-   rpng_encoder_t *e;
+   size_t workspace_size = 0;
+   void *stream = NULL;
+   bool scale = src_width != width || src_height != height;
+
+   if (scale && (hdr || width > src_width || height > src_height
+         || (fmt != RPNG_PIXFMT_BGR24 && fmt != RPNG_PIXFMT_RGB565
+            && fmt != RPNG_PIXFMT_XRGB8888)))
+      GOTO_END_ERROR();
 
    /* The deflater accepts a 32-bit byte count including the tag. */
    if (!intf_s || !data || !width || !height || width > (UINT32_MAX - 1) / bpp)
-      return NULL;
+      GOTO_END_ERROR();
    memory = intfstream_writable_memory(intf_s, &capacity);
    line_len = (size_t)width * bpp;
 
@@ -1263,13 +1270,41 @@ rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
 #endif
    fixed = sizeof(*e) + 64 + (memory ? 0 : IDAT_CHUNK_SIZE + 8);
    if (line_len > ((size_t)-1 - fixed) / rows - 64)
-      return NULL;
+      GOTO_END_ERROR();
    row_stride = ((line_len + 64) / 64) * 64;
-   e = (rpng_encoder_t*)malloc(fixed + rows * row_stride);
-   if (!e)
-      return NULL;
-   /* Scratch rows and IDAT storage are written before use. */
+   fixed += rows * row_stride;
+
+   /* A successful final flush leaves the compressor idle. Discard
+    * unfinished streams, whose window can still hold pending input. */
+   if (e && !e->complete)
+   {
+      rpng_encode_free(e);
+      e = NULL;
+   }
+   if (e)
+   {
+      workspace_size = e->workspace_size;
+      stream = e->stream;
+   }
+   if (workspace_size < fixed)
+   {
+      rpng_encoder_t *next = (rpng_encoder_t*)malloc(fixed);
+      if (!next)
+         GOTO_END_ERROR();
+      free(e);
+      e = next;
+      workspace_size = fixed;
+   }
+   /* Rebuild all pointers, including when switching between file
+    * staging and direct memory output or changing pixel format. */
    memset(e, 0, sizeof(*e));
+   e->stream = stream;
+   e->workspace_size = workspace_size;
+   if (scale)
+   {
+      e->x_step = ((uint64_t)src_width << 16) / width;
+      e->y_step = ((uint64_t)src_height << 16) / height;
+   }
    e->filtered[0] = (uint8_t*)(e + 1) + 64;
    e->filtered[1] = e->filtered[0] + row_stride;
    if (rows > 2)
@@ -1319,7 +1354,8 @@ rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
       if (!png_write_hdr_chunks(intf_s, hdr))
          GOTO_END_ERROR();
 
-   e->stream = e->backend->stream_new();
+   if (!e->stream)
+      e->stream = e->backend->stream_new();
 
    /* Both deflate backends default to level 9, which is the wrong
     * trade for a screenshot: it is a foreground action the user waits
@@ -1395,22 +1431,23 @@ end:
    return e;
 }
 
+rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
+      intfstream_t *intf_s, unsigned width, unsigned height, signed pitch,
+      enum rpng_pixfmt fmt, const struct rpng_hdr_metadata *hdr)
+{
+   return rpng_encode_restart(NULL, data, intf_s, width, height,
+         pitch, fmt, width, height, hdr);
+}
+
 rpng_encoder_t *rpng_encode_begin_thumbnail(const uint8_t *data,
       intfstream_t *intf_s, unsigned src_width, unsigned src_height,
       signed pitch, enum rpng_pixfmt fmt, unsigned width, unsigned height)
 {
-   rpng_encoder_t *e;
-   if (!data || !width || !height || width > src_width || height > src_height
-         || (fmt != RPNG_PIXFMT_BGR24 && fmt != RPNG_PIXFMT_RGB565
-            && fmt != RPNG_PIXFMT_XRGB8888))
+   if (fmt != RPNG_PIXFMT_BGR24 && fmt != RPNG_PIXFMT_RGB565
+         && fmt != RPNG_PIXFMT_XRGB8888)
       return NULL;
-   e = rpng_encode_begin(data, intf_s, width, height, pitch, fmt, NULL);
-   if (e && (src_width != width || src_height != height))
-   {
-      e->x_step = ((uint64_t)src_width << 16) / width;
-      e->y_step = ((uint64_t)src_height << 16) / height;
-   }
-   return e;
+   return rpng_encode_restart(NULL, data, intf_s, src_width, src_height,
+         pitch, fmt, width, height, NULL);
 }
 
 /* Match the screenshot point scaler's pixel centres. The PNG filters
@@ -1545,6 +1582,18 @@ static bool rpng_encode_row(rpng_encoder_t *e)
          break;
    }
 
+   /* Identical rows have zero Up residuals. Only an all-zero row
+    * can tie with None or Sub. Keep the original feed boundaries
+    * for None, and avoid using this shortcut if scores can wrap. */
+   if (prev && line_len <= UINT_MAX / 128 && !memcmp(line, prev, line_len))
+   {
+      filter = e->previous_zero ? 0 : 2;
+      chosen_filtered = filter ? e->filtered[0] : NULL;
+      if (chosen_filtered)
+         memset(chosen_filtered, 0, line_len);
+      goto feed_row;
+   }
+
    /* Keep Sub and Up in separate slots until their scores are known.
     * Strict comparisons preserve PNG filter order on ties. */
    filter = 0;
@@ -1573,6 +1622,7 @@ static bool rpng_encode_row(rpng_encoder_t *e)
       scores.up   = prev ? filter_up(e->filtered[1], line, prev, width, bpp)
                          : scores.none;
    }
+   e->previous_zero = scores.none == 0;
    min_sad = scores.none;
    chosen_filtered = NULL;
    if (scores.sub < min_sad)
@@ -1613,6 +1663,7 @@ static bool rpng_encode_row(rpng_encoder_t *e)
    }
    if (fused && filter == 3)
       filter_avg(chosen_filtered, line, prev, width, bpp);
+feed_row:
    if (chosen_filtered)
    {
       chosen_filtered[-1] = filter;
@@ -1693,7 +1744,8 @@ int rpng_encode_step(rpng_encoder_t *e,
          return -1;
       done++;
    }
-   return rpng_encode_finish(e) ? 1 : -1;
+   e->complete = rpng_encode_finish(e);
+   return e->complete ? 1 : -1;
 }
 
 bool rpng_save_image_stream_fmt(const uint8_t *data,

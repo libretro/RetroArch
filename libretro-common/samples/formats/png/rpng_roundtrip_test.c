@@ -825,6 +825,10 @@ static uint8_t *read_whole(const char *path, size_t *len)
    return buf;
 }
 
+/* Alternate stepped files and direct memory across format, size,
+ * stride and HDR changes. One-shot files remain the fresh reference. */
+static rpng_encoder_t *reuse;
+
 /* Encodes src into path in one go (steps == 0) or one row a step,
  * returning the step count through *steps. */
 static bool encode_to(const char *path, const uint8_t *base, unsigned w,
@@ -840,14 +844,15 @@ static bool encode_to(const char *path, const uint8_t *base, unsigned w,
       r = rpng_save_image_stream_fmt(base, intf_s, w, h, pitch, fmt, hdr) ? 1 : -1;
    else
    {
-      rpng_encoder_t *e = rpng_encode_begin(base, intf_s, w, h, pitch, fmt, hdr);
+      rpng_encoder_t *e = rpng_encode_restart(reuse, base, intf_s, w, h,
+            pitch, fmt, w, h, hdr);
+      reuse = e;
       *steps = 0;
       if (e)
       {
          while ((r = rpng_encode_step(e, step_one_row, NULL)) == 0)
             (*steps)++;
          (*steps)++;
-         rpng_encode_free(e);
       }
    }
    intfstream_close(intf_s);
@@ -945,6 +950,13 @@ static void test_stepped_identical(const char *path, enum rpng_pixfmt fmt,
       seed    = seed * 1664525u + 1013904223u;
       src[i]  = (uint8_t)((i / src_bpp) % 251 + ((seed >> 28) & 3));
    }
+   if (h == 5)
+   {
+      /* Identical black rows tie with None. Nonzero repeats choose Up. */
+      memset(src, 0, stride * 2);
+      memcpy(src + 3 * stride, src + 2 * stride, stride);
+      memcpy(src + 4 * stride, src + 2 * stride, stride);
+   }
    base  = bottom_up ? src + (size_t)(h - 1) * stride : src;
    pitch = bottom_up ? -(signed)stride : (signed)stride;
 
@@ -996,14 +1008,17 @@ static void test_stepped_identical(const char *path, enum rpng_pixfmt fmt,
                RETRO_VFS_FILE_ACCESS_HINT_NONE, alen + 1 - cut);
          if (stream && intfstream_seek(stream, 1, SEEK_SET) == 0)
          {
-            rpng_encoder_t *enc = rpng_encode_begin(base, stream, w, h,
-                  pitch, fmt, with_hdr ? &hdr : NULL);
+            rpng_encoder_t *enc = rpng_encode_restart(cut ? NULL : reuse,
+                  base, stream, w, h, pitch, fmt, w, h, with_hdr ? &hdr : NULL);
+            if (!cut)
+               reuse = enc;
             if (enc)
             {
                do
                   result = rpng_encode_step(enc, step_one_row, NULL);
                while (result == 0);
-               rpng_encode_free(enc);
+               if (cut)
+                  rpng_encode_free(enc);
             }
          }
          if (!stream || buf[0] != 0xa5 || buf[alen + 1 - cut] != 0xa5
@@ -1243,6 +1258,7 @@ int main(int argc, char *argv[])
          test_stepped_identical(path, fmts[fi].fmt, fmts[fi].bpp, 1, 1, false, false);
          test_stepped_identical(path, fmts[fi].fmt, fmts[fi].bpp, 64, 1, false, false);
          test_stepped_identical(path, fmts[fi].fmt, fmts[fi].bpp, 21, 3, false, false);
+         test_stepped_identical(path, fmts[fi].fmt, fmts[fi].bpp, 257, 5, false, false);
          test_stepped_identical(path, fmts[fi].fmt, fmts[fi].bpp, 37, 29, true, false);
          /* Several IDAT chunks, so chunk flushes fall between steps */
          test_stepped_identical(path, fmts[fi].fmt, fmts[fi].bpp, 640, 480, true, false);
@@ -1255,6 +1271,8 @@ int main(int argc, char *argv[])
    test_stepped_identical(path, RPNG_PIXFMT_BGR24, 3, 65537, 2, false, true);
    test_stepped_identical(path, RPNG_PIXFMT_RGB48, 6, 65537, 2, true, true);
    test_stepped_identical(path, RPNG_PIXFMT_RGBA32, 4, 65537, 2, true, false);
+   rpng_encode_free(reuse);
+   reuse = NULL;
    test_rgba_borrow(path);
 
    /* Best-effort cleanup; not fatal if it fails. */

@@ -253,6 +253,15 @@ rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
 rpng_encoder_t *rpng_encode_begin_thumbnail(const uint8_t *data,
       intfstream_t *intf_s, unsigned src_width, unsigned src_height,
       signed pitch, enum rpng_pixfmt fmt, unsigned width, unsigned height);
+/* Start a new image, optionally reusing a completed encoder and its
+ * compressor. Consumes e even on failure. Pass NULL for a fresh encoder.
+ * Different source and output sizes use the thumbnail rules above and
+ * require a NULL HDR argument. */
+rpng_encoder_t *rpng_encode_restart(rpng_encoder_t *e, const uint8_t *data,
+      intfstream_t *intf_s, unsigned src_width, unsigned src_height,
+      signed pitch, enum rpng_pixfmt fmt, unsigned width, unsigned height,
+      const struct rpng_hdr_metadata *hdr);
+
 int rpng_encode_step(rpng_encoder_t *e,
       bool (*within)(void *userdata), void *userdata);
 void rpng_encode_free(rpng_encoder_t *e);

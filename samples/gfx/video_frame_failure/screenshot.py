@@ -227,6 +227,12 @@ static int64_t filestream_read(RFILE *f, void *dst, int64_t len)
    memcpy(dst, file_bytes, 5);
    return short_read ? 4 : 5;
 }
+static size_t base64_inplace(unsigned char *buf, size_t len, size_t capacity)
+{
+   assert(len == 5 && capacity == 9 && !memcmp(buf, file_bytes, 5));
+   memcpy(buf, "aW1hZ2U=", 9);
+   return 8;
+}
 static char *base64(const void *src, int len, int *out_len)
 {
    assert(len == 5 && !memcmp(src, file_bytes, 5));
@@ -258,7 +264,15 @@ static void callback_storage(void)
    CHECK(reads == 1 && !calls && encoded_from == pixels, "source not reused");
    state.dims = VIDEO_SCALE_PACK(1, 1);
    screenshot_png_callback_image(&state, 5);
-   CHECK(calls == 1 && !live_bytes && reads == 2, "small source fallback");
+   CHECK(calls == 1 && live_bytes == 9 && reads == 2 && state.image_b64
+         && !strcmp(state.image_b64, "aW1hZ2U=") && state.image_b64_len == 8,
+         "small source fallback did not reuse callback allocation");
+   snapshot_free(state.image_b64);
+   state.image_b64 = NULL;
+   budget = 0;
+   screenshot_png_callback_image(&state, 5);
+   CHECK(!state.image_b64 && !live_bytes && reads == 2, "callback allocation failure");
+   budget = -1;
    short_read = 1;
    state.image_b64 = NULL;
    screenshot_png_callback_image(&state, 5);
