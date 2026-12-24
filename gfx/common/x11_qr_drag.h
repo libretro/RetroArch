@@ -3,104 +3,19 @@
 #define X11_QR_DRAG_H
 
 #include <X11/keysym.h>
-#include <encodings/crc32.h>
-#include <encodings/deflate.h>
-#include <formats/rqr.h>
 #include "../../menu/menu_qr.h"
-
-/* A one-bit square at most 640 pixels across fits in a single stored
- * DEFLATE block, including one filter byte per scanline. Write the runs
- * into IDAT itself, with no second image or compression workspace. */
-#define QR_PNG_LIMIT 640
-#define QR_PNG_BYTES (68 + (QR_PNG_LIMIT/8 + 1)*QR_PNG_LIMIT)
-
-struct qr_png_rows
-{
-   uint8_t *pixels;
-   unsigned pitch;
-};
-
-static void qr_png_rect(void *ctx, unsigned x, unsigned y, unsigned w,
-      unsigned h, bool dark)
-{
-   struct qr_png_rows *rows = (struct qr_png_rows*)ctx;
-   unsigned i;
-   for (; h; h--, y++)
-   {
-      uint8_t *row = rows->pixels + y*rows->pitch;
-      if (!dark)
-      {
-         row[0] = 0;
-         memset(row+1, 255, rows->pitch-1);
-      }
-      else
-         for (i = x; i < x+w; i++)
-            row[1+i/8] &= (uint8_t)~(128u >> (i%8));
-   }
-}
-
-static void qr_png_u32(uint8_t *p, uint32_t v)
-{
-   p[0] = (uint8_t)(v >> 24);
-   p[1] = (uint8_t)(v >> 16);
-   p[2] = (uint8_t)(v >> 8);
-   p[3] = (uint8_t)v;
-}
-
-static unsigned qr_png_write(uint8_t *buf, const rqr_grid_t *grid)
-{
-   struct qr_png_rows rows;
-   unsigned n = grid->bytes[0]+8;
-   unsigned side = QR_PNG_LIMIT/n*n;
-   unsigned len;
-   rows.pitch = 1+(side+7)/8;
-   rows.pixels = buf+48;
-   len = rows.pitch*side;
-   if (rqr_draw(grid, side, qr_png_rect, &rows) != side)
-      return 0;
-   memcpy(buf, "\211PNG\r\n\032\n\0\0\0\015IHDR", 16);
-   qr_png_u32(buf+16, side);
-   qr_png_u32(buf+20, side);
-   memcpy(buf+24, "\1\0\0\0\0", 5);
-   qr_png_u32(buf+29, encoding_crc32(0, buf+12, 17));
-   qr_png_u32(buf+33, len+11);
-   memcpy(buf+37, "IDAT\170\1\1", 7);
-   buf[44] = (uint8_t)len;
-   buf[45] = (uint8_t)(len >> 8);
-   buf[46] = (uint8_t)~buf[44];
-   buf[47] = (uint8_t)~buf[45];
-   qr_png_u32(buf+48+len, encoding_adler32(1, rows.pixels, len));
-   qr_png_u32(buf+52+len, encoding_crc32(0, buf+37, len+15));
-   memcpy(buf+56+len, "\0\0\0\0IEND\256\102\140\202", 12);
-   return len+68;
-}
 
 static struct qr_drag_state
 {
-   unsigned ticket, length;
+   unsigned ticket;
    int x, y;
    bool text, waiting, accepted, moved, released, dropped;
    Window target, proxy;
    long version;
    Time time;
    retro_time_t deadline;
-   uint8_t bytes[QR_PNG_BYTES];
+   const menu_qr_transfer_t *transfer;
 } qr_drag;
-
-static void *x11_qr_pack(const menu_qr_export_t *view)
-{
-   if (view->text)
-   {
-      if (view->length > sizeof(qr_drag.bytes))
-         return NULL;
-      /* X selection requests may arrive after the menu loan expires. */
-      memcpy(qr_drag.bytes, view->text, view->length);
-      qr_drag.length = (unsigned)view->length;
-   }
-   else
-      qr_drag.length = qr_png_write(qr_drag.bytes, view->grid);
-   return qr_drag.length ? qr_drag.bytes : NULL;
-}
 
 /* A destination can disappear between hit-testing and XSendEvent.
  * Scope BadWindow handling to our display and the current operation,
@@ -155,9 +70,10 @@ static void x11_qr_reset(void)
       XUngrabPointer(g_x11_dpy, CurrentTime);
    if (qr_drag.target && !qr_drag.dropped)
       x11_qr_send(g_x11_dnd_atoms[X11_DND_LEAVE], 0, 0, 0, 0);
-   if (qr_drag.length && XGetSelectionOwner(g_x11_dpy, selection) == g_x11_win)
+   if (qr_drag.transfer && XGetSelectionOwner(g_x11_dpy, selection) == g_x11_win)
       XSetSelectionOwner(g_x11_dpy, selection, None, qr_drag.time);
-   memset(&qr_drag, 0, offsetof(struct qr_drag_state, bytes) + qr_drag.length);
+   menu_qr_drag_release(qr_drag.transfer);
+   memset(&qr_drag, 0, sizeof(qr_drag));
    XFlush(g_x11_dpy);
 }
 
@@ -227,11 +143,12 @@ static void x11_qr_motion(Window root, int x, int y, Time time)
    const Atom *a = g_x11_dnd_atoms;
    Window target, proxy = None;
    long version = 0;
-   if (!qr_drag.length)
+   if (!qr_drag.transfer)
    {
       if (abs(x-qr_drag.x) < 5 && abs(y-qr_drag.y) < 5)
          return;
-      if (!menu_qr_drag_export(qr_drag.ticket, qr_drag.text, x11_qr_pack))
+      qr_drag.transfer = menu_qr_drag_acquire(qr_drag.ticket, qr_drag.text);
+      if (!qr_drag.transfer)
       {
          x11_qr_reset();
          return;
@@ -313,13 +230,13 @@ static void x11_qr_request(const XSelectionRequestEvent *r)
       {
          unsigned pos = 0;
          unsigned limit = (unsigned)(XMaxRequestSize(g_x11_dpy)-8)*4;
-         while (pos < qr_drag.length)
+         while (pos < qr_drag.transfer->length)
          {
-            unsigned chunk = qr_drag.length-pos;
+            unsigned chunk = qr_drag.transfer->length-pos;
             if (chunk > limit)
                chunk = limit;
             XChangeProperty(g_x11_dpy, r->requestor, prop, r->target, 8,
-                  pos ? PropModeAppend : PropModeReplace, qr_drag.bytes+pos, chunk);
+                  pos ? PropModeAppend : PropModeReplace, qr_drag.transfer->bytes+pos, chunk);
             pos += chunk;
          }
       }

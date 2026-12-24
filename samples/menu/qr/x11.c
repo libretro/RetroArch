@@ -76,9 +76,9 @@ static void check_large_image(void)
    for (i = 0; i < sizeof(bytes); i++)
       bytes[i] = (uint8_t)i;
    assert(rqr_encode(&session.grid, &session.work.scratch, bytes, sizeof(bytes), RQR_LOW));
-   len = qr_png_write(qr_drag.bytes, &session.grid);
-   assert(len && len <= sizeof(qr_drag.bytes));
-   check_png(qr_drag.bytes, len, bytes, sizeof(bytes));
+   len = qr_png_write(qr_transfer_bytes, &session.grid);
+   assert(len && len <= sizeof(qr_transfer_bytes));
+   check_png(qr_transfer_bytes, len, bytes, sizeof(bytes));
 }
 
 static void pump(bool text, bool accept)
@@ -147,10 +147,10 @@ static void drag(bool text, bool accept)
       XTestFakeKeyEvent(d, shift, True, 0);
    XTestFakeButtonEvent(d, Button1, True, 0);
    pump(text, accept);
-   assert(qr_drag.ticket && !qr_drag.length);
+   assert(qr_drag.ticket && !qr_drag.transfer);
    XTestFakeMotionEvent(d, 0, 152, 151, 0);
    pump(text, accept);
-   assert(!qr_drag.length);
+   assert(!qr_drag.transfer);
    XTestFakeMotionEvent(d, 0, 500, 140, 0);
    XTestFakeButtonEvent(d, Button1, False, 0);
    if (text)

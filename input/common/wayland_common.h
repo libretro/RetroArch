@@ -227,9 +227,36 @@ typedef struct surface_output
 
 struct gfx_ctx_wayland_data;
 
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+#include <retro_atomic.h>
+struct wl_qr_send
+{
+   int fd;
+   unsigned pos;
+   int64_t deadline;
+};
+
+struct wl_qr_drag
+{
+   unsigned ticket;
+   uint32_t press, serial;
+   bool text, shift;
+   struct wl_data_source *source;
+   const struct menu_qr_transfer *transfer;
+   int64_t deadline;
+   struct wl_qr_send sends[4];
+   unsigned count;
+   /* The default queue also sees our own offer on drag enter. */
+   retro_atomic_int_t outgoing;
+};
+#endif
+
 typedef struct input_ctx_wayland_data
 {
    struct wl_display *dpy;
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+   struct wl_qr_drag qr;
+#endif
    const input_device_driver_t *joypad;
    struct gfx_ctx_wayland_data *gfx;
    /* The event queue of the seat and of what comes from it - the

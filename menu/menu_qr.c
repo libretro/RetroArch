@@ -10,6 +10,10 @@
 #include "../gfx/gfx_display.h"
 #include "../runloop.h"
 #include "menu_qr.h"
+#ifdef MENU_QR_SELECTION
+#include <encodings/crc32.h>
+#include <encodings/deflate.h>
+#endif
 
 enum qr_action { QR_TOGGLE = 1, QR_PASTE, QR_CAMERA, QR_COPY, QR_IMAGE };
 
@@ -413,5 +417,112 @@ void *menu_qr_drag_export(unsigned ticket, bool text,
    }
    retro_atomic_store_release_int(&qr_busy, 0);
    return result;
+}
+#endif
+
+#ifdef MENU_QR_SELECTION
+/* A one-bit square at most 640 pixels across fits in a single stored
+ * DEFLATE block, including one filter byte per scanline. Write the runs
+ * into IDAT itself, with no second image or compression workspace. */
+#define QR_PNG_LIMIT 640
+#define QR_PNG_BYTES (68 + (QR_PNG_LIMIT/8 + 1)*QR_PNG_LIMIT)
+
+struct qr_png_rows
+{
+   uint8_t *pixels;
+   unsigned pitch;
+};
+
+static void qr_png_rect(void *ctx, unsigned x, unsigned y, unsigned w,
+      unsigned h, bool dark)
+{
+   struct qr_png_rows *rows = (struct qr_png_rows*)ctx;
+   unsigned i;
+   for (; h; h--, y++)
+   {
+      uint8_t *row = rows->pixels + y*rows->pitch;
+      if (!dark)
+      {
+         row[0] = 0;
+         memset(row+1, 255, rows->pitch-1);
+      }
+      else
+         for (i = x; i < x+w; i++)
+            row[1+i/8] &= (uint8_t)~(128u >> (i%8));
+   }
+}
+
+static void qr_png_u32(uint8_t *p, uint32_t v)
+{
+   p[0] = (uint8_t)(v >> 24);
+   p[1] = (uint8_t)(v >> 16);
+   p[2] = (uint8_t)(v >> 8);
+   p[3] = (uint8_t)v;
+}
+
+static unsigned qr_png_write(uint8_t *buf, const rqr_grid_t *grid)
+{
+   struct qr_png_rows rows;
+   unsigned n = grid->bytes[0]+8;
+   unsigned side = QR_PNG_LIMIT/n*n;
+   unsigned len;
+   rows.pitch = 1+(side+7)/8;
+   rows.pixels = buf+48;
+   len = rows.pitch*side;
+   if (rqr_draw(grid, side, qr_png_rect, &rows) != side)
+      return 0;
+   memcpy(buf, "\211PNG\r\n\032\n\0\0\0\015IHDR", 16);
+   qr_png_u32(buf+16, side);
+   qr_png_u32(buf+20, side);
+   memcpy(buf+24, "\1\0\0\0\0", 5);
+   qr_png_u32(buf+29, encoding_crc32(0, buf+12, 17));
+   qr_png_u32(buf+33, len+11);
+   memcpy(buf+37, "IDAT\170\1\1", 7);
+   buf[44] = (uint8_t)len;
+   buf[45] = (uint8_t)(len >> 8);
+   buf[46] = (uint8_t)~buf[44];
+   buf[47] = (uint8_t)~buf[45];
+   qr_png_u32(buf+48+len, encoding_adler32(1, rows.pixels, len));
+   qr_png_u32(buf+52+len, encoding_crc32(0, buf+37, len+15));
+   memcpy(buf+56+len, "\0\0\0\0IEND\256\102\140\202", 12);
+   return len+68;
+}
+
+static retro_atomic_int_t qr_transfer_busy;
+static menu_qr_transfer_t qr_transfer;
+static uint8_t qr_transfer_bytes[QR_PNG_BYTES];
+
+static void *qr_pack_transfer(const menu_qr_export_t *view)
+{
+   if (view->text)
+   {
+      if (view->length > sizeof(qr_transfer_bytes))
+         return NULL;
+      memcpy(qr_transfer_bytes, view->text, view->length);
+      qr_transfer.length = (unsigned)view->length;
+   }
+   else
+      qr_transfer.length = qr_png_write(qr_transfer_bytes, view->grid);
+   qr_transfer.bytes = qr_transfer_bytes;
+   return qr_transfer.length ? &qr_transfer : NULL;
+}
+
+const menu_qr_transfer_t *menu_qr_drag_acquire(unsigned ticket, bool text)
+{
+   if (!retro_atomic_cas_int(&qr_transfer_busy, 0, 1))
+      return NULL;
+   if (menu_qr_drag_export(ticket, text, qr_pack_transfer))
+      return &qr_transfer;
+   retro_atomic_store_release_int(&qr_transfer_busy, 0);
+   return NULL;
+}
+
+void menu_qr_drag_release(const menu_qr_transfer_t *transfer)
+{
+   if (transfer == &qr_transfer)
+   {
+      memset(qr_transfer_bytes, 0, transfer->length);
+      retro_atomic_store_release_int(&qr_transfer_busy, 0);
+   }
 }
 #endif

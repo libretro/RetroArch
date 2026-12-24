@@ -13,7 +13,10 @@ bool menu_qr_key(bool down, unsigned code, bool command, bool shift);
 void menu_qr_poll(void);
 void menu_qr_draw(struct video_frame_info *info);
 
-#if defined(HAVE_X11) || (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__))
+#if defined(HAVE_X11) || defined(HAVE_WAYLAND)
+#define MENU_QR_SELECTION
+#endif
+#if defined(MENU_QR_SELECTION) || (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__))
 #define MENU_QR_DRAG
 struct rqr_grid;
 /* The ticket identifies the symbol under the press. No frame or payload
@@ -30,6 +33,19 @@ typedef struct menu_qr_export
 unsigned menu_qr_drag_hit(int x, int y, unsigned width, unsigned height);
 void *menu_qr_drag_export(unsigned ticket, bool text,
       void *(*consume)(const menu_qr_export_t *view));
+
+#ifdef MENU_QR_SELECTION
+/* X11 and Wayland retain an immutable selection until the last send
+ * completes. Only one outgoing QR drag may own this storage at a time. */
+typedef struct menu_qr_transfer
+{
+   const uint8_t *bytes;
+   unsigned length;
+} menu_qr_transfer_t;
+
+const menu_qr_transfer_t *menu_qr_drag_acquire(unsigned ticket, bool text);
+void menu_qr_drag_release(const menu_qr_transfer_t *transfer);
+#endif
 #endif
 /* Acquire before decoding dropped files. A successful loan ends at
  * the call to menu_qr_text or menu_qr_image, including failed input. */

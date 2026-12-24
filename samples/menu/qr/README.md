@@ -26,6 +26,17 @@ until completion or timeout. PNG export paints directly into one-bit
 scanlines in that buffer. Text is copied once because X11 can request
 it after the menu has replaced the symbol.
 
+On Wayland, press inside the QR square and move at least five buffer
+pixels. A normal drag offers image/png. Hold Shift at the initial press
+to offer UTF-8 text. The compositor negotiates a copy with the target.
+Alt-drag keeps its window-move behavior. A pointer locked to the
+window cannot start a QR drag.
+
+X11 and Wayland share a single transfer buffer. Wayland keeps the buffer
+until the source finishes and its last pipe drains. It supports four
+simultaneous reads of that payload. A pipe with no progress for five
+seconds is closed. No sender thread or temporary file is needed.
+
 To scan, first select Settings > Camera > Preview and wait for a live
 picture. The scanner borrows at most five preview frames per second.
 It does not start a camera, take over a core, or request permissions.
@@ -72,3 +83,20 @@ root with Bash, Xlib, XTest, libpng, Xvfb and xauth installed.
 The receiving connection checks both formats, decodes PNG with libpng
 and verifies the QR payload. The test also covers cancellation, receiver
 loss, timeout, selection ownership and a version 40 binary payload.
+
+## Wayland transfer test
+
+Run this from the repository root on Linux after configuring RetroArch
+with Wayland support to generate its protocol headers. Use Bash, GCC
+and libwayland-client. A private socket pair supplies the proxies, so
+the test needs no desktop session.
+
+    gcc -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+        -DHAVE_MENU -DHAVE_WAYLAND -DHAVE_RQR -I. -Ideps -Ilibretro-common/include \
+        samples/menu/qr/wayland.c libretro-common/formats/qr/rqr{,_scan}.c \
+        libretro-common/encodings/encoding_{crc32,deflate}.c \
+        -lwayland-client -o qr-wayland
+    ./qr-wayland
+
+The test covers partial writes, early finish, competing requests, closed
+pipes, timeouts, MIME selection and reusing the transfer buffer.
