@@ -684,8 +684,9 @@ static void smb_progressive_browser(enum menu_action completion_action,
    CHECK(max_inserts <= MENU_FILEBROWSER_ROW_FRAME_MAX + 1 && frames > 1,
          "SMB row construction yields between bounded batches");
    buf = selection_buf();
-   CHECK(buf && buf->size > 1 && !menu_string_store_has(buf->strings, buf->list[1].path),
-         "published rows adopt walk names independently of preview storage");
+   CHECK(buf && buf->size > 1
+         && menu_string_store_has(buf->strings, buf->list[1].path) == !search,
+         "published rows borrow unfiltered names and copy filtered matches");
    CHECK(rows_test_parent_first && buf && buf->size
          && buf->list[0].type == FILE_TYPE_PARENT_DIRECTORY,
          "staged listing preserves the preview parent position");
@@ -1757,7 +1758,7 @@ int main(int argc, char *argv[])
          CHECK(!generic_action_ok_displaylist_push(NULL, fixture_dir,
                MENU_ENUM_LABEL_FAVORITES_STR, FILE_TYPE_DIRECTORY, 0, 0,
                ACTION_OK_DL_CONTENT_LIST), "open local file browser");
-         /* A filtered rebuild adopts the matches and releases the rest. */
+         /* A filtered rebuild keeps only matching names. */
          if (pass == 4)
          {
             struct menu_state *menu = menu_state_get_ptr();

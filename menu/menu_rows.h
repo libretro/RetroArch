@@ -240,6 +240,9 @@ bool menu_rows_borrow_strings(menu_rows_t *list, struct menu_string_store *sourc
  * blocks. One atomic each, no lock.
  */
 struct menu_string_store *menu_string_store_new(size_t block_size);
+/* Like menu_string_store_new(), with a lower maximum growth size. */
+struct menu_string_store *menu_string_store_new_limited(size_t block_size,
+      size_t max_block_size);
 /* Reserve @size bytes including the terminator. Fill once before sharing.
  * The store owns the result. Returns NULL on allocation failure. */
 char *menu_string_store_alloc(struct menu_string_store *strings, size_t size);

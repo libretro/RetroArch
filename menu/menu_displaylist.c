@@ -283,6 +283,7 @@ typedef struct menu_filebrowser_rows
 {
    struct menu_filebrowser_rows *next;
    struct menu_dirwalk_entry *source;
+   struct menu_string_store *source_strings;
    size_t source_size;
    menu_rows_t list;
    uint32_t *stems;
@@ -311,6 +312,7 @@ typedef struct menu_filebrowser_rows
    bool filter;
    bool requested;
    bool seeded;
+   bool source_borrowed;
    bool ready;
    bool extensions;
    bool cached_preview;
@@ -948,14 +950,6 @@ static bool menu_file_browser_entry_is_file(
  * that may need processing in a single frame. */
 #define MENU_FILE_BROWSER_SMALL_ROWS 32
 
-/* An adopted name has already been detached. Release only the parts
- * of the source row that did not transfer to the menu. */
-static void menu_filebrowser_release_source_row(struct menu_dirwalk_entry *elem)
-{
-   free(elem->name);
-   elem->name = NULL;
-}
-
 static void menu_file_browser_prepare_extensions(
       menu_rows_t *list, unsigned mode, struct menu_dirwalk_entry **scratch,
       size_t scratch_bytes)
@@ -1160,7 +1154,7 @@ static const char *filebrowser_video_screen_shader_exts(void)
 
 /* Progressive walks already yield basenames. Archive members must keep
  * their internal paths, including when a staged list replaces a preview.
- * Adopt owned names unchanged and copy only borrowed ones. */
+ * Stored names can transfer directly; transient previews are copied. */
 static bool filebrowser_append_name(menu_rows_t *info_list,
       const char *file_path, char **adopt, unsigned file_type)
 {
@@ -1357,6 +1351,9 @@ static void menu_filebrowser_release_source(menu_filebrowser_rows_t *rows)
    rows->stems = NULL;
    rows->stem_cap = 0;
    free(rows->source);
+   menu_string_store_release(rows->source_strings);
+   rows->source_strings = NULL;
+   rows->source_borrowed = false;
    rows->source = NULL;
    rows->source_size = 0;
    rows->index = 0;
@@ -1394,10 +1391,11 @@ static void menu_filebrowser_rows_reap(void)
          break;
       if (rows->cached_count)
          free(rows->cached_paths[--rows->cached_count]);
-      else if (rows->index < rows->source_size)
-      {
+      else if (rows->source && !rows->source_strings
+            && rows->index < rows->source_size)
          free(rows->source[rows->index++].name);
-      }
+      else if (rows->source)
+         menu_filebrowser_release_source(rows);
       else if (rows->list.size)
          menu_rows_pop(&rows->list, NULL);
       else
@@ -2123,8 +2121,22 @@ void menu_displaylist_filebrowser_capture(menu_rows_t *list)
       if (i == selected)
          view->selection = view->cached_count;
       file->extension = cbs->file_extension_state;
-      view->cached_paths[view->cached_count++] = item->path;
-      item->path = NULL;
+      if (menu_string_store_has(list->strings, item->path))
+      {
+         /* A cached window must not retain an entire large walk store. */
+         char *path = strdup(item->path);
+         if (!path)
+         {
+            menu_filebrowser_cache_retire(view);
+            return;
+         }
+         view->cached_paths[view->cached_count++] = path;
+      }
+      else
+      {
+         view->cached_paths[view->cached_count++] = item->path;
+         item->path = NULL;
+      }
    }
    view->target = NULL;
    /* Replace an older snapshot of this view and evict least-recent views. */
@@ -2348,6 +2360,10 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
          MAX(MENU_STAGED_ROW_FRAME_MAX, rows->source_size / 4));
    /* This runs on the main thread even with a threaded task queue. */
    retro_perf_tick_t mark = CPU_FEATURES_MARK();
+   if (!rows->index && rows->source_strings && !rows->search_count
+         && rows->browser_type != FILEBROWSER_SELECT_DIR
+         && rows->browser_type != FILEBROWSER_SCAN_DIR)
+      rows->source_borrowed = menu_rows_borrow_strings(&rows->list, rows->source_strings);
    while (rows->index < rows->source_size && n < row_limit)
    {
       int appended;
@@ -2359,14 +2375,19 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
          break;
       have_key = metadata && elem->has_stat;
       key = have_key ? elem->key.stat : 0;
-      appended = filebrowser_append_row(&rows->list, elem->name, &elem->name,
+      appended = filebrowser_append_row(&rows->list, elem->name,
+            (!rows->source_strings || rows->source_borrowed) ? &elem->name : NULL,
             elem->type,
             rows->type_default, (enum menu_displaylist_ctl_state)rows->type_data,
             rows->browser_type, rows->media, rows->images,
             rows + 1, rows->search_count, true);
       if (appended > 0 && have_key)
          menu_filebrowser_sort_value(&rows->list, key, rows->sort_mode, &last_date);
-      menu_filebrowser_release_source_row(elem);
+      if (!rows->source_strings)
+      {
+         free(elem->name);
+         elem->name = NULL;
+      }
       rows->index++;
       n++;
       if (appended > 0)
@@ -2420,6 +2441,7 @@ static int filebrowser_parse(
    bool ret                                     = false;
    bool walk_deferred                           = false;
    bool walk_preview                            = false;
+   bool source_borrowed                         = false;
    bool cache_failed                            = false;
    menu_filebrowser_rows_t *cached               = NULL;
    menu_filebrowser_rows_t *staged               = NULL;
@@ -2427,6 +2449,7 @@ static int filebrowser_parse(
    struct menu_dirwalk_list archive_members           = {0};
    enum menu_dirwalk_status walk_status         = MENU_DIRWALK_FAILED;
    struct menu_dirwalk_entry *entries             = NULL;
+   struct menu_string_store *source_strings      = NULL;
    size_t scratch_bytes                         = 0;
    settings_t *settings                         = config_get_ptr();
    unsigned count                               = 0;
@@ -2446,6 +2469,9 @@ static int filebrowser_parse(
          && path_is_compressed_file(path);
    bool metadata = !path_is_compressed && menu_filebrowser_has_metadata(sort_mode);
    const menu_search_terms_t *search_terms      = menu_entries_search_get_terms();
+   bool individual_names = (search_terms && search_terms->size)
+         || filebrowser_type == FILEBROWSER_SELECT_DIR
+         || filebrowser_type == FILEBROWSER_SCAN_DIR;
 #if TARGET_OS_IPHONE
    char full_path[PATH_MAX_LENGTH];
    fill_pathname_expand_special(full_path, path, sizeof(full_path));
@@ -2538,6 +2564,7 @@ static int filebrowser_parse(
          if (listed)
          {
             menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
+            archive_members.individual_names = individual_names;
             walk_status = menu_dirwalk_request_listing(path, archive_exts,
                   archive_sort, MENU_DIRWALK_TAG_FILEBROWSER,
                   menu_archive_read_listing, &archive_members);
@@ -2585,30 +2612,30 @@ static int filebrowser_parse(
          if (     subsystem
                && (runloop_st->subsystem_current_count > 0)
                && (content_get_subsystem_rom_id() < subsystem->num_roms))
-            walk_status = menu_dirwalk_request(full_path,
+            walk_status = menu_dirwalk_request_mode(full_path,
                   filter_ext ? subsystem->roms[content_get_subsystem_rom_id()].valid_extensions : NULL,
                   true, show_hidden_files, true,
                   sort_mode,
-                  walk_tag, &walk_list);
+                  walk_tag, &walk_list, individual_names);
       }
       else if (filebrowser_type == FILEBROWSER_SELECT_FILE_SESSION)
-         walk_status = menu_dirwalk_request(full_path,
+         walk_status = menu_dirwalk_request_mode(full_path,
                filter_ext ? menu_session_setup_supported_exts() : NULL,
                true, show_hidden_files, true,
                MENU_DIRWALK_SORT_DIR_FIRST,
-               walk_tag, &walk_list);
+               walk_tag, &walk_list, individual_names);
       else if (   type_default == FILE_TYPE_MANUAL_SCAN_DAT
                || type_default == FILE_TYPE_SIDELOAD_CORE)
-         walk_status = menu_dirwalk_request(full_path,
+         walk_status = menu_dirwalk_request_mode(full_path,
                exts, true, show_hidden_files, false,
                MENU_DIRWALK_SORT_DIR_FIRST,
-               walk_tag, &walk_list);
+               walk_tag, &walk_list, individual_names);
       else
-         walk_status = menu_dirwalk_request(full_path,
+         walk_status = menu_dirwalk_request_mode(full_path,
                filter_ext ? exts : NULL,
                true, show_hidden_files, true,
                sort_mode,
-               walk_tag, &walk_list);
+               walk_tag, &walk_list, individual_names);
 
       if (walk_status == MENU_DIRWALK_DONE && walk_list)
          ret = true;
@@ -2686,6 +2713,7 @@ static int filebrowser_parse(
       if (!walk_preview)
       {
          scratch_bytes = walk_list->capacity * sizeof(*entries);
+         source_strings = walk_list->strings;
          if (walk_list != &archive_members)
             free(walk_list);
       }
@@ -2717,6 +2745,8 @@ static int filebrowser_parse(
                && !menu_filebrowser_rows->source_size)
          {
             menu_filebrowser_rows->source    = entries;
+            menu_filebrowser_rows->source_strings = source_strings;
+            source_strings = NULL;
             menu_filebrowser_rows->source_size = list_size;
             menu_filebrowser_rows->requested = true;
             list_size     = MENU_FILEBROWSER_ROW_BATCH;
@@ -2754,7 +2784,7 @@ static int filebrowser_parse(
    /* Preview names must outlive the worker or cache that lent them.
     * Pool the copies for a populated window. Live searches may discard
     * nearly every name, whereas cached windows are already filtered.
-    * Completed walks still hand their allocations directly to the rows. */
+    * Completed walks can lend their name store to the rows. */
    if (!staged && walk_preview && content_browser && list_size >= 32
          && (cached || ((!search_terms || !search_terms->size)
                && filebrowser_type != FILEBROWSER_SELECT_DIR
@@ -2805,6 +2835,8 @@ static int filebrowser_parse(
       if (entries && !walk_preview)
       {
          staged->source = entries;
+         staged->source_strings = source_strings;
+         source_strings = NULL;
          staged->source_size = list_size;
       }
       staged->extensions = content_browser;
@@ -2818,10 +2850,18 @@ static int filebrowser_parse(
       return 0;
    }
 
+   /* Completed unfiltered walks can lend immutable names to the menu.
+    * A filtered view may receive an already-pending pooled walk; copy
+    * its matches so rejected names can be released with the store. */
+   if (!walk_preview && source_strings
+         && (!search_terms || !search_terms->size)
+         && filebrowser_type != FILEBROWSER_SELECT_DIR
+         && filebrowser_type != FILEBROWSER_SCAN_DIR)
+      source_borrowed = menu_rows_borrow_strings(info_list, source_strings);
+
    for (i = 0; i < list_size; i++)
    {
       const char *name;
-      char **adopt = NULL;
       int64_t key;
       bool have_key;
       int attr;
@@ -2846,9 +2886,9 @@ static int filebrowser_parse(
       attr = entries[i].type;
       have_key = metadata && entries[i].has_stat;
       key = have_key ? entries[i].key.stat : 0;
-      if (!walk_preview)
-         adopt = &entries[i].name;
-      if (filebrowser_append_row(info_list, name, adopt, attr,
+      if (filebrowser_append_row(info_list, name,
+               !walk_preview && (!source_strings || source_borrowed)
+                  ? &entries[i].name : NULL, attr,
                type_default, type, filebrowser_type,
                builtin_mediaplayer_enable,
                builtin_imageviewer_enable, search_terms,
@@ -2864,10 +2904,8 @@ static int filebrowser_parse(
          if (have_key)
             menu_filebrowser_sort_value(info_list, key, sort_mode, &last_date);
       }
-      /* Release rejected names and leftover metadata while the source
-       * row is hot. Preview rows still belong to the walk. */
-      if (adopt)
-         menu_filebrowser_release_source_row(&entries[i]);
+      if (!walk_preview && !source_strings)
+         free(entries[i].name);
    }
 
    if (walk_preview)
@@ -2897,6 +2935,7 @@ static int filebrowser_parse(
 #undef RESOLVE_SUBSYSTEM
 
 end:
+   menu_string_store_release(source_strings);
    before_prepend = info_list->size;
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
    if (type == DISPLAYLIST_VULKAN_DRIVERS)

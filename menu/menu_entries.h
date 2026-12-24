@@ -285,7 +285,8 @@ unsigned menu_entries_append_dropdown_stored(menu_rows_t *list,
       unsigned type, size_t directory_ptr, size_t entry_idx, bool selected);
 
 /* As menu_entries_append(), but a non-empty heap @path is handed to
- * the list rather than copied; on false it stays the caller's. */
+ * the list rather than copied; on false it stays the caller's. A path
+ * already in the list's own or borrowed string store stays there. */
 bool menu_entries_append_owned(menu_rows_t *list,
       char *path, const char *label,
       enum msg_hash_enums enum_idx,

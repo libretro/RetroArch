@@ -142,8 +142,8 @@ bool menu_dirwalk_read_names(const char *dir, bool include_hidden,
       bool horizontal_playlists, struct menu_string_store **strings,
       struct menu_dirwalk_names *out);
 
-/* Each name can be detached by the final consumer. Preview rows borrow
- * the same immutable name bytes as the worker's rows. */
+/* Names live in the list store or in individual allocations. Preview
+ * rows borrow the worker's immutable names until the task completes. */
 struct menu_dirwalk_entry
 {
    char *name;
@@ -159,10 +159,12 @@ struct menu_dirwalk_entry
 
 struct menu_dirwalk_list
 {
+   struct menu_string_store *strings;
    struct menu_dirwalk_entry *rows;
    size_t size, capacity;
    unsigned prefix;
    bool by_extension;
+   bool individual_names;
 };
 
 void menu_dirwalk_list_free(struct menu_dirwalk_list *list);
@@ -201,6 +203,15 @@ enum menu_dirwalk_status menu_dirwalk_request(
       bool include_dirs, bool include_hidden, bool include_compressed,
       enum menu_dirwalk_sort sort_mode, unsigned tag,
       struct menu_dirwalk_list **out_list);
+
+/* Like menu_dirwalk_request(), but choose individual name allocations
+ * when a filtered consumer will discard most of the result. A pending
+ * request retains the ownership mode with which it was started. */
+enum menu_dirwalk_status menu_dirwalk_request_mode(
+      const char *dir, const char *ext,
+      bool include_dirs, bool include_hidden, bool include_compressed,
+      enum menu_dirwalk_sort sort_mode, unsigned tag,
+      struct menu_dirwalk_list **out_list, bool individual_names);
 
 /* Read an archive listing into the caller's empty header. Larger
  * sorts move to a task. Repeating a pending request polls or consumes

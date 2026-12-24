@@ -930,6 +930,68 @@ done:
    return ok;
 }
 
+/* Completed walks lend their pool only to unfiltered menus. A filtered
+ * menu copies accepted paths so it can release rejected names. */
+static bool check_walk_string_handoff(void)
+{
+   struct menu_dirwalk_list *source = NULL;
+   menu_rows_t borrowed = {0}, filtered = {0};
+   size_t i;
+   bool ok = false;
+   char name[64];
+   if (!(source = (struct menu_dirwalk_list*)calloc(1, sizeof(*source))))
+      return false;
+   for (i = 0; i < 32768; i++)
+   {
+      snprintf(name, sizeof(name), "entry-%04lu.rom", (unsigned long)i);
+      if (!menu_dirwalk_list_add(source, name, RARCH_PLAIN_FILE))
+         goto done;
+   }
+   if (!menu_rows_borrow_strings(&borrowed, source->strings))
+      goto done;
+   for (i = 0; i < source->size; i++)
+   {
+      size_t j = (i * 7919) % source->size;
+      char *path = source->rows[j].name;
+      if (!menu_rows_append_owned(&borrowed, path, "", 0, 0, i)
+            || borrowed.list[i].path != path)
+         goto done;
+      if (!(i % 16)
+            && (!menu_rows_append(&filtered, path, "", 0, 0, i)
+               || filtered.list[i / 16].path == path))
+         goto done;
+   }
+   menu_dirwalk_list_free(source);
+   source = NULL;
+   for (i = 0; i < borrowed.size; i++)
+   {
+      size_t j = (i * 7919) % borrowed.size;
+      snprintf(name, sizeof(name), "entry-%04lu.rom", (unsigned long)j);
+      if (strcmp(borrowed.list[i].path, name))
+         goto done;
+      if (!(i % 16) && strcmp(filtered.list[i / 16].path, name))
+         goto done;
+   }
+   if (!(source = (struct menu_dirwalk_list*)calloc(1, sizeof(*source))))
+      goto done;
+   source->individual_names = true;
+   if (!menu_dirwalk_list_add(source, "individual.rom", RARCH_PLAIN_FILE)
+         || source->strings
+         || !menu_rows_append_owned(&filtered, source->rows[0].name, "", 0, 0, 0))
+      goto done;
+   source->rows[0].name = NULL;
+   menu_dirwalk_list_free(source);
+   source = NULL;
+   if (strcmp(filtered.list[filtered.size - 1].path, "individual.rom"))
+      goto done;
+   ok = true;
+done:
+   menu_dirwalk_list_free(source);
+   menu_rows_deinitialize(&borrowed);
+   menu_rows_deinitialize(&filtered);
+   return ok;
+}
+
 int main(int argc, char *argv[])
 {
    unsigned sweep;
@@ -938,6 +1000,13 @@ int main(int argc, char *argv[])
    bool sanitize  = (argc > 1 && !strcmp(argv[1], "sanitize"));
    int rc         = 1;
    retro_time_t blocking_usec = 0;
+
+   if (!check_walk_string_handoff())
+   {
+      fprintf(stderr, "FAIL walk string handoff\n");
+      return 1;
+   }
+   fprintf(stderr, "[pass] walk string handoff and filtered copies\n");
 
    retro_atomic_size_init(&clock_virtual_now, 1000000);
    if (argc > 1 && !strcmp(argv[1], "preview"))
@@ -997,6 +1066,19 @@ int main(int argc, char *argv[])
     * grading the runner.  The pacing lane owns the wall-clock
     * claim. */
    clock_frozen = true;
+   {
+      struct menu_dirwalk_list *out = NULL;
+      bool ok = menu_dirwalk_request_mode(small_dir, NULL, true, false, true,
+            MENU_DIRWALK_SORT_NONE, MENU_DIRWALK_TAG_FILEBROWSER,
+            &out, true) == MENU_DIRWALK_DONE
+            && out && out->size && out->individual_names && !out->strings;
+      menu_dirwalk_list_free(out);
+      if (!ok)
+      {
+         fprintf(stderr, "FAIL individual-name walk\n");
+         goto out_queue;
+      }
+   }
    {
       menu_rows_t list = {0};
       struct menu_dirwalk_names cores = {0};

@@ -175,9 +175,13 @@ static void menu_dirwalk_collect_stat(dir_list_iter_t *iter, unsigned mode)
 
 static void menu_dirwalk_list_clear(struct menu_dirwalk_list *list)
 {
-   size_t i;
-   for (i = 0; i < list->size; i++)
-      free(list->rows[i].name);
+   if (list->individual_names)
+   {
+      size_t i;
+      for (i = 0; i < list->size; i++)
+         free(list->rows[i].name);
+   }
+   menu_string_store_release(list->strings);
    free(list->rows);
    memset(list, 0, sizeof(*list));
 }
@@ -207,7 +211,15 @@ static bool menu_dirwalk_entry_emit(void *ctx, const char *name, int type,
       list->capacity = cap;
    }
    row = &list->rows[list->size];
-   if (!(row->name = strdup(name)))
+   if (list->individual_names)
+      row->name = strdup(name);
+   else
+   {
+      if (!list->strings && !(list->strings = menu_string_store_new_limited(4096, 64 * 1024)))
+         return false;
+      row->name = menu_string_store_dup(list->strings, name);
+   }
+   if (!row->name)
       return false;
    row->type = type;
    row->prefix = list->prefix;
@@ -498,6 +510,8 @@ static bool menu_dirwalk_task_alive(void *userdata)
                + count * sizeof(*preview->rows));
          if (preview)
          {
+            preview->strings = NULL; /* The worker still mutates its store. */
+            preview->individual_names = state->list->individual_names;
             preview->rows = (struct menu_dirwalk_entry*)(preview + 1);
             preview->size = count;
             preview->capacity = 0;
@@ -880,7 +894,7 @@ static enum menu_dirwalk_status menu_dirwalk_request_internal(
       bool include_dirs, bool include_hidden, bool include_compressed,
       enum menu_dirwalk_sort sort_mode, unsigned tag,
       struct menu_dirwalk_list **out_list, struct menu_dirwalk_names **out_names,
-      struct menu_string_store **strings)
+      struct menu_string_store **strings, bool individual_names)
 {
    dir_list_iter_t *iter    = NULL;
    struct menu_dirwalk_list *list = NULL;
@@ -959,7 +973,10 @@ static enum menu_dirwalk_status menu_dirwalk_request_internal(
       return MENU_DIRWALK_FAILED;
 
    if (list)
+   {
       list->by_extension = sort_mode == MENU_DIRWALK_SORT_TYPE || sort_mode == MENU_DIRWALK_SORT_TYPE_DESC;
+      list->individual_names = individual_names;
+   }
 
 #ifdef HAVE_SMBCLIENT
    /* Even opendir waits for network replies. Discovery must start on
@@ -1050,9 +1067,19 @@ enum menu_dirwalk_status menu_dirwalk_request(
       enum menu_dirwalk_sort sort_mode, unsigned tag,
       struct menu_dirwalk_list **out_list)
 {
+   return menu_dirwalk_request_mode(dir, ext, include_dirs, include_hidden,
+         include_compressed, sort_mode, tag, out_list, false);
+}
+
+enum menu_dirwalk_status menu_dirwalk_request_mode(
+      const char *dir, const char *ext,
+      bool include_dirs, bool include_hidden, bool include_compressed,
+      enum menu_dirwalk_sort sort_mode, unsigned tag,
+      struct menu_dirwalk_list **out_list, bool individual_names)
+{
    return menu_dirwalk_request_internal(dir, ext, include_dirs,
          include_hidden, include_compressed, sort_mode, tag,
-         out_list, NULL, NULL);
+         out_list, NULL, NULL, individual_names);
 }
 
 enum menu_dirwalk_status menu_dirwalk_request_names(const char *dir,
@@ -1066,7 +1093,7 @@ enum menu_dirwalk_status menu_dirwalk_request_names(const char *dir,
    status = menu_dirwalk_request_internal(dir, ext, include_dirs, include_hidden,
          false, tag == MENU_DIRWALK_TAG_PLAYLISTS
                ? MENU_DIRWALK_SORT_IGNORE_EXT : MENU_DIRWALK_SORT_DIR_FIRST,
-         tag, NULL, &names, strings);
+         tag, NULL, &names, strings, false);
    if (status == MENU_DIRWALK_DONE)
    {
       menu_string_store_release(*strings);
