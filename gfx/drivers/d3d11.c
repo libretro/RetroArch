@@ -909,6 +909,9 @@ typedef struct
    {
       dxgi_hdr_uniform_t               ubo_values;
       D3D11Buffer                      ubo;
+      uint8_t                          uploaded[sizeof(dxgi_hdr_uniform_t)
+                                          - offsetof(dxgi_hdr_uniform_t, source_size)];
+      bool                             uploaded_valid;
       D3D11PixelShader                 ps_readback;  /* lazy: HDR -> SDR tonemap PS used by read_viewport */
       float                            menu_nits;
       float                            max_output_nits;
@@ -3817,16 +3820,18 @@ static void d3d11_render_overlay(d3d11_video_t *d3d11,
 #endif
 
 #ifdef HAVE_DXGI_HDR
-/* Writes hdr.ubo_values to the HDR constant buffer. The buffer exists
- * only while HDR is enabled - it is made with the HDR swapchain and
- * from these same values - so with HDR off the values are kept and
- * nothing is mapped: mapping a NULL resource is a crash inside
- * d3d11.dll, and every HDR poke is reachable with HDR off. */
+/* Settings update CPU state only. Compare the variable fields after the
+ * draw has selected its game or UI encoding. The projection is fixed. */
 static void d3d11_hdr_ubo_update(d3d11_video_t *d3d11)
 {
    D3D11_MAPPED_SUBRESOURCE mapped_ubo;
 
+   const uint8_t *values = (const uint8_t*)&d3d11->hdr.ubo_values
+         + offsetof(dxgi_hdr_uniform_t, source_size);
    if (!d3d11->hdr.ubo || !d3d11->context)
+      return;
+   if (d3d11->hdr.uploaded_valid &&
+         !memcmp(d3d11->hdr.uploaded, values, sizeof(d3d11->hdr.uploaded)))
       return;
    if (FAILED(d3d11->context->lpVtbl->Map(
          d3d11->context, (D3D11Resource)d3d11->hdr.ubo, 0,
@@ -3834,6 +3839,8 @@ static void d3d11_hdr_ubo_update(d3d11_video_t *d3d11)
       return;
    *(dxgi_hdr_uniform_t*)mapped_ubo.pData = d3d11->hdr.ubo_values;
    d3d11->context->lpVtbl->Unmap(d3d11->context, (D3D11Resource)d3d11->hdr.ubo, 0);
+   memcpy(d3d11->hdr.uploaded, values, sizeof(d3d11->hdr.uploaded));
+   d3d11->hdr.uploaded_valid = true;
 }
 
 static void d3d11_set_hdr_menu_nits(void *data, float menu_nits)
@@ -3841,8 +3848,6 @@ static void d3d11_set_hdr_menu_nits(void *data, float menu_nits)
    d3d11_video_t* d3d11                   = (d3d11_video_t*)data;
 
    d3d11->hdr.menu_nits        = menu_nits;
-
-   d3d11_hdr_ubo_update(d3d11);
 }
 
 static void d3d11_set_hdr_paper_white_nits(void* data, float paper_white_nits)
@@ -3851,8 +3856,6 @@ static void d3d11_set_hdr_paper_white_nits(void* data, float paper_white_nits)
 
    d3d11->hdr.ubo_values.paper_white_nits = paper_white_nits;
 
-   d3d11_hdr_ubo_update(d3d11);
-   
    if(d3d11->chain.shader_preset)
    {
       size_t i;
@@ -3867,8 +3870,6 @@ static void d3d11_set_hdr_expand_gamut(void* data, unsigned expand_gamut)
 
    d3d11->hdr.ubo_values.expand_gamut     = expand_gamut;
 
-   d3d11_hdr_ubo_update(d3d11);
-   
    if(d3d11->chain.shader_preset)
    {
       size_t i;
@@ -3883,8 +3884,6 @@ static void d3d11_set_hdr_scanlines(void* data, bool scanlines)
 
    d3d11->hdr.ubo_values.scanlines     = scanlines ? 1.0f : 0.0f;
 
-   d3d11_hdr_ubo_update(d3d11);
-   
    if(d3d11->chain.shader_preset)
    {
       size_t i;
@@ -3899,8 +3898,6 @@ static void d3d11_set_hdr_subpixel_layout(void* data, unsigned subpixel_layout)
 
    d3d11->hdr.ubo_values.subpixel_layout  = subpixel_layout;
 
-   d3d11_hdr_ubo_update(d3d11);
-   
    if(d3d11->chain.shader_preset)
    {
       size_t i;
@@ -3916,8 +3913,6 @@ static void d3d11_set_hdr_inverse_tonemap(d3d11_video_t* d3d11, bool inverse_ton
 
    d3d11->hdr.ubo_values.inverse_tonemap  = inverse_tonemap ? 1.0f : 0.0f;
 
-   d3d11_hdr_ubo_update(d3d11);
-   
    if(d3d11->chain.shader_preset)
    {
       size_t i;
@@ -3930,8 +3925,6 @@ static void d3d11_set_hdr10(d3d11_video_t* d3d11, bool hdr10)
 {
    d3d11->hdr.ubo_values.hdr10  = hdr10 ? 1.0f : 0.0f;
 
-   d3d11_hdr_ubo_update(d3d11);
-   
    if(d3d11->chain.shader_preset)
    {
       size_t i;
@@ -12064,18 +12057,7 @@ pick_views:
                   &d3d11->hdr.ubo_values.hdr10,
                   &d3d11->hdr.ubo_values.hdr_mode);
 
-            {
-               D3D11_MAPPED_SUBRESOURCE mapped_ubo;
-
-               if (SUCCEEDED(d3d11->context->lpVtbl->Map(
-                     d3d11->context, (D3D11Resource)d3d11->hdr.ubo, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped_ubo)))
-               {
-                  dxgi_hdr_uniform_t *ubo = (dxgi_hdr_uniform_t*)mapped_ubo.pData;
-                  *ubo                    = d3d11->hdr.ubo_values;
-                  d3d11->context->lpVtbl->Unmap(d3d11->context,
-                        (D3D11Resource)d3d11->hdr.ubo, 0);
-               }
-            }
+            d3d11_hdr_ubo_update(d3d11);
          }
 
          context->lpVtbl->VSSetConstantBuffers(context, 0, 1, &d3d11->hdr.ubo);
@@ -12213,18 +12195,7 @@ pick_views:
                &d3d11->hdr.ubo_values.hdr10,
                &d3d11->hdr.ubo_values.hdr_mode);
 
-         {
-            D3D11_MAPPED_SUBRESOURCE mapped_ubo;
-
-            if (SUCCEEDED(d3d11->context->lpVtbl->Map(
-                  d3d11->context, (D3D11Resource)d3d11->hdr.ubo, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped_ubo)))
-            {
-               dxgi_hdr_uniform_t *ubo = (dxgi_hdr_uniform_t*)mapped_ubo.pData;
-               *ubo                    = d3d11->hdr.ubo_values;
-               d3d11->context->lpVtbl->Unmap(d3d11->context,
-                     (D3D11Resource)d3d11->hdr.ubo, 0);
-            }
-         }
+         d3d11_hdr_ubo_update(d3d11);
 
          d3d11->hdr.ubo_values.scanlines        = prev_iscanlines;
          d3d11->hdr.ubo_values.inverse_tonemap  = prev_inverse_tonemap;
@@ -12487,18 +12458,7 @@ pick_views:
             d3d11->hdr.ubo_values.hdr_mode         = 0;
          }
 
-         {
-            D3D11_MAPPED_SUBRESOURCE mapped_ubo;
-
-            if (SUCCEEDED(d3d11->context->lpVtbl->Map(
-                  d3d11->context, (D3D11Resource)d3d11->hdr.ubo, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped_ubo)))
-            {
-               dxgi_hdr_uniform_t *ubo = (dxgi_hdr_uniform_t*)mapped_ubo.pData;
-               *ubo                    = d3d11->hdr.ubo_values;
-               d3d11->context->lpVtbl->Unmap(d3d11->context,
-                     (D3D11Resource)d3d11->hdr.ubo, 0);
-            }
-         }
+         d3d11_hdr_ubo_update(d3d11);
 
          d3d11->hdr.ubo_values.scanlines        = prev_iscanlines;
          d3d11->hdr.ubo_values.inverse_tonemap  = prev_inverse_tonemap;

@@ -2,11 +2,8 @@
 #include <assert.h>
 #include <string.h>
 /* DISPLAY_HEADER */
-typedef struct { float m[16]; } matrix_float4x4;
 typedef struct { float v[4]; } vector_float4;
-static matrix_float4x4 make_matrix_float4x4(const float *m)
-{ matrix_float4x4 v; memcpy(v.m, m, sizeof(v.m)); return v; }
-static matrix_float4x4 simd_mul(matrix_float4x4 a, matrix_float4x4 b) { (void)b; return a; }
+typedef struct { vector_float4 columns[4]; } matrix_float4x4;
 static vector_float4 simd_make_float4(float a, float b, float c, float d)
 { vector_float4 v = { { a, b, c, d } }; return v; }
 @protocol MTLRenderPipelineState
@@ -71,7 +68,12 @@ typedef struct { void *data; NSUInteger offset; id buffer; } BufferRange;
 - (void)setViewport:(MTLViewport)v { assert(v.width == 640 && v.height == 480); }
 - (void)setScissorRect:(unsigned)s { (void)s; }
 - (void)setRenderPipelineState:(id)s { assert(s); }
-- (void)setVertexBytes:(const void *)p length:(NSUInteger)n atIndex:(unsigned)i { (void)i; assert(p && n); }
+- (void)setVertexBytes:(const void *)p length:(NSUInteger)n atIndex:(unsigned)i {
+   const matrix_float4x4 *m = (const matrix_float4x4 *)p;
+   assert(i == BufferIndexUniforms && n == 80);
+   assert(m->columns[3].v[0] == 4 && m->columns[3].v[1] == -4);
+   assert(m->columns[3].v[2] == 5 && m->columns[3].v[3] == 2);
+}
 - (void)setVertexBuffer:(id)b offset:(NSUInteger)o atIndex:(unsigned)i { (void)i; buffer = b; offset = o; }
 - (void)setFragmentTexture:(id)t atIndex:(unsigned)i { (void)i; assert(t); }
 - (void)setFragmentSamplerState:(id)s atIndex:(unsigned)i { (void)i; assert(s); }
@@ -148,7 +150,7 @@ int main(void)
    Texture *texture = [Texture new];
    gfx_display_mesh_stream_t stream = { mesh_write, &writes, 3 };
    gfx_display_mesh_t mesh;
-   float mvp[16] = { 0 }, tint[4] = { 1, 1, 1, 1 };
+   float mvp[16] = { [12] = 3, -1, 5, 2 }, tint[4] = { 1, 1, 1, 1 };
    MeshBuffer *first;
    uint8_t row[1936];
    memset(&mesh, 0, sizeof(mesh)); mesh.vertices = (gfx_display_mesh_vertex_t*)&stream; mesh.vertex_count = 3;

@@ -117,6 +117,7 @@ d11_inc = "\n".join([
         "D3D11_ST_FLAG_SOURCE_FP16", "d3d11_init_swapchain("),
     "#define D3D11_VIEWS_CONTENT_USES_ACTIVE %d" % (1 if d11_views_uses_active else 0),
     source_block(d3d11, "static DXGI_FORMAT d3d11_back_buffer_format("),
+    source_block(d3d11, "static void d3d11_hdr_ubo_update("),
     source_block(d3d11, "static unsigned d3d11_hdr_output_mode("),
     source_block(d3d11, "static enum glslang_format d3d11_hdr_content_format(", required=False),
     source_block(d3d11, "static void d3d11_hdr_content_ubo(", required=False),
@@ -150,7 +151,7 @@ d11_inc = "\n".join([
     + between_in_fn(
         d3d11, "static bool d3d11_gfx_frame_body(",
         "d3d11->hdr.ubo_values.output_size.height  = d3d11->chain.output_size.y;",
-        "D3D11_MAPPED_SUBRESOURCE mapped_ubo;", occurrence=1).rstrip("{\t \r\n")
+        "d3d11_hdr_ubo_update(d3d11);", occurrence=1)
     + "\n}\n",
     "static void run_d3d11_frame_bb(d3d11_video_t *d3d11,"
     " const video_frame_info_t *video_info, int shader_hdr_mode,"
@@ -159,7 +160,7 @@ d11_inc = "\n".join([
     + between_in_fn(
         d3d11, "static bool d3d11_gfx_frame_body(",
         "d3d11->hdr.ubo_values.scanlines           = 0.0f;",
-        "D3D11_MAPPED_SUBRESOURCE mapped_ubo;", occurrence=1).rstrip("{\t \r\n")
+        "d3d11_hdr_ubo_update(d3d11);", occurrence=1)
     + "\n}\n",
     "static void run_d3d11_frame_ui(d3d11_video_t *d3d11,"
     " const video_frame_info_t *video_info)\n{\n"
@@ -167,7 +168,7 @@ d11_inc = "\n".join([
     + between_in_fn(
         d3d11, "static bool d3d11_gfx_frame_body(",
         "d3d11->hdr.ubo_values.paper_white_nits    = d3d11->hdr.menu_nits;",
-        "D3D11_MAPPED_SUBRESOURCE mapped_ubo;", occurrence=1).rstrip("{\t \r\n")
+        "d3d11_hdr_ubo_update(d3d11);", occurrence=1)
     + "\n}\n",
 ])
 

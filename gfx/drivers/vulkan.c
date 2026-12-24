@@ -10414,7 +10414,6 @@ static void *vulkan_init(const video_info_t *video)
    vulkan_set_viewport(vk, temp_dims, false, true);
 
 #ifdef VULKAN_HDR_SWAPCHAIN
-   vk->hdr.ubo_values.mvp                 = vk->mvp_no_rot;
    vk->hdr.menu_nits           = video_driver_hdr_main()->menu_nits;
    vk->hdr.ubo_values.paper_white_nits    = video_driver_hdr_main()->paper_white_nits;
 
@@ -12465,14 +12464,6 @@ static void vulkan_run_hdr_pipeline(VkPipeline pipeline, VkRenderPass render_pas
    VkClearValue clear_color;
    struct vk_buffer_range ubo_range;
    VkDescriptorSet set                    = VK_NULL_HANDLE;
-   vulkan_hdr_uniform_t ubo_values        = vk->hdr.ubo_values;
-
-   ubo_values.mvp                         = vk->mvp_no_rot;
-   vulkan_hdr_ubo_mode(&ubo_values, hdr_mode);
-
-   /* Menu/overlay composite: use menu_nits for SDR menu brightness */
-   ubo_values.paper_white_nits            = is_menu_composite
-      ? menu_nits : paper_white_nits;
 
    rp_info.sType                    = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
    rp_info.pNext                    = NULL;
@@ -12496,7 +12487,7 @@ static void vulkan_run_hdr_pipeline(VkPipeline pipeline, VkRenderPass render_pas
     * empty, so the target is cleared and leaves in the layout the pass
     * gives it. */
    if (     !vulkan_buffer_chain_alloc(vk->context, &vk->chain->ubo,
-               sizeof(ubo_values), &ubo_range)
+               sizeof(vulkan_hdr_uniform_t), &ubo_range)
          || (set = vulkan_descriptor_manager_alloc(vk->context->device,
                &vk->chain->descriptor_manager)) == VK_NULL_HANDLE)
    {
@@ -12523,15 +12514,30 @@ static void vulkan_run_hdr_pipeline(VkPipeline pipeline, VkRenderPass render_pas
       VkWriteDescriptorSet write;
       VkDescriptorImageInfo image_info;
 
-      /* memcpy: the range may be less aligned than the struct. */
-      memcpy(ubo_range.data, &ubo_values, sizeof(ubo_values));
+      const vulkan_hdr_uniform_t *base = &vk->hdr.ubo_values;
+      const size_t params = offsetof(vulkan_hdr_uniform_t, paper_white_nits);
+      vulkan_hdr_uniform_t pass;
+      uint8_t *dst = (uint8_t*)ubo_range.data;
+
+      /* The mapped range need not be struct-aligned. Copy the projection
+       * and clamp vectors directly, then only the pass-specific fields. */
+      memcpy(dst, &vk->mvp_no_rot, sizeof(base->mvp));
+      memcpy(dst + sizeof(base->mvp), (const uint8_t*)base + sizeof(base->mvp),
+            params - sizeof(base->mvp));
+      pass.paper_white_nits = is_menu_composite ? menu_nits : paper_white_nits;
+      pass.subpixel_layout  = base->subpixel_layout;
+      pass.scanlines        = base->scanlines;
+      pass.expand_gamut     = base->expand_gamut;
+      vulkan_hdr_ubo_mode(&pass, hdr_mode);
+      memcpy(dst + params, (const uint8_t*)&pass + params,
+            offsetof(vulkan_hdr_uniform_t, hdr_mode) + sizeof(pass.hdr_mode) - params);
 
       VULKAN_SET_UNIFORM_BUFFER(vk->context->device,
             set,
             0,
             ubo_range.buffer,
             ubo_range.offset,
-            sizeof(ubo_values));
+            sizeof(vulkan_hdr_uniform_t));
 
       image_info.sampler              = vk->samplers.nearest;
       image_info.imageView            = source_image->view;

@@ -4,6 +4,7 @@
  * content classification. */
 
 #include <boolean.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -62,6 +63,8 @@ typedef struct
 
 typedef struct
 {
+   float mvp[16];
+   float source_size[2];
    float inverse_tonemap;
    float hdr10;
    unsigned hdr_mode;
@@ -97,6 +100,44 @@ static DXGI_FORMAT glslang_format_to_dxgi(enum glslang_format fmt)
 
 /* ---- D3D11 stand-in ---- */
 
+typedef hdr_ubo_t dxgi_hdr_uniform_t;
+typedef void *D3D11Resource;
+typedef struct { void *pData; } D3D11_MAPPED_SUBRESOURCE;
+#define D3D11_MAP_WRITE_DISCARD 4
+#ifndef FAILED
+#define FAILED(hr) ((hr) < 0)
+#endif
+
+typedef struct mock_context mock_context_t;
+struct mock_context
+{
+   struct mock_methods
+   {
+      int (*Map)(mock_context_t*, void*, unsigned, unsigned, unsigned,
+            D3D11_MAPPED_SUBRESOURCE*);
+      void (*Unmap)(mock_context_t*, void*, unsigned);
+   } *lpVtbl;
+   unsigned maps, unmaps;
+   bool fail;
+};
+
+static int map_hdr(mock_context_t *ctx, void *buffer, unsigned sub,
+      unsigned mode, unsigned flags, D3D11_MAPPED_SUBRESOURCE *mapped)
+{
+   if (sub || mode != D3D11_MAP_WRITE_DISCARD || flags)
+      abort();
+   ctx->maps++;
+   mapped->pData = buffer;
+   return ctx->fail ? -1 : 0;
+}
+
+static void unmap_hdr(mock_context_t *ctx, void *buffer, unsigned sub)
+{
+   if (!buffer || sub)
+      abort();
+   ctx->unmaps++;
+}
+
 enum
 {
    D3D11_ST_FLAG_HDR_ENABLE   = (1 << 0),
@@ -120,9 +161,13 @@ typedef struct
    } chain;
    struct
    {
+      hdr_ubo_t *ubo;
+      uint8_t uploaded[sizeof(hdr_ubo_t) - offsetof(hdr_ubo_t, source_size)];
+      bool uploaded_valid;
       hdr_ubo_t ubo_values;
       float menu_nits;
    } hdr;
+   mock_context_t *context;
 } d3d11_video_t;
 
 static void d3d11_set_hdr_inverse_tonemap(d3d11_video_t *d3d11, bool v)
@@ -927,8 +972,35 @@ static void run_target_allocations(void)
          D3D12_CONTENT_TARGET_BEFORE_DRAW, 1);
 }
 
+static void run_hdr_uploads(void)
+{
+   struct mock_methods methods = {map_hdr, unmap_hdr};
+   mock_context_t ctx = {&methods, 0, 0, false};
+   hdr_ubo_t gpu;
+   d3d11_video_t v;
+   memset(&v, 0, sizeof(v));
+   v.context = &ctx;
+   d3d11_hdr_ubo_update(&v);
+   v.hdr.ubo = &gpu;
+   v.hdr.ubo_values.mvp[0] = 2.0f;
+   d3d11_hdr_ubo_update(&v);
+   d3d11_hdr_ubo_update(&v);
+   check_uint("d3d11", "stable HDR buffer", ctx.maps, 1);
+   v.hdr.ubo_values.hdr_mode = 2;
+   ctx.fail = true;
+   d3d11_hdr_ubo_update(&v);
+   ctx.fail = false;
+   d3d11_hdr_ubo_update(&v);
+   check_uint("d3d11", "retry HDR upload", gpu.hdr_mode, 2);
+   v.hdr.ubo_values.hdr_mode = 0;
+   d3d11_hdr_ubo_update(&v);
+   check_uint("d3d11", "restored game encoding", gpu.hdr_mode, 0);
+   check_uint("d3d11", "successful HDR uploads", ctx.unmaps, 3);
+}
+
 int main(void)
 {
+   run_hdr_uploads();
    (void)&d3d11_hdr_output_mode;
    (void)&d3d12_hdr_output_mode;
    (void)&d3d12_views_format;

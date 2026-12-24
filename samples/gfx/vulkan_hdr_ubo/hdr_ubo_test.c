@@ -72,6 +72,7 @@ typedef struct { float data[16]; } math_matrix_4x4;
 typedef struct
 {
    math_matrix_4x4 mvp;
+   float not_used1[4], not_used2[4];
    float paper_white_nits;
    unsigned subpixel_layout;
    float scanlines;
@@ -283,6 +284,8 @@ static void setup(void)
       vk.mvp_no_rot.data[i]          = (float)i;
       vk.hdr.ubo_values.mvp.data[i]  = -1.0f;
    }
+   vk.hdr.ubo_values.not_used1[0] = 0.125f;
+   vk.hdr.ubo_values.not_used2[3] = 0.875f;
    vk.hdr.ubo_values.paper_white_nits = 203.0f;
    vk.hdr.ubo_values.subpixel_layout  = 1;
    vk.hdr.ubo_values.expand_gamut     = 1;
@@ -352,6 +355,8 @@ static void test_two_passes_keep_their_values(void)
       expect(t, u[0].hdr10 == 0.0f, "first draw's hdr10 is 0", u[0].hdr10);
       expect(t, !memcmp(&u[0].mvp, &vk.mvp_no_rot, sizeof(u[0].mvp)),
             "first draw's mvp is mvp_no_rot", u[0].mvp.data[1]);
+      expect(t, u[0].not_used1[0] == 0.125f && u[0].not_used2[3] == 0.875f,
+            "both clamp vectors preserved", u[0].not_used2[3]);
       expect(t, u[1].hdr_mode == 2, "second draw's hdr_mode is 2",
             u[1].hdr_mode);
    }

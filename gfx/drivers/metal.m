@@ -1618,31 +1618,15 @@ static matrix_float4x4 make_matrix_float4x4(const float *v)
    return mat;
 }
 
-static matrix_float4x4 matrix_rotate_z(float rot)
+/* Metal maps the unit square to clip space with Y down and Z unchanged. */
+static matrix_float4x4 metal_unit_projection(void)
 {
-   float cz, sz;
-   __sincosf(rot, &sz, &cz);
-
-   simd_float4 P = simd_make_float4(cz, -sz, 0, 0);
-   simd_float4 Q = simd_make_float4(sz,  cz, 0, 0);
-   simd_float4 R = simd_make_float4( 0,   0, 1, 0);
-   simd_float4 S = simd_make_float4( 0,   0, 0, 1);
-
-   matrix_float4x4 mat = {P, Q, R, S};
-   return mat;
-}
-
-static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, float bottom)
-{
-   float sx            = 2 / (right - left);
-   float sy            = 2 / (top   - bottom);
-   float tx            = (right + left)   / (left   - right);
-   float ty            = (top   + bottom) / (bottom - top);
-   simd_float4 P       = simd_make_float4(sx,  0, 0, 0);
-   simd_float4 Q       = simd_make_float4(0,  sy, 0, 0);
-   simd_float4 R       = simd_make_float4(0,   0, 1, 0);
-   simd_float4 S       = simd_make_float4(tx, ty, 0, 1);
-   matrix_float4x4 mat = {P, Q, R, S};
+   matrix_float4x4 mat = {
+      simd_make_float4( 2,  0, 0, 0),
+      simd_make_float4( 0, -2, 0, 0),
+      simd_make_float4( 0,  0, 1, 0),
+      simd_make_float4(-1,  1, 0, 1)
+   };
    return mat;
 }
 
@@ -1829,8 +1813,6 @@ static void buffer_chain_discard(buffer_chain_t *chain);
    id<MTLTexture> _backBuffer;
 
    unsigned _rotation;
-   matrix_float4x4 _mvp_no_rot;
-   matrix_float4x4 _mvp;
 
    Uniforms _uniforms;
    Uniforms _uniformsNoRotate;
@@ -1912,12 +1894,9 @@ static void buffer_chain_discard(buffer_chain_t *chain);
       _library                   = RARCH_RETAIN(l);
       _commandQueue              = [_device newCommandQueue];
       _clearColor                = MTLClearColorMake(0, 0, 0, 1);
-      _uniforms.projectionMatrix = matrix_proj_ortho(0, 1, 0, 1);
-
-      _rotation                  = 0;
-      [self setRotation:0];
-      _mvp_no_rot                = matrix_proj_ortho(0, 1, 0, 1);
-      _mvp                       = matrix_proj_ortho(0, 1, 0, 1);
+      _uniformsNoRotate.projectionMatrix = metal_unit_projection();
+      _uniforms.projectionMatrix         = _uniformsNoRotate.projectionMatrix;
+      _rotation                          = 0;
 
       {
          MTLSamplerDescriptor *sd = RARCH_AUTORELEASE_R([MTLSamplerDescriptor new]);
@@ -1961,7 +1940,7 @@ static void buffer_chain_discard(buffer_chain_t *chain);
       _hdrActiveOutputMode = METAL_HDR_OUTPUT_OFF;
       _hdrOffscreenFormat = MTLPixelFormatInvalid;
       _hdrDrawableFormat  = _layer.pixelFormat;
-      _hdrUniforms.mvp             = _mvp_no_rot;
+      _hdrUniforms.mvp             = _uniformsNoRotate.projectionMatrix;
       _hdrUniforms.BrightnessNits  = 200.0f;
       _hdrUniforms.SubpixelLayout  = 0u;
       _hdrUniforms.Scanlines       = 0.0f;
@@ -2224,14 +2203,17 @@ static void buffer_chain_discard(buffer_chain_t *chain);
 
 - (void)setRotation:(unsigned)rotation
 {
-   matrix_float4x4 rot;
-   _rotation                          = 270 * rotation;
-   /* Calculate projection. */
-   _mvp_no_rot                        = matrix_proj_ortho(0, 1, 0, 1);
-   rot                                = matrix_rotate_z((float)(M_PI * _rotation / 180.0f));
-   _mvp                               = simd_mul(rot, _mvp_no_rot);
-   _uniforms.projectionMatrix         = _mvp;
-   _uniformsNoRotate.projectionMatrix = _mvp_no_rot;
+   float cz, sz;
+   matrix_float4x4 *m = &_uniforms.projectionMatrix;
+   if (_rotation == rotation)
+      return;
+   _rotation = rotation;
+
+   /* Rotate the unit projection directly. The Z column stays fixed. */
+   __sincosf((float)(M_PI * (270 * rotation) / 180.0f), &sz, &cz);
+   m->columns[0] = simd_make_float4(2 * cz, -2 * sz, 0, 0);
+   m->columns[1] = simd_make_float4(-2 * sz, -2 * cz, 0, 0);
+   m->columns[3] = simd_make_float4(sz - cz, sz + cz, 0, 1);
 }
 
 - (void)setDisplaySyncEnabled:(bool)displaySyncEnabled
@@ -4695,7 +4677,7 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
    {
       _context                   = RARCH_RETAIN(context);
       _clearColor                = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
-      _uniforms.projectionMatrix = matrix_proj_ortho(0, 1, 0, 1);
+      _uniforms.projectionMatrix = metal_unit_projection();
       _useScissorRect            = NO;
    }
    return self;
@@ -5036,7 +5018,6 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
       vector_float4   tint;
       vector_float4   music, music_view;
    } u;
-   float flipped[16];
    unsigned c;
    int slot = -1;
    id<MTLRenderPipelineState> state;
@@ -5076,11 +5057,13 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
 
    /* The display's 0..1 space is bottom-up, as draw: bakes it: y
     * becomes w - y, the homogeneous 1 - y, before the projection */
-   memcpy(flipped, mvp, sizeof(flipped));
    for (c = 0; c < 4; c++)
-      flipped[c * 4 + 1] = mvp[c * 4 + 3] - mvp[c * 4 + 1];
-   memset(&u, 0, sizeof(u));
-   u.mvp  = simd_mul(_uniforms.projectionMatrix, make_matrix_float4x4(flipped));
+   {
+      const float *v = mvp + c * 4;
+      float w = v[3];
+      u.mvp.columns[c] = simd_make_float4(2 * v[0] - w,
+            w - 2 * (w - v[1]), v[2], w);
+   }
    u.tint = simd_make_float4(tint[0], tint[1], tint[2], tint[3]);
 
    if (mesh->music)
@@ -5123,7 +5106,8 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
    prim = (mesh->topology == GFX_MESH_TRIANGLE_STRIP)
       ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle;
    [rce setRenderPipelineState:state];
-   [rce setVertexBytes:&u length:sizeof(u) atIndex:BufferIndexUniforms];
+   [rce setVertexBytes:&u length:mesh->music ? sizeof(u) : sizeof(u.mvp) + sizeof(u.tint)
+                 atIndex:BufferIndexUniforms];
    [rce setVertexBuffer:range.buffer offset:range.offset atIndex:BufferIndexPositions];
    [rce setFragmentTexture:tex.texture atIndex:TextureIndexColor];
    [rce setFragmentSamplerState:tex.sampler atIndex:SamplerIndexDraw];
@@ -5689,7 +5673,7 @@ static void gfx_display_metal_scissor_end(void *data, unsigned video_dims)
             RARCH_RETURN_INIT_FAILURE();
       }
 
-      _uniforms.projectionMatrix = matrix_proj_ortho(0, 1, 0, 1);
+      _uniforms.projectionMatrix = metal_unit_projection();
       _atlas  = _font_driver->get_atlas(_font_data);
       /* The atlas may grow, up to a texture every Metal GPU makes; the
        * buffer and texture follow it (_followAtlas) */
@@ -7146,7 +7130,7 @@ static void metal_views_render(metal_views_t *vs,
        * dealloc in both modes. */
       if (!_viewport)
          RARCH_RETURN_INIT_FAILURE();
-      _viewportMVP.projectionMatrix = matrix_proj_ortho(0, 1, 0, 1);
+      _viewportMVP.projectionMatrix = metal_unit_projection();
 
       _keepAspect                   = _video.force_aspect;
       /* Resize callbacks require the context and viewport to be ready. */
@@ -8278,7 +8262,7 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
       else
          _drawState         = ViewDrawStateAll;
       _visible              = YES;
-      _engine.mvp           = matrix_proj_ortho(0, 1, 0, 1);
+      _engine.mvp           = metal_unit_projection();
       [self _initSamplers];
 
       self.size             = d.size;
