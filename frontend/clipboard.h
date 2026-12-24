@@ -73,6 +73,17 @@ struct clipboard_image
 #define HAVE_CLIPBOARD_IMAGE_WRITE
 struct texture_image;
 bool frontend_clipboard_set_image(const struct texture_image *image);
+#if defined(_WIN32) && defined(HAVE_RQR)
+/* Convert Unicode directly into caller storage including a terminator.
+ * Returns zero if empty, invalid, unavailable or too large. */
+size_t frontend_clipboard_read_utf8_into(uint8_t *dst, size_t capacity);
+/* Top-down BGRX view. Consume inside the call, without pumping events
+ * or opening the clipboard. Returns true if the callback was invoked. */
+bool frontend_clipboard_visit_bgrx(void (*visit)(const void *pixels,
+      unsigned width, unsigned height, void *ctx), void *ctx);
+bool frontend_clipboard_draw_square(unsigned side,
+      void (*paint)(uint32_t *pixels, unsigned side));
+#endif
 #ifdef HAVE_CLIPBOARD_PNG_WRITE
 uint8_t *frontend_clipboard_encode_image(const struct texture_image *image, size_t *size);
 #endif

@@ -74,6 +74,9 @@
 #include "menu_cbs.h"
 #include "menu_setting.h"
 #include "../frontend/clipboard.h"
+#ifdef HAVE_RQR
+#include "menu_qr.h"
+#endif
 #include "../driver.h"
 #include "../file_path_special.h"
 #include "../list_special.h"
@@ -11261,7 +11264,7 @@ bool menu_drop_hits_thumbnail(const struct menu_file_drop *drop,
    return drop->x >= x && drop->x < x + dw && drop->y >= y && drop->y < y + dh;
 }
 
-#if defined(HAVE_RPNG) || defined(HAVE_IMAGEVIEWER) || defined(HAVE_NETWORKING)
+#if defined(HAVE_RPNG) || defined(HAVE_IMAGEVIEWER) || defined(HAVE_NETWORKING) || defined(HAVE_RQR)
 static enum image_type_enum menu_drop_image_type(const char *src, size_t len)
 {
    if (len >= 8 && !memcmp(src, "\x89PNG\r\n\x1a\n", 8))
@@ -11561,6 +11564,9 @@ static struct menu_file_drop *menu_drop_alloc(size_t bytes, int x, int y)
       drop->data[bytes - 1] = '\0';
       drop->count = 1;
    }
+#ifdef HAVE_RQR
+   drop->qr = menu_qr_active();
+#endif
    drop->x = x;
    drop->y = y;
    return drop;
@@ -11645,6 +11651,20 @@ bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
 {
    struct menu_file_drop *list;
    bool osk = retro_atomic_load_acquire_int(&menu_osk_open) != 0;
+#ifdef HAVE_RQR
+   if (menu_qr_active() && !osk)
+   {
+      /* Native text expires on return. Keep the existing single queue
+       * allocation across threads; never interpret this text as a URL. */
+      if (!len || len > 2953 || memchr(text, 0, len) ||
+            !(list = menu_drop_alloc(len+1, x, y)))
+         return false;
+      memcpy(list->data, text, len);
+      list->qr = true;
+      list->text = true;
+      return menu_driver_drop_files(list);
+   }
+#endif
    if (!len)
       return false;
 #ifdef HAVE_NETWORKING
@@ -11688,6 +11708,9 @@ bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
    if (len == SIZE_MAX || !(list = menu_drop_alloc(len + 1, x, y)))
       return false;
    memcpy(list->data, text, len);
+#ifdef HAVE_RQR
+   list->qr = false;
+#endif
    list->text = osk;
    list->url = !osk;
 #ifdef HAVE_NETWORKING
@@ -11749,6 +11772,9 @@ bool menu_driver_drop_uri_list(char *list, int x, int y)
 
 static void menu_driver_drop_accept(bool accept)
 {
+#ifdef HAVE_RQR
+   menu_qr_enable(accept);
+#endif
    if (!accept)
    {
       retro_atomic_store_release_int(&picker_drop, 0);
@@ -12269,6 +12295,9 @@ void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
          gfx_display_stats_latch(p_disp);
          return;
       }
+#ifdef HAVE_RQR
+      menu_qr_draw(video_info);
+#endif
       /* The statistics overlay, on top of the menu when it is not
        * hidden here; drivers only draw it themselves without a menu. */
       if (     video_info->statistics_show
@@ -19359,6 +19388,29 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
    }
 }
 
+#if defined(HAVE_RQR) && defined(RETRO_ATOMIC_HAS_PTR)
+static void menu_qr_drop(const struct menu_file_drop *drop)
+{
+   struct texture_image image = {0};
+   if (drop->text)
+   {
+      menu_qr_text(drop->data, strlen(drop->data));
+      return;
+   }
+   if (drop->image_size)
+   {
+      enum image_type_enum type = menu_drop_image_type(drop->data, drop->image_size);
+      if (type != IMAGE_TYPE_NONE)
+         image_texture_load_buffer_request(&image, type, drop->data,
+               drop->image_size, NULL, NULL, NULL);
+   }
+   else if (!drop->url && drop->count == 1)
+      image_texture_load(&image, drop->data);
+   menu_qr_image(image.pixels, image.width, image.height);
+   image_texture_free(&image);
+}
+#endif
+
 bool menu_driver_iterate(
       struct menu_state *menu_st,
       gfx_display_t *p_disp,
@@ -19369,6 +19421,9 @@ bool menu_driver_iterate(
 {
 #ifdef HAVE_AUDIOMIXER
    gfx_music_player_reap();
+#endif
+#ifdef HAVE_RQR
+   menu_qr_poll();
 #endif
    menu_picker_drop_poll();
    menu_dirwalk_poll();
@@ -19394,6 +19449,20 @@ bool menu_driver_iterate(
    {
       struct menu_file_drop *drop = (struct menu_file_drop*)
             retro_atomic_exchange_ptr(&menu_drop_pending, NULL);
+#ifdef HAVE_RQR
+      if (drop && drop->qr)
+      {
+         if (menu_qr_active())
+         {
+            if (menu_qr_begin_drop())
+               menu_qr_drop(drop);
+            else if (retro_atomic_cas_ptr(&menu_drop_pending, NULL, drop))
+               drop = NULL; /* Renderer busy. Retry unless superseded. */
+         }
+         menu_driver_drop_discard(drop);
+         drop = NULL;
+      }
+#endif
       if (drop)
       {
 #ifdef MENU_ASYNC_MOVIE

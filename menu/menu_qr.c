@@ -1,0 +1,338 @@
+/* Menu-owned QR session. Only an explicit copy publishes a payload. */
+#include <stdlib.h>
+#include <string.h>
+#include <retro_atomic.h>
+#include <formats/rqr.h>
+#include <formats/image.h>
+#include <features/features_cpu.h>
+#include <libretro.h>
+#include "../frontend/clipboard.h"
+#include "../gfx/gfx_display.h"
+#include "../runloop.h"
+#include "menu_qr.h"
+
+enum qr_action { QR_TOGGLE = 1, QR_PASTE, QR_CAMERA, QR_COPY, QR_IMAGE };
+
+/* The input thread posts commands. Preview, paste and drop producers
+ * never wait for the renderer, and the renderer never waits for them. */
+static retro_atomic_int_t qr_enabled, qr_active, qr_pending, qr_busy;
+static retro_atomic_int_t qr_keys[3];
+static struct
+{
+   rqr_grid_t grid;
+   struct
+   {
+      rqr_grid_t scratch;
+      rqr_result_t result;
+   } work;
+   bool ready, decoded;
+   retro_time_t until, next;
+} session;
+
+static void qr_message(const char *msg)
+{
+   runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+}
+
+bool menu_qr_active(void)
+{
+   return retro_atomic_load_acquire_int(&qr_active) != 0;
+}
+
+void menu_qr_enable(bool enabled)
+{
+   unsigned i;
+   retro_atomic_store_release_int(&qr_enabled, enabled);
+   if (enabled)
+      return;
+   retro_atomic_store_release_int(&qr_active, 0);
+   retro_atomic_store_release_int(&qr_pending, 0);
+   if (retro_atomic_cas_int(&qr_busy, 0, 1))
+   {
+      memset(&session, 0, sizeof(session));
+      retro_atomic_store_release_int(&qr_busy, 0);
+   }
+   for (i = 0; i < 3; i++)
+      retro_atomic_store_release_int(&qr_keys[i], 0);
+}
+
+bool menu_qr_key(bool down, unsigned code, bool command, bool shift)
+{
+   int key = code == RETROK_k ? 0 : code == RETROK_v ? 1 :
+         code == RETROK_c ? 2 : -1;
+   int action;
+   if (key < 0 || !retro_atomic_load_acquire_int(&qr_enabled))
+      return false;
+   if (!down)
+      return retro_atomic_exchange_int(&qr_keys[key], 0) != 0;
+   if (!command || (!key ? !shift : !menu_qr_active()))
+      return false;
+   action = !key ? QR_TOGGLE : key == 1 ? (shift ? QR_CAMERA : QR_PASTE)
+         : (shift ? QR_IMAGE : QR_COPY);
+   if (!retro_atomic_exchange_int(&qr_keys[key], 1))
+      retro_atomic_cas_int(&qr_pending, 0, action);
+   return true;
+}
+
+static bool qr_encode_text(const char *text, size_t length, void *ctx)
+{
+   (void)ctx;
+   session.decoded = false;
+   return length && rqr_encode(&session.grid, &session.work.scratch,
+         (const uint8_t*)text, length, RQR_LOW);
+}
+
+static bool qr_scan_pixels(const void *pixels, unsigned width, unsigned height,
+      size_t pitch, bool planar)
+{
+   rqr_image_t image;
+   rqr_result_t *result = &session.work.result;
+   if (!pixels || !width || !height || !pitch || height > SIZE_MAX / pitch)
+      return false;
+   image.pixels = (const uint8_t*)pixels;
+   image.width  = width;
+   image.height = height;
+   image.pitch  = pitch;
+   image.size   = pitch * height;
+   image.format = planar ? RQR_Y8 : RQR_BGRA32;
+   session.decoded = rqr_scan(&image, result);
+   if (!session.decoded)
+      return false;
+   /* The payload must outlive the camera/clipboard loan. Encode from
+    * the lent result; the scratch grid must not alias that result. */
+   return rqr_encode(&session.grid, &session.work.scratch,
+         result->bytes, result->length, RQR_LOW);
+}
+
+static void qr_received(bool ok)
+{
+   session.ready = ok;
+   session.until = 0;
+   qr_message(ok ? "QR ready. Copy text or Shift+Copy for image."
+         : "QR input failed or payload too large.");
+}
+
+bool menu_qr_begin_drop(void)
+{
+   return retro_atomic_cas_int(&qr_busy, 0, 1);
+}
+
+void menu_qr_text(const char *text, size_t length)
+{
+   qr_received(qr_encode_text(text, length, NULL));
+   retro_atomic_store_release_int(&qr_busy, 0);
+}
+
+void menu_qr_image(const void *pixels, unsigned width, unsigned height)
+{
+   qr_received(qr_scan_pixels(pixels, width, height, (size_t)width*4, false));
+   retro_atomic_store_release_int(&qr_busy, 0);
+}
+
+void menu_qr_preview(const void *pixels, unsigned width, unsigned height,
+      size_t pitch, bool planar)
+{
+   if (!menu_qr_active() || !retro_atomic_cas_int(&qr_busy, 0, 1))
+      return;
+   if (session.until)
+   {
+      retro_time_t now = cpu_features_get_time_usec();
+      if (now < session.until && now >= session.next)
+      {
+         session.next = now + 200000;
+         if (qr_scan_pixels(pixels, width, height, pitch, planar))
+            qr_received(true);
+      }
+   }
+   retro_atomic_store_release_int(&qr_busy, 0);
+}
+
+#if defined(_WIN32) && defined(HAVE_CLIPBOARD_IMAGE_WRITE)
+static void qr_visit(const void *pixels, unsigned width, unsigned height, void *ctx)
+{
+   *(bool*)ctx = qr_scan_pixels(pixels, width, height, (size_t)width*4, false);
+}
+#endif
+
+static bool qr_paste(void)
+{
+   struct clipboard_image image = {0};
+   bool ok;
+#if defined(_WIN32) && defined(HAVE_CLIPBOARD_IMAGE_WRITE)
+   rqr_result_t *result = &session.work.result;
+   result->length = frontend_clipboard_read_utf8_into(result->bytes,
+         sizeof(result->bytes));
+   if (result->length)
+   {
+      session.decoded = true;
+      return rqr_encode(&session.grid, &session.work.scratch,
+            result->bytes, result->length, RQR_LOW);
+   }
+   if (frontend_clipboard_visit_bgrx(qr_visit, &ok))
+      return ok;
+#else
+   if (frontend_clipboard_read_text(qr_encode_text, NULL))
+      return true;
+#endif
+   if (!frontend_clipboard_get_image(&image))
+      return false;
+   ok = qr_scan_pixels(image.pixels, image.width, image.height,
+         (size_t)image.width*4, false);
+   free(image.pixels);
+   return ok;
+}
+
+#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+struct qr_canvas
+{
+   uint32_t *pixels;
+   unsigned side;
+};
+
+static void qr_fill(void *ctx, unsigned x, unsigned y, unsigned w,
+      unsigned h, bool dark)
+{
+   struct qr_canvas *c = (struct qr_canvas*)ctx;
+   unsigned i;
+   for (; h; h--, y++)
+   {
+      uint32_t *row = c->pixels + y*c->side + x;
+      for (i = 0; i < w; i++)
+         row[i] = dark ? 0xff000000u : 0xffffffffu;
+   }
+}
+
+static void qr_paint(uint32_t *pixels, unsigned side)
+{
+   struct qr_canvas canvas;
+   canvas.pixels = pixels;
+   canvas.side = side;
+   rqr_draw(&session.grid, side, qr_fill, &canvas);
+}
+
+static bool qr_copy_image(void)
+{
+   unsigned modules = session.grid.bytes[0]+8;
+   unsigned side = modules * (768/modules);
+#ifdef _WIN32
+   return frontend_clipboard_draw_square(side, qr_paint);
+#else
+   struct texture_image image = {0};
+   bool ok;
+   image.width = image.height = side;
+   image.pixels = (uint32_t*)malloc(side*side*sizeof(uint32_t));
+   if (!image.pixels)
+      return false;
+   qr_paint(image.pixels, side);
+   ok = frontend_clipboard_set_image(&image);
+   free(image.pixels);
+   return ok;
+#endif
+}
+#endif
+
+/* Clipboard text must survive conversion to a native Unicode string.
+ * Keep arbitrary binary data available through image copy only. */
+static bool qr_is_text(const uint8_t *p, size_t len)
+{
+   const uint8_t *end = p + len;
+   while (p < end)
+   {
+      unsigned lead = *p++;
+      int need;
+      if (!lead)
+         return false;
+      if (lead < 128)
+         continue;
+      if (lead < 0xc2 || lead > 0xf4)
+         return false;
+      need = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+      if (end-p < need || (lead == 0xe0 && *p < 0xa0) ||
+            (lead == 0xed && *p >= 0xa0) || (lead == 0xf0 && *p < 0x90) ||
+            (lead == 0xf4 && *p >= 0x90))
+         return false;
+      while (need--)
+         if ((*p++ & 0xc0) != 0x80)
+            return false;
+   }
+   return len != 0;
+}
+
+static bool qr_copy_text(void)
+{
+   rqr_result_t *result = &session.work.result;
+   if (!session.decoded)
+      session.decoded = rqr_decode(&session.grid, result);
+   if (!session.decoded || !qr_is_text(result->bytes, result->length))
+      return false;
+   return frontend_clipboard_set_text((const char*)result->bytes);
+}
+
+void menu_qr_poll(void)
+{
+   int action;
+   if ((!menu_qr_active() && !retro_atomic_load_acquire_int(&qr_pending))
+         || !retro_atomic_cas_int(&qr_busy, 0, 1))
+      return;
+   action = retro_atomic_exchange_int(&qr_pending, 0);
+   if (action == QR_TOGGLE)
+   {
+      int active = !menu_qr_active();
+      memset(&session, 0, sizeof(session));
+      retro_atomic_store_release_int(&qr_active, active);
+      qr_message(active ? "QR mode. Paste, drop, or Shift+Paste for camera preview."
+            : "QR mode off.");
+   }
+   else if (menu_qr_active())
+   {
+      if (action == QR_PASTE)
+         qr_received(qr_paste());
+      else if (action == QR_CAMERA)
+      {
+         session.ready = false;
+         session.next  = 0;
+         session.until = cpu_features_get_time_usec() + 10000000;
+         qr_message("Scanning open camera preview for 10 seconds.");
+      }
+      else if (action == QR_COPY || action == QR_IMAGE)
+      {
+         bool ok = false;
+         if (session.ready && action == QR_COPY)
+            ok = qr_copy_text();
+#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+         if (session.ready && action == QR_IMAGE)
+            ok = qr_copy_image();
+#endif
+         qr_message(ok ? "QR copied." : "QR copy unavailable.");
+      }
+      else if (session.until && cpu_features_get_time_usec() >= session.until)
+      {
+         session.until = 0;
+         qr_message("No QR found in camera preview.");
+      }
+   }
+   retro_atomic_store_release_int(&qr_busy, 0);
+}
+
+void menu_qr_draw(struct video_frame_info *info)
+{
+   if (!menu_qr_active() || !retro_atomic_cas_int(&qr_busy, 0, 1))
+      return;
+   if (session.ready)
+   {
+      video_driver_state_t *video = video_state_get_ptr();
+      gfx_display_t *disp = disp_get_ptr();
+      unsigned w = VIDEO_SCALE_W(info->dims), h = VIDEO_SCALE_H(info->dims);
+      unsigned n = session.grid.bytes[0]+8;
+      unsigned side = ((w < h ? w : h)/n)*n;
+      if (video->current_video && video->current_video->set_viewport)
+         video->current_video->set_viewport(video->data, info->dims, true, false);
+      gfx_display_draw_qr(disp, info->userdata, info->dims,
+            (w-side)/2, (h-side)/2, side, &session.grid);
+      gfx_display_flush_batch(disp);
+      if (video->current_video && video->current_video->set_viewport)
+         video->current_video->set_viewport(video->data, info->dims, false, true);
+   }
+   retro_atomic_store_release_int(&qr_busy, 0);
+}

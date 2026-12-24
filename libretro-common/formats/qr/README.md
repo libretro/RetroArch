@@ -26,7 +26,8 @@ Use disjoint buffers and discard the output on failure.
   directly into the decoder without staging a raster or grid. Provide a
   quiet zone and several pixels per module for best results. Strong
   perspective, uneven lighting and mirrored input are outside its scope.
-  No menu entry or camera session is installed.
+  For optional menu shortcuts and preview integration see
+  [the menu sample](../../../samples/menu/qr/README.md).
 
 From libretro-common with assertions enabled:
 

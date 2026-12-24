@@ -1580,6 +1580,9 @@ struct menu_file_drop
    bool url;
    size_t image_size;
    size_t paths_size;
+#ifdef HAVE_RQR
+   bool qr;
+#endif
 };
 
 bool menu_drop_hits_thumbnail(const struct menu_file_drop *drop,

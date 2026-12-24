@@ -2617,6 +2617,9 @@ endif
 
 ifeq ($(HAVE_RQR), 1)
    DEFINES += -DHAVE_RQR
+   ifeq ($(HAVE_MENU), 1)
+      OBJ += menu/menu_qr.o
+   endif
    OBJ += $(LIBRETRO_COMM_DIR)/formats/qr/rqr.o \
           $(LIBRETRO_COMM_DIR)/formats/qr/rqr_scan.o gfx/gfx_display_qr.o
 endif

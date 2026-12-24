@@ -28,6 +28,9 @@
 #include "../verbosity.h"
 
 #include "camera_driver.h"
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+#include "../menu/menu_qr.h"
+#endif
 
 #if defined(HAVE_FFMPEG) && defined(HAVE_AVFORMAT) && defined(HAVE_AVCODEC) && \
    defined(HAVE_AVDEVICE) && defined(HAVE_AVUTIL) && defined(HAVE_SWSCALE)
@@ -185,6 +188,10 @@ static void RETRO_CALLCONV camera_dispatch_raw(const uint32_t *buf,
       st->cb.frame_raw_framebuffer(buf, width, height, pitch);
       st->in_core_frame = false;
    }
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+   if (st->preview_on && st->preview.raw)
+      menu_qr_preview(buf, width, height, pitch, false);
+#endif
    if (st->preview_on && st->preview.raw)
       st->preview.raw(st->preview.user, buf, width, height, pitch);
 }
@@ -209,6 +216,10 @@ static void RETRO_CALLCONV camera_dispatch_planar(
       st->in_core_frame = false;
    }
    /* As it came: the sink turns it upright where it is drawn */
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+   if (st->preview_on && st->preview.planar && f)
+      menu_qr_preview(f->planes[0], f->width, f->height, f->strides[0], true);
+#endif
    if (st->preview_on && st->preview.planar)
       st->preview.planar(st->preview.user, f);
 }

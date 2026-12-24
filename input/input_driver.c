@@ -96,6 +96,9 @@
 
 #ifdef HAVE_MENU
 #include "../menu/menu_driver.h"
+#ifdef HAVE_RQR
+#include "../menu/menu_qr.h"
+#endif
 #ifdef HAVE_CORE_SIGNATURES
 #include "../core_trust_runtime.h"
 #endif
@@ -22883,6 +22886,11 @@ static void input_keyboard_event_now_act(bool down, unsigned code,
    else
    {
 #ifdef HAVE_MENU
+#ifdef HAVE_RQR
+      if (menu_qr_key(down, code, input_keyboard_command_modifier(mod),
+               (mod & RETROKMOD_SHIFT) != 0))
+         return;
+#endif
 #ifdef HAVE_OVERLAY
       if ((code == RETROK_c || code == RETROK_v || code == RETROK_z
                || code == RETROK_y || code == RETROK_t || code == RETROK_r

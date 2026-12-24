@@ -242,14 +242,15 @@ static HWND win32_clipboard_owner(void)
 }
 
 #ifdef HAVE_CLIPBOARD_IMAGE_WRITE
-bool frontend_clipboard_set_image(const struct texture_image *image)
+static bool win32_publish_image(const struct texture_image *image,
+      void (*paint)(uint32_t *pixels, unsigned side))
 {
    HWND owner = win32_clipboard_owner();
    size_t pixels, i;
    HGLOBAL block;
    BITMAPINFOHEADER *header;
    uint32_t *dst;
-   if (!owner || !image->pixels || !image->width || !image->height
+   if (!owner || (!paint && !image->pixels) || !image->width || !image->height
          || image->width > CLIPBOARD_MAX_PIXELS / image->height
          || image->pix10 || image->fp16)
       return false;
@@ -267,7 +268,9 @@ bool frontend_clipboard_set_image(const struct texture_image *image)
       header->biBitCount = 32;
       header->biCompression = BI_RGB;
       dst = (uint32_t*)(header + 1);
-      if (!image->supports_rgba)
+      if (paint)
+         paint(dst, image->width);
+      else if (!image->supports_rgba)
          memcpy(dst, image->pixels, pixels * sizeof(*dst));
       else
          for (i = 0; i < pixels; i++)
@@ -299,6 +302,87 @@ bool frontend_clipboard_set_image(const struct texture_image *image)
    GlobalFree(block);
    return false;
 }
+
+bool frontend_clipboard_set_image(const struct texture_image *image)
+{
+   return win32_publish_image(image, NULL);
+}
+
+#ifdef HAVE_RQR
+size_t frontend_clipboard_read_utf8_into(uint8_t *dst, size_t capacity)
+{
+   HANDLE block;
+   const uint16_t *wide;
+   size_t length = 0;
+   if (!dst || !capacity || !IsClipboardFormatAvailable(CF_UNICODETEXT) ||
+         !OpenClipboard(NULL))
+      return 0;
+   block = GetClipboardData(CF_UNICODETEXT);
+   wide = block ? (const uint16_t*)GlobalLock(block) : NULL;
+   if (wide)
+   {
+      size_t units = GlobalSize(block)/sizeof(*wide);
+      size_t i = 0;
+      while (i < units && i < capacity && wide[i])
+         i++;
+      /* utf16_conv_utf8 takes no output bound. A UTF-16 unit emits
+       * at most three bytes, so count first only near capacity. */
+      if (i < units && i < capacity && !wide[i] &&
+            (i <= (capacity-1)/3 ||
+             (utf16_conv_utf8(NULL, &length, wide, i) && length < capacity)) &&
+            utf16_conv_utf8(dst, &length, wide, i))
+         dst[length] = 0;
+      else
+         length = 0;
+      GlobalUnlock(block);
+   }
+   CloseClipboard();
+   return length;
+}
+
+bool frontend_clipboard_visit_bgrx(void (*visit)(const void *pixels,
+      unsigned width, unsigned height, void *ctx), void *ctx)
+{
+   HANDLE block;
+   const BITMAPINFOHEADER *dib;
+   bool visited = false;
+   if (!visit || !IsClipboardFormatAvailable(CF_DIB) || !OpenClipboard(NULL))
+      return false;
+   block = GetClipboardData(CF_DIB);
+   dib = block ? (const BITMAPINFOHEADER*)GlobalLock(block) : NULL;
+   if (dib)
+   {
+      size_t size = GlobalSize(block);
+      /* Only the plain header has a known offset without parsing
+       * palettes, masks or color profiles. Other layouts use GetDIBits. */
+      if (size >= sizeof(*dib) && dib->biSize == sizeof(*dib) &&
+            dib->biPlanes == 1 && dib->biBitCount == 32 &&
+            dib->biCompression == BI_RGB && !dib->biClrUsed &&
+            dib->biWidth > 0 && dib->biHeight < 0 && dib->biHeight >= -65535)
+      {
+         unsigned w = (unsigned)dib->biWidth;
+         unsigned h = (unsigned)-dib->biHeight;
+         if (w <= CLIPBOARD_MAX_PIXELS/h &&
+               w <= (size - sizeof(*dib))/sizeof(uint32_t)/h)
+         {
+            visit(dib+1, w, h, ctx);
+            visited = true;
+         }
+      }
+      GlobalUnlock(block);
+   }
+   CloseClipboard();
+   return visited;
+}
+
+bool frontend_clipboard_draw_square(unsigned side,
+      void (*paint)(uint32_t *pixels, unsigned side))
+{
+   struct texture_image image = {0};
+   image.width = image.height = side;
+   return paint && win32_publish_image(&image, paint);
+}
+#endif
 #endif
 
 bool frontend_clipboard_get_image(struct clipboard_image *image)
