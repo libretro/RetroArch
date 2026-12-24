@@ -53,6 +53,22 @@
 #endif
 #endif
 
+#if defined(RPNG_ENC_SSE2) && (defined(__i386__) || defined(__x86_64__) || defined(_M_X64) || defined(_M_IX86))
+#if defined(_MSC_VER) && !defined(__clang__) && _MSC_VER >= 1920
+#define RPNG_TARGET_AVX2 __declspec(noinline)
+#define RPNG_TARGET_AVX512 __declspec(noinline)
+#elif !defined(_MSC_VER) && !defined(__SCE__) && !defined(__ORBIS__) && \
+      ((defined(__clang__) && __clang_major__ >= 6) || (!defined(__clang__) && defined(__GNUC__) && __GNUC__ >= 7))
+#define RPNG_TARGET_AVX2 __attribute__((target("avx2")))
+#define RPNG_TARGET_AVX512 __attribute__((target("avx512f,avx512bw")))
+#endif
+#ifdef RPNG_TARGET_AVX2
+#define RPNG_ENC_WIDE
+#include <immintrin.h>
+#include <features/features_cpu.h>
+#endif
+#endif
+
 #include "rpng_internal.h"
 
 #undef GOTO_END_ERROR
@@ -802,9 +818,78 @@ static unsigned filter_avg(uint8_t *target, const uint8_t *line,
    return cnt;
 }
 
+#ifdef RPNG_ENC_WIDE
+/* Paeth chooses a on ties, then b, then c. The upper-left c can
+ * win only between a and b. There its distance is |pa - pb|, so
+ * all three distances fit in bytes without widening. Each kernel
+ * handles full vectors after the first pixel. */
+RPNG_TARGET_AVX2
+static unsigned rpng_paeth_avx2(uint8_t *dst, const uint8_t *row,
+      const uint8_t *prev, size_t end, unsigned bpp)
+{
+   size_t i;
+   const __m256i z = _mm256_setzero_si256();
+   __m256i acc = z;
+   for (i = bpp; i < end; i += 32)
+   {
+      __m256i a = _mm256_loadu_si256((const __m256i*)(row + i - bpp));
+      __m256i b = _mm256_loadu_si256((const __m256i*)(prev + i));
+      __m256i c = _mm256_loadu_si256((const __m256i*)(prev + i - bpp));
+      __m256i pa = _mm256_sub_epi8(_mm256_max_epu8(b, c), _mm256_min_epu8(b, c));
+      __m256i pb = _mm256_sub_epi8(_mm256_max_epu8(a, c), _mm256_min_epu8(a, c));
+      __m256i lo = _mm256_min_epu8(pa, pb);
+      __m256i pc = _mm256_sub_epi8(_mm256_max_epu8(pa, pb), lo);
+      __m256i ab = _mm256_blendv_epi8(b, a, _mm256_cmpeq_epi8(lo, pa));
+      __m256i between = _mm256_xor_si256(
+            _mm256_cmpeq_epi8(_mm256_min_epu8(a, c), c),
+            _mm256_cmpeq_epi8(_mm256_min_epu8(b, c), c));
+      __m256i wins = _mm256_andnot_si256(
+            _mm256_cmpeq_epi8(_mm256_min_epu8(lo, pc), lo), between);
+      __m256i pred = _mm256_blendv_epi8(ab, c, wins);
+      __m256i v = _mm256_sub_epi8(
+            _mm256_loadu_si256((const __m256i*)(row + i)), pred);
+      _mm256_storeu_si256((__m256i*)(dst + i), v);
+      acc = _mm256_add_epi64(acc, _mm256_sad_epu8(_mm256_abs_epi8(v), z));
+   }
+   return rpng_sad_final(_mm_add_epi64(_mm256_castsi256_si128(acc),
+            _mm256_extracti128_si256(acc, 1)));
+}
+
+RPNG_TARGET_AVX512
+static unsigned rpng_paeth_avx512(uint8_t *dst, const uint8_t *row,
+      const uint8_t *prev, size_t end, unsigned bpp)
+{
+   size_t i;
+   const __m512i z = _mm512_setzero_si512();
+   __m512i acc = z;
+   uint64_t sums[8];
+   unsigned score = 0;
+   for (i = bpp; i < end; i += 64)
+   {
+      __m512i a = _mm512_loadu_si512(row + i - bpp);
+      __m512i b = _mm512_loadu_si512(prev + i);
+      __m512i c = _mm512_loadu_si512(prev + i - bpp);
+      __m512i pa = _mm512_sub_epi8(_mm512_max_epu8(b, c), _mm512_min_epu8(b, c));
+      __m512i pb = _mm512_sub_epi8(_mm512_max_epu8(a, c), _mm512_min_epu8(a, c));
+      __m512i lo = _mm512_min_epu8(pa, pb);
+      __m512i pc = _mm512_sub_epi8(_mm512_max_epu8(pa, pb), lo);
+      __mmask64 between = _mm512_cmpge_epu8_mask(a, c) ^ _mm512_cmpge_epu8_mask(b, c);
+      __m512i ab = _mm512_mask_blend_epi8(_mm512_cmple_epu8_mask(pa, pb), b, a);
+      __m512i pred = _mm512_mask_mov_epi8(ab, between & _mm512_cmplt_epu8_mask(pc, lo), c);
+      __m512i v = _mm512_sub_epi8(_mm512_loadu_si512(row + i), pred);
+      _mm512_storeu_si512(dst + i, v);
+      acc = _mm512_add_epi64(acc, _mm512_sad_epu8(_mm512_abs_epi8(v), z));
+   }
+   _mm512_storeu_si512(sums, acc);
+   for (i = 0; i < 8; i++)
+      score += (unsigned)sums[i];
+   return score;
+}
+#endif
+
 static unsigned filter_paeth(uint8_t *target,
       const uint8_t *line, const uint8_t *prev,
-      unsigned width, unsigned bpp)
+      unsigned width, unsigned bpp, unsigned wide)
 {
    size_t i, len = (size_t)width * bpp;
    unsigned cnt = 0;
@@ -813,6 +898,18 @@ static unsigned filter_paeth(uint8_t *target,
       target[i] = (uint8_t)(line[i] - prev[i]);  /* paeth(0, b, 0) == b */
       cnt      += rpng_abs8(target[i]);
    }
+#ifdef RPNG_ENC_WIDE
+   if (wide)
+   {
+      size_t end = i + ((len - i) & ~(size_t)(wide - 1));
+      cnt += wide == 64
+         ? rpng_paeth_avx512(target, line, prev, end, bpp)
+         : rpng_paeth_avx2(target, line, prev, end, bpp);
+      i = end;
+   }
+#else
+   (void)wide;
+#endif
 #if defined(RPNG_ENC_SSE2)
    {
       const __m128i z = _mm_setzero_si128();
@@ -887,6 +984,7 @@ struct rpng_encoder
    size_t capacity;
    size_t chunk_limit;
    size_t line_len;
+   unsigned paeth_bytes;
    /* How many bytes deflate has produced into the current chunk_buf
     * since the last set_out.  Reset by rpng_start_chunk. */
    size_t chunk_fill;
@@ -976,6 +1074,16 @@ rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
    e->fmt      = fmt;
    e->bpp      = rpng_pixfmt_bpp(fmt);
    e->line_len = (size_t)width * e->bpp;
+#ifdef RPNG_ENC_WIDE
+   if (e->line_len >= 256 && height > 1)
+   {
+      uint64_t features = cpu_features_get();
+      if (e->line_len >= 4096 && (features & RETRO_SIMD_AVX512))
+         e->paeth_bytes = 64;
+      else if (features & RETRO_SIMD_AVX2)
+         e->paeth_bytes = 32;
+   }
+#endif
    e->backend  = trans_stream_get_zlib_deflate_backend();
 
    if (intfstream_write(intf_s, png_magic, sizeof(png_magic)) != sizeof(png_magic))
@@ -1257,7 +1365,8 @@ static bool rpng_encode_row(rpng_encoder_t *e)
    }
    if (prev)
    {
-      score = filter_paeth(e->filtered[slot], line, prev, width, bpp);
+      score = filter_paeth(e->filtered[slot], line, prev, width, bpp,
+            e->paeth_bytes);
       if (score < min_sad)
       {
          filter = 4;
