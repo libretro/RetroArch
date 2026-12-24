@@ -12845,11 +12845,18 @@ static int ozone_menu_entry_action(
       entry_ptr                = &new_entry;
    }
 
-   /* Call standard generic_menu_entry_action() function */
-   return generic_menu_entry_action(userdata,
-         entry_ptr,
-         new_selection,
-         new_action);
+   /* Right may fast-scroll a submenu row. Only bounce when it stays
+    * put, never when entering the pane or adjusting a setting. */
+   {
+      bool check_right = new_action == MENU_ACTION_RIGHT && ozone->home.panes.width
+            && !ozone->home.panes.focus && !menu_settings_search_active()
+            && !ozone_is_current_entry_settings(new_selection);
+      int result = generic_menu_entry_action(userdata, entry_ptr,
+            new_selection, new_action);
+      if (check_right && menu_st->selection_ptr == new_selection && ozone->home.panes.width)
+         ozone_start_cursor_wiggle(ozone, MENU_ACTION_RIGHT);
+      return result;
+   }
 }
 
 static void ozone_menu_animation_update_time(
