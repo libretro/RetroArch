@@ -1,5 +1,6 @@
-/* Stream stubs control the autosave thread's I/O failures; the SRAM
- * files test_save_consoles reads and writes are real. */
+/* Stream stubs control the autosave thread's I/O failures, and record
+ * what is renamed over the save; the SRAM files test_save_consoles reads
+ * and writes are real. */
 #include <assert.h>
 #include <stdio.h>
 #include <retro_timers.h>
@@ -14,10 +15,15 @@ static unsigned writes;
 static unsigned compressed_opens;
 static bool hold_write;
 static unsigned fail_stage;
-static unsigned char disk_image[SRAM_SIZE];
+static unsigned char disk_image[2 * SRAM_SIZE];
 static autosave_t *current;
 static unsigned char ram_storage[SRAM_SIZE + 1];
 static unsigned char *ram = ram_storage + 1;
+static size_t ram_size = SRAM_SIZE;
+static size_t written_size;
+/* The file the worker writes, and the save's own once it is renamed */
+static unsigned char temp_image[2 * SRAM_SIZE];
+static bool opened_save;
 
 void RARCH_ERR(const char *fmt, ...)
 {
@@ -28,11 +34,12 @@ intfstream_t *intfstream_open_file(const char *path,
       unsigned mode, unsigned hints)
 {
    bool fail;
-   (void)path;
    (void)mode;
    (void)hints;
    slock_lock(io_lock);
    opens++;
+   if (strcmp(path, "unused.srm.tmp"))
+      opened_save = true;
    fail = fail_stage == 1;
    slock_unlock(io_lock);
    return fail ? NULL : (intfstream_t*)malloc(1);
@@ -50,13 +57,14 @@ int64_t intfstream_write(intfstream_t *file, const void *data, uint64_t len)
 {
    bool fail;
    (void)file;
-   assert(len == SRAM_SIZE);
+   assert(len == SRAM_SIZE || len == 2 * SRAM_SIZE);
    slock_lock(io_lock);
    writes++;
    scond_signal(io_cond);
    while (hold_write)
       scond_wait(io_cond, io_lock);
-   memcpy(disk_image, data, SRAM_SIZE);
+   memcpy(temp_image, data, (size_t)len);
+   written_size = (size_t)len;
    fail = fail_stage == 2;
    slock_unlock(io_lock);
    return fail ? (int64_t)len - 1 : (int64_t)len;
@@ -82,6 +90,27 @@ int intfstream_close(intfstream_t *file)
    return result;
 }
 
+/* file_stream.c's, for the worker's save */
+int __real_filestream_finish_atomic_temp(const char *path,
+      const char *temp_path, bool ok);
+int __wrap_filestream_finish_atomic_temp(const char *path,
+      const char *temp_path, bool ok)
+{
+   int ret;
+   if (strcmp(path, "unused.srm"))
+      return __real_filestream_finish_atomic_temp(path, temp_path, ok);
+   assert(!strcmp(temp_path, "unused.srm.tmp"));
+   slock_lock(io_lock);
+   ret = ok ? (fail_stage == 5 ? 1 : 0) : -1;
+   if (ret == 0)
+      memcpy(disk_image, temp_image, sizeof(disk_image));
+   slock_unlock(io_lock);
+   return ret;
+}
+
+/* The type the core stub answers with ram */
+#define RAM_TYPE 77
+
 static void wait_requested(void)
 {
    unsigned i;
@@ -104,7 +133,8 @@ static void capture_and_wait(void)
 static void start_save(bool compress)
 {
    memset(ram, 0, SRAM_SIZE);
-   current = autosave_new("unused.srm", ram, SRAM_SIZE, 0, compress);
+   current = autosave_new("unused.srm", ram, SRAM_SIZE, RAM_TYPE, 0,
+         compress, false);
    assert(current);
    autosave_state.list = &current;
    autosave_state.num  = 1;
@@ -146,7 +176,12 @@ bool core_get_memory_console(unsigned console, retro_ctx_memory_info_t *info)
 {
    info->data = NULL;
    info->size = 0;
-   if (info->id == RETRO_MEMORY_SAVE_RAM && console < 2)
+   if (info->id == RAM_TYPE)
+   {
+      info->data = ram;
+      info->size = ram_size;
+   }
+   else if (info->id == RETRO_MEMORY_SAVE_RAM && console < 2)
    {
       info->data = console ? mem1 : mem0;
       info->size = sizeof(mem0);
@@ -246,6 +281,96 @@ static void test_save_consoles(void)
    remove_save_files();
 }
 
+/* A core may move its memory, change its size, or have none for a
+ * while. */
+static void test_core_moves_ram(void)
+{
+   unsigned i;
+   unsigned before;
+   unsigned char *old  = ram;
+   unsigned char *away = (unsigned char*)malloc(SRAM_SIZE);
+   unsigned char *grown = (unsigned char*)malloc(2 * SRAM_SIZE);
+   assert(away && grown);
+
+   ram = away;
+   start_save(false);
+   ram = old;
+   free(away);
+   memset(ram, 0x21, SRAM_SIZE);
+   capture_and_wait();
+   assert(bytes_are(disk_image, SRAM_SIZE, 0x21)
+         && "the save is not of the memory the core moved to");
+
+   ram      = NULL;
+   ram_size = 0;
+   before   = opens;
+   for (i = 0; i < 3; i++)
+   {
+      autosave_lock();
+      autosave_unlock();
+   }
+   assert(retro_atomic_load_acquire_int(&current->snapshot_requested)
+         && opens == before && "a core without memory was saved");
+
+   memset(grown, 0x42, 2 * SRAM_SIZE);
+   ram      = grown;
+   ram_size = 2 * SRAM_SIZE;
+   autosave_check();
+   wait_requested();
+   assert(current->bufsize == 2 * SRAM_SIZE);
+   capture_and_wait();
+   assert(opens == before + 1 && written_size == 2 * SRAM_SIZE
+         && bytes_are(disk_image, 2 * SRAM_SIZE, 0x42)
+         && "the grown memory was not saved whole");
+   stop_save();
+   ram      = old;
+   ram_size = SRAM_SIZE;
+   free(grown);
+}
+
+/* event_save_files() while the worker holds a copy it has yet to write:
+ * the file keeps the later save, and the worker's next copy is written
+ * whatever was last. */
+static void test_save_during_autosave(void)
+{
+   unsigned before;
+   struct autosave_st *st = &autosave_state;
+   start_save(false);
+   path_init_savefile_new();
+   savefile_add("", RAM_TYPE);
+
+   /* As the worker is about to look at its copy, the save is made */
+   slock_lock(current->io_lock);
+   memset(ram, 0x51, SRAM_SIZE);
+   autosave_check();
+   retro_sleep(20);
+   slock_unlock(current->io_lock);
+   wait_requested();
+   assert(bytes_are(disk_image, SRAM_SIZE, 0x51));
+
+   memset(ram, 0x52, SRAM_SIZE);
+   slock_lock(current->io_lock);
+   autosave_check();
+   current->superseded = true;
+   current->write_due  = true;
+   before = opens;
+   slock_unlock(current->io_lock);
+   wait_requested();
+   assert(opens == before && "the older copy went over a later save");
+
+   memset(ram, 0x51, SRAM_SIZE);
+   capture_and_wait();
+   assert(opens == before + 1 && bytes_are(disk_image, SRAM_SIZE, 0x51)
+         && "the save was not brought up to date");
+
+   /* and event_save_files() is what marks it */
+   assert(!current->write_due && st->num == 1);
+   event_save_files(true, false, NULL, NULL);
+   assert(current->superseded && current->write_due);
+   path_deinit_savefile();
+   stop_save();
+}
+
 int main(void)
 {
    unsigned i;
@@ -253,7 +378,8 @@ int main(void)
    io_lock = slock_new();
    io_cond = scond_new();
    assert(io_lock && io_cond);
-   assert(!autosave_new("unused.srm", ram, SIZE_MAX / 2, 0, false));
+   assert(!autosave_new("unused.srm", ram, SIZE_MAX / 2, RAM_TYPE, 0,
+            false, false));
    start_save(false);
 
    /* Netplay may nest an SRAM scope inside the runloop's frame. */
@@ -310,7 +436,7 @@ int main(void)
    assert(opens == before);
 
    /* An unchanged image must be retried after any I/O failure. */
-   for (i = 1; i <= 4; i++)
+   for (i = 1; i <= 5; i++)
    {
       memset(ram, (int)i + 2, SRAM_SIZE);
       slock_lock(io_lock);
@@ -320,6 +446,8 @@ int main(void)
       capture_and_wait();
       assert(opens == before + 1);
       assert(memcmp(current->buffer, ram, SRAM_SIZE) != 0);
+      /* The save on disk is the one before it, whole */
+      assert(memcmp(current->buffer, disk_image, SRAM_SIZE) == 0);
       slock_lock(io_lock);
       fail_stage = 0;
       slock_unlock(io_lock);
@@ -352,6 +480,9 @@ int main(void)
    /* Shutdown is also safe before the first snapshot is published. */
    start_save(false);
    stop_save();
+   test_core_moves_ram();
+   test_save_during_autosave();
+   assert(!opened_save && "the worker wrote over the save in place");
    test_savefile_slot_growth();
    test_save_consoles();
    scond_free(io_cond);

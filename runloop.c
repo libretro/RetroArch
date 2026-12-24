@@ -6588,10 +6588,9 @@ void runloop_event_deinit_core(void)
 
 #ifdef HAVE_THREADS
    /* Defensive: ensure the autosave worker thread is joined
-    * before we touch core-owned memory. autosave_t->retro_buffer
-    * borrows a pointer from core_get_memory(); if a worker is
-    * mid-read when retro_unload_game / retro_deinit frees that
-    * region, the worker reads freed memory.
+    * before the core goes: what it asks for is copied out of
+    * core_get_memory()'s memory, which retro_unload_game /
+    * retro_deinit frees.
     *
     * The standard MAIN_DEINIT path already calls autosave_deinit
     * before reaching here, so this is normally a no-op. The error
