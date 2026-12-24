@@ -222,7 +222,10 @@ enum vulkan_context_flags
    VK_CTX_FLAG_VIDEO_GENERAL                = (1 << 9),
    VK_CTX_FLAG_ANDROID_IMAGES               = (1 << 10),
    VK_CTX_FLAG_DEFERRED_PRESENT             = (1 << 11),
-   VK_CTX_FLAG_FRAME_SLOT_PENDING           = (1 << 12)
+   VK_CTX_FLAG_FRAME_SLOT_PENDING           = (1 << 12),
+   /* The surface makes no swapchain whose images can be sampled (v3dv
+    * on VK_KHR_display): they are only drawn in and copied. */
+   VK_CTX_FLAG_SWAPCHAIN_UNSAMPLED          = (1 << 13)
 };
 
 enum gfx_ctx_vulkan_data_flags

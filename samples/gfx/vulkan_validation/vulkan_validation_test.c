@@ -1218,13 +1218,139 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL timing_gipa(
    return real;
 }
 
+/* A surface with no sampled swapchain images, from a stand-in: one
+ * that leaves the usage off its list (UNSAMPLED_LISTS), and one that
+ * lists it and then makes no such swapchain, as v3dv does on
+ * VK_KHR_display (UNSAMPLED_REFUSES). */
+enum { UNSAMPLED_OFF = 0, UNSAMPLED_LISTS, UNSAMPLED_REFUSES };
+static int s_unsampled;
+static unsigned s_sampled_asks;      /* creates that asked for the usage */
+static unsigned s_unsampled_made;    /* swapchains made without it */
+static PFN_vkGetDeviceProcAddr s_unsampled_gdpa;
+static PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR s_unsampled_caps;
+static PFN_vkCreateSwapchainKHR s_unsampled_create;
+
+static VKAPI_ATTR VkResult VKAPI_CALL unsampled_caps(VkPhysicalDevice gpu,
+      VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR *caps)
+{
+   VkResult res = s_unsampled_caps(gpu, surface, caps);
+   if (res == VK_SUCCESS && s_unsampled == UNSAMPLED_LISTS)
+      caps->supportedUsageFlags &= ~VK_IMAGE_USAGE_SAMPLED_BIT;
+   return res;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL unsampled_create(VkDevice device,
+      const VkSwapchainCreateInfoKHR *info,
+      const VkAllocationCallbacks *alloc, VkSwapchainKHR *swapchain)
+{
+   VkResult res;
+   if (info->imageUsage & VK_IMAGE_USAGE_SAMPLED_BIT)
+   {
+      s_sampled_asks++;
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+   }
+   res = s_unsampled_create(device, info, alloc, swapchain);
+   if (res == VK_SUCCESS)
+      s_unsampled_made++;
+   return res;
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL unsampled_gdpa(
+      VkDevice device, const char *name)
+{
+   PFN_vkVoidFunction real = s_unsampled_gdpa(device, name);
+   if (real && !strcmp(name, "vkCreateSwapchainKHR"))
+   {
+      s_unsampled_create = (PFN_vkCreateSwapchainKHR)real;
+      return (PFN_vkVoidFunction)unsampled_create;
+   }
+   return real;
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL unsampled_gipa(
+      VkInstance instance, const char *name)
+{
+   PFN_vkVoidFunction real = s_timing_gipa(instance, name);
+   if (!real)
+      return NULL;
+   if (!strcmp(name, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"))
+   {
+      s_unsampled_caps = (PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR)real;
+      return (PFN_vkVoidFunction)unsampled_caps;
+   }
+   if (!strcmp(name, "vkGetDeviceProcAddr"))
+   {
+      s_unsampled_gdpa = (PFN_vkGetDeviceProcAddr)real;
+      return (PFN_vkVoidFunction)unsampled_gdpa;
+   }
+   if (!strcmp(name, "vkCreateSwapchainKHR"))
+   {
+      s_unsampled_create = (PFN_vkCreateSwapchainKHR)real;
+      return (PFN_vkVoidFunction)unsampled_create;
+   }
+   return real;
+}
+
 /* Where vulkan_common.c hands the loader over; see the Makefile. */
 void __real_vulkan_symbol_wrapper_init(PFN_vkGetInstanceProcAddr gipa);
 void __wrap_vulkan_symbol_wrapper_init(PFN_vkGetInstanceProcAddr gipa);
 void __wrap_vulkan_symbol_wrapper_init(PFN_vkGetInstanceProcAddr gipa)
 {
    s_timing_gipa = gipa;
-   __real_vulkan_symbol_wrapper_init(s_timing ? timing_gipa : gipa);
+   __real_vulkan_symbol_wrapper_init(s_timing ? timing_gipa
+         : s_unsampled ? unsampled_gipa : gipa);
+}
+
+/* The swapchain's images are sampled where the surface makes them so,
+ * and the context comes up, and says so, where it does not. A surface
+ * that refused once is not asked again. */
+static int test_unsampled_swapchain(void)
+{
+   gfx_ctx_vulkan_data_t vk;
+   int mode;
+   int fail = 0;
+
+   reset_counts();
+   for (mode = UNSAMPLED_OFF; mode <= UNSAMPLED_REFUSES && !fail; mode++)
+   {
+      unsigned asks;
+      bool unsampled;
+      s_unsampled      = mode;
+      s_sampled_asks   = 0;
+      s_unsampled_made = 0;
+      if (!context_up(&vk))
+      {
+         s_unsampled = UNSAMPLED_OFF;
+         fprintf(stderr, "FAIL: no context on a surface whose swapchain"
+               " images are not sampled (stand-in %d)\n", mode);
+         return 1;
+      }
+      /* Another swapchain for the same surface */
+      vkDeviceWaitIdle(vk.context.device);
+      if (!vulkan_create_swapchain(&vk, VIDEO_SCALE_PACK(640, 480), 1))
+         fail = 1;
+      asks      = s_sampled_asks;
+      unsampled = (vk.context.flags & VK_CTX_FLAG_SWAPCHAIN_UNSAMPLED) != 0;
+      if (     fail
+            || unsampled != (mode != UNSAMPLED_OFF)
+            || asks != (mode == UNSAMPLED_REFUSES ? 1u : 0u)
+            || s_unsampled_made != (mode != UNSAMPLED_OFF ? 2u : 0u))
+      {
+         fprintf(stderr, "FAIL: stand-in %d: two swapchains took %u asks for"
+               " sampled images, %u were made without, and the context"
+               " says its images are %ssampled\n", mode, asks,
+               s_unsampled_made, unsampled ? "not " : "");
+         fail = 1;
+      }
+      vulkan_surface_destroy(&vk);
+      vkDeviceWaitIdle(vk.context.device);
+      vulkan_context_destroy(&vk, true);
+   }
+   s_unsampled = UNSAMPLED_OFF;
+
+   if (fail)
+      return 1;
+   return report("a surface whose swapchain images are not sampled");
 }
 
 static void timing_show(gfx_ctx_vulkan_data_t *vk, VkCommandBuffer cmd,
@@ -1658,6 +1784,8 @@ int main(void)
    else if (test_emulated_mailbox())
       ret = 1;
    else if (test_display_timing())
+      ret = 1;
+   else if (test_unsampled_swapchain())
       ret = 1;
 
    XDestroyWindow(s_dpy, s_win);

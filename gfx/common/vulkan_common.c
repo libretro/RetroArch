@@ -6009,8 +6009,12 @@ dxgi_unavailable:
    info.imageArrayLayers       = 1;
    info.imageUsage             =  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
                                 | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
-                                | VK_IMAGE_USAGE_TRANSFER_DST_BIT
-                                | VK_IMAGE_USAGE_SAMPLED_BIT;
+                                | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+   /* Sampled by the GPU recorder alone, which does without */
+   if (!(surface_properties.supportedUsageFlags & VK_IMAGE_USAGE_SAMPLED_BIT))
+      vk->context.flags       |= VK_CTX_FLAG_SWAPCHAIN_UNSAMPLED;
+   if (!(vk->context.flags & VK_CTX_FLAG_SWAPCHAIN_UNSAMPLED))
+      info.imageUsage         |= VK_IMAGE_USAGE_SAMPLED_BIT;
    info.imageSharingMode       = VK_SHARING_MODE_EXCLUSIVE;
    info.queueFamilyIndexCount  = 0;
    info.pQueueFamilyIndices    = NULL;
@@ -6076,6 +6080,21 @@ dxgi_unavailable:
                &info, NULL, &vk->swapchain);
       }
 #endif
+
+      /* A surface can list a usage it then makes no image for: v3dv on
+       * VK_KHR_display has no sampled image the display plane takes. */
+      if (     res != VK_SUCCESS
+            && (info.imageUsage & VK_IMAGE_USAGE_SAMPLED_BIT))
+      {
+         RARCH_WARN("[Vulkan] Swapchain creation failed (err = %d); "
+               "retrying without sampled images.\n", (int)res);
+         info.imageUsage  &= ~VK_IMAGE_USAGE_SAMPLED_BIT;
+         vk->swapchain     = VK_NULL_HANDLE;
+         res               = vkCreateSwapchainKHR(vk->context.device,
+               &info, NULL, &vk->swapchain);
+         if (res == VK_SUCCESS)
+            vk->context.flags |= VK_CTX_FLAG_SWAPCHAIN_UNSAMPLED;
+      }
 
       if (res != VK_SUCCESS)
       {

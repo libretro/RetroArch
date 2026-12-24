@@ -18193,6 +18193,11 @@ static bool vulkan_record_native(vk_t *vk, const video_frame_info_t *info,
    if (vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
       mode = vk->context->flags & VK_CTX_FLAG_HDR_SCRGB ? 2 : 1;
 #endif
+   /* The recorder samples the image: with none to offer it fails,
+    * rather than record nothing */
+   if (vk->context->flags & VK_CTX_FLAG_SWAPCHAIN_UNSAMPLED)
+      return record_vulkan_gpu_capture(info->recording_gpu, vk->cmd, NULL,
+            info->recording_gpu_timestamp, vk->vp.dims, mode);
    memset(&source, 0, sizeof(source));
    source.image = backbuffer->image;
    source.view = backbuffer->view;
