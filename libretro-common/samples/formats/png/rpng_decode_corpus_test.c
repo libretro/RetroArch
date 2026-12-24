@@ -1088,6 +1088,11 @@ int main(void)
       /* Direct RGBA8 keeps pass seven's raw history across input
        * fragments, output extensions and a wrap on an odd width. */
       decode_rgba = 1;
+      /* Alternate single and paired callback writes as the odd rows
+       * reuse already delivered even rows. Cover both final parities. */
+      check_image_mode(&formats[13], 137, 66, -1, 1);
+      check_image_mode(&formats[13], 137, 67, -1, 1);
+      n += 2;
       for (ft = 0; ft < 5; ft++)
       {
          check_image_mode(&formats[13], 701, 301, ft, 1);

@@ -3357,10 +3357,8 @@ static int rpng_reverse_filter_init(const struct png_ihdr *ihdr,
           * full image does not fit. Earlier passes have released it. */
          if (pngp->pass_pos == ARRAY_SIZE(rpng_passes) - 1)
          {
-            /* Full-width odd rows have a regular output stride.
-             * Callback buffers cannot retain a direct predictor. */
-            if (!pngp->half)
-               pngp->ihdr.interlace = 0;
+            /* Full-width odd rows have a regular output stride. */
+            pngp->ihdr.interlace = 0;
             if (pngp->ring_size < pngp->inflate_buf_size)
             {
                size_t line = (size_t)pass_pitch + 1;
@@ -4648,7 +4646,7 @@ static void rpng_rows_flush_adam7(void *user)
    rpng_t *rpng           = (rpng_t*)user;
    struct rpng_process *p = rpng->process;
    size_t   w             = rpng->ihdr.width;
-   uint32_t *half         = rpng->rows_buf;
+   uint32_t *half         = p->rows_out;
    unsigned r;
 
    if (p->h == rpng->rows_next)
@@ -4670,7 +4668,14 @@ static void rpng_rows_flush_adam7(void *user)
          rpng->rows->done(rpng->rows->user, 2 * r + 1, (const uint8_t*)row);
    }
    rpng->rows_next = p->h;
-   p->out_cursor = rpng->rows_buf;
+   /* Direct RGBA keeps its last output as the next predictor. The
+    * initial pair precedes the even rows, so after h callbacks the
+    * next pair can occupy slots h and h+1: both precede the first
+    * unread even row at h+2. Narrow samples keep the fixed pair. */
+   if (rpng_unfilter_direct(&p->ihdr, p))
+      p->rows_out = p->out_cursor;
+   else
+      p->out_cursor = p->rows_out;
 }
 
 /* Keep callback storage outside the active ring, including when
