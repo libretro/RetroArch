@@ -3588,10 +3588,14 @@ static void lane_menu_combo_gate(void)
  * - leaving the menu lets the core run again, unless the pause hotkey
  *   paused it first;
  * - the B that closed the menu does not reach the core while it is
- *   held; let go and pressed again, it does. */
+ *   held; let go and pressed again, it does;
+ * - a core running behind the menu reads nothing pressed there, in the
+ *   state rewind has it write every frame as in the frame itself. */
 static void (*pm_trace)(int, int);
 static void (*pm_trace_last)(unsigned*, int*);
 static long (*pm_runs)(void);
+static void (*pm_serialize_reads)(int);
+static unsigned (*pm_serialize_seen)(void);
 
 /* frames run one at a time; whether the core saw B in any of them */
 static bool pm_frames_saw_b(unsigned n)
@@ -4390,6 +4394,8 @@ static void lane_menu_pause(void)
        || !(pm_trace = (void (*)(int, int))dlsym(core, "harness_core_trace"))
        || !(pm_trace_last = (void (*)(unsigned*, int*))dlsym(core, "harness_core_trace_last"))
        || !(pm_runs = (long (*)(void))dlsym(core, "harness_core_runs"))
+       || !(pm_serialize_reads = (void (*)(int))dlsym(core, "harness_core_serialize_reads"))
+       || !(pm_serialize_seen = (unsigned (*)(void))dlsym(core, "harness_core_serialize_seen"))
        || !joypad_real)
    {
       CHECK(false, "menu pause: the harness core's entry points or the joypad driver");
@@ -4447,6 +4453,48 @@ static void lane_menu_pause(void)
       snprintf(msg, sizeof(msg), "menu pause, %s: the core %s in the menu",
             with, pause_in_menu ? "ran" : "did not run");
       CHECK(pause_in_menu ? (r1 == r0) : (r1 > r0), msg);
+
+#ifdef HAVE_REWIND
+      /* Rewind on, the core running behind the menu: rewind has it
+       * write a state every frame, outside its frame. A core that
+       * reads its pad from retro_serialize reads nothing pressed in
+       * the menu there; with the menu closed it reads it. */
+      if (!pause_in_menu)
+      {
+         uint32_t r_bit    = 1u << (input_autoconf_binds[0][RETRO_DEVICE_ID_JOYPAD_R].joykey & 31);
+         unsigned r_seen   = 1u << RETRO_DEVICE_ID_JOYPAD_R;
+         bool saved_rewind = settings->bools.rewind_enable;
+
+         settings->bools.rewind_enable = true;
+         command_event(CMD_EVENT_REWIND_INIT, NULL);
+         run_loop_frames(4);
+         snprintf(msg, sizeof(msg), "menu pause, %s: rewind did not start", with);
+         CHECK(runloop_state_get_ptr()->rewind_st.state != NULL, msg);
+         pm_serialize_reads(1);
+         syn_buttons = r_bit;
+         run_loop_frames(8);
+         snprintf(msg, sizeof(msg), "menu pause, %s: the menu would not stay open", with);
+         CHECK(menu_is_up(), msg);
+         snprintf(msg, sizeof(msg), "menu pause, %s: the core, writing rewind's state behind the menu, read the R pressed in the menu", with);
+         CHECK(!(pm_serialize_seen() & r_seen), msg);
+         syn_buttons = 0;
+         run_loop_frames(3);
+         pm_set_menu(false);
+         run_loop_frames(5);
+         (void)pm_serialize_seen();
+         syn_buttons = r_bit;
+         run_loop_frames(5);
+         snprintf(msg, sizeof(msg), "menu pause, %s: the core, writing rewind's state, did not read the R pressed with the menu closed", with);
+         CHECK((pm_serialize_seen() & r_seen) != 0, msg);
+         syn_buttons = 0;
+         pm_serialize_reads(0);
+         run_loop_frames(3);
+         settings->bools.rewind_enable = saved_rewind;
+         command_event(CMD_EVENT_REWIND_DEINIT, NULL);
+         pm_set_menu(true);
+         run_loop_frames(2);
+      }
+#endif
 
       /* closed with Return held on the keyboard: the same for a key */
       pm_return_down = true;
@@ -4622,7 +4670,9 @@ static void lane_menu_pause(void)
             " not otherwise; leaving it, by command or by its hotkey held,"
             " runs the core unless the pause hotkey paused it; the B or the"
             " Return that closed the menu does not reach the core until let"
-            " go and pressed again - with the setting on and off\n");
+            " go and pressed again - with the setting on and off; a core"
+            " running behind the menu reads nothing pressed there as rewind"
+            " writes its state\n");
 #else
    printf("[skip] menu pause: needs the test drivers\n");
 #endif

@@ -404,6 +404,27 @@ void harness_core_trace_last(unsigned *buttons, int *axes)
    memcpy(axes, trace_axes, sizeof(trace_axes));
 }
 
+/* A core that runs on to a point it can be saved at reads its pads
+ * from retro_serialize and not from retro_run: with @on, pad 1's
+ * buttons are polled and read one by one there, and the frame reads
+ * nothing. */
+static int      serialize_reads;
+static unsigned serialize_buttons;
+
+void harness_core_serialize_reads(int on)
+{
+   serialize_reads   = on;
+   serialize_buttons = 0;
+}
+
+/* The buttons the states written since the last call saw down. */
+unsigned harness_core_serialize_seen(void)
+{
+   unsigned seen     = serialize_buttons;
+   serialize_buttons = 0;
+   return seen;
+}
+
 /* Rumble: @calls set_rumble_state calls a frame on port 0's strong
  * motor, the last with strength @calls * 100, and one on the weak
  * motor with strength 50. 0 stops. */
@@ -839,7 +860,11 @@ void retro_run(void)
       harness_link_frame();
    frame_number++;
    harness_in_run = 1;
-   if (trace_mode)
+   if (serialize_reads)
+   {
+      /* the frame's read is retro_serialize's */
+   }
+   else if (trace_mode)
    {
       unsigned i;
       unsigned b = 0;
@@ -1212,6 +1237,14 @@ bool   retro_serialize(void *d, size_t n)
       memcpy((uint8_t*)d + 4, &id, sizeof(id));
       memcpy((uint8_t*)d + 8, &harness_runs, sizeof(harness_runs));
       return true;
+   }
+   if (serialize_reads)
+   {
+      unsigned i;
+      poll_cb();
+      for (i = 0; i < 16; i++)
+         if (state_cb(0, RETRO_DEVICE_JOYPAD, 0, i))
+            serialize_buttons |= 1u << i;
    }
    memcpy(d, frame, sizeof(frame));
    memcpy((uint8_t*)d + sizeof(frame), &frame_number, sizeof(frame_number));
