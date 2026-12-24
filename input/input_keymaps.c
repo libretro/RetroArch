@@ -2421,33 +2421,34 @@ static unsigned rarch_keysym_rlut_size       = 0;
 void input_keymaps_init_keyboard_lut(const struct rarch_key_map *map)
 {
    const struct rarch_key_map *map_start = map;
+   unsigned max_sym = 0;
    memset(rarch_keysym_lut, 0, sizeof(rarch_keysym_lut));
-   rarch_keysym_rlut_size = 0;
 
    for (; map->rk != RETROK_UNKNOWN; map++)
    {
       rarch_keysym_lut[map->rk] = (enum retro_key)map->sym;
-      if (map->sym > rarch_keysym_rlut_size)
-         rarch_keysym_rlut_size = map->sym;
+      if (map->sym > max_sym)
+         max_sym = map->sym;
    }
 
-   if (rarch_keysym_rlut_size < 65536)
-   {
-      if (rarch_keysym_rlut)
-         free(rarch_keysym_rlut);
-
-      /* On failure the lookup falls back to its slow path. */
-      if (!(rarch_keysym_rlut = (unsigned*)calloc(++rarch_keysym_rlut_size, sizeof(unsigned))))
-      {
-         rarch_keysym_rlut_size = 0;
-         return;
-      }
-
-      for (map = map_start; map->rk != RETROK_UNKNOWN; map++)
-         rarch_keysym_rlut[map->sym] = (enum retro_key)map->rk;
-   }
+   if (max_sym < 65536 && max_sym + 1 == rarch_keysym_rlut_size)
+      memset(rarch_keysym_rlut, 0, rarch_keysym_rlut_size * sizeof(unsigned));
    else
+   {
+      free(rarch_keysym_rlut);
       rarch_keysym_rlut_size = 0;
+      rarch_keysym_rlut      = NULL;
+
+      /* Wide maps and allocation failures use the forward table. */
+      if (max_sym >= 65536)
+         return;
+      if (!(rarch_keysym_rlut = (unsigned*)calloc(max_sym + 1, sizeof(unsigned))))
+         return;
+      rarch_keysym_rlut_size = max_sym + 1;
+   }
+
+   for (map = map_start; map->rk != RETROK_UNKNOWN; map++)
+      rarch_keysym_rlut[map->sym] = (enum retro_key)map->rk;
 }
 
 enum retro_key input_keymaps_translate_keysym_to_rk(unsigned sym)

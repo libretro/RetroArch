@@ -47,6 +47,12 @@ static const struct rarch_key_map small_map[] = {
    { 0,   RETROK_UNKNOWN }
 };
 
+static const struct rarch_key_map other_map[] = {
+   { 12,  RETROK_c      },
+   { 200, RETROK_SPACE  },
+   { 0,   RETROK_UNKNOWN }
+};
+
 static const struct rarch_key_map wide_map[] = {
    { 10,     RETROK_a      },
    { 70000,  RETROK_b      },
@@ -67,10 +73,6 @@ static void check_small(const char *how)
 
 int main(void)
 {
-   input_keymaps_init_keyboard_lut(small_map);
-   CHECK(rarch_keysym_rlut != NULL, "with memory: a table");
-   check_small("with memory");
-
    fail_next_calloc = 1;
    input_keymaps_init_keyboard_lut(small_map);
    CHECK(!fail_next_calloc, "the table's allocation was not made");
@@ -78,13 +80,36 @@ int main(void)
    check_small("no memory");
 
    input_keymaps_init_keyboard_lut(small_map);
+   CHECK(rarch_keysym_rlut != NULL, "with memory: a table");
+   check_small("with memory");
+
+   fail_next_calloc = 1;
+   input_keymaps_init_keyboard_lut(other_map);
+   CHECK(fail_next_calloc, "same size: unexpected allocation");
+   CHECK(input_keymaps_translate_keysym_to_rk(10) == RETROK_UNKNOWN,
+         "same size: old key still mapped");
+   CHECK(input_keymaps_translate_keysym_to_rk(200) == RETROK_SPACE,
+         "same size: replacement key missing");
+   input_keymaps_init_keyboard_lut(small_map);
+   CHECK(fail_next_calloc, "switch back: unexpected allocation");
+   check_small("switch back");
+   input_keymaps_init_keyboard_lut(small_map);
+   CHECK(fail_next_calloc, "restart: unexpected allocation");
+   check_small("restart");
+
    input_keymaps_init_keyboard_lut(wide_map);
+   CHECK(fail_next_calloc, "wide map: unexpected allocation");
+   CHECK(!rarch_keysym_rlut, "wide map: stale reverse table");
    CHECK(input_keymaps_translate_keysym_to_rk(10)    == RETROK_a,
          "wide map: code 10 is a");
    CHECK(input_keymaps_translate_keysym_to_rk(70000) == RETROK_b,
          "wide map: code 70000 is b");
    CHECK(input_keymaps_translate_keysym_to_rk(200)   == RETROK_UNKNOWN,
          "wide map: code 200, from the map before, is unknown");
+
+   input_keymaps_init_keyboard_lut(small_map);
+   CHECK(!fail_next_calloc, "after wide map: allocation not attempted");
+   check_small("after wide map, no memory");
 
    free(rarch_keysym_rlut);
    rarch_keysym_rlut = NULL;
