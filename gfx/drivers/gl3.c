@@ -1769,20 +1769,14 @@ static void gfx_display_gl3_draw(gfx_display_ctx_draw_t *draw,
                         : (const math_matrix_4x4*)&gl->mvp_no_rot;
          if (lin_prog)
          {
-            /* The MVP, then the menu nits and the composite's gamut:
-             * the composite shows a UI texel at the menu nits */
-            float ubo[20];
-            memcpy(ubo, mat->data, 16 * sizeof(float));
-            ubo[16] = gl->scrgb.menu_nits;
-            ubo[17] = (float)gl->scrgb.expand_gamut;
-            ubo[18] = 0.0f;
-            ubo[19] = 0.0f;
-            if (gl->pipelines.alpha_blend_linear_loc.flat_ubo_vertex >= 0)
-               glUniform4fv(gl->pipelines.alpha_blend_linear_loc.flat_ubo_vertex,
-                     5, ubo);
-            if (gl->pipelines.alpha_blend_linear_loc.flat_ubo_fragment >= 0)
-               glUniform4fv(gl->pipelines.alpha_blend_linear_loc.flat_ubo_fragment,
-                     5, ubo);
+            float params[4];
+            params[0] = gl->scrgb.menu_nits;
+            params[1] = (float)gl->scrgb.expand_gamut;
+            params[2] = params[3] = 0.0f;
+            glUniform4fv(gl->pipelines.alpha_blend_linear_loc.flat_ubo_vertex,
+                  4, mat->data);
+            glUniform4fv(gl->pipelines.alpha_blend_linear_loc.flat_ubo_fragment,
+                  1, params);
          }
          else if (stock_loc->flat_ubo_vertex >= 0)
             glUniform4fv(stock_loc->flat_ubo_vertex,
@@ -3469,6 +3463,27 @@ static GLuint gl3_font_plastic_program(gl3_t *gl)
    return gl->pipelines.xmb_font;
 }
 
+/* The flattened fragment arrays start with four unused MVP vectors.
+ * Query the next element directly, since uniform locations need not be consecutive. */
+static GLuint gl3_split_program(const uint32_t *vert, size_t vert_size,
+      const uint32_t *frag, size_t frag_size,
+      struct gl3_buffer_locations *loc)
+{
+   GLuint prog = gl3_cross_compile_program(
+         vert, vert_size, frag, frag_size, loc, true);
+   if (prog)
+   {
+      loc->flat_ubo_fragment = glGetUniformLocation(prog,
+            "RARCH_UBO_FRAGMENT[4]");
+      if (loc->flat_ubo_vertex < 0 || loc->flat_ubo_fragment < 0)
+      {
+         glDeleteProgram(prog);
+         return 0;
+      }
+   }
+   return prog;
+}
+
 /* The program for a half-float texture under the scRGB composite, made
  * the first time one is drawn; 0 where it cannot be. */
 static GLuint gl3_linear_program(gl3_t *gl)
@@ -3477,10 +3492,10 @@ static GLuint gl3_linear_program(gl3_t *gl)
          && !gl->pipelines.alpha_blend_linear_tried)
    {
       gl->pipelines.alpha_blend_linear_tried = true;
-      gl->pipelines.alpha_blend_linear       = gl3_cross_compile_program(
+      gl->pipelines.alpha_blend_linear       = gl3_split_program(
             spirv_alpha_blend_vert, spirv_alpha_blend_vert_size,
             spirv_alpha_blend_linear_frag, spirv_alpha_blend_linear_frag_size,
-            &gl->pipelines.alpha_blend_linear_loc, true);
+            &gl->pipelines.alpha_blend_linear_loc);
    }
    return gl->pipelines.alpha_blend_linear;
 }
@@ -3566,11 +3581,20 @@ static bool gl3_init_pipelines(gl3_t *gl)
       return false;
 
    if (gl->scrgb.active && !gl->pipelines.hdr_scrgb)
-      gl->pipelines.hdr_scrgb = gl3_cross_compile_program(spirv_hdr_scrgb_vert, spirv_hdr_scrgb_vert_size,
-                                                           spirv_hdr_scrgb_frag, spirv_hdr_scrgb_frag_size,
-                                                           &gl->pipelines.hdr_scrgb_loc, true);
-   if (gl->scrgb.active && !gl->pipelines.hdr_scrgb)
-      return false;
+   {
+      gl->pipelines.hdr_scrgb = gl3_split_program(
+            spirv_hdr_scrgb_vert, spirv_hdr_scrgb_vert_size,
+            spirv_hdr_scrgb_frag, spirv_hdr_scrgb_frag_size,
+            &gl->pipelines.hdr_scrgb_loc);
+      if (!gl->pipelines.hdr_scrgb)
+         return false;
+
+      /* Both output paths always draw the same upright quad. */
+      glUseProgram(gl->pipelines.hdr_scrgb);
+      glUniform4fv(gl->pipelines.hdr_scrgb_loc.flat_ubo_vertex,
+            4, gl->mvp_no_rot.data);
+      glUseProgram(0);
+   }
 
    if (!gl->pipelines.stock_rect_tried)
       gl3_stock_rect_init(gl);
@@ -6502,7 +6526,7 @@ static GL3_NOINLINE void gl3_renderchain_render(
 static void gl3_encode_pq_to_sdr(gl3_t *gl, unsigned width, unsigned height)
 {
 #ifdef HAVE_SLANG
-   float ubo_data[24];
+   float ubo_data[8];
    static const float quad_pos[8] = {
       0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f
    };
@@ -6520,19 +6544,18 @@ static void gl3_encode_pq_to_sdr(gl3_t *gl, unsigned width, unsigned height)
       RARCH_WARN("[GLCore] Core supplied HDR10 PQ but this context has no scRGB backbuffer; tonemapping to SDR. Turn on HDR output, or set the core to a 24-bit colour format.\n");
    }
 
-   memcpy(ubo_data, gl->mvp_no_rot.data, 16 * sizeof(float));
    /* Driver-owned, latched by the HDR poke path: the frame path
     * (video thread, main running free) reads no live settings. The
     * settings null-check this replaces was a vestige of the fetch
     * that once supplied the value. */
-   ubo_data[16] = gl->scrgb.paper_white_nits;
-   ubo_data[17] = 0.0f;
-   ubo_data[18] = 2.0f;   /* PQ -> SDR */
-   ubo_data[19] = 0.0f;   /* no separate UI layer on this path */
-   ubo_data[20] = 0.0f;   /* an SDR output, never PQ */
-   ubo_data[21] = 0.0f;
-   ubo_data[22] = 0.0f;
-   ubo_data[23] = 0.0f;
+   ubo_data[0] = gl->scrgb.paper_white_nits;
+   ubo_data[1] = 0.0f;
+   ubo_data[2] = 2.0f;   /* PQ -> SDR */
+   ubo_data[3] = 0.0f;   /* no separate UI layer on this path */
+   ubo_data[4] = 0.0f;   /* an SDR output, never PQ */
+   ubo_data[5] = 0.0f;
+   ubo_data[6] = 0.0f;
+   ubo_data[7] = 0.0f;
 
    glBindFramebuffer(GL_FRAMEBUFFER, 0);
    glViewport(0, 0, width, height);
@@ -6540,10 +6563,7 @@ static void gl3_encode_pq_to_sdr(gl3_t *gl, unsigned width, unsigned height)
    glDisable(GL_SCISSOR_TEST);
    glUseProgram(gl->pipelines.hdr_scrgb);
 
-   if (gl->pipelines.hdr_scrgb_loc.flat_ubo_vertex >= 0)
-      glUniform4fv(gl->pipelines.hdr_scrgb_loc.flat_ubo_vertex, 6, ubo_data);
-   if (gl->pipelines.hdr_scrgb_loc.flat_ubo_fragment >= 0)
-      glUniform4fv(gl->pipelines.hdr_scrgb_loc.flat_ubo_fragment, 6, ubo_data);
+   glUniform4fv(gl->pipelines.hdr_scrgb_loc.flat_ubo_fragment, 2, ubo_data);
 
    glActiveTexture(GL_TEXTURE1);
    glBindTexture(GL_TEXTURE_2D, gl->scrgb.tex);
@@ -7644,27 +7664,6 @@ static void gl3_views_init_blend(gl3_t *gl)
          &gl->pipelines.stereo_interlaced_loc, true);
 }
 
-/* The flattened fragment arrays start with four unused MVP vectors.
- * Query Clamp directly, since uniform locations need not be consecutive. */
-static GLuint gl3_views_program(const uint32_t *frag, size_t size,
-      struct gl3_buffer_locations *loc)
-{
-   GLuint prog = gl3_cross_compile_program(
-         spirv_alpha_blend_vert, spirv_alpha_blend_vert_size,
-         frag, size, loc, true);
-   if (prog)
-   {
-      loc->flat_ubo_fragment = glGetUniformLocation(prog,
-            "RARCH_UBO_FRAGMENT[4]");
-      if (loc->flat_ubo_fragment < 0)
-      {
-         glDeleteProgram(prog);
-         return 0;
-      }
-   }
-   return prog;
-}
-
 /* The program and samplers that draw a rectangle of a texture as the
  * stock chain would draw a texture of its own. Without them views and
  * padded frames are copied for the chain. */
@@ -7672,7 +7671,8 @@ static void gl3_stock_rect_init(gl3_t *gl)
 {
    unsigned i;
    gl->pipelines.stock_rect_tried = true;
-   gl->pipelines.stock_rect       = gl3_views_program(
+   gl->pipelines.stock_rect       = gl3_split_program(
+         spirv_alpha_blend_vert, spirv_alpha_blend_vert_size,
          spirv_stock_rect_frag, spirv_stock_rect_frag_size,
          &gl->pipelines.stock_rect_loc);
    if (!gl->pipelines.stock_rect)
@@ -7696,7 +7696,8 @@ static void gl3_stock_rect_init(gl3_t *gl)
 static void gl3_views_compose_init(gl3_t *gl)
 {
    gl->pipelines.views_compose_tried = true;
-   gl->pipelines.views_compose       = gl3_views_program(
+   gl->pipelines.views_compose       = gl3_split_program(
+         spirv_alpha_blend_vert, spirv_alpha_blend_vert_size,
          spirv_views_compose_frag, spirv_views_compose_frag_size,
          &gl->pipelines.views_compose_loc);
    if (!gl->pipelines.views_compose)
@@ -10903,7 +10904,7 @@ pick_views:
 #ifdef HAVE_SLANG
    if (gl->scrgb.active && gl->scrgb.fbo && gl->pipelines.hdr_scrgb)
    {
-      float ubo_data[24];
+      float ubo_data[8];
       bool ui_visible      = false;
       static const float quad_pos[8] = {
          0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f
@@ -10937,26 +10938,25 @@ pick_views:
          float paper_white = gl->scrgb.paper_white_nits;
          float menu_nits   = gl->scrgb.menu_nits;
 
-         memcpy(ubo_data, gl->mvp_no_rot.data, 16 * sizeof(float));
          /* SDR content keeps the existing single-target behaviour,
           * including scaling the whole frame by Menu HDR Brightness
           * when any UI is up. PQ content carries its own absolute
           * luminance, so paper white does not apply to it and the UI
           * is composited separately at the menu setting instead. */
-         ubo_data[16] = pq
+         ubo_data[0] = pq
                ? paper_white
                : (ui_visible ? menu_nits : paper_white);
-         ubo_data[17] = (float)gl->scrgb.expand_gamut;
+         ubo_data[1] = (float)gl->scrgb.expand_gamut;
          /* 0 = SDR -> scRGB, 1 = PQ -> scRGB (2 is the SDR-output
           * fallback, issued from gl3_encode_pq_to_sdr instead). */
-         ubo_data[18] = gl->scrgb.content_hdr_mode == 2 ? 3.0f
+         ubo_data[2] = gl->scrgb.content_hdr_mode == 2 ? 3.0f
                : (pq ? 1.0f : 0.0f);
-         ubo_data[19] = pq ? menu_nits : 0.0f;
+         ubo_data[3] = pq ? menu_nits : 0.0f;
          /* hdr_out: finish in Rec.2020 PQ for an HDR10 backbuffer */
-         ubo_data[20] = gl->scrgb.pq_out ? 1.0f : 0.0f;
-         ubo_data[21] = 0.0f;
-         ubo_data[22] = 0.0f;
-         ubo_data[23] = 0.0f;
+         ubo_data[4] = gl->scrgb.pq_out ? 1.0f : 0.0f;
+         ubo_data[5] = 0.0f;
+         ubo_data[6] = 0.0f;
+         ubo_data[7] = 0.0f;
       }
 
       glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -10965,12 +10965,7 @@ pick_views:
       glDisable(GL_SCISSOR_TEST);
       glUseProgram(gl->pipelines.hdr_scrgb);
 
-      if (gl->pipelines.hdr_scrgb_loc.flat_ubo_vertex >= 0)
-         glUniform4fv(gl->pipelines.hdr_scrgb_loc.flat_ubo_vertex,
-               6, ubo_data);
-      if (gl->pipelines.hdr_scrgb_loc.flat_ubo_fragment >= 0)
-         glUniform4fv(gl->pipelines.hdr_scrgb_loc.flat_ubo_fragment,
-               6, ubo_data);
+      glUniform4fv(gl->pipelines.hdr_scrgb_loc.flat_ubo_fragment, 2, ubo_data);
 
       /* The cross-compiled pipelines sample the unit matching the
        * SPIR-V binding (shader_gl3.c forces sampler uniform N to
