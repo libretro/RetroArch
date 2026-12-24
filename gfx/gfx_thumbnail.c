@@ -3069,6 +3069,7 @@ struct gfx_spread_reader
    unsigned count,start,width,height,first[2];
    double position;
    bool rgba;
+   bool dirty[2]; /* Cached rows changed since the last successful draw. */
    uint8_t borrowed_slot; /* One-based, zero for the composed viewport. */
    struct gfx_spread_load *load;
    struct gfx_spread_animation animations[2][2];
@@ -3129,6 +3130,7 @@ bool gfx_spread_animate(struct gfx_spread_reader *r,int64_t now)
          h=VIDEO_SCALE_H(session->dims);
          gfx_spread_blit(image->pixels + a->x, image->width, a->width,
                image->height, frame, w, h, argb == r->rgba);
+         r->dirty[slot] = true;
          a->due=now+(int64_t)duration*1000;
          changed=true;
       }
@@ -3322,6 +3324,7 @@ static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned
    }
    else
       image_texture_free(&r->rows[slot]);
+   r->dirty[slot] = true;
    r->rows[slot]=image; r->first[slot]=first;
    return &r->rows[slot];
 }
@@ -3429,6 +3432,9 @@ bool gfx_spread_move(struct gfx_spread_reader *r,float rows,struct texture_image
    }
    else
    {
+      /* Animation refreshes keep the same crop. A move or a switch
+       * from a borrowed row invalidates both visible strips. */
+      bool redraw = position != r->position || r->borrowed_slot || !r->view.pixels;
       if (!r->view.pixels)
       {
          r->view.pixels = gfx_spread_pixels(NULL, r->width, r->height);
@@ -3439,11 +3445,13 @@ bool gfx_spread_move(struct gfx_spread_reader *r,float rows,struct texture_image
          r->view.supports_rgba = r->rgba;
       }
       r->borrowed_slot = 0;
-      gfx_spread_draw_strip(r, top, row, offset, r->height - offset, r->view.pixels);
-      if (offset)
+      if (redraw || r->dirty[row % 2])
+         gfx_spread_draw_strip(r, top, row, offset, r->height - offset, r->view.pixels);
+      if (offset && (redraw || r->dirty[(row + 1) % 2]))
          gfx_spread_draw_strip(r, bottom, row + 1, 0, offset,
                r->view.pixels + (size_t)(r->height - offset) * r->width);
    }
+   r->dirty[0] = r->dirty[1] = false;
    r->position=position;
    *page=r->start+2*row;
    *out = *gfx_spread_view(r);

@@ -352,6 +352,7 @@ static int test_spread_paths(void)
    struct texture_image view = {0};
    char path[128];
    unsigned i, page = 0;
+   uint32_t first_pixel = 0;
    int bad = 0;
    path_mkdir("lookup-fixture/spread");
    for (i = 9; i; i--)
@@ -421,7 +422,17 @@ static int test_spread_paths(void)
          || !view.supports_rgba || !view.pixels[36]
          || !gfx_spread_move(reader, 0.5f, &view, &page)
          || gfx_spread_view(reader)->pixels != view.pixels
-         || !view.pixels[0] || view.pixels[24] || view.pixels[36]
+         || !view.pixels[0] || view.pixels[24] || view.pixels[36])
+      bad = 1;
+   else
+      first_pixel = view.pixels[0];
+   if (bad || !gfx_spread_animate(reader, 1000000)
+         || !gfx_spread_move(reader, 0, &view, &page)
+         || !gfx_spread_animate(reader, 2000000)
+         || !gfx_spread_move(reader, 0, &view, &page)
+         || view.pixels[0] == first_pixel || view.pixels[24] || view.pixels[36]
+         || !gfx_spread_move(reader, 0.25f, &view, &page)
+         || !view.pixels[0] || view.pixels[12]
          || !gfx_spread_move(reader, GFX_SPREAD_HOME, &view, &page)
          || !view.pixels[36])
       bad = 1;
