@@ -543,7 +543,7 @@ struct rinflate
    uint64_t       bitbuf;   /* 64-bit: one refill covers a whole
                              * length/distance symbol group           */
    int            bitcnt;
-   uint32_t       output_ring; /* borrowed output capacity, or zero      */
+   uint32_t       prior_ring;  /* history in the preceding wrap, or zero */
 
    /* 32KB sliding window for back-references: the last bytes produced,
     * ending with out[0..wcur) of the current output buffer */
@@ -618,6 +618,7 @@ struct rinflate
 
    size_t         defer_window; /* final size of an intact binding, or zero */
    int            error;
+   uint32_t       output_ring; /* borrowed output capacity, or zero      */
 };
 
 /* --- bit reader helpers (LSB-first) --- */
@@ -1154,6 +1155,7 @@ void rinflate_reset(void *data, int window_bits)
 
    s->whave            = 0;
    s->wnext            = 0;
+   s->prior_ring       = 0;
    s->output_ring      = 0;
    s->defer_window     = 0;
    s->wprior           = 0;
@@ -1215,6 +1217,18 @@ int rinflate_use_output_ring(void *data, uint32_t size)
    return size >= 65536 && rinflate_use_output_history(data, size);
 }
 
+int rinflate_finish_in_ring(void *data, uint32_t size)
+{
+   struct rinflate *s = (struct rinflate*)data;
+   if (!s || size < 65536 || !s->out || s->out_pos || s->out_size > size
+         || s->defer_window || s->output_ring)
+      return 0;
+   /* Back-references still use the owned window until the first
+    * wrap. No new history needs copying into it. */
+   s->output_ring = size;
+   return 1;
+}
+
 int rinflate_defer_window_until(void *data, size_t final_size)
 {
    struct rinflate *s = (struct rinflate*)data;
@@ -1251,6 +1265,7 @@ void rinflate_set_out(void *data, uint8_t *out, size_t size)
          return;
       }
       s->whave = 32768;
+      s->prior_ring = s->output_ring;
    }
    s->out = out; s->out_size = size; s->out_pos = 0;
    /* Everything produced so far is in the ring and precedes out[0] */
@@ -2043,10 +2058,10 @@ fast_again:
                         if (span <= back)
                         {
                            uint32_t idx = (s->wnext - back - s->wcur) & 32767;
-                           if (s->output_ring || idx + span <= 32768)
+                           if (s->prior_ring || idx + span <= 32768)
                            {
-                              const uint8_t *src = s->output_ring
-                                 ? out + (s->output_ring - back)
+                              const uint8_t *src = s->prior_ring
+                                 ? out + (s->prior_ring - back)
                                  : s->window + idx;
                               uint32_t offset = 0;
                               do
@@ -2110,9 +2125,9 @@ fast_again:
                      }
                      if (!prefix)
                         goto suspend;
-                     if (s->output_ring)
+                     if (s->prior_ring)
                         memmove(s->out + s->out_pos,
-                              s->out + (s->output_ring - back), prefix);
+                              s->out + (s->prior_ring - back), prefix);
                      else
                         rinf_copy_history(s->out + s->out_pos, s->window,
                               32768, (s->wnext - s->wcur - back) & 32767, prefix);

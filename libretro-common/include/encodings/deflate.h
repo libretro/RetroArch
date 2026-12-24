@@ -105,6 +105,12 @@ int   rinflate_use_output_history(void *stream, uint32_t size);
  * The final binding may be shorter. Returns zero if unavailable. */
 int   rinflate_use_output_ring(void *stream, uint32_t size);
 
+/* Start a ring after previously committed output. Bind its first
+ * slice with set_out, then extend through size before each wrap.
+ * Existing history remains readable during the first fill. The same
+ * address, minimum size and lifetime rules as use_output_ring apply. */
+int   rinflate_finish_in_ring(void *stream, uint32_t size);
+
 void  rinflate_set_out(void *stream, uint8_t *out, size_t out_size);
 
 /* After set_out, keep this buffer intact and bound until full or END.

@@ -999,9 +999,13 @@ int main(void)
    check_image_mode(&formats[6], 701, 301, 3, 1);
    decode_10bit = 0;
 
+   /* Even the first two passes wrap at this size. */
+   check_image_mode(&formats[14], 1025, 1057, 4, 1);
+
    /* Split the zlib header before the first pixel. Exercise partial
     * input, multiple wraps and a final short fill with every filter. */
    decode_rgba = split_idat = 1;
+   check_image_mode(&formats[13], 513, 1027, 3, 1);
    /* Draining the last pixel must not signal END before IEND.
     * Truncate within IEND and the preceding IDAT CRC. */
    {
