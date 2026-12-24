@@ -1756,7 +1756,15 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
          int y = h->top + (int)(h->tile / h->columns) * h->pitch + size + pad;
          int text_width = font_driver_get_message_width(ozone->fonts.entries_label.font,
                label, strlen(label), 1.0f);
-         int width = MIN(w - 2 * gap, MAX(size, text_width + 2 * gap));
+         int radius = MAX(1, line / 4);
+         int tail = MAX(1, line / 6);
+         int icon = line / 2;
+         int inset = line / 2;
+         int extra = 2 * inset + icon + radius;
+         int width = MIN(w - 2 * gap, text_width + extra);
+         int x, j;
+         bool above = y + tail + line >= h->browser.bottom;
+         float bubble[16], tint[16];
          /* Short titles already fit on procedural tiles. */
          if (!h->covers || h->tiles[h->tile].id != OZ_HOME_RECENT
                || h->covers[h->tile].status != GFX_THUMBNAIL_STATUS_AVAILABLE)
@@ -1767,12 +1775,39 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
             if (label_width <= size - gap)
                return;
          }
-         cx = MAX(width / 2, MIN(w - width / 2, cx));
-         if (y + line >= h->browser.bottom)
-            y -= line + 2 * pad;
-         gfx_display_draw_quad(disp, userdata, dims, cx - width / 2, y,
-               VIDEO_SCALE_PACK(width, line), dims, ozone->theme->selection, NULL);
-         ozone_home_text(ozone, dims, label, cx, y + line / 2, width - gap,
+         if (width <= extra)
+            return;
+         x = MAX(gap, MIN(w - gap - width, cx - width / 2));
+         cx = MAX(x + radius + tail, MIN(x + width - radius - tail, cx));
+         y += above ? -size - 2 * pad - line - tail : tail;
+         memcpy(bubble, ozone->theme->selection, sizeof(bubble));
+         gfx_display_set_alpha(bubble, 1.0f);
+         for (j = 0; j < 4; j++)
+            ozone_text_color_hp(ozone->theme->text_selected_rgba, 1.0f, tint + 4 * j);
+
+         /* Keep the corners circular even for very long titles. */
+         font_flush(dims, &ozone->fonts.entries_label);
+         gfx_display_blend_begin(disp->dispctx, userdata);
+         for (j = 0; j < 4; j++)
+            ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
+                  x + ((j & 1) ? width - radius : radius),
+                  y + ((j & 2) ? line - radius : radius), 2 * radius, bubble);
+         gfx_display_blend_end(disp->dispctx, userdata);
+         gfx_display_draw_quad(disp, userdata, dims, x + radius, y,
+               VIDEO_SCALE_PACK(width - 2 * radius, line), dims, bubble, NULL);
+         gfx_display_draw_quad(disp, userdata, dims, x, y + radius,
+               VIDEO_SCALE_PACK(width, line - 2 * radius), dims, bubble, NULL);
+         for (j = 0; j < tail; j++)
+            gfx_display_draw_quad(disp, userdata, dims, cx - j,
+                  above ? y + line + tail - 1 - j : y - tail + j,
+                  VIDEO_SCALE_PACK(2 * j + 1, 1), dims, bubble, NULL);
+         gfx_display_blend_begin(disp->dispctx, userdata);
+         ozone_draw_icon(disp, userdata, dims, icon, icon,
+               GFX_SURFACE_HANDLE(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SETTINGS]),
+               x + inset, y + (line - icon) / 2, 0, 1, tint, matrix);
+         gfx_display_blend_end(disp->dispctx, userdata);
+         ozone_home_text(ozone, dims, label, x + inset + icon + radius + (width - extra) / 2,
+               y + line / 2, width - extra,
                ozone->theme->text_selected_rgba, true);
       }
       return;
