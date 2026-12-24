@@ -117,8 +117,7 @@ def main():
             libs = ["-framework", "Foundation", "-framework", "Metal", "-framework", "CoreFoundation", "-framework", "CoreVideo"]
         if args.mock:
             capture = (HERE / "readback_mock.m").read_text(encoding="utf-8")
-            start = source.index("- (bool)readBackBuffer:(uint8_t *)buffer bgrx:(bool)bgrx\n{")
-            capture = capture.replace("/* SHIPPING_READBACK */", source[start:source.index("\n}", start) + 3])
+            capture = capture.replace("/* SHIPPING_READBACK */", source.split("/* METAL_READBACK_BEGIN */", 1)[1].split("/* METAL_READBACK_END */", 1)[0])
             capture = capture.replace('/* DISPLAY_HEADER */', '#include "' + (ROOT / "gfx/gfx_display.h").as_posix() + '"')
             unit_capture, exe_capture = tmp / "readback.m", tmp / "readback"
             unit_capture.write_text(capture, encoding="utf-8")

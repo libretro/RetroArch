@@ -1726,7 +1726,7 @@ static void metal_effect_free(metal_effect_t *fx)
 - (void)_initConversionFilters;
 #if METAL_HDR_AVAILABLE
 - (bool)_initHDRPipelines;
-- (void)_runHDRTonemapForReadbackInto:(id<MTLTexture>)dst;
+- (id<MTLTexture>)_tonemapBackBuffer;
 #endif
 @end
 
@@ -1801,6 +1801,8 @@ static void metal_effect_free(metal_effect_t *fx)
 
    bool _captureEnabled;
    id<MTLTexture> _backBuffer;
+   id<MTLBuffer> _readBuffer;          /* what _read:rect: read */
+   unsigned _readIdle;                 /* frames since then */
 
    unsigned _rotation;
 
@@ -1819,7 +1821,6 @@ static void metal_effect_free(metal_effect_t *fx)
    MTLPixelFormat _hdrOffscreenFormat; /* RGBA16Float / RGB10A2Unorm etc. */
    MTLPixelFormat _hdrDrawableFormat;  /* swapchain format when HDR on */
    id<MTLTexture> _hdrReadbackTex;     /* BGRA8 landing pad for screenshots */
-   NSUInteger _hdrReadbackW, _hdrReadbackH;
 
    /* SDR overlay offscreen.  In HDR mode, all menu / overlay / OSD / font
     * draws render into this BGRA8 texture via the stock SDR pipelines (all
@@ -2027,6 +2028,7 @@ static void metal_effect_free(metal_effect_t *fx)
    [(id)_blitCommandBuffer release];
    [(id)_commandBuffer release];
    [(id)_backBuffer release];
+   [(id)_readBuffer release];
    [(id)_hdrReadbackTex release];
    [(id)_sdrOverlayTex release];
    [(id)_hdrCompositeStateHDR10 release];
@@ -2682,36 +2684,9 @@ static void metal_effect_free(metal_effect_t *fx)
 {
    if (!_hdrEnabled || w == 0 || h == 0)
       return;
-   if (   _hdrReadbackTex && _hdrReadbackW == w && _hdrReadbackH == h
-       && _sdrOverlayTex  && _sdrOverlayW  == w && _sdrOverlayH  == h)
+   if (_sdrOverlayTex && _sdrOverlayW == w && _sdrOverlayH == h)
       return;
-
-   _hdrReadbackW = w;
-   _hdrReadbackH = h;
-
-   /* Readback landing pad — BGRA8 so the existing row-copy path in
-    * readBackBuffer works unchanged.
-    * We use Managed on macOS because we'll read straight from it; on iOS
-    * MTLStorageModeShared is the equivalent CPU-visible mode. */
-   {
-      MTLTextureDescriptor *td = [MTLTextureDescriptor
-                                   texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                                                width:w
-                                                               height:h
-                                                            mipmapped:NO];
-#if TARGET_OS_OSX
-      td.storageMode = MTLStorageModeManaged;
-#else
-      td.storageMode = MTLStorageModeShared;
-#endif
-      td.usage       = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
-      id<MTLTexture> rb = RARCH_AUTORELEASE_R([_device newTextureWithDescriptor:td]);
-      rb.label          = @"HDR readback";
-      /* Plain strong ivar: RARCH_ASSIGN, not RARCH_STRUCT_ASSIGN -- the
-       * bridge dance is for unretained struct slots and would pin an
-       * extra reference on a __strong ivar under ARC. */
-      RARCH_ASSIGN(_hdrReadbackTex, rb);
-   }
+   RARCH_RELEASE_NIL(_hdrReadbackTex); /* of the size before */
 
    /* SDR overlay offscreen — BGRA8Unorm for direct compatibility with the
     * stock/menu/font/clear pipelines (all compiled against BGRA8).
@@ -2854,7 +2829,6 @@ static void metal_effect_free(metal_effect_t *fx)
       _hdrOffscreenFormat = MTLPixelFormatInvalid;
       RARCH_ASSIGN(_hdrReadbackTex,  nil);
       RARCH_ASSIGN(_sdrOverlayTex,   nil);
-      _hdrReadbackW = _hdrReadbackH = 0;
       _sdrOverlayW  = _sdrOverlayH  = 0;
       _hdrUniforms.HDRMode        = 0u;
       _hdrUniforms.InverseTonemap = 0.0f;
@@ -3000,16 +2974,30 @@ static void metal_effect_free(metal_effect_t *fx)
     * end-of-frame via Context::end. */
 }
 
-/* Run the tonemap pipeline over whatever is currently in _backBuffer,
- * writing BGRA8 sRGB-encoded pixels into _hdrReadbackTex for the existing
- * row-by-row copy path in readBackBuffer.  Uses its own short-lived command
- * buffer so it can run synchronously inside readBackBuffer. */
-- (void)_runHDRTonemapForReadbackInto:(id<MTLTexture>)dst
+/* What is in _backBuffer as BGRA8, sRGB encoded, for a recording or an SDR
+ * screenshot: drawn on the queue after the frame, and before what reads it.
+ * nil when it cannot be had. */
+- (id<MTLTexture>)_tonemapBackBuffer
 {
-   if (!_hdrEnabled || !_hdrTonemapState || !_backBuffer || !dst)
-      return;
+   HDRUniforms u         = _hdrUniforms;
+   id<MTLTexture> source = _backBuffer;
+   id<MTLTexture> dst    = _hdrReadbackTex;
 
-   HDRUniforms u = _hdrUniforms;
+   if (!_hdrTonemapState || !source)
+      return nil;
+   if (dst.width != source.width || dst.height != source.height)
+   {
+      MTLTextureDescriptor *td = [MTLTextureDescriptor
+         texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+         width:source.width height:source.height mipmapped:NO];
+      td.storageMode = MTLStorageModePrivate;
+      td.usage       = MTLTextureUsageRenderTarget;
+      RARCH_ASSIGN(_hdrReadbackTex,
+            RARCH_AUTORELEASE_R([_device newTextureWithDescriptor:td]));
+      if (!(dst = _hdrReadbackTex))
+         return nil;
+      dst.label      = @"HDR readback";
+   }
    /* Signal the tonemap shader which backbuffer format it's reading.
     * We reuse HDRMode == 1/2 semantics so the tonemap fragment stays
     * parallel to the Vulkan hdr_tonemap.frag.  HDRMode-in-composite and
@@ -3027,20 +3015,13 @@ static void metal_effect_free(metal_effect_t *fx)
    MTLViewport vp = { 0, 0, (double)dst.width, (double)dst.height, 0.0, 1.0 };
    [cre setViewport:vp];
    [cre setFragmentBytes:&u length:sizeof(u) atIndex:0];
-   [cre setFragmentTexture:_backBuffer atIndex:0];
+   [cre setFragmentTexture:source atIndex:0];
    [cre setFragmentSamplerState:_hdrSamplerLinear atIndex:0];
    [cre drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
    [cre endEncoding];
 
-#if TARGET_OS_OSX
-   /* Force a CPU-visible copy for Managed storage so getBytes works. */
-   id<MTLBlitCommandEncoder> bce = [cb blitCommandEncoder];
-   [bce synchronizeResource:dst];
-   [bce endEncoding];
-#endif
-
    [cb commit];
-   [cb waitUntilCompleted];
+   return dst;
 }
 
 #endif /* METAL_HDR_AVAILABLE */
@@ -3389,6 +3370,9 @@ static void metal_effect_free(metal_effect_t *fx)
    RARCH_ASSIGN(_chainReader[_currentChain], cb);
    _currentChain = (_currentChain + 1) % CHAIN_LENGTH;
    buffer_chain_discard(&_chain[_currentChain]);
+   /* A recording that has ended */
+   if (_readBuffer && ++_readIdle > CHAIN_IDLE_FRAMES)
+      RARCH_RELEASE_NIL(_readBuffer);
 }
 
 - (void)setCaptureEnabled:(bool)captureEnabled
@@ -3397,8 +3381,17 @@ static void metal_effect_free(metal_effect_t *fx)
       return;
 
    _captureEnabled        = captureEnabled;
-#if 0
-   _layer.framebufferOnly = !captureEnabled;
+   /* None but a frame drawn from here on, and none kept for no one */
+   RARCH_RELEASE_NIL(_backBuffer);
+#if !TARGET_OS_OSX
+   /* A drawable is read only where the layer was told that it would be;
+    * the one that is held was not made for it. Left so, as a recording is
+    * back for every frame. */
+   if (captureEnabled && _layer.framebufferOnly)
+   {
+      _layer.framebufferOnly = NO;
+      RARCH_RELEASE_NIL(_drawable);
+   }
 #endif
 }
 
@@ -3407,304 +3400,178 @@ static void metal_effect_free(metal_effect_t *fx)
    return _captureEnabled;
 }
 
+/* METAL_READBACK_BEGIN */
+/* The viewport's part of @texture: @rect is where it lies in the texture,
+ * and @at where that lies in the viewport, which overscan ("Smart" and
+ * "Overscale" integer scaling) has go past the texture's edges. False when
+ * nothing of it is in the texture. */
+- (bool)_visible:(id<MTLTexture>)texture rect:(MTLRegion *)rect
+              at:(unsigned *)at
+{
+   int x      = VIDEO_POS_X(_viewport.pos);
+   int y      = VIDEO_POS_Y(_viewport.pos);
+   int left   = x < 0 ? -x : 0;
+   int top    = y < 0 ? -y : 0;
+   int right  = MIN((int)VIDEO_SCALE_W(_viewport.dims), (int)texture.width  - x);
+   int bottom = MIN((int)VIDEO_SCALE_H(_viewport.dims), (int)texture.height - y);
+
+   if (right <= left || bottom <= top)
+      return false;
+   *rect = MTLRegionMake2D(x + left, y + top, right - left, bottom - top);
+   *at   = VIDEO_SCALE_PACK(left, top);
+   return true;
+}
+
+/* The pixels in @rect of @texture, once every frame committed so far has
+ * been drawn: a true read-back, which has to wait. In rows of @pitch, good
+ * until the next one, NULL when it failed. */
+- (const uint8_t *)_read:(id<MTLTexture>)texture rect:(MTLRegion)rect
+                     bpp:(NSUInteger)bpp pitch:(NSUInteger *)pitch
+{
+   NSUInteger length;
+   id<MTLCommandBuffer> cb;
+   id<MTLBlitCommandEncoder> bce;
+
+   _readIdle = 0;
+   *pitch    = rect.size.width * bpp;
+   length    = *pitch * rect.size.height;
+   if (_readBuffer.length < length)
+      RARCH_ASSIGN(_readBuffer, RARCH_AUTORELEASE_R(
+               [_device newBufferWithLength:length
+                                    options:MTLResourceStorageModeShared]));
+   if (!_readBuffer || !(cb = [_commandQueue commandBuffer]))
+      return NULL;
+   bce = [cb blitCommandEncoder];
+   [bce copyFromTexture:texture sourceSlice:0 sourceLevel:0
+           sourceOrigin:rect.origin sourceSize:rect.size toBuffer:_readBuffer
+      destinationOffset:0 destinationBytesPerRow:*pitch
+      destinationBytesPerImage:length];
+   [bce endEncoding];
+   [cb commit];
+   [cb waitUntilCompleted];
+   if (cb.status != MTLCommandBufferStatusCompleted)
+      return NULL;
+   return (const uint8_t *)_readBuffer.contents;
+}
+
+/* The viewport as BGRX rows from the top, for a recording, or as BGR rows
+ * from the bottom, for a screenshot. What overscan has outside the screen
+ * is black; the screenshot task crops it off. */
 - (bool)readBackBuffer:(uint8_t *)buffer bgrx:(bool)bgrx
 {
-   /* Record BGRA directly. Screenshots need BGR and a vertical flip.
-    *
-    * Batch screenshot reads into bounded chunks to avoid one Metal
-    * call per scanline. Small captures stay on the stack. */
-#define METAL_READBACK_CHUNK (1024 * 1024)
-   size_t y;
-   NSUInteger rowBytes, dstStride, chunkRows, chunkBytes;
-   uint8_t *dst;
-   uint8_t  stackRow[16 * 1024];
-   uint8_t *row        = stackRow;
-   uint8_t *heapRow    = NULL;
-   /* Texture we actually pull rows from.  In SDR mode this is _backBuffer
-    * directly (BGRA8Unorm drawable).  In HDR mode it's _hdrReadbackTex,
-    * populated by the tonemap pipeline below — the drawable itself is
-    * RGB10A2Unorm or RGBA16Float and can't be read as BGRA8.
-    * This is the key read_viewport fix for the HDR off / HDR10 / scRGB
-    * tri-state: all three modes converge on the same BGRA8 path here. */
-   id<MTLTexture> srcTex = _backBuffer;
+   id<MTLTexture> texture = _backBuffer;
+   unsigned width         = VIDEO_SCALE_W(_viewport.dims);
+   unsigned height        = VIDEO_SCALE_H(_viewport.dims);
+   NSUInteger stride      = (NSUInteger)width * (bgrx ? 4 : 3);
+   const uint8_t *src;
+   NSUInteger pitch, y;
+   MTLRegion rect;
+   unsigned at;
 
-   if (!buffer || !_captureEnabled || _backBuffer == nil
-         || !VIDEO_SCALE_W(_viewport.dims) || !VIDEO_SCALE_H(_viewport.dims))
-      return NO;
+   if (!buffer || !_captureEnabled || !texture || !width || !height)
+      return false;
 
 #if METAL_HDR_AVAILABLE
    if (_hdrEnabled)
-   {
-      /* Size the readback texture to match the drawable (which is what
-       * _backBuffer points at during an active frame).  viewport.width/x
-       * etc. index into it after the copy. */
-      [self resizeHDRResourcesForWidth:_backBuffer.width height:_backBuffer.height];
-      if (!_hdrReadbackTex)
-      {
-         RARCH_WARN("[Metal] HDR readback: no landing pad texture.\n");
-         return NO;
-      }
-      [self _runHDRTonemapForReadbackInto:_hdrReadbackTex];
-      srcTex = _hdrReadbackTex;
-   }
+      texture = [self _tonemapBackBuffer];
 #endif
-
-   if (srcTex.pixelFormat != MTLPixelFormatBGRA8Unorm)
+   if (texture.pixelFormat != MTLPixelFormatBGRA8Unorm)
    {
       RARCH_WARN("[Metal] Unexpected pixel format %d for readback.\n",
-                 (int)srcTex.pixelFormat);
-      return NO;
+            (int)texture.pixelFormat);
+      return false;
    }
 
-   if (bgrx)
+   if (![self _visible:texture rect:&rect at:&at])
    {
-      /* Metal writes the visible rectangle into the caller's top-down
-       * rows. Keep the viewport pitch even where overscan clips it. */
-      int w = (int)VIDEO_SCALE_W(_viewport.dims);
-      int h = (int)VIDEO_SCALE_H(_viewport.dims);
-      int x = VIDEO_POS_X(_viewport.pos);
-      int y0 = VIDEO_POS_Y(_viewport.pos);
-      int left = x < 0 ? -x : 0;
-      int top = y0 < 0 ? -y0 : 0;
-      int right = MIN(w, (int)srcTex.width - x);
-      int bottom = MIN(h, (int)srcTex.height - y0);
-      size_t stride = (size_t)w * 4;
-      if (left || top || right < w || bottom < h)
-         memset(buffer, 0, stride * h);
-      if (right > left && bottom > top)
-         [srcTex getBytes:buffer + (size_t)top * stride + left * 4
-              bytesPerRow:stride
-               fromRegion:MTLRegionMake2D(x + left, y0 + top,
-                          right - left, bottom - top)
-              mipmapLevel:0];
-      return YES;
+      memset(buffer, 0, stride * height);
+      return true;
    }
+   if (!(src = [self _read:texture rect:rect bpp:4 pitch:&pitch]))
+      return false;
+   if (rect.size.width != width || rect.size.height != height)
+      memset(buffer, 0, stride * height);
 
-   rowBytes  = srcTex.width * 4;
-
-   /* Chunk geometry: whole rows only, at least one row, at most
-    * METAL_READBACK_CHUNK bytes.  Small captures fit the stack
-    * buffer outright; anything larger takes a single bounded heap
-    * allocation for the whole readback. */
-   chunkRows = 1;
-   if (rowBytes < METAL_READBACK_CHUNK)
-      chunkRows = METAL_READBACK_CHUNK / rowBytes;
-   chunkRows = MIN(chunkRows, (NSUInteger)VIDEO_SCALE_H(_viewport.dims));
-   chunkBytes = chunkRows * rowBytes;
-   if (chunkBytes > sizeof(stackRow))
+   for (y = 0; y < rect.size.height; y++, src += pitch)
    {
-      heapRow = (uint8_t *)malloc(chunkBytes);
-      if (heapRow)
-         row = heapRow;
+      NSUInteger row = VIDEO_SCALE_H(at) + y;
+      if (bgrx)
+         memcpy(buffer + row * stride + VIDEO_SCALE_W(at) * 4, src, pitch);
       else
       {
-         /* Degrade to whatever number of whole rows the stack
-          * buffer holds; fail only if not even one row fits. */
-         chunkRows = sizeof(stackRow) / rowBytes;
-         if (!chunkRows)
-            return NO;
-      }
-   }
-
-   dstStride = VIDEO_SCALE_W(_viewport.dims) * 3;
-   dst       = buffer + (VIDEO_SCALE_H(_viewport.dims) - 1) * dstStride;
-
-   /* With "Smart"/"Overscale" integer scaling the viewport deliberately
-    * overscans the drawable: _viewport.x / _viewport.y may be negative and
-    * _viewport.width / _viewport.height may exceed the source texture.
-    * Indexing srcTex at the raw viewport offsets then walks off the texture
-    * (Metal asserts "Region height OOB" on AGX and segfaults inside the AMD
-    * driver, see issue #19038), and the in-row copy reads past the scratch
-    * row.  Clamp every access to the texture bounds and leave the off-screen
-    * remainder black; the screenshot task crops the saved image back to the
-    * on-screen size afterwards. */
-   {
-      int texW      = (int)srcTex.width;
-      int texH      = (int)srcTex.height;
-      int chunkBase = 0;  /* first source row currently in the chunk */
-      int chunkEnd  = 0;  /* one past the last source row in the chunk */
-      /* Output-column span [colStart, colEnd) whose source column
-       * (_viewport.x + x) lands inside [0, texW). */
-      int colStart = -VIDEO_POS_X(_viewport.pos);
-      int colEnd   = texW - VIDEO_POS_X(_viewport.pos);
-      if (colStart < 0)
-         colStart = 0;
-      if (colEnd > (int)VIDEO_SCALE_W(_viewport.dims))
-         colEnd   = (int)VIDEO_SCALE_W(_viewport.dims);
-
-      for (y = 0; y < VIDEO_SCALE_H(_viewport.dims); y++, dst -= dstStride)
-      {
-         size_t x;
-         const uint8_t *src_row;
-         int    srcRow = VIDEO_POS_Y(_viewport.pos) + (int)y;
-
-         /* Row entirely outside the texture (top/bottom overscan) or no
-          * horizontally-visible columns: emit a black scanline. */
-         if (srcRow < 0 || srcRow >= texH || colEnd <= colStart)
+         NSUInteger x;
+         uint8_t *dst = buffer + (height - 1 - row) * stride
+            + VIDEO_SCALE_W(at) * 3;
+         for (x = 0; x < rect.size.width; x++, dst += 3)
          {
-            memset(dst, 0, dstStride);
-            continue;
-         }
-
-         /* Refill the chunk when the needed row is outside it.  The
-          * visible source rows advance monotonically with y, so each
-          * row is fetched exactly once. */
-         if (srcRow < chunkBase || srcRow >= chunkEnd)
-         {
-            chunkBase = srcRow;
-            chunkEnd  = srcRow + (int)MIN(chunkRows, VIDEO_SCALE_H(_viewport.dims) - y);
-            if (chunkEnd > texH)
-               chunkEnd = texH;
-            [srcTex getBytes:row
-                 bytesPerRow:rowBytes
-                  fromRegion:MTLRegionMake2D(0, (NSUInteger)chunkBase,
-                                             (NSUInteger)texW,
-                                             (NSUInteger)(chunkEnd - chunkBase))
-                 mipmapLevel:0];
-         }
-         src_row = row + (size_t)(srcRow - chunkBase) * rowBytes;
-
-         /* Black out left/right overscan before copying the visible span. */
-         if (colStart > 0 || colEnd < (int)VIDEO_SCALE_W(_viewport.dims))
-            memset(dst, 0, dstStride);
-
-         for (x = (size_t)colStart; x < (size_t)colEnd; x++)
-         {
-            int srcCol     = VIDEO_POS_X(_viewport.pos) + (int)x;
-            dst[3 * x + 0] = src_row[4 * srcCol + 0];
-            dst[3 * x + 1] = src_row[4 * srcCol + 1];
-            dst[3 * x + 2] = src_row[4 * srcCol + 2];
+            dst[0] = src[4 * x + 0];
+            dst[1] = src[4 * x + 1];
+            dst[2] = src[4 * x + 2];
          }
       }
    }
-
-   free(heapRow);
-
-   return YES;
-#undef METAL_READBACK_CHUNK
+   /* A recording is back for the next frame */
+   if (!bgrx)
+      RARCH_RELEASE_NIL(_readBuffer);
+   return true;
 }
+/* METAL_READBACK_END */
 
 #if METAL_HDR_AVAILABLE
+/* As it is encoded, without a tonemap: PQ codes of 16 bits, rows from the
+ * bottom */
 - (bool)readViewportHDR:(uint16_t *)buffer
                  maxCLL:(float *)outMaxCLL
                 maxFALL:(float *)outMaxFALL
                 isSCRGB:(bool *)outIsSCRGB
 {
-#define METAL_READBACK_CHUNK (1024 * 1024)
-   size_t y;
-   NSUInteger rowBytes, chunkRows, chunkBytes;
-   uint16_t *dst;
-   size_t dstStride;
-   uint8_t  stackRow[32 * 1024];
-   uint8_t *row     = stackRow;
-   uint8_t *heapRow = NULL;
-   bool     isSCRGB;
    hdr_readback_light_t light = {0};
-   id<MTLTexture> srcTex = _backBuffer;
+   id<MTLTexture> texture     = _backBuffer;
+   unsigned width             = VIDEO_SCALE_W(_viewport.dims);
+   unsigned height            = VIDEO_SCALE_H(_viewport.dims);
+   NSUInteger stride          = (NSUInteger)width * 3;
+   bool scrgb                 = texture.pixelFormat == MTLPixelFormatRGBA16Float;
+   NSUInteger pitch, y;
+   MTLRegion rect;
+   unsigned at;
 
-   if (!buffer || !_hdrEnabled || !_captureEnabled || srcTex == nil
-         || !VIDEO_SCALE_W(_viewport.dims) || !VIDEO_SCALE_H(_viewport.dims))
-      return NO;
+   if (     !buffer || !_hdrEnabled || !_captureEnabled || !texture
+         || !width || !height
+         || (!scrgb && texture.pixelFormat != MTLPixelFormatRGB10A2Unorm))
+      return false;
 
-   if (srcTex.pixelFormat == MTLPixelFormatRGBA16Float)
-      isSCRGB = true;
-   else if (srcTex.pixelFormat == MTLPixelFormatRGB10A2Unorm)
-      isSCRGB = false;
+   if (![self _visible:texture rect:&rect at:&at])
+      memset(buffer, 0, stride * height * sizeof(*buffer));
    else
-      return NO;
-
-   /* Native rows: 8 bytes/px for RGBA16F, 4 for RGB10A2.  Fetched in
-    * bounded multi-row chunks like readBackBuffer: -- one Metal call
-    * per chunk instead of one per scanline. */
-   rowBytes  = srcTex.width * (isSCRGB ? 8 : 4);
-   chunkRows = 1;
-   if (rowBytes < METAL_READBACK_CHUNK)
-      chunkRows = METAL_READBACK_CHUNK / rowBytes;
-   chunkRows = MIN(chunkRows, (NSUInteger)VIDEO_SCALE_H(_viewport.dims));
-   chunkBytes = chunkRows * rowBytes;
-   if (chunkBytes > sizeof(stackRow))
    {
-      heapRow = (uint8_t *)malloc(chunkBytes);
-      if (heapRow)
-         row = heapRow;
-      else
+      const uint8_t *src = [self _read:texture rect:rect bpp:scrgb ? 8 : 4
+                                 pitch:&pitch];
+      if (!src)
+         return false;
+      if (rect.size.width != width || rect.size.height != height)
+         memset(buffer, 0, stride * height * sizeof(*buffer));
+      for (y = 0; y < rect.size.height; y++, src += pitch)
       {
-         chunkRows = sizeof(stackRow) / rowBytes;
-         if (!chunkRows)
-            return NO;
+         uint16_t *dst = buffer
+            + (height - 1 - VIDEO_SCALE_H(at) - y) * stride
+            + VIDEO_SCALE_W(at) * 3;
+         if (scrgb)
+            hdr_readback_row_half(dst, (const uint16_t *)src,
+                  (unsigned)rect.size.width, &light);
+         else
+            hdr_readback_row_pq10(dst, (const uint32_t *)src,
+                  (unsigned)rect.size.width, false, &light);
       }
+      RARCH_RELEASE_NIL(_readBuffer);
    }
-
-   dstStride = (size_t)VIDEO_SCALE_W(_viewport.dims) * 3;
-   dst       = buffer + (size_t)(VIDEO_SCALE_H(_viewport.dims) - 1) * dstStride;
-
-   /* Same overscan clamping as readViewport: (issue #19038): off-texture
-    * rows / columns are written as black (PQ code 0). */
-   {
-      int texW      = (int)srcTex.width;
-      int texH      = (int)srcTex.height;
-      int chunkBase = 0;
-      int chunkEnd  = 0;
-      int colStart  = -VIDEO_POS_X(_viewport.pos);
-      int colEnd    = texW - VIDEO_POS_X(_viewport.pos);
-      if (colStart < 0)
-         colStart = 0;
-      if (colEnd > (int)VIDEO_SCALE_W(_viewport.dims))
-         colEnd   = (int)VIDEO_SCALE_W(_viewport.dims);
-
-      for (y = 0; y < VIDEO_SCALE_H(_viewport.dims); y++, dst -= dstStride)
-      {
-         const uint8_t *src_row;
-         int    srcRow = VIDEO_POS_Y(_viewport.pos) + (int)y;
-
-         if (srcRow < 0 || srcRow >= texH || colEnd <= colStart)
-         {
-            memset(dst, 0, dstStride * sizeof(uint16_t));
-            continue;
-         }
-
-         if (srcRow < chunkBase || srcRow >= chunkEnd)
-         {
-            chunkBase = srcRow;
-            chunkEnd  = srcRow + (int)MIN(chunkRows, VIDEO_SCALE_H(_viewport.dims) - y);
-            if (chunkEnd > texH)
-               chunkEnd = texH;
-            [srcTex getBytes:row
-                 bytesPerRow:rowBytes
-                  fromRegion:MTLRegionMake2D(0, (NSUInteger)chunkBase,
-                                             (NSUInteger)texW,
-                                             (NSUInteger)(chunkEnd - chunkBase))
-                 mipmapLevel:0];
-         }
-         src_row = row + (size_t)(srcRow - chunkBase) * rowBytes;
-
-         if (colStart > 0 || colEnd < (int)VIDEO_SCALE_W(_viewport.dims))
-            memset(dst, 0, dstStride * sizeof(uint16_t));
-
-         {
-            size_t   at    = (size_t)(VIDEO_POS_X(_viewport.pos) + colStart);
-            unsigned count = (unsigned)(colEnd - colStart);
-            if (isSCRGB)
-               hdr_readback_row_half(dst + 3 * colStart,
-                     (const uint16_t *)src_row + 4 * at, count, &light);
-            else
-               hdr_readback_row_pq10(dst + 3 * colStart,
-                     (const uint32_t *)src_row + at, count, false, &light);
-         }
-      }
-   }
-
-   free(heapRow);
-#undef METAL_READBACK_CHUNK
 
    if (outMaxCLL)
       *outMaxCLL  = light.max;
    if (outMaxFALL)
-      *outMaxFALL = hdr_readback_average(&light,
-            VIDEO_SCALE_W(_viewport.dims), VIDEO_SCALE_H(_viewport.dims));
+      *outMaxFALL = hdr_readback_average(&light, width, height);
    if (outIsSCRGB)
-      *outIsSCRGB = isSCRGB;
-   return YES;
+      *outIsSCRGB = scrgb;
+   return true;
 }
 #endif /* METAL_HDR_AVAILABLE */
 
@@ -4227,14 +4094,6 @@ static void metal_effect_free(metal_effect_t *fx)
 
    if (_blitCommandBuffer)
    {
-#if TARGET_OS_OSX
-      if (_captureEnabled)
-      {
-         id<MTLBlitCommandEncoder> bce = [_blitCommandBuffer blitCommandEncoder];
-         [bce synchronizeResource:_backBuffer];
-         [bce endEncoding];
-      }
-#endif
       /* Pending blits for mipmaps or render passes for slang shaders.
        * Metal command queues guarantee commit-order execution, so we don't
        * need to block the CPU waiting for completion. */
@@ -5668,7 +5527,6 @@ static void metal_font_flush(metal_font_t *font)
       return;
 
    id<MTLRenderCommandEncoder> rce = font->context.rce;
-   [rce pushDebugGroup:@"render fonts"];
 
    [font->context resetRenderViewport:kFullscreenViewport];
    id<MTLRenderPipelineState> state = (font->context.hdrEnabled && font->state_f16)
@@ -5686,7 +5544,6 @@ static void metal_font_flush(metal_font_t *font)
    [rce setFragmentTexture:font->texture atIndex:TextureIndexColor];
    [rce setFragmentSamplerState:font->sampler atIndex:SamplerIndexDraw];
    [rce drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:font->vertices];
-   [rce popDebugGroup];
 
    font->vertices = 0;
 }
@@ -8373,8 +8230,7 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
    if (!enabled)
       _context.captureEnabled = YES;
 
-   if (!isIdle)
-      video_driver_cached_frame();
+   video_driver_cached_frame();
 
    res = [_context readViewportHDR:buffer
                             maxCLL:&maxCLL
