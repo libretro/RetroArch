@@ -17,6 +17,11 @@
 #include "../../defaults.h"
 #include "../../file_path_special.h"
 
+/* Builds under another title ID keep their users' data apart. */
+#ifndef PS3_USER_DIR_NAME
+#define PS3_USER_DIR_NAME "retroarch"
+#endif
+
 /* name: below the user directory. legacy: below USRDIR in the shared
  * layout, NULL where that layout left the directory unset. migrate:
  * copied to a user on their first boot. */
@@ -81,7 +86,7 @@ bool ps3_user_paths_init(unsigned user_id)
       return false;
 
    snprintf(user_dir, sizeof(user_dir),
-         "/dev_hdd0/home/%08u/retroarch", user_id);
+         "/dev_hdd0/home/%08u/" PS3_USER_DIR_NAME, user_id);
    for (i = 0; i < PS3_ARRAY_SIZE(ps3_user_dirs); i++)
       fill_pathname_join(g_defaults.dirs[ps3_user_dirs[i].dir], user_dir,
             ps3_user_dirs[i].name, sizeof(g_defaults.dirs[0]));

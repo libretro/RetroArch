@@ -63,10 +63,12 @@
 #include "../../network/netplay/netplay.h"
 #endif
 
+#ifndef EMULATOR_CONTENT_DIR
 #ifdef __PSL1GHT__
 #define EMULATOR_CONTENT_DIR "SSNE10001"
 #else
 #define EMULATOR_CONTENT_DIR "SSNE10000"
+#endif
 #endif
 
 #ifdef __PSL1GHT__
