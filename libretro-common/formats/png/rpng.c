@@ -4440,23 +4440,27 @@ static int rpng_load_image_argb_process_inflate_init(
       size_t free_sp = flat ? contig
          : process->ring_size - (rel - process->restore_buf_size);
       size_t bound   = process->avail_out;
+      /* A completed file walk has every span available. Row sinks can
+       * then wait for history to drain without waiting for more input.
+       * External APNG slices can have IEND before their payload. */
+      bool complete = (rpng->flags & RPNG_FLAG_HAS_IEND) && !rpng->idat_base;
+      bool can_wait = !rpng->rows || complete;
       /* Direct RGBA unfilters into separate pixels. A complete raw
        * ring can double as inflate history across any number of fills.
        * If pixels share the ring allocation, require the full input
        * up front so no partial fill is unfiltered over live history. */
       bool direct_ring = !flat
          && process->ring_size <= 2 * RPNG_INFLATE_SLICE + 1024
-         && (process->inflate_alloc ||
-               ((rpng->flags & RPNG_FLAG_HAS_IEND) && !rpng->idat_base))
+         && (process->inflate_alloc || complete)
          && rpng_unfilter_direct(&rpng->ihdr, process);
       /* A single binding can supply its own history even below the
-       * wrap minimum. Keep non-direct row callbacks incremental. */
-      bool single = (!rpng->rows || direct_ring)
+       * wrap minimum. Direct rows never overwrite raw samples. */
+      bool single = (can_wait || direct_ring)
          && process->ring_size == process->inflate_buf_size
          && process->ring_size <= 2 * RPNG_INFLATE_SLICE + 1024;
       /* Leave room for 32 KiB of history, a held predictor and two
        * unfiltered rows, with space to refill after a wrap. */
-      bool delayed = !rpng->rows && !rpng->ihdr.interlace
+      bool delayed = can_wait && !rpng->ihdr.interlace
          && process->inflate_alloc && process->ring_size < process->inflate_buf_size
          && process->ring_size >= 2 * RPNG_INFLATE_SLICE
          && process->pitch < RPNG_INFLATE_SLICE / 4
