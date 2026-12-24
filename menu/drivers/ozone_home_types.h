@@ -1,8 +1,8 @@
 /* Home is a projection of visible menu entries and tabs. Only the main
  * thread resolves playlists and dispatches actions. */
 #define OZONE_HOME_RECENT 12
-/* 9 x 6 plus a partial row on 4:3 screens. Control hits begin at 64. */
-#define OZONE_HOME_PAGE 63
+/* Allow partial rows at both edges during a swipe. */
+#define OZONE_HOME_PAGE 80
 #define OZONE_HOME_DOCK 8
 enum ozone_home_id
 {
@@ -22,7 +22,7 @@ typedef struct ozone_home_item
 
 enum ozone_grid_control
 {
-   OZ_GRID_TILES = 0, OZ_GRID_GAMES = 64, OZ_GRID_LISTS,
+   OZ_GRID_TILES = 0, OZ_GRID_GAMES = OZONE_HOME_PAGE + 1, OZ_GRID_LISTS,
    OZ_GRID_FILTER, OZ_GRID_SORT, OZ_GRID_ZOOM, OZ_GRID_DISMISS, OZ_GRID_CHOICE
 };
 
@@ -49,7 +49,9 @@ typedef struct ozone_grid
    retro_time_t zoom_time;
    int zoom_x, zoom_y, zoom_w, zoom_pad;
    int tab_x, tab_y, tab_w, rail, bottom, menu_x, menu_y, menu_w, line;
-   int scroll_rows, drag_rows;
+   int scroll_rows, drag_pixels, offset;
+   float position, destination, velocity;
+   retro_time_t scroll_time, sample_time;
    bool lists, dirty, reading, tracking, scrolling;
 } ozone_grid_t;
 

@@ -445,9 +445,9 @@ static void ozone_home_grid_layout(ozone_handle_t *ozone, unsigned dims)
    h->pitch = MAX(4, (int)roundf(pitch));
    gap = MAX(3, h->pitch / 22);
    h->size = h->pitch - gap;
-   /* Reserve one extra row for the clipped preview. */
+   /* Reserve both clipped edges. */
    visible = MAX(1, (b->bottom - h->top + gap) / h->pitch);
-   h->page_size = h->columns * MIN(visible, OZONE_HOME_PAGE / h->columns - 1);
+   h->page_size = h->columns * MIN(visible, OZONE_HOME_PAGE / h->columns - 2);
    left = (w + b->rail - (int)h->columns * h->pitch + gap) * 0.5f;
    b->grid_left += (left - b->grid_left) * blend;
    h->left = (int)roundf(MAX((float)b->rail, MIN(b->grid_left, 2 * left - b->rail)));
@@ -484,7 +484,7 @@ static void ozone_home_grid_page(ozone_handle_t *ozone, playlist_t *pl,
    if (h->press != OZ_GRID_ZOOM)
       h->press = -1;
    h->lower = false;
-   for (i = h->page_start; i < h->total && h->count < h->page_size + h->columns; i++)
+   for (i = h->page_start; i < h->total && h->count < h->page_size + 2 * h->columns; i++)
    {
       unsigned idx = i;
       if (!b->lists)
@@ -584,8 +584,9 @@ static int ozone_home_hit(const ozone_home_t *h, int x, int y)
       int control = ozone_grid_hit(h, x, y);
       if (control >= 0)
          return control;
-      if (y >= h->browser.bottom)
+      if (y < h->top || y >= h->browser.bottom)
          return -1;
+      dy += h->browser.offset;
       if (dx < 0 || dy < 0 || dx / h->pitch >= (int)h->columns
             || dx % h->pitch >= h->size || dy % h->pitch >= h->size)
          return -1;
@@ -659,33 +660,46 @@ static void ozone_grid_drag(ozone_home_t *h, int x, int y, bool swipe)
    ozone_grid_t *b = &h->browser;
    int dy = VIDEO_POS_Y(h->press_pos) - y;
    int dx = VIDEO_POS_X(h->press_pos) - x;
-   int rows;
+   retro_time_t now = menu_driver_get_current_time();
+   int motion = dy - b->drag_pixels;
 
    if (!b->scrolling && !swipe &&
-         (abs(dy) <= MAX(6, h->pitch / 16) || abs(dy) <= abs(dx)))
+         (abs(dy) <= MAX(4, h->pitch / 40) || abs(dy) <= abs(dx)))
       return;
 
    b->scrolling = true;
    h->dragged = true;
-   rows = (int)roundf((float)dy / h->pitch);
-   if (!rows && swipe && dy)
-      rows = dy > 0 ? 1 : -1;
-   b->scroll_rows += rows - b->drag_rows;
-   b->drag_rows = rows;
+   if (motion)
+   {
+      float dt = MAX(1000, now - b->sample_time);
+      float speed = motion * 1000000.0f / dt;
+      b->velocity += (speed - b->velocity) * (1.0f - expf(-dt / 40000.0f));
+      b->sample_time = now;
+      b->destination += motion;
+      b->drag_pixels = dy;
+   }
 }
 
-/* Move the viewport directly, retaining the selected screen position
- * unless the last row is incomplete. */
-static bool ozone_grid_scroll(ozone_home_t *h)
+/* Keep the fractional row separate from the page of visible entries. */
+static bool ozone_grid_scroll(ozone_home_t *h, bool reduce_motion)
 {
    ozone_grid_t *b = &h->browser;
-   int delta = b->scroll_rows;
-   unsigned last, start;
+   retro_time_t now = menu_driver_get_current_time();
+   float dt = MAX(0, now - b->scroll_time);
+   unsigned last = h->total > h->page_size
+         ? (h->total - h->page_size + h->columns - 1) / h->columns : 0;
+   float limit = (float)last * h->pitch;
+   unsigned start;
+   b->scroll_time = now;
+   b->destination += b->scroll_rows * h->pitch;
    b->scroll_rows = 0;
-   if (!delta || h->total <= h->page_size)
-      return false;
-   last = (h->total - h->page_size + h->columns - 1) / h->columns;
-   start = MAX(0, MIN((int)last, (int)(h->page_start / h->columns) + delta));
+   b->destination = MIN(limit, MAX(0.0f, b->destination));
+   b->position += (b->destination - b->position) * (reduce_motion ? 1.0f :
+         1.0f - expf(-dt / (b->scrolling ? 12000.0f : 65000.0f)));
+   if (fabsf(b->destination - b->position) < 0.5f)
+      b->position = b->destination;
+   start = (unsigned)roundf(b->position) / h->pitch;
+   b->offset = (int)roundf(b->position) % h->pitch;
    start *= h->columns;
    if (start == h->page_start)
       return false;
@@ -693,6 +707,11 @@ static bool ozone_grid_scroll(ozone_home_t *h)
    h->page_start = start;
    h->tile = MIN(h->tile, h->total - start - 1);
    return true;
+}
+
+static unsigned ozone_cover_slot(const ozone_home_t *h, unsigned i)
+{
+   return h->grid ? (h->page_start + i) % OZONE_HOME_PAGE : i;
 }
 
 static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
@@ -757,7 +776,7 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
          pl = ozone_home_catalog_step(ozone, settings, pl);
          if (h->catalog && h->catalog->view && !b->lists && before != playlist_size(pl))
          {
-            if (h->count < h->page_size + h->columns)
+            if (h->count < h->page_size + 2 * h->columns)
                initial = true;
             else
                h->total = (unsigned)playlist_size(pl);
@@ -774,16 +793,40 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
       {
          unsigned columns = h->columns, size = h->page_size;
          unsigned first = h->page_start;
+         int pitch = h->pitch;
          ozone_home_grid_layout(ozone, dims);
+         if (pitch != h->pitch)
+         {
+            b->position = b->destination = (float)(first / h->columns) * h->pitch;
+            b->offset = 0;
+         }
          if (b->tracking && (ozone->pointer.flags & MENU_INP_PTR_FLG_PRESSED))
             ozone_grid_drag(h, VIDEO_POS_X(ozone->pointer.pos),
                   VIDEO_POS_Y(ozone->pointer.pos), false);
-         if (ozone_grid_scroll(h))
-            initial = true;
+         if (!initial && columns == h->columns && size == h->page_size
+               && ozone_grid_scroll(h, ozone->reduce_motion))
+         {
+            /* Keep pending requests at stable addresses for overlapping rows. */
+            unsigned old_count = h->count;
+            if (h->covers)
+               for (i = 0; i < old_count; i++)
+               {
+                  unsigned slot = (first + i) % OZONE_HOME_PAGE;
+                  if (first + i >= h->page_start &&
+                        first + i < h->page_start + h->page_size + 2 * h->columns)
+                     continue;
+                  gfx_thumbnail_reset(&h->covers[slot]);
+                  h->attempts[slot] = 0;
+               }
+            ozone_home_grid_page(ozone, pl, rows);
+         }
          if (initial || (h->count && h->tile >= h->count)
                || columns != h->columns || size != h->page_size)
          {
             ozone_home_grid_page(ozone, pl, rows);
+            b->position = b->destination = (float)(h->page_start / h->columns) * h->pitch;
+            b->offset = 0;
+            b->scroll_time = menu_driver_get_current_time();
             if (initial || first != h->page_start)
                ozone_home_clear_covers(h);
             initial = true;
@@ -832,8 +875,9 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
             PLAYLIST_THUMBNAIL_MODE_BOXARTS, PLAYLIST_THUMBNAIL_MODE_TITLE_SCREENS,
             PLAYLIST_THUMBNAIL_MODE_SCREENSHOTS
          };
-         unsigned char *attempt = &h->attempts[i];
-         gfx_thumbnail_t *cover = &h->covers[i];
+         unsigned slot = ozone_cover_slot(h, i);
+         unsigned char *attempt = &h->attempts[slot];
+         gfx_thumbnail_t *cover = &h->covers[slot];
          if (cover->status == GFX_THUMBNAIL_STATUS_MISSING && *attempt + 1u < ARRAY_SIZE(types))
          {
             gfx_thumbnail_reset(cover);
@@ -1193,6 +1237,11 @@ static int ozone_home_input(ozone_handle_t *ozone, enum menu_action action,
    }
    if (h->grid)
    {
+      if (action != MENU_ACTION_NOOP && h->columns && !h->browser.tracking)
+      {
+         h->browser.destination = (float)(h->page_start / h->columns) * h->pitch;
+         h->browser.scroll_rows = 0;
+      }
       if (ozone_grid_input(ozone, action))
          return 0;
       if (action == MENU_ACTION_CANCEL)
@@ -1284,8 +1333,12 @@ static int ozone_home_release(ozone_handle_t *ozone, unsigned x, unsigned y,
       /* A short, slow drag may not meet the input driver's flick threshold. */
       ozone_grid_drag(h, x, y, swipe ||
             (abs(dy) > abs(dx) && abs(dy) > MAX(slop, h->pitch / 5)));
-      if (b->scrolling)
+      if (b->scrolling || h->dragged)
       {
+         float glide = menu_driver_get_current_time() - b->sample_time < 70000
+               && !ozone->reduce_motion ? b->velocity * 0.16f / h->pitch : 0.0f;
+         b->destination = roundf(b->destination / h->pitch +
+               MAX(-4.0f, MIN(4.0f, glide))) * h->pitch;
          b->scrolling = false;
          return 0;
       }
@@ -1723,8 +1776,8 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
          return;
       }
       if (clip)
-         gfx_display_scissor_begin(disp, userdata, dims, 0, 0,
-               VIDEO_SCALE_PACK(w, MAX(1, h->browser.bottom - pad)));
+         gfx_display_scissor_begin(disp, userdata, dims, 0, h->top - pad,
+               VIDEO_SCALE_PACK(w, MAX(1, h->browser.bottom - h->top)));
    }
    else if (!h->lower && h->tiles[h->tile].id != OZ_HOME_GRID)
       ozone_home_text(ozone, dims, h->tiles[h->tile].label, w / 2,
@@ -1735,7 +1788,7 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
    {
       const ozone_home_item_t *item = &h->tiles[i];
       int x = ozone_home_tile_x(h, i);
-      int y = h->top + (h->grid ? (int)(i / h->columns) * h->pitch : 0);
+      int y = h->top + (h->grid ? (int)(i / h->columns) * h->pitch - h->browser.offset : 0);
       bool focused = !h->lower && !h->browser.focus && h->tile == i;
       static const unsigned palette[] = {
          0xFF9864, 0x65BDF6, 0xAE94FF, 0x57DBBC, 0xFF7096, 0xFFD269
@@ -1743,6 +1796,8 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
       uint32_t rgb = item->id == OZ_HOME_RECENT ? palette[item->seed % ARRAY_SIZE(palette)]
             : ozone_home_style[item->id].color;
       float tint[16];
+      if (h->grid && (y >= h->browser.bottom || y + size < h->top))
+         continue;
       ozone_home_tint(tint, rgb);
       if (item->id == OZ_HOME_RECENT && ozone->theme == &ozone_theme_light)
       {
@@ -1754,7 +1809,7 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
             tint[j + 2] *= 0.74f;
          }
       }
-      if (x + size < 0 || x >= w || (h->grid && !clip && i >= h->page_size))
+      if (x + size < 0 || x >= w || (h->grid && !clip && (y < h->top || y + size > h->browser.bottom)))
          continue;
       gfx_display_blend_begin(disp->dispctx, userdata);
       if (item->id == OZ_HOME_GRID)
@@ -1800,8 +1855,8 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
             x + size / 2, y + size / 2, size, ozone->theme->selection);
       gfx_display_blend_end(disp->dispctx, userdata);
       if (item->id == OZ_HOME_RECENT && h->covers
-            && h->covers[i].status == GFX_THUMBNAIL_STATUS_AVAILABLE)
-         gfx_thumbnail_draw(userdata, dims, &h->covers[i],
+            && h->covers[ozone_cover_slot(h, i)].status == GFX_THUMBNAIL_STATUS_AVAILABLE)
+         gfx_thumbnail_draw(userdata, dims, &h->covers[ozone_cover_slot(h, i)],
                x, y, VIDEO_SCALE_PACK(size, size), GFX_THUMBNAIL_ALIGN_CENTRE,
                1.0f, 1.0f, NULL);
       else
@@ -1837,7 +1892,7 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
             ozone_home_glyph(ozone, disp, userdata, dims, matrix, item->id,
                   center, middle, size / 2, tint);
          gfx_display_blend_end(disp->dispctx, userdata);
-         if (!h->grid || i < h->page_size)
+         if (!h->grid || clip || (y >= h->top && y + size <= h->browser.bottom))
             ozone_home_text(ozone, dims, item->id == OZ_HOME_RESUME
                   ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RESUME_CONTENT) : item->label,
                   center, y + size * 4 / 5, size - gap, h->grid && focused
@@ -1848,7 +1903,10 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
    if (h->grid)
    {
       if (clip)
+      {
+         font_flush(dims, &ozone->fonts.entries_label);
          disp->dispctx->scissor_end(userdata, dims);
+      }
       if (h->browser.popup || h->browser.focus == OZ_GRID_FILTER
             || h->browser.focus == OZ_GRID_SORT)
       {
@@ -1856,12 +1914,13 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
          font_flush(dims, &ozone->fonts.footer);
       }
       ozone_grid_bar(ozone, disp, userdata, dims, matrix, ink, accent, surface);
-      if (!h->browser.focus && !h->browser.popup && !h->browser.scrolling)
+      if (!h->browser.focus && !h->browser.popup && !h->browser.scrolling
+            && h->browser.position == h->browser.destination)
       {
          const char *label = h->tiles[h->tile].label;
          int line = MAX(1, h->browser.line * 3 / 4);
          int cx = ozone_home_tile_x(h, h->tile) + size / 2;
-         int y = h->top + (int)(h->tile / h->columns) * h->pitch + size + pad;
+         int y = h->top + (int)(h->tile / h->columns) * h->pitch - h->browser.offset + size + pad;
          int text_width = font_driver_get_message_width(ozone->fonts.entries_label.font,
                label, strlen(label), 1.0f);
          int radius = MAX(1, line / 4);

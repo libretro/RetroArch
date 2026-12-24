@@ -7761,6 +7761,55 @@ static bool ozone_settings_rail(const ozone_handle_t *ozone,
    return *bottom > *top;
 }
 
+static bool ozone_slider_row(const menu_rows_t *list, size_t i)
+{
+   const menu_file_list_cbs_t *cbs = list && i < list->size
+         ? (const menu_file_list_cbs_t*)list->list[i].actiondata : NULL;
+   return cbs && cbs->setting && menu_setting_slider_id(cbs->setting->enum_idx);
+}
+
+static void ozone_draw_slider(ozone_handle_t *ozone, gfx_display_t *disp,
+      void *userdata, unsigned dims, math_matrix_4x4 *matrix,
+      const struct menu_row_view *entry, int x, int y, int width, int height,
+      float fraction, float alpha, bool focused)
+{
+   int line = MAX(2, height / 14);
+   int radius = MAX(3, height * 3 / 10);
+   int thumb = 2 * radius;
+   int mark = (int)roundf(fraction * (width - thumb));
+   int cx = x + radius + mark;
+   int end = x + width - radius;
+   int ring = focused ? line + 1 : MAX(1, line / 3);
+   float idle[16] = COLOR_HEX_TO_FLOAT(0x929DA6, 0.42f * alpha);
+   float fill[16] = COLOR_HEX_TO_FLOAT(0x43C9EC, alpha);
+   float white[16] = COLOR_HEX_TO_FLOAT(0xFFFFFF, alpha);
+   float halo[16] = COLOR_HEX_TO_FLOAT(0x13D8EC, alpha);
+   uintptr_t circle = GFX_SURFACE_HANDLE(ozone->home.icons[OZ_HOME_CIRCLE]);
+
+   if (focused)
+   {
+      unsigned j;
+      for (j = 0; j < 8; j += 4)
+      {
+         halo[j] = 0.97f;
+         halo[j+1] = 0.45f;
+      }
+   }
+   if (cx < end)
+      gfx_display_draw_quad(disp, userdata, dims, cx, y - line / 2,
+            VIDEO_SCALE_PACK(end - cx, line), dims, idle, NULL);
+   if (mark)
+      gfx_display_draw_quad(disp, userdata, dims, x + radius, y - line / 2,
+            VIDEO_SCALE_PACK(mark, line), dims, fill, NULL);
+   gfx_display_blend_begin(disp->dispctx, userdata);
+   ozone_draw_icon(disp, userdata, dims, thumb + 2 * ring, thumb + 2 * ring,
+         circle, cx - radius - ring, y - radius - ring, 0, 1, focused ? halo : idle, matrix);
+   ozone_draw_icon(disp, userdata, dims, thumb, thumb, circle,
+         cx - radius, y - radius, 0, 1, white, matrix);
+   gfx_display_blend_end(disp->dispctx, userdata);
+   menu_input_meter_track(entry, x, y, width, height / 2, mark, thumb);
+}
+
 static void ozone_draw_entries(
       ozone_handle_t *ozone,
       const uintptr_t *icons_tex,
@@ -8044,8 +8093,10 @@ border_iterate:
       }
    }
 
-   /* Cursor(s) layer - current */
-   if (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+   /* Slider focus follows the thumb. */
+   if ((old_list || !ozone_slider_row(selection_buf,
+               hover_y ? ozone->pointer_entries_selection : selection)) &&
+         !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
          && !(ozone->home.panes.width && ozone->home.panes.focus))
       ozone_draw_cursor(
             ozone,
@@ -8060,7 +8111,8 @@ border_iterate:
             mymat);
 
    /* Old */
-   if (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR_OLD)
+   if ((old_list || !ozone_slider_row(selection_buf, selection_old))
+         && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR_OLD)
          && !(ozone->home.panes.width && ozone->home.panes.focus))
       ozone_draw_cursor(
             ozone,
@@ -8101,6 +8153,7 @@ border_iterate:
       ozone_node_t *node           = NULL;
       unsigned measured_value_width = 0;
       unsigned diagram_width = 0;
+      float slider = -1.0f;
       rarch_setting_t *choice_row = NULL;
       unsigned gutter = ozone->dimensions.entry_icon_padding * 6;
       unsigned label_width = entry_width > gutter ? entry_width - gutter : 0;
@@ -8255,7 +8308,23 @@ border_iterate:
          }
       }
 
-      if ((entry_selected || menu_shader_slider(e)) && !old_list && !cursor_in_sidebar && menu_setting_has_diagram_row(e, &choice_row))
+      if (!old_list && menu_setting_slider_id(e->enum_idx))
+         slider = menu_setting_meter_fraction(e);
+      if (slider >= 0.0f && slider <= 1.0f && label_width > 2 * button_height)
+      {
+         unsigned gap = ozone->dimensions.entry_icon_padding;
+         unsigned digits = font_driver_get_message_width(ozone->fonts.entries_label.font,
+               entry_value, strlen(entry_value), 1.0f);
+         digits = MAX(digits, MIN(label_width / 4, ozone->fonts.entries_label.glyph_width * 8));
+         if (digits + 2 * gap < label_width / 2)
+         {
+            measured_value_width = digits;
+            label_width -= digits + 2 * gap;
+            diagram_width = label_width * 3 / 5;
+            label_width -= diagram_width;
+         }
+      }
+      else if ((entry_selected || menu_shader_slider(e)) && !old_list && !cursor_in_sidebar && menu_setting_has_diagram_row(e, &choice_row))
       {
          unsigned gap = ozone->dimensions.entry_icon_padding;
          unsigned columns = menu_setting_has_fixed_diagram(e) ? 6 : 9;
@@ -8662,7 +8731,16 @@ border_iterate:
          }
       }
 
-      if (diagram_width)
+      if (diagram_width && slider >= 0.0f && slider <= 1.0f)
+         ozone_draw_slider(ozone, p_disp, userdata, video_dims, mymat, e,
+               (int)(ozone->dimensions_sidebar_width + entry_padding + entry_width)
+                  + (int)x_offset - (int)(2 * ozone->dimensions.entry_icon_padding
+                     + measured_value_width + diagram_width),
+               (int)((float)y + scroll_y + button_height * 0.5f),
+               diagram_width, button_height, slider, alpha,
+               entry_selected && !cursor_in_sidebar &&
+               !(ozone->home.panes.width && ozone->home.panes.focus));
+      else if (diagram_width)
          menu_setting_meter_draw_row(p_disp, userdata, video_dims, e,
                (int)(ozone->dimensions_sidebar_width + entry_padding + entry_width)
                   + (int)x_offset - (int)(2 * ozone->dimensions.entry_icon_padding
@@ -12619,7 +12697,8 @@ static int ozone_menu_entry_action(
       ozone->pointer.y_accel = 0.0f;
       ozone->wheel_notches = 0;
       ozone->entries_coasting = p->coasting = false;
-      if (action == MENU_ACTION_LEFT || action == MENU_ACTION_CANCEL)
+      if (action == MENU_ACTION_CANCEL || (action == MENU_ACTION_LEFT &&
+               (p->focus || !ozone_slider_row(MENU_LIST_GET_SELECTION(menu_st->entries.list, 0), i))))
       {
          ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
          if (action == MENU_ACTION_LEFT && p->focus)
@@ -14617,6 +14696,11 @@ static void ozone_render(void *data,
       bool over = VIDEO_POS_X(ozone->pointer.pos) < p->width
             && y > ozone->dimensions.header_height
             && y < (int)VIDEO_SCALE_H(dims) - ozone->dimensions.footer_height;
+      if (menu_slider_pointer_active())
+      {
+         p->focus = p->coasting = ozone->entries_coasting = false;
+         ozone->wheel_notches = 0;
+      }
       if (p->suppress_release)
       {
          menu_input->pointer.y_accel = 0.0f;
@@ -18656,8 +18740,15 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
       b->tracking = ozone->home.grid && !b->popup
             && (int)y >= ozone->home.top && (int)y < b->bottom;
       b->scrolling = false;
-      b->drag_rows = 0;
-      ozone->home.dragged = false;
+      /* A touch that stops a glide must not launch the tile underneath. */
+      ozone->home.dragged = b->tracking && b->destination != b->position;
+      b->drag_pixels = 0;
+      b->sample_time = menu_driver_get_current_time();
+      if (b->tracking)
+      {
+         b->velocity = 0;
+         b->destination = b->position;
+      }
       ozone->home.press = ozone_home_hit(&ozone->home, x, y);
       ozone->home.press_pos = VIDEO_POS_PACK(x, y);
       return 0;

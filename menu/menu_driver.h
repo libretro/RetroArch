@@ -1408,6 +1408,8 @@ static INLINE unsigned menu_slider_thumb_width(unsigned width)
 int menu_materialui_slider_index(enum msg_hash_enums id);
 #endif
 
+bool menu_slider_pointer_active(void);
+bool menu_setting_slider_id(enum msg_hash_enums id);
 /* Return the registered handle offset, or -1 for a preview-only meter. */
 int menu_slider_track(const struct menu_row_view *entry, int x, int y,
       int width, int radius, float fraction);
