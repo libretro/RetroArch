@@ -52,7 +52,6 @@ struct rpng_ext_span
 enum rpng_pool_slot
 {
    RPNG_POOL_RING = 0,   /* the inflate ring                         */
-   RPNG_POOL_PASS,       /* the Adam7 pass buffer                     */
    RPNG_POOL_OUT,        /* the decoded image, given back by the caller */
    RPNG_POOL_SLOTS
 };

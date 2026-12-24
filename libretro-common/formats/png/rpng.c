@@ -229,7 +229,6 @@ enum rpng_process_flags
 
 struct rpng_process
 {
-   uint32_t *data;
    /* rpng_set_rows on an Adam7 image: passes 1-6 fill only even rows,
     * so they go to half, the even rows alone (its row r is the image's
     * 2r); pass 7's rows - the odd ones, whole - are unfiltered into
@@ -239,13 +238,13 @@ struct rpng_process
    uint32_t *rows_out;
    void    (*p7_flush)(void *user);
    /* Passes 1-6 go into half a line at a time as they unfilter, with
-    * no pass buffer: half_line is the pass's next line.  half_bpp,
+    * no pass buffer: pass_line is the pass's next line.  half_bpp,
     * when not 0, is the bytes a pixel half keeps: an 8- or 16-bit
     * image of under four bytes a pixel (grey, grey+alpha, RGB8, an
     * 8-bit palette) keeps its even rows as their PNG samples, made
     * into pixels as each goes out */
    unsigned  half_bpp;
-   unsigned  half_line;
+   unsigned  pass_line;
    void     *p7_user;
    const uint32_t *palette;
    /* tRNS colour key of a greyscale or truecolour image, resolved
@@ -282,16 +281,13 @@ struct rpng_process
     * task_image_load_free.  The caller's pointer now never moves. */
    uint32_t *out_cursor;
    size_t    out_stride;      /* pixels from one output row to the next:
-                               * the image's row stride, the pass width
-                               * into a pass buffer, or twice the image's
+                               * the image's row stride, zero during
+                               * scattering, or twice the image's
                                * row stride for Adam7 pass 7, written in
                                * place                                   */
    size_t    image_stride;    /* pixels from one row of the image to the
                                * next: its width, or what
                                * rpng_set_output was given               */
-   /* Reused by Adam7 passes 1 through 6. */
-   uint32_t *pass_buf;
-   size_t    pass_cap;
    size_t inflate_buf_size;   /* expected total inflated bytes (geometry) */
    size_t ring_size;          /* active capacity of inflate_base. Equal to
                                * inflate_buf_size below the ring floor; smaller
@@ -3208,25 +3204,6 @@ static size_t rpng_adam7_buf_size(const struct png_ihdr *ihdr,
    return total;
 }
 
-static void rpng_reverse_filter_adam7_deinterlace_pass(uint32_t *data,
-      size_t stride,
-      const uint32_t *input, unsigned pass_width, unsigned pass_height,
-      const struct adam7_pass *pass)
-{
-   unsigned x, y;
-
-   data += pass->y * stride + pass->x;
-
-   for (y = 0; y < pass_height;
-         y++, data += stride * pass->stride_y, input += pass_width)
-   {
-      uint32_t *out = data;
-
-      for (x = 0; x < pass_width; x++, out += pass->stride_x)
-         *out = input[x];
-   }
-}
-
 /* Buffer pool (rpng_internal.h).  take hands out the slot's buffer when
  * it is at least size bytes and empties the slot, else NULL and the
  * caller allocates as it always did; give keeps a released buffer for
@@ -3355,16 +3332,6 @@ static void rpng_reverse_filter_deinit(struct rpng_process *pngp)
    pngp->h                = 0;
 }
 
-/* Pixels in Adam7 pass p of an image, 0 if the pass is empty. */
-static size_t rpng_adam7_pass_pixels(const struct png_ihdr *ihdr, unsigned p)
-{
-   const struct adam7_pass *ps = &rpng_passes[p];
-   if (ihdr->width <= ps->x || ihdr->height <= ps->y)
-      return 0;
-   return (size_t)((ihdr->width  - ps->x + ps->stride_x - 1) / ps->stride_x)
-        * (size_t)((ihdr->height - ps->y + ps->stride_y - 1) / ps->stride_y);
-}
-
 static int rpng_reverse_filter_init(const struct png_ihdr *ihdr,
       struct rpng_process *pngp)
 {
@@ -3382,43 +3349,6 @@ static int rpng_reverse_filter_init(const struct png_ihdr *ihdr,
 - 1) / rpng_passes[pngp->pass_pos].stride_x;
       pngp->pass_height = (ihdr->height - rpng_passes[pngp->pass_pos].y +
             rpng_passes[pngp->pass_pos].stride_y - 1) / rpng_passes[pngp->pass_pos].stride_y;
-
-      /* Pass 7 (x 0, stride 1) is whole image rows - every odd one - so
-       * it is unfiltered straight into them (adam7_iterate) and needs no
-       * buffer: that is half the image not written twice.  Passes 1-6
-       * share one buffer, sized once for the largest of them. */
-      if (pngp->pass_pos == ARRAY_SIZE(rpng_passes) - 1)
-         pngp->data = NULL;
-      else if (pngp->half)
-      {
-         /* Going out in rows: each line straight into the even rows
-          * (rpng_half_scatter), with no pass buffer.  data only marks
-          * a pass 1-6 as begun; nothing is written through it. */
-         pngp->data      = pngp->half;
-         pngp->half_line = 0;
-      }
-      else
-      {
-         if ((size_t)pngp->pass_width * pngp->pass_height > pngp->pass_cap)
-         {
-            size_t   need = 0, n;
-            unsigned p;
-            for (p = 0; p + 1 < ARRAY_SIZE(rpng_passes); p++)
-               if ((n = rpng_adam7_pass_pixels(ihdr, p)) > need)
-                  need = n;
-            rpng_pool_give(pngp->pool, RPNG_POOL_PASS, pngp->pass_buf,
-                  pngp->pass_cap * sizeof(uint32_t));
-            pngp->pass_buf = NULL;
-            pngp->pass_cap = 0;
-            if (   !(pngp->pass_buf = (uint32_t*)rpng_pool_take(pngp->pool,
-                        RPNG_POOL_PASS, need * sizeof(uint32_t)))
-                && !(pngp->pass_buf = (uint32_t*)malloc(
-                        need * sizeof(uint32_t))))
-               return -1;
-            pngp->pass_cap = need;
-         }
-         pngp->data = pngp->pass_buf;
-      }
 
       pngp->ihdr        = *ihdr;
       pngp->ihdr.width  = pngp->pass_width;
@@ -3450,7 +3380,6 @@ static int rpng_reverse_filter_init(const struct png_ihdr *ihdr,
           * has ended it is a truncation (and the inflate end path
           * has already refused an under-produced stream, so this
           * arm is belt and braces). */
-         pngp->data = NULL;   /* a view of pass_buf, kept */
          if (!(pngp->flags & RPNG_PROCESS_FLAG_INFLATE_INITIALIZED))
             return RPNG_FILTER_WAIT;
          return -1;
@@ -3827,19 +3756,41 @@ static void rpng_reverse_filter_convert_line(uint32_t *data,
       rpng_apply_trns_key(data, ihdr, pngp, decoded);
 }
 
-/* Adam7 pass 1-6 line @decoded straight to its place in the even rows
- * (rpng_set_rows): every pass but 7 starts on an even row and steps by
- * an even number of them, so in the even rows alone it is half of
- * each.  As its samples where half keeps those, else made into pixels
- * in rows_out (free until pass 7) and spread from there. */
-static void rpng_half_scatter(const struct png_ihdr *ihdr,
+/* A one-row image has no spare odd row. Convert whole packed bytes
+ * in bounded blocks, including the final partial byte only once. */
+static void rpng_scatter_single_row(const struct png_ihdr *ihdr,
+      struct rpng_process *pngp, const uint8_t *src, uint32_t *dst, unsigned step)
+{
+   uint32_t pixels[64];
+   struct png_ihdr block = *ihdr;
+   unsigned x = 0;
+   while (x < ihdr->width)
+   {
+      unsigned i;
+      size_t off = ihdr->depth < 8 ? (size_t)(x / 8) * ihdr->depth
+                                   : (size_t)x * pngp->bpp;
+      block.width = ihdr->width - x;
+      if (block.width > ARRAY_SIZE(pixels))
+         block.width = ARRAY_SIZE(pixels);
+      rpng_reverse_filter_convert_line(pixels, &block, pngp, src + off);
+      for (i = 0; i < block.width; i++)
+         dst[(size_t)(x + i) * step] = pixels[i];
+      x += block.width;
+   }
+}
+
+/* Adam7 passes 1-6 visit only even rows. Spread each converted line
+ * immediately, before the next line reuses the same scratch space. */
+static void rpng_adam7_scatter(const struct png_ihdr *ihdr,
       struct rpng_process *pngp, const uint8_t *decoded)
 {
    const struct adam7_pass *ps = &rpng_passes[pngp->pass_pos];
    size_t   w  = pngp->image_stride;
-   size_t   y  = ps->y / 2 + (size_t)pngp->half_line++ * (ps->stride_y / 2);
+   size_t   y  = ps->y + (size_t)pngp->pass_line++ * ps->stride_y;
    unsigned n  = pngp->pass_width;
    unsigned x;
+   if (pngp->half)
+      y /= 2;
    if (pngp->half_bpp)
    {
       unsigned b    = pngp->half_bpp;
@@ -3870,11 +3821,25 @@ static void rpng_half_scatter(const struct png_ihdr *ihdr,
    }
    else
    {
-      const uint32_t *in  = pngp->rows_out;
-      uint32_t       *out = pngp->half + y * w + ps->x;
+      uint32_t *out = pngp->out_cursor + y * w + ps->x;
+      size_t step = ps->stride_x;
+#ifndef MSB_FIRST
+      if (ihdr->color_type == PNG_IHDR_COLOR_RGBA && ihdr->depth == 8
+            && pngp->supports_rgba && !pngp->cms)
+      {
+         for (x = 0; x < n; x++)
+            memcpy(out + x * step, decoded + (size_t)x * 4, 4);
+         return;
+      }
+#endif
+      if (!pngp->rows_out)
+      {
+         rpng_scatter_single_row(ihdr, pngp, decoded, out, ps->stride_x);
+         return;
+      }
       rpng_reverse_filter_convert_line(pngp->rows_out, ihdr, pngp, decoded);
-      for (x = 0; x < n; x++, out += ps->stride_x)
-         *out = in[x];
+      for (x = 0; x < n; x++)
+         out[x * step] = pngp->rows_out[x];
    }
 }
 
@@ -3882,9 +3847,8 @@ static INLINE void rpng_reverse_filter_convert(uint32_t *data,
       const struct png_ihdr *ihdr,
       struct rpng_process *pngp, const uint8_t *decoded)
 {
-   /* pass 1-6 of an Adam7 image going out in rows: into the even rows */
-   if (pngp->half && pngp->data)
-      rpng_half_scatter(ihdr, pngp, decoded);
+   if (ihdr->interlace && pngp->pass_pos + 1 < ARRAY_SIZE(rpng_passes))
+      rpng_adam7_scatter(ihdr, pngp, decoded);
    else
       rpng_reverse_filter_convert_line(data, ihdr, pngp, decoded);
 }
@@ -4259,11 +4223,15 @@ static int rpng_reverse_filter_adam7_iterate(uint32_t **data_,
    if (rpng_reverse_filter_init(&pngp->ihdr, pngp) == -1)
       return IMAGE_PROCESS_ERROR;
 
-   if (pngp->data)
+   if (pngp->pass_pos + 1 < ARRAY_SIZE(rpng_passes))
    {
-      pngp->out_cursor = pngp->data;
-      /* into the even rows by rpng_half_scatter, not the cursor */
-      pngp->out_stride = pngp->half ? 0 : pngp->pass_width;
+      pngp->pass_line  = 0;
+      pngp->out_cursor = pngp->half ? pngp->half : data;
+      pngp->out_stride = 0;
+      /* Pass 7 overwrites the first odd row after all scattering.
+       * Callback decodes already have their own row storage. */
+      if (!pngp->half && ihdr->height > 1)
+         pngp->rows_out = data + pngp->image_stride;
    }
    else if (!(pngp->flags & RPNG_PROCESS_FLAG_P7_STARTED))
    {
@@ -4283,7 +4251,7 @@ static int rpng_reverse_filter_adam7_iterate(uint32_t **data_,
       }
    }
 
-   if (pngp->data)
+   if (pngp->pass_pos + 1 < ARRAY_SIZE(rpng_passes))
    {
       do
       {
@@ -4324,14 +4292,6 @@ static int rpng_reverse_filter_adam7_iterate(uint32_t **data_,
    if (pngp->ring_size == pngp->inflate_buf_size)
       pngp->inflate_buf += pngp->pass_size;
 
-   /* (going out in rows, the lines are in the even rows already) */
-   if (pngp->data && !pngp->half)
-      rpng_reverse_filter_adam7_deinterlace_pass(data,
-            pngp->image_stride, pngp->data, pngp->pass_width,
-            pngp->pass_height,
-            &rpng_passes[pngp->pass_pos]);
-
-   pngp->data                   = NULL;
    pngp->pass_width             = 0;
    pngp->pass_height            = 0;
    pngp->pass_size              = 0;
@@ -4362,7 +4322,6 @@ static int rpng_reverse_filter_adam7(uint32_t **data_,
          pngp->pass_pos++;
          return 0;
       case IMAGE_PROCESS_ERROR:
-         pngp->data = NULL;   /* a view of pass_buf, kept */
          pngp->inflate_buf = pngp->inflate_base;
          return -1;
    }
@@ -4863,18 +4822,11 @@ static bool rpng_idat_append_span(struct idat_spans *sp,
    return true;
 }
 
-/* The process's buffers, back to the pool (or freed, without one):
- * the per-pass output and the inflate window may
- * all still be live when a decode is abandoned or fails. */
+/* Return the inflate window even if the decode was abandoned. */
 static void rpng_process_give_back(struct rpng_process *p)
 {
-   rpng_pool_give(p->pool, RPNG_POOL_PASS, p->pass_buf,
-         p->pass_cap * sizeof(uint32_t));
    if (p->inflate_alloc)
       rpng_pool_give(p->pool, RPNG_POOL_RING, p->inflate_base, p->inflate_alloc);
-   p->data       = NULL;   /* a view of pass_buf */
-   p->pass_buf   = NULL;
-   p->pass_cap   = 0;
    p->inflate_base = NULL;
 }
 

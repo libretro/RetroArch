@@ -1024,6 +1024,11 @@ int main(void)
    check_image_mode(&formats[6], 733, 301, 1, 0);
    split_idat = 0;
 
+   /* Height one has no odd row to borrow. Cross the 64-pixel
+    * conversion block and end on a partially filled packed byte. */
+   for (fi = 0; fi < sizeof(formats) / sizeof(formats[0]); fi++)
+      check_image_mode(&formats[fi], 523, 1, 1, 1);
+
    /* Adam7 reuses the buffer from its base at each pass boundary.
     * Cover exact fills, empty passes and a streaming seventh pass. */
    {
