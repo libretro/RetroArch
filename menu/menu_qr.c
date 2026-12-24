@@ -22,6 +22,7 @@
 #define QR_PNG_BYTES (68 + (QR_PNG_LIMIT/8 + 1)*QR_PNG_LIMIT)
 #endif
 
+enum qr_mode { QR_STANDALONE, QR_SHARE, QR_IMPORT };
 enum qr_action { QR_TOGGLE = 1, QR_PASTE, QR_CAMERA, QR_COPY, QR_IMAGE };
 
 /* The input thread posts commands. Preview, paste and drop producers
@@ -44,7 +45,8 @@ static struct
 #endif
    } work;
    rqr_result_t result;
-   bool ready, decoded, embedded;
+   enum qr_mode mode;
+   bool ready, decoded; /* display grid and decoded payload, respectively */
 #ifdef MENU_QR_DRAG
    unsigned ticket, dims, side;
 #endif
@@ -147,7 +149,7 @@ bool menu_qr_open(size_t (*write_text)(char *, size_t, void *), void *ctx)
       return false;
    session.ready = session.decoded = false;
    session.until = 0;
-   session.embedded = true;
+   session.mode = write_text ? QR_SHARE : QR_IMPORT;
 #ifdef MENU_QR_DRAG
    session.ticket = 0;
 #endif
@@ -178,9 +180,29 @@ void menu_qr_request_copy_image(void)
       retro_atomic_cas_int(&qr_pending, 0, QR_IMAGE);
 }
 
-static bool qr_encode_text(const char *text, size_t length, void *ctx)
+/* An import consumes the scanner/clipboard result directly. Only the
+ * display paths need to construct a grid from those bytes. */
+static bool qr_accept_result(void)
+{
+   rqr_result_t *result = &session.result;
+   session.decoded = result->length != 0;
+   return session.decoded && (session.mode == QR_IMPORT ||
+         rqr_encode(&session.grid, &session.work.scratch,
+            result->bytes, result->length, RQR_LOW));
+}
+
+static bool qr_accept_text(const char *text, size_t length, void *ctx)
 {
    (void)ctx;
+   if (session.mode == QR_IMPORT)
+   {
+      /* A borrowed text drop may expire before the next canvas tick. */
+      if (!text || !length || length > 2953)
+         return false;
+      memcpy(session.result.bytes, text, length);
+      session.result.length = length;
+      return qr_accept_result();
+   }
    session.decoded = false;
    return length && rqr_encode(&session.grid, &session.work.scratch,
          (const uint8_t*)text, length, RQR_LOW);
@@ -188,14 +210,7 @@ static bool qr_encode_text(const char *text, size_t length, void *ctx)
 
 static bool qr_scan_view(const rqr_image_t *image)
 {
-   rqr_result_t *result = &session.result;
-   session.decoded = rqr_scan(image, result);
-   if (!session.decoded)
-      return false;
-   /* The payload must outlive the camera/clipboard loan. Encode from
-    * the lent result; the scratch grid must not alias that result. */
-   return rqr_encode(&session.grid, &session.work.scratch,
-         result->bytes, result->length, RQR_LOW);
+   return rqr_scan(image, &session.result) && qr_accept_result();
 }
 
 static bool qr_scan_pixels(const void *pixels, unsigned width, unsigned height,
@@ -222,9 +237,11 @@ static void qr_received(bool ok)
 #ifdef MENU_QR_DRAG
    session.ticket = 0;
 #endif
-   session.ready = ok;
+   session.ready = ok && session.mode != QR_IMPORT;
+   if (session.mode == QR_IMPORT)
+      session.decoded = ok;
    session.until = 0;
-   if (ok && session.embedded)
+   if (ok && session.mode != QR_STANDALONE)
       return;
    qr_message(ok ? "QR ready. Copy text or Shift+Copy for image."
          : "QR input failed or payload too large.");
@@ -237,7 +254,7 @@ bool menu_qr_begin_drop(void)
 
 void menu_qr_text(const char *text, size_t length)
 {
-   qr_received(qr_encode_text(text, length, NULL));
+   qr_received(qr_accept_text(text, length, NULL));
    retro_atomic_store_release_int(&qr_busy, 0);
 }
 
@@ -299,9 +316,7 @@ static bool qr_paste(void)
    /* Android may coerce an image URI to text. Try the image first. */
    result->length = frontend_clipboard_read_utf8_into(result->bytes,
          sizeof(result->bytes));
-   session.decoded = result->length != 0;
-   return session.decoded && rqr_encode(&session.grid, &session.work.scratch,
-         result->bytes, result->length, RQR_LOW);
+   return qr_accept_result();
 #else
    struct clipboard_image image = {0};
    bool ok;
@@ -310,15 +325,11 @@ static bool qr_paste(void)
    result->length = frontend_clipboard_read_utf8_into(result->bytes,
          sizeof(result->bytes));
    if (result->length)
-   {
-      session.decoded = true;
-      return rqr_encode(&session.grid, &session.work.scratch,
-            result->bytes, result->length, RQR_LOW);
-   }
+      return qr_accept_result();
    if (frontend_clipboard_visit_bgrx(qr_visit, &ok))
       return ok;
 #else
-   if (frontend_clipboard_read_text(qr_encode_text, NULL))
+   if (frontend_clipboard_read_text(qr_accept_text, NULL))
       return true;
 #endif
 #ifdef HAVE_CLIPBOARD_PNG_VISIT
@@ -445,11 +456,12 @@ bool menu_qr_consume(void (*receive)(char *, void *), void *ctx)
    bool ready;
    if (!menu_qr_active() || !retro_atomic_cas_int(&qr_busy, 0, 1))
       return false;
-   ready = session.embedded && session.ready;
+   ready = session.mode == QR_IMPORT && session.decoded;
    if (ready)
    {
       rqr_result_t *result = &session.result;
-      bool valid = qr_prepare_text() && result->length <= 2953;
+      bool valid = result->length <= 2953
+            && qr_is_text(result->bytes, result->length);
       session.ready = session.decoded = false;
       if (valid)
          result->bytes[result->length] = 0;
@@ -548,7 +560,7 @@ void menu_qr_poll(void)
          qr_received(qr_paste());
       else if (action == QR_CAMERA)
       {
-         session.ready = false;
+         session.ready = session.decoded = false;
          session.next  = 0;
          session.until = cpu_features_get_time_usec() + 10000000;
          qr_message("Scanning for a QR code for 10 seconds.");
@@ -576,7 +588,7 @@ void menu_qr_poll(void)
          qr_message("No QR found in camera preview.");
       }
    }
-   scan = menu_qr_active() && session.embedded && session.until;
+   scan = menu_qr_active() && session.mode == QR_IMPORT && session.until;
    retro_atomic_store_release_int(&qr_busy, 0);
 
    /* Poll outside qr_busy so the synchronous frame callback can scan.
@@ -622,7 +634,7 @@ void menu_qr_draw(struct video_frame_info *info)
       gfx_display_t *disp = disp_get_ptr();
       unsigned w = VIDEO_SCALE_W(info->dims), h = VIDEO_SCALE_H(info->dims);
       unsigned n = session.grid.bytes[0]+8;
-      unsigned available = session.embedded ? h * 2 / 3 : h;
+      unsigned available = session.mode == QR_SHARE ? h * 2 / 3 : h;
       unsigned side = ((w < available ? w : available)/n)*n;
       if (video->current_video && video->current_video->set_viewport)
          video->current_video->set_viewport(video->data, info->dims, true, false);

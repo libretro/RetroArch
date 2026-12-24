@@ -208,6 +208,12 @@ static void test_receive(char *value, void *ctx)
    value[0] = 0;
 }
 
+static void test_invalid(char *value, void *ctx)
+{
+   (void)ctx;
+   assert(!value);
+}
+
 int main(void)
 {
    static video_frame_info_t info;
@@ -278,20 +284,36 @@ int main(void)
       char selection[] = "RAO1\na,0.5,0.5,rect,0.1,0.1\tB@shape/circle\n";
       assert(menu_qr_open(test_write, selection));
       assert(!menu_qr_open(NULL, NULL));
+      assert(!menu_qr_consume(test_receive, selection));
       menu_qr_request_copy_image();
       menu_qr_poll();
       menu_qr_close();
       assert(menu_qr_open(NULL, NULL));
       assert(!menu_qr_consume(test_receive, selection));
+      assert(menu_qr_begin_drop());
+      menu_qr_text("a\0b", 3);
+      assert(menu_qr_consume(test_invalid, NULL));
+      memset(&session.grid, 0, sizeof(session.grid));
+      i = draws;
+      text = selection;
       menu_qr_request_paste(false);
       menu_qr_poll();
+      text = NULL;
+      menu_qr_draw(&info);
+      assert(draws == i && !session.grid.bytes[0]);
       assert(menu_qr_consume(test_receive, selection));
+      assert(menu_qr_begin_drop());
+      menu_qr_text(selection, strlen(selection));
+      assert(!session.grid.bytes[0] && menu_qr_consume(test_receive, selection));
+      menu_qr_request_paste(false);
+      menu_qr_poll();
+      assert(!session.grid.bytes[0] && menu_qr_consume(test_receive, selection));
       assert(!menu_qr_consume(test_receive, selection));
       menu_qr_request_paste(true);
       menu_qr_poll();
       assert(test_camera.preview_on && test_camera.preview.raw && test_camera.preview.planar);
       menu_qr_preview(dib, side, side, side*4, false);
-      assert(menu_qr_consume(test_receive, selection));
+      assert(!session.grid.bytes[0] && menu_qr_consume(test_receive, selection));
       menu_qr_poll();
       assert(!test_camera.preview_on);
       test_camera_status = CAMERA_PREVIEW_DISALLOWED;
