@@ -2780,7 +2780,12 @@ static uint32_t rd_hash(struct rdeflate *s, const uint8_t *p)
    (void)s;
    return __crc32w(0, k) & RD_HASH_MASK;
 #elif defined(RD_CRC32_HASH_RUNTIME)
+   /* Keep the CRC instruction on the fall-through path in the parser. */
+#if defined(__GNUC__)
+   if (__builtin_expect(s->use_crc_hash, 1))
+#else
    if (s->use_crc_hash)
+#endif
       return rd_hash_crc(p);
    return rd_hash_soft(p);
 #else
@@ -2924,8 +2929,10 @@ static INLINE uint32_t rd_longest_match(struct rdeflate *s, uint32_t pos,
       chain = s->chain;
       /* good_match heuristic (zlib): if we already carry a decent match into
        * this search, spend proportionally less effort looking for a better one.
-       * Evaluated once here, never in the inner loop. */
-      if (best_len >= (uint32_t)s->good)
+       * Without a pending match best_len is only the search floor.
+       * Skip the tuning-table load in that case, including all greedy
+       * searches. */
+      if (best_len >= RD_MIN_MATCH && best_len >= (uint32_t)s->good)
          chain >>= 2;
       limit = pos > s->max_dist ? pos - s->max_dist : 0;
       /* Load the two bytes bracketing the current best as a single 16-bit value
