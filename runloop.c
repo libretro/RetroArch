@@ -6561,6 +6561,7 @@ void runloop_event_deinit_core(void)
    audio_driver_set_core_float(false);
    audio_driver_set_core_multi(false);
    nfc_reader_deinit();
+   *settings->paths.path_nfc_tag = '\0';
 
 #ifdef HAVE_THREADS
    /* Defensive: ensure the autosave worker thread is joined

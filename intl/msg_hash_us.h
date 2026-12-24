@@ -9401,6 +9401,7 @@ MSG_HASH(MENU_ENUM_SUBLABEL_##T, sub)
 #define S_PATH_DS_NS(f, T, n, df2, sd, c, vals, rp, ui, us) \
 MSG_HASH(MENU_ENUM_LABEL_VALUE_##T, us)
 #include "../settings/settings_def_audio_dsp_path.h"
+#include "../settings/settings_def_nfc_tag_path.h"
 #undef S_BOOL
 #undef S_BOOL_NS
 #undef S_UINT
@@ -34348,6 +34349,10 @@ MSG_HASH(
 MSG_HASH(
    MSG_FAILED_TO_LOAD_OVERLAY,
    "Failed to load overlay."
+   )
+MSG_HASH(
+   MSG_NFC_TAG_INVALID,
+   "Not an NFC tag file."
    )
 MSG_HASH(
    MSG_OSK_OVERLAY_NOT_SET,

@@ -163,6 +163,7 @@ enum
    ACTION_OK_SET_PATH_OVERLAY,
    ACTION_OK_SET_PATH_OSK_OVERLAY,
    ACTION_OK_SET_PATH_VIDEO_FONT,
+   ACTION_OK_SET_PATH_NFC_TAG,
    ACTION_OK_SET_DIRECTORY,
    ACTION_OK_SHOW_WIMP,
    ACTION_OK_LOAD_CHEAT_FILE_APPEND,
@@ -3083,6 +3084,10 @@ static int generic_action_ok(const char *path,
          flush_char = MENU_ENUM_LABEL_DEFERRED_MANUAL_CONTENT_SCAN_LIST_STR;
          ret        = set_path_generic(menu_label, action_path);
          break;
+      case ACTION_OK_SET_PATH_NFC_TAG:
+         flush_char = MENU_ENUM_LABEL_CONTENT_SETTINGS_STR;
+         ret        = set_path_generic(menu_label, action_path);
+         break;
       case ACTION_OK_SET_PATH:
          flush_type = MENU_SETTINGS;
          ret        = set_path_generic(menu_label, action_path);
@@ -3228,6 +3233,7 @@ static int action_ok_set_path_overlay_carchive(const char *path,
 #endif
 DEFAULT_ACTION_OK_SET(action_ok_set_path_video_font,  ACTION_OK_SET_PATH_VIDEO_FONT,   MSG_UNKNOWN)
 DEFAULT_ACTION_OK_SET(action_ok_set_path,             ACTION_OK_SET_PATH,              MSG_UNKNOWN)
+DEFAULT_ACTION_OK_SET(action_ok_set_path_nfc_tag,     ACTION_OK_SET_PATH_NFC_TAG,      MSG_UNKNOWN)
 DEFAULT_ACTION_OK_SET(action_ok_load_core,            ACTION_OK_LOAD_CORE,             MSG_UNKNOWN)
 DEFAULT_ACTION_OK_SET(action_ok_config_load,          ACTION_OK_LOAD_CONFIG_FILE,      MSG_UNKNOWN)
 DEFAULT_ACTION_OK_SET(action_ok_subsystem_add,        ACTION_OK_SUBSYSTEM_ADD,         MSG_UNKNOWN)
@@ -3316,6 +3322,10 @@ static int action_ok_file_load(const char *path,
 
    if (menu_label && *menu_label)
       setting = menu_setting_find(menu_label);
+
+   /* Its row is in the Quick Menu, not under Settings */
+   if (setting && setting->enum_idx == MENU_ENUM_LABEL_NFC_TAG)
+      return action_ok_set_path_nfc_tag(path, label, type, idx, entry_idx);
 
    if (setting && setting->type == ST_PATH)
       return action_ok_set_path(path, label, type, idx, entry_idx);

@@ -13,6 +13,15 @@ S_DIR(directory_system, SYSTEM_DIRECTORY,
       "System/BIOS",
       "BIOSes, boot ROMs, and other system specific files are stored in this directory.")
 #endif
+/* config key "nfc_tag_directory": the configuration.c row stays literal
+ * for this setting. */
+#ifndef SETTINGS_DEF_CONFIG_PASS
+S_DIR(directory_nfc_tag, NFC_TAG_DIRECTORY,
+      "nfc_tag_directory",
+      "", DIRECTORY_DEFAULT, SD_FLAG_NONE, 0, directory_action_start_generic,
+      "NFC Tags",
+      "NFC tag files are browsed for from this directory.")
+#endif
 /* config key "core_assets_directory" differs from the label string; the
  * configuration.c row stays literal for this setting. */
 #ifndef SETTINGS_DEF_CONFIG_PASS

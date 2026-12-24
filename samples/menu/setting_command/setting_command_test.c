@@ -38,6 +38,7 @@
 #include <string/stdstring.h>
 
 #include "../../../runloop.h"
+#include "../../../nfc/nfc_reader.h"
 #include "../../../record/record_driver.h"
 #ifdef HAVE_MICROPHONE
 #include "../../../audio/microphone_driver.h"
@@ -2274,6 +2275,147 @@ static void lane_disc_insert(const char *dir)
 }
 
 /* The frontend keeps more than the config beside it. */
+static bool nfc_not_held(void) { return false; }
+
+static bool nfc_quick_menu_has_row(void)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   enum rarch_core_type kept   = runloop_st->current_core_type;
+   bool built;
+   menu_rows_t *buf = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   menu_displaylist_info_t info;
+   size_t i;
+   menu_entries_clear(buf);
+   menu_displaylist_info_init(&info);
+   info.list = buf;
+   /* The Quick Menu has its rows only with a core that is not the
+    * dummy one */
+   runloop_st->current_core_type = CORE_TYPE_PLAIN;
+   built = menu_displaylist_ctl(DISPLAYLIST_CONTENT_SETTINGS, &info,
+         config_get_ptr());
+   runloop_st->current_core_type = kept;
+   if (!built)
+      return false;
+   for (i = 0; i < buf->size; i++)
+      if (string_is_equal(buf->list[i].label, MENU_ENUM_LABEL_NFC_TAG_STR))
+         return true;
+   return false;
+}
+
+/* What the file browser does with the file picked for a path row */
+static void nfc_pick(rarch_setting_t *s, const char *path)
+{
+   strlcpy(s->value.target.string, path, s->size);
+   menu_setting_generic(s, 0, false);
+}
+
+/* The Quick Menu's NFC Tag row: there once the core has the reader, a
+ * picked tag file is on the reader, Start takes it off, and a file that
+ * is no tag leaves the reader and the row empty */
+static void lane_nfc_tag(const char *dir)
+{
+   static uint8_t bytes[541];
+   char tag_path[640];
+   char bad_path[640];
+   struct retro_nfc_interface nfc;
+   struct retro_nfc_tag tag;
+   menu_file_list_cbs_t cbs;
+   config_file_t *conf     = NULL;
+   settings_t *settings    = config_get_ptr();
+   menu_rows_t *menu_stack = MENU_LIST_GET(
+         menu_state_get_ptr()->entries.list, 0);
+   rarch_setting_t *s      = menu_setting_find_enum(MENU_ENUM_LABEL_NFC_TAG);
+
+   CHECK(s && s->type == ST_PATH, "nfc tag: no path row");
+   CHECK(menu_setting_find_enum(MENU_ENUM_LABEL_NFC_TAG_DIRECTORY) != NULL,
+         "nfc tag: no directory row");
+   if (!s)
+      return;
+
+   snprintf(tag_path, sizeof(tag_path), "%s/tag.bin", dir);
+   snprintf(bad_path, sizeof(bad_path), "%s/bad.bin", dir);
+   memset(bytes, 0x5a, sizeof(bytes));
+   if (     !filestream_write_file(tag_path, bytes, 540)
+         || !filestream_write_file(bad_path, bytes, 541))
+   {
+      CHECK(0, "nfc tag: cannot write %s", dir);
+      return;
+   }
+
+   CHECK(!nfc_quick_menu_has_row(), "nfc tag: row without a request");
+
+   nfc.interface_version = RETRO_NFC_INTERFACE_VERSION;
+   CHECK(nfc_reader_get_interface(&nfc, nfc_not_held), "nfc tag: refused");
+   CHECK(nfc_quick_menu_has_row(), "nfc tag: no row after the request");
+
+   nfc_pick(s, tag_path);
+   memset(&tag, 0, sizeof(tag));
+   CHECK(nfc.get_tag(&tag) && tag.size == 540, "nfc tag: not on the reader");
+   CHECK(string_is_equal(settings->paths.path_nfc_tag, tag_path),
+         "nfc tag: row shows \"%s\"", settings->paths.path_nfc_tag);
+
+   menu_action_handle_setting(s, 0, MENU_ACTION_START, false);
+   CHECK(!nfc.get_tag(&tag), "nfc tag: on the reader after Start");
+   CHECK(!*settings->paths.path_nfc_tag, "nfc tag: row shows \"%s\" after Start",
+         settings->paths.path_nfc_tag);
+
+   /* A file picked in the row's browser, opened from the Quick Menu:
+    * on the reader, and the Quick Menu is back on top */
+   if (menu_stack)
+   {
+      size_t depth = menu_stack->size;
+      memset(&cbs, 0, sizeof(cbs));
+      menu_entries_append(menu_stack, "", MENU_ENUM_LABEL_CONTENT_SETTINGS_STR,
+            MSG_UNKNOWN, MENU_SETTING_ACTION, 0, 0, NULL);
+      menu_entries_append(menu_stack, dir, MENU_ENUM_LABEL_NFC_TAG_STR,
+            MSG_UNKNOWN, FILE_TYPE_DIRECTORY, 0, 0, NULL);
+      menu_cbs_init_bind_ok(&cbs, "tag.bin", "", FILE_TYPE_PLAIN, 0,
+            MENU_ENUM_LABEL_NFC_TAG_STR, STRLEN_CONST("nfc_tag"));
+      CHECK(cbs.action_ok
+            && cbs.action_ok("tag.bin", "", FILE_TYPE_PLAIN, 0, 0) == 0,
+            "nfc tag: the browser's file refused");
+      CHECK(nfc.get_tag(&tag)
+            && string_is_equal(settings->paths.path_nfc_tag, tag_path),
+            "nfc tag: browser put \"%s\" on the reader",
+            settings->paths.path_nfc_tag);
+      CHECK(menu_stack->size == depth + 1 && string_is_equal(
+               menu_stack->list[menu_stack->size - 1].label,
+               MENU_ENUM_LABEL_CONTENT_SETTINGS_STR),
+            "nfc tag: %u rows on the stack, \"%s\" on top",
+            (unsigned)(menu_stack->size - depth),
+            menu_stack->list[menu_stack->size - 1].label);
+      while (menu_stack->size > depth)
+         menu_entries_pop_stack(NULL, 0, false);
+   }
+
+   /* The directory is kept in the configuration, the tag is not */
+   strlcpy(settings->paths.directory_nfc_tag, dir,
+         sizeof(settings->paths.directory_nfc_tag));
+   snprintf(bad_path, sizeof(bad_path), "%s/nfc.cfg", dir);
+   CHECK(config_save_file(bad_path), "nfc tag: configuration not saved");
+   if ((conf = config_file_new(bad_path)))
+   {
+      CHECK(config_get_entry(conf, "nfc_tag_directory") != NULL,
+            "nfc tag: directory not saved");
+      CHECK(!config_get_entry(conf, "nfc_tag"), "nfc tag: tag file saved");
+      config_file_free(conf);
+   }
+   filestream_delete(bad_path);
+   *settings->paths.directory_nfc_tag = '\0';
+   snprintf(bad_path, sizeof(bad_path), "%s/bad.bin", dir);
+
+   nfc_pick(s, bad_path);
+   CHECK(!nfc.get_tag(&tag), "nfc tag: a file that is no tag on the reader");
+   CHECK(!*settings->paths.path_nfc_tag, "nfc tag: row shows \"%s\" for no tag",
+         settings->paths.path_nfc_tag);
+
+   nfc_reader_deinit();
+   CHECK(!nfc_quick_menu_has_row(), "nfc tag: row after the core left");
+   filestream_delete(tag_path);
+   filestream_delete(bad_path);
+}
+
 static void scratch_remove(const char *dir)
 {
    size_t i;
@@ -3600,6 +3742,7 @@ int main(int argc, char *argv[])
    lane_font_fallback();
    lane_minimum_audio_latency();
    lane_disc_insert(dir);
+   lane_nfc_tag(dir);
    /* Last: each starts the core again, which changes the core metadata
     * other lanes compare */
    lane_hdr_hold_core_init();

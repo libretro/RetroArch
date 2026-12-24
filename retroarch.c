@@ -135,6 +135,7 @@
 #include "location_driver.h"
 
 #include "runloop.h"
+#include "nfc/nfc_reader.h"
 #ifdef HAVE_VULKAN
 #include "gfx/common/vulkan_common.h"
 #endif
@@ -4251,6 +4252,22 @@ bool command_event(enum event_command cmd, void *data)
          input_overlay_init();
 #endif
 	 break;
+      case CMD_EVENT_NFC_TAG:
+      {
+         settings_t *settings = config_get_ptr();
+         char *tag_path       = settings->paths.path_nfc_tag;
+         if (*tag_path && nfc_reader_place(tag_path))
+            break;
+         nfc_reader_remove();
+         if (*tag_path)
+         {
+            const char *_msg = msg_hash_to_str(MSG_NFC_TAG_INVALID);
+            *tag_path        = '\0';
+            runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
+                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+         }
+         break;
+      }
       case CMD_EVENT_VIDEO_FILTER_INIT:
       {
 #ifdef HAVE_VIDEO_FILTER

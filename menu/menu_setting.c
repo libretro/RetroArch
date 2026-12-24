@@ -16366,6 +16366,11 @@ static const setting_desc_t audio_dsp_desc[] = {
 #include "../settings/settings_def_audio_dsp_path.h"
 };
 
+static const setting_desc_t nfc_tag_desc[] = {
+/* GENERATED: rows come from settings_def_nfc_tag_path.h in order. */
+#include "../settings/settings_def_nfc_tag_path.h"
+};
+
 #ifdef HAVE_WASAPI
 static const setting_desc_t audio_wasapi_desc[] = {
 /* GENERATED: rows come from settings_def_audio_wasapi.h in order. */
@@ -22111,6 +22116,7 @@ static void settings_build_directory(
       START_SUB_GROUP(list, list_info, "State", &group_info, &subgroup_info, parent_group);
 
                      ADD_DESC(dir_desc_0);
+                     ADD_DESC(nfc_tag_desc);
       if (string_is_not_equal(settings->arrays.record_driver, "null"))
       {
          /* Descriptor holdout: value target outside settings_t. */
@@ -23592,6 +23598,7 @@ static const settings_desc_table_t settings_desc_registry[] = {
 #endif
 #endif
    { dir_desc_0, (uint16_t)ARRAY_SIZE(dir_desc_0) },
+   { nfc_tag_desc, (uint16_t)ARRAY_SIZE(nfc_tag_desc) },
    { dir_desc_1, (uint16_t)ARRAY_SIZE(dir_desc_1) },
    { dir_desc_2, (uint16_t)ARRAY_SIZE(dir_desc_2) },
    { privacy_desc_0, (uint16_t)ARRAY_SIZE(privacy_desc_0) },

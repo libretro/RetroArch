@@ -137,6 +137,7 @@
 #include "../paths.h"
 #include "../retroarch.h"
 #include "../runloop.h"
+#include "../nfc/nfc_reader.h"
 #include "../core.h"
 #include "../core_session.h"
 #include "../frontend/frontend_driver.h"
@@ -7830,6 +7831,10 @@ static int menu_displaylist_parse_load_content_settings(
                MENU_ENUM_LABEL_DISK_OPTIONS,
                MENU_SETTING_ACTION_CORE_DISK_OPTIONS))
             count++;
+
+      if (nfc_reader_flags() & NFC_READER_FLAG_REQUESTED)
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_NFC_TAG, PARSE_ONLY_PATH, false);
 
 #ifdef HAVE_SCREENSHOTS
       if (settings->bools.quick_menu_show_take_screenshot)
@@ -17253,6 +17258,7 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_RGUI_BROWSER_DIRECTORY,          PARSE_ONLY_DIR},
                {MENU_ENUM_LABEL_CACHE_DIRECTORY,                 PARSE_ONLY_DIR},
                {MENU_ENUM_LABEL_SYSTEM_DIRECTORY,                PARSE_ONLY_DIR},
+               {MENU_ENUM_LABEL_NFC_TAG_DIRECTORY,               PARSE_ONLY_DIR},
                {MENU_ENUM_LABEL_SAVEFILE_DIRECTORY,              PARSE_ONLY_DIR},
                {MENU_ENUM_LABEL_SAVESTATE_DIRECTORY,             PARSE_ONLY_DIR},
                {MENU_ENUM_LABEL_LIBRETRO_DIR_PATH,               PARSE_ONLY_DIR},

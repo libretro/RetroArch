@@ -131,6 +131,8 @@ enum event_command
    CMD_EVENT_STATISTICS_TOGGLE,
    /* Initializes video filter. */
    CMD_EVENT_VIDEO_FILTER_INIT,
+   /* Puts the NFC Tag setting's file on the reader, or empties it. */
+   CMD_EVENT_NFC_TAG,
    /* Initializes overlay. */
    CMD_EVENT_OVERLAY_INIT,
    /* Frees or caches overlay. */

@@ -810,6 +810,7 @@ enum msg_hash_enums
    MSG_AUDIO_UNMUTED,
    MSG_FAILED_TO_UNMUTE_AUDIO,
    MSG_FAILED_TO_LOAD_OVERLAY,
+   MSG_NFC_TAG_INVALID,
    MSG_OSK_OVERLAY_NOT_SET,
    MSG_PAUSED,
    MSG_UNPAUSED,
@@ -21473,6 +21474,7 @@ enum msg_hash_enums
 #define S_ACTION_EX_H(T, n, sd, ok, rp, c, us, sub) MENU_LBL_H(T),
 #define S_ACTION_EX_NS_H(T, n, sd, ok, rp, c, us) MENU_LBL_H(T),
 #include "settings/settings_def_audio_dsp_path.h"
+#include "settings/settings_def_nfc_tag_path.h"
 #undef S_BOOL
 #undef S_BOOL_NS
 #undef S_UINT

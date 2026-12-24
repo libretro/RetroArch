@@ -1610,6 +1610,7 @@ typedef struct settings
       char directory_osk_overlay[DIR_MAX_LENGTH];
       char directory_screenshot[DIR_MAX_LENGTH];
       char directory_system[DIR_MAX_LENGTH];
+      char directory_nfc_tag[DIR_MAX_LENGTH];
       char directory_dlss[DIR_MAX_LENGTH];
       char directory_fsr[DIR_MAX_LENGTH];
       char directory_xess[DIR_MAX_LENGTH];
@@ -1653,6 +1654,7 @@ typedef struct settings
       char path_menu_wallpaper[PATH_MAX_LENGTH];
       char path_audio_dsp_plugin[PATH_MAX_LENGTH];
       char path_softfilter_plugin[PATH_MAX_LENGTH];
+      char path_nfc_tag[PATH_MAX_LENGTH];
       char path_core_options[PATH_MAX_LENGTH];
       char path_content_favorites[PATH_MAX_LENGTH];
       char desktop_menu_initial_playlist[PATH_MAX_LENGTH];

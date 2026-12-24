@@ -227,6 +227,7 @@
 #include "../settings/settings_def_notification_font_path.h"
 #include "../settings/settings_def_menu_wallpaper_path.h"
 #include "../settings/settings_def_audio_dsp_path.h"
+#include "../settings/settings_def_nfc_tag_path.h"
 #include "../settings/settings_def_video_filter_path.h"
 #include "../settings/settings_def_dir_user.h"
 #include "../settings/settings_def_dir_core.h"
