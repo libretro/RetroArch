@@ -26,6 +26,7 @@
 #include <streams/cdfs_file.h>
 #include <compat/strl.h>
 #include <retro_miscellaneous.h>
+#include <retro_endianness.h>
 #include <retro_math.h>
 #include <retro_timers.h>
 #include <net/net_http.h>
@@ -170,6 +171,32 @@ static void rcheevos_get_core_memory_info(uint32_t id,
    }
 }
 
+#if RETRO_IS_BIG_ENDIAN
+/* Achievement addresses below this are RAM the core keeps as 16-bit words
+ * in the host's byte order. 0 when the console has none. */
+static uint32_t rcheevos_word_ram_size = 0;
+
+/* Genesis Plus GX and PicoDrive store the 68000's and the SH-2s' RAM as
+ * host words, and achievements are written for how that looks on a little
+ * endian host: the two bytes of each word swapped. Cartridge RAM, which
+ * follows it (see consoleinfo.c), is plain bytes on every host. */
+static uint32_t rcheevos_get_word_ram_size(unsigned console_id)
+{
+   switch (console_id)
+   {
+      case RC_CONSOLE_MEGA_DRIVE:
+         return 0x010000; /* 68000 RAM */
+      case RC_CONSOLE_SEGA_32X:
+         return 0x050000; /* 68000 RAM, SDRAM */
+      case RC_CONSOLE_SEGA_CD:
+         return 0x0B0000; /* 68000 RAM, PRG RAM, WORD RAM */
+      default:
+         break;
+   }
+   return 0;
+}
+#endif
+
 static int rcheevos_init_memory(rcheevos_locals_t* locals)
 {
    struct retro_memory_map mmap;
@@ -181,6 +208,10 @@ static int rcheevos_init_memory(rcheevos_locals_t* locals)
    /* if no game is loaded, fallback to a default mapping (SYSTEM RAM followed by SAVE RAM) */
    game = rc_client_get_game_info(locals->client);
    console_id = game ? game->console_id : 0;
+
+#if RETRO_IS_BIG_ENDIAN
+   rcheevos_word_ram_size = rcheevos_get_word_ram_size(console_id);
+#endif
 
    mmap.descriptors = mmaps->descriptors;
    mmap.num_descriptors = mmaps->num_descriptors;
@@ -1629,6 +1660,21 @@ static void rcheevos_show_game_placard(void)
 static uint32_t rcheevos_client_read_memory(uint32_t address,
    uint8_t* buffer, uint32_t num_bytes, rc_client_t* client)
 {
+#if RETRO_IS_BIG_ENDIAN
+   if (address < rcheevos_word_ram_size)
+   {
+      uint32_t i;
+      for (i = 0; i < num_bytes; i++)
+      {
+         uint32_t addr = address + i;
+         if (addr < rcheevos_word_ram_size)
+            addr      ^= 1;
+         if (!rc_libretro_memory_read(&rcheevos_locals.memory, addr, buffer + i, 1))
+            break;
+      }
+      return i;
+   }
+#endif
    return rc_libretro_memory_read(&rcheevos_locals.memory, address, buffer, num_bytes);
 }
 
