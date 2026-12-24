@@ -57,6 +57,7 @@ settings_t *config_get_ptr(void)
 }
 
 stub_request_t stub_req;
+bool stub_refuse_download;
 
 void stub_reset(void)
 {
@@ -131,6 +132,8 @@ void *task_push_http_download_staged_file(const char *url,
       retro_task_callback_t cb, void *user_data)
 {
    (void)url; (void)mute; (void)path; (void)title;
+   if (stub_refuse_download)
+      return NULL;
    return stub_record("GET", headers, cb, user_data);
 }
 

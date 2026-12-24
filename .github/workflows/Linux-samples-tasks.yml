@@ -435,9 +435,8 @@ jobs:
           # the strdup'd buffer when method was NULL or shorter
           # than 3 bytes.  Build under AddressSanitizer so a
           # regression to the unsafe expression is caught at the
-          # bounds level, not just the truth-table level.  If
-          # task_http.c amends the GET-dispatch predicate, the
-          # copy in http_method_match_test.c must follow.
+          # bounds level, not just the truth-table level.  The test
+          # links the shipping task_http.c.
           make clean SANITIZER=address && make -j$(nproc) all SANITIZER=address
           test -x http_method_match_test
           timeout 60 ./http_method_match_test
@@ -2280,9 +2279,8 @@ jobs:
           # self-matches at any length and that distinct long URLs
           # stay distinct - the latter guarding against a future "fix"
           # that hashes the key to a fixed width and introduces the
-          # false positive this bug did not have.  It keeps the old
-          # fixed-buffer shape as a second oracle so a revert is
-          # caught.  Both NAME_MAX_LENGTH values are covered: 256 on
+          # false positive this bug did not have.  It links the
+          # shipping task_http.c.  Both NAME_MAX_LENGTH values are covered: 256 on
           # most targets, 128 on the small-path platforms.
           make -f Makefile.dedup clean SANITIZER=address && make -f Makefile.dedup -j$(nproc) all SANITIZER=address
           timeout 60 ./http_url_dedup_test

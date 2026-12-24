@@ -891,9 +891,13 @@ static void webdav_read_cb(retro_task_t *task, void *task_data, void *user_data,
 
       RARCH_DBG("[webdav] GET %s\n", url_encoded);
       auth_header = webdav_get_auth_header("GET", url_encoded);
-      task_push_http_download_staged_file(url_encoded,
+      if (!task_push_http_download_staged_file(url_encoded,
             webdav_cb_st->file, true, NULL, auth_header,
-            webdav_read_cb, webdav_cb_st);
+            webdav_read_cb, webdav_cb_st))
+      {
+         webdav_cb_st->cb(webdav_cb_st->user_data, webdav_cb_st->path, false, NULL);
+         free(webdav_cb_st);
+      }
       return;
    }
 
@@ -954,6 +958,8 @@ static bool webdav_read(const char *path, const char *file,
    t = task_push_http_download_staged_file(url_encoded,
          webdav_cb_st->file, true, NULL, auth_header,
          webdav_read_cb, webdav_cb_st);
+   if (!t)
+      free(webdav_cb_st);
    return (t != NULL);
 }
 

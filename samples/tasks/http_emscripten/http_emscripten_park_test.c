@@ -558,6 +558,19 @@ static void lane_request_headers(void)
       CHECK(!GET("A: 1\r\n"), "a duplicate GET was queued");
       check_headers("the first of two", first, pairs);
    }
+   /* So is one past NAME_MAX_LENGTH */
+   {
+      static char url[NAME_MAX_LENGTH * 2];
+      static char again[sizeof(url)];
+      void *first;
+      memset(url, 'u', sizeof(url) - 1);
+      memcpy(url, URL, sizeof(URL) - 1);
+      memcpy(again, url, sizeof(url));
+      first = task_push_http_transfer(url, true, NULL, on_done, NULL);
+      CHECK(!task_push_http_transfer(again, true, NULL, on_done, NULL),
+            "a long duplicate GET was queued");
+      check_headers("the first of two long ones", first, none);
+   }
    if (failures == had)
       fprintf(stderr, "[pass] request headers\n");
 #undef URL

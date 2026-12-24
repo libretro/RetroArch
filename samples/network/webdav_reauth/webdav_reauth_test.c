@@ -167,6 +167,25 @@ static void test_get(http_transfer_data_t *challenge, const char *tmp)
       filestream_close(done.file);
 }
 
+/* A download that cannot start calls nobody back: the read that asked
+ * for it fails, and the retry reports it.  The state is freed by both,
+ * which LeakSanitizer checks. */
+static void test_get_not_started(http_transfer_data_t *challenge,
+      const char *tmp)
+{
+   done_t done = {0};
+   stub_reset();
+   stub_refuse_download = true;
+   CHECK(!webdav_read("saves/a.srm", tmp, on_done, &done) && !done.calls,
+         "GET not started: must fail, without a report");
+   webdav_read_cb(NULL, challenge, new_cb_state("saves/a.srm", tmp, &done),
+         NULL);
+   stub_refuse_download = false;
+   CHECK(done.calls == 1 && !done.success,
+         "GET retry not started: must be reported failed once, was %u time(s)",
+         done.calls);
+}
+
 static void test_delete(http_transfer_data_t *challenge)
 {
    done_t done = {0};
@@ -476,6 +495,7 @@ int main(void)
 
    test_options(&challenge);
    test_get(&challenge, tmp);
+   test_get_not_started(&challenge, tmp);
    test_put(&challenge, tmp);
    test_delete(&challenge);
    test_move(&challenge);

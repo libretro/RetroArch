@@ -20,152 +20,115 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-/* Regression test for the heap-buffer-overflow fix in
- * tasks/task_http.c::task_push_http_transfer_generic().
+/* Which requests task_push_http_transfer_generic() in tasks/task_http.c
+ * takes for a GET, refusing a second one of a URL already in flight.
  *
- * Original bug: the dispatch decision was
+ * The method is a copy of exactly strlen + 1 bytes, and the test for it
+ * used to be
  *
  *     if (memcmp(method, "GET", 3) == 0 && method[3] == '\0')
  *
- * `method` is a strdup'd buffer whose allocation is exactly
- * strlen(method) + 1 bytes.  When `method` is NULL or shorter than
- * 3 bytes (e.g. "" or "X") the memcmp reads past the buffer.  The
- * trailing method[3] guard runs *after* the read, so it cannot
- * prevent the overflow.
+ * which reads past a shorter one, and through a NULL one:
+ * net_http_connection_new() allows both.  Any method but "GET" goes out
+ * however many of its URL are in flight.
  *
- * Fix: dispatch via string_is_equal(method, "GET") with an explicit
- * NULL guard upstream.
+ * Links the real task_http.c, net_http.c and task_queue.c.  Every
+ * transfer is cancelled before its first pass, so nothing is sent.
+ * Under AddressSanitizer an over-read of the method is reported too:
  *
- * The match predicate is local to task_push_http_transfer_generic()
- * and isn't in a public header, so this test keeps a verbatim copy
- * of the relevant fragment as the oracle, exactly as
- * archive_name_safety_test.c does for archive_name_is_safe().  If
- * task_http.c amends the predicate, the copy here must follow.
- *
- * The test is most useful when built under AddressSanitizer:
- *
- *   make clean all SANITIZER=address
- *   ./http_method_match_test
- *
- * Without ASan the post-fix expression is also bounds-safe and the
- * test simply asserts the truth-table.  With ASan, *both* the
- * truth-table and the bounds-safety are checked at once: building
- * the pre-fix expression instead would trip ASan on the short/NULL
- * inputs below.
- *
- * Build standalone:
- *   cc -Wall -std=gnu99 -g -O0 -o http_method_match_test \
- *      http_method_match_test.c
- *   ./http_method_match_test
+ *   make clean all SANITIZER=address && ./http_method_match_test
  */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdbool.h>
 
-/* Drop-in equivalent of libretro-common/string/stdstring.h's
- * string_is_equal().  Kept local so the test compiles standalone
- * without pulling libretro-common into the build, matching the
- * archive_name_safety_test.c convention. */
-static inline bool string_is_equal(const char *a, const char *b)
+#include <boolean.h>
+#include <net/net_http.h>
+#include <queues/task_queue.h>
+
+#include "../../../tasks/tasks_internal.h"
+#include "../../../tasks/task_file_transfer.h"
+
+static int failures;
+static int checks;
+
+#define CHECK(cond, ...) \
+   do { \
+      checks++; \
+      if (!(cond)) \
+      { \
+         printf("    FAIL: "); printf(__VA_ARGS__); printf("\n"); \
+         failures++; \
+      } \
+   } while (0)
+
+const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return "msg"; }
+void task_window_progress_cb(retro_task_t *task) { (void)task; }
+
+#define URL "http://127.0.0.1:9/file"
+
+static int g_retired;
+
+static void done_cb(retro_task_t *task, void *task_data, void *user_data,
+      const char *err)
 {
-   if (a == b)
-      return true;
-   if (!a || !b)
-      return false;
-   return strcmp(a, b) == 0;
+   (void)task; (void)task_data; (void)user_data; (void)err;
+   g_retired++;
 }
 
-/* =============== verbatim from tasks/task_http.c =============== *
- * The fragment under test is the dispatch decision made on `method`
- * inside task_push_http_transfer_generic(), post-fix:
- *
- *     if (!method)
- *        goto error;
- *     if (string_is_equal(method, "GET"))
- *        ... GET fast-path ...
- *
- * Wrapped here as a single bool predicate that mirrors the post-fix
- * control flow: NULL is rejected (returns false, like the goto error
- * branch which never reaches the GET fast-path), otherwise the
- * GET-equality test runs against the buffer's NUL terminator.
- */
-static bool http_is_plain_get(const char *method)
+/* Two pushes of one URL: the second is refused for a GET alone. */
+static void expect(const char *method, bool is_get)
 {
-   if (!method)
-      return false;
-   return string_is_equal(method, "GET");
-}
-/* =============== end verbatim copy =============== */
+   void *first  = task_push_http_transfer_no_redirect(URL, method, NULL,
+         NULL, true, done_cb, NULL);
+   void *second = task_push_http_transfer_no_redirect(URL, method, NULL,
+         NULL, true, done_cb, NULL);
 
-static int failures = 0;
-
-/* expect() takes a strdup'd input so that the buffer's allocation
- * size is exactly strlen+1 bytes, which is what
- * net_http_connection_new() does and what makes the pre-fix code
- * trip ASan.  A literal would sit in .rodata where the OOB read may
- * not be caught. */
-static void expect(const char *literal_or_null, bool want)
-{
-   char *buf = literal_or_null ? strdup(literal_or_null) : NULL;
-   bool  got = http_is_plain_get(buf);
-   const char *display = literal_or_null
-      ? (literal_or_null[0] ? literal_or_null : "(empty)")
-      : "(null)";
-
-   if (got != want)
-   {
-      printf("[FAILED]  %-12s  expected %s, got %s\n",
-            display,
-            want ? "GET"     : "non-GET",
-            got  ? "GET"     : "non-GET");
-      failures++;
-   }
-   else
-   {
-      printf("[SUCCESS] %-12s  %s\n",
-            display,
-            want ? "matched GET fast-path"
-                 : "correctly not GET");
-   }
-
-   free(buf);
+   printf("  \"%s\"\n", method);
+   g_retired = 0;
+   CHECK(first != NULL, "\"%s\": the first request was refused", method);
+   CHECK(!second == is_get, "\"%s\": the second request was %s", method,
+         second ? "queued" : "refused");
+   if (first)
+      task_queue_cancel_task(first);
+   if (second)
+      task_queue_cancel_task(second);
+   task_queue_wait(NULL, NULL);
+   CHECK(g_retired == (first != NULL) + (second != NULL),
+         "\"%s\": %d requests retired", method, g_retired);
 }
 
 int main(void)
 {
-   /* --- the only true case --- */
-   expect("GET",      true);
+   printf("task_http request methods\n\n");
+   task_queue_init(false, NULL);
 
-   /* --- non-GET methods that the function legitimately receives --- */
-   expect("POST",     false);
-   expect("PUT",      false);
-   expect("DELETE",   false);
-   expect("OPTIONS",  false);
-   expect("MKCOL",    false);
-   expect("MOVE",     false);
+   expect("GET",     true);
 
-   /* --- the bounds-safety regression cases ---
-    * Pre-fix, every one of these tripped a heap-buffer-overflow
-    * read of size 3 in memcmp().  Post-fix, string_is_equal walks
-    * to the buffer's NUL terminator and is safe on short/empty
-    * input; the NULL case is rejected by the upstream guard. */
-   expect("",         false);  /* 1-byte alloc, pre-fix read 3 */
-   expect("X",        false);  /* 2-byte alloc, pre-fix read 3 */
-   expect("GE",       false);  /* 3-byte alloc; GET prefix of "GET" but not equal */
-   expect(NULL,       false);  /* pre-fix dereferenced NULL */
+   expect("POST",    false);
+   expect("PUT",     false);
+   expect("DELETE",  false);
+   expect("OPTIONS", false);
+   expect("MKCOL",   false);
+   expect("MOVE",    false);
 
-   /* --- near-misses that must NOT collapse to GET --- */
-   expect("GETx",     false);  /* GET prefix + extra chars */
-   expect("get",      false);  /* case sensitivity */
-   expect("GE\0T",    false);  /* embedded NUL: only "GE" is visible to strcmp */
+   /* Shorter than "GET" */
+   expect("",        false);
+   expect("X",       false);
+   expect("GE",      false);
 
-   if (failures)
-   {
-      printf("\n%d test(s) failed\n", failures);
-      return 1;
-   }
-   printf("\nAll http_is_plain_get regression tests passed.\n");
-   return 0;
+   /* Nearly it */
+   expect("GETx",    false);
+   expect("get",     false);
+
+   /* None at all: refused, and the connection freed */
+   CHECK(!task_push_http_transfer_with_content(URL, NULL, NULL, 0, NULL,
+            true, false, NULL, done_cb, NULL),
+         "a request without a method was queued");
+
+   task_queue_deinit();
+   printf("\n%s (%d checks, %d failures)\n",
+         failures ? "FAILED" : "PASSED", checks, failures);
+   return failures ? 1 : 0;
 }

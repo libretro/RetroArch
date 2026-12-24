@@ -88,7 +88,9 @@ static const struct step *g_script;
 static int    g_nsteps;
 static int    g_nreqs;
 static char   g_range[MAX_REQS][64];
-static char   g_ifrange[MAX_REQS][64];
+static char   g_ifrange[MAX_REQS][1024];
+static char   g_auth[MAX_REQS][64];
+static const char *g_etag = "\"v1\"";
 static char   g_accenc[MAX_REQS][64];
 static int    g_listen_fd = -1, g_port;
 static int    g_stop;
@@ -150,7 +152,7 @@ static void header_value(const char *req, const char *name, char *out, size_t si
 static void serve_one(int cs)
 {
    char   req[4096];
-   char   head[512];
+   char   head[2048];
    size_t got = 0, from = 0;
    const struct step *st = NULL;
    int    idx;
@@ -172,6 +174,7 @@ static void serve_one(int cs)
    {
       header_value(req, "Range", g_range[idx], sizeof(g_range[idx]));
       header_value(req, "If-Range", g_ifrange[idx], sizeof(g_ifrange[idx]));
+      header_value(req, "Authorization", g_auth[idx], sizeof(g_auth[idx]));
       header_value(req, "Accept-Encoding", g_accenc[idx], sizeof(g_accenc[idx]));
       if (!strncmp(g_range[idx], "bytes=", 6))
          from = strtoul(g_range[idx] + 6, NULL, 10);
@@ -188,10 +191,12 @@ static void serve_one(int cs)
       case S_FULL_DROP:
       case S_FULL_DROP_BARE:
          snprintf(head, sizeof(head),
-               "HTTP/1.1 200 OK\r\nContent-Length: %u\r\n%s"
+               "HTTP/1.1 200 OK\r\nContent-Length: %u\r\n%s%s%s"
                "Connection: close\r\n\r\n", BODY_LEN,
                st->kind == S_FULL_DROP
-               ? "Accept-Ranges: bytes\r\nETag: \"v1\"\r\n" : "");
+               ? "Accept-Ranges: bytes\r\nETag: " : "",
+               st->kind == S_FULL_DROP ? g_etag : "",
+               st->kind == S_FULL_DROP ? "\r\n" : "");
          send_all(cs, head, strlen(head));
          send_body(cs, 0, st->cut, 1);
          break;
@@ -203,9 +208,9 @@ static void serve_one(int cs)
          snprintf(head, sizeof(head),
                "HTTP/1.1 206 Partial Content\r\nContent-Length: %lu\r\n"
                "Content-Range: bytes %lu-%u/%u\r\nAccept-Ranges: bytes\r\n"
-               "ETag: \"v1\"\r\nConnection: close\r\n\r\n",
+               "ETag: %s\r\nConnection: close\r\n\r\n",
                (unsigned long)(BODY_LEN - claim), (unsigned long)claim,
-               BODY_LEN - 1, BODY_LEN);
+               BODY_LEN - 1, BODY_LEN, g_etag);
          send_all(cs, head, strlen(head));
          send_body(cs, claim, st->kind == S_PARTIAL_DROP ? st->cut : BODY_LEN, 1);
          break;
@@ -354,6 +359,8 @@ static long file_matches(int seed, int *ok)
 
 /* Pushed as a caller's staging file (task_push_http_download_staged_file) */
 static int g_staged;
+/* The caller's own request headers */
+static const char *g_headers;
 
 static void *push(const char *label, const struct step *script, int n,
       int port)
@@ -368,6 +375,8 @@ static void *push(const char *label, const struct step *script, int n,
    g_nreqs  = 0;
    memset(g_range, 0, sizeof(g_range));
    memset(g_ifrange, 0, sizeof(g_ifrange));
+   memset(g_auth, 0, sizeof(g_auth));
+   memset(g_accenc, 0, sizeof(g_accenc));
    memset(&g_obs, 0, sizeof(g_obs));
    pthread_mutex_unlock(&g_lock);
 
@@ -376,9 +385,9 @@ static void *push(const char *label, const struct step *script, int n,
    snprintf(url, sizeof(url), "http://127.0.0.1:%d/file.bin", port);
    if (!(t = g_staged
          ? task_push_http_download_staged_file(url, g_path, true, NULL,
-               NULL, done_cb, NULL)
-         : task_push_http_download_file(url, g_path, true, NULL, done_cb,
-               NULL)))
+               g_headers, done_cb, NULL)
+         : task_push_http_download_file_with_headers(url, g_path, true, NULL,
+               g_headers, done_cb, NULL)))
       CHECK(0, "%s: push refused", label);
    return t;
 }
@@ -607,6 +616,38 @@ int main(void)
          "two resumes: err=%d len=%ld ok=%d requests=%d ranges '%s' '%s'",
          g_obs.had_error, len, ok, nreqs(), g_range[1], g_range[2]);
    remove(g_path);
+
+   /* Whatever the validator's length, it and the caller's headers go
+    * with every resumed request, and none runs into the next. */
+   for (g_staged = 0; g_staged < 2; g_staged++)
+   {
+      int i;
+      static char etag[602];
+      memset(etag, 'e', sizeof(etag) - 1);
+      etag[0] = etag[sizeof(etag) - 2] = '"';
+      g_etag    = etag;
+      g_headers = "Authorization: Bearer abc\r\n";
+      run(g_staged ? "long ETag and headers, staged file"
+            : "long ETag and headers", s_twice, 3);
+      len = file_matches(1, &ok);
+      CHECK(!g_obs.had_error && len == (long)BODY_LEN && ok && nreqs() == 3,
+            "long ETag: err=%d len=%ld ok=%d requests=%d",
+            g_obs.had_error, len, ok, nreqs());
+      for (i = 0; i < 3; i++)
+      {
+         CHECK(!strcmp(g_auth[i], "Bearer abc"),
+               "request %d: Authorization '%s'", i, g_auth[i]);
+         CHECK(!strcmp(g_ifrange[i], i ? etag : ""),
+               "request %d: If-Range of %u bytes", i,
+               (unsigned)strlen(g_ifrange[i]));
+         CHECK(!strcmp(g_accenc[i], "identity"),
+               "request %d: Accept-Encoding '%s'", i, g_accenc[i]);
+      }
+      remove(g_path);
+   }
+   g_staged  = 0;
+   g_etag    = "\"v1\"";
+   g_headers = NULL;
 
    run("resource changed: 200 to the resume", s_changed, 2);
    len = file_matches(2, &ok);

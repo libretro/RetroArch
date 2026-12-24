@@ -21,6 +21,9 @@ typedef struct
 
 extern stub_request_t stub_req;
 
+/* A download whose file cannot be created is not started. */
+extern bool stub_refuse_download;
+
 void stub_reset(void);
 
 #endif

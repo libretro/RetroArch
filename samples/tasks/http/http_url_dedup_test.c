@@ -20,377 +20,158 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-/* Regression test for the duplicate-download suppression key in
- * tasks/task_http.c and tasks/task_http_emscripten.c.
+/* A GET of a URL already in flight is refused (task_http_finder() in
+ * tasks/task_http.c), whatever the URL's length.
  *
- * Both files store the request URL in a fixed-size member:
+ * The URL was once kept in a char[NAME_MAX_LENGTH], cut to fit, and
+ * compared with the whole one asked for: from NAME_MAX_LENGTH bytes on
+ * the two never matched, and nothing was refused.  Two downloads of one
+ * file then wrote it at once.  Playlist thumbnail URLs, a long server
+ * path and a percent-encoded title, are often that long.
  *
- *     char connection_url[NAME_MAX_LENGTH];
+ * Cutting both sides, or hashing them to a fixed width, would refuse
+ * URLs that differ: long ones apart in their last byte alone are both
+ * queued.
  *
- * populated with strlcpy(), and task_http_finder() compares that
- * stored copy against the raw candidate URL to decide whether a GET
- * is already in flight:
+ * Links the real task_http.c, net_http.c and task_queue.c.  Every
+ * transfer is cancelled before its first pass, so nothing is sent.  The
+ * web backend's finder has its own check in
+ * samples/tasks/http_emscripten.
  *
- *     return string_is_equal(http->connection_url, (const char*)user_data);
- *
- * NAME_MAX_LENGTH is 256 on most targets and 128 on the small-path
- * platforms (see libretro-common/include/retro_miscellaneous.h).
- *
- * The asymmetry is the bug: the *stored* side is truncated by
- * strlcpy, the *candidate* side is not.  Once a URL reaches
- * NAME_MAX_LENGTH bytes the two can never compare equal, so
- * task_http_finder() returns false for every candidate and the
- * concurrency guard in task_push_http_transfer_generic() -- the one
- * whose comment reads "Concurrent download of the same file is not
- * allowed" -- silently stops guarding anything.
- *
- * Note what this is *not*: truncation cannot cause a false positive.
- * Two distinct long URLs sharing a prefix do not get conflated,
- * because the candidate is never truncated to match.  The failure is
- * one-directional, which is why it has gone unnoticed -- nothing
- * breaks loudly, downloads just quietly stop being deduplicated.
- *
- * The consequence is not merely wasted bandwidth.  Two tasks for the
- * same URL both reach their completion callback, and callbacks such
- * as cb_http_task_download_pl_thumbnail() in
- * tasks/task_pl_thumbnail_download.c end in
- *
- *     filestream_write_file(transf->path, data->data, data->len)
- *
- * against an identical path.  Two writers, one file, no ordering:
- * a torn or interleaved image on disk.  Playlist thumbnail URLs are
- * the natural trigger, since they concatenate a long CDN base path
- * with a percent-encoded game title and routinely exceed 256 bytes.
- *
- * Fixed by making connection_url a heap-owned copy of the full URL in
- * both backends.  This test carries both key shapes: `key_owned`
- * mirrors what task_http.c does now and carries the real assertions,
- * while `key_fixed` reproduces the old fixed-buffer shape so the
- * failure mode stays documented and a revert is caught.
- *
- * The finder predicate is static to task_http.c and not exposed in a
- * header, so this test keeps behavioural copies as the oracles -- the
- * same convention http_method_match_test.c and
- * archive_name_safety_test.c use.  If task_http.c changes how the key
- * is derived, update the copy here to match.
- *
- * Build standalone:
- *   cc -Wall -std=gnu99 -g -O0 -o http_url_dedup_test http_url_dedup_test.c
- *   ./http_url_dedup_test
- *
- * Also worth running under ASan/LSan, which covers the heap-owned
- * replacement key's allocation and teardown:
- *   make clean all SANITIZER=address && ./http_url_dedup_test
+ *   make -f Makefile.dedup check SANITIZER=address
+ *   make -f Makefile.dedup check CFLAGS_EXTRA=-DNAME_MAX_LENGTH=128
  */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* Mirrors retro_miscellaneous.h.  Override on the command line to
- * exercise the small-path platforms:  -DNAME_MAX_LENGTH=128 */
-#ifndef NAME_MAX_LENGTH
-#define NAME_MAX_LENGTH 256
-#endif
+#include <boolean.h>
+#include <retro_miscellaneous.h>
+#include <net/net_http.h>
+#include <queues/task_queue.h>
+
+#include "../../../tasks/tasks_internal.h"
+#include "../../../tasks/task_file_transfer.h"
 
 static int failures;
+static int checks;
 
 #define CHECK(cond, ...) \
    do { \
+      checks++; \
       if (!(cond)) \
       { \
-         printf("  FAIL: "); printf(__VA_ARGS__); printf("\n"); \
+         printf("    FAIL: "); printf(__VA_ARGS__); printf("\n"); \
          failures++; \
       } \
    } while (0)
 
-/* Behavioural copy of compat/strl.c::strlcpy -- truncating, always
- * NUL-terminating, returning the length of the source. */
-static size_t t_strlcpy(char *dest, const char *source, size_t size)
-{
-   size_t      src_size = 0;
-   const char *psrc     = source;
+const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return "msg"; }
+void task_window_progress_cb(retro_task_t *task) { (void)task; }
 
-   if (size)
+static int   g_retired;
+/* Asks for its own URL again from the callback */
+static char *g_again;
+static void *g_again_task;
+
+static void done_cb(retro_task_t *task, void *task_data, void *user_data,
+      const char *err)
+{
+   (void)task; (void)task_data; (void)user_data; (void)err;
+   g_retired++;
+   if (g_again)
    {
-      size_t n = size;
-      while (--n && (*dest++ = *source++))
-         ;
-      *dest = '\0';
+      char *url    = g_again;
+      g_again      = NULL;
+      g_again_task = task_push_http_transfer(url, true, NULL, done_cb, NULL);
+      if (g_again_task)
+         task_queue_cancel_task(g_again_task);
    }
-
-   while (*psrc++)
-      src_size++;
-
-   return src_size;
 }
 
-/* --------------------------------------------------------------- */
-/* Oracle A: the current key -- fixed buffer, silently truncating.   */
-/* --------------------------------------------------------------- */
-
-struct key_fixed
+static void check_length(size_t len)
 {
-   char connection_url[NAME_MAX_LENGTH];
-};
+   static const char base[] = "http://127.0.0.1:9/";
+   char *a = (char*)malloc(len + 1);
+   char *b = (char*)malloc(len + 1);
+   void *first, *same, *other;
 
-static void key_fixed_set(struct key_fixed *k, const char *url)
-{
-   k->connection_url[0] = '\0';
-   t_strlcpy(k->connection_url, url, sizeof(k->connection_url));
-}
-
-static int key_fixed_matches(const struct key_fixed *k, const char *url)
-{
-   /* task_http_finder(): stored (truncated) vs candidate (raw). */
-   return strcmp(k->connection_url, url) == 0;
-}
-
-/* --------------------------------------------------------------- */
-/* Oracle B: the replacement -- heap-owned, full-length.            */
-/*                                                                  */
-/* A NULL key means "no key", which matches nothing.  An allocation  */
-/* failure therefore degrades to "admit the download" rather than    */
-/* to a silent drop, which is the safe direction: a redundant        */
-/* download costs bandwidth, a dropped one strands the caller's      */
-/* completion callback forever.                                     */
-/* --------------------------------------------------------------- */
-
-struct key_owned
-{
-   char *connection_url;
-};
-
-static int key_owned_set(struct key_owned *k, const char *url)
-{
-   size_t n           = strlen(url) + 1;
-   k->connection_url  = (char*)malloc(n);
-   if (!k->connection_url)
-      return 0;
-   memcpy(k->connection_url, url, n);
-   return 1;
-}
-
-static void key_owned_free(struct key_owned *k)
-{
-   free(k->connection_url);
-   k->connection_url = NULL;
-}
-
-static int key_owned_matches(const struct key_owned *k, const char *url)
-{
-   if (!k->connection_url || !url)
-      return 0;
-   return strcmp(k->connection_url, url) == 0;
-}
-
-/* --------------------------------------------------------------- */
-/* Fixtures                                                         */
-/* --------------------------------------------------------------- */
-
-/* Build a URL shaped like the ones RetroArch actually requests for
- * playlist thumbnails: a long stable CDN prefix, `pad` bytes of
- * filler, then a distinguishing tail. */
-static char *make_thumb_url(size_t pad, const char *tail)
-{
-   static const char base[] =
-      "http://thumbnails.libretro.com/"
-      "Sony%20-%20PlayStation/Named_Snaps/";
-   size_t blen = sizeof(base) - 1;
-   size_t tlen = strlen(tail);
-   char  *url  = (char*)malloc(blen + pad + tlen + 1);
-   if (!url)
-      return NULL;
-   memcpy(url, base, blen);
-   memset(url + blen, 'A', pad);
-   memcpy(url + blen + pad, tail, tlen + 1);
-   return url;
-}
-
-static char *dup_str(const char *s)
-{
-   size_t n = strlen(s) + 1;
-   char  *d = (char*)malloc(n);
-   if (d)
-      memcpy(d, s, n);
-   return d;
-}
-
-/* --------------------------------------------------------------- */
-
-/* The core defect: a long URL fails to match itself, so the
- * concurrency guard never fires and duplicate downloads are
- * admitted. */
-static void test_long_url_fails_to_dedup_itself(void)
-{
-   char *url = make_thumb_url(NAME_MAX_LENGTH, "Castlevania%20-%20SOTN.png");
-   char *same;
-   struct key_fixed ka;
-   struct key_owned kb;
-
-   printf("test_long_url_fails_to_dedup_itself\n");
-   if (!url)
+   if (!a || !b || len <= sizeof(base))
    {
-      printf("  SKIP: out of memory\n");
+      CHECK(0, "%u bytes: no URL", (unsigned)len);
+      free(a);
+      free(b);
       return;
    }
-   if (!(same = dup_str(url)))
-   {
-      printf("  SKIP: out of memory\n");
-      free(url);
-      return;
-   }
+   memset(a, 'u', len);
+   memcpy(a, base, sizeof(base) - 1);
+   a[len] = '\0';
+   memcpy(b, a, len + 1);
+   b[len - 1] = 'v';
 
-   CHECK(strlen(url) >= NAME_MAX_LENGTH,
-         "fixture must exceed the key buffer (len=%u, buf=%u)",
-         (unsigned)strlen(url), (unsigned)NAME_MAX_LENGTH);
+   g_retired    = 0;
+   first        = task_push_http_transfer(a, true, NULL, done_cb, NULL);
+   other        = task_push_http_transfer(b, true, NULL, done_cb, NULL);
+   /* The task has a copy of its own */
+   b[len - 1]   = 'u';
+   same         = task_push_http_transfer(b, true, NULL, done_cb, NULL);
+   CHECK(first != NULL, "%u bytes: refused", (unsigned)len);
+   CHECK(other != NULL, "%u bytes: refused as another URL's duplicate",
+         (unsigned)len);
+   CHECK(!same, "%u bytes: queued twice", (unsigned)len);
 
-   /* The historical failure mode, kept as the reason the production
-    * key is heap-owned: reverting connection_url to a fixed buffer
-    * reintroduces exactly this. */
-   key_fixed_set(&ka, url);
-   CHECK(key_fixed_matches(&ka, same) == 0,
-         "fixed-size key unexpectedly matched -- this oracle is meant "
-         "to reproduce the pre-fix behaviour and no longer does, so "
-         "the rest of this test is not proving what it claims");
-
-   /* Production behaviour: the guard works at any length. */
-   if (key_owned_set(&kb, url))
-   {
-      CHECK(key_owned_matches(&kb, same) == 1,
-            "owned key must match its own URL regardless of length");
-      key_owned_free(&kb);
-   }
-
-   free(url);
-   free(same);
+   if (first)
+      task_queue_cancel_task(first);
+   if (other)
+      task_queue_cancel_task(other);
+   if (same)
+      task_queue_cancel_task(same);
+   task_queue_wait(NULL, NULL);
+   CHECK(g_retired == 2 + (same != NULL), "%u bytes: %d requests retired",
+         (unsigned)len, g_retired);
+   free(a);
+   free(b);
 }
 
-/* The failure is one-directional: distinct long URLs must still be
- * distinct.  Both keys are expected to pass this -- it is here so a
- * future "fix" that normalises or hashes the key to a fixed width
- * cannot quietly introduce the false positive this bug does not
- * have. */
-static void test_distinct_long_urls_stay_distinct(void)
+static void check_again_when_finished(void)
 {
-   size_t pad   = NAME_MAX_LENGTH;
-   char  *url_a = make_thumb_url(pad, "Castlevania%20-%20SOTN.png");
-   char  *url_b = make_thumb_url(pad, "Silent%20Hill.png");
-   struct key_fixed ka;
-   struct key_owned kb;
+   char  url[] = "http://127.0.0.1:9/again";
+   void *t;
 
-   printf("test_distinct_long_urls_stay_distinct\n");
-   if (!url_a || !url_b)
-   {
-      printf("  SKIP: out of memory\n");
-      free(url_a);
-      free(url_b);
-      return;
-   }
-
-   CHECK(strcmp(url_a, url_b) != 0, "fixture URLs must differ");
-
-   key_fixed_set(&ka, url_a);
-   CHECK(key_fixed_matches(&ka, url_b) == 0,
-         "distinct URLs must not be conflated (fixed key)");
-
-   if (key_owned_set(&kb, url_a))
-   {
-      CHECK(key_owned_matches(&kb, url_b) == 0,
-            "distinct URLs must not be conflated (owned key)");
-      key_owned_free(&kb);
-   }
-
-   free(url_a);
-   free(url_b);
-}
-
-/* URLs comfortably inside the buffer must behave identically under
- * both keys -- the replacement must not perturb the common case. */
-static void test_short_urls_unaffected(void)
-{
-   static const char a[] = "http://buildbot.libretro.com/nightly/.index";
-   static const char b[] = "http://buildbot.libretro.com/nightly/.index2";
-   struct key_fixed ka;
-   struct key_owned kb;
-
-   printf("test_short_urls_unaffected\n");
-
-   key_fixed_set(&ka, a);
-   CHECK(key_fixed_matches(&ka, a) == 1, "short URL must self-match (fixed)");
-   CHECK(key_fixed_matches(&ka, b) == 0, "short distinct URLs must differ (fixed)");
-
-   if (key_owned_set(&kb, a))
-   {
-      CHECK(key_owned_matches(&kb, a) == 1, "short URL must self-match (owned)");
-      CHECK(key_owned_matches(&kb, b) == 0, "short distinct URLs must differ (owned)");
-      key_owned_free(&kb);
-   }
-}
-
-/* Walk the URL length across the buffer boundary and pin down
- * exactly where the fixed key stops working.  Self-match must hold
- * for every length under the owned key; under the fixed key it is
- * expected to hold for len < NAME_MAX_LENGTH and fail from
- * NAME_MAX_LENGTH onward.  Asserting the precise boundary means a
- * change to NAME_MAX_LENGTH, or a partial fix, surfaces here rather
- * than silently shifting. */
-static void test_self_match_boundary(void)
-{
-   size_t len;
-   size_t first_fail = 0;
-
-   printf("test_self_match_boundary\n");
-
-   for (len = NAME_MAX_LENGTH - 4; len <= NAME_MAX_LENGTH + 4; len++)
-   {
-      struct key_fixed ka;
-      struct key_owned kb;
-      char *u = (char*)malloc(len + 1);
-      char *v;
-
-      if (!u)
-         continue;
-      memset(u, 'u', len);
-      u[len] = '\0';
-      if (!(v = dup_str(u)))
-      {
-         free(u);
-         continue;
-      }
-
-      key_fixed_set(&ka, u);
-      if (!key_fixed_matches(&ka, v) && !first_fail)
-         first_fail = len;
-
-      if (key_owned_set(&kb, u))
-      {
-         CHECK(key_owned_matches(&kb, v) == 1,
-               "owned key must self-match at len=%u", (unsigned)len);
-         key_owned_free(&kb);
-      }
-
-      free(u);
-      free(v);
-   }
-
-   CHECK(first_fail == NAME_MAX_LENGTH,
-         "fixed key expected to first fail self-match at len=%u, got %u",
-         (unsigned)NAME_MAX_LENGTH, (unsigned)first_fail);
+   g_retired    = 0;
+   g_again_task = NULL;
+   g_again      = url;
+   t            = task_push_http_transfer(url, true, NULL, done_cb, NULL);
+   CHECK(t != NULL, "threaded: refused");
+   task_queue_wait(NULL, NULL);
+   CHECK(g_again_task != NULL && g_retired == 2,
+         "threaded: refused from its own callback, %d retired", g_retired);
 }
 
 int main(void)
 {
-   printf("task_http URL dedup key regression tests "
-          "(NAME_MAX_LENGTH=%u)\n\n", (unsigned)NAME_MAX_LENGTH);
+   size_t len;
 
-   test_short_urls_unaffected();
-   test_distinct_long_urls_stay_distinct();
-   test_long_url_fails_to_dedup_itself();
-   test_self_match_boundary();
+   printf("task_http duplicate requests (NAME_MAX_LENGTH %u)\n\n",
+         (unsigned)NAME_MAX_LENGTH);
+   task_queue_init(false, NULL);
 
-   printf("\n%s (%d failure%s)\n",
-         failures ? "FAILED" : "PASSED",
-         failures, failures == 1 ? "" : "s");
+   check_length(40);
+   for (len = NAME_MAX_LENGTH - 4; len <= NAME_MAX_LENGTH + 4; len++)
+      check_length(len);
+   check_length(NAME_MAX_LENGTH * 2);
+   check_length(8192);
+
+   task_queue_deinit();
+
+   /* The threaded queue still finds a finished task until its callback
+    * has run */
+   task_queue_init(true, NULL);
+   check_again_when_finished();
+   task_queue_deinit();
+
+   printf("\n%s (%d checks, %d failures)\n",
+         failures ? "FAILED" : "PASSED", checks, failures);
    return failures ? 1 : 0;
 }
