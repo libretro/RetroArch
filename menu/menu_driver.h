@@ -1626,6 +1626,12 @@ void menu_driver_release_viewer_image(void);
 struct menu_file_drop *menu_driver_drop_image_new(size_t size, int x, int y,
       char **bytes);
 bool menu_driver_drop_image(const void *data, size_t size, int x, int y);
+#if defined(HAVE_X11) || defined(HAVE_WAYLAND)
+/* Consumes the native buffer on every path. Text has a trailing NUL
+ * outside size. The release function may run on the menu thread. */
+bool menu_driver_drop_take(char *data, size_t size, bool text, int x, int y,
+      void (*release)(void *));
+#endif
 bool menu_driver_drop_text(const char *text, size_t len, int x, int y);
 
 /* As menu_driver_drop_files(), for the file:// entries of a text/uri-list.

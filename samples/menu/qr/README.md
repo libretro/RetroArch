@@ -36,7 +36,7 @@ to offer UTF-8 text. The compositor negotiates a copy with the target.
 Alt-drag keeps its window-move behavior. A pointer locked to the
 window cannot start a QR drag.
 
-X11 and Wayland share a single transfer buffer. Wayland keeps the buffer
+X11 and Wayland share a single outgoing drag buffer. Wayland keeps the buffer
 until the source finishes and its last pipe drains. It supports four
 simultaneous reads of that payload. A pipe with no progress for five
 seconds is closed. No sender thread or temporary file is needed.
@@ -61,7 +61,15 @@ X11 and Wayland. Enable HAVE_RPNG for PNG clipboard support on Windows
 and Linux. Other image layouts still use the normal decoder. Windows
 also borrows plain top-down 32-bit BI_RGB DIBs and draws directly into
 the outgoing clipboard block. X11 and Wayland keep the final PNG for
-deferred clipboard requests.
+deferred clipboard requests. They alternate between two text slots so
+an outstanding clipboard selection survives changes to the QR session.
+X11 lends ASCII directly and converts Latin-1 requests in bounded chunks.
+
+For incoming QR drops, X11 and Wayland pass the received text or encoded
+image buffer to the menu queue. The queue releases it on completion,
+replacement or cancellation. If all three slots are occupied, the normal
+copying path remains available. X11 incremental transfers still assemble
+the chunks into one contiguous buffer before handing it to the queue.
 
 On Android, pass HAVE_RQR=1 to ndk-build and use the matching Java
 activity. Paste accepts a single content URI. A reusable 64 KiB direct
@@ -128,6 +136,8 @@ root with Bash, Xlib, XTest, libpng, Xvfb and xauth installed.
 The receiving connection checks both formats, decodes PNG with libpng
 and verifies the QR payload. The test also covers cancellation, receiver
 loss, timeout, selection ownership and a version 40 binary payload.
+Clipboard checks cover repeated text and image replacement, ASCII loans,
+multi-chunk Latin-1 conversion and refusal of lossy text conversion.
 
 ## Wayland transfer test
 

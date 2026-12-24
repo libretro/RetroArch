@@ -1891,15 +1891,15 @@ static void wl_data_device_handle_drop(void *data,
       unsigned window, generation;
       uint32_t pos = wl_pointer_place(wl, offer_data->surface,
             offer_data->x, offer_data->y, &window, &generation);
-      if (offer_data->text_mime && offer_data->accepted_mime == offer_data->text_mime)
+      bool text = offer_data->text_mime && offer_data->accepted_mime == offer_data->text_mime;
+      if (text || offer_data->accepted_mime == offer_data->image_mime)
       {
          if (!window)
-            menu_driver_drop_text(buffer, _len, VIDEO_POS_X(pos), VIDEO_POS_Y(pos));
-      }
-      else if (offer_data->accepted_mime == offer_data->image_mime)
-      {
-         if (!window)
-            menu_driver_drop_image(buffer, _len, VIDEO_POS_X(pos), VIDEO_POS_Y(pos));
+         {
+            menu_driver_drop_take(buffer, _len, text,
+                  VIDEO_POS_X(pos), VIDEO_POS_Y(pos), free);
+            buffer = NULL;
+         }
       }
       else
          menu_driver_drop_uri_list(buffer, window ? -1 : VIDEO_POS_X(pos),

@@ -81,10 +81,92 @@ bool frontend_clipboard_decode_png(const char *data, size_t size, void *userdata
    return false;
 }
 
+static bool check_latin1(const char *text, size_t length, void *expected)
+{
+   return length == strlen((const char*)expected) && !strcmp(text, (const char*)expected);
+}
+
+static bool check_ascii(const char *text, size_t length, void *expected)
+{
+   return text == expected && length == 5;
+}
+
+static void check_text_selection(void)
+{
+   static const unsigned char ascii[] = "plain";
+   static unsigned char latin[2050];
+   static char utf8[4100];
+   XSelectionRequestEvent request = {0};
+   XEvent reply;
+   Atom actual;
+   unsigned long n, after;
+   unsigned char *data = NULL;
+   int format;
+   unsigned i;
+   const char *first;
+   request.requestor = XCreateSimpleWindow(receiver, DefaultRootWindow(receiver),
+         0, 0, 1, 1, 0, 0, 0);
+   request.selection = XInternAtom(receiver, "CLIPBOARD", False);
+   request.target = XInternAtom(receiver, "TARGETS", False);
+   request.property = request.selection;
+   XSync(receiver, False);
+
+   assert(qr_copy_text());
+   first = x11_clipboard_text;
+   assert(first && !strcmp(first, payload));
+   assert(qr_copy_text() && x11_clipboard_text != first);
+   assert(qr_copy_text() && x11_clipboard_text == first);
+   assert(x11_clipboard_classify() == X11_UTF8_ONLY);
+   x11_clipboard_request(&request);
+   XSync(g_x11_dpy, False);
+   assert(XCheckTypedWindowEvent(receiver, request.requestor, SelectionNotify, &reply));
+   assert(XGetWindowProperty(receiver, request.requestor, request.property,
+         0, 8, True, XA_ATOM, &actual, &format, &n, &after, &data) == Success);
+   assert(actual == XA_ATOM && format == 32 && n == 2 && !after);
+   XFree(data);
+   request.target = XA_STRING;
+   x11_clipboard_request(&request);
+   XSync(g_x11_dpy, False);
+   assert(XCheckTypedWindowEvent(receiver, request.requestor, SelectionNotify, &reply));
+   assert(reply.xselection.property == None);
+
+   for (i = 0; i < sizeof(latin) - 1; i++)
+   {
+      latin[i] = 128 + i % 128;
+      utf8[2*i] = 0xc0 | (latin[i] >> 6);
+      utf8[2*i+1] = 0x80 | (latin[i] & 63);
+   }
+   assert(x11_clipboard_offer(utf8, NULL, NULL));
+   assert(x11_clipboard_classify() == X11_LATIN1);
+   x11_clipboard_request(&request);
+   XSync(g_x11_dpy, False);
+   assert(XCheckTypedWindowEvent(receiver, request.requestor, SelectionNotify, &reply));
+   assert(XGetWindowProperty(receiver, request.requestor, request.property,
+         0, 4096, True, XA_STRING, &actual, &format, &n, &after, &data) == Success);
+   assert(actual == XA_STRING && format == 8 && n == sizeof(latin)-1 && !after);
+   assert(!memcmp(data, latin, n));
+   assert(x11_clipboard_read_latin1(data, n, check_latin1, utf8));
+   XFree(data);
+   assert(x11_clipboard_read_latin1((const unsigned char*)"caf\xe9", 4,
+         check_latin1, (void*)"caf\xc3\xa9"));
+   assert(x11_clipboard_read_latin1(ascii, 5, check_ascii, (void*)ascii));
+   assert(x11_clipboard_offer((const char*)ascii, NULL, NULL));
+   assert(x11_clipboard_classify() == X11_ASCII);
+   assert(x11_clipboard_send_latin1(request.requestor, request.property));
+   XSync(g_x11_dpy, False);
+   assert(XGetWindowProperty(receiver, request.requestor, request.property,
+         0, 8, True, XA_STRING, &actual, &format, &n, &after, &data) == Success);
+   assert(n == 5 && !memcmp(data, ascii, n));
+   XFree(data);
+   XDestroyWindow(receiver, request.requestor);
+   x11_clipboard_clear();
+}
+
 static void check_clipboard(void)
 {
    void *first;
    menu_qr_enable(true);
+   check_text_selection();
    assert(qr_copy_image());
    assert(x11_clipboard_png_size && x11_clipboard_owner);
    first = x11_clipboard_owner;

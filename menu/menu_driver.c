@@ -11654,6 +11654,68 @@ bool menu_driver_drop_image(const void *data, size_t size, int x, int y)
    return menu_driver_drop_files(drop);
 }
 
+#if defined(HAVE_X11) || defined(HAVE_WAYLAND)
+#ifdef HAVE_RQR
+struct menu_selection_drop
+{
+   struct menu_file_drop drop;
+   void (*release)(void *);
+   retro_atomic_int_t busy;
+};
+
+static void menu_selection_release(struct menu_file_drop *drop)
+{
+   struct menu_selection_drop *slot = (struct menu_selection_drop*)drop;
+   slot->release(drop->data);
+   drop->data = NULL;
+   retro_atomic_store_release_int(&slot->busy, 0);
+}
+#endif
+
+bool menu_driver_drop_take(char *data, size_t size, bool text, int x, int y,
+      void (*release)(void *))
+{
+   bool ok;
+#ifdef HAVE_RQR
+   if (menu_qr_active() && (!text || !retro_atomic_load_acquire_int(&menu_osk_open)))
+   {
+      /* One consuming, one queued, one replacing the queued item. */
+      static struct menu_selection_drop slots[3];
+      unsigned i;
+      if (!data || !size || (text ? (size > 2953 || memchr(data, 0, size))
+            : (size > 64u * 1024u * 1024u || x < 0 || y < 0)))
+      {
+         release(data);
+         return false;
+      }
+      for (i = 0; i < ARRAY_SIZE(slots); i++)
+      {
+         struct menu_selection_drop *slot = &slots[i];
+         struct menu_file_drop *drop = &slot->drop;
+         if (!retro_atomic_cas_int(&slot->busy, 0, 1))
+            continue;
+         memset(drop, 0, sizeof(*drop));
+         slot->release = release;
+         drop->data = data;
+         drop->count = 1;
+         drop->x = x;
+         drop->y = y;
+         drop->qr = true;
+         drop->text = text;
+         drop->image_size = text ? 0 : size;
+         drop->release = menu_selection_release;
+         return menu_driver_drop_files(drop);
+      }
+   }
+#endif
+   /* Other menu consumers retain their existing copy and path rules. */
+   ok = text ? menu_driver_drop_text(data, size, x, y)
+             : menu_driver_drop_image(data, size, x, y);
+   release(data);
+   return ok;
+}
+#endif
+
 bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
 {
    struct menu_file_drop *list;

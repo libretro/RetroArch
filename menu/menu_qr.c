@@ -377,12 +377,51 @@ static size_t qr_android_text(void)
 }
 #endif
 
+#if defined(MENU_QR_SELECTION) && !defined(MENU_QR_COCOA) && !defined(_WIN32) && !defined(ANDROID)
+/* X11 and Wayland retain the offered text after the QR session ends.
+ * Prepare the next selection before its predecessor is released. */
+#define QR_TEXT_SELECTION
+struct qr_text_selection
+{
+   char bytes[2954];
+   size_t length;
+};
+
+static void qr_text_release(void *owner)
+{
+   struct qr_text_selection *slot = (struct qr_text_selection*)owner;
+   memset(slot->bytes, 0, slot->length);
+   slot->length = 0;
+}
+
+static bool qr_offer_text(const rqr_result_t *result)
+{
+   static struct qr_text_selection slots[2];
+   unsigned i;
+   for (i = 0; i < sizeof(slots) / sizeof(slots[0]); i++)
+   {
+      struct qr_text_selection *slot = &slots[i];
+      if (slot->length || result->length >= sizeof(slot->bytes))
+         continue;
+      memcpy(slot->bytes, result->bytes, result->length + 1);
+      slot->length = result->length;
+      if (frontend_clipboard_offer_text(slot->bytes, slot, qr_text_release))
+         return true;
+      qr_text_release(slot);
+      return false;
+   }
+   return frontend_clipboard_set_text((const char*)result->bytes);
+}
+#endif
+
 static bool qr_copy_text(void)
 {
    if (!qr_prepare_text())
       return false;
 #ifdef ANDROID
    return frontend_clipboard_copy_qr_text(session.work.wide, qr_android_text());
+#elif defined(QR_TEXT_SELECTION)
+   return qr_offer_text(&session.result);
 #else
    return frontend_clipboard_set_text((const char*)session.result.bytes);
 #endif
