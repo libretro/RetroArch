@@ -3005,7 +3005,6 @@ struct gfx_spread_reader
 {
    struct rpdf *pdf;
    char *file_paths;
-   struct retro_array_size file_paths_size;
    char **files;
    unsigned count,start,width,height,first[2];
    double position;
@@ -3081,8 +3080,7 @@ void gfx_spread_close(struct gfx_spread_reader *r)
    if (!r) return;
    gfx_spread_clear_animations(r,0);
    gfx_spread_clear_animations(r,1);
-   free(r->files);
-   RETRO_ARRAY_FREE(r->file_paths, r->file_paths_size);
+   free(r->file_paths);
    image_texture_free(&r->rows[0]);
    image_texture_free(&r->rows[1]);
    image_texture_free(&r->view);
@@ -3094,16 +3092,31 @@ static bool gfx_spread_scan_active(void *data)
    return !gfx_spread_cancelled(data);
 }
 
-static bool gfx_spread_add_file(void *ctx, const char *path, int type)
+struct gfx_spread_scan
 {
-   struct gfx_spread_reader *r = (struct gfx_spread_reader*)ctx;
-   size_t start = r->file_paths_size.count;
-   size_t bytes = strlen(path) + 1;
+   struct gfx_spread_reader *reader;
+   struct retro_array_size storage;
+   size_t prefix;
+};
+
+static bool gfx_spread_add_file(void *ctx, const char *name, int type)
+{
+   struct gfx_spread_scan *scan = (struct gfx_spread_scan*)ctx;
+   struct gfx_spread_reader *r = scan->reader;
+   size_t start = scan->storage.count;
+   size_t bytes = strlen(name) + 1;
+   size_t total = scan->prefix + bytes;
    (void)type;
-   if (r->count == UINT_MAX || bytes > SIZE_MAX - start ||
-         RETRO_ARRAY_RESIZE(char, r->file_paths, r->file_paths_size, start + bytes) != start + bytes)
+   if (total > PATH_MAX_LENGTH)
+      return true;
+   if (r->count == UINT_MAX || total > SIZE_MAX - start)
       return false;
-   memcpy(r->file_paths + start, path, bytes);
+   if (!RETRO_ARRAY_RESERVE(char, r->file_paths, scan->storage, start + total))
+      return false;
+   if (start)
+      memmove(r->file_paths + start, r->file_paths, scan->prefix);
+   memcpy(r->file_paths + start + scan->prefix, name, bytes);
+   scan->storage.count += total;
    r->count++;
    return true;
 }
@@ -3113,43 +3126,76 @@ static int gfx_spread_compare_files(const void *a, const void *b)
    return dir_list_compare_paths(*(char *const*)a, *(char *const*)b, false);
 }
 
-static bool gfx_spread_list(struct gfx_spread_reader *r, const char *dir,
-      bool hidden, struct gfx_spread_load *load)
+static bool gfx_spread_list(struct gfx_spread_reader *r, const char *selected,
+      unsigned *page, bool hidden, struct gfx_spread_load *load)
 {
+   char *dir;
+   const char *name = path_basename(selected);
+   struct gfx_spread_scan scan = {0};
    dir_list_iter_t *iter;
    int result;
    unsigned i;
-   size_t prefix;
+   size_t offset, padding, total;
    char *path;
    if (load && gfx_spread_cancelled(load))
       return false;
-   iter = dir_list_iter_new_path_sink(dir, "png|jpg|jpeg|bmp|tga|webp|dds|gif",
-         false, hidden, false, gfx_spread_add_file, r);
+   scan.reader = r;
+   /* Open the directory from the first path slot. The iterator keeps
+    * its own directory handle, so the slot can grow during the walk. */
+   total = strlen(selected);
+   total = total < PATH_MAX_LENGTH ? total + 1 : PATH_MAX_LENGTH;
+   if (!RETRO_ARRAY_RESERVE(char, r->file_paths, scan.storage,
+            total <= 128 ? MAX(total * 4, 16) : total))
+      return false;
+   dir = r->file_paths;
+   scan.prefix = fill_pathname_basedir(dir, selected, total);
+   iter = dir_list_iter_new_sink(dir, "png|jpg|jpeg|bmp|tga|webp|dds|gif",
+         false, hidden, false, gfx_spread_add_file, &scan);
    if (!iter)
       return false;
+   if (scan.prefix && scan.prefix < PATH_MAX_LENGTH - 1
+         && dir[scan.prefix - 1] != '/' && dir[scan.prefix - 1] != '\\')
+   {
+      dir[scan.prefix++] = '/';
+      dir[scan.prefix] = '\0';
+   }
    result = dir_list_iter_step(iter, load ? gfx_spread_scan_active : NULL, load);
    dir_list_iter_free(iter);
    if (result <= 0 || !r->count || (load && gfx_spread_cancelled(load)))
       return false;
 
-   /* Build the index after enumeration. Both pages of a spread can now
-    * borrow their paths at once, until the reader closes. */
-   r->files = (char**)calloc(r->count, sizeof(*r->files));
-   if (!r->files)
+   /* Place the aligned index in the path buffer's spare capacity.
+    * Grow exactly once if needed, before taking any pointers into it. */
+   offset = scan.storage.count;
+   padding = (sizeof(char*) - offset % sizeof(char*)) % sizeof(char*);
+   if (padding > SIZE_MAX - offset)
       return false;
-   /* Every path has the same directory prefix. Sort the names alone. */
-   prefix = strlen(dir);
-   if (prefix && dir[prefix - 1] != '/' && dir[prefix - 1] != '\\')
-      prefix++;
+   offset += padding;
+   if (r->count > (SIZE_MAX - offset) / sizeof(*r->files))
+      return false;
+   total = offset + r->count * sizeof(*r->files);
+   if (total > scan.storage.capacity)
+   {
+      path = (char*)realloc(r->file_paths, total);
+      if (!path)
+         return false;
+      r->file_paths = path;
+   }
+   r->files = (char**)(r->file_paths + offset);
    path = r->file_paths;
    for (i = 0; i < r->count; i++)
    {
-      r->files[i] = path + prefix;
-      path += strlen(path) + 1;
+      r->files[i] = path + scan.prefix;
+      path = r->files[i] + strlen(r->files[i]) + 1;
    }
    qsort(r->files, r->count, sizeof(*r->files), gfx_spread_compare_files);
+   *page = r->count;
    for (i = 0; i < r->count; i++)
-      r->files[i] -= prefix;
+   {
+      r->files[i] -= scan.prefix;
+      if (*page == r->count && string_is_equal(name, path_basename(r->files[i])))
+         *page = i;
+   }
    return true;
 }
 
@@ -3163,17 +3209,11 @@ static struct gfx_spread_reader *gfx_spread_open_internal(struct rpdf *pdf,
    if (pdf) r->count=rpdf_pages(pdf);
    else if (path)
    {
-      char dir[PATH_MAX_LENGTH];
-      const char *name = path_basename(path);
-      fill_pathname_basedir(dir,path,sizeof(dir));
-      if (!gfx_spread_list(r, dir, hidden, load))
+      if (!gfx_spread_list(r, path, &page, hidden, load))
       {
          gfx_spread_close(r);
          return NULL;
       }
-      for (page = 0; page < r->count; page++)
-         if (string_is_equal(name, path_basename(r->files[page])))
-            break;
    }
    if (page>=r->count) { gfx_spread_close(r); return NULL; }
    r->start=page%2;

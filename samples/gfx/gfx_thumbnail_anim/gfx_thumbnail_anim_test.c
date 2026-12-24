@@ -337,6 +337,44 @@ static int test_live(void)
    return ok;
 }
 
+static int test_spread_paths(void)
+{
+   struct gfx_spread_reader *reader;
+   struct texture_image view = {0};
+   char path[128];
+   unsigned i, page = 0;
+   int bad = 0;
+   path_mkdir("lookup-fixture/spread");
+   for (i = 9; i; i--)
+   {
+      FILE *file;
+      snprintf(path, sizeof(path), "lookup-fixture/spread/page%u.webp", i);
+      if (!(file = fopen(path, "wb")))
+         return 1;
+      if (fwrite(anim_webp, 1, sizeof(anim_webp), file) != sizeof(anim_webp))
+         bad = 1;
+      fclose(file);
+   }
+   reader = gfx_spread_open(NULL, 0, "lookup-fixture/spread/page2.webp", false);
+   if (!reader || !gfx_spread_move(reader, 0, &view, &page) || page != 1
+         || !gfx_spread_move(reader, 2, &view, &page) || page != 5
+         || !gfx_spread_move(reader, GFX_SPREAD_HOME, &view, &page) || page != 0
+         || !gfx_spread_move(reader, 4, &view, &page) || page != 8)
+      bad = 1;
+   gfx_spread_close(reader);
+   reader = gfx_spread_open(NULL, 0, "lookup-fixture/spread/missing.webp", false);
+   if (reader)
+      bad = 1;
+   gfx_spread_close(reader);
+   for (i = 1; i <= 9; i++)
+   {
+      snprintf(path, sizeof(path), "lookup-fixture/spread/page%u.webp", i);
+      remove(path);
+   }
+   printf("[%s] spread paths, odd start, Home and last page\n", bad ? "FAIL" : "ok");
+   return bad;
+}
+
 static int test_document_poster(void)
 {
    gfx_thumbnail_t th;
@@ -1675,6 +1713,7 @@ int main(void)
    if (!test_live())
       bad = 1;
 
+   if (test_spread_paths()) bad = 1;
    if (test_document_poster()) bad = 1;
    if (test_folder_poster()) bad = 1;
    if (test_poster_return(path)) bad = 1;
