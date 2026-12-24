@@ -1118,6 +1118,27 @@ int main(int argc, char *argv[])
    if (argc == 2)
       path = argv[1];
 
+   /* A row too large for the tagged deflate input must fail before
+    * allocating scratch rows or emitting the PNG signature. */
+   {
+      uint8_t buf[128] = {0};
+      intfstream_t *stream = intfstream_open_memory(buf, RETRO_VFS_FILE_ACCESS_WRITE,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE, sizeof(buf));
+      rpng_encoder_t *enc = rpng_encode_begin(buf, stream, UINT32_MAX / 4 + 1,
+            1, 0, RPNG_PIXFMT_RGBA32, NULL);
+      if (!stream || enc || intfstream_tell(stream) != 0)
+      {
+         printf("[ERROR] oversized row accepted or wrote output\n");
+         failures++;
+      }
+      rpng_encode_free(enc);
+      if (stream)
+      {
+         intfstream_close(stream);
+         free(stream);
+      }
+   }
+
    printf("Writing temp PNG to: %s\n", path);
 
    for (p = 0; p < 2; p++)
@@ -1220,6 +1241,8 @@ int main(int argc, char *argv[])
       for (fi = 0; fi < sizeof(fmts) / sizeof(fmts[0]); fi++)
       {
          test_stepped_identical(path, fmts[fi].fmt, fmts[fi].bpp, 1, 1, false, false);
+         test_stepped_identical(path, fmts[fi].fmt, fmts[fi].bpp, 64, 1, false, false);
+         test_stepped_identical(path, fmts[fi].fmt, fmts[fi].bpp, 21, 3, false, false);
          test_stepped_identical(path, fmts[fi].fmt, fmts[fi].bpp, 37, 29, true, false);
          /* Several IDAT chunks, so chunk flushes fall between steps */
          test_stepped_identical(path, fmts[fi].fmt, fmts[fi].bpp, 640, 480, true, false);

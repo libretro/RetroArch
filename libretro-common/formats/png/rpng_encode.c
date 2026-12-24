@@ -1149,11 +1149,6 @@ static unsigned filter_paeth(uint8_t *target,
  * overhead (12 bytes per IDAT). */
 #define IDAT_CHUNK_SIZE 16384
 
-/* Region spacing inside the row arena: round a cursor past a region of
- * the given size up to the next 64-byte boundary. */
-#define ROW_ARENA_NEXT(cur, bytes) \
-   ((((cur) + (bytes) + 63) / 64) * 64)
-
 /* The encoder between steps: everything the row loop carries. */
 struct rpng_encoder
 {
@@ -1162,7 +1157,6 @@ struct rpng_encoder
    intfstream_t *intf_s;
    const uint8_t *data;      /* next row, or first row for thumbnails */
    uint64_t x_step, y_step;  /* 16 fractional bits, zero for 1:1 */
-   uint8_t *row_arena;
    uint8_t *rgba_line;
    uint8_t *prev_encoded;
    uint8_t *filtered[2];
@@ -1193,7 +1187,6 @@ void rpng_encode_free(rpng_encoder_t *e)
 {
    if (!e)
       return;
-   free(e->row_arena);
    if (e->backend && e->stream && e->backend->stream_free)
       e->backend->stream_free(e->stream);
    free(e);
@@ -1249,24 +1242,52 @@ rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
 {
    struct png_ihdr ihdr = {0};
    bool ret             = true;
-   size_t row_stride;
-   size_t rows;
-   rpng_encoder_t *e    = NULL;
+   unsigned bpp = rpng_pixfmt_bpp(fmt);
+   size_t capacity, line_len, row_stride, rows, fixed;
+   uint8_t *memory;
+   rpng_encoder_t *e;
 
-   if (!intf_s)
-      GOTO_END_ERROR();
-   if (!(e = (rpng_encoder_t*)calloc(1, sizeof(*e))))
-      GOTO_END_ERROR();
+   /* The deflater accepts a 32-bit byte count including the tag. */
+   if (!intf_s || !data || !width || !height || width > (UINT32_MAX - 1) / bpp)
+      return NULL;
+   memory = intfstream_writable_memory(intf_s, &capacity);
+   line_len = (size_t)width * bpp;
 
-   e->memory   = intfstream_writable_memory(intf_s, &e->capacity);
+   /* Two filter candidates, each with a tag byte immediately before
+    * its pixels. Converted input needs the current row and, only for
+    * multi-row images, a predictor. Native rows borrow the source. */
+   rows = fmt == RPNG_PIXFMT_RGBA32 ? 2 : (height == 1 ? 3 : 4);
+#ifdef MSB_FIRST
+   if (fmt == RPNG_PIXFMT_RGB48)
+      rows = 2;
+#endif
+   fixed = sizeof(*e) + 64 + (memory ? 0 : IDAT_CHUNK_SIZE + 8);
+   if (line_len > ((size_t)-1 - fixed) / rows - 64)
+      return NULL;
+   row_stride = ((line_len + 64) / 64) * 64;
+   e = (rpng_encoder_t*)malloc(fixed + rows * row_stride);
+   if (!e)
+      return NULL;
+   /* Scratch rows and IDAT storage are written before use. */
+   memset(e, 0, sizeof(*e));
+   e->filtered[0] = (uint8_t*)(e + 1) + 64;
+   e->filtered[1] = e->filtered[0] + row_stride;
+   if (rows > 2)
+      e->rgba_line = e->filtered[1] + row_stride;
+   if (rows == 4)
+      e->prev_encoded = e->rgba_line + row_stride;
+   if (!memory)
+      e->chunk_buf = e->filtered[0] + rows * row_stride;
+   e->memory   = memory;
+   e->capacity = capacity;
    e->intf_s   = intf_s;
    e->data     = data;
    e->width    = width;
    e->height   = height;
    e->pitch    = pitch;
    e->fmt      = fmt;
-   e->bpp      = rpng_pixfmt_bpp(fmt);
-   e->line_len = (size_t)width * e->bpp;
+   e->bpp      = bpp;
+   e->line_len = line_len;
 #ifdef RPNG_ENC_WIDE
    if (e->line_len >= 256 && height > 1)
    {
@@ -1297,28 +1318,6 @@ rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
    if (hdr)
       if (!png_write_hdr_chunks(intf_s, hdr))
          GOTO_END_ERROR();
-
-   /* Keep the winning filter and one candidate. Each writable row has
-    * a spare tag byte before it. RGBA borrows both source rows.
-    * Other formats alternate two conversion buffers. */
-   rows = fmt == RPNG_PIXFMT_RGBA32 ? 2 : 4;
-#ifdef MSB_FIRST
-   if (fmt == RPNG_PIXFMT_RGB48)
-      rows = 2;
-#endif
-   row_stride = ROW_ARENA_NEXT(64, e->line_len + 1);
-   e->row_arena = (uint8_t*)malloc(rows * row_stride
-         + (e->memory ? 0 : IDAT_CHUNK_SIZE + 8));
-   if (!e->row_arena)
-      GOTO_END_ERROR();
-   e->filtered[0]  = e->row_arena + 64;
-   e->filtered[1]  = e->filtered[0] + row_stride;
-   if (rows == 4)
-   {
-      e->prev_encoded = e->filtered[1] + row_stride;
-      e->rgba_line    = e->prev_encoded + row_stride;
-   }
-   e->chunk_buf    = e->row_arena + rows * row_stride;
 
    e->stream = e->backend->stream_new();
 
