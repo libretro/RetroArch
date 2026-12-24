@@ -7686,6 +7686,8 @@ static int menu_displaylist_parse_horizontal_list(
                STRLEN_CONST(MENU_ENUM_LABEL_COLLECTION_STR), true, true) == 0)
             info->flags |= MD_FLAG_NEED_PUSH_NO_PLAYLIST_ENTRIES;
       }
+      else
+         info->flags |= MD_FLAG_NEED_PUSH_NO_PLAYLIST_ENTRIES;
    }
 
    return 0;
@@ -20879,6 +20881,9 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_PLAYLIST_VIEW_OPTIONS:
          case DISPLAYLIST_HORIZONTAL_CONTENT_ACTIONS:
             menu_entries_clear(info->list);
+            ret = type == DISPLAYLIST_PLAYLIST_VIEW_OPTIONS ? 0
+                  : menu_displaylist_parse_horizontal_content_actions(menu,
+                        settings, info->list);
             if (string_is_equal(menu_driver_ident(), "xmb"))
             {
                menu_entries_append(info->list,
@@ -20890,9 +20895,6 @@ static bool menu_displaylist_ctl_internal(
                      MENU_ENUM_LABEL_PLAYLIST_VIEW_GROUP_STR,
                      MENU_ENUM_LABEL_PLAYLIST_VIEW_GROUP, MENU_SETTING_ACTION, 0, 0, NULL);
             }
-            ret = type == DISPLAYLIST_PLAYLIST_VIEW_OPTIONS ? 0
-                  : menu_displaylist_parse_horizontal_content_actions(menu,
-                        settings, info->list);
             info->flags       |=  MD_FLAG_NEED_REFRESH
                                |  MD_FLAG_NEED_PUSH;
             break;

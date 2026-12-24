@@ -2265,12 +2265,15 @@ static void xmb_test_selection_motion(void)
 static void xmb_test_sorted_playlist_refresh(void)
 {
    static xmb_node_t nodes[1800];
-   static const unsigned counts[] = {2, 320, 1800};
+   static const unsigned counts[] = {2, 11, 113, 320, 1800};
    xmb_handle_t *xmb = (xmb_handle_t*)calloc(1, sizeof(*xmb));
    struct menu_state *menu = menu_state_get_ptr();
    menu_rows_t *saved = menu->entries.list->selection_buf[0];
    size_t saved_selection = menu->selection_ptr;
    unsigned count, mode, i;
+   settings_t *settings = config_get_ptr();
+   bool saved_animation = settings->bools.menu_horizontal_animation;
+   unsigned saved_remember = settings->uints.menu_remember_selection;
    if (!xmb)
       return;
    xmb->depth = xmb->old_depth = (int)MENU_LIST_GET(menu->entries.list, 0)->size;
@@ -2311,6 +2314,42 @@ static void xmb_test_sorted_playlist_refresh(void)
          CHECK(placed, "a same-depth sorted playlist refresh repositions every row");
          CHECK(list.list[0].entry_idx == (mode == PLAYLIST_VIEW_SORT_TITLE ? 0 : list.size - 1),
                "the first sorted game retains its source index");
+         {
+            unsigned transition;
+            for (transition = 0; transition < 4; transition++)
+            {
+               settings->bools.menu_horizontal_animation = transition & 1;
+               settings->uints.menu_remember_selection = transition & 2
+                     ? MENU_REMEMBER_SELECTION_ALWAYS : MENU_REMEMBER_SELECTION_OFF;
+               xmb->allow_horizontal_animation = true;
+               xmb->categories_selection_ptr = 1;
+               xmb->categories_selection_ptr_old = xmb->categories_active_idx_old = 0;
+               xmb->categories_active_idx = 0;
+               for (i = 0; i < list.size; i++)
+               {
+                  xmb_node_t *node = (xmb_node_t*)list.list[i].userdata;
+                  node->y = xmb_item_y(xmb, (unsigned)list.list[i].entry_idx, 0);
+                  node->zoom = list.list[i].entry_idx
+                        ? xmb->items_passive_zoom : xmb->items_active_zoom;
+               }
+               xmb_list_switch(xmb);
+               placed = true;
+               for (i = 0; i < list.size; i++)
+               {
+                  const xmb_node_t *node = (const xmb_node_t*)list.list[i].userdata;
+                  placed &= node->y == xmb_item_y(xmb, i, 0)
+                        && node->zoom == (i ? xmb->items_passive_zoom : xmb->items_active_zoom);
+               }
+               CHECK(placed,
+                     "first playlist tab visit positions sorted rows without a remembered selection");
+               {
+                  uintptr_t tag = (uintptr_t)&list;
+                  gfx_animation_kill_by_tag(&tag);
+                  tag = (uintptr_t)&xmb->categories_x_pos;
+                  gfx_animation_kill_by_tag(&tag);
+               }
+            }
+         }
       }
       for (i = 0; i < list.size; i++)
          list.list[i].userdata = NULL;
@@ -2318,6 +2357,8 @@ static void xmb_test_sorted_playlist_refresh(void)
    }
    menu->entries.list->selection_buf[0] = saved;
    menu->selection_ptr = saved_selection;
+   settings->bools.menu_horizontal_animation = saved_animation;
+   settings->uints.menu_remember_selection = saved_remember;
    free(xmb);
 }
 

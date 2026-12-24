@@ -426,6 +426,64 @@ static size_t open_screen(enum menu_displaylist_ctl_state type,
    return buf->size;
 }
 
+static struct menu_row horizontal_cold_row;
+
+static size_t horizontal_cold_selection(void *data)
+{
+   (void)data;
+   return 1;
+}
+
+static size_t horizontal_cold_size(void *data, enum menu_list_type type)
+{
+   (void)data; (void)type;
+   return 0;
+}
+
+static void *horizontal_cold_entry(void *data, enum menu_list_type type,
+      unsigned index)
+{
+   (void)data;
+   return type == MENU_LIST_HORIZONTAL && index == 0 ? &horizontal_cold_row : NULL;
+}
+
+/* A horizontal tab must expose a loading row even before the first
+ * cached playlist exists, so ordinary menu frames can refresh it. */
+static void lane_horizontal_cold_playlist(void)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   const menu_ctx_driver_t *saved = menu->driver_ctx;
+   menu_ctx_driver_t driver = *saved;
+   size_t count;
+   driver.ident = "xmb";
+   driver.list_get_selection = horizontal_cold_selection;
+   driver.list_get_size = horizontal_cold_size;
+   driver.list_get_entry = horizontal_cold_entry;
+   memset(&horizontal_cold_row, 0, sizeof(horizontal_cold_row));
+   horizontal_cold_row.path = (char*)path_basename(path_n64);
+   horizontal_cold_row.type = FILE_TYPE_PLAYLIST_COLLECTION;
+   playlist_free_cached();
+   menu->driver_ctx = &driver;
+   count = open_screen(DISPLAYLIST_HORIZONTAL, MENU_ENUM_LABEL_HORIZONTAL_MENU_STR,
+         MENU_ENUM_LABEL_HORIZONTAL_MENU, "");
+   CHECK(playlist_init_cached_pending(), "horizontal cold load exercises the deferred reader");
+   CHECK(count > 0, "first horizontal visit must retain a selectable loading row");
+   if (count)
+   {
+      run_until_loaded();
+      CHECK(selection_buf()->size == 1500,
+            "horizontal cold load finishes without visiting another tab");
+      count = open_screen(DISPLAYLIST_HORIZONTAL, MENU_ENUM_LABEL_HORIZONTAL_MENU_STR,
+            MENU_ENUM_LABEL_HORIZONTAL_MENU, "");
+      CHECK(count > 0, "warm horizontal visit retains its first batch");
+      run_until_loaded();
+      CHECK(selection_buf()->size == 1500,
+            "warm and first horizontal visits show the same playlist");
+   }
+   menu->driver_ctx = saved;
+   playlist_free_cached();
+}
+
 /* What a selection change does: the menu driver records it. */
 static void set_selection(size_t i)
 {
@@ -1473,9 +1531,12 @@ static void lane_xmb_playlist_views(void)
          CHECK(menu_st->driver_data->rpl_entry_selection_ptr == 1,
                "grouped action targets original playlist index");
          list = selection_buf();
-         CHECK(list->size > 2 && string_is_equal(list->list[0].path, "Sort By")
-               && string_is_equal(list->list[1].path, "Group By"),
-               "game Options includes view controls before content actions");
+         CHECK(list->size > 2 && string_is_equal(list->list[0].label, MENU_ENUM_LABEL_RUN_STR)
+               && menu_st->selection_ptr == 0
+               && list->list[0].entry_idx == menu_st->driver_data->rpl_entry_selection_ptr
+               && string_is_equal(list->list[list->size - 2].path, "Sort By")
+               && string_is_equal(list->list[list->size - 1].path, "Group By"),
+               "game actions default to Run and keep view controls below content actions");
          press_back();
          run_until_loaded();
          CHECK(choose_playlist_view(false, PLAYLIST_VIEW_SORT_TITLE), "sort inside group");
@@ -1651,6 +1712,12 @@ int main(int argc, char *argv[])
    /* Only now: everything above ran on ordinary I/O. */
    saf_vfs_install();
 
+   if (argc > 1 && string_is_equal(argv[1], "--horizontal-cold"))
+   {
+      lane_horizontal_cold_playlist();
+      goto finished;
+   }
+
    if (argc > 1 && string_is_equal(argv[1], "--xmb-views"))
    {
       lane_xmb_playlist_views();
@@ -1672,6 +1739,7 @@ int main(int argc, char *argv[])
    lane_staged_title_order();
    lane_info_entry_without_path();
    lane_xmb_playlist_views();
+   lane_horizontal_cold_playlist();
 
 finished:
    CHECK(saf_read_calls > 0,

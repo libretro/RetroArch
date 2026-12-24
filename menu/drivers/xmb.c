@@ -4342,7 +4342,6 @@ static void xmb_tab_set_selection(void *data)
       }
    }
    menu_st->selection_ptr = selection;
-   xmb_selection_pointer_changed(xmb, false);
 }
 
 static void xmb_populate_dynamic_icons(xmb_handle_t *xmb)
@@ -4404,6 +4403,10 @@ static void xmb_list_switch(xmb_handle_t *xmb)
          || ((remember_selection_type == MENU_REMEMBER_SELECTION_PLAYLISTS) && (xmb->is_playlist))
          || ((remember_selection_type == MENU_REMEMBER_SELECTION_MAIN) && (xmb_main_tab_selected)))
       xmb_tab_set_selection(xmb);
+
+   /* Sorted rows need their display positions even on the first visit,
+    * before this tab has a remembered selection. Reflow only once. */
+   xmb_selection_pointer_changed(xmb, false);
 
    /* Selection needs to be taken after tab restore */
    selection = menu_st->selection_ptr;
