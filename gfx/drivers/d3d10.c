@@ -356,7 +356,7 @@ typedef struct
    uint64_t              mesh_draws;
    D3D10Buffer           mesh_stream;
    unsigned              mesh_stream_capacity;
-   math_matrix_4x4       mvp, mvp_no_rot;
+   math_matrix_4x4       mvp;
    struct video_viewport vp;
    D3D10_VIEWPORT        viewport;
    DXGI_FORMAT           format;

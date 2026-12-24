@@ -225,7 +225,8 @@ typedef struct
    rsxFragmentProgram *fpo[RSX_MAX_SHADERS];
    u32 *fp_buffer[RSX_MAX_SHADERS];
    u32 fp_offset[RSX_MAX_SHADERS];
-   math_matrix_4x4 mvp, mvp_no_rot;
+   math_matrix_4x4 mvp_rotated, mvp_no_rot;
+   math_matrix_4x4 *mvp;
    const shader_backend_t* shader;
    void* shader_data;
    void* renderchain_data;
@@ -244,8 +245,6 @@ typedef struct
    /* overlay[].texture are the overlay pack's (load_textures) */
    bool overlay_borrowed;
 #endif
-
-   unsigned rotation;
 
    u16 width;
    u16 height;
@@ -1479,21 +1478,14 @@ static void rsx_frame_mem_view(rsx_t *gcm, rsx_texture_t *view, int block,
          gcm->smooth ? TEXTURE_FILTER_LINEAR : TEXTURE_FILTER_NEAREST);
 }
 
-static void rsx_set_projection(rsx_t *rsx, bool allow_rotate)
+static void rsx_update_rotation(rsx_t *rsx, unsigned rotation)
 {
-   float radians, cosine, sine;
-
-   if (!allow_rotate)
-   {
-      rsx->mvp             = rsx->mvp_no_rot;
-      return;
-   }
-
-   radians                 = M_PI * rsx->rotation / 180.0f;
-   cosine                  = cosf(radians);
-   sine                    = sinf(radians);
-   video_mvp_affine(rsx->mvp.data, rsx->mvp_no_rot.data,
+   float radians = M_PI * (90 * rotation) / 180.0f;
+   float cosine  = cosf(radians);
+   float sine    = sinf(radians);
+   video_mvp_affine(rsx->mvp_rotated.data, rsx->mvp_no_rot.data,
          cosine, -sine, sine, cosine, 0, 0, 0);
+   rsx->mvp = &rsx->mvp_rotated;
 }
 
 static void rsx_set_viewport(void *data, unsigned dims,
@@ -1533,7 +1525,7 @@ static void rsx_set_viewport(void *data, unsigned dims,
          VIDEO_POS_Y(vp.pos), VIDEO_SCALE_W(vp.dims),
          VIDEO_SCALE_H(vp.dims));
 
-   rsx_set_projection(rsx, allow_rotate);
+   rsx->mvp = allow_rotate ? &rsx->mvp_rotated : &rsx->mvp_no_rot;
 }
 
 static const gfx_ctx_driver_t* rsx_get_context(rsx_t* rsx)
@@ -1927,6 +1919,7 @@ static void* rsx_init(const video_info_t* video)
 
    memset(rsx, 0, sizeof(rsx_t));
    video_mvp_unit(rsx->mvp_no_rot.data, 0);
+   rsx_update_rotation(rsx, 0);
 
    if (!(rsx->context = rsx_init_screen(rsx)))
       goto error;
@@ -2557,7 +2550,7 @@ static void rsx_draw_vertices(rsx_t* rsx)
          rsx->col_offset[RSX_SHADER_MENU], sizeof(rsx_vertex_t), 4, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
 
    rsxLoadVertexProgram(rsx->context, rsx->vpo[RSX_SHADER_MENU], rsx->vp_ucode[RSX_SHADER_MENU]);
-   rsxSetVertexProgramParameter(rsx->context, rsx->vpo[RSX_SHADER_MENU], rsx->proj_matrix[RSX_SHADER_MENU], (float *)&rsx->mvp);
+   rsxSetVertexProgramParameter(rsx->context, rsx->vpo[RSX_SHADER_MENU], rsx->proj_matrix[RSX_SHADER_MENU], rsx->mvp->data);
    rsxLoadFragmentProgramLocation(rsx->context, rsx->fpo[RSX_SHADER_MENU], rsx->fp_offset[RSX_SHADER_MENU], GCM_LOCATION_RSX);
 
    rsxClearSurface(rsx->context, GCM_CLEAR_Z);
@@ -3445,9 +3438,8 @@ static void rsx_set_rotation(void* data, unsigned rotation)
    if (!gcm)
       return;
 
-   gcm->rotation            = 90 * rotation;
-   gcm->should_resize       = true;
-   rsx_set_projection(gcm, true);
+   gcm->should_resize = true;
+   rsx_update_rotation(gcm, rotation);
 }
 
 static void rsx_set_filtering(void* data, unsigned index, bool smooth, bool ctx_scaling)
