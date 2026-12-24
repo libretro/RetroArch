@@ -24,6 +24,9 @@
 #include <string/stdstring.h>
 #include <file/file_path.h>
 #include <net/net_http.h>
+#if defined(__PS3__)
+#include <streams/file_stream.h>
+#endif
 
 #include "tasks_internal.h"
 #include "task_file_transfer.h"
@@ -96,6 +99,15 @@ typedef struct pl_thumb_handle
 
    enum pl_thumb_status status;
    enum playlist_thumbnail_name_flags name_flags;
+
+#if defined(__PS3__)
+   /* thumbnails/<system>/names.txt, read once a handle: NULL when the
+    * system has none */
+   char *names;
+   char names_system[NAME_MAX_LENGTH];
+   /* This version's release, where the lists are (network_buildbot_url) */
+   char names_url[NAME_MAX_LENGTH];
+#endif
 
    uint8_t flags;
 } pl_thumb_handle_t;
@@ -211,6 +223,258 @@ static const char *pl_thumb_system_name(
    return system;
 }
 
+#if defined(__PS3__)
+/* Each line of names.txt is a digit of the folders that hold the image
+ * (1 Named_Snaps, 2 Named_Titles, 4 Named_Boxarts) and its name without
+ * ".png", as libretro-thumbnails spells it. */
+/* Systems whose list was asked for this run, each followed by '\n'.
+ * Only the task queue's worker reads or writes it. */
+static char pl_thumb_names_asked[2048];
+
+/* Fetches names.txt for @system to @path from the release
+ * ("names-<system, '_' for ' '>.txt"), once a run: until it has
+ * arrived, the label's own name is fetched, as without a list */
+static void pl_thumb_names_fetch(pl_thumb_handle_t *pl_thumb,
+      const char *system, const char *path)
+{
+   char url[PATH_MAX_LENGTH];
+   char name[NAME_MAX_LENGTH + 16];
+   char dir[PATH_MAX_LENGTH];
+   char key[NAME_MAX_LENGTH + 1];
+   size_t asked = strlen(pl_thumb_names_asked);
+
+   if (!*pl_thumb->names_url)
+      return;
+   snprintf(key, sizeof(key), "%s\n", system);
+   if (     strstr(pl_thumb_names_asked, key)
+         || asked + strlen(key) >= sizeof(pl_thumb_names_asked))
+      return;
+   strlcpy(pl_thumb_names_asked + asked, key,
+         sizeof(pl_thumb_names_asked) - asked);
+
+   snprintf(name, sizeof(name), "names-%s.txt", system);
+   string_replace_all_chars(name, ' ', '_');
+   fill_pathname_join_special(url, pl_thumb->names_url, name, sizeof(url));
+   fill_pathname_basedir(dir, path, sizeof(dir));
+   if (!path_mkdir(dir))
+      return;
+   task_push_http_download_file(url, path, true, NULL, NULL, NULL);
+}
+
+static const char *pl_thumb_names(pl_thumb_handle_t *pl_thumb,
+      const char *system)
+{
+   char path[PATH_MAX_LENGTH];
+   void *buf   = NULL;
+   int64_t len = 0;
+
+   if (string_is_equal(pl_thumb->names_system, system))
+      return pl_thumb->names;
+   free(pl_thumb->names);
+   pl_thumb->names = NULL;
+   strlcpy(pl_thumb->names_system, system,
+         sizeof(pl_thumb->names_system));
+   fill_pathname_join_special(path, pl_thumb->dir_thumbnails, system,
+         sizeof(path));
+   fill_pathname_join_special(path, path, "names.txt", sizeof(path));
+   if (filestream_read_file(path, &buf, &len) && len > 0)
+      pl_thumb->names = (char*)buf;
+   else
+   {
+      free(buf);
+      pl_thumb_names_fetch(pl_thumb, system, path);
+   }
+   return pl_thumb->names;
+}
+
+/* Length of a name's title: up to its first " (" */
+static size_t pl_thumb_title_len(const char *s, size_t len)
+{
+   size_t i;
+   for (i = 0; i + 1 < len; i++)
+      if (s[i] == ' ' && s[i + 1] == '(')
+         return i;
+   return len;
+}
+
+static bool pl_thumb_same_title(const char *a, const char *b, size_t len)
+{
+   size_t i;
+   for (i = 0; i < len; i++)
+      if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i]))
+         return false;
+   return true;
+}
+
+/* Whether @name's title is @title (case aside), or "The X - Y" written
+ * as No-Intro's "X, The - Y" */
+static bool pl_thumb_title_matches(const char *name, size_t name_len,
+      const char *title, size_t title_len)
+{
+   size_t len = pl_thumb_title_len(name, name_len);
+   size_t head;
+   if (len == title_len)
+      return pl_thumb_same_title(name, title, title_len);
+   if (     title_len <= 4 || len != title_len + 1
+         || !pl_thumb_same_title(title, "The ", 4))
+      return false;
+   /* head: "X", up to the subtitle's " - " */
+   for (head = 4; head + 3 <= title_len; head++)
+      if (!strncmp(title + head, " - ", 3))
+         break;
+   if (head + 3 > title_len)
+      head = title_len;
+   return pl_thumb_same_title(name, title + 4, head - 4)
+      && !strncmp(name + head - 4, ", The", 5)
+      && pl_thumb_same_title(name + head + 1, title + head,
+            title_len - head);
+}
+
+/* No-Intro's spelling of a short region tag, or NULL */
+static const char *pl_thumb_region(const char *tag, size_t len)
+{
+   static const char *map[][2] = {
+      { "NA", "USA" },    { "US", "USA" },     { "JP", "Japan" },
+      { "EU", "Europe" }, { "TW", "Taiwan" },  { "KR", "Korea" },
+      { "FR", "France" }, { "DE", "Germany" }, { "ES", "Spain" },
+      { "IT", "Italy" },  { "AU", "Australia" }, { "BR", "Brazil" },
+      { "CN", "China" },  { "UK", "UK" },      { "NL", "Netherlands" },
+      { "SE", "Sweden" }
+   };
+   size_t i;
+   for (i = 0; i < ARRAY_SIZE(map); i++)
+      if (len == 2 && !strncmp(tag, map[i][0], 2))
+         return map[i][1];
+   return NULL;
+}
+
+/* Lower is better: the label's own region, then USA, World, Europe and
+ * Japan; releases with more tags (Rev, Beta, Proto) after plain ones */
+static int pl_thumb_score(const char *name, size_t len, const char *region)
+{
+   static const char *order[] = { "USA", "World", "Europe", "Japan" };
+   int score = 5 * 16;
+   size_t i, region_len;
+   const char *tag = name + pl_thumb_title_len(name, len);
+
+   if (tag + 2 <= name + len)
+   {
+      tag += 2;
+      region_len = 0;
+      while (tag + region_len < name + len
+            && tag[region_len] != ')' && tag[region_len] != ',')
+         region_len++;
+      if (region && strlen(region) == region_len
+            && !strncmp(tag, region, region_len))
+         score = 0;
+      else
+         for (i = 0; i < ARRAY_SIZE(order); i++)
+            if (strlen(order[i]) == region_len
+                  && !strncmp(tag, order[i], region_len))
+            {
+               score = (int)(i + 1) * 16;
+               break;
+            }
+   }
+   for (i = 0; i < len; i++)
+      if (name[i] == '(')
+         score++;
+   return score;
+}
+
+/* Writes to @s the name, out of names.txt, of the image of type @bit
+ * to fetch for @img (a label with ".png"): the label itself, else the
+ * label with its short region tag in No-Intro's spelling, else the
+ * best release with the same title. Returns false when there is none. */
+static bool pl_thumb_resolve(const char *names, unsigned bit,
+      const char *img, char *s, size_t len)
+{
+   char want[NAME_MAX_LENGTH];
+   char want_rev[NAME_MAX_LENGTH];
+   const char *region = NULL;
+   const char *best   = NULL;
+   const char *line;
+   size_t best_len    = 0;
+   int best_score     = 0;
+   size_t img_len     = strlen(img);
+   size_t title_len;
+
+   if (img_len > 4 && string_is_equal(img + img_len - 4, ".png"))
+      img_len -= 4;
+   title_len  = pl_thumb_title_len(img, img_len);
+   want[0]    = '\0';
+   want_rev[0] = '\0';
+
+   /* "Title (NA)" and "Title (NA, Rev 1)" */
+   if (title_len + 4 < img_len)
+   {
+      const char *tag = img + title_len + 2;
+      size_t tag_len  = 0;
+      while (tag + tag_len < img + img_len
+            && tag[tag_len] != ')' && tag[tag_len] != ',')
+         tag_len++;
+      if ((region = pl_thumb_region(tag, tag_len)))
+      {
+         const char *rev = strstr(tag, ", Rev ");
+         snprintf(want, sizeof(want), "%.*s (%s)",
+               (int)title_len, img, region);
+         if (rev && rev < img + img_len)
+         {
+            size_t rev_len = 0;
+            rev += 2;
+            while (rev + rev_len < img + img_len
+                  && rev[rev_len] != ')' && rev[rev_len] != ','
+                  && rev[rev_len] != '-')
+               rev_len++;
+            while (rev_len && rev[rev_len - 1] == ' ')
+               rev_len--;
+            snprintf(want_rev, sizeof(want_rev), "%s (%.*s)",
+                  want, (int)rev_len, rev);
+         }
+      }
+   }
+
+   for (line = names; *line; )
+   {
+      const char *end  = strchr(line, '\n');
+      const char *name = line + 1;
+      size_t name_len;
+      if (!end)
+         end = line + strlen(line);
+      name_len = (size_t)(end - name);
+      if (end > line && ((unsigned)(line[0] - '0') & bit))
+      {
+         if (name_len == img_len && !strncmp(name, img, img_len))
+         {
+            best = name;
+            best_len = name_len;
+            break;
+         }
+         if (*want_rev && name_len == strlen(want_rev)
+               && !strncmp(name, want_rev, name_len))
+            best_score = -2, best = name, best_len = name_len;
+         else if (best_score > -2 && *want
+               && name_len == strlen(want) && !strncmp(name, want, name_len))
+            best_score = -1, best = name, best_len = name_len;
+         else if (     best_score >= 0
+               && pl_thumb_title_matches(name, name_len, img, title_len))
+         {
+            int score = pl_thumb_score(name, name_len, region);
+            if (!best || score < best_score)
+               best_score = score, best = name, best_len = name_len;
+         }
+      }
+      line = *end ? end + 1 : end;
+   }
+
+   if (!best || best_len + 5 > len)
+      return false;
+   memcpy(s, best, best_len);
+   strlcpy(s + best_len, ".png", len - best_len);
+   return true;
+}
+#endif
+
 /* Fetches local and remote paths for current thumbnail
  * of current type */
 static bool task_pl_thumbnail_get_thumbnail_paths(
@@ -253,10 +517,38 @@ static bool task_pl_thumbnail_get_thumbnail_paths(
    /* Generate remote path, in tmp_buf, which the local one is done
     * with; one longer than that is not encoded, as the encoding of it
     * would not fit in @s either */
+#if defined(__PS3__)
+   /* thumbnails.libretro.com served no files on 18 December 2026; the
+    * libretro-thumbnails repositories hold the same ones, one per
+    * system, named with '_' for ' ' */
+   {
+      char repo[NAME_MAX_LENGTH];
+      char remote[NAME_MAX_LENGTH];
+      const char *names = pl_thumb_names(pl_thumb, system_name);
+      /* The local file keeps the label's name, which the menu looks
+       * for; the image fetched for it is the label's match in the
+       * repository's names, so "(NA)" finds "(USA)" and a title missing
+       * in one region finds another */
+      if (names)
+      {
+         if (!pl_thumb_resolve(names, 1u << (pl_thumb->type_idx - 1),
+                  img_name, remote, sizeof(remote)))
+            return false;
+         img_name = remote;
+      }
+      strlcpy(repo, system_name, sizeof(repo));
+      string_replace_all_chars(repo, ' ', '_');
+      if ((size_t)snprintf(tmp_buf, sizeof(tmp_buf),
+               "https://raw.githubusercontent.com/libretro-thumbnails/%s/master/%s/%s",
+               repo, sub_dir, img_name) >= sizeof(tmp_buf))
+         return false;
+   }
+#else
    if ((size_t)snprintf(tmp_buf, sizeof(tmp_buf), "%s/%s/%s/%s",
             FILE_PATH_CORE_THUMBNAILS_URL,
             system_name, sub_dir, img_name) >= sizeof(tmp_buf))
       return false;
+#endif
 
    net_http_urlencode_full(s, tmp_buf, len);
 
@@ -388,6 +680,11 @@ static void free_pl_thumb_handle(pl_thumb_handle_t *pl_thumb)
       free(pl_thumb->dir_thumbnails);
       pl_thumb->dir_thumbnails = NULL;
    }
+
+#if defined(__PS3__)
+   free(pl_thumb->names);
+   pl_thumb->names = NULL;
+#endif
 
    if (pl_thumb->playlist)
    {
@@ -686,6 +983,11 @@ bool task_push_pl_thumbnail_download(
    pl_thumb->system              = strdup(system);
    pl_thumb->playlist_path       = NULL;
    pl_thumb->dir_thumbnails      = strdup(dir_thumbnails);
+#if defined(__PS3__)
+   strlcpy(pl_thumb->names_url,
+         config_get_ptr()->paths.network_buildbot_url,
+         sizeof(pl_thumb->names_url));
+#endif
    pl_thumb->playlist            = NULL;
    pl_thumb->thumbnail_path_data = NULL;
    pl_thumb->http_task           = NULL;
@@ -1061,6 +1363,11 @@ bool task_push_pl_entry_thumbnail_download(
    pl_thumb->system              = NULL;
    pl_thumb->playlist_path       = playlist_path;
    pl_thumb->dir_thumbnails      = strdup(dir_thumbnails);
+#if defined(__PS3__)
+   strlcpy(pl_thumb->names_url,
+         config_get_ptr()->paths.network_buildbot_url,
+         sizeof(pl_thumb->names_url));
+#endif
    pl_thumb->playlist            = NULL;
    pl_thumb->thumbnail_path_data = thumbnail_path_data;
    pl_thumb->http_task           = NULL;
