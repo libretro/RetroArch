@@ -248,7 +248,7 @@ struct rpng_process
    unsigned  half_bpp;
    unsigned  half_line;
    void     *p7_user;
-   uint32_t *palette;
+   const uint32_t *palette;
    /* tRNS colour key of a greyscale or truecolour image, resolved
     * in rpng_trns_key_resolve (RPNG_PROCESS_FLAG_TRNS_KEY): the
     * samples at the image's own depth, the three 8-bit samples of an
@@ -2552,7 +2552,7 @@ static void rpng_filter_up_rgba16_avx2(uint32_t *dst, uint8_t *raw,
  * the splatted word with 0xFF000000 forces the alpha lane regardless
  * of g.  Depth 16 keeps the high byte only, matching the scalar path
  * (PNG stores samples big-endian, so the high byte is the even one).
- * Packed depths use the scalar bit walker when AVX2 is unavailable. */
+ * Packed depths use the palette path below. */
 #if defined(RPNG_SIMD_SSE2)
 static unsigned rpng_copy_line_bw8_sse2(uint32_t *data,
       const uint8_t *decoded, unsigned width)
@@ -2637,9 +2637,6 @@ static void rpng_reverse_filter_copy_line_bw(uint32_t *data,
       const uint8_t *decoded, unsigned width, unsigned depth)
 {
    int i;
-   unsigned bit;
-   static const unsigned mul_table[] = { 0, 0xff, 0x55, 0, 0x11, 0, 0, 0, 0x01 };
-   unsigned mul, mask;
 
    if (depth == 16)
    {
@@ -2654,10 +2651,8 @@ static void rpng_reverse_filter_copy_line_bw(uint32_t *data,
          uint32_t val = decoded[i << 1];
          data[i]      = (val * 0x010101) | (0xffu << 24);
       }
-      return;
    }
-
-   if (depth == 8)
+   else
    {
       unsigned j = 0;
 #if defined(RPNG_SIMD_SSE2)
@@ -2667,21 +2662,6 @@ static void rpng_reverse_filter_copy_line_bw(uint32_t *data,
 #endif
       for (i = (int)j; i < (int)width; i++)
          data[i] = ((uint32_t)decoded[i] * 0x010101) | (0xffu << 24);
-      return;
-   }
-
-   mul  = mul_table[depth];
-   mask = (1 << depth) - 1;
-   bit  = 0;
-
-   for (i = 0; i < (int)width; i++, bit += depth)
-   {
-      unsigned byte = bit >> 3;
-      unsigned val  = decoded[byte] >> (8 - depth - (bit & 7));
-
-      val          &= mask;
-      val          *= mul;
-      data[i]       = (val * 0x010101) | (0xffu << 24);
    }
 }
 
@@ -3075,7 +3055,6 @@ static void rpng_reverse_filter_copy_line_plt(uint32_t *data,
    }
 }
 
-#if defined(RPNG_AVX2)
 /* Packed grayscale uses the same indices as indexed PNG. The fixed
  * ramps match the scalar expansion before color management and tRNS. */
 static const uint32_t rpng_gray1[] = { 0xff000000, 0xffffffff };
@@ -3089,6 +3068,7 @@ static const uint32_t rpng_gray4[] = {
    0xffcccccc, 0xffdddddd, 0xffeeeeee, 0xffffffff
 };
 
+#if defined(RPNG_AVX2)
 static void rpng_expand_packed(uint32_t *dst, const uint8_t *src,
       unsigned width, unsigned depth, const uint32_t *palette)
 {
@@ -3476,6 +3456,35 @@ static int rpng_reverse_filter_init(const struct png_ihdr *ihdr,
 
 /* ---------------------------------------------------------------------------*/
 
+/* Resolve the entire packed grayscale range once per decode. Borrow
+ * the fixed ramp when possible, otherwise use the decoder's unused
+ * palette storage. A matching key keeps its original RGB with alpha
+ * cleared, just as when tRNS is applied after row color conversion. */
+static void rpng_prepare_gray_palette(rpng_t *rpng, struct rpng_process *pngp)
+{
+   unsigned depth = rpng->ihdr.depth;
+   unsigned count = 1u << depth;
+   const uint32_t *ramp = depth == 1 ? rpng_gray1
+         : depth == 2 ? rpng_gray2 : rpng_gray4;
+   bool keyed = (rpng->flags & RPNG_FLAG_TRNS_KEY) && rpng->trns_key[0] < count;
+
+   pngp->palette = ramp;
+   if (!pngp->cms && !keyed)
+      return;
+   memcpy(rpng->palette, ramp, count * sizeof(*ramp));
+   if (pngp->cms)
+   {
+      image_cms_row(pngp->cms, rpng->palette, count, pngp->supports_rgba);
+      pngp->cms = NULL;
+   }
+   if (keyed)
+   {
+      unsigned key = rpng->trns_key[0];
+      rpng->palette[key] = ramp[key] & 0x00ffffffu;
+   }
+   pngp->palette = rpng->palette;
+}
+
 /* Resolve the tRNS colour key once per decode.  A key sample outside
  * the image's depth can never match (libpng likewise leaves such a key
  * unmatched), so the key is dropped and rows take no extra pass.
@@ -3486,7 +3495,6 @@ static int rpng_reverse_filter_init(const struct png_ihdr *ihdr,
 static void rpng_trns_key_resolve(struct rpng_process *pngp,
       const struct png_ihdr *ihdr, const uint16_t *key)
 {
-   static const unsigned mul_table[] = { 0, 0xff, 0x55, 0, 0x11, 0, 0, 0, 0x01 };
    unsigned depth = ihdr->depth;
    unsigned maxv  = (depth == 16) ? 0xffffu : ((1u << depth) - 1);
    uint32_t r, g, b;
@@ -3498,8 +3506,6 @@ static void rpng_trns_key_resolve(struct rpng_process *pngp,
       g = key[0];
       if (depth == 16)
          g >>= 8;
-      else if (depth < 8)
-         g *= mul_table[depth];
       pngp->trns_px = g * 0x010101u;
    }
    else
@@ -3561,18 +3567,6 @@ static void rpng_apply_trns_key(uint32_t *data,
                if (decoded[i] == key)
                   data[i] = px;
             break;
-         default:
-         {
-            /* 1/2/4-bit: walk each byte's samples, MSB first */
-            unsigned depth = ihdr->depth;
-            unsigned mask  = (1u << depth) - 1;
-            unsigned bit   = 0;
-            for (i = 0; i < width; i++, bit += depth)
-               if (((decoded[bit >> 3] >> (8 - depth - (bit & 7)))
-                        & mask) == key)
-                  data[i] = px;
-            break;
-         }
       }
    }
    else if (ihdr->depth == 8)
@@ -3606,17 +3600,23 @@ static void rpng_reverse_filter_convert_line(uint32_t *data,
    switch (ihdr->color_type)
    {
       case PNG_IHDR_COLOR_GRAY:
+         if (ihdr->depth >= 8)
+         {
+            rpng_reverse_filter_copy_line_bw(data, decoded, ihdr->width,
+                  ihdr->depth);
+            break;
+         }
+         /* Fall through: packed gray uses a precomputed palette. */
+      case PNG_IHDR_COLOR_PLT:
 #if defined(RPNG_AVX2)
          if (pngp->avx2 && ihdr->depth <= 4 && ihdr->width >= 32)
          {
-            const uint32_t *gray = ihdr->depth == 1 ? rpng_gray1
-                  : ihdr->depth == 2 ? rpng_gray2 : rpng_gray4;
-            rpng_expand_packed(data, decoded, ihdr->width, ihdr->depth, gray);
+            rpng_expand_packed(data, decoded, ihdr->width, ihdr->depth, pngp->palette);
             break;
          }
 #endif
-         rpng_reverse_filter_copy_line_bw(data, decoded, ihdr->width,
-               ihdr->depth);
+         rpng_reverse_filter_copy_line_plt(
+               data, decoded, ihdr->width, ihdr->depth, pngp->palette);
          break;
       case PNG_IHDR_COLOR_RGB:
 #if defined(RPNG_SSSE3)
@@ -3638,17 +3638,6 @@ static void rpng_reverse_filter_convert_line(uint32_t *data,
 #endif
          rpng_reverse_filter_copy_line_rgb(data, decoded, ihdr->width,
                ihdr->depth, pngp->supports_rgba, pngp->want_10bit);
-         break;
-      case PNG_IHDR_COLOR_PLT:
-#if defined(RPNG_AVX2)
-         if (pngp->avx2 && ihdr->depth <= 4 && ihdr->width >= 32)
-         {
-            rpng_expand_packed(data, decoded, ihdr->width, ihdr->depth, pngp->palette);
-            break;
-         }
-#endif
-         rpng_reverse_filter_copy_line_plt(
-               data, decoded, ihdr->width, ihdr->depth, pngp->palette);
          break;
       case PNG_IHDR_COLOR_GRAY_ALPHA:
 #if defined(RPNG_SSSE3)
@@ -4645,7 +4634,9 @@ static int rpng_load_image_argb_process_output_init(
    process->adam7_restore_buf_size = 0;
    process->restore_buf_size       = 0;
    process->palette                = rpng->palette;
-   if (rpng->flags & RPNG_FLAG_TRNS_KEY)
+   if (rpng->ihdr.color_type == PNG_IHDR_COLOR_GRAY && rpng->ihdr.depth < 8)
+      rpng_prepare_gray_palette(rpng, process);
+   else if (rpng->flags & RPNG_FLAG_TRNS_KEY)
       rpng_trns_key_resolve(process, &rpng->ihdr, rpng->trns_key);
 
    if (rpng->ihdr.interlace != 1)

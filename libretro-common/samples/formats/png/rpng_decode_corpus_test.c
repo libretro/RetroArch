@@ -63,6 +63,7 @@
 #include <encodings/crc32.h>
 #include <formats/rpng.h>
 #include <formats/image.h>
+#include <formats/image_cms.h>
 #include <streams/trans_stream.h>
 
 /* ------------------------------------------------------------------ */
@@ -194,12 +195,16 @@ static uint8_t *deflate_all(const uint8_t *in, size_t in_len, size_t *out_len)
 /* Sample values are a deterministic function of position and channel so
  * the expected ARGB output can be recomputed without storing it. */
 static int palette_runs;
+static image_cms_t *gray_cms;
+static const uint8_t linear_gamma[] = { 0, 1, 0x86, 0xa0 }; /* 100000 */
 
 static unsigned sample_at(unsigned x, unsigned y, unsigned ch, unsigned maxv)
 {
    unsigned v = (x * 37u + y * 101u + ch * 17u);
    if (palette_runs && x < 64)
       return (y + (x < 32 ? 0 : (x & 1) * 9)) & maxv;
+   if (gray_cms)
+      v++; /* Give tRNS a nonblack sample that changes under gamma. */
    v ^= (v >> 5);
    return v % (maxv + 1u);
 }
@@ -425,6 +430,8 @@ static uint8_t *build_png(const struct fmt *f, unsigned width, unsigned height,
       goto done;
    if (!chunk(&b, "IHDR", ihdr, sizeof(ihdr)))
       goto done;
+   if (gray_cms && !chunk(&b, "gAMA", linear_gamma, sizeof(linear_gamma)))
+      goto done;
    if (f->color_type == 3)
    {
       unsigned n = 1u << f->depth, i;
@@ -584,6 +591,8 @@ static uint8_t *build_png_adam7(const struct fmt *f, unsigned width,
    if (!buf_add(&b, png_sig, sizeof(png_sig)))
       goto done;
    if (!chunk(&b, "IHDR", ihdr, sizeof(ihdr)))
+      goto done;
+   if (gray_cms && !chunk(&b, "gAMA", linear_gamma, sizeof(linear_gamma)))
       goto done;
    if (f->color_type == 3)
    {
@@ -820,6 +829,8 @@ static void check_image_mode(const struct fmt *f, unsigned width,
          if (has_key(f) && matches_key(f, x, y))
             want &= (decode_10bit && f->depth == 16 && f->color_type == 2)
                ? 0x3fffffffu : 0x00ffffffu;
+         else if (gray_cms)
+            image_cms_row(gray_cms, &want, 1, decode_rgba != 0);
          if (want != have)
          {
             printf("FAIL %-8s w=%-5u f=%d: pixel (%u,%u) want %08x got %08x\n",
@@ -1048,6 +1059,24 @@ int main(void)
                n += 2;
             }
       trns_oor = 0;
+      /* The transparent sample retains its original RGB. All other
+       * samples follow the same transform as a full output row. */
+      {
+         struct image_cms_space sp;
+         image_cms_space_srgb(&sp);
+         image_cms_space_set_gamma(&sp, 1.0);
+         gray_cms = image_cms_new(&sp, 0);
+         if (!gray_cms)
+            return 1;
+         for (fi = 0; fi < 3; fi++)
+         {
+            check_image_mode(&formats[fi], 47, 17, 1, 0);
+            check_image_mode(&formats[fi], 47, 17, 2, 1);
+            n += 2;
+         }
+         image_cms_free(gray_cms);
+         gray_cms = NULL;
+      }
       trns_key = 0;
       printf("%u colour-key combinations checked\n", n);
    }
