@@ -173,9 +173,6 @@ typedef struct
 #ifdef HAVE_DEKO3D
       struct retro_hw_render_interface_deko3d dk3d;
 #endif
-#ifdef HAVE_METAL
-      struct retro_hw_render_interface_metal  metal;
-#endif
       /* OpenGL interposes nothing; this keeps the union non-empty on
        * a build with only OpenGL. */
       struct retro_hw_render_interface        base;
@@ -874,9 +871,23 @@ static void hw_metal_slot_release(hw_slot_t *s)
    s->metal_texture = NULL;
 }
 
+/* What a core is handed under the wrapper, and the wrapper its handle
+ * points at: static as hw_vk_core_iface is, for a core that keeps its
+ * context. Two of them, as the driver has two: when it comes back with its
+ * other one, on another device, so does the wrapper, and the core is reset. */
+static struct retro_hw_render_interface_metal hw_metal_core_iface[2];
+static unsigned hw_metal_core_front;
+static thread_video_t *hw_metal_thr;
+static const struct retro_hw_render_interface *hw_metal_real;
+
+static hw_ring_t *hw_metal_ring(void *handle)
+{
+   return hw_ring_of(*(thread_video_t**)handle);
+}
+
 static unsigned hw_metal_get_sync_index(void *handle)
 {
-   hw_ring_t *ring = hw_ring_of(handle);
+   hw_ring_t *ring = hw_metal_ring(handle);
    return ring ? ring->index : 0;
 }
 
@@ -890,7 +901,7 @@ static unsigned hw_metal_get_sync_index_mask(void *handle)
  * has been committed */
 static void hw_metal_wait_sync_index(void *handle)
 {
-   hw_ring_t *ring = hw_ring_of(handle);
+   hw_ring_t *ring = hw_metal_ring(handle);
    if (!ring)
       return;
    hw_wait_queued(ring, ring->index);
@@ -901,7 +912,7 @@ static void hw_metal_wait_sync_index(void *handle)
  * queued frame still names it */
 static void hw_metal_set_texture(void *handle, void *texture)
 {
-   hw_ring_t *ring = hw_ring_of(handle);
+   hw_ring_t *ring = hw_metal_ring(handle);
    hw_slot_t *s;
    if (!ring)
       return;
@@ -1164,15 +1175,25 @@ bool video_thread_get_hw_render_interface(void *data,
             return false;
          ring->api                             = HW_API_METAL;
          ring->real                            = real;
-         /* The device and the queue, which any thread may commit to, pass
-          * through */
-         ring->iface.metal                     = *(const struct retro_hw_render_interface_metal*)real;
-         ring->iface.metal.handle              = thr;
-         ring->iface.metal.set_texture         = hw_metal_set_texture;
-         ring->iface.metal.get_sync_index      = hw_metal_get_sync_index;
-         ring->iface.metal.get_sync_index_mask = hw_metal_get_sync_index_mask;
-         ring->iface.metal.wait_sync_index     = hw_metal_wait_sync_index;
-         *iface = (const struct retro_hw_render_interface*)&ring->iface.metal;
+         if (hw_metal_real != real)
+         {
+            hw_metal_real        = real;
+            hw_metal_core_front ^= 1;
+         }
+         hw_metal_thr = thr;
+         {
+            /* The device and the queue, which any thread may commit to,
+             * pass through */
+            struct retro_hw_render_interface_metal *core =
+               &hw_metal_core_iface[hw_metal_core_front];
+            *core = *(const struct retro_hw_render_interface_metal*)real;
+            core->handle              = &hw_metal_thr;
+            core->set_texture         = hw_metal_set_texture;
+            core->get_sync_index      = hw_metal_get_sync_index;
+            core->get_sync_index_mask = hw_metal_get_sync_index_mask;
+            core->wait_sync_index     = hw_metal_wait_sync_index;
+            *iface = (const struct retro_hw_render_interface*)core;
+         }
          return true;
 #endif
       default:
@@ -1789,6 +1810,10 @@ void video_thread_hw_free(thread_video_t *thr)
     * until the next wrapper takes the interface over. */
    if (hw_vk_thr == thr)
       hw_vk_thr = NULL;
+#endif
+#ifdef HAVE_METAL
+   if (hw_metal_thr == thr)
+      hw_metal_thr = NULL;
 #endif
    if (!ring)
       return;

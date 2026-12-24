@@ -658,6 +658,7 @@ static unsigned hw_metal_rgb;
 static unsigned hw_metal_frames;
 static unsigned hw_metal_indices;
 static unsigned hw_metal_resets;
+static unsigned hw_metal_destroys;
 
 #define HW_METAL_SEND(type, args) ((type (*)args)hw_metal_message)
 static void (*hw_metal_message)(void) = (void (*)(void))objc_msgSend;
@@ -694,6 +695,7 @@ static void hw_metal_context_destroy(void)
          hw_metal_get(hw_metal_texture[i], "release");
    memset(hw_metal_texture, 0, sizeof(hw_metal_texture));
    hw_metal = NULL;
+   hw_metal_destroys++;
 }
 
 /* Cleared and committed. False without a texture. */
@@ -762,6 +764,7 @@ static void hw_metal_run(void)
 unsigned harness_core_hw_metal_active(void) { return hw_metal != NULL; }
 unsigned harness_core_hw_metal_frames(void) { return hw_metal_frames; }
 unsigned harness_core_hw_metal_resets(void) { return hw_metal_resets; }
+unsigned harness_core_hw_metal_destroys(void) { return hw_metal_destroys; }
 /* The sync indices seen since the last call, as a mask */
 unsigned harness_core_hw_metal_indices(void)
 {

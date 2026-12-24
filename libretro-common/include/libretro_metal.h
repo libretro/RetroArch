@@ -72,6 +72,11 @@ typedef void (*retro_metal_wait_sync_index_t)(void *handle);
  * retro_run. The system can be as old as macOS 10.11, iOS 9 or tvOS 9,
  * with Metal 1.1: ask before using more.
  *
+ * A core that sets retro_hw_render_callback::cache_context keeps all of
+ * this when the frontend restarts its video, for fullscreen say, and is
+ * told nothing. It is still destroyed and reset if the video comes back on
+ * another GPU, or with threaded video turned on or off.
+ *
  * `device` is the frontend's id<MTLDevice> and `command_queue` its
  * id<MTLCommandQueue>, which the core renders on: it commits the command
  * buffers a frame is made of before it calls video_refresh. Command

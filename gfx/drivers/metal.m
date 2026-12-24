@@ -272,6 +272,7 @@ typedef NS_ENUM(NSUInteger, ViewportResetMode) {
 @property (nonatomic, readonly) id<MTLRenderCommandEncoder> rce;
 
 - (instancetype)initWithDevice:(id<MTLDevice>)d
+                         queue:(id<MTLCommandQueue>)queue
                          layer:(CAMetalLayer *)layer
                        library:(id<MTLLibrary>)l;
 
@@ -1886,6 +1887,7 @@ static void buffer_chain_discard(buffer_chain_t *chain);
 }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)d
+                         queue:(id<MTLCommandQueue>)queue
                          layer:(CAMetalLayer *)layer
                        library:(id<MTLLibrary>)l
 {
@@ -1909,7 +1911,8 @@ static void buffer_chain_discard(buffer_chain_t *chain);
          apple_rt_send_long(_layer,
                sel_registerName("setMaximumDrawableCount:"), MAX_INFLIGHT);
       _library                   = RARCH_RETAIN(l);
-      _commandQueue              = [_device newCommandQueue];
+      _commandQueue              = queue
+            ? RARCH_RETAIN(queue) : [_device newCommandQueue];
       _clearColor                = MTLClearColorMake(0, 0, 0, 1);
       _uniformsNoRotate.projectionMatrix = metal_unit_projection();
       _uniforms.projectionMatrix         = _uniformsNoRotate.projectionMatrix;
@@ -6983,15 +6986,54 @@ static void metal_views_render(metal_views_t *vs,
 - (unsigned)coreSyncIndex;
 @end
 
+/* METAL_HW_CORE_BEGIN */
+/* What a hardware core is handed. A core that asked to keep its context
+ * (cache_context) is not told when the driver restarts, and goes on with
+ * the interface, the handle in it, the device and the queue: they are here
+ * and not the driver's, with a reference to the last two. The handle points
+ * at the driver in front, NULL between one and the next, when what the core
+ * calls does nothing.
+ *
+ * There are two, as the driver can come back on another GPU. The core is
+ * then handed the other one, which is how the frontend knows that it has to
+ * be reset after all (video_driver_hw_render_interface_kept()); the objects
+ * it destroys first are still on the device in the one it had. */
+static struct retro_hw_render_interface_metal metal_hw_iface[2];
+static unsigned metal_hw_iface_front;
+static void *metal_hw_driver;
+
+static void metal_hw_iface_release(struct retro_hw_render_interface_metal *iface)
+{
+   if (iface->command_queue)
+      CFRelease(iface->command_queue);
+   if (iface->device)
+      CFRelease(iface->device);
+   iface->command_queue = NULL;
+   iface->device        = NULL;
+}
+
+/* The queue a core has kept, for a driver on the same device */
+static void *metal_hw_kept_queue(void *device)
+{
+   const struct retro_hw_render_interface_metal *iface =
+      &metal_hw_iface[metal_hw_iface_front];
+   return (iface->device == device) ? iface->command_queue : NULL;
+}
+
+static MetalDriver *metal_hw_handle(void *handle)
+{
+   return (__bridge MetalDriver *)*(void **)handle;
+}
+
+/* All of these do nothing, and return 0, without a driver */
 static void metal_hw_set_texture(void *handle, void *texture)
 {
-   [(__bridge MetalDriver *)handle
-      setCoreTexture:(__bridge id<MTLTexture>)texture];
+   [metal_hw_handle(handle) setCoreTexture:(__bridge id<MTLTexture>)texture];
 }
 
 static unsigned metal_hw_get_sync_index(void *handle)
 {
-   return [(__bridge MetalDriver *)handle coreSyncIndex];
+   return [metal_hw_handle(handle) coreSyncIndex];
 }
 
 static unsigned metal_hw_get_sync_index_mask(void *handle)
@@ -7002,6 +7044,51 @@ static unsigned metal_hw_get_sync_index_mask(void *handle)
 
 /* A frame is committed when video_refresh returns */
 static void metal_hw_wait_sync_index(void *handle) { (void)handle; }
+
+static const struct retro_hw_render_interface *metal_hw_interface(
+      void *device, void *queue)
+{
+   struct retro_hw_render_interface_metal *iface =
+      &metal_hw_iface[metal_hw_iface_front];
+
+   if (iface->device != device || iface->command_queue != queue)
+   {
+      /* Another device than the core kept: see metal_hw_iface */
+      if (iface->device)
+      {
+         metal_hw_iface_front ^= 1;
+         iface                 = &metal_hw_iface[metal_hw_iface_front];
+         metal_hw_iface_release(iface);
+      }
+      iface->device        = (void *)CFRetain(device);
+      iface->command_queue = (void *)CFRetain(queue);
+   }
+   iface->interface_type      = RETRO_HW_RENDER_INTERFACE_METAL;
+   iface->interface_version   = RETRO_HW_RENDER_INTERFACE_METAL_VERSION;
+   iface->handle              = &metal_hw_driver;
+   iface->set_texture         = metal_hw_set_texture;
+   iface->get_sync_index      = metal_hw_get_sync_index;
+   iface->get_sync_index_mask = metal_hw_get_sync_index_mask;
+   iface->wait_sync_index     = metal_hw_wait_sync_index;
+   return (const struct retro_hw_render_interface *)iface;
+}
+
+/* A driver is up. True if a core has kept its context for it. */
+static bool metal_hw_driver_up(void *driver)
+{
+   metal_hw_driver = driver;
+   return metal_hw_iface[metal_hw_iface_front].device != NULL;
+}
+
+/* It is about to go, with the core keeping its context or not */
+static void metal_hw_driver_down(bool keep)
+{
+   metal_hw_driver = NULL;
+   if (!keep)
+      metal_hw_iface_release(&metal_hw_iface[metal_hw_iface_front]);
+   metal_hw_iface_release(&metal_hw_iface[metal_hw_iface_front ^ 1]);
+}
+/* METAL_HW_CORE_END */
 
 @implementation MetalDriver
 {
@@ -7016,10 +7103,8 @@ static void metal_hw_wait_sync_index(void *handle) { (void)handle; }
    id<MTLLibrary> _library;
    Context *_context;
 
-   /* A hardware core's interface, the texture of its last frame, and the
-    * sync index it renders with, which moves on once a texture it set has
-    * been drawn */
-   struct retro_hw_render_interface_metal _hwIface;
+   /* The texture of a hardware core's last frame, and the sync index it
+    * renders with, which moves on once a texture it set has been drawn */
    id<MTLTexture> _hwTexture;
    unsigned _hwIndex;
    bool _hwFresh;
@@ -7402,6 +7487,8 @@ static void metal_hw_wait_sync_index(void *handle) { (void)handle; }
       }
    }
    _context = [[Context alloc] initWithDevice:_device
+                                        queue:(__bridge id<MTLCommandQueue>)
+            metal_hw_kept_queue((__bridge void *)_device)
                                         layer:_layer
                                       library:_library];
 
@@ -7547,16 +7634,8 @@ static void metal_hw_wait_sync_index(void *handle) { (void)handle; }
 
 - (const struct retro_hw_render_interface *)hwInterface
 {
-   _hwIface.interface_type      = RETRO_HW_RENDER_INTERFACE_METAL;
-   _hwIface.interface_version   = RETRO_HW_RENDER_INTERFACE_METAL_VERSION;
-   _hwIface.handle              = (__bridge void *)self;
-   _hwIface.device              = (__bridge void *)_device;
-   _hwIface.command_queue       = (__bridge void *)_context.commandQueue;
-   _hwIface.set_texture         = metal_hw_set_texture;
-   _hwIface.get_sync_index      = metal_hw_get_sync_index;
-   _hwIface.get_sync_index_mask = metal_hw_get_sync_index_mask;
-   _hwIface.wait_sync_index     = metal_hw_wait_sync_index;
-   return (const struct retro_hw_render_interface *)&_hwIface;
+   return metal_hw_interface((__bridge void *)_device,
+         (__bridge void *)_context.commandQueue);
 }
 
 - (void)setCoreTexture:(id<MTLTexture>)texture
@@ -10837,6 +10916,8 @@ static void metal_init_mainthread(void *userdata)
 
    /* Store reference for context swap_buffers calls */
    metal_ctx_data = (__bridge void *)md;
+   if (metal_hw_driver_up((__bridge void *)md))
+      video_driver_cache_context_ack_set();
 #ifdef METAL_HEVC_DRIVER
    metal_hevc_start_supported((__bridge void*)md, (__bridge void*)md.context.device,
          md.context.frameSDRPipeline, md.context.movieHDRSupported);
@@ -11027,6 +11108,9 @@ static void metal_free(void *data)
       metal_hevc_stop((__bridge void*)md);
 #endif
       metal_ctx_data = NULL;
+      metal_hw_driver_down(((uint32_t)retro_atomic_load_relaxed_int(
+                  &video_state_get_ptr()->flags)
+               & VIDEO_FLAG_CACHE_CONTEXT) != 0);
       md = nil;
    }
 }

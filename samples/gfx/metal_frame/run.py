@@ -137,6 +137,12 @@ def main():
             mesh_unit.write_text(mesh, encoding="utf-8")
             run([os.environ.get("OBJC", "clang")] + flags + ["-std=gnu99", str(mesh_unit), "-o", str(mesh_exe)] + libs)
             run([str(mesh_exe)])
+        hw_core = (HERE / "hw_core_mock.m").read_text(encoding="utf-8")
+        hw_core = hw_core.replace("/* SHIPPING_HW_CORE */", source.split("/* METAL_HW_CORE_BEGIN */", 1)[1].split("/* METAL_HW_CORE_END */", 1)[0])
+        hw_core_unit, hw_core_exe = tmp / "hw_core.m", tmp / "hw_core"
+        hw_core_unit.write_text(hw_core, encoding="utf-8")
+        run([os.environ.get("OBJC", "clang")] + flags + [str(hw_core_unit), "-o", str(hw_core_exe)] + libs)
+        run([str(hw_core_exe)])
         # Compile the shipping selector and Texture teardown as Objective-C,
         # checking actual retained references in MRC (--mock) and ARC (--native).
         pool = (HERE / "history_pool.m").read_text(encoding="utf-8")

@@ -116,14 +116,15 @@ CFTypeRef CFRetain(CFTypeRef cf)
 void CFRelease(CFTypeRef cf)
 { ((fake_texture_t*)cf)->refs--; }
 
-static struct retro_hw_render_interface_metal metal_real;
+static struct retro_hw_render_interface_metal metal_real, metal_other;
+static struct retro_hw_render_interface_metal *metal_front = &metal_real;
 static const void *installed;
 
 static void metal_real_set_texture(void *handle, void *texture)
 { (void)handle; (void)texture; CHECK(false, "the driver's own set_texture is not called"); }
 static bool metal_get_interface(void *data,
       const struct retro_hw_render_interface **iface)
-{ (void)data; *iface = (const struct retro_hw_render_interface*)&metal_real; return true; }
+{ (void)data; *iface = (const struct retro_hw_render_interface*)metal_front; return true; }
 static bool metal_install(void *data, const void *image,
       const void *semaphores, unsigned num_semaphores,
       unsigned src_queue_family, const void *cmd, unsigned num_cmd)
@@ -138,7 +139,7 @@ static bool metal_install(void *data, const void *image,
 static void metal_wait(void *data)
 {
    test_run_t *t = (test_run_t*)data;
-   hw_metal_wait_sync_index(t->thr);
+   hw_metal_wait_sync_index(&t->thr);
    retro_atomic_store_release_int(&t->done, 1);
 }
 
@@ -162,6 +163,8 @@ static void run_metal(void)
    metal_real.device            = &poke;
    metal_real.command_queue     = &t;
    metal_real.set_texture       = metal_real_set_texture;
+   metal_other                  = metal_real;
+   metal_other.device           = &thr;
    poke.get_hw_render_interface = metal_get_interface;
    poke.hw_ring_install         = metal_install;
    poke.hw_ring_fence_new       = hw_fence_issued_new;
@@ -250,9 +253,32 @@ static void run_metal(void)
    CHECK(tex[VIDEO_THREAD_HW_RING].refs == 0
          && video_thread_hw_publish(&thr, &taken) == -1,
          "a withdrawn texture is let go and makes no frame");
+   metal->set_texture(metal->handle, &tex[0]);
    video_thread_hw_free(&thr);
    for (i = 0; i <= VIDEO_THREAD_HW_RING; i++)
       CHECK(tex[i].refs == 0, "no reference is left");
+
+   /* A core that keeps its context calls into nothing between one wrapper
+    * and the next, and then has the interface that is in front */
+   metal->set_texture(metal->handle, &tex[0]);
+   metal->wait_sync_index(metal->handle);
+   CHECK(tex[0].refs == 0 && metal->get_sync_index(metal->handle) == 0,
+         "without a wrapper nothing is taken");
+   CHECK(video_thread_get_hw_render_interface(&thr, &base)
+         && base == (const struct retro_hw_render_interface*)metal,
+         "the next wrapper hands out the interface the core has");
+   metal->set_texture(metal->handle, &tex[0]);
+   CHECK(tex[0].refs == 1 && video_thread_hw_publish(&thr, &taken) == 0,
+         "and the core draws on with it");
+   video_thread_hw_free(&thr);
+   /* The driver on another device, with another interface */
+   metal_front = &metal_other;
+   CHECK(video_thread_get_hw_render_interface(&thr, &base)
+         && base != (const struct retro_hw_render_interface*)metal,
+         "another one of the driver's is another one of the wrapper's");
+   CHECK(metal->device == &poke, "the one the core has is as it was");
+   video_thread_hw_free(&thr);
+   CHECK(tex[0].refs == 0, "no reference is left of the restart");
    retro_eventcount_free(&thr.frame.ring);
 }
 

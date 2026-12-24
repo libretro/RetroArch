@@ -20981,21 +20981,68 @@ static void lane_screen_shader_teardown(void)
 /*   the video and with it the core's context.                          */
 /* ------------------------------------------------------------------ */
 
+/* The core draws the color and it is what the screen shows */
+static void hw_metal_shows(unsigned rgb, const char *name)
+{
+   unsigned dims          = 0;
+   unsigned frames        = hwlane_core_call("harness_core_hw_metal_frames");
+   uint8_t *pixels;
+   void (*color)(unsigned) = (void (*)(unsigned))dylib_proc(
+         runloop_state_get_ptr()->lib_handle, "harness_core_hw_metal_color");
+
+   color(rgb);
+   run_frames(12);
+   frames = hwlane_core_call("harness_core_hw_metal_frames") - frames;
+   CHECK(frames >= 6, "%s: the core drew only %u of 12 frames", name, frames);
+   pixels = frame_mem_lane_read(&dims);
+   CHECK(pixels != NULL, "%s: no read", name);
+   if (pixels)
+   {
+      const uint8_t *p = pixels + ((size_t)(VIDEO_SCALE_H(dims) / 2)
+            * VIDEO_SCALE_W(dims) + VIDEO_SCALE_W(dims) / 2) * 3;
+      int blue  = (int)( rgb        & 0xff) - p[0];
+      int green = (int)((rgb >>  8) & 0xff) - p[1];
+      int red   = (int)((rgb >> 16) & 0xff) - p[2];
+      CHECK(abs(red) <= 2 && abs(green) <= 2 && abs(blue) <= 2,
+            "%s: %02x%02x%02x is on the screen, the core drew %06x", name,
+            p[2], p[1], p[0], rgb);
+      free(pixels);
+   }
+}
+
+/* A video restart, with the core asking for its context to be kept
+ * (cache_context) or not. Kept, it is told nothing and draws on with the
+ * textures, the queue and the interface it has. */
+static void hw_metal_restart(bool keep, unsigned rgb, const char *name)
+{
+   int flags         = DRIVER_VIDEO_MASK | DRIVER_INPUT_MASK;
+   unsigned resets   = hwlane_core_call("harness_core_hw_metal_resets");
+   unsigned destroys = hwlane_core_call("harness_core_hw_metal_destroys");
+
+   video_state_get_ptr()->hw_render.cache_context = keep;
+   command_event(CMD_EVENT_REINIT, &flags);
+   resets   = hwlane_core_call("harness_core_hw_metal_resets") - resets;
+   destroys = hwlane_core_call("harness_core_hw_metal_destroys") - destroys;
+   CHECK(resets == (keep ? 0 : 1) && destroys == resets,
+         "%s: a restart destroyed the context %u and reset it %u time(s), %s",
+         name, destroys, resets, keep ? "kept" : "not kept");
+   hw_metal_shows(rgb, name);
+}
+
 static void lane_hw_metal_mode(bool threaded, const char *name)
 {
    static const unsigned colors[3] = { 0xc8285a, 0x2864c8, 0x50be3c };
    dylib_t lib = runloop_state_get_ptr()->lib_handle;
-   void (*color)(unsigned) = lib ? (void (*)(unsigned))dylib_proc(lib,
-         "harness_core_hw_metal_color") : NULL;
    unsigned c, mask, indices = 0;
 
-   CHECK(color != NULL, "%s: harness core lacks its exports", name);
-   if (!color)
+   if (!lib || !dylib_proc(lib, "harness_core_hw_metal_color"))
+   {
+      CHECK(0, "%s: harness core lacks its exports", name);
       return;
+   }
    set_threaded_via_setting(threaded);
    if (menu_is_up())
       command_event(CMD_EVENT_MENU_TOGGLE, NULL);
-   color(colors[2]);
    run_frames(6);
    expect_wrapper(threaded, name);
    CHECK(hwlane_core_call("harness_core_hw_metal_active"),
@@ -21003,45 +21050,34 @@ static void lane_hw_metal_mode(bool threaded, const char *name)
    hwlane_core_call("harness_core_hw_metal_indices");
 
    for (c = 0; c < 3; c++)
-   {
-      unsigned dims   = 0;
-      unsigned frames = hwlane_core_call("harness_core_hw_metal_frames");
-      uint8_t *pixels;
-      color(colors[c]);
-      run_frames(12);
-      frames = hwlane_core_call("harness_core_hw_metal_frames") - frames;
-      CHECK(frames >= 6, "%s: the core drew only %u of 12 frames", name, frames);
-      pixels = frame_mem_lane_read(&dims);
-      CHECK(pixels != NULL, "%s: no read", name);
-      if (pixels)
-      {
-         const uint8_t *p = pixels + ((size_t)(VIDEO_SCALE_H(dims) / 2)
-               * VIDEO_SCALE_W(dims) + VIDEO_SCALE_W(dims) / 2) * 3;
-         int blue  = (int)( colors[c]        & 0xff) - p[0];
-         int green = (int)((colors[c] >>  8) & 0xff) - p[1];
-         int red   = (int)((colors[c] >> 16) & 0xff) - p[2];
-         CHECK(abs(red) <= 2 && abs(green) <= 2 && abs(blue) <= 2,
-               "%s: %02x%02x%02x is on the screen, the core drew %06x", name,
-               p[2], p[1], p[0], colors[c]);
-         free(pixels);
-      }
-   }
+      hw_metal_shows(colors[c], name);
 
    for (mask = hwlane_core_call("harness_core_hw_metal_indices"); mask;
          mask &= mask - 1)
       indices++;
    CHECK(indices > 1, "%s: the core rendered into the texture it had just "
          "handed over", name);
+
+   hw_metal_restart(true,  colors[0], name);
+   hw_metal_restart(true,  colors[1], name);
+   hw_metal_restart(false, colors[2], name);
+   /* The next mode change finds a core that keeps its context, holding an
+    * interface that is not the one in front any more */
+   video_state_get_ptr()->hw_render.cache_context = true;
 }
 
 static void lane_hw_metal(void)
 {
    unsigned had    = failures;
-   unsigned resets = hwlane_core_call("harness_core_hw_metal_resets");
+   unsigned resets   = hwlane_core_call("harness_core_hw_metal_resets");
+   unsigned destroys = hwlane_core_call("harness_core_hw_metal_destroys");
    lane_hw_metal_mode(false, "Metal hardware core lane, threaded off");
    lane_hw_metal_mode(true,  "Metal hardware core lane, threaded on");
    lane_hw_metal_mode(false, "Metal hardware core lane, threaded off again");
-   resets = hwlane_core_call("harness_core_hw_metal_resets") - resets;
+   resets   = hwlane_core_call("harness_core_hw_metal_resets") - resets;
+   destroys = hwlane_core_call("harness_core_hw_metal_destroys") - destroys;
+   CHECK(destroys == resets, "Metal hardware core lane: %u context resets, "
+         "%u destroyed", resets, destroys);
    if (failures == had)
       fprintf(stderr, "[pass] Metal hardware core lane (%u context resets)\n",
             resets);
