@@ -75,8 +75,26 @@ def griffin_errors():
     return errors
 
 
+def missing_names():
+    """Names MinGW's headers have and VC8's SDK does not."""
+    root = Path(__file__).resolve().parents[1]
+    names = re.compile(r'\bMAPVK_\w+')
+    errors = []
+    for folder in ('gfx', 'input', 'ui', 'frontend'):
+        for path in sorted((root / folder).rglob('*.[ch]')):
+            text = path.read_text(encoding='utf-8', errors='replace')
+            text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+            for name in sorted(set(names.findall(text))):
+                if not re.search(r'#\s*define\s+' + name + r'\b', text):
+                    errors.append('C2065: %s uses %s, which VC8\'s SDK does not define'
+                                  % (path.relative_to(root), name))
+    return errors
+
+
 def check():
-    errors = griffin_errors() if "--griffin" in sys.argv else []
+    errors = missing_names()
+    if "--griffin" in sys.argv:
+        errors += griffin_errors()
     for source, name in (
             ('gfx/video_shader_parse.c', 'video_shader_watch_preset_files'),
             ('audio/drivers/jack.c', 'ja_init'),

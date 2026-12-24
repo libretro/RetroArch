@@ -1606,7 +1606,7 @@ static LRESULT win32_wnd_proc_route(HWND hwnd,
          /* Virtual keyboards can send letter shortcuts without a scan
           * code. Preserve physical key positions whenever supplied. */
          if (!keysym && wparam >= 'A' && wparam <= 'Z')
-            keysym = MapVirtualKeyW((UINT)wparam, MAPVK_VK_TO_VSC);
+            keysym = MapVirtualKey((UINT)wparam, 0/*MAPVK_VK_TO_VSC*/);
 
          /* NumLock vs Pause correction */
          if (keysym == 0x45 && (wparam == VK_NUMLOCK || wparam == VK_PAUSE))
