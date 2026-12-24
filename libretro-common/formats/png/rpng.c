@@ -3945,7 +3945,18 @@ static void rpng_adam7_scatter(const struct png_ihdr *ihdr,
       if (ihdr->color_type == PNG_IHDR_COLOR_RGBA && ihdr->depth == 8
             && pngp->supports_rgba)
       {
-         for (x = 0; x < n; x++)
+         /* Scatter four independent pixels per iteration. The filter
+          * byte can leave the source unaligned. */
+         for (x = 0; n - x >= 4; x += 4)
+         {
+            const uint8_t *src = decoded + (size_t)x * 4;
+            uint32_t *dst = out + x * step;
+            memcpy(dst,            src,      4);
+            memcpy(dst + step,     src + 4,  4);
+            memcpy(dst + 2 * step, src + 8,  4);
+            memcpy(dst + 3 * step, src + 12, 4);
+         }
+         for (; x < n; x++)
             memcpy(out + x * step, decoded + (size_t)x * 4, 4);
       }
       else
@@ -4369,9 +4380,9 @@ static int rpng_reverse_filter_adam7_iterate(uint32_t **data_,
    if (pngp->pass_pos >= ARRAY_SIZE(rpng_passes))
       return IMAGE_PROCESS_END;
 
-   /* Early passes cannot emit rows yet. Finish the current writable
-    * slice before touching the scattered output on fragmented input. */
-   if (!last && pngp->inflated_total < pngp->borrowed_end
+   /* Batch fragmented input up to the end of the current binding.
+    * Only the last pass can deliver rows to a waiting callback. */
+   if ((!last || !pngp->half) && pngp->inflated_total < pngp->borrowed_end
          && !(pngp->flags & RPNG_PROCESS_FLAG_INFLATE_INITIALIZED))
       return RPNG_FILTER_WAIT;
 
