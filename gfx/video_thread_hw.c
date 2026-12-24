@@ -54,9 +54,14 @@
 #include <libretro_deko3d.h>
 #endif
 
+#ifdef HAVE_METAL
+#include <CoreFoundation/CFBase.h>
+#include <libretro_metal.h>
+#endif
+
 #if defined(HAVE_VULKAN) || defined(HAVE_D3D12) || defined(HAVE_D3D11) \
    || defined(VIDEO_THREAD_HW_D3D9) || defined(HAVE_DEKO3D) \
-   || defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
+   || defined(HAVE_METAL) || defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
 #define VIDEO_THREAD_HW_ANY 1
 #endif
 
@@ -117,6 +122,11 @@ typedef struct
    bool             dk_has_image;
    bool             dk_has_acquire;
 #endif
+#ifdef HAVE_METAL
+   /* Metal: the core's texture for the slot, read where it is, with a
+    * reference until the slot is given another. */
+   CFTypeRef        metal_texture;
+#endif
    /* Armed by the video thread after every frame it drives the driver
     * with from this slot, and by the core's thread behind a frame it
     * took back; the next user of the slot waits it first. Handed
@@ -140,6 +150,7 @@ enum hw_api
    HW_API_D3D11,
    HW_API_D3D9,
    HW_API_DEKO3D,
+   HW_API_METAL,
    HW_API_GL
 };
 
@@ -161,6 +172,9 @@ typedef struct
 #endif
 #ifdef HAVE_DEKO3D
       struct retro_hw_render_interface_deko3d dk3d;
+#endif
+#ifdef HAVE_METAL
+      struct retro_hw_render_interface_metal  metal;
 #endif
       /* OpenGL interposes nothing; this keeps the union non-empty on
        * a build with only OpenGL. */
@@ -432,7 +446,7 @@ static void hw_set_signal_semaphore(void *handle, VkSemaphore semaphore)
 
 #if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_D3D12) \
    || defined(VIDEO_THREAD_HW_D3D9) || defined(HAVE_DEKO3D) \
-   || defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
+   || defined(HAVE_METAL) || defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
 /* --- slots that are the core's own texture -----------------------------
  * Vulkan, libretro_d3d12.h version 2 and libretro_d3d11.h version 3:
  * nothing is copied into the slot, the driver reads the core's image or
@@ -465,10 +479,11 @@ static bool hw_slot_queued(const thread_video_t *thr, unsigned i, int st)
 }
 
 #if defined(HAVE_D3D11) || defined(HAVE_D3D12) || defined(VIDEO_THREAD_HW_D3D9) \
-   || defined(HAVE_DEKO3D) || defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
+   || defined(HAVE_DEKO3D) || defined(HAVE_METAL) \
+   || defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
 /* The wait itself, for any slot that is the core's own texture: parks
  * on the ring until the word has moved and the slot is no longer
- * named. */
+ * named; on Apple in slices, for the reason hw_wait_slot has. */
 static void hw_wait_queued(hw_ring_t *ring, unsigned i)
 {
    thread_video_t *thr = ring->thr;
@@ -484,7 +499,12 @@ static void hw_wait_queued(hw_ring_t *ring, unsigned i)
          retro_eventcount_cancel_wait(&thr->frame.ring);
          continue;
       }
+#ifdef __APPLE__
+      retro_eventcount_commit_wait_timeout(&thr->frame.ring, key, 1000);
+      video_thread_main_pump();
+#else
       retro_eventcount_commit_wait(&thr->frame.ring, key);
+#endif
    }
 }
 #endif
@@ -832,6 +852,61 @@ static void hw_dk3d_set_image(void *handle,
 }
 #endif /* HAVE_DEKO3D */
 
+#ifdef HAVE_METAL
+/* --- Metal -------------------------------------------------------------
+ * The core renders into a texture per sync index, on the driver's own
+ * queue. Work there runs in the order it was committed, so once the video
+ * thread has committed its read of a slot the core may render into the
+ * slot's texture: the slot's fence says that and no more. */
+
+static void hw_metal_slot_release(hw_slot_t *s)
+{
+   if (s->metal_texture)
+      CFRelease(s->metal_texture);
+   s->metal_texture = NULL;
+}
+
+static unsigned hw_metal_get_sync_index(void *handle)
+{
+   hw_ring_t *ring = hw_ring_of(handle);
+   return ring ? ring->index : 0;
+}
+
+static unsigned hw_metal_get_sync_index_mask(void *handle)
+{
+   (void)handle;
+   return (1u << VIDEO_THREAD_HW_RING) - 1;
+}
+
+/* Until no queued frame names the slot and the read of the one that did
+ * has been committed */
+static void hw_metal_wait_sync_index(void *handle)
+{
+   hw_ring_t *ring = hw_ring_of(handle);
+   if (!ring)
+      return;
+   hw_wait_queued(ring, ring->index);
+   hw_wait_slot(ring, ring->index);
+}
+
+/* The slot is what the video thread installs from: not rewritten while a
+ * queued frame still names it */
+static void hw_metal_set_texture(void *handle, void *texture)
+{
+   hw_ring_t *ring = hw_ring_of(handle);
+   hw_slot_t *s;
+   if (!ring)
+      return;
+   s = &ring->slot[ring->index];
+   if (s->metal_texture == (CFTypeRef)texture)
+      return;
+   hw_wait_queued(ring, ring->index);
+   hw_metal_slot_release(s);
+   if (texture)
+      s->metal_texture = CFRetain((CFTypeRef)texture);
+}
+#endif /* HAVE_METAL */
+
 /* --- the wrapper's side ---------------------------------------------- */
 
 static bool hw_ring_setup(thread_video_t *thr, hw_ring_t **out)
@@ -877,7 +952,8 @@ bool video_thread_get_hw_render_interface(void *data,
    thread_video_t *thr = (thread_video_t*)data;
    const struct retro_hw_render_interface *real = NULL;
 #if defined(HAVE_VULKAN) || defined(HAVE_D3D12) || defined(HAVE_D3D11) \
-   || defined(VIDEO_THREAD_HW_D3D9) || defined(HAVE_DEKO3D)
+   || defined(VIDEO_THREAD_HW_D3D9) || defined(HAVE_DEKO3D) \
+   || defined(HAVE_METAL)
    hw_ring_t *ring;
 #endif
 
@@ -1070,6 +1146,25 @@ bool video_thread_get_hw_render_interface(void *data,
          ring->iface.dk3d.get_sync_index_mask = hw_dk3d_get_sync_index_mask;
          ring->iface.dk3d.wait_sync_index     = hw_dk3d_wait_sync_index;
          *iface = (const struct retro_hw_render_interface*)&ring->iface.dk3d;
+         return true;
+#endif
+#ifdef HAVE_METAL
+      case RETRO_HW_RENDER_INTERFACE_METAL:
+         if (!thr->poke->hw_ring_install)
+            return false;
+         if (!hw_ring_setup(thr, &ring))
+            return false;
+         ring->api                             = HW_API_METAL;
+         ring->real                            = real;
+         /* The device and the queue, which any thread may commit to, pass
+          * through */
+         ring->iface.metal                     = *(const struct retro_hw_render_interface_metal*)real;
+         ring->iface.metal.handle              = thr;
+         ring->iface.metal.set_texture         = hw_metal_set_texture;
+         ring->iface.metal.get_sync_index      = hw_metal_get_sync_index;
+         ring->iface.metal.get_sync_index_mask = hw_metal_get_sync_index_mask;
+         ring->iface.metal.wait_sync_index     = hw_metal_wait_sync_index;
+         *iface = (const struct retro_hw_render_interface*)&ring->iface.metal;
          return true;
 #endif
       default:
@@ -1283,6 +1378,10 @@ int video_thread_hw_publish(thread_video_t *thr, unsigned *taken_back)
    if (ring->api == HW_API_DEKO3D && !ring->slot[published].dk_has_image)
       return -1;
 #endif
+#ifdef HAVE_METAL
+   if (ring->api == HW_API_METAL && !ring->slot[published].metal_texture)
+      return -1;
+#endif
    if (ring->api == HW_API_GL)
    {
       /* Fence the core's rendering into the slot, on its context. */
@@ -1361,6 +1460,10 @@ int video_thread_hw_publish(thread_video_t *thr, unsigned *taken_back)
 #endif
 #ifdef HAVE_DEKO3D
    if (ring->api == HW_API_DEKO3D)
+      hw_wait_queued(ring, ring->index);
+#endif
+#ifdef HAVE_METAL
+   if (ring->api == HW_API_METAL)
       hw_wait_queued(ring, ring->index);
 #endif
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
@@ -1462,6 +1565,12 @@ void video_thread_hw_before_frame(thread_video_t *thr, int hw_slot,
          s->dk_has_acquire = false;
          break;
       }
+#endif
+#ifdef HAVE_METAL
+      case HW_API_METAL:
+         thr->poke->hw_ring_install(thr->driver_data,
+               ring->slot[hw_slot].metal_texture, NULL, 0, 0, NULL, 0);
+         break;
 #endif
       case HW_API_GL:
          thr->poke->hw_ring_present_slot(thr->driver_data, (unsigned)hw_slot);
@@ -1704,6 +1813,10 @@ void video_thread_hw_free(thread_video_t *thr)
       if (ring->api == HW_API_D3D11)
          hw_d3d11_slot_release_direct(s);
 #endif
+#ifdef HAVE_METAL
+      if (ring->api == HW_API_METAL)
+         hw_metal_slot_release(s);
+#endif
    }
    if (ring->core_ctx && thr->poke && thr->poke->hw_ring_context_free)
    {
@@ -1858,6 +1971,10 @@ bool video_thread_hw_allowed(void)
 #ifdef HAVE_DEKO3D
       case RETRO_HW_CONTEXT_DEKO3D:
          return string_is_equal(settings->arrays.video_driver, "deko3d");
+#endif
+#ifdef HAVE_METAL
+      case RETRO_HW_CONTEXT_METAL:
+         return string_is_equal(settings->arrays.video_driver, "metal");
 #endif
       default:
          return false;

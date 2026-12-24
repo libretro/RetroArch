@@ -806,6 +806,9 @@ check "hw ring: GLES only" \
    "-DHAVE_OPENGLES -DHAVE_OPENGLES2 $GLINC" gfx/video_thread_hw.c
 check "hw ring: Vulkan only" \
    "-DHAVE_VULKAN $GLINC" gfx/video_thread_hw.c
+check "hw ring: Metal only, C89" \
+   "$HOSTOFF -D__APPLE__ -D__MACH__ -DHAVE_METAL $C89 -Itools/platform_stubs/apple" \
+   gfx/video_thread_hw.c
 check "hw ring: no hardware API" \
    "$GLINC" gfx/video_thread_hw.c
 

@@ -1,8 +1,9 @@
 ROOT := ../../..
 TARGET := hw_ring_queue_test
 CFLAGS += -std=gnu99 -O1 -g1 -Wall -Wno-unused-function \
- -DRARCH_INTERNAL -DHAVE_THREADS -DHAVE_OPENGL \
- -I$(ROOT) -I$(ROOT)/libretro-common/include -I$(ROOT)/deps
+ -DRARCH_INTERNAL -DHAVE_THREADS -DHAVE_OPENGL -DHAVE_METAL \
+ -I$(ROOT) -I$(ROOT)/libretro-common/include -I$(ROOT)/deps \
+ -idirafter $(ROOT)/tools/platform_stubs/apple
 SRCS := hw_ring_queue_test.c \
  $(ROOT)/libretro-common/rthreads/rthreads.c \
  $(ROOT)/libretro-common/rthreads/retro_eventcount.c \

@@ -1581,6 +1581,12 @@ static bool dynamic_verify_hw_context(
                return false;
             break;
 #endif
+#ifdef HAVE_METAL
+         case RETRO_HW_CONTEXT_METAL:
+            if (!(len == 5 && memcmp(video_ident, "metal", 5) == 0))
+               return false;
+            break;
+#endif
          case RETRO_HW_CONTEXT_VULKAN:
             if (!(len == 6 && memcmp(video_ident, "vulkan", 6) == 0))
                return false;
@@ -1671,6 +1677,12 @@ static bool dynamic_request_hw_context(enum retro_hw_context_type type,
 #ifdef HAVE_DEKO3D
       case RETRO_HW_CONTEXT_DEKO3D:
          RARCH_LOG("[HW] Requesting deko3d context.\n");
+         break;
+#endif
+
+#ifdef HAVE_METAL
+      case RETRO_HW_CONTEXT_METAL:
+         RARCH_LOG("[HW] Requesting Metal context.\n");
          break;
 #endif
 
@@ -3667,6 +3679,11 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
             {
                *cb = RETRO_HW_CONTEXT_DEKO3D;
                RARCH_LOG("[Environ] GET_PREFERRED_HW_RENDER: RETRO_HW_CONTEXT_DEKO3D.\n");
+            }
+            else if (memcmp(video_driver_name, "metal", sizeof("metal")) == 0)
+            {
+               *cb = RETRO_HW_CONTEXT_METAL;
+               RARCH_LOG("[Environ] GET_PREFERRED_HW_RENDER: RETRO_HW_CONTEXT_METAL.\n");
             }
             else
             {

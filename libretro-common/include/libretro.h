@@ -6545,6 +6545,12 @@ enum retro_hw_render_interface_type
     */
    RETRO_HW_RENDER_INTERFACE_DEKO3D     = 7,
 
+   /**
+    * Indicates a \c retro_hw_render_interface for Metal (macOS, iOS, tvOS).
+    * @see retro_hw_render_interface_metal in libretro_metal.h
+    */
+   RETRO_HW_RENDER_INTERFACE_METAL      = 8,
+
    /** @private Defined to ensure <tt>sizeof(retro_hw_render_interface_type) == sizeof(int)</tt>.
     * Do not use. */
    RETRO_HW_RENDER_INTERFACE_DUMMY      = INT_MAX
@@ -8850,6 +8856,9 @@ enum retro_hw_context_type
 
    /* Nintendo Switch deko3d/Switch 2 drako3d - see libretro_deko3d.h */
    RETRO_HW_CONTEXT_DEKO3D           = 12,
+
+   /* Metal (macOS, iOS, tvOS), see libretro_metal.h */
+   RETRO_HW_CONTEXT_METAL            = 13,
 
    /** Dummy value to ensure sizeof(enum retro_hw_context_type) == sizeof(int). Do not use. */
    RETRO_HW_CONTEXT_DUMMY = INT_MAX

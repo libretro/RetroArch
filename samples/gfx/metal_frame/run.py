@@ -47,7 +47,7 @@ def main():
             return
         source = (ROOT / "gfx/drivers/metal.m").read_text(encoding="utf-8")
         frame_methods = ""
-        for part in ("HISTORY", "FRONT", "TEXTURE"):
+        for part in ("HISTORY", "FRONT", "CORE", "TEXTURE"):
             frame_methods += source.split("/* METAL_FRAME_" + part + "_BEGIN */", 1)[1].split("/* METAL_FRAME_" + part + "_END */", 1)[0]
         frame_methods = frame_methods.replace('- (void)_updateHistory\n{', '- (void)_updateHistory\n{\n   history_updates++;')
         frame_methods += source.split("/* METAL_MOVIE_CLEAR_BEGIN */", 1)[1].split("/* METAL_MOVIE_CLEAR_END */", 1)[0]

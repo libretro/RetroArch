@@ -19,10 +19,11 @@ struct frame_shader { int history_size; };
    FrameContext *_context;
    id<MTLTexture> _src;
    bool resize_render_targets;
-   BOOL _movieFrame, _movieHDR, _srcDirty;
+   BOOL _movieFrame, _movieHDR, _srcDirty, _frontLent;
+   MTLPixelFormat _coreFormat;
    const void *_pendingSrc;
    int _loanLast, _format;
-   unsigned history_updates, viewport_updates;
+   unsigned history_updates, viewport_updates, stagings;
    CGSize _size;
    struct frame_shader *_shader;
    bool init_history;
@@ -39,6 +40,9 @@ struct frame_shader { int history_size; };
 - (void)_clearMovieFrame;
 - (void)_updateHistory;
 - (void)_ensureFront;
+- (void)_makeStaging;
+- (void)_clearCoreFrame;
+- (void)updateTexture:(id<MTLTexture>)texture size:(CGSize)size;
 - (void)_initTexture:(texture_t*)texture withDescriptor:(MTLTextureDescriptor*)descriptor;
 - (enum video_texture_update)importMovieFrame:(const video_frame_import_t*)frame;
 - (enum video_texture_update)_convertMoviePlanes:(const video_frame_import_t*)frame
@@ -47,6 +51,7 @@ struct frame_shader { int history_size; };
 @implementation FrameView
 @synthesize size = _size;
 - (void)syncViewport { viewport_updates++; }
+- (void)_makeStaging { stagings++; }
 - (enum video_texture_update)_convertMoviePlanes:(const video_frame_import_t*)frame
       into:(id<MTLTexture>)texture
 {

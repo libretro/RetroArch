@@ -43,6 +43,7 @@
 #include <retro_atomic.h>
 #include <features/features_cpu.h>
 #include <libretro.h>
+#include <libretro_metal.h>
 
 #ifdef HAVE_CONFIG_H
 #include "../../config.h"
@@ -64,6 +65,7 @@
 #ifdef HAVE_THREADS
 #include "../video_thread_wrapper.h"
 #endif
+#include "../video_thread_hw_fence.h"
 
 #include "metal.h"
 #include "../common/rgba16_pack.h"
@@ -222,6 +224,9 @@ typedef NS_ENUM(NSUInteger, ViewportResetMode) {
       alpha:(float)alpha dim:(float)dim;
 @property (nonatomic, readonly) id<MTLDevice> device;
 @property (nonatomic, readonly) id<MTLLibrary> library;
+/*! @brief The queue the frames are committed on, which a hardware core
+ * commits its own work on */
+@property (nonatomic, readonly) id<MTLCommandQueue> commandQueue;
 @property (nonatomic, readonly) void *frameSDRPipeline;
 @property(nonatomic, readonly) BOOL movieHDRSupported;
 @property (nonatomic, readwrite) MTLClearColor clearColor;
@@ -537,6 +542,10 @@ typedef struct metal_view_chain metal_view_chain_t;
 - (bool)deferFrame:(void const *)src pitch:(NSUInteger)pitch;
 - (void)commitFrame;
 - (void)dropFrame;
+/* A hardware core's frame: @size of @texture from its top left corner,
+ * drawn from the texture itself unless the preset keeps earlier frames
+ * or the frame is a part of it */
+- (void)updateTexture:(id<MTLTexture>)texture size:(CGSize)size;
 /* The frames from now on are in @format (a software filter changed
  * it): the 16-bit staging texture is made again or dropped */
 - (void)setSourceFormat:(RPixelFormat)format;
@@ -1944,6 +1953,7 @@ static void buffer_chain_discard(buffer_chain_t *chain);
    return self;
 }
 
+- (id<MTLCommandQueue>)commandQueue { return _commandQueue; }
 - (void *)frameSDRPipeline { return _frameSDRPipeline; }
 - (BOOL)movieHDRSupported
 {
@@ -6947,9 +6957,39 @@ static void metal_views_render(metal_views_t *vs,
       [ctx resetScissorRect];
 }
 
+/* The sync indices an unthreaded hardware core gets: the texture drawn
+ * last, which a repeated frame reads, and two more */
+#define METAL_HW_SYNC_INDICES 3
+
 @interface MetalDriver()
 - (metal_views_t *)views;
+- (const struct retro_hw_render_interface *)hwInterface;
+/* The core's texture for its next frame, by the core itself or by the
+ * threaded wrapper for the frame it is about to draw */
+- (void)setCoreTexture:(id<MTLTexture>)texture;
+- (void)installCoreTexture:(id<MTLTexture>)texture;
+- (unsigned)coreSyncIndex;
 @end
+
+static void metal_hw_set_texture(void *handle, void *texture)
+{
+   [(__bridge MetalDriver *)handle
+      setCoreTexture:(__bridge id<MTLTexture>)texture];
+}
+
+static unsigned metal_hw_get_sync_index(void *handle)
+{
+   return [(__bridge MetalDriver *)handle coreSyncIndex];
+}
+
+static unsigned metal_hw_get_sync_index_mask(void *handle)
+{
+   (void)handle;
+   return (1u << METAL_HW_SYNC_INDICES) - 1;
+}
+
+/* A frame is committed when video_refresh returns */
+static void metal_hw_wait_sync_index(void *handle) { (void)handle; }
 
 @implementation MetalDriver
 {
@@ -6963,6 +7003,14 @@ static void metal_views_render(metal_views_t *vs,
    id<MTLDevice> _device;
    id<MTLLibrary> _library;
    Context *_context;
+
+   /* A hardware core's interface, the texture of its last frame, and the
+    * sync index it renders with, which moves on once a texture it set has
+    * been drawn */
+   struct retro_hw_render_interface_metal _hwIface;
+   id<MTLTexture> _hwTexture;
+   unsigned _hwIndex;
+   bool _hwFresh;
 
    CAMetalLayer *_layer;
 
@@ -7308,6 +7356,7 @@ static void metal_views_render(metal_views_t *vs,
    [(id)_samplerStateLinear release];
    [(id)_samplerStateNearest release];
    [(id)_layer release];
+   [(id)_hwTexture release];
    [(id)_library release];
    [(id)_device release];
    RARCH_SUPER_DEALLOC();
@@ -7484,6 +7533,33 @@ static void metal_views_render(metal_views_t *vs,
    }
 }
 
+- (const struct retro_hw_render_interface *)hwInterface
+{
+   _hwIface.interface_type      = RETRO_HW_RENDER_INTERFACE_METAL;
+   _hwIface.interface_version   = RETRO_HW_RENDER_INTERFACE_METAL_VERSION;
+   _hwIface.handle              = (__bridge void *)self;
+   _hwIface.device              = (__bridge void *)_device;
+   _hwIface.command_queue       = (__bridge void *)_context.commandQueue;
+   _hwIface.set_texture         = metal_hw_set_texture;
+   _hwIface.get_sync_index      = metal_hw_get_sync_index;
+   _hwIface.get_sync_index_mask = metal_hw_get_sync_index_mask;
+   _hwIface.wait_sync_index     = metal_hw_wait_sync_index;
+   return (const struct retro_hw_render_interface *)&_hwIface;
+}
+
+- (void)setCoreTexture:(id<MTLTexture>)texture
+{
+   RARCH_ASSIGN(_hwTexture, texture);
+   _hwFresh = texture != nil;
+}
+
+- (void)installCoreTexture:(id<MTLTexture>)texture
+{
+   RARCH_ASSIGN(_hwTexture, texture);
+}
+
+- (unsigned)coreSyncIndex { return _hwIndex; }
+
 - (bool)renderFrame:(const void *)frame
                data:(void*)data
               width:(unsigned)width
@@ -7552,6 +7628,16 @@ static void metal_views_render(metal_views_t *vs,
                && [_frameView deferFrame:frame pitch:pitch]))
             [_frameView updateFrame:frame pitch:pitch];
          _frameEverUploaded   = true;
+      }
+      else if (frame && _hwTexture && width && height)
+      {
+         [_frameView updateTexture:_hwTexture size:CGSizeMake(width, height)];
+         _frameEverUploaded = true;
+         if (_hwFresh)
+         {
+            _hwFresh = false;
+            _hwIndex = (_hwIndex + 1) % METAL_HW_SYNC_INDICES;
+         }
       }
       else if (_frameView.movieFrame)
          _frameEverUploaded = true;
@@ -8212,6 +8298,11 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
    bool init_history;
    BOOL _movieFrame;
    BOOL _movieHDR;
+   /* A hardware core's frames: the format of its texture, else
+    * MTLPixelFormatInvalid, and whether the front slot is that texture,
+    * which nothing here may write to */
+   MTLPixelFormat _coreFormat;
+   BOOL _frontLent;
    video_viewport_t *_viewport;
 
    /* HDR state.
@@ -8429,14 +8520,21 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
 
    _size                 = size;
    resize_render_targets = YES;
+   [self _makeStaging];
+}
 
-   if (   _format != RPixelFormatBGRA8Unorm
+/* The staging texture frames in a 16-bit format are converted from. A
+ * hardware core's frames need none. */
+- (void)_makeStaging
+{
+   if (   _coreFormat == MTLPixelFormatInvalid
+       && _format != RPixelFormatBGRA8Unorm
        && _format != RPixelFormatBGRX8Unorm
        && _format != RPixelFormatBGR10A2Unorm)
    {
       MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Uint
-                                 width:(NSUInteger)size.width
-                                 height:(NSUInteger)size.height
+                                 width:(NSUInteger)_size.width
+                                 height:(NSUInteger)_size.height
                                  mipmapped:NO];
       RARCH_ASSIGN(_src, RARCH_AUTORELEASE_R([_context.device newTextureWithDescriptor:td]));
    }
@@ -8497,17 +8595,23 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
          {
             int i;
             MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
-                     _movieFrame ? (_movieHDR ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGBA8Unorm) : MTLPixelFormatBGRA8Unorm
+                     _movieFrame ? (_movieHDR ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGBA8Unorm)
+                     : _coreFormat != MTLPixelFormatInvalid ? _coreFormat : MTLPixelFormatBGRA8Unorm
                      width:(NSUInteger)_size.width
                      height:(NSUInteger)_size.height
                      mipmapped:false];
-            td.usage = MTLTextureUsageShaderRead
-                     | MTLTextureUsageShaderWrite
-                     | MTLTextureUsageRenderTarget;
+            /* A core's texture is only ever blitted in, and its format
+             * may be one no shader can write */
+            td.usage = (!_movieFrame && _coreFormat != MTLPixelFormatInvalid)
+                     ? MTLTextureUsageShaderRead
+                     : (  MTLTextureUsageShaderRead
+                        | MTLTextureUsageShaderWrite
+                        | MTLTextureUsageRenderTarget);
 
             for (i = 0; i < _shader->history_size + 1; i++)
                [self _initTexture:&_engine.frame.texture[i] withDescriptor:td];
             init_history = NO;
+            _frontLent   = NO;
          }
          else
          {
@@ -8531,9 +8635,12 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
 /* METAL_FRAME_FRONT_BEGIN */
 - (void)_ensureFront
 {
+   bool core             = !_movieFrame && _coreFormat != MTLPixelFormatInvalid;
    MTLPixelFormat wanted = _movieFrame ? (_movieHDR ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGBA8Unorm)
+      : core ? _coreFormat
       : _format == RPixelFormatBGR10A2Unorm ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm;
-   if (   _engine.frame.texture[0].size_data.x != _size.width
+   if (   _frontLent
+       || _engine.frame.texture[0].size_data.x != _size.width
        || _engine.frame.texture[0].size_data.y != _size.height
        || _engine.frame.texture[0].view.pixelFormat != wanted)
    {
@@ -8545,11 +8652,75 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
                width:(NSUInteger)_size.width
                height:(NSUInteger)_size.height
                mipmapped:false];
-      td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+      td.usage = core ? MTLTextureUsageShaderRead
+         : (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
       [self _initTexture:&_engine.frame.texture[0] withDescriptor:td];
+      _frontLent = NO;
    }
 }
 /* METAL_FRAME_FRONT_END */
+
+/* METAL_FRAME_CORE_BEGIN */
+- (void)updateTexture:(id<MTLTexture>)texture size:(CGSize)size
+{
+   NSUInteger width  = (NSUInteger)size.width;
+   NSUInteger height = (NSUInteger)size.height;
+   if (width > texture.width)
+      width  = texture.width;
+   if (height > texture.height)
+      height = texture.height;
+
+   [self _clearMovieFrame];
+   if (_coreFormat == MTLPixelFormatInvalid)
+      RARCH_RELEASE_NIL(_src);
+   _coreFormat = texture.pixelFormat;
+   self.size   = CGSizeMake(width, height);
+   [self syncViewport];
+   _pendingSrc = NULL;
+   _srcDirty   = NO;
+   _loanLast   = -1;
+
+   if (     (!_shader || !_shader->history_size)
+         && width  == texture.width
+         && height == texture.height
+         && texture.mipmapLevelCount == 1)
+   {
+      texture_t *front   = &_engine.frame.texture[0];
+      RARCH_STRUCT_ASSIGN(front->view, texture);
+      front->size_data.x = width;
+      front->size_data.y = height;
+      front->size_data.z = 1.0f / width;
+      front->size_data.w = 1.0f / height;
+      _frontLent         = YES;
+      return;
+   }
+
+   [self _updateHistory];
+   {
+      id<MTLBlitCommandEncoder> bce = [_context.blitCommandBuffer blitCommandEncoder];
+      [bce copyFromTexture:texture
+               sourceSlice:0
+               sourceLevel:0
+              sourceOrigin:MTLOriginMake(0, 0, 0)
+                sourceSize:MTLSizeMake(width, height, 1)
+                 toTexture:_engine.frame.texture[0].view
+          destinationSlice:0
+          destinationLevel:0
+         destinationOrigin:MTLOriginMake(0, 0, 0)];
+      [bce endEncoding];
+   }
+}
+
+/* The frames come from elsewhere from now on */
+- (void)_clearCoreFrame
+{
+   if (_coreFormat == MTLPixelFormatInvalid)
+      return;
+   _coreFormat = MTLPixelFormatInvalid;
+   [self _makeStaging];
+}
+/* METAL_FRAME_CORE_END */
+
 /* METAL_MOVIE_CLEAR_BEGIN */
 - (void)_clearMovieFrame
 {
@@ -8664,6 +8835,7 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
 - (bool)deferFrame:(void const *)src pitch:(NSUInteger)pitch
 {
    [self _clearMovieFrame];
+   [self _clearCoreFrame];
    [self syncViewport];
    [self _ensureFront];
    _pendingSrc   = src;
@@ -8690,6 +8862,7 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
 - (void)updateFrame:(void const *)src pitch:(NSUInteger)pitch
 {
    [self _clearMovieFrame];
+   [self _clearCoreFrame];
    [self syncViewport];
 
    [self _updateHistory];
@@ -8791,6 +8964,7 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
       history_count = _shader && _shader->history_size > 0 ? (unsigned)_shader->history_size + 1u : 1u;
       if (history_count > sizeof(_moviePrevious) / sizeof(_moviePrevious[0]))
          return VIDEO_TEXTURE_UPDATE_REFUSED;
+      [self _clearCoreFrame];
       previous_source = RARCH_RETAIN(_src);
       /* Persistent scratch avoids a history-sized frame allocation. Retain the
        * old slots until all fallible destination/encoder setup has succeeded. */
@@ -11560,6 +11734,33 @@ static bool metal_get_current_sw_framebuffer(void *data,
    return [md.frameView lendFramebuffer:framebuffer];
 }
 
+static bool metal_get_hw_render_interface(void *data,
+      const struct retro_hw_render_interface **iface)
+{
+   MetalDriver *md = (__bridge MetalDriver *)data;
+   if (     !md
+         || video_driver_get_hw_context()->context_type
+            != RETRO_HW_CONTEXT_METAL)
+      return false;
+   *iface = [md hwInterface];
+   return true;
+}
+
+/* Video thread. The ring's fences are hw_fence_issued_*: the core commits
+ * on the queue the frame was committed on, so its work runs after. */
+static bool metal_hw_ring_install(void *data, const void *image,
+      const void *semaphores, unsigned num_semaphores,
+      unsigned src_queue_family, const void *cmd, unsigned num_cmd)
+{
+   MetalDriver *md = (__bridge MetalDriver *)data;
+   (void)semaphores; (void)num_semaphores; (void)src_queue_family;
+   (void)cmd; (void)num_cmd;
+   if (!md)
+      return false;
+   [md installCoreTexture:(__bridge id<MTLTexture>)image];
+   return true;
+}
+
 static struct video_shader *metal_get_current_shader(void *data)
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
@@ -11924,7 +12125,7 @@ static const video_poke_interface_t metal_poke_interface = {
    NULL, /* grab_mouse_toggle */
    metal_get_current_shader,
    metal_get_current_sw_framebuffer,
-   NULL, /* get_hw_render_interface */
+   metal_get_hw_render_interface,
    metal_set_hdr_menu_nits,
    metal_set_hdr_paper_white_nits,
    metal_set_hdr_expand_gamut,
@@ -11934,11 +12135,11 @@ static const video_poke_interface_t metal_poke_interface = {
    metal_load_texture_compressed,
    NULL, /* present_last */
    metal_get_last_present_time,
-   NULL, /* hw_ring_install */
-   NULL, /* hw_ring_fence_new */
-   NULL, /* hw_ring_fence_free */
-   NULL, /* hw_ring_fence_signal */
-   NULL, /* hw_ring_fence_wait */
+   metal_hw_ring_install,
+   hw_fence_issued_new,
+   hw_fence_issued_free,
+   hw_fence_issued_signal,
+   hw_fence_issued_wait,
    NULL, /* hw_ring_capture */
    NULL, /* hw_ring_present_slot */
    NULL, /* hw_ring_context_new */

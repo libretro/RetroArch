@@ -50,6 +50,78 @@ static void test_movie_history_storage_mock(void)
    puts("Metal movie history mock: independent slots, rotation, resize and same-size CPU formats passed");
 }
 
+/* A hardware core's texture: drawn from where it can be, else copied, and
+ * never written to by what comes after it */
+static void test_core_texture_mock(void)
+{
+   MockDevice *device = [MockDevice new];
+   @autoreleasepool
+   {
+   MockContext *context = [MockContext new];
+   MockBuffer *buffer   = [MockBuffer new];
+   FrameView *view      = [FrameView new];
+   struct frame_shader shader = { 2 };
+   MockTexture *a = [MockTexture new], *b = [MockTexture new];
+   context->_device = device; context->_buffer = buffer;
+   buffer->_device  = [device retain]; view->_context = context;
+   a->_device = [device retain]; a->_width = 8; a->_height = 6;
+   b->_device = [device retain]; b->_width = 8; b->_height = 6;
+   a->_pixelFormat = b->_pixelFormat = MTLPixelFormatRGBA8Unorm;
+   view->_format = RPixelFormatBGRA8Unorm;
+   view->_srcDirty = YES; view->_loanLast = 3; view->_pendingSrc = a;
+
+   [view updateTexture:a size:CGSizeMake(8, 6)];
+   assert(view->_engine.frame.texture[0].view == a && view->_frontLent);
+   assert(view->_engine.frame.texture[0].size_data.x == 8.0f);
+   assert(!view->_srcDirty && view->_loanLast == -1 && !view->_pendingSrc);
+   assert(live_textures == 2 && [a retainCount] == 2);
+   [view updateTexture:b size:CGSizeMake(8, 6)];
+   assert(view->_engine.frame.texture[0].view == b && [a retainCount] == 1);
+
+   /* A frame from memory, and a movie of the same format, get a texture
+    * of their own */
+   [view _clearCoreFrame];
+   assert(view->stagings == 1 && view->_coreFormat == MTLPixelFormatInvalid);
+   [view _updateHistory];
+   assert(view->_engine.frame.texture[0].view != b && !view->_frontLent);
+   assert(view->_engine.frame.texture[0].view.pixelFormat == MTLPixelFormatBGRA8Unorm);
+   [view _clearCoreFrame];
+   assert(view->stagings == 1);
+   [view updateTexture:b size:CGSizeMake(8, 6)];
+   view->_movieFrame = YES;
+   [view _updateHistory];
+   assert(view->_engine.frame.texture[0].view != b);
+   assert(view->_engine.frame.texture[0].view.pixelFormat == MTLPixelFormatRGBA8Unorm);
+
+   /* A part of a texture, or one larger than it, is copied */
+   buffer->sequence = 1;
+   [view updateTexture:b size:CGSizeMake(4, 9)];
+   assert(!view->_movieFrame && !view->_frontLent && buffer->sequence > 1);
+   assert(view->_engine.frame.texture[0].view != b);
+   assert(view->_engine.frame.texture[0].view.width == 4);
+   assert(view->_engine.frame.texture[0].view.height == 6);
+   assert(view->_engine.frame.texture[0].view.usage == MTLTextureUsageShaderRead);
+
+   /* And so is each frame a preset keeps */
+   view->_shader = &shader; view->init_history = YES;
+   buffer->sequence = 1;
+   [view updateTexture:a size:CGSizeMake(8, 6)];
+   {
+      id<MTLTexture> first = view->_engine.frame.texture[0].view;
+      assert(first != a && first.pixelFormat == MTLPixelFormatRGBA8Unorm);
+      buffer->sequence = 1;
+      [view updateTexture:b size:CGSizeMake(8, 6)];
+      assert(view->_engine.frame.texture[1].view == first);
+      assert(view->_engine.frame.texture[0].view != first);
+   }
+   [view release]; [context release]; [buffer release];
+   assert([a retainCount] == 1 && [b retainCount] == 1);
+   [a release]; [b release];
+   }
+   assert(!live_textures && [device retainCount] == 1); [device release];
+   puts("Metal core texture mock: lending, copies, history and what follows passed");
+}
+
 static unsigned planes_released;
 static void planes_release(void *owner, uint64_t done, uint64_t value)
 {
@@ -215,4 +287,5 @@ static void test_movie_import_mock(void)
    puts("Metal movie importer mock: 128 SDR/PQ/HLG conversion, capability, refusal, clear and retirement cases passed");
    test_movie_history_storage_mock();
    test_movie_planes_mock();
+   test_core_texture_mock();
 }
