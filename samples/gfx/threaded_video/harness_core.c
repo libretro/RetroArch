@@ -637,6 +637,141 @@ RETRO_API void harness_core_hw_ring_on_clear(void (*hook)(uint64_t image))
    hw_ring_clear_hook = hook;
 }
 
+#ifdef __APPLE__
+/* --- Metal ----------------------------------------------------------------
+ * With HARNESS_CORE_HW_METAL set the core is a Metal hardware core: a
+ * texture per sync index, cleared on the driver's queue to the color the
+ * lane asked for with harness_core_hw_metal_color() and handed over with
+ * set_texture. Metal is reached through the Objective-C runtime. */
+#include <objc/message.h>
+#include <objc/runtime.h>
+#include <libretro_metal.h>
+
+#define HW_METAL_TEXTURES 8
+
+typedef struct { double red, green, blue, alpha; } hw_metal_clear_t;
+
+static int hw_metal_mode;
+static const struct retro_hw_render_interface_metal *hw_metal;
+static id hw_metal_texture[HW_METAL_TEXTURES];
+static unsigned hw_metal_rgb;
+static unsigned hw_metal_frames;
+static unsigned hw_metal_indices;
+static unsigned hw_metal_resets;
+
+#define HW_METAL_SEND(type, args) ((type (*)args)hw_metal_message)
+static void (*hw_metal_message)(void) = (void (*)(void))objc_msgSend;
+
+static id hw_metal_get(id object, const char *name)
+{
+   return HW_METAL_SEND(id, (id, SEL))(object, sel_registerName(name));
+}
+
+static void hw_metal_set(id object, const char *name, unsigned long value)
+{
+   HW_METAL_SEND(void, (id, SEL, unsigned long))(object,
+         sel_registerName(name), value);
+}
+
+static void hw_metal_context_reset(void)
+{
+   const void *iface = NULL;
+   if (     environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE, (void*)&iface)
+         && iface
+         && ((const struct retro_hw_render_interface*)iface)->interface_type
+            == RETRO_HW_RENDER_INTERFACE_METAL)
+      hw_metal = (const struct retro_hw_render_interface_metal*)iface;
+   else
+      hw_metal = NULL;
+   hw_metal_resets++;
+}
+
+static void hw_metal_context_destroy(void)
+{
+   unsigned i;
+   for (i = 0; i < HW_METAL_TEXTURES; i++)
+      if (hw_metal_texture[i])
+         hw_metal_get(hw_metal_texture[i], "release");
+   memset(hw_metal_texture, 0, sizeof(hw_metal_texture));
+   hw_metal = NULL;
+}
+
+/* Cleared and committed. False without a texture. */
+static bool hw_metal_render(void)
+{
+   id pool, desc, pass, attachment, buffer;
+   hw_metal_clear_t clear;
+   unsigned index = hw_metal->get_sync_index(hw_metal->handle);
+   if (     index >= HW_METAL_TEXTURES
+         || !(hw_metal->get_sync_index_mask(hw_metal->handle) & (1u << index)))
+      return false;
+   hw_metal_indices |= 1u << index;
+   hw_metal->wait_sync_index(hw_metal->handle);
+   pool = hw_metal_get((id)objc_getClass("NSAutoreleasePool"), "new");
+   if (!hw_metal_texture[index])
+   {
+      desc = hw_metal_get((id)objc_getClass("MTLTextureDescriptor"), "new");
+      hw_metal_set(desc, "setPixelFormat:", 70); /* RGBA8Unorm */
+      hw_metal_set(desc, "setWidth:", W);
+      hw_metal_set(desc, "setHeight:", H);
+      hw_metal_set(desc, "setStorageMode:", 2);  /* private */
+      hw_metal_set(desc, "setUsage:", 1 | 4);    /* read, render target */
+      hw_metal_texture[index] = HW_METAL_SEND(id, (id, SEL, id))(
+            (id)hw_metal->device,
+            sel_registerName("newTextureWithDescriptor:"), desc);
+      hw_metal_get(desc, "release");
+   }
+   if (hw_metal_texture[index])
+   {
+      clear.red   = ((hw_metal_rgb >> 16) & 0xff) / 255.0;
+      clear.green = ((hw_metal_rgb >>  8) & 0xff) / 255.0;
+      clear.blue  = ( hw_metal_rgb        & 0xff) / 255.0;
+      clear.alpha = 1.0;
+      buffer      = hw_metal_get((id)hw_metal->command_queue, "commandBuffer");
+      pass        = hw_metal_get((id)objc_getClass("MTLRenderPassDescriptor"),
+            "renderPassDescriptor");
+      attachment  = HW_METAL_SEND(id, (id, SEL, unsigned long))(
+            hw_metal_get(pass, "colorAttachments"),
+            sel_registerName("objectAtIndexedSubscript:"), 0);
+      HW_METAL_SEND(void, (id, SEL, id))(attachment,
+            sel_registerName("setTexture:"), hw_metal_texture[index]);
+      hw_metal_set(attachment, "setLoadAction:", 2);  /* clear */
+      hw_metal_set(attachment, "setStoreAction:", 1); /* store */
+      HW_METAL_SEND(void, (id, SEL, hw_metal_clear_t))(attachment,
+            sel_registerName("setClearColor:"), clear);
+      hw_metal_get(HW_METAL_SEND(id, (id, SEL, id))(buffer,
+               sel_registerName("renderCommandEncoderWithDescriptor:"), pass),
+            "endEncoding");
+      hw_metal_get(buffer, "commit");
+      hw_metal->set_texture(hw_metal->handle, hw_metal_texture[index]);
+      hw_metal_frames++;
+   }
+   hw_metal_get(pool, "drain");
+   return hw_metal_texture[index] != NULL;
+}
+
+/* Every third frame a dupe, as the software frames */
+static void hw_metal_run(void)
+{
+   if (hw_metal && runs % 3 && hw_metal_render())
+      video_cb(RETRO_HW_FRAME_BUFFER_VALID, W, H, 0);
+   else
+      video_cb(NULL, W, H, 0);
+}
+
+unsigned harness_core_hw_metal_active(void) { return hw_metal != NULL; }
+unsigned harness_core_hw_metal_frames(void) { return hw_metal_frames; }
+unsigned harness_core_hw_metal_resets(void) { return hw_metal_resets; }
+/* The sync indices seen since the last call, as a mask */
+unsigned harness_core_hw_metal_indices(void)
+{
+   unsigned ret     = hw_metal_indices;
+   hw_metal_indices = 0;
+   return ret;
+}
+void harness_core_hw_metal_color(unsigned rgb) { hw_metal_rgb = rgb; }
+#endif
+
 void retro_set_environment(retro_environment_t cb)
 {
    bool no_content = true;
@@ -648,6 +783,10 @@ void retro_set_environment(retro_environment_t cb)
       hw_cache_context = (hw && *hw == '3') ? 1 : 0;
       hw = getenv("HARNESS_CORE_IGNORE_REQUIRED_EXTS");
       hw_ignore_required_exts = (hw && *hw) ? (*hw == '2' ? 2 : 1) : 0;
+#ifdef __APPLE__
+      hw               = getenv("HARNESS_CORE_HW_METAL");
+      hw_metal_mode    = (hw && *hw) ? 1 : 0;
+#endif
    }
    /* RGB565 by default; XRGB8888 with HARNESS_CORE_XRGB8888 set. The
     * two take different paths through a driver - Vulkan converts
@@ -847,6 +986,14 @@ void retro_run(void)
       while (harness_time_usec() < until) { }
    }
 
+#ifdef __APPLE__
+   if (hw_metal_mode)
+   {
+      hw_metal_run();
+      return;
+   }
+#endif
+
    if (hw_mode && hw_vk && hw_ring)
    {
       if (runs % 3 == 0 && hw_ring == 2)
@@ -938,6 +1085,18 @@ void retro_cheat_set(unsigned index, bool enabled, const char *code) { (void)ind
 bool retro_load_game(const struct retro_game_info *game)
 {
    (void)game;
+#ifdef __APPLE__
+   if (hw_metal_mode)
+   {
+      memset(&hw_cb, 0, sizeof(hw_cb));
+      hw_cb.context_type    = RETRO_HW_CONTEXT_METAL;
+      hw_cb.context_reset   = hw_metal_context_reset;
+      hw_cb.context_destroy = hw_metal_context_destroy;
+      if (!environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw_cb))
+         hw_metal_mode = 0;
+      return true;
+   }
+#endif
    if (hw_mode)
    {
       memset(&hw_cb, 0, sizeof(hw_cb));

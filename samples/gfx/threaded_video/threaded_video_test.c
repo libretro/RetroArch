@@ -20971,6 +20971,83 @@ static void lane_screen_shader_teardown(void)
 #include "surface_pitch.h"
 #include "preview_surface.h"
 
+#ifdef __APPLE__
+/* ------------------------------------------------------------------ */
+/* Lane: a Metal hardware core on the real driver                       */
+/*   The core clears a texture per sync index to a color and hands it   */
+/*   over (libretro_metal.h). What is on the screen has to be that      */
+/*   color, and after the core changes it the new one, with threaded    */
+/*   video off and on, and again after going back: the switches restart */
+/*   the video and with it the core's context.                          */
+/* ------------------------------------------------------------------ */
+
+static void lane_hw_metal_mode(bool threaded, const char *name)
+{
+   static const unsigned colors[3] = { 0xc8285a, 0x2864c8, 0x50be3c };
+   dylib_t lib = runloop_state_get_ptr()->lib_handle;
+   void (*color)(unsigned) = lib ? (void (*)(unsigned))dylib_proc(lib,
+         "harness_core_hw_metal_color") : NULL;
+   unsigned c, mask, indices = 0;
+
+   CHECK(color != NULL, "%s: harness core lacks its exports", name);
+   if (!color)
+      return;
+   set_threaded_via_setting(threaded);
+   if (menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   color(colors[2]);
+   run_frames(6);
+   expect_wrapper(threaded, name);
+   CHECK(hwlane_core_call("harness_core_hw_metal_active"),
+         "%s: the core got no Metal interface", name);
+   hwlane_core_call("harness_core_hw_metal_indices");
+
+   for (c = 0; c < 3; c++)
+   {
+      unsigned dims   = 0;
+      unsigned frames = hwlane_core_call("harness_core_hw_metal_frames");
+      uint8_t *pixels;
+      color(colors[c]);
+      run_frames(12);
+      frames = hwlane_core_call("harness_core_hw_metal_frames") - frames;
+      CHECK(frames >= 6, "%s: the core drew only %u of 12 frames", name, frames);
+      pixels = frame_mem_lane_read(&dims);
+      CHECK(pixels != NULL, "%s: no read", name);
+      if (pixels)
+      {
+         const uint8_t *p = pixels + ((size_t)(VIDEO_SCALE_H(dims) / 2)
+               * VIDEO_SCALE_W(dims) + VIDEO_SCALE_W(dims) / 2) * 3;
+         int blue  = (int)( colors[c]        & 0xff) - p[0];
+         int green = (int)((colors[c] >>  8) & 0xff) - p[1];
+         int red   = (int)((colors[c] >> 16) & 0xff) - p[2];
+         CHECK(abs(red) <= 2 && abs(green) <= 2 && abs(blue) <= 2,
+               "%s: %02x%02x%02x is on the screen, the core drew %06x", name,
+               p[2], p[1], p[0], colors[c]);
+         free(pixels);
+      }
+   }
+
+   for (mask = hwlane_core_call("harness_core_hw_metal_indices"); mask;
+         mask &= mask - 1)
+      indices++;
+   CHECK(indices > 1, "%s: the core rendered into the texture it had just "
+         "handed over", name);
+}
+
+static void lane_hw_metal(void)
+{
+   unsigned had    = failures;
+   unsigned resets = hwlane_core_call("harness_core_hw_metal_resets");
+   lane_hw_metal_mode(false, "Metal hardware core lane, threaded off");
+   lane_hw_metal_mode(true,  "Metal hardware core lane, threaded on");
+   lane_hw_metal_mode(false, "Metal hardware core lane, threaded off again");
+   resets = hwlane_core_call("harness_core_hw_metal_resets") - resets;
+   if (failures == had)
+      fprintf(stderr, "[pass] Metal hardware core lane (%u context resets)\n",
+            resets);
+}
+#endif
+
 int main(int argc, char *argv[])
 {
    char cfg_path[512];
@@ -21169,6 +21246,14 @@ int main(int argc, char *argv[])
       lane_movie_ring();
       goto shutdown;
    }
+
+#ifdef __APPLE__
+   if (getenv("HARNESS_CORE_HW_METAL"))
+   {
+      lane_hw_metal();
+      goto shutdown;
+   }
+#endif
 
    /* The harness core as a hardware core: its own lanes, alone. */
    if (getenv("HARNESS_CORE_HW_VULKAN"))
