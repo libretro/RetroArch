@@ -14050,6 +14050,8 @@ static bool ozone_wheel_scroll(void *data, int notches)
 
    if (ozone->home.active && ozone_home_root(ozone))
    {
+      if (ozone->home.settings_fading_out)
+         return true;
       if (ozone->home.grid && !ozone->home.browser.popup)
          ozone->home.browser.scroll_rows += notches;
       else

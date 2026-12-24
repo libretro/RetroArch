@@ -636,6 +636,7 @@ enum
    OZ_GRID_FADE_START = 150000,
    OZ_GRID_SWITCH = 210000,
    OZ_GRID_READY = 300000,
+   OZ_SETTINGS_PRESS_LEAD = 100000,
    OZ_SETTINGS_OUT = 100000,
    OZ_SETTINGS_IN = 140000
 };
@@ -793,7 +794,7 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
    ozone_home_layout(ozone, dims);
    if (h->press >= 0 && (ozone->pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
       h->dragged = true;
-   if (pointer && ozone->pointer.type == MENU_POINTER_MOUSE
+   if (pointer && !h->settings_fading_out && ozone->pointer.type == MENU_POINTER_MOUSE
          && h->pointer_pos != ozone->pointer.pos && h->press < 0
          && !(h->grid && h->browser.tracking))
       ozone_home_focus(h, ozone_home_hit(h, VIDEO_POS_X(ozone->pointer.pos),
@@ -1094,6 +1095,8 @@ static int ozone_home_activate(ozone_handle_t *ozone, bool options)
    if (id == OZ_HOME_SETTINGS && !ozone->reduce_motion)
    {
       ozone_home_fade_out(h);
+      /* Let the press register before the screen starts fading. */
+      h->settings_fade_time += OZ_SETTINGS_PRESS_LEAD;
       return 0;
    }
    if (id == OZ_HOME_GRID)
@@ -1901,16 +1904,36 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
       int cx = ozone_home_button_x(h, i) + h->step / 2;
       int cy = ozone_home_button_y(h, i) + h->diameter / 2;
       bool focused = h->lower && h->button == i;
+      int glyph = h->diameter * 3 / 4;
       uint32_t rgb = ozone_home_style[id].color;
       float tint[16];
       ozone_home_tint(tint, rgb);
+      if (focused && id == OZ_HOME_SETTINGS && h->settings_fading_out
+            && !ozone->reduce_motion)
+      {
+         /* Compress the gear, then spring back inside a widening pulse.
+          * Keep the focus ring and neighbouring buttons stationary. */
+         float pulse[16];
+         float t = (float)(menu_driver_get_current_time() - h->settings_fade_time
+               + OZ_SETTINGS_PRESS_LEAD) / (OZ_SETTINGS_PRESS_LEAD + OZ_SETTINGS_OUT);
+         float press;
+         int ring = h->diameter + pad * 2;
+         t = MAX(0.0f, MIN(1.0f, t));
+         press = t < 0.25f ? 4.0f * t : (1.0f - t) / 0.75f;
+         press = press * press * (3.0f - 2.0f * press);
+         glyph = (int)roundf(glyph * (1.0f - 0.30f * press));
+         memcpy(pulse, ozone->theme == &ozone_theme_light ? accent : ink, sizeof(pulse));
+         gfx_display_set_alpha(pulse, 0.38f * press);
+         ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
+               cx, cy, (int)roundf(ring * (1.0f + 0.38f * t * (2.0f - t))), pulse);
+      }
       if (focused)
          ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
                cx, cy, h->diameter + pad * 2, accent);
       ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
             cx, cy, h->diameter, focused ? ozone->theme->selection : surface);
       ozone_home_glyph(ozone, disp, userdata, dims, matrix, id,
-            cx, cy, h->diameter * 3 / 4, id == OZ_HOME_MENU ? ink : tint);
+            cx, cy, glyph, id == OZ_HOME_MENU ? ink : tint);
    }
    gfx_display_blend_end(disp->dispctx, userdata);
    if (h->lower)
