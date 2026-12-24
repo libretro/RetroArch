@@ -347,9 +347,9 @@ static void test_planar_fusion(unsigned layout,bool smooth,bool hdr,unsigned pas
       }
       glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,source);
       CHECK(gl_planar_pending(&planar,source,NULL,NULL),"source RGB storage remains absent");
-      CHECK(gl_glsl_program(glsl,1)->id==core && !glsl->current_mat_data_pointer[1],"leave core programs and MVP caching ready for normal drawing");
+      CHECK(gl_glsl_program(glsl,1)->id==core && !glsl->mvp_program,"leave core programs and MVP caching ready for normal drawing");
       if(original)CHECK(gl_glsl_program(glsl,passes)->id==glsl->prg[passes].id
-            && !glsl->current_mat_data_pointer[passes],"restore later core programs and their MVP caches");
+           ,"restore later core programs");
    }
    if(hdr)CHECK(negative && over_one,"HDR oracle exercised negative and over-white shader pixels");
    glsl->shader->luts++;

@@ -214,10 +214,9 @@ typedef struct glsl_shader_data
    unsigned media_source_dims;
    float media_source_aspect;
    unsigned active_idx;
-   unsigned current_idx;
+   GLuint mvp_program;
    GLuint lut_textures[GFX_MAX_TEXTURES];
-   float  current_mat_data[VIDEO_SHADER_PROGRAM_COUNT];
-   float* current_mat_data_pointer[VIDEO_SHADER_PROGRAM_COUNT];
+   math_matrix_4x4 last_mvp;
    struct shader_uniforms uniforms[VIDEO_SHADER_PROGRAM_COUNT];
    struct cache_vbo vbo[VIDEO_SHADER_PROGRAM_COUNT];
    struct shader_program_glsl_data prg[VIDEO_SHADER_PROGRAM_COUNT];
@@ -1114,7 +1113,7 @@ static void gl_glsl_destroy_resources(glsl_shader_data_t *glsl)
       input_driver_shader_sensors_unref();
    }
 
-   glsl->current_idx = 0;
+   glsl->mvp_program = 0;
 
    glUseProgram(0);
 
@@ -1923,15 +1922,16 @@ static bool gl_glsl_set_mvp(void *shader_data, const void *mat_data)
    if (loc >= 0)
    {
       const math_matrix_4x4 *mat = (const math_matrix_4x4*)mat_data;
+      GLuint program = gl_glsl_program(glsl, glsl->active_idx)->id;
 
-      if (  (glsl->current_idx != glsl->active_idx) ||
-            (mat->data  != glsl->current_mat_data_pointer[glsl->active_idx]) ||
-            (*mat->data != glsl->current_mat_data[glsl->active_idx]))
+      /* A caller may reuse the same storage for different transforms.
+       * Pass indices can also alias a single linked program. */
+      if (glsl->mvp_program != program
+            || memcmp(glsl->last_mvp.data, mat->data, sizeof(mat->data)))
       {
          glUniformMatrix4fv(loc, 1, GL_FALSE, mat->data);
-         glsl->current_idx                                = glsl->active_idx;
-         glsl->current_mat_data_pointer[glsl->active_idx] = (float*)mat->data;
-         glsl->current_mat_data[glsl->active_idx]         = *mat->data;
+         glsl->mvp_program = program;
+         glsl->last_mvp    = *mat;
       }
    }
 
@@ -2620,9 +2620,8 @@ static void gl_glsl_in_place_swap(glsl_shader_data_t *glsl)
       gl_glsl_swap_bytes(&glsl->prg[ipp->idx], &ipp->prg, sizeof(ipp->prg));
       gl_glsl_swap_bytes(&glsl->uniforms[ipp->idx], &ipp->uni,
             sizeof(ipp->uni));
-      /* Its MVP is not the other program's */
-      glsl->current_mat_data_pointer[ipp->idx] = NULL;
    }
+   glsl->mvp_program = 0;
    ip->swapped = !ip->swapped;
 }
 
@@ -2949,8 +2948,7 @@ bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample)
    {
       if (!glsl->planar_active) return true;
       glsl->planar_active = false;
-      for (i = 0; i < state->count; i++)
-         if (state->pass[i].prg.id) glsl->current_mat_data_pointer[i + 1] = NULL;
+      glsl->mvp_program = 0;
       glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
       for (i = 0; i < 3; i++)
       {
@@ -2996,8 +2994,8 @@ bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample)
       glUniform4fv(loc[3], 1, sample->size);
       glUniform4fv(loc[4], 2, sample->coef);
       glUniform2f(loc[5], smooth ? 1.0f : 0.0f, sample->rg ? 1.0f : 0.0f);
-      glsl->current_mat_data_pointer[i + 1] = NULL;
    }
+   glsl->mvp_program = 0;
    glsl->planar_active = true;
    glUseProgram((GLuint)program);
    glActiveTexture((GLenum)state->active);
@@ -3014,8 +3012,7 @@ static bool gl_glsl_set_media_colour(void *data, const float *rows)
    if (rows && (!viewer->ok || glsl->in_place.swapped)) return false;
    if ((rows != NULL) != glsl->viewer_active)
    {
-      for (i = 0; i < viewer->count; i++)
-         glsl->current_mat_data_pointer[viewer->pass[i].idx] = NULL;
+      glsl->mvp_program = 0;
       glsl->viewer_active = rows != NULL;
    }
    if (rows)

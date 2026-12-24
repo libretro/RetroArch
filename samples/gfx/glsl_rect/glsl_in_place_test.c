@@ -399,6 +399,54 @@ static void begin(glsl_shader_data_t *glsl)
          VIDEO_SCALE_PACK(vw, vh), FRAME_H, VIDEO_SCALE_PACK(TEX_W, TEX_H));
 }
 
+static void test_mvp_cache(void)
+{
+   const char *src =
+      "#version 130\n"
+      "#if defined(VERTEX)\n"
+      "uniform mat4 MVPMatrix;\n"
+      "void main() { gl_Position = MVPMatrix * vec4(0,0,0,1); }\n"
+      "#elif defined(FRAGMENT)\n"
+      "#ifdef GL_ES\nprecision mediump float;\n#endif\n"
+      "#if __VERSION__ >= 130\nout vec4 FragColor;\n"
+      "#else\n#define FragColor gl_FragColor\n#endif\n"
+      "void main() { FragColor = vec4(1.0); }\n#endif\n";
+   const char *sources[2] = { src, src };
+   glsl_shader_data_t *glsl = make_glsl(sources, 2);
+   math_matrix_4x4 mat = {{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}};
+   float got[16] = {0};
+   unsigned i;
+   glsl->shader->flags |= SHDR_FLAG_MODERN;
+   for (i = 1; i <= 2; i++)
+   {
+      GLuint id = glsl->prg[i].id;
+      GLint loc = glsl->uniforms[i].mvp;
+      CHECK(id && loc >= 0, "linked program exposes MVPMatrix");
+      if (!id || loc < 0)
+         break;
+      glUseProgram(id);
+      glsl->active_idx = i;
+      gl_glsl_set_mvp(glsl, &mat);
+      glGetUniformfv(id, loc, got);
+      CHECK(!memcmp(got, mat.data, sizeof(got)), "each program gets its MVP");
+      {
+         /* A sentinel makes a redundant upload observable on readback. */
+         math_matrix_4x4 same = mat;
+         got[12] = -1.0f;
+         glUniformMatrix4fv(loc, 1, GL_FALSE, got);
+         gl_glsl_set_mvp(glsl, &same);
+         glGetUniformfv(id, loc, got);
+         CHECK(got[12] == -1.0f, "equal MVP at a new address skips upload");
+      }
+      mat.data[12] += 0.25f;
+      gl_glsl_set_mvp(glsl, &mat);
+      glGetUniformfv(id, loc, got);
+      CHECK(!memcmp(got, mat.data, sizeof(got)), "in-place translation reaches GL");
+   }
+   glUseProgram(0);
+   free_glsl(glsl);
+}
+
 static void test_blur(void)
 {
    static uint8_t img_a[4 * 64 * 64], img_b[4 * 64 * 64];
@@ -432,7 +480,7 @@ static void test_blur(void)
    gl_glsl_in_place_end(glsl);
    CHECK(!glsl->in_place.swapped && glsl->prg[1].id == pass_id,
          "and gives the pass back");
-   CHECK(!glsl->current_mat_data_pointer[1],
+   CHECK(!glsl->mvp_program,
          "its MVP is set again for the program in place");
 
    glDeleteTextures(1, &t_slot);
@@ -914,6 +962,7 @@ int main(int argc,char **argv)
       return 0;
    }
 #endif
+   test_mvp_cache();
    srand(54321);
    for (y = 0; y < TEX_H; y++)
       for (x = 0; x < TEX_W; x++)
