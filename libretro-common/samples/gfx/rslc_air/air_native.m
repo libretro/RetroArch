@@ -160,8 +160,8 @@ int main(int argc, char **argv)
 
       if (!device)
       {
-         printf("SKIP: no Metal device\n");
-         return 0;
+         printf("no Metal device: nothing was checked\n");
+         return 77;
       }
       printf("%s\n", device.name.UTF8String);
       for (i = 0; i < SIDE * SIDE; i++)

@@ -56,6 +56,8 @@ int main(void)
    mock_object device = {0}, other = {0}, queue = {0}, other_queue = {0};
    const struct retro_hw_render_interface_metal *core, *now;
    MetalDriver *first, *second;
+   NSObject *object; /* a texture: ARC retains what is passed for one */
+   void *texture;
    unsigned i;
 
    @autoreleasepool
@@ -63,20 +65,22 @@ int main(void)
       first         = [MetalDriver new];
       second        = [MetalDriver new];
       second->index = 2;
+      object        = [NSObject new];
+      texture       = (__bridge void *)object;
 
       CHECK(!metal_hw_kept_queue(&device), "nothing is kept at the start");
       CHECK(!metal_hw_driver_up((__bridge void *)first), "nor for the first driver");
       core = front(&device, &queue);
       CHECK(core->device == &device && core->command_queue == &queue,
             "the driver's device and queue");
-      core->set_texture(core->handle, &i);
-      CHECK(first->texture == &i, "a texture reaches the driver");
+      core->set_texture(core->handle, texture);
+      CHECK(first->texture == texture, "a texture reaches the driver");
 
       /* Restarts the core is not told of */
       for (i = 0; i < 3; i++)
       {
          metal_hw_driver_down(true);
-         core->set_texture(core->handle, &i);
+         core->set_texture(core->handle, texture);
          core->wait_sync_index(core->handle);
          CHECK(core->get_sync_index(core->handle) == 0, "no driver, index 0");
          CHECK(device.refs == 1 && queue.refs == 1, "the core's objects are held");
@@ -114,6 +118,7 @@ int main(void)
 #if !__has_feature(objc_arc)
       [first release];
       [second release];
+      [object release];
 #endif
    }
    if (!failures)
