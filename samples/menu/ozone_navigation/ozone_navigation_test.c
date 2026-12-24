@@ -3142,7 +3142,11 @@ static void check_home_grid_scroll(ozone_handle_t *ozone)
 {
    ozone_home_t *h = &ozone->home;
    ozone_grid_t *b = &h->browser;
+   retro_time_t *now = &menu_state_get_ptr()->current_time_us;
+   retro_time_t saved = *now;
+   unsigned i;
    memset(ozone, 0, sizeof(*ozone));
+   *now         = 1000000;
    ozone->depth = 1;
    h->active    = h->grid = true;
    h->columns   = 10;
@@ -3155,39 +3159,77 @@ static void check_home_grid_scroll(ozone_handle_t *ozone)
    b->focus = OZ_GRID_SORT;
    CHECK(ozone_wheel_scroll(ozone, 1) && ozone_wheel_scroll(ozone, 1)
          && b->scroll_rows == 2, "wheel notches are lost between frames");
-   CHECK(ozone_grid_scroll(h) && h->page_start == 20 && h->tile == 49
-         && !b->focus && !b->scroll_rows, "the wheel moves the viewport by rows");
-   CHECK(!ozone_grid_scroll(h), "a scroll is applied twice");
+   CHECK(ozone_grid_scroll(h, true) && h->page_start == 20 && h->tile == 49
+         && !b->focus && !b->scroll_rows && !b->offset,
+         "the wheel moves the viewport by rows");
+   CHECK(!ozone_grid_scroll(h, true), "a scroll is applied twice");
    b->scroll_rows = 100;
-   CHECK(ozone_grid_scroll(h) && h->page_start == 50 && h->tile == 44,
+   CHECK(ozone_grid_scroll(h, true) && h->page_start == 50 && h->tile == 44,
          "the last row ends the scroll with the selection on a game");
    b->scroll_rows = -100;
-   CHECK(ozone_grid_scroll(h) && !h->page_start, "the first row ends the scroll");
+   CHECK(ozone_grid_scroll(h, true) && !h->page_start,
+         "the first row ends the scroll");
+
+   /* Smoothly: part of a row at first, all of it in the end */
+   b->scroll_rows = 1;
+   *now          += 16000;
+   CHECK(!ozone_grid_scroll(h, false) && b->offset > 0
+         && b->offset < h->pitch, "a notch jumps a whole row");
+   for (i = 0; i < 60; i++)
+   {
+      *now += 16000;
+      ozone_grid_scroll(h, false);
+   }
+   CHECK(h->page_start == 10 && !b->offset && b->position == b->destination,
+         "a smooth scroll does not settle on its row");
+   b->scroll_rows = -1;
+   ozone_grid_scroll(h, true);
+
    h->total       = 50;
    b->scroll_rows = 1;
-   CHECK(!ozone_grid_scroll(h) && !h->page_start && !b->scroll_rows,
-         "a grid that fits scrolls");
+   CHECK(!ozone_grid_scroll(h, true) && !h->page_start && !b->scroll_rows
+         && !b->offset, "a grid that fits scrolls");
 
-   b->tracking  = true;
-   h->press     = 3;
-   h->press_pos = VIDEO_POS_PACK(100, 300);
-   ozone_grid_drag(h, 100, 297, false);
-   ozone_grid_drag(h, 20, 260, false);
-   CHECK(!b->scrolling && !b->scroll_rows, "a tap or a sideways drag scrolls");
-   ozone_grid_drag(h, 100, 215, false);
-   ozone_grid_drag(h, 100, 215, false);
-   CHECK(b->scrolling && b->scroll_rows == 2, "a held drag scrolls by its distance");
-   CHECK(ozone_home_release(ozone, 100, 215, MENU_INPUT_GESTURE_SWIPE_UP) == 0
-         && b->scroll_rows == 2 && !b->tracking && !b->scrolling,
-         "the release scrolls a second time");
+   /* Let go at rest, then flicked */
+   h->total = 500;
+   for (i = 0; i < 2; i++)
+   {
+      b->position    = b->destination = b->velocity = 0.0f;
+      b->drag_pixels = 0;
+      b->sample_time = *now;
+      b->tracking    = true;
+      h->press       = 3;
+      h->press_pos   = VIDEO_POS_PACK(100, 300);
+      *now          += 16000;
+      ozone_grid_drag(h, 100, 297, false);
+      ozone_grid_drag(h, 20, 260, false);
+      CHECK(!b->scrolling && !b->destination,
+            "a tap or a sideways drag scrolls");
+      ozone_grid_drag(h, 100, 215, false);
+      ozone_grid_drag(h, 100, 215, false);
+      CHECK(b->scrolling && b->destination == 85.0f,
+            "a held drag scrolls by its distance");
+      if (!i)
+         *now += 100000;
+      CHECK(ozone_home_release(ozone, 100, 215,
+               MENU_INPUT_GESTURE_SWIPE_UP) == 0
+            && !b->tracking && !b->scrolling, "the release keeps dragging");
+      if (i)
+         CHECK(b->destination > 80.0f && b->destination <= 240.0f
+               && !((int)b->destination % h->pitch),
+               "a flick does not glide on to a row");
+      else
+         CHECK(b->destination == 80.0f,
+               "a drag at rest does not settle on the nearest row");
+   }
 
-   b->scroll_rows    = b->drag_rows = 0;
    b->tracking       = true;
    h->press          = 3;
    h->grid_open_time = 1;
    ozone_home_release(ozone, 100, 300, MENU_INPUT_GESTURE_TAP);
    CHECK(!b->tracking && h->press < 0,
          "a tap while the grid opens leaves the mouse without hover");
+   *now = saved;
 }
 
 int main(void)
