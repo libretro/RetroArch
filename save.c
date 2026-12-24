@@ -150,6 +150,110 @@ static struct savefile_list **save_console_files(unsigned console)
    return save ? save->files : NULL;
 }
 
+/* @path with @suffix, and a number below @tries where that is taken: a
+ * name no file has. */
+static bool savefile_free_name(char *s, size_t len, const char *path,
+      const char *suffix, unsigned tries)
+{
+   unsigned i;
+   size_t _len = strlcpy(s, path, len);
+   if (_len + strlen(suffix) + STRLEN_CONST("99") >= len)
+      return false;
+   _len += strlcpy(s + _len, suffix, len - _len);
+   for (i = 0; i < tries; i++)
+   {
+      if (i)
+         snprintf(s + _len, len - _len, "%u", i);
+      if (!path_is_valid(s))
+         return true;
+   }
+   return false;
+}
+
+/* Moves a save that could not be read out of the way of the one to be
+ * written. False when it is still there. */
+static bool savefile_keep_unread(const char *path)
+{
+   char kept[PATH_MAX_LENGTH];
+
+   if (!path_is_valid(path))
+      return true;
+
+   if (     !path_is_directory(path)
+         && savefile_free_name(kept, sizeof(kept), path, ".unreadable", 100)
+         && filestream_rename(path, kept) == 0)
+   {
+      RARCH_WARN("[SRAM] \"%s\" could not be read, and is kept as \"%s\".\n",
+            path, kept);
+      return true;
+   }
+
+   RARCH_ERR("[SRAM] \"%s\" could not be read, nor moved.\n", path);
+   return false;
+}
+
+#if defined(HAVE_COMPRESSION)
+#define savefile_open(path)       rzipstream_open(path, RETRO_VFS_FILE_ACCESS_READ)
+#define savefile_size(file)       rzipstream_get_size(file)
+#define savefile_read(file, s, n) rzipstream_read(file, s, n)
+#define savefile_close(file)      rzipstream_close(file)
+typedef rzipstream_t savefile_t;
+#else
+#define savefile_open(path)       filestream_open(path, \
+      RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE)
+#define savefile_size(file)       filestream_get_size(file)
+#define savefile_read(file, s, n) filestream_read(file, s, n)
+#define savefile_close(file)      filestream_close(file)
+typedef RFILE savefile_t;
+#endif
+
+/* The save at @path may be larger than the @len bytes the core has for
+ * it, as another core's or emulator's is: the core was given its start.
+ * True when that start is still @data, and the file is best left as it
+ * is. Otherwise what @data is about to cut off is kept in a copy. */
+static bool savefile_larger_holds(const char *path, const void *data,
+      size_t len)
+{
+   uint8_t buf[1024];
+   char kept[PATH_MAX_LENGTH];
+   const uint8_t *mem = (const uint8_t*)data;
+   size_t left        = len;
+   savefile_t *file   = path_is_valid(path) ? savefile_open(path) : NULL;
+   bool larger        = file && savefile_size(file) > (int64_t)len;
+
+   while (larger && left)
+   {
+      size_t n = left < sizeof(buf) ? left : sizeof(buf);
+      if (     savefile_read(file, buf, n) != (int64_t)n
+            || memcmp(buf, mem, n))
+         break;
+      mem  += n;
+      left -= n;
+   }
+   if (file)
+      savefile_close(file);
+   if (!larger)
+      return false;
+   if (!left)
+      return true;
+
+   /* Playing on matters more than the copy: without it the save is cut
+    * as its load said */
+   if (savefile_free_name(kept, sizeof(kept), path, ".larger", 10))
+   {
+      if (filestream_copy(path, kept) == 0)
+      {
+         RARCH_WARN("[SRAM] \"%s\" is larger than the core's, and is kept as \"%s\".\n",
+               path, kept);
+         return false;
+      }
+      filestream_delete(kept);
+   }
+   RARCH_WARN("[SRAM] \"%s\" is larger than the core's, and could not be kept.\n",
+         path);
+   return false;
+}
+
 #ifdef HAVE_THREADS
 static bool autosave_quitting(autosave_t *save)
 {
@@ -159,6 +263,8 @@ static bool autosave_quitting(autosave_t *save)
 static void autosave_thread(void *data)
 {
    autosave_t *save = (autosave_t*)data;
+   /* Until its own is there, the save may be another's */
+   bool own_save    = false;
 
    while (!autosave_quitting(save))
    {
@@ -191,16 +297,19 @@ static void autosave_thread(void *data)
             || memcmp(save->buffer, save->snapshot, save->bufsize) != 0))
       {
          intfstream_t *file = NULL;
+         bool holds         = !own_save && savefile_larger_holds(
+               save->path, save->snapshot, save->bufsize);
          save->write_due    = true;
 
          /* Written beside the save, so a crash or power loss part way
           * leaves the save before it */
-         if (save->compress)
-            file = intfstream_open_rzip_file(save->temp_path,
-                  RETRO_VFS_FILE_ACCESS_WRITE);
-         else
-            file = intfstream_open_file(save->temp_path,
-                  RETRO_VFS_FILE_ACCESS_WRITE, RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+         if (!holds)
+            file = save->compress
+                  ? intfstream_open_rzip_file(save->temp_path,
+                        RETRO_VFS_FILE_ACCESS_WRITE)
+                  : intfstream_open_file(save->temp_path,
+                        RETRO_VFS_FILE_ACCESS_WRITE,
+                        RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
 
          if (file)
          {
@@ -215,15 +324,18 @@ static void autosave_thread(void *data)
             ret = filestream_finish_atomic_temp(save->path,
                   save->temp_path, written);
             if (ret == 0)
-            {
-               /* The next request lends the old image back for capture. */
-               void *previous  = save->buffer;
-               save->buffer    = save->snapshot;
-               save->snapshot  = previous;
-               save->write_due = false;
-            }
+               holds = own_save = true;
             else if (ret == 1)
                filestream_delete(save->temp_path);
+         }
+
+         if (holds)
+         {
+            /* The next request lends the old image back for capture. */
+            void *previous  = save->buffer;
+            save->buffer    = save->snapshot;
+            save->snapshot  = previous;
+            save->write_due = false;
          }
       }
       slock_unlock(save->io_lock);
@@ -544,39 +656,6 @@ static void autosave_release(autosave_t *handle)
 
 #endif
 
-/* Moves a save that could not be read out of the way of the one to be
- * written, under a name no file has. False when it is still there. */
-static bool savefile_keep_unread(const char *path)
-{
-   unsigned i;
-   char kept[PATH_MAX_LENGTH];
-
-   if (!path_is_valid(path))
-      return true;
-   if (path_is_directory(path))
-      return false;
-
-   for (i = 0; i < 100; i++)
-   {
-      size_t _len = strlcpy(kept, path, sizeof(kept));
-      if (_len + STRLEN_CONST(".unreadable99") >= sizeof(kept))
-         break;
-      _len += strlcpy_lit(kept + _len, ".unreadable", sizeof(kept) - _len);
-      if (i)
-         snprintf(kept + _len, sizeof(kept) - _len, "%u", i);
-      if (path_is_valid(kept))
-         continue;
-      if (filestream_rename(path, kept) != 0)
-         break;
-      RARCH_WARN("[SRAM] \"%s\" could not be read, and is kept as \"%s\".\n",
-            path, kept);
-      return true;
-   }
-
-   RARCH_ERR("[SRAM] \"%s\" could not be read, nor moved.\n", path);
-   return false;
-}
-
 static struct savefile_slot *savefile_slot_get(unsigned console,
       unsigned slot)
 {
@@ -787,6 +866,14 @@ static bool content_save_ram_file(unsigned console, unsigned slot,
          savefile_slot_get(console, slot)->unread = false;
          return true;
       }
+   }
+
+   if (     ram.path && *ram.path
+         && savefile_larger_holds(ram.path, mem_info.data, mem_info.size))
+   {
+      RARCH_LOG("[SRAM] \"%s\" is larger, and starts with the same (unchanged, skipping write).\n",
+            ram.path);
+      return true;
    }
 
    RARCH_LOG("[SRAM] %s #%u %s \"%s\".\n",

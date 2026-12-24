@@ -467,6 +467,72 @@ static void test_unreadable_save(void)
    remove_save_files();
 }
 
+static bool image_is(const char *path, const void *data, size_t len)
+{
+   void *buf   = NULL;
+   int64_t got = 0;
+   bool ok     = filestream_read_file(path, &buf, &got)
+      && got == (int64_t)len && !memcmp(buf, data, len);
+   free(buf);
+   return ok;
+}
+
+/* Another core's save, larger than this one's: cut only once the game
+ * has saved, and then whole beside it. */
+static void test_larger_save(void)
+{
+   static const char data[] = "8 bytes.and what this core has no room for";
+   const size_t len         = sizeof(data);
+   unsigned opened;
+   remove_save_files();
+   assert(path_mkdir(T));
+   path_init_savefile_new();
+   savefile_add(T "/a.srm", RETRO_MEMORY_SAVE_RAM);
+
+   assert(filestream_write_file(T "/a.srm", data, len));
+   assert(event_load_save_files(false) && !memcmp(mem0, data, sizeof(mem0)));
+   assert(event_save_files(true, false, NULL, NULL));
+   assert(image_is(T "/a.srm", data, len)
+         && !path_is_valid(T "/a.srm.larger")
+         && "a save the game left alone was cut");
+
+   mem0[7] = '!';
+   assert(event_save_files(true, false, NULL, NULL));
+   assert(image_is(T "/a.srm", mem0, sizeof(mem0))
+         && image_is(T "/a.srm.larger", data, len)
+         && "what the save lost was not kept");
+
+   /* No more copies of a save that is this core's own */
+   mem0[7] = '?';
+   assert(event_save_files(true, false, NULL, NULL)
+         && image_is(T "/a.srm", mem0, sizeof(mem0))
+         && !path_is_valid(T "/a.srm.larger1"));
+   filestream_delete(T "/a.srm.larger");
+   path_deinit_savefile();
+
+   /* Autosave, whose file is the stubs' "unused.srm", on a disk with a
+    * larger one there */
+   memset(ram, 0x31, SRAM_SIZE);
+   assert(filestream_write_file("unused.srm", data, len));
+   start_save(false);
+   opened = opens;
+   memcpy(ram, data, SRAM_SIZE);
+   capture_and_wait();
+   assert(opens == opened && !path_is_valid("unused.srm.larger")
+         && "autosave cut a save that starts with the same");
+   ram[0] = 'X';
+   capture_and_wait();
+   assert(opens == opened + 1 && image_is("unused.srm.larger", data, len)
+         && "autosave did not keep the larger save");
+   ram[0] = 'Y';
+   capture_and_wait();
+   assert(opens == opened + 2 && !path_is_valid("unused.srm.larger1"));
+   stop_save();
+   filestream_delete("unused.srm");
+   filestream_delete("unused.srm.larger");
+   remove_save_files();
+}
+
 int main(void)
 {
    unsigned i;
@@ -582,6 +648,7 @@ int main(void)
    test_savefile_slot_growth();
    test_save_consoles();
    test_unreadable_save();
+   test_larger_save();
    scond_free(io_cond);
    slock_free(io_lock);
    puts("autosave snapshot tests passed");
