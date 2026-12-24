@@ -2849,6 +2849,45 @@ static void rpng_palette_avx2(uint32_t *dst, const uint8_t *src,
 #endif
 
 #if defined(RPNG_AVX2)
+/* Repeat the palette across eight lanes so only the low one or two
+ * index bits affect each permutation. PNG packs the left pixel first,
+ * starting at the high bit of each byte. */
+__attribute__((target("avx2")))
+static unsigned rpng_palette_small_avx2(uint32_t *dst, const uint8_t *src,
+      unsigned width, unsigned depth, const uint32_t *palette)
+{
+   unsigned x = 0;
+   if (depth == 1)
+   {
+      const __m256i colors = _mm256_broadcastq_epi64(
+            _mm_loadl_epi64((const __m128i*)palette));
+      const __m256i shifts = _mm256_setr_epi32(7,6,5,4,3,2,1,0);
+      for (; width - x >= 8; x += 8, src++)
+      {
+         __m256i indices = _mm256_srlv_epi32(_mm256_set1_epi32(*src), shifts);
+         _mm256_storeu_si256((__m256i*)(dst + x),
+               _mm256_permutevar8x32_epi32(colors, indices));
+      }
+   }
+   else
+   {
+      const __m256i colors = _mm256_broadcastsi128_si256(
+            _mm_loadu_si128((const __m128i*)palette));
+      /* The first PNG byte occupies the low half of the x86 word. */
+      const __m256i shifts = _mm256_setr_epi32(6,4,2,0,14,12,10,8);
+      for (; width - x >= 8; x += 8, src += 2)
+      {
+         uint16_t packed;
+         __m256i indices;
+         memcpy(&packed, src, sizeof(packed));
+         indices = _mm256_srlv_epi32(_mm256_set1_epi32(packed), shifts);
+         _mm256_storeu_si256((__m256i*)(dst + x),
+               _mm256_permutevar8x32_epi32(colors, indices));
+      }
+   }
+   return x;
+}
+
 /* Keep all sixteen colors in two registers. The low three index bits
  * select a color in each half and bit three selects the half. */
 __attribute__((target("avx2")))
@@ -3568,12 +3607,15 @@ static void rpng_reverse_filter_convert_line(uint32_t *data,
          break;
       case PNG_IHDR_COLOR_PLT:
 #if defined(RPNG_AVX2)
-         if (pngp->avx2 && ihdr->depth == 4 && ihdr->width >= 32)
+         if (pngp->avx2 && ihdr->depth <= 4 && ihdr->width >= 32)
          {
-            unsigned x = rpng_palette4_avx2(data, decoded, ihdr->width, pngp->palette);
+            unsigned x = ihdr->depth == 4
+                  ? rpng_palette4_avx2(data, decoded, ihdr->width, pngp->palette)
+                  : rpng_palette_small_avx2(data, decoded, ihdr->width,
+                        ihdr->depth, pngp->palette);
             if (x < ihdr->width)
-               rpng_reverse_filter_copy_line_plt(data + x, decoded + x / 2,
-                     ihdr->width - x, 4, pngp->palette);
+               rpng_reverse_filter_copy_line_plt(data + x, decoded + (x / 8) * ihdr->depth,
+                     ihdr->width - x, ihdr->depth, pngp->palette);
             break;
          }
 #endif

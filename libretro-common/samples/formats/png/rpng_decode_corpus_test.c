@@ -924,13 +924,17 @@ int main(void)
    /* Split the zlib header before the first pixel. Exercise partial
     * input, multiple wraps and a final short fill with every filter. */
    decode_rgba = split_idat = 1;
-   /* Solid, repeating-pair and mixed 4-bit indices in the same row. */
-   palette_runs = 1;
-   for (wi = 96; wi < 112; wi++)
-      check_image_mode(&formats[9], wi, 17, 0, 0);
-   palette_runs = 0;
-   for (ft = 0; ft < 5; ft++)
-      check_image_mode(&formats[9], 701, 301, ft, 0);
+   /* Solid, repeating-pair and mixed packed indices in the same row.
+    * Exercise each vector remainder and partially filled final byte. */
+   for (fi = 7; fi <= 9; fi++)
+   {
+      palette_runs = 1;
+      for (wi = 96; wi < 112; wi++)
+         check_image_mode(&formats[fi], wi, 17, 0, 0);
+      palette_runs = 0;
+      for (ft = 0; ft < 5; ft++)
+         check_image_mode(&formats[fi], 701, 301, ft, 0);
+   }
    /* Exercise gray and gray-alpha Sub and Up with every vector remainder. */
    for (ft = 1; ft <= 2; ft++)
    {
