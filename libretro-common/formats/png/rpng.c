@@ -1726,6 +1726,61 @@ static RPNG_SSSE3_TARGET void rpng_rgb8_avg_pair(uint32_t *dst0, uint32_t *dst1,
    }
 }
 
+static RPNG_SSSE3_TARGET void rpng_rgb16_avg_pair(uint32_t *dst0, uint32_t *dst1,
+      const uint8_t *raw0, uint8_t *raw1, const uint8_t *prev,
+      unsigned width, bool rgba)
+{
+   const __m128i inv = _mm_set1_epi8(-1);
+   const __m128i rgb = rpng_rgb8_mask(rgba);
+   const __m128i mask = _mm_add_epi8(rgb, rgb);
+   /* Each unpack places the second pixel at byte eight. */
+   const __m128i two = _mm_add_epi8(mask, _mm_setr_epi8(
+         0,0,0,0,2,2,2,0,0,0,0,0,0,0,0,0));
+   const __m128i tail = _mm_setr_epi8(4,5,8,9,10,11,12,13,0,0,0,0,0,0,0,0);
+   __m128i a0 = inv;
+   __m128i a1 = inv;
+   size_t i = 0;
+   unsigned x;
+   /* The shuffle selects the high bytes of the big-endian samples.
+    * Keep both bytes of each sample in the second row for prediction. */
+   for (x = 0; x + 2 < width; x += 2, i += 12)
+   {
+      __m128i b = _mm_xor_si128(_mm_loadu_si128((const __m128i*)(prev + i)), inv);
+      __m128i r0 = _mm_loadu_si128((const __m128i*)(raw0 + i));
+      __m128i r1 = _mm_loadu_si128((const __m128i*)(raw1 + i));
+      __m128i p0 = _mm_sub_epi8(_mm_avg_epu8(a0, b), r0);
+      __m128i p1 = _mm_sub_epi8(_mm_avg_epu8(a1, p0), r1);
+      __m128i v0, v1;
+      a0 = _mm_sub_epi8(_mm_avg_epu8(p0, _mm_srli_si128(b, 6)),
+            _mm_srli_si128(r0, 6));
+      a1 = _mm_sub_epi8(_mm_avg_epu8(p1, a0), _mm_srli_si128(r1, 6));
+      v0 = _mm_unpacklo_epi64(p0, a0);
+      v1 = _mm_unpacklo_epi64(p1, a1);
+      _mm_storel_epi64((__m128i*)(dst0 + x),
+            _mm_xor_si128(_mm_shuffle_epi8(v0, two), inv));
+      _mm_storel_epi64((__m128i*)(dst1 + x),
+            _mm_xor_si128(_mm_shuffle_epi8(v1, two), inv));
+      /* Two overlapping stores cover exactly twelve reconstructed bytes. */
+      v1 = _mm_xor_si128(v1, inv);
+      _mm_storel_epi64((__m128i*)(raw1 + i), v1);
+      _mm_storel_epi64((__m128i*)(raw1 + i + 4), _mm_shuffle_epi8(v1, tail));
+   }
+   for (; x < width; x++, i += 6)
+   {
+      uint64_t b = 0, r0 = 0, r1 = 0;
+      memcpy(&b, prev + i, 6);
+      memcpy(&r0, raw0 + i, 6);
+      memcpy(&r1, raw1 + i, 6);
+      a0 = _mm_sub_epi8(_mm_avg_epu8(a0, _mm_xor_si128(
+            _mm_loadl_epi64((const __m128i*)&b), inv)),
+            _mm_loadl_epi64((const __m128i*)&r0));
+      a1 = _mm_sub_epi8(_mm_avg_epu8(a1, a0), _mm_loadl_epi64((const __m128i*)&r1));
+      rpng_store_wide(raw1 + i, _mm_xor_si128(a1, inv), 6);
+      dst0[x] = ~_mm_cvtsi128_si32(_mm_shuffle_epi8(a0, mask));
+      dst1[x] = ~_mm_cvtsi128_si32(_mm_shuffle_epi8(a1, mask));
+   }
+}
+
 static RPNG_SSSE3_TARGET void rpng_copy_line_rgb_ssse3(uint32_t *data,
       const uint8_t *src, unsigned width, bool supports_rgba)
 {
@@ -3660,10 +3715,18 @@ static int rpng_reverse_filter_regular_iterate(
 #ifdef RPNG_SSSE3
             if (filter == PNG_FILTER_AVERAGE && pngp->ssse3
                   && ihdr->color_type == PNG_IHDR_COLOR_RGB
-                  && ihdr->depth == 8 && ihdr->width >= 2 && !ihdr->interlace
+                  && (ihdr->depth == 8 || (ihdr->depth == 16 && !pngp->want_10bit))
+                  && ihdr->width >= 2 && !ihdr->interlace
                   && !pngp->cms && !(pngp->flags & RPNG_PROCESS_FLAG_TRNS_KEY))
-               rpng_rgb8_avg_pair(pngp->out_cursor, pngp->out_cursor + pngp->out_stride,
-                     raw0, dec1, pngp->prev_line, ihdr->width, pngp->supports_rgba);
+            {
+               uint32_t *dst = pngp->out_cursor;
+               if (ihdr->depth == 16)
+                  rpng_rgb16_avg_pair(dst, dst + pngp->out_stride, raw0, dec1,
+                        pngp->prev_line, ihdr->width, pngp->supports_rgba);
+               else
+                  rpng_rgb8_avg_pair(dst, dst + pngp->out_stride, raw0, dec1,
+                        pngp->prev_line, ihdr->width, pngp->supports_rgba);
+            }
             else
 #endif
             {
