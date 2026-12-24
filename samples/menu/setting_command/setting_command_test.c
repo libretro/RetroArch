@@ -2275,8 +2275,6 @@ static void lane_disc_insert(const char *dir)
 }
 
 /* The frontend keeps more than the config beside it. */
-static bool nfc_not_held(void) { return false; }
-
 static bool nfc_quick_menu_has_row(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -2345,8 +2343,18 @@ static void lane_nfc_tag(const char *dir)
 
    CHECK(!nfc_quick_menu_has_row(), "nfc tag: row without a request");
 
-   nfc.interface_version = RETRO_NFC_INTERFACE_VERSION;
-   CHECK(nfc_reader_get_interface(&nfc, nfc_not_held), "nfc tag: refused");
+   /* The core asks as cores do, through the environment callback */
+   memset(&nfc, 0, sizeof(nfc));
+   CHECK(!runloop_environment_cb(RETRO_ENVIRONMENT_GET_NFC_INTERFACE, NULL)
+         && !runloop_environment_cb(RETRO_ENVIRONMENT_GET_NFC_INTERFACE, &nfc)
+         && !nfc.get_tag && !nfc_quick_menu_has_row(),
+         "nfc tag: an invalid request answered");
+   nfc.interface_version = RETRO_NFC_INTERFACE_VERSION + 1;
+   CHECK(runloop_environment_cb(RETRO_ENVIRONMENT_GET_NFC_INTERFACE, &nfc)
+         && nfc.interface_version == RETRO_NFC_INTERFACE_VERSION
+         && nfc.get_tag && nfc.commit, "nfc tag: refused");
+   if (!nfc.get_tag)
+      return;
    CHECK(nfc_quick_menu_has_row(), "nfc tag: no row after the request");
 
    nfc_pick(s, tag_path);
@@ -2428,6 +2436,24 @@ static void lane_nfc_tag(const char *dir)
          CHECK(!settings->bools.nfc_hardware_reader
                && !(nfc_reader_flags() & NFC_READER_FLAG_HARDWARE),
                "nfc tag: physical reader not stopped by its row");
+
+         /* Set before the core asks: started by the request, and let go
+          * with the core */
+         nfc_reader_deinit();
+         settings->bools.nfc_hardware_reader = true;
+         CHECK(!(nfc_reader_flags() & NFC_READER_FLAG_HARDWARE),
+               "nfc tag: physical reader in use with no core asking");
+         nfc.interface_version = RETRO_NFC_INTERFACE_VERSION;
+         CHECK(runloop_environment_cb(RETRO_ENVIRONMENT_GET_NFC_INTERFACE,
+                  &nfc)
+               && (nfc_reader_flags() & NFC_READER_FLAG_HARDWARE),
+               "nfc tag: physical reader not started by the request");
+         nfc_reader_deinit();
+         CHECK(!(nfc_reader_flags() & NFC_READER_FLAG_HARDWARE),
+               "nfc tag: physical reader kept past the core");
+         settings->bools.nfc_hardware_reader = false;
+         nfc.interface_version = RETRO_NFC_INTERFACE_VERSION;
+         runloop_environment_cb(RETRO_ENVIRONMENT_GET_NFC_INTERFACE, &nfc);
       }
    }
 #endif
