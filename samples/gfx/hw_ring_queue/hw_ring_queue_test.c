@@ -149,6 +149,7 @@ static void run_metal(void)
    const struct retro_hw_render_interface *base  = NULL;
    const struct retro_hw_render_interface_metal *metal;
    video_poke_interface_t poke;
+   hw_ring_t *ring;
    test_run_t t;
    sthread_t *thread;
    unsigned i, taken;
@@ -173,6 +174,7 @@ static void run_metal(void)
          || !video_thread_get_hw_render_interface(&thr, &base))
       exit(1);
    metal = (const struct retro_hw_render_interface_metal*)base;
+   ring  = (hw_ring_t*)thr.frame.hw_ring;
    CHECK(   metal->interface_type == RETRO_HW_RENDER_INTERFACE_METAL
          && metal->device == &poke && metal->command_queue == &t,
          "the device and the queue are the driver's");
@@ -199,6 +201,29 @@ static void run_metal(void)
       CHECK(installed == &tex[index], "a repeated frame reads it again");
       video_thread_hw_after_frame(&thr, slot);
       CHECK(tex[index].refs == 1, "one reference while it is in the slot");
+   }
+
+   /* A slow presenter: the last frame drawn is on the display, the two
+    * after it are queued. The core takes the older one back and goes on,
+    * on this very thread, with nothing there to wake it. */
+   {
+      unsigned last  = (unsigned)retro_atomic_load_acquire_int(&ring->last_presented);
+      unsigned next  = metal->get_sync_index(metal->handle);
+      int slot;
+      CHECK(next != last, "the slot on the display is not the core's");
+      thr.frame.slot[0].hw_slot = (int)(VIDEO_THREAD_HW_RING - last - next);
+      thr.frame.slot[1].hw_slot = -1;
+      retro_atomic_store_release_int(&thr.frame.state,
+            VIDEO_THREAD_RING_MAKE(0, 1, false));
+      metal->set_texture(metal->handle, &tex[next]);
+      slot = video_thread_hw_publish(&thr, &taken);
+      CHECK(slot == (int)next && taken == 1,
+            "an undrawn frame is taken back, not waited for");
+      CHECK(metal->get_sync_index(metal->handle)
+            == (unsigned)thr.frame.slot[0].hw_slot, "and its slot is the core's next");
+      CHECK(!VIDEO_THREAD_RING_PENDING_OF(
+               retro_atomic_load_acquire_int(&thr.frame.state)), "nothing is queued");
+      thr.frame.slot[0].hw_slot = -1;
    }
 
    /* The core's next slot is still queued: a wait holds until it is not */

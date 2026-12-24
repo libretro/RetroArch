@@ -32,7 +32,7 @@
  * wait_sync_index waits that slot's fence; the frame push publishes the
  * slot the core just filled and waits the one it will fill next, so a
  * core that never calls wait_sync_index (it was a no-op before) is
- * still safe. On Vulkan the next slot is one no frame being drawn
+ * still safe. On Vulkan and Metal the next slot is one no frame being drawn
  * reads, and a frame still queued on it is taken back, not waited for.
  * The video thread installs a slot's state into the driver through a
  * poke before the frame call and fence-signals after it.

@@ -509,17 +509,25 @@ static void hw_wait_queued(hw_ring_t *ring, unsigned i)
 }
 #endif
 
-#ifdef HAVE_VULKAN
+#if defined(HAVE_VULKAN) || defined(HAVE_METAL)
+/* Whether the core runs ahead of a slow presenter, taking queued frames
+ * back, instead of waiting for it: where a frame that is never drawn
+ * leaves nothing behind that something else would have to wait for. */
+static bool hw_runs_ahead(const hw_ring_t *ring)
+{
+   return ring->api == HW_API_VULKAN || ring->api == HW_API_METAL;
+}
+
 /* The slot the core renders into after `published`. The frame being
  * drawn names the slot last presented, and so does every dupe and
  * software frame drawn after it (video_thread_hw_dupe_slot), so the
  * core takes the third slot. A frame queued on it that the video
  * thread has not claimed is taken back, as the push replaces one
- * (video_thread_ring_pick), and its semaphores waited: the core runs
+ * (video_thread_ring_pick), and on Vulkan its semaphores waited: the core runs
  * ahead of a slow presenter instead of waiting for it. Only a claim
  * seen halfway - the ring word moved, the slot last presented not yet -
  * is waited out; the claim stores both before it notifies. */
-static unsigned hw_vk_next_slot(hw_ring_t *ring, unsigned published,
+static unsigned hw_ahead_next_slot(hw_ring_t *ring, unsigned published,
       unsigned *taken_back)
 {
    thread_video_t *thr = ring->thr;
@@ -1418,21 +1426,21 @@ int video_thread_hw_publish(thread_video_t *thr, unsigned *taken_back)
 #endif
    if (!stay)
       ring->index = (ring->index + 1) % VIDEO_THREAD_HW_RING;
-#ifdef HAVE_VULKAN
-   if (ring->api == HW_API_VULKAN)
-      ring->index = hw_vk_next_slot(ring, published, taken_back);
+#if defined(HAVE_VULKAN) || defined(HAVE_METAL)
+   if (hw_runs_ahead(ring))
+      ring->index = hw_ahead_next_slot(ring, published, taken_back);
+   else
 #endif
    /* A dupe still queued in the frame ring, or being drawn, re-reads
     * the slot last presented. If that is the slot the core takes next,
     * its fence does not cover the dupe's read yet (the video thread
     * re-signals it only once the dupe is drawn), so wait for the dupe
     * to clear the ring first. Bounded: on a stalled presenter the core
-    * proceeds as it did before this wait existed. Vulkan never takes
-    * that slot. */
+    * proceeds as it did before this wait existed. Vulkan and Metal
+    * never take that slot. */
    {
       int st = retro_atomic_load_acquire_int(&thr->frame.state);
-      if (     ring->api != HW_API_VULKAN
-            && (int)ring->index
+      if (     (int)ring->index
             == retro_atomic_load_acquire_int(&ring->last_presented)
             && hw_dupe_queued(thr, st))
       {
@@ -1460,10 +1468,6 @@ int video_thread_hw_publish(thread_video_t *thr, unsigned *taken_back)
 #endif
 #ifdef HAVE_DEKO3D
    if (ring->api == HW_API_DEKO3D)
-      hw_wait_queued(ring, ring->index);
-#endif
-#ifdef HAVE_METAL
-   if (ring->api == HW_API_METAL)
       hw_wait_queued(ring, ring->index);
 #endif
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
