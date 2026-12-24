@@ -657,6 +657,13 @@ void gfx_display_draw(gfx_display_ctx_driver_t *dispctx,
       gfx_display_ctx_draw_t *draw, void *userdata,
       unsigned video_dims);
 
+#ifdef HAVE_RQR
+struct rqr_grid;
+/* Use physical output dimensions for square modules. Returns pixel side. */
+unsigned gfx_display_draw_qr(gfx_display_t *display, void *userdata,
+      unsigned dims, int x, int y, unsigned limit, const struct rqr_grid *grid);
+#endif
+
 void gfx_display_draw_quad(
       gfx_display_t *p_disp,
       void *data,
