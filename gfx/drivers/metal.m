@@ -433,22 +433,6 @@ typedef NS_ENUM(NSUInteger, ViewportResetMode) {
 
 @end
 
-@protocol FilterDelegate
-- (void)configure:(id<MTLCommandEncoder>)encoder;
-@end
-
-@interface Filter : NSObject
-
-@property (nonatomic, readwrite, assign) id<FilterDelegate> delegate;
-@property (nonatomic, readonly) id<MTLSamplerState> sampler;
-
-- (void)apply:(id<MTLCommandBuffer>)cb in:(id<MTLTexture>)tin out:(id<MTLTexture>)tout;
-- (void)apply:(id<MTLCommandBuffer>)cb inBuf:(id<MTLBuffer>)tin outTex:(id<MTLTexture>)tout;
-
-+ (instancetype)newFilterWithFunctionName:(NSString *)name device:(id<MTLDevice>)device library:(id<MTLLibrary>)library error:(NSError **)error;
-
-@end
-
 typedef NS_ENUM(NSInteger, ViewDrawState)
 {
    ViewDrawStateNone    = 0x00,
@@ -1702,29 +1686,24 @@ static void buffer_chain_discard(buffer_chain_t *chain);
 
 /* An installed menu effect: [0] unblended, [1] blended, each for the
  * BGRA8 targets and for the RGBA16Float HDR overlay and glow */
-@interface MetalEffect : NSObject
+typedef struct metal_effect
 {
-@public
-   id<MTLRenderPipelineState> _states[2];
-   id<MTLRenderPipelineState> _statesF16[2];
-   unsigned _flags;
-}
-@end
+   struct metal_effect *next; /* the context's others */
+   __unsafe_unretained id<MTLRenderPipelineState> states[2];
+   __unsafe_unretained id<MTLRenderPipelineState> states_f16[2];
+   unsigned flags;
+} metal_effect_t;
 
-@implementation MetalEffect
-#if !__has_feature(objc_arc)
-- (void)dealloc
+static void metal_effect_free(metal_effect_t *fx)
 {
-   int i;
+   unsigned i;
    for (i = 0; i < 2; i++)
    {
-      [(id)_states[i] release];
-      [(id)_statesF16[i] release];
+      RARCH_STRUCT_ASSIGN(fx->states[i], nil);
+      RARCH_STRUCT_ASSIGN(fx->states_f16[i], nil);
    }
-   [super dealloc];
+   free(fx);
 }
-#endif
-@end
 
 @interface Context()
 - (bool)_initConversionFilters;
@@ -1737,7 +1716,7 @@ static void buffer_chain_discard(buffer_chain_t *chain);
 @implementation Context
 {
    /* The installed menu effects, kept for as long as the context */
-   NSMutableArray *_effects;
+   metal_effect_t *_effects;
    MTLRenderPassDescriptor *_renderPass;
    MTLRenderPassDescriptor *_bloomRestore;
    id<MTLTexture> _bloomTex[2];
@@ -1765,7 +1744,7 @@ static void buffer_chain_discard(buffer_chain_t *chain);
    id<CAMetalDrawable> _drawable;
    video_viewport_t _viewport;
    id<MTLSamplerState> _samplers[TEXTURE_FILTER_MIPMAP_NEAREST + 1];
-   Filter *_filters[RPixelFormatCount]; /* convert to BGRA8888 */
+   id<MTLComputePipelineState> _filters[RPixelFormatCount]; /* convert to BGRA8888 */
 
    /* Main render pass state */
    id<MTLRenderCommandEncoder> _rce;
@@ -1959,19 +1938,24 @@ static void buffer_chain_discard(buffer_chain_t *chain);
    int i;
    if (_frameSDRPipeline)
       CFRelease(_frameSDRPipeline);
+   while (_effects)
+   {
+      metal_effect_t *next = _effects->next;
+      metal_effect_free(_effects);
+      _effects             = next;
+   }
    /* The buffer chains are C aggregates whose MTLBuffer references are
     * owned through RARCH_STRUCT_ASSIGN; drop them explicitly in both modes. */
    for (i = 0; i < CHAIN_LENGTH; i++)
       buffer_chain_destroy(&_chain[i]);
 #if !__has_feature(objc_arc)
-   [_effects release];
    {
    int j;
    for (i = 0; i < (int)(TEXTURE_FILTER_MIPMAP_NEAREST + 1); i++)
       [(id)_samplers[i] release];
    [(id)_planarKernel release];
    for (i = 0; i < (int)RPixelFormatCount; i++)
-      [_filters[i] release];
+      [(id)_filters[i] release];
    for (i = 0; i < VIDEO_SHADER_PROGRAM_COUNT; i++)
    {
       for (j = 0; j < 2; j++)
@@ -2252,7 +2236,7 @@ static void buffer_chain_discard(buffer_chain_t *chain);
 - (void *)installEffect:(const gfx_display_effect_desc_t *)desc
 {
    NSError *err = nil;
-   MetalEffect *fx;
+   metal_effect_t *fx;
    MTLRenderPipelineDescriptor *psd;
    MTLRenderPipelineColorAttachmentDescriptor *ca;
    bool mesh;
@@ -2277,45 +2261,50 @@ static void buffer_chain_discard(buffer_chain_t *chain);
    if (!psd.vertexFunction || !psd.fragmentFunction)
       return NULL;
 
-   fx         = RARCH_AUTORELEASE_R([MetalEffect new]);
-   fx->_flags = desc->flags;
+   if (!(fx = (metal_effect_t *)calloc(1, sizeof(*fx))))
+      return NULL;
+   fx->flags  = desc->flags;
    /* The mesh effects are drawn unblended too, and blended by adding;
     * the others blended by their alpha only */
    if (mesh)
    {
-      ca.blendingEnabled      = NO;
-      fx->_states[0]          = [_device newRenderPipelineStateWithDescriptor:psd error:&err];
-      fx->_statesF16[0]       = [self twinF16:psd];
+      ca.blendingEnabled           = NO;
+      RARCH_STRUCT_ASSIGN(fx->states[0], RARCH_AUTORELEASE_R(
+               [_device newRenderPipelineStateWithDescriptor:psd error:&err]));
+      RARCH_STRUCT_ASSIGN(fx->states_f16[0],
+            RARCH_AUTORELEASE_R([self twinF16:psd]));
       ca.sourceRGBBlendFactor      = MTLBlendFactorOne;
       ca.destinationRGBBlendFactor = MTLBlendFactorOne;
    }
-   ca.blendingEnabled         = YES;
-   fx->_states[1]             = [self sdrState:psd error:&err];
-   fx->_statesF16[1]          = [self twinF16:psd];
-   if (err != nil || !fx->_states[1])
+   ca.blendingEnabled              = YES;
+   RARCH_STRUCT_ASSIGN(fx->states[1],
+         RARCH_AUTORELEASE_R([self sdrState:psd error:&err]));
+   RARCH_STRUCT_ASSIGN(fx->states_f16[1],
+         RARCH_AUTORELEASE_R([self twinF16:psd]));
+   if (!fx->states[1] || (mesh && !fx->states[0]))
    {
       RARCH_ERR("[Metal] Error creating a menu effect's pipeline state %s.\n",
             err ? err.localizedDescription.UTF8String : "");
+      metal_effect_free(fx);
       return NULL;
    }
-   if (!_effects)
-      _effects = [NSMutableArray new];
-   [_effects addObject:fx];
-   return (__bridge void *)fx;
+   fx->next = _effects;
+   _effects = fx;
+   return fx;
 }
 
 - (id<MTLRenderPipelineState>)effectState:(void *)effect blend:(bool)blend
 {
-   MetalEffect *fx = (__bridge MetalEffect *)effect;
-   unsigned i      = blend ? 1 : 0;
+   const metal_effect_t *fx = (const metal_effect_t *)effect;
+   unsigned i               = blend ? 1 : 0;
    if (!fx)
       return nil;
-   if (!fx->_states[i])
+   if (!fx->states[i])
       i = 1;
    /* The glow's small images are RGBA16Float */
    if (_bloomDims)
-      return fx->_statesF16[i];
-   return _hdrEnabled && fx->_statesF16[i] ? fx->_statesF16[i] : fx->_states[i];
+      return fx->states_f16[i];
+   return _hdrEnabled && fx->states_f16[i] ? fx->states_f16[i] : fx->states[i];
 }
 
 - (id<MTLRenderPipelineState>)linearShader
@@ -2477,32 +2466,35 @@ static void buffer_chain_discard(buffer_chain_t *chain);
    return YES;
 }
 
+/* The kernel that makes BGRA8888 of 16-bit frames in @format */
+- (bool)_initConversionFilter:(NSString *)name format:(RPixelFormat)format
+{
+   NSError *err             = nil;
+   id<MTLFunction> function = RARCH_AUTORELEASE_R(
+         [_library newFunctionWithName:name]);
+   /* A pipeline from no function asserts rather than errors. Frames in the
+    * format are then not converted; all else works. */
+   if (!function)
+   {
+      RARCH_ERR("[Metal] Compute function \"%s\" not found (library %s).\n",
+            name.UTF8String, _library ? "loaded" : "is NIL");
+      return true;
+   }
+   RARCH_ASSIGN(_filters[format], RARCH_AUTORELEASE_R(
+            [_device newComputePipelineStateWithFunction:function error:&err]));
+   if (_filters[format])
+      return true;
+   RARCH_LOG("[Metal] Unable to create \"%s\" conversion filter: %s.\n",
+         name.UTF8String, err ? err.localizedDescription.UTF8String : "");
+   return false;
+}
+
 - (bool)_initConversionFilters
 {
-   NSError *err = nil;
-   _filters[RPixelFormatBGRA4Unorm] = [Filter newFilterWithFunctionName:@"convert_bgra4444_to_bgra8888"
-      device:_device
-      library:_library
-      error:&err];
-   if (err)
-   {
-      RARCH_LOG("[Metal] Unable to create \"convert_bgra4444_to_bgra8888\" conversion filter: %s.\n",
-                err.localizedDescription.UTF8String);
-      return NO;
-   }
-
-   _filters[RPixelFormatB5G6R5Unorm] = [Filter newFilterWithFunctionName:@"convert_rgb565_to_bgra8888"
-      device:_device
-      library:_library
-      error:&err];
-   if (err)
-   {
-      RARCH_LOG("[Metal] Unable to create \"convert_rgb565_to_bgra8888\" conversion filter: %s.\n",
-                err.localizedDescription.UTF8String);
-      return NO;
-   }
-
-   return YES;
+   return [self _initConversionFilter:@"convert_bgra4444_to_bgra8888"
+                               format:RPixelFormatBGRA4Unorm]
+       && [self _initConversionFilter:@"convert_rgb565_to_bgra8888"
+                               format:RPixelFormatB5G6R5Unorm];
 }
 
 #if METAL_HDR_AVAILABLE
@@ -3271,13 +3263,23 @@ static void buffer_chain_discard(buffer_chain_t *chain);
       RARCH_ERR("[Metal] convertFormat: invalid pixel format %u\n", (unsigned)fmt);
       return;
    }
-   Filter *conv = _filters[fmt];
-   if (!conv)
+   if (!_filters[fmt])
    {
       RARCH_ERR("[Metal] convertFormat: no filter for format %u\n", (unsigned)fmt);
       return;
    }
-   [conv apply:self.blitCommandBuffer in:src out:dst];
+   {
+      id<MTLComputeCommandEncoder> ce =
+         [self.blitCommandBuffer computeCommandEncoder];
+      ce.label = @"filter kernel";
+      [ce setComputePipelineState:_filters[fmt]];
+      [ce setTexture:src atIndex:0];
+      [ce setTexture:dst atIndex:1];
+      [ce dispatchThreadgroups:MTLSizeMake((src.width + 15) / 16,
+               (src.height + 15) / 16, 1)
+         threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+      [ce endEncoding];
+   }
 }
 
 - (id<MTLCommandBuffer>)blitCommandBuffer
@@ -4543,107 +4545,6 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
 }
 
 /*
- * FILTER
- */
-
-@interface Filter()
-- (instancetype)initWithKernel:(id<MTLComputePipelineState>)kernel sampler:(id<MTLSamplerState>)sampler;
-@end
-
-@implementation Filter
-{
-   id<MTLComputePipelineState> _kernel;
-}
-
-+ (instancetype)newFilterWithFunctionName:(NSString *)name device:(id<MTLDevice>)device library:(id<MTLLibrary>)library error:(NSError **)error
-{
-   id<MTLFunction> function = RARCH_AUTORELEASE_R([library newFunctionWithName:name]);
-   id<MTLComputePipelineState> kernel;
-   if (!function)
-   {
-      /* newComputePipelineStateWithFunction asserts (rather than errors)
-       * on a nil function, so guard it: return nil and let the caller
-       * degrade gracefully instead of aborting the process. */
-      RARCH_ERR("[Metal] Compute function \"%s\" not found (library %s).\n",
-            name.UTF8String, library ? "loaded" : "is NIL");
-      return nil;
-   }
-   kernel = RARCH_AUTORELEASE_R([device newComputePipelineStateWithFunction:function error:error]);
-   if (*error != nil)
-      return nil;
-
-   MTLSamplerDescriptor *sd    = RARCH_AUTORELEASE_R([MTLSamplerDescriptor new]);
-   sd.minFilter                = MTLSamplerMinMagFilterNearest;
-   sd.magFilter                = MTLSamplerMinMagFilterNearest;
-   sd.sAddressMode             = MTLSamplerAddressModeClampToEdge;
-   sd.tAddressMode             = MTLSamplerAddressModeClampToEdge;
-   sd.mipFilter                = MTLSamplerMipFilterNotMipmapped;
-   id<MTLSamplerState> sampler = RARCH_AUTORELEASE_R([device newSamplerStateWithDescriptor:sd]);
-
-   return [[Filter alloc] initWithKernel:kernel sampler:sampler];
-}
-
-- (instancetype)initWithKernel:(id<MTLComputePipelineState>)kernel sampler:(id<MTLSamplerState>)sampler
-{
-   if (self = [super init])
-   {
-      _kernel  = RARCH_RETAIN(kernel);
-      _sampler = RARCH_RETAIN(sampler);
-   }
-   return self;
-}
-
-#if !__has_feature(objc_arc)
-- (void)dealloc
-{
-   [(id)_kernel release];
-   [(id)_sampler release];
-   [super dealloc];
-}
-#endif
-
-- (void)apply:(id<MTLCommandBuffer>)cb in:(id<MTLTexture>)tin out:(id<MTLTexture>)tout
-{
-   id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
-   ce.label = @"filter kernel";
-
-   [ce setComputePipelineState:_kernel];
-
-   [ce setTexture:tin atIndex:0];
-   [ce setTexture:tout atIndex:1];
-
-   [self.delegate configure:ce];
-
-   MTLSize size  = MTLSizeMake(16, 16, 1);
-   MTLSize count = MTLSizeMake((tin.width + size.width + 1) / size.width, (tin.height + size.height + 1) / size.height,
-                               1);
-
-   [ce dispatchThreadgroups:count threadsPerThreadgroup:size];
-   [ce endEncoding];
-}
-
-- (void)apply:(id<MTLCommandBuffer>)cb inBuf:(id<MTLBuffer>)tin outTex:(id<MTLTexture>)tout
-{
-   id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
-   ce.label = @"filter kernel";
-
-   [ce setComputePipelineState:_kernel];
-
-   [ce setBuffer:tin offset:0 atIndex:0];
-   [ce setTexture:tout atIndex:0];
-
-   [self.delegate configure:ce];
-
-   MTLSize size  = MTLSizeMake(32, 1, 1);
-   MTLSize count = MTLSizeMake((tin.length + 31) / 32, 1, 1);
-
-   [ce dispatchThreadgroups:count threadsPerThreadgroup:size];
-   [ce endEncoding];
-}
-
-@end
-
-/*
  * GFX_DISPLAY
  */
 
@@ -4718,7 +4619,7 @@ static void metal_display_draw_pipeline(metal_display_t *disp,
 
    if (!draw->effect)
       return;
-   if (((__bridge MetalEffect *)draw->effect)->_flags & GFX_EFFECT_MESH)
+   if (((const metal_effect_t *)draw->effect)->flags & GFX_EFFECT_MESH)
    {
       if (!(draw->coords = gfx_display_effect_coords(disp_get_ptr())))
          return;
@@ -5057,7 +4958,7 @@ static void metal_display_draw(metal_display_t *disp,
    const float *color     = draw->coords->color ?: metal_display_colors;
    NSUInteger needed      = vertex_count * sizeof(SpriteVertex);
    if (     draw->effect
-         && (((__bridge MetalEffect *)draw->effect)->_flags & GFX_EFFECT_MESH))
+         && (((const metal_effect_t *)draw->effect)->flags & GFX_EFFECT_MESH))
    {
       const gfx_display_mesh_t *mesh = disp_get_ptr()->effect_mesh;
       if (!mesh)
@@ -5125,7 +5026,7 @@ static void metal_display_draw(metal_display_t *disp,
             return;
          [rce setRenderPipelineState:state];
          [rce setVertexBytes:draw->backend_data length:draw->backend_data_size atIndex:BufferIndexUniforms];
-         if (((__bridge MetalEffect *)draw->effect)->_flags & GFX_EFFECT_RIBBON)
+         if (((const metal_effect_t *)draw->effect)->flags & GFX_EFFECT_RIBBON)
          {
             /* Lent straight from gfx_display; Metal takes its copy here */
             const float *ribbon = gfx_display_ribbon_data(disp_get_ptr());
