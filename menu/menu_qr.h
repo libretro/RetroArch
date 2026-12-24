@@ -24,6 +24,9 @@ void menu_qr_draw(struct video_frame_info *info);
 #define MENU_QR_SELECTION
 #endif
 #if defined(MENU_QR_SELECTION) || defined(MENU_QR_COCOA)
+/* Called with a drop loan. Success consumes the loan; on a layout
+ * mismatch keep it for the ordinary image decoder. */
+bool menu_qr_try_png_drop(const void *data, size_t size);
 /* A NULL destination measures the exact native payload. An undersized
  * destination is rejected before the first byte is written. */
 unsigned menu_qr_png_write(uint8_t *dst, size_t capacity,

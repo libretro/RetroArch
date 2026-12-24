@@ -19399,7 +19399,12 @@ static void menu_qr_drop(const struct menu_file_drop *drop)
    }
    if (drop->image_size)
    {
-      enum image_type_enum type = menu_drop_image_type(drop->data, drop->image_size);
+      enum image_type_enum type;
+#if defined(MENU_QR_SELECTION) || defined(MENU_QR_COCOA)
+      if (menu_qr_try_png_drop(drop->data, drop->image_size))
+         return;
+#endif
+      type = menu_drop_image_type(drop->data, drop->image_size);
       if (type != IMAGE_TYPE_NONE)
          image_texture_load_buffer_request(&image, type, drop->data,
                drop->image_size, NULL, NULL, NULL);

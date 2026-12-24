@@ -94,11 +94,22 @@ static bool qr_encode_text(const char *text, size_t length, void *ctx)
          (const uint8_t*)text, length, RQR_LOW);
 }
 
+static bool qr_scan_view(const rqr_image_t *image)
+{
+   rqr_result_t *result = &session.work.result;
+   session.decoded = rqr_scan(image, result);
+   if (!session.decoded)
+      return false;
+   /* The payload must outlive the camera/clipboard loan. Encode from
+    * the lent result; the scratch grid must not alias that result. */
+   return rqr_encode(&session.grid, &session.work.scratch,
+         result->bytes, result->length, RQR_LOW);
+}
+
 static bool qr_scan_pixels(const void *pixels, unsigned width, unsigned height,
       size_t pitch, bool planar)
 {
    rqr_image_t image;
-   rqr_result_t *result = &session.work.result;
    if (!pixels || !width || !height || !pitch || height > SIZE_MAX / pitch)
       return false;
    image.pixels = (const uint8_t*)pixels;
@@ -111,13 +122,7 @@ static bool qr_scan_pixels(const void *pixels, unsigned width, unsigned height,
 #else
    image.format = planar ? RQR_Y8 : RQR_BGRA32;
 #endif
-   session.decoded = rqr_scan(&image, result);
-   if (!session.decoded)
-      return false;
-   /* The payload must outlive the camera/clipboard loan. Encode from
-    * the lent result; the scratch grid must not alias that result. */
-   return rqr_encode(&session.grid, &session.work.scratch,
-         result->bytes, result->length, RQR_LOW);
+   return qr_scan_view(&image);
 }
 
 static void qr_received(bool ok)
@@ -173,6 +178,10 @@ static void qr_visit(const void *pixels, unsigned width, unsigned height, void *
 }
 #endif
 
+#ifdef MENU_QR_COCOA
+static bool qr_scan_png(const void *data, size_t size);
+#endif
+
 static bool qr_paste(void)
 {
    struct clipboard_image image = {0};
@@ -193,8 +202,15 @@ static bool qr_paste(void)
    if (frontend_clipboard_read_text(qr_encode_text, NULL))
       return true;
 #endif
+#ifdef MENU_QR_COCOA
+   if (!frontend_clipboard_get_image_or_visit_png(&image, qr_scan_png))
+      return false;
+   if (!image.pixels)
+      return true;
+#else
    if (!frontend_clipboard_get_image(&image))
       return false;
+#endif
    ok = qr_scan_pixels(image.pixels, image.width, image.height,
          (size_t)image.width*4, false);
    free(image.pixels);
@@ -468,6 +484,71 @@ static void qr_png_u32(uint8_t *p, uint32_t v)
    p[3] = (uint8_t)v;
 }
 
+static void qr_png_header(uint8_t *buf, unsigned side, unsigned len)
+{
+   memcpy(buf, "\211PNG\r\n\032\n\0\0\0\015IHDR", 16);
+   qr_png_u32(buf+16, side);
+   qr_png_u32(buf+20, side);
+   memcpy(buf+24, "\1\0\0\0\0", 5);
+   qr_png_u32(buf+29, encoding_crc32(0, buf+12, 17));
+   qr_png_u32(buf+33, len+11);
+   memcpy(buf+37, "IDAT\170\1\1", 7);
+   buf[44] = (uint8_t)len;
+   buf[45] = (uint8_t)(len >> 8);
+   buf[46] = (uint8_t)~buf[44];
+   buf[47] = (uint8_t)~buf[45];
+}
+
+static void qr_png_footer(uint8_t *end, const uint8_t *buf, unsigned len)
+{
+   qr_png_u32(end, encoding_adler32(1, buf+48, len));
+   qr_png_u32(end+4, encoding_crc32(0, buf+37, len+15));
+   memcpy(end+8, "\0\0\0\0IEND\256\102\140\202", 12);
+}
+
+/* Only accept our single stored block, with no row filters. Rebuild
+ * the fixed fields and checksums so the reader tracks the writer. */
+static bool qr_scan_png(const void *data, size_t size)
+{
+   const uint8_t *buf = (const uint8_t*)data;
+   uint8_t header[48], footer[20];
+   unsigned side, pitch, len, y;
+   rqr_image_t image;
+   if (!buf || size < 68 || size > QR_PNG_BYTES)
+      return false;
+   side = ((unsigned)buf[18] << 8) | buf[19];
+   if (side < 21 || side > QR_PNG_LIMIT)
+      return false;
+   pitch = 1 + (side+7)/8;
+   len = pitch * side;
+   if (size != len+68)
+      return false;
+   qr_png_header(header, side, len);
+   if (memcmp(header, buf, sizeof(header)))
+      return false;
+   qr_png_footer(footer, buf, len);
+   if (memcmp(footer, buf+48+len, sizeof(footer)))
+      return false;
+   for (y = 0; y < side; y++)
+      if (buf[48+y*pitch])
+         return false;
+   image.pixels = buf+49;
+   image.width = image.height = side;
+   image.size = len-1;
+   image.pitch = pitch;
+   image.format = RQR_MONO1;
+   return qr_scan_view(&image);
+}
+
+bool menu_qr_try_png_drop(const void *data, size_t size)
+{
+   if (!qr_scan_png(data, size))
+      return false;
+   qr_received(true);
+   retro_atomic_store_release_int(&qr_busy, 0);
+   return true;
+}
+
 unsigned menu_qr_png_write(uint8_t *buf, size_t capacity, const rqr_grid_t *grid)
 {
    struct qr_png_rows rows;
@@ -485,20 +566,8 @@ unsigned menu_qr_png_write(uint8_t *buf, size_t capacity, const rqr_grid_t *grid
    rows.pixels = buf+48;
    if (rqr_draw(grid, side, qr_png_rect, &rows) != side)
       return 0;
-   memcpy(buf, "\211PNG\r\n\032\n\0\0\0\015IHDR", 16);
-   qr_png_u32(buf+16, side);
-   qr_png_u32(buf+20, side);
-   memcpy(buf+24, "\1\0\0\0\0", 5);
-   qr_png_u32(buf+29, encoding_crc32(0, buf+12, 17));
-   qr_png_u32(buf+33, len+11);
-   memcpy(buf+37, "IDAT\170\1\1", 7);
-   buf[44] = (uint8_t)len;
-   buf[45] = (uint8_t)(len >> 8);
-   buf[46] = (uint8_t)~buf[44];
-   buf[47] = (uint8_t)~buf[45];
-   qr_png_u32(buf+48+len, encoding_adler32(1, rows.pixels, len));
-   qr_png_u32(buf+52+len, encoding_crc32(0, buf+37, len+15));
-   memcpy(buf+56+len, "\0\0\0\0IEND\256\102\140\202", 12);
+   qr_png_header(buf, side, len);
+   qr_png_footer(buf+48+len, buf, len);
    return len+68;
 }
 #endif

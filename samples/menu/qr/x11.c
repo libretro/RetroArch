@@ -83,6 +83,20 @@ static void check_large_image(void)
    assert(qr_transfer_bytes[48] == 0xff);
    assert(menu_qr_png_write(qr_transfer_bytes, len, &session.grid) == len);
    check_png(qr_transfer_bytes, len, bytes, sizeof(bytes));
+   assert(menu_qr_begin_drop());
+   assert(!menu_qr_try_png_drop(qr_transfer_bytes, len-1));
+   qr_transfer_bytes[16] ^= 1;
+   assert(!menu_qr_try_png_drop(qr_transfer_bytes, len));
+   qr_transfer_bytes[16] ^= 1;
+   qr_transfer_bytes[49] ^= 1;
+   assert(!menu_qr_try_png_drop(qr_transfer_bytes, len));
+   qr_transfer_bytes[49] ^= 1;
+   assert(!menu_qr_begin_drop());
+   assert(menu_qr_try_png_drop(qr_transfer_bytes, len));
+   assert(session.decoded && session.work.result.length == sizeof(bytes));
+   assert(!memcmp(session.work.result.bytes, bytes, sizeof(bytes)));
+   assert(menu_qr_begin_drop());
+   menu_qr_image(NULL, 0, 0);
 }
 
 static void pump(bool text, bool accept)

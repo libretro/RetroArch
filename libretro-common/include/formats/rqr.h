@@ -29,8 +29,9 @@ bool rqr_encode(rqr_grid_t *grid, rqr_grid_t *scratch,
 bool rqr_decode(const rqr_grid_t *grid, rqr_result_t *result);
 
 /* Byte order in memory. Alpha is ignored. Y8 also accepts a planar
- * camera luma plane. Supply the actual accessible byte count and pitch. */
-enum rqr_pixels { RQR_Y8, RQR_RGB24, RQR_BGR24, RQR_RGBA32, RQR_BGRA32, RQR_ARGB32 };
+ * camera luma plane. MONO1 packs white bits MSB first, zero is black.
+ * Supply the actual accessible byte count and pitch. */
+enum rqr_pixels { RQR_Y8, RQR_RGB24, RQR_BGR24, RQR_RGBA32, RQR_BGRA32, RQR_ARGB32, RQR_MONO1 };
 
 typedef struct rqr_image
 {

@@ -96,6 +96,13 @@ static void raster(void *ctx, unsigned x, unsigned y,
       for (i = x; i < x+w; i++)
       {
          uint8_t *p = pixels + (i+3)*im->pitch + (im->width-6-j)*step;
+         if (!step)
+         {
+            unsigned bit = im->width-6-j;
+            if (dark)
+               p[bit/8] &= (uint8_t)~(128u >> (bit%8));
+            continue;
+         }
          memset(p, dark ? 37 : 210, step);
          if (step == 4)
             p[im->format == RQR_ARGB32 ? 0 : 3] = 0;
@@ -104,7 +111,7 @@ static void raster(void *ctx, unsigned x, unsigned y,
 
 static void check_scan(void)
 {
-   static const unsigned steps[] = {1, 3, 3, 4, 4, 4};
+   static const unsigned steps[] = {1, 3, 3, 4, 4, 4, 0};
    rqr_image_t im;
    unsigned i;
    im.pixels = pixels;
@@ -112,11 +119,14 @@ static void check_scan(void)
    im.height = 256;
    for (i = 0; i < sizeof(steps)/sizeof(steps[0]); i++)
    {
-      size_t row = im.width*steps[i];
+      size_t row;
+      if (!steps[i])
+         im.width = 253; /* Partial final byte, then stride padding. */
+      row = steps[i] ? im.width*steps[i] : (im.width+7)/8;
       im.pitch = row+7;
       im.size = im.pitch*(im.height-1)+row;
       im.format = (enum rqr_pixels)i;
-      memset(pixels, 210, sizeof(pixels));
+      memset(pixels, steps[i] ? 210 : 255, sizeof(pixels));
       assert(!rqr_scan(&im, &result) && !result.length);
       assert(rqr_encode(&grid, &scratch, input, 150, RQR_LOW));
       assert(rqr_draw(&grid, 240, raster, &im) == 212);

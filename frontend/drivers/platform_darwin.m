@@ -1215,7 +1215,17 @@ bool frontend_clipboard_set_image(const struct texture_image *image)
    return [board setData:data forType:@"public.png"];
 }
 #endif
+#if TARGET_OS_OSX && defined(HAVE_COCOA) && defined(HAVE_RQR)
 bool frontend_clipboard_get_image(struct clipboard_image *image)
+{
+   return frontend_clipboard_get_image_or_visit_png(image, NULL);
+}
+
+bool frontend_clipboard_get_image_or_visit_png(struct clipboard_image *image,
+      bool (*visit)(const void *, size_t))
+#else
+bool frontend_clipboard_get_image(struct clipboard_image *image)
+#endif
 {
 #if TARGET_OS_OSX || (TARGET_OS_IPHONE && !TARGET_OS_TV)
    CGImageRef source;
@@ -1225,6 +1235,13 @@ bool frontend_clipboard_get_image(struct clipboard_image *image)
 #if TARGET_OS_OSX
    NSData *data = [[NSPasteboard generalPasteboard] dataForType:@"public.png"];
    CGImageSourceRef decoder;
+#if defined(HAVE_COCOA) && defined(HAVE_RQR)
+   if (data && visit && visit([data bytes], [data length]))
+   {
+      image->pixels = NULL;
+      return true;
+   }
+#endif
    if (!data)
       data = [[NSPasteboard generalPasteboard] dataForType:NSTIFFPboardType];
    if (!data)
