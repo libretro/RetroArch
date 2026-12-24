@@ -81,6 +81,9 @@ bool video_display_server_set_resolution(unsigned dims,
    return false;
 }
 float video_driver_get_refresh_rate(void) { return 60.0f; }
+uintptr_t video_driver_window_get(void) { return 0; }
+const char *video_driver_get_ident(void) { return NULL; }
+uint32_t video_driver_get_disp_flags(void) { return 0; }
 int win32_change_display_settings(const char *str, void *devmode_data, unsigned flags)
 {
    return ChangeDisplaySettingsExA(str, (DEVMODEA*)devmode_data, NULL, flags, NULL);

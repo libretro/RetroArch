@@ -3686,6 +3686,12 @@ bool win32_set_style(MONITORINFOEX *current_mon, HMONITOR *hm_to_use,
          /* Display settings might have changed, get new coordinates. */
          GetMonitorInfo(*hm_to_use, (LPMONITORINFO)current_mon);
          *mon_rect = current_mon->rcMonitor;
+
+         if (mode_set)
+         {
+            g_win32_resize_width  = *width  = mon_rect->right  - mon_rect->left;
+            g_win32_resize_height = *height = mon_rect->bottom - mon_rect->top;
+         }
       }
    }
    else
