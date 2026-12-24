@@ -137,12 +137,15 @@ static bool write_playlist(const char *path, unsigned entries)
       return false;
 
    fprintf(f, "{\n  \"version\": \"1.5\",\n  \"items\": [\n");
+   /* Missing files first, so stale validation marks would delete
+    * surviving rows when duplicate checking reuses the buffer. */
    for (i = 0; i < entries; i++)
       fprintf(f,
             "    { \"path\": \"%s/game%05u.bin\", \"label\": \"Game %05u\","
             " \"core_path\": \"DETECT\", \"core_name\": \"DETECT\","
             " \"crc32\": \"00000000|crc\", \"db_name\": \"Test.lpl\" }%s\n",
-            fixture_dir, i, i, (i + 1 < entries) ? "," : "");
+            fixture_dir, entries - 1 - i, entries - 1 - i,
+            (i + 1 < entries) ? "," : "");
    fprintf(f, "  ]\n}\n");
    fclose(f);
    return true;
@@ -357,7 +360,7 @@ static void lane_adopt(void)
    unsigned had                       = failures;
 
    snprintf(path, sizeof(path), "%s/test.lpl", fixture_dir);
-   /* Content exists for the first 64: the clean deletes 16 and writes */
+   /* Only the last 64 rows have content. Delete the first 16 and write. */
    if (!write_playlist(path, 80))
    {
       CHECK(false, "fixture write failed");

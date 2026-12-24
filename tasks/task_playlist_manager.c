@@ -527,6 +527,13 @@ reset_core:
    playlist_update(playlist, entry_index, &update_entry);
 }
 
+static bool pl_manager_ensure_marks(pl_manager_handle_t *handle)
+{
+   if (!handle->pl_manager_marks)
+      handle->pl_manager_marks = (uint8_t*)calloc(handle->list_size, 1);
+   return handle->pl_manager_marks != NULL;
+}
+
 static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
 {
    uint8_t flg;
@@ -575,13 +582,6 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
             nbio_budget_t b;
             bool progressed = false;
 
-            /* Invalid entries are marked and deleted together at the
-             * end, rather than each moving the rest of the list */
-            if (     !pl_manager->pl_manager_marks
-                  && !(pl_manager->pl_manager_marks = (uint8_t*)calloc(
-                        pl_manager->list_size, 1)))
-               goto task_finished;
-
             task_nbio_slice_open(&b);
             while (pl_manager->list_index < pl_manager->list_size)
             {
@@ -599,8 +599,15 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
                   /* Check whether playlist content exists on
                    * the filesystem */
                   if (!playlist_content_path_is_valid(entry->path))
-                     /* Invalid content - delete entry */
+                  {
+                     /* A valid playlist needs no marks or compaction here. */
+                     if (!pl_manager_ensure_marks(pl_manager))
+                     {
+                        task_nbio_slice_close(&b);
+                        goto task_finished;
+                     }
                      pl_manager->pl_manager_marks[pl_manager->list_index] = 1;
+                  }
                   /* Content is valid - check if core is valid */
                   else
                      pl_manager_validate_core_association(
@@ -617,11 +624,23 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
 
             if (pl_manager->list_index >= pl_manager->list_size)
             {
-               playlist_delete_marked(pl_manager->playlist,
-                     pl_manager->pl_manager_marks);
-               free(pl_manager->pl_manager_marks);
-               pl_manager->pl_manager_marks = NULL;
-               pl_manager->list_size = playlist_size(pl_manager->playlist);
+               uint8_t *marks = pl_manager->pl_manager_marks;
+               if (marks)
+               {
+                  size_t kept;
+                  playlist_delete_marked(pl_manager->playlist, marks);
+                  kept = playlist_size(pl_manager->playlist);
+                  /* Reuse the surviving prefix for the duplicate scan,
+                   * unless more than half the storage would sit idle. */
+                  if (kept < 2 || kept < pl_manager->list_size - kept)
+                  {
+                     free(marks);
+                     pl_manager->pl_manager_marks = NULL;
+                  }
+                  else
+                     memset(marks, 0, kept);
+                  pl_manager->list_size = kept;
+               }
                pl_manager->status    = PL_MANAGER_VALIDATE_END;
             }
          }
@@ -651,8 +670,7 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
              * content paths rather than by comparing every pair, and
              * deleted together at the end */
             if (     !pl_manager->pl_manager_dup_scan
-                  && (     !(pl_manager->pl_manager_marks = (uint8_t*)calloc(
-                              pl_manager->list_size, 1))
+                  && (     !pl_manager_ensure_marks(pl_manager)
                         || !(pl_manager->pl_manager_dup_scan =
                               playlist_dup_scan_new(pl_manager->playlist))))
             {
