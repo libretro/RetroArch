@@ -1744,6 +1744,7 @@ RETROARCH
 #include "../core_session_bus.c"
 #endif
 #include "../calendar_time.c"
+#include "../nfc/nfc_reader.c"
 #ifdef HAVE_RUNAHEAD
 #include "../runahead.c"
 #endif

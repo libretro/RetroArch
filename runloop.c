@@ -143,6 +143,7 @@ bool android_get_vfs_authorized_locations(
 #include "gfx/video_session_hw.h"
 #include "core_session_bus.h"
 #include "calendar_time.h"
+#include "nfc/nfc_reader.h"
 #include "camera/camera_driver.h"
 #include "location_driver.h"
 #include "record/record_driver.h"
@@ -2636,6 +2637,8 @@ static enum retro_capture_status RETRO_CALLCONV runloop_mic_status_none(
    return RETRO_CAPTURE_STATUS_NO_DEVICE;
 }
 #endif
+
+static bool runloop_calendar_held(void);
 
 bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 {
@@ -5181,6 +5184,12 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                   (struct retro_calendar_time_interface*)data))
             return false;
          break;
+      case RETRO_ENVIRONMENT_GET_NFC_INTERFACE:
+         RARCH_LOG("[Environ] GET_NFC_INTERFACE.\n");
+         if (!nfc_reader_get_interface(
+                  (struct retro_nfc_interface*)data, runloop_calendar_held))
+            return false;
+         break;
       case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT:
          {
             struct retro_hw_render_context_negotiation_interface *iface =
@@ -6551,6 +6560,7 @@ void runloop_event_deinit_core(void)
 
    audio_driver_set_core_float(false);
    audio_driver_set_core_multi(false);
+   nfc_reader_deinit();
 
 #ifdef HAVE_THREADS
    /* Defensive: ensure the autosave worker thread is joined
