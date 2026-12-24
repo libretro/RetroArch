@@ -6457,15 +6457,24 @@ static unsigned gl2_views_windows_images_wanted(const gl2_t *gl,
  * anaglyph is Dubois' least-squares red/cyan, interlaced takes even rows
  * from the left half, odd from the right. The UI layer is
  * premultiplied. */
+static const GLfloat gl2_views_uv[4]      = {0, 0, 1, 1};
+static const GLfloat gl2_views_uv_flip[4] = {0, 1, 1, 0};
+
 static const char gl2_views_vert_src[] =
    "attribute vec2 Pos;\n"
-   "attribute vec2 Tex;\n"
+   "uniform vec4 uUV;\n"
+   "#ifndef UPRIGHT\n"
    "uniform mat4 uMVP;\n"
+   "#endif\n"
    "varying vec2 vTex;\n"
    "void main()\n"
    "{\n"
+   "#ifdef UPRIGHT\n"
+   "   gl_Position = vec4(Pos * 2.0 - 1.0, 0.0, 1.0);\n"
+   "#else\n"
    "   gl_Position = uMVP * vec4(Pos, 0.0, 1.0);\n"
-   "   vTex = Tex;\n"
+   "#endif\n"
+   "   vTex = mix(uUV.xy, uUV.zw, Pos);\n"
    "}\n";
 
 static const char gl2_views_frag_head[] =
@@ -6593,8 +6602,11 @@ static bool gl2_views_program(gl2_t *gl, struct gl2_views_prog *p,
    bool core = (gl->flags & GL2_FLAG_CORE_CONTEXT_IN_USE) ? true : false;
 
    src[0] = core ? gl2_views_vert_core : "";
-   src[1] = gl2_views_vert_src;
-   if (!(vs = gl2_scrgb_compile_stage(GL_VERTEX_SHADER, src, 2)))
+   /* Only rectangle and composition passes rotate or crop. */
+   src[1] = (p == &gl->views.rect || p == &gl->views.compose)
+      ? "" : "#define UPRIGHT\n";
+   src[2] = gl2_views_vert_src;
+   if (!(vs = gl2_scrgb_compile_stage(GL_VERTEX_SHADER, src, 3)))
       return false;
    src[0] = core ? gl2_views_frag_core : "";
    src[1] = gl2_views_frag_head;
@@ -6610,7 +6622,6 @@ static bool gl2_views_program(gl2_t *gl, struct gl2_views_prog *p,
    glAttachShader(p->prog, vs);
    glAttachShader(p->prog, fs);
    glBindAttribLocation(p->prog, 0, "Pos");
-   glBindAttribLocation(p->prog, 1, "Tex");
    glLinkProgram(p->prog);
    glDeleteShader(vs);
    glDeleteShader(fs);
@@ -6622,7 +6633,8 @@ static bool gl2_views_program(gl2_t *gl, struct gl2_views_prog *p,
       return false;
    }
    p->loc_mvp      = glGetUniformLocation(p->prog, "uMVP");
-   p->loc_tex      = glGetUniformLocation(p->prog, "uTex");
+   /* The sole sampler defaults to texture unit zero at link time. */
+   p->loc_uv       = glGetUniformLocation(p->prog, "uUV");
    p->loc_clamp    = glGetUniformLocation(p->prog, "uClamp");
    p->loc_height   = glGetUniformLocation(p->prog, "uHeight");
    p->loc_tex_size = glGetUniformLocation(p->prog, "uTexSize");
@@ -6756,6 +6768,9 @@ static void gl2_views_init(gl2_t *gl)
          && gl2_views_program(gl, &gl->views.anaglyph, anaglyph_f, 2)
          && gl2_views_program(gl, &gl->views.interlaced, interlaced_f, 1))
    {
+      glBindBuffer(GL_ARRAY_BUFFER, gl->views.vbo);
+      glBufferData(GL_ARRAY_BUFFER, sizeof(vertexes), vertexes, GL_STATIC_DRAW);
+      glBindBuffer(GL_ARRAY_BUFFER, 0);
       if (!gl2_views_program(gl, &gl->views.compose, compose_f, 4))
          RARCH_WARN("[GL] Views compose shader failed; blending disabled.\n");
       return;
@@ -6827,36 +6842,31 @@ static void gl2_views_gl_rect(const video_views_rect_t *r,
    out[3] = (GLint)VIDEO_SCALE_H(r->dims);
 }
 
-/* Draws the unit quad with p and mvp, sampling tex over tex_coords */
-static void gl2_views_quad(gl2_t *gl, const struct gl2_views_prog *p,
-      const math_matrix_4x4 *mvp, const GLfloat *tex_coords)
+/* The caller binds the program before setting any per-view uniforms.
+ * Only the two opposite texture corners vary between unit quads. */
+static void gl2_views_quad_begin(gl2_t *gl, const struct gl2_views_prog *p,
+      const math_matrix_4x4 *mvp, const GLfloat *uv)
 {
-   unsigned k;
-   GLfloat data[16];
-   for (k = 0; k < 4; k++)
-   {
-      data[k * 4 + 0] = vertexes[k * 2 + 0];
-      data[k * 4 + 1] = vertexes[k * 2 + 1];
-      data[k * 4 + 2] = tex_coords[k * 2 + 0];
-      data[k * 4 + 3] = tex_coords[k * 2 + 1];
-   }
-   glUseProgram(p->prog);
    if (p->loc_mvp >= 0)
       glUniformMatrix4fv(p->loc_mvp, 1, GL_FALSE, mvp->data);
-   if (p->loc_tex >= 0)
-      glUniform1i(p->loc_tex, 0);
+   glUniform4fv(p->loc_uv, 1, uv);
    glBindBuffer(GL_ARRAY_BUFFER, gl->views.vbo);
-   glBufferData(GL_ARRAY_BUFFER, sizeof(data), data, GL_STREAM_DRAW);
    glEnableVertexAttribArray(0);
-   glEnableVertexAttribArray(1);
-   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat),
-         (const GLvoid*)0);
-   glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat),
-         (const GLvoid*)(2 * sizeof(GLfloat)));
-   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, (const GLvoid*)0);
+}
+
+static void gl2_views_quad_end(void)
+{
    glDisableVertexAttribArray(0);
-   glDisableVertexAttribArray(1);
    glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+static void gl2_views_quad(gl2_t *gl, const struct gl2_views_prog *p,
+      const math_matrix_4x4 *mvp, const GLfloat *uv)
+{
+   gl2_views_quad_begin(gl, p, mvp, uv);
+   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   gl2_views_quad_end();
 }
 
 /* View @view of the frame over @dst, cut to @cut, as the stock shader
@@ -6869,7 +6879,7 @@ static void gl2_views_draw_direct(gl2_t *gl,
       bool nearest)
 {
    GLint vp[4], sc[4];
-   GLfloat coords[8];
+   GLfloat coords[4];
    GLint filter                     = nearest ? GL_NEAREST : GL_LINEAR;
    GLint min_filter                 = gl->tex_min_filter;
    GLint mag_filter                 = gl->tex_mag_filter;
@@ -6895,11 +6905,7 @@ static void gl2_views_draw_direct(gl2_t *gl,
    coords[0] = s0;
    coords[1] = t0;
    coords[2] = s1;
-   coords[3] = t0;
-   coords[4] = s0;
-   coords[5] = t1;
-   coords[6] = s1;
-   coords[7] = t1;
+   coords[3] = t1;
 
 #ifdef HAVE_GL_PLANAR
    /* gl_planar_load's */
@@ -6971,7 +6977,7 @@ static void gl2_views_draw_image(gl2_t *gl,
    if (gl->views.rect.loc_clamp >= 0)
       glUniform4f(gl->views.rect.loc_clamp, 0.5f / w, 0.5f / h,
             1.0f - 0.5f / w, 1.0f - 0.5f / h);
-   gl2_views_quad(gl, &gl->views.rect, &gl->mvp_no_rot, gl2_tex_coords);
+   gl2_views_quad(gl, &gl->views.rect, &gl->mvp_no_rot, gl2_views_uv_flip);
    glDisable(GL_SCISSOR_TEST);
    glBindTexture(GL_TEXTURE_2D, gl->tex_info.tex);
 }
@@ -6999,7 +7005,8 @@ static void gl2_views_fill(gl2_t *gl, const struct gl2_views_draw *d,
    {
       glViewport(sc[0], sc[1], sc[2], sc[3]);
       glBlendFunc(GL_ZERO, GL_ONE_MINUS_CONSTANT_ALPHA);
-      gl2_views_quad(gl, &gl->views.rect, &gl->mvp_no_rot, tex_coords);
+      glUseProgram(gl->views.rect.prog);
+      gl2_views_quad(gl, &gl->views.rect, &gl->mvp_no_rot, gl2_views_uv);
       glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA);
    }
    glDisable(GL_SCISSOR_TEST);
@@ -7183,7 +7190,7 @@ static bool gl2_views_copy_into(gl2_t *gl, GLuint tex,
 static bool gl2_views_copy(gl2_t *gl, unsigned i,
       const struct retro_video_view *v, unsigned depth, bool fresh)
 {
-   GLfloat coords[8];
+   GLfloat coords[4];
    float top, bottom;
    float tw   = gl->tex_info.tex_size[0];
    float s0   = (float)v->x / tw;
@@ -7194,11 +7201,7 @@ static bool gl2_views_copy(gl2_t *gl, unsigned i,
    coords[0] = s0;
    coords[1] = top;
    coords[2] = s1;
-   coords[3] = top;
-   coords[4] = s0;
-   coords[5] = bottom;
-   coords[6] = s1;
-   coords[7] = bottom;
+   coords[3] = bottom;
    return gl2_views_copy_into(gl, tex, v, gl->tex_info.tex, coords, false);
 }
 
@@ -7492,7 +7495,8 @@ static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
    unsigned style               = layer ? VIDEO_VIEWS_PLACEMENT_BLEND(flags)
       : RETRO_VIDEO_SCREEN_BLEND_NONE;
    GLint vp[4], sc[4];
-   GLfloat coords[8];
+   GLfloat coords[4];
+   const GLfloat *uv = coords;
    float clamp_v[4], tex_size[4], opts[4];
    math_matrix_4x4 scratch;
    const math_matrix_4x4 *mvp;
@@ -7560,11 +7564,7 @@ static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
          coords[0]   = 0.0f;
          coords[1]   = 0.0f;
          coords[2]   = u1;
-         coords[3]   = 0.0f;
-         coords[4]   = 0.0f;
-         coords[5]   = v1;
-         coords[6]   = u1;
-         coords[7]   = v1;
+         coords[3]   = v1;
          clamp_v[0]  = 0.5f / mw;
          clamp_v[1]  = 0.5f / mh;
          clamp_v[2]  = u1 - 0.5f / mw;
@@ -7588,7 +7588,7 @@ static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
    {
       src_tex              = gl->white_texture ? gl->white_texture : gl->tex_info.tex;
       restore_frame_filter = !gl->white_texture;
-      memcpy(coords, tex_coords, sizeof(coords));
+      uv = gl2_views_uv;
       clamp_v[0]  = 0.5f;
       clamp_v[1]  = 0.5f;
       clamp_v[2]  = 0.5f;
@@ -7603,7 +7603,7 @@ static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
       float tw = (float)VIDEO_SCALE_W(map->image_dims[p->view]);
       float th = (float)VIDEO_SCALE_H(map->image_dims[p->view]);
       src_tex  = (GLuint)map->image_tex[p->view];
-      memcpy(coords, gl2_tex_coords, sizeof(coords));
+      uv = gl2_views_uv_flip;
       clamp_v[0]  = 0.5f / tw;
       clamp_v[1]  = 0.5f / th;
       clamp_v[2]  = 1.0f - 0.5f / tw;
@@ -7637,11 +7637,7 @@ static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
       coords[0]   = s0;
       coords[1]   = t0;
       coords[2]   = s1;
-      coords[3]   = t0;
-      coords[4]   = s0;
-      coords[5]   = t1;
-      coords[6]   = s1;
-      coords[7]   = t1;
+      coords[3]   = t1;
       clamp_v[0]  = s0 + 0.5f / tw;
       clamp_v[1]  = MIN(t0, t1) + 0.5f / th;
       clamp_v[2]  = s1 - 0.5f / tw;
@@ -7660,7 +7656,7 @@ static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
       opts[2] = blank ? -1.0f
          : (float)(image && (map->image_argb & (1u << p->view)));
       opts[3] = (float)(!nearest);
-      gl2_views_compose_draw(gl, d->target, src_tex, coords, clamp_v,
+      gl2_views_compose_draw(gl, d->target, src_tex, uv, clamp_v,
             tex_size, vp, sc, mvp, !nearest, opts, restore_frame_filter);
       return;
    }
@@ -7689,7 +7685,7 @@ static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
       glUseProgram(gl->views.rect.prog);
       if (gl->views.rect.loc_clamp >= 0)
          glUniform4fv(gl->views.rect.loc_clamp, 1, clamp_v);
-      gl2_views_quad(gl, &gl->views.rect, mvp, coords);
+      gl2_views_quad(gl, &gl->views.rect, mvp, uv);
       glUseProgram(0);
       glDisable(GL_SCISSOR_TEST);
       if (restore_frame_filter)
@@ -8105,7 +8101,7 @@ static void gl2_views_image_draw(gl2_t *gl, struct gl2_views_draw *d,
       ready      = (!fresh && gl2_views_kept(gl, i, &v, depth))
          || gl2_views_copy_into(gl,
                gl2_views_slot(gl, i, &v, depth, fresh, false), &v,
-               picture, tex_coords, (map->image_argb & (1u << s)) != 0);
+               picture, gl2_views_uv, (map->image_argb & (1u << s)) != 0);
       gl->views.image_copied[s]     = ready ? map->image_gen[s] : 0;
       gl->views.image_copied_tex[s] = ready ? picture : 0;
       /* Kept for many draws: each copy sampled as this one asks */
@@ -8516,7 +8512,7 @@ static void gl2_views_render(gl2_t *gl,
       if (p->loc_height >= 0)
          glUniform1f(p->loc_height,
                (float)VIDEO_SCALE_H(layout->canvas_dims));
-      gl2_views_quad(gl, p, &gl->mvp_no_rot, tex_coords);
+      gl2_views_quad(gl, p, &gl->mvp_no_rot, gl2_views_uv);
    }
    else if (views_unorm)
    {
@@ -8526,7 +8522,8 @@ static void gl2_views_render(gl2_t *gl,
       glDisable(GL_BLEND);
       glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
       glBindTexture(GL_TEXTURE_2D, gl->views.stack_canvas.tex);
-      gl2_views_quad(gl, &gl->views.layer, &gl->mvp_no_rot, tex_coords);
+      glUseProgram(gl->views.layer.prog);
+      gl2_views_quad(gl, &gl->views.layer, &gl->mvp_no_rot, gl2_views_uv);
    }
 
    /* The frame's program, as the frame's own draw leaves it */
@@ -8587,14 +8584,17 @@ static void gl2_views_ui_end(gl2_t *gl, video_frame_info_t *video_info)
    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
    glBlendEquation(GL_FUNC_ADD);
    glBindTexture(GL_TEXTURE_2D, gl->views.ui.tex);
+   glUseProgram(gl->views.layer.prog);
+   gl2_views_quad_begin(gl, &gl->views.layer, &gl->mvp_no_rot, gl2_views_uv);
    for (a = 0; a < layout->num_areas; a++)
    {
       GLint vp[4];
       gl2_views_gl_rect(&layout->areas[a],
             VIDEO_SCALE_H(video_info->dims), vp);
       glViewport(vp[0], vp[1], vp[2], vp[3]);
-      gl2_views_quad(gl, &gl->views.layer, &gl->mvp_no_rot, tex_coords);
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
    }
+   gl2_views_quad_end();
    glUseProgram(0);
    glDisable(GL_BLEND);
    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -8656,7 +8656,8 @@ static void gl2_window_ui_quad(gl2_t *gl, unsigned dims)
    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
    glBlendEquation(GL_FUNC_ADD);
    glBindTexture(GL_TEXTURE_2D, gl->windows.ui.tex);
-   gl2_views_quad(gl, &gl->views.layer, &gl->mvp_no_rot, tex_coords);
+   glUseProgram(gl->views.layer.prog);
+   gl2_views_quad(gl, &gl->views.layer, &gl->mvp_no_rot, gl2_views_uv);
    glUseProgram(0);
    glDisable(GL_BLEND);
    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);

@@ -92,7 +92,7 @@ struct gl2_views_prog
 {
    GLuint prog;
    GLint  loc_mvp;
-   GLint  loc_tex;
+   GLint  loc_uv;
    GLint  loc_clamp;
    GLint  loc_height;
    GLint  loc_tex_size;

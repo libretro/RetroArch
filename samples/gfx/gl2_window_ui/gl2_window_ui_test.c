@@ -84,8 +84,9 @@ static void fake_uniform_matrix_4fv(GLint l, GLsizei c, GLboolean t,
 static void fake_uniform_1i(GLint l, GLint v) { (void)l; (void)v; }
 static void fake_uniform_1f(GLint l, GLfloat v) { (void)l; (void)v; }
 static void fake_bind_buffer(GLenum t, GLuint id) { (void)t; (void)id; }
+static unsigned buffer_uploads;
 static void fake_buffer_data(GLenum t, GLsizeiptr s, const void *d,
-      GLenum u) { (void)t; (void)s; (void)d; (void)u; }
+      GLenum u) { (void)t; (void)s; (void)d; (void)u; buffer_uploads++; }
 static void fake_vertex_attrib_array(GLuint i) { (void)i; }
 static void fake_vertex_attrib_pointer(GLuint i, GLint s, GLenum t,
       GLboolean n, GLsizei st, const void *p)
@@ -590,8 +591,12 @@ static bool fake_set_mvp(void *shader_data, const void *mat_data)
 { (void)shader_data; (void)mat_data; return true; }
 static void fake_blend_color(GLclampf r, GLclampf g, GLclampf b, GLclampf a)
 { (void)r; (void)g; (void)b; (void)a; }
+static GLfloat copy_uv[4];
 static void fake_uniform_4fv(GLint loc, GLsizei count, const GLfloat *v)
-{ (void)loc; (void)count; (void)v; }
+{
+   if (loc == 123 && count == 1)
+      memcpy(copy_uv, v, sizeof(copy_uv));
+}
 
 static GLuint copy_prog_used;
 static void record_use_program(GLuint p)
@@ -627,6 +632,9 @@ static void test_views_copy_argb_alpha(void)
    gl.views.layer.prog      = 22;
    gl.views.rect.loc_clamp  = -1;
    gl.views.layer.loc_clamp = -1;
+   gl.views.layer.loc_uv    = 123;
+   gl.views.layer.loc_mvp   = -1;
+   buffer_uploads           = 0;
    memset(&layout, 0, sizeof(layout));
    layout.num_areas         = 1;
    layout.areas[0].dims     = MAIN_DIMS;
@@ -646,6 +654,9 @@ static void test_views_copy_argb_alpha(void)
          MAIN_DIMS, &picks, false);
    CHECK(copy_prog_used == 22,
          "ARGB8888 image history copy uses layer.prog to keep alpha");
+   CHECK(!buffer_uploads && copy_uv[0] == 0 && copy_uv[1] == 0
+         && copy_uv[2] == 1 && copy_uv[3] == 1,
+         "full image copy sets the UV bounds without streaming vertices");
 
    vi.views.image_argb   = 0;
    vi.views.image_gen[2] = 2;
