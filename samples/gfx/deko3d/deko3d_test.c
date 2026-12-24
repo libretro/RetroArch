@@ -32,6 +32,7 @@
 #endif
 
 #include "../../../gfx/drivers/deko3d.c"
+#include "../matrix_reference.h"
 #include "../../../menu/drivers/xmb_effects.h"
 
 #ifdef __SWITCH2__
@@ -1101,7 +1102,7 @@ static void lane_meshes(void)
    uint8_t row[484 * 4];
    uint32_t *px   = (uint32_t*)calloc(484 * 256, 4);
    unsigned n     = 150000, live, i;
-   math_matrix_4x4 m, want;
+   float want[16];
    dk3d_tex_t *t;
    DkGpuAddr kept;
    dk3d_t *dk     = driver_new(256, 224, true);
@@ -1136,8 +1137,7 @@ static void lane_meshes(void)
    vfi.menu_st_flags = MENU_ST_FLAG_ALIVE;
    menu_draws        = draws_meshes;
    frame(dk, NULL, 0, 0, 0);
-   memcpy(m.data, mesh_m, sizeof(mesh_m));
-   matrix_4x4_multiply(want, dk->mvp_default, m);
+   test_matrix_product(want, dk->mvp_default.data, mesh_m);
    CHECK(mesh_ok[0] && mesh_ok[1] && mesh_ok[2], "a mesh refused");
    CHECK(mesh_ops[0].vs == DK3D_MESH_VSH && mesh_ops[0].fs == DK3D_MENU_FSH
          && mesh_ops[0].stride == sizeof(gfx_display_mesh_vertex_t)
@@ -1152,7 +1152,7 @@ static void lane_meshes(void)
          && !memcmp((const void*)(uintptr_t)mesh_ops[0].vbo, mesh_v, sizeof(mesh_v))
          && !memcmp((const void*)(uintptr_t)mesh_ops[0].ibo, mesh_i, sizeof(mesh_i)),
          "a kept mesh's vertices and indices");
-   CHECK(!memcmp(mesh_ops[0].ubo_v, want.data, 64)
+   CHECK(!memcmp(mesh_ops[0].ubo_v, want, 64)
          && !memcmp(mesh_ops[0].ubo_v + 16, mesh_tint, 16),
          "a mesh's matrix and tint");
    CHECK(mesh_ops[0].blend_on && mesh_ops[0].blend.srcColorBlendFactor

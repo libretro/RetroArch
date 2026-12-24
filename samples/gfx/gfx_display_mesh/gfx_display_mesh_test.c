@@ -38,6 +38,7 @@
 #include <features/features_cpu.h>
 
 #include "gfx/gfx_display.h"
+#include "../matrix_reference.h"
 #include "gfx/common/menu_ribbon.h"
 #include "gfx/common/menu_bloom.h"
 #include "gfx/video_driver.h"
@@ -877,7 +878,7 @@ static void test_rotate_z(gfx_display_t *display)
       MAT_ELEM_4X4(rot, 1, 1) = c;
       MAT_ELEM_4X4(rot, 2, 2) = 1;
       MAT_ELEM_4X4(rot, 3, 3) = 1;
-      matrix_4x4_multiply(expected, rot, base);
+      test_matrix_product(expected.data, rot.data, base.data);
       memset(&result, 0, sizeof(result));
       gfx_display_rotate_z(display, &result, c, s, &base);
       for (j = 0; j < 16; j++)

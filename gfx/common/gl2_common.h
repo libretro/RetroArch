@@ -26,7 +26,7 @@
 #include "../../config.h"
 #endif
 
-#include <gfx/math/matrix_4x4.h>
+#include <gfx/math/matrix_types.h>
 #include <gfx/scaler/scaler.h>
 #include <glsym/glsym.h>
 #include <formats/image.h>

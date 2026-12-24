@@ -29,7 +29,7 @@
 #include <file/archive_mount.h>
 #include <file/file_path.h>
 #include <formats/image.h>
-#include <gfx/math/matrix_4x4.h>
+#include <gfx/math/matrix_types.h>
 #include <string/stdstring.h>
 #include <lists/dir_list.h>
 #include <encodings/utf.h>
@@ -3520,22 +3520,6 @@ static void materialui_init_browser_icons(materialui_handle_t *mui, uint32_t *sc
          materialui_submit_mask(surface, &img, scratch);
       }
    }
-}
-
-/* Borrow only within the current viewport. Keep the historical zero
- * matrix for drivers handling transforms or providing no default MVP. */
-static INLINE math_matrix_4x4 *materialui_icon_mvp(
-      gfx_display_t *disp, void *userdata)
-{
-   static math_matrix_4x4 zero = {{0}};
-   gfx_display_ctx_driver_t *ctx = disp->dispctx;
-   if (ctx && !ctx->handles_transform && ctx->get_default_mvp)
-   {
-      math_matrix_4x4 *base = (math_matrix_4x4*)ctx->get_default_mvp(userdata);
-      if (base)
-         return base;
-   }
-   return &zero;
 }
 
 static MUI_NOINLINE void materialui_draw_icon(
@@ -9050,7 +9034,7 @@ static void materialui_sort_switch(void *data, video_frame_info_t *info,
          x, y, size, on, materialui_control_position(progress, on, 160.0f),
          on ? mui->colors.list_switch_on : mui->colors.list_switch_off,
          on ? mui->colors.list_switch_on_background : mui->colors.list_switch_off_background,
-         false, false, materialui_icon_mvp(disp, info->userdata));
+         false, false, gfx_display_icon_mvp(disp, info->userdata));
 }
 
 static void materialui_render_switch_icon(
@@ -9211,7 +9195,7 @@ static void materialui_render_default_layout(
       1.0f, 1.0f, 1.0f, 1.0f,
    };
 
-   mymat = materialui_icon_mvp(p_disp, userdata);
+   mymat = gfx_display_icon_mvp(p_disp, userdata);
 
    /* Initial ticker configuration
     * > Note: ticker is only used for labels/values,
@@ -9907,7 +9891,7 @@ static void materialui_render_menu_entry_playlist_list(
    settings_t *settings       = config_get_ptr();
    gfx_display_t *p_disp      = disp_get_ptr();
 
-   mymat = materialui_icon_mvp(p_disp, userdata);
+   mymat = gfx_display_icon_mvp(p_disp, userdata);
 
    /* Initial ticker configuration
     * > Note: ticker is only used for labels,
@@ -10107,7 +10091,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
    gfx_display_t *p_disp   = disp_get_ptr();
    settings_t *settings    = config_get_ptr();
 
-   mymat = materialui_icon_mvp(p_disp, userdata);
+   mymat = gfx_display_icon_mvp(p_disp, userdata);
 
    /* Initial ticker configuration
     * > Note: ticker is only used for labels */
@@ -10349,7 +10333,7 @@ static void materialui_render_menu_entry_savestate_list(
          && ((divider_y + (mui->entry_divider_width * 2)) <
                (video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height));
 
-   mymat = materialui_icon_mvp(p_disp, userdata);
+   mymat = gfx_display_icon_mvp(p_disp, userdata);
 
    entry_value             = entry->value;
    entry_type              = entry->type;
@@ -10646,7 +10630,7 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
        || (background_height <= 0))
       return;
 
-   mymat = materialui_icon_mvp(p_disp, userdata);
+   mymat = gfx_display_icon_mvp(p_disp, userdata);
 
    /* Draw sidebar background
     * > Surface */
@@ -10919,7 +10903,7 @@ static void materialui_render_selected_entry_aux_savestate_list(
        || (background_height <= 0))
       return;
 
-   mymat = materialui_icon_mvp(p_disp, userdata);
+   mymat = gfx_display_icon_mvp(p_disp, userdata);
 
    /* Draw sidebar background
     * > Surface */
@@ -11043,7 +11027,7 @@ static void materialui_render_browser_pane(materialui_handle_t *mui,
       materialui_node_t *node = (materialui_node_t*)item->userdata;
       if (node && node->layout.icon_type == MUI_ICON_TYPE_INTERNAL)
       {
-         math_matrix_4x4 *mat = materialui_icon_mvp(disp, userdata);
+         math_matrix_4x4 *mat = gfx_display_icon_mvp(disp, userdata);
          materialui_draw_icon(userdata, disp, dims, mui->icon_size,
                GFX_SURFACE_HANDLE(mui->textures.list[node->layout.icon_texture_index]),
                x + (int)(width - mui->icon_size) / 2,
@@ -11129,7 +11113,7 @@ static void materialui_render_empty_message(materialui_handle_t *mui,
    if (bottom - top >= icon + gap + line)
    {
       int icon_y = top + (bottom - top - icon - gap - line) / 2;
-      math_matrix_4x4 *mat = materialui_icon_mvp(p_disp, userdata);
+      math_matrix_4x4 *mat = gfx_display_icon_mvp(p_disp, userdata);
       materialui_draw_icon(userdata, p_disp, video_dims, icon,
             GFX_SURFACE_HANDLE(mui->textures.list[texture]),
             center - icon / 2, icon_y, 0, 1, mui->colors.list_icon, mat);
@@ -11425,7 +11409,7 @@ static void materialui_draw_indicator_internal(materialui_handle_t *mui,
       return;
    }
    if (!mat)
-      mat = materialui_icon_mvp(disp, userdata);
+      mat = gfx_display_icon_mvp(disp, userdata);
    manage_blend = manage_blend && !disp->blend_on;
    if (manage_blend)
       gfx_display_blend_begin(disp->dispctx, userdata);
@@ -13505,14 +13489,14 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
       if (!texture)
          return false;
       materialui_draw_icon(userdata,disp,dims,size,texture,cx-size/2,cy-size/2,
-            0,1,ink,materialui_icon_mvp(disp,userdata));
+            0,1,ink,gfx_display_icon_mvp(disp,userdata));
       return true;
    }
    hex32_to_rgba_normalized(0x003735, ink, 1.0f);
    if (paused)
       materialui_draw_icon(userdata, disp, dims, size,
             GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_RESUME]),
-            cx - size / 2, cy - size / 2, 0, 1, ink, materialui_icon_mvp(disp, userdata));
+            cx - size / 2, cy - size / 2, 0, 1, ink, gfx_display_icon_mvp(disp, userdata));
    else
    {
       int bar = MAX(1, size / 7);
@@ -13593,7 +13577,7 @@ static void materialui_popup_draw(materialui_handle_t *mui, gfx_display_t *disp,
          materialui_draw_icon(userdata, disp, dims, icon,
                GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CHECKMARK]),
                check_x, mid - icon / 2, 0, 1, mui->colors.popup_ink,
-               materialui_icon_mvp(disp, userdata));
+               gfx_display_icon_mvp(disp, userdata));
       if (palette)
       {
          unsigned w = popup->row_height;
@@ -13650,7 +13634,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
 {
    int list_x_offset;
    bool grouped;
-   math_matrix_4x4 mymat    = {{ 0.0f }};
+   math_matrix_4x4 *mymat;
    materialui_handle_t *mui       = (materialui_handle_t*)data;
    gfx_display_t *p_disp          = disp_get_ptr();
    video_driver_state_t *video_st = video_state_get_ptr();
@@ -13731,13 +13715,6 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    {
       uint32_t ctx_gen = mui->context_generation;
 
-   if (p_disp->dispctx && !p_disp->dispctx->handles_transform)
-   {
-      float cosine     = 1.0f; /* cos(rad)  = cos(0)  = 1.0f */
-      float sine       = 0.0f; /* sine(rad) = sine(0) = 0.0f */
-      gfx_display_rotate_z(p_disp, &mymat, cosine, sine, userdata);
-   }
-
    if (video_st->current_video && video_st->current_video->set_viewport)
       video_st->current_video->set_viewport(
             video_st->data, video_info->dims, true, false);
@@ -13747,6 +13724,8 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    /* Guard: bail if context was destroyed after we started */
    if (ctx_gen != mui->context_generation)
       return;
+
+   mymat = gfx_display_icon_mvp(p_disp, userdata);
 
    /* Use one layout snapshot for both texture selection and drawing.
     * Media controls can change bar visibility at the start of a frame. */
@@ -14020,12 +13999,12 @@ draw_viewer:
    {
       materialui_render_header(mui, tex_list, menu_st, menu_list,
             video_info, p_disp, userdata,
-            nav_dims, &mymat);
+            nav_dims, mymat);
 
       /* Draw navigation bar */
       if (nav_dims)
          materialui_render_nav_bar(mui, tex_list, p_disp, userdata,
-               video_info->dims, &mymat);
+               video_info->dims, mymat);
    }
 
    /* Flush second layer of text
@@ -14080,7 +14059,7 @@ draw_viewer:
             p_disp,
             userdata, video_info->dims,
             video_height / 4, text, true, true,
-            &mymat);
+            mymat);
 
       materialui_draw_keyboard(mui, p_disp, userdata, video_info->dims,
             menu_st->osk_grid, input_driver_keyboard_textbox_focus()
@@ -14113,7 +14092,7 @@ draw_viewer:
             p_disp,
             userdata, video_info->dims,
             video_height / 2, video_info->menu.msgbox, false, false,
-            &mymat);
+            mymat);
 
       /* Flush message box text
        * > Message box only uses list font */

@@ -65,7 +65,7 @@
 #endif
 
 #include <defines/d3d_defines.h>
-#include <gfx/math/matrix_4x4.h>
+#include <gfx/math/matrix_types.h>
 #include "../common/d3d_common.h"
 
 #include "../../configuration.h"

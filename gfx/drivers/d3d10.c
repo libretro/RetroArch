@@ -30,6 +30,7 @@
 #include <math.h>
 
 #include <retro_inline.h>
+#include "../common/video_mvp.h"
 #include <boolean.h>
 #include <retro_math.h>
 #include <string/stdstring.h>
@@ -2055,8 +2056,6 @@ static bool gfx_display_d3d10_mesh_draw_static(void *data, unsigned video_dims,
       float tint[4];
       float music[8];
    } *ubo;
-   /* The caller's MVP, read in place */
-   struct { const float *data; } user;
    void *mapped             = NULL;
    D3D10BlendState blend    = NULL;
    FLOAT blend_factor[4];
@@ -2094,8 +2093,7 @@ static bool gfx_display_d3d10_mesh_draw_static(void *data, unsigned video_dims,
                D3D10_MAP_WRITE_DISCARD, 0, &mapped)) || !mapped)
       return false;
    ubo = (struct mesh_ubo*)mapped;
-   user.data = mvp;
-   matrix_4x4_multiply(ubo->mvp, d3d10->ubo_values.mvp, user);
+   video_mvp_unit_mesh(ubo->mvp.data, mvp);
    memcpy(ubo->tint, tint, sizeof(ubo->tint));
    memset(ubo->music, 0, sizeof(ubo->music));
    if (mesh->music)
@@ -2974,12 +2972,6 @@ static void d3d10_set_filtering(void* data, unsigned index, bool smooth, bool ct
 
 static void d3d10_gfx_set_rotation(void* data, unsigned rotation)
 {
-   static math_matrix_4x4 rot     = {
-      { 0.0f,     0.0f,    0.0f,    0.0f ,
-        0.0f,     0.0f,    0.0f,    0.0f ,
-        0.0f,     0.0f,    0.0f,    0.0f ,
-        0.0f,     0.0f,    0.0f,    1.0f }
-   };
    float radians, cosine, sine;
    void* mapped_ubo      = NULL;
    d3d10_video_t*  d3d10 = (d3d10_video_t*)data;
@@ -2990,11 +2982,8 @@ static void d3d10_gfx_set_rotation(void* data, unsigned rotation)
    radians                 = rotation * (M_PI / 2.0f);
    cosine                  = cosf(radians);
    sine                    = sinf(radians);
-   MAT_ELEM_4X4(rot, 0, 0) = cosine;
-   MAT_ELEM_4X4(rot, 0, 1) = -sine;
-   MAT_ELEM_4X4(rot, 1, 0) = sine;
-   MAT_ELEM_4X4(rot, 1, 1) = cosine;
-   matrix_4x4_multiply(d3d10->mvp, rot, d3d10->ubo_values.mvp);
+   video_mvp_affine(d3d10->mvp.data, d3d10->ubo_values.mvp.data,
+         cosine, -sine, sine, cosine, 0, 0, 0);
 
    if (FAILED(d3d10->frame.ubo->lpVtbl->Map(d3d10->frame.ubo,
                D3D10_MAP_WRITE_DISCARD, 0, (void**)&mapped_ubo)))
@@ -4042,7 +4031,7 @@ static void *d3d10_gfx_init(const video_info_t* video)
 
    d3d10->menu.texture.desc.Usage  = D3D10_USAGE_DEFAULT;
 
-   matrix_4x4_ortho(d3d10->ubo_values.mvp, 0.0f, 1.0f, 0.0f, 1.0f, -1.0f, 1.0f);
+   video_mvp_ortho(d3d10->ubo_values.mvp.data, 0.0f, 1.0f, 0.0f, 1.0f, -1.0f, 1.0f);
 
    d3d10->ubo_values.OutputSize.width  = d3d10->viewport.Width;
    d3d10->ubo_values.OutputSize.height = d3d10->viewport.Height;

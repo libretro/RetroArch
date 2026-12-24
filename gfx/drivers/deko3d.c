@@ -46,7 +46,8 @@
 #endif
 
 #include <encodings/utf.h>
-#include <gfx/math/matrix_4x4.h>
+#include <gfx/math/matrix_types.h>
+#include "../common/video_mvp.h"
 #include <libretro_deko3d.h>
 
 #ifdef HAVE_MENU
@@ -1575,7 +1576,6 @@ static bool gfx_display_dk3d_mesh_draw(void *data, unsigned video_dims,
    dk3d_t *dk    = (dk3d_t*)data;
    dk3d_tex_t *t = (dk3d_tex_t*)texture;
    dk3d_mesh_ubo_t ubo;
-   math_matrix_4x4 user;
    DkShader const *shaders[2];
    DkVtxBufferState vb;
    DkPrimitive prim;
@@ -1607,8 +1607,7 @@ static bool gfx_display_dk3d_mesh_draw(void *data, unsigned video_dims,
          return false;
    }
 
-   memcpy(user.data, mvp, sizeof(user.data));
-   matrix_4x4_multiply(ubo.mvp, dk->mvp_default, user);
+   video_mvp_unit_mesh(ubo.mvp.data, mvp);
    memcpy(ubo.tint, tint, sizeof(ubo.tint));
    memset(ubo.music, 0, sizeof(ubo.music));
    if (mesh->music)
@@ -2868,7 +2867,7 @@ static void *dk3d_init(const video_info_t *video)
    dk->vp.full_dims     = dk->surface_dims;
    dk->vp.dims          = dk->surface_dims;
    /* ortho over the unit square, bottom-up */
-   matrix_4x4_ortho(dk->mvp_default, 0.0f, 1.0f, 0.0f, 1.0f, -1.0f, 1.0f);
+   video_mvp_ortho(dk->mvp_default.data, 0.0f, 1.0f, 0.0f, 1.0f, -1.0f, 1.0f);
 
    dkDeviceMakerDefaults(&dm);
    dm.flags   = DkDeviceFlags_DepthZeroToOne | DK3D_ORIGIN;

@@ -3,7 +3,7 @@
 
 #include <switch.h>
 #include <gfx/scaler/scaler.h>
-#include <gfx/math/matrix_4x4.h>
+#include <gfx/math/matrix_types.h>
 
 #ifdef HAVE_EGL
 #include "../common/egl_common.h"

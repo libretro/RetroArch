@@ -43,6 +43,7 @@
 #include <glsym/glsym.h>
 #include <string/stdstring.h>
 #include <retro_math.h>
+#include "../common/video_mvp.h"
 #include <retro_atomic.h>
 
 #include "../../configuration.h"
@@ -1943,9 +1944,6 @@ static bool gfx_display_gl3_mesh_draw_static(void *data, unsigned video_dims,
 {
    /* The vertex stage's UBO, flattened: a mat4, then a vec4 */
    float ubo[28];
-   /* The caller's MVP read in place, the product written into ubo */
-   struct { const float *data; } user;
-   struct { float *data; } out;
    gl3_t *gl = (gl3_t*)data;
    GLboolean blend;
    int slot = -1, stream_slot = -1;
@@ -1970,9 +1968,7 @@ static bool gfx_display_gl3_mesh_draw_static(void *data, unsigned video_dims,
       ibo = gl->meshes[slot].ibo;
    }
 
-   user.data = mvp;
-   out.data  = ubo;
-   matrix_4x4_multiply(out, gl->mvp_no_rot, user);
+   video_mvp_mesh(ubo, gl->mvp_no_rot.data, mvp, 0);
    memcpy(ubo + 16, tint, 4 * sizeof(float));
    if (mesh->music)
    {
@@ -3415,16 +3411,10 @@ static bool gl3_recreate_fbo(
 static void gl3_set_projection(gl3_t *gl,
       const struct video_ortho *ortho, bool allow_rotate)
 {
-   static math_matrix_4x4 rot     = {
-      { 0.0f,     0.0f,    0.0f,    0.0f ,
-        0.0f,     0.0f,    0.0f,    0.0f ,
-        0.0f,     0.0f,    0.0f,    0.0f ,
-        0.0f,     0.0f,    0.0f,    1.0f }
-   };
    float radians, cosine, sine;
 
    /* Calculate projection. */
-   matrix_4x4_ortho(gl->mvp_no_rot, ortho->left, ortho->right,
+   video_mvp_ortho(gl->mvp_no_rot.data, ortho->left, ortho->right,
                     ortho->bottom, ortho->top, ortho->znear, ortho->zfar);
 
    if (!allow_rotate)
@@ -3436,11 +3426,8 @@ static void gl3_set_projection(gl3_t *gl,
    radians                 = M_PI * gl->rotation / 180.0f;
    cosine                  = cosf(radians);
    sine                    = sinf(radians);
-   MAT_ELEM_4X4(rot, 0, 0) = cosine;
-   MAT_ELEM_4X4(rot, 0, 1) = -sine;
-   MAT_ELEM_4X4(rot, 1, 0) = sine;
-   MAT_ELEM_4X4(rot, 1, 1) = cosine;
-   matrix_4x4_multiply(gl->mvp, rot, gl->mvp_no_rot);
+   video_mvp_affine(gl->mvp.data, gl->mvp_no_rot.data,
+         cosine, -sine, sine, cosine, 0, 0, 0);
 
    memcpy(gl->mvp_no_rot_yflip.data, gl->mvp_no_rot.data, sizeof(gl->mvp_no_rot.data));
    MAT_ELEM_4X4(gl->mvp_no_rot_yflip, 1, 0) *= -1.0f;
@@ -8287,7 +8274,6 @@ static void gl3_views_member_mvp(const gl3_t *gl,
    float t13                   = 0.0f;
    const math_matrix_4x4 *base = bottom_up
       ? &gl->mvp_no_rot : &gl->mvp_no_rot_yflip;
-   unsigned col;
    if (p->flags & VIDEO_VIEWS_PLACEMENT_CUT)
    {
       t00 /= p->src.width;
@@ -8297,15 +8283,8 @@ static void gl3_views_member_mvp(const gl3_t *gl,
       t03  = (1.0f - 2.0f * p->src.x) / p->src.width - 1.0f;
       t13  = (2.0f * p->src.y - 1.0f) / p->src.height + 1.0f;
    }
-   *mvp = *base;
-   for (col = 0; col < 4; col++)
-   {
-      float x = MAT_ELEM_4X4(*base, 0, col);
-      float y = MAT_ELEM_4X4(*base, 1, col);
-      float w = MAT_ELEM_4X4(*base, 3, col);
-      MAT_ELEM_4X4(*mvp, 0, col) = t00 * x + t01 * y + t03 * w;
-      MAT_ELEM_4X4(*mvp, 1, col) = t10 * x + t11 * y + t13 * w;
-   }
+   video_mvp_affine(mvp->data, base->data,
+         t00, t01, t10, t11, t03, t13, 1);
 }
 
 static void gl3_views_compose_draw(gl3_t *gl, GLuint target,
@@ -9090,15 +9069,8 @@ static void gl3_xr_turn_mvp(const gl3_t *gl, unsigned turn, bool bottom_up,
    float t11                   = turn_xy[turn & 3u][0];
    const math_matrix_4x4 *base = bottom_up
       ? &gl->mvp_no_rot : &gl->mvp_no_rot_yflip;
-   unsigned col;
-   *mvp = *base;
-   for (col = 0; col < 4; col++)
-   {
-      float x = MAT_ELEM_4X4(*base, 0, col);
-      float y = MAT_ELEM_4X4(*base, 1, col);
-      MAT_ELEM_4X4(*mvp, 0, col) = t00 * x + t01 * y;
-      MAT_ELEM_4X4(*mvp, 1, col) = t10 * x + t11 * y;
-   }
+   video_mvp_affine(mvp->data, base->data,
+         t00, t01, t10, t11, 0, 0, 1);
 }
 
 static gl3_filter_chain_t *gl3_xr_stack_chain(const gl3_t *gl,
@@ -12782,7 +12754,9 @@ static bool gfx_display_gl3_media_slang_draw(void *data, uintptr_t image,
    gl3_filter_chain_t *chain;
    struct gl3_filter_chain_texture texture;
    struct gl3_viewport vp;
-   math_matrix_4x4 mvp;
+   static const float mvp[16] = {
+      2,0,0,0, 0,-2,0,0, 0,0,-1,0, -1,1,0,1
+   };
    struct video_shader *live, *preset;
    GLint target, viewport[4], format;
    GLuint resolved;
@@ -12863,8 +12837,7 @@ static bool gfx_display_gl3_media_slang_draw(void *data, uintptr_t image,
    gl3_filter_chain_set_input_texture_history(chain, &texture, &gl->media_history);
    gl3_filter_chain_build_offscreen_passes(chain, &vp);
    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)target);
-   matrix_4x4_ortho(mvp, 0, 1, 1, 0, -1, 1);
-   gl3_filter_chain_build_viewport_pass(chain, &vp, mvp.data);
+   gl3_filter_chain_build_viewport_pass(chain, &vp, mvp);
    gl3_filter_chain_end_frame(chain);
    {
       gl_media_pool_t *pool=gl_media_pool_find(gl->media_pool,(GLuint)image);

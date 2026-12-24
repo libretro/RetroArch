@@ -26,6 +26,7 @@
 #define CINTERFACE
 
 #include <formats/image.h>
+#include "../common/video_mvp.h"
 #include <streams/image_texture_file.h>
 #include <compat/strl.h>
 #include <compat/posix_string.h>
@@ -54,7 +55,7 @@
 #include <boolean.h>
 
 #include <defines/d3d_defines.h>
-#include <gfx/math/matrix_4x4.h>
+#include <gfx/math/matrix_types.h>
 #include "../common/d3d_common.h"
 
 #include "../common/d3d9_common.h"
@@ -2647,11 +2648,9 @@ static bool d3d9_cg_renderchain_create_first_pass(
 {
    unsigned i;
    struct shader_pass pass;
-   math_matrix_4x4 ident;
+   static const math_matrix_4x4 ident = VIDEO_MVP_IDENTITY;
    unsigned fmt = (_fmt == RETRO_PIXEL_FORMAT_RGB565) ?
       D3DFMT_R5G6B5 : D3DFMT_X8R8G8B8;
-
-   matrix_4x4_identity(ident);
 
    IDirect3DDevice9_SetTransform(dev, D3DTS_WORLD, (D3DMATRIX*)&ident);
    IDirect3DDevice9_SetTransform(dev, D3DTS_VIEW,  (D3DMATRIX*)&ident);
@@ -3980,22 +3979,22 @@ static bool d3d9_cg_initialize(d3d9_video_t *d3d, const video_info_t *info)
    /* Pre-computed D3D left-handed orthographic projection (0,1,0,1,0,1) */
    {
       static const math_matrix_4x4 k_ortho = {{
-         2, 0, 0, 0,   0, 2, 0, 0,   0, 0, 1, 0,   -1, -1, 0, 1
+         2, 0, 0,-1,   0, 2, 0,-1,   0, 0, 1, 0,    0,  0, 0, 1
       }};
-      d3d->mvp_transposed = k_ortho;
-      d3d->mvp            = k_ortho;
+      /* Store in cgD3D9SetUniformMatrix order. */
+      d3d->mvp = k_ortho;
    }
 
    if (d3d->translate_x)
    {
       float vp_x = -(d3d->translate_x/(float)d3d->out_vp.Width);
-      MAT_ELEM_4X4(d3d->mvp, 0, 3) = -1.0f + vp_x - 2.0f * 1 / (0 - 1);
+      MAT_ELEM_4X4(d3d->mvp, 3, 0) = -1.0f + vp_x - 2.0f * 1 / (0 - 1);
    }
 
    if (d3d->translate_y)
    {
       float vp_y = -(d3d->translate_y/(float)d3d->out_vp.Height);
-      MAT_ELEM_4X4(d3d->mvp, 1, 3) = 1.0f + vp_y + 2.0f * 1 / (0 - 1);
+      MAT_ELEM_4X4(d3d->mvp, 3, 1) = 1.0f + vp_y + 2.0f * 1 / (0 - 1);
    }
 
    IDirect3DDevice9_SetRenderState(d3d->dev, D3DRS_CULLMODE, D3DCULL_NONE);
@@ -4802,10 +4801,8 @@ static bool d3d9_cg_frame(void *data, const void *frame,
             (CGprogram)_chain->stock_shader.vprg, "modelViewProj");
       if (cgp)
       {
-         math_matrix_4x4 transposed;
-         matrix_4x4_transpose(transposed, d3d->mvp);
-         cgD3D9SetUniformMatrix(cgp, (const D3DMATRIX*)&transposed);
-         CG_DEBUG_CHECK(_chain->cgCtx, "set_mvp_transpose SetUniformMatrix");
+         cgD3D9SetUniformMatrix(cgp, (const D3DMATRIX*)&d3d->mvp);
+         CG_DEBUG_CHECK(_chain->cgCtx, "set_mvp SetUniformMatrix");
       }
    }
 #ifdef D3D9_VIEWS

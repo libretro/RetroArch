@@ -43,7 +43,8 @@
 #include <encodings/utf.h>
 #include <compat/strl.h>
 #include <gfx/scaler/scaler.h>
-#include <gfx/math/matrix_4x4.h>
+#include <gfx/math/matrix_types.h>
+#include "../common/video_mvp.h"
 #include <formats/image.h>
 #include <streams/image_texture_file.h>
 #include <retro_inline.h>
@@ -1329,8 +1330,6 @@ static bool gfx_display_gl2_mesh_draw_static(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
 {
-   /* The caller's MVP, read in place */
-   struct { const float *data; } user;
    math_matrix_4x4 out;
    gl2_t *gl = (gl2_t*)data;
    GLboolean blend;
@@ -1354,8 +1353,7 @@ static bool gfx_display_gl2_mesh_draw_static(void *data, unsigned video_dims,
       ibo = gl->meshes[slot].ibo;
    }
 
-   user.data = mvp;
-   matrix_4x4_multiply(out, gl->mvp_no_rot, user);
+   video_mvp_mesh(out.data, gl->mvp_no_rot.data, mvp, 0);
 
    /* The whole display, as draw() sets it for a strip at the origin */
    glViewport(0, 0, VIDEO_SCALE_W(video_dims), VIDEO_SCALE_H(video_dims));
@@ -2152,16 +2150,10 @@ static bool gl2_recreate_fbo(
 static void gl2_set_projection(gl2_t *gl,
       struct video_ortho *ortho, bool allow_rotate)
 {
-   static math_matrix_4x4 rot     = {
-      { 0.0f,     0.0f,    0.0f,    0.0f ,
-        0.0f,     0.0f,    0.0f,    0.0f ,
-        0.0f,     0.0f,    0.0f,    0.0f ,
-        0.0f,     0.0f,    0.0f,    1.0f }
-   };
    float radians, cosine, sine;
 
    /* Calculate projection. */
-   matrix_4x4_ortho(gl->mvp_no_rot, ortho->left, ortho->right,
+   video_mvp_ortho(gl->mvp_no_rot.data, ortho->left, ortho->right,
          ortho->bottom, ortho->top, ortho->znear, ortho->zfar);
 
    if (!allow_rotate)
@@ -2173,11 +2165,8 @@ static void gl2_set_projection(gl2_t *gl,
    radians                 = M_PI * gl->rotation / 180.0f;
    cosine                  = cosf(radians);
    sine                    = sinf(radians);
-   MAT_ELEM_4X4(rot, 0, 0) = cosine;
-   MAT_ELEM_4X4(rot, 0, 1) = -sine;
-   MAT_ELEM_4X4(rot, 1, 0) = sine;
-   MAT_ELEM_4X4(rot, 1, 1) = cosine;
-   matrix_4x4_multiply(gl->mvp, rot, gl->mvp_no_rot);
+   video_mvp_affine(gl->mvp.data, gl->mvp_no_rot.data,
+         cosine, -sine, sine, cosine, 0, 0, 0);
 }
 
 static void gl2_set_viewport(gl2_t *gl,
@@ -7431,7 +7420,6 @@ static void gl2_views_member_mvp(const gl2_t *gl,
    float t10     = turn_xy[turn][1];
    float t11     = turn_xy[turn][0];
    float t13     = 0.0f;
-   unsigned col;
 
    if (p->flags & VIDEO_VIEWS_PLACEMENT_CUT)
    {
@@ -7442,15 +7430,8 @@ static void gl2_views_member_mvp(const gl2_t *gl,
       t03  = (1.0f - 2.0f * p->src.x) / p->src.width - 1.0f;
       t13  = (2.0f * p->src.y - 1.0f) / p->src.height + 1.0f;
    }
-   *mvp = gl->mvp_no_rot;
-   for (col = 0; col < 4; col++)
-   {
-      float x = MAT_ELEM_4X4(gl->mvp_no_rot, 0, col);
-      float y = MAT_ELEM_4X4(gl->mvp_no_rot, 1, col);
-      float w = MAT_ELEM_4X4(gl->mvp_no_rot, 3, col);
-      MAT_ELEM_4X4(*mvp, 0, col) = t00 * x + t01 * y + t03 * w;
-      MAT_ELEM_4X4(*mvp, 1, col) = t10 * x + t11 * y + t13 * w;
-   }
+   video_mvp_affine(mvp->data, gl->mvp_no_rot.data,
+         t00, t01, t10, t11, t03, t13, 1);
 }
 
 static GL2_NOINLINE void gl2_views_compose_draw(gl2_t *gl, GLuint target,

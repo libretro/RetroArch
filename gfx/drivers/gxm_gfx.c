@@ -25,10 +25,11 @@
 #include <psp2/common_dialog.h>
 
 #include <retro_inline.h>
+#include "../common/video_mvp.h"
 #include <encodings/utf.h>
 #include <string/stdstring.h>
 #include <formats/image.h>
-#include <gfx/math/matrix_4x4.h>
+#include <gfx/math/matrix_types.h>
 
 #ifdef HAVE_CONFIG_H
 #include "../../config.h"
@@ -2408,16 +2409,10 @@ static void gxm_free(void *data)
 static void gxm_set_projection(vita_video_t *vita,
       struct video_ortho *ortho, bool allow_rotate)
 {
-   static math_matrix_4x4 rot     = {
-      { 0.0f,     0.0f,    0.0f,    0.0f ,
-        0.0f,     0.0f,    0.0f,    0.0f ,
-        0.0f,     0.0f,    0.0f,    0.0f ,
-        0.0f,     0.0f,    0.0f,    1.0f }
-   };
    float radians, cosine, sine;
 
    /* Calculate projection. */
-   matrix_4x4_ortho(vita->mvp_no_rot, ortho->left, ortho->right,
+   video_mvp_ortho(vita->mvp_no_rot.data, ortho->left, ortho->right,
          ortho->bottom, ortho->top, ortho->znear, ortho->zfar);
 
    if (!allow_rotate)
@@ -2429,11 +2424,8 @@ static void gxm_set_projection(vita_video_t *vita,
    radians                 = M_PI * vita->rotation / 180.0f;
    cosine                  = cosf(radians);
    sine                    = sinf(radians);
-   MAT_ELEM_4X4(rot, 0, 0) = cosine;
-   MAT_ELEM_4X4(rot, 0, 1) = -sine;
-   MAT_ELEM_4X4(rot, 1, 0) = sine;
-   MAT_ELEM_4X4(rot, 1, 1) = cosine;
-   matrix_4x4_multiply(vita->mvp, rot, vita->mvp_no_rot);
+   video_mvp_affine(vita->mvp.data, vita->mvp_no_rot.data,
+         cosine, -sine, sine, cosine, 0, 0, 0);
 }
 
 static void gxm_set_rotation(void *data,

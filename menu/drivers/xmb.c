@@ -28,7 +28,7 @@
 #include <compat/strl.h>
 #include <formats/image.h>
 #include <string/stdstring.h>
-#include <gfx/math/matrix_4x4.h>
+#include <gfx/math/matrix_types.h>
 #include <streams/file_stream.h>
 #include <encodings/utf.h>
 #include <features/features_cpu.h>
@@ -1393,11 +1393,7 @@ static void xmb_draw_icon(
 
    /* Standalone panel draws may have no frame matrix. */
    if (!dispctx->handles_transform && !mymat)
-   {
-      memset(&mymat_tmp, 0, sizeof(mymat_tmp));
-      gfx_display_rotate_z(p_disp, &mymat_tmp, 1.0f, 0.0f, userdata);
-      mymat = &mymat_tmp;
-   }
+      mymat = gfx_display_icon_mvp(p_disp, userdata);
 
    /* Borrow the frame's default MVP unchanged for ordinary icons.
     * Left multiplication by a Z rotation and XY scale only changes
@@ -12347,7 +12343,7 @@ static void xmb_draw_settings_backdrop(xmb_handle_t *xmb,
 
 static void xmb_frame(void *data, video_frame_info_t *video_info)
 {
-   math_matrix_4x4 mymat               = {{ 0.0f }};
+   math_matrix_4x4 *mymat;
    unsigned i;
    char title_msg[128];
    char msg[1024];
@@ -12582,16 +12578,11 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
 
    selection = menu_st->selection_ptr;
 
-   if (dispctx && !dispctx->handles_transform)
-   {
-      float cosine             = 1.0f; /* cos(rad)  = cos(0)  = 1.0f */
-      float sine               = 0.0f; /* sine(rad) = sine(0) = 0.0f */
-      gfx_display_rotate_z(p_disp, &mymat, cosine, sine, userdata);
-   }
+   mymat = gfx_display_icon_mvp(p_disp, userdata);
 
    /* List icons */
    if (xmb->context_active)
-      xmb_draw_context_parent(xmb, video_info, shadows_enable, userdata, p_disp, &mymat);
+      xmb_draw_context_parent(xmb, video_info, shadows_enable, userdata, p_disp, mymat);
    else
       xmb_draw_items(
          userdata,
@@ -12607,7 +12598,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
          selection,
          xmb->categories_selection_ptr,
          &xmb_item_color[0],
-         &mymat);
+         mymat);
 
    /* Show icon thumbnail instead if enabled */
    if (     (xmb->is_quick_menu || xmb->is_playlist)
@@ -12713,7 +12704,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
       if (current_menu_icon == XMB_CURRENT_MENU_ICON_NORMAL
             && (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_ENTRY_ICONS))
          settings_parent = xmb_draw_settings_parent(xmb, video_info, p_disp,
-               userdata, &mymat, false);
+               userdata, mymat, false);
       if (!settings_parent
             && (xmb->depth > 1 || current_menu_icon == XMB_CURRENT_MENU_ICON_TITLE))
          xmb_draw_icon(
@@ -12733,7 +12724,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                1,
                &xmb_item_color[0],
                xmb->shadow_offset,
-               &mymat);
+               mymat);
 
       gfx_display_set_alpha(xmb_item_color, MIN(xmb->items_passive_alpha, xmb->alpha));
 
@@ -12757,7 +12748,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                0.5f,
                &xmb_item_color[0],
                xmb->shadow_offset,
-               &mymat);
+               mymat);
       }
    }
 
@@ -12815,7 +12806,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                   scale_factor,
                   &xmb_item_color[0],
                   xmb->shadow_offset,
-                  &mymat);
+                  mymat);
             xmb_draw_category_caption(xmb, video_info, shadows_enable,
                   i, x, y, xmb_item_color[3]);
          }
@@ -13242,12 +13233,12 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    /* Draw thumbnails: END   */
    /**************************/
    xmb_draw_context_panel(xmb, video_info, shadows_enable, userdata,
-         p_disp, selection_buf, selection, &mymat);
+         p_disp, selection_buf, selection, mymat);
 
    if (!xmb->media.view.statusbars_hidden)
    {
       title_header_max_width = xmb_draw_status(xmb, video_info, shadows_enable,
-            p_disp, userdata, &status, &mymat);
+            p_disp, userdata, &status, mymat);
 
       /* Title text */
       if (show_title_header)
@@ -13441,7 +13432,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
          xmb_render_messagebox_internal(userdata, video_info, p_disp,
                dispctx,
                video_info->dims,
-               xmb, box, draw_caret, &mymat);
+               xmb, box, draw_caret, mymat);
    }
 
    menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_XMB, xmb->font);

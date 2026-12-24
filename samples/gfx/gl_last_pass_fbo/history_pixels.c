@@ -13,7 +13,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
-#include <gfx/math/matrix_4x4.h>
+#include <gfx/math/matrix_types.h>
 #include "../../../gfx/video_driver.h"
 static unsigned draws, copies, program, show_previous, previous_index;
 static bool smooth_mode = true;

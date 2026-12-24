@@ -32,6 +32,7 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 #include <retro_inline.h>
+#include "../common/video_mvp.h"
 
 #include <formats/image.h>
 #include <compat/strl.h>
@@ -40,7 +41,7 @@
 #include <string/stdstring.h>
 #include <retro_math.h>
 #include <encodings/utf.h>
-#include <gfx/math/matrix_4x4.h>
+#include <gfx/math/matrix_types.h>
 
 #include <d3d8.h>
 
@@ -157,9 +158,7 @@ typedef struct d3d8_video
    size_t overlays_size;
    unsigned cur_mon_id;
    unsigned dev_rotation;
-   math_matrix_4x4 mvp; /* float alignment */
    math_matrix_4x4 mvp_rotate; /* float alignment */
-   math_matrix_4x4 mvp_transposed; /* float alignment */
 
    bool keep_aspect;
    bool should_resize;
@@ -457,19 +456,16 @@ static void *d3d8_texture_new(LPDIRECT3DDEVICE8 dev,
    return NULL;
 }
 
-static void d3d8_set_mvp(void *data, const void *mat_data)
+static const math_matrix_4x4 d3d8_ortho = {{
+   2,0,0,0, 0,2,0,0, 0,0,1,0, -1,-1,0,1
+}};
+
+static void d3d8_set_world(LPDIRECT3DDEVICE8 dev, const D3DMATRIX *world)
 {
-   math_matrix_4x4 matrix;
-   LPDIRECT3DDEVICE8 d3dr     = (LPDIRECT3DDEVICE8)data;
-
-   matrix_4x4_identity(matrix);
-
-   IDirect3DDevice8_SetTransform(d3dr,
-         D3DTS_PROJECTION, (D3DMATRIX*)&matrix);
-   IDirect3DDevice8_SetTransform(d3dr,
-         D3DTS_VIEW, (D3DMATRIX*)&matrix);
-   matrix_4x4_transpose(matrix, (*(const math_matrix_4x4*)mat_data));
-   IDirect3DDevice8_SetTransform(d3dr, D3DTS_WORLD, (D3DMATRIX*)&matrix);
+   static const math_matrix_4x4 identity = VIDEO_MVP_IDENTITY;
+   IDirect3DDevice8_SetTransform(dev, D3DTS_PROJECTION, (const D3DMATRIX*)&identity);
+   IDirect3DDevice8_SetTransform(dev, D3DTS_VIEW, (const D3DMATRIX*)&identity);
+   IDirect3DDevice8_SetTransform(dev, D3DTS_WORLD, world);
 }
 
 static void d3d8_set_vertices(
@@ -711,7 +707,7 @@ static void d3d8_draw_frame(d3d8_video_t *d3d, LPDIRECT3DDEVICE8 d3dr,
          D3DFVF_XYZ | D3DFVF_TEX1 | D3DFVF_DIFFUSE);
    IDirect3DDevice8_SetStreamSource(d3dr,
          0, chain->vertex_buf, sizeof(Vertex));
-   d3d8_set_mvp(d3d->dev, &d3d->mvp_rotate);
+   d3d8_set_world(d3d->dev, (const D3DMATRIX*)&d3d->mvp_rotate);
    IDirect3DDevice8_BeginScene(d3dr);
    IDirect3DDevice8_DrawPrimitive(d3dr, D3DPT_TRIANGLESTRIP, 0, 2);
    IDirect3DDevice8_EndScene(d3dr);
@@ -852,13 +848,8 @@ static void gfx_display_d3d8_draw(gfx_display_ctx_draw_t *draw,
 {
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    unsigned video_height = VIDEO_SCALE_H(video_dims);
-   static float default_mvp[] ={ 1.0f, 0.0f, 0.0f, 0.0f,
-                                 0.0f, 1.0f, 0.0f, 0.0f,
-                                 0.0f, 0.0f, 1.0f, 0.0f,
-                                 0.0f, 0.0f, 0.0f, 1.0f
-                               };
    unsigned i;
-   math_matrix_4x4 mop, m1, m2;
+   math_matrix_4x4 world;
    LPDIRECT3DVERTEXBUFFER8 vbo;
    LPDIRECT3DDEVICE8 dev;
    unsigned start                = 0;
@@ -1081,27 +1072,44 @@ static void gfx_display_d3d8_draw(gfx_display_ctx_draw_t *draw,
    IDirect3DVertexBuffer8_Unlock(vbo);
 
    if (!draw->matrix_data)
-      draw->matrix_data = &default_mvp;
+      draw->matrix_data = gfx_display_d3d8_get_default_mvp(data);
 
-   /* ugh */
-   matrix_4x4_scale(m1,       2.0,  2.0, 0);
-   matrix_4x4_translate(mop, -1.0, -1.0, 0);
-   matrix_4x4_multiply(m2, mop, m1);
-   matrix_4x4_multiply(m1,
-         *((math_matrix_4x4*)draw->matrix_data), m2);
-   matrix_4x4_scale(mop,
-         (VIDEO_SCALE_W(draw->dims)  / 2.0) / video_width,
-         (VIDEO_SCALE_H(draw->dims) / 2.0) / video_height, 0);
-   matrix_4x4_multiply(m2, mop, m1);
-   matrix_4x4_translate(mop,
-         (VIDEO_POS_X(draw->pos) + (VIDEO_SCALE_W(draw->dims)  / 2.0)) / video_width,
-         (VIDEO_POS_Y(draw->pos) + (VIDEO_SCALE_H(draw->dims) / 2.0)) / video_height,
-         0);
-   matrix_4x4_multiply(m1, mop, m2);
-   matrix_4x4_multiply(m2, d3d->mvp_transposed, m1);
-   matrix_4x4_transpose(m1, m2);
-
-   d3d8_set_mvp(dev, &m1);
+   /* Fold the unit quad, viewport and orthographic transforms into
+    * the world matrix in the order SetTransform consumes it. */
+   {
+      const float *m = (const float*)draw->matrix_data;
+      float sx = (VIDEO_SCALE_W(draw->dims) / 2.0) / video_width;
+      float sy = (VIDEO_SCALE_H(draw->dims) / 2.0) / video_height;
+      float tx = (VIDEO_POS_X(draw->pos) + VIDEO_SCALE_W(draw->dims) / 2.0) / video_width;
+      float ty = (VIDEO_POS_Y(draw->pos) + VIDEO_SCALE_H(draw->dims) / 2.0) / video_height;
+      for (i = 0; i < 4; i++)
+      {
+         float *col = world.data + 4 * i;
+         float x, y, w;
+         if (i == 2)
+         {
+            col[0] = col[1] = col[2] = col[3] = 0.0f;
+            continue;
+         }
+         if (i == 3)
+         {
+            x = -m[0] - m[4] + m[12];
+            y = -m[1] - m[5] + m[13];
+            w = -m[3] - m[7] + m[15];
+         }
+         else
+         {
+            x = 2.0f * m[4 * i];
+            y = 2.0f * m[4 * i + 1];
+            w = 2.0f * m[4 * i + 3];
+         }
+         col[0] = 2.0f * (sx * x + tx * w) - w;
+         col[1] = 2.0f * (sy * y + ty * w) - w;
+         col[2] = 0.0f;
+         col[3] = w;
+      }
+   }
+   d3d8_set_world(dev, (const D3DMATRIX*)&world);
 
    if (draw->texture)
    {
@@ -1592,9 +1600,7 @@ static void d3d8_font_render_msg(
     * (0,0) is the top-left corner.  D3D uses row-vector convention
     * (v_clip = v · M) and stores D3DMATRIX in row-major order, so
     * we write the matrix below in its natural row layout and pass
-    * it directly to SetTransform (bypassing d3d8_set_mvp which is
-    * tuned for column-major math_matrix_4x4 input from the menu
-    * draw path). */
+    * it directly to SetTransform. */
    static const D3DMATRIX topdown_ortho_d3d = {
       {{
           2.0f,  0.0f, 0.0f, 0.0f,  /* row 0 */
@@ -1603,12 +1609,6 @@ static void d3d8_font_render_msg(
          -1.0f,  1.0f, 0.0f, 1.0f   /* row 3 */
       }}
    };
-   static const math_matrix_4x4 identity = {{
-      1.0f, 0.0f, 0.0f, 0.0f,
-      0.0f, 1.0f, 0.0f, 0.0f,
-      0.0f, 0.0f, 1.0f, 0.0f,
-      0.0f, 0.0f, 0.0f, 1.0f
-   }};
 
    if (!font || !msg || !*msg)
       return;
@@ -1657,12 +1657,7 @@ static void d3d8_font_render_msg(
    /* Apply top-down ortho. SetTransform consumes a row-major
     * D3DMATRIX directly. PROJ and VIEW are forced to identity so
     * the WORLD transform alone produces clip space. */
-   IDirect3DDevice8_SetTransform(d3d->dev, D3DTS_PROJECTION,
-         (D3DMATRIX*)&identity);
-   IDirect3DDevice8_SetTransform(d3d->dev, D3DTS_VIEW,
-         (D3DMATRIX*)&identity);
-   IDirect3DDevice8_SetTransform(d3d->dev, D3DTS_WORLD,
-         &topdown_ortho_d3d);
+   d3d8_set_world(d3d->dev, &topdown_ortho_d3d);
 
    /* Refresh the atlas if the glyph cache has grown or new glyphs
     * have been emitted since the last frame. */
@@ -2326,11 +2321,6 @@ static void d3d8_set_viewport(void *data,
    int y               = 0;
    d3d8_video_t *d3d = (d3d8_video_t*)data;
 
-   /* Pre-computed transpose(ortho(0,1,0,1,0,1)) — constant */
-   static const math_matrix_4x4 k_ortho_mvp = {{
-      2, 0, 0,-1,   0, 2, 0,-1,   0, 0, 1, 0,   0, 0, 0, 1
-   }};
-
    d3d8_calculate_rect(data, &dims, &x, &y,
          force_full, allow_rotate);
 
@@ -2347,21 +2337,18 @@ static void d3d8_set_viewport(void *data,
    d3d->out_vp.MinZ   = 0.0f;
    d3d->out_vp.MaxZ   = 0.0f;
 
-   d3d->mvp = k_ortho_mvp;
-
-   /* Compute rotated MVP: transpose(ortho(0,1,0,1,0,1) * rot_z(angle))
-    * Folded into a single analytical formula. */
+   /* Store the rotated projection in SetTransform order. */
    {
       float angle = d3d->dev_rotation * (M_PI / 2.0);
       float c     = cosf(angle);
       float s     = sinf(angle);
       memset(&d3d->mvp_rotate, 0, sizeof(d3d->mvp_rotate));
       MAT_ELEM_4X4(d3d->mvp_rotate, 0, 0) =  2.0f * c;
-      MAT_ELEM_4X4(d3d->mvp_rotate, 1, 0) = -2.0f * s;
-      MAT_ELEM_4X4(d3d->mvp_rotate, 3, 0) = -c + s;
-      MAT_ELEM_4X4(d3d->mvp_rotate, 0, 1) =  2.0f * s;
+      MAT_ELEM_4X4(d3d->mvp_rotate, 0, 1) = -2.0f * s;
+      MAT_ELEM_4X4(d3d->mvp_rotate, 0, 3) = -c + s;
+      MAT_ELEM_4X4(d3d->mvp_rotate, 1, 0) =  2.0f * s;
       MAT_ELEM_4X4(d3d->mvp_rotate, 1, 1) =  2.0f * c;
-      MAT_ELEM_4X4(d3d->mvp_rotate, 3, 1) = -s - c;
+      MAT_ELEM_4X4(d3d->mvp_rotate, 1, 3) = -s - c;
       MAT_ELEM_4X4(d3d->mvp_rotate, 2, 2) =  1.0f;
       MAT_ELEM_4X4(d3d->mvp_rotate, 3, 3) =  1.0f;
    }
@@ -2446,18 +2433,6 @@ static bool d3d8_initialize(d3d8_video_t *d3d, const video_info_t *info)
 
    if (!d3d->menu_display.buffer)
       return false;
-
-   /* Pre-computed D3D left-handed orthographic projection (0,1,0,1,0,1) */
-   {
-      static const math_matrix_4x4 k_ortho_transposed = {{
-         2, 0, 0, 0,   0, 2, 0, 0,   0, 0, 1, 0,   -1, -1, 0, 1
-      }};
-      static const math_matrix_4x4 k_ortho = {{
-         2, 0, 0,-1,   0, 2, 0,-1,   0, 0, 1, 0,   0, 0, 0, 1
-      }};
-      d3d->mvp_transposed = k_ortho_transposed;
-      d3d->mvp            = k_ortho;
-   }
 
    IDirect3DDevice8_SetRenderState(d3d->dev, D3DRS_CULLMODE, D3DCULL_NONE);
 
@@ -3846,7 +3821,7 @@ static bool d3d8_frame(void *data, const void *frame,
 #ifdef HAVE_MENU
    if (d3d->menu && d3d->menu->enabled)
    {
-      d3d8_set_mvp(d3d->dev, &d3d->mvp);
+      d3d8_set_world(d3d->dev, (const D3DMATRIX*)&d3d8_ortho);
 #ifdef D3D8_VIEWS
       if (views || views_ui)
          d3d8_views_menu_viewport(d3d, video_info->dims);
@@ -3872,7 +3847,7 @@ static bool d3d8_frame(void *data, const void *frame,
    /* Touch overlays would straddle both eyes. */
    if (d3d->overlays_enabled && !views_per_eye)
    {
-      d3d8_set_mvp(d3d->dev, &d3d->mvp);
+      d3d8_set_world(d3d->dev, (const D3DMATRIX*)&d3d8_ortho);
       for (i = 0; i < d3d->overlays_size; i++)
          d3d8_overlay_render(d3d, width, height, &d3d->overlays[i], true);
    }
@@ -3978,7 +3953,7 @@ static bool d3d8_read_viewport(void *data, uint8_t *buffer, bool is_idle)
    else
 #endif
    {
-      d3d8_set_mvp(d3d->dev, &d3d->mvp_rotate);
+      d3d8_set_world(d3d->dev, (const D3DMATRIX*)&d3d->mvp_rotate);
       d3d8_draw_frame(d3d, d3d->dev, chain);
    }
    if (     SUCCEEDED(IDirect3DSurface8_GetDesc(back, &desc))

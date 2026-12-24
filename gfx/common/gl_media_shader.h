@@ -294,7 +294,9 @@ static bool gl_media_shader_draw(gl_media_shader_t **state, void *driver,
    struct video_tex_info original, input, feedback;
    video_shader_ctx_params_t params;
    struct video_coords coords;
-   math_matrix_4x4 mvp;
+   static const math_matrix_4x4 mvp = {{
+      2,0,0,0, 0,2,0,0, 0,0,-1,0, -1,-1,0,1
+   }};
    GLint target, viewport[4], old_filter[4], old_texture, max_size;
    GLfloat clear[4];
    GLboolean blend, scissor;
@@ -347,7 +349,6 @@ static bool gl_media_shader_draw(gl_media_shader_t **state, void *driver,
    coords.vertex = vertices;
    coords.color = white;
    coords.lut_tex_coord = original.coord;
-   matrix_4x4_ortho(mvp, 0, 1, 0, 1, -1, 1);
    if (!managed || s->history_source != texture || s->history_count != history)
       s->history_copies = 0;
    if (colour_rows && memcmp(s->history_colour, colour_rows, sizeof(s->history_colour)))

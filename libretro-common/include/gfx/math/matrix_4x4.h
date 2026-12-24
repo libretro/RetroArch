@@ -28,19 +28,9 @@
 #include <math.h>
 #include <gfx/math/vector_3.h>
 
-/* Column-major matrix (OpenGL-style).
- * Reimplements functionality from FF OpenGL pipeline to be able
- * to work on GLES 2.0 and modern GL variants.
- */
-
-#define MAT_ELEM_4X4(mat, row, column) ((mat).data[4 * (column) + (row)])
+#include <gfx/math/matrix_types.h>
 
 RETRO_BEGIN_DECLS
-
-typedef struct math_matrix_4x4
-{
-   float data[16];
-} math_matrix_4x4;
 
 #define matrix_4x4_copy(dst, src) \
    MAT_ELEM_4X4(dst, 0, 0) = MAT_ELEM_4X4(src, 0, 0); \

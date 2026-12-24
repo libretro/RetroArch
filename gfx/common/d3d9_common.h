@@ -19,7 +19,7 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 #include <retro_inline.h>
-#include <gfx/math/matrix_4x4.h>
+#include <gfx/math/matrix_types.h>
 #include <features/features_cpu.h>
 
 #ifndef _XBOX

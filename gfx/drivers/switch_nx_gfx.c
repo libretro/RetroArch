@@ -40,10 +40,11 @@
 #include <math.h>
 
 #include <retro_inline.h>
+#include "../common/video_mvp.h"
 #include <retro_math.h>
 #include <formats/image.h>
 #include <encodings/utf.h>
-#include <gfx/math/matrix_4x4.h>
+#include <gfx/math/matrix_types.h>
 
 #include <gfx/scaler/scaler.h>
 #include <gfx/scaler/pixconv.h>
@@ -3519,7 +3520,6 @@ static bool gfx_display_switch_mesh_draw(void *data, unsigned video_dims,
    sw_surf_t *tex     = (sw_surf_t*)texture;
    nxg_t *g           = sw ? (nxg_t*)sw->gpu : NULL;
    nxg_mesh_ubo_t ubo;
-   math_matrix_4x4 user;
    uint64_t iova;
    uint32_t handle, sc[2], *c0, *c;
    float w, h;
@@ -3552,8 +3552,7 @@ static bool gfx_display_switch_mesh_draw(void *data, unsigned video_dims,
                mesh->vertex_count, (gfx_display_mesh_vertex_t*)p))
          return false;
    }
-   memcpy(user.data, mvp, sizeof(user.data));
-   matrix_4x4_multiply(ubo.mvp, sw->mvp, user);
+   video_mvp_unit_mesh(ubo.mvp.data, mvp);
    memcpy(ubo.tint, tint, sizeof(ubo.tint));
    memset(ubo.music, 0, sizeof(ubo.music));
    if (mesh->music)
@@ -4736,7 +4735,7 @@ static void *switch_init(const video_info_t *video)
         return NULL;
 
    sw->win = nwindowGetDefault();
-   matrix_4x4_ortho(sw->mvp, 0.0f, 1.0f, 0.0f, 1.0f, -1.0f, 1.0f);
+   video_mvp_ortho(sw->mvp.data, 0.0f, 1.0f, 0.0f, 1.0f, -1.0f, 1.0f);
 
     sw->vp.pos          = VIDEO_POS_PACK(0, 0);
     sw->o_dims          = video->dims;

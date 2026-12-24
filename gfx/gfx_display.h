@@ -27,7 +27,8 @@
 #include "gfx_mesh_types.h"
 #include <retro_common_api.h>
 #include <formats/image.h>
-#include <gfx/math/matrix_4x4.h>
+#include <retro_inline.h>
+#include <gfx/math/matrix_types.h>
 #include <retro_atomic.h>
 
 #include "../retroarch.h"
@@ -687,6 +688,22 @@ void gfx_display_draw_texture_slice(
       unsigned dims,
       float *color, unsigned offset, float scale_factor, uintptr_t texture,
       math_matrix_4x4 *mymat);
+
+/* Borrow only within the current viewport. Keep the historical zero
+ * matrix for drivers handling transforms or providing no default MVP. */
+static INLINE math_matrix_4x4 *gfx_display_icon_mvp(
+      gfx_display_t *disp, void *userdata)
+{
+   static math_matrix_4x4 zero = {{0}};
+   gfx_display_ctx_driver_t *ctx = disp->dispctx;
+   if (ctx && !ctx->handles_transform && ctx->get_default_mvp)
+   {
+      math_matrix_4x4 *base = (math_matrix_4x4*)ctx->get_default_mvp(userdata);
+      if (base)
+         return base;
+   }
+   return &zero;
+}
 
 void gfx_display_rotate_z(gfx_display_t *p_disp,
       math_matrix_4x4 *matrix, float cosine, float sine, void *data);

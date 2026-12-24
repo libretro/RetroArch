@@ -32,6 +32,7 @@
 #include <limits.h>
 
 #include <retro_inline.h>
+#include "../common/video_mvp.h"
 #include <boolean.h>
 #include <retro_math.h>
 
@@ -871,7 +872,7 @@ typedef struct
    uint64_t              mesh_draws;
    D3D11Buffer           mesh_stream;
    unsigned              mesh_stream_capacity;
-   math_matrix_4x4       mvp, mvp_no_rot, identity;
+   math_matrix_4x4       mvp, identity;
    struct video_viewport vp;
    D3D11_VIEWPORT        viewport;
    D3D11_RECT            scissor;
@@ -2503,8 +2504,6 @@ static bool gfx_display_d3d11_mesh_draw_static(void *data, unsigned video_dims,
       float tint[4];
       float music[8];
    } *ubo;
-   /* The caller's MVP, read in place */
-   struct { const float *data; } user;
    D3D11_MAPPED_SUBRESOURCE mapped;
    D3D11BlendState blend    = NULL;
    FLOAT blend_factor[4];
@@ -2542,8 +2541,7 @@ static bool gfx_display_d3d11_mesh_draw_static(void *data, unsigned video_dims,
                D3D11_MAP_WRITE_DISCARD, 0, &mapped)) || !mapped.pData)
       return false;
    ubo = (struct mesh_ubo*)mapped.pData;
-   user.data = mvp;
-   matrix_4x4_multiply(ubo->mvp, d3d11->ubo_values.mvp, user);
+   video_mvp_unit_mesh(ubo->mvp.data, mvp);
    memcpy(ubo->tint, tint, sizeof(ubo->tint));
    memset(ubo->music, 0, sizeof(ubo->music));
    if (mesh->music)
@@ -4006,12 +4004,6 @@ static void d3d11_gfx_set_rotation(void* data, unsigned rotation)
 {
    float radians, cosine, sine;
    D3D11_MAPPED_SUBRESOURCE mapped_ubo;
-   static math_matrix_4x4 rot     = {
-      { 0.0f,     0.0f,    0.0f,    0.0f ,
-        0.0f,     0.0f,    0.0f,    0.0f ,
-        0.0f,     0.0f,    0.0f,    0.0f ,
-        0.0f,     0.0f,    0.0f,    1.0f }
-   };
    d3d11_video_t*  d3d11   = (d3d11_video_t*)data;
 
    if (!d3d11)
@@ -4020,11 +4012,8 @@ static void d3d11_gfx_set_rotation(void* data, unsigned rotation)
    radians                 = rotation * (M_PI / 2.0f);
    cosine                  = cosf(radians);
    sine                    = sinf(radians);
-   MAT_ELEM_4X4(rot, 0, 0) = cosine;
-   MAT_ELEM_4X4(rot, 0, 1) = -sine;
-   MAT_ELEM_4X4(rot, 1, 0) = sine;
-   MAT_ELEM_4X4(rot, 1, 1) = cosine;
-   matrix_4x4_multiply(d3d11->mvp, rot, d3d11->ubo_values.mvp);
+   video_mvp_affine(d3d11->mvp.data, d3d11->ubo_values.mvp.data,
+         cosine, -sine, sine, cosine, 0, 0, 0);
 
    d3d11->context->lpVtbl->Map(
          d3d11->context, (D3D11Resource)d3d11->frame.ubo, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped_ubo);
@@ -5998,7 +5987,10 @@ static void *d3d11_gfx_init(const video_info_t* video)
    d3d11_windows_take(d3d11);
 #endif
 
-   matrix_4x4_identity(d3d11->identity);
+   {
+      static const math_matrix_4x4 identity = VIDEO_MVP_IDENTITY;
+      d3d11->identity = identity;
+   }
 
    video_driver_set_output_dims(d3d11->vp.full_dims);
    d3d11->viewport.Width  = VIDEO_SCALE_W(d3d11->vp.full_dims);
@@ -6040,7 +6032,7 @@ static void *d3d11_gfx_init(const video_info_t* video)
 
    d3d11->menu.texture.desc.Usage = D3D11_USAGE_DEFAULT;
 
-   matrix_4x4_ortho(d3d11->ubo_values.mvp, 0.0f, 1.0f, 0.0f, 1.0f, -1.0f, 1.0f);
+   video_mvp_ortho(d3d11->ubo_values.mvp.data, 0.0f, 1.0f, 0.0f, 1.0f, -1.0f, 1.0f);
 
    d3d11->ubo_values.OutputSize.width  = d3d11->viewport.Width;
    d3d11->ubo_values.OutputSize.height = d3d11->viewport.Height;
@@ -6072,10 +6064,9 @@ static void *d3d11_gfx_init(const video_info_t* video)
    {
       D3D11_BUFFER_DESC      desc;
       D3D11_SUBRESOURCE_DATA ubo_data;
-      matrix_4x4_ortho(d3d11->mvp_no_rot, 0.0f, 1.0f, 0.0f, 1.0f, -1.0f, 1.0f);
 
       d3d11->hdr.ubo_values.mvp              =
-         d3d11->mvp_no_rot;
+         d3d11->ubo_values.mvp;
       d3d11->hdr.ubo_values.source_size.width   = 0.0f;
       d3d11->hdr.ubo_values.source_size.height  = 0.0f;
       d3d11->hdr.ubo_values.output_size.width   = d3d11->chain.output_size.x;
@@ -9199,7 +9190,6 @@ static void d3d11_views_member_mvp(const d3d11_video_t *d3d11,
    float t11                   = turn_xy[turn][0];
    float t13                   = 0.0f;
    const math_matrix_4x4 *base = &d3d11->ubo_values.mvp;
-   unsigned col;
    if (p->flags & VIDEO_VIEWS_PLACEMENT_CUT)
    {
       t00 /= p->src.width;
@@ -9209,15 +9199,8 @@ static void d3d11_views_member_mvp(const d3d11_video_t *d3d11,
       t03  = (1.0f - 2.0f * p->src.x) / p->src.width - 1.0f;
       t13  = (2.0f * p->src.y - 1.0f) / p->src.height + 1.0f;
    }
-   *mvp = *base;
-   for (col = 0; col < 4; col++)
-   {
-      float x = MAT_ELEM_4X4(*base, 0, col);
-      float y = MAT_ELEM_4X4(*base, 1, col);
-      float w = MAT_ELEM_4X4(*base, 3, col);
-      MAT_ELEM_4X4(*mvp, 0, col) = t00 * x + t01 * y + t03 * w;
-      MAT_ELEM_4X4(*mvp, 1, col) = t10 * x + t11 * y + t13 * w;
-   }
+   video_mvp_affine(mvp->data, base->data,
+         t00, t01, t10, t11, t03, t13, 1);
 }
 
 static void d3d11_views_compose_draw(d3d11_video_t *d3d11,
@@ -10523,7 +10506,7 @@ static void d3d11_window_hdr_encode(d3d11_video_t *d3d11,
    {
       dxgi_hdr_uniform_t *ubo     = (dxgi_hdr_uniform_t*)mapped.pData;
       *ubo                        = d3d11->hdr.ubo_values;
-      ubo->mvp                    = d3d11->mvp_no_rot;
+      ubo->mvp                    = d3d11->ubo_values.mvp;
       ubo->source_size.width      = (float)VIDEO_SCALE_W(dims);
       ubo->source_size.height     = (float)VIDEO_SCALE_H(dims);
       ubo->output_size.width      = (float)VIDEO_SCALE_W(dims);

@@ -29,6 +29,7 @@
 #include <malloc.h>
 
 #include <retro_inline.h>
+#include "../common/video_mvp.h"
 #include <retro_common_api.h>
 #include <retro_timers.h>
 
@@ -1085,7 +1086,7 @@ typedef struct
    unsigned                        ubo_stale;
    DXGI_FORMAT                     format;
    D3D12_GPU_DESCRIPTOR_HANDLE     samplers[RARCH_FILTER_MAX][RARCH_WRAP_MAX];
-   math_matrix_4x4                 mvp, mvp_no_rot, identity;
+   math_matrix_4x4                 mvp, identity;
    struct video_viewport           vp;
    /* gfx_display meshes the effects draw from, by mesh id, in upload
     * buffers of their own. One that gives way is retired until the
@@ -3263,8 +3264,6 @@ static bool gfx_display_d3d12_mesh_draw_static(void *data, unsigned video_dims,
       float tint[4];
       float music[8];
    } *ubo;
-   /* The caller's MVP, read in place */
-   struct { const float *data; } user;
    D3D12GraphicsCommandList cmd;
    d3d12_video_t *d3d12  = (d3d12_video_t*)data;
    d3d12_texture_t *tex;
@@ -3304,8 +3303,7 @@ static bool gfx_display_d3d12_mesh_draw_static(void *data, unsigned video_dims,
     * space lands where theirs does */
    ubo = (struct mesh_ubo*)(d3d12->mesh_cb_mapped
          + (size_t)cb * D3D12_MESH_CB_SIZE);
-   user.data = mvp;
-   matrix_4x4_multiply(ubo->mvp, d3d12->ubo_values.mvp, user);
+   video_mvp_unit_mesh(ubo->mvp.data, mvp);
    memcpy(ubo->tint, tint, sizeof(ubo->tint));
    memset(ubo->music, 0, sizeof(ubo->music));
    if (mesh->music)
@@ -4885,12 +4883,6 @@ static void d3d12_gfx_set_rotation(void* data, unsigned rotation)
 {
    math_matrix_4x4* mvp;
    float radians, cosine, sine;
-   static math_matrix_4x4 rot  = {
-      { 0.0f,     0.0f,    0.0f,    0.0f ,
-         0.0f,     0.0f,    0.0f,    0.0f ,
-         0.0f,     0.0f,    0.0f,    0.0f ,
-         0.0f,     0.0f,    0.0f,    1.0f }
-   };
    D3D12_RANGE      read_range;
    d3d12_video_t*   d3d12      = (d3d12_video_t*)data;
 
@@ -4904,11 +4896,8 @@ static void d3d12_gfx_set_rotation(void* data, unsigned rotation)
    radians                 = d3d12->frame.rotation * (M_PI / 2.0f);
    cosine                  = cosf(radians);
    sine                    = sinf(radians);
-   MAT_ELEM_4X4(rot, 0, 0) = cosine;
-   MAT_ELEM_4X4(rot, 0, 1) = -sine;
-   MAT_ELEM_4X4(rot, 1, 0) = sine;
-   MAT_ELEM_4X4(rot, 1, 1) = cosine;
-   matrix_4x4_multiply(d3d12->mvp, rot, d3d12->mvp_no_rot);
+   video_mvp_affine(d3d12->mvp.data, d3d12->ubo_values.mvp.data,
+         cosine, -sine, sine, cosine, 0, 0, 0);
 
    read_range.Begin            = 0;
    read_range.End              = 0;
@@ -8351,16 +8340,15 @@ static void *d3d12_gfx_init(const video_info_t* video)
    d3d12->frame.ubo_view.BufferLocation =
       d3d12_create_buffer(d3d12->device, d3d12->cpu_write_heap, d3d12->frame.ubo_view.SizeInBytes, &d3d12->frame.ubo);
 
-   matrix_4x4_ortho(d3d12->mvp_no_rot, 0.0f, 1.0f, 0.0f, 1.0f, -1.0f, 1.0f);
+   video_mvp_ortho(d3d12->ubo_values.mvp.data, 0.0f, 1.0f, 0.0f, 1.0f, -1.0f, 1.0f);
 
-   d3d12->ubo_values.mvp               = d3d12->mvp_no_rot;
    d3d12->ubo_values.OutputSize.width  = d3d12->chain.viewport.Width;
    d3d12->ubo_values.OutputSize.height = d3d12->chain.viewport.Height;
    d3d12->ubo_values.alpha             = 1.0f;
 
    /* The projection alone, until a draw writes the rest */
    memset(&d3d12->ubo_written, 0, sizeof(d3d12->ubo_written));
-   d3d12->ubo_written.mvp = d3d12->mvp_no_rot;
+   d3d12->ubo_written.mvp = d3d12->ubo_values.mvp;
    d3d12->ubo_stale       = 0;
    d3d12_cb_write_all(d3d12->ubo, &d3d12->ubo_view, &d3d12->ubo_written,
          sizeof(d3d12->ubo_written));
@@ -8382,7 +8370,7 @@ static void *d3d12_gfx_init(const video_info_t* video)
    d3d12_cb_create(d3d12->device, d3d12->cpu_write_heap, &d3d12->hdr.ubo_sprites_view,
          256, &d3d12->hdr.ubo_sprites);
 
-   d3d12->hdr.ubo_values.mvp                 = d3d12->mvp_no_rot;
+   d3d12->hdr.ubo_values.mvp                 = d3d12->ubo_values.mvp;
    d3d12->hdr.menu_nits           = video_driver_hdr_main()->menu_nits;
    d3d12->hdr.ubo_values.paper_white_nits    = video_driver_hdr_main()->paper_white_nits;
 
@@ -8406,7 +8394,10 @@ static void *d3d12_gfx_init(const video_info_t* video)
          &d3d12->hdr.ubo_values, sizeof(d3d12->hdr.ubo_values));
 #endif
 
-   matrix_4x4_identity(d3d12->identity);
+   {
+      static const math_matrix_4x4 identity = VIDEO_MVP_IDENTITY;
+      d3d12->identity = identity;
+   }
 
    d3d12_gfx_set_rotation(d3d12, 0);
    video_driver_set_output_dims(d3d12->vp.full_dims);
@@ -10959,7 +10950,7 @@ static void d3d12_views_quad(d3d12_video_t *d3d12, D3D12PipelineState pipe,
    D3D12_VIEWPORT vp;
    D3D12_RECT sc;
    D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
-   D3D12_GPU_VIRTUAL_ADDRESS cb = d3d12_views_cb(d3d12, &d3d12->mvp_no_rot,
+   D3D12_GPU_VIRTUAL_ADDRESS cb = d3d12_views_cb(d3d12, &d3d12->ubo_values.mvp,
          whole, whole);
    if (!cb)
       return;
@@ -11655,7 +11646,7 @@ static void d3d12_views_draw_pass(d3d12_video_t *d3d12,
       clamp[2] = 1.0f - 0.5f / tw;
       clamp[3] = 1.0f - 0.5f / th;
       if (!(cb = d3d12_views_cb(d3d12, c == d3d12->media_shader_chain
-            ? &d3d12->mvp_no_rot : &d3d12->mvp, whole, clamp)))
+            ? &d3d12->ubo_values.mvp : &d3d12->mvp, whole, clamp)))
          return;
       d3d12_views_bind(d3d12);
       cmd->lpVtbl->SetPipelineState(cmd, d3d12->views.blended
@@ -12405,7 +12396,7 @@ static void d3d12_window_hdr_encode(d3d12_video_t *d3d12,
    if (!ubo)
       return;
    *ubo                         = d3d12->hdr.ubo_values;
-   ubo->mvp                     = d3d12->mvp_no_rot;
+   ubo->mvp                     = d3d12->ubo_values.mvp;
    ubo->source_size.width       = (float)VIDEO_SCALE_W(dims);
    ubo->source_size.height      = (float)VIDEO_SCALE_H(dims);
    ubo->output_size.width       = (float)VIDEO_SCALE_W(dims);
@@ -17555,7 +17546,7 @@ static bool gfx_display_d3d12_media_shader_draw(void *data, uintptr_t image,
       {
          uniform_sem_t *u = chain->pass[i].semantics.cbuffers[j].uniforms;
          for (; u && u->size; u++)
-            if (u->data == (void*)&video->mvp) u->data = &video->mvp_no_rot;
+            if (u->data == (void*)&video->mvp) u->data = &video->ubo_values.mvp;
       }
    memset(&view, 0, sizeof(view));
    view.width = VIDEO_SCALE_W(source_dims);

@@ -16,6 +16,7 @@
 #include "gfx/video_views.h"
 #include "gfx/video_defines.h"
 #include "gfx/video_xr.h"
+#include "gfx/common/video_mvp.h"
 
 typedef unsigned GLuint;
 typedef int GLint;

@@ -92,12 +92,7 @@ struct vk_hdr_handles
 
 typedef struct { float data[16]; } math_matrix_4x4;
 #define MAT_ELEM_4X4(mat, r, c) ((mat).data[4 * (c) + (r)])
-#define matrix_4x4_identity(mat) do { \
-   memset(&(mat), 0, sizeof(mat)); \
-   MAT_ELEM_4X4(mat, 0, 0) = MAT_ELEM_4X4(mat, 1, 1) = \
-      MAT_ELEM_4X4(mat, 2, 2) = MAT_ELEM_4X4(mat, 3, 3) = 1.0f; \
-} while (0)
-#define matrix_4x4_multiply(out, a, b) ((out) = (a), (void)(b))
+#include "gfx/common/video_mvp.h"
 
 struct vk_texture
 {

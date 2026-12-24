@@ -17,7 +17,7 @@
 #endif
 #endif
 
-#include <gfx/math/matrix_4x4.h>
+#include <gfx/math/matrix_types.h>
 
 RETRO_BEGIN_DECLS
 

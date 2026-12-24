@@ -23,11 +23,12 @@
 #include <math.h>
 
 #include <retro_inline.h>
+#include "../common/video_mvp.h"
 #include <retro_math.h>
 #include <encodings/utf.h>
 #include <formats/image.h>
 #include <string/stdstring.h>
-#include <gfx/math/matrix_4x4.h>
+#include <gfx/math/matrix_types.h>
 
 #ifdef HAVE_CONFIG_H
 #include "../../config.h"
@@ -1481,16 +1482,10 @@ static void rsx_frame_mem_view(rsx_t *gcm, rsx_texture_t *view, int block,
 static void rsx_set_projection(rsx_t *rsx,
       struct video_ortho *ortho, bool allow_rotate)
 {
-   static math_matrix_4x4 rot     = {
-      { 0.0f,     0.0f,    0.0f,    0.0f ,
-        0.0f,     0.0f,    0.0f,    0.0f ,
-        0.0f,     0.0f,    0.0f,    0.0f ,
-        0.0f,     0.0f,    0.0f,    1.0f }
-   };
    float radians, cosine, sine;
 
    /* Calculate projection. */
-   matrix_4x4_ortho(rsx->mvp_no_rot, ortho->left, ortho->right,
+   video_mvp_ortho(rsx->mvp_no_rot.data, ortho->left, ortho->right,
          ortho->bottom, ortho->top, ortho->znear, ortho->zfar);
 
    if (!allow_rotate)
@@ -1502,11 +1497,8 @@ static void rsx_set_projection(rsx_t *rsx,
    radians                 = M_PI * rsx->rotation / 180.0f;
    cosine                  = cosf(radians);
    sine                    = sinf(radians);
-   MAT_ELEM_4X4(rot, 0, 0) = cosine;
-   MAT_ELEM_4X4(rot, 0, 1) = -sine;
-   MAT_ELEM_4X4(rot, 1, 0) = sine;
-   MAT_ELEM_4X4(rot, 1, 1) = cosine;
-   matrix_4x4_multiply(rsx->mvp, rot, rsx->mvp_no_rot);
+   video_mvp_affine(rsx->mvp.data, rsx->mvp_no_rot.data,
+         cosine, -sine, sine, cosine, 0, 0, 0);
 }
 
 static void rsx_set_viewport(void *data, unsigned dims,

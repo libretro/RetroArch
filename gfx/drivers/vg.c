@@ -26,7 +26,6 @@
 
 #include <retro_inline.h>
 #include <encodings/utf.h>
-#include <gfx/math/matrix_3x3.h>
 #include <libretro.h>
 
 #ifdef HAVE_CONFIG_H
@@ -83,7 +82,7 @@ typedef struct
    unsigned mRenderHeight;
    unsigned x1, y1, x2, y2;
    float mScreenAspect;
-   math_matrix_3x3 mTransformMatrix; /* float alignment */
+   VGfloat mTransformMatrix[9];
 
    bool should_resize;
    bool keep_aspect;
@@ -463,7 +462,7 @@ static void vg_render_msg(vg_t *vg, const char *msg, size_t msg_len,
    }
 
    vgSeti(VG_IMAGE_MODE, VG_DRAW_IMAGE_NORMAL);
-   vgLoadMatrix(vg->mTransformMatrix.data);
+   vgLoadMatrix(vg->mTransformMatrix);
    vgSeti(VG_SCISSORING, VG_TRUE);
 }
 
@@ -575,13 +574,21 @@ static bool vg_frame(void *data, const void *frame,
       vg->mRenderWidth  = frame_width;
       vg->mRenderHeight = frame_height;
       vg_calculate_quad(vg, width, height);
-      matrix_3x3_quad_to_quad(
-         vg->x1, vg->y1, vg->x2, vg->y1, vg->x2, vg->y2, vg->x1, vg->y2,
-         /* needs to be flipped, Khronos loves their bottom-left origin */
-         0, frame_height, frame_width, frame_height, frame_width, 0, 0, 0,
-         &vg->mTransformMatrix);
+      /* Map the image rectangle to the viewport, flipping the Y axis
+       * for OpenVG. Keep the previous transform for an empty frame. */
+      if (frame_width && frame_height)
+      {
+         VGfloat *m = vg->mTransformMatrix;
+         m[0] = ((float)vg->x2 - vg->x1) / frame_width;
+         m[1] = m[2] = m[3] = 0.0f;
+         m[4] = ((float)vg->y1 - vg->y2) / frame_height;
+         m[5] = 0.0f;
+         m[6] = vg->x1;
+         m[7] = vg->y2;
+         m[8] = 1.0f;
+      }
       vgSeti(VG_MATRIX_MODE, VG_MATRIX_IMAGE_USER_TO_SURFACE);
-      vgLoadMatrix(vg->mTransformMatrix.data);
+      vgLoadMatrix(vg->mTransformMatrix);
 
       vg->should_resize = false;
    }

@@ -16973,7 +16973,7 @@ static void ozone_draw_more(ozone_handle_t *ozone, const uintptr_t *icons_tex,
 
 static void ozone_frame(void *data, video_frame_info_t *video_info)
 {
-   math_matrix_4x4 mymat                  = {{ 0.0f }};
+   math_matrix_4x4 *mymat;
    gfx_animation_ctx_entry_t entry;
    bool ozone_last_use_preferred_system_color_theme;
    ozone_handle_t* ozone                  = (ozone_handle_t*)data;
@@ -17281,12 +17281,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
    }
 
 setup_transform:
-   if (dispctx && !dispctx->handles_transform)
-   {
-      float cosine             = 1.0f; /* cos(rad)  = cos(0)  = 1.0f */
-      float sine               = 0.0f; /* sine(rad) = sine(0) = 0.0f */
-      gfx_display_rotate_z(p_disp, &mymat, cosine, sine, userdata);
-   }
+   mymat = gfx_display_icon_mvp(p_disp, userdata);
 
    /* Header, footer */
    if (!ozone->media.view.statusbars_hidden)
@@ -17302,7 +17297,7 @@ setup_transform:
             VIDEO_SCALE_PACK(video_width, video_height),
             battery_level_enable,
             timedate_enable,
-            &mymat);
+            mymat);
 
       ozone_draw_footer(ozone,
             icons_tex,
@@ -17312,7 +17307,7 @@ setup_transform:
             userdata,
             VIDEO_SCALE_PACK(video_width, video_height),
             video_info,
-            &mymat);
+            mymat);
    }
 
    if (ozone->media.view.statusbars_hidden || ozone->more_open
@@ -17325,14 +17320,14 @@ setup_transform:
 
    if (ozone->home.active)
    {
-      ozone_draw_home(ozone, p_disp, userdata, VIDEO_SCALE_PACK(video_width, video_height), &mymat);
+      ozone_draw_home(ozone, p_disp, userdata, VIDEO_SCALE_PACK(video_width, video_height), mymat);
       goto flush_first_layer;
    }
 
    /* Sidebar */
    if (ozone->home.panes.width)
       ozone_draw_settings_categories(ozone, p_disp, userdata,
-            VIDEO_SCALE_PACK(video_width, video_height), &mymat);
+            VIDEO_SCALE_PACK(video_width, video_height), mymat);
    else if (draw_sidebar)
       ozone_draw_sidebar(ozone,
             icons_tex,
@@ -17345,7 +17340,7 @@ setup_transform:
             VIDEO_SCALE_PACK(video_width, video_height),
             libretro_running,
             menu_framebuffer_opacity,
-            &mymat);
+            mymat);
 
    /* Menu entries */
    if (p_disp->dispctx && p_disp->dispctx->scissor_begin)
@@ -17376,7 +17371,7 @@ setup_transform:
          ozone->animations.scroll_y,
          (ozone->flags & OZONE_FLAG_IS_PLAYLIST) ? true : false,
          false,
-         &mymat
+         mymat
          );
 
    /* Old list */
@@ -17394,7 +17389,7 @@ setup_transform:
             ozone->scroll_old,
             (ozone->flags & OZONE_FLAG_IS_PLAYLIST_OLD) ? true : false,
             true,
-            &mymat
+            mymat
       );
 
    /* Thumbnail bar */
@@ -17409,7 +17404,7 @@ setup_transform:
             VIDEO_SCALE_PACK(video_width, video_height),
             libretro_running,
             menu_framebuffer_opacity,
-            &mymat);
+            mymat);
 
    /* The camera preview, at the foot of the entries: the camera page
     * is a few entries tall. */
@@ -17485,7 +17480,7 @@ flush_first_layer:
 
    if (ozone->more_open && !video_info->menu.msgbox && !draw_osk)
       ozone_draw_more(ozone, icons_tex, p_disp, p_anim, video_info, userdata,
-            VIDEO_SCALE_PACK(video_width, video_height), &mymat);
+            VIDEO_SCALE_PACK(video_width, video_height), mymat);
 
    /* Message box & OSK - second layer of text */
    if (video_info->menu.msgbox || draw_osk)
@@ -17538,7 +17533,7 @@ flush_first_layer:
                userdata,
                VIDEO_SCALE_PACK(video_width, video_height),
                video_info->menu.msgbox,
-               &mymat);
+               mymat);
 
       /* Guard: bail if context was destroyed during the draw pass */
       if (ctx_gen != ozone->context_generation)

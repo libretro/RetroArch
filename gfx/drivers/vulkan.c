@@ -28,6 +28,7 @@
 #include <gfx/scaler/pixconv.h>
 #include <gfx/video_frame.h>
 #include <formats/image.h>
+#include "../common/video_mvp.h"
 #include <formats/image_yuv_blit.h>
 #include "../common/vulkan_video_import.h"
 #include <retro_inline.h>
@@ -4217,7 +4218,6 @@ static bool gfx_display_vk_mesh_draw(void *data, unsigned video_dims,
       float tint[4];
       float music[8];
    } *ubo;
-   math_matrix_4x4 user;
    struct vk_draw_triangles call;
    VkDeviceSize offset      = 0;
    VkBuffer buffer;
@@ -4253,13 +4253,7 @@ static bool gfx_display_vk_mesh_draw(void *data, unsigned video_dims,
 
    /* The display's 0..1 space is bottom-up, as draw() bakes it: y
     * becomes w - y, the homogeneous 1 - y, before the display's MVP */
-   memcpy(user.data, mvp, sizeof(user.data));
-   {
-      unsigned c;
-      for (c = 0; c < 4; c++)
-         user.data[c * 4 + 1] = mvp[c * 4 + 3] - mvp[c * 4 + 1];
-   }
-   matrix_4x4_multiply(ubo->mvp, vk->mvp_no_rot, user);
+   video_mvp_mesh(ubo->mvp.data, vk->mvp_no_rot.data, mvp, 1);
 
    /* The whole display, as draw() sets it for a strip at the origin;
     * the viewport a quad before this one left is its own */
@@ -11314,49 +11308,27 @@ static void vulkan_set_projection(vk_t *vk,
       struct video_ortho *ortho, bool allow_rotate)
 {
    float radians, cosine, sine;
-   static math_matrix_4x4 rot     = {
-      {  0.0f,     0.0f,    0.0f,    0.0f ,
-         0.0f,     0.0f,    0.0f,    0.0f ,
-         0.0f,     0.0f,    0.0f,    0.0f ,
-         0.0f,     0.0f,    0.0f,    1.0f }
-   };
-   math_matrix_4x4 trn     = {
-      {  1.0f,     0.0f,    0.0f,    0.0f ,
-         0.0f,     1.0f,    0.0f,    0.0f ,
-         0.0f,     0.0f,    1.0f,    0.0f ,
-         0.0f,     0.0f,    0.0f,    1.0f }
-   };
-   math_matrix_4x4 tmp     = {
-      {  1.0f,     0.0f,    0.0f,    0.0f ,
-         0.0f,     1.0f,    0.0f,    0.0f ,
-         0.0f,     0.0f,    1.0f,    0.0f ,
-         0.0f,     0.0f,    0.0f,    1.0f }
-   };
-
-   MAT_ELEM_4X4(trn, 0, 3) = vk->translate_x / (float)VIDEO_SCALE_W(vk->vp.dims);
-   MAT_ELEM_4X4(trn, 1, 3) = vk->translate_y / (float)VIDEO_SCALE_H(vk->vp.dims);
+   float tx = vk->translate_x / (float)VIDEO_SCALE_W(vk->vp.dims);
+   float ty = vk->translate_y / (float)VIDEO_SCALE_H(vk->vp.dims);
 
    /* Calculate projection. */
-   matrix_4x4_ortho(vk->mvp_no_rot, ortho->left, ortho->right,
+   video_mvp_ortho(vk->mvp_no_rot.data, ortho->left, ortho->right,
          ortho->bottom, ortho->top, ortho->znear, ortho->zfar);
 
+   /* Negative offsets also apply to the unrotated menu. */
+   vk->mvp_menu = vk->mvp_no_rot;
+   vk->mvp_menu.data[12] += tx;
+   vk->mvp_menu.data[13] += ty;
    if (!allow_rotate)
-      tmp = vk->mvp_no_rot;
+      vk->mvp = vk->mvp_menu;
    else
    {
-      radians                 = M_PI * vk->rotation / 180.0f;
-      cosine                  = cosf(radians);
-      sine                    = sinf(radians);
-      MAT_ELEM_4X4(rot, 0, 0) = cosine;
-      MAT_ELEM_4X4(rot, 0, 1) = -sine;
-      MAT_ELEM_4X4(rot, 1, 0) = sine;
-      MAT_ELEM_4X4(rot, 1, 1) = cosine;
-      matrix_4x4_multiply(tmp, rot, vk->mvp_no_rot);
+      radians = M_PI * vk->rotation / 180.0f;
+      cosine  = cosf(radians);
+      sine    = sinf(radians);
+      video_mvp_affine(vk->mvp.data, vk->mvp_no_rot.data,
+            cosine, -sine, sine, cosine, tx, ty, 0);
    }
-   matrix_4x4_multiply(vk->mvp, trn, tmp);
-
-   /* Required for translate_x+y / negative offsets to also work in RGUI */
-   matrix_4x4_multiply(vk->mvp_menu, trn, vk->mvp_no_rot);
 }
 
 static void vulkan_set_rotation(void *data, unsigned rotation)
@@ -13433,24 +13405,18 @@ static void vulkan_views_member_mvp(const vk_t *vk,
    unsigned turn = VIDEO_VIEWS_PLACEMENT_TURN(p->flags);
    float c       = turn_xy[turn][0];
    float s       = turn_xy[turn][1];
-   math_matrix_4x4 transform;
-   matrix_4x4_identity(transform);
-   MAT_ELEM_4X4(transform, 0, 0) = c;
-   MAT_ELEM_4X4(transform, 0, 1) = s;
-   MAT_ELEM_4X4(transform, 1, 0) = -s;
-   MAT_ELEM_4X4(transform, 1, 1) = c;
+   float xx = c, xy = s, yx = -s, yy = c;
+   float tx = 0.0f, ty = 0.0f;
    if (p->flags & VIDEO_VIEWS_PLACEMENT_CUT)
    {
-      MAT_ELEM_4X4(transform, 0, 0) /= p->src.width;
-      MAT_ELEM_4X4(transform, 0, 1) /= p->src.width;
-      MAT_ELEM_4X4(transform, 1, 0) /= p->src.height;
-      MAT_ELEM_4X4(transform, 1, 1) /= p->src.height;
-      MAT_ELEM_4X4(transform, 0, 3) =
-         (1.0f - 2.0f * p->src.x) / p->src.width - 1.0f;
-      MAT_ELEM_4X4(transform, 1, 3) =
-         (1.0f - 2.0f * p->src.y) / p->src.height - 1.0f;
+      xx /= p->src.width;
+      xy /= p->src.width;
+      yx /= p->src.height;
+      yy /= p->src.height;
+      tx = (1.0f - 2.0f * p->src.x) / p->src.width - 1.0f;
+      ty = (1.0f - 2.0f * p->src.y) / p->src.height - 1.0f;
    }
-   matrix_4x4_multiply(*mvp, transform, vk->mvp_no_rot);
+   video_mvp_affine(mvp->data, vk->mvp_no_rot.data, xx, xy, yx, yy, tx, ty, 1);
 }
 
 static void vulkan_views_texture(const struct vk_image *img,
@@ -17006,13 +16972,7 @@ static void vulkan_xr_turn_mvp(const vk_t *vk, unsigned turn,
    };
    float c = turn_xy[turn & 3u][0];
    float s = turn_xy[turn & 3u][1];
-   math_matrix_4x4 transform;
-   matrix_4x4_identity(transform);
-   MAT_ELEM_4X4(transform, 0, 0) = c;
-   MAT_ELEM_4X4(transform, 0, 1) = s;
-   MAT_ELEM_4X4(transform, 1, 0) = -s;
-   MAT_ELEM_4X4(transform, 1, 1) = c;
-   matrix_4x4_multiply(*mvp, transform, vk->mvp_no_rot);
+   video_mvp_affine(mvp->data, vk->mvp_no_rot.data, c, s, -s, c, 0, 0, 1);
 }
 
 static VIDEO_NOINLINE unsigned vulkan_xr_slot_dims(
