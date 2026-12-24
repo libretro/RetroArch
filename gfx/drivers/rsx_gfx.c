@@ -3601,6 +3601,55 @@ static void rsx_viewport_info(void* data, struct video_viewport* vp)
       *vp = gcm->vp;
 }
 
+/* The image last flipped to the screen, as bottom-up BGR24 of the whole
+ * screen (full_dims, which task_screenshot.c sizes its buffer by on the
+ * PS3): screenshots then show what the player sees, the menu, the CRT
+ * filter and overlays included, not only the core's frame */
+static bool rsx_read_viewport(void *data, uint8_t *buffer, bool is_idle)
+{
+   rsx_t *gcm             = (rsx_t*)data;
+   const rsx_buffer *shown;
+   unsigned x, y, vw, vh;
+
+   if (!gcm || !buffer)
+      return false;
+#if defined(HAVE_MENU_BUFFER)
+   if (gcm->menu_frame_enable)
+      shown = &gcm->menuBuffers[(gcm->menuBuffer + RSX_MAX_MENU_BUFFERS - 1)
+            % RSX_MAX_MENU_BUFFERS];
+   else
+#endif
+      shown = &gcm->buffers[(gcm->currentBuffer + RSX_MAX_BUFFERS - 1)
+            % RSX_MAX_BUFFERS];
+   if (!shown->ptr || shown->width <= 0 || shown->height <= 0)
+      return false;
+
+   vw = VIDEO_SCALE_W(gcm->vp.full_dims);
+   vh = VIDEO_SCALE_H(gcm->vp.full_dims);
+   if (     vw > (unsigned)shown->width
+         || vh > (unsigned)shown->height)
+      return false;
+
+   (void)is_idle;
+   /* Every queued draw and flip done before the read */
+   rsx_wait_rsx_idle(gcm->context);
+
+   for (y = 0; y < vh; y++)
+   {
+      /* bottom-up rows, the buffer's from the top */
+      const uint32_t *src = shown->ptr
+            + (size_t)(shown->height - 1 - y) * shown->width;
+      for (x = 0; x < vw; x++)
+      {
+         uint32_t p = src[x];
+         *buffer++  = (uint8_t)(p);
+         *buffer++  = (uint8_t)(p >> 8);
+         *buffer++  = (uint8_t)(p >> 16);
+      }
+   }
+   return true;
+}
+
 #if 0
 /* TODO/FIXME - does this function have to be hooked up as a function callback
  * or can it be removed? */
@@ -3845,7 +3894,7 @@ video_driver_t video_gcm =
    rsx_set_viewport,
    rsx_set_rotation,
    rsx_viewport_info,
-   NULL, /* read_viewport */
+   rsx_read_viewport,
 #ifdef HAVE_OVERLAY
    rsx_get_overlay_interface,
 #endif

@@ -1053,6 +1053,14 @@ static bool take_screenshot_viewport(
          return false;
    }
 
+#if defined(__PS3__)
+   /* The RSX driver reads the whole screen, the menu included, not
+    * only the game's viewport */
+   vp.dims = vp.full_dims;
+   if (!VIDEO_SCALE_W(vp.dims) || !VIDEO_SCALE_H(vp.dims))
+      return false;
+#endif
+
    if (!(buffer = (uint8_t*)malloc(VIDEO_SCALE_AREA(vp.dims) * 3)))
       return false;
 
@@ -1060,12 +1068,15 @@ static bool take_screenshot_viewport(
          && video_st->current_video->read_viewport(
             video_st->data, buffer, runloop_flags & RUNLOOP_FLAG_IDLE)))
    {
-      /* Limit image to screen size */
+#if !defined(__PS3__)
+      /* Limit image to screen size (the RSX driver's output size is the
+       * game's viewport, smaller than the screen it has read) */
       output_size = VIDEO_DRIVER_OUTPUT_DIMS(video_st);
       if (VIDEO_SCALE_W(vp.dims) > VIDEO_SCALE_W(output_size))
          VIDEO_SCALE_PUT_W(vp.dims, VIDEO_SCALE_W(output_size));
       if (VIDEO_SCALE_H(vp.dims) > VIDEO_SCALE_H(output_size))
          VIDEO_SCALE_PUT_H(vp.dims, VIDEO_SCALE_H(output_size));
+#endif
 
       /* Data read from viewport is in bottom-up order, suitable for BMP. */
       if (screenshot_dump(screenshot_dir,
