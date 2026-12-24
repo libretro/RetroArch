@@ -276,6 +276,10 @@ typedef struct
    u32 depth_offset;
 
    bool menu_frame_enable;
+   /* The menu's scissor rectangle (top-down), kept so that text, which
+    * moves the viewport, can put it back */
+   bool menu_scissor_on;
+   unsigned menu_scissor[4];
    bool rgb32;
    bool vsync;
    bool smooth;
@@ -703,6 +707,11 @@ static void gfx_display_rsx_scissor_begin(void *data, unsigned video_dims,
    /* @y counts from the top, as the surface does (the draw flips the
     * menu's bottom-up positions the same way) */
    (void)video_dims;
+   rsx->menu_scissor_on = true;
+   rsx->menu_scissor[0] = x;
+   rsx->menu_scissor[1] = y;
+   rsx->menu_scissor[2] = width;
+   rsx->menu_scissor[3] = height;
    rsxSetScissor(rsx->context, x, y, width, height);
 }
 
@@ -711,7 +720,23 @@ static void gfx_display_rsx_scissor_end(void *data, unsigned video_dims)
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    rsx_t *rsx = (rsx_t *)data;
+   rsx->menu_scissor_on = false;
    rsxSetScissor(rsx->context, 0, 0, video_width, video_height);
+}
+
+/* rsx_set_viewport leaves the scissor on the game's viewport. Text and
+ * menu drawing must not inherit that: with a 4:3 game loaded it cut the
+ * menu drawn after a line of text to the middle of the screen, and text
+ * ignored the menu's own clipping. Back to the menu's scissor, or the
+ * whole screen. */
+static void rsx_menu_scissor_restore(rsx_t *rsx)
+{
+   if (rsx->menu_scissor_on)
+      rsxSetScissor(rsx->context, rsx->menu_scissor[0],
+            rsx->menu_scissor[1], rsx->menu_scissor[2],
+            rsx->menu_scissor[3]);
+   else
+      rsxSetScissor(rsx->context, 0, 0, rsx->width, rsx->height);
 }
 
 static void gfx_display_rsx_blend_begin(void *data)
@@ -1194,6 +1219,7 @@ static void rsx_font_setup_viewport(
       bool full_screen)
 {
    rsx_set_viewport(rsx, dims, full_screen, false);
+   rsx_menu_scissor_restore(rsx);
 
    rsxSetBlendEnable(rsx->context, GCM_TRUE);
    rsxSetBlendFunc(rsx->context, GCM_SRC_ALPHA,
@@ -1320,6 +1346,7 @@ static void rsx_font_render_msg(
             GCM_TRUE, 0 << 8, 12 << 8, GCM_TEXTURE_MAX_ANISO_1);
       rsxSetBlendEnable(rsx->context, GCM_FALSE);
       rsx_set_viewport(rsx, dims, false, true);
+      rsx_menu_scissor_restore(rsx);
    }
 }
 
@@ -1348,7 +1375,10 @@ static void rsx_font_flush_block(unsigned dims, void *data)
    rsxTextureControl(rsx->context, font->tex_unit->index,
          GCM_TRUE, 0 << 8, 12 << 8, GCM_TEXTURE_MAX_ANISO_1);
    rsxSetBlendEnable(rsx->context, GCM_FALSE);
-   rsx_set_viewport(rsx, dims, block->fullscreen, true);
+   /* The game's viewport, as after a single message: left full screen,
+    * the next frame drew the game stretched */
+   rsx_set_viewport(rsx, dims, false, true);
+   rsx_menu_scissor_restore(rsx);
 }
 
 static void rsx_font_bind_block(void *data, void *userdata)
