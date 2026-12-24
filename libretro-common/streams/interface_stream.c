@@ -725,6 +725,23 @@ uint8_t *intfstream_writable_memory(intfstream_internal_t *intf, size_t *capacit
    return NULL;
 }
 
+uint8_t *intfstream_reserve_write(intfstream_internal_t *intf, size_t len)
+{
+   memstream_t *mem;
+   uint8_t *dst;
+   if (!intf || intf->type != INTFSTREAM_MEMORY || !len)
+      return NULL;
+   mem = &intf->u.memory;
+   if (!mem->writing || !mem->buf || mem->ptr > mem->size
+         || len > mem->size - mem->ptr)
+      return NULL;
+   dst = mem->buf + mem->ptr;
+   mem->ptr += len;
+   if (mem->ptr > mem->max_ptr)
+      mem->max_ptr = mem->ptr;
+   return dst;
+}
+
 int64_t intfstream_get_ptr(intfstream_internal_t* intf)
 {
    if (!intf)

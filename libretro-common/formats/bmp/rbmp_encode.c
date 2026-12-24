@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include <formats/rbmp.h>
+#include <retro_endianness.h>
 #include <gfx/scaler/pixconv.h>
 
 /* This TU is a pure encoder: bytes in -> bytes out.  It has no stream
@@ -51,76 +52,19 @@ void form_bmp_header(uint8_t *header,
    unsigned size       = line_size * height + 54;
    unsigned size_array = line_size * height;
 
-   /* Generic BMP stuff. */
-   /* signature */
-   header[0] = 'B';
-   header[1] = 'M';
-   /* file size */
-   header[2] = (uint8_t)(size >> 0);
-   header[3] = (uint8_t)(size >> 8);
-   header[4] = (uint8_t)(size >> 16);
-   header[5] = (uint8_t)(size >> 24);
-   /* reserved */
-   header[6] = 0;
-   header[7] = 0;
-   header[8] = 0;
-   header[9] = 0;
-   /* offset */
-   header[10] = 54;
-   header[11] = 0;
-   header[12] = 0;
-   header[13] = 0;
-   /* DIB size */
-   header[14] = 40;
-   header[15] = 0;
-   header[16] = 0;
-   header[17] = 0;
-   /* Width */
-   header[18] = (uint8_t)(width >> 0);
-   header[19] = (uint8_t)(width >> 8);
-   header[20] = (uint8_t)(width >> 16);
-   header[21] = (uint8_t)(width >> 24);
-   /* Height */
-   header[22] = (uint8_t)(height >> 0);
-   header[23] = (uint8_t)(height >> 8);
-   header[24] = (uint8_t)(height >> 16);
-   header[25] = (uint8_t)(height >> 24);
-   /* Color planes */
-   header[26] = 1;
-   header[27] = 0;
-   /* Bits per pixel */
+   memset(header, 0, 54);
+   header[0]  = 'B';
+   header[1]  = 'M';
+   retro_set_unaligned_32le(header + 2, size);
+   header[10] = 54; /* pixel offset */
+   header[14] = 40; /* DIB header size */
+   retro_set_unaligned_32le(header + 18, width);
+   retro_set_unaligned_32le(header + 22, height);
+   header[26] = 1; /* planes */
    header[28] = is32bpp ? 32 : 24;
-   header[29] = 0;
-   /* Compression method */
-   header[30] = 0;
-   header[31] = 0;
-   header[32] = 0;
-   header[33] = 0;
-   /* Image data size */
-   header[34] = (uint8_t)(size_array >> 0);
-   header[35] = (uint8_t)(size_array >> 8);
-   header[36] = (uint8_t)(size_array >> 16);
-   header[37] = (uint8_t)(size_array >> 24);
-   /* Horizontal resolution */
-   header[38] = 19;
-   header[39] = 11;
-   header[40] = 0;
-   header[41] = 0;
-   /* Vertical resolution */
-   header[42] = 19;
-   header[43] = 11;
-   header[44] = 0;
-   header[45] = 0;
-   /* Palette size */
-   header[46] = 0;
-   header[47] = 0;
-   header[48] = 0;
-   header[49] = 0;
-   /* Important color count */
-   header[50] = 0;
-   header[51] = 0;
-   header[52] = 0;
-   header[53] = 0;
+   retro_set_unaligned_32le(header + 34, size_array);
+   retro_set_unaligned_32le(header + 38, 2835); /* pixels per metre */
+   retro_set_unaligned_32le(header + 42, 2835);
 }
 
 size_t rbmp_row_size(unsigned width, enum rbmp_source_type type)
@@ -129,29 +73,59 @@ size_t rbmp_row_size(unsigned width, enum rbmp_source_type type)
    return ((size_t)width * bpp + 3) & ~(size_t)3;
 }
 
-static void dump_line_565_to_24(uint8_t *line, const uint16_t *src, unsigned width)
+/* Write four BGR triples as three words. The BMP header leaves the
+ * first row two bytes off a word boundary. */
+static INLINE void rbmp_pack_four(uint8_t *dst, uint32_t a, uint32_t b,
+      uint32_t c, uint32_t d)
 {
-   unsigned i;
-
-   for (i = 0; i < width; i++)
-   {
-      uint32_t pixel = pixconv_rgb565_to_xrgb8888(*src++);
-      *line++        = (uint8_t)(pixel);
-      *line++        = (uint8_t)(pixel >>  8);
-      *line++        = (uint8_t)(pixel >> 16);
-   }
+   retro_set_unaligned_32le(dst,      (a & 0xffffff) | (b << 24));
+   retro_set_unaligned_32le(dst + 4, ((b >> 8) & 0xffff) | (c << 16));
+   retro_set_unaligned_32le(dst + 8, ((c >> 16) & 0xff) | (d << 8));
 }
 
-static void dump_line_32_to_24(uint8_t *line, const uint32_t *src, unsigned width)
+static void rbmp_convert_row(uint8_t *dst, const uint8_t *src, unsigned width,
+      bool rgb565)
 {
-   unsigned i;
-
-   for (i = 0; i < width; i++)
+   while (width >= 4)
    {
-      uint32_t pixel = *src++;
-      *line++ = (pixel >>  0) & 0xff;
-      *line++ = (pixel >>  8) & 0xff;
-      *line++ = (pixel >> 16) & 0xff;
+      if (rgb565)
+      {
+         uint16_t p[4];
+         memcpy(p, src, sizeof(p));
+         rbmp_pack_four(dst, pixconv_rgb565_to_xrgb8888(p[0]),
+               pixconv_rgb565_to_xrgb8888(p[1]),
+               pixconv_rgb565_to_xrgb8888(p[2]),
+               pixconv_rgb565_to_xrgb8888(p[3]));
+         src += sizeof(p);
+      }
+      else
+      {
+         uint32_t p[4];
+         memcpy(p, src, sizeof(p));
+         rbmp_pack_four(dst, p[0], p[1], p[2], p[3]);
+         src += sizeof(p);
+      }
+      dst += 12;
+      width -= 4;
+   }
+   while (width--)
+   {
+      uint32_t pixel;
+      if (rgb565)
+      {
+         uint16_t p;
+         memcpy(&p, src, sizeof(p));
+         pixel = pixconv_rgb565_to_xrgb8888(p);
+         src += sizeof(p);
+      }
+      else
+      {
+         memcpy(&pixel, src, sizeof(pixel));
+         src += sizeof(pixel);
+      }
+      pixel = retro_cpu_to_le32(pixel);
+      memcpy(dst, &pixel, 3);
+      dst += 3;
    }
 }
 
@@ -196,10 +170,8 @@ static const uint8_t *rbmp_fill_row(uint8_t *line, const uint8_t *src,
          memset(line + copy, 0, line_size - copy);
          return line;
       case RBMP_SOURCE_TYPE_XRGB888:
-         dump_line_32_to_24(line, (const uint32_t*)(const void*)src, width);
-         break;
       case RBMP_SOURCE_TYPE_RGB565:
-         dump_line_565_to_24(line, (const uint16_t*)(const void*)src, width);
+         rbmp_convert_row(line, src, width, type == RBMP_SOURCE_TYPE_RGB565);
          break;
       default:
          /* Unknown source type: emit a zeroed (black) row so the file
@@ -259,12 +231,20 @@ uint8_t *rbmp_save_image_string(
    form_bmp_header(buf, width, height, type == RBMP_SOURCE_TYPE_ARGB8888);
 
    dst = buf + 54;
-   for (j = 0; j < height; j++, src += s_pitch, dst += line_size)
+   if (s_pitch > 0 && (size_t)s_pitch == line_size
+         && rbmp_can_borrow_row(width, pitch, type))
+      memcpy(dst, src, _len - 54);
+   else
    {
-      const uint8_t *row = rbmp_fill_row(dst, src, width,
-            line_size, pitch, type);
-      if (row != dst)
-         memcpy(dst, row, line_size);
+      for (j = 0; j < height; j++, dst += line_size)
+      {
+         const uint8_t *row = rbmp_fill_row(dst, src, width,
+               line_size, pitch, type);
+         if (row != dst)
+            memcpy(dst, row, line_size);
+         if (j + 1 < height)
+            src += s_pitch;
+      }
    }
 
    *out_len = _len;

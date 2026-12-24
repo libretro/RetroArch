@@ -77,9 +77,25 @@ bool rbmp_save_image_stream(
       return intfstream_write(intf_s, src, block) == block;
    }
 
-   if (!rbmp_can_borrow_row(width, pitch, type)
-         && !(line = (uint8_t*)malloc(line_size)))
-      return false;
+   if (!rbmp_can_borrow_row(width, pitch, type))
+   {
+      uint8_t *dst;
+      if (!line_size || height > (size_t)-1 / line_size)
+         return false;
+      dst = intfstream_reserve_write(intf_s, line_size * height);
+      if (dst)
+      {
+         for (j = 0; j < height; j++, dst += line_size)
+         {
+            rbmp_encode_row(dst, src, width, pitch, type);
+            if (j + 1 < height)
+               src += s_pitch;
+         }
+         return true;
+      }
+      if (!(line = (uint8_t*)malloc(line_size)))
+         return false;
+   }
 
    for (j = 0; j < height; j++)
    {
