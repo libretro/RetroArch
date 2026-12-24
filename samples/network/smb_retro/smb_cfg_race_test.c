@@ -31,9 +31,28 @@ static retro_atomic_int_t  done;
 static retro_atomic_int_t  answered;    /* calls that wrongly succeeded */
 static retro_atomic_int_t  calls;
 
+static retro_atomic_int_t scope_errors;
+
 static void reader(void *arg)
 {
+   smb_cancel_t outer = { NULL, NULL };
+   smb_cancel_t inner = { NULL, NULL };
+   unsigned i;
    (void)arg;
+   /* Each reader must get its own empty slot, including on first use.
+    * Repeated nested scopes restore the exact borrowed pointer. */
+   for (i = 0; i < 1000; i++)
+   {
+      if (smb_cancel_scope(&outer) != NULL ||
+          smb_cancel_scope(&inner) != &outer ||
+          smb_cancel_scope(&outer) != &inner ||
+          smb_cancel_scope(NULL) != &outer)
+      {
+         retro_atomic_fetch_add_int(&scope_errors, 1);
+         smb_cancel_scope(NULL);
+         break;
+      }
+   }
    while (!retro_atomic_load_acquire_int(&done))
    {
       int64_t         size = 0;
@@ -125,6 +144,11 @@ int main(void)
    retro_atomic_store_release_int(&done, 1);
    for (i = 0; i < READERS; i++)
       sthread_join(t[i]);
+   if (retro_atomic_load_acquire_int(&scope_errors))
+   {
+      fprintf(stderr, "FAIL: cancellation scope leaked or was lost\n");
+      failures++;
+   }
    if (retro_atomic_load_acquire_int(&answered))
    {
       fprintf(stderr, "FAIL: %d calls succeeded with no server set\n",

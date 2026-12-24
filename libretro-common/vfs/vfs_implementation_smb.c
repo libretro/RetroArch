@@ -48,7 +48,7 @@
 #include "vfs_smb_discovery.h"
 
 #include <retro_atomic.h>
-#if defined(HAVE_THREADS) && !defined(HAVE_RETROSMB)
+#ifdef HAVE_THREADS
 #include <rthreads/rthreads.h>
 #endif
 
@@ -113,38 +113,46 @@ void smb_ctx_free(struct smb2_context *ctx)
 
 #ifdef HAVE_RETROSMB
 #define smb_ctx_active(ctx)  smb2_context_active(ctx)
-#if !defined(HAVE_THREADS)
-#define SMB_CANCEL_TLS
-#elif defined(_MSC_VER)
-#define SMB_CANCEL_TLS __declspec(thread)
-#elif defined(__GNUC__) && (defined(_WIN32) || defined(__unix__) \
-      || defined(__APPLE__) || defined(__ANDROID__))
-#define SMB_CANCEL_TLS __thread
-#endif
-
-#ifdef SMB_CANCEL_TLS
-static SMB_CANCEL_TLS bool (*smb_cancel_cb)(void *);
-static SMB_CANCEL_TLS void *smb_cancel_data;
-#endif
-
-void smb_cancel_scope(bool (*cancelled)(void *), void *userdata)
-{
-#ifdef SMB_CANCEL_TLS
-   smb_cancel_cb = cancelled;
-   smb_cancel_data = userdata;
+#if defined(HAVE_THREADS) && defined(HAVE_THREAD_STORAGE)
+static sthread_tls_once_t smb_cancel_key;
+#elif !defined(HAVE_THREADS)
+static smb_cancel_t *smb_scope;
+#elif defined(RTHREADS_COMPILER_TLS)
+static RTHREADS_COMPILER_TLS smb_cancel_t *smb_scope;
 #else
-   (void)cancelled;
-   (void)userdata;
+#define SMB_NO_CANCEL_SCOPE
+#endif
+
+smb_cancel_t *smb_cancel_scope(smb_cancel_t *scope)
+{
+#if defined(HAVE_THREADS) && defined(HAVE_THREAD_STORAGE)
+   sthread_tls_t *key = sthread_tls_get_key(&smb_cancel_key);
+   smb_cancel_t *previous = key ? (smb_cancel_t*)sthread_tls_get(key) : NULL;
+   if (key)
+      sthread_tls_set(key, scope);
+   return previous;
+#elif defined(SMB_NO_CANCEL_SCOPE)
+   (void)scope;
+   return NULL;
+#else
+   smb_cancel_t *previous = smb_scope;
+   smb_scope = scope;
+   return previous;
 #endif
 }
 
 static void smb_bind_cancel(struct smb2_context *ctx)
 {
-#ifdef SMB_CANCEL_TLS
-   rsmb_set_cancel(SMB2_CTX(ctx), smb_cancel_cb, smb_cancel_data);
+#if defined(HAVE_THREADS) && defined(HAVE_THREAD_STORAGE)
+   sthread_tls_t *key = sthread_tls_get_key(&smb_cancel_key);
+   smb_cancel_t *scope = key ? (smb_cancel_t*)sthread_tls_get(key) : NULL;
+#elif defined(SMB_NO_CANCEL_SCOPE)
+   smb_cancel_t *scope = NULL;
 #else
-   (void)ctx;
+   smb_cancel_t *scope = smb_scope;
 #endif
+   rsmb_set_cancel(SMB2_CTX(ctx), scope ? scope->cancelled : NULL,
+         scope ? scope->userdata : NULL);
 }
 #else
 /* Recent libsmb2 only lists server contexts as active. */

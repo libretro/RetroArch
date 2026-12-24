@@ -661,11 +661,12 @@ static bool menu_dirwalk_io_cancelled(void *userdata)
 static void menu_dirwalk_task_handler(retro_task_t *task)
 {
 #ifdef HAVE_RETROSMB
-   smb_cancel_scope(menu_dirwalk_io_cancelled, task);
+   smb_cancel_t scope = { menu_dirwalk_io_cancelled, task };
+   smb_cancel_t *previous = smb_cancel_scope(&scope);
 #endif
    menu_dirwalk_task_run(task);
 #ifdef HAVE_RETROSMB
-   smb_cancel_scope(NULL, NULL);
+   smb_cancel_scope(previous);
 #endif
 }
 

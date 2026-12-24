@@ -63,9 +63,10 @@ static int directory_cancel(const char *url)
 #ifdef SMB_TEST_CONNECT_COUNT
    unsigned before;
 #endif
-   smb_cancel_scope(directory_cancelled, &cancelled);
+   smb_cancel_t scope = { directory_cancelled, &cancelled };
+   smb_cancel_t *previous = smb_cancel_scope(&scope);
    dir = retro_vfs_opendir_smb(url, false);
-   smb_cancel_scope(NULL, NULL);
+   smb_cancel_scope(previous);
    if (!dir)
       return 1;
    /* The handle must retain its token after the task's call scope ends. */
