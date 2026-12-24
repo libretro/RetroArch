@@ -41,11 +41,16 @@
 static cdfs_track_t* cdfs_open_cue_track(
       const char* path, unsigned int track_index)
 {
-   cdfs_cue_info_t info;
-   char track_path[PATH_MAX_LENGTH];
+   /* Both hold a path, and are more than a small stack has room for:
+    * in one block with the sheet's text */
+   struct cue_open
+   {
+      cdfs_cue_info_t info;
+      char track_path[PATH_MAX_LENGTH];
+   } *cue                   = NULL;
    int64_t _len;
    bool parsed              = false;
-   char *cue_contents       = NULL;
+   const char *bin_path     = NULL;
    cdfs_track_t *track      = NULL;
    intfstream_t *cue_stream = intfstream_open_file(path,
          RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
@@ -57,48 +62,52 @@ static cdfs_track_t* cdfs_open_cue_track(
     * release the handle before the (potentially slow) bin open below,
     * instead of interleaving parsing with per-line stream reads. */
    _len = intfstream_get_size(cue_stream);
-   if (_len > 0 && (cue_contents = (char*)malloc((size_t)_len)))
-      parsed = (intfstream_read(cue_stream, cue_contents, _len) == _len);
+   if (     _len > 0
+         && (uint64_t)_len <= (size_t)-1 - sizeof(*cue)
+         && (cue = (struct cue_open*)malloc(sizeof(*cue) + (size_t)_len)))
+      parsed = (intfstream_read(cue_stream, cue + 1, _len) == _len);
 
    intfstream_close(cue_stream);
    free(cue_stream);
 
    if (parsed)
-      parsed = cdfs_parse_cue(cue_contents, (size_t)_len,
-            track_index, &info);
-
-   if (cue_contents)
-      free(cue_contents);
+      parsed = cdfs_parse_cue((const char*)(cue + 1), (size_t)_len,
+            track_index, &cue->info);
 
    if (!parsed)
+   {
+      free(cue);
       return NULL;
+   }
 
    /* Resolve the FILE name from the cue against the cue's own
     * directory unless it already carries a path. */
-   if (     strchr(info.bin_name, '/')
-         || strchr(info.bin_name, '\\'))
-      strlcpy(track_path, info.bin_name, sizeof(track_path));
+   if (     strchr(cue->info.bin_name, '/')
+         || strchr(cue->info.bin_name, '\\'))
+      bin_path = cue->info.bin_name;
    else
    {
-      fill_pathname_basedir(track_path, path, sizeof(track_path));
-      strlcat(track_path, info.bin_name, sizeof(track_path));
+      fill_pathname_basedir(cue->track_path, path, sizeof(cue->track_path));
+      strlcat(cue->track_path, cue->info.bin_name, sizeof(cue->track_path));
+      bin_path = cue->track_path;
    }
 
    track = cdfs_track_from_stream(intfstream_open_file(
-            track_path, RETRO_VFS_FILE_ACCESS_READ,
+            bin_path, RETRO_VFS_FILE_ACCESS_READ,
             RETRO_VFS_FILE_ACCESS_HINT_NONE),
-         info.first_sector_offset, info.first_sector_index);
+         cue->info.first_sector_offset, cue->info.first_sector_index);
 
    if (track && track->stream_sector_size == 0)
    {
-      track->stream_sector_size = info.sector_size;
+      track->stream_sector_size = cue->info.sector_size;
 
-      if (info.sector_size == 2352)
+      if (cue->info.sector_size == 2352)
          track->stream_sector_header_size = 16;
-      else if (info.sector_size == 2336)
+      else if (cue->info.sector_size == 2336)
          track->stream_sector_header_size = 8;
    }
 
+   free(cue);
    return track;
 }
 

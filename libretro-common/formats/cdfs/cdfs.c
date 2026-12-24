@@ -483,7 +483,9 @@ cdfs_track_t* cdfs_track_from_stream(
 bool cdfs_parse_cue(const char *cue_text, size_t len,
       unsigned track_index, cdfs_cue_info_t *out)
 {
-   char current_track_path[PATH_MAX_LENGTH];
+   /* the current FILE's name, where it is in the text */
+   const char *track_name                    = NULL;
+   size_t track_name_len                     = 0;
    const char *p                             = cue_text;
    const char *end                           = cue_text + len;
    unsigned found_track                      = 0;
@@ -495,7 +497,6 @@ bool cdfs_parse_cue(const char *cue_text, size_t len,
    if (!cue_text || !out)
       return false;
 
-   current_track_path[0] = '\0';
    memset(out, 0, sizeof(*out));
 
    while (p < end)
@@ -539,11 +540,8 @@ bool cdfs_parse_cue(const char *cue_text, size_t len,
 
             if (file_end >= file)
             {
-               size_t name_len = (size_t)(file_end - file);
-               if (name_len >= sizeof(current_track_path))
-                  name_len = sizeof(current_track_path) - 1;
-               memcpy(current_track_path, file, name_len);
-               current_track_path[name_len] = '\0';
+               track_name     = file;
+               track_name_len = (size_t)(file_end - file);
             }
          }
 
@@ -608,11 +606,13 @@ bool cdfs_parse_cue(const char *cue_text, size_t len,
 
          if (found_track && index_number == 1)
          {
-            if (!current_track_path[0])
+            if (!track_name_len)
                return false;
 
-            strlcpy(out->bin_name, current_track_path,
-                  sizeof(out->bin_name));
+            if (track_name_len >= sizeof(out->bin_name))
+               track_name_len = sizeof(out->bin_name) - 1;
+            memcpy(out->bin_name, track_name, track_name_len);
+            out->bin_name[track_name_len] = '\0';
             out->track_index         = found_track;
             out->sector_size         = sector_size;
             out->first_sector_offset = track_offset;
