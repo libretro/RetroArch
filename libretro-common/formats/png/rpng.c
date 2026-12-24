@@ -382,6 +382,7 @@ struct rpng
    uint8_t        colour;
    uint8_t flags;
    bool supports_rgba;
+   bool raw_colour;      /* rpng_set_raw_colour */
    /* rpng_set_output: the caller's memory the image decodes into, and its
     * row stride in pixels; NULL to allocate the image as usual. */
    uint32_t *out_dst;
@@ -5583,8 +5584,8 @@ int rpng_process_image(rpng_t *rpng,
 
       /* The colour space once, on the palette (still ARGB here) where
        * there is one, else kept for the rows */
-      const image_cms_t *cms = rpng->cms_lent;
-      if (!cms && rpng->colour && !rpng->cms)
+      const image_cms_t *cms = rpng->raw_colour ? NULL : rpng->cms_lent;
+      if (!cms && rpng->colour && !rpng->raw_colour && !rpng->cms)
          cms = rpng->cms = rpng_cms_new(rpng);
       if (cms && (rpng->flags & RPNG_FLAG_HAS_PLTE))
       {
@@ -6042,6 +6043,12 @@ void rpng_set_want_10bit(rpng_t *rpng, int want)
 {
    if (rpng)
       rpng->want_10bit = (want != 0);
+}
+
+void rpng_set_raw_colour(rpng_t *rpng, bool raw)
+{
+   if (rpng && !rpng->process)
+      rpng->raw_colour = raw;
 }
 
 bool rpng_is_10bit(const rpng_t *rpng)

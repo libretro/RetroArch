@@ -358,6 +358,8 @@ static uint8_t *make_png(unsigned w, unsigned h, int ct, unsigned depth,
    return b.p;
 }
 
+static bool raw_colour;
+
 /* Decoded through the facade's order; @step > 0 raises the frontier
  * that many bytes at a time */
 static uint32_t *decode(uint8_t *png, size_t len, bool rgba, int want10,
@@ -372,6 +374,7 @@ static uint32_t *decode(uint8_t *png, size_t len, bool rgba, int want10,
       rpng_set_avail(r, avail);
    if (want10)
       rpng_set_want_10bit(r, 1);
+   rpng_set_raw_colour(r, raw_colour);
    if (!rpng_start(r))
    {
       rpng_free(r);
@@ -521,6 +524,35 @@ static void test_png(void)
             CHECK(same_as(got, plain, n, c, rgba), what);
             image_cms_free(c);
          }
+         free(got);
+         free(plain);
+         free(png);
+         free(plain_png);
+      }
+
+   /* As stored, on request: no colour type or depth is converted */
+   for (i = 0; i < 5; i++)
+      for (k = 0; k < 4; k++)
+      {
+         static const uint32_t p3_chrm[8] = { 31270, 32900, 68000, 32000,
+            26500, 69000, 15000, 6000 };
+         unsigned depth = (k & 2) && cts[i] != 3 ? 16 : 8;
+         char what[96];
+         memset(&t, 0, sizeof(t));
+         t.which   = (k & 1) ? (C_GAMA | C_CHRM) : C_ICCP;
+         t.gama    = 100000;
+         memcpy(t.chrm, p3_chrm, sizeof(p3_chrm));
+         t.icc     = (cts[i] & 2) ? icc_p3 : icc_gray;
+         t.icc_len = (cts[i] & 2) ? sizeof(icc_p3) : sizeof(icc_gray);
+         png       = make_png(w, h, cts[i], depth, 0, &t, &len);
+         plain_png = make_png(w, h, cts[i], depth, 0, NULL, &plen);
+         plain     = decode(plain_png, plen, true, 0, 0, &ww, &hh);
+         raw_colour = true;
+         got       = decode(png, len, true, 0, 0, &ww, &hh);
+         raw_colour = false;
+         snprintf(what, sizeof(what), "PNG colour type %d, %u bits, %s: as stored",
+               cts[i], depth, (k & 1) ? "gAMA + cHRM" : "iCCP");
+         CHECK(same_as(got, plain, n, NULL, true), what);
          free(got);
          free(plain);
          free(png);

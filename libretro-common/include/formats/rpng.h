@@ -353,6 +353,10 @@ bool rpng_get_hdr_metadata(rpng_t *rpng, struct rpng_hdr_metadata *out);
  * a 10-bit display path. Ignored for 8-bit sources and for RGBA. */
 void rpng_set_want_10bit(rpng_t *rpng, int want);
 
+/* Before decoding: the samples as they are stored, whatever colour space
+ * the image names. For images that hold data, a game's textures say. */
+void rpng_set_raw_colour(rpng_t *rpng, bool raw);
+
 /* True when the decode produced packed 10-bit output (10-bit was requested
  * and the source is a 16-bit RGB image). */
 bool rpng_is_10bit(const rpng_t *rpng);
