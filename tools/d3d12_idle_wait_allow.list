@@ -24,7 +24,7 @@ gfx/drivers/d3d12.c|d3d12_retire|d3d12_queue_drain|1
 #
 # Synchronous readback (screenshots): the copy has to be finished to
 # be read.
-gfx/drivers/d3d12.c|d3d12_gfx_read_viewport|d3d12_queue_drain|2
+gfx/drivers/d3d12.c|d3d12_read_viewport|d3d12_queue_drain|2
 gfx/drivers/d3d12.c|d3d12_gfx_read_viewport_hdr|d3d12_queue_drain|2
 #
 # Hardware core handoff: waits on the core's own fences, which the
