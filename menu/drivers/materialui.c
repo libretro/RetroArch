@@ -5819,6 +5819,9 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 #ifdef HAVE_PYROWAVE
       case MENU_ENUM_LABEL_PYROWAVE_DISCOVERY_ENABLE:
          return MUI_TEXTURE_SEARCH;
+      case MENU_ENUM_LABEL_PYROWAVE_DEVICES:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_PYROWAVE_DEVICES:
+      case MENU_ENUM_LABEL_PYROWAVE_SEND:
       case MENU_ENUM_LABEL_PYROWAVE_FULL_OUTPUT:
          return MUI_TEXTURE_MONITOR;
       case MENU_ENUM_LABEL_PYROWAVE_DEVICE_NAME:
@@ -18624,6 +18627,13 @@ static void materialui_list_insert(void *userdata,
                node->layout.icon_texture_index = MUI_TEXTURE_MUSIC;
                node->layout.icon_type          = MUI_ICON_TYPE_INTERNAL;
             }
+#ifdef HAVE_PYROWAVE
+            else if (string_is_equal(label, MENU_ENUM_LABEL_PYROWAVE_DEVICES_STR))
+            {
+               node->layout.icon_texture_index = MUI_TEXTURE_MONITOR;
+               node->layout.icon_type          = MUI_ICON_TYPE_INTERNAL;
+            }
+#endif
             else if (
                      string_is_equal(label, MENU_ENUM_LABEL_GOTO_VIDEO_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_START_VIDEO_PROCESSOR_STR)
