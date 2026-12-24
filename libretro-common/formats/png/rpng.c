@@ -3967,6 +3967,9 @@ static int rpng_reverse_filter_copy_line(uint32_t *data,
    if ((filter == PNG_FILTER_SUB || filter == PNG_FILTER_UP)
          && pngp->avx2 && ihdr->color_type == PNG_IHDR_COLOR_GRAY
          && ihdr->depth >= 8 && ihdr->width >= 16 && !ihdr->interlace
+         /* Expanding the last row can overwrite its Up predictor. */
+         && !(filter == PNG_FILTER_UP && !pngp->inflate_alloc
+            && pngp->h + 1 == ihdr->height)
          && !pngp->cms && !(pngp->flags & RPNG_PROCESS_FLAG_TRNS_KEY))
    {
       rpng_gray_avx2(data, dec, filter == PNG_FILTER_UP ? pngp->prev_line : NULL,
@@ -4675,7 +4678,8 @@ static int rpng_load_image_argb_process_output_init(
 
    if (!process->inflate_base)
    {
-      if (rpng->ihdr.color_type == PNG_IHDR_COLOR_GRAY_ALPHA)
+      if (rpng->ihdr.color_type == PNG_IHDR_COLOR_GRAY_ALPHA
+            || (rpng->ihdr.color_type == PNG_IHDR_COLOR_GRAY && rpng->ihdr.depth == 16))
          pad = 1;
       else if (rpng->ihdr.color_type == PNG_IHDR_COLOR_RGBA)
       {
@@ -4763,9 +4767,9 @@ static int rpng_load_image_argb_process_output_init(
    if (!process->inflate_base)
    {
       /* With two rows left the previous samples and final filtered
-       * row must survive the penultimate pixel store. For gray-alpha
-       * that takes 2*w + 1 + 2*w bytes, hence one extra byte. Indexed
-       * rows fit without padding. Both expand forwards, reading each
+       * row must survive the penultimate pixel store. Gray16 and gray-alpha8
+       * need 2*w + 1 + 2*w bytes, hence one extra byte. Smaller samples
+       * fit without padding. All expand forwards, reading each
        * sample before its pixel can cover it on the final row. */
       uint8_t *end = (uint8_t*)*data + rows_w * rpng->ihdr.height
             * sizeof(uint32_t) + pad;
@@ -4878,6 +4882,12 @@ static bool rpng_ring_in_output(const rpng_t *rpng,
    bool single = process->ring_size == process->inflate_buf_size;
    if (ihdr->interlace || rpng->rows || rpng->out_dst || rpng->pool)
       return false;
+
+   /* Grayscale expands forwards like indexed pixels. A color-managed
+    * byte-aligned tRNS row still rereads the source after conversion. */
+   if (ihdr->color_type == PNG_IHDR_COLOR_GRAY)
+      return single && !(ihdr->depth >= 8 && process->cms
+            && (rpng->flags & RPNG_FLAG_TRNS_KEY));
 
    /* Indexed and gray-alpha samples fit behind their expanding pixels. */
    if (ihdr->color_type == PNG_IHDR_COLOR_PLT

@@ -938,6 +938,16 @@ int main(void)
    /* Split the zlib header before the first pixel. Exercise partial
     * input, multiple wraps and a final short fill with every filter. */
    decode_rgba = split_idat = 1;
+   /* One-fill grayscale rings share the output. Exercise the final
+    * predictor and paired rows with fragmented input near the limit. */
+   for (fi = 0; fi <= 4; fi++)
+      for (ft = 0; ft < 5; ft++)
+         check_image_mode(&formats[fi], 701, 89, ft, 0);
+   for (wi = 1; wi <= 33; wi++)
+   {
+      check_image_mode(&formats[3], wi, 2, 2, 0);
+      check_image_mode(&formats[4], wi, 2, 2, 0);
+   }
    /* Solid, repeating-pair and mixed packed indices in the same row.
     * Exercise each vector remainder and partially filled final byte. */
    for (fi = 0; fi < 3; fi++) /* gray1..4 and plt1..4 */
