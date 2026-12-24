@@ -1704,28 +1704,104 @@ static bool editor_trace_paths(uint8_t *cells, unsigned w, unsigned h, char *out
    return used != 0;
 }
 
+static unsigned editor_palette_index(uint32_t pixel,
+      const uint32_t *colors, unsigned count)
+{
+   unsigned i;
+   for (i = 0; i < count; i++)
+      if ((pixel & 0xffffff) == (colors[i] >> 8))
+         break;
+   return i;
+}
+
+/* Only collapse shades that interpolate between two nearby solid inks.
+ * Measure the mix on the channel with the greatest contrast, then check
+ * the other channels and opacity before splitting the sample coverage. */
+static unsigned editor_edge_alpha(const struct texture_image *img,
+      unsigned x, unsigned y, const uint32_t *colors, unsigned count, unsigned layer)
+{
+   uint32_t pixel = img->pixels[y * img->width + x];
+   unsigned i, j, nearby = 0;
+   for (j = y > 2 ? y - 2 : 0; j <= y + 2 && j < img->height; j++)
+      for (i = x > 2 ? x - 2 : 0; i <= x + 2 && i < img->width; i++)
+      {
+         uint32_t p = img->pixels[j * img->width + i];
+         if (p >> 24)
+            nearby |= 1u << editor_palette_index(p, colors, count);
+      }
+   for (i = 0; i < count; i++)
+   {
+      if (!(nearby & (1u << i)))
+         continue;
+      for (j = i + 1; j < count; j++)
+      {
+         unsigned shift;
+         int contrast = 0, offset = 0, mix, a, b;
+         uint32_t first = colors[i] >> 8, second = colors[j] >> 8;
+         if (!(nearby & (1u << j)))
+            continue;
+         for (shift = 0; shift < 24; shift += 8)
+         {
+            int base = (first >> shift) & 255;
+            int delta = (int)((second >> shift) & 255) - base;
+            if (abs(delta) > abs(contrast))
+            {
+               contrast = delta;
+               offset = (int)((pixel >> shift) & 255) - base;
+            }
+         }
+         if (abs(contrast) < 8)
+            continue;
+         mix = offset * 256 / contrast;
+         if (mix < 0 || mix > 256)
+            continue;
+         for (shift = 0; shift < 24; shift += 8)
+         {
+            int value = ((first >> shift) & 255) * (256 - mix)
+                  + ((second >> shift) & 255) * mix;
+            if (abs((int)((pixel >> shift) & 255) - ((value + 128) >> 8)) > 3)
+               break;
+         }
+         if (shift != 24)
+            continue;
+         a = (256 - mix) * (pixel >> 24) / (colors[i] & 255);
+         b = mix * (pixel >> 24) / (colors[j] & 255);
+         if (abs(a + b - 256) <= 8)
+         {
+            unsigned weight = layer == i ? a : layer == j ? b : 0;
+            if (!layer)
+               return colors[0] & 255;
+            return (weight * (colors[layer] & 255) + (a + b) / 2) / (a + b);
+         }
+      }
+   }
+   return 0;
+}
+
 /* Trace the union first so adjacent colours cannot leave a clear seam.
  * Scale each colour to the base opacity for the union comparison only. */
-static unsigned editor_layer_alpha(uint32_t pixel, const uint32_t *colors,
-      unsigned count, unsigned layer)
+static unsigned editor_layer_alpha(const struct texture_image *img,
+      unsigned x, unsigned y, const uint32_t *colors,
+      unsigned count, unsigned layer, bool simplify)
 {
-   unsigned i, alpha = pixel >> 24;
+   uint32_t pixel = img->pixels[y * img->width + x];
+   unsigned i, peak, alpha = pixel >> 24;
    if (!alpha)
       return 0;
+   i = editor_palette_index(pixel, colors, count);
+   if (i == count)
+      return simplify ? editor_edge_alpha(img, x, y, colors, count, layer) : 0;
    if (layer)
-      return (pixel & 0xffffff) == (colors[layer] >> 8) ? alpha : 0;
-   for (i = 1; i < count; i++)
-      if ((pixel & 0xffffff) == (colors[i] >> 8))
-      {
-         unsigned peak = colors[i] & 255;
-         return (alpha * (colors[0] & 255) + peak / 2) / peak;
-      }
-   return alpha;
+      return i == layer ? alpha : 0;
+   if (!i)
+      return alpha;
+   peak = colors[i] & 255;
+   return (alpha * (colors[0] & 255) + peak / 2) / peak;
 }
 
 static bool editor_trace_layer(const struct texture_image *img,
       unsigned w, unsigned h, uint8_t *cells, char *path, unsigned limit,
-      const uint32_t *colors, unsigned count, unsigned layer, uint8_t *mask,
+      const uint32_t *colors, unsigned count, unsigned layer, bool simplify, uint8_t *mask,
       uint32_t *tile)
 {
    unsigned x, y, i, stride = w + 1, diff = 0;
@@ -1739,8 +1815,7 @@ static bool editor_trace_layer(const struct texture_image *img,
       {
          y = ((i / 32 * 4 + j / 4) * 2 + 1) * img->height / 256;
          x = ((i % 32 * 4 + j % 4) * 2 + 1) * img->width / 256;
-         sum += editor_layer_alpha(img->pixels[y * img->width + x],
-               colors, count, layer);
+         sum += editor_layer_alpha(img, x, y, colors, count, layer, simplify);
       }
       mask[i] = (sum + 8) / 16;
       total += mask[i];
@@ -1752,12 +1827,12 @@ static bool editor_trace_layer(const struct texture_image *img,
    for (y = 0; y < h; y++)
    {
       unsigned sy = (unsigned)(((uint64_t)y * 2 + 1) * img->height / (2 * h));
-      const uint32_t *row = img->pixels + sy * img->width;
       for (x = 0; x < w; x++)
       {
          unsigned sx = (unsigned)(((uint64_t)x * 2 + 1) * img->width / (2 * w));
          uint8_t *p = cells + y * stride + x;
-         if (editor_layer_alpha(row[sx], colors, count, layer) < threshold)
+         if (editor_layer_alpha(img, sx, sy, colors, count, layer, simplify)
+               < threshold)
             continue;
          p[0] ^= 6;
          p[1] ^= 12;
@@ -1782,27 +1857,43 @@ static bool editor_trace_custom(unsigned index, const struct texture_image *img,
    unsigned area[OVERLAY_PATH_COLORS] = {0};
    uint8_t *cells;
    char *ref, key[64];
-   bool ok = false;
+   bool ok = false, simplify = false;
 
-   for (i = 0; i < img->width * img->height; i++)
+   /* Try exact colours first. On overflow, derive the palette from flat
+    * interiors without allocating a quantized copy of the source. */
+   for (;;)
    {
-      uint32_t pixel = img->pixels[i];
-      unsigned j, alpha = pixel >> 24;
-      if (!alpha)
-         continue;
-      for (j = 0; j < count; j++)
-         if ((colors[j] >> 8) == (pixel & 0xffffff))
-            break;
-      if (j == count)
+      unsigned w_src = img->width, pixels = w_src * img->height;
+      for (i = 0; i < pixels; i++)
       {
-         if (count == OVERLAY_PATH_COLORS)
-            return false;
-         colors[count++] = pixel << 8;
+         uint32_t pixel = img->pixels[i];
+         unsigned j, alpha = pixel >> 24;
+         if (!alpha)
+            continue;
+         if (simplify && (i < w_src || i + w_src >= pixels
+               || !(i % w_src) || i % w_src == w_src - 1
+               || pixel != img->pixels[i - 1] || pixel != img->pixels[i + 1]
+               || pixel != img->pixels[i - w_src] || pixel != img->pixels[i + w_src]))
+            continue;
+         j = editor_palette_index(pixel, colors, count);
+         if (j == count)
+         {
+            if (count == OVERLAY_PATH_COLORS)
+               break;
+            colors[count++] = pixel << 8;
+         }
+         colors[j] = (pixel << 8) | MAX(alpha, colors[j] & 255);
+         area[j]++;
       }
-      colors[j] = (pixel << 8) | MAX(alpha, colors[j] & 255);
-      area[j]++;
+      if (i == pixels)
+         break;
+      if (simplify)
+         return false;
+      simplify = true;
+      count = 0;
+      memset(area, 0, sizeof(area));
    }
-   if (!count)
+   if (!count || (simplify && count < 2))
       return false;
    /* Keep smaller details as separately checked foreground contours. */
    for (i = 1; i < count; i++)
@@ -1813,6 +1904,29 @@ static bool editor_trace_custom(unsigned index, const struct texture_image *img,
          colors[i] = tmp;
          area[0] = area[i];
       }
+   if (simplify)
+   {
+      unsigned visible = 0, mixed = 0, j;
+      for (i = 0; i < img->width * img->height; i++)
+      {
+         uint32_t pixel = img->pixels[i];
+         if (!(pixel >> 24))
+            continue;
+         visible++;
+         j = editor_palette_index(pixel, colors, count);
+         if (j == count)
+         {
+            if (++mixed > img->width * img->height / 5
+                  || !editor_edge_alpha(img, i % img->width, i / img->width,
+                     colors, count, 0))
+               return false;
+         }
+         else if ((pixel >> 24) > (colors[j] & 255))
+            return false;
+      }
+      if (mixed > visible / 5)
+         return false;
+   }
    cells = (uint8_t*)malloc(size + 22 + OVERLAY_PATH_LIMIT);
    if (!cells)
       return false;
@@ -1829,7 +1943,7 @@ static bool editor_trace_custom(unsigned index, const struct texture_image *img,
       }
       memset(cells, 0, size);
       if (!editor_trace_layer(img, w, h, cells, ref + 7 + used,
-               OVERLAY_PATH_LIMIT - used, colors, count, i, mask, tile))
+               OVERLAY_PATH_LIMIT - used, colors, count, i, simplify, mask, tile))
          goto done;
       used += (unsigned)strlen(ref + 21 + used);
    }

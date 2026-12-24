@@ -71,7 +71,7 @@ bool overlay_editor_test(const char *dir)
 {
    struct input_overlay pack;
    float x, y, w, h, dx, dy, dw, dh;
-   unsigned n, added, ticks, indicator, traced, layered, palette[3];
+   unsigned n, added, ticks, indicator, traced, layered, palette[3], blended;
    char saved[PATH_MAX_LENGTH], value[64];
    config_file_t *saved_doc;
    memset(&pack, 0, sizeof(pack));
@@ -352,6 +352,38 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_import(&image, 1, 0.5f, 0.5f, 100, 100, false, &palette[ticks]));
       REQUIRE(overlay_editor_trace(palette[ticks]));
    }
+   /* Many intermediate shades belong to a single antialiased edge.
+    * A gradient or an unrelated detail must keep the original bitmap. */
+   for (ticks = 0; ticks < 3; ticks++)
+   {
+      struct texture_image image = {0};
+      unsigned row, col;
+      image.width = image.height = 96;
+      image.pixels = (uint32_t*)calloc(96 * 96, sizeof(uint32_t));
+      REQUIRE(image.pixels);
+      for (row = 12; row < 84; row++)
+         for (col = 12; col < 84; col++)
+         {
+            unsigned red = ticks == 1 ? (col - 12) * 3
+                  : col < 48 ? 0 : col > 48 ? 255 : (row - 12) * 3;
+            image.pixels[row * 96 + col] = 0xff000000u | (red << 16) | (255 - red);
+         }
+      if (!ticks)
+         image.pixels[36 * 96 + 48] = 0xff00ff00u;
+      REQUIRE(overlay_editor_import(&image, 1, 0.5f, 0.5f, 100, 100, false, &blended));
+      if (ticks < 2)
+      {
+         REQUIRE(!overlay_editor_trace(blended));
+         REQUIRE(strstr(overlay_editor_art(blended), ".png"));
+         REQUIRE(overlay_editor_undo());
+      }
+      else
+      {
+         REQUIRE(overlay_editor_trace(blended));
+         REQUIRE(overlay_editor_undo() && strstr(overlay_editor_art(blended), ".png"));
+         REQUIRE(overlay_editor_redo());
+      }
+   }
    /* Give the traced artwork a Neo-Retropad face-button chord. */
    for (ticks = 0; ticks < 64; ticks++)
    {
@@ -417,6 +449,11 @@ bool overlay_editor_test(const char *dir)
             REQUIRE(image.pixels[48 * 192 + 114] == 0xfffedc01u);
          image_texture_free(&image);
       }
+      REQUIRE(input_overlay_v2_render_art_sized(&image, overlay_editor_art(blended), 192, 96));
+      REQUIRE(image.pixels[48 * 192 + 48] == 0xff0000ffu);
+      REQUIRE(image.pixels[48 * 192 + 144] == 0xffff0000u);
+      REQUIRE((image.pixels[48 * 192 + 96] >> 24) == 255);
+      image_texture_free(&image);
       REQUIRE(!input_overlay_v2_render_art(&image, "path/ffffffff/AAAABBBBCCCC/path/"));
       REQUIRE(!input_overlay_v2_render_art(&image,
                "path/ffffffff/AAAABBBBCCCC/path/ff0000ff/AAAABBBBCCCC/path/000000ff/AAAABBBBCCCC"
