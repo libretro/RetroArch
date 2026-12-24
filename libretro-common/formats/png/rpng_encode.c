@@ -524,6 +524,75 @@ static void copy_rgb565_line(uint8_t *dst, const uint16_t *src,
    }
 }
 
+#ifdef RPNG_ENC_WIDE
+/* Each shuffle drops the unused byte from four pixels per lane.
+ * Close the lane gap and store exactly six words, even at row end. */
+/* MSVC uses noinline on the dispatch boundary only. */
+#ifndef _MSC_VER
+RPNG_TARGET_AVX2
+#endif
+static INLINE void rpng_store_rgb8(uint8_t *dst, __m256i pixels, __m256i order)
+{
+   __m256i rgb = _mm256_shuffle_epi8(pixels, order);
+   rgb = _mm256_permutevar8x32_epi32(rgb,
+         _mm256_setr_epi32(0, 1, 2, 4, 5, 6, 0, 0));
+   _mm256_maskstore_epi32((int*)(void*)dst,
+         _mm256_setr_epi32(-1,-1,-1,-1,-1,-1,0,0), rgb);
+}
+
+RPNG_TARGET_AVX2
+static void rpng_pack_8888_avx2(uint8_t *dst, const uint8_t *src,
+      unsigned width, bool xbgr)
+{
+   __m128i mask = xbgr
+      ? _mm_setr_epi8(0,1,2, 4,5,6, 8,9,10, 12,13,14, -1,-1,-1,-1)
+      : _mm_setr_epi8(2,1,0, 6,5,4, 10,9,8, 14,13,12, -1,-1,-1,-1);
+   __m256i order = _mm256_broadcastsi128_si256(mask);
+   while (width >= 8)
+   {
+      rpng_store_rgb8(dst, _mm256_loadu_si256((const __m256i*)src), order);
+      dst += 24;
+      src += 32;
+      width -= 8;
+   }
+   if (width)
+   {
+      if (xbgr)
+         copy_xbgr8888_line(dst, (const uint32_t*)(const void*)src, width);
+      else
+         copy_xrgb8888_line(dst, (const uint32_t*)(const void*)src, width);
+   }
+}
+
+RPNG_TARGET_AVX2
+static void rpng_pack_565_avx2(uint8_t *dst, const uint8_t *src, unsigned width)
+{
+   __m256i order = _mm256_broadcastsi128_si256(
+         _mm_setr_epi8(2,1,0, 6,5,4, 10,9,8, 14,13,12, -1,-1,-1,-1));
+   while (width >= 8)
+   {
+      __m256i c = _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i*)src));
+      /* Align red and blue in separate bytes, then replicate their
+       * high bits together. Green needs six-bit replication. */
+      __m256i br = _mm256_and_si256(_mm256_or_si256(
+               _mm256_slli_epi32(c, 8), _mm256_slli_epi32(c, 3)),
+               _mm256_set1_epi32(0xf800f8));
+      __m256i g = _mm256_and_si256(_mm256_slli_epi32(c, 5),
+            _mm256_set1_epi32(0xfc00));
+      br = _mm256_or_si256(br, _mm256_and_si256(
+               _mm256_srli_epi32(br, 5), _mm256_set1_epi32(0x070007)));
+      g = _mm256_or_si256(g, _mm256_and_si256(
+               _mm256_srli_epi32(g, 6), _mm256_set1_epi32(0x300)));
+      rpng_store_rgb8(dst, _mm256_or_si256(br, g), order);
+      dst += 24;
+      src += 16;
+      width -= 8;
+   }
+   if (width)
+      copy_rgb565_line(dst, (const uint16_t*)(const void*)src, width);
+}
+#endif
+
 /* 16-bit-per-channel RGB. PNG stores 16-bit samples big-endian, so each
  * host-order R,G,B sample is written most-significant byte first. Input is
  * three uint16_t per pixel in R,G,B order (already the PNG channel order,
@@ -1108,6 +1177,7 @@ struct rpng_encoder
    size_t line_len;
    unsigned filter_bytes;
    bool shuffle_bgr;
+   bool pack_avx2;
    /* How many bytes deflate has produced into the current chunk_buf
     * since the last set_out.  Reset by rpng_start_chunk. */
    size_t chunk_fill;
@@ -1201,6 +1271,7 @@ rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
    if (e->line_len >= 256 && height > 1)
    {
       uint64_t features = cpu_features_get();
+      e->pack_avx2 = (features & RETRO_SIMD_AVX2) != 0;
       e->shuffle_bgr = (features & RETRO_SIMD_SSSE3) != 0;
       if (e->line_len >= 4096 && (features & RETRO_SIMD_AVX512))
          e->filter_bytes = 64;
@@ -1442,13 +1513,27 @@ static bool rpng_encode_row(rpng_encoder_t *e)
          break;
 #endif
       case RPNG_PIXFMT_XRGB8888:
-         copy_xrgb8888_line(e->rgba_line, (const uint32_t*)(const void*)data, width);
-         break;
       case RPNG_PIXFMT_XBGR8888:
-         copy_xbgr8888_line(e->rgba_line, (const uint32_t*)(const void*)data, width);
+#ifdef RPNG_ENC_WIDE
+         if (e->pack_avx2)
+         {
+            rpng_pack_8888_avx2(e->rgba_line, data, width,
+                  e->fmt == RPNG_PIXFMT_XBGR8888);
+            break;
+         }
+#endif
+         if (e->fmt == RPNG_PIXFMT_XBGR8888)
+            copy_xbgr8888_line(e->rgba_line, (const uint32_t*)(const void*)data, width);
+         else
+            copy_xrgb8888_line(e->rgba_line, (const uint32_t*)(const void*)data, width);
          break;
       case RPNG_PIXFMT_RGB565:
-         copy_rgb565_line(e->rgba_line, (const uint16_t*)(const void*)data, width);
+#ifdef RPNG_ENC_WIDE
+         if (e->pack_avx2)
+            rpng_pack_565_avx2(e->rgba_line, data, width);
+         else
+#endif
+            copy_rgb565_line(e->rgba_line, (const uint16_t*)(const void*)data, width);
          break;
       case RPNG_PIXFMT_BGR24:
       default:
