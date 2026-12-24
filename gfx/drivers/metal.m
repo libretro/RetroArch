@@ -479,30 +479,21 @@ typedef NS_ENUM(NSInteger, ViewDrawState)
    ViewDrawStateAll     = 0x03
 };
 
-@interface ViewDescriptor : NSObject
-@property (nonatomic, readwrite) RPixelFormat format;
-@property (nonatomic, readwrite) RTextureFilter filter;
-@property (nonatomic, readwrite) CGSize size;
+/* The size and kind of the frames a view is given */
+typedef struct
+{
+   RPixelFormat format;
+   RTextureFilter filter;
+   CGSize size;
+} metal_view_desc_t;
 
-- (instancetype)init;
-@end
-
-@interface TexturedView : NSObject
-
-@property (nonatomic, readonly) RPixelFormat format;
-@property (nonatomic, readonly) RTextureFilter filter;
-@property (nonatomic, readwrite) BOOL visible;
-@property (nonatomic, readwrite) CGRect frame;
-@property (nonatomic, readwrite) CGSize size;
-@property (nonatomic, readonly) ViewDrawState drawState;
-
-- (instancetype)initWithDescriptor:(ViewDescriptor *)td context:(Context *)c;
-
-- (void)drawWithContext:(Context *)ctx;
-- (void)drawWithEncoder:(id<MTLRenderCommandEncoder>)rce;
-- (void)updateFrame:(void const *)src pitch:(NSUInteger)pitch;
-
-@end
+/* The ones the GPU samples as they are; the others are converted */
+static INLINE bool metal_format_direct(RPixelFormat format)
+{
+   return format == RPixelFormatBGRA8Unorm
+       || format == RPixelFormatBGRX8Unorm
+       || format == RPixelFormatBGR10A2Unorm;
+}
 
 #include "../common/hdr_viewer_colour.h"
 
@@ -623,40 +614,46 @@ typedef struct metal_view_chain metal_view_chain_t;
       into:(id<MTLTexture>)texture;
 @end
 
-@interface MetalMenu : NSObject
+/* The frame a menu driver draws in memory (RGUI): the driver's, as the two
+ * below are. What they name of the context's is not retained, as the
+ * driver holds the context for longer. */
+typedef struct
+{
+   __unsafe_unretained Context *context;
+   __unsafe_unretained id<MTLTexture> texture; /* what is drawn */
+   __unsafe_unretained id<MTLTexture> src;     /* converted from */
+   RPixelFormat format;
+   RTextureFilter filter;
+   unsigned dims;
+   bool src_dirty;
+   bool has_frame;
+   bool enabled;
+} metal_menu_t;
 
-@property(nonatomic, readonly) bool hasFrame;
-@property(nonatomic, readwrite) bool enabled;
-@property(nonatomic, readwrite) float alpha;
-
-- (void)updateFrame:(void const *)source;
-
-- (void)updateDims:(unsigned)dims
-                 format:(RPixelFormat)format
-                 filter:(RTextureFilter)filter;
-@end
-
-@interface Overlay : NSObject
-@property(nonatomic, readwrite) bool enabled;
-@property(nonatomic, readwrite) bool fullscreen;
-
-- (bool)loadImages:(const struct texture_image *)images count:(NSUInteger)count;
-/* A page of the overlay pack's textures (metal_load_texture handles):
- * the array retains what it shows and nothing is uploaded. */
-- (bool)loadTextures:(const uintptr_t *)textures count:(NSUInteger)count;
-- (void)updateVertexX:(float)x y:(float)y w:(float)w h:(float)h index:(NSUInteger)index;
-- (void)updateTextureCoordsX:(float)x y:(float)y w:(float)w h:(float)h index:(NSUInteger)index;
-- (void)updateAlpha:(float)alpha index:(NSUInteger)index;
-@end
+/* The input overlay's page: a texture and four vertices per image */
+typedef struct
+{
+   __unsafe_unretained Context *context;
+   __unsafe_unretained id<MTLTexture> *images; /* each retained */
+   __unsafe_unretained id<MTLBuffer> vertices;
+   unsigned count;
+   unsigned capacity;
+   bool vertices_dirty;
+   bool enabled;
+   bool fullscreen;
+} metal_overlay_t;
 
 @interface MetalDriver : NSObject<MTKViewDelegate>
+{
+@public
+   metal_menu_t _menu;
+   metal_overlay_t _overlay;
+}
 
 @property(nonatomic, readonly) video_viewport_t *viewport;
 @property(nonatomic, readwrite) bool keepAspect;
-@property(nonatomic, readonly) MetalMenu *menu;
 @property(nonatomic, readonly) FrameView *frameView;
 @property(nonatomic, readonly) MenuDisplay *display;
-@property(nonatomic, readonly) Overlay *overlay;
 @property(nonatomic, readonly) Context *context;
 @property(nonatomic, readonly) Uniforms *viewportMVP;
 
@@ -1596,44 +1593,6 @@ static NSUInteger RPixelFormatToBPP(RPixelFormat format)
        || format == RPixelFormatBGRA4Unorm      )
       return 2;
    return 4;
-}
-
-/* For -debugDescription, i.e. for a human with a debugger.
- *
- * This filled a file-scope array on first call, under dispatch_once
- * with a block. There was nothing to initialise: every value is a
- * compile-time constant, and an NSString literal is a constant object
- * the compiler puts in __DATA - it is not allocated, not refcounted,
- * and needs no first call to bring it into being. So the once was
- * guarding the assignment of constants into a mutable global that only
- * existed to hold them.
- *
- * Nor was it about speed. dispatch_once's fast path is an acquire load
- * and a compare, which is what a plain flag costs too, and the only
- * caller is a debug description - a human in a debugger, or a log line
- * - never a frame. A switch is free of all of it: no global, no token,
- * no block, no bounds check separate from the default, and thread-safe
- * by construction rather than by a barrier. */
-static NSString *NSStringFromRPixelFormat(RPixelFormat format)
-{
-   switch (format)
-   {
-      case RPixelFormatBGRA4Unorm:
-         return @"RPixelFormatBGRA4Unorm";
-      case RPixelFormatB5G6R5Unorm:
-         return @"RPixelFormatB5G6R5Unorm";
-      case RPixelFormatBGRA8Unorm:
-         return @"RPixelFormatBGRA8Unorm";
-      case RPixelFormatBGRX8Unorm:
-         return @"RPixelFormatBGRX8Unorm";
-      case RPixelFormatBGR10A2Unorm:
-         return @"RPixelFormatBGR10A2Unorm";
-      case RPixelFormatInvalid:
-      case RPixelFormatCount:
-      default:
-         break;
-   }
-   return @"RPixelFormatInvalid";
 }
 
 /* Metal maps the unit square to clip space with Y down and Z unchanged. */
@@ -5307,186 +5266,222 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
 @end
 #endif
 
-@implementation ViewDescriptor
+#pragma mark - menu frame
 
-- (instancetype)init
+static void metal_menu_free(metal_menu_t *menu)
 {
-   self = [super init];
-   if (self)
-      _format = RPixelFormatBGRA8Unorm;
-   return self;
+   RARCH_STRUCT_ASSIGN(menu->texture, nil);
+   RARCH_STRUCT_ASSIGN(menu->src, nil);
+   menu->has_frame = false;
 }
 
-- (NSString *)debugDescription
+static void metal_menu_set_frame(metal_menu_t *menu, const void *frame,
+      unsigned dims, RPixelFormat format, RTextureFilter filter)
 {
-#if defined(HAVE_COCOATOUCH)
-   NSString *sizeDesc = [NSString stringWithFormat:@"width: %f, height: %f",_size.width,_size.height];
-#else
-   NSString *sizeDesc = NSStringFromSize(_size);
-#endif
-   return [NSString stringWithFormat:@"( format = %@, frame = %@ )",
-           NSStringFromRPixelFormat(_format), sizeDesc];
-}
+   NSUInteger width  = VIDEO_SCALE_W(dims);
+   NSUInteger height = VIDEO_SCALE_H(dims);
 
-@end
-
-@implementation TexturedView
-{
-   Context *_context;
-   id<MTLTexture> _texture; /* Optimal render texture */
-   Vertex _v[4];
-   CGSize _size;            /* Size of view in pixels */
-   CGRect _frame;
-   NSUInteger _bpp;
-   id<MTLTexture> _src;     /* Source texture */
-   bool _srcDirty;
-}
-
-- (instancetype)initWithDescriptor:(ViewDescriptor *)d context:(Context *)c
-{
-   self = [super init];
-   if (self)
+   if (     !menu->has_frame   || menu->dims   != dims
+         || menu->format != format || menu->filter != filter)
    {
-      _format       = d.format;
-      _bpp          = RPixelFormatToBPP(_format);
-      _filter       = d.filter;
-      _context      = RARCH_RETAIN(c);
-      _visible      = YES;
-      if (   _format == RPixelFormatBGRA8Unorm
-          || _format == RPixelFormatBGRX8Unorm
-          || _format == RPixelFormatBGR10A2Unorm)
-         _drawState = ViewDrawStateEncoder;
-      else
-         _drawState = ViewDrawStateAll;
-      self.size     = d.size;
-      self.frame    = CGRectMake(0, 0, 1, 1);
-   }
-   return self;
-}
+      id<MTLDevice> device = menu->context.device;
+      bool direct          = metal_format_direct(format);
+      MTLTextureDescriptor *td;
 
-#if !__has_feature(objc_arc)
-- (void)dealloc
-{
-   [_context release];
-   [(id)_texture release];
-   [(id)_src release];
-   [super dealloc];
-}
-#endif
-
-- (void)setSize:(CGSize)size
-{
-   if (CGSizeEqualToSize(_size, size))
-      return;
-
-   _size = size;
-
-   {
-      /* The sampled texture matches the source for the direct-encoder
-       * formats (BGRA8/BGRX8/BGR10A2); the filtered formats convert into a
-       * BGRA8 texture via a compute pass. */
-      MTLPixelFormat texFmt =
-            (_format == RPixelFormatBGR10A2Unorm)
-            ? MTLPixelFormatBGR10A2Unorm
-            : MTLPixelFormatBGRA8Unorm;
-      MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:texFmt
-            width: (NSUInteger)size.width
-            height:(NSUInteger)size.height
-            mipmapped:NO];
+      metal_menu_free(menu);
+      menu->dims      = dims;
+      menu->format    = format;
+      menu->filter    = filter;
+      menu->has_frame = true;
+      if (!width || !height)
+         return;
+      td       = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
+            (format == RPixelFormatBGR10A2Unorm)
+               ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm
+            width:width height:height mipmapped:NO];
       td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-      RARCH_ASSIGN(_texture, RARCH_AUTORELEASE_R([_context.device newTextureWithDescriptor:td]));
+      RARCH_STRUCT_ASSIGN(menu->texture,
+            RARCH_AUTORELEASE_R([device newTextureWithDescriptor:td]));
+      if (!direct)
+      {
+         td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
+               MTLPixelFormatR16Uint
+               width:width height:height mipmapped:NO];
+         RARCH_STRUCT_ASSIGN(menu->src,
+               RARCH_AUTORELEASE_R([device newTextureWithDescriptor:td]));
+      }
    }
-
-   if (   _format != RPixelFormatBGRA8Unorm
-       && _format != RPixelFormatBGRX8Unorm
-       && _format != RPixelFormatBGR10A2Unorm)
-   {
-      MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Uint
-               width:(NSUInteger)size.width
-               height:(NSUInteger)size.height
-               mipmapped:NO];
-      RARCH_ASSIGN(_src, RARCH_AUTORELEASE_R([_context.device newTextureWithDescriptor:td]));
-   }
-}
-
-- (CGSize)size
-{
-   return _size;
-}
-
-- (void)setFrame:(CGRect)frame
-{
-   if (CGRectEqualToRect(_frame, frame))
+   if (!frame || !width || !height)
       return;
+   /* Rows are as long as the frame is wide */
+   [(menu->src ? menu->src : menu->texture)
+         replaceRegion:MTLRegionMake2D(0, 0, width, height)
+           mipmapLevel:0
+             withBytes:frame
+           bytesPerRow:RPixelFormatToBPP(format) * width];
+   menu->src_dirty = menu->src != nil;
+}
 
-   _frame      = frame;
+/* Ahead of the frame's encoder, for the formats that need it */
+static void metal_menu_convert(metal_menu_t *menu)
+{
+   if (!menu->src_dirty)
+      return;
+   [menu->context convertFormat:menu->format from:menu->src
+         to:menu->texture];
+   menu->src_dirty = false;
+}
 
-   float l     = (float)CGRectGetMinX(frame);
-   float t     = (float)CGRectGetMinY(frame);
-   float r     = (float)CGRectGetMaxX(frame);
-   float b     = (float)CGRectGetMaxY(frame);
-
-   Vertex v[4] = {
-      {simd_make_float3(l, b, 0), simd_make_float2(0, 1)},
-      {simd_make_float3(r, b, 0), simd_make_float2(1, 1)},
-      {simd_make_float3(l, t, 0), simd_make_float2(0, 0)},
-      {simd_make_float3(r, t, 0), simd_make_float2(1, 0)},
+static void metal_menu_draw(const metal_menu_t *menu,
+      id<MTLRenderCommandEncoder> rce)
+{
+   const Vertex v[4] = {
+      {simd_make_float3(0, 1, 0), simd_make_float2(0, 1)},
+      {simd_make_float3(1, 1, 0), simd_make_float2(1, 1)},
+      {simd_make_float3(0, 0, 0), simd_make_float2(0, 0)},
+      {simd_make_float3(1, 0, 0), simd_make_float2(1, 0)},
    };
-   memcpy(_v, v, sizeof(_v));
+   [rce setVertexBytes:v length:sizeof(v) atIndex:BufferIndexPositions];
+   [rce setFragmentTexture:menu->texture atIndex:TextureIndexColor];
+   [rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0
+           vertexCount:4];
 }
 
-- (CGRect)frame
+#ifdef HAVE_OVERLAY
+#pragma mark - input overlay
+
+/* The four vertices of image @index, or NULL when there are none: no page
+ * loaded, a buffer that could not be made, an index off the end. The
+ * setters are called whenever the frontend likes, not only after a load
+ * that worked. */
+static SpriteVertex *metal_overlay_quad(metal_overlay_t *overlay,
+      NSUInteger index)
 {
-   return _frame;
+   SpriteVertex *v = (SpriteVertex *)overlay->vertices.contents;
+   if (!v || (index + 1) * 4 * sizeof(*v) > overlay->vertices.length)
+      return NULL;
+   overlay->vertices_dirty = true;
+   return &v[index * 4];
 }
 
-- (void)drawWithContext:(Context *)ctx
+static void metal_overlay_set_color(metal_overlay_t *overlay,
+      NSUInteger index, uint64_t color)
 {
-   if (   _format == RPixelFormatBGRA8Unorm
-       || _format == RPixelFormatBGRX8Unorm
-       || _format == RPixelFormatBGR10A2Unorm)
+   unsigned i;
+   SpriteVertex *v = metal_overlay_quad(overlay, index);
+   if (!v)
       return;
+   for (i = 0; i < 4; i++)
+      v[i].color = color;
+}
 
-   if (!_srcDirty)
+static void metal_overlay_set_vertices(metal_overlay_t *overlay,
+      NSUInteger index, float x, float y, float w, float h)
+{
+   SpriteVertex *v = metal_overlay_quad(overlay, index);
+   if (!v)
       return;
-
-   [_context convertFormat:_format from:_src to:_texture];
-   _srcDirty = NO;
+   v[0].position = simd_make_float2(x,     y);
+   v[1].position = simd_make_float2(x + w, y);
+   v[2].position = simd_make_float2(x,     y + h);
+   v[3].position = simd_make_float2(x + w, y + h);
 }
 
-- (void)drawWithEncoder:(id<MTLRenderCommandEncoder>)rce
+static void metal_overlay_set_coords(metal_overlay_t *overlay,
+      NSUInteger index, float x, float y, float w, float h)
 {
-   [rce setVertexBytes:&_v length:sizeof(_v) atIndex:BufferIndexPositions];
-   [rce setFragmentTexture:_texture atIndex:TextureIndexColor];
-   [rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+   SpriteVertex *v = metal_overlay_quad(overlay, index);
+   if (!v)
+      return;
+   v[0].texCoord = simd_make_float2(x,     y);
+   v[1].texCoord = simd_make_float2(x + w, y);
+   v[2].texCoord = simd_make_float2(x,     y + h);
+   v[3].texCoord = simd_make_float2(x + w, y + h);
 }
 
-- (void)updateFrame:(void const *)src pitch:(NSUInteger)pitch
+static void metal_overlay_drop_images(metal_overlay_t *overlay)
 {
-   /* pitch is the source row stride in bytes (libretro convention,
-    * matched by the MetalMenu caller which passes BPP * width).
-    * Pass it straight through to Metal: multiplying by 4 here told
-    * the driver to walk 4x the source memory between rows, reading
-    * past the source allocation on every row after the first. The
-    * else-branch already passes pitch straight through. */
-   if (   _format == RPixelFormatBGRA8Unorm
-       || _format == RPixelFormatBGRX8Unorm
-       || _format == RPixelFormatBGR10A2Unorm)
-   {
-      [_texture replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)_size.width, (NSUInteger)_size.height)
-                  mipmapLevel:0 withBytes:src
-                  bytesPerRow:pitch];
-   }
-   else
-   {
-      [_src replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)_size.width, (NSUInteger)_size.height)
-              mipmapLevel:0 withBytes:src
-              bytesPerRow:pitch];
-      _srcDirty = YES;
-   }
+   unsigned i;
+   for (i = 0; i < overlay->count; i++)
+      RARCH_STRUCT_ASSIGN(overlay->images[i], nil);
+   overlay->count = 0;
 }
 
-@end
+static void metal_overlay_free(metal_overlay_t *overlay)
+{
+   metal_overlay_drop_images(overlay);
+   free(overlay->images);
+   overlay->images   = NULL;
+   overlay->capacity = 0;
+   RARCH_STRUCT_ASSIGN(overlay->vertices, nil);
+}
+
+/* A page: of @images, which are uploaded, or of @textures, the pack's
+ * (metal_load_texture handles), which are retained and nothing more. One
+ * that cannot be had ends the page there, with those before it. */
+static bool metal_overlay_set_images(metal_overlay_t *overlay,
+      const struct texture_image *images, const uintptr_t *textures,
+      unsigned count)
+{
+   unsigned i;
+   NSUInteger needed = sizeof(SpriteVertex) * count * 4;
+
+   metal_overlay_drop_images(overlay);
+   if (!count)
+      return true;
+   if (overlay->capacity < count)
+   {
+      free(overlay->images);
+      overlay->capacity = 0;
+      if (!(overlay->images = (__unsafe_unretained id<MTLTexture> *)
+               calloc(count, sizeof(*overlay->images))))
+         return false;
+      overlay->capacity = count;
+   }
+   if (overlay->vertices.length < needed)
+      RARCH_STRUCT_ASSIGN(overlay->vertices, RARCH_AUTORELEASE_R(
+            [overlay->context.device newBufferWithLength:needed
+               options:PLATFORM_METAL_RESOURCE_STORAGE_MODE]));
+
+   for (i = 0; i < count; i++)
+   {
+      id<MTLTexture> texture = images
+         ? RARCH_AUTORELEASE_R([overlay->context newTexture:images[i]
+               mipmapped:NO])
+         : ((__bridge Texture *)(void *)textures[i]).texture;
+      if (!texture)
+         return false;
+      RARCH_STRUCT_ASSIGN(overlay->images[i], texture);
+      overlay->count = i + 1;
+      metal_overlay_set_vertices(overlay, i, 0, 0, 1, 1);
+      metal_overlay_set_coords(overlay, i, 0, 0, 1, 1);
+      metal_overlay_set_color(overlay, i, RGBA16_WHITE);
+   }
+   return true;
+}
+
+static void metal_overlay_draw(metal_overlay_t *overlay,
+      id<MTLRenderCommandEncoder> rce)
+{
+   unsigned i;
+#if !defined(HAVE_COCOATOUCH)
+   if (overlay->vertices_dirty)
+      [overlay->vertices didModifyRange:
+            NSMakeRange(0, overlay->vertices.length)];
+#endif
+   overlay->vertices_dirty = false;
+
+   for (i = 0; i < overlay->count; i++)
+   {
+      [rce setVertexBuffer:overlay->vertices
+                    offset:sizeof(SpriteVertex) * 4 * i
+                   atIndex:BufferIndexPositions];
+      [rce setFragmentTexture:overlay->images[i] atIndex:TextureIndexColor];
+      [rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0
+              vertexCount:4];
+   }
+}
+#endif
 
 /*
  * DISPLAY DRIVER
@@ -6277,20 +6272,10 @@ static bool metal_get_line_metrics(void *data,
 
 @property (nonatomic, readwrite) video_viewport_t *viewport;
 
-- (instancetype)initWithDescriptor:(ViewDescriptor *)td context:(Context *)context;
+- (instancetype)initWithDescriptor:(const metal_view_desc_t *)td context:(Context *)context;
 - (void)drawWithContext:(Context *)ctx;
 - (void)drawWithEncoder:(id<MTLRenderCommandEncoder>)rce;
 
-@end
-
-@interface MetalMenu()
-@property (nonatomic, readonly) TexturedView *view;
-- (instancetype)initWithContext:(Context *)context;
-@end
-
-@interface Overlay()
-- (instancetype)initWithContext:(Context *)context;
-- (void)drawWithEncoder:(id<MTLRenderCommandEncoder>)rce;
 @end
 
 /* Context for the cached_frame_read callback that pulls the last
@@ -7093,8 +7078,6 @@ static void metal_hw_driver_down(bool keep)
 @implementation MetalDriver
 {
    FrameView *_frameView;
-   MetalMenu *_menu;
-   Overlay *_overlay;
    metal_views_t _views;
 
    video_info_t _video;
@@ -7304,24 +7287,24 @@ static void metal_hw_driver_down(bool keep)
       /* graphics display driver */
       _display       = [[MenuDisplay alloc] initWithContext:_context];
       /* menu view */
-      _menu          = [[MetalMenu alloc] initWithContext:_context];
+      _menu.context  = _context;
 
       /* Framebuffer view */
       {
-         ViewDescriptor *vd  = RARCH_AUTORELEASE_R([ViewDescriptor new]);
+         metal_view_desc_t vd;
          vd.format           = (_video.source_10bit && metal_has_bgr10a2())
                ? RPixelFormatBGR10A2Unorm
                : (_video.rgb32 ? RPixelFormatBGRX8Unorm : RPixelFormatB5G6R5Unorm);
          vd.size             = CGSizeMake(VIDEO_SCALE_W(video->dims), VIDEO_SCALE_H(video->dims));
          vd.filter           = _video.smooth ? RTextureFilterLinear : RTextureFilterNearest;
-         _frameView          = [[FrameView alloc] initWithDescriptor:vd context:_context];
+         _frameView          = [[FrameView alloc] initWithDescriptor:&vd context:_context];
          _frameView.viewport = _viewport;
          [_frameView setFilteringIndex:0 smooth:video->smooth];
          _frameView.hdrEnabled = (_initial_hdr_mode != METAL_HDR_MODE_OFF);
       }
 
       /* Overlay view */
-      _overlay = [[Overlay alloc] initWithContext:_context];
+      _overlay.context = _context;
 
       _views.device    = _device;
       _views.context   = _context;
@@ -7412,6 +7395,10 @@ static void metal_hw_driver_down(bool keep)
    metal_vv_own_clear(&_views, &_views.own, &_views.chains);
 #endif
    metal_views_release(&_views);
+   metal_menu_free(&_menu);
+#ifdef HAVE_OVERLAY
+   metal_overlay_free(&_overlay);
+#endif
 
    if (_viewport)
    {
@@ -7442,8 +7429,6 @@ static void metal_hw_driver_down(bool keep)
 
 #if !__has_feature(objc_arc)
    [_frameView release];
-   [_menu release];
-   [_overlay release];
    [_display release];
    [_context release];
    [(id)_t_pipelineState release];
@@ -7867,13 +7852,13 @@ static void metal_hw_driver_down(bool keep)
        * the menu driver for widget-based menus. */
       if (_menu.enabled)
       {
-         if (_menu.hasFrame)
+         if (_menu.has_frame)
          {
-            [_menu.view drawWithContext:_context];
+            metal_menu_convert(&_menu);
             [rce setRenderPipelineState:(_context.hdrEnabled
                   && _t_pipelineStateF16)
                ? _t_pipelineStateF16 : _t_pipelineState];
-            if (_menu.view.filter == RTextureFilterNearest)
+            if (_menu.filter == RTextureFilterNearest)
                [rce setFragmentSamplerState:_samplerStateNearest atIndex:SamplerIndexDraw];
             else
                [rce setFragmentSamplerState:_samplerStateLinear atIndex:SamplerIndexDraw];
@@ -7893,7 +7878,7 @@ static void metal_hw_driver_down(bool keep)
                menu_vp.zfar     = 1.0;
                [rce setViewport:menu_vp];
             }
-            [_menu.view drawWithEncoder:rce];
+            metal_menu_draw(&_menu, rce);
          }
 #if defined(HAVE_MENU)
          else
@@ -7911,7 +7896,7 @@ static void metal_hw_driver_down(bool keep)
          [_context resetRenderViewport:_overlay.fullscreen ? kFullscreenViewport : kVideoViewport];
          [rce setRenderPipelineState:[_context getStockShader:VIDEO_SHADER_STOCK_BLEND blend:YES]];
          [rce setFragmentSamplerState:_samplerStateLinear atIndex:SamplerIndexDraw];
-         [_overlay drawWithEncoder:rce];
+         metal_overlay_draw(&_overlay, rce);
       }
 #endif
 
@@ -8015,73 +8000,6 @@ static void metal_hw_driver_down(bool keep)
 }
 
 - (void)drawInMTKView:(MTKView *)view { }
-@end
-
-@implementation MetalMenu
-{
-   Context *_context;
-   TexturedView *_view;
-   bool _enabled;
-}
-
-- (instancetype)initWithContext:(Context *)context
-{
-   if (self = [super init])
-      _context = RARCH_RETAIN(context);
-   return self;
-}
-
-#if !__has_feature(objc_arc)
-- (void)dealloc
-{
-   [_context release];
-   [_view release];
-   [super dealloc];
-}
-#endif
-
-- (bool)hasFrame { return _view != nil; }
-
-- (void)setEnabled:(bool)enabled
-{
-   if (_enabled == enabled)
-      return;
-   _enabled      = enabled;
-   _view.visible = enabled;
-}
-
-- (bool)enabled { return _enabled; }
-
-- (void)updateDims:(unsigned)dims
-            format:(RPixelFormat)format
-            filter:(RTextureFilter)filter
-{
-   CGSize size = CGSizeMake(VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
-
-   if (_view)
-   {
-      if (!(CGSizeEqualToSize(_view.size, size) &&
-            _view.format == format &&
-            _view.filter == filter))
-         RARCH_RELEASE_NIL(_view);
-   }
-
-   if (!_view)
-   {
-      ViewDescriptor *vd = RARCH_AUTORELEASE_R([ViewDescriptor new]);
-      vd.format          = format;
-      vd.filter          = filter;
-      vd.size            = size;
-      _view              = [[TexturedView alloc] initWithDescriptor:vd context:_context];
-      _view.visible      = _enabled;
-   }
-}
-
-- (void)updateFrame:(void const *)source
-{
-   [_view updateFrame:source pitch:RPixelFormatToBPP(_view.format) * (NSUInteger)_view.size.width];
-}
-
 @end
 
 #pragma mark - FrameView
@@ -8442,18 +8360,16 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
    resize_render_targets  = YES;
 }
 
-- (instancetype)initWithDescriptor:(ViewDescriptor *)d context:(Context *)c
+- (instancetype)initWithDescriptor:(const metal_view_desc_t *)d context:(Context *)c
 {
    self = [super init];
    if (self)
    {
       _context              = RARCH_RETAIN(c);
-      _format               = d.format;
+      _format               = d->format;
       _bpp                  = RPixelFormatToBPP(_format);
-      _filter               = d.filter;
-      if (   _format == RPixelFormatBGRA8Unorm
-          || _format == RPixelFormatBGRX8Unorm
-          || _format == RPixelFormatBGR10A2Unorm)
+      _filter               = d->filter;
+      if (metal_format_direct(_format))
          _drawState         = ViewDrawStateEncoder;
       else
          _drawState         = ViewDrawStateAll;
@@ -8461,7 +8377,7 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
       _engine.mvp           = metal_unit_projection();
       [self _initSamplers];
 
-      self.size             = d.size;
+      self.size             = d->size;
       self.frame            = CGRectMake(0, 0, 1, 1);
       resize_render_targets = YES;
       _loanLast             = -1;
@@ -10631,169 +10547,6 @@ error:
 
 @end
 
-@implementation Overlay
-{
-   Context *_context;
-   NSMutableArray<id<MTLTexture>> *_images;
-   id<MTLBuffer> _vert;
-   bool _vertDirty;
-}
-
-- (instancetype)initWithContext:(Context *)context
-{
-   if (self = [super init])
-      _context = RARCH_RETAIN(context);
-   return self;
-}
-
-#if !__has_feature(objc_arc)
-- (void)dealloc
-{
-   [_context release];
-   [_images release];
-   [(id)_vert release];
-   [super dealloc];
-}
-#endif
-
-- (bool)loadImages:(const struct texture_image *)images count:(NSUInteger)count
-{
-   size_t i;
-   [self _freeImages];
-
-   /* Factory result is autoreleased -- must be retained into the ivar
-    * or an MRC build reads a dead array on the next frame. */
-   RARCH_ASSIGN(_images, [NSMutableArray arrayWithCapacity:count]);
-
-   NSUInteger needed = sizeof(SpriteVertex) * count * 4;
-   if (!_vert || _vert.length < needed)
-      RARCH_ASSIGN(_vert, RARCH_AUTORELEASE_R([_context.device newBufferWithLength:needed options:PLATFORM_METAL_RESOURCE_STORAGE_MODE]));
-
-   for (i = 0; i < count; i++)
-   {
-      /* nil into an NSMutableArray is an exception, not an empty
-       * slot: a texture that could not be made ends the page here,
-       * with the images before it and nothing after. */
-      id<MTLTexture> tex = RARCH_AUTORELEASE_R([_context newTexture:images[i] mipmapped:NO]);
-      if (!tex)
-         return NO;
-      _images[i] = tex;
-      [self updateVertexX:0 y:0 w:1 h:1 index:i];
-      [self updateTextureCoordsX:0 y:0 w:1 h:1 index:i];
-      [self _updateColor:RGBA16_WHITE index:i];
-   }
-
-   _vertDirty = YES;
-
-   return YES;
-}
-
-- (bool)loadTextures:(const uintptr_t *)textures count:(NSUInteger)count
-{
-   size_t i;
-   [self _freeImages];
-
-   RARCH_ASSIGN(_images, [NSMutableArray arrayWithCapacity:count]);
-
-   NSUInteger needed = sizeof(SpriteVertex) * count * 4;
-   if (!_vert || _vert.length < needed)
-      RARCH_ASSIGN(_vert, RARCH_AUTORELEASE_R([_context.device newBufferWithLength:needed options:PLATFORM_METAL_RESOURCE_STORAGE_MODE]));
-
-   for (i = 0; i < count; i++)
-   {
-      Texture *t = (__bridge Texture *)(void *)textures[i];
-      if (!t.texture)
-         return NO;
-      _images[i] = t.texture;
-      [self updateVertexX:0 y:0 w:1 h:1 index:i];
-      [self updateTextureCoordsX:0 y:0 w:1 h:1 index:i];
-      [self _updateColor:RGBA16_WHITE index:i];
-   }
-
-   _vertDirty = YES;
-
-   return YES;
-}
-
-- (void)drawWithEncoder:(id<MTLRenderCommandEncoder>)rce
-{
-   size_t i;
-   NSUInteger count;
-#if !defined(HAVE_COCOATOUCH)
-   if (_vertDirty)
-   {
-      [_vert didModifyRange:NSMakeRange(0, _vert.length)];
-      _vertDirty = NO;
-   }
-#endif
-
-   count = _images.count;
-   for (i = 0; i < count; ++i)
-   {
-      NSUInteger offset = sizeof(SpriteVertex) * 4 * i;
-      [rce setVertexBuffer:_vert offset:offset atIndex:BufferIndexPositions];
-      [rce setFragmentTexture:_images[i] atIndex:TextureIndexColor];
-      [rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-   }
-}
-
-/* The four vertices of sprite @index, or NULL when the buffer has no
- * such sprite: no page loaded, a buffer that could not be made, an
- * index off the end. The setters are called whenever the frontend
- * likes, not only after a load that worked. */
-- (SpriteVertex *)_getForIndex:(NSUInteger)index
-{
-   SpriteVertex *pv = (SpriteVertex *)_vert.contents;
-   if (!pv || (index + 1) * 4 * sizeof(SpriteVertex) > _vert.length)
-      return NULL;
-   return &pv[index * 4];
-}
-
-- (void)_updateColor:(uint64_t)color index:(NSUInteger)index
-{
-   SpriteVertex *pv  = [self _getForIndex:index];
-   if (!pv)
-      return;
-   pv[0].color       = color;
-   pv[1].color       = color;
-   pv[2].color       = color;
-   pv[3].color       = color;
-   _vertDirty        = YES;
-}
-
-- (void)updateAlpha:(float)alpha index:(NSUInteger)index
-{
-   [self _updateColor:rgba16_white(alpha) index:index];
-}
-
-- (void)updateVertexX:(float)x y:(float)y w:(float)w h:(float)h index:(NSUInteger)index
-{
-   SpriteVertex *pv = [self _getForIndex:index];
-   if (!pv)
-      return;
-   pv[0].position   = simd_make_float2(x, y);
-   pv[1].position   = simd_make_float2(x + w, y);
-   pv[2].position   = simd_make_float2(x, y + h);
-   pv[3].position   = simd_make_float2(x + w, y + h);
-   _vertDirty       = YES;
-}
-
-- (void)updateTextureCoordsX:(float)x y:(float)y w:(float)w h:(float)h index:(NSUInteger)index
-{
-   SpriteVertex *pv = [self _getForIndex:index];
-   if (!pv)
-      return;
-   pv[0].texCoord   = simd_make_float2(x, y);
-   pv[1].texCoord   = simd_make_float2(x + w, y);
-   pv[2].texCoord   = simd_make_float2(x, y + h);
-   pv[3].texCoord   = simd_make_float2(x + w, y + h);
-   _vertDirty       = YES;
-}
-
-- (void)_freeImages { RARCH_RELEASE_NIL(_images); }
-
-@end
-
 static MTLPixelFormat glslang_format_to_metal(glslang_format fmt)
 {
 #undef FMT2
@@ -11793,11 +11546,9 @@ static void metal_set_texture_frame(void *data, const void *frame,
     * video thread applies this from thread_update_driver_state(). */
    menu_linear_filter      = md.frameMenuLinearFilter;
 
-   [md.menu updateDims:dims
-                format:rgb32 ? RPixelFormatBGRA8Unorm : RPixelFormatBGRA4Unorm
-                filter:menu_linear_filter ? RTextureFilterLinear : RTextureFilterNearest];
-   [md.menu updateFrame:frame];
-   md.menu.alpha = alpha;
+   metal_menu_set_frame(&md->_menu, frame, dims,
+         rgb32 ? RPixelFormatBGRA8Unorm : RPixelFormatBGRA4Unorm,
+         menu_linear_filter ? RTextureFilterLinear : RTextureFilterNearest);
 }
 
 static void metal_set_texture_enable(void *data, bool state, bool full_screen)
@@ -11806,10 +11557,7 @@ static void metal_set_texture_enable(void *data, bool state, bool full_screen)
    if (!md)
       return;
 
-   md.menu.enabled    = state;
-#if 0
-   md.menu.fullScreen = full_screen;
-#endif
+   md->_menu.enabled  = state;
 }
 
 static void metal_show_mouse_mainthread(void *userdata)
@@ -12276,7 +12024,7 @@ static void metal_overlay_enable(void *data, bool state)
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
    if (md)
-      md.overlay.enabled = state;
+      md->_overlay.enabled = state;
 }
 
 static bool metal_overlay_load(void *data,
@@ -12286,7 +12034,8 @@ static bool metal_overlay_load(void *data,
    if (!md)
       return NO;
 
-   return [md.overlay loadImages:(const struct texture_image *)images count:num_images];
+   return metal_overlay_set_images(&md->_overlay,
+         (const struct texture_image *)images, NULL, num_images);
 }
 
 static bool metal_overlay_load_textures(void *data,
@@ -12296,7 +12045,8 @@ static bool metal_overlay_load_textures(void *data,
    if (!md)
       return NO;
 
-   return [md.overlay loadTextures:textures count:num_textures];
+   return metal_overlay_set_images(&md->_overlay, NULL, textures,
+         num_textures);
 }
 
 static void metal_overlay_tex_geom(void *data, unsigned index,
@@ -12304,7 +12054,7 @@ static void metal_overlay_tex_geom(void *data, unsigned index,
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
    if (md)
-      [md.overlay updateTextureCoordsX:x y:y w:w h:h index:index];
+      metal_overlay_set_coords(&md->_overlay, index, x, y, w, h);
 }
 
 static void metal_overlay_vertex_geom(void *data, unsigned index,
@@ -12312,21 +12062,21 @@ static void metal_overlay_vertex_geom(void *data, unsigned index,
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
    if (md)
-      [md.overlay updateVertexX:x y:y w:w h:h index:index];
+      metal_overlay_set_vertices(&md->_overlay, index, x, y, w, h);
 }
 
 static void metal_overlay_full_screen(void *data, bool enable)
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
    if (md)
-      md.overlay.fullscreen = enable;
+      md->_overlay.fullscreen = enable;
 }
 
 static void metal_overlay_set_alpha(void *data, unsigned index, float mod)
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
    if (md)
-      [md.overlay updateAlpha:mod index:index];
+      metal_overlay_set_color(&md->_overlay, index, rgba16_white(mod));
 }
 
 static const video_overlay_interface_t metal_overlay_interface = {

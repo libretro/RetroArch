@@ -43,6 +43,8 @@
  * Usage: tools/check.sh overlay_setter_bounds
  * Exit status 0 when every setter passes, 1 otherwise. */
 
+#include <stddef.h>
+
 #include "check_common.h"
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
@@ -467,34 +469,26 @@ static void check_c(const char *name, const char *code, const char *e,
    free_fns(&helpers);
 }
 
-/* Objective-C: every update goes through -_getForIndex:, which must
+/* Objective-C: every update goes through metal_overlay_quad(), which must
  * check the index against the buffer, and each caller must take NULL for
  * an answer. */
 static void check_metal(const char *code, const char *e, struct ck_strv *out)
 {
-   static const char call[] = "[self _getForIndex:index];";
+   static const char quad[] = "static SpriteVertex *metal_overlay_quad(";
+   static const char len[]  = "overlay->vertices.length";
+   static const char call[] = "metal_overlay_quad(overlay, index);";
    const char *p, *mb = NULL, *me = NULL;
    unsigned long users = 0;
    int bad_user = 0;
 
-   /* -\s*\(SpriteVertex\s*\*\)\s*_getForIndex:.*?\n\}  (re.S) */
-   for (p = code; p < e && !mb; p++)
+   for (p = code; e - p >= (ptrdiff_t)(sizeof(quad) - 1) && !mb; p++)
    {
       const char *q;
-      if (*p != '-')
+      if (memcmp(p, quad, sizeof(quad) - 1))
          continue;
-      q = ws(p + 1, e);
-      if (e - q < 13 || memcmp(q, "(SpriteVertex", 13))
-         continue;
-      q = ws(q + 13, e);
-      if (e - q < 2 || memcmp(q, "*)", 2))
-         continue;
-      q = ws(q + 2, e);
-      if (e - q < 13 || memcmp(q, "_getForIndex:", 13))
-         continue;
-      for (q += 13; e - q >= 2 && !(q[0] == '\n' && q[1] == '}'); q++);
+      for (q = p; e - q >= 2 && !(q[0] == '\n' && q[1] == '}'); q++);
       if (e - q < 2)
-         continue;
+         break;
       mb = p;
       me = q + 2;
    }
@@ -502,14 +496,14 @@ static void check_metal(const char *code, const char *e, struct ck_strv *out)
       int has_len = 0;
       if (mb)
       {
-         for (p = mb; me - p >= 12 && !has_len; p++)
-            has_len = !memcmp(p, "_vert.length", 12);
+         for (p = mb; me - p >= (ptrdiff_t)(sizeof(len) - 1) && !has_len; p++)
+            has_len = !memcmp(p, len, sizeof(len) - 1);
       }
       if (!has_len)
-         ck_strv_push(out, ck_strdup("-_getForIndex: does not check the index"
+         ck_strv_push(out, ck_strdup("metal_overlay_quad() does not check the index"
                " against the vertex buffer's length"));
    }
-   /* \[self _getForIndex:index\];(.*?)\n\}  (re.S) */
+   /* each use of it, to the end of the function */
    for (p = code; (size_t)(e - p) >= sizeof(call) - 1; )
    {
       const char *q, *u;
@@ -527,7 +521,7 @@ static void check_metal(const char *code, const char *e, struct ck_strv *out)
       }
       users++;
       {
-         /* if\s*\(\s*!pv\s*\) */
+         /* if\s*\(\s*!v\s*\) */
          const char *s;
          int ok = 0;
          for (s = u; q - s >= 2 && !ok; s++)
@@ -539,9 +533,9 @@ static void check_metal(const char *code, const char *e, struct ck_strv *out)
             if (t >= q || *t != '(')
                continue;
             t = ws(t + 1, q);
-            if (q - t < 3 || memcmp(t, "!pv", 3))
+            if (q - t < 2 || memcmp(t, "!v", 2))
                continue;
-            t = ws(t + 3, q);
+            t = ws(t + 2, q);
             ok = t < q && *t == ')';
          }
          if (!ok)
@@ -552,11 +546,11 @@ static void check_metal(const char *code, const char *e, struct ck_strv *out)
    if (users < 3)
    {
       char tmp[80];
-      sprintf(tmp, "found %lu of the 3 callers of -_getForIndex:", users);
+      sprintf(tmp, "found %lu of the 3 callers of metal_overlay_quad()", users);
       ck_strv_push(out, ck_strdup(tmp));
    }
    while (bad_user--)
-      ck_strv_push(out, ck_strdup("a caller of -_getForIndex: writes through"
+      ck_strv_push(out, ck_strdup("a caller of metal_overlay_quad() writes through"
             " its result without checking it for NULL"));
 }
 
