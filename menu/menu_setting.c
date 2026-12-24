@@ -14502,6 +14502,18 @@ static void audio_driver_write_handler(rarch_setting_t *setting)
                     | MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
 }
 
+#ifdef __PSL1GHT__
+/* Another menu is taken into use at once: the run loop restarts the
+ * video and menu drivers before its next frame, once the menu that
+ * asked for it is done with the button. */
+static void menu_driver_write_handler(rarch_setting_t *setting)
+{
+   general_write_handler(setting);
+   if (!string_is_equal(setting->value.target.string, menu_driver_ident()))
+      video_driver_modify_disp_flags(VIDEO_FLAG_DRIVER_REINIT, 0);
+}
+#endif
+
 static int setting_record_driver_action_left(
       rarch_setting_t *setting, size_t idx, bool wraparound)
 {
@@ -17944,6 +17956,12 @@ static void settings_build_drivers(
             if (string_options_entries[i].name_enum_idx
                   == MENU_ENUM_LABEL_AUDIO_DRIVER)
                SETTINGS_ACTION_SET(change, &(*list)[list_info->index - 1], audio_driver_write_handler)
+
+#ifdef __PSL1GHT__
+            if (string_options_entries[i].name_enum_idx
+                  == MENU_ENUM_LABEL_MENU_DRIVER)
+               SETTINGS_ACTION_SET(change, &(*list)[list_info->index - 1], menu_driver_write_handler)
+#endif
          }
 
 #if defined(HAVE_RSLC) && defined(HAVE_GLSLANG)

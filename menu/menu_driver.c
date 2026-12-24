@@ -5427,6 +5427,13 @@ bool menu_driver_init(bool video_is_threaded)
             & RETRO_CORE_FLAG_SYMBOLS_INITED))
       command_event(CMD_EVENT_LOAD_CORE_PERSIST, NULL);
 
+#ifdef __PSL1GHT__
+   /* The menu may have been torn down to start another one */
+   if (!menu_st->driver_data)
+      menu_st->driver_ctx = menu_driver_find_driver(settings,
+            "menu driver", verbosity_is_enabled());
+#endif
+
    if (     menu_st->driver_data
          || menu_driver_init_internal(
             menu_st, p_disp, settings,
@@ -8210,7 +8217,13 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
             p_disp->menu_driver_id = MENU_DRIVER_ID_UNKNOWN;
 
 #ifndef HAVE_DYNAMIC
-            if (frontend_driver_has_fork())
+            if (frontend_driver_has_fork()
+#ifdef __PSL1GHT__
+                  /* A menu swapped behind a game leaves the core's */
+                  && !(runloop_state_get_ptr()->current_core.flags
+                     & RETRO_CORE_FLAG_SYMBOLS_INITED)
+#endif
+               )
 #endif
             {
                rarch_system_info_t *sys_info = &runloop_state_get_ptr()->system;
