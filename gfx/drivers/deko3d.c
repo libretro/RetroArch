@@ -85,16 +85,6 @@
 #define DK3D_SAMPLER_LINEAR  0
 #define DK3D_SAMPLER_NEAREST 1
 
-/* deko3d shows images flipped, so row 0 is the bottom one; drako3d
- * shows them as they are */
-#ifdef __SWITCH2__
-#define DK3D_TOP_DOWN 1
-#define DK3D_ORIGIN   DkDeviceFlags_OriginUpperLeft
-#else
-#define DK3D_TOP_DOWN 0
-#define DK3D_ORIGIN   DkDeviceFlags_OriginLowerLeft
-#endif
-
 #define DK3D_ALIGN(v, a) (((v) + ((a) - 1)) & ~((a) - 1))
 /* The frame's uniforms: the menu's matrix, or an effect's - the
  * ribbon's 816 bytes the most */
@@ -1130,8 +1120,7 @@ static void dk3d_draw_mvp(dk3d_t *dk, const float *mvp)
 /* The image row a span of @h rows starts at, @y up from the bottom */
 static int dk3d_row(const dk3d_t *dk, int y, unsigned h)
 {
-   return DK3D_TOP_DOWN
-      ? (int)VIDEO_SCALE_H(dk->surface_dims) - y - (int)h : y;
+   return (int)VIDEO_SCALE_H(dk->surface_dims) - y - (int)h;
 }
 
 /* Viewport @pos/@dims bottom-up, and the scissor when one is set */
@@ -1686,8 +1675,7 @@ static enum video_texture_update gfx_display_dk3d_music_upload(void *data,
  * header the Switch driver draws them from): programs appended to a
  * code block of their own, drawn over the effect mesh's positions -
  * kept on the GPU once per mesh - with the uniforms and blends the
- * other drivers give them. The y flips are GL's where the origin is
- * lower left, Vulkan's where it is upper left. */
+ * other drivers give them. The y flips are Vulkan's. */
 
 static uint32_t dk3d_le32(const uint8_t *p)
 {
@@ -1794,10 +1782,7 @@ static void gfx_display_dk3d_draw_pipeline(gfx_display_ctx_draw_t *draw,
       u[0] = (float)VIDEO_SCALE_W(video_dims);
       u[1] = (float)VIDEO_SCALE_H(video_dims);
       u[2] = p_disp->effect_time;
-      if (DK3D_TOP_DOWN)
-         u[3] = (fx->flags & GFX_EFFECT_YFLIP) ? -1.0f : 1.0f;
-      else
-         u[3] = (fx->flags & GFX_EFFECT_YFLIP) ? 1.0f : 0.0f;
+      u[3] = (fx->flags & GFX_EFFECT_YFLIP) ? -1.0f : 1.0f;
       ubo  = u;
       nubo = 4;
       off  = 64;
@@ -2552,7 +2537,7 @@ static void dk3d_blit_content(dk3d_t *dk, const DkImage *dst,
       sr.width  = VIDEO_SCALE_W(src->dims);
       sr.height = VIDEO_SCALE_H(src->dims);
    }
-   if (bottom_up == (DK3D_TOP_DOWN != 0))
+   if (bottom_up)
       flags |= DkBlitFlag_FlipY;
    sr.z      = 0;
    sr.depth  = 1;
@@ -2906,7 +2891,9 @@ static void *dk3d_init(const video_info_t *video)
    video_mvp_unit(dk->mvp_default.data, 0);
 
    dkDeviceMakerDefaults(&dm);
-   dm.flags   = DkDeviceFlags_DepthZeroToOne | DK3D_ORIGIN;
+   /* Row 0 is the top one: drako3d has no way to show an image flipped,
+    * and deko3d would have the compositor do it */
+   dm.flags   = DkDeviceFlags_DepthZeroToOne | DkDeviceFlags_OriginUpperLeft;
    dm.cbDebug = dk3d_debug_cb;
    if (!(dk->device = dkDeviceCreate(&dm)))
       goto error;

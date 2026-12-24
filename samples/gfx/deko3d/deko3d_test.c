@@ -17,7 +17,7 @@
  *
  * Built twice: for the Switch, whose deko3d shows a lower-left origin's
  * images flipped, and for the Switch 2 (__SWITCH2__), whose drako3d shows
- * every image as it is. */
+ * every image as it is. The device's origin is the upper left on both. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,6 +103,11 @@ static bool lower_left;
 DkDevice dkDeviceCreate(DkDeviceMaker const *m)
 {
    lower_left = (m->flags & DkDeviceFlags_OriginLowerLeft) != 0;
+   if (lower_left)
+   {
+      printf("[FAIL] the origin is the lower left: libretro_deko3d.h\n");
+      failures++;
+   }
    return &the_device;
 }
 

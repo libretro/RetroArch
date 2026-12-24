@@ -167,7 +167,9 @@ ifeq ($(HAVE_OPENGL), 1)
 endif
 
 ifeq ($(HAVE_DEKO3D), 1)
-  LIBS := -ldeko3d $(LIBS)
+  # all of it: a core's calls to it are weak, which pulls nothing from an
+  # archive
+  LIBS := -Wl,--whole-archive -ldeko3d -Wl,--no-whole-archive $(LIBS)
 endif
 
 #---------------------------------------------------------------------------------

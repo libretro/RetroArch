@@ -206,10 +206,15 @@ endif
 ifeq ($(HAVE_DEKO3D), 1)
   ifneq ($(HAVE_DRAKO3D_STATIC), 1)
     LIBS := -ldrako3d $(LIBS)
-  else ifeq ($(DEBUG), 1)
-    LIBS := $(LIBNX)/lib/libdrako3dd.a $(LIBS)
   else
-    LIBS := $(LIBNX)/lib/libdrako3d.a $(LIBS)
+    DRAKO3D_LIB := $(LIBNX)/lib/libdrako3d$(if $(filter 1,$(DEBUG)),d).a
+    # A core draws with this copy, on the device it is lent: all of the
+    # library is linked, and a core's nro finds it in the program
+    DRAKO3D_LIB := -Wl,--whole-archive $(DRAKO3D_LIB) -Wl,--no-whole-archive
+    ifeq ($(HAVE_DYNAMIC),1)
+      DRAKO3D_LIB += -Wl,--export-dynamic-symbol='dk*' -Wl,--gc-keep-exported
+    endif
+    LIBS := $(DRAKO3D_LIB) $(LIBS)
   endif
 endif
 
