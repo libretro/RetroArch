@@ -66,7 +66,20 @@ deferred clipboard requests.
 On Android, pass HAVE_RQR=1 to ndk-build and use the matching Java
 activity. Paste accepts a single content URI. A reusable 64 KiB direct
 buffer handles known-length QR PNGs. Other images and unknown lengths
-use the bitmap decoder. This path adds no Android drag source or target.
+use the bitmap decoder.
+
+On Android 7.0 and later the QR menu accepts one plain-text item or
+one image content URI dragged into the activity. The source must allow
+read access. The menu holds the temporary grant while the item is queued
+and releases it when consumed, replaced or discarded. Images use the
+same direct buffer and bitmap fallback as paste. No storage permission
+or intermediate file is needed. Dragging out of Android is unsupported.
+
+To check incoming drops in split screen, enable QR mode, drag a short
+Unicode string from another app and use Ctrl+C to check the payload.
+Repeat with a RetroArch QR PNG, then with a re-encoded image. A multiple
+selection or a file URI alone should be rejected. Close QR mode and
+verify the app no longer accepts the drag.
 
 ## Focused Windows test
 

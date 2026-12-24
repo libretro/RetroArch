@@ -19399,6 +19399,13 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
 static void menu_qr_drop(const struct menu_file_drop *drop)
 {
    struct texture_image image = {0};
+#ifdef ANDROID
+   if (drop->consume_qr)
+   {
+      drop->consume_qr(drop);
+      return;
+   }
+#endif
    if (drop->text)
    {
       menu_qr_text(drop->data, strlen(drop->data));

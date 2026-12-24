@@ -230,13 +230,104 @@ public class RetroActivityCommon extends NativeActivity
       return uri.getPath().getBytes("UTF-8");
    }
 
+   private native boolean qrDropActive(boolean requireSession);
+   private native boolean postQrDrop(byte[] text, Object image);
+
+   /* Keep drag grants out of the verifier path on pre-N devices. */
+   @android.annotation.TargetApi(24)
+   private static final class QrDrop implements View.OnDragListener
+   {
+      private final RetroActivityCommon activity;
+      private final Uri uri;
+      private android.view.DragAndDropPermissions grant;
+
+      static void install(RetroActivityCommon activity)
+      {
+         View content = activity.findViewById(android.R.id.content);
+         if (content != null)
+            content.setOnDragListener(new QrDrop(activity, null));
+      }
+
+      QrDrop(RetroActivityCommon activity, Uri uri)
+      {
+         this.activity = activity;
+         this.uri = uri;
+      }
+
+      public void release()
+      {
+         if (grant != null)
+         {
+            grant.release();
+            grant = null;
+         }
+      }
+
+      public java.nio.ByteBuffer png() throws java.io.IOException
+      {
+         return activity.readQrPng(uri);
+      }
+
+      public int[] image() throws java.io.IOException
+      {
+         return activity.readImageUri(uri);
+      }
+
+      @Override
+      public boolean onDrag(View view, android.view.DragEvent event)
+      {
+         int action = event.getAction();
+         if (action == android.view.DragEvent.ACTION_DRAG_ENDED)
+            return true;
+         if (!activity.qrDropActive(true))
+            return false;
+         if (action == android.view.DragEvent.ACTION_DRAG_STARTED)
+         {
+            android.content.ClipDescription desc = event.getClipDescription();
+            return desc != null && (desc.hasMimeType("text/plain") ||
+                  desc.hasMimeType("image/*"));
+         }
+         if (action != android.view.DragEvent.ACTION_DROP)
+            return true;
+
+         android.content.ClipData clip = event.getClipData();
+         if (clip == null || clip.getItemCount() != 1)
+            return false;
+         android.content.ClipData.Item item = clip.getItemAt(0);
+         Uri source = item.getUri();
+         if (source != null && "content".equals(source.getScheme()) &&
+               clip.getDescription().hasMimeType("image/*"))
+         {
+            QrDrop drop = new QrDrop(activity, source);
+            boolean accepted = false;
+            try
+            {
+               drop.grant = activity.requestDragAndDropPermissions(event);
+               accepted = activity.postQrDrop(null, drop);
+               return accepted;
+            }
+            catch (SecurityException denied) { return false; }
+            finally { if (!accepted) drop.release(); }
+         }
+         CharSequence text = item.getText();
+         if (text == null || text.length() == 0 || text.length() > 2953)
+            return false;
+         byte[] bytes = text.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+         return bytes.length <= 2953 && activity.postQrDrop(bytes, null);
+      }
+   }
+
    /* The QR menu serializes reads and finishes scanning before the next
     * request. Lend only the bytes read, never the unused capacity. */
    private java.nio.ByteBuffer clipboardPng;
 
    public java.nio.ByteBuffer readClipboardPng() throws java.io.IOException
    {
-      Uri uri = Build.VERSION.SDK_INT >= 11 ? ClipboardUris.first(this) : null;
+      return readQrPng(Build.VERSION.SDK_INT >= 11 ? ClipboardUris.first(this) : null);
+   }
+
+   private java.nio.ByteBuffer readQrPng(Uri uri) throws java.io.IOException
+   {
       if (uri == null || !"content".equals(uri.getScheme()))
          return null;
       android.content.res.AssetFileDescriptor asset =
@@ -270,7 +361,11 @@ public class RetroActivityCommon extends NativeActivity
 
    public int[] readClipboardImage() throws java.io.IOException
    {
-      Uri uri = Build.VERSION.SDK_INT >= 11 ? ClipboardUris.first(this) : null;
+      return readImageUri(Build.VERSION.SDK_INT >= 11 ? ClipboardUris.first(this) : null);
+   }
+
+   private int[] readImageUri(Uri uri) throws java.io.IOException
+   {
       if (uri == null || !"content".equals(uri.getScheme()))
          return null;
       android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options();
@@ -501,6 +596,8 @@ public class RetroActivityCommon extends NativeActivity
     PlayCoreManager.getInstance().onCreate(this);
     clipboard = (android.text.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
     super.onCreate(savedInstanceState);
+    if (Build.VERSION.SDK_INT >= 24 && qrDropActive(false))
+       QrDrop.install(this);
     if (Build.VERSION.SDK_INT >= 17)
       secondDisplay = new SecondDisplayController(this);
 

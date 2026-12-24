@@ -1582,6 +1582,10 @@ struct menu_file_drop
    size_t paths_size;
 #ifdef HAVE_RQR
    bool qr;
+#ifdef ANDROID
+   /* A deferred content URI is opened only after acquiring the QR loan. */
+   void (*consume_qr)(const struct menu_file_drop *drop);
+#endif
    /* A producer lending a whole drop reclaims it on every exit path. */
    void (*release)(struct menu_file_drop *drop);
 #endif

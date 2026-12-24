@@ -5016,6 +5016,24 @@ char *frontend_clipboard_get_file(void)
 }
 
 #ifdef HAVE_CLIPBOARD_PNG_VISIT
+static bool android_visit_png(JNIEnv *env, jobject source, jmethodID read_png,
+      bool (*visit)(const void *, size_t))
+{
+   jobject buffer = (*env)->CallObjectMethod(env, source, read_png);
+   if ((*env)->ExceptionCheck(env))
+      (*env)->ExceptionClear(env);
+   else if (buffer)
+   {
+      jlong size = (*env)->GetDirectBufferCapacity(env, buffer);
+      const void *bytes = (*env)->GetDirectBufferAddress(env, buffer);
+      bool ok = bytes && size > 0 && size <= 65536 &&
+            visit(bytes, (size_t)size);
+      (*env)->DeleteLocalRef(env, buffer);
+      return ok;
+   }
+   return false;
+}
+
 bool frontend_clipboard_get_image_or_visit_png(struct clipboard_image *image,
       bool (*visit)(const void *, size_t))
 {
@@ -5024,29 +5042,150 @@ bool frontend_clipboard_get_image_or_visit_png(struct clipboard_image *image,
    if (!image)
       return false;
    if (app && app->activity && app->readClipboardPng && visit &&
-         (env = jni_thread_getenv()) != NULL)
+         (env = jni_thread_getenv()) != NULL &&
+         android_visit_png(env, app->activity->clazz, app->readClipboardPng, visit))
    {
-      jobject buffer = (*env)->CallObjectMethod(env, app->activity->clazz,
-            app->readClipboardPng);
-      if ((*env)->ExceptionCheck(env))
-         (*env)->ExceptionClear(env);
-      else if (buffer)
-      {
-         jlong size = (*env)->GetDirectBufferCapacity(env, buffer);
-         const void *bytes = (*env)->GetDirectBufferAddress(env, buffer);
-         bool ok = bytes && size > 0 && size <= 65536 &&
-               visit(bytes, (size_t)size);
-         (*env)->DeleteLocalRef(env, buffer);
-         if (ok)
-         {
-            image->pixels = NULL;
-            return true;
-         }
-      }
+      image->pixels = NULL;
+      return true;
    }
    return frontend_clipboard_get_image(image);
 }
 #endif
+
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+#include "../../menu/menu_qr.h"
+
+/* Keep the Java item (including its temporary URI grant) alive while
+ * pending. Provider reads only happen on the consuming menu thread. */
+struct android_qr_drop
+{
+   struct menu_file_drop drop;
+   retro_atomic_int_t busy;
+   jobject item;
+   jmethodID png, image, release;
+};
+
+static void android_qr_release(struct menu_file_drop *drop)
+{
+   struct android_qr_drop *slot = (struct android_qr_drop*)drop;
+   JNIEnv *env = jni_thread_getenv();
+   if (env)
+   {
+      if (!drop->text)
+      {
+         (*env)->CallVoidMethod(env, slot->item, slot->release);
+         JNI_EXCEPTION(env);
+      }
+      (*env)->DeleteGlobalRef(env, slot->item);
+   }
+   slot->item = NULL;
+   retro_atomic_store_release_int(&slot->busy, 0);
+}
+
+static void android_qr_consume(const struct menu_file_drop *drop)
+{
+   const struct android_qr_drop *slot = (const struct android_qr_drop*)drop;
+   JNIEnv *env = jni_thread_getenv();
+   if (env && drop->text)
+   {
+      jbyteArray text = (jbyteArray)slot->item;
+      jsize len = (*env)->GetArrayLength(env, text);
+      jbyte *bytes = (*env)->GetByteArrayElements(env, text, NULL);
+      if (bytes)
+      {
+         bool valid = !memchr(bytes, 0, len);
+         menu_qr_text((const char*)bytes, valid ? (size_t)len : 0);
+         (*env)->ReleaseByteArrayElements(env, text, bytes, JNI_ABORT);
+         return;
+      }
+      JNI_EXCEPTION(env);
+   }
+   else if (env)
+   {
+      jintArray array;
+      if (android_visit_png(env, slot->item, slot->png, menu_qr_try_png_drop))
+         return;
+      array = (jintArray)(*env)->CallObjectMethod(env, slot->item, slot->image);
+      if ((*env)->ExceptionCheck(env))
+         (*env)->ExceptionClear(env);
+      else if (array)
+      {
+         jsize n = (*env)->GetArrayLength(env, array);
+         jint *p = n > 2 && (unsigned)(n-2) <= CLIPBOARD_MAX_PIXELS
+               ? (*env)->GetIntArrayElements(env, array, NULL) : NULL;
+         if (p && p[0] > 0 && p[1] > 0 && (uint64_t)p[0]*p[1] == (uint64_t)(n-2))
+         {
+            menu_qr_image(p+2, p[0], p[1]);
+            (*env)->ReleaseIntArrayElements(env, array, p, JNI_ABORT);
+            (*env)->DeleteLocalRef(env, array);
+            return;
+         }
+         if (p)
+            (*env)->ReleaseIntArrayElements(env, array, p, JNI_ABORT);
+         (*env)->DeleteLocalRef(env, array);
+         JNI_EXCEPTION(env);
+      }
+   }
+   menu_qr_image(NULL, 0, 0);
+}
+
+JNIEXPORT jboolean JNICALL Java_com_retroarch_browser_retroactivity_RetroActivityCommon_postQrDrop(
+      JNIEnv *env, jobject activity, jbyteArray text, jobject image)
+{
+   static struct android_qr_drop slots[3];
+   unsigned i;
+   (void)activity;
+   if (!menu_qr_active() || menu_driver_accepts_drop_text() ||
+         (!text == !image) || (text && (*env)->GetArrayLength(env, text) > 2953))
+      return JNI_FALSE;
+   for (i = 0; i < 3; i++)
+   {
+      struct android_qr_drop *slot = &slots[i];
+      if (!retro_atomic_cas_int(&slot->busy, 0, 1))
+         continue;
+      if (image)
+      {
+         jclass cls = (*env)->GetObjectClass(env, image);
+         if (!cls)
+            goto fail;
+         GET_METHOD_ID(env, slot->png, cls, "png", "()Ljava/nio/ByteBuffer;");
+         GET_METHOD_ID(env, slot->image, cls, "image", "()[I");
+         GET_METHOD_ID(env, slot->release, cls, "release", "()V");
+         (*env)->DeleteLocalRef(env, cls);
+         if (!slot->png || !slot->image || !slot->release)
+            goto fail;
+      }
+      slot->item = (*env)->NewGlobalRef(env, text ? (jobject)text : image);
+      if (!slot->item)
+         goto fail;
+      slot->drop.count = 1;
+      slot->drop.qr = true;
+      slot->drop.text = text != NULL;
+      slot->drop.consume_qr = android_qr_consume;
+      slot->drop.release = android_qr_release;
+      return menu_driver_drop_files(&slot->drop) ? JNI_TRUE : JNI_FALSE;
+fail:
+      JNI_EXCEPTION(env);
+      retro_atomic_store_release_int(&slot->busy, 0);
+      return JNI_FALSE;
+   }
+   return JNI_FALSE;
+}
+#endif
+
+JNIEXPORT jboolean JNICALL Java_com_retroarch_browser_retroactivity_RetroActivityCommon_qrDropActive(
+      JNIEnv *env, jobject activity, jboolean require_session)
+{
+   (void)env;
+   (void)activity;
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+   return (!require_session || (menu_qr_active() && !menu_driver_accepts_drop_text()))
+         ? JNI_TRUE : JNI_FALSE;
+#else
+   (void)require_session;
+   return JNI_FALSE;
+#endif
+}
 
 bool frontend_clipboard_get_image(struct clipboard_image *image)
 {
