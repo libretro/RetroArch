@@ -47,6 +47,10 @@ typedef struct menu_qr_export
    const struct rqr_grid *grid;
    const char *text;
    size_t length;
+#ifdef ANDROID
+   const uint16_t *wide;
+   size_t units;
+#endif
    unsigned side;
    void (*paint)(uint32_t *pixels, unsigned side);
 } menu_qr_export_t;

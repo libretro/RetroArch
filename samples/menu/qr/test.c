@@ -219,8 +219,8 @@ int main(void)
    assert(png_size && menu_qr_begin_drop());
    menu_qr_text("other", 5);
    key(RETROK_v, false);
-   assert(session.decoded && session.work.result.length == strlen(payload));
-   assert(!memcmp(session.work.result.bytes, payload, strlen(payload)));
+   assert(session.decoded && session.result.length == strlen(payload));
+   assert(!memcmp(session.result.bytes, payload, strlen(payload)));
    assert(menu_qr_begin_drop());
    assert(menu_qr_try_png_drop(test_png, png_size));
    png_size = 0;

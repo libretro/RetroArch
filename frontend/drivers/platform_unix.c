@@ -5184,26 +5184,16 @@ size_t frontend_clipboard_read_utf8_into(uint8_t *dst, size_t capacity)
    return len;
 }
 
-/* Copy and drag both hold the QR session loan. NewString snapshots the
- * converted units before that loan ends, including surrogate pairs. */
-static jstring android_qr_string(JNIEnv *env, const char *text, size_t length)
-{
-   static jchar wide[ANDROID_QR_MAX_BYTES];
-   size_t units;
-   if (!length || length > ANDROID_QR_MAX_BYTES)
-      return NULL;
-   units = utf8_conv_utf16(wide, ANDROID_QR_MAX_BYTES, text, length);
-   return units ? (*env)->NewString(env, wide, (jsize)units) : NULL;
-}
-
-bool frontend_clipboard_copy_qr_text(const char *text, size_t length)
+/* NewString snapshots the borrowed units before the session loan ends. */
+bool frontend_clipboard_copy_qr_text(const uint16_t *text, size_t units)
 {
    struct android_app *app = g_android;
    JNIEnv *env;
    jstring value;
-   if (!app || !app->activity || !app->writeQrString || !(env = jni_thread_getenv()))
+   if (!units || !app || !app->activity || !app->writeQrString ||
+         !(env = jni_thread_getenv()))
       return false;
-   value = android_qr_string(env, text, length);
+   value = (*env)->NewString(env, text, (jsize)units);
    if (value)
    {
       (*env)->CallVoidMethod(env, app->activity->clazz, app->writeQrString, value);
@@ -5229,7 +5219,7 @@ void *android_qr_payload(const menu_qr_export_t *view)
    if (!env)
       return NULL;
    if (view->text)
-      return android_qr_string(env, view->text, view->length);
+      return view->units ? (*env)->NewString(env, view->wide, (jsize)view->units) : NULL;
    size = menu_qr_png_write(NULL, 0, view->grid);
    if (!size || !app || !app->acquireQrBuffer)
       return NULL;

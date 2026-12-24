@@ -4,6 +4,9 @@
 #include <retro_atomic.h>
 #include <retro_endianness.h>
 #include <formats/rqr.h>
+#ifdef ANDROID
+#include <encodings/utf.h>
+#endif
 #include <formats/image.h>
 #include <features/features_cpu.h>
 #include <libretro.h>
@@ -30,11 +33,16 @@ static unsigned qr_serial;
 static struct
 {
    rqr_grid_t grid;
-   struct
+   /* Encoding and text export are mutually exclusive under qr_busy.
+    * Both need the original payload, so keep it outside this union. */
+   union
    {
       rqr_grid_t scratch;
-      rqr_result_t result;
+#ifdef ANDROID
+      uint16_t wide[2953];
+#endif
    } work;
+   rqr_result_t result;
    bool ready, decoded;
 #ifdef MENU_QR_DRAG
    unsigned ticket, dims, side;
@@ -106,7 +114,7 @@ static bool qr_encode_text(const char *text, size_t length, void *ctx)
 
 static bool qr_scan_view(const rqr_image_t *image)
 {
-   rqr_result_t *result = &session.work.result;
+   rqr_result_t *result = &session.result;
    session.decoded = rqr_scan(image, result);
    if (!session.decoded)
       return false;
@@ -209,7 +217,7 @@ static bool qr_paste(void)
 {
 #ifdef ANDROID
    bool scanned;
-   rqr_result_t *result = &session.work.result;
+   rqr_result_t *result = &session.result;
    if (frontend_clipboard_visit_qr(qr_scan_png, qr_scan_view, &scanned))
       return scanned;
    /* Android may coerce an image URI to text. Try the image first. */
@@ -222,7 +230,7 @@ static bool qr_paste(void)
    struct clipboard_image image = {0};
    bool ok;
 #if defined(_WIN32) && defined(HAVE_CLIPBOARD_IMAGE_WRITE)
-   rqr_result_t *result = &session.work.result;
+   rqr_result_t *result = &session.result;
    result->length = frontend_clipboard_read_utf8_into(result->bytes,
          sizeof(result->bytes));
    if (result->length)
@@ -350,21 +358,33 @@ static bool qr_is_text(const uint8_t *p, size_t len)
 
 static bool qr_prepare_text(void)
 {
-   rqr_result_t *result = &session.work.result;
+   rqr_result_t *result = &session.result;
    if (!session.decoded)
       session.decoded = rqr_decode(&session.grid, result);
    return session.decoded && qr_is_text(result->bytes, result->length);
 }
+
+#ifdef ANDROID
+/* qr_prepare_text has validated the complete UTF-8 payload. One UTF-16
+ * unit per input byte is sufficient even for supplementary characters. */
+static size_t qr_android_text(void)
+{
+   size_t capacity = sizeof(session.work.wide) / sizeof(session.work.wide[0]);
+   if (session.result.length > capacity)
+      return 0;
+   return utf8_conv_utf16(session.work.wide, capacity,
+         (const char*)session.result.bytes, session.result.length);
+}
+#endif
 
 static bool qr_copy_text(void)
 {
    if (!qr_prepare_text())
       return false;
 #ifdef ANDROID
-   return frontend_clipboard_copy_qr_text((const char*)session.work.result.bytes,
-         session.work.result.length);
+   return frontend_clipboard_copy_qr_text(session.work.wide, qr_android_text());
 #else
-   return frontend_clipboard_set_text((const char*)session.work.result.bytes);
+   return frontend_clipboard_set_text((const char*)session.result.bytes);
 #endif
 }
 
@@ -485,8 +505,12 @@ void *menu_qr_drag_export(unsigned ticket, bool text,
       menu_qr_export_t view = {0};
       if (text)
       {
-         view.text = (const char*)session.work.result.bytes;
-         view.length = session.work.result.length;
+         view.text = (const char*)session.result.bytes;
+         view.length = session.result.length;
+#ifdef ANDROID
+         view.wide = session.work.wide;
+         view.units = qr_android_text();
+#endif
       }
       else
       {

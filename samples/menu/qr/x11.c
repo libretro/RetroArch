@@ -91,8 +91,8 @@ static void check_clipboard(void)
    assert(qr_copy_image() && x11_clipboard_owner != first);
    assert(qr_copy_image() && x11_clipboard_owner == first);
    assert(qr_paste() && !fallback);
-   assert(session.decoded && session.work.result.length == strlen(payload));
-   assert(!memcmp(session.work.result.bytes, payload, strlen(payload)));
+   assert(session.decoded && session.result.length == strlen(payload));
+   assert(!memcmp(session.result.bytes, payload, strlen(payload)));
    ((uint8_t*)x11_clipboard_owner)[49] ^= 1;
    assert(!qr_paste() && fallback == 1);
    x11_clipboard_clear();
@@ -123,8 +123,8 @@ static void check_large_image(void)
    qr_transfer_bytes[49] ^= 1;
    assert(!menu_qr_begin_drop());
    assert(menu_qr_try_png_drop(qr_transfer_bytes, len));
-   assert(session.decoded && session.work.result.length == sizeof(bytes));
-   assert(!memcmp(session.work.result.bytes, bytes, sizeof(bytes)));
+   assert(session.decoded && session.result.length == sizeof(bytes));
+   assert(!memcmp(session.result.bytes, bytes, sizeof(bytes)));
    assert(menu_qr_begin_drop());
    menu_qr_image(NULL, 0, 0);
 }
