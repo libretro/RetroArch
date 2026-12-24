@@ -1645,8 +1645,10 @@ size_t audio_driver_get_underruns(void)
 {
    audio_driver_state_t *audio_st = &audio_driver_st;
    if (     audio_st->current_audio && audio_st->current_audio->underruns
-         && audio_st->context_audio_data)
-      return audio_st->current_audio->underruns(audio_st->context_audio_data);
+         && audio_st->context_audio_data
+         && retro_atomic_load_acquire_int(&audio_st->underruns_based))
+      return audio_st->current_audio->underruns(audio_st->context_audio_data)
+            - audio_st->underruns_base;
    return 0;
 }
 
@@ -2927,6 +2929,7 @@ static void audio_driver_core_stream_reset(audio_driver_state_t *audio_st)
    audio_st->resume_topup_pending     = false;
    retro_atomic_store_release_int(&audio_st->core_silenced, 0);
    retro_atomic_store_release_int(&audio_st->ff_drain_frames, 0);
+   retro_atomic_store_release_int(&audio_st->underruns_based, 0);
 }
 
 bool audio_driver_session_carry_ok(void)
@@ -3026,7 +3029,8 @@ static bool audio_driver_deinit_internal(bool audio_enable)
        * torn down and nothing is disturbed. Never logged live - a
        * line at the minimum setting costs a fraction of its margin.
        * The overlay has the count meanwhile. */
-      size_t n = audio_driver_get_underruns();
+      size_t n = (audio->underruns && audio_st->context_audio_data)
+            ? audio->underruns(audio_st->context_audio_data) : 0;
       if (n)
          RARCH_DBG("[Audio] Driver \"%s\": %u period%s of silence for want of audio this session.\n",
                audio_driver_get_ident(), (unsigned)n, n == 1 ? "" : "s");
@@ -3916,6 +3920,18 @@ static void audio_driver_sink_refused(audio_driver_state_t *audio_st)
 {
    uint64_t offered  = audio_st->sink_offered_raw;
    uint64_t accepted = audio_st->sink_accepted;
+   bool     took     = accepted > audio_st->sink_accepted_seen;
+   audio_st->sink_accepted_seen = accepted;
+   if (took && !retro_atomic_load_acquire_int(&audio_st->underruns_based))
+   {
+      /* The first frames the device took since the stream was reset:
+       * the overlay's figures start here */
+      const audio_driver_t *audio  = audio_st->current_audio;
+      audio_st->underruns_base     = audio->underruns
+            ? audio->underruns(audio_st->context_audio_data) : 0;
+      audio_st->free_samples_count = 0;
+      retro_atomic_store_release_int(&audio_st->underruns_based, 1);
+   }
    if (     (audio_st->sink_warned_flush & AUDIO_SINK_WARNED_DROPPED)
          || !(retro_atomic_load_acquire_int(&audio_st->runloop_snapshot)
             & AUDIO_SNAP_SINK_EST))
@@ -9659,6 +9675,7 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
    audio_driver_st.sink_offered        = 0.0;
    audio_driver_st.sink_offered_raw    = 0;
    audio_driver_st.sink_accepted       = 0;
+   audio_driver_st.sink_accepted_seen  = 0;
    audio_driver_st.sink_applied        = 0;
    audio_driver_st.sink_rate_hz        = 0.0;
    audio_driver_st.sink_source_hz      = 0.0;
@@ -17407,6 +17424,7 @@ static void audio_driver_rate_apply(void *userdata)
    audio_st->sink_offered            = 0.0;
    audio_st->sink_offered_raw        = 0;
    audio_st->sink_accepted           = 0;
+   audio_st->sink_accepted_seen      = 0;
    audio_st->sink_applied            = 0;
    audio_st->sink_rate_hz            = 0.0;
    audio_st->sink_source_hz          = 0.0;
