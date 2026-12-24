@@ -1136,7 +1136,7 @@ static void rsx_font_draw_vertices(
 static void rsx_font_render_message(rsx_t *rsx,
       rsx_font_t *font, const char *msg, size_t msg_len, float scale,
       const float color[4], float pos_x, float pos_y,
-      unsigned text_align)
+      unsigned text_align, unsigned vp_dims)
 {
    struct video_coords coords;
    float color_block[4 * 6];
@@ -1149,11 +1149,11 @@ static void rsx_font_render_message(rsx_t *rsx,
    float *font_tex_coords                 = font->font_tex_coords;
    float *font_vertex                     = font->font_vertex;
    float *font_color                      = font->font_color;
-   int pre_x                              = roundf(pos_x * VIDEO_SCALE_W(rsx->vp.dims));
+   int pre_x                              = roundf(pos_x * VIDEO_SCALE_W(vp_dims));
    float inv_tex_size_x                   = 1.0f / VIDEO_SCALE_W(font->tex_dims);
    float inv_tex_size_y                   = 1.0f / VIDEO_SCALE_H(font->tex_dims);
-   float inv_win_width                    = 1.0f / VIDEO_SCALE_W(rsx->vp.dims);
-   float inv_win_height                   = 1.0f / VIDEO_SCALE_H(rsx->vp.dims);
+   float inv_win_width                    = 1.0f / VIDEO_SCALE_W(vp_dims);
+   float inv_win_height                   = 1.0f / VIDEO_SCALE_H(vp_dims);
    const struct font_glyph* (*get_glyph)(void*, uint32_t)
                                           = font->font_driver->get_glyph;
    void *font_data                        = font->font_data;
@@ -1162,7 +1162,7 @@ static void rsx_font_render_message(rsx_t *rsx,
                                          || text_align == TEXT_ALIGN_CENTER);
 
    font->font_driver->get_line_metrics(font->font_data, &line_metrics);
-   line_height = line_metrics->height * scale / VIDEO_SCALE_H(rsx->vp.dims);
+   line_height = line_metrics->height * scale / VIDEO_SCALE_H(vp_dims);
 
    for (n = 0; n < 6; n++)
    {
@@ -1179,7 +1179,7 @@ static void rsx_font_render_message(rsx_t *rsx,
       (void)(count); \
       x = pre_x; \
       y = roundf((pos_y - (float)(line) * line_height) \
-            * VIDEO_SCALE_H(rsx->vp.dims)); \
+            * VIDEO_SCALE_H(vp_dims)); \
       if (text_align == TEXT_ALIGN_RIGHT) \
          x -= (int)((line_width) * scale); \
       else if (text_align == TEXT_ALIGN_CENTER) \
@@ -1244,7 +1244,7 @@ static void rsx_font_render_msg(
    font_params_resolved_t rp;
    float color[4];
    int drop_x, drop_y;
-   unsigned dims;
+   unsigned dims, vp_dims;
    float x, y, scale, drop_mod, drop_alpha;
    enum text_alignment text_align   = TEXT_ALIGN_LEFT;
    bool full_screen                 = false;
@@ -1320,6 +1320,9 @@ static void rsx_font_render_msg(
       font->block->fullscreen = full_screen;
    else
       rsx_font_setup_viewport(rsx, font, dims, full_screen);
+   /* A block is laid out now and drawn later, in the viewport its flush
+    * sets: until then the game's may be the current one */
+   vp_dims = (font->block && full_screen) ? dims : rsx->vp.dims;
 
    if (     (msg && *msg)
          && font->font_data
@@ -1335,12 +1338,13 @@ static void rsx_font_render_msg(
          color_dark[3] = color[3] * drop_alpha;
 
          rsx_font_render_message(rsx, font, msg, msg_len, scale, color_dark,
-               x + scale * drop_x / VIDEO_SCALE_W(rsx->vp.dims), y +
-               scale * drop_y / VIDEO_SCALE_H(rsx->vp.dims), text_align);
+               x + scale * drop_x / VIDEO_SCALE_W(vp_dims), y +
+               scale * drop_y / VIDEO_SCALE_H(vp_dims), text_align,
+               vp_dims);
       }
 
       rsx_font_render_message(rsx, font, msg, msg_len, scale, color,
-            x, y, text_align);
+            x, y, text_align, vp_dims);
    }
 
    if (!font->block)
