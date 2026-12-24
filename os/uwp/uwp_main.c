@@ -41,7 +41,6 @@
 #include <windows.devices.input.h>
 #include <windows.graphics.display.h>
 #include <windows.graphics.display.core.h>
-#include <windows.graphics.imaging.h>
 #include <windows.storage.h>
 #include <windows.storage.streams.h>
 #include <windows.system.h>
@@ -51,6 +50,8 @@
 #include <windows.ui.input.h>
 #include <windows.ui.viewmanagement.h>
 #include <gamingdeviceinformation.h>
+#include <wincodec.h>
+#include <shcore.h>
 
 #include <boolean.h>
 #include <compat/strl.h>
@@ -179,12 +180,6 @@ typedef __x_ABI_CWindows_CApplicationModel_CDataTransfer_CIDataPackage uwp_IData
 typedef __x_ABI_CWindows_CApplicationModel_CDataTransfer_CIStandardDataFormatsStatics uwp_IStandardDataFormatsStatics;
 typedef __x_ABI_CWindows_CStorage_CStreams_CIRandomAccessStreamReference uwp_IRandomAccessStreamReference;
 typedef __x_ABI_CWindows_CStorage_CStreams_CIRandomAccessStreamWithContentType uwp_IRandomAccessStreamWithContentType;
-typedef __x_ABI_CWindows_CStorage_CStreams_CIRandomAccessStream uwp_IRandomAccessStream;
-typedef __x_ABI_CWindows_CGraphics_CImaging_CIBitmapDecoderStatics uwp_IBitmapDecoderStatics;
-typedef __x_ABI_CWindows_CGraphics_CImaging_CIBitmapDecoder uwp_IBitmapDecoder;
-typedef __x_ABI_CWindows_CGraphics_CImaging_CIBitmapFrame uwp_IBitmapFrame;
-typedef __x_ABI_CWindows_CGraphics_CImaging_CIPixelDataProvider uwp_IPixelDataProvider;
-typedef __x_ABI_CWindows_CGraphics_CImaging_CIBitmapTransform uwp_IBitmapTransform;
 typedef __FITypedEventHandler_2_Windows__CApplicationModel__CCore__CCoreApplicationView_Windows__CApplicationModel__CActivation__CIActivatedEventArgs uwp_H_Activated;
 typedef __FIEventHandler_1_Windows__CApplicationModel__CSuspendingEventArgs uwp_H_Suspending;
 typedef __FIEventHandler_1_Windows__CApplicationModel__CEnteredBackgroundEventArgs uwp_H_EnteredBackground;
@@ -274,14 +269,6 @@ static const GUID uwp_iid_IDataPackage =
    {0x61ebf5c7,0xefea,0x4346,{0x95,0x54,0x98,0x1d,0x7e,0x19,0x8f,0xfe}};
 static const GUID uwp_iid_IStandardDataFormatsStatics =
    {0x7ed681a1,0xa880,0x40c9,{0xb4,0xed,0x0b,0xee,0x1e,0x15,0xf5,0x49}};
-static const GUID uwp_iid_IRandomAccessStream =
-   {0x905a0fe1,0xbc53,0x11df,{0x8c,0x49,0x00,0x1e,0x4f,0xc6,0x86,0xda}};
-static const GUID uwp_iid_IBitmapDecoderStatics =
-   {0x438ccb26,0xbcef,0x4e95,{0xba,0xd6,0x23,0xa8,0x22,0xe5,0x8d,0x01}};
-static const GUID uwp_iid_IBitmapFrame =
-   {0x72a49a1c,0x8081,0x438d,{0x91,0xbc,0x94,0xec,0xfc,0x81,0x85,0xc6}};
-static const GUID uwp_iid_IBitmapTransform =
-   {0xae755344,0xe268,0x4d35,{0xad,0xcf,0xe9,0x95,0xd3,0x1a,0x8d,0x34}};
 static const GUID uwp_iid_H_Activated =
    {0xcf193a96,0xeb13,0x5e3b,{0x8b,0xdf,0x87,0xb6,0xef,0xae,0x83,0x39}};
 static const GUID uwp_iid_H_Suspending =
@@ -320,10 +307,6 @@ static const GUID uwp_iid_C_StreamReference =
    {0x3d203732,0xded7,0x5d32,{0x87,0xe6,0xc1,0x79,0x78,0x1f,0x79,0x1f}};
 static const GUID uwp_iid_C_StreamWithContentType =
    {0x3dddecf4,0x1d39,0x58e8,{0x83,0xb1,0xdb,0xed,0x54,0x1c,0x7f,0x35}};
-static const GUID uwp_iid_C_BitmapDecoder =
-   {0xbb6514f2,0x3cfb,0x566f,{0x82,0xbc,0x60,0xaa,0xbd,0x30,0x2d,0x53}};
-static const GUID uwp_iid_C_PixelDataProvider =
-   {0x37bdf4be,0x2f39,0x592c,{0xa4,0xf7,0xd1,0x6a,0x09,0xd2,0xb2,0xdb}};
 static const GUID uwp_iid_V_UrlDecoderEntry =
    {0xb1f00d3b,0x1f06,0x5117,{0x93,0xea,0x2a,0x0d,0x79,0x11,0x67,0x01}};
 
@@ -565,6 +548,16 @@ static const GUID uwp_iid_IInspectable =
    {0xaf86e2e0,0xb12d,0x4c6a,{0x9c,0x5a,0xd7,0xaa,0x65,0x10,0x1e,0x90}};
 static const GUID uwp_iid_IAgileObject =
    {0x94ea2b94,0xe9cc,0x49e0,{0xc0,0xff,0xee,0x64,0xca,0x8f,0x5b,0x90}};
+static const GUID uwp_iid_IStream =
+   {0x0000000c,0x0000,0x0000,{0xc0,0x00,0x00,0x00,0x00,0x00,0x00,0x46}};
+
+/* The Windows Imaging Component: its factory, and BGRA of 32 bits */
+static const GUID uwp_clsid_WICImagingFactory =
+   {0x317d06e8,0x5f24,0x433d,{0xbd,0xf7,0x79,0xce,0x68,0xd8,0xab,0xc2}};
+static const GUID uwp_iid_IWICImagingFactory =
+   {0xec5ec8a9,0xc395,0x4314,{0x9c,0x77,0x54,0xd7,0xa9,0x35,0xff,0x70}};
+static const GUID uwp_wic_format_bgra =
+   {0x6fddc324,0x4e03,0x4bfe,{0xb1,0x85,0x3d,0x77,0x76,0x8d,0xc9,0x0f}};
 
 static const struct uwp_handler_vtbl uwp_handler_vtbl =
 {
@@ -3472,30 +3465,21 @@ bool frontend_clipboard_get_image(struct clipboard_image *image)
       (uwp_IStandardDataFormatsStatics*)UWP_FACTORY(
             L"Windows.ApplicationModel.DataTransfer.StandardDataFormats",
             &uwp_iid_IStandardDataFormatsStatics);
-   HSTRING_HEADER hdr;
-   HSTRING cls                               = NULL;
    uwp_IDataPackageView *view                = NULL;
    uwp_IRandomAccessStreamReference *ref     = NULL;
    uwp_IRandomAccessStreamWithContentType *typed_stream = NULL;
-   uwp_IRandomAccessStream *stream           = NULL;
-   uwp_IBitmapDecoderStatics *decoder_statics = NULL;
-   uwp_IBitmapDecoder *decoder               = NULL;
-   uwp_IBitmapFrame *frame                   = NULL;
-   IInspectable *instance                    = NULL;
-   uwp_IBitmapTransform *transform           = NULL;
-   uwp_IPixelDataProvider *provider          = NULL;
    __FIAsyncOperation_1_Windows__CStorage__CStreams__CRandomAccessStreamReference
       *ref_op                                = NULL;
    __FIAsyncOperation_1_Windows__CStorage__CStreams__CIRandomAccessStreamWithContentType
       *stream_op                             = NULL;
-   __FIAsyncOperation_1_Windows__CGraphics__CImaging__CBitmapDecoder
-      *decoder_op                            = NULL;
-   __FIAsyncOperation_1_Windows__CGraphics__CImaging__CPixelDataProvider
-      *provider_op                           = NULL;
-   BYTE *bytes                               = NULL;
-   UINT32 bytes_len                          = 0;
-   UINT32 w                                  = 0;
-   UINT32 h                                  = 0;
+   IStream *stream                           = NULL;
+   IWICImagingFactory *factory               = NULL;
+   IWICBitmapDecoder *decoder                = NULL;
+   IWICBitmapFrameDecode *frame              = NULL;
+   IWICFormatConverter *converter            = NULL;
+   uint32_t *pixels                          = NULL;
+   UINT w                                    = 0;
+   UINT h                                    = 0;
    bool ret                                  = false;
 
    if (!formats)
@@ -3520,75 +3504,57 @@ bool frontend_clipboard_get_image(struct clipboard_image *image)
          || !typed_stream)
       return false;
 
-   typed_stream->lpVtbl->QueryInterface(typed_stream,
-         &uwp_iid_IRandomAccessStream, (void**)&stream);
+   CreateStreamOverRandomAccessStream((IUnknown*)typed_stream,
+         &uwp_iid_IStream, (void**)&stream);
    typed_stream->lpVtbl->Release(typed_stream);
    if (!stream)
       return false;
 
-   if ((decoder_statics = (uwp_IBitmapDecoderStatics*)UWP_FACTORY(
-               L"Windows.Graphics.Imaging.BitmapDecoder",
-               &uwp_iid_IBitmapDecoderStatics)))
+   /* The imaging component decodes on this thread, and writes the
+    * pixels straight into the memory the caller is given */
+   if (SUCCEEDED(CoCreateInstance(&uwp_clsid_WICImagingFactory, NULL,
+               CLSCTX_INPROC_SERVER, &uwp_iid_IWICImagingFactory,
+               (void**)&factory)))
    {
-      decoder_statics->lpVtbl->CreateAsync(decoder_statics, stream,
-            &decoder_op);
-      decoder_statics->lpVtbl->Release(decoder_statics);
+      if (SUCCEEDED(factory->lpVtbl->CreateDecoderFromStream(factory,
+                  stream, NULL, WICDecodeMetadataCacheOnDemand, &decoder)))
+      {
+         decoder->lpVtbl->GetFrame(decoder, 0, &frame);
+         decoder->lpVtbl->Release(decoder);
+      }
+
+      if (frame)
+      {
+         if (     SUCCEEDED(frame->lpVtbl->GetSize(frame, &w, &h))
+               && w && h && w <= CLIPBOARD_MAX_PIXELS / h
+               && SUCCEEDED(factory->lpVtbl->CreateFormatConverter(
+                     factory, &converter)))
+         {
+            if (     SUCCEEDED(converter->lpVtbl->Initialize(converter,
+                        (IWICBitmapSource*)frame, &uwp_wic_format_bgra,
+                        WICBitmapDitherTypeNone, NULL, 0.0,
+                        WICBitmapPaletteTypeCustom))
+                  && (pixels = (uint32_t*)malloc((size_t)w * h * 4)))
+            {
+               if (SUCCEEDED(converter->lpVtbl->CopyPixels(converter, NULL,
+                           w * 4, w * h * 4, (BYTE*)pixels)))
+               {
+                  image->pixels = pixels;
+                  image->width  = w;
+                  image->height = h;
+                  ret           = true;
+               }
+               else
+                  free(pixels);
+            }
+            converter->lpVtbl->Release(converter);
+         }
+         frame->lpVtbl->Release(frame);
+      }
+
+      factory->lpVtbl->Release(factory);
    }
+
    stream->lpVtbl->Release(stream);
-
-   if (     !uwp_async_wait(decoder_op, &uwp_iid_C_BitmapDecoder, &decoder)
-         || !decoder)
-      return false;
-
-   decoder->lpVtbl->QueryInterface(decoder,
-         &uwp_iid_IBitmapFrame, (void**)&frame);
-   decoder->lpVtbl->Release(decoder);
-   if (!frame)
-      return false;
-
-   frame->lpVtbl->get_PixelWidth(frame, &w);
-   frame->lpVtbl->get_PixelHeight(frame, &h);
-
-   if (     w && h && w <= CLIPBOARD_MAX_PIXELS / h
-         && SUCCEEDED(WindowsCreateStringReference(
-               L"Windows.Graphics.Imaging.BitmapTransform",
-               UWP_STRLEN(L"Windows.Graphics.Imaging.BitmapTransform"),
-               &hdr, &cls))
-         && SUCCEEDED(RoActivateInstance(cls, &instance)))
-   {
-      if (SUCCEEDED(instance->lpVtbl->QueryInterface(instance,
-                  &uwp_iid_IBitmapTransform, (void**)&transform)))
-      {
-         frame->lpVtbl->GetPixelDataTransformedAsync(frame,
-               BitmapPixelFormat_Bgra8, BitmapAlphaMode_Ignore,
-               transform, ExifOrientationMode_IgnoreExifOrientation,
-               ColorManagementMode_DoNotColorManage, &provider_op);
-         transform->lpVtbl->Release(transform);
-      }
-      instance->lpVtbl->Release(instance);
-   }
-   frame->lpVtbl->Release(frame);
-
-   if (     !uwp_async_wait(provider_op, &uwp_iid_C_PixelDataProvider,
-               &provider)
-         || !provider)
-      return false;
-
-   provider->lpVtbl->DetachPixelData(provider, &bytes_len, &bytes);
-   provider->lpVtbl->Release(provider);
-
-   if (bytes)
-   {
-      if (     bytes_len == w * h * 4
-            && (image->pixels = (uint32_t*)malloc(bytes_len)))
-      {
-         memcpy(image->pixels, bytes, bytes_len);
-         image->width  = w;
-         image->height = h;
-         ret           = true;
-      }
-      CoTaskMemFree(bytes);
-   }
-
    return ret;
 }
