@@ -5032,7 +5032,9 @@ bool task_push_load_content_from_playlist_from_menu(
        * this point then a new instance has been
        * forked - have to shut down this one */
       retroarch_ctl(RARCH_CTL_SET_SHUTDOWN, NULL);
-      retroarch_menu_running_finished(true);
+      /* The run loop ends on that flag without quitting: save
+       * the core for the new instance (salamander config) here */
+      command_event(CMD_EVENT_QUIT, NULL);
 #endif
    }
 
