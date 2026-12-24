@@ -920,20 +920,21 @@ int main(void)
    /* Split the zlib header before the first pixel. Exercise partial
     * input, multiple wraps and a final short fill with every filter. */
    decode_rgba = split_idat = 1;
-   /* Exercise gray Sub and Up prediction with every vector remainder. */
-   for (wi = 16; wi < 32; wi++)
+   /* Exercise gray and gray-alpha Sub and Up with every vector remainder. */
+   for (ft = 1; ft <= 2; ft++)
    {
-      check_image_mode(&formats[3], wi, 9, 1, 0);
-      check_image_mode(&formats[4], wi, 9, 1, 0);
-      check_image_mode(&formats[12], wi, 9, 1, 0);
-      check_image_mode(&formats[3], wi, 9, 2, 0);
-      check_image_mode(&formats[4], wi, 9, 2, 0);
+      for (wi = 16; wi < 32; wi++)
+      {
+         check_image_mode(&formats[3], wi, 9, ft, 0);
+         check_image_mode(&formats[4], wi, 9, ft, 0);
+         check_image_mode(&formats[11], wi, 9, ft, 0);
+         check_image_mode(&formats[12], wi, 9, ft, 0);
+      }
+      check_image_mode(&formats[3], 701, 301, ft, 0);
+      check_image_mode(&formats[4], 701, 301, ft, 0);
+      check_image_mode(&formats[11], 701, 301, ft, 0);
+      check_image_mode(&formats[12], 701, 301, ft, 0);
    }
-   check_image_mode(&formats[3], 701, 301, 1, 0);
-   check_image_mode(&formats[4], 701, 301, 1, 0);
-   check_image_mode(&formats[12], 701, 301, 1, 0);
-   check_image_mode(&formats[3], 701, 301, 2, 0);
-   check_image_mode(&formats[4], 701, 301, 2, 0);
    /* The second Average row supplies the predictor across pairs. */
    for (wi = 2; wi <= 7; wi++)
       check_image_mode(&formats[6], wi, 9, 3, 0);
