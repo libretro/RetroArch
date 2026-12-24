@@ -105,17 +105,22 @@ typedef struct http_handle http_handle_t;
  * writes straight onto the wire.  emscripten_fetch instead wants a
  * NULL-terminated array of alternating key/value C strings, so split
  * the blob.  Malformed and blank lines are skipped rather than sent
- * as-is. */
-static char **http_req_headers_parse(const char *blob)
+ * as-is.  @name, a literal, and @value go ahead of the blob's; a NULL
+ * or empty @value adds none. */
+static char **http_req_headers_parse(const char *name, const char *value,
+      const char *blob)
 {
    const char *end;
    const char *next;
    size_t lines = 0;
+   size_t value_size = (value && *value) ? strlen(value) + 1 : 0;
    size_t len, slots, n = 0;
    char **out;
    char *p;
 
-   if (!blob || !*blob)
+   if (!blob)
+      blob = "";
+   if (!value_size && !*blob)
       return NULL;
 
    /* Reserve a pair per possible header and split a private copy
@@ -128,22 +133,32 @@ static char **http_req_headers_parse(const char *blob)
    }
    if (*end)
       lines++;
+   if (value_size)
+      lines++;
    len = (size_t)(end - blob) + strlen(end) + 1;
-   slots = (SIZE_MAX - len) / sizeof(*out);
+   if (value_size > SIZE_MAX - len)
+      return NULL;
+   slots = (SIZE_MAX - len - value_size) / sizeof(*out);
    if (!slots || lines > (slots - 1) / 2)
       return NULL;
    slots = lines * 2 + 1;
-   if (!(out = (char**)malloc(slots * sizeof(*out) + len)))
+   if (!(out = (char**)malloc(slots * sizeof(*out) + len + value_size)))
       return NULL;
    p = (char*)(out + slots);
    memcpy(p, blob, len);
+   if (value_size)
+   {
+      memcpy(p + len, value, value_size);
+      out[n++] = (char*)name;
+      out[n++] = p + len;
+   }
 
    while (*p)
    {
       char *line = p;
       char *eol  = strchr(line, '\n');
       char *colon;
-      char *value;
+      char *text;
 
       if (!eol)
          eol = (char*)(out + slots) + len - 1;
@@ -153,14 +168,14 @@ static char **http_req_headers_parse(const char *blob)
          continue;
 
       *colon = '\0';
-      value  = colon + 1;
-      while (value < eol && (*value == ' ' || *value == '\t'))
-         value++;
-      while (eol > value && (eol[-1] == '\r' || eol[-1] == ' '))
+      text   = colon + 1;
+      while (text < eol && (*text == ' ' || *text == '\t'))
+         text++;
+      while (eol > text && (eol[-1] == '\r' || eol[-1] == ' '))
          eol--;
       *eol = '\0';
       out[n++] = line;
-      out[n++] = value;
+      out[n++] = text;
    }
 
    if (!n)
@@ -448,10 +463,11 @@ static http_handle_t *http_handle_alloc(const char *url,
    return http;
 }
 
+/* Takes @req_headers, whatever comes of it */
 static void *task_push_http_transfer_internal(
       const char *url, const char *method,
       const void *data, size_t data_len, const char *user_agent,
-      const char *headers, bool mute, const char *title,
+      char **req_headers, bool mute, const char *title,
       const char *path, bool in_place,
       retro_task_callback_t cb, void *user_data)
 {
@@ -460,7 +476,7 @@ static void *task_push_http_transfer_internal(
    emscripten_fetch_attr_t  attr;
 
    if (!url || !*url || !method)
-      return NULL;
+      goto error;
 
    /* POST requests usually mutate the server, so assume multiple calls are
     * intended, even if they're duplicated. Additionally, they may differ
@@ -475,13 +491,14 @@ static void *task_push_http_transfer_internal(
 
       /* Concurrent download of the same file is not allowed */
       if (task_queue_find(&find_data))
-         return NULL;
+         goto error;
    }
 
    if (!(http = http_handle_alloc(url, data, data_len, path, in_place)))
-      return NULL;
+      goto error;
 
-   http->req_headers = http_req_headers_parse(headers);
+   http->req_headers = req_headers;
+   req_headers       = NULL;
 
    if (user_agent)
       /* Browsers refuse to let script set User-Agent; the request
@@ -542,6 +559,7 @@ static void *task_push_http_transfer_internal(
    return t;
 
 error:
+   free(req_headers);
    http_handle_free(http);
    return NULL;
 }
@@ -553,7 +571,8 @@ static void *task_push_http_transfer_generic(
       retro_task_callback_t cb, void *user_data)
 {
    return task_push_http_transfer_internal(url, method, data, data_len,
-         user_agent, headers, mute, title, NULL, false, cb, user_data);
+         user_agent, http_req_headers_parse(NULL, NULL, headers), mute,
+         title, NULL, false, cb, user_data);
 }
 
 void* task_push_http_transfer(const char *url, bool mute,
@@ -598,45 +617,22 @@ void* task_push_webdav_delete(const char *url, bool mute,
 
 /* MOVE and COPY (RFC 4918 9.8, 9.9): the target in a Destination
  * header, ahead of any caller headers. */
-static void *task_push_webdav_to_destination(const char *url,
-      const char *method, const char *dest, bool mute, const char *headers,
-      retro_task_callback_t cb, void *user_data)
-{
-   void  *t;
-   size_t d_len = strlen(dest);
-   size_t h_len = headers ? strlen(headers) : 0;
-   size_t _len  = STRLEN_CONST("Destination: ");
-   char  *h     = (char*)malloc(_len + d_len + 2 + h_len + 1);
-
-   if (!h)
-      return NULL;
-   memcpy(h, "Destination: ", _len);
-   memcpy(h + _len, dest, d_len);
-   _len      += d_len;
-   h[_len++]  = '\r';
-   h[_len++]  = '\n';
-   memcpy(h + _len, headers ? headers : "", h_len + 1);
-   /* Parsed into the request's own storage */
-   t = task_push_http_transfer_generic(url, method, NULL, 0, NULL,
-         h, mute, NULL, cb, user_data);
-   free(h);
-   return t;
-}
-
 void *task_push_webdav_move(const char *url,
       const char *dest, bool mute, const char *headers,
       retro_task_callback_t cb, void *user_data)
 {
-   return task_push_webdav_to_destination(url, "MOVE", dest, mute,
-         headers, cb, user_data);
+   return task_push_http_transfer_internal(url, "MOVE", NULL, 0, NULL,
+         http_req_headers_parse("Destination", dest, headers), mute,
+         NULL, NULL, false, cb, user_data);
 }
 
 void *task_push_webdav_copy(const char *url,
       const char *dest, bool mute, const char *headers,
       retro_task_callback_t cb, void *user_data)
 {
-   return task_push_webdav_to_destination(url, "COPY", dest, mute,
-         headers, cb, user_data);
+   return task_push_http_transfer_internal(url, "COPY", NULL, 0, NULL,
+         http_req_headers_parse("Destination", dest, headers), mute,
+         NULL, NULL, false, cb, user_data);
 }
 
 void* task_push_http_transfer_file(const char* url, bool mute,
@@ -723,23 +719,11 @@ void *task_push_http_transfer_with_content(const char *url,
       const char *content_type, bool mute, bool headers_accept_err,
       const char *headers, retro_task_callback_t cb, void *user_data)
 {
-   char   hdr[1024];
-   size_t _len = 0;
-
    /* Content-Type arrives as its own argument on this entry point but
-    * is just another header to fetch, so fold it in. */
-   hdr[0] = '\0';
-   if (content_type && *content_type)
-   {
-      _len += strlcpy_lit(hdr + _len, "Content-Type: ", sizeof(hdr) - _len);
-      _len += strlcpy(hdr + _len, content_type,     sizeof(hdr) - _len);
-      _len += strlcpy_lit(hdr + _len, "\r\n",           sizeof(hdr) - _len);
-   }
-   if (headers)
-      strlcpy(hdr + _len, headers, sizeof(hdr) - _len);
-
-   return task_push_http_transfer_generic(url, method, content, content_len,
-         NULL, *hdr ? hdr : NULL, mute, NULL, cb, user_data);
+    * is just another header to fetch. */
+   return task_push_http_transfer_internal(url, method, content, content_len,
+         NULL, http_req_headers_parse("Content-Type", content_type, headers),
+         mute, NULL, NULL, false, cb, user_data);
 }
 
 void *task_push_http_download_file(const char *url, const char *path,
@@ -758,7 +742,8 @@ static void *task_push_http_download(const char *url,
       return NULL;
 
    return task_push_http_transfer_internal(url, "GET", NULL, 0, NULL,
-         headers, mute, title, path, in_place, cb, user_data);
+         http_req_headers_parse(NULL, NULL, headers), mute, title, path,
+         in_place, cb, user_data);
 }
 
 void *task_push_http_download_file_with_headers(const char *url,

@@ -12,7 +12,8 @@
  * retires well inside its one-second watchdog.  A download is written
  * once it settles, but not when a cancel lands between the settle and
  * the handler.  A write that fails sets the task error, muted or not,
- * keeps a file already there and leaves no part-written one.
+ * keeps a file already there and leaves no part-written one.  Request
+ * headers reach the fetch as pairs, whatever their length.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -474,6 +475,96 @@ static void lane_early_exit(bool fail)
          "early exit reported %s", retired_err);
 }
 
+/* The request in flight has exactly these headers, name and value in
+ * turn; then it is settled and retired. */
+static void check_headers(const char *name, void *task,
+      const char * const *want)
+{
+   size_t i;
+   const char * const *got;
+
+   CHECK(task && in_flight, "%s: the fetch did not start", name);
+   if (!task || !in_flight)
+      return;
+   if ((got = in_flight->__attributes.requestHeaders))
+   {
+      for (i = 0; got[i] && want[i]; i++)
+         CHECK(string_is_equal(got[i], want[i]),
+               "%s: string %u is \"%.60s\" (%u), not \"%.60s\" (%u)", name,
+               (unsigned)i, got[i], (unsigned)strlen(got[i]),
+               want[i], (unsigned)strlen(want[i]));
+      CHECK(!got[i] && !want[i], "%s: %s headers than expected", name,
+            got[i] ? "more" : "fewer");
+   }
+   else
+      CHECK(!*want, "%s: no headers", name);
+
+   retro_atomic_store_release_int(&retired, 0);
+   settle(200, "x");
+   for (i = 0; i < 100 && !retro_atomic_load_acquire_int(&retired); i++)
+      task_queue_check();
+   CHECK(retro_atomic_load_acquire_int(&retired), "%s: did not retire", name);
+}
+
+static void lane_request_headers(void)
+{
+#define URL "http://example.invalid/h"
+#define GET(h) task_push_http_transfer_with_headers(URL, true, NULL, h, on_done, NULL)
+#define PUT(type, h) task_push_http_transfer_with_content(URL, "PUT", "b", 1, \
+      type, true, false, h, on_done, NULL)
+   static const char *const none[]     = { NULL };
+   static const char *const pairs[]    = { "A", "1", "B", "http://h/a b", NULL };
+   static const char *const empty[]    = { "X", "", "Y", "1", NULL };
+   static const char *const typed[]    = { "Content-Type", "t/x", "A", "1", NULL };
+   static const char *const type[]     = { "Content-Type", "t/x", NULL };
+   static const char *const dest[]     = { "Destination", "http://h/d", "A", "1", NULL };
+   const char *longer[]                = { "Content-Type", "t/x", "Authorization", NULL,
+      "X-Last", "end", NULL };
+   const char *far[]                   = { "Destination", NULL, NULL };
+   unsigned had = failures;
+   static char value[8193];
+   static char blob[8300];
+
+   check_headers("none",            GET(NULL), none);
+   check_headers("an empty blob",   GET(""), none);
+   check_headers("blank lines",     GET("\r\n\r\n"), none);
+   check_headers("no colon",        GET("nothing here"), none);
+   check_headers("CRLF",            GET("A: 1\r\nB: http://h/a b\r\n"), pairs);
+   check_headers("bare LF",         GET("A:1\nB:   http://h/a b\n"), pairs);
+   check_headers("no end of line",  GET("A: 1\r\nB: http://h/a b"), pairs);
+   check_headers("malformed lines", GET("bad\r\nA: 1\r\n:v\r\nB: http://h/a b\r\n"), pairs);
+   check_headers("an empty value",  GET("X:\r\nY: 1\r\n"), empty);
+   check_headers("a type",          PUT("t/x", "A: 1\r\n"), typed);
+   check_headers("a type alone",    PUT("t/x", NULL), type);
+   check_headers("no type",         PUT(NULL, "A: 1\r\nB: http://h/a b\r\n"), pairs);
+   check_headers("no type, no headers", PUT("", ""), none);
+   check_headers("a move", task_push_webdav_move(URL, "http://h/d", true,
+            "A: 1\r\n", on_done, NULL), dest);
+   check_headers("a copy", task_push_webdav_copy(URL, "http://h/d", true,
+            "A: 1\r\n", on_done, NULL), dest);
+
+   /* A bearer token of thousands of characters, and what follows it */
+   memset(value, 't', sizeof(value) - 1);
+   longer[3] = value;
+   far[1]    = value;
+   snprintf(blob, sizeof(blob), "Authorization: %s\r\nX-Last: end\r\n", value);
+   check_headers("a long value",       PUT("t/x", blob), longer);
+   check_headers("a long destination", task_push_webdav_move(URL, value, true,
+            NULL, on_done, NULL), far);
+
+   /* A second GET of a URL in flight is refused, and frees its headers */
+   {
+      void *first = GET("A: 1\r\nB: http://h/a b\r\n");
+      CHECK(!GET("A: 1\r\n"), "a duplicate GET was queued");
+      check_headers("the first of two", first, pairs);
+   }
+   if (failures == had)
+      fprintf(stderr, "[pass] request headers\n");
+#undef URL
+#undef GET
+#undef PUT
+}
+
 int main(void)
 {
    task_queue_init(true, NULL);
@@ -491,6 +582,7 @@ int main(void)
    task_queue_init(false, NULL);
    lane_early_exit(true);
    lane_early_exit(false);
+   lane_request_headers();
    task_queue_deinit();
 
    if (failures)

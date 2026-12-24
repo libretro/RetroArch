@@ -1,6 +1,5 @@
-# Header marshalling regression tests for tasks/task_http_emscripten.c.
-# Pure logic with behavioural copies of the static helpers, so it
-# builds and runs natively -- no emcc needed.
+# The response headers of tasks/task_http_emscripten.c; builds and runs
+# natively -- no emcc needed.
 #
 #   make -f Makefile.emsc_headers check
 #   make -f Makefile.emsc_headers check SANITIZER=address
