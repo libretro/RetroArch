@@ -10001,8 +10001,7 @@ static d3d12_texture_t *d3d12_chain_render(d3d12_video_t *d3d12,
    return texture;
 }
 
-/* Views: what each draw's constants slot holds, and how many slots a
- * frame has: every placement, the blend and both eyes' UI layer. */
+/* View constants shared by the stock and layer pipelines. */
 typedef struct
 {
    math_matrix_4x4 mvp;
@@ -10012,8 +10011,11 @@ typedef struct
 /* The main window's placements and blend, then the screen windows'
  * from the same frame's part, and their HDR passes', and the overlay's
  * values on the one window that shows it */
-#define D3D12_VIEWS_CB_SLOTS (VIDEO_VIEWS_MAX_PLACEMENTS * 2 + 3 \
+#define D3D12_VIEWS_CB_SLOTS (VIDEO_VIEWS_MAX_PLACEMENTS * 2 \
       + RETRO_VIDEO_VIEWS_MAX * 2 + 1)
+/* One immutable slot after the frame rings replaces the blend and both
+ * UI slots in every frame. */
+#define D3D12_VIEWS_QUAD_OFFSET (D3D12_FRAMES * D3D12_VIEWS_CB_SLOTS * D3D12_MESH_CB_SIZE)
 
 /* What a frame's placement draws read */
 struct d3d12_views_draw
@@ -10235,11 +10237,20 @@ static bool d3d12_views_init(d3d12_video_t *d3d12)
       read_range.End    = 0;
       d3d12->views.cb_va = d3d12_create_buffer(d3d12->device,
             d3d12->cpu_write_heap,
-            D3D12_FRAMES * D3D12_VIEWS_CB_SLOTS * D3D12_MESH_CB_SIZE,
+            D3D12_VIEWS_QUAD_OFFSET + D3D12_MESH_CB_SIZE,
             &d3d12->views.cb);
       if (     d3d12->views.cb
-            && SUCCEEDED(D3D12Map(d3d12->views.cb, 0, &read_range, &mapped)))
+            && SUCCEEDED(D3D12Map(d3d12->views.cb, 0, &read_range, &mapped))
+            && mapped)
+      {
+         static const float whole[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+         d3d12_views_ubo_t *quad = (d3d12_views_ubo_t*)((uint8_t*)mapped
+               + D3D12_VIEWS_QUAD_OFFSET);
+         quad->mvp = d3d12->unit_mvp;
+         memcpy(quad->rect, whole, sizeof(whole));
+         memcpy(quad->clamp, whole, sizeof(whole));
          d3d12->views.cb_mapped = (uint8_t*)mapped;
+      }
    }
 
    if (     d3d12->views.cb_mapped
@@ -10943,14 +10954,10 @@ static void d3d12_views_quad(d3d12_video_t *d3d12, D3D12PipelineState pipe,
       D3D12_GPU_DESCRIPTOR_HANDLE view, D3D12_GPU_DESCRIPTOR_HANDLE sampler,
       const video_views_rect_t *r)
 {
-   static const float whole[4]  = { 0.0f, 0.0f, 1.0f, 1.0f };
    D3D12_VIEWPORT vp;
    D3D12_RECT sc;
    D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
-   D3D12_GPU_VIRTUAL_ADDRESS cb = d3d12_views_cb(d3d12, &d3d12->unit_mvp,
-         whole, whole);
-   if (!cb)
-      return;
+   D3D12_GPU_VIRTUAL_ADDRESS cb = d3d12->views.cb_va + D3D12_VIEWS_QUAD_OFFSET;
    d3d12_views_vp(r, &vp, &sc);
    cmd->lpVtbl->SetPipelineState(cmd, pipe);
    cmd->lpVtbl->SetGraphicsRootConstantBufferView(cmd, ROOT_ID_UBO, cb);
@@ -11124,7 +11131,8 @@ static d3d12_filter_chain_t *d3d12_chain_clone(d3d12_video_t *d3d12,
                goto error;
             memcpy(u, sb->uniforms, n * sizeof(*u));
             for (k = 0; k < n; k++)
-               u[k].data = D3D12_REBASE(u[k].data);
+               u[k].data = viewer && u[k].data == (void*)&d3d12->mvp
+                  ? (void*)&d3d12->unit_mvp : D3D12_REBASE(u[k].data);
             pass->semantics.cbuffers[j].uniforms = u;
          }
          if (sp->buffers[j])
@@ -17517,7 +17525,6 @@ static bool gfx_display_d3d12_media_shader_draw(void *data, uintptr_t image,
    unsigned pass_index, output_mode;
    bool copy;
    bool hdr = false;
-   unsigned i, j;
    if (!video || !texture || !video->media_shader_info
          || !video->media_shader_info->shader_active
          || !video->filter.shader_preset || !video->bloom.target.ptr)
@@ -17538,13 +17545,6 @@ static bool gfx_display_d3d12_media_shader_draw(void *data, uintptr_t image,
    if (!(chain = video->media_shader_chain))
       return false;
    output_mode = d3d12_viewer_output_mode(chain);
-   for (i = 0; i < chain->shader_preset->passes; i++)
-      for (j = 0; j < SLANG_CBUFFER_MAX; j++)
-      {
-         uniform_sem_t *u = chain->pass[i].semantics.cbuffers[j].uniforms;
-         for (; u && u->size; u++)
-            if (u->data == (void*)&video->mvp) u->data = &video->unit_mvp;
-      }
    memset(&view, 0, sizeof(view));
    view.width = VIDEO_SCALE_W(source_dims);
    view.height = VIDEO_SCALE_H(source_dims);

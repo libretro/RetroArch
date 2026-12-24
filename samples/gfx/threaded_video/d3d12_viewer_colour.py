@@ -78,7 +78,7 @@ typedef struct {
    gfx_media_history_ring_t history_ring;
    unsigned sensor_readers;
 } d3d12_filter_chain_t;
-typedef struct { void *device; unsigned cpu_write_heap; struct { heap srv_heap; } desc; } d3d12_video_t;
+typedef struct { float mvp[16],unit_mvp[16]; void *device; unsigned cpu_write_heap; struct { heap srv_heap; } desc; } d3d12_video_t;
 static unsigned live_buffers,live_heaps,live_tables,creates,fail_create;
 static int sensor_readers;
 static void input_driver_shader_sensors_sync(unsigned *counted,unsigned n)
@@ -126,16 +126,19 @@ int main(void)
    d3d12_filter_chain_t src;
    struct preset preset={1,-1,2};
    object core={&vt,1},viewer={&vt,1},alpha={&vt,1},buffer={&vt,1};
-   uniform_sem_t uniforms[4];texture_sem_t textures[2];
+   uniform_sem_t uniforms[5];texture_sem_t textures[2];
    unsigned i,mode;
    memset(&v,0,sizeof(v));memset(&src,0,sizeof(src));memset(uniforms,0,sizeof(uniforms));
    src.shader_preset=&preset;src.pass[0].pipe=&core;src.pass[0].viewer_pipe=&viewer;
    src.pass[0].alpha_pipe=&alpha;
    for(i=0;i<3;i++) { uniforms[i].data=src.pass[0].viewer_colour_rows+4*i;uniforms[i].size=16; }
+   uniforms[3].data=&v.mvp;uniforms[3].size=sizeof(v.mvp);
+   src.pass[0].semantics.cbuffers[0].uniforms=uniforms;
+   src.pass[0].semantics.cbuffers[0].uniform_count=4;
    textures[0].texture_data=&src.luts[0];textures[1].texture_data=NULL;
    src.pass[0].viewer_semantics.textures=textures;src.pass[0].viewer_semantics.texture_count=1;
    src.pass[0].viewer_semantics.cbuffers[0].uniforms=uniforms;
-   src.pass[0].viewer_semantics.cbuffers[0].uniform_count=3;
+   src.pass[0].viewer_semantics.cbuffers[0].uniform_count=4;
    src.pass[0].buffers[0]=src.pass[0].buffers[1]=&buffer;
    src.pass[0].buffer_view[0].SizeInBytes=256;src.pass[0].buffer_view[1].SizeInBytes=512;
    for(mode=0;mode<2;mode++)
@@ -147,6 +150,9 @@ int main(void)
       assert(c->pass[0].pipe==(mode ? &viewer : &core));
       assert(c->pass[0].alpha_pipe==(mode ? NULL : &alpha) && alpha.refs==(mode ? 1u : 2u));
       assert(c->pass[0].buffer_view[1].SizeInBytes==512);
+      assert(c->pass[0].semantics.cbuffers[0].uniforms[3].data==
+            (mode ? (void*)&v.unit_mvp : (void*)&v.mvp));
+      assert(uniforms[3].data==&v.mvp);
       if(mode)
       {
          assert(c->pass[0].semantics.textures[0].texture_data==&c->luts[0]);
