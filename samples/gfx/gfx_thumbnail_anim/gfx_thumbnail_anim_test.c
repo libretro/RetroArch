@@ -366,6 +366,11 @@ static int test_spread_paths(void)
    }
    reader = gfx_spread_open(NULL, 0, "lookup-fixture/spread/page2.webp", false);
    if (!reader || !gfx_spread_move(reader, 0, &view, &page) || page != 1
+         || view.width != 12 || view.height != 4 || !view.pixels[0]
+         || view.pixels[4] || view.pixels[7] || view.pixels[0] != view.pixels[8]
+         || !gfx_spread_animate(reader, 1000000)
+         || !gfx_spread_move(reader, 0, &view, &page)
+         || view.pixels[0] != view.pixels[8] || view.pixels[5]
          || !gfx_spread_move(reader, 2, &view, &page) || page != 5
          || !gfx_spread_move(reader, GFX_SPREAD_HOME, &view, &page) || page != 0
          || !gfx_spread_move(reader, 4, &view, &page) || page != 8)

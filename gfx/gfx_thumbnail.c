@@ -2909,7 +2909,7 @@ static uint32_t gfx_spread_pixel(uint32_t color,bool swap_rb)
 
 static bool gfx_spread_read_image(struct texture_image *image,struct rpdf *pdf,
       unsigned page,const char *path,gfx_anim_preview_t **animation,
-      struct gfx_spread_load *load)
+      struct gfx_spread_load *load, const uint32_t **frame_out, bool *swap)
 {
    if (gfx_spread_cancelled(load)) return false;
    if (animation && path && gfx_anim_preview_probe(path)==1)
@@ -2920,23 +2920,39 @@ static bool gfx_spread_read_image(struct texture_image *image,struct rpdf *pdf,
       const uint32_t *frame=gfx_anim_preview_next(session,&delay,&argb);
       if (frame)
       {
-         size_t i,n;
-         image->width=VIDEO_SCALE_W(session->dims);
-         image->height=VIDEO_SCALE_H(session->dims);
-         n=(size_t)image->width*image->height;
-         image->pixels=(uint32_t*)malloc(n*sizeof(*frame));
-         if (image->pixels)
-         {
-            for (i=0;i<n;i++)
-               image->pixels[i]=gfx_spread_pixel(frame[i],argb==image->supports_rgba);
-            gfx_anim_preview_rewind(session);
-            *animation=session;
-            return true;
-         }
+         image->width = VIDEO_SCALE_W(session->dims);
+         image->height = VIDEO_SCALE_H(session->dims);
+         *frame_out = frame;
+         *swap = argb == image->supports_rgba;
+         *animation = session;
+         return true;
       }
       gfx_anim_preview_close(session);
    }
    return gfx_thumbnail_read_page(image,pdf,page,path,load);
+}
+
+/* Write directly into the spread while the decoder still lends its frame. */
+static void gfx_spread_blit(uint32_t *pixels, unsigned pitch, unsigned width,
+      unsigned height, const uint32_t *frame, unsigned w, unsigned h, bool swap)
+{
+   unsigned x, y;
+   for (y = 0; y < height; y++)
+   {
+      const uint32_t *src = frame + (size_t)((uint64_t)y * h / height) * w;
+      uint32_t *dst = pixels + (size_t)y * pitch;
+      if (width == w)
+      {
+         if (!swap)
+            memcpy(dst, src, width * sizeof(*dst));
+         else
+            for (x = 0; x < width; x++)
+               dst[x] = gfx_spread_pixel(src[x], true);
+      }
+      else
+         for (x = 0; x < width; x++)
+            dst[x] = gfx_spread_pixel(src[(uint64_t)x * w / width], swap);
+   }
 }
 
 static bool gfx_thumbnail_compose_view(struct texture_image *image,struct rpdf *pdf,
@@ -2944,19 +2960,20 @@ static bool gfx_thumbnail_compose_view(struct texture_image *image,struct rpdf *
       struct gfx_spread_load *load)
 {
    struct texture_image other={0};
+   const uint32_t *first = NULL, *second = NULL;
+   bool swap_first = false, swap_second = false;
    uint32_t *pixels;
-   unsigned x,y,left,right,w,h;
+   unsigned y, left, right, w, h;
    double scale;
-   if (split) *split=0;
-   other.supports_rgba=image->supports_rgba;
-   if (!gfx_spread_read_image(image,pdf,page,path,animations,load))
+   if (split) *split = 0;
+   other.supports_rgba = image->supports_rgba;
+   if (!gfx_spread_read_image(image, pdf, page, path, animations, load,
+            &first, &swap_first))
       return false;
-   if (!spread || (pdf && page+1>=rpdf_pages(pdf)) || (!pdf && !next_path)) return true;
-   if (!gfx_spread_read_image(&other,pdf,page+1,next_path,animations ? animations+1 : NULL,load))
-   {
-      image_texture_free(&other);
-      return true;
-   }
+   if (!spread || (pdf && page + 1 >= rpdf_pages(pdf)) || (!pdf && !next_path)
+         || !gfx_spread_read_image(&other, pdf, page + 1, next_path,
+            animations ? animations + 1 : NULL, load, &second, &swap_second))
+      goto single;
    /* Fit both pages at equal height, bounded by the upload texture size. */
    h=MAX(image->height,other.height);
    scale=(double)image->width/image->height+(double)other.width/other.height;
@@ -2964,24 +2981,51 @@ static bool gfx_thumbnail_compose_view(struct texture_image *image,struct rpdf *
    if (h*scale>4092) h=MAX(1u,(unsigned)(4092/scale));
    left=MAX(1u,(unsigned)((double)image->width*h/image->height));
    right=MAX(1u,(unsigned)((double)other.width*h/other.height));
-   if (left>4092 || right>4092) { image_texture_free(&other); return true; }
-   w=left+4+right;
-   pixels=(uint32_t*)calloc((size_t)w*h,sizeof(*pixels));
-   if (pixels)
+   if (left > 4092 || right > 4092)
+      goto single;
+   w = left + 4 + right;
+   if (!(pixels = (uint32_t*)malloc((size_t)w * h * sizeof(*pixels))))
+      goto single;
+   gfx_spread_blit(pixels, w, left, h, first ? first : image->pixels,
+         image->width, image->height, swap_first);
+   for (y = 0; y < h; y++)
+      memset(pixels + y * w + left, 0, 4 * sizeof(*pixels));
+   gfx_spread_blit(pixels + left + 4, w, right, h, second ? second : other.pixels,
+         other.width, other.height, swap_second);
+   if (split) *split = left;
+   image_texture_free(image);
+   image->pixels = pixels;
+   image->width = w;
+   image->height = h;
+   image->supports_rgba = other.supports_rgba;
+   if (second)
+      gfx_anim_preview_rewind(animations[1]);
+   goto done;
+
+single:
+   if (second)
    {
-      for (y=0;y<h;y++)
-      {
-         uint32_t *dst=pixels+y*w;
-         const uint32_t *l=image->pixels+(size_t)((uint64_t)y*image->height/h)*image->width;
-         const uint32_t *r=other.pixels+(size_t)((uint64_t)y*other.height/h)*other.width;
-         for (x=0;x<left;x++) dst[x]=l[(uint64_t)x*image->width/left];
-         for (x=0;x<right;x++) dst[left+4+x]=r[(uint64_t)x*other.width/right];
-      }
-      if (split) *split=left;
-      image_texture_free(image);
-      image->pixels=pixels; image->width=w; image->height=h;
-      image->supports_rgba=other.supports_rgba;
+      gfx_anim_preview_close(animations[1]);
+      animations[1] = NULL;
    }
+   /* A lone page must outlive the decoder's next frame. */
+   if (first)
+   {
+      size_t n = (size_t)image->width * image->height;
+      if (n > SIZE_MAX / sizeof(*pixels)
+            || !(image->pixels = (uint32_t*)malloc(n * sizeof(*pixels))))
+      {
+         image_texture_free(&other);
+         gfx_anim_preview_close(animations[0]);
+         animations[0] = NULL;
+         return gfx_thumbnail_read_page(image, pdf, page, path, load);
+      }
+      gfx_spread_blit(image->pixels, image->width, image->width, image->height,
+            first, image->width, image->height, swap_first);
+   }
+done:
+   if (first)
+      gfx_anim_preview_rewind(animations[0]);
    image_texture_free(&other);
    return true;
 }
@@ -3039,7 +3083,7 @@ bool gfx_spread_animate(struct gfx_spread_reader *r,int64_t now)
          const uint32_t *frame=NULL;
          bool argb=false;
          int duration;
-         unsigned x,y,w,h;
+         unsigned w,h;
          if (!session || now<a->due) continue;
          if (gfx_anim_preview_feed(session))
          {
@@ -3058,16 +3102,8 @@ bool gfx_spread_animate(struct gfx_spread_reader *r,int64_t now)
          }
          w=VIDEO_SCALE_W(session->dims);
          h=VIDEO_SCALE_H(session->dims);
-         for (y=0;y<image->height;y++)
-         {
-            const uint32_t *src=frame+(size_t)((uint64_t)y*h/image->height)*w;
-            uint32_t *dst=image->pixels+(size_t)y*image->width+a->x;
-            for (x=0;x<a->width;x++)
-            {
-               uint32_t c=src[(uint64_t)x*w/a->width];
-               dst[x]=gfx_spread_pixel(c,argb==r->rgba);
-            }
-         }
+         gfx_spread_blit(image->pixels + a->x, image->width, a->width,
+               image->height, frame, w, h, argb == r->rgba);
          a->due=now+(int64_t)duration*1000;
          changed=true;
       }
