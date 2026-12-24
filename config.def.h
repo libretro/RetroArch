@@ -2389,6 +2389,10 @@
 #define DEFAULT_BUILDBOT_SERVER_URL "http://buildbot.libretro.com/nightly/nintendo/switch2/libounce/latest/"
 #elif defined(HAVE_LIBNX)
 #define DEFAULT_BUILDBOT_SERVER_URL "http://buildbot.libretro.com/nightly/nintendo/switch/libnx/latest/"
+#elif defined(__PS3__) && defined(PS3_BUILDBOT_URL)
+/* A build's own cores: each is a whole RetroArch, so only cores from
+ * the same release fit */
+#define DEFAULT_BUILDBOT_SERVER_URL PS3_BUILDBOT_URL
 #elif defined(_3DS)
 #define DEFAULT_BUILDBOT_SERVER_URL envIsHomebrew() ? "http://buildbot.libretro.com/nightly/nintendo/3ds/latest/3dsx/" : "http://buildbot.libretro.com/nightly/nintendo/3ds/latest/cia/"
 #else

@@ -9181,6 +9181,14 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       configuration_set_string(settings,
             settings->paths.network_buildbot_url, DEFAULT_BUILDBOT_SERVER_URL);
 #endif
+#if defined(__PS3__) && defined(PS3_BUILDBOT_URL)
+   /* The address is saved with the settings and names a version: after
+    * an update it would offer the old version's cores, which do not
+    * fit. An address of the user's own is kept. */
+   if (strstr(settings->paths.network_buildbot_url, "/retroarch-ps3/"))
+      configuration_set_string(settings,
+            settings->paths.network_buildbot_url, DEFAULT_BUILDBOT_SERVER_URL);
+#endif
 
    if (string_is_equal(settings->paths.path_menu_wallpaper, "default"))
       *settings->paths.path_menu_wallpaper = '\0';

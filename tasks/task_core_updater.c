@@ -708,7 +708,12 @@ static void task_core_updater_get_list_handler(retro_task_t *task)
             fill_pathname_join_special(
                   buildbot_url,
                   net_buildbot_url,
+#if defined(__PS3__) && defined(PS3_BUILDBOT_INDEX)
+                  /* The downloads site's list has no leading dot */
+                  PS3_BUILDBOT_INDEX,
+#else
                   ".index-extended",
+#endif
                   sizeof(buildbot_url));
 
             /* URL-encode in place using a stack buffer
