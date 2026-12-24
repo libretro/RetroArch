@@ -1641,7 +1641,8 @@ static void editor_emit_vertex(char *out, const struct editor_vertex *v,
    out[3] = digits[y & 63];
 }
 
-static bool editor_trace_paths(uint8_t *cells, unsigned w, unsigned h, char *out)
+static bool editor_trace_paths(uint8_t *cells, unsigned w, unsigned h, char *out,
+      unsigned limit)
 {
    static const int dx[] = {0, 1, 0, -1};
    static const int dy[] = {-1, 0, 1, 0};
@@ -1651,7 +1652,7 @@ static bool editor_trace_paths(uint8_t *cells, unsigned w, unsigned h, char *out
       {
          struct editor_vertex line[128];
          unsigned pos = start, entry = 0, n = 0, first, initial;
-         if (used == OVERLAY_PATH_LIMIT)
+         if (used == limit)
             return false;
          if (used)
             out[used++] = '.';
@@ -1669,7 +1670,7 @@ static bool editor_trace_paths(uint8_t *cells, unsigned w, unsigned h, char *out
             line[n++] = pt;
             if (n == 128 || (n > 2 && !editor_straight(line, n - 1)))
             {
-               if (used + 4 > OVERLAY_PATH_LIMIT)
+               if (used + 4 > limit)
                   return false;
                editor_emit_vertex(out + used, line, w, h);
                used += 4;
@@ -1694,7 +1695,7 @@ static bool editor_trace_paths(uint8_t *cells, unsigned w, unsigned h, char *out
             pos += dx[side] + dy[side] * (int)stride;
             entry = side ^ 2;
          }
-         if (used + 4 > OVERLAY_PATH_LIMIT || used - first < 8)
+         if (used + 4 > limit || used - first < 8)
             return false;
          editor_emit_vertex(out + used, line, w, h);
          used += 4;
@@ -1703,25 +1704,15 @@ static bool editor_trace_paths(uint8_t *cells, unsigned w, unsigned h, char *out
    return used != 0;
 }
 
-static bool editor_trace_custom(unsigned index, const struct texture_image *img,
-      uint32_t color, const uint8_t *mask, unsigned error, uint32_t *tile)
+static bool editor_trace_layer(const struct texture_image *img,
+      unsigned w, unsigned h, uint8_t *cells, char *path, unsigned limit,
+      uint32_t color, bool foreground, const uint8_t *mask, unsigned error,
+      uint32_t *tile)
 {
-   unsigned w = MIN(img->width, 256u), h = MIN(img->height, 256u);
-   unsigned stride = w + 1, size = stride * (h + 1);
-   unsigned x, y, i, diff = 0, threshold = ((color & 255) + 1) / 2;
-   uint8_t *cells;
-   char *ref;
-   bool ok = false;
-
-   /* Check unsampled pixels too before replacing the original artwork. */
-   for (i = 0; i < img->width * img->height; i++)
-      if ((img->pixels[i] >> 24) && (img->pixels[i] << 8) != (color & 0xffffff00u))
-         return false;
-   cells = (uint8_t*)calloc(1, size + 22 + OVERLAY_PATH_LIMIT);
-   if (!cells)
-      return false;
-   ref = (char*)cells + size;
-   snprintf(ref, 22, "@shape/path/%08lx/", (unsigned long)color);
+   unsigned x, y, i, stride = w + 1, diff = 0;
+   unsigned threshold = ((color & 255) + 1) / 2;
+   uint32_t accent = foreground ? color >> 8 : 0;
+   snprintf(path, 15, "path/%08lx/", (unsigned long)color);
    for (y = 0; y < h; y++)
    {
       unsigned sy = (unsigned)(((uint64_t)y * 2 + 1) * img->height / (2 * h));
@@ -1730,7 +1721,8 @@ static bool editor_trace_custom(unsigned index, const struct texture_image *img,
       {
          unsigned sx = (unsigned)(((uint64_t)x * 2 + 1) * img->width / (2 * w));
          uint8_t *p = cells + y * stride + x;
-         if ((row[sx] >> 24) < threshold)
+         if ((row[sx] >> 24) < threshold
+               || (foreground && (row[sx] & 0xffffff) != accent))
             continue;
          p[0] ^= 6;
          p[1] ^= 12;
@@ -1738,19 +1730,71 @@ static bool editor_trace_custom(unsigned index, const struct texture_image *img,
          p[stride + 1] ^= 9 | 16;
       }
    }
-   if (editor_trace_paths(cells, w, h, ref + 21)
-         && input_overlay_v2_render_tile(tile, ref))
+   if (!editor_trace_paths(cells, w, h, path + 14, limit)
+         || !input_overlay_v2_render_tile(tile, path))
+      return false;
+   for (i = 0; i < 32 * 32 && diff < error; i++)
+      diff += abs((int)(tile[i] >> 24) - mask[i]);
+   return diff < error;
+}
+
+static bool editor_trace_custom(unsigned index, const struct texture_image *img,
+      uint32_t color, uint32_t accent, uint8_t *mask, unsigned error, uint32_t *tile)
+{
+   unsigned w = MIN(img->width, 256u), h = MIN(img->height, 256u);
+   unsigned size = (w + 1) * (h + 1), i;
+   uint8_t *cells;
+   char *ref, key[64];
+   bool ok = false;
+
+   /* Reject extra colours even when they fall between grid samples. */
+   for (i = 0; i < img->width * img->height; i++)
    {
-      for (i = 0; i < 32 * 32 && diff < error; i++)
-         diff += abs((int)(tile[i] >> 24) - mask[i]);
-      if (diff < error)
-      {
-         char key[64];
-         editor_start_change();
-         editor_key(key, sizeof(key), index, "_overlay");
-         ok = editor_set(key, ref);
-      }
+      uint32_t pixel = img->pixels[i];
+      if ((pixel >> 24) && (pixel << 8) != (color & 0xffffff00u)
+            && (!accent || (pixel << 8) != (accent & 0xffffff00u)))
+         return false;
    }
+   cells = (uint8_t*)calloc(1, size + 22 + OVERLAY_PATH_LIMIT);
+   if (!cells)
+      return false;
+   ref = (char*)cells + size;
+   memcpy(ref, "@shape/", 7);
+   if (!editor_trace_layer(img, w, h, cells, ref + 7, OVERLAY_PATH_LIMIT,
+            color, false, mask, error, tile))
+      goto done;
+   if (accent)
+   {
+      unsigned used = (unsigned)strlen(ref + 21);
+      unsigned total = 0;
+      if (used + 15 >= OVERLAY_PATH_LIMIT)
+         goto done;
+      /* Reuse the base grid and comparison tile for the accent. */
+      memset(cells, 0, size);
+      for (i = 0; i < 32 * 32; i++)
+      {
+         unsigned j, sum = 0;
+         for (j = 0; j < 16; j++)
+         {
+            unsigned y = ((i / 32 * 4 + j / 4) * 2 + 1) * img->height / 256;
+            unsigned x = ((i % 32 * 4 + j % 4) * 2 + 1) * img->width / 256;
+            uint32_t pixel = img->pixels[y * img->width + x];
+            if ((pixel & 0xffffff) == (accent >> 8))
+               sum += pixel >> 24;
+         }
+         mask[i] = (sum + 8) / 16;
+         total += mask[i];
+      }
+      ref[21 + used] = '/';
+      if (!total || !editor_trace_layer(img, w, h, cells, ref + 22 + used,
+               OVERLAY_PATH_LIMIT - used - 15, accent, true, mask,
+               total / 8 + 1, tile))
+         goto done;
+   }
+   editor_start_change();
+   editor_key(key, sizeof(key), index, "_overlay");
+   ok = editor_set(key, ref);
+done:
    free(cells);
    return ok;
 }
@@ -1766,7 +1810,7 @@ static bool editor_fit_shape(unsigned index, const struct texture_image *img)
    struct overlay_v2_style style;
    char best[64], ref[64], key[64];
    unsigned i, j, total = 0, error, peak = 0;
-   uint32_t ink = 0;
+   uint32_t ink = 0, accent = 0;
    uint8_t mask[32 * 32];
    uint32_t tile[32 * 32];
    /* Compare coverage with the antialiased renderer. A single centre
@@ -1789,13 +1833,18 @@ static bool editor_fit_shape(unsigned index, const struct texture_image *img)
                continue;
             if (peak && (pixel & 0xffffff) != ink)
             {
-               if (!editor_fit_keycap(img, &style)
-                     || !input_overlay_v2_style_format(&style, best, sizeof(best)))
+               if (!accent && editor_fit_keycap(img, &style)
+                     && input_overlay_v2_style_format(&style, best, sizeof(best)))
+                  goto apply_shape;
+               if (accent && (accent >> 8) != (pixel & 0xffffff))
                   return false;
-               goto apply_shape;
+               accent = (pixel << 8) | MAX(alpha, accent & 255);
             }
-            ink = pixel & 0xffffff;
-            peak = MAX(peak, alpha);
+            else
+            {
+               ink = pixel & 0xffffff;
+               peak = MAX(peak, alpha);
+            }
             sum += alpha;
          }
       }
@@ -1807,6 +1856,10 @@ static bool editor_fit_shape(unsigned index, const struct texture_image *img)
    error = total / 8 + 1;
    best[0] = 0;
    style.stroke = (ink << 8) | peak;
+   /* The union mask assumes the same opacity for both flat colours. */
+   if (accent)
+      return (accent & 255) == peak
+            && editor_trace_custom(index, img, style.stroke, accent, mask, error, tile);
    for (j = 0; j < filled + 22; j++)
    {
       unsigned diff = 0;
@@ -1827,7 +1880,7 @@ static bool editor_fit_shape(unsigned index, const struct texture_image *img)
       }
    }
    if (!*best)
-      return editor_trace_custom(index, img, style.stroke, mask, error, tile);
+      return editor_trace_custom(index, img, style.stroke, 0, mask, error, tile);
 apply_shape:
    editor_start_change();
    editor_key(key, sizeof(key), index, "_overlay");

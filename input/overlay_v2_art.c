@@ -271,15 +271,15 @@ static void overlay_art_box(uint32_t *pixels, unsigned width, unsigned height,
 /* Read the preset directly, retaining only the first and previous
  * vertices. Even-odd coverage handles holes regardless of winding. */
 static bool overlay_art_path(const char *p, uint32_t *pixels,
-      unsigned width, unsigned height)
+      unsigned width, unsigned height, uint32_t *accent)
 {
    static const char digits[] = OVERLAY_PATH_DIGITS;
-   unsigned remaining = OVERLAY_PATH_LIMIT;
+   unsigned remaining = OVERLAY_PATH_LIMIT, shift = 0;
    for (;;)
    {
       unsigned n = 0;
       int first_x = 0, first_y = 0, x = 0, y = 0;
-      while (*p && *p != '.')
+      while (*p && *p != '.' && *p != '/')
       {
          unsigned j, v = 0;
          if (remaining < 4)
@@ -293,7 +293,7 @@ static bool overlay_art_path(const char *p, uint32_t *pixels,
             v = (v << 6) | (unsigned)(d - digits);
          }
          if (n++)
-            overlay_art_edge(pixels, width, height, 0, x, y, v >> 12, v & 4095);
+            overlay_art_edge(pixels, width, height, shift, x, y, v >> 12, v & 4095);
          else
          {
             first_x = v >> 12;
@@ -304,9 +304,21 @@ static bool overlay_art_path(const char *p, uint32_t *pixels,
       }
       if (n < 3)
          return false;
-      overlay_art_edge(pixels, width, height, 0, x, y, first_x, first_y);
+      overlay_art_edge(pixels, width, height, shift, x, y, first_x, first_y);
       if (!*p)
          return true;
+      /* A second path uses the upper 16 coverage bits. Its samples
+       * replace the base colour, including along shared edges. */
+      if (*p == '/')
+      {
+         if (shift || remaining < 15 || strncmp(p, "/path/", 6)
+               || !overlay_art_hex(p + 6, accent))
+            return false;
+         shift = 16;
+         remaining -= 15;
+         p += 15;
+         continue;
+      }
       if (!remaining)
          return false;
       remaining--;
@@ -332,7 +344,8 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
       if (!width)
          width = height = 256;
       image->pixels = tile ? tile : (uint32_t*)calloc(width * height, sizeof(uint32_t));
-      if (!image->pixels || !overlay_art_path(name + 14, image->pixels, width, height))
+      if (!image->pixels || !overlay_art_path(name + 14, image->pixels,
+               width, height, &style.stroke))
       {
          if (!tile)
             free(image->pixels);

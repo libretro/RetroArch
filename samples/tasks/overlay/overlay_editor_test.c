@@ -71,7 +71,7 @@ bool overlay_editor_test(const char *dir)
 {
    struct input_overlay pack;
    float x, y, w, h, dx, dy, dw, dh;
-   unsigned n, added, ticks, indicator, traced;
+   unsigned n, added, ticks, indicator, traced, layered;
    char saved[PATH_MAX_LENGTH], value[64];
    config_file_t *saved_doc;
    memset(&pack, 0, sizeof(pack));
@@ -319,6 +319,23 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_undo() && strstr(overlay_editor_art(traced), ".png"));
       REQUIRE(overlay_editor_redo());
    }
+   /* A solid base with an inset accent must have no transparent seam. */
+   {
+      struct texture_image image = {0};
+      unsigned row, col;
+      image.width = image.height = 96;
+      image.pixels = (uint32_t*)calloc(96 * 96, sizeof(uint32_t));
+      REQUIRE(image.pixels);
+      for (row = 12; row < 84; row++)
+         for (col = 12; col < 84; col++)
+            image.pixels[row * 96 + col] = (row >= 36 && row < 60
+                  && col >= 36 && col < 60) ? 0xffea4030u : 0xff184299u;
+      REQUIRE(overlay_editor_import(&image, 1, 0.5f, 0.5f, 100, 100, false, &layered));
+      REQUIRE(overlay_editor_trace(layered));
+      REQUIRE(strstr(overlay_editor_art(layered), "/path/ea4030ff/"));
+      REQUIRE(overlay_editor_undo() && strstr(overlay_editor_art(layered), ".png"));
+      REQUIRE(overlay_editor_redo());
+   }
    /* Give the traced artwork a Neo-Retropad face-button chord. */
    for (ticks = 0; ticks < 64; ticks++)
    {
@@ -365,6 +382,15 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(!image.pixels[48 * 192 + 60] && !image.pixels[48 * 192 + 138]);
       REQUIRE(image.pixels[48 * 192 + 168] == 0xc03489abu);
       image_texture_free(&image);
+      REQUIRE(input_overlay_v2_render_art_sized(&image, overlay_editor_art(layered), 193, 96));
+      REQUIRE(!image.pixels[0]);
+      REQUIRE(image.pixels[48 * 193 + 40] == 0xff184299u);
+      REQUIRE(image.pixels[48 * 193 + 96] == 0xffea4030u);
+      REQUIRE((image.pixels[48 * 193 + 72] >> 24) == 255);
+      image_texture_free(&image);
+      REQUIRE(!input_overlay_v2_render_art(&image, "path/ffffffff/AAAABBBBCCCC/path/"));
+      REQUIRE(!input_overlay_v2_render_art(&image,
+               "path/ffffffff/AAAABBBBCCCC/path/ff0000ff/AAAABBBBCCCC/path/000000ff/AAAABBBBCCCC"));
       REQUIRE(!input_overlay_v2_render_art(&image, "path/ffffffff/AAAA"));
       REQUIRE(!input_overlay_v2_render_art(&image, "path/ffffffff/AAAABBBBCCCC."));
       REQUIRE(!input_overlay_v2_render_art(&image, "path/ffffffff/AAAABBBBCCC!"));
