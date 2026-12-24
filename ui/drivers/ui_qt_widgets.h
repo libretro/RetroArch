@@ -419,7 +419,7 @@ class StringComboBox : public QComboBox
 public:
    StringComboBox(rarch_setting_t *setting, QWidget *parent = 0);
 private slots:
-   void onCurrentTextChanged(const QString &text);
+   void onCurrentIndexChanged(int index);
    void paintEvent(QPaintEvent *event);
 private:
    rarch_setting_t *m_setting;

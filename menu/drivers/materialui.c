@@ -51,12 +51,14 @@
 #include "../menu_media_controls.h"
 #include "../../frontend/clipboard.h"
 #include "../menu_screensaver.h"
+#include "materialui_color_themes.h"
 
 #include "../../gfx/gfx_animation.h"
 #include "../../gfx/gfx_thumbnail.h"
 #include "../../msg_hash_lbl_str.h"
 
 #include "../../core_info.h"
+#include "../../config.def.h"
 #include "../../configuration.h"
 #include "../../runtime_file.h"
 #include "../../file_path_special.h"
@@ -2466,6 +2468,28 @@ static double materialui_linear_channel(unsigned channel)
    double value = (channel & 255) / 255.0;
    return value <= 0.04045 ? value / 12.92
          : pow((value + 0.055) / 1.055, 2.4);
+}
+
+static enum materialui_color_theme materialui_color_theme_from_ident(
+      const char *ident)
+{
+#define MATERIALUI_COLOR_THEME_ROW(ident, theme, label) { ident, theme },
+   static const struct
+   {
+      const char *ident;
+      enum materialui_color_theme theme;
+   } materialui_color_themes[] = {
+      MATERIALUI_COLOR_THEME_LIST(MATERIALUI_COLOR_THEME_ROW)
+   };
+#undef MATERIALUI_COLOR_THEME_ROW
+   size_t i;
+
+   for (i = 0; i < ARRAY_SIZE(materialui_color_themes); i++)
+      if (string_is_equal(ident, materialui_color_themes[i].ident))
+         return materialui_color_themes[i].theme;
+   return string_is_equal(ident, DEFAULT_MATERIALUI_THEME)
+         ? MATERIALUI_THEME_BLUE
+         : materialui_color_theme_from_ident(DEFAULT_MATERIALUI_THEME);
 }
 
 static void materialui_prepare_colors(
@@ -9773,7 +9797,7 @@ static void materialui_render_default_layout(
          if (current || entry->dropdown_id == MENU_ENUM_LABEL_MATERIALUI_MENU_COLOR_THEME)
          {
             enum materialui_color_theme theme = (enum materialui_color_theme)(current
-                  ? config_get_ptr()->uints.menu_materialui_color_theme : entry->dropdown_value);
+                  ? mui->color_theme : entry->dropdown_value);
             const materialui_theme_t *t = materialui_get_theme(theme);
             menu_dropdown_swatches(p_disp, userdata, video_dims, left, mid, w, 255,
                   t->list_background, t->title_bar_background,
@@ -13654,7 +13678,8 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    unsigned video_width           = VIDEO_SCALE_W(video_info->dims);
    unsigned video_height          = VIDEO_SCALE_H(video_info->dims);
    unsigned
-      materialui_color_theme      = video_info->materialui_color_theme;
+      materialui_color_theme      = materialui_color_theme_from_ident(
+            video_info->materialui_color_theme);
    bool cursor_visible            = video_info->menu_mouse_enable &&
          (video_info->fullscreen || video_info->input_driver_grab_mouse_state);
    gfx_animation_t *p_anim        = anim_get_ptr();
@@ -15166,8 +15191,8 @@ static void *materialui_init(void **userdata, bool video_is_threaded)
    mui->menu_title[0]                     = '\0';
 
    /* Set initial theme colours */
-   mui->color_theme                       = (enum materialui_color_theme)
-      settings->uints.menu_materialui_color_theme;
+   mui->color_theme                       = materialui_color_theme_from_ident(
+         settings->arrays.menu_materialui_color_theme);
    materialui_prepare_colors(mui, (enum materialui_color_theme)mui->color_theme);
    mui->tile_theme.userdata = mui;
    mui->tile_theme.draw_highlight = materialui_tile_highlight;

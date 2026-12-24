@@ -34,6 +34,9 @@
 #include "../../../retroarch.h"
 #include "../../../config.def.h"
 
+#define XMB_TEST_THEME(ident, theme, label) ident,
+static const char *xmb_test_themes[] = { XMB_COLOR_THEME_LIST(XMB_TEST_THEME) };
+
 typedef struct
 {
    float expected[4];
@@ -1056,8 +1059,8 @@ static void xmb_test_render(xmb_handle_t *xmb, menu_rows_t *list)
          char theme_id[16];
          float palette[16];
          float *gradient = xmb_gradient_ident(XMB_THEME_DARK_PURPLE);
-         unsigned saved_theme = config_get_ptr()->uints.menu_xmb_color_theme;
-         config_get_ptr()->uints.menu_xmb_color_theme = XMB_THEME_DARK_PURPLE;
+         const char *saved_theme = video.xmb_color_theme;
+         video.xmb_color_theme = "dark_purple";
          memcpy(palette, gradient, sizeof(palette));
          snprintf(theme_id, sizeof(theme_id), "%u", (unsigned)MENU_ENUM_LABEL_XMB_MENU_COLOR_THEME);
          xmb->margins_setting_left = 300;
@@ -1088,7 +1091,7 @@ static void xmb_test_render(xmb_handle_t *xmb, menu_rows_t *list)
             }
          }
          preview_fade_audit = false;
-         config_get_ptr()->uints.menu_xmb_color_theme = saved_theme;
+         video.xmb_color_theme = saved_theme;
          list->list[1].type = saved_type;
          list->list[1].directory_ptr = saved_directory;
          menu_rows_set_label_at_offset(list, 1, "internal-render-label");
@@ -2811,7 +2814,7 @@ static void xmb_test_dialog_contrast(void)
       audit.expected[i] = 68.0f / 255.0f;
    audit.expected[3] = 1;
    for (layout = 0; layout < 2; layout++)
-   for (theme = 0; theme < XMB_THEME_LAST; theme++)
+   for (theme = 0; theme < ARRAY_SIZE(xmb_test_themes); theme++)
    for (inverted = 0; inverted < 2; inverted++)
    for (plastic = 0; plastic < 2; plastic++)
    for (named = 0; named < 2; named++)
@@ -2823,7 +2826,7 @@ static void xmb_test_dialog_contrast(void)
       menu->dialog_st.button_count = named ? 2 : 0;
       menu->dialog_st.button_highlight = named ? 0 : 1;
       audit.expected[3] = named && !layout ? 0.75f : 1;
-      video.xmb_color_theme = theme;
+      video.xmb_color_theme = xmb_test_themes[theme];
       video.menu.flags = plastic ? VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE : 0;
       for (i = 0; i < 16; i++)
          xmb->item_color_base[i] = i % 4 == 3 ? 1 : inverted ? 0 : 1;
@@ -4705,10 +4708,10 @@ static void xmb_test_selection_glow(void)
    glow_title = "glow-title";
    glow_alpha = handle.alpha;
    glow_font = handle.font_bloom = (font_data_t*)&video;
-   for (theme = 0; theme < 22; theme++)
+   for (theme = 0; theme < ARRAY_SIZE(xmb_test_themes); theme++)
       for (ink = 0; ink < 2; ink++)
       {
-         video.xmb_color_theme = theme;
+         video.xmb_color_theme = xmb_test_themes[theme];
          glow_red = video.menu.font_color_red = ink ? 255 : 0;
          glow_green = video.menu.font_color_green = ink ? 255 : 0;
          glow_blue = video.menu.font_color_blue = ink ? 255 : 0;
@@ -4939,12 +4942,12 @@ static void xmb_test_status_ink(void)
    data.clock_icon = 1;
    video.dims = VIDEO_SCALE_PACK(1920,1080);
    xmb_status_layout(&handle, video.dims, &data, &layout);
-   for (theme = 0; theme < XMB_THEME_LAST; theme++)
+   for (theme = 0; theme < ARRAY_SIZE(xmb_test_themes); theme++)
    for (ink = 0; ink < ARRAY_SIZE(inks); ink++)
    for (fade = 0; fade < 2; fade++)
    {
       memset(&audit, 0, sizeof(audit));
-      video.xmb_color_theme = theme;
+      video.xmb_color_theme = xmb_test_themes[theme];
       video.menu.font_color_red = inks[ink][0];
       video.menu.font_color_green = inks[ink][1];
       video.menu.font_color_blue = inks[ink][2];
