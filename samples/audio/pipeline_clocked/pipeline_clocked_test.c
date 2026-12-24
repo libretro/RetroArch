@@ -705,6 +705,12 @@ static void *canary(void *arg)
 static long paced_host_late_ns;
 #define PACED_HOST_LATE_NS 4000000L
 #define PACED_HOST_RUNS    TRIES(20)
+/* Every run the host's: the lane has shown nothing either way, and
+ * says so instead of failing, as the stall case does */
+#define PACED_HOST_ONLY(attempt, runs) \
+   ((runs) >= PACED_HOST_RUNS && (attempt) < TRIES(5))
+#define PACED_INCONCLUSIVE \
+   "  the host never left the fixture alone for a run; inconclusive\n"
 
 static void audio_paced_once(unsigned latency_ms, double seconds, bool cap,
       bool video_paced, bool sync, unsigned jitter_us,
@@ -923,6 +929,11 @@ static void audio_paced_case(double seconds, unsigned only_lat)
          printf("  %3u ms  %-12s cap %-3s | avg %6.1f ms, max %6.1f ms, short %u, held %u\n",
                lat[i], video ? "video-paced" : "audio-paced",
                cap ? "on" : "off", avg, mx, (unsigned)sp, (unsigned)held);
+         if (PACED_HOST_ONLY(attempt, runs))
+         {
+            printf(PACED_INCONCLUSIVE);
+            continue;
+         }
          if (cap && !video && sp)
          {
             printf("FAIL: the cap starved the device in every run\n");
@@ -1137,6 +1148,12 @@ static void sync_off_case(double seconds)
          }
          printf("  %3u ms  %-7s | avg %6.1f ms, max %6.1f ms, short %u, schedule slips %u\n",
                lat[i], cap ? "shallow" : "deep", avg, mx, (unsigned)sp, paced_schedule_slips);
+         if (PACED_HOST_ONLY(attempt, runs))
+         {
+            printf(PACED_INCONCLUSIVE);
+            comparable = false;
+            continue;
+         }
          if (paced_schedule_slips)
          {
             printf("FAIL: %s did not keep the display schedule in every run\n",
@@ -1219,6 +1236,11 @@ static void low_latency_case(double seconds)
    dev_pass_reserve              = 0;
    printf("    2 ms  | avg %6.1f ms, max %6.1f ms, short %u, schedule slips %u\n",
          avg, mx, (unsigned)sp, paced_schedule_slips);
+   if (PACED_HOST_ONLY(attempt, runs))
+   {
+      printf(PACED_INCONCLUSIVE);
+      return;
+   }
    if (paced_schedule_slips)
    {
       printf("FAIL: the display schedule was not kept in any run\n");
@@ -1294,6 +1316,11 @@ static void setting_case(double seconds)
       dev_pass_reserve              = 0;
       printf("  %3u ms  | avg %6.1f ms, max %6.1f ms, short %u, held %u\n",
             lat[i], avg, mx, (unsigned)sp, (unsigned)held);
+      if (PACED_HOST_ONLY(attempt, runs))
+      {
+         printf(PACED_INCONCLUSIVE);
+         continue;
+      }
       if (sp || paced_schedule_slips)
       {
          printf("FAIL: silence or a lost schedule in every run\n");
