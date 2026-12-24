@@ -4986,57 +4986,84 @@ struct playlist_dup_scan
    size_t dup_scan_left;      /* entries [0, left) still to scan */
 };
 
+/* Match playlist_path_ids_match(): outside RetroArch the archive
+ * comparison is always enabled. */
+static bool playlist_dup_scan_fuzzy(const playlist_t *playlist)
+{
+#ifdef RARCH_INTERNAL
+   return playlist && playlist->config.fuzzy_archive_match;
+#else
+   (void)playlist;
+   return true;
+#endif
+}
+
 playlist_dup_scan_t *playlist_dup_scan_new(playlist_t *playlist)
 {
-   size_t cap;
-   size_t n                   = playlist ? playlist->entries_len : 0;
-   playlist_dup_scan_t *scan  = (playlist_dup_scan_t*)calloc(1,
-         sizeof(*scan));
+   /* Keep the trailing slots aligned even on 32-bit targets. */
+   typedef union
+   {
+      playlist_dup_scan_t scan;
+      uint64_t align;
+   } dup_storage_t;
+   dup_storage_t *storage;
+   size_t n = playlist ? playlist->entries_len : 0;
+   size_t factor = playlist_dup_scan_fuzzy(playlist) ? 4 : 2;
+   size_t limit = ((size_t)-1 - sizeof(*storage)) / sizeof(uint64_t);
+   size_t cap = 8;
 
-   if (!scan)
+   /* At most half full: one real path per entry, plus a possible
+    * parent archive in fuzzy mode. The byte limit also bounds the
+    * power-of-two rounding and the index must fit the packed slot. */
+   if (n && n < UINT32_MAX && n <= limit / factor)
+   {
+      while (cap < n * factor)
+         cap <<= 1;
+      if (cap <= limit)
+      {
+         storage = (dup_storage_t*)calloc(1,
+               sizeof(*storage) + cap * sizeof(uint64_t));
+         if (storage)
+         {
+            storage->scan.dup_scan_left  = n;
+            storage->scan.dup_scan_mask  = cap - 1;
+            storage->scan.dup_scan_table = (uint64_t*)(storage + 1);
+            return &storage->scan;
+         }
+      }
+   }
+
+   /* A state alone can still drive the budgeted pairwise scan. */
+   storage = (dup_storage_t*)calloc(1, sizeof(*storage));
+   if (!storage)
       return NULL;
-   scan->dup_scan_left = n;
-   if (n >= (size_t)UINT32_MAX / 4)
-      return scan;
-   /* Two slots an entry at most, kept at half load or below */
-   for (cap = 64; cap < n * 4; cap <<= 1);
-   if ((scan->dup_scan_table = (uint64_t*)calloc(cap, sizeof(uint64_t))))
-      scan->dup_scan_mask = cap - 1;
-   return scan;
+   storage->scan.dup_scan_left = n;
+   return &storage->scan;
 }
 
 void playlist_dup_scan_free(playlist_dup_scan_t *scan)
 {
-   if (!scan)
-      return;
-   free(scan->dup_scan_table);
    free(scan);
 }
 
-/* An entry after @idx, under @hash, that @idx is equal to */
-static bool playlist_dup_scan_probe(const playlist_dup_scan_t *scan,
-      playlist_t *playlist, size_t idx, uint32_t hash)
+/* Keep every entry, even a duplicate: fuzzy archive matches need
+ * not be transitive. Continue to the empty slot after the first hit
+ * without comparing any more paths. */
+static bool playlist_dup_scan_insert(playlist_dup_scan_t *scan,
+      playlist_t *playlist, size_t idx, uint32_t hash, bool matched)
 {
    size_t pos = (size_t)hash & scan->dup_scan_mask;
    uint64_t slot;
    while ((slot = scan->dup_scan_table[pos]))
    {
-      if (     PLAYLIST_DUP_SLOT_HASH(slot) == hash
+      if (     !matched && PLAYLIST_DUP_SLOT_HASH(slot) == hash
             && playlist_index_entries_are_equal(playlist, idx,
                PLAYLIST_DUP_SLOT_IDX(slot)))
-         return true;
+         matched = true;
       pos = (pos + 1) & scan->dup_scan_mask;
    }
-   return false;
-}
-
-static void playlist_dup_scan_place(playlist_dup_scan_t *scan,
-      size_t idx, uint32_t hash)
-{
-   size_t pos = (size_t)hash & scan->dup_scan_mask;
-   while (scan->dup_scan_table[pos])
-      pos = (pos + 1) & scan->dup_scan_mask;
    scan->dup_scan_table[pos] = PLAYLIST_DUP_SLOT(hash, idx);
+   return matched;
 }
 
 int playlist_dup_scan_step(playlist_dup_scan_t *scan,
@@ -5044,6 +5071,7 @@ int playlist_dup_scan_step(playlist_dup_scan_t *scan,
       bool (*budget_cb)(void *userdata), void *userdata)
 {
    bool progressed = false;
+   bool fuzzy = playlist_dup_scan_fuzzy(playlist);
 
    if (!scan || !playlist || !marks)
       return 1;
@@ -5055,6 +5083,7 @@ int playlist_dup_scan_step(playlist_dup_scan_t *scan,
    {
       size_t i = scan->dup_scan_left - 1;
       struct playlist_entry *entry;
+      bool matched;
 
       if (progressed && budget_cb && !budget_cb(userdata))
          return 0;
@@ -5084,20 +5113,13 @@ int playlist_dup_scan_step(playlist_dup_scan_t *scan,
             || !*entry->path_id->real_path)
          continue;
 
-      /* An equal content path has the same real path hash, or, for
-       * the fuzzy archive match, the same parent archive hash, a
-       * bare archive's being its real path's */
-      if (     playlist_dup_scan_probe(scan, playlist, i,
-                  entry->path_id->real_path_hash)
-            || (     playlist_dedup_two_hashes(entry->path_id)
-                  && playlist_dup_scan_probe(scan, playlist, i,
-                     entry->path_id->archive_path_hash)))
+      matched = playlist_dup_scan_insert(scan, playlist, i,
+            entry->path_id->real_path_hash, false);
+      if (fuzzy && playlist_dedup_two_hashes(entry->path_id))
+         matched = playlist_dup_scan_insert(scan, playlist, i,
+               entry->path_id->archive_path_hash, matched);
+      if (matched)
          marks[i] = 1;
-
-      playlist_dup_scan_place(scan, i, entry->path_id->real_path_hash);
-      if (playlist_dedup_two_hashes(entry->path_id))
-         playlist_dup_scan_place(scan, i,
-               entry->path_id->archive_path_hash);
    }
    return 1;
 }

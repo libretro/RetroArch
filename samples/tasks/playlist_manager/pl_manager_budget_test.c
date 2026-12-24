@@ -463,7 +463,7 @@ static void lane_duplicates(void)
 
    snprintf(path, sizeof(path), "%s/dup.lpl", fixture_dir);
    for (fuzzy = 0; fuzzy < 2; fuzzy++)
-   for (seed = 1; seed <= 8; seed++)
+   for (seed = 1; seed <= 10; seed++)
    {
       size_t i, removed = 0;
       playlist_t *ref, *got;
@@ -471,7 +471,8 @@ static void lane_duplicates(void)
       playlist_dup_scan_t *scan;
       unsigned calls = 0;
 
-      write_dup_playlist(path, seed, 400);
+      /* Include a half-full table and the first row that forces growth. */
+      write_dup_playlist(path, seed, seed <= 8 ? 400 : 256 + seed - 9);
       config_for(&config, path);
       config.fuzzy_archive_match = fuzzy != 0;
       ref = playlist_init(&config);
