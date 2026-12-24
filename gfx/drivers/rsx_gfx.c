@@ -3066,6 +3066,11 @@ static bool rsx_get_current_software_framebuffer(void *data,
    size_t         pitch;
    u32            done;
 
+   /* RSX local memory is cache-inhibited: the dcbz in a core's memset
+    * or memcpy faults there and hangs a real PS3 (PrBoom at a level
+    * start). Cores keep their own buffer. */
+   if (1)
+      return false;
    if (     !gcm || !fb || !fb->width || !fb->height
          || gcm->hw_render || gcm->video_info.is_threaded)
       return false;
