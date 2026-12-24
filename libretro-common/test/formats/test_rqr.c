@@ -82,12 +82,65 @@ static void check_correction(void)
    assert(result.length == 17 && !memcmp(input, result.bytes, 17));
 }
 
+/* Draw a quarter turn into an offset padded frame. The final row has
+ * no trailing padding, and alpha differs from the luminance. */
+static uint8_t pixels[256 * (256*4 + 7)];
+
+static void raster(void *ctx, unsigned x, unsigned y,
+      unsigned w, unsigned h, bool dark)
+{
+   const rqr_image_t *im = (const rqr_image_t*)ctx;
+   unsigned i, j;
+   unsigned step = (unsigned)((im->pitch-7)/im->width);
+   for (j = y; j < y+h; j++)
+      for (i = x; i < x+w; i++)
+      {
+         uint8_t *p = pixels + (i+3)*im->pitch + (im->width-6-j)*step;
+         memset(p, dark ? 37 : 210, step);
+         if (step == 4)
+            p[3] = 0;
+      }
+}
+
+static void check_scan(void)
+{
+   static const unsigned steps[] = {1, 3, 3, 4, 4};
+   rqr_image_t im;
+   unsigned i;
+   im.pixels = pixels;
+   im.width = 256;
+   im.height = 256;
+   for (i = 0; i < 5; i++)
+   {
+      size_t row = im.width*steps[i];
+      im.pitch = row+7;
+      im.size = im.pitch*(im.height-1)+row;
+      im.format = (enum rqr_pixels)i;
+      memset(pixels, 210, sizeof(pixels));
+      assert(!rqr_scan(&im, &result) && !result.length);
+      assert(rqr_encode(&grid, &scratch, input, 150, RQR_LOW));
+      assert(rqr_draw(&grid, 240, raster, &im) == 212);
+      assert(rqr_scan(&im, &result));
+      assert(result.length == 150 && !memcmp(input, result.bytes, 150));
+      im.size--;
+      assert(!rqr_scan(&im, &result) && !result.length);
+      im.size++;
+      im.pitch = row-1;
+      assert(!rqr_scan(&im, &result));
+      im.pitch = (size_t)-1;
+      assert(!rqr_scan(&im, &result));
+   }
+   assert(!rqr_scan(NULL, &result));
+   assert(!rqr_scan(&im, NULL));
+}
+
 int main(void)
 {
    unsigned i;
    static const unsigned capacity[] = {2953, 2331, 1663, 1273};
    for (i = 0; i < sizeof(input); i++)
       input[i] = (uint8_t)i;
+   check_scan();
    check_external();
    check_correction();
    check(150, RQR_LOW);

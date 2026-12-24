@@ -1,5 +1,5 @@
 /* Model 2 QR codec. See README.md for lineage and license notices. */
-#include <formats/rqr.h>
+#include "rqr_internal.h"
 #include <string.h>
 
 /* ISO/IEC 18004 block parameters, versions 1..40 in L,M,Q,H order.
@@ -136,14 +136,14 @@ static int qr_format_pos(int n, int copy, int i)
    return 8*n + 14-i + (i == 8);
 }
 
-static int qr_read_format(const rqr_grid_t *g, int n)
+static int qr_read_format(const struct rqr_source *g, int n)
 {
    int copy, i, f;
    for (copy = 0; copy < 2; copy++)
    {
       unsigned bits = 0;
       for (i = 0; i < 15; i++)
-         bits |= qr_get(g, qr_format_pos(n, copy, i)) << i;
+         bits |= g->read(g->ctx, qr_format_pos(n, copy, i)) << i;
       for (f = 0; f < 32; f++)
       {
          unsigned diff = bits ^ qr_format(f / 8, f % 8);
@@ -225,7 +225,7 @@ static int qr_mask(int mask, int x, int y)
 
 /* Exactly one grid is supplied. The same zigzag gathers or scatters
  * block bytes, without materialising an interleaved byte stream. */
-static void qr_walk(const struct qr_layout *q, const rqr_grid_t *src,
+static void qr_walk(const struct qr_layout *q, const struct rqr_source *src,
       rqr_grid_t *dst, uint8_t *blocks, int mask)
 {
    int n = q->side, up = 1, k = 0, offset = 0;
@@ -252,7 +252,7 @@ static void qr_walk(const struct qr_layout *q, const rqr_grid_t *src,
                      blocks[offset] = 0;
                }
                if (src)
-                  blocks[offset] |= (qr_get(src, pos) ^ bit) << shift;
+                  blocks[offset] |= (src->read(src->ctx, pos) ^ bit) << shift;
                else
                   bit ^= (blocks[offset] >> shift) & 1;
             }
@@ -614,12 +614,12 @@ static unsigned rqr_side(const rqr_grid_t *grid)
    return n >= 21 && n <= 177 && (n - 17) % 4 == 0 ? n : 0;
 }
 
-bool rqr_decode(const rqr_grid_t *grid, rqr_result_t *result)
+bool rqr_decode_source(const struct rqr_source *grid, int n, rqr_result_t *result)
 {
    struct qr_layout q;
    struct qr_reader reader;
    uint8_t *words;
-   int b, format, length, version, n = rqr_side(grid);
+   int b, format, length, version;
    if (!result)
       return false;
    result->length = 0;
@@ -650,6 +650,19 @@ bool rqr_decode(const rqr_grid_t *grid, rqr_result_t *result)
       return false;
    result->length = length;
    return true;
+}
+
+static int qr_grid_read(const void *ctx, int pos)
+{
+   return qr_get((const rqr_grid_t*)ctx, pos);
+}
+
+bool rqr_decode(const rqr_grid_t *grid, rqr_result_t *result)
+{
+   struct rqr_source source;
+   source.ctx  = grid;
+   source.read = qr_grid_read;
+   return rqr_decode_source(&source, rqr_side(grid), result);
 }
 
 unsigned rqr_draw(const rqr_grid_t *grid, unsigned limit,

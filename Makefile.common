@@ -2617,7 +2617,8 @@ endif
 
 ifeq ($(HAVE_RQR), 1)
    DEFINES += -DHAVE_RQR
-   OBJ += $(LIBRETRO_COMM_DIR)/formats/qr/rqr.o gfx/gfx_display_qr.o
+   OBJ += $(LIBRETRO_COMM_DIR)/formats/qr/rqr.o \
+          $(LIBRETRO_COMM_DIR)/formats/qr/rqr_scan.o gfx/gfx_display_qr.o
 endif
 
 ifeq ($(HAVE_RPNG), 1)

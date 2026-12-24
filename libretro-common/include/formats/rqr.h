@@ -28,6 +28,23 @@ bool rqr_encode(rqr_grid_t *grid, rqr_grid_t *scratch,
       const uint8_t *bytes, size_t length, enum rqr_ecc ecc);
 bool rqr_decode(const rqr_grid_t *grid, rqr_result_t *result);
 
+/* Byte order in memory. Alpha is ignored. Y8 also accepts a planar
+ * camera luma plane. Supply the actual accessible byte count and pitch. */
+enum rqr_pixels { RQR_Y8, RQR_RGB24, RQR_BGR24, RQR_RGBA32, RQR_BGRA32 };
+
+typedef struct rqr_image
+{
+   const uint8_t *pixels;
+   size_t size, pitch;
+   unsigned width, height;
+   enum rqr_pixels format;
+} rqr_image_t;
+
+/* Borrow a top-down image for this call. Scan for a single dark-on-light
+ * symbol under roughly uniform illumination and affine geometry.
+ * No staging image or grid. The result must not overlap the input. */
+bool rqr_scan(const rqr_image_t *image, rqr_result_t *result);
+
 /* Emit an opaque light square then dark horizontal runs, relative to
  * its top left. Includes four quiet modules. Returns actual pixel side
  * (<= limit), or zero without drawing if invalid or too small. */

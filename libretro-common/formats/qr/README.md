@@ -15,16 +15,27 @@ Use disjoint buffers and discard the output on failure.
   in place and unpacks into the front, skipping parity. Use length for
   binary payloads. Numeric, alphanumeric, byte and Kanji segments are
   supported. ECI is consumed without transcoding. Treat recovered bytes
-  as untrusted input. No image detection or menu entry is included.
+  as untrusted input.
+* rqr_scan borrows a top-down Y8, RGB24, BGR24, RGBA32 or BGRA32 frame
+  for the duration of the call. Use the camera luma plane directly when
+  available. Set pitch in bytes and size to the accessible extent from
+  pixels. Padding after the last row is optional. Width and height must
+  be 21 to 65535. Alpha is ignored.
+  The scanner looks for one dark-on-light symbol, with a global threshold
+  and three finder centers defining an affine map. It samples modules
+  directly into the decoder without staging a raster or grid. Provide a
+  quiet zone and several pixels per module for best results. Strong
+  perspective, uneven lighting and mirrored input are outside its scope.
+  No menu entry or camera session is installed.
 
 From libretro-common with assertions enabled:
 
-    cc -std=c89 -pedantic-errors -Iinclude formats/qr/rqr.c test/formats/test_rqr.c -o test_rqr
+    cc -std=c89 -pedantic-errors -Iinclude formats/qr/rqr.c formats/qr/rqr_scan.c test/formats/test_rqr.c -o test_rqr
     ./test_rqr
 
 Or from an MSVC developer prompt:
 
-    cl /TC /W4 /WX /Iinclude formats\qr\rqr.c test\formats\test_rqr.c
+    cl /TC /W4 /WX /Iinclude formats\qr\rqr.c formats\qr\rqr_scan.c test\formats\test_rqr.c
     rqr.exe
 
 ## Lineage
