@@ -5060,6 +5060,29 @@ void rpng_lend_cms(rpng_t *rpng, const image_cms_t *cms)
       rpng->cms_lent = cms;
 }
 
+/* Fragmented input can leave one row ready just before its partner.
+ * Direct RGBA keeps the raw bytes in the borrowed ring. Only wait
+ * when both rows fit in this binding and their known tags agree. */
+static INLINE bool rpng_pair_incomplete(const struct rpng_process *p,
+      size_t ready, size_t line)
+{
+#if defined(RPNG_HAVE_PAIR_KERNELS)
+   if (p->borrowed_end && ready < 2 * line
+         && p->borrowed_end - p->restore_buf_size >= 2 * line)
+   {
+      unsigned filter = p->inflate_buf[0];
+      return (filter == PNG_FILTER_AVERAGE ||
+             (filter == PNG_FILTER_PAETH && p->h))
+         && (ready == line || p->inflate_buf[line] == filter);
+   }
+#else
+   (void)p;
+   (void)ready;
+   (void)line;
+#endif
+   return false;
+}
+
 int rpng_process_image(rpng_t *rpng,
       void **_data, size_t len, unsigned *width, unsigned *height,
       bool supports_rgba)
@@ -5158,22 +5181,24 @@ int rpng_process_image(rpng_t *rpng,
       return ret;
    }
 
-   /* A scanline is one filter byte plus pitch bytes; pull one inflate
-    * slice when the next one has not fully arrived.  held bytes are
-    * already unfiltered in place - they lag restore_buf_size only to
-    * keep their ring slot out of the recycling window - so they do
-    * not count as an available raw line. */
-   if (   !(rpng->process->flags & RPNG_PROCESS_FLAG_INFLATE_INITIALIZED)
-       &&   rpng->process->total_out - rpng->process->restore_buf_size
-              - rpng->process->held
-          < (size_t)rpng->process->pitch + 1)
+   /* A held row is already unfiltered and only protects its ring
+    * slot. Count the raw rows still available to the filter. */
+   if (!(rpng->process->flags & RPNG_PROCESS_FLAG_INFLATE_INITIALIZED))
    {
-      if (rpng_load_image_argb_process_inflate_init(rpng, data) == -1)
-         goto error;
-      if (   rpng->process->total_out - rpng->process->restore_buf_size
-               - rpng->process->held
-           < (size_t)rpng->process->pitch + 1)
-         return IMAGE_PROCESS_NEXT;
+      struct rpng_process *p = rpng->process;
+      size_t line = (size_t)p->pitch + 1;
+      size_t ready = p->total_out - p->restore_buf_size - p->held;
+      if (ready < line || (p->avail_in && rpng_pair_incomplete(p, ready, line)))
+      {
+         if (rpng_load_image_argb_process_inflate_init(rpng, data) == -1)
+            goto error;
+         ready = p->total_out - p->restore_buf_size - p->held;
+         if (ready < line)
+            return IMAGE_PROCESS_NEXT;
+         if (!p->avail_in && !(rpng->flags & RPNG_FLAG_HAS_IEND)
+               && !rpng->idat_base && rpng_pair_incomplete(p, ready, line))
+            return IMAGE_PROCESS_NEXT;
+      }
    }
 
    /* Indexed images already have their output palette. Expand a

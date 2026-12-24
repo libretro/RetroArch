@@ -403,8 +403,8 @@ static uint8_t *build_png(const struct fmt *f, unsigned width, unsigned height,
    {
       uint8_t *row = stream + (size_t)y * (pitch + 1);
       pack_row(raw, f, y, width);
-      row[0] = (uint8_t)ftype;
-      filter_row(row + 1, raw, y ? prev : NULL, pitch, bpp, ftype);
+      row[0] = ftype < 0 ? (uint8_t)(3 + ((y / 3) & 1)) : (uint8_t)ftype;
+      filter_row(row + 1, raw, y ? prev : NULL, pitch, bpp, row[0]);
       memcpy(prev, raw, pitch);
    }
    slen = (pitch + 1) * (size_t)height;
@@ -926,6 +926,8 @@ int main(void)
       check_image_mode(&formats[13], 256, 256, ft, 0);
       check_image_mode(&formats[13], 16385, 5, ft, 0);
    }
+   /* Alternate runs of Average and Paeth across odd-sized ring fills. */
+   check_image_mode(&formats[13], 733, 301, -1, 0);
    decode_rgba = split_idat = 0;
 
    /* Adam7 streams past a slice beyond their largest pass: the decode
