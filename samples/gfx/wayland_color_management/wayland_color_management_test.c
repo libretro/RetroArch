@@ -41,10 +41,10 @@ static struct
    pthread_mutex_t lock;
    int stop;
    /* what this compositor offers */
-   int offer_scrgb, offer_perceptual, offer_parametric;
+   int offer_scrgb, offer_perceptual, offer_parametric, offer_extended;
    /* what the parametric creator was told, and the rules it broke */
    int params_created, params_tf, params_primaries;
-   uint32_t params_min, params_max, params_reference;
+   uint32_t params_min, params_max, params_reference, mastering_peak;
    int params_incomplete, params_already_set;
    enum answer answer;
    /* what the client did */
@@ -182,12 +182,20 @@ static void params_ignore_8int(struct wl_client *c, struct wl_resource *r,
 { (void)c; (void)r; (void)a; (void)b; (void)d; (void)e; (void)f; (void)g; (void)h; (void)i; }
 static void params_ignore_uint(struct wl_client *c, struct wl_resource *r, uint32_t v)
 { (void)c; (void)r; (void)v; }
-static void params_ignore_2uint(struct wl_client *c, struct wl_resource *r, uint32_t a, uint32_t b)
-{ (void)c; (void)r; (void)a; (void)b; }
+static void params_set_mastering(struct wl_client *c, struct wl_resource *r,
+      uint32_t minimum, uint32_t peak)
+{
+   (void)c; (void)r;
+   pthread_mutex_lock(&comp.lock);
+   if (!comp.offer_extended || minimum || comp.mastering_peak)
+      violate("unexpected mastering luminance");
+   comp.mastering_peak = peak;
+   pthread_mutex_unlock(&comp.lock);
+}
 static const struct wp_image_description_creator_params_v1_interface params_impl = {
    params_create, params_set_tf_named, params_ignore_uint,
    params_set_primaries_named, params_ignore_8int, params_set_luminances,
-   params_ignore_8int, params_ignore_2uint, params_ignore_uint,
+   params_ignore_8int, params_set_mastering, params_ignore_uint,
    params_ignore_uint
 };
 
@@ -346,6 +354,13 @@ static void cm_bind(struct wl_client *c, void *data, uint32_t v, uint32_t id)
             WP_COLOR_MANAGER_V1_FEATURE_PARAMETRIC);
       wp_color_manager_v1_send_supported_feature(r,
             WP_COLOR_MANAGER_V1_FEATURE_SET_LUMINANCES);
+      if (comp.offer_extended)
+      {
+         wp_color_manager_v1_send_supported_feature(r,
+               WP_COLOR_MANAGER_V1_FEATURE_EXTENDED_TARGET_VOLUME);
+         wp_color_manager_v1_send_supported_feature(r,
+               WP_COLOR_MANAGER_V1_FEATURE_SET_MASTERING_DISPLAY_PRIMARIES);
+      }
    }
    if (comp.offer_scrgb)
       wp_color_manager_v1_send_supported_feature(r,
@@ -419,11 +434,12 @@ static pthread_t tid;
 static float cb_peak;
 static void peak_cb(float nits) { cb_peak = nits; }
 
-static void start_full(int scrgb, int perceptual, int parametric,
+static void start_full(int scrgb, int perceptual, int parametric, int extended,
       enum answer answer)
 {
    memset(&comp.offer_scrgb, 0,
          sizeof(comp) - offsetof(__typeof__(comp), offer_scrgb));
+   comp.offer_extended = extended;
    comp.offer_parametric = parametric;
    comp.offer_scrgb      = scrgb;
    comp.offer_perceptual = perceptual;
@@ -439,7 +455,7 @@ static void start_full(int scrgb, int perceptual, int parametric,
 
 static void start(int scrgb, int perceptual, enum answer answer)
 {
-   start_full(scrgb, perceptual, 1, answer);
+   start_full(scrgb, perceptual, 1, 0, answer);
 }
 
 static void stop(void)
@@ -494,7 +510,7 @@ int main(void)
 {
    struct client cl;
    struct wl_surface *surface;
-   int gs, cs, sd, in, v;
+   int gs, cs, sd, in, v, extended;
 
    pthread_mutex_init(&comp.lock, NULL);
    setenv("XDG_RUNTIME_DIR", "/tmp", 0);
@@ -607,9 +623,11 @@ int main(void)
       }
    }
 
-   printf("7. the frame's own luminances, not scRGB\n");
+   for (extended = 0; extended <= 1; extended++)
    {
-      start(1, 1, ANSWER_READY);
+      printf("7. parametric scRGB with%s extended target volume\n",
+            extended ? "" : "out");
+      start_full(1, 1, 1, extended, ANSWER_READY);
       check("connected", connect_client(&cl));
       check("parametric reported supported", wl_color_parametric_supported(&cl.color));
       surface = wl_compositor_create_surface(cl.compositor);
@@ -622,8 +640,14 @@ int main(void)
       check("one creator, described once, created once",
             comp.params_created == 1 && comp.params_tf == 1
             && comp.params_primaries == 1);
-      check("extended-linear sRGB with 203 nits reference and 1000 peak",
-            comp.params_reference == 203 && comp.params_max == 1000);
+      check("extended-linear sRGB keeps 1.0 at 80 nits",
+            comp.params_min == 0 && comp.params_max == 80);
+      if (extended)
+         check("203 nits reference and separate 1000 nit mastering peak",
+               comp.params_reference == 203 && comp.mastering_peak == 1000);
+      else
+         check("reference clamped to 80 and no mastering metadata",
+               comp.params_reference == 80 && comp.mastering_peak == 0);
       check("no property set twice, none left unset",
             comp.params_already_set == 0 && comp.params_incomplete == 0);
       pthread_mutex_unlock(&comp.lock);
@@ -643,7 +667,7 @@ int main(void)
 
    printf("8. a compositor without the parametric features\n");
    {
-      start_full(1, 1, 0, ANSWER_READY);
+      start_full(1, 1, 0, 0, ANSWER_READY);
       check("connected", connect_client(&cl));
       check("parametric reported unsupported", !wl_color_parametric_supported(&cl.color));
       surface = wl_compositor_create_surface(cl.compositor);
