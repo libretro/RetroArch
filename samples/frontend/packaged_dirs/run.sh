@@ -6,7 +6,8 @@
 # RetroArch with no retroarch.cfg must default assets_directory,
 # libretro_info_path, video_shader_dir and joypad_autoconfig_dir to
 # those directories when they exist, and to the per-user directory
-# when they do not.
+# when they do not.  The info directory also has to hold an info file:
+# an empty one would leave every core unnamed.
 #
 # Runs the built ./retroarch headless (null drivers, a few frames of
 # menu) with a throwaway HOME and config_save_on_exit, then reads the
@@ -29,8 +30,10 @@ fi
 
 work=$(mktemp -d)
 created=""
+info_file=""
 cleanup()
 {
+   [ -z "$info_file" ] || rm -f "$info_file"
    for d in $created; do
       rmdir "$d" 2>/dev/null || :
    done
@@ -110,6 +113,18 @@ for name in assets info shaders autoconfig; do
       fi
    fi
 done
+
+# Lane 3: a packaged info directory without a single info file.
+if [ -z "$(find "$pkgdir/info" -name '*.info' | head -n 1)" ]; then
+   if [ -d /usr/share/libretro/info ]; then
+      echo "skip noinfo: /usr/share/libretro/info is on this machine"
+   elif run_lane noinfo; then
+      expect noinfo libretro_info_path   "~/retroarch/cores"
+      expect noinfo assets_directory     "$pkgdir/assets"
+   fi
+   info_file="$pkgdir/info/packaged_dirs_test_libretro.info"
+   echo 'corename = "Test"' > "$info_file"
+fi
 
 if run_lane present; then
    expect present assets_directory        "$pkgdir/assets"

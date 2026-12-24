@@ -81,6 +81,7 @@
 #include <compat/fopen_utf8.h>
 #include "../../menu/menu_rows.h"
 #include <file/file_path.h>
+#include <lists/dir_list.h>
 #include <streams/file_stream.h>
 /* Configure builds for desktop systems; a device firmware's bundle can
  * be older than the built-in one, so its makefiles leave this off. */
@@ -2940,7 +2941,17 @@ static void frontend_unix_set_screen_brightness(int value)
  * retroarch.cfg edits.  Only what would otherwise fall back to an empty
  * per-user directory is probed here; the per-user directory stays the
  * default for anything writable. */
-static bool unix_find_packaged_dir(char *s, size_t len, const char *name)
+static bool unix_packaged_file_found(void *ctx, const char *name, int type)
+{
+   (void)name;
+   (void)type;
+   *(bool*)ctx = true;
+   return false; /* one is enough */
+}
+
+/* With @ext, only a directory holding a file of that kind counts */
+static bool unix_find_packaged_dir(char *s, size_t len, const char *name,
+      const char *ext)
 {
    static const char *const prefixes[] = {
       "/usr/local/share/libretro",
@@ -2950,7 +2961,20 @@ static bool unix_find_packaged_dir(char *s, size_t len, const char *name)
    for (i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++)
    {
       fill_pathname_join(s, prefixes[i], name, len);
-      if (path_is_directory(s))
+      if (ext)
+      {
+         bool found            = false;
+         dir_list_iter_t *iter = dir_list_iter_new_sink(s, ext,
+               false, false, false, unix_packaged_file_found, &found);
+         if (iter)
+         {
+            dir_list_iter_step(iter, NULL, NULL);
+            dir_list_iter_free(iter);
+         }
+         if (found)
+            return true;
+      }
+      else if (path_is_directory(s))
          return true;
    }
    *s = '\0';
@@ -3335,7 +3359,7 @@ static void frontend_unix_get_env(int *argc,
       strlcpy(g_defaults.dirs[DEFAULT_DIR_CORE_INFO], libretro_directory,
             sizeof(g_defaults.dirs[DEFAULT_DIR_CORE_INFO]));
    else if (unix_find_packaged_dir(g_defaults.dirs[DEFAULT_DIR_CORE_INFO],
-            sizeof(g_defaults.dirs[DEFAULT_DIR_CORE_INFO]), "info"))
+            sizeof(g_defaults.dirs[DEFAULT_DIR_CORE_INFO]), "info", "info"))
       ;
    else
       fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CORE_INFO], base_path,
@@ -3347,7 +3371,7 @@ static void frontend_unix_get_env(int *argc,
             sizeof(g_defaults.dirs[DEFAULT_DIR_AUTOCONFIG]));
 #if !defined(DINGUX)
    else if (unix_find_packaged_dir(g_defaults.dirs[DEFAULT_DIR_AUTOCONFIG],
-            sizeof(g_defaults.dirs[DEFAULT_DIR_AUTOCONFIG]), "autoconfig"))
+            sizeof(g_defaults.dirs[DEFAULT_DIR_AUTOCONFIG]), "autoconfig", NULL))
       ;
 #endif
    else
@@ -3381,7 +3405,7 @@ static void frontend_unix_get_env(int *argc,
             "assets", sizeof(g_defaults.dirs[DEFAULT_DIR_ASSETS]));
 #if !defined(DINGUX)
    else if (unix_find_packaged_dir(g_defaults.dirs[DEFAULT_DIR_ASSETS],
-            sizeof(g_defaults.dirs[DEFAULT_DIR_ASSETS]), "assets"))
+            sizeof(g_defaults.dirs[DEFAULT_DIR_ASSETS]), "assets", NULL))
       ;
 #endif
    else
@@ -3477,7 +3501,7 @@ static void frontend_unix_get_env(int *argc,
 	       sizeof(g_defaults.dirs[DEFAULT_DIR_SHADER]));
 #if !defined(DINGUX)
    else if (unix_find_packaged_dir(g_defaults.dirs[DEFAULT_DIR_SHADER],
-            sizeof(g_defaults.dirs[DEFAULT_DIR_SHADER]), "shaders"))
+            sizeof(g_defaults.dirs[DEFAULT_DIR_SHADER]), "shaders", NULL))
       ;
 #endif
    else
