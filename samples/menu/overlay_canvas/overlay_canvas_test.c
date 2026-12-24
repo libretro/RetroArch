@@ -359,6 +359,21 @@ static void choose_first_action(unsigned dims, bool target)
    assert(!overlay_canvas.context.open && suspended);
 }
 
+static void check_panel_size(void)
+{
+   struct canvas_context ctx = {0};
+   struct canvas_panel panel;
+   ctx.target = true;
+   overlay_canvas_panel(VIDEO_SCALE_PACK(3840, 2160), &ctx, &panel);
+   assert(panel.count == 5 && panel.w <= 800 && panel.row <= 120);
+   assert(panel.x + panel.w / 2 == 3200 && panel.y == 180);
+   ctx.history = ctx.preview = ctx.discard = true;
+   overlay_canvas_panel(VIDEO_SCALE_PACK(800, 360), &ctx, &panel);
+   assert(panel.row >= 40 && panel.y + 8 * panel.row <= 360);
+   overlay_canvas_panel(VIDEO_SCALE_PACK(360, 800), &ctx, &panel);
+   assert(panel.row >= 44 && panel.y + 8 * panel.row == 800);
+}
+
 static void check_context_menu(unsigned dims)
 {
    struct canvas_view view;
@@ -939,6 +954,7 @@ int main(void)
    check_marquee_move(true);
    check_marquee_delete(false);
    check_marquee_delete(true);
+   check_panel_size();
    check_context_menu(VIDEO_SCALE_PACK(800, 360));
    check_context_menu(VIDEO_SCALE_PACK(360, 800));
    puts("PASS overlay canvas input, preview, animation and teardown");

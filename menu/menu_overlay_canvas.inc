@@ -432,10 +432,15 @@ struct canvas_view
    int x, y, w, h, bar;
 };
 
+static int overlay_canvas_bar(int height)
+{
+   return MAX(18, height / 12);
+}
+
 static void overlay_canvas_view(unsigned dims, float aspect, struct canvas_view *view)
 {
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
-   view->bar = MAX(18, h / 12);
+   view->bar = overlay_canvas_bar(h);
    h = MAX(0, h - view->bar);
    view->w = w;
    view->h = h;
@@ -761,10 +766,13 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    panel->count = ctx->confirm_discard ? 2 :
          3 + (ctx->target ? 2 : 0) + ctx->history
          + (ctx->target && ctx->preview) + ctx->discard;
-   panel->row = MIN(h / (int)panel->count, MAX(20, MIN(w, h) / 7));
-   panel->w = portrait ? w : MIN(w, MAX(w / 3, 2 * h / 3));
-   panel->x = w - panel->w;
-   panel->y = (h - panel->row * (int)panel->count) / (portrait ? 1 : 2);
+   /* Keep finger-sized rows on small screens without scaling the
+    * whitespace to a fixed fraction of a desktop or TV display. */
+   panel->row = MAX(44, portrait ? w / 9 : h / 20);
+   panel->row = MIN(panel->row, (h - overlay_canvas_bar(h)) / (int)panel->count);
+   panel->w = portrait ? w : MIN(w, MAX(240, h / 3));
+   panel->x = portrait ? 0 : MIN(w - panel->w, 5 * w / 6 - panel->w / 2);
+   panel->y = portrait ? h - panel->row * (int)panel->count : overlay_canvas_bar(h);
 }
 
 static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ctx, unsigned focus)
