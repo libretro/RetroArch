@@ -92,7 +92,8 @@ struct canvas_qr_view
 {
    enum canvas_qr_mode mode;
    unsigned focus;
-   char summary[96];
+   unsigned first, total;
+   overlay_qr_binding_t rows[5];
 };
 #endif
 
@@ -297,7 +298,13 @@ static void overlay_canvas_publish(void)
    frame->aspect = overlay_editor_aspect();
    frame->context = overlay_canvas.context;
 #ifdef HAVE_RQR
-   frame->qr = overlay_canvas.qr;
+   if (overlay_canvas.qr.mode == CANVAS_QR_CONFIRM)
+      frame->qr = overlay_canvas.qr;
+   else
+   {
+      frame->qr.mode = overlay_canvas.qr.mode;
+      frame->qr.focus = overlay_canvas.qr.focus;
+   }
 #endif
    frame->apply = overlay_canvas.apply;
    frame->comparison.texture = 0;

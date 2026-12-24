@@ -391,11 +391,20 @@ size_t overlay_editor_qr_write(char *dst, size_t cap, unsigned i, const bool *ma
 }
 struct editor_clip_control { int unused; };
 static struct editor_clip_control pending;
-struct editor_clip_control *overlay_editor_qr_read(char *text, char *summary, size_t cap)
+static unsigned qr_count;
+struct editor_clip_control *overlay_editor_qr_read(char *text)
 {
    assert(!strcmp(text, "selection"));
-   snprintf(summary, cap, "a");
    return &pending;
+}
+unsigned overlay_editor_qr_page(const struct editor_clip_control *selection,
+      unsigned first, overlay_qr_binding_t *rows, unsigned limit)
+{
+   unsigned i;
+   assert(selection == &pending);
+   for (i = 0; i < limit && i + first < qr_count; i++)
+      snprintf(rows[i], sizeof(rows[i]), "button%u", first + i);
+   return qr_count;
 }
 void overlay_editor_qr_free(struct editor_clip_control *p) { assert(!p || p == &pending); }
 bool overlay_editor_qr_insert(struct editor_clip_control *p, float x, float y, unsigned *index)
@@ -413,6 +422,7 @@ static void check_qr_actions(unsigned dims)
    for (i = 0; i < 3; i++)
    {
       unsigned j;
+      qr_count = i == 2 ? 7 : 5;
       point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
       for (j = 0; j < 7; j++)
          point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
@@ -428,10 +438,20 @@ static void check_qr_actions(unsigned dims)
          point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
          point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
          assert(!qr_open && overlay_canvas.qr.mode == CANVAS_QR_CONFIRM);
+         assert(overlay_canvas_qr_buttons(&overlay_canvas.qr) == (i == 2 ? 3u : 2u));
          assert(qr_added == before && overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
       }
       if (i == 2)
+      {
          point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+         assert(!strcmp(overlay_canvas.qr.rows[1], "button6"));
+         assert(qr_added == before && overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+         point(&menu, dims, w / 2, h - 4, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+         assert(!strcmp(overlay_canvas.qr.rows[0], "button0"));
+         point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+      }
       point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
       assert(!qr_open && !overlay_canvas.qr.mode && !overlay_canvas.pending_qr);
    }

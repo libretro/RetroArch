@@ -74,8 +74,10 @@ in the canvas menu. Choose **Share Selection via QR** to display the code
 or **Copy QR Image** from that screen to put it on the clipboard.
 
 On the receiving device, choose **Import from QR**. Paste or drop the QR
-image, or choose **Scan Camera** for a ten-second scan with camera access enabled. Review the bindings and
-choose **Insert Controls**. Close cancels the import. The controls keep
+image, or choose **Scan Camera** for a ten-second scan with camera access
+enabled. Review up to five bindings per page. **Next page** cycles through
+larger selections. **Insert Controls** adds every page as one group.
+**Close** cancels the import without making changes. The controls keep
 their relative positions and a single Undo removes the entire import.
 
 A selection must fit in one QR code (up to 2,953 bytes and 32 controls).

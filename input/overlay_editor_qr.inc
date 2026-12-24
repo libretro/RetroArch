@@ -31,7 +31,7 @@ static bool editor_qr_binding(const char *s, size_t len)
       "menu_toggle", "toggle_fast_forward", "overlay_next"
    };
    const char *end = s + len;
-   if (!len || len > 64 || end[-1] == '|')
+   if (!len || len >= sizeof(overlay_qr_binding_t) || end[-1] == '|')
       return false;
    while (s < end)
    {
@@ -162,16 +162,14 @@ size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
    return visible ? used : 0;
 }
 
-struct editor_clip_control *overlay_editor_qr_read(char *text,
-      char *summary, size_t capacity)
+struct editor_clip_control *overlay_editor_qr_read(char *text)
 {
    struct editor_clip_control *head = NULL, **tail = &head;
    unsigned count = 0, visible = 0;
    if (!text || strncmp(text, EDITOR_QR_TAG, sizeof(EDITOR_QR_TAG)-1)
-         || strlen(text) > 2953 || !summary || !capacity)
+         || strlen(text) > 2953)
       return NULL;
    text += sizeof(EDITOR_QR_TAG)-1;
-   *summary = 0;
    while (*text)
    {
       char *end = strchr(text, '\n'), *field = text;
@@ -195,12 +193,6 @@ struct editor_clip_control *overlay_editor_qr_read(char *text,
             *next++ = 0;
          if (!editor_qr_valid(id, field))
             goto fail;
-         if (!id)
-         {
-            size_t used = strlen(summary);
-            snprintf(summary + used, capacity - used, "%s%.*s",
-                  used ? ", " : "", (int)strcspn(field, ","), field);
-         }
          if (id == 1)
             visible++;
          f = (struct overlay_editor_change*)malloc(sizeof(*f) + strlen(key));
@@ -225,6 +217,22 @@ struct editor_clip_control *overlay_editor_qr_read(char *text,
 fail:
    editor_free_clip(head);
    return NULL;
+}
+
+unsigned overlay_editor_qr_page(const struct editor_clip_control *selection,
+      unsigned first, overlay_qr_binding_t *rows, unsigned limit)
+{
+   unsigned count = 0;
+   for (; selection; selection = selection->next, count++)
+      if (count >= first && count - first < limit)
+      {
+         const char *desc = editor_clip_field(selection, "");
+         size_t len = strcspn(desc, ",");
+         /* editor_qr_binding caps the validated binding at 64 bytes. */
+         memcpy(rows[count - first], desc, len);
+         rows[count - first][len] = 0;
+      }
+   return count;
 }
 
 void overlay_editor_qr_free(struct editor_clip_control *selection)

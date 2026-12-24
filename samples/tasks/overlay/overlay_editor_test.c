@@ -102,7 +102,8 @@ bool overlay_editor_test(const char *dir)
       rqr_grid_t grid, scratch;
       rqr_result_t result;
       struct editor_clip_control *pending;
-      char text[2954], summary[100];
+      char text[2954];
+      overlay_qr_binding_t rows[5];
       char bad[] = "RAO1\na,0.5,0.5,rect,0.1,0.1\tBfile.png\n";
       bool *marks = (bool*)calloc(n, sizeof(*marks));
       size_t len;
@@ -126,8 +127,12 @@ bool overlay_editor_test(const char *dir)
          REQUIRE(!memcmp(result.bytes, text, len));
       }
       result.bytes[len] = 0;
-      pending = overlay_editor_qr_read((char*)result.bytes, summary, sizeof(summary));
-      REQUIRE(pending && overlay_editor_count() == n && strstr(summary, "down"));
+      pending = overlay_editor_qr_read((char*)result.bytes);
+      REQUIRE(pending && overlay_editor_count() == n);
+      REQUIRE(overlay_editor_qr_page(pending, 0, rows, 5) == 5);
+      REQUIRE(!strcmp(rows[0], "dpad_area"));
+      REQUIRE(overlay_editor_qr_page(pending, 4, rows, 1) == 5);
+      REQUIRE(!strcmp(rows[0], rows[4]));
       REQUIRE(overlay_editor_qr_insert(pending, 0.5f, 0.5f, &added) && added == n);
       overlay_editor_qr_free(pending);
       REQUIRE(overlay_editor_count() == n + 5);
@@ -135,13 +140,13 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_bounds(n+1, true, &qx, &qy, &qw, &qh));
       REQUIRE(qy > 0.58f && qy < 0.60f);
       REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
-      REQUIRE(!overlay_editor_qr_read(bad, summary, sizeof(summary)));
+      REQUIRE(!overlay_editor_qr_read(bad));
       text[len - 1] = 0;
-      REQUIRE(!overlay_editor_qr_read(text, summary, sizeof(summary)));
+      REQUIRE(!overlay_editor_qr_read(text));
       REQUIRE(overlay_editor_qr_write(text, sizeof(text), 1, NULL));
       for (j = 0; j < 32; j++)
          REQUIRE(strlcat(text, "a,0.5,0.5,rect,0.1,0.1\n", sizeof(text)) < sizeof(text));
-      REQUIRE(!overlay_editor_qr_read(text, summary, sizeof(summary)));
+      REQUIRE(!overlay_editor_qr_read(text));
       REQUIRE(overlay_editor_count() == n);
       REQUIRE(!overlay_editor_qr_write(text, 20, 1, NULL));
       memset(marks, 0, n * sizeof(*marks));
