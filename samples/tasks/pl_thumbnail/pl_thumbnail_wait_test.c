@@ -410,8 +410,23 @@ static void lane_batched(void)
 
 extern char stub_entry_path[32];
 
+/* Inspect before the unthreaded queue runs its first pass. */
+static bool entry_ready(retro_task_t *task, void *data)
+{
+   pl_thumb_handle_t *handle = (pl_thumb_handle_t*)task->state;
+   bool muted = *(bool*)data;
+   if (task->handler != task_pl_entry_thumbnail_download_handler
+         || !!(task->flags & RETRO_TASK_FLG_MUTE) != muted)
+      return false;
+   return handle->status == PL_THUMB_ITERATE_TYPE
+         && (muted ? !task->title
+                   : task->title && !strcmp(task->title, "Entry"));
+}
+
 static void lane_entry_key(void)
 {
+   bool muted = true;
+   task_finder_data_t query;
    settings_t *settings = config_get_ptr();
    playlist_t *playlist = playlist_parse_end(playlist_parse_begin(NULL));
    task_queue_init(false, NULL);
@@ -434,6 +449,11 @@ static void lane_entry_key(void)
          "automatic download ignored backoff");
    CHECK(task_push_pl_entry_thumbnail_download("Lane", playlist, 0, true, false),
          "manual download blocked by backoff");
+   query.func     = entry_ready;
+   query.userdata = &muted;
+   CHECK(task_queue_find(&query), "muted entry not ready without a title");
+   muted = false;
+   CHECK(task_queue_find(&query), "manual entry missing initial content label");
    pl_thumb_resume = 0;
    playlist_free(playlist);
    stub_entry_path[0] = '\0';

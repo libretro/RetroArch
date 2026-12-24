@@ -984,18 +984,6 @@ static void task_pl_entry_thumbnail_download_handler(retro_task_t *task)
 
    switch (pl_thumb->status)
    {
-      case PL_THUMB_BEGIN:
-         /* Set task title */
-         task_free_title(task);
-         if (*pl_thumb->thumbnail_path_data->content_label)
-            task_set_title(task, strdup(pl_thumb->thumbnail_path_data->content_label));
-         else
-            task_set_title(task, strdup(""));
-         task_set_progress(task, 0);
-
-         /* All good - can start iterating */
-         pl_thumb->status = PL_THUMB_ITERATE_TYPE;
-         break;
       case PL_THUMB_ITERATE_TYPE:
          {
             /* Ensure that we only enqueue one transfer
@@ -1178,13 +1166,16 @@ bool task_push_pl_entry_thumbnail_download(
    pl_thumb->list_size           = playlist_size(playlist);
    pl_thumb->list_index          = idx;
    pl_thumb->type_idx            = 1;
-   pl_thumb->status              = PL_THUMB_BEGIN;
+   pl_thumb->status              = PL_THUMB_ITERATE_TYPE;
    if (overwrite)
       pl_thumb->flags            = PL_THUMB_FLAG_OVERWRITE;
 
    /* Configure task */
    task->handler                 = task_pl_entry_thumbnail_download_handler;
-   task->title                   = strdup(system);
+   /* The entry label is already resolved. Publish it once before
+    * enqueue, and omit display text for automatic muted downloads. */
+   task->title                   = mute ? NULL
+                                : strdup(thumbnail_path_data->content_label);
    task->progress                = 0;
    task->callback                = cb_task_pl_entry_thumbnail_refresh_menu;
    task->cleanup                 = task_pl_thumb_free;

@@ -1,5 +1,6 @@
 /* Frontend stubs for playlist and single-entry thumbnail tasks. */
 #include <stdlib.h>
+#include <string.h>
 
 #include <boolean.h>
 #include <queues/message_queue.h>
@@ -27,7 +28,12 @@ bool gfx_thumbnail_set_system(gfx_thumbnail_path_data_t *path_data,
 { (void)path_data; (void)system; (void)playlist; return stub_thumbnails_resolve; }
 bool gfx_thumbnail_set_content_playlist(gfx_thumbnail_path_data_t *path_data,
       playlist_t *playlist, size_t idx)
-{ (void)path_data; (void)playlist; (void)idx; return stub_thumbnails_resolve; }
+{
+   (void)playlist;
+   (void)idx;
+   memcpy(path_data->content_label, "Entry", sizeof("Entry"));
+   return stub_thumbnails_resolve;
+}
 void gfx_thumbnail_dir_config_capture(gfx_thumbnail_dir_config_t *cfg)
 { cfg->gfx_thumbnails = 3; }
 bool gfx_thumbnail_update_path_cfg(gfx_thumbnail_path_data_t *path_data,
