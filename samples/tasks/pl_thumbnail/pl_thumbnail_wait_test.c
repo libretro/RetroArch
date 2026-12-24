@@ -475,6 +475,7 @@ static void lane_automatic(void)
 {
    static gfx_thumbnail_path_data_t pd;
    static pl_thumb_handle_t handle;
+   char server[] = "http://a";
    gfx_thumbnail_dir_config_t cfg;
    unsigned i;
    retro_time_t now = cpu_features_get_time_usec();
@@ -493,6 +494,7 @@ static void lane_automatic(void)
          "wrong remote classification");
 
    handle.thumbnail_path_data = &pd;
+   handle.thumbnails_url = server;
    handle.name_flags = PLAYLIST_THUMBNAIL_FLAG_STD_NAME;
    handle.http_type = 1;
    handle.requested_types = (1u << 1) | (1u << 3);
@@ -504,6 +506,10 @@ static void lane_automatic(void)
    CHECK(pl_thumb_uncached(&handle, now) == handle.requested_types,
          "same filename on another system suppressed");
    pd.system[0] = 'A';
+   server[7] = 'b';
+   CHECK(pl_thumb_uncached(&handle, now) == handle.requested_types,
+         "a miss on one server suppressed another");
+   server[7] = 'a';
    CHECK(pl_thumb_uncached(&handle, now + PL_THUMB_DAY_US) == handle.requested_types,
          "cached miss did not expire");
    pl_thumb_result(&handle, 200, now);

@@ -282,7 +282,9 @@ static uint64_t pl_thumb_key(pl_thumb_handle_t *handle, uint64_t system,
    if (!gfx_thumbnail_get_img_name(handle->thumbnail_path_data,
             &name, handle->name_flags))
       return 0;
-   return pl_thumb_hash((system ^ type) * UINT64_C(1099511628211), name);
+   /* a miss is this server's alone */
+   return pl_thumb_hash(pl_thumb_hash((system ^ type)
+            * UINT64_C(1099511628211), handle->thumbnails_url), name);
 }
 
 static unsigned pl_thumb_uncached(pl_thumb_handle_t *handle,
