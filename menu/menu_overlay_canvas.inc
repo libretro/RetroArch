@@ -72,7 +72,8 @@ struct canvas_context
 {
    float x, y;
    unsigned focus;
-   bool open, target, preview, confirm_discard, history, redo, discard;
+   uint32_t anchor;
+   bool at_pointer, open, target, preview, confirm_discard, history, redo, discard;
 };
 
 struct canvas_panel
@@ -767,17 +768,38 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
       struct canvas_panel *panel)
 {
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
-   bool portrait = h > w;
-   panel->count = ctx->confirm_discard ? 2 :
-         3 + (ctx->target ? 2 : 0) + ctx->history
+   bool sheet = h > w && !ctx->at_pointer;
+   int bar = overlay_canvas_bar(h);
+   int rows = 3 + (ctx->target ? 2 : 0) + ctx->history
          + (ctx->target && ctx->preview) + ctx->discard;
+   int height;
    /* Keep finger-sized rows on small screens without scaling the
     * whitespace to a fixed fraction of a desktop or TV display. */
-   panel->row = MAX(44, portrait ? w / 9 : h / 20);
-   panel->row = MIN(panel->row, (h - overlay_canvas_bar(h)) / (int)panel->count);
-   panel->w = portrait ? w : MIN(w, MAX(240, h / 3));
-   panel->x = portrait ? 0 : MIN(w - panel->w, 5 * w / 6 - panel->w / 2);
-   panel->y = portrait ? h - panel->row * (int)panel->count : overlay_canvas_bar(h);
+   panel->row = MAX(44, sheet ? w / 9 : MIN(w, h) / 20);
+   panel->row = MIN(panel->row, (h - bar) / rows);
+   height = panel->row * rows;
+   panel->w = sheet ? w : MIN(w, MAX(240, MIN(w, h) / 3));
+   if (ctx->at_pointer)
+   {
+      int x = VIDEO_POS_X(ctx->anchor);
+      int y = VIDEO_POS_Y(ctx->anchor);
+      int gap = MAX(4, panel->row / 8);
+      if (x + gap + panel->w > w)
+         x -= panel->w + gap;
+      else
+         x += gap;
+      panel->x = MAX(0, MIN(x, w - panel->w));
+      panel->y = MAX(bar, MIN(y - panel->row / 2, h - height));
+   }
+   else
+   {
+      panel->x = sheet ? 0 : MIN(w - panel->w, 5 * w / 6 - panel->w / 2);
+      panel->y = sheet ? h - height : bar;
+   }
+   /* Keep Cancel under the original Discard row even near an edge. */
+   panel->count = ctx->confirm_discard ? 2 : rows;
+   if (ctx->confirm_discard)
+      panel->y += height - 2 * panel->row;
 }
 
 static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ctx, unsigned focus)
@@ -988,6 +1010,8 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       else
          x = y = 0.5f;
       overlay_canvas.last_pos = hw->pos;
+      ctx->at_pointer = right && menu_st->input_state.pointer.type == MENU_POINTER_MOUSE;
+      ctx->anchor = hw->pos;
       ctx->confirm_discard = false;
       ctx->open = true;
       ctx->target = !overlay_canvas.bank->empty_box;

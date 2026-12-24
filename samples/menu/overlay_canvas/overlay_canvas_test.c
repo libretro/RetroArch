@@ -363,6 +363,7 @@ static void check_panel_size(void)
 {
    struct canvas_context ctx = {0};
    struct canvas_panel panel;
+   int corner;
    ctx.target = true;
    overlay_canvas_panel(VIDEO_SCALE_PACK(3840, 2160), &ctx, &panel);
    assert(panel.count == 5 && panel.w <= 800 && panel.row <= 120);
@@ -372,6 +373,23 @@ static void check_panel_size(void)
    assert(panel.row >= 40 && panel.y + 8 * panel.row <= 360);
    overlay_canvas_panel(VIDEO_SCALE_PACK(360, 800), &ctx, &panel);
    assert(panel.row >= 44 && panel.y + 8 * panel.row == 800);
+   ctx.at_pointer = true;
+   for (corner = 0; corner < 4; corner++)
+   {
+      int x = (corner & 1) ? 799 : 0;
+      int y = (corner & 2) ? 359 : 0;
+      int bottom;
+      ctx.anchor = VIDEO_POS_PACK(x, y);
+      ctx.confirm_discard = false;
+      overlay_canvas_panel(VIDEO_SCALE_PACK(800, 360), &ctx, &panel);
+      bottom = panel.y + panel.row * panel.count;
+      assert(panel.x >= 0 && panel.x + panel.w <= 800);
+      assert(panel.y >= 30 && bottom <= 360);
+      assert(x < panel.x || x >= panel.x + panel.w);
+      ctx.confirm_discard = true;
+      overlay_canvas_panel(VIDEO_SCALE_PACK(800, 360), &ctx, &panel);
+      assert(panel.count == 2 && panel.y + 2 * panel.row == bottom);
+   }
 }
 
 static void check_context_menu(unsigned dims)
@@ -400,6 +418,7 @@ static void check_context_menu(unsigned dims)
    menu.input_pointer_hw_state.flags = MENU_INP_PTR_FLG_PRESS_CANCEL;
    overlay_canvas_input(&menu, MENU_ACTION_NOOP, dims);
    assert(overlay_canvas.context.open && selected == 1);
+   assert(overlay_canvas.context.at_pointer);
    assert(overlay_canvas_choice(&overlay_canvas.context, 4) == MSG_OVERLAY_EDIT_SAVE_COPY);
    assert(overlay_canvas_choice(&overlay_canvas.context, 5) == MSG_OVERLAY_EDIT_TEST);
    overlay_canvas_input(&menu, MENU_ACTION_NOOP, dims);
