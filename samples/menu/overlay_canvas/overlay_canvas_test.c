@@ -407,6 +407,57 @@ static void check_panel_size(void)
    }
 }
 
+static void check_touch_comparison(unsigned dims, int x, int y)
+{
+   struct canvas_panel panel;
+   unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+   unsigned rotated = VIDEO_SCALE_PACK(h, w);
+   int button_y = h - 40;
+   int apply_x = 3 * w / 4;
+   int cancel_x = w / 4;
+   unsigned attempt;
+   menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+   raster = match_shape = true;
+   point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+   for (attempt = 0; attempt < 2; attempt++)
+   {
+      /* Lift after the long press, then tap Convert to Procedural.
+       * Touch drivers may report (0,0) on release. */
+      point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+      menu.current_time_us += 600000;
+      point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(overlay_canvas.context.open && overlay_canvas.context.trace);
+      overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
+      point(&menu, dims, panel.x + panel.w / 2, panel.y + 3 * panel.row / 2,
+            true, MENU_ACTION_NOOP);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(overlay_canvas.comparison && raster && !overlay_canvas.context.open);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      if (!attempt)
+      {
+         point(&menu, dims, apply_x, h - 5, true, MENU_ACTION_NOOP);
+         point(&menu, rotated, 0, 0, false, MENU_ACTION_NOOP);
+         assert(overlay_canvas.comparison && raster);
+         assert(overlay_canvas_try_draw(NULL, rotated, paint, label, NULL));
+         point(&menu, dims, cancel_x, button_y, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+         assert(!overlay_canvas.comparison && raster);
+      }
+      else
+      {
+         point(&menu, dims, apply_x, button_y, true, MENU_ACTION_NOOP);
+         point(&menu, dims, cancel_x, button_y, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+         assert(overlay_canvas.comparison && raster);
+         point(&menu, dims, apply_x, button_y, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+         assert(!overlay_canvas.comparison && !raster);
+      }
+   }
+   match_shape = false;
+}
+
 static void check_context_menu(unsigned dims)
 {
    struct canvas_view view;
@@ -480,6 +531,8 @@ static void check_context_menu(unsigned dims)
    assert(!raster && last_message == MSG_OVERLAY_EDIT_TRACED);
    match_shape = false;
    point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+
+   check_touch_comparison(dims, x, y);
 
    /* Opening by touch must consume the release. */
    menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;

@@ -104,6 +104,7 @@ static struct
    retro_time_t touch_start;
    uint32_t touch_pos;
    bool touching, right_held, gesture, choosing;
+   unsigned press_dims;
    bool marquee;
    float box[4];
    unsigned *selection;
@@ -934,8 +935,9 @@ static void overlay_canvas_save(bool copy)
 
 static int overlay_canvas_compare_bar(unsigned dims)
 {
-   return MIN(overlay_canvas_bar(VIDEO_SCALE_H(dims)),
-         MAX(1, (int)VIDEO_SCALE_W(dims) / 7));
+   int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+   /* Leave room for both images on low-resolution software menus. */
+   return MAX(1, MIN(MAX(44, overlay_canvas_bar(h)), MIN(w / 7, h / 6)));
 }
 
 #ifdef HAVE_RPNG
@@ -1017,6 +1019,12 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas_close();
       return;
    }
+   /* Touch-up may have no coordinates. Never complete a pending
+    * button press against a layout that moved under the finger. */
+   if (down && !overlay_canvas.pressed)
+      overlay_canvas.press_dims = dims;
+   if (overlay_canvas.choosing && overlay_canvas.press_dims != dims)
+      overlay_canvas.choosing = false;
 #ifdef HAVE_RPNG
    if (overlay_canvas.comparison)
    {
@@ -1051,7 +1059,12 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          bool changed = commit && overlay_editor_apply_trace(i, overlay_canvas.candidate);
          overlay_canvas_end_comparison();
          if (changed)
+         {
             overlay_canvas_inserted(menu_st, i, true);
+            /* Reopening latches a held pointer. Apply already consumed
+             * the release, so the very next tap must be recognised. */
+            overlay_canvas.pressed = down;
+         }
          if (commit)
          {
             const char *msg = msg_hash_to_str(changed ? MSG_OVERLAY_EDIT_TRACED
