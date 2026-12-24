@@ -261,6 +261,9 @@ struct pollfd
 #include <netinet/in.h>
 #ifndef __PSL1GHT__
 #include <netinet/tcp.h>
+#elif !defined(TCP_NODELAY)
+/* lv2's SYS_NET_TCP_NODELAY; PSL1GHT has no netinet/tcp.h */
+#define TCP_NODELAY 1
 #endif
 
 #include <arpa/inet.h>
