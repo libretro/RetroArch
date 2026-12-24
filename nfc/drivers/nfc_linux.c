@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -53,6 +54,7 @@
 #define NFC_LINUX_EVENT_DEVICE_REMOVED  11
 #define NFC_LINUX_ATTR_DEVICE_INDEX     1
 #define NFC_LINUX_ATTR_TARGET_INDEX     4
+#define NFC_LINUX_ATTR_TARGET_SEL_RES   6
 #define NFC_LINUX_ATTR_TARGET_NFCID1    7
 #define NFC_LINUX_ATTR_IM_PROTOCOLS     13
 #define NFC_LINUX_ATTR_MAX              16
@@ -94,8 +96,13 @@ typedef struct nfc_linux
    int nl_fd;               /* -1 with no adapter in use */
    int tag_fd;              /* -1 with no tag connected */
    int family;
+   unsigned uid_len;
+   uint8_t uid[10];
    bool up;
    bool refused;            /* said once */
+   /* MIFARE Classic commands take the key in the command itself, as the
+    * Joy-Con driver's do, not after an authentication of their own */
+   bool inline_key;
 } nfc_linux_t;
 
 /* 1 once @fd can be read, 0 after @timeout_ms, -1 if woken. @fd may be
@@ -376,6 +383,17 @@ static bool nfc_linux_adapter(nfc_linux_t *nl)
    }
    if (found)
    {
+      char path[64];
+      char driver[128];
+      ssize_t driver_len;
+      snprintf(path, sizeof(path), "/sys/class/nfc/nfc%u/device/driver",
+            (unsigned)nl->dev_idx);
+      driver_len = readlink(path, driver, sizeof(driver) - 1);
+      if (driver_len < 0)
+         driver_len = 0;
+      driver[driver_len] = '\0';
+      nl->inline_key     = strstr(driver, "nintendo")
+            || strstr(driver, "joycon");
       RARCH_LOG("[NFC] Using adapter nfc%u.\n", (unsigned)nl->dev_idx);
       return true;
    }
@@ -386,8 +404,9 @@ fail:
    return false;
 }
 
-/* The first target the adapter holds: its index and UID */
-static bool nfc_linux_target(nfc_linux_t *nl, uint8_t *uid, unsigned *uid_len)
+/* The first target the adapter holds: its index, UID and SAK */
+static bool nfc_linux_target(nfc_linux_t *nl, uint8_t *uid,
+      unsigned *uid_len, uint8_t *sak)
 {
    uint8_t buf[512];
    unsigned wakeups;
@@ -423,13 +442,18 @@ static bool nfc_linux_target(nfc_linux_t *nl, uint8_t *uid, unsigned *uid_len)
             memcpy(uid, attrs.data[NFC_LINUX_ATTR_TARGET_NFCID1],
                   (size_t)id_len);
          *uid_len = (unsigned)id_len;
+         if (attrs.len[NFC_LINUX_ATTR_TARGET_SEL_RES] >= 1)
+            *sak = attrs.data[NFC_LINUX_ATTR_TARGET_SEL_RES][0];
+         nl->uid_len = *uid_len;
+         memcpy(nl->uid, uid, *uid_len);
          found    = true;
       }
    }
    return found;
 }
 
-static int nfc_linux_detect(void *data, uint8_t *uid, unsigned *uid_len)
+static int nfc_linux_detect(void *data, uint8_t *uid, unsigned *uid_len,
+      uint8_t *sak)
 {
    nfc_linux_t *nl = (nfc_linux_t*)data;
    uint8_t buf[512];
@@ -485,7 +509,7 @@ static int nfc_linux_detect(void *data, uint8_t *uid, unsigned *uid_len)
          return 0;
       }
       if (cmd == NFC_LINUX_EVENT_TARGETS_FOUND)
-         return nfc_linux_target(nl, uid, uid_len) ? 1 : 0;
+         return nfc_linux_target(nl, uid, uid_len, sak) ? 1 : 0;
    }
    return 0;
 }
@@ -514,10 +538,11 @@ static bool nfc_linux_connect(void *data)
    return true;
 }
 
-static int nfc_linux_transceive(void *data, const uint8_t *tx,
-      unsigned tx_len, uint8_t *rx, unsigned rx_cap)
+/* One command to the connected tag: the bytes of its reply, -1 on
+ * failure. A reply of no bytes is a failure unless @empty_ok. */
+static int nfc_linux_command(nfc_linux_t *nl, const uint8_t *tx,
+      unsigned tx_len, uint8_t *rx, unsigned rx_cap, bool empty_ok)
 {
-   nfc_linux_t *nl = (nfc_linux_t*)data;
    unsigned tries;
 
    if (nl->tag_fd < 0)
@@ -546,10 +571,78 @@ static int nfc_linux_transceive(void *data, const uint8_t *tx,
       if (len > 1)
          return (int)(len - 1);
       /* An acknowledgement the reader kept to itself */
-      if (len == 1 && tx_len && tx[0] == 0xA2)
+      if (len == 1 && empty_ok)
          return 0;
    }
    return -1;
+}
+
+static int nfc_linux_transceive(void *data, const uint8_t *tx,
+      unsigned tx_len, uint8_t *rx, unsigned rx_cap)
+{
+   return nfc_linux_command((nfc_linux_t*)data, tx, tx_len, rx, rx_cap,
+         tx_len && tx[0] == 0xA2);
+}
+
+/* AUTH with key A or B: the block, the key, the UID's last four bytes.
+ * The reader does the cipher from there on. */
+static bool nfc_linux_mifare_auth(nfc_linux_t *nl, unsigned block,
+      const uint8_t *key)
+{
+   uint8_t cmd[12];
+   uint8_t reply[16];
+   if (nl->uid_len < 4)
+      return false;
+   cmd[0] = key[6] ? 0x61 : 0x60;
+   cmd[1] = (uint8_t)block;
+   memcpy(cmd + 2, key, 6);
+   memcpy(cmd + 8, nl->uid + nl->uid_len - 4, 4);
+   return nfc_linux_command(nl, cmd, sizeof(cmd), reply, sizeof(reply),
+         true) >= 0;
+}
+
+static bool nfc_linux_mifare_read(void *data, unsigned block,
+      const uint8_t *key, uint8_t *out)
+{
+   nfc_linux_t *nl = (nfc_linux_t*)data;
+   uint8_t cmd[8];
+   if (nl->inline_key)
+   {
+      cmd[0] = key[6] ? 0x61 : 0x60;
+      cmd[1] = (uint8_t)block;
+      memcpy(cmd + 2, key, 6);
+      return nfc_linux_command(nl, cmd, 8, out, 16, false) == 16;
+   }
+   if (!nfc_linux_mifare_auth(nl, block, key))
+      return false;
+   cmd[0] = 0x30;
+   cmd[1] = (uint8_t)block;
+   return nfc_linux_command(nl, cmd, 2, out, 16, false) == 16;
+}
+
+static bool nfc_linux_mifare_write(void *data, unsigned block,
+      const uint8_t *key, const uint8_t *in)
+{
+   nfc_linux_t *nl = (nfc_linux_t*)data;
+   uint8_t cmd[25];
+   uint8_t reply[16];
+   unsigned len    = 18;
+   cmd[0] = 0xA0;
+   cmd[1] = (uint8_t)block;
+   memcpy(cmd + 2, in, 16);
+   if (nl->inline_key)
+   {
+      /* The key follows the data, key B behind its own command byte */
+      if (key[6])
+         cmd[len++] = 0x61;
+      memcpy(cmd + len, key, 6);
+      len += 6;
+      return nfc_linux_command(nl, cmd, len, reply, sizeof(reply), false)
+            >= 1 && !reply[0];
+   }
+   if (!nfc_linux_mifare_auth(nl, block, key))
+      return false;
+   return nfc_linux_command(nl, cmd, len, reply, sizeof(reply), true) >= 0;
 }
 
 static void nfc_linux_idle(void *data)
@@ -600,6 +693,8 @@ const nfc_transport_t nfc_transport_linux = {
    nfc_linux_connect,
    nfc_linux_disconnect,
    nfc_linux_transceive,
+   nfc_linux_mifare_read,
+   nfc_linux_mifare_write,
    nfc_linux_idle,
    nfc_linux_wake
 };

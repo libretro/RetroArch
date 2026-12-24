@@ -4287,7 +4287,7 @@ struct retro_calendar_time_interface
  */
 #define RETRO_ENVIRONMENT_GET_NFC_INTERFACE (111 | RETRO_ENVIRONMENT_EXPERIMENTAL)
 
-#define RETRO_NFC_INTERFACE_VERSION 1
+#define RETRO_NFC_INTERFACE_VERSION 2
 
 /**
  * How a tag's memory is laid out. The product (NTAG215, MIFARE Classic 1K
@@ -4347,7 +4347,8 @@ typedef bool (RETRO_CALLCONV *retro_nfc_get_tag_t)(struct retro_nfc_tag *tag);
  * The frontend stores them later; until then they are only in the lent
  * memory. Bytes the core changes and does not commit may be stored or lost.
  * On a physical tag the bytes that can lock it for good are never stored:
- * its first four pages, and the last five of an NTAG21x.
+ * the first four pages of a Type 2 tag and the last five of an NTAG21x,
+ * the first block of a MIFARE Classic and each sector's trailer.
  *
  * @param serial The tag the core changed.
  * @param offset First changed byte.
@@ -4357,6 +4358,70 @@ typedef bool (RETRO_CALLCONV *retro_nfc_get_tag_t)(struct retro_nfc_tag *tag);
  */
 typedef bool (RETRO_CALLCONV *retro_nfc_commit_t)(uint32_t serial,
       uint32_t offset, uint32_t len);
+
+/** Which of a MIFARE Classic sector's two keys a key is. */
+enum retro_nfc_mifare_key_type
+{
+   RETRO_NFC_MIFARE_KEY_A = 0,
+   RETRO_NFC_MIFARE_KEY_B,
+   RETRO_NFC_MIFARE_KEY_DUMMY = INT_MAX
+};
+
+/** A key that reads and writes one sector of a MIFARE Classic tag. */
+struct retro_nfc_mifare_key
+{
+   uint8_t key[6];
+
+   /** A \c retro_nfc_mifare_key_type. */
+   uint8_t type;
+};
+
+/**
+ * A MIFARE Classic tag on a physical reader that has not been read: its
+ * sectors open only to keys, which the core has and the frontend has not.
+ */
+struct retro_nfc_locked_tag
+{
+   /** Never 0, and different for each tag that arrives. */
+   uint32_t id;
+
+   /** Bytes the tag holds: 320, 1024 or 4096. */
+   uint32_t size;
+
+   enum retro_nfc_tag_type type;
+
+   /** Bytes used of \c uid: 4, 7 or 10. */
+   uint8_t uid_len;
+
+   uint8_t uid[10];
+};
+
+/**
+ * Gets the tag on the reader that waits for its keys. While there is one,
+ * \c get_tag returns \c false. A tag from a file never waits: its file
+ * has what the keys guard.
+ *
+ * @param[out] tag Filled on success.
+ * @return \c false if no tag waits for keys.
+ */
+typedef bool (RETRO_CALLCONV *retro_nfc_get_locked_tag_t)(
+      struct retro_nfc_locked_tag *tag);
+
+/**
+ * Gives the frontend the keys of the tag that waits for them. The
+ * frontend reads the tag with them later, after which \c get_tag returns
+ * it, with each key in its sector's trailer as a dump of the tag has it;
+ * it also uses them to store what the core commits. If a key is wrong the
+ * tag goes on waiting, and the core may give others.
+ *
+ * @param id The \c retro_nfc_locked_tag::id of the tag.
+ * @param keys One key for each sector, in sector order.
+ * @param sectors Number of keys: 5 for 320 bytes, 16 for 1024, 40 for 4096.
+ * @return \c false if that tag no longer waits, or \c sectors is not its
+ * number of sectors.
+ */
+typedef bool (RETRO_CALLCONV *retro_nfc_unlock_t)(uint32_t id,
+      const struct retro_nfc_mifare_key *keys, unsigned sectors);
 
 /**
  * @see RETRO_ENVIRONMENT_GET_NFC_INTERFACE
@@ -4374,6 +4439,12 @@ struct retro_nfc_interface
 
    /** @copydoc retro_nfc_commit_t */
    retro_nfc_commit_t commit;
+
+   /** Version 2. @copydoc retro_nfc_get_locked_tag_t */
+   retro_nfc_get_locked_tag_t get_locked_tag;
+
+   /** Version 2. @copydoc retro_nfc_unlock_t */
+   retro_nfc_unlock_t unlock;
 };
 
 /* Speaker positions, as bits of a layout mask; a frame's channels are

@@ -3,7 +3,7 @@
  * memory and its serial, the ranges commit takes, what reaches the file
  * and when, and the reader held empty. Then a physical reader, scripted:
  * the worker is let through one look at a time, so every check is of a
- * state that cannot move.
+ * state that cannot move. Its MIFARE Classic waits for the core's keys.
  */
 
 #include <stdarg.h>
@@ -88,9 +88,13 @@ static void test_negotiation(struct retro_nfc_interface *nfc)
       nfc->interface_version = asked[i];
       CHECK(nfc_reader_get_interface(nfc, held), "version %u refused",
             asked[i]);
-      CHECK(nfc->interface_version == RETRO_NFC_INTERFACE_VERSION,
+      CHECK(nfc->interface_version == (asked[i] < RETRO_NFC_INTERFACE_VERSION
+               ? asked[i] : RETRO_NFC_INTERFACE_VERSION),
             "asked %u, got %u", asked[i], nfc->interface_version);
       CHECK(nfc->get_tag && nfc->commit, "asked %u, not filled", asked[i]);
+      /* A core built for version 1 has no room for what 2 adds */
+      CHECK((asked[i] >= 2) == (nfc->get_locked_tag && nfc->unlock),
+            "asked %u: version 2 members", asked[i]);
    }
    CHECK(nfc_reader_flags() == NFC_READER_FLAG_REQUESTED,
          "flags %u after the request", nfc_reader_flags());
@@ -308,7 +312,9 @@ static struct
    bool in_field;
    bool no_fast;
    bool halted;
-   uint8_t mem[924];
+   uint8_t sak;
+   uint8_t keys[40][7];
+   uint8_t mem[4096];
 } fake;
 
 static void *fake_open(void) { return &fake; }
@@ -321,7 +327,8 @@ static void fake_close(void *io)
    slock_unlock(fake.lock);
 }
 
-static int fake_detect(void *io, uint8_t *uid, unsigned *uid_len)
+static int fake_detect(void *io, uint8_t *uid, unsigned *uid_len,
+      uint8_t *sak)
 {
    int found;
    slock_lock(fake.lock);
@@ -337,8 +344,14 @@ static int fake_detect(void *io, uint8_t *uid, unsigned *uid_len)
    fake.started++;
    found    = fake.in_field ? 1 : 0;
    *uid_len = fake.uid_len;
-   memcpy(uid, fake.mem, 3);
-   memcpy(uid + 3, fake.mem + 4, 4);
+   *sak     = fake.sak;
+   if (fake.sak)
+      memcpy(uid, fake.mem, 4);
+   else
+   {
+      memcpy(uid, fake.mem, 3);
+      memcpy(uid + 3, fake.mem + 4, 4);
+   }
    slock_unlock(fake.lock);
    return found;
 }
@@ -390,6 +403,43 @@ static int fake_transceive(void *io, const uint8_t *tx, unsigned tx_len,
    return -1;
 }
 
+#define FAKE_SECTOR(b)  ((b) < 128 ? (b) / 4 : 32 + ((b) - 128) / 16)
+#define FAKE_TRAILER(b) ((b) < 128 ? ((b) & 3) == 3 : (((b) - 128) & 15) == 15)
+
+static bool fake_mifare_auth(unsigned block, const uint8_t *key)
+{
+   if (     fake.halted || !fake.in_field || !fake.sak
+         || block * 16 >= fake.size
+         || memcmp(key, fake.keys[FAKE_SECTOR(block)], 7))
+   {
+      fake.halted = true;
+      return false;
+   }
+   return true;
+}
+
+static bool fake_mifare_read(void *io, unsigned block, const uint8_t *key,
+      uint8_t *data)
+{
+   if (!fake_mifare_auth(block, key))
+      return false;
+   memcpy(data, fake.mem + block * 16, 16);
+   /* A tag keeps key A to itself */
+   if (FAKE_TRAILER(block))
+      memset(data, 0, 6);
+   return true;
+}
+
+/* This reader stores to any block */
+static bool fake_mifare_write(void *io, unsigned block, const uint8_t *key,
+      const uint8_t *data)
+{
+   if (!fake_mifare_auth(block, key))
+      return false;
+   memcpy(fake.mem + block * 16, data, 16);
+   return true;
+}
+
 static void fake_idle(void *io)
 {
    slock_lock(fake.lock);
@@ -408,7 +458,8 @@ static void fake_wake(void *io)
 
 static const nfc_transport_t fake_io = {
    fake_open, fake_close, fake_detect, fake_connect, fake_disconnect,
-   fake_transceive, fake_idle, fake_wake
+   fake_transceive, fake_mifare_read, fake_mifare_write, fake_idle,
+   fake_wake
 };
 
 static void step(void)
@@ -435,6 +486,31 @@ static void fake_tag(unsigned size, uint8_t uid_last, uint8_t cc0,
    fake.mem[14]  = cc2;
    fake.size     = size;
    fake.uid_len  = 7;
+   fake.sak      = 0;
+   fake.in_field = true;
+   slock_unlock(fake.lock);
+}
+
+/* A MIFARE Classic 1K in the field: each byte its block number, key A
+ * of sector n six bytes of 0xA0 + n in its trailer */
+static void fake_classic(struct retro_nfc_mifare_key *keys)
+{
+   unsigned i;
+   slock_lock(fake.lock);
+   for (i = 0; i < 1024; i++)
+      fake.mem[i] = (uint8_t)(i / 16);
+   for (i = 0; i < 16; i++)
+   {
+      memset(fake.keys[i], 0xA0 + i, 6);
+      fake.keys[i][6] = 0;
+      memcpy(fake.mem + i * 64 + 48, fake.keys[i], 6);
+      memset(keys[i].key, 0xA0 + i, 6);
+      keys[i].type = RETRO_NFC_MIFARE_KEY_A;
+   }
+   fake.mem[0]   = 0xC1;
+   fake.size     = 1024;
+   fake.uid_len  = 4;
+   fake.sak      = 0x08;
    fake.in_field = true;
    slock_unlock(fake.lock);
 }
@@ -565,10 +641,77 @@ static void test_hardware(struct retro_nfc_interface *nfc)
    CHECK(!nfc->get_tag(&tag), "tag while held");
    held_now = false;
    slock_lock(fake.lock);
-   fake.uid_len = 4;
+   fake.sak = 0x20; /* ISO 14443-4: neither kind served */
    slock_unlock(fake.lock);
    step();
-   CHECK(!nfc->get_tag(&tag), "a tag with a 4 byte UID");
+   CHECK(!nfc->get_tag(&tag), "a tag that is neither kind");
+
+   /* A MIFARE Classic waits for its keys */
+   {
+      struct retro_nfc_mifare_key keys[16];
+      struct retro_nfc_locked_tag locked;
+      uint8_t before[1024];
+
+      memset(&locked, 0, sizeof(locked));
+      CHECK(!nfc->get_locked_tag(&locked), "a locked tag from nothing");
+      fake_classic(keys);
+      step();
+      CHECK(!nfc->get_tag(&tag), "a MIFARE Classic read without keys");
+      CHECK(nfc->get_locked_tag(&locked) && locked.id != 0
+            && locked.size == 1024
+            && locked.type == RETRO_NFC_TAG_MIFARE_CLASSIC
+            && locked.uid_len == 4 && locked.uid[0] == 0xC1,
+            "no locked tag: size %u", (unsigned)locked.size);
+      CHECK(!nfc->unlock(locked.id + 1, keys, 16)
+            && !nfc->unlock(locked.id, keys, 5)
+            && !nfc->unlock(locked.id, NULL, 16),
+            "an unlock that fits no tag");
+
+      /* One wrong key: it goes on waiting */
+      keys[3].key[0] ^= 0xff;
+      CHECK(nfc->unlock(locked.id, keys, 16), "unlock refused");
+      step();
+      CHECK(!nfc->get_tag(&tag) && nfc->get_locked_tag(&locked),
+            "a tag read with a wrong key");
+      keys[3].key[0] ^= 0xff;
+
+      /* Held, and a tag file placed: no tag waits */
+      held_now = true;
+      CHECK(!nfc->get_locked_tag(&locked), "locked tag while held");
+      held_now = false;
+      CHECK(nfc->get_locked_tag(&locked), "no locked tag once released");
+
+      CHECK(nfc->unlock(locked.id, keys, 16), "unlock refused");
+      step();
+      step();
+      CHECK(!nfc->get_locked_tag(&locked), "a tag read still waits");
+      CHECK(nfc->get_tag(&tag) && tag.size == 1024
+            && tag.type == RETRO_NFC_TAG_MIFARE_CLASSIC,
+            "no MIFARE Classic: size %u", (unsigned)tag.size);
+      /* As a dump has it, key A included */
+      CHECK(tag.data && !memcmp(tag.data, fake.mem, 1024),
+            "MIFARE Classic misread");
+
+      /* Blocks a core may store to reach the tag, the others never do */
+      memcpy(before, fake.mem, sizeof(before));
+      for (i = 0; i < 1024; i++)
+         tag.data[i] = 0xEE;
+      CHECK(nfc->commit(tag.serial, 0, 1024), "commit refused");
+      step();
+      for (i = 0; i < 1024; i++)
+      {
+         bool kept = i < 16 || (i & 63) >= 48;
+         if (fake.mem[i] != (kept ? before[i] : 0xEE))
+         {
+            CHECK(0, "byte %u is %02x after the commit", i, fake.mem[i]);
+            break;
+         }
+      }
+      fake_field(false);
+      step();
+      CHECK(!nfc->get_tag(&tag) && !nfc->get_locked_tag(&locked),
+            "a MIFARE Classic that left");
+   }
 
    /* The worker ends without being waited for; the wait here is the
     * test's, for the leak check */
