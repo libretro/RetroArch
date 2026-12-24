@@ -334,7 +334,11 @@ ifeq ($(HAVE_METAL), 1)
 METAL_SHADER_SRCS := gfx/drivers/metal_shaders/Shaders.metal
 METAL_AIR_FILES  := $(METAL_SHADER_SRCS:.metal=.air)
 
-%.air: %.metal
+# What Shaders.metal includes: shared with the driver, or with the menu
+METAL_SHADER_HDRS := gfx/drivers/metal.h gfx/drivers/xmb_plastic.h \
+      gfx/drivers/menu_ribbon_shader.h
+
+%.air: %.metal $(METAL_SHADER_HDRS)
 	@$(if $(Q), $(shell echo echo METAL $<),)
 	$(Q)xcrun -sdk macosx metal $(ARCHFLAGS) $(MINVERFLAGS) -c $< -o $@
 
@@ -535,11 +539,7 @@ bundle: $(TARGET) $(METALLIB)
 	$(Q)mkdir -p $(BUNDLE)/Contents/Resources/filters/video
 	$(Q)cp $(TARGET) $(BUNDLE)/Contents/MacOS/$(BUNDLE_EXECUTABLE)
 	$(Q)chmod +x $(BUNDLE)/Contents/MacOS/$(BUNDLE_EXECUTABLE)
-	$(Q)if [ -f default.metallib ]; then \
-		cp default.metallib $(BUNDLE)/Contents/Resources/default.metallib; \
-	elif [ -f pkg/apple/OSX/Resources/default.metallib ]; then \
-		cp pkg/apple/OSX/Resources/default.metallib $(BUNDLE)/Contents/Resources/default.metallib; \
-	fi
+	$(Q)$(if $(METALLIB),cp $(METALLIB) $(BUNDLE)/Contents/Resources/default.metallib,true)
 	$(Q)cp libretro-common/audio/dsp_filters/*.dsp \
 		$(BUNDLE)/Contents/Resources/filters/audio/ 2>/dev/null || true
 	$(Q)cp gfx/video_filters/*.filt \
