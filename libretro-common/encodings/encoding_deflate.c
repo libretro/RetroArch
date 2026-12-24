@@ -2261,10 +2261,8 @@ error:
 /* one deferred symbol: either a literal (dist==0) or a match */
 struct rd_sym
 {
-   uint8_t  lit;    /* literal byte, or length-256 code base for matches  */
-   uint8_t  extra;  /* unused padding                                     */
-   uint16_t dist;   /* 0 = literal; else match distance                   */
-   uint16_t len;    /* match length (only if dist != 0)                   */
+   uint16_t value;  /* literal byte when dist == 0, match length otherwise */
+   uint16_t dist;   /* zero or a distance up to RD_WINDOW */
 };
 
 struct rdeflate
@@ -2904,15 +2902,15 @@ static void rd_build_fixed(struct rdeflate *s)
 static void rd_emit_sym_fixed(struct rdeflate *s, const struct rd_sym *y)
 {
    if (y->dist == 0)
-      rd_putbits(s, s->fix_lit_code[y->lit], s->fix_lit_len[y->lit]);
+      rd_putbits(s, s->fix_lit_code[y->value], s->fix_lit_len[y->value]);
    else
    {
-      int ls = rd_len_sym(y->len);
+      int ls = rd_len_sym(y->value);
       int lc = 257 + ls;
       int ds = rd_dist_sym(y->dist);
       rd_putbits(s, s->fix_lit_code[lc], s->fix_lit_len[lc]);
       if (rd_len_extra[ls])
-         rd_putbits(s, y->len - rd_len_base[ls], rd_len_extra[ls]);
+         rd_putbits(s, y->value - rd_len_base[ls], rd_len_extra[ls]);
       rd_putbits(s, s->fix_dist_code[ds], s->fix_dist_len[ds]);
       if (rd_dist_extra[ds])
          rd_putbits(s, y->dist - rd_dist_base[ds], rd_dist_extra[ds]);
@@ -3012,7 +3010,7 @@ static INLINE uint32_t rd_fixed_litlen_bits(int sym)
 static void rd_record_lit(struct rdeflate *s, uint8_t c)
 {
    struct rd_sym *y = &s->syms[s->nsyms++];
-   y->lit = c; y->dist = 0; y->len = 0;
+   y->value = c; y->dist = 0;
    s->freq_lit[c]++;
    s->fixed_bits_acc += (c < 144) ? 8u : 9u;
 }
@@ -3021,7 +3019,7 @@ static void rd_record_match(struct rdeflate *s, uint32_t len, uint32_t dist)
    int ls = rd_len_sym(len);
    int ds = rd_dist_sym(dist);
    struct rd_sym *y = &s->syms[s->nsyms++];
-   y->dist = (uint16_t)dist; y->len = (uint16_t)len;
+   y->dist = (uint16_t)dist; y->value = (uint16_t)len;
    s->freq_lit[257 + ls]++;
    s->freq_dist[ds]++;
    /* fixed table: length codes 257..279 are 7 bits, 280..287 are 8 bits;
@@ -3064,10 +3062,14 @@ static void rd_parse(struct rdeflate *s)
    uint32_t end = s->win_len;
    if (s->level == 0)
    {
-      /* store: no matching, everything is a literal (block chooser will
-       * pick a stored block for these) */
-      while (s->pos < end && s->nsyms < RD_BLOCK_SYMS - 2)
-         rd_record_lit(s, s->win[s->pos++]);
+      /* Stored blocks emit raw window bytes. Keep the same block
+       * boundaries without building symbols or counting literals. */
+      uint32_t room = RD_BLOCK_SYMS - 2 - s->nsyms;
+      uint32_t n = end - s->pos;
+      if (n > room)
+         n = room;
+      s->pos   += n;
+      s->nsyms += n;
       return;
    }
 
@@ -3149,7 +3151,7 @@ static void rd_parse(struct rdeflate *s)
 #define RD_PARSE_LIT(c) do { \
       uint8_t        c_ = (uint8_t)(c); \
       struct rd_sym *y_ = &syms[nsyms++]; \
-      y_->lit = c_; y_->dist = 0; y_->len = 0; \
+      y_->value = c_; y_->dist = 0; \
       freq_lit[c_]++; \
       fbits += (c_ < 144) ? 8u : 9u; \
    } while (0)
@@ -3661,16 +3663,16 @@ static void rd_emit_sym_dynamic(struct rdeflate *s, const struct rd_sym *y)
 {
    if (y->dist == 0)
    {
-      rd_putbits(s, s->dyn_lit_code[y->lit], s->dyn_lit_len[y->lit]);
+      rd_putbits(s, s->dyn_lit_code[y->value], s->dyn_lit_len[y->value]);
       return;
    }
    {
-      int ls = rd_len_sym(y->len);
+      int ls = rd_len_sym(y->value);
       int lc = 257 + ls;
       int ds = rd_dist_sym(y->dist);
       rd_putbits(s, s->dyn_lit_code[lc], s->dyn_lit_len[lc]);
       if (rd_len_extra[ls])
-         rd_putbits(s, y->len - rd_len_base[ls], rd_len_extra[ls]);
+         rd_putbits(s, y->value - rd_len_base[ls], rd_len_extra[ls]);
       rd_putbits(s, s->dyn_dist_code[ds], s->dyn_dist_len[ds]);
       if (rd_dist_extra[ds])
          rd_putbits(s, y->dist - rd_dist_base[ds], rd_dist_extra[ds]);
@@ -3953,6 +3955,7 @@ int rdeflate_process(void *data, size_t *read, size_t *wrote)
          s->block_start    = s->pos;
          s->nsyms          = 0;
          s->fixed_bits_acc = 0;
+         if (s->level)
          {
             int i;
             for (i = 0; i < 286; i++)
@@ -3971,10 +3974,18 @@ int rdeflate_process(void *data, size_t *read, size_t *wrote)
          {
             uint32_t slide = RD_WINDOW;
             int i;
-            memmove(s->win, s->win + slide, s->win_len - slide);
             s->win_len     -= slide;
             s->pos         -= slide;
             s->block_start -= slide;
+            /* Keep unparsed input and only the history a later match
+             * can reach. Stored blocks never reference history. */
+            {
+               uint32_t keep = s->level ? s->max_dist : 0;
+               uint32_t start = s->pos > keep ? s->pos - keep : 0;
+               if (start < s->win_len)
+                  memmove(s->win + start, s->win + slide + start,
+                        s->win_len - start);
+            }
             /* The hash chains follow by raising the offset their links
              * are stored against, not by rewriting 128 KB of links every
              * 32 KB of input: every stored position drops by the slide,

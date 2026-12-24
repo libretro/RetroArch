@@ -150,7 +150,11 @@ static void check_reset(const uint8_t *src, uint8_t *out, uint8_t *ref)
 int main(void)
 {
    static const int    levels[] = { 0, 1, 3, 6, 9 };
-   static const size_t steps[]  = { 1 << 20, 5 };
+   /* Exercise window slides with full and 512-byte match history,
+    * including a header or payload suspended by a short output span. */
+   static const struct { size_t step; int bits; } cases[] = {
+      { 1 << 20, 31 }, { 5, 31 }, { 5, 25 }
+   };
    uint8_t *src  = (uint8_t*)malloc(TOTAL);
    uint8_t *out  = (uint8_t*)malloc(TOTAL * 2);
    uint8_t *back = (uint8_t*)malloc(TOTAL);
@@ -163,9 +167,9 @@ int main(void)
 
    for (li = 0; li < sizeof(levels) / sizeof(levels[0]); li++)
    {
-      for (si = 0; si < sizeof(steps) / sizeof(steps[0]); si++)
+      for (si = 0; si < sizeof(cases) / sizeof(cases[0]); si++)
       {
-         void  *z    = rdeflate_new(levels[li], 31);
+         void  *z    = rdeflate_new(levels[li], cases[si].bits);
          size_t len  = 0, given = 0;
          int    ended = 0, p;
 
@@ -180,7 +184,7 @@ int main(void)
             rdeflate_set_in(z, src + given, n);
             given += n;
             rdeflate_flush(z);
-            CHECK(pump(z, out, TOTAL * 2, &len, steps[si], &ended));
+            CHECK(pump(z, out, TOTAL * 2, &len, cases[si].step, &ended));
             CHECK(!ended);
             CHECK(len >= 4 && !memcmp(out + len - 4, "\x00\x00\xff\xff", 4));
 
@@ -191,7 +195,7 @@ int main(void)
 
          rdeflate_set_in(z, NULL, 0);
          rdeflate_finish(z);
-         CHECK(pump(z, out, TOTAL * 2, &len, steps[si], &ended));
+         CHECK(pump(z, out, TOTAL * 2, &len, cases[si].step, &ended));
          CHECK(ended);
          CHECK(decode(out, len, back, TOTAL, 1) == TOTAL);
          CHECK(!memcmp(back, src, TOTAL));
