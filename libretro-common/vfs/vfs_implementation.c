@@ -245,6 +245,11 @@ static void vfs_win32_warm_free(void *data);
 #include <sys/time.h>
 #endif
 
+/* Bionic exposes fallocate, posix_fallocate and posix_fadvise from API 21. */
+#if defined(__ANDROID__) && __ANDROID_API__ < 21
+#define VFS_ANDROID_PRE_LOLLIPOP
+#endif
+
 /* fstatat(): POSIX.1-2008.  glibc, musl, bionic, the BSDs and Haiku have
  * it; QNX 6.5 does not, ORBIS's FreeBSD-derived libc does not, and on
  * Apple it arrived with the 10.10 SDK, which the PowerPC cross SDK
@@ -3395,7 +3400,8 @@ int retro_vfs_file_punch_hole_impl(libretro_vfs_implementation_file *stream,
  * Require the declaration too, and fall through to the unsupported
  * path when it is absent. uClibc declares it only from uClibc-ng 1.0
  * on, and only with its Linux-specific API enabled. */
-#elif defined(__linux__) && defined(FALLOC_FL_PUNCH_HOLE) \
+#elif defined(__linux__) && !defined(VFS_ANDROID_PRE_LOLLIPOP) \
+      && defined(FALLOC_FL_PUNCH_HOLE) \
       && (defined(_GNU_SOURCE) || defined(__USE_GNU)) \
       && (!defined(__UCLIBC__) || (defined(__UCLIBC_LINUX_SPECIFIC__) \
          && defined(__UCLIBC_MAJOR__) && __UCLIBC_MAJOR__ >= 1))
@@ -5167,7 +5173,8 @@ void retro_vfs_file_prefetch_impl(
    }
 #endif
 
-#if defined(POSIX_FADV_WILLNEED) && !defined(_WIN32)
+#if defined(POSIX_FADV_WILLNEED) && !defined(_WIN32) \
+      && !defined(VFS_ANDROID_PRE_LOLLIPOP)
    if (stream->fd >= 0)
       posix_fadvise(stream->fd, (off_t)offset, (off_t)len,
             POSIX_FADV_WILLNEED);
@@ -7046,11 +7053,13 @@ static int vfs_copy_open_linux(struct retro_vfs_copy_handle *h)
       h->in_fd = -1;
       return 0;
    }
+#ifndef VFS_ANDROID_PRE_LOLLIPOP
    posix_fadvise(h->in_fd, 0, 0, POSIX_FADV_SEQUENTIAL);
    /* Reserve the extent so the copy lands contiguously; harmless if
     * the file system cannot (FAT, tmpfs). */
    if (h->total > 0)
       posix_fallocate(h->out_fd, 0, (off_t)h->total);
+#endif
    return 1;
 }
 

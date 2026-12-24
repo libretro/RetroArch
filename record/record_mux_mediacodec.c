@@ -23,7 +23,8 @@ typedef media_status_t (*record_mcm_write_fn)(
       AMediaMuxer *, size_t, const uint8_t *, const AMediaCodecBufferInfo *);
 typedef bool (*record_mcm_string_fn)(
       AMediaFormat *, const char *, const char **);
-#if defined(__ANDROID__) && defined(__clang__)
+/* Older NDK headers omit the function declarations below API 21. */
+#if defined(__ANDROID__) && defined(__clang__) && __ANDROID_API__ >= 21
 #define RECORD_MCM_ABI(type, symbol)                                           \
    __extension__ typedef char symbol##_record_abi                              \
          [__builtin_types_compatible_p(type, __typeof__(&symbol)) ? 1 : -1]
