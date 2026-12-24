@@ -890,6 +890,9 @@ struct ozone_handle
       char wrapped[MENU_LABEL_MAX_LENGTH];
    } box_wrap;
 
+   /* The keyboard's text cut at the caret, or at what is shown of it */
+   char osk_head[2048];
+
    /* The menu font path the fonts are built from. ozone_render()
     * watches it alongside the scale factors and rebuilds them in
     * place when it moves. */
@@ -9510,10 +9513,11 @@ OZONE_NOINLINE static void ozone_draw_osk(
    float selection_color[16];
    unsigned cursor_line           = 0;
    size_t cursor_col              = 0;
+   size_t text_len;
    int cursor_x                   = -2;
    retro_time_t current_time      = menu_driver_get_current_time();
-   const char *line               = NULL;
-   const char *next               = NULL;
+   char *line                     = NULL;
+   char *next                     = NULL;
 
    if (current_time - last_time >= INTERVAL_OSK_CURSOR)
    {
@@ -9633,46 +9637,60 @@ OZONE_NOINLINE static void ozone_draw_osk(
 
    if (!draw_placeholder && line_text)
    {
-      char cursor_src[2048];
-      char cursor_message[2048];
-      const char *nl;
+      const char *head = line_text;
+      char *nl;
       size_t ptr = line_cursor;
       size_t wrapped_len;
 
-      if (ptr >= sizeof(cursor_src))
-         ptr = sizeof(cursor_src) - 1;
+      if (ptr >= sizeof(ozone->osk_head))
+         ptr = sizeof(ozone->osk_head) - 1;
 
-      /* word_wrap()/word_wrap_wideglyph() require
-       * non-overlapping source and destination buffers
-       * (in-place use aborts under fortified strlcpy on
-       * macOS and corrupts wide glyphs in the wideglyph
-       * variant), so stage the source separately */
-      memcpy(cursor_src, line_text, ptr);
-      cursor_src[ptr] = '\0';
-      wrapped_len = (ozone->word_wrap)(cursor_message,
-            sizeof(cursor_message),
-            cursor_src,
+      /* The wrap reads to a terminator: the line's own where the caret
+       * is at its end, else a copy cut at the caret. Wrapped where the
+       * whole text goes next. */
+      if (line_text[ptr])
+      {
+         memcpy(ozone->osk_head, line_text, ptr);
+         ozone->osk_head[ptr] = '\0';
+         head = ozone->osk_head;
+      }
+      message[0]  = '\0';
+      wrapped_len = (ozone->word_wrap)(message,
+            sizeof(message),
+            head,
             ptr,
             (video_width - (margin * 2) - (padding * 2)) / ozone->fonts.entries_label.glyph_width,
             ozone->fonts.entries_label.wideglyph_width,
             0);
 
       /* The caret's line and column in one walk of the wrap */
-      line = cursor_message;
-      while ((nl = (const char*)memchr(line, '\n',
-                  wrapped_len - (size_t)(line - cursor_message))))
+      line = message;
+      while ((nl = (char*)memchr(line, '\n',
+                  wrapped_len - (size_t)(line - message))))
       {
          cursor_line++;
          line = nl + 1;
       }
-      cursor_col  = wrapped_len - (size_t)(line - cursor_message);
+      cursor_col  = wrapped_len - (size_t)(line - message);
       cursor_x    = font_driver_get_message_width(ozone->fonts.entries_label.font, line, cursor_col, 1.0f);
    }
 
+   /* The wrap takes only what fits: show that much of a longer text */
+   text_len   = strlen(text);
+   if (text_len >= sizeof(ozone->osk_head))
+   {
+      text_len = sizeof(ozone->osk_head) - 1;
+      while (text_len && ((unsigned char)text[text_len] & 0xC0) == 0x80)
+         text_len--;
+      memcpy(ozone->osk_head, text, text_len);
+      ozone->osk_head[text_len] = '\0';
+      text     = ozone->osk_head;
+   }
+   message[0] = '\0';
    (ozone->word_wrap)(message,
          sizeof(message),
          text,
-         strlen(text),
+         text_len,
          (video_width - (margin * 2) - (padding * 2)) / ozone->fonts.entries_label.glyph_width,
          ozone->fonts.entries_label.wideglyph_width,
          0);
@@ -9687,7 +9705,6 @@ OZONE_NOINLINE static void ozone_draw_osk(
 
    for (line = message; line; line = next ? next + 1 : NULL)
    {
-      char line_buf[2048];
       size_t _len;
 
       next  = strchr(line, '\n');
@@ -9696,11 +9713,9 @@ OZONE_NOINLINE static void ozone_draw_osk(
       if (_len == 0 && !next)
          break;
 
-      if (_len >= sizeof(line_buf))
-         _len = sizeof(line_buf) - 1;
-
-      memcpy(line_buf, line, _len);
-      line_buf[_len] = '\0';
+      /* Drawn where it was wrapped */
+      if (next)
+         *next = '\0';
 
       if (text_selected && !draw_placeholder && _len)
          gfx_display_draw_quad(p_disp, userdata, video_dims,
@@ -9709,13 +9724,13 @@ OZONE_NOINLINE static void ozone_draw_osk(
                      + ozone->fonts.entries_label.line_height
                      - ozone->fonts.entries_label.line_ascender,
                VIDEO_SCALE_PACK(font_driver_get_message_width(
-                     ozone->fonts.entries_label.font, line_buf, _len, 1.0f),
+                     ozone->fonts.entries_label.font, line, _len, 1.0f),
                      ozone->fonts.entries_label.line_ascender),
                video_dims, selection_color, NULL);
 
       gfx_display_draw_text(
             ozone->fonts.entries_label.font,
-            line_buf,
+            line,
             margin
                   + (padding * 2),
             margin
@@ -9736,7 +9751,7 @@ OZONE_NOINLINE static void ozone_draw_osk(
       {
          if (kb_state & INPUT_KEYBOARD_LINE_RTL)
             cursor_x = font_driver_get_caret_x(
-                  ozone->fonts.entries_label.font, line_buf, _len,
+                  ozone->fonts.entries_label.font, line, _len,
                   cursor_col, 1.0f);
          gfx_display_draw_quad(
                p_disp,
@@ -9887,8 +9902,11 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    int x, y;
-   char wrapped_buf[MENU_LABEL_MAX_LENGTH];
-   char *wrapped_message      = wrapped_buf;
+   /* Wrapped where it is kept; a text too long to be kept with it only
+    * borrows the room */
+   char *wrapped_message      = ozone->box_wrap.wrapped;
+   char **lines               = ozone->box_wrap.lines;
+   size_t *line_lengths       = ozone->box_wrap.line_lengths;
    size_t msg_len;
    unsigned columns;
    bool keep_wrap             = false;
@@ -9917,14 +9935,9 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
    bool heading;
    gfx_display_ctx_driver_t
          *dispctx             = p_disp->dispctx;
-   char *lines_buf[256];
-   size_t line_lengths_buf[256];
-   char **lines               = lines_buf;
-   size_t *line_lengths       = line_lengths_buf;
    char *line;
    size_t remaining;
 
-   wrapped_buf[0]             = '\0';
    menu_dialog_get_buttons(menu_st, &buttons);
 
    /* Sanity check */
@@ -9946,9 +9959,6 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
     * font changes */
    if (msg_len < sizeof(ozone->box_wrap.text))
    {
-      wrapped_message = ozone->box_wrap.wrapped;
-      lines           = ozone->box_wrap.lines;
-      line_lengths    = ozone->box_wrap.line_lengths;
       keep_wrap       = true;
       if (     ozone->box_wrap.len             == msg_len
             && ozone->box_wrap.font            == font_data->font
@@ -9967,8 +9977,8 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
 
    if (!line_count)
    {
-      if (keep_wrap)
-         ozone->box_wrap.len = 0;
+      ozone->box_wrap.len = 0;
+      *wrapped_message    = '\0';
       /* Split message into lines */
       remaining = (ozone->word_wrap)(
             wrapped_message,

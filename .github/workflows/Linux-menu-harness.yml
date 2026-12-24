@@ -385,6 +385,8 @@ jobs:
           # The input dialog's caret, at the wrap's line breaks too.
           ./samples/menu/msgbox_layout/msgbox_layout_test xmb caret
           ./samples/menu/msgbox_layout/msgbox_layout_test materialui caret
+          # More typed than Ozone's input dialog has room for.
+          ./samples/menu/msgbox_layout/msgbox_layout_test ozone long_text
           # The input dialog opened again draws only its own text.
           ./samples/menu/msgbox_layout/msgbox_layout_test xmb reopen
           ./samples/menu/msgbox_layout/msgbox_layout_test materialui reopen

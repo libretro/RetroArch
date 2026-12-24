@@ -64,6 +64,9 @@
  *               the caret at the right edge of the letter after the
  *               cursor, at the left end of its line at the line's end
  *
+ *   long_text   Ozone, whose input dialog has a fixed room for text:
+ *               with more than that typed, what fits is drawn
+ *
  *   reopen      XMB and MaterialUI: the search dialog with 40 words
  *               typed, closed and opened again with nothing typed:
  *               each frame of it draws its label and none of the words
@@ -78,6 +81,7 @@
  *        msgbox_layout_test ozone|xmb|materialui heading|heading_wrap
  *        msgbox_layout_test ozone|xmb|materialui heading_none|heading_fit
  *        msgbox_layout_test xmb|materialui caret|heading_osk|reopen
+ *        msgbox_layout_test ozone long_text
  *        msgbox_layout_test rgui redraw
  *
  * Requires a completed non-Qt build, same as the other menu harnesses:
@@ -751,6 +755,36 @@ static bool caret_due(const char *typed, size_t p, unsigned *line,
       return true;
    }
    return false;
+}
+
+/* More typed than the box holds: what fits is drawn, every frame, the
+ * caret at its end or not */
+static void long_text_lane(unsigned w, unsigned h)
+{
+   static char typed[2601];
+   input_driver_state_t *input_st = input_state_get_ptr();
+   size_t k;
+   unsigned i;
+
+   for (k = 0; k + 1 < sizeof(typed); k++)
+      typed[k] = (k % 10 == 9) ? ' ' : 'b';
+   typed[k] = '\0';
+   CHECK(menu_input_dialog_start_search(), "fixture: no input dialog");
+   input_keyboard_line_append(&input_st->keyboard_line, typed, k);
+   input_st->keyboard_line.select_all = false;
+   for (i = 0; i < 2; i++)
+   {
+      size_t shown = 0;
+      input_st->keyboard_line.ptr = i ? 1500 : k;
+      one_frame(w, h);
+      for (k = 0; k < drawn_count; k++)
+         if (!strncmp(drawn[k].text, "bbbbbbbbb", 9))
+            shown++;
+      CHECK(shown > 3, "[long text] %u line(s) of it drawn", (unsigned)shown);
+      k = sizeof(typed) - 1;
+   }
+   menu_input_dialog_end();
+   printf("[long text] drawn past the box's room\n");
 }
 
 static void caret_lane(unsigned w, unsigned h)
@@ -1811,6 +1845,8 @@ int main(int argc, char *argv[])
       ident = driver;
    else
       ident = NULL;
+   if (string_is_equal(which, "long_text") && !string_is_equal(driver, "ozone"))
+      ident = NULL;
    if (     (string_is_equal(which, "caret")
             || string_is_equal(which, "heading_osk")
             || string_is_equal(which, "reopen"))
@@ -1826,6 +1862,7 @@ int main(int argc, char *argv[])
             && !string_is_equal(which, "heading_fit")
             && !string_is_equal(which, "heading_osk")
             && !string_is_equal(which, "caret")
+            && !string_is_equal(which, "long_text")
             && !string_is_equal(which, "reopen")
             && !string_is_equal(which, "redraw")))
    {
@@ -1833,8 +1870,9 @@ int main(int argc, char *argv[])
             "       %s ozone|xmb|materialui heading|heading_wrap\n"
             "       %s ozone|xmb|materialui heading_none|heading_fit\n"
             "       %s xmb|materialui caret|heading_osk|reopen\n"
+            "       %s ozone long_text\n"
             "       %s rgui redraw\n", argv[0], argv[0], argv[0], argv[0],
-            argv[0]);
+            argv[0], argv[0]);
       return 2;
    }
 
@@ -1902,6 +1940,11 @@ int main(int argc, char *argv[])
          heading_fit_lane(1280, 720);
       else if (string_is_equal(which, "heading_osk"))
          heading_osk_lane(1280, 720);
+      else if (string_is_equal(which, "long_text"))
+      {
+         menu_dialog_confirm_clear(menu_st);
+         long_text_lane(640, 480);
+      }
       else if (string_is_equal(which, "reopen"))
       {
          menu_dialog_confirm_clear(menu_st);
