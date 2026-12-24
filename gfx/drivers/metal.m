@@ -5542,118 +5542,42 @@ static void gfx_display_metal_scissor_end(void *data, unsigned video_dims)
  * FONT DRIVER
  */
 
-@interface MetalRaster : NSObject
+typedef struct
 {
-   RARCH_WEAK MetalDriver *_driver;
-   const font_renderer_driver_t *_font_driver;
-   void *_font_data;
-   struct font_atlas *_atlas;
-
+   __unsafe_unretained Context *context;
+   const font_renderer_driver_t *font_driver;
+   void *font_data;
+   struct font_atlas *atlas;
    /* Bytes per atlas coverage sample (1 for A8, 2 for A16) */
-   size_t _esz;
-   id<MTLTexture> _texture;
+   size_t sample_size;
 
-   id<MTLRenderPipelineState> _plasticState;
-   id<MTLRenderPipelineState> _plasticStateF16;
-   id<MTLRenderPipelineState> _state;
-   id<MTLRenderPipelineState> _stateF16; /* the HDR UI overlay's */
-   id<MTLSamplerState> _sampler;
+   __unsafe_unretained id<MTLTexture> texture;
+   __unsafe_unretained id<MTLRenderPipelineState> state;
+   __unsafe_unretained id<MTLRenderPipelineState> state_f16; /* the HDR UI overlay's */
+   __unsafe_unretained id<MTLRenderPipelineState> plastic;
+   __unsafe_unretained id<MTLRenderPipelineState> plastic_f16;
+   __unsafe_unretained id<MTLSamplerState> sampler;
 
-   Context *_context;
-
-   Uniforms _uniforms;
-   BufferRange _range;
-   unsigned _vertices;
-}
-
-@property (readonly) struct font_atlas *atlas;
-@property (nonatomic) bool xmbPlastic;
-
-- (void)deinit;
-- (instancetype)initWithDriver:(MetalDriver *)driver fontPath:(const char *)font_path fontSize:(unsigned)font_size;
-
-- (int)getWidthForMessage:(const char *)msg length:(NSUInteger)length scale:(float)scale;
-- (const struct font_glyph *)getGlyph:(uint32_t)code;
-- (bool)getLineMetrics:(struct font_line_metrics **)metrics;
-@end
-
-@implementation MetalRaster
-
-- (void)deinit
-{
-   if (_font_driver && _font_data)
-      _font_driver->free(_font_data);
-   _font_data   = NULL;
-   _font_driver = NULL;
-}
-
-- (void)dealloc
-{
-   /* Idempotent: metal_raster_font_free already ran deinit on the
-    * normal path; this covers the init-failure path where ARC (or the
-    * MRC release below) tears down a half-constructed instance. */
-   [self deinit];
-#if !__has_feature(objc_arc)
-   [_context release];
-   [(id)_texture release];
-   [(id)_plasticState release];
-   [(id)_plasticStateF16 release];
-   [(id)_state release];
-   [(id)_stateF16 release];
-   [(id)_sampler release];
-   RARCH_SUPER_DEALLOC();
-#endif
-}
-
-- (instancetype)initWithDriver:(MetalDriver *)driver fontPath:(const char *)font_path fontSize:(unsigned)font_size
-{
-   if (self = [super init])
-   {
-      if (driver == nil)
-         RARCH_RETURN_INIT_FAILURE();
-
-      _driver  = driver;
-      _context = RARCH_RETAIN(driver.context);
-      {
-         /* When outputting HDR (scRGB or HDR10), ask the font
-          * renderer for a higher-precision coverage atlas; same
-          * policy as the d3d12 and vulkan drivers. */
-         if (!font_renderer_create_default(
-                  &_font_driver,
-                  &_font_data, font_path, font_size,
-                  _context.hdrEnabled
-                  ? FONT_ATLAS_FORMAT_A16 : FONT_ATLAS_FORMAT_A8))
-            RARCH_RETURN_INIT_FAILURE();
-      }
-
-      _uniforms.projectionMatrix = metal_unit_projection();
-      _atlas  = _font_driver->get_atlas(_font_data);
-      /* The atlas may grow, up to a texture every Metal GPU makes; the
-       * buffer and texture follow it (_followAtlas) */
-      _atlas->max_dims = VIDEO_SCALE_PACK(8192, 8192);
-      if (![self _makeAtlasTexture])
-         RARCH_RETURN_INIT_FAILURE();
-
-      if (![self _initializeState])
-         RARCH_RETURN_INIT_FAILURE();
-   }
-   return self;
-}
+   Uniforms uniforms;
+   BufferRange range;
+   unsigned vertices;
+   bool xmb_plastic;
+} metal_font_t;
 
 /* A texture holding all of the atlas, at its size: at init, and when
  * the atlas has grown. Filled from the CPU while no command buffer
  * names it; a command buffer still drawing from the old one keeps that
  * alive. When the new one cannot be made the old one stays, and the
  * cells it holds keep being uploaded into it. */
-- (bool)_makeAtlasTexture
+static bool metal_font_make_texture(metal_font_t *font)
 {
    id<MTLTexture> texture;
    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
-                                     (_atlas->format == FONT_ATLAS_FORMAT_A16)
+                                     (font->atlas->format == FONT_ATLAS_FORMAT_A16)
                                            ? MTLPixelFormatR16Unorm
                                            : MTLPixelFormatR8Unorm
-                                                                                 width:_atlas->width
-                                                                                height:_atlas->height
+                                                                                 width:font->atlas->width
+                                                                                height:font->atlas->height
                                                                              mipmapped:NO];
    td.usage       = MTLTextureUsageShaderRead;
 #ifdef HAVE_COCOATOUCH
@@ -5661,37 +5585,35 @@ static void gfx_display_metal_scissor_end(void *data, unsigned video_dims)
 #else
    td.storageMode = MTLStorageModeManaged;
 #endif
-   if (!(texture = [_context.device newTextureWithDescriptor:td]))
+   if (!(texture = RARCH_AUTORELEASE_R(
+               [font->context.device newTextureWithDescriptor:td])))
       return false;
-   _esz = (_atlas->format == FONT_ATLAS_FORMAT_A16)
+   font->sample_size = (font->atlas->format == FONT_ATLAS_FORMAT_A16)
          ? sizeof(uint16_t) : sizeof(uint8_t);
-   [texture replaceRegion:MTLRegionMake2D(0, 0, _atlas->width, _atlas->height)
+   [texture replaceRegion:MTLRegionMake2D(0, 0, font->atlas->width, font->atlas->height)
               mipmapLevel:0
-                withBytes:_atlas->buffer
-              bytesPerRow:(NSUInteger)_atlas->width * _esz];
-#if !__has_feature(objc_arc)
-   [(id)_texture release];
-#endif
-   _texture      = texture;
-   _atlas->dirty = false;
+                withBytes:font->atlas->buffer
+              bytesPerRow:(NSUInteger)font->atlas->width * font->sample_size];
+   RARCH_STRUCT_ASSIGN(font->texture, texture);
+   font->atlas->dirty = false;
    return true;
 }
 
 /* Asked for before a message is laid out: when the atlas has grown,
  * the texture is made again at its size before any texture coordinate
  * is taken from it */
-- (void)_followAtlas
+static void metal_font_follow_atlas(metal_font_t *font)
 {
-   _atlas = _font_driver->get_atlas(_font_data);
-   if (     _atlas->width  != _texture.width
-         || _atlas->height != _texture.height)
-      [self _makeAtlasTexture];
+   font->atlas = font->font_driver->get_atlas(font->font_data);
+   if (     font->atlas->width  != font->texture.width
+         || font->atlas->height != font->texture.height)
+      metal_font_make_texture(font);
 }
 
-- (bool)_initializeState
+static bool metal_font_init_state(metal_font_t *font)
 {
    {
-      NSError *err;
+      NSError *err               = nil;
       MTLVertexDescriptor *vd    = RARCH_AUTORELEASE_R([MTLVertexDescriptor new]);
 
       vd.attributes[0].offset    = 0;
@@ -5722,25 +5644,29 @@ static void gfx_display_metal_scissor_end(void *data, unsigned video_dims)
 
       psd.sampleCount                = 1;
       psd.vertexDescriptor           = vd;
-      psd.vertexFunction             = RARCH_AUTORELEASE_R([_context.library newFunctionWithName:@"sprite_vertex"]);
-      psd.fragmentFunction           = RARCH_AUTORELEASE_R([_context.library newFunctionWithName:
-            (_atlas->format == FONT_ATLAS_FORMAT_A16)
+      psd.vertexFunction             = RARCH_AUTORELEASE_R([font->context.library newFunctionWithName:@"sprite_vertex"]);
+      psd.fragmentFunction           = RARCH_AUTORELEASE_R([font->context.library newFunctionWithName:
+            (font->atlas->format == FONT_ATLAS_FORMAT_A16)
                   ? @"sprite_fragment_a16"
                   : @"sprite_fragment_a8"]);
 
       if (!psd.vertexFunction || !psd.fragmentFunction)
-         return NO;
+         return false;
 
-      _state                         = [_context sdrState:psd error:&err];
-      _stateF16                      = [_context twinF16:psd];
-      if (err != nil)
-         return NO;
-      psd.fragmentFunction = RARCH_AUTORELEASE_R([_context.library
+      RARCH_STRUCT_ASSIGN(font->state,
+            RARCH_AUTORELEASE_R([font->context sdrState:psd error:&err]));
+      RARCH_STRUCT_ASSIGN(font->state_f16,
+            RARCH_AUTORELEASE_R([font->context twinF16:psd]));
+      if (!font->state)
+         return false;
+      psd.fragmentFunction = RARCH_AUTORELEASE_R([font->context.library
             newFunctionWithName:@"xmb_font_fragment"]);
       if (psd.fragmentFunction)
       {
-         _plasticState    = [_context sdrState:psd error:&err];
-         _plasticStateF16 = [_context twinF16:psd];
+         RARCH_STRUCT_ASSIGN(font->plastic,
+               RARCH_AUTORELEASE_R([font->context sdrState:psd error:&err]));
+         RARCH_STRUCT_ASSIGN(font->plastic_f16,
+               RARCH_AUTORELEASE_R([font->context twinF16:psd]));
       }
    }
 
@@ -5748,62 +5674,63 @@ static void gfx_display_metal_scissor_end(void *data, unsigned video_dims)
       MTLSamplerDescriptor *sd = RARCH_AUTORELEASE_R([MTLSamplerDescriptor new]);
       sd.minFilter             = MTLSamplerMinMagFilterLinear;
       sd.magFilter             = MTLSamplerMinMagFilterLinear;
-      _sampler                 = [_context.device newSamplerStateWithDescriptor:sd];
+      RARCH_STRUCT_ASSIGN(font->sampler, RARCH_AUTORELEASE_R(
+               [font->context.device newSamplerStateWithDescriptor:sd]));
    }
-   return YES;
+   return true;
 }
 
 /* Copies the atlas's dirty region into the buffer the texture is made
  * on. Whole cells go across, so no texel of a cell's earlier glyph is
  * left beside a smaller one for filtering to pick up. */
-- (void)updateDirty
+static void metal_font_update_dirty(metal_font_t *font)
 {
-   if (_atlas->dirty)
+   if (font->atlas->dirty)
    {
       unsigned i;
-      unsigned n = font_atlas_dirty_rects(_atlas);
+      unsigned n = font_atlas_dirty_rects(font->atlas);
       id<MTLBlitCommandEncoder> bce = nil;
       for (i = 0; i < n; i++)
       {
          unsigned row, xy0, xy1, x0, y0, x1, y1;
          BufferRange range;
          NSUInteger pitch;
-         font_atlas_dirty_rect(_atlas, i, &xy0, &xy1);
+         font_atlas_dirty_rect(font->atlas, i, &xy0, &xy1);
          x0 = VIDEO_SCALE_W(xy0);
          y0 = VIDEO_SCALE_H(xy0);
          x1 = VIDEO_SCALE_W(xy1);
          y1 = VIDEO_SCALE_H(xy1);
          if (     x1 <= x0 || y1 <= y0
-               || x1 > _atlas->width || y1 > _atlas->height)
+               || x1 > font->atlas->width || y1 > font->atlas->height)
             continue;
          /* Within the texture as well: an atlas the texture could not
           * follow is larger than it */
-         if (x1 > _texture.width)
-            x1 = (unsigned)_texture.width;
-         if (y1 > _texture.height)
-            y1 = (unsigned)_texture.height;
+         if (x1 > font->texture.width)
+            x1 = (unsigned)font->texture.width;
+         if (y1 > font->texture.height)
+            y1 = (unsigned)font->texture.height;
          if (x1 <= x0 || y1 <= y0)
             continue;
          /* Staged in this frame's buffer ring and copied in by the blit
           * the frame commits ahead of its drawing: the copy is ordered
           * after the frames still in flight that sample the texture, so
           * a cell a frame in flight draws is never written under it */
-         pitch = ((NSUInteger)(x1 - x0) * _esz + 3) & ~(NSUInteger)3;
-         if (![_context allocRange:&range length:pitch * (y1 - y0)])
+         pitch = ((NSUInteger)(x1 - x0) * font->sample_size + 3) & ~(NSUInteger)3;
+         if (![font->context allocRange:&range length:pitch * (y1 - y0)])
             break;
          for (row = y0; row < y1; row++)
             memcpy((uint8_t *)range.data + (size_t)(row - y0) * pitch,
-                  _atlas->buffer
-                     + ((size_t)row * _atlas->width + x0) * _esz,
-                  (size_t)(x1 - x0) * _esz);
+                  font->atlas->buffer
+                     + ((size_t)row * font->atlas->width + x0) * font->sample_size,
+                  (size_t)(x1 - x0) * font->sample_size);
          if (!bce)
-            bce = [_context.blitCommandBuffer blitCommandEncoder];
+            bce = [font->context.blitCommandBuffer blitCommandEncoder];
          [bce copyFromBuffer:range.buffer
                 sourceOffset:range.offset
            sourceBytesPerRow:pitch
          sourceBytesPerImage:pitch * (y1 - y0)
                   sourceSize:MTLSizeMake(x1 - x0, y1 - y0, 1)
-                   toTexture:_texture
+                   toTexture:font->texture
             destinationSlice:0
             destinationLevel:0
            destinationOrigin:MTLOriginMake(x0, y0, 0)];
@@ -5811,58 +5738,59 @@ static void gfx_display_metal_scissor_end(void *data, unsigned video_dims)
       [bce endEncoding];
       /* Kept dirty while the ring has no room: the cells go next time */
       if (i == n)
-         _atlas->dirty = false;
+         font->atlas->dirty = false;
    }
 }
 
-- (int)getWidthForMessage:(const char *)msg length:(NSUInteger)length scale:(float)scale
+static int metal_raster_font_get_message_width(void *data, const char *msg,
+      size_t msg_len, float scale)
 {
+   metal_font_t *font = (metal_font_t *)data;
    const struct font_glyph* (*get_glyph)(void*, uint32_t);
    const struct font_glyph* glyph_q;
    void *font_data;
-   size_t msg_len = length;
    int width      = 0;
 
-   /* Validate font data before use - can become invalid during
-    * video context reset or if font was freed while in use */
-   if (!_font_driver || !_font_data)
+   if (!font)
       return 0;
 
-   get_glyph = _font_driver->get_glyph;
-   font_data = _font_data;
+   get_glyph = font->font_driver->get_glyph;
+   font_data = font->font_data;
    glyph_q   = get_glyph(font_data, '?');
    /* Every lookup, the fallback glyph's included (it can itself have
     * just been rasterized after eviction), is paired with an update of
     * its cell, so no cell is stranded when an unrelated glyph clears
     * the dirty flag. */
    if (glyph_q)
-      [self updateDirty];
+      metal_font_update_dirty(font);
 #define FONT_MEASURE_DIRTY(glyph) \
-   do { (void)(glyph); [self updateDirty]; } while (0)
+   do { (void)(glyph); metal_font_update_dirty(font); } while (0)
 #define FONT_MEASURE_SUM width
 #include "../font_measure.h"
    return (int)(width * scale);
 }
 
-- (const struct font_glyph *)getGlyph:(uint32_t)code
+static const struct font_glyph *metal_raster_font_get_glyph(
+   void *data, uint32_t code)
 {
+   metal_font_t *font = (metal_font_t *)data;
    const struct font_glyph *glyph;
-   if (!_font_driver || !_font_data)
+   if (!font)
       return NULL;
-   glyph = _font_driver->get_glyph(_font_data, code);
+   glyph = font->font_driver->get_glyph(font->font_data, code);
    if (glyph)
-      [self updateDirty];
+      metal_font_update_dirty(font);
    return glyph;
 }
 
-- (bool)getLineMetrics:(struct font_line_metrics **)metrics
+static bool metal_get_line_metrics(void *data,
+      struct font_line_metrics **metrics)
 {
-   if (_font_driver && _font_data)
-   {
-      _font_driver->get_line_metrics(_font_data, metrics);
-      return true;
-   }
-   return false;
+   metal_font_t *font = (metal_font_t *)data;
+   if (!font)
+      return false;
+   font->font_driver->get_line_metrics(font->font_data, metrics);
+   return true;
 }
 
 static INLINE void write_quad6(SpriteVertex *pv,
@@ -5892,55 +5820,49 @@ static INLINE void write_quad6(SpriteVertex *pv,
    }
 }
 
-- (void)_flush
+static void metal_font_flush(metal_font_t *font)
 {
-   if (_vertices == 0)
+   if (font->vertices == 0)
       return;
 
-   id<MTLRenderCommandEncoder> rce = _context.rce;
+   id<MTLRenderCommandEncoder> rce = font->context.rce;
    [rce pushDebugGroup:@"render fonts"];
 
-   [_context resetRenderViewport:kFullscreenViewport];
-   id<MTLRenderPipelineState> state = (_context.hdrEnabled && _stateF16)
-      ? _stateF16 : _state;
-   if (self.xmbPlastic)
+   [font->context resetRenderViewport:kFullscreenViewport];
+   id<MTLRenderPipelineState> state = (font->context.hdrEnabled && font->state_f16)
+      ? font->state_f16 : font->state;
+   if (font->xmb_plastic)
    {
-      id<MTLRenderPipelineState> plastic = _context.hdrEnabled
-         ? _plasticStateF16 : _plasticState;
+      id<MTLRenderPipelineState> plastic = font->context.hdrEnabled
+         ? font->plastic_f16 : font->plastic;
       if (plastic)
          state = plastic;
    }
    [rce setRenderPipelineState:state];
-   [rce setVertexBytes:&_uniforms length:sizeof(Uniforms) atIndex:BufferIndexUniforms];
-   [rce setVertexBuffer:_range.buffer offset:_range.offset atIndex:BufferIndexPositions];
-   [rce setFragmentTexture:_texture atIndex:TextureIndexColor];
-   [rce setFragmentSamplerState:_sampler atIndex:SamplerIndexDraw];
-   [rce drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:_vertices];
+   [rce setVertexBytes:&font->uniforms length:sizeof(Uniforms) atIndex:BufferIndexUniforms];
+   [rce setVertexBuffer:font->range.buffer offset:font->range.offset atIndex:BufferIndexPositions];
+   [rce setFragmentTexture:font->texture atIndex:TextureIndexColor];
+   [rce setFragmentSamplerState:font->sampler atIndex:SamplerIndexDraw];
+   [rce drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:font->vertices];
    [rce popDebugGroup];
 
-   _vertices = 0;
+   font->vertices = 0;
 }
 
 /* Lays a message out through gfx/font_layout.h, appending its glyph
  * quads to the vertex range; every glyph lookup, the '?' stand-in's
  * included, is paired with an update of that glyph's atlas cell, so a
  * cell is never stranded when a later lookup clears the dirty flag. */
-- (void)renderMessage:(const char *)msg
-               length:(NSUInteger)msg_len
-               height:(unsigned)height
-                scale:(float)scale
-               xScale:(float)x_scale
-                color:(vector_float4)color
-                 posX:(float)posX
-                 posY:(float)posY
-              aligned:(unsigned)aligned
+static void metal_font_lay_out(metal_font_t *font,
+      const char *msg, size_t msg_len, unsigned width, unsigned height,
+      float scale, float x_scale, const float *rgba,
+      float posX, float posY, unsigned aligned)
 {
    float line_height;
    float inv_tex_size_x;
    float inv_tex_size_y;
    float inv_win_width;
    float inv_win_height;
-   float rgba[4];
    uint64_t packed;
    float full_w;
    unsigned full_h;
@@ -5952,40 +5874,31 @@ static INLINE void write_quad6(SpriteVertex *pv,
    int x                                  = 0;
    int y                                  = 0;
 
-   /* Validate font data before use - can become invalid during
-    * video context reset or if font was freed while in use */
-   if (!_font_driver || !_font_data)
-      return;
+   metal_font_follow_atlas(font);
 
-   [self _followAtlas];
-
-   get_glyph        = _font_driver->get_glyph;
-   font_data        = _font_data;
-   _font_driver->get_line_metrics(_font_data, &line_metrics);
+   get_glyph        = font->font_driver->get_glyph;
+   font_data        = font->font_data;
+   font->font_driver->get_line_metrics(font->font_data, &line_metrics);
    line_height      = line_metrics->height * scale / height;
 
-   rgba[0]          = color.x;
-   rgba[1]          = color.y;
-   rgba[2]          = color.z;
-   rgba[3]          = color.w;
    packed           = rgba16_pack(rgba);
-   full_w           = VIDEO_SCALE_W(_driver.viewport->full_dims) / x_scale;
-   full_h           = VIDEO_SCALE_H(_driver.viewport->full_dims);
-   inv_tex_size_x   = 1.0f / _texture.width;
-   inv_tex_size_y   = 1.0f / _texture.height;
+   full_w           = width / x_scale;
+   full_h           = height;
+   inv_tex_size_x   = 1.0f / font->texture.width;
+   inv_tex_size_y   = 1.0f / font->texture.height;
    inv_win_width    = 1.0f / full_w;
    inv_win_height   = 1.0f / full_h;
 
    glyph_q          = get_glyph(font_data, '?');
    if (glyph_q)
-      [self updateDirty];
+      metal_font_update_dirty(font);
 
-   v                = (SpriteVertex *)_range.data + _vertices;
+   v                = (SpriteVertex *)font->range.data + font->vertices;
 
 #define FONT_LAYOUT_ALIGNED (aligned == TEXT_ALIGN_RIGHT \
       || aligned == TEXT_ALIGN_CENTER)
 #define FONT_LAYOUT_DIRTY(glyph) \
-   do { (void)(glyph); [self updateDirty]; } while (0)
+   do { (void)(glyph); metal_font_update_dirty(font); } while (0)
 #define FONT_LAYOUT_LINE(line, line_width, count, bytes) \
    do \
    { \
@@ -6017,127 +5930,10 @@ static INLINE void write_quad6(SpriteVertex *pv,
             g_w * inv_tex_size_x, \
             g_h * inv_tex_size_y, \
             packed); \
-      _vertices += 6; \
+      font->vertices += 6; \
       v         += 6; \
    } while (0)
 #include "../font_layout.h"
-}
-
-- (void)renderMessage:(const char *)msg
-               length:(NSUInteger)msg_len
-                width:(unsigned)width
-               height:(unsigned)height
-               params:(const struct font_params *)params
-{
-   font_params_resolved_t rp;
-   float x, y, scale, drop_mod, drop_alpha;
-   int drop_x, drop_y;
-   enum text_alignment text_align;
-   vector_float4 color;
-
-   if (!msg || !*msg)
-      return;
-
-   font_driver_resolve_params(params, &rp);
-   x           = rp.x;
-   y           = rp.y;
-   scale       = rp.scale;
-   text_align  = rp.text_align;
-   drop_x      = rp.drop_x;
-   drop_y      = rp.drop_y;
-   drop_mod    = rp.drop_mod;
-   drop_alpha  = rp.drop_alpha;
-   {
-      const float *c = rp.color_hp ? rp.color_hp : rp.color;
-      color          = simd_make_float4(c[0], c[1], c[2], c[3]);
-   }
-
-
-   @autoreleasepool
-   {
-      size_t max_glyphs = strlen(msg);
-      if (drop_x || drop_y)
-         max_glyphs *= 2;
-
-      NSUInteger needed = max_glyphs * 6 * sizeof(SpriteVertex);
-      if (![_context allocRange:&_range length:needed])
-         return;
-
-      _vertices = 0;
-
-      if (drop_x || drop_y)
-      {
-         vector_float4 color_dark;
-         color_dark.x = color.x * drop_mod;
-         color_dark.y = color.y * drop_mod;
-         color_dark.z = color.z * drop_mod;
-         color_dark.w = color.w * drop_alpha;
-
-         [self renderMessage:msg
-                      length:msg_len
-                      height:height
-                       scale:scale
-                      xScale:rp.x_scale
-                       color:color_dark
-                        posX:x + scale * drop_x * rp.x_scale / width
-                        posY:y + scale * drop_y / height
-                     aligned:text_align];
-      }
-
-      [self renderMessage:msg
-                   length:msg_len
-                   height:height
-                    scale:scale
-                   xScale:rp.x_scale
-                    color:color
-                     posX:x
-                     posY:y
-                  aligned:text_align];
-
-      [self _flush];
-   }
-}
-
-@end
-
-static void *metal_raster_font_init(void *data,
-      const char *font_path, float font_size,
-      bool is_threaded)
-{
-   @autoreleasepool
-   {
-      MetalRaster *r = [[MetalRaster alloc] initWithDriver:(__bridge MetalDriver *)data fontPath:font_path fontSize:(unsigned)font_size];
-
-      if (!r)
-         return NULL;
-
-      return RARCH_BRIDGE_RETAINED(RARCH_AUTORELEASE_R(r));
-   }
-}
-
-static void metal_raster_font_free(void *data, bool is_threaded)
-{
-   @autoreleasepool
-   {
-      MetalRaster *r = RARCH_BRIDGE_TRANSFER(MetalRaster *, data);
-
-      [r deinit];
-      r = nil;
-   }
-}
-
-static int metal_raster_font_get_message_width(void *data, const char *msg,
-      size_t msg_len, float scale)
-{
-   MetalRaster *r = (__bridge MetalRaster *)data;
-   return [r getWidthForMessage:msg length:(unsigned)msg_len scale:scale];
-}
-
-static void metal_raster_font_bind_block(void *data, void *userdata)
-{
-   MetalRaster *r = (__bridge MetalRaster *)data;
-   video_font_raster_block_t *block = (video_font_raster_block_t*)userdata;
-   r.xmbPlastic = block && block->xmb_plastic;
 }
 
 static void metal_raster_font_render_msg(
@@ -6145,29 +5941,103 @@ static void metal_raster_font_render_msg(
       void *data, const char *msg, size_t msg_len,
       const struct font_params *params)
 {
-   MetalRaster *r       = (__bridge MetalRaster *)data;
-   MetalDriver *d       = (__bridge MetalDriver *)userdata;
-   video_viewport_t *vp = [d viewport];
-   unsigned width       = VIDEO_SCALE_W(vp->full_dims);
-   unsigned height      = VIDEO_SCALE_H(vp->full_dims);
-   [r renderMessage:msg length:msg_len width:width height:height
-             params:params];
+   font_params_resolved_t rp;
+   size_t max_glyphs;
+   const float *color;
+   metal_font_t *font = (metal_font_t *)data;
+   unsigned dims      = ((__bridge MetalDriver *)userdata).viewport->full_dims;
+   unsigned width     = VIDEO_SCALE_W(dims);
+   unsigned height    = VIDEO_SCALE_H(dims);
+
+   if (!font || !msg || !*msg)
+      return;
+
+   font_driver_resolve_params(params, &rp);
+   color      = rp.color_hp ? rp.color_hp : rp.color;
+   max_glyphs = strlen(msg);
+   if (rp.drop_x || rp.drop_y)
+      max_glyphs *= 2;
+
+   @autoreleasepool
+   {
+      if (![font->context allocRange:&font->range
+            length:max_glyphs * 6 * sizeof(SpriteVertex)])
+         return;
+
+      font->vertices = 0;
+
+      if (rp.drop_x || rp.drop_y)
+      {
+         float dark[4];
+         dark[0] = color[0] * rp.drop_mod;
+         dark[1] = color[1] * rp.drop_mod;
+         dark[2] = color[2] * rp.drop_mod;
+         dark[3] = color[3] * rp.drop_alpha;
+         metal_font_lay_out(font, msg, msg_len, width, height, rp.scale,
+               rp.x_scale, dark,
+               rp.x + rp.scale * rp.drop_x * rp.x_scale / width,
+               rp.y + rp.scale * rp.drop_y / height, rp.text_align);
+      }
+      metal_font_lay_out(font, msg, msg_len, width, height, rp.scale,
+            rp.x_scale, color, rp.x, rp.y, rp.text_align);
+      metal_font_flush(font);
+   }
 }
 
-static const struct font_glyph *metal_raster_font_get_glyph(
-   void *data, uint32_t code)
+static void metal_raster_font_free(void *data, bool is_threaded)
 {
-   MetalRaster *r = (__bridge MetalRaster *)data;
-   return [r getGlyph:code];
+   metal_font_t *font = (metal_font_t *)data;
+   if (!font)
+      return;
+   if (font->font_driver && font->font_data)
+      font->font_driver->free(font->font_data);
+   RARCH_STRUCT_ASSIGN(font->texture, nil);
+   RARCH_STRUCT_ASSIGN(font->state, nil);
+   RARCH_STRUCT_ASSIGN(font->state_f16, nil);
+   RARCH_STRUCT_ASSIGN(font->plastic, nil);
+   RARCH_STRUCT_ASSIGN(font->plastic_f16, nil);
+   RARCH_STRUCT_ASSIGN(font->sampler, nil);
+   free(font);
 }
 
-static bool metal_get_line_metrics(void *data,
-      struct font_line_metrics **metrics)
+static void *metal_raster_font_init(void *data,
+      const char *font_path, float font_size,
+      bool is_threaded)
 {
-   MetalRaster *r = (__bridge MetalRaster *)data;
-   if (r)
-      return [r getLineMetrics:metrics];
-   return false;
+   MetalDriver *md    = (__bridge MetalDriver *)data;
+   metal_font_t *font = md ? (metal_font_t *)calloc(1, sizeof(*font)) : NULL;
+
+   if (!font)
+      return NULL;
+   @autoreleasepool
+   {
+      font->context                   = md.context;
+      font->uniforms.projectionMatrix = metal_unit_projection();
+      /* When outputting HDR (scRGB or HDR10), ask the font
+       * renderer for a higher-precision coverage atlas; same
+       * policy as the d3d12 and vulkan drivers. */
+      if (font_renderer_create_default(&font->font_driver, &font->font_data,
+               font_path, (unsigned)font_size, font->context.hdrEnabled
+               ? FONT_ATLAS_FORMAT_A16 : FONT_ATLAS_FORMAT_A8))
+      {
+         font->atlas = font->font_driver->get_atlas(font->font_data);
+         /* The atlas may grow, up to a texture every Metal GPU makes; the
+          * buffer and texture follow it (metal_font_follow_atlas) */
+         font->atlas->max_dims = VIDEO_SCALE_PACK(8192, 8192);
+         if (metal_font_make_texture(font) && metal_font_init_state(font))
+            return font;
+      }
+   }
+   metal_raster_font_free(font, is_threaded);
+   return NULL;
+}
+
+static void metal_raster_font_bind_block(void *data, void *userdata)
+{
+   metal_font_t *font               = (metal_font_t *)data;
+   video_font_raster_block_t *block = (video_font_raster_block_t*)userdata;
+   if (font)
+      font->xmb_plastic = block && block->xmb_plastic;
 }
 
 /*
