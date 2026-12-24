@@ -15,7 +15,7 @@ the driver down a different upload path:
   threaded         the threaded wrapper's copy of the frame
 
 Needs Xvfb (xvfb-run) and a software GL (Mesa llvmpipe).
-Usage: gl1_upload_test.py path/to/retroarch
+Usage: gl1_upload_test.py path/to/retroarch [gl1|gl|glcore]
 """
 
 import os
@@ -99,14 +99,14 @@ def read_png(path):
     return width, height, rows
 
 
-def run(retroarch, name, fmt, env_extra, resize, threaded=False):
+def run(retroarch, name, fmt, env_extra, resize, threaded=False, driver="gl1"):
     d = tempfile.mkdtemp(prefix="gl1_upload_")
     try:
         shot = os.path.join(d, "shot.png")
         cfg  = os.path.join(d, "retroarch.cfg")
         with open(cfg, "w") as f:
             f.write("\n".join([
-                'video_driver = "gl1"',
+                'video_driver = "%s"' % driver,
                 'video_threaded = "%s"' % ("true" if threaded else "false"),
                 'video_smooth = "false"',
                 'video_scale = "1.000000"',
@@ -170,7 +170,10 @@ def run(retroarch, name, fmt, env_extra, resize, threaded=False):
 
 
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit(__doc__)
+    driver = sys.argv[2] if len(sys.argv) == 3 else "gl1"
+    if driver not in ("gl1", "gl", "glcore"):
         raise SystemExit(__doc__)
     retroarch = os.path.abspath(sys.argv[1])
     no_bgra   = {"MESA_EXTENSION_OVERRIDE": "-GL_EXT_bgra"}
@@ -187,13 +190,15 @@ def main():
     ]
     ok = True
     for name, fmt, env, resize in cases:
-        ok = run(retroarch, name, fmt, env, resize) and ok
+        if driver != "gl1" and env:
+            continue
+        ok = run(retroarch, name, fmt, env, resize, driver=driver) and ok
     # A worker screenshot redraws the retained texture without a new
     # source frame. Exercise both stable and respecified storage.
     for fmt in ("8888", "565"):
         for resize in (False, True):
             name = fmt + " threaded" + (" resize" if resize else "")
-            ok = run(retroarch, name, fmt, {}, resize, True) and ok
+            ok = run(retroarch, name, fmt, {}, resize, True, driver) and ok
     sys.exit(0 if ok else 1)
 
 

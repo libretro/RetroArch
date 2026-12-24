@@ -17,6 +17,7 @@ typedef struct
 typedef struct
 {
    void *renderchain_data;
+   struct resource *read_surface;
    struct { void *buffer, *decl; } menu_display;
 } d3d8_video_t;
 
@@ -44,6 +45,7 @@ static void release_texture(struct resource *resource)
       retired_before_release++;
    release(resource);
 }
+#define IDirect3DSurface8_Release(p) release(p)
 #define IDirect3DTexture8_UnlockRect(p, level) unlock(p)
 #define IDirect3DTexture8_Release(p) release_texture(p)
 #define IDirect3DVertexBuffer8_Release(p) release(p)
@@ -53,12 +55,14 @@ int main(void)
 {
    unsigned mask;
    d3d8_deinitialize(NULL);
-   for (mask = 0; mask < 16; mask++)
+   for (mask = 0; mask < 32; mask++)
    {
       struct resource texture = { 0 }, vertex = { 0 }, menu = { 0 }, replacement = { 0 };
+      struct resource readback = { 0 };
       d3d8_video_t video;
       d3d8_renderchain_t *chain = NULL;
       memset(&video, 0, sizeof(video));
+      video.read_surface = (mask & 16) ? &readback : NULL;
       if (mask & 8)
       {
          chain = (d3d8_renderchain_t*)calloc(1, sizeof(*chain));
@@ -75,6 +79,7 @@ int main(void)
       CHECK(video.menu_display.buffer == NULL && video.menu_display.decl == NULL);
       /* Restore releases resources; a failed reset releases them again. */
       d3d8_deinitialize(&video);
+      CHECK(!video.read_surface && readback.releases == ((mask & 16) ? 1U : 0U));
       CHECK(texture.releases == ((mask & 8) && (mask & 1) ? 1U : 0U));
       CHECK(vertex.releases == ((mask & 8) && (mask & 2) ? 1U : 0U));
       CHECK(menu.releases == ((mask & 4) ? 1U : 0U));

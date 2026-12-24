@@ -221,7 +221,7 @@ struct gl2
    const gfx_ctx_driver_t *ctx_driver;
    void *empty_buf;
    void *conv_buffer;
-   void *readback_buffer_screenshot;
+   struct gl_capture *capture;
    const float *vertex_ptr;
    const float *white_color_ptr;
    float *overlay_vertex_coord;

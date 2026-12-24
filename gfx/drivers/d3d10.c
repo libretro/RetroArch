@@ -6301,26 +6301,25 @@ static void d3d10_record_capture(d3d10_video_t *d3d10)
    back_buffer->lpVtbl->GetDesc(back_buffer, &desc);
    dims = VIDEO_SCALE_PACK(desc.Width, desc.Height);
 
-   if (     !d3d10->record.enable
-         || d3d10->record.dims   != dims
-         || d3d10->record.format != desc.Format)
-   {
-      unsigned i;
+   if (d3d10->record.enable && (d3d10->record.dims != dims
+            || d3d10->record.format != desc.Format))
       d3d10_record_free(d3d10);
+
+   /* A screenshot needs just one staging texture. Grow the ring only
+    * as recording reaches each slot. */
+   if (!d3d10->record.staging[d3d10->record.index])
+   {
       desc.Usage          = D3D10_USAGE_STAGING;
       desc.BindFlags      = 0;
       desc.CPUAccessFlags = D3D10_CPU_ACCESS_READ;
       desc.MiscFlags      = 0;
-      for (i = 0; i < D3D10_RECORD_RING; i++)
+      if (FAILED(d3d10->device->lpVtbl->CreateTexture2D(d3d10->device,
+                  &desc, NULL, &d3d10->record.staging[d3d10->record.index])))
       {
-         if (FAILED(d3d10->device->lpVtbl->CreateTexture2D(d3d10->device,
-                     &desc, NULL, &d3d10->record.staging[i])))
-         {
-            RARCH_ERR("[D3D10] Recording staging texture failed.\n");
-            d3d10_record_free(d3d10);
-            Release(back_buffer);
-            return;
-         }
+         RARCH_ERR("[D3D10] Recording staging texture failed.\n");
+         d3d10_record_free(d3d10);
+         Release(back_buffer);
+         return;
       }
       d3d10->record.dims   = dims;
       d3d10->record.format = desc.Format;
@@ -6342,7 +6341,7 @@ static bool d3d10_gfx_read_viewport(void* data, uint8_t* buffer, bool is_idle)
    D3D10_TEXTURE2D_DESC desc;
    D3D10_MAPPED_TEXTURE2D mapped;
    const uint8_t *src;
-   unsigned slot, x, y;
+   unsigned slot, x, y, read_dims;
    unsigned vp_x, vp_y, vp_width, vp_height, full_w, full_h;
    bool wait;
    bool ret = true;
@@ -6363,9 +6362,16 @@ static bool d3d10_gfx_read_viewport(void* data, uint8_t* buffer, bool is_idle)
       /* A screenshot: the frame drawn again, its back buffer copied
        * before Present; idle, the back buffer as it stands. That copy
        * is waited for. */
+      read_dims = d3d10->vp.dims;
       d3d10->flags |= D3D10_ST_FLAG_READBACK_PENDING;
       if (!is_idle)
          video_driver_cached_frame();
+      /* A redraw can resize the viewport after the caller allocated its buffer. */
+      if (d3d10->vp.dims != read_dims)
+      {
+         d3d10->flags &= ~D3D10_ST_FLAG_READBACK_PENDING;
+         return false;
+      }
       if (d3d10->flags & D3D10_ST_FLAG_READBACK_PENDING)
       {
          d3d10->flags &= ~D3D10_ST_FLAG_READBACK_PENDING;

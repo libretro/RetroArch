@@ -125,6 +125,12 @@ typedef struct d3d8_video
    LPDIRECT3DDEVICE8 dev;
    LPDIRECT3D8 d3d8;
    D3DVIEWPORT8 out_vp;
+#ifndef _XBOX
+   LPDIRECT3DSURFACE8 read_surface;
+   unsigned read_width, read_height;
+   bool read_recording;
+   D3DFORMAT read_format;
+#endif
 
    char *shader_path;
 
@@ -2021,6 +2027,13 @@ static void d3d8_deinitialize(d3d8_video_t *d3d)
    d3d8_renderchain_t *chain = NULL;
    if (!d3d)
       return;
+#ifndef _XBOX
+   if (d3d->read_surface)
+   {
+      IDirect3DSurface8_Release(d3d->read_surface);
+      d3d->read_surface = NULL;
+   }
+#endif
    chain                     = (d3d8_renderchain_t*)d3d->renderchain_data;
 #ifdef D3D8_VIEWS
    /* The canvas is in the default pool, which a reset drops. */
@@ -3675,6 +3688,14 @@ static bool d3d8_frame(void *data, const void *frame,
    bool views_ui                       = false;
 #endif
 
+#ifndef _XBOX
+   d3d->read_recording = video_info->gpu_recording;
+   if (!d3d->read_recording && d3d->read_surface)
+   {
+      IDirect3DSurface8_Release(d3d->read_surface);
+      d3d->read_surface = NULL;
+   }
+#endif
    if (!frame
 #ifdef D3D8_VIEWS
          /* Drawn again from the views' textures when it moved them */
@@ -3956,10 +3977,26 @@ static bool d3d8_read_viewport(void *data, uint8_t *buffer, bool is_idle)
       d3d8_set_world(d3d->dev, (const D3DMATRIX*)&d3d->mvp_rotate);
       d3d8_draw_frame(d3d, d3d->dev, chain);
    }
-   if (     SUCCEEDED(IDirect3DSurface8_GetDesc(back, &desc))
-         && SUCCEEDED(IDirect3DDevice8_CreateImageSurface(d3d->dev,
-               desc.Width, desc.Height, desc.Format, &surf))
-         && SUCCEEDED(IDirect3DDevice8_CopyRects(d3d->dev, back, NULL, 0,
+   if (FAILED(IDirect3DSurface8_GetDesc(back, &desc)))
+      goto end;
+   /* Recording consumes one image per frame. Only its layout matters,
+    * since LockRect supplies the current pitch. */
+   surf = d3d->read_surface;
+   if (!surf || d3d->read_width != desc.Width
+         || d3d->read_height != desc.Height || d3d->read_format != desc.Format)
+   {
+      if (surf)
+         IDirect3DSurface8_Release(surf);
+      d3d->read_surface = NULL;
+      if (FAILED(IDirect3DDevice8_CreateImageSurface(d3d->dev,
+                  desc.Width, desc.Height, desc.Format, &surf)))
+         goto end;
+      d3d->read_surface = surf;
+      d3d->read_width   = desc.Width;
+      d3d->read_height  = desc.Height;
+      d3d->read_format  = desc.Format;
+   }
+   if (     SUCCEEDED(IDirect3DDevice8_CopyRects(d3d->dev, back, NULL, 0,
                surf, NULL))
          && SUCCEEDED(IDirect3DSurface8_LockRect(surf, &lr, NULL,
                D3DLOCK_READONLY)))
@@ -4000,8 +4037,12 @@ static bool d3d8_read_viewport(void *data, uint8_t *buffer, bool is_idle)
       IDirect3DSurface8_UnlockRect(surf);
       ok = true;
    }
-   if (surf)
-      IDirect3DSurface8_Release(surf);
+end:
+   if (d3d->read_surface && (!ok || !d3d->read_recording))
+   {
+      IDirect3DSurface8_Release(d3d->read_surface);
+      d3d->read_surface = NULL;
+   }
    IDirect3DSurface8_Release(back);
    return ok;
 }

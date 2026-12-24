@@ -176,6 +176,10 @@ typedef struct d3d9_video
    /* A screenshot's surface, while the frame it is of is drawn again:
     * see d3d9_read_dest_take(). Borrowed from read_viewport. */
    LPDIRECT3DSURFACE9 read_dest;
+   /* Owned between recording frames, never across a device reset. */
+   LPDIRECT3DSURFACE9 read_surface;
+   unsigned read_dims;
+   bool read_recording;
    float translate_x;
    float translate_y;
 
@@ -391,6 +395,34 @@ static INLINE void d3d9_ortho_pixels(float *ortho, unsigned vp_dims,
    ortho[15]                = 1.0f;
    ortho[columns ? 3 : 12]  = move_x;
    ortho[columns ? 7 : 13]  = move_y;
+}
+
+static INLINE void d3d9_read_surface_free(d3d9_video_t *d3d)
+{
+   if (d3d->read_surface)
+      IDirect3DSurface9_Release(d3d->read_surface);
+   d3d->read_surface = NULL;
+}
+
+/* The caller owns the surface during a possible cached redraw. That
+ * redraw can reset the device and release the driver's cached resources. */
+static INLINE LPDIRECT3DSURFACE9 d3d9_read_surface_take(d3d9_video_t *d3d,
+      D3DFORMAT format)
+{
+   LPDIRECT3DSURFACE9 surface = NULL;
+   unsigned dims = d3d->vp.full_dims;
+   if (d3d->read_surface && d3d->read_dims == dims)
+   {
+      surface = d3d->read_surface;
+      d3d->read_surface = NULL;
+      return surface;
+   }
+   d3d9_read_surface_free(d3d);
+   if (FAILED(IDirect3DDevice9_CreateOffscreenPlainSurface(d3d->dev,
+               VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), format,
+               D3DPOOL_SYSTEMMEM, &surface, NULL)))
+      return NULL;
+   return surface;
 }
 
 /* Copies the back buffer for the read_viewport that asked for this frame,

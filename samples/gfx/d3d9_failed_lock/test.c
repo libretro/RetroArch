@@ -34,7 +34,9 @@ struct shader_pass
 typedef struct
 {
    LPDIRECT3DDEVICE9 dev;
-   LPDIRECT3DSURFACE9 read_dest;
+   LPDIRECT3DSURFACE9 read_dest, read_surface;
+   unsigned read_dims;
+   bool read_recording;
    struct menu { LPDIRECT3DTEXTURE9 tex; float alpha_mod; } *menu;
    struct { unsigned full_dims; } vp;
    struct { unsigned X,Y,Width,Height; } out_vp;
@@ -67,7 +69,9 @@ static void release(LPDIRECT3DTEXTURE9 t) { assert(t->refs); t->refs--; }
 #define IDirect3DSurface9_Release release
 static int acquire(LPDIRECT3DSURFACE9 *out, LPDIRECT3DSURFACE9 t) { t->refs++; *out=t; return 0; }
 #define IDirect3DDevice9_GetBackBuffer(d,a,b,c,out) acquire(out,&back_surface)
-#define IDirect3DDevice9_CreateOffscreenPlainSurface(d,w,h,f,p,out,s) acquire(out,&read_surface)
+static unsigned creates;
+#define INLINE
+#define IDirect3DDevice9_CreateOffscreenPlainSurface(d,w,h,f,p,out,s) ((void)(f), creates++, acquire(out,&read_surface))
 static bool d3d9_hlsl_device_get_render_target_data(LPDIRECT3DDEVICE9 d, LPDIRECT3DSURFACE9 a, LPDIRECT3DSURFACE9 b)
 { (void)d; (void)a; (void)b; return true; }
 #define IDirect3DSurface9_LockRect(t,r,rect,flags) d3d9_tex_lock(t,0,r,rect,flags)
@@ -85,8 +89,6 @@ static void upload_menu(d3d9_video_t *d3d, unsigned dims, bool rgb32, float alph
 #include "texture.inc"
 /* A screenshot asks for its frame again; the frame takes the copy where
  * @redraw_copies, as d3d9_read_dest_take() does before Present. */
-static struct { uint8_t *record_gpu_buffer; } video_state;
-#define video_state_get_ptr() (&video_state)
 static d3d9_video_t *redraw_drv;
 static unsigned redraws, redraw_copies;
 static void video_driver_cached_frame(void)
@@ -150,8 +152,16 @@ int main(void)
    redraw_copies=1; assert(d3d9_hlsl_read_viewport(&drv,out,false));
    assert(redraws==3 && !drv.read_dest && back_surface.refs==0);
    assert(d3d9_hlsl_read_viewport(&drv,out,true) && redraws==3);
-   video_state.record_gpu_buffer=out; assert(d3d9_hlsl_read_viewport(&drv,out,false));
-   assert(redraws==3 && !drv.read_dest && read_surface.refs==0);
+   drv.read_recording=true; assert(d3d9_hlsl_read_viewport(&drv,out,false));
+   assert(redraws==3 && !drv.read_dest && read_surface.refs==1);
+   mode=creates;
+   assert(d3d9_hlsl_read_viewport(&drv,out,false) && creates==mode);
+   drv.vp.full_dims=VIDEO_SCALE_PACK(3,2);
+   assert(d3d9_hlsl_read_viewport(&drv,out,false) && creates==mode+1);
+   assert(read_surface.refs==1);
+   d3d9_read_surface_free(&drv);
+   d3d9_read_surface_free(&drv);
+   assert(read_surface.refs==0);
    release(menu.tex); assert(tex.refs==0);
    puts("D3D9 failed locks: vertex retry, 16/32-bit menu, texture cleanup and readback PASS");
    return 0;

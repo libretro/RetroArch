@@ -7534,6 +7534,7 @@ static void d3d9_hlsl_hw_init(d3d9_video_t *d3d, const video_info_t *info)
 
 static void d3d9_hlsl_deinitialize(d3d9_video_t *d3d)
 {
+   d3d9_read_surface_free(d3d);
    d3d9_tex_unbind_all(d3d->dev);
 
 #ifdef D3D9_VIEWS
@@ -8871,6 +8872,10 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
    bool views_ui                       = false;
 #endif
 
+   d3d->read_recording = video_info->gpu_recording;
+   if (!d3d->read_recording && d3d->read_surface)
+      d3d9_read_surface_free(d3d);
+
 #ifdef D3D9_VIEWS
    /* Without one, the views may be drawn again from their texture */
    redraw = !frame && d3d9_hlsl_views_redraw(d3d, video_info, dims);
@@ -10032,25 +10037,20 @@ static bool d3d9_hlsl_read_viewport(void *data, uint8_t *buffer, bool is_idle)
    bool ret                  = true;
    d3d9_video_t *d3d         = (d3d9_video_t*)data;
    LPDIRECT3DDEVICE9 d3dr    = d3d->dev;
+   bool recording            = d3d->read_recording;
    unsigned width            = VIDEO_SCALE_W(d3d->vp.full_dims);
    unsigned height           = VIDEO_SCALE_H(d3d->vp.full_dims);
 
    /* The back buffer, not render target 0: a hardware core may have
     * left its own bound */
-   if (     !d3dr
-         || !SUCCEEDED(IDirect3DDevice9_CreateOffscreenPlainSurface(d3dr,
-               width, height,
-               (D3DFORMAT)D3D9_XRGB8888_FORMAT, D3DPOOL_SYSTEMMEM,
-               (LPDIRECT3DSURFACE9*)&dest, NULL)))
-   {
-      ret = false;
-      goto end;
-   }
+   if (!d3dr || !(dest = d3d9_read_surface_take(d3d,
+               (D3DFORMAT)D3D9_XRGB8888_FORMAT)))
+      return false;
 
    /* A screenshot: the frame drawn again, without the menu, and copied
     * before Present. Not for a recorder, which reads every frame. */
    d3d->read_dest = dest;
-   if (!is_idle && !video_state_get_ptr()->record_gpu_buffer)
+   if (!is_idle && !recording)
       video_driver_cached_frame();
    d3dr           = d3d->dev;
 
@@ -10101,7 +10101,12 @@ end:
    d3d->read_dest = NULL;
    if (target)
       IDirect3DSurface9_Release(target);
-   if (dest)
+   if (ret && recording)
+   {
+      d3d->read_surface = dest;
+      d3d->read_dims    = d3d->vp.full_dims;
+   }
+   else
       IDirect3DSurface9_Release(dest);
    return ret;
 }

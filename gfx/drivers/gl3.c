@@ -41,6 +41,7 @@
 #include <gfx/gl_capabilities.h>
 #include <gfx/video_frame.h>
 #include <glsym/glsym.h>
+#include "../common/gl_capture.h"
 #include <string/stdstring.h>
 #include <retro_math.h>
 #include "../common/video_mvp.h"
@@ -377,7 +378,7 @@ typedef struct gl3
    uint16_t *overlay_color_coord; /* UNORM16 r, g, b, a per vertex */
    GLsync fences[GL_CORE_NUM_FENCES];
    GLsync pbo_readback_sync[GL_CORE_NUM_PBOS];
-   void *readback_buffer_screenshot;
+   struct gl_capture *capture;
    struct scaler_ctx pbo_readback_scaler;
 
    video_info_t video_info;
@@ -5767,8 +5768,29 @@ static bool gl3_read_viewport_hdr(void *data, uint16_t *buffer,
    return true;
 }
 
-/* bgrx: write bottom-up 32-bit BGRX (read_viewport_bgrx) instead of
- * bottom-up BGR24. */
+static void gl3_capture_viewport(gl3_t *gl)
+{
+   glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+   glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+   /* Under scRGB output, read the SDR offscreen instead of the
+    * encoded FP16 backbuffer: it holds the exact pre-encode frame,
+    * so SDR screenshots are roundtrip-free (no paper-white /
+    * gamma / gamut inversion at all -- the other HDR drivers can
+    * only approximate this with a tonemap). */
+   if (gl->scrgb.active && gl->scrgb.fbo
+         && !gl->video_info.source_hdr10)
+      glBindFramebuffer(GL_READ_FRAMEBUFFER, gl->scrgb.fbo);
+#ifndef HAVE_OPENGLES
+   else
+      glReadBuffer(GL_BACK);
+#endif
+   gl_capture_pixels(gl->capture, gl->vp.pos, gl->vp.dims, gl->video_dims);
+   if (gl->scrgb.active && gl->scrgb.fbo
+         && !gl->video_info.source_hdr10)
+      glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+}
+
+/* bgrx selects bottom-up BGRX instead of bottom-up BGR24. */
 static bool gl3_read_viewport_internal(gl3_t *gl, uint8_t *buffer,
       bool is_idle, bool bgrx)
 {
@@ -5841,49 +5863,21 @@ static bool gl3_read_viewport_internal(gl3_t *gl, uint8_t *buffer,
    }
    else
    {
-      /* Use slow synchronous readbacks. Use this with plain screenshots
-         as we don't really care about performance in this case. */
-
-      /* GLES only guarantees GL_RGBA/GL_UNSIGNED_BYTE
-       * readbacks so do just that.
-       * GLES also doesn't support reading back data
-       * from front buffer, so render a cached frame
-       * and have gl_frame() do the readback while it's
-       * in the back buffer.
-       *
-       * Keep codepath similar for GLES and desktop GL.
-       */
-      gl->readback_buffer_screenshot = (uint32_t*)malloc(num_pixels * sizeof(uint32_t));
-
-      if (!gl->readback_buffer_screenshot)
+      struct gl_capture shot;
+      if (!buffer || gl->capture)
          goto error;
-
-      if (!is_idle)
+      shot.buffer = buffer;
+      shot.dims   = gl->vp.dims;
+      shot.bgrx   = bgrx;
+      shot.done   = false;
+      gl->capture = &shot;
+      if (is_idle)
+         gl3_capture_viewport(gl);
+      else
          video_driver_cached_frame();
-
-      {
-         /* Clamp to the region glReadPixels actually wrote. */
-         unsigned rb_w = MIN(VIDEO_SCALE_W(gl->vp.dims),
-               VIDEO_SCALE_W(gl->video_dims));
-         unsigned rb_h = MIN(VIDEO_SCALE_H(gl->vp.dims),
-               VIDEO_SCALE_H(gl->video_dims));
-         if (bgrx)
-            video_frame_copy_to_bgrx(buffer, VIDEO_SCALE_W(gl->vp.dims),
-                  VIDEO_SCALE_H(gl->vp.dims),
-                  (const uint8_t*)gl->readback_buffer_screenshot,
-                  rb_w * 4, rb_w, rb_h, true);
-         else
-            video_frame_convert_rgba_to_bgr(
-                  (const void*)gl->readback_buffer_screenshot,
-                  buffer,
-                  rb_w * sizeof(uint32_t),
-                  rb_w * 3,
-                  rb_w,
-                  rb_h);
-      }
-
-      free(gl->readback_buffer_screenshot);
-      gl->readback_buffer_screenshot = NULL;
+      gl->capture = NULL;
+      if (!shot.done)
+         goto error;
    }
 
    /* Init leaves the core's context current for context_reset on this
@@ -10928,37 +10922,8 @@ pick_views:
    if (gl->ctx_driver->update_window_title)
       gl->ctx_driver->update_window_title(gl->ctx_data);
 
-   if (gl->readback_buffer_screenshot)
-   {
-      /* For screenshots, just do the regular slow readback. */
-      glPixelStorei(GL_PACK_ALIGNMENT, 4);
-      glPixelStorei(GL_PACK_ROW_LENGTH, 0);
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-      /* Under scRGB output, read the SDR offscreen instead of the
-       * encoded FP16 backbuffer: it holds the exact pre-encode frame,
-       * so SDR screenshots are roundtrip-free (no paper-white /
-       * gamma / gamut inversion at all -- the other HDR drivers can
-       * only approximate this with a tonemap). */
-      if (gl->scrgb.active && gl->scrgb.fbo
-            && !gl->video_info.source_hdr10)
-         glBindFramebuffer(GL_READ_FRAMEBUFFER, gl->scrgb.fbo);
-#ifndef HAVE_OPENGLES
-      else
-         glReadBuffer(GL_BACK);
-#else
-      ;
-#endif
-      glReadPixels(
-            (VIDEO_POS_X(gl->vp.pos) > 0) ? VIDEO_POS_X(gl->vp.pos) : 0,
-            (VIDEO_POS_Y(gl->vp.pos) > 0) ? VIDEO_POS_Y(gl->vp.pos) : 0,
-            MIN(VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_W(gl->video_dims)),
-            MIN(VIDEO_SCALE_H(gl->vp.dims), VIDEO_SCALE_H(gl->video_dims)),
-            GL_RGBA, GL_UNSIGNED_BYTE,
-            gl->readback_buffer_screenshot);
-      if (gl->scrgb.active && gl->scrgb.fbo
-            && !gl->video_info.source_hdr10)
-         glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-   }
+   if (gl->capture)
+      gl3_capture_viewport(gl);
    else if (
 #ifdef HAVE_RECORD_PYROWAVE_GL
          !video_info->recording_pyrowave &&

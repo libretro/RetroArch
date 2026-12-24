@@ -6897,26 +6897,25 @@ static void d3d11_record_capture(d3d11_video_t *d3d11)
    back_buffer->lpVtbl->GetDesc(back_buffer, &desc);
    dims = VIDEO_SCALE_PACK(desc.Width, desc.Height);
 
-   if (     !d3d11->record.enable
-         || d3d11->record.dims   != dims
-         || d3d11->record.format != desc.Format)
-   {
-      unsigned i;
+   if (d3d11->record.enable && (d3d11->record.dims != dims
+            || d3d11->record.format != desc.Format))
       d3d11_record_free(d3d11);
+
+   /* A screenshot needs just one staging texture. Grow the ring only
+    * as recording reaches each slot. */
+   if (!d3d11->record.staging[d3d11->record.index])
+   {
       desc.Usage          = D3D11_USAGE_STAGING;
       desc.BindFlags      = 0;
       desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
       desc.MiscFlags      = 0;
-      for (i = 0; i < D3D11_RECORD_RING; i++)
+      if (FAILED(d3d11->device->lpVtbl->CreateTexture2D(d3d11->device,
+                  &desc, NULL, &d3d11->record.staging[d3d11->record.index])))
       {
-         if (FAILED(d3d11->device->lpVtbl->CreateTexture2D(d3d11->device,
-                     &desc, NULL, &d3d11->record.staging[i])))
-         {
-            RARCH_ERR("[D3D11] Recording staging texture failed.\n");
-            d3d11_record_free(d3d11);
-            Release(back_buffer);
-            return;
-         }
+         RARCH_ERR("[D3D11] Recording staging texture failed.\n");
+         d3d11_record_free(d3d11);
+         Release(back_buffer);
+         return;
       }
       d3d11->record.dims   = dims;
       d3d11->record.format = desc.Format;
@@ -12742,8 +12741,6 @@ static bool d3d11_gfx_read_viewport_hdr(void *data, uint16_t *buffer,
    ID3D11Texture2D* BackBuffer = NULL;
    DXGISwapChain m_SwapChain;
    ID3D11Texture2D* BackBufferStagingTexture = NULL;
-   ID3D11Resource* BackBufferStaging = NULL;
-   ID3D11Resource* BackBufferResource = NULL;
    D3D11_TEXTURE2D_DESC StagingDesc;
    D3D11_MAPPED_SUBRESOURCE Map;
    unsigned read_dims;
@@ -12798,18 +12795,11 @@ static bool d3d11_gfx_read_viewport_hdr(void *data, uint16_t *buffer,
       return false;
    }
 
-#ifdef __cplusplus
-   BackBufferStagingTexture->lpVtbl->QueryInterface(BackBufferStagingTexture, IID_ID3D11Resource, (void**)&BackBufferStaging);
-   BackBuffer->lpVtbl->QueryInterface(BackBuffer, IID_ID3D11Resource, (void**)&BackBufferResource);
-#else
-   BackBufferStagingTexture->lpVtbl->QueryInterface(BackBufferStagingTexture, &IID_ID3D11Resource, (void**)&BackBufferStaging);
-   BackBuffer->lpVtbl->QueryInterface(BackBuffer, &IID_ID3D11Resource, (void**)&BackBufferResource);
-#endif
-
-   d3d11->context->lpVtbl->CopyResource(d3d11->context, BackBufferStaging, BackBufferResource);
+   d3d11->context->lpVtbl->CopyResource(d3d11->context,
+         (D3D11Resource)BackBufferStagingTexture, (D3D11Resource)BackBuffer);
 
    if (SUCCEEDED(d3d11->context->lpVtbl->Map(d3d11->context,
-               BackBufferStaging, 0, D3D11_MAP_READ, 0, &Map)))
+               (D3D11Resource)BackBufferStagingTexture, 0, D3D11_MAP_READ, 0, &Map)))
    {
       unsigned vp_x      = (VIDEO_POS_X(d3d11->vp.pos) > 0) ? VIDEO_POS_X(d3d11->vp.pos) : 0;
       unsigned vp_y      = (VIDEO_POS_Y(d3d11->vp.pos) > 0) ? VIDEO_POS_Y(d3d11->vp.pos) : 0;
@@ -12830,11 +12820,10 @@ static bool d3d11_gfx_read_viewport_hdr(void *data, uint16_t *buffer,
             Map.pData, Map.RowPitch, vp_x, vp_y, vp_width, vp_height,
             buffer, &max_cll, &max_fall);
 
-      d3d11->context->lpVtbl->Unmap(d3d11->context, BackBufferStaging, 0);
+      d3d11->context->lpVtbl->Unmap(d3d11->context,
+            (D3D11Resource)BackBufferStagingTexture, 0);
    }
 
-   BackBufferStaging->lpVtbl->Release(BackBufferStaging);
-   BackBufferResource->lpVtbl->Release(BackBufferResource);
    BackBufferStagingTexture->lpVtbl->Release(BackBufferStagingTexture);
    BackBuffer->lpVtbl->Release(BackBuffer);
 

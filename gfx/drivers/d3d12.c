@@ -8983,11 +8983,8 @@ static void d3d12_record_capture(d3d12_video_t *d3d12, D3D12GraphicsCommandList 
          || d3d12->record.format != sc.Format)
    {
       D3D12_RESOURCE_DESC   tex_desc;
-      D3D12_HEAP_PROPERTIES heap_props;
-      D3D12_RESOURCE_DESC   buf_desc;
       UINT   num_rows        = 0;
       UINT64 row_size_bytes  = 0;
-      unsigned i;
 
       d3d12_record_free(d3d12);
 
@@ -9006,6 +9003,18 @@ static void d3d12_record_capture(d3d12_video_t *d3d12, D3D12GraphicsCommandList 
             &tex_desc, 0, 1, 0, &d3d12->record.footprint, &num_rows,
             &row_size_bytes, &d3d12->record.total_bytes);
 
+      d3d12->record.dims   = dims;
+      d3d12->record.format = sc.Format;
+   }
+
+   /* A screenshot normally uses just one slot before the next frame
+    * frees the ring. Allocate the other slots only as captures reach
+    * them, keeping the same slot and fence order for recording. */
+   if (!d3d12->record.readback[d3d12->record.index])
+   {
+      D3D12_HEAP_PROPERTIES heap_props;
+      D3D12_RESOURCE_DESC   buf_desc;
+
       heap_props.Type                 = D3D12_HEAP_TYPE_READBACK;
       heap_props.CPUPageProperty      = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
       heap_props.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
@@ -9022,20 +9031,16 @@ static void d3d12_record_capture(d3d12_video_t *d3d12, D3D12GraphicsCommandList 
       buf_desc.Layout             = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
       buf_desc.Flags              = D3D12_RESOURCE_FLAG_NONE;
       buf_desc.SampleDesc.Quality = 0;
-      for (i = 0; i < D3D12_RECORD_RING; i++)
+      if (FAILED(d3d12->device->lpVtbl->CreateCommittedResource(d3d12->device,
+                  &heap_props, D3D12_HEAP_FLAG_NONE,
+                  &buf_desc, D3D12_RESOURCE_STATE_COPY_DEST, NULL,
+                  uuidof(ID3D12Resource),
+                  (void**)&d3d12->record.readback[d3d12->record.index])))
       {
-         if (FAILED(d3d12->device->lpVtbl->CreateCommittedResource(d3d12->device,
-                     &heap_props, D3D12_HEAP_FLAG_NONE,
-                     &buf_desc, D3D12_RESOURCE_STATE_COPY_DEST, NULL,
-                     uuidof(ID3D12Resource), (void**)&d3d12->record.readback[i])))
-         {
-            RARCH_ERR("[D3D12] Recording readback buffer failed.\n");
-            d3d12_record_free(d3d12);
-            return;
-         }
+         RARCH_ERR("[D3D12] Recording readback buffer failed.\n");
+         d3d12_record_free(d3d12);
+         return;
       }
-      d3d12->record.dims   = dims;
-      d3d12->record.format = sc.Format;
       d3d12->record.enable = true;
    }
 

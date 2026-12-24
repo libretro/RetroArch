@@ -56,6 +56,7 @@
 #include <gfx/gl_capabilities.h>
 #include <gfx/video_frame.h>
 #include <glsym/glsym.h>
+#include "../common/gl_capture.h"
 
 #include "../../configuration.h"
 #include "../../dynamic.h"
@@ -3180,12 +3181,12 @@ static bool gl2_read_pbo(gl2_t *gl, uint8_t *buffer, bool bgrx)
 }
 #endif
 
+static void gl2_capture_viewport(gl2_t *gl);
+
 static bool gl2_renderchain_read_viewport(
       gl2_t *gl,
       uint8_t *buffer, bool is_idle, bool bgrx)
 {
-   size_t num_pixels      = 0;
-
    if (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
 
@@ -3210,8 +3211,6 @@ static bool gl2_renderchain_read_viewport(
    }
 #endif
 
-   num_pixels             = VIDEO_SCALE_AREA(gl->vp.dims);
-
 #ifdef HAVE_GL_ASYNC_READBACK
    if (gl->flags & GL2_FLAG_PBO_READBACK_ENABLE)
    {
@@ -3221,50 +3220,21 @@ static bool gl2_renderchain_read_viewport(
    else
 #endif
    {
-      /* Use slow synchronous readbacks. Use this with plain screenshots
-         as we don't really care about performance in this case. */
-
-      /* GLES2 only guarantees GL_RGBA/GL_UNSIGNED_BYTE
-       * readbacks so do just that.
-       * GLES2 also doesn't support reading back data
-       * from front buffer, so render a cached frame
-       * and have gl_frame() do the readback while it's
-       * in the back buffer.
-       *
-       * Keep codepath similar for GLES and desktop GL.
-       */
-      gl->readback_buffer_screenshot = malloc(num_pixels * sizeof(uint32_t));
-
-      if (!gl->readback_buffer_screenshot)
+      struct gl_capture shot;
+      if (!buffer || gl->capture)
          goto error;
-
-      if (!is_idle)
+      shot.buffer = buffer;
+      shot.dims   = gl->vp.dims;
+      shot.bgrx   = bgrx;
+      shot.done   = false;
+      gl->capture = &shot;
+      if (is_idle)
+         gl2_capture_viewport(gl);
+      else
          video_driver_cached_frame();
-
-      {
-         /* Clamp to the region glReadPixels actually wrote
-          * (see gl2_renderchain_readback). */
-         unsigned rb_w = MIN(VIDEO_SCALE_W(gl->vp.dims),
-               VIDEO_SCALE_W(gl->video_dims));
-         unsigned rb_h = MIN(VIDEO_SCALE_H(gl->vp.dims),
-               VIDEO_SCALE_H(gl->video_dims));
-         if (bgrx)
-            video_frame_copy_to_bgrx(buffer, VIDEO_SCALE_W(gl->vp.dims),
-                  VIDEO_SCALE_H(gl->vp.dims),
-                  (const uint8_t*)gl->readback_buffer_screenshot,
-                  rb_w * 4, rb_w, rb_h, true);
-         else
-            video_frame_convert_rgba_to_bgr(
-                  (const void*)gl->readback_buffer_screenshot,
-                  buffer,
-                  rb_w * sizeof(uint32_t),
-                  rb_w * 3,
-                  rb_w,
-                  rb_h);
-      }
-
-      free(gl->readback_buffer_screenshot);
-      gl->readback_buffer_screenshot = NULL;
+      gl->capture = NULL;
+      if (!shot.done)
+         goto error;
    }
 
    if (     (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
@@ -3531,12 +3501,11 @@ static void gl2_renderchain_copy_frame(
 
 static void gl2_renderchain_readback(
       gl2_t *gl,
-      void *chain_data,
-      unsigned alignment,
-      unsigned fmt, unsigned type,
-      void *src)
+      unsigned alignment, unsigned fmt, unsigned type,
+      struct gl_capture *shot)
 {
-   glPixelStorei(GL_PACK_ALIGNMENT, alignment);
+   if (!shot)
+      glPixelStorei(GL_PACK_ALIGNMENT, alignment);
 #ifndef HAVE_OPENGLES
    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
 #endif
@@ -3557,16 +3526,25 @@ static void gl2_renderchain_readback(
       glReadBuffer(GL_BACK);
 #endif
 
-   glReadPixels(
+   if (shot)
+      gl_capture_pixels(shot, gl->vp.pos, gl->vp.dims, gl->video_dims);
+   else
+      glReadPixels(
          (VIDEO_POS_X(gl->vp.pos) > 0) ? VIDEO_POS_X(gl->vp.pos) : 0,
          (VIDEO_POS_Y(gl->vp.pos) > 0) ? VIDEO_POS_Y(gl->vp.pos) : 0,
          MIN(VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_W(gl->video_dims)),
          MIN(VIDEO_SCALE_H(gl->vp.dims), VIDEO_SCALE_H(gl->video_dims)),
-         (GLenum)fmt, (GLenum)type, (GLvoid*)src);
+         (GLenum)fmt, (GLenum)type, NULL);
 
    if (gl->scrgb.active && gl->scrgb.fbo
          && !gl->video_info.source_hdr10)
       gl2_bind_fb(0);
+}
+
+static void gl2_capture_viewport(gl2_t *gl)
+{
+   gl2_renderchain_unbind_pbo();
+   gl2_renderchain_readback(gl, 0, 0, 0, gl->capture);
 }
 
 static void gl2_renderchain_fence_iterate(
@@ -4801,7 +4779,7 @@ static void gl2_pbo_async_readback(gl2_t *gl)
          gl->pbo_readback[gl->pbo_readback_index]);
    gl->pbo_readback_valid[gl->pbo_readback_index] = true;
 
-   gl2_renderchain_readback(gl, gl->renderchain_data,
+   gl2_renderchain_readback(gl,
          gl2_get_alignment(VIDEO_SCALE_W(gl->vp.dims) * sizeof(uint32_t)),
          fmt, type, NULL);
    gl2_renderchain_unbind_pbo();
@@ -10023,12 +10001,8 @@ pick_views:
    }
 
    /* Screenshots. */
-   if (gl->readback_buffer_screenshot)
-      gl2_renderchain_readback(gl,
-            chain,
-            4, GL_RGBA, GL_UNSIGNED_BYTE,
-            gl->readback_buffer_screenshot);
-
+   if (gl->capture)
+      gl2_capture_viewport(gl);
    else if (!video_info->record_game_only || gl->scrgb.active)
       gl2_record_readback(gl, !video_info->record_game_only);
 

@@ -25,6 +25,10 @@ end = source.index('\n}', start)
 menu = source[start:end]
 texture = block(source.index('static void d3d9_hlsl_video_texture_load_d3d('))
 readback = block(source.index('static bool d3d9_hlsl_read_viewport('))
+source = (root / 'gfx/common/d3d9_common.h').read_text()
+readback = (block(source.index('static INLINE void d3d9_read_surface_free(')) + '\n' +
+            block(source.index('static INLINE LPDIRECT3DSURFACE9 d3d9_read_surface_take(')) +
+            '\n' + readback)
 with tempfile.TemporaryDirectory() as directory:
     tmp = Path(directory)
     for name, text in [('vertex', vertex), ('menu', menu),
