@@ -47,8 +47,8 @@
 #include "verbosity.h"
 #ifdef HAVE_CHEATS
 #include "cheat_manager.h"
-#include <compat/strl.h>
 #endif
+#include <compat/strl.h>
 
 struct ram_type
 {
@@ -365,6 +365,11 @@ static bool autosave_init_console(unsigned console,
       const char *path    = savefile_list_path(files, i);
       unsigned    type    = savefile_list_slots(files)[i].type;
 
+      /* Not over a save that could not be read: the close tries again
+       * to move it, or saves elsewhere */
+      if (savefile_list_slots(files)[i].unread)
+         continue;
+
       mem_info.id         = type;
 
       core_get_memory_console(console, &mem_info);
@@ -516,7 +521,89 @@ void autosave_unlock(void)
          autosave_check_console(console, save->autosave);
 }
 
+/* Keeps the slot's autosave, where there is one, off its file, and tells
+ * it that a copy it holds is now the older. */
+static autosave_t *autosave_hold(unsigned console, unsigned slot)
+{
+   struct autosave_st *st = save_console_get(console)->autosave;
+   autosave_t *handle     = slot < st->num ? st->list[slot] : NULL;
+   if (handle)
+   {
+      slock_lock(handle->io_lock);
+      handle->superseded = true;
+      handle->write_due  = true;
+   }
+   return handle;
+}
+
+static void autosave_release(autosave_t *handle)
+{
+   if (handle)
+      slock_unlock(handle->io_lock);
+}
+
 #endif
+
+/* Moves a save that could not be read out of the way of the one to be
+ * written, under a name no file has. False when it is still there. */
+static bool savefile_keep_unread(const char *path)
+{
+   unsigned i;
+   char kept[PATH_MAX_LENGTH];
+
+   if (!path_is_valid(path))
+      return true;
+   if (path_is_directory(path))
+      return false;
+
+   for (i = 0; i < 100; i++)
+   {
+      size_t _len = strlcpy(kept, path, sizeof(kept));
+      if (_len + STRLEN_CONST(".unreadable99") >= sizeof(kept))
+         break;
+      _len += strlcpy_lit(kept + _len, ".unreadable", sizeof(kept) - _len);
+      if (i)
+         snprintf(kept + _len, sizeof(kept) - _len, "%u", i);
+      if (path_is_valid(kept))
+         continue;
+      if (filestream_rename(path, kept) != 0)
+         break;
+      RARCH_WARN("[SRAM] \"%s\" could not be read, and is kept as \"%s\".\n",
+            path, kept);
+      return true;
+   }
+
+   RARCH_ERR("[SRAM] \"%s\" could not be read, nor moved.\n", path);
+   return false;
+}
+
+static struct savefile_slot *savefile_slot_get(unsigned console,
+      unsigned slot)
+{
+   return (struct savefile_slot*)(*save_console_files(console) + 1) + slot;
+}
+
+/* The save at @path is there but cannot be read. The game starts with
+ * none, and what it saves must not take that one's place. */
+static void savefile_unread(unsigned console, unsigned slot,
+      const char *path)
+{
+   char msg[NAME_MAX_LENGTH + 64];
+   size_t _len;
+#ifdef HAVE_THREADS
+   autosave_t *autosave = autosave_hold(console, slot);
+#endif
+   savefile_slot_get(console, slot)->unread = !savefile_keep_unread(path);
+#ifdef HAVE_THREADS
+   autosave_release(autosave);
+#endif
+   _len = snprintf(msg, sizeof(msg), "%s: \"%s\"",
+         msg_hash_to_str(MSG_FAILED_TO_LOAD_SRAM), path_basename(path));
+   if (_len >= sizeof(msg))
+      _len = sizeof(msg) - 1;
+   runloop_msg_queue_push(msg, _len, 2, 360, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+}
 
 static bool content_get_memory(unsigned console,
       retro_ctx_memory_info_t *mem_info, struct ram_type *ram, unsigned slot)
@@ -569,7 +656,11 @@ static bool content_load_ram_file(unsigned console, unsigned slot)
 #else
    if (!filestream_read_file(ram.path, &buf, &rc))
 #endif
+   {
+      savefile_unread(console, slot, ram.path);
       return false;
+   }
+   savefile_slot_get(console, slot)->unread = false;
 
    if (rc > 0)
    {
@@ -693,6 +784,7 @@ static bool content_save_ram_file(unsigned console, unsigned slot,
          RARCH_LOG("[SRAM] %s \"%s\" (unchanged, skipping write).\n",
                msg_hash_to_str(MSG_SAVED_SUCCESSFULLY_TO),
                ram.path);
+         savefile_slot_get(console, slot)->unread = false;
          return true;
       }
    }
@@ -702,6 +794,13 @@ static bool content_save_ram_file(unsigned console, unsigned slot,
          ram.type,
          msg_hash_to_str(MSG_TO),
          ram.path);
+
+   if (savefile_slot_get(console, slot)->unread)
+   {
+      if (!savefile_keep_unread(ram.path))
+         goto fail;
+      savefile_slot_get(console, slot)->unread = false;
+   }
 
    /* Write via a temporary file, so a crash or power loss mid-save
     * leaves the previous save intact instead of a truncated one. */
@@ -742,26 +841,16 @@ fail:
    return false;
 }
 
-/* content_save_ram_file() with the slot's autosave, where there is one,
- * kept off the file, and told that a copy it holds is now the older. */
+/* content_save_ram_file() with the slot's autosave kept off the file */
 static bool content_save_ram_file_locked(unsigned console, unsigned slot,
       bool compress)
 {
-   bool ret;
 #ifdef HAVE_THREADS
-   struct autosave_st *st = save_console_get(console)->autosave;
-   autosave_t *handle     = slot < st->num ? st->list[slot] : NULL;
-   if (handle)
-   {
-      slock_lock(handle->io_lock);
-      handle->superseded = true;
-      handle->write_due  = true;
-   }
+   autosave_t *autosave = autosave_hold(console, slot);
 #endif
-   ret = content_save_ram_file(console, slot, compress);
+   bool ret             = content_save_ram_file(console, slot, compress);
 #ifdef HAVE_THREADS
-   if (handle)
-      slock_unlock(handle->io_lock);
+   autosave_release(autosave);
 #endif
    return ret;
 }

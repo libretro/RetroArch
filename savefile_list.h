@@ -26,6 +26,8 @@ struct savefile_slot
 {
    unsigned type;
    uint32_t offset;
+   /* The file there could not be read, nor moved out of the way */
+   bool unread;
 };
 
 /* Slots follow the header, then the path bytes. Offsets stay relative
@@ -98,6 +100,7 @@ static char *savefile_list_push(struct savefile_list *list, unsigned type, size_
    struct savefile_slot *slots = (struct savefile_slot*)(list + 1);
    size_t offset = list->bytes;
    slots[list->count].offset = (uint32_t)offset;
+   slots[list->count].unread = false;
    slots[list->count++].type = type;
    list->bytes += bytes;
    return (char*)(slots + list->slot_capacity) + offset;

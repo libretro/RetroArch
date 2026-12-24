@@ -189,6 +189,36 @@ bool core_get_memory_console(unsigned console, retro_ctx_memory_info_t *info)
    return true;
 }
 
+static unsigned osd_errors;
+void runloop_msg_queue_push(const char *msg, size_t len,
+      unsigned prio, unsigned duration, bool flush, char *title,
+      enum message_queue_icon icon, enum message_queue_category category)
+{
+   (void)prio; (void)duration; (void)flush; (void)title; (void)icon;
+   assert(strlen(msg) == len);
+   if (category == MESSAGE_QUEUE_CATEGORY_ERROR)
+      osd_errors++;
+}
+
+/* A file that is there and cannot be read, or cannot be moved */
+static bool fail_read;
+static bool fail_rename;
+int64_t __real_filestream_read_file(const char *path, void **buf, int64_t *len);
+int64_t __wrap_filestream_read_file(const char *path, void **buf, int64_t *len)
+{
+   return fail_read ? 0 : __real_filestream_read_file(path, buf, len);
+}
+bool __real_filestream_matches_buf(const char *path, const void *data, size_t len);
+bool __wrap_filestream_matches_buf(const char *path, const void *data, size_t len)
+{
+   return !fail_read && __real_filestream_matches_buf(path, data, len);
+}
+int __real_filestream_rename(const char *from, const char *to);
+int __wrap_filestream_rename(const char *from, const char *to)
+{
+   return fail_rename ? -1 : __real_filestream_rename(from, to);
+}
+
 static bool bytes_are(const unsigned char *data, size_t len, int value)
 {
    size_t i;
@@ -371,6 +401,72 @@ static void test_save_during_autosave(void)
    stop_save();
 }
 
+/* A save that is there and cannot be read is not written over by the
+ * game that started without it. */
+static void test_unreadable_save(void)
+{
+   unsigned i;
+   remove_save_files();
+   assert(path_mkdir(T));
+   path_init_savefile_new();
+   savefile_add(T "/a.srm", RETRO_MEMORY_SAVE_RAM);
+
+   /* None there is a first run: nothing to say or keep */
+   osd_errors = 0;
+   assert(!event_load_save_files(false) && !osd_errors);
+
+   for (i = 0; i < 2; i++)
+   {
+      memset(mem0, 0x61 + i, sizeof(mem0));
+      assert(filestream_write_file(T "/a.srm", mem0, sizeof(mem0)));
+      memset(mem0, 0, sizeof(mem0));
+      fail_read = true;
+      assert(!event_load_save_files(false) && osd_errors == i + 1);
+      fail_read = false;
+      assert(event_save_files(true, false, NULL, NULL));
+      assert(file_is(T "/a.srm", 0));
+      filestream_delete(T "/a.srm");
+   }
+   assert(file_is(T "/a.srm.unreadable", 0x61)
+         && file_is(T "/a.srm.unreadable1", 0x62)
+         && "a save that could not be read was lost");
+   filestream_delete(T "/a.srm.unreadable");
+   filestream_delete(T "/a.srm.unreadable1");
+
+   /* Not movable either: it stays, autosave leaves it alone, and the
+    * save at close fails rather than replace it */
+   memset(mem0, 0x63, sizeof(mem0));
+   assert(filestream_write_file(T "/a.srm", mem0, sizeof(mem0)));
+   memset(mem0, 0, sizeof(mem0));
+   fail_read = fail_rename = true;
+   assert(!event_load_save_files(false));
+   assert(autosave_init(false, 1) && !autosave_state.list[0]);
+   autosave_deinit();
+   assert(!event_save_files(true, false, NULL, NULL));
+   assert((fail_read = false, file_is(T "/a.srm", 0x63))
+         && "a save that could not be moved was written over");
+   /* Movable by then: moved, and the save made */
+   fail_rename = false;
+   assert(event_save_files(true, false, NULL, NULL)
+         && file_is(T "/a.srm", 0) && file_is(T "/a.srm.unreadable", 0x63));
+   filestream_delete(T "/a.srm.unreadable");
+
+   /* Loaded again and read: an ordinary save from then on */
+   memset(mem0, 0x64, sizeof(mem0));
+   assert(event_save_files(true, false, NULL, NULL));
+   fail_read = fail_rename = true;
+   assert(!event_load_save_files(false));
+   fail_read = fail_rename = false;
+   assert(event_load_save_files(false));
+   memset(mem0, 0x65, sizeof(mem0));
+   assert(event_save_files(true, false, NULL, NULL)
+         && file_is(T "/a.srm", 0x65)
+         && !path_is_valid(T "/a.srm.unreadable"));
+
+   path_deinit_savefile();
+   remove_save_files();
+}
+
 int main(void)
 {
    unsigned i;
@@ -485,6 +581,7 @@ int main(void)
    assert(!opened_save && "the worker wrote over the save in place");
    test_savefile_slot_growth();
    test_save_consoles();
+   test_unreadable_save();
    scond_free(io_cond);
    slock_free(io_lock);
    puts("autosave snapshot tests passed");
