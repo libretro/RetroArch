@@ -356,7 +356,17 @@ bool frontend_clipboard_draw_square(unsigned side,
 #endif
 #endif
 
+#ifdef HAVE_CLIPBOARD_PNG_VISIT
 bool frontend_clipboard_get_image(struct clipboard_image *image)
+{
+   return frontend_clipboard_get_image_or_visit_png(image, NULL);
+}
+
+bool frontend_clipboard_get_image_or_visit_png(struct clipboard_image *image,
+      bool (*visit)(const void *, size_t))
+#else
+bool frontend_clipboard_get_image(struct clipboard_image *image)
+#endif
 {
    BITMAP bitmap;
    BITMAPINFO info;
@@ -371,7 +381,16 @@ bool frontend_clipboard_get_image(struct clipboard_image *image)
       char *bytes = h ? (char*)GlobalLock(h) : NULL;
       if (bytes)
       {
-         ok = frontend_clipboard_decode_png(bytes, GlobalSize(h), image);
+         size_t size = GlobalSize(h);
+#ifdef HAVE_CLIPBOARD_PNG_VISIT
+         if (visit && visit(bytes, size))
+         {
+            image->pixels = NULL;
+            ok = true;
+         }
+         else
+#endif
+            ok = frontend_clipboard_decode_png(bytes, size, image);
          GlobalUnlock(h);
       }
       CloseClipboard();

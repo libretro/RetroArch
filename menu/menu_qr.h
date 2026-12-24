@@ -23,7 +23,9 @@ void menu_qr_draw(struct video_frame_info *info);
 #if defined(HAVE_X11) || defined(HAVE_WAYLAND)
 #define MENU_QR_SELECTION
 #endif
-#if defined(MENU_QR_SELECTION) || defined(MENU_QR_COCOA)
+#if defined(MENU_QR_SELECTION) || defined(MENU_QR_COCOA) || defined(ANDROID) || \
+      (defined(_WIN32) && defined(HAVE_RPNG) && !defined(_XBOX) && !defined(__WINRT__))
+#define MENU_QR_PACKED_PNG
 /* Called with a drop loan. Success consumes the loan; on a layout
  * mismatch keep it for the ordinary image decoder. */
 bool menu_qr_try_png_drop(const void *data, size_t size);

@@ -1582,6 +1582,8 @@ struct menu_file_drop
    size_t paths_size;
 #ifdef HAVE_RQR
    bool qr;
+   /* A producer lending a whole drop reclaims it on every exit path. */
+   void (*release)(struct menu_file_drop *drop);
 #endif
 };
 

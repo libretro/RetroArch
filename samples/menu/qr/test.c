@@ -83,9 +83,30 @@ bool frontend_clipboard_draw_square(unsigned width,
    return true;
 }
 
+#ifdef HAVE_CLIPBOARD_PNG_VISIT
+static uint8_t test_png[QR_PNG_BYTES];
+static unsigned png_size;
+
+uint64_t cpu_features_get(void)
+{
+   return 0;
+}
+
+bool frontend_clipboard_get_image_or_visit_png(struct clipboard_image *image,
+      bool (*visit)(const void *, size_t))
+{
+   image->pixels = NULL;
+   return png_size && visit(test_png, png_size);
+}
+#endif
+
 bool frontend_clipboard_visit_bgrx(void (*visit)(const void*, unsigned,
       unsigned, void*), void *ctx)
 {
+#ifdef HAVE_CLIPBOARD_PNG_VISIT
+   if (png_size)
+      return false;
+#endif
    visit(dib, side, side, ctx);
    return true;
 }
@@ -193,6 +214,17 @@ int main(void)
    key(RETROK_c, true);
    assert(side);
    text = NULL;
+#ifdef HAVE_CLIPBOARD_PNG_VISIT
+   png_size = menu_qr_png_write(test_png, sizeof(test_png), &session.grid);
+   assert(png_size && menu_qr_begin_drop());
+   menu_qr_text("other", 5);
+   key(RETROK_v, false);
+   assert(session.decoded && session.work.result.length == strlen(payload));
+   assert(!memcmp(session.work.result.bytes, payload, strlen(payload)));
+   assert(menu_qr_begin_drop());
+   assert(menu_qr_try_png_drop(test_png, png_size));
+   png_size = 0;
+#endif
    assert(menu_qr_begin_drop());
    menu_qr_text("other", 5);
    key(RETROK_v, false);

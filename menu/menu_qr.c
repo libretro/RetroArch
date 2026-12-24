@@ -11,7 +11,7 @@
 #include "../gfx/gfx_display.h"
 #include "../runloop.h"
 #include "menu_qr.h"
-#if defined(MENU_QR_SELECTION) || defined(MENU_QR_COCOA)
+#ifdef MENU_QR_PACKED_PNG
 #include <encodings/crc32.h>
 #include <encodings/deflate.h>
 #endif
@@ -178,7 +178,7 @@ static void qr_visit(const void *pixels, unsigned width, unsigned height, void *
 }
 #endif
 
-#ifdef MENU_QR_COCOA
+#ifdef HAVE_CLIPBOARD_PNG_VISIT
 static bool qr_scan_png(const void *data, size_t size);
 #endif
 
@@ -198,13 +198,20 @@ static bool qr_paste(void)
    }
    if (frontend_clipboard_visit_bgrx(qr_visit, &ok))
       return ok;
-#else
+#elif !defined(ANDROID)
    if (frontend_clipboard_read_text(qr_encode_text, NULL))
       return true;
 #endif
-#ifdef MENU_QR_COCOA
+#ifdef HAVE_CLIPBOARD_PNG_VISIT
    if (!frontend_clipboard_get_image_or_visit_png(&image, qr_scan_png))
+   {
+#ifdef ANDROID
+      /* Android may coerce an image URI to text. Try the image first. */
+      return frontend_clipboard_read_text(qr_encode_text, NULL);
+#else
       return false;
+#endif
+   }
    if (!image.pixels)
       return true;
 #else
@@ -217,7 +224,7 @@ static bool qr_paste(void)
    return ok;
 }
 
-#if defined(HAVE_CLIPBOARD_IMAGE_WRITE) && !defined(MENU_QR_COCOA)
+#if defined(_WIN32) && defined(HAVE_CLIPBOARD_IMAGE_WRITE)
 struct qr_canvas
 {
    uint32_t *pixels;
@@ -253,21 +260,19 @@ static unsigned qr_export_side(void)
 
 static bool qr_copy_image(void)
 {
-   unsigned side = qr_export_side();
-#ifdef _WIN32
-   return frontend_clipboard_draw_square(side, qr_paint);
-#else
-   struct texture_image image = {0};
-   bool ok;
-   image.width = image.height = side;
-   image.pixels = (uint32_t*)malloc(side*side*sizeof(uint32_t));
-   if (!image.pixels)
+   return frontend_clipboard_draw_square(qr_export_side(), qr_paint);
+}
+#elif defined(MENU_QR_SELECTION) && defined(HAVE_CLIPBOARD_PNG_WRITE) && !defined(MENU_QR_COCOA)
+static bool qr_copy_image(void)
+{
+   unsigned size = menu_qr_png_write(NULL, 0, &session.grid);
+   uint8_t *png = size ? (uint8_t*)malloc(size) : NULL;
+   if (!png || menu_qr_png_write(png, size, &session.grid) != size)
+   {
+      free(png);
       return false;
-   qr_paint(image.pixels, side);
-   ok = frontend_clipboard_set_image(&image);
-   free(image.pixels);
-   return ok;
-#endif
+   }
+   return frontend_clipboard_offer_png(png, size);
 }
 #endif
 
@@ -432,7 +437,7 @@ void *menu_qr_drag_export(unsigned ticket, bool text,
       else
       {
          view.grid = &session.grid;
-#if defined(HAVE_CLIPBOARD_IMAGE_WRITE) && !defined(MENU_QR_COCOA)
+#if defined(_WIN32) && defined(HAVE_CLIPBOARD_IMAGE_WRITE)
          view.side = qr_export_side();
          view.paint = qr_paint;
 #endif
@@ -444,7 +449,7 @@ void *menu_qr_drag_export(unsigned ticket, bool text,
 }
 #endif
 
-#if defined(MENU_QR_SELECTION) || defined(MENU_QR_COCOA)
+#ifdef MENU_QR_PACKED_PNG
 /* A one-bit square at most 640 pixels across fits in a single stored
  * DEFLATE block, including one filter byte per scanline. Write the runs
  * into IDAT itself, with no second image or compression workspace. */

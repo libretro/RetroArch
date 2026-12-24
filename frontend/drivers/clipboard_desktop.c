@@ -197,6 +197,34 @@ char *frontend_clipboard_get_files(void)
 }
 #endif
 
+#ifdef HAVE_CLIPBOARD_PNG_VISIT
+struct clipboard_png_visit
+{
+   struct clipboard_image *image;
+   bool (*visit)(const void *, size_t);
+};
+
+static bool clipboard_try_png(const char *data, size_t size, void *userdata)
+{
+   struct clipboard_png_visit *request = (struct clipboard_png_visit*)userdata;
+   if (request->visit && request->visit(data, size))
+   {
+      request->image->pixels = NULL;
+      return true;
+   }
+   return frontend_clipboard_decode_png(data, size, request->image);
+}
+
+bool frontend_clipboard_get_image_or_visit_png(struct clipboard_image *image,
+      bool (*visit)(const void *, size_t))
+{
+   struct clipboard_png_visit request;
+   request.image = image;
+   request.visit = visit;
+   return clipboard_read_format("image/png", clipboard_try_png, &request);
+}
+#endif
+
 bool frontend_clipboard_get_image(struct clipboard_image *image)
 {
 #ifdef HAVE_RPNG
@@ -218,6 +246,11 @@ bool frontend_clipboard_set_image(const struct texture_image *image)
 {
    size_t size;
    uint8_t *png = frontend_clipboard_encode_image(image, &size);
+   return png && frontend_clipboard_offer_png(png, size);
+}
+
+bool frontend_clipboard_offer_png(uint8_t *png, size_t size)
+{
    if (!png)
       return false;
 #if defined(HAVE_WAYLAND) && defined(HAVE_THREADS)

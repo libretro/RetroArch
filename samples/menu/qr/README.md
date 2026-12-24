@@ -6,7 +6,7 @@ existing menu. Use Command instead of Ctrl on Apple keyboards.
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+Shift+K | Toggle QR mode. Closing the menu also ends the session. |
-| Ctrl+V | Encode clipboard text or scan a clipboard image. Text takes priority. |
+| Ctrl+V | Encode clipboard text or scan a clipboard image. Text takes priority except on Android, which tries the image before URI coercion. |
 | Ctrl+C | Copy the current payload as UTF-8 text. |
 | Ctrl+Shift+C | Copy a rendered QR image on image-capable platforms. |
 | Ctrl+Shift+V | Scan an open camera preview for up to ten seconds. |
@@ -18,6 +18,10 @@ Only valid UTF-8 without embedded NUL can be dragged as text. The drag
 uses a single native transfer block for the selected format. It leaves
 the clipboard alone and creates no temporary file. The Windows shell
 must provide SHCreateDataObject.
+
+On macOS, drag the square for PNG or hold Shift at mouse-down for text.
+The window selects the available drag API at runtime. Incoming QR image
+drops retain immutable data until the menu finishes reading it.
 
 On X11, drag the square to an Xdnd target for image/png. Hold Shift
 when pressing the left button for UTF-8 text. Escape cancels. Only
@@ -51,10 +55,18 @@ session never navigates, imports settings or automatically copies data.
 The displayed symbol uses byte mode and low error correction (up to
 2953 bytes). Re-encoding preserves the payload bytes and
 can change the mask, segment structure and ECI. Copying text rejects NUL and invalid UTF-8.
-The display and camera paths use fixed storage. Queued drops retain the
-existing ownership transfer. Clipboard conversions and compressed image
-decoding may allocate. Windows can borrow plain top-down 32-bit BI_RGB
-DIBs and draws directly into the outgoing clipboard block.
+The display and camera paths use fixed storage. The scanner can borrow
+the packed one-bit rows of RetroArch QR PNGs directly on macOS, Windows,
+X11 and Wayland. Enable HAVE_RPNG for PNG clipboard support on Windows
+and Linux. Other image layouts still use the normal decoder. Windows
+also borrows plain top-down 32-bit BI_RGB DIBs and draws directly into
+the outgoing clipboard block. X11 and Wayland keep the final PNG for
+deferred clipboard requests.
+
+On Android, pass HAVE_RQR=1 to ndk-build and use the matching Java
+activity. Paste accepts a single content URI. A reusable 64 KiB direct
+buffer handles known-length QR PNGs. Other images and unknown lengths
+use the bitmap decoder. This path adds no Android drag source or target.
 
 ## Focused Windows test
 
@@ -64,7 +76,7 @@ callbacks. It exercises the real codec, camera sampling and shortcut
 state without touching desktop data. It also reads native OLE transfer
 objects after replacing the displayed symbol.
 
-    cl /DHAVE_RQR /DHAVE_MENU /I. /Ilibretro-common/include /Ideps samples\menu\qr\test.c libretro-common\formats\qr\rqr.c libretro-common\formats\qr\rqr_scan.c libretro-common\encodings\encoding_utf.c libretro-common\compat\compat_strl.c ole32.lib user32.lib
+    cl /DHAVE_RQR /DHAVE_MENU /DHAVE_RPNG /I. /Ilibretro-common/include /Ideps samples\menu\qr\test.c libretro-common\formats\qr\rqr.c libretro-common\formats\qr\rqr_scan.c libretro-common\encodings\encoding_utf.c libretro-common\compat\compat_strl.c libretro-common\encodings\encoding_crc32.c libretro-common\encodings\encoding_deflate.c ole32.lib user32.lib shell32.lib
     test.exe
 
 ## X11 transfer test
@@ -74,8 +86,8 @@ XTest and changes selections on that server. Run from the repository
 root with Bash, Xlib, XTest, libpng, Xvfb and xauth installed.
 
     gcc -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
-        -DHAVE_MENU -DHAVE_X11 -DHAVE_RQR -I. -Ideps -Ilibretro-common/include \
-        samples/menu/qr/x11.c libretro-common/formats/qr/rqr{,_scan}.c \
+        -DHAVE_MENU -DHAVE_X11 -DHAVE_RQR -DHAVE_RPNG -I. -Ideps -Ilibretro-common/include \
+        samples/menu/qr/x11.c frontend/drivers/clipboard_desktop.c libretro-common/formats/qr/rqr{,_scan}.c \
         libretro-common/encodings/encoding_{crc32,deflate}.c \
         -lXtst -lX11 -lpng -o qr-x11
     xvfb-run -a env RQR_PRIVATE_XVFB=1 ./qr-x11

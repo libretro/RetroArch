@@ -11605,6 +11605,13 @@ bool menu_driver_drop_add_path(struct menu_file_drop *drop, const char *path)
 
 void menu_driver_drop_discard(struct menu_file_drop *drop)
 {
+#ifdef HAVE_RQR
+   if (drop && drop->release)
+   {
+      drop->release(drop);
+      return;
+   }
+#endif
    if (drop && drop->data != (char*)(drop + 1))
       free(drop->data);
    free(drop);
@@ -19400,7 +19407,7 @@ static void menu_qr_drop(const struct menu_file_drop *drop)
    if (drop->image_size)
    {
       enum image_type_enum type;
-#if defined(MENU_QR_SELECTION) || defined(MENU_QR_COCOA)
+#ifdef MENU_QR_PACKED_PNG
       if (menu_qr_try_png_drop(drop->data, drop->image_size))
          return;
 #endif

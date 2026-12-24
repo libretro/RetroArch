@@ -94,6 +94,15 @@ LOCAL_MODULE := retroarch-activity
 LOCAL_SRC_FILES  +=	$(RARCH_DIR)/griffin/griffin.c \
 							$(RARCH_DIR)/griffin/griffin_cpp.cpp
 
+ifeq ($(HAVE_RQR),1)
+   DEFINES += -DHAVE_RQR
+   LOCAL_SRC_FILES += $(RARCH_DIR)/libretro-common/formats/qr/rqr.c \
+                      $(RARCH_DIR)/libretro-common/formats/qr/rqr_scan.c \
+                      $(RARCH_DIR)/gfx/gfx_display_qr.c \
+                      $(RARCH_DIR)/menu/menu_qr.c
+endif
+
+
 ifeq ($(HAVE_CRYPTO),1)
    DEFINES += -DHAVE_CRYPTO
    ifeq ($(HAVE_KEYCHAIN),1)

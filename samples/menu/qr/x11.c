@@ -69,6 +69,31 @@ static void check_png(const unsigned char *data, size_t size,
    png_image_free(&png);
 }
 
+#ifdef HAVE_CLIPBOARD_PNG_VISIT
+static unsigned fallback;
+
+bool frontend_clipboard_decode_png(const char *data, size_t size, void *userdata)
+{
+   (void)data;
+   (void)size;
+   (void)userdata;
+   fallback++;
+   return false;
+}
+
+static void check_clipboard(void)
+{
+   assert(qr_copy_image());
+   assert(x11_clipboard_png_size && x11_clipboard_owner);
+   assert(qr_paste() && !fallback);
+   assert(session.decoded && session.work.result.length == strlen(payload));
+   assert(!memcmp(session.work.result.bytes, payload, strlen(payload)));
+   ((uint8_t*)x11_clipboard_owner)[49] ^= 1;
+   assert(!qr_paste() && fallback == 1);
+   x11_clipboard_clear();
+}
+#endif
+
 static void check_large_image(void)
 {
    static uint8_t bytes[2953];
@@ -278,6 +303,9 @@ int main(void)
    lost_target(false);
    assert(XGetSelectionOwner(d, clipboard) == target);
    lost_target(true);
+#ifdef HAVE_CLIPBOARD_PNG_VISIT
+   check_clipboard();
+#endif
    check_large_image();
    XCloseDisplay(receiver);
    XCloseDisplay(d);

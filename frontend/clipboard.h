@@ -85,6 +85,10 @@ bool frontend_clipboard_draw_square(unsigned side,
       void (*paint)(uint32_t *pixels, unsigned side));
 #endif
 #ifdef HAVE_CLIPBOARD_PNG_WRITE
+#if !defined(__APPLE__)
+/* Takes ownership even if no selection backend accepts the PNG. */
+bool frontend_clipboard_offer_png(uint8_t *png, size_t size);
+#endif
 uint8_t *frontend_clipboard_encode_image(const struct texture_image *image, size_t *size);
 #endif
 #endif
@@ -92,7 +96,10 @@ uint8_t *frontend_clipboard_encode_image(const struct texture_image *image, size
 #ifdef HAVE_RPNG
 bool frontend_clipboard_decode_png(const char *data, size_t len, void *userdata);
 #endif
-#if defined(__APPLE__) && defined(HAVE_COCOA) && defined(HAVE_RQR)
+#if defined(HAVE_RQR) && (defined(ANDROID) || (defined(__APPLE__) && defined(HAVE_COCOA)) || \
+      (defined(HAVE_RPNG) && (defined(HAVE_X11) || defined(HAVE_WAYLAND) || \
+      (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)))))
+#define HAVE_CLIPBOARD_PNG_VISIT
 /* Try a borrowed PNG before decoding the same pasteboard data. On
  * success a NULL pixels field means the visitor consumed the image. */
 bool frontend_clipboard_get_image_or_visit_png(struct clipboard_image *image,

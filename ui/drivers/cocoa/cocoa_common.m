@@ -64,6 +64,9 @@
 
 #ifdef HAVE_MENU
 #include "../../menu/menu_driver.h"
+#ifdef HAVE_RQR
+#include "../../menu/menu_qr.h"
+#endif
 #include "../../menu/menu_cbs.h"
 #include "../../menu/menu_displaylist.h"
 #endif
@@ -242,6 +245,61 @@ void rarch_stop_draw_observer(void)
 }
 
 #if TARGET_OS_OSX
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+/* One image may be scanning, one pending and one replacing it. The
+ * menu returns each slot on completion, rejection or supersession. */
+struct cocoa_qr_drop
+{
+   struct menu_file_drop drop;
+   CFDataRef image;
+   retro_atomic_int_t busy;
+};
+
+static void cocoa_qr_drop_release(struct menu_file_drop *drop)
+{
+   struct cocoa_qr_drop *slot = (struct cocoa_qr_drop*)drop;
+   CFRelease(slot->image);
+   slot->image = NULL;
+   slot->drop.data = NULL;
+   retro_atomic_store_release_int(&slot->busy, 0);
+}
+
+static bool cocoa_qr_drop_image(NSData *bytes, int x, int y)
+{
+   static struct cocoa_qr_drop slots[3];
+   unsigned i;
+   size_t size = [bytes length];
+   if (!size || size > 64u * 1024u * 1024u || x < 0 || y < 0)
+      return false;
+   for (i = 0; i < 3; i++)
+   {
+      struct cocoa_qr_drop *slot = &slots[i];
+      if (retro_atomic_cas_int(&slot->busy, 0, 1))
+      {
+         /* Immutable NSData can share its storage. Snapshot mutable
+          * representations before the drag callback returns. */
+         NSData *snapshot = [bytes copy];
+         if (!snapshot)
+         {
+            retro_atomic_store_release_int(&slot->busy, 0);
+            return false;
+         }
+         slot->image = (CFDataRef)RARCH_BRIDGE_RETAINED(snapshot);
+         RARCH_RELEASE(snapshot);
+         slot->drop.data = (char*)CFDataGetBytePtr(slot->image);
+         slot->drop.image_size = size;
+         slot->drop.x = x;
+         slot->drop.y = y;
+         slot->drop.count = 1;
+         slot->drop.qr = true;
+         slot->drop.release = cocoa_qr_drop_release;
+         return menu_driver_drop_files(&slot->drop);
+      }
+   }
+   return false;
+}
+#endif
+
 static NSArray *cocoa_drop_image_types(void)
 {
    return [NSArray arrayWithObjects:@"public.png", @"public.jpeg",
@@ -801,6 +859,10 @@ retro_time_t cocoa_last_vblank_time(void)
             NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:bytes];
             bytes = [rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]];
         }
+#ifdef HAVE_RQR
+        if (bytes && menu_qr_active())
+            return cocoa_qr_drop_image(bytes, (int)p.x, (int)p.y);
+#endif
         if (bytes)
             return menu_driver_drop_image([bytes bytes], [bytes length], (int)p.x, (int)p.y);
         NSString *text = [board stringForType:@"public.url"];

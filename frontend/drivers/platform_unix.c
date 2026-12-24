@@ -3788,6 +3788,10 @@ static void frontend_unix_init(void *data)
          "writeClipboardText", "([B)V");
    GET_METHOD_ID(env, android_app->readClipboardImage, class,
          "readClipboardImage", "()[I");
+#ifdef HAVE_RQR
+   GET_METHOD_ID(env, android_app->readClipboardPng, class,
+         "readClipboardPng", "()Ljava/nio/ByteBuffer;");
+#endif
    GET_METHOD_ID(env, android_app->getLaunchPaths, class,
          "getLaunchPaths", "(Landroid/content/Intent;)[Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->getControllerIme, class,
@@ -4986,6 +4990,39 @@ char *frontend_clipboard_get_file(void)
    struct android_app *app = g_android;
    return app ? android_clipboard_string(app, app->readClipboardFile, NULL, 0) : NULL;
 }
+
+#ifdef HAVE_CLIPBOARD_PNG_VISIT
+bool frontend_clipboard_get_image_or_visit_png(struct clipboard_image *image,
+      bool (*visit)(const void *, size_t))
+{
+   struct android_app *app = g_android;
+   JNIEnv *env;
+   if (!image)
+      return false;
+   if (app && app->activity && app->readClipboardPng && visit &&
+         (env = jni_thread_getenv()) != NULL)
+   {
+      jobject buffer = (*env)->CallObjectMethod(env, app->activity->clazz,
+            app->readClipboardPng);
+      if ((*env)->ExceptionCheck(env))
+         (*env)->ExceptionClear(env);
+      else if (buffer)
+      {
+         jlong size = (*env)->GetDirectBufferCapacity(env, buffer);
+         const void *bytes = (*env)->GetDirectBufferAddress(env, buffer);
+         bool ok = bytes && size > 0 && size <= 65536 &&
+               visit(bytes, (size_t)size);
+         (*env)->DeleteLocalRef(env, buffer);
+         if (ok)
+         {
+            image->pixels = NULL;
+            return true;
+         }
+      }
+   }
+   return frontend_clipboard_get_image(image);
+}
+#endif
 
 bool frontend_clipboard_get_image(struct clipboard_image *image)
 {

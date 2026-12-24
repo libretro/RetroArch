@@ -339,6 +339,9 @@ struct android_app
    jmethodID readClipboardFiles;
    jmethodID writeClipboardText;
    jmethodID readClipboardImage;
+#ifdef HAVE_RQR
+   jmethodID readClipboardPng;
+#endif
    jmethodID getControllerIme;
    jmethodID getAudioDefaults;
    jmethodID getAudioOutputs;

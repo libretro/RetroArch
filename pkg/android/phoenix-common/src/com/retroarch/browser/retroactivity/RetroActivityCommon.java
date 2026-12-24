@@ -230,6 +230,44 @@ public class RetroActivityCommon extends NativeActivity
       return uri.getPath().getBytes("UTF-8");
    }
 
+   /* The QR menu serializes reads and finishes scanning before the next
+    * request. Lend only the bytes read, never the unused capacity. */
+   private java.nio.ByteBuffer clipboardPng;
+
+   public java.nio.ByteBuffer readClipboardPng() throws java.io.IOException
+   {
+      Uri uri = Build.VERSION.SDK_INT >= 11 ? ClipboardUris.first(this) : null;
+      if (uri == null || !"content".equals(uri.getScheme()))
+         return null;
+      android.content.res.AssetFileDescriptor asset =
+            getContentResolver().openAssetFileDescriptor(uri, "r");
+      if (asset == null)
+         return null;
+      try
+      {
+         long size = asset.getLength();
+         if (size < 68 || size > 65536)
+            return null;
+         if (clipboardPng == null)
+            clipboardPng = java.nio.ByteBuffer.allocateDirect(65536);
+         java.nio.Buffer bounds = clipboardPng;
+         bounds.clear();
+         bounds.limit((int)size);
+         java.io.FileInputStream stream = asset.createInputStream();
+         try
+         {
+            java.nio.channels.FileChannel channel = stream.getChannel();
+            while (bounds.hasRemaining())
+               if (channel.read(clipboardPng) <= 0)
+                  return null;
+         }
+         finally { stream.close(); }
+         bounds.flip();
+         return clipboardPng.slice();
+      }
+      finally { asset.close(); }
+   }
+
    public int[] readClipboardImage() throws java.io.IOException
    {
       Uri uri = Build.VERSION.SDK_INT >= 11 ? ClipboardUris.first(this) : null;
