@@ -443,6 +443,25 @@ static void test_mvp_cache(void)
       glGetUniformfv(id, loc, got);
       CHECK(!memcmp(got, mat.data, sizeof(got)), "in-place translation reaches GL");
    }
+   if (i == 3)
+   {
+      /* Borrow program one as the viewer variant for slot two. The
+       * unchanged matrix must still reach the newly selected program. */
+      struct glsl_in_place_pass pass = {0};
+      float rows[12] = {0};
+      pass.prg = glsl->prg[1];
+      pass.uni = glsl->uniforms[1];
+      glsl->viewer_pass[2] = &pass;
+      glsl->viewer.ok = true;
+      CHECK(gl_glsl_set_media_colour(glsl, rows), "activate viewer variant");
+      gl_glsl_use(NULL, glsl, 2, true);
+      gl_glsl_set_mvp(glsl, &mat);
+      glGetUniformfv(pass.prg.id, pass.uni.mvp, got);
+      CHECK(!memcmp(got, mat.data, sizeof(got)),
+            "same pass index with a different program receives the MVP");
+      gl_glsl_set_media_colour(glsl, NULL);
+      glsl->viewer_pass[2] = NULL;
+   }
    glUseProgram(0);
    free_glsl(glsl);
 }

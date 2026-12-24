@@ -257,7 +257,7 @@ typedef struct glsl_shader_data
 
 /* Select immutable program metadata by borrow, without swapping its arrays
  * into the core chain for each viewer draw. */
-static const struct glsl_in_place_pass *gl_glsl_variant(
+static INLINE const struct glsl_in_place_pass *gl_glsl_variant(
       const glsl_shader_data_t *glsl, unsigned index)
 {
 #ifdef HAVE_GL_PLANAR
