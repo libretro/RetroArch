@@ -2940,7 +2940,28 @@ static uint64_t gfx_spread_step(unsigned source, unsigned width)
    return (((uint64_t)source << 32) + width - 1) / width;
 }
 
+/* Keep one copy of each loop under Clang. Otherwise it duplicates
+ * the scaler in both callers and the blit in animation updates. */
+#if defined(__clang__)
+__attribute__((noinline))
+#endif
+static void gfx_spread_scale_line(uint32_t *dst, const uint32_t *src,
+      unsigned width, uint64_t step, bool swap)
+{
+   uint64_t pos = 0;
+   unsigned x;
+   if (swap)
+      for (x = 0; x < width; x++, pos += step)
+         dst[x] = gfx_spread_pixel(src[pos >> 32], true);
+   else
+      for (x = 0; x < width; x++, pos += step)
+         dst[x] = src[pos >> 32];
+}
+
 /* Write directly into the spread while the decoder still lends its frame. */
+#if defined(__clang__)
+__attribute__((noinline))
+#endif
 static void gfx_spread_blit(uint32_t *pixels, unsigned pitch, unsigned width,
       unsigned height, const uint32_t *frame, unsigned w, unsigned h, bool swap)
 {
@@ -2959,11 +2980,7 @@ static void gfx_spread_blit(uint32_t *pixels, unsigned pitch, unsigned width,
                dst[x] = gfx_spread_pixel(src[x], true);
       }
       else
-      {
-         uint64_t pos = 0;
-         for (x = 0; x < width; x++, pos += step)
-            dst[x] = gfx_spread_pixel(src[pos >> 32], swap);
-      }
+         gfx_spread_scale_line(dst, src, width, step, swap);
    }
 }
 
@@ -3355,7 +3372,7 @@ static void gfx_spread_draw_strip(const struct gfx_spread_reader *r,
       unsigned lines, uint32_t *dst)
 {
    size_t pitch = r->width * sizeof(*dst);
-   unsigned x, y;
+   unsigned y;
    unsigned gap = row && first < 3 ? MIN(3 - first, lines) : 0;
    if (gap)
    {
@@ -3395,11 +3412,7 @@ static void gfx_spread_draw_strip(const struct gfx_spread_reader *r,
          if (sw == src->width)
             memcpy(dst + dx, line, sw * sizeof(*dst));
          else
-         {
-            uint64_t pos = 0;
-            for (x = 0; x < sw; x++, pos += step)
-               dst[dx + x] = line[pos >> 32];
-         }
+            gfx_spread_scale_line(dst + dx, line, sw, step, false);
          if (right)
             memset(dst + dx + sw, 0, right * sizeof(*dst));
       }
