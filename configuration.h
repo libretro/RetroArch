@@ -502,6 +502,7 @@ typedef struct settings
       unsigned video_hdr_mode;
       unsigned video_swapchain_bit_depth;
       unsigned video_hdr_subpixel_layout;
+      unsigned video_rsx_crt;
       unsigned video_hdr_expand_gamut;
 
       unsigned quit_on_close_content;

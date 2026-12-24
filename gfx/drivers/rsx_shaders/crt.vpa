@@ -1,0 +1,28 @@
+!!VP2.0
+# RetroRSX CRT vertex program, hand-written vp40 assembly for cgcomp -v -a.
+# Same as modern_opaque.vcg (and the same attribute slots:
+# texcoord 0, position 1, color 2), plus TEXCOORD1 for the CRT fragment programs:
+#   oPosition = mul(float4(position, 0, 1), modelViewProj)
+#   oTexCoord = texcoord
+#   oSource   = color
+# where the driver puts the game texture's size in color:
+#   (height, 1/height, width, 1/width).
+# Keep each instruction to one input attribute and whole-register output
+# writes: vp40 reads one v[] per instruction, and cgcomp drops write masks
+# on o[] (o[TEX1].x then o[TEX1].y became two whole writes).
+#profile vp40
+#program main
+#semantic main.modelViewProj
+#var float2 texcoord : $vin.ATTR0 : ATTR0 : 0 : 1
+#var float2 position : $vin.ATTR1 : ATTR1 : 1 : 1
+#var float4 color : $vin.ATTR2 : ATTR2 : 2 : 1
+#var float4x4 modelViewProj :  : c[0], 4 : 3 : 1
+#var float4 oPosition : $vout.POSITION : HPOS : 4 : 1
+#var float2 oTexCoord : $vout.TEXCOORD0 : TEX0 : 5 : 1
+#var float4 oSource : $vout.TEXCOORD1 : TEX1 : 6 : 1
+MUL R0, v[1].x, c[0];
+MAD R0, v[1].y, c[1], R0;
+ADD o[HPOS], R0, c[3];
+MOV o[TEX0], v[0];
+MOV o[TEX1], v[2];
+END

@@ -1,0 +1,43 @@
+!!ARBfp1.0
+OPTION NV_fragment_program2;
+# RetroRSX "CRT": Scanlines plus an aperture-grille mask, hand-written fp40
+# assembly for cgcomp -f -a. Inputs as crt_scanlines.fpa, plus the window
+# position for the mask:
+#   beam  = exp2(-K * d * d)                 K = 6: softer than Scanlines
+#   color = saturate(tex * beam * BOOST)     BOOST = 1.6
+#   t     = frac(WPOS.x / 3)                 column within an R, G, B triplet
+#   mask  = DARK + (1 - DARK) * (t < 1/3, 1/3 <= t < 2/3, t >= 2/3)
+#   color = color * mask                     DARK = 0.65
+#profile fp40
+#program main
+#semantic main.texture
+#var sampler2D texture :  : texunit 0 : 0 : 1
+#var float2 texcoord : $vin.TEXCOORD0 : TEX0 : 1 : 1
+#var float2 source : $vin.TEXCOORD1 : TEX1 : 2 : 1
+#var float4 oColor : $vout.COLOR : COLR : 3 : 1
+#const c[0] = 0.5 -6 1.6 1
+#const c[1] = 0.333333 0.666667 0.35 0.65
+MOV R6.x, f[TEX0].y;
+MUL R6.x, R6.x, f[TEX1].x;
+FLR R1.x, R6.x;
+ADD R1.x, R1.x, c[0].x;
+MUL R2.y, R1.x, f[TEX1].y;
+MOV R2.x, f[TEX0].x;
+TEX R3, R2, texture[0], 2D;
+FRC R1.y, R6.x;
+ADD R1.y, R1.y, -c[0].x;
+MUL R1.y, R1.y, R1.y;
+MUL R1.y, R1.y, c[0].y;
+EX2 R1.y, R1.y;
+MUL R1.y, R1.y, c[0].z;
+MUL_SAT R3.xyz, R3, R1.y;
+MUL R4.x, f[WPOS].x, c[1].x;
+FRC R4.x, R4.x;
+SLT R5.x, R4.x, c[1].x;
+SGE R5.z, R4.x, c[1].y;
+ADD R5.y, c[0].w, -R5.x;
+ADD R5.y, R5.y, -R5.z;
+MAD R5.xyz, R5, c[1].z, c[1].w;
+MUL o[COLR].xyz, R3, R5;
+MOV o[COLR].w, c[0].w;
+END

@@ -4199,6 +4199,25 @@ static size_t setting_get_string_representation_video_hdr_subpixel_layout(
    return 0;
 }
 
+static size_t setting_get_string_representation_video_rsx_crt(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   if (setting)
+   {
+      switch (*setting->value.target.unsigned_integer)
+      {
+         case 0:
+            return strlcpy(s, msg_hash_to_str(
+                     MENU_ENUM_LABEL_VALUE_OFF), len);
+         case 1:
+            return strlcpy(s, "Scanlines", len);
+         case 2:
+            return strlcpy(s, "CRT", len);
+      }
+   }
+   return 0;
+}
+
 static size_t setting_get_string_representation_video_stereo_mode(
       rarch_setting_t *setting, char *s, size_t len)
 {

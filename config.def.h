@@ -645,6 +645,10 @@
 #define DEFAULT_VIDEO_SMOOTH false
 #endif
 
+/* RSX (PS3) built-in CRT look for the game picture:
+ * 0 off, 1 scanlines, 2 scanlines and an aperture-grille mask. */
+#define DEFAULT_VIDEO_RSX_CRT 0
+
 /* Graphics context specific scaling */
 #define DEFAULT_VIDEO_CTX_SCALING false
 

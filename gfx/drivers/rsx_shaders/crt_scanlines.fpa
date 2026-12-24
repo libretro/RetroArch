@@ -1,0 +1,33 @@
+!!ARBfp1.0
+OPTION NV_fragment_program2;
+# RetroRSX "Scanlines": hand-written fp40 assembly for cgcomp -f -a.
+# TEX0: texture coordinate. TEX1: (source height, 1/height, width, 1/width).
+# y in source lines = TEX0.y * height; one f[] input per instruction.
+# Samples each source line at its centre (bilinear across, crisp down), then
+# weights it by the distance from the line centre d (-0.5..0.5):
+#   beam  = exp2(-K * d * d)        K = 8: 1 at the centre, 0.25 at the edge
+#   color = saturate(tex * beam * BOOST)
+#profile fp40
+#program main
+#semantic main.texture
+#var sampler2D texture :  : texunit 0 : 0 : 1
+#var float2 texcoord : $vin.TEXCOORD0 : TEX0 : 1 : 1
+#var float2 source : $vin.TEXCOORD1 : TEX1 : 2 : 1
+#var float4 oColor : $vout.COLOR : COLR : 3 : 1
+#const c[0] = 0.5 -8 1.35 1
+MOV R6.x, f[TEX0].y;
+MUL R6.x, R6.x, f[TEX1].x;
+FLR R1.x, R6.x;
+ADD R1.x, R1.x, c[0].x;
+MUL R2.y, R1.x, f[TEX1].y;
+MOV R2.x, f[TEX0].x;
+TEX R3, R2, texture[0], 2D;
+FRC R1.y, R6.x;
+ADD R1.y, R1.y, -c[0].x;
+MUL R1.y, R1.y, R1.y;
+MUL R1.y, R1.y, c[0].y;
+EX2 R1.y, R1.y;
+MUL R1.y, R1.y, c[0].z;
+MUL_SAT o[COLR].xyz, R3, R1.y;
+MOV o[COLR].w, c[0].w;
+END

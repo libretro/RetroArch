@@ -80,6 +80,8 @@ endif
 PYTHON ?= python3
 RSX_SHADER_DIR := gfx/drivers/rsx_shaders/precompiled
 RSX_SHADER_BINARIES := $(addprefix $(RSX_SHADER_DIR)/,modern_opaque.vpo modern_opaque.fpo modern_alpha_blend.vpo modern_alpha_blend.fpo)
+# The CRT filter (video_rsx_crt), assembled with cgcomp -a from rsx_shaders/crt*.vpa/.fpa
+RSX_SHADER_BINARIES += $(addprefix $(RSX_SHADER_DIR)/,crt.vpo crt_scanlines.fpo crt_crt.fpo)
 SHADER_OBJS := $(addsuffix .o,$(RSX_SHADER_BINARIES))
 RSX_SHADER_SOURCES := $(wildcard gfx/drivers/rsx_shaders/modern_*.vcg gfx/drivers/rsx_shaders/modern_*.fcg)
 

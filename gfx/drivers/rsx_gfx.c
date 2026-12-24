@@ -93,6 +93,14 @@ extern const u8 modern_alpha_blend_fpo_end[];
 extern const u8 modern_alpha_blend_fpo[];
 extern const u32 modern_alpha_blend_fpo_size;
 
+/* Built-in CRT look for the game picture (video_rsx_crt): one vertex
+ * program and a fragment program per mode, assembled with cgcomp -a from
+ * rsx_shaders/crt*.vpa and crt_*.fpa */
+#define RSX_CRT_MODES 2
+extern const u8 crt_vpo[];
+extern const u8 crt_scanlines_fpo[];
+extern const u8 crt_crt_fpo[];
+
 typedef struct
 {
    /* The origin and the drawn area, one word each, in
@@ -234,6 +242,20 @@ typedef struct
    video_info_t video_info;
 
    float menu_texture_alpha;
+
+   /* The CRT programs, all NULL when they failed to load. crt_mode is
+    * this frame's video_rsx_crt (0: the plain program); the game
+    * texture's size goes to the vertex program as the quad's colour. */
+   rsxVertexProgram   *crt_vpo;
+   void               *crt_vp_ucode;
+   rsxProgramConst    *crt_proj_matrix;
+   rsxFragmentProgram *crt_fpo[RSX_CRT_MODES];
+   rsxProgramAttrib   *crt_tex_unit[RSX_CRT_MODES];
+   u32                *crt_fp_buffer[RSX_CRT_MODES];
+   u32                 crt_fp_offset[RSX_CRT_MODES];
+   unsigned            crt_mode;
+   u32                 frame_tex_width;
+   u32                 frame_tex_height;
 
 #ifdef HAVE_OVERLAY
    rsx_overlay_t *overlay;
@@ -1913,6 +1935,62 @@ static bool rsx_init_shader(rsx_t *rsx)
    return true;
 }
 
+/* The CRT programs: optional, the plain picture stays when they do
+ * not load. Their attribute slots match modern_opaque's, so the game
+ * quad binds its vertex arrays the same way for both. */
+static void rsx_init_crt_shaders(rsx_t *rsx)
+{
+   static const u8 *fp[RSX_CRT_MODES] = { crt_scanlines_fpo, crt_crt_fpo };
+   unsigned i;
+   u32 size                 = 0;
+   rsxProgramAttrib *pos, *uv, *col;
+   rsx->crt_vpo             = (rsxVertexProgram*)crt_vpo;
+   rsxVertexProgramGetUCode(rsx->crt_vpo, &rsx->crt_vp_ucode, &size);
+   rsx->crt_proj_matrix     = rsxVertexProgramGetConst(rsx->crt_vpo, "modelViewProj");
+   pos                      = rsxVertexProgramGetAttrib(rsx->crt_vpo, "position");
+   uv                       = rsxVertexProgramGetAttrib(rsx->crt_vpo, "texcoord");
+   col                      = rsxVertexProgramGetAttrib(rsx->crt_vpo, "color");
+   if (     !rsx->crt_proj_matrix || !pos || !uv || !col
+         || !rsx->pos_index[RSX_SHADER_MENU] || !rsx->uv_index[RSX_SHADER_MENU]
+         || !rsx->col_index[RSX_SHADER_MENU]
+         || pos->index != rsx->pos_index[RSX_SHADER_MENU]->index
+         || uv->index  != rsx->uv_index[RSX_SHADER_MENU]->index
+         || col->index != rsx->col_index[RSX_SHADER_MENU]->index)
+   {
+      RARCH_ERR("[RSX] CRT vertex program does not match, CRT filter off.\n");
+      rsx->crt_vpo          = NULL;
+      return;
+   }
+   for (i = 0; i < RSX_CRT_MODES; i++)
+   {
+      void *ucode           = NULL;
+      size                  = 0;
+      rsx->crt_fpo[i]       = (rsxFragmentProgram*)fp[i];
+      rsxFragmentProgramGetUCode(rsx->crt_fpo[i], &ucode, &size);
+      rsx->crt_tex_unit[i]  = rsxFragmentProgramGetAttrib(rsx->crt_fpo[i], "texture");
+      if (     !rsx->crt_tex_unit[i]
+            || !(rsx->crt_fp_buffer[i] = (u32*)rsxMemalign(64, size)))
+      {
+         RARCH_ERR("[RSX] CRT fragment program %u failed, CRT filter off.\n", i + 1);
+         rsx->crt_fpo[i]    = NULL;
+         continue;
+      }
+      memcpy(rsx->crt_fp_buffer[i], ucode, size);
+      rsxAddressToOffset(rsx->crt_fp_buffer[i], &rsx->crt_fp_offset[i]);
+   }
+}
+
+/* This frame's CRT mode: video_rsx_crt when its programs loaded */
+static unsigned rsx_crt_mode(rsx_t *rsx)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned mode        = settings ? settings->uints.video_rsx_crt : 0;
+   if (     !mode || mode > RSX_CRT_MODES || !rsx->crt_vpo
+         || !rsx->crt_fpo[mode - 1])
+      return 0;
+   return mode;
+}
+
 static uintptr_t rsx_load_texture_internal(void *video_data, void *data,
       enum texture_filter_type filter_type);
 
@@ -1965,6 +2043,7 @@ static void* rsx_init(const video_info_t* video)
 
    if (!rsx_init_shader(rsx) || !rsx_init_vertices(rsx))
       goto error;
+   rsx_init_crt_shaders(rsx);
 
    {
       static const uint32_t white = 0xffffffffu;
@@ -2022,6 +2101,9 @@ error:
    for (i = 0; i < RSX_MAX_SHADERS; i++)
       if (rsx->fp_buffer[i])
          rsxFree(rsx->fp_buffer[i]);
+   for (i = 0; i < RSX_CRT_MODES; i++)
+      if (rsx->crt_fp_buffer[i])
+         rsxFree(rsx->crt_fp_buffer[i]);
    if (rsx->vertices)
       rsxFree(rsx->vertices);
    if (rsx->texture_vertices)
@@ -2445,13 +2527,19 @@ static void rsx_blit_buffer(
 }
 #endif
 
+/* The game picture's texture, for rsx_draw_vertices next */
 static void rsx_set_texture(rsx_t* rsx, rsx_texture_t *texture)
 {
+   u8 unit = rsx->crt_mode
+      ? rsx->crt_tex_unit[rsx->crt_mode - 1]->index
+      : rsx->tex_unit[RSX_SHADER_MENU]->index;
+   rsx->frame_tex_width  = texture->tex.width;
+   rsx->frame_tex_height = texture->tex.height;
    rsxInvalidateTextureCache(rsx->context, GCM_INVALIDATE_TEXTURE);
-   rsxLoadTexture(rsx->context, rsx->tex_unit[RSX_SHADER_MENU]->index, &texture->tex);
-   rsxTextureControl(rsx->context, rsx->tex_unit[RSX_SHADER_MENU]->index, GCM_TRUE, 0 << 8, 12 << 8, GCM_TEXTURE_MAX_ANISO_1);
-   rsxTextureFilter(rsx->context, rsx->tex_unit[RSX_SHADER_MENU]->index, 0, texture->min_filter, texture->mag_filter, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
-   rsxTextureWrapMode(rsx->context, rsx->tex_unit[RSX_SHADER_MENU]->index, texture->wrap_s, texture->wrap_t, GCM_TEXTURE_CLAMP_TO_EDGE,
+   rsxLoadTexture(rsx->context, unit, &texture->tex);
+   rsxTextureControl(rsx->context, unit, GCM_TRUE, 0 << 8, 12 << 8, GCM_TEXTURE_MAX_ANISO_1);
+   rsxTextureFilter(rsx->context, unit, 0, texture->min_filter, texture->mag_filter, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
+   rsxTextureWrapMode(rsx->context, unit, texture->wrap_s, texture->wrap_t, GCM_TEXTURE_CLAMP_TO_EDGE,
          0, GCM_TEXTURE_ZFUNC_LESS, 0);
 }
 
@@ -2543,6 +2631,20 @@ static void rsx_draw_vertices(rsx_t* rsx)
    vertices[rsx->vert_idx+3].b = 1.0f;
    vertices[rsx->vert_idx+3].a = 1.0f;
 
+   /* The CRT vertex program takes the texture's size as the colour:
+    * (height, 1/height, width, 1/width) */
+   if (rsx->crt_mode && rsx->frame_tex_width && rsx->frame_tex_height)
+   {
+      int i;
+      for (i = 0; i < 4; i++)
+      {
+         vertices[rsx->vert_idx+i].r = (float)rsx->frame_tex_height;
+         vertices[rsx->vert_idx+i].g = 1.0f / (float)rsx->frame_tex_height;
+         vertices[rsx->vert_idx+i].b = (float)rsx->frame_tex_width;
+         vertices[rsx->vert_idx+i].a = 1.0f / (float)rsx->frame_tex_width;
+      }
+   }
+
    rsxAddressToOffset(&vertices[rsx->vert_idx].x, &rsx->pos_offset[RSX_SHADER_MENU]);
    rsxAddressToOffset(&vertices[rsx->vert_idx].u, &rsx->uv_offset[RSX_SHADER_MENU]);
    rsxAddressToOffset(&vertices[rsx->vert_idx].r, &rsx->col_offset[RSX_SHADER_MENU]);
@@ -2555,9 +2657,19 @@ static void rsx_draw_vertices(rsx_t* rsx)
    rsxBindVertexArrayAttrib(rsx->context, rsx->col_index[RSX_SHADER_MENU]->index, 0,
          rsx->col_offset[RSX_SHADER_MENU], sizeof(rsx_vertex_t), 4, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
 
-   rsxLoadVertexProgram(rsx->context, rsx->vpo[RSX_SHADER_MENU], rsx->vp_ucode[RSX_SHADER_MENU]);
-   rsxSetVertexProgramParameter(rsx->context, rsx->vpo[RSX_SHADER_MENU], rsx->proj_matrix[RSX_SHADER_MENU], (float *)&rsx->mvp);
-   rsxLoadFragmentProgramLocation(rsx->context, rsx->fpo[RSX_SHADER_MENU], rsx->fp_offset[RSX_SHADER_MENU], GCM_LOCATION_RSX);
+   if (rsx->crt_mode)
+   {
+      unsigned m = rsx->crt_mode - 1;
+      rsxLoadVertexProgram(rsx->context, rsx->crt_vpo, rsx->crt_vp_ucode);
+      rsxSetVertexProgramParameter(rsx->context, rsx->crt_vpo, rsx->crt_proj_matrix, (float *)&rsx->mvp);
+      rsxLoadFragmentProgramLocation(rsx->context, rsx->crt_fpo[m], rsx->crt_fp_offset[m], GCM_LOCATION_RSX);
+   }
+   else
+   {
+      rsxLoadVertexProgram(rsx->context, rsx->vpo[RSX_SHADER_MENU], rsx->vp_ucode[RSX_SHADER_MENU]);
+      rsxSetVertexProgramParameter(rsx->context, rsx->vpo[RSX_SHADER_MENU], rsx->proj_matrix[RSX_SHADER_MENU], (float *)&rsx->mvp);
+      rsxLoadFragmentProgramLocation(rsx->context, rsx->fpo[RSX_SHADER_MENU], rsx->fp_offset[RSX_SHADER_MENU], GCM_LOCATION_RSX);
+   }
 
    rsxClearSurface(rsx->context, GCM_CLEAR_Z);
    rsxDrawVertexArray(rsx->context, GCM_TYPE_TRIANGLE_STRIP, 0, 4);
@@ -3135,6 +3247,7 @@ static bool rsx_frame(void* data, const void* frame,
 
    rsx_collect_retired_memory();
    rsx_fence_retired_memory(gcm->context);
+   gcm->crt_mode                    = rsx_crt_mode(gcm);
    /* Core work overlaps the previous flip; UI buffers cannot. */
    if (frame || draw_cached)
    {
