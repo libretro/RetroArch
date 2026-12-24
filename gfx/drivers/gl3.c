@@ -6043,12 +6043,11 @@ static void gl3_update_cpu_texture(gl3_t *gl,
 }
 
 #ifdef HAVE_SLANG
-/* A four-vertex strip of (x, y, u, v, r, g, b, a) through prog. */
-static void gl3_draw_textured_quad(gl3_t *gl, GLuint prog,
+/* A four-vertex strip of (x, y, u, v, r, g, b, a) with the program bound. */
+static void gl3_draw_bound_quad(gl3_t *gl,
       const struct gl3_buffer_locations *loc, const float *mvp,
       const float *vbo_data)
 {
-   glUseProgram(prog);
    if (loc->flat_ubo_vertex >= 0)
       glUniform4fv(loc->flat_ubo_vertex, 4, mvp);
 
@@ -6067,6 +6066,14 @@ static void gl3_draw_textured_quad(gl3_t *gl, GLuint prog,
    glDisableVertexAttribArray(1);
    glDisableVertexAttribArray(2);
    glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+static void gl3_draw_textured_quad(gl3_t *gl, GLuint prog,
+      const struct gl3_buffer_locations *loc, const float *mvp,
+      const float *vbo_data)
+{
+   glUseProgram(prog);
+   gl3_draw_bound_quad(gl, loc, mvp, vbo_data);
 }
 #endif
 
@@ -7637,6 +7644,27 @@ static void gl3_views_init_blend(gl3_t *gl)
          &gl->pipelines.stereo_interlaced_loc, true);
 }
 
+/* The flattened fragment arrays start with four unused MVP vectors.
+ * Query Clamp directly, since uniform locations need not be consecutive. */
+static GLuint gl3_views_program(const uint32_t *frag, size_t size,
+      struct gl3_buffer_locations *loc)
+{
+   GLuint prog = gl3_cross_compile_program(
+         spirv_alpha_blend_vert, spirv_alpha_blend_vert_size,
+         frag, size, loc, true);
+   if (prog)
+   {
+      loc->flat_ubo_fragment = glGetUniformLocation(prog,
+            "RARCH_UBO_FRAGMENT[4]");
+      if (loc->flat_ubo_fragment < 0)
+      {
+         glDeleteProgram(prog);
+         return 0;
+      }
+   }
+   return prog;
+}
+
 /* The program and samplers that draw a rectangle of a texture as the
  * stock chain would draw a texture of its own. Without them views and
  * padded frames are copied for the chain. */
@@ -7644,10 +7672,9 @@ static void gl3_stock_rect_init(gl3_t *gl)
 {
    unsigned i;
    gl->pipelines.stock_rect_tried = true;
-   gl->pipelines.stock_rect       = gl3_cross_compile_program(
-         spirv_alpha_blend_vert, spirv_alpha_blend_vert_size,
+   gl->pipelines.stock_rect       = gl3_views_program(
          spirv_stock_rect_frag, spirv_stock_rect_frag_size,
-         &gl->pipelines.stock_rect_loc, true);
+         &gl->pipelines.stock_rect_loc);
    if (!gl->pipelines.stock_rect)
    {
       RARCH_WARN("[GLCore] Views and padded frames are copied for the "
@@ -7669,10 +7696,9 @@ static void gl3_stock_rect_init(gl3_t *gl)
 static void gl3_views_compose_init(gl3_t *gl)
 {
    gl->pipelines.views_compose_tried = true;
-   gl->pipelines.views_compose       = gl3_cross_compile_program(
-         spirv_alpha_blend_vert, spirv_alpha_blend_vert_size,
+   gl->pipelines.views_compose       = gl3_views_program(
          spirv_views_compose_frag, spirv_views_compose_frag_size,
-         &gl->pipelines.views_compose_loc, true);
+         &gl->pipelines.views_compose_loc);
    if (!gl->pipelines.views_compose)
       RARCH_WARN("[GLCore] Failed to compile views compose program.\n");
 }
@@ -8086,7 +8112,7 @@ static void gl3_stock_rect_draw(gl3_t *gl,
    float vbo_data[32];
    /* The fragment UBO: the mvp, then the first and last texel
     * centres. */
-   float ubo[20];
+   float ubo[4];
    float tw = (float)VIDEO_SCALE_W(src->padded_dims);
    float th = (float)VIDEO_SCALE_H(src->padded_dims);
    float u0 = (float)v->x / tw;
@@ -8103,11 +8129,10 @@ static void gl3_stock_rect_draw(gl3_t *gl,
       d[3]     = (k >> 1) ? v1 : v0;
       memcpy(&d[4], white, sizeof(white));
    }
-   memcpy(ubo, mvp, 16 * sizeof(float));
-   ubo[16] = u0 + 0.5f / tw;
-   ubo[17] = v0 + 0.5f / th;
-   ubo[18] = u1 - 0.5f / tw;
-   ubo[19] = v1 - 0.5f / th;
+   ubo[0] = u0 + 0.5f / tw;
+   ubo[1] = v0 + 0.5f / th;
+   ubo[2] = u1 - 0.5f / tw;
+   ubo[3] = v1 - 0.5f / th;
 
    glViewport(VIDEO_POS_X(vp->pos), VIDEO_POS_Y(vp->pos),
          VIDEO_SCALE_W(vp->dims), VIDEO_SCALE_H(vp->dims));
@@ -8125,9 +8150,8 @@ static void gl3_stock_rect_draw(gl3_t *gl,
    glBindTexture(GL_TEXTURE_2D, src->image);
    glBindSampler(1, gl->pipelines.stock_rect_samplers[smooth ? 1 : 0]);
    glUseProgram(gl->pipelines.stock_rect);
-   if (gl->pipelines.stock_rect_loc.flat_ubo_fragment >= 0)
-      glUniform4fv(gl->pipelines.stock_rect_loc.flat_ubo_fragment, 5, ubo);
-   gl3_draw_textured_quad(gl, gl->pipelines.stock_rect,
+   glUniform4fv(gl->pipelines.stock_rect_loc.flat_ubo_fragment, 1, ubo);
+   gl3_draw_bound_quad(gl,
          &gl->pipelines.stock_rect_loc, mvp, vbo_data);
    glBindSampler(1, 0);
    glBindTexture(GL_TEXTURE_2D, 0);
@@ -8295,7 +8319,7 @@ static void gl3_views_compose_draw(gl3_t *gl, GLuint target,
    unsigned k;
    unsigned style = (unsigned)compose[1];
    float vbo_data[32];
-   float ubo[24];
+   float ubo[8];
    unsigned pdims = src->padded_dims ? src->padded_dims : src->dims;
    float tw = (float)VIDEO_SCALE_W(pdims);
    float th = (float)VIDEO_SCALE_H(pdims);
@@ -8313,12 +8337,11 @@ static void gl3_views_compose_draw(gl3_t *gl, GLuint target,
       d[3]     = (k >> 1) ? v1 : v0;
       memcpy(&d[4], white, sizeof(white));
    }
-   memcpy(ubo, mvp, 16 * sizeof(float));
-   ubo[16] = u0 + 0.5f / tw;
-   ubo[17] = v0 + 0.5f / th;
-   ubo[18] = u1 - 0.5f / tw;
-   ubo[19] = v1 - 0.5f / th;
-   memcpy(&ubo[20], compose, 4 * sizeof(float));
+   ubo[0] = u0 + 0.5f / tw;
+   ubo[1] = v0 + 0.5f / th;
+   ubo[2] = u1 - 0.5f / tw;
+   ubo[3] = v1 - 0.5f / th;
+   memcpy(&ubo[4], compose, 4 * sizeof(float));
 
    glBindFramebuffer(GL_FRAMEBUFFER, target);
    glViewport(VIDEO_POS_X(vp->pos), VIDEO_POS_Y(vp->pos),
@@ -8355,9 +8378,8 @@ static void gl3_views_compose_draw(gl3_t *gl, GLuint target,
    glBindTexture(GL_TEXTURE_2D, src->image);
    glBindSampler(1, gl->pipelines.stock_rect_samplers[smooth ? 1 : 0]);
    glUseProgram(gl->pipelines.views_compose);
-   if (gl->pipelines.views_compose_loc.flat_ubo_fragment >= 0)
-      glUniform4fv(gl->pipelines.views_compose_loc.flat_ubo_fragment, 6, ubo);
-   gl3_draw_textured_quad(gl, gl->pipelines.views_compose,
+   glUniform4fv(gl->pipelines.views_compose_loc.flat_ubo_fragment, 2, ubo);
+   gl3_draw_bound_quad(gl,
          &gl->pipelines.views_compose_loc, mvp, vbo_data);
    glBindSampler(1, 0);
    glBindTexture(GL_TEXTURE_2D, 0);
