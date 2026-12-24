@@ -301,8 +301,7 @@ struct rpng_process
    size_t avail_out;
    size_t span_idx;          /* current IDAT span being fed             */
    uint32_t span_pos;        /* bytes of it already consumed            */
-   size_t inflate_alloc;     /* inflate_base's allocation (ring_size may
-                              * narrow to whole pass-7 lines within it) */
+   size_t inflate_alloc;     /* allocation includes any callback rows */
    size_t borrowed_end;      /* end of bound output, zero for owned history */
    size_t inflated_total;    /* monotone bytes produced by the stream   */
    size_t total_out;
@@ -3360,7 +3359,7 @@ static int rpng_reverse_filter_init(const struct png_ihdr *ihdr,
             if (pngp->ring_size < pngp->inflate_buf_size)
             {
                size_t line = (size_t)pass_pitch + 1;
-               pngp->ring_size = (pngp->inflate_alloc / line) * line;
+               pngp->ring_size = (pngp->ring_size / line) * line;
                pngp->flags    |= RPNG_PROCESS_FLAG_P7_RING;
             }
             pngp->flags |= RPNG_PROCESS_FLAG_ADAM7_PASS_INITIALIZED;
@@ -4624,6 +4623,24 @@ static void rpng_rows_flush_adam7(void *user)
    p->out_cursor = rpng->rows_buf;
 }
 
+/* Keep callback storage outside the active ring, including when
+ * pass 7 rounds the ring down to a whole number of scanlines. */
+static bool rpng_alloc_ring(struct rpng_process *p, size_t extra)
+{
+   size_t size;
+   uint8_t *buf;
+   if (extra > SIZE_MAX - p->ring_size)
+      return false;
+   size = p->ring_size + extra;
+   buf  = (uint8_t*)rpng_pool_take(p->pool, RPNG_POOL_RING, size);
+   if (!buf && !(buf = (uint8_t*)malloc(size)))
+      return false;
+   p->inflate_alloc = size;
+   p->inflate_base  = buf;
+   p->inflate_buf   = buf;
+   return true;
+}
+
 static int rpng_load_image_argb_process_output_init(
       rpng_t *rpng, uint32_t **data)
 {
@@ -4631,7 +4648,7 @@ static int rpng_load_image_argb_process_output_init(
    size_t rows_w                = rpng->ihdr.width;
    size_t pad = 0;
 
-   if (!process->inflate_base)
+   if (!rpng->rows && !process->inflate_base)
    {
       if (rpng->ihdr.color_type == PNG_IHDR_COLOR_GRAY_ALPHA
             || (rpng->ihdr.color_type == PNG_IHDR_COLOR_GRAY && rpng->ihdr.depth == 16))
@@ -4649,7 +4666,11 @@ static int rpng_load_image_argb_process_output_init(
             || (rpng->want_10bit && rpng->ihdr.depth == 16)
             || (rpng->rows->size && !rpng->rows->size(rpng->rows->user,
                   rpng->ihdr.width, rpng->ihdr.height))))
+   {
       rpng->rows = NULL;
+      if (!rpng_alloc_ring(process, 0))
+         return -1;
+   }
 
    if (rpng->rows)
    {
@@ -4674,10 +4695,15 @@ static int rpng_load_image_argb_process_output_init(
       if (rows_w > (SIZE_MAX - even_bytes) / sizeof(uint32_t) / count)
          return -1;
       row_bytes = count * rows_w * sizeof(uint32_t);
-      free(rpng->rows_buf);
-      rpng->rows_buf = (uint32_t*)malloc(row_bytes + even_bytes);
-      if (!rpng->rows_buf)
-         return -1;
+      {
+         size_t pad_bytes = (4 - (process->ring_size & 3)) & 3;
+         size_t bytes = row_bytes + even_bytes;
+         if (bytes > SIZE_MAX - pad_bytes ||
+               !rpng_alloc_ring(process, bytes + pad_bytes))
+            return -1;
+         rpng->rows_buf = (uint32_t*)(process->inflate_base
+               + process->ring_size + pad_bytes);
+      }
       if (rpng->ihdr.interlace)
       {
          process->half     = rpng->rows_buf + count * rows_w;
@@ -4843,7 +4869,6 @@ static bool rpng_ring_in_output(const rpng_t *rpng,
 static struct rpng_process *rpng_process_init(rpng_t *rpng,
       const image_cms_t *cms)
 {
-   uint8_t *inflate_buf            = NULL;
    size_t   largest_pass           = 0;
    struct rpng_process *process    = &rpng->state;
 
@@ -4942,17 +4967,10 @@ static struct rpng_process *rpng_process_init(rpng_t *rpng,
       goto error;
 
    process->pool = rpng->pool;
-   if (!rpng_ring_in_output(rpng, process))
-   {
-      if (   !(inflate_buf = (uint8_t*)rpng_pool_take(process->pool,
-                  RPNG_POOL_RING, process->ring_size))
-          && !(inflate_buf = (uint8_t*)malloc(process->ring_size)))
-         goto error;
-      process->inflate_alloc = process->ring_size;
-
-      process->inflate_buf  = inflate_buf;
-      process->inflate_base = inflate_buf;
-   }
+   /* Row sinks negotiate their storage in output_init. */
+   if (!rpng->rows && !rpng_ring_in_output(rpng, process)
+         && !rpng_alloc_ring(process, 0))
+      goto error;
    process->avail_in     = rpng->idat_buf.total;
    process->avail_out   = process->inflate_buf_size;
    process->span_idx    = 0;
@@ -5654,7 +5672,6 @@ int rpng_process_image(rpng_t *rpng,
          if (ret != IMAGE_PROCESS_NEXT)
          {
             rpng->process->half = NULL;
-            free(rpng->rows_buf);
             rpng->rows_buf = NULL;
             rpng->rows      = NULL;  /* the image is done, or failed */
          }
@@ -5879,7 +5896,6 @@ void rpng_free(rpng_t *rpng)
    if (!rpng)
       return;
 
-   free(rpng->rows_buf);
    image_cms_free(rpng->cms);
 
    if (rpng->idat_buf.v != &rpng->idat_buf.first)
