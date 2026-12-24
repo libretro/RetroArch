@@ -4263,6 +4263,117 @@ struct retro_calendar_time_interface
    retro_calendar_get_zone_t get_zone;
 };
 
+/**
+ * Gets an interface to an NFC tag reader.
+ *
+ * The frontend puts a tag on the reader and takes it off: a tag file the
+ * user picked, or a tag on a physical reader. The core sees the tag's
+ * memory and never where it came from. What the bytes mean (NDEF, a
+ * figure's encrypted save, a toy's sectors and keys) is the core's concern.
+ *
+ * May be called from \c retro_init onwards. The function pointers stay
+ * valid until \c retro_deinit, are called within \c retro_run on the thread
+ * that calls it, and never block.
+ *
+ * The reader is empty during netplay and while an input replay is recorded
+ * or played back: a tag is not part of the input both sides share.
+ *
+ * @param[in,out] data <tt>struct retro_nfc_interface *</tt>.
+ * The core sets \c interface_version to the highest version it supports.
+ * The frontend sets it to the version it provides, which is never higher,
+ * and fills only the fields of that version.
+ * @return \c true if the frontend provided the interface.
+ * @see retro_nfc_interface
+ */
+#define RETRO_ENVIRONMENT_GET_NFC_INTERFACE (111 | RETRO_ENVIRONMENT_EXPERIMENTAL)
+
+#define RETRO_NFC_INTERFACE_VERSION 1
+
+/**
+ * How a tag's memory is laid out. The product (NTAG215, MIFARE Classic 1K
+ * and so on) follows from \c retro_nfc_tag::size.
+ */
+enum retro_nfc_tag_type
+{
+   RETRO_NFC_TAG_UNKNOWN = 0,
+
+   /** NFC Forum Type 2 (NTAG21x, MIFARE Ultralight): 4-byte pages. */
+   RETRO_NFC_TAG_TYPE2,
+
+   /**
+    * MIFARE Classic: 16-byte blocks in sector order, sector trailers and
+    * their keys included.
+    */
+   RETRO_NFC_TAG_MIFARE_CLASSIC,
+
+   RETRO_NFC_TAG_DUMMY = INT_MAX
+};
+
+/**
+ * The tag on the reader.
+ */
+struct retro_nfc_tag
+{
+   /**
+    * The tag's memory from its first byte, lent by the frontend: the core
+    * reads and changes it in place. Valid until the \c retro_run in which
+    * \c get_tag returned it ends.
+    */
+   uint8_t *data;
+
+   /** Bytes at \c data. */
+   uint32_t size;
+
+   /**
+    * Never 0, and different each time a tag is put on the reader, the same
+    * tag again included. A core takes a change as one tag leaving and
+    * another arriving.
+    */
+   uint32_t serial;
+
+   enum retro_nfc_tag_type type;
+};
+
+/**
+ * Gets the tag on the reader.
+ *
+ * @param[out] tag Filled on success.
+ * @return \c false if the reader is empty.
+ */
+typedef bool (RETRO_CALLCONV *retro_nfc_get_tag_t)(struct retro_nfc_tag *tag);
+
+/**
+ * Has the frontend store bytes the core changed at \c retro_nfc_tag::data.
+ * The frontend stores them later; until then they are only in the lent
+ * memory. Bytes the core changes and does not commit may be stored or lost.
+ *
+ * @param serial The tag the core changed.
+ * @param offset First changed byte.
+ * @param len Number of changed bytes, at least 1.
+ * @return \c false, with nothing to be stored, if that tag is no longer on
+ * the reader, the range does not lie within it, or it cannot be written.
+ */
+typedef bool (RETRO_CALLCONV *retro_nfc_commit_t)(uint32_t serial,
+      uint32_t offset, uint32_t len);
+
+/**
+ * @see RETRO_ENVIRONMENT_GET_NFC_INTERFACE
+ */
+struct retro_nfc_interface
+{
+   /**
+    * Set by the core to the highest version it supports, and by the
+    * frontend to the version it provides. Zero is invalid.
+    */
+   unsigned interface_version;
+
+   /** @copydoc retro_nfc_get_tag_t */
+   retro_nfc_get_tag_t get_tag;
+
+   /** @copydoc retro_nfc_commit_t */
+   retro_nfc_commit_t commit;
+};
+
 /* Speaker positions, as bits of a layout mask; a frame's channels are
  * interleaved in ascending bit order. The bits are those of the
  * WAVEFORMATEXTENSIBLE channel mask. */
