@@ -17,8 +17,7 @@ enum qr_action { QR_TOGGLE = 1, QR_PASTE, QR_CAMERA, QR_COPY, QR_IMAGE };
  * never wait for the renderer, and the renderer never waits for them. */
 static retro_atomic_int_t qr_enabled, qr_active, qr_pending, qr_busy;
 static retro_atomic_int_t qr_keys[3];
-#if defined(_WIN32) && defined(HAVE_CLIPBOARD_IMAGE_WRITE)
-#define MENU_QR_DRAG
+#ifdef MENU_QR_DRAG
 static unsigned qr_serial;
 #endif
 static struct
@@ -404,8 +403,11 @@ void *menu_qr_drag_export(unsigned ticket, bool text,
       }
       else
       {
+         view.grid = &session.grid;
+#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
          view.side = qr_export_side();
          view.paint = qr_paint;
+#endif
       }
       result = consume(&view);
    }

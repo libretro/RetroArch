@@ -13,11 +13,14 @@ bool menu_qr_key(bool down, unsigned code, bool command, bool shift);
 void menu_qr_poll(void);
 void menu_qr_draw(struct video_frame_info *info);
 
-#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+#if defined(HAVE_X11) || (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__))
+#define MENU_QR_DRAG
+struct rqr_grid;
 /* The ticket identifies the symbol under the press. No frame or payload
  * is held across mouse tracking. Consume the view inside the callback. */
 typedef struct menu_qr_export
 {
+   const struct rqr_grid *grid;
    const char *text;
    size_t length;
    unsigned side;

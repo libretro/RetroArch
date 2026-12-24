@@ -19,6 +19,13 @@ uses a single native transfer block for the selected format. It leaves
 the clipboard alone and creates no temporary file. The Windows shell
 must provide SHCreateDataObject.
 
+On X11, drag the square to an Xdnd target for image/png. Hold Shift
+when pressing the left button for UTF-8 text. Escape cancels. Only
+XdndSelection is used. The source keeps one bounded transfer buffer
+until completion or timeout. PNG export paints directly into one-bit
+scanlines in that buffer. Text is copied once because X11 can request
+it after the menu has replaced the symbol.
+
 To scan, first select Settings > Camera > Preview and wait for a live
 picture. The scanner borrows at most five preview frames per second.
 It does not start a camera, take over a core, or request permissions.
@@ -48,3 +55,20 @@ objects after replacing the displayed symbol.
 
     cl /DHAVE_RQR /DHAVE_MENU /I. /Ilibretro-common/include /Ideps samples\menu\qr\test.c libretro-common\formats\qr\rqr.c libretro-common\formats\qr\rqr_scan.c libretro-common\encodings\encoding_utf.c libretro-common\compat\compat_strl.c ole32.lib user32.lib
     test.exe
+
+## X11 transfer test
+
+Use a private Xvfb server. The test drives the server pointer through
+XTest and changes selections on that server. Run from the repository
+root with Bash, Xlib, XTest, libpng, Xvfb and xauth installed.
+
+    gcc -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+        -DHAVE_MENU -DHAVE_X11 -DHAVE_RQR -I. -Ideps -Ilibretro-common/include \
+        samples/menu/qr/x11.c libretro-common/formats/qr/rqr{,_scan}.c \
+        libretro-common/encodings/encoding_{crc32,deflate}.c \
+        -lXtst -lX11 -lpng -o qr-x11
+    xvfb-run -a env RQR_PRIVATE_XVFB=1 ./qr-x11
+
+The receiving connection checks both formats, decodes PNG with libpng
+and verifies the QR payload. The test also covers cancellation, receiver
+loss, timeout, selection ownership and a version 40 binary payload.

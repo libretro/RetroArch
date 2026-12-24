@@ -506,6 +506,10 @@ enum x11_dnd_atom
    X11_DND_SELECTION,
    X11_DND_TYPE_LIST,
    X11_DND_ACTION_COPY,
+#ifdef HAVE_RQR
+   X11_DND_PROXY,
+   X11_DND_TARGETS,
+#endif
    X11_DND_PNG,
    X11_DND_JPEG,
    X11_DND_WEBP,
@@ -520,6 +524,9 @@ static Atom   g_x11_dnd_atoms[X11_DND_ATOM_LAST];
 static int g_x11_dnd_x = -1, g_x11_dnd_y = -1;
 static Window g_x11_dnd_source              = None;
 static Atom   g_x11_dnd_target              = None;
+#ifdef HAVE_RQR
+#include "x11_qr_drag.h"
+#endif
 #endif
 static XIM g_x11_xim;
 static XIC g_x11_xic;
@@ -2623,6 +2630,9 @@ bool x11_alive(void *data)
    }
 #endif
 
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+   x11_qr_tick();
+#endif
    while (XPending(g_x11_dpy))
    {
       XEvent event;
@@ -2656,6 +2666,10 @@ bool x11_alive(void *data)
          continue;
 #endif
 
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+      if (x11_qr_event(&event))
+         continue;
+#endif
       /* IMPORTANT - Get keycode before XFilterEvent
          because the event is localizated after the call */
       keycode = event.xkey.keycode;
@@ -3036,6 +3050,9 @@ void x11_input_ctx_destroy(void)
 
 void x11_window_destroy(bool fullscreen)
 {
+#if defined(HAVE_MENU) && defined(HAVE_RQR)
+   x11_qr_cancel();
+#endif
 #ifdef RARCH_HAVE_X11_MONITORS
    x11_monitors_window(0);
 #endif
@@ -3086,7 +3103,11 @@ void x11_install_quit_atom(void)
       static char *names[X11_DND_ATOM_LAST] = {
          "XdndAware", "XdndEnter", "XdndPosition", "XdndStatus",
          "XdndLeave", "XdndDrop", "XdndFinished", "XdndSelection",
-         "XdndTypeList", "XdndActionCopy", "image/png", "image/jpeg",
+         "XdndTypeList", "XdndActionCopy",
+#ifdef HAVE_RQR
+         "XdndProxy", "TARGETS",
+#endif
+         "image/png", "image/jpeg",
          "image/webp", "image/gif", "text/uri-list",
          "UTF8_STRING", "text/plain;charset=utf-8", "text/plain" };
       Atom version = 5;
