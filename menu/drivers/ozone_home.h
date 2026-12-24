@@ -1776,8 +1776,13 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
          return;
       }
       if (clip)
+      {
+         /* Compact tile captions share the footer font. Draw the actual
+          * footer before clipping either font to the grid. */
+         font_flush(dims, &ozone->fonts.footer);
          gfx_display_scissor_begin(disp, userdata, dims, 0, h->top - pad,
                VIDEO_SCALE_PACK(w, MAX(1, h->browser.bottom - h->top)));
+      }
    }
    else if (!h->lower && h->tiles[h->tile].id != OZ_HOME_GRID)
       ozone_home_text(ozone, dims, h->tiles[h->tile].label, w / 2,
@@ -1905,9 +1910,10 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
       if (clip)
       {
          font_flush(dims, &ozone->fonts.entries_label);
+         font_flush(dims, &ozone->fonts.footer);
          disp->dispctx->scissor_end(userdata, dims);
       }
-      if (h->browser.popup || h->browser.focus == OZ_GRID_FILTER
+      else if (h->browser.popup || h->browser.focus == OZ_GRID_FILTER
             || h->browser.focus == OZ_GRID_SORT)
       {
          font_flush(dims, &ozone->fonts.entries_label);
