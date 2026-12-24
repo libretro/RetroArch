@@ -9657,17 +9657,15 @@ static bool ozone_osk_pointer_over_textbox(
    return false;
 }
 
-/* A confirm box's height with n lines of text and stack_h of stacked
+/* A confirm box's height with n lines of text and actions_h of
  * buttons; *text_h gets its height without the buttons */
 static unsigned ozone_confirm_box_h(float line_height, float scale_factor,
-      int ascender, unsigned n, int stack_h, unsigned *text_h)
+      unsigned n, int actions_h, unsigned *text_h)
 {
-   unsigned slice_margin = 50 * scale_factor;
-   unsigned h            = line_height * (n + 2) + (slice_margin / 2);
+   unsigned h = line_height * (n + 2) + (unsigned)(25 * scale_factor);
    if (text_h)
-      *text_h            = h;
-   h                    += (line_height + ascender) * 2;
-   h                    += stack_h;
+      *text_h = h;
+   h = MAX(h, (unsigned)(300 * scale_factor)) + actions_h;
    return h;
 }
 
@@ -9756,12 +9754,10 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
    struct menu_state *menu_st = menu_state_get_ptr();
    bool landscape             = video_width >= video_height;
    menu_dialog_buttons_t buttons;
-   int button_w[MENU_DIALOG_BUTTONS_MAX];
-   int button_x[MENU_DIALOG_BUTTONS_MAX];
-   const int *label_w          = NULL;
+   int panel_w                = 0;
    int row_y                  = 0;
-   int stack_h                = 0;
-   bool text_only             = false;
+   int actions_h              = 0;
+   int action_h               = 0;
    bool stacked               = false;
    unsigned rule_line         = 0;
    uint32_t text_rgba;
@@ -9892,52 +9888,24 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
 
    if (buttons.count)
    {
-      float icon_size    = 50 * scale_factor;
-      float icon_padding = 10 * scale_factor;
-      int row_max        = (int)video_width - (int)(100 * scale_factor);
-      int row_need;
+      const int *labels = menu_dialog_label_widths(&ozone->label_widths,
+            &buttons, font_data->font, (float)line_height);
+      int margin        = 2 * (int)(50 * scale_factor);
+      int widest        = 0;
       unsigned b;
-      label_w            = menu_dialog_label_widths(&ozone->label_widths,
-            &buttons, ozone->fonts.footer.font,
-            (float)ozone->fonts.footer.line_height);
-      row_need = (int)(buttons.count - 1) * (int)(icon_padding * 4);
       for (b = 0; b < buttons.count; b++)
-      {
-         /* Every button keeps room for an icon */
-         button_w[b]     = label_w[b] + (int)(icon_padding * 4)
-            + (int)icon_size;
-         row_need += button_w[b];
-      }
-      /* Named buttons too wide with their icons go without */
-      if (row_need > row_max && !buttons.classic)
-      {
-         text_only = true;
-         for (b = 0; b < buttons.count; b++)
-            button_w[b] -= (int)icon_size;
-         row_need -= (int)buttons.count * (int)icon_size;
-         /* Too wide even so: one under another, with their icons */
-         if (row_need > row_max)
-         {
-            int widest_label = label_w[0];
-            text_only    = false;
-            stacked      = true;
-            for (b = 1; b < buttons.count; b++)
-               widest_label = MAX(widest_label, label_w[b]);
-            row_need = MAX(0, widest_label + (int)(icon_padding * 4)
-                  + (int)icon_size);
-            stack_h      = (int)(icon_size + icon_padding * 2)
-                  * (int)(buttons.count - 1);
-         }
-      }
-      /* Narrow font can make the box too narrow for Back & OK */
-      if (longest_width < (int)video_width / 4)
-         longest_width = video_width / 4;
-      if (longest_width < row_need)
-         longest_width = row_need;
-      /* A row wider than the screen packs from the left instead of
-       * pushing the text off it */
-      if (longest_width > row_max)
-         longest_width = row_max;
+         widest = MAX(widest, labels[b]);
+      widest += (int)(40 * scale_factor);
+      stacked = widest > (int)width / (int)buttons.count;
+      panel_w = MAX((int)width * 9 / 16, longest_width + margin);
+      panel_w = MAX(panel_w, widest * (stacked ? 1 : (int)buttons.count));
+      panel_w = MIN(panel_w, (int)width);
+      /* Centre the measured block, retaining left-aligned lines. */
+      longest_width = MIN(longest_width, MAX(1, panel_w - margin));
+      action_h = MIN((int)(110 * scale_factor),
+            (int)height / (stacked ? (int)buttons.count + 2 : 3));
+      action_h = MAX(1, action_h);
+      actions_h = action_h * (stacked ? (int)buttons.count : 1);
    }
 
    /* The heading's rule, in the blank line under it or in a row added
@@ -9949,7 +9917,7 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
             && (     ozone->flags  & OZONE_FLAG_HAS_ALL_ASSETS
                   || ozone->flags2 & OZONE_FLAG2_IGNORE_MISSING_ASSETS)
             && ozone_confirm_box_h(line_height, scale_factor,
-                  font_data->line_ascender, line_count + !blank, stack_h,
+                  line_count + !blank, actions_h,
                   NULL) > height)
          rule_line = 0;
       add_row = rule_line && !blank;
@@ -9969,43 +9937,34 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
        *   is quite 'loose', and depends upon source image
        *   size, draw size and scale factor... */
       unsigned slice_margin = 50 * scale_factor;
-      unsigned slice_new_w  = longest_width + (slice_margin * 2);
+      unsigned slice_new_w  = buttons.count ? (unsigned)panel_w
+            : longest_width + (slice_margin * 2);
       unsigned slice_new_h;
       unsigned box_h        = ozone_confirm_box_h(line_height, scale_factor,
-            font_data->line_ascender, line_count + add_row, stack_h,
+            line_count + add_row, actions_h,
             &slice_new_h);
       /* The edge of dialog-slice.png, which is square */
       unsigned slice_size   = 256;
-      int slice_x           = x - longest_width / 2 - (int)slice_margin;
+      int slice_x           = (int)x - (int)slice_new_w / 2;
       int slice_y           = y - line_height - (slice_margin / 4)
             + ((slice_new_h >= slice_size)
                   ? (16.0f * scale_factor)
                   : (16.0f * ((float)slice_new_h / (float)slice_size)));
 
-      /* The 70 high row sits half a margin above the box's bottom
-       * edge, which the slice draws 16 above slice_y + slice_new_h */
       if (buttons.count)
       {
+         int body_h;
          int box_top;
-         int lift;
-         slice_new_h        = box_h;
-         box_top            = slice_y - (int)(16 * scale_factor);
-         /* Centred with its buttons, but not above the top */
-         lift               = box_top + (int)slice_new_h / 2
-               - (int)y_position;
-         if (lift > box_top)
-            lift            = box_top;
-         slice_y           -= lift;
-         y                 -= lift;
-         row_y              = slice_y + (int)slice_new_h - stack_h
-               - (int)((70 + 16) * scale_factor) - (int)(slice_margin / 2);
-         /* Still taller than the screen: as tall as the screen, the
-          * row at its bottom and the text stopped above the row */
-         if (slice_new_h > height)
+         slice_new_h = MIN(box_h, height);
+         box_top     = MAX(0, (int)y_position - (int)slice_new_h / 2);
+         slice_y     = box_top + (int)(16 * scale_factor);
+         body_h      = (int)slice_new_h - actions_h;
+         row_y       = box_top + body_h;
+         y           = box_top + MAX(0, (body_h -
+               (int)((line_count + add_row) * line_height)) / 2);
+         if (box_h > height)
          {
-            unsigned all    = line_count;
-            row_y          -= (int)(slice_new_h - height);
-            slice_new_h     = height;
+            unsigned all = line_count;
             while (line_count && y + line_count * line_height > row_y)
                line_count--;
             /* Only whole paragraphs: back to the blank line above the
@@ -10075,7 +10034,8 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
             line_height);
 
    if (buttons.count && !row_y)
-      row_y = (int)(y + (line_count + add_row + 1) * line_height);
+      row_y = MIN((int)(y + (line_count + add_row + 1) * line_height),
+            (int)height - actions_h);
 
    text_rgba = COLOR_TEXT_ALPHA(ozone->theme->text_rgba,
          (uint32_t)(ozone->animations.messagebox_alpha * 255.0f));
@@ -10102,113 +10062,46 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
 
    if (buttons.count)
    {
-      float *col         = ozone->theme_dynamic.entries_icon;
-      float scale_factor = ozone->last_scale_factor;
-      float icon_size    = 50 * scale_factor;
-      float icon_padding = 10 * scale_factor;
-      int cursor_h       = (int)(icon_size + icon_padding * 2);
-      float label_y      = row_y + icon_padding + (icon_size / 2.0f)
-            + ozone->fonts.footer.line_centre_offset;
-      bool own_blend     = !p_disp->blend_on;
-      int hover          = -1;
+      int left       = (int)x - panel_w / 2;
+      int cols       = stacked ? 1 : (int)buttons.count;
+      int hover      = -1;
+      int px         = VIDEO_POS_X(ozone->pointer.pos);
+      int py         = VIDEO_POS_Y(ozone->pointer.pos);
+      unsigned rule  = MAX(1, ozone->dimensions.spacer_1px);
+      static float divider[16] = COLOR_HEX_TO_FLOAT(0x808080, 0.45f);
+      bool own_blend = !p_disp->blend_on;
       unsigned b;
 
-      if (stacked)
-         for (b = 0; b < buttons.count; b++)
-         {
-            button_x[b] = (int)x - longest_width / 2;
-            button_w[b] = longest_width;
-         }
-      else
-         menu_dialog_buttons_layout(button_w, buttons.count,
-               (int)(icon_padding * 4), (int)x - longest_width / 2,
-               longest_width, button_x);
-
-      gfx_display_set_alpha(col, 0.25f);
       if (own_blend)
          gfx_display_blend_begin(dispctx, userdata);
 
+      gfx_display_draw_quad(p_disp, userdata, video_dims, left, row_y,
+            VIDEO_SCALE_PACK(panel_w, rule), video_dims, divider, NULL);
+      for (b = 1; b < buttons.count; b++)
+         gfx_display_draw_quad(p_disp, userdata, video_dims,
+               left + (stacked ? 0 : panel_w * (int)b / cols),
+               row_y + (stacked ? (int)b * action_h : 0),
+               stacked ? VIDEO_SCALE_PACK(panel_w, rule)
+                       : VIDEO_SCALE_PACK(rule, action_h),
+               video_dims, divider, NULL);
+
+      /* Share edges between adjacent cells, including odd widths. */
       for (b = 0; b < buttons.count; b++)
       {
-         const char *str = ozone->label_widths.str[b];
-         float label_x   = button_x[b] + icon_padding * 2;
-         float icon_x    = button_x[b] + icon_padding;
-         int dy          = stacked ? cursor_h * (int)b : 0;
-         unsigned icon;
-
-         /* Icon and label centred on what shows: the icon's ink is
-          * 7/46 of its width in from each edge, and the cursor reaches
-          * one scaled pixel further out on the left than the right.
-          * Stacked, the labels line up */
-         if (!buttons.classic && !text_only && !stacked)
-         {
-            float inset  = icon_size * 7.0f / 46.0f;
-            icon_x       = button_x[b] + (button_w[b] - label_w[b]
-                  - icon_size - icon_padding - inset - scale_factor) / 2.0f;
-            label_x      = icon_x + icon_padding;
-         }
-
-         if (     VIDEO_POS_X(ozone->pointer.pos) >= button_x[b]
-               && VIDEO_POS_X(ozone->pointer.pos) <= button_x[b] + button_w[b]
-               && VIDEO_POS_Y(ozone->pointer.pos) >= row_y + dy
-               && VIDEO_POS_Y(ozone->pointer.pos) <= row_y + dy + cursor_h)
+         int col = stacked ? 0 : (int)b;
+         int bx  = left + panel_w * col / cols;
+         int by  = row_y + (stacked ? (int)b * action_h : 0);
+         int bw  = left + panel_w * (col + 1) / cols - bx;
+         if (px >= bx && px < bx + bw && py >= by && py < by + action_h)
             hover = (int)b;
-
-         /* The highlighted button, and the one under the pointer */
          if ((int)b == buttons.highlight || (int)b == hover)
-            ozone_draw_cursor(
-                  ozone,
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  button_x[b],
-                  button_w[b],
-                  cursor_h,
-                  row_y + dy,
-                  ((int)b == buttons.highlight || buttons.highlight < 0)
-                        ? ozone->animations.cursor_alpha
-                        : ozone->animations.cursor_alpha * 0.5f,
-                  mymat);
-
-         if (buttons.icon[b] && !text_only
-               && (icon = ozone_button_icon(ozone, NULL, p_disp, userdata,
-                     row_y + dy + icon_padding, menu_dialog_button_action(buttons.icon[b]),
-                     video_dims, icon_size, icon_x, label_y + dy))
-                     != OZONE_ENTRIES_ICONS_TEXTURE_LAST)
-         {
-            /* Dimmed as the cursor of a button not highlighted */
-            if (buttons.icon[b] == MENU_DIALOG_ICON_OK_DIM)
-               gfx_display_set_alpha(col, 0.125f);
-            ozone_draw_icon(
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  icon_size,
-                  icon_size,
-                  GFX_SURFACE_HANDLE(ozone->icons_textures[icon]),
-                  icon_x,
-                  row_y + dy + icon_padding,
-                  0.0f,
-                  1.0f,
-                  col,
-                  mymat);
-            gfx_display_set_alpha(col, 0.25f);
-         }
-         if (!text_only)
-            label_x += icon_size;
-
-         gfx_display_draw_text(
-               ozone->fonts.footer.font,
-               str,
-               label_x,
-               label_y + dy,
-               video_dims,
-               ozone->theme->text_rgba,
-               TEXT_ALIGN_LEFT,
-               1.0f,
-               false,
-               1.0f,
-               false);
+            ozone_draw_cursor(ozone, p_disp, userdata, video_dims,
+                  bx, bw, action_h, by, ozone->animations.cursor_alpha
+                  * ((int)b == buttons.highlight ? 1.0f : 0.5f), mymat);
+         gfx_display_draw_text(font_data->font, ozone->label_widths.str[b],
+               bx + bw / 2, by + action_h / 2 + font_data->line_centre_offset,
+               video_dims, ozone->theme->text_selected_rgba,
+               TEXT_ALIGN_CENTER, 1.0f, false, 1.0f, false);
       }
 
       if (own_blend)
