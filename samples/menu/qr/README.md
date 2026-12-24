@@ -175,6 +175,31 @@ RetroArch source callbacks and supplies the Shift state for text drag.
 It scans both received PNGs and compares both UTF-8 transfers with the
 original message. The receiver is a test client within the same process.
 
+## Physical Android round trip
+
+On Linux x86-64, use Python 3, a JDK with the Java 8 release target,
+Android SDK build tools with D8, an Android platform jar and adb. Use
+NDK r22 for the API 16 ARMv7 and x86 targets. The 64-bit targets use
+API 21. Select one connected test device explicitly.
+
+    python3 samples/menu/qr/android/run.py --serial SERIAL \
+        --ndk "$ANDROID_NDK_HOME" --android-jar "$ANDROID_HOME/platforms/android-31/android.jar" \
+        --d8 "$ANDROID_HOME/build-tools/35.0.0/d8"
+
+For Windows platform tools under WSL, pass --adb adb.exe and run from
+a Windows-mounted working directory. The runner builds in a temporary
+directory, pushes a read-only dex jar and native library into a unique
+device directory under /data/local/tmp, launches app_process, then
+removes the directory. It does not install an application.
+
+The harness compiles the activity's decode and recycle methods and the
+native bitmap and UTF-16 visitors from the checkout. It substitutes an
+in-memory content resolver, scans the packed PNG and decoded bitmap,
+checks bitmap reuse and low-memory cleanup, and reads the provider pipe
+across a replacement. Success prints ANDROID_QR_PASS. The test leaves
+the system clipboard alone. It does not exercise Android UI events,
+manifest registration or cross-application URI grants.
+
 ## Codec allocation check
 
 Run the round-trip suite with GNU ld or LLD. Any allocation or free

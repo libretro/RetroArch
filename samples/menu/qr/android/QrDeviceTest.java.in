@@ -1,0 +1,138 @@
+/* Standalone app_process test. The content resolver serves only our PNG. */
+import android.graphics.*;
+import android.net.Uri;
+import android.os.Build;
+import com.retroarch.browser.provider.QrImageProvider;
+import java.io.*;
+import java.nio.*;
+class TestActivity
+{
+   public void onLowMemory()
+   {
+   }
+}
+public class QrDeviceTest extends TestActivity
+{
+   native int write(String text, ByteBuffer out);
+   native String scan(ByteBuffer png);
+   byte[] bytes;
+   Bitmap previous;
+   int reused, shown;
+
+   public QrDeviceTest getContentResolver()
+   {
+      return this;
+   }
+   public InputStream openInputStream(Uri uri)
+   {
+      return new ByteArrayInputStream(bytes);
+   }
+   public Bitmap read() throws IOException
+   {
+      Bitmap value = readImageUri(Uri.parse("content://test/qr.png"));
+      if (value == null)
+         throw new AssertionError("decode");
+      if (previous == value)
+         reused++;
+      previous = value;
+      shown++;
+      return value;
+   }
+   // Inject the activity's actual decode and recycle methods here.
+   // QR_ACTIVITY_METHODS
+
+   public int[] copyQrBitmap(Bitmap value)
+   {
+      throw new AssertionError("Unexpected pixel array fallback");
+   }
+   void pipes(Uri clip) throws Exception
+   {
+      QrImageProvider provider = new QrImageProvider();
+      if (!"image/png".equals(provider.getType(clip)))
+         throw new AssertionError("MIME");
+      android.database.Cursor cursor = provider.query(clip, null, null, null, null);
+      if (!cursor.moveToFirst() || cursor.getInt(1) != bytes.length)
+         throw new AssertionError("size");
+      cursor.close();
+      try
+      {
+         provider.openFile(clip, "w");
+         throw new AssertionError("writable");
+      }
+      catch (FileNotFoundException expected)
+      {
+      }
+      android.os.ParcelFileDescriptor fd = provider.openFile(clip, "r");
+      ByteBuffer next = QrImageProvider.acquire(16);
+      Uri newer = QrImageProvider.stageClipboard("test", next);
+      QrImageProvider.finishClipboard(newer, true);
+      if (provider.getType(clip) != null)
+         throw new AssertionError("old URI");
+      try
+      {
+         provider.openFile(clip, "r");
+         throw new AssertionError("stale URI");
+      }
+      catch (FileNotFoundException expected)
+      {
+      }
+      InputStream stream = new android.os.ParcelFileDescriptor.AutoCloseInputStream(fd);
+      byte[] buf = new byte[137];
+      int pos = 0, n;
+      while ((n = stream.read(buf)) != -1)
+         for (int k = 0; k < n; k++)
+            if (buf[k] != bytes[pos++])
+               throw new AssertionError("changed");
+      stream.close();
+      if (pos != bytes.length)
+         throw new AssertionError("short");
+      System.out.println("PIPE_PASS bytes=" + pos);
+   }
+   void run() throws Exception
+   {
+      String expected = "RetroArch QR \u2603 \ud83c\udf4b";
+      ByteBuffer b = QrImageProvider.acquire(65536);
+      int n = write(expected, b);
+      if (n <= 0)
+         throw new AssertionError("encode");
+      ((Buffer)b).limit(n);
+      Uri clip = QrImageProvider.stageClipboard("test", b);
+      QrImageProvider.finishClipboard(clip, true);
+      ByteBuffer png = QrImageProvider.localClipboard(clip);
+      if (png.capacity() != n || !expected.equals(scan(png)))
+         throw new AssertionError("direct");
+      bytes = new byte[n];
+      png.get(bytes);
+      for (int i = 0; i < 20; i++)
+         if (!expected.equals(scan(null)))
+            throw new AssertionError("bitmap " + i);
+      System.out.println("API " + Build.VERSION.SDK_INT + " direct PNG bytes=" + n +
+                         " bitmap scans=" + shown + " reused=" + reused);
+      onLowMemory();
+      if (spareQrBitmap != null || !previous.isRecycled())
+         throw new AssertionError("release");
+      if (shown != 20 || reused != (Build.VERSION.SDK_INT >= 19 ? 19 : 0))
+         throw new AssertionError("loan");
+      ByteBuffer invalid = QrImageProvider.acquire(65536);
+      if (write("x\u0000y", invalid) != 0 || write("\udfff", invalid) != 0)
+         throw new AssertionError("invalid");
+      pipes(clip);
+      System.out.println("ANDROID_QR_PASS");
+   }
+   public static void main(String[] args) throws Exception
+   {
+      try
+      {
+         if (android.os.Looper.getMainLooper() == null)
+            android.os.Looper.prepareMainLooper();
+         System.load(args[0]);
+         new QrDeviceTest().run();
+         System.exit(0);
+      }
+      catch (Throwable e)
+      {
+         e.printStackTrace();
+         System.exit(1);
+      }
+   }
+}
