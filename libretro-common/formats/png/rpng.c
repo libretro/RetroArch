@@ -1689,6 +1689,43 @@ static RPNG_SSSE3_TARGET INLINE __m128i rpng_rgb8_mask(bool supports_rgba)
                          8, 7, 6, -1, 11, 10, 9, -1);
 }
 
+/* Average keeps the predictors inverted. The shuffle clears alpha,
+ * so complementing the displayed pixel also sets it opaque. Only
+ * the second row has to remain in the ring for the next predictor. */
+static RPNG_SSSE3_TARGET void rpng_rgb8_avg_pair(uint32_t *dst0, uint32_t *dst1,
+      const uint8_t *raw0, uint8_t *raw1, const uint8_t *prev,
+      unsigned width, bool rgba)
+{
+   const __m128i inv = _mm_set1_epi8(-1);
+   const __m128i mask = rpng_rgb8_mask(rgba);
+   __m128i a0 = inv;
+   __m128i a1 = inv;
+   size_t i = 0;
+   unsigned x;
+   for (x = 0; x + 1 < width; x++, i += 3)
+   {
+      __m128i b = _mm_xor_si128(rpng_load4_u8(prev + i), inv);
+      a0 = _mm_sub_epi8(_mm_avg_epu8(a0, b), rpng_load4_u8(raw0 + i));
+      a1 = _mm_sub_epi8(_mm_avg_epu8(a1, a0), rpng_load4_u8(raw1 + i));
+      dst0[x] = ~_mm_cvtsi128_si32(_mm_shuffle_epi8(a0, mask));
+      dst1[x] = ~_mm_cvtsi128_si32(_mm_shuffle_epi8(a1, mask));
+      rpng_store_pixel_u8(raw1 + i, _mm_xor_si128(a1, inv), 3);
+   }
+   /* The final pixel has no fourth byte to load. */
+   {
+      uint32_t b = 0, r0 = 0, r1 = 0;
+      memcpy(&b, prev + i, 3);
+      memcpy(&r0, raw0 + i, 3);
+      memcpy(&r1, raw1 + i, 3);
+      a0 = _mm_sub_epi8(_mm_avg_epu8(a0, _mm_cvtsi32_si128(~b)),
+            _mm_cvtsi32_si128(r0));
+      a1 = _mm_sub_epi8(_mm_avg_epu8(a1, a0), _mm_cvtsi32_si128(r1));
+      dst0[x] = ~_mm_cvtsi128_si32(_mm_shuffle_epi8(a0, mask));
+      dst1[x] = ~_mm_cvtsi128_si32(_mm_shuffle_epi8(a1, mask));
+      rpng_store_pixel_u8(raw1 + i, _mm_xor_si128(a1, inv), 3);
+   }
+}
+
 static RPNG_SSSE3_TARGET void rpng_copy_line_rgb_ssse3(uint32_t *data,
       const uint8_t *src, unsigned width, bool supports_rgba)
 {
@@ -3620,18 +3657,32 @@ static int rpng_reverse_filter_regular_iterate(
                dec0 = pngp->inflate_buf + 1;
                dec1 = dec0 + line;
             }
-            if (filter == PNG_FILTER_PAETH)
-               rpng_filter_paeth_pair(dec0, dec1, raw0, raw1,
-                     pngp->prev_line, pngp->pitch, pngp->bpp);
+#ifdef RPNG_SSSE3
+            if (filter == PNG_FILTER_AVERAGE && pngp->ssse3
+                  && ihdr->color_type == PNG_IHDR_COLOR_RGB
+                  && ihdr->depth == 8 && ihdr->width >= 2 && !ihdr->interlace
+                  && !pngp->cms && !(pngp->flags & RPNG_PROCESS_FLAG_TRNS_KEY))
+               rpng_rgb8_avg_pair(pngp->out_cursor, pngp->out_cursor + pngp->out_stride,
+                     raw0, dec1, pngp->prev_line, ihdr->width, pngp->supports_rgba);
             else
-               rpng_filter_avg_pair(dec0, dec1, raw0, raw1,
-                     pngp->prev_line, pngp->pitch, pngp->bpp);
+#endif
+            {
+               if (filter == PNG_FILTER_PAETH)
+                  rpng_filter_paeth_pair(dec0, dec1, raw0, raw1,
+                        pngp->prev_line, pngp->pitch, pngp->bpp);
+               else
+                  rpng_filter_avg_pair(dec0, dec1, raw0, raw1,
+                        pngp->prev_line, pngp->pitch, pngp->bpp);
+               if (!direct)
+               {
+                  rpng_reverse_filter_convert(pngp->out_cursor, ihdr, pngp,
+                        dec0);
+                  rpng_reverse_filter_convert(pngp->out_cursor + pngp->out_stride,
+                        ihdr, pngp, dec1);
+               }
+            }
             if (!direct)
             {
-               rpng_reverse_filter_convert(pngp->out_cursor, ihdr, pngp,
-                     dec0);
-               rpng_reverse_filter_convert(pngp->out_cursor + pngp->out_stride,
-                     ihdr, pngp, dec1);
                /* Release the line the pair's first row used as prev
                 * and the first row itself; the second row is the new
                 * prev and stays held so the ring cannot recycle its

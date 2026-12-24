@@ -920,6 +920,9 @@ int main(void)
    /* Split the zlib header before the first pixel. Exercise partial
     * input, multiple wraps and a final short fill with every filter. */
    decode_rgba = split_idat = 1;
+   /* The second Average row supplies the predictor across pairs. */
+   check_image_mode(&formats[5], 2, 9, 3, 0);
+   check_image_mode(&formats[5], 701, 301, 3, 0);
    /* Exercise complete Sub blocks and every possible trailing pixel count. */
    for (wi = 0; wi < 16; wi++)
    {
