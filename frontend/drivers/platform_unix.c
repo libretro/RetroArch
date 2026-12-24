@@ -3813,6 +3813,12 @@ static void frontend_unix_init(void *data)
    GET_METHOD_ID(env, android_app->readClipboardImage, class,
          "readClipboardImage", "()[I");
 #ifdef HAVE_RQR
+   GET_METHOD_ID(env, android_app->readClipboardBitmap, class,
+         "readClipboardBitmap", "()Landroid/graphics/Bitmap;");
+   GET_METHOD_ID(env, android_app->copyQrBitmap, class,
+         "copyQrBitmap", "(Landroid/graphics/Bitmap;)[I");
+   GET_METHOD_ID(env, android_app->recycleQrBitmap, class,
+         "recycleQrBitmap", "(Landroid/graphics/Bitmap;)V");
    GET_METHOD_ID(env, android_app->readClipboardPng, class,
          "readClipboardPng", "()Ljava/nio/ByteBuffer;");
    if (android_app->activity->sdkVersion >= 24)
@@ -5041,21 +5047,93 @@ static bool android_visit_png(JNIEnv *env, jobject source, jmethodID read_png,
    return false;
 }
 
-bool frontend_clipboard_get_image_or_visit_png(struct clipboard_image *image,
-      bool (*visit)(const void *, size_t))
+#include <android/bitmap.h>
+#include <formats/rqr.h>
+
+/* A locked bitmap is valid only for the synchronous scan. Always unlock
+ * before recycling it or completing the menu loan. */
+static bool android_visit_bitmap(JNIEnv *env, jobject source, jmethodID read,
+      bool (*scan)(const rqr_image_t *), bool *result)
+{
+   struct android_app *app = g_android;
+   AndroidBitmapInfo info;
+   rqr_image_t image;
+   jobject bitmap;
+   void *pixels = NULL;
+   if (!app || !read || !app->recycleQrBitmap)
+      return false;
+   bitmap = (*env)->CallObjectMethod(env, source, read);
+   JNI_EXCEPTION(env);
+   if (!bitmap)
+      return false;
+   *result = false;
+   if (AndroidBitmap_getInfo(env, bitmap, &info) == 0 &&
+         info.width && info.height &&
+         (uint64_t)info.width * info.height <= CLIPBOARD_MAX_PIXELS &&
+         info.format == ANDROID_BITMAP_FORMAT_RGBA_8888 &&
+         info.stride >= info.width * 4 && info.height <= SIZE_MAX / info.stride &&
+         AndroidBitmap_lockPixels(env, bitmap, &pixels) == 0)
+   {
+      image.pixels = (const uint8_t*)pixels;
+      image.width  = info.width;
+      image.height = info.height;
+      image.pitch  = info.stride;
+      image.size   = image.pitch * image.height;
+      image.format = RQR_RGBA32;
+      *result = pixels && scan(&image);
+      AndroidBitmap_unlockPixels(env, bitmap);
+   }
+   else if (app->copyQrBitmap)
+   {
+      jintArray array;
+      JNI_EXCEPTION(env);
+      array = (jintArray)(*env)->CallObjectMethod(env, app->activity->clazz,
+            app->copyQrBitmap, bitmap);
+      JNI_EXCEPTION(env);
+      if (array)
+      {
+         jsize n = (*env)->GetArrayLength(env, array);
+         jint *p = n > 2 && (unsigned)(n-2) <= CLIPBOARD_MAX_PIXELS
+               ? (*env)->GetIntArrayElements(env, array, NULL) : NULL;
+         if (p)
+         {
+            if (p[0] > 0 && p[1] > 0 && (uint64_t)p[0]*p[1] == (uint64_t)(n-2))
+            {
+               image.pixels = (const uint8_t*)(p+2);
+               image.width  = p[0];
+               image.height = p[1];
+               image.pitch  = image.width * 4;
+               image.size   = image.pitch * image.height;
+               image.format = RQR_BGRA32;
+               *result = scan(&image);
+            }
+            (*env)->ReleaseIntArrayElements(env, array, p, JNI_ABORT);
+         }
+         (*env)->DeleteLocalRef(env, array);
+      }
+   }
+   JNI_EXCEPTION(env);
+   (*env)->CallVoidMethod(env, app->activity->clazz, app->recycleQrBitmap, bitmap);
+   JNI_EXCEPTION(env);
+   (*env)->DeleteLocalRef(env, bitmap);
+   return true;
+}
+
+bool frontend_clipboard_visit_qr(bool (*png)(const void *, size_t),
+      bool (*scan)(const rqr_image_t *), bool *result)
 {
    struct android_app *app = g_android;
    JNIEnv *env;
-   if (!image)
+   if (!app || !app->activity || !(env = jni_thread_getenv()))
       return false;
-   if (app && app->activity && app->readClipboardPng && visit &&
-         (env = jni_thread_getenv()) != NULL &&
-         android_visit_png(env, app->activity->clazz, app->readClipboardPng, visit))
+   if (app->readClipboardPng &&
+         android_visit_png(env, app->activity->clazz, app->readClipboardPng, png))
    {
-      image->pixels = NULL;
+      *result = true;
       return true;
    }
-   return frontend_clipboard_get_image(image);
+   return android_visit_bitmap(env, app->activity->clazz,
+         app->readClipboardBitmap, scan, result);
 }
 #endif
 
@@ -5109,28 +5187,13 @@ static void android_qr_consume(const struct menu_file_drop *drop)
    }
    else if (env)
    {
-      jintArray array;
+      bool ok;
       if (android_visit_png(env, slot->item, slot->png, menu_qr_try_png_drop))
          return;
-      array = (jintArray)(*env)->CallObjectMethod(env, slot->item, slot->image);
-      if ((*env)->ExceptionCheck(env))
-         (*env)->ExceptionClear(env);
-      else if (array)
+      if (android_visit_bitmap(env, slot->item, slot->image, menu_qr_scan_drop, &ok))
       {
-         jsize n = (*env)->GetArrayLength(env, array);
-         jint *p = n > 2 && (unsigned)(n-2) <= CLIPBOARD_MAX_PIXELS
-               ? (*env)->GetIntArrayElements(env, array, NULL) : NULL;
-         if (p && p[0] > 0 && p[1] > 0 && (uint64_t)p[0]*p[1] == (uint64_t)(n-2))
-         {
-            menu_qr_image(p+2, p[0], p[1]);
-            (*env)->ReleaseIntArrayElements(env, array, p, JNI_ABORT);
-            (*env)->DeleteLocalRef(env, array);
-            return;
-         }
-         if (p)
-            (*env)->ReleaseIntArrayElements(env, array, p, JNI_ABORT);
-         (*env)->DeleteLocalRef(env, array);
-         JNI_EXCEPTION(env);
+         menu_qr_finish_drop(ok);
+         return;
       }
    }
    menu_qr_image(NULL, 0, 0);
@@ -5156,7 +5219,7 @@ JNIEXPORT jboolean JNICALL Java_com_retroarch_browser_retroactivity_RetroActivit
          if (!cls)
             goto fail;
          GET_METHOD_ID(env, slot->png, cls, "png", "()Ljava/nio/ByteBuffer;");
-         GET_METHOD_ID(env, slot->image, cls, "image", "()[I");
+         GET_METHOD_ID(env, slot->image, cls, "image", "()Landroid/graphics/Bitmap;");
          GET_METHOD_ID(env, slot->release, cls, "release", "()V");
          (*env)->DeleteLocalRef(env, cls);
          if (!slot->png || !slot->image || !slot->release)

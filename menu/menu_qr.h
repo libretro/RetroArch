@@ -71,6 +71,11 @@ void menu_qr_drag_release(const menu_qr_transfer_t *transfer);
 /* Acquire before decoding dropped files. A successful loan ends at
  * the call to menu_qr_text or menu_qr_image, including failed input. */
 bool menu_qr_begin_drop(void);
+#ifdef ANDROID
+struct rqr_image;
+bool menu_qr_scan_drop(const struct rqr_image *image);
+void menu_qr_finish_drop(bool ok);
+#endif
 void menu_qr_text(const char *text, size_t length);
 void menu_qr_image(const void *pixels, unsigned width, unsigned height);
 void menu_qr_preview(const void *pixels, unsigned width, unsigned height,

@@ -100,10 +100,17 @@ bool frontend_clipboard_decode_png(const char *data, size_t len, void *userdata)
       (defined(HAVE_RPNG) && (defined(HAVE_X11) || defined(HAVE_WAYLAND) || \
       (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)))))
 #define HAVE_CLIPBOARD_PNG_VISIT
+#ifdef ANDROID
+struct rqr_image;
+/* Returns true when an image was visited, including a failed scan. */
+bool frontend_clipboard_visit_qr(bool (*png)(const void *, size_t),
+      bool (*scan)(const struct rqr_image *), bool *result);
+#else
 /* Try a borrowed PNG before decoding the same pasteboard data. On
  * success a NULL pixels field means the visitor consumed the image. */
 bool frontend_clipboard_get_image_or_visit_png(struct clipboard_image *image,
       bool (*visit)(const void *, size_t));
+#endif
 #endif
 bool frontend_clipboard_get_image(struct clipboard_image *image);
 

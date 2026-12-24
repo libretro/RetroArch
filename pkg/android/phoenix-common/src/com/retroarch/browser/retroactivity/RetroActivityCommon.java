@@ -334,7 +334,7 @@ public class RetroActivityCommon extends NativeActivity
          return activity.readQrPng(uri);
       }
 
-      public int[] image() throws java.io.IOException
+      public android.graphics.Bitmap image() throws java.io.IOException
       {
          return activity.readImageUri(uri);
       }
@@ -434,10 +434,19 @@ public class RetroActivityCommon extends NativeActivity
 
    public int[] readClipboardImage() throws java.io.IOException
    {
+      android.graphics.Bitmap bitmap = readClipboardBitmap();
+      if (bitmap == null)
+         return null;
+      try { return copyQrBitmap(bitmap); }
+      finally { recycleQrBitmap(bitmap); }
+   }
+
+   public android.graphics.Bitmap readClipboardBitmap() throws java.io.IOException
+   {
       return readImageUri(Build.VERSION.SDK_INT >= 11 ? ClipboardUris.first(this) : null);
    }
 
-   private int[] readImageUri(Uri uri) throws java.io.IOException
+   private android.graphics.Bitmap readImageUri(Uri uri) throws java.io.IOException
    {
       if (uri == null || !"content".equals(uri.getScheme()))
          return null;
@@ -462,20 +471,27 @@ public class RetroActivityCommon extends NativeActivity
       android.graphics.Bitmap bitmap;
       try { bitmap = android.graphics.BitmapFactory.decodeStream(stream, null, options); }
       finally { stream.close(); }
-      if (bitmap == null)
-         return null;
-      try
+      if (bitmap != null && (long)bitmap.getWidth() * bitmap.getHeight() > 64L * 1024 * 1024)
       {
-         int w = bitmap.getWidth(), h = bitmap.getHeight();
-         if ((long)w * h > 64L * 1024 * 1024)
-            return null;
-         int[] pixels = new int[2 + w * h];
-         pixels[0] = w;
-         pixels[1] = h;
-         bitmap.getPixels(pixels, 2, w, 0, 0, w, h);
-         return pixels;
+         bitmap.recycle();
+         return null;
       }
-      finally { bitmap.recycle(); }
+      return bitmap;
+   }
+
+   public void recycleQrBitmap(android.graphics.Bitmap bitmap)
+   {
+      bitmap.recycle();
+   }
+
+   public int[] copyQrBitmap(android.graphics.Bitmap bitmap)
+   {
+      int w = bitmap.getWidth(), h = bitmap.getHeight();
+      int[] pixels = new int[2 + w * h];
+      pixels[0] = w;
+      pixels[1] = h;
+      bitmap.getPixels(pixels, 2, w, 0, 0, w, h);
+      return pixels;
    }
 
    @SuppressWarnings("deprecation")

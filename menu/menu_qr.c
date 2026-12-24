@@ -147,6 +147,19 @@ void menu_qr_text(const char *text, size_t length)
    retro_atomic_store_release_int(&qr_busy, 0);
 }
 
+#ifdef ANDROID
+bool menu_qr_scan_drop(const struct rqr_image *image)
+{
+   return qr_scan_view(image);
+}
+
+void menu_qr_finish_drop(bool ok)
+{
+   qr_received(ok);
+   retro_atomic_store_release_int(&qr_busy, 0);
+}
+#endif
+
 void menu_qr_image(const void *pixels, unsigned width, unsigned height)
 {
    qr_received(qr_scan_pixels(pixels, width, height, (size_t)width*4, false));
@@ -184,6 +197,13 @@ static bool qr_scan_png(const void *data, size_t size);
 
 static bool qr_paste(void)
 {
+#ifdef ANDROID
+   bool scanned;
+   if (frontend_clipboard_visit_qr(qr_scan_png, qr_scan_view, &scanned))
+      return scanned;
+   /* Android may coerce an image URI to text. Try the image first. */
+   return frontend_clipboard_read_text(qr_encode_text, NULL);
+#else
    struct clipboard_image image = {0};
    bool ok;
 #if defined(_WIN32) && defined(HAVE_CLIPBOARD_IMAGE_WRITE)
@@ -198,20 +218,13 @@ static bool qr_paste(void)
    }
    if (frontend_clipboard_visit_bgrx(qr_visit, &ok))
       return ok;
-#elif !defined(ANDROID)
+#else
    if (frontend_clipboard_read_text(qr_encode_text, NULL))
       return true;
 #endif
 #ifdef HAVE_CLIPBOARD_PNG_VISIT
    if (!frontend_clipboard_get_image_or_visit_png(&image, qr_scan_png))
-   {
-#ifdef ANDROID
-      /* Android may coerce an image URI to text. Try the image first. */
-      return frontend_clipboard_read_text(qr_encode_text, NULL);
-#else
       return false;
-#endif
-   }
    if (!image.pixels)
       return true;
 #else
@@ -222,6 +235,7 @@ static bool qr_paste(void)
          (size_t)image.width*4, false);
    free(image.pixels);
    return ok;
+#endif
 }
 
 #if defined(_WIN32) && defined(HAVE_CLIPBOARD_IMAGE_WRITE)
