@@ -97,6 +97,9 @@
 #define GL_CLAMP                    GL_CLAMP_TO_EDGE
 #endif
 
+#ifndef GL_BGR_EXT
+#define GL_BGR_EXT 0x80E0
+#endif
 #ifndef GL_RGB10_A2
 #define GL_RGB10_A2                       0x8059
 #endif
@@ -241,7 +244,8 @@ typedef struct gl1
    void *ctx_data;
    const gfx_ctx_driver_t *ctx_driver;
    struct video_tex_info tex_info;
-   void *readback_buffer_screenshot;
+   uint8_t *readback_buffer_screenshot;
+   unsigned readback_dims;
    GLuint *overlay_tex;
    float *overlay_vertex_coord;
    float *overlay_tex_coord;
@@ -2087,20 +2091,48 @@ static void gl1_readback(gl1_t *gl1,
 #endif
 }
 
-/* The pending screenshot or recording readback, as RGBA */
+/* The caller lends its buffer for the duration of the cached redraw. */
 static void gl1_screenshot_readback(gl1_t *gl1,
       unsigned video_width, unsigned video_height)
 {
-   gl1_readback(gl1,
-         4,
-         GL_RGBA,
-#ifdef MSB_FIRST
-         GL_UNSIGNED_INT_8_8_8_8_REV,
-#else
-         GL_UNSIGNED_BYTE,
+   uint8_t *dst = gl1->readback_buffer_screenshot;
+   unsigned width = VIDEO_SCALE_W(gl1->readback_dims);
+   unsigned height = VIDEO_SCALE_H(gl1->readback_dims);
+   unsigned w = width > video_width ? video_width : width;
+   unsigned h = height > video_height ? video_height : height;
+   bool bgrx = gl1->readback_record;
+
+   /* A resize during replay must not enlarge the caller's buffer. */
+   if (gl1->vp.dims != gl1->readback_dims || !w || !h)
+      return;
+
+#ifndef VITA
+   /* BGR24 rows are tightly packed, including odd widths. A clipped
+    * recording still needs the full viewport stride and black padding. */
+   if ((gl1->flags & GL1_FLAG_SUPPORTS_BGRA)
+         && (!bgrx || (w == width && h == height)))
+      gl1_readback(gl1, bgrx ? 4 : 1, bgrx ? GL_BGRA_EXT : GL_BGR_EXT,
+            GL_UNSIGNED_BYTE, video_width, video_height, dst);
+   else
 #endif
-         video_width, video_height,
-         gl1->readback_buffer_screenshot);
+   {
+      uint8_t *rgba = (uint8_t*)malloc((size_t)w * h * 4);
+      if (!rgba)
+         return;
+      gl1_readback(gl1, 4, GL_RGBA,
+#ifdef MSB_FIRST
+            GL_UNSIGNED_INT_8_8_8_8_REV,
+#else
+            GL_UNSIGNED_BYTE,
+#endif
+            video_width, video_height, rgba);
+      if (bgrx)
+         video_frame_copy_to_bgrx(dst, width, height, rgba, w * 4, w, h, true);
+      else
+         video_frame_convert_rgba_to_bgr(rgba, dst, w * 4, w * 3, w, h);
+      free(rgba);
+   }
+   gl1->readback_buffer_screenshot = NULL;
 }
 
 #ifndef VITA
@@ -3799,47 +3831,22 @@ static void gl1_viewport_info(void *data, struct video_viewport *vp)
 static bool gl1_read_viewport_internal(gl1_t *gl1, uint8_t *buffer,
       bool is_idle, bool bgrx)
 {
-   gl1->readback_buffer_screenshot = malloc(
-         VIDEO_SCALE_AREA(gl1->vp.dims) * sizeof(uint32_t));
-
-   if (!gl1->readback_buffer_screenshot)
+   bool done;
+   if (!buffer || gl1->readback_buffer_screenshot)
       return false;
 
+   gl1->readback_dims = gl1->vp.dims;
+   gl1->readback_buffer_screenshot = buffer;
    gl1->readback_record = bgrx;
-   if (!is_idle)
+   if (is_idle)
+      gl1_screenshot_readback(gl1, VIDEO_SCALE_W(gl1->vp.full_dims),
+            VIDEO_SCALE_H(gl1->vp.full_dims));
+   else
       video_driver_cached_frame();
-   gl1->readback_record = false;
-
-   {
-      /* Clamp to the region glReadPixels actually wrote.
-       * gl1_readback() clamps its read to
-       * min(vp.{w,h}, video_{width,height}), where video_{width,height}
-       * come from the surface size kept in gl1->vp.full_*.
-       * gl1->video_{width,height} holds the core's frame size, not the
-       * window size, so we read the surface size from gl1->vp.full_*. */
-      unsigned vd_w = VIDEO_SCALE_W(gl1->vp.full_dims);
-      unsigned vd_h = VIDEO_SCALE_H(gl1->vp.full_dims);
-      unsigned rb_w = (VIDEO_SCALE_W(gl1->vp.dims)  > vd_w) ? vd_w : VIDEO_SCALE_W(gl1->vp.dims);
-      unsigned rb_h = (VIDEO_SCALE_H(gl1->vp.dims) > vd_h) ? vd_h : VIDEO_SCALE_H(gl1->vp.dims);
-      if (bgrx)
-         video_frame_copy_to_bgrx(buffer, VIDEO_SCALE_W(gl1->vp.dims),
-               VIDEO_SCALE_H(gl1->vp.dims),
-               (const uint8_t*)gl1->readback_buffer_screenshot,
-               rb_w * 4, rb_w, rb_h, true);
-      else
-         video_frame_convert_rgba_to_bgr(
-               (const void*)gl1->readback_buffer_screenshot,
-               buffer,
-               rb_w * sizeof(uint32_t),
-               rb_w * 3,
-               rb_w,
-               rb_h);
-   }
-
-   free(gl1->readback_buffer_screenshot);
+   done = !gl1->readback_buffer_screenshot;
    gl1->readback_buffer_screenshot = NULL;
-
-   return true;
+   gl1->readback_record = false;
+   return done;
 }
 
 static bool gl1_read_viewport(void *data, uint8_t *buffer, bool is_idle)

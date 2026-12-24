@@ -1716,18 +1716,22 @@ static bool sdl2_capture_viewport(sdl2_video_t *vid, uint8_t *buffer,
    if (!bgrx)
    {
       unsigned y, h = VIDEO_SCALE_H(vid->vp.dims);
-      uint8_t *tmp  = (uint8_t*)malloc((size_t)pitch);
-      if (!tmp)
-         return false;
+      uint8_t tmp[256];
       for (y = 0; y < h / 2; y++)
       {
          uint8_t *a = buffer + (size_t)y * pitch;
          uint8_t *b = buffer + (size_t)(h - 1 - y) * pitch;
-         memcpy(tmp, a, pitch);
-         memcpy(a, b, pitch);
-         memcpy(b, tmp, pitch);
+         size_t x;
+         for (x = 0; x < (size_t)pitch; x += sizeof(tmp))
+         {
+            size_t n = (size_t)pitch - x;
+            if (n > sizeof(tmp))
+               n = sizeof(tmp);
+            memcpy(tmp, a + x, n);
+            memcpy(a + x, b + x, n);
+            memcpy(b + x, tmp, n);
+         }
       }
-      free(tmp);
    }
 
    return true;
