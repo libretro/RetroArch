@@ -1425,7 +1425,12 @@ static const char *editor_stage_image(struct texture_image *img)
    if (editor_pixels + pixels > 32u * 1024 * 1024)
       return NULL;
    for (i = 0; i < pixels; i++)
-      hash = (hash ^ img->pixels[i]) * 16777619u;
+   {
+      /* Mix alpha into the low bits too. With a constant RGB value,
+       * hashing whole ARGB words left just 256 distinct filenames. */
+      uint32_t pixel = img->pixels[i];
+      hash = (hash ^ ((pixel << 8) | (pixel >> 24))) * 16777619u;
+   }
    if (!(a = (struct editor_asset*)calloc(1, sizeof(*a))))
       return NULL;
    snprintf(a->name, sizeof(a->name), "overlay-%ux%u-%08x.png",
@@ -1598,6 +1603,158 @@ static bool editor_fit_keycap(const struct texture_image *img,
    return true;
 }
 
+/* March the alpha silhouette in half-pixel units. Each cell records
+ * crossings at top, right, bottom and left. A fifth bit resolves diagonal
+ * contacts by keeping the two foreground islands separate. */
+struct editor_vertex { int x, y; };
+
+static bool editor_straight(const struct editor_vertex *v, unsigned end)
+{
+   int dx = v[end].x - v[0].x;
+   int dy = v[end].y - v[0].y;
+   int length = dx * dx + dy * dy;
+   unsigned i;
+   if (!length)
+      return false;
+   for (i = 1; i < end; i++)
+   {
+      int x = v[i].x - v[0].x;
+      int y = v[i].y - v[0].y;
+      int dot = x * dx + y * dy;
+      int cross = x * dy - y * dx;
+      /* Keep the simplified line within half a sample of every point. */
+      if (dot < 0 || dot > length || (int64_t)cross * cross > length)
+         return false;
+   }
+   return true;
+}
+
+static void editor_emit_vertex(char *out, const struct editor_vertex *v,
+      unsigned w, unsigned h)
+{
+   static const char digits[] = OVERLAY_PATH_DIGITS;
+   unsigned x = (v->x * 4095 + w) / (2 * w);
+   unsigned y = (v->y * 4095 + h) / (2 * h);
+   out[0] = digits[x >> 6];
+   out[1] = digits[x & 63];
+   out[2] = digits[y >> 6];
+   out[3] = digits[y & 63];
+}
+
+static bool editor_trace_paths(uint8_t *cells, unsigned w, unsigned h, char *out)
+{
+   static const int dx[] = {0, 1, 0, -1};
+   static const int dy[] = {-1, 0, 1, 0};
+   unsigned stride = w + 1, start, used = 0;
+   for (start = 0; start < stride * (h + 1); start++)
+      while (cells[start] & 15)
+      {
+         struct editor_vertex line[128];
+         unsigned pos = start, entry = 0, n = 0, first, initial;
+         if (used == OVERLAY_PATH_LIMIT)
+            return false;
+         if (used)
+            out[used++] = '.';
+         first = used;
+         while (!(cells[start] & (1u << entry)))
+            entry++;
+         initial = entry;
+         for (;;)
+         {
+            unsigned side = 0;
+            unsigned edges = cells[pos] & 15;
+            struct editor_vertex pt;
+            pt.x = 2 * (int)(pos % stride) + dx[entry];
+            pt.y = 2 * (int)(pos / stride) + dy[entry];
+            line[n++] = pt;
+            if (n == 128 || (n > 2 && !editor_straight(line, n - 1)))
+            {
+               if (used + 4 > OVERLAY_PATH_LIMIT)
+                  return false;
+               editor_emit_vertex(out + used, line, w, h);
+               used += 4;
+               line[0] = line[n - 2];
+               line[1] = pt;
+               n = 2;
+            }
+            /* Include the closing edge in the simplification test. */
+            if (pos == start && entry == initial && !((1u << entry) & edges))
+               break;
+            if (edges == 15)
+               side = entry ^ ((cells[pos] & 16) ? 3 : 1);
+            else
+            {
+               edges &= ~(1u << entry);
+               if (!edges)
+                  return false;
+               while (!(edges & (1u << side)))
+                  side++;
+            }
+            cells[pos] &= ~((1u << entry) | (1u << side));
+            pos += dx[side] + dy[side] * (int)stride;
+            entry = side ^ 2;
+         }
+         if (used + 4 > OVERLAY_PATH_LIMIT || used - first < 8)
+            return false;
+         editor_emit_vertex(out + used, line, w, h);
+         used += 4;
+      }
+   out[used] = 0;
+   return used != 0;
+}
+
+static bool editor_trace_custom(unsigned index, const struct texture_image *img,
+      uint32_t color, const uint8_t *mask, unsigned error, uint32_t *tile)
+{
+   unsigned w = MIN(img->width, 256u), h = MIN(img->height, 256u);
+   unsigned stride = w + 1, size = stride * (h + 1);
+   unsigned x, y, i, diff = 0, threshold = ((color & 255) + 1) / 2;
+   uint8_t *cells;
+   char *ref;
+   bool ok = false;
+
+   /* Check unsampled pixels too before replacing the original artwork. */
+   for (i = 0; i < img->width * img->height; i++)
+      if ((img->pixels[i] >> 24) && (img->pixels[i] << 8) != (color & 0xffffff00u))
+         return false;
+   cells = (uint8_t*)calloc(1, size + 22 + OVERLAY_PATH_LIMIT);
+   if (!cells)
+      return false;
+   ref = (char*)cells + size;
+   snprintf(ref, 22, "@shape/path/%08lx/", (unsigned long)color);
+   for (y = 0; y < h; y++)
+   {
+      unsigned sy = (unsigned)(((uint64_t)y * 2 + 1) * img->height / (2 * h));
+      const uint32_t *row = img->pixels + sy * img->width;
+      for (x = 0; x < w; x++)
+      {
+         unsigned sx = (unsigned)(((uint64_t)x * 2 + 1) * img->width / (2 * w));
+         uint8_t *p = cells + y * stride + x;
+         if ((row[sx] >> 24) < threshold)
+            continue;
+         p[0] ^= 6;
+         p[1] ^= 12;
+         p[stride] ^= 3;
+         p[stride + 1] ^= 9 | 16;
+      }
+   }
+   if (editor_trace_paths(cells, w, h, ref + 21)
+         && input_overlay_v2_render_tile(tile, ref))
+   {
+      for (i = 0; i < 32 * 32 && diff < error; i++)
+         diff += abs((int)(tile[i] >> 24) - mask[i]);
+      if (diff < error)
+      {
+         char key[64];
+         editor_start_change();
+         editor_key(key, sizeof(key), index, "_overlay");
+         ok = editor_set(key, ref);
+      }
+   }
+   free(cells);
+   return ok;
+}
+
 /* Compare the alpha mask against the actual procedural renderer on a
  * bounded grid. */
 static bool editor_fit_shape(unsigned index, const struct texture_image *img)
@@ -1611,6 +1768,7 @@ static bool editor_fit_shape(unsigned index, const struct texture_image *img)
    unsigned i, j, total = 0, error, peak = 0;
    uint32_t ink = 0;
    uint8_t mask[32 * 32];
+   uint32_t tile[32 * 32];
    /* Compare coverage with the antialiased renderer. A single centre
     * sample can miss most of a thin stroke in a large source image. */
    unsigned samples = img->width > 32 || img->height > 32 ? 4 : 1;
@@ -1652,16 +1810,14 @@ static bool editor_fit_shape(unsigned index, const struct texture_image *img)
    for (j = 0; j < filled + 22; j++)
    {
       unsigned diff = 0;
-      struct texture_image candidate = {0};
       strlcpy(style.kind, j < filled ? kinds[j] : "ring", sizeof(style.kind));
       style.fill = j < filled ? style.stroke : 0;
       style.width = j < filled ? 0 : (j - filled + 1) * 2;
       if (!input_overlay_v2_style_format(&style, ref, sizeof(ref))
-            || !input_overlay_v2_render_art_sized(&candidate, ref, 32, 32))
+            || !input_overlay_v2_render_tile(tile, ref))
          return false;
       for (i = 0; i < sizeof(mask) && diff < error; i++)
-         diff += abs((int)(candidate.pixels[i] >> 24) - mask[i]);
-      image_texture_free(&candidate);
+         diff += abs((int)(tile[i] >> 24) - mask[i]);
       if (diff < error)
       {
          error = diff;
@@ -1671,7 +1827,7 @@ static bool editor_fit_shape(unsigned index, const struct texture_image *img)
       }
    }
    if (!*best)
-      return false;
+      return editor_trace_custom(index, img, style.stroke, mask, error, tile);
 apply_shape:
    editor_start_change();
    editor_key(key, sizeof(key), index, "_overlay");

@@ -27,6 +27,34 @@ struct overlay_contour_art
 #include "overlay_v2_contours.inc"
 /* Each pixel temporarily stores the crossing bits of its 4x4 samples.
  * Mark only the scanlines spanned by an edge, then resolve in place. */
+static void overlay_art_edge(uint32_t *pixels, unsigned width, unsigned height,
+      unsigned shift, int x0, int y0, int x1, int y1)
+{
+   unsigned first, end, j;
+   if (y0 > y1)
+   {
+      int tmp = x0;
+      x0 = x1;
+      x1 = tmp;
+      tmp = y0;
+      y0 = y1;
+      y1 = tmp;
+   }
+   y0 *= height * 8;
+   y1 *= height * 8;
+   first = (y0 + 4094) / 8190;
+   end   = (y1 + 4094) / 8190;
+   for (j = first; j < end; j++)
+   {
+      float t = (float)((int)(j * 8190 + 4095) - y0) / (y1 - y0);
+      float x = x0 + t * (x1 - x0);
+      unsigned k = (unsigned)(x * (width * 4.0f / 4095.0f) + 0.5f);
+      if (k < width * 4)
+         pixels[(j >> 2) * width + (k >> 2)] ^=
+               gfx_icon_crossing(k) << ((j & 3) * 4 + shift);
+   }
+}
+
 static const uint16_t *overlay_art_edges(const uint8_t *points,
       const uint16_t *recipe,
       uint32_t *pixels, unsigned width, unsigned height, unsigned shift)
@@ -38,26 +66,9 @@ static const uint16_t *overlay_art_edges(const uint8_t *points,
       const uint8_t *prev = p + (n - 1) * 3;
       for (; n; n--, p += 3)
       {
-         unsigned prev_y = ((prev[1] & 15) << 8) | prev[2];
-         unsigned next_y = ((p[1] & 15) << 8) | p[2];
-         const uint8_t *lo = prev_y < next_y ? prev : p;
-         const uint8_t *hi = lo == p ? prev : p;
-         int x0 = (lo[0] << 4) | (lo[1] >> 4);
-         int x1 = (hi[0] << 4) | (hi[1] >> 4);
-         int y0 = (lo == prev ? prev_y : next_y) * height * 8;
-         int y1 = (lo == prev ? next_y : prev_y) * height * 8;
-         unsigned first = (y0 + 4094) / 8190;
-         unsigned end   = (y1 + 4094) / 8190;
-         unsigned j;
-         for (j = first; j < end; j++)
-         {
-            float t = (float)((int)(j * 8190 + 4095) - y0) / (y1 - y0);
-            float x = x0 + t * (x1 - x0);
-            unsigned k = (unsigned)(x * (width * 4.0f / 4095.0f) + 0.5f);
-            if (k < width * 4)
-               pixels[(j >> 2) * width + (k >> 2)] ^=
-                     gfx_icon_crossing(k) << ((j & 3) * 4 + shift);
-         }
+         overlay_art_edge(pixels, width, height, shift,
+               (prev[0] << 4) | (prev[1] >> 4), ((prev[1] & 15) << 8) | prev[2],
+               (p[0] << 4) | (p[1] >> 4), ((p[1] & 15) << 8) | p[2]);
          prev = p;
       }
    }
@@ -257,8 +268,54 @@ static void overlay_art_box(uint32_t *pixels, unsigned width, unsigned height,
    }
 }
 
-bool input_overlay_v2_render_art_sized(struct texture_image *image, const char *name,
+/* Read the preset directly, retaining only the first and previous
+ * vertices. Even-odd coverage handles holes regardless of winding. */
+static bool overlay_art_path(const char *p, uint32_t *pixels,
       unsigned width, unsigned height)
+{
+   static const char digits[] = OVERLAY_PATH_DIGITS;
+   unsigned remaining = OVERLAY_PATH_LIMIT;
+   for (;;)
+   {
+      unsigned n = 0;
+      int first_x = 0, first_y = 0, x = 0, y = 0;
+      while (*p && *p != '.')
+      {
+         unsigned j, v = 0;
+         if (remaining < 4)
+            return false;
+         remaining -= 4;
+         for (j = 0; j < 4; j++)
+         {
+            const char *d;
+            if (!*p || !(d = strchr(digits, *p++)))
+               return false;
+            v = (v << 6) | (unsigned)(d - digits);
+         }
+         if (n++)
+            overlay_art_edge(pixels, width, height, 0, x, y, v >> 12, v & 4095);
+         else
+         {
+            first_x = v >> 12;
+            first_y = v & 4095;
+         }
+         x = v >> 12;
+         y = v & 4095;
+      }
+      if (n < 3)
+         return false;
+      overlay_art_edge(pixels, width, height, 0, x, y, first_x, first_y);
+      if (!*p)
+         return true;
+      if (!remaining)
+         return false;
+      remaining--;
+      p++;
+   }
+}
+
+static bool overlay_art_render(struct texture_image *image, const char *name,
+      unsigned width, unsigned height, uint32_t *tile)
 {
    struct overlay_v2_style style;
    const struct overlay_contour_art *art = NULL;
@@ -267,6 +324,24 @@ bool input_overlay_v2_render_art_sized(struct texture_image *image, const char *
       return false;
    if (!strncmp(name, "@shape/", 7))
       name += 7;
+   if (!strncmp(name, "path/", 5))
+   {
+      if (!overlay_art_hex(name + 5, &style.fill))
+         return false;
+      style.stroke = 0;
+      if (!width)
+         width = height = 256;
+      image->pixels = tile ? tile : (uint32_t*)calloc(width * height, sizeof(uint32_t));
+      if (!image->pixels || !overlay_art_path(name + 14, image->pixels, width, height))
+      {
+         if (!tile)
+            free(image->pixels);
+         image->pixels = NULL;
+         return false;
+      }
+      overlay_art_resolve(image, &style, width, height);
+      return true;
+   }
    if (!input_overlay_v2_style_parse(name, &style))
       return false;
    for (i = 0; i < sizeof(controls) / sizeof(controls[0]); i++)
@@ -280,7 +355,7 @@ bool input_overlay_v2_render_art_sized(struct texture_image *image, const char *
       width  = art ? art->width  : 128;
       height = art ? art->height : 128;
    }
-   image->pixels = (uint32_t*)calloc(width * height, sizeof(*image->pixels));
+   image->pixels = tile ? tile : (uint32_t*)calloc(width * height, sizeof(*image->pixels));
    if (!image->pixels)
       return false;
    if (art)
@@ -388,6 +463,19 @@ bool input_overlay_v2_render_art_sized(struct texture_image *image, const char *
       }
    }
    return true;
+}
+
+bool input_overlay_v2_render_tile(uint32_t *pixels, const char *name)
+{
+   struct texture_image image = {0};
+   memset(pixels, 0, 32 * 32 * sizeof(*pixels));
+   return overlay_art_render(&image, name, 32, 32, pixels);
+}
+
+bool input_overlay_v2_render_art_sized(struct texture_image *image, const char *name,
+      unsigned width, unsigned height)
+{
+   return overlay_art_render(image, name, width, height, NULL);
 }
 
 bool input_overlay_v2_render_art(struct texture_image *image, const char *name)

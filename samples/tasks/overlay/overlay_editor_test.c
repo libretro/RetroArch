@@ -71,7 +71,7 @@ bool overlay_editor_test(const char *dir)
 {
    struct input_overlay pack;
    float x, y, w, h, dx, dy, dw, dh;
-   unsigned n, added, ticks, indicator;
+   unsigned n, added, ticks, indicator, traced;
    char saved[PATH_MAX_LENGTH], value[64];
    config_file_t *saved_doc;
    memset(&pack, 0, sizeof(pack));
@@ -300,6 +300,25 @@ bool overlay_editor_test(const char *dir)
          }
       }
    }
+   /* A hollow rectangular frame and a detached bar have no named
+    * primitive. The preset must preserve both contours and the hole. */
+   {
+      struct texture_image image = {0};
+      unsigned row, col;
+      image.width = image.height = 96;
+      image.pixels = (uint32_t*)calloc(96 * 96, sizeof(uint32_t));
+      REQUIRE(image.pixels);
+      for (row = 12; row < 84; row++)
+         for (col = 6; col < 90; col++)
+            if ((col < 60 && (col < 18 || col >= 48 || row < 24 || row >= 72))
+                  || col >= 78)
+               image.pixels[row * 96 + col] = 0xc03489abu;
+      REQUIRE(overlay_editor_import(&image, 1, 0.5f, 0.5f, 100, 100, false, &traced));
+      REQUIRE(overlay_editor_trace(traced));
+      REQUIRE(!strncmp(overlay_editor_art(traced), "@shape/path/3489abc0/", 21));
+      REQUIRE(overlay_editor_undo() && strstr(overlay_editor_art(traced), ".png"));
+      REQUIRE(overlay_editor_redo());
+   }
    /* Give the traced artwork a Neo-Retropad face-button chord. */
    for (ticks = 0; ticks < 64; ticks++)
    {
@@ -339,6 +358,17 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(!strcmp(overlay_editor_value(n, OVERLAY_EDIT_LED, value, sizeof(value)), "32"));
    REQUIRE(!strcmp(overlay_editor_value(n, OVERLAY_EDIT_LED_OPACITY, value, sizeof(value)), "90%"));
    REQUIRE(!strcmp(overlay_editor_art(n), "@shape/circle/ff4040e6/ff4040e6/0"));
+   {
+      struct texture_image image = {0};
+      REQUIRE(input_overlay_v2_render_art_sized(&image, overlay_editor_art(traced), 192, 96));
+      REQUIRE(image.pixels[48 * 192 + 24] == 0xc03489abu);
+      REQUIRE(!image.pixels[48 * 192 + 60] && !image.pixels[48 * 192 + 138]);
+      REQUIRE(image.pixels[48 * 192 + 168] == 0xc03489abu);
+      image_texture_free(&image);
+      REQUIRE(!input_overlay_v2_render_art(&image, "path/ffffffff/AAAA"));
+      REQUIRE(!input_overlay_v2_render_art(&image, "path/ffffffff/AAAABBBBCCCC."));
+      REQUIRE(!input_overlay_v2_render_art(&image, "path/ffffffff/AAAABBBBCCC!"));
+   }
    REQUIRE(overlay_editor_rotate(0));
    REQUIRE(strstr(overlay_editor_art(0), "overlay-1x2-"));
    REQUIRE(overlay_editor_undo() && strstr(overlay_editor_art(0), "overlay-2x1-"));

@@ -46,8 +46,12 @@ Conversion compares a 32 × 32 coverage grid with the built-in renderer.
 Supported silhouettes include circles, rings, squares, rounded rectangles,
 stars cut out of circles, archive boxes, back arrows, plus signs and
 information badges. Keyboard caps are checked separately for their face
-and rim colours. Other multicolour artwork and poor matches stay unchanged.
-Use Undo and Redo to compare the result on the canvas. Save writes referenced raster artwork as relative PNG
+and rim colours. For other single-colour icons, the editor traces the
+silhouette on a grid up to 256 × 256, including holes and detached parts.
+It checks the rendered contours against the original before applying them.
+Overly complex outlines, poor matches and other multicolour artwork stay
+unchanged. Use Undo and Redo to compare the result on the canvas.
+Save writes referenced raster artwork as relative PNG
 files beside the preset. Procedural shapes are stored directly in the preset.
 
 Image tools require PNG support. File drops require a frontend with menu drop
