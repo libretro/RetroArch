@@ -20,6 +20,7 @@ RUNTIME_SOURCES := runtime_state_slot_test.c \
                   $(ROOT)/libretro-common/formats/json/rjson.c \
                   $(ROOT)/libretro-common/compat/compat_strl.c \
                   $(ROOT)/libretro-common/encodings/encoding_utf.c \
+                  $(ROOT)/libretro-common/file/file_path.c \
                   $(ROOT)/libretro-common/string/stdstring.c
 SCAN_SOURCES := rolling_state_scan_test.c $(ROOT)/command.c \
                 $(ROOT)/libretro-common/compat/compat_strl.c \

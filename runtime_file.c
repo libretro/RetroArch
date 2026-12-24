@@ -391,7 +391,12 @@ runtime_log_t *runtime_log_init(
          strlcpy(core_name, core_info->core_name, sizeof(core_name));
    }
 
-   if (!*core_name)
+   /* A core without an info file, or whose info names no core,
+    * goes by its file id. Every reader derives the same name from
+    * the same core path. */
+   if (     !*core_name
+         && !core_info_get_file_id(path_basename_nocompression(core_path),
+               core_name, sizeof(core_name)))
       return NULL;
 
    /* Get runtime log directory
@@ -443,7 +448,8 @@ runtime_log_t *runtime_log_init(
    }
    /* NOTE: TyrQuake requires a specific hack, since all
     * content has the same name... */
-   else if (memcmp(core_name, "TyrQuake", 9) == 0)
+   else if (   string_is_equal(core_name, "TyrQuake")
+            || string_is_equal(core_name, "tyrquake_libretro"))
    {
       char *last_slash = find_last_slash(content_path);
       if (last_slash)
