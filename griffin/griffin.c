@@ -345,8 +345,6 @@ VIDEO CONTEXT
 
 #if !defined(__WINRT__)
 #include "../gfx/display_servers/dispserv_win32.c"
-#else
-#include "../gfx/display_servers/dispserv_uwp.c"
 #endif
 
 #endif
@@ -1073,7 +1071,6 @@ INPUT
 #include "../input/drivers_joypad/dos_joypad.c"
 #elif defined(__WINRT__)
 #include "../input/drivers/xdk_xinput_input.c"
-#include "../input/drivers/uwp_input.c"
 #elif defined(DINGUX) && defined(HAVE_SDL_DINGUX)
 #include "../input/drivers/sdl_dingux_input.c"
 #include "../input/drivers_joypad/sdl_dingux_joypad.c"

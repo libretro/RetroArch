@@ -11518,8 +11518,7 @@ static bool gl2_alive(void *data)
    if (is_running_on_xbox())
    {
       /* Match the output res to the display resolution */
-      temp_dims  = VIDEO_SCALE_PACK(uwp_get_width(),
-            uwp_get_height());
+      temp_dims  = uwp_get_dims();
    }
 #endif
    if (quit)

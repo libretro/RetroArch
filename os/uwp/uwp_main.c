@@ -70,6 +70,7 @@
 #include "../../frontend/clipboard.h"
 #include "../../gfx/video_defines.h"
 #include "../../gfx/video_driver.h"
+#include "../../gfx/video_display_server.h"
 #include "../../gfx/common/win32_common.h"
 #include "../../input/input_driver.h"
 #include "../../input/input_keymaps.h"
@@ -536,6 +537,28 @@ static HRESULT STDMETHODCALLTYPE uwp_source_get_trust_level(
 static HRESULT STDMETHODCALLTYPE uwp_source_create_view(
       uwp_IFrameworkViewSource *self, uwp_IFrameworkView **view);
 
+static void *uwp_display_server_init(void);
+static void uwp_display_server_destroy(void *data);
+static float uwp_display_server_get_refresh_rate(void *data);
+static void uwp_display_server_get_video_output_size(void *data,
+      unsigned *dims, char *s, size_t len);
+static bool uwp_display_server_get_metrics(void *data,
+      enum display_metric_types type, float *value);
+
+static void *uwp_input_init(const char *joypad_driver);
+static void uwp_input_poll(void *data);
+static int16_t uwp_input_state(void *data,
+      const input_device_driver_t *joypad,
+      rarch_joypad_info_t *joypad_info,
+      const retro_keybind_set *binds,
+      unsigned port, unsigned device, unsigned index, unsigned id);
+static void uwp_input_free(void *data);
+static uint64_t uwp_input_get_capabilities(void *data);
+static void uwp_input_keys_down(void *data, unsigned port,
+      const uint16_t *keys, const uint8_t *bind, unsigned count,
+      uint32_t *down);
+static unsigned uwp_input_bind_mouse_buttons(void *data, unsigned port);
+
 static const GUID uwp_iid_IUnknown =
    {0x00000000,0x0000,0x0000,{0xc0,0x00,0x00,0x00,0x00,0x00,0x00,0x46}};
 static const GUID uwp_iid_IInspectable =
@@ -612,7 +635,7 @@ char uwp_device_family[128]           = { 0 };
 
 /* Some keys are unavailable in the VirtualKey enum (wtf) but the old-style
  * constants work */
-const struct rarch_key_map rarch_key_map_uwp[] = {
+static const struct rarch_key_map rarch_key_map_uwp[] = {
    { VirtualKey_Back, RETROK_BACKSPACE },
    { VirtualKey_Tab, RETROK_TAB },
    { VirtualKey_Clear, RETROK_CLEAR },
@@ -723,6 +746,58 @@ const struct rarch_key_map rarch_key_map_uwp[] = {
    { VK_OEM_6, RETROK_RIGHTBRACKET },
    { VK_OEM_7, RETROK_QUOTE },
    { 0, RETROK_UNKNOWN }
+};
+
+const video_display_server_t dispserv_uwp = {
+   uwp_display_server_init,
+   uwp_display_server_destroy,
+   NULL, /* set_window_opacity */
+   NULL, /* set_window_progress */
+   NULL, /* set_window_decorations */
+   NULL, /* set_resolution */
+   NULL, /* get_resolution_list */
+   NULL, /* get_output_options */
+   NULL, /* set_screen_orientation */
+   NULL, /* get_screen_orientation */
+   uwp_display_server_get_refresh_rate,
+   uwp_display_server_get_video_output_size,
+   NULL, /* get_video_output_prev */
+   NULL, /* get_video_output_next */
+   uwp_display_server_get_metrics,
+   NULL, /* get_flags */
+   NULL, /* get_scanline */
+   NULL, /* wait_vblank */
+   NULL, /* modeline_list_outputs */
+   NULL, /* modeline_open */
+   NULL, /* modeline_close */
+   NULL, /* modeline_caps */
+   NULL, /* modeline_enum */
+   NULL, /* modeline_add */
+   NULL, /* modeline_update */
+   NULL, /* modeline_delete */
+   NULL, /* modeline_set */
+   NULL, /* modeline_flush */
+   NULL, /* get_edid */
+   NULL /* idle_wait: CoreDispatcher wait, a later round */,
+   "uwp"
+};
+
+/* TODO: Add support for multiple mice and multiple touch */
+input_driver_t input_uwp = {
+   uwp_input_init,
+   uwp_input_poll,
+   uwp_input_state,
+   uwp_input_free,
+   NULL,
+   NULL,
+   uwp_input_get_capabilities,
+   "uwp",
+   NULL,                         /* grab_mouse */
+   NULL,
+   NULL,
+   NULL,                         /* survives_video */
+   uwp_input_keys_down,
+   uwp_input_bind_mouse_buttons
 };
 
 /* String and factory helpers */
@@ -1462,8 +1537,9 @@ static void uwp_on_activated(void *sender, void *data)
    if (is_running_on_xbox())
    {
       bool reset                 = false;
-      int width                  = uwp_get_width();
-      int height                 = uwp_get_height();
+      unsigned dims              = uwp_get_dims();
+      unsigned width             = VIDEO_SCALE_W(dims);
+      unsigned height            = VIDEO_SCALE_H(dims);
       /* Reset driver to D3D11 if set to OpenGL on boot as cores can
        * just set to 'gl' when needed and there is no good reason to
        * use 'gl' for the menus
@@ -1482,8 +1558,9 @@ static void uwp_on_activated(void *sender, void *data)
                config_get_default_video());
          reset = true; /* Reset needed */
       }
-      if (     (settings->uints.video_fullscreen_x != (unsigned)width)
-            || (settings->uints.video_fullscreen_y != (unsigned)height))
+      if (     dims
+            && (     (settings->uints.video_fullscreen_x != width)
+                  || (settings->uints.video_fullscreen_y != height)))
       {
          /* Get width and height from display again */
          configuration_set_int(settings,
@@ -2569,13 +2646,19 @@ void win32_check_window(void *data,
 
    if (is_running_on_xbox())
    {
+      /* The mode asked for where there is one, the display's own
+       * size for either side that is left open */
       settings_t *settings = config_get_ptr();
-      unsigned width       = settings->uints.video_fullscreen_x != 0
-         ? settings->uints.video_fullscreen_x
-         : (unsigned)uwp_get_width();
-      unsigned height      = settings->uints.video_fullscreen_y != 0
-         ? settings->uints.video_fullscreen_y
-         : (unsigned)uwp_get_height();
+      unsigned width       = settings->uints.video_fullscreen_x;
+      unsigned height      = settings->uints.video_fullscreen_y;
+      if (!width || !height)
+      {
+         unsigned display  = uwp_get_dims();
+         if (!width)
+            width          = VIDEO_SCALE_W(display);
+         if (!height)
+            height         = VIDEO_SCALE_H(display);
+      }
       *dims                = VIDEO_SCALE_PACK(width, height);
       return;
    }
@@ -2614,40 +2697,91 @@ void *uwp_get_corewindow(void)
    return UWP_THREAD_WINDOW();
 }
 
-/* The size of the display is read once and kept */
-static unsigned uwp_get_display_dims(void)
+/* The size of the display in pixels, as VIDEO_SCALE_PACK has it: read
+ * once and kept. 0 until it can be read. */
+unsigned uwp_get_dims(void)
 {
    if (!uwp_app.display_dims)
       uwp_display_query(&uwp_app.display_dims, NULL, NULL);
    return uwp_app.display_dims;
 }
 
-int uwp_get_height(void)
+/* Display server */
+
+static void *uwp_display_server_init(void)
 {
-   unsigned dims = uwp_get_display_dims();
-   return dims ? (int)VIDEO_SCALE_H(dims) : -1;
+   return NULL;
 }
 
-int uwp_get_width(void)
+static void uwp_display_server_destroy(void *data)
 {
-   unsigned dims = uwp_get_display_dims();
-   return dims ? (int)VIDEO_SCALE_W(dims) : -1;
 }
 
-float uwp_get_refresh_rate(void)
+static float uwp_display_server_get_refresh_rate(void *data)
 {
    float ret = 0.0f;
    uwp_display_query(NULL, &ret, NULL);
    return ret;
 }
 
-float uwp_get_dpi(void)
+static void uwp_display_server_get_video_output_size(void *data,
+      unsigned *dims, char *s, size_t len)
 {
+   if (dims)
+      *dims = uwp_get_dims();
+}
+
+static bool uwp_display_server_get_metrics(void *data,
+      enum display_metric_types type, float *value)
+{
+   unsigned dims;
+   float dpi;
+
+   if (!value)
+      return false;
+
+   *value = 0.0f;
+
+   if (type == DISPLAY_METRIC_NONE)
+      return false;
+
+   dims = uwp_get_dims();
+
+   switch (type)
+   {
+      case DISPLAY_METRIC_PIXEL_WIDTH:
+         *value = (float)VIDEO_SCALE_W(dims);
+         return true;
+      case DISPLAY_METRIC_PIXEL_HEIGHT:
+         *value = (float)VIDEO_SCALE_H(dims);
+         return true;
+      default:
+         break;
+   }
+
    /* Read once for a display; a change of display asks again */
-   float ret = uwp_app.display_dpi;
-   if (ret <= 0.0f && uwp_display_query(NULL, NULL, &ret))
-      uwp_app.display_dpi = ret;
-   return ret;
+   dpi = uwp_app.display_dpi;
+   if (dpi <= 0.0f && uwp_display_query(NULL, NULL, &dpi))
+      uwp_app.display_dpi = dpi;
+
+   switch (type)
+   {
+      case DISPLAY_METRIC_MM_WIDTH:
+         if (dpi > 0.0f)
+            *value = (float)(254 * VIDEO_SCALE_W(dims)) / (dpi * 10.0f);
+         return true;
+      case DISPLAY_METRIC_MM_HEIGHT:
+         if (dpi > 0.0f)
+            *value = (float)(254 * VIDEO_SCALE_H(dims)) / (dpi * 10.0f);
+         return true;
+      case DISPLAY_METRIC_DPI:
+         *value = dpi;
+         return dpi > 0.0f;
+      default:
+         break;
+   }
+
+   return false;
 }
 
 void uwp_visit_core_packages(void (*visit)(const char*, void*), void *ctx)
@@ -2723,7 +2857,29 @@ void uwp_visit_core_packages(void (*visit)(const char*, void*), void *ctx)
    dependencies->lpVtbl->Release(dependencies);
 }
 
-void uwp_input_next_frame(void *data)
+/* Input driver */
+
+static void *uwp_input_init(const char *joypad_driver)
+{
+   input_keymaps_init_keyboard_lut(rarch_key_map_uwp);
+   return (void*)-1;
+}
+
+static void uwp_input_free(void *data)
+{
+}
+
+static uint64_t uwp_input_get_capabilities(void *data)
+{
+   return
+           (1 << RETRO_DEVICE_JOYPAD)
+         | (1 << RETRO_DEVICE_MOUSE)
+         | (1 << RETRO_DEVICE_KEYBOARD)
+         | (1 << RETRO_DEVICE_POINTER)
+         | (1 << RETRO_DEVICE_ANALOG);
+}
+
+static void uwp_input_poll(void *data)
 {
    uwp_current_input                = uwp_next_input;
    uwp_next_input.mouse_rel_x       = 0;
@@ -2732,75 +2888,136 @@ void uwp_input_next_frame(void *data)
    uwp_next_input.mouse_wheel_left %= WHEEL_DELTA;
 }
 
-bool uwp_keyboard_pressed(unsigned key)
+/* Which of @keys are down: bit n of @down for keys[n]. */
+static void uwp_input_keys_down(void *data, unsigned port,
+      const uint16_t *keys, const uint8_t *bind, unsigned count,
+      uint32_t *down)
 {
-   unsigned sym = rarch_keysym_lut[(enum retro_key)key];
-   uwp_ICoreWindow *window;
+   /* A core may ask from a thread of its own, which has no CoreWindow:
+    * nothing is down there */
+   uwp_ICoreWindow *window = UWP_THREAD_WINDOW();
+   unsigned i;
 
-   if (sym == (unsigned)VirtualKey_None)
-      return false;
+   if (!window)
+      return;
 
-   /* At times CoreWindow will return NULL while running Dolphin core
-    * Dolphin core runs on its own CPU thread separate from the UI-thread
-    * and so we must do a check for this. */
-   if (!(window = UWP_THREAD_WINDOW()))
-      return false;
-
-   return UWP_KEY_DOWN(window, sym) ? true : false;
-}
-
-int16_t uwp_mouse_state(unsigned port, unsigned id, bool screen)
-{
-   switch (id)
+   for (i = 0; i < count; i++)
    {
-      case RETRO_DEVICE_ID_MOUSE_X:
-         return screen
-            ? uwp_current_input.mouse_screen_x
-            : uwp_current_input.mouse_rel_x;
-      case RETRO_DEVICE_ID_MOUSE_Y:
-         return screen
-            ? uwp_current_input.mouse_screen_y
-            : uwp_current_input.mouse_rel_y;
-      case RETRO_DEVICE_ID_MOUSE_LEFT:
-         return uwp_current_input.mouse_left;
-      case RETRO_DEVICE_ID_MOUSE_RIGHT:
-         return uwp_current_input.mouse_right;
-      case RETRO_DEVICE_ID_MOUSE_WHEELUP:
-         return uwp_current_input.mouse_wheel_up > WHEEL_DELTA;
-      case RETRO_DEVICE_ID_MOUSE_WHEELDOWN:
-         return uwp_current_input.mouse_wheel_up < -WHEEL_DELTA;
-      case RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELUP:
-         return uwp_current_input.mouse_wheel_left > WHEEL_DELTA;
-      case RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELDOWN:
-         return uwp_current_input.mouse_wheel_left < -WHEEL_DELTA;
-      case RETRO_DEVICE_ID_MOUSE_MIDDLE:
-         return uwp_current_input.mouse_middle;
-      case RETRO_DEVICE_ID_MOUSE_BUTTON_4:
-         return uwp_current_input.mouse_button4;
-      case RETRO_DEVICE_ID_MOUSE_BUTTON_5:
-         return uwp_current_input.mouse_button5;
+      unsigned sym = rarch_keysym_lut[(enum retro_key)keys[i]];
+      if (sym != (unsigned)VirtualKey_None && UWP_KEY_DOWN(window, sym))
+         down[i >> 5] |= (1u << (i & 31));
    }
-
-   return 0;
 }
 
-int16_t uwp_pointer_state(unsigned idx, unsigned id, bool screen)
+/* What the port's mouse is holding, for the controls bound to its
+ * buttons. This driver does not hand its mice to the frontend. */
+static unsigned uwp_input_bind_mouse_buttons(void *data, unsigned port)
 {
-   switch (id)
+   const struct uwp_input_state *input = &uwp_current_input;
+   unsigned held                       = 0;
+   if (input->mouse_left)
+      held |= INPUT_POINTER_LEFT;
+   if (input->mouse_right)
+      held |= INPUT_POINTER_RIGHT;
+   if (input->mouse_middle)
+      held |= INPUT_POINTER_MIDDLE;
+   if (input->mouse_button4)
+      held |= INPUT_POINTER_BUTTON_4;
+   if (input->mouse_button5)
+      held |= INPUT_POINTER_BUTTON_5;
+   if (input->mouse_wheel_up > WHEEL_DELTA)
+      held |= INPUT_POINTER_WHEEL_UP;
+   if (input->mouse_wheel_up < -WHEEL_DELTA)
+      held |= INPUT_POINTER_WHEEL_DOWN;
+   if (input->mouse_wheel_left > WHEEL_DELTA)
+      held |= INPUT_POINTER_HWHEEL_UP;
+   if (input->mouse_wheel_left < -WHEEL_DELTA)
+      held |= INPUT_POINTER_HWHEEL_DOWN;
+   return held;
+}
+
+static int16_t uwp_input_state(void *data,
+      const input_device_driver_t *joypad,
+      rarch_joypad_info_t *joypad_info,
+      const retro_keybind_set *binds,
+      unsigned port, unsigned device, unsigned index, unsigned id)
+{
+   const struct uwp_input_state *input = &uwp_current_input;
+   bool screen                         = false;
+
+   switch (device)
    {
-      case RETRO_DEVICE_ID_POINTER_X:
-         return VIDEO_POS_X(screen
-            ? uwp_current_input.touch[idx].full_pos
-            : uwp_current_input.touch[idx].pos);
-      case RETRO_DEVICE_ID_POINTER_Y:
-         return VIDEO_POS_Y(screen
-            ? uwp_current_input.touch[idx].full_pos
-            : uwp_current_input.touch[idx].pos);
-      case RETRO_DEVICE_ID_POINTER_PRESSED:
-         return uwp_current_input.touch[idx].in_contact;
-      case RETRO_DEVICE_ID_POINTER_COUNT:
-         return uwp_current_input.touch_count;
-      default:
+      /* The RetroPad's buttons, the hotkeys and a stick's axes, where
+       * they are bound to keys or mouse buttons, are the frontend's to
+       * answer: it asks uwp_input_keys_down() for the keys once a poll. */
+      case RETRO_DEVICE_KEYBOARD:
+         if (id && id < RETROK_LAST)
+         {
+            uwp_ICoreWindow *window = UWP_THREAD_WINDOW();
+            unsigned sym            = rarch_keysym_lut[(enum retro_key)id];
+            return   window
+                  && sym != (unsigned)VirtualKey_None
+                  && UWP_KEY_DOWN(window, sym);
+         }
+         break;
+      case RARCH_DEVICE_MOUSE_SCREEN:
+         screen = true;
+         /* fall-through */
+      case RETRO_DEVICE_MOUSE:
+         switch (id)
+         {
+            case RETRO_DEVICE_ID_MOUSE_X:
+               return screen ? input->mouse_screen_x : input->mouse_rel_x;
+            case RETRO_DEVICE_ID_MOUSE_Y:
+               return screen ? input->mouse_screen_y : input->mouse_rel_y;
+            case RETRO_DEVICE_ID_MOUSE_LEFT:
+               return input->mouse_left;
+            case RETRO_DEVICE_ID_MOUSE_RIGHT:
+               return input->mouse_right;
+            case RETRO_DEVICE_ID_MOUSE_WHEELUP:
+               return input->mouse_wheel_up > WHEEL_DELTA;
+            case RETRO_DEVICE_ID_MOUSE_WHEELDOWN:
+               return input->mouse_wheel_up < -WHEEL_DELTA;
+            case RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELUP:
+               return input->mouse_wheel_left > WHEEL_DELTA;
+            case RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELDOWN:
+               return input->mouse_wheel_left < -WHEEL_DELTA;
+            case RETRO_DEVICE_ID_MOUSE_MIDDLE:
+               return input->mouse_middle;
+            case RETRO_DEVICE_ID_MOUSE_BUTTON_4:
+               return input->mouse_button4;
+            case RETRO_DEVICE_ID_MOUSE_BUTTON_5:
+               return input->mouse_button5;
+            default:
+               break;
+         }
+         break;
+      case RARCH_DEVICE_POINTER_SCREEN:
+         screen = true;
+         /* fall-through */
+      case RETRO_DEVICE_POINTER:
+         switch (id)
+         {
+            case RETRO_DEVICE_ID_POINTER_COUNT:
+               return input->touch_count;
+            case RETRO_DEVICE_ID_POINTER_X:
+            case RETRO_DEVICE_ID_POINTER_Y:
+            case RETRO_DEVICE_ID_POINTER_PRESSED:
+               if (index < UWP_MAX_TOUCH)
+               {
+                  const struct uwp_input_pointer *touch =
+                     &input->touch[index];
+                  uint32_t pos = screen ? touch->full_pos : touch->pos;
+                  if (id == RETRO_DEVICE_ID_POINTER_X)
+                     return VIDEO_POS_X(pos);
+                  if (id == RETRO_DEVICE_ID_POINTER_Y)
+                     return VIDEO_POS_Y(pos);
+                  return touch->in_contact;
+               }
+               break;
+            default:
+               break;
+         }
          break;
    }
 

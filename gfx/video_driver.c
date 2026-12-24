@@ -12298,8 +12298,9 @@ static void video_driver_window_size(settings_t *settings,
 #ifdef __WINRT__
       if (is_running_on_xbox())
       {
-         width = uwp_get_width();
-         height = uwp_get_height();
+         unsigned display_dims = uwp_get_dims();
+         width                 = VIDEO_SCALE_W(display_dims);
+         height                = VIDEO_SCALE_H(display_dims);
       }
       else
 #endif

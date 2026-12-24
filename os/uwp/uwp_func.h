@@ -30,21 +30,14 @@ void* uwp_get_corewindow(void);
 
 bool is_running_on_xbox(void);
 
-int uwp_get_height(void);
-int uwp_get_width(void);
-float uwp_get_refresh_rate(void);
-float uwp_get_dpi(void);
+/* The size of the display in pixels as one word in VIDEO_SCALE_PACK's
+ * layout; 0 until it can be read. */
+unsigned uwp_get_dims(void);
 
-void uwp_input_next_frame(void *data);
-bool uwp_keyboard_pressed(unsigned key);
-int16_t uwp_mouse_state(unsigned port, unsigned id, bool screen);
-int16_t uwp_pointer_state(unsigned idx, unsigned id, bool screen);
 const char* uwp_get_cpu_model_name(void);
 enum retro_language uwp_get_language(void);
 
 void uwp_visit_core_packages(void (*visit)(const char*, void*), void *ctx);
-
-extern const struct rarch_key_map rarch_key_map_uwp[];
 
 extern char uwp_dir_install[DIR_MAX_LENGTH];
 extern char uwp_dir_data[DIR_MAX_LENGTH];
