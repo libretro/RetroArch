@@ -5794,7 +5794,8 @@ static size_t gfx_savestate_playlist_path(char *out, size_t len,
    bool sorted = false;
    bool need_dir;
    bool expand = *path == '~' || *path == ':'
-         || path_len >= PATH_MAX_LENGTH;
+         || path_len >= PATH_MAX_LENGTH
+         || settings->bools.sort_savestates_by_content_subfolders_enable;
 
    /* A core that opens the archive uses its stem, even when the
     * playlist identifies a member several directories deep. */
@@ -5890,16 +5891,14 @@ static size_t gfx_savestate_playlist_path(char *out, size_t len,
               && offset && path[offset - 1] == ':'
               && base == path + offset + 1))
    {
-      if (settings->bools.sort_savestates_by_content_enable)
-      {
-         offset = fill_pathname_slash(dir, capacity);
-         /* An extracted subfolder is relative to the archive. */
-         fill_pathname_parent_dir_name(dir + offset,
-               member && base > member ? member : path, capacity - offset);
-      }
-      if (settings->bools.sort_savestates_enable)
-         fill_pathname_join(dir, dir,
-               core, capacity);
+      /* An extracted subfolder is relative to the archive. */
+      runloop_save_sort_dir(settings, dir, capacity,
+            settings->bools.sort_savestates_by_content_enable
+                  ? (member && base > member ? member : path) : NULL,
+            settings->bools.sort_savestates_enable ? core : NULL,
+            string_is_equal(settings->arrays.sort_savestates_precedence,
+               "corename-contentdir"),
+            settings->bools.sort_savestates_by_content_subfolders_enable);
       sorted =    settings->bools.sort_savestates_enable
                || settings->bools.sort_savestates_by_content_enable;
    }

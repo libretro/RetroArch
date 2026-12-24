@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include <sys/stat.h>
 
+#include <file/file_path.h>
 #include <formats/image.h>
 #include <formats/rpdf.h>
 
@@ -239,6 +240,18 @@ void stub_dir_savestate_set(const char *d)
 char *dir_get_ptr(unsigned t) { (void)t; return g_dir_savestate; }
 void runloop_path_set_redirect(void *a, char *b, char *c)
 { (void)a; (void)b; (void)c; }
+void runloop_save_sort_dir(void *a, char *s, size_t len, const char *c,
+      const char *l, bool f, bool sub)
+{
+   (void)a; (void)f; (void)sub;
+   if (c)
+   {
+      size_t _len = fill_pathname_slash(s, len);
+      fill_pathname_parent_dir_name(s + _len, c, len - _len);
+   }
+   if (l)
+      fill_pathname_join(s, s, l, len);
+}
 void dir_set(unsigned t, const char *p) { (void)t; (void)p; }
 void *playlist_get_cached(void)
 { return g_playlist_entry ? (void*)&g_playlist_entry : NULL; }
