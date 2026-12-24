@@ -1377,16 +1377,6 @@ static void audio_driver_mixer_reap(void);
 #define AUDIO_MAX_RATIO                16
 #define AUDIO_MIN_RATIO                0.0625
 
-/* Frames the pause tail spans: the only place the driver invents audio. */
-#define AUDIO_PAUSE_TAIL_FRAMES        512
-
-/* Period the pause tail repeats, and the window it is matched over, in output
- * frames. 96..1024 is roughly 47Hz to 500Hz at 48kHz. */
-#define AUDIO_PAUSE_TAIL_MIN_PERIOD    96
-#define AUDIO_PAUSE_TAIL_MAX_PERIOD    1024
-#define AUDIO_PAUSE_TAIL_CORR_FRAMES   128
-#define AUDIO_PAUSE_SEARCH_SAMPLES (AUDIO_PAUSE_TAIL_MAX_PERIOD + AUDIO_PAUSE_TAIL_CORR_FRAMES)
-
 /* Frames over which the tail's join to what was playing is eased in. */
 #define AUDIO_PAUSE_TAIL_JOIN_FRAMES   128
 
@@ -10159,13 +10149,13 @@ static void audio_driver_write_float(audio_driver_state_t *audio_st,
 {
    if (frames < 1)
       return;
+   if (frames > AUDIO_PAUSE_TAIL_FRAMES)
+      frames = AUDIO_PAUSE_TAIL_FRAMES;
    if (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT)
       audio_driver_write_frames(audio_st, audio, data, frames, true, false);
    else
    {
-      int16_t buf[AUDIO_PAUSE_TAIL_FRAMES * 2];
-      if (frames > AUDIO_PAUSE_TAIL_FRAMES)
-         frames = AUDIO_PAUSE_TAIL_FRAMES;
+      int16_t *buf = audio_st->pause_scratch.tail.pcm;
       if (audio_st->out_channels == 2 && !audio_st->virtualize)
       {
          audio_driver_stage_write(audio_st, audio, audio_stage_narrow, data,
@@ -10404,11 +10394,7 @@ static void audio_driver_pause_tail(audio_driver_state_t *audio_st,
          && (  audio_st->last_out[0] != 0.0f
             || audio_st->last_out[1] != 0.0f))
    {
-      union {
-         float mono[AUDIO_PAUSE_SEARCH_SAMPLES];
-         float stereo[AUDIO_PAUSE_TAIL_FRAMES * 2];
-      } scratch;
-      float   *ramp = scratch.stereo;
+      float   *ramp = audio_st->pause_scratch.tail.ramp;
       void    *region = NULL;
       unsigned period;
       unsigned n      = AUDIO_PAUSE_TAIL_FRAMES;
@@ -10428,7 +10414,8 @@ static void audio_driver_pause_tail(audio_driver_state_t *audio_st,
 
       /* With room for one frame the envelope starts at its silent end.
        * Its waveform does not need a history search. */
-      period = n > 1 ? audio_driver_pause_tail_period(audio_st, scratch.mono) : 0;
+      period = n > 1 ? audio_driver_pause_tail_period(audio_st,
+            audio_st->pause_scratch.mono) : 0;
 
       /* However good the match, the repeat starts at its own value rather
        * than the one the stream stopped on, and that difference is a step at

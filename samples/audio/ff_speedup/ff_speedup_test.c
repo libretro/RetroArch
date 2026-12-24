@@ -387,6 +387,70 @@ static void test_pause_tail_fits_the_room_left(void)
          "which still reaches silence");
 }
 
+static int16_t pause_cap_s16[PAUSE_CAP_MAX * 2];
+static ssize_t pause_dev_write_s16(void *data, const void *buf, size_t len)
+{
+   size_t frames = len / (2 * sizeof(int16_t));
+   (void)data;
+   if (frames > PAUSE_CAP_MAX - pause_cap_frames)
+      frames = PAUSE_CAP_MAX - pause_cap_frames;
+   memcpy(pause_cap_s16 + pause_cap_frames * 2, buf,
+         frames * 2 * sizeof(int16_t));
+   pause_cap_frames += frames;
+   return (ssize_t)len;
+}
+
+/* An unfinished write is retried after the tail and is still in the
+ * output buffers then, so the tail keeps out of them; and an int16
+ * device gets the float device's tail, narrowed. */
+static void test_pause_tail_keeps_to_its_own_scratch(void)
+{
+   static float   ref[AUDIO_PAUSE_TAIL_FRAMES * 2];
+   static float   own_f[AUDIO_PAUSE_TAIL_FRAMES * 4];
+   static int16_t own_i[AUDIO_PAUSE_TAIL_FRAMES * 4];
+   const uint8_t *out_f = (const uint8_t*)own_f;
+   const uint8_t *out_i = (const uint8_t*)own_i;
+   size_t i, frames;
+   unsigned s16, touched, off;
+
+   for (s16 = 0; s16 < 2; s16++)
+   {
+      pause_up();
+      if (s16)
+      {
+         pause_cap_driver.write = pause_dev_write_s16;
+         AUDIO_FLAGS_CLEAR(&audio_driver_st, AUDIO_FLAG_USE_FLOAT);
+      }
+      memset(own_f, 0x5a, sizeof(own_f));
+      memset(own_i, 0x5a, sizeof(own_i));
+      audio_driver_st.output_samples_buf          = own_f;
+      audio_driver_st.output_samples_buf_length   = sizeof(own_f);
+      audio_driver_st.output_samples_int16        = own_i;
+      audio_driver_st.output_samples_int16_length = sizeof(own_i);
+      audio_driver_pause_fade(true);
+
+      touched = 0;
+      for (i = 0; i < sizeof(own_f); i++)
+         touched += out_f[i] != 0x5a;
+      for (i = 0; i < sizeof(own_i); i++)
+         touched += out_i[i] != 0x5a;
+      CHECK(!touched, "the tail leaves the output buffers alone");
+      CHECK(pause_cap_frames == AUDIO_PAUSE_TAIL_FRAMES, "a whole tail is written");
+      if (!s16)
+         memcpy(ref, pause_cap, sizeof(ref));
+      audio_driver_st.output_samples_buf          = NULL;
+      audio_driver_st.output_samples_buf_length   = 0;
+      audio_driver_st.output_samples_int16        = NULL;
+      audio_driver_st.output_samples_int16_length = 0;
+   }
+   frames = pause_cap_frames < AUDIO_PAUSE_TAIL_FRAMES
+         ? pause_cap_frames : AUDIO_PAUSE_TAIL_FRAMES;
+   off    = 0;
+   for (i = 0; i < frames * 2; i++)
+      off += fabs((double)ref[i] * 32768.0 - (double)pause_cap_s16[i]) > 1.5;
+   CHECK(!off, "an int16 device gets the same tail");
+}
+
 /* A core delivering from a thread of its own, without the threaded
  * pipeline: the pause is that thread's to carry out, at its next
  * submit, silenced as it is - the main thread writes nothing. */
@@ -1409,6 +1473,7 @@ int main(void)
    test_threaded_seed_publishes_ratio();
    test_pause_tail_continues_the_waveform();
    test_pause_tail_fits_the_room_left();
+   test_pause_tail_keeps_to_its_own_scratch();
    test_pause_tail_on_the_core_thread();
    test_resume_ramp_waits_for_core_audio();
    test_jump_bracket_leaves_a_down_stream_down();

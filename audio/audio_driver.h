@@ -121,6 +121,16 @@ typedef struct audio_binaural
  * over, which at 48kHz is about 21ms and 3ms respectively. */
 #define AUDIO_PAUSE_HIST_FRAMES         2048
 
+/* Frames the pause tail spans: the only place the driver invents audio. */
+#define AUDIO_PAUSE_TAIL_FRAMES        512
+
+/* Period the pause tail repeats, and the window it is matched over, in output
+ * frames. 96..1024 is roughly 47Hz to 500Hz at 48kHz. */
+#define AUDIO_PAUSE_TAIL_MIN_PERIOD    96
+#define AUDIO_PAUSE_TAIL_MAX_PERIOD    1024
+#define AUDIO_PAUSE_TAIL_CORR_FRAMES   128
+#define AUDIO_PAUSE_SEARCH_SAMPLES (AUDIO_PAUSE_TAIL_MAX_PERIOD + AUDIO_PAUSE_TAIL_CORR_FRAMES)
+
 /* A session's consoles, RUNLOOP_CONSOLES */
 #define AUDIO_SESSION_CONSOLES 4
 
@@ -1146,6 +1156,18 @@ typedef struct
     * concealed with a continuation of the waveform rather than a decaying
     * DC level. See audio_driver_pause_fade(). */
    float                 pause_hist[AUDIO_PAUSE_HIST_FRAMES * 2];
+   /* The pause tail's own: its period search, then its ramp and the
+    * same narrowed. The output buffers are not free then, an
+    * unfinished write can still be in them. */
+   union
+   {
+      float mono[AUDIO_PAUSE_SEARCH_SAMPLES];
+      struct
+      {
+         float   ramp[AUDIO_PAUSE_TAIL_FRAMES * 2];
+         int16_t pcm[AUDIO_PAUSE_TAIL_FRAMES * 2];
+      } tail;
+   } pause_scratch;
    unsigned              pause_hist_pos;
    unsigned              pause_hist_fill;
    /* Output frames still to be dropped after a pause tail has been written.
