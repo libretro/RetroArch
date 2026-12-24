@@ -13139,17 +13139,13 @@ static void vulkan_views_draw_stock(vk_t *vk, struct vk_texture *src,
       const VkRect2D *sci, const math_matrix_4x4 *mvp, VkSampler sampler,
       const float *compose)
 {
-   struct
+   struct stock_uniform
    {
       math_matrix_4x4 mvp;
       float clamp[4];
-      float compose[4];
-   } ubo;
+   };
    struct vk_draw_triangles call;
-   struct vk_buffer_range range;
-#ifdef VULKAN_HDR_SWAPCHAIN
-   vulkan_hdr_uniform_t hdr_ubo;
-#endif
+   struct vk_buffer_range range, uniform;
    VkViewport saved_vp = vk->vk_vp;
    VkRect2D saved_sci  = vk->tracker.scissor;
    uint32_t saved_flag = vk->flags & VK_FLAG_TRACKER_USE_SCISSOR;
@@ -13161,35 +13157,9 @@ static void vulkan_views_draw_stock(vk_t *vk, struct vk_texture *src,
    float uw            = (float)v->width  / tw;
    float vh            = (float)v->height / th;
 
-   ubo.mvp      = *mvp;
-   ubo.clamp[0] = u0 + 0.5f / tw;
-   ubo.clamp[1] = v0 + 0.5f / th;
-   ubo.clamp[2] = u0 + uw - 0.5f / tw;
-   ubo.clamp[3] = v0 + vh - 0.5f / th;
-#ifdef VULKAN_HDR_SWAPCHAIN
-   if (vk->views.hdr_stock)
-   {
-      /* The HDR pass's values, its source size slot the clamp */
-      hdr_ubo                    = vk->hdr.ubo_values;
-      hdr_ubo.mvp                = *mvp;
-      hdr_ubo.not_used1.width    = ubo.clamp[0];
-      hdr_ubo.not_used1.height   = ubo.clamp[1];
-      hdr_ubo.not_used1.pad0     = ubo.clamp[2];
-      hdr_ubo.not_used1.pad1     = ubo.clamp[3];
-      if (vk->views.hdr_stock_nits > 0.0f)
-         hdr_ubo.paper_white_nits = vk->views.hdr_stock_nits;
-      vulkan_hdr_ubo_mode(&hdr_ubo, vk->views.hdr_stock - 1);
-   }
-#endif
-
-   vk->vk_vp            = *vp;
-   vk->tracker.scissor  = *sci;
-   vk->flags           |= VK_FLAG_TRACKER_USE_SCISSOR;
-   vk->tracker.dirty   |= VULKAN_DIRTY_DYNAMIC_BIT;
-
    call.pipeline     = vk->pipelines.stock_rect;
-   call.uniform      = &ubo;
-   call.uniform_size = sizeof(ubo) - sizeof(ubo.compose);
+   call.uniform      = NULL;
+   call.uniform_size = sizeof(struct stock_uniform);
 #ifdef VULKAN_HDR_SWAPCHAIN
    if (vk->views.hdr_stock)
    {
@@ -13197,8 +13167,7 @@ static void vulkan_views_draw_stock(vk_t *vk, struct vk_texture *src,
          ? vk->views.stock_pipeline
          : (vk->flags & VK_FLAG_SDR_PIPELINE)
          ? vk->pipelines.stock_rect_hdr_sdr : vk->pipelines.stock_rect_hdr;
-      call.uniform      = &hdr_ubo;
-      call.uniform_size = sizeof(hdr_ubo);
+      call.uniform_size = sizeof(vulkan_hdr_uniform_t);
       blend             = VK_NULL_HANDLE;
    }
    else
@@ -13227,20 +13196,60 @@ static void vulkan_views_draw_stock(vk_t *vk, struct vk_texture *src,
       call.pipeline  = blend;
    if (compose)
    {
-      memcpy(ubo.compose, compose, sizeof(ubo.compose));
       call.pipeline     = vk->views.on_unorm
          ? vk->views.compose_unorm[(unsigned)compose[1]]
          : vk->views.compose[(unsigned)compose[1]];
-      call.uniform      = &ubo;
-      call.uniform_size = sizeof(ubo);
+      call.uniform_size = sizeof(struct stock_uniform) + 4 * sizeof(float);
       blend             = VK_NULL_HANDLE;
    }
+   if (!call.pipeline || !vulkan_buffer_chain_alloc(vk->context,
+            &vk->chain->ubo, call.uniform_size, &uniform))
+      return;
+
+   /* Compose takes precedence over HDR. Write only the selected layout
+    * into the mapped range, without reading back from device memory. */
+#ifdef VULKAN_HDR_SWAPCHAIN
+   if (!compose && vk->views.hdr_stock)
+   {
+      vulkan_hdr_uniform_t *hdr = (vulkan_hdr_uniform_t*)uniform.data;
+      const vulkan_hdr_uniform_t *params = &vk->hdr.ubo_values;
+      hdr->mvp              = *mvp;
+      hdr->not_used1.width  = u0 + 0.5f / tw;
+      hdr->not_used1.height = v0 + 0.5f / th;
+      hdr->not_used1.pad0   = u0 + uw - 0.5f / tw;
+      hdr->not_used1.pad1   = v0 + vh - 0.5f / th;
+      hdr->not_used2        = params->not_used2;
+      hdr->paper_white_nits = vk->views.hdr_stock_nits > 0.0f
+         ? vk->views.hdr_stock_nits : params->paper_white_nits;
+      hdr->subpixel_layout  = params->subpixel_layout;
+      hdr->scanlines        = params->scanlines;
+      hdr->expand_gamut     = params->expand_gamut;
+      vulkan_hdr_ubo_mode(hdr, vk->views.hdr_stock - 1);
+   }
+   else
+#endif
+   {
+      struct stock_uniform *ubo = (struct stock_uniform*)uniform.data;
+      ubo->mvp      = *mvp;
+      ubo->clamp[0] = u0 + 0.5f / tw;
+      ubo->clamp[1] = v0 + 0.5f / th;
+      ubo->clamp[2] = u0 + uw - 0.5f / tw;
+      ubo->clamp[3] = v0 + vh - 0.5f / th;
+      if (compose)
+         memcpy((uint8_t*)uniform.data + sizeof(*ubo), compose,
+               4 * sizeof(float));
+   }
+
+   vk->vk_vp            = *vp;
+   vk->tracker.scissor  = *sci;
+   vk->flags           |= VK_FLAG_TRACKER_USE_SCISSOR;
+   vk->tracker.dirty   |= VULKAN_DIRTY_DYNAMIC_BIT;
+
    call.texture      = src;
    call.sampler      = sampler;
    call.vbo          = &range;
    call.vertices     = 4;
-   if (     call.pipeline
-         && vulkan_draw_bind(vk, &call)
+   if (     vulkan_draw_bind_lent(vk, &call, &uniform)
          && vulkan_buffer_chain_alloc(vk->context, &vk->chain->vbo,
             4 * sizeof(struct vk_vertex), &range))
    {

@@ -101,7 +101,7 @@ typedef struct { VkRenderPass render_pass; VkFormat format;
 }
 
 struct vk_context { unsigned flags; VkFormat swapchain_format; };
-struct vk_chain { int vbo; };
+struct vk_chain { int vbo, ubo; };
 
 #include "production_types.h"
 
@@ -314,6 +314,7 @@ static struct
    unsigned clears;
 } last;
 static struct vk_vertex vbo_mem[4];
+static vulkan_hdr_uniform_t ubo_mem;
 static unsigned failures;
 
 static void vulkan_vv_draw_placements(vk_t *vk,
@@ -381,23 +382,24 @@ static bool vulkan_window_image_target(const vk_t *vk, VkFormat *format,
    return false;
 }
 
-static bool vulkan_draw_bind(vk_t *vk, const struct vk_draw_triangles *c)
+static bool vulkan_draw_bind_lent(vk_t *vk, const struct vk_draw_triangles *c,
+      const struct vk_buffer_range *lent)
 {
    (void)vk;
    last.binds++;
    last.pipeline     = c->pipeline;
    last.sampler      = c->sampler;
    last.uniform_size = c->uniform_size;
-   memcpy(last.uniform, c->uniform, c->uniform_size);
+   memcpy(last.uniform, lent->data, c->uniform_size);
    return true;
 }
 static bool vulkan_buffer_chain_alloc(const struct vk_context *ctx,
       int *chain, size_t size, struct vk_buffer_range *range)
 {
-   (void)ctx; (void)chain;
-   if (size > sizeof(vbo_mem))
+   (void)ctx;
+   if (*chain < 0 || size > (*chain ? sizeof(ubo_mem) : sizeof(vbo_mem)))
       return false;
-   range->data   = (uint8_t*)vbo_mem;
+   range->data   = *chain ? (uint8_t*)&ubo_mem : (uint8_t*)vbo_mem;
    range->buffer = 1;
    range->offset = 0;
    return true;
@@ -480,6 +482,7 @@ static void setup(void)
    memset(&emits, 0, sizeof(emits));
    vk.context                         = &vk.context_s;
    vk.chain                           = &vk.chain_s;
+   vk.chain->ubo                      = 1;
    vk.context->flags                  = VK_CTX_FLAG_HDR_ENABLE;
    vk.context->swapchain_format       = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
    vk.pipelines.stock_rect            = 11;
@@ -652,6 +655,38 @@ static void test_encoded_draw(void)
 }
 
 /* Not encoding: the plain or FP16 pipeline, with the small uniform */
+static void test_mapped_uniform(void)
+{
+   static const char t[] = "test_mapped_uniform";
+   static const float opts[4] = {0.5f, 1.0f, 0.0f, 1.0f};
+   unsigned before = failures;
+   VkViewport vp;
+   VkRect2D sci;
+   memset(&vp, 0, sizeof(vp));
+   memset(&sci, 0, sizeof(sci));
+   setup();
+   vk.views.hdr_stock = 2;
+   vk.views.compose[1] = 37;
+   vulkan_views_draw_stock(&vk, &frame, &view, &vp, &sci, &vk.mvp,
+         vk.samplers.linear, opts);
+   expect(t, last.pipeline == 37 && last.draws == 1,
+         "compose overrides HDR", (double)last.pipeline);
+   expect(t, last.uniform_size == 24 * sizeof(float)
+         && !memcmp(last.uniform, &vk.mvp, sizeof(vk.mvp))
+         && !memcmp(last.uniform + 20 * sizeof(float), opts, sizeof(opts)),
+         "mapped compose layout", (double)last.uniform_size);
+
+   setup();
+   vk.chain->ubo = -1;
+   vk.tracker.dirty = 0;
+   vulkan_views_draw_stock(&vk, &frame, &view, &vp, &sci, &vk.mvp,
+         vk.samplers.linear, NULL);
+   expect(t, !last.binds && !last.draws && !vk.tracker.dirty,
+         "failed uniform allocation leaves state alone", last.binds);
+   if (failures == before)
+      printf("[pass] %s\n", t);
+}
+
 static void test_plain_draw(void)
 {
    static const char t[] = "test_plain_draw";
@@ -1431,6 +1466,7 @@ int main(void)
 {
    test_uniform_layout();
    test_encoded_draw();
+   test_mapped_uniform();
    test_plain_draw();
    test_translucent_draw();
    test_translucent_layout();

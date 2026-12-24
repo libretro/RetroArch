@@ -21,6 +21,7 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -232,7 +233,7 @@ struct vk_per_frame
    struct vk_texture texture;
    struct vk_texture texture_optimal;
    struct vk_texture view_images[RETRO_VIDEO_VIEWS_MAX];
-   int               vbo;
+   int               vbo, ubo;
 };
 
 typedef struct
@@ -336,6 +337,7 @@ static struct
 } vk_rec;
 
 static struct vk_vertex vk_vbo_scratch[4];
+static float vk_ubo_scratch[24];
 static struct retro_hw_upscaler_inputs fake_inputs;
 static bool fake_have_inputs;
 
@@ -411,12 +413,13 @@ static void vkCmdCopyImage(VkCommandBuffer cmd, VkImage src,
    vk_rec.copy_calls++;
 }
 
-static bool vulkan_draw_bind(vk_t *vk, const struct vk_draw_triangles *call)
+static bool vulkan_draw_bind_lent(vk_t *vk, const struct vk_draw_triangles *call,
+      const struct vk_buffer_range *lent)
 {
-   (void)vk;
-   if (vk_rec.draw_calls < RETRO_VIDEO_VIEWS_MAX && call->uniform)
+   (void)vk; (void)call;
+   if (vk_rec.draw_calls < RETRO_VIDEO_VIEWS_MAX && lent)
    {
-      const float *f = (const float*)((const uint8_t*)call->uniform
+      const float *f = (const float*)((const uint8_t*)lent->data
             + sizeof(math_matrix_4x4));
       memcpy(vk_rec.draw_clamp[vk_rec.draw_calls], f, 4 * sizeof(float));
    }
@@ -426,8 +429,10 @@ static bool vulkan_draw_bind(vk_t *vk, const struct vk_draw_triangles *call)
 static bool vulkan_buffer_chain_alloc(void *ctx, int *chain, size_t size,
       struct vk_buffer_range *range)
 {
-   (void)ctx; (void)chain; (void)size;
-   range->data   = vk_vbo_scratch;
+   (void)ctx;
+   if (size > (*chain ? sizeof(vk_ubo_scratch) : sizeof(vk_vbo_scratch)))
+      return false;
+   range->data   = *chain ? (void*)vk_ubo_scratch : (void*)vk_vbo_scratch;
    range->buffer = 1;
    range->offset = 0;
    return true;
@@ -1087,6 +1092,7 @@ static void test_vulkan_upscaled_views(void)
    vk.flags   = VK_FLAG_HW_ENABLE;
    vk.hw.image = &hw_img;
    vk.chain   = &vk.swapchain[0];
+   vk.chain->ubo = 1;
    vk.vp.dims = out_dims;
    vk.ngx     = (vulkan_upscaler_t*)(uintptr_t)0xdead;
 
