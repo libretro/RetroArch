@@ -390,12 +390,21 @@ size_t overlay_editor_qr_write(char *dst, size_t cap, unsigned i, const bool *ma
    *error = OVERLAY_QR_OK;
    return snprintf(dst, cap, "selection");
 }
+size_t overlay_editor_qr_write_page(char *dst, size_t cap, enum overlay_qr_error *error)
+{
+   *error = OVERLAY_QR_OK;
+   return snprintf(dst, cap, "page");
+}
+const char *overlay_editor_qr_page_name(const struct editor_clip_control *selection)
+{
+   return selection && !strcmp(qr_sample, "page") ? "portrait" : NULL;
+}
 struct editor_clip_control { int unused; };
 static struct editor_clip_control pending;
 static unsigned qr_count;
 struct editor_clip_control *overlay_editor_qr_read(const char *text)
 {
-   assert(!strcmp(text, "selection"));
+   assert(!strcmp(text, "selection") || !strcmp(text, "page"));
    return &pending;
 }
 unsigned overlay_editor_qr_page(const struct editor_clip_control *selection,
@@ -425,7 +434,7 @@ static void check_qr_actions(unsigned dims)
 {
    unsigned before = qr_added, i;
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
-   for (i = 0; i < 3; i++)
+   for (i = 0; i < 5; i++)
    {
       unsigned j;
       qr_count = i == 2 ? 7 : 5;
@@ -435,6 +444,8 @@ static void check_qr_actions(unsigned dims)
       point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
       assert(overlay_canvas.context.qr_options);
       if (i)
+         point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+      if (i && i != 3)
          point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
       point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
       assert(qr_open && overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
@@ -447,15 +458,18 @@ static void check_qr_actions(unsigned dims)
          assert(!overlay_canvas.pending_qr && qr_added == before);
          qr_missing = false;
       }
-      if (i)
+      if (i && i != 3)
       {
          point(&menu, dims, w / 2, h - 4, true, MENU_ACTION_NOOP);
          point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
          point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
          assert(!qr_open && overlay_canvas.qr.mode == CANVAS_QR_CONFIRM);
          assert(overlay_canvas_qr_buttons(&overlay_canvas.qr) == (i == 2 ? 3u : 2u));
-         assert(qr_added == before && overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+         assert(overlay_canvas.qr.page == (i == 4));
+         assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
       }
+      if (i == 4)
+         point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
       if (i == 2)
       {
          point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
@@ -470,7 +484,7 @@ static void check_qr_actions(unsigned dims)
       point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
       assert(!qr_open && !overlay_canvas.qr.mode && !overlay_canvas.pending_qr);
    }
-   assert(qr_added == before + 1);
+   assert(qr_added == before + 2);
 }
 #else
 #define QR_ROWS 0

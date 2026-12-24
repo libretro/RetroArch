@@ -42459,6 +42459,18 @@ MSG_HASH(
    "Share Selection via QR"
    )
 MSG_HASH(
+   MSG_OVERLAY_QR_SHARE_PAGE,
+   "Share Page via QR"
+   )
+MSG_HASH(
+   MSG_OVERLAY_QR_ADD_PAGE,
+   "Add New Page"
+   )
+MSG_HASH(
+   MSG_OVERLAY_QR_PAGE_FAILED,
+   "This page cannot be shared in one QR code. Try sharing a smaller selection."
+   )
+MSG_HASH(
    MSG_OVERLAY_QR_IMPORT,
    "Import from QR"
    )

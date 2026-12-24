@@ -93,6 +93,8 @@ struct canvas_qr_view
    enum canvas_qr_mode mode;
    unsigned focus;
    unsigned first, total;
+   bool page;
+   char name[64];
    overlay_qr_binding_t rows[5];
 };
 #endif
@@ -304,6 +306,7 @@ static void overlay_canvas_publish(void)
    {
       frame->qr.mode = overlay_canvas.qr.mode;
       frame->qr.focus = overlay_canvas.qr.focus;
+      frame->qr.page = overlay_canvas.qr.page;
    }
 #endif
    frame->apply = overlay_canvas.apply;
@@ -892,8 +895,8 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
 #ifdef HAVE_RQR
    if (ctx->qr_options)
    {
-      panel->count = 3;
-      panel->y += height - 3 * panel->row;
+      panel->count = ctx->target ? 4 : 3;
+      panel->y += height - panel->count * panel->row;
    }
 #endif
    if (ctx->confirm_discard)
@@ -911,8 +914,12 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
    };
 #ifdef HAVE_RQR
    if (ctx->qr_options)
-      return !focus ? MSG_OVERLAY_QR_SHARE : focus == 1
-            ? MSG_OVERLAY_QR_IMPORT : MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
+   {
+      if (!ctx->target)
+         focus++;
+      return !focus ? MSG_OVERLAY_QR_SHARE : focus == 1 ? MSG_OVERLAY_QR_SHARE_PAGE
+            : focus == 2 ? MSG_OVERLAY_QR_IMPORT : MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
+   }
 #endif
    if (ctx->confirm_discard)
       return focus ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL : MSG_OVERLAY_EDIT_DISCARD;
@@ -928,7 +935,7 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
       focus++;
 #ifdef HAVE_RQR
    if (focus == 8)
-      return ctx->target ? MSG_OVERLAY_QR_OPTIONS : MSG_OVERLAY_QR_IMPORT;
+      return MSG_OVERLAY_QR_OPTIONS;
    if (focus > 8)
       focus--;
 #endif
@@ -1193,9 +1200,10 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       x = ctx->x;
       y = ctx->y;
 #ifdef HAVE_RQR
-      if (choice == MSG_OVERLAY_QR_SHARE || choice == MSG_OVERLAY_QR_IMPORT)
+      if (choice == MSG_OVERLAY_QR_SHARE || choice == MSG_OVERLAY_QR_SHARE_PAGE
+            || choice == MSG_OVERLAY_QR_IMPORT)
       {
-         overlay_canvas_qr_open(choice == MSG_OVERLAY_QR_SHARE);
+         overlay_canvas_qr_open(choice);
          return;
       }
 #endif

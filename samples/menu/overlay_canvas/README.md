@@ -67,6 +67,23 @@ Image tools require PNG support. File drops require a frontend with menu drop
 support. A drop accepts up to 32 files. Each image can contain up to 16 Mi
 pixels, with 32 Mi pixels available for distinct staged images in a session.
 
+## Sharing a procedural page
+
+Open **QR Code...** on the canvas and choose **Share Page via QR**.
+On the other device choose **Import from QR**, scan or paste the code,
+review the page name and controls, then choose **Add New Page**. The
+editor opens the new page. Save the overlay to keep it. Undo removes the
+page and returns to the previous one.
+
+A page includes the control positions, invisible touch areas, procedural
+artwork, groups, LED assignments, aspect ratio and display settings.
+A duplicate page name gets a unique name. Links back to the shared page
+follow the new name. Other linked pages must already exist by name.
+
+Each page must fit in one QR code (2,953 bytes, up to 64 controls).
+Pages with a background image, a custom page rectangle or a viewport
+override cannot be shared as a page. Share a selection instead.
+
 ## Sharing procedural controls
 
 With HAVE_RQR enabled, select one or more controls and open **QR Code...**

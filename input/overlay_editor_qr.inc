@@ -4,6 +4,8 @@
  * config keys, paths or directives from a scanned symbol. */
 #define EDITOR_QR_TAG "RAO1\n"
 #define EDITOR_QR_MAX 32
+#define EDITOR_QR_PAGE_TAG "RAP1|"
+#define EDITOR_QR_PAGE_MAX 64
 static const char *const editor_qr_fields[] = {
    "", "_overlay", "_group", "_visual_scale_x", "_visual_scale_y",
    "_reach_x", "_reach_y", "_reach_left", "_reach_right", "_reach_up",
@@ -67,7 +69,7 @@ static bool editor_qr_switches_page(const char *desc)
    return false;
 }
 
-static bool editor_qr_valid(unsigned id, const char *s)
+static bool editor_qr_valid(unsigned id, const char *s, bool page)
 {
    if (!*s || strpbrk(s, "\t\r\n\""))
       return false;
@@ -88,7 +90,7 @@ static bool editor_qr_valid(unsigned id, const char *s)
             memcpy(part, p, n);
             part[n] = 0;
             if (i == 3 ? (strcmp(part, "rect") && strcmp(part, "radial"))
-                  : !editor_qr_number(part, 1, i > 3))
+                  : !editor_qr_number(part, page && i < 3 ? 9 : 1, i > 3))
                return false;
             p += n;
          }
@@ -102,6 +104,9 @@ static bool editor_qr_valid(unsigned id, const char *s)
       case 2:
          return strlen(s) <= 63 &&
                !s[strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")];
+      case 19:
+         /* The built-in analog ring deliberately uses a very high threshold. */
+         return editor_qr_number(s, 1000000, false);
       case 22:
          /* The loader stores page names in a 64-byte buffer. */
          return strlen(s) <= 63 && !strchr(s, '\\');
@@ -114,14 +119,44 @@ static bool editor_qr_valid(unsigned id, const char *s)
       case 16:
       case 17:
       case 18:
-         return !strcmp(s, "true") || !strcmp(s, "false");
+         return !strcmp(s, "true") || !strcmp(s, "false")
+               || (page && (!strcmp(s, "0") || !strcmp(s, "1")));
       default:
-         return editor_qr_number(s, id == 19 ? 100 : 16, id == 3 || id == 4);
+         return editor_qr_number(s, 16, id == 3 || id == 4);
    }
 }
 
-size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
-      const bool *marked, enum overlay_qr_error *error)
+/* RAP1 adds a fixed-order page header before the descriptor rows.
+ * Empty fields inherit loader defaults. No arbitrary CFG keys or paths. */
+static const char *const editor_qr_page_keys[] = {
+   "_name", "_aspect_ratio", "_alpha_mod", "_range_mod", "_full_screen",
+   "_block_x_separation", "_block_y_separation", "_display"
+};
+
+static bool editor_qr_page_value(unsigned i, const char *s)
+{
+   if (!*s)
+      return true;
+   if (strpbrk(s, "|\t\r\n\"\\"))
+      return false;
+   if (!i)
+      return strlen(s) < 64;
+   if (i <= 3)
+      return editor_qr_number(s, 16, false);
+   if (i <= 6)
+      return !strcmp(s, "true") || !strcmp(s, "false");
+   return !strcmp(s, "auto") || !strcmp(s, "primary") || !strcmp(s, "secondary");
+}
+
+static const char *editor_qr_setting(const char *suffix)
+{
+   char key[64];
+   snprintf(key, sizeof(key), "overlay%u%s", editor_page, suffix);
+   return editor_field(key);
+}
+
+static size_t editor_qr_write(char *out, size_t cap, unsigned index,
+      const bool *marked, bool page, enum overlay_qr_error *error)
 {
    unsigned i, n = overlay_editor_count(), count = 0, visible = 0;
    size_t used = sizeof(EDITOR_QR_TAG) - 1;
@@ -137,19 +172,43 @@ size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
       cap = 2954;
    if (!n)
       return 0;
-   memcpy(out, EDITOR_QR_TAG, used);
+   memcpy(out, page ? EDITOR_QR_PAGE_TAG : EDITOR_QR_TAG, used);
+   if (page)
+   {
+      if (*editor_qr_setting("_overlay"))
+      {
+         *error = OVERLAY_QR_RASTER;
+         return 0;
+      }
+      if (*editor_qr_setting("_rect") || *editor_qr_setting("_viewport"))
+         return 0;
+      if (n > EDITOR_QR_PAGE_MAX)
+         goto too_large;
+      for (i = 0; i < ARRAY_SIZE(editor_qr_page_keys); i++)
+      {
+         const char *s = editor_qr_setting(editor_qr_page_keys[i]);
+         size_t len = strlen(s);
+         if (!editor_qr_page_value(i, s))
+            return 0;
+         if (len + 1 >= cap - used)
+            goto too_large;
+         memcpy(out + used, s, len);
+         used += len;
+         out[used++] = i + 1 == ARRAY_SIZE(editor_qr_page_keys) ? '\n' : '|';
+      }
+   }
    for (i = 0; i < n; i++)
    {
       const char *desc, *type, *comma;
       float v[4];
       unsigned j;
       size_t start = used, len;
-      if (marked ? !marked[i] : i != index)
+      if (!page && (marked ? !marked[i] : i != index))
          continue;
       desc = editor_desc(i, "");
       type = editor_component(desc, 3);
       comma = strchr(desc, ',');
-      if (++count > EDITOR_QR_MAX)
+      if (!page && ++count > EDITOR_QR_MAX)
       {
          *error = OVERLAY_QR_TOO_MANY;
          return 0;
@@ -166,7 +225,7 @@ size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
       for (j = 0; j < 4; j++)
       {
          unsigned units, place;
-         if (!(v[j] >= 0 && v[j] <= 1))
+         if (!(v[j] >= 0 && v[j] <= (page && j < 2 ? 9 : 1)))
             return 0;
          if (j == 2)
          {
@@ -183,8 +242,11 @@ size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
          if (cap - used < 3)
             goto too_large;
          out[used++] = ',';
-         out[used++] = units == 1000000 ? '1' : '0';
-         if (!units || units == 1000000)
+         /* Page rows omit the optional zero before a decimal point. */
+         if (!page || !units || units >= 1000000)
+            out[used++] = '0' + units / 1000000;
+         units %= 1000000;
+         if (!units)
             continue;
          out[used++] = '.';
          for (place = 100000; units; place /= 10)
@@ -196,7 +258,7 @@ size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
          }
       }
       out[used] = 0;
-      if (!editor_qr_valid(0, out + start))
+      if (!editor_qr_valid(0, out + start, page))
          return 0;
       for (j = 1; j < ARRAY_SIZE(editor_qr_fields); j++)
       {
@@ -210,10 +272,15 @@ size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
             *error = OVERLAY_QR_RASTER;
             return 0;
          }
+         if (!editor_qr_valid(j, value, page))
+            return 0;
+         if (page && j >= 16 && j <= 18)
+         {
+            value = *value == 't' || *value == '1' ? "1" : "0";
+            size = 1;
+         }
          if (size + 3 >= cap - used)
             goto too_large;
-         if (!editor_qr_valid(j, value))
-            return 0;
          if (j == 1)
             visible++;
          out[used++] = '\t';
@@ -235,6 +302,17 @@ too_large:
    return 0;
 }
 
+size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
+      const bool *marked, enum overlay_qr_error *error)
+{
+   return editor_qr_write(out, cap, index, marked, false, error);
+}
+
+size_t overlay_editor_qr_write_page(char *out, size_t cap, enum overlay_qr_error *error)
+{
+   return editor_qr_write(out, cap, 0, NULL, true, error);
+}
+
 /* One aligned slot per row and per field. Reserve tail space for the
  * variable-length key in overlay_editor_change. Values point into the
  * private payload following the slots and live until confirmation. */
@@ -250,13 +328,22 @@ struct editor_clip_control *overlay_editor_qr_read(const char *payload)
    struct editor_clip_control *head = NULL, **tail = &head;
    union editor_qr_slot *slots, *slot;
    unsigned rows = 0, fields = 0, visible = 0;
-   size_t len;
-   char *text;
-   if (!payload || strncmp(payload, EDITOR_QR_TAG, sizeof(EDITOR_QR_TAG)-1))
+   size_t len, header = 0;
+   char *text, *page = NULL;
+   if (!payload)
+      return NULL;
+   if (!strncmp(payload, EDITOR_QR_PAGE_TAG, sizeof(EDITOR_QR_PAGE_TAG)-1))
+   {
+      const char *end = strchr(payload, '\n');
+      if (!end || end - payload > 2953)
+         return NULL;
+      header = end + 1 - payload - (sizeof(EDITOR_QR_PAGE_TAG)-1);
+   }
+   else if (strncmp(payload, EDITOR_QR_TAG, sizeof(EDITOR_QR_TAG)-1))
       return NULL;
    payload += sizeof(EDITOR_QR_TAG)-1;
    /* Every newline terminates a descriptor and each tab adds one field. */
-   for (len = 0; payload[len]; len++)
+   for (len = header; payload[len]; len++)
    {
       if (len >= 2953 - (sizeof(EDITOR_QR_TAG)-1))
          return NULL;
@@ -265,7 +352,7 @@ struct editor_clip_control *overlay_editor_qr_read(const char *payload)
       else if (payload[len] == '\t')
          fields++;
    }
-   if (!rows || rows > EDITOR_QR_MAX || payload[len-1] != '\n'
+   if (!rows || rows > (header ? EDITOR_QR_PAGE_MAX : EDITOR_QR_MAX) || payload[len-1] != '\n'
          || fields > rows * (ARRAY_SIZE(editor_qr_fields) - 1))
       return NULL;
    slot = slots = (union editor_qr_slot*)malloc(
@@ -274,6 +361,21 @@ struct editor_clip_control *overlay_editor_qr_read(const char *payload)
       return NULL;
    text = (char*)(slots + 2 * rows + fields);
    memcpy(text, payload, len + 1);
+   if (header)
+   {
+      unsigned i;
+      page = text;
+      for (i = 0; i < ARRAY_SIZE(editor_qr_page_keys); i++)
+      {
+         char *end = strpbrk(text, "|\n");
+         if (!end || (*end == '\n') != (i + 1 == ARRAY_SIZE(editor_qr_page_keys)))
+            goto fail;
+         *end = 0;
+         if (!editor_qr_page_value(i, text))
+            goto fail;
+         text = end + 1;
+      }
+   }
    while (*text)
    {
       char *end = strchr(text, '\n'), *field = text;
@@ -296,7 +398,7 @@ struct editor_clip_control *overlay_editor_qr_read(const char *payload)
          char *next = strchr(field, '\t');
          if (next)
             *next++ = 0;
-         if (!editor_qr_valid(id, field)
+         if (!editor_qr_valid(id, field, page != NULL)
                || (id == 22 && !editor_qr_switches_page(editor_clip_field(c, ""))))
             goto fail;
          if (id == 1)
@@ -317,7 +419,10 @@ struct editor_clip_control *overlay_editor_qr_read(const char *payload)
       }
    }
    if (visible)
+   {
+      head->page_header = page;
       return head;
+   }
 fail:
    free(slots);
    return NULL;
@@ -357,25 +462,96 @@ unsigned overlay_editor_qr_page(const struct editor_clip_control *selection,
    return count;
 }
 
+const char *overlay_editor_qr_page_name(const struct editor_clip_control *selection)
+{
+   return selection ? selection->page_header : NULL;
+}
+
+static bool editor_qr_has_page(const char *name)
+{
+   unsigned i;
+   for (i = 0; i < editor_pages; i++)
+   {
+      char key[48];
+      snprintf(key, sizeof(key), "overlay%u_name", i);
+      if (!strcmp(name, editor_field(key)))
+         return true;
+   }
+   return false;
+}
+
 const char *overlay_editor_qr_missing_target(const struct editor_clip_control *selection)
 {
+   const char *page = overlay_editor_qr_page_name(selection);
    for (; selection; selection = selection->next)
    {
       const char *target = editor_clip_field(selection, "_next_target");
-      unsigned i;
-      if (!*target)
+      if (!*target || (page && !strcmp(page, target)))
          continue;
-      for (i = 0; editor_doc && !editor_saving && i < editor_pages; i++)
-      {
-         char key[48];
-         snprintf(key, sizeof(key), "overlay%u_name", i);
-         if (!strcmp(target, editor_field(key)))
-            break;
-      }
-      if (!editor_doc || editor_saving || i == editor_pages)
+      if (!editor_doc || editor_saving || !editor_qr_has_page(target))
          return target;
    }
    return NULL;
+}
+
+/* Append without translating, regrouping or clamping off-screen controls.
+ * Publish the new page count last so a failed edit leaves the old page active. */
+static bool editor_qr_append_page(const struct editor_clip_control *selection,
+      unsigned *index)
+{
+   const char *source = selection->page_header;
+   const char *value = source;
+   char name[64], key[96], number[16];
+   unsigned i, n = 0, serial = editor_pages;
+   if (editor_pages >= 65535 || editor_gesture)
+      return false;
+   strlcpy(name, source, sizeof(name));
+   if (!*name || editor_qr_has_page(name))
+   {
+      const char *orientation = strstr(source, "portrait") ? "portrait" : "landscape";
+      do
+         snprintf(name, sizeof(name), "%s-qr-%u", orientation, ++serial);
+      while (editor_qr_has_page(name));
+   }
+   editor_start_change();
+   for (i = 0; i < ARRAY_SIZE(editor_qr_page_keys); i++)
+   {
+      snprintf(key, sizeof(key), "overlay%u%s", editor_pages, editor_qr_page_keys[i]);
+      if ((!i || *value) && !editor_set(key, i ? value : name))
+         return false;
+      value += strlen(value) + 1;
+   }
+   snprintf(key, sizeof(key), "overlay%u_normalized", editor_pages);
+   if (!editor_set(key, "true"))
+      return false;
+   for (; selection; selection = selection->next, n++)
+   {
+      const struct overlay_editor_change *f;
+      for (f = selection->fields; f; f = f->next)
+      {
+         const char *v = f->value;
+         if ((!strcmp(f->key, "_range_mod_exclusive") || !strcmp(f->key, "_exclusive")
+                  || !strcmp(f->key, "_movable")) && !v[1])
+            v = *v == '1' ? "true" : "false";
+         if (!strcmp(f->key, "_next_target") && !strcmp(v, source))
+            v = name;
+         snprintf(key, sizeof(key), "overlay%u_desc%u%s", editor_pages, n, f->key);
+         if (!editor_set(key, v))
+            return false;
+      }
+   }
+   snprintf(key, sizeof(key), "overlay%u_descs", editor_pages);
+   snprintf(number, sizeof(number), "%u", n);
+   if (!editor_set(key, number))
+      return false;
+   snprintf(number, sizeof(number), "%u", editor_pages + 1);
+   if (!editor_set("overlays", number))
+      return false;
+   editor_return_page = editor_page;
+   editor_page = editor_pages++;
+   if (index)
+      *index = 0;
+   return true;
 }
 
 void overlay_editor_qr_free(struct editor_clip_control *selection)
@@ -386,6 +562,9 @@ void overlay_editor_qr_free(struct editor_clip_control *selection)
 bool overlay_editor_qr_insert(struct editor_clip_control *selection,
       float x, float y, unsigned *index)
 {
-   return !overlay_editor_qr_missing_target(selection)
-         && editor_insert_clip(selection, x, y, index);
+   if (!selection || !editor_doc || editor_saving || overlay_editor_qr_missing_target(selection))
+      return false;
+   if (selection->page_header)
+      return editor_qr_append_page(selection, index);
+   return editor_insert_clip(selection, x, y, index);
 }

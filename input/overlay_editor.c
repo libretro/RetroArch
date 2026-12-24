@@ -32,6 +32,7 @@
 static config_file_t *editor_doc;
 static unsigned editor_page, editor_pages;
 static unsigned *editor_source_dims;
+static unsigned editor_source_pages, editor_return_page;
 static bool editor_saving, editor_reading;
 static char *editor_failed_path;
 static char editor_origin[PATH_MAX_LENGTH];
@@ -58,6 +59,9 @@ struct editor_clip_control
    struct overlay_editor_change *fields;
    size_t prefix;
    unsigned dims;
+#ifdef HAVE_RQR
+   const char *page_header;
+#endif
 };
 static struct editor_clip_control *editor_clipboard;
 #ifdef HAVE_MENU
@@ -157,6 +161,20 @@ void overlay_editor_end_gesture(void)
    editor_gesture = false;
 }
 
+/* A replay can remove or restore an appended QR page. */
+static void editor_sync_pages(void)
+{
+   unsigned pages;
+   if (config_get_uint(editor_doc, "overlays", &pages) && pages)
+   {
+      if (pages > editor_pages)
+         editor_page = pages - 1;
+      else if (editor_page >= pages)
+         editor_page = MIN(editor_return_page, pages - 1);
+      editor_pages = pages;
+   }
+}
+
 static bool editor_replay(struct overlay_editor_change **from,
       struct overlay_editor_change **to)
 {
@@ -170,6 +188,7 @@ static bool editor_replay(struct overlay_editor_change **from,
          return false;
       }
    editor_clear_changes(from, true);
+   editor_sync_pages();
    return true;
 }
 
@@ -205,6 +224,7 @@ bool overlay_editor_discard(void)
    editor_clear_changes(&editor_previous, false);
    editor_clear_changes(&editor_redo, false);
    editor_clear_changes(&editor_original, true);
+   editor_sync_pages();
    return true;
 }
 
@@ -314,6 +334,7 @@ void overlay_editor_close(void)
    editor_clipboard = NULL;
    free(editor_source_dims);
    editor_source_dims = NULL;
+   editor_source_pages = 0;
    editor_gesture = false;
    editor_doc = NULL;
    editor_origin[0] = 0;
@@ -428,6 +449,7 @@ static void editor_read_done(retro_task_t *task, void *data, void *userdata, con
    {
       editor_doc = read->doc;
       editor_source_dims = read->dims;
+      editor_source_pages = read->pages;
       editor_pages = read->pages;
       strlcpy(editor_origin, read->path, sizeof(editor_origin));
       free(read->path);
@@ -483,6 +505,7 @@ bool overlay_editor_open(void)
       for (i = 0; i < ol->size && ol->overlays; i++)
          if (ol->overlays[i].source_dims)
          {
+            editor_source_pages = ol->size;
             if (!(editor_source_dims = (unsigned*)calloc(ol->size, sizeof(unsigned))))
                return false;
             for (; i < ol->size; i++)
@@ -645,7 +668,7 @@ bool overlay_editor_bounds(unsigned index, bool visual, float *cx, float *cy,
    *cy = (float)rstrtod(y, NULL);
    *half_w = (float)rstrtod(w, NULL) * editor_scale(index, "_layout_scale_x");
    *half_h = (float)rstrtod(h, NULL) * editor_scale(index, "_layout_scale_y");
-   if (editor_source_dims && editor_source_dims[editor_page])
+   if (editor_source_dims && editor_page < editor_source_pages && editor_source_dims[editor_page])
    {
       char key[64];
       bool normalized = false;
@@ -1238,7 +1261,7 @@ static bool editor_copy_control(unsigned index, struct editor_clip_control *cont
    config_get_bool(editor_doc, key, &normalized);
    editor_key(key, sizeof(key), index, "_normalized");
    config_get_bool(editor_doc, key, &normalized);
-   control->dims = !normalized && editor_source_dims
+   control->dims = !normalized && editor_source_dims && editor_page < editor_source_pages
          ? editor_source_dims[editor_page] : 0;
    control->fields = snapshot;
    control->prefix = len;

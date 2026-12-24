@@ -8,10 +8,19 @@ static size_t overlay_canvas_qr_write(char *out, size_t cap, void *ctx)
          bank->marked_count > 1 ? bank->marked : NULL, (enum overlay_qr_error*)ctx);
 }
 
+static size_t overlay_canvas_qr_write_page(char *out, size_t cap, void *ctx)
+{
+   return overlay_editor_qr_write_page(out, cap, (enum overlay_qr_error*)ctx);
+}
+
 static void overlay_canvas_qr_receive(char *text, void *ctx)
 {
    struct canvas_qr_view *qr = (struct canvas_qr_view*)ctx;
+   const char *name;
    overlay_canvas.pending_qr = overlay_editor_qr_read(text);
+   name = overlay_editor_qr_page_name(overlay_canvas.pending_qr);
+   qr->page = name != NULL;
+   snprintf(qr->name, sizeof(qr->name), "%s", name ? name : "");
    qr->first = 0;
    qr->total = overlay_editor_qr_page(overlay_canvas.pending_qr,
          0, qr->rows, ARRAY_SIZE(qr->rows));
@@ -30,10 +39,13 @@ static void overlay_canvas_qr_message(enum msg_hash_enums id)
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
 }
 
-static void overlay_canvas_qr_open(bool share)
+static void overlay_canvas_qr_open(enum msg_hash_enums choice)
 {
+   bool share = choice != MSG_OVERLAY_QR_IMPORT;
+   bool page = choice == MSG_OVERLAY_QR_SHARE_PAGE;
    enum overlay_qr_error error = OVERLAY_QR_OK;
-   if (!menu_qr_open(share ? overlay_canvas_qr_write : NULL, &error))
+   if (!menu_qr_open(page ? overlay_canvas_qr_write_page :
+            share ? overlay_canvas_qr_write : NULL, &error))
    {
       enum msg_hash_enums msg = MSG_OVERLAY_QR_FAILED;
       switch (error)
@@ -44,9 +56,12 @@ static void overlay_canvas_qr_open(bool share)
          case OVERLAY_QR_UNSUPPORTED: msg = MSG_OVERLAY_QR_INVALID; break;
          default: break;
       }
+      if (page && error != OVERLAY_QR_OK && error != OVERLAY_QR_RASTER)
+         msg = MSG_OVERLAY_QR_PAGE_FAILED;
       overlay_canvas_qr_message(msg);
       return;
    }
+   overlay_canvas.qr.page = page;
    overlay_canvas.qr.mode = share ? CANVAS_QR_SHARE : CANVAS_QR_IMPORT;
    overlay_canvas.qr.focus = share ? 0 : 1;
    overlay_canvas.bank->refresh = true;
@@ -128,12 +143,13 @@ static void overlay_canvas_qr_input(struct menu_state *menu_st,
    else if (accept)
    {
       unsigned added;
+      bool page = qr->page;
       bool ok = overlay_editor_qr_insert(overlay_canvas.pending_qr,
             overlay_canvas.context.x, overlay_canvas.context.y, &added);
       overlay_canvas_qr_end();
       if (ok)
       {
-         overlay_canvas_inserted(menu_st, added, false);
+         overlay_canvas_inserted(menu_st, added, page);
          overlay_canvas.pressed = down;
          return;
       }
@@ -157,17 +173,20 @@ static void overlay_canvas_qr_draw(void *ctx, unsigned dims, menu_grid_rect_t re
    int i;
    rect(ctx, dims, 0, 0, w, h, 0xff191e24);
    label(ctx, dims, w / 2, bar / 2, MIN(bar / 2, w / 14),
-         msg_hash_to_str(share ? MSG_OVERLAY_QR_SHARE : MSG_OVERLAY_QR_IMPORT),
+         msg_hash_to_str(share ? (qr->page ? MSG_OVERLAY_QR_SHARE_PAGE : MSG_OVERLAY_QR_SHARE)
+            : confirm && qr->page ? MSG_OVERLAY_QR_ADD_PAGE : MSG_OVERLAY_QR_IMPORT),
          0xffffffff);
    if (confirm)
    {
-      char range[32];
+      char range[96];
       int rows = MIN(qr->total - qr->first, ARRAY_SIZE(qr->rows));
       int step = MIN(bar, (h - 2 * bar) / (rows + 1));
       int y = (h - rows * step) / 2;
-      snprintf(range, sizeof(range), "%u - %u / %u",
+      snprintf(range, sizeof(range), "%s%s%u - %u / %u",
+            qr->name, *qr->name ? "   " : "",
             qr->first + 1, qr->first + rows, qr->total);
-      label(ctx, dims, w / 2, y, step / 2, range, 0xff48dacc);
+      label(ctx, dims, w / 2, y, MIN(step / 2,
+               MAX(1, (int)(w * 3 / (2 * (strlen(range) + 1))))), range, 0xff48dacc);
       for (i = 0; i < rows; i++)
       {
          const char *text = qr->rows[i];
@@ -189,7 +208,8 @@ static void overlay_canvas_qr_draw(void *ctx, unsigned dims, menu_grid_rect_t re
       bool focus = (unsigned)i == qr->focus;
       enum msg_hash_enums id = !i ? MSG_OVERLAY_QR_CLOSE :
             share ? MSG_OVERLAY_QR_COPY :
-            confirm ? (i == count - 1 ? MSG_OVERLAY_QR_INSERT : MENU_ENUM_LABEL_VALUE_MEDIA_NEXT_PAGE) :
+            confirm ? (i != count - 1 ? MENU_ENUM_LABEL_VALUE_MEDIA_NEXT_PAGE :
+                  qr->page ? MSG_OVERLAY_QR_ADD_PAGE : MSG_OVERLAY_QR_INSERT) :
             i == 1 ? MSG_OVERLAY_QR_PASTE : MSG_OVERLAY_QR_SCAN;
       rect(ctx, dims, x, h - bar, width, bar, focus ? 0xff48dacc : 0xff343c47);
       label(ctx, dims, x + width / 2, h - bar / 2, MIN(bar / 2, width / 9),

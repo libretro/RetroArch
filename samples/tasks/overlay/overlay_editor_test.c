@@ -76,6 +76,20 @@ static void qr_rect(void *ctx, unsigned x, unsigned y, unsigned w,
       memset((uint8_t*)ctx + (y++) * 768 + x, dark ? 0 : 255, w);
 }
 
+static bool qr_scan_grid(const rqr_grid_t *grid, rqr_result_t *result,
+      const char *text, size_t len)
+{
+   static uint8_t pixels[768*768];
+   rqr_image_t image = {0};
+   image.width = image.height = rqr_draw(grid, 768, qr_rect, pixels);
+   image.pixels = pixels;
+   image.pitch = 768;
+   image.size = sizeof(pixels);
+   image.format = RQR_Y8;
+   return rqr_scan(&image, result) && result->length == len &&
+         !memcmp(result->bytes, text, len);
+}
+
 static bool overlay_editor_trace(unsigned index)
 {
    char *candidate = overlay_editor_trace_candidate(index);
@@ -92,6 +106,7 @@ bool overlay_editor_test(const char *dir)
    enum overlay_qr_error qr_error;
    char saved[PATH_MAX_LENGTH], value[64];
    config_file_t *saved_doc;
+   char page_text[2954];
    memset(&pack, 0, sizeof(pack));
    strlcpy(settings.paths.directory_overlay, dir, sizeof(settings.paths.directory_overlay));
    REQUIRE(overlay_editor_open());
@@ -111,22 +126,80 @@ bool overlay_editor_test(const char *dir)
       float qx, qy, qw, qh;
       unsigned j;
       REQUIRE(marks);
+      len = overlay_editor_qr_write_page(text, sizeof(text), &qr_error);
+      REQUIRE(len && rqr_encode(&grid, &scratch, (const uint8_t*)text, len, RQR_LOW));
+      REQUIRE(rqr_decode(&grid, &result) && result.length == len);
+      REQUIRE(qr_scan_grid(&grid, &result, text, len));
+      result.bytes[len] = 0;
+      pending = overlay_editor_qr_read((const char*)result.bytes);
+      REQUIRE(pending && overlay_editor_qr_page_name(pending));
+      REQUIRE(!strcmp(overlay_editor_qr_page_name(pending), "landscape-digital"));
+      REQUIRE(overlay_editor_qr_insert(pending, 0, 0, &added) && !added);
+      overlay_editor_qr_free(pending);
+      REQUIRE(overlay_editor_count() == n);
+      REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-qr-13"));
+      REQUIRE(overlay_editor_bounds(1, false, &qx, &qy, &qw, &qh));
+      REQUIRE(fabs(qx - dx) < 0.00001 && fabs(qy - dy) < 0.00001);
+      REQUIRE(overlay_editor_bounds(30, false, &qx, &qy, &qw, &qh) && qx > 1);
+      REQUIRE(overlay_editor_undo() && !strcmp(overlay_editor_page_name(), "landscape-digital"));
+      REQUIRE(overlay_editor_redo() && !strcmp(overlay_editor_page_name(), "landscape-qr-13"));
+      REQUIRE(overlay_editor_discard() && !strcmp(overlay_editor_page_name(), "landscape-digital"));
+      REQUIRE(!overlay_editor_qr_read("RAP1|bad\n"));
+      REQUIRE(!overlay_editor_qr_read("RAP1|page|1|2|3|true|false|false|bogus\n"
+               "a,0.5,0.5,rect,0.1,0.1\tB@shape/square\n"));
+      memcpy(page_text, text, len + 1);
+      /* A duplicate's self-link follows the new name, not the source. */
+      pending = overlay_editor_qr_read("RAP1|landscape-digital|1.5|||true|||auto\n"
+            "overlay_next,.5,.5,rect,.1,.1\tB@shape/square\tWlandscape-digital\n");
+      REQUIRE(pending && overlay_editor_qr_insert(pending, 0, 0, NULL));
+      overlay_editor_qr_free(pending);
+      REQUIRE(overlay_editor_qr_write(text, sizeof(text), 0, NULL, NULL));
+      REQUIRE(strstr(text, "\tWlandscape-qr-13\n"));
+      REQUIRE(overlay_editor_undo());
+      pending = overlay_editor_qr_read("RAP1|portrait-test|0.6|||true|||auto\n"
+            "overlay_next,.5,.5,rect,.1,.1\tB@shape/square\tWportrait-test\n");
+      REQUIRE(pending && !overlay_editor_qr_missing_target(pending));
+      REQUIRE(overlay_editor_qr_insert(pending, 0, 0, NULL));
+      overlay_editor_qr_free(pending);
+      REQUIRE(!strcmp(overlay_editor_page_name(), "portrait-test"));
+      REQUIRE(overlay_editor_undo());
+      for (j = 0; j < 12; j++)
+      {
+         float original[64][4];
+         unsigned k, count;
+         char original_name[64];
+         overlay_editor_page(1);
+         count = overlay_editor_count();
+         REQUIRE(count && count <= 64);
+         strlcpy(original_name, overlay_editor_page_name(), sizeof(original_name));
+         for (k = 0; k < count; k++)
+            REQUIRE(overlay_editor_bounds(k, true, original[k], original[k] + 1,
+                     original[k] + 2, original[k] + 3));
+         len = overlay_editor_qr_write_page(text, sizeof(text), &qr_error);
+
+         REQUIRE(len && rqr_encode(&grid, &scratch, (const uint8_t*)text, len, RQR_LOW));
+         REQUIRE(qr_scan_grid(&grid, &result, text, len));
+         result.bytes[len] = 0;
+         pending = overlay_editor_qr_read((const char*)result.bytes);
+         REQUIRE(pending && !overlay_editor_qr_missing_target(pending));
+         REQUIRE(overlay_editor_qr_page(pending, 0, rows, 5) == count);
+         REQUIRE(overlay_editor_qr_insert(pending, 0.9f, 0.1f, &added));
+         overlay_editor_qr_free(pending);
+         REQUIRE(overlay_editor_count() == count);
+         for (k = 0; k < count; k++)
+         {
+            REQUIRE(overlay_editor_bounds(k, true, &qx, &qy, &qw, &qh));
+            REQUIRE(fabs(qx - original[k][0]) < 0.00001 && fabs(qy - original[k][1]) < 0.00001);
+            REQUIRE(fabs(qw - original[k][2]) < 0.00001 && fabs(qh - original[k][3]) < 0.00001);
+         }
+         REQUIRE(overlay_editor_undo() && !strcmp(original_name, overlay_editor_page_name()));
+      }
       for (j = 0; j < 5; j++)
          marks[j] = true;
       len = overlay_editor_qr_write(text, sizeof(text), 0, marks, NULL);
       REQUIRE(len && rqr_encode(&grid, &scratch, (const uint8_t*)text, len, RQR_LOW));
       REQUIRE(rqr_decode(&grid, &result) && result.length == len);
-      {
-         static uint8_t pixels[768*768];
-         rqr_image_t image = {0};
-         image.width = image.height = rqr_draw(&grid, 768, qr_rect, pixels);
-         image.pixels = pixels;
-         image.pitch = 768;
-         image.size = sizeof(pixels);
-         image.format = RQR_Y8;
-         REQUIRE(rqr_scan(&image, &result) && result.length == len);
-         REQUIRE(!memcmp(result.bytes, text, len));
-      }
+      REQUIRE(qr_scan_grid(&grid, &result, text, len));
       result.bytes[len] = 0;
       pending = overlay_editor_qr_read((char*)result.bytes);
       REQUIRE(pending && overlay_editor_count() == n);
@@ -579,6 +652,13 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_adjust(n, OVERLAY_EDIT_LED, -1));
    REQUIRE(overlay_editor_adjust(n, OVERLAY_EDIT_LED_COLOR, 1));
    REQUIRE(overlay_editor_adjust(n, OVERLAY_EDIT_LED_OPACITY, -1));
+   {
+      struct editor_clip_control *page = overlay_editor_qr_read(page_text);
+      REQUIRE(page && overlay_editor_qr_insert(page, 0, 0, NULL));
+      overlay_editor_qr_free(page);
+      overlay_editor_page(1);
+      REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-digital"));
+   }
    REQUIRE(overlay_editor_save());
    REQUIRE(!overlay_editor_open());
    for (ticks = 0; !activated && ticks < 1000; ticks++)
@@ -601,6 +681,12 @@ bool overlay_editor_test(const char *dir)
    for (ticks = 0; overlay_editor_loading() && ticks < 1000; ticks++)
       task_queue_check();
    REQUIRE(overlay_editor_open() && !strcmp(overlay_editor_source(), saved));
+   overlay_editor_page(-1);
+   REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-qr-13"));
+   REQUIRE(overlay_editor_count() == 40);
+   REQUIRE(overlay_editor_bounds(1, false, &x, &y, &w, &h));
+   REQUIRE(!strcmp(overlay_editor_art(1), "@shape/dpad_down"));
+   overlay_editor_page(1);
    REQUIRE(!strcmp(overlay_editor_value(n, OVERLAY_EDIT_LED, value, sizeof(value)), "32"));
    REQUIRE(!strcmp(overlay_editor_value(n, OVERLAY_EDIT_LED_OPACITY, value, sizeof(value)), "90%"));
    REQUIRE(!strcmp(overlay_editor_art(n), "@shape/circle/ff4040e6/ff4040e6/0"));

@@ -58,6 +58,8 @@ enum overlay_qr_error
    OVERLAY_QR_OK, OVERLAY_QR_UNSUPPORTED, OVERLAY_QR_RASTER,
    OVERLAY_QR_TOO_MANY, OVERLAY_QR_TOO_LARGE
 };
+size_t overlay_editor_qr_write_page(char *out, size_t cap, enum overlay_qr_error *error);
+const char *overlay_editor_qr_page_name(const struct editor_clip_control *selection);
 size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
       const bool *marked, enum overlay_qr_error *error);
 /* Borrows text during parsing. Release the result with overlay_editor_qr_free. */
