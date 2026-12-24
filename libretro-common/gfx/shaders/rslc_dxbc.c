@@ -118,6 +118,7 @@ enum dx_op
 #define DXO_THREADIDINGROUPFLAT 36
 #define DXO_STREAM     16
 #define DXO_GSINSTANCEID 37
+#define DXO_PRIMID     11   /* vPrim: a geometry stage's primitive */
 
 /* System values of signatures and declarations. */
 #define DX_SV_NONE        0
@@ -430,6 +431,7 @@ static bool dx_put_opnd(struct dx_emit *e, const struct dx_opnd *o, bool dst, un
       case DXO_THREADIDINGROUP:
       case DXO_THREADIDINGROUPFLAT:
       case DXO_GSINSTANCEID:
+      case DXO_PRIMID:
          dims = 0;
          break;
       default:
@@ -439,7 +441,8 @@ static bool dx_put_opnd(struct dx_emit *e, const struct dx_opnd *o, bool dst, un
 
    if (o->file == DXO_NULL || o->n == 0 || o->file == DXO_STREAM)
       tok |= 0;   /* no components: a null destination, a declared register */
-   else if (o->file == DXO_ODEPTH || o->file == DXO_OSTENCILREF || o->file == DXO_THREADIDINGROUPFLAT)
+   else if (o->file == DXO_ODEPTH || o->file == DXO_OSTENCILREF || o->file == DXO_THREADIDINGROUPFLAT
+         || o->file == DXO_PRIMID)
       tok |= 1;   /* one component */
    else if (o->file == DXO_SAMPLER && o->n != 4)
       tok |= 0;
@@ -507,7 +510,7 @@ static unsigned dx_opnd_len(const struct dx_opnd *o)
    switch (o->file)
    {
       case DXO_NULL: case DXO_ODEPTH: case DXO_OSTENCILREF: case DXO_THREADID: case DXO_GROUPID:
-      case DXO_THREADIDINGROUP: case DXO_THREADIDINGROUPFLAT: case DXO_GSINSTANCEID:
+      case DXO_THREADIDINGROUP: case DXO_THREADIDINGROUPFLAT: case DXO_GSINSTANCEID: case DXO_PRIMID:
          return n;
       case DXO_CB: case DXO_XTEMP:
          n += 2;
@@ -1512,6 +1515,11 @@ static bool dx_interface(struct dx_emit *e)
             dv->home = dx_place_of(DXO_GSINSTANCEID, 0);
             dv->has_home = true;
             continue;
+         case RSLC_BI_PRIMITIVEID:
+            /* vPrim: declared, in no signature of this one's own */
+            dv->home = dx_place_of(DXO_PRIMID, 0);
+            dv->has_home = true;
+            continue;
          default:
             continue;
       }
@@ -1947,7 +1955,7 @@ static bool dx_load(struct dx_emit *e, const struct dx_path *p, struct dx_opnd *
       {
          struct dx_place pl = dx_path_place(p);
          o = dx_at(&pl, 0, 4);
-         if (pl.file == DXO_THREADIDINGROUPFLAT)
+         if (pl.file == DXO_THREADIDINGROUPFLAT || pl.file == DXO_PRIMID)
             o.n = 1;
          break;
       }
@@ -5006,8 +5014,9 @@ static bool dx_decls(struct dx_emit *e)
       {
          const struct rslc_var *v = pr->vars[i];
          if (v->global && v->storage == RSLC_ST_BUILTIN && e->used[i]
-               && v->builtin == RSLC_BI_INVOCATIONID
-               && !dx_decl1(e, DX_DCL_INPUT, 0, dx_reg(DXO_GSINSTANCEID, 0, 0), true))
+               && (v->builtin == RSLC_BI_INVOCATIONID || v->builtin == RSLC_BI_PRIMITIVEID)
+               && !dx_decl1(e, DX_DCL_INPUT, 0, dx_reg(v->builtin == RSLC_BI_PRIMITIVEID
+                     ? DXO_PRIMID : DXO_GSINSTANCEID, 0, 0), true))
             return false;
       }
       if (pr->gs_invocations > 1

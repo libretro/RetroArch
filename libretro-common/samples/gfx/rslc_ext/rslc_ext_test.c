@@ -244,6 +244,26 @@ static const char vs_unnamed[] =
 
 /* Its layered pass-through geometry stage: the input instance sized by
  * the input primitive, the position and clip distances read from gl_in. */
+/* A geometry stage that reads its primitive's id (Cemu's streamout
+ * places a primitive's vertices by it): Direct3D's vPrim */
+static const char gs_primitive[] =
+   "#version 450\n"
+   "layout(triangles) in;\n"
+   "layout(triangle_strip, max_vertices = 3) out;\n"
+   "layout(location = 0) out vec4 v_out;\n"
+   "void main()\n"
+   "{\n"
+   "   int v;\n"
+   "   int base = gl_PrimitiveIDIn * 3;\n"
+   "   for (v = 0; v < 3; v++)\n"
+   "   {\n"
+   "      gl_Position = gl_in[v].gl_Position;\n"
+   "      v_out = vec4(float(base + v), float(gl_PrimitiveIDIn), 0.0, 1.0);\n"
+   "      EmitVertex();\n"
+   "   }\n"
+   "   EndPrimitive();\n"
+   "}\n";
+
 static const char gs_passthrough[] =
    "#version 450\n"
    "layout(triangles) in;\n"
@@ -1759,6 +1779,7 @@ int main(int argc, char **argv)
          { "decode", cs_decode, RSLC_STAGE_COMPUTE, 5 },
          { "wide_line", gs_wide_line, RSLC_STAGE_GEOMETRY, 2 },
          { "passthrough", gs_passthrough, RSLC_STAGE_GEOMETRY, 2 },
+         { "primitive", gs_primitive, RSLC_STAGE_GEOMETRY, 2 },
          { "layer_frag", fs_layer, RSLC_STAGE_FRAGMENT, 0 },
          { "inline", fs_inline, RSLC_STAGE_FRAGMENT, 0 },
          /* the other sampler shapes, the compared lookups, a
@@ -1807,8 +1828,8 @@ int main(int argc, char **argv)
             {
                const uint32_t *t = r.spirv + shex / 4 + 2;
                uint32_t words = t[1], k = 2;
-               unsigned big_cb = 0, flags_seen = 0, fetches = 0;
-               uint32_t before = 0;
+               unsigned big_cb = 0, flags_seen = 0, fetches = 0, prims = 0, prim_reads = 0;
+               uint32_t before = 0, q;
                while (k < words)
                {
                   uint32_t op = t[k] & 0x7ffu;
@@ -1832,11 +1853,20 @@ int main(int argc, char **argv)
                      fetches++;
                      CHECK(before && (t[before] & 0x7ffu) == 54 && ((t[before + 1] >> 4) & 15u) == 8u);
                   }
+                  /* dcl_input vPrim (its operand of no components), and
+                   * vPrim read as one component */
+                  if (op == 95 && len == 2 && t[k + 1] == 0x0000b000u)
+                     prims++;
+                  else
+                     for (q = 1; q < len; q++)
+                        prim_reads += t[k + q] == 0x0000b001u;
                   before = k;
                   if (!len)
                      break;
                   k += len;
                }
+               CHECK(prims == (dx[i].src == gs_primitive ? 1u : 0u));
+               CHECK((prim_reads != 0) == (dx[i].src == gs_primitive));
                CHECK(fetches == (dx[i].src == fs_fetch_level ? 4u : 0u));
                CHECK(flags_seen == 1);
                CHECK(big_cb == (dx[i].src == vs_unsized_uniform ? 2u : 0u));
