@@ -42495,8 +42495,20 @@ MSG_HASH(
    "This overlay has no page named %s."
    )
 MSG_HASH(
+   MSG_OVERLAY_QR_RASTER,
+   "QR sharing requires procedural artwork. Convert or deselect image-based controls."
+   )
+MSG_HASH(
+   MSG_OVERLAY_QR_TOO_MANY,
+   "Select up to 32 controls to share by QR code."
+   )
+MSG_HASH(
+   MSG_OVERLAY_QR_TOO_LARGE,
+   "This selection is too large for one QR code. Try fewer controls or simpler artwork."
+   )
+MSG_HASH(
    MSG_OVERLAY_QR_FAILED,
-   "Unable to share. Select fewer controls or use supported procedural artwork."
+   "Unable to open the QR session. Close any active QR code and try again."
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_TRACE_ORIGINAL,

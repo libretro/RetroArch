@@ -3,9 +3,9 @@
  * only the visible page of bindings. The QR session draws its own packed grid. */
 static size_t overlay_canvas_qr_write(char *out, size_t cap, void *ctx)
 {
-   const struct canvas_bank *bank = (const struct canvas_bank*)ctx;
+   const struct canvas_bank *bank = overlay_canvas.bank;
    return overlay_editor_qr_write(out, cap, *overlay_canvas.selection,
-         bank->marked_count > 1 ? bank->marked : NULL);
+         bank->marked_count > 1 ? bank->marked : NULL, (enum overlay_qr_error*)ctx);
 }
 
 static void overlay_canvas_qr_receive(char *text, void *ctx)
@@ -32,9 +32,19 @@ static void overlay_canvas_qr_message(enum msg_hash_enums id)
 
 static void overlay_canvas_qr_open(bool share)
 {
-   if (!menu_qr_open(share ? overlay_canvas_qr_write : NULL, overlay_canvas.bank))
+   enum overlay_qr_error error = OVERLAY_QR_OK;
+   if (!menu_qr_open(share ? overlay_canvas_qr_write : NULL, &error))
    {
-      overlay_canvas_qr_message(MSG_OVERLAY_QR_FAILED);
+      enum msg_hash_enums msg = MSG_OVERLAY_QR_FAILED;
+      switch (error)
+      {
+         case OVERLAY_QR_RASTER: msg = MSG_OVERLAY_QR_RASTER; break;
+         case OVERLAY_QR_TOO_MANY: msg = MSG_OVERLAY_QR_TOO_MANY; break;
+         case OVERLAY_QR_TOO_LARGE: msg = MSG_OVERLAY_QR_TOO_LARGE; break;
+         case OVERLAY_QR_UNSUPPORTED: msg = MSG_OVERLAY_QR_INVALID; break;
+         default: break;
+      }
+      overlay_canvas_qr_message(msg);
       return;
    }
    overlay_canvas.qr.mode = share ? CANVAS_QR_SHARE : CANVAS_QR_IMPORT;

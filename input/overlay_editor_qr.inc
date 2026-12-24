@@ -121,43 +121,83 @@ static bool editor_qr_valid(unsigned id, const char *s)
 }
 
 size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
-      const bool *marked)
+      const bool *marked, enum overlay_qr_error *error)
 {
    unsigned i, n = overlay_editor_count(), count = 0, visible = 0;
    size_t used = sizeof(EDITOR_QR_TAG) - 1;
-   if (!out || cap <= used || !editor_doc || editor_saving)
+   enum overlay_qr_error ignored;
+   if (!error)
+      error = &ignored;
+   *error = OVERLAY_QR_UNSUPPORTED;
+   if (!out || !editor_doc || editor_saving)
+      return 0;
+   if (cap <= used)
+      goto too_large;
+   if (cap > 2954)
+      cap = 2954;
+   if (!n)
       return 0;
    memcpy(out, EDITOR_QR_TAG, used);
    for (i = 0; i < n; i++)
    {
       const char *desc, *type, *comma;
       float v[4];
-      unsigned j, units[4];
-      int len;
+      unsigned j;
+      size_t start = used, len;
       if (marked ? !marked[i] : i != index)
          continue;
       desc = editor_desc(i, "");
       type = editor_component(desc, 3);
       comma = strchr(desc, ',');
-      if (++count > EDITOR_QR_MAX || !type || !comma || !strchr(type, ',')
+      if (++count > EDITOR_QR_MAX)
+      {
+         *error = OVERLAY_QR_TOO_MANY;
+         return 0;
+      }
+      if (!type || !comma || !strchr(type, ',')
             || !editor_qr_binding(desc, comma - desc)
             || !overlay_editor_bounds(i, false, v, v+1, v+2, v+3))
          return 0;
+      len = comma - desc;
+      if (len >= cap - used)
+         goto too_large;
+      memcpy(out + used, desc, len);
+      used += len;
       for (j = 0; j < 4; j++)
       {
+         unsigned units, place;
          if (!(v[j] >= 0 && v[j] <= 1))
             return 0;
-         units[j] = (unsigned)(v[j] * 1000000.0 + 0.5);
+         if (j == 2)
+         {
+            len = strcspn(type, ",");
+            if (len + 1 >= cap - used)
+               goto too_large;
+            out[used++] = ',';
+            memcpy(out + used, type, len);
+            used += len;
+         }
+         /* Emit rounded millionths directly, stopping at the last
+          * significant digit. No locale conversion or scratch string. */
+         units = (unsigned)(v[j] * 1000000.0 + 0.5);
+         if (cap - used < 3)
+            goto too_large;
+         out[used++] = ',';
+         out[used++] = units == 1000000 ? '1' : '0';
+         if (!units || units == 1000000)
+            continue;
+         out[used++] = '.';
+         for (place = 100000; units; place /= 10)
+         {
+            if (cap - used < 2)
+               goto too_large;
+            out[used++] = '0' + units / place;
+            units %= place;
+         }
       }
-      /* Integer formatting keeps the decimal point independent of locale. */
-      len = snprintf(out + used, cap - used,
-            "%.*s,%u.%06u,%u.%06u,%.*s,%u.%06u,%u.%06u",
-            (int)(comma - desc), desc, units[0]/1000000, units[0]%1000000,
-            units[1]/1000000, units[1]%1000000, (int)strcspn(type, ","), type,
-            units[2]/1000000, units[2]%1000000, units[3]/1000000, units[3]%1000000);
-      if (len <= 0 || (size_t)len >= cap - used || !editor_qr_valid(0, out + used))
+      out[used] = 0;
+      if (!editor_qr_valid(0, out + start))
          return 0;
-      used += len;
       for (j = 1; j < ARRAY_SIZE(editor_qr_fields); j++)
       {
          const char *value = editor_desc(i, editor_qr_fields[j]);
@@ -165,7 +205,14 @@ size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
          if (!*value || (j == 22 && !editor_qr_switches_page(desc)))
             continue;
          size = strlen(value);
-         if (size + 3 >= cap - used || !editor_qr_valid(j, value))
+         if (j == 1 && strncmp(value, "@shape/", 7))
+         {
+            *error = OVERLAY_QR_RASTER;
+            return 0;
+         }
+         if (size + 3 >= cap - used)
+            goto too_large;
+         if (!editor_qr_valid(j, value))
             return 0;
          if (j == 1)
             visible++;
@@ -175,11 +222,17 @@ size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
          used += size;
       }
       if (cap - used < 2)
-         return 0;
+         goto too_large;
       out[used++] = '\n';
    }
    out[used] = 0;
-   return visible ? used : 0;
+   if (!visible)
+      return 0;
+   *error = OVERLAY_QR_OK;
+   return used;
+too_large:
+   *error = OVERLAY_QR_TOO_LARGE;
+   return 0;
 }
 
 /* One aligned slot per row and per field. Reserve tail space for the

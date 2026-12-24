@@ -384,9 +384,10 @@ bool menu_qr_consume(void (*receive)(char *, void *), void *ctx)
    receive(qr_sample, ctx);
    return true;
 }
-size_t overlay_editor_qr_write(char *dst, size_t cap, unsigned i, const bool *marks)
+size_t overlay_editor_qr_write(char *dst, size_t cap, unsigned i, const bool *marks, enum overlay_qr_error *error)
 {
-   assert(i == 1 && !marks);
+   assert(i == 1 && !marks && error);
+   *error = OVERLAY_QR_OK;
    return snprintf(dst, cap, "selection");
 }
 struct editor_clip_control { int unused; };

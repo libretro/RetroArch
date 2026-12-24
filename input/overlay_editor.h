@@ -53,8 +53,13 @@ bool overlay_editor_copy(unsigned index);
 struct editor_clip_control;
 #define OVERLAY_QR_BINDING_MAX 64
 typedef char overlay_qr_binding_t[OVERLAY_QR_BINDING_MAX + sizeof(" + LED 32 -> ") + 63];
+enum overlay_qr_error
+{
+   OVERLAY_QR_OK, OVERLAY_QR_UNSUPPORTED, OVERLAY_QR_RASTER,
+   OVERLAY_QR_TOO_MANY, OVERLAY_QR_TOO_LARGE
+};
 size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
-      const bool *marked);
+      const bool *marked, enum overlay_qr_error *error);
 /* Borrows text during parsing. Release the result with overlay_editor_qr_free. */
 struct editor_clip_control *overlay_editor_qr_read(const char *text);
 /* Copy only the requested bindings and return the total control count. */

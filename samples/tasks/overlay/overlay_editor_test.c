@@ -89,6 +89,7 @@ bool overlay_editor_test(const char *dir)
    struct input_overlay pack;
    float x, y, w, h, dx, dy, dw, dh;
    unsigned n, added, ticks, indicator, traced, layered, palette[3], blended;
+   enum overlay_qr_error qr_error;
    char saved[PATH_MAX_LENGTH], value[64];
    config_file_t *saved_doc;
    memset(&pack, 0, sizeof(pack));
@@ -112,7 +113,7 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(marks);
       for (j = 0; j < 5; j++)
          marks[j] = true;
-      len = overlay_editor_qr_write(text, sizeof(text), 0, marks);
+      len = overlay_editor_qr_write(text, sizeof(text), 0, marks, NULL);
       REQUIRE(len && rqr_encode(&grid, &scratch, (const uint8_t*)text, len, RQR_LOW));
       REQUIRE(rqr_decode(&grid, &result) && result.length == len);
       {
@@ -162,7 +163,7 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(!overlay_editor_qr_read(bad));
       /* Exercise the built-in page switch, including its named destination. */
       for (j = 0; j < n; j++)
-         if (overlay_editor_qr_write(text, sizeof(text), j, NULL)
+         if (overlay_editor_qr_write(text, sizeof(text), j, NULL, NULL)
                && strstr(text, "\tWlandscape-analog\n"))
             break;
       REQUIRE(j < n);
@@ -172,7 +173,7 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(!strcmp(rows[0], "overlay_next -> landscape-analog"));
       REQUIRE(overlay_editor_qr_insert(pending, 0.5f, 0.5f, &added));
       overlay_editor_qr_free(pending);
-      REQUIRE(overlay_editor_qr_write(text, sizeof(text), added, NULL));
+      REQUIRE(overlay_editor_qr_write(text, sizeof(text), added, NULL, NULL));
       REQUIRE(strstr(text, "\tWlandscape-analog\n"));
       REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
       pending = overlay_editor_qr_read("RAO1\na,0.2,0.5,rect,0.1,0.1\tB@shape/square\n"
@@ -196,34 +197,53 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(!strcmp(rows[2], "retrok_enter"));
       REQUIRE(overlay_editor_qr_insert(pending, 0.5f, 0.5f, &added));
       overlay_editor_qr_free(pending);
-      REQUIRE(overlay_editor_qr_write(text, sizeof(text), added, NULL));
+      REQUIRE(overlay_editor_qr_write(text, sizeof(text), added, NULL, NULL));
       REQUIRE(strstr(text, "\tU32\n"));
-      REQUIRE(overlay_editor_qr_write(text, sizeof(text), added + 1, NULL));
+      REQUIRE(overlay_editor_qr_write(text, sizeof(text), added + 1, NULL, NULL));
       REQUIRE(strstr(text, "pause_toggle,") && strstr(text, "\tU1\tV0.75\n"));
-      REQUIRE(overlay_editor_qr_write(text, sizeof(text), added + 2, NULL));
+      REQUIRE(overlay_editor_qr_write(text, sizeof(text), added + 2, NULL, NULL));
       REQUIRE(strstr(text, "retrok_enter,"));
       REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
       REQUIRE(!overlay_editor_qr_read("RAO1\nunknown,0.5,0.5,rect,0.1,0.1\tB@shape/square\n"));
       REQUIRE(!overlay_editor_qr_read("RAO1\na|save_state,0.5,0.5,rect,0.1,0.1\tB@shape/square\n"));
-      len = overlay_editor_qr_write(text, sizeof(text), 0, marks);
+      len = overlay_editor_qr_write(text, sizeof(text), 0, marks, NULL);
       REQUIRE(len);
       text[len - 1] = 0;
       REQUIRE(!overlay_editor_qr_read(text));
-      REQUIRE(overlay_editor_qr_write(text, sizeof(text), 1, NULL));
+      REQUIRE(overlay_editor_qr_write(text, sizeof(text), 1, NULL, NULL));
       for (j = 0; j < 31; j++)
          REQUIRE(strlcat(text, "a,0.5,0.5,rect,0.1,0.1\tQtrue\n", sizeof(text)) < sizeof(text));
       pending = overlay_editor_qr_read(text);
       REQUIRE(pending && overlay_editor_qr_page(pending, 31, rows, 1) == 32);
       REQUIRE(!strcmp(rows[0], "a"));
+      REQUIRE(overlay_editor_qr_insert(pending, 0.5f, 0.5f, &added));
       overlay_editor_qr_free(pending);
+      {
+         char packed[2954];
+         bool *group = (bool*)calloc(n + 32, sizeof(*group));
+         REQUIRE(group);
+         for (j = n; j < n + 32; j++)
+            group[j] = true;
+         len = overlay_editor_qr_write(packed, sizeof(packed), n, group, &qr_error);
+         REQUIRE(len && qr_error == OVERLAY_QR_OK);
+         REQUIRE(strstr(packed, ",rect,0.1,0.1\tQtrue\n"));
+         REQUIRE(overlay_editor_qr_write(packed, len + 1, n, group, &qr_error) == len);
+         REQUIRE(!overlay_editor_qr_write(packed, len, n, group, &qr_error));
+         REQUIRE(qr_error == OVERLAY_QR_TOO_LARGE);
+         group[1] = true;
+         REQUIRE(!overlay_editor_qr_write(packed, sizeof(packed), n, group, &qr_error));
+         REQUIRE(qr_error == OVERLAY_QR_TOO_MANY);
+         free(group);
+      }
+      REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
       REQUIRE(strlcat(text, "a,0.5,0.5,rect,0.1,0.1\n", sizeof(text)) < sizeof(text));
       REQUIRE(!overlay_editor_qr_read(text));
       REQUIRE(overlay_editor_count() == n);
-      REQUIRE(!overlay_editor_qr_write(text, 20, 1, NULL));
+      REQUIRE(!overlay_editor_qr_write(text, 20, 1, NULL, NULL));
       memset(marks, 0, n * sizeof(*marks));
       for (j = 14; j < 18 && j < n; j++)
          marks[j] = true;
-      REQUIRE(overlay_editor_qr_write(text, sizeof(text), 14, marks));
+      REQUIRE(overlay_editor_qr_write(text, sizeof(text), 14, marks, NULL));
       free(marks);
    }
    overlay_editor_begin_gesture();
@@ -362,6 +382,11 @@ bool overlay_editor_test(const char *dir)
       }
       REQUIRE(overlay_editor_import(images, 2, 0.3f, 0.4f, 100, 50, false, &added));
       REQUIRE(added == first && overlay_editor_count() == first + 2);
+      {
+         char payload[2954];
+         REQUIRE(!overlay_editor_qr_write(payload, sizeof(payload), first, NULL, &qr_error));
+         REQUIRE(qr_error == OVERLAY_QR_RASTER);
+      }
       REQUIRE(!strcmp(overlay_editor_art(first), overlay_editor_art(first + 1)));
       REQUIRE(overlay_editor_bounds(first, true, &x, &y, &w, &h));
       REQUIRE(x == 0.3f && y == 0.4f && w == 0.01f && h == 0.01f);
