@@ -2438,11 +2438,6 @@ struct rdeflate
    int      block_final;  /* is the block being emitted the last one       */
    int      trailer_cursor;
 
-   /* cached fixed-Huffman codes */
-   uint16_t fix_lit_code[288];
-   uint8_t  fix_lit_len[288];
-   uint16_t fix_dist_code[30];
-   int      fixed_ready;
    int      use_stored;
    int      use_dynamic;
    int      emitting;
@@ -2650,20 +2645,6 @@ static void rd_codes_from_lengths(const uint8_t *lens, int n,
       else
          codes[i] = 0;
    }
-}
-
-/* fixed Huffman code lengths (RFC 1951 3.2.6) */
-static void rd_fixed_lit_lengths(uint8_t *ll)
-{
-   int i;
-   for (i = 0;   i < 144; i++)
-      ll[i] = 8;
-   for (i = 144; i < 256; i++)
-      ll[i] = 9;
-   for (i = 256; i < 280; i++)
-      ll[i] = 7;
-   for (i = 280; i < 288; i++)
-      ll[i] = 8;
 }
 
 /* ------- match finder (hash chains + lazy) ------- */
@@ -3010,37 +2991,72 @@ static INLINE uint32_t rd_longest_match(struct rdeflate *s, uint32_t pos,
 }
 
 /* ------- emit accumulated symbols as one fixed-Huffman block ------- */
-/* returns 0 if suspended (output full), 1 when the whole block is written.
- * emit_phase and an index cursor let us resume. */
+/* RFC 1951 section 3.2.6. Each entry packs the reversed canonical
+ * code above its four-bit length. The four ranges start at codes
+ * 48/8, 400/9, 0/7 and 192/8 respectively. */
+static const uint16_t rd_fixed_lit[288] = {
+   0x00c8, 0x08c8, 0x04c8, 0x0cc8, 0x02c8, 0x0ac8, 0x06c8, 0x0ec8,
+   0x01c8, 0x09c8, 0x05c8, 0x0dc8, 0x03c8, 0x0bc8, 0x07c8, 0x0fc8,
+   0x0028, 0x0828, 0x0428, 0x0c28, 0x0228, 0x0a28, 0x0628, 0x0e28,
+   0x0128, 0x0928, 0x0528, 0x0d28, 0x0328, 0x0b28, 0x0728, 0x0f28,
+   0x00a8, 0x08a8, 0x04a8, 0x0ca8, 0x02a8, 0x0aa8, 0x06a8, 0x0ea8,
+   0x01a8, 0x09a8, 0x05a8, 0x0da8, 0x03a8, 0x0ba8, 0x07a8, 0x0fa8,
+   0x0068, 0x0868, 0x0468, 0x0c68, 0x0268, 0x0a68, 0x0668, 0x0e68,
+   0x0168, 0x0968, 0x0568, 0x0d68, 0x0368, 0x0b68, 0x0768, 0x0f68,
+   0x00e8, 0x08e8, 0x04e8, 0x0ce8, 0x02e8, 0x0ae8, 0x06e8, 0x0ee8,
+   0x01e8, 0x09e8, 0x05e8, 0x0de8, 0x03e8, 0x0be8, 0x07e8, 0x0fe8,
+   0x0018, 0x0818, 0x0418, 0x0c18, 0x0218, 0x0a18, 0x0618, 0x0e18,
+   0x0118, 0x0918, 0x0518, 0x0d18, 0x0318, 0x0b18, 0x0718, 0x0f18,
+   0x0098, 0x0898, 0x0498, 0x0c98, 0x0298, 0x0a98, 0x0698, 0x0e98,
+   0x0198, 0x0998, 0x0598, 0x0d98, 0x0398, 0x0b98, 0x0798, 0x0f98,
+   0x0058, 0x0858, 0x0458, 0x0c58, 0x0258, 0x0a58, 0x0658, 0x0e58,
+   0x0158, 0x0958, 0x0558, 0x0d58, 0x0358, 0x0b58, 0x0758, 0x0f58,
+   0x00d8, 0x08d8, 0x04d8, 0x0cd8, 0x02d8, 0x0ad8, 0x06d8, 0x0ed8,
+   0x01d8, 0x09d8, 0x05d8, 0x0dd8, 0x03d8, 0x0bd8, 0x07d8, 0x0fd8,
+   0x0139, 0x1139, 0x0939, 0x1939, 0x0539, 0x1539, 0x0d39, 0x1d39,
+   0x0339, 0x1339, 0x0b39, 0x1b39, 0x0739, 0x1739, 0x0f39, 0x1f39,
+   0x00b9, 0x10b9, 0x08b9, 0x18b9, 0x04b9, 0x14b9, 0x0cb9, 0x1cb9,
+   0x02b9, 0x12b9, 0x0ab9, 0x1ab9, 0x06b9, 0x16b9, 0x0eb9, 0x1eb9,
+   0x01b9, 0x11b9, 0x09b9, 0x19b9, 0x05b9, 0x15b9, 0x0db9, 0x1db9,
+   0x03b9, 0x13b9, 0x0bb9, 0x1bb9, 0x07b9, 0x17b9, 0x0fb9, 0x1fb9,
+   0x0079, 0x1079, 0x0879, 0x1879, 0x0479, 0x1479, 0x0c79, 0x1c79,
+   0x0279, 0x1279, 0x0a79, 0x1a79, 0x0679, 0x1679, 0x0e79, 0x1e79,
+   0x0179, 0x1179, 0x0979, 0x1979, 0x0579, 0x1579, 0x0d79, 0x1d79,
+   0x0379, 0x1379, 0x0b79, 0x1b79, 0x0779, 0x1779, 0x0f79, 0x1f79,
+   0x00f9, 0x10f9, 0x08f9, 0x18f9, 0x04f9, 0x14f9, 0x0cf9, 0x1cf9,
+   0x02f9, 0x12f9, 0x0af9, 0x1af9, 0x06f9, 0x16f9, 0x0ef9, 0x1ef9,
+   0x01f9, 0x11f9, 0x09f9, 0x19f9, 0x05f9, 0x15f9, 0x0df9, 0x1df9,
+   0x03f9, 0x13f9, 0x0bf9, 0x1bf9, 0x07f9, 0x17f9, 0x0ff9, 0x1ff9,
+   0x0007, 0x0407, 0x0207, 0x0607, 0x0107, 0x0507, 0x0307, 0x0707,
+   0x0087, 0x0487, 0x0287, 0x0687, 0x0187, 0x0587, 0x0387, 0x0787,
+   0x0047, 0x0447, 0x0247, 0x0647, 0x0147, 0x0547, 0x0347, 0x0747,
+   0x0038, 0x0838, 0x0438, 0x0c38, 0x0238, 0x0a38, 0x0638, 0x0e38
+};
 
-static void rd_build_fixed(struct rdeflate *s)
+static const uint8_t rd_fixed_dist[30] = {
+   0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14, 30,
+   1, 17, 9, 25, 5, 21, 13, 29, 3, 19, 11, 27, 7, 23
+};
+
+static INLINE void rd_put_fixed(struct rdeflate *s, unsigned sym)
 {
-   uint8_t dl[30];
-   int i;
-   if (s->fixed_ready)
-      return;
-   rd_fixed_lit_lengths(s->fix_lit_len);
-   rd_codes_from_lengths(s->fix_lit_len, 288, s->fix_lit_code);
-   for (i = 0; i < 30; i++) dl[i] = 5;
-   rd_codes_from_lengths(dl, 30, s->fix_dist_code);
-   s->fixed_ready = 1;
+   unsigned entry = rd_fixed_lit[sym];
+   rd_putbits(s, entry >> 4, entry & 15);
 }
 
-/* Emit one symbol (literal or match) with the fixed Huffman codes.
- * Returns 0 if the output filled (suspend), 1 on success. */
 static void rd_emit_sym_fixed(struct rdeflate *s, const struct rd_sym *y)
 {
    if (y->dist == 0)
-      rd_putbits(s, s->fix_lit_code[y->value], s->fix_lit_len[y->value]);
+      rd_put_fixed(s, y->value);
    else
    {
       int ls = rd_len_sym(y->value);
       int lc = 257 + ls;
       int ds = rd_dist_sym(y->dist);
-      rd_putbits(s, s->fix_lit_code[lc], s->fix_lit_len[lc]);
+      rd_put_fixed(s, lc);
       if (rd_len_extra[ls])
          rd_putbits(s, y->value - rd_len_base[ls], rd_len_extra[ls]);
-      rd_putbits(s, s->fix_dist_code[ds], 5);
+      rd_putbits(s, rd_fixed_dist[ds], 5);
       if (rd_dist_extra[ds])
          rd_putbits(s, y->dist - rd_dist_base[ds], rd_dist_extra[ds]);
    }
@@ -3055,7 +3071,6 @@ static void rd_emit_sym_fixed(struct rdeflate *s, const struct rd_sym *y)
  */
 static int rd_emit_block_fixed(struct rdeflate *s)
 {
-   rd_build_fixed(s);
    if (s->emit_phase == 0)
    {
       rd_putbits(s, (uint32_t)(s->block_final ? 1 : 0), 1);
@@ -3086,7 +3101,7 @@ static int rd_emit_block_fixed(struct rdeflate *s)
    {
       if (!rd_flush_bytes(s)) /* Drain last symbol */
          return 0;   
-      rd_putbits(s, s->fix_lit_code[256], s->fix_lit_len[256]);
+      rd_put_fixed(s, 256);
       s->emit_phase = 3;
    }
    if (s->emit_phase == 3)
@@ -3128,13 +3143,6 @@ static INLINE uint32_t rd_fixed_litlen_bits(int sym)
    if (sym < 280)
       return 7;
    return 8;
-}
-static void rd_record_lit(struct rdeflate *s, uint8_t c)
-{
-   struct rd_sym *y = &s->syms[s->nsyms++];
-   y->value = c; y->dist = 0;
-   s->freq_lit[c]++;
-   s->fixed_bits_acc += (c < 144) ? 8u : 9u;
 }
 static void rd_record_match(struct rdeflate *s, uint32_t len, uint32_t dist)
 {
@@ -3200,54 +3208,6 @@ static INLINE void rd_parse_until(struct rdeflate *s, uint32_t limit, int bounde
       return;
    }
 
-   /* Fast greedy path (no lazy) for low levels: mirrors zlib deflate_fast.
-    * Use it only with full lookahead. The bounded loop below already
-    * accepts every match immediately when lazy is zero. */
-   if (!bounded && s->lazy == 0)
-   {
-      while (s->pos < limit)
-      {
-         uint32_t max_len;
-         uint32_t mlen = 0, mdist = 0;
-         if (s->nsyms >= RD_BLOCK_SYMS - 2)
-            break;
-         max_len = bounded ? end - s->pos : RD_MAX_MATCH;
-         if (max_len > RD_MAX_MATCH) max_len = RD_MAX_MATCH;
-         if (max_len >= RD_MIN_MATCH)
-         {
-            /* insert returns the previous head of this hash chain; only
-             * bother searching when the chain is non-empty. */
-            int32_t first = rd_insert(s, s->pos, bounded);
-            if (first >= 0)
-               mlen = rd_longest_match(s, s->pos, first, max_len,
-                     (uint32_t)(RD_MIN_MATCH - 1), &mdist, bounded);
-         }
-         if (mlen >= RD_MIN_MATCH)
-         {
-            uint32_t stop = s->pos + mlen, q;
-            rd_record_match(s, mlen, mdist);
-            /* Insert interior positions so future matches can reference them,
-             * but for long matches skip most interiors to save time (a small
-             * ratio cost that pays off in speed at fast levels). */
-            if (mlen <= 32)
-               rd_insert_range(s, s->pos + 1, rd_insert_end(stop, end), bounded);
-            else
-            {
-               /* hash only a few positions near the start of the match */
-               q = s->pos + 8 < stop ? s->pos + 8 : stop;
-               rd_insert_range(s, s->pos + 1, rd_insert_end(q, end), bounded);
-            }
-            s->pos = stop;
-         }
-         else
-         {
-            rd_record_lit(s, s->view[s->pos]);
-            s->pos++;
-         }
-      }
-      return;
-   }
-
    /* Lazy matching, modeled on the classic zlib deflate_slow structure.
     * match_available means we have a pending literal (prev byte) whose fate
     * depends on whether the next position yields a longer match.
@@ -3275,7 +3235,7 @@ static INLINE void rd_parse_until(struct rdeflate *s, uint32_t limit, int bounde
       struct rd_sym *syms      = s->syms;
       uint32_t      *freq_lit  = s->freq_lit;
 
-/* rd_record_lit() against the locals */
+/* Record a literal against the local counters. */
 #define RD_PARSE_LIT(c) do { \
       uint8_t        c_ = (uint8_t)(c); \
       struct rd_sym *y_ = &syms[nsyms++]; \
@@ -3290,6 +3250,34 @@ static INLINE void rd_parse_until(struct rdeflate *s, uint32_t limit, int bounde
       rd_record_match(s, (l), (d)); \
       nsyms = s->nsyms; fbits = s->fixed_bits_acc; \
    } while (0)
+
+      /* Full lookahead lets the greedy parser skip the length cap and
+       * insert match interiors without any end-of-window checks. */
+      if (!bounded && !lazy)
+      {
+         while (pos < limit && nsyms < RD_BLOCK_SYMS - 2)
+         {
+            uint32_t mdist = 0;
+            int32_t first = rd_insert(s, pos, 0);
+            uint32_t mlen = first < 0 ? 0 : rd_longest_match(s, pos,
+                  first, RD_MAX_MATCH, RD_MIN_MATCH - 1, &mdist, 0);
+            if (!mlen)
+            {
+               RD_PARSE_LIT(win[pos]);
+               pos++;
+            }
+            else
+            {
+               RD_PARSE_MATCH(mlen, mdist);
+               rd_insert_run(s, pos + 1, pos + (mlen > 32 ? 8 : mlen));
+               pos += mlen;
+            }
+         }
+         s->pos = pos;
+         s->nsyms = nsyms;
+         s->fixed_bits_acc = fbits;
+         return;
+      }
 
       while (pos < limit)
       {
@@ -4037,11 +4025,10 @@ void rdeflate_reset(void *data, int level, int window_bits)
    s->win_len = s->pos = s->block_start = s->strstart = 0;
    s->hash = 0;
    /* Clear the per-stream counters, frequencies, bit writer and
-    * buffer bindings. Keep the immutable fixed codes and CPU choice.
+    * buffer bindings. Keep the CPU choice.
     * Symbols and dynamic tables are rebuilt before use. */
    memset((uint8_t*)s + offsetof(struct rdeflate, nsyms), 0,
-         offsetof(struct rdeflate, fix_lit_code) - offsetof(struct rdeflate, nsyms));
-   s->use_stored = s->use_dynamic = s->emitting = s->header_done = 0;
+         offsetof(struct rdeflate, dyn_lit_len) - offsetof(struct rdeflate, nsyms));
    rd_configure(s, level, window_bits);
 }
 

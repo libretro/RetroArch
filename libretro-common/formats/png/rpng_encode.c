@@ -1170,6 +1170,8 @@ struct rpng_encoder
    bool shuffle_bgr;
    bool pack_avx2;
    bool previous_zero;
+   bool zero_residual;
+   size_t source_bytes;
    bool complete;
    /* How many bytes deflate has produced into the current chunk_buf
     * since the last set_out.  Reset by rpng_start_chunk. */
@@ -1322,6 +1324,9 @@ rpng_encoder_t *rpng_encode_restart(rpng_encoder_t *e, const uint8_t *data,
    e->pitch    = pitch;
    e->fmt      = fmt;
    e->bpp      = bpp;
+   e->source_bytes = fmt == RPNG_PIXFMT_RGB565 ? (size_t)width * 2
+         : (fmt == RPNG_PIXFMT_XRGB8888 || fmt == RPNG_PIXFMT_XBGR8888)
+         ? (size_t)width * 4 : line_len;
    e->line_len = line_len;
 #ifdef RPNG_ENC_WIDE
    if (e->line_len >= 256 && height > 1)
@@ -1528,7 +1533,14 @@ static bool rpng_encode_row(rpng_encoder_t *e)
    size_t line_len             = e->line_len;
    const uint8_t *data         = e->data;
 
-   if (e->x_step)
+   /* Compare only active source bytes before conversion. The existing
+    * predictor stays valid across the entire run. */
+   bool repeated = e->row && !e->x_step && line_len <= UINT_MAX / 128
+         && !memcmp(data, data - e->pitch, e->source_bytes);
+
+   if (repeated)
+      line = e->rgba_line ? prev : data;
+   else if (e->x_step)
       rpng_thumbnail_row(e);
    else switch (e->fmt)
    {
@@ -1585,15 +1597,20 @@ static bool rpng_encode_row(rpng_encoder_t *e)
    /* Identical rows have zero Up residuals. Only an all-zero row
     * can tie with None or Sub. Keep the original feed boundaries
     * for None, and avoid using this shortcut if scores can wrap. */
-   if (prev && line_len <= UINT_MAX / 128 && !memcmp(line, prev, line_len))
+   if (repeated || (e->x_step && prev && line_len <= UINT_MAX / 128
+         && !memcmp(line, prev, line_len)))
    {
       filter = e->previous_zero ? 0 : 2;
       chosen_filtered = filter ? e->filtered[0] : NULL;
-      if (chosen_filtered)
+      if (chosen_filtered && !e->zero_residual)
+      {
          memset(chosen_filtered, 0, line_len);
+         e->zero_residual = true;
+      }
       goto feed_row;
    }
 
+   e->zero_residual = false;
    /* Keep Sub and Up in separate slots until their scores are known.
     * Strict comparisons preserve PNG filter order on ties. */
    filter = 0;
@@ -1682,7 +1699,7 @@ feed_row:
    /* This row becomes the next row's predictor.  Swapping the two
     * buffers replaces a second full-row copy; both were allocated
     * the same way, so either can serve as either. */
-   if (e->rgba_line)
+   if (e->rgba_line && !repeated)
    {
       uint8_t *tmp    = e->prev_encoded;
       e->prev_encoded = e->rgba_line;

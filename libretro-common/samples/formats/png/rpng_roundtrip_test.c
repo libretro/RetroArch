@@ -1259,6 +1259,7 @@ int main(int argc, char *argv[])
          test_stepped_identical(path, fmts[fi].fmt, fmts[fi].bpp, 64, 1, false, false);
          test_stepped_identical(path, fmts[fi].fmt, fmts[fi].bpp, 21, 3, false, false);
          test_stepped_identical(path, fmts[fi].fmt, fmts[fi].bpp, 257, 5, false, false);
+         test_stepped_identical(path, fmts[fi].fmt, fmts[fi].bpp, 257, 5, true, false);
          test_stepped_identical(path, fmts[fi].fmt, fmts[fi].bpp, 37, 29, true, false);
          /* Several IDAT chunks, so chunk flushes fall between steps */
          test_stepped_identical(path, fmts[fi].fmt, fmts[fi].bpp, 640, 480, true, false);
