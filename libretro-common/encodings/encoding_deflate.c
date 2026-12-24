@@ -2374,6 +2374,10 @@ struct rd_sym
 
 struct rdeflate
 {
+   /* Keep head at offset zero for base + scaled-index addressing.
+    * Both chain tables hold pos + hoff (see rd_insert). */
+   int32_t  head[RD_HASH_SIZE];
+   int32_t  hoff;
    int      level;
    int      wrap;      /* RINF_WRAP_RAW / _ZLIB / _GZIP                 */
    int      wrapped;   /* wrap != RINF_WRAP_RAW                         */
@@ -2390,11 +2394,7 @@ struct rdeflate
    uint32_t block_start;/* start of the not-yet-emitted region             */
    uint32_t strstart;   /* == pos, kept for clarity                        */
 
-   /* hash chains */
-   int32_t  head[RD_HASH_SIZE];
    int32_t  prev[RD_WINDOW];
-   /* head[] and prev[] hold pos + hoff; see rd_insert() */
-   int32_t  hoff;
    uint32_t hash;
 
    /* deferred symbol buffer for the current block */
@@ -2720,10 +2720,8 @@ static void rd_fixed_lit_lengths(uint8_t *ll)
  * little-endian target that is one 32-bit load with the top byte
  * dropped, in place of three byte loads, two shifts and two ors - the
  * key is built at every position inserted, which on the content
- * screenshots hold is nearly every position.  The fourth byte read
- * stays inside the window: a key is only taken where three bytes
- * remain before win_len, and each view has an 8-byte margin past its
- * largest win_len for the word compares in rd_longest_match(). */
+ * screenshots hold is nearly every position.  The caller provides four readable
+ * bytes, padding the last key of an unpadded input in rd_insert(). */
 static INLINE uint32_t rd_key3(const uint8_t *p)
 {
 #if RETRO_IS_BIG_ENDIAN
@@ -2807,10 +2805,19 @@ static uint32_t rd_hash(struct rdeflate *s, const uint8_t *p)
  * it, and an entry that slid out of the window reads back negative,
  * which ends a chain walk exactly where the zero it used to be
  * rewritten to did (see the slide in rdeflate_process). */
-static INLINE int32_t rd_insert(struct rdeflate *s, uint32_t pos)
+static INLINE int32_t rd_insert(struct rdeflate *s, uint32_t pos, int bounded)
 {
-   uint32_t h    = rd_hash(s, s->view + pos);
-   int32_t  prev = s->head[h];
+   uint32_t h;
+   int32_t prev;
+   if (bounded && pos + RD_MIN_MATCH == s->win_len)
+   {
+      uint8_t key[4] = {0};
+      memcpy(key, s->view + pos, RD_MIN_MATCH);
+      h = rd_hash(s, key);
+   }
+   else
+      h = rd_hash(s, s->view + pos);
+   prev = s->head[h];
    s->prev[pos & RD_WMASK] = prev;
    s->head[h] = (int32_t)pos + s->hoff;
    return prev - s->hoff;
@@ -2826,7 +2833,7 @@ static INLINE int32_t rd_insert(struct rdeflate *s, uint32_t pos)
  * rd_hash_soft of the next position, since what the mask drops from h
  * would be shifted out past it anyway.  The caller has already bounded
  * stop so every position has its three bytes. */
-static void rd_insert_range(struct rdeflate *s, uint32_t q, uint32_t stop)
+static void rd_insert_run(struct rdeflate *s, uint32_t q, uint32_t stop)
 {
    const uint8_t *w    = s->view;
    int32_t       *head = s->head;
@@ -2866,6 +2873,18 @@ static void rd_insert_range(struct rdeflate *s, uint32_t q, uint32_t stop)
 #endif
 }
 
+static INLINE void rd_insert_range(struct rdeflate *s, uint32_t q,
+      uint32_t stop, int bounded)
+{
+   if (bounded)
+   {
+      for (; q < stop; q++)
+         rd_insert(s, q, 1);
+   }
+   else
+      rd_insert_run(s, q, stop);
+}
+
 /* Last position in a parse window [.., end) whose three hash bytes are
  * all inside it, plus one: the bound the interior loops used to test
  * position by position (q + RD_MIN_MATCH <= end). */
@@ -2878,9 +2897,12 @@ static INLINE uint32_t rd_insert_end(uint32_t stop, uint32_t end)
 /* `first` is the chain head rd_insert() returned for `pos` - the
  * previous occurrence, zero-based - which the caller has already found
  * to exist; an empty chain never gets here. */
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
 static INLINE uint32_t rd_longest_match(struct rdeflate *s, uint32_t pos,
       int32_t first, uint32_t max_len, uint32_t best_start,
-      uint32_t *dist_out)
+      uint32_t *dist_out, int bounded)
 {
    int      chain;
    uint32_t limit;
@@ -2936,7 +2958,7 @@ static INLINE uint32_t rd_longest_match(struct rdeflate *s, uint32_t pos,
             const uint8_t *sc  = scan;
             const uint8_t *mp  = m;
             uint32_t l = 0;
-            while (l < max_len)
+            while (l < (bounded ? max_len & ~7u : max_len))
             {
                uint64_t a, b, x;
                memcpy(&a, sc + l, 8);
@@ -2959,6 +2981,9 @@ static INLINE uint32_t rd_longest_match(struct rdeflate *s, uint32_t pos,
             }
             if (l > max_len)
                l = max_len;
+            else if (bounded && l == (max_len & ~7u))
+               while (l < max_len && sc[l] == mp[l])
+                  l++;
             if (l > best_len)
             {
                best_len  = l;
@@ -3152,8 +3177,13 @@ void rdeflate_flush(void *data)
 /* ------- the parser: consume win[block_start..win_len) into symbols ------- */
 /* Fills the symbol buffer using greedy/lazy matching.  Leaves s->pos at the
  * first unprocessed byte.  Stops early if the symbol buffer is near full.
- * Requires that all input is already in win (single-shot model for now). */
-static void rd_parse(struct rdeflate *s)
+ * Stop starting matches at limit but keep the full lookahead so a
+ * match crossing into the tail still gets its original length. Inline
+ * both loops so the bounded flag folds away in the bulk parser. */
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+static INLINE void rd_parse_until(struct rdeflate *s, uint32_t limit, int bounded)
 {
    uint32_t end = s->win_len;
    if (s->level == 0)
@@ -3173,22 +3203,22 @@ static void rd_parse(struct rdeflate *s)
     * Lower per-byte overhead since there is no deferred-match state. */
    if (s->lazy == 0)
    {
-      while (s->pos < end)
+      while (s->pos < limit)
       {
          uint32_t max_len;
          uint32_t mlen = 0, mdist = 0;
          if (s->nsyms >= RD_BLOCK_SYMS - 2)
             break;
-         max_len = end - s->pos;
+         max_len = bounded ? end - s->pos : RD_MAX_MATCH;
          if (max_len > RD_MAX_MATCH) max_len = RD_MAX_MATCH;
          if (max_len >= RD_MIN_MATCH)
          {
             /* insert returns the previous head of this hash chain; only
              * bother searching when the chain is non-empty. */
-            int32_t first = rd_insert(s, s->pos);
+            int32_t first = rd_insert(s, s->pos, bounded);
             if (first >= 0)
                mlen = rd_longest_match(s, s->pos, first, max_len,
-                     (uint32_t)(RD_MIN_MATCH - 1), &mdist);
+                     (uint32_t)(RD_MIN_MATCH - 1), &mdist, bounded);
          }
          if (mlen >= RD_MIN_MATCH)
          {
@@ -3198,12 +3228,12 @@ static void rd_parse(struct rdeflate *s)
              * but for long matches skip most interiors to save time (a small
              * ratio cost that pays off in speed at fast levels). */
             if (mlen <= 32)
-               rd_insert_range(s, s->pos + 1, rd_insert_end(stop, end));
+               rd_insert_range(s, s->pos + 1, rd_insert_end(stop, end), bounded);
             else
             {
                /* hash only a few positions near the start of the match */
                q = s->pos + 8 < stop ? s->pos + 8 : stop;
-               rd_insert_range(s, s->pos + 1, rd_insert_end(q, end));
+               rd_insert_range(s, s->pos + 1, rd_insert_end(q, end), bounded);
             }
             s->pos = stop;
          }
@@ -3259,7 +3289,7 @@ static void rd_parse(struct rdeflate *s)
       nsyms = s->nsyms; fbits = s->fixed_bits_acc; \
    } while (0)
 
-      while (pos < end)
+      while (pos < limit)
       {
          uint32_t max_len;
          uint32_t mlen = 0, mdist = 0;
@@ -3267,7 +3297,7 @@ static void rd_parse(struct rdeflate *s)
          if (nsyms >= RD_BLOCK_SYMS - 2)
             break;
 
-         max_len = end - pos;
+         max_len = bounded ? end - pos : RD_MAX_MATCH;
          if (max_len > RD_MAX_MATCH) max_len = RD_MAX_MATCH;
 
          /* insert the current position into the hash chain and find a match */
@@ -3276,16 +3306,22 @@ static void rd_parse(struct rdeflate *s)
             /* An empty chain - about half of all positions on noisy
              * input - has nothing to search, so the match finder is not
              * entered for it; it would only have returned 0. */
-            int32_t first = rd_insert(s, pos);
+            int32_t first = rd_insert(s, pos, bounded);
             /* When a match is pending from the previous byte, only a strictly
              * longer match here matters -- start the search bar at prev_len. */
             if (first >= 0)
                mlen = rd_longest_match(s, pos, first, max_len,
                      have_prev ? prev_len : (uint32_t)(RD_MIN_MATCH - 1),
-                     &mdist);
+                     &mdist, bounded);
          }
 
-         if (have_prev)
+         /* No pending or current match is the common literal path. */
+         if (!(have_prev | mlen))
+         {
+            RD_PARSE_LIT(win[pos]);
+            pos++;
+         }
+         else if (have_prev)
          {
             /* a match (prev_len/prev_dist) was found at pos-1 and deferred */
             if (mlen > prev_len)
@@ -3307,11 +3343,11 @@ static void rd_parse(struct rdeflate *s)
                 * already inserted; pos is already inserted (this iteration).
                 * Insert pos+1 .. (pos-1)+plen-1. */
                stop = (pos - 1) + prev_len;
-               rd_insert_range(s, pos + 1, rd_insert_end(stop, end));
+               rd_insert_range(s, pos + 1, rd_insert_end(stop, end), bounded);
                pos = stop;
             }
          }
-         else if (mlen >= RD_MIN_MATCH)
+         else
          {
             if (mlen >= nice || lazy == 0 || mlen > lazy)
             {
@@ -3319,7 +3355,7 @@ static void rd_parse(struct rdeflate *s)
                uint32_t stop;
                RD_PARSE_MATCH(mlen, mdist);
                stop = pos + mlen;
-               rd_insert_range(s, pos + 1, rd_insert_end(stop, end));
+               rd_insert_range(s, pos + 1, rd_insert_end(stop, end), bounded);
                pos = stop;
             }
             else
@@ -3331,11 +3367,6 @@ static void rd_parse(struct rdeflate *s)
                prev_lit  = win[pos];
                pos++;
             }
-         }
-         else
-         {
-            RD_PARSE_LIT(win[pos]);
-            pos++;
          }
       }
 #undef RD_PARSE_LIT
@@ -3359,6 +3390,11 @@ static void rd_parse(struct rdeflate *s)
       s->have_prev = 0;
       rd_record_match(s, s->prev_len, s->prev_dist);
    }
+}
+
+static void rd_parse_tail(struct rdeflate *s)
+{
+   rd_parse_until(s, s->win_len, 1);
 }
 
 /* ------- stored (uncompressed) block emitter ------- */
@@ -3941,10 +3977,10 @@ static void rd_fill_window(struct rdeflate *s)
       size_t n = s->in_size - s->in_pos;
       if (n > RD_WIN_CAP - s->win_len)
          n = RD_WIN_CAP - s->win_len;
-      /* The key and match loads may read into the next word. Only
-       * borrow complete windows with that margin inside this input.
-       * Subsequent slides advance view until the last partial fill. */
-      if (s->in_size - s->in_pos - n >= 8 && s->level
+      /* A final span can stay borrowed through the trailer. On a
+       * non-final call prefer copying short input directly into its
+       * persistent window instead of materializing it on return. */
+      if (s->level && (s->final_in || s->in_size - s->in_pos > RD_WIN_CAP)
             && (!s->win_len || s->view != s->win))
       {
          if (!s->win_len)
@@ -4190,8 +4226,14 @@ int rdeflate_process(void *data, size_t *read, size_t *wrote)
          continue;
       }
 
-      /* parse more input into symbols */
-      rd_parse(s);
+      /* Leave room for a maximum match and its final word load.
+       * The bulk loop has constant lookahead. Only the tail needs
+       * checked hash keys, match loads and insertion bounds. */
+      if (s->win_len > RD_MAX_MATCH + 7
+            && s->pos < s->win_len - (RD_MAX_MATCH + 7))
+         rd_parse_until(s, s->win_len - (RD_MAX_MATCH + 7), 0);
+      if (s->nsyms < RD_BLOCK_SYMS - 2)
+         rd_parse_tail(s);
 
       /* decide if a block is ready to emit */
       {
@@ -4272,7 +4314,10 @@ int rdeflate_process(void *data, size_t *read, size_t *wrote)
 
 suspend:
    /* The caller can overwrite consumed input as soon as we return. */
-   rd_own_window(s);
+   if (s->emit_phase >= 10)
+      s->view = s->win;
+   else
+      rd_own_window(s);
    if (read)
       *read  = s->in_pos  - in_start;
    if (wrote)

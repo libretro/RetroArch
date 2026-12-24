@@ -47,7 +47,9 @@ static int test_match_end(void)
          if (want < RD_MIN_MATCH)
             want = 0;
          s->win[pos + i] ^= 1;
-         got = rd_longest_match(s, pos, first, len, RD_MIN_MATCH - 1, &dist);
+         got = rd_longest_match(s, pos, first, len, RD_MIN_MATCH - 1, &dist, 0);
+         if (got != rd_longest_match(s, pos, first, len, RD_MIN_MATCH - 1, &dist, 1))
+            ok = 0;
          s->win[pos + i] ^= 1;
          if (got != want || (got && dist != 512))
          {
