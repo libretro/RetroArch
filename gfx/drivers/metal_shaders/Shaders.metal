@@ -1422,6 +1422,10 @@ struct MusicIn { float3 position [[attribute(0)]]; float2 grid [[attribute(1)]];
 struct MusicOut { float4 position [[position]]; float2 source; float4 color; };
 
 #include "../music_visualizer_shader.h"
+/* It has a variable of this name, a keyword here. Its text is what the
+ * Direct3D drivers' compiled shaders are matched by, so it is not changed
+ * there. */
+#define vertex music_corner
 MUSIC_DEFORM_0
 MUSIC_DEFORM_1
 MUSIC_DEFORM_2
@@ -1430,6 +1434,7 @@ MUSIC_DEFORM_4
 MUSIC_DEFORM_5
 MUSIC_DEFORM_6
 MUSIC_DEFORM_7
+#undef vertex
 
 vertex MusicOut music_vertex(MusicIn in [[stage_in]],
       constant MusicUniforms &mu [[buffer(BufferIndexUniforms)]],

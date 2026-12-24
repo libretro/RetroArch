@@ -186,6 +186,8 @@ jobs:
           --disable-cdrom --disable-7zip --disable-ssl 2>&1 | tail -5
         make -j$(sysctl -n hw.ncpu) MINVERFLAGS="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" GFX_INSTRUMENT=1 2>&1 | grep -E "error|warning: unused" || true
         test -x retroarch
+        # the driver does not start without its shaders
+        test -f default.metallib || make default.metallib
 
     - name: Harness on Metal (RGB565 core, then XRGB8888)
       env:

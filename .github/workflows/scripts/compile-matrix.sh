@@ -1499,6 +1499,21 @@ else
    echo "skip  metal video (stubs) (no clang)"
 fi
 
+# The shader library the Metal driver starts with: one mistake in it and
+# there is no library, on macOS, iOS and tvOS alike.
+if command -v clang++ > /dev/null 2>&1; then
+   if out=$(python3 tools/metal_shaders_check.py --self-test 2>&1 \
+         && python3 tools/metal_shaders_check.py 2>&1); then
+      echo "ok    metal shader library (stubs)"
+   else
+      echo "FAIL  metal shader library (stubs)"
+      show_out "$out"
+      fail=1
+   fi
+else
+   echo "skip  metal shader library (stubs) (no clang++)"
+fi
+
 # gfx/font_layout.h expands inside each driver's render function, and a
 # hook that reads a value before declaring its own locals is C99 the C89
 # lane rejects, so these lanes reject it too (the PS2 and Wii U drivers,
