@@ -39,13 +39,6 @@ static int previous_handheld                         = -1;
 /* 1 = handheld, 0 = docked, -1 = first use */
 static unsigned previous_split_joycon_setting[MAX_USERS] = { 0 };
 
-#ifdef __SWITCH2__
-bool switch_joypad_is_handheld(void)
-{
-   return padIsHandheld(&pad_states[0]);
-}
-#endif
-
 static const char *switch_joypad_name(unsigned pad)
 {
    return "Switch Controller";

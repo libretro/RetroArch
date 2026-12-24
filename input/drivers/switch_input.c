@@ -138,6 +138,10 @@ typedef struct switch_input
    /* sensor handles */
    HidSixAxisSensorHandle sixaxis_handles[DEFAULT_MAX_PADS][4];
    unsigned sixaxis_handles_count[DEFAULT_MAX_PADS];
+#ifdef __SWITCH2__
+   bool player_one_motion_requested;
+   uint32_t player_one_motion_style;
+#endif
 } switch_input_t;
 
 /* beginning of touch mouse function declarations */
@@ -151,6 +155,47 @@ static void switch_normalized_to_screen_xy(int *screenX, int *screenY, float x, 
 static void switch_finish_simulated_mouse_clicks(switch_input_t *sw, uint64_t currentTime);
 /* end of touch mouse function declarations */
 
+#ifdef __SWITCH2__
+/* Handheld and player one are separate HID sources. Only start motion
+ * for the active player-one style, which may appear after core startup. */
+static void switch_update_player_one_motion(switch_input_t *sw)
+{
+   HidSixAxisSensorHandle *handles = sw->sixaxis_handles[0];
+   uint32_t style = hidGetNpadStyleSet(HidNpadIdType_No1) &
+         (HidNpadStyleTag_NpadJoyDual | HidNpadStyleTag_NpadFullKey |
+          HidNpadStyleTag_NpadJoyLeft | HidNpadStyleTag_NpadJoyRight);
+   unsigned i, count;
+
+   if (style & HidNpadStyleTag_NpadJoyDual)
+      style = HidNpadStyleTag_NpadJoyDual;
+   count = style == HidNpadStyleTag_NpadJoyDual ? 2 : 1;
+
+   if (style == sw->player_one_motion_style)
+      return;
+
+   for (i = 0; i < sw->sixaxis_handles_count[0]; i++)
+      hidStopSixAxisSensor(handles[i]);
+   sw->sixaxis_handles_count[0] = 0;
+   sw->player_one_motion_style  = 0;
+
+   if (!style || R_FAILED(hidGetSixAxisSensorHandles(handles, count,
+               HidNpadIdType_No1, style)))
+      return;
+
+   for (i = 0; i < count; i++)
+   {
+      if (R_FAILED(hidStartSixAxisSensor(handles[i])))
+      {
+         while (i > 0)
+            hidStopSixAxisSensor(handles[--i]);
+         return;
+      }
+   }
+   sw->sixaxis_handles_count[0] = count;
+   sw->player_one_motion_style  = style;
+}
+#endif
+
 static void switch_input_poll(void *data)
 {
    HidTouchScreenState touch_screen_state;
@@ -163,6 +208,11 @@ static void switch_input_poll(void *data)
    unsigned key_code             = 0;
    uint16_t mod                  = 0;
    switch_input_t *sw            = (switch_input_t*) data;
+
+#ifdef __SWITCH2__
+   if (sw->player_one_motion_requested)
+      switch_update_player_one_motion(sw);
+#endif
 
    hidGetTouchScreenStates(&touch_screen_state, 1);
    touch_count = MIN(MULTITOUCH_LIMIT, touch_screen_state.count);
@@ -843,6 +893,13 @@ static bool switch_input_set_sensor_state(void *data, unsigned port,
 
          case RETRO_SENSOR_ACCELEROMETER_ENABLE:
          case RETRO_SENSOR_GYROSCOPE_ENABLE:
+#ifdef __SWITCH2__
+            if (port == 0)
+            {
+               sw->player_one_motion_requested = true;
+               return true;
+            }
+#endif
             if (port < DEFAULT_MAX_PADS && sw->sixaxis_handles_count[port] == 0)
             {
                hidGetSixAxisSensorHandles(&sw->sixaxis_handles[port][0], 2, port, HidNpadStyleTag_NpadJoyDual);
@@ -881,18 +938,15 @@ static float switch_input_get_sensor_input(void *data,
    if (id >= RETRO_SENSOR_ACCELEROMETER_X && id <= RETRO_SENSOR_GYROSCOPE_Z
       && port < DEFAULT_MAX_PADS)
    {
-#ifdef __SWITCH2__
-      /* Ignore console tilt while the Joy-Con 2 are attached. Keep the
-       * sensors running so detached controllers work immediately. */
-      if (port == 0 && switch_joypad_is_handheld())
-         return 0.0f;
-#endif
       for (i = 0; i < sw->sixaxis_handles_count[port]; i++)
       {
-         hidGetSixAxisSensorStates(sw->sixaxis_handles[port][i], &sixaxis, 1);
-         if (sixaxis.delta_time)
+         if (hidGetSixAxisSensorStates(sw->sixaxis_handles[port][i], &sixaxis, 1)
+               && sixaxis.delta_time)
             break;
       }
+
+      if (i == sw->sixaxis_handles_count[port])
+         return 0.0f;
 
       switch(id)
       {

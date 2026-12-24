@@ -2742,9 +2742,6 @@ extern input_device_driver_t ps3_joypad;
 extern input_device_driver_t psp_joypad;
 extern input_device_driver_t ps2_joypad;
 extern input_device_driver_t ctr_joypad;
-#ifdef __SWITCH2__
-bool switch_joypad_is_handheld(void);
-#endif
 extern input_device_driver_t switch_joypad;
 extern input_device_driver_t xdk_joypad;
 extern input_device_driver_t gx_joypad;
