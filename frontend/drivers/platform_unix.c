@@ -3311,7 +3311,7 @@ static void frontend_unix_get_env(int *argc,
       strlcpy_lit(g_defaults.settings_menu, "ozone", sizeof(g_defaults.settings_menu));
    }
 #else
-   char base_path[PATH_MAX] = {0};
+   char base_path[PATH_MAX_LENGTH] = {0};
 #if defined(RARCH_UNIX_CWD_ENV)
    /* The entire path is zero initialized. */
    getcwd(base_path, sizeof(base_path));
@@ -3323,13 +3323,15 @@ static void frontend_unix_get_env(int *argc,
 
    if (xdg)
    {
-      size_t _len = strlcpy(base_path, xdg, sizeof(base_path));
-      strlcpy_lit(base_path + _len, "/retroarch", sizeof(base_path) - _len);
+      size_t _len = 0;
+      strlcpy_append(base_path, sizeof(base_path), &_len, xdg);
+      strlcpy_append(base_path, sizeof(base_path), &_len, "/retroarch");
    }
    else if (home)
    {
-      size_t _len = strlcpy(base_path, home, sizeof(base_path));
-      strlcpy_lit(base_path + _len, "/.config/retroarch", sizeof(base_path) - _len);
+      size_t _len = 0;
+      strlcpy_append(base_path, sizeof(base_path), &_len, home);
+      strlcpy_append(base_path, sizeof(base_path), &_len, "/.config/retroarch");
    }
    else
       strlcpy_lit(base_path, "retroarch", sizeof(base_path));

@@ -317,8 +317,6 @@
 #include <systemd/sd-daemon.h>
 #endif
 
-#define _PSUPP(var, name, desc) printf("  %s:\n\t\t%s: %s\n", name, desc, var ? "yes" : "no")
-
 #ifdef HAVE_LAKKA
 static bool lakka_update_staged = false;
 
@@ -8096,229 +8094,224 @@ void libretro_free_system_info(struct retro_system_info *sysinfo)
    memset(sysinfo, 0, sizeof(*sysinfo));
 }
 
-#define _PSUPP_BUF(buf, len, var, name, desc) snprintf(buf + len, sizeof(buf) - len, "  %-15s - %s: %s", name, desc, var ? "yes\n" : "no\n")
+#define _PSUPP_ROW(var, name, desc) fprintf(stdout, "  %-15s - %s: %s", name, desc, var ? "yes\n" : "no\n")
 
 static void retroarch_print_features(void)
 {
-   size_t _len;
-   char buf[4096];
-
    frontend_driver_attach_console();
 
-   _len  = strlcpy_lit(buf, "Features:\n", sizeof(buf));
+   fputs("Features:\n", stdout);
 #ifdef HAVE_DYLIB
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_DYLIB,           "Dylib",           "External filter and plugin support");
+   _PSUPP_ROW(SUPPORTS_DYLIB,           "Dylib",           "External filter and plugin support");
 #endif
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_DYNAMIC,         "Dynamic",         "Dynamic run-time loading of libretro library");
+   _PSUPP_ROW(SUPPORTS_DYNAMIC,         "Dynamic",         "Dynamic run-time loading of libretro library");
 #ifdef HAVE_LIBRETRODB
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_LIBRETRODB,      "LibretroDB",      "LibretroDB support");
+   _PSUPP_ROW(SUPPORTS_LIBRETRODB,      "LibretroDB",      "LibretroDB support");
 #endif
 #ifdef HAVE_THREADS
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_THREAD,          "Threads",         "Threading support");
+   _PSUPP_ROW(SUPPORTS_THREAD,          "Threads",         "Threading support");
 #endif
 #ifdef HAVE_OVERLAY
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_OVERLAY,         "Overlay",         "Overlay support");
+   _PSUPP_ROW(SUPPORTS_OVERLAY,         "Overlay",         "Overlay support");
 #endif
 #ifdef HAVE_COMMAND
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_COMMAND,         "Command",         "Command interface support");
+   _PSUPP_ROW(SUPPORTS_COMMAND,         "Command",         "Command interface support");
 #endif
 #ifdef HAVE_NETWORK_CMD
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_NETWORK_COMMAND, "Network Command", "Network Command interface support");
+   _PSUPP_ROW(SUPPORTS_NETWORK_COMMAND, "Network Command", "Network Command interface support");
 #endif
 #ifdef HAVE_NETWORKGAMEPAD
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_NETWORK_GAMEPAD, "Network Gamepad", "Network Controller support");
+   _PSUPP_ROW(SUPPORTS_NETWORK_GAMEPAD, "Network Gamepad", "Network Controller support");
 #endif
 #ifdef HAVE_NETWORKING
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_NETPLAY,         "Netplay",         "Peer-to-peer netplay");
+   _PSUPP_ROW(SUPPORTS_NETPLAY,         "Netplay",         "Peer-to-peer netplay");
 #endif
 #ifdef HAVE_SSL
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_SSL,             "SSL",             "SSL Support");
+   _PSUPP_ROW(SUPPORTS_SSL,             "SSL",             "SSL Support");
 #endif
 #ifdef HAVE_CG
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_CG,              "Cg",              "Fragment/vertex shader driver");
+   _PSUPP_ROW(SUPPORTS_CG,              "Cg",              "Fragment/vertex shader driver");
 #endif
 #ifdef HAVE_GLSL
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_GLSL,            "GLSL",            "Fragment/vertex shader driver");
+   _PSUPP_ROW(SUPPORTS_GLSL,            "GLSL",            "Fragment/vertex shader driver");
 #endif
 #ifdef HAVE_HLSL
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_HLSL,            "HLSL",            "Fragment/vertex shader driver");
+   _PSUPP_ROW(SUPPORTS_HLSL,            "HLSL",            "Fragment/vertex shader driver");
 #endif
 #ifdef HAVE_SLANG
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_SLANG,           "Slang",           "Fragment/vertex shader driver");
+   _PSUPP_ROW(SUPPORTS_SLANG,           "Slang",           "Fragment/vertex shader driver");
 #endif
 #ifdef HAVE_RPNG
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_RPNG,            "RPNG",            "PNG (RPNG) image loading/encoding");
+   _PSUPP_ROW(SUPPORTS_RPNG,            "RPNG",            "PNG (RPNG) image loading/encoding");
 #endif
 #ifdef HAVE_RJPEG
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_RJPEG,           "RJPEG",           "JPEG (RJPEG) image loading");
+   _PSUPP_ROW(SUPPORTS_RJPEG,           "RJPEG",           "JPEG (RJPEG) image loading");
 #endif
 #ifdef HAVE_RBMP
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_RBMP,            "RBMP",            "BMP (RBMP) image loading/encoding");
+   _PSUPP_ROW(SUPPORTS_RBMP,            "RBMP",            "BMP (RBMP) image loading/encoding");
 #endif
 #ifdef HAVE_RTGA
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_RTGA,            "RTGA",            "TGA (RTGA) image loading/encoding");
+   _PSUPP_ROW(SUPPORTS_RTGA,            "RTGA",            "TGA (RTGA) image loading/encoding");
 #endif
 #ifdef HAVE_RGIF
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_RGIF,            "RGIF",            "GIF (RGIF) image loading");
+   _PSUPP_ROW(SUPPORTS_RGIF,            "RGIF",            "GIF (RGIF) image loading");
 #endif
 #ifdef HAVE_RWEBP
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_RWEBP,           "RWEBP",           "WebP (RWEBP) image loading");
+   _PSUPP_ROW(SUPPORTS_RWEBP,           "RWEBP",           "WebP (RWEBP) image loading");
 #endif
 #ifdef HAVE_RDDS
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_RDDS,            "RDDS",            "DDS (RDDS) image loading");
+   _PSUPP_ROW(SUPPORTS_RDDS,            "RDDS",            "DDS (RDDS) image loading");
 #endif
 #ifdef HAVE_SDL
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_SDL,             "SDL1",            "SDL1 input/audio/video drivers");
+   _PSUPP_ROW(SUPPORTS_SDL,             "SDL1",            "SDL1 input/audio/video drivers");
 #endif
 #ifdef HAVE_SDL2
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_SDL2,            "SDL2",            "SDL2 input/audio/video drivers");
+   _PSUPP_ROW(SUPPORTS_SDL2,            "SDL2",            "SDL2 input/audio/video drivers");
 #endif
 #ifdef HAVE_SDL3
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_SDL3,            "SDL3",            "SDL3 input/audio/video drivers");
+   _PSUPP_ROW(SUPPORTS_SDL3,            "SDL3",            "SDL3 input/audio/video drivers");
 #endif
 #ifdef HAVE_X11
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_X11,             "X11",             "X11 input/video drivers");
+   _PSUPP_ROW(SUPPORTS_X11,             "X11",             "X11 input/video drivers");
 #endif
 #ifdef HAVE_UDEV
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_UDEV,            "udev",            "udev/evdev input driver");
+   _PSUPP_ROW(SUPPORTS_UDEV,            "udev",            "udev/evdev input driver");
 #endif
 #ifdef HAVE_WAYLAND
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_WAYLAND,         "Wayland",         "Wayland input/video drivers");
+   _PSUPP_ROW(SUPPORTS_WAYLAND,         "Wayland",         "Wayland input/video drivers");
 #endif
 #ifdef HAVE_GDI
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_GDI,             "GDI",             "Video driver");
+   _PSUPP_ROW(SUPPORTS_GDI,             "GDI",             "Video driver");
 #endif
 #endif
 #ifdef HAVE_D3D8
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_D3D8,            "Direct3D 8",      "Video driver");
+   _PSUPP_ROW(SUPPORTS_D3D8,            "Direct3D 8",      "Video driver");
 #endif
 #ifdef HAVE_D3D9
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_D3D9,            "Direct3D 9",      "Video driver");
+   _PSUPP_ROW(SUPPORTS_D3D9,            "Direct3D 9",      "Video driver");
 #endif
 #ifdef HAVE_D3D10
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_D3D10,           "Direct3D 10",     "Video driver");
+   _PSUPP_ROW(SUPPORTS_D3D10,           "Direct3D 10",     "Video driver");
 #endif
 #ifdef HAVE_D3D11
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_D3D11,           "Direct3D 11",     "Video driver");
+   _PSUPP_ROW(SUPPORTS_D3D11,           "Direct3D 11",     "Video driver");
 #endif
 #ifdef HAVE_D3D12
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_D3D12,           "Direct3D 12",     "Video driver");
+   _PSUPP_ROW(SUPPORTS_D3D12,           "Direct3D 12",     "Video driver");
 #endif
 #ifdef HAVE_VULKAN
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_VULKAN,          "Vulkan",          "Video driver");
+   _PSUPP_ROW(SUPPORTS_VULKAN,          "Vulkan",          "Video driver");
 #endif
 #ifdef HAVE_METAL
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_METAL,           "Metal",           "Video driver");
+   _PSUPP_ROW(SUPPORTS_METAL,           "Metal",           "Video driver");
 #endif
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_OPENGL,          "OpenGL",          "Video driver");
+   _PSUPP_ROW(SUPPORTS_OPENGL,          "OpenGL",          "Video driver");
 #endif
 #if defined(HAVE_OPENGLES) || defined(HAVE_OPENGLES2) || defined(HAVE_OPENGLES3) || defined(HAVE_OPENGLES3_1) || defined(HAVE_OPENGLES3_2)
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_OPENGLES,        "OpenGLES",        "Video driver");
+   _PSUPP_ROW(SUPPORTS_OPENGLES,        "OpenGLES",        "Video driver");
 #endif
 #ifdef HAVE_XVIDEO
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_XVIDEO,          "XVideo",          "Video driver");
+   _PSUPP_ROW(SUPPORTS_XVIDEO,          "XVideo",          "Video driver");
 #endif
 #ifdef HAVE_EGL
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_EGL,             "EGL",             "Video context driver");
+   _PSUPP_ROW(SUPPORTS_EGL,             "EGL",             "Video context driver");
 #endif
 #ifdef HAVE_KMS
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_KMS,             "KMS",             "Video context driver");
+   _PSUPP_ROW(SUPPORTS_KMS,             "KMS",             "Video context driver");
 #endif
 #ifdef HAVE_VG
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_VG,              "OpenVG",          "Video context driver");
+   _PSUPP_ROW(SUPPORTS_VG,              "OpenVG",          "Video context driver");
 #endif
 #ifdef HAVE_ALSA
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_ALSA,            "ALSA",            "Audio driver");
+   _PSUPP_ROW(SUPPORTS_ALSA,            "ALSA",            "Audio driver");
 #endif
 #ifdef HAVE_COREAUDIO
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_COREAUDIO,       "CoreAudio",       "Audio driver");
+   _PSUPP_ROW(SUPPORTS_COREAUDIO,       "CoreAudio",       "Audio driver");
 #endif
 #ifdef HAVE_JACK
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_JACK,            "JACK",            "Audio driver");
+   _PSUPP_ROW(SUPPORTS_JACK,            "JACK",            "Audio driver");
 #endif
 #ifdef HAVE_AL
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_AL,              "OpenAL",          "Audio driver");
+   _PSUPP_ROW(SUPPORTS_AL,              "OpenAL",          "Audio driver");
 #endif
 #ifdef HAVE_SL
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_SL,              "OpenSL",          "Audio driver");
+   _PSUPP_ROW(SUPPORTS_SL,              "OpenSL",          "Audio driver");
 #endif
 #ifdef HAVE_OSS
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_OSS,             "OSS",             "Audio driver");
+   _PSUPP_ROW(SUPPORTS_OSS,             "OSS",             "Audio driver");
 #endif
 #ifdef HAVE_PIPEWIRE
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_PIPEWIRE,        "PipeWire",        "Audio driver");
+   _PSUPP_ROW(SUPPORTS_PIPEWIRE,        "PipeWire",        "Audio driver");
 #endif
 #ifdef HAVE_PULSE
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_PULSE,           "PulseAudio",      "Audio driver");
+   _PSUPP_ROW(SUPPORTS_PULSE,           "PulseAudio",      "Audio driver");
 #endif
 #ifdef HAVE_ROAR
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_ROAR,            "RoarAudio",       "Audio driver");
+   _PSUPP_ROW(SUPPORTS_ROAR,            "RoarAudio",       "Audio driver");
 #endif
 #ifdef HAVE_RSOUND
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_RSOUND,          "RSound",          "Audio driver");
+   _PSUPP_ROW(SUPPORTS_RSOUND,          "RSound",          "Audio driver");
 #endif
 #ifdef HAVE_DSOUND
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_DSOUND,          "DirectSound",     "Audio driver");
+   _PSUPP_ROW(SUPPORTS_DSOUND,          "DirectSound",     "Audio driver");
 #endif
 #ifdef HAVE_WASAPI
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_WASAPI,          "WASAPI",          "Audio driver");
+   _PSUPP_ROW(SUPPORTS_WASAPI,          "WASAPI",          "Audio driver");
 #endif
 #ifdef HAVE_XAUDIO
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_XAUDIO,          "XAudio2",         "Audio driver");
+   _PSUPP_ROW(SUPPORTS_XAUDIO,          "XAudio2",         "Audio driver");
 #endif
 #ifdef HAVE_CHD
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_CHD,             "CHD",             "CHD support");
+   _PSUPP_ROW(SUPPORTS_CHD,             "CHD",             "CHD support");
 #endif
 #ifdef HAVE_7ZIP
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_7ZIP,            "7zip",            "7zip support");
+   _PSUPP_ROW(SUPPORTS_7ZIP,            "7zip",            "7zip support");
 #endif
 #ifdef HAVE_ZLIB
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_ZLIB,            "zlib",            "zlib support");
+   _PSUPP_ROW(SUPPORTS_ZLIB,            "zlib",            "zlib support");
 #endif
 #ifdef HAVE_RZSTD
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_ZSTD,            "zstd",            "Zstandard support");
+   _PSUPP_ROW(SUPPORTS_ZSTD,            "zstd",            "Zstandard support");
 #endif
 #ifdef HAVE_RBZIP2
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_BZIP2,           "bzip2",           "bzip2 support");
+   _PSUPP_ROW(SUPPORTS_BZIP2,           "bzip2",           "bzip2 support");
 #endif
 #ifdef HAVE_RRAR
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_RAR,             "rar",             "RAR support");
+   _PSUPP_ROW(SUPPORTS_RAR,             "rar",             "RAR support");
 #endif
 #ifdef HAVE_FFMPEG
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_FFMPEG,          "FFmpeg",          "On-the-fly recording of gameplay with libavcodec");
+   _PSUPP_ROW(SUPPORTS_FFMPEG,          "FFmpeg",          "On-the-fly recording of gameplay with libavcodec");
 #endif
 #ifdef HAVE_MPV
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_MPV,             "mpv",             "Cross-platform media player");
+   _PSUPP_ROW(SUPPORTS_MPV,             "mpv",             "Cross-platform media player");
 #endif
 #ifdef HAVE_SDL_IMAGE
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_SDL_IMAGE,       "SDL_image",       "SDL_image image loading");
+   _PSUPP_ROW(SUPPORTS_SDL_IMAGE,       "SDL_image",       "SDL_image image loading");
 #endif
 #ifdef HAVE_CORETEXT
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_CORETEXT,        "CoreText",        "TTF font rendering driver");
+   _PSUPP_ROW(SUPPORTS_CORETEXT,        "CoreText",        "TTF font rendering driver");
 #endif
 #ifdef HAVE_FREETYPE
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_FREETYPE,        "FreeType",        "TTF font rendering driver");
+   _PSUPP_ROW(SUPPORTS_FREETYPE,        "FreeType",        "TTF font rendering driver");
 #endif
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_STBFONT,         "STB TrueType",    "TTF font rendering driver");
+   _PSUPP_ROW(SUPPORTS_STBFONT,         "STB TrueType",    "TTF font rendering driver");
 #ifdef HAVE_V4L2
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_V4L2,            "Video4Linux2",    "Camera driver");
+   _PSUPP_ROW(SUPPORTS_V4L2,            "Video4Linux2",    "Camera driver");
 #endif
 #ifdef HAVE_LIBUSB
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_LIBUSB,          "libusb",          "libusb support");
+   _PSUPP_ROW(SUPPORTS_LIBUSB,          "libusb",          "libusb support");
 #endif
 #ifdef HAVE_COCOA
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_COCOA,           "Cocoa",           "Cocoa UI companion support (for OSX and/or iOS)");
+   _PSUPP_ROW(SUPPORTS_COCOA,           "Cocoa",           "Cocoa UI companion support (for OSX and/or iOS)");
 #endif
 #ifdef HAVE_QT
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_QT,              "Qt",              "Qt UI companion support");
+   _PSUPP_ROW(SUPPORTS_QT,              "Qt",              "Qt UI companion support");
 #endif
 #ifdef HAVE_QT6
-   _len += _PSUPP_BUF(buf, _len, SUPPORTS_QT6,             "Qt6",             "Qt 6.x support");
+   _PSUPP_ROW(SUPPORTS_QT6,             "Qt6",             "Qt 6.x support");
 #endif
-
-   fputs(buf, stdout);
 }
 
 static void retroarch_print_version(void)

@@ -4245,19 +4245,26 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
 
    if (!custom && playlist_base[0] != '@')
    {
-      uint32_t pixels[PIX16_DOT * PIX16_DOT];
-      if (pix16_dot_render(playlist_base, pixels))
+      memset(&ti, 0, sizeof(ti));
+      if (!(ti.pixels = (uint32_t*)malloc(
+                  PIX16_DOT * PIX16_DOT * sizeof(*ti.pixels))))
       {
-         memset(&ti, 0, sizeof(ti));
+         free(art);
+         return NULL;
+      }
+      if (pix16_dot_render(playlist_base, ti.pixels))
+      {
          ti.width = ti.height = PIX16_DOT;
-         ti.pixels = pixels;
-         if (!pix16_art_from_dot_art(pix, art, &ti, PIX16_DOT, true))
+         ok = pix16_art_from_dot_art(pix, art, &ti, PIX16_DOT, true);
+         free(ti.pixels);
+         if (!ok)
          {
             free(art);
             return NULL;
          }
          goto cache;
       }
+      free(ti.pixels);
    }
 
    /* "@boot_logo": assets/pix16/boot_logo.png; a system: its icon in

@@ -235,7 +235,7 @@ typedef struct
    srect_rbuf_t   annots;  /* new decorations */
    srect_rbuf_t   funcs;   /* every function, as written */
 
-   srect_rect_spec_t specs[SRECT_RECT_MAX_SPECS];
+   srect_rect_spec_t *specs; /* SRECT_RECT_MAX_SPECS, for a remap */
    unsigned    num_specs;
 } srect_rect_t;
 
@@ -1600,6 +1600,7 @@ static void srect_rect_free(srect_rect_t *r)
    free(r->def);
    free(r->taint);
    free(r->map_buf);
+   free(r->specs);
    free(r->types.w);
    free(r->names.w);
    free(r->annots.w);
@@ -1869,6 +1870,8 @@ enum slang_rect_result slang_rect_remap(const uint32_t *in, size_t in_len,
    }
 
    if (     !(r.map_buf = (uint32_t*)calloc(r.in_bound, sizeof(*r.map_buf)))
+         || !(r.specs = (srect_rect_spec_t*)malloc(
+               SRECT_RECT_MAX_SPECS * sizeof(*r.specs)))
          || !srect_types_init(&r)
          || !srect_block_find(&r))
       goto end;

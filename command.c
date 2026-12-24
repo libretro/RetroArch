@@ -2007,27 +2007,14 @@ static bool command_network_host_like(const char *s)
       && !string_is_equal(s, "checkpoint");
 }
 
-bool command_network_send(const char *cmd_)
+/* @buf is cut up in place */
+static bool command_network_send_buf(char *buf)
 {
-   char buf[4096];
    char *ptr;
    const char *cmd      = NULL;
    const char *host     = NULL;
    const char *port_str = NULL;
    uint16_t port        = DEFAULT_NETWORK_CMD_PORT;
-   size_t len;
-
-   if (!cmd_ || !*cmd_)
-      return false;
-
-   len = strlen(cmd_);
-   if (len >= sizeof(buf))
-      return false;
-
-   if (!network_init())
-      return false;
-
-   memcpy(buf, cmd_, len + 1);
 
    /* ";host;port" ends it, the two read from the end and only where they
     * can be no STEPS step: a list separates its steps with ";" too */
@@ -2077,6 +2064,22 @@ bool command_network_send(const char *cmd_)
       return false;
 
    return udp_send_packet(host, port, cmd);
+}
+
+bool command_network_send(const char *cmd_)
+{
+   char *buf;
+   bool sent;
+
+   if (!cmd_ || !*cmd_ || strlen(cmd_) >= 4096)
+      return false;
+
+   if (!network_init() || !(buf = strdup(cmd_)))
+      return false;
+
+   sent = command_network_send_buf(buf);
+   free(buf);
+   return sent;
 }
 #endif
 
@@ -5060,33 +5063,23 @@ static void command_steps_report(command_t *cmd, long idle,
    cmd->replier(cmd, out, _len);
 }
 
-/* STEPS <step>[; <step>...][|on]
- *
- * Runs a stretch of play as one request: "run <frames>", "press
- * <player> <controls> <frames>" and "until <condition>", in order, then
- * answers with how it ended and what WATCH watches. A "stop
- * <condition>" entry ends the list after any frame where it holds, so a
- * death does not play out the rest; "stop becomes <condition>" only
- * after one where it starts to, so one already true does not end the
- * list at its first frame. "checkpoint" keeps the state
- * STATE rollback returns to. The whole list runs no longer than a wait
- * does; past that it answers WAITING and the step it was on, and the
- * next request carries on from there.
- *
- * With on, it answers at once and the steps go behind those still
- * queued, so the content plays on while the next stretch is planned,
- * and pauses once they have all run. A stop or a failure since the last
- * queued STEPS is answered instead, and its steps are dropped; with no
- * steps it only asks. */
-bool command_steps(command_t *cmd, const char *arg)
+struct command_steps_work
 {
-   char                list[1024];
-   char                why[160];
    /* the stops go ahead of the steps, in the slots left before them,
     * and a queued list's marker ahead of those */
    struct command_step steps[1 + COMMAND_STOPS_MAX + COMMAND_STEPS_MAX];
-   struct command_step *first = steps + 1 + COMMAND_STOPS_MAX;
    struct command_cond stops[COMMAND_STOPS_MAX];
+   char                list[1024];
+};
+
+/* command_steps() with room to work in, zeroed */
+static bool command_steps_parse(command_t *cmd, const char *arg,
+      struct command_steps_work *work)
+{
+   char                why[160];
+   char                *list  = work->list;
+   struct command_cond *stops = work->stops;
+   struct command_step *first = work->steps + 1 + COMMAND_STOPS_MAX;
    unsigned            ids[ARRAY_SIZE(command_input_names)];
    unsigned            count    = 0;
    unsigned            frames   = 0;
@@ -5100,10 +5093,10 @@ bool command_steps(command_t *cmd, const char *arg)
    char               *next;
    char               *bar;
 
-   if (!arg || strlcpy(list, arg, sizeof(list)) >= sizeof(list))
+   if (!arg || strlcpy(list, arg, sizeof(work->list)) >= sizeof(work->list))
    {
       command_reply_error(cmd, "STEPS", "steps separated by \";\", in at "
-            "most %u characters", (unsigned)sizeof(list) - 1);
+            "most %u characters", (unsigned)sizeof(work->list) - 1);
       return false;
    }
    if ((bar = strrchr(list, '|')))
@@ -5120,8 +5113,6 @@ bool command_steps(command_t *cmd, const char *arg)
          return false;
       }
    }
-   memset(steps, 0, sizeof(steps));
-   memset(stops, 0, sizeof(stops));
    budget = command_frames_default();
    for (entry = list; entry; entry = next)
    {
@@ -5337,6 +5328,39 @@ bool command_steps(command_t *cmd, const char *arg)
       command_run_frames_queue(first - nstops - 1, 1 + nstops + count);
    command_steps_report(cmd, idle, count);
    return true;
+}
+
+/* STEPS <step>[; <step>...][|on]
+ *
+ * Runs a stretch of play as one request: "run <frames>", "press
+ * <player> <controls> <frames>" and "until <condition>", in order, then
+ * answers with how it ended and what WATCH watches. A "stop
+ * <condition>" entry ends the list after any frame where it holds, so a
+ * death does not play out the rest; "stop becomes <condition>" only
+ * after one where it starts to, so one already true does not end the
+ * list at its first frame. "checkpoint" keeps the state
+ * STATE rollback returns to. The whole list runs no longer than a wait
+ * does; past that it answers WAITING and the step it was on, and the
+ * next request carries on from there.
+ *
+ * With on, it answers at once and the steps go behind those still
+ * queued, so the content plays on while the next stretch is planned,
+ * and pauses once they have all run. A stop or a failure since the last
+ * queued STEPS is answered instead, and its steps are dropped; with no
+ * steps it only asks. */
+bool command_steps(command_t *cmd, const char *arg)
+{
+   bool ret;
+   struct command_steps_work *work = (struct command_steps_work*)
+      calloc(1, sizeof(*work));
+   if (!work)
+   {
+      command_reply_error(cmd, "STEPS", "out of memory");
+      return false;
+   }
+   ret = command_steps_parse(cmd, arg, work);
+   free(work);
+   return ret;
 }
 
 /* GET_INPUT [player]

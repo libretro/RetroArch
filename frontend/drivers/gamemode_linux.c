@@ -438,10 +438,12 @@ static int gamemode_uevent_open(void)
 /* Reads every queued uevent; true when one was for a power supply (a
  * charger plugged or pulled, a battery changing state). A message is
  * "ACTION@devpath" then KEY=VALUE strings, each NUL-terminated. At
- * worst a stray message costs one sysfs read. */
+ * worst a stray message costs one sysfs read. The kernel puts ACTION,
+ * DEVPATH and SUBSYSTEM first and at most 2 KiB of strings after the
+ * header, so a longer message loses nothing read here. */
 static bool gamemode_uevent_drain(int s)
 {
-   char buf[4096];
+   char buf[3072];
    bool hit = false;
 
    for (;;)

@@ -2717,6 +2717,9 @@ static void ticker_lcache_flush(void)
       }
 }
 
+/* The line views of a layout the cache does not take, until the next one */
+static ticker_line_t ticker_line_scratch[GFX_LINE_TICKER_MAX_LINES];
+
 /* Owns source text and line views; oversized layouts use caller scratch. */
 static const ticker_lcache_entry_t *ticker_lcache_get(
       font_data_t *font, float font_scale, const char *str,
@@ -3252,8 +3255,7 @@ bool gfx_animation_line_ticker_smooth(gfx_animation_t *p_anim, gfx_animation_ctx
    bool fade_active               = false;
    int wideglyph_width            = 100;
 
-   ticker_line_t line_storage[GFX_LINE_TICKER_MAX_LINES];
-   const ticker_line_t *lines = line_storage;
+   const ticker_line_t *lines     = ticker_line_scratch;
    size_t num_lines               = 0;
 
    size_t (*word_wrap_func)(char *dst, size_t dst_size,
@@ -3371,8 +3373,8 @@ bool gfx_animation_line_ticker_smooth(gfx_animation_t *p_anim, gfx_animation_ctx
          if (num_lines >= GFX_LINE_TICKER_MAX_LINES)
             break;
 
-         line_storage[num_lines].start = p;
-         line_storage[num_lines].len   = (size_t)(nl - p);
+         ticker_line_scratch[num_lines].start = p;
+         ticker_line_scratch[num_lines].len   = (size_t)(nl - p);
          num_lines++;
 
          p = nl + 1;

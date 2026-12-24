@@ -9807,7 +9807,7 @@ static void netplay_announce_cb(retro_task_t *task, void *task_data,
 
 static void netplay_announce(netplay_t *netplay)
 {
-   char buf[4096];
+   char buf[3584]; /* the request, estimated below */
    char frontend_architecture_tmp[24];
    const frontend_ctx_driver_t *frontend_drv;
    char *username                   = NULL;

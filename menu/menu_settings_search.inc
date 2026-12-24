@@ -289,12 +289,15 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
       rarch_setting_t *group;
       unsigned parent;
       enum menu_displaylist_ctl_state screen;
-   } queue[ARRAY_SIZE(settings_pages) + MAX_USERS + 1];
+   } *queue;
+   const unsigned queue_max = ARRAY_SIZE(settings_pages) + MAX_USERS + 1;
    struct settings_search_group groups[32] = {{0}};
    size_t existing;
    bool seen[ARRAY_SIZE(settings_pages)] = {false};
    unsigned head = 0, tail = 1;
    settings_search_query_t query;
+   if (!(queue = (struct search_page*)malloc(queue_max * sizeof(*queue))))
+      return (unsigned)out->size;
    for (existing = 0; existing < out->size; existing++)
    {
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
@@ -372,7 +375,7 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
             if (queue[page].screen == DISPLAYLIST_INPUT_RETROPAD_BINDS_LIST
                   && id >= MENU_ENUM_LABEL_INPUT_USER_1_BINDS
                   && id < MENU_ENUM_LABEL_INPUT_USER_1_BINDS + MAX_USERS
-                  && tail < ARRAY_SIZE(queue))
+                  && tail < queue_max)
             {
                queue[tail].parent = page;
                queue[tail].group = setting;
@@ -419,6 +422,7 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
       }
       menu_rows_clear(&settings_scan);
    }
+   free(queue);
    menu_rows_deinitialize(&settings_scan);
    memset(&settings_scan, 0, sizeof(settings_scan));
    if (!out->size)

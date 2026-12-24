@@ -1966,11 +1966,14 @@ static char *editor_fit_shape(const struct texture_image *img)
    unsigned i, j, total = 0, error, peak = 0;
    uint32_t ink = 0;
    uint8_t mask[32 * 32];
-   uint32_t tile[32 * 32];
+   uint32_t *tile;
+   char *result = NULL;
    /* Compare coverage with the antialiased renderer. A single centre
     * sample can miss most of a thin stroke in a large source image. */
    unsigned samples = img->width > 32 || img->height > 32 ? 4 : 1;
    unsigned grid = 64 * samples;
+   if (!(tile = (uint32_t*)malloc(32 * 32 * sizeof(*tile))))
+      return NULL;
    for (i = 0; i < sizeof(mask); i++)
    {
       unsigned sx, sy, sum = 0;
@@ -1990,7 +1993,8 @@ static char *editor_fit_shape(const struct texture_image *img)
                if (editor_fit_keycap(img, &style)
                      && input_overlay_v2_style_format(&style, best, sizeof(best)))
                   goto apply_shape;
-               return editor_trace_custom(img, mask, tile);
+               result = editor_trace_custom(img, mask, tile);
+               goto end;
             }
             ink = pixel & 0xffffff;
             peak = MAX(peak, alpha);
@@ -2001,7 +2005,7 @@ static char *editor_fit_shape(const struct texture_image *img)
       total += mask[i];
    }
    if (!total)
-      return NULL;
+      goto end;
    error = total / 8 + 1;
    best[0] = 0;
    style.stroke = (ink << 8) | peak;
@@ -2013,7 +2017,7 @@ static char *editor_fit_shape(const struct texture_image *img)
       style.width = j < filled ? 0 : (j - filled + 1) * 2;
       if (!input_overlay_v2_style_format(&style, ref, sizeof(ref))
             || !input_overlay_v2_render_tile(tile, ref))
-         return NULL;
+         goto end;
       for (i = 0; i < sizeof(mask) && diff < error; i++)
          diff += abs((int)(tile[i] >> 24) - mask[i]);
       if (diff < error)
@@ -2025,9 +2029,15 @@ static char *editor_fit_shape(const struct texture_image *img)
       }
    }
    if (!*best)
-      return editor_trace_custom(img, mask, tile);
+   {
+      result = editor_trace_custom(img, mask, tile);
+      goto end;
+   }
 apply_shape:
-   return strdup(best);
+   result = strdup(best);
+end:
+   free(tile);
+   return result;
 }
 
 char *overlay_editor_trace_candidate(unsigned index)
