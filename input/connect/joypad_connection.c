@@ -776,10 +776,6 @@ joypad_connection_t *pad_connection_init(unsigned pads)
       retro_atomic_int_init(&conn->gate, 0);
       retro_atomic_int_init(&conn->claimed, 0);
       retro_atomic_int_init(&conn->player, 0);
-
-      conn->connected            = false;
-      conn->iface                = NULL;
-      conn->data                 = NULL;
    }
 
    pad_connection_mark_end(&joyconn[pads]);
@@ -807,23 +803,22 @@ joypad_connection_entry_t *find_connection_entry(uint16_t vid, uint16_t pid, con
 {
    unsigned i;
    const bool has_name = name && *name;
-   size_t name_len     = strlen(name);
+   const bool wii = vid == VID_NINTENDO && pid == PID_NINTENDO_PRO;
+   const bool truncated = wii && has_name && strlen(name) < 19;
 
    for (i = 0; pad_map[i].name != NULL; i++)
    {
-      char *name_match = NULL;
+      if (pad_map[i].vid != vid || pad_map[i].pid != pid)
+         continue;
+
       /* The Wii Pro Controller and WiiU Pro controller have
        * the same VID/PID, so we have to use the
        * descriptor string to differentiate them. */
-      if (     pad_map[i].vid == VID_NINTENDO
-            && pad_map[i].pid == PID_NINTENDO_PRO
-            && pad_map[i].vid == vid
-            && pad_map[i].pid == pid)
+      if (wii)
       {
-         name_match = has_name
-            ? (char*)strstr(pad_map[i].name, name)
-            : NULL;
-         if (has_name && name_len < 19)
+         if (!has_name)
+            continue;
+         if (truncated)
          {
             /* Wii U: Argument 'name' may be truncated. This is not enough for a reliable name match! */
             RARCH_ERR("[Joypad] find_connection_entry(0x%04x,0x%04x): device name '%s' too short: assuming controller '%s'.\n",
@@ -840,7 +835,6 @@ joypad_connection_entry_t *find_connection_entry(uint16_t vid, uint16_t pid, con
        * chip does; any other on the id is read from its report
        * descriptor. With no name to go by, it is taken as before. */
       if (     pad_map[i].iface == &pad_connection_nesusb
-            && pad_map[i].vid == vid && pad_map[i].pid == pid
             && has_name
             && !string_is_equal(name, pad_map[i].name)
             && !joypad_connection_is_nes_clone_name(name))
@@ -860,8 +854,7 @@ joypad_connection_entry_t *find_connection_entry(uint16_t vid, uint16_t pid, con
                   "ShanWan")))
          continue;
 
-      if (name_match || (pad_map[i].vid == vid && pad_map[i].pid == pid))
-         return &pad_map[i];
+      return &pad_map[i];
    }
 
    return NULL;
@@ -960,6 +953,11 @@ void pad_connection_pad_refresh(joypad_connection_t *joyconn,
                joypad               = &joyconn[slot];
                joypad->connection   = iface->pad_init(device_data,
                                       i, joypad);
+               if (!joypad->connection)
+               {
+                  pad_connection_release_slot(joypad);
+                  break;
+               }
                joypad->data         = handle;
                joypad->iface        = iface;
                joypad->input_driver = input_driver;
@@ -1010,8 +1008,16 @@ void pad_connection_pad_register(joypad_connection_t *joyconn,
          if (found_slot < 0)
             continue;
          if (iface->multi_pad)
+         {
             connection = iface->pad_init(device_data, i,
                   &joyconn[found_slot]);
+            if (!connection)
+            {
+               if (slot == SLOT_AUTO)
+                  pad_connection_release_slot(&joyconn[found_slot]);
+               continue;
+            }
+         }
          else
             connection = device_data;
 
@@ -1028,28 +1034,28 @@ void pad_connection_pad_register(joypad_connection_t *joyconn,
    }
 }
 
-int32_t pad_connection_pad_init_entry(joypad_connection_t *joyconn,
+static int32_t pad_connection_start(joypad_connection_t *joyconn,
       joypad_connection_entry_t *entry,
       void *data, hid_driver_t *driver)
 {
-   joypad_connection_t *conn = NULL;
+   joypad_connection_t *conn;
    int pad  = pad_connection_find_vacant_pad(joyconn);
    int told = -1; /* the player its pad was given; -1 for none to give */
 
    if (pad < 0)
       return -1;
-   /* Another program reads it and stands in for it (Steam Input) */
-   if (entry && input_device_ignored(entry->vid, entry->pid))
-      return -1;
-
-   if (!(conn = &joyconn[pad]))
-      return -1;
+   conn = &joyconn[pad];
 
    if (entry)
    {
-      conn->iface      = entry->iface;
-      conn->connection = conn->iface->init(data, pad, driver);
-      if (conn->connection && conn->iface->set_player)
+      conn->connection = entry->iface->init(data, pad, driver);
+      if (!conn->connection)
+      {
+         pad_connection_release_slot(conn);
+         return -1;
+      }
+      conn->iface = entry->iface;
+      if (conn->iface->set_player)
          told = retro_atomic_load_acquire_int(&conn->player);
       if (told > 0)
          conn->iface->set_player(conn->connection, (unsigned)(told - 1));
@@ -1076,14 +1082,23 @@ int32_t pad_connection_pad_init_entry(joypad_connection_t *joyconn,
    return pad;
 }
 
+int32_t pad_connection_pad_init_entry(joypad_connection_t *joyconn,
+      joypad_connection_entry_t *entry,
+      void *data, hid_driver_t *driver)
+{
+   if (entry && input_device_ignored(entry->vid, entry->pid))
+      return -1;
+   return pad_connection_start(joyconn, entry, data, driver);
+}
+
 int32_t pad_connection_pad_init(joypad_connection_t *joyconn,
    const char *name, uint16_t vid, uint16_t pid,
    void *data, hid_driver_t *driver)
 {
-   joypad_connection_entry_t *entry = find_connection_entry(vid, pid, name);
    if (input_device_ignored(vid, pid))
       return -1;
-   return pad_connection_pad_init_entry(joyconn, entry, data, driver);
+   return pad_connection_start(joyconn, find_connection_entry(vid, pid, name),
+         data, driver);
 }
 
 void pad_connection_pad_deinit(joypad_connection_t *joyconn,

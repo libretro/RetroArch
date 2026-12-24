@@ -41,9 +41,15 @@ static void gate_yield(void)
 #include "../../../input/connect/joypad_connection.c"
 #undef sthread_yield
 
-/* the frontend's; the user's list is the settings', here none */
+static bool ignored;
+static unsigned ignore_checks, connects;
+
 bool input_device_ignored(uint16_t vid, uint16_t pid)
-{ return input_ignore_devices_check(NULL, vid, pid); }
+{
+   (void)vid; (void)pid;
+   ignore_checks++;
+   return ignored;
+}
 
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_DBG(const char *fmt, ...) { (void)fmt; }
@@ -52,7 +58,7 @@ void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 bool input_autoconfigure_disconnect(unsigned port, const char *name)
 { (void)port; (void)name; return true; }
 void input_pad_connect(unsigned port, input_device_driver_t *driver)
-{ (void)port; (void)driver; }
+{ (void)port; (void)driver; connects++; }
 
 pad_connection_interface_t pad_connection_wii, pad_connection_wiiupro,
    pad_connection_ps3, pad_connection_ps4, pad_connection_ps5,
@@ -97,6 +103,78 @@ static int16_t fake_axis(void *data, unsigned axis)
 
 static pad_connection_interface_t fake_iface;
 static joypad_connection_entry_t entry;
+
+static void *reject_init(void *data, uint32_t index, hid_driver_t *driver)
+{
+   (void)data; (void)index; (void)driver;
+   return NULL;
+}
+
+static int8_t ready(void *data, int index)
+{
+   (void)data;
+   return index == 0 ? PAD_CONNECT_READY : 0;
+}
+
+static void *reject_pad(void *data, int index, joypad_connection_t *slot)
+{
+   (void)data; (void)index; (void)slot;
+   return NULL;
+}
+
+static void check_vacant(joypad_connection_t *slot, const char *why)
+{
+   CHECK(!slot->connected && !pad_connection_acquire(slot), why);
+   CHECK(pad_connection_find_vacant_pad(slot) == 0, why);
+   pad_connection_release_slot(slot);
+}
+
+static void check_admission(joypad_connection_t *slot)
+{
+   pad_connection_interface_t multi;
+   joypad_connection_entry_t *sony;
+   ignored = true;
+   CHECK(pad_connection_pad_init_entry(slot, &entry, NULL, NULL) == -1,
+         "ignored entry accepted");
+   check_vacant(slot, "ignored entry took the slot");
+   ignored = false;
+
+   fake_iface.init = reject_init;
+   CHECK(pad_connection_pad_init_entry(slot, &entry, NULL, NULL) == -1,
+         "failed handler accepted");
+   check_vacant(slot, "failed handler kept the slot");
+   fake_iface.init = fake_init;
+
+   memset(&multi, 0, sizeof(multi));
+   multi.multi_pad = true;
+   multi.max_pad   = 2;
+   multi.status    = ready;
+   multi.pad_init  = reject_pad;
+   pad_connection_pad_register(slot, &multi, NULL, NULL, NULL, SLOT_AUTO);
+   check_vacant(slot, "failed registration kept the slot");
+   pad_connection_pad_refresh(slot, &multi, NULL, NULL, NULL);
+   check_vacant(slot, "failed refresh kept the slot");
+   CHECK(!connects, "failed pad announced to the frontend");
+
+   sony = find_connection_entry(VID_SONY, PID_SONY_DS3, NULL);
+   CHECK(sony && sony->iface == &pad_connection_ps3, "missing Sony name");
+   CHECK(!find_connection_entry(VID_NINTENDO, PID_NINTENDO_PRO, NULL),
+         "missing Nintendo name matched a handler");
+   pad_connection_ps3.init = reject_init;
+   ignore_checks = 0;
+   CHECK(pad_connection_pad_init(slot, "", sony->vid, sony->pid,
+            NULL, NULL) == -1, "failed named handler accepted");
+   CHECK(ignore_checks == 1, "ignore list read more than once");
+   check_vacant(slot, "failed named handler kept the slot");
+
+   /* A driver can still handle an unmatched device itself. */
+   CHECK(pad_connection_pad_init(slot, NULL, 0, 0, &payload, NULL) == 0,
+         "unmatched device refused");
+   CHECK(!slot->iface && slot->data == &payload && pad_connection_acquire(slot),
+         "unmatched device not available to the driver");
+   pad_connection_release(slot);
+   pad_connection_pad_deinit(slot, 0);
+}
 
 static void publish(joypad_connection_t *slot)
 {
@@ -144,6 +222,7 @@ int main(void)
    entry.iface           = &fake_iface;
    slot = pad_connection_init(1);
    CHECK(slot, "allocation failed");
+   check_admission(slot);
    CHECK(!pad_connection_acquire(slot), "closed slot admitted a reader");
    publish(slot);
 
