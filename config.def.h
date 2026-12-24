@@ -738,7 +738,10 @@
 /* 1:1 PAR */
 #define DEFAULT_ASPECT_RATIO_AUTO false
 
-#if defined(_XBOX360) || defined(__PS3__)
+#if defined(__PS3__)
+/* Each game in its own shape (4:3, 8:7, 10:9...), not stretched to 16:9 */
+#define DEFAULT_ASPECT_RATIO_IDX ASPECT_RATIO_CORE
+#elif defined(_XBOX360)
 #define DEFAULT_ASPECT_RATIO_IDX ASPECT_RATIO_16_9
 #elif defined(PSP) || defined(_3DS) || defined(HAVE_LIBNX) || defined(VITA)
 #define DEFAULT_ASPECT_RATIO_IDX ASPECT_RATIO_CORE
@@ -1046,7 +1049,10 @@
 #define DEFAULT_CONTENT_SHOW_HISTORY true
 #define DEFAULT_CONTENT_SHOW_FAVORITES true
 #define DEFAULT_CONTENT_SHOW_FAVORITES_FIRST false
-#if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
+#if defined(__PS3__)
+/* No pictures to browse on a PS3: no Images tab */
+#define DEFAULT_CONTENT_SHOW_IMAGES false
+#elif defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
 #define DEFAULT_CONTENT_SHOW_IMAGES true
 #endif
 #define DEFAULT_CONTENT_SHOW_MUSIC false
@@ -1054,7 +1060,13 @@
 #define DEFAULT_CONTENT_SHOW_VIDEO true
 #endif
 
+#if defined(__PS3__)
+/* Import Content in the Main Menu: the system lists are seeded (0013),
+ * so it needs no tab of its own among them */
+#define DEFAULT_MENU_CONTENT_SHOW_ADD_ENTRY MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB
+#else
 #define DEFAULT_MENU_CONTENT_SHOW_ADD_ENTRY MENU_ADD_CONTENT_ENTRY_DISPLAY_PLAYLISTS_TAB
+#endif
 
 /* Share 'Import Content' values */
 #if defined(HAVE_NETWORKING)
