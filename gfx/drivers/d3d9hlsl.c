@@ -3305,47 +3305,56 @@ static char *d3d9_hlsl_read_file(const char *path, size_t *out_len)
  * Supports nesting up to 32 levels deep. */
 #define PREPROC_MAX_DEPTH 32
 
-typedef struct {
-   const char *names[64];
-   const char *values[64]; /* NULL = defined but no value (flag only) */
-   unsigned count;
+/* The names defined so far, each with its terminator, one after another */
+typedef struct
+{
+   char  *names;
+   size_t len;
+   size_t cap;
 } preproc_defines_t;
 
-static void preproc_defines_init(preproc_defines_t *d)
+static void preproc_defines_free(preproc_defines_t *d)
 {
-   unsigned i;
-   for (i = 0; i < d->count; i++)
-   {
-      free((void*)d->names[i]);
-      d->names[i] = NULL;
-      d->values[i] = NULL;
-   }
-   d->count = 0;
+   free(d->names);
+   d->names = NULL;
+   d->len   = 0;
+   d->cap   = 0;
 }
 
 static bool preproc_is_defined(const preproc_defines_t *d, const char *name, size_t name_len)
 {
-   unsigned i;
-   for (i = 0; i < d->count; i++)
-      if (strlen(d->names[i]) == name_len && strncmp(d->names[i], name, name_len) == 0)
+   size_t i = 0;
+   while (i < d->len)
+   {
+      size_t _len = strlen(d->names + i);
+      if (_len == name_len && memcmp(d->names + i, name, name_len) == 0)
          return true;
+      i += _len + 1;
+   }
    return false;
 }
 
-
-static void preproc_add_define(preproc_defines_t *d, const char *name, const char *value)
+static void preproc_add_define(preproc_defines_t *d, const char *name, size_t name_len)
 {
-   if (d->count < 64)
+   if (!name_len || preproc_is_defined(d, name, name_len))
+      return;
+   if (d->cap - d->len < name_len + 1)
    {
-      d->names[d->count]  = name;
-      d->values[d->count] = value;
-      d->count++;
+      size_t cap  = (d->cap + name_len + 1) * 2;
+      char *names = (char*)realloc(d->names, cap);
+      if (!names)
+         return;
+      d->names    = names;
+      d->cap      = cap;
    }
+   memcpy(d->names + d->len, name, name_len);
+   d->len            += name_len;
+   d->names[d->len++] = '\0';
 }
 
 static bool d3d9_hlsl_is_ident_char(char c);
 
-static preproc_defines_t s_defines = { {NULL}, {NULL}, 0 };
+static preproc_defines_t s_defines;
 
 static char *d3d9_hlsl_preprocess_includes(
       const char *source, const char *base_dir, unsigned depth)
@@ -3365,10 +3374,16 @@ static char *d3d9_hlsl_preprocess_includes(
    /* Reset defines at the top-level call (depth 0) so each shader
     * file gets a fresh set of preprocessor definitions. */
    if (depth == 0)
-      preproc_defines_init(&s_defines);
+      preproc_defines_free(&s_defines);
 
-   if (!out || depth > 16)
+   if (!out)
+      return NULL;
+   if (depth > 16)
+   {
+      RARCH_WARN("[D3D9 HLSL] Includes nested too deeply in \"%s\".\n", base_dir);
+      out[0] = '\0';
       return out;
+   }
 
    /* Initialize top-level as active */
    cond_active[0] = true;
@@ -3698,16 +3713,7 @@ static char *d3d9_hlsl_preprocess_includes(
 
             /* Mark as defined for #ifdef checks */
             if (*nm_end != '(')
-            {
-               size_t nlen = (size_t)(nm_end - nm);
-               char *name_copy = (char*)malloc(nlen + 1);
-               if (name_copy)
-               {
-                  memcpy(name_copy, nm, nlen);
-                  name_copy[nlen] = '\0';
-                  preproc_add_define(&s_defines, name_copy, NULL);
-               }
-            }
+               preproc_add_define(&s_defines, nm, (size_t)(nm_end - nm));
             /* Line is output below by the regular output path */
          }
 
@@ -3727,30 +3733,30 @@ static char *d3d9_hlsl_preprocess_includes(
                if (name_end && name_end < line_end)
                {
                   char inc_path[PATH_MAX_LENGTH];
-                  char inc_name[PATH_MAX_LENGTH];
                   size_t name_len_n = (size_t)(name_end - name_start);
+                  size_t dir_len;
                   char *inc_src;
 
-                  if (name_len_n >= sizeof(inc_name))
-                     name_len_n = sizeof(inc_name) - 1;
-                  memcpy(inc_name, name_start, name_len_n);
-                  inc_name[name_len_n] = '\0';
-
-                  fill_pathname_join(inc_path, base_dir, inc_name,
-                        sizeof(inc_path));
+                  /* path_basedir() left the separator on @base_dir */
+                  dir_len = strlcpy(inc_path, base_dir, sizeof(inc_path));
+                  if (dir_len >= sizeof(inc_path))
+                     dir_len    = sizeof(inc_path) - 1;
+                  if (name_len_n >= sizeof(inc_path) - dir_len)
+                     name_len_n = sizeof(inc_path) - dir_len - 1;
+                  memcpy(inc_path + dir_len, name_start, name_len_n);
+                  inc_path[dir_len + name_len_n] = '\0';
 
                   inc_src = d3d9_hlsl_read_file(inc_path, NULL);
                   if (!inc_src)
                      RARCH_WARN("[D3D9 HLSL] Could not open include: %s\n", inc_path);
                   if (inc_src)
                   {
-                     char inc_dir[PATH_MAX_LENGTH];
                      char *resolved_inc;
-                     strlcpy(inc_dir, inc_path, sizeof(inc_dir));
-                     path_basedir(inc_dir);
+                     /* Its own includes are found beside it */
+                     path_basedir(inc_path);
 
                      resolved_inc = d3d9_hlsl_preprocess_includes(
-                           inc_src, inc_dir, depth + 1);
+                           inc_src, inc_path, depth + 1);
                      free(inc_src);
 
                      if (resolved_inc)
@@ -3796,6 +3802,9 @@ static char *d3d9_hlsl_preprocess_includes(
 
       p = line_end;
    }
+
+   if (depth == 0)
+      preproc_defines_free(&s_defines);
 
    out[pos] = '\0';
    return out;
@@ -3964,7 +3973,8 @@ static char *d3d9_hlsl_add_struct_semantics(const char *source)
             while (d3d9_hlsl_is_ident_char(*nm_end)) nm_end++;
             nm_len = (size_t)(nm_end - nm);
 
-            if (nm_len == 0) { p++; continue; }
+            /* One without a name is copied as it is */
+            skip   = (nm_len == 0);
             for (i = 0; skip_names[i]; i++)
                if (strlen(skip_names[i]) == nm_len
                      && strncmp(nm, skip_names[i], nm_len) == 0)
@@ -5591,9 +5601,8 @@ static char *d3d9_hlsl_init_vs_output_members(const char *source)
    /* Struct member info */
    struct { const char *name; size_t len; } members[32];
    unsigned member_count = 0;
-   unsigned unassigned_count = 0;
-   char unassigned_buf[2048];
-   size_t upos = 0;
+   unsigned unassigned_count = 0; /* moved to the front of members */
+   size_t added = 0;
 
    if (!mv) return NULL;
 
@@ -5780,12 +5789,9 @@ static char *d3d9_hlsl_init_vs_output_members(const char *source)
          if (!found)
          {
             /* This member is not assigned — add initialization */
-            size_t added = snprintf(unassigned_buf + upos,
-                  sizeof(unassigned_buf) - upos,
-                  "OUT.%.*s = 0;\n",
-                  (int)members[i].len, members[i].name);
-            upos += added;
-            unassigned_count++;
+            members[unassigned_count++] = members[i];
+            added += STRLEN_CONST("OUT.") + members[i].len
+                   + STRLEN_CONST(" = 0;\n");
          }
       }
    }
@@ -5795,23 +5801,30 @@ static char *d3d9_hlsl_init_vs_output_members(const char *source)
    /* Step 6: insert initializations before 'return OUT;' */
    {
       const char *ret_stmt = strstr(func_body_start, "return ");
-      size_t src_len, pre_len, tail_len, new_len;
-      char *out;
+      size_t pre_len, tail_len;
+      unsigned i;
+      char *out, *o;
 
       if (!ret_stmt || ret_stmt >= func_body_end) return NULL;
 
-      src_len = strlen(source);
-      pre_len = (size_t)(ret_stmt - source);
-      tail_len = src_len - pre_len;
-      new_len = src_len + upos;
+      pre_len  = (size_t)(ret_stmt - source);
+      tail_len = strlen(ret_stmt);
 
-      out = (char*)malloc(new_len + 1);
-      if (!out) return NULL;
+      if (!(out = (char*)malloc(pre_len + added + tail_len + 1)))
+         return NULL;
 
       memcpy(out, source, pre_len);
-      memcpy(out + pre_len, unassigned_buf, upos);
-      memcpy(out + pre_len + upos, ret_stmt, tail_len);
-      out[new_len] = '\0';
+      o = out + pre_len;
+      for (i = 0; i < unassigned_count; i++)
+      {
+         memcpy(o, "OUT.", STRLEN_CONST("OUT."));
+         o += STRLEN_CONST("OUT.");
+         memcpy(o, members[i].name, members[i].len);
+         o += members[i].len;
+         memcpy(o, " = 0;\n", STRLEN_CONST(" = 0;\n"));
+         o += STRLEN_CONST(" = 0;\n");
+      }
+      memcpy(o, ret_stmt, tail_len + 1);
       return out;
    }
 }
@@ -5922,7 +5935,8 @@ static char *d3d9_hlsl_convert_macro_loops(const char *source)
                          * NAME(0) NAME(1) ... NAME(N) */
                         int max_seq           = -1;
                         const char *seq_start = NULL, *seq_end_ptr = NULL;
-                        const char *s         = source;
+                        /* The macro's calls come after it */
+                        const char *s         = body_end;
 
                         while (*s)
                         {
@@ -6146,6 +6160,153 @@ static char *d3d9_hlsl_convert_macro_loops(const char *source)
    return NULL; /* No changes */
 }
 
+/* Turns each '#define NAME <number>' that a '#pragma parameter NAME' goes
+ * with into 'uniform float NAME = <number>;'. Takes @resolved and returns
+ * it or what replaces it. */
+static char *d3d9_hlsl_parameters_to_uniforms(char *resolved)
+{
+   char *p = resolved;
+   while ((p = strstr(p, "#pragma parameter")) != NULL)
+   {
+      const char *pp = p + 17; /* skip "#pragma parameter" */
+      const char *name_start, *name_end;
+      size_t name_len;
+
+      /* Check that #pragma is at the start of a line (not commented out).
+       * Scan backwards to the start of the line and check for '//' */
+      {
+         const char *ls = p;
+         bool in_comment = false;
+         while (ls > resolved && ls[-1] != '\n')
+            ls--;
+         /* Check if there's a '//' between line start and #pragma */
+         {
+            const char *sc = ls;
+            while (sc < p)
+            {
+               if (sc[0] == '/' && sc[1] == '/')
+               { in_comment = true; break; }
+               if (*sc != ' ' && *sc != '\t')
+                  break;
+               sc++;
+            }
+         }
+         if (in_comment)
+         {
+            p++;
+            continue;
+         }
+      }
+
+      /* Skip whitespace to get parameter name */
+      while (*pp == ' ' || *pp == '\t') pp++;
+      name_start = pp;
+      while (d3d9_hlsl_is_ident_char(*pp)) pp++;
+      name_end = pp;
+      name_len = (size_t)(name_end - name_start);
+
+      if (name_len > 0 && name_len < 128)
+      {
+         char define_pattern[140];
+         char *def_loc;
+
+         /* Build pattern: "#define NAME " (with trailing space) */
+         snprintf(define_pattern, sizeof(define_pattern),
+               "#define %.*s ", (int)name_len, name_start);
+
+         /* Search for matching #define */
+         def_loc = strstr(resolved, define_pattern);
+         if (!def_loc)
+         {
+            /* Try with tab separator */
+            snprintf(define_pattern, sizeof(define_pattern),
+                  "#define %.*s\t", (int)name_len, name_start);
+            def_loc = strstr(resolved, define_pattern);
+         }
+
+         if (def_loc)
+         {
+            /* Found "#define NAME <value>".
+             * Extract the value (rest of line). */
+            const char *val_start;
+            const char *val_end;
+            const char *def_line_end;
+            size_t def_line_len, repl_len, old_len, tail_len;
+
+            /* Find end of #define line */
+            def_line_end = def_loc;
+            while (*def_line_end && *def_line_end != '\n'
+                  && *def_line_end != '\r')
+               def_line_end++;
+
+            def_line_len = (size_t)(def_line_end - def_loc);
+
+            /* Extract value: skip "#define NAME " to get value part */
+            val_start = def_loc + strlen(define_pattern);
+            /* Trim leading whitespace from value */
+            while (val_start < def_line_end
+                  && (*val_start == ' ' || *val_start == '\t'))
+               val_start++;
+            val_end = def_line_end;
+            /* Strip // comment from value */
+            {
+               const char *cmt = val_start;
+               while (cmt < val_end - 1)
+               {
+                  if (cmt[0] == '/' && cmt[1] == '/')
+                  { val_end = cmt; break; }
+                  cmt++;
+               }
+            }
+            /* Trim trailing whitespace */
+            while (val_end > val_start
+                  && (val_end[-1] == ' ' || val_end[-1] == '\t'))
+               val_end--;
+
+            if (val_end > val_start)
+            {
+               /* The line becomes "uniform float NAME = VALUE;" */
+               size_t val_len = (size_t)(val_end - val_start);
+               size_t def_off = (size_t)(def_loc - resolved);
+               char *new_buf;
+               repl_len       = STRLEN_CONST("uniform float ") + name_len
+                     + STRLEN_CONST(" = ") + val_len + 1;
+               old_len        = strlen(resolved);
+               tail_len       = old_len - def_off - def_line_len;
+
+               if ((new_buf = (char*)malloc(def_off + repl_len + tail_len + 1)))
+               {
+                  char *o = new_buf;
+                  memcpy(o, resolved, def_off);
+                  o += def_off;
+                  memcpy(o, "uniform float ", STRLEN_CONST("uniform float "));
+                  o += STRLEN_CONST("uniform float ");
+                  memcpy(o, name_start, name_len);
+                  o += name_len;
+                  memcpy(o, " = ", STRLEN_CONST(" = "));
+                  o += STRLEN_CONST(" = ");
+                  memcpy(o, val_start, val_len);
+                  o += val_len;
+                  *o++ = ';';
+                  memcpy(o, def_line_end, tail_len + 1);
+                  free(resolved);
+                  resolved = new_buf;
+                  /* Reset p to continue scanning in new buffer */
+                  p = resolved;
+                  continue;
+               }
+            }
+         }
+      }
+
+      /* Advance past this #pragma line */
+      while (*p && *p != '\n') p++;
+      if (*p) p++;
+   }
+
+   return resolved;
+}
+
 /* Load a shader from file AND populate pass_data with CTAB info.
  * Reads the shader source, preprocesses #include directives,
  * fixes Cg-isms, then compiles via d3d_compile. */
@@ -6201,163 +6362,7 @@ static bool d3d9_hlsl_load_program_from_file_ex(
     * '#define NAME <number>' and replace it with
     * 'uniform float NAME = <number>;'  so D3DCompile creates a real
     * uniform that appears in the CTAB and can be set at runtime. */
-   {
-      char *p = resolved;
-      while ((p = strstr(p, "#pragma parameter")) != NULL)
-      {
-         const char *pp = p + 17; /* skip "#pragma parameter" */
-         const char *name_start, *name_end;
-         size_t name_len;
-
-         /* Check that #pragma is at the start of a line (not commented out).
-          * Scan backwards to the start of the line and check for '//' */
-         {
-            const char *ls = p;
-            bool in_comment = false;
-            while (ls > resolved && ls[-1] != '\n')
-               ls--;
-            /* Check if there's a '//' between line start and #pragma */
-            {
-               const char *sc = ls;
-               while (sc < p)
-               {
-                  if (sc[0] == '/' && sc[1] == '/')
-                  { in_comment = true; break; }
-                  if (*sc != ' ' && *sc != '\t')
-                     break;
-                  sc++;
-               }
-            }
-            if (in_comment)
-            {
-               p++;
-               continue;
-            }
-         }
-
-         /* Skip whitespace to get parameter name */
-         while (*pp == ' ' || *pp == '\t') pp++;
-         name_start = pp;
-         while (d3d9_hlsl_is_ident_char(*pp)) pp++;
-         name_end = pp;
-         name_len = (size_t)(name_end - name_start);
-
-         if (name_len > 0 && name_len < 128)
-         {
-            char name_buf[128];
-            char define_pattern[140];
-            char *def_loc;
-
-            memcpy(name_buf, name_start, name_len);
-            name_buf[name_len] = '\0';
-
-            /* Build pattern: "#define NAME " (with trailing space) */
-            snprintf(define_pattern, sizeof(define_pattern),
-                  "#define %s ", name_buf);
-
-            /* Search for matching #define */
-            def_loc = strstr(resolved, define_pattern);
-            if (!def_loc)
-            {
-               /* Try with tab separator */
-               snprintf(define_pattern, sizeof(define_pattern),
-                     "#define %s\t", name_buf);
-               def_loc = strstr(resolved, define_pattern);
-            }
-
-            if (def_loc)
-            {
-               /* Found "#define NAME <value>".
-                * Extract the value (rest of line). */
-               const char *val_start;
-               const char *val_end;
-               const char *def_line_end;
-               char replacement[256];
-               size_t def_line_len, repl_len, old_len, tail_len;
-
-               /* Find end of #define line */
-               def_line_end = def_loc;
-               while (*def_line_end && *def_line_end != '\n'
-                     && *def_line_end != '\r')
-                  def_line_end++;
-
-               def_line_len = (size_t)(def_line_end - def_loc);
-
-               /* Extract value: skip "#define NAME " to get value part */
-               val_start = def_loc + strlen(define_pattern);
-               /* Trim leading whitespace from value */
-               while (val_start < def_line_end
-                     && (*val_start == ' ' || *val_start == '\t'))
-                  val_start++;
-               val_end = def_line_end;
-               /* Strip // comment from value */
-               {
-                  const char *cmt = val_start;
-                  while (cmt < val_end - 1)
-                  {
-                     if (cmt[0] == '/' && cmt[1] == '/')
-                     { val_end = cmt; break; }
-                     cmt++;
-                  }
-               }
-               /* Trim trailing whitespace */
-               while (val_end > val_start
-                     && (val_end[-1] == ' ' || val_end[-1] == '\t'))
-                  val_end--;
-
-               if (val_end > val_start)
-               {
-                  char val_buf[64];
-                  size_t val_len = (size_t)(val_end - val_start);
-                  if (val_len >= sizeof(val_buf))
-                     val_len = sizeof(val_buf) - 1;
-                  memcpy(val_buf, val_start, val_len);
-                  val_buf[val_len] = '\0';
-
-                  /* Build replacement: "uniform float NAME = VALUE;" */
-                  repl_len = snprintf(replacement, sizeof(replacement),
-                        "uniform float %s = %s;", name_buf, val_buf);
-
-                  /* Replace the #define line in-place */
-                  old_len = strlen(resolved);
-                  tail_len = old_len - (size_t)(def_loc - resolved) - def_line_len;
-
-                  if (repl_len <= def_line_len)
-                  {
-                     /* Replacement fits — copy in place + shift tail */
-                     memcpy(def_loc, replacement, repl_len);
-                     memmove(def_loc + repl_len,
-                           def_loc + def_line_len, tail_len + 1);
-                  }
-                  else
-                  {
-                     /* Replacement is longer — realloc */
-                     size_t new_len = old_len - def_line_len + repl_len;
-                     size_t def_off = (size_t)(def_loc - resolved);
-                     char *new_buf  = (char*)malloc(new_len + 1);
-                     if (new_buf)
-                     {
-                        memcpy(new_buf, resolved, def_off);
-                        memcpy(new_buf + def_off, replacement, repl_len);
-                        memcpy(new_buf + def_off + repl_len,
-                              resolved + def_off + def_line_len,
-                              tail_len + 1);
-                        free(resolved);
-                        resolved = new_buf;
-                        /* Reset p to continue scanning in new buffer */
-                        p = resolved;
-                        continue;
-                     }
-                  }
-               }
-            }
-         }
-
-         /* Advance past this #pragma line */
-         while (*p && *p != '\n') p++;
-         if (*p) p++;
-      }
-   }
+   resolved = d3d9_hlsl_parameters_to_uniforms(resolved);
 
    /* Add semantics to struct members that lack them.
     * Many Cg shaders define structs without HLSL semantics

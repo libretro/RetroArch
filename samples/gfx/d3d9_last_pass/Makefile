@@ -1,7 +1,8 @@
 # The preset setup of gfx/drivers/d3d9hlsl.c and gfx/drivers/d3d9cg.c:
 # each test includes its driver source and d3d9_last_pass_cases.h, which
 # holds the scripted preset loader and the cases the two drivers must
-# decide alike.  d3d9hlsl_cg_fixup_test covers the former's Cg rewrite.
+# decide alike.  d3d9hlsl_cg_fixup_test and d3d9hlsl_source_passes_test
+# cover the former's Cg rewrite.
 # The rest of the frontend is stubbed in stubs.c.  Direct3D
 # 9 is Windows-only, so this builds with mingw-w64 (cross, or MSYS2 on
 # Windows) and runs there or under Wine.
@@ -16,7 +17,7 @@ endif
 CC := $(CROSS)gcc
 
 TARGETS := d3d9hlsl_last_pass_test.exe d3d9cg_last_pass_test.exe \
-	d3d9hlsl_cg_fixup_test.exe
+	d3d9hlsl_cg_fixup_test.exe d3d9hlsl_source_passes_test.exe
 
 CORE_DIR          := ../../..
 LIBRETRO_COMM_DIR := $(CORE_DIR)/libretro-common
@@ -38,11 +39,15 @@ d3d9hlsl_last_pass_test.exe: d3d9hlsl_last_pass_test.o stubs_hlsl.o $(COMPAT_OBJ
 d3d9hlsl_cg_fixup_test.exe: d3d9hlsl_cg_fixup_test.o stubs_hlsl.o $(COMPAT_OBJ) $(MEMALIGN_OBJ)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
+d3d9hlsl_source_passes_test.exe: d3d9hlsl_source_passes_test.o stubs_hlsl.o $(COMPAT_OBJ) $(MEMALIGN_OBJ)
+	$(CC) -o $@ $^ $(LDFLAGS)
+
 d3d9cg_last_pass_test.exe: d3d9cg_last_pass_test.o stubs_cg.o $(COMPAT_OBJ) $(MEMALIGN_OBJ)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
 d3d9hlsl_last_pass_test.o: $(CORE_DIR)/gfx/drivers/d3d9hlsl.c d3d9_last_pass_cases.h
 d3d9hlsl_cg_fixup_test.o: $(CORE_DIR)/gfx/drivers/d3d9hlsl.c
+d3d9hlsl_source_passes_test.o: $(CORE_DIR)/gfx/drivers/d3d9hlsl.c
 d3d9cg_last_pass_test.o: $(CORE_DIR)/gfx/drivers/d3d9cg.c d3d9_last_pass_cases.h
 
 stubs_hlsl.o: stubs.c
