@@ -101,6 +101,12 @@ static bool multiman_detected  = false;
 
 #ifndef IS_SALAMANDER
 static enum frontend_fork ps3_fork_mode = FRONTEND_FORK_NONE;
+/* This SELF's own path, from the argv the system started it with. When
+ * content is passed, task_content swaps argv for its own list, whose
+ * argv[0] is not a path, before process_args runs; RARCH_PATH_CORE then
+ * kept the salamander config's core, and a netplay fork restarted into
+ * that core instead of this one. */
+static char ps3_self_path[PATH_MAX_LENGTH];
 
 static void frontend_ps3_shutdown(bool unused)
 {
@@ -367,6 +373,12 @@ static void frontend_ps3_get_env(int *argc, char *argv[],
 #if defined(HAVE_LOGGER)
    logger_init();
 #endif
+#endif
+
+#ifndef IS_SALAMANDER
+   if (!*ps3_self_path && *argc >= 1 && argv && argv[0] && *argv[0]
+         && path_is_valid(argv[0]))
+      strlcpy(ps3_self_path, argv[0], sizeof(ps3_self_path));
 #endif
 
 #ifdef __PSL1GHT__
@@ -794,7 +806,9 @@ static void frontend_ps3_process_args(int *argc, char *argv[])
     * it loads on first boot, so we make sure
     * active core path is set here. */
 
-   if (*argc >= 1)
+   if (*ps3_self_path)
+      path_set(RARCH_PATH_CORE, ps3_self_path);
+   else if (*argc >= 1 && argv && argv[0])
    {
       char path[PATH_MAX_LENGTH] = {0};
       strlcpy(path, argv[0], sizeof(path));

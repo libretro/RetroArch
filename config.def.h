@@ -1705,7 +1705,13 @@
 #define DEFAULT_NETPLAY_SHOW_PASSWORDED           true
 
 /* Publicly announce netplay */
+#if defined(__PS3__)
+/* Off on the PS3: hosting is meant for a home network first, and a room
+ * should only reach the public lobby when the player asks for it. */
+#define DEFAULT_NETPLAY_PUBLIC_ANNOUNCE false
+#else
 #define DEFAULT_NETPLAY_PUBLIC_ANNOUNCE true
+#endif
 
 /* Start netplay in spectator mode */
 #define DEFAULT_NETPLAY_START_AS_SPECTATOR false
