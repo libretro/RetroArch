@@ -1137,8 +1137,48 @@ static void test_stack_stereo_preset_gen_and_gate(void)
    CHECK(published[0] == 4);
 }
 
+static void test_member_projection(void)
+{
+   static const float xy[4][2] = {{1,0}, {0,1}, {-1,0}, {0,-1}};
+   gl3_t gl = {0};
+   video_views_placement_t p = {0};
+   float expected[16], scratch[16];
+   unsigned bottom, turn, i;
+   video_mvp_unit(gl.mvp_no_rot.data, 0);
+   video_mvp_unit(gl.mvp_no_rot_yflip.data, 1);
+   for (bottom = 0; bottom < 2; bottom++)
+   {
+      const float *base = bottom
+         ? gl.mvp_no_rot.data : gl.mvp_no_rot_yflip.data;
+      CHECK(gl3_views_turn_mvp(&gl, 0, bottom) == base);
+      for (turn = 0; turn < 4; turn++)
+      {
+         float c = xy[turn][0], s = xy[turn][1];
+         const float *mvp;
+         p.flags = VIDEO_VIEWS_PLACEMENT_TURN_BITS(turn);
+         mvp = gl3_views_member_mvp(&gl, &p, bottom, scratch);
+         CHECK(mvp == gl3_views_turn_mvp(&gl, turn + 4, bottom));
+         video_mvp_affine(expected, base, c, -s, s, c, 0, 0, 1);
+         for (i = 0; i < 16; i++)
+            CHECK(mvp[i] == expected[i]);
+
+         p.flags |= VIDEO_VIEWS_PLACEMENT_CUT;
+         p.src.width = 0.5f;
+         p.src.height = 0.25f;
+         p.src.x = 0.125f;
+         p.src.y = 0.125f;
+         mvp = gl3_views_member_mvp(&gl, &p, bottom, scratch);
+         CHECK(mvp == scratch);
+         video_mvp_affine(expected, base, 2*c, -2*s, 4*s, 4*c, 0.5f, -2, 1);
+         for (i = 0; i < 16; i++)
+            CHECK(mvp[i] == expected[i]);
+      }
+   }
+}
+
 int main(void)
 {
+   test_member_projection();
    test_direct();
    test_repeat_same();
    test_repeat_changed();

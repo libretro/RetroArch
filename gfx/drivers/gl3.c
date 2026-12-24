@@ -8237,34 +8237,52 @@ static void gl3_views_draw_pass(gl3_t *gl, const struct gl3_views_draw *d,
    gl3_filter_chain_set_scissor(fc, NULL);
 }
 
+/* Quarter turns of the unit projection, with the source Y flip
+ * applied before rotation. Keep the driver's existing upright pair. */
+static const float *gl3_views_turn_mvp(const gl3_t *gl, unsigned turn,
+      bool bottom_up)
+{
+   static const float rotated[2][3][16] = {
+      {
+         { 0, 2,0,0,  2, 0,0,0,  0,0,-1,0, -1,-1,0,1 },
+         {-2, 0,0,0,  0, 2,0,0,  0,0,-1,0,  1,-1,0,1 },
+         { 0,-2,0,0, -2, 0,0,0,  0,0,-1,0,  1, 1,0,1 }
+      },
+      {
+         { 0, 2,0,0, -2, 0,0,0,  0,0,-1,0,  1,-1,0,1 },
+         {-2, 0,0,0,  0,-2,0,0,  0,0,-1,0,  1, 1,0,1 },
+         { 0,-2,0,0,  2, 0,0,0,  0,0,-1,0, -1, 1,0,1 }
+      }
+   };
+   turn &= 3u;
+   if (turn)
+      return rotated[bottom_up ? 1 : 0][turn - 1];
+   return bottom_up ? gl->mvp_no_rot.data : gl->mvp_no_rot_yflip.data;
+}
+
 /* The cut describes a rectangle after the turn, in normalized units. */
-static void gl3_views_member_mvp(const gl3_t *gl,
+static const float *gl3_views_member_mvp(const gl3_t *gl,
       const video_views_placement_t *p, bool bottom_up,
-      math_matrix_4x4 *mvp)
+      float *scratch)
 {
    static const float turn_xy[4][2] = {
       { 1.0f, 0.0f }, { 0.0f, 1.0f }, { -1.0f, 0.0f }, { 0.0f, -1.0f }
    };
    unsigned turn               = VIDEO_VIEWS_PLACEMENT_TURN(p->flags);
-   float t00                   = turn_xy[turn][0];
-   float t01                   = -turn_xy[turn][1];
-   float t03                   = 0.0f;
-   float t10                   = turn_xy[turn][1];
-   float t11                   = turn_xy[turn][0];
-   float t13                   = 0.0f;
-   const math_matrix_4x4 *base = bottom_up
-      ? &gl->mvp_no_rot : &gl->mvp_no_rot_yflip;
-   if (p->flags & VIDEO_VIEWS_PLACEMENT_CUT)
+   if (!(p->flags & VIDEO_VIEWS_PLACEMENT_CUT))
+      return gl3_views_turn_mvp(gl, turn, bottom_up);
    {
-      t00 /= p->src.width;
-      t01 /= p->src.width;
-      t10 /= p->src.height;
-      t11 /= p->src.height;
-      t03  = (1.0f - 2.0f * p->src.x) / p->src.width - 1.0f;
-      t13  = (2.0f * p->src.y - 1.0f) / p->src.height + 1.0f;
+      float c = turn_xy[turn][0];
+      float s = turn_xy[turn][1];
+      const float *base = bottom_up
+         ? gl->mvp_no_rot.data : gl->mvp_no_rot_yflip.data;
+      video_mvp_affine(scratch, base,
+            c / p->src.width, -s / p->src.width,
+            s / p->src.height, c / p->src.height,
+            (1.0f - 2.0f * p->src.x) / p->src.width - 1.0f,
+            (2.0f * p->src.y - 1.0f) / p->src.height + 1.0f, 1);
    }
-   video_mvp_affine(mvp->data, base->data,
-         t00, t01, t10, t11, t03, t13, 1);
+   return scratch;
 }
 
 static void gl3_views_compose_draw(gl3_t *gl, GLuint target,
@@ -8379,7 +8397,8 @@ static void gl3_views_compose(gl3_t *gl,
    const struct gl3_filter_chain_texture *src_tex;
    struct retro_video_view whole;
    const struct retro_video_view *src_view;
-   math_matrix_4x4 mvp;
+   float scratch[16];
+   const float *mvp;
    struct gl3_viewport vp, sc;
    float opts[4];
 
@@ -8388,7 +8407,7 @@ static void gl3_views_compose(gl3_t *gl,
 
    gl3_views_vp(dst, d->target_height, &vp);
    gl3_views_vp(cut, d->target_height, &sc);
-   gl3_views_member_mvp(gl, p, src_bottom_up, &mvp);
+   mvp = gl3_views_member_mvp(gl, p, src_bottom_up, scratch);
 
    if (fc)
    {
@@ -8403,9 +8422,9 @@ static void gl3_views_compose(gl3_t *gl,
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
          gl3_filter_chain_set_scissor(fc, &sc);
          if (draw_again)
-            gl3_filter_chain_build_viewport_pass_again(fc, &vp, mvp.data);
+            gl3_filter_chain_build_viewport_pass_again(fc, &vp, mvp);
          else
-            gl3_filter_chain_build_viewport_pass(fc, &vp, mvp.data);
+            gl3_filter_chain_build_viewport_pass(fc, &vp, mvp);
          gl3_filter_chain_set_scissor(fc, NULL);
          if (member)
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -8427,9 +8446,9 @@ static void gl3_views_compose(gl3_t *gl,
          glDisable(GL_SCISSOR_TEST);
          gl3_filter_chain_set_scissor(fc, &mv);
          if (draw_again)
-            gl3_filter_chain_build_viewport_pass_again(fc, &mv, mvp.data);
+            gl3_filter_chain_build_viewport_pass_again(fc, &mv, mvp);
          else
-            gl3_filter_chain_build_viewport_pass(fc, &mv, mvp.data);
+            gl3_filter_chain_build_viewport_pass(fc, &mv, mvp);
          gl3_filter_chain_set_scissor(fc, NULL);
       }
       tex.image          = gl->views.member.tex;
@@ -8487,7 +8506,7 @@ static void gl3_views_compose(gl3_t *gl,
          : (float)(image && (map->image_argb & (1u << p->view)));
       opts[3] = !nearest;
       gl3_views_compose_draw(gl, d->target, src_tex, src_view,
-            src_bottom_up, &vp, &sc, mvp.data, !nearest, opts);
+            src_bottom_up, &vp, &sc, mvp, !nearest, opts);
       return;
    }
 
@@ -8499,7 +8518,7 @@ static void gl3_views_compose(gl3_t *gl,
    else
       glDisable(GL_BLEND);
    gl3_stock_rect_draw(gl, src_tex, src_view, src_bottom_up,
-         &vp, &sc, mvp.data, !nearest);
+         &vp, &sc, mvp, !nearest);
 }
 
 /* The draws that follow at @alpha, by a constant blend the shaders' own
@@ -9037,22 +9056,6 @@ static void gl3_xr_forget(gl3_t *gl, unsigned s, bool yield)
    memset(&gl->xr.shown[s], 0, sizeof(gl->xr.shown[s]));
 }
 
-static void gl3_xr_turn_mvp(const gl3_t *gl, unsigned turn, bool bottom_up,
-      math_matrix_4x4 *mvp)
-{
-   static const float turn_xy[4][2] = {
-      { 1.0f, 0.0f }, { 0.0f, 1.0f }, { -1.0f, 0.0f }, { 0.0f, -1.0f }
-   };
-   float t00                   = turn_xy[turn & 3u][0];
-   float t01                   = -turn_xy[turn & 3u][1];
-   float t10                   = turn_xy[turn & 3u][1];
-   float t11                   = turn_xy[turn & 3u][0];
-   const math_matrix_4x4 *base = bottom_up
-      ? &gl->mvp_no_rot : &gl->mvp_no_rot_yflip;
-   video_mvp_affine(mvp->data, base->data,
-         t00, t01, t10, t11, 0, 0, 1);
-}
-
 static gl3_filter_chain_t *gl3_xr_stack_chain(const gl3_t *gl,
       unsigned screen, bool image, bool blank, uintptr_t image_tex,
       int view, gl3_filter_chain_t **chains)
@@ -9076,14 +9079,14 @@ static void gl3_xr_draw_member(gl3_t *gl, const video_views_map_t *map,
    struct gl3_filter_chain_texture tex;
    struct retro_video_view whole;
    struct gl3_viewport vp;
-   math_matrix_4x4 mvp;
+   const float *mvp;
    bool bottom_up = !image && !blank
       && (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT) != 0;
    bool nearest   = (gl->xr.nearest & (1u << screen)) != 0;
    float opts[4];
 
    gl3_views_vp(dst, target_height, &vp);
-   gl3_xr_turn_mvp(gl, turn, bottom_up, &mvp);
+   mvp = gl3_views_turn_mvp(gl, turn, bottom_up);
 
    if (fc)
    {
@@ -9112,11 +9115,11 @@ static void gl3_xr_draw_member(gl3_t *gl, const video_views_map_t *map,
          glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
          gl3_filter_chain_set_scissor(fc, &vp);
          if (replay)
-            gl3_filter_chain_build_viewport_pass_replay(fc, &vp, mvp.data);
+            gl3_filter_chain_build_viewport_pass_replay(fc, &vp, mvp);
          else if (again)
-            gl3_filter_chain_build_viewport_pass_again(fc, &vp, mvp.data);
+            gl3_filter_chain_build_viewport_pass_again(fc, &vp, mvp);
          else
-            gl3_filter_chain_build_viewport_pass(fc, &vp, mvp.data);
+            gl3_filter_chain_build_viewport_pass(fc, &vp, mvp);
          gl3_filter_chain_set_scissor(fc, NULL);
          glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
          return;
@@ -9134,11 +9137,11 @@ static void gl3_xr_draw_member(gl3_t *gl, const video_views_map_t *map,
          glDisable(GL_SCISSOR_TEST);
          gl3_filter_chain_set_scissor(fc, &mv);
          if (replay)
-            gl3_filter_chain_build_viewport_pass_replay(fc, &mv, mvp.data);
+            gl3_filter_chain_build_viewport_pass_replay(fc, &mv, mvp);
          else if (again)
-            gl3_filter_chain_build_viewport_pass_again(fc, &mv, mvp.data);
+            gl3_filter_chain_build_viewport_pass_again(fc, &mv, mvp);
          else
-            gl3_filter_chain_build_viewport_pass(fc, &mv, mvp.data);
+            gl3_filter_chain_build_viewport_pass(fc, &mv, mvp);
          gl3_filter_chain_set_scissor(fc, NULL);
       }
       tex.image          = gl->views.member.tex;
@@ -9204,13 +9207,13 @@ static void gl3_xr_draw_member(gl3_t *gl, const video_views_map_t *map,
    opts[3]            = blank ? 0.0f : (float)!nearest;
    if (gl->pipelines.views_compose)
       gl3_views_compose_draw(gl, gl->xr.fbo, &tex, &whole, bottom_up,
-            &vp, &vp, mvp.data, !blank && !nearest, opts);
+            &vp, &vp, mvp, !blank && !nearest, opts);
    else if (!layer && gl->pipelines.stock_rect)
    {
       glBindFramebuffer(GL_FRAMEBUFFER, gl->xr.fbo);
       glDisable(GL_BLEND);
       gl3_stock_rect_draw(gl, &tex, &whole, bottom_up, &vp, &vp,
-            mvp.data, !blank && !nearest);
+            mvp, !blank && !nearest);
    }
 }
 
