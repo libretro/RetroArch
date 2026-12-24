@@ -56,6 +56,15 @@ jobs:
         name: PyroWave-Metal-native-validation
         path: pyrowave-metal-native.log
 
+  rslc-air:
+    name: Metal loads and draws rslc's AIR
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v6
+    - name: Each stage from its .metallib and from its source
+      run: make -C libretro-common/samples/gfx/rslc_air check check-native
+
   build:
     runs-on: macos-latest
     timeout-minutes: 60

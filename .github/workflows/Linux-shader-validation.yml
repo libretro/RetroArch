@@ -56,3 +56,8 @@ jobs:
           command -v spirv-val
           command -v glslangValidator
           make check SANITIZER=address,undefined
+
+      - name: Read the Metal bitcode with LLVM
+        timeout-minutes: 3
+        working-directory: libretro-common/samples/gfx/rslc_air
+        run: make check-llvm

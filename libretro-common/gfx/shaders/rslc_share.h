@@ -329,6 +329,18 @@ enum rslc_tkind
       || ((k) >= RSLC_TY_SAMPLER2DARRAY && (k) <= RSLC_TY_SAMPLERBUFFER) \
       || (k) == RSLC_TY_SAMPLERX)
 
+/* The destinations this build can be asked for. */
+#ifdef RSLC_AIR
+#define RSLC_DST_IS_AIR(dst) ((dst) == RSLC_DST_AIR)
+#else
+#define RSLC_DST_IS_AIR(dst) 0
+#endif
+#ifdef RSLC_EXTENDED
+#define RSLC_DST_KNOWN(dst) ((dst) <= RSLC_DST_DXIL || RSLC_DST_IS_AIR(dst))
+#else
+#define RSLC_DST_KNOWN(dst) ((dst) <= RSLC_DST_REFLECT || RSLC_DST_IS_AIR(dst))
+#endif
+
 struct rslc_type;
 
 struct rslc_field
@@ -889,6 +901,9 @@ bool rslc_front_parse(struct rslc_ctx *c, const char *src, size_t len);
 bool  rslc_front_compile(struct rslc_ctx *c, const char *src, size_t len);
 bool  rslc_emit_dst(struct rslc_ctx *c, struct rslc_result *result);
 bool  rslc_emit_text(struct rslc_ctx *c, struct rslc_result *result);
+#ifdef RSLC_AIR
+bool  rslc_emit_air(struct rslc_ctx *c, struct rslc_result *result);    /* rslc_air.c */
+#endif
 #ifdef RSLC_EXTENDED
 bool  rslc_emit_dxbc(struct rslc_ctx *c, struct rslc_result *result);   /* rslc_dxbc.c */
 void  rslc_dx_checksum(uint8_t *dxbc, uint32_t size);                    /* rslc_dxbc.c */

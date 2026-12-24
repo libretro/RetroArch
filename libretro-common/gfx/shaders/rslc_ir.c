@@ -585,11 +585,7 @@ bool rslc_ctx_init(struct rslc_ctx *c, const struct rslc_opts *opts,
       rslc_err(c, "unknown stage", NULL, 0);
       return false;
    }
-#ifdef RSLC_EXTENDED
-   if (opts->dst > RSLC_DST_DXIL)
-#else
-   if (opts->dst > RSLC_DST_REFLECT)
-#endif
+   if (!RSLC_DST_KNOWN(opts->dst))
    {
       rslc_err(c, "unknown destination", NULL, 0);
       return false;
@@ -887,9 +883,9 @@ bool rslc_blob_open(void *blob, size_t len, struct rslc_result *result)
          || !rslc_blob_range_ok(h->payload_off, 1, h->payload_len, h->total_len))
       return false;
 #ifdef RSLC_EXTENDED
-   if (h->stage > RSLC_STAGE_COMPUTE || h->dst > RSLC_DST_DXIL)
+   if (h->stage > RSLC_STAGE_COMPUTE || !RSLC_DST_KNOWN(h->dst))
 #else
-   if (h->stage > RSLC_STAGE_FRAGMENT || h->dst > RSLC_DST_REFLECT)
+   if (h->stage > RSLC_STAGE_FRAGMENT || !RSLC_DST_KNOWN(h->dst))
 #endif
       return false;
 
@@ -928,6 +924,9 @@ bool rslc_blob_open(void *blob, size_t len, struct rslc_result *result)
 #ifdef RSLC_EXTENDED
       case RSLC_DST_DXBC:
       case RSLC_DST_DXIL:
+#endif
+#ifdef RSLC_AIR
+      case RSLC_DST_AIR:
 #endif
          if (h->payload_len & 3)
             return false;
@@ -5786,6 +5785,10 @@ bool rslc_emit_dst(struct rslc_ctx *c, struct rslc_result *result)
 #else
          return rslc_emit_dxbc(c, result);
 #endif
+#endif
+#ifdef RSLC_AIR
+      case RSLC_DST_AIR:
+         return rslc_emit_air(c, result);
 #endif
       default:
          break;
