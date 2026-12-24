@@ -1225,7 +1225,8 @@
 #define DEFAULT_OVERLAY_ABXY_METHOD 0
 #define DEFAULT_OVERLAY_CONTACT_SCALE 100
 
-#ifdef HAVE_LIBNX
+/* The PS3 pad driver already puts the console's enter button on OK */
+#if defined(HAVE_LIBNX) || defined(__PS3__)
 #define DEFAULT_MENU_SWAP_OK_CANCEL_BUTTONS false
 #else
 #define DEFAULT_MENU_SWAP_OK_CANCEL_BUTTONS true
