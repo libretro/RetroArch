@@ -12775,7 +12775,10 @@ static int ozone_menu_entry_action(
       {
          ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
          if (action == MENU_ACTION_LEFT && p->focus)
+         {
+            ozone_start_cursor_wiggle(ozone, MENU_ACTION_LEFT);
             return 0;
+         }
          if (!p->focus)
          {
             p->focus = true;
