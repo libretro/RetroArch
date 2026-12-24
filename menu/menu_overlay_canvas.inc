@@ -135,7 +135,7 @@ static struct
    bool apply;
    retro_time_t touch_start;
    uint32_t touch_pos;
-   bool touching, right_held, gesture, choosing;
+   bool touching, right_held, gesture, choosing, renaming;
    unsigned press_dims;
    bool marquee;
    float box[4];
@@ -214,6 +214,7 @@ static void overlay_canvas_close(void)
    retro_atomic_fetch_and_int(&canvas_visible, ~1);
    overlay_canvas_stop_drag();
    overlay_canvas.context.open = false;
+   overlay_canvas.renaming = false;
 #ifdef HAVE_RQR
    overlay_canvas_qr_end();
 #endif
@@ -911,7 +912,7 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
 #endif
    if (ctx->pages)
       rows = overlay_canvas_page_rows(ctx) + 1 + (ctx->page_count > CANVAS_PAGE_ROWS)
-            + (ctx->linking ? 0 : 1 + (ctx->page_count > 1) + ctx->can_link + 2 * ctx->linked);
+            + (ctx->linking ? 0 : 2 + (ctx->page_count > 1) + ctx->can_link + 2 * ctx->linked);
    /* Keep finger-sized rows on small screens without scaling the
     * whitespace to a fixed fraction of a desktop or TV display. */
    panel->row = MAX(44, sheet ? w / 9 : MIN(w, h) / 20);
@@ -982,6 +983,8 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
          if (!focus--)
             return MSG_OVERLAY_EDIT_UNLINK_PAGE;
       }
+      if (!focus--)
+         return MSG_OVERLAY_EDIT_RENAME_PAGE;
       if (!focus)
          return MSG_OVERLAY_EDIT_DUPLICATE_PAGE;
       if (focus == 1 && ctx->page_count > 1)
@@ -1174,6 +1177,22 @@ static bool overlay_canvas_compare(unsigned index, const struct canvas_view *vie
 #include "menu_overlay_qr.inc"
 #endif
 
+static void overlay_canvas_rename_done(void *userdata, const char *name)
+{
+   if (overlay_canvas.renaming && name && *name)
+   {
+      if (overlay_editor_rename_page(name))
+         menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+      else
+      {
+         const char *msg = msg_hash_to_str(MSG_OVERLAY_EDIT_INVALID_PAGE_NAME);
+         runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      }
+   }
+   menu_input_dialog_end();
+}
+
 static void overlay_canvas_input(struct menu_state *menu_st,
       enum menu_action action, unsigned dims)
 {
@@ -1196,6 +1215,18 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    struct canvas_context *ctx = &overlay_canvas.context;
    bool delete_down = (menu_st->legend_keys & (1u << RETRO_DEVICE_ID_JOYPAD_Y)) != 0;
    menu_st->overlay_clip_keys = 0;
+   if (overlay_canvas.renaming)
+   {
+      overlay_canvas.pressed = down;
+      overlay_canvas.right_held = right_down;
+      overlay_canvas.delete_held = delete_down;
+      if (!menu_input_dialog_get_display_kb())
+      {
+         overlay_canvas.renaming = false;
+         overlay_canvas_publish();
+      }
+      return;
+   }
    /* The save task owns the document. Keep the published frame visible
     * and consume held buttons until the document returns. */
    if (overlay_editor_busy())
@@ -1310,6 +1341,21 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          return;
       }
 #endif
+      if (choice == MSG_OVERLAY_EDIT_RENAME_PAGE)
+      {
+         menu_input_ctx_line_t line = {0};
+         line.label = msg_hash_to_str(choice);
+         line.initial_text = overlay_editor_page_name();
+         line.text_type = MENU_INPUT_DIALOG_KB_TYPE_TEXT;
+         line.dialog_type = MENU_INPUT_DIALOG_TYPE_EDIT;
+         line.cb = overlay_canvas_rename_done;
+         overlay_canvas.renaming = true;
+         if (menu_input_dialog_start(&line))
+            retro_atomic_fetch_and_int(&canvas_visible, ~1);
+         else
+            overlay_canvas.renaming = false;
+         return;
+      }
       if (choice == MSG_OVERLAY_EDIT_PAGE || choice == MSG_OVERLAY_EDIT_DUPLICATE_PAGE
             || choice == MSG_OVERLAY_EDIT_FOLLOW_PAGE || choice == MSG_OVERLAY_EDIT_LINK_TO
             || choice == MSG_OVERLAY_EDIT_UNLINK_PAGE

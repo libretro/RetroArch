@@ -6499,7 +6499,7 @@ bool menu_overlay_canvas_key(bool down, unsigned code, bool command)
       menu->overlay_clip_held &= ~bit;
       return false;
    }
-   if (!command || !overlay_canvas.selection)
+   if (!command || !overlay_canvas.selection || overlay_canvas.renaming)
       return false;
    if (!(menu->overlay_clip_held & bit))
       menu->overlay_clip_keys |= bit;
@@ -16829,8 +16829,13 @@ static int generic_menu_iterate(
       overlay_canvas_retire();
    if (overlay_canvas.selection)
    {
-      overlay_canvas_input(menu_st, action, menu_st->driver_ctx->set_texture
-            ? p_disp->framebuf_dims : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU));
+      /* The canvas normally consumes raw pointer input. Let the OSK
+       * handle its own taps until the page name dialog closes. */
+      if (overlay_canvas.renaming && menu_input_dialog_get_display_kb())
+         menu_input_post_iterate(p_disp, menu_st, action, current_time);
+      else
+         overlay_canvas_input(menu_st, action, menu_st->driver_ctx->set_texture
+               ? p_disp->framebuf_dims : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU));
       if (!overlay_canvas.selection && menu_st->overlay_canvas_direct)
       {
          menu_st->overlay_canvas_direct = false;
@@ -19565,7 +19570,7 @@ bool menu_driver_iterate(
 #if defined(HAVE_OVERLAY) && defined(HAVE_RPNG)
          else if (overlay_canvas.selection)
          {
-            if (!drop->url && menu_st->driver_ctx)
+            if (!overlay_canvas.renaming && !drop->url && menu_st->driver_ctx)
                overlay_canvas_drop(menu_st, drop);
          }
 #endif

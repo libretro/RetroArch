@@ -81,6 +81,12 @@ again to change it. **Remove Page Link** leaves a standalone switch
 unbound and keeps other actions on a combined button. Save the preset
 to keep the changes.
 
+**Rename Page** opens the keyboard with the current name. Enter a unique
+name. The editor keeps the existing orientation marker, so typing
+`Arcade` on a landscape page gives you `landscape-Arcade`. The full name
+must fit in 63 UTF-8 bytes. Buttons pointing to this page update together
+with the name. Undo reverses both changes in one step.
+
 **Duplicate Page** opens a separately editable copy of the active page.
 It keeps custom manifest fields and shares existing artwork files.
 **Remove Page** asks for confirmation with Cancel selected. The last page

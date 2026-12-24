@@ -133,7 +133,18 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(!overlay_editor_link_page(14, 0) && !overlay_editor_link_page(14, 13));
    REQUIRE(overlay_editor_link_page(14, 12) && overlay_editor_page_target(14) == 12);
    REQUIRE(overlay_editor_select_page(12) && !overlay_editor_remove_page());
-   REQUIRE(overlay_editor_select_page(0) && overlay_editor_link_page(14, 1));
+   REQUIRE(!overlay_editor_rename_page("digital"));
+   REQUIRE(!overlay_editor_rename_page("portrait-test"));
+   REQUIRE(!overlay_editor_rename_page("bad\"name"));
+   REQUIRE(!overlay_editor_rename_page(""));
+   REQUIRE(overlay_editor_rename_page("Custom"));
+   REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-Custom"));
+   REQUIRE(overlay_editor_page_linked() && !overlay_editor_remove_page());
+   REQUIRE(overlay_editor_select_page(0) && overlay_editor_page_target(14) == 12);
+   REQUIRE(overlay_editor_undo() && overlay_editor_page_target(14) == 12);
+   REQUIRE(!strcmp(overlay_editor_page_label(12), "landscape-digital-copy-1"));
+   REQUIRE(overlay_editor_redo() && overlay_editor_page_target(14) == 12);
+   REQUIRE(overlay_editor_link_page(14, 1));
    REQUIRE(overlay_editor_page_target(14) == 1);
    REQUIRE(overlay_editor_undo() && overlay_editor_page_target(14) == 12);
    REQUIRE(overlay_editor_redo() && overlay_editor_unlink_page(14));
@@ -702,6 +713,8 @@ bool overlay_editor_test(const char *dir)
     * update that same preset, without duplicating its artwork. */
    REQUIRE(overlay_editor_adjust(14, OVERLAY_EDIT_ANIM_MS, 1));
    REQUIRE(overlay_editor_link_page(15, 12));
+   REQUIRE(overlay_editor_select_page(12) && overlay_editor_rename_page("Shared"));
+   REQUIRE(overlay_editor_select_page(0));
    REQUIRE(overlay_editor_duplicate_page() && overlay_editor_page_count() == 14);
    REQUIRE(!strcmp(overlay_editor_art(n), "@shape/circle/ff4040e6/ff4040e6/0"));
    overlay_editor_page(1);
@@ -722,7 +735,7 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-digital-copy-1"));
    REQUIRE(!strcmp(overlay_editor_art(n), "@shape/circle/ff4040e6/ff4040e6/0"));
    REQUIRE(overlay_editor_remove_page() && overlay_editor_page_count() == 13);
-   REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-qr-13"));
+   REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-Shared"));
    REQUIRE(overlay_editor_count() == 40);
    REQUIRE(overlay_editor_bounds(1, false, &x, &y, &w, &h));
    REQUIRE(!strcmp(overlay_editor_art(1), "@shape/dpad_down"));

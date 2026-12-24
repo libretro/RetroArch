@@ -22,6 +22,15 @@ static const char *editor_page_suffix(const char *key, unsigned *index)
    return end;
 }
 
+static bool editor_page_target_suffix(const char *suffix)
+{
+   size_t digits;
+   if (!suffix || strncmp(suffix, "_desc", 5))
+      return false;
+   digits = strspn(suffix + 5, "0123456789");
+   return digits && !strcmp(suffix + 5 + digits, "_next_target");
+}
+
 bool overlay_editor_page_linked(void)
 {
    const struct config_entry_list *entry;
@@ -33,7 +42,7 @@ bool overlay_editor_page_linked(void)
       unsigned page;
       const char *suffix = editor_page_suffix(entry->key, &page);
       if (suffix && page != editor_page && page < editor_pages &&
-            !strncmp(suffix, "_desc", 5) && strstr(suffix, "_next_target") &&
+            editor_page_target_suffix(suffix) &&
             entry->value && !strcmp(entry->value, name))
          return true;
    }
@@ -47,6 +56,55 @@ static bool editor_page_set(unsigned page, const char *suffix, const char *value
    if (len < 0 || (size_t)len >= sizeof(key))
       return false;
    return editor_set(key, value);
+}
+
+bool overlay_editor_rename_page(const char *name)
+{
+   const struct config_entry_list *entry;
+   const char *old, *orientation;
+   char qualified[64];
+   unsigned i;
+   bool first = true;
+   if (!editor_doc || editor_saving || editor_gesture || !name || !*name ||
+         strlen(name) >= sizeof(qualified) || strpbrk(name, "\t\r\n\"\\#") ||
+         *name == ' ' || name[strlen(name) - 1] == ' ')
+      return false;
+   old = overlay_editor_page_name();
+   /* Rotation looks for these markers in both names and targets. */
+   orientation = strstr(old, "portrait") ? "portrait" :
+         strstr(old, "landscape") ? "landscape" : NULL;
+   if ((strstr(name, "portrait") && !strstr(old, "portrait")) ||
+         (strstr(name, "landscape") && !strstr(old, "landscape")))
+      return false;
+   if (orientation && !strstr(name, orientation))
+   {
+      int n = snprintf(qualified, sizeof(qualified), "%s-%s", orientation, name);
+      if (n < 0 || (size_t)n >= sizeof(qualified))
+         return false;
+      name = qualified;
+   }
+   if (!strcmp(old, name))
+      return true;
+   if (editor_has_page(name))
+      return false;
+   /* Only the first occurrence of a duplicate name receives links. */
+   for (i = 0; i < editor_page; i++)
+      if (!strcmp(old, overlay_editor_page_label(i)))
+         first = false;
+
+   editor_start_change();
+   /* Keep the old name borrowed until all references have been rewritten. */
+   if (first && *old)
+      for (entry = editor_doc->entries; entry; entry = entry->next)
+      {
+         unsigned page;
+         const char *suffix = editor_page_suffix(entry->key, &page);
+         if (editor_page_target_suffix(suffix) && page < editor_pages &&
+               entry->value && !strcmp(entry->value, old) &&
+               !editor_set(entry->key, name))
+            return false;
+      }
+   return editor_page_set(editor_page, "_name", name);
 }
 
 static bool editor_change_page_count(bool duplicate)

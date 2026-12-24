@@ -42331,6 +42331,14 @@ MSG_HASH(
    "Pages..."
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_RENAME_PAGE,
+   "Rename Page"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_INVALID_PAGE_NAME,
+   "Cannot rename page. Use a unique name up to 63 bytes and keep the same orientation."
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_DUPLICATE_PAGE,
    "Duplicate Page %u"
    )

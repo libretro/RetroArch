@@ -491,6 +491,23 @@ static void check_qr_actions(unsigned dims)
 #endif
 
 static unsigned test_page, test_pages = 12;
+static input_keyboard_line_complete_t rename_done;
+static bool renamed;
+bool menu_input_dialog_start(menu_input_ctx_line_t *line)
+{
+   assert(line->dialog_type == MENU_INPUT_DIALOG_TYPE_EDIT);
+   assert(!strcmp(line->initial_text, "landscape-digital"));
+   rename_done = line->cb;
+   return true;
+}
+bool menu_input_dialog_get_display_kb(void) { return rename_done != NULL; }
+void menu_input_dialog_end(void) { rename_done = NULL; }
+const char *overlay_editor_page_name(void) { return "landscape-digital"; }
+bool overlay_editor_rename_page(const char *name)
+{
+   renamed = !strcmp(name, "Custom");
+   return renamed;
+}
 static unsigned destination = 99;
 bool overlay_editor_can_link(unsigned index) { return index < control_count; }
 unsigned overlay_editor_page_target(unsigned index) { return destination; }
@@ -873,6 +890,21 @@ static void check_pages(unsigned dims)
    assert(test_page == CANVAS_PAGE_ROWS + 1 && !ctx->open);
    point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
+   renamed = false;
+   for (i = 0; i < 2; i++)
+   {
+      choose_context_item(dims, MSG_OVERLAY_EDIT_RENAME_PAGE);
+      assert(rename_done && !overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+      if (i)
+         rename_done(NULL, "Custom");
+      else
+         menu_input_dialog_end();
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(renamed == !!i && overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
+   }
    choose_context_item(dims, MSG_OVERLAY_EDIT_LINK_PAGE);
    assert(ctx->linking && ctx->page_count == 11);
    choose_context_item(dims, MSG_OVERLAY_EDIT_MORE_PAGES);
