@@ -1255,8 +1255,10 @@ void cdrom_get_current_config_cdread(libretro_vfs_implementation_file *stream)
 
 void cdrom_get_current_config_profiles(libretro_vfs_implementation_file *stream)
 {
-   unsigned char cdb[] = {0x46, 0x2, 0, 0x0, 0, 0, 0, 0xFF, 0xFA, 0};
-   unsigned char buf[0xFFFA] = {0};
+   /* The feature header, the descriptor's own four bytes and the at
+    * most 255 its length byte can announce */
+   unsigned char cdb[] = {0x46, 0x2, 0, 0x0, 0, 0, 0, 0x01, 0x0C, 0};
+   unsigned char buf[0x10C] = {0};
    int rv = cdrom_send_command(stream, DIRECTION_IN, buf, sizeof(buf), cdb, sizeof(cdb), 0);
    int i;
 

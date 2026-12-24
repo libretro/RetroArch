@@ -178,21 +178,20 @@ def stack_usage(path, workdir, cc='gcc', tag='o'):
     # libchdr_chd.c's largest frame is 8320 bytes, with it 57504 - a
     # seven-fold difference in shipped code, under a define that wii,
     # ctr and every desktop build set.
-    defs = ['-DPSP', '-DHAVE_COMPRESSION', '-DHAVE_7ZIP',
+    defs = ['-DHAVE_COMPRESSION', '-DHAVE_7ZIP',
             '-DHAVE_CHD', '-DHAVE_RPNG', '-DHAVE_RJPEG', '-DHAVE_RBMP',
             '-DHAVE_RTGA', '-DHAVE_RGIF', '-DHAVE_RWEBP', '-DHAVE_RDDS',
-            '-DHAVE_RWAV']
-    if path.replace(os.sep, '/').endswith('rthreads/rthreads.c'):
-        # Under -DPSP this TU is the native sceKernel backend and only
-        # the PSP SDK's compiler can see its headers; measure the
-        # portable pthread lane here and leave the native lanes to a
-        # cross pass.  It holds no path buffers, so the
-        # PATH_MAX_LENGTH shaping -DPSP exists for does not apply.
-        defs.remove('-DPSP')
-        defs.append('-DHAVE_THREADS')
-    cmd = ([CCACHE] if CCACHE else []) + [cc, '-O2'] + defs + [
-           '-I' + INCLUDE, '-fstack-usage', '-c', path, '-o', obj]
-    r = subprocess.run(cmd, cwd=workdir, capture_output=True)
+            '-DHAVE_RWAV', '-DHAVE_CDROM']
+    # A TU that needs the PSP SDK's headers is measured as the host's
+    # own, with the path lengths -DPSP would have given it.
+    for target in (['-DPSP'], ['-DPATH_MAX_LENGTH=512',
+            '-DDIR_MAX_LENGTH=256', '-DNAME_MAX_LENGTH=128',
+            '-DHAVE_THREADS']):
+        cmd = ([CCACHE] if CCACHE else []) + [cc, '-O2'] + target + defs + [
+               '-I' + INCLUDE, '-fstack-usage', '-c', path, '-o', obj]
+        r = subprocess.run(cmd, cwd=workdir, capture_output=True)
+        if r.returncode == 0:
+            break
     # The .su existing is not proof the compile succeeded: gcc creates
     # it and then bails, so a TU that fails to parse leaves an empty
     # one behind and reports no frames - measuring nothing while
