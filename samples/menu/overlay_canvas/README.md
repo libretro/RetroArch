@@ -34,13 +34,17 @@ selection. Rotation and shape fitting also work on saved PNG artwork.
 | Ctrl+V | Paste an image, a copied image file or copied controls |
 | Ctrl+R | Rotate imported pixels clockwise by a quarter turn |
 | Ctrl+B | Stretch an unbound import to the page and move it behind the controls |
-| Ctrl+T | Try a procedural circle, ring, square, rounded rectangle or circle with a star cutout |
+| Ctrl+T | Preview a procedural version of the selected image |
 | Ctrl+Z | Undo the last edit |
 | Ctrl+Y | Redo that edit |
 
 Select one imported image and choose **Convert to Procedural** below Copy
 in the canvas menu. Open it with a right-click, a long press or the toolbar
-ellipsis. Ctrl+T runs the same conversion.
+ellipsis. Ctrl+T opens the same preview. Compare Original and Procedural
+side by side in landscape or top to bottom in portrait. Tap **Apply** to
+replace the image in one undoable edit, or **Cancel** to keep it. With a
+controller, use Left and Right to choose, OK to confirm, or Back to cancel.
+Right-click also cancels. Cancelling leaves undo and redo history intact.
 
 Conversion compares a 32 × 32 coverage grid with the built-in renderer.
 Supported silhouettes include circles, rings, squares, rounded rectangles,

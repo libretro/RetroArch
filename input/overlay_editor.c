@@ -1848,7 +1848,7 @@ static bool editor_trace_layer(const struct texture_image *img,
    return diff < error;
 }
 
-static bool editor_trace_custom(unsigned index, const struct texture_image *img,
+static char *editor_trace_custom(const struct texture_image *img,
       uint8_t *mask, uint32_t *tile)
 {
    unsigned w = MIN(img->width, 256u), h = MIN(img->height, 256u);
@@ -1856,8 +1856,8 @@ static bool editor_trace_custom(unsigned index, const struct texture_image *img,
    uint32_t colors[OVERLAY_PATH_COLORS];
    unsigned area[OVERLAY_PATH_COLORS] = {0};
    uint8_t *cells;
-   char *ref, key[64];
-   bool ok = false, simplify = false;
+   char *ref, *result = NULL;
+   bool simplify = false;
 
    /* Try exact colours first. On overflow, derive the palette from flat
     * interiors without allocating a quantized copy of the source. */
@@ -1888,13 +1888,13 @@ static bool editor_trace_custom(unsigned index, const struct texture_image *img,
       if (i == pixels)
          break;
       if (simplify)
-         return false;
+         return NULL;
       simplify = true;
       count = 0;
       memset(area, 0, sizeof(area));
    }
    if (!count || (simplify && count < 2))
-      return false;
+      return NULL;
    /* Keep smaller details as separately checked foreground contours. */
    for (i = 1; i < count; i++)
       if (area[i] > area[0])
@@ -1919,17 +1919,17 @@ static bool editor_trace_custom(unsigned index, const struct texture_image *img,
             if (++mixed > img->width * img->height / 5
                   || !editor_edge_alpha(img, i % img->width, i / img->width,
                      colors, count, 0))
-               return false;
+               return NULL;
          }
          else if ((pixel >> 24) > (colors[j] & 255))
-            return false;
+            return NULL;
       }
       if (mixed > visible / 5)
-         return false;
+         return NULL;
    }
    cells = (uint8_t*)malloc(size + 22 + OVERLAY_PATH_LIMIT);
    if (!cells)
-      return false;
+      return NULL;
    ref = (char*)cells + size;
    memcpy(ref, "@shape/", 7);
    for (i = 0; i < count; i++)
@@ -1947,24 +1947,22 @@ static bool editor_trace_custom(unsigned index, const struct texture_image *img,
          goto done;
       used += (unsigned)strlen(ref + 21 + used);
    }
-   editor_start_change();
-   editor_key(key, sizeof(key), index, "_overlay");
-   ok = editor_set(key, ref);
+   result = strdup(ref);
 done:
    free(cells);
-   return ok;
+   return result;
 }
 
 /* Compare the alpha mask against the actual procedural renderer on a
  * bounded grid. */
-static bool editor_fit_shape(unsigned index, const struct texture_image *img)
+static char *editor_fit_shape(const struct texture_image *img)
 {
    static const char *const kinds[] = {
       "circle", "square", "rounded-rect", "star-circle", "archive", "back", "add", "information"
    };
    const unsigned filled = sizeof(kinds) / sizeof(kinds[0]);
    struct overlay_v2_style style;
-   char best[64], ref[64], key[64];
+   char best[64], ref[64];
    unsigned i, j, total = 0, error, peak = 0;
    uint32_t ink = 0;
    uint8_t mask[32 * 32];
@@ -1992,7 +1990,7 @@ static bool editor_fit_shape(unsigned index, const struct texture_image *img)
                if (editor_fit_keycap(img, &style)
                      && input_overlay_v2_style_format(&style, best, sizeof(best)))
                   goto apply_shape;
-               return editor_trace_custom(index, img, mask, tile);
+               return editor_trace_custom(img, mask, tile);
             }
             ink = pixel & 0xffffff;
             peak = MAX(peak, alpha);
@@ -2003,7 +2001,7 @@ static bool editor_fit_shape(unsigned index, const struct texture_image *img)
       total += mask[i];
    }
    if (!total)
-      return false;
+      return NULL;
    error = total / 8 + 1;
    best[0] = 0;
    style.stroke = (ink << 8) | peak;
@@ -2015,7 +2013,7 @@ static bool editor_fit_shape(unsigned index, const struct texture_image *img)
       style.width = j < filled ? 0 : (j - filled + 1) * 2;
       if (!input_overlay_v2_style_format(&style, ref, sizeof(ref))
             || !input_overlay_v2_render_tile(tile, ref))
-         return false;
+         return NULL;
       for (i = 0; i < sizeof(mask) && diff < error; i++)
          diff += abs((int)(tile[i] >> 24) - mask[i]);
       if (diff < error)
@@ -2027,23 +2025,29 @@ static bool editor_fit_shape(unsigned index, const struct texture_image *img)
       }
    }
    if (!*best)
-      return editor_trace_custom(index, img, mask, tile);
+      return editor_trace_custom(img, mask, tile);
 apply_shape:
-   editor_start_change();
-   editor_key(key, sizeof(key), index, "_overlay");
-   return editor_set(key, best);
+   return strdup(best);
 }
 
-bool overlay_editor_trace(unsigned index)
+char *overlay_editor_trace_candidate(unsigned index)
 {
    struct texture_image loaded = {0};
    const struct texture_image *source = editor_image_source(index, &loaded);
-   bool ok;
-   if (!source)
-      return false;
-   ok = editor_fit_shape(index, source);
+   char *result = source ? editor_fit_shape(source) : NULL;
    image_texture_free(&loaded);
-   return ok;
+   return result;
+}
+
+bool overlay_editor_apply_trace(unsigned index, const char *candidate)
+{
+   char key[64];
+   if (!candidate || strncmp(candidate, "@shape/", 7)
+         || index >= overlay_editor_count() || overlay_editor_busy())
+      return false;
+   editor_start_change();
+   editor_key(key, sizeof(key), index, "_overlay");
+   return editor_set(key, candidate);
 }
 
 static bool editor_write_assets(config_file_t *doc, const char *dir)

@@ -87,6 +87,8 @@ struct canvas_frame
    struct canvas_context context;
    struct canvas_bank *bank;
    struct canvas_control *controls;
+   struct canvas_control comparison;
+   bool apply;
    unsigned capacity, count, selected, geometry_revision;
    float aspect;
    float box[4];
@@ -96,6 +98,9 @@ struct canvas_frame
 static struct
 {
    struct canvas_context context;
+   struct canvas_preview *comparison;
+   char *candidate;
+   bool apply;
    retro_time_t touch_start;
    uint32_t touch_pos;
    bool touching, right_held, gesture, choosing;
@@ -147,6 +152,15 @@ static void overlay_canvas_stop_drag(void)
    overlay_canvas.touching = false;
 }
 
+static void overlay_canvas_end_comparison(void)
+{
+   overlay_canvas_preview_release(overlay_canvas.comparison);
+   overlay_canvas.comparison = NULL;
+   free(overlay_canvas.candidate);
+   overlay_canvas.candidate = NULL;
+   overlay_canvas.choosing = false;
+}
+
 static void overlay_canvas_close(void)
 {
    if (overlay_canvas.selection)
@@ -154,7 +168,7 @@ static void overlay_canvas_close(void)
    retro_atomic_fetch_and_int(&canvas_visible, ~1);
    overlay_canvas_stop_drag();
    overlay_canvas.context.open = false;
-   overlay_canvas.choosing = false;
+   overlay_canvas_end_comparison();
    overlay_canvas.marquee = false;
    overlay_canvas.selection = NULL;
    overlay_canvas_release(overlay_canvas.bank);
@@ -171,6 +185,7 @@ static void overlay_canvas_retire(void)
       unsigned j;
       for (j = 0; j < canvas_frames[i].count; j++)
          overlay_canvas_preview_release(canvas_frames[i].controls[j].preview);
+      overlay_canvas_preview_release(canvas_frames[i].comparison.preview);
       overlay_canvas_release(canvas_frames[i].bank);
       free(canvas_frames[i].controls);
    }
@@ -182,6 +197,26 @@ static void overlay_canvas_free(void)
 {
    overlay_canvas_close();
    overlay_canvas_retire();
+}
+
+static void overlay_canvas_publish_preview(struct canvas_control *c,
+      struct canvas_preview *p, struct canvas_bank *bank)
+{
+   if (c->preview != p)
+   {
+      overlay_canvas_preview_release(c->preview);
+      c->preview = p;
+      if (p)
+         p->refs++;
+   }
+   if (!p)
+      return;
+   if (p->image.pixels)
+      c->software = &p->image;
+   if (GFX_SURFACE_HANDLE(p->surface))
+      c->texture = GFX_SURFACE_HANDLE(p->surface);
+   if (p->surface && p->surface->inflight)
+      bank->refresh = true;
 }
 
 static void overlay_canvas_publish(void)
@@ -221,6 +256,11 @@ static void overlay_canvas_publish(void)
    frame->geometry_revision = bank->geometry_revision;
    frame->aspect = overlay_editor_aspect();
    frame->context = overlay_canvas.context;
+   frame->apply = overlay_canvas.apply;
+   frame->comparison.texture = 0;
+   frame->comparison.software = NULL;
+   frame->comparison.opacity = 1.0f;
+   overlay_canvas_publish_preview(&frame->comparison, overlay_canvas.comparison, bank);
    frame->pressed = overlay_canvas.test_press;
    frame->light = overlay_canvas.light;
    frame->count = bank->count;
@@ -241,7 +281,7 @@ static void overlay_canvas_publish(void)
       {
          const struct canvas_sprite *sprite = &bank->sprites[bank->sprites[i].owner];
          struct overlay_v2_motion *motion = &bank->sprites[i].motion;
-         if (motion->duration_ms)
+         if (!overlay_canvas.comparison && motion->duration_ms)
          {
             overlay_v2_motion_sample(motion, now, frame->pressed && i == frame->selected);
             if (motion->loop || (motion->pressed && motion->phase_us < motion->duration_ms * 1000)
@@ -256,23 +296,7 @@ static void overlay_canvas_publish(void)
          c->software = sprite->external ? sprite->external
                : sprite->raster.pixels ? &sprite->raster : NULL;
       }
-      if (c->preview != bank->sprites[i].preview)
-      {
-         overlay_canvas_preview_release(c->preview);
-         c->preview = bank->sprites[i].preview;
-         if (c->preview)
-            c->preview->refs++;
-      }
-      if (c->preview)
-      {
-         struct canvas_preview *p = c->preview;
-         if (p->image.pixels)
-            c->software = &p->image;
-         if (GFX_SURFACE_HANDLE(p->surface))
-            c->texture = GFX_SURFACE_HANDLE(p->surface);
-         if (p->surface && p->surface->inflight)
-            bank->refresh = true;
-      }
+      overlay_canvas_publish_preview(c, bank->sprites[i].preview, bank);
       if (!geometry_changed)
          continue;
       for (pass = 0; pass <= (unsigned)(i == frame->selected); pass++)
@@ -461,6 +485,23 @@ static void overlay_canvas_view(unsigned dims, float aspect, struct canvas_view 
    view->y = view->bar + (h - view->h) / 2;
 }
 
+static struct canvas_preview *overlay_canvas_make_preview(const char *art,
+      unsigned w, unsigned h, bool software)
+{
+   struct canvas_preview *p = (struct canvas_preview*)calloc(1, sizeof(*p));
+   if (!p)
+      return NULL;
+   p->refs = 1;
+   p->width = w;
+   p->height = h;
+   p->image.supports_rgba = !software && gfx_surface_wants_rgba();
+   if (input_overlay_v2_render_art_sized(&p->image, art + 7, w, h)
+         && !software && !gfx_surface_take_image(gfx_surface_still(
+            &p->surface, TEXTURE_FILTER_LINEAR), &p->image))
+      image_texture_free(&p->image);
+   return p;
+}
+
 /* Allocate four megapixels across the visible page, independent of focus.
  * Changed rasters are prepared one per iterate and lent to published frames. */
 static void overlay_canvas_resize_preview(const struct canvas_view *view,
@@ -554,17 +595,9 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
       if (!w || !h)
          continue;
       art = overlay_editor_art(index);
-      p = (struct canvas_preview*)calloc(1, sizeof(*p));
+      p = overlay_canvas_make_preview(art, w, h, software);
       if (!p)
          return;
-      p->refs = 1;
-      p->width = w;
-      p->height = h;
-      p->image.supports_rgba = !software && gfx_surface_wants_rgba();
-      if (input_overlay_v2_render_art_sized(&p->image, art + 7, w, h)
-            && !software && !gfx_surface_take_image(gfx_surface_still(
-               &p->surface, TEXTURE_FILTER_LINEAR), &p->image))
-         image_texture_free(&p->image);
       sprite->preview = p;
       bank->refresh = true;
       break;
@@ -721,7 +754,8 @@ static void overlay_canvas_drop(struct menu_state *menu_st,
    struct canvas_view view;
    float x = 0.5f, y = 0.5f;
    overlay_canvas_view(dims, overlay_editor_aspect(), &view);
-   if (view.w <= 0 || view.h <= 0 || !VIDEO_SCALE_W(window) || !VIDEO_SCALE_H(window))
+   if (overlay_canvas.comparison || view.w <= 0 || view.h <= 0
+         || !VIDEO_SCALE_W(window) || !VIDEO_SCALE_H(window))
       return;
    if (drop->x >= 0 && drop->y >= 0)
    {
@@ -898,6 +932,50 @@ static void overlay_canvas_save(bool copy)
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
 }
 
+static int overlay_canvas_compare_bar(unsigned dims)
+{
+   return MIN(overlay_canvas_bar(VIDEO_SCALE_H(dims)),
+         MAX(1, (int)VIDEO_SCALE_W(dims) / 7));
+}
+
+#ifdef HAVE_RPNG
+static bool overlay_canvas_compare(unsigned index, const struct canvas_view *view,
+      bool software)
+{
+   float x, y, rw, rh, scale;
+   unsigned w, h;
+   struct canvas_preview *p;
+   char *candidate;
+   if (!overlay_editor_bounds(index, true, &x, &y, &rw, &rh)
+         || rw <= 0 || rh <= 0)
+      return false;
+   candidate = overlay_editor_trace_candidate(index);
+   if (!candidate)
+      return false;
+   rw *= view->w;
+   rh *= view->h;
+   scale = MIN(1024.0f, MAX(view->w, view->h)) / MAX(rw, rh);
+   w = MAX(1u, (unsigned)(rw * scale));
+   h = MAX(1u, (unsigned)(rh * scale));
+   p = overlay_canvas_make_preview(candidate, w, h, software);
+   if (!p || (!p->image.pixels && !GFX_SURFACE_HANDLE(p->surface)
+            && !(p->surface && p->surface->inflight)))
+   {
+      overlay_canvas_preview_release(p);
+      free(candidate);
+      return false;
+   }
+   overlay_canvas_stop_drag();
+   overlay_canvas.candidate = candidate;
+   overlay_canvas.comparison = p;
+   overlay_canvas.apply = true;
+   overlay_canvas.choosing = false;
+   overlay_canvas.bank->refresh = true;
+   overlay_canvas_publish();
+   return true;
+}
+#endif
+
 static void overlay_canvas_input(struct menu_state *menu_st,
       enum menu_action action, unsigned dims)
 {
@@ -939,6 +1017,58 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas_close();
       return;
    }
+#ifdef HAVE_RPNG
+   if (overlay_canvas.comparison)
+   {
+      bool accept = action == MENU_ACTION_OK;
+      bool cancel = action == MENU_ACTION_CANCEL || right;
+      bool old_focus = overlay_canvas.apply;
+      bool apply = pointer_x >= (int)w / 2;
+      bool inside = pointer_y >= (int)h - overlay_canvas_compare_bar(dims)
+            && pointer_y < (int)h && pointer_x >= 0 && pointer_x < (int)w;
+      overlay_canvas_prepare(menu_st->driver_ctx->set_texture != NULL);
+      if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+         overlay_canvas.apply = action == MENU_ACTION_RIGHT;
+      if (inside && ((down && !overlay_canvas.pressed)
+               || (!down && !touch && hw->pos != overlay_canvas.last_pos
+                  && !overlay_canvas.choosing)))
+         overlay_canvas.apply = apply;
+      if (down && !overlay_canvas.pressed)
+         overlay_canvas.choosing = inside;
+      if (overlay_canvas.choosing)
+      {
+         if (down && (!inside || apply != overlay_canvas.apply))
+            overlay_canvas.choosing = false;
+         else if (!down)
+            accept = true;
+      }
+      overlay_canvas.last_pos = hw->pos;
+      overlay_canvas.pressed = down;
+      overlay_canvas.delete_held = delete_down;
+      if (accept || cancel)
+      {
+         bool commit = !cancel && overlay_canvas.apply;
+         bool changed = commit && overlay_editor_apply_trace(i, overlay_canvas.candidate);
+         overlay_canvas_end_comparison();
+         if (changed)
+            overlay_canvas_inserted(menu_st, i, true);
+         if (commit)
+         {
+            const char *msg = msg_hash_to_str(changed ? MSG_OVERLAY_EDIT_TRACED
+                  : MSG_OVERLAY_EDIT_ERROR);
+            runloop_msg_queue_push(msg, strlen(msg), 1, 120, true, NULL,
+                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         }
+      }
+      if (overlay_canvas.bank)
+      {
+         if (accept || cancel || old_focus != overlay_canvas.apply)
+            overlay_canvas.bank->refresh = true;
+         overlay_canvas_publish();
+      }
+      return;
+   }
+#endif
    x = (float)(pointer_x - view.x) / view.w;
    y = (float)(pointer_y - view.y) / view.h;
    toolbar_down = down && !overlay_canvas.pressed && pointer_y < bar;
@@ -1150,8 +1280,9 @@ static void overlay_canvas_input(struct menu_state *menu_st,
             changed = overlay_editor_rotate(i);
          else
          {
-            changed = overlay_editor_trace(i);
-            feedback = changed ? MSG_OVERLAY_EDIT_TRACED : MSG_OVERLAY_EDIT_TRACE_FAILED;
+            if (overlay_canvas_compare(i, &view, menu_st->driver_ctx->set_texture != NULL))
+               return;
+            feedback = MSG_OVERLAY_EDIT_TRACE_FAILED;
          }
       }
       if (changed)
@@ -1159,7 +1290,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          n = overlay_editor_count();
          overlay_canvas_inserted(menu_st, n && i >= n ? n - 1 : i, true);
       }
-      if (!changed || feedback == MSG_OVERLAY_EDIT_TRACED)
+      if (!changed)
       {
          const char *msg = msg_hash_to_str(feedback);
          runloop_msg_queue_push(msg, strlen(msg), 1, 120, true, NULL,
@@ -1393,6 +1524,43 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
    bar = view.bar;
    if ((int)h <= bar || w < 1)
       return;
+   if (frame->comparison.preview && frame->selected < n)
+   {
+      static const float full[4] = {0, 0, 1, 1};
+      const struct canvas_preview *p = frame->comparison.preview;
+      bool stacked = h > w;
+      int row = overlay_canvas_compare_bar(dims);
+      int pw = stacked ? w : w / 2;
+      int ph = ((int)h - row) / (stacked ? 2 : 1);
+      float scale = MIN((float)(pw - row / 2) / p->width,
+            (float)(ph - row - row / 2) / p->height);
+      int rw = MAX(1, (int)(p->width * scale));
+      int rh = MAX(1, (int)(p->height * scale));
+      rect(ctx, dims, 0, 0, w, h, frame->light ? 0xffe6e2d7u : 0xff191e24u);
+      if (pw < 1 || ph <= row)
+         return;
+      for (i = 0; i < 2; i++)
+      {
+         int left = i && !stacked ? pw : 0;
+         int top = i && stacked ? ph : 0;
+         int button = i ? w / 2 : 0;
+         bool focus = i == (unsigned)frame->apply;
+         const struct canvas_control *c = i ? &frame->comparison
+               : &frame->controls[frame->selected];
+         rect(ctx, dims, left, top, pw, row, 0xff343c47);
+         label(ctx, dims, left + pw / 2, top + row / 2, MIN(row / 2, pw / 8),
+               msg_hash_to_str(i ? MSG_OVERLAY_EDIT_TRACE_PROCEDURAL
+                  : MSG_OVERLAY_EDIT_TRACE_ORIGINAL), 0xffffffff);
+         overlay_canvas_sprite(ctx, dims, rect, blend, full, c,
+               left + (pw - rw) / 2, top + (ph + row - rh) / 2, rw, rh);
+         rect(ctx, dims, button, h - row, i ? w - button : w / 2, row,
+               focus ? 0xff48dacc : 0xff343c47);
+         label(ctx, dims, button + w / 4, h - row + row / 2, row / 2,
+               msg_hash_to_str(i ? MSG_OVERLAY_EDIT_TRACE_APPLY
+                  : MSG_OVERLAY_EDIT_TRACE_CANCEL), focus ? 0xff101418 : 0xffffffff);
+      }
+      return;
+   }
    rect(ctx, dims, 0, 0, w, h, 0xff101418);
    rect(ctx, dims, view.x, view.y, view.w, view.h,
          frame->light ? 0xffe6e2d7u : 0xff191e24u);

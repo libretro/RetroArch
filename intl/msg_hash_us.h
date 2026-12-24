@@ -42446,6 +42446,22 @@ MSG_HASH(
    "LED Opacity"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_TRACE_ORIGINAL,
+   "Original"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TRACE_PROCEDURAL,
+   "Procedural"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TRACE_APPLY,
+   "Apply"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TRACE_CANCEL,
+   "Cancel"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_TRACE,
    "Convert to Procedural"
    )

@@ -67,6 +67,14 @@ void input_overlay_reload_preset(void) { activated++; }
    fprintf(stderr, "editor check at %u: %s\n", (unsigned)__LINE__, #expr); \
    return false; } } while (0)
 
+static bool overlay_editor_trace(unsigned index)
+{
+   char *candidate = overlay_editor_trace_candidate(index);
+   bool ok = candidate && overlay_editor_apply_trace(index, candidate);
+   free(candidate);
+   return ok;
+}
+
 bool overlay_editor_test(const char *dir)
 {
    struct input_overlay pack;
@@ -314,9 +322,19 @@ bool overlay_editor_test(const char *dir)
                   || col >= 78)
                image.pixels[row * 96 + col] = 0xc03489abu;
       REQUIRE(overlay_editor_import(&image, 1, 0.5f, 0.5f, 100, 100, false, &traced));
+      {
+         char *candidate = overlay_editor_trace_candidate(traced);
+         REQUIRE(candidate && strstr(overlay_editor_art(traced), ".png"));
+         free(candidate);
+      }
       REQUIRE(overlay_editor_trace(traced));
       REQUIRE(!strncmp(overlay_editor_art(traced), "@shape/path/3489abc0/", 21));
       REQUIRE(overlay_editor_undo() && strstr(overlay_editor_art(traced), ".png"));
+      {
+         char *candidate = overlay_editor_trace_candidate(traced);
+         REQUIRE(candidate && overlay_editor_can_redo());
+         free(candidate);
+      }
       REQUIRE(overlay_editor_redo());
    }
    /* A solid base with an inset accent must have no transparent seam. */

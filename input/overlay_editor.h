@@ -61,7 +61,9 @@ struct texture_image;
 bool overlay_editor_import(struct texture_image *images, unsigned count,
       float x, float y, unsigned width, unsigned height, bool replace,
       unsigned *selection);
-bool overlay_editor_trace(unsigned index);
+/* Caller owns the candidate. Applying borrows it for the duration of the call. */
+char *overlay_editor_trace_candidate(unsigned index);
+bool overlay_editor_apply_trace(unsigned index, const char *candidate);
 bool overlay_editor_rotate(unsigned index);
 bool overlay_editor_background(unsigned index);
 bool overlay_editor_preview(const char *art, struct texture_image *image);

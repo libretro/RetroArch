@@ -458,6 +458,25 @@ static void check_context_menu(unsigned dims)
    match_shape = true;
    menu.overlay_clip_keys = CANVAS_TRACE;
    point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+   assert(raster && overlay_canvas.comparison);
+   assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   assert(overlay_canvas_try_draw(NULL, VIDEO_SCALE_PACK(360, 800), paint, label, NULL));
+   point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
+   assert(raster && !overlay_canvas.comparison);
+   menu.overlay_clip_keys = CANVAS_TRACE;
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+   point(&menu, dims, x, y, false, MENU_ACTION_LEFT);
+   point(&menu, dims, x, y, false, MENU_ACTION_OK);
+   assert(raster && !overlay_canvas.comparison);
+   menu.overlay_clip_keys = CANVAS_TRACE;
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+   point(&menu, dims, VIDEO_SCALE_W(dims) * 3 / 4, VIDEO_SCALE_H(dims) - 5, true, MENU_ACTION_NOOP);
+   point(&menu, dims, x, 10, true, MENU_ACTION_NOOP);
+   point(&menu, dims, x, 10, false, MENU_ACTION_NOOP);
+   assert(raster && overlay_canvas.comparison);
+   point(&menu, dims, VIDEO_SCALE_W(dims) * 3 / 4, VIDEO_SCALE_H(dims) - 5, true, MENU_ACTION_NOOP);
+   assert(raster && overlay_canvas.comparison);
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
    assert(!raster && last_message == MSG_OVERLAY_EDIT_TRACED);
    match_shape = false;
    point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
@@ -733,11 +752,16 @@ gfx_display_t *disp_get_ptr(void) { return &display; }
 unsigned video_driver_get_ui_layer_dims(unsigned layer) { return VIDEO_SCALE_PACK(1200, 800); }
 
 
-bool overlay_editor_trace(unsigned i)
+char *overlay_editor_trace_candidate(unsigned i)
 {
    assert(i == 1 && raster);
-   raster = !match_shape;
-   return match_shape;
+   return match_shape ? strdup("@shape/circle") : NULL;
+}
+bool overlay_editor_apply_trace(unsigned i, const char *candidate)
+{
+   assert(i == 1 && raster && !strcmp(candidate, "@shape/circle"));
+   raster = false;
+   return true;
 }
 bool overlay_editor_rotate(unsigned i) { return false; }
 bool overlay_editor_background(unsigned i) { return false; }
