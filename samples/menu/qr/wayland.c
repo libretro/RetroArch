@@ -114,12 +114,42 @@ static void slow_read(void)
    close(fd);
 }
 
+#if defined(HAVE_CLIPBOARD_PNG_WRITE) && defined(HAVE_THREADS)
+static unsigned returned;
+static uint8_t sample_png[8];
+
+static void return_png(void *bytes)
+{
+   assert(bytes == sample_png);
+   returned++;
+}
+
+static void check_png_loan(void)
+{
+   struct clipboard_png *png = (struct clipboard_png*)malloc(sizeof(*png));
+   assert(png);
+   png->release = return_png;
+   png->data = sample_png;
+   png->size = sizeof(sample_png);
+   /* Selection owner plus two outstanding pipe writes. */
+   retro_atomic_int_init(&png->refs, 3);
+   clipboard_png_release(png);
+   clipboard_png_release(png);
+   assert(!returned);
+   clipboard_png_release(png);
+   assert(returned == 1);
+}
+#endif
+
 int main(void)
 {
    int sockets[2], fd, other;
    char bytes[64];
    struct wl_display *display;
    struct wl_registry *registry;
+#if defined(HAVE_CLIPBOARD_PNG_WRITE) && defined(HAVE_THREADS)
+   check_png_loan();
+#endif
    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
    display = wl_display_connect_to_fd(sockets[0]);
    assert(display);

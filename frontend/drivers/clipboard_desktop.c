@@ -237,10 +237,10 @@ bool frontend_clipboard_get_image(struct clipboard_image *image)
 
 #ifdef HAVE_CLIPBOARD_PNG_WRITE
 #ifdef HAVE_X11
-bool x11_clipboard_offer_png(uint8_t *png, size_t size);
+bool x11_clipboard_offer_png(uint8_t *png, size_t size, frontend_clipboard_release_t release);
 #endif
 #if defined(HAVE_WAYLAND) && defined(HAVE_THREADS)
-bool wayland_clipboard_offer_png(uint8_t *png, size_t size);
+bool wayland_clipboard_offer_png(uint8_t *png, size_t size, frontend_clipboard_release_t release);
 #endif
 bool frontend_clipboard_set_image(const struct texture_image *image)
 {
@@ -251,17 +251,23 @@ bool frontend_clipboard_set_image(const struct texture_image *image)
 
 bool frontend_clipboard_offer_png(uint8_t *png, size_t size)
 {
-   if (!png)
+   return frontend_clipboard_offer_png_ref(png, size, free);
+}
+
+bool frontend_clipboard_offer_png_ref(uint8_t *png, size_t size,
+      frontend_clipboard_release_t release)
+{
+   if (!png || !release)
       return false;
 #if defined(HAVE_WAYLAND) && defined(HAVE_THREADS)
-   if (wayland_clipboard_active() && wayland_clipboard_offer_png(png, size))
+   if (wayland_clipboard_active() && wayland_clipboard_offer_png(png, size, release))
       return true;
 #endif
 #ifdef HAVE_X11
-   if (x11_clipboard_active() && x11_clipboard_offer_png(png, size))
+   if (x11_clipboard_active() && x11_clipboard_offer_png(png, size, release))
       return true;
 #endif
-   free(png);
+   release(png);
    return false;
 }
 #endif

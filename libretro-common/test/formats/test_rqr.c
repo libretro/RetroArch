@@ -2,6 +2,16 @@
 #include <assert.h>
 #include <string.h>
 
+/* Optional GNU ld/LLD allocation tripwire. Link with --wrap for each
+ * function below to cover the full encode/draw/scan/decode suite. */
+#ifdef RQR_TEST_NO_HEAP
+#include <stdlib.h>
+void *__wrap_malloc(size_t size) { (void)size; abort(); }
+void *__wrap_calloc(size_t count, size_t size) { (void)count; (void)size; abort(); }
+void *__wrap_realloc(void *ptr, size_t size) { (void)ptr; (void)size; abort(); }
+void __wrap_free(void *ptr) { (void)ptr; abort(); }
+#endif
+
 static rqr_grid_t grid, scratch, sampled;
 static rqr_result_t result;
 static uint8_t input[2954];

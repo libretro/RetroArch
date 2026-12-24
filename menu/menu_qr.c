@@ -14,6 +14,8 @@
 #ifdef MENU_QR_PACKED_PNG
 #include <encodings/crc32.h>
 #include <encodings/deflate.h>
+#define QR_PNG_LIMIT 640
+#define QR_PNG_BYTES (68 + (QR_PNG_LIMIT/8 + 1)*QR_PNG_LIMIT)
 #endif
 
 enum qr_action { QR_TOGGLE = 1, QR_PASTE, QR_CAMERA, QR_COPY, QR_IMAGE };
@@ -40,6 +42,11 @@ static struct
    retro_time_t until, next;
 } session;
 
+#if defined(MENU_QR_SELECTION) && defined(HAVE_CLIPBOARD_PNG_WRITE) && !defined(MENU_QR_COCOA)
+#define QR_PNG_SPARE
+static retro_atomic_ptr_t qr_png_spare;
+#endif
+
 static void qr_message(const char *msg)
 {
    runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
@@ -57,6 +64,9 @@ void menu_qr_enable(bool enabled)
    retro_atomic_store_release_int(&qr_enabled, enabled);
    if (enabled)
       return;
+#ifdef QR_PNG_SPARE
+   free(retro_atomic_exchange_ptr(&qr_png_spare, NULL));
+#endif
    retro_atomic_store_release_int(&qr_active, 0);
    retro_atomic_store_release_int(&qr_pending, 0);
    if (retro_atomic_cas_int(&qr_busy, 0, 1))
@@ -199,10 +209,15 @@ static bool qr_paste(void)
 {
 #ifdef ANDROID
    bool scanned;
+   rqr_result_t *result = &session.work.result;
    if (frontend_clipboard_visit_qr(qr_scan_png, qr_scan_view, &scanned))
       return scanned;
    /* Android may coerce an image URI to text. Try the image first. */
-   return frontend_clipboard_read_text(qr_encode_text, NULL);
+   result->length = frontend_clipboard_read_utf8_into(result->bytes,
+         sizeof(result->bytes));
+   session.decoded = result->length != 0;
+   return session.decoded && rqr_encode(&session.grid, &session.work.scratch,
+         result->bytes, result->length, RQR_LOW);
 #else
    struct clipboard_image image = {0};
    bool ok;
@@ -277,16 +292,32 @@ static bool qr_copy_image(void)
    return frontend_clipboard_draw_square(qr_export_side(), qr_paint);
 }
 #elif defined(MENU_QR_SELECTION) && defined(HAVE_CLIPBOARD_PNG_WRITE) && !defined(MENU_QR_COCOA)
+/* Selection owners retain immutable bytes across QR replacement. Keep
+ * one released allocation, even if a Wayland writer returns it late. */
+static void qr_png_release(void *png)
+{
+   if (!retro_atomic_load_acquire_int(&qr_enabled) ||
+         !retro_atomic_cas_ptr(&qr_png_spare, NULL, png))
+      free(png);
+   else if (!retro_atomic_load_acquire_int(&qr_enabled))
+      free(retro_atomic_exchange_ptr(&qr_png_spare, NULL));
+}
+
 static bool qr_copy_image(void)
 {
-   unsigned size = menu_qr_png_write(NULL, 0, &session.grid);
-   uint8_t *png = size ? (uint8_t*)malloc(size) : NULL;
-   if (!png || menu_qr_png_write(png, size, &session.grid) != size)
+   unsigned size;
+   uint8_t *png = (uint8_t*)retro_atomic_exchange_ptr(&qr_png_spare, NULL);
+   if (!png)
+      png = (uint8_t*)malloc(QR_PNG_BYTES);
+   if (!png)
+      return false;
+   size = menu_qr_png_write(png, QR_PNG_BYTES, &session.grid);
+   if (!size)
    {
-      free(png);
+      qr_png_release(png);
       return false;
    }
-   return frontend_clipboard_offer_png(png, size);
+   return frontend_clipboard_offer_png_ref(png, size, qr_png_release);
 }
 #endif
 
@@ -365,6 +396,9 @@ void menu_qr_poll(void)
 #ifdef MENU_QR_COCOA
          if (session.ready && action == QR_IMAGE)
             ok = cocoa_qr_copy_image(&session.grid);
+#elif defined(ANDROID)
+         if (session.ready && action == QR_IMAGE)
+            ok = frontend_clipboard_copy_qr(&session.grid);
 #elif defined(HAVE_CLIPBOARD_IMAGE_WRITE)
          if (session.ready && action == QR_IMAGE)
             ok = qr_copy_image();
@@ -467,8 +501,6 @@ void *menu_qr_drag_export(unsigned ticket, bool text,
 /* A one-bit square at most 640 pixels across fits in a single stored
  * DEFLATE block, including one filter byte per scanline. Write the runs
  * into IDAT itself, with no second image or compression workspace. */
-#define QR_PNG_LIMIT 640
-#define QR_PNG_BYTES (68 + (QR_PNG_LIMIT/8 + 1)*QR_PNG_LIMIT)
 
 struct qr_png_rows
 {

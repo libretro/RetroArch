@@ -344,6 +344,8 @@ struct android_app
    jmethodID readClipboardBitmap;
    jmethodID copyQrBitmap;
    jmethodID recycleQrBitmap;
+   jmethodID readQrString;
+   jmethodID copyQrPng;
    jmethodID acquireQrBuffer;
    jmethodID startQrDrag;
 #endif

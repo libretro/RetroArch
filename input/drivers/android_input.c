@@ -1478,40 +1478,6 @@ static void android_stylus_event(android_input_t *android,
 }
 
 #if defined(HAVE_MENU) && defined(HAVE_RQR)
-/* Only the immutable payload crosses to the UI thread. The grid loan ends
- * before posting the drag, even if Android dispatches it synchronously. */
-static void *android_qr_payload(const menu_qr_export_t *view)
-{
-   JNIEnv *env = jni_thread_getenv();
-   unsigned size = view->text ? (unsigned)view->length :
-         menu_qr_png_write(NULL, 0, view->grid);
-   struct android_app *app = g_android;
-   jobject buffer;
-   uint8_t *dst;
-   if (!env || !size || !app || !app->acquireQrBuffer)
-      return NULL;
-   buffer = (*env)->CallObjectMethod(env, app->activity->clazz,
-         app->acquireQrBuffer, (jint)size);
-   if ((*env)->ExceptionCheck(env) || !buffer)
-      return NULL;
-   if ((*env)->GetDirectBufferCapacity(env, buffer) < (jlong)size)
-   {
-      (*env)->DeleteLocalRef(env, buffer);
-      return NULL;
-   }
-   dst = (uint8_t*)(*env)->GetDirectBufferAddress(env, buffer);
-   if (dst)
-   {
-      if (view->text)
-         memcpy(dst, view->text, size);
-      else if (!menu_qr_png_write(dst, size, view->grid))
-         dst = NULL;
-   }
-   if (!dst)
-      (*env)->DeleteLocalRef(env, buffer);
-   return dst ? buffer : NULL;
-}
-
 static bool android_qr_motion(android_input_t *android,
       struct android_app *app, const android_input_event_t *ev)
 {

@@ -59,6 +59,13 @@ static int qr_frame_init(struct qr_frame *f, const rqr_image_t *im)
          (im->size-row)/im->pitch < im->height-1)
       return 0;
 
+   /* Packed rows already have a fixed black/white threshold. */
+   if (!f->step)
+   {
+      f->threshold = 127;
+      return 1;
+   }
+
    /* Bound threshold estimation on large camera frames. */
    dx = im->width/512 + 1;
    dy = im->height/512 + 1;
@@ -70,6 +77,11 @@ static int qr_frame_init(struct qr_frame *f, const rqr_image_t *im)
             hi = l;
          if (l < lo)
             lo = l;
+         if (lo == 0 && hi == 255)
+         {
+            f->threshold = 127;
+            return 1;
+         }
       }
    f->threshold = (lo+hi)/2;
    return hi-lo >= 24;

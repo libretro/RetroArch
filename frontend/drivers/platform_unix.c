@@ -3821,10 +3821,14 @@ static void frontend_unix_init(void *data)
          "recycleQrBitmap", "(Landroid/graphics/Bitmap;)V");
    GET_METHOD_ID(env, android_app->readClipboardPng, class,
          "readClipboardPng", "()Ljava/nio/ByteBuffer;");
+   GET_METHOD_ID(env, android_app->readQrString, class,
+         "readQrString", "()Ljava/lang/String;");
+   GET_METHOD_ID(env, android_app->acquireQrBuffer, class,
+         "acquireQrBuffer", "(I)Ljava/nio/ByteBuffer;");
+   GET_METHOD_ID(env, android_app->copyQrPng, class,
+         "copyQrPng", "(Ljava/nio/ByteBuffer;)Z");
    if (android_app->activity->sdkVersion >= 24)
    {
-      GET_METHOD_ID(env, android_app->acquireQrBuffer, class,
-            "acquireQrBuffer", "(I)Ljava/nio/ByteBuffer;");
       GET_METHOD_ID(env, android_app->startQrDrag, class,
             "startQrDrag", "(Ljava/nio/ByteBuffer;Z)V");
    }
@@ -5139,6 +5143,104 @@ bool frontend_clipboard_visit_qr(bool (*png)(const void *, size_t),
 
 #if defined(HAVE_MENU) && defined(HAVE_RQR)
 #include "../../menu/menu_qr.h"
+#include <encodings/utf.h>
+
+/* Convert the borrowed UTF-16 directly into the session result. The
+ * encoder accepts at most 2953 bytes. Each code unit needs at most
+ * three bytes, including when a pair represents four UTF-8 bytes. */
+size_t frontend_clipboard_read_utf8_into(uint8_t *dst, size_t capacity)
+{
+   struct android_app *app = g_android;
+   JNIEnv *env;
+   jstring text;
+   jsize units;
+   size_t len = 0;
+   if (!app || !app->activity || !app->readQrString || !dst ||
+         !(env = jni_thread_getenv()))
+      return 0;
+   text = (jstring)(*env)->CallObjectMethod(env, app->activity->clazz,
+         app->readQrString);
+   JNI_EXCEPTION(env);
+   if (!text)
+      return 0;
+   units = (*env)->GetStringLength(env, text);
+   if (units > 0 && units <= 2953 && (size_t)units * 3 < capacity)
+   {
+      const jchar *chars = (*env)->GetStringChars(env, text, NULL);
+      if (chars)
+      {
+         if (!utf16_conv_utf8(dst, &len, (const uint16_t*)chars, units) ||
+               len > 2953 || memchr(dst, 0, len))
+            len = 0;
+         (*env)->ReleaseStringChars(env, text, chars);
+      }
+      JNI_EXCEPTION(env);
+   }
+   (*env)->DeleteLocalRef(env, text);
+   if (len)
+      dst[len] = 0;
+   return len;
+}
+
+/* Only the immutable payload crosses to the UI thread. The grid loan ends
+ * before posting the drag, even if Android dispatches it synchronously. */
+void *android_qr_payload(const menu_qr_export_t *view)
+{
+   JNIEnv *env = jni_thread_getenv();
+   unsigned size = view->text ? (unsigned)view->length :
+         menu_qr_png_write(NULL, 0, view->grid);
+   struct android_app *app = g_android;
+   jobject buffer;
+   uint8_t *dst;
+   if (!env || !size || !app || !app->acquireQrBuffer)
+      return NULL;
+   buffer = (*env)->CallObjectMethod(env, app->activity->clazz,
+         app->acquireQrBuffer, (jint)size);
+   if ((*env)->ExceptionCheck(env) || !buffer)
+      return NULL;
+   if ((*env)->GetDirectBufferCapacity(env, buffer) < (jlong)size)
+   {
+      (*env)->DeleteLocalRef(env, buffer);
+      return NULL;
+   }
+   dst = (uint8_t*)(*env)->GetDirectBufferAddress(env, buffer);
+   if (dst)
+   {
+      if (view->text)
+         memcpy(dst, view->text, size);
+      else if (!menu_qr_png_write(dst, size, view->grid))
+         dst = NULL;
+   }
+   if (!dst)
+      (*env)->DeleteLocalRef(env, buffer);
+   return dst ? buffer : NULL;
+}
+
+bool frontend_clipboard_copy_qr(const struct rqr_grid *grid)
+{
+   struct android_app *app = g_android;
+   menu_qr_export_t view = {0};
+   jobject buffer;
+   JNIEnv *env;
+   jboolean ok;
+   if (!app || !app->activity || !app->copyQrPng || !(env = jni_thread_getenv()))
+      return false;
+   view.grid = grid;
+   buffer = (jobject)android_qr_payload(&view);
+   if (!buffer)
+   {
+      JNI_EXCEPTION(env);
+      return false;
+   }
+   ok = (*env)->CallBooleanMethod(env, app->activity->clazz, app->copyQrPng, buffer);
+   (*env)->DeleteLocalRef(env, buffer);
+   if ((*env)->ExceptionCheck(env))
+   {
+      (*env)->ExceptionClear(env);
+      return false;
+   }
+   return ok != JNI_FALSE;
+}
 
 /* Keep the Java item (including its temporary URI grant) alive while
  * pending. Provider reads only happen on the consuming menu thread. */

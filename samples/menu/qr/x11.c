@@ -83,8 +83,13 @@ bool frontend_clipboard_decode_png(const char *data, size_t size, void *userdata
 
 static void check_clipboard(void)
 {
+   void *first;
+   menu_qr_enable(true);
    assert(qr_copy_image());
    assert(x11_clipboard_png_size && x11_clipboard_owner);
+   first = x11_clipboard_owner;
+   assert(qr_copy_image() && x11_clipboard_owner != first);
+   assert(qr_copy_image() && x11_clipboard_owner == first);
    assert(qr_paste() && !fallback);
    assert(session.decoded && session.work.result.length == strlen(payload));
    assert(!memcmp(session.work.result.bytes, payload, strlen(payload)));

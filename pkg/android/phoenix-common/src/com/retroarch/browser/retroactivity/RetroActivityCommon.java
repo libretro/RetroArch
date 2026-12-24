@@ -98,6 +98,30 @@ public class RetroActivityCommon extends NativeActivity
          return manager != null ? manager.getPrimaryClip() : null;
       }
 
+      static boolean copyPng(RetroActivityCommon activity, java.nio.ByteBuffer png)
+      {
+         Uri uri = com.retroarch.browser.provider.QrImageProvider.stageClipboard(
+               activity.getPackageName(), png);
+         if (uri == null)
+            return false;
+         boolean success = false;
+         try
+         {
+            android.content.ClipboardManager manager =
+                  (android.content.ClipboardManager)activity.clipboard;
+            if (manager == null)
+               return false;
+            manager.setPrimaryClip(new android.content.ClipData("QR",
+                  new String[]{"image/png"}, new android.content.ClipData.Item(uri)));
+            success = true;
+            return true;
+         }
+         finally
+         {
+            com.retroarch.browser.provider.QrImageProvider.finishClipboard(uri, success);
+         }
+      }
+
       static Uri first(RetroActivityCommon activity)
       {
          android.content.ClipData clip = primary(activity);
@@ -232,6 +256,18 @@ public class RetroActivityCommon extends NativeActivity
 
    private native boolean qrDropActive(boolean requireSession);
    private native boolean postQrDrop(byte[] text, Object image);
+
+   public boolean copyQrPng(java.nio.ByteBuffer png)
+   {
+      return Build.VERSION.SDK_INT >= 11 && ClipboardUris.copyPng(this, png);
+   }
+
+   @SuppressWarnings("deprecation")
+   public String readQrString()
+   {
+      CharSequence text = clipboard.getText();
+      return text == null || text.length() > 2953 ? null : text.toString();
+   }
 
    public java.nio.ByteBuffer acquireQrBuffer(int size)
    {
@@ -396,7 +432,9 @@ public class RetroActivityCommon extends NativeActivity
 
    public java.nio.ByteBuffer readClipboardPng() throws java.io.IOException
    {
-      return readQrPng(Build.VERSION.SDK_INT >= 11 ? ClipboardUris.first(this) : null);
+      Uri uri = Build.VERSION.SDK_INT >= 11 ? ClipboardUris.first(this) : null;
+      java.nio.ByteBuffer local = com.retroarch.browser.provider.QrImageProvider.localClipboard(uri);
+      return local != null ? local : readQrPng(uri);
    }
 
    private java.nio.ByteBuffer readQrPng(Uri uri) throws java.io.IOException
@@ -446,6 +484,29 @@ public class RetroActivityCommon extends NativeActivity
       return readImageUri(Build.VERSION.SDK_INT >= 11 ? ClipboardUris.first(this) : null);
    }
 
+   /* Keep at most one 4 MiB software allocation. Only the QR visitor
+    * returns a bitmap here, after the native pixel lock has ended. */
+   private android.graphics.Bitmap spareQrBitmap;
+
+   private synchronized android.graphics.Bitmap takeQrBitmap(int width, int height)
+   {
+      android.graphics.Bitmap bitmap = spareQrBitmap;
+      if (bitmap == null || bitmap.getWidth() != width || bitmap.getHeight() != height)
+         return null;
+      spareQrBitmap = null;
+      return bitmap;
+   }
+
+   private android.graphics.Bitmap decodeQrStream(Uri uri,
+         android.graphics.BitmapFactory.Options options) throws java.io.IOException
+   {
+      java.io.InputStream stream = getContentResolver().openInputStream(uri);
+      if (stream == null)
+         return null;
+      try { return android.graphics.BitmapFactory.decodeStream(stream, null, options); }
+      finally { stream.close(); }
+   }
+
    private android.graphics.Bitmap readImageUri(Uri uri) throws java.io.IOException
    {
       if (uri == null || !"content".equals(uri.getScheme()))
@@ -465,12 +526,31 @@ public class RetroActivityCommon extends NativeActivity
          return null;
       options.inJustDecodeBounds = false;
       options.inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888;
-      stream = getContentResolver().openInputStream(uri);
-      if (stream == null)
-         return null;
-      android.graphics.Bitmap bitmap;
-      try { bitmap = android.graphics.BitmapFactory.decodeStream(stream, null, options); }
-      finally { stream.close(); }
+      android.graphics.Bitmap bitmap = null;
+      if (Build.VERSION.SDK_INT >= 19 && (long)options.outWidth * options.outHeight <= 1024 * 1024)
+      {
+         options.inMutable = true;
+         options.inBitmap = takeQrBitmap(options.outWidth, options.outHeight);
+      }
+      try
+      {
+         try { bitmap = decodeQrStream(uri, options); }
+         catch (IllegalArgumentException incompatible)
+         {
+            if (options.inBitmap == null)
+               throw incompatible;
+         }
+      }
+      finally
+      {
+         if (options.inBitmap != null && options.inBitmap != bitmap)
+            options.inBitmap.recycle();
+      }
+      if (bitmap == null && options.inBitmap != null)
+      {
+         options.inBitmap = null;
+         bitmap = decodeQrStream(uri, options);
+      }
       if (bitmap != null && (long)bitmap.getWidth() * bitmap.getHeight() > 64L * 1024 * 1024)
       {
          bitmap.recycle();
@@ -479,9 +559,28 @@ public class RetroActivityCommon extends NativeActivity
       return bitmap;
    }
 
-   public void recycleQrBitmap(android.graphics.Bitmap bitmap)
+   public synchronized void recycleQrBitmap(android.graphics.Bitmap bitmap)
    {
-      bitmap.recycle();
+      if (Build.VERSION.SDK_INT >= 19 && bitmap.isMutable() &&
+            bitmap.getConfig() == android.graphics.Bitmap.Config.ARGB_8888 &&
+            bitmap.getByteCount() <= 4 * 1024 * 1024)
+      {
+         if (spareQrBitmap != null)
+            spareQrBitmap.recycle();
+         spareQrBitmap = bitmap;
+      }
+      else
+         bitmap.recycle();
+   }
+
+   @Override public synchronized void onLowMemory()
+   {
+      if (spareQrBitmap != null)
+      {
+         spareQrBitmap.recycle();
+         spareQrBitmap = null;
+      }
+      super.onLowMemory();
    }
 
    public int[] copyQrBitmap(android.graphics.Bitmap bitmap)

@@ -166,7 +166,8 @@ bool x11_clipboard_offer(const char *text, void *owner, frontend_clipboard_relea
 }
 
 #ifdef HAVE_CLIPBOARD_PNG_WRITE
-bool x11_clipboard_offer_png(uint8_t *png, size_t size)
+bool x11_clipboard_offer_png(uint8_t *png, size_t size,
+      frontend_clipboard_release_t release)
 {
    Atom selection = XInternAtom(g_x11_dpy, "CLIPBOARD", False);
    XSetSelectionOwner(g_x11_dpy, selection, g_x11_win, CurrentTime);
@@ -174,7 +175,7 @@ bool x11_clipboard_offer_png(uint8_t *png, size_t size)
       return false;
    x11_clipboard_clear();
    x11_clipboard_owner = png;
-   x11_clipboard_release = free;
+   x11_clipboard_release = release;
    x11_clipboard_png_size = size;
    return true;
 }

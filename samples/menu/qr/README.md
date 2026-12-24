@@ -68,7 +68,16 @@ activity. Paste accepts a single content URI. A reusable 64 KiB direct
 buffer handles known-length QR PNGs. Other images and unknown lengths
 use the bitmap decoder. The scanner borrows locked RGBA rows with
 their original stride and releases them before recycling the bitmap.
-Other formats and failed locks fall back to a pixel array.
+Other formats and failed locks fall back to a pixel array. Android 4.4+
+can reuse one mutable ARGB bitmap of matching dimensions up to 4 MiB.
+A rejected reuse retries with a fresh decode. Android 4.1–4.3 keep the
+ordinary decode path. Text paste converts UTF-16 into session storage.
+
+Ctrl+Shift+C publishes a read-only PNG URI from the in-memory provider.
+The latest successful QR image copy remains available while the process
+lives, independently of drag expiry. Pasting it back into RetroArch
+scans a view of those bytes. Test this by copying a QR, changing the
+displayed symbol, pasting and checking the original text with Ctrl+C.
 
 On Android 7.0 and later the QR menu accepts one plain-text item or
 one image content URI dragged into the activity. The source must allow
@@ -128,11 +137,23 @@ and libwayland-client. A private socket pair supplies the proxies, so
 the test needs no desktop session.
 
     gcc -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
-        -DHAVE_MENU -DHAVE_WAYLAND -DHAVE_RQR -I. -Ideps -Ilibretro-common/include \
+        -DHAVE_MENU -DHAVE_WAYLAND -DHAVE_RQR -DHAVE_THREADS -DHAVE_RPNG -I. -Ideps -Ilibretro-common/include \
         samples/menu/qr/wayland.c libretro-common/formats/qr/rqr{,_scan}.c \
         libretro-common/encodings/encoding_{crc32,deflate}.c \
         -lwayland-client -o qr-wayland
     ./qr-wayland
 
 The test covers partial writes, early finish, competing requests, closed
-pipes, timeouts, MIME selection and reusing the transfer buffer.
+pipes, timeouts, MIME selection and reusing the transfer buffer. It
+also checks the clipboard release callback after two pending writes.
+
+## Codec allocation check
+
+Run the round-trip suite with GNU ld or LLD. Any allocation or free
+through these entry points aborts the test.
+
+    cc -std=c89 -pedantic-errors -DRQR_TEST_NO_HEAP -Ilibretro-common/include \
+        libretro-common/test/formats/test_rqr.c libretro-common/formats/qr/rqr.c \
+        libretro-common/formats/qr/rqr_scan.c -Wl,--wrap=malloc,--wrap=calloc \
+        -Wl,--wrap=realloc,--wrap=free -o qr-no-heap
+    ./qr-no-heap

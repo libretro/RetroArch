@@ -88,6 +88,10 @@ bool frontend_clipboard_draw_square(unsigned side,
 #if !defined(__APPLE__)
 /* Takes ownership even if no selection backend accepts the PNG. */
 bool frontend_clipboard_offer_png(uint8_t *png, size_t size);
+/* Consumes one reference even on failure. Wayland may release on a
+ * sender thread once the last outstanding write completes. */
+bool frontend_clipboard_offer_png_ref(uint8_t *png, size_t size,
+      frontend_clipboard_release_t release);
 #endif
 uint8_t *frontend_clipboard_encode_image(const struct texture_image *image, size_t *size);
 #endif
@@ -102,6 +106,9 @@ bool frontend_clipboard_decode_png(const char *data, size_t len, void *userdata)
 #define HAVE_CLIPBOARD_PNG_VISIT
 #ifdef ANDROID
 struct rqr_image;
+struct rqr_grid;
+bool frontend_clipboard_copy_qr(const struct rqr_grid *grid);
+size_t frontend_clipboard_read_utf8_into(uint8_t *dst, size_t capacity);
 /* Returns true when an image was visited, including a failed scan. */
 bool frontend_clipboard_visit_qr(bool (*png)(const void *, size_t),
       bool (*scan)(const struct rqr_image *), bool *result);

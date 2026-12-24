@@ -1165,6 +1165,7 @@ static void clipboard_target(void *data, struct wl_data_source *source,
 #if defined(HAVE_CLIPBOARD_PNG_WRITE) && defined(HAVE_THREADS)
 struct clipboard_png
 {
+   frontend_clipboard_release_t release;
    retro_atomic_int_t refs;
    uint8_t *data;
    size_t size;
@@ -1181,7 +1182,7 @@ static void clipboard_png_release(void *owner)
    struct clipboard_png *png = (struct clipboard_png*)owner;
    if (retro_atomic_fetch_sub_int(&png->refs, 1) == 1)
    {
-      free(png->data);
+      png->release(png->data);
       free(png);
    }
 }
@@ -1289,12 +1290,14 @@ bool wayland_clipboard_offer(const char *text, void *owner, frontend_clipboard_r
 }
 
 #if defined(HAVE_CLIPBOARD_PNG_WRITE) && defined(HAVE_THREADS)
-bool wayland_clipboard_offer_png(uint8_t *data, size_t size)
+bool wayland_clipboard_offer_png(uint8_t *data, size_t size,
+      frontend_clipboard_release_t release)
 {
    struct clipboard_png *png = (struct clipboard_png*)malloc(sizeof(*png));
    if (!png)
       return false;
    png->data = data;
+   png->release = release;
    png->size = size;
    retro_atomic_int_init(&png->refs, 1);
    if (wayland_clipboard_offer_data(NULL, png, clipboard_png_release))

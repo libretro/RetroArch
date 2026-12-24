@@ -50,6 +50,9 @@ typedef struct menu_qr_export
    unsigned side;
    void (*paint)(uint32_t *pixels, unsigned side);
 } menu_qr_export_t;
+#ifdef ANDROID
+void *android_qr_payload(const menu_qr_export_t *view);
+#endif
 
 unsigned menu_qr_drag_hit(int x, int y, unsigned width, unsigned height);
 void *menu_qr_drag_export(unsigned ticket, bool text,

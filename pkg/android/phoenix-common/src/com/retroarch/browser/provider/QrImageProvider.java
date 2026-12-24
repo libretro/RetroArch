@@ -16,22 +16,26 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 
-/* One immutable, process-local PNG. A reader that has opened the pipe
+/* Separate immutable clipboard and drag PNGs. A reader that has opened the pipe
  * retains its own cursor even when the next drag replaces the image. */
 public final class QrImageProvider extends ContentProvider
       implements ContentProvider.PipeDataWriter<QrImageProvider.Payload>
 {
    private static Uri current;
+   private static Payload clipboard, pending;
    private static Payload image;
    private static ByteBuffer spare;
 
    static final class Payload
    {
+      final Uri uri;
       final ByteBuffer bytes;
       int readers;
 
-      Payload(ByteBuffer bytes)
+      Payload(String pkg, ByteBuffer bytes)
       {
+         this.uri = Uri.parse("content://" + pkg + ".qr/" +
+               java.util.UUID.randomUUID() + "/qr.png");
          this.bytes = bytes;
       }
    }
@@ -58,11 +62,10 @@ public final class QrImageProvider extends ContentProvider
 
    public static synchronized Uri publish(String pkg, ByteBuffer png)
    {
-      current = Uri.parse("content://" + pkg + ".qr/" +
-            java.util.UUID.randomUUID() + "/qr.png");
       if (image != null && image.readers == 0)
          recycle(image.bytes);
-      image = new Payload(png);
+      image = new Payload(pkg, png);
+      current = image.uri;
       /* Bound retention even if the source window disappears before ENDED.
        * Keep the URI usable briefly for asynchronous readers after DROP. */
       final Uri sent = current;
@@ -85,22 +88,67 @@ public final class QrImageProvider extends ContentProvider
       }
    }
 
+   /* Publish before setPrimaryClip so a synchronous query can resolve
+    * the URI. Leave the previous clipboard valid if publication fails. */
+   public static synchronized Uri stageClipboard(String pkg, ByteBuffer png)
+   {
+      if (pending != null)
+      {
+         recycle(png);
+         return null;
+      }
+      pending = new Payload(pkg, png);
+      return pending.uri;
+   }
+
+   public static synchronized void finishClipboard(Uri uri, boolean success)
+   {
+      if (pending == null || !pending.uri.equals(uri))
+         return;
+      Payload retired = success ? clipboard : pending;
+      if (success)
+         clipboard = pending;
+      pending = null;
+      if (retired != null && retired.readers == 0)
+         recycle(retired.bytes);
+   }
+
+   /* Clipboard copy and paste hold the same QR session lock. A drag
+    * never replaces the clipboard or reuses its published storage. */
+   public static synchronized ByteBuffer localClipboard(Uri uri)
+   {
+      if (clipboard == null || !clipboard.uri.equals(uri))
+         return null;
+      return clipboard.bytes.asReadOnlyBuffer().slice();
+   }
+
+   private static Payload find(Uri uri)
+   {
+      if (clipboard != null && clipboard.uri.equals(uri))
+         return clipboard;
+      if (pending != null && pending.uri.equals(uri))
+         return pending;
+      return uri.equals(current) ? image : null;
+   }
+
    private static synchronized int size(Uri uri)
    {
-      return uri.equals(current) ? image.bytes.remaining() : -1;
+      Payload payload = find(uri);
+      return payload == null ? -1 : payload.bytes.remaining();
    }
 
    private static synchronized Payload borrow(Uri uri)
    {
-      if (!uri.equals(current))
-         return null;
-      image.readers++;
-      return image;
+      Payload payload = find(uri);
+      if (payload != null)
+         payload.readers++;
+      return payload;
    }
 
    private static synchronized void release(Payload payload)
    {
-      if (--payload.readers == 0 && payload != image)
+      if (--payload.readers == 0 && payload != image &&
+            payload != clipboard && payload != pending)
          recycle(payload.bytes);
    }
 
