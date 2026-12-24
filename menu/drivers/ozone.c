@@ -913,6 +913,13 @@ struct ozone_handle
    bool sidebar_collapsed;
    bool compact_sidebar;
    bool hide_thumbnail_bar;
+   struct
+   {
+      retro_time_t start, last;
+      unsigned type;
+      float from, target;
+   } shader_thumb;
+
    bool reduce_motion;
    bool entries_coasting;
    bool touch_stopped_scroll;
@@ -7779,6 +7786,34 @@ static bool ozone_slider_row(menu_rows_t *list, size_t i)
    return cbs && cbs->setting && menu_setting_slider_id(cbs->setting->enum_idx);
 }
 
+/* Interpolate only the displayed position across a key repeat interval.
+ * Sample the previous segment before retargeting on rapid reversals. */
+static float ozone_shader_thumb(ozone_handle_t *ozone, unsigned type, float value)
+{
+   retro_time_t now = menu_driver_get_current_time();
+   float position = value;
+
+   if (ozone->shader_thumb.type == type && now >= ozone->shader_thumb.last
+         && now - ozone->shader_thumb.last < 100000
+         && !ozone->reduce_motion && !menu_slider_pointer_active())
+   {
+      float t = (now - ozone->shader_thumb.start) / 100000.0f;
+      position = t >= 1.0f ? ozone->shader_thumb.target :
+            ozone->shader_thumb.from + (ozone->shader_thumb.target -
+               ozone->shader_thumb.from) * t;
+   }
+
+   if (value != ozone->shader_thumb.target || position == value)
+   {
+      ozone->shader_thumb.from   = position;
+      ozone->shader_thumb.target = value;
+      ozone->shader_thumb.start  = now;
+   }
+   ozone->shader_thumb.last = now;
+   ozone->shader_thumb.type = type;
+   return position;
+}
+
 static void ozone_draw_slider(ozone_handle_t *ozone, gfx_display_t *disp,
       void *userdata, unsigned dims, math_matrix_4x4 *matrix,
       const struct menu_row_view *entry, int x, int y, int width, int height,
@@ -7787,8 +7822,11 @@ static void ozone_draw_slider(ozone_handle_t *ozone, gfx_display_t *disp,
    int line = MAX(2, height / 14);
    int radius = MAX(3, height * 3 / 10);
    int thumb = 2 * radius;
-   int mark = (int)roundf(fraction * (width - thumb));
+   float position = focused && menu_shader_slider(entry)
+         ? ozone_shader_thumb(ozone, entry->type, fraction) : fraction;
+   int mark = (int)roundf(position * (width - thumb));
    int cx = x + radius + mark;
+   float center = position == fraction ? (float)cx : x + radius + position * (width - thumb);
    int end = x + width - radius;
    int ring = focused ? line + 1 : MAX(1, line / 3);
    float idle[16] = COLOR_HEX_TO_FLOAT(0x929DA6, 0.42f * alpha);
@@ -7814,7 +7852,7 @@ static void ozone_draw_slider(ozone_handle_t *ozone, gfx_display_t *disp,
             VIDEO_SCALE_PACK(mark, line), dims, fill, NULL);
    gfx_display_blend_begin(disp->dispctx, userdata);
    ozone_draw_icon(disp, userdata, dims, thumb + 2 * ring, thumb + 2 * ring,
-         circle, cx - radius - ring, y - radius - ring, 0, 1, focused ? halo : idle, matrix);
+         circle, center - radius - ring, y - radius - ring, 0, 1, focused ? halo : idle, matrix);
    ozone_draw_icon(disp, userdata, dims, thumb, thumb, circle,
          cx - radius, y - radius, 0, 1, white, matrix);
    gfx_display_blend_end(disp->dispctx, userdata);
@@ -8326,7 +8364,11 @@ border_iterate:
          unsigned gap = ozone->dimensions.entry_icon_padding;
          unsigned digits = font_driver_get_message_width(ozone->fonts.entries_label.font,
                entry_value, strlen(entry_value), 1.0f);
-         digits = MAX(digits, MIN(label_width / 4, ozone->fonts.entries_label.glyph_width * 8));
+         /* Keep the endpoints fixed when a shader switches from two
+          * decimals to seven significant digits (including exponents). */
+         unsigned columns = menu_shader_slider(e) ? 13 : 8;
+         digits = MAX(digits, MIN(label_width / 4,
+               ozone->fonts.entries_label.glyph_width * columns));
          if (digits + 2 * gap < label_width / 2)
          {
             measured_value_width = digits;
@@ -16635,6 +16677,7 @@ static void ozone_selection_changed(ozone_handle_t *ozone, bool allow_animation)
    {
       uintptr_t tag                = (uintptr_t)selection_buf;
 
+      ozone->shader_thumb.type     = 0;
       ozone->selection_old         = ozone->selection;
       ozone->selection             = new_selection;
 
