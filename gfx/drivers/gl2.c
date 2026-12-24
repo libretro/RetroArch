@@ -6128,7 +6128,7 @@ static void *gl2_views_image_create(gl2_t *gl, unsigned s);
 #define VV_DRAW                         struct gl2_views_draw
 #define VV_DIRECT(p, d, v, r, c, n)     gl2_views_draw_direct(p, d, v, r, c, n)
 #define VV_PASS(p, d, f, r, c, a)       gl2_views_draw_pass(p, d, r, c, \
-      &(p)->mvp)
+      (p)->mvp)
 #define VV_COMPOSE(p, d, pl, r, c, ch, n, a) \
    gl2_views_compose(p, d, pl, r, c, ch, n, a)
 #define VV_ALPHA(p, d, a)               gl2_views_alpha(p, a)
