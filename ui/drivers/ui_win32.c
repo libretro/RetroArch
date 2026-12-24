@@ -864,19 +864,25 @@ bool win32_drag_query_file(HWND hwnd, WPARAM wparam, const POINT *position)
       return win32_drag_query_file_ansi(hwnd, wparam, position);
 
    {
-      wchar_t wszFilename[4096];
+      const UINT name_max  = 4096;
+      wchar_t *wszFilename = (wchar_t*)malloc(name_max * sizeof(*wszFilename));
       char name_buf[256];
       bool ret        = false;
       char *szFilename = NULL;
 #ifdef HAVE_MENU
       UINT i;
-      struct menu_file_drop *files = win32_menu_drop_new((HDROP)wparam, position);
+      struct menu_file_drop *files;
+#endif
 
+      if (!wszFilename)
+         return false;
+
+#ifdef HAVE_MENU
+      files = win32_menu_drop_new((HDROP)wparam, position);
       for (i = 0; files && i < count; i++)
       {
          wszFilename[0] = L'\0';
-         query_w((HDROP)wparam, i, wszFilename,
-               sizeof(wszFilename) / sizeof(wszFilename[0]));
+         query_w((HDROP)wparam, i, wszFilename, name_max);
          if ((szFilename = utf16_to_utf8_string_buf_or_alloc(wszFilename, name_buf, sizeof(name_buf))))
          {
             bool appended = menu_driver_drop_add_path(files, szFilename);
@@ -890,16 +896,19 @@ bool win32_drag_query_file(HWND hwnd, WPARAM wparam, const POINT *position)
          }
       }
       if (files && menu_driver_drop_files(files))
+      {
+         free(wszFilename);
          return true;
+      }
 #endif
       wszFilename[0]   = L'\0';
 
-      query_w((HDROP)wparam, 0, wszFilename,
-            sizeof(wszFilename) / sizeof(wszFilename[0]));
+      query_w((HDROP)wparam, 0, wszFilename, name_max);
       szFilename = utf16_to_utf8_string_buf_or_alloc(wszFilename, name_buf, sizeof(name_buf));
       ret        = win32_load_content_from_gui(szFilename);
       if (szFilename != name_buf)
          free(szFilename);
+      free(wszFilename);
       if (ret)
          return true;
    }

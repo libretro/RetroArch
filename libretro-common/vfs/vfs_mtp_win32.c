@@ -154,8 +154,9 @@ char *vfs_mtp_shell_folder(void *handle)
    UINT offsets[3];
    size_t len, bytes[2], prefix, used = 6;
    unsigned i;
-   char *result = NULL;
-   char path[4096] = "mtp://";
+   const size_t capacity = 4096;
+   char *path = NULL;
+   bool found = false;
    LPITEMIDLIST computer = NULL;
    IShellFolder *folder = NULL;
    HRESULT init;
@@ -164,8 +165,10 @@ char *vfs_mtp_shell_folder(void *handle)
       return NULL;
    init = CoInitialize(NULL);
    memcpy(offsets, data, sizeof(offsets));
-   if ((FAILED(init) && init != RPC_E_CHANGED_MODE) || offsets[0] != 1)
+   if ((FAILED(init) && init != RPC_E_CHANGED_MODE) || offsets[0] != 1
+         || !(path = (char*)malloc(capacity)))
       goto done;
+   strcpy(path, "mtp://");
    for (i = 0; i < 2; i++)
    {
       size_t start = offsets[i + 1];
@@ -193,7 +196,7 @@ char *vfs_mtp_shell_folder(void *handle)
             goto done;
          memcpy(id, part, n);
          entry = mtp_describe(folder, id, used == 6);
-         if (entry && entry->folder && used + strlen(entry->name) + 2 <= sizeof(path)
+         if (entry && entry->folder && used + strlen(entry->name) + 2 <= capacity
                && SUCCEEDED(IShellFolder_BindToObject(folder, id, NULL,
                      &mtp_folder_id, (void**)&child)))
          {
@@ -211,7 +214,7 @@ char *vfs_mtp_shell_folder(void *handle)
          pos += n;
       }
    }
-   result = strdup(path);
+   found = true;
 done:
    if (folder)
       IShellFolder_Release(folder);
@@ -220,7 +223,10 @@ done:
    if (SUCCEEDED(init))
       CoUninitialize();
    GlobalUnlock(h);
-   return result;
+   if (found)
+      return path;
+   free(path);
+   return NULL;
 }
 
 /* Return the requested folder or file. Never parse native paths or launch
@@ -400,6 +406,8 @@ static DWORD WINAPI mtp_worker(void *arg)
          /* Some device streams report success for Seek but do not
           * reposition. Reopen for backwards seeks and drain forwards. */
          int64_t pos = file->pos;
+         const ULONG scratch_size = 32768;
+         BYTE *scratch = NULL;
          if (file->offset < pos)
          {
             IStream_Release(stream);
@@ -409,16 +417,18 @@ static DWORD WINAPI mtp_worker(void *arg)
                break;
             pos = 0;
          }
-         while (pos < file->offset)
+         if (pos < file->offset)
+            scratch = (BYTE*)malloc(scratch_size);
+         while (scratch && pos < file->offset)
          {
-            BYTE scratch[32768];
             ULONG got = 0;
-            ULONG want = file->offset - pos > (int64_t)sizeof(scratch)
-                  ? sizeof(scratch) : (ULONG)(file->offset - pos);
+            ULONG want = file->offset - pos > (int64_t)scratch_size
+                  ? scratch_size : (ULONG)(file->offset - pos);
             if (FAILED(IStream_Read(stream, scratch, want, &got)) || !got)
                break;
             pos += got;
          }
+         free(scratch);
          file->result = pos == file->offset ? pos : -1;
       }
       else

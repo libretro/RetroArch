@@ -181,7 +181,8 @@ def stack_usage(path, workdir, cc='gcc', tag='o'):
     defs = ['-DHAVE_COMPRESSION', '-DHAVE_7ZIP',
             '-DHAVE_CHD', '-DHAVE_RPNG', '-DHAVE_RJPEG', '-DHAVE_RBMP',
             '-DHAVE_RTGA', '-DHAVE_RGIF', '-DHAVE_RWEBP', '-DHAVE_RDDS',
-            '-DHAVE_RWAV', '-DHAVE_CDROM']
+            '-DHAVE_RWAV', '-DHAVE_CDROM',
+            '-DHAVE_MTP_WIN32']
     # A TU that needs the PSP SDK's headers is measured as the host's
     # own, with the path lengths -DPSP would have given it.
     for target in (['-DPSP'], ['-DPATH_MAX_LENGTH=512',
