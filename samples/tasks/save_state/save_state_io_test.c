@@ -203,7 +203,9 @@ static void core_fill(size_t n)
       core_mem[i] = (uint8_t)(i * 31u + 7u);
 }
 
-size_t core_serialize_size(void) { return core_len; }
+/* how often the core is asked for its state's size */
+static unsigned core_size_calls;
+size_t core_serialize_size(void) { core_size_calls++; return core_len; }
 
 /* Counting allocator, for the one property here that cannot be seen
  * any other way.
@@ -1820,6 +1822,74 @@ static void test_ram_flush_retry(bool threaded)
    filestream_delete(path);
 }
 
+/* -----------------------------------------------------------------
+ *     A state is sized once, and with undo off a RAM state keeps its
+ *     allocation.
+ *
+ *     The core is asked for its size as the state is written, and not
+ *     once more ahead of that: for a core that serializes to answer,
+ *     each question is a state written and thrown away. With undo off
+ *     - a platform short of memory - a RAM state is written over the
+ *     one held, in the same allocation; one that cannot be written
+ *     leaves none, as freeing the old one first did.
+ * ----------------------------------------------------------------- */
+static void test_state_sized_once(void)
+{
+   int i, taken = 0;
+
+   frontend_reset();
+   core_fill(8 * TEST_SAVE_STATE_CHUNK);
+   content_reset_savestate_backups();
+
+   core_size_calls = 0;
+   for (i = 0; i < 4; i++)
+      if (content_save_state("RAM", false))
+         taken++;
+   okf(taken == 4 && core_size_calls == 4,
+         "sizing: an undo snapshot asks the core for its size once");
+   if (core_size_calls != 4)
+      printf("       (%u size queries for 4 snapshots)\n", core_size_calls);
+
+   core_size_calls = 0;
+   okf(content_save_state_to_ram() && core_size_calls == 1,
+         "sizing: a RAM state asks the core for its size once");
+   content_reset_savestate_backups();
+
+   set_save_state_disable_undo(true);
+   taken           = 0;
+   core_size_calls = 0;
+   alloc_count_begin();
+   for (i = 0; i < 8; i++)
+   {
+      memset(core_mem, 0x40 + i, core_len);
+      if (content_save_state_to_ram())
+         taken++;
+   }
+   alloc_count_end();
+   okf(taken == 8 && core_size_calls == 8,
+         "RAM, undo off: eight states, each sized once");
+   okf(big_allocs == 1,
+         "RAM, undo off: eight states allocate one state-sized buffer");
+   if (big_allocs != 1)
+      printf("       (%d state-sized allocations for 8 states)\n",
+            big_allocs);
+   memset(core_mem, 0, core_len);
+   okf(content_load_state_from_ram()
+         && core_mem[0] == 0x47 && core_mem[core_len - 1] == 0x47,
+         "RAM, undo off: the state held is the last one written");
+
+   core_ser_fails = 1;
+   okf(!content_save_state_to_ram(),
+         "RAM, undo off: a state the core cannot write is refused");
+   core_ser_fails = 0;
+   memset(core_mem, 0, core_len);
+   okf(!content_load_state_from_ram() && core_mem[0] == 0,
+         "RAM, undo off: a state that could not be written leaves none");
+
+   set_save_state_disable_undo(false);
+   content_reset_savestate_backups();
+}
+
 #ifdef HAVE_COMPRESSION
 /* -----------------------------------------------------------------
  * 13. Undo puts back the file a save replaced, as it was.
@@ -2293,6 +2363,7 @@ static int run_default_lane(void)
    test_close_after_backup(false);
    test_task_failure_recovery(false);
    test_ram_flush_retry(false);
+   test_state_sized_once();
 #ifdef HAVE_COMPRESSION
    test_undo_save_restores_file(false);
 #endif

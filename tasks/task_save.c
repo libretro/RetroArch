@@ -2329,10 +2329,7 @@ bool content_auto_save_state(const char *path)
       return false;
    }
 
-   _len = core_serialize_size();
-   if (_len == 0)
-      return false;
-
+   /* sized as it is written: the core is asked for its size once */
    serial_data = content_get_serialized_data(&_len);
    if (!serial_data)
       return false;
@@ -2418,10 +2415,6 @@ bool content_save_state_notify(const char *path, bool save_to_disk,
       return false;
    }
 
-   _len = core_serialize_size();
-   if (_len == 0)
-      return false;
-
    /* The undo snapshot is retaken on every state load, so this is the
     * hottest serialize the frontend does, and it is the one where the
     * destination can be kept between calls: nothing outside this
@@ -2493,6 +2486,11 @@ bool content_save_state_notify(const char *path, bool save_to_disk,
             (unsigned)_len,
             msg_hash_to_str(MSG_BYTES));
    }
+   /* The worker sizes the state it writes; a core with none is turned
+    * away here. The paths above size theirs as they write it, and the
+    * core is asked for its size once on each. */
+   else if (!(_len = core_serialize_size()))
+      return false;
 
    if (!save_state_disable_undo && path_is_valid(path))
    {
@@ -2849,36 +2847,42 @@ bool content_save_state_to_ram(void)
       return false;
    }
 
-   _len = core_serialize_size();
-   if (_len == 0)
-      return false;
-
-   RARCH_LOG("[State] %s, %u %s.\n",
-         msg_hash_to_str(MSG_SAVING_STATE),
-         (unsigned)_len,
-         msg_hash_to_str(MSG_BYTES));
-
-   if (save_state_disable_undo && ram_buf.state_buf.data)
+   if (save_state_disable_undo)
    {
-      /* Undo off means lack of memory, free before we alloc the new one */
-      free(ram_buf.state_buf.data);
-      ram_buf.state_buf.data     = NULL;
-      ram_buf.state_buf.capacity = 0;
+      /* Undo off means lack of memory: the state is written over the
+       * one held, in its allocation where that is large enough, and a
+       * state that could not be written leaves none. */
+      if (!(_len = content_serialize_reusing(&ram_buf.state_buf.data,
+                  &ram_buf.state_buf.capacity)))
+      {
+         free(ram_buf.state_buf.data);
+         ram_buf.state_buf.data     = NULL;
+         ram_buf.state_buf.capacity = 0;
+      }
    }
+   else if ((data = content_get_serialized_data(&_len)))
+   {
+      /* The state held stays until the new one is written */
+      free(ram_buf.state_buf.data);
+      ram_buf.state_buf.data     = data;
+      ram_buf.state_buf.capacity = _len;
+   }
+   else
+      _len = 0;
 
-   if (!(data = content_get_serialized_data(&_len)))
+   if (!_len)
    {
       RARCH_ERR("[State] %s.\n",
             msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM));
       return false;
    }
 
-   if (ram_buf.state_buf.data)
-      free(ram_buf.state_buf.data);
+   RARCH_LOG("[State] %s, %u %s.\n",
+         msg_hash_to_str(MSG_SAVING_STATE),
+         (unsigned)_len,
+         msg_hash_to_str(MSG_BYTES));
 
-   ram_buf.state_buf.data     = data;
    ram_buf.state_buf.size     = _len;
-   ram_buf.state_buf.capacity = _len;
    ram_buf.to_write_file      = true;
 
    return true;
