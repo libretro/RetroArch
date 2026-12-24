@@ -9084,15 +9084,11 @@ void *input_driver_init_wrap(input_driver_t *input, const char *name)
     * starting lists its own, if it can tell them apart */
    input_config_clear_keyboard_display_names();
    input_config_clear_mouse_info();
-   /* and so are the keyboards the ports' pins are looked up among */
-   memset(input_driver_st.keyboard_identity, 0,
-         sizeof(input_driver_st.keyboard_identity));
+   /* Only the listed identities are read. The driver fills them anew. */
    memset(input_driver_st.keyboard_choice, 0,
          sizeof(input_driver_st.keyboard_choice));
    input_driver_st.keyboard_identities = 0;
    input_driver_st.keyboard_absent     = 0;
-   memset(input_driver_st.mouse_identity, 0,
-         sizeof(input_driver_st.mouse_identity));
    input_driver_st.mouse_identities    = 0;
    input_driver_st.mouse_pinned        = 0;
    input_driver_st.mouse_absent        = 0;
@@ -10561,7 +10557,6 @@ void input_keyboard_pins_set_devices(const char (*base)[64], unsigned n)
 
    if (n > MAX_INPUT_DEVICES)
       n = MAX_INPUT_DEVICES;
-   memset(input_st->keyboard_identity, 0, sizeof(input_st->keyboard_identity));
    if (n)
       input_pins_identities(input_st->keyboard_identity, base, n);
    input_st->keyboard_identities = n;
@@ -10606,8 +10601,8 @@ void input_keyboard_pin_from_index(unsigned port)
 static void input_mouse_pins_resolve(void)
 {
    unsigned port;
-   int16_t choice[MAX_USERS];
    input_driver_state_t *input_st = &input_driver_st;
+   int16_t *choice                = input_st->mouse_choice;
    settings_t *settings           = config_get_ptr();
    uint16_t was_absent            = input_st->mouse_absent;
 
@@ -10625,18 +10620,15 @@ static void input_mouse_pins_resolve(void)
    for (port = 0; port < MAX_USERS; port++)
    {
       const char *pin = settings->arrays.input_mouse_device[port];
-      unsigned k;
+      unsigned k = (unsigned)choice[port];
 
-      input_st->mouse_choice[port] = choice[port];
       if (!pin[0])
          continue;
       input_st->mouse_pinned |= (uint16_t)(1 << port);
 
-      for (k = 0; k < input_st->mouse_identities; k++)
-         if (     input_st->mouse_identity[k][0]
-               && string_is_equal(input_st->mouse_identity[k], pin))
-            break;
-      if (k < input_st->mouse_identities)
+      /* A missing pin can resolve to its numeric fallback. */
+      if (     k < input_st->mouse_identities
+            && string_is_equal(input_st->mouse_identity[k], pin))
       {
          /* the number shown follows the mouse */
          if (settings->uints.input_mouse_index[port] != k)
@@ -10665,7 +10657,6 @@ void input_mouse_pins_set_devices(const char (*base)[64], unsigned n)
 
    if (n > MAX_INPUT_DEVICES)
       n = MAX_INPUT_DEVICES;
-   memset(input_st->mouse_identity, 0, sizeof(input_st->mouse_identity));
    if (n)
       input_pins_identities(input_st->mouse_identity, base, n);
    input_st->mouse_identities = n;
@@ -13953,29 +13944,49 @@ const char *input_config_get_mouse_display_name(unsigned port)
    return input_st->input_mouse_info[port].display_name;
 }
 
+/* Filter into the driver's record. Leave it alone for an empty name. */
+static bool input_device_display_name_ascii(char *dst, size_t size,
+      const char *name)
+{
+   size_t len = 0;
+   if (!name)
+      return false;
+   for (; *name && len + 1 < size; name++)
+   {
+      unsigned char c = (unsigned char)*name;
+      if (c >= 0x20 && c < 0x7f && (len || c != ' '))
+         dst[len++] = (char)c;
+   }
+   if (!len)
+      return false;
+   while (len && dst[len - 1] == ' ')
+      len--;
+   dst[len] = '\0';
+   return true;
+}
+
 void input_config_set_mouse_display_name(unsigned port, const char *name)
 {
-   char name_ascii[NAME_MAX_LENGTH];
-   input_driver_state_t *input_st = &input_driver_st;
-
-   name_ascii[0] = '\0';
-
-   /* Strip non-ASCII characters */
-   if (name && *name)
+   if (port < MAX_INPUT_DEVICES)
    {
-      string_copy_only_ascii(name_ascii, name);
-      string_trim_whitespace(name_ascii);
+      input_mouse_info_t *info = &input_driver_st.input_mouse_info[port];
+      input_device_display_name_ascii(info->display_name,
+            sizeof(info->display_name), name);
    }
-
-   if (*name_ascii)
-      strlcpy(input_st->input_mouse_info[port].display_name, name_ascii,
-            sizeof(input_st->input_mouse_info[port].display_name));
 }
 
 void input_config_clear_mouse_info(void)
 {
-   input_driver_state_t *input_st = &input_driver_st;
-   memset(input_st->input_mouse_info, 0, sizeof(input_st->input_mouse_info));
+   unsigned i;
+   for (i = 0; i < MAX_INPUT_DEVICES; i++)
+   {
+      input_mouse_info_t *info = &input_driver_st.input_mouse_info[i];
+      info->display_name[0] = '\0';
+      info->device[0]       = '\0';
+      info->vid             = 0;
+      info->pid             = 0;
+      info->hidden          = false;
+   }
 }
 
 void input_config_set_mouse_device(unsigned idx, const char *device,
@@ -14057,25 +14068,15 @@ uint16_t input_config_get_keyboard_pid(unsigned idx)
 
 void input_config_set_keyboard_display_name(unsigned idx, const char *name)
 {
-   char name_ascii[NAME_MAX_LENGTH];
-   input_driver_state_t *input_st = &input_driver_st;
-
+   input_keyboard_info_t *info;
    if (idx >= MAX_INPUT_DEVICES)
       return;
 
-   name_ascii[0] = '\0';
-
-   /* Strip non-ASCII characters, as for mice */
-   if (name && *name)
-   {
-      string_copy_only_ascii(name_ascii, name);
-      string_trim_whitespace(name_ascii);
-   }
-
+   info = &input_driver_st.input_keyboard_info[idx];
    /* a keyboard with no name is still a keyboard */
-   strlcpy(input_st->input_keyboard_info[idx].display_name,
-         *name_ascii ? name_ascii : "N/A",
-         sizeof(input_st->input_keyboard_info[idx].display_name));
+   if (!input_device_display_name_ascii(info->display_name,
+            sizeof(info->display_name), name))
+      strlcpy(info->display_name, "N/A", sizeof(info->display_name));
 }
 
 const char *input_config_get_keyboard_display_name(unsigned idx)

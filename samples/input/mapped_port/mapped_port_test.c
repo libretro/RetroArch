@@ -6780,6 +6780,65 @@ static void test_headset_menu_hotkey_enable(void)
 }
 #endif
 
+static void test_driver_device_lists(void)
+{
+   static const char both[][64] = { "first", "second" };
+   static char long_name[NAME_MAX_LENGTH + 32];
+   const input_mouse_info_t *mouse = input_config_get_mouse_info();
+   const char *name;
+
+   input_config_set_mouse_display_name(0, "  A\tB \200C  ");
+   input_config_set_mouse_display_name(0, " \t\200 ");
+   CHECK(!strcmp(mouse[0].display_name, "AB C"),
+         "an empty mouse name must leave the previous name alone");
+   input_config_set_mouse_device(0, "desk", 1, 2, true);
+   input_config_clear_mouse_info();
+   CHECK(!mouse[0].display_name[0] && !mouse[0].device[0]
+         && !mouse[0].vid && !mouse[0].pid && !mouse[0].hidden,
+         "old mouse information survived a reset");
+   input_config_set_keyboard_display_name(0, " \t\200 ");
+   name = input_config_get_keyboard_display_name(0);
+   CHECK(name && !strcmp(name, "N/A"), "missing keyboard placeholder");
+
+   settings.uints.input_keyboard_index[0] = 2;
+   settings.uints.input_mouse_index[0]    = 1;
+   input_keyboard_pins_set_devices(both, 2);
+   input_mouse_pins_set_devices(both, 2);
+   input_mouse_pin_from_index(0, true);
+   input_keyboard_pins_set_devices(both + 1, 1);
+   input_mouse_pins_set_devices(both + 1, 1);
+   CHECK(input_keyboard_port_choice(0) == 1 && input_mouse_port_index(0) == 0
+         && !input_keyboard_pin_absent(0) && !input_mouse_pin_absent(0),
+         "pins did not follow the second device");
+   input_keyboard_pins_set_devices(both, 1);
+   input_mouse_pins_set_devices(both, 1);
+   CHECK(input_keyboard_pin_absent(0) && input_mouse_pin_absent(0)
+         && input_mouse_port_index(0) == 0,
+         "a fallback index was mistaken for a matching device");
+   settings.uints.input_mouse_index[1] = 0;
+   input_mouse_pin_from_index(1, true);
+   CHECK(input_mouse_port_index(0) == MAX_INPUT_DEVICES,
+         "a missing mouse read another port's mouse");
+   input_keyboard_pins_set_devices(NULL, 0);
+   input_mouse_pins_set_devices(NULL, 0);
+   CHECK(input_keyboard_pin_absent(0) && input_mouse_pin_absent(1),
+         "empty lists retained a device");
+
+   input_keyboard_pins_set_devices(both, 2);
+   input_mouse_pins_set_devices(both, 2);
+   CHECK(input_keyboard_port_choice(0) == 2 && input_mouse_port_index(0) == 1
+         && !input_keyboard_pin_absent(0) && !input_mouse_pin_absent(0),
+         "pins did not recover after reconnect");
+
+   memset(long_name, 'x', sizeof(long_name) - 1);
+   input_config_set_keyboard_display_name(0, long_name);
+   input_config_set_mouse_display_name(0, long_name);
+   name = input_config_get_keyboard_display_name(0);
+   CHECK(name && strlen(name) == NAME_MAX_LENGTH - 1
+         && strlen(mouse[0].display_name) == NAME_MAX_LENGTH - 1,
+         "long device names were not bounded");
+}
+
 int main(void)
 {
    test_identity();
@@ -6920,6 +6979,7 @@ int main(void)
    test_hotkey_enable_own_menu_tap();
    test_hotkey_device_merge_shared();
    test_hotkey_enable_own_menu_same_button();
+   test_driver_device_lists();
    if (failures)
    {
       printf("%d failure(s)\n", failures);
