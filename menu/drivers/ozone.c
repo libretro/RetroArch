@@ -7829,11 +7829,16 @@ static void ozone_draw_slider(ozone_handle_t *ozone, gfx_display_t *disp,
    float center = position == fraction ? (float)cx : x + radius + position * (width - thumb);
    int end = x + width - radius;
    int ring = focused ? line + 1 : MAX(1, line / 3);
-   float idle[16] = COLOR_HEX_TO_FLOAT(0x929DA6, 0.42f * alpha);
-   float fill[16] = COLOR_HEX_TO_FLOAT(0x43C9EC, alpha);
-   float white[16] = COLOR_HEX_TO_FLOAT(0xFFFFFF, alpha);
-   float halo[16] = COLOR_HEX_TO_FLOAT(0x13D8EC, alpha);
+   float idle[16] = COLOR_HEX_TO_FLOAT(0x929DA6, 0.42f);
+   float fill[16] = COLOR_HEX_TO_FLOAT(0x43C9EC, 1.0f);
+   float white[16] = COLOR_HEX_TO_FLOAT(0xFFFFFF, 1.0f);
+   float halo[16] = COLOR_HEX_TO_FLOAT(0x13D8EC, 1.0f);
    uintptr_t circle = GFX_SURFACE_HANDLE(ozone->home.icons[OZ_HOME_CIRCLE]);
+
+   gfx_display_set_alpha(idle, 0.42f * alpha);
+   gfx_display_set_alpha(fill, alpha);
+   gfx_display_set_alpha(white, alpha);
+   gfx_display_set_alpha(halo, alpha);
 
    if (focused)
    {
@@ -9449,7 +9454,8 @@ OZONE_NOINLINE static void ozone_draw_backdrop(
       float opacity)
 {
    /* Dim the live menu directly, following the dialog fade. */
-   float dim[16] = COLOR_HEX_TO_FLOAT(0x000000, 0.25f * opacity);
+   float dim[16] = COLOR_HEX_TO_FLOAT(0x000000, 0.25f);
+   gfx_display_set_alpha(dim, 0.25f * opacity);
    gfx_display_draw_quad((gfx_display_t*)disp_data, userdata, video_dims,
          0, 0, video_dims, video_dims, dim, NULL);
 }
