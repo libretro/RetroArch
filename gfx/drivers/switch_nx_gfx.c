@@ -4735,6 +4735,9 @@ static void *switch_init(const video_info_t *video)
     if (!sw)
         return NULL;
 
+#if defined(__SWITCH2__) && defined(HAVE_DEKO3D)
+   deko3d_library_release();
+#endif
    sw->win = nwindowGetDefault();
    video_mvp_unit(sw->mvp.data, 0);
 

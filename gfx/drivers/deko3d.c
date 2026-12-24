@@ -47,6 +47,7 @@
 
 #include <encodings/utf.h>
 #include <gfx/math/matrix_types.h>
+#include "../common/switch_defines.h"
 #include "../common/video_mvp.h"
 #include <libretro_deko3d.h>
 
@@ -389,6 +390,16 @@ static const float dk3d_default_colors[16] = {
 };
 
 static gfx_ctx_driver_t dk3d_gfx_ctx;
+
+#ifdef __SWITCH2__
+/* What drako3d has the exit call, the devices there are, whether it may
+ * have the GPU open, and, on the thread that is in dkDeviceCreate, that
+ * it is: deko3d_library_release */
+static void (*dk3d_lib_exit)(void);
+static unsigned dk3d_lib_devices;
+static bool dk3d_lib_used;
+static __thread bool dk3d_lib_opening;
+#endif
 
 /* platform_switch.c */
 extern bool switch_ctx_get_metrics(void *data,
@@ -2800,6 +2811,58 @@ static bool dk3d_blank_init(dk3d_t *dk)
    return true;
 }
 
+#ifdef __SWITCH2__
+/* A process has the GPU by a root session, which gives out one session of
+ * the GPU's service and takes one registration for frames. drako3d keeps
+ * its own until the process exits, and the window's layer holds the root,
+ * so OunceVK, or the software driver, could not open the GPU. What
+ * drako3d leaves to atexit lets go of everything it has while there is no
+ * device, and the next device opens it anew: the library is linked with
+ * atexit wrapped, which tells what that is. */
+#ifdef HAVE_DRAKO3D_STATIC
+int __real_atexit(void (*func)(void));
+int __wrap_atexit(void (*func)(void));
+
+int __wrap_atexit(void (*func)(void))
+{
+   if (dk3d_lib_opening)
+   {
+      /* It asks again each time it opens the GPU */
+      if (func == dk3d_lib_exit)
+         return 0;
+      dk3d_lib_exit = func;
+   }
+   return __real_atexit(func);
+}
+#endif
+
+void deko3d_library_release(void)
+{
+   if (dk3d_lib_devices || !dk3d_lib_exit || !dk3d_lib_used)
+      return;
+   dk3d_lib_exit();
+   dk3d_lib_used = false;
+   if (R_FAILED(nwindowReleaseVi2Layer(nwindowGetDefault())))
+      RARCH_WARN("[deko3d] The window's layer stays open: another video driver may not start.\n");
+}
+#endif
+
+static DkDevice dk3d_device_create(const DkDeviceMaker *dm)
+{
+#ifdef __SWITCH2__
+   DkDevice device;
+   dk3d_lib_opening = true;
+   device           = dkDeviceCreate(dm);
+   dk3d_lib_opening = false;
+   dk3d_lib_used    = true;
+   if (device)
+      dk3d_lib_devices++;
+   return device;
+#else
+   return dkDeviceCreate(dm);
+#endif
+}
+
 static void dk3d_free(void *data)
 {
    dk3d_t *dk = (dk3d_t*)data;
@@ -2843,7 +2906,12 @@ static void dk3d_free(void *data)
    if (dk->queue)
       dkQueueDestroy(dk->queue);
    if (dk->device)
+   {
       dkDeviceDestroy(dk->device);
+#ifdef __SWITCH2__
+      dk3d_lib_devices--;
+#endif
+   }
    free(dk);
 }
 
@@ -2895,7 +2963,7 @@ static void *dk3d_init(const video_info_t *video)
     * and deko3d would have the compositor do it */
    dm.flags   = DkDeviceFlags_DepthZeroToOne | DkDeviceFlags_OriginUpperLeft;
    dm.cbDebug = dk3d_debug_cb;
-   if (!(dk->device = dkDeviceCreate(&dm)))
+   if (!(dk->device = dk3d_device_create(&dm)))
       goto error;
    dkQueueMakerDefaults(&qm, dk->device);
    qm.flags = DkQueueFlags_Graphics;

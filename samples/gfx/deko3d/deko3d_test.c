@@ -100,8 +100,39 @@ static unsigned draws, blits;
 
 static bool lower_left;
 
+#ifdef __SWITCH2__
+/* drako3d's hold on the GPU: opened by the first device, and let go of by
+ * what it leaves to atexit, once there is no device; and the window's
+ * layer, which holds the root session until it is released */
+static unsigned lib_devices, lib_opened;
+static bool lib_open, layer_open;
+static void lib_at_exit(void)
+{
+   if (lib_open && !lib_devices)
+      lib_open = false;
+}
+Result nwindowReleaseVi2Layer(NWindow *nw)
+{
+   (void)nw;
+   CHECK(!lib_open, "the layer goes before drako3d's sessions");
+   layer_open = false;
+   return 0;
+}
+#endif
+
 DkDevice dkDeviceCreate(DkDeviceMaker const *m)
 {
+#ifdef __SWITCH2__
+   if (!lib_open)
+   {
+      /* one session of the service, and one registration, a root */
+      CHECK(!layer_open, "the GPU opened again on the same root");
+      lib_open = true;
+      lib_opened++;
+      atexit(lib_at_exit);
+   }
+   lib_devices++;
+#endif
    lower_left = (m->flags & DkDeviceFlags_OriginLowerLeft) != 0;
    if (lower_left)
    {
@@ -125,7 +156,13 @@ static bool seen_flipped(void)
 {
    return seen_at(0, 1) != 0;
 }
-void dkDeviceDestroy(DkDevice d) { (void)d; }
+void dkDeviceDestroy(DkDevice d)
+{
+   (void)d;
+#ifdef __SWITCH2__
+   lib_devices--;
+#endif
+}
 
 DkMemBlock dkMemBlockCreate(DkMemBlockMaker const *m)
 {
@@ -344,6 +381,9 @@ DkSwapchain dkSwapchainCreate(DkSwapchainMaker const *m)
    DkSwapchain s = (DkSwapchain)calloc(1, sizeof(*s));
    s->images     = m->numImages;
    s->slot       = -1;
+#ifdef __SWITCH2__
+   layer_open    = true;
+#endif
    return s;
 }
 void dkSwapchainDestroy(DkSwapchain s) { free(s); }
@@ -936,6 +976,38 @@ static void lane_core_teardown(void)
    printf("[pass] nothing reads a core's image once its context goes\n");
 }
 
+/* --- another driver's turn --------------------------------------------- */
+
+#ifdef __SWITCH2__
+static void lane_release(void)
+{
+   unsigned i;
+   dk3d_t *dk = driver_new(256, 224, true);
+   unsigned opened = lib_opened;
+   /* Nothing goes while there is a device */
+   deko3d_library_release();
+   CHECK(lib_open && layer_open, "the GPU was let go of under a device");
+   driver_free(dk);
+   /* The driver restarts without opening the GPU anew */
+   dk = driver_new(256, 224, true);
+   driver_free(dk);
+   CHECK(lib_opened == opened, "a restart opened the GPU anew");
+   for (i = 0; i < 3; i++)
+   {
+      deko3d_library_release();
+      CHECK(!lib_open, "drako3d still has the GPU: no other driver starts");
+      CHECK(!layer_open, "the window's layer still holds the root");
+      deko3d_library_release();
+      dk = driver_new(256, 224, true);
+      CHECK(lib_open, "drako3d did not open the GPU again");
+      frame(dk, NULL, 256, 224, 0);
+      driver_free(dk);
+   }
+   CHECK(lib_opened == opened + 3, "opened %u times", lib_opened - opened);
+   printf("[pass] drako3d lets go of the GPU for another driver, and opens it again\n");
+}
+#endif
+
 /* --- the menu's effects ------------------------------------------------ */
 
 /* The ribbon's uniforms, a pattern; the y flip the driver asks for */
@@ -1307,6 +1379,9 @@ int main(void)
    lane_sync();
    lane_core_repeats();
    lane_core_teardown();
+#ifdef __SWITCH2__
+   lane_release();
+#endif
    lane_effects();
    lane_meshes();
    if (failures)

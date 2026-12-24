@@ -102,6 +102,9 @@ HAVE_GFX_WIDGETS = 1
 # the deko3d driver, on drako3d: deko3d's API for the Switch 2
 HAVE_DEKO3D ?= 1
 HAVE_DRAKO3D_STATIC ?= 1
+ifeq ($(HAVE_DEKO3D)$(HAVE_DRAKO3D_STATIC), 11)
+   DEFINES += -DHAVE_DRAKO3D_STATIC
+endif
 
 ifeq ($(HAVE_NETWORKGAMEPAD), 1)
    DEFINES += -DHAVE_NETWORKGAMEPAD
@@ -209,8 +212,9 @@ ifeq ($(HAVE_DEKO3D), 1)
   else
     DRAKO3D_LIB := $(LIBNX)/lib/libdrako3d$(if $(filter 1,$(DEBUG)),d).a
     # A core draws with this copy, on the device it is lent: all of the
-    # library is linked, and a core's nro finds it in the program
-    DRAKO3D_LIB := -Wl,--whole-archive $(DRAKO3D_LIB) -Wl,--no-whole-archive
+    # library is linked, and a core's nro finds it in the program.
+    # deko3d_library_release has what the library leaves for the exit
+    DRAKO3D_LIB := -Wl,--whole-archive $(DRAKO3D_LIB) -Wl,--no-whole-archive -Wl,--wrap=atexit
     ifeq ($(HAVE_DYNAMIC),1)
       DRAKO3D_LIB += -Wl,--export-dynamic-symbol='dk*' -Wl,--gc-keep-exported
     endif

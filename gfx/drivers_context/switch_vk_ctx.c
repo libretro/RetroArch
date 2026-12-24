@@ -23,6 +23,7 @@
 
 #include <switch.h>
 
+#include "../common/switch_defines.h"
 #include "../common/vulkan_common.h"
 #include "../../frontend/frontend_driver.h"
 #include "../../verbosity.h"
@@ -73,6 +74,9 @@ static void *switch_vk_ctx_init(void *video_driver)
    if (!ctx)
       return NULL;
 
+#if defined(__SWITCH2__) && defined(HAVE_DEKO3D)
+   deko3d_library_release();
+#endif
    ctx->win                = nwindowGetDefault();
    ctx->refresh_rate_x1000 = 60000;
    ctx->dims = SWITCH_VK_CTX_DIMS;

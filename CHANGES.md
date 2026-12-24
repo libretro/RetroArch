@@ -1,4 +1,5 @@
 # Future
+- SWITCH 2/DEKO3D: The GL, Vulkan and software drivers can start after the deko3d driver has run, as they must for a core that asks for OpenGL: drako3d, which keeps the GPU until the program exits, is made to let go of it first
 - SWITCH/DEKO3D: The device a hardware core is lent has its origin at the upper left on the Switch too, as on the Switch 2, whose drako3d cannot show an image flipped; libretro_deko3d.h says so. A core that draws y-up has its top row first on both (bottom_left_origin false). Cores built before this draw upside down on the Switch
 - SWITCH 2/DEKO3D: Cores find drako3d in RetroArch, which is linked with it statically: all of the library is linked and its functions are exported. They were told there was none. The Switch's build links all of deko3d as well, compute included, which a core's weak references do not pull in
 - SWITCH/DEKO3D: Without threaded video, the image of a hardware core that is on screen is no longer handed back to the core to draw into while it is repeated (paused, or a core running below the refresh rate). The core's sync index moves on with its images instead of with every frame

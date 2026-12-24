@@ -103,6 +103,9 @@ static void *switch_ctx_init(void *video_driver)
     setenv("NV50_PROG_CHIPSET", "0x120", 1);
 #endif
 
+#if defined(__SWITCH2__) && defined(HAVE_DEKO3D)
+    deko3d_library_release();
+#endif
     /* Needs to be here */
     ctx_nx->win = nwindowGetDefault();
     nwindowSetDimensions(ctx_nx->win, 1920, 1080);

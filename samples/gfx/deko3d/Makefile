@@ -28,7 +28,8 @@ $(TARGET): $(SOURCES)
 	$(CC) $(CFLAGS) -o $@ $(SOURCES) $(LDFLAGS)
 
 $(TARGET_S2): $(SOURCES)
-	$(CC) $(CFLAGS) -D__SWITCH2__ -o $@ $(SOURCES) $(LDFLAGS)
+	$(CC) $(CFLAGS) -D__SWITCH2__ -DHAVE_DRAKO3D_STATIC -o $@ $(SOURCES) \
+		$(LDFLAGS) -Wl,--wrap=atexit
 
 check: all
 	./$(TARGET)

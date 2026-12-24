@@ -5,6 +5,8 @@
 #include <gfx/scaler/scaler.h>
 #include <gfx/math/matrix_types.h>
 
+#include "../video_driver.h"
+
 #ifdef HAVE_EGL
 #include "../common/egl_common.h"
 #endif
@@ -117,5 +119,11 @@ typedef struct
     float refresh_rate;
     NWindow *win;
 } switch_ctx_data_t;
+
+#if defined(__SWITCH2__) && defined(HAVE_DEKO3D)
+/* For the other video drivers, before they open the GPU: has drako3d let
+ * go of it (deko3d.c) */
+void deko3d_library_release(void);
+#endif
 
 #endif
