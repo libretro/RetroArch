@@ -44,7 +44,7 @@
 #include <compat/strl.h>
 #include <gfx/scaler/scaler.h>
 #include <gfx/math/matrix_types.h>
-#include "../common/video_mvp.h"
+#include "../common/video_views_mvp.h"
 #include <formats/image.h>
 #include <streams/image_texture_file.h>
 #include <retro_inline.h>
@@ -7391,34 +7391,6 @@ static GL2_NOINLINE void gl2_views_draw_pass(gl2_t *gl,
    glDisable(GL_SCISSOR_TEST);
 }
 
-/* The cut describes a rectangle after the turn, in normalized units. */
-static void gl2_views_member_mvp(const gl2_t *gl,
-      const video_views_placement_t *p, math_matrix_4x4 *mvp)
-{
-   static const float turn_xy[4][2] = {
-      { 1.0f, 0.0f }, { 0.0f, 1.0f }, { -1.0f, 0.0f }, { 0.0f, -1.0f }
-   };
-   unsigned turn = VIDEO_VIEWS_PLACEMENT_TURN(p->flags);
-   float t00     = turn_xy[turn][0];
-   float t01     = -turn_xy[turn][1];
-   float t03     = 0.0f;
-   float t10     = turn_xy[turn][1];
-   float t11     = turn_xy[turn][0];
-   float t13     = 0.0f;
-
-   if (p->flags & VIDEO_VIEWS_PLACEMENT_CUT)
-   {
-      t00 /= p->src.width;
-      t01 /= p->src.width;
-      t10 /= p->src.height;
-      t11 /= p->src.height;
-      t03  = (1.0f - 2.0f * p->src.x) / p->src.width - 1.0f;
-      t13  = (2.0f * p->src.y - 1.0f) / p->src.height + 1.0f;
-   }
-   video_mvp_affine(mvp->data, gl->mvp_no_rot.data,
-         t00, t01, t10, t11, t03, t13, 1);
-}
-
 static GL2_NOINLINE void gl2_views_compose_draw(gl2_t *gl, GLuint target,
       GLuint src_tex, const GLfloat *coords, const float *clamp_v,
       const float *tex_size, const GLint *vp, const GLint *sc,
@@ -7522,7 +7494,8 @@ static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
    GLint vp[4], sc[4];
    GLfloat coords[8];
    float clamp_v[4], tex_size[4], opts[4];
-   math_matrix_4x4 mvp;
+   math_matrix_4x4 scratch;
+   const math_matrix_4x4 *mvp;
    GLuint src_tex;
    bool restore_frame_filter    = false;
 
@@ -7538,7 +7511,7 @@ static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
 
    gl2_views_gl_rect(dst, d->target_height, vp);
    gl2_views_gl_rect(cut, d->target_height, sc);
-   gl2_views_member_mvp(gl, p, &mvp);
+   mvp = video_views_member_mvp(&gl->mvp_no_rot, p, &scratch);
 
    if (chain)
    {
@@ -7553,7 +7526,7 @@ static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
 #endif
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
          }
-         gl2_views_draw_pass(gl, d, dst, cut, &mvp);
+         gl2_views_draw_pass(gl, d, dst, cut, mvp);
          if (member)
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
          return;
@@ -7582,7 +7555,7 @@ static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
          glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
          glClear(GL_COLOR_BUFFER_BIT);
          glDisable(GL_SCISSOR_TEST);
-         gl2_views_draw_pass(gl, &md, &mv, &mv, &mvp);
+         gl2_views_draw_pass(gl, &md, &mv, &mv, mvp);
 
          coords[0]   = 0.0f;
          coords[1]   = 0.0f;
@@ -7688,7 +7661,7 @@ static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
          : (float)(image && (map->image_argb & (1u << p->view)));
       opts[3] = (float)(!nearest);
       gl2_views_compose_draw(gl, d->target, src_tex, coords, clamp_v,
-            tex_size, vp, sc, &mvp, !nearest, opts, restore_frame_filter);
+            tex_size, vp, sc, mvp, !nearest, opts, restore_frame_filter);
       return;
    }
 
@@ -7716,7 +7689,7 @@ static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
       glUseProgram(gl->views.rect.prog);
       if (gl->views.rect.loc_clamp >= 0)
          glUniform4fv(gl->views.rect.loc_clamp, 1, clamp_v);
-      gl2_views_quad(gl, &gl->views.rect, &mvp, coords);
+      gl2_views_quad(gl, &gl->views.rect, mvp, coords);
       glUseProgram(0);
       glDisable(GL_SCISSOR_TEST);
       if (restore_frame_filter)

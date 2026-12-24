@@ -32,7 +32,7 @@
 #include <limits.h>
 
 #include <retro_inline.h>
-#include "../common/video_mvp.h"
+#include "../common/video_views_mvp.h"
 #include <boolean.h>
 #include <retro_math.h>
 
@@ -9175,32 +9175,6 @@ static void d3d11_views_draw_pass(d3d11_video_t *d3d11,
    context->lpVtbl->Draw(context, 4, 0);
 }
 
-/* The cut describes a rectangle after the turn, in normalized units. */
-static const math_matrix_4x4 *d3d11_views_member_mvp(const d3d11_video_t *d3d11,
-      const video_views_placement_t *p, math_matrix_4x4 *mvp)
-{
-   static const math_matrix_4x4 rotated[3] = {
-      {{ 0, 2,0,0, -2, 0,0,0,  0,0,-1,0,  1,-1,0,1 }},
-      {{-2, 0,0,0,  0,-2,0,0,  0,0,-1,0,  1, 1,0,1 }},
-      {{ 0,-2,0,0,  2, 0,0,0,  0,0,-1,0, -1, 1,0,1 }}
-   };
-   unsigned turn = VIDEO_VIEWS_PLACEMENT_TURN(p->flags);
-   const math_matrix_4x4 *base = &d3d11->ubo_values.mvp;
-   if (!(p->flags & VIDEO_VIEWS_PLACEMENT_CUT))
-      return turn ? &rotated[turn - 1] : base;
-   {
-      static const float xy[4][2] = {{1,0}, {0,1}, {-1,0}, {0,-1}};
-      float c = xy[turn][0];
-      float s = xy[turn][1];
-      video_mvp_affine(mvp->data, base->data,
-            c / p->src.width, -s / p->src.width,
-            s / p->src.height, c / p->src.height,
-            (1.0f - 2.0f * p->src.x) / p->src.width - 1.0f,
-            (2.0f * p->src.y - 1.0f) / p->src.height + 1.0f, 1);
-   }
-   return mvp;
-}
-
 static void d3d11_views_compose_draw(d3d11_video_t *d3d11,
       D3D11RenderTargetView target, D3D11ShaderResourceView src_view,
       const math_matrix_4x4 *mvp, const float *rect, const float *clamp,
@@ -9318,7 +9292,7 @@ static void d3d11_views_compose(d3d11_video_t *d3d11,
    if (layer && !member)
       return;
 
-   mvp = d3d11_views_member_mvp(d3d11, p, &scratch);
+   mvp = video_views_member_mvp(&d3d11->ubo_values.mvp, p, &scratch);
 
    if (c)
    {
