@@ -13399,6 +13399,10 @@ void config_load_file_salamander(void)
    config_file_free(config);
 }
 
+#ifdef __PSL1GHT__
+#include "retrorsx/external.h"
+#endif
+
 void config_save_file_salamander(void)
 {
    config_file_t *conf       = NULL;
@@ -13410,6 +13414,12 @@ void config_save_file_salamander(void)
    if (   (!libretro_path || !*libretro_path)
        || string_is_equal(libretro_path, "builtin"))
       return;
+
+#ifdef __PSL1GHT__
+   /* Another application: the next start is with the core of now */
+   if (retrorsx_core_is_external(libretro_path))
+      return;
+#endif
 
    /* Get config file path */
    if (!config_file_salamander_get_path(

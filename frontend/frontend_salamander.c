@@ -34,6 +34,7 @@
 #include "../defaults.h"
 #include "../verbosity.h"
 #include "../file_path_special.h"
+#include "../retrorsx/external.h"
 
 struct defaults g_defaults;
 
@@ -72,6 +73,8 @@ static void find_first_libretro_core(char *first_file,
       fill_pathname_base(fname, libretro_elem, sizeof(fname));
 
       if (skip && string_is_equal(fname, skip))
+         continue;
+      if (retrorsx_core_is_external(fname))
          continue;
 
       if (!frontend_driver_get_salamander_basename(

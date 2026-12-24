@@ -97,9 +97,16 @@ static void ps3_playlist_prune_empty(const char *path)
    free(buf);
 }
 
+/* A list for an external emulator (external.h) names in this key where that
+ * emulator finds games on the internal drive. It can read the system's USB
+ * drives too, but not the NTFS and exFAT ones, which only we can. */
+#define PS3_INTERNAL_DIR_KEY "\"internal_content_dir\": \""
+
 static bool ps3_playlist_seed_one(const char *src, const char *dst,
       const bool *roots)
 {
+   char internal[128];
+   char from[128];
    char folder[PATH_MAX_LENGTH];
    void *buf      = NULL;
    int64_t len    = 0;
@@ -117,22 +124,43 @@ static bool ps3_playlist_seed_one(const char *src, const char *dst,
       free(buf);
       return false;
    }
+   *internal = '\0';
+   {
+      const char *dir = strstr((const char*)buf, PS3_INTERNAL_DIR_KEY);
+      const char *dir_end;
+      if (     dir
+            && (dir_end = strchr(dir += STRLEN_CONST(PS3_INTERNAL_DIR_KEY), '"'))
+            && (size_t)(dir_end - dir) < sizeof(internal))
+         strlcpy(internal, dir, (size_t)(dir_end - dir) + 1);
+   }
    for (i = 0; i < ps3_roms_roots_count; i++)
    {
       char *text;
       size_t _len;
-      if (!roots[i])
-         continue;
-      _len = strlcpy(folder, ps3_roms_roots[i], sizeof(folder));
-      strlcpy(folder + _len, at + STRLEN_CONST("@ROMS@"),
-            (size_t)(end - at) - STRLEN_CONST("@ROMS@") + 1);
+      const char *to = ps3_roms_roots[i];
+      strlcpy(from, "@ROMS@", sizeof(from));
+      if (*internal && !strncmp(to, "/dev_hdd0", 9))
+      {
+         if ((size_t)(end - at) >= sizeof(from))
+            continue;
+         strlcpy(from, at, (size_t)(end - at) + 1);
+         to = internal;
+         strlcpy(folder, internal, sizeof(folder));
+      }
+      else
+      {
+         if (!roots[i] || (*internal && strncmp(to, "/dev_usb", 8)))
+            continue;
+         _len = strlcpy(folder, to, sizeof(folder));
+         strlcpy(folder + _len, at + STRLEN_CONST("@ROMS@"),
+               (size_t)(end - at) - STRLEN_CONST("@ROMS@") + 1);
+      }
       /* An empty folder gets no list: the menu shows only systems
        * with games */
       if (!ps3_dir_has_entries(folder))
          continue;
       if ((text = string_replace_substring((const char*)buf, (size_t)len,
-            "@ROMS@", STRLEN_CONST("@ROMS@"),
-            ps3_roms_roots[i], strlen(ps3_roms_roots[i]))))
+            from, strlen(from), to, strlen(to))))
       {
          ret = filestream_write_file_atomic(dst, text, strlen(text));
          free(text);
@@ -305,7 +333,6 @@ static void ps3_playlists_follow_drives(const char *dir)
 void ps3_user_playlists_seed(const char *root)
 {
    bool roots[PS3_ROMS_ROOTS_MAX];
-   bool any = false;
    struct string_list *list;
    char path[PATH_MAX_LENGTH];
    size_t i;
@@ -329,8 +356,8 @@ void ps3_user_playlists_seed(const char *root)
          || !(list = dir_list_new(path, "lpl", false, false, false, false)))
       return;
    for (i = 0; i < ps3_roms_roots_count; i++)
-      any |= (roots[i] = path_is_directory(ps3_roms_roots[i]));
-   if (any && path_mkdir(g_defaults.dirs[DEFAULT_DIR_PLAYLIST]))
+      roots[i] = path_is_directory(ps3_roms_roots[i]);
+   if (path_mkdir(g_defaults.dirs[DEFAULT_DIR_PLAYLIST]))
    {
       for (i = 0; i < list->size; i++)
       {
