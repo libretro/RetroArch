@@ -233,6 +233,11 @@ public class RetroActivityCommon extends NativeActivity
    private native boolean qrDropActive(boolean requireSession);
    private native boolean postQrDrop(byte[] text, Object image);
 
+   public java.nio.ByteBuffer acquireQrBuffer(int size)
+   {
+      return com.retroarch.browser.provider.QrImageProvider.acquire(size);
+   }
+
    public void startQrDrag(final java.nio.ByteBuffer payload, final boolean text)
    {
       if (Build.VERSION.SDK_INT >= 24)
@@ -242,6 +247,8 @@ public class RetroActivityCommon extends NativeActivity
             {
                if (!isFinishing() && qrDropActive(true))
                   QrDrop.start(RetroActivityCommon.this, payload, text);
+               else
+                  com.retroarch.browser.provider.QrImageProvider.recycle(payload);
             }
          });
    }
@@ -259,7 +266,10 @@ public class RetroActivityCommon extends NativeActivity
       {
          View view = activity.findViewById(android.R.id.content);
          if (view == null || !view.isAttachedToWindow())
+         {
+            com.retroarch.browser.provider.QrImageProvider.recycle(payload);
             return;
+         }
          int flags = View.DRAG_FLAG_GLOBAL;
          android.content.ClipData clip;
          Uri published = null;
@@ -290,7 +300,9 @@ public class RetroActivityCommon extends NativeActivity
          catch (RuntimeException ignored) { /* Window lost during dispatch. */ }
          finally
          {
-            if (!started)
+            if (text)
+               com.retroarch.browser.provider.QrImageProvider.recycle(payload);
+            else if (!started)
                com.retroarch.browser.provider.QrImageProvider.discard(published);
          }
       }

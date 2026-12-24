@@ -1485,22 +1485,20 @@ static void *android_qr_payload(const menu_qr_export_t *view)
    JNIEnv *env = jni_thread_getenv();
    unsigned size = view->text ? (unsigned)view->length :
          menu_qr_png_write(NULL, 0, view->grid);
-   jclass cls;
-   jmethodID alloc;
+   struct android_app *app = g_android;
    jobject buffer;
    uint8_t *dst;
-   if (!env || !size)
+   if (!env || !size || !app || !app->acquireQrBuffer)
       return NULL;
-   cls = (*env)->FindClass(env, "java/nio/ByteBuffer");
-   if (!cls)
-      return NULL;
-   alloc = (*env)->GetStaticMethodID(env, cls, "allocateDirect",
-         "(I)Ljava/nio/ByteBuffer;");
-   buffer = alloc ? (*env)->CallStaticObjectMethod(env, cls, alloc,
-         (jint)size) : NULL;
-   (*env)->DeleteLocalRef(env, cls);
+   buffer = (*env)->CallObjectMethod(env, app->activity->clazz,
+         app->acquireQrBuffer, (jint)size);
    if ((*env)->ExceptionCheck(env) || !buffer)
       return NULL;
+   if ((*env)->GetDirectBufferCapacity(env, buffer) < (jlong)size)
+   {
+      (*env)->DeleteLocalRef(env, buffer);
+      return NULL;
+   }
    dst = (uint8_t*)(*env)->GetDirectBufferAddress(env, buffer);
    if (dst)
    {
