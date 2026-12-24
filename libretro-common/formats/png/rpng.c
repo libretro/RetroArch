@@ -2064,8 +2064,8 @@ static void rpng_reverse_filter_copy_line_rgb(uint32_t *data,
 /* Four RGB16 pixels occupy 24 bytes. Overlapping loads at offsets 0
  * and 8 stay inside the group. Select each channel's high byte and
  * leave the alpha lanes clear for the opaque mask. */
-static RPNG_SSSE3_TARGET void rpng_copy_line_rgb16_ssse3(uint32_t *dst,
-      const uint8_t *src, unsigned width, bool rgba)
+static RPNG_SSSE3_TARGET INLINE __m128i rpng_rgb16_pixels(
+      __m128i lo, __m128i hi, bool rgba)
 {
    const __m128i opaque = _mm_set1_epi32((int)0xff000000);
    const __m128i low_mask = rgba
@@ -2074,19 +2074,57 @@ static RPNG_SSSE3_TARGET void rpng_copy_line_rgb16_ssse3(uint32_t *dst,
    const __m128i high_mask = rgba
          ? _mm_setr_epi8(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 8, -1, 10, 12, 14, -1)
          : _mm_setr_epi8(-1, -1, -1, -1, -1, -1, -1, -1, 8, -1, -1, -1, 14, 12, 10, -1);
+   return _mm_or_si128(opaque, _mm_or_si128(_mm_shuffle_epi8(lo, low_mask),
+         _mm_shuffle_epi8(hi, high_mask)));
+}
+
+static RPNG_SSSE3_TARGET void rpng_copy_line_rgb16_ssse3(uint32_t *dst,
+      const uint8_t *src, unsigned width, bool rgba)
+{
    while (width >= 4)
    {
       __m128i lo = _mm_loadu_si128((const __m128i*)src);
       __m128i hi = _mm_loadu_si128((const __m128i*)(src + 8));
-      __m128i colors = _mm_or_si128(_mm_shuffle_epi8(lo, low_mask),
-            _mm_shuffle_epi8(hi, high_mask));
-      _mm_storeu_si128((__m128i*)dst, _mm_or_si128(colors, opaque));
+      _mm_storeu_si128((__m128i*)dst, rpng_rgb16_pixels(lo, hi, rgba));
       width -= 4;
       src += 24;
       dst += 4;
    }
    if (width)
       rpng_reverse_filter_copy_line_rgb(dst, src, width, 16, rgba, false);
+}
+
+/* Eight RGB16 pixels occupy exactly three vectors. Reconstruct each
+ * byte once for the next row and align the two four-pixel windows
+ * in registers for display. */
+static RPNG_SSSE3_TARGET void rpng_filter_up_rgb16_ssse3(uint32_t *dst,
+      uint8_t *raw, const uint8_t *prev, unsigned width, bool rgba)
+{
+   while (width >= 8)
+   {
+      __m128i a = _mm_add_epi8(_mm_loadu_si128((const __m128i*)raw),
+            _mm_loadu_si128((const __m128i*)prev));
+      __m128i b = _mm_add_epi8(_mm_loadu_si128((const __m128i*)(raw + 16)),
+            _mm_loadu_si128((const __m128i*)(prev + 16)));
+      __m128i c = _mm_add_epi8(_mm_loadu_si128((const __m128i*)(raw + 32)),
+            _mm_loadu_si128((const __m128i*)(prev + 32)));
+      _mm_storeu_si128((__m128i*)raw, a);
+      _mm_storeu_si128((__m128i*)(raw + 16), b);
+      _mm_storeu_si128((__m128i*)(raw + 32), c);
+      _mm_storeu_si128((__m128i*)dst,
+            rpng_rgb16_pixels(a, _mm_alignr_epi8(b, a, 8), rgba));
+      _mm_storeu_si128((__m128i*)(dst + 4),
+            rpng_rgb16_pixels(_mm_alignr_epi8(c, b, 8), c, rgba));
+      dst += 8;
+      raw += 48;
+      prev += 48;
+      width -= 8;
+   }
+   if (width)
+   {
+      rpng_filter_up(raw, raw, prev, width * 6);
+      rpng_copy_line_rgb16_ssse3(dst, raw, width, rgba);
+   }
 }
 
 /* Each load covers two complete RGB16 pixels. Shuffle the big-endian
@@ -3343,6 +3381,18 @@ static int rpng_reverse_filter_copy_line(uint32_t *data,
          break;
 #endif
       case PNG_FILTER_UP:
+#ifdef RPNG_SSSE3
+         if (pngp->ssse3 && ihdr->color_type == PNG_IHDR_COLOR_RGB
+               && ihdr->depth == 16 && ihdr->width >= 8 && !ihdr->interlace
+               && !pngp->want_10bit && !pngp->cms
+               && !(pngp->flags & RPNG_PROCESS_FLAG_TRNS_KEY))
+         {
+            rpng_filter_up_rgb16_ssse3(data, dec, pngp->prev_line,
+                  ihdr->width, pngp->supports_rgba);
+            pngp->prev_line = dec;
+            return IMAGE_PROCESS_NEXT;
+         }
+#endif
 #if defined(RPNG_AVX2) && defined(RPNG_SSSE3)
          if (pngp->avx2 && !pngp->cms && !ihdr->interlace
                && ihdr->color_type == PNG_IHDR_COLOR_RGBA
