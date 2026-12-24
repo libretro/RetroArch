@@ -743,7 +743,7 @@ struct GLFFT
    GLuint ms_rb_ds;
    GLuint ms_fbo;
 
-   /* Each stage reads only its predecessor. The last writes output. */
+   /* Each stage reads only its predecessor, including the final resolve. */
    struct target stage[2];
    GLuint parameter_tex[HWFFT_STEPS];
 
@@ -754,12 +754,11 @@ struct GLFFT
    GLuint prog_resolve;
    GLuint prog_blur;
 
-   GLuint quad;
    GLuint vao;
 
    unsigned output_ptr;
 
-   struct target output, resolve, blur;
+   struct target resolve, blur;
 
    struct Block
    {
@@ -768,6 +767,7 @@ struct GLFFT
       GLuint vbo;
       GLuint ibo;
       unsigned elems;
+      GLint offset_loc, projection_loc;
       unsigned width, height;
    } block;
 
@@ -1049,11 +1049,11 @@ static ffmpeg_core_ctx_t g_ctx;
 static const char *fft_vertex_program_heightmap = GLSL_300(
    layout(location = 0) in vec2 aVertex;
    uniform sampler2D sHeight;
-   uniform mat4 uMVP;
+   uniform vec4 uProjection;
    uniform ivec2 uOffset;
    uniform vec4 uHeightmapParams;
    uniform float uAngleScale;
-   out vec3 vWorldPos;
+   out float vDepth;
    out vec3 vHeight;
 
    void main() {
@@ -1082,15 +1082,18 @@ static const char *fft_vertex_program_heightmap = GLSL_300(
      world_pos.xy = vec2(base_x, base_y);
      world_pos += up * height;
 
-     vWorldPos = world_pos;
+     vDepth = world_pos.z;
      vHeight = vec3(height, heights.yw * 80.0 - 40.0);
-     gl_Position = uMVP * vec4(world_pos, 1.0);
+     gl_Position = vec4(uProjection.x * world_pos.x,
+                        uProjection.y * world_pos.y - 80.0 * uProjection.y,
+                        uProjection.z * world_pos.z + uProjection.w,
+                        world_pos.z + 60.0);
    }
 );
 static const char *fft_fragment_program_heightmap = GLSL_300(
    precision mediump float;
    out vec4 FragColor;
-   in vec3 vWorldPos;
+   in float vDepth;
    in vec3 vHeight;
 
    vec3 colormap(vec3 height) {
@@ -1098,20 +1101,16 @@ static const char *fft_fragment_program_heightmap = GLSL_300(
    }
 
    void main() {
-      vec3 color = mix(vec3(1.0, 0.7, 0.7) * colormap(vHeight), vec3(0.1, 0.15, 0.1), clamp(vWorldPos.z / 400.0, 0.0, 1.0));
-      color = mix(color, vec3(0.1, 0.15, 0.1), clamp(1.0 - vWorldPos.z / 2.0, 0.0, 1.0));
+      vec3 color = mix(vec3(1.0, 0.7, 0.7) * colormap(vHeight), vec3(0.1, 0.15, 0.1), clamp(vDepth / 400.0, 0.0, 1.0));
+      color = mix(color, vec3(0.1, 0.15, 0.1), clamp(1.0 - vDepth / 2.0, 0.0, 1.0));
       FragColor = vec4(color, 1.0);
    }
 );
+/* Full-screen triangle. Each FFT invocation covers a single row. */
 static const char *fft_vertex_program = GLSL_300(
-   precision mediump float;
-   layout(location = 0) in vec2 aVertex;
-   layout(location = 1) in vec2 aTexCoord;
-   uniform vec4 uOffsetScale;
-   out vec2 vTex;
    void main() {
-      vTex = uOffsetScale.xy + aTexCoord * uOffsetScale.zw;
-      gl_Position = vec4(aVertex, 0.0, 1.0);
+      vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+      gl_Position = vec4(p * 4.0 - 1.0, 0.0, 1.0);
    }
 );
 static const char *fft_fragment_program_resolve = GLSL_300(
@@ -1119,7 +1118,6 @@ static const char *fft_fragment_program_resolve = GLSL_300(
    precision highp int;
    precision highp usampler2D;
    precision highp isampler2D;
-   in vec2 vTex;
    out vec4 FragColor;
    uniform usampler2D sFFT;
 
@@ -1136,7 +1134,7 @@ static const char *fft_fragment_program_resolve = GLSL_300(
    }
 
    void main() {
-      uvec2 h = textureLod(sFFT, vTex, 0.0).rg;
+      uvec2 h = texelFetch(sFFT, ivec2(int(gl_FragCoord.x), 0), 0).rg;
       vec4 height = get_heights(h);
       height = (height + 40.0) / 80.0;
       FragColor = height;
@@ -1148,7 +1146,6 @@ static const char *fft_fragment_program_real = GLSL_300(
    precision highp usampler2D;
    precision highp isampler2D;
 
-   in vec2 vTex;
    uniform isampler2D sTexture;
    uniform usampler2D sParameterTexture;
    uniform usampler2D sWindow;
@@ -1158,7 +1155,7 @@ static const char *fft_fragment_program_real = GLSL_300(
    vec2 compMul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
 
    void main() {
-      uvec2 params = texture(sParameterTexture, vec2(vTex.x, 0.5)).rg;
+      uvec2 params = texelFetch(sParameterTexture, ivec2(int(gl_FragCoord.x), 0), 0).rg;
       uvec2 coord  = uvec2((params.x >> 16u) & 0xffffu, params.x & 0xffffu);
       vec2 twiddle = unpackHalf2x16(params.y);
 
@@ -1186,7 +1183,6 @@ static const char *fft_fragment_program_complex = GLSL_300(
    precision highp usampler2D;
    precision highp isampler2D;
 
-   in vec2 vTex;
    uniform usampler2D sTexture;
    uniform usampler2D sParameterTexture;
    out uvec2 FragColor;
@@ -1194,7 +1190,7 @@ static const char *fft_fragment_program_complex = GLSL_300(
    vec2 compMul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
 
    void main() {
-      uvec2 params = texture(sParameterTexture, vec2(vTex.x, 0.5)).rg;
+      uvec2 params = texelFetch(sParameterTexture, ivec2(int(gl_FragCoord.x), 0), 0).rg;
       uvec2 coord  = uvec2((params.x >> 16u) & 0xffffu, params.x & 0xffffu);
       vec2 twiddle = unpackHalf2x16(params.y);
 
@@ -1214,15 +1210,15 @@ static const char *fft_fragment_program_blur = GLSL_300(
    precision highp int;
    precision highp usampler2D;
    precision highp isampler2D;
-   in vec2 vTex;
    out vec4 FragColor;
    uniform sampler2D sHeight;
 
    void main() {
+      highp vec2 uv = gl_FragCoord.xy / vec2(textureSize(sHeight, 0));
       float k = 0.0;
       float t;
       vec4 res = vec4(0.0);
-      \n#define kernel(x, y) t = exp(-0.35 * float((x) * (x) + (y) * (y))); k += t; res += t * textureLodOffset(sHeight, vTex, 0.0, ivec2(x, y))\n
+      \n#define kernel(x, y) t = exp(-0.35 * float((x) * (x) + (y) * (y))); k += t; res += t * textureLodOffset(sHeight, uv, 0.0, ivec2(x, y))\n
        kernel(-1, -2);
        kernel(-1, -1);
        kernel(-1,  0);
@@ -1254,6 +1250,7 @@ static GLuint hwfft_compile_shader(hwfft_t *fft, GLenum type, const char *source
       log_cb(RETRO_LOG_ERROR, "Failed to compile.\n");
       glGetShaderInfoLog(shader, sizeof(log_info), &log_len, log_info);
       log_cb(RETRO_LOG_ERROR, "ERROR: %s\n", log_info);
+      glDeleteShader(shader);
       return 0;
    }
 
@@ -1337,30 +1334,6 @@ static void hwfft_build_params(GLuint *buffer, unsigned step, unsigned size)
    }
 }
 
-static void hwfft_init_quad_vao(hwfft_t *fft)
-{
-   static const GLbyte quad_buffer[] = {
-      -1, -1, 1, -1, -1, 1, 1, 1,
-       0,  0, 1,  0,  0, 1, 1, 1,
-   };
-   glGenBuffers(1, &fft->quad);
-   glBindBuffer(GL_ARRAY_BUFFER, fft->quad);
-   glBufferData(GL_ARRAY_BUFFER,
-         sizeof(quad_buffer), quad_buffer, GL_STATIC_DRAW);
-   glBindBuffer(GL_ARRAY_BUFFER, 0);
-
-   glGenVertexArrays(1, &fft->vao);
-   glBindVertexArray(fft->vao);
-   glBindBuffer(GL_ARRAY_BUFFER, fft->quad);
-   glEnableVertexAttribArray(0);
-   glEnableVertexAttribArray(1);
-   glVertexAttribPointer(0, 2, GL_BYTE, GL_FALSE, 0, 0);
-   glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 0,
-         (const GLvoid*)((uintptr_t)(8)));
-   glBindVertexArray(0);
-   glBindBuffer(GL_ARRAY_BUFFER, 0);
-}
-
 static void hwfft_init_texture(hwfft_t *fft, GLuint *tex, GLenum format,
       unsigned width, unsigned height, unsigned levels, GLenum mag, GLenum min)
 {
@@ -1407,7 +1380,6 @@ static void hwfft_init(hwfft_t *fft, void *scratch)
    unsigned i;
    double window_mod;
    GLushort *window             = (GLushort*)scratch;
-   static const GLfloat unity[] = { 0.0f, 0.0f, 1.0f, 1.0f };
 
    fft->prog_real    = hwfft_compile_program(fft, fft_vertex_program, fft_fragment_program_real);
    fft->prog_complex = hwfft_compile_program(fft, fft_vertex_program, fft_fragment_program_complex);
@@ -1420,20 +1392,16 @@ static void hwfft_init(hwfft_t *fft, void *scratch)
    glUniform1i(glGetUniformLocation(fft->prog_real, "sTexture"), 0);
    glUniform1i(glGetUniformLocation(fft->prog_real, "sParameterTexture"), 1);
    glUniform1i(glGetUniformLocation(fft->prog_real, "sWindow"), 2);
-   glUniform4fv(glGetUniformLocation(fft->prog_real, "uOffsetScale"), 1, unity);
 
    glUseProgram(fft->prog_complex);
    glUniform1i(glGetUniformLocation(fft->prog_complex, "sTexture"), 0);
    glUniform1i(glGetUniformLocation(fft->prog_complex, "sParameterTexture"), 1);
-   glUniform4fv(glGetUniformLocation(fft->prog_complex, "uOffsetScale"), 1, unity);
 
    glUseProgram(fft->prog_resolve);
    glUniform1i(glGetUniformLocation(fft->prog_resolve, "sFFT"), 0);
-   glUniform4fv(glGetUniformLocation(fft->prog_resolve, "uOffsetScale"), 1, unity);
 
    glUseProgram(fft->prog_blur);
    glUniform1i(glGetUniformLocation(fft->prog_blur, "sHeight"), 0);
-   glUniform4fv(glGetUniformLocation(fft->prog_blur, "uOffsetScale"), 1, unity);
 
    GL_CHECK_ERROR();
 
@@ -1463,8 +1431,6 @@ static void hwfft_init(hwfft_t *fft, void *scratch)
    glBindTexture(GL_TEXTURE_2D, fft->input_tex);
    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, HWFFT_SIZE, 1,
          GL_RG_INTEGER, GL_SHORT, scratch);
-   hwfft_init_target(fft, &fft->output, GL_RG32UI,
-         HWFFT_SIZE, fft->depth, 1, GL_NEAREST, GL_NEAREST);
    hwfft_init_target(fft, &fft->resolve, GL_RGBA8,
          HWFFT_SIZE, fft->depth, 1, GL_NEAREST, GL_NEAREST);
    hwfft_init_target(fft, &fft->blur, GL_RGBA8,
@@ -1509,6 +1475,12 @@ static void hwfft_init_block(hwfft_t *fft, void *scratch)
 
    glUseProgram(fft->block.prog);
    glUniform1i(glGetUniformLocation(fft->block.prog, "sHeight"), 0);
+   fft->block.offset_loc = glGetUniformLocation(fft->block.prog, "uOffset");
+   fft->block.projection_loc = glGetUniformLocation(fft->block.prog, "uProjection");
+   glUniform4f(glGetUniformLocation(fft->block.prog, "uHeightmapParams"),
+         -(fft->block_size - 1.0f) / 2.0f, 0.0f, 3.0f, 2.0f);
+   glUniform1f(glGetUniformLocation(fft->block.prog, "uAngleScale"),
+         M_PI / ((fft->block_size - 1) / 2));
 
    block_vertices_size = 2 * fft->block_size * fft->depth;
 
@@ -1581,7 +1553,7 @@ static bool hwfft_context_reset(hwfft_t *fft,
       return false;
 
    GL_CHECK_ERROR();
-   hwfft_init_quad_vao(fft);
+   glGenVertexArrays(1, &fft->vao);
    GL_CHECK_ERROR();
    hwfft_init(fft, scratch);
    GL_CHECK_ERROR();
@@ -1666,26 +1638,40 @@ static void hwfft_init_multisample(hwfft_t *fft, unsigned width, unsigned height
    glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
-static void hwfft_context_destroy(hwfft_t *fft)
-{
-   hwfft_init_multisample(fft, 0, 0, 0);
-}
-
 static void hwfft_free(hwfft_t *fft)
 {
+   unsigned i;
    if (!fft)
       return;
 
-   hwfft_context_destroy(fft);
-   if (fft)
-      free(fft);
-   fft = NULL;
+   hwfft_init_multisample(fft, 0, 0, 0);
+   glDeleteVertexArrays(1, &fft->vao);
+   glDeleteVertexArrays(1, &fft->block.vao);
+   glDeleteBuffers(1, &fft->block.vbo);
+   glDeleteBuffers(1, &fft->block.ibo);
+   glDeleteProgram(fft->block.prog);
+   glDeleteProgram(fft->prog_real);
+   glDeleteProgram(fft->prog_complex);
+   glDeleteProgram(fft->prog_resolve);
+   glDeleteProgram(fft->prog_blur);
+   for (i = 0; i < 2; i++)
+   {
+      glDeleteFramebuffers(1, &fft->stage[i].fbo);
+      glDeleteTextures(1, &fft->stage[i].tex);
+   }
+   glDeleteFramebuffers(1, &fft->resolve.fbo);
+   glDeleteFramebuffers(1, &fft->blur.fbo);
+   glDeleteTextures(1, &fft->resolve.tex);
+   glDeleteTextures(1, &fft->blur.tex);
+   glDeleteTextures(HWFFT_STEPS, fft->parameter_tex);
+   glDeleteTextures(1, &fft->input_tex);
+   glDeleteTextures(1, &fft->window_tex);
+   free(fft);
 }
 
 static void hwfft_step(hwfft_t *fft, const GLshort *audio_buffer, unsigned frames)
 {
    unsigned i;
-   GLfloat resolve_offset[4];
    unsigned first = MIN(frames, HWFFT_SIZE - fft->input_start);
 
    glEnable(GL_DEPTH_TEST);
@@ -1715,25 +1701,15 @@ static void hwfft_step(hwfft_t *fft, const GLshort *audio_buffer, unsigned frame
 
    for (i = 0; i < HWFFT_STEPS; i++)
    {
-      if (i == HWFFT_STEPS - 1)
-      {
-         glBindFramebuffer(GL_FRAMEBUFFER, fft->output.fbo);
-         glViewport(0, fft->output_ptr, HWFFT_SIZE, 1);
-      }
-      else
-      {
-         glBindFramebuffer(GL_FRAMEBUFFER, fft->stage[i & 1].fbo);
-         glClear(GL_COLOR_BUFFER_BIT);
-      }
-
+      /* Every pixel of the one-row target is overwritten. */
+      glBindFramebuffer(GL_FRAMEBUFFER, fft->stage[i & 1].fbo);
       glActiveTexture(GL_TEXTURE1);
       glBindTexture(GL_TEXTURE_2D, fft->parameter_tex[i]);
 
-      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+      glDrawArrays(GL_TRIANGLES, 0, 3);
 
       glActiveTexture(GL_TEXTURE0);
-      if (i + 1 < HWFFT_STEPS)
-         glBindTexture(GL_TEXTURE_2D, fft->stage[i & 1].tex);
+      glBindTexture(GL_TEXTURE_2D, fft->stage[i & 1].tex);
 
       if (i == 0)
          glUseProgram(fft->prog_complex);
@@ -1744,23 +1720,13 @@ static void hwfft_step(hwfft_t *fft, const GLshort *audio_buffer, unsigned frame
    glUseProgram(fft->prog_resolve);
    glBindFramebuffer(GL_FRAMEBUFFER, fft->resolve.fbo);
 
-   resolve_offset[0] = 0.0f;
-   resolve_offset[1] = (float)(fft->output_ptr) / fft->depth;
-   resolve_offset[2] = 1.0f;
-   resolve_offset[3] = 1.0f / fft->depth;
-
-   glUniform4fv(glGetUniformLocation(fft->prog_resolve, "uOffsetScale"),
-         1, resolve_offset);
-   glBindTexture(GL_TEXTURE_2D, fft->output.tex);
-   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   glDrawArrays(GL_TRIANGLES, 0, 3);
 
    /* Re-blur damaged regions of heightmap. */
    glUseProgram(fft->prog_blur);
    glBindTexture(GL_TEXTURE_2D, fft->resolve.tex);
    glBindFramebuffer(GL_FRAMEBUFFER, fft->blur.fbo);
-   glUniform4fv(glGetUniformLocation(fft->prog_blur, "uOffsetScale"),
-         1, resolve_offset);
-   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   glDrawArrays(GL_TRIANGLES, 0, 3);
 
    /* Mipmap the heightmap. */
    glBindTexture(GL_TEXTURE_2D, fft->blur.tex);
@@ -1788,27 +1754,17 @@ static void hwfft_render(hwfft_t *fft, GLuint backbuffer, unsigned width, unsign
    if (fft->block.width != width || fft->block.height != height)
    {
       /* Fixed camera at (0, 80, -60) looking along +Z, near/far 1/500.
-       * Write the transposed view-projection in shader upload order. */
+       * Only four coefficients of the projection need a uniform. */
       const float f = 1.0f / tan((float)M_HALF_PI / 2.0f);
       const float z = 501.0f / 499.0f;
-      const GLfloat mvp[16] = {
-         -f / ((float)width / height), 0, 0, 0,
-         0, f, 0, 0,
-         0, 0, z, 1,
-         0, -80.0f * f, 60.0f * z - 1000.0f / 499.0f, 60.0f
-      };
-      glUniformMatrix4fv(glGetUniformLocation(fft->block.prog, "uMVP"),
-            1, GL_FALSE, mvp);
+      glUniform4f(fft->block.projection_loc, -f / ((float)width / height),
+            f, z, 60.0f * z - 1000.0f / 499.0f);
       fft->block.width  = width;
       fft->block.height = height;
    }
 
-   glUniform2i(glGetUniformLocation(fft->block.prog, "uOffset"),
+   glUniform2i(fft->block.offset_loc,
          ((-(int)(fft->block_size)) + 1) / 2, fft->output_ptr);
-   glUniform4f(glGetUniformLocation(fft->block.prog, "uHeightmapParams"),
-         -(fft->block_size - 1.0f) / 2.0f, 0.0f, 3.0f, 2.0f);
-   glUniform1f(glGetUniformLocation(fft->block.prog, "uAngleScale"),
-         M_PI / ((fft->block_size - 1) / 2));
 
    glBindVertexArray(fft->block.vao);
    glBindTexture(GL_TEXTURE_2D, fft->blur.tex);
