@@ -42491,6 +42491,10 @@ MSG_HASH(
    "No supported procedural selection found."
    )
 MSG_HASH(
+   MSG_OVERLAY_QR_MISSING_PAGE,
+   "This overlay has no page named %s."
+   )
+MSG_HASH(
    MSG_OVERLAY_QR_FAILED,
    "Unable to share. Select fewer controls or use supported procedural artwork."
    )

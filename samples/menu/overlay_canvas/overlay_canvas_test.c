@@ -29,7 +29,7 @@ static enum image_type_enum menu_drop_image_type(const char *src, size_t len)
 }
 #endif
 static enum msg_hash_enums last_message;
-#define runloop_msg_queue_push(msg, ...) ((void)(msg), assert(overlay_editor_busy() || last_message == MSG_OVERLAY_EDIT_TRACED || last_message == MSG_OVERLAY_EDIT_TRACE_FAILED))
+#define runloop_msg_queue_push(msg, ...) ((void)(msg), assert(overlay_editor_busy() || last_message == MSG_OVERLAY_EDIT_TRACED || last_message == MSG_OVERLAY_EDIT_TRACE_FAILED || last_message == MSG_OVERLAY_QR_MISSING_PAGE))
 #include "../../../menu/menu_overlay_canvas.inc"
 #include "../../../menu/menu_overlay_blend.h"
 
@@ -362,7 +362,7 @@ struct menu_state *menu_state_get_ptr(void) { return &menu; }
 
 #ifdef HAVE_RQR
 #define QR_ROWS 1
-static bool qr_open, qr_ready;
+static bool qr_open, qr_ready, qr_missing;
 static unsigned qr_added;
 static char qr_sample[32];
 bool menu_qr_active(void) { return qr_open; }
@@ -406,6 +406,11 @@ unsigned overlay_editor_qr_page(const struct editor_clip_control *selection,
       snprintf(rows[i], sizeof(rows[i]), "button%u", first + i);
    return qr_count;
 }
+const char *overlay_editor_qr_missing_target(const struct editor_clip_control *p)
+{
+   assert(p == &pending);
+   return qr_missing ? "missing-page" : NULL;
+}
 void overlay_editor_qr_free(struct editor_clip_control *p) { assert(!p || p == &pending); }
 bool overlay_editor_qr_insert(struct editor_clip_control *p, float x, float y, unsigned *index)
 {
@@ -432,6 +437,15 @@ static void check_qr_actions(unsigned dims)
          point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
       point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
       assert(qr_open && overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      if (i == 1)
+      {
+         qr_missing = qr_ready = true;
+         point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+         assert(last_message == MSG_OVERLAY_QR_MISSING_PAGE);
+         assert(qr_open && overlay_canvas.qr.mode == CANVAS_QR_IMPORT);
+         assert(!overlay_canvas.pending_qr && qr_added == before);
+         qr_missing = false;
+      }
       if (i)
       {
          point(&menu, dims, w / 2, h - 4, true, MENU_ACTION_NOOP);

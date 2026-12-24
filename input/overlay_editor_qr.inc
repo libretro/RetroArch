@@ -9,7 +9,7 @@ static const char *const editor_qr_fields[] = {
    "_reach_x", "_reach_y", "_reach_left", "_reach_right", "_reach_up",
    "_reach_down", "_anim_trigger", "_anim_ms", "_anim_scale", "_anim_opacity",
    "_range_mod", "_range_mod_exclusive", "_exclusive", "_movable",
-   "_saturate_pct", "_led", "_alpha_mod"
+   "_saturate_pct", "_led", "_alpha_mod", "_next_target"
 };
 
 static bool editor_qr_number(const char *s, double max, bool positive)
@@ -51,6 +51,22 @@ static bool editor_qr_binding(const char *s, size_t len)
    return true;
 }
 
+/* A reassigned button may still have the previous binding's target. */
+static bool editor_qr_switches_page(const char *desc)
+{
+   const char *p = desc;
+   while (*p)
+   {
+      size_t n = strcspn(p, "|,");
+      if (n == sizeof("overlay_next") - 1 && !memcmp(p, "overlay_next", n))
+         return true;
+      if (p[n] != '|')
+         break;
+      p += n + 1;
+   }
+   return false;
+}
+
 static bool editor_qr_valid(unsigned id, const char *s)
 {
    if (!*s || strpbrk(s, "\t\r\n\""))
@@ -86,6 +102,9 @@ static bool editor_qr_valid(unsigned id, const char *s)
       case 2:
          return strlen(s) <= 63 &&
                !s[strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")];
+      case 22:
+         /* The loader stores page names in a 64-byte buffer. */
+         return strlen(s) <= 63 && !strchr(s, '\\');
       case 11:
          return !strcmp(s, "press") || !strcmp(s, "loop") || !strcmp(s, "off");
       case 12:
@@ -143,7 +162,7 @@ size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
       {
          const char *value = editor_desc(i, editor_qr_fields[j]);
          size_t size;
-         if (!*value)
+         if (!*value || (j == 22 && !editor_qr_switches_page(desc)))
             continue;
          size = strlen(value);
          if (size + 3 >= cap - used || !editor_qr_valid(j, value))
@@ -224,7 +243,8 @@ struct editor_clip_control *overlay_editor_qr_read(const char *payload)
          char *next = strchr(field, '\t');
          if (next)
             *next++ = 0;
-         if (!editor_qr_valid(id, field))
+         if (!editor_qr_valid(id, field)
+               || (id == 22 && !editor_qr_switches_page(editor_clip_field(c, ""))))
             goto fail;
          if (id == 1)
             visible++;
@@ -260,6 +280,7 @@ unsigned overlay_editor_qr_page(const struct editor_clip_control *selection,
          const char *desc = editor_clip_field(selection, "");
          size_t len = strcspn(desc, ",");
          const char *led = editor_clip_field(selection, "_led");
+         const char *target = editor_clip_field(selection, "_next_target");
          char *row = rows[count - first];
          if (*led)
          {
@@ -274,8 +295,34 @@ unsigned overlay_editor_qr_page(const struct editor_clip_control *selection,
             memcpy(row, desc, len);
             row[len] = 0;
          }
+         if (*target)
+         {
+            strlcat(row, " -> ", sizeof(*rows));
+            strlcat(row, target, sizeof(*rows));
+         }
       }
    return count;
+}
+
+const char *overlay_editor_qr_missing_target(const struct editor_clip_control *selection)
+{
+   for (; selection; selection = selection->next)
+   {
+      const char *target = editor_clip_field(selection, "_next_target");
+      unsigned i;
+      if (!*target)
+         continue;
+      for (i = 0; editor_doc && !editor_saving && i < editor_pages; i++)
+      {
+         char key[48];
+         snprintf(key, sizeof(key), "overlay%u_name", i);
+         if (!strcmp(target, editor_field(key)))
+            break;
+      }
+      if (!editor_doc || editor_saving || i == editor_pages)
+         return target;
+   }
+   return NULL;
 }
 
 void overlay_editor_qr_free(struct editor_clip_control *selection)
@@ -286,5 +333,6 @@ void overlay_editor_qr_free(struct editor_clip_control *selection)
 bool overlay_editor_qr_insert(struct editor_clip_control *selection,
       float x, float y, unsigned *index)
 {
-   return editor_insert_clip(selection, x, y, index);
+   return !overlay_editor_qr_missing_target(selection)
+         && editor_insert_clip(selection, x, y, index);
 }

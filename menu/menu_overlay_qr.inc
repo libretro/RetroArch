@@ -80,8 +80,18 @@ static void overlay_canvas_qr_input(struct menu_state *menu_st,
    {
       if (menu_qr_consume(overlay_canvas_qr_receive, qr))
       {
+         const char *missing = overlay_editor_qr_missing_target(overlay_canvas.pending_qr);
          overlay_canvas.choosing = false;
-         if (overlay_canvas.pending_qr)
+         if (missing)
+         {
+            char msg[256];
+            snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_OVERLAY_QR_MISSING_PAGE), missing);
+            runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+            overlay_editor_qr_free(overlay_canvas.pending_qr);
+            overlay_canvas.pending_qr = NULL;
+         }
+         else if (overlay_canvas.pending_qr)
          {
             menu_qr_close();
             qr->mode = CANVAS_QR_CONFIRM;

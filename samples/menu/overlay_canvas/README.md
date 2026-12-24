@@ -90,6 +90,11 @@ both appear together, for example `pause_toggle + LED 1`. Imports retain
 the original LED numbers, even when the page already uses those numbers.
 Use Overlay Parameters to reassign an indicator after insertion.
 
+Page switches show their destination, for example `overlay_next -> landscape-analog`.
+The receiving overlay must already contain the named page. If a page is
+missing, the editor names it and leaves the import screen open for another
+scan. The QR code carries the button and its destination name only.
+
 A selection must fit in one QR code (up to 2,953 bytes and 32 controls).
 Include at least one visible procedural shape. Raster images and external
 files cannot be transferred this way.

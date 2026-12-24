@@ -160,6 +160,29 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(qx == 0.75f && qw > 0.5f && qy == qh && qh == 0.2f);
       REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
       REQUIRE(!overlay_editor_qr_read(bad));
+      /* Exercise the built-in page switch, including its named destination. */
+      for (j = 0; j < n; j++)
+         if (overlay_editor_qr_write(text, sizeof(text), j, NULL)
+               && strstr(text, "\tWlandscape-analog\n"))
+            break;
+      REQUIRE(j < n);
+      pending = overlay_editor_qr_read(text);
+      REQUIRE(pending && !overlay_editor_qr_missing_target(pending));
+      REQUIRE(overlay_editor_qr_page(pending, 0, rows, 1) == 1);
+      REQUIRE(!strcmp(rows[0], "overlay_next -> landscape-analog"));
+      REQUIRE(overlay_editor_qr_insert(pending, 0.5f, 0.5f, &added));
+      overlay_editor_qr_free(pending);
+      REQUIRE(overlay_editor_qr_write(text, sizeof(text), added, NULL));
+      REQUIRE(strstr(text, "\tWlandscape-analog\n"));
+      REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
+      pending = overlay_editor_qr_read("RAO1\na,0.2,0.5,rect,0.1,0.1\tB@shape/square\n"
+            "overlay_next,0.5,0.5,rect,0.1,0.1\tWmissing-page\n");
+      REQUIRE(pending && overlay_editor_qr_missing_target(pending));
+      REQUIRE(!strcmp(overlay_editor_qr_missing_target(pending), "missing-page"));
+      REQUIRE(!overlay_editor_qr_insert(pending, 0.5f, 0.5f, &added));
+      REQUIRE(overlay_editor_count() == n);
+      overlay_editor_qr_free(pending);
+      REQUIRE(!overlay_editor_qr_read("RAO1\na,0.5,0.5,rect,0.1,0.1\tB@shape/square\tWlandscape-analog\n"));
       /* Editor actions survive a round trip, including LED-only entries
        * and controls which also light up in response to a core LED. */
       snprintf(text, sizeof(text),

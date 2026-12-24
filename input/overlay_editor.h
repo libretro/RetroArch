@@ -52,7 +52,7 @@ bool overlay_editor_copy(unsigned index);
 #ifdef HAVE_RQR
 struct editor_clip_control;
 #define OVERLAY_QR_BINDING_MAX 64
-typedef char overlay_qr_binding_t[OVERLAY_QR_BINDING_MAX + sizeof(" + LED 32")];
+typedef char overlay_qr_binding_t[OVERLAY_QR_BINDING_MAX + sizeof(" + LED 32 -> ") + 63];
 size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
       const bool *marked);
 /* Borrows text during parsing. Release the result with overlay_editor_qr_free. */
@@ -60,6 +60,8 @@ struct editor_clip_control *overlay_editor_qr_read(const char *text);
 /* Copy only the requested bindings and return the total control count. */
 unsigned overlay_editor_qr_page(const struct editor_clip_control *selection,
       unsigned first, overlay_qr_binding_t *rows, unsigned limit);
+/* The returned page name belongs to the pending selection. */
+const char *overlay_editor_qr_missing_target(const struct editor_clip_control *selection);
 void overlay_editor_qr_free(struct editor_clip_control *selection);
 bool overlay_editor_qr_insert(struct editor_clip_control *selection,
       float x, float y, unsigned *index);
