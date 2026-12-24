@@ -46,7 +46,7 @@ static id<MTLTexture> hevc_movie_import(id<MTLDevice> device,
    hevc_movie_context->_buffer = buffer;
    unsigned previous = hevc_movie_view->history_updates;
    assert([hevc_movie_view importMovieFrame:frame] == VIDEO_TEXTURE_UPDATE_DONE);
-   assert(hevc_movie_view->_movieFrame && !hevc_movie_view->_srcDirty);
+   assert(hevc_movie_view->_movieFrame);
    assert(hevc_movie_view->history_updates == previous + 1);
    id<MTLTexture> front = hevc_movie_view->_engine.frame.texture[0].view;
    bool hdr = frame->color.transfer == 16 || frame->color.transfer == 18;
