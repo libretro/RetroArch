@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <streams/image_texture_file.h>
 #include <formats/rpng.h>
@@ -70,7 +71,7 @@ bool overlay_editor_test(const char *dir)
 {
    struct input_overlay pack;
    float x, y, w, h, dx, dy, dw, dh;
-   unsigned n, added, ticks;
+   unsigned n, added, ticks, indicator;
    char saved[PATH_MAX_LENGTH], value[64];
    config_file_t *saved_doc;
    memset(&pack, 0, sizeof(pack));
@@ -115,7 +116,16 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(!strcmp(overlay_editor_value(area, OVERLAY_EDIT_BINDING,
                   value, sizeof(value)), "abxy_area"));
    }
+   REQUIRE(overlay_editor_add_led_at(0.2f, 0.8f, &added) && added == n);
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_LED, value, sizeof(value)), "1"));
+   REQUIRE(overlay_editor_bounds(added, true, &x, &y, &w, &h));
+   REQUIRE(fabsf(w * overlay_editor_aspect() - h) < 0.0001f);
+   REQUIRE(overlay_editor_add_led_at(0.4f, 0.8f, &added) && added == n + 1);
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_LED, value, sizeof(value)), "2"));
+   REQUIRE(overlay_editor_undo() && overlay_editor_count() == n + 1);
+   REQUIRE(overlay_editor_remove(n) && overlay_editor_count() == n);
    REQUIRE(overlay_editor_add_at(0.2f, 0.8f, &added) && added == n);
+   REQUIRE(!overlay_editor_can_adjust(added, OVERLAY_EDIT_LED));
    REQUIRE(overlay_editor_bounds(added, true, &x, &y, &w, &h));
    REQUIRE(x == 0.2f && y == 0.8f);
    REQUIRE(overlay_editor_hitbox(added, &x, &y, &w, &h));
@@ -299,6 +309,11 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_BINDING, 1));
    }
    REQUIRE(ticks < 64);
+   n = overlay_editor_count();
+   REQUIRE(overlay_editor_add_led_at(0.25f, 0.25f, &indicator) && indicator == n);
+   REQUIRE(overlay_editor_adjust(n, OVERLAY_EDIT_LED, -1));
+   REQUIRE(overlay_editor_adjust(n, OVERLAY_EDIT_LED_COLOR, 1));
+   REQUIRE(overlay_editor_adjust(n, OVERLAY_EDIT_LED_OPACITY, -1));
    REQUIRE(overlay_editor_save());
    REQUIRE(!overlay_editor_open());
    for (ticks = 0; !activated && ticks < 1000; ticks++)
@@ -321,6 +336,9 @@ bool overlay_editor_test(const char *dir)
    for (ticks = 0; overlay_editor_loading() && ticks < 1000; ticks++)
       task_queue_check();
    REQUIRE(overlay_editor_open() && !strcmp(overlay_editor_source(), saved));
+   REQUIRE(!strcmp(overlay_editor_value(n, OVERLAY_EDIT_LED, value, sizeof(value)), "32"));
+   REQUIRE(!strcmp(overlay_editor_value(n, OVERLAY_EDIT_LED_OPACITY, value, sizeof(value)), "90%"));
+   REQUIRE(!strcmp(overlay_editor_art(n), "@shape/circle/ff4040e6/ff4040e6/0"));
    REQUIRE(overlay_editor_rotate(0));
    REQUIRE(strstr(overlay_editor_art(0), "overlay-1x2-"));
    REQUIRE(overlay_editor_undo() && strstr(overlay_editor_art(0), "overlay-2x1-"));

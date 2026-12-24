@@ -427,7 +427,8 @@ enum overlay_editor_row
    EDIT_PAGE, EDIT_CONTROL, EDIT_X, EDIT_Y, EDIT_WIDTH, EDIT_HEIGHT,
    EDIT_SHAPE, EDIT_DISPLAY, EDIT_FILL, EDIT_STROKE, EDIT_STROKE_WIDTH,
    EDIT_BINDING, EDIT_ANIM_TRIGGER, EDIT_ANIM_MS, EDIT_ANIM_SCALE, EDIT_ANIM_OPACITY,
-   EDIT_HIT_WIDTH, EDIT_HIT_HEIGHT, EDIT_SAVE, EDIT_RESET, EDIT_LAYOUT, EDIT_ADD, EDIT_REMOVE,
+   EDIT_HIT_WIDTH, EDIT_HIT_HEIGHT, EDIT_LED, EDIT_LED_COLOR, EDIT_LED_OPACITY,
+   EDIT_SAVE, EDIT_RESET, EDIT_LAYOUT, EDIT_ADD, EDIT_REMOVE,
    EDIT_UNDO, EDIT_DISCARD, EDIT_SAVE_COPY
 };
 
@@ -588,14 +589,16 @@ static unsigned overlay_editor_list(menu_rows_t *list, bool show_advanced)
       MSG_OVERLAY_EDIT_FILL, MSG_OVERLAY_EDIT_STROKE, MSG_OVERLAY_EDIT_STROKE_WIDTH,
       MSG_OVERLAY_EDIT_BINDING, MSG_OVERLAY_EDIT_ANIM_TRIGGER, MSG_OVERLAY_EDIT_ANIM_MS,
       MSG_OVERLAY_EDIT_ANIM_SCALE, MSG_OVERLAY_EDIT_ANIM_OPACITY, MSG_OVERLAY_EDIT_HIT_WIDTH,
-      MSG_OVERLAY_EDIT_HIT_HEIGHT, MSG_OVERLAY_EDIT_SAVE, MSG_OVERLAY_EDIT_RESET,
+      MSG_OVERLAY_EDIT_HIT_HEIGHT, MSG_OVERLAY_EDIT_LED, MSG_OVERLAY_EDIT_LED_COLOR,
+      MSG_OVERLAY_EDIT_LED_OPACITY, MSG_OVERLAY_EDIT_SAVE, MSG_OVERLAY_EDIT_RESET,
       MSG_OVERLAY_EDIT_LAYOUT, MSG_OVERLAY_EDIT_ADD, MSG_OVERLAY_EDIT_REMOVE,
       MSG_OVERLAY_EDIT_UNDO, MSG_OVERLAY_EDIT_DISCARD, MSG_OVERLAY_EDIT_SAVE_COPY
    };
    /* Keep the common actions together regardless of advanced settings.
     * Row IDs also identify callbacks and must stay in property order. */
    static const uint8_t display_order[] = {
-      EDIT_LAYOUT, EDIT_PAGE, EDIT_CONTROL, EDIT_BINDING, EDIT_ADD, EDIT_REMOVE,
+      EDIT_LAYOUT, EDIT_PAGE, EDIT_CONTROL, EDIT_BINDING,
+      EDIT_LED, EDIT_LED_COLOR, EDIT_LED_OPACITY, EDIT_ADD, EDIT_REMOVE,
       EDIT_X, EDIT_Y, EDIT_WIDTH, EDIT_HEIGHT,
       EDIT_SHAPE, EDIT_DISPLAY, EDIT_FILL, EDIT_STROKE, EDIT_STROKE_WIDTH,
       EDIT_ANIM_TRIGGER, EDIT_ANIM_MS, EDIT_ANIM_SCALE, EDIT_ANIM_OPACITY,
@@ -639,7 +642,7 @@ static unsigned overlay_editor_list(menu_rows_t *list, bool show_advanced)
          continue;
       /* The canvas handles everyday layout edits. Preset authoring
        * properties follow the frontend's advanced settings preference. */
-      if (!show_advanced && row >= EDIT_SHAPE && row < EDIT_SAVE && row != EDIT_BINDING)
+      if (!show_advanced && row >= EDIT_SHAPE && row < EDIT_LED && row != EDIT_BINDING)
          continue;
       if (row >= EDIT_X && row < EDIT_SAVE &&
             !overlay_editor_can_adjust(overlay_editor_selection,

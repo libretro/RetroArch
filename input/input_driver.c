@@ -6717,11 +6717,13 @@ void input_overlay_animate(input_overlay_t *ol, retro_time_t now)
 }
 #endif
 
-/* ledN_map while the overlay LED driver is the LED driver, else NULL:
- * nothing is hidden. */
-static const unsigned *input_overlay_led_map(void)
+/* Explicit procedural indicators stay dark when the LED driver is off.
+ * The alpha pass ignores the slot map for packs with named LEDs. */
+static const unsigned *input_overlay_led_map(const input_overlay_t *ol)
 {
-   if (!(input_driver_st.flags & INP_FLAG_OVERLAY_LEDS))
+   if (!(input_driver_st.flags & INP_FLAG_OVERLAY_LEDS)
+         && !(ol && ol->active && (ol->flags & INPUT_OVERLAY_HAS_LEDS)
+            && (ol->active->flags & OVERLAY_HAS_SHAPES)))
       return NULL;
    return config_get_ptr()->uints.led_map;
 }
@@ -6739,7 +6741,7 @@ static void input_overlay_post_poll(
    size_t i;
 
    input_overlay_alpha_pass(ol, opacity, show_input, opacity,
-         input_driver_st.overlay_leds_lit, input_overlay_led_map());
+         input_driver_st.overlay_leds_lit, input_overlay_led_map(ol));
 
    for (i = 0; i < ol->active->size; i++)
    {
@@ -7134,7 +7136,7 @@ static void input_overlay_poll_clear(
 void input_overlay_set_alpha_mod(input_overlay_t *ol, float mod)
 {
    input_overlay_alpha_pass(ol, mod, false, mod,
-         input_driver_st.overlay_leds_lit, input_overlay_led_map());
+         input_driver_st.overlay_leds_lit, input_overlay_led_map(ol));
 }
 
 static void input_overlay_free_images(input_overlay_t *ol)
@@ -14548,7 +14550,7 @@ void input_overlay_set_led(int led, bool lit)
    if (     ol && ol->active
          && input_st->overlay_leds_lit != was)
       input_overlay_hide_leds(ol, input_st->overlay_leds_lit,
-            input_overlay_led_map());
+            input_overlay_led_map(ol));
 }
 
 static bool input_overlay_want_hidden(void)

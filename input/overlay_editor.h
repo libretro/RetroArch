@@ -9,7 +9,8 @@ enum overlay_editor_property
    OVERLAY_EDIT_SHAPE, OVERLAY_EDIT_DISPLAY, OVERLAY_EDIT_FILL, OVERLAY_EDIT_STROKE,
    OVERLAY_EDIT_STROKE_WIDTH, OVERLAY_EDIT_BINDING, OVERLAY_EDIT_ANIM_TRIGGER,
    OVERLAY_EDIT_ANIM_MS, OVERLAY_EDIT_ANIM_SCALE, OVERLAY_EDIT_ANIM_OPACITY,
-   OVERLAY_EDIT_HIT_WIDTH, OVERLAY_EDIT_HIT_HEIGHT
+   OVERLAY_EDIT_HIT_WIDTH, OVERLAY_EDIT_HIT_HEIGHT,
+   OVERLAY_EDIT_LED, OVERLAY_EDIT_LED_COLOR, OVERLAY_EDIT_LED_OPACITY
 };
 bool overlay_editor_open(void);
 bool overlay_editor_busy(void);
@@ -49,6 +50,7 @@ bool overlay_editor_discard(void);
 bool overlay_editor_copy_selection(const bool *selected, unsigned count);
 bool overlay_editor_copy(unsigned index);
 bool overlay_editor_paste(float x, float y, unsigned *new_index);
+bool overlay_editor_add_led_at(float x, float y, unsigned *new_index);
 bool overlay_editor_add_at(float x, float y, unsigned *new_index);
 bool overlay_editor_add(unsigned *new_index);
 bool overlay_editor_remove_selection(const bool *selected, unsigned count);

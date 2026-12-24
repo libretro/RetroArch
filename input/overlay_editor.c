@@ -13,6 +13,7 @@
 #include <string/rstrtod.h>
 
 #include "overlay_editor.h"
+#include "../led/led_defines.h"
 #include "overlay_v2_art.h"
 #include <compat/posix_string.h>
 #include "overlay_v2_builtin.h"
@@ -563,12 +564,27 @@ bool overlay_editor_image_path(unsigned index, char *path, size_t size)
    return *path != 0;
 }
 
+static unsigned editor_led(unsigned index)
+{
+   char key[64];
+   unsigned led = 0;
+   editor_key(key, sizeof(key), index, "_led");
+   return editor_doc && config_get_uint(editor_doc, key, &led)
+         && led <= MAX_LEDS ? led : 0;
+}
+
 const char *overlay_editor_name(unsigned index)
 {
    static char name[96];
    const char *art = overlay_editor_art(index);
    const char *desc;
    size_t n;
+   unsigned led = editor_led(index);
+   if (led)
+   {
+      snprintf(name, sizeof(name), "LED %u", led);
+      return name;
+   }
    if (!strncmp(art, "@shape/", 7))
    {
       const char *kind = art + 7;
@@ -967,6 +983,10 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
 {
    struct overlay_v2_style style;
    unsigned i;
+   if (prop == OVERLAY_EDIT_LED)
+      return editor_led(index) != 0;
+   if (prop == OVERLAY_EDIT_LED_COLOR || prop == OVERLAY_EDIT_LED_OPACITY)
+      return editor_led(index) && editor_style(index, &style);
    if (prop != OVERLAY_EDIT_FILL && prop != OVERLAY_EDIT_STROKE
          && prop != OVERLAY_EDIT_STROKE_WIDTH)
       return true;
@@ -995,7 +1015,24 @@ static bool editor_adjust_style(unsigned index, enum overlay_editor_property pro
       return false;
    if (!generic && !input_overlay_v2_style_parse("circle", &style))
       return false;
-   if (prop == OVERLAY_EDIT_SHAPE)
+   if (prop == OVERLAY_EDIT_LED_COLOR)
+   {
+      static const uint32_t colors[] = {
+         0x00ff00, 0xff4040, 0xffbf00, 0x4090ff, 0xffffff
+      };
+      count = (int)(sizeof(colors) / sizeof(*colors));
+      for (i = 0; i < (unsigned)count && colors[i] != (style.fill >> 8); i++) {}
+      style.fill = style.stroke = (colors[((int)i + delta + count) % count] << 8)
+            | (style.fill & 255);
+   }
+   else if (prop == OVERLAY_EDIT_LED_OPACITY)
+   {
+      int level = (int)(((style.fill & 255) * 10 + 127) / 255) + delta;
+      unsigned alpha = (MAX(1, MIN(10, level)) * 255 + 5) / 10;
+      style.fill = (style.fill & 0xffffff00u) | alpha;
+      style.stroke = (style.stroke & 0xffffff00u) | alpha;
+   }
+   else if (prop == OVERLAY_EDIT_SHAPE)
    {
       count = (int)(sizeof(editor_shapes) / sizeof(*editor_shapes));
       for (i = 0; i < (unsigned)count && strcmp(editor_shapes[i], style.kind); i++) {}
@@ -1693,7 +1730,7 @@ static bool editor_write_assets(config_file_t *doc, const char *dir)
 }
 #endif
 
-bool overlay_editor_add_at(float x, float y, unsigned *new_index)
+static bool editor_add_at(float x, float y, unsigned *new_index, unsigned led)
 {
    unsigned n = overlay_editor_count();
    unsigned cx, cy;
@@ -1704,8 +1741,17 @@ bool overlay_editor_add_at(float x, float y, unsigned *new_index)
    /* Write the centre directly into the descriptor, independent of locale. */
    cx = (unsigned)(x * 10000000.0 + 0.5);
    cy = (unsigned)(y * 10000000.0 + 0.5);
-   snprintf(value, sizeof(value), "a,%u.%07u,%u.%07u,radial,0.05,0.075",
-         cx / 10000000, cx % 10000000, cy / 10000000, cy % 10000000);
+   if (led)
+   {
+      float aspect = overlay_editor_aspect();
+      unsigned rw = (unsigned)(120000 / MAX(1.0f, aspect) + 0.5f);
+      unsigned rh = (unsigned)(120000 * MIN(1.0f, aspect) + 0.5f);
+      snprintf(value, sizeof(value), "nul,%u.%07u,%u.%07u,radial,0.%07u,0.%07u",
+            cx / 10000000, cx % 10000000, cy / 10000000, cy % 10000000, rw, rh);
+   }
+   else
+      snprintf(value, sizeof(value), "a,%u.%07u,%u.%07u,radial,0.05,0.075",
+            cx / 10000000, cx % 10000000, cy / 10000000, cy % 10000000);
    editor_start_change();
    editor_key(key, sizeof(key), n, "");
    if (!editor_set(key, value))
@@ -1714,14 +1760,42 @@ bool overlay_editor_add_at(float x, float y, unsigned *new_index)
    if (!editor_set(key, "true"))
       return false;
    editor_key(key, sizeof(key), n, "_overlay");
-   if (!editor_set(key, "@shape/circle"))
+   if (!editor_set(key, led ? "@shape/circle/00ff00ff/00ff00ff/0" : "@shape/circle"))
       return false;
+   if (led)
+   {
+      editor_key(key, sizeof(key), n, "_led");
+      snprintf(value, sizeof(value), "%u", led);
+      if (!editor_set(key, value))
+         return false;
+   }
    snprintf(key, sizeof(key), "overlay%u_descs", editor_page);
    snprintf(value, sizeof(value), "%u", n + 1);
    if (!editor_set(key, value))
       return false;
    *new_index = n;
    return true;
+}
+
+bool overlay_editor_add_at(float x, float y, unsigned *new_index)
+{
+   return editor_add_at(x, y, new_index, 0);
+}
+
+bool overlay_editor_add_led_at(float x, float y, unsigned *new_index)
+{
+   unsigned i, n = overlay_editor_count();
+   uint32_t used = 0;
+   for (i = 0; i < n; i++)
+   {
+      unsigned led = editor_led(i);
+      if (led)
+         used |= 1u << (led - 1);
+   }
+   for (i = 0; i < MAX_LEDS; i++)
+      if (!(used & (1u << i)))
+         return editor_add_at(x, y, new_index, i + 1);
+   return false;
 }
 
 bool overlay_editor_add(unsigned *new_index)
@@ -1849,6 +1923,19 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
    float x, y, w, h;
    if (!editor_doc || editor_saving)
       return "";
+   if (prop == OVERLAY_EDIT_LED)
+      return editor_desc(index, "_led");
+   if (prop == OVERLAY_EDIT_LED_COLOR || prop == OVERLAY_EDIT_LED_OPACITY)
+   {
+      struct overlay_v2_style style;
+      if (!editor_style(index, &style))
+         return "";
+      if (prop == OVERLAY_EDIT_LED_COLOR)
+         snprintf(buf, size, "#%06lx", (unsigned long)(style.fill >> 8));
+      else
+         snprintf(buf, size, "%u%%", (unsigned)(((style.fill & 255) * 100 + 127) / 255));
+      return buf;
+   }
    if (prop == OVERLAY_EDIT_DISPLAY)
    {
       const char *s;
@@ -1950,7 +2037,21 @@ bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, in
       case OVERLAY_EDIT_Y: return overlay_editor_place(index, x, y + step);
       case OVERLAY_EDIT_WIDTH: return overlay_editor_resize(index, w + step * 0.5f, h);
       case OVERLAY_EDIT_HEIGHT: return overlay_editor_resize(index, w, h + step * 0.5f);
+      case OVERLAY_EDIT_LED:
+      {
+         unsigned led = editor_led(index);
+         char number[12];
+         if (!led)
+            return false;
+         led = (led - 1 + (delta < 0 ? MAX_LEDS - 1 : 1)) % MAX_LEDS + 1;
+         snprintf(number, sizeof(number), "%u", led);
+         editor_key(key, sizeof(key), index, "_led");
+         editor_start_change();
+         return editor_set(key, number);
+      }
       case OVERLAY_EDIT_SHAPE:
+      case OVERLAY_EDIT_LED_COLOR:
+      case OVERLAY_EDIT_LED_OPACITY:
       case OVERLAY_EDIT_FILL:
       case OVERLAY_EDIT_STROKE:
       case OVERLAY_EDIT_STROKE_WIDTH:

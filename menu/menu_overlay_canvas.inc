@@ -770,7 +770,7 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    bool sheet = h > w && !ctx->at_pointer;
    int bar = overlay_canvas_bar(h);
-   int rows = 4 + ctx->trace + (ctx->target ? 2 : 0) + ctx->history
+   int rows = 5 + ctx->trace + (ctx->target ? 2 : 0) + ctx->history
          + (ctx->target && ctx->preview) + ctx->discard;
    int height;
    /* Keep finger-sized rows on small screens without scaling the
@@ -806,7 +806,8 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
 {
    static const enum msg_hash_enums choices[] = {
       MSG_OVERLAY_EDIT_COPY, MSG_OVERLAY_EDIT_REMOVE,
-      MSG_OVERLAY_EDIT_ADD, MSG_OVERLAY_EDIT_PASTE, MSG_OVERLAY_EDIT_UNDO,
+      MSG_OVERLAY_EDIT_ADD, MSG_OVERLAY_EDIT_ADD_LED, MSG_OVERLAY_EDIT_PASTE,
+      MSG_OVERLAY_EDIT_UNDO,
       MSG_OVERLAY_EDIT_SAVE, MSG_OVERLAY_EDIT_SAVE_COPY,
       MSG_OVERLAY_EDIT_TEST, MSG_OVERLAY_EDIT_DISCARD
    };
@@ -820,9 +821,9 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
    }
    if (!ctx->target)
       focus += 2;
-   if (focus >= 4 && !ctx->history)
+   if (focus >= 5 && !ctx->history)
       focus++;
-   if (focus == 7 && (!ctx->target || !ctx->preview))
+   if (focus == 8 && (!ctx->target || !ctx->preview))
       return MSG_OVERLAY_EDIT_DISCARD;
    if (ctx->redo && choices[focus] == MSG_OVERLAY_EDIT_UNDO)
       return MSG_OVERLAY_EDIT_REDO;
@@ -959,10 +960,18 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          overlay_canvas_save(choice == MSG_OVERLAY_EDIT_SAVE_COPY);
          return;
       }
-      if (choice == MSG_OVERLAY_EDIT_ADD)
+      if (choice == MSG_OVERLAY_EDIT_ADD || choice == MSG_OVERLAY_EDIT_ADD_LED)
       {
-         if (overlay_editor_add_at(x, y, &added))
+         if (choice == MSG_OVERLAY_EDIT_ADD_LED
+               ? overlay_editor_add_led_at(x, y, &added)
+               : overlay_editor_add_at(x, y, &added))
             overlay_canvas_inserted(menu_st, added, false);
+         else
+         {
+            const char *msg = msg_hash_to_str(MSG_OVERLAY_EDIT_ERROR);
+            runloop_msg_queue_push(msg, strlen(msg), 1, 120, true, NULL,
+                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         }
          return;
       }
       if (choice == MSG_OVERLAY_EDIT_UNDO || choice == MSG_OVERLAY_EDIT_REDO

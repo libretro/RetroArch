@@ -12,6 +12,18 @@ ratio. Drag the selection to move it or use its resize handle.
 * Choose a binding in the editor to make a decoration interactive. The default
   `nul` binding leaves the image decorative.
 
+## Adding a procedural LED
+
+Choose **Add LED** from the canvas menu. A green circle appears at the
+pointer or at the centre when opened from the toolbar or gamepad. Move and
+resize it like a button. It has no input binding. The editor assigns the
+first free LED number on this page, from 1 to 32.
+
+Select the indicator in **Overlay Parameters** to change its number, color
+or opacity. LED 1 follows core LED index 0. Save the preset and use the
+**overlay** LED driver to see activity from cores that report LED states.
+The editor shows the indicator even when it is off during gameplay.
+
 ## Keyboard shortcuts
 
 Use Command on macOS and Ctrl elsewhere. Image tools apply to a single

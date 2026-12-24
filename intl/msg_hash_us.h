@@ -42430,6 +42430,22 @@ MSG_HASH(
    "Paste"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_LED,
+   "Add LED"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_LED,
+   "LED Number"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_LED_COLOR,
+   "LED Color"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_LED_OPACITY,
+   "LED Opacity"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_TRACE,
    "Convert to Procedural"
    )
