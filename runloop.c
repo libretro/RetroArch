@@ -235,6 +235,9 @@ bool android_get_vfs_authorized_locations(
 #include "gfx/video_thread_wrapper.h"
 #endif
 #include "gfx/video_display_server.h"
+#ifdef __PSL1GHT__
+#include "retrorsx/import_saves.h"
+#endif
 #ifdef HAVE_TEMPORAL_UPSCALER
 #include "gfx/video_upscaler.h"
 #endif
@@ -13298,6 +13301,11 @@ void runloop_path_set_redirect(settings_t *settings,
          RARCH_LOG("[Override] %s \"%s\".\n",
                    msg_hash_to_str(MSG_REDIRECTING_SAVEFILE_TO),
                    runloop_st->name.savefile);
+#ifdef __PSL1GHT__
+         retrorsx_import_saves(runloop_st->name.savefile,
+               runloop_st->runtime_content_path_basename,
+               sysinfo->library_name);
+#endif
       }
 
       if (savestate_is_dir)
