@@ -111,6 +111,10 @@ int   rinflate_use_output_ring(void *stream, uint32_t size);
  * address, minimum size and lifetime rules as use_output_ring apply. */
 int   rinflate_finish_in_ring(void *stream, uint32_t size);
 
+/* After filling the last binding, save the trailing history before
+ * reusing the ring. Bind a new output with set_out before resuming. */
+int   rinflate_release_ring(void *stream);
+
 void  rinflate_set_out(void *stream, uint8_t *out, size_t out_size);
 
 /* After set_out, keep this buffer intact and bound until full or END.

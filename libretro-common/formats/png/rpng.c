@@ -4370,6 +4370,12 @@ static int rpng_reverse_filter_adam7_iterate(uint32_t **data_,
    if (pngp->pass_pos >= ARRAY_SIZE(rpng_passes))
       return IMAGE_PROCESS_END;
 
+   /* Early passes cannot emit rows yet. Finish the current writable
+    * slice before touching the scattered output on fragmented input. */
+   if (!last && pngp->inflated_total < pngp->borrowed_end
+         && !(pngp->flags & RPNG_PROCESS_FLAG_INFLATE_INITIALIZED))
+      return RPNG_FILTER_WAIT;
+
    if (!(pngp->flags & RPNG_PROCESS_FLAG_PASS_INITIALIZED))
    {
       if (!rpng_adam7_geometry(&pngp->ihdr, ihdr, pngp->pass_pos))
@@ -4618,9 +4624,6 @@ static int rpng_load_image_argb_process_inflate_init(
       slice = (uint32_t)bound;
       if (!slice)  /* ring momentarily full; filters must drain first */
          return 0;
-      /* Only the final pass may keep the ring through stream end. */
-      if (bounded && process->ihdr.interlace && !wpos)
-         process->borrowed_end = 0;
       /* After wrapping, only the space released by the filter is
        * writable. Grow that binding as more rows are released, so
        * backward distances still address the same ring. */
@@ -4640,17 +4643,16 @@ static int rpng_load_image_argb_process_inflate_init(
              && process->stream_backend->define(process->stream,
                    single ? "output_history" : "output_ring", slice)))
          process->borrowed_end = process->inflated_total + slice;
-      /* Early passes must commit even a short final tail for the
-       * next pass. Pass seven can borrow the ring until stream end. */
+      /* Keep the same history through every wrap. A short early
+       * pass needs just one deferred commit and never wraps. */
       else if (bounded && !wpos && process->stream_backend->define
             && (delayed || rpng_unfilter_direct(&process->ihdr, process)))
       {
-         size_t end = process->ring_size;
-         if (process->ihdr.interlace && end > process->pass_size - rel)
-            end = process->pass_size - rel;
+         bool short_pass = process->ihdr.interlace
+            && process->pass_size <= process->ring_size;
          if (process->stream_backend->define(process->stream,
-                  process->ihdr.interlace ? "defer_window" : "finish_in_ring",
-                  (uint32_t)end))
+                  short_pass ? "defer_window" : "finish_in_ring",
+                  (uint32_t)(short_pass ? process->pass_size : process->ring_size)))
             process->borrowed_end = process->inflated_total + slice;
       }
    }
@@ -4708,7 +4710,13 @@ static int rpng_load_image_argb_process_inflate_init(
     * complete. The next pass starts back at the buffer base. */
    if (rpng->ihdr.interlace && process->ring_size < process->inflate_buf_size
          && process->total_out == process->pass_size)
+   {
+      if (process->borrowed_end && process->ihdr.interlace
+            && process->pass_size > process->ring_size
+            && !process->stream_backend->define(process->stream, "release_ring", 0))
+         goto error;
       process->borrowed_end = 0;
+   }
 
    /* No input taken and no output made means the backend cannot get any
     * further - a truncated or corrupt stream.  Without this the

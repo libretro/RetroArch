@@ -155,7 +155,7 @@ static bool compress_raw(const uint8_t *in, size_t in_len,
  * dictionary instead of decoded.  Returns the bytes decoded, or
  * (size_t)-1 on a decoder error or a stream that does not end. */
 /* borrow selects owned history (0), a ring from the start (1),
- * or a ring after the first complete window (2). */
+ * a ring after the first window (2), or release after a short wrap (3). */
 static size_t decode(const uint8_t *comp, size_t comp_len,
       uint8_t *dst, size_t dst_len, size_t win, size_t in_slice,
       bool rebind_each_call, unsigned borrow, bool defer_window,
@@ -183,7 +183,8 @@ static size_t decode(const uint8_t *comp, size_t comp_len,
    if (defer_window && (rinflate_defer_window_until(z, win / 2 - 1)
          || !rinflate_defer_window_until(z, win)))
       goto fail;
-   if (borrow == 1 && !rinflate_use_output_ring(z, (uint32_t)win))
+   if ((borrow == 1 || borrow == 3)
+         && !rinflate_use_output_ring(z, (uint32_t)win))
       goto fail;
 
    while (!ended && in_pos < comp_len)
@@ -199,18 +200,25 @@ static size_t decode(const uint8_t *comp, size_t comp_len,
          size_t r = 0, w = 0;
          int st;
 
-         if (filled == win || (rebind_each_call && filled))
+         if (filled == win || (rebind_each_call && filled)
+               || (borrow == 3 && total == win && filled == 257))
          {
             if (total + filled > dst_len)
                goto fail;
             memcpy(dst + total, wbuf, filled);
             total += filled;
             filled = 0;
+            if (borrow == 3 && total == win + 257)
+            {
+               if (!rinflate_release_ring(z) || rinflate_release_ring(z))
+                  goto fail;
+               borrow = 0;
+            }
             /* Overwritten before the next call, so a decoder reading
              * history back out of the old window sees garbage */
             if (!borrow || (borrow == 2 && total == win))
                memset(wbuf, 0xA5, win);
-            rinflate_set_out(z, wbuf, win);
+            rinflate_set_out(z, wbuf, borrow == 3 ? 257 : win);
             if (borrow == 2 && total == win
                   && !rinflate_finish_in_ring(z, (uint32_t)win))
                goto fail;
@@ -515,6 +523,10 @@ int main(void)
       CHECK(got == DATA_SIZE && !memcmp(dst, orig, DATA_SIZE),
             "switch to borrowed history differs");
    }
+
+   CHECK(decode(comp, comp_len, dst, DATA_SIZE, 65536, 113,
+            false, 3, false, NULL, 0) == DATA_SIZE
+         && !memcmp(dst, orig, DATA_SIZE), "split ring history differs");
 
    /* Fragment the input, then overwrite each completed binding.
     * Short outputs also need history from more than one binding. */

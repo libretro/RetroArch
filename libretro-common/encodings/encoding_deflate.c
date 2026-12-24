@@ -1229,6 +1229,28 @@ int rinflate_finish_in_ring(void *data, uint32_t size)
    return 1;
 }
 
+int rinflate_release_ring(void *data)
+{
+   struct rinflate *s = (struct rinflate*)data;
+   if (!s || !s->output_ring || !s->out_pos || s->out_pos != s->out_size)
+      return 0;
+   /* A short last fill leaves the start of the history at the
+    * far end of the ring. Append the new prefix in commit below. */
+   if (s->prior_ring && s->out_pos < 32768)
+   {
+      size_t keep = 32768 - s->out_pos;
+      if (!rinf_window_reserve(s))
+         return 0;
+      memcpy(s->window, s->out + (s->prior_ring - keep), keep);
+      s->wnext = (uint32_t)keep;
+      s->whave = (uint32_t)keep;
+   }
+   if (!rinf_window_commit(s))
+      return 0;
+   s->prior_ring = s->output_ring = 0;
+   return 1;
+}
+
 int rinflate_defer_window_until(void *data, size_t final_size)
 {
    struct rinflate *s = (struct rinflate*)data;
