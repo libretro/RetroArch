@@ -127,7 +127,8 @@ parts.append(
     '   ' + vk_scale_body + '\n'
     '}')
 
-for name in ('d3d12_frame_storage', 'd3d12_output_lookup', 'd3d12_output_submitted',
+for name in ('d3d12_frame_storage', 'd3d12_output_lookup', 'd3d12_hw_direct_submitted',
+             'd3d12_hw_direct_lookup', 'd3d12_latency_wait',
              'd3d12_upscale_input',
              'd3d12_views_draw_direct',
              'd3d12_view_reads_in_place',

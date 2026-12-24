@@ -617,6 +617,14 @@ struct d3d12_views_src
 };
 
 #define D3D12_FRAMES 2
+typedef uint64_t UINT64;
+typedef void *HANDLE;
+#define D3D12_ST_FLAG_WAITABLE_SWAPCHAINS 1
+#define WAIT_OBJECT_0 0
+#define WAIT_TIMEOUT 258
+#ifndef countof
+#define countof(a) (sizeof(a) / sizeof(*(a)))
+#endif
 typedef struct
 {
    D3D12Resource resource;
@@ -642,7 +650,15 @@ typedef struct
       D3D12Resource current;
       d3d12_frame_srv_t output[D3D12_FRAMES];
       uint64_t last_read[D3D12_FRAMES];
+      d3d12_frame_srv_t cache[8];
+      UINT64 cache_read[8];
    } hw_direct;
+   uint32_t               flags;
+   struct
+   {
+      HANDLE   frameLatencyWaitableObject;
+      unsigned latency_owed;
+   } chain;
    struct { unsigned dims; } vp;
    math_matrix_4x4        mvp;
    math_matrix_4x4        mvp_no_rot;
@@ -653,6 +669,7 @@ typedef struct
       unsigned                 slot;
       struct test_fence *fence;
       uint64_t frameSignal;
+      uint64_t fenceValue;
    } queue;
    struct
    {
@@ -914,7 +931,7 @@ static const d3d12_cmd_vtbl_t fake_cmd_vtbl = {
 #define vkCmdSetBlendConstants(cmd, values) ((void)(values))
 #define d3d12_chain_history(c) ((c)->shader_preset->history_size)
 #define d3d12_own_filter(driver, chain, nearest) ((void)0)
-static unsigned srv_made, srv_freed;
+static unsigned srv_made, srv_freed, queue_drains;
 
 static uint64_t test_completed(struct test_fence *f) { return f->done; }
 
@@ -939,6 +956,32 @@ typedef struct { bool reads; } vulkan_filter_chain_t;
 static bool vulkan_filter_chain_reads_in_place(vulkan_filter_chain_t *c)
 {
    return c->reads;
+}
+
+static void d3d12_queue_drain(d3d12_video_t *d)
+{
+   queue_drains++;
+   d->queue.fence->done = ++d->queue.fenceValue;
+}
+
+/* The swap chain's latency object: a turn for each present that has left
+ * the queue. Waiting for one lets the presents on their way leave it. */
+static unsigned turns_ready, turns_coming, turn_timeouts;
+static unsigned WaitForSingleObjectEx(HANDLE h, unsigned ms, int alertable)
+{
+   (void)h; (void)alertable;
+   if (!turns_ready && ms && turns_coming)
+   {
+      turns_coming--;
+      turns_ready++;
+   }
+   if (!turns_ready)
+   {
+      turn_timeouts++;
+      return WAIT_TIMEOUT;
+   }
+   turns_ready--;
+   return WAIT_OBJECT_0;
 }
 
 static unsigned storage_allocs, storage_drops;
@@ -999,14 +1042,14 @@ static void test_output_retirement(void)
    CHECK(d3d12_output_lookup(&d, &a, 1, &gpu));
    d.hw_direct.current = &a;
    d.queue.frameSignal = 1;
-   d3d12_output_submitted(&d);
+   d3d12_hw_direct_submitted(&d);
    /* A NULL repeat submits another read without another lookup. */
    d.queue.frameSignal = 2;
-   d3d12_output_submitted(&d);
+   d3d12_hw_direct_submitted(&d);
    CHECK(d3d12_output_lookup(&d, &b, 1, &gpu));
    d.hw_direct.current = &b;
    d.queue.frameSignal = 3;
-   d3d12_output_submitted(&d);
+   d3d12_hw_direct_submitted(&d);
    fence.done = 1;
    CHECK(!d3d12_output_lookup(&d, &c, 1, &gpu));
    CHECK(!srv_freed && srv_made == 2);
@@ -1015,6 +1058,91 @@ static void test_output_retirement(void)
    CHECK(d3d12_output_lookup(&d, &c, 1, &gpu));
    CHECK(srv_freed == 1 && srv_made == 3);
    CHECK(d3d12_output_lookup(&d, &b, 1, &gpu) && gpu.ptr == 2);
+}
+
+/* A core's textures: found again without a new descriptor, and when all
+ * the places are taken the one unread longest goes, with a drain only
+ * while a frame that read it is still the GPU's. */
+static void test_core_textures(void)
+{
+   d3d12_video_t d;
+   struct test_fence_ops ops = { test_completed };
+   struct test_fence fence;
+   D3D12_GPU_DESCRIPTOR_HANDLE gpu;
+   int tex[10], other;
+   unsigned i;
+   unsigned made = srv_made, freed = srv_freed;
+   memset(&d, 0, sizeof(d));
+   fence.lpVtbl = &ops;
+   fence.done = 0;
+   d.queue.fence = &fence;
+   d.ngx_out.texture = &other;
+   for (i = 0; i < 40; i++)
+   {
+      CHECK(d3d12_hw_direct_lookup(&d, &tex[i % 8], 1, &gpu));
+      d.hw_direct.current = &tex[i % 8];
+      d.queue.frameSignal = ++d.queue.fenceValue;
+      d3d12_hw_direct_submitted(&d);
+   }
+   CHECK(srv_made == made + 8 && srv_freed == freed && !queue_drains);
+   /* tex[0] was read last by frame 33: done, so no drain for its place */
+   fence.done = 33;
+   CHECK(d3d12_hw_direct_lookup(&d, &tex[8], 1, &gpu));
+   CHECK(srv_freed == freed + 1 && !queue_drains);
+   for (i = 0; i < 8; i++)
+      CHECK(d.hw_direct.cache[i].resource != &tex[0]);
+   /* tex[1]'s frame is not */
+   CHECK(d3d12_hw_direct_lookup(&d, &tex[9], 1, &gpu));
+   CHECK(srv_freed == freed + 2 && queue_drains == 1);
+   /* the new one waits its turn like the rest */
+   for (i = 0; i < 8; i++)
+      CHECK(d.hw_direct.cache[i].resource != &tex[1]);
+   CHECK(d3d12_hw_direct_lookup(&d, &tex[8], 1, &gpu)
+         && srv_freed == freed + 2);
+}
+
+static void latency_present(void) { turns_coming++; }
+
+/* A turn a present, whatever fast-forwards come between: no turn is left
+ * over for the frames after, which would queue that much deeper. */
+static void test_latency_turns(void)
+{
+   d3d12_video_t d;
+   int object;
+   unsigned i, round;
+   memset(&d, 0, sizeof(d));
+   d.flags = D3D12_ST_FLAG_WAITABLE_SWAPCHAINS;
+   d.chain.frameLatencyWaitableObject = &object;
+   turns_ready  = 1; /* a latency of one: the first frame's */
+   turns_coming = turn_timeouts = 0;
+   for (round = 0; round < 6; round++)
+   {
+      for (i = 0; i < 5; i++)
+      {
+         d3d12_latency_wait(&d, true);
+         CHECK(!turns_ready && !turns_coming && !d.chain.latency_owed);
+         latency_present();
+      }
+      for (i = 0; i < 7; i++)
+      {
+         /* the GPU a frame or two behind, and at times caught up */
+         while (turns_coming > (i + round) % 3)
+         {
+            turns_coming--;
+            turns_ready++;
+         }
+         d3d12_latency_wait(&d, false);
+         latency_present();
+      }
+   }
+   d3d12_latency_wait(&d, true);
+   CHECK(!turns_ready && !turns_coming && !d.chain.latency_owed);
+   /* Presents that give none back are not waited for one by one */
+   for (i = 0; i < 100; i++)
+      d3d12_latency_wait(&d, false);
+   turn_timeouts = 0;
+   d3d12_latency_wait(&d, true);
+   CHECK(turn_timeouts == 1 && !d.chain.latency_owed);
 }
 
 /* ---- Helpers to build a 2-screen 640x480 test map ---- */
@@ -1555,6 +1683,8 @@ int main(void)
    }
    test_frame_storage();
    test_output_retirement();
+   test_core_textures();
+   test_latency_turns();
    test_vulkan_upscaled_views();
    test_d3d12_upscaled_views();
    if (failures)
