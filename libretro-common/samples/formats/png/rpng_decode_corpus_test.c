@@ -1006,6 +1006,12 @@ int main(void)
    decode_rgba = 0;
    check_image_mode(&formats[5], 701, 301, 2, 0);
    check_image_mode(&formats[6], 701, 301, 2, 0);
+   /* The longest eligible in-place line, then a line one byte too
+    * long. Cross several wraps with both paired and unpaired rows. */
+   check_image_mode(&formats[3], 16383, 35, -1, 0);
+   check_image_mode(&formats[3], 16384, 35, -1, 0);
+   check_image_mode(&formats[10], 1023, 399, 0, 0);
+   check_image_mode(&formats[6], 733, 301, -1, 0);
    /* In-place RGB rows hold their predecessor across ring wraps. */
    for (ft = 3; ft <= 4; ft++)
    {

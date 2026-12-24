@@ -114,6 +114,11 @@ static bool inflate_define(void *data, const char *prop, uint32_t val)
       st->window_bits = (int)val;
       return true;
    }
+   if (strcmp(prop, "extend_out") == 0 && st->stream)
+   {
+      rinflate_extend_out(st->stream, val);
+      return true;
+   }
    if (strcmp(prop, "output_history") == 0)
       return rinflate_use_output_history(st->stream, val) != 0;
    if (strcmp(prop, "output_ring") == 0)
