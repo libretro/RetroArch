@@ -137,12 +137,12 @@ static bool bsv_movie_peek_frame_info(bsv_movie_t *movie, uint8_t *token, uint64
       goto end;
    if (intfstream_read(movie->file, &keycount, 1) != 1)
       goto end;
-   if (intfstream_seek(movie->file, sizeof(bsv_key_data_t)*keycount, SEEK_CUR) < 0)
+   if (!bsv_movie_skip_forward(movie->file, sizeof(bsv_key_data_t)*keycount))
       goto end;
    if (intfstream_read(movie->file, &event_count, 2) != 2)
       goto end;
    event_count = swap_if_big16(event_count);
-   if (intfstream_seek(movie->file, sizeof(bsv_input_data_t)*event_count, SEEK_CUR) < 0)
+   if (!bsv_movie_skip_forward(movie->file, sizeof(bsv_input_data_t)*event_count))
       goto end;
    if (intfstream_read(movie->file, &tok, 1) != 1)
       goto end;
@@ -168,7 +168,7 @@ static bool bsv_movie_peek_frame_info(bsv_movie_t *movie, uint8_t *token, uint64
             goto end;
          state_length = swap_if_big32(state_length);
          /* Seek past the state data */
-         if (intfstream_seek(movie->file, state_length, SEEK_CUR) < 0)
+         if (!bsv_movie_skip_forward(movie->file, state_length))
             goto end;
       }
       /* We are already at the end of the frame */
@@ -195,23 +195,24 @@ static bool bsv_movie_peek_frame_info(bsv_movie_t *movie, uint8_t *token, uint64
 
 static bool bsv_movie_skip_to_next_checkpoint_impl(bsv_movie_t *movie)
 {
-   uint8_t tok = REPLAY_TOKEN_INVALID;
+   uint8_t tok;
    uint64_t frame_len;
-   int64_t cp_pos, initial_pos;
+   int64_t cp_pos = -1, initial_pos;
    if (!movie || movie->version == 0)
       return false;
    initial_pos = intfstream_tell(movie->file);
    /* scan forward until peek shows a checkpoint or checkpoint2 */
-   while (bsv_movie_peek_frame_info(movie, &tok, &frame_len)
-         && (     tok != REPLAY_TOKEN_INVALID
-               && tok != REPLAY_TOKEN_CHECKPOINT_FRAME
-               && tok != REPLAY_TOKEN_CHECKPOINT2_FRAME))
-      intfstream_seek(movie->file, frame_len, SEEK_CUR);
-   if (tok == REPLAY_TOKEN_INVALID)
-      return false;
-   cp_pos = intfstream_tell(movie->file);
+   while (cp_pos < 0 && bsv_movie_peek_frame_info(movie, &tok, &frame_len))
+   {
+      if (     tok == REPLAY_TOKEN_CHECKPOINT_FRAME
+            || tok == REPLAY_TOKEN_CHECKPOINT2_FRAME)
+         cp_pos = intfstream_tell(movie->file);
+      else
+         intfstream_seek(movie->file, frame_len, SEEK_CUR);
+   }
+   /* With none ahead the replay stays where it is */
    intfstream_seek(movie->file, initial_pos, SEEK_SET);
-   return bsv_movie_seek_to_pos_impl(movie, cp_pos);
+   return cp_pos >= 0 && bsv_movie_seek_to_pos_impl(movie, cp_pos);
 }
 
 static bool movie_find_checkpoint_before(bsv_movie_t *movie, int64_t frame,
@@ -582,7 +583,7 @@ void bsv_movie_frame_rewind(input_driver_state_t *input_st)
       /* If we're at the beginning... */
       RARCH_LOG("[REPLAY] rewound to beginning\n");
       handle->frame_counter = 0;
-      intfstream_seek(handle->file, (int)handle->min_file_pos, SEEK_SET);
+      intfstream_seek(handle->file, (int64_t)handle->min_file_pos, SEEK_SET);
       /* clear incremental checkpoint table data.  We do this both on recording and playback for simplicity. */
 #ifdef HAVE_STATESTREAM
       if (handle->superblocks)
@@ -591,7 +592,7 @@ void bsv_movie_frame_rewind(input_driver_state_t *input_st)
          uint32s_index_remove_after(handle->blocks, 0);
 #endif
       if (recording)
-         intfstream_truncate(handle->file, (int)handle->min_file_pos);
+         intfstream_truncate(handle->file, handle->min_file_pos);
       else
          bsv_movie_read_next_events(handle, REPLAY_CPBEHAVIOR_DESERIALIZE, true);
    }
@@ -614,14 +615,14 @@ void bsv_movie_frame_rewind(input_driver_state_t *input_st)
       if (handle->blocks)
          uint32s_index_remove_after(handle->blocks, handle->frame_counter);
 #endif
-      intfstream_seek(handle->file, (int)handle->frame_pos[handle->frame_counter & handle->frame_mask], SEEK_SET);
+      intfstream_seek(handle->file, (int64_t)handle->frame_pos[handle->frame_counter & handle->frame_mask], SEEK_SET);
       if (recording)
          intfstream_truncate(handle->file, intfstream_tell(handle->file));
       else
          bsv_movie_read_next_events(handle, REPLAY_CPBEHAVIOR_DESERIALIZE, true);
    }
 
-   if (intfstream_tell(handle->file) <= (long)handle->min_file_pos)
+   if (intfstream_tell(handle->file) <= (int64_t)handle->min_file_pos)
    {
       RARCH_LOG("[Replay] rewound past beginning\n");
       /* We rewound past the beginning. */
@@ -1106,6 +1107,7 @@ int64_t bsv_movie_write_checkpoint(bsv_movie_t *handle,
 bool bsv_movie_read_next_events(bsv_movie_t *handle,
       replay_checkpoint_behavior checkpoint_behavior, bool end_movie)
 {
+   uint8_t key_event_count;
    if (handle->checkpoint_ready)
    {
       handle->checkpoint_ready = false;
@@ -1120,8 +1122,12 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
    /* Skip over backref */
    if (handle->version > 1)
       intfstream_seek(handle->file, sizeof(uint32_t), SEEK_CUR);
+   /* A count is the handle's only once its events are: the input calls
+    * walk as many, and a seek that fails here leaves the movie playing */
+   handle->key_event_count   = 0;
+   handle->input_event_count = 0;
    /* Start by reading key event */
-   if (intfstream_read(handle->file, &(handle->key_event_count), 1) == 1)
+   if (intfstream_read(handle->file, &key_event_count, 1) == 1)
    {
       size_t len;
       /* key_events is a fixed-size bsv_key_data_t[128] (input_driver.h
@@ -1134,17 +1140,17 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
        * input_events[]) and beyond.  Reject as malformed -- a
        * legitimate writer cannot produce more than 128 key events per
        * frame because it shares the same backing array. */
-      if (handle->key_event_count > ARRAY_SIZE(handle->key_events))
+      if (key_event_count > ARRAY_SIZE(handle->key_events))
       {
          RARCH_ERR("[Replay] key_event_count %u exceeds storage capacity %u; rejecting malformed replay\n",
-               (unsigned)handle->key_event_count,
+               (unsigned)key_event_count,
                (unsigned)ARRAY_SIZE(handle->key_events));
          if (end_movie)
             bsv_movie_set_end();
          return false;
       }
       /* The array has the file's layout: read the events straight in */
-      len = handle->key_event_count * sizeof(bsv_key_data_t);
+      len = key_event_count * sizeof(bsv_key_data_t);
       if (     len
             && intfstream_read(handle->file, handle->key_events, len)
                != (int64_t)len)
@@ -1155,6 +1161,7 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
             bsv_movie_set_end();
          return false;
       }
+      handle->key_event_count = key_event_count;
    }
    else
    {
@@ -1166,10 +1173,11 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
    }
    if (handle->version > 0)
    {
-      if (intfstream_read(handle->file, &(handle->input_event_count), 2) == 2)
+      uint16_t input_event_count;
+      if (intfstream_read(handle->file, &input_event_count, 2) == 2)
       {
          size_t len;
-         handle->input_event_count = swap_if_big16(handle->input_event_count);
+         input_event_count = swap_if_big16(input_event_count);
          /* Same shape as the key_event_count check above: input_events
           * is bsv_input_data_t[512] (input_driver.h line ~260) but
           * input_event_count is uint16_t read straight from the .bsv
@@ -1182,16 +1190,16 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
           * in tasks/task_movie.c::bsv_movie_init_internal so this is
           * a heap-buffer-overflow with attacker-chosen 8-byte values
           * at attacker-chosen offsets up to ~500KB. */
-         if (handle->input_event_count > ARRAY_SIZE(handle->input_events))
+         if (input_event_count > ARRAY_SIZE(handle->input_events))
          {
             RARCH_ERR("[Replay] input_event_count %u exceeds storage capacity %u; rejecting malformed replay\n",
-                  (unsigned)handle->input_event_count,
+                  (unsigned)input_event_count,
                   (unsigned)ARRAY_SIZE(handle->input_events));
             if (end_movie)
                bsv_movie_set_end();
             return false;
          }
-         len = handle->input_event_count * sizeof(bsv_input_data_t);
+         len = input_event_count * sizeof(bsv_input_data_t);
          if (     len
                && intfstream_read(handle->file, handle->input_events, len)
                   != (int64_t)len)
@@ -1202,6 +1210,7 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
                bsv_movie_set_end();
             return false;
          }
+         handle->input_event_count = input_event_count;
       }
       else
       {
@@ -1307,6 +1316,7 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
          RARCH_ERR("[Replay] Invalid replay token 0x%x\n", next_frame_type);
          if (end_movie)
             bsv_movie_set_end();
+         return false;
       }
    }
    return true;
@@ -1323,6 +1333,16 @@ void bsv_movie_dequeue_next(input_driver_state_t *input_st)
    }
 }
 
+/* A recording stages a frame's events where a read leaves them: those
+ * read back from its own file are not the next frame's. */
+static void bsv_movie_drop_read_events(bsv_movie_t *movie)
+{
+   if (movie->playback)
+      return;
+   movie->key_event_count   = 0;
+   movie->input_event_count = 0;
+}
+
 void bsv_movie_scan_from_start(bsv_movie_t *movie, int32_t len)
 {
    if (!movie || movie->version == 0)
@@ -1333,6 +1353,7 @@ void bsv_movie_scan_from_start(bsv_movie_t *movie, int32_t len)
    movie->cur_save_valid  = false;
    movie->last_save_valid = false;
    bsv_movie_scan_to(movie, len);
+   bsv_movie_drop_read_events(movie);
 }
 
 static void bsv_movie_next_frame_internal(input_driver_state_t *input_st,
@@ -1438,6 +1459,7 @@ static void bsv_movie_next_frame_internal(input_driver_state_t *input_st,
    else /* either playback or seeking while recording */
    {
       bsv_movie_read_next_events(handle, checkpoint_deserialize ? REPLAY_CPBEHAVIOR_DESERIALIZE : REPLAY_CPBEHAVIOR_UPDATE, true);
+      bsv_movie_drop_read_events(handle);
       /* clear seeking flag since we did read one frame */
       input_st->bsv_movie_state.flags &= ~BSV_FLAG_MOVIE_SEEKING;
    }
@@ -1515,6 +1537,14 @@ void bsv_movie_next_frame_from_state(input_driver_state_t *input_st,
    bsv_movie_next_frame_internal(input_st, 0, false, true, state, size);
 }
 
+/* How much of the replay goes into a savestate, or -1: the block's
+ * length is a signed 32-bit word. */
+static int64_t replay_serialized_len(input_driver_state_t *input_st)
+{
+   int64_t len = intfstream_tell(input_st->bsv_movie_state_handle->file);
+   return (len >= 0 && len <= INT32_MAX - (int64_t)sizeof(int32_t)) ? len : -1;
+}
+
 size_t replay_get_serialize_size(input_driver_state_t *input_st)
 {
    /* A netplay movie lags the core by its unconfirmed frames. */
@@ -1522,7 +1552,10 @@ size_t replay_get_serialize_size(input_driver_state_t *input_st)
          && BSV_MOVIE_IS_NETPLAY(input_st->bsv_movie_state_handle))
       return 0;
    if (input_st->bsv_movie_state.flags & (BSV_FLAG_MOVIE_RECORDING | BSV_FLAG_MOVIE_PLAYBACK))
-      return sizeof(int32_t)+intfstream_tell(input_st->bsv_movie_state_handle->file);
+   {
+      int64_t len = replay_serialized_len(input_st);
+      return len < 0 ? 0 : sizeof(int32_t) + (size_t)len;
+   }
    return 0;
 }
 
@@ -1534,10 +1567,15 @@ bool replay_get_serialized_data(input_driver_state_t *input_st, void* buffer)
       return false;
    if (input_st->bsv_movie_state.flags & (BSV_FLAG_MOVIE_RECORDING | BSV_FLAG_MOVIE_PLAYBACK))
    {
-      int32_t file_end        = (uint32_t)intfstream_tell(handle->file);
+      int32_t file_end        = (int32_t)replay_serialized_len(input_st);
       int64_t read_amt        = 0;
       int32_t file_end_       = swap_if_big32(file_end);
       uint8_t *buf;
+      if (file_end < 0)
+      {
+         RARCH_ERR("[Replay] Replay too long for a save state\n");
+         return false;
+      }
       ((uint32_t *)buffer)[0] = file_end_;
       buf                     = ((uint8_t *)buffer) + sizeof(uint32_t);
       intfstream_rewind(handle->file);

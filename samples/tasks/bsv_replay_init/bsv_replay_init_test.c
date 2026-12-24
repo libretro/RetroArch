@@ -104,6 +104,12 @@
  *             compare does not call it the same timeline.
  *  legacy_short  a legacy checkpoint frame cut short: no buffer, and no
  *             size left claiming one.
+ *  event_counts  a frame with more events than a frame holds, or cut
+ *             short, is refused and leaves none for the input calls.
+ *  no_next_checkpoint  a skip with no checkpoint ahead moves nothing.
+ *  record_after_load   a recording scanned back from its file does not
+ *             put the last scanned frame's events in its next one.
+ *  long_replay   past 2 GiB: no savestate block, and a rewind that lands.
  *  short_block   a savestate's replay block shorter than a replay
  *             header is refused before the header is read.
  *  write_oom  a checkpoint the core asks too much memory for records no
@@ -1665,6 +1671,200 @@ static void lane_skips(void)
    lane_done("skips", NULL);
 }
 
+/* One frame of a version-1 replay at @p: @keys and @inputs events, the
+ * first input @value, then @token. Returns its length. */
+static size_t put_frame(uint8_t *p, uint8_t keys, uint16_t inputs,
+      int16_t value, uint8_t token)
+{
+   size_t   n   = 0;
+   uint16_t cnt = swap_if_big16(inputs);
+   p[n++] = keys;
+   if (keys <= 128)
+   {
+      memset(p + n, 0, keys * sizeof(bsv_key_data_t));
+      n += keys * sizeof(bsv_key_data_t);
+   }
+   memcpy(p + n, &cnt, 2);
+   n += 2;
+   if (inputs && inputs <= BSV_MOVIE_MAX_INPUT_EVENTS)
+   {
+      bsv_input_data_t e;
+      memset(p + n, 0, inputs * sizeof(e));
+      memset(&e, 0, sizeof(e));
+      e.device = RETRO_DEVICE_JOYPAD;
+      e.value  = (int16_t)swap_if_big16((uint16_t)value);
+      memcpy(p + n, &e, sizeof(e));
+      n += inputs * sizeof(e);
+   }
+   p[n++] = token;
+   return n;
+}
+
+/* A frame whose counts are more than a frame can hold is refused, and the
+ * input calls of a movie that plays on - a seek met it - walk none of it. */
+static void lane_event_counts(void)
+{
+   static uint8_t buf[REPLAY_HEADER_LEN_BYTES + 64];
+   static const struct { uint8_t keys; uint16_t inputs; } bad[] = {
+      { 129, 0 }, { 255, 0 }, { 0, BSV_MOVIE_MAX_INPUT_EVENTS + 1 },
+      { 0, 65535 }, { 128, 0 }, { 0, BSV_MOVIE_MAX_INPUT_EVENTS } };
+   size_t i;
+
+   reset_counters();
+   for (i = 0; i < ARRAY_SIZE(bad); i++)
+   {
+      /* the last two are within bounds, but the file ends first */
+      uint8_t frame_buf[8];
+      int16_t val    = 0;
+      bsv_movie_t *h = mem_handle(buf, sizeof(buf), 1);
+      frame_buf[0]   = bad[i].keys;
+      frame_buf[1]   = (uint8_t)bad[i].inputs;
+      frame_buf[2]   = (uint8_t)(bad[i].inputs >> 8);
+      memset(buf, 0, sizeof(buf));
+      memcpy(buf + REPLAY_HEADER_LEN_BYTES, frame_buf, 3);
+      h->playback          = true;
+      h->key_event_count   = 3;
+      h->input_event_count = 3;
+      intfstream_seek(h->file, REPLAY_HEADER_LEN_BYTES, SEEK_SET);
+      CHECK(!bsv_movie_read_next_events(h, REPLAY_CPBEHAVIOR_UPDATE, false),
+            "counts %u: a damaged frame was read", (unsigned)i);
+      CHECK(!h->key_event_count && !h->input_event_count,
+            "counts %u: %u key and %u input events left", (unsigned)i,
+            (unsigned)h->key_event_count, (unsigned)h->input_event_count);
+      CHECK(!bsv_movie_handle_read_input_event(h, 9, 9, 9, 9, &val),
+            "counts %u: an event was found", (unsigned)i);
+      bsv_movie_free(h);
+   }
+   {
+      bsv_movie_t *h = mem_handle(buf, sizeof(buf), 1);
+      put_frame(buf, 0, 0, 0, 'x');
+      intfstream_seek(h->file, 0, SEEK_SET);
+      CHECK(!bsv_movie_read_next_events(h, REPLAY_CPBEHAVIOR_UPDATE, false),
+            "a frame of an unknown kind was read");
+      bsv_movie_free(h);
+   }
+   lane_done("event_counts", NULL);
+}
+
+/* Skipping to the next checkpoint with none ahead leaves the replay where
+ * it was, playing. */
+static void lane_no_next_checkpoint(void)
+{
+   static uint8_t buf[REPLAY_HEADER_LEN_BYTES + 512];
+   bsv_movie_t *h;
+   size_t n = REPLAY_HEADER_LEN_BYTES;
+   int64_t pos;
+   unsigned i;
+
+   reset_counters();
+   for (i = 0; i < 20; i++)
+      n += put_frame(buf + n, 0, 1, (int16_t)(100 + i),
+            REPLAY_TOKEN_REGULAR_FRAME);
+   h           = mem_handle(buf, n, 1);
+   h->playback = true;
+   intfstream_seek(h->file, REPLAY_HEADER_LEN_BYTES, SEEK_SET);
+   bsv_movie_read_next_events(h, REPLAY_CPBEHAVIOR_UPDATE, false);
+   input_st.bsv_movie_state_handle = h;
+   input_st.bsv_movie_state.flags  = BSV_FLAG_MOVIE_PLAYBACK
+      | BSV_FLAG_MOVIE_NEXT_CHECKPOINT;
+   bsv_movie_next_frame(&input_st, 0, true);
+   pos = intfstream_tell(h->file);
+   CHECK(pos == REPLAY_HEADER_LEN_BYTES + 2 * (int64_t)(1 + 2 + 8 + 1),
+         "the replay moved to %d of %u", (int)pos, (unsigned)n);
+   CHECK(h->frame_counter == 1, "at frame %u", (unsigned)h->frame_counter);
+   CHECK(!(input_st.bsv_movie_state.flags
+            & (BSV_FLAG_MOVIE_END | BSV_FLAG_MOVIE_SEEKING)),
+         "flags %x", (unsigned)input_st.bsv_movie_state.flags);
+   CHECK(bsv_movie_read_state(&input_st, 0, RETRO_DEVICE_JOYPAD, 0, 0) == 101,
+         "the next frame's input is another's");
+   input_st.bsv_movie_state_handle = NULL;
+   input_st.bsv_movie_state.flags  = 0;
+   bsv_movie_free(h);
+   lane_done("no_next_checkpoint", NULL);
+}
+
+/* bsvmovie.c's own, for the state loader's use */
+void bsv_movie_scan_from_start(bsv_movie_t *movie, int32_t len);
+
+/* A recording rebuilt from its own file - a state load - starts its next
+ * frame with that frame's events alone. */
+static void lane_record_after_load(void)
+{
+   static uint8_t buf[REPLAY_HEADER_LEN_BYTES + 512];
+   bsv_movie_t *h;
+   size_t n = REPLAY_HEADER_LEN_BYTES;
+   int16_t val = 0;
+   unsigned i;
+
+   reset_counters();
+   for (i = 0; i < 4; i++)
+      n += put_frame(buf + n, 0, 1, 1, REPLAY_TOKEN_REGULAR_FRAME);
+   h = mem_handle(buf, sizeof(buf), 1);
+   bsv_movie_scan_from_start(h, (int32_t)n);
+   CHECK(h->frame_counter == 4 && intfstream_tell(h->file) == (int64_t)n,
+         "scanned to frame %u at %d", (unsigned)h->frame_counter,
+         (int)intfstream_tell(h->file));
+   bsv_movie_push_input_event(h, 0, RETRO_DEVICE_JOYPAD, 0, 0, 0);
+   CHECK(h->input_event_count == 1, "%u events in the new frame",
+         (unsigned)h->input_event_count);
+   CHECK(bsv_movie_handle_read_input_event(h, 0, RETRO_DEVICE_JOYPAD, 0, 0,
+            &val) && val == 0, "the new frame would play back %d", (int)val);
+   bsv_movie_free(h);
+   lane_done("record_after_load", NULL);
+}
+
+/* A replay past what a savestate's 32-bit length can say is left out of
+ * the savestate, and a rewind in one goes to where the frame is. */
+static void lane_long_replay(const char *path)
+{
+   static uint8_t block[64];
+   const int64_t far = (int64_t)3 << 30;
+   bsv_movie_t *h    = mem_handle(block, sizeof(block), 1);
+
+   reset_counters();
+   intfstream_close(h->file);
+   free(h->file);
+   h->file = intfstream_open_file(path,
+         RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   CHECK(h->file != NULL, "open");
+   /* Sparse where the file system can; one with no room for it, or no
+    * such files, has no such replay either */
+   if (     h->file
+         && intfstream_truncate(h->file, (uint64_t)far + 24) == 0
+         && intfstream_seek(h->file, far, SEEK_SET) >= 0
+         && intfstream_tell(h->file) == far)
+   {
+      input_st.bsv_movie_state_handle = h;
+      input_st.bsv_movie_state.flags  = BSV_FLAG_MOVIE_RECORDING;
+      CHECK(replay_get_serialize_size(&input_st) == 0,
+            "a 3 GiB replay asks for %u bytes",
+            (unsigned)replay_get_serialize_size(&input_st));
+      CHECK(!replay_get_serialized_data(&input_st, block),
+            "a 3 GiB replay was copied to a savestate");
+      if (sizeof(size_t) > 4)
+      {
+         h->frame_counter = 3;
+         h->frame_pos[1]  = (size_t)far + 12;
+         h->frame_pos[2]  = (size_t)far + 18;
+         h->frame_pos[3]  = (size_t)far + 24;
+         h->first_rewind  = false;
+         intfstream_seek(h->file, far + 24, SEEK_SET);
+         bsv_movie_frame_rewind(&input_st);
+         CHECK(intfstream_tell(h->file) == far + 12
+               && intfstream_get_size(h->file) == far + 12,
+               "rewound to %.0f of %.0f, not %.0f",
+               (double)intfstream_tell(h->file),
+               (double)intfstream_get_size(h->file), (double)far + 12);
+      }
+   }
+   input_st.bsv_movie_state_handle = NULL;
+   input_st.bsv_movie_state.flags  = 0;
+   bsv_movie_free(h);
+   filestream_delete(path);
+   lane_done("long_replay", NULL);
+}
+
 /* A legacy checkpoint frame cut short: the buffer it was read into is
  * freed, and no size may go on claiming it. */
 static void lane_legacy_short(void)
@@ -1877,6 +2077,10 @@ int main(int argc, char **argv)
    lane_seek_no_checkpoint();
    lane_checkpoint_seek();
    lane_skips();
+   lane_event_counts();
+   lane_no_next_checkpoint();
+   lane_record_after_load();
+   lane_long_replay(path);
    lane_legacy_short();
    lane_lend();
    lane_v1_short_state();

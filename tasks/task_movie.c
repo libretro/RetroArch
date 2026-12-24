@@ -73,7 +73,7 @@ bool content_load_state_in_progress(void* data);
 
 static bool bsv_movie_init_playback(bsv_movie_t *handle, const char *path)
 {
-   int64_t *identifier_loc;
+   int64_t identifier;
    uint32_t state_size         = 0;
    uint32_t header[REPLAY_HEADER_LEN] = {0};
    uint64_t header_size = REPLAY_HEADER_LEN_BYTES;
@@ -114,8 +114,8 @@ static bool bsv_movie_init_playback(bsv_movie_t *handle, const char *path)
    handle->version    = vsn;
 
    state_size         = swap_if_big32(header[REPLAY_HEADER_STATE_SIZE_INDEX]);
-   identifier_loc     = (int64_t *)(header+REPLAY_HEADER_IDENTIFIER_INDEX);
-   handle->identifier = swap_if_big64(*identifier_loc);
+   memcpy(&identifier, header + REPLAY_HEADER_IDENTIFIER_INDEX, sizeof(identifier));
+   handle->identifier = swap_if_big64(identifier);
 
    handle->min_file_pos = header_size + state_size;
    return bsv_movie_reset_playback(handle);
@@ -125,8 +125,8 @@ static bool bsv_movie_init_record(
       bsv_movie_t *handle, const char *path)
 {
    size_t info_size;
-   time_t t                     = time(NULL);
-   time_t time_lil              = swap_if_big64(t);
+   int64_t t                    = (int64_t)time(NULL);
+   int64_t time_lil             = swap_if_big64(t);
    uint32_t state_size          = 0;
    uint32_t header[REPLAY_HEADER_LEN]  = {0};
    intfstream_t *file           = NULL;
@@ -202,8 +202,8 @@ static bool bsv_movie_init_record(
    header[REPLAY_HEADER_SUPERBLOCK_SIZE_INDEX] = 0;
    header[REPLAY_HEADER_CHECKPOINT_CONFIG_INDEX] = 0;
 #endif
-   handle->identifier       = (int64_t)t;
-   *((int64_t *)(header+REPLAY_HEADER_IDENTIFIER_INDEX)) = time_lil;
+   handle->identifier       = t;
+   memcpy(header + REPLAY_HEADER_IDENTIFIER_INDEX, &time_lil, sizeof(time_lil));
    intfstream_write(handle->file, header, REPLAY_HEADER_LEN_BYTES);
 
 #ifdef HAVE_STATESTREAM
