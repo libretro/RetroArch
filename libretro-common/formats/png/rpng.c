@@ -564,8 +564,7 @@ static INLINE void rpng_store_wide(uint8_t *p, __m128i v, unsigned bpp)
 }
 
 /* Write the low pixel lanes of a 16-bit-lane register back to memory
- * as packed u8.  We mask to 0x00FF before packus so wrap-around (the PNG
- * filter arithmetic is mod 256) is preserved rather than saturated. */
+ * as packed u8. The predictor already wrapped each sum to a byte. */
 static INLINE void rpng_store_pixel_u16_to_u8(uint8_t *p, __m128i v, unsigned bpp)
 {
    __m128i packed = _mm_packus_epi16(v, _mm_setzero_si128());
@@ -589,9 +588,10 @@ static INLINE void rpng_store8_u16_to_u8(uint8_t *p, __m128i v, unsigned bpp)
 
 /* Sub and Average both fit in 8-bit lanes, so unlike Paeth they never
  * need the widening load.  Sub is a plain mod-256 add.  Average wants
- * floor((a + b) / 2) and pavgb gives (a + b + 1) >> 1, but
- *   floor((a + b) / 2) = pavgb(a, b) - ((a ^ b) & 1)
- * so the rounding correction is two extra ops off the critical path.
+ * floor((a + b) / 2). Carry complemented bytes so the rounding-up
+ * average gives 255 - floor((a + b) / 2). Subtracting the residual
+ * yields the complemented output, ready for the next pixel. Only
+ * the store and the original upper row need a bitwise inversion.
  * Staying in u8 removes the unpack from the loop-carried chain and
  * doubles the useful lanes; see rpng_filter_paeth_simd for why a fixed
  * window may be stepped by an arbitrary stride. */
@@ -753,18 +753,16 @@ static void rpng_filter_avg_simd(uint8_t *decoded,
       const uint8_t *raw, const uint8_t *prev, size_t pitch, unsigned bpp)
 {
    size_t i           = 0;
-   __m128i prev_pixel = _mm_setzero_si128();
-   const __m128i one  = _mm_set1_epi8(1);
+   const __m128i inv = _mm_set1_epi8(-1);
+   __m128i left      = inv;
    if (bpp <= 4)
    {
       for (; i + 4 <= pitch; i += bpp)
       {
          __m128i pv  = rpng_load4_u8(prev + i);
-         __m128i avg = _mm_sub_epi8(_mm_avg_epu8(prev_pixel, pv),
-               _mm_and_si128(_mm_xor_si128(prev_pixel, pv), one));
-         __m128i out = _mm_add_epi8(rpng_load4_u8(raw + i), avg);
-         rpng_store_pixel_u8(decoded + i, out, bpp);
-         prev_pixel  = out;
+         __m128i avg = _mm_avg_epu8(left, _mm_xor_si128(pv, inv));
+         left = _mm_sub_epi8(avg, rpng_load4_u8(raw + i));
+         rpng_store_pixel_u8(decoded + i, _mm_xor_si128(left, inv), bpp);
       }
    }
    else
@@ -772,12 +770,9 @@ static void rpng_filter_avg_simd(uint8_t *decoded,
       for (; i + 8 <= pitch; i += bpp)
       {
          __m128i pv  = _mm_loadl_epi64((const __m128i*)(prev + i));
-         __m128i avg = _mm_sub_epi8(_mm_avg_epu8(prev_pixel, pv),
-               _mm_and_si128(_mm_xor_si128(prev_pixel, pv), one));
-         __m128i out = _mm_add_epi8(
-               _mm_loadl_epi64((const __m128i*)(raw + i)), avg);
-         rpng_store_wide(decoded + i, out, bpp);
-         prev_pixel  = out;
+         __m128i avg = _mm_avg_epu8(left, _mm_xor_si128(pv, inv));
+         left = _mm_sub_epi8(avg, _mm_loadl_epi64((const __m128i*)(raw + i)));
+         rpng_store_wide(decoded + i, _mm_xor_si128(left, inv), bpp);
       }
    }
    if (decoded != raw)
@@ -797,19 +792,21 @@ static void rpng_filter_avg_simd(uint8_t *decoded,
 /* One Paeth pixel, selecting among speculative sums.  The three
  * candidate outputs (r + a) & FF, (r + b) & FF and (r + c) & FF are
  * formed up front: sb and sc do not involve a, so they leave the
- * loop-carried chain entirely, and the final add and mask move off the
+ * loop-carried chain entirely, and the final add moves off the
  * chain as well.  The "don't pick a" test compares pa against
  * min(pb, pc), one comparison instead of two plus an or.  The chain a
  * -> ac -> pb -> min -> compare -> select is nine ops; the plain
  * predictor's is eleven.
  *
+ * The high byte of every input lane is zero. Byte adds wrap the
+ * low byte modulo 256 and leave the high byte clear for packing.
  * SSE2 lacks abs_epi16; max(x, -x) is the standard substitute. */
-/* A macro rather than a function: it takes seven vectors, and 32-bit
+/* A macro rather than a function: it takes four vectors, and 32-bit
  * MSVC - which griffin builds with this path on, retro_environment.h
  * defining __SSE2__ for /arch:SSE2 - passes only three __m128i
  * arguments by value and rejects the rest (C2719).  Every input is read
  * into a temporary before `out` is assigned, so out may name a. */
-#define RPNG_PAETH_STEP_EPI16(out, a, b, c, r, sb, sc, mask) do { \
+#define RPNG_PAETH_STEP_EPI16(out, a, b, c, r) do { \
    __m128i bc_     = _mm_sub_epi16((b), (c)); \
    __m128i ac_     = _mm_sub_epi16((a), (c)); \
    __m128i sm_     = _mm_add_epi16(bc_, ac_); \
@@ -819,9 +816,11 @@ static void rpng_filter_avg_simd(uint8_t *decoded,
    __m128i pc_     = _mm_max_epi16(sm_, _mm_sub_epi16(z_, sm_)); \
    __m128i not_a_  = _mm_cmpgt_epi16(pa_, _mm_min_epi16(pb_, pc_)); \
    __m128i pick_c_ = _mm_cmpgt_epi16(pb_, pc_); \
-   __m128i sa_     = _mm_and_si128(_mm_add_epi16((r), (a)), (mask)); \
-   __m128i bc_sel_ = _mm_or_si128(_mm_andnot_si128(pick_c_, (sb)), \
-                                  _mm_and_si128(   pick_c_, (sc))); \
+   __m128i sa_     = _mm_add_epi8((r), (a)); \
+   __m128i sb_     = _mm_add_epi8((r), (b)); \
+   __m128i sc_     = _mm_add_epi8((r), (c)); \
+   __m128i bc_sel_ = _mm_or_si128(_mm_andnot_si128(pick_c_, sb_), \
+                                  _mm_and_si128(   pick_c_, sc_)); \
    (out)           = _mm_or_si128(_mm_andnot_si128(not_a_, sa_), \
                                   _mm_and_si128(   not_a_, bc_sel_)); \
 } while (0)
@@ -852,7 +851,6 @@ static void rpng_filter_paeth_simd(uint8_t *decoded,
    size_t i                = 0;
    __m128i prev_pixel      = _mm_setzero_si128();  /* decoded[i-bpp] */
    __m128i prev_upper_left = _mm_setzero_si128();  /* prev[i-bpp]    */
-   const __m128i mask      = _mm_set1_epi16(0x00FF);
    /* In-place narrow rows often start with transparent pixels.
     * With both inputs zero, the output and Paeth state stay zero.
     * Sixteen bytes always end on a pixel boundary here. */
@@ -880,12 +878,9 @@ static void rpng_filter_paeth_simd(uint8_t *decoded,
       {
          __m128i r    = rpng_load4_u8_to_u16(raw  + i);
          __m128i pv   = rpng_load4_u8_to_u16(prev + i);
-         __m128i sb   = _mm_and_si128(_mm_add_epi16(r, pv), mask);
-         __m128i sc   = _mm_and_si128(_mm_add_epi16(r, prev_upper_left),
-               mask);
          __m128i out;
          RPNG_PAETH_STEP_EPI16(out, prev_pixel, pv,
-               prev_upper_left, r, sb, sc, mask);
+               prev_upper_left, r);
          rpng_store_pixel_u16_to_u8(decoded + i, out, bpp);
          prev_pixel      = out;
          prev_upper_left = pv;
@@ -897,12 +892,9 @@ static void rpng_filter_paeth_simd(uint8_t *decoded,
       {
          __m128i r    = rpng_load8_u8_to_u16(raw  + i);
          __m128i pv   = rpng_load8_u8_to_u16(prev + i);
-         __m128i sb   = _mm_and_si128(_mm_add_epi16(r, pv), mask);
-         __m128i sc   = _mm_and_si128(_mm_add_epi16(r, prev_upper_left),
-               mask);
          __m128i out;
          RPNG_PAETH_STEP_EPI16(out, prev_pixel, pv,
-               prev_upper_left, r, sb, sc, mask);
+               prev_upper_left, r);
          rpng_store8_u16_to_u8(decoded + i, out, bpp);
          prev_pixel      = out;
          prev_upper_left = pv;
@@ -946,7 +938,6 @@ static void rpng_filter_paeth_pair(uint8_t *dec0, uint8_t *dec1,
       size_t pitch, unsigned bpp)
 {
    size_t i           = 0;
-   const __m128i mask = _mm_set1_epi16(0x00FF);
    __m128i a0         = _mm_setzero_si128();
    __m128i c0         = _mm_setzero_si128();
    __m128i a1         = _mm_setzero_si128();
@@ -978,9 +969,7 @@ static void rpng_filter_paeth_pair(uint8_t *dec0, uint8_t *dec1,
       {
          __m128i b0 = rpng_load4_u8_to_u16(prev);
          __m128i r0 = rpng_load4_u8_to_u16(raw0);
-         __m128i sb = _mm_and_si128(_mm_add_epi16(r0, b0), mask);
-         __m128i sc = _mm_and_si128(_mm_add_epi16(r0, c0), mask);
-         RPNG_PAETH_STEP_EPI16(a0, a0, b0, c0, r0, sb, sc, mask);
+         a0 = _mm_add_epi8(r0, b0);
          rpng_store_pixel_u16_to_u8(dec0, a0, bpp);
          c0  = b0;
          a0p = a0;
@@ -989,24 +978,18 @@ static void rpng_filter_paeth_pair(uint8_t *dec0, uint8_t *dec1,
             __m128i r1;
             b0 = rpng_load4_u8_to_u16(prev + i);
             r0 = rpng_load4_u8_to_u16(raw0 + i);
-            sb = _mm_and_si128(_mm_add_epi16(r0, b0), mask);
-            sc = _mm_and_si128(_mm_add_epi16(r0, c0), mask);
-            RPNG_PAETH_STEP_EPI16(a0, a0, b0, c0, r0, sb, sc, mask);
+            RPNG_PAETH_STEP_EPI16(a0, a0, b0, c0, r0);
             rpng_store_pixel_u16_to_u8(dec0 + i, a0, bpp);
             c0 = b0;
             r1 = rpng_load4_u8_to_u16(raw1 + i - bpp);
-            sb = _mm_and_si128(_mm_add_epi16(r1, a0p), mask);
-            sc = _mm_and_si128(_mm_add_epi16(r1, c1),  mask);
-            RPNG_PAETH_STEP_EPI16(a1, a1, a0p, c1, r1, sb, sc, mask);
+            RPNG_PAETH_STEP_EPI16(a1, a1, a0p, c1, r1);
             rpng_store_pixel_u16_to_u8(dec1 + i - bpp, a1, bpp);
             c1  = a0p;
             a0p = a0;
          }
          {
             __m128i r1 = rpng_load4_u8_to_u16(raw1 + i - bpp);
-            __m128i s1 = _mm_and_si128(_mm_add_epi16(r1, a0p), mask);
-            __m128i s2 = _mm_and_si128(_mm_add_epi16(r1, c1),  mask);
-            RPNG_PAETH_STEP_EPI16(a1, a1, a0p, c1, r1, s1, s2, mask);
+            RPNG_PAETH_STEP_EPI16(a1, a1, a0p, c1, r1);
             rpng_store_pixel_u16_to_u8(dec1 + i - bpp, a1, bpp);
          }
       }
@@ -1017,9 +1000,7 @@ static void rpng_filter_paeth_pair(uint8_t *dec0, uint8_t *dec1,
       {
          __m128i b0 = rpng_load8_u8_to_u16(prev);
          __m128i r0 = rpng_load8_u8_to_u16(raw0);
-         __m128i sb = _mm_and_si128(_mm_add_epi16(r0, b0), mask);
-         __m128i sc = _mm_and_si128(_mm_add_epi16(r0, c0), mask);
-         RPNG_PAETH_STEP_EPI16(a0, a0, b0, c0, r0, sb, sc, mask);
+         a0 = _mm_add_epi8(r0, b0);
          rpng_store8_u16_to_u8(dec0, a0, bpp);
          c0  = b0;
          a0p = a0;
@@ -1028,24 +1009,18 @@ static void rpng_filter_paeth_pair(uint8_t *dec0, uint8_t *dec1,
             __m128i r1;
             b0 = rpng_load8_u8_to_u16(prev + i);
             r0 = rpng_load8_u8_to_u16(raw0 + i);
-            sb = _mm_and_si128(_mm_add_epi16(r0, b0), mask);
-            sc = _mm_and_si128(_mm_add_epi16(r0, c0), mask);
-            RPNG_PAETH_STEP_EPI16(a0, a0, b0, c0, r0, sb, sc, mask);
+            RPNG_PAETH_STEP_EPI16(a0, a0, b0, c0, r0);
             rpng_store8_u16_to_u8(dec0 + i, a0, bpp);
             c0 = b0;
             r1 = rpng_load8_u8_to_u16(raw1 + i - bpp);
-            sb = _mm_and_si128(_mm_add_epi16(r1, a0p), mask);
-            sc = _mm_and_si128(_mm_add_epi16(r1, c1),  mask);
-            RPNG_PAETH_STEP_EPI16(a1, a1, a0p, c1, r1, sb, sc, mask);
+            RPNG_PAETH_STEP_EPI16(a1, a1, a0p, c1, r1);
             rpng_store8_u16_to_u8(dec1 + i - bpp, a1, bpp);
             c1  = a0p;
             a0p = a0;
          }
          {
             __m128i r1 = rpng_load8_u8_to_u16(raw1 + i - bpp);
-            __m128i s1 = _mm_and_si128(_mm_add_epi16(r1, a0p), mask);
-            __m128i s2 = _mm_and_si128(_mm_add_epi16(r1, c1),  mask);
-            RPNG_PAETH_STEP_EPI16(a1, a1, a0p, c1, r1, s1, s2, mask);
+            RPNG_PAETH_STEP_EPI16(a1, a1, a0p, c1, r1);
             rpng_store8_u16_to_u8(dec1 + i - bpp, a1, bpp);
          }
       }
@@ -1076,38 +1051,34 @@ static void rpng_filter_avg_pair(uint8_t *dec0, uint8_t *dec1,
       size_t pitch, unsigned bpp)
 {
    size_t i          = 0;
-   const __m128i one = _mm_set1_epi8(1);
-   __m128i a0        = _mm_setzero_si128();
-   __m128i a1        = _mm_setzero_si128();
-   __m128i a0p       = _mm_setzero_si128();
+   const __m128i inv = _mm_set1_epi8(-1);
+   __m128i a0        = inv;
+   __m128i a1        = inv;
+   __m128i a0p       = inv;
    if (bpp <= 4)
    {
       if (4 <= pitch)
       {
          __m128i b0 = rpng_load4_u8(prev);
-         __m128i av = _mm_sub_epi8(_mm_avg_epu8(a0, b0),
-               _mm_and_si128(_mm_xor_si128(a0, b0), one));
-         a0  = _mm_add_epi8(rpng_load4_u8(raw0), av);
-         rpng_store_pixel_u8(dec0, a0, bpp);
+         __m128i av = _mm_avg_epu8(a0, _mm_xor_si128(b0, inv));
+         a0 = _mm_sub_epi8(av, rpng_load4_u8(raw0));
+         rpng_store_pixel_u8(dec0, _mm_xor_si128(a0, inv), bpp);
          a0p = a0;
          for (i = bpp; i + 4 <= pitch; i += bpp)
          {
             b0 = rpng_load4_u8(prev + i);
-            av = _mm_sub_epi8(_mm_avg_epu8(a0, b0),
-                  _mm_and_si128(_mm_xor_si128(a0, b0), one));
-            a0 = _mm_add_epi8(rpng_load4_u8(raw0 + i), av);
-            rpng_store_pixel_u8(dec0 + i, a0, bpp);
-            av = _mm_sub_epi8(_mm_avg_epu8(a1, a0p),
-                  _mm_and_si128(_mm_xor_si128(a1, a0p), one));
-            a1 = _mm_add_epi8(rpng_load4_u8(raw1 + i - bpp), av);
-            rpng_store_pixel_u8(dec1 + i - bpp, a1, bpp);
+            av = _mm_avg_epu8(a0, _mm_xor_si128(b0, inv));
+            a0 = _mm_sub_epi8(av, rpng_load4_u8(raw0 + i));
+            rpng_store_pixel_u8(dec0 + i, _mm_xor_si128(a0, inv), bpp);
+            av = _mm_avg_epu8(a1, a0p);
+            a1 = _mm_sub_epi8(av, rpng_load4_u8(raw1 + i - bpp));
+            rpng_store_pixel_u8(dec1 + i - bpp, _mm_xor_si128(a1, inv), bpp);
             a0p = a0;
          }
          {
-            __m128i av1 = _mm_sub_epi8(_mm_avg_epu8(a1, a0p),
-                  _mm_and_si128(_mm_xor_si128(a1, a0p), one));
-            a1 = _mm_add_epi8(rpng_load4_u8(raw1 + i - bpp), av1);
-            rpng_store_pixel_u8(dec1 + i - bpp, a1, bpp);
+            __m128i av1 = _mm_avg_epu8(a1, a0p);
+            a1 = _mm_sub_epi8(av1, rpng_load4_u8(raw1 + i - bpp));
+            rpng_store_pixel_u8(dec1 + i - bpp, _mm_xor_si128(a1, inv), bpp);
          }
       }
    }
@@ -1116,32 +1087,25 @@ static void rpng_filter_avg_pair(uint8_t *dec0, uint8_t *dec1,
       if (8 <= pitch)
       {
          __m128i b0 = _mm_loadl_epi64((const __m128i*)prev);
-         __m128i av = _mm_sub_epi8(_mm_avg_epu8(a0, b0),
-               _mm_and_si128(_mm_xor_si128(a0, b0), one));
-         a0  = _mm_add_epi8(_mm_loadl_epi64((const __m128i*)raw0), av);
-         rpng_store_wide(dec0, a0, bpp);
+         __m128i av = _mm_avg_epu8(a0, _mm_xor_si128(b0, inv));
+         a0 = _mm_sub_epi8(av, _mm_loadl_epi64((const __m128i*)raw0));
+         rpng_store_wide(dec0, _mm_xor_si128(a0, inv), bpp);
          a0p = a0;
          for (i = bpp; i + 8 <= pitch; i += bpp)
          {
             b0 = _mm_loadl_epi64((const __m128i*)(prev + i));
-            av = _mm_sub_epi8(_mm_avg_epu8(a0, b0),
-                  _mm_and_si128(_mm_xor_si128(a0, b0), one));
-            a0 = _mm_add_epi8(
-                  _mm_loadl_epi64((const __m128i*)(raw0 + i)), av);
-            rpng_store_wide(dec0 + i, a0, bpp);
-            av = _mm_sub_epi8(_mm_avg_epu8(a1, a0p),
-                  _mm_and_si128(_mm_xor_si128(a1, a0p), one));
-            a1 = _mm_add_epi8(
-                  _mm_loadl_epi64((const __m128i*)(raw1 + i - bpp)), av);
-            rpng_store_wide(dec1 + i - bpp, a1, bpp);
+            av = _mm_avg_epu8(a0, _mm_xor_si128(b0, inv));
+            a0 = _mm_sub_epi8(av, _mm_loadl_epi64((const __m128i*)(raw0 + i)));
+            rpng_store_wide(dec0 + i, _mm_xor_si128(a0, inv), bpp);
+            av = _mm_avg_epu8(a1, a0p);
+            a1 = _mm_sub_epi8(av, _mm_loadl_epi64((const __m128i*)(raw1 + i - bpp)));
+            rpng_store_wide(dec1 + i - bpp, _mm_xor_si128(a1, inv), bpp);
             a0p = a0;
          }
          {
-            __m128i av1 = _mm_sub_epi8(_mm_avg_epu8(a1, a0p),
-                  _mm_and_si128(_mm_xor_si128(a1, a0p), one));
-            a1 = _mm_add_epi8(
-                  _mm_loadl_epi64((const __m128i*)(raw1 + i - bpp)), av1);
-            rpng_store_wide(dec1 + i - bpp, a1, bpp);
+            __m128i av1 = _mm_avg_epu8(a1, a0p);
+            a1 = _mm_sub_epi8(av1, _mm_loadl_epi64((const __m128i*)(raw1 + i - bpp)));
+            rpng_store_wide(dec1 + i - bpp, _mm_xor_si128(a1, inv), bpp);
          }
       }
    }
