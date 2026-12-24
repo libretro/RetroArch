@@ -151,14 +151,12 @@
 #define RARCH_PBOARD_TYPE_COLOR     @"NSColorPboardType"
 #define RARCH_PBOARD_TYPE_FILENAMES @"NSFilenamesPboardType"
 
-/* -[NSView convertRectToBacking:] is 10.7; declaring it in a category
- * on SDKs that predate it gives the compiler the signature so the call
- * can be written as a plain message and the runtime answer, checked
- * with respondsToSelector:, decides whether it is sent.  Nothing is
- * implemented here: the real method is used where it exists. */
+/* Supply the 10.7 NSView method signatures on older SDKs. Callers
+ * check respondsToSelector: before sending either message. */
 #if TARGET_OS_OSX && defined(MAC_OS_X_VERSION_MAX_ALLOWED) && (MAC_OS_X_VERSION_MAX_ALLOWED < 1070) && defined(__OBJC__)
 #import <AppKit/NSView.h>
 @interface NSView (RARCHBackingCompat)
+- (NSPoint)convertPointToBacking:(NSPoint)point;
 - (NSRect)convertRectToBacking:(NSRect)rect;
 @end
 #endif

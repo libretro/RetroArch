@@ -769,9 +769,11 @@ retro_time_t cocoa_last_vblank_time(void)
 #ifdef HAVE_MENU
     NSPasteboard *board = [sender draggingPasteboard];
     NSPoint p = [self convertPoint:[sender draggingLocation] fromView:nil];
-    p = [self convertPointToBacking:p];
     id files = [board propertyListForType:RARCH_PBOARD_TYPE_FILENAMES];
 
+    /* On 10.4 through 10.6 the view coordinates already match the drawable. */
+    if ([self respondsToSelector:@selector(convertPointToBacking:)])
+        p = [self convertPointToBacking:p];
     if ([files isKindOfClass:[NSArray class]])
     {
         NSUInteger i;
@@ -1433,7 +1435,7 @@ void cocoa_show_mouse(void *data, bool state)
 }
 
 #if TARGET_OS_OSX
-#if MAC_OS_X_VERSION_10_7
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070
 /* NOTE: backingScaleFactor only available on MacOS X 10.7 and up. */
 float cocoa_screen_get_backing_scale_factor(void)
 {
@@ -1442,7 +1444,7 @@ float cocoa_screen_get_backing_scale_factor(void)
     if (backing_scale_def == 0.0f)
     {
         RAScreen *screen      = (BRIDGE RAScreen*)cocoa_screen_get_chosen();
-        if (!screen)
+        if (![screen respondsToSelector:@selector(backingScaleFactor)])
             return 1.0f;
         backing_scale_def     = [screen backingScaleFactor];
     }
