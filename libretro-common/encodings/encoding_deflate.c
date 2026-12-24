@@ -616,6 +616,7 @@ struct rinflate
    uint32_t       gz_count;   /* bytes still to skip in the current field*/
    int            gz_step;    /* sub-step within a header field          */
 
+   int            defer_window; /* commit only at the end of this binding */
    int            error;
 };
 
@@ -1154,6 +1155,7 @@ void rinflate_reset(void *data, int window_bits)
    s->whave            = 0;
    s->wnext            = 0;
    s->output_ring      = 0;
+   s->defer_window     = 0;
    s->wprior           = 0;
    s->wcur             = 0;
 
@@ -1213,9 +1215,24 @@ int rinflate_use_output_ring(void *data, uint32_t size)
    return size >= 65536 && rinflate_use_output_history(data, size);
 }
 
+int rinflate_defer_window(void *data)
+{
+   struct rinflate *s = (struct rinflate*)data;
+   if (!s || !s->out || s->out_pos || s->output_ring)
+      return 0;
+   s->defer_window = 1;
+   return 1;
+}
+
 void rinflate_set_out(void *data, uint8_t *out, size_t size)
 {
    struct rinflate *s = (struct rinflate*)data;
+   if (s->defer_window && s->out_pos != s->wcur)
+   {
+      s->error = 1;
+      return;
+   }
+   s->defer_window = 0;
    if (s->output_ring)
    {
       /* Only a full-size ring keeps its old 32 KiB tail clear of
@@ -2217,6 +2234,7 @@ done:
     * The commit cannot move to rinflate_set_out instead: callers such
     * as rpng unfilter the output in place before they rebind. */
    if (status != RDEFLATE_PROCESS_END && !s->output_ring
+         && (!s->defer_window || s->out_pos == s->out_size)
          && !rinf_window_commit(s))
    {
       s->error = 1;

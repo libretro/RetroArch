@@ -303,7 +303,7 @@ struct rpng_process
    size_t span_idx;          /* current IDAT span being fed             */
    uint32_t span_pos;        /* bytes of it already consumed            */
    size_t inflate_alloc;     /* allocation includes any callback rows */
-   size_t borrowed_end;      /* end of bound output, zero for owned history */
+   size_t borrowed_end;      /* end of output kept intact across refills */
    size_t inflated_total;    /* monotone bytes produced by the stream   */
    size_t total_out;
    size_t pass_size;
@@ -4207,8 +4207,8 @@ static int rpng_reverse_filter_adam7_iterate(uint32_t **data_,
    if (!to_next)
       return IMAGE_PROCESS_END;
 
-   /* A single contiguous Adam7 output can supply inflate history.
-    * Keep its raw bytes intact until all passes have arrived. */
+   /* Keep borrowed output intact until the inflater has saved its
+    * history at the slice boundary, or the whole image is ready. */
    if (pngp->borrowed_end && pngp->avail_out
          && !(pngp->flags & RPNG_PROCESS_FLAG_INFLATE_INITIALIZED))
       return RPNG_FILTER_WAIT;
@@ -4502,6 +4502,13 @@ static int rpng_load_image_argb_process_inflate_init(
              && process->stream_backend->define(process->stream,
                    single ? "output_history" : "output_ring", slice)))
          process->borrowed_end = process->inflated_total + slice;
+      /* Passes 1-6 already wait for all their samples. Pass 7
+       * filters rows as they arrive, so it cannot promise this. */
+      else if (bounded && flat
+            && process->stream_backend->define
+            && process->stream_backend->define(process->stream,
+                  "defer_window", slice))
+         process->borrowed_end = process->inflated_total + slice;
    }
 
    zstatus = process->stream_backend->trans(
@@ -4552,6 +4559,12 @@ static int rpng_load_image_argb_process_inflate_init(
       rd = rd_all;
       wn = wn_all;
    }
+
+   /* Bounded Adam7 borrows one binding only. Its next slice may
+    * start anywhere, including back at the base for a new pass. */
+   if (rpng->ihdr.interlace && process->ring_size < process->inflate_buf_size
+         && process->inflated_total == process->borrowed_end)
+      process->borrowed_end = 0;
 
    /* No input taken and no output made means the backend cannot get any
     * further - a truncated or corrupt stream.  Without this the

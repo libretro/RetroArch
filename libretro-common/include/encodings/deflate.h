@@ -107,6 +107,11 @@ int   rinflate_use_output_ring(void *stream, uint32_t size);
 
 void  rinflate_set_out(void *stream, uint8_t *out, size_t out_size);
 
+/* After set_out, keep this buffer intact and bound until full or END.
+ * Save history only when full, before the caller can reuse the bytes.
+ * Unlike a borrowed ring, this permits different successive buffers. */
+int   rinflate_defer_window(void *stream);
+
 /**
  * rinflate_extend_out:
  * @stream       : stream returned by rinflate_new()

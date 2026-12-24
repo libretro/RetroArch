@@ -156,7 +156,8 @@ static bool compress_raw(const uint8_t *in, size_t in_len,
  * (size_t)-1 on a decoder error or a stream that does not end. */
 static size_t decode(const uint8_t *comp, size_t comp_len,
       uint8_t *dst, size_t dst_len, size_t win, size_t in_slice,
-      bool rebind_each_call, bool borrow, const uint8_t *dict, size_t dict_len)
+      bool rebind_each_call, bool borrow, bool defer_window,
+      const uint8_t *dict, size_t dict_len)
 {
    size_t total  = 0;
    size_t filled = 0;
@@ -175,6 +176,8 @@ static size_t decode(const uint8_t *comp, size_t comp_len,
    if (dict)
       rinflate_set_dictionary(z, dict, dict_len);
    rinflate_set_out(z, wbuf, win);
+   if (defer_window && !rinflate_defer_window(z))
+      goto fail;
    if (borrow && !rinflate_use_output_ring(z, (uint32_t)win))
       goto fail;
 
@@ -203,6 +206,8 @@ static size_t decode(const uint8_t *comp, size_t comp_len,
             if (!borrow)
                memset(wbuf, 0xA5, win);
             rinflate_set_out(z, wbuf, win);
+            if (defer_window && !rinflate_defer_window(z))
+               goto fail;
          }
 
          st      = rinflate_process(z, &r, &w);
@@ -243,7 +248,7 @@ static void lane(const char *name, const uint8_t *comp, size_t comp_len,
 
    memset(dst, 0, orig_len);
    got  = decode(comp, comp_len, dst, orig_len, win, in_slice,
-         rebind_each_call, false, NULL, 0);
+         rebind_each_call, false, false, NULL, 0);
    same = (got == orig_len) && !memcmp(dst, orig, orig_len);
    printf("[%-6s] window %7lu, input slices %6lu: %s\n", name,
          (unsigned long)win, (unsigned long)in_slice,
@@ -491,9 +496,19 @@ int main(void)
    for (i = 1; i < sizeof(windows) / sizeof(windows[0]); i++)
    {
       size_t got = decode(comp, comp_len, dst, DATA_SIZE, windows[i],
-            4096, false, true, NULL, 0);
+            4096, false, true, false, NULL, 0);
       CHECK(got == DATA_SIZE && !memcmp(dst, orig, DATA_SIZE),
             "borrowed output ring differs");
+   }
+
+   /* Fragment the input, then overwrite each completed binding.
+    * Short outputs also need history from more than one binding. */
+   for (i = 8192; i <= 65536; i *= 2)
+   {
+      size_t got = decode(comp, comp_len, dst, DATA_SIZE, i, 257,
+            false, false, true, orig, 123);
+      CHECK(got == DATA_SIZE && !memcmp(dst, orig, DATA_SIZE),
+            "deferred window differs after rebinding");
    }
 
    /* Replace a non-aligned dictionary in one commit, then decode
@@ -501,7 +516,7 @@ int main(void)
    for (i = 32768; i <= 32769; i++)
    {
       size_t got = decode(comp, comp_len, dst, DATA_SIZE, i, comp_len,
-            false, false, orig, 123);
+            false, false, false, orig, 123);
       CHECK(got == DATA_SIZE && !memcmp(dst, orig, DATA_SIZE),
             "full window replacement after a dictionary differs");
    }
@@ -517,7 +532,7 @@ int main(void)
    {
       size_t got;
       memset(dst, 0, DATA_SIZE);
-      got = decode(comp, comp_len, dst, DATA_SIZE, 65536, 4096, false, false,
+      got = decode(comp, comp_len, dst, DATA_SIZE, 65536, 4096, false, false, false,
             orig, 4096);
       printf("[dict  ] window   65536, input slices   4096: %s\n",
             (got == DATA_SIZE && !memcmp(dst, orig, DATA_SIZE))
