@@ -300,7 +300,9 @@ CHEATS
 /*============================================================
 CRYPTO
 ============================================================ */
-#ifdef HAVE_CRYPTO
+/* RARCH_TLS_OBJECTS: built as objects of their own (Makefile.psl1ght),
+ * whose TOC griffin.o could not hold */
+#if defined(HAVE_CRYPTO) && !defined(RARCH_TLS_OBJECTS)
 #include "../libretro-common/crypto/crypto.c"
 #include "../libretro-common/crypto/kdf.c"
 #include "../libretro-common/crypto/pk.c"
@@ -2184,7 +2186,7 @@ HTTP SERVER
 /*============================================================
 SSL
 ============================================================ */
-#if defined(HAVE_SSL)
+#if defined(HAVE_SSL) && !defined(RARCH_TLS_OBJECTS)
 #if defined(HAVE_RETROSSL)
 #include "../libretro-common/net/net_socket_ssl_retro.c"
 #include "../network/tls_log.c"

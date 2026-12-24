@@ -442,6 +442,9 @@ int pbkdf2_hmac_sha256(const uint8_t *password, size_t password_len,
 #include <switch.h>
 #elif defined(PSP) || defined(WIIU) || defined(PS2) || defined(GEKKO) || defined(__PS3__) || defined(__PSL1GHT__)
 #include <features/features_cpu.h>
+#if defined(__PSL1GHT__)
+#include <lv2/system.h>
+#endif
 #else
 #include <fcntl.h>
 #include <unistd.h>
@@ -542,6 +545,23 @@ int crypto_random_bytes(uint8_t *buf, size_t len)
    randomGet(buf, len);
    return 0;
 #elif defined(PSP) || defined(WIIU) || defined(PS2) || defined(GEKKO) || defined(__PS3__) || defined(__PSL1GHT__) || defined(_XBOX)
+#if defined(__PSL1GHT__)
+   {
+      /* The lv2 kernel's generator; the fallback below if it fails */
+      uint8_t *p = buf;
+      size_t left = len;
+      while (left)
+      {
+         size_t chunk = (left > 4096) ? 4096 : left;
+         if (sysGetRandomNumber(p, chunk) != 0)
+            break;
+         p    += chunk;
+         left -= chunk;
+      }
+      if (!left)
+         return 0;
+   }
+#endif
    /* No kernel RNG on these; stir the clock, a call counter and two
     * stack/heap addresses through HKDF. Weak, and the only thing
     * available. The keychain does not rest on it: its nonces only

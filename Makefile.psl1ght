@@ -30,6 +30,19 @@ CORE_PATH    = pkg/psl1ght/pkg/USRDIR/cores/CORE.SELF
 INCLUDE += -I. -Ideps -Ideps/rcheevos/include -Ilibretro-common/include $(LIBPSL1GHT_INC) -Iinclude -Idefines -I$(PORTLIBS)/include
 LIBDIRS += -L. -L$(PORTLIBS)/lib
 
+# HTTPS through RetroArch's own TLS client. Its sources are objects of
+# their own: griffin.o's TOC has no room for them.
+HAVE_RETROSSL ?= 1
+ifeq ($(HAVE_RETROSSL),1)
+   DEFINES += -DHAVE_SSL -DHAVE_RETROSSL -DHAVE_CRYPTO -DRARCH_TLS_OBJECTS
+   TLS_OBJ := libretro-common/crypto/crypto.o \
+              libretro-common/crypto/kdf.o \
+              libretro-common/crypto/pk.o \
+              libretro-common/crypto/x509.o \
+              libretro-common/net/net_socket_ssl_retro.o \
+              network/tls_log.o
+endif
+
 ifeq ($(HAVE_STATIC_DUMMY),1)
    DEFINES += -DHAVE_STATIC_DUMMY
    LIBS :=
@@ -76,7 +89,7 @@ LIBCO_OBJ = libretro-common/libco/ps3.o
 # building it separately as well would define every symbol twice.
 OBJ = $(SHADER_OBJS) $(LIBCO_OBJ) \
       frontend/drivers/platform_ps3_userinfo.o \
-      frontend/drivers/platform_ps3_locks.o griffin/griffin.o
+      frontend/drivers/platform_ps3_locks.o $(TLS_OBJ) griffin/griffin.o
 
 ifeq ($(HAVE_LOGGER), 1)
 CFLAGS		+= -DHAVE_LOGGER
