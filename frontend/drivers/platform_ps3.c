@@ -349,9 +349,9 @@ static void frontend_ps3_get_env(int *argc, char *argv[],
    CellGameContentSize size;
    unsigned int type, attributes;
    char dirname[CELL_GAME_DIRNAME_SIZE];
+#endif
 #ifndef IS_SALAMANDER
    struct rarch_main_wrap *params = (struct rarch_main_wrap*)params_data;
-#endif
 #endif
 #ifndef IS_SALAMANDER
    bool verbosity = verbosity_is_enabled();
@@ -384,24 +384,42 @@ static void frontend_ps3_get_env(int *argc, char *argv[],
    else
 #endif
 #endif
+#endif
 #ifndef IS_SALAMANDER
-   if (params && *argc > 1 && (argv[1] && *argv[1]))
-#ifdef HAVE_NETWORKING
-   /* If the process was forked for netplay purposes,
-      DO NOT touch the arguments. */
-   if (!string_is_equal(argv[1], "-H") && !string_is_equal(argv[1], "-C"))
-#endif
+   if (params)
    {
-      params->content_path  = argv[1];
-      params->sram_path     = NULL;
-      params->state_path    = NULL;
-      params->config_path   = NULL;
-      params->libretro_path = NULL;
-      params->flags        &= ~(RARCH_MAIN_WRAP_FLAG_VERBOSE
-                              | RARCH_MAIN_WRAP_FLAG_NO_CONTENT);
-      params->flags        |=   RARCH_MAIN_WRAP_FLAG_TOUCHED;
-   }
+      /* The first argument after the SELF is the content. Skip empty
+       * ones: RPCS3 started from its command line puts an empty
+       * string before the arguments it passes on. */
+      int i;
+      const char *content = NULL;
+
+      for (i = 1; i < *argc; i++)
+         if (argv[i] && *argv[i])
+         {
+            content = argv[i];
+            break;
+         }
+
+      if (content
+#ifdef HAVE_NETWORKING
+            /* If the process was forked for netplay purposes,
+               DO NOT touch the arguments. */
+            && !string_is_equal(content, "-H")
+            && !string_is_equal(content, "-C")
 #endif
+         )
+      {
+         params->content_path  = content;
+         params->sram_path     = NULL;
+         params->state_path    = NULL;
+         params->config_path   = NULL;
+         params->libretro_path = NULL;
+         params->flags        &= ~(RARCH_MAIN_WRAP_FLAG_VERBOSE
+                                 | RARCH_MAIN_WRAP_FLAG_NO_CONTENT);
+         params->flags        |=   RARCH_MAIN_WRAP_FLAG_TOUCHED;
+      }
+   }
 #endif
 
    fill_derived_paths();
