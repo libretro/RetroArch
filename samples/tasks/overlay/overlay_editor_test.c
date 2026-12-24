@@ -160,6 +160,28 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(qx == 0.75f && qw > 0.5f && qy == qh && qh == 0.2f);
       REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
       REQUIRE(!overlay_editor_qr_read(bad));
+      /* Editor actions survive a round trip, including LED-only entries
+       * and controls which also light up in response to a core LED. */
+      snprintf(text, sizeof(text),
+            "RAO1\nnul,0.2,0.4,radial,0.02,0.02\tB@shape/circle\tU32\n"
+            "pause_toggle,0.4,0.4,rect,0.1,0.1\tB@shape/square\tU1\tV0.75\n"
+            "retrok_enter,0.6,0.4,rect,0.1,0.1\tB@shape/square\n");
+      pending = overlay_editor_qr_read(text);
+      REQUIRE(pending && overlay_editor_qr_page(pending, 0, rows, 5) == 3);
+      REQUIRE(!strcmp(rows[0], "LED 32"));
+      REQUIRE(!strcmp(rows[1], "pause_toggle + LED 1"));
+      REQUIRE(!strcmp(rows[2], "retrok_enter"));
+      REQUIRE(overlay_editor_qr_insert(pending, 0.5f, 0.5f, &added));
+      overlay_editor_qr_free(pending);
+      REQUIRE(overlay_editor_qr_write(text, sizeof(text), added, NULL));
+      REQUIRE(strstr(text, "\tU32\n"));
+      REQUIRE(overlay_editor_qr_write(text, sizeof(text), added + 1, NULL));
+      REQUIRE(strstr(text, "pause_toggle,") && strstr(text, "\tU1\tV0.75\n"));
+      REQUIRE(overlay_editor_qr_write(text, sizeof(text), added + 2, NULL));
+      REQUIRE(strstr(text, "retrok_enter,"));
+      REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
+      REQUIRE(!overlay_editor_qr_read("RAO1\nunknown,0.5,0.5,rect,0.1,0.1\tB@shape/square\n"));
+      REQUIRE(!overlay_editor_qr_read("RAO1\na|save_state,0.5,0.5,rect,0.1,0.1\tB@shape/square\n"));
       len = overlay_editor_qr_write(text, sizeof(text), 0, marks);
       REQUIRE(len);
       text[len - 1] = 0;

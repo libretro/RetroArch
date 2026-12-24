@@ -85,6 +85,11 @@ selection just enough to keep the artwork on the page. If the selection
 is wider or taller than the page, the editor keeps the control centres on
 the page along that axis and preserves the original size and spacing.
 
+The review lists each LED by number. If a button also displays an LED,
+both appear together, for example `pause_toggle + LED 1`. Imports retain
+the original LED numbers, even when the page already uses those numbers.
+Use Overlay Parameters to reassign an indicator after insertion.
+
 A selection must fit in one QR code (up to 2,953 bytes and 32 controls).
 Include at least one visible procedural shape. Raster images and external
 files cannot be transferred this way.

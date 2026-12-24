@@ -51,7 +51,8 @@ bool overlay_editor_copy_selection(const bool *selected, unsigned count);
 bool overlay_editor_copy(unsigned index);
 #ifdef HAVE_RQR
 struct editor_clip_control;
-typedef char overlay_qr_binding_t[65];
+#define OVERLAY_QR_BINDING_MAX 64
+typedef char overlay_qr_binding_t[OVERLAY_QR_BINDING_MAX + sizeof(" + LED 32")];
 size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
       const bool *marked);
 /* Borrows text during parsing. Release the result with overlay_editor_qr_free. */

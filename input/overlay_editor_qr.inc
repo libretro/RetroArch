@@ -9,7 +9,7 @@ static const char *const editor_qr_fields[] = {
    "_reach_x", "_reach_y", "_reach_left", "_reach_right", "_reach_up",
    "_reach_down", "_anim_trigger", "_anim_ms", "_anim_scale", "_anim_opacity",
    "_range_mod", "_range_mod_exclusive", "_exclusive", "_movable",
-   "_saturate_pct", "_led"
+   "_saturate_pct", "_led", "_alpha_mod"
 };
 
 static bool editor_qr_number(const char *s, double max, bool positive)
@@ -31,7 +31,7 @@ static bool editor_qr_binding(const char *s, size_t len)
       "menu_toggle", "toggle_fast_forward", "overlay_next"
    };
    const char *end = s + len;
-   if (!len || len >= sizeof(overlay_qr_binding_t) || end[-1] == '|')
+   if (!len || len > OVERLAY_QR_BINDING_MAX || end[-1] == '|')
       return false;
    while (s < end)
    {
@@ -42,7 +42,8 @@ static bool editor_qr_binding(const char *s, size_t len)
          if (strlen(names[i]) == n && !memcmp(s, names[i], n))
             break;
       if (i == ARRAY_SIZE(names))
-         return false;
+         /* Additional editor actions are allowed only as complete bindings. */
+         return n == len && editor_binding_index(s, len) < ARRAY_SIZE(editor_bindings);
       if (!sep)
          break;
       s = sep + 1;
@@ -258,9 +259,21 @@ unsigned overlay_editor_qr_page(const struct editor_clip_control *selection,
       {
          const char *desc = editor_clip_field(selection, "");
          size_t len = strcspn(desc, ",");
-         /* editor_qr_binding caps the validated binding at 64 bytes. */
-         memcpy(rows[count - first], desc, len);
-         rows[count - first][len] = 0;
+         const char *led = editor_clip_field(selection, "_led");
+         char *row = rows[count - first];
+         if (*led)
+         {
+            unsigned number = (unsigned)strtoul(led, NULL, 10);
+            if (len == 3 && !memcmp(desc, "nul", 3))
+               snprintf(row, sizeof(*rows), "LED %u", number);
+            else
+               snprintf(row, sizeof(*rows), "%.*s + LED %u", (int)len, desc, number);
+         }
+         else
+         {
+            memcpy(row, desc, len);
+            row[len] = 0;
+         }
       }
    return count;
 }

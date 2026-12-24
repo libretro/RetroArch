@@ -948,6 +948,25 @@ static bool editor_adjust_hit(unsigned i, bool horizontal, int delta)
    return editor_set_number(key, b + step > 0 ? b + step : 0);
 }
 
+static const char *const editor_bindings[] = {
+   "a", "b", "x", "y", "a|b", "x|y", "y|b", "x|a",
+   "up", "down", "left", "right",
+   "up|left", "up|right", "down|left", "down|right", "start", "select",
+   "l", "r", "l2", "r2", "l3", "r3", "menu_toggle", "pause_toggle",
+   "hold_enable", "turbo_enable", "toggle_fast_forward", "save_state", "load_state",
+   "osk_toggle", "retrok_enter", "retrok_space", "retrok_escape",
+   "analog_left", "analog_right", "nul"
+};
+
+static unsigned editor_binding_index(const char *desc, size_t len)
+{
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(editor_bindings); i++)
+      if (strlen(editor_bindings[i]) == len && !memcmp(desc, editor_bindings[i], len))
+         break;
+   return i;
+}
+
 static bool editor_set_binding(unsigned index, const char *binding)
 {
    char key[64];
@@ -2423,15 +2442,6 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
 
 bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, int delta)
 {
-   static const char *const bindings[] = {
-      "a", "b", "x", "y", "a|b", "x|y", "y|b", "x|a",
-      "up", "down", "left", "right",
-      "up|left", "up|right", "down|left", "down|right", "start", "select",
-      "l", "r", "l2", "r2", "l3", "r3", "menu_toggle", "pause_toggle",
-      "hold_enable", "turbo_enable", "toggle_fast_forward", "save_state", "load_state",
-      "osk_toggle", "retrok_enter", "retrok_space", "retrok_escape",
-      "analog_left", "analog_right", "nul"
-   };
    char key[64];
    float x, y, w, h;
    float step = delta < 0 ? -OVERLAY_EDITOR_ADJUST_STEP : OVERLAY_EDITOR_ADJUST_STEP;
@@ -2488,16 +2498,14 @@ bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, in
       {
          const char *desc = editor_desc(index, "");
          size_t len = strcspn(desc, ",");
-         unsigned n = sizeof(bindings) / sizeof(bindings[0]);
-         for (i = 0; i < n; i++)
-            if (strlen(bindings[i]) == len && !strncmp(desc, bindings[i], len))
-               break;
+         unsigned n = ARRAY_SIZE(editor_bindings);
+         i = editor_binding_index(desc, len);
          editor_start_change();
          if (i == n)
             i = delta < 0 ? n - 1 : 0;
          else
             i = (i + (delta < 0 ? n - 1 : 1)) % n;
-         return editor_set_binding(index, bindings[i]);
+         return editor_set_binding(index, editor_bindings[i]);
       }
       default: return false;
    }
