@@ -576,8 +576,8 @@ static uint8_t *build_png_adam7(const struct fmt *f, unsigned width,
       {
          uint8_t *row = stream + slen;
          pack_pass_row(raw, f, pass, sy, pw);
-         row[0] = (uint8_t)ftype;
-         filter_row(row + 1, raw, sy ? prev : NULL, pitch, bpp, ftype);
+         row[0] = ftype < 0 ? (uint8_t)(3 + ((sy / 3) & 1)) : (uint8_t)ftype;
+         filter_row(row + 1, raw, sy ? prev : NULL, pitch, bpp, row[0]);
          memcpy(prev, raw, pitch);
          slen += pitch + 1;
       }
@@ -1028,6 +1028,14 @@ int main(void)
     * conversion block and end on a partially filled packed byte. */
    for (fi = 0; fi < sizeof(formats) / sizeof(formats[0]); fi++)
       check_image_mode(&formats[fi], 523, 1, 1, 1);
+
+   /* Alternate single and paired callback flushes with narrow even
+    * samples, full pixels and an unpaired final even row. */
+   for (fi = 0; fi < sizeof(formats) / sizeof(formats[0]); fi++)
+   {
+      check_image_mode(&formats[fi], 137, 67, -1, 0);
+      check_image_mode(&formats[fi], 137, 67, -1, 1);
+   }
 
    /* Adam7 reuses the buffer from its base at each pass boundary.
     * Cover exact fills, empty passes and a streaming seventh pass. */
