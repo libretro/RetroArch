@@ -1765,16 +1765,6 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
          int x, j;
          bool above = y + tail + line >= h->browser.bottom;
          float bubble[16], tint[16];
-         /* Short titles already fit on procedural tiles. */
-         if (!h->covers || h->tiles[h->tile].id != OZ_HOME_RECENT
-               || h->covers[h->tile].status != GFX_THUMBNAIL_STATUS_AVAILABLE)
-         {
-            int label_width = size > h->browser.line * 2 ? text_width
-                  : font_driver_get_message_width(ozone->fonts.footer.font,
-                        label, strlen(label), 1.0f);
-            if (label_width <= size - gap)
-               return;
-         }
          if (width <= extra)
             return;
          x = MAX(gap, MIN(w - gap - width, cx - width / 2));
