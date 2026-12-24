@@ -926,14 +926,20 @@ int main(void)
    decode_rgba = split_idat = 1;
    /* Solid, repeating-pair and mixed packed indices in the same row.
     * Exercise each vector remainder and partially filled final byte. */
-   for (fi = 7; fi <= 9; fi++)
+   for (fi = 0; fi < 3; fi++) /* gray1..4 and plt1..4 */
    {
       palette_runs = 1;
       for (wi = 96; wi < 112; wi++)
+      {
          check_image_mode(&formats[fi], wi, 17, 0, 0);
+         check_image_mode(&formats[fi + 7], wi, 17, 0, 0);
+      }
       palette_runs = 0;
       for (ft = 0; ft < 5; ft++)
+      {
          check_image_mode(&formats[fi], 701, 301, ft, 0);
+         check_image_mode(&formats[fi + 7], 701, 301, ft, 0);
+      }
    }
    /* Exercise gray and gray-alpha Sub and Up with every vector remainder. */
    for (ft = 1; ft <= 2; ft++)
