@@ -1,4 +1,4 @@
-/* Real FrameView GPU import and texture/history helpers, without window/UI. */
+/* Real main view GPU import and texture/history helpers, without window/UI. */
 #ifdef __APPLE__
 typedef NativeContext FrameContext;
 #else
@@ -14,56 +14,51 @@ typedef struct texture
    struct { float x, y, z, w; } size_data;
 } texture_t;
 struct frame_shader { int history_size; };
-@interface FrameView : NSObject
+typedef struct
 {
-@public
-   FrameContext *_context;
+   __unsafe_unretained FrameContext *context;
    bool resize_render_targets;
-   BOOL _movieFrame, _movieHDR, _frontLent;
-   MTLPixelFormat _coreFormat;
-   const void *_pendingSrc;
-   int _loanLast, _format;
+   BOOL movie_frame, movie_hdr, front_lent;
+   MTLPixelFormat core_format;
+   const void *pending_src;
+   int loan_last, format;
    unsigned history_updates, viewport_updates;
-   CGSize _size;
-   struct frame_shader *_shader;
+   CGSize size;
+   struct frame_shader *shader;
    bool init_history;
-   struct { struct { texture_t texture[4]; } frame; } _engine;
-   texture_t _moviePrevious[4];
+   struct { struct { texture_t texture[4]; } frame; } engine;
+   texture_t movie_previous[4];
    /* The planar conversion, stood in for: what it was given and says */
    const video_frame_import_t *planes_frame;
-   id<MTLTexture> planes_into;
+   __unsafe_unretained id<MTLTexture> planes_into;
    unsigned planes_calls;
    enum video_texture_update planes_result;
-}
-@property(nonatomic) CGSize size;
-- (void)syncViewport;
-- (void)_clearMovieFrame;
-- (void)_updateHistory;
-- (void)_ensureFront;
-- (void)_clearCoreFrame;
-- (void)updateTexture:(id<MTLTexture>)texture size:(CGSize)size;
-- (void)_initTexture:(texture_t*)texture withDescriptor:(MTLTextureDescriptor*)descriptor;
-- (enum video_texture_update)importMovieFrame:(const video_frame_import_t*)frame;
-- (enum video_texture_update)_convertMoviePlanes:(const video_frame_import_t*)frame
-      into:(id<MTLTexture>)texture;
-@end
-@implementation FrameView
-@synthesize size = _size;
-- (void)syncViewport { viewport_updates++; }
-- (enum video_texture_update)_convertMoviePlanes:(const video_frame_import_t*)frame
-      into:(id<MTLTexture>)texture
+} metal_main_view_t;
+static void metal_main_view_ensure_front(metal_main_view_t *view);
+static void metal_main_view_clear_movie_frame(metal_main_view_t *view);
+static void metal_main_view_init_texture(metal_main_view_t *view, texture_t *t,
+      MTLTextureDescriptor *td);
+static void metal_main_view_sync_viewport(metal_main_view_t *view) { view->viewport_updates++; }
+static void metal_main_view_set_size(metal_main_view_t *view, CGSize size) { view->size = size; }
+static enum video_texture_update metal_main_view_convert_movie_planes(metal_main_view_t *view,
+      const video_frame_import_t *frame, id<MTLTexture> texture)
 {
-   planes_calls++; planes_frame = frame; planes_into = texture;
-   return planes_result;
+   view->planes_calls++; view->planes_frame = frame; view->planes_into = texture;
+   return view->planes_result;
 }
-- (void)dealloc
+static metal_main_view_t *metal_main_view_new(void)
+{
+   metal_main_view_t *view = (metal_main_view_t *)calloc(1, sizeof(*view));
+   assert(view);
+   return view;
+}
+static void metal_main_view_free(metal_main_view_t *view)
 {
    for (unsigned i = 0; i < 4; i++)
    {
-      RARCH_STRUCT_ASSIGN(_engine.frame.texture[i].view, nil);
-      RARCH_STRUCT_ASSIGN(_moviePrevious[i].view, nil);
+      RARCH_STRUCT_ASSIGN(view->engine.frame.texture[i].view, nil);
+      RARCH_STRUCT_ASSIGN(view->movie_previous[i].view, nil);
    }
-   RARCH_SUPER_DEALLOC();
+   free(view);
 }
 /* SHIPPING_FRAME_METHODS */
-@end

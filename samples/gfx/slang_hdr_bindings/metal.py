@@ -18,13 +18,13 @@ start = source.index("      uint32_t frame_count;", source.index("} texture_t;")
 fields = source[start:source.index("      pass_semantics_t semantics;", start)]
 state = re.search(r"   e->pass\[i\]\.hdr_mode =.*?"
                   r"   e->pass\[i\]\.expand_gamut =.*?;", source, re.S)
-latch = re.search(r"      _frameView\.hdrPaperWhiteNits =.*?"
-                  r"      _frameView\.hdrExpandGamut =.*?;", source, re.S)
+latch = re.search(r"      _frameView->hdr_paper_white_nits +=.*?"
+                  r"      _frameView->hdr_expand_gamut +=.*?;", source, re.S)
 rebase = re.search(r"#define METAL_REBASE\(ptr\).*?\n\n", source, re.S).group()
 assert "u[k].data = METAL_REBASE(u[k].data);" in source
 publish = re.search(r"   output_mode = \(!wantEnable.*?;\n"
                     r"   context->hdr_active_output_mode =.*?;", source, re.S)
-assert "const HDRUniforms *hdr = &_context->hdr_uniforms;" in source
+assert "const HDRUniforms *hdr = &view->context->hdr_uniforms;" in source
 assert "context->hdr_uniforms.Scanlines = scanlines ? 1.0f : 0.0f;" in source
 assert "context->hdr_uniforms.SubpixelLayout = layout;" in source
 assert state and latch and publish, "Metal HDR state assignments are missing"
@@ -53,7 +53,7 @@ typedef float float_t;
 ENUM
 typedef struct { struct { float size_data[4]; } rt; FIELDS } pass_t;
 typedef struct { struct { float output_size[4]; } frame; pass_t pass[2]; } engine_t;
-struct values { float hdrPaperWhiteNits; unsigned hdrExpandGamut; float hdrPeakNits; };
+struct values { float hdr_paper_white_nits; unsigned hdr_expand_gamut; float hdr_peak_nits; };
 typedef struct { float Scanlines; unsigned SubpixelLayout; float InverseTonemap; float HDR10; unsigned HDRMode; } HDRUniforms;
 typedef struct
 {
@@ -115,31 +115,40 @@ OUTCOME_CALL
 }
 static struct values latch_frame(float paper_white, unsigned gamut, float peak)
 {
-   struct values _frameView = { 0 };
+   struct values latched = { 0 }, *_frameView = &latched;
    struct { float hdr_paper_white_nits; unsigned hdr_expand_gamut; float hdr_max_nits; } info;
    info.hdr_paper_white_nits = paper_white;
    info.hdr_expand_gamut = gamut;
    info.hdr_max_nits = peak;
    (void)info;
+   (void)_frameView;
 #define video_info (&info)
 LATCH
 #undef video_info
-   return _frameView;
+   return latched;
 }
 static bool _shaderEmitsHDR10, _shaderEmitsHDR16;
 static void update(engine_t *e, unsigned i, unsigned requested, struct values frame, const HDRUniforms *hdr)
 {
-   metal_context_t kept = { 0 }, *_context = &kept;
-   float _hdrPaperWhiteNits = frame.hdrPaperWhiteNits;
-   float _hdrPeakNits = frame.hdrPeakNits;
-   unsigned _hdrExpandGamut = frame.hdrExpandGamut;
-   kept.hdr_active_output_mode = output_mode(requested);
+   metal_context_t kept = { 0 };
+   struct
+   {
+      metal_context_t *context;
+      float hdr_paper_white_nits, hdr_peak_nits;
+      unsigned hdr_expand_gamut;
+      bool shader_emits_hdr10, shader_emits_hdr16;
+   } main_view = { 0 }, *view = &main_view;
+   main_view.context              = &kept;
+   main_view.hdr_paper_white_nits = frame.hdr_paper_white_nits;
+   main_view.hdr_peak_nits        = frame.hdr_peak_nits;
+   main_view.hdr_expand_gamut     = frame.hdr_expand_gamut;
+   main_view.shader_emits_hdr10   = _shaderEmitsHDR10;
+   main_view.shader_emits_hdr16   = _shaderEmitsHDR16;
+   kept.hdr_active_output_mode    = output_mode(requested);
+   (void)view;
    (void)hdr;
    (void)e;
    (void)i;
-   (void)_context;
-   (void)_hdrPaperWhiteNits;
-   (void)_hdrExpandGamut;
 STATE
 }
 int main(void)

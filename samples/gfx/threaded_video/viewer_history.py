@@ -497,8 +497,8 @@ d3d_fixture = d3d_fixture.replace("\nUPLOAD\n", function(d3d, "static void d3d12
 d3d_fixture = d3d_fixture.replace("\nFRAME\n", function(d3d, "static int d3d12_chain_history(") + function(d3d, "static bool d3d12_views_chain_frame("))
 
 metal = (root / "gfx/drivers/metal.m").read_text(encoding="utf-8")
-method = function(metal[metal.index("@implementation FrameView"):],
-    "- (void)renderExternalViewChain:")
+method = function(metal[metal.index("#pragma mark - the main view"):],
+    "static void metal_main_view_chain_render_external(")
 method = method[method.index("\n{"):]
 method = "static void metal_frame(FrameView *self,metal_view_chain_t *c,gpu *external,\n" \
     "      const struct retro_video_view *v,unsigned vp_dims,bool fresh)" + method
@@ -515,28 +515,29 @@ def replace_once(pattern, replacement):
 replace_once(r'\[MTLTextureDescriptor\s+texture2DDescriptorWithPixelFormat:src.pixelFormat\s+'
     r'width:v->width height:v->height mipmapped:NO\]',
     "new_descriptor(src->pixelFormat,v->width,v->height)")
-method, count = re.subn(r'\[self _initTexture:([^\n]+?) withDescriptor:td\]', r'init_texture(\1,td)', method)
+method, count = re.subn(r'metal_main_view_init_texture\(view, ([^\n]+?), td\)', r'init_texture(\1,td)', method)
 assert count == 1
-replace_once(r'\[self _write:\(const uint8_t\*\)_pendingSrc \+ at pitch:_pendingPitch\s+'
-    r'dims:dims mem:_pendingMem offset:_pendingOff \+ at\s+into:destination->view\]',
+replace_once(r'metal_main_view_write\(view, \(const uint8_t\*\)view->pending_src \+ at,\s+'
+    r'view->pending_pitch, dims, view->pending_mem,\s*view->pending_off \+ at,\s*destination->view\)',
     "write_pixels(self->pendingMem >= 0 ? self->mem[self->pendingMem]\n"
     "               : (const uint8_t*)self->pendingSrc + at,destination->view)")
 replace_once(r'\[bce copyFromTexture:src.*?toTexture:(destination->view|c->engine.frame.texture\[0\].view).*?destinationOrigin:MTLOriginMake\(0, 0, 0\)\]',
     lambda m: 'copy_texture(bce,src,' + m[1] + ')')
-replace_once(r'\[self _chainTargets:&c->engine width:v->width height:v->height\s+'
-    r'viewport:vp_dims hdr:\(external && _context->hdr_enabled\)\]',
+replace_once(r'metal_main_view_chain_targets\(view, &c->engine, v->width,\s*v->height,\s*vp_dims,\s*'
+    r'\(external && view->context->hdr_enabled\)\)',
     "targets(&c->engine,v->width,v->height,vp_dims,external && self->context->hdr_enabled)")
-replace_once(r'\[self _chainFeedback:&c->engine\]', "chain_feedback(&c->engine)")
-replace_once(r'\[self _chainRender:&c->engine context:_context backBuffer:NO\]',
+replace_once(r'metal_engine_feedback_swap\(&c->engine\)', "chain_feedback(&c->engine)")
+replace_once(r'metal_main_view_chain_render\(view, &c->engine, NO\)',
     "chain_render(&c->engine,self->context,false)")
 method = method.replace("[cb blitCommandEncoder]", "encoder(cb)").replace(
-    "[metal_context_blit_command_buffer(_context) blitCommandEncoder]", "encoder(self->context->blitCommandBuffer)")
+    "[metal_context_blit_command_buffer(view->context) blitCommandEncoder]", "encoder(self->context->blitCommandBuffer)")
 method = method.replace("[bce endEncoding]", "end_encoding(bce)").replace(
-    "metal_context_hdr_menu_nits(_context)", "self->context->menuNits")
+    "metal_context_hdr_menu_nits(view->context)", "self->context->menuNits")
 for field in ("engine", "shader", "context", "shaderEmitsHDR10", "shaderEmitsHDR16",
               "hdrPaperWhiteNits", "hdrExpandGamut", "pendingSrc", "pendingPitch", "pendingMem",
               "pendingOff", "format", "bpp", "memReader", "mem", "writtenSeen"):
-    method = re.sub(r'\b_' + field + r'\b', "self->" + field, method)
+    name = re.sub(r'(?<=[a-z0-9])([A-Z])', r'_\1', field).lower()
+    method = re.sub(r'\bview->' + name + r'\b', "self->" + field, method)
 method = method.replace("id<MTLTexture>", "gpu *")
 method = method.replace("self->context.", "self->context->").replace("td.usage", "td->usage").replace("td.storageMode", "td->storageMode")
 for name in ("front", "src", "external", "dst"):
@@ -544,7 +545,7 @@ for name in ("front", "src", "external", "dst"):
 method = method.replace(".view.width", ".view->width").replace(".view.height", ".view->height")
 method = method.replace("id<MTLTexture>", "gpu *").replace("id<MTLBlitCommandEncoder>", "Encoder *")
 method = method.replace("id<MTLCommandBuffer>", "Command *").replace("MTLTextureDescriptor", "Descriptor")
-assert "[self " not in method and "[bce " not in method
+assert "view->context" not in method and "metal_main_view" not in method and "[bce " not in method
 
 planar = function(metal[metal.index("static enum video_texture_update metal_planar_encode("):],
     "static enum video_texture_update metal_planar_update(")

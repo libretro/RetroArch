@@ -18,55 +18,28 @@ def method(signature):
     start = source.index(signature)
     return source[start:source.index("\n}\n", start) + 3]
 
-clone = method("- (metal_view_chain_t *)_chainFrom:(engine_t *)from media:(BOOL)media\n{")
-clone = clone.replace("- (metal_view_chain_t *)_chainFrom:(engine_t *)from media:(BOOL)media", "static metal_view_chain_t *clone(engine_t *from, bool media)")
+clone = method("static metal_view_chain_t *metal_main_view_chain_from(metal_main_view_t *view,\n      engine_t *from, BOOL media)\n{")
 history = method("static unsigned metal_engine_history(const engine_t *e)\n{")
-clone = clone.replace("[self freeViewChain:c]", "free_chain(c)")
 clone = clone.replace("id<MTLBuffer>", "object *").replace("src.length", "src->length")
-clone, n = re.subn(r'RARCH_AUTORELEASE_R\(\[_context->device\s+newBufferWithLength:src->length\s+options:PLATFORM_METAL_RESOURCE_STORAGE_MODE\]\)', "new_buffer(src->length)", clone)
+clone, n = re.subn(r'RARCH_AUTORELEASE_R\(\[view->context->device\s+newBufferWithLength:src->length\s+options:PLATFORM_METAL_RESOURCE_STORAGE_MODE\]\)', "((void)view, new_buffer(src->length))", clone)
 assert n == 1
-release = method("- (void)freeViewChain:(metal_view_chain_t *)c\n{")
-release = release.replace("- (void)freeViewChain:(metal_view_chain_t *)c", "static void free_chain(metal_view_chain_t *c)")
+release = method("static void metal_view_chain_free(metal_view_chain_t *c)\n{")
 draw_pass = method("static void metal_views_draw_pass(metal_views_t *vs,\n      const struct metal_views_draw *d, metal_view_chain_t *c,\n      const video_views_rect_t *dst, const video_views_rect_t *cut)\n{")
 placed = draw_pass[draw_pass.index("   if (final)"):draw_pass.index("   else if (")]
 assert "setFragmentSamplerState:metal_views_final_sampler(vs, d, c)" in placed, \
     "a chain's last render target is placed without metal_views_final_sampler"
+clone_of = method("static metal_view_chain_t *metal_main_view_chain_new_of(metal_main_view_t *view,\n      metal_view_chain_t *tpl)\n{")
 final_sampler = method("static id<MTLSamplerState> metal_views_final_sampler(metal_views_t *vs,\n      const struct metal_views_draw *d, const metal_view_chain_t *c)\n{")
 final_sampler = final_sampler.replace("id<MTLSamplerState>", "object *")
 sensors = method("static void metal_sensor_readers_sync(const engine_t *e, unsigned *counted)\n{")
 own_clone = method("static metal_view_chain_t *metal_own_clone(metal_views_t *vs,\n      metal_view_chain_t *tpl)\n{")
-own_clone, n = re.subn(r"\[vs->frameView makeViewChainOf:tpl\]", "((void)vs, clone(&tpl->engine, false))", own_clone)
-assert n == 1
 own_unref = method("static void metal_own_unref(metal_views_t *vs, metal_view_chain_t *c)\n{")
-own_unref, n = re.subn(r"\[vs->frameView freeViewChain:c\]", "free_chain(c)", own_unref)
-assert n == 1
-begin_tpl = method("- (metal_view_chain_t *)beginTemplate:(const struct video_shader *)preset\n{")
-begin_tpl = begin_tpl.replace("- (metal_view_chain_t *)beginTemplate:(const struct video_shader *)preset",
-                              "static metal_view_chain_t *begin_template(FrameView *self, const struct video_shader *preset)")
-begin_tpl = begin_tpl.replace("[self freeViewChain:c]", "free_chain(c)").replace("_engine.mvp", "self->engine.mvp")
-step_tpl = method("- (int)stepTemplate:(metal_view_chain_t *)c\n{")
-step_tpl = step_tpl.replace("- (int)stepTemplate:(metal_view_chain_t *)c",
-                            "static int step_template(FrameView *self, metal_view_chain_t *c)")
-step_tpl, n = re.subn(r"\[self _buildShaderPass:c->build_pass shader:c->engine\.shader\s+lent:c->engine\.lent engine:&c->engine\]",
-                      "build_pass(self, c->build_pass, c->engine.shader, c->engine.lent, &c->engine)", step_tpl)
-assert n == 1
-step_tpl, n = re.subn(r"\[self _buildShaderLuts:c->engine\.shader engine:&c->engine\]",
-                      "build_luts(self, c->engine.shader, &c->engine)", step_tpl)
-assert n == 1
-cancel_tpl = method("- (void)cancelTemplate:(metal_view_chain_t *)c\n{")
-cancel_tpl = cancel_tpl.replace("- (void)cancelTemplate:(metal_view_chain_t *)c",
-                                "static void cancel_template(FrameView *self, metal_view_chain_t *c)")
-cancel_tpl = cancel_tpl.replace("[self freeViewChain:c]", "((void)self, free_chain(c))")
+begin_tpl = method("static metal_view_chain_t *metal_main_view_template_begin(metal_main_view_t *view,\n      const struct video_shader *preset)\n{")
+step_tpl = method("static int metal_main_view_template_step(metal_main_view_t *view,\n      metal_view_chain_t *c)\n{")
+cancel_tpl = method("static void metal_view_chain_template_cancel(metal_view_chain_t *c)\n{")
 own_begin = method("static void *metal_own_begin(metal_views_t *vs,\n      const struct video_shader *preset)\n{")
-own_begin, n = re.subn(r"\[vs->frameView beginTemplate:preset\]", "begin_template(vs->frameView, preset)", own_begin)
-assert n == 1
 own_step = method("static int metal_own_step(metal_views_t *vs, void *build,\n      metal_view_chain_t **tpl_out, bool *drawable)\n{")
-own_step, n = re.subn(r"\[vs->frameView stepTemplate:c\]", "step_template(vs->frameView, c)", own_step)
-assert n == 1
 own_cancel = method("static void metal_own_cancel(metal_views_t *vs, void *build)\n{")
-own_cancel, n = re.subn(r"\[vs->frameView cancelTemplate:\(metal_view_chain_t \*\)build\]",
-                        "cancel_template(vs->frameView, (metal_view_chain_t *)build)", own_cancel)
-assert n == 1
 for binding in ("#define VV_OWN_BEGIN(p, preset)         metal_own_begin(p, preset)",
                 "#define VV_OWN_STEP(p, b, tpl, ok)      metal_own_step(p, b, tpl, ok)",
                 "#define VV_OWN_CANCEL(p, b)             metal_own_cancel(p, b)",
@@ -114,8 +87,10 @@ typedef struct {
 } engine_t;
 typedef struct metal_view_chain { engine_t engine;texture_t src16;gfx_media_history_ring_t history_ring;
    struct metal_view_chain *tpl;unsigned refs,build_pass,sensor_readers; } metal_view_chain_t;
-typedef struct { engine_t engine; } FrameView;
-typedef struct { object *nearest,*linear; } metal_views_t;
+typedef struct { engine_t engine; } metal_main_view_t;
+typedef struct { object *nearest,*linear;metal_main_view_t *frameView; } metal_views_t;
+typedef bool BOOL;
+#define NO false
 struct metal_views_draw { object *sampler; };
 static unsigned buffers,creates,fail_create;
 static int sensor_readers;
@@ -138,7 +113,7 @@ FINAL_SAMPLER
 SENSOR_COUNT
 int main(void)
 {
-   FrameView self;
+   metal_main_view_t self;
    preset shader={1,1,1};
    object objects[4];
    uniform_sem_t uniforms[4];texture_sem_t textures[2];
@@ -155,7 +130,7 @@ int main(void)
    self.engine.pass[0].viewer_semantics.textures=textures;self.engine.pass[0].viewer_semantics.texture_count=1;
    for(mode=0;mode<2;mode++)
    {
-      metal_view_chain_t *c=clone(&self.engine,mode!=0);
+      metal_view_chain_t *c=metal_main_view_chain_from(&self,&self.engine,mode!=0);
       assert(c && buffers==2 && c->engine.pass[0]._state==&objects[mode]);
       assert(c->history_ring.count==(mode?2u:0u));
       assert(c->engine.history_ring==(mode?&c->history_ring:NULL));
@@ -165,13 +140,13 @@ int main(void)
          for(i=0;i<3;i++) assert(c->engine.pass[0].semantics.cbuffers[0].uniforms[i].data==c->engine.pass[0].viewer_colour_rows+4*i);
       }
       assert(self.engine.pass[0].viewer_semantics.cbuffers[0].uniforms==uniforms);
-      free_chain(c);assert(!buffers);
+      metal_view_chain_free(c);assert(!buffers);
       for(i=0;i<4;i++) assert(objects[i].refs==1);
    }
    for(mode=1;mode<=2;mode++)
    {
       fail_create=creates+mode;
-      assert(!clone(&self.engine,true));assert(!buffers);
+      assert(!metal_main_view_chain_from(&self,&self.engine,true));assert(!buffers);
       for(i=0;i<4;i++) assert(objects[i].refs==1);
    }
    {
@@ -192,7 +167,7 @@ int main(void)
       tpl.pass[0].semantics.cbuffers[0].uniforms=own_uniforms;tpl.pass[0].semantics.cbuffers[0].uniform_count=2;
       own_textures[0].texture_data=&tpl.luts[0].view;
       tpl.pass[0].semantics.textures=own_textures;tpl.pass[0].semantics.texture_count=1;
-      c=clone(&tpl,true);
+      c=metal_main_view_chain_from(&self,&tpl,true);
       assert(c && c->engine.shader==&own && c->engine.lent==&lent);
       assert(c->history_ring.count==2u && c->engine.history_ring==&c->history_ring);
       assert(c->engine.pass[0]._state==&objects[0] && objects[0].refs==2 && objects[3].refs==2);
@@ -200,7 +175,7 @@ int main(void)
       assert(c->engine.pass[0].semantics.cbuffers[0].uniforms[1].data==lent.simulated_size[0]);
       assert(c->engine.pass[0].semantics.textures[0].texture_data==&c->engine.luts[0].view);
       assert(buffers==1);
-      free_chain(c);assert(!buffers);
+      metal_view_chain_free(c);assert(!buffers);
       for(i=0;i<4;i++) assert(objects[i].refs==1);
       {
          /* An own chain's clone holds its template and counts its pass
@@ -213,7 +188,7 @@ int main(void)
          c=metal_own_clone(&vs,&holder);
          assert(c && c->tpl==&holder && c->refs==1 && holder.refs==2);
          assert(sensor_readers==1);
-         free_chain(c);assert(!buffers && !sensor_readers);
+         metal_view_chain_free(c);assert(!buffers && !sensor_readers);
       }
    }
    {
@@ -236,7 +211,7 @@ int main(void)
    puts("PASS Metal viewer: borrowed pipeline, rebased uniforms/LUTs, failed buffer allocations released, template clones, last target's sampler");
    return 0;
 }
-'''.replace("ENGINE_HISTORY", history).replace("RELEASE", release).replace("CLONE", clone).replace("FINAL_SAMPLER", final_sampler).replace("SENSOR_COUNT", sensors + own_clone)
+'''.replace("ENGINE_HISTORY", history).replace("RELEASE", release).replace("CLONE", clone).replace("FINAL_SAMPLER", final_sampler).replace("SENSOR_COUNT", sensors + clone_of + own_clone)
 trigger = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -278,8 +253,8 @@ typedef struct metal_view_chain {
    struct metal_view_chain *tpl;
    unsigned refs, build_pass, sensor_readers;
 } metal_view_chain_t;
-typedef struct { engine_t engine; } FrameView;
-typedef struct { FrameView *frameView; } metal_views_t;
+typedef struct { engine_t engine; } metal_main_view_t;
+typedef struct { metal_main_view_t *frameView; } metal_views_t;
 static unsigned live_objects, lent_frees, chains_freed, pass_calls, luts_calls;
 static unsigned passes_built[GFX_MAX_SHADERS];
 static int fail_pass = -1;
@@ -312,7 +287,7 @@ static void slang_lent_free(slang_lent_t *lent)
    free(lent);
    lent_frees++;
 }
-static bool build_pass(FrameView *self, unsigned i, const struct video_shader *shader,
+static bool metal_main_view_build_pass(metal_main_view_t *self, unsigned i, const struct video_shader *shader,
       slang_lent_t *lent, engine_t *e)
 {
    (void)self;
@@ -334,7 +309,7 @@ static bool build_pass(FrameView *self, unsigned i, const struct video_shader *s
    passes_built[i]++;
    return true;
 }
-static bool build_luts(FrameView *self, const struct video_shader *shader, engine_t *e)
+static bool metal_main_view_build_luts(metal_main_view_t *self, const struct video_shader *shader, engine_t *e)
 {
    (void)self;
    assert(shader);
@@ -365,7 +340,7 @@ static void reset_counters(void)
 }
 int main(void)
 {
-   FrameView fv;
+   metal_main_view_t fv;
    metal_views_t vs;
    struct video_shader two = { 2, 1 }, one = { 1, 0 }, empty = { 0, 0 }, too_many = { GFX_MAX_SHADERS + 1, 0 };
    metal_view_chain_t *tpl = NULL;
@@ -443,7 +418,7 @@ int main(void)
    assert(lent_frees == 1 && chains_freed == 1 && live_objects == 0);
    metal_own_cancel(&vs, NULL);
 
-   /* Invalid preset / missing FrameView guards. */
+   /* Invalid preset / missing main view guards. */
    assert(!metal_own_begin(&vs, NULL));
    assert(!metal_own_begin(&vs, &empty));
    assert(!metal_own_begin(&vs, &too_many));

@@ -89,21 +89,21 @@ static void test_hdr_native(id<MTLDevice> device)
          if (movie)
          {
             NativeContext *context = [NativeContext new];
-            FrameView *view = [FrameView new];
+            metal_main_view_t *view = metal_main_view_new();
             struct frame_shader history = { 2 };
             context->device = device; context->blit = buffer; context->frame_sdr_pipeline = pipeline;
-            view->_context = context; view->_shader = &history; view->init_history = YES;
-            assert([view importMovieFrame:&imported] == VIDEO_TEXTURE_UPDATE_DONE && view->_movieHDR);
+            view->context = context; view->shader = &history; view->init_history = YES;
+            assert(metal_main_view_import_movie_frame(view, &imported) == VIDEO_TEXTURE_UPDATE_DONE && view->movie_hdr);
             for (unsigned i = 0; i < 3; i++)
-               assert(view->_engine.frame.texture[i].view.pixelFormat == MTLPixelFormatRGBA16Float);
+               assert(view->engine.frame.texture[i].view.pixelFormat == MTLPixelFormatRGBA16Float);
             id<MTLBlitCommandEncoder> copy = [buffer blitCommandEncoder]; assert(copy);
-            [copy copyFromTexture:view->_engine.frame.texture[0].view sourceSlice:0 sourceLevel:0
+            [copy copyFromTexture:view->engine.frame.texture[0].view sourceSlice:0 sourceLevel:0
                sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(7, 5, 1)
                toTexture:output destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
             [copy endEncoding];
-            assert([view importMovieFrame:NULL] == VIDEO_TEXTURE_UPDATE_DONE && !view->_movieHDR);
-            [view _ensureFront];
-            assert(view->_engine.frame.texture[0].view.pixelFormat == MTLPixelFormatBGRA8Unorm);
+            assert(metal_main_view_import_movie_frame(view, NULL) == VIDEO_TEXTURE_UPDATE_DONE && !view->movie_hdr);
+            metal_main_view_ensure_front(view);
+            assert(view->engine.frame.texture[0].view.pixelFormat == MTLPixelFormatBGRA8Unorm);
             context->frame_sdr_pipeline = NULL;
          }
          else

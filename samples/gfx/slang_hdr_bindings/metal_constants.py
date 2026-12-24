@@ -17,9 +17,9 @@ while depth:
     depth += (source[end] == "{") - (source[end] == "}")
     end += 1
 binding = source[match.start():end]
-assert "if (![self _chainBind:e pass:i encoder:rce])" in source
-assert "else if (![vs->frameView bindViewChainLast:c encoder:d->rce])" in source
-assert source.index("if (!data || buffer.length < buffer_sem->size)") < source.index("while (uniform->size)", source.index("- (BOOL)_chainBind:"))
+assert "if (!metal_main_view_chain_bind(view, e, i, rce))" in source
+assert "else if (!metal_main_view_chain_bind_last(vs->frameView, c, d->rce))" in source
+assert source.index("if (!data || buffer.length < buffer_sem->size)") < source.index("while (uniform->size)", source.index("static BOOL metal_main_view_chain_bind("))
 assert "commandBufferWithUnretainedReferences" not in source
 
 for metal, native in (("id<MTLRenderCommandEncoder>", "struct encoder *"),

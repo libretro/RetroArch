@@ -74,9 +74,9 @@ static void test_sdr_native_mode(id<MTLDevice> device, bool batch, bool movie)
    id<MTLCommandBuffer> buffer = [consumer commandBuffer];
    NativeContext *context = [NativeContext new];
    MetalDriver *driver = [MetalDriver new];
-   FrameView *movie_view = [FrameView new];
+   metal_main_view_t *movie_view = metal_main_view_new();
    struct frame_shader history = { 2 };
-   movie_view->_context = context; movie_view->_shader = &history;
+   movie_view->context = context; movie_view->shader = &history;
    movie_view->init_history = YES;
    uintptr_t handle = 0, original = 0;
    __weak id<MTLTexture> previous = nil;
@@ -159,9 +159,9 @@ static void test_sdr_native_mode(id<MTLDevice> device, bool batch, bool movie)
          id<MTLTexture> output;
          if (movie)
          {
-            assert([movie_view importMovieFrame:&imported] == VIDEO_TEXTURE_UPDATE_DONE);
-            output = movie_view->_engine.frame.texture[0].view;
-            if (index) assert(movie_view->_engine.frame.texture[1].view == previous);
+            assert(metal_main_view_import_movie_frame(movie_view, &imported) == VIDEO_TEXTURE_UPDATE_DONE);
+            output = movie_view->engine.frame.texture[0].view;
+            if (index) assert(movie_view->engine.frame.texture[1].view == previous);
          }
          else
          {
@@ -206,13 +206,13 @@ static void test_sdr_native_mode(id<MTLDevice> device, bool batch, bool movie)
    assert(!handle);
    if (movie)
    {
-      id<MTLTexture> previous_front = movie_view->_engine.frame.texture[0].view;
-      assert([movie_view importMovieFrame:NULL] == VIDEO_TEXTURE_UPDATE_DONE);
-      movie_view->_format = RPixelFormatBGRA8Unorm; [movie_view _ensureFront];
-      assert(movie_view->_engine.frame.texture[0].view.pixelFormat == MTLPixelFormatBGRA8Unorm);
-      assert(movie_view->_engine.frame.texture[0].view != previous_front);
-      movie_view->_format = RPixelFormatBGR10A2Unorm; [movie_view _ensureFront];
-      assert(movie_view->_engine.frame.texture[0].view.pixelFormat == MTLPixelFormatBGR10A2Unorm);
+      id<MTLTexture> previous_front = movie_view->engine.frame.texture[0].view;
+      assert(metal_main_view_import_movie_frame(movie_view, NULL) == VIDEO_TEXTURE_UPDATE_DONE);
+      movie_view->format = RPixelFormatBGRA8Unorm; metal_main_view_ensure_front(movie_view);
+      assert(movie_view->engine.frame.texture[0].view.pixelFormat == MTLPixelFormatBGRA8Unorm);
+      assert(movie_view->engine.frame.texture[0].view != previous_front);
+      movie_view->format = RPixelFormatBGR10A2Unorm; metal_main_view_ensure_front(movie_view);
+      assert(movie_view->engine.frame.texture[0].view.pixelFormat == MTLPixelFormatBGR10A2Unorm);
    }
    context->frame_sdr_pipeline = NULL;
    CFRelease((CFTypeRef)pipeline);
