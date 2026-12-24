@@ -365,7 +365,7 @@ typedef struct database_state_handle
     * as well.  The shipped set is already over half that limit and
     * grows every release.  Allocated by
     * task_database_state_alloc_arrays(). */
-   int64_t *min_sizes;
+   int64_t *min_sizes; /* Owns the seven per-database tables. */
    int64_t *max_sizes;
    uint8_t *flags;
    /* One crc index per database, built the first time that database
@@ -1946,8 +1946,6 @@ static void scan_readers_unref(scan_readers_t *blk)
    if (blk->win)
       for (i = 0; i < blk->window; i++)
          task_database_members_free(blk->win[i].members);
-   free(blk->idents);
-   free(blk->paths);
    free(blk->win);
    free(blk);
 }
@@ -2239,6 +2237,7 @@ static void scan_readers_start(retro_task_t *task,
 {
    scan_readers_t *blk;
    size_t          i;
+   size_t          bytes;
    unsigned        n = scan_readers_wanted();
    unsigned        r;
 
@@ -2249,14 +2248,24 @@ static void scan_readers_start(retro_task_t *task,
       return;
    retro_atomic_int_init(&blk->refs, 1);
    blk->window = n * SCAN_READER_DEPTH;
-   if (   !(blk->win    = (scan_slot_t*)calloc(blk->window,
-            sizeof(*blk->win)))
-       || !(blk->paths  = (char*)malloc(blk->window * PATH_MAX_LENGTH))
-       || !(blk->idents = (uint32_t*)calloc(n, sizeof(*blk->idents))))
+   /* Slot descriptors and reader IDs are initialized before publishing.
+    * Path bytes share their allocation and are filled by the scan. */
+   if (blk->window > ((size_t)-1 - n * sizeof(*blk->idents)) /
+         (sizeof(*blk->win) + PATH_MAX_LENGTH))
    {
       scan_readers_unref(blk);
       return;
    }
+   bytes = blk->window * (sizeof(*blk->win) + PATH_MAX_LENGTH)
+      + n * sizeof(*blk->idents);
+   if (!(blk->win = (scan_slot_t*)malloc(bytes)))
+   {
+      scan_readers_unref(blk);
+      return;
+   }
+   blk->idents = (uint32_t*)(blk->win + blk->window);
+   blk->paths = (char*)(blk->idents + n);
+   memset(blk->win, 0, blk->window * sizeof(*blk->win) + n * sizeof(*blk->idents));
    for (i = 0; i < blk->window; i++)
    {
       blk->win[i].path = blk->paths + i * PATH_MAX_LENGTH;
@@ -3377,6 +3386,9 @@ static bool task_database_state_alloc_arrays(
 {
    size_t i;
    size_t count;
+   size_t stride = 2 * sizeof(int64_t) + sizeof(uint8_t)
+      + sizeof(*db_state->crc_index) + sizeof(*db_state->serial_index)
+      + sizeof(*db_state->setfp_index) + sizeof(*db_state->claim_exts);
 
    if (!db_state || !db_state->list)
       return false;
@@ -3388,27 +3400,18 @@ static bool task_database_state_alloc_arrays(
    if (count == 0)
       return true;
 
-   db_state->min_sizes = (int64_t*)calloc(count, sizeof(int64_t));
-   db_state->max_sizes = (int64_t*)calloc(count, sizeof(int64_t));
-   db_state->flags     = (uint8_t*)calloc(count, sizeof(uint8_t));
-   db_state->crc_index = (database_info_crc_index_t**)
-      calloc(count, sizeof(*db_state->crc_index));
-   db_state->serial_index = (database_info_serial_index_t**)
-      calloc(count, sizeof(*db_state->serial_index));
-   db_state->setfp_index = (database_info_crc_index_t**)
-      calloc(count, sizeof(*db_state->setfp_index));
-   db_state->claim_exts = (char**)
-      calloc(count, sizeof(*db_state->claim_exts));
-   db_state->index_budget = task_database_index_budget();
-
-   if (   !db_state->min_sizes
-       || !db_state->max_sizes
-       || !db_state->flags
-       || !db_state->crc_index
-       || !db_state->serial_index
-       || !db_state->setfp_index
-       || !db_state->claim_exts)
+   /* Integer arrays precede pointer arrays, with byte flags last.
+    * min_sizes owns the block. Each table keeps its existing indexing. */
+   if (count > (size_t)-1 / stride ||
+         !(db_state->min_sizes = (int64_t*)calloc(count, stride)))
       return false;
+   db_state->max_sizes = db_state->min_sizes + count;
+   db_state->crc_index = (database_info_crc_index_t**)(db_state->max_sizes + count);
+   db_state->serial_index = (database_info_serial_index_t**)(db_state->crc_index + count);
+   db_state->setfp_index = (database_info_crc_index_t**)(db_state->serial_index + count);
+   db_state->claim_exts = (char**)(db_state->setfp_index + count);
+   db_state->flags = (uint8_t*)(db_state->claim_exts + count);
+   db_state->index_budget = task_database_index_budget();
 
    /* Which cores claim a database does not depend on the file being
     * scanned, so it is resolved once here for the whole scan. */
@@ -5713,7 +5716,6 @@ static void manual_scan_release_resources(manual_scan_handle_t *manual_scan)
             size_t ci;
             for (ci = 0; ci < db_count; ci++)
                database_info_crc_index_free(dbstate->crc_index[ci]);
-            free(dbstate->crc_index);
             dbstate->crc_index = NULL;
          }
          if (dbstate->serial_index)
@@ -5721,7 +5723,6 @@ static void manual_scan_release_resources(manual_scan_handle_t *manual_scan)
             size_t si;
             for (si = 0; si < db_count; si++)
                database_info_serial_index_free(dbstate->serial_index[si]);
-            free(dbstate->serial_index);
             dbstate->serial_index = NULL;
          }
          if (dbstate->setfp_index)
@@ -5729,7 +5730,6 @@ static void manual_scan_release_resources(manual_scan_handle_t *manual_scan)
             size_t fi;
             for (fi = 0; fi < db_count; fi++)
                database_info_crc_index_free(dbstate->setfp_index[fi]);
-            free(dbstate->setfp_index);
             dbstate->setfp_index = NULL;
          }
          if (dbstate->claim_exts)
@@ -5737,15 +5737,10 @@ static void manual_scan_release_resources(manual_scan_handle_t *manual_scan)
             size_t ce;
             for (ce = 0; ce < db_count; ce++)
                free(dbstate->claim_exts[ce]);
-            free(dbstate->claim_exts);
             dbstate->claim_exts = NULL;
          }
          if (dbstate->min_sizes)
             free(dbstate->min_sizes);
-         if (dbstate->max_sizes)
-            free(dbstate->max_sizes);
-         if (dbstate->flags)
-            free(dbstate->flags);
          dbstate->min_sizes = NULL;
          dbstate->max_sizes = NULL;
          dbstate->flags     = NULL;
