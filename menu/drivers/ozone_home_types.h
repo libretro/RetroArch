@@ -49,7 +49,8 @@ typedef struct ozone_grid
    retro_time_t zoom_time;
    int zoom_x, zoom_y, zoom_w, zoom_pad;
    int tab_x, tab_y, tab_w, rail, bottom, menu_x, menu_y, menu_w, line;
-   bool lists, dirty, reading;
+   int scroll_rows, drag_rows;
+   bool lists, dirty, reading, tracking, scrolling;
 } ozone_grid_t;
 
 typedef struct ozone_settings_panes

@@ -14018,8 +14018,10 @@ static bool ozone_wheel_scroll(void *data, int notches)
 
    if (ozone->home.active && ozone_home_root(ozone))
    {
-      ozone_home_move(&ozone->home, notches * (ozone->home.grid && !ozone->home.browser.popup
-               ? (int)ozone->home.columns : 1), false);
+      if (ozone->home.grid && !ozone->home.browser.popup)
+         ozone->home.browser.scroll_rows += notches;
+      else
+         ozone_home_move(&ozone->home, notches, false);
       return true;
    }
 
@@ -18684,6 +18686,11 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
          && (ozone->home.grid || y >= (unsigned)ozone->dimensions.header_height)
          && y < VIDEO_SCALE_H(ozone->last_dims) - ozone->dimensions.footer_height)
    {
+      ozone_grid_t *b = &ozone->home.browser;
+      b->tracking = ozone->home.grid && !b->popup
+            && (int)y >= ozone->home.top && (int)y < b->bottom;
+      b->scrolling = false;
+      b->drag_rows = 0;
       ozone->home.dragged = false;
       ozone->home.press = ozone_home_hit(&ozone->home, x, y);
       ozone->home.press_pos = VIDEO_POS_PACK(x, y);
@@ -18766,7 +18773,7 @@ static int ozone_pointer_up(void *userdata,
       return -1;
 
    if (ozone->home.active && ozone_home_root(ozone)
-         && (ozone->home.press >= 0 || ((ozone->home.grid || y >= (unsigned)ozone->dimensions.header_height)
+         && (ozone->home.browser.tracking || ozone->home.press >= 0 || ((ozone->home.grid || y >= (unsigned)ozone->dimensions.header_height)
                && y < height - ozone->dimensions.footer_height)))
       return ozone_home_release(ozone, x, y, gesture);
 

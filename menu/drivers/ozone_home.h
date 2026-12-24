@@ -647,6 +647,49 @@ static void ozone_home_enter_grid(ozone_home_t *h)
    h->page_start = h->tile = 0;
 }
 
+/* Track displacement from the press so small movements accumulate and
+ * the release event cannot scroll a second time after a live drag. */
+static void ozone_grid_drag(ozone_home_t *h, int x, int y, bool swipe)
+{
+   ozone_grid_t *b = &h->browser;
+   int dy = VIDEO_POS_Y(h->press_pos) - y;
+   int dx = VIDEO_POS_X(h->press_pos) - x;
+   int rows;
+
+   if (!b->scrolling && !swipe &&
+         (abs(dy) <= MAX(6, h->pitch / 16) || abs(dy) <= abs(dx)))
+      return;
+
+   b->scrolling = true;
+   h->dragged = true;
+   rows = (int)roundf((float)dy / h->pitch);
+   if (!rows && swipe && dy)
+      rows = dy > 0 ? 1 : -1;
+   b->scroll_rows += rows - b->drag_rows;
+   b->drag_rows = rows;
+}
+
+/* Move the viewport directly, retaining the selected screen position
+ * unless the last row is incomplete. */
+static bool ozone_grid_scroll(ozone_home_t *h)
+{
+   ozone_grid_t *b = &h->browser;
+   int delta = b->scroll_rows;
+   unsigned last, start;
+   b->scroll_rows = 0;
+   if (!delta || h->total <= h->page_size)
+      return false;
+   last = (h->total - h->page_size + h->columns - 1) / h->columns;
+   start = MAX(0, MIN((int)last, (int)(h->page_start / h->columns) + delta));
+   start *= h->columns;
+   if (start == h->page_start)
+      return false;
+   b->focus = OZ_GRID_TILES;
+   h->page_start = start;
+   h->tile = MIN(h->tile, h->total - start - 1);
+   return true;
+}
+
 static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
       const settings_t *settings, unsigned dims, bool pointer)
 {
@@ -727,6 +770,11 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
          unsigned columns = h->columns, size = h->page_size;
          unsigned first = h->page_start;
          ozone_home_grid_layout(ozone, dims);
+         if (b->tracking && (ozone->pointer.flags & MENU_INP_PTR_FLG_PRESSED))
+            ozone_grid_drag(h, VIDEO_POS_X(ozone->pointer.pos),
+                  VIDEO_POS_Y(ozone->pointer.pos), false);
+         if (ozone_grid_scroll(h))
+            initial = true;
          if (initial || (h->count && h->tile >= h->count)
                || columns != h->columns || size != h->page_size)
          {
@@ -744,7 +792,8 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
    if (h->press >= 0 && (ozone->pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
       h->dragged = true;
    if (pointer && ozone->pointer.type == MENU_POINTER_MOUSE
-         && h->pointer_pos != ozone->pointer.pos && h->press < 0)
+         && h->pointer_pos != ozone->pointer.pos && h->press < 0
+         && !(h->grid && h->browser.tracking))
       ozone_home_focus(h, ozone_home_hit(h, VIDEO_POS_X(ozone->pointer.pos),
             VIDEO_POS_Y(ozone->pointer.pos)));
    h->pointer_pos = ozone->pointer.pos;
@@ -1182,6 +1231,21 @@ static int ozone_home_release(ozone_handle_t *ozone, unsigned x, unsigned y,
    h->press = -1;
    if (h->grid_open_time)
       return 0;
+   if (h->grid && h->browser.tracking)
+   {
+      ozone_grid_t *b = &h->browser;
+      bool swipe = gesture == MENU_INPUT_GESTURE_SWIPE_UP
+            || gesture == MENU_INPUT_GESTURE_SWIPE_DOWN;
+      b->tracking = false;
+      /* A short, slow drag may not meet the input driver's flick threshold. */
+      ozone_grid_drag(h, x, y, swipe ||
+            (abs(dy) > abs(dx) && abs(dy) > MAX(slop, h->pitch / 5)));
+      if (b->scrolling)
+      {
+         b->scrolling = false;
+         return 0;
+      }
+   }
    if (h->grid && press == OZ_GRID_ZOOM)
    {
       int origin = VIDEO_POS_X(h->press_pos) - h->browser.zoom_x;
@@ -1748,7 +1812,7 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
          font_flush(dims, &ozone->fonts.footer);
       }
       ozone_grid_bar(ozone, disp, userdata, dims, matrix, ink, accent, surface);
-      if (!h->browser.focus && !h->browser.popup)
+      if (!h->browser.focus && !h->browser.popup && !h->browser.scrolling)
       {
          const char *label = h->tiles[h->tile].label;
          int line = MAX(1, h->browser.line * 3 / 4);
