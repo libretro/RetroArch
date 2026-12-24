@@ -2955,9 +2955,27 @@ static void gfx_spread_blit(uint32_t *pixels, unsigned pitch, unsigned width,
    }
 }
 
+/* Take the outgoing row only after decoding succeeds. Match dimensions
+ * exactly so a smaller page never pins a larger allocation. */
+static uint32_t *gfx_spread_pixels(struct texture_image *slot,
+      unsigned width, unsigned height)
+{
+   size_t count = (size_t)width * height;
+   if (slot && slot->pixels && !slot->compressed
+         && slot->width == width && slot->height == height)
+   {
+      uint32_t *pixels = slot->pixels;
+      slot->pixels = NULL;
+      return pixels;
+   }
+   if (!height || count / height != width || count > SIZE_MAX / sizeof(uint32_t))
+      return NULL;
+   return (uint32_t*)malloc(count * sizeof(uint32_t));
+}
+
 static bool gfx_thumbnail_compose_view(struct texture_image *image,struct rpdf *pdf,
       unsigned page,const char *path,const char *next_path,bool spread,unsigned *split,gfx_anim_preview_t **animations,
-      struct gfx_spread_load *load)
+      struct gfx_spread_load *load, struct texture_image *slot)
 {
    struct texture_image other={0};
    const uint32_t *first = NULL, *second = NULL;
@@ -2984,7 +3002,7 @@ static bool gfx_thumbnail_compose_view(struct texture_image *image,struct rpdf *
    if (left > 4092 || right > 4092)
       goto single;
    w = left + 4 + right;
-   if (!(pixels = (uint32_t*)malloc((size_t)w * h * sizeof(*pixels))))
+   if (!(pixels = gfx_spread_pixels(slot, w, h)))
       goto single;
    gfx_spread_blit(pixels, w, left, h, first ? first : image->pixels,
          image->width, image->height, swap_first);
@@ -3011,9 +3029,7 @@ single:
    /* A lone page must outlive the decoder's next frame. */
    if (first)
    {
-      size_t n = (size_t)image->width * image->height;
-      if (n > SIZE_MAX / sizeof(*pixels)
-            || !(image->pixels = (uint32_t*)malloc(n * sizeof(*pixels))))
+      if (!(image->pixels = gfx_spread_pixels(slot, image->width, image->height)))
       {
          image_texture_free(&other);
          gfx_anim_preview_close(animations[0]);
@@ -3035,7 +3051,7 @@ bool gfx_thumbnail_read_view(struct texture_image *image,struct rpdf *pdf,
 {
    struct gfx_spread_load load;
    gfx_spread_load_init(&load);
-   return gfx_thumbnail_compose_view(image,pdf,page,path,next_path,spread,NULL,NULL,&load);
+   return gfx_thumbnail_compose_view(image,pdf,page,path,next_path,spread,NULL,NULL,&load,NULL);
 }
 
 struct gfx_spread_animation
@@ -3272,7 +3288,8 @@ static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned
    if (r->first[slot]==first) return &r->rows[slot];
    if (!r->load) gfx_spread_load_init(&local);
    if (!gfx_thumbnail_compose_view(&image,r->pdf,first,r->files ? r->files[first] : NULL,
-         r->files && first+1<r->count ? r->files[first+1] : NULL,true,&split,r->files ? sessions : NULL,r->load ? r->load : &local))
+         r->files && first+1<r->count ? r->files[first+1] : NULL,true,&split,r->files ? sessions : NULL,
+         r->load ? r->load : &local, &r->rows[slot]))
    { image_texture_free(&image); return NULL; }
    if (!split) gfx_anim_preview_close(sessions[1]);
    gfx_spread_clear_animations(r,slot);

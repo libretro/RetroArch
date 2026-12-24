@@ -406,6 +406,15 @@ static int test_spread_paths(void)
       gfx_spread_close(reader);
       task_queue_deinit();
    }
+   /* A failed replacement in slot zero must leave the current pair intact. */
+   reader = gfx_spread_open(NULL, 0, "lookup-fixture/spread/page1.webp", false);
+   if (!reader || !gfx_spread_move(reader, 0, &view, &page)
+         || remove("lookup-fixture/spread/page5.webp")
+         || gfx_spread_move(reader, 2, &view, &page)
+         || !gfx_spread_move(reader, 0, &view, &page) || page != 0
+         || !view.pixels[0] || view.pixels[0] != view.pixels[8])
+      bad = 1;
+   gfx_spread_close(reader);
    for (i = 1; i <= 9; i++)
    {
       snprintf(path, sizeof(path), "lookup-fixture/spread/page%u.webp", i);
