@@ -11414,6 +11414,18 @@ static void vulkan_set_viewport(void *data, unsigned dims,
    vk->tracker.dirty |= VULKAN_DIRTY_DYNAMIC_BIT;
 }
 
+/* The frame fence protects this slot on its next turn. Pending
+ * screenshots can request another copy in the same frame and own
+ * their staging buffer until the synchronous read finishes. */
+static bool vulkan_readback_reusable(const struct vk_texture *staging,
+      unsigned dims, VkFormat format, unsigned flags)
+{
+   return (flags & VK_FLAG_READBACK_STREAMED)
+      && !(flags & (VK_FLAG_READBACK_PENDING | VK_FLAG_READBACK_HDR))
+      && staging->memory && staging->buffer && !staging->mapped
+      && staging->dims == dims && staging->format == format;
+}
+
 static void vulkan_readback(vk_t *vk, struct vk_image *readback_image)
 {
    VkBufferImageCopy region;
@@ -11496,11 +11508,11 @@ static void vulkan_readback(vk_t *vk, struct vk_image *readback_image)
       if (vk->flags & VK_FLAG_READBACK_HDR)
          staging_format = vk->context->swapchain_format;
 #endif
-      *staging = vulkan_create_texture(vk,
-            staging->memory != VK_NULL_HANDLE ? staging : NULL,
-            VIDEO_SCALE_W(vk->vp.dims), VIDEO_SCALE_H(vk->vp.dims),
-            staging_format,
-            NULL, NULL, VULKAN_TEXTURE_READBACK);
+      if (!vulkan_readback_reusable(staging, vk->vp.dims, staging_format, vk->flags))
+         *staging = vulkan_create_texture(vk,
+               staging->memory != VK_NULL_HANDLE ? staging : NULL,
+               VIDEO_SCALE_W(vk->vp.dims), VIDEO_SCALE_H(vk->vp.dims),
+               staging_format, NULL, NULL, VULKAN_TEXTURE_READBACK);
    }
 
    if (!staging->memory || !staging->buffer)

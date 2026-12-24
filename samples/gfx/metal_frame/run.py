@@ -116,6 +116,15 @@ def main():
             flags += ["-fobjc-arc", "-mmacosx-version-min=10.14"]
             libs = ["-framework", "Foundation", "-framework", "Metal", "-framework", "CoreFoundation", "-framework", "CoreVideo"]
         if args.mock:
+            capture = (HERE / "readback_mock.m").read_text(encoding="utf-8")
+            start = source.index("- (bool)readBackBuffer:(uint8_t *)buffer bgrx:(bool)bgrx\n{")
+            capture = capture.replace("/* SHIPPING_READBACK */", source[start:source.index("\n}", start) + 3])
+            capture = capture.replace('/* DISPLAY_HEADER */', '#include "' + (ROOT / "gfx/gfx_display.h").as_posix() + '"')
+            unit_capture, exe_capture = tmp / "readback.m", tmp / "readback"
+            unit_capture.write_text(capture, encoding="utf-8")
+            run([os.environ.get("OBJC", "clang")] + flags + ["-std=gnu99", str(unit_capture), "-o", str(exe_capture)] + libs)
+            run([str(exe_capture)])
+
             mesh = (HERE / "mesh_stream_mock.m").read_text(encoding="utf-8")
             start = source.index('- (BOOL)drawMesh:', source.index('@implementation MenuDisplay'))
             method = source[start:source.index('- (void)draw:', start)]

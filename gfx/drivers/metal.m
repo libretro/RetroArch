@@ -322,7 +322,7 @@ typedef NS_ENUM(NSUInteger, ViewportResetMode) {
 - (retro_time_t)lastPresentTime;
 
 - (void)setRotation:(unsigned)rotation;
-- (bool)readBackBuffer:(uint8_t *)buffer;
+- (bool)readBackBuffer:(uint8_t *)buffer bgrx:(bool)bgrx;
 
 /* HDR.
  *
@@ -548,7 +548,7 @@ typedef struct metal_view_chain metal_view_chain_t;
 - (void *)frameMemAlloc:(size_t)size id:(uintptr_t *)ident;
 - (bool)frameMemReady:(uintptr_t)ident;
 - (void)frameMemFree:(uintptr_t)ident;
-- (bool)readViewport:(uint8_t *)buffer isIdle:(bool)isIdle;
+- (bool)readViewport:(uint8_t *)buffer isIdle:(bool)isIdle bgrx:(bool)bgrx;
 - (bool)readViewportHDR:(uint16_t *)buffer
                  isIdle:(bool)isIdle
                    meta:(struct rpng_hdr_metadata *)meta;
@@ -3321,20 +3321,12 @@ static void buffer_chain_discard(buffer_chain_t *chain);
    return _captureEnabled;
 }
 
-- (bool)readBackBuffer:(uint8_t *)buffer
+- (bool)readBackBuffer:(uint8_t *)buffer bgrx:(bool)bgrx
 {
-   /* Read back the viewport region BGRA -> BGR and flip vertically.
+   /* Record BGRA directly. Screenshots need BGR and a vertical flip.
     *
-    * Rows are streamed from Metal in bounded chunks: each getBytes
-    * fetches as many whole rows as fit in the scratch buffer (up to
-    * METAL_READBACK_CHUNK bytes), and the BGRA->BGR conversion walks
-    * the chunk.  The previous per-row streaming issued one Metal API
-    * call per scanline -- 1000+ calls per frame at 1080p, and this
-    * path runs every frame while recording through read_viewport.
-    * Chunking cuts that to a handful of calls while keeping the
-    * transient allocation bounded (the original full-frame copy this
-    * replaced was ~32 MiB for a 4K capture; the chunk is at most
-    * 1 MiB, and small captures stay on the stack). */
+    * Batch screenshot reads into bounded chunks to avoid one Metal
+    * call per scanline. Small captures stay on the stack. */
 #define METAL_READBACK_CHUNK (1024 * 1024)
    size_t y;
    NSUInteger rowBytes, dstStride, chunkRows, chunkBytes;
@@ -3350,7 +3342,8 @@ static void buffer_chain_discard(buffer_chain_t *chain);
     * tri-state: all three modes converge on the same BGRA8 path here. */
    id<MTLTexture> srcTex = _backBuffer;
 
-   if (!_captureEnabled || _backBuffer == nil)
+   if (!buffer || !_captureEnabled || _backBuffer == nil
+         || !VIDEO_SCALE_W(_viewport.dims) || !VIDEO_SCALE_H(_viewport.dims))
       return NO;
 
 #if METAL_HDR_AVAILABLE
@@ -3377,6 +3370,30 @@ static void buffer_chain_discard(buffer_chain_t *chain);
       return NO;
    }
 
+   if (bgrx)
+   {
+      /* Metal writes the visible rectangle into the caller's top-down
+       * rows. Keep the viewport pitch even where overscan clips it. */
+      int w = (int)VIDEO_SCALE_W(_viewport.dims);
+      int h = (int)VIDEO_SCALE_H(_viewport.dims);
+      int x = VIDEO_POS_X(_viewport.pos);
+      int y0 = VIDEO_POS_Y(_viewport.pos);
+      int left = x < 0 ? -x : 0;
+      int top = y0 < 0 ? -y0 : 0;
+      int right = MIN(w, (int)srcTex.width - x);
+      int bottom = MIN(h, (int)srcTex.height - y0);
+      size_t stride = (size_t)w * 4;
+      if (left || top || right < w || bottom < h)
+         memset(buffer, 0, stride * h);
+      if (right > left && bottom > top)
+         [srcTex getBytes:buffer + (size_t)top * stride + left * 4
+              bytesPerRow:stride
+               fromRegion:MTLRegionMake2D(x + left, y0 + top,
+                          right - left, bottom - top)
+              mipmapLevel:0];
+      return YES;
+   }
+
    rowBytes  = srcTex.width * 4;
 
    /* Chunk geometry: whole rows only, at least one row, at most
@@ -3386,6 +3403,7 @@ static void buffer_chain_discard(buffer_chain_t *chain);
    chunkRows = 1;
    if (rowBytes < METAL_READBACK_CHUNK)
       chunkRows = METAL_READBACK_CHUNK / rowBytes;
+   chunkRows = MIN(chunkRows, (NSUInteger)VIDEO_SCALE_H(_viewport.dims));
    chunkBytes = chunkRows * rowBytes;
    if (chunkBytes > sizeof(stackRow))
    {
@@ -3448,7 +3466,7 @@ static void buffer_chain_discard(buffer_chain_t *chain);
          if (srcRow < chunkBase || srcRow >= chunkEnd)
          {
             chunkBase = srcRow;
-            chunkEnd  = srcRow + (int)chunkRows;
+            chunkEnd  = srcRow + (int)MIN(chunkRows, VIDEO_SCALE_H(_viewport.dims) - y);
             if (chunkEnd > texH)
                chunkEnd = texH;
             [srcTex getBytes:row
@@ -3570,7 +3588,8 @@ static float metal_hdr_pq_to_nits(float pq)
    double   sumFALL = 0.0;
    id<MTLTexture> srcTex = _backBuffer;
 
-   if (!_hdrEnabled || !_captureEnabled || srcTex == nil)
+   if (!buffer || !_hdrEnabled || !_captureEnabled || srcTex == nil
+         || !VIDEO_SCALE_W(_viewport.dims) || !VIDEO_SCALE_H(_viewport.dims))
       return NO;
 
    if (srcTex.pixelFormat == MTLPixelFormatRGBA16Float)
@@ -3587,6 +3606,7 @@ static float metal_hdr_pq_to_nits(float pq)
    chunkRows = 1;
    if (rowBytes < METAL_READBACK_CHUNK)
       chunkRows = METAL_READBACK_CHUNK / rowBytes;
+   chunkRows = MIN(chunkRows, (NSUInteger)VIDEO_SCALE_H(_viewport.dims));
    chunkBytes = chunkRows * rowBytes;
    if (chunkBytes > sizeof(stackRow))
    {
@@ -3633,7 +3653,7 @@ static float metal_hdr_pq_to_nits(float pq)
          if (srcRow < chunkBase || srcRow >= chunkEnd)
          {
             chunkBase = srcRow;
-            chunkEnd  = srcRow + (int)chunkRows;
+            chunkEnd  = srcRow + (int)MIN(chunkRows, VIDEO_SCALE_H(_viewport.dims) - y);
             if (chunkEnd > texH)
                chunkEnd = texH;
             [srcTex getBytes:row
@@ -8540,16 +8560,18 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
 /* METAL_MOVIE_CLEAR_END */
 
 
-- (bool)readViewport:(uint8_t *)buffer isIdle:(bool)isIdle
+- (bool)readViewport:(uint8_t *)buffer isIdle:(bool)isIdle bgrx:(bool)bgrx
 {
    bool res;
+   unsigned dims = _viewport->dims;
    bool enabled = _context.captureEnabled;
    if (!enabled)
       _context.captureEnabled = YES;
 
    video_driver_cached_frame();
 
-   res = [_context readBackBuffer:buffer];
+   res = _context.viewport->dims == dims
+      && [_context readBackBuffer:buffer bgrx:bgrx];
 
    if (!enabled)
       _context.captureEnabled = NO;
@@ -10845,7 +10867,18 @@ static bool metal_read_viewport(void *data, uint8_t *buffer, bool is_idle)
    @autoreleasepool
    {
       MetalDriver *md = (__bridge MetalDriver *)data;
-      return [md.frameView readViewport:buffer isIdle:is_idle];
+      return [md.frameView readViewport:buffer isIdle:is_idle bgrx:false];
+   }
+}
+
+static bool metal_read_viewport_bgrx(void *data, uint8_t *buffer,
+      bool is_idle, bool *bottom_up)
+{
+   @autoreleasepool
+   {
+      MetalDriver *md = (__bridge MetalDriver *)data;
+      *bottom_up = false;
+      return [md.frameView readViewport:buffer isIdle:is_idle bgrx:true];
    }
 }
 
@@ -12058,7 +12091,7 @@ video_driver_t video_metal = {
 #ifdef HAVE_OPENXR
    NULL, /* set_vr_content_info */
 #endif
-   NULL, /* read_viewport_bgrx */
+   metal_read_viewport_bgrx,
    true, /* max_geometry_in_place */
    false, /* views_images */
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
