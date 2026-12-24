@@ -3149,11 +3149,11 @@ void dxgi_set_hdr_metadata(
 }
 
 /* ------------------------------------------------------------------ *
- *  HDR screenshot readback: CPU-side HDR -> SDR decoder
+ *  HDR readback: CPU-side HDR -> SDR decoder
  *
  *  Called from video driver read_viewport implementations when the
  *  swapchain is in an HDR format.  Mirrors the forward HDR path in
- *  hdr_sm5.hlsl.h but runs inverse, on the CPU, producing SDR BGR24.
+ *  hdr_sm5.hlsl.h but runs inverse, on the CPU, producing SDR BGR24 or BGRX.
  *
  *  The CPU path keeps the driver-side code simple (no extra PSO,
  *  intermediate render target, descriptor heap slot, or resize
@@ -3251,20 +3251,20 @@ static INLINE uint8_t dxgi_float_to_unorm8(float x)
    return (uint8_t)v;
 }
 
-bool dxgi_hdr_readback_to_bgr24(
+static bool dxgi_hdr_readback(
       DXGI_FORMAT  src_format,
       const void*  src_data,
       unsigned     src_pitch,
       unsigned     src_x,
-      unsigned     src_y,
       unsigned     width,
       unsigned     height,
       float        paper_white_nits,
-      uint8_t*     dst_bgr24)
+      uint8_t*     output, int stride, bool bgrx)
 {
    unsigned y, x;
+   unsigned step = bgrx ? 4 : 3;
 
-   if (!src_data || !dst_bgr24 || !width || !height)
+   if (!src_data || !output || !width || !height)
       return false;
    if (paper_white_nits < 1.0f)
       paper_white_nits = 200.0f;   /* sane fallback if UBO not populated */
@@ -3276,12 +3276,12 @@ bool dxgi_hdr_readback_to_bgr24(
        *   R =  bits 0..9     (code & 0x3FF)
        *   G =  bits 10..19  ((code >> 10) & 0x3FF)
        *   B =  bits 20..29  ((code >> 20) & 0x3FF) */
-      const uint8_t* src_row = (const uint8_t*)src_data
-            + (size_t)src_pitch * src_y;
+      const uint8_t* src_row = (const uint8_t*)src_data;
 
+      const float scale = 10000.0f / paper_white_nits;
       for (y = 0; y < height; y++, src_row += src_pitch)
       {
-         uint8_t* dst = dst_bgr24 + 3 * (size_t)(height - y - 1) * width;
+         uint8_t* dst = output + (ptrdiff_t)y * stride;
          const uint32_t* src = (const uint32_t*)src_row + src_x;
          for (x = 0; x < width; x++)
          {
@@ -3296,17 +3296,18 @@ bool dxgi_hdr_readback_to_bgr24(
             /* Rescale to paper-white-relative linear (SDR 1.0 == paper_white).
              * The forward path scaled by (paper_white / 10000) before PQ
              * encoding, so we undo it by multiplying by (10000 / paper_white). */
-            float scale = 10000.0f / paper_white_nits;
             r *= scale;  g *= scale;  b *= scale;
             /* BT.2020 -> BT.709 so the final sRGB encode is meaningful. */
             dxgi_rec2020_to_rec709(&r, &g, &b);
             /* Tonemap any super-white back into [0,1] using the same
              * peak_ratio the forward inverse-tonemap used. */
             dxgi_tonemap_to_sdr(&r, &g, &b, paper_white_nits, paper_white_nits);
-            /* sRGB OETF for the BGR24 output. */
-            dst[3 * x + 0] = dxgi_float_to_unorm8(dxgi_linear_to_srgb(b));
-            dst[3 * x + 1] = dxgi_float_to_unorm8(dxgi_linear_to_srgb(g));
-            dst[3 * x + 2] = dxgi_float_to_unorm8(dxgi_linear_to_srgb(r));
+            /* sRGB OETF for the SDR output. */
+            dst[step * x + 0] = dxgi_float_to_unorm8(dxgi_linear_to_srgb(b));
+            dst[step * x + 1] = dxgi_float_to_unorm8(dxgi_linear_to_srgb(g));
+            dst[step * x + 2] = dxgi_float_to_unorm8(dxgi_linear_to_srgb(r));
+            if (bgrx)
+               dst[step * x + 3] = 255;
          }
       }
       return true;
@@ -3316,13 +3317,12 @@ bool dxgi_hdr_readback_to_bgr24(
    {
       /* scRGB: linear BT.709, FP16, 1.0 == 80 nits.
        * Undo the forward scale of (paper_white / 80) so SDR 1.0 == 1.0. */
-      const uint8_t* src_row = (const uint8_t*)src_data
-            + (size_t)src_pitch * src_y;
+      const uint8_t* src_row = (const uint8_t*)src_data;
       const float inv_scale  = 80.0f / paper_white_nits;
 
       for (y = 0; y < height; y++, src_row += src_pitch)
       {
-         uint8_t* dst = dst_bgr24 + 3 * (size_t)(height - y - 1) * width;
+         uint8_t* dst = output + (ptrdiff_t)y * stride;
          const uint16_t* src = (const uint16_t*)src_row + src_x * 4;
          for (x = 0; x < width; x++)
          {
@@ -3331,9 +3331,11 @@ bool dxgi_hdr_readback_to_bgr24(
             float b = retro_half_to_float(src[4 * x + 2]) * inv_scale;
             /* scRGB carries legal negative values for out-of-gamut
              * colours; clamping in LinearToSRGB handles them. */
-            dst[3 * x + 0] = dxgi_float_to_unorm8(dxgi_linear_to_srgb(b));
-            dst[3 * x + 1] = dxgi_float_to_unorm8(dxgi_linear_to_srgb(g));
-            dst[3 * x + 2] = dxgi_float_to_unorm8(dxgi_linear_to_srgb(r));
+            dst[step * x + 0] = dxgi_float_to_unorm8(dxgi_linear_to_srgb(b));
+            dst[step * x + 1] = dxgi_float_to_unorm8(dxgi_linear_to_srgb(g));
+            dst[step * x + 2] = dxgi_float_to_unorm8(dxgi_linear_to_srgb(r));
+            if (bgrx)
+               dst[step * x + 3] = 255;
          }
       }
       return true;
@@ -3494,3 +3496,86 @@ void dxgi_hdr_meta_fill(
    meta->min_luminance  = min_luminance;
 }
 #endif
+
+bool dxgi_readback_pixels(uint8_t *dst, const void *data, unsigned pitch,
+      DXGI_FORMAT format, unsigned tex_w, unsigned tex_h,
+      const struct video_viewport *vp, bool bgrx, float paper_white)
+{
+   const uint8_t *src = (const uint8_t*)data;
+   unsigned w = VIDEO_SCALE_W(vp->dims);
+   unsigned h = VIDEO_SCALE_H(vp->dims);
+   int ox = VIDEO_POS_X(vp->pos);
+   int oy = VIDEO_POS_Y(vp->pos);
+   unsigned x = ox > 0 ? ox : 0;
+   unsigned y = oy > 0 ? oy : 0;
+   int stride;
+
+   if (!src || !dst || !w || !h)
+      return false;
+   if (bgrx)
+   {
+      /* Record the entire viewport. Keep clipped margins black and
+       * preserve the recorder's row pitch even for partial rows. */
+      unsigned left = ox < 0 ? -ox : 0;
+      unsigned top  = oy < 0 ? -oy : 0;
+      stride = (int)w * 4;
+      if (left || top || x + w > tex_w || y + h > tex_h)
+      {
+         memset(dst, 0, (size_t)stride * h);
+         if (left >= w || top >= h || x >= tex_w || y >= tex_h)
+            return true;
+         dst += (size_t)top * stride + left * 4;
+         w -= left;
+         h -= top;
+         if (w > tex_w - x)
+            w = tex_w - x;
+         if (h > tex_h - y)
+            h = tex_h - y;
+      }
+   }
+   else
+   {
+      /* Screenshots use the clamped size and bottom-up BGR24. */
+      if (w > VIDEO_SCALE_W(vp->full_dims))
+         w = VIDEO_SCALE_W(vp->full_dims);
+      if (h > VIDEO_SCALE_H(vp->full_dims))
+         h = VIDEO_SCALE_H(vp->full_dims);
+      dxgi_readback_clamp_window(tex_w, tex_h, &x, &y, &w, &h);
+      if (!w || !h)
+         return false;
+      dst += (size_t)(h - 1) * w * 3;
+      stride = -(int)w * 3;
+   }
+
+#ifndef HAVE_DXGI_HDR
+   (void)paper_white;
+#endif
+   src += (size_t)y * pitch;
+   switch (format)
+   {
+      case DXGI_FORMAT_B8G8R8A8_UNORM:
+      case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+         if (bgrx)
+            conv_copy_32(dst, src + x * 4, w, h, stride, pitch);
+         else
+            conv_argb8888_bgr24(dst, src + x * 4, w, h, stride, pitch);
+         break;
+      case DXGI_FORMAT_R8G8B8A8_UNORM:
+      case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+         if (bgrx)
+            conv_argb8888_abgr8888(dst, src + x * 4, w, h, stride, pitch);
+         else
+            conv_abgr8888_bgr24(dst, src + x * 4, w, h, stride, pitch);
+         break;
+#ifdef HAVE_DXGI_HDR
+      case DXGI_FORMAT_R10G10B10A2_UNORM:
+      case DXGI_FORMAT_R16G16B16A16_FLOAT:
+         return dxgi_hdr_readback(format, src, pitch, x, w, h,
+               paper_white, dst, stride, bgrx);
+#endif
+      default:
+         RARCH_ERR("[DXGI] Unexpected readback format %u.\n", (unsigned)format);
+         return false;
+   }
+   return true;
+}

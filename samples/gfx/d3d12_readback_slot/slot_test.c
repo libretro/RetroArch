@@ -18,6 +18,7 @@ typedef struct object *D3D12GraphicsCommandList;
 typedef void ID3D12CommandList;
 typedef struct
 {
+   struct { unsigned dims; } vp;
    struct { bool enable, streaming; unsigned index; } record;
    struct
    {
@@ -31,7 +32,13 @@ static void reset(struct object *o, ...) { (void)o; resets++; }
 static void close_list(struct object *o) { (void)o; closes++; }
 static void execute(struct object *o, unsigned n, void* const *lists)
 { (void)o; (void)lists; assert(n == 1); executes++; }
-static void video_driver_cached_frame(void) { cached++; }
+static d3d12_video_t *resize_target;
+static void video_driver_cached_frame(void)
+{
+   cached++;
+   if (resize_target)
+      resize_target->vp.dims++;
+}
 static void d3d12_queue_drain(d3d12_video_t *d) { (void)d; drains++; }
 static void d3d12_record_capture(d3d12_video_t *d, D3D12GraphicsCommandList c)
 { (void)c; captures++; d->record.enable = true; }
@@ -63,6 +70,9 @@ int main(void)
    d.record.streaming = false;
    assert(select_slot(&d, false) == 2);
    assert(captures == 9 && drains == 18 && cached == 1);
+   resize_target = &d;
+   assert(!select_slot(&d, false));
+   assert(captures == 9 && drains == 18 && cached == 2);
    puts("PASS repeated screenshots and nonblocking recording slots");
    return 0;
 }

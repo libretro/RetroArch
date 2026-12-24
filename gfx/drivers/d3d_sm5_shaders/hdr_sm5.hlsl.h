@@ -578,7 +578,7 @@ float4 PSMain(PSInput input) : SV_TARGET
  * Used by the read_viewport screenshot path in the D3D11/D3D12 drivers
  * to sample the HDR backbuffer (HDR10 PQ or scRGB FP16) and produce
  * sRGB-encoded bytes that a plain PNG viewer can display correctly.
- * Mirrors dxgi_hdr_readback_to_bgr24() in gfx/common/dxgi_common.c but
+ * Mirrors dxgi_hdr_readback() in gfx/common/dxgi_common.c but
  * runs on the GPU. */
 
 /* sRGB OETF: linear [0,1] -> sRGB encoded [0,1].  The readback render

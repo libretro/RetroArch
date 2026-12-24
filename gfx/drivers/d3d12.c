@@ -14895,18 +14895,17 @@ static bool d3d12_gfx_read_viewport_hdr(void *data, uint16_t *buffer,
 }
 #endif /* HAVE_DXGI_HDR */
 
-static bool d3d12_gfx_read_viewport(void* data, uint8_t* buffer, bool is_idle)
+static bool d3d12_read_viewport(void* data, uint8_t* buffer, bool is_idle,
+      bool bgrx)
 {
    d3d12_video_t*  d3d12    = (d3d12_video_t*)data;
    D3D12Resource   readback = NULL;
    D3D12_RANGE     read_range;
-   const uint8_t*  src_pixels = NULL;
    uint8_t*        mapped     = NULL;
-   unsigned        slot, vp_x, vp_y, vp_w, vp_h, y, x;
-   enum { READBACK_RGBA8, READBACK_BGRA8, READBACK_HDR10, READBACK_SCRGB }
-                   readback_mode;
-   bool            ret = true;
+   unsigned        slot;
+   bool            ret;
    const D3D12_PLACED_SUBRESOURCE_FOOTPRINT *footprint;
+   float paper_white = 0.0f;
 
    if (!d3d12)
       return false;
@@ -14921,8 +14920,11 @@ static bool d3d12_gfx_read_viewport(void* data, uint8_t* buffer, bool is_idle)
        * the buffer it was presented from copied with a list of its
        * own, and that copy waited for. */
       D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
+      unsigned dims = d3d12->vp.dims;
       if (!is_idle)
          video_driver_cached_frame();
+      if (dims != d3d12->vp.dims)
+         return false;
       d3d12_queue_drain(d3d12);
       d3d12->queue.allocator[d3d12->queue.slot]->lpVtbl->Reset(
             d3d12->queue.allocator[d3d12->queue.slot]);
@@ -14949,40 +14951,6 @@ static bool d3d12_gfx_read_viewport(void* data, uint8_t* buffer, bool is_idle)
       return false;
    d3d12->record.valid[slot] = false;
 
-   switch (d3d12->record.format)
-   {
-      case DXGI_FORMAT_R8G8B8A8_UNORM:
-      case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-         readback_mode = READBACK_RGBA8;
-         break;
-      case DXGI_FORMAT_B8G8R8A8_UNORM:
-      case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-         readback_mode = READBACK_BGRA8;
-         break;
-#ifdef HAVE_DXGI_HDR
-      case DXGI_FORMAT_R10G10B10A2_UNORM:
-         readback_mode = READBACK_HDR10;
-         break;
-      case DXGI_FORMAT_R16G16B16A16_FLOAT:
-         readback_mode = READBACK_SCRGB;
-         break;
-#endif
-      default:
-         RARCH_ERR("[D3D12] Unexpected swapchain format %u.\n",
-               (unsigned)d3d12->record.format);
-         return false;
-   }
-
-   vp_x = (VIDEO_POS_X(d3d12->vp.pos) > 0) ? VIDEO_POS_X(d3d12->vp.pos) : 0;
-   vp_y = (VIDEO_POS_Y(d3d12->vp.pos) > 0) ? VIDEO_POS_Y(d3d12->vp.pos) : 0;
-   vp_w = (VIDEO_SCALE_W(d3d12->vp.dims)  > VIDEO_SCALE_W(d3d12->vp.full_dims))
-         ? VIDEO_SCALE_W(d3d12->vp.full_dims)  : VIDEO_SCALE_W(d3d12->vp.dims);
-   vp_h = (VIDEO_SCALE_H(d3d12->vp.dims) > VIDEO_SCALE_H(d3d12->vp.full_dims))
-         ? VIDEO_SCALE_H(d3d12->vp.full_dims) : VIDEO_SCALE_H(d3d12->vp.dims);
-   dxgi_readback_clamp_window(
-         VIDEO_SCALE_W(d3d12->record.dims), VIDEO_SCALE_H(d3d12->record.dims),
-         &vp_x, &vp_y, &vp_w, &vp_h);
-
    footprint        = &d3d12->record.footprint;
    read_range.Begin = 0;
    read_range.End   = (SIZE_T)d3d12->record.total_bytes;
@@ -14992,62 +14960,30 @@ static bool d3d12_gfx_read_viewport(void* data, uint8_t* buffer, bool is_idle)
       RARCH_ERR("[D3D12] Failed to map readback buffer.\n");
       return false;
    }
-   src_pixels = mapped + footprint->Offset;
-
-   switch (readback_mode)
-   {
-      case READBACK_RGBA8:
-      case READBACK_BGRA8:
-         src_pixels += (size_t)footprint->Footprint.RowPitch * vp_y;
-         /* Unswizzle into the caller's BGR24 bottom-up output buffer,
-          * clamped to the current viewport. */
-         for (y = 0; y < vp_h; y++, src_pixels += footprint->Footprint.RowPitch)
-         {
-            uint8_t* dst = buffer + 3 * (vp_h - y - 1) * vp_w;
-            if (readback_mode == READBACK_BGRA8)
-            {
-               for (x = 0; x < vp_w; x++)
-               {
-                  dst[3 * x + 0] = src_pixels[4 * (x + vp_x) + 0];
-                  dst[3 * x + 1] = src_pixels[4 * (x + vp_x) + 1];
-                  dst[3 * x + 2] = src_pixels[4 * (x + vp_x) + 2];
-               }
-            }
-            else
-            {
-               for (x = 0; x < vp_w; x++)
-               {
-                  dst[3 * x + 0] = src_pixels[4 * (x + vp_x) + 2];
-                  dst[3 * x + 1] = src_pixels[4 * (x + vp_x) + 1];
-                  dst[3 * x + 2] = src_pixels[4 * (x + vp_x) + 0];
-               }
-            }
-         }
-         break;
-
 #ifdef HAVE_DXGI_HDR
-      case READBACK_HDR10:
-      case READBACK_SCRGB:
-         /* HDR10 PQ or scRGB, decoded on the CPU from the readback
-          * copy. The GPU tonemap pass renders from the live back
-          * buffer and waits for the result; the screenshot path keeps
-          * it, this streamed path does not wait on the GPU. */
-         if (!dxgi_hdr_readback_to_bgr24(
-               d3d12->record.format,
-               src_pixels, (unsigned)footprint->Footprint.RowPitch,
-               vp_x, vp_y, vp_w, vp_h,
-               d3d12->hdr.ubo_values.paper_white_nits,
-               buffer))
-            ret = false;
-         break;
+   paper_white = d3d12->hdr.ubo_values.paper_white_nits;
 #endif
-   }
-
+   ret = dxgi_readback_pixels(buffer, mapped + footprint->Offset,
+         footprint->Footprint.RowPitch, d3d12->record.format,
+         VIDEO_SCALE_W(d3d12->record.dims), VIDEO_SCALE_H(d3d12->record.dims),
+         &d3d12->vp, bgrx, paper_white);
    {
       D3D12_RANGE empty_write = { 0, 0 };
       readback->lpVtbl->Unmap(readback, 0, &empty_write);
    }
    return ret;
+}
+
+static bool d3d12_gfx_read_viewport(void* data, uint8_t* buffer, bool is_idle)
+{
+   return d3d12_read_viewport(data, buffer, is_idle, false);
+}
+
+static bool d3d12_gfx_read_viewport_bgrx(void *data, uint8_t *buffer,
+      bool is_idle, bool *bottom_up)
+{
+   *bottom_up = false;
+   return d3d12_read_viewport(data, buffer, is_idle, true);
 }
 
 static void d3d12_gfx_viewport_info(void* data, struct video_viewport* vp)
@@ -17464,7 +17400,7 @@ video_driver_t video_d3d12 = {
 #ifdef HAVE_OPENXR
    NULL, /* set_vr_content_info */
 #endif
-   NULL, /* read_viewport_bgrx */
+   d3d12_gfx_read_viewport_bgrx,
    true, /* max_geometry_in_place */
    false, /* views_images */
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))

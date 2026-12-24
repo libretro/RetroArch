@@ -8,7 +8,7 @@ p = argparse.ArgumentParser()
 p.add_argument("--source", type=Path, default=root / "gfx/drivers/d3d12.c")
 a = p.parse_args()
 s = a.source.read_text()
-s = s[s.index("static bool d3d12_gfx_read_viewport("):]
+s = s[s.index("static bool d3d12_read_viewport("):]
 start = s.index("   if (d3d12->record.enable")
 s = s[start:s.index("   readback = d3d12->record.readback[slot];")]
 with tempfile.TemporaryDirectory(prefix="d3d12-readback-slot-") as directory:

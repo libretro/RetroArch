@@ -8,7 +8,14 @@
 #define VIDEO_SCALE_H(v) ((v)&65535u)
 #define VIDEO_POS_X(v) ((int)((v)>>16))
 #define VIDEO_POS_Y(v) ((int)((v)&65535u))
+#include <gfx/scaler/pixconv.h>
+#ifndef INLINE
 #define INLINE
+#endif
+#define DXGI_FORMAT_R8G8B8A8_UNORM_SRGB 3
+#define DXGI_FORMAT_B8G8R8A8_UNORM_SRGB 4
+typedef unsigned DXGI_FORMAT;
+struct video_viewport {unsigned dims,full_dims,pos;};
 #define D3D11_RECORD_RING 2
 #define D3D11_ST_FLAG_READBACK_PENDING 1
 #define D3D11_MAP_READ 1
@@ -34,7 +41,7 @@ struct context_methods {
 };
 struct context { struct context_methods *lpVtbl; };
 typedef struct {
- struct {unsigned dims,full_dims,pos;} vp;
+ struct video_viewport vp;
  struct {bool enable;unsigned index;D3D11Texture2D staging[2];bool valid[2];} record;
  unsigned flags;
  struct context *context;
@@ -72,6 +79,7 @@ static void resized(unsigned before,unsigned after)
 int main(void)
 {
  uint8_t destination[8*8*3+16];unsigned i;
+ bool bottom_up=true;
  resized(VIDEO_SCALE_PACK(2,2),VIDEO_SCALE_PACK(4,4));
  resized(VIDEO_SCALE_PACK(4,4),VIDEO_SCALE_PACK(2,2));
  resized(VIDEO_SCALE_PACK(2,4),VIDEO_SCALE_PACK(4,2));
@@ -84,6 +92,10 @@ int main(void)
  state.record.enable=true;state.record.staging[0]=&texture;state.record.valid[0]=true;
  assert(d3d11_gfx_read_viewport(&state,destination,false));
  assert(redraws==0 && maps==1 && map_flags==D3D11_MAP_FLAG_DO_NOT_WAIT);
+ state.record.valid[0]=true;
+ pixels[0]=1;pixels[8]=2;
+ assert(d3d11_gfx_read_viewport_bgrx(&state,destination,false,&bottom_up));
+ assert(!bottom_up && destination[0]==1 && destination[8]==2 && destination[16]==0xa5);
  state.record.valid[0]=true;map_result=DXGI_ERROR_WAS_STILL_DRAWING;
  assert(!d3d11_gfx_read_viewport(&state,destination,false));
  assert(!d3d11_gfx_read_viewport(NULL,destination,false));

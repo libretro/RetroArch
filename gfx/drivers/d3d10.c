@@ -6335,40 +6335,6 @@ static void d3d10_record_capture(d3d10_video_t *d3d10)
    Release(back_buffer);
 }
 
-static bool d3d10_read_bgrx(uint8_t *dst, const uint8_t *src, unsigned pitch,
-      DXGI_FORMAT format, unsigned tex_w, unsigned tex_h,
-      const struct video_viewport *vp)
-{
-   int w = (int)VIDEO_SCALE_W(vp->dims);
-   int h = (int)VIDEO_SCALE_H(vp->dims);
-   int x = VIDEO_POS_X(vp->pos);
-   int y = VIDEO_POS_Y(vp->pos);
-   int left = x < 0 ? -x : 0;
-   int top = y < 0 ? -y : 0;
-   int right = (int)tex_w - x;
-   int bottom = (int)tex_h - y;
-
-   if (format != DXGI_FORMAT_B8G8R8A8_UNORM
-         && format != DXGI_FORMAT_R8G8B8A8_UNORM)
-      return false;
-   if (right > w)
-      right = w;
-   if (bottom > h)
-      bottom = h;
-   if (left || top || right < w || bottom < h)
-      memset(dst, 0, (size_t)w * h * 4);
-   if (right <= left || bottom <= top)
-      return true;
-
-   dst += ((size_t)top * w + left) * 4;
-   src += (size_t)(y + top) * pitch + (x + left) * 4;
-   if (format == DXGI_FORMAT_B8G8R8A8_UNORM)
-      conv_copy_32(dst, src, right - left, bottom - top, w * 4, pitch);
-   else
-      conv_argb8888_abgr8888(dst, src, right - left, bottom - top, w * 4, pitch);
-   return true;
-}
-
 static bool d3d10_read_viewport(void* data, uint8_t* buffer, bool is_idle,
       bool bgrx)
 {
@@ -6376,11 +6342,9 @@ static bool d3d10_read_viewport(void* data, uint8_t* buffer, bool is_idle,
    D3D10Texture2D staging;
    D3D10_TEXTURE2D_DESC desc;
    D3D10_MAPPED_TEXTURE2D mapped;
-   const uint8_t *src;
-   unsigned slot, x, y, read_dims;
-   unsigned vp_x, vp_y, vp_width, vp_height, full_w, full_h;
+   unsigned slot, read_dims;
    bool wait;
-   bool ret = true;
+   bool ret;
    HRESULT hr;
 
    if (!d3d10)
@@ -6440,62 +6404,8 @@ static bool d3d10_read_viewport(void* data, uint8_t* buffer, bool is_idle,
    d3d10->record.valid[slot] = false;
 
    staging->lpVtbl->GetDesc(staging, &desc);
-   src       = (const uint8_t*)mapped.pData;
-   if (bgrx)
-   {
-      ret = d3d10_read_bgrx(buffer, src, mapped.RowPitch, desc.Format,
-            desc.Width, desc.Height, &d3d10->vp);
-      staging->lpVtbl->Unmap(staging, 0);
-      return ret;
-   }
-   vp_x      = (VIDEO_POS_X(d3d10->vp.pos) > 0) ? VIDEO_POS_X(d3d10->vp.pos) : 0;
-   vp_y      = (VIDEO_POS_Y(d3d10->vp.pos) > 0) ? VIDEO_POS_Y(d3d10->vp.pos) : 0;
-   vp_width  = VIDEO_SCALE_W(d3d10->vp.dims);
-   vp_height = VIDEO_SCALE_H(d3d10->vp.dims);
-   full_w    = VIDEO_SCALE_W(d3d10->vp.full_dims);
-   full_h    = VIDEO_SCALE_H(d3d10->vp.full_dims);
-   if (vp_width  > full_w)
-      vp_width   = full_w;
-   if (vp_height > full_h)
-      vp_height  = full_h;
-   dxgi_readback_clamp_window(desc.Width, desc.Height,
-         &vp_x, &vp_y, &vp_width, &vp_height);
-
-   /* BGR24, bottom-up */
-   src += mapped.RowPitch * vp_y;
-   switch (desc.Format)
-   {
-      case DXGI_FORMAT_R8G8B8A8_UNORM:
-         for (y = 0; y < vp_height; y++, src += mapped.RowPitch)
-         {
-            uint8_t *row = buffer + 3 * (vp_height - y - 1) * vp_width;
-            for (x = 0; x < vp_width; x++)
-            {
-               row[3 * x + 2] = src[4 * (x + vp_x) + 0];
-               row[3 * x + 1] = src[4 * (x + vp_x) + 1];
-               row[3 * x + 0] = src[4 * (x + vp_x) + 2];
-            }
-         }
-         break;
-      case DXGI_FORMAT_B8G8R8A8_UNORM:
-         for (y = 0; y < vp_height; y++, src += mapped.RowPitch)
-         {
-            uint8_t *row = buffer + 3 * (vp_height - y - 1) * vp_width;
-            for (x = 0; x < vp_width; x++)
-            {
-               row[3 * x + 0] = src[4 * (x + vp_x) + 0];
-               row[3 * x + 1] = src[4 * (x + vp_x) + 1];
-               row[3 * x + 2] = src[4 * (x + vp_x) + 2];
-            }
-         }
-         break;
-      default:
-         RARCH_ERR("[D3D10] Unexpected swapchain format %u.\n",
-               (unsigned)desc.Format);
-         ret = false;
-         break;
-   }
-
+   ret = dxgi_readback_pixels(buffer, mapped.pData, mapped.RowPitch,
+         desc.Format, desc.Width, desc.Height, &d3d10->vp, bgrx, 0.0f);
    staging->lpVtbl->Unmap(staging, 0);
    return ret;
 }

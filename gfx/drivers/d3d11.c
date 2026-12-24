@@ -12842,21 +12842,18 @@ static bool d3d11_gfx_read_viewport_hdr(void *data, uint16_t *buffer,
 }
 #endif /* HAVE_DXGI_HDR */
 
-static bool d3d11_gfx_read_viewport(void* data, uint8_t* buffer, bool is_idle)
+static bool d3d11_read_viewport(void* data, uint8_t* buffer, bool is_idle,
+      bool bgrx)
 {
    d3d11_video_t* d3d11 = (d3d11_video_t*)data;
    D3D11Texture2D staging;
    D3D11_TEXTURE2D_DESC StagingDesc;
    D3D11_MAPPED_SUBRESOURCE Map;
-   const uint8_t* BackBufferData;
-   uint8_t* bufferRow;
-   unsigned slot;
-   unsigned read_dims;
-   uint32_t y;
-   uint32_t x;
+   unsigned slot, read_dims;
    bool wait;
-   bool ret = true;
+   bool ret;
    HRESULT hr;
+   float paper_white = 0.0f;
 
    if (!d3d11)
       return false;
@@ -12917,84 +12914,26 @@ static bool d3d11_gfx_read_viewport(void* data, uint8_t* buffer, bool is_idle)
    d3d11->record.valid[slot] = false;
 
    staging->lpVtbl->GetDesc(staging, &StagingDesc);
-   BackBufferData = (const uint8_t*)Map.pData;
-
-   {
-      unsigned vp_x      = (VIDEO_POS_X(d3d11->vp.pos) > 0) ? VIDEO_POS_X(d3d11->vp.pos) : 0;
-      unsigned vp_y      = (VIDEO_POS_Y(d3d11->vp.pos) > 0) ? VIDEO_POS_Y(d3d11->vp.pos) : 0;
-      unsigned vp_width  = VIDEO_SCALE_W(d3d11->vp.dims);
-      unsigned vp_height = VIDEO_SCALE_H(d3d11->vp.dims);
-      unsigned full_w    = VIDEO_SCALE_W(d3d11->vp.full_dims);
-      unsigned full_h    = VIDEO_SCALE_H(d3d11->vp.full_dims);
-
-      if (vp_width  > full_w)
-         vp_width        = full_w;
-      if (vp_height > full_h)
-         vp_height       = full_h;
-
-      dxgi_readback_clamp_window(StagingDesc.Width, StagingDesc.Height,
-            &vp_x, &vp_y, &vp_width, &vp_height);
-
-      switch (StagingDesc.Format)
-      {
-         case DXGI_FORMAT_R8G8B8A8_UNORM:
-            /* SDR RGBA8 -> BGR24 swizzle, bottom-up. */
-            BackBufferData += Map.RowPitch * vp_y;
-            for (y = 0; y < vp_height; y++, BackBufferData += Map.RowPitch)
-            {
-               bufferRow = buffer + 3 * (vp_height - y - 1) * vp_width;
-               for (x = 0; x < vp_width; x++)
-               {
-                  bufferRow[3 * x + 2] = BackBufferData[4 * (x + vp_x) + 0];
-                  bufferRow[3 * x + 1] = BackBufferData[4 * (x + vp_x) + 1];
-                  bufferRow[3 * x + 0] = BackBufferData[4 * (x + vp_x) + 2];
-               }
-            }
-            break;
-
-         case DXGI_FORMAT_B8G8R8A8_UNORM:
-            /* SDR BGRA8 -> BGR24 byte-drop, bottom-up. */
-            BackBufferData += Map.RowPitch * vp_y;
-            for (y = 0; y < vp_height; y++, BackBufferData += Map.RowPitch)
-            {
-               bufferRow = buffer + 3 * (vp_height - y - 1) * vp_width;
-               for (x = 0; x < vp_width; x++)
-               {
-                  bufferRow[3 * x + 0] = BackBufferData[4 * (x + vp_x) + 0];
-                  bufferRow[3 * x + 1] = BackBufferData[4 * (x + vp_x) + 1];
-                  bufferRow[3 * x + 2] = BackBufferData[4 * (x + vp_x) + 2];
-               }
-            }
-            break;
-
 #ifdef HAVE_DXGI_HDR
-         case DXGI_FORMAT_R10G10B10A2_UNORM:
-         case DXGI_FORMAT_R16G16B16A16_FLOAT:
-            /* HDR10 PQ or scRGB, decoded on the CPU from the staging
-             * copy. The GPU tonemap pass needs a shader-readable
-             * source, which a staging texture is not; the screenshot
-             * path keeps it, this streamed path does not wait on the
-             * GPU for anything. */
-            if (!dxgi_hdr_readback_to_bgr24(
-                     StagingDesc.Format,
-                     Map.pData, Map.RowPitch,
-                     vp_x, vp_y, vp_width, vp_height,
-                     d3d11->hdr.ubo_values.paper_white_nits,
-                     buffer))
-               ret = false;
-            break;
+   paper_white = d3d11->hdr.ubo_values.paper_white_nits;
 #endif
-
-         default:
-            RARCH_ERR("[D3D11] Unexpected swapchain format %u.\n",
-                  (unsigned)StagingDesc.Format);
-            ret = false;
-            break;
-      }
-   }
-
+   ret = dxgi_readback_pixels(buffer, Map.pData, Map.RowPitch,
+         StagingDesc.Format, StagingDesc.Width, StagingDesc.Height,
+         &d3d11->vp, bgrx, paper_white);
    d3d11->context->lpVtbl->Unmap(d3d11->context, (D3D11Resource)staging, 0);
    return ret;
+}
+
+static bool d3d11_gfx_read_viewport(void* data, uint8_t* buffer, bool is_idle)
+{
+   return d3d11_read_viewport(data, buffer, is_idle, false);
+}
+
+static bool d3d11_gfx_read_viewport_bgrx(void *data, uint8_t *buffer,
+      bool is_idle, bool *bottom_up)
+{
+   *bottom_up = false;
+   return d3d11_read_viewport(data, buffer, is_idle, true);
 }
 
 static void d3d11_set_menu_texture_frame(
@@ -14779,7 +14718,7 @@ video_driver_t video_d3d11 = {
 #ifdef HAVE_OPENXR
    NULL, /* set_vr_content_info */
 #endif
-   NULL, /* read_viewport_bgrx */
+   d3d11_gfx_read_viewport_bgrx,
    true, /* max_geometry_in_place */
    true, /* views_images */
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))

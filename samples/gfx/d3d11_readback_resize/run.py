@@ -14,9 +14,13 @@ def function(text,name):
  return text[start:end]
 with tempfile.TemporaryDirectory(prefix='d3d11-readback-') as tmp:
  tmp=Path(tmp)
- body=function(a.source.read_text(),'static bool d3d11_gfx_read_viewport(void*')
+ source=a.source.read_text()
+ common=(root/'gfx/common/dxgi_common.c').read_text()
+ body='\n'.join(function(source,'static bool '+name+'(') for name in
+     ('d3d11_read_viewport','d3d11_gfx_read_viewport','d3d11_gfx_read_viewport_bgrx'))
+ pixels=function(common,'bool dxgi_readback_pixels(')
  clamp=function((root/'gfx/common/dxgi_common.h').read_text(),'static INLINE void dxgi_readback_clamp_window(')
- (tmp/'readback.inc').write_text(clamp+'\n'+body)
+ (tmp/'readback.inc').write_text(clamp+'\n'+pixels+'\n'+body)
  hdr=function(a.source.read_text(),'static bool d3d11_gfx_read_viewport_hdr(')
  prefix=hdr[hdr.index('   if (!d3d11)'):hdr.index('   BackBuffer->lpVtbl->GetDesc')]
  (tmp/'hdr_prefix.inc').write_text(prefix)
@@ -24,6 +28,11 @@ with tempfile.TemporaryDirectory(prefix='d3d11-readback-') as tmp:
   if a.kind not in ('all',kind):continue
   exe=tmp/(kind+('.exe' if os.name=='nt' else ''))
   cmd=shlex.split(os.environ.get('CC','cc'))+['-std=c89','-pedantic','-Wall','-Wextra','-Werror','-Wframe-larger-than=4096','-I'+str(root/'libretro-common/include'),'-I'+str(tmp),str(here/filename),'-o',str(exe)]
+  if kind=='sdr':
+   obj=tmp/'pixconv.o'
+   subprocess.run(shlex.split(os.environ.get('CC','cc'))+['-I'+str(root/'libretro-common/include'),
+       '-c',str(root/'libretro-common/gfx/scaler/pixconv.c'),'-o',str(obj)],check=True)
+   cmd.append(str(obj))
   subprocess.run(cmd,stdin=subprocess.DEVNULL,check=True)
   runner=shlex.split(os.environ.get('RUNNER',''))
   if os.name=='nt' and not runner:runner=['gdb','--batch','-return-child-result','-ex','run','-ex','thread apply all bt','--args']
