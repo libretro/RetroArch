@@ -90,6 +90,8 @@ typedef struct ozone_home
    float scroll, focus;
    unsigned focus_index;
    retro_time_t last_time, grid_open_time, settings_fade_time;
+   retro_time_t dock_press_time;
+   enum ozone_home_id pressed_shortcut;
    bool settings_fading_out;
    char subtitle[NAME_MAX_LENGTH];
 } ozone_home_t;

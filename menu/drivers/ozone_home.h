@@ -191,6 +191,7 @@ static void ozone_home_leave_collection(ozone_home_t *h)
 
 static void ozone_home_clear(ozone_home_t *h)
 {
+   h->dock_press_time = 0;
    if (h->collection)
       ozone_home_leave_collection(h);
    ozone_home_clear_view(h);
@@ -638,7 +639,8 @@ enum
    OZ_GRID_READY = 300000,
    OZ_SETTINGS_PRESS_LEAD = 100000,
    OZ_SETTINGS_OUT = 100000,
-   OZ_SETTINGS_IN = 140000
+   OZ_SETTINGS_IN = 140000,
+   OZ_DOCK_PRESS = OZ_SETTINGS_PRESS_LEAD + OZ_SETTINGS_OUT
 };
 
 static void ozone_home_enter_grid(ozone_home_t *h)
@@ -794,7 +796,7 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
    ozone_home_layout(ozone, dims);
    if (h->press >= 0 && (ozone->pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
       h->dragged = true;
-   if (pointer && !h->settings_fading_out && ozone->pointer.type == MENU_POINTER_MOUSE
+   if (pointer && !h->dock_press_time && ozone->pointer.type == MENU_POINTER_MOUSE
          && h->pointer_pos != ozone->pointer.pos && h->press < 0
          && !(h->grid && h->browser.tracking))
       ozone_home_focus(h, ozone_home_hit(h, VIDEO_POS_X(ozone->pointer.pos),
@@ -1048,7 +1050,7 @@ static void ozone_home_fade_out(ozone_home_t *h)
    h->settings_fading_out = true;
 }
 
-static int ozone_home_activate(ozone_handle_t *ozone, bool options)
+static int ozone_home_activate_now(ozone_handle_t *ozone, bool options)
 {
    ozone_home_t *h = &ozone->home;
    const ozone_home_item_t *item;
@@ -1091,13 +1093,6 @@ static int ozone_home_activate(ozone_handle_t *ozone, bool options)
                || !(game_path = strdup(e->path)))
             return 0;
       }
-   }
-   if (id == OZ_HOME_SETTINGS && !ozone->reduce_motion)
-   {
-      ozone_home_fade_out(h);
-      /* Let the press register before the screen starts fading. */
-      h->settings_fade_time += OZ_SETTINGS_PRESS_LEAD;
-      return 0;
    }
    if (id == OZ_HOME_GRID)
    {
@@ -1162,6 +1157,25 @@ static int ozone_home_activate(ozone_handle_t *ozone, bool options)
          break;
    }
    return ozone_home_dispatch(ozone, id, row, game_path, options);
+}
+
+static int ozone_home_activate(ozone_handle_t *ozone, bool options)
+{
+   ozone_home_t *h = &ozone->home;
+   if (!h->lower || h->grid || ozone->reduce_motion || options)
+      return ozone_home_activate_now(ozone, options);
+   if (!h->active || h->button >= h->shortcuts || !ozone_home_root(ozone))
+      return 0;
+
+   h->pressed_shortcut = h->dock[h->button].id;
+   h->dock_press_time = menu_driver_get_current_time();
+   if (h->pressed_shortcut == OZ_HOME_SETTINGS)
+   {
+      /* Overlap the end of the pulse with the outgoing Settings fade. */
+      h->settings_fading_out = true;
+      h->settings_fade_time = h->dock_press_time + OZ_SETTINGS_PRESS_LEAD;
+   }
+   return 0;
 }
 
 static int ozone_home_input(ozone_handle_t *ozone, enum menu_action action,
@@ -1908,14 +1922,14 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
       uint32_t rgb = ozone_home_style[id].color;
       float tint[16];
       ozone_home_tint(tint, rgb);
-      if (focused && id == OZ_HOME_SETTINGS && h->settings_fading_out
+      if (focused && h->dock_press_time && id == h->pressed_shortcut
             && !ozone->reduce_motion)
       {
-         /* Compress the gear, then spring back inside a widening pulse.
+         /* Compress the icon, then spring back inside a widening pulse.
           * Keep the focus ring and neighbouring buttons stationary. */
          float pulse[16];
-         float t = (float)(menu_driver_get_current_time() - h->settings_fade_time
-               + OZ_SETTINGS_PRESS_LEAD) / (OZ_SETTINGS_PRESS_LEAD + OZ_SETTINGS_OUT);
+         float t = (float)(menu_driver_get_current_time() - h->dock_press_time)
+               / OZ_DOCK_PRESS;
          float press;
          int ring = h->diameter + pad * 2;
          t = MAX(0.0f, MIN(1.0f, t));

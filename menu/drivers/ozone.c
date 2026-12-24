@@ -12647,6 +12647,28 @@ static int ozone_menu_entry_action(
    /* Process input action */
    enum menu_action new_action;
    size_t new_selection;
+   /* Commit a dock press once, only while the same shortcut is selected. */
+   if (ozone->home.dock_press_time)
+   {
+      ozone_home_t *h = &ozone->home;
+      if (action == MENU_ACTION_CANCEL || !h->active || !h->lower
+            || h->classic || !ozone_home_root(ozone) || h->button >= h->shortcuts
+            || h->dock[h->button].id != h->pressed_shortcut
+            || settings->uints.menu_ozone_main_menu_layout)
+      {
+         h->dock_press_time = h->settings_fade_time = 0;
+         h->settings_fading_out = false;
+         return 0;
+      }
+      if (!h->settings_fading_out)
+      {
+         if (!ozone->reduce_motion &&
+               menu_driver_get_current_time() - h->dock_press_time < OZ_DOCK_PRESS)
+            return 0;
+         h->dock_press_time = 0;
+         return ozone_home_activate_now(ozone, false);
+      }
+   }
    /* Switch lists at full opacity, before any row is used for input. */
    if (ozone->home.settings_fading_out)
    {
@@ -14055,7 +14077,7 @@ static bool ozone_wheel_scroll(void *data, int notches)
 
    if (ozone->home.active && ozone_home_root(ozone))
    {
-      if (ozone->home.settings_fading_out)
+      if (ozone->home.dock_press_time)
          return true;
       if (ozone->home.grid && !ozone->home.browser.popup)
          ozone->home.browser.scroll_rows += notches;
@@ -18760,7 +18782,7 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
       return -1;
 
    ozone_home_cancel_pending(&ozone->home);
-   if (ozone->home.settings_fading_out)
+   if (ozone->home.dock_press_time || ozone->home.settings_fading_out)
       return 0;
    if (ozone->home.active && ozone_home_root(ozone)
          && (ozone->home.grid || y >= (unsigned)ozone->dimensions.header_height)
@@ -18852,7 +18874,7 @@ static int ozone_pointer_up(void *userdata,
    if (!ozone)
       return -1;
 
-   if (ozone->home.settings_fading_out)
+   if (ozone->home.dock_press_time || ozone->home.settings_fading_out)
       return 0;
    if (ozone->home.active && ozone_home_root(ozone)
          && (ozone->home.browser.tracking || ozone->home.press >= 0 || ((ozone->home.grid || y >= (unsigned)ozone->dimensions.header_height)
