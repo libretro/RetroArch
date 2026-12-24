@@ -812,7 +812,7 @@ typedef struct vk
    unsigned video_dims;
    unsigned tex_dims;
    unsigned out_vp_dims;
-   unsigned rotation;
+   float rotation_cos, rotation_sin;
    unsigned rotation_raw;
    /* The main window's HDR mode, latched at init for the chain builds
     * on the video thread; a mode the swapchain serves as made is taken
@@ -10179,6 +10179,7 @@ static void *vulkan_init(const video_info_t *video)
       return NULL;
    video_mvp_unit(vk->mvp_no_rot.data, 0);
    vk->mvp_menu = vk->mvp_no_rot;
+   vk->rotation_cos = 1.0f;
 #ifdef HAVE_PYROWAVE
    retro_atomic_int_init(&vk->pyrowave_format, 0);
 #endif
@@ -11303,9 +11304,14 @@ static bool vulkan_set_shader(void *data,
 
 static void vulkan_set_projection(vk_t *vk, bool allow_rotate)
 {
-   float radians, cosine, sine;
-   float tx = vk->translate_x / (float)VIDEO_SCALE_W(vk->vp.dims);
-   float ty = vk->translate_y / (float)VIDEO_SCALE_H(vk->vp.dims);
+   float tx = vk->translate_x;
+   float ty = vk->translate_y;
+
+   /* Most viewports do not extend beyond the drawable. */
+   if (tx != 0.0f)
+      tx /= (float)VIDEO_SCALE_W(vk->vp.dims);
+   if (ty != 0.0f)
+      ty /= (float)VIDEO_SCALE_H(vk->vp.dims);
 
    /* Negative offsets also apply to the unrotated menu. */
    vk->mvp_menu.data[12] = tx - 1.0f;
@@ -11313,26 +11319,25 @@ static void vulkan_set_projection(vk_t *vk, bool allow_rotate)
    if (!allow_rotate)
       vk->mvp = vk->mvp_menu;
    else
-   {
-      radians = M_PI * vk->rotation / 180.0f;
-      cosine  = cosf(radians);
-      sine    = sinf(radians);
       video_mvp_affine(vk->mvp.data, vk->mvp_no_rot.data,
-            cosine, -sine, sine, cosine, tx, ty, 0);
-   }
+            vk->rotation_cos, -vk->rotation_sin,
+            vk->rotation_sin, vk->rotation_cos, tx, ty, 0);
 }
 
 static void vulkan_set_rotation(void *data, unsigned rotation)
 {
-   vk_t *vk               = (vk_t*)data;
+   vk_t *vk = (vk_t*)data;
+   float radians;
 
    if (!vk)
       return;
 
-   /* Raw 0-3 alongside the transformed degrees; see the gl3
-    * spelling of this comment. */
+   /* Viewport changes reuse the same rotation, including after a
+    * temporary unrotated menu projection. */
    vk->rotation_raw = rotation;
-   vk->rotation = 270 * rotation;
+   radians = M_PI * (270 * rotation) / 180.0f;
+   vk->rotation_cos = cosf(radians);
+   vk->rotation_sin = sinf(radians);
    vulkan_set_projection(vk, true);
 }
 

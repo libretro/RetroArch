@@ -1605,19 +1605,6 @@ static NSString *NSStringFromRPixelFormat(RPixelFormat format)
    return @"RPixelFormatInvalid";
 }
 
-static matrix_float4x4 make_matrix_float4x4(const float *v)
-{
-   simd_float4 P       = simd_make_float4(v[0], v[1], v[2], v[3]);
-   v += 4;
-   simd_float4 Q       = simd_make_float4(v[0], v[1], v[2], v[3]);
-   v += 4;
-   simd_float4 R       = simd_make_float4(v[0], v[1], v[2], v[3]);
-   v += 4;
-   simd_float4 S       = simd_make_float4(v[0], v[1], v[2], v[3]);
-   matrix_float4x4 mat = {P, Q, R, S};
-   return mat;
-}
-
 /* Metal maps the unit square to clip space with Y down and Z unchanged. */
 static matrix_float4x4 metal_unit_projection(void)
 {
@@ -5255,11 +5242,18 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
                ? VIDEO_SHADER_XMB_PLASTIC : VIDEO_SHADER_STOCK_BLEND
             blend:_blend]];
 
-   Uniforms uniforms = {
-      .projectionMatrix = draw->matrix_data ? make_matrix_float4x4((const float *)draw->matrix_data)
-                                            : _uniforms.projectionMatrix
-   };
-   [rce setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:BufferIndexUniforms];
+   /* Stock vertex shaders read only the projection. Keep the full
+    * Uniforms binding for the compiled shader layout. */
+   if (draw->matrix_data)
+   {
+      Uniforms uniforms;
+      memcpy(&uniforms.projectionMatrix, draw->matrix_data, sizeof(uniforms.projectionMatrix));
+      uniforms.outputSize = simd_make_float2(0, 0);
+      uniforms.time = 0;
+      [rce setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:BufferIndexUniforms];
+   }
+   else
+      [rce setVertexBytes:&_uniforms length:sizeof(_uniforms) atIndex:BufferIndexUniforms];
    [rce setVertexBuffer:range.buffer offset:range.offset atIndex:BufferIndexPositions];
    [rce setFragmentTexture:tex.texture atIndex:TextureIndexColor];
    [rce setFragmentSamplerState:tex.sampler atIndex:SamplerIndexDraw];

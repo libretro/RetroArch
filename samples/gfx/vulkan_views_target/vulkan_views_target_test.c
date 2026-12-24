@@ -10,6 +10,9 @@
  * headset's format pick against a fake runtime; a screen window's
  * output is checked for whether it encodes HDR, and its repeat runs
  * with its publishes stubbed as video_driver.c keeps them. */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200112L
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <vulkan/vulkan.h>
@@ -92,6 +95,8 @@ struct vk_hdr_handles
 
 typedef struct { float data[16]; } math_matrix_4x4;
 #define MAT_ELEM_4X4(mat, r, c) ((mat).data[4 * (c) + (r)])
+#include <math.h>
+#include <retro_math.h>
 #include "gfx/common/video_mvp.h"
 
 struct vk_texture
@@ -240,7 +245,8 @@ typedef struct
    VkCommandBuffer cmd;
    struct video_viewport vp;
    VkViewport vk_vp;
-   math_matrix_4x4 mvp, mvp_no_rot;
+   math_matrix_4x4 mvp, mvp_no_rot, mvp_menu;
+   float rotation_cos, rotation_sin, translate_x, translate_y;
    struct { VkSampler linear, nearest; } samplers;
    struct { bool smooth, source_fp16; } video;
    struct vk_per_frame
@@ -4461,11 +4467,26 @@ static void test_member_projection(void)
    math_matrix_4x4 expected, scratch;
    unsigned turn, i;
    video_mvp_unit(vk.mvp_no_rot.data, 0);
+   vk.mvp_menu = vk.mvp_no_rot;
+   vk.vp.dims = VIDEO_SCALE_PACK(64, 32);
    CHECK(vulkan_views_turn_mvp(&vk, 0) == &vk.mvp_no_rot);
    for (turn = 0; turn < 4; turn++)
    {
       float c = xy[turn][0], s = xy[turn][1];
       const math_matrix_4x4 *mvp;
+      vk.translate_x = vk.translate_y = 0;
+      vulkan_set_rotation(&vk, turn);
+      CHECK(vk.rotation_raw == turn);
+      vk.translate_x = -16;
+      vk.translate_y = -4;
+      vulkan_set_projection(&vk, false);
+      CHECK(vk.mvp.data[12] == -1.25f && vk.mvp.data[13] == -1.125f);
+      CHECK(vk.mvp.data[10] == -1.0f);
+      vulkan_set_projection(&vk, true);
+      video_mvp_affine(expected.data, vk.mvp_no_rot.data,
+            c, s, -s, c, -0.25f, -0.125f, 0);
+      for (i = 0; i < 16; i++)
+         CHECK(fabs(vk.mvp.data[i] - expected.data[i]) < 0.00001);
       p.flags = VIDEO_VIEWS_PLACEMENT_TURN_BITS(turn);
       mvp = vulkan_views_member_mvp(&vk, &p, &scratch);
       CHECK(mvp == vulkan_views_turn_mvp(&vk, turn + 4));
