@@ -9153,8 +9153,8 @@ static void d3d11_views_draw_pass(d3d11_video_t *d3d11,
       c->output_size.w     = 1.0f / c->output_size.y;
       last->rt.size_data.x = turned ? c->output_size.y : c->output_size.x;
       last->rt.size_data.y = turned ? c->output_size.x : c->output_size.y;
-      last->rt.size_data.z = 1.0f / last->rt.size_data.x;
-      last->rt.size_data.w = 1.0f / last->rt.size_data.y;
+      last->rt.size_data.z = turned ? c->output_size.w : c->output_size.z;
+      last->rt.size_data.w = turned ? c->output_size.z : c->output_size.w;
       d3d11_chain_bind_pass(d3d11, c, c->shader_preset->passes - 1,
             c->frame_view);
       last->rt.size_data   = out_size;
@@ -9176,31 +9176,29 @@ static void d3d11_views_draw_pass(d3d11_video_t *d3d11,
 }
 
 /* The cut describes a rectangle after the turn, in normalized units. */
-static void d3d11_views_member_mvp(const d3d11_video_t *d3d11,
+static const math_matrix_4x4 *d3d11_views_member_mvp(const d3d11_video_t *d3d11,
       const video_views_placement_t *p, math_matrix_4x4 *mvp)
 {
-   static const float turn_xy[4][2] = {
-      { 1.0f, 0.0f }, { 0.0f, 1.0f }, { -1.0f, 0.0f }, { 0.0f, -1.0f }
+   static const math_matrix_4x4 rotated[3] = {
+      {{ 0, 2,0,0, -2, 0,0,0,  0,0,-1,0,  1,-1,0,1 }},
+      {{-2, 0,0,0,  0,-2,0,0,  0,0,-1,0,  1, 1,0,1 }},
+      {{ 0,-2,0,0,  2, 0,0,0,  0,0,-1,0, -1, 1,0,1 }}
    };
-   unsigned turn               = VIDEO_VIEWS_PLACEMENT_TURN(p->flags);
-   float t00                   = turn_xy[turn][0];
-   float t01                   = -turn_xy[turn][1];
-   float t03                   = 0.0f;
-   float t10                   = turn_xy[turn][1];
-   float t11                   = turn_xy[turn][0];
-   float t13                   = 0.0f;
+   unsigned turn = VIDEO_VIEWS_PLACEMENT_TURN(p->flags);
    const math_matrix_4x4 *base = &d3d11->ubo_values.mvp;
-   if (p->flags & VIDEO_VIEWS_PLACEMENT_CUT)
+   if (!(p->flags & VIDEO_VIEWS_PLACEMENT_CUT))
+      return turn ? &rotated[turn - 1] : base;
    {
-      t00 /= p->src.width;
-      t01 /= p->src.width;
-      t10 /= p->src.height;
-      t11 /= p->src.height;
-      t03  = (1.0f - 2.0f * p->src.x) / p->src.width - 1.0f;
-      t13  = (2.0f * p->src.y - 1.0f) / p->src.height + 1.0f;
+      static const float xy[4][2] = {{1,0}, {0,1}, {-1,0}, {0,-1}};
+      float c = xy[turn][0];
+      float s = xy[turn][1];
+      video_mvp_affine(mvp->data, base->data,
+            c / p->src.width, -s / p->src.width,
+            s / p->src.height, c / p->src.height,
+            (1.0f - 2.0f * p->src.x) / p->src.width - 1.0f,
+            (2.0f * p->src.y - 1.0f) / p->src.height + 1.0f, 1);
    }
-   video_mvp_affine(mvp->data, base->data,
-         t00, t01, t10, t11, t03, t13, 1);
+   return mvp;
 }
 
 static void d3d11_views_compose_draw(d3d11_video_t *d3d11,
@@ -9265,8 +9263,8 @@ static void d3d11_views_draw_last_pass(d3d11_video_t *d3d11,
    c->output_size.w     = 1.0f / c->output_size.y;
    last->rt.size_data.x = turned ? c->output_size.y : c->output_size.x;
    last->rt.size_data.y = turned ? c->output_size.x : c->output_size.y;
-   last->rt.size_data.z = 1.0f / last->rt.size_data.x;
-   last->rt.size_data.w = 1.0f / last->rt.size_data.y;
+   last->rt.size_data.z = turned ? c->output_size.w : c->output_size.z;
+   last->rt.size_data.w = turned ? c->output_size.z : c->output_size.w;
    d3d11_chain_bind_pass(d3d11, c, c->shader_preset->passes - 1,
          c->frame_view);
    c->mvp_last_pass     = old_mvp;
@@ -9310,7 +9308,8 @@ static void d3d11_views_compose(d3d11_video_t *d3d11,
    unsigned screen               = image ? p->view : map->views[p->view].screen;
    unsigned style                = layer ? VIDEO_VIEWS_PLACEMENT_BLEND(flags)
       : RETRO_VIDEO_SCREEN_BLEND_NONE;
-   math_matrix_4x4 mvp;
+   math_matrix_4x4 scratch;
+   const math_matrix_4x4 *mvp;
    float rect[4], clamp[4], opts[4];
    D3D11ShaderResourceView src_view;
    D3D11DeviceContext ctx        = d3d11->context;
@@ -9319,7 +9318,7 @@ static void d3d11_views_compose(d3d11_video_t *d3d11,
    if (layer && !member)
       return;
 
-   d3d11_views_member_mvp(d3d11, p, &mvp);
+   mvp = d3d11_views_member_mvp(d3d11, p, &scratch);
 
    if (c)
    {
@@ -9380,7 +9379,7 @@ static void d3d11_views_compose(d3d11_video_t *d3d11,
             opts[2] = (float)(image && (map->image_argb & (1u << p->view)));
             opts[3] = linear ? 1.0f : 0.0f;
             d3d11_views_compose_draw(d3d11, d->target, final_view,
-                  &mvp, rect, clamp, dst, cut, linear, opts);
+                  mvp, rect, clamp, dst, cut, linear, opts);
          }
          else
          {
@@ -9393,7 +9392,7 @@ static void d3d11_views_compose(d3d11_video_t *d3d11,
             clamp[3] = 1.0f - 0.5f / th;
             ctx->lpVtbl->OMSetRenderTargets(ctx, 1, &d->target, NULL);
             d3d11_views_bind(d3d11);
-            d3d11_views_ubo(d3d11, &mvp, whole, clamp, NULL);
+            d3d11_views_ubo(d3d11, mvp, whole, clamp, NULL);
             ctx->lpVtbl->PSSetShader(ctx, d3d11->views.rect.ps, NULL, 0);
             ctx->lpVtbl->PSSetShaderResources(ctx, 0, 1, &c->final->view);
             ctx->lpVtbl->PSSetSamplers(ctx, 0, 1, &sampler);
@@ -9416,7 +9415,7 @@ static void d3d11_views_compose(d3d11_video_t *d3d11,
                (member && d->compose_ready)
                   ? d3d11->views.blend_stack[RETRO_VIDEO_SCREEN_BLEND_NONE]
                   : NULL,
-               &mvp, VIDEO_VIEWS_PLACEMENT_TURN(flags), dst, cut);
+               mvp, VIDEO_VIEWS_PLACEMENT_TURN(flags), dst, cut);
          if (member && d->compose_ready)
             d3d11_views_alpha(d3d11, d3d11->views.alpha_value);
          return;
@@ -9431,7 +9430,7 @@ static void d3d11_views_compose(d3d11_video_t *d3d11,
          mv.pos   = 0;
          mv.dims  = dst->dims;
          d3d11_views_draw_last_pass(d3d11, c, d3d11->views.member.rt_view,
-               d3d11->blend_disable, &mvp,
+               d3d11->blend_disable, mvp,
                VIDEO_VIEWS_PLACEMENT_TURN(flags), &mv, &mv);
          rect[0]  = 0.0f;
          rect[1]  = 0.0f;
@@ -9498,7 +9497,7 @@ static void d3d11_views_compose(d3d11_video_t *d3d11,
       opts[2] = blank ? -1.0f
          : (float)(image && (map->image_argb & (1u << p->view)));
       opts[3] = !nearest ? 1.0f : 0.0f;
-      d3d11_views_compose_draw(d3d11, d->target, src_view, &mvp,
+      d3d11_views_compose_draw(d3d11, d->target, src_view, mvp,
             rect, clamp, dst, cut, !nearest, opts);
       return;
    }
@@ -9509,7 +9508,7 @@ static void d3d11_views_compose(d3d11_video_t *d3d11,
       D3D11ShaderResourceView none = NULL;
       ctx->lpVtbl->OMSetRenderTargets(ctx, 1, &d->target, NULL);
       d3d11_views_bind(d3d11);
-      d3d11_views_ubo(d3d11, &mvp, rect, clamp, NULL);
+      d3d11_views_ubo(d3d11, mvp, rect, clamp, NULL);
       ctx->lpVtbl->PSSetShader(ctx, d3d11->views.rect.ps, NULL, 0);
       ctx->lpVtbl->PSSetShaderResources(ctx, 0, 1, &src_view);
       ctx->lpVtbl->PSSetSamplers(ctx, 0, 1,
