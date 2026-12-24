@@ -98,7 +98,6 @@ RETRO_BEGIN_DECLS
          GLuint fb_id,
          GLuint quad_program,
          GLuint quad_vbo,
-         GLint flat_ubo_vertex,
          unsigned size_width, unsigned size_height,
          GLuint image);
 
@@ -106,7 +105,6 @@ RETRO_BEGIN_DECLS
          GLuint fb_id,
          GLuint quad_program,
          GLuint vbo,
-         GLint flat_ubo_vertex,
          unsigned size_width, unsigned size_height,
          GLuint image,
          float ox, float oy, float rx, float ry);
@@ -968,7 +966,6 @@ struct gl3_common_resources
    GLuint quad_vbo;
    /* The quad of a copy out of part of a texture, written each copy */
    GLuint partial_vbo;
-   gl3_buffer_locations quad_loc;
    unsigned source_hdr;
    unsigned passthrough;
    unsigned hdr_mode;
@@ -990,7 +987,11 @@ struct gl3_common_resources
 /* Every field starts at zero, so a memset covers the whole struct. */
 static void gl3_common_resources_init(gl3_common_resources *common)
 {
-   static float quad_data[] = {
+   gl3_buffer_locations loc;
+   static const float projection[16] = {
+      2,0,0,0, 0,2,0,0, 0,0,2,0, -1,-1,0,1
+   };
+   static const float quad_data[] = {
       0.0f, 0.0f, 0.0f, 0.0f,
       1.0f, 0.0f, 1.0f, 0.0f,
       0.0f, 1.0f, 0.0f, 1.0f,
@@ -1009,7 +1010,14 @@ static void gl3_common_resources_init(gl3_common_resources *common)
 
    common->quad_program = gl3_cross_compile_program(
          spirv_opaque_vert, spirv_opaque_vert_size,
-         spirv_opaque_frag, spirv_opaque_frag_size, &common->quad_loc, true);
+         spirv_opaque_frag, spirv_opaque_frag_size, &loc, true);
+   /* Full and partial copies differ only in texture coordinates. */
+   if (common->quad_program && loc.flat_ubo_vertex >= 0)
+   {
+      glUseProgram(common->quad_program);
+      glUniform4fv(loc.flat_ubo_vertex, 4, projection);
+      glUseProgram(0);
+   }
 }
 
 static void gl3_common_set_sim_source_dims(gl3_common_resources *common,
@@ -3862,7 +3870,6 @@ static void gl3_chain_end_frame(struct gl3_filter_chain *chain)
                   tmp->framebuffer,
                   chain->common.quad_program,
                   chain->common.partial_vbo,
-                  chain->common.quad_loc.flat_ubo_vertex,
                   VIDEO_SCALE_W(tmp->size_dims), VIDEO_SCALE_H(tmp->size_dims),
                   in->image,
                   (float)VIDEO_SCALE_W(in->origin) / pw,
@@ -3875,7 +3882,6 @@ static void gl3_chain_end_frame(struct gl3_filter_chain *chain)
                   tmp->framebuffer,
                   chain->common.quad_program,
                   chain->common.quad_vbo,
-                  chain->common.quad_loc.flat_ubo_vertex,
                   VIDEO_SCALE_W(tmp->size_dims), VIDEO_SCALE_H(tmp->size_dims),
                   chain->input_texture.image);
 
@@ -4744,7 +4750,6 @@ static void gl3_chain_set_input_texture(struct gl3_filter_chain *chain, const gl
                chain->copy_framebuffer->framebuffer,
                chain->common.quad_program,
                chain->common.partial_vbo,
-               chain->common.quad_loc.flat_ubo_vertex,
                VIDEO_SCALE_W(chain->copy_framebuffer->size_dims),
                VIDEO_SCALE_H(chain->copy_framebuffer->size_dims),
                chain->input_texture.image,

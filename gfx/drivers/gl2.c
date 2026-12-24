@@ -1155,8 +1155,6 @@ static void gl2_draw_effect(gl2_t *gl, const struct gl2_effect *fx,
    if (prg->vertex_coord < 0)
       return;
    glUseProgram(prg->prog);
-   if (prg->mvp >= 0)
-      glUniformMatrix4fv(prg->mvp, 1, GL_FALSE, gl->mvp_no_rot.data);
    if (prg->time >= 0)
       glUniform1f(prg->time, p_disp->effect_time);
    if (prg->ribbon >= 0 && (fx->flags & GFX_EFFECT_RIBBON))
@@ -1215,7 +1213,7 @@ static void *gfx_display_gl2_effect_install(void *data,
    fx->flags = desc->flags;
    fx->is_cg = false;
 #ifdef HAVE_GLSL
-   if (gl_glsl_effect_compile(&fx->glsl, desc))
+   if (gl_glsl_effect_compile(&fx->glsl, desc, gl->mvp_no_rot.data))
    {
       gl->effect_count++;
       return fx;

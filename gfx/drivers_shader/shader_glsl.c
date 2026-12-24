@@ -2044,7 +2044,7 @@ static bool gl_glsl_set_coords(void *shader_data,
 
 #ifdef HAVE_SHADERPIPELINE
 bool gl_glsl_effect_compile(gl_glsl_effect_t *fx,
-      const gfx_display_effect_desc_t *desc)
+      const gfx_display_effect_desc_t *desc, const float *mvp)
 {
    /* The settings the compile reads: no alias defines, not quiet */
    static glsl_shader_data_t compile;
@@ -2077,6 +2077,13 @@ bool gl_glsl_effect_compile(gl_glsl_effect_t *fx,
       glAttachShader(id, vs);
       glAttachShader(id, fs);
       ok = gl_glsl_link_program(id, false);
+      if (ok)
+      {
+         /* Linking leaves the program bound. Its projection is fixed. */
+         GLint loc = glGetUniformLocation(id, "MVPMatrix");
+         if (loc >= 0)
+            glUniformMatrix4fv(loc, 1, GL_FALSE, mvp);
+      }
       glUseProgram(0);
    }
    glDeleteShader(vs);
@@ -2090,7 +2097,6 @@ bool gl_glsl_effect_compile(gl_glsl_effect_t *fx,
    fx->vertex_coord  = glGetAttribLocation(id, "VertexCoord");
    fx->tex_coord     = glGetAttribLocation(id, "TexCoord");
    fx->color         = glGetAttribLocation(id, "Color");
-   fx->mvp           = glGetUniformLocation(id, "MVPMatrix");
    fx->time          = glGetUniformLocation(id, "time");
    if (fx->time < 0)
       fx->time       = glGetUniformLocation(id, "Time");

@@ -28,7 +28,7 @@ struct gl3_filter_chain {
    bool borrow_input;
    void *passes[1];
    struct { gl3_texture_t original_history[3];size_t num_original_history;
-      unsigned quad_program,quad_vbo,partial_vbo;struct { unsigned flat_ubo_vertex; } quad_loc; } common;
+      unsigned quad_program,quad_vbo,partial_vbo; } common;
 };
 static unsigned copies;
 static void counted_copy(GLenum t,GLint l,GLint xo,GLint yo,GLint x,GLint y,GLsizei w,GLsizei h)
@@ -49,10 +49,10 @@ static void gl3_framebuffer_set_size(struct gl3_framebuffer *fb,unsigned dims,GL
 static unsigned gl3_pass_get_source_filter(void *p){(void)p;return 0;}
 static unsigned gl3_pass_get_mip_filter(void *p){(void)p;return 0;}
 static unsigned gl3_pass_get_address_mode(void *p){(void)p;return 0;}
-static void gl3_framebuffer_copy(GLuint f,GLuint p,GLuint v,GLint u,unsigned w,unsigned h,GLuint s)
-{ (void)f;(void)p;(void)v;(void)u;(void)w;(void)h;(void)s;assert(!"unexpected shader snapshot"); }
-static void gl3_framebuffer_copy_partial(GLuint f,GLuint p,GLuint v,GLint u,unsigned w,unsigned h,GLuint s,float x,float y,float rw,float rh)
-{ (void)x;(void)y;(void)rw;(void)rh;gl3_framebuffer_copy(f,p,v,u,w,h,s); }
+static void gl3_framebuffer_copy(GLuint f,GLuint p,GLuint v,unsigned w,unsigned h,GLuint s)
+{ (void)f;(void)p;(void)v;(void)w;(void)h;(void)s;assert(!"unexpected shader snapshot"); }
+static void gl3_framebuffer_copy_partial(GLuint f,GLuint p,GLuint v,unsigned w,unsigned h,GLuint s,float x,float y,float rw,float rh)
+{ (void)x;(void)y;(void)rw;(void)rh;gl3_framebuffer_copy(f,p,v,w,h,s); }
 #define glCopyTexSubImage2D counted_copy
 #include "slang_history.inc"
 #undef glCopyTexSubImage2D

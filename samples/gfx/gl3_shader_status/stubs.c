@@ -75,8 +75,10 @@ int  video_shader_load_preset_into_shader(const char *p, void *s)
 { (void)p; (void)s; return 0; }
 /* A test that follows what is drawn into framebuffers hooks this. */
 void (*test_framebuffer_copied)(unsigned fb_id);
-void gl3_framebuffer_copy(unsigned fb_id)
+void gl3_framebuffer_copy(unsigned fb_id, unsigned program, unsigned vbo,
+      unsigned w, unsigned h, unsigned image)
 {
+   (void)program; (void)vbo; (void)w; (void)h; (void)image;
    if (test_framebuffer_copied)
       test_framebuffer_copied(fb_id);
 }
@@ -88,10 +90,10 @@ struct test_partial_copy
 };
 struct test_partial_copy test_partial_copy;
 void gl3_framebuffer_copy_partial(unsigned fb_id, unsigned program,
-      unsigned vbo, int loc, unsigned w, unsigned h, unsigned image,
+      unsigned vbo, unsigned w, unsigned h, unsigned image,
       float ox, float oy, float rx, float ry)
 {
-   (void)program; (void)loc;
+   (void)program;
    test_partial_copy.fb_id = fb_id;
    test_partial_copy.vbo   = vbo;
    test_partial_copy.w     = w;

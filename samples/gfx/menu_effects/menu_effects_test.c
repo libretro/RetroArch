@@ -538,8 +538,6 @@ static void draw_and_check(const gl_glsl_effect_t *fx, unsigned idx,
       const gfx_display_effect_desc_t *d, const char *n, const char *ctx)
 {
    /* gl2's mvp_no_rot: [0, 1] onto clip space */
-   static const float mvp[16] = {
-      2, 0, 0, 0,   0, 2, 0, 0,   0, 0, -1, 0,   -1, -1, 0, 1 };
    /* gfx_display_mesh_fullscreen(), which a quad effect is drawn as */
    static const float quad[8]  = { -1, -1, 1, -1, -1, 1, 1, 1 };
    static uint8_t px[FB_SIZE * FB_SIZE * 4];
@@ -565,8 +563,6 @@ static void draw_and_check(const gl_glsl_effect_t *fx, unsigned idx,
 
    /* As gl2_draw_effect() */
    glUseProgram(fx->prog);
-   if (fx->mvp >= 0)
-      glUniformMatrix4fv(fx->mvp, 1, GL_FALSE, mvp);
    if (fx->time >= 0)
       glUniform1f(fx->time, 7.0f);
    if (fx->ribbon >= 0 && (d->flags & GFX_EFFECT_RIBBON))
@@ -628,13 +624,9 @@ static void motion_render(const gl_glsl_effect_t *fx, float t,
       uint8_t *alpha)
 {
    static uint8_t px[MOTION_SIZE * MOTION_SIZE * 4];
-   static const float mvp[16] = {
-      2, 0, 0, 0,   0, 2, 0, 0,   0, 0, -1, 0,   -1, -1, 0, 1 };
    unsigned i;
    glClear(GL_COLOR_BUFFER_BIT);
    glUseProgram(fx->prog);
-   if (fx->mvp >= 0)
-      glUniformMatrix4fv(fx->mvp, 1, GL_FALSE, mvp);
    if (fx->time >= 0)
       glUniform1f(fx->time, t);
    if (fx->output_size >= 0)
@@ -724,6 +716,8 @@ static void check_music_program(const char *ctx)
 
 static void check_programs(const char *ctx)
 {
+   static const float mvp[16] = {
+      2, 0, 0, 0,   0, 2, 0, 0,   0, 0, -1, 0,   -1, -1, 0, 1 };
    unsigned i;
    for (i = 0; i < XMB_EFFECT_COUNT; i++)
    {
@@ -731,7 +725,7 @@ static void check_programs(const char *ctx)
       const char *n = effect_names[i];
       bool mesh     = (d->flags & GFX_EFFECT_MESH) != 0;
       gl_glsl_effect_t fx;
-      bool made     = gl_glsl_effect_compile(&fx, d);
+      bool made     = gl_glsl_effect_compile(&fx, d, mvp);
 
       check(made, "%s, %s: program made", n, ctx);
       if (!made)

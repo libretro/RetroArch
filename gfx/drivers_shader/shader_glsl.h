@@ -55,7 +55,6 @@ typedef struct gl_glsl_effect
    int vertex_coord;
    int tex_coord;
    int color;
-   int mvp;
    int time;
    int ribbon;
    int output_size;
@@ -64,7 +63,7 @@ typedef struct gl_glsl_effect
 /* From the dialect the context takes; false when the effect has none
  * or it does not build */
 bool gl_glsl_effect_compile(gl_glsl_effect_t *fx,
-      const gfx_display_effect_desc_t *desc);
+      const gfx_display_effect_desc_t *desc, const float *mvp);
 #endif
 
 /* Draws a gfx_display mesh from @vbo (and @ibo, when not 0: @count is

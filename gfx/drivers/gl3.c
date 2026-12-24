@@ -938,7 +938,6 @@ void gl3_framebuffer_copy(
       GLuint fb_id,
       GLuint quad_program,
       GLuint quad_vbo,
-      GLint flat_ubo_vertex,
       unsigned size_width, unsigned size_height,
       GLuint image)
 {
@@ -953,16 +952,6 @@ void gl3_framebuffer_copy(
    glClear(GL_COLOR_BUFFER_BIT);
 
    glUseProgram(quad_program);
-   if (flat_ubo_vertex >= 0)
-   {
-      static float mvp[16] = {
-                                2.0f, 0.0f, 0.0f, 0.0f,
-                                0.0f, 2.0f, 0.0f, 0.0f,
-                                0.0f, 0.0f, 2.0f, 0.0f,
-                               -1.0f,-1.0f, 0.0f, 1.0f
-                             };
-      glUniform4fv(flat_ubo_vertex, 4, mvp);
-   }
 
    /* Draw quad */
    glDisable(GL_CULL_FACE);
@@ -990,7 +979,6 @@ void gl3_framebuffer_copy_partial(
       GLuint fb_id,
       GLuint quad_program,
       GLuint vbo,
-      GLint flat_ubo_vertex,
       unsigned size_width, unsigned size_height,
       GLuint image,
       float ox, float oy, float rx, float ry)
@@ -1023,16 +1011,6 @@ void gl3_framebuffer_copy_partial(
    glClear(GL_COLOR_BUFFER_BIT);
 
    glUseProgram(quad_program);
-   if (flat_ubo_vertex >= 0)
-   {
-      static float mvp[16] = {
-                                2.0f, 0.0f, 0.0f, 0.0f,
-                                0.0f, 2.0f, 0.0f, 0.0f,
-                                0.0f, 0.0f, 2.0f, 0.0f,
-                               -1.0f,-1.0f, 0.0f, 1.0f
-                             };
-      glUniform4fv(flat_ubo_vertex, 4, mvp);
-   }
    glDisable(GL_CULL_FACE);
    glDisable(GL_BLEND);
    glDisable(GL_DEPTH_TEST);
@@ -1410,8 +1388,6 @@ static void gl3_draw_glsl_effect(gl3_t *gl,
       gl3_blend_alpha(gl);
 
    glUseProgram(prg->prog);
-   if (prg->mvp >= 0)
-      glUniformMatrix4fv(prg->mvp, 1, GL_FALSE, gl->mvp_no_rot.data);
    if (prg->time >= 0)
       glUniform1f(prg->time, p_disp->effect_time);
    if (prg->ribbon >= 0 && (fx->flags & GFX_EFFECT_RIBBON))
@@ -3536,7 +3512,7 @@ static void *gfx_display_gl3_effect_install(void *data,
    if (gl->glsl_effect_count < ARRAY_SIZE(gl->glsl_effects))
    {
       struct gl3_glsl_effect *gfx = &gl->glsl_effects[gl->glsl_effect_count];
-      if (gl_glsl_effect_compile(&gfx->glsl, desc))
+      if (gl_glsl_effect_compile(&gfx->glsl, desc, gl->mvp_no_rot.data))
       {
          gfx->flags = desc->flags;
          gl->glsl_effect_count++;
