@@ -6397,6 +6397,15 @@ static int menu_displaylist_parse_load_content_settings(
          }
       }
 
+#ifdef HAVE_GCM
+      if (menu_displaylist_parse_settings_enum(list,
+               PARSE_ONLY_UINT, false,
+               menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_RSX_CRT),
+               MENU_ENUM_LABEL_VIDEO_RSX_CRT, true,
+               settings->bools.menu_show_advanced_settings) == 0)
+         count++;
+#endif
+
       if (!settings->bools.kiosk_mode_enable)
       {
          if (settings->bools.quick_menu_show_options)
