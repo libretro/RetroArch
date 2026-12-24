@@ -635,7 +635,9 @@ enum
 {
    OZ_GRID_FADE_START = 150000,
    OZ_GRID_SWITCH = 210000,
-   OZ_GRID_READY = 300000
+   OZ_GRID_READY = 300000,
+   OZ_SETTINGS_OUT = 100000,
+   OZ_SETTINGS_IN = 140000
 };
 
 static void ozone_home_enter_grid(ozone_home_t *h)
@@ -1012,6 +1014,39 @@ static int ozone_settings_select(ozone_handle_t *ozone,
    return ret ? ret : ozone_settings_open(ozone, category);
 }
 
+static int ozone_home_open_settings(ozone_handle_t *ozone)
+{
+   ozone_home_t *h = &ozone->home;
+   struct menu_row_view current;
+   int ret;
+   filebrowser_clear_type();
+   ret = generic_action_ok_displaylist_push(NULL, NULL,
+         MENU_ENUM_LABEL_SETTINGS_STR, MENU_SETTING_ACTION,
+         menu_state_get_ptr()->selection_ptr, 0, ACTION_OK_DL_PUSH_DEFAULT);
+   h->panes.scroll = 0;
+   /* Resolve the deferred Settings push before reading its rows. */
+   MENU_ENTRY_INITIALIZE(current);
+   if (!ret)
+      ret = generic_menu_entry_action(ozone, &current,
+            menu_state_get_ptr()->selection_ptr, MENU_ACTION_NOOP);
+   return ret ? ret : ozone_settings_open(ozone, 0);
+}
+
+static int ozone_home_close_settings(ozone_handle_t *ozone,
+      struct menu_row_view *entry, size_t i)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_entries_pop_stack(&menu->selection_ptr, 0, false);
+   menu_entries_pop_stack(&menu->selection_ptr, 0, true);
+   return generic_menu_entry_action(ozone, entry, i, MENU_ACTION_NOOP);
+}
+
+static void ozone_home_fade_out(ozone_home_t *h)
+{
+   h->settings_fade_time = menu_driver_get_current_time();
+   h->settings_fading_out = true;
+}
+
 static int ozone_home_activate(ozone_handle_t *ozone, bool options)
 {
    ozone_home_t *h = &ozone->home;
@@ -1056,6 +1091,11 @@ static int ozone_home_activate(ozone_handle_t *ozone, bool options)
             return 0;
       }
    }
+   if (id == OZ_HOME_SETTINGS && !ozone->reduce_motion)
+   {
+      ozone_home_fade_out(h);
+      return 0;
+   }
    if (id == OZ_HOME_GRID)
    {
       if (ozone->reduce_motion)
@@ -1086,23 +1126,7 @@ static int ozone_home_activate(ozone_handle_t *ozone, bool options)
          }
          break;
       case OZ_HOME_SETTINGS:
-         /* Push Settings above Home so the normal menu stack handles
-          * nested pages and returns to the gear without switching tabs. */
-         {
-            struct menu_row_view current;
-            int ret;
-            filebrowser_clear_type();
-            ret = generic_action_ok_displaylist_push(NULL, NULL,
-                  MENU_ENUM_LABEL_SETTINGS_STR, MENU_SETTING_ACTION,
-                  menu_state_get_ptr()->selection_ptr, 0, ACTION_OK_DL_PUSH_DEFAULT);
-            h->panes.scroll = 0;
-            /* Resolve the deferred Settings push before reading its rows. */
-            MENU_ENTRY_INITIALIZE(current);
-            if (!ret)
-               ret = generic_menu_entry_action(ozone, &current,
-                     menu_state_get_ptr()->selection_ptr, MENU_ACTION_NOOP);
-            return ret ? ret : ozone_settings_open(ozone, 0);
-         }
+         return ozone_home_open_settings(ozone);
       case OZ_HOME_FAVORITES:
       case OZ_HOME_HISTORY:
       case OZ_HOME_NETPLAY:

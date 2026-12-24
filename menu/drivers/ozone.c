@@ -12642,6 +12642,34 @@ static int ozone_menu_entry_action(
    /* Process input action */
    enum menu_action new_action;
    size_t new_selection;
+   /* Switch lists at full opacity, before any row is used for input. */
+   if (ozone->home.settings_fading_out)
+   {
+      ozone_home_t *h = &ozone->home;
+      retro_time_t now = menu_driver_get_current_time();
+      bool opening = h->active && ozone_home_root(ozone);
+      if ((!opening && !h->panes.width) || settings->uints.menu_ozone_main_menu_layout
+            || (opening && action == MENU_ACTION_CANCEL))
+      {
+         h->settings_fading_out = false;
+         h->settings_fade_time = 0;
+         return 0;
+      }
+      if (!ozone->reduce_motion && now - h->settings_fade_time < OZ_SETTINGS_OUT)
+         return 0;
+      h->settings_fading_out = false;
+      h->settings_fade_time = now;
+      if (opening)
+      {
+         h->active = false;
+         ozone_home_clear(h);
+         return ozone_home_open_settings(ozone);
+      }
+      return ozone_home_close_settings(ozone, entry, i);
+   }
+   if (ozone->home.settings_fade_time &&
+         menu_driver_get_current_time() - ozone->home.settings_fade_time >= OZ_SETTINGS_IN)
+      ozone->home.settings_fade_time = 0;
    /* A large playlist can finish several frames after the tile press.
     * Only follow the original request while still idle on that tab. */
    if (ozone->home.pending_path)
@@ -12707,9 +12735,12 @@ static int ozone_menu_entry_action(
             return 0;
          }
          /* The category and Settings are one screen. */
-         menu_entries_pop_stack(&menu_st->selection_ptr, 0, false);
-         menu_entries_pop_stack(&menu_st->selection_ptr, 0, true);
-         return generic_menu_entry_action(ozone, entry, i, MENU_ACTION_NOOP);
+         if (!ozone->reduce_motion)
+         {
+            ozone_home_fade_out(&ozone->home);
+            return 0;
+         }
+         return ozone_home_close_settings(ozone, entry, i);
       }
       if (p->focus)
       {
@@ -17321,6 +17352,26 @@ flush_first_layer:
             video_height), &ozone->fonts.sidebar);
    }
 
+   /* The footer stays in place while Home and Settings fade through
+    * the theme background. Ease both ends without holding a blank frame. */
+   if (ozone->home.settings_fade_time && !ozone->reduce_motion)
+   {
+      retro_time_t elapsed = menu_driver_get_current_time() - ozone->home.settings_fade_time;
+      bool out = ozone->home.settings_fading_out;
+      if (out || elapsed < OZ_SETTINGS_IN)
+      {
+         float color[16];
+         float t = (float)elapsed / (out ? OZ_SETTINGS_OUT : OZ_SETTINGS_IN);
+         t = MIN(1.0f, MAX(0.0f, t));
+         t = t * t * (3.0f - 2.0f * t);
+         memcpy(color, ozone->theme->background, sizeof(color));
+         gfx_display_set_alpha(color, out ? t : 1.0f - t);
+         gfx_display_draw_quad(p_disp, userdata, video_info->dims, 0, 0,
+               VIDEO_SCALE_PACK(video_width, video_height - ozone->dimensions.footer_height),
+               video_info->dims, color, NULL);
+      }
+   }
+
    /* Fade the entire Home layer, including the flushed text, across
     * the switch to All Games. */
    if (ozone->home.active && ozone->home.grid_open_time)
@@ -18682,6 +18733,8 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
       return -1;
 
    ozone_home_cancel_pending(&ozone->home);
+   if (ozone->home.settings_fading_out)
+      return 0;
    if (ozone->home.active && ozone_home_root(ozone)
          && (ozone->home.grid || y >= (unsigned)ozone->dimensions.header_height)
          && y < VIDEO_SCALE_H(ozone->last_dims) - ozone->dimensions.footer_height)
@@ -18772,6 +18825,8 @@ static int ozone_pointer_up(void *userdata,
    if (!ozone)
       return -1;
 
+   if (ozone->home.settings_fading_out)
+      return 0;
    if (ozone->home.active && ozone_home_root(ozone)
          && (ozone->home.browser.tracking || ozone->home.press >= 0 || ((ozone->home.grid || y >= (unsigned)ozone->dimensions.header_height)
                && y < height - ozone->dimensions.footer_height)))
