@@ -1073,6 +1073,11 @@ int main(void)
    {
       check_image_mode(&formats[fi], 137, 67, -1, 0);
       check_image_mode(&formats[fi], 137, 67, -1, 1);
+      /* A single odd row, then a pair with and without a final
+       * even row. Narrow samples reuse the delivered odd slots. */
+      check_image_mode(&formats[fi], 31, 2, 4, 1);
+      check_image_mode(&formats[fi], 31, 6, 4, 1);
+      check_image_mode(&formats[fi], 31, 7, 4, 1);
    }
 
    /* At 256 RGBA8 pixels the ring holds 128 full-width lines.

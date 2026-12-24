@@ -4613,15 +4613,12 @@ error:
  * pass). */
 /* An Adam7 image's even row r (the image's row 2r), to rpng_set_rows's
  * caller in byte order */
-static void rpng_rows_even_out(rpng_t *rpng, unsigned r)
+static void rpng_rows_even_out(rpng_t *rpng, unsigned r, uint32_t *row)
 {
    struct rpng_process *p = rpng->process;
    size_t    w   = rpng->ihdr.width;
-   uint32_t *row;
    if (p->half_bpp)
    {
-      /* The first two rows hold pass 7's pending odd pixels. */
-      row = rpng->rows_buf + 2 * w;
       rpng_reverse_filter_convert_line(row, &rpng->ihdr, p,
             (const uint8_t*)p->half + (size_t)r * w * p->half_bpp);
    }
@@ -4664,9 +4661,16 @@ static void rpng_rows_flush_adam7(void *user)
                 | ((v << 8) & 0xFF0000u) | (v << 24);
       }
 #endif
-      rpng_rows_even_out(rpng, r);
+      /* The first odd row has no predictor, so it always arrives
+       * alone. Use the spare slot for row zero. Thereafter expand
+       * each narrow even row in the slot just delivered, leaving a
+       * paired second odd row untouched. */
+      if (!p->half_bpp || !r)
+         rpng_rows_even_out(rpng, r, half + w);
       if (rpng->rows->done)
          rpng->rows->done(rpng->rows->user, 2 * r + 1, (const uint8_t*)row);
+      if (p->half_bpp && r + 1 < p->ihdr.height)
+         rpng_rows_even_out(rpng, r + 1, row);
    }
    rpng->rows_next = p->h;
    /* Direct RGBA keeps its last output as the next predictor. The
@@ -4730,7 +4734,6 @@ static int rpng_load_image_argb_process_output_init(
 
    if (rpng->rows)
    {
-      size_t count = 2;
       size_t even_bytes = 0;
       size_t row_bytes;
       if (rpng->ihdr.interlace)
@@ -4740,17 +4743,14 @@ static int rpng_load_image_argb_process_output_init(
                      : rpng->ihdr.color_type == PNG_IHDR_COLOR_RGBA ? 4
                      : rpng->ihdr.color_type == PNG_IHDR_COLOR_GRAY_ALPHA ? 2 : 1;
          unsigned b = ch * (rpng->ihdr.depth / 8);
-         /* Keep narrow even rows as samples. Convert them in a third
-          * row while the pair of odd rows waits for its callbacks. */
+         /* Keep narrow even rows as samples until their callbacks. */
          process->half_bpp = b && b < 4 ? b : 0;
-         if (process->half_bpp)
-            count++;
          even_bytes = process->half_bpp ? n * process->half_bpp + 64
                                         : n * sizeof(uint32_t);
       }
-      if (rows_w > (SIZE_MAX - even_bytes) / sizeof(uint32_t) / count)
+      if (rows_w > (SIZE_MAX - even_bytes) / sizeof(uint32_t) / 2)
          return -1;
-      row_bytes = count * rows_w * sizeof(uint32_t);
+      row_bytes = 2 * rows_w * sizeof(uint32_t);
       {
          size_t pad_bytes = (4 - (process->ring_size & 3)) & 3;
          size_t bytes = row_bytes + even_bytes;
@@ -4762,7 +4762,7 @@ static int rpng_load_image_argb_process_output_init(
       }
       if (rpng->ihdr.interlace)
       {
-         process->half     = rpng->rows_buf + count * rows_w;
+         process->half     = rpng->rows_buf + 2 * rows_w;
          process->rows_out = rpng->rows_buf;
          process->p7_flush = rpng_rows_flush_adam7;
          process->p7_user  = rpng;
@@ -5747,7 +5747,7 @@ int rpng_process_image(rpng_t *rpng,
              * height (all of a one-row image, with no pass 7) */
             unsigned r;
             for (r = rpng->rows_next; r < (rpng->ihdr.height + 1) / 2; r++)
-               rpng_rows_even_out(rpng, r);
+               rpng_rows_even_out(rpng, r, rpng->rows_buf);
          }
          if (ret != IMAGE_PROCESS_NEXT)
          {
