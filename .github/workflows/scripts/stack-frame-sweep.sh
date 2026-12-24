@@ -1,95 +1,95 @@
 #!/bin/sh
-# Every stack frame in the graphics objects, against the tree's limit.
+# Every stack frame of a build, against the tree's limit.
 #
-# CODING-GUIDELINES puts a ceiling on a function's stack frame - two
-# kilobytes inside libretro-common, four outside it - because the
-# threads this code runs on do not all get a desktop's stack, and a
-# frame that overruns one corrupts whatever is under it rather than
-# failing. Nothing checked it: the frames this sweep was written for
-# were twelve kilobytes, in four font paths and an overlay batch, and
-# they had been there for years.
+# CODING-GUIDELINES puts a ceiling of four kilobytes on a function's
+# stack frame, because the threads this code runs on do not all get a
+# desktop's stack. A large local array is invisible in review and to
+# every other lane: it compiles, it runs on a machine with eight
+# megabytes of stack, and it is only a problem on the platform with the
+# smallest one. (libretro-common's own limit is two kilobytes, which
+# tools/stack_budget.py holds it to.)
 #
-# A large local array is invisible in review and to every other lane -
-# it compiles, it runs on a machine with eight megabytes of stack, and
-# it is only a problem on the platform with the smallest one. This is
-# the check that notices.
+# Reads the .su files GCC writes beside the objects, so it does not
+# depend on the target's registers. Path buffers are measured at the
+# size the consoles give them; build for it with
 #
-# Reads the release objects, so run it after a plain `make`. Functions
-# allowed to exceed the ceiling are listed in stack-frame-sweep.ref
-# with the size they measure; a change that grows one moves its line in
-# the same commit, which is the moment to say why in the message.
-set -e
+#   ./configure --disable-qt
+#   make clean
+#   CFLAGS="-O2 -DPATH_MAX_LENGTH=512 -DDIR_MAX_LENGTH=256 \
+#      -DNAME_MAX_LENGTH=128" make HAVE_STACK_USAGE=1
+#   .github/workflows/scripts/stack-frame-sweep.sh
+#
+# There is no list of exceptions: a frame over the limit moves its
+# buffer to the heap or to a state object that is already allocated.
+# A pass is about single frames, not about the call chains they are in,
+# and not about drivers only a console toolchain compiles.
+#
+# --selftest plants a frame over the limit and expects to find it.
+set -eu
 cd "$(dirname "$0")/../../.."
 
-OBJDIR=${OBJDIR:-obj-unix/release}
-ref="$(dirname "$0")/stack-frame-sweep.ref"
 limit=${LIMIT:-4096}
-fail=0
+OBJDIR=${OBJDIR:-obj-unix/release}
+# Files that must have been measured, or the build was not the one meant
+KNOWN=${KNOWN:-"command.c audio/audio_driver.c gfx/drivers/vulkan.c
+gfx/drivers/gl3.c menu/drivers/ozone.c libretro-common/cdrom/cdrom.c"}
+list=$(mktemp)
+tmp=""
+trap 'rm -rf "$list" $tmp' EXIT
 
-if [ ! -d "$OBJDIR/gfx" ]; then
-   echo "skip: no objects in $OBJDIR (run make first)"
+if [ "${1:-}" = --selftest ]; then
+   tmp=$(mktemp -d)
+   printf '%s\n' 'void use(char*);' \
+      'void planted(void) { char b[5120]; use(b); }' \
+      'void small(void) { char b[512]; use(b); }' > "$tmp/planted.c"
+   (cd "$tmp" && ${CC:-gcc} -O2 -fstack-usage -c planted.c)
+   if out=$(OBJDIR="$tmp" KNOWN=planted.c sh "$0" 2>&1); then
+      echo "FAIL  a 5 KiB frame passed:"; echo "$out"; exit 1
+   fi
+   case $out in
+      *"planted()"*) ;;
+      *) echo "FAIL  the 5 KiB frame was not named:"; echo "$out"; exit 1;;
+   esac
+   case $out in
+      *"small()"*) echo "FAIL  a small frame was named"; exit 1;;
+   esac
+   if OBJDIR="$tmp" KNOWN=absent.c LIMIT=8192 sh "$0" >/dev/null 2>&1; then
+      echo "FAIL  a build without a file it must hold passed"; exit 1
+   fi
+   echo "ok    a planted frame and a missing file both fail"
    exit 0
 fi
 
-# A large frame is built by repeated probes of a page at a time, so the
-# allocation is the sum of the subtractions a function makes, not the
-# largest one.
-for o in $(find "$OBJDIR/gfx" -name '*.o' | sort); do
-   objdump -d --no-show-raw-insn "$o" 2>/dev/null | awk -v obj="$o" -v lim="$limit" '
-      /^[0-9a-f]+ <.*>:/ {
-         if (fn != "" && total > lim)
-            printf "%s %s %d\n", obj, fn, total
-         fn = $2; sub(/^</, "", fn); sub(/>:$/, "", fn)
-         total = 0
-         next
-      }
-      /sub +\$0x[0-9a-f]+,%rsp/ {
-         # The hex is not at a fixed field: the address column shifts
-         # them, so take it out of the line rather than by index.
-         line = $0
-         sub(/^.*sub +\$0x/, "", line)
-         sub(/,%rsp.*$/, "", line)
-         hex = line
-         # mawk has no strtonum(); fold the hex by hand, and ignore the
-         # sign-extended constants an add-by-subtract produces.
-         n = 0; ok = 1
-         for (i = 1; i <= length(hex); i++) {
-            c = substr(hex, i, 1)
-            p = index("0123456789abcdef", c)
-            if (p == 0) { ok = 0; break }
-            n = n * 16 + (p - 1)
-         }
-         if (ok && n < 4194304) total += n
-         next
-      }
-      END {
-         if (fn != "" && total > lim)
-            printf "%s %s %d\n", obj, fn, total
-      }
-   '
-done > /tmp/stack-frame-sweep.$$ || true
-
-echo "== stack frames over $limit bytes =="
-while read -r obj fn size; do
-   [ -n "$fn" ] || continue
-   want=$(awk -v f="$fn" '$1 == f { print $2 }' "$ref" 2>/dev/null)
-   if [ -z "$want" ]; then
-      echo "FAIL  $fn ($size bytes) in $(basename "$obj")"
-      fail=1
-   elif [ "$size" -gt "$want" ]; then
-      echo "FAIL  $fn grew to $size, recorded $want"
-      fail=1
-   else
-      echo "ok    $fn ($size bytes, recorded $want)"
-   fi
-done < /tmp/stack-frame-sweep.$$
-rm -f /tmp/stack-frame-sweep.$$
-
-if [ "$fail" = 1 ]; then
-   echo
-   echo "A function's stack frame is over the ceiling in CODING-GUIDELINES."
-   echo "Move the array off the frame, or record it in $ref with why."
+# file:line:column:function <tab> bytes <tab> kind
+find "$OBJDIR" -name '*.su' -exec cat {} + > "$list" 2>/dev/null || true
+if [ ! -s "$list" ]; then
+   echo "FAIL  no .su files in $OBJDIR: build with HAVE_STACK_USAGE=1"
    exit 1
 fi
-echo "ok    nothing else over $limit bytes"
-exit 0
+for f in $KNOWN; do
+   if ! grep -q "^\(.*/\)\{0,1\}$f:" "$list"; then
+      echo "FAIL  $f was not measured: is it still built here?"
+      exit 1
+   fi
+done
+
+echo "== stack frames over $limit bytes =="
+awk -F '\t' -v lim="$limit" '
+   {
+      total++
+      if ($2 + 0 <= lim)
+         next
+      split($1, at, ":")
+      printf "FAIL  %s:%s: %s() takes %d bytes of stack\n", at[1], at[2], at[4], $2
+      over++
+   }
+   END {
+      if (over) {
+         print ""
+         printf "The limit is %d (CODING-GUIDELINES, Stack size). Move the buffer to the\n", lim
+         print "heap or to a state object, or split the function. How to measure it on"
+         print "your own machine is at the top of stack-frame-sweep.sh."
+         exit 1
+      }
+      printf "ok    none of %d functions\n", total
+   }' "$list"

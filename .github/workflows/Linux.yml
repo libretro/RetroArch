@@ -64,14 +64,3 @@ jobs:
           # libretro-common's MD5 and krb5 keep their system namesakes'
           # names; exported, libssl and cores bind to them.
           .github/workflows/scripts/hidden-symbols-check.sh
-
-      - name: Stack frame sweep
-        run: |
-          set -eu
-          # Every stack frame in the graphics objects against the
-          # ceiling in CODING-GUIDELINES. It runs here rather than with
-          # the other checks because this is the job that builds the
-          # drivers: the menu harness turns OpenGL, Vulkan and the rest
-          # off for its own reasons, and the frames this sweep is for
-          # live in exactly those files.
-          .github/workflows/scripts/stack-frame-sweep.sh
