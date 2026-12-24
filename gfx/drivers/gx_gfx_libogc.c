@@ -857,8 +857,7 @@ static void gx_resize(gx_video_t *gx,
       bool video_soft_filter)
 {
    int gamma;
-   unsigned degrees;
-   Mtx44 m1, m2;
+   Mtx44 m1;
    float top = 1, bottom = -1, left = -1, right = 1;
    int x = 0, y = 0;
    unsigned width                   = VIDEO_SCALE_W(gx->vp.full_dims);
@@ -958,24 +957,21 @@ static void gx_resize(gx_video_t *gx,
    guOrtho(m1, top, bottom, left, right, 0, 1);
    GX_LoadPosMtxImm(m1, GX_PNMTX1);
 
-   switch(gx->orientation)
+   /* Post-multiply the diagonal XY scales by the screen turn.
+    * Translation and depth are unchanged. */
+   switch (gx->orientation)
    {
       case ORIENTATION_VERTICAL:
-         degrees = 90;
+      case ORIENTATION_FLIPPED_ROTATED:
+         m1[0][1] = gx->orientation == ORIENTATION_VERTICAL ? -m1[0][0] : m1[0][0];
+         m1[1][0] = gx->orientation == ORIENTATION_VERTICAL ? m1[1][1] : -m1[1][1];
+         m1[0][0] = m1[1][1] = 0;
          break;
       case ORIENTATION_FLIPPED:
-         degrees = 180;
-         break;
-      case ORIENTATION_FLIPPED_ROTATED:
-         degrees = 270;
-         break;
-      default:
-         degrees = 0;
+         m1[0][0] = -m1[0][0];
+         m1[1][1] = -m1[1][1];
          break;
    }
-   guMtxIdentity(m2);
-   guMtxRotDeg(m2, 'Z', degrees);
-   c_guMtxConcat(m1, m2, m1);
    GX_LoadPosMtxImm(m1, GX_PNMTX0);
 
    init_texture(gx, 4, 4,

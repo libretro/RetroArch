@@ -87,6 +87,7 @@ typedef struct psp1_menu_frame
    /* The GE writes this, so it owns its cache lines rather than
     * sharing them with fields the CPU touches every frame. */
    PspGeContext* context_storage;
+   unsigned tex_dims;
 
    bool active;
 } psp1_menu_frame_t;
@@ -396,6 +397,9 @@ static void *psp_init(const video_info_t *video)
          PSP_FRAME_SLICE_COUNT * sizeof(psp1_sprite_t));
    memset(psp->menu.frame_coords, 0,
          PSP_FRAME_SLICE_COUNT * sizeof(psp1_sprite_t));
+
+   psp_set_screen_coords(psp->menu.frame_coords, 0, 0,
+         SCEGU_SCR_WIDTH, SCEGU_SCR_HEIGHT, 0);
 
    sceKernelDcacheWritebackInvalidateAll();
    psp->frame_coords        = TO_UNCACHED_PTR(psp->frame_coords);
@@ -767,10 +771,6 @@ static void psp_set_texture_frame(void *data, const void *frame, bool rgb32,
    if (!VIDEO_SCALE_H(dims))
       return;
 
-   psp_set_screen_coords(psp->menu.frame_coords, 0, 0,
-         SCEGU_SCR_WIDTH, SCEGU_SCR_HEIGHT, 0);
-   psp_set_tex_coords(psp->menu.frame_coords, VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
-
    sceKernelDcacheWritebackRange(frame, src_stride * VIDEO_SCALE_H(dims) * 2);
 
    /* The menu pushes a texture between frames, so the GE may still be
@@ -783,6 +783,14 @@ static void psp_set_texture_frame(void *data, const void *frame, bool rgb32,
                dest_stride, psp->menu.frame, GU_PSM_4444))
          return;
       rows_at_a_time = true;
+   }
+
+   /* The GE is done with the previous list. Only a new source size
+    * needs stores to the uncached menu vertices. */
+   if (psp->menu.tex_dims != dims)
+   {
+      psp_set_tex_coords(psp->menu.frame_coords, VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
+      psp->menu.tex_dims = dims;
    }
 
    sceGuStart(GU_DIRECT, psp->main_dList);

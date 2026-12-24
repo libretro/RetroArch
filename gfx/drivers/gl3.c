@@ -3366,9 +3366,8 @@ static bool gl3_recreate_fbo(
 /* The unit projection is independent of viewport dimensions. */
 static void gl3_update_rotation(gl3_t *gl)
 {
-   float radians = M_PI * gl->rotation / 180.0f;
-   float cosine  = cosf(radians);
-   float sine    = sinf(radians);
+   float cosine, sine;
+   video_mvp_quarter_turn(gl->rotation / 90, &cosine, &sine);
    video_mvp_affine(gl->mvp_rotated.data, gl->mvp_no_rot.data,
          cosine, -sine, sine, cosine, 0, 0, 0);
    video_mvp_affine(gl->mvp_yflip.data, gl->mvp_no_rot.data,

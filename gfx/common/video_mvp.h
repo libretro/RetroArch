@@ -6,6 +6,14 @@
 
 #define VIDEO_MVP_IDENTITY {{ 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 }}
 
+/* Screen rotations are whole quarter turns. Keep axis-aligned edges exact. */
+static INLINE void video_mvp_quarter_turn(unsigned turn, float *cosine, float *sine)
+{
+   static const float axis[4] = { 1, 0, -1, 0 };
+   *cosine = axis[turn & 3u];
+   *sine   = axis[(turn - 1u) & 3u];
+}
+
 /* All drivers project the unit square with depth bounds [-1, 1]. */
 static INLINE void video_mvp_unit(float *out, int flip_y)
 {

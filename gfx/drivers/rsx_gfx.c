@@ -1480,9 +1480,8 @@ static void rsx_frame_mem_view(rsx_t *gcm, rsx_texture_t *view, int block,
 
 static void rsx_update_rotation(rsx_t *rsx, unsigned rotation)
 {
-   float radians = M_PI * (90 * rotation) / 180.0f;
-   float cosine  = cosf(radians);
-   float sine    = sinf(radians);
+   float cosine, sine;
+   video_mvp_quarter_turn(rotation, &cosine, &sine);
    video_mvp_affine(rsx->mvp_rotated.data, rsx->mvp_no_rot.data,
          cosine, -sine, sine, cosine, 0, 0, 0);
    rsx->mvp = &rsx->mvp_rotated;

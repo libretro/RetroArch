@@ -2355,12 +2355,7 @@ static void gxm_set_rotation(void *data,
    if (!vita)
       return;
 
-   if (rotation)
-   {
-      float rad = rotation * (270 * 0.0174532925f);
-      vita->rotation_cos = cosf(rad);
-      vita->rotation_sin = sinf(rad);
-   }
+   video_mvp_quarter_turn(0u - rotation, &vita->rotation_cos, &vita->rotation_sin);
    vita->rotation      = rotation;
    vita->should_resize = true;
 }

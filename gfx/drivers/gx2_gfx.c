@@ -24,7 +24,7 @@
 
 #include <encodings/utf.h>
 #include <formats/image.h>
-#include <gfx/math/matrix_4x4.h>
+#include "../common/video_mvp.h"
 #include <streams/image_texture_file.h>
 #include <file/file_path.h>
 #include <string/stdstring.h>
@@ -715,7 +715,13 @@ static void gfx_display_wiiu_draw_pipeline(
             sizeof(*wiiu->menu_shader_ubo),
             GX2_UNIFORM_BLOCK_ALIGNMENT);
       /* Keep the GX2 type on the stores for little-endian uniforms. */
-      matrix_4x4_ortho(wiiu->menu_shader_ubo->mvp, 0, 1, 1, 0, -1, 1);
+      memset(&wiiu->menu_shader_ubo->mvp, 0, sizeof(GX2_mat4x4));
+      wiiu->menu_shader_ubo->mvp.data[0]  =  2;
+      wiiu->menu_shader_ubo->mvp.data[5]  = -2;
+      wiiu->menu_shader_ubo->mvp.data[10] = -1;
+      wiiu->menu_shader_ubo->mvp.data[12] = -1;
+      wiiu->menu_shader_ubo->mvp.data[13] =  1;
+      wiiu->menu_shader_ubo->mvp.data[15] =  1;
       wiiu->menu_shader_ubo->OutputSize.width = wiiu->color_buffer.surface.width;
       wiiu->menu_shader_ubo->OutputSize.height = wiiu->color_buffer.surface.height;
       wiiu->menu_shader_ubo->time = 0.0f;
@@ -763,7 +769,9 @@ static bool gx2_bloom_shader(wiiu_video_t *wiiu)
       return false;
    memcpy(wiiu->bloom.ps.program, code, size);
    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_SHADER, wiiu->bloom.ps.program, size);
-   matrix_4x4_identity((*wiiu->bloom.mvp));
+   memset(wiiu->bloom.mvp, 0, sizeof(*wiiu->bloom.mvp));
+   wiiu->bloom.mvp->data[0]  = wiiu->bloom.mvp->data[5] =
+   wiiu->bloom.mvp->data[10] = wiiu->bloom.mvp->data[15] = 1;
    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_UNIFORM_BLOCK,
          wiiu->bloom.mvp, sizeof(*wiiu->bloom.mvp));
    return true;
@@ -1432,9 +1440,8 @@ static void gx2_set_tex_coords(frame_vertex_t *v,
 static void gx2_set_projection(wiiu_video_t *wiiu)
 {
    GX2_mat4x4 *mvp = wiiu->ubo_mvp;
-   float radians   = wiiu->rotation * M_PI_2;
-   float cosine    = cosf(radians);
-   float sine      = sinf(radians);
+   float cosine, sine;
+   video_mvp_quarter_turn(wiiu->rotation, &cosine, &sine);
 
    /* Rotate the Y-flipped unit projection, flattening Z. A float *
     * would lose GX2's scalar storage order on PowerPC. */
@@ -1455,8 +1462,6 @@ static void gx2_update_viewport(wiiu_video_t *wiiu)
          wiiu->color_buffer.surface.height);
    video_driver_update_viewport(&wiiu->vp, wiiu->views.active,
          wiiu->keep_aspect, true);
-
-   gx2_set_projection(wiiu);
 }
 
 static void gx2_set_aspect_ratio(void *data, unsigned aspect_ratio_idx)
@@ -3220,8 +3225,11 @@ static void gx2_set_rotation(void *data,
 
    if (wiiu)
    {
-      wiiu->rotation = rotation;
-      gx2_set_projection(wiiu);
+      if (wiiu->rotation != rotation)
+      {
+         wiiu->rotation = rotation;
+         gx2_set_projection(wiiu);
+      }
       wiiu->should_resize = true;
    }
 }

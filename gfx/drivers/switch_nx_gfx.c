@@ -3520,6 +3520,7 @@ static bool gfx_display_switch_mesh_draw(void *data, unsigned video_dims,
    sw_surf_t *tex     = (sw_surf_t*)texture;
    nxg_t *g           = sw ? (nxg_t*)sw->gpu : NULL;
    nxg_mesh_ubo_t ubo;
+   unsigned ubo_bytes;
    uint64_t iova;
    uint32_t handle, sc[2], *c0, *c;
    float w, h;
@@ -3554,7 +3555,7 @@ static bool gfx_display_switch_mesh_draw(void *data, unsigned video_dims,
    }
    video_mvp_unit_mesh(ubo.mvp.data, mvp, 0);
    memcpy(ubo.tint, tint, sizeof(ubo.tint));
-   memset(ubo.music, 0, sizeof(ubo.music));
+   ubo_bytes = mesh->music ? sizeof(ubo) : sizeof(ubo.mvp) + sizeof(ubo.tint);
    if (mesh->music)
       memcpy(ubo.music, mesh->music, sizeof(ubo.music));
 
@@ -3602,9 +3603,9 @@ static bool gfx_display_switch_mesh_draw(void *data, unsigned video_dims,
    *c++ = (uint32_t)(g->cb3d.iova + NXG_3D_UBO_OFF);
    *c++ = 0;
    *c++ = NXG_HDR(NXG_INLINE, 0, NXG_SUB_3D, NXG_3D_PIPE_NOP);
-   *c++ = NXG_HDR(NXG_NONINCR, sizeof(ubo) / 4, NXG_SUB_3D, NXG_3D_CB_DATA);
-   memcpy(c, &ubo, sizeof(ubo));
-   c   += sizeof(ubo) / 4;
+   *c++ = NXG_HDR(NXG_NONINCR, ubo_bytes / 4, NXG_SUB_3D, NXG_3D_CB_DATA);
+   memcpy(c, &ubo, ubo_bytes);
+   c   += ubo_bytes / 4;
    /* Over the menu's MVP: sent again with its next draw */
    g->mvp3d_valid = false;
    if (mesh->music)

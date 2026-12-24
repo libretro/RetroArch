@@ -1415,9 +1415,8 @@ static bool gl1_extension_listed(const char *exts, const char *name)
 /* The unit projection is independent of viewport dimensions. */
 static void gl1_update_rotation(gl1_t *gl1)
 {
-   float radians = M_PI * gl1->rotation / 180.0f;
-   float cosine  = cosf(radians);
-   float sine    = sinf(radians);
+   float cosine, sine;
+   video_mvp_quarter_turn(gl1->rotation / 90, &cosine, &sine);
    video_mvp_affine(gl1->mvp_rotated.data, gl1->mvp_no_rot.data,
          cosine, -sine, sine, cosine, 0, 0, 0);
    gl1->mvp = &gl1->mvp_rotated;

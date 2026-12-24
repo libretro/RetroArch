@@ -392,9 +392,15 @@ static void ps2_font_render_msg(
          y1 = a->height;
       }
 
-      for (j = y0; j < y1; j++)
-         memcpy(tex8 + (size_t)j * a->width + x0,
-                a->buffer + (size_t)j * a->width + x0, x1 - x0);
+      if (!x0 && x1 == a->width)
+      {
+         size_t offset = (size_t)y0 * a->width;
+         memcpy(tex8 + offset, a->buffer + offset, (size_t)(y1 - y0) * a->width);
+      }
+      else
+         for (j = y0; j < y1; j++)
+            memcpy(tex8 + (size_t)j * a->width + x0,
+                   a->buffer + (size_t)j * a->width + x0, x1 - x0);
 
       gsKit_TexManager_invalidate(ps2->gsGlobal, font->texture);
       font->atlas->dirty = false;

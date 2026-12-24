@@ -1609,7 +1609,6 @@ static bool gfx_display_dk3d_mesh_draw(void *data, unsigned video_dims,
 
    video_mvp_unit_mesh(ubo.mvp.data, mvp, 0);
    memcpy(ubo.tint, tint, sizeof(ubo.tint));
-   memset(ubo.music, 0, sizeof(ubo.music));
    if (mesh->music)
    {
       memcpy(ubo.music, mesh->music, sizeof(ubo.music));
@@ -1633,7 +1632,7 @@ static bool gfx_display_dk3d_mesh_draw(void *data, unsigned video_dims,
    dkCmdBufBindVtxBufferState(cmd, &vb, 1);
    dkCmdBufBindVtxBuffer(cmd, 0, gpu, vbytes);
    dkCmdBufPushConstants(cmd, dk->frames[dk->cur].ubo_gpu, DK3D_UBO_SIZE,
-         0, sizeof(ubo), &ubo);
+         0, mesh->music ? sizeof(ubo) : sizeof(ubo.mvp) + sizeof(ubo.tint), &ubo);
    handle = dkMakeTextureHandle(t ? t->desc : DK3D_DESC_BLANK,
          t ? t->sampler : DK3D_SAMPLER_LINEAR);
    dkCmdBufBindTexture(cmd, mesh->music ? DkStage_Vertex : DkStage_Fragment,

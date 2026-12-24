@@ -856,7 +856,16 @@ static void test_unit_projection(void)
    static const float mesh[16] = {
       1, 2, 3, 0, -4, 5, 6, 1, 7, -8, 9, -2, 10, 11, -12, 0.5f
    };
+   static const float turns[4][2] = {{1,0}, {0,1}, {-1,0}, {0,-1}};
    unsigned flip, i;
+   for (i = 0; i < 4; i++)
+   {
+      float c, s;
+      video_mvp_quarter_turn(i, &c, &s);
+      CHECK(c == turns[i][0] && s == turns[i][1], "quarter turn");
+      video_mvp_quarter_turn(0u - i, &c, &s);
+      CHECK(c == turns[i][0] && s == -turns[i][1], "clockwise turn");
+   }
    for (flip = 0; flip < 2; flip++)
    {
       float projection[16], expected[16], actual[16];
