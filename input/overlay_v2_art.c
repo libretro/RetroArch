@@ -27,12 +27,13 @@ struct overlay_contour_art
 #include "overlay_v2_contours.inc"
 /* Each pixel temporarily stores the crossing bits of its 4x4 samples.
  * Mark only the scanlines spanned by an edge, then resolve in place. */
-static const uint16_t *overlay_art_edges(const uint16_t *recipe,
+static const uint16_t *overlay_art_edges(const uint8_t *points,
+      const uint16_t *recipe,
       uint32_t *pixels, unsigned width, unsigned height, unsigned shift)
 {
    while (*recipe != 65535)
    {
-      const uint8_t *p = contour_points + *recipe++;
+      const uint8_t *p = points + *recipe++;
       unsigned n = *p++;
       const uint8_t *prev = p + (n - 1) * 3;
       for (; n; n--, p += 3)
@@ -117,7 +118,7 @@ static void overlay_art_resolve(struct texture_image *image,
 }
 
 static const char *const primitives[] = {
-   "ring", "thumb", "circle", "square", "rounded-rect"
+   "ring", "thumb", "circle", "square", "rounded-rect", "star-circle"
 };
 
 static bool overlay_art_hex(const char *s, uint32_t *value)
@@ -283,9 +284,26 @@ bool input_overlay_v2_render_art_sized(struct texture_image *image, const char *
       return false;
    if (art)
    {
-      const uint16_t *recipe = overlay_art_edges(art->contours,
+      const uint16_t *recipe = overlay_art_edges(contour_points, art->contours,
             image->pixels, width, height, 0);
-      overlay_art_edges(recipe, image->pixels, width, height, 16);
+      overlay_art_edges(contour_points, recipe, image->pixels, width, height, 16);
+   }
+   else if (!strcmp(style.kind, "star-circle"))
+   {
+      /* Material-style 24-unit disc with a five-point knockout. Toggle
+       * the star in the same coverage layer to keep its centre clear. */
+#define STAR_POINT(x, y) ((x) >> 4), ((((x) & 15) << 4) | ((y) >> 8)), ((y) & 255)
+      static const uint8_t star[] = {
+         10, STAR_POINT(2048, 896), STAR_POINT(2389, 1640),
+         STAR_POINT(3220, 1700), STAR_POINT(2560, 2250),
+         STAR_POINT(2750, 3040), STAR_POINT(2048, 2610),
+         STAR_POINT(1346, 3040), STAR_POINT(1536, 2250),
+         STAR_POINT(876, 1700), STAR_POINT(1707, 1640)
+      };
+#undef STAR_POINT
+      static const uint16_t recipe[] = {0, 65535};
+      overlay_art_box(image->pixels, width, height, 3413, 0, 1);
+      overlay_art_edges(star, recipe, image->pixels, width, height, 0);
    }
    else
    {

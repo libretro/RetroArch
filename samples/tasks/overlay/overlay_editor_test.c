@@ -250,6 +250,17 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_undo() && strstr(overlay_editor_art(added), ".png"));
       REQUIRE(overlay_editor_redo());
    }
+   {
+      struct texture_image badge = {0};
+      REQUIRE(input_overlay_v2_render_art_sized(&badge,
+               "star-circle/ffffffff/ffffffff/0", 192, 192));
+      REQUIRE(!badge.pixels[96 * 192 + 96] && !badge.pixels[96 * 192 + 8]);
+      REQUIRE(badge.pixels[96 * 192 + 24] == 0xffffffffu);
+      REQUIRE(!badge.pixels[60 * 192 + 96] && badge.pixels[60 * 192 + 70]);
+      REQUIRE(overlay_editor_import(&badge, 1, 0, 0, 100, 50, true, &added));
+      REQUIRE(overlay_editor_trace(added));
+      REQUIRE(!strcmp(overlay_editor_art(added), "@shape/star-circle/ffffffff/ffffffff/0"));
+   }
    /* Give the traced artwork a Neo-Retropad face-button chord. */
    for (ticks = 0; ticks < 64; ticks++)
    {
@@ -286,6 +297,7 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_undo() && strstr(overlay_editor_art(0), "overlay-2x1-"));
    REQUIRE(!overlay_editor_trace(0));
    REQUIRE(!overlay_editor_rotate(added));
+   REQUIRE(!strcmp(overlay_editor_art(added), "@shape/star-circle/ffffffff/ffffffff/0"));
    REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_BINDING,
                value, sizeof(value)), "a|b"));
    REQUIRE(!strcmp(overlay_editor_value(14, OVERLAY_EDIT_ANIM_TRIGGER, value, sizeof(value)), "press"));

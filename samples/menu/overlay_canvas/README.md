@@ -22,7 +22,7 @@ selection. Rotation and shape fitting also work on saved PNG artwork.
 | Ctrl+V | Paste an image, a copied image file or copied controls |
 | Ctrl+R | Rotate imported pixels clockwise by a quarter turn |
 | Ctrl+B | Stretch an unbound import to the page and move it behind the controls |
-| Ctrl+T | Try a procedural circle, ring, square or rounded rectangle |
+| Ctrl+T | Try a procedural circle, ring, square, rounded rectangle or circle with a star cutout |
 | Ctrl+Z | Undo the last edit |
 | Ctrl+Y | Redo that edit |
 

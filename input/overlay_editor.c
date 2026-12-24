@@ -1527,7 +1527,8 @@ bool overlay_editor_rotate(unsigned index)
  * bounded grid. Reject multicolour art and poor fits before editing. */
 static bool editor_fit_shape(unsigned index, const struct texture_image *img)
 {
-   static const char *const kinds[] = {"circle", "square", "rounded-rect"};
+   static const char *const kinds[] = {"circle", "square", "rounded-rect", "star-circle"};
+   const unsigned filled = sizeof(kinds) / sizeof(kinds[0]);
    struct overlay_v2_style style;
    char best[64], ref[64], key[64];
    unsigned i, j, total = 0, error, peak = 0;
@@ -1553,13 +1554,13 @@ static bool editor_fit_shape(unsigned index, const struct texture_image *img)
    error = total / 8 + 1;
    best[0] = 0;
    style.stroke = (ink << 8) | peak;
-   for (j = 0; j < 3 + 22; j++)
+   for (j = 0; j < filled + 22; j++)
    {
       unsigned diff = 0;
       struct texture_image candidate = {0};
-      strlcpy(style.kind, j < 3 ? kinds[j] : "ring", sizeof(style.kind));
-      style.fill = j < 3 ? style.stroke : 0;
-      style.width = j < 3 ? 0 : (j - 2) * 2;
+      strlcpy(style.kind, j < filled ? kinds[j] : "ring", sizeof(style.kind));
+      style.fill = j < filled ? style.stroke : 0;
+      style.width = j < filled ? 0 : (j - filled + 1) * 2;
       if (!input_overlay_v2_style_format(&style, ref, sizeof(ref))
             || !input_overlay_v2_render_art_sized(&candidate, ref, 32, 32))
          return false;
