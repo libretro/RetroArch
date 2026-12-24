@@ -5837,6 +5837,12 @@ static void cb_decompressed(retro_task_t *task,
                   input_autoconfigure_reconnect(i);
             }
             break;
+#if defined(__PS3__) && defined(HAVE_OVERLAY)
+         case MENU_ENUM_LABEL_CB_UPDATE_OVERLAYS:
+            /* A game's bezel may have waited for this download */
+            command_event(CMD_EVENT_OVERLAY_INIT, NULL);
+            break;
+#endif
          case MENU_ENUM_LABEL_CB_UPDATE_CORE_INFO_FILES:
             {
                /* Forced: info files just changed on disk. Direct
@@ -6602,7 +6608,15 @@ static int action_ok_download_generic(const char *path,
          path = FILE_PATH_CHEATS_ZIP;
          break;
       case MENU_ENUM_LABEL_CB_UPDATE_OVERLAYS:
+#if defined(__PS3__)
+         /* RetroRSX's bezels, from this version's release: the
+          * packages leave them out */
+         frontend_base = false;
+         strlcpy(s, network_buildbot_url, sizeof(s));
+         path = "bezels.zip";
+#else
          path = FILE_PATH_OVERLAYS_ZIP;
+#endif
          break;
       case MENU_ENUM_LABEL_CB_UPDATE_DATABASES:
          path = FILE_PATH_DATABASE_RDB_ZIP;

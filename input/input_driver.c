@@ -96,6 +96,9 @@
 
 #ifdef HAVE_MENU
 #include "../menu/menu_driver.h"
+#if defined(__PS3__) && defined(HAVE_NETWORKING)
+#include "../menu/menu_cbs.h"
+#endif
 #ifdef HAVE_CORE_SIGNATURES
 #include "../core_trust_runtime.h"
 #endif
@@ -14753,6 +14756,23 @@ void input_overlay_init(void)
       input_overlay_unload();
    else
       input_overlay_deinit();
+
+#if defined(__PS3__) && defined(HAVE_MENU) && defined(HAVE_NETWORKING)
+   /* RetroRSX's bezels are a download (Update Overlays): fetched once
+    * a run when a game's bezel is missing, and loaded once unpacked */
+   if (     !want_osk && strstr(path_overlay, "/overlays/bezels/")
+         && !path_is_valid(path_overlay))
+   {
+      static bool asked = false;
+      if (!asked)
+      {
+         asked = true;
+         command_event(CMD_EVENT_NETWORK_INIT, NULL);
+         action_ok_download_bundle(MENU_ENUM_LABEL_CB_UPDATE_OVERLAYS);
+      }
+      return;
+   }
+#endif
 
    /* Start task */
    task_push_overlay_load_default(
