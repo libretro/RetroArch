@@ -13029,6 +13029,45 @@ static void ps3_lang_pack_use(void)
 }
 #endif
 
+#ifdef __PSL1GHT__
+/* A setting changed in a game outlives it, though the core's default
+ * overrides block saving the config */
+static void setting_keep_past_overrides(rarch_setting_t *setting)
+{
+   char value[64];
+   const char *s = value;
+
+   if (     !setting->name || !*setting->name
+         || (setting->free_flags & SD_FREE_FLAG_PACKED_ANY))
+      return;
+   switch (setting->type)
+   {
+      case ST_BOOL:
+         s = *setting->value.target.boolean ? "true" : "false";
+         break;
+      case ST_INT:
+         snprintf(value, sizeof(value), "%d", *setting->value.target.integer);
+         break;
+      case ST_UINT:
+         snprintf(value, sizeof(value), "%u",
+               *setting->value.target.unsigned_integer);
+         break;
+      case ST_FLOAT:
+         snprintf(value, sizeof(value), "%f",
+               *setting->value.target.fraction);
+         break;
+      case ST_PATH:
+      case ST_STRING:
+      case ST_STRING_OPTIONS:
+         s = setting->value.target.string;
+         break;
+      default:
+         return;
+   }
+   config_keep_past_overrides(setting->name, s);
+}
+#endif
+
 static void general_write_handler(rarch_setting_t *setting)
 {
    int reinit_flags = DRIVERS_CMD_ALL;
@@ -13040,6 +13079,10 @@ static void general_write_handler(rarch_setting_t *setting)
       return;
 
    rarch_cmd                    = write_handler_get_cmd(setting);
+
+#ifdef __PSL1GHT__
+   setting_keep_past_overrides(setting);
+#endif
 
    /* each port's deadzones worked out again: a deadzone setting, or a
     * port's controller, may be what was written (sixteen ports, and
@@ -14253,6 +14296,9 @@ static void frontend_log_level_change_handler(rarch_setting_t *setting)
 {
    if (!setting)
       return;
+#ifdef __PSL1GHT__
+   setting_keep_past_overrides(setting);
+#endif
 
    verbosity_set_log_level(*setting->value.target.unsigned_integer);
 }
@@ -14273,6 +14319,9 @@ static void runahead_change_handler(rarch_setting_t *setting)
 
    if (!setting)
       return;
+#ifdef __PSL1GHT__
+   setting_keep_past_overrides(setting);
+#endif
 
    if (setting->enum_idx == MENU_ENUM_LABEL_RUNAHEAD_MODE)
    {
@@ -14339,6 +14388,9 @@ static void overlay_enable_toggle_change_handler(rarch_setting_t *setting)
    /* Force a re-init to apply updates */
    command_event(CMD_EVENT_OVERLAY_UNLOAD, NULL);
    command_event(CMD_EVENT_OVERLAY_INIT, NULL);
+#ifdef __PSL1GHT__
+   setting_keep_past_overrides(setting);
+#endif
 }
 
 static void overlay_show_mouse_cursor_change_handler(rarch_setting_t *setting)
@@ -14346,6 +14398,9 @@ static void overlay_show_mouse_cursor_change_handler(rarch_setting_t *setting)
    (void)setting;
 
    input_overlay_check_mouse_cursor();
+#ifdef __PSL1GHT__
+   setting_keep_past_overrides(setting);
+#endif
 }
 #endif
 
@@ -14353,11 +14408,17 @@ static void overlay_show_mouse_cursor_change_handler(rarch_setting_t *setting)
 static void achievement_hardcore_mode_write_handler(rarch_setting_t *setting)
 {
    rcheevos_hardcore_enabled_changed();
+#ifdef __PSL1GHT__
+   setting_keep_past_overrides(setting);
+#endif
 }
 
 static void achievement_leaderboard_trackers_enabled_write_handler(rarch_setting_t* setting)
 {
    rcheevos_leaderboard_trackers_visibility_changed();
+#ifdef __PSL1GHT__
+   setting_keep_past_overrides(setting);
+#endif
 }
 
 static size_t setting_get_string_representation_uint_cheevos_visibility_summary(
@@ -14434,6 +14495,9 @@ static size_t setting_get_string_representation_uint_cheevos_appearance_anchor(
 static void cheevos_appearance_write_handler(rarch_setting_t* setting)
 {
    gfx_widgets_update_cheevos_appearance();
+#ifdef __PSL1GHT__
+   setting_keep_past_overrides(setting);
+#endif
 }
 #endif
 #endif

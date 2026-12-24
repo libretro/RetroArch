@@ -1798,6 +1798,13 @@ bool config_load_override_file(const char *path);
  */
 bool config_unload_override(void);
 
+#ifdef __PSL1GHT__
+/* Keeps a setting the user changed while overrides are active. Those
+ * block saving the config, and unloading them reloads it from disk:
+ * config_unload_override() first writes the kept settings to it. */
+void config_keep_past_overrides(const char *key, const char *value);
+#endif
+
 /**
  * config_load_remap:
  *
