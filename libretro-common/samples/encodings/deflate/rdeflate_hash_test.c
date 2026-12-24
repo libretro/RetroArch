@@ -4,8 +4,8 @@
  * computed here bit by bit, for each value of each key byte and for
  * random keys.
  *
- * Without the runtime path (another architecture, an old compiler) or
- * on a CPU without SSE4.2 there is nothing to check, and it says so. */
+ * Check the final partial match word on all architectures, including
+ * builds without the runtime hash. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,12 +24,54 @@ static uint32_t crc32c_word(uint32_t crc, uint32_t v)
    return crc;
 }
 
+/* Exercise every tail alignment at the input limit. Bytes in the
+ * reserved word may agree with the candidate or differ arbitrarily. */
+static int test_match_end(void)
+{
+   struct rdeflate *s = (struct rdeflate*)rdeflate_new(6, 15);
+   uint32_t len, i;
+   int ok = 1;
+   if (!s)
+      return 0;
+   s->nice = RD_MAX_MATCH;
+   memset(s->win, 0x55, sizeof(s->win));
+   for (len = RD_MIN_MATCH; len <= RD_MAX_MATCH && ok; len++)
+   {
+      uint32_t pos = RD_WIN_CAP - len;
+      uint32_t dist = 0;
+      int32_t first = (int32_t)pos - 512;
+      for (i = len - 1; i <= len + 1; i++)
+      {
+         uint32_t got;
+         uint32_t want = i < len ? i : len;
+         if (want < RD_MIN_MATCH)
+            want = 0;
+         s->win[pos + i] ^= 1;
+         got = rd_longest_match(s, pos, first, len, RD_MIN_MATCH - 1, &dist);
+         s->win[pos + i] ^= 1;
+         if (got != want || (got && dist != 512))
+         {
+            printf("FAIL: match length %u, mismatch %u, got %u\n",
+                  (unsigned)len, (unsigned)i, (unsigned)got);
+            ok = 0;
+            break;
+         }
+      }
+   }
+   rdeflate_free(s);
+   return ok;
+}
+
 int main(void)
 {
 #if defined(RD_CRC32_HASH_RUNTIME)
    uint32_t seed = 0x12345678u;
    unsigned i, fails = 0;
 
+#endif
+   if (!test_match_end())
+      return 1;
+#if defined(RD_CRC32_HASH_RUNTIME)
    if (!(cpu_features_get() & RETRO_SIMD_SSE42))
    {
       printf("rdeflate_hash: no SSE4.2 on this CPU, nothing to check\n");

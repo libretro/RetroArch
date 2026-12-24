@@ -2240,6 +2240,9 @@ error:
 
 
 #define RD_WINDOW      32768
+/* Preserve existing block boundaries. The extra word after this input
+ * capacity is reserved for unaligned hash and match loads. */
+#define RD_WIN_CAP     (RD_WINDOW * 2 + 8)
 #define RD_WSIZE       RD_WINDOW
 #define RD_WMASK       (RD_WINDOW - 1)
 #define RD_MIN_MATCH   3
@@ -2276,7 +2279,7 @@ struct rdeflate
 
    /* input history: a linear buffer holding the sliding window + lookahead.
     * We keep it simple: accumulate into `win`, slide when it fills. */
-   uint8_t  win[RD_WINDOW * 2 + 8];  /* +8: over-read margin for word cmp */
+   uint8_t  win[RD_WIN_CAP + 8];  /* +8: over-read margin for word cmp */
    uint32_t win_len;    /* valid bytes in win                              */
    uint32_t pos;        /* current parse position within win               */
    uint32_t block_start;/* start of the not-yet-emitted region             */
@@ -2793,6 +2796,8 @@ static INLINE uint32_t rd_longest_match(struct rdeflate *s, uint32_t pos,
 
    {
       const int32_t *prev = s->prev;   /* hoisted: avoids repeated struct load */
+      if (best_len >= max_len)
+         return 0;
       chain = s->chain;
       /* good_match heuristic (zlib): if we already carry a decent match into
        * this search, spend proportionally less effort looking for a better one.
@@ -2825,12 +2830,12 @@ static INLINE uint32_t rd_longest_match(struct rdeflate *s, uint32_t pos,
              * the XOR (which corresponds to the first byte in memory order on
              * little-endian; on big-endian we take the high end).  This turns a
              * long match compare into ~max_len/8 iterations instead of max_len.
-             * We already know scan[0]==m[0]. */
+             * The final load can extend into the reserved word. Clamp
+             * the result so bytes past the input never count. */
             const uint8_t *sc  = scan;
             const uint8_t *mp  = m;
-            uint32_t lim8 = max_len & ~7u;
             uint32_t l = 0;
-            while (l < lim8)
+            while (l < max_len)
             {
                uint64_t a, b, x;
                memcpy(&a, sc + l, 8);
@@ -2847,13 +2852,10 @@ static INLINE uint32_t rd_longest_match(struct rdeflate *s, uint32_t pos,
                    * nonzero byte */
                   l += compat_ctz_u64(x) >> 3;
 #endif
-                  goto have_len;
+                  break;
                }
                l += 8;
             }
-            while (l < max_len && sc[l] == mp[l])
-               l++;
-have_len:
             if (l > max_len)
                l = max_len;
             if (l > best_len)
@@ -3793,6 +3795,26 @@ static void rd_configure(struct rdeflate *s, int level, int window_bits)
    rd_set_level(s);
 }
 
+static void rd_fill_window(struct rdeflate *s)
+{
+   if (s->in_pos < s->in_size && s->win_len < RD_WIN_CAP)
+   {
+      size_t n = s->in_size - s->in_pos;
+      if (n > RD_WIN_CAP - s->win_len)
+         n = RD_WIN_CAP - s->win_len;
+      memcpy(s->win + s->win_len, s->in + s->in_pos, n);
+      if (s->wrap == RINF_WRAP_ZLIB)
+         s->adler = rd_adler32_update(s->adler, s->in + s->in_pos, n);
+      else if (s->wrap == RINF_WRAP_GZIP)
+      {
+         s->crc      = encoding_crc32(s->crc, s->in + s->in_pos, n);
+         s->total_in += (uint32_t)n;
+      }
+      s->win_len += (uint32_t)n;
+      s->in_pos  += n;
+   }
+}
+
 void *rdeflate_new(int level, int window_bits)
 {
    struct rdeflate *s = (struct rdeflate*)calloc(1, sizeof(*s));
@@ -3817,14 +3839,14 @@ void rdeflate_reset(void *data, int level, int window_bits)
    /* Every stored link is at most hoff plus a position in win.
     * Advance beyond all of them so old chains terminate immediately.
     * Clear both tables only when the offset needs rebasing. */
-   if (s->hoff + (int32_t)sizeof(s->win) > RD_HOFF_REBASE)
+   if (s->hoff + (int32_t)RD_WIN_CAP > RD_HOFF_REBASE)
    {
       memset(s->head, 0, sizeof(s->head));
       memset(s->prev, 0, sizeof(s->prev));
       s->hoff = 1;
    }
    else
-      s->hoff += (int32_t)sizeof(s->win);
+      s->hoff += (int32_t)RD_WIN_CAP;
 
    s->win_len = s->pos = s->block_start = s->strstart = 0;
    s->hash = 0;
@@ -3912,24 +3934,7 @@ int rdeflate_process(void *data, size_t *read, size_t *wrote)
       }
    }
 
-   /* 1) ingest available input into the window */
-   if (s->in_pos < s->in_size)
-   {
-      size_t n = s->in_size - s->in_pos;
-      /* window full: parse what we have */
-      if (s->win_len + n > sizeof(s->win))
-         n = sizeof(s->win) - s->win_len;   
-      memcpy(s->win + s->win_len, s->in + s->in_pos, n);
-      if (s->wrap == RINF_WRAP_ZLIB)
-         s->adler = rd_adler32_update(s->adler, s->in + s->in_pos, n);
-      else if (s->wrap == RINF_WRAP_GZIP)
-      {
-         s->crc      = encoding_crc32(s->crc, s->in + s->in_pos, n);
-         s->total_in += (uint32_t)n;
-      }
-      s->win_len += (uint32_t)n;
-      s->in_pos  += n;
-   }
+   rd_fill_window(s);
 
    /* We only emit once we know the block is complete: either the symbol
     * buffer is full, the window is full, or input has finished.  Past
@@ -3994,22 +3999,7 @@ int rdeflate_process(void *data, size_t *read, size_t *wrote)
          /* top the window back up from any remaining caller input so a
           * single process() call can consume an arbitrarily large input
           * (needed for the one-shot trans_stream_trans_full path). */
-         if (s->in_pos < s->in_size && s->win_len < sizeof(s->win))
-         {
-            size_t n = s->in_size - s->in_pos;
-            if (s->win_len + n > sizeof(s->win))
-               n = sizeof(s->win) - s->win_len;
-            memcpy(s->win + s->win_len, s->in + s->in_pos, n);
-            if (s->wrap == RINF_WRAP_ZLIB)
-               s->adler = rd_adler32_update(s->adler, s->in + s->in_pos, n);
-            else if (s->wrap == RINF_WRAP_GZIP)
-            {
-               s->crc      = encoding_crc32(s->crc, s->in + s->in_pos, n);
-               s->total_in += (uint32_t)n;
-            }
-            s->win_len += (uint32_t)n;
-            s->in_pos  += n;
-         }
+         rd_fill_window(s);
          continue;
       }
 
@@ -4024,7 +4014,7 @@ int rdeflate_process(void *data, size_t *read, size_t *wrote)
             block_ready  = 1;
          /* window full and fully parsed but more input remains: flush a
           * non-final block so we can slide the window and continue. */
-         if (s->win_len >= sizeof(s->win) && s->pos >= s->win_len)
+         if (s->win_len >= RD_WIN_CAP && s->pos >= s->win_len)
             block_ready  = 1;
          if (s->final_in && s->in_pos >= s->in_size && s->pos >= s->win_len)
          {
