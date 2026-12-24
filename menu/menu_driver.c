@@ -5778,6 +5778,7 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
 #ifdef HAVE_ONLINE_UPDATER
       case MENU_ENUM_LABEL_CORE_UPDATER_BUILDBOT_URL:
       case MENU_ENUM_LABEL_BUILDBOT_ASSETS_URL:
+      case MENU_ENUM_LABEL_THUMBNAILS_SERVER_URL:
          return 237;
       case MENU_ENUM_LABEL_CORE_UPDATER_AUTO_EXTRACT_ARCHIVE:
 #ifdef HAVE_ASSET_MOUNTS
