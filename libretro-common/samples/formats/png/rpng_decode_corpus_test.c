@@ -528,6 +528,9 @@ static void pack_pass_row(uint8_t *dst, const struct fmt *f,
          unsigned slot = i % per;
          dst[i / per] |= (uint8_t)(v << (8u - f->depth * (slot + 1u)));
       }
+      /* Padding in one pass must never become a later sample. */
+      if (pw % per)
+         dst[n - 1] |= (uint8_t)((1u << (8 - (pw % per) * f->depth)) - 1);
       return;
    }
    for (i = 0; i < pw; i++)
@@ -797,6 +800,47 @@ static uint32_t expect_pixel_mode(const struct fmt *f,
    return v;
 }
 
+/* Packed Adam7 expansion uses the tail of each destination row.
+ * Keep the logical width distinct from a caller's padded stride. */
+static void check_padded_adam7(const uint8_t *png, size_t len,
+      const uint32_t *want, unsigned width, unsigned height)
+{
+   size_t stride = width + 5;
+   uint32_t *dst = (uint32_t*)malloc(stride * height * sizeof(*dst));
+   uint32_t *data = NULL;
+   rpng_t *r = rpng_alloc();
+   unsigned w = 0, h = 0, x, y;
+   int ret;
+   if (!r || !dst || !rpng_set_buf_ptr(r, (void*)png, len) || !rpng_start(r))
+      goto fail;
+   memset(dst, 0xa5, stride * height * sizeof(*dst));
+   while (rpng_iterate_image(r)) { }
+   if (!rpng_set_output(r, dst, stride))
+      goto fail;
+   rpng_set_want_10bit(r, decode_10bit);
+   do
+   {
+      ret = rpng_process_image(r, (void**)&data, len, &w, &h, decode_rgba != 0);
+   } while (ret == IMAGE_PROCESS_NEXT);
+   if (ret != IMAGE_PROCESS_END || data != dst || w != width || h != height)
+      goto fail;
+   for (y = 0; y < h; y++)
+   {
+      if (memcmp(dst + stride * y, want + (size_t)w * y, w * sizeof(*dst)))
+         goto fail;
+      for (x = w; x < stride; x++)
+         if (dst[stride * y + x] != 0xa5a5a5a5u)
+            goto fail;
+   }
+   goto done;
+fail:
+   printf("FAIL padded Adam7 %ux%u\n", width, height);
+   failures++;
+done:
+   free(dst);
+   rpng_free(r);
+}
+
 static void check_image_mode(const struct fmt *f, unsigned width,
       unsigned height, int ftype, int interlaced)
 {
@@ -838,6 +882,8 @@ static void check_image_mode(const struct fmt *f, unsigned width,
          if (has_key(f) && matches_key(f, x, y))
             want &= (decode_10bit && f->depth == 16 && f->color_type == 2)
                ? 0x3fffffffu : 0x00ffffffu;
+         else if (test_cms && decode_10bit && f->depth == 16 && f->color_type == 2)
+            image_cms_row_2101010(test_cms, &want, 1);
          else if (test_cms)
             image_cms_row(test_cms, &want, 1, decode_rgba != 0);
          if (want != have)
@@ -861,6 +907,8 @@ static void check_image_mode(const struct fmt *f, unsigned width,
       }
       free(streamed);
    }
+   if (interlaced)
+      check_padded_adam7(png, len, got, width, height);
    check_rows(png, len, got, width, height, interlaced,
          decode_10bit && f->depth == 16, f->name, ftype);
    free(png); free(got);
@@ -940,6 +988,16 @@ int main(void)
          }
       printf("%u interlaced combinations checked\n", n);
    }
+
+   /* Every packed-byte remainder and each merge boundary, including
+    * a final even sample with no corresponding odd sample. */
+   for (fi = 0; fi < nfmt; fi++)
+      if (formats[fi].depth < 8)
+         for (wi = 1; wi <= 65; wi++)
+            check_image_mode(&formats[fi], wi, 17, -1, 1);
+   decode_10bit = 1;
+   check_image_mode(&formats[6], 701, 301, 3, 1);
+   decode_10bit = 0;
 
    /* Split the zlib header before the first pixel. Exercise partial
     * input, multiple wraps and a final short fill with every filter. */
@@ -1185,7 +1243,7 @@ int main(void)
          struct image_cms_space sp;
          image_cms_space_srgb(&sp);
          image_cms_space_set_gamma(&sp, 1.0);
-         test_cms = image_cms_new(&sp, 0);
+         test_cms = image_cms_new(&sp, IMAGE_CMS_10BIT);
          if (!test_cms)
             return 1;
          for (fi = 0; fi < 7; fi++)
@@ -1194,6 +1252,16 @@ int main(void)
             check_image_mode(&formats[fi], 47, 17, 2, 1);
             n += 2;
          }
+         for (decode_rgba = 0; decode_rgba < 2; decode_rgba++)
+            for (fi = 0; fi < nfmt; fi++)
+            {
+               check_image_mode(&formats[fi], 1, 17, 4, 1);
+               check_image_mode(&formats[fi], 79, 19, 3, 1);
+            }
+         decode_rgba = 0;
+         decode_10bit = 1;
+         check_image_mode(&formats[6], 79, 19, 3, 1);
+         decode_10bit = 0;
          image_cms_free(test_cms);
          test_cms = NULL;
       }
