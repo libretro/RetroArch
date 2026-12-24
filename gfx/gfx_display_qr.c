@@ -23,7 +23,7 @@ static void gfx_qr_rect(void *ctx, unsigned x, unsigned y,
 unsigned gfx_display_draw_qr(gfx_display_t *display, void *userdata,
       unsigned dims, int x, int y, unsigned limit, const struct rqr_grid *grid)
 {
-   struct gfx_qr_target target = {display, userdata, dims, x, y};
+   struct gfx_qr_target target;
    unsigned width = VIDEO_SCALE_W(dims);
    unsigned height = VIDEO_SCALE_H(dims);
    if (!display || x < 0 || y < 0 || (unsigned)x >= width || (unsigned)y >= height)
@@ -32,5 +32,10 @@ unsigned gfx_display_draw_qr(gfx_display_t *display, void *userdata,
       limit = width - x;
    if (limit > height - y)
       limit = height - y;
+   target.display  = display;
+   target.userdata = userdata;
+   target.dims     = dims;
+   target.x        = x;
+   target.y        = y;
    return rqr_draw(grid, limit, gfx_qr_rect, &target);
 }
