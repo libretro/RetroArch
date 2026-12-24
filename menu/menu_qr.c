@@ -43,7 +43,7 @@ static struct
 #endif
    } work;
    rqr_result_t result;
-   bool ready, decoded;
+   bool ready, decoded, embedded;
 #ifdef MENU_QR_DRAG
    unsigned ticket, dims, side;
 #endif
@@ -104,6 +104,51 @@ bool menu_qr_key(bool down, unsigned code, bool command, bool shift)
    return true;
 }
 
+void menu_qr_close(void)
+{
+   retro_atomic_store_release_int(&qr_active, 0);
+   retro_atomic_store_release_int(&qr_pending, 0);
+}
+
+bool menu_qr_open(size_t (*write_text)(char *, size_t, void *), void *ctx)
+{
+   bool ok = true;
+   if (!retro_atomic_load_acquire_int(&qr_enabled) || menu_qr_active()
+         || !retro_atomic_cas_int(&qr_busy, 0, 1))
+      return false;
+   session.ready = session.decoded = false;
+   session.until = 0;
+   session.embedded = true;
+#ifdef MENU_QR_DRAG
+   session.ticket = 0;
+#endif
+   if (write_text)
+   {
+      rqr_result_t *result = &session.result;
+      result->length = write_text((char*)result->bytes, 2954, ctx);
+      ok = result->length && result->length <= 2953
+            && rqr_encode(&session.grid, &session.work.scratch,
+                  result->bytes, result->length, RQR_LOW);
+      session.ready = session.decoded = ok;
+   }
+   if (ok)
+      retro_atomic_store_release_int(&qr_active, 1);
+   retro_atomic_store_release_int(&qr_busy, 0);
+   return ok;
+}
+
+void menu_qr_request_paste(bool camera)
+{
+   if (menu_qr_active())
+      retro_atomic_cas_int(&qr_pending, 0, camera ? QR_CAMERA : QR_PASTE);
+}
+
+void menu_qr_request_copy_image(void)
+{
+   if (menu_qr_active())
+      retro_atomic_cas_int(&qr_pending, 0, QR_IMAGE);
+}
+
 static bool qr_encode_text(const char *text, size_t length, void *ctx)
 {
    (void)ctx;
@@ -150,6 +195,8 @@ static void qr_received(bool ok)
 #endif
    session.ready = ok;
    session.until = 0;
+   if (ok && session.embedded)
+      return;
    qr_message(ok ? "QR ready. Copy text or Shift+Copy for image."
          : "QR input failed or payload too large.");
 }
@@ -364,6 +411,25 @@ static bool qr_prepare_text(void)
    return session.decoded && qr_is_text(result->bytes, result->length);
 }
 
+bool menu_qr_consume(void (*receive)(char *, void *), void *ctx)
+{
+   bool ready;
+   if (!menu_qr_active() || !retro_atomic_cas_int(&qr_busy, 0, 1))
+      return false;
+   ready = session.embedded && session.ready;
+   if (ready)
+   {
+      rqr_result_t *result = &session.result;
+      bool valid = qr_prepare_text() && result->length <= 2953;
+      session.ready = session.decoded = false;
+      if (valid)
+         result->bytes[result->length] = 0;
+      receive(valid ? (char*)result->bytes : NULL, ctx);
+   }
+   retro_atomic_store_release_int(&qr_busy, 0);
+   return ready;
+}
+
 #ifdef ANDROID
 /* qr_prepare_text has validated the complete UTF-8 payload. One UTF-16
  * unit per input byte is sufficient even for supplementary characters. */
@@ -489,7 +555,8 @@ void menu_qr_draw(struct video_frame_info *info)
       gfx_display_t *disp = disp_get_ptr();
       unsigned w = VIDEO_SCALE_W(info->dims), h = VIDEO_SCALE_H(info->dims);
       unsigned n = session.grid.bytes[0]+8;
-      unsigned side = ((w < h ? w : h)/n)*n;
+      unsigned available = session.embedded ? h * 2 / 3 : h;
+      unsigned side = ((w < available ? w : available)/n)*n;
       if (video->current_video && video->current_video->set_viewport)
          video->current_video->set_viewport(video->data, info->dims, true, false);
       side = gfx_display_draw_qr(disp, info->userdata, info->dims,

@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <streams/image_texture_file.h>
 #include <formats/rpng.h>
+#include <formats/rqr.h>
 #include <string.h>
 #include <compat/strl.h>
 #include <file/config_file.h>
@@ -67,6 +68,14 @@ void input_overlay_reload_preset(void) { activated++; }
    fprintf(stderr, "editor check at %u: %s\n", (unsigned)__LINE__, #expr); \
    return false; } } while (0)
 
+
+static void qr_rect(void *ctx, unsigned x, unsigned y, unsigned w,
+      unsigned h, bool dark)
+{
+   while (h--)
+      memset((uint8_t*)ctx + (y++) * 768 + x, dark ? 0 : 255, w);
+}
+
 static bool overlay_editor_trace(unsigned index)
 {
    char *candidate = overlay_editor_trace_candidate(index);
@@ -89,6 +98,58 @@ bool overlay_editor_test(const char *dir)
    n = overlay_editor_count();
    REQUIRE(n > 14 && overlay_editor_bounds(0, true, &x, &y, &w, &h));
    REQUIRE(overlay_editor_bounds(1, true, &dx, &dy, &dw, &dh));
+   {
+      rqr_grid_t grid, scratch;
+      rqr_result_t result;
+      struct editor_clip_control *pending;
+      char text[2954], summary[100];
+      char bad[] = "RAO1\na,0.5,0.5,rect,0.1,0.1\tBfile.png\n";
+      bool *marks = (bool*)calloc(n, sizeof(*marks));
+      size_t len;
+      float qx, qy, qw, qh;
+      unsigned j;
+      REQUIRE(marks);
+      for (j = 0; j < 5; j++)
+         marks[j] = true;
+      len = overlay_editor_qr_write(text, sizeof(text), 0, marks);
+      REQUIRE(len && rqr_encode(&grid, &scratch, (const uint8_t*)text, len, RQR_LOW));
+      REQUIRE(rqr_decode(&grid, &result) && result.length == len);
+      {
+         static uint8_t pixels[768*768];
+         rqr_image_t image = {0};
+         image.width = image.height = rqr_draw(&grid, 768, qr_rect, pixels);
+         image.pixels = pixels;
+         image.pitch = 768;
+         image.size = sizeof(pixels);
+         image.format = RQR_Y8;
+         REQUIRE(rqr_scan(&image, &result) && result.length == len);
+         REQUIRE(!memcmp(result.bytes, text, len));
+      }
+      result.bytes[len] = 0;
+      pending = overlay_editor_qr_read((char*)result.bytes, summary, sizeof(summary));
+      REQUIRE(pending && overlay_editor_count() == n && strstr(summary, "down"));
+      REQUIRE(overlay_editor_qr_insert(pending, 0.5f, 0.5f, &added) && added == n);
+      overlay_editor_qr_free(pending);
+      REQUIRE(overlay_editor_count() == n + 5);
+      REQUIRE(!strcmp(overlay_editor_art(n+1), overlay_editor_art(1)));
+      REQUIRE(overlay_editor_bounds(n+1, true, &qx, &qy, &qw, &qh));
+      REQUIRE(qy > 0.58f && qy < 0.60f);
+      REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
+      REQUIRE(!overlay_editor_qr_read(bad, summary, sizeof(summary)));
+      text[len - 1] = 0;
+      REQUIRE(!overlay_editor_qr_read(text, summary, sizeof(summary)));
+      REQUIRE(overlay_editor_qr_write(text, sizeof(text), 1, NULL));
+      for (j = 0; j < 32; j++)
+         REQUIRE(strlcat(text, "a,0.5,0.5,rect,0.1,0.1\n", sizeof(text)) < sizeof(text));
+      REQUIRE(!overlay_editor_qr_read(text, summary, sizeof(summary)));
+      REQUIRE(overlay_editor_count() == n);
+      REQUIRE(!overlay_editor_qr_write(text, 20, 1, NULL));
+      memset(marks, 0, n * sizeof(*marks));
+      for (j = 14; j < 18 && j < n; j++)
+         marks[j] = true;
+      REQUIRE(overlay_editor_qr_write(text, sizeof(text), 14, marks));
+      free(marks);
+   }
    overlay_editor_begin_gesture();
    REQUIRE(overlay_editor_place(0, x + 0.02f, y));
    REQUIRE(overlay_editor_place(0, x + 0.03f, y));

@@ -18,7 +18,8 @@ TARGET := overlay_budget_test
 REPO_ROOT         := ../../..
 LIBRETRO_COMM_DIR := $(REPO_ROOT)/libretro-common
 
-SOURCES := overlay_editor_test.c $(REPO_ROOT)/input/overlay_editor.c overlay_budget_test.c \
+SOURCES := $(LIBRETRO_COMM_DIR)/formats/qr/rqr.c $(LIBRETRO_COMM_DIR)/formats/qr/rqr_scan.c \
+           overlay_editor_test.c $(REPO_ROOT)/input/overlay_editor.c overlay_budget_test.c \
            $(REPO_ROOT)/input/overlay_v2_builtin.c \
            $(REPO_ROOT)/input/overlay_v2_art.c \
            $(REPO_ROOT)/tasks/task_overlay.c \
@@ -48,7 +49,7 @@ SOURCES := overlay_editor_test.c $(REPO_ROOT)/input/overlay_editor.c overlay_bud
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
-CFLAGS  += -Wall -std=gnu99 -g1 -DHAVE_THREADS -DHAVE_OVERLAY -DHAVE_RPNG \
+CFLAGS  += -Wall -std=gnu99 -g1 -DHAVE_THREADS -DHAVE_RQR -DHAVE_OVERLAY -DHAVE_RPNG \
            -I$(LIBRETRO_COMM_DIR)/include -I$(REPO_ROOT)
 LDFLAGS += -lpthread -lm
 

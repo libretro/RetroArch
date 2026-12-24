@@ -42451,6 +42451,50 @@ MSG_HASH(
    "LED Opacity"
    )
 MSG_HASH(
+   MSG_OVERLAY_QR_OPTIONS,
+   "QR Code..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_QR_SHARE,
+   "Share Selection via QR"
+   )
+MSG_HASH(
+   MSG_OVERLAY_QR_IMPORT,
+   "Import from QR"
+   )
+MSG_HASH(
+   MSG_OVERLAY_QR_PASTE,
+   "Paste QR"
+   )
+MSG_HASH(
+   MSG_OVERLAY_QR_SCAN,
+   "Scan Camera"
+   )
+MSG_HASH(
+   MSG_OVERLAY_QR_COPY,
+   "Copy QR Image"
+   )
+MSG_HASH(
+   MSG_OVERLAY_QR_INSERT,
+   "Insert Controls"
+   )
+MSG_HASH(
+   MSG_OVERLAY_QR_CLOSE,
+   "Close"
+   )
+MSG_HASH(
+   MSG_OVERLAY_QR_HELP,
+   "Paste or drop a QR image, or scan an open camera preview."
+   )
+MSG_HASH(
+   MSG_OVERLAY_QR_INVALID,
+   "No supported procedural selection found."
+   )
+MSG_HASH(
+   MSG_OVERLAY_QR_FAILED,
+   "Unable to share. Select fewer controls or use supported procedural artwork."
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_TRACE_ORIGINAL,
    "Original"
    )

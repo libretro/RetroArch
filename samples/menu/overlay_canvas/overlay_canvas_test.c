@@ -360,12 +360,93 @@ static struct menu_state menu;
 
 struct menu_state *menu_state_get_ptr(void) { return &menu; }
 
+#ifdef HAVE_RQR
+#define QR_ROWS 1
+static bool qr_open, qr_ready;
+static unsigned qr_added;
+static char qr_sample[32];
+bool menu_qr_active(void) { return qr_open; }
+bool menu_qr_open(size_t (*write_text)(char *, size_t, void *), void *ctx)
+{
+   assert(!qr_open);
+   if (write_text)
+      assert(write_text(qr_sample, sizeof(qr_sample), ctx));
+   return qr_open = true;
+}
+void menu_qr_close(void) { qr_open = false; }
+void menu_qr_request_copy_image(void) { assert(qr_open); }
+void menu_qr_request_paste(bool camera) { qr_ready = true; }
+bool menu_qr_consume(void (*receive)(char *, void *), void *ctx)
+{
+   if (!qr_ready)
+      return false;
+   qr_ready = false;
+   receive(qr_sample, ctx);
+   return true;
+}
+size_t overlay_editor_qr_write(char *dst, size_t cap, unsigned i, const bool *marks)
+{
+   assert(i == 1 && !marks);
+   return snprintf(dst, cap, "selection");
+}
+struct editor_clip_control { int unused; };
+static struct editor_clip_control pending;
+struct editor_clip_control *overlay_editor_qr_read(char *text, char *summary, size_t cap)
+{
+   assert(!strcmp(text, "selection"));
+   snprintf(summary, cap, "a");
+   return &pending;
+}
+void overlay_editor_qr_free(struct editor_clip_control *p) { assert(!p || p == &pending); }
+bool overlay_editor_qr_insert(struct editor_clip_control *p, float x, float y, unsigned *index)
+{
+   assert(p == &pending && x == 0.5f && y == 0.5f);
+   qr_added++;
+   *index = 1;
+   return true;
+}
+
+static void check_qr_actions(unsigned dims)
+{
+   unsigned before = qr_added, i;
+   int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+   for (i = 0; i < 3; i++)
+   {
+      unsigned j;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+      for (j = 0; j < 7; j++)
+         point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(overlay_canvas.context.qr_options);
+      if (i)
+         point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(qr_open && overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      if (i)
+      {
+         point(&menu, dims, w / 2, h - 4, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+         assert(!qr_open && overlay_canvas.qr.mode == CANVAS_QR_CONFIRM);
+         assert(qr_added == before && overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      }
+      if (i == 2)
+         point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(!qr_open && !overlay_canvas.qr.mode && !overlay_canvas.pending_qr);
+   }
+   assert(qr_added == before + 1);
+}
+#else
+#define QR_ROWS 0
+#endif
+
 static void choose_first_action(unsigned dims, bool target)
 {
    struct canvas_panel panel;
    int x, y;
    overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
-   assert(panel.count == (target ? 8u : 7u));
+   assert(panel.count == (target ? 8u : 7u) + QR_ROWS);
    x = panel.x + panel.w / 2;
    y = panel.y + panel.row / 2;
    point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
@@ -381,13 +462,13 @@ static void check_panel_size(void)
    int corner;
    ctx.target = true;
    overlay_canvas_panel(VIDEO_SCALE_PACK(3840, 2160), &ctx, &panel);
-   assert(panel.count == 7 && panel.w <= 800 && panel.row <= 120);
+   assert(panel.count == 7 + QR_ROWS && panel.w <= 800 && panel.row <= 120);
    assert(panel.x + panel.w / 2 == 3360 && panel.y == 180);
    ctx.history = ctx.preview = ctx.discard = true;
    overlay_canvas_panel(VIDEO_SCALE_PACK(800, 360), &ctx, &panel);
-   assert(panel.row >= 33 && panel.y + 10 * panel.row <= 360);
+   assert(panel.row >= 330 / (10 + QR_ROWS) && panel.y + (10 + QR_ROWS) * panel.row <= 360);
    overlay_canvas_panel(VIDEO_SCALE_PACK(360, 800), &ctx, &panel);
-   assert(panel.row >= 44 && panel.y + 10 * panel.row == 800);
+   assert(panel.row >= 44 && panel.y + (10 + QR_ROWS) * panel.row == 800);
    ctx.at_pointer = true;
    for (corner = 0; corner < 4; corner++)
    {
@@ -488,7 +569,7 @@ static void check_context_menu(unsigned dims)
    assert(overlay_canvas_choice(&overlay_canvas.context, 3) == MSG_OVERLAY_EDIT_ADD_LED);
    assert(overlay_canvas_choice(&overlay_canvas.context, 5) == MSG_OVERLAY_EDIT_SAVE);
    assert(overlay_canvas_choice(&overlay_canvas.context, 6) == MSG_OVERLAY_EDIT_SAVE_COPY);
-   assert(overlay_canvas_choice(&overlay_canvas.context, 7) == MSG_OVERLAY_EDIT_TEST);
+   assert(overlay_canvas_choice(&overlay_canvas.context, 7 + QR_ROWS) == MSG_OVERLAY_EDIT_TEST);
    overlay_canvas_input(&menu, MENU_ACTION_NOOP, dims);
    point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
    assert(overlay_canvas.context.open);
@@ -496,6 +577,9 @@ static void check_context_menu(unsigned dims)
    point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
    assert(!overlay_canvas.context.open && suspended);
 
+#ifdef HAVE_RQR
+   check_qr_actions(dims);
+#endif
    /* A raster selection offers tracing just after Copy. A poor match
     * leaves the image available for another attempt via Ctrl+T. */
    assert(!overlay_canvas.context.trace);

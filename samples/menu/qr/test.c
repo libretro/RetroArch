@@ -193,6 +193,20 @@ static void test_drag(video_frame_info_t *info, const char *payload)
    key(RETROK_v, false);
 }
 
+static size_t test_write(char *dst, size_t cap, void *ctx)
+{
+   size_t n = strlen((const char*)ctx);
+   assert(n < cap);
+   memcpy(dst, ctx, n);
+   return n;
+}
+
+static void test_receive(char *value, void *ctx)
+{
+   assert(value && !strcmp(value, (const char*)ctx));
+   value[0] = 0;
+}
+
 int main(void)
 {
    static video_frame_info_t info;
@@ -259,6 +273,25 @@ int main(void)
    assert(copies == 4 && !strcmp(copied, payload));
    key(RETROK_k, true);
    assert(!menu_qr_active());
+   {
+      char selection[] = "RAO1\na,0.5,0.5,rect,0.1,0.1\tB@shape/circle\n";
+      assert(menu_qr_open(test_write, selection));
+      assert(!menu_qr_open(NULL, NULL));
+      menu_qr_request_copy_image();
+      menu_qr_poll();
+      menu_qr_close();
+      assert(menu_qr_open(NULL, NULL));
+      assert(!menu_qr_consume(test_receive, selection));
+      menu_qr_request_paste(false);
+      menu_qr_poll();
+      assert(menu_qr_consume(test_receive, selection));
+      assert(!menu_qr_consume(test_receive, selection));
+      menu_qr_request_paste(true);
+      menu_qr_poll();
+      menu_qr_preview(dib, side, side, side*4, false);
+      assert(menu_qr_consume(test_receive, selection));
+      menu_qr_close();
+   }
    menu_qr_enable(false);
    assert(!menu_qr_key(true, RETROK_k, true, true));
    return 0;

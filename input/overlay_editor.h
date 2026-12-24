@@ -49,6 +49,17 @@ bool overlay_editor_redo(void);
 bool overlay_editor_discard(void);
 bool overlay_editor_copy_selection(const bool *selected, unsigned count);
 bool overlay_editor_copy(unsigned index);
+#ifdef HAVE_RQR
+struct editor_clip_control;
+size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
+      const bool *marked);
+/* Consumes mutable text in place. The returned selection owns its fields. */
+struct editor_clip_control *overlay_editor_qr_read(char *text, char *summary,
+      size_t capacity);
+void overlay_editor_qr_free(struct editor_clip_control *selection);
+bool overlay_editor_qr_insert(struct editor_clip_control *selection,
+      float x, float y, unsigned *index);
+#endif
 bool overlay_editor_paste(float x, float y, unsigned *new_index);
 bool overlay_editor_add_led_at(float x, float y, unsigned *new_index);
 bool overlay_editor_add_at(float x, float y, unsigned *new_index);

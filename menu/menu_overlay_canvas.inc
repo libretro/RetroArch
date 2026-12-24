@@ -74,6 +74,9 @@ struct canvas_context
    unsigned focus;
    uint32_t anchor;
    bool at_pointer, open, target, trace, preview, confirm_discard, history, redo, discard;
+#ifdef HAVE_RQR
+   bool qr_options;
+#endif
 };
 
 struct canvas_panel
@@ -82,9 +85,23 @@ struct canvas_panel
    unsigned count;
 };
 
+#ifdef HAVE_RQR
+#include "menu_qr.h"
+enum canvas_qr_mode { CANVAS_QR_NONE, CANVAS_QR_SHARE, CANVAS_QR_IMPORT, CANVAS_QR_CONFIRM };
+struct canvas_qr_view
+{
+   enum canvas_qr_mode mode;
+   unsigned focus;
+   char summary[96];
+};
+#endif
+
 struct canvas_frame
 {
    struct canvas_context context;
+#ifdef HAVE_RQR
+   struct canvas_qr_view qr;
+#endif
    struct canvas_bank *bank;
    struct canvas_control *controls;
    struct canvas_control comparison;
@@ -98,8 +115,14 @@ struct canvas_frame
 static struct
 {
    struct canvas_context context;
+#ifdef HAVE_RQR
+   struct canvas_qr_view qr;
+#endif
    struct canvas_preview *comparison;
    char *candidate;
+#ifdef HAVE_RQR
+   struct editor_clip_control *pending_qr;
+#endif
    bool apply;
    retro_time_t touch_start;
    uint32_t touch_pos;
@@ -162,6 +185,19 @@ static void overlay_canvas_end_comparison(void)
    overlay_canvas.choosing = false;
 }
 
+#ifdef HAVE_RQR
+static void overlay_canvas_qr_end(void)
+{
+   if (overlay_canvas.qr.mode == CANVAS_QR_SHARE ||
+         overlay_canvas.qr.mode == CANVAS_QR_IMPORT)
+      menu_qr_close();
+   overlay_editor_qr_free(overlay_canvas.pending_qr);
+   overlay_canvas.pending_qr = NULL;
+   memset(&overlay_canvas.qr, 0, sizeof(overlay_canvas.qr));
+   overlay_canvas.choosing = false;
+}
+#endif
+
 static void overlay_canvas_close(void)
 {
    if (overlay_canvas.selection)
@@ -169,6 +205,9 @@ static void overlay_canvas_close(void)
    retro_atomic_fetch_and_int(&canvas_visible, ~1);
    overlay_canvas_stop_drag();
    overlay_canvas.context.open = false;
+#ifdef HAVE_RQR
+   overlay_canvas_qr_end();
+#endif
    overlay_canvas_end_comparison();
    overlay_canvas.marquee = false;
    overlay_canvas.selection = NULL;
@@ -257,6 +296,9 @@ static void overlay_canvas_publish(void)
    frame->geometry_revision = bank->geometry_revision;
    frame->aspect = overlay_editor_aspect();
    frame->context = overlay_canvas.context;
+#ifdef HAVE_RQR
+   frame->qr = overlay_canvas.qr;
+#endif
    frame->apply = overlay_canvas.apply;
    frame->comparison.texture = 0;
    frame->comparison.software = NULL;
@@ -755,6 +797,10 @@ static void overlay_canvas_drop(struct menu_state *menu_st,
    struct canvas_view view;
    float x = 0.5f, y = 0.5f;
    overlay_canvas_view(dims, overlay_editor_aspect(), &view);
+#ifdef HAVE_RQR
+   if (overlay_canvas.qr.mode)
+      return;
+#endif
    if (overlay_canvas.comparison || view.w <= 0 || view.h <= 0
          || !VIDEO_SCALE_W(window) || !VIDEO_SCALE_H(window))
       return;
@@ -808,6 +854,9 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    int rows = 5 + ctx->trace + (ctx->target ? 2 : 0) + ctx->history
          + (ctx->target && ctx->preview) + ctx->discard;
    int height;
+#ifdef HAVE_RQR
+   rows++;
+#endif
    /* Keep finger-sized rows on small screens without scaling the
     * whitespace to a fixed fraction of a desktop or TV display. */
    panel->row = MAX(44, sheet ? w / 9 : MIN(w, h) / 20);
@@ -833,6 +882,13 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    }
    /* Keep Cancel under the original Discard row even near an edge. */
    panel->count = ctx->confirm_discard ? 2 : rows;
+#ifdef HAVE_RQR
+   if (ctx->qr_options)
+   {
+      panel->count = 3;
+      panel->y += height - 3 * panel->row;
+   }
+#endif
    if (ctx->confirm_discard)
       panel->y += height - 2 * panel->row;
 }
@@ -846,6 +902,11 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
       MSG_OVERLAY_EDIT_SAVE, MSG_OVERLAY_EDIT_SAVE_COPY,
       MSG_OVERLAY_EDIT_TEST, MSG_OVERLAY_EDIT_DISCARD
    };
+#ifdef HAVE_RQR
+   if (ctx->qr_options)
+      return !focus ? MSG_OVERLAY_QR_SHARE : focus == 1
+            ? MSG_OVERLAY_QR_IMPORT : MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
+#endif
    if (ctx->confirm_discard)
       return focus ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL : MSG_OVERLAY_EDIT_DISCARD;
    if (ctx->trace && focus)
@@ -858,6 +919,12 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
       focus += 2;
    if (focus >= 5 && !ctx->history)
       focus++;
+#ifdef HAVE_RQR
+   if (focus == 8)
+      return ctx->target ? MSG_OVERLAY_QR_OPTIONS : MSG_OVERLAY_QR_IMPORT;
+   if (focus > 8)
+      focus--;
+#endif
    if (focus == 8 && (!ctx->target || !ctx->preview))
       return MSG_OVERLAY_EDIT_DISCARD;
    if (ctx->redo && choices[focus] == MSG_OVERLAY_EDIT_UNDO)
@@ -910,6 +977,14 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
    {
       enum msg_hash_enums choice = overlay_canvas_choice(ctx, ctx->focus);
       overlay_canvas.choosing = false;
+#ifdef HAVE_RQR
+      if (!dismiss && choice == MSG_OVERLAY_QR_OPTIONS)
+      {
+         ctx->qr_options = true;
+         ctx->focus = 0;
+         return MSG_UNKNOWN;
+      }
+#endif
       if (!dismiss && choice == MSG_OVERLAY_EDIT_DISCARD && !ctx->confirm_discard)
       {
          /* Keep Cancel under the original bottom row in portrait. */
@@ -978,6 +1053,10 @@ static bool overlay_canvas_compare(unsigned index, const struct canvas_view *vie
 }
 #endif
 
+#ifdef HAVE_RQR
+#include "menu_overlay_qr.inc"
+#endif
+
 static void overlay_canvas_input(struct menu_state *menu_st,
       enum menu_action action, unsigned dims)
 {
@@ -1025,6 +1104,14 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas.press_dims = dims;
    if (overlay_canvas.choosing && overlay_canvas.press_dims != dims)
       overlay_canvas.choosing = false;
+#ifdef HAVE_RQR
+   if (overlay_canvas.qr.mode)
+   {
+      overlay_canvas.delete_held = delete_down;
+      overlay_canvas_qr_input(menu_st, action, dims, down, right, pointer_x, pointer_y);
+      return;
+   }
+#endif
 #ifdef HAVE_RPNG
    if (overlay_canvas.comparison)
    {
@@ -1098,6 +1185,13 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          return;
       x = ctx->x;
       y = ctx->y;
+#ifdef HAVE_RQR
+      if (choice == MSG_OVERLAY_QR_SHARE || choice == MSG_OVERLAY_QR_IMPORT)
+      {
+         overlay_canvas_qr_open(choice == MSG_OVERLAY_QR_SHARE);
+         return;
+      }
+#endif
       if (choice == MSG_OVERLAY_EDIT_SAVE || choice == MSG_OVERLAY_EDIT_SAVE_COPY)
       {
          overlay_canvas_save(choice == MSG_OVERLAY_EDIT_SAVE_COPY);
@@ -1179,6 +1273,9 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       ctx->at_pointer = right && menu_st->input_state.pointer.type == MENU_POINTER_MOUSE;
       ctx->anchor = hw->pos;
       ctx->confirm_discard = false;
+#ifdef HAVE_RQR
+      ctx->qr_options = false;
+#endif
       ctx->open = true;
       ctx->target = !overlay_canvas.bank->empty_box;
       ctx->redo = overlay_editor_can_redo();
@@ -1537,6 +1634,13 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
    bar = view.bar;
    if ((int)h <= bar || w < 1)
       return;
+#ifdef HAVE_RQR
+   if (frame->qr.mode)
+   {
+      overlay_canvas_qr_draw(ctx, dims, rect, label, &frame->qr);
+      return;
+   }
+#endif
    if (frame->comparison.preview && frame->selected < n)
    {
       static const float full[4] = {0, 0, 1, 1};

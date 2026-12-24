@@ -1333,25 +1333,16 @@ static bool editor_append_control(const struct editor_clip_control *c, unsigned 
    return true;
 }
 
-bool overlay_editor_paste(float x, float y, unsigned *new_index)
+static bool editor_insert_clip(struct editor_clip_control *clip,
+      float x, float y, unsigned *new_index)
 {
    struct editor_clip_control *c;
    unsigned first = overlay_editor_count(), n = first, serial = 0;
    float left = 400, right = -400, top = 400, bottom = -400, cx, cy;
    char key[64], value[32];
-#ifdef HAVE_MENU
-   if (!editor_clip_local || !editor_clipboard)
-   {
-      char *text = frontend_clipboard_get_text();
-      bool parsed = text && editor_parse_clip(text);
-      free(text);
-      if (!parsed)
-         return false;
-   }
-#endif
-   if (!editor_doc || editor_saving || !editor_clipboard || !(x >= 0 && x <= 1 && y >= 0 && y <= 1))
+   if (!editor_doc || editor_saving || !clip || !(x >= 0 && x <= 1 && y >= 0 && y <= 1))
       return false;
-   for (c = editor_clipboard; c; c = c->next)
+   for (c = clip; c; c = c->next)
    {
       if (n++ >= 65535 || !editor_clip_center(c, &cx, &cy))
          return false;
@@ -1368,15 +1359,15 @@ bool overlay_editor_paste(float x, float y, unsigned *new_index)
    y = MAX(-top, MIN(1-bottom, y - (top+bottom)*0.5f));
    editor_start_change();
    n = first;
-   for (c = editor_clipboard; c; c = c->next, n++)
+   for (c = clip; c; c = c->next, n++)
    {
       char group[64] = {0};
       const char *source = editor_clip_field(c, "_group");
-      if (editor_clipboard->next && *source)
+      if (clip->next && *source)
       {
          const struct editor_clip_control *prior;
          unsigned j = first;
-         for (prior = editor_clipboard; prior != c; prior = prior->next, j++)
+         for (prior = clip; prior != c; prior = prior->next, j++)
             if (!strcmp(editor_clip_field(prior, "_group"), source))
                break;
          if (prior != c)
@@ -1406,6 +1397,25 @@ bool overlay_editor_paste(float x, float y, unsigned *new_index)
       *new_index = first;
    return true;
 }
+
+bool overlay_editor_paste(float x, float y, unsigned *new_index)
+{
+#ifdef HAVE_MENU
+   if (!editor_clip_local || !editor_clipboard)
+   {
+      char *text = frontend_clipboard_get_text();
+      bool parsed = text && editor_parse_clip(text);
+      free(text);
+      if (!parsed)
+         return false;
+   }
+#endif
+   return editor_insert_clip(editor_clipboard, x, y, new_index);
+}
+
+#ifdef HAVE_RQR
+#include "overlay_editor_qr.inc"
+#endif
 
 #ifdef HAVE_RPNG
 static const char *editor_stage_image(struct texture_image *img)

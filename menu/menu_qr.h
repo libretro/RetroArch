@@ -12,6 +12,13 @@ void menu_qr_enable(bool enabled);
 bool menu_qr_active(void);
 bool menu_qr_key(bool down, unsigned code, bool command, bool shift);
 void menu_qr_poll(void);
+/* A menu client can lend a writer or consume a scan under the session
+ * lock. Neither callback may retain the buffer or re-enter the session. */
+bool menu_qr_open(size_t (*write_text)(char *, size_t, void *), void *ctx);
+void menu_qr_close(void);
+bool menu_qr_consume(void (*receive)(char *, void *), void *ctx);
+void menu_qr_request_paste(bool camera);
+void menu_qr_request_copy_image(void);
 void menu_qr_draw(struct video_frame_info *info);
 
 #ifdef __APPLE__

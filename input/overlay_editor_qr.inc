@@ -1,0 +1,239 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* RAO1: one normalized descriptor per line followed by tab-separated
+ * fields. The letter tags are stable wire IDs. Never read arbitrary
+ * config keys, paths or directives from a scanned symbol. */
+#define EDITOR_QR_TAG "RAO1\n"
+#define EDITOR_QR_MAX 32
+static const char *const editor_qr_fields[] = {
+   "", "_overlay", "_group", "_visual_scale_x", "_visual_scale_y",
+   "_reach_x", "_reach_y", "_reach_left", "_reach_right", "_reach_up",
+   "_reach_down", "_anim_trigger", "_anim_ms", "_anim_scale", "_anim_opacity",
+   "_range_mod", "_range_mod_exclusive", "_exclusive", "_movable",
+   "_saturate_pct", "_led"
+};
+
+static bool editor_qr_number(const char *s, double max, bool positive)
+{
+   char *end;
+   double v;
+   if (!*s || strlen(s) > 32 || s[strspn(s, "0123456789.")])
+      return false;
+   v = rstrtod(s, &end);
+   return !*end && v <= max && (positive ? v > 0 : v >= 0);
+}
+
+static bool editor_qr_binding(const char *s, size_t len)
+{
+   static const char *const names[] = {
+      "nul", "a", "b", "x", "y", "up", "down", "left", "right",
+      "l", "r", "l2", "r2", "l3", "r3", "start", "select",
+      "dpad_area", "abxy_area", "analog_left", "analog_right",
+      "menu_toggle", "toggle_fast_forward", "overlay_next"
+   };
+   const char *end = s + len;
+   if (!len || len > 64 || end[-1] == '|')
+      return false;
+   while (s < end)
+   {
+      unsigned i;
+      const char *sep = (const char*)memchr(s, '|', end - s);
+      size_t n = (sep ? sep : end) - s;
+      for (i = 0; i < ARRAY_SIZE(names); i++)
+         if (strlen(names[i]) == n && !memcmp(s, names[i], n))
+            break;
+      if (i == ARRAY_SIZE(names))
+         return false;
+      if (!sep)
+         break;
+      s = sep + 1;
+   }
+   return true;
+}
+
+static bool editor_qr_valid(unsigned id, const char *s)
+{
+   if (!*s || strpbrk(s, "\t\r\n\""))
+      return false;
+   switch (id)
+   {
+      case 0:
+      {
+         unsigned i;
+         const char *p = strchr(s, ',');
+         if (!p || !editor_qr_binding(s, p - s))
+            return false;
+         for (i = 1; i <= 5; i++)
+         {
+            char part[32];
+            size_t n = strcspn(++p, ",");
+            if (!n || n >= sizeof(part) || (i == 5) != (p[n] == 0))
+               return false;
+            memcpy(part, p, n);
+            part[n] = 0;
+            if (i == 3 ? (strcmp(part, "rect") && strcmp(part, "radial"))
+                  : !editor_qr_number(part, 1, i > 3))
+               return false;
+            p += n;
+         }
+         return true;
+      }
+      case 1:
+      {
+         uint32_t tile[32 * 32];
+         return !strncmp(s, "@shape/", 7) && input_overlay_v2_render_tile(tile, s);
+      }
+      case 2:
+         return strlen(s) <= 63 &&
+               !s[strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")];
+      case 11:
+         return !strcmp(s, "press") || !strcmp(s, "loop") || !strcmp(s, "off");
+      case 12:
+      case 20:
+         return !s[strspn(s, "0123456789")]
+               && editor_qr_number(s, id == 12 ? 60000 : MAX_LEDS, true);
+      case 16:
+      case 17:
+      case 18:
+         return !strcmp(s, "true") || !strcmp(s, "false");
+      default:
+         return editor_qr_number(s, id == 19 ? 100 : 16, id == 3 || id == 4);
+   }
+}
+
+size_t overlay_editor_qr_write(char *out, size_t cap, unsigned index,
+      const bool *marked)
+{
+   unsigned i, n = overlay_editor_count(), count = 0, visible = 0;
+   size_t used = sizeof(EDITOR_QR_TAG) - 1;
+   if (!out || cap <= used || !editor_doc || editor_saving)
+      return 0;
+   memcpy(out, EDITOR_QR_TAG, used);
+   for (i = 0; i < n; i++)
+   {
+      const char *desc, *type, *comma;
+      float v[4];
+      unsigned j, units[4];
+      int len;
+      if (marked ? !marked[i] : i != index)
+         continue;
+      desc = editor_desc(i, "");
+      type = editor_component(desc, 3);
+      comma = strchr(desc, ',');
+      if (++count > EDITOR_QR_MAX || !type || !comma || !strchr(type, ',')
+            || !editor_qr_binding(desc, comma - desc)
+            || !overlay_editor_bounds(i, false, v, v+1, v+2, v+3))
+         return 0;
+      for (j = 0; j < 4; j++)
+      {
+         if (!(v[j] >= 0 && v[j] <= 1))
+            return 0;
+         units[j] = (unsigned)(v[j] * 1000000.0 + 0.5);
+      }
+      /* Integer formatting keeps the decimal point independent of locale. */
+      len = snprintf(out + used, cap - used,
+            "%.*s,%u.%06u,%u.%06u,%.*s,%u.%06u,%u.%06u",
+            (int)(comma - desc), desc, units[0]/1000000, units[0]%1000000,
+            units[1]/1000000, units[1]%1000000, (int)strcspn(type, ","), type,
+            units[2]/1000000, units[2]%1000000, units[3]/1000000, units[3]%1000000);
+      if (len <= 0 || (size_t)len >= cap - used || !editor_qr_valid(0, out + used))
+         return 0;
+      used += len;
+      for (j = 1; j < ARRAY_SIZE(editor_qr_fields); j++)
+      {
+         const char *value = editor_desc(i, editor_qr_fields[j]);
+         size_t size;
+         if (!*value)
+            continue;
+         size = strlen(value);
+         if (size + 3 >= cap - used || !editor_qr_valid(j, value))
+            return 0;
+         if (j == 1)
+            visible++;
+         out[used++] = '\t';
+         out[used++] = 'A' + j;
+         memcpy(out + used, value, size);
+         used += size;
+      }
+      if (cap - used < 2)
+         return 0;
+      out[used++] = '\n';
+   }
+   out[used] = 0;
+   return visible ? used : 0;
+}
+
+struct editor_clip_control *overlay_editor_qr_read(char *text,
+      char *summary, size_t capacity)
+{
+   struct editor_clip_control *head = NULL, **tail = &head;
+   unsigned count = 0, visible = 0;
+   if (!text || strncmp(text, EDITOR_QR_TAG, sizeof(EDITOR_QR_TAG)-1)
+         || strlen(text) > 2953 || !summary || !capacity)
+      return NULL;
+   text += sizeof(EDITOR_QR_TAG)-1;
+   *summary = 0;
+   while (*text)
+   {
+      char *end = strchr(text, '\n'), *field = text;
+      unsigned id = 0;
+      struct editor_clip_control *c;
+      if (!end || ++count > EDITOR_QR_MAX)
+         goto fail;
+      *end = 0;
+      text = end + 1;
+      c = (struct editor_clip_control*)calloc(1, sizeof(*c));
+      if (!c)
+         goto fail;
+      *tail = c;
+      tail = &c->next;
+      for (;;)
+      {
+         struct overlay_editor_change *f;
+         const char *key = editor_qr_fields[id];
+         char *next = strchr(field, '\t');
+         if (next)
+            *next++ = 0;
+         if (!editor_qr_valid(id, field))
+            goto fail;
+         if (!id)
+         {
+            size_t used = strlen(summary);
+            snprintf(summary + used, capacity - used, "%s%.*s",
+                  used ? ", " : "", (int)strcspn(field, ","), field);
+         }
+         if (id == 1)
+            visible++;
+         f = (struct overlay_editor_change*)malloc(sizeof(*f) + strlen(key));
+         if (!f)
+            goto fail;
+         strcpy(f->key, key);
+         f->value = strdup(field);
+         f->next = c->fields;
+         c->fields = f;
+         if (!f->value)
+            goto fail;
+         if (!next)
+            break;
+         if (*next <= (int)('A' + id) || *next >= (int)('A' + ARRAY_SIZE(editor_qr_fields)))
+            goto fail;
+         id = *next - 'A';
+         field = next + 1;
+      }
+   }
+   if (visible)
+      return head;
+fail:
+   editor_free_clip(head);
+   return NULL;
+}
+
+void overlay_editor_qr_free(struct editor_clip_control *selection)
+{
+   editor_free_clip(selection);
+}
+
+bool overlay_editor_qr_insert(struct editor_clip_control *selection,
+      float x, float y, unsigned *index)
+{
+   return editor_insert_clip(selection, x, y, index);
+}

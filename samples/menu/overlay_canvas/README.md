@@ -66,3 +66,18 @@ files beside the preset. Procedural shapes are stored directly in the preset.
 Image tools require PNG support. File drops require a frontend with menu drop
 support. A drop accepts up to 32 files. Each image can contain up to 16 Mi
 pixels, with 32 Mi pixels available for distinct staged images in a session.
+
+## Sharing procedural controls
+
+With HAVE_RQR enabled, select one or more controls and open **QR Code...**
+in the canvas menu. Choose **Share Selection via QR** to display the code
+or **Copy QR Image** from that screen to put it on the clipboard.
+
+On the receiving device, choose **Import from QR**. Paste or drop the QR
+image, or scan an already open camera preview. Review the bindings and
+choose **Insert Controls**. Close cancels the import. The controls keep
+their relative positions and a single Undo removes the entire import.
+
+A selection must fit in one QR code (up to 2,953 bytes and 32 controls).
+Include at least one visible procedural shape. Raster images and external
+files cannot be transferred this way.
