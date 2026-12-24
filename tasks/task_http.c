@@ -71,9 +71,13 @@ struct http_handle
    size_t error_body_len;
    /* Resume of an interrupted sink download (see task_http_resume()).
     * validator is the first response's strong ETag or Last-Modified,
-    * owned; sink_written is the file's length so far; attempt_base is
-    * where the current attempt started writing. */
-   char    *validator;
+    * borrowed until the first retry. sink_written is the file length
+    * so far; attempt_base is where this attempt started writing. */
+   union
+   {
+      const char *borrowed;
+      char *owned;
+   } validator;
    uint64_t sink_written;
    uint64_t attempt_base;
    uint64_t expected_total;    /* 0: unknown */
@@ -85,7 +89,6 @@ struct http_handle
    bool sink_failed;
    bool writing_file;          /* response accepted for this attempt */
    bool error_response;        /* this response is an error, not the file */
-   bool resumable;             /* the first response allows a Range resume */
    /* Full URL in the handle's tail storage. The duplicate finder needs
     * the untruncated key until the task retires, even after sink close. */
    char *connection_url;
@@ -228,11 +231,7 @@ static TASK_HTTP_NOINLINE bool task_http_attempt_begin(http_handle_t *http)
       const char *v      = (etag && strncmp(etag, "W/", 2)) ? etag : lm;
       if (     status == 200 && ranges && !strncmp(ranges, "bytes", 5)
             && v && *v && !strpbrk(v, "\r\n"))
-      {
-         free(http->validator);
-         if ((http->validator = strdup(v)))
-            http->resumable = true;
-      }
+         http->validator.borrowed = v;
       if (len && !task_http_parse_u64(&len, &http->expected_total))
          http->expected_total = 0;
       http->error_response = (status < 200 || status > 299);
@@ -314,7 +313,7 @@ static bool task_http_resume(http_handle_t *http, uint8_t flg)
    if (     !http->sink_file || http->sink_failed || http->error
          || (flg & RETRO_TASK_FLG_CANCELLED)
          || !http->handle || net_http_status(http->handle) >= 0
-         || !http->resumable || !http->connection_url
+         || (!http->resumes && !http->validator.borrowed) || !http->connection_url
          || http->resumes >= TASK_HTTP_MAX_RESUMES
          || http->sink_written <= http->attempt_base
          || (http->expected_total && http->sink_written >= http->expected_total))
@@ -322,9 +321,21 @@ static bool task_http_resume(http_handle_t *http, uint8_t flg)
 
    if (!(conn = net_http_connection_new(http->connection_url, "GET", NULL)))
       return false;
+   /* Preserve the original If-Range across deletion of the first
+    * response. Later partial responses need not repeat it. */
+   if (!http->resumes)
+   {
+      char *copy = strdup(http->validator.borrowed);
+      if (!copy)
+      {
+         net_http_connection_free(conn);
+         return false;
+      }
+      http->validator.owned = copy;
+   }
    task_http_u64_str(offset, http->sink_written);
    snprintf(headers, sizeof(headers), "Range: bytes=%s-\r\nIf-Range: %s\r\n",
-         offset, http->validator);
+         offset, http->validator.owned);
    net_http_connection_set_headers(conn, headers);
    net_http_connection_set_sink_spans_sized(conn, task_http_file_sink_spans, http);
 
@@ -654,7 +665,8 @@ static void task_http_transfer_cleanup(retro_task_t *task)
        * including a resume's fresh connection. */
       if (http->connection.handle)
          net_http_connection_free(http->connection.handle);
-      free(http->validator);
+      if (http->resumes)
+         free(http->validator.owned);
       free(http->error_body);
    }
 }
@@ -835,7 +847,6 @@ error:
    if (http)
    {
       task_http_sink_close(http, false);
-      free(http->validator);
       free(t);
    }
 

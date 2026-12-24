@@ -598,6 +598,8 @@ int main(void)
    remove(g_path);
 
    run("dropped twice, resumed twice", s_twice, 3);
+   CHECK(!strcmp(g_ifrange[1], "\"v1\"") && !strcmp(g_ifrange[2], "\"v1\""),
+         "two resumes: If-Range values %s and %s", g_ifrange[1], g_ifrange[2]);
    len = file_matches(1, &ok);
    CHECK(!g_obs.had_error && len == (long)BODY_LEN && ok && nreqs() == 3
          && !strcmp(g_range[1], "bytes=200000-")
