@@ -610,7 +610,7 @@ enum pl_thumb_step
 
 /* One state of the pass; @b is the step's share of the window. */
 static enum pl_thumb_step pl_thumb_step(retro_task_t *task,
-      pl_thumb_handle_t *pl_thumb, nbio_budget_t *b)
+      pl_thumb_handle_t *pl_thumb, nbio_budget_t *b, size_t *last_entry)
 {
    enum playlist_thumbnail_name_flags next_flag = PLAYLIST_THUMBNAIL_FLAG_INVALID;
 
@@ -669,13 +669,7 @@ static enum pl_thumb_step pl_thumb_step(retro_task_t *task,
          if (gfx_thumbnail_set_content_playlist(
                   pl_thumb->thumbnail_path_data, pl_thumb->playlist, pl_thumb->list_index))
          {
-            /* Update progress display */
-            task_free_title(task);
-            if (*pl_thumb->thumbnail_path_data->content_label)
-               task_set_title(task, strdup(pl_thumb->thumbnail_path_data->content_label));
-            else
-               task_set_title(task, strdup(""));
-            task_set_progress(task, (pl_thumb->list_index * 100) / pl_thumb->list_size);
+            *last_entry = pl_thumb->list_index;
 
             /* Start iterating over thumbnail type */
             pl_thumb->type_idx  = 1;
@@ -736,7 +730,6 @@ static enum pl_thumb_step pl_thumb_step(retro_task_t *task,
          break;
       case PL_THUMB_END:
       default:
-         task_set_progress(task, 100);
          goto task_finished;
    }
 
@@ -751,6 +744,7 @@ static void task_pl_thumbnail_download_handler(retro_task_t *task)
    uint8_t flg;
    nbio_budget_t b;
    enum pl_thumb_step r;
+   size_t last_entry = SIZE_MAX;
    pl_thumb_handle_t *pl_thumb = NULL;
 
    if (!task)
@@ -775,10 +769,34 @@ static void task_pl_thumbnail_download_handler(retro_task_t *task)
    task_nbio_slice_open(&b);
    do
    {
-      r = pl_thumb_step(task, pl_thumb, &b);
+      r = pl_thumb_step(task, pl_thumb, &b, &last_entry);
    } while (   r == PL_THUMB_STEP_ON
             && !pl_thumb->http_task
             && pl_thumb_within_budget(&b));
+
+   /* Publish only the last valid entry in this slice. Its label stays
+    * in the path data until another entry is tried. Advancing past
+    * it by more than one means a broken row overwrote that buffer. */
+   if (last_entry != SIZE_MAX)
+   {
+      gfx_thumbnail_path_data_t *paths = pl_thumb->thumbnail_path_data;
+      if ((pl_thumb->list_index - last_entry <= 1
+               || gfx_thumbnail_set_content_playlist(paths,
+                     pl_thumb->playlist, last_entry))
+            && (!task->title || strcmp(task->title, paths->content_label)))
+      {
+         char *title = strdup(paths->content_label);
+         if (title)
+         {
+            task_free_title(task);
+            task_set_title(task, title);
+         }
+      }
+   }
+   if (r == PL_THUMB_STEP_DONE && pl_thumb->status == PL_THUMB_END)
+      task_set_progress(task, 100);
+   else if (last_entry != SIZE_MAX)
+      task_set_progress(task, (last_entry * 100) / pl_thumb->list_size);
    task_nbio_slice_close(&b);
    if (r != PL_THUMB_STEP_DONE)
       return;

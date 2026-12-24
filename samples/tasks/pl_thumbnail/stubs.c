@@ -30,8 +30,16 @@ bool gfx_thumbnail_set_content_playlist(gfx_thumbnail_path_data_t *path_data,
       playlist_t *playlist, size_t idx)
 {
    (void)playlist;
-   (void)idx;
-   memcpy(path_data->content_label, "Entry", sizeof("Entry"));
+   /* The batched lane ends with a broken row that clears the label. */
+   if (idx == 999)
+   {
+      path_data->content_label[0] = '\0';
+      return false;
+   }
+   if (idx == 998)
+      memcpy(path_data->content_label, "Last", sizeof("Last"));
+   else
+      memcpy(path_data->content_label, "Entry", sizeof("Entry"));
    return stub_thumbnails_resolve;
 }
 void gfx_thumbnail_dir_config_capture(gfx_thumbnail_dir_config_t *cfg)

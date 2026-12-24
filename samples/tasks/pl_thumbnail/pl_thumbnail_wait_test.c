@@ -125,7 +125,14 @@ bool path_is_valid(const char *path)
 bool path_mkdir(const char *dir) { (void)dir; return true; }
 void net_http_urlencode_full(char *dst, const char *src, size_t len)
 { strlcpy(dst, src, len); }
-void task_window_progress_cb(retro_task_t *task) { (void)task; }
+static bool saw_last_entry;
+void task_window_progress_cb(retro_task_t *task)
+{
+   if ((task_get_flags(task) & RETRO_TASK_FLG_FINISHED)
+         && task_get_progress(task) == 100 && task->title
+         && !strcmp(task->title, "Last"))
+      saw_last_entry = true;
+}
 
 static retro_atomic_int_t playlists_freed;
 playlist_parse_t *playlist_parse_begin(const playlist_config_t *config)
@@ -402,6 +409,7 @@ static void lane_batched(void)
    stub_thumbnails_resolve = false;
    CHECK(retro_atomic_load_acquire_int(&transfers_pushed) == 0,
          "%d transfers", retro_atomic_load_acquire_int(&transfers_pushed));
+   CHECK(saw_last_entry, "broken final row lost the last valid title");
    /* One a step was 1 + 5 a entry */
    CHECK(ticks < 200, "1000 entries took %u steps", ticks);
    if (failures == had)
