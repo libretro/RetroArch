@@ -770,7 +770,7 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    bool sheet = h > w && !ctx->at_pointer;
    int bar = overlay_canvas_bar(h);
-   int rows = 3 + (ctx->target ? 2 : 0) + ctx->history
+   int rows = 4 + (ctx->target ? 2 : 0) + ctx->history
          + (ctx->target && ctx->preview) + ctx->discard;
    int height;
    /* Keep finger-sized rows on small screens without scaling the
@@ -793,7 +793,7 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    }
    else
    {
-      panel->x = sheet ? 0 : MIN(w - panel->w, 5 * w / 6 - panel->w / 2);
+      panel->x = sheet ? 0 : MIN(w - panel->w, 7 * w / 8 - panel->w / 2);
       panel->y = sheet ? h - height : bar;
    }
    /* Keep Cancel under the original Discard row even near an edge. */
@@ -807,7 +807,8 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
    static const enum msg_hash_enums choices[] = {
       MSG_OVERLAY_EDIT_COPY, MSG_OVERLAY_EDIT_REMOVE,
       MSG_OVERLAY_EDIT_ADD, MSG_OVERLAY_EDIT_PASTE, MSG_OVERLAY_EDIT_UNDO,
-      MSG_OVERLAY_EDIT_SAVE_COPY, MSG_OVERLAY_EDIT_TEST, MSG_OVERLAY_EDIT_DISCARD
+      MSG_OVERLAY_EDIT_SAVE, MSG_OVERLAY_EDIT_SAVE_COPY,
+      MSG_OVERLAY_EDIT_TEST, MSG_OVERLAY_EDIT_DISCARD
    };
    if (ctx->confirm_discard)
       return focus ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL : MSG_OVERLAY_EDIT_DISCARD;
@@ -815,7 +816,7 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
       focus += 2;
    if (focus >= 4 && !ctx->history)
       focus++;
-   if (focus == 6 && (!ctx->target || !ctx->preview))
+   if (focus == 7 && (!ctx->target || !ctx->preview))
       return MSG_OVERLAY_EDIT_DISCARD;
    if (ctx->redo && choices[focus] == MSG_OVERLAY_EDIT_UNDO)
       return MSG_OVERLAY_EDIT_REDO;
@@ -881,6 +882,15 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
    return MSG_UNKNOWN;
 }
 
+static void overlay_canvas_save(bool copy)
+{
+   bool ok = copy ? overlay_editor_save_copy() : overlay_editor_save();
+   const char *msg = msg_hash_to_str(ok
+         ? MSG_OVERLAY_EDIT_SAVING : MSG_OVERLAY_EDIT_ERROR);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 120, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+}
+
 static void overlay_canvas_input(struct menu_state *menu_st,
       enum menu_action action, unsigned dims)
 {
@@ -938,12 +948,9 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          return;
       x = ctx->x;
       y = ctx->y;
-      if (choice == MSG_OVERLAY_EDIT_SAVE_COPY)
+      if (choice == MSG_OVERLAY_EDIT_SAVE || choice == MSG_OVERLAY_EDIT_SAVE_COPY)
       {
-         const char *msg = msg_hash_to_str(overlay_editor_save_copy()
-               ? MSG_OVERLAY_EDIT_SAVING : MSG_OVERLAY_EDIT_ERROR);
-         runloop_msg_queue_push(msg, strlen(msg), 1, 120, true, NULL,
-               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         overlay_canvas_save(choice == MSG_OVERLAY_EDIT_SAVE_COPY);
          return;
       }
       if (choice == MSG_OVERLAY_EDIT_ADD)
@@ -994,7 +1001,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    if (right && touch)
       action = MENU_ACTION_CANCEL;
    if ((right && !touch) || held || action == MENU_ACTION_SEARCH ||
-         (toolbar_down && pointer_x >= (int)w * 2 / 3))
+         (toolbar_down && pointer_x >= (int)w * 3 / 4))
    {
       float cx, cy, rw, rh;
       overlay_canvas_stop_drag();
@@ -1067,8 +1074,14 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       return;
    }
    overlay_canvas.delete_held = delete_down;
+   if (toolbar_down && pointer_x >= (int)w / 2 && pointer_x < (int)w * 3 / 4)
+   {
+      overlay_canvas.pressed = true;
+      overlay_canvas_save(false);
+      return;
+   }
    if (action == MENU_ACTION_INFO || (toolbar_down
-            && pointer_x >= (int)w / 3 && pointer_x < (int)w * 2 / 3))
+            && pointer_x >= (int)w / 4 && pointer_x < (int)w / 2))
    {
       overlay_canvas.light = !overlay_canvas.light;
       overlay_canvas.bank->refresh = true;
@@ -1081,7 +1094,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas.pressed = down;
    }
    if (action == MENU_ACTION_CANCEL
-         || (toolbar_down && pointer_x < (int)w / 3))
+         || (toolbar_down && pointer_x < (int)w / 4))
    {
       overlay_canvas_close();
       menu_st->input_state.select_inhibit = true;
@@ -1354,10 +1367,23 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
    rect(ctx, dims, view.x, view.y, view.w, view.h,
          frame->light ? 0xffe6e2d7u : 0xff191e24u);
    rect(ctx, dims, 0, 0, w, bar, 0xff343c47);
-   label(ctx, dims, w / 6, bar / 2, bar, "<", 0xffffffff);
-   label(ctx, dims, 5 * w / 6, bar / 2, bar, "...", 0xffffffff);
-   rect(ctx, dims, w / 2 - bar / 4, bar / 4, bar / 2, bar / 2, 0xffe6e2d7);
-   rect(ctx, dims, w / 2, bar / 4, bar / 4, bar / 2, 0xff191e24);
+   label(ctx, dims, w / 8, bar / 2, bar, "<", 0xffffffff);
+   label(ctx, dims, 7 * w / 8, bar / 2, bar, "...", 0xffffffff);
+   rect(ctx, dims, 3 * w / 8 - bar / 4, bar / 4, bar / 2, bar / 2, 0xffe6e2d7);
+   rect(ctx, dims, 3 * w / 8, bar / 4, bar / 4, bar / 2, 0xff191e24);
+   /* Floppy disk, using the same primitives on software and GPU menus. */
+   if (w >= 40)
+   {
+      int size = MIN(bar / 2, (int)w / 5);
+      int left = 5 * w / 8 - size / 2;
+      int top  = (bar - size) / 2;
+      int unit = MAX(1, size / 8);
+      rect(ctx, dims, left, top, size, size, 0xffffffff);
+      rect(ctx, dims, left + unit, top, 5 * unit, 3 * unit, 0xff343c47);
+      rect(ctx, dims, left + 4 * unit, top, unit, 2 * unit, 0xffffffff);
+      rect(ctx, dims, left + unit, top + size - 4 * unit,
+            size - 2 * unit, 3 * unit, 0xff343c47);
+   }
    w = view.w;
    h = view.h;
    for (i = 0; i < n; i++)

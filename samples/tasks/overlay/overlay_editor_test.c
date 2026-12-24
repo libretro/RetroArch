@@ -266,6 +266,14 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(activated == 1 && encoded == 1);
    strlcpy(saved, settings.paths.path_overlay, sizeof(saved));
    REQUIRE(path_is_valid(saved));
+   /* The first save makes the built-in editable. The next one must
+    * update that same preset, without duplicating its artwork. */
+   REQUIRE(overlay_editor_adjust(14, OVERLAY_EDIT_ANIM_MS, 1));
+   REQUIRE(overlay_editor_save());
+   for (ticks = 0; activated < 2 && ticks < 1000; ticks++)
+      task_queue_check();
+   REQUIRE(activated == 2 && encoded == 1);
+   REQUIRE(!strcmp(saved, settings.paths.path_overlay));
    saved_doc = config_file_new_from_path_to_string(saved);
    REQUIRE(saved_doc);
    overlay_editor_close();
@@ -287,7 +295,7 @@ bool overlay_editor_test(const char *dir)
    input_state.overlay_ptr = &pack;
    REQUIRE(overlay_editor_open());
    REQUIRE(!strcmp(overlay_editor_value(14, OVERLAY_EDIT_ANIM_TRIGGER, value, sizeof(value)), "press"));
-   REQUIRE(!strcmp(overlay_editor_value(14, OVERLAY_EDIT_ANIM_MS, value, sizeof(value)), "175 ms"));
+   REQUIRE(!strcmp(overlay_editor_value(14, OVERLAY_EDIT_ANIM_MS, value, sizeof(value)), "200 ms"));
    REQUIRE(overlay_editor_bounds(14, true, &x, &y, &w, &h) && w > 0.089f && w < 0.091f);
    REQUIRE(!strcmp(overlay_editor_value(14, OVERLAY_EDIT_DISPLAY, value, sizeof(value)),
             "secondary"));

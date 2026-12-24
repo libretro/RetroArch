@@ -159,6 +159,14 @@ bool overlay_editor_add_at(float x, float y, unsigned *index)
 }
 
 static bool saving;
+static unsigned saves;
+bool overlay_editor_save(void)
+{
+   assert(!saving);
+   saves++;
+   saving = true;
+   return true;
+}
 bool overlay_editor_busy(void) { return saving; }
 bool overlay_editor_save_copy(void)
 {
@@ -350,7 +358,7 @@ static void choose_first_action(unsigned dims, bool target)
    struct canvas_panel panel;
    int x, y;
    overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
-   assert(panel.count == (target ? 6u : 5u));
+   assert(panel.count == (target ? 7u : 6u));
    x = panel.x + panel.w / 2;
    y = panel.y + panel.row / 2;
    point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
@@ -366,13 +374,13 @@ static void check_panel_size(void)
    int corner;
    ctx.target = true;
    overlay_canvas_panel(VIDEO_SCALE_PACK(3840, 2160), &ctx, &panel);
-   assert(panel.count == 5 && panel.w <= 800 && panel.row <= 120);
-   assert(panel.x + panel.w / 2 == 3200 && panel.y == 180);
+   assert(panel.count == 6 && panel.w <= 800 && panel.row <= 120);
+   assert(panel.x + panel.w / 2 == 3360 && panel.y == 180);
    ctx.history = ctx.preview = ctx.discard = true;
    overlay_canvas_panel(VIDEO_SCALE_PACK(800, 360), &ctx, &panel);
-   assert(panel.row >= 40 && panel.y + 8 * panel.row <= 360);
+   assert(panel.row >= 36 && panel.y + 9 * panel.row <= 360);
    overlay_canvas_panel(VIDEO_SCALE_PACK(360, 800), &ctx, &panel);
-   assert(panel.row >= 44 && panel.y + 8 * panel.row == 800);
+   assert(panel.row >= 44 && panel.y + 9 * panel.row == 800);
    ctx.at_pointer = true;
    for (corner = 0; corner < 4; corner++)
    {
@@ -419,8 +427,9 @@ static void check_context_menu(unsigned dims)
    overlay_canvas_input(&menu, MENU_ACTION_NOOP, dims);
    assert(overlay_canvas.context.open && selected == 1);
    assert(overlay_canvas.context.at_pointer);
-   assert(overlay_canvas_choice(&overlay_canvas.context, 4) == MSG_OVERLAY_EDIT_SAVE_COPY);
-   assert(overlay_canvas_choice(&overlay_canvas.context, 5) == MSG_OVERLAY_EDIT_TEST);
+   assert(overlay_canvas_choice(&overlay_canvas.context, 4) == MSG_OVERLAY_EDIT_SAVE);
+   assert(overlay_canvas_choice(&overlay_canvas.context, 5) == MSG_OVERLAY_EDIT_SAVE_COPY);
+   assert(overlay_canvas_choice(&overlay_canvas.context, 6) == MSG_OVERLAY_EDIT_TEST);
    overlay_canvas_input(&menu, MENU_ACTION_NOOP, dims);
    point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
    assert(overlay_canvas.context.open);
@@ -453,8 +462,19 @@ static void check_context_menu(unsigned dims)
    assert(begins == gestures + 1 && ends == begins);
 
    edited = true;
+   saves = 0;
+   /* A held disk press saves in place once, even after the task finishes. */
+   x = VIDEO_SCALE_W(dims) * 5 / 8;
+   y = view.bar / 2;
+   point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+   assert(saving && saves == 1 && suspended && !overlay_canvas.context.open);
+   saving = false;
+   point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+   assert(saves == 1 && !saving);
+
    /* The toolbar also works without waiting for a long press. */
-   x = VIDEO_SCALE_W(dims) * 5 / 6;
+   x = VIDEO_SCALE_W(dims) * 7 / 8;
    y = view.bar / 2;
    point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
    point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
@@ -535,10 +555,10 @@ static void check_context_menu(unsigned dims)
    }
    /* Save a copy without leaving the canvas or editing a lent document. */
    point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
-   for (x = 0; x < 5; x++)
+   for (x = 0; x < 6; x++)
       point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
-   assert(saving && suspended && !overlay_canvas.context.open);
+   assert(saving && saves == 1 && suspended && !overlay_canvas.context.open);
    point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
    assert(!overlay_canvas.context.open && selected == 2);
    saving = false;
