@@ -965,6 +965,13 @@ int main(void)
       }
       free(png);
    }
+   /* Direct callback pairs overwrite the previous predictor with
+    * their second row. Include a single pixel and changes in parity. */
+   for (wi = 1; wi <= 17; wi++)
+   {
+      check_image_mode(&formats[13], wi, 67, -1, 0);
+      check_image_mode(&formats[13], wi, 66, 4, 0);
+   }
    /* One-fill grayscale rings share the output. Exercise the final
     * predictor and paired rows with fragmented input near the limit. */
    for (fi = 0; fi <= 4; fi++)
