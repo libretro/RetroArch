@@ -163,6 +163,16 @@ struct shader_pass
 
 #define D3D_PI 3.14159265358979323846264338327
 
+/* What becomes of a parameter in COMPAT_IN_VERTEX or COMPAT_IN_FRAGMENT */
+enum d3d9_hlsl_macro_param
+{
+   D3D9_HLSL_PARAM_END = 0,
+   D3D9_HLSL_PARAM_KEEP,    /* stays in the #define */
+   D3D9_HLSL_PARAM_UNIFORM, /* a uniform, declared globally instead */
+   D3D9_HLSL_PARAM_STATIC   /* a vertex shader's struct without semantics,
+                               declared globally as a dummy */
+};
+
 typedef struct d3d9_hlsl_renderchain
 {
    unsigned pixel_size;
@@ -4389,6 +4399,70 @@ static char *d3d9_hlsl_decompose_struct_samplers(const char *source)
    return out;
 }
 
+/* The next of a macro's comma-separated parameters from @vp: its text as
+ * @decl, borrowed from the source and without 'uniform' for a global. */
+static enum d3d9_hlsl_macro_param d3d9_hlsl_next_macro_param(
+      const char **vp, const char *end, bool is_vertex,
+      const char **decl, size_t *len)
+{
+   while (*vp < end)
+   {
+      const char *ds, *tk;
+      const char *start = *vp;
+      const char *stop;
+      bool has_colon    = false;
+      bool is_uniform   = false;
+
+      while (*vp < end && **vp != ',')
+      {
+         if (**vp == ':')
+            has_colon = true;
+         (*vp)++;
+      }
+      stop = *vp;
+      if (*vp < end)
+         (*vp)++; /* skip comma */
+
+      while (start < stop && (*start == ' ' || *start == '\t'))
+         start++;
+      while (stop > start && (stop[-1] == ' ' || stop[-1] == '\t'))
+         stop--;
+      if (stop <= start)
+         continue;
+
+      *decl = start;
+      *len  = (size_t)(stop - start);
+      if (has_colon)
+         return D3D9_HLSL_PARAM_KEEP;
+
+      ds = start;
+      if (strncmp(ds, "uniform", 7) == 0 && !d3d9_hlsl_is_ident_char(ds[7]))
+      {
+         is_uniform = true;
+         ds += 7;
+         while (*ds == ' ' || *ds == '\t')
+            ds++;
+      }
+
+      /* A type and a name; a single token may be another macro */
+      tk = ds;
+      while (tk < stop && d3d9_hlsl_is_ident_char(*tk))
+         tk++;
+      while (tk < stop && (*tk == ' ' || *tk == '\t'))
+         tk++;
+      /* A fragment shader's structs are its inputs, with semantics on
+       * their members */
+      if (     tk >= stop || !d3d9_hlsl_is_ident_char(*tk)
+            || (!is_uniform && !is_vertex))
+         return D3D9_HLSL_PARAM_KEEP;
+
+      *decl = ds;
+      *len  = (size_t)(stop - ds);
+      return is_uniform ? D3D9_HLSL_PARAM_UNIFORM : D3D9_HLSL_PARAM_STATIC;
+   }
+   return D3D9_HLSL_PARAM_END;
+}
+
 #ifdef _MSC_VER
 #pragma optimize("", off) /* Avoid MSVC ICE on complex function */
 #endif
@@ -4464,13 +4538,13 @@ static char *d3d9_hlsl_fixup_cg_source(const char *source)
                      const char *val_start = mname_end;
                      while (*val_start == ' ' || *val_start == '\t') val_start++;
 
-                     /* Collect params */
                      {
-                        const char *vp = val_start;
+                        const char *vp;
                         const char *val_end = eol;
-                        char globals_buf[2048];
-                        char kept_buf[2048];
-                        size_t gpos = 0, kpos = 0;
+                        const char *decl;
+                        size_t decl_len;
+                        bool first = true;
+                        enum d3d9_hlsl_macro_param kind;
 
                         /* Trim trailing whitespace/newline from value */
                         while (val_end > val_start
@@ -4478,141 +4552,52 @@ static char *d3d9_hlsl_fixup_cg_source(const char *source)
                                  || val_end[-1] == ' ' || val_end[-1] == '\t'))
                            val_end--;
 
-                        while (vp < val_end)
+                        /* The globals first, each unless the output
+                         * already declares it */
+                        for (vp = val_start; (kind = d3d9_hlsl_next_macro_param(
+                                    &vp, val_end, is_vertex, &decl, &decl_len))
+                              != D3D9_HLSL_PARAM_END; )
                         {
-                           const char *param_start = vp;
-                           const char *param_end;
-                           bool has_colon = false;
-
-                           /* Find end of this param */
-                           while (vp < val_end && *vp != ',')
-                           {
-                              if (*vp == ':') has_colon = true;
-                              vp++;
-                           }
-                           param_end = vp;
-                           if (vp < val_end) vp++; /* skip comma */
-
-                           /* Trim whitespace */
-                           while (param_start < param_end
-                                 && (*param_start == ' ' || *param_start == '\t'))
-                              param_start++;
-                           while (param_end > param_start
-                                 && (param_end[-1] == ' ' || param_end[-1] == '\t'))
-                              param_end--;
-
-                           if (param_end <= param_start)
+                           size_t line = pos;
+                           if (kind == D3D9_HLSL_PARAM_KEEP)
                               continue;
-
-                           if (has_colon)
-                           {
-                              /* Already has semantic — keep as-is */
-                              if (kpos > 0)
-                              { kept_buf[kpos++] = ','; kept_buf[kpos++] = ' '; }
-                              memcpy(kept_buf + kpos, param_start,
-                                    (size_t)(param_end - param_start));
-                              kpos += (size_t)(param_end - param_start);
-                           }
-                           else
-                           {
-                              /* No semantic. If 'uniform', extract as global.
-                               * Otherwise (struct param like 'in_vertex VIN'),
-                               * keep in #define but DO NOT add semantic —
-                               * just extract as a global uniform too. */
-                              const char *ds = param_start;
-                              bool is_uniform = false;
-                              if (strncmp(ds, "uniform", 7) == 0
-                                    && !d3d9_hlsl_is_ident_char(ds[7]))
-                              {
-                                 is_uniform = true;
-                                 ds += 7;
-                                 while (*ds == ' ' || *ds == '\t') ds++;
-                              }
-
-                              /* Check has two tokens (type + name) */
-                              {
-                                 const char *tk = ds;
-                                 while (tk < param_end && d3d9_hlsl_is_ident_char(*tk)) tk++;
-                                 while (tk < param_end && (*tk == ' ' || *tk == '\t')) tk++;
-                                 if (tk < param_end && d3d9_hlsl_is_ident_char(*tk))
-                                 {
-                                    if (is_uniform)
-                                    {
-                                       /* Uniform param — always extract as global */
-                                       gpos += snprintf(globals_buf + gpos,
-                                             sizeof(globals_buf) - gpos,
-                                             "uniform %.*s;\n",
-                                             (int)(param_end - ds), ds);
-                                    }
-                                    else if (is_vertex)
-                                    {
-                                       /* VS non-uniform struct param (in_vertex VIN)
-                                        * — extract as global since the struct has
-                                        * no meaningful semantics (just a dummy). */
-                                       gpos += snprintf(globals_buf + gpos,
-                                             sizeof(globals_buf) - gpos,
-                                             "static %.*s;\n",
-                                             (int)(param_end - ds), ds);
-                                    }
-                                    else
-                                    {
-                                       /* Non-uniform struct param (e.g. in_vertex VIN,
-                                        * out_vertex VOUT) — keep in #define as-is.
-                                        * These are vertex/rasterizer inputs with
-                                        * per-member semantics. */
-                                       if (kpos > 0)
-                                       { kept_buf[kpos++] = ','; kept_buf[kpos++] = ' '; }
-                                       memcpy(kept_buf + kpos, param_start,
-                                             (size_t)(param_end - param_start));
-                                       kpos += (size_t)(param_end - param_start);
-                                    }
-                                 }
-                                 else
-                                 {
-                                    /* Single token (macro?) — keep in #define */
-                                    if (kpos > 0)
-                                    { kept_buf[kpos++] = ','; kept_buf[kpos++] = ' '; }
-                                    memcpy(kept_buf + kpos, param_start,
-                                          (size_t)(param_end - param_start));
-                                    kpos += (size_t)(param_end - param_start);
-                                 }
-                              }
-                           }
+                           if (     !d3d9_hlsl_buf_append(&out, &pos, &cap,
+                                       kind == D3D9_HLSL_PARAM_UNIFORM
+                                       ? "uniform " : "static ",
+                                       kind == D3D9_HLSL_PARAM_UNIFORM ? 8 : 7)
+                                 || !d3d9_hlsl_buf_append(&out, &pos, &cap,
+                                       decl, decl_len)
+                                 || !d3d9_hlsl_buf_append(&out, &pos, &cap,
+                                       ";\n", 2))
+                              goto fail;
+                           out[pos] = '\0';
+                           if (strstr(out, out + line) != out + line)
+                              pos = line;
                         }
-                        kept_buf[kpos] = '\0';
-                        globals_buf[gpos] = '\0';
 
-                        /* Output: globals first (with dedup), then rewritten #define */
-                        if (gpos > 0)
+                        /* then the #define with what it keeps */
+                        if (     !d3d9_hlsl_buf_append(&out, &pos, &cap,
+                                    "#define ", 8)
+                              || !d3d9_hlsl_buf_append(&out, &pos, &cap,
+                                    mname, (size_t)(mname_end - mname))
+                              || !d3d9_hlsl_buf_append(&out, &pos, &cap,
+                                    " ", 1))
+                           goto fail;
+                        for (vp = val_start; (kind = d3d9_hlsl_next_macro_param(
+                                    &vp, val_end, is_vertex, &decl, &decl_len))
+                              != D3D9_HLSL_PARAM_END; )
                         {
-                           /* Check each global line for duplicates before emitting */
-                           char *gl = globals_buf;
-                           while (*gl)
-                           {
-                              char *gl_end = strchr(gl, '\n');
-                              size_t gl_len;
-                              if (!gl_end) gl_end = gl + strlen(gl);
-                              else gl_end++;
-                              gl_len = (size_t)(gl_end - gl);
-
-                              /* Check if this declaration exists in output */
-                              out[pos] = '\0';
-                              if (!strstr(out, gl))
-                                 d3d9_hlsl_buf_append(&out, &pos, &cap, gl, gl_len);
-
-                              gl = gl_end;
-                           }
+                           if (kind != D3D9_HLSL_PARAM_KEEP)
+                              continue;
+                           if (     (!first && !d3d9_hlsl_buf_append(&out,
+                                       &pos, &cap, ", ", 2))
+                                 || !d3d9_hlsl_buf_append(&out, &pos, &cap,
+                                       decl, decl_len))
+                              goto fail;
+                           first = false;
                         }
-
-                        {
-                           char def_line[2048];
-                           size_t dl = snprintf(def_line, sizeof(def_line),
-                                 "#define %.*s %s\n",
-                                 (int)(mname_end - mname), mname,
-                                 kept_buf);
-                           d3d9_hlsl_buf_append(&out, &pos, &cap,
-                                 def_line, dl);
-                        }
+                        if (!d3d9_hlsl_buf_append(&out, &pos, &cap, "\n", 1))
+                           goto fail;
                      }
 
                      p = eol;
@@ -4942,8 +4927,6 @@ static char *d3d9_hlsl_fixup_cg_source(const char *source)
                         size_t var_start;
                         char var_name[256];
                         size_t var_len;
-                        char replacement[4096];
-                        size_t rlen;
 
                         while (var_end > 0 && (out[var_end-1] == ' '
                                  || out[var_end-1] == '\t'))
@@ -4957,25 +4940,26 @@ static char *d3d9_hlsl_fixup_cg_source(const char *source)
                         var_len = var_end - var_start;
                         if (var_len > 0 && var_len < sizeof(var_name))
                         {
-                           size_t args_len = (size_t)(args_end - args_start);
-
                            memcpy(var_name, out + var_start, var_len);
-                           var_name[var_len] = '\0';
 
                            /* Build: { structname _sc = {args}; var = _sc; }
                             * But we need to replace the "var =" already in the output.
                             * Rewind output to var_start and write the replacement. */
-                           rlen = snprintf(replacement, sizeof(replacement),
-                                 "{ %.*s _sc = {%.*s}; %s = _sc; }",
-                                 (int)slen, struct_names[si],
-                                 (int)args_len, args_start,
-                                 var_name);
-
-                           /* Rewind output to var_start */
                            pos = var_start;
-
-                           if (!d3d9_hlsl_buf_append(&out, &pos, &cap,
-                                    replacement, rlen))
+                           if (     !d3d9_hlsl_buf_append(&out, &pos, &cap,
+                                       "{ ", 2)
+                                 || !d3d9_hlsl_buf_append(&out, &pos, &cap,
+                                       struct_names[si], slen)
+                                 || !d3d9_hlsl_buf_append(&out, &pos, &cap,
+                                       " _sc = {", 8)
+                                 || !d3d9_hlsl_buf_append(&out, &pos, &cap,
+                                       args_start, (size_t)(args_end - args_start))
+                                 || !d3d9_hlsl_buf_append(&out, &pos, &cap,
+                                       "}; ", 3)
+                                 || !d3d9_hlsl_buf_append(&out, &pos, &cap,
+                                       var_name, var_len)
+                                 || !d3d9_hlsl_buf_append(&out, &pos, &cap,
+                                       " = _sc; }", 9))
                               goto fail;
 
                            /* Skip past ')' in source, and the ';' if present */
