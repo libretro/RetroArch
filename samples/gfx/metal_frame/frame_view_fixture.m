@@ -6,7 +6,8 @@ typedef MockContext FrameContext;
 typedef NSSize CGSize;
 #define CGSizeMake NSMakeSize
 #endif
-enum { RPixelFormatBGRA8Unorm, RPixelFormatBGRX8Unorm, RPixelFormatBGR10A2Unorm };
+enum { RPixelFormatBGRA8Unorm, RPixelFormatBGRX8Unorm, RPixelFormatBGR10A2Unorm, RPixelFormatB5G6R5Unorm };
+#define metal_format_direct(format) ((format) != RPixelFormatB5G6R5Unorm)
 typedef struct texture
 {
    __unsafe_unretained id<MTLTexture> view;
@@ -17,13 +18,12 @@ struct frame_shader { int history_size; };
 {
 @public
    FrameContext *_context;
-   id<MTLTexture> _src;
    bool resize_render_targets;
-   BOOL _movieFrame, _movieHDR, _srcDirty, _frontLent;
+   BOOL _movieFrame, _movieHDR, _frontLent;
    MTLPixelFormat _coreFormat;
    const void *_pendingSrc;
    int _loanLast, _format;
-   unsigned history_updates, viewport_updates, stagings;
+   unsigned history_updates, viewport_updates;
    CGSize _size;
    struct frame_shader *_shader;
    bool init_history;
@@ -40,7 +40,6 @@ struct frame_shader { int history_size; };
 - (void)_clearMovieFrame;
 - (void)_updateHistory;
 - (void)_ensureFront;
-- (void)_makeStaging;
 - (void)_clearCoreFrame;
 - (void)updateTexture:(id<MTLTexture>)texture size:(CGSize)size;
 - (void)_initTexture:(texture_t*)texture withDescriptor:(MTLTextureDescriptor*)descriptor;
@@ -51,7 +50,6 @@ struct frame_shader { int history_size; };
 @implementation FrameView
 @synthesize size = _size;
 - (void)syncViewport { viewport_updates++; }
-- (void)_makeStaging { stagings++; }
 - (enum video_texture_update)_convertMoviePlanes:(const video_frame_import_t*)frame
       into:(id<MTLTexture>)texture
 {
@@ -65,7 +63,6 @@ struct frame_shader { int history_size; };
       RARCH_STRUCT_ASSIGN(_engine.frame.texture[i].view, nil);
       RARCH_STRUCT_ASSIGN(_moviePrevious[i].view, nil);
    }
-   RARCH_RELEASE(_src);
    RARCH_SUPER_DEALLOC();
 }
 /* SHIPPING_FRAME_METHODS */

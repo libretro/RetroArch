@@ -302,7 +302,16 @@ typedef NS_ENUM(NSUInteger, ViewportResetMode) {
 - (Texture *)newTextureCompressed:(const struct texture_compressed *)tc filter:(enum texture_filter_type)filter;
 #endif
 - (id<MTLTexture>)newTexture:(struct texture_image)image mipmapped:(bool)mipmapped;
-- (void)convertFormat:(RPixelFormat)fmt from:(id<MTLTexture>)src to:(id<MTLTexture>)dst;
+/*! @brief @width by @height pixels in @format of @buffer into @dst, by the
+ * GPU: in order with the frames before, which may still be drawing from
+ * @dst. False when they cannot be. */
+- (bool)writeInto:(id<MTLTexture>)dst dims:(unsigned)dims
+             from:(id<MTLBuffer>)buffer offset:(NSUInteger)offset
+            pitch:(NSUInteger)pitch format:(RPixelFormat)format;
+/*! @brief The same of @pixels, copied into the frame's memory */
+- (bool)writeInto:(id<MTLTexture>)dst dims:(unsigned)dims
+           pixels:(const void *)pixels
+            pitch:(NSUInteger)pitch format:(RPixelFormat)format;
 - (id<MTLRenderPipelineState>)getStockShader:(int)index blend:(bool)blend;
 /* A menu effect's pipelines, made from its desc: an object the context
  * keeps until it goes, NULL when they cannot be had */
@@ -592,12 +601,10 @@ typedef struct metal_view_chain metal_view_chain_t;
 typedef struct
 {
    __unsafe_unretained Context *context;
-   __unsafe_unretained id<MTLTexture> texture; /* what is drawn */
-   __unsafe_unretained id<MTLTexture> src;     /* converted from */
+   __unsafe_unretained id<MTLTexture> texture;
    RPixelFormat format;
    RTextureFilter filter;
    unsigned dims;
-   bool src_dirty;
    bool has_frame;
    bool enabled;
 } metal_menu_t;
@@ -607,10 +614,9 @@ typedef struct
 {
    __unsafe_unretained Context *context;
    __unsafe_unretained id<MTLTexture> *images; /* each retained */
-   __unsafe_unretained id<MTLBuffer> vertices;
+   SpriteVertex *quads;                       /* four vertices each */
    unsigned count;
    unsigned capacity;
-   bool vertices_dirty;
    bool enabled;
    bool fullscreen;
 } metal_overlay_t;
@@ -1717,7 +1723,7 @@ static void metal_effect_free(metal_effect_t *fx)
 }
 
 @interface Context()
-- (bool)_initConversionFilters;
+- (void)_initConversionFilters;
 #if METAL_HDR_AVAILABLE
 - (bool)_initHDRPipelines;
 - (void)_runHDRTonemapForReadbackInto:(id<MTLTexture>)dst;
@@ -1758,7 +1764,11 @@ static void metal_effect_free(metal_effect_t *fx)
    id<CAMetalDrawable> _drawable;
    video_viewport_t _viewport;
    id<MTLSamplerState> _samplers[TEXTURE_FILTER_MIPMAP_NEAREST + 1];
-   id<MTLComputePipelineState> _filters[RPixelFormatCount]; /* convert to BGRA8888 */
+   /* 16-bit pixels to BGRA8888, out of a buffer; and out of a texture, for
+    * a library that has no such kernels, with that texture */
+   id<MTLComputePipelineState> _bufferFilters[RPixelFormatCount];
+   id<MTLComputePipelineState> _filters[RPixelFormatCount];
+   id<MTLTexture> _filterSrc;
 
    /* Main render pass state */
    id<MTLRenderCommandEncoder> _rce;
@@ -1903,8 +1913,7 @@ static void metal_effect_free(metal_effect_t *fx)
          _samplers[TEXTURE_FILTER_MIPMAP_LINEAR] = [d newSamplerStateWithDescriptor:sd];
       }
 
-      if (![self _initConversionFilters])
-         RARCH_RETURN_INIT_FAILURE();
+      [self _initConversionFilters];
 
       if (![self _initClearState])
          RARCH_RETURN_INIT_FAILURE();
@@ -1980,7 +1989,11 @@ static void metal_effect_free(metal_effect_t *fx)
       [(id)_samplers[i] release];
    [(id)_planarKernel release];
    for (i = 0; i < (int)RPixelFormatCount; i++)
+   {
       [(id)_filters[i] release];
+      [(id)_bufferFilters[i] release];
+   }
+   [(id)_filterSrc release];
    for (i = 0; i < VIDEO_SHADER_PROGRAM_COUNT; i++)
    {
       for (j = 0; j < 2; j++)
@@ -2492,35 +2505,42 @@ static void metal_effect_free(metal_effect_t *fx)
    return YES;
 }
 
-/* The kernel that makes BGRA8888 of 16-bit frames in @format */
-- (bool)_initConversionFilter:(NSString *)name format:(RPixelFormat)format
+- (id<MTLComputePipelineState>)_newKernel:(NSString *)name
 {
    NSError *err             = nil;
    id<MTLFunction> function = RARCH_AUTORELEASE_R(
          [_library newFunctionWithName:name]);
-   /* A pipeline from no function asserts rather than errors. Frames in the
-    * format are then not converted; all else works. */
+   id<MTLComputePipelineState> kernel;
+   /* A pipeline from no function asserts rather than errors */
    if (!function)
-   {
-      RARCH_ERR("[Metal] Compute function \"%s\" not found (library %s).\n",
-            name.UTF8String, _library ? "loaded" : "is NIL");
-      return true;
-   }
-   RARCH_ASSIGN(_filters[format], RARCH_AUTORELEASE_R(
-            [_device newComputePipelineStateWithFunction:function error:&err]));
-   if (_filters[format])
-      return true;
-   RARCH_LOG("[Metal] Unable to create \"%s\" conversion filter: %s.\n",
-         name.UTF8String, err ? err.localizedDescription.UTF8String : "");
-   return false;
+      return nil;
+   if (!(kernel = [_device newComputePipelineStateWithFunction:function
+                                                         error:&err]))
+      RARCH_LOG("[Metal] Unable to create \"%s\" conversion filter: %s.\n",
+            name.UTF8String, err ? err.localizedDescription.UTF8String : "");
+   return kernel;
 }
 
-- (bool)_initConversionFilters
+/* What makes BGRA8888 of 16-bit frames in @format. Without either, frames
+ * in the format are not converted; all else works. */
+- (void)_initConversionFilter:(RPixelFormat)format buffer:(NSString *)buffer
+                      texture:(NSString *)texture
 {
-   return [self _initConversionFilter:@"convert_bgra4444_to_bgra8888"
-                               format:RPixelFormatBGRA4Unorm]
-       && [self _initConversionFilter:@"convert_rgb565_to_bgra8888"
-                               format:RPixelFormatB5G6R5Unorm];
+   if ((_bufferFilters[format] = [self _newKernel:buffer]))
+      return;
+   if (!(_filters[format] = [self _newKernel:texture]))
+      RARCH_ERR("[Metal] Compute function \"%s\" not found (library %s).\n",
+            texture.UTF8String, _library ? "loaded" : "is NIL");
+}
+
+- (void)_initConversionFilters
+{
+   [self _initConversionFilter:RPixelFormatBGRA4Unorm
+                        buffer:@"convert_bgra4444_buffer"
+                       texture:@"convert_bgra4444_to_bgra8888"];
+   [self _initConversionFilter:RPixelFormatB5G6R5Unorm
+                        buffer:@"convert_rgb565_buffer"
+                       texture:@"convert_rgb565_to_bgra8888"];
 }
 
 #if METAL_HDR_AVAILABLE
@@ -3240,36 +3260,118 @@ static void metal_effect_free(metal_effect_t *fx)
    return _drawable;
 }
 
-- (void)convertFormat:(RPixelFormat)fmt from:(id<MTLTexture>)src to:(id<MTLTexture>)dst
+/* METAL_FRAME_WRITE_BEGIN */
+/* 16-bit pixels, by a shader library from before the kernels that read them
+ * out of a buffer: through a texture */
+- (void)_convertThrough:(id<MTLBuffer>)buffer offset:(NSUInteger)offset
+                  pitch:(NSUInteger)pitch dims:(unsigned)dims
+                 format:(RPixelFormat)format into:(id<MTLTexture>)dst
 {
-   if (src.width != dst.width || src.height != dst.height)
+   NSUInteger width              = VIDEO_SCALE_W(dims);
+   NSUInteger height             = VIDEO_SCALE_H(dims);
+   id<MTLCommandBuffer> cb       = self.blitCommandBuffer;
+   id<MTLBlitCommandEncoder> bce;
+   id<MTLComputeCommandEncoder> ce;
+
+   if (_filterSrc.width != width || _filterSrc.height != height)
    {
-      RARCH_ERR("[Metal] convertFormat: texture dimensions mismatch\n");
-      return;
+      MTLTextureDescriptor *td = [MTLTextureDescriptor
+         texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Uint
+         width:width height:height mipmapped:NO];
+      td.storageMode = MTLStorageModePrivate;
+      RARCH_ASSIGN(_filterSrc,
+            RARCH_AUTORELEASE_R([_device newTextureWithDescriptor:td]));
    }
-   if (fmt < 0 || fmt >= RPixelFormatCount)
+   bce = [cb blitCommandEncoder];
+   [bce copyFromBuffer:buffer sourceOffset:offset sourceBytesPerRow:pitch
+         sourceBytesPerImage:0 sourceSize:MTLSizeMake(width, height, 1)
+         toTexture:_filterSrc destinationSlice:0 destinationLevel:0
+         destinationOrigin:MTLOriginMake(0, 0, 0)];
+   [bce endEncoding];
+   ce = [cb computeCommandEncoder];
+   [ce setComputePipelineState:_filters[format]];
+   [ce setTexture:_filterSrc atIndex:0];
+   [ce setTexture:dst atIndex:1];
+   [ce dispatchThreadgroups:MTLSizeMake((width + 15) / 16,
+            (height + 15) / 16, 1)
+      threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+   [ce endEncoding];
+}
+
+- (bool)writeInto:(id<MTLTexture>)dst dims:(unsigned)dims
+             from:(id<MTLBuffer>)buffer offset:(NSUInteger)offset
+            pitch:(NSUInteger)pitch format:(RPixelFormat)format
+{
+   NSUInteger width  = VIDEO_SCALE_W(dims);
+   NSUInteger height = VIDEO_SCALE_H(dims);
+
+   if (     !dst || !buffer || !width || !height
+         || dst.width < width || dst.height < height)
+      return false;
+   if (metal_format_direct(format))
    {
-      RARCH_ERR("[Metal] convertFormat: invalid pixel format %u\n", (unsigned)fmt);
-      return;
+      id<MTLBlitCommandEncoder> bce =
+         [self.blitCommandBuffer blitCommandEncoder];
+      [bce copyFromBuffer:buffer sourceOffset:offset sourceBytesPerRow:pitch
+            sourceBytesPerImage:0 sourceSize:MTLSizeMake(width, height, 1)
+            toTexture:dst destinationSlice:0 destinationLevel:0
+            destinationOrigin:MTLOriginMake(0, 0, 0)];
+      [bce endEncoding];
+      return true;
    }
-   if (!_filters[fmt])
+   if (_bufferFilters[format])
    {
-      RARCH_ERR("[Metal] convertFormat: no filter for format %u\n", (unsigned)fmt);
-      return;
-   }
-   {
+      /* A buffer is bound at a multiple of four bytes; the rest of the
+       * way is the first pixel */
+      uint32_t source[4];
+      NSUInteger bound                = offset & ~(NSUInteger)3;
       id<MTLComputeCommandEncoder> ce =
          [self.blitCommandBuffer computeCommandEncoder];
-      ce.label = @"filter kernel";
-      [ce setComputePipelineState:_filters[fmt]];
-      [ce setTexture:src atIndex:0];
-      [ce setTexture:dst atIndex:1];
-      [ce dispatchThreadgroups:MTLSizeMake((src.width + 15) / 16,
-               (src.height + 15) / 16, 1)
+      source[0] = (uint32_t)((offset - bound) / sizeof(uint16_t));
+      source[1] = (uint32_t)(pitch / sizeof(uint16_t));
+      source[2] = (uint32_t)width;
+      source[3] = (uint32_t)height;
+      [ce setComputePipelineState:_bufferFilters[format]];
+      [ce setBuffer:buffer offset:bound atIndex:0];
+      [ce setBytes:source length:sizeof(source) atIndex:1];
+      [ce setTexture:dst atIndex:0];
+      [ce dispatchThreadgroups:MTLSizeMake((width + 15) / 16,
+               (height + 15) / 16, 1)
          threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
       [ce endEncoding];
+      return true;
    }
+   if (!_filters[format])
+   {
+      RARCH_ERR("[Metal] No filter for pixel format %u.\n", (unsigned)format);
+      return false;
+   }
+   [self _convertThrough:buffer offset:offset pitch:pitch dims:dims
+         format:format into:dst];
+   return true;
 }
+
+- (bool)writeInto:(id<MTLTexture>)dst dims:(unsigned)dims
+           pixels:(const void *)pixels
+            pitch:(NSUInteger)pitch format:(RPixelFormat)format
+{
+   BufferRange range;
+   unsigned y;
+   unsigned height = VIDEO_SCALE_H(dims);
+   NSUInteger row  = VIDEO_SCALE_W(dims) * RPixelFormatToBPP(format);
+
+   if (!pixels || !row || !height || ![self allocRange:&range length:row * height])
+      return false;
+   if (pitch == row)
+      memcpy(range.data, pixels, row * height);
+   else
+      for (y = 0; y < height; y++)
+         memcpy((uint8_t *)range.data + y * row,
+               (const uint8_t *)pixels + y * pitch, row);
+   return [self writeInto:dst dims:dims from:range.buffer offset:range.offset
+                    pitch:row format:format];
+}
+/* METAL_FRAME_WRITE_END */
 
 - (id<MTLCommandBuffer>)blitCommandBuffer
 {
@@ -4956,65 +5058,40 @@ static void metal_display_draw(metal_display_t *disp,
 static void metal_menu_free(metal_menu_t *menu)
 {
    RARCH_STRUCT_ASSIGN(menu->texture, nil);
-   RARCH_STRUCT_ASSIGN(menu->src, nil);
    menu->has_frame = false;
 }
 
 static void metal_menu_set_frame(metal_menu_t *menu, const void *frame,
       unsigned dims, RPixelFormat format, RTextureFilter filter)
 {
-   NSUInteger width  = VIDEO_SCALE_W(dims);
-   NSUInteger height = VIDEO_SCALE_H(dims);
-
-   if (     !menu->has_frame   || menu->dims   != dims
-         || menu->format != format || menu->filter != filter)
+   if (!menu->has_frame || menu->dims != dims || menu->format != format)
    {
-      id<MTLDevice> device = menu->context.device;
-      bool direct          = metal_format_direct(format);
-      MTLTextureDescriptor *td;
-
       metal_menu_free(menu);
       menu->dims      = dims;
       menu->format    = format;
-      menu->filter    = filter;
       menu->has_frame = true;
-      if (!width || !height)
-         return;
-      td       = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
-            (format == RPixelFormatBGR10A2Unorm)
-               ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm
-            width:width height:height mipmapped:NO];
-      td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-      RARCH_STRUCT_ASSIGN(menu->texture,
-            RARCH_AUTORELEASE_R([device newTextureWithDescriptor:td]));
-      if (!direct)
+      if (VIDEO_SCALE_W(dims) && VIDEO_SCALE_H(dims))
       {
-         td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
-               MTLPixelFormatR16Uint
-               width:width height:height mipmapped:NO];
-         RARCH_STRUCT_ASSIGN(menu->src,
-               RARCH_AUTORELEASE_R([device newTextureWithDescriptor:td]));
+         bool direct              = metal_format_direct(format);
+         MTLTextureDescriptor *td = [MTLTextureDescriptor
+            texture2DDescriptorWithPixelFormat:
+               (format == RPixelFormatBGR10A2Unorm)
+               ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm
+            width:VIDEO_SCALE_W(dims) height:VIDEO_SCALE_H(dims)
+            mipmapped:NO];
+         td.storageMode = MTLStorageModePrivate;
+         td.usage       = direct ? MTLTextureUsageShaderRead
+            : (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+         RARCH_STRUCT_ASSIGN(menu->texture, RARCH_AUTORELEASE_R(
+                  [menu->context.device newTextureWithDescriptor:td]));
       }
    }
-   if (!frame || !width || !height)
-      return;
+   menu->filter = filter;
    /* Rows are as long as the frame is wide */
-   [(menu->src ? menu->src : menu->texture)
-         replaceRegion:MTLRegionMake2D(0, 0, width, height)
-           mipmapLevel:0
-             withBytes:frame
-           bytesPerRow:RPixelFormatToBPP(format) * width];
-   menu->src_dirty = menu->src != nil;
-}
-
-/* Ahead of the frame's encoder, for the formats that need it */
-static void metal_menu_convert(metal_menu_t *menu)
-{
-   if (!menu->src_dirty)
-      return;
-   [menu->context convertFormat:menu->format from:menu->src
-         to:menu->texture];
-   menu->src_dirty = false;
+   if (frame && menu->texture)
+      [menu->context writeInto:menu->texture dims:dims pixels:frame
+            pitch:RPixelFormatToBPP(format) * VIDEO_SCALE_W(dims)
+            format:format];
 }
 
 static void metal_menu_draw(const metal_menu_t *menu,
@@ -5035,18 +5112,15 @@ static void metal_menu_draw(const metal_menu_t *menu,
 #ifdef HAVE_OVERLAY
 #pragma mark - input overlay
 
-/* The four vertices of image @index, or NULL when there are none: no page
- * loaded, a buffer that could not be made, an index off the end. The
- * setters are called whenever the frontend likes, not only after a load
- * that worked. */
+/* The four vertices of image @index, or NULL when the page has no such
+ * image. The setters are called whenever the frontend likes, not only
+ * after a load that worked. */
 static SpriteVertex *metal_overlay_quad(metal_overlay_t *overlay,
       NSUInteger index)
 {
-   SpriteVertex *v = (SpriteVertex *)overlay->vertices.contents;
-   if (!v || (index + 1) * 4 * sizeof(*v) > overlay->vertices.length)
+   if (index >= overlay->count)
       return NULL;
-   overlay->vertices_dirty = true;
-   return &v[index * 4];
+   return &overlay->quads[index * 4];
 }
 
 static void metal_overlay_set_color(metal_overlay_t *overlay,
@@ -5096,9 +5170,10 @@ static void metal_overlay_free(metal_overlay_t *overlay)
 {
    metal_overlay_drop_images(overlay);
    free(overlay->images);
+   free(overlay->quads);
    overlay->images   = NULL;
+   overlay->quads    = NULL;
    overlay->capacity = 0;
-   RARCH_STRUCT_ASSIGN(overlay->vertices, nil);
 }
 
 /* A page: of @images, which are uploaded, or of @textures, the pack's
@@ -5109,24 +5184,24 @@ static bool metal_overlay_set_images(metal_overlay_t *overlay,
       unsigned count)
 {
    unsigned i;
-   NSUInteger needed = sizeof(SpriteVertex) * count * 4;
 
    metal_overlay_drop_images(overlay);
    if (!count)
       return true;
    if (overlay->capacity < count)
    {
-      free(overlay->images);
-      overlay->capacity = 0;
-      if (!(overlay->images = (__unsafe_unretained id<MTLTexture> *)
-               calloc(count, sizeof(*overlay->images))))
+      metal_overlay_free(overlay);
+      overlay->images = (__unsafe_unretained id<MTLTexture> *)
+         calloc(count, sizeof(*overlay->images));
+      overlay->quads  = (SpriteVertex *)
+         calloc(count, 4 * sizeof(*overlay->quads));
+      if (!overlay->images || !overlay->quads)
+      {
+         metal_overlay_free(overlay);
          return false;
+      }
       overlay->capacity = count;
    }
-   if (overlay->vertices.length < needed)
-      RARCH_STRUCT_ASSIGN(overlay->vertices, RARCH_AUTORELEASE_R(
-            [overlay->context.device newBufferWithLength:needed
-               options:PLATFORM_METAL_RESOURCE_STORAGE_MODE]));
 
    for (i = 0; i < count; i++)
    {
@@ -5145,24 +5220,24 @@ static bool metal_overlay_set_images(metal_overlay_t *overlay,
    return true;
 }
 
-static void metal_overlay_draw(metal_overlay_t *overlay,
+static void metal_overlay_draw(const metal_overlay_t *overlay,
       id<MTLRenderCommandEncoder> rce)
 {
    unsigned i;
-#if !defined(HAVE_COCOATOUCH)
-   if (overlay->vertices_dirty)
-      [overlay->vertices didModifyRange:
-            NSMakeRange(0, overlay->vertices.length)];
-#endif
-   overlay->vertices_dirty = false;
+   BufferRange range;
+   NSUInteger length = overlay->count * 4 * sizeof(*overlay->quads);
 
+   /* The frame's own copy: a button pressed now changes no frame that the
+    * GPU has yet to draw */
+   if (!length || ![overlay->context allocRange:&range length:length])
+      return;
+   memcpy(range.data, overlay->quads, length);
+   [rce setVertexBuffer:range.buffer offset:range.offset
+                atIndex:BufferIndexPositions];
    for (i = 0; i < overlay->count; i++)
    {
-      [rce setVertexBuffer:overlay->vertices
-                    offset:sizeof(SpriteVertex) * 4 * i
-                   atIndex:BufferIndexPositions];
       [rce setFragmentTexture:overlay->images[i] atIndex:TextureIndexColor];
-      [rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0
+      [rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:i * 4
               vertexCount:4];
    }
 }
@@ -7397,7 +7472,6 @@ static void metal_hw_driver_down(bool keep)
       {
          if (_menu.has_frame)
          {
-            metal_menu_convert(&_menu);
             rce = [self _drawEncoder];
             [rce setRenderPipelineState:(_context.hdrEnabled
                   && _t_pipelineStateF16)
@@ -7703,8 +7777,6 @@ static bool metal_bind_slang_constants(
 struct metal_view_chain
 {
    engine_t engine;
-   /* A 16-bit view as written, converted from into history[0] */
-   texture_t src16;
    unsigned rt_frame_dims;
    unsigned rt_vp_dims;
    /* Borrowed only while renderExternalViewChain encodes this image. */
@@ -7816,10 +7888,8 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
    CGRect _frame;
    NSUInteger _bpp;
 
-   id<MTLTexture> _src; /* source texture */
    /* The staging the movie's planes are copied to for their conversion */
    Texture *_moviePlanes;
-   bool _srcDirty;
    /* A frame put off by deferFrame:pitch:, and where it lies in frame
     * memory (_pendingMem, -1 for none, at _pendingOff) */
    void const *_pendingSrc;
@@ -7984,7 +8054,6 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
    }
    [_context release];
    [(id)_texture release];
-   [(id)_src release];
    [_moviePlanes release];
    for (i = 0; i < METAL_FRAME_MEM_MAX; i++)
    {
@@ -8083,41 +8152,14 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
 
    _size                 = size;
    resize_render_targets = YES;
-   [self _makeStaging];
-}
-
-/* The staging texture frames in a 16-bit format are converted from. A
- * hardware core's frames need none. */
-- (void)_makeStaging
-{
-   if (   _coreFormat == MTLPixelFormatInvalid
-       && _format != RPixelFormatBGRA8Unorm
-       && _format != RPixelFormatBGRX8Unorm
-       && _format != RPixelFormatBGR10A2Unorm)
-   {
-      MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Uint
-                                 width:(NSUInteger)_size.width
-                                 height:(NSUInteger)_size.height
-                                 mipmapped:NO];
-      RARCH_ASSIGN(_src, RARCH_AUTORELEASE_R([_context.device newTextureWithDescriptor:td]));
-   }
 }
 
 - (CGSize)size { return _size; }
 
 - (void)setSourceFormat:(RPixelFormat)format
 {
-   CGSize size = _size;
-   if (format == _format)
-      return;
-   _format   = format;
-   _bpp      = RPixelFormatToBPP(_format);
-   _srcDirty = NO;
-   RARCH_RELEASE_NIL(_src);
-   /* setSize: makes the staging texture a 16-bit format needs; a
-    * view that has had no frame yet gets it with its first */
-   _size     = CGSizeMake(0, 0);
-   [self setSize:size];
+   _format = format;
+   _bpp    = RPixelFormatToBPP(_format);
 }
 
 - (void)setFrame:(CGRect)frame
@@ -8171,6 +8213,7 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
                         | MTLTextureUsageShaderWrite
                         | MTLTextureUsageRenderTarget);
 
+            td.storageMode = MTLStorageModePrivate;
             for (i = 0; i < _shader->history_size + 1; i++)
                [self _initTexture:&_engine.frame.texture[i] withDescriptor:td];
             init_history = NO;
@@ -8202,7 +8245,13 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
    MTLPixelFormat wanted = _movieFrame ? (_movieHDR ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGBA8Unorm)
       : core ? _coreFormat
       : _format == RPixelFormatBGR10A2Unorm ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm;
+   /* A frame of pixels the GPU can sample is copied in, any other is
+    * written by a kernel */
+   bool written          = _movieFrame
+      || (!core && !metal_format_direct(_format));
    if (   _frontLent
+       || (written && !(_engine.frame.texture[0].view.usage
+             & MTLTextureUsageShaderWrite))
        || _engine.frame.texture[0].size_data.x != _size.width
        || _engine.frame.texture[0].size_data.y != _size.height
        || _engine.frame.texture[0].view.pixelFormat != wanted)
@@ -8215,8 +8264,10 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
                width:(NSUInteger)_size.width
                height:(NSUInteger)_size.height
                mipmapped:false];
-      td.usage = core ? MTLTextureUsageShaderRead
-         : (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+      td.usage       = written
+         ? (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite)
+         : MTLTextureUsageShaderRead;
+      td.storageMode = MTLStorageModePrivate;
       [self _initTexture:&_engine.frame.texture[0] withDescriptor:td];
       _frontLent = NO;
    }
@@ -8234,13 +8285,10 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
       height = texture.height;
 
    [self _clearMovieFrame];
-   if (_coreFormat == MTLPixelFormatInvalid)
-      RARCH_RELEASE_NIL(_src);
    _coreFormat = texture.pixelFormat;
    self.size   = CGSizeMake(width, height);
    [self syncViewport];
    _pendingSrc = NULL;
-   _srcDirty   = NO;
    _loanLast   = -1;
 
    if (     (!_shader || !_shader->history_size)
@@ -8280,7 +8328,6 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
    if (_coreFormat == MTLPixelFormatInvalid)
       return;
    _coreFormat = MTLPixelFormatInvalid;
-   [self _makeStaging];
 }
 /* METAL_FRAME_CORE_END */
 
@@ -8422,64 +8469,45 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
    _pendingSrc = NULL;
 }
 
+/* Pixels of a frame into @dst, which frames before this one may still be
+ * drawn from: by the GPU, in the queue's order. Out of frame memory (@mem,
+ * at @offset; see _frameMemFind) - a loan, a window into one, or a frame
+ * the threaded wrapper put there - they are read where they lie, and else
+ * copied into the frame's own memory once. */
+- (void)_write:(const void *)src pitch:(NSUInteger)pitch dims:(unsigned)dims
+           mem:(int)mem offset:(NSUInteger)offset into:(id<MTLTexture>)dst
+{
+   if (mem >= 0)
+   {
+      GFX_INSTR_INC(GFX_INSTR_FRAME_MEM);
+      if ([_context writeInto:dst dims:dims from:_mem[mem] offset:offset
+                        pitch:pitch format:_format])
+         RARCH_ASSIGN(_memReader[mem], _context.blitCommandBuffer);
+   }
+   else
+   {
+      GFX_INSTR_INC(GFX_INSTR_FRAME_COPY_HOST);
+      [_context writeInto:dst dims:dims pixels:src pitch:pitch
+                   format:_format];
+   }
+}
+
 - (void)updateFrame:(void const *)src pitch:(NSUInteger)pitch
 {
+   NSUInteger offset = 0;
+   int mem;
+
    [self _clearMovieFrame];
    [self _clearCoreFrame];
    [self syncViewport];
 
    [self _updateHistory];
 
-   {
-      NSUInteger off;
-      int        mem    = [self _frameMemFind:src pitch:pitch offset:&off];
-      bool       direct = (   _format == RPixelFormatBGRA8Unorm
-                           || _format == RPixelFormatBGRX8Unorm
-                           || _format == RPixelFormatBGR10A2Unorm);
-      _loanLast         = mem;
-      /* In frame memory - a loan, a window into one, or a frame the
-       * threaded wrapper put there: already where the GPU reads it.
-       * Blit it into the texture the frame is sampled from (or
-       * converted from), on the blit command buffer the format
-       * conversion also uses, which the context commits ahead of the
-       * frame's own. */
-      if (mem >= 0)
-      {
-         id<MTLTexture> dst = direct ? _engine.frame.texture[0].view : _src;
-         id<MTLCommandBuffer> cb = _context.blitCommandBuffer;
-         id<MTLBlitCommandEncoder> bce = [cb blitCommandEncoder];
-         GFX_INSTR_INC(GFX_INSTR_FRAME_MEM);
-         [bce copyFromBuffer:_mem[mem]
-                sourceOffset:off
-           sourceBytesPerRow:pitch
-         sourceBytesPerImage:0
-                  sourceSize:MTLSizeMake((NSUInteger)_size.width, (NSUInteger)_size.height, 1)
-                   toTexture:dst
-            destinationSlice:0
-            destinationLevel:0
-           destinationOrigin:MTLOriginMake(0, 0, 0)];
-         [bce endEncoding];
-         RARCH_ASSIGN(_memReader[mem], cb);
-         if (!direct)
-            _srcDirty = YES;
-      }
-      else if (direct)
-      {
-         id<MTLTexture> tex = _engine.frame.texture[0].view;
-         GFX_INSTR_INC(GFX_INSTR_FRAME_COPY_HOST);
-         [tex replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)_size.width, (NSUInteger)_size.height)
-                mipmapLevel:0 withBytes:src
-                bytesPerRow:pitch];
-      }
-      else
-      {
-         GFX_INSTR_INC(GFX_INSTR_FRAME_COPY_HOST);
-         [_src replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)_size.width, (NSUInteger)_size.height)
-                 mipmapLevel:0 withBytes:src
-                 bytesPerRow:(NSUInteger)(pitch)];
-         _srcDirty = YES;
-      }
-   }
+   mem       = [self _frameMemFind:src pitch:pitch offset:&offset];
+   _loanLast = mem;
+   [self _write:src pitch:pitch
+           dims:VIDEO_SCALE_PACK((unsigned)_size.width, (unsigned)_size.height)
+            mem:mem offset:offset into:_engine.frame.texture[0].view];
 }
 
 /* METAL_MOVIE_FRAME_BEGIN */
@@ -8493,7 +8521,6 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
       BOOL previous_movie = _movieFrame, previous_hdr = _movieHDR;
       bool hdr = false, previous_init = init_history, previous_resize = resize_render_targets;
       bool cpu;
-      id<MTLTexture> previous_source;
       CGSize previous_size = _size;
       unsigned history_count, i, width, height;
       enum video_texture_update result;
@@ -8528,7 +8555,6 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
       if (history_count > sizeof(_moviePrevious) / sizeof(_moviePrevious[0]))
          return VIDEO_TEXTURE_UPDATE_REFUSED;
       [self _clearCoreFrame];
-      previous_source = RARCH_RETAIN(_src);
       /* Persistent scratch avoids a history-sized frame allocation. Retain the
        * old slots until all fallible destination/encoder setup has succeeded. */
       for (i = 0; i < history_count; i++)
@@ -8557,8 +8583,6 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
          _movieFrame = previous_movie; _movieHDR = previous_hdr;
          self.size = previous_size; init_history = previous_init;
          resize_render_targets = previous_resize;
-         RARCH_ASSIGN(_src, previous_source);
-         RARCH_RELEASE(previous_source);
          for (i = 0; i < history_count; i++)
          {
             RARCH_STRUCT_ASSIGN(_engine.frame.texture[i].view, _moviePrevious[i].view);
@@ -8568,11 +8592,9 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
          [self syncViewport];
          return result;
       }
-      RARCH_RELEASE(previous_source);
       for (i = 0; i < history_count; i++)
          RARCH_STRUCT_ASSIGN(_moviePrevious[i].view, nil);
       _pendingSrc = NULL;
-      _srcDirty = NO;
       _loanLast = -1;
       /* The conversion copied the planes: the producer has them back */
       if (cpu && frame->abandon)
@@ -8776,15 +8798,6 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
 - (void)prepareFrame
 {
    RARCH_ASSIGN(_texture, _engine.frame.texture[0].view);
-
-   if (     (_format != RPixelFormatBGRA8Unorm)
-         && (_format != RPixelFormatBGRX8Unorm)
-         && (_format != RPixelFormatBGR10A2Unorm)
-         && _srcDirty)
-   {
-      [_context convertFormat:_format from:_src to:_texture];
-      _srcDirty = NO;
-   }
 }
 
 - (void)drawWithContext:(Context *)ctx
@@ -9145,7 +9158,7 @@ static void metal_own_cancel(metal_views_t *vs, void *build)
          }
 
          MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt width:width height:height mipmapped:(useMipMap ? YES : NO)];
-        // td.storageMode = MTLStorageModePrivate;
+         td.storageMode = MTLStorageModePrivate;
          td.usage       = MTLTextureUsageShaderRead
                         | MTLTextureUsageRenderTarget;
 
@@ -9319,7 +9332,6 @@ error:
       RARCH_STRUCT_ASSIGN(c->engine.luts[i].view, nil);
    for (i = 0; i < GFX_MAX_FRAME_HISTORY + 1; i++)
       RARCH_STRUCT_ASSIGN(c->engine.frame.texture[i].view, nil);
-   RARCH_STRUCT_ASSIGN(c->src16.view, nil);
    free(c);
 }
 
@@ -9405,7 +9417,8 @@ error:
             texture2DDescriptorWithPixelFormat:src.pixelFormat
             width:v->width height:v->height mipmapped:NO];
          /* Written by a 16-bit format's conversion too */
-         td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+         td.usage       = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+         td.storageMode = MTLStorageModePrivate;
          for (k = 0; k < n; k++)
             [self _initTexture:&c->engine.frame.texture[k] withDescriptor:td];
          if (history)
@@ -9433,52 +9446,11 @@ error:
       }
       if (destination->view && fresh && !external && _pendingSrc)
       {
-         id<MTLTexture> dst = destination->view;
-         NSUInteger at      = (NSUInteger)v->y * _pendingPitch
+         NSUInteger at = (NSUInteger)v->y * _pendingPitch
             + (NSUInteger)v->x * _bpp;
-         bool convert       = (   _format != RPixelFormatBGRA8Unorm
-                               && _format != RPixelFormatBGRX8Unorm
-                               && _format != RPixelFormatBGR10A2Unorm);
-         /* A 16-bit view goes in as it is, then is converted as the
-          * frame would have been */
-         if (convert)
-         {
-            if (     !c->src16.view
-                  || c->src16.view.width  != v->width
-                  || c->src16.view.height != v->height)
-            {
-               MTLTextureDescriptor *td = [MTLTextureDescriptor
-                  texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Uint
-                  width:v->width height:v->height mipmapped:NO];
-               [self _initTexture:&c->src16 withDescriptor:td];
-            }
-            dst = c->src16.view;
-         }
-         if (_pendingMem >= 0)
-         {
-            /* Already where the GPU reads it: blitted out of there */
-            id<MTLCommandBuffer> cb = _context.blitCommandBuffer;
-            bce = [cb blitCommandEncoder];
-            [bce copyFromBuffer:_mem[_pendingMem]
-                   sourceOffset:_pendingOff + at
-              sourceBytesPerRow:_pendingPitch
-            sourceBytesPerImage:0
-                     sourceSize:MTLSizeMake(v->width, v->height, 1)
-                      toTexture:dst
-               destinationSlice:0
-               destinationLevel:0
-              destinationOrigin:MTLOriginMake(0, 0, 0)];
-            [bce endEncoding];
-            RARCH_ASSIGN(_memReader[_pendingMem], cb);
-         }
-         else
-            [dst replaceRegion:MTLRegionMake2D(0, 0, v->width, v->height)
-                   mipmapLevel:0
-                     withBytes:(const uint8_t*)_pendingSrc + at
-                   bytesPerRow:_pendingPitch];
-         if (convert)
-            [_context convertFormat:_format from:dst
-                                 to:destination->view];
+         [self _write:(const uint8_t*)_pendingSrc + at pitch:_pendingPitch
+                 dims:dims mem:_pendingMem offset:_pendingOff + at
+                 into:destination->view];
          if (!_writtenSeen)
          {
             _writtenSeen = true;

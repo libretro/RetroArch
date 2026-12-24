@@ -169,6 +169,38 @@ fragment half4 stock_fragment_color(FontFragmentIn in [[ stage_in ]])
 
 #pragma mark - filter kernels
 
+static inline half4 bgra4444_to_half4(ushort pix)
+{
+   return half4(half((pix >> 4) & 0xf), half((pix >> 8) & 0xf),
+         half((pix >> 12) & 0xf), half(pix & 0xf)) / 15.0h;
+}
+
+static inline half4 rgb565_to_half4(ushort pix)
+{
+   return half4(half((pix >> 11) & 0x1f) / 31.0h, half((pix >> 5) & 0x3f) / 63.0h,
+         half(pix & 0x1f) / 31.0h, 1.0h);
+}
+
+/* Pixels where they lie in a buffer. source: the first one, how many there
+ * are from one row to the next, the width and the height. */
+kernel void convert_bgra4444_buffer(device const ushort            *in     [[ buffer(0) ]],
+                                    constant uint4                 &source [[ buffer(1) ]],
+                                    texture2d<half, access::write>  out    [[ texture(0) ]],
+                                    uint2                           gid    [[ thread_position_in_grid ]])
+{
+   if (gid.x < source.z && gid.y < source.w)
+      out.write(bgra4444_to_half4(in[source.x + gid.y * source.y + gid.x]), gid);
+}
+
+kernel void convert_rgb565_buffer(device const ushort            *in     [[ buffer(0) ]],
+                                  constant uint4                 &source [[ buffer(1) ]],
+                                  texture2d<half, access::write>  out    [[ texture(0) ]],
+                                  uint2                           gid    [[ thread_position_in_grid ]])
+{
+   if (gid.x < source.z && gid.y < source.w)
+      out.write(rgb565_to_half4(in[source.x + gid.y * source.y + gid.x]), gid);
+}
+
 kernel void convert_bgra4444_to_bgra8888(texture2d<ushort, access::read> in  [[ texture(0) ]],
                                          texture2d<half, access::write>  out [[ texture(1) ]],
                                          uint2                           gid [[ thread_position_in_grid ]])

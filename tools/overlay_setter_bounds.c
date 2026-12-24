@@ -470,12 +470,12 @@ static void check_c(const char *name, const char *code, const char *e,
 }
 
 /* Objective-C: every update goes through metal_overlay_quad(), which must
- * check the index against the buffer, and each caller must take NULL for
+ * check the index against the page's count, and each caller must take NULL for
  * an answer. */
 static void check_metal(const char *code, const char *e, struct ck_strv *out)
 {
    static const char quad[] = "static SpriteVertex *metal_overlay_quad(";
-   static const char len[]  = "overlay->vertices.length";
+   static const char len[]  = "index >= overlay->count";
    static const char call[] = "metal_overlay_quad(overlay, index);";
    const char *p, *mb = NULL, *me = NULL;
    unsigned long users = 0;
@@ -501,7 +501,7 @@ static void check_metal(const char *code, const char *e, struct ck_strv *out)
       }
       if (!has_len)
          ck_strv_push(out, ck_strdup("metal_overlay_quad() does not check the index"
-               " against the vertex buffer's length"));
+               " against the page's count"));
    }
    /* each use of it, to the end of the function */
    for (p = code; (size_t)(e - p) >= sizeof(call) - 1; )

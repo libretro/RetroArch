@@ -76,18 +76,19 @@ static unsigned live_textures, live_backing;
 - (NSUInteger)height { return _height; }
 - (MTLPixelFormat)pixelFormat { return _pixelFormat; }
 @end
+enum { MTLStorageModePrivate = 2 };
 @interface MTLTextureDescriptor : NSObject
 {
-   NSUInteger _width, _height, _usage;
+   NSUInteger _width, _height, _usage, _storageMode;
    MTLPixelFormat _pixelFormat;
 }
-@property(nonatomic) NSUInteger width, height, usage;
+@property(nonatomic) NSUInteger width, height, usage, storageMode;
 @property(nonatomic) MTLPixelFormat pixelFormat;
 + (id)texture2DDescriptorWithPixelFormat:(MTLPixelFormat)format
       width:(NSUInteger)width height:(NSUInteger)height mipmapped:(BOOL)mipmapped;
 @end
 @implementation MTLTextureDescriptor
-@synthesize width = _width, height = _height, usage = _usage, pixelFormat = _pixelFormat;
+@synthesize width = _width, height = _height, usage = _usage, storageMode = _storageMode, pixelFormat = _pixelFormat;
 + (id)texture2DDescriptorWithPixelFormat:(MTLPixelFormat)format
       width:(NSUInteger)w height:(NSUInteger)h mipmapped:(BOOL)mipmapped
 {

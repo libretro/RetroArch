@@ -515,17 +515,12 @@ def replace_once(pattern, replacement):
 replace_once(r'\[MTLTextureDescriptor\s+texture2DDescriptorWithPixelFormat:src.pixelFormat\s+'
     r'width:v->width height:v->height mipmapped:NO\]',
     "new_descriptor(src->pixelFormat,v->width,v->height)")
-replace_once(r'\[MTLTextureDescriptor\s+texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Uint\s+'
-    r'width:v->width height:v->height mipmapped:NO\]',
-    "new_descriptor(MTLPixelFormatR16Uint,v->width,v->height)")
 method, count = re.subn(r'\[self _initTexture:([^\n]+?) withDescriptor:td\]', r'init_texture(\1,td)', method)
-assert count == 2
-replace_once(r'\[bce copyFromBuffer:_mem\[_pendingMem\].*?destinationOrigin:MTLOriginMake\(0, 0, 0\)\]',
-    "copy_buffer(bce,self->mem[self->pendingMem],dst)")
-replace_once(r'\[dst replaceRegion:MTLRegionMake2D\(0, 0, v->width, v->height\).*?bytesPerRow:_pendingPitch\]',
-    "replace_texture(dst,(const uint8_t*)self->pendingSrc + at)")
-replace_once(r'\[_context convertFormat:_format from:dst\s+to:(destination->view|c->engine.frame.texture\[0\].view)\]',
-    lambda m: 'convert_format(self->context,self->format,dst,' + m[1] + ')')
+assert count == 1
+replace_once(r'\[self _write:\(const uint8_t\*\)_pendingSrc \+ at pitch:_pendingPitch\s+'
+    r'dims:dims mem:_pendingMem offset:_pendingOff \+ at\s+into:destination->view\]',
+    "write_pixels(self->pendingMem >= 0 ? self->mem[self->pendingMem]\n"
+    "               : (const uint8_t*)self->pendingSrc + at,destination->view)")
 replace_once(r'\[bce copyFromTexture:src.*?toTexture:(destination->view|c->engine.frame.texture\[0\].view).*?destinationOrigin:MTLOriginMake\(0, 0, 0\)\]',
     lambda m: 'copy_texture(bce,src,' + m[1] + ')')
 replace_once(r'\[self _chainTargets:&c->engine width:v->width height:v->height\s+'
@@ -543,7 +538,7 @@ for field in ("engine", "shader", "context", "shaderEmitsHDR10", "shaderEmitsHDR
               "pendingOff", "format", "bpp", "memReader", "mem", "writtenSeen"):
     method = re.sub(r'\b_' + field + r'\b', "self->" + field, method)
 method = method.replace("id<MTLTexture>", "gpu *")
-method = method.replace("self->context.", "self->context->").replace("td.usage", "td->usage")
+method = method.replace("self->context.", "self->context->").replace("td.usage", "td->usage").replace("td.storageMode", "td->storageMode")
 for name in ("front", "src", "external", "dst"):
     method = re.sub(r'\b' + name + r'\.(width|height|pixelFormat)\b', name + r'->\1', method)
 method = method.replace(".view.width", ".view->width").replace(".view.height", ".view->height")
@@ -593,7 +588,8 @@ typedef struct Texture Texture;
 typedef unsigned NSUInteger;
 typedef struct Command { int unused; } Command;
 typedef struct Encoder { int unused; } Encoder;
-typedef struct { unsigned format,width,height,usage; } Descriptor;
+typedef struct { unsigned format,width,height,usage,storageMode; } Descriptor;
+#define MTLStorageModePrivate 2
 #define MTLTextureUsageShaderRead 1
 #define MTLTextureUsageShaderWrite 2
 typedef struct { gpu *view;float4 size_data; } texture_t;
@@ -609,7 +605,6 @@ typedef struct {
 } engine_t;
 typedef struct {
    engine_t engine;
-   texture_t src16;
    gfx_media_history_t *media_history;
    Texture *media_owner;
    bool history_borrowed;
@@ -640,11 +635,7 @@ static Encoder *encoder(Command *cb)
 { static Encoder e;return cb && encoder_available ? &e : NULL; }
 static void copy_texture(Encoder *e,gpu *src,gpu *dst)
 { if(e) { dst->value=src->value;copies++; } }
-static void copy_buffer(Encoder *e,void *src,gpu *dst)
-{ if(e)dst->value=*(unsigned*)src; }
-static void replace_texture(gpu *dst,const void *src) { dst->value=*(const unsigned*)src; }
-static void convert_format(Context *ctx,unsigned format,gpu *src,gpu *dst)
-{ (void)ctx;(void)format;dst->value=src->value; }
+static void write_pixels(const void *src,gpu *dst) { dst->value=*(const unsigned*)src; }
 static void end_encoding(Encoder *e) { (void)e; }
 static void targets(engine_t *e,unsigned w,unsigned h,unsigned dims,bool hdr)
 { (void)e;(void)w;(void)h;(void)dims;(void)hdr; }

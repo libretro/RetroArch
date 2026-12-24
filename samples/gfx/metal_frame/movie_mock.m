@@ -68,12 +68,12 @@ static void test_core_texture_mock(void)
    b->_device = [device retain]; b->_width = 8; b->_height = 6;
    a->_pixelFormat = b->_pixelFormat = MTLPixelFormatRGBA8Unorm;
    view->_format = RPixelFormatBGRA8Unorm;
-   view->_srcDirty = YES; view->_loanLast = 3; view->_pendingSrc = a;
+   view->_loanLast = 3; view->_pendingSrc = a;
 
    [view updateTexture:a size:CGSizeMake(8, 6)];
    assert(view->_engine.frame.texture[0].view == a && view->_frontLent);
    assert(view->_engine.frame.texture[0].size_data.x == 8.0f);
-   assert(!view->_srcDirty && view->_loanLast == -1 && !view->_pendingSrc);
+   assert(view->_loanLast == -1 && !view->_pendingSrc);
    assert(live_textures == 2 && [a retainCount] == 2);
    [view updateTexture:b size:CGSizeMake(8, 6)];
    assert(view->_engine.frame.texture[0].view == b && [a retainCount] == 1);
@@ -81,12 +81,11 @@ static void test_core_texture_mock(void)
    /* A frame from memory, and a movie of the same format, get a texture
     * of their own */
    [view _clearCoreFrame];
-   assert(view->stagings == 1 && view->_coreFormat == MTLPixelFormatInvalid);
+   assert(view->_coreFormat == MTLPixelFormatInvalid);
    [view _updateHistory];
    assert(view->_engine.frame.texture[0].view != b && !view->_frontLent);
    assert(view->_engine.frame.texture[0].view.pixelFormat == MTLPixelFormatBGRA8Unorm);
    [view _clearCoreFrame];
-   assert(view->stagings == 1);
    [view updateTexture:b size:CGSizeMake(8, 6)];
    view->_movieFrame = YES;
    [view _updateHistory];
@@ -147,7 +146,7 @@ static void test_movie_planes_mock(void)
          FrameView *view = [FrameView new];
          video_frame_import_t f;
          context->_device = device; view->_context = context;
-         view->_pendingSrc = (const void*)1; view->_srcDirty = YES; view->_loanLast = 3;
+         view->_pendingSrc = (const void*)1; view->_loanLast = 3;
          view.size = CGSizeMake(3, 3);
          memset(&f, 0, sizeof(f));
          f.planar.planes[0] = planes; f.planar.planes[1] = planes + 8;
@@ -180,7 +179,7 @@ static void test_movie_planes_mock(void)
             assert(view->planes_into.width == 4 && view->planes_into.height == 2);
             assert(view->_movieFrame && !view->_movieHDR && planes_released == 1);
             assert(view.size.width == 4 && view.size.height == 2);
-            assert(!view->_srcDirty && !view->_pendingSrc && view->_loanLast == -1);
+            assert(!view->_pendingSrc && view->_loanLast == -1);
             assert([view importMovieFrame:&f] == VIDEO_TEXTURE_UPDATE_DONE
                   && planes_released == 2 && view->planes_calls == 2);
             assert([view importMovieFrame:NULL] == VIDEO_TEXTURE_UPDATE_DONE
@@ -192,7 +191,7 @@ static void test_movie_planes_mock(void)
             assert(!view->_movieFrame && !planes_released);
             assert(!view->_engine.frame.texture[0].view);
             assert(view.size.width == 3 && view.size.height == 3);
-            assert(view->_srcDirty && view->_pendingSrc == (const void*)1 && view->_loanLast == 3);
+            assert(view->_pendingSrc == (const void*)1 && view->_loanLast == 3);
          }
          [view release]; [context release];
       }
@@ -226,9 +225,9 @@ static void test_movie_import_mock(void)
          context->disable_hdr = action == 6; device->fail_alloc = action == 7;
          context->_frameSDRPipeline = action == 4 ? NULL : pipeline;
          view->_context = context; RARCH_STRUCT_ASSIGN(view->_engine.frame.texture[0].view, out);
-         view->_pendingSrc = (const void*)1; view->_srcDirty = YES; view->_loanLast = 3;
+         view->_pendingSrc = (const void*)1; view->_loanLast = 3;
          assert([view importMovieFrame:NULL] == VIDEO_TEXTURE_UPDATE_DONE);
-         assert(view->_srcDirty && view->_pendingSrc == (const void*)1);
+         assert(view->_pendingSrc == (const void*)1);
          y->_device = [device retain]; y->_width = 10; y->_height = 8;
          uv->_device = [device retain]; uv->_width = 5; uv->_height = 4;
          out->_device = [device retain]; out->_width = 7; out->_height = 5;
@@ -261,7 +260,7 @@ static void test_movie_import_mock(void)
          if (refused)
          {
             assert([view importMovieFrame:&imported] == VIDEO_TEXTURE_UPDATE_REFUSED);
-            assert(!view->_movieFrame && view->_srcDirty && view->_pendingSrc == (const void*)1);
+            assert(!view->_movieFrame && view->_pendingSrc == (const void*)1);
             assert(view->_loanLast == 3 && view->history_updates == ((action == 1 || action == 7) ? 1u : 0u));
             assert(!buffer->completion && view->_engine.frame.texture[0].view == out);
             video_hw_frame_abandon(&frame);
@@ -269,7 +268,7 @@ static void test_movie_import_mock(void)
          else
          {
             assert([view importMovieFrame:&imported] == VIDEO_TEXTURE_UPDATE_DONE);
-            assert(view->_movieFrame && view->_movieHDR == hdr && !view->_srcDirty && !view->_pendingSrc && view->_loanLast == -1);
+            assert(view->_movieFrame && view->_movieHDR == hdr && !view->_pendingSrc && view->_loanLast == -1);
             assert(view->history_updates == 1 && view->viewport_updates == 1);
             assert(view.size.width == 7 && view.size.height == 5);
             assert(buffer->sequence == 3 && buffer->completion);
