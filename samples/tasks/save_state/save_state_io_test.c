@@ -446,6 +446,29 @@ void RARCH_ERR(const char *fmt, ...)
       load_errors++;
 }
 
+/* What the user is told beside the tasks' own titles */
+static unsigned osd_errors;
+void runloop_msg_queue_push(const char *msg, size_t len,
+      unsigned prio, unsigned duration, bool flush, char *title,
+      enum message_queue_icon icon, enum message_queue_category category)
+{
+   (void)msg; (void)len; (void)prio; (void)duration; (void)flush;
+   (void)title; (void)icon;
+   if (category == MESSAGE_QUEUE_CATEGORY_ERROR)
+      osd_errors++;
+}
+
+static unsigned thumbnails;
+bool take_screenshot(const char *screenshot_dir, const char *path,
+      bool silence, bool has_valid_framebuffer, bool fullpath,
+      bool use_thread)
+{
+   (void)screenshot_dir; (void)path; (void)silence;
+   (void)has_valid_framebuffer; (void)fullpath; (void)use_thread;
+   thumbnails++;
+   return true;
+}
+
 static void msg_push_stub(retro_task_t *task, const char *msg,
       unsigned prio, unsigned dur, bool flush)
 {
@@ -1822,6 +1845,115 @@ static void test_ram_flush_retry(bool threaded)
    filestream_delete(path);
 }
 
+/* A save that failed left the state before it in place, with the
+ * thumbnail that shows it. */
+static void test_failed_save_keeps_thumbnail(void)
+{
+   frontend_reset();
+   core_fill(3 * TEST_SAVE_STATE_CHUNK);
+   stub_settings.bools.savestate_thumbnail_enable = true;
+   thumbnails = 0;
+   content_save_state("sst_absent_review_directory/state", true);
+   drain_states(false);
+   okf(!thumbnails, "thumbnail: a failed save takes none");
+   content_save_state("sst_thumbnail.state", true);
+   drain_states(false);
+   okf(thumbnails == 1, "thumbnail: a save takes one");
+   filestream_delete("sst_thumbnail.state");
+}
+
+/* A file that reads but holds a state the core refuses: the task says
+ * it was loaded, so the refusal is said after it. */
+static void test_refused_state_is_told(void)
+{
+   const char *path = "sst_refused.state";
+   frontend_reset();
+   stub_settings.bools.notification_show_save_state = true;
+   core_fill(3 * TEST_SAVE_STATE_CHUNK);
+   filestream_delete(path);
+   content_save_state(path, true);
+   drain_states(false);
+
+   osd_errors = 0;
+   content_load_state(path, false, false);
+   drain_states(false);
+   okf(!osd_errors, "refused: a state the core takes reports no error");
+
+   core_fill(2 * TEST_SAVE_STATE_CHUNK);
+   content_load_state(path, false, false);
+   drain_states(false);
+   okf(osd_errors == 1, "refused: a state the core does not take is said");
+
+   /* The task's own error is shown for a file that is not there */
+   content_load_state("sst_absent_review_directory/state", false, false);
+   drain_states(false);
+   okf(osd_errors == 1, "refused: a missing file is not said twice");
+
+   stub_settings.bools.notification_show_save_state = false;
+   content_load_state(path, false, false);
+   drain_states(false);
+   okf(osd_errors == 1, "refused: nothing with notifications off");
+   filestream_delete(path);
+}
+
+/* A state in RAM is loaded as one on disk is, SRAM kept if asked. */
+static void test_ram_load_keeps_sram(void)
+{
+   frontend_reset();
+   content_reset_savestate_backups();
+   core_fill(3 * TEST_SAVE_STATE_CHUNK);
+   okf(content_save_state_to_ram(), "RAM, SRAM kept: the state is written");
+   sram_fixture = true;
+   sram_bank    = 0;
+   memset(sram_bytes[0][0], 0x11, 8);
+   memset(sram_bytes[0][1], 0x22, 8);
+   memset(sram_bytes[1], 0x33, sizeof(sram_bytes[1]));
+   stub_settings.bools.block_sram_overwrite = true;
+   okf(content_load_state_from_ram() && sram_bank == 1
+         && !memcmp(sram_bytes[1][0], "\x11\x11\x11\x11\x33\x33\x33\x33", 8)
+         && !memcmp(sram_bytes[1][1], "\x22\x22\x22\x22\x33\x33\x33\x33", 8),
+         "RAM, SRAM kept: the load leaves each console's SRAM as it was");
+   sram_fixture = false;
+   content_reset_savestate_backups();
+}
+
+/* The timed save writes on the frame thread, to the auto slot; a save to
+ * that slot still being written has the same temporary file open. */
+static void test_automatic_save_waits(void)
+{
+   char path[256];
+   frontend_reset();
+   runloop_get_savestate_path(path, sizeof(path), -1);
+   filestream_delete(path);
+   stub_settings.uints.savestate_automatic_interval = 1;
+   core_fill(8 * TEST_SAVE_STATE_CHUNK);
+   memset(core_mem, 0x11, core_len);
+   clock_step = TEST_TICK_BUDGET_US;
+   content_save_state(path, true);
+   task_queue_check();
+   okf(content_state_file_in_use(path), "automatic: the save is part way");
+
+   memset(core_mem, 0x22, core_len);
+   okf(!content_save_state_automatic((retro_time_t)1 << 40),
+         "automatic: no save over one being written");
+   drain_states(false);
+   memset(core_mem, 0, core_len);
+   content_load_state(path, false, false);
+   drain_states(false);
+   okf(core_mem[0] == 0x11 && core_mem[core_len - 1] == 0x11,
+         "automatic: the save being written is whole");
+
+   memset(core_mem, 0x22, core_len);
+   okf(content_save_state_automatic((retro_time_t)1 << 40),
+         "automatic: the next frame saves");
+   memset(core_mem, 0, core_len);
+   content_load_state(path, false, false);
+   drain_states(false);
+   okf(core_mem[0] == 0x22 && core_mem[core_len - 1] == 0x22,
+         "automatic: its state is whole");
+   filestream_delete(path);
+}
+
 /* -----------------------------------------------------------------
  *     A state is sized once, and with undo off a RAM state keeps its
  *     allocation.
@@ -2363,6 +2495,10 @@ static int run_default_lane(void)
    test_close_after_backup(false);
    test_task_failure_recovery(false);
    test_ram_flush_retry(false);
+   test_failed_save_keeps_thumbnail();
+   test_refused_state_is_told();
+   test_ram_load_keeps_sram();
+   test_automatic_save_waits();
    test_state_sized_once();
 #ifdef HAVE_COMPRESSION
    test_undo_save_restores_file(false);

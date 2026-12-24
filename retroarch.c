@@ -4178,6 +4178,21 @@ static bool core_session_netplay_refused(bool asked)
 }
 #endif
 
+/* Hardcore mode loads no state, nor one kept for undo. */
+static bool hardcore_load_refused(void)
+{
+#ifdef HAVE_CHEEVOS
+   if (rcheevos_hardcore_active())
+   {
+      const char *_msg = msg_hash_to_str(MSG_CHEEVOS_LOAD_STATE_PREVENTED_BY_HARDCORE_MODE);
+      runloop_msg_queue_push(_msg, strlen(_msg), 0, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+      return true;
+   }
+#endif
+   return false;
+}
+
 /* From the first packet: a state would move the consoles back without
  * the link's own state */
 static bool core_session_states_refused(void)
@@ -4620,16 +4635,7 @@ bool command_event(enum event_command cmd, void *data)
 #endif
       case CMD_EVENT_LOAD_STATE:
          {
-#ifdef HAVE_CHEEVOS
-            if (rcheevos_hardcore_active())
-            {
-               const char *_msg = msg_hash_to_str(MSG_CHEEVOS_LOAD_STATE_PREVENTED_BY_HARDCORE_MODE);
-               runloop_msg_queue_push(_msg, strlen(_msg), 0, 180, true, NULL,
-                     MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
-               return false;
-            }
-#endif
-            if (core_session_states_refused())
+            if (hardcore_load_refused() || core_session_states_refused())
                return false;
 #ifdef HAVE_NETWORKING
             if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ALLOW_TIMESKIP, NULL))
@@ -4650,6 +4656,9 @@ bool command_event(enum event_command cmd, void *data)
          }
          break;
       case CMD_EVENT_UNDO_LOAD_STATE:
+         if (hardcore_load_refused())
+            return false;
+         /* fall-through */
       case CMD_EVENT_UNDO_SAVE_STATE:
       case CMD_EVENT_LOAD_STATE_FROM_RAM:
          if (core_session_states_refused())

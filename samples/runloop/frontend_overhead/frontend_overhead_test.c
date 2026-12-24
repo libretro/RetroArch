@@ -9743,6 +9743,45 @@ static void lane_hardcore_slow_fast_forward(void)
 #endif
 }
 
+/* An undo of a load puts a state into the core as the load did. The one
+ * it holds can be from before hardcore began, which loads none. */
+static void lane_hardcore_undo_load(void)
+{
+#if defined(HAVE_CHEEVOS) && !defined(_WIN32)
+   void *core             = runloop_state_get_ptr()->lib_handle;
+   const unsigned *loaded = core
+      ? (const unsigned*)dlsym(core, "harness_unserialized") : NULL;
+   unsigned had           = failures;
+   unsigned before;
+
+   if (!loaded)
+   {
+      CHECK(0, "hardcore undo: harness_unserialized not found");
+      return;
+   }
+   hardcore_forced = 0;
+   CHECK(   command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL)
+         && command_event(CMD_EVENT_LOAD_STATE_FROM_RAM, NULL)
+         && !content_undo_load_buf_is_empty(),
+         "hardcore undo: no load to undo");
+   before          = *loaded;
+   hardcore_forced = 1;
+   CHECK(   !command_event(CMD_EVENT_UNDO_LOAD_STATE, NULL)
+         && *loaded == before,
+         "hardcore undo: a load was undone under hardcore");
+   hardcore_forced = 0;
+   CHECK(   command_event(CMD_EVENT_UNDO_LOAD_STATE, NULL)
+         && *loaded == before + 1,
+         "hardcore undo: the load was not undone after hardcore");
+   hardcore_forced = -1;
+   content_reset_savestate_backups();
+   run_frames(2);
+   if (failures == had)
+      printf("[pass] hardcore undo: a state load is not undone while"
+            " hardcore holds\n");
+#endif
+}
+
 #ifdef HAVE_CHEEVOS
 static uint32_t RC_CCONV lane_cheevos_read_mem(uint32_t address,
       uint8_t *buffer, uint32_t num_bytes, rc_client_t *client)
@@ -18938,6 +18977,7 @@ int main(int argc, char *argv[])
       lane_av_info_keeps_audio();
       lane_av_info_frame_limit();
       lane_hardcore_slow_fast_forward();
+      lane_hardcore_undo_load();
       lane_single_cheevos_hardcore();
       lane_cheevos_hash_lend();
    }

@@ -253,6 +253,13 @@ void RARCH_WARN(const char *fmt, ...)
 #ifdef RUNAHEAD_INSTANCE_LOAD
 #include "../../core_load_file.h"
 
+/* What the running core draws with */
+static struct retro_hw_render_callback hw_context;
+struct retro_hw_render_callback *video_driver_get_hw_context(void)
+{
+   return &hw_context;
+}
+
 /* Android 6+'s second instance from the running core's own file: the
  * file the check hands over (NULL: none to load from), then the linker,
  * which can load a new instance (1), refuse (0), or hand back the
@@ -296,6 +303,14 @@ dylib_t core_load_file_instance(core_file_t *f, const char *path)
    return (dylib_t)(uintptr_t)(instance_lib_mode == 2 ? 0x1fff : 0x2000);
 }
 
+/* On the thread that will call into it, as it is handed over */
+static unsigned instance_adopts;
+void core_load_file_instance_adopt(dylib_t lib)
+{
+   if ((uintptr_t)lib == 0x2000)
+      instance_adopts++;
+}
+
 function_t dylib_proc(dylib_t lib, const char *proc)
 {
    (void)proc;
@@ -317,6 +332,7 @@ static void reset_instance(int file_mode, int lib_mode)
    instance_lib_mode  = lib_mode;
    instance_files     = instance_closes = instance_loads = 0;
    instance_refusals_logged = 0;
+   instance_adopts    = 0;
    instance_path[0]   = '\0';
 }
 
@@ -1380,6 +1396,54 @@ static void t_console_unique_instance(void)
 #endif
 #endif
 
+#if defined(RUNAHEAD_INSTANCE_LOAD) && defined(__GLIBC__)
+/* glibc: a console whose core draws with OpenGL is loaded from a copy,
+ * in the frontend's namespace with its libGL; any other console, and the
+ * shadow whatever it draws with, from the core's own file */
+static void t_console_opengl_copied(void)
+{
+   dylib_t lib = NULL;
+   char *out   = NULL;
+   bool unique = false;
+   enum runahead_copy_status st;
+   printf("   console_opengl_copied: no forced load of a console that draws with OpenGL\n");
+   reset_fs();
+   task_queue_init(false, NULL);
+   reset_instance(1, 1);
+   hw_context.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
+   runahead_console_load(2, "/cores/a_libretro.so", "/tmpdir", TEST_PRIMARY_RUN,
+         &out, &lib, &unique);
+   run_consoles_to_completion();
+   st = runahead_console_load(2, "/cores/a_libretro.so", "/tmpdir", TEST_PRIMARY_RUN,
+         &out, &lib, &unique);
+   CHECK(st == RUNAHEAD_COPY_READY && out && !instance_loads && dst_count == 1,
+         "an OpenGL console gave %d, %u forced loads, %u copies", (int)st,
+         instance_loads, dst_count);
+   free(out);
+   CHECK(!runahead_console_needs_copy(CORE_INSTANCE_SHADOW_SLOT),
+         "the shadow of an OpenGL core is copied");
+   hw_context.context_type = RETRO_HW_CONTEXT_VULKAN;
+   CHECK(!runahead_console_needs_copy(2), "a Vulkan console is copied");
+   hw_context.context_type = RETRO_HW_CONTEXT_NONE;
+   CHECK(!instance_adopts, "a copy was set up as an instance");
+   out = NULL;
+   lib = NULL;
+   runahead_console_load(2, "/cores/a_libretro.so", "/tmpdir", TEST_PRIMARY_RUN,
+         &out, &lib, &unique);
+   run_consoles_to_completion();
+   st = runahead_console_load(2, "/cores/a_libretro.so", "/tmpdir", TEST_PRIMARY_RUN,
+         &out, &lib, &unique);
+   CHECK(st == RUNAHEAD_COPY_READY && !out && instance_loads == 1
+         && instance_adopts == 1 && dst_count == 1,
+         "a console drawn in software gave %d, %u forced loads, %u set up"
+         " for this thread, %u copies", (int)st, instance_loads,
+         instance_adopts, dst_count);
+   free(out);
+   reset_instance(0, 0);
+   task_queue_deinit();
+}
+#endif
+
 int main(void)
 {
    /* A stray 'return false' from a status-returning function must
@@ -1425,6 +1489,9 @@ int main(void)
    t_console_cancel();
 #ifdef RUNAHEAD_INSTANCE_LOAD
    t_console_loads(true);
+#ifdef __GLIBC__
+   t_console_opengl_copied();
+#endif
 #ifdef __ELF__
    t_console_unique_instance();
 #endif

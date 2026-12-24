@@ -1996,6 +1996,14 @@ error:
       load_data->done_cb(task, load_data->path, user_data,
             error ? error : msg);
    }
+   /* A file that was read has its task say it was loaded; the state in
+    * it was not taken */
+   if (!error && !(load_data->flags & SAVE_TASK_FLAG_MUTE))
+   {
+      const char *_msg = msg_hash_to_str(MSG_FAILED_TO_LOAD_STATE);
+      runloop_msg_queue_push(_msg, strlen(_msg), 2, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   }
    if (buf)
       free(buf);
 }
@@ -2026,7 +2034,8 @@ static void save_state_cb(retro_task_t *task,
    if (state->done_cb)
       state->done_cb(task, state->path, user_data, error);
 #ifdef HAVE_SCREENSHOTS
-   if (state->flags & SAVE_TASK_FLAG_THUMBNAIL_ENABLE)
+   /* The state a failed save left in place keeps its own thumbnail */
+   if (!error && (state->flags & SAVE_TASK_FLAG_THUMBNAIL_ENABLE))
       take_screenshot(config_get_ptr()->paths.directory_screenshot,
             state->path, true,
             state->flags & SAVE_TASK_FLAG_HAS_VALID_FB, false, true);
@@ -2661,24 +2670,6 @@ error:
    return false;
 }
 
-bool content_rename_state(const char *origin, const char *dest)
-{
-   if (filestream_exists(dest))
-      filestream_delete(dest);
-
-   if (!filestream_rename(origin, dest))
-      return true;
-
-   RARCH_ERR("[State] Error renaming file \"%s\".\n", origin);
-   return false;
-}
-
-/*
-*
-* TODO/FIXME: Figure out when and where this should be called.
-* As it is, when e.g. closing Gambatte, we get the
-* same printf message 4 times.
-*/
 /* Anything still held when the content goes: the waits ahead of a
  * close run them, so this is only what a reset met without one. The
  * caller of each is told it did not happen. */
@@ -2790,8 +2781,10 @@ bool content_undo_save_disabled(void)
  **/
 bool content_load_state_from_ram(void)
 {
-   bool ret        = false;
-   bool ramped     = false;
+   bool ret                  = false;
+   bool ramped               = false;
+   size_t num_blocks         = 0;
+   struct sram_block *blocks = NULL;
 
    if (!core_info_current_supports_savestate())
    {
@@ -2808,6 +2801,8 @@ bool content_load_state_from_ram(void)
          (unsigned)ram_buf.state_buf.size,
          msg_hash_to_str(MSG_BYTES));
 
+   blocks = content_backup_sram(&num_blocks);
+
    /* Same discontinuity as a load from disk, so the same bracket. See
     * audio_driver_jump_fade_begin(). */
    ramped = audio_driver_jump_fade_begin();
@@ -2818,6 +2813,8 @@ bool content_load_state_from_ram(void)
    ret = content_deserialize_state(ram_buf.state_buf.data, ram_buf.state_buf.size);
 
    audio_driver_jump_fade_end(ramped);
+
+   content_restore_sram(blocks, num_blocks);
 
    if (!ret)
    {
@@ -2967,6 +2964,11 @@ bool content_save_state_automatic(retro_time_t now_us)
       return false;
    }
    
+   /* A save to the auto slot still being written has the temporary file
+    * this one would write: the next frame asks again */
+   if (content_state_file_in_use(savestate_path))
+      return false;
+
    /* Trigger the savestate */
    RARCH_LOG("[State] %s (automatic) to \"%s\".\n",
          msg_hash_to_str(MSG_SAVING_STATE),

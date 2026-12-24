@@ -58,7 +58,7 @@ unsigned harness_reset_dupes;
 static uint16_t *harness_mapped_frame;
 static uint16_t *harness_retired_frame;
 static int harness_dupe_next;
-/* HARNESS_CORE_SESSION: retro_unserialize's calls. A state holds "HSTA",
+/* retro_unserialize's calls. With HARNESS_CORE_SESSION a state holds "HSTA",
  * the client id and harness_runs; only the console that saved it takes
  * it back. */
 unsigned harness_unserialized;
@@ -1253,8 +1253,7 @@ bool   retro_serialize(void *d, size_t n)
 bool   retro_unserialize(const void *d, size_t n)
 {
    log_entry(HARNESS_ENTRY_unserialize);
-   if (session_mode)
-      harness_unserialized++;
+   harness_unserialized++;
    if (no_states || n < state_size() || (must_initialize && !harness_runs) || refuse_states)
       return false;
    if (session_mode)
