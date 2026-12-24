@@ -9315,38 +9315,12 @@ OZONE_NOINLINE static void ozone_draw_backdrop(
       void *userdata,
       void *disp_data,
       unsigned video_dims,
-      float alpha,
-      bool blur)
+      float opacity)
 {
-   /* Stack-local scratch — avoids data race with threaded
-    * video backends reading a previous frame's color data */
-   float ozone_backdrop[16] = {
-      0.00, 0.00, 0.00, 0.75,
-      0.00, 0.00, 0.00, 0.75,
-      0.00, 0.00, 0.00, 0.75,
-      0.00, 0.00, 0.00, 0.75,
-   };
-
-   /* Blurred, the dim is lighter and the driver lays it on with the
-    * blur, so the screen is not drawn over twice. The blur is whole by
-    * the time the dim reaches its usual 0.75. */
-   if (blur && gfx_display_draw_blur((gfx_display_t*)disp_data,
-            userdata, video_dims, 0, 0, video_dims,
-            alpha / 0.75f, alpha * 0.6f))
-      return;
-
-   gfx_display_set_alpha(ozone_backdrop, alpha);
-
-   gfx_display_draw_quad(
-         (gfx_display_t*)disp_data,
-         userdata,
-         video_dims,
-         0,
-         0,
-         video_dims,
-         video_dims,
-         ozone_backdrop,
-         NULL);
+   /* Dim the live menu directly, following the dialog fade. */
+   float dim[16] = COLOR_HEX_TO_FLOAT(0x000000, 0.25f * opacity);
+   gfx_display_draw_quad((gfx_display_t*)disp_data, userdata, video_dims,
+         0, 0, video_dims, video_dims, dim, NULL);
 }
 
 OZONE_NOINLINE static void ozone_draw_osk(
@@ -9452,7 +9426,7 @@ OZONE_NOINLINE static void ozone_draw_osk(
          ozone->theme->entries_border,
          NULL);
 
-   /* Backdrop, over what ozone_draw_backdrop blurred where it could */
+   /* Keyboard background */
    gfx_display_draw_quad(
          p_disp,
          userdata,
@@ -16800,8 +16774,7 @@ static void ozone_draw_more(ozone_handle_t *ozone, const uintptr_t *icons_tex,
    }
    x = ozone->more_x;
    y = ozone->more_y;
-   ozone_draw_backdrop(userdata, video_info->disp_userdata, dims,
-         0.75f, video_info->menu.backdrop_blur);
+   ozone_draw_backdrop(userdata, video_info->disp_userdata, dims, 1.0f);
    gfx_display_draw_quad(p_disp, userdata, dims, x, y,
          VIDEO_SCALE_PACK(ozone->more_width, ozone->more_height), dims,
          ozone->theme->message_background, NULL);
@@ -17483,9 +17456,7 @@ flush_first_layer:
       ozone_draw_backdrop(userdata,
             video_info->disp_userdata,
             VIDEO_SCALE_PACK(video_width, video_height),
-            float_min(ozone->animations.messagebox_alpha,
-            (draw_osk) ? 0.95f : 0.75f),
-            video_info->menu.backdrop_blur);
+            ozone->animations.messagebox_alpha);
 
       if (draw_osk)
       {

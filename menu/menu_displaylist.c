@@ -17619,10 +17619,7 @@ unsigned menu_displaylist_build_list(
                         || string_is_equal(settings->arrays.menu_driver, "pix16");
                      break;
                   case MENU_ENUM_LABEL_MENU_BACKDROP_BLUR:
-                     /* The menus that blur behind their dialogs */
-                     build_list[i].checked =
-                           string_is_equal(settings->arrays.menu_driver, "xmb")
-                        || string_is_equal(settings->arrays.menu_driver, "ozone");
+                     build_list[i].checked = string_is_equal(settings->arrays.menu_driver, "xmb");
                      break;
                   case MENU_ENUM_LABEL_RGUI_MENU_THEME_PRESET:
                      build_list[i].checked = (menu_rgui_color_theme == RGUI_THEME_CUSTOM);

@@ -16,8 +16,8 @@ edges make large and a blur makes small.
 
 Each pair must:
   - start, draw the dialog and quit cleanly, both times;
-  - with the blur on, measure under a third of what it measures off,
-    the menu behind blurred rather than dimmed;
+  - XMB must lose at least two thirds of the detail with blur on;
+  - Ozone must retain the same detail with either setting;
   - with the blur off, keep detail: the menu behind still there, and
     a broken read-back not mistaken for a blur.
 
@@ -275,18 +275,21 @@ def main():
                 if off < 0.2:
                     errors.append('blur off: no detail behind the dialog '
                                   '(%.2f) - nothing drawn, or not read' % off)
+                elif menu == 'ozone':
+                    if abs(on - off) > off * 0.1:
+                        errors.append('Ozone dim changed with the XMB blur setting')
                 elif on >= off / 3.0:
                     errors.append('blur on: %.2f against %.2f off - the '
                                   'menu behind was not blurred' % (on, off))
                 if errors:
-                    errors.append('detail %.2f blurred, %.2f not' % (on, off))
+                    errors.append('detail %.2f blur setting on, %.2f off' % (on, off))
             if errors:
                 failed += 1
                 print('[FAIL] %s' % name)
                 for e in errors:
                     print('       %s' % e)
             else:
-                print('[pass] %s: detail %.2f blurred, %.2f not'
+                print('[pass] %s: detail %.2f blur setting on, %.2f off'
                       % (name, seen[True], seen[False]))
     finally:
         xvfb.kill()
