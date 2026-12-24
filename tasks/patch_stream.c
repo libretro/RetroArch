@@ -544,8 +544,10 @@ patch_stream_t *patch_stream_ups_open(const uint8_t *patch, size_t patch_len,
       return NULL;
    }
    ps->ups_declared_src_len = (uint32_t)declared_src;
-   ps->tgt_len              = (size_t)declared_tgt;
    ps->ups_declared_tgt_len = (uint32_t)declared_tgt;
+   /* Given the patched file, the patch makes the original of it */
+   ps->tgt_len              = (size_t)((uint64_t)src_len == declared_src
+         ? declared_tgt : declared_src);
 
    ps->carry_cap = 65536;
    if (     !(ps->carry = (uint8_t*)malloc(ps->carry_cap))
@@ -604,7 +606,8 @@ static void patch_stream_ups_run(patch_stream_t *ps)
       size_t   save_t = ps->t_off;
       uint64_t skip;
 
-      if (!patch_stream_decode(ps, &skip))
+      /* No file the format can describe is longer */
+      if (!patch_stream_decode(ps, &skip) || skip > 0xffffffffu)
       {
          ps->failed = 1;
          return;
@@ -750,6 +753,11 @@ static bool patch_stream_ups_finish(patch_stream_t *ps,
     * is also the only chance to run it at all when the source was empty
     * and feed() was therefore never called. */
    patch_stream_ups_run(ps);
+
+   /* The commands end where the checksums start: one that ran on into
+    * them is of a patch cut short */
+   if (ps->p_off > ps->patch_len - 12)
+      return false;
 
    while (ps->t_off < ps->tgt_len)
       patch_stream_ups_out(ps, patch_stream_ups_src(ps));
@@ -915,13 +923,10 @@ static void patch_stream_bps_run(patch_stream_t *ps)
                ps->bt_off = save_t;
                return;
             }
-            for (k = 0; k < len; k++)
-            {
-               uint8_t v = ps->src[ps->t_off];
-               if (!patch_stream_put(ps, ps->t_off, &v, 1))
-                  ps->failed = 1;
-               ps->t_off++;
-            }
+            if (!patch_stream_put(ps, ps->t_off, ps->src + ps->t_off,
+                     (size_t)len))
+               ps->failed = 1;
+            ps->t_off += (size_t)len;
             break;
 
          case 1: /* TargetRead: literal bytes from the patch */
@@ -930,13 +935,11 @@ static void patch_stream_bps_run(patch_stream_t *ps)
                ps->failed = 1;
                return;
             }
-            for (k = 0; k < len; k++)
-            {
-               uint8_t v = ps->patch[ps->p_off++];
-               if (!patch_stream_put(ps, ps->t_off, &v, 1))
-                  ps->failed = 1;
-               ps->t_off++;
-            }
+            if (!patch_stream_put(ps, ps->t_off, ps->patch + ps->p_off,
+                     (size_t)len))
+               ps->failed = 1;
+            ps->p_off += (size_t)len;
+            ps->t_off += (size_t)len;
             break;
 
          default: /* SourceCopy / TargetCopy */
@@ -1002,14 +1005,11 @@ static void patch_stream_bps_run(patch_stream_t *ps)
                   ps->bt_off = save_t;
                   return;
                }
-               ps->s_off = so;
-               for (k = 0; k < len; k++)
-               {
-                  uint8_t v = ps->src[ps->s_off++];
-                  if (!patch_stream_put(ps, ps->t_off, &v, 1))
-                     ps->failed = 1;
-                  ps->t_off++;
-               }
+               if (!patch_stream_put(ps, ps->t_off, ps->src + so,
+                        (size_t)len))
+                  ps->failed = 1;
+               ps->s_off  = so + (size_t)len;
+               ps->t_off += (size_t)len;
             }
             else
             {
@@ -1039,14 +1039,15 @@ static void patch_stream_bps_run(patch_stream_t *ps)
                   ps->failed = 1;
                   return;
                }
-               ps->bt_off = to;
-               for (k = 0; k < len; k++)
-               {
-                  uint8_t v = ps->out[ps->bt_off++];
-                  if (!patch_stream_put(ps, ps->t_off, &v, 1))
-                     ps->failed = 1;
-                  ps->t_off++;
-               }
+               /* All of the target is there from open(). A span that runs
+                * into the output repeats it, a byte at a time. */
+               if (to < ps->t_off && len <= ps->t_off - to)
+                  memcpy(ps->out + ps->t_off, ps->out + to, (size_t)len);
+               else
+                  for (k = 0; k < len; k++)
+                     ps->out[ps->t_off + k] = ps->out[to + k];
+               ps->bt_off = to + (size_t)len;
+               ps->t_off += (size_t)len;
             }
             break;
          }
@@ -1122,7 +1123,8 @@ static bool patch_stream_bps_finish(patch_stream_t *ps,
 {
    patch_stream_bps_run(ps);
 
-   if (ps->failed)
+   /* As for UPS */
+   if (ps->failed || ps->p_off > ps->patch_len - 12)
       return false;
 
    if (ps->out_len < ps->tgt_len)

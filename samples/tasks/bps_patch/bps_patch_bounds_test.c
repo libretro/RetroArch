@@ -70,183 +70,85 @@
  * offset+_len against the respective buffers; bound the size
  * prelude against SIZE_MAX and remaining patch bytes.
  *
- * IMPORTANT: this test keeps verbatim copies of the post-fix
- * predicates from tasks/task_patch.c.  If task_patch.c amends,
- * the copies below must follow.  Convention used by
- * archive_name_safety_test, http_method_match_test,
- * video_shader_wildcard_test, input_remap_bounds_test,
- * bsv_replay_bounds_test in this directory tree.
+ * The applier is tasks/task_patch.c itself. Buffers are of exactly their
+ * size, so that ASan sees a step past one, and leaks are failures too.
  */
 
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdbool.h>
-#include <assert.h>
 
-enum bps_mode_t { SOURCE_READ = 0, TARGET_READ, SOURCE_COPY, TARGET_COPY };
-
-struct mock_bps {
-   const uint8_t *modify_data;
-   const uint8_t *source_data;
-   uint8_t       *target_data;
-   uint64_t       modify_length;
-   uint64_t       source_length;
-   uint64_t       target_length;
-   uint64_t       modify_offset;
-   uint64_t       source_offset;
-   uint64_t       target_offset;
-   uint64_t       output_offset;
-};
+#include "../patch_stream/task_patch_unit.h"
 
 static int failures = 0;
 
-static uint8_t bps_read(struct mock_bps *b)
+static void put32(uint8_t *at, uint32_t v)
 {
-   /* Test scope: assume caller has bounded the read.  If a
-    * test would have caused this to OOB, the post-fix
-    * predicate should have rejected the patch first. */
-   return b->modify_data[b->modify_offset++];
+   int i;
+   for (i = 0; i < 4; i++)
+      at[i] = (uint8_t)(v >> (i * 8));
 }
 
-static uint64_t bps_decode(struct mock_bps *b)
-{
-   uint64_t data = 0, shift = 1;
-   for (;;)
-   {
-      uint8_t x = bps_read(b);
-      data += (x & 0x7f) * shift;
-      if (x & 0x80) break;
-      shift <<= 7;
-      data += shift;
-   }
-   return data;
-}
-
-/* === verbatim copy of the post-fix action loop predicates
- *     from tasks/task_patch.c::bps_apply_patch.  Returns 0
- *     on success, non-zero on a bounds-rejection (the
- *     production code returns specific patch_error values;
- *     this mock returns generic non-zero).  If task_patch.c
- *     amends the predicates, this copy must follow. === */
-static int apply_action_loop(struct mock_bps *bps)
-{
-   while (bps->modify_offset < bps->modify_length - 12)
-   {
-      uint64_t _len = bps_decode(bps);
-      unsigned mode = _len & 3;
-      _len          = (_len >> 2) + 1;
-
-      if (   bps->output_offset >= bps->target_length
-          || _len               >  bps->target_length - bps->output_offset)
-         return 1;  /* PATCH_TARGET_INVALID */
-
-      switch (mode)
-      {
-         case SOURCE_READ:
-            if (bps->output_offset + _len > bps->source_length)
-               return 2;  /* PATCH_SOURCE_INVALID */
-            while (_len--)
-            {
-               uint8_t data = bps->source_data[bps->output_offset];
-               bps->target_data[bps->output_offset++] = data;
-            }
-            break;
-
-         case TARGET_READ:
-            if (bps->modify_offset + _len > bps->modify_length - 12)
-               return 3;  /* PATCH_PATCH_INVALID */
-            while (_len--)
-            {
-               uint8_t data = bps_read(bps);
-               bps->target_data[bps->output_offset++] = data;
-            }
-            break;
-
-         case SOURCE_COPY:
-         case TARGET_COPY:
-         {
-            int    offset = (int)bps_decode(bps);
-            bool   negative = offset & 1;
-            offset >>= 1;
-            if (negative)
-               offset = -offset;
-
-            if (mode == SOURCE_COPY)
-            {
-               bps->source_offset += offset;
-               if (   bps->source_offset > bps->source_length
-                   || _len               > bps->source_length - bps->source_offset)
-                  return 2;
-               while (_len--)
-               {
-                  uint8_t data = bps->source_data[bps->source_offset++];
-                  bps->target_data[bps->output_offset++] = data;
-               }
-            }
-            else
-            {
-               bps->target_offset += offset;
-               if (   bps->target_offset > bps->target_length
-                   || _len               > bps->target_length - bps->target_offset)
-                  return 1;
-               while (_len--)
-               {
-                  uint8_t data = bps->target_data[bps->target_offset++];
-                  bps->target_data[bps->output_offset++] = data;
-               }
-               break;
-            }
-            break;
-         }
-      }
-   }
-   return 0;
-}
-/* === end verbatim copy === */
-
-/* Helper: run the post-fix predicates against a patch+source+
- * target setup, with target_data heap-allocated to exactly
- * the legitimate target_length so ASan flags any OOB write. */
+/* The commands at @patch + 7 up to @patch_len, less its last 12 bytes,
+ * applied to @src for a target of @target_len: the header and the three
+ * checksums are put around them here. @want is the target, or NULL where
+ * only its size is asked. Returns the applier's verdict. */
 static int run_apply(const uint8_t *patch, size_t patch_len,
-      const uint8_t *src, size_t src_len, size_t target_len)
+      const uint8_t *src, size_t src_len, size_t target_len,
+      const void *want)
 {
-   struct mock_bps bps;
-   uint8_t *target;
    int      rv;
+   uint8_t *target = NULL;
+   uint64_t len    = 0;
+   uint8_t *p      = (uint8_t*)malloc(patch_len + 1);
+   uint8_t *s      = (uint8_t*)malloc(src_len ? src_len : 1);
+   size_t   n      = patch_len + 1;
 
-   if (!(target = (uint8_t*)malloc(target_len ? target_len : 1)))
-      return -1;
-   memset(target, 0, target_len ? target_len : 1);
+   if (!p || !s)
+      exit(2);
+   memcpy(p, "BPS1", 4);
+   p[4] = (uint8_t)(0x80 | src_len);
+   if (target_len < 128)
+   {
+      p[5] = (uint8_t)(0x80 | target_len);
+      n--;
+   }
+   else
+   {
+      p[5] = (uint8_t)(target_len & 0x7f);
+      p[6] = (uint8_t)(0x80 | ((target_len >> 7) - 1));
+   }
+   p[n - patch_len + 6] = 0x80;
+   memcpy(p + (n - patch_len) + 7, patch + 7, patch_len - 7);
+   if (src_len)
+      memcpy(s, src, src_len);
+   put32(p + n - 12, encoding_crc32(0, s, src_len));
+   put32(p + n - 8, want ? encoding_crc32(0, (const uint8_t*)want, target_len) : 0);
+   put32(p + n - 4, encoding_crc32(0, p, n - 4));
 
-   memset(&bps, 0, sizeof(bps));
-   bps.modify_data   = patch;
-   bps.source_data   = src;
-   bps.target_data   = target;
-   bps.modify_length = patch_len;
-   bps.source_length = src_len;
-   bps.target_length = target_len;
-   /* Skip the "BPS1" header + size prelude.  The test
-    * harness sets modify_offset directly; in production the
-    * same offset is reached by the header read and three
-    * bps_decode calls before the action loop. */
-   bps.modify_offset = 7;  /* "BPS1" + 0x80, 0x80, 0x80 (zero sizes) */
-
-   rv = apply_action_loop(&bps);
-
+   /* A copy of exactly @n bytes */
+   {
+      uint8_t *exact = (uint8_t*)malloc(n);
+      if (!exact)
+         exit(2);
+      memcpy(exact, p, n);
+      rv = bps_apply_patch(exact, n, s, src_len, &target, &len);
+      free(exact);
+   }
+   if (rv == PATCH_SUCCESS
+         && (len != target_len || !want || memcmp(target, want, target_len)))
+      rv = PATCH_UNKNOWN;
    free(target);
+   free(p);
+   free(s);
    return rv;
 }
 
-/* Build a minimal valid header + 3 zero size declarations
- * starting at out, returning the bytes written. */
+/* Room for the header, which run_apply() writes */
 static size_t put_header(uint8_t *out)
 {
-   out[0] = 'B'; out[1] = 'P'; out[2] = 'S'; out[3] = '1';
-   out[4] = 0x80;  /* source size = 0 (single-byte: high bit set, value 0) */
-   out[5] = 0x80;  /* target size = 0 */
-   out[6] = 0x80;  /* markup size = 0 */
+   memset(out, 0, 7);
    return 7;
 }
 
@@ -267,8 +169,8 @@ static void test_target_read_oob_write_rejected(void)
    for (i = 0; i < 12; i++)
       patch[off++] = 0;  /* trailing checksums (12 bytes) */
 
-   rv = run_apply(patch, off, NULL, 0, 4);
-   if (rv == 0)
+   rv = run_apply(patch, off, NULL, 0, 4, NULL);
+   if (rv != PATCH_TARGET_INVALID)
    {
       printf("[ERROR] TARGET_READ with _len=32 into target=4 was accepted\n");
       failures++;
@@ -318,8 +220,8 @@ static void test_source_copy_oob_read_rejected(void)
    for (i = 0; i < 12; i++)
       patch[off++] = 0;
 
-   rv = run_apply(patch, off, src, sizeof(src), 256);
-   if (rv == 0)
+   rv = run_apply(patch, off, src, sizeof(src), 256, NULL);
+   if (rv != PATCH_SOURCE_INVALID)
    {
       printf("[ERROR] SOURCE_COPY with offset=100 vs src=8 was accepted\n");
       failures++;
@@ -341,8 +243,8 @@ static void test_legitimate_target_read_succeeds(void)
    for (i = 0; i < 12; i++)
       patch[off++] = 0;
 
-   rv = run_apply(patch, off, NULL, 0, 4);
-   if (rv != 0)
+   rv = run_apply(patch, off, NULL, 0, 4, "ABCD");
+   if (rv != PATCH_SUCCESS)
    {
       printf("[ERROR] legitimate TARGET_READ rv=%d\n", rv);
       failures++;
@@ -363,8 +265,8 @@ static void test_legitimate_source_copy_succeeds(void)
    for (i = 0; i < 12; i++)
       patch[off++] = 0;
 
-   rv = run_apply(patch, off, src, sizeof(src), 8);
-   if (rv != 0)
+   rv = run_apply(patch, off, src, sizeof(src), 4, src);
+   if (rv != PATCH_SUCCESS)
    {
       printf("[ERROR] legitimate SOURCE_COPY rv=%d\n", rv);
       failures++;
@@ -387,14 +289,94 @@ static void test_target_read_at_exact_capacity(void)
    for (i = 0; i < 12; i++)
       patch[off++] = 0;
 
-   rv = run_apply(patch, off, NULL, 0, 8);
-   if (rv != 0)
+   rv = run_apply(patch, off, NULL, 0, 8, "XXXXXXXX");
+   if (rv != PATCH_SUCCESS)
    {
       printf("[ERROR] boundary TARGET_READ (_len=target_length=8) rejected, rv=%d\n", rv);
       failures++;
    }
    else
       printf("[SUCCESS] boundary TARGET_READ (_len=target_length) accepted\n");
+}
+
+static void check(const char *what, int rv, int want)
+{
+   if (rv != want)
+   {
+      printf("[ERROR] %s: verdict %d, not %d\n", what, rv, want);
+      failures++;
+   }
+   else
+      printf("[SUCCESS] %s\n", what);
+}
+
+static void test_target_copy(void)
+{
+   uint8_t patch[64];
+   uint8_t want[40];
+   size_t  off, i;
+
+   /* "AB", then 30 from where it starts: the run repeats itself */
+   off          = put_header(patch);
+   patch[off++] = 0x80 | (1 << 2) | 1;
+   patch[off++] = 'A';
+   patch[off++] = 'B';
+   patch[off++] = 0x80 | (29 << 2 & 0x7f) | 3;
+   patch[off++] = 0x80;
+   memset(patch + off, 0, 12);
+   for (i = 0; i < 32; i++)
+      want[i] = (i & 1) ? 'B' : 'A';
+   check("TARGET_COPY of a run into itself",
+         run_apply(patch, off + 12, NULL, 0, 32, want), PATCH_SUCCESS);
+
+   /* Four from four ahead of the output, which nothing has written: zero.
+    * And from two ahead, where the spans overlap the other way. */
+   for (off = 8; off >= 4; off -= 4)
+   {
+      size_t n = put_header(patch);
+      patch[n++] = 0x80 | (3 << 2) | 3;
+      patch[n++] = (uint8_t)(0x80 | off);
+      memset(patch + n, 0, 12);
+      memset(want, 0, sizeof(want));
+      check(off == 8 ? "TARGET_COPY from ahead of the output"
+            : "TARGET_COPY from just ahead of the output",
+            run_apply(patch, n + 12, NULL, 0, 16, want), PATCH_SUCCESS);
+   }
+}
+
+static void test_target_cut_short(void)
+{
+   /* One command for 4 of 16 bytes: the rest is zero, and counts */
+   static const uint8_t want[16] = { 'A', 'B', 'C', 'D' };
+   uint8_t patch[64];
+   size_t off = put_header(patch);
+   memset(patch + off, 0, sizeof(patch) - off);
+   patch[off++] = 0x8D;
+   memcpy(patch + off, "ABCD", 4);
+   off += 4 + 12;
+   check("a target only partly written",
+         run_apply(patch, off, NULL, 0, 16, want), PATCH_SUCCESS);
+}
+
+static void test_refused_leaves_content(void)
+{
+   /* A target allocated and then refused: the content stays as it was,
+    * and nothing is left behind (LeakSanitizer) */
+   uint8_t  patch[19 + 5];
+   ssize_t  size = 4;
+   uint8_t *buf  = (uint8_t*)malloc(4);
+   if (!buf)
+      exit(2);
+   memcpy(buf, "abcd", 4);
+   memcpy(patch, "BPS1\x84\xff\x80\x8d" "ABCD", 12);
+   put32(patch + 12, encoding_crc32(0, buf, 4));
+   put32(patch + 16, 0);
+   put32(patch + 20, encoding_crc32(0, patch, 20));
+   check("a refused patch leaves the content",
+            !apply_patch_content(&buf, &size, "BPS", "x", bps_apply_patch,
+               patch, sizeof(patch))
+         && size == 4 && !memcmp(buf, "abcd", 4), 1);
+   free(buf);
 }
 
 int main(void)
@@ -404,6 +386,9 @@ int main(void)
    test_legitimate_target_read_succeeds();
    test_legitimate_source_copy_succeeds();
    test_target_read_at_exact_capacity();
+   test_target_copy();
+   test_target_cut_short();
+   test_refused_leaves_content();
 
    if (failures)
    {

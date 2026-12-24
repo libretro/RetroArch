@@ -24,8 +24,8 @@
  *
  * The streaming appliers in tasks/patch_stream.c must produce output
  * byte-identical to the whole-buffer appliers in tasks/task_patch.c, for
- * every patch format, at every chunk size.  This harness holds a copy of
- * the whole-buffer logic as the oracle, generates random valid patches,
+ * every patch format, at every chunk size.  This harness builds
+ * tasks/task_patch.c in as the oracle, generates random valid patches,
  * and compares the two across a range of chunk sizes - including 1-byte
  * chunks, which maximise the number of suspend/resume cycles the
  * streaming interpreters go through.
@@ -65,224 +65,28 @@
 #include <string.h>
 
 #include "../../../tasks/patch_stream.h"
+#include "task_patch_unit.h"
 
-#define PATCH_SUCCESS 0
-#define PATCH_FAIL    1
-
-/* Verbatim extraction of ips_apply_patch/ups_apply_patch logic from
- * tasks/task_patch.c, including the checksum validation.
- *
- * The validation is here deliberately.  An earlier version of this
- * oracle omitted it and compared output bytes alone, on the reasoning
- * that byte-identical output was the streaming appliers' job.  That
- * left the appliers free to accept patches the whole-buffer form
- * refuses, and both the UPS and the BPS applier did exactly that -
- * applying a patch built for a different revision of the content and
- * returning a plausible target instead of refusing.  Comparing bytes
- * cannot see that: on a patch whose checksums are correct, which is
- * everything this file generates, both sides agree on the bytes while
- * disagreeing on whether the patch should have been applied at all.
- * So the oracle returns a verdict and the verdict is compared. */
-#include <stdlib.h>
-#include <string.h>
-static uint32_t CT[256]; static int I=0;
-static void ct(void){uint32_t i,j,c;if(I)return;for(i=0;i<256;i++){c=i;for(j=0;j<8;j++)c=(c&1)?0xEDB88320u^(c>>1):c>>1;CT[i]=c;}I=1;}
-static uint32_t ocrc(const uint8_t*p,size_t n)
-{ uint32_t c=~0u; ct(); while(n--) c=CT[(c^*p++)&0xFF]^(c>>8); return ~c; }
-
-int oracle_ips(const uint8_t *pd, uint64_t pl, const uint8_t *sd, uint64_t sl, uint8_t **td, uint64_t *tl)
+/* The verdict is compared as well as the bytes: on a patch whose
+ * checksums are correct, two appliers can agree on every byte and still
+ * differ on whether the patch should have been applied at all. */
+static int oracle(patch_func_t func, const uint8_t *pd, uint64_t pl,
+      const uint8_t *sd, uint64_t sl, uint8_t **td, uint64_t *tl)
 {
-   uint32_t off=5, tlen=(uint32_t)sl;
-   uint8_t *t;
-   /* pass 1: target length */
-   /* pass 1: determine the target length */
+   int ret;
+   *td = NULL;
+   *tl = 0;
+   if ((ret = func(pd, pl, sd, sl, td, tl)) != PATCH_SUCCESS)
    {
-      uint32_t o = 5;
-      for (;;)
-      {
-         uint32_t a, l;
-         if (o > pl - 3)
-            break;
-         a = (pd[o] << 16) | (pd[o + 1] << 8) | pd[o + 2];
-         o += 3;
-         if (a == 0x454f46) /* EOF */
-         {
-            if (o == pl)
-               break;
-            if (o == pl - 3)
-            {
-               tlen = (pd[o] << 16) | (pd[o + 1] << 8) | pd[o + 2];
-               o += 3;
-               break;
-            }
-         }
-         if (o > pl - 2)
-            break;
-         l = (pd[o] << 8) | pd[o + 1];
-         o += 2;
-         if (l)
-         {
-            if (o > pl - l)
-               break;
-            a += l;
-            o += l;
-         }
-         else
-         {
-            uint32_t r;
-            if (o > pl - 3)
-               break;
-            r = (pd[o] << 8) | pd[o + 1];
-            o += 2;
-            if (!r)
-               break;
-            a += r;
-            o++;
-         }
-         if (a > tlen)
-            tlen = a;
-      }
+      free(*td);
+      *td = NULL;
+      *tl = 0;
    }
-
-   if (!(t = (uint8_t*)malloc(tlen ? tlen : 1)))
-      return PATCH_FAIL;
-   if (sl)
-      memcpy(t, sd, (size_t)sl);
-   if (tlen > sl)
-      memset(t + sl, 0, tlen - sl);
-
-   /* pass 2: apply the records */
-   for (;;)
-   {
-      uint32_t a, l;
-      if (off > pl - 3)
-         break;
-      a = (pd[off] << 16) | (pd[off + 1] << 8) | pd[off + 2];
-      off += 3;
-      if (a == 0x454f46) /* EOF */
-      {
-         if (off == pl || off == pl - 3)
-         {
-            *td = t;
-            *tl = tlen;
-            return PATCH_SUCCESS;
-         }
-      }
-      if (off > pl - 2)
-         break;
-      l = (pd[off] << 8) | pd[off + 1];
-      off += 2;
-      if (l)
-      {
-         if (off > pl - l)
-            break;
-         while (l--)
-            t[a++] = pd[off++];
-      }
-      else
-      {
-         uint32_t r;
-         if (off > pl - 3)
-            break;
-         r = (pd[off] << 8) | pd[off + 1];
-         off += 2;
-         if (!r)
-            break;
-         while (r--)
-            t[a++] = pd[off];
-         off++;
-      }
-   }
-
-   *td=t;*tl=tlen;return PATCH_SUCCESS;
+   return ret;
 }
-
-/* UPS oracle */
-struct u{const uint8_t*p;const uint8_t*s;uint8_t*t;unsigned pl,sl,tl;unsigned po,so,to;};
-static uint8_t upr(struct u*d){ if(d->po<d->pl) return d->p[d->po++]; return 0; }
-static uint8_t usr(struct u*d){ if(d->so<d->sl) return d->s[d->so++]; d->so++; return 0; }
-static void utw(struct u*d,uint8_t n){ if(d->to<d->tl) d->t[d->to]=n; d->to++; }
-static uint64_t udec(struct u*d){ uint64_t o=0,s=1; for(;;){ uint8_t x=upr(d); o+=(x&0x7f)*s; if(x&0x80)break; s<<=7; o+=s; } return o; }
-int oracle_ups(const uint8_t *pd, uint64_t pl, const uint8_t *sd, uint64_t sl, uint8_t **td, uint64_t *tl)
-{
-   struct u d; unsigned srl, trl; uint8_t *t;
-   ct(); (void)ct;
-   d.p=pd; d.s=sd; d.pl=(unsigned)pl; d.sl=(unsigned)sl;
-   d.po=0; d.so=0; d.to=0;
-   if(pl<18||memcmp(pd,"UPS1",4))return PATCH_FAIL;
-   d.po=4;
-   srl=(unsigned)udec(&d); trl=(unsigned)udec(&d);
-   t=(uint8_t*)calloc(1,trl?trl:1); if(!t)return PATCH_FAIL;
-   d.t=t; d.tl=trl;
-   while(d.po < d.pl-12){ unsigned n=(unsigned)udec(&d);
-     while(n--) utw(&d,usr(&d));
-     for(;;){ uint8_t px=upr(&d); utw(&d, px^usr(&d)); if(px==0)break; } }
-   while(d.so<srl) utw(&d,usr(&d));
-   while(d.to<trl) utw(&d,usr(&d));
-   /* trailer: source, target and patch checksums, four bytes each */
-   { uint32_t want_s=0,want_t=0,want_p=0,have_s,have_t,have_p; int k;
-     if(pl<12){ free(t); return PATCH_FAIL; }
-     for(k=0;k<4;k++){
-       want_s|=(uint32_t)pd[pl-12+k]<<(k*8);
-       want_t|=(uint32_t)pd[pl- 8+k]<<(k*8);
-       want_p|=(uint32_t)pd[pl- 4+k]<<(k*8); }
-     have_p=ocrc(pd,(size_t)(pl-4));
-     have_s=ocrc(sd,(size_t)sl);
-     have_t=ocrc(t,(size_t)trl);
-     if(have_p!=want_p){ free(t); return PATCH_FAIL; }
-     if(have_s==want_s && srl==(unsigned)sl)
-     { if(have_t!=want_t || trl!=(unsigned)trl){ free(t); return PATCH_FAIL; } }
-     else if(have_s==want_t && trl==(unsigned)sl)
-     { if(have_t!=want_s){ free(t); return PATCH_FAIL; } }
-     else { free(t); return PATCH_FAIL; } }
-   *td=t;*tl=trl;return PATCH_SUCCESS;
-}
-
-/* BPS oracle: verbatim structure from bps_apply_patch. */
-struct b{const uint8_t*m;const uint8_t*s;uint8_t*t;uint64_t ml,sl,tl;uint64_t mo,so,to,oo;};
-static uint8_t br(struct b*d){ if(d->mo<d->ml) return d->m[d->mo++]; return 0; }
-static uint64_t bd(struct b*d){uint64_t v=0,sh=1;for(;;){uint8_t x=br(d);v+=(x&0x7f)*sh;if(x&0x80)break;sh<<=7;v+=sh;}return v;}
-int oracle_bps(const uint8_t *md,uint64_t ml,const uint8_t *sd,uint64_t sl,uint8_t **td,uint64_t *tl)
-{
-   struct b d; uint64_t ss,ts,ms,i; uint8_t *t;
-   if(ml<19||memcmp(md,"BPS1",4))return PATCH_FAIL;
-   d.m=md;d.s=sd;d.ml=ml;d.sl=sl;d.mo=4;d.so=0;d.to=0;d.oo=0;
-   ss=bd(&d); ts=bd(&d); ms=bd(&d);
-   if(ms>ml-d.mo)return PATCH_FAIL;
-   for(i=0;i<ms;i++)br(&d);
-   if(ss>sl)return PATCH_FAIL;
-   t=(uint8_t*)calloc(1,ts?(size_t)ts:1); if(!t)return PATCH_FAIL;
-   d.t=t; d.tl=ts;
-   while(d.mo < d.ml-12){
-      uint64_t len=bd(&d); unsigned mode=len&3; len=(len>>2)+1;
-      if(d.oo>=d.tl||len>d.tl-d.oo){free(t);return PATCH_FAIL;}
-      switch(mode){
-      case 0: if(d.oo+len>d.sl){free(t);return PATCH_FAIL;}
-              while(len--){t[d.oo]=sd[d.oo];d.oo++;} break;
-      case 1: if(d.mo+len>d.ml-12){free(t);return PATCH_FAIL;}
-              while(len--){t[d.oo++]=br(&d);} break;
-      default:{
-         int64_t off=(int64_t)bd(&d); int neg=off&1; off>>=1; if(neg)off=-off;
-         if(mode==2){ d.so+=off;
-            if(d.so>d.sl||len>d.sl-d.so){free(t);return PATCH_FAIL;}
-            while(len--){t[d.oo++]=sd[d.so++];} }
-         else { d.to+=off;
-            if(d.to>d.tl||len>d.tl-d.to){free(t);return PATCH_FAIL;}
-            while(len--){t[d.oo++]=t[d.to++];} }
-         break;}
-      }
-   }
-   { uint32_t want_s=0,want_t=0,want_p=0; int k;
-     if(ml<12){ free(t); return PATCH_FAIL; }
-     for(k=0;k<4;k++){
-       want_s|=(uint32_t)md[ml-12+k]<<(k*8);
-       want_t|=(uint32_t)md[ml- 8+k]<<(k*8);
-       want_p|=(uint32_t)md[ml- 4+k]<<(k*8); }
-     if(ocrc(sd,(size_t)sl)!=want_s){ free(t); return PATCH_FAIL; }
-     if(ocrc(t,(size_t)ts)!=want_t){ free(t); return PATCH_FAIL; }
-     if(ocrc(md,(size_t)(ml-4))!=want_p){ free(t); return PATCH_FAIL; } }
-   *td=t;*tl=ts;return PATCH_SUCCESS;
-}
+#define oracle_ips(pd, pl, sd, sl, td, tl) oracle(ips_apply_patch, pd, pl, sd, sl, td, tl)
+#define oracle_ups(pd, pl, sd, sl, td, tl) oracle(ups_apply_patch, pd, pl, sd, sl, td, tl)
+#define oracle_bps(pd, pl, sd, sl, td, tl) oracle(bps_apply_patch, pd, pl, sd, sl, td, tl)
 
 static int g_finish_failures = 0;
 static void pstream_fail_note(void){ g_finish_failures++; printf("  finish() failed\n"); }
@@ -1619,6 +1423,143 @@ static int run_refusal_parity(void)
    return bad_count != 0;
 }
 
+/* A UPS patch given the patched file makes the original of it */
+static int run_ups_reverse(void)
+{
+   static uint8_t src[600], tgt[600], pat[20000];
+   int t, bad = 0;
+
+   for (t = 0; t < 2000 && bad < 5; t++)
+   {
+      patch_stream_t *ps;
+      uint8_t *o = NULL, *m = NULL;
+      uint64_t ol = 0;
+      size_t   ml = 0, k, pl;
+      size_t   sl = 1 + xr() % 600;
+      size_t   tl = 1 + xr() % 600;
+      int      mine = 0;
+
+      for (k = 0; k < sl; k++)
+         src[k] = (uint8_t)xr();
+      for (k = 0; k < tl; k++)
+         tgt[k] = (uint8_t)((k < sl ? src[k] : 0) ^ ((xr() & 3) ? 0 : xr()));
+      pl = make_ups(pat, src, sl, tgt, tl);
+      if (     oracle_ups(pat, pl, tgt, tl, &o, &ol) != PATCH_SUCCESS
+            || ol != sl || memcmp(o, src, sl))
+      { printf("[FAIL] UPS reversed, whole buffer (%u to %u bytes)\n",
+            (unsigned)tl, (unsigned)sl); bad++; }
+      if ((ps = patch_stream_ups_open(pat, pl, tl)))
+      {
+         patch_stream_feed(ps, tgt, tl);
+         mine = patch_stream_finish(ps, &m, &ml) ? 1 : 0;
+         patch_stream_free(ps);
+      }
+      if (!mine || ml != sl || memcmp(m, src, sl))
+      { printf("[FAIL] UPS reversed, streamed (%u to %u bytes)\n",
+            (unsigned)tl, (unsigned)sl); bad++; }
+      free(o);
+      if (mine)
+         free(m);
+   }
+   if (!bad)
+      printf("PASS: 2000 UPS patches applied in reverse\n");
+   return bad != 0;
+}
+
+static void put_crc(uint8_t *at, uint32_t c)
+{
+   int k;
+   for (k = 0; k < 4; k++)
+      at[k] = (uint8_t)(c >> (k * 8));
+}
+
+/* Patches with bytes changed or commands missing, and their checksums
+ * made good again: what one applier makes of such a patch, the other does
+ * too. The target's checksum is of what the whole-buffer applier wrote,
+ * so that the bytes are compared and not only the refusals. */
+static int run_damaged_parity(void)
+{
+   static uint8_t src[600], tgt[600], pat[20000];
+   int t, bad = 0, applied = 0;
+   const int trials = 60000;
+
+   for (t = 0; t < trials && bad < 5; t++)
+   {
+      patch_stream_t *ps;
+      uint8_t *o = NULL, *m = NULL;
+      uint64_t ol = 0;
+      size_t   ml = 0, k, pl;
+      size_t   sl   = xr() % 600;
+      size_t   tl   = 1 + xr() % 600;
+      int      bps  = t & 1;
+      int      mine = 0;
+      int      ora;
+
+      for (k = 0; k < sl; k++)
+         src[k] = (uint8_t)xr();
+      for (k = 0; k < tl; k++)
+         tgt[k] = (uint8_t)xr();
+      pl = bps ? make_bps(pat, src, sl, tgt, tl)
+               : make_ups(pat, src, sl, tgt, tl);
+      if (xr() & 1)
+         for (k = 1 + xr() % 3; k; k--)
+            pat[4 + xr() % (pl - 16)] = (uint8_t)xr();
+      else if (pl > 19)
+      {
+         size_t cut = xr() % (pl - 19);
+         memmove(pat + pl - 12 - cut, pat + pl - 12, 12);
+         pl -= cut;
+      }
+      put_crc(pat + pl - 4, crc(pat, pl - 4));
+
+      ora = (bps ? bps_apply_patch : ups_apply_patch)(pat, pl, src, sl,
+            &o, &ol);
+      if (ora == (bps ? PATCH_TARGET_CHECKSUM_INVALID : PATCH_TARGET_INVALID)
+            && o)
+      {
+         size_t at = 4, made = 0;
+         struct bps_data d;
+         uint64_t v;
+         memset(&d, 0, sizeof(d));
+         d.modify_data   = pat;
+         d.modify_length = pl;
+         d.modify_offset = at;
+         if (bps_decode(&d, &v) && bps_decode(&d, &v))
+            made = (size_t)v;
+         if (!bps || made)
+            put_crc(pat + pl - 8, crc(o, made));
+         put_crc(pat + pl - 4, crc(pat, pl - 4));
+      }
+      free(o);
+      ora = bps ? oracle_bps(pat, pl, src, sl, &o, &ol)
+                : oracle_ups(pat, pl, src, sl, &o, &ol);
+
+      if ((ps = bps ? patch_stream_bps_open(pat, pl, sl)
+                    : patch_stream_ups_open(pat, pl, sl)))
+      {
+         patch_stream_feed(ps, src, sl);
+         mine = patch_stream_finish(ps, &m, &ml) ? 1 : 0;
+         patch_stream_free(ps);
+      }
+      if (     (ora == PATCH_SUCCESS) != mine
+            || (mine && (ml != ol || (ml && memcmp(o, m, ml)))))
+      {
+         printf("[FAIL] damaged %s %d: whole buffer %d (%u bytes),"
+               " streamed %d (%u)\n", bps ? "BPS" : "UPS", t, ora,
+               (unsigned)ol, mine, (unsigned)ml);
+         bad++;
+      }
+      applied += mine;
+      free(o);
+      if (mine)
+         free(m);
+   }
+   if (!bad)
+      printf("PASS: %d damaged patches, verdicts and bytes agree"
+            " (%d applied)\n", trials, applied);
+   return bad != 0;
+}
+
 /* --------------------------------------------------------------------
  * in place: a source fed where it lies is not copied
  * -------------------------------------------------------------------- */
@@ -1734,6 +1675,8 @@ int main(void)
    x = run_xdelta();
    printf("--- refusal parity ---\n");
    r = run_refusal_parity();
+   r |= run_damaged_parity();
+   r |= run_ups_reverse();
    printf("--- in place ---\n");
    i = run_in_place();
    r |= i;

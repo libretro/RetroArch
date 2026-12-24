@@ -256,7 +256,9 @@ static enum patch_error bps_apply_patch(
 
    if (modify_target_size > bps.target_length)
    {
-      uint8_t *prov=(uint8_t*)malloc((size_t)modify_target_size);
+      /* Zeroed: what the patch leaves unwritten, or copies from ahead of
+       * the output, is the same here as from tasks/patch_stream.c */
+      uint8_t *prov=(uint8_t*)calloc(1, modify_target_size);
 
       if (!prov)
          return PATCH_TARGET_ALLOC_FAILED;
@@ -399,9 +401,10 @@ static enum patch_error bps_apply_patch(
                   return PATCH_TARGET_INVALID;
                /* TARGET_COPY may deliberately overlap its own output
                 * (an LZ-style repeating run), which memcpy cannot
-                * express; only non-overlapping spans take the bulk
-                * path. */
-               if (bps.output_offset - bps.target_offset >= _len)
+                * express; only a span that ends before the output
+                * takes the bulk path. */
+               if (     bps.target_offset < bps.output_offset
+                     && bps.output_offset - bps.target_offset >= _len)
                {
                   memcpy(bps.target_data + bps.output_offset,
                          bps.target_data + bps.target_offset, _len);
@@ -428,7 +431,7 @@ static enum patch_error bps_apply_patch(
 
    /* The modify and target checksums are plain CRC-32s of byte
     * spans that sit whole in memory - the patch bytes consumed so
-    * far and the target bytes emitted so far - so each is one fold
+    * far and the whole declared target - so each is one fold
     * here instead of a one-byte fold per byte moved, the same shape
     * the source checksum below has always had.  The reader yields
     * zeroes without advancing into the fold past modify_length, so
@@ -442,7 +445,7 @@ static enum patch_error bps_apply_patch(
    bps.source_checksum = encoding_crc32(0,
          bps.source_data, bps.source_length);
    bps.target_checksum = encoding_crc32(0,
-         bps.target_data, bps.output_offset);
+         bps.target_data, modify_target_size);
 
    if (bps.source_checksum != modify_source_checksum)
       return PATCH_SOURCE_CHECKSUM_INVALID;
@@ -463,7 +466,7 @@ static enum patch_error bps_apply_patch(
  * memory, so each is folded in one call at the point it is compared.
  * The readers keep their exact bounds behaviour - reads past the end
  * yield zeroes, the patch and source cursors only advance in bounds,
- * and the target cursor counts on past the end while writes stop. */
+ * and the target cursor stops at the end with the writes. */
 static uint8_t ups_patch_read(struct ups_data *data)
 {
    if (data && data->patch_offset < data->patch_length)
@@ -481,16 +484,15 @@ static uint8_t ups_source_read(struct ups_data *data)
 static void ups_target_write(struct ups_data *data, uint8_t n)
 {
    if (data->target_offset < data->target_length)
-      data->target_data[data->target_offset] = n;
-   data->target_offset++;
+      data->target_data[data->target_offset++] = n;
 }
 
 /* Copy n bytes source -> target in bulk with the byte loop's exact
  * cursor semantics: the source cursor stops at source_length and
- * yields zeroes, the target cursor counts all n on while only
- * in-bounds bytes land.  This replaces the one-call-per-byte walks
- * for the skip runs and the end-of-patch drains, which cover the
- * whole unchanged remainder of the file. */
+ * yields zeroes, the target cursor stops at target_length.  This
+ * replaces the one-call-per-byte walks for the skip runs and the
+ * end-of-patch drains, which cover the whole unchanged remainder of
+ * the file. */
 static void ups_copy_run(struct ups_data *data, size_t n)
 {
    size_t s_take = 0, t_room = 0, m;
@@ -502,14 +504,14 @@ static void ups_copy_run(struct ups_data *data, size_t n)
       t_room = data->target_length - data->target_offset;
    if (t_room > n)
       t_room = n;
-   m = (s_take < t_room) ? s_take : t_room;
-   memcpy(data->target_data + data->target_offset,
-          data->source_data + data->source_offset, m);
+   if ((m = (s_take < t_room) ? s_take : t_room))
+      memcpy(data->target_data + data->target_offset,
+             data->source_data + data->source_offset, m);
    if (t_room > s_take)
       memset(data->target_data + data->target_offset + s_take,
              0, t_room - s_take);
    data->source_offset += (unsigned)s_take;
-   data->target_offset += (unsigned)n;
+   data->target_offset += (unsigned)t_room;
 }
 
 static bool ups_decode(struct ups_data *data, uint64_t *out)
@@ -644,8 +646,7 @@ static enum patch_error ups_apply_patch(
    data.source_checksum  = encoding_crc32(0,
          data.source_data, data.source_offset);
    data.target_checksum  = encoding_crc32(0, data.target_data,
-         (data.target_offset < data.target_length)
-               ? data.target_offset : data.target_length);
+         data.target_offset);
 
    for (i = 0; i < 4; i++)
       patch_read_checksum |= (uint32_t)ups_patch_read(&data) << (i * 8);
@@ -932,6 +933,9 @@ static bool apply_patch_content(uint8_t **buf,
 
       return true;
    }
+
+   /* Whatever it had written by then */
+   free(patched_content);
 
    RARCH_ERR("[Patch] %s %s: %s #%u\n",
          msg_hash_to_str(MSG_FAILED_TO_PATCH),
