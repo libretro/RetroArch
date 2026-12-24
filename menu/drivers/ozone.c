@@ -12658,7 +12658,8 @@ static int ozone_menu_entry_action(
       if (!ozone->reduce_motion && now - h->settings_fade_time < OZ_SETTINGS_OUT)
          return 0;
       h->settings_fading_out = false;
-      h->settings_fade_time = now;
+      /* Carry any partial frame past the switch into the fade-in. */
+      h->settings_fade_time += OZ_SETTINGS_OUT;
       if (opening)
       {
          h->active = false;
