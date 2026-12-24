@@ -1687,8 +1687,10 @@ static bool content_file_list_build(
                *  I am genuinely really proud of these work arounds
                */
                wchar_t wcontent_path[MAX_PATH];
-               mbstowcs(wcontent_path, content_path, MAX_PATH);
-               uwp_set_acl(wcontent_path, L"S-1-15-2-1");
+               /* A path that does not convert, or does not fit with
+                * its terminator, has no ACL set */
+               if (mbstowcs(wcontent_path, content_path, MAX_PATH) < MAX_PATH)
+                  uwp_set_acl(wcontent_path, L"S-1-15-2-1");
                if (!is_path_accessible_using_standard_io(content_path))
                {
                   /* Fallback to a file copy into an accessible directory */

@@ -68,6 +68,11 @@
 #include "../../retroarch.h"
 #include "../../verbosity.h"
 #include "../../frontend/frontend.h"
+#include "../../frontend/frontend_driver.h"
+#include "../../defaults.h"
+#ifdef HAVE_MENU
+#include "../../menu/menu_driver.h"
+#endif
 #include "../../frontend/clipboard.h"
 #include "../../gfx/video_defines.h"
 #include "../../gfx/video_driver.h"
@@ -520,6 +525,21 @@ static HRESULT STDMETHODCALLTYPE uwp_source_get_trust_level(
 static HRESULT STDMETHODCALLTYPE uwp_source_create_view(
       uwp_IFrameworkViewSource *self, uwp_IFrameworkView **view);
 
+static void frontend_uwp_env_get(int *argc, char *argv[],
+      void *args, void *params_data);
+static void frontend_uwp_init(void *data);
+static size_t frontend_uwp_get_os(char *s, size_t len, int *major, int *minor);
+static enum frontend_architecture frontend_uwp_get_arch(void);
+static enum frontend_powerstate frontend_uwp_get_powerstate(
+      int *seconds, int *percent);
+static int frontend_uwp_parse_drive_list(void *data, bool load_content);
+static const char *frontend_uwp_get_cpu_model_name(void);
+static enum retro_language frontend_uwp_get_language(void);
+static enum rarch_display_type frontend_uwp_get_display_type(void);
+#ifdef HAVE_DYNAMIC
+static const char *frontend_uwp_core_name(bool salamander);
+#endif
+
 static void *uwp_display_server_init(void);
 static void uwp_display_server_destroy(void *data);
 static float uwp_display_server_get_refresh_rate(void *data);
@@ -773,6 +793,45 @@ const video_display_server_t dispserv_uwp = {
    NULL, /* get_edid */
    NULL /* idle_wait: CoreDispatcher wait, a later round */,
    "uwp"
+};
+
+frontend_ctx_driver_t frontend_ctx_uwp = {
+   frontend_uwp_env_get,           /* env_get */
+   frontend_uwp_init,              /* init    */
+   NULL,                           /* deinit */
+   NULL,                           /* exitspawn */
+   NULL,                           /* process_args */
+   NULL,                           /* exec */
+   NULL,                           /* set_fork */
+   NULL,                           /* shutdown */
+   NULL,                           /* get_name */
+   frontend_uwp_get_os,
+   NULL,                            /* content_loaded */
+   frontend_uwp_get_arch,           /* get_architecture       */
+   frontend_uwp_get_powerstate,
+   frontend_uwp_parse_drive_list,
+   NULL,                            /* install_signal_handler */
+   NULL,                            /* get_sighandler_state */
+   NULL,                            /* set_sighandler_state */
+   NULL,                            /* destroy_sighandler_state */
+   NULL,                            /* attach_console */
+   NULL,                            /* detach_console */
+   NULL,                            /* get_lakka_version */
+   NULL,                            /* set_screen_brightness */
+   NULL,                            /* set_sustained_performance_mode */
+   frontend_uwp_get_cpu_model_name, /* get_cpu_model_name  */
+   frontend_uwp_get_language,       /* get_user_language   */
+   NULL,                            /* is_narrator_running */
+   NULL,                            /* accessibility_speak */
+   NULL,                            /* set_gamemode        */
+   frontend_uwp_get_display_type,
+   "uwp",                           /* ident               */
+   NULL,                             /* get_video_driver    */
+   NULL, /* root_in_drive_list */
+   NULL, /* set_power_plan */
+#ifdef HAVE_DYNAMIC
+   frontend_uwp_core_name
+#endif
 };
 
 /* TODO: Add support for multiple mice and multiple touch */
@@ -3033,7 +3092,7 @@ void uwp_open_broadfilesystemaccess_settings(void)
    }
 }
 
-enum retro_language uwp_get_language(void)
+static enum retro_language frontend_uwp_get_language(void)
 {
    char lang_iso[16];
    uwp_IGlobalizationPreferencesStatics *statics =
@@ -3139,7 +3198,7 @@ static uwp_V_DeviceInformation *uwp_find_devices(
    return collection;
 }
 
-const char *uwp_get_cpu_model_name(void)
+static const char *frontend_uwp_get_cpu_model_name(void)
 {
    static const WCHAR id_prefix[]      =
       L"System.Devices.DeviceInstanceID:=\"";
@@ -3280,6 +3339,290 @@ const char *uwp_get_cpu_model_name(void)
       return uwp_cpu_model_name;
    return "Unknown";
 }
+
+/* Frontend driver */
+
+static size_t frontend_uwp_get_os(char *s, size_t len, int *major, int *minor)
+{
+   size_t _len;
+   SYSTEM_INFO si;
+   OSVERSIONINFOEXA vi;
+   char build_str[11];
+   const char *name = NULL;
+   const char *arch = NULL;
+
+   memset(&vi, 0, sizeof(vi));
+   vi.dwOSVersionInfoSize = sizeof(vi);
+
+   GetSystemInfo(&si);
+   GetVersionExA((OSVERSIONINFOA*)&vi);
+
+   switch (si.wProcessorArchitecture)
+   {
+      case PROCESSOR_ARCHITECTURE_AMD64:
+         arch = "x64";
+         break;
+      case PROCESSOR_ARCHITECTURE_ARM64:
+         arch = "ARM64";
+         break;
+      default:
+         break;
+   }
+
+   if (major)
+      *major = (int)vi.dwMajorVersion;
+
+   if (minor)
+      *minor = (int)vi.dwMinorVersion;
+
+   if (vi.dwMajorVersion == 10)
+   {
+      if (vi.wProductType != VER_NT_WORKSTATION)
+      {
+         if (vi.dwBuildNumber >= 26100)
+            name = "Windows Server 2025";
+         else if (vi.dwBuildNumber >= 20348)
+            name = "Windows Server 2022";
+         else if (vi.dwBuildNumber >= 17763)
+            name = "Windows Server 2019";
+         else if (vi.dwBuildNumber >= 14393)
+            name = "Windows Server 2016";
+      }
+      else if (vi.dwBuildNumber >= 22000)
+         name = "Windows 11";
+      else if (vi.dwBuildNumber >= 10240)
+         name = "Windows 10";
+   }
+
+   /* A version with no name of its own goes by its numbers */
+   if (name)
+      _len = strlcpy(s, name, len);
+   else
+      _len = snprintf(s, len, "Windows %lu.%lu",
+            (unsigned long)vi.dwMajorVersion,
+            (unsigned long)vi.dwMinorVersion);
+
+   if (arch)
+   {
+      _len += strlcpy_lit(s + _len, " ",  len - _len);
+      _len += strlcpy(s + _len, arch, len - _len);
+   }
+
+   snprintf(build_str, sizeof(build_str), "%lu",
+         (unsigned long)vi.dwBuildNumber);
+   _len += strlcpy_lit(s + _len, " Build ", len - _len);
+   _len += strlcpy(s + _len, build_str, len - _len);
+
+   if (*vi.szCSDVersion)
+   {
+      _len += strlcpy_lit(s + _len, " ", len - _len);
+      _len += strlcpy(s + _len, vi.szCSDVersion, len - _len);
+   }
+
+   if (*uwp_device_family)
+   {
+      _len += strlcpy_lit(s + _len, " ", len - _len);
+      _len += strlcpy(s + _len, uwp_device_family, len - _len);
+   }
+
+   return _len;
+}
+
+static void frontend_uwp_init(void *data) { }
+
+static enum frontend_powerstate frontend_uwp_get_powerstate(
+      int *seconds, int *percent)
+{
+   SYSTEM_POWER_STATUS status;
+   enum frontend_powerstate
+      ret         = FRONTEND_POWERSTATE_NONE;
+
+   if (GetSystemPowerStatus(&status))
+   {
+      if (status.BatteryFlag == 0xFF)
+         ret      = FRONTEND_POWERSTATE_NONE;
+      else if (status.BatteryFlag & (1 << 7))
+         ret      = FRONTEND_POWERSTATE_NO_SOURCE;
+      else if (status.BatteryFlag & (1 << 3))
+         ret      = FRONTEND_POWERSTATE_CHARGING;
+      else if (status.ACLineStatus == 1)
+         ret      = FRONTEND_POWERSTATE_CHARGED;
+      else
+         ret      = FRONTEND_POWERSTATE_ON_POWER_SOURCE;
+
+      *percent    = (int)status.BatteryLifePercent;
+      *seconds    = (int)status.BatteryLifeTime;
+
+      if (*percent == 255)
+         *percent = 0;
+   }
+
+   return ret;
+}
+
+static enum frontend_architecture frontend_uwp_get_arch(void)
+{
+   SYSTEM_INFO si = {{0}};
+
+   GetSystemInfo(&si);
+
+   switch (si.wProcessorArchitecture)
+   {
+      case PROCESSOR_ARCHITECTURE_AMD64:
+         return FRONTEND_ARCH_X86_64;
+      case PROCESSOR_ARCHITECTURE_ARM64:
+         return FRONTEND_ARCH_ARMV8;
+      default:
+         break;
+   }
+
+   return FRONTEND_ARCH_NONE;
+}
+
+static int frontend_uwp_parse_drive_list(void *data, bool load_content)
+{
+#ifdef HAVE_MENU
+   int i;
+   menu_rows_t            *list = (menu_rows_t*)data;
+   enum msg_hash_enums enum_idx = load_content ?
+         MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR :
+         MENU_ENUM_LABEL_FILE_BROWSER_DIRECTORY;
+   bool have_any_drives         = false;
+   DWORD drives                 = GetLogicalDrives();
+
+   for (i = 0; i < 26; i++)
+   {
+      if (drives & (1 << i))
+      {
+         char driveName[4];
+         driveName[0] = (char)('A' + i);
+         driveName[1] = ':';
+         driveName[2] = '\\';
+         driveName[3] = '\0';
+         menu_entries_append(list,
+            driveName,
+            msg_hash_to_str(MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR),
+            enum_idx,
+            FILE_TYPE_DIRECTORY, 0, 0, NULL);
+         have_any_drives = true;
+      }
+   }
+
+   menu_entries_append(list,
+      uwp_dir_data,
+      msg_hash_to_str(MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR),
+      enum_idx,
+      FILE_TYPE_DIRECTORY, 0, 0, NULL);
+
+   if (!have_any_drives)
+   {
+      menu_entries_append(list,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FILE_BROWSER_OPEN_PICKER),
+         msg_hash_to_str(MENU_ENUM_LABEL_FILE_BROWSER_OPEN_PICKER),
+         MENU_ENUM_LABEL_FILE_BROWSER_OPEN_PICKER,
+         MENU_SETTING_ACTION, 0, 0, NULL);
+
+      if (string_is_equal(uwp_device_family, "Windows.Desktop"))
+      {
+         menu_entries_append(list,
+            msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_FILE_BROWSER_OPEN_UWP_PERMISSIONS),
+            msg_hash_to_str(
+               MENU_ENUM_LABEL_FILE_BROWSER_OPEN_UWP_PERMISSIONS),
+            MENU_ENUM_LABEL_FILE_BROWSER_OPEN_UWP_PERMISSIONS,
+            MENU_SETTING_ACTION, 0, 0, NULL);
+      }
+   }
+#endif
+
+   return 0;
+}
+
+static void frontend_uwp_env_get(int *argc, char *argv[],
+      void *args, void *params_data)
+{
+   /* On UWP, we have to use the writable directory
+    * instead of the install directory. */
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_ASSETS],
+      "~\\assets\\", sizeof(g_defaults.dirs[DEFAULT_DIR_ASSETS]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_AUDIO_FILTER],
+      "~\\filters\\audio\\", sizeof(g_defaults.dirs[DEFAULT_DIR_AUDIO_FILTER]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_VIDEO_FILTER],
+      "~\\filters\\video\\", sizeof(g_defaults.dirs[DEFAULT_DIR_VIDEO_FILTER]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_CHEATS],
+      "~\\cheats\\", sizeof(g_defaults.dirs[DEFAULT_DIR_CHEATS]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_DATABASE],
+      "~\\database\\rdb\\", sizeof(g_defaults.dirs[DEFAULT_DIR_DATABASE]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_PLAYLIST],
+      "~\\playlists\\", sizeof(g_defaults.dirs[DEFAULT_DIR_PLAYLIST]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_RECORD_CONFIG],
+      "~\\config\\record\\", sizeof(g_defaults.dirs[DEFAULT_DIR_RECORD_CONFIG]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_RECORD_OUTPUT],
+      "~\\recordings\\", sizeof(g_defaults.dirs[DEFAULT_DIR_RECORD_OUTPUT]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_MENU_CONFIG],
+      "~\\config\\", sizeof(g_defaults.dirs[DEFAULT_DIR_MENU_CONFIG]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_REMAP],
+      "~\\config\\remaps\\", sizeof(g_defaults.dirs[DEFAULT_DIR_REMAP]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_WALLPAPERS],
+      "~\\assets\\wallpapers\\", sizeof(g_defaults.dirs[DEFAULT_DIR_WALLPAPERS]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_THUMBNAILS],
+      "~\\thumbnails\\", sizeof(g_defaults.dirs[DEFAULT_DIR_THUMBNAILS]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_OVERLAY],
+      "~\\overlays\\", sizeof(g_defaults.dirs[DEFAULT_DIR_OVERLAY]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_OSK_OVERLAY],
+      "~\\overlays\\keyboards\\", sizeof(g_defaults.dirs[DEFAULT_DIR_OSK_OVERLAY]));
+   /* This one is an exception: cores have to be loaded from
+    * the install directory,
+    * since this is the only place UWP apps can take .dlls from */
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_CORE],
+      ":\\cores\\", sizeof(g_defaults.dirs[DEFAULT_DIR_CORE]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_CORE_INFO],
+      "~\\info\\", sizeof(g_defaults.dirs[DEFAULT_DIR_CORE_INFO]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_AUTOCONFIG],
+      "~\\autoconfig\\", sizeof(g_defaults.dirs[DEFAULT_DIR_AUTOCONFIG]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_SHADER],
+      "~\\shaders\\", sizeof(g_defaults.dirs[DEFAULT_DIR_SHADER]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_CORE_ASSETS],
+      "~\\downloads\\", sizeof(g_defaults.dirs[DEFAULT_DIR_CORE_ASSETS]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_SCREENSHOT],
+      "~\\screenshots\\", sizeof(g_defaults.dirs[DEFAULT_DIR_SCREENSHOT]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_SRAM],
+      "~\\saves\\", sizeof(g_defaults.dirs[DEFAULT_DIR_SRAM]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_SAVESTATE],
+      "~\\states\\", sizeof(g_defaults.dirs[DEFAULT_DIR_SAVESTATE]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_SYSTEM],
+      "~\\system\\", sizeof(g_defaults.dirs[DEFAULT_DIR_SYSTEM]));
+   fill_pathname_expand_special(g_defaults.dirs[DEFAULT_DIR_LOGS],
+      "~\\logs\\", sizeof(g_defaults.dirs[DEFAULT_DIR_LOGS]));
+
+#ifdef HAVE_MENU
+#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) || defined(HAVE_OPENGL_CORE)
+   if (string_is_equal(uwp_device_family, "Windows.Mobile"))
+      strlcpy_lit(g_defaults.settings_menu, "glui", sizeof(g_defaults.settings_menu));
+#endif
+#endif
+
+#ifndef IS_SALAMANDER
+   {
+      char custom_ini_path[PATH_MAX_LENGTH];
+      fill_pathname_expand_special(custom_ini_path,
+            "~\\custom.ini", sizeof(custom_ini_path));
+      dir_check_defaults(custom_ini_path);
+   }
+#endif
+}
+
+static enum rarch_display_type frontend_uwp_get_display_type(void)
+{
+   return RARCH_DISPLAY_WIN32;
+}
+
+#ifdef HAVE_DYNAMIC
+static const char *frontend_uwp_core_name(bool salamander)
+{
+   return salamander ? NULL : "dll";
+}
+#endif
 
 /* Clipboard */
 

@@ -1643,10 +1643,6 @@ FRONTEND
 #endif
 #endif
 
-#if defined(__WINRT__) || defined(WINAPI_FAMILY) && WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP
-#include "../frontend/drivers/platform_uwp.c"
-#endif
-
 #ifdef _XBOX
 #include "../frontend/drivers/platform_xdk.c"
 #endif

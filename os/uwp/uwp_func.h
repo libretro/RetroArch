@@ -34,9 +34,6 @@ bool is_running_on_xbox(void);
  * layout; 0 until it can be read. */
 unsigned uwp_get_dims(void);
 
-const char* uwp_get_cpu_model_name(void);
-enum retro_language uwp_get_language(void);
-
 void uwp_visit_core_packages(void (*visit)(const char*, void*), void *ctx);
 
 extern char uwp_dir_install[DIR_MAX_LENGTH];
