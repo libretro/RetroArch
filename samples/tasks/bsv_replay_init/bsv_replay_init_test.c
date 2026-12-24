@@ -1743,6 +1743,28 @@ static void lane_event_counts(void)
             "a frame of an unknown kind was read");
       bsv_movie_free(h);
    }
+   /* A frame full to the last event is read whole */
+   for (i = 0; i < 2; i++)
+   {
+      static uint8_t full[8 + 128 * sizeof(bsv_key_data_t)
+         + BSV_MOVIE_MAX_INPUT_EVENTS * sizeof(bsv_input_data_t)];
+      uint8_t  keys   = i ? 0 : 128;
+      uint16_t inputs = i ? BSV_MOVIE_MAX_INPUT_EVENTS : 0;
+      size_t   n      = put_frame(full, keys, inputs, 7,
+            REPLAY_TOKEN_REGULAR_FRAME);
+      bsv_movie_t *h  = mem_handle(full, n, 1);
+      h->version      = 1;
+      intfstream_seek(h->file, 0, SEEK_SET);
+      CHECK(bsv_movie_read_next_events(h, REPLAY_CPBEHAVIOR_UPDATE, false),
+            "a full frame of %u keys, %u inputs was refused",
+            (unsigned)keys, (unsigned)inputs);
+      CHECK(h->key_event_count == keys && h->input_event_count == inputs
+            && intfstream_tell(h->file) == (int64_t)n,
+            "%u keys, %u inputs and %u bytes read of a full frame",
+            (unsigned)h->key_event_count, (unsigned)h->input_event_count,
+            (unsigned)intfstream_tell(h->file));
+      bsv_movie_free(h);
+   }
    lane_done("event_counts", NULL);
 }
 
@@ -1818,8 +1840,8 @@ static void lane_record_after_load(void)
 static void lane_long_replay(const char *path)
 {
    static uint8_t block[64];
-   const int64_t far = (int64_t)3 << 30;
-   bsv_movie_t *h    = mem_handle(block, sizeof(block), 1);
+   const int64_t base = (int64_t)3 << 30;
+   bsv_movie_t *h     = mem_handle(block, sizeof(block), 1);
 
    reset_counters();
    intfstream_close(h->file);
@@ -1831,9 +1853,9 @@ static void lane_long_replay(const char *path)
    /* Sparse where the file system can; one with no room for it, or no
     * such files, has no such replay either */
    if (     h->file
-         && intfstream_truncate(h->file, (uint64_t)far + 24) == 0
-         && intfstream_seek(h->file, far, SEEK_SET) >= 0
-         && intfstream_tell(h->file) == far)
+         && intfstream_truncate(h->file, (uint64_t)base + 24) == 0
+         && intfstream_seek(h->file, base, SEEK_SET) >= 0
+         && intfstream_tell(h->file) == base)
    {
       input_st.bsv_movie_state_handle = h;
       input_st.bsv_movie_state.flags  = BSV_FLAG_MOVIE_RECORDING;
@@ -1845,17 +1867,17 @@ static void lane_long_replay(const char *path)
       if (sizeof(size_t) > 4)
       {
          h->frame_counter = 3;
-         h->frame_pos[1]  = (size_t)far + 12;
-         h->frame_pos[2]  = (size_t)far + 18;
-         h->frame_pos[3]  = (size_t)far + 24;
+         h->frame_pos[1]  = (size_t)base + 12;
+         h->frame_pos[2]  = (size_t)base + 18;
+         h->frame_pos[3]  = (size_t)base + 24;
          h->first_rewind  = false;
-         intfstream_seek(h->file, far + 24, SEEK_SET);
+         intfstream_seek(h->file, base + 24, SEEK_SET);
          bsv_movie_frame_rewind(&input_st);
-         CHECK(intfstream_tell(h->file) == far + 12
-               && intfstream_get_size(h->file) == far + 12,
+         CHECK(intfstream_tell(h->file) == base + 12
+               && intfstream_get_size(h->file) == base + 12,
                "rewound to %.0f of %.0f, not %.0f",
                (double)intfstream_tell(h->file),
-               (double)intfstream_get_size(h->file), (double)far + 12);
+               (double)intfstream_get_size(h->file), (double)base + 12);
       }
    }
    input_st.bsv_movie_state_handle = NULL;
