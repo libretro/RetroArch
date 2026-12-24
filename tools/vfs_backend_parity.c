@@ -1,7 +1,7 @@
 /* Check that every VFS backend defines the same retro_vfs_*_impl set.
  *
- * vfs_implementation_uwp.cpp does not extend vfs_implementation.c, it
- * replaces it: the UWP project compiles the .cpp and not the .c. So a
+ * vfs_implementation_uwp.c does not extend vfs_implementation.c, it
+ * replaces it: the UWP project compiles it and not the generic backend. So a
  * function added to the C backend and called from file_stream.c - which
  * both builds share - compiles fine everywhere and fails to link on UWP
  * only, at the end of a long build, on a runner most contributors do not
@@ -21,7 +21,7 @@
 #include "check_common.h"
 
 #define C_BACKEND   "libretro-common/vfs/vfs_implementation.c"
-#define UWP_BACKEND "libretro-common/vfs/vfs_implementation_uwp.cpp"
+#define UWP_BACKEND "libretro-common/vfs/vfs_implementation_uwp.c"
 
 #define IN_CLASS(c) (CK_IS_WORD(c) || (c) == '*' || CK_IS_SPACE(c))
 

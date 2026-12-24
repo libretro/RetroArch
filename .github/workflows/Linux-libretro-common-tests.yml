@@ -139,7 +139,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: |
           set -eu
-          # vfs_implementation_uwp.cpp replaces vfs_implementation.c on
+          # vfs_implementation_uwp.c replaces vfs_implementation.c on
           # UWP rather than extending it, so a function added to the C
           # backend and called from the shared file_stream.c compiles
           # everywhere and fails to link on UWP alone - at the end of a

@@ -1,7 +1,7 @@
 /* Copyright  (C) 2018-2020 The RetroArch team
 *
 * ---------------------------------------------------------------------------------------
-* The following license statement only applies to this file (vfs_implementation_uwp.cpp).
+* The following license statement only applies to this file (vfs_implementation_uwp.c).
 * ---------------------------------------------------------------------------------------
 *
 * Permission is hereby granted, free of charge,
@@ -20,14 +20,11 @@
 * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 */
 
-#include <ppl.h>
-#include <ppltasks.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include <wrl.h>
-#include <wrl/implements.h>
-#include <robuffer.h>
-#include <functional>
+
+#include <windows.h>
 #include <fileapifromapp.h>
 #include <aclapi.h>
 #include <sddl.h>
@@ -49,63 +46,170 @@
 #include <retro_miscellaneous.h>
 #include <file/file_path.h>
 #include <retro_environment.h>
-#include <uwp/std_filesystem_compat.h>
 
 #ifdef HAVE_SMBCLIENT
 #include "vfs_implementation_smb.h"
 #endif
 
-namespace
+#define RFILE_HINT_UNBUFFERED (1 << 8)
+
+/* A symbolic link or junction, by its reparse tag; another reparse
+ * point (a cloud placeholder) is the file itself. */
+#define UWP_REPARSE_TAG_SYMLINK     0xA000000CUL
+#define UWP_REPARSE_TAG_MOUNT_POINT 0xA0000003UL
+#define UWP_FIND_DATA_IS_LINK(fd) \
+   (   ((fd)->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) \
+    && (   (unsigned long)(fd)->dwReserved0 == UWP_REPARSE_TAG_SYMLINK \
+        || (unsigned long)(fd)->dwReserved0 == UWP_REPARSE_TAG_MOUNT_POINT))
+
+/* FILETIME is 100 ns ticks since 1601-01-01; Unix time is seconds
+ * since 1970-01-01.  Kept in uint64_t so the offset is never a
+ * signed-overflow site.  Same helpers as vfs_implementation.c. */
+#define UWP_FILETIME_EPOCH_DIFF  ((uint64_t)116444736000000000ULL)
+#define UWP_FILETIME_TICKS_PER_S ((uint64_t)10000000ULL)
+
+/* Same sizing as the C backend: 128 KiB is as fast as 1 MiB and small
+ * files get only what they need. */
+#define UWP_COPY_BUF_MAX      (128 * 1024)
+#define UWP_COPY_BUF_MIN      (16 * 1024)
+#define UWP_COPY_DEFAULT_STEP ((int64_t)4 * 1024 * 1024)
+
+#define UWP_IS_SEPARATOR(c) ((c) == L'\\' || (c) == L'/')
+
+/* Releases what uwp_wide_path() returned for the buffer it was given. */
+#define UWP_WIDE_PATH_FREE(wide, local) \
+   if ((wide) != (local)) \
+      free(wide)
+
+/* copy: begin / step / close.  A resumable state machine the caller
+ * advances; no thread, no lock in here.  Both ends go through this
+ * backend's own file I/O (CreateFile2FromAppW underneath) with one
+ * transfer buffer; a step moves at most the requested bytes. */
+struct retro_vfs_copy_handle
 {
-   /* UWP deals with paths containing / instead of
-    * \ way worse than normal Windows */
-   /* and RetroArch may sometimes mix them
-    * (e.g. on archive extraction) */
-   static void windowsize_path(wchar_t* path)
+    char     *src;
+    char     *dst;
+    int64_t   total;
+    int64_t   done;
+    libretro_vfs_implementation_file *in;
+    libretro_vfs_implementation_file *out;
+    char     *buf;
+    size_t    buf_len;
+    int       status;
+};
+
+#ifdef VFS_FRONTEND
+struct retro_vfs_dir_handle
+#else
+struct libretro_vfs_implementation_dir
+#endif
+{
+    char* orig_path;
+    HANDLE directory;
+#ifdef HAVE_SMBCLIENT
+    smb_dir_handle* smb_handle;
+#endif
+    WIN32_FIND_DATAW entry;
+    /* A UTF-16 filename needs at most three UTF-8 bytes per code unit. */
+    char name_utf8[3 * (MAX_PATH - 1) + 1];
+    char path[PATH_MAX_LENGTH];
+#ifdef HAVE_SMBCLIENT
+    char smb_path[PATH_MAX_LENGTH];
+    bool smb_is_dir;
+#endif
+    bool next;
+};
+
+/* UWP deals with paths containing / instead of
+ * \ way worse than normal Windows */
+/* and RetroArch may sometimes mix them
+ * (e.g. on archive extraction) */
+static void windowsize_path(wchar_t *path)
+{
+   if (path)
    {
-      if (path)
+      while (*path)
       {
-         while (*path)
-         {
-            if (*path == '/')
-               *path = '\\';
-            ++path;
-         }
+         if (*path == '/')
+            *path = '\\';
+         ++path;
       }
    }
-
-   class uwp_wide_path
-   {
-      wchar_t local[MAX_PATH];
-      wchar_t *wide;
-
-   public:
-      explicit uwp_wide_path(const char *path, bool normalize = true) : wide(NULL)
-      {
-         if (path && *path)
-         {
-            if (MultiByteToWideChar(CP_UTF8, 0, path, -1, local, MAX_PATH))
-               wide = local;
-            else
-               wide = utf8_to_utf16_string_alloc(path);
-            if (normalize)
-               windowsize_path(wide);
-         }
-      }
-
-      ~uwp_wide_path()
-      {
-         if (wide != local)
-            free(wide);
-      }
-
-      const wchar_t *get() const { return wide; }
-      uwp_wide_path(const uwp_wide_path&) = delete;
-      uwp_wide_path& operator=(const uwp_wide_path&) = delete;
-   };
 }
 
-#define RFILE_HINT_UNBUFFERED (1 << 8)
+/**
+ * uwp_wide_path:
+ * @path      : UTF-8 path.
+ * @local     : MAX_PATH wide characters the result is written to if it
+ *              fits.
+ * @normalize : turn forward slashes into backslashes.
+ *
+ * @return @path as UTF-16: @local, or an allocation where it is longer
+ * than that, either way released with UWP_WIDE_PATH_FREE(). NULL if
+ * @path is empty or cannot be converted.
+ **/
+static wchar_t *uwp_wide_path(const char *path, wchar_t *local,
+      bool normalize)
+{
+   wchar_t *wide = NULL;
+   if (path && *path)
+   {
+      if (MultiByteToWideChar(CP_UTF8, 0, path, -1, local, MAX_PATH))
+         wide = local;
+      else
+         wide = utf8_to_utf16_string_alloc(path);
+      if (normalize)
+         windowsize_path(wide);
+   }
+   return wide;
+}
+
+/* Whether @path is there and is a directory. */
+static bool uwp_wide_path_is_directory(const wchar_t *path)
+{
+   WIN32_FILE_ATTRIBUTE_DATA info;
+   /* Check that the file's attributes are not null or empty */
+   return   GetFileAttributesExFromAppW(path, GetFileExInfoStandard, &info)
+         && info.dwFileAttributes != INVALID_FILE_ATTRIBUTES
+         && info.dwFileAttributes != 0
+         && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+/* How much of @path, @len characters long, names its parent directory:
+ * @len itself for a root, which has none, and 0 for a bare name. */
+static size_t uwp_wide_path_parent_len(const wchar_t *path, size_t len)
+{
+   size_t root = 0;
+   size_t end  = len;
+   if (len >= 2 && path[1] == L':')
+      root = 2;
+   while (root < len && UWP_IS_SEPARATOR(path[root]))
+      root++;
+   if (len <= root)
+      return len;
+   /* The last name goes, and the separators that set it off */
+   while (end > root && !UWP_IS_SEPARATOR(path[end - 1]))
+      end--;
+   while (end > root && UWP_IS_SEPARATOR(path[end - 1]))
+      end--;
+   return end;
+}
+
+/* @a and @b joined by a backslash, in an allocation. */
+static wchar_t *uwp_wide_path_join(const wchar_t *a, const wchar_t *b)
+{
+   size_t a_len  = wcslen(a);
+   size_t b_len  = wcslen(b);
+   wchar_t *path = (wchar_t*)malloc((a_len + b_len + 2) * sizeof(wchar_t));
+   if (path)
+   {
+      memcpy(path, a, a_len * sizeof(wchar_t));
+      path[a_len] = L'\\';
+      memcpy(path + a_len + 1, b, (b_len + 1) * sizeof(wchar_t));
+   }
+   return path;
+}
+
 
 int retro_vfs_file_close_impl(libretro_vfs_implementation_file* stream)
 {
@@ -332,28 +436,26 @@ int retro_vfs_file_flush_impl(libretro_vfs_implementation_file* stream)
 
 int retro_vfs_file_remove_impl(const char *path)
 {
+   wchar_t local[MAX_PATH];
+   wchar_t *wide = uwp_wide_path(path, local, true);
    BOOL ret;
 
-   if (!path || !*path)
-      return -1;
-
-   uwp_wide_path wide(path);
-   if (!wide.get())
+   if (!wide)
       return -1;
 
    /* Try Win32 first, this should work in AppData */
-   ret = DeleteFileFromAppW(wide.get());
-   if (ret)
-      return 0;
-
-   return -1;
+   ret = DeleteFileFromAppW(wide);
+   UWP_WIDE_PATH_FREE(wide, local);
+   return ret ? 0 : -1;
 }
 
 libretro_vfs_implementation_file* retro_vfs_file_open_impl(
     const char* path, unsigned mode, unsigned hints)
 {
     HANDLE file_handle;
-    std::wstring path_wstring;
+    wchar_t local[MAX_PATH];
+    wchar_t *wide                            = NULL;
+    wchar_t *wide_path                       = NULL;
     DWORD desireAccess;
     DWORD creationDisposition;
     int                                flags = 0;
@@ -418,22 +520,35 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
    }
 #endif
 
+    if (!(wide = uwp_wide_path(path, local, true)))
+        goto error;
+
+    /* Every run of backslashes becomes one, behind the prefix that has
+     * the path taken as it is written */
+    if ((wide_path = (wchar_t*)malloc(
+                (wcslen(wide) + 5) * sizeof(wchar_t))))
     {
-        uwp_wide_path wide(path);
-        if (!wide.get())
-            goto error;
-        path_wstring = wide.get();
+        const wchar_t *src = wide;
+        wchar_t *dst       = wide_path + 4;
+        memcpy(wide_path, L"\\\\?\\", 4 * sizeof(wchar_t));
+        while (*src)
+        {
+            *dst++ = *src;
+            if (*src == L'\\')
+            {
+                while (src[1] == L'\\')
+                    src++;
+            }
+            src++;
+        }
+        *dst = L'\0';
     }
 
-    for (;;)
-    {
-       size_t p = path_wstring.find(L"\\\\");
-       if (p == std::wstring::npos)
-          break;
-       path_wstring.replace(p, 2, L"\\");
-    }
+    UWP_WIDE_PATH_FREE(wide, local);
 
-    path_wstring      = L"\\\\?\\" + path_wstring;
+    if (!wide_path)
+        goto error;
+
     stream->orig_path = strdup(path);
 
     stream->hints    &= ~RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS;
@@ -467,14 +582,15 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
 
     switch (mode)
     {
-       case RETRO_VFS_FILE_ACCESS_READ_WRITE:
-          desireAccess = GENERIC_READ | GENERIC_WRITE;
-          break;
        case RETRO_VFS_FILE_ACCESS_WRITE:
           desireAccess = GENERIC_WRITE;
           break;
        case RETRO_VFS_FILE_ACCESS_READ:
           desireAccess = GENERIC_READ;
+          break;
+       default:
+          /* What is left is opened for update: both ways */
+          desireAccess = GENERIC_READ | GENERIC_WRITE;
           break;
     }
     if (mode == RETRO_VFS_FILE_ACCESS_READ)
@@ -490,12 +606,17 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
         if (!retro_vfs_file_open_smb(stream, path, mode, hints))
             goto error;
 
+        free(wide_path);
         return stream;
     }
 #endif
 
-    if ((file_handle = CreateFile2FromAppW(path_wstring.data(), desireAccess,
-                FILE_SHARE_READ, creationDisposition, NULL)) == INVALID_HANDLE_VALUE)
+    file_handle = CreateFile2FromAppW(wide_path, desireAccess,
+          FILE_SHARE_READ, creationDisposition, NULL);
+    free(wide_path);
+    wide_path   = NULL;
+
+    if (file_handle == INVALID_HANDLE_VALUE)
        goto error;
 
     stream->fh      = file_handle;
@@ -543,41 +664,38 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
     return stream;
 
 error:
+    free(wide_path);
     retro_vfs_file_close_impl(stream);
     return NULL;
 }
 
-static int uwp_mkdir_impl(std::filesystem::path dir)
+/* Creates @dir, and whatever is missing above it first: 0 if it was
+ * created, -2 if it was already there, -1 otherwise. @dir is cut and
+ * restored on the way. */
+static int uwp_mkdir_wide(wchar_t *dir)
 {
-    /*I feel like this should create the directory recursively but the existing implementation does not so this update won't
-     *I put in the work but I just commented out the stuff you would need */
-    WIN32_FILE_ATTRIBUTE_DATA lpFileInfo;
-    bool parent_dir_exists = false;
+    size_t len = wcslen(dir);
+    size_t parent_len;
 
-    if (dir.empty())
+    if (!len)
         return -1;
 
-    /* Check if file attributes can be gotten successfully  */
-    if (GetFileAttributesExFromAppW(dir.parent_path().wstring().c_str(), GetFileExInfoStandard, &lpFileInfo))
+    /* A root has no parent to look for */
+    if ((parent_len = uwp_wide_path_parent_len(dir, len)) < len)
     {
-        /* Check that the files attributes are not null or empty */
-        if (lpFileInfo.dwFileAttributes != INVALID_FILE_ATTRIBUTES && lpFileInfo.dwFileAttributes != 0)
-        {
-            if (lpFileInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-                parent_dir_exists = true;
-        }
-    }
-    if (!parent_dir_exists)
-    {
+        wchar_t saved   = dir[parent_len];
+        int ret         = 0;
+        dir[parent_len] = L'\0';
         /* Try to create parent dir */
-        int success = uwp_mkdir_impl(dir.parent_path());
-        if (success != 0 && success != -2)
-            return success;
+        if (!uwp_wide_path_is_directory(dir))
+            ret         = uwp_mkdir_wide(dir);
+        dir[parent_len] = saved;
+        if (ret != 0 && ret != -2)
+            return ret;
     }
-
 
     /* Try Win32 first, this should work in AppData */
-    if (CreateDirectoryFromAppW(dir.wstring().c_str(), NULL))
+    if (CreateDirectoryFromAppW(dir, NULL))
         return 0;
 
     if (GetLastError() == ERROR_ALREADY_EXISTS)
@@ -588,23 +706,31 @@ static int uwp_mkdir_impl(std::filesystem::path dir)
 
 int retro_vfs_mkdir_impl(const char* dir)
 {
-    return uwp_mkdir_impl(std::filesystem::path(dir));
+    wchar_t local[MAX_PATH];
+    wchar_t *wide = uwp_wide_path(dir, local, true);
+    int ret;
+
+    if (!wide)
+        return -1;
+
+    ret = uwp_mkdir_wide(wide);
+    UWP_WIDE_PATH_FREE(wide, local);
+    return ret;
 }
 
 /* Removes the empty directory @dir: 0 on success, -1 otherwise,
  * including a directory that is not empty */
 int retro_vfs_rmdir_impl(const char *dir)
 {
+   wchar_t local[MAX_PATH];
+   wchar_t *wide = uwp_wide_path(dir, local, true);
    BOOL ret;
 
-   if (!dir || !*dir)
+   if (!wide)
       return -1;
 
-   uwp_wide_path wide(dir);
-   if (!wide.get())
-      return -1;
-
-   ret = RemoveDirectoryFromAppW(wide.get());
+   ret = RemoveDirectoryFromAppW(wide);
+   UWP_WIDE_PATH_FREE(wide, local);
    return ret ? 0 : -1;
 }
 
@@ -621,170 +747,172 @@ int retro_vfs_restrict_permissions_impl(const char* path)
  * copy deleted only then - or put back if the source could not be moved.
  * A leftover aside from an interrupted run is removed only when it is in
  * the way, and never if it is the source being restored. */
-static bool uwp_move_file_replacing(const std::wstring &old_path,
-      const std::wstring &new_path)
+static bool uwp_move_file_replacing(const wchar_t *old_path,
+      const wchar_t *new_path)
 {
     WIN32_FILE_ATTRIBUTE_DATA target_info;
-    std::wstring aside;
+    wchar_t *aside = NULL;
 
     /* Names differing only in case are one file here: moving it aside
      * would take the source along. */
-    if (     _wcsicmp(old_path.c_str(), new_path.c_str()) != 0
-          && GetFileAttributesExFromAppW(new_path.c_str(),
+    if (     _wcsicmp(old_path, new_path) != 0
+          && GetFileAttributesExFromAppW(new_path,
                 GetFileExInfoStandard, &target_info)
           && target_info.dwFileAttributes != INVALID_FILE_ATTRIBUTES
           && target_info.dwFileAttributes != 0
           && !(target_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
     {
-        aside = new_path + L".old";
-        if (_wcsicmp(aside.c_str(), old_path.c_str()) == 0)
-            aside += L"2";
-        /* All three return nonzero on success. */
-        if (     !MoveFileFromAppW(new_path.c_str(), aside.c_str())
-              && (     !DeleteFileFromAppW(aside.c_str())
-                    || !MoveFileFromAppW(new_path.c_str(), aside.c_str())))
+        size_t new_len = wcslen(new_path);
+
+        /* The name, ".old", a "2" where that is the source, and the end */
+        if (!(aside = (wchar_t*)malloc((new_len + 6) * sizeof(wchar_t))))
             return false;
+
+        memcpy(aside, new_path, new_len * sizeof(wchar_t));
+        memcpy(aside + new_len, L".old", 5 * sizeof(wchar_t));
+
+        if (_wcsicmp(aside, old_path) == 0)
+        {
+            aside[new_len + 4] = L'2';
+            aside[new_len + 5] = L'\0';
+        }
+
+        /* All three return nonzero on success. */
+        if (     !MoveFileFromAppW(new_path, aside)
+              && (     !DeleteFileFromAppW(aside)
+                    || !MoveFileFromAppW(new_path, aside)))
+        {
+            free(aside);
+            return false;
+        }
     }
 
-    if (!MoveFileFromAppW(old_path.c_str(), new_path.c_str()))
+    if (!MoveFileFromAppW(old_path, new_path))
     {
-        if (!aside.empty())
-            MoveFileFromAppW(aside.c_str(), new_path.c_str());
+        if (aside)
+        {
+            MoveFileFromAppW(aside, new_path);
+            free(aside);
+        }
         return false;
     }
 
-    if (!aside.empty())
-        DeleteFileFromAppW(aside.c_str());
+    if (aside)
+    {
+        DeleteFileFromAppW(aside);
+        free(aside);
+    }
+
     /* Set ACL */
-    uwp_set_acl(new_path.c_str(), L"S-1-15-2-1");
+    uwp_set_acl(new_path, L"S-1-15-2-1");
     return true;
 }
 
-/* The first run parameter is used to avoid error checking
- * when doing recursion.
- * Unlike the initial implementation, this can move folders
- * even empty ones when you want to move a directory structure.
+/* Moves what the directory @old_path holds into @new_path, which is
+ * there already, directories and all, even empty ones, and removes
+ * @old_path once nothing is left in it.
  *
- * This will fail even if a single file cannot be moved.
- */
-static int uwp_move_path(
-      std::filesystem::path old_path,
-      std::filesystem::path new_path,
-      bool firstrun)
+ * This will fail even if a single file cannot be moved. */
+static int uwp_move_dir(const wchar_t *old_path, const wchar_t *new_path)
 {
-    if (old_path.empty() || new_path.empty())
+    HANDLE search;
+    WIN32_FIND_DATAW find_data;
+    bool fail        = false;
+    /* First we have to get a list of files in the dir. */
+    wchar_t *pattern = uwp_wide_path_join(old_path, L"*.*");
+
+    if (!pattern)
         return -1;
 
-    if (firstrun)
+    search = FindFirstFileExFromAppW(
+          pattern, FindExInfoBasic, &find_data,
+          FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+    free(pattern);
+
+    if (search != INVALID_HANDLE_VALUE)
     {
-        WIN32_FILE_ATTRIBUTE_DATA lpFileInfo;
-        bool parent_dir_exists = false;
-
-        /* Make sure that parent path exists */
-        if (GetFileAttributesExFromAppW(
-                 new_path.parent_path().wstring().c_str(),
-                 GetFileExInfoStandard, &lpFileInfo))
+        do
         {
-            /* Check that the files attributes are not null or empty */
-            if (     lpFileInfo.dwFileAttributes
-                  != INVALID_FILE_ATTRIBUTES
-                  && lpFileInfo.dwFileAttributes != 0)
+            wchar_t *temp_old;
+            wchar_t *temp_new;
+
+            if (     wcscmp(find_data.cFileName, L".")  == 0
+                  || wcscmp(find_data.cFileName, L"..") == 0)
+                continue;
+
+            temp_old = uwp_wide_path_join(old_path, find_data.cFileName);
+            temp_new = uwp_wide_path_join(new_path, find_data.cFileName);
+
+            if (!temp_old || !temp_new)
+                fail = true;
+            else if (find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
             {
-               /* Parent path doesn't exist, so we gotta create it  */
-                if (!(lpFileInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-                    uwp_mkdir_impl(new_path.parent_path());
+                CreateDirectoryFromAppW(temp_new, NULL);
+                if (uwp_move_dir(temp_old, temp_new) != 0)
+                    fail = true;
             }
-        }
+            else if (!uwp_move_file_replacing(temp_old, temp_new))
+                fail = true;
 
-        /* Make sure that source path exists */
-        if (GetFileAttributesExFromAppW(old_path.wstring().c_str(), GetFileExInfoStandard, &lpFileInfo))
-        {
-            /* Check that the files attributes are not null or empty */
-            if (     lpFileInfo.dwFileAttributes != INVALID_FILE_ATTRIBUTES
-                  && lpFileInfo.dwFileAttributes != 0)
-            {
-                /* Check if source path is a dir */
-                if (lpFileInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-                {
-                   int ret;
-                   /* create the target dir */
-                   CreateDirectoryFromAppW(new_path.wstring().c_str(), NULL);
-                   /* Call move function again but with first run disabled in
-                    * order to move the folder */
-                   if ((ret = uwp_move_path(old_path, new_path, false)) != 0)
-                      return ret;
-                }
-                else
-                {
-                    if (!uwp_move_file_replacing(old_path.wstring(), new_path.wstring()))
-                        return -1;
-                }
-            }
-            else
-                return -1; /* source attributes unusable */
-        }
-        else
-            return -1; /* source does not exist */
+            free(temp_old);
+            free(temp_new);
+        } while (FindNextFileW(search, &find_data));
 
+        FindClose(search);
     }
-    else
-    {
-       HANDLE searchResults;
-       WIN32_FIND_DATA findDataResult;
-       /* We are bypassing error checking and moving a dir.
-        * First we have to get a list of files in the dir. */
-       wchar_t* filteredPath = wcsdup(old_path.wstring().c_str());
-       wcscat_s(filteredPath, sizeof(L"\\*.*"), L"\\*.*");
-       searchResults         = FindFirstFileExFromAppW(
-             filteredPath, FindExInfoBasic, &findDataResult,
-             FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
 
-       if (searchResults != INVALID_HANDLE_VALUE)
-       {
-          bool fail = false;
-          do
-          {
-             if (     wcscmp(findDataResult.cFileName, L".")  != 0
-                   && wcscmp(findDataResult.cFileName, L"..") != 0)
-             {
-                std::filesystem::path temp_old = old_path;
-                std::filesystem::path temp_new = new_path;
-                temp_old /= findDataResult.cFileName;
-                temp_new /= findDataResult.cFileName;
-                if (    findDataResult.dwFileAttributes
-                      & FILE_ATTRIBUTE_DIRECTORY)
-                {
-                   CreateDirectoryFromAppW(temp_new.wstring().c_str(), NULL);
-                   if (uwp_move_path(temp_old, temp_new, false) != 0)
-                      fail = true;
-                }
-                else
-                {
-                   if (!uwp_move_file_replacing(temp_old.wstring(), temp_new.wstring()))
-                      fail = true;
-                }
-             }
-          } while (FindNextFile(searchResults, &findDataResult));
-          FindClose(searchResults);
-          if (fail)
-             return -1;
-       }
-       free(filteredPath);
-    }
+    if (fail)
+        return -1;
+
+    RemoveDirectoryFromAppW(old_path);
     return 0;
 }
 
-/* C doesn't support default arguments so we wrap it up in a shell to enable
- * us to use default arguments.
- * Default arguments mean that we can do better recursion */
 int retro_vfs_file_rename_impl(const char* old_path, const char* new_path)
 {
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    wchar_t old_local[MAX_PATH];
+    wchar_t new_local[MAX_PATH];
+    wchar_t *old_wide;
+    wchar_t *new_wide;
+    int ret = -1;
+
+    if (!old_path || !new_path)
+        return -1;
+
     /* A self-rename is a no-op; it must not reach the replace logic,
      * which would delete the destination - and the source with it. */
-    if (old_path && new_path && strcmp(old_path, new_path) == 0)
+    if (strcmp(old_path, new_path) == 0)
         return 0;
-    return uwp_move_path(std::filesystem::path(old_path),
-          std::filesystem::path(new_path), true);
+
+    if (!(old_wide = uwp_wide_path(old_path, old_local, true)))
+        return -1;
+
+    if ((new_wide = uwp_wide_path(new_path, new_local, true)))
+    {
+        /* Make sure that source path exists, and that its attributes
+         * are not null or empty */
+        if (     GetFileAttributesExFromAppW(old_wide,
+                    GetFileExInfoStandard, &info)
+              && info.dwFileAttributes != INVALID_FILE_ATTRIBUTES
+              && info.dwFileAttributes != 0)
+        {
+            if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            {
+                /* create the target dir, then move what the source
+                 * holds into it */
+                CreateDirectoryFromAppW(new_wide, NULL);
+                ret = uwp_move_dir(old_wide, new_wide);
+            }
+            else if (uwp_move_file_replacing(old_wide, new_wide))
+                ret = 0;
+        }
+
+        UWP_WIDE_PATH_FREE(new_wide, new_local);
+    }
+
+    UWP_WIDE_PATH_FREE(old_wide, old_local);
+    return ret;
 }
 
 const char *retro_vfs_file_get_path_impl(libretro_vfs_implementation_file *stream)
@@ -962,55 +1090,44 @@ void retro_vfs_file_prefetch_impl(
 
 int retro_vfs_stat_64_impl(const char *path, int64_t *size)
 {
-   _WIN32_FILE_ATTRIBUTE_DATA attribdata;
+   WIN32_FILE_ATTRIBUTE_DATA attribdata;
+   wchar_t local[MAX_PATH];
+   wchar_t *wide = uwp_wide_path(path, local, true);
+   int ret       = 0;
 
-   if (!path || !*path)
-      return 0;
-
-   uwp_wide_path wide(path);
-   if (!wide.get())
+   if (!wide)
       return 0;
 
    /* Try Win32 first, this should work in AppData */
-   if (GetFileAttributesExFromAppW(wide.get(),
-            GetFileExInfoStandard, &attribdata))
+   if (     GetFileAttributesExFromAppW(wide,
+               GetFileExInfoStandard, &attribdata)
+         && attribdata.dwFileAttributes != INVALID_FILE_ATTRIBUTES)
    {
-       if (attribdata.dwFileAttributes != INVALID_FILE_ATTRIBUTES)
-       {
-           if (!(attribdata.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-           {
-               LARGE_INTEGER sz;
-               if (size)
-               {
-                   sz.HighPart = attribdata.nFileSizeHigh;
-                   sz.LowPart = attribdata.nFileSizeLow;
-                   *size = sz.QuadPart;
-               }
-           }
-           {
-               int ret = RETRO_VFS_STAT_IS_VALID;
-               if (attribdata.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-                   ret |= RETRO_VFS_STAT_IS_DIRECTORY;
-               if (attribdata.dwFileAttributes & FILE_ATTRIBUTE_READONLY)
-                   ret |= RETRO_VFS_STAT_IS_READONLY;
-               return ret;
-           }
-       }
+      ret = RETRO_VFS_STAT_IS_VALID;
+
+      if (attribdata.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+         ret |= RETRO_VFS_STAT_IS_DIRECTORY;
+      else if (size)
+      {
+         LARGE_INTEGER sz;
+         sz.HighPart = attribdata.nFileSizeHigh;
+         sz.LowPart  = attribdata.nFileSizeLow;
+         *size       = sz.QuadPart;
+      }
+
+      if (attribdata.dwFileAttributes & FILE_ATTRIBUTE_READONLY)
+         ret |= RETRO_VFS_STAT_IS_READONLY;
    }
-   return 0;
+
+   UWP_WIDE_PATH_FREE(wide, local);
+   return ret;
 }
 
 /* VFS API v5 ------------------------------------------------------- */
 
-/* FILETIME is 100 ns ticks since 1601-01-01; Unix time is seconds
- * since 1970-01-01.  Kept in uint64_t so the offset is never a
- * signed-overflow site.  Same helpers as vfs_implementation.c. */
-static const uint64_t UWP_FILETIME_EPOCH_DIFF  = 116444736000000000ULL;
-static const uint64_t UWP_FILETIME_TICKS_PER_S = 10000000ULL;
-
-static int64_t uwp_filetime_to_unix(const FILETIME &ft)
+static int64_t uwp_filetime_to_unix(const FILETIME *ft)
 {
-    uint64_t t = ((uint64_t)ft.dwHighDateTime << 32) | (uint64_t)ft.dwLowDateTime;
+    uint64_t t = ((uint64_t)ft->dwHighDateTime << 32) | (uint64_t)ft->dwLowDateTime;
     if (t < UWP_FILETIME_EPOCH_DIFF)
         return -(int64_t)((UWP_FILETIME_EPOCH_DIFF - t) / UWP_FILETIME_TICKS_PER_S);
     return (int64_t)((t - UWP_FILETIME_EPOCH_DIFF) / UWP_FILETIME_TICKS_PER_S);
@@ -1018,7 +1135,7 @@ static int64_t uwp_filetime_to_unix(const FILETIME &ft)
 
 /* FILETIME covers 1601-01-01 .. ~30828 AD; out-of-range values clamp
  * to the nearest end rather than wrapping.  -unix_s is never formed. */
-static void uwp_unix_to_filetime(int64_t unix_s, FILETIME &ft)
+static void uwp_unix_to_filetime(int64_t unix_s, FILETIME *ft)
 {
     const int64_t min_unix = -(int64_t)(UWP_FILETIME_EPOCH_DIFF / UWP_FILETIME_TICKS_PER_S);
     const int64_t max_unix = (int64_t)((0x7fffffffffffffffULL - UWP_FILETIME_EPOCH_DIFF) / UWP_FILETIME_TICKS_PER_S);
@@ -1031,53 +1148,54 @@ static void uwp_unix_to_filetime(int64_t unix_s, FILETIME &ft)
         t = UWP_FILETIME_EPOCH_DIFF - ((uint64_t)0 - (uint64_t)unix_s) * UWP_FILETIME_TICKS_PER_S;
     else
         t = UWP_FILETIME_EPOCH_DIFF + (uint64_t)unix_s * UWP_FILETIME_TICKS_PER_S;
-    ft.dwLowDateTime  = (DWORD)(t & 0xffffffffULL);
-    ft.dwHighDateTime = (DWORD)(t >> 32);
+    ft->dwLowDateTime  = (DWORD)(t & 0xffffffffULL);
+    ft->dwHighDateTime = (DWORD)(t >> 32);
 }
 
 int retro_vfs_set_readonly_impl(const char *path, int readonly)
 {
-    _WIN32_FILE_ATTRIBUTE_DATA attribdata;
-    DWORD attrs;
-    BOOL ok = FALSE;
+    WIN32_FILE_ATTRIBUTE_DATA attribdata;
+    wchar_t local[MAX_PATH];
+    wchar_t *wide = uwp_wide_path(path, local, true);
+    BOOL ok       = FALSE;
 
-    if (!path || !*path)
+    if (!wide)
         return -1;
 
-    uwp_wide_path wide(path);
-    if (!wide.get())
-        return -1;
-
-    if (GetFileAttributesExFromAppW(wide.get(), GetFileExInfoStandard, &attribdata)
-            && attribdata.dwFileAttributes != INVALID_FILE_ATTRIBUTES)
+    if (     GetFileAttributesExFromAppW(wide, GetFileExInfoStandard, &attribdata)
+          && attribdata.dwFileAttributes != INVALID_FILE_ATTRIBUTES)
     {
-        attrs = attribdata.dwFileAttributes;
+        DWORD attrs = attribdata.dwFileAttributes;
         if (readonly)
             attrs |=  FILE_ATTRIBUTE_READONLY;
         else
             attrs &= ~FILE_ATTRIBUTE_READONLY;
         /* No FromApp variant exists; the plain call is in the UWP API
          * set and works on any path the app already has access to. */
-        ok = SetFileAttributesW(wide.get(), attrs);
+        ok = SetFileAttributesW(wide, attrs);
     }
+
+    UWP_WIDE_PATH_FREE(wide, local);
     return ok ? 0 : -1;
 }
 
 int retro_vfs_get_mtime_impl(const char *path, int64_t *mtime)
 {
-    _WIN32_FILE_ATTRIBUTE_DATA attribdata;
+    WIN32_FILE_ATTRIBUTE_DATA attribdata;
+    wchar_t local[MAX_PATH];
+    wchar_t *wide;
     BOOL ok;
 
-    if (!path || !*path || !mtime)
+    if (!mtime || !(wide = uwp_wide_path(path, local, true)))
         return -1;
 
-    uwp_wide_path wide(path);
-    if (!wide.get())
-        return -1;
-    ok = GetFileAttributesExFromAppW(wide.get(), GetFileExInfoStandard, &attribdata);
+    ok = GetFileAttributesExFromAppW(wide, GetFileExInfoStandard, &attribdata);
+    UWP_WIDE_PATH_FREE(wide, local);
+
     if (!ok || attribdata.dwFileAttributes == INVALID_FILE_ATTRIBUTES)
         return -1;
-    *mtime = uwp_filetime_to_unix(attribdata.ftLastWriteTime);
+
+    *mtime = uwp_filetime_to_unix(&attribdata.ftLastWriteTime);
     return 0;
 }
 
@@ -1085,46 +1203,26 @@ int retro_vfs_set_mtime_impl(const char *path, int64_t mtime)
 {
     HANDLE h;
     FILETIME ft;
+    wchar_t local[MAX_PATH];
+    wchar_t *wide = uwp_wide_path(path, local, true);
     BOOL ok;
 
-    if (!path || !*path)
+    if (!wide)
         return -1;
 
-    uwp_unix_to_filetime(mtime, ft);
-    uwp_wide_path wide(path);
-    if (!wide.get())
-        return -1;
-    h = CreateFile2FromAppW(wide.get(), FILE_WRITE_ATTRIBUTES,
+    uwp_unix_to_filetime(mtime, &ft);
+
+    h = CreateFile2FromAppW(wide, FILE_WRITE_ATTRIBUTES,
             FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, NULL);
+    UWP_WIDE_PATH_FREE(wide, local);
+
     if (h == INVALID_HANDLE_VALUE)
         return -1;
+
     ok = SetFileTime(h, NULL, NULL, &ft);
     CloseHandle(h);
     return ok ? 0 : -1;
 }
-
-/* copy: begin / step / close.  A resumable state machine the caller
- * advances; no thread, no lock in here.  Both ends go through this
- * backend's own file I/O (CreateFile2FromAppW underneath) with one
- * transfer buffer; a step moves at most the requested bytes. */
-/* Same sizing as the C backend: 128 KiB is as fast as 1 MiB and small
- * files get only what they need. */
-#define UWP_COPY_BUF_MAX      (128 * 1024)
-#define UWP_COPY_BUF_MIN      (16 * 1024)
-#define UWP_COPY_DEFAULT_STEP ((int64_t)4 * 1024 * 1024)
-
-struct retro_vfs_copy_handle
-{
-    char     *src;
-    char     *dst;
-    int64_t   total;
-    int64_t   done;
-    int       status;
-    libretro_vfs_implementation_file *in;
-    libretro_vfs_implementation_file *out;
-    char     *buf;
-    size_t    buf_len;
-};
 
 static void uwp_copy_release_ends(struct retro_vfs_copy_handle *h)
 {
@@ -1179,13 +1277,26 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
     }
     else
     {
-        std::filesystem::path parent = std::filesystem::path(dst).parent_path();
-        if (!parent.empty())
+        wchar_t local[MAX_PATH];
+        wchar_t *wide = uwp_wide_path(dst, local, true);
+        bool ok       = true;
+
+        if (!wide)
+            return NULL;
+
+        /* A destination with a directory part needs it to be there */
+        wide[uwp_wide_path_parent_len(wide, wcslen(wide))] = L'\0';
+
+        if (*wide)
         {
-            uwp_mkdir_impl(parent);
-            if (!(retro_vfs_stat_64_impl(parent.string().c_str(), NULL) & RETRO_VFS_STAT_IS_DIRECTORY))
-                return NULL;
+            uwp_mkdir_wide(wide);
+            ok = uwp_wide_path_is_directory(wide);
         }
+
+        UWP_WIDE_PATH_FREE(wide, local);
+
+        if (!ok)
+            return NULL;
     }
 
     h = (struct retro_vfs_copy_handle*)calloc(1, sizeof(*h));
@@ -1299,31 +1410,13 @@ int retro_vfs_stat_impl(const char *path, int32_t *size)
    return ret;
 }
 
-#ifdef VFS_FRONTEND
-struct retro_vfs_dir_handle
-#else
-struct libretro_vfs_implementation_dir
-#endif
-{
-    char* orig_path;
-    WIN32_FIND_DATAW entry;
-    /* A UTF-16 filename needs at most three UTF-8 bytes per code unit. */
-    char name_utf8[3 * (sizeof(entry.cFileName) / sizeof(WCHAR) - 1) + 1];
-    HANDLE directory;
-    bool next;
-    char path[PATH_MAX_LENGTH];
-#ifdef HAVE_SMBCLIENT
-    smb_dir_handle* smb_handle;
-    char smb_path[PATH_MAX_LENGTH];
-    bool smb_is_dir;
-#endif
-};
-
 libretro_vfs_implementation_dir* retro_vfs_opendir_impl(
     const char* name, bool include_hidden)
 {
     size_t _len;
     char* path_buf;
+    wchar_t local[MAX_PATH];
+    wchar_t *wide;
     libretro_vfs_implementation_dir* rdir;
 
     /* Reject NULL or empty string paths*/
@@ -1371,16 +1464,17 @@ libretro_vfs_implementation_dir* retro_vfs_opendir_impl(
     path_buf[_len]         = '*';
     path_buf[_len + 1]     = '\0';
 
-    uwp_wide_path wide(path_buf, false);
+    wide = uwp_wide_path(path_buf, local, false);
     free(path_buf);
-    if (!wide.get())
+    if (!wide)
     {
         retro_vfs_closedir_impl(rdir);
         return NULL;
     }
     rdir->directory        = FindFirstFileExFromAppW(
-          wide.get(), FindExInfoStandard, &rdir->entry,
+          wide, FindExInfoStandard, &rdir->entry,
           FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+    UWP_WIDE_PATH_FREE(wide, local);
 
     if (include_hidden)
         rdir->entry.dwFileAttributes |= FILE_ATTRIBUTE_HIDDEN;
@@ -1439,18 +1533,8 @@ bool retro_vfs_dirent_is_dir_impl(libretro_vfs_implementation_dir* rdir)
     if (rdir && rdir->smb_handle)
        return rdir->smb_is_dir;
 #endif
-    const WIN32_FIND_DATA* entry = (const WIN32_FIND_DATA*)&rdir->entry;
-    return entry->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY;
+    return (rdir->entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
-
-/* A symbolic link or junction, by its reparse tag; another reparse
- * point (a cloud placeholder) is the file itself. */
-#define UWP_REPARSE_TAG_SYMLINK     0xA000000CUL
-#define UWP_REPARSE_TAG_MOUNT_POINT 0xA0000003UL
-#define UWP_FIND_DATA_IS_LINK(fd) \
-   (   ((fd)->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) \
-    && (   (unsigned long)(fd)->dwReserved0 == UWP_REPARSE_TAG_SYMLINK \
-        || (unsigned long)(fd)->dwReserved0 == UWP_REPARSE_TAG_MOUNT_POINT))
 
 bool retro_vfs_dirent_is_link_impl(libretro_vfs_implementation_dir *rdir)
 {
@@ -1467,14 +1551,14 @@ bool retro_vfs_path_is_link_impl(const char *path)
 {
    WIN32_FIND_DATAW fd;
    HANDLE h;
-   bool link = false;
-   if (!path || !*path)
+   wchar_t local[MAX_PATH];
+   wchar_t *wide = uwp_wide_path(path, local, true);
+   bool link     = false;
+   if (!wide)
       return false;
-   uwp_wide_path wide(path);
-   if (!wide.get())
-      return false;
-   h = FindFirstFileExFromAppW(wide.get(), FindExInfoBasic, &fd,
+   h = FindFirstFileExFromAppW(wide, FindExInfoBasic, &fd,
          FindExSearchNameMatch, NULL, 0);
+   UWP_WIDE_PATH_FREE(wide, local);
    if (h != INVALID_HANDLE_VALUE)
    {
       link = UWP_FIND_DATA_IS_LINK(&fd);
@@ -1507,7 +1591,7 @@ int retro_vfs_dirent_stat_impl(libretro_vfs_implementation_dir* rdir,
         *size = (int64_t)(((uint64_t)rdir->entry.nFileSizeHigh << 32)
                 | (uint64_t)rdir->entry.nFileSizeLow);
     if (mtime)
-        *mtime = uwp_filetime_to_unix(rdir->entry.ftLastWriteTime);
+        *mtime = uwp_filetime_to_unix(&rdir->entry.ftLastWriteTime);
     if (rdir->entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
         ret |= RETRO_VFS_STAT_IS_DIRECTORY;
     if (rdir->entry.dwFileAttributes & FILE_ATTRIBUTE_READONLY)
@@ -1573,7 +1657,7 @@ void uwp_set_acl(const wchar_t* path, const wchar_t* AccessString)
              ExplicitAccess.grfInheritance      = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
              ExplicitAccess.Trustee.TrusteeForm = TRUSTEE_IS_SID;
              ExplicitAccess.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
-             ExplicitAccess.Trustee.ptstrName   = reinterpret_cast<wchar_t*>(SecurityIdentifier);
+             ExplicitAccess.Trustee.ptstrName   = (wchar_t*)SecurityIdentifier;
 
              if (
                    SetEntriesInAclW(
@@ -1595,9 +1679,9 @@ void uwp_set_acl(const wchar_t* path, const wchar_t* AccessString)
           }
        }
        if (SecurityDescriptor)
-          LocalFree(reinterpret_cast<HLOCAL>(SecurityDescriptor));
+          LocalFree((HLOCAL)SecurityDescriptor);
        if (AccessControlNew)
-          LocalFree(reinterpret_cast<HLOCAL>(AccessControlNew));
+          LocalFree((HLOCAL)AccessControlNew);
        CloseHandle(original_file);
     }
 }

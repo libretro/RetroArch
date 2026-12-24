@@ -2408,8 +2408,7 @@ const struct rarch_key_map rarch_key_map_winraw[] = {
 #endif
 
 #ifdef __WINRT__
-/* Refer to uwp_main.cpp - on WinRT these constants are defined as C++ enum classes
- * so they can't be placed in a C source file */
+/* Refer to os/uwp/uwp_main.c, which has rarch_key_map_uwp */
 #endif
 
 /* TODO/FIXME - global */
