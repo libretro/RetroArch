@@ -28,6 +28,7 @@
 #include <pthread.h>
 #endif
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <poll.h>
 #include <unistd.h>
 
@@ -1163,19 +1164,53 @@ static void clipboard_target(void *data, struct wl_data_source *source,
       const char *mime) { }
 
 #if defined(HAVE_CLIPBOARD_PNG_WRITE) && defined(HAVE_THREADS)
+struct clipboard_png_send
+{
+   struct clipboard_png *png;
+   retro_atomic_int_t busy;
+   size_t pos;
+   int fd;
+};
+
 struct clipboard_png
 {
    frontend_clipboard_release_t release;
    retro_atomic_int_t refs;
    uint8_t *data;
    size_t size;
+   struct clipboard_png_send sends[8];
 };
 
-struct clipboard_png_send
+/* A replacement is prepared before the old selection is cancelled.
+ * Older selections can also outlive both slots while pipes drain. */
+static struct clipboard_png clipboard_png_slots[2];
+static retro_atomic_int_t clipboard_png_busy[2];
+
+static struct clipboard_png *clipboard_png_acquire(void)
 {
+   unsigned i;
    struct clipboard_png *png;
-   int fd;
-};
+   for (i = 0; i < ARRAY_SIZE(clipboard_png_slots); i++)
+      if (retro_atomic_cas_int(&clipboard_png_busy[i], 0, 1))
+         return &clipboard_png_slots[i];
+   png = (struct clipboard_png*)malloc(sizeof(*png));
+   if (png)
+      for (i = 0; i < ARRAY_SIZE(png->sends); i++)
+         retro_atomic_int_init(&png->sends[i].busy, 0);
+   return png;
+}
+
+static void clipboard_png_return(struct clipboard_png *png)
+{
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(clipboard_png_slots); i++)
+      if (png == &clipboard_png_slots[i])
+      {
+         retro_atomic_store_release_int(&clipboard_png_busy[i], 0);
+         return;
+      }
+   free(png);
+}
 
 static void clipboard_png_release(void *owner)
 {
@@ -1183,7 +1218,7 @@ static void clipboard_png_release(void *owner)
    if (retro_atomic_fetch_sub_int(&png->refs, 1) == 1)
    {
       png->release(png->data);
-      free(png);
+      clipboard_png_return(png);
    }
 }
 
@@ -1193,7 +1228,7 @@ static void clipboard_png_write(void *userdata)
 {
    struct clipboard_png_send *send = (struct clipboard_png_send*)userdata;
    struct pollfd out = {send->fd, POLLOUT, 0};
-   size_t pos = 0;
+   size_t pos = send->pos;
    sigset_t mask;
    sigemptyset(&mask);
    sigaddset(&mask, SIGPIPE);
@@ -1209,8 +1244,13 @@ static void clipboard_png_write(void *userdata)
             break;
       }
    close(out.fd);
-   clipboard_png_release(send->png);
-   free(send);
+   /* The slot belongs to png. Release the slot before the reference
+    * which may destroy it, and never read send after publishing it. */
+   {
+      struct clipboard_png *png = send->png;
+      retro_atomic_store_release_int(&send->busy, 0);
+      clipboard_png_release(png);
+   }
 }
 #endif
 
@@ -1227,11 +1267,30 @@ static void clipboard_send(void *data, struct wl_data_source *source,
             && !strcmp(mime, "image/png") && flags >= 0
             && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0)
       {
-         struct clipboard_png_send *send = (struct clipboard_png_send*)malloc(sizeof(*send));
-         if (send)
+         struct stat st;
+         size_t pos = 0;
+         unsigned i;
+         /* Only a nonblocking pipe is safe to try on the display thread.
+          * Keep other descriptors and large transfers on the worker. */
+         if (png->size <= 65536 && !fstat(fd, &st) && S_ISFIFO(st.st_mode))
          {
+            ssize_t n = wl_write_pipe(fd, png->data, png->size);
+            if (n > 0)
+               pos = (size_t)n;
+            if (pos == png->size || (n < 0 && errno != EAGAIN))
+            {
+               close(fd);
+               return;
+            }
+         }
+         for (i = 0; i < ARRAY_SIZE(png->sends); i++)
+         {
+            struct clipboard_png_send *send = &png->sends[i];
             sthread_t *thread;
+            if (!retro_atomic_cas_int(&send->busy, 0, 1))
+               continue;
             send->fd = fd;
+            send->pos = pos;
             send->png = png;
             retro_atomic_inc_int(&png->refs);
             thread = sthread_create(clipboard_png_write, send);
@@ -1240,8 +1299,9 @@ static void clipboard_send(void *data, struct wl_data_source *source,
                sthread_detach(thread);
                return;
             }
+            retro_atomic_store_release_int(&send->busy, 0);
             clipboard_png_release(png);
-            free(send);
+            break;
          }
       }
       close(fd);
@@ -1293,7 +1353,7 @@ bool wayland_clipboard_offer(const char *text, void *owner, frontend_clipboard_r
 bool wayland_clipboard_offer_png(uint8_t *data, size_t size,
       frontend_clipboard_release_t release)
 {
-   struct clipboard_png *png = (struct clipboard_png*)malloc(sizeof(*png));
+   struct clipboard_png *png = clipboard_png_acquire();
    if (!png)
       return false;
    png->data = data;
@@ -1302,7 +1362,7 @@ bool wayland_clipboard_offer_png(uint8_t *data, size_t size,
    retro_atomic_int_init(&png->refs, 1);
    if (wayland_clipboard_offer_data(NULL, png, clipboard_png_release))
       return true;
-   free(png);
+   clipboard_png_return(png);
    return false;
 }
 #endif

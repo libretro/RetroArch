@@ -115,29 +115,81 @@ static void slow_read(void)
 }
 
 #if defined(HAVE_CLIPBOARD_PNG_WRITE) && defined(HAVE_THREADS)
-static unsigned returned;
-static uint8_t sample_png[8];
+static retro_atomic_int_t returned;
+static uint8_t sample_png[52000];
 
 static void return_png(void *bytes)
 {
    assert(bytes == sample_png);
-   returned++;
+   retro_atomic_inc_int(&returned);
 }
 
 static void check_png_loan(void)
 {
-   struct clipboard_png *png = (struct clipboard_png*)malloc(sizeof(*png));
-   assert(png);
+   static gfx_ctx_wayland_data_t wl;
+   struct clipboard_png *png = clipboard_png_acquire();
+   struct clipboard_png *next, *extra;
+   int fd[2], second[2], capacity;
+   unsigned i;
+   size_t pos = 0;
+   uint8_t bytes[1024];
+   assert(png == &clipboard_png_slots[0]);
    png->release = return_png;
    png->data = sample_png;
+   png->size = 8;
+   retro_atomic_int_init(&png->refs, 1);
+   wl.clipboard_owner = png;
+   for (i = 0; i < sizeof(sample_png); i++)
+      sample_png[i] = (uint8_t)(i * 13 + i / 251);
+
+   /* Small and broken pipes finish synchronously. */
+   assert(pipe(fd) == 0);
+   clipboard_send(&wl, NULL, "image/png", fd[1]);
+   assert(retro_atomic_load_acquire_int(&png->refs) == 1);
+   assert(read(fd[0], bytes, sizeof(bytes)) == 8);
+   assert(!memcmp(bytes, sample_png, 8));
+   assert(read(fd[0], bytes, sizeof(bytes)) == 0);
+   close(fd[0]);
+   assert(pipe(fd) == 0);
+   close(fd[0]);
+   clipboard_send(&wl, NULL, "image/png", fd[1]);
+   assert(retro_atomic_load_acquire_int(&png->refs) == 1);
+
+   /* Force one partial send and one initially full pipe. */
    png->size = sizeof(sample_png);
-   /* Selection owner plus two outstanding pipe writes. */
-   retro_atomic_int_init(&png->refs, 3);
+   assert(pipe(fd) == 0 && pipe(second) == 0);
+   capacity = fcntl(fd[1], F_SETPIPE_SZ, 4096);
+   assert(capacity > 0 && capacity < (int)png->size);
+   assert(fcntl(second[1], F_SETFL, O_NONBLOCK) == 0);
+   while (write(second[1], sample_png, sizeof(bytes)) > 0) { }
+   assert(errno == EAGAIN);
+   clipboard_send(&wl, NULL, "image/png", fd[1]);
+   clipboard_send(&wl, NULL, "image/png", second[1]);
+   assert(retro_atomic_load_acquire_int(&png->refs) == 3);
+   next = clipboard_png_acquire();
+   assert(next == &clipboard_png_slots[1]);
    clipboard_png_release(png);
-   clipboard_png_release(png);
-   assert(!returned);
-   clipboard_png_release(png);
-   assert(returned == 1);
+   assert(!retro_atomic_load_acquire_int(&returned));
+   extra = clipboard_png_acquire();
+   assert(extra && extra != png && extra != next);
+   clipboard_png_return(extra);
+   close(second[0]);
+   while (pos < sizeof(sample_png))
+   {
+      ssize_t n = read(fd[0], bytes, sizeof(bytes));
+      assert(n > 0 && pos + n <= sizeof(sample_png));
+      assert(!memcmp(bytes, sample_png + pos, n));
+      pos += n;
+   }
+   assert(read(fd[0], bytes, sizeof(bytes)) == 0);
+   close(fd[0]);
+   for (i = 0; i < 5000 && retro_atomic_load_acquire_int(&clipboard_png_busy[0]); i++)
+      usleep(1000);
+   assert(!retro_atomic_load_acquire_int(&clipboard_png_busy[0]));
+   assert(retro_atomic_load_acquire_int(&returned) == 1);
+   assert(clipboard_png_acquire() == png);
+   clipboard_png_return(png);
+   clipboard_png_return(next);
 }
 #endif
 

@@ -140,12 +140,15 @@ the test needs no desktop session.
         -DHAVE_MENU -DHAVE_WAYLAND -DHAVE_RQR -DHAVE_THREADS -DHAVE_RPNG -I. -Ideps -Ilibretro-common/include \
         samples/menu/qr/wayland.c libretro-common/formats/qr/rqr{,_scan}.c \
         libretro-common/encodings/encoding_{crc32,deflate}.c \
-        -lwayland-client -o qr-wayland
+        libretro-common/rthreads/rthreads.c -pthread -lwayland-client -o qr-wayland
     ./qr-wayland
 
 The test covers partial writes, early finish, competing requests, closed
 pipes, timeouts, MIME selection and reusing the transfer buffer. It
-also checks the clipboard release callback after two pending writes.
+also checks short clipboard writes, a broken pipe and two concurrent
+writes during selection replacement. The slow reader verifies every
+byte and the test checks that the final reader releases the payload
+exactly once before the selection slot is reused.
 
 ## Codec allocation check
 
