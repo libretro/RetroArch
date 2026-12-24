@@ -427,6 +427,9 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    {
       CHECK(data->size == 12 && data->image_count == 31,
             "built-in pages or shared shape textures missing");
+      CHECK(data->size && (data->overlays[0].flags & OVERLAY_HAS_SHAPES)
+            && (data->overlays[0].flags & OVERLAY_TAKES_INPUT),
+            "procedural D-pad page missing control flags");
       for (i = 0; i < data->image_count; i++)
       {
          struct texture_image *img = (struct texture_image*)

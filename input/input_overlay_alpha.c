@@ -27,7 +27,7 @@
  * A pack that names its LED images (overlayN_descM_led = K) is the
  * only source: the image of a desc naming LED K shows while K is lit.
  * ledN_map, which names a slot of whatever page is loaded, is for a
- * pack that names none, and reaches the image at that slot whatever
+ * legacy or decoration pack that names none, and reaches that slot whatever
  * its desc does when pressed: an LED pack may put its lights on keys
  * or buttons. */
 
@@ -67,12 +67,22 @@ void input_overlay_alpha_forget(input_overlay_t *ol)
       ol->alpha_sent[i] = -1.0f;
 }
 
+/* A global slot map can otherwise hide ordinary controls on a generated
+ * page (slots 1-3 are Left, Right and Up on Neo-Retropad). Explicit
+ * descriptor LEDs still take precedence, including on mixed pages. */
+static bool input_overlay_uses_leds(const input_overlay_t *ol)
+{
+   const unsigned controls = OVERLAY_TAKES_INPUT | OVERLAY_HAS_SHAPES;
+   return (ol->flags & INPUT_OVERLAY_HAS_LEDS)
+         || (ol->active->flags & controls) != controls;
+}
+
 bool input_overlay_image_hidden(const input_overlay_t *ol,
       unsigned image, uint32_t lit, const unsigned *led_map)
 {
    size_t i;
 
-   if (!led_map || !ol || !ol->active)
+   if (!led_map || !ol || !ol->active || !input_overlay_uses_leds(ol))
       return false;
 
    if (ol->flags & INPUT_OVERLAY_HAS_LEDS)
@@ -136,7 +146,8 @@ static void input_overlay_apply_leds(input_overlay_t *ol,
 void input_overlay_hide_leds(input_overlay_t *ol,
       uint32_t lit, const unsigned *led_map)
 {
-   if (led_map && ol && ol->active && ol->iface->set_alpha)
+   if (led_map && ol && ol->active && ol->iface->set_alpha
+         && input_overlay_uses_leds(ol))
    {
       ol->flags &= ~INPUT_OVERLAY_ALPHA_UNIFORM;
       input_overlay_apply_leds(ol, lit, led_map, NULL);
@@ -153,6 +164,9 @@ void input_overlay_alpha_pass(input_overlay_t *ol, float mod,
 
    if (!ol || !ol->active || !ol->iface->set_alpha)
       return;
+
+   if (led_map && !input_overlay_uses_leds(ol))
+      led_map = NULL;
 
    if (ol->flags & (INPUT_OVERLAY_GAMEPAD_HIDDEN
                   | INPUT_OVERLAY_STYLUS_HIDDEN))

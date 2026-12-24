@@ -159,7 +159,9 @@ enum OVERLAY_FLAGS
    /* Slot zero holds the page background when this flag is set. */
    OVERLAY_HAS_BASE_IMAGE     = (1 << 9),
    OVERLAY_SECONDARY_DISPLAY  = (1 << 10),
-   OVERLAY_PRIMARY_DISPLAY    = (1 << 11)
+   OVERLAY_PRIMARY_DISPLAY    = (1 << 11),
+   /* Generated controls have no stable legacy LED slot numbers. */
+   OVERLAY_HAS_SHAPES         = (1 << 12)
 };
 
 enum OVERLAY_DESC_FLAGS

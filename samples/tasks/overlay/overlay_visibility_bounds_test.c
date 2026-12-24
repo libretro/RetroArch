@@ -208,6 +208,33 @@ static void test_map_off_the_page(void)
    check(!hidden(0, 0, led_map), "an unmapped image is not hidden");
 }
 
+static void test_procedural_dpad(void)
+{
+   unsigned i;
+   build(NULL);
+   page.flags = OVERLAY_TAKES_INPUT | OVERLAY_HAS_SHAPES;
+   for (i = 0; i < 3; i++)
+      led_map[i] = i + 1;
+   input_overlay_hide_leds(&pack, 0, led_map);
+   check(!calls, "LED changes leave procedural controls visible");
+   pass(0.5f, true, 0, led_map);
+   for (i = 0; i < 4; i++)
+      check(!hidden(i, 0, led_map) && alpha[i] == 0.5f,
+            "all four D-pad directions visible without cache");
+   with_cache();
+   pass(0.5f, true, 0, led_map);
+   check(alpha[1] == 0.5f && alpha[2] == 0.5f && alpha[3] == 0.5f,
+         "cached D-pad ignores legacy LED slots");
+   pack.flags |= INPUT_OVERLAY_HAS_LEDS;
+   descs[2].led = 1;
+   pass(0.5f, true, 0, led_map);
+   check(alpha[2] == 0 && alpha[1] == 0.5f && alpha[3] == 0.5f,
+         "explicit LED still controls its own procedural image");
+   pack.flags &= ~INPUT_OVERLAY_HAS_LEDS;
+   page.flags = OVERLAY_HAS_SHAPES;
+   check(hidden(1, 0, led_map), "decoration-only pages retain LED slots");
+}
+
 static void test_named_leds(void)
 {
    static const uint8_t leds[IMAGES] = { 0, 1, 0, 0, 32 };
@@ -366,6 +393,7 @@ int main(void)
    test_map_reaches_its_slots();
    test_map_off_the_page();
    test_named_leds();
+   test_procedural_dpad();
    test_driver_off();
    test_alpha_cache();
    test_alpha_cache_leds();

@@ -730,6 +730,8 @@ static void task_overlay_load_desc_image(
                ref, ref == image_path, &desc->pack_image_index))
       {
          desc->image_index = overlay->load_images_size - 1;
+         if (loader->format_version == 2 && !strncmp(ref, "@shape/", 7))
+            overlay->flags |= OVERLAY_HAS_SHAPES;
          if (OVERLAY_HAS_IMAGE(image))
             desc->flags |= OVERLAY_DESC_HAS_IMAGE;
       }
