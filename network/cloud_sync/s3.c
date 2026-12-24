@@ -147,6 +147,30 @@ static bool s3_calculate_multipart_plan(size_t file_size, size_t *out_part_size,
    return true;
 }
 
+/* The region in an AWS host name, @p just past its "s3." or "s3-".
+ * Nothing for an endpoint that names none (s3.amazonaws.com): those are
+ * us-east-1's, the default. */
+static void s3_aws_region(char *region, const char *p)
+{
+   const char *dot;
+
+   while ((dot = strchr(p, '.')))
+   {
+      size_t len = dot - p;
+      if (     (len == STRLEN_CONST("dualstack") && !strncmp(p, "dualstack", len))
+            || (len == STRLEN_CONST("fips")      && !strncmp(p, "fips", len)))
+      {
+         p = dot + 1;
+         continue;
+      }
+      if (     len > 0 && len < NAME_MAX_LENGTH
+            && strncmp(p, "amazonaws.", STRLEN_CONST("amazonaws."))
+            && strncmp(p, "external-1.", STRLEN_CONST("external-1.")))
+         strlcpy(region, p, len + 1);
+      return;
+   }
+}
+
 /* Parse S3 URL to extract bucket, region, and host. Supports both virtual-hosted
  * and path-style layouts so providers can be normalized from one URL string. */
 static bool s3_parse_url(const char *url, char *bucket,  char *region,
@@ -288,34 +312,23 @@ static bool s3_parse_url(const char *url, char *bucket,  char *region,
          size_t bucket_len = s3pos - host_start;
          if (bucket_len > 0 && bucket_len < NAME_MAX_LENGTH)
             strlcpy(bucket, host_start, bucket_len + 1);
-         s3pos += 4; /* skip ".s3." */
-         second_dot = strchr(s3pos, '.');
-         if (second_dot)
-         {
-            size_t region_len = second_dot - s3pos;
-            if (region_len > 0 && region_len < NAME_MAX_LENGTH)
-               strlcpy(region, s3pos, region_len + 1);
-         }
+         s3_aws_region(region, s3pos + STRLEN_CONST(".s3."));
       }
       else if (s3dash)
       {
          size_t bucket_len = s3dash - host_start;
          if (bucket_len > 0 && bucket_len < NAME_MAX_LENGTH)
             strlcpy(bucket, host_start, bucket_len + 1);
-         s3dash += 4; /* skip ".s3-" */
-         second_dot = strchr(s3dash, '.');
-         if (second_dot)
-         {
-            size_t region_len = second_dot - s3dash;
-            if (region_len > 0 && region_len < NAME_MAX_LENGTH)
-               strlcpy(region, s3dash, region_len + 1);
-         }
+         s3_aws_region(region, s3dash + STRLEN_CONST(".s3-"));
       }
       else
       {
          /* Path-style fallback: s3.<region>.amazonaws.com/<bucket>/... */
          if (*first_path_seg)
             strlcpy(bucket, first_path_seg, NAME_MAX_LENGTH);
+         if (     string_starts_with_case_insensitive(host, "s3.")
+               || string_starts_with_case_insensitive(host, "s3-"))
+            s3_aws_region(region, host + STRLEN_CONST("s3."));
       }
    }
    else if (strstr(host, ".backblazeb2.com"))
@@ -365,9 +378,18 @@ static bool s3_parse_url(const char *url, char *bucket,  char *region,
    }
    else if (strstr(host, ".digitaloceanspaces.com") || strstr(host, ".linodeobjects.com"))
    {
-      if (*first_label)
-         strlcpy(bucket, first_label, NAME_MAX_LENGTH);
-      if (first_dot)
+      /* <region>.<provider>.com/<bucket>/... */
+      if (     first_dot
+            && (   !strncmp(first_dot, ".digitaloceanspaces.com",
+                        STRLEN_CONST(".digitaloceanspaces.com"))
+                || !strncmp(first_dot, ".linodeobjects.com",
+                        STRLEN_CONST(".linodeobjects.com"))))
+      {
+         strlcpy(region, first_label, NAME_MAX_LENGTH);
+         strlcpy(bucket, first_path_seg, NAME_MAX_LENGTH);
+      }
+      /* <bucket>.<region>.<provider>.com/... */
+      else if (first_dot)
       {
          const char *region_start = first_dot + 1;
          second_dot = strchr(region_start, '.');
@@ -377,6 +399,7 @@ static bool s3_parse_url(const char *url, char *bucket,  char *region,
             if (region_len > 0 && region_len < NAME_MAX_LENGTH)
                strlcpy(region, region_start, region_len + 1);
          }
+         strlcpy(bucket, first_label, NAME_MAX_LENGTH);
       }
    }
    else

@@ -1079,7 +1079,7 @@ static void oauth_done(void *user_data, const char *path, bool success,
    oauth_success = success;
 }
 
-static void oauth_reply(const char *json)
+static void oauth_reply_status(int status, const char *json)
 {
    static char body[256];
    http_transfer_data_t resp;
@@ -1088,10 +1088,56 @@ static void oauth_reply(const char *json)
    stub_has_pending = false;
    strlcpy(body, json, sizeof(body));
    memset(&resp, 0, sizeof(resp));
-   resp.status = 200;
+   resp.status = status;
    resp.data   = body;
    resp.len    = strlen(body);
    req.cb(NULL, &resp, req.user_data, NULL);
+}
+
+static void oauth_reply(const char *json)
+{
+   oauth_reply_status(200, json);
+}
+
+/* A refresh token Google no longer honours is let go of and the sign-in
+ * starts over; any other failure keeps it. */
+static void test_refresh_token_revoked(void)
+{
+   static const struct { int status; const char *body; bool revoked; } c[] = {
+      { 400, "{\"error\":\"invalid_grant\",\"error_description\":\"Token has been expired or revoked.\"}", true },
+      { 401, "{\"error\":\"invalid_client\"}", false },
+      { 503, "<html>busy</html>", false },
+      { -1,  "", false }
+   };
+   char    *token = config_get_ptr()->arrays.google_drive_refresh_token;
+   unsigned i;
+
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      strlcpy(token, "refresh-1", sizeof(config_get_ptr()->arrays.google_drive_refresh_token));
+      oauth_calls      = 0;
+      stub_has_pending = false;
+      CHECK(gdrive_sync_begin(oauth_done, NULL) && stub_has_pending
+            && !strcmp(stub_pending.url, GDRIVE_TOKEN_URL),
+            "begin must ask for an access token");
+      oauth_reply_status(c[i].status, c[i].body);
+      if (c[i].revoked)
+      {
+         CHECK(!*token, "a revoked token must be let go of");
+         CHECK(!oauth_calls && stub_has_pending
+               && !strcmp(stub_pending.url, GDRIVE_DEVICE_URL),
+               "and the sign-in must start over");
+         if (stub_has_pending)
+            oauth_reply_status(500, "");
+         CHECK(oauth_calls == 1 && !oauth_success, "its failure is reported once");
+      }
+      else
+         CHECK(!strcmp(token, "refresh-1") && !stub_has_pending
+               && oauth_calls == 1 && !oauth_success,
+               "%d \"%s\": the token must be kept and the failure reported",
+               c[i].status, c[i].body);
+   }
+   *token = '\0';
 }
 
 /* While a token poll is in flight the polling task parks, and does not
@@ -1140,6 +1186,36 @@ static void test_oauth_poll(void)
    CHECK((task.flags & RETRO_TASK_FLG_FINISHED) && oauth_calls == 1
          && !oauth_success, "the cancel ends it once the poll is in");
    CHECK(!stub_has_pending, "and no further poll is posted");
+
+   /* A poll without an answer is not one: the next is still sent */
+   {
+      static const int status[] = { 0, -1, 429, 500, 503 };
+      unsigned i;
+      memset(&task, 0, sizeof(task));
+      retro_atomic_int_init(&ctx->poll_pending, 0);
+      retro_atomic_int_init(&ctx->auth_done, 0);
+      ctx->polls     = 0;
+      task.user_data = ctx;
+      task.ident     = 42;
+      oauth_calls    = 0;
+      stub_wakes     = 0;
+      for (i = 0; i < sizeof(status) / sizeof(status[0]); i++)
+      {
+         gdrive_oauth_task_handler(&task);
+         CHECK(stub_has_pending, "poll %u must be sent", i);
+         if (!stub_has_pending)
+            break;
+         if (status[i])
+            oauth_reply_status(status[i], "");
+         else
+         {
+            stub_has_pending = false;
+            stub_pending.cb(NULL, NULL, stub_pending.user_data, NULL);
+         }
+      }
+      CHECK(!stub_wakes && !oauth_calls && !(task.flags & RETRO_TASK_FLG_FINISHED),
+            "polls without an answer must not end the sign-in");
+   }
 
    /* An outcome wakes it. */
    memset(&task, 0, sizeof(task));
@@ -1198,6 +1274,7 @@ int main(void)
    test_cached_prefix_resolution();
    test_full_cache_keeps_new_folder();
    test_oauth_poll();
+   test_refresh_token_revoked();
 
    free(gdrive_st.folders);
    gdrive_st.folders = NULL;

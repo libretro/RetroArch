@@ -1218,8 +1218,15 @@ static void gdrive_poll_cb(retro_task_t *task, void *task_data,
    char refresh_token[2048];
    bool done                  = true;
 
-   if (!data)
-      RARCH_WARN(GDPFX "OAuth poll failed (no data)\n");
+   /* No answer, or the server's own trouble, decides nothing: the user
+    * is still typing the code in. The task polls again until it runs
+    * out (RFC 8628 3.5). */
+   if (!data || data->status < 100 || data->status == 429 || data->status >= 500)
+   {
+      RARCH_WARN(GDPFX "OAuth poll got no answer (HTTP %d), polling again\n",
+            data ? data->status : -1);
+      done = false;
+   }
    /* Check for error responses (still polling) */
    else if (gdrive_json_string(data->data, data->len,
             "error", error_str, sizeof(error_str)))
@@ -1389,7 +1396,12 @@ static void gdrive_device_code_cb(retro_task_t *task, void *task_data,
 
    /* Create a persistent task that polls for the token.
     * Its title shows the auth URL/code in the task progress UI. */
-   poll_task           = task_init();
+   if (!(poll_task = task_init()))
+   {
+      ctx->cb(ctx->user_data, NULL, false, NULL);
+      free(ctx);
+      return;
+   }
    poll_task->handler  = gdrive_oauth_task_handler;
    poll_task->cleanup  = gdrive_oauth_task_cleanup;
    poll_task->user_data = ctx;
@@ -1401,6 +1413,32 @@ static void gdrive_device_code_cb(retro_task_t *task, void *task_data,
    retro_atomic_int_init(&ctx->poll_pending, 0);
    retro_atomic_int_init(&ctx->auth_done, 0);
    task_queue_push(poll_task);
+}
+
+static bool gdrive_start_device_flow(cloud_sync_complete_handler_t cb,
+      void *user_data)
+{
+   char post_data[1024];
+   gdrive_oauth_ctx_t *ctx =
+      (gdrive_oauth_ctx_t *)calloc(1, sizeof(*ctx));
+   if (!ctx)
+      return false;
+   ctx->cb        = cb;
+   ctx->user_data = user_data;
+
+   snprintf(post_data, sizeof(post_data),
+         "client_id=%s&scope=%s",
+         gdrive_client_id(), GDRIVE_SCOPE);
+
+   if (!task_push_http_post_transfer_with_headers(
+         GDRIVE_DEVICE_URL, post_data, true, NULL, NULL,
+         gdrive_device_code_cb, ctx))
+   {
+      RARCH_WARN(GDPFX "Could not start device authorization\n");
+      free(ctx);
+      return false;
+   }
+   return true;
 }
 
 /* ========== Begin ========== */
@@ -1425,6 +1463,7 @@ static void gdrive_begin_refresh_cb(retro_task_t *task, void *task_data,
 {
    gdrive_begin_ctx_t   *ctx  = (gdrive_begin_ctx_t *)user_data;
    http_transfer_data_t *data = (http_transfer_data_t *)task_data;
+   char error_str[64];
 
    /* The token is written where it lives, and only when one is found */
    if (   data && data->status >= 200 && data->status < 300
@@ -1440,6 +1479,21 @@ static void gdrive_begin_refresh_cb(retro_task_t *task, void *task_data,
    RARCH_WARN(GDPFX "Token refresh failed during begin\n");
    if (data)
       gdrive_log_http_failure("begin refresh", data);
+
+   /* The refresh token was revoked or has run out. It stays that way,
+    * and nothing else lets go of it: sign in again. */
+   if (   data
+       && gdrive_json_string(data->data, data->len,
+          "error", error_str, sizeof(error_str))
+       && string_is_equal(error_str, "invalid_grant"))
+   {
+      config_get_ptr()->arrays.google_drive_refresh_token[0] = '\0';
+      if (gdrive_start_device_flow(ctx->cb, ctx->user_data))
+      {
+         free(ctx);
+         return;
+      }
+   }
    ctx->cb(ctx->user_data, NULL, false, NULL);
    free(ctx);
 }
@@ -1466,30 +1520,9 @@ static bool gdrive_sync_begin(cloud_sync_complete_handler_t cb,
          return false;
       }
    }
+   /* No refresh token - start device authorization flow */
    else
-   {
-      /* No refresh token - start device authorization flow */
-      char post_data[1024];
-      gdrive_oauth_ctx_t *ctx =
-         (gdrive_oauth_ctx_t *)calloc(1, sizeof(*ctx));
-      if (!ctx)
-         return false;
-      ctx->cb        = cb;
-      ctx->user_data = user_data;
-
-      snprintf(post_data, sizeof(post_data),
-            "client_id=%s&scope=%s",
-            gdrive_client_id(), GDRIVE_SCOPE);
-
-      if (!task_push_http_post_transfer_with_headers(
-            GDRIVE_DEVICE_URL, post_data, true, NULL, NULL,
-            gdrive_device_code_cb, ctx))
-      {
-         RARCH_WARN(GDPFX "Could not start device authorization\n");
-         free(ctx);
-         return false;
-      }
-   }
+      return gdrive_start_device_flow(cb, user_data);
 
    return true;
 }

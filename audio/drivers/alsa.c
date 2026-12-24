@@ -2752,7 +2752,7 @@ static int ealsa_compare_devices(const void *a, const void *b)
 {
    const char *left = ((const struct audio_device_entry*)a)->name;
    const char *right = ((const struct audio_device_entry*)b)->name;
-   unsigned lc, rc, ld, rd;
+   unsigned lc = 0, rc = 0, ld = 0, rd = 0;
    ealsa_parse_index(&left, &lc);
    ealsa_parse_index(&right, &rc);
    if (lc != rc)

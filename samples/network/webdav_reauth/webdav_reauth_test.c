@@ -418,6 +418,85 @@ static void test_rejected_challenge_after_digest(void)
    webdav_cleanup_digest();
 }
 
+/* The answer to a challenge, whole: RFC 2617 3.5's example, and the same
+ * inputs with the challenge changed, the responses worked out apart from
+ * the driver. */
+static void test_digest_answers(void)
+{
+#define HEAD "Authorization: Digest username=\"Mufasa\", " \
+      "realm=\"testrealm@host.com\", nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\", " \
+      "uri=\"/dir/index.html\", "
+#define ASK  "WWW-Authenticate: Digest realm=\"testrealm@host.com\", " \
+      "nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\""
+#define CNONCE "cnonce=\"0a4f113b\", "
+#define MD5_QOP "response=\"6629fae49393a05397450978507c4ef1\"\r\n"
+   static const struct { const char *user, *ask, *answer; } c[] = {
+      { "Mufasa", ASK ", qop=\"auth,auth-int\", opaque=\"5ccc\"",
+        HEAD CNONCE "qop=auth, nc=00000001, opaque=\"5ccc\", " MD5_QOP },
+      { "Mufasa", ASK ", qop=auth, algorithm=md5",
+        HEAD "algorithm=MD5, " CNONCE "qop=auth, nc=00000001, " MD5_QOP },
+      { "Mufasa", ASK ", algorithm=MD5-sess , qop=\"auth\"",
+        HEAD "algorithm=MD5-sess, " CNONCE "qop=auth, nc=00000001, "
+        "response=\"8e3825c57e897f5a0dec6c2d4e5059d0\"\r\n" },
+      { "Mufasa", ASK,
+        HEAD "response=\"670fd8c2df070c60b045671b8b24ff02\"\r\n" },
+      { "Mu\"fa\\sa", "WWW-Authenticate: Digest realm=\"a \\\"b\\\" c\", "
+        "nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\"",
+        "Authorization: Digest username=\"Mu\\\"fa\\\\sa\", "
+        "realm=\"a \\\"b\\\" c\", nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\", "
+        "uri=\"/dir/index.html\", "
+        "response=\"5d450c3e8d67f78482ff795377929d07\"\r\n" }
+   };
+   settings_t     *settings  = config_get_ptr();
+   webdav_state_t *webdav_st = webdav_state_get_ptr();
+   char            saved_user[64], saved_pass[64];
+   unsigned        i;
+
+   strlcpy(saved_user, settings->arrays.webdav_username, sizeof(saved_user));
+   strlcpy(saved_pass, settings->arrays.webdav_password, sizeof(saved_pass));
+   strlcpy(settings->arrays.webdav_password, "Circle Of Life",
+         sizeof(settings->arrays.webdav_password));
+
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      http_transfer_data_t resp;
+      const char          *h;
+      char                 blk[512];
+      size_t               n = strlcpy(blk, c[i].ask, sizeof(blk) - 1);
+
+      blk[n + 1] = '\0';
+      strlcpy(settings->arrays.webdav_username, c[i].user,
+            sizeof(settings->arrays.webdav_username));
+      make_response(&resp, 401, blk, NULL, 0);
+      CHECK(webdav_needs_reauth(&resp), "digest[%u]: challenge refused", i);
+      strlcpy(webdav_st->cnonce, "0a4f113b", sizeof(webdav_st->cnonce));
+      h = webdav_get_auth_header("GET", "http://host.com/dir/index.html");
+      CHECK(h && !strcmp(h, c[i].answer), "digest[%u]: sent\n  %swanted\n  %s",
+            i, h ? h : "nothing\n", c[i].answer);
+      webdav_cleanup_digest();
+   }
+
+   /* SHA-256 offered first, MD5 after it */
+   {
+      static char both[] =
+         "WWW-Authenticate: Digest realm=\"r\", nonce=\"n1\", algorithm=SHA-256\0"
+         "WWW-Authenticate: Digest realm=\"r\", nonce=\"n2\", algorithm=MD5\0";
+      http_transfer_data_t resp;
+      make_response(&resp, 401, both, NULL, 0);
+      CHECK(webdav_needs_reauth(&resp) && !strcmp(webdav_st->nonce, "n2"),
+            "two challenges: the MD5 one must be answered");
+      webdav_cleanup_digest();
+      CHECK(!parse_challenge("WWW-Authenticate: Digest realm=\"r\", "
+               "nonce=\"n1\", algorithm=SHA-256"),
+            "SHA-256 alone cannot be answered with MD5");
+   }
+
+   strlcpy(settings->arrays.webdav_username, saved_user,
+         sizeof(settings->arrays.webdav_username));
+   strlcpy(settings->arrays.webdav_password, saved_pass,
+         sizeof(settings->arrays.webdav_password));
+}
+
 /* Basic auth with both fields at their configured maximum: the
  * header is the prefix, the Base64 of "user:password" and CRLF. */
 static void test_basic_auth_full_length(void)
@@ -503,6 +582,7 @@ int main(void)
    test_stale_nonce_recovers(&challenge, tmp);
    test_malformed_challenges();
    test_rejected_challenge_after_digest();
+   test_digest_answers();
    test_basic_auth_full_length();
 
    stub_reset();

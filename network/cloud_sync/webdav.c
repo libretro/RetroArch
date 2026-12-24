@@ -250,24 +250,54 @@ static char *webdav_create_ha1_hash(char *user, char *realm, char *pass)
 }
 
 /* The quoted value starting at @p (just past its opening quote), as a
- * new string replacing *@out.  Returns the position after the closing
- * quote, or NULL when there is no closing quote or no memory. */
+ * new string replacing *@out, its backslash escapes undone.  Returns the
+ * position after the closing quote, or NULL when there is no closing
+ * quote or no memory. */
 static const char *webdav_digest_quoted(const char *p, char **out)
 {
-   const char *q = strchr(p, '"');
-   size_t      n;
+   size_t      n = 0;
+   const char *q;
    char       *v;
 
-   if (!q)
+   for (q = p; *q && *q != '"'; q++)
+      if (*q == '\\' && q[1])
+         q++;
+   if (!*q)
       return NULL;
-   n = (size_t)(q - p);
-   if (!(v = (char*)malloc(n + 1)))
+   if (!(v = (char*)malloc((size_t)(q - p) + 1)))
       return NULL;
-   memcpy(v, p, n);
+   for (; p < q; p++)
+   {
+      if (*p == '\\')
+         p++;
+      v[n++] = *p;
+   }
    v[n] = '\0';
    free(*out);
    *out = v;
    return q + 1;
+}
+
+/* @name, @v as a quoted string and a comma, at @s, which has room for
+ * twice @v and the rest.  Returns the end. */
+static char *webdav_digest_put(char *s, const char *name, const char *v)
+{
+   size_t n = strlen(name);
+
+   memcpy(s, name, n);
+   s   += n;
+   *s++ = '=';
+   *s++ = '"';
+   for (; *v; v++)
+   {
+      if (*v == '"' || *v == '\\')
+         *s++ = '\\';
+      *s++ = *v;
+   }
+   *s++ = '"';
+   *s++ = ',';
+   *s++ = ' ';
+   return s;
 }
 
 /* Parse a "WWW-Authenticate: Digest ..." challenge into webdav_st.  The
@@ -331,6 +361,12 @@ static bool webdav_create_digest_auth(const char *digest)
             return false;
          ptr = tail + 1;
       }
+      else if (string_starts_with(ptr, "qop=auth")
+            && (!ptr[8] || ptr[8] == ',' || ptr[8] == ' ' || ptr[8] == '\t'))
+      {
+         webdav_st->qop_auth = true;
+         ptr                += STRLEN_CONST("qop=auth");
+      }
       else if (string_starts_with(ptr, "nonce=\""))
       {
          if (!(ptr = webdav_digest_quoted(ptr + STRLEN_CONST("nonce=\""),
@@ -354,7 +390,7 @@ static bool webdav_create_digest_auth(const char *digest)
          const char *e;
          size_t      n;
          ptr += STRLEN_CONST("algorithm=");
-         for (e = ptr; *e && *e != ','; e++) { }
+         for (e = ptr; *e && *e != ',' && *e != ' ' && *e != '\t'; e++) { }
          n = (size_t)(e - ptr);
          free(webdav_st->algo);
          if (!(webdav_st->algo = (char*)malloc(n + 1)))
@@ -387,10 +423,27 @@ static bool webdav_create_digest_auth(const char *digest)
    if (!webdav_st->ha1hash || !webdav_st->nonce)
       return false;
 
+   /* MD5 is all that is answered here.  A server that also offers
+    * SHA-256 sends a challenge for each (RFC 7616 3.7), often that one
+    * first: refused, the next one is looked at. */
+   if (      webdav_st->algo
+         && !string_is_equal_noncase(webdav_st->algo, "MD5")
+         && !string_is_equal_noncase(webdav_st->algo, "MD5-sess"))
+   {
+      RARCH_DBG("[webdav] Digest algorithm %s is not supported.\n", webdav_st->algo);
+      return false;
+   }
+
    webdav_create_cnonce(webdav_st->cnonce);
    webdav_st->basic = false;
 
    return true;
+}
+
+static bool webdav_digest_sess(const webdav_state_t *webdav_st)
+{
+   return webdav_st->algo
+       && string_is_equal_noncase(webdav_st->algo, "MD5-sess");
 }
 
 static void webdav_create_ha1(char *out)
@@ -398,7 +451,7 @@ static void webdav_create_ha1(char *out)
    MD5_CTX         md5;
    webdav_state_t *webdav_st = webdav_state_get_ptr();
 
-   if (!string_is_equal(webdav_st->algo, "MD5-sess"))
+   if (!webdav_digest_sess(webdav_st))
    {
       memcpy(out, webdav_st->ha1hash, 33);
       return;
@@ -461,11 +514,10 @@ static void webdav_create_digest_response(const char *method,
 static const char *webdav_create_digest_auth_header(const char *method,
       const char *url)
 {
-   size_t _len, __len;
-   char nonceCount[10];
    char response[33];
    webdav_state_t *webdav_st = webdav_state_get_ptr();
    char           *header    = NULL;
+   char           *s         = NULL;
    const char     *path      = url;
    int             count     = 0;
    size_t          total     = 0;
@@ -488,25 +540,12 @@ static const char *webdav_create_digest_auth_header(const char *method,
    } while (count < 3);
 
    webdav_create_digest_response(method, path, response);
-   __len    = snprintf(nonceCount, sizeof(nonceCount),
-         "%08x", webdav_st->nc++);
 
-   _len  = STRLEN_CONST("Authorization: Digest ");
-   _len += STRLEN_CONST("username=\"") + strlen(webdav_st->username) + STRLEN_CONST("\", ");
-   _len += STRLEN_CONST("realm=\"")    + strlen(webdav_st->realm) + STRLEN_CONST("\", ");
-   _len += STRLEN_CONST("nonce=\"")    + strlen(webdav_st->nonce) + STRLEN_CONST("\", ");
-   _len += STRLEN_CONST("uri=\"")      + strlen(path) + STRLEN_CONST("\", ");
-   _len += STRLEN_CONST("nc=\"")       + __len + STRLEN_CONST("\", ");
-   _len += STRLEN_CONST("cnonce=\"")   + strlen(webdav_st->cnonce) + STRLEN_CONST("\", ");
-   if (webdav_st->qop_auth)
-      _len += STRLEN_CONST("qop=\"auth\", ");
-   if (webdav_st->opaque)
-      _len += STRLEN_CONST("opaque=\"") + strlen(webdav_st->opaque) + STRLEN_CONST("\", ");
-   _len += STRLEN_CONST("response=\"")  + 32 + STRLEN_CONST("\"\r\n");
-   _len += 1;
-
-   total  = _len;
-   _len   = 0;
+   /* Every quoted value at its longest, each character escaped; 256 is
+    * for the names, the punctuation and the values of fixed length. */
+   total = 256 + strlen(path) + 2 * (strlen(webdav_st->username)
+         + strlen(webdav_st->realm) + strlen(webdav_st->nonce)
+         + (webdav_st->opaque ? strlen(webdav_st->opaque) : 0));
    if (total > webdav_st->digest_header_cap)
    {
       if (!(header = (char*)realloc(webdav_st->digest_header, total)))
@@ -515,28 +554,24 @@ static const char *webdav_create_digest_auth_header(const char *method,
       webdav_st->digest_header_cap = total;
    }
    header = webdav_st->digest_header;
-   _len   = strlcpy_lit(header, "Authorization: Digest username=\"", total - _len);
-   _len  += strlcpy(header + _len, webdav_st->username, total - _len);
-   _len  += strlcpy_lit(header + _len, "\", realm=\"", total - _len);
-   _len  += strlcpy(header + _len, webdav_st->realm, total - _len);
-   _len  += strlcpy_lit(header + _len, "\", nonce=\"", total - _len);
-   _len  += strlcpy(header + _len, webdav_st->nonce, total - _len);
-   _len  += strlcpy_lit(header + _len, "\", uri=\"", total - _len);
-   _len  += strlcpy(header + _len, path, total - _len);
-   _len  += strlcpy_lit(header + _len, "\", nc=\"", total - _len);
-   _len  += strlcpy(header + _len, nonceCount, total - _len);
-   _len  += strlcpy_lit(header + _len, "\", cnonce=\"", total - _len);
-   _len  += strlcpy(header + _len, webdav_st->cnonce, total - _len);
+   s      = header + strlcpy_lit(header, "Authorization: Digest ", total);
+   s      = webdav_digest_put(s, "username", webdav_st->username);
+   s      = webdav_digest_put(s, "realm",    webdav_st->realm);
+   s      = webdav_digest_put(s, "nonce",    webdav_st->nonce);
+   s      = webdav_digest_put(s, "uri",      path);
+   /* algorithm, qop and nc are sent bare, and nc, cnonce and qop only to
+    * a server that asked for qop (RFC 7616 3.4). Without the algorithm,
+    * MD5-sess is checked as MD5 and refused. */
+   if (webdav_st->algo)
+      s += snprintf(s, 32, "algorithm=%s, ",
+            webdav_digest_sess(webdav_st) ? "MD5-sess" : "MD5");
+   if (webdav_st->qop_auth || webdav_digest_sess(webdav_st))
+      s  = webdav_digest_put(s, "cnonce", webdav_st->cnonce);
    if (webdav_st->qop_auth)
-      _len += strlcpy_lit(header + _len, "\", qop=\"auth", total - _len);
+      s += snprintf(s, 32, "qop=auth, nc=%08x, ", webdav_st->nc++);
    if (webdav_st->opaque)
-   {
-      _len += strlcpy_lit(header + _len, "\", opaque=\"", total - _len);
-      _len += strlcpy(header + _len, webdav_st->opaque, total - _len);
-   }
-   _len += strlcpy_lit(header + _len, "\", response=\"", total - _len);
-   _len += strlcpy(header + _len, response, total - _len);
-   strlcpy_lit(header + _len, "\"\r\n", total - _len);
+      s  = webdav_digest_put(s, "opaque", webdav_st->opaque);
+   snprintf(s, 64, "response=\"%s\"\r\n", response);
    return header;
 }
 
@@ -821,7 +856,9 @@ static bool webdav_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
    webdav_st->dav_verified = false;
 
    /* URL/username/password may have changed, redo auth check */
-   webdav_st->basic = true;
+   free(webdav_st->basic_auth_header);
+   webdav_st->basic_auth_header = NULL;
+   webdav_st->basic             = true;
    auth_header      = webdav_get_auth_header(NULL, NULL);
 
    {

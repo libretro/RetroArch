@@ -737,6 +737,43 @@ static void test_signature_known(void)
    }
 }
 
+/* What a URL is signed for */
+static void test_regions(void)
+{
+   static const struct { const char *url, *bucket, *region; } c[] = {
+      { "https://b.s3.eu-west-1.amazonaws.com/ra/",           "b", "eu-west-1" },
+      { "https://b.s3-eu-west-1.amazonaws.com/ra/",           "b", "eu-west-1" },
+      { "https://b.s3.amazonaws.com/ra/",                     "b", "us-east-1" },
+      { "https://b.s3-external-1.amazonaws.com/ra/",          "b", "us-east-1" },
+      { "https://b.s3.dualstack.eu-west-1.amazonaws.com/ra/", "b", "eu-west-1" },
+      { "https://b.s3-fips.dualstack.us-west-2.amazonaws.com/", "b", "us-west-2" },
+      { "https://b.s3.cn-north-1.amazonaws.com.cn/ra/",       "b", "cn-north-1" },
+      { "https://b.s3-accelerate.amazonaws.com/ra/",          "b", "us-east-1" },
+      { "https://s3.eu-west-1.amazonaws.com/b/ra/",           "b", "eu-west-1" },
+      { "https://s3-eu-west-1.amazonaws.com/b/ra/",           "b", "eu-west-1" },
+      { "https://s3.dualstack.eu-west-1.amazonaws.com/b/",    "b", "eu-west-1" },
+      { "https://s3.amazonaws.com/b/ra/",                     "b", "us-east-1" },
+      { "https://b.nyc3.digitaloceanspaces.com/ra/",          "b", "nyc3" },
+      { "https://nyc3.digitaloceanspaces.com/b/ra/",          "b", "nyc3" },
+      { "https://b.us-east-1.linodeobjects.com/ra/",          "b", "us-east-1" },
+      { "https://eu-central-1.linodeobjects.com/b/ra/",       "b", "eu-central-1" },
+      { "https://b.s3.us-west-004.backblazeb2.com/ra/",       "b", "us-west-004" },
+      { "https://s3.us-west-004.backblazeb2.com/b/ra/",       "b", "us-west-004" },
+      { "https://acct.r2.cloudflarestorage.com/b/ra/",        "b", "auto" },
+      { "http://127.0.0.1:9000/b/ra/",                        "b", "us-east-1" }
+   };
+   unsigned i;
+
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      const s3_state_t *s3_st = s3_state_get_ptr();
+      use_endpoint(c[i].url);
+      CHECK(!strcmp(s3_st->bucket, c[i].bucket) && !strcmp(s3_st->region, c[i].region),
+            "%s: bucket \"%s\", region \"%s\"; wanted \"%s\", \"%s\"", c[i].url,
+            s3_st->bucket, s3_st->region, c[i].bucket, c[i].region);
+   }
+}
+
 int main(void)
 {
    char  tmp[64];
@@ -780,6 +817,7 @@ int main(void)
    test_signer_out_of_memory();
    test_query_order();
    test_signature_known();
+   test_regions();
 
    remove(tmp);
 
