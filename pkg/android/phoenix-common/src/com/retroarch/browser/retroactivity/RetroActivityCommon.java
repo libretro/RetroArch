@@ -255,7 +255,13 @@ public class RetroActivityCommon extends NativeActivity
    }
 
    private native boolean qrDropActive(boolean requireSession);
-   private native boolean postQrDrop(byte[] text, Object image);
+   private native boolean queueQrDrop(String text, Object image);
+
+   @SuppressWarnings("deprecation")
+   public void writeQrString(String text)
+   {
+      clipboard.setText(text);
+   }
 
    public boolean copyQrPng(java.nio.ByteBuffer png)
    {
@@ -274,7 +280,7 @@ public class RetroActivityCommon extends NativeActivity
       return com.retroarch.browser.provider.QrImageProvider.acquire(size);
    }
 
-   public void startQrDrag(final java.nio.ByteBuffer payload, final boolean text)
+   public void startQrDrag(final java.nio.ByteBuffer payload, final String text)
    {
       if (Build.VERSION.SDK_INT >= 24)
          runOnUiThread(new Runnable()
@@ -283,7 +289,7 @@ public class RetroActivityCommon extends NativeActivity
             {
                if (!isFinishing() && qrDropActive(true))
                   QrDrop.start(RetroActivityCommon.this, payload, text);
-               else
+               else if (payload != null)
                   com.retroarch.browser.provider.QrImageProvider.recycle(payload);
             }
          });
@@ -298,12 +304,13 @@ public class RetroActivityCommon extends NativeActivity
       private android.view.DragAndDropPermissions grant;
 
       static void start(RetroActivityCommon activity, java.nio.ByteBuffer payload,
-            boolean text)
+            String text)
       {
          View view = activity.findViewById(android.R.id.content);
          if (view == null || !view.isAttachedToWindow())
          {
-            com.retroarch.browser.provider.QrImageProvider.recycle(payload);
+            if (payload != null)
+               com.retroarch.browser.provider.QrImageProvider.recycle(payload);
             return;
          }
          int flags = View.DRAG_FLAG_GLOBAL;
@@ -312,9 +319,8 @@ public class RetroActivityCommon extends NativeActivity
          boolean started = false;
          try
          {
-            if (text)
-               clip = android.content.ClipData.newPlainText("QR",
-                     java.nio.charset.StandardCharsets.UTF_8.decode(payload).toString());
+            if (text != null)
+               clip = android.content.ClipData.newPlainText("QR", text);
             else
             {
                published = com.retroarch.browser.provider.QrImageProvider.publish(
@@ -324,7 +330,7 @@ public class RetroActivityCommon extends NativeActivity
                flags |= View.DRAG_FLAG_GLOBAL_URI_READ;
             }
             android.widget.TextView label = new android.widget.TextView(activity);
-            label.setText(text ? "QR · TXT" : "QR · PNG");
+            label.setText(text != null ? "QR · TXT" : "QR · PNG");
             label.setTextColor(android.graphics.Color.BLACK);
             label.setBackgroundColor(android.graphics.Color.WHITE);
             label.setPadding(12, 8, 12, 8);
@@ -336,9 +342,7 @@ public class RetroActivityCommon extends NativeActivity
          catch (RuntimeException ignored) { /* Window lost during dispatch. */ }
          finally
          {
-            if (text)
-               com.retroarch.browser.provider.QrImageProvider.recycle(payload);
-            else if (!started)
+            if (!started && published != null)
                com.retroarch.browser.provider.QrImageProvider.discard(published);
          }
       }
@@ -412,7 +416,7 @@ public class RetroActivityCommon extends NativeActivity
             try
             {
                drop.grant = activity.requestDragAndDropPermissions(event);
-               accepted = activity.postQrDrop(null, drop);
+               accepted = activity.queueQrDrop(null, drop);
                return accepted;
             }
             catch (SecurityException denied) { return false; }
@@ -421,8 +425,7 @@ public class RetroActivityCommon extends NativeActivity
          CharSequence text = item.getText();
          if (text == null || text.length() == 0 || text.length() > 2953)
             return false;
-         byte[] bytes = text.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-         return bytes.length <= 2953 && activity.postQrDrop(bytes, null);
+         return activity.queueQrDrop(text.toString(), null);
       }
    }
 

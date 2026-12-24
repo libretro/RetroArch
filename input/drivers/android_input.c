@@ -1521,7 +1521,8 @@ static bool android_qr_motion(android_input_t *android,
          if (buffer)
          {
             (*env)->CallVoidMethod(env, app->activity->clazz, app->startQrDrag,
-                  buffer, (jboolean)android->qr_text);
+                  android->qr_text ? NULL : buffer,
+                  android->qr_text ? buffer : NULL);
             (*env)->DeleteLocalRef(env, buffer);
          }
          if (env && (*env)->ExceptionCheck(env))

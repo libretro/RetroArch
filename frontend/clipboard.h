@@ -107,6 +107,7 @@ bool frontend_clipboard_decode_png(const char *data, size_t len, void *userdata)
 #ifdef ANDROID
 struct rqr_image;
 struct rqr_grid;
+bool frontend_clipboard_copy_qr_text(const char *text, size_t length);
 bool frontend_clipboard_copy_qr(const struct rqr_grid *grid);
 size_t frontend_clipboard_read_utf8_into(uint8_t *dst, size_t capacity);
 /* Returns true when an image was visited, including a failed scan. */

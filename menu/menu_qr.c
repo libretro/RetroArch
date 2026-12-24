@@ -358,8 +358,14 @@ static bool qr_prepare_text(void)
 
 static bool qr_copy_text(void)
 {
-   return qr_prepare_text() &&
-         frontend_clipboard_set_text((const char*)session.work.result.bytes);
+   if (!qr_prepare_text())
+      return false;
+#ifdef ANDROID
+   return frontend_clipboard_copy_qr_text((const char*)session.work.result.bytes,
+         session.work.result.length);
+#else
+   return frontend_clipboard_set_text((const char*)session.work.result.bytes);
+#endif
 }
 
 void menu_qr_poll(void)

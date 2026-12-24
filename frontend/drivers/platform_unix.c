@@ -3821,6 +3821,8 @@ static void frontend_unix_init(void *data)
          "recycleQrBitmap", "(Landroid/graphics/Bitmap;)V");
    GET_METHOD_ID(env, android_app->readClipboardPng, class,
          "readClipboardPng", "()Ljava/nio/ByteBuffer;");
+   GET_METHOD_ID(env, android_app->writeQrString, class,
+         "writeQrString", "(Ljava/lang/String;)V");
    GET_METHOD_ID(env, android_app->readQrString, class,
          "readQrString", "()Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->acquireQrBuffer, class,
@@ -3830,7 +3832,7 @@ static void frontend_unix_init(void *data)
    if (android_app->activity->sdkVersion >= 24)
    {
       GET_METHOD_ID(env, android_app->startQrDrag, class,
-            "startQrDrag", "(Ljava/nio/ByteBuffer;Z)V");
+            "startQrDrag", "(Ljava/nio/ByteBuffer;Ljava/lang/String;)V");
    }
 #endif
    GET_METHOD_ID(env, android_app->getLaunchPaths, class,
@@ -5136,16 +5138,39 @@ bool frontend_clipboard_visit_qr(bool (*png)(const void *, size_t),
 #include "../../menu/menu_qr.h"
 #include <encodings/utf.h>
 
-/* Convert the borrowed UTF-16 directly into the session result. The
- * encoder accepts at most 2953 bytes. Each code unit needs at most
- * three bytes, including when a pair represents four UTF-8 bytes. */
+/* Allow one terminator beyond the largest byte-mode payload. Only
+ * count first when the worst-case UTF-8 expansion would not fit. */
+#define ANDROID_QR_MAX_BYTES 2953
+static size_t android_qr_utf8(JNIEnv *env, jstring text,
+      uint8_t *dst, size_t capacity)
+{
+   jsize units = (*env)->GetStringLength(env, text);
+   const jchar *chars;
+   size_t len = 0;
+   if (units <= 0 || units > ANDROID_QR_MAX_BYTES || !capacity)
+      return 0;
+   chars = (*env)->GetStringChars(env, text, NULL);
+   if (!chars)
+   {
+      JNI_EXCEPTION(env);
+      return 0;
+   }
+   if (((size_t)units * 3 >= capacity &&
+         (!utf16_conv_utf8(NULL, &len, chars, units) || len >= capacity)) ||
+         !utf16_conv_utf8(dst, &len, chars, units) ||
+         len > ANDROID_QR_MAX_BYTES || memchr(dst, 0, len))
+      len = 0;
+   (*env)->ReleaseStringChars(env, text, chars);
+   dst[len] = 0;
+   return len;
+}
+
 size_t frontend_clipboard_read_utf8_into(uint8_t *dst, size_t capacity)
 {
    struct android_app *app = g_android;
    JNIEnv *env;
    jstring text;
-   jsize units;
-   size_t len = 0;
+   size_t len;
    if (!app || !app->activity || !app->readQrString || !dst ||
          !(env = jni_thread_getenv()))
       return 0;
@@ -5154,23 +5179,42 @@ size_t frontend_clipboard_read_utf8_into(uint8_t *dst, size_t capacity)
    JNI_EXCEPTION(env);
    if (!text)
       return 0;
-   units = (*env)->GetStringLength(env, text);
-   if (units > 0 && units <= 2953 && (size_t)units * 3 < capacity)
-   {
-      const jchar *chars = (*env)->GetStringChars(env, text, NULL);
-      if (chars)
-      {
-         if (!utf16_conv_utf8(dst, &len, (const uint16_t*)chars, units) ||
-               len > 2953 || memchr(dst, 0, len))
-            len = 0;
-         (*env)->ReleaseStringChars(env, text, chars);
-      }
-      JNI_EXCEPTION(env);
-   }
+   len = android_qr_utf8(env, text, dst, capacity);
    (*env)->DeleteLocalRef(env, text);
-   if (len)
-      dst[len] = 0;
    return len;
+}
+
+/* Copy and drag both hold the QR session loan. NewString snapshots the
+ * converted units before that loan ends, including surrogate pairs. */
+static jstring android_qr_string(JNIEnv *env, const char *text, size_t length)
+{
+   static jchar wide[ANDROID_QR_MAX_BYTES];
+   size_t units;
+   if (!length || length > ANDROID_QR_MAX_BYTES)
+      return NULL;
+   units = utf8_conv_utf16(wide, ANDROID_QR_MAX_BYTES, text, length);
+   return units ? (*env)->NewString(env, wide, (jsize)units) : NULL;
+}
+
+bool frontend_clipboard_copy_qr_text(const char *text, size_t length)
+{
+   struct android_app *app = g_android;
+   JNIEnv *env;
+   jstring value;
+   if (!app || !app->activity || !app->writeQrString || !(env = jni_thread_getenv()))
+      return false;
+   value = android_qr_string(env, text, length);
+   if (value)
+   {
+      (*env)->CallVoidMethod(env, app->activity->clazz, app->writeQrString, value);
+      (*env)->DeleteLocalRef(env, value);
+   }
+   if ((*env)->ExceptionCheck(env))
+   {
+      (*env)->ExceptionClear(env);
+      return false;
+   }
+   return value != NULL;
 }
 
 /* Only the immutable payload crosses to the UI thread. The grid loan ends
@@ -5178,12 +5222,16 @@ size_t frontend_clipboard_read_utf8_into(uint8_t *dst, size_t capacity)
 void *android_qr_payload(const menu_qr_export_t *view)
 {
    JNIEnv *env = jni_thread_getenv();
-   unsigned size = view->text ? (unsigned)view->length :
-         menu_qr_png_write(NULL, 0, view->grid);
+   unsigned size;
    struct android_app *app = g_android;
    jobject buffer;
    uint8_t *dst;
-   if (!env || !size || !app || !app->acquireQrBuffer)
+   if (!env)
+      return NULL;
+   if (view->text)
+      return android_qr_string(env, view->text, view->length);
+   size = menu_qr_png_write(NULL, 0, view->grid);
+   if (!size || !app || !app->acquireQrBuffer)
       return NULL;
    buffer = (*env)->CallObjectMethod(env, app->activity->clazz,
          app->acquireQrBuffer, (jint)size);
@@ -5195,13 +5243,8 @@ void *android_qr_payload(const menu_qr_export_t *view)
       return NULL;
    }
    dst = (uint8_t*)(*env)->GetDirectBufferAddress(env, buffer);
-   if (dst)
-   {
-      if (view->text)
-         memcpy(dst, view->text, size);
-      else if (!menu_qr_png_write(dst, size, view->grid))
-         dst = NULL;
-   }
+   if (dst && !menu_qr_png_write(dst, size, view->grid))
+      dst = NULL;
    if (!dst)
       (*env)->DeleteLocalRef(env, buffer);
    return dst ? buffer : NULL;
@@ -5241,19 +5284,20 @@ struct android_qr_drop
    retro_atomic_int_t busy;
    jobject item;
    jmethodID png, image, release;
+   size_t length;
+   uint8_t bytes[ANDROID_QR_MAX_BYTES + 1];
 };
 
 static void android_qr_release(struct menu_file_drop *drop)
 {
    struct android_qr_drop *slot = (struct android_qr_drop*)drop;
-   JNIEnv *env = jni_thread_getenv();
-   if (env)
+   JNIEnv *env;
+   if (drop->text)
+      memset(slot->bytes, 0, slot->length);
+   else if ((env = jni_thread_getenv()) != NULL)
    {
-      if (!drop->text)
-      {
-         (*env)->CallVoidMethod(env, slot->item, slot->release);
-         JNI_EXCEPTION(env);
-      }
+      (*env)->CallVoidMethod(env, slot->item, slot->release);
+      JNI_EXCEPTION(env);
       (*env)->DeleteGlobalRef(env, slot->item);
    }
    slot->item = NULL;
@@ -5263,22 +5307,13 @@ static void android_qr_release(struct menu_file_drop *drop)
 static void android_qr_consume(const struct menu_file_drop *drop)
 {
    const struct android_qr_drop *slot = (const struct android_qr_drop*)drop;
-   JNIEnv *env = jni_thread_getenv();
-   if (env && drop->text)
+   JNIEnv *env;
+   if (drop->text)
    {
-      jbyteArray text = (jbyteArray)slot->item;
-      jsize len = (*env)->GetArrayLength(env, text);
-      jbyte *bytes = (*env)->GetByteArrayElements(env, text, NULL);
-      if (bytes)
-      {
-         bool valid = !memchr(bytes, 0, len);
-         menu_qr_text((const char*)bytes, valid ? (size_t)len : 0);
-         (*env)->ReleaseByteArrayElements(env, text, bytes, JNI_ABORT);
-         return;
-      }
-      JNI_EXCEPTION(env);
+      menu_qr_text((const char*)slot->bytes, slot->length);
+      return;
    }
-   else if (env)
+   if ((env = jni_thread_getenv()) != NULL)
    {
       bool ok;
       if (android_visit_png(env, slot->item, slot->png, menu_qr_try_png_drop))
@@ -5292,14 +5327,14 @@ static void android_qr_consume(const struct menu_file_drop *drop)
    menu_qr_image(NULL, 0, 0);
 }
 
-JNIEXPORT jboolean JNICALL Java_com_retroarch_browser_retroactivity_RetroActivityCommon_postQrDrop(
-      JNIEnv *env, jobject activity, jbyteArray text, jobject image)
+JNIEXPORT jboolean JNICALL Java_com_retroarch_browser_retroactivity_RetroActivityCommon_queueQrDrop(
+      JNIEnv *env, jobject activity, jstring text, jobject image)
 {
    static struct android_qr_drop slots[3];
    unsigned i;
    (void)activity;
    if (!menu_qr_active() || menu_driver_accepts_drop_text() ||
-         (!text == !image) || (text && (*env)->GetArrayLength(env, text) > 2953))
+         (!text == !image))
       return JNI_FALSE;
    for (i = 0; i < 3; i++)
    {
@@ -5317,10 +5352,16 @@ JNIEXPORT jboolean JNICALL Java_com_retroarch_browser_retroactivity_RetroActivit
          (*env)->DeleteLocalRef(env, cls);
          if (!slot->png || !slot->image || !slot->release)
             goto fail;
+         slot->item = (*env)->NewGlobalRef(env, image);
+         if (!slot->item)
+            goto fail;
       }
-      slot->item = (*env)->NewGlobalRef(env, text ? (jobject)text : image);
-      if (!slot->item)
-         goto fail;
+      else
+      {
+         slot->length = android_qr_utf8(env, text, slot->bytes, sizeof(slot->bytes));
+         if (!slot->length)
+            goto fail;
+      }
       slot->drop.count = 1;
       slot->drop.qr = true;
       slot->drop.text = text != NULL;
