@@ -295,6 +295,22 @@ static void check_borrow(r7z_archive_t *a, int solid,
    }
 }
 
+/* Into the caller's memory: the size it has is the size it needs, and
+ * nothing is written past the member. */
+static void check_into(r7z_archive_t *a, uint32_t index, const char *name,
+      const uint8_t *want, size_t want_len)
+{
+   uint8_t dst[A_LEN + 1];
+   size_t  len = 0;
+
+   memset(dst, 0xa5, sizeof(dst));
+   check(r7z_archive_extract_into(a, index, dst, want_len - 1, &len)
+         == R7Z_ERROR_PARAM && !len && dst[0] == 0xa5, name);
+   check(r7z_archive_extract_into(a, index, dst, want_len, &len) == R7Z_OK
+         && len == want_len && !memcmp(dst, want, want_len)
+         && dst[want_len] == 0xa5, name);
+}
+
 /* The archive as a file that is read, not one that is in memory. */
 typedef struct
 {
@@ -337,7 +353,12 @@ static void check_archive(const uint8_t *data, size_t len, const char *what,
    if (res != R7Z_OK || !a)
       return;
 
+   check_into(a, 0, "a.bin: into the caller's memory", a_want, A_LEN);
+   check_into(a, 1, "b.bin: into the caller's memory", b_want, B_LEN);
    check_borrow(a, solid, a_want, b_want);
+   /* with a folder held already */
+   check_into(a, 1, "b.bin: into the caller's memory again", b_want, B_LEN);
+   check_into(a, 0, "a.bin: into the caller's memory again", a_want, A_LEN);
 
    /* detach, then extract the same member again: the buffer that was
     * handed over must not be the one the next extract reads */

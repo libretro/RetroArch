@@ -215,6 +215,21 @@ int r7z_archive_extract(r7z_archive_t *a, uint32_t index,
       uint8_t **out, size_t *out_len);
 
 /**
+ * r7z_archive_extract_into:
+ * @dst        : receives the entry
+ * @dst_size   : the room there is, the entry's size or more
+ * @out_len    : receives the entry's size
+ *
+ * Extract entry @index into the caller's memory. One that is its folder's
+ * only member is decoded right there, no buffer of its size made; @dst
+ * holds nothing of use after an error.
+ *
+ * Returns: R7Z_OK, or a negative R7Z_ERROR_* code.
+ */
+int r7z_archive_extract_into(r7z_archive_t *a, uint32_t index,
+      uint8_t *dst, size_t dst_size, size_t *out_len);
+
+/**
  * r7z_archive_extract_detach:
  *
  * The same as r7z_archive_extract(), except that an entry which is its

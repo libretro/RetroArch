@@ -336,6 +336,9 @@ typedef struct
 
 struct r7z_archive
 {
+   /* where r7z_archive_extract_into() has the folder being decoded go */
+   uint8_t *lent;
+   size_t   lent_len;
    const uint8_t *data;       /* the whole archive, or NULL when it is read */
    size_t         len;
    r7z_read_t     read_cb;    /* positioned reads of it, when data is NULL */
@@ -2104,8 +2107,11 @@ static int decode_folder(r7z_archive_t *a, uint32_t fi, uint8_t **out,
          if (c->method == METHOD_COPY && next_len == cur_len)
             continue;
 
-         next = (uint8_t *)R7Z_OUT_ALLOC(next_len);
-         if (!next)
+         /* the last coder's output is the folder: into the caller's
+          * memory, where that was lent */
+         if (a->lent && ci + 1 == f->num_coders && next_len == a->lent_len)
+            next = a->lent;
+         else if (!(next = (uint8_t *)R7Z_OUT_ALLOC(next_len)))
          {
             if (cur_owned)
                free(cur);
@@ -2115,10 +2121,11 @@ static int decode_folder(r7z_archive_t *a, uint32_t fi, uint8_t **out,
          res = decode_coder(a, c, cur, cur_len, next, next_len);
          if (cur_owned)
             free(cur);
-         cur_owned = 1;
+         cur_owned = next != a->lent;
          if (res != R7Z_OK)
          {
-            free(next);
+            if (cur_owned)
+               free(next);
             return res;
          }
          cur     = next;
@@ -3624,6 +3631,57 @@ int r7z_archive_extract(r7z_archive_t *a, uint32_t index,
 
    *out     = buf;
    *out_len = (size_t)e->size;
+   return R7Z_OK;
+}
+
+int r7z_archive_extract_into(r7z_archive_t *a, uint32_t index,
+      uint8_t *dst, size_t dst_size, size_t *out_len)
+{
+   const r7z_entry_t *e;
+   const uint8_t     *data;
+   int                res;
+
+   if (!a || !dst || !out_len || index >= a->num_entries)
+      return R7Z_ERROR_PARAM;
+
+   e        = &a->entries[index];
+   *out_len = 0;
+   if (e->size > (uint64_t)dst_size)
+      return R7Z_ERROR_PARAM;
+
+   /* the folder is the member, and yet to be decoded */
+   if (     !e->is_dir && e->size && e->folder < a->num_folders
+         && e->offset_in_folder == 0
+         && e->size == a->folders[e->folder].unpack_size
+         && !(a->cached_folder == e->folder && a->cached_data))
+   {
+      uint8_t *buf  = NULL;
+      int borrowed  = 0;
+
+      r7z_progress_state(a, 0);
+      r7z_cache_hold(a, NULL, 0, 0xFFFFFFFFu, 0);
+      a->lent     = dst;
+      a->lent_len = (size_t)e->size;
+      res         = decode_folder(a, e->folder, &buf, &borrowed);
+      a->lent     = NULL;
+      a->lent_len = 0;
+      if (res != R7Z_OK)
+         return res;
+      if (buf == dst)
+      {
+         if (e->has_crc && encoding_crc32(0, dst, (size_t)e->size) != e->crc)
+            return R7Z_ERROR_CRC;
+         *out_len = (size_t)e->size;
+         return R7Z_OK;
+      }
+      /* BCJ2, or stored: decoded, or lying, elsewhere */
+      r7z_cache_hold(a, buf, (size_t)e->size, e->folder, borrowed);
+   }
+
+   if ((res = r7z_archive_entry_borrow(a, index, &data, out_len)) != R7Z_OK)
+      return res;
+   if (*out_len)
+      memcpy(dst, data, *out_len);
    return R7Z_OK;
 }
 

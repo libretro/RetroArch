@@ -339,6 +339,35 @@ static void streamed_one(const char *what, const uint8_t *fx, size_t len,
    }
 }
 
+/* A folder's only member into the caller's memory: what a decode to a
+ * buffer of its own takes, less that buffer. */
+static void into_own_memory(const char *what, const uint8_t *fx, size_t len,
+      const uint8_t *want, size_t want_len)
+{
+   r7z_archive_t *a = NULL;
+   uint8_t       *out = NULL;
+   uint8_t       *dst = (uint8_t*)malloc(want_len);
+   size_t         n = 0, before, decoded, placed;
+
+   if (!dst || r7z_archive_open(&a, fx, len) != R7Z_OK)
+   {
+      check(0, what, 0);
+      free(dst);
+      return;
+   }
+   before  = total;
+   check(r7z_archive_extract_detach(a, 0, &out, &n) == R7Z_OK, what, 0);
+   decoded = total - before;
+   counted_free(out);
+   before  = total;
+   check(r7z_archive_extract_into(a, 0, dst, want_len, &n) == R7Z_OK
+         && n == want_len && !memcmp(dst, want, want_len), what, 0);
+   placed  = total - before;
+   check(placed + want_len <= decoded, "no buffer of the member's size", 0);
+   r7z_archive_close(a);
+   free(dst);
+}
+
 static void noisy_and_blocks(void)
 {
    static uint8_t want[6000];
@@ -346,6 +375,8 @@ static void noisy_and_blocks(void)
    uint32_t       i;
    noise(want, sizeof(want));
    streamed_one("PPMd over noise", fx_m_noise, sizeof(fx_m_noise), 0,
+         want, sizeof(want));
+   into_own_memory("PPMd over noise", fx_m_noise, sizeof(fx_m_noise),
          want, sizeof(want));
 #ifdef HAVE_RBZIP2
    if (r7z_archive_open(&a, fx_big_bzip2, sizeof(fx_big_bzip2)) != R7Z_OK)
