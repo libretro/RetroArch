@@ -3537,6 +3537,58 @@ static void rpng_trns_key_resolve(struct rpng_process *pngp,
    pngp->flags |= RPNG_PROCESS_FLAG_TRNS_KEY;
 }
 
+/* Compare the original samples before reducing gray16 to display bytes.
+ * The key is in PNG byte order in the SIMD lanes. */
+static void rpng_gray_key_row(uint32_t *dst, const uint8_t *src,
+      unsigned width, unsigned depth, unsigned key)
+{
+   unsigned i = 0;
+#if defined(RPNG_SIMD_SSE2)
+   __m128i match = _mm_set1_epi16((short)(depth == 8 ? key
+         : ((key >> 8) | ((key & 255) << 8))));
+   for (; width - i >= 8; i += 8)
+   {
+      __m128i v, gray, ga;
+      if (depth == 8)
+         v = _mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i*)(src + i)),
+               _mm_setzero_si128());
+      else
+         v = _mm_loadu_si128((const __m128i*)(src + (size_t)i * 2));
+      gray = _mm_and_si128(v, _mm_set1_epi16(255));
+      ga = _mm_or_si128(gray, _mm_andnot_si128(_mm_cmpeq_epi16(v, match),
+            _mm_set1_epi16(-256)));
+      gray = _mm_or_si128(gray, _mm_slli_epi16(gray, 8));
+      _mm_storeu_si128((__m128i*)(dst + i), _mm_unpacklo_epi16(gray, ga));
+      _mm_storeu_si128((__m128i*)(dst + i + 4), _mm_unpackhi_epi16(gray, ga));
+   }
+#endif
+   for (; i < width; i++)
+   {
+      unsigned sample = depth == 8 ? src[i] : rpng_word_be(src + (size_t)i * 2);
+      unsigned gray = depth == 8 ? sample : sample >> 8;
+      dst[i] = gray * 0x010101u | (sample == key ? 0u : 0xff000000u);
+   }
+}
+
+#if defined(RPNG_SSSE3)
+static RPNG_SSSE3_TARGET unsigned rpng_rgb8_key_ssse3(uint32_t *dst,
+      const uint8_t *src, unsigned width, bool rgba, uint32_t key)
+{
+   const __m128i mask = rpng_rgb8_mask(rgba);
+   const __m128i match = _mm_set1_epi32((int)key);
+   const __m128i alpha = _mm_set1_epi32((int)0xff000000);
+   unsigned i = 0;
+   /* Four pixels consume twelve bytes of the sixteen-byte load. */
+   for (; width - i >= 6; i += 4, src += 12)
+   {
+      __m128i rgb = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)src), mask);
+      __m128i a = _mm_andnot_si128(_mm_cmpeq_epi32(rgb, match), alpha);
+      _mm_storeu_si128((__m128i*)(dst + i), _mm_or_si128(rgb, a));
+   }
+   return i;
+}
+#endif
+
 /* Store the key colour, alpha 0, over every pixel of the converted row
  * whose samples, compared at the image's own depth, match the tRNS
  * colour key.  One loop per layout: no per-pixel depth dispatch. */
@@ -3597,6 +3649,34 @@ static void rpng_reverse_filter_convert_line(uint32_t *data,
       const struct png_ihdr *ihdr,
       struct rpng_process *pngp, const uint8_t *decoded)
 {
+   /* With color management the original key RGB must be restored
+    * after the transform. Otherwise set alpha during expansion. */
+   if ((pngp->flags & RPNG_PROCESS_FLAG_TRNS_KEY) && !pngp->cms)
+   {
+      if (ihdr->color_type == PNG_IHDR_COLOR_GRAY)
+      {
+         rpng_gray_key_row(data, decoded, ihdr->width, ihdr->depth, pngp->trns_key[0]);
+         return;
+      }
+      if (ihdr->depth == 8)
+      {
+         unsigned i = 0;
+#if defined(RPNG_SSSE3)
+         if (pngp->ssse3)
+            i = rpng_rgb8_key_ssse3(data, decoded, ihdr->width,
+                  pngp->supports_rgba, pngp->trns_px);
+#endif
+         decoded += (size_t)i * 3;
+         for (; i < ihdr->width; i++, decoded += 3)
+         {
+            uint32_t rgb = pngp->supports_rgba
+                  ? decoded[0] | (decoded[1] << 8) | (decoded[2] << 16)
+                  : decoded[2] | (decoded[1] << 8) | (decoded[0] << 16);
+            data[i] = rgb | (rgb == pngp->trns_px ? 0u : 0xff000000u);
+         }
+         return;
+      }
+   }
    switch (ihdr->color_type)
    {
       case PNG_IHDR_COLOR_GRAY:
