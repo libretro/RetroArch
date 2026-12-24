@@ -1024,11 +1024,8 @@ int main(void)
    check_image_mode(&formats[6], 733, 301, 1, 0);
    split_idat = 0;
 
-   /* Adam7 streams past a slice beyond their largest pass: the decode
-    * then holds one pass at a time, sliding what the inflate made past
-    * each one down before the next.  Every pass's data has to come out
-    * right after the slides, the last pass's partly slid-in start
-    * included. */
+   /* Adam7 reuses the buffer from its base at each pass boundary.
+    * Cover exact fills, empty passes and a streaming seventh pass. */
    {
       static const unsigned big_fmts[] = { 5, 13 }; /* rgb8, rgba8 */
       unsigned i, n = 0;
@@ -1039,6 +1036,10 @@ int main(void)
             check_image_mode(&formats[big_fmts[i]],  701, 300, ft, 1);
             n += 2;
          }
+      check_image_mode(&formats[14], 1, 32769, 4, 1);
+      check_image_mode(&formats[13], 65537, 1, 1, 1);
+      check_image_mode(&formats[4], 701, 301, 3, 1);
+      n += 3;
       printf("%u large interlaced images checked\n", n);
    }
 
