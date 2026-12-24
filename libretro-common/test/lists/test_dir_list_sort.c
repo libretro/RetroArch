@@ -279,9 +279,11 @@ START_TEST(test_keys_match_plain)
                {
                   int k = kc(&list.entries[i], &list.entries[j]);
                   int r = rc(&names[i], &names[j]);
-                  ck_assert_msg((k > 0) == (r > 0) && (k < 0) == (r < 0),
-                        "mode %u: \"%s\" vs \"%s\" %d, wanted %d", mode,
-                        names[i].name, names[j].name, k, r);
+                  /* Check records a location even for a passing assertion.
+                   * Only report mismatches in this all-pairs loop. */
+                  if ((k > 0) != (r > 0) || (k < 0) != (r < 0))
+                     ck_abort_msg("mode %u: \"%s\" vs \"%s\" %d, wanted %d",
+                           mode, names[i].name, names[j].name, k, r);
                }
          }
          /* Shuffled while keyed, as a stopped sort leaves them */
