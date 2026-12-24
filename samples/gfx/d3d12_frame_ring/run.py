@@ -46,7 +46,7 @@ def define(name):
 code = ''.join(define(n) for n in ('D3D12_FRAMES ', 'D3D12_CB_STRIDE(',
                                     'D3D12_SPRITES_BASE(', 'D3D12_SPRITES_END('))
 code += 'static void d3d12_media_version_release(d3d12_video_t*, d3d12_media_version_t*);\n'
-for f in ('d3d12_descriptor_heap_range_free(', 'd3d12_cb_slot(', 'd3d12_cb_write_slot(', 'd3d12_cmd_begin(',
+for f in ('d3d12_descriptor_heap_range_free(', 'd3d12_cb_slot(', 'd3d12_effect_slot(', 'd3d12_effect_write(', 'd3d12_cmd_begin(',
           'd3d12_execute_frame_lists(', 'd3d12_cmd_execute(', 'd3d12_queue_settle(', 'd3d12_slot_begin(',
           'd3d12_queue_busy(', 'd3d12_release_texture(', 'd3d12_media_version_release(',
           'd3d12_texture_upload_turn(', 'd3d12_font_map(',
@@ -56,6 +56,9 @@ for f in ('d3d12_descriptor_heap_range_free(', 'd3d12_cb_slot(', 'd3d12_cb_write
 
 with tempfile.TemporaryDirectory() as directory:
     tmp = Path(directory)
+    start = source.rindex('typedef struct', 0, source.index('} d3d12_effect_params_t;'))
+    end = source.index('} d3d12_uniform_t;') + len('} d3d12_uniform_t;')
+    (tmp / 'effect.inc').write_text(source[start:end] + '\n')
     (tmp / 'ring.inc').write_text(code)
     init = function('d3d12_init_texture(')
     start = init.index('   for (i = 1;')

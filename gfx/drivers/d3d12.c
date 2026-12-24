@@ -441,21 +441,17 @@ struct d3d12_retired
    int                        gen;
 };
 
+typedef struct
+{
+   float width, height, time, alpha;
+} d3d12_effect_params_t;
+
 typedef struct ALIGN(16)
 {
    math_matrix_4x4 mvp;
-   struct
-   {
-      float width;
-      float height;
-   } OutputSize;
-   float time;
-   float alpha;
+   d3d12_effect_params_t params;
    float ribbon[50][4];
 } d3d12_uniform_t;
-
-/* What every effect reads: the uniforms before the ribbon's data */
-#define D3D12_UBO_HEAD offsetof(d3d12_uniform_t, ribbon)
 
 typedef struct d3d12_pass
 {
@@ -1077,12 +1073,13 @@ typedef struct
    bool                            video_decode;
    bool                            nvdec_decode;
 #endif
-   d3d12_uniform_t                 ubo_values;
+   math_matrix_4x4                 unit_mvp;
+   float                           effect_width, effect_height;
+   uint8_t                        *ubo_mapped;
    D3D12Resource                   ubo;
    D3D12_CONSTANT_BUFFER_VIEW_DESC ubo_view;
-   /* What ubo was last written with, bound by draws that write it
-    * not, and the slots whose copy has yet to have it */
-   d3d12_uniform_t                 ubo_written;
+   /* Last submitted effect parameters, independent of pending resizes. */
+   d3d12_effect_params_t           ubo_written;
    unsigned                        ubo_stale;
    DXGI_FORMAT                     format;
    D3D12_GPU_DESCRIPTOR_HANDLE     samplers[RARCH_FILTER_MAX][RARCH_WRAP_MAX];
@@ -1520,6 +1517,7 @@ static D3D12_GPU_VIRTUAL_ADDRESS d3d12_cb_slot(
       + (D3D12_GPU_VIRTUAL_ADDRESS)slot * D3D12_CB_STRIDE(view->SizeInBytes);
 }
 
+#ifdef HAVE_DXGI_HDR
 /* @len bytes of @src into slot @slot of @buffer; false when it could
  * not be mapped, and the slot keeps what it had */
 static bool d3d12_cb_write_slot(D3D12Resource buffer,
@@ -1539,29 +1537,26 @@ static bool d3d12_cb_write_slot(D3D12Resource buffer,
    buffer->lpVtbl->Unmap(buffer, 0, NULL);
    return true;
 }
+#endif
 
-/* Two parts into one slot under one map: the second, when there is
- * one, written right after the first */
-static bool d3d12_cb_write_slot2(D3D12Resource buffer,
-      const D3D12_CONSTANT_BUFFER_VIEW_DESC *view, unsigned slot,
-      const void *head, size_t head_len, const void *tail, size_t tail_len)
+/* The frame fence protects this slot. Its projection stays fixed. */
+static d3d12_uniform_t *d3d12_effect_slot(d3d12_video_t *d3d12, unsigned slot)
 {
-   D3D12_RANGE none;
-   uint8_t *mapped = NULL;
-   none.Begin      = 0;
-   none.End        = 0;
-   if (     !buffer
-         || FAILED(buffer->lpVtbl->Map(buffer, 0, &none, (void**)&mapped))
-         || !mapped)
-      return false;
-   mapped += (size_t)slot * D3D12_CB_STRIDE(view->SizeInBytes);
-   memcpy(mapped, head, head_len);
-   if (tail)
-      memcpy(mapped + head_len, tail, tail_len);
-   buffer->lpVtbl->Unmap(buffer, 0, NULL);
-   return true;
+   return (d3d12_uniform_t*)(d3d12->ubo_mapped
+         + (size_t)slot * D3D12_CB_STRIDE(d3d12->ubo_view.SizeInBytes));
 }
 
+static void d3d12_effect_write(d3d12_video_t *d3d12, unsigned slot,
+      const float *ribbon)
+{
+   d3d12_uniform_t *ubo = d3d12_effect_slot(d3d12, slot);
+   ubo->params = d3d12->ubo_written;
+   if (ribbon)
+      memcpy(ubo->ribbon, ribbon, sizeof(ubo->ribbon));
+   d3d12->ubo_stale &= ~(1u << slot);
+}
+
+#ifdef HAVE_DXGI_HDR
 /* The same into every slot: what a buffer starts with */
 static void d3d12_cb_write_all(D3D12Resource buffer,
       const D3D12_CONSTANT_BUFFER_VIEW_DESC *view, const void *src,
@@ -1571,6 +1566,7 @@ static void d3d12_cb_write_all(D3D12Resource buffer,
    for (slot = 0; slot < D3D12_FRAMES; slot++)
       d3d12_cb_write_slot(buffer, view, slot, src, len);
 }
+#endif
 
    static INLINE D3D12_CPU_DESCRIPTOR_HANDLE
 D3D12GetCPUDescriptorHandleForHeapStart(D3D12DescriptorHeap descriptor_heap)
@@ -1808,10 +1804,8 @@ static void d3d12_slot_begin(d3d12_video_t *d3d12)
          : d3d12->queue.frameSignal);
    d3d12->queue.slot     = slot;
    d3d12->sprites.offset = (int)slot * d3d12->sprites.capacity;
-   if (     (d3d12->ubo_stale & (1u << slot))
-         && d3d12_cb_write_slot(d3d12->ubo, &d3d12->ubo_view, slot,
-            &d3d12->ubo_written, D3D12_UBO_HEAD))
-      d3d12->ubo_stale &= ~(1u << slot);
+   if (d3d12->ubo_stale & (1u << slot))
+      d3d12_effect_write(d3d12, slot, NULL);
 }
 
 static void d3d12_retire(d3d12_video_t *d3d12,
@@ -3398,20 +3392,13 @@ static void gfx_display_d3d12_draw_pipeline(gfx_display_ctx_draw_t *draw,
    cmd->lpVtbl->IASetPrimitiveTopology(cmd,
          D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 
-   d3d12->ubo_values.time   = p_disp->effect_time;
-   d3d12->ubo_values.alpha  = draw->color ? draw->color[3] : 1.0f;
-
-   /* The frame's slot now, the others when their frames come with the
-    * constants only: the ribbon draw writes its data into the slot it
-    * binds, straight from gfx_display. */
-   memcpy(&d3d12->ubo_written, &d3d12->ubo_values, D3D12_UBO_HEAD);
-   d3d12->ubo_stale   = (1u << D3D12_FRAMES) - 1u;
-   if (d3d12_cb_write_slot2(d3d12->ubo, &d3d12->ubo_view, d3d12->queue.slot,
-            &d3d12->ubo_values, D3D12_UBO_HEAD,
-            (fx->flags & GFX_EFFECT_RIBBON)
-               ? gfx_display_ribbon_data(p_disp) : NULL,
-            sizeof(d3d12->ubo_values.ribbon)))
-      d3d12->ubo_stale &= ~(1u << d3d12->queue.slot);
+   d3d12->ubo_written.width  = d3d12->effect_width;
+   d3d12->ubo_written.height = d3d12->effect_height;
+   d3d12->ubo_written.time   = p_disp->effect_time;
+   d3d12->ubo_written.alpha  = draw->color ? draw->color[3] : 1.0f;
+   d3d12->ubo_stale          = (1u << D3D12_FRAMES) - 1u;
+   d3d12_effect_write(d3d12, d3d12->queue.slot,
+         (fx->flags & GFX_EFFECT_RIBBON) ? gfx_display_ribbon_data(p_disp) : NULL);
    cmd->lpVtbl->SetGraphicsRootConstantBufferView(cmd, ROOT_ID_UBO,
          d3d12_cb_slot(&d3d12->ubo_view, d3d12->queue.slot));
 }
@@ -4896,7 +4883,7 @@ static void d3d12_gfx_set_rotation(void* data, unsigned rotation)
    radians                 = d3d12->frame.rotation * (M_PI / 2.0f);
    cosine                  = cosf(radians);
    sine                    = sinf(radians);
-   video_mvp_affine(d3d12->mvp.data, d3d12->ubo_values.mvp.data,
+   video_mvp_affine(d3d12->mvp.data, d3d12->unit_mvp.data,
          cosine, -sine, sine, cosine, 0, 0, 0);
 
    read_range.Begin            = 0;
@@ -6909,6 +6896,8 @@ static void d3d12_gfx_free(void* data)
    Release(d3d12->desc.sl_rootSignature);
    Release(d3d12->desc.rootSignature);
 
+   if (d3d12->ubo_mapped)
+      D3D12Unmap(d3d12->ubo, 0, NULL);
    Release(d3d12->ubo);
 
    for (i = 0; i < GFX_MAX_SHADERS; i++)
@@ -8340,18 +8329,26 @@ static void *d3d12_gfx_init(const video_info_t* video)
    d3d12->frame.ubo_view.BufferLocation =
       d3d12_create_buffer(d3d12->device, d3d12->cpu_write_heap, d3d12->frame.ubo_view.SizeInBytes, &d3d12->frame.ubo);
 
-   video_mvp_unit(d3d12->ubo_values.mvp.data, 0);
+   video_mvp_unit(d3d12->unit_mvp.data, 0);
 
-   d3d12->ubo_values.OutputSize.width  = d3d12->chain.viewport.Width;
-   d3d12->ubo_values.OutputSize.height = d3d12->chain.viewport.Height;
-   d3d12->ubo_values.alpha             = 1.0f;
+   d3d12->effect_width  = d3d12->chain.viewport.Width;
+   d3d12->effect_height = d3d12->chain.viewport.Height;
 
-   /* The projection alone, until a draw writes the rest */
-   memset(&d3d12->ubo_written, 0, sizeof(d3d12->ubo_written));
-   d3d12->ubo_written.mvp = d3d12->ubo_values.mvp;
-   d3d12->ubo_stale       = 0;
-   d3d12_cb_write_all(d3d12->ubo, &d3d12->ubo_view, &d3d12->ubo_written,
-         sizeof(d3d12->ubo_written));
+   {
+      unsigned slot;
+      D3D12_RANGE none = {0, 0};
+      if (!d3d12->ubo || FAILED(D3D12Map(d3d12->ubo, 0, &none,
+                  (void**)&d3d12->ubo_mapped)) || !d3d12->ubo_mapped)
+         goto error;
+      for (slot = 0; slot < D3D12_FRAMES; slot++)
+      {
+         d3d12_uniform_t *ubo = d3d12_effect_slot(d3d12, slot);
+         ubo->mvp = d3d12->unit_mvp;
+         memset(&ubo->params, 0, sizeof(ubo->params));
+         memset(ubo->ribbon, 0, sizeof(ubo->ribbon));
+      }
+   }
+   d3d12->ubo_stale = 0;
 
    if (video->source_hdr10)
       d3d12->flags             |=  D3D12_ST_FLAG_SOURCE_HDR10;
@@ -8370,7 +8367,7 @@ static void *d3d12_gfx_init(const video_info_t* video)
    d3d12_cb_create(d3d12->device, d3d12->cpu_write_heap, &d3d12->hdr.ubo_sprites_view,
          256, &d3d12->hdr.ubo_sprites);
 
-   d3d12->hdr.ubo_values.mvp                 = d3d12->ubo_values.mvp;
+   d3d12->hdr.ubo_values.mvp                 = d3d12->unit_mvp;
    d3d12->hdr.menu_nits           = video_driver_hdr_main()->menu_nits;
    d3d12->hdr.ubo_values.paper_white_nits    = video_driver_hdr_main()->paper_white_nits;
 
@@ -10950,7 +10947,7 @@ static void d3d12_views_quad(d3d12_video_t *d3d12, D3D12PipelineState pipe,
    D3D12_VIEWPORT vp;
    D3D12_RECT sc;
    D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
-   D3D12_GPU_VIRTUAL_ADDRESS cb = d3d12_views_cb(d3d12, &d3d12->ubo_values.mvp,
+   D3D12_GPU_VIRTUAL_ADDRESS cb = d3d12_views_cb(d3d12, &d3d12->unit_mvp,
          whole, whole);
    if (!cb)
       return;
@@ -11646,7 +11643,7 @@ static void d3d12_views_draw_pass(d3d12_video_t *d3d12,
       clamp[2] = 1.0f - 0.5f / tw;
       clamp[3] = 1.0f - 0.5f / th;
       if (!(cb = d3d12_views_cb(d3d12, c == d3d12->media_shader_chain
-            ? &d3d12->ubo_values.mvp : &d3d12->mvp, whole, clamp)))
+            ? &d3d12->unit_mvp : &d3d12->mvp, whole, clamp)))
          return;
       d3d12_views_bind(d3d12);
       cmd->lpVtbl->SetPipelineState(cmd, d3d12->views.blended
@@ -12396,7 +12393,7 @@ static void d3d12_window_hdr_encode(d3d12_video_t *d3d12,
    if (!ubo)
       return;
    *ubo                         = d3d12->hdr.ubo_values;
-   ubo->mvp                     = d3d12->ubo_values.mvp;
+   ubo->mvp                     = d3d12->unit_mvp;
    ubo->source_size.width       = (float)VIDEO_SCALE_W(dims);
    ubo->source_size.height      = (float)VIDEO_SCALE_H(dims);
    ubo->output_size.width       = (float)VIDEO_SCALE_W(dims);
@@ -13365,8 +13362,8 @@ static bool d3d12_gfx_frame_body(
             d3d12->chain.scissorRect.right      = VIDEO_SCALE_W(d3d12->vp.full_dims);
             d3d12->chain.scissorRect.bottom     = VIDEO_SCALE_H(d3d12->vp.full_dims);
 
-            d3d12->ubo_values.OutputSize.width  = d3d12->chain.viewport.Width;
-            d3d12->ubo_values.OutputSize.height = d3d12->chain.viewport.Height;
+            d3d12->effect_width  = d3d12->chain.viewport.Width;
+            d3d12->effect_height = d3d12->chain.viewport.Height;
 
             d3d12->flags                       &= ~(D3D12_ST_FLAG_RESIZE_CHAIN
                   | D3D12_ST_FLAG_FLIPS_ASKED);
@@ -17546,7 +17543,7 @@ static bool gfx_display_d3d12_media_shader_draw(void *data, uintptr_t image,
       {
          uniform_sem_t *u = chain->pass[i].semantics.cbuffers[j].uniforms;
          for (; u && u->size; u++)
-            if (u->data == (void*)&video->mvp) u->data = &video->ubo_values.mvp;
+            if (u->data == (void*)&video->mvp) u->data = &video->unit_mvp;
       }
    memset(&view, 0, sizeof(view));
    view.width = VIDEO_SCALE_W(source_dims);

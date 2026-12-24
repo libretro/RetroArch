@@ -35,7 +35,7 @@ struct resource
       HRESULT (*Map)(resource_t*, UINT, const D3D12_RANGE*, void**);
       void (*Unmap)(resource_t*, UINT, const D3D12_RANGE*);
    } *lpVtbl;
-   uint8_t data[1024];
+   uint8_t data[2048];
 };
 typedef resource_t *D3D12Resource;
 static unsigned buffer_maps;
@@ -130,8 +130,10 @@ static HRESULT queue_signal(queue_t *q, fence_t *f, UINT64 v)
 }
 static struct queue_vtbl queue_vtbl = { queue_execute, queue_signal };
 
-typedef struct { float mvp[4]; float time, alpha; } d3d12_uniform_t;
-#define D3D12_UBO_HEAD sizeof(d3d12_uniform_t)
+typedef struct { float data[16]; } math_matrix_4x4;
+#define ALIGN(n)
+#include "effect.inc"
+#undef ALIGN
 typedef struct { size_t ptr; } D3D12_CPU_DESCRIPTOR_HANDLE;
 typedef struct
 {
@@ -191,7 +193,8 @@ typedef struct
    struct { int offset, capacity; } sprites;
    D3D12Resource ubo;
    D3D12_CONSTANT_BUFFER_VIEW_DESC ubo_view;
-   d3d12_uniform_t ubo_written;
+   uint8_t *ubo_mapped;
+   d3d12_effect_params_t ubo_written;
    unsigned ubo_stale;
 } d3d12_video_t;
 
@@ -334,6 +337,7 @@ static void setup(void)
    d3d12.queue.fence        = &fence;
    d3d12.sprites.capacity   = 100;
    d3d12.ubo                = &ubo;
+   d3d12.ubo_mapped         = ubo.data;
    d3d12.ubo_view.SizeInBytes    = sizeof(d3d12_uniform_t);
    d3d12.ubo_view.BufferLocation = 0x10000;
 }
@@ -401,18 +405,29 @@ int main(void)
    setup();
    frame(1, 0);
    {
-      d3d12_uniform_t u;
-      memset(&u, 0, sizeof(u));
-      u.alpha              = 0.5f;
-      d3d12.ubo_written    = u;
-      d3d12.ubo_stale      = 3u & ~(1u << d3d12.queue.slot);
-      assert(d3d12_cb_write_slot(d3d12.ubo, &d3d12.ubo_view,
-               d3d12.queue.slot, &u, sizeof(u)));
+      unsigned slot = d3d12.queue.slot;
+      d3d12_uniform_t *current = d3d12_effect_slot(&d3d12, slot);
+      d3d12_uniform_t *next = d3d12_effect_slot(&d3d12, slot ^ 1);
+      float ribbon[200] = {1.0f};
+      assert(sizeof(*current) == 880);
+      assert((uint8_t*)&current->params - (uint8_t*)current == 64);
+      assert((uint8_t*)current->ribbon - (uint8_t*)current == 80);
+      ribbon[199] = 9.0f;
+      current->mvp.data[0] = next->mvp.data[0] = 2.0f;
+      next->ribbon[0][0] = 3.0f;
+      d3d12.ubo_written.alpha = 0.5f;
+      d3d12.ubo_written.width = 640.0f;
+      d3d12.ubo_stale = 3u;
+      d3d12_effect_write(&d3d12, slot, ribbon);
+      assert(d3d12.ubo_stale == (1u << (slot ^ 1)));
+      assert(current->params.alpha == 0.5f && next->params.alpha == 0.0f);
+      assert(!memcmp(current->ribbon, ribbon, sizeof(ribbon)));
       frame(2, 0);
       assert(d3d12.ubo_stale == 0);
-      assert(!memcmp(ubo.data + D3D12_CB_STRIDE(sizeof(u)), &u, sizeof(u)));
-      assert(!memcmp(ubo.data, &u, sizeof(u)));
-      assert(d3d12_cb_slot(&d3d12.ubo_view, 1) == 0x10000 + 256);
+      assert(!memcmp(&next->params, &current->params, sizeof(next->params)));
+      assert(current->mvp.data[0] == 2.0f && next->mvp.data[0] == 2.0f);
+      assert(next->ribbon[0][0] == 3.0f);
+      assert(d3d12_cb_slot(&d3d12.ubo_view, 1) == 0x10000 + 1024);
    }
 
    /* An upload buffer still read by a frame in flight */
