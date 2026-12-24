@@ -15,6 +15,7 @@
 #ifndef RARCH_PLATFORM_PS3_H
 #define RARCH_PLATFORM_PS3_H
 
+#include <boolean.h>
 #include <retro_common_api.h>
 
 RETRO_BEGIN_DECLS
@@ -24,6 +25,11 @@ RETRO_BEGIN_DECLS
  * frame, and tells the hang watchdog the frame thread is alive.
  * Never waits. */
 void frontend_ps3_sysutil_pump(void);
+#endif
+
+#ifndef IS_SALAMANDER
+/* Started to run a game, not to show the menu */
+bool frontend_ps3_started_with_content(void);
 #endif
 
 RETRO_END_DECLS

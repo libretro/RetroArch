@@ -1133,6 +1133,7 @@ typedef struct settings
       bool network_on_demand_thumbnails;
       bool core_updater_auto_backup;
       bool core_updater_auto_backup_compress;
+      bool new_version_notify;
 
       /* UI */
       bool ui_menubar_enable;

@@ -145,6 +145,14 @@ static enum frontend_fork ps3_fork_mode = FRONTEND_FORK_NONE;
  * kept the salamander config's core, and a netplay fork restarted into
  * that core instead of this one. */
 static char ps3_self_path[PATH_MAX_LENGTH];
+#ifndef IS_SALAMANDER
+static bool ps3_content_start = false;
+
+bool frontend_ps3_started_with_content(void)
+{
+   return ps3_content_start;
+}
+#endif
 
 static void frontend_ps3_shutdown(bool unused)
 {
@@ -491,6 +499,7 @@ static void frontend_ps3_get_env(int *argc, char *argv[],
 #endif
          )
       {
+         ps3_content_start     = true;
          params->content_path  = content;
          params->sram_path     = NULL;
          params->state_path    = NULL;

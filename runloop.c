@@ -9950,6 +9950,11 @@ static enum runloop_state_enum runloop_check_state(
             && menu_core_warning_iterate(menu_st))
          return RUNLOOP_STATE_POLLED_AND_CONTINUE;
 #endif
+#if defined(__PS3__) && defined(HAVE_NETWORKING) && defined(PS3_BUILDBOT_URL)
+      if (     !runloop_st->content_switching
+            && menu_new_version_iterate(menu_st))
+         return RUNLOOP_STATE_POLLED_AND_CONTINUE;
+#endif
 
       if (focused || !(runloop_st->flags & RUNLOOP_FLAG_IDLE))
       {

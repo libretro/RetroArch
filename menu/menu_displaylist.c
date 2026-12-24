@@ -16502,6 +16502,9 @@ unsigned menu_displaylist_build_list(
       case DISPLAYLIST_UPDATER_SETTINGS_LIST:
          {
             static const menu_displaylist_build_info_t build_list[] = {
+#ifdef __PS3__
+               {MENU_ENUM_LABEL_NEW_VERSION_NOTIFY,                    PARSE_ONLY_BOOL},
+#endif
                {MENU_ENUM_LABEL_CORE_UPDATER_BUILDBOT_URL,             PARSE_ONLY_STRING},
                {MENU_ENUM_LABEL_BUILDBOT_ASSETS_URL,                   PARSE_ONLY_STRING},
                {MENU_ENUM_LABEL_CORE_UPDATER_AUTO_EXTRACT_ARCHIVE,     PARSE_ONLY_BOOL},

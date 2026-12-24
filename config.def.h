@@ -1958,6 +1958,9 @@
 /* Sort all playlists (apart from histories) alphabetically */
 #define DEFAULT_PLAYLIST_SORT_ALPHABETICAL true
 
+/* Tell in the menu when a newer version of RetroRSX is out */
+#define DEFAULT_NEW_VERSION_NOTIFY true
+
 /* File format to use when writing playlists to disk */
 #define DEFAULT_PLAYLIST_USE_OLD_FORMAT false
 

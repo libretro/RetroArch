@@ -20,3 +20,10 @@ S_BOOL(core_updater_auto_backup_compress, CORE_UPDATER_AUTO_BACKUP_COMPRESS,
       "Compress Automatic Core Backups",
       "Store the backup an online update takes of a core compressed, at about half the core's size. When disabled, the replaced core is moved into the backups as it is: updating takes no time compressing it, but each backup takes about twice the space.")
 #endif
+#if defined(__PS3__) && defined(HAVE_NETWORKING) || defined(SETTINGS_DEF_STRINGS_PASS)
+S_BOOL(new_version_notify, NEW_VERSION_NOTIFY,
+      "new_version_notify",
+      DEFAULT_NEW_VERSION_NOTIFY, SD_FLAG_NONE, 0, 0,
+      "Tell Me About New Versions",
+      "Look for a newer version of RetroRSX when it starts, and show what is new. Nothing is downloaded or installed.")
+#endif

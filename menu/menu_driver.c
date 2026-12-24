@@ -76,6 +76,9 @@
 #include "../verbosity.h"
 
 #include "../frontend/frontend_driver.h"
+#ifdef __PS3__
+#include "../frontend/drivers/platform_ps3.h"
+#endif
 
 #ifdef HAVE_LANGEXTRA
 /* This file has a UTF8 BOM, we assume HAVE_LANGEXTRA
@@ -451,6 +454,25 @@ struct menu_state *menu_state_get_ptr(void)
 }
 
 static void menu_dialog_press(struct menu_state *menu_st, int idx);
+
+#if defined(__PS3__) && defined(HAVE_NETWORKING) && defined(PS3_BUILDBOT_URL)
+enum menu_new_version_state
+{
+   MENU_NEW_VERSION_NONE = 0,
+   MENU_NEW_VERSION_ASKED,
+   MENU_NEW_VERSION_FOUND,
+   MENU_NEW_VERSION_DONE
+};
+
+typedef struct
+{
+   char reply[1024]; /* latest.txt, cut after the version */
+   char text[1536];  /* the box's, which borrows it */
+   enum menu_new_version_state state;
+} menu_new_version_t;
+
+static menu_new_version_t menu_new_version;
+#endif
 #ifdef HAVE_CORE_SIGNATURES
 static const char *menu_core_warning_text(void);
 #endif
@@ -10979,10 +11001,7 @@ bool menu_core_warning_can_open(void)
    return !string_is_equal(ident, "null");
 }
 
-#ifdef HAVE_CORE_SIGNATURES
-/* core_warning_serial() of the request the box went up for, 0 for none */
-static unsigned menu_core_warning_shown = 0;
-
+#if defined(HAVE_CORE_SIGNATURES) || (defined(__PS3__) && defined(HAVE_NETWORKING) && defined(PS3_BUILDBOT_URL))
 /* Named buttons, the first highlighted */
 static void menu_dialog_buttons_set(struct menu_state *menu_st,
       const unsigned *labels, unsigned count)
@@ -11004,6 +11023,11 @@ static void menu_dialog_buttons_set(struct menu_state *menu_st,
    d->heading            = false;
    d->button_epoch++;
 }
+#endif
+
+#ifdef HAVE_CORE_SIGNATURES
+/* core_warning_serial() of the request the box went up for, 0 for none */
+static unsigned menu_core_warning_shown = 0;
 
 static unsigned menu_core_warning_label(enum core_warning_choice choice)
 {
@@ -11161,8 +11185,151 @@ bool menu_core_warning_iterate(struct menu_state *menu_st)
 }
 #endif
 
+#if defined(__PS3__) && defined(HAVE_NETWORKING) && defined(PS3_BUILDBOT_URL)
+/* The version last skipped, beside the configuration file: that file
+ * may be a game's own, and is saved on exit only */
+static void menu_new_version_skip_path(char *s, size_t len)
+{
+   fill_pathname_basedir(s, path_get(RARCH_PATH_CONFIG), len);
+   fill_pathname_join(s, s, "skipped-version.txt", len);
+}
+
+/* A version as one number, 0 when @s does not begin with one */
+static unsigned menu_new_version_number(const char *s)
+{
+   unsigned major, minor, patch;
+   if (sscanf(s, "%3u.%3u.%3u", &major, &minor, &patch) != 3)
+      return 0;
+   return major * 1000000 + minor * 1000 + patch;
+}
+
+/* latest.txt: the newest version on a line, then what is new in it */
+static void cb_menu_new_version(retro_task_t *task, void *task_data,
+      void *user_data, const char *err)
+{
+   char skipped[16];
+   char path[PATH_MAX_LENGTH];
+   size_t _len;
+   RFILE *file;
+   char *news;
+   http_transfer_data_t *data = (http_transfer_data_t*)task_data;
+   const char *own            = strstr(PS3_BUILDBOT_URL, "/v") + 2;
+   menu_new_version_t *nv     = &menu_new_version;
+   char current[16];
+
+   nv->state = MENU_NEW_VERSION_DONE;
+   if (     (err && *err) || !data || !data->data || data->status != 200
+         || !data->len || data->len >= sizeof(nv->reply))
+      return;
+   memcpy(nv->reply, data->data, data->len);
+   nv->reply[data->len] = '\0';
+   if (!(news = strchr(nv->reply, '\n')) || news - nv->reply > 11)
+      return;
+   *news++ = '\0';
+   string_trim_whitespace_right(news);
+
+   if (menu_new_version_number(nv->reply) <= menu_new_version_number(own))
+      return;
+
+   skipped[0] = '\0';
+   menu_new_version_skip_path(path, sizeof(path));
+   if ((file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+   {
+      int64_t got = filestream_read(file, skipped, sizeof(skipped) - 1);
+      skipped[got > 0 ? got : 0] = '\0';
+      filestream_close(file);
+   }
+   if (!strcmp(skipped, nv->reply))
+      return;
+
+   strlcpy(current, own, sizeof(current));
+   current[strcspn(current, "/")] = '\0';
+   _len  = snprintf(nv->text, sizeof(nv->text),
+         msg_hash_to_str(MSG_NEW_VERSION_OUT), nv->reply);
+   _len += snprintf(nv->text + _len, sizeof(nv->text) - _len,
+         "\n\n%s\n\n", news);
+   snprintf(nv->text + _len, sizeof(nv->text) - _len,
+         msg_hash_to_str(MSG_NEW_VERSION_GET), current);
+   nv->state = MENU_NEW_VERSION_FOUND;
+   RARCH_LOG("[Update] Version %s is out, this is %s.\n",
+         nv->reply, current);
+}
+
+static void menu_new_version_start(void)
+{
+   char url[NAME_MAX_LENGTH];
+   char *end;
+   settings_t *settings = config_get_ptr();
+
+   menu_new_version.state = MENU_NEW_VERSION_DONE;
+   if (     !settings->bools.new_version_notify
+         || frontend_ps3_started_with_content())
+      return;
+   /* <site>/v<version>/ is this version's folder on the site */
+   strlcpy(url, settings->paths.network_buildbot_url, sizeof(url));
+   end = url;
+   while ((end = strstr(end, "/v")) && !menu_new_version_number(end + 2))
+      end += 2;
+   if (!end)
+      return;
+   strlcpy(end, "/latest.txt", sizeof(url) - (end - url));
+
+   command_event(CMD_EVENT_NETWORK_INIT, NULL);
+   if (task_push_http_transfer(url, true, NULL, cb_menu_new_version, NULL))
+      menu_new_version.state = MENU_NEW_VERSION_ASKED;
+}
+
+bool menu_new_version_iterate(struct menu_state *menu_st)
+{
+   static const unsigned labels[] = {
+      MSG_NEW_VERSION_LATER, MSG_NEW_VERSION_SKIP };
+   menu_dialog_t *d = &menu_st->dialog_st;
+
+   if (menu_new_version.state == MENU_NEW_VERSION_NONE)
+      menu_new_version_start();
+   /* It waits for what the user is already answering */
+   if (     menu_new_version.state != MENU_NEW_VERSION_FOUND
+         || !menu_st->driver_data
+         || d->current_type != MENU_DIALOG_NONE
+         || d->confirm_cmd
+         || d->button_count
+         || d->pending_cmd != CMD_EVENT_NONE
+         || input_entry_capture_running()
+         || (menu_st->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY))
+      return false;
+
+   menu_new_version.state   = MENU_NEW_VERSION_DONE;
+   menu_dialog_buttons_set(menu_st, labels, ARRAY_SIZE(labels));
+   d->confirm_text          = menu_new_version.text;
+   d->heading               = true;
+   menu_event_starts_afresh = true;
+   input_driver_hold_held_input();
+   return true;
+}
+
+static void menu_new_version_press(struct menu_state *menu_st, int idx)
+{
+   menu_dialog_confirm_clear(menu_st);
+   if (idx == 1)
+   {
+      char path[PATH_MAX_LENGTH];
+      menu_new_version_skip_path(path, sizeof(path));
+      filestream_write_file(path, menu_new_version.reply,
+            strlen(menu_new_version.reply));
+   }
+}
+#endif
+
 static void menu_dialog_press(struct menu_state *menu_st, int idx)
 {
+#if defined(__PS3__) && defined(HAVE_NETWORKING) && defined(PS3_BUILDBOT_URL)
+   if (menu_st->dialog_st.confirm_text == menu_new_version.text)
+   {
+      menu_new_version_press(menu_st, idx);
+      return;
+   }
+#endif
 #ifdef HAVE_CORE_SIGNATURES
    menu_core_warning_press(menu_st, idx);
 #else

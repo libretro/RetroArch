@@ -1106,6 +1106,12 @@ bool menu_core_warning_can_open(void);
 bool menu_core_warning_iterate(struct menu_state *menu_st);
 #endif
 
+#if defined(__PS3__) && defined(HAVE_NETWORKING) && defined(PS3_BUILDBOT_URL)
+/* Looks once a run for a newer version and raises its box; true on the
+ * frame it went up */
+bool menu_new_version_iterate(struct menu_state *menu_st);
+#endif
+
 #if defined(HAVE_ONLINE_UPDATER) && defined(HAVE_NETWORKING) && defined(HAVE_COMPRESSION) && defined(HAVE_CONFIGFILE)
 void menu_first_run_download_start(void);
 #endif
