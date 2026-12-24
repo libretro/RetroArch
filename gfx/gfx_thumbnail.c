@@ -3258,9 +3258,63 @@ const struct texture_image *gfx_spread_view(const struct gfx_spread_reader *read
    return &reader->view;
 }
 
+/* Draw the visible strip of one spread. The first three scanlines
+ * separate successive rows. Only clear pixels the image won't cover. */
+static void gfx_spread_draw_strip(const struct gfx_spread_reader *r,
+      const struct texture_image *src, unsigned row, unsigned first,
+      unsigned lines, uint32_t *dst)
+{
+   size_t pitch = r->width * sizeof(*dst);
+   unsigned x, y;
+   unsigned gap = row && first < 3 ? MIN(3 - first, lines) : 0;
+   if (gap)
+   {
+      memset(dst, 0, gap * pitch);
+      first += gap;
+      lines -= gap;
+      dst += (size_t)gap * r->width;
+   }
+   if (!lines)
+      return;
+   if (src->width == r->width && src->height == r->height)
+   {
+      memcpy(dst, src->pixels + (size_t)first * r->width, lines * pitch);
+      return;
+   }
+
+   {
+      double scale = MIN((double)r->width / src->width,
+            (double)r->height / src->height);
+      unsigned sw = MAX(1u, (unsigned)(src->width * scale));
+      unsigned sh = MAX(1u, (unsigned)(src->height * scale));
+      unsigned dx = (r->width - sw) / 2;
+      unsigned dy = (r->height - sh) / 2;
+      unsigned right = r->width - sw - dx;
+      for (y = first; y < first + lines; y++, dst += r->width)
+      {
+         const uint32_t *line;
+         if (y < dy || y >= dy + sh)
+         {
+            memset(dst, 0, pitch);
+            continue;
+         }
+         line = src->pixels + (size_t)((uint64_t)(y - dy) * src->height / sh) * src->width;
+         if (dx)
+            memset(dst, 0, dx * sizeof(*dst));
+         if (sw == src->width)
+            memcpy(dst + dx, line, sw * sizeof(*dst));
+         else
+            for (x = 0; x < sw; x++)
+               dst[dx + x] = line[(uint64_t)x * src->width / sw];
+         if (right)
+            memset(dst + dx + sw, 0, right * sizeof(*dst));
+      }
+   }
+}
+
 bool gfx_spread_move(struct gfx_spread_reader *r,float rows,struct texture_image *out,unsigned *page)
 {
-   unsigned row,x,y,offset;
+   unsigned row,offset;
    unsigned last;
    double position;
    struct texture_image *top,*bottom=NULL;
@@ -3293,25 +3347,10 @@ bool gfx_spread_move(struct gfx_spread_reader *r,float rows,struct texture_image
       r->view.width=r->width; r->view.height=r->height; r->view.supports_rgba=r->rgba;
    }
    offset=(unsigned)((position-row)*r->height);
-   for (y=0;y<r->height;y++)
-   {
-      unsigned local=y+offset;
-      struct texture_image *src=local<r->height ? top : bottom;
-      uint32_t *dst=r->view.pixels+(size_t)y*r->width;
-      unsigned sw,sh,dx,dy;
-      double scale;
-      local%=r->height;
-      scale=MIN((double)r->width/src->width,(double)r->height/src->height);
-      sw=MAX(1u,(unsigned)(src->width*scale)); sh=MAX(1u,(unsigned)(src->height*scale));
-      dx=(r->width-sw)/2; dy=(r->height-sh)/2;
-      memset(dst,0,r->width*sizeof(*dst));
-      if (local<dy || local>=dy+sh || (row+(y+offset>=r->height)>0 && local<3)) continue;
-      {
-         const uint32_t *line=src->pixels+(size_t)((uint64_t)(local-dy)*src->height/sh)*src->width;
-         if (sw==src->width) memcpy(dst+dx,line,sw*4);
-         else for (x=0;x<sw;x++) dst[dx+x]=line[(uint64_t)x*src->width/sw];
-      }
-   }
+   gfx_spread_draw_strip(r, top, row, offset, r->height - offset, r->view.pixels);
+   if (offset)
+      gfx_spread_draw_strip(r, bottom, row + 1, 0, offset,
+            r->view.pixels + (size_t)(r->height - offset) * r->width);
    r->position=position;
    *page=r->start+2*row;
    *out=r->view;
@@ -3332,7 +3371,7 @@ struct gfx_spread_job
    unsigned page;
    float rows;
    bool moving, spread, ready, pending_home;
-   char path[PATH_MAX_LENGTH];
+   /* Only layout changes carry an owned path after the job. */
 };
 
 void gfx_spread_cancel(struct gfx_spread_job **slot)
@@ -3356,15 +3395,16 @@ void gfx_thumbnail_leave_spread(gfx_thumbnail_t *t)
 static void gfx_spread_load_task(retro_task_t *task)
 {
    struct gfx_spread_job *job = (struct gfx_spread_job*)task->state;
+   const char *path = job->moving ? NULL : (const char*)(job + 1);
    if (!gfx_spread_cancelled(&job->load) &&
          !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
    {
       if (!job->spread)
-         job->ready = gfx_thumbnail_read_page(&job->image,NULL,0,job->path,&job->load);
+         job->ready = gfx_thumbnail_read_page(&job->image,NULL,0,path,&job->load);
       else
       {
          if (!job->moving)
-            job->reader = gfx_spread_open_internal(NULL,0,job->path,
+            job->reader = gfx_spread_open_internal(NULL,0,path,
                   job->image.supports_rgba,job->load.hidden,&job->load);
          if (job->reader)
          {
@@ -3411,6 +3451,7 @@ bool gfx_spread_request(struct gfx_spread_job **slot,struct gfx_spread_reader **
 {
    struct gfx_spread_job *job;
    retro_task_t *task;
+   size_t bytes = 0;
    if (*slot)
    {
       if (rows == GFX_SPREAD_HOME && (*slot)->moving)
@@ -3423,7 +3464,7 @@ bool gfx_spread_request(struct gfx_spread_job **slot,struct gfx_spread_reader **
       struct gfx_spread_reader *r = *current;
       double pos;
       unsigned row, last;
-      if (!r || !rows) return false;
+      if (!r || !rows || !spread) return false;
       if (rows == GFX_SPREAD_HOME)
          goto queue_move;
       /* A cache hit needs no file I/O. Keep wheel repeats immediate. */
@@ -3437,15 +3478,19 @@ bool gfx_spread_request(struct gfx_spread_job **slot,struct gfx_spread_reader **
          return false;
    }
 queue_move:
-   if (!(task = task_init_with_state(sizeof(*job))))
+   if (path)
+   {
+      bytes = strlen(path);
+      if (bytes >= PATH_MAX_LENGTH)
+         return false;
+      bytes++;
+   }
+   if (!(task = task_init_with_state(sizeof(*job) + bytes)))
       return false;
    job = (struct gfx_spread_job*)task->state;
    memset(job, 0, sizeof(*job));
-   if (path && strlcpy(job->path, path, sizeof(job->path)) >= sizeof(job->path))
-   {
-      free(task);
-      return false;
-   }
+   if (path)
+      memcpy(job + 1, path, bytes);
    gfx_spread_load_init(&job->load);
    job->slot = slot;
    job->current = current;

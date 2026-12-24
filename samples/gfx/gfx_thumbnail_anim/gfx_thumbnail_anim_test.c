@@ -337,6 +337,15 @@ static int test_live(void)
    return ok;
 }
 
+static bool test_spread_present(void *owner, struct texture_image *image,
+      unsigned page, bool spread)
+{
+   if (!spread || !image || !image->pixels)
+      return false;
+   *(unsigned*)owner = page;
+   return true;
+}
+
 static int test_spread_paths(void)
 {
    struct gfx_spread_reader *reader;
@@ -366,6 +375,32 @@ static int test_spread_paths(void)
    if (reader)
       bad = 1;
    gfx_spread_close(reader);
+   {
+      struct gfx_spread_job *job = NULL;
+      unsigned shown = ~0u;
+      reader = NULL;
+      task_queue_init(false, NULL);
+      strcpy(path, "lookup-fixture/spread/page1.webp");
+      if (!gfx_spread_request(&job, &reader, &shown, test_spread_present,
+               path, true, false, 0))
+         bad = 1;
+      path[0] = 'x';
+      if (!task_queue_wait_timeout(NULL, NULL, 5000000) || job || !reader || shown)
+         bad = 1;
+      if (!gfx_spread_request(&job, &reader, &shown, test_spread_present,
+               NULL, true, false, 2) || !job || reader)
+         bad = 1;
+      if (!task_queue_wait_timeout(NULL, NULL, 5000000) || job || !reader || shown != 4)
+         bad = 1;
+      if (!gfx_spread_request(&job, &reader, &shown, test_spread_present,
+               NULL, true, false, 1.5f) || !job)
+         bad = 1;
+      gfx_spread_cancel(&job);
+      if (!task_queue_wait_timeout(NULL, NULL, 5000000) || job || reader || shown != 4)
+         bad = 1;
+      gfx_spread_close(reader);
+      task_queue_deinit();
+   }
    for (i = 1; i <= 9; i++)
    {
       snprintf(path, sizeof(path), "lookup-fixture/spread/page%u.webp", i);
