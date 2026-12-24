@@ -9319,6 +9319,38 @@ VIDEO_NOINLINE size_t runloop_state_slot_append_date(
    return cache->len;
 }
 
+/* ===== BEGIN volume hotkey step ===== */
+/* Whether a held volume hotkey changes the volume in this frame: at once,
+ * then after 6/60 s, 5/60 s and so on, and in the end every 1/60 s. The steps
+ * are timed so that a higher frame rate does not make them faster; there is
+ * at most one per frame. */
+static bool runloop_volume_hotkey_step(bool held, retro_time_t current_time)
+{
+   static retro_time_t next_step = 0;
+   static unsigned delay         = 6;
+   const retro_time_t interval   = 1000000 / 60;
+
+   if (!held)
+   {
+      next_step = current_time;
+      delay     = 6;
+      return false;
+   }
+
+   if (current_time < next_step)
+      return false;
+
+   /* Keep one interval in hand: a frame that is slightly early
+    * at 60 Hz still gets its step */
+   if (next_step < current_time - interval)
+      next_step = current_time - interval;
+   next_step += delay * interval;
+   if (delay > 1)
+      delay--;
+   return true;
+}
+/* ===== END volume hotkey step ===== */
+
 static enum runloop_state_enum runloop_check_state(
       input_driver_state_t *input_st,
       audio_driver_state_t *audio_st,
@@ -10452,36 +10484,13 @@ static enum runloop_state_enum runloop_check_state(
 
    /* Volume stepping + acceleration */
    {
-      static unsigned volume_hotkey_delay        = 0;
-      static unsigned volume_hotkey_delay_active = 0;
-      unsigned volume_hotkey_delay_default       = 6;
-      bool volume_hotkey_up                      = BIT256_GET(
-            current_bits, RARCH_VOLUME_UP);
-      bool volume_hotkey_down                    = BIT256_GET(
-            current_bits, RARCH_VOLUME_DOWN);
+      bool volume_hotkey_up   = BIT256_GET(current_bits, RARCH_VOLUME_UP);
+      bool volume_hotkey_down = BIT256_GET(current_bits, RARCH_VOLUME_DOWN);
 
-      if (     (volume_hotkey_up   && !volume_hotkey_down)
-            || (volume_hotkey_down && !volume_hotkey_up))
-      {
-         if (volume_hotkey_delay > 0)
-            volume_hotkey_delay--;
-         else
-         {
-            if (volume_hotkey_up)
-               command_event(CMD_EVENT_VOLUME_UP, NULL);
-            else if (volume_hotkey_down)
-               command_event(CMD_EVENT_VOLUME_DOWN, NULL);
-
-            if (volume_hotkey_delay_active > 0)
-               volume_hotkey_delay_active--;
-            volume_hotkey_delay = volume_hotkey_delay_active;
-         }
-      }
-      else
-      {
-         volume_hotkey_delay        = 0;
-         volume_hotkey_delay_active = volume_hotkey_delay_default;
-      }
+      if (runloop_volume_hotkey_step(
+            volume_hotkey_up != volume_hotkey_down, current_time))
+         command_event(volume_hotkey_up
+               ? CMD_EVENT_VOLUME_UP : CMD_EVENT_VOLUME_DOWN, NULL);
    }
 
    /* Check audio mute hotkey */

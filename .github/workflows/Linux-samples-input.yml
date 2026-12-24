@@ -591,6 +591,17 @@ jobs:
           make -C samples/input/hotkey_menu clean check CC=x86_64-w64-mingw32-gcc EXE=.exe RUNNER=wine
           make -C samples/input/hotkey_menu clean
 
+      - name: Build and run volume_hotkey_test (ASan + UBSan, mingw + Wine)
+        shell: bash
+        run: |
+          set -eu
+          # A held volume hotkey: as many steps in the same time at any
+          # frame rate from 60 to 1000 Hz, one step for a tap.
+          . "$GITHUB_WORKSPACE/.github/workflows/scripts/wine-server.sh"
+          make -C samples/input/volume_hotkey clean check SANITIZER=address,undefined
+          make -C samples/input/volume_hotkey clean check CC=x86_64-w64-mingw32-gcc EXE=.exe RUNNER=wine
+          make -C samples/input/volume_hotkey clean
+
       - name: Build and run hold_late_test (ASan + UBSan, mingw + Wine)
         shell: bash
         run: |
