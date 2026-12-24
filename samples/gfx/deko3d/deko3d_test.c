@@ -854,6 +854,40 @@ static void lane_sync(void)
    printf("[pass] one wait a frame, frames in flight bounded; the ring's fence\n");
 }
 
+/* The core frees its images once this returns */
+static void lane_core_teardown(void)
+{
+   struct retro_deko3d_image hw;
+   DkImage hw_img;
+   unsigned i;
+   dk3d_t *dk    = driver_new(256, 224, true);
+   memset(&hw, 0, sizeof(hw));
+   memset(&hw_img, 0, sizeof(hw_img));
+   hw.image      = &hw_img;
+   hw.width      = hw.image_width  = 256;
+   hw.height     = hw.image_height = 224;
+   auto_complete = false;
+   for (i = 0; i < 4; i++)
+   {
+      dk->hw_iface.set_image(dk, &hw, NULL);
+      frame(dk, RETRO_HW_FRAME_BUFFER_VALID, 256, 224, 0);
+   }
+   CHECK(submitted != completed, "no frame in flight to wait for");
+   CHECK(poke->hw_context_destroying != NULL, "no hw_context_destroying");
+   if (poke->hw_context_destroying)
+      poke->hw_context_destroying(dk);
+   CHECK(submitted == completed, "%u frames read the core's images still",
+         (unsigned)(submitted - completed));
+   /* The driver may go on presenting */
+   memset(&last_blit, 0, sizeof(last_blit));
+   frame(dk, NULL, 256, 224, 0);
+   CHECK(!last_blit.dr.width, "a repeated frame shows the core's image");
+   auto_complete = true;
+   completed     = submitted;
+   driver_free(dk);
+   printf("[pass] nothing reads a core's image once its context goes\n");
+}
+
 /* --- the menu's effects ------------------------------------------------ */
 
 /* The ribbon's uniforms, a pattern; the y flip the driver asks for */
@@ -1223,6 +1257,7 @@ int main(void)
    lane_text();
    lane_rgui();
    lane_sync();
+   lane_core_teardown();
    lane_effects();
    lane_meshes();
    if (failures)

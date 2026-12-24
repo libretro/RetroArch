@@ -3663,6 +3663,11 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                *cb = RETRO_HW_CONTEXT_D3D9;
                RARCH_LOG("[Environ] GET_PREFERRED_HW_RENDER: RETRO_HW_CONTEXT_D3D9.\n");
             }
+            else if (memcmp(video_driver_name, "deko3d", sizeof("deko3d")) == 0)
+            {
+               *cb = RETRO_HW_CONTEXT_DEKO3D;
+               RARCH_LOG("[Environ] GET_PREFERRED_HW_RENDER: RETRO_HW_CONTEXT_DEKO3D.\n");
+            }
             else
             {
                *cb = RETRO_HW_CONTEXT_NONE;

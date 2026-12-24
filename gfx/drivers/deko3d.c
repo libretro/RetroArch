@@ -2358,6 +2358,9 @@ static void dk3d_hw_take(dk3d_t *dk, const struct retro_deko3d_image *img,
    {
       dk->hw_has_image   = false;
       dk->hw_has_acquire = false;
+      /* A repeated frame has nothing to show either */
+      if (dk->src_kind == DK3D_SRC_HW)
+         dk->src_kind    = DK3D_SRC_NONE;
       return;
    }
    dk->hw_img       = *img->image;
@@ -2410,6 +2413,18 @@ static bool dk3d_get_hw_render_interface(void *data,
       return false;
    *iface = (const struct retro_hw_render_interface*)&dk->hw_iface;
    return true;
+}
+
+/* The core frees its images next, those of the frames still being drawn
+ * included: wait_sync_index() covers the current slot's alone */
+static void dk3d_hw_context_destroying(void *data)
+{
+   dk3d_t *dk = (dk3d_t*)data;
+   if (!dk)
+      return;
+   dk3d_hw_take(dk, NULL, NULL);
+   if (dk->queue)
+      dkQueueWaitIdle(dk->queue);
 }
 
 /* The threaded wrapper's ring: a slot's image and acquire fence copied
@@ -3028,7 +3043,7 @@ static const video_poke_interface_t dk3d_poke_interface = {
    dk3d_texture_lend_ready,
    NULL, /* get_last_present_wait */
    NULL, /* set_view_count */
-   NULL, /* hw_context_destroying */
+   dk3d_hw_context_destroying,
    NULL, /* get_headset_refresh */
    NULL, /* set_frame_format */
    dk3d_frame_mem_alloc,
