@@ -112,6 +112,10 @@ void  rinflate_set_out(void *stream, uint8_t *out, size_t out_size);
  * Unlike a borrowed ring, this permits different successive buffers. */
 int   rinflate_defer_window(void *stream);
 
+/* As above, but extend this binding in steps with rinflate_extend_out.
+ * Keep all bytes intact until final_size bytes have been written or END. */
+int   rinflate_defer_window_until(void *stream, size_t final_size);
+
 /**
  * rinflate_extend_out:
  * @stream       : stream returned by rinflate_new()

@@ -4504,10 +4504,10 @@ static int rpng_load_image_argb_process_inflate_init(
          process->borrowed_end = process->inflated_total + slice;
       /* Passes 1-6 already wait for all their samples. Pass 7
        * filters rows as they arrive, so it cannot promise this. */
-      else if (bounded && flat
+      else if (bounded && flat && process->pass_size <= UINT32_MAX
             && process->stream_backend->define
             && process->stream_backend->define(process->stream,
-                  "defer_window", slice))
+                  "defer_window", (uint32_t)process->pass_size))
          process->borrowed_end = process->inflated_total + slice;
    }
 
@@ -4560,10 +4560,10 @@ static int rpng_load_image_argb_process_inflate_init(
       wn = wn_all;
    }
 
-   /* Bounded Adam7 borrows one binding only. Its next slice may
-    * start anywhere, including back at the base for a new pass. */
+   /* Extend the same binding in bounded steps until the pass is
+    * complete. The next pass starts back at the buffer base. */
    if (rpng->ihdr.interlace && process->ring_size < process->inflate_buf_size
-         && process->inflated_total == process->borrowed_end)
+         && process->total_out == process->pass_size)
       process->borrowed_end = 0;
 
    /* No input taken and no output made means the backend cannot get any

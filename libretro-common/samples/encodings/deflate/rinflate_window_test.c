@@ -175,8 +175,11 @@ static size_t decode(const uint8_t *comp, size_t comp_len,
 
    if (dict)
       rinflate_set_dictionary(z, dict, dict_len);
-   rinflate_set_out(z, wbuf, win);
-   if (defer_window && !rinflate_defer_window(z))
+   /* Grow the first deferred binding in steps. Subsequent ones
+    * exercise the fixed-size API after replacing the filled buffer. */
+   rinflate_set_out(z, wbuf, defer_window ? win / 2 : win);
+   if (defer_window && (rinflate_defer_window_until(z, win / 2 - 1)
+         || !rinflate_defer_window_until(z, win)))
       goto fail;
    if (borrow && !rinflate_use_output_ring(z, (uint32_t)win))
       goto fail;
@@ -210,6 +213,8 @@ static size_t decode(const uint8_t *comp, size_t comp_len,
                goto fail;
          }
 
+         if (defer_window && !total && filled == win / 2)
+            rinflate_extend_out(z, win);
          st      = rinflate_process(z, &r, &w);
          filled += w;
          if (st == RDEFLATE_PROCESS_ERROR)

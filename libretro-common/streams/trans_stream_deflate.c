@@ -120,7 +120,7 @@ static bool inflate_define(void *data, const char *prop, uint32_t val)
       return true;
    }
    if (strcmp(prop, "defer_window") == 0)
-      return rinflate_defer_window(st->stream) != 0;
+      return rinflate_defer_window_until(st->stream, val) != 0;
    if (strcmp(prop, "output_history") == 0)
       return rinflate_use_output_history(st->stream, val) != 0;
    if (strcmp(prop, "output_ring") == 0)
