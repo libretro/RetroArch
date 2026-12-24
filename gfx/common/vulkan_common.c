@@ -2692,6 +2692,9 @@ static bool vulkan_context_init_device(gfx_ctx_vulkan_data_t *vk)
    vk->present_id           = 0;
    vk->display_timed_at     = 0;
    vk->display_timed_frame  = 0;
+   vk->presented_frame      = 0;
+   vk->present_first        = 0;
+   vk->display_timing_asked = 0;
    if (vk->display_timing_supported)
       vk->display_timing_query = vkGetDeviceProcAddr(vk->context.device,
                "vkGetPastPresentationTimingGOOGLE");
@@ -7178,6 +7181,7 @@ retro_time_t vulkan_last_present_time(gfx_ctx_vulkan_data_t *vk,
       *frame = 0;
    if (!vk || !vk->display_timing_supported || !vk->display_timing_query)
       return 0;
+   vk->display_timing_asked = VULKAN_PRESENT_FRAMES;
    query = (PFN_vkGetPastPresentationTimingGOOGLE)vk->display_timing_query;
    if (     vk->swapchain == VK_NULL_HANDLE
          || query(vk->context.device, vk->swapchain, &count, timings) < 0)
@@ -7186,11 +7190,10 @@ retro_time_t vulkan_last_present_time(gfx_ctx_vulkan_data_t *vk,
    {
       uint32_t id    = timings[i].presentID;
       uint32_t shown = vk->present_frames[id & (VULKAN_PRESENT_FRAMES - 1)];
-      /* Its own frame and the one of the present before it are both
-       * still on file, and they differ */
-      if (     vk->present_id - id < VULKAN_PRESENT_FRAMES - 1
-            && shown != vk->present_frames[
-               (id - 1) & (VULKAN_PRESENT_FRAMES - 1)]
+      /* Still on file, and its frame's first present */
+      if (     vk->present_id - id < VULKAN_PRESENT_FRAMES
+            && (vk->present_first
+               & ((uint32_t)1 << (id & (VULKAN_PRESENT_FRAMES - 1))))
             && (     !vk->display_timed_at
                   || (int32_t)(shown - vk->display_timed_frame) > 0))
       {
@@ -8015,19 +8018,27 @@ void vulkan_present(gfx_ctx_vulkan_data_t *vk, unsigned index)
    present.pImageIndices           = &index;
    present.pResults                = &result;
 
-   /* An ID per present, so the timing query below can name it. */
-   if (vk->display_timing_supported && vk->display_timing_query)
+   /* An ID per present while the reports are read, so the timing query
+    * can name it. */
+   if (vk->display_timing_asked)
    {
+      uint32_t slot              = ++vk->present_id
+         & (VULKAN_PRESENT_FRAMES - 1);
+      vk->display_timing_asked--;
       times.sType                = VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE;
       times.pNext                = NULL;
       times.swapchainCount       = 1;
       times.pTimes               = &ptime;
-      ptime.presentID            = ++vk->present_id;
-      vk->present_frames[vk->present_id & (VULKAN_PRESENT_FRAMES - 1)] =
-         vk->present_frame;
+      ptime.presentID            = vk->present_id;
+      vk->present_frames[slot]   = vk->present_frame;
+      if (vk->present_frame != vk->presented_frame)
+         vk->present_first      |=  ((uint32_t)1 << slot);
+      else
+         vk->present_first      &= ~((uint32_t)1 << slot);
       ptime.desiredPresentTime   = 0;
       present.pNext              = &times;
    }
+   vk->presented_frame           = vk->present_frame;
 
    /* queue_lock is for the queue call and is dropped the moment it
     * returns. It used to be kept to the end of this function, across

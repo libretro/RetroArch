@@ -1084,7 +1084,11 @@ static int test_suboptimal_present(void)
  *
  * A real driver hands each present's time over once, late, and several
  * at a time: the stand-in holds back the presents past s_timed_ready.
- * A present is 1000 us after the one before it. */
+ * A present is 1000 us after the one before it.
+ *
+ * A present names itself only while the reports are read: timing one is
+ * work for the driver (Mesa submits a timestamp query with each), and
+ * nothing asks by default. */
 static bool s_timing;                /* the stand-in is in place */
 static unsigned s_timed_presents;
 static uint32_t s_timed_id;
@@ -1223,6 +1227,29 @@ void __wrap_vulkan_symbol_wrapper_init(PFN_vkGetInstanceProcAddr gipa)
    __real_vulkan_symbol_wrapper_init(s_timing ? timing_gipa : gipa);
 }
 
+static void timing_show(gfx_ctx_vulkan_data_t *vk, VkCommandBuffer cmd,
+      uint32_t frame)
+{
+   if (!(vk->context.flags & VK_CTX_FLAG_HAS_ACQUIRED_SWAPCHAIN))
+      vulkan_acquire_next_image(vk);
+   vk->context.flags &= ~VK_CTX_FLAG_INVALID_SWAPCHAIN;
+   vkDeviceWaitIdle(vk->context.device);
+   vk->present_frame = frame;
+   mailbox_frame(vk, cmd);
+}
+
+/* Everything the stand-in holds, read to the end */
+static retro_time_t timing_drain(gfx_ctx_vulkan_data_t *vk, uint32_t *frame)
+{
+   retro_time_t shown;
+   s_timed_ready = s_timed_id;
+   do
+   {
+      shown = vulkan_last_present_time(vk, frame);
+   } while (s_timed_given < s_timed_ready);
+   return shown;
+}
+
 static int test_display_timing(void)
 {
    gfx_ctx_vulkan_data_t vk;
@@ -1260,6 +1287,17 @@ static int test_display_timing(void)
    cmd_info.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
    cmd_info.commandBufferCount = 1;
    vkAllocateCommandBuffers(vk.context.device, &cmd_info, &cmd);
+
+   /* Nothing has asked: no present carries an ID. The first ask finds
+    * no report, and the presents after it are timed. */
+   timing_show(&vk, cmd, 0);
+   timing_show(&vk, cmd, 0);
+   if (s_timed_presents || vulkan_last_present_time(&vk, NULL))
+   {
+      fprintf(stderr, "FAIL: %u presents carried an ID before any report"
+            " was asked for\n", s_timed_presents);
+      fail = 1;
+   }
 
    /* A frame a present, each reported as soon as it is made */
    for (i = 1; i <= 3 && !fail; i++)
@@ -1330,6 +1368,49 @@ static int test_display_timing(void)
       fprintf(stderr, "FAIL: the reports stopped at frame %u\n",
             (unsigned)last_frame);
       fail = 1;
+   }
+
+   /* The asking stops: the IDs do, VULKAN_PRESENT_FRAMES presents on */
+   if (!fail)
+   {
+      unsigned before = s_timed_presents;
+      for (i = 0; i < VULKAN_PRESENT_FRAMES + 2; i++)
+         timing_show(&vk, cmd, 16 + i);
+      if (s_timed_presents != before + VULKAN_PRESENT_FRAMES)
+      {
+         fprintf(stderr, "FAIL: %u of %u presents carried an ID after the"
+               " last ask\n", s_timed_presents - before,
+               (unsigned)VULKAN_PRESENT_FRAMES + 2);
+         fail = 1;
+      }
+   }
+
+   /* Asked again between a frame's two presents: the second is the
+    * first to carry an ID and is not taken for the frame's first. The
+    * frame after it is timed as before. */
+   if (!fail)
+   {
+      uint32_t frame = 0;
+      uint32_t old   = 0;
+      timing_show(&vk, cmd, 100);
+      timing_drain(&vk, &old);
+      timing_show(&vk, cmd, 100);
+      timing_drain(&vk, &frame);
+      if (frame != old || frame == 100)
+      {
+         fprintf(stderr, "FAIL: frame 100's second present was reported"
+               " as its first (frame %u, before it %u)\n",
+               (unsigned)frame, (unsigned)old);
+         fail = 1;
+      }
+      timing_show(&vk, cmd, 101);
+      if (     timing_drain(&vk, &frame) != (retro_time_t)s_timed_id * 1000
+            || frame != 101)
+      {
+         fprintf(stderr, "FAIL: frame 101 was not timed after the asking"
+               " resumed (frame %u)\n", (unsigned)frame);
+         fail = 1;
+      }
    }
 
    vulkan_surface_destroy(&vk);

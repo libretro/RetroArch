@@ -28,7 +28,8 @@
 #define VULKAN_BUFFER_BLOCK_SIZE                (64 * 1024)
 
 #define VULKAN_MAX_SWAPCHAIN_IMAGES             16
-/* Presents whose frame is kept on file for the display's reports */
+/* Presents whose frame is kept on file for the display's reports; a
+ * power of two, and a bit each in a uint32_t */
 #define VULKAN_PRESENT_FRAMES                   32
 
 #define VULKAN_DIRTY_DYNAMIC_BIT                0x0001
@@ -584,13 +585,22 @@ typedef struct gfx_ctx_vulkan_data
     * under the frame it showed (present_frame, which the video driver
     * counts) and the report kept is of a frame's first present: two of
     * them are then a whole number of frames apart, whatever else was
-    * presented in between. */
+    * presented in between.
+    *
+    * A present carries an ID only while the reports are read: timing
+    * one is work for the driver, so each read pays for the next
+    * VULKAN_PRESENT_FRAMES presents (display_timing_asked). */
    retro_time_t display_timed_at;
    PFN_vkVoidFunction display_timing_query;
    uint32_t present_frames[VULKAN_PRESENT_FRAMES];
    uint32_t present_id;
    uint32_t present_frame;
    uint32_t display_timed_frame;
+   /* The frame of the last present, with an ID or not, and a bit per
+    * present_frames entry: set for a frame's first present. */
+   uint32_t presented_frame;
+   uint32_t present_first;
+   uint8_t display_timing_asked;
    bool display_timing_supported;
 #ifdef __APPLE__
    /* Bound on the acquire fence wait, from the display's rate. */
