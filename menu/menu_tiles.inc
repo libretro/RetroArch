@@ -2841,7 +2841,10 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
             : (!name || !*name || fill_pathname_join(full, path, name, sizeof(full)) >= sizeof(full)
                || !gfx_thumbnail_has_file(thumb, full)))
       {
-         if (!thumb->document)
+         /* A picker over the viewer leaves its movie playing */
+         if (media->settings_open && !thumb->document)
+            gfx_thumbnail_animate(thumb, menu_driver_get_current_time());
+         else if (!thumb->document)
             gfx_thumbnail_reset(thumb);
          continue;
       }
