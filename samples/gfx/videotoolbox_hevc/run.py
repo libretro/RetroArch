@@ -10,6 +10,8 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
+sys.path.insert(0, str(HERE.parent / 'metal_frame'))
+from shader_source import movie_pipeline
 
 
 def metal_test_source():
@@ -22,6 +24,8 @@ def metal_test_source():
     text += '#define VIDEO_FRAME_IMPORT_IS_CPU' + header.split('#define VIDEO_FRAME_IMPORT_IS_CPU', 1)[1].split('\n', 1)[0] + '\n'
     for section in ('LEASE', 'CV', 'CV_POOL', 'CV_POOL_SETUP', 'SDR_PIPELINE', 'SDR_CONVERT'):
         text += source.split('/* METAL_FRAME_' + section + '_BEGIN */', 1)[1].split('/* METAL_FRAME_' + section + '_END */', 1)[0]
+        if section == 'SDR_PIPELINE':
+            text += movie_pipeline(ROOT)
     text = text.replace('#include "../common/metal_frame.h"', '#include "' + (ROOT / 'gfx/common/metal_frame.h').as_posix() + '"')
     text = text.replace('#include "../common/metal_frame_convert.h"', '#include "' + (ROOT / 'gfx/common/metal_frame_convert.h').as_posix() + '"')
     methods = ''

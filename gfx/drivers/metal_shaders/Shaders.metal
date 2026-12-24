@@ -1190,3 +1190,272 @@ fragment float4 hdr_tonemap_fragment(
 
    return float4(hdr::LinearToSRGB(sdr_linear), 1.0f);
 }
+
+/* The rest is drawn or run by few: a movie, screens in several views, a
+ * mesh, the music visualizer. Each one's pipelines are made when it is
+ * first needed, but for the movie's, which a frame must not wait for. */
+
+#pragma mark - movie frames
+
+/* FRAME_SDR_BEGIN */
+/* NV12 or P010 of BT.709 or BT.2020 into RGB: @k's matrix, @mode.x the
+ * transfer function, @mode.y where the chroma lies. HDR comes out as
+ * linear scRGB, SDR as sRGB. metal_frame_sdr_params_t. */
+struct FrameSDRParams
+{
+   uint4 dims;
+   float4 levels, k;
+   uint4 mode;
+};
+
+kernel void frame_sdr(texture2d<float, access::read> y [[texture(0)]],
+      texture2d<float, access::read> uv [[texture(1)]],
+      texture2d<float, access::write> out [[texture(2)]],
+      constant FrameSDRParams &p [[buffer(0)]],
+      uint2 id [[thread_position_in_grid]])
+{
+   if (any(id >= p.dims.xy)) return;
+   uint2 q = id + p.dims.zw;
+   float luma = y.read(q).r * p.levels.x + p.levels.y;
+   float2 chroma;
+   if (p.mode.y != 0u) {
+      float2 at = float2(q) * 0.5f;
+      if (p.mode.y == 1u) at.y -= 0.25f;
+      int2 lo = int2(floor(at)); float2 f = fract(at);
+      int2 hi = min(int2(uv.get_width(), uv.get_height()) - 1,
+         int2((p.dims.xy + p.dims.zw - uint2(1)) >> 1));
+      float2 a = uv.read(uint2(clamp(lo, int2(0), hi))).rg;
+      float2 b = uv.read(uint2(clamp(lo + int2(1,0), int2(0), hi))).rg;
+      float2 c = uv.read(uint2(clamp(lo + int2(0,1), int2(0), hi))).rg;
+      float2 d = uv.read(uint2(clamp(lo + int2(1,1), int2(0), hi))).rg;
+      chroma = mix(mix(a,b,f.x), mix(c,d,f.x), f.y);
+   } else chroma = uv.read(q >> 1).rg;
+   float2 c = chroma * p.levels.z + p.levels.w;
+   float3 rgb = saturate(float3(luma) + float3(p.k.x * c.y,
+      p.k.y * c.x + p.k.z * c.y, p.k.w * c.x));
+   if (p.mode.x == 16u || p.mode.x == 18u) {
+      float3 l;
+      if (p.mode.x == 16u) {
+         float3 v = pow(rgb, float3(1.0f / 78.84375f));
+         l = 125.0f * pow(max(v - 0.8359375f, float3(0.0f)) /
+            (18.8515625f - 18.6875f * v), float3(1.0f / 0.1593017578125f));
+      } else {
+         float3 scene = select((exp((rgb - 0.55991073f) / 0.17883277f) +
+            0.28466892f) / 12.0f, rgb * rgb / 3.0f, rgb <= float3(0.5f));
+         float luminance = dot(scene, float3(0.2627f, 0.6780f, 0.0593f));
+         l = scene * (12.5f * pow(luminance, 0.2f));
+      }
+      rgb = float3(dot(l, float3(1.660491f, -0.587641f, -0.072850f)),
+         dot(l, float3(-0.124550f, 1.132900f, -0.008349f)),
+         dot(l, float3(-0.018151f, -0.100579f, 1.118730f)));
+   } else if (p.mode.x == 1u) {
+      float3 l = select(pow((rgb + 0.099f) / 1.099f, float3(1.0f / 0.45f)),
+         rgb / 4.5f, rgb < float3(0.081f));
+      rgb = select(1.055f * pow(l, float3(1.0f / 2.4f)) - 0.055f,
+         12.92f * l, l <= float3(0.0031308f));
+   }
+   out.write(float4(rgb, 1.0f), id);
+}
+/* FRAME_SDR_END */
+
+/* PLANAR_BEGIN */
+/* 8-bit 4:2:0 from a staging slot, where the update wrote it, into
+ * RGBA: each pixel takes the chroma its 2x2 block shares */
+struct PlanarParams
+{
+   uint w, h, y_off, y_stride, cb_off, cr_off, c_stride, c_step;
+   float k[8];
+};
+
+kernel void planar_yuv420(device const uchar *src [[buffer(0)]],
+      constant PlanarParams &p [[buffer(1)]],
+      texture2d<float, access::write> out [[texture(0)]],
+      uint2 id [[thread_position_in_grid]])
+{
+   if (id.x >= p.w || id.y >= p.h) return;
+   uint  co = (id.y >> 1) * p.c_stride + (id.x >> 1) * p.c_step;
+   float y  = float(src[p.y_off + id.y * p.y_stride + id.x]) / 255.0;
+   float cb = float(src[p.cb_off + co]) / 255.0 - 128.0 / 255.0;
+   float cr = float(src[p.cr_off + co]) / 255.0 - 128.0 / 255.0;
+   float3 rgb = float3(p.k[0] * y + p.k[1]) + float3(p.k[2] * cr,
+         p.k[3] * cb + p.k[4] * cr, p.k[5] * cb);
+   out.write(float4(saturate(rgb), 1.0), id);
+}
+/* PLANAR_END */
+
+#pragma mark - views
+
+/* VIEWS_BEGIN */
+/* Rect: the part of the texture drawn, top-left first. Clamp: its
+ * first and last texel centres, so filtering stops at its edge as at
+ * a texture's. The canvas holds the left eye on its left half, the
+ * right eye on its right; anaglyph is Dubois' least-squares red/cyan,
+ * interlaced takes even rows from the left half, odd from the right.
+ * The UI layer is premultiplied. */
+struct ViewsUBO { float4x4 mvp; float4 rect; float4 clamp; };
+struct ViewsOut { float4 position [[position]]; float2 texcoord; };
+
+vertex ViewsOut views_vertex(uint vid [[vertex_id]],
+      constant ViewsUBO &u [[buffer(0)]])
+{
+   ViewsOut out;
+   float2 p     = float2(float(vid & 1u), float(vid >> 1));
+   out.position = u.mvp * float4(p, 0.0, 1.0);
+   out.texcoord = mix(u.rect.xy, u.rect.zw, p);
+   return out;
+}
+
+fragment float4 views_rect(ViewsOut in [[stage_in]],
+      constant ViewsUBO &u [[buffer(0)]],
+      texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]])
+{
+   return float4(t.sample(s,
+         clamp(in.texcoord, u.clamp.xy, u.clamp.zw)).rgb, 1.0);
+}
+
+fragment float4 views_media(ViewsOut in [[stage_in]],
+      constant ViewsUBO &u [[buffer(0)]], constant float4 *c [[buffer(1)]],
+      texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]])
+{
+   float4 v = t.sample(s, clamp(in.texcoord, u.clamp.xy, u.clamp.zw));
+   if (c[3].x > 0.5)
+   {
+      float3 lin = v.rgb;
+      if (c[3].x < 1.5)
+      {
+         float3 p = pow(max(lin, 0.0), 1.0 / 78.84375);
+         float3 n = pow(max(p - 0.8359375, 0.0)
+               / max(18.8515625 - 18.6875 * p, 0.000001),
+               1.0 / 0.1593017578) * 125.0;
+         lin = float3(dot(float3(1.660491,-0.5876411,-0.0728499),n),
+               dot(float3(-0.1245505,1.1328999,-0.0083494),n),
+               dot(float3(-0.0181508,-0.1005789,1.1187297),n));
+      }
+      float3 x = float3(dot(c[0].xyz,lin),dot(c[1].xyz,lin),dot(c[2].xyz,lin));
+      v.rgb = sign(x) * pow(abs(x), c[1].w);
+   }
+   return float4(v.rgb, 1.0);
+}
+
+fragment float4 views_layer(ViewsOut in [[stage_in]],
+      texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]])
+{
+   return t.sample(s, in.texcoord);
+}
+
+fragment float4 views_anaglyph(ViewsOut in [[stage_in]],
+      texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]])
+{
+   float2 uv = float2(in.texcoord.x * 0.5, in.texcoord.y);
+   float3 l  = t.sample(s, uv).rgb;
+   float3 r  = t.sample(s, uv + float2(0.5, 0.0)).rgb;
+   float3 c  = float3(
+         dot(l, float3( 0.456100,  0.500484,  0.176381))
+       + dot(r, float3(-0.0434706, -0.0879388, -0.00155529)),
+         dot(l, float3(-0.0400822, -0.0378246, -0.0157589))
+       + dot(r, float3( 0.378476,   0.73364,   -0.0184503)),
+         dot(l, float3(-0.0152161, -0.0205971, -0.00546856))
+       + dot(r, float3(-0.0721527, -0.112961,   1.2264)));
+   return float4(saturate(c), 1.0);
+}
+
+fragment float4 views_interlaced(ViewsOut in [[stage_in]],
+      texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]])
+{
+   float row = floor(in.texcoord.y * float(t.get_height()));
+   return float4(t.sample(s, float2(in.texcoord.x * 0.5
+         + 0.5 * fmod(row, 2.0), in.texcoord.y)).rgb, 1.0);
+}
+/* VIEWS_END */
+
+#pragma mark - meshes
+
+/* MESH_BEGIN */
+struct MeshIn
+{
+   float3 position [[attribute(0)]];
+   float2 texCoord [[attribute(1)]];
+   float4 color [[attribute(2)]];
+};
+struct MeshUniforms { float4x4 mvp; float4 tint; };
+struct MeshOut { float4 position [[position]]; float2 texCoord; float4 color; };
+
+vertex MeshOut mesh_vertex(MeshIn in [[stage_in]],
+      constant MeshUniforms &u [[buffer(BufferIndexUniforms)]])
+{
+   MeshOut out;
+   out.position = u.mvp * float4(in.position, 1.0);
+   out.texCoord = in.texCoord;
+   out.color = in.color * u.tint;
+   return out;
+}
+
+fragment float4 mesh_fragment(MeshOut in [[stage_in]],
+      texture2d<float> tex [[texture(TextureIndexColor)]],
+      sampler samp [[sampler(SamplerIndexDraw)]])
+{
+   return in.color * tex.sample(samp, in.texCoord);
+}
+/* MESH_END */
+
+#pragma mark - music visualizer
+
+/* The other drivers make their source of the same header */
+#define vec2 float2
+#define vec3 float3
+#define vec4 float4
+#define mod fmod
+#define M_PARAMS ,constant MusicUniforms &mu,texture2d<float> mt,sampler ms
+#define M_PASS ,mu,mt,ms
+#define M_FRAME mu.music
+#define M_VIEW mu.music_view
+#define M_SAMPLE(uv) mt.sample(ms,uv,metal::level(0.0))
+
+struct MusicUniforms
+{
+   float4x4 mvp;
+   float4 tint;
+   float4 music;
+   float4 music_view;
+};
+struct MusicIn { float3 position [[attribute(0)]]; float2 grid [[attribute(1)]]; };
+struct MusicOut { float4 position [[position]]; float2 source; float4 color; };
+
+#include "../music_visualizer_shader.h"
+MUSIC_DEFORM_0
+MUSIC_DEFORM_1
+MUSIC_DEFORM_2
+MUSIC_DEFORM_3
+MUSIC_DEFORM_4
+MUSIC_DEFORM_5
+MUSIC_DEFORM_6
+MUSIC_DEFORM_7
+
+vertex MusicOut music_vertex(MusicIn in [[stage_in]],
+      constant MusicUniforms &mu [[buffer(BufferIndexUniforms)]],
+      texture2d<float> mt [[texture(TextureIndexColor)]],
+      sampler ms [[sampler(SamplerIndexDraw)]])
+{
+   MusicVertex v = music_deform(in.position, in.grid, mu, mt, ms);
+   MusicOut o;
+   o.position = mu.mvp * float4(v.position, 0, 1);
+   o.source = v.position;
+   o.color = float4(v.color, 1) * mu.tint;
+   return o;
+}
+
+fragment float4 music_fragment(MusicOut in [[stage_in]])
+{
+   if (any(abs(in.source) > 1.0)) discard_fragment();
+   return in.color;
+}
+
+#undef M_SAMPLE
+#undef M_VIEW
+#undef M_FRAME
+#undef M_PASS
+#undef M_PARAMS
+#undef mod
+#undef vec4
+#undef vec3
+#undef vec2

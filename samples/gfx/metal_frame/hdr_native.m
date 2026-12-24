@@ -77,7 +77,7 @@ static void test_hdr_native(id<MTLDevice> device)
          imported.color = frame.color;
          id<MTLCommandQueue> queue = [device newCommandQueue];
          id<MTLCommandBuffer> buffer = [queue commandBuffer];
-         void *pipeline = metal_frame_sdr_pipeline_create((__bridge void*)device);
+         void *pipeline = movie_pipeline_new((__bridge void*)device);
          MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
             MTLPixelFormatRGBA16Float width:7 height:5 mipmapped:NO];
          desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;

@@ -13,7 +13,7 @@ static bool metal_hevc_decode_enabled(void *unused) { (void)unused; return true;
 static void hevc_test_barrier(void *unused) { (void)unused; }
 int videotoolbox_hevc_test_start(void *owner, void *device, int hdr)
 {
-   void *pipeline = metal_frame_sdr_pipeline_create(device);
+   void *pipeline = movie_pipeline_new(device);
    bool started;
    assert(!metal_hevc_start(NULL, device, pipeline));
    assert(!metal_hevc_start(owner, NULL, pipeline));

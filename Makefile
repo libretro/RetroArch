@@ -336,7 +336,8 @@ METAL_AIR_FILES  := $(METAL_SHADER_SRCS:.metal=.air)
 
 # What Shaders.metal includes: shared with the driver, or with the menu
 METAL_SHADER_HDRS := gfx/drivers/metal.h gfx/drivers/xmb_plastic.h \
-      gfx/drivers/menu_ribbon_shader.h
+      gfx/drivers/menu_ribbon_shader.h \
+      gfx/drivers/music_visualizer_shader.h
 
 %.air: %.metal $(METAL_SHADER_HDRS)
 	@$(if $(Q), $(shell echo echo METAL $<),)

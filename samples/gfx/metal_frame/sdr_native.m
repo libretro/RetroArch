@@ -64,7 +64,7 @@ static void test_sdr_native_mode(id<MTLDevice> device, bool batch, bool movie)
       kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
       kCVPixelFormatType_420YpCbCr10BiPlanarFullRange };
    CVMetalTextureCacheRef cache = NULL;
-   void *pipeline = metal_frame_sdr_pipeline_create((__bridge void *)device);
+   void *pipeline = movie_pipeline_new((__bridge void *)device);
    unsigned worst = 0;
    const unsigned widths[8] = { 7, batch ? 6u : 7u, 7, 7, batch ? 6u : 7u, 7, 7, 7 };
    const unsigned heights[8] = { 5, 5, batch ? 4u : 5u, 5, batch ? 4u : 5u, 5, 5, 5 };
@@ -86,7 +86,7 @@ static void test_sdr_native_mode(id<MTLDevice> device, bool batch, bool movie)
    assert(producer && consumer && buffer.retainedReferences);
    MTLSamplerDescriptor *sampler = [MTLSamplerDescriptor new];
    context->samplers[TEXTURE_FILTER_LINEAR] = [device newSamplerStateWithDescriptor:sampler];
-   assert(pipeline && !metal_frame_sdr_pipeline_create(NULL));
+   assert(pipeline && !movie_pipeline_new(NULL));
    assert(CVMetalTextureCacheCreate(NULL, NULL, device, NULL, &cache) == kCVReturnSuccess);
    for (unsigned f = 0; f < 4; f++) for (unsigned srgb = 0; srgb < 2; srgb++)
    {

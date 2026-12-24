@@ -63,8 +63,10 @@ before readiness advances. Test-only CPU mapping initializes spatial plane
 patterns; GPU copies and readback compare the active plane bytes exactly.
 This handoff is not a VideoToolbox decoder or a planar RGB converter.
 
-`metal_frame_sdr_pipeline_create` compiles an owned compute pipeline once,
-outside frame submission (release its CFTypeRef when finished).
+`metal_frame_sdr_pipeline_create` makes an owned compute pipeline of the
+`frame_sdr` kernel in the driver's shader library once, outside frame
+submission (release its CFTypeRef when finished). The native tests compile
+the kernel from its section of `Shaders.metal`.
 `metal_frame_convert_sdr` consumes a lease on successful encoding into an
 independent shader-writable RGBA8Unorm texture. It requires BT.709 primaries
 and matrix, explicit full/limited range, and BT.709 or sRGB transfer metadata.

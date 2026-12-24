@@ -29,7 +29,7 @@ static id<MTLTexture> hevc_movie_import(id<MTLDevice> device,
    {
       hevc_movie_context = [NativeContext new];
       hevc_movie_context->device = device;
-      hevc_movie_context->frame_sdr_pipeline = metal_frame_sdr_pipeline_create((__bridge void*)device);
+      hevc_movie_context->frame_sdr_pipeline = movie_pipeline_new((__bridge void*)device);
       assert(hevc_movie_context->frame_sdr_pipeline);
       hevc_movie_view = metal_main_view_new();
       hevc_movie_view->context = hevc_movie_context;

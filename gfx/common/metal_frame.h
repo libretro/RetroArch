@@ -87,8 +87,8 @@ bool metal_frame_copy(const struct video_frame_import *frame,
       void *device, void *command_buffer, void *destination);
 
 /* Shared SDR/HDR planar pipeline. Create once outside frame submission;
- * returns an owned CFTypeRef. */
-void *metal_frame_sdr_pipeline_create(void *device);
+ * returns an owned CFTypeRef. @library has frame_sdr, of Shaders.metal. */
+void *metal_frame_sdr_pipeline_create(void *device, void *library);
 
 /* NV12/P010 BT.709 primaries/matrix, explicit limited/full range and
  * BT.709 or sRGB transfer, to independent shader-writable RGBA8 sRGB.

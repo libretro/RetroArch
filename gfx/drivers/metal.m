@@ -70,7 +70,6 @@
 #include "metal.h"
 #include "../common/hdr_readback.h"
 #include "../common/rgba16_pack.h"
-#include "../common/music_visualizer_shader.h"
 #include "../gfx_display.h"
 #include "../drivers_shader/slang_process.h"
 
@@ -686,67 +685,15 @@ bool metal_frame_copy(const struct video_frame_import *frame,
 /* METAL_FRAME_LEASE_END */
 
 /* METAL_FRAME_SDR_PIPELINE_BEGIN */
-void *metal_frame_sdr_pipeline_create(void *device)
+void *metal_frame_sdr_pipeline_create(void *device, void *library)
 {
-   static NSString *source = @
-      "#include <metal_stdlib>\n"
-      "using namespace metal;\n"
-      "struct FrameSDRParams { uint4 dims; float4 levels, k; uint4 mode; };\n"
-      "kernel void frame_sdr(texture2d<float, access::read> y [[texture(0)]],\n"
-      " texture2d<float, access::read> uv [[texture(1)]],\n"
-      " texture2d<float, access::write> out [[texture(2)]],\n"
-      " constant FrameSDRParams &p [[buffer(0)]], uint2 id [[thread_position_in_grid]])\n"
-      "{\n"
-      " if (any(id >= p.dims.xy)) return;\n"
-      " uint2 q = id + p.dims.zw;\n"
-      " float luma = y.read(q).r * p.levels.x + p.levels.y;\n"
-      " float2 chroma;\n"
-      " if (p.mode.y != 0u) {\n"
-      "    float2 at = float2(q) * 0.5f;\n"
-      "    if (p.mode.y == 1u) at.y -= 0.25f;\n"
-      "    int2 lo = int2(floor(at)); float2 f = fract(at);\n"
-      "    int2 hi = min(int2(uv.get_width(), uv.get_height()) - 1,\n"
-      "       int2((p.dims.xy + p.dims.zw - uint2(1)) >> 1));\n"
-      "    float2 a = uv.read(uint2(clamp(lo, int2(0), hi))).rg;\n"
-      "    float2 b = uv.read(uint2(clamp(lo + int2(1,0), int2(0), hi))).rg;\n"
-      "    float2 c = uv.read(uint2(clamp(lo + int2(0,1), int2(0), hi))).rg;\n"
-      "    float2 d = uv.read(uint2(clamp(lo + int2(1,1), int2(0), hi))).rg;\n"
-      "    chroma = mix(mix(a,b,f.x), mix(c,d,f.x), f.y);\n"
-      " } else chroma = uv.read(q >> 1).rg;\n"
-      " float2 c = chroma * p.levels.z + p.levels.w;\n"
-      " float3 rgb = saturate(float3(luma) + float3(p.k.x * c.y,\n"
-      "    p.k.y * c.x + p.k.z * c.y, p.k.w * c.x));\n"
-      " if (p.mode.x == 16u || p.mode.x == 18u) {\n"
-      "    float3 l;\n"
-      "    if (p.mode.x == 16u) {\n"
-      "       float3 v = pow(rgb, float3(1.0f / 78.84375f));\n"
-      "       l = 125.0f * pow(max(v - 0.8359375f, float3(0.0f)) /\n"
-      "          (18.8515625f - 18.6875f * v), float3(1.0f / 0.1593017578125f));\n"
-      "    } else {\n"
-      "       float3 scene = select((exp((rgb - 0.55991073f) / 0.17883277f) +\n"
-      "          0.28466892f) / 12.0f, rgb * rgb / 3.0f, rgb <= float3(0.5f));\n"
-      "       float luminance = dot(scene, float3(0.2627f, 0.6780f, 0.0593f));\n"
-      "       l = scene * (12.5f * pow(luminance, 0.2f));\n"
-      "    }\n"
-      "    rgb = float3(dot(l, float3(1.660491f, -0.587641f, -0.072850f)),\n"
-      "       dot(l, float3(-0.124550f, 1.132900f, -0.008349f)),\n"
-      "       dot(l, float3(-0.018151f, -0.100579f, 1.118730f)));\n"
-      " } else if (p.mode.x == 1u) {\n"
-      "    float3 l = select(pow((rgb + 0.099f) / 1.099f, float3(1.0f / 0.45f)),\n"
-      "       rgb / 4.5f, rgb < float3(0.081f));\n"
-      "    rgb = select(1.055f * pow(l, float3(1.0f / 2.4f)) - 0.055f,\n"
-      "       12.92f * l, l <= float3(0.0031308f));\n"
-      " }\n"
-      " out.write(float4(rgb, 1.0f), id);\n"
-      "}\n";
    id<MTLDevice> dev = (__bridge id<MTLDevice>)device;
    if (!dev)
       return NULL;
    @autoreleasepool
    {
-      id<MTLLibrary> library = RARCH_AUTORELEASE_R([dev
-         newLibraryWithSource:source options:nil error:NULL]);
-      id<MTLFunction> function = RARCH_AUTORELEASE_R([library newFunctionWithName:@"frame_sdr"]);
+      id<MTLFunction> function = RARCH_AUTORELEASE_R([(__bridge id<MTLLibrary>)library
+         newFunctionWithName:@"frame_sdr"]);
       id<MTLComputePipelineState> pipeline = function ? RARCH_AUTORELEASE_R([dev
          newComputePipelineStateWithFunction:function error:NULL]) : nil;
       if (!pipeline || pipeline.maxTotalThreadsPerThreadgroup < 64)
@@ -1646,7 +1593,8 @@ static metal_context_t *metal_context_new(id<MTLDevice> d,
 
    RARCH_STRUCT_ASSIGN(context->device, d);
    if (apple_runtime_available(APPLE_RUNTIME_VER(10, 14, 0), APPLE_RUNTIME_VER(12, 0, 0), APPLE_RUNTIME_VER(12, 0, 0)))
-      context->frame_sdr_pipeline = metal_frame_sdr_pipeline_create((__bridge void *)d);
+      context->frame_sdr_pipeline = metal_frame_sdr_pipeline_create(
+            (__bridge void *)d, (__bridge void *)library);
    RARCH_STRUCT_ASSIGN(context->layer, layer);
 #ifdef RETRO_ATOMIC_HAS_64
    retro_atomic_store_release_64(&metal_presented_at, 0);
@@ -2764,36 +2712,12 @@ static bool metal_context_planar_available(metal_context_t *context)
 static id<MTLComputePipelineState> metal_context_planar_kernel(metal_context_t *context)
 {
    NSError *err = nil;
-   id<MTLLibrary> lib;
    id<MTLFunction> fn;
    id<MTLComputePipelineState> k;
-   /* 8-bit 4:2:0 from a staging slot, where the update wrote it, into
-    * RGBA: each pixel takes the chroma its 2x2 block shares */
-   static NSString *src = @
-      "#include <metal_stdlib>\n"
-      "using namespace metal;\n"
-      "struct PlanarParams { uint w, h, y_off, y_stride, cb_off, cr_off,"
-      " c_stride, c_step; float k[8]; };\n"
-      "kernel void planar_yuv420(device const uchar *src [[buffer(0)]],"
-      " constant PlanarParams &p [[buffer(1)]],"
-      " texture2d<float, access::write> out [[texture(0)]],"
-      " uint2 id [[thread_position_in_grid]])\n"
-      "{\n"
-      "   if (id.x >= p.w || id.y >= p.h) return;\n"
-      "   uint  co = (id.y >> 1) * p.c_stride + (id.x >> 1) * p.c_step;\n"
-      "   float y  = float(src[p.y_off + id.y * p.y_stride + id.x]) / 255.0;\n"
-      "   float cb = float(src[p.cb_off + co]) / 255.0 - 128.0 / 255.0;\n"
-      "   float cr = float(src[p.cr_off + co]) / 255.0 - 128.0 / 255.0;\n"
-      "   float3 rgb = float3(p.k[0] * y + p.k[1]) + float3(p.k[2] * cr,"
-      " p.k[3] * cb + p.k[4] * cr, p.k[5] * cb);\n"
-      "   out.write(float4(saturate(rgb), 1.0), id);\n"
-      "}\n";
    if (context->planar_kernel || context->planar_failed)
       return context->planar_kernel;
    context->planar_failed = true;
-   if (     !(lib = RARCH_AUTORELEASE_R([context->device newLibraryWithSource:src
-                  options:nil error:&err]))
-         || !(fn  = RARCH_AUTORELEASE_R([lib newFunctionWithName:
+   if (     !(fn  = RARCH_AUTORELEASE_R([context->library newFunctionWithName:
                   @"planar_yuv420"]))
          || !(k   = RARCH_AUTORELEASE_R([context->device
                   newComputePipelineStateWithFunction:fn error:&err])))
@@ -4157,37 +4081,12 @@ static void metal_display_draw_pipeline(metal_display_t *disp,
 static bool metal_display_init_mesh(metal_display_t *disp)
 {
    NSError *err                     = nil;
-   id<MTLDevice> device             = disp->context->device;
-   id<MTLLibrary> lib;
+   id<MTLLibrary> lib               = disp->context->library;
    MTLVertexDescriptor *vd;
    MTLRenderPipelineDescriptor *psd;
    MTLRenderPipelineColorAttachmentDescriptor *ca;
-   NSString *src = [NSString stringWithFormat:@
-      "#include <metal_stdlib>\n"
-      "using namespace metal;\n"
-      "struct MeshIn  { float3 position [[attribute(0)]];"
-      " float2 texCoord [[attribute(1)]]; float4 color [[attribute(2)]]; };\n"
-      "struct MeshUniforms { float4x4 mvp; float4 tint; };\n"
-      "struct MeshOut { float4 position [[position]]; float2 texCoord; float4 color; };\n"
-      "vertex MeshOut mesh_vertex(MeshIn in [[stage_in]],"
-      " constant MeshUniforms &u [[buffer(%d)]])\n"
-      "{ MeshOut out; out.position = u.mvp * float4(in.position, 1.0);"
-      " out.texCoord = in.texCoord; out.color = in.color * u.tint; return out; }\n"
-      "fragment float4 mesh_fragment(MeshOut in [[stage_in]],"
-      " texture2d<float> tex [[texture(%d)]], sampler samp [[sampler(%d)]])\n"
-      "{ return in.color * tex.sample(samp, in.texCoord); }\n",
-      (int)BufferIndexUniforms, (int)TextureIndexColor, (int)SamplerIndexDraw];
 
    disp->mesh_state_failed = YES;
-   if (!device)
-      return NO;
-   lib = RARCH_AUTORELEASE_R([device newLibraryWithSource:src options:nil error:&err]);
-   if (!lib)
-   {
-      RARCH_WARN("[Metal] Mesh shader unavailable, meshes are streamed: %s.\n",
-            err ? err.localizedDescription.UTF8String : "");
-      return NO;
-   }
 
    /* Read as stored: three floats, then two 16-bit and four 8-bit
     * normalised integers */
@@ -4239,34 +4138,10 @@ static bool metal_display_init_mesh(metal_display_t *disp)
 static bool metal_display_init_music(metal_display_t *disp)
 {
    NSError *err = nil;
-   char bindings[160];
-   static const char *const prefix_body[] = {
-      "#include <metal_stdlib>\nusing namespace metal;\n#define vec2 float2\n#define vec3 float3\n#define vec4 float4\n#define mod fmod\n",
-      "struct MusicUniforms { float4x4 mvp; float4 tint; float4 music; float4 music_view; };\n",
-      "#define M_PARAMS ,constant MusicUniforms &mu,texture2d<float> mt,sampler ms\n#define M_PASS ,mu,mt,ms\n#define M_FRAME mu.music\n#define M_VIEW mu.music_view\n#define M_SAMPLE(uv) mt.sample(ms,uv,metal::level(0.0))\n",
-      "struct MusicIn { float3 position [[attribute(0)]]; float2 grid [[attribute(1)]]; }; struct MusicOut { float4 position [[position]]; float2 source; float4 color; };\n", NULL };
-   static const char *const suffix[] = {
-      "vertex MusicOut music_vertex(MusicIn in [[stage_in]],constant MusicUniforms &mu [[buffer(MUSIC_UNIFORMS)]],texture2d<float> mt [[texture(MUSIC_TEXTURE)]],sampler ms [[sampler(MUSIC_SAMPLER)]]) { MusicVertex v=music_deform(in.position,in.grid,mu,mt,ms); MusicOut o; o.position=mu.mvp*float4(v.position,0,1); o.source=v.position; o.color=float4(v.color,1)*mu.tint; return o; }\n",
-      "fragment float4 music_fragment(MusicOut in [[stage_in]]) { if(any(abs(in.source)>1.0)) discard_fragment(); return in.color; }\n", NULL };
-   const char *prefix[7];
-   char *code;
-   NSString *src;
-   id<MTLLibrary> lib;
+   id<MTLLibrary> lib = disp->context->library;
    MTLVertexDescriptor *vd;
    MTLRenderPipelineDescriptor *psd;
-   unsigned i;
    disp->music_state_failed = YES;
-   if (!disp->context->device) return NO;
-   snprintf(bindings, sizeof(bindings), "#define MUSIC_UNIFORMS %u\n#define MUSIC_TEXTURE %u\n#define MUSIC_SAMPLER %u\n",
-         (unsigned)BufferIndexUniforms, (unsigned)TextureIndexColor, (unsigned)SamplerIndexDraw);
-   prefix[0] = bindings;
-   for (i = 0; i < 5; i++) prefix[i + 1] = prefix_body[i];
-   prefix[6] = NULL;
-   code = gfx_music_deform_source(prefix, suffix);
-   if (!code) return NO;
-   src = [NSString stringWithUTF8String:code]; free(code);
-   lib = RARCH_AUTORELEASE_R([disp->context->device newLibraryWithSource:src options:nil error:&err]);
-   if (!lib) return NO;
    vd = RARCH_AUTORELEASE_R([MTLVertexDescriptor new]);
    vd.attributes[0].format = MTLVertexFormatFloat3; vd.attributes[0].offset = 0;
    vd.attributes[0].bufferIndex = BufferIndexPositions;
@@ -5895,89 +5770,9 @@ static id<MTLRenderPipelineState> metal_views_pipeline(id<MTLDevice> device,
  * draw views. */
 static void metal_views_init(metal_views_t *vs)
 {
-   /* Rect: the part of the texture drawn, top-left first. Clamp: its
-    * first and last texel centres, so filtering stops at its edge as at
-    * a texture's. The canvas holds the left eye on its left half, the
-    * right eye on its right; anaglyph is Dubois' least-squares red/cyan,
-    * interlaced takes even rows from the left half, odd from the right.
-    * The UI layer is premultiplied. */
-   static NSString *src = @
-      "#include <metal_stdlib>\n"
-      "using namespace metal;\n"
-      "struct ViewsUBO { float4x4 mvp; float4 rect; float4 clamp; };\n"
-      "struct ViewsOut { float4 position [[position]]; float2 texcoord; };\n"
-      "vertex ViewsOut views_vertex(uint vid [[vertex_id]],"
-      " constant ViewsUBO &u [[buffer(0)]])\n"
-      "{\n"
-      "   ViewsOut out;\n"
-      "   float2 p     = float2(float(vid & 1u), float(vid >> 1));\n"
-      "   out.position = u.mvp * float4(p, 0.0, 1.0);\n"
-      "   out.texcoord = mix(u.rect.xy, u.rect.zw, p);\n"
-      "   return out;\n"
-      "}\n"
-      "fragment float4 views_rect(ViewsOut in [[stage_in]],"
-      " constant ViewsUBO &u [[buffer(0)]],"
-      " texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]])\n"
-      "{\n"
-      "   return float4(t.sample(s,"
-      " clamp(in.texcoord, u.clamp.xy, u.clamp.zw)).rgb, 1.0);\n"
-      "}\n"
-      "fragment float4 views_media(ViewsOut in [[stage_in]],\n"
-      " constant ViewsUBO &u [[buffer(0)]], constant float4 *c [[buffer(1)]],\n"
-      " texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]])\n"
-      "{\n"
-      "   float4 v = t.sample(s, clamp(in.texcoord, u.clamp.xy, u.clamp.zw));\n"
-      "   if (c[3].x > 0.5)\n"
-      "   {\n"
-      "      float3 lin = v.rgb;\n"
-      "      if (c[3].x < 1.5)\n"
-      "      {\n"
-      "         float3 p = pow(max(lin, 0.0), 1.0 / 78.84375);\n"
-      "         float3 n = pow(max(p - 0.8359375, 0.0)\n"
-      "               / max(18.8515625 - 18.6875 * p, 0.000001),\n"
-      "               1.0 / 0.1593017578) * 125.0;\n"
-      "         lin = float3(dot(float3(1.660491,-0.5876411,-0.0728499),n),\n"
-      "               dot(float3(-0.1245505,1.1328999,-0.0083494),n),\n"
-      "               dot(float3(-0.0181508,-0.1005789,1.1187297),n));\n"
-      "      }\n"
-      "      float3 x = float3(dot(c[0].xyz,lin),dot(c[1].xyz,lin),dot(c[2].xyz,lin));\n"
-      "      v.rgb = sign(x) * pow(abs(x), c[1].w);\n"
-      "   }\n"
-      "   return float4(v.rgb, 1.0);\n"
-      "}\n"
-      "fragment float4 views_layer(ViewsOut in [[stage_in]],"
-      " texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]])\n"
-      "{\n"
-      "   return t.sample(s, in.texcoord);\n"
-      "}\n"
-      "fragment float4 views_anaglyph(ViewsOut in [[stage_in]],"
-      " texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]])\n"
-      "{\n"
-      "   float2 uv = float2(in.texcoord.x * 0.5, in.texcoord.y);\n"
-      "   float3 l  = t.sample(s, uv).rgb;\n"
-      "   float3 r  = t.sample(s, uv + float2(0.5, 0.0)).rgb;\n"
-      "   float3 c  = float3(\n"
-      "         dot(l, float3( 0.456100,  0.500484,  0.176381))\n"
-      "       + dot(r, float3(-0.0434706, -0.0879388, -0.00155529)),\n"
-      "         dot(l, float3(-0.0400822, -0.0378246, -0.0157589))\n"
-      "       + dot(r, float3( 0.378476,   0.73364,   -0.0184503)),\n"
-      "         dot(l, float3(-0.0152161, -0.0205971, -0.00546856))\n"
-      "       + dot(r, float3(-0.0721527, -0.112961,   1.2264)));\n"
-      "   return float4(saturate(c), 1.0);\n"
-      "}\n"
-      "fragment float4 views_interlaced(ViewsOut in [[stage_in]],"
-      " texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]])\n"
-      "{\n"
-      "   float row = floor(in.texcoord.y * float(t.get_height()));\n"
-      "   return float4(t.sample(s, float2(in.texcoord.x * 0.5"
-      " + 0.5 * fmod(row, 2.0), in.texcoord.y)).rgb, 1.0);\n"
-      "}\n";
-   NSError *err      = nil;
-   id<MTLLibrary> lib;
+   id<MTLLibrary> lib = vs->context->library;
 
    vs->tried = true;
-   lib       = RARCH_AUTORELEASE_R([vs->device newLibraryWithSource:src
-            options:nil error:&err]);
    if (lib)
    {
       RARCH_STRUCT_ASSIGN(vs->rect, metal_views_pipeline(vs->device, lib,
@@ -6005,8 +5800,7 @@ static void metal_views_init(metal_views_t *vs)
    if (     vs->rect && vs->rect_blend && vs->fill && vs->anaglyph
          && vs->interlaced && vs->layer)
       return;
-   RARCH_WARN("[Metal] Views can't be drawn: their shaders failed: %s.\n",
-         err ? err.localizedDescription.UTF8String : "");
+   RARCH_WARN("[Metal] Views can't be drawn: their shaders failed.\n");
    metal_views_release(vs);
    vs->failed = true;
 }

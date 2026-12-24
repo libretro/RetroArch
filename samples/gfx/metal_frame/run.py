@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 
+from shader_source import movie_pipeline
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 
@@ -79,7 +81,7 @@ def main():
         text = text.replace("/* COREVIDEO */", cv_fixture.replace("/* SHIPPING_CV */", cv))
         convert = source.split("/* METAL_FRAME_SDR_CONVERT_BEGIN */", 1)[1].split("/* METAL_FRAME_SDR_CONVERT_END */", 1)[0]
         convert = convert.replace('#include "../common/metal_frame_convert.h"', '#include "' + (ROOT / "gfx/common/metal_frame_convert.h").as_posix() + '"')
-        pipeline = source.split("/* METAL_FRAME_SDR_PIPELINE_BEGIN */", 1)[1].split("/* METAL_FRAME_SDR_PIPELINE_END */", 1)[0] if args.native else ""
+        pipeline = source.split("/* METAL_FRAME_SDR_PIPELINE_BEGIN */", 1)[1].split("/* METAL_FRAME_SDR_PIPELINE_END */", 1)[0] + movie_pipeline(ROOT) if args.native else ""
         sdr_fixture = (HERE / ("sdr_mock.m" if args.mock else "sdr_native.m")).read_text(encoding="utf-8")
         if args.native:
             run([sys.executable, str(HERE / "hdr_pixels.py"), "--verify"])

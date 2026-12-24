@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Execute the shipping MSL fragment, translated to C89, on CPU vectors."""
-import json
 import os
 from pathlib import Path
 import re
@@ -10,10 +9,11 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[3]
-source = (root / "gfx/drivers/metal.m").read_text(encoding="utf-8")
-start = source.index('      "fragment float4 views_media(')
-end = source.index('      "fragment float4 views_layer(', start)
-fragment = "".join(json.loads(line.strip()) for line in source[start:end].splitlines())
+sys.path.insert(0, str(root / "samples/gfx/metal_frame"))
+from shader_source import section
+
+source = section(root, "VIEWS")
+fragment = source[source.index("fragment float4 views_media("):source.index("fragment float4 views_layer(")]
 fragment = re.sub(r"\s*\[\[[^\]]+\]\]", "", fragment)
 
 
@@ -419,12 +419,8 @@ cc = c_compiler()
 cflags = shlex.split(os.environ.get("CFLAGS", os.environ.get("CXXFLAGS", "")))
 with tempfile.TemporaryDirectory(prefix="metal-viewer-pixels-") as directory:
     if "--native" in sys.argv:
-        begin = source.index('   static NSString *src = @', source.index('static void metal_views_init('))
-        end = source.index('   NSError *err      = nil;', begin)
-        metal = "".join(json.loads(line.strip().removesuffix(";"))
-            for line in source[begin:end].splitlines()[1:] if line.strip())
         shader = Path(directory) / "views.metal"
-        shader.write_bytes(metal.encode("utf-8"))
+        shader.write_bytes(source.encode("utf-8"))
         native = Path(directory) / "native"
         subprocess.run(shlex.split(os.environ.get("OBJC", "clang")) + [
             "-fobjc-arc", "-I" + str(root / "gfx/common"),
