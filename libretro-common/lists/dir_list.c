@@ -833,14 +833,12 @@ static size_t dir_list_child_path(char *path, size_t len, const char *name)
 /* A borrowed prefix may need a separator. Skip overlong paths just as
  * dir_list_child_path does, without publishing a truncated name. */
 static bool dir_list_append_match(struct dir_listing *list,
-      const char *path, size_t prefix, const char *name, bool add_slash)
+      const char *path, size_t prefix, const char *name, bool add_slash, int type)
 {
-   int type;
    size_t len = strlen(name);
    char *stored;
    if (len + add_slash >= PATH_MAX_LENGTH - prefix)
       return true;
-   type = RARCH_PLAIN_FILE;
    stored = dir_listing_add_name(list, prefix + add_slash + len, type);
    if (!stored)
       return false;
@@ -955,10 +953,30 @@ static int dir_list_read_ctx(const char *dir, size_t dir_len,
 
       if (!path)
       {
-         if (dir_list_filter_matches(ctx->ext, ctx->lengths,
-                  path_get_extension(name))
-               && !retro_dirent_is_dir(entry, NULL)
-               && !dir_list_append_match(ctx->list, dir, dir_len, name, add_slash))
+         const char *extension = path_get_extension(name);
+         bool match = ctx->ext && dir_list_filter_matches(ctx->ext,
+               ctx->lengths, extension);
+         if (ctx->ext && !match && !ctx->include_dirs && !ctx->include_compressed)
+            continue;
+         is_dir = retro_dirent_is_dir(entry, NULL);
+         if (is_dir)
+         {
+            if (!ctx->include_dirs || (!ctx->include_hidden &&
+                     !strcmp(name, "System Volume Information")))
+               continue;
+            type = RARCH_DIRECTORY;
+         }
+         else if (match)
+            type = RARCH_PLAIN_FILE;
+         else if (ctx->ext && !ctx->include_compressed)
+            continue;
+         else if (path_extension_is_compressed(extension))
+            type = RARCH_COMPRESSED_ARCHIVE;
+         else if (ctx->ext)
+            continue;
+         else
+            type = RARCH_FILETYPE_UNSET;
+         if (!dir_list_append_match(ctx->list, dir, dir_len, name, add_slash, type))
          {
             retro_closedir(entry);
             return -1;
@@ -974,7 +992,7 @@ static int dir_list_read_ctx(const char *dir, size_t dir_len,
          if (dir_list_filter_matches(ctx->ext, ctx->lengths,
                   path_get_extension(name)))
          {
-            if (!dir_list_append_match(ctx->list, path, dir_len, name, false))
+            if (!dir_list_append_match(ctx->list, path, dir_len, name, false, RARCH_PLAIN_FILE))
             {
                retro_closedir(entry);
                return -1;
@@ -1607,7 +1625,7 @@ int dir_list_iter_step(dir_list_iter_t *iter,
       {
          bool add_slash = dir_len && path[dir_len - 1] != '/'
                && path[dir_len - 1] != '\\';
-         if (!dir_list_append_match(iter->list, path, dir_len, name, add_slash))
+         if (!dir_list_append_match(iter->list, path, dir_len, name, add_slash, RARCH_PLAIN_FILE))
             goto fail;
          continue;
       }
@@ -1771,8 +1789,11 @@ bool dir_paths_append(struct dir_listing *list,
 
    /* Flat filtered walks write matches directly into list storage.
     * Only the other walks need a mutable path for child entries. */
-   size_t path_size = ext && dir_list_filter_first(include_dirs,
-         recursive, include_compressed) ? 0 : PATH_MAX_LENGTH;
+#if TARGET_OS_IPHONE || TARGET_OS_OSX
+   size_t path_size = PATH_MAX_LENGTH;
+#else
+   size_t path_size = recursive ? PATH_MAX_LENGTH : 0;
+#endif
    if (count > (size_t)-1 - path_size)
       return false;
    if ((path_size || count > sizeof(local_lengths))
