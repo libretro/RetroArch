@@ -7761,10 +7761,21 @@ static bool ozone_settings_rail(const ozone_handle_t *ozone,
    return *bottom > *top;
 }
 
-static bool ozone_slider_row(const menu_rows_t *list, size_t i)
+static bool ozone_slider_row(menu_rows_t *list, size_t i)
 {
    const menu_file_list_cbs_t *cbs = list && i < list->size
          ? (const menu_file_list_cbs_t*)list->list[i].actiondata : NULL;
+   if (cbs && menu_shader_parameter_type(list->list[i].type))
+   {
+      /* Fixed parameters have no thumb and still need the row cursor. */
+      struct menu_row_view entry;
+      char value[NAME_MAX_LENGTH];
+      MENU_ENTRY_INITIALIZE(entry);
+      entry.value_buffer = value;
+      entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
+      menu_entry_get_draw(&entry, i, list);
+      return menu_shader_slider(&entry);
+   }
    return cbs && cbs->setting && menu_setting_slider_id(cbs->setting->enum_idx);
 }
 
@@ -8308,7 +8319,7 @@ border_iterate:
          }
       }
 
-      if (!old_list && menu_setting_slider_id(e->enum_idx))
+      if (!old_list && (menu_shader_slider(e) || menu_setting_slider_id(e->enum_idx)))
          slider = menu_setting_meter_fraction(e);
       if (slider >= 0.0f && slider <= 1.0f && label_width > 2 * button_height)
       {

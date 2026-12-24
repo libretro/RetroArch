@@ -16423,7 +16423,12 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
          }
          if (i == picker_tracks.track_count)
             return false;
-         if (!slider->shader_type)
+         if (!slider->shader_type
+#ifdef HAVE_OZONE
+               || (menu_st->driver_ctx == &menu_ctx_ozone &&
+                  device == MENU_POINTER_TOUCHSCREEN)
+#endif
+            )
          {
             select_row = true;
             id = slider->setting_id;
@@ -16461,7 +16466,8 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
                ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
          valid = list && slider->track_row < list->size
                && list->list[slider->track_row].type == slider->shader_type
-               && (!picker_tracks.sliding || menu_st->selection_ptr == slider->track_row);
+               /* Ozone waits for horizontal intent before moving focus. */
+               && (!picker_tracks.sliding || target_row == slider->track_row);
       }
       else
 #ifdef HAVE_AUDIOMIXER
@@ -16524,7 +16530,7 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
                && x - track->x < track->marker + track->thumb;
          if (!picker)
          {
-            if (track->shader_type && menu_st->selection_ptr != track->track_row)
+            if (track->shader_type && !select_row && menu_st->selection_ptr != track->track_row)
             {
                menu_st->selection_ptr = track->track_row;
                if (menu_st->driver_ctx->navigation_set)
