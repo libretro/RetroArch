@@ -4199,8 +4199,7 @@ static int rpng_reverse_filter_regular_iterate(
     * in place, the second row's up neighbour being the first row's
     * bytes as they decode.  Residency: total_out - restore_buf_size
     * - held is exactly the inflated, not yet unfiltered byte count on
-    * the regular path and the final Adam7 pass. Earlier passes
-    * filter only once the entire pass is resident.
+    * the regular path and all seven Adam7 passes.
     * Contiguity: the ring recycles only at whole-line boundaries, so
     * two lines are contiguous unless the second would start past the
     * ring end. */
@@ -4602,8 +4601,8 @@ static int rpng_load_image_argb_process_inflate_init(
        * unfiltered rows, with space to refill after a wrap. */
       bool delayed = can_wait && !flat
          && process->inflate_alloc && process->ring_size < process->inflate_buf_size
-         && process->ring_size >= 3 * (RPNG_INFLATE_SLICE / 2)
-         && process->pitch < RPNG_INFLATE_SLICE / 4
+         && process->ring_size >= RPNG_INFLATE_SLICE
+         && (size_t)process->pitch + 1 <= (process->ring_size - 32768) / 3
          && !rpng_unfilter_direct(&rpng->ihdr, process);
       if (bound > RPNG_INFLATE_SLICE + 1024 && !direct_ring && !single
             && (!delayed || bounded))
@@ -4940,6 +4939,23 @@ static int rpng_load_image_argb_process_output_init(
             * sizeof(uint32_t) + pad;
       process->inflate_base = end - process->ring_size;
       process->inflate_buf  = process->inflate_base;
+   }
+   /* Bounded Adam7 needs a window between passes. Lend the end of
+    * the ring allocation, leaving callback storage at its original
+    * offset. Keep at least two full-width lines for the predictor. */
+   if (rpng->ihdr.interlace && process->ring_capacity < process->inflate_buf_size
+         && process->stream_backend->define)
+   {
+      unsigned pitch;
+      rpng_pass_geom(&rpng->ihdr, rpng->ihdr.width, 1, NULL, &pitch, NULL);
+      if (process->ring_capacity >= RPNG_INFLATE_SLICE + 32768
+            && (size_t)pitch + 1 <= (process->ring_capacity - 32768) / 2)
+      {
+         process->stream_backend->set_out(process->stream,
+               process->inflate_base + process->ring_capacity - 32768, 32768);
+         if (process->stream_backend->define(process->stream, "borrow_window", 0))
+            process->ring_capacity -= 32768;
+      }
    }
    process->restore_buf_size       = 0;
    process->palette                = rpng->palette;

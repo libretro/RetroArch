@@ -1001,6 +1001,9 @@ int main(void)
 
    /* Even the first two passes wrap at this size. */
    check_image_mode(&formats[14], 1025, 1057, 4, 1);
+   /* Wide lines on both sides of the three-row history limit. */
+   check_image_mode(&formats[14], 2305, 37, 3, 1);
+   check_image_mode(&formats[14], 4097, 35, 4, 1);
 
    /* Split the zlib header before the first pixel. Exercise partial
     * input, multiple wraps and a final short fill with every filter. */

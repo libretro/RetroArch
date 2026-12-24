@@ -119,6 +119,8 @@ static bool inflate_define(void *data, const char *prop, uint32_t val)
       rinflate_extend_out(st->stream, val);
       return true;
    }
+   if (strcmp(prop, "borrow_window") == 0)
+      return rinflate_borrow_window(st->stream) != 0;
    if (strcmp(prop, "release_ring") == 0)
       return rinflate_release_ring(st->stream) != 0;
    if (strcmp(prop, "finish_in_ring") == 0)

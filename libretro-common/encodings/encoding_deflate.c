@@ -603,6 +603,7 @@ struct rinflate
    uint32_t       ld_length;   /* assembled length                          */
    int            ld_distsym;  /* decoded distance symbol                   */
    uint8_t        pending_lit; /* a literal awaiting output room            */
+   uint8_t        borrowed_window;
    int            have_pending_lit;
 
    uint32_t       adler;      /* running adler32 of the output           */
@@ -1091,6 +1092,7 @@ void *rinflate_alloc_with_tail(size_t bytes, void **tail)
    if (!s)
       return NULL;
    s->window = NULL;
+   s->borrowed_window = 0;
    if (tail)
       *tail = s + 1;
    return s;
@@ -1106,7 +1108,7 @@ void *rinflate_new(int window_bits)
 void rinflate_free(void *data)
 {
    struct rinflate *s = (struct rinflate*)data;
-   if (s)
+   if (s && !s->borrowed_window)
       free(s->window);
    free(s);
 }
@@ -1116,6 +1118,12 @@ void rinflate_reset(void *data, int window_bits)
    struct rinflate *s = (struct rinflate*)data;
    if (!s)
       return;
+
+   if (s->borrowed_window)
+   {
+      s->window = NULL;
+      s->borrowed_window = 0;
+   }
 
    /* Initialize new and reused streams alike, without clearing the
     * 32 KiB back-reference window or the Huffman tables.
@@ -1215,6 +1223,19 @@ int rinflate_use_output_history(void *data, uint32_t size)
 int rinflate_use_output_ring(void *data, uint32_t size)
 {
    return size >= 65536 && rinflate_use_output_history(data, size);
+}
+
+int rinflate_borrow_window(void *data)
+{
+   struct rinflate *s = (struct rinflate*)data;
+   if (!s || s->window || !s->out || s->out_size < 32768 || s->out_pos
+         || s->whave || s->output_ring || s->defer_window)
+      return 0;
+   s->window = s->out;
+   s->borrowed_window = 1;
+   s->out = NULL;
+   s->out_size = 0;
+   return 1;
 }
 
 int rinflate_finish_in_ring(void *data, uint32_t size)

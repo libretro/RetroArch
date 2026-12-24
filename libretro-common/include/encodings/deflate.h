@@ -105,6 +105,11 @@ int   rinflate_use_output_history(void *stream, uint32_t size);
  * The final binding may be shorter. Returns zero if unavailable. */
 int   rinflate_use_output_ring(void *stream, uint32_t size);
 
+/* Before decoding, offer the first 32 KiB of the unused output
+ * binding as history storage until reset or free. On success bind
+ * a separate output before calling rinflate_process. */
+int   rinflate_borrow_window(void *stream);
+
 /* Start a ring after previously committed output. Bind its first
  * slice with set_out, then extend through size before each wrap.
  * Existing history remains readable during the first fill. The same

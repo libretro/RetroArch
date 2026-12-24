@@ -441,6 +441,17 @@ static void check_ring_limits(uint8_t *dst)
    CHECK(z != NULL, "ring allocation");
    if (!z)
       return;
+   /* A lent window belongs to just one decode. Rebinding after reset
+    * must neither free the old storage nor retain a pointer to it. */
+   rinflate_set_out(z, dst, 32767);
+   CHECK(!rinflate_borrow_window(z), "undersized window accepted");
+   rinflate_set_out(z, dst, 32768);
+   CHECK(rinflate_borrow_window(z), "window loan rejected");
+   rinflate_set_out(z, dst + 32768, 32768);
+   CHECK(!rinflate_borrow_window(z), "second window loan accepted");
+   rinflate_reset(z, -15);
+   rinflate_set_out(z, dst + 32768, 32768);
+   CHECK(rinflate_borrow_window(z), "window retained across reset");
    /* A final stored block split after its first payload byte. */
    {
       static const uint8_t input[] = { 1, 3, 0, 252, 255, 'a', 'b', 'c' };
