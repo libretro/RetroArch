@@ -68,7 +68,7 @@
 typedef struct scan_result
 {
    char *entry_path;       /* Full path to the ROM file */
-   /* entry_label owns the block containing all three strings. */
+   /* entry_label - 1 owns the strings. Its first byte marks a shared path. */
    char *entry_label;      /* Display label (usually game name) */
    char *db_crc;           /* CRC or serial identifier */
    char *db_name;          /* Database/playlist name (e.g., "Sega - Genesis.lpl") */
@@ -108,32 +108,39 @@ static bool scan_results_ensure_capacity(scan_results_t *sr)
    return true;
 }
 
-/* Takes ownership of entry_path, including on failure. M3U processing
- * can drop a path separately, but the other strings live together. */
-static bool scan_results_add_owned_path(scan_results_t *sr,
-   char *entry_path, const char *entry_label,
+/* Copy borrowed paths into the metadata block, or take ownership of an
+ * existing path, including on failure. A header byte records ownership
+ * so M3U processing can discard paths before freeing result metadata. */
+static bool scan_results_add_internal(scan_results_t *sr,
+   char *entry_path, bool copy_path, const char *entry_label,
    const char *db_crc, const char *db_name)
 {
    scan_result_t *result;
    size_t label_len = strlen(entry_label) + 1;
    size_t crc_len   = strlen(db_crc) + 1;
    size_t name_len  = strlen(db_name) + 1;
+   size_t path_len = copy_path && entry_path ? strlen(entry_path) + 1 : 0;
    char *metadata;
 
    if (   !entry_path
        || label_len > (size_t)-1 - crc_len
        || label_len + crc_len > (size_t)-1 - name_len
+       || label_len + crc_len + name_len >= (size_t)-1 - path_len
        || !scan_results_ensure_capacity(sr)
-       || !(metadata = (char*)malloc(label_len + crc_len + name_len)))
+       || !(metadata = (char*)malloc(1 + label_len + crc_len + name_len + path_len)))
    {
-      free(entry_path);
+      if (!copy_path)
+         free(entry_path);
       return false;
    }
 
    result              = &sr->results[sr->count];
-   result->entry_path  = entry_path;
-   result->entry_label = metadata;
-   result->db_crc      = metadata + label_len;
+   metadata[0] = copy_path;
+   result->entry_path  = copy_path ? metadata + 1 + label_len + crc_len + name_len : entry_path;
+   if (copy_path)
+      memcpy(result->entry_path, entry_path, path_len);
+   result->entry_label = metadata + 1;
+   result->db_crc      = result->entry_label + label_len;
    result->db_name     = result->db_crc + crc_len;
    memcpy(result->entry_label, entry_label, label_len);
    memcpy(result->db_crc, db_crc, crc_len);
@@ -146,11 +153,25 @@ static bool scan_results_add_owned_path(scan_results_t *sr,
    return true;
 }
 
+static bool scan_results_add_owned_path(scan_results_t *sr,
+   char *entry_path, const char *entry_label,
+   const char *db_crc, const char *db_name)
+{
+   return scan_results_add_internal(sr, entry_path, false, entry_label, db_crc, db_name);
+}
+
+static void scan_result_drop_path(scan_result_t *result)
+{
+   if (!result->entry_label[-1])
+      free(result->entry_path);
+   result->entry_path = NULL;
+}
+
 static bool scan_results_add(scan_results_t *sr,
    const char *entry_path, const char *entry_label,
    const char *db_crc, const char *db_name)
 {
-   return scan_results_add_owned_path(sr, strdup(entry_path), entry_label,
+   return scan_results_add_internal(sr, (char*)entry_path, true, entry_label,
          db_crc, db_name);
 }
 
@@ -169,8 +190,8 @@ static void scan_results_free(scan_results_t *sr)
    size_t i;
    for (i = 0; i < sr->count; i++)
    {
-      free(sr->results[i].entry_path);
-      free(sr->results[i].entry_label);
+      scan_result_drop_path(&sr->results[i]);
+      free(sr->results[i].entry_label - 1);
    }
    if (sr->results)
       free(sr->results);
@@ -1304,8 +1325,7 @@ static void task_database_iterate_m3u(
             /* and compacting the array later */
             if (result->entry_path)
             {
-               free(result->entry_path);
-               result->entry_path = NULL;
+               scan_result_drop_path(result);
             }
          }
       }
@@ -1323,8 +1343,7 @@ static void task_database_iterate_m3u(
       if (own && (   *_db->task_config->playlist_file
                   || string_is_equal(own->db_name, first_matched_db)))
       {
-         free(own->entry_path);
-         own->entry_path = NULL;
+         scan_result_drop_path(own);
       }
       if (!scan_results_add(&_db->scan_results, m3u_path, collapsed_title,
                             first_matched_crc, first_matched_db))
@@ -1353,7 +1372,7 @@ static void task_database_iterate_m3u(
             write_idx++;
          }
          else
-            free(_db->scan_results.results[i].entry_label);
+            free(_db->scan_results.results[i].entry_label - 1);
       }
       _db->scan_results.count = write_idx;
    }
