@@ -9159,7 +9159,7 @@ static BOOL metal_main_view_build_pass(metal_main_view_t *view, unsigned i,
          }
          if (!(lent
                ? slang_process_lent(shader, lent, i, RARCH_SHADER_METAL,
-                  20000, &semantics_map, sem)
+                  metal_msl_version(), &semantics_map, sem)
                : slang_process(owned, i, RARCH_SHADER_METAL, metal_msl_version(),
                   &semantics_map, sem)))
             return NO;
