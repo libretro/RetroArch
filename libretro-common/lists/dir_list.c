@@ -272,7 +272,14 @@ static INLINE char *dir_listing_add_name(struct dir_listing *list,
       if (bytes <= len)
          bytes = len + 1;
       if (!(block = (struct dir_listing_block*)malloc(sizeof(*block) + bytes)))
-         return NULL;
+      {
+         size_t fallback = len < 4096 ? 4096 : len + 1;
+         if (bytes <= fallback)
+            return NULL;
+         bytes = fallback;
+         if (!(block = (struct dir_listing_block*)malloc(sizeof(*block) + bytes)))
+            return NULL;
+      }
       block->next     = list->blocks;
       list->blocks    = block;
       list->next_name = (char*)(block + 1);
