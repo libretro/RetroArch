@@ -3208,17 +3208,18 @@ static bool metal_readback_wait_hdr(void *handle, uint16_t *rgb,
 
    if (!src)
       return false;
-   for (y = 0; y < height; y++, src += pitch, rgb += (size_t)width * 3)
-   {
-      if (read->scrgb)
-         hdr_readback_row_half(rgb, (const uint16_t *)src, width, &light);
-      else
-         hdr_readback_row_pq10(rgb, (const uint32_t *)src, width, false, &light);
-   }
    if (read->scrgb)
+   {
+      hdr_readback_half_rect(rgb, src, pitch, width, height, false, &light);
       hdr_readback_meta_scrgb(meta, &light, width, height);
+   }
    else
+   {
+      for (y = 0; y < height; y++)
+         hdr_readback_row_pq10(rgb + (size_t)y * width * 3,
+               (const uint32_t *)(src + y * pitch), width, false, &light);
       hdr_readback_meta_hdr10(meta, &light, width, height);
+   }
    return true;
 }
 #endif
@@ -3451,19 +3452,24 @@ static bool metal_context_read_viewport_hdr(metal_context_t *context,
             scrgb ? 8 : 4, &pitch);
       if (!src)
          return false;
-      if (rect.size.width != width || rect.size.height != height)
-         memset(buffer, 0, stride * height * sizeof(*buffer));
-      for (y = 0; y < rect.size.height; y++, src += pitch)
+      if (scrgb && rect.size.width == width && rect.size.height == height)
+         hdr_readback_half_rect(buffer, src, pitch, width, height, true, &light);
+      else
       {
-         uint16_t *dst = buffer
-            + (height - 1 - VIDEO_SCALE_H(at) - y) * stride
-            + VIDEO_SCALE_W(at) * 3;
-         if (scrgb)
-            hdr_readback_row_half(dst, (const uint16_t *)src,
-                  (unsigned)rect.size.width, &light);
-         else
-            hdr_readback_row_pq10(dst, (const uint32_t *)src,
-                  (unsigned)rect.size.width, false, &light);
+         if (rect.size.width != width || rect.size.height != height)
+            memset(buffer, 0, stride * height * sizeof(*buffer));
+         for (y = 0; y < rect.size.height; y++, src += pitch)
+         {
+            uint16_t *dst = buffer
+               + (height - 1 - VIDEO_SCALE_H(at) - y) * stride
+               + VIDEO_SCALE_W(at) * 3;
+            if (scrgb)
+               hdr_readback_row_half(dst, (const uint16_t *)src,
+                     (unsigned)rect.size.width, &light);
+            else
+               hdr_readback_row_pq10(dst, (const uint32_t *)src,
+                     (unsigned)rect.size.width, false, &light);
+         }
       }
       RARCH_STRUCT_ASSIGN(context->read_buffer, nil);
    }

@@ -108,6 +108,56 @@ void hdr_readback_row_half(uint16_t *dst, const uint16_t *src,
    }
 }
 
+void hdr_readback_half_rect(uint16_t *dst, const uint8_t *src, size_t pitch,
+      unsigned width, unsigned height, bool flip, hdr_readback_light_t *light)
+{
+   size_t stride = (size_t)width * 3;
+   unsigned y = 0;
+   if (!width || !height)
+      return;
+
+   /* Borrow whole rows that will be written last. Each binary16 code
+    * needs one RGB48 component. Keep small captures on the row path. */
+   if ((size_t)width * height >= 512 * 1024 && height > 1)
+   {
+      unsigned rows = height - (unsigned)(1 + 65535 / stride);
+      uint16_t *table = flip ? dst : dst + rows * stride;
+      unsigned i;
+      /* Negative values and NaNs are black. At 125 scRGB units
+       * (binary16 0x57d0) brightness saturates at 10000 nits. */
+      for (i = 0; i < 0x57d0; i++)
+         table[i] = hdr_readback_pq16(hdr_readback_scrgb_nits(
+                  retro_half_to_float((uint16_t)i)));
+      memset(table + 0x57d0, 0xff, (0x7c01 - 0x57d0) * sizeof(*table));
+      memset(table + 0x7c01, 0, (65536 - 0x7c01) * sizeof(*table));
+
+      for (; y < rows; y++)
+      {
+         const uint16_t *p = (const uint16_t*)(src + y * pitch);
+         uint16_t *out = dst + (flip ? height - 1 - y : y) * stride;
+         unsigned x;
+         for (x = 0; x < width; x++, p += 4, out += 3)
+         {
+            /* Positive half codes sort in brightness order. */
+            unsigned peak = p[0] <= 0x7c00 ? p[0] : 0;
+            float level;
+            if (p[1] <= 0x7c00 && p[1] > peak) peak = p[1];
+            if (p[2] <= 0x7c00 && p[2] > peak) peak = p[2];
+            level = hdr_readback_scrgb_nits(retro_half_to_float((uint16_t)peak));
+            if (level > light->max)
+               light->max = level;
+            light->sum += level;
+            out[0] = table[p[0]];
+            out[1] = table[p[1]];
+            out[2] = table[p[2]];
+         }
+      }
+   }
+   for (; y < height; y++)
+      hdr_readback_row_half(dst + (flip ? height - 1 - y : y) * stride,
+            (const uint16_t*)(src + y * pitch), width, light);
+}
+
 void hdr_readback_row_float(uint16_t *dst, const float *src,
       unsigned width, hdr_readback_light_t *light)
 {

@@ -16,6 +16,7 @@
 #ifndef __HDR_READBACK_H
 #define __HDR_READBACK_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include <retro_common_api.h>
 #include <boolean.h>
@@ -38,6 +39,9 @@ typedef struct
 /* scRGB: RGBA, linear Rec.709, 1.0 is 80 nits */
 void hdr_readback_row_half(uint16_t *dst, const uint16_t *src,
       unsigned width, hdr_readback_light_t *light);
+/* Pitched RGBA16F to tightly packed RGB48. Flip reverses output rows. */
+void hdr_readback_half_rect(uint16_t *dst, const uint8_t *src, size_t pitch,
+      unsigned width, unsigned height, bool flip, hdr_readback_light_t *light);
 void hdr_readback_row_float(uint16_t *dst, const float *src,
       unsigned width, hdr_readback_light_t *light);
 

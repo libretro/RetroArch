@@ -93,6 +93,45 @@ static void test_runs(void)
          && single.max == floats.max, "float runs with varying alpha");
 }
 
+static void test_half_rect(unsigned w, unsigned h)
+{
+   size_t pitch = (size_t)w * 4 + 8;
+   size_t bytes = (size_t)w * h * 6;
+   uint16_t *src = (uint16_t*)malloc(h * pitch * sizeof(*src));
+   uint16_t *dst = (uint16_t*)malloc(bytes);
+   uint16_t *ref = (uint16_t*)malloc(bytes);
+   unsigned x, y, flip;
+   CHECK(src && dst && ref, "half rectangle allocation");
+   if (src && dst && ref)
+   {
+      for (y = 0; y < h; y++)
+         for (x = 0; x < w; x++)
+         {
+            uint16_t *p = src + y * pitch + x * 4;
+            unsigned i = y * w + x;
+            p[0] = (uint16_t)i;
+            p[1] = (uint16_t)(i * 13);
+            p[2] = (uint16_t)(i * 37);
+            p[3] = 0;
+         }
+      for (flip = 0; flip < 2; flip++)
+      {
+         hdr_readback_light_t single = {0}, batch = {0};
+         for (y = 0; y < h; y++)
+            hdr_readback_row_half(ref + (flip ? h - 1 - y : y) * w * 3,
+                  src + y * pitch, w, &single);
+         hdr_readback_half_rect(dst, (const uint8_t*)src, pitch * sizeof(*src),
+               w, h, flip != 0, &batch);
+         CHECK(!memcmp(dst, ref, bytes), "half rectangle pixels");
+         CHECK(single.sum == batch.sum && single.max == batch.max,
+               "half rectangle brightness");
+      }
+   }
+   free(src);
+   free(dst);
+   free(ref);
+}
+
 int main(void)
 {
    hdr_readback_light_t light;
@@ -103,6 +142,9 @@ int main(void)
    float value[4];
 
    test_runs();
+   test_half_rect(257, 13);
+   test_half_rect(1024, 512);
+   test_half_rect(1031, 517);
    for (i = 1; i <= 19; i++)
    {
       test_rect(1, i, 0);

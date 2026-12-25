@@ -24529,20 +24529,14 @@ static bool vulkan_read_viewport_hdr(void *data, uint16_t *buffer,
        * A2B10G10R10, R in A2R10G10B10. */
       bool red_high = staging->format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
 
-      /* Bottom-up: start at the last output row and walk backwards, reading
-       * the (top-down) staging rows forwards - mirrors vulkan_read_viewport. */
-      buffer += (size_t)3 * (vp_height - 1) * vp_width;
-
-      for (y = 0; y < (int)vp_height; y++,
-            src += staging->stride, buffer -= 3 * vp_width)
-      {
-         if (is_scrgb)
-            hdr_readback_row_half(buffer, (const uint16_t*)src, vp_width,
-                  &light);
-         else
-            hdr_readback_row_pq10(buffer, (const uint32_t*)src, vp_width,
-                  red_high, &light);
-      }
+      if (is_scrgb)
+         hdr_readback_half_rect(buffer, src, staging->stride, vp_width,
+               vp_height, true, &light);
+      else
+         for (y = 0; y < (int)vp_height; y++)
+            hdr_readback_row_pq10(buffer + (size_t)3 * (vp_height - 1 - y) * vp_width,
+                  (const uint32_t*)(src + (size_t)y * staging->stride),
+                  vp_width, red_high, &light);
 
       /* Stash the derived light levels so the metadata block below (outside
        * this scope) can write the cLLI chunk. */
