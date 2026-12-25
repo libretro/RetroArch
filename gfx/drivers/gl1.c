@@ -1745,6 +1745,12 @@ static void *gl1_init(const video_info_t *video)
    gl1->coords.lut_tex_coord  = gl1_tex_coords;
    gl1->coords.vertices       = 4;
 
+   /* With threaded video, what is asked for before the first frame is
+    * drawn (a screenshot) gets the viewport from here. */
+   if (video->force_aspect)
+      gl1->flags             |= GL1_FLAG_KEEP_ASPECT;
+   gl1_set_viewport(gl1, gl1->vp.full_dims, false, true);
+
 #ifdef GL1_VIEWS
    gl1_views_publish(gl1);
    /* Read before the first frame */
