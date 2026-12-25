@@ -1221,6 +1221,20 @@ typedef struct video_frame_memory
    retro_atomic_int_t *cache_exposed;
 } video_frame_memory_t;
 
+/* A frame on its way back from the GPU (read_viewport_begin). It holds
+ * all it needs: the driver may draw on, or be gone, before it is read. */
+typedef struct video_readback
+{
+   void *handle;
+   /* Any thread, and may block until the GPU is there: the pixels, 32-bit
+    * B,G,R,X rows from the top, @pitch bytes each. They stay the driver's,
+    * and good until release(). NULL when the read failed. */
+   const void *(*wait)(void *handle, size_t *pitch);
+   /* Any thread, once, whether or not it was waited for */
+   void (*release)(void *handle);
+   unsigned dims;                /* VIDEO_SCALE_PACK, of what is visible */
+} video_readback_t;
+
 typedef struct video_poke_interface
 {
    uint32_t (*get_flags)(void *data);
@@ -1576,9 +1590,18 @@ typedef struct video_poke_interface
     * cannot tell. A driver whose reports arrive late or several at a
     * time has this: two reports are then this many frames apart, where
     * without it they are taken as one frame apart. Read right after
-    * get_last_present_time(), on its thread. Placed last, so drivers
-    * using positional initializers leave it NULL. */
+    * get_last_present_time(), on its thread. */
    uint32_t (*get_last_present_frame)(void *data);
+
+   /* A screenshot that does not hold up its caller: draws the cached
+    * frame, as read_viewport does, and sets the visible part of the
+    * viewport on its way into @rb, which waits for it later. The caller
+    * releases it. False when nothing was begun; read_viewport is the way
+    * then. A driver with this draws in read_viewport and
+    * read_viewport_hdr too: a screenshot does not draw ahead of them.
+    * Placed last, so drivers using positional initializers leave it
+    * NULL. */
+   bool (*read_viewport_begin)(void *data, video_readback_t *rb);
 } video_poke_interface_t;
 
 /* dims is the frame's size, VIDEO_SCALE_PACK'd; msg is for showing a

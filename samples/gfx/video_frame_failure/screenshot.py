@@ -33,11 +33,12 @@ typedef struct { unsigned rotation; } rarch_system_info_t;
 typedef struct { rarch_system_info_t system; } runloop_state_t;
 typedef void (*retro_task_callback_t)(void*, void*, void*, const char*);
 struct rpng_hdr_metadata;
+typedef struct video_readback video_readback_t;
 static runloop_state_t runloop;
 static runloop_state_t *runloop_state_get_ptr(void) { return &runloop; }
 static void video_driver_cached_frame_read(void*, void (*)(void*, const void*, unsigned, size_t));
 static bool screenshot_dump(const char*, const char*, const void*, unsigned, int,
-      bool, void*, bool, uint32_t, bool, bool, unsigned,
+      bool, void*, const video_readback_t*, bool, uint32_t, bool, bool, unsigned,
       const struct rpng_hdr_metadata*, unsigned, bool, retro_task_callback_t, void*);
 static void *snapshot_malloc(size_t);
 static void *snapshot_calloc(size_t, size_t);
@@ -109,12 +110,14 @@ static void video_driver_cached_frame_read(void *ud,
    if (poison && input) memset(input, 0xee, input_size);
 }
 static bool screenshot_dump(const char *dir, const char *name, const void *frame,
-      unsigned dims, int pitch, bool bgr, void *userbuf, bool savestate,
+      unsigned dims, int pitch, bool bgr, void *userbuf,
+      const video_readback_t *readback, bool savestate,
       uint32_t flags, bool fullpath, bool threaded, unsigned fmt,
       const struct rpng_hdr_metadata *hdr, unsigned frame_max, bool want_image,
       retro_task_callback_t cb, void *ud)
 {
    dump_calls++;
+   CHECK(!readback, "snapshot is not the GPU's");
    CHECK(threaded, "snapshot lost deferred-task flag");
    CHECK(frame == (uint8_t*)userbuf + (VIDEO_SCALE_H(dims) - 1) * (size_t)-pitch,
          "snapshot does not point at its last row");

@@ -30,6 +30,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <file/file_path.h>
+#include <streams/file_stream.h>
+#include <streams/image_texture_file.h>
 
 #include <boolean.h>
 
@@ -17298,6 +17300,211 @@ static void lane_record_game_only(bool full_read_has_ui)
       fprintf(stderr, "[pass] record game only lane\n");
 }
 
+/* A screenshot whose frame is still with the GPU when it is asked for: the
+ * task waits for it, encodes it out of the memory it is lent, rows of any
+ * pitch, and lets go of it once. */
+#define SBLANE_W     64
+#define SBLANE_H     40
+#define SBLANE_PITCH 300
+static uint8_t sblane_px[SBLANE_PITCH * SBLANE_H];
+static uintptr_t sblane_asker;
+static unsigned sblane_begun, sblane_waited, sblane_released, sblane_told;
+static bool sblane_fails, sblane_wait_on_asker, sblane_told_ok;
+
+static const void *sblane_wait(void *handle, size_t *pitch)
+{
+   sblane_waited++;
+   if (sthread_get_current_thread_id() == sblane_asker)
+      sblane_wait_on_asker = true;
+   *pitch = SBLANE_PITCH;
+   return sblane_fails ? NULL : handle;
+}
+
+static void sblane_release(void *handle)
+{
+   if (handle == sblane_px)
+      sblane_released++;
+}
+
+static bool sblane_begin(void *data, video_readback_t *rb)
+{
+   (void)data;
+   rb->handle  = sblane_px;
+   rb->wait    = sblane_wait;
+   rb->release = sblane_release;
+   rb->dims    = VIDEO_SCALE_PACK(SBLANE_W, SBLANE_H);
+   sblane_begun++;
+   return true;
+}
+
+static void sblane_done(retro_task_t *task, void *task_data,
+      void *user_data, const char *error)
+{
+   (void)task;
+   (void)task_data;
+   (void)user_data;
+   sblane_told_ok = !error;
+   sblane_told++;
+}
+
+static void screenshot_begin_once(bool fails)
+{
+   char path[256];
+   struct texture_image image;
+   unsigned x, y, i, asked, bad = 0;
+   snprintf(path, sizeof(path), "/tmp/harness_shot_%ld.png", (long)getpid());
+   filestream_delete(path);
+   sblane_fails = fails;
+   sblane_begun = sblane_waited = sblane_released = sblane_told = 0;
+   sblane_wait_on_asker = false;
+   CHECK(take_screenshot_notify(NULL, path, false, false, true, true, false,
+            sblane_done, NULL), "screenshot lane: refused");
+   asked = sblane_begun;
+   for (i = 0; i < 600 && !sblane_told; i++)
+   {
+      run_frames(1);
+      task_queue_check();
+      if (!sblane_told)
+         retro_sleep(1);
+   }
+   run_frames(4);
+   CHECK(asked == 1 && sblane_told == 1 && sblane_waited == 1
+         && sblane_released == 1 && !sblane_wait_on_asker,
+         "screenshot lane: begun %u, told %u, waited %u%s, released %u",
+         asked, sblane_told, sblane_waited,
+         sblane_wait_on_asker ? " on the asking thread" : "",
+         sblane_released);
+   CHECK(sblane_told_ok == !fails, "screenshot lane: said it %s",
+         sblane_told_ok ? "worked" : "failed");
+   memset(&image, 0, sizeof(image));
+   image.supports_rgba = false;
+   if (fails)
+      CHECK(!path_is_valid(path), "screenshot lane: a failed read left a file");
+   else if (!image_texture_load(&image, path))
+      CHECK(false, "screenshot lane: no picture at %s", path);
+   else
+   {
+      CHECK(image.width == SBLANE_W && image.height == SBLANE_H,
+            "screenshot lane: %ux%u", image.width, image.height);
+      if (image.width == SBLANE_W && image.height == SBLANE_H)
+         for (y = 0; y < SBLANE_H; y++)
+            for (x = 0; x < SBLANE_W; x++)
+            {
+               const uint8_t *p = sblane_px + y * SBLANE_PITCH + x * 4;
+               if ((image.pixels[y * SBLANE_W + x] & 0xffffff)
+                     != (uint32_t)(p[2] << 16 | p[1] << 8 | p[0]))
+                  bad++;
+            }
+      CHECK(!bad, "screenshot lane: %u pixels are not the frame's", bad);
+      image_texture_free(&image);
+   }
+   filestream_delete(path);
+}
+
+/* The driver's own, against what read_viewport gives of the same frame */
+static void screenshot_begin_real(bool threaded)
+{
+   struct video_viewport vp;
+   video_readback_t rb;
+   size_t pitch                   = 0;
+   unsigned x, y, w, h, bad       = 0;
+   uint8_t *buf                   = NULL;
+   const uint8_t *px              = NULL;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   set_threaded_via_setting(threaded);
+   run_frames(4);
+   expect_wrapper(threaded, "screenshot lane");
+   video_st = video_state_get_ptr();
+   command_event(CMD_EVENT_PAUSE, NULL);
+   run_frames(2);
+   memset(&vp, 0, sizeof(vp));
+   memset(&rb, 0, sizeof(rb));
+   video_driver_get_viewport_info(&vp);
+   w = VIDEO_SCALE_W(vp.dims);
+   h = VIDEO_SCALE_H(vp.dims);
+   if (     (buf = (uint8_t*)malloc((size_t)w * h * 3))
+         && video_st->current_video->read_viewport(video_st->data, buf, false))
+   {
+      bool begun = video_st->poke->read_viewport_begin(video_st->data, &rb);
+      CHECK(begun, "screenshot lane: the driver began no read");
+      if (begun)
+      {
+         /* It is not of the driver's frames any more */
+         run_frames(4);
+         px = (const uint8_t*)rb.wait(rb.handle, &pitch);
+         CHECK(px && rb.dims == vp.dims, "screenshot lane: read %ux%u of %ux%u",
+               VIDEO_SCALE_W(rb.dims), VIDEO_SCALE_H(rb.dims), w, h);
+         if (px && rb.dims == vp.dims)
+            for (y = 0; y < h; y++)
+               for (x = 0; x < w; x++)
+                  if (memcmp(px + y * pitch + x * 4,
+                           buf + ((size_t)(h - 1 - y) * w + x) * 3, 3))
+                     bad++;
+         CHECK(!bad, "screenshot lane (%s): %u pixels differ from "
+               "read_viewport's", threaded ? "threaded" : "unthreaded", bad);
+         rb.release(rb.handle);
+      }
+   }
+   else
+      CHECK(false, "screenshot lane: read_viewport failed");
+   free(buf);
+   command_event(CMD_EVENT_UNPAUSE, NULL);
+   run_frames(2);
+}
+
+static void lane_screenshot_begin(void)
+{
+   static video_poke_interface_t poke;
+   unsigned i, had                     = failures;
+   settings_t *settings                = config_get_ptr();
+   video_driver_state_t *video_st      = video_state_get_ptr();
+   const video_poke_interface_t *saved = NULL;
+   bool saved_gpu                      = settings->bools.video_gpu_screenshot;
+   bool saved_tasks                    = task_queue_is_threaded();
+
+   set_threaded_via_setting(false);
+   run_frames(4);
+   if (menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   video_st = video_state_get_ptr();
+   saved    = video_st->poke;
+   if (!saved || !video_st->current_video->read_viewport)
+   {
+      fprintf(stderr, "[skip] screenshot lane (no readback)\n");
+      return;
+   }
+   for (i = 0; i < sizeof(sblane_px); i++)
+      sblane_px[i] = (uint8_t)(i * 7 + (i >> 8) * 13);
+   poke                     = *saved;
+   poke.read_viewport_begin = sblane_begin;
+   video_st->poke           = &poke;
+   settings->bools.video_gpu_screenshot = true;
+   sblane_asker             = sthread_get_current_thread_id();
+   task_queue_set_threaded();
+   task_queue_check();
+   CHECK(task_queue_is_threaded(), "screenshot lane: tasks have no thread");
+   screenshot_begin_once(false);
+   screenshot_begin_once(true);
+   if (!saved_tasks)
+   {
+      task_queue_unset_threaded();
+      task_queue_check();
+   }
+   settings->bools.video_gpu_screenshot = saved_gpu;
+   video_st->poke           = saved;
+
+   if (saved->read_viewport_begin)
+   {
+      screenshot_begin_real(false);
+      screenshot_begin_real(true);
+      set_threaded_via_setting(false);
+      run_frames(2);
+   }
+   if (failures == had)
+      fprintf(stderr, "[pass] screenshot lane%s\n", saved->read_viewport_begin
+            ? ", the driver's own too" : "");
+}
+
 static void lane_gpu_readback(void)
 {
    unsigned had = failures;
@@ -21592,6 +21799,11 @@ int main(int argc, char *argv[])
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "metal")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d12")))
       lane_gpu_readback();
+   if (     real_driver()
+         && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "metal")))
+      lane_screenshot_begin();
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "metal")))

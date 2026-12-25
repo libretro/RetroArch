@@ -3170,6 +3170,87 @@ static bool metal_context_read_back_buffer(metal_context_t *context,
    return true;
 }
 
+/* A screenshot under way: the rows it is copied into and what copies them */
+typedef struct
+{
+   __unsafe_unretained id<MTLBuffer> pixels;
+   __unsafe_unretained id<MTLCommandBuffer> copy;
+   NSUInteger pitch;
+} metal_readback_t;
+
+static const void *metal_readback_wait(void *handle, size_t *pitch)
+{
+   metal_readback_t *read = (metal_readback_t *)handle;
+   @autoreleasepool
+   {
+      [read->copy waitUntilCompleted];
+      if (read->copy.status != MTLCommandBufferStatusCompleted)
+         return NULL;
+      *pitch = read->pitch;
+      return read->pixels.contents;
+   }
+}
+
+static void metal_readback_release(void *handle)
+{
+   metal_readback_t *read = (metal_readback_t *)handle;
+   @autoreleasepool
+   {
+      RARCH_STRUCT_ASSIGN(read->copy, nil);
+      RARCH_STRUCT_ASSIGN(read->pixels, nil);
+   }
+   free(read);
+}
+
+/* What the screen shows of the viewport in the frame just drawn, copied by
+ * the GPU into memory of the screenshot's own. Nothing waits here. */
+static bool metal_context_read_begin(metal_context_t *context,
+      video_readback_t *rb)
+{
+   id<MTLTexture> texture = context->back_buffer;
+   id<MTLCommandBuffer> cb;
+   id<MTLBlitCommandEncoder> bce;
+   metal_readback_t *read;
+   MTLRegion rect;
+   unsigned at;
+
+   if (     !context->capture_enabled || !texture
+         || !metal_context_visible_rect(context, texture, &rect, &at)
+         || !(cb = [context->command_queue commandBuffer]))
+      return false;
+#if METAL_HDR_AVAILABLE
+   if (context->hdr_enabled)
+      texture = metal_context_tonemap(context, texture, cb);
+#endif
+   if (     !texture || texture.pixelFormat != MTLPixelFormatBGRA8Unorm
+         || !(read = (metal_readback_t *)calloc(1, sizeof(*read))))
+      return false;
+   read->pitch = rect.size.width * 4;
+   RARCH_STRUCT_ASSIGN(read->pixels, RARCH_AUTORELEASE_R(
+            [context->device newBufferWithLength:read->pitch * rect.size.height
+                                 options:MTLResourceStorageModeShared]));
+   if (!read->pixels)
+   {
+      metal_readback_release(read);
+      return false;
+   }
+   RARCH_STRUCT_ASSIGN(read->copy, cb);
+   bce = [cb blitCommandEncoder];
+   [bce copyFromTexture:texture sourceSlice:0 sourceLevel:0
+           sourceOrigin:rect.origin sourceSize:rect.size toBuffer:read->pixels
+      destinationOffset:0 destinationBytesPerRow:read->pitch
+      destinationBytesPerImage:read->pitch * rect.size.height];
+   [bce endEncoding];
+   [cb commit];
+
+   rb->handle  = read;
+   rb->wait    = metal_readback_wait;
+   rb->release = metal_readback_release;
+   rb->dims    = VIDEO_SCALE_PACK((unsigned)rect.size.width,
+         (unsigned)rect.size.height);
+   return true;
+}
+
 /* A command buffer holds what it copies into until it is done */
 static void metal_context_record_free(metal_context_t *context)
 {
@@ -7906,6 +7987,24 @@ static bool metal_main_view_read_viewport(metal_main_view_t *view,
    return res;
 }
 
+static bool metal_main_view_read_viewport_begin(metal_main_view_t *view,
+      video_readback_t *rb)
+{
+   bool res;
+   bool enabled = view->context->capture_enabled;
+   if (!enabled)
+      metal_context_set_capture_enabled(view->context, YES);
+
+   video_driver_cached_frame();
+
+   res = metal_context_read_begin(view->context, rb);
+
+   if (!enabled)
+      metal_context_set_capture_enabled(view->context, NO);
+
+   return res;
+}
+
 static bool metal_main_view_read_viewport_hdr(metal_main_view_t *view,
       uint16_t *buffer, struct rpng_hdr_metadata *meta)
 {
@@ -10099,6 +10198,15 @@ static bool metal_read_viewport(void *data, uint8_t *buffer, bool is_idle)
    }
 }
 
+static bool metal_read_viewport_begin(void *data, video_readback_t *rb)
+{
+   @autoreleasepool
+   {
+      MetalDriver *md = (__bridge MetalDriver *)data;
+      return md && metal_main_view_read_viewport_begin(md.frameView, rb);
+   }
+}
+
 /* A recording's frames, from the video thread with threaded video */
 static bool metal_record_read(void *data, uint8_t *buffer, bool bgrx,
       bool *bottom_up)
@@ -11220,7 +11328,20 @@ static const video_poke_interface_t metal_poke_interface = {
    metal_import_texture,
    NULL, /* get_last_present_sync */
    metal_record_read,
-   metal_import_movie_frame
+   metal_import_movie_frame,
+   NULL, /* get_menu_framebuffer */
+   NULL, /* menu_mem_alloc */
+   0,    /* menu_mem_pitch_align */
+   false, /* texture_lend_per_write */
+   NULL, /* driver_pacing_set */
+   NULL, /* driver_pacing_wait */
+   NULL, /* driver_pacing_mark */
+   NULL, /* prepare_import_texture */
+   NULL, /* frame_mem_map */
+   NULL, /* present_immediate */
+   NULL, /* hw_context_destroyed */
+   NULL, /* get_last_present_frame */
+   metal_read_viewport_begin
 };
 
 static void metal_get_poke_interface(void *data,

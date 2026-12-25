@@ -184,6 +184,58 @@ static void check(metal_context_t *ctx, int ox, int oy, int w, int h)
    assert(!ctx->read_buffer);
 }
 
+/* A screenshot that is not waited for where it is asked for: what of the
+ * viewport is on the screen, from the top, there after everything it was
+ * read with is gone */
+static void check_begin(metal_context_t *ctx, int ox, int oy, int w, int h)
+{
+   int left = ox > 0 ? ox : 0, top = oy > 0 ? oy : 0;
+   int right = ox + w < 5 ? ox + w : 5, bottom = oy + h < 3 ? oy + h : 3;
+   video_readback_t rb = {0}, second = {0};
+   const uint8_t *px;
+   size_t pitch = 0;
+   ctx->viewport.pos  = VIDEO_POS_PACK(ox, oy);
+   ctx->viewport.dims = VIDEO_SCALE_PACK(w, h);
+   waits = calls = 0;
+   @autoreleasepool
+   {
+      if (right <= left || bottom <= top)
+      {
+         assert(!metal_context_read_begin(ctx, &rb) && !rb.handle && !calls);
+         return;
+      }
+      assert(metal_context_read_begin(ctx, &rb));
+      assert(metal_context_read_begin(ctx, &second));
+   }
+   assert(calls == 2 && !waits && !ctx->read_buffer);
+   second.release(second.handle); /* never waited for */
+   assert(!waits && rb.dims == VIDEO_SCALE_PACK(right - left, bottom - top));
+   px = rb.wait(rb.handle, &pitch);
+   assert(px && waits == 1 && pitch >= (size_t)(right - left) * 4);
+   for (int y = top; y < bottom; y++)
+      for (int x = left; x < right; x++)
+      {
+         uint8_t expected[4];
+         pixel(expected, x, y, 0);
+         assert(!memcmp(px + (y - top) * pitch + (x - left) * 4, expected, 4));
+      }
+   rb.release(rb.handle);
+   @autoreleasepool
+   {
+      none_left = 1;
+      assert(!metal_context_read_begin(ctx, &rb));
+      none_left = 0;
+      ctx->capture_enabled = false;
+      assert(!metal_context_read_begin(ctx, &rb));
+      ctx->capture_enabled = true;
+      fails = true;
+      assert(metal_context_read_begin(ctx, &rb));
+      assert(!rb.wait(rb.handle, &pitch));
+      rb.release(rb.handle);
+      fails = false;
+   }
+}
+
 static Frame *drawn(metal_context_t *ctx, unsigned number)
 {
    Frame *f = [[Frame new] autorelease];
@@ -291,6 +343,7 @@ int main(void)
       for (unsigned i = 0; i < sizeof(views) / sizeof(views[0]); i++)
       {
          check(ctx, views[i][0], views[i][1], views[i][2], views[i][3]);
+         check_begin(ctx, views[i][0], views[i][1], views[i][2], views[i][3]);
          check_recording(ctx, views[i][0], views[i][1], views[i][2], views[i][3]);
       }
       {

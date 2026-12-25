@@ -7213,6 +7213,32 @@ static unsigned thread_get_swap_interval_cap(void *data)
    return 0;
 }
 
+typedef struct
+{
+   thread_video_t   *thr;
+   video_readback_t *rb;
+} thread_readback_t;
+
+static uintptr_t thread_readback_begin(void *data)
+{
+   thread_readback_t *cmd = (thread_readback_t*)data;
+   thread_video_t *thr    = cmd->thr;
+   return thr->driver_data
+      && thr->poke->read_viewport_begin(thr->driver_data, cmd->rb);
+}
+
+/* Waits for the video thread to draw the frame, not for the GPU */
+static bool thread_read_viewport_begin(void *data, video_readback_t *rb)
+{
+   thread_readback_t cmd;
+   thread_video_t *thr = (thread_video_t*)data;
+   if (!thr || !thr->poke || !thr->poke->read_viewport_begin)
+      return false;
+   cmd.thr = thr;
+   cmd.rb  = rb;
+   return video_thread_run_blocking(thread_readback_begin, &cmd) != 0;
+}
+
 static const video_poke_interface_t thread_poke = {
    thread_get_flags,
    thread_load_texture,
@@ -7281,7 +7307,9 @@ static const video_poke_interface_t thread_poke = {
    NULL, /* prepare_import_texture */
    NULL, /* frame_mem_map */
    NULL, /* present_immediate: the driver's, read on the video thread */
-   thread_hw_context_destroyed
+   thread_hw_context_destroyed,
+   NULL, /* get_last_present_frame: read on the video thread */
+   thread_read_viewport_begin
 };
 
 /* Video thread, for video_thread_get_poke_interface(): installs the

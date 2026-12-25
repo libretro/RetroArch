@@ -94,6 +94,9 @@ struct screenshot_task_state
 {
    const void *frame;
    void *userbuf;
+   /* The frame while the GPU has it: @frame is NULL until it was waited
+    * for, and lent by it from then on. No handle, no read back. */
+   video_readback_t readback;
 
    int pitch;
    unsigned dims;
@@ -321,6 +324,23 @@ static bool screenshot_encode_begin(screenshot_task_state_t *state)
 }
 #endif
 
+/* On the task's thread: the frame the GPU was asked for, encoded right
+ * out of the driver's memory. */
+static void screenshot_readback_land(screenshot_task_state_t *state)
+{
+   size_t pitch        = 0;
+   const uint8_t *rows = NULL;
+   if (state->frame || !state->readback.handle)
+      return;
+   if ((rows = (const uint8_t*)state->readback.wait(
+               state->readback.handle, &pitch)))
+   {
+      /* From the bottom, as every frame here is held */
+      state->frame = rows + (VIDEO_SCALE_H(state->dims) - 1) * pitch;
+      state->pitch = -(int)pitch;
+   }
+}
+
 /* The whole screenshot at once, for a caller that asked for no task. */
 static bool screenshot_dump_direct(screenshot_task_state_t *state)
 {
@@ -380,6 +400,8 @@ static void task_screenshot_handler(retro_task_t *task)
       goto task_finished;
    if (task_get_progress(task) == 100)
       goto task_finished;
+
+   screenshot_readback_land(state);
 
    /* Take screenshot */
 #if defined(HAVE_RPNG)
@@ -470,6 +492,13 @@ task_finished:
 
    if (state && state->userbuf)
       free(state->userbuf);
+
+   if (state && state->readback.handle)
+   {
+      state->readback.release(state->readback.handle);
+      state->readback.handle = NULL;
+      state->frame           = NULL;
+   }
 
    if (state && !task->callback)
       task->state = NULL;
@@ -650,6 +679,8 @@ static void screenshot_rotate(
 }
 
 /* Take frame bottom-up. */
+/* Or @readback, for one the GPU has yet to hand over: only a task can wait
+ * for it. */
 static bool screenshot_dump(
       const char *screenshot_dir,
       const char *name_base,
@@ -658,6 +689,7 @@ static bool screenshot_dump(
       int pitch,
       bool bgr24,
       void *userbuf,
+      const video_readback_t *readback,
       bool savestate,
       uint32_t runloop_flags,
       bool fullpath,
@@ -710,6 +742,8 @@ static bool screenshot_dump(
    state->pitch                  = pitch;
    state->frame                  = frame;
    state->userbuf                = userbuf;
+   if (readback)
+      state->readback            = *readback;
    state->cb                     = cb;
    if (want_image && cb && use_thread)
       state->flags              |= SS_TASK_FLAG_WANT_IMAGE;
@@ -996,7 +1030,7 @@ static bool take_screenshot_viewport(
             if (screenshot_dump(screenshot_dir,
                      name_base,
                      hdr_buffer, vp.dims,
-                     VIDEO_SCALE_W(vp.dims) * 6, false, hdr_buffer,
+                     VIDEO_SCALE_W(vp.dims) * 6, false, hdr_buffer, NULL,
                      savestate, runloop_flags, fullpath, use_thread,
                      pixel_format_type, &hdr, 0, want_image, cb, user_data))
                return true;
@@ -1008,6 +1042,26 @@ static bool take_screenshot_viewport(
       video_driver_get_viewport_info(&vp);
       if (!VIDEO_SCALE_W(vp.dims) || !VIDEO_SCALE_H(vp.dims))
          return false;
+   }
+
+   /* The task waits for the GPU and not this thread, where the driver can */
+   if (     use_thread
+         && video_st->poke && video_st->poke->read_viewport_begin)
+   {
+      video_readback_t readback;
+      memset(&readback, 0, sizeof(readback));
+      if (video_st->poke->read_viewport_begin(video_st->data, &readback))
+      {
+         if (screenshot_dump(screenshot_dir,
+                  name_base,
+                  NULL, readback.dims, 0, false, NULL, &readback,
+                  savestate, runloop_flags, fullpath, use_thread,
+                  RETRO_PIXEL_FORMAT_XRGB8888, NULL, frame_max,
+                  want_image, cb, user_data))
+            return true;
+         readback.release(readback.handle);
+         return false;
+      }
    }
 
    if (!(buffer = (uint8_t*)malloc(VIDEO_SCALE_AREA(vp.dims) * 3)))
@@ -1028,7 +1082,7 @@ static bool take_screenshot_viewport(
       if (screenshot_dump(screenshot_dir,
                name_base,
                buffer, vp.dims,
-               VIDEO_SCALE_W(vp.dims) * 3, true, buffer,
+               VIDEO_SCALE_W(vp.dims) * 3, true, buffer, NULL,
                savestate, runloop_flags, fullpath, use_thread,
                pixel_format_type, NULL, frame_max, want_image, cb, user_data))
          return true;
@@ -1133,6 +1187,7 @@ static bool take_screenshot_raw(
             (int)(-copy.pitch),
             false,
             copy.buffer, /* the task frees it once written */
+            NULL,
             savestate,
             runloop_flags,
             fullpath,
@@ -1170,7 +1225,12 @@ static bool take_screenshot_choice(
       if (video_st->poke && video_st->poke->set_texture_enable)
          video_st->poke->set_texture_enable(video_st->data,
                false, false);
-      if (!(runloop_flags & RUNLOOP_FLAG_IDLE))
+      /* Unless reading draws it, on this thread; with threaded video this
+       * is the frame that takes the menu's switch along */
+      if (     !(runloop_flags & RUNLOOP_FLAG_IDLE)
+            && (  !video_st->poke
+               || !video_st->poke->read_viewport_begin
+               || VIDEO_DRIVER_IS_THREADED_INTERNAL(video_st)))
          video_driver_cached_frame();
       return take_screenshot_viewport(screenshot_dir,
             name_base, savestate, runloop_flags, fullpath, use_thread,
