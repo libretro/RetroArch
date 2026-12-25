@@ -2145,40 +2145,16 @@ static const char *gfx_thumbnail_update_path_values(
       enum gfx_thumbnail_lookup *lookup);
 
 #ifdef HAVE_OZONE
-static void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
-      playlist_t *playlist, size_t idx, gfx_thumbnail_t *thumbnail,
-      unsigned upscale_threshold, unsigned *downscale_cap)
+static void gfx_thumbnail_load_initial_file(const char *path,
+      gfx_thumbnail_t *thumbnail, unsigned upscale_threshold,
+      unsigned *downscale_cap)
 {
-   const settings_t *settings;
-   const char *path = NULL;
-   enum gfx_thumbnail_lookup lookup = GFX_THUMB_PATH_UNCHECKED;
    enum image_type_enum type;
    struct texture_image img = {0};
    gfx_thumbnail_tag_t tag = {0};
    image_texture_request_t req;
    int png_probe = -1;
 
-   if (!gfx_thumbnail_set_content_playlist(path_data, playlist, idx))
-      return;
-   settings = config_get_ptr();
-   path = gfx_thumbnail_update_path_values(path_data, GFX_THUMBNAIL_RIGHT,
-         NULL, settings, &lookup);
-   /* A local miss already ruled out this file. Archive members can
-    * still be opened even when the filesystem cannot stat them. */
-   if (!path)
-      return;
-   if (lookup == GFX_THUMB_PATH_MISSING && !path_contains_compressed_file(path))
-   {
-      /* Leave the stream timer in charge of on-demand downloads.
-       * Otherwise finish the miss now so this frame does not probe twice. */
-      if (!settings->bools.network_on_demand_thumbnails)
-      {
-         gfx_thumbnail_reset(thumbnail);
-         GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_MISSING);
-         gfx_thumbnail_init_fade(&gfx_thumb_st, thumbnail);
-      }
-      return;
-   }
    type = image_texture_get_type(path);
    if (type != IMAGE_TYPE_PNG && type != IMAGE_TYPE_JPEG)
       return;
@@ -2201,6 +2177,56 @@ static void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_dat
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
    gfx_thumbnail_still_landed(NULL, &img, &tag, png_probe, GFX_STILL_BORROW_BOTH);
    image_texture_free(&img);
+}
+
+static void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
+      playlist_t *playlist, size_t idx, gfx_thumbnail_t *thumbnail,
+      unsigned upscale_threshold, unsigned *downscale_cap)
+{
+   const settings_t *settings;
+   const char *path = NULL;
+   enum gfx_thumbnail_lookup lookup = GFX_THUMB_PATH_UNCHECKED;
+
+   if (!gfx_thumbnail_set_content_playlist(path_data, playlist, idx))
+      return;
+   settings = config_get_ptr();
+   path = gfx_thumbnail_update_path_values(path_data, GFX_THUMBNAIL_RIGHT,
+         NULL, settings, &lookup);
+   /* A local miss already ruled out this file. Archive members can
+    * still be opened even when the filesystem cannot stat them. */
+   if (!path)
+      return;
+   if (lookup == GFX_THUMB_PATH_MISSING && !path_contains_compressed_file(path))
+   {
+      /* Leave the stream timer in charge of on-demand downloads.
+       * Otherwise finish the miss now so this frame does not probe twice. */
+      if (!settings->bools.network_on_demand_thumbnails)
+      {
+         gfx_thumbnail_reset(thumbnail);
+         GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_MISSING);
+         gfx_thumbnail_init_fade(&gfx_thumb_st, thumbnail);
+      }
+      return;
+   }
+   gfx_thumbnail_load_initial_file(path, thumbnail, upscale_threshold, downscale_cap);
+}
+
+void gfx_thumbnail_request_cover_file(gfx_thumbnail_cover_batch_t *batch,
+      const char *path, gfx_thumbnail_t *thumbnail)
+{
+   if (!batch->load_now)
+   {
+      gfx_thumbnail_request_file(path, thumbnail, batch->upscale_threshold);
+      return;
+   }
+
+   /* A missing or unreadable local override can fall through to the next
+    * candidate before the first draw, without queuing a duplicate decode. */
+   if (path_is_valid(path))
+      gfx_thumbnail_load_initial_file(path, thumbnail,
+            batch->upscale_threshold, &batch->downscale_cap);
+   if (GFX_THUMB_STATUS_LOAD(&thumbnail->status) == GFX_THUMBNAIL_STATUS_UNKNOWN)
+      GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_MISSING);
 }
 
 void gfx_thumbnail_cover_batch_init(gfx_thumbnail_cover_batch_t *batch,

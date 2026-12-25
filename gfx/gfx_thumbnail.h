@@ -519,6 +519,9 @@ typedef struct gfx_thumbnail_cover_batch
 void gfx_thumbnail_cover_batch_init(gfx_thumbnail_cover_batch_t *batch,
       gfx_thumbnail_path_data_t *paths, playlist_t *playlist,
       retro_time_t frame_time, bool initial);
+/* Request an explicit local still for a blank visible cover. */
+void gfx_thumbnail_request_cover_file(gfx_thumbnail_cover_batch_t *batch,
+      const char *path, gfx_thumbnail_t *thumbnail);
 void gfx_thumbnail_process_cover(gfx_thumbnail_cover_batch_t *batch,
       size_t idx, gfx_thumbnail_t *thumbnail, bool visible);
 #endif

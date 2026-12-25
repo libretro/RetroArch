@@ -956,7 +956,12 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
                *attempt = HOME_PLAYLIST;
                break;
             }
-            gfx_thumbnail_request_file(art, cover, batch.upscale_threshold);
+            /* Present carousel artwork on the first frame along with the
+             * cards. Keep the larger grid and its prefetch rows asynchronous. */
+            if (!h->grid)
+               gfx_thumbnail_request_cover_file(&batch, art, cover);
+            else
+               gfx_thumbnail_request_file(art, cover, batch.upscale_threshold);
             if (cover->status != GFX_THUMBNAIL_STATUS_MISSING)
                break;
          }
