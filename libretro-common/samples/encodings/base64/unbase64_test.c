@@ -142,9 +142,44 @@ static void check_inplace_encode(void)
    }
 }
 
+/* Compare every possible input byte against short scalar quartets.
+ * Keep the last quartet valid so embedded '=' never counts as padding. */
+static void check_decode_blocks(void)
+{
+   char input[260], expected[195];
+   unsigned i;
+   int len;
+   unsigned char *decoded;
+   for (i = 0; i < 256; i++)
+      input[i] = (char)i;
+   memcpy(input + 256, "QUJD", 4);
+   for (i = 0; i < sizeof(input); i += 4)
+   {
+      char group[4];
+      memcpy(group, input + i, 4);
+      if (unbase64_inplace(group, 4) != 3)
+      {
+         failures++;
+         return;
+      }
+      memcpy(expected + i / 4 * 3, group, 3);
+   }
+   decoded = unbase64(input, sizeof(input), &len);
+   if (!decoded || len != sizeof(expected)
+         || memcmp(decoded, expected, sizeof(expected))
+         || unbase64_inplace(input, sizeof(input)) != sizeof(expected)
+         || memcmp(input, expected, sizeof(expected)))
+   {
+      printf("[FAILED] bulk base64 decode\n");
+      failures++;
+   }
+   free(decoded);
+}
+
 int main(void)
 {
    check_inplace_encode();
+   check_decode_blocks();
    /* --- Malformed inputs that used to overflow or misbehave --- */
    expect_reject("AB=", 3);            /* canonical repro: 1-byte OOB write */
    expect_reject("A==", 3);            /* another 3-char pad case          */

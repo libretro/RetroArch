@@ -157,6 +157,65 @@ size_t base64_inplace(unsigned char *buffer, size_t len, size_t capacity)
    return groups * 4;
 }
 
+/* Decode complete quartets only. Match unb64 even for non-alphabet
+ * bytes, which this permissive API maps to zero. */
+#if defined(__SSSE3__) || defined(__AVX__) || (defined(_M_X64) && !defined(_M_ARM64EC)) || \
+      ((defined(__x86_64__) || defined(__i386__)) && \
+       (defined(__clang__) || __GNUC__ >= 5))
+#include <tmmintrin.h>
+#include <string.h>
+#if defined(__SSSE3__) || defined(__AVX__)
+#define B64_HAS_SSSE3() 1
+#elif defined(_MSC_VER)
+#include <intrin.h>
+#define B64_HAS_SSSE3() base64_has_ssse3()
+static int base64_has_ssse3(void)
+{
+   int regs[4];
+   __cpuid(regs, 1);
+   return regs[2] & (1 << 9);
+}
+#else
+#define B64_HAS_SSSE3() __builtin_cpu_supports("ssse3")
+__attribute__((target("ssse3")))
+#endif
+static int base64_decode_blocks(const unsigned char *src, unsigned char *dst,
+      int len)
+{
+   /* Each low nibble selects a mask of allowed high nibbles.
+    * For example, 0x54 allows '+', 'K', 'k' for low nibble 11. */
+   const __m128i allowed = _mm_setr_epi8(
+         -88,-8,-8,-8,-8,-8,-8,-8,-8,-8,-16,84,80,80,80,84);
+   const __m128i bits = _mm_setr_epi8(
+         0,0,4,8,16,32,64,-128,0,0,0,0,0,0,0,0);
+   const __m128i offsets = _mm_setr_epi8(
+         0,16,19,4,-65,-65,-71,-71,0,0,0,0,0,0,0,0);
+   const __m128i order = _mm_setr_epi8(
+         2,1,0,6,5,4,10,9,8,14,13,12,-1,-1,-1,-1);
+   const __m128i mask = _mm_set1_epi8(15);
+   int i;
+   for (i = 0; i <= len - 16; i += 16)
+   {
+      __m128i x = _mm_loadu_si128((const __m128i*)(src + i));
+      __m128i hi = _mm_and_si128(_mm_srli_epi16(x, 4), mask);
+      __m128i lo = _mm_and_si128(x, mask);
+      __m128i valid = _mm_and_si128(_mm_shuffle_epi8(allowed, lo),
+            _mm_shuffle_epi8(bits, hi));
+      /* '/' uses offset 16 instead of the '+' offset 19. */
+      __m128i index = _mm_add_epi8(hi, _mm_cmpeq_epi8(x, _mm_set1_epi8('/')));
+      __m128i sextets = _mm_andnot_si128(_mm_cmpeq_epi8(valid, _mm_setzero_si128()),
+            _mm_add_epi8(x, _mm_shuffle_epi8(offsets, index)));
+      __m128i pairs = _mm_maddubs_epi16(sextets, _mm_set1_epi16(0x0140));
+      __m128i words = _mm_madd_epi16(pairs, _mm_set1_epi32(0x00011000));
+      __m128i packed = _mm_shuffle_epi8(words, order);
+      /* Exact stores keep both allocated and in-place tails untouched. */
+      memcpy(dst, &packed, 12);
+      dst += 12;
+   }
+   return i;
+}
+#endif
+
 static unsigned char *base64_decode_padded(const char *ascii, int len,
       int *flen, unsigned char *bin)
 {
@@ -183,7 +242,15 @@ static unsigned char *base64_decode_padded(const char *ascii, int len,
    if (!bin && !(bin = (unsigned char*)malloc(*flen)))
       return 0;
   
-   for (charNo=0; charNo <= len-4-pad; charNo+=4)
+   charNo = 0;
+#ifdef B64_HAS_SSSE3
+   if (len >= 256 && B64_HAS_SSSE3())
+   {
+      charNo = base64_decode_blocks(safeAsciiPtr, bin, len - pad);
+      cb     = (charNo / 4) * 3;
+   }
+#endif
+   for (; charNo <= len-4-pad; charNo+=4)
    {
       int A = unb64[safeAsciiPtr[charNo]];
       int B = unb64[safeAsciiPtr[charNo+1]];
