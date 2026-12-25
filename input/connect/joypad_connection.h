@@ -164,7 +164,7 @@ typedef struct pad_connection_interface
  * toggle where its home button is down. */
 #define pad_view_set_buttons(view, bits, menu) do { \
    BIT256_CLEAR_ALL_PTR(&(view)->buttons); \
-   BITS_COPY32_PTR(&(view)->buttons, (bits)); \
+   BITS_GET_ELEM_PTR(&(view)->buttons, 0) = (bits); \
    if (menu) \
       BIT256_SET_PTR(&(view)->buttons, RARCH_MENU_TOGGLE); \
 } while (0)

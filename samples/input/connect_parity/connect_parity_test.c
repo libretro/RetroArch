@@ -20,6 +20,7 @@
 
 #include "input/connect/joypad_connection.h"
 #include "input/include/gamepad.h"
+#include "input/include/input_pad_view.h"
 #include "input/common/sony_pad_output.h"
 #include "input/common/sony_pad_motion.h"
 #include <retro_timers.h>
@@ -2962,10 +2963,148 @@ static void test_xid(void)
          failures == had ? "pass" : "fail");
 }
 
+/* Exercise the shipping HID wrapper, including its fallback for a
+ * backend that only has per-binding reads. */
+static hid_driver_t state_driver;
+static input_pad_view_t state_pad;
+static unsigned handle_reads, state_reads, binding_reads;
+
+const hid_driver_t *input_hid_init_first(void)
+{
+   return &state_driver;
+}
+
+void *hid_driver_get_data(void)
+{
+   handle_reads++;
+   return &state_pad;
+}
+
+static int16_t state_button(void *data, unsigned pad, uint16_t key)
+{
+   binding_reads++;
+   return input_pad_view_button((const input_pad_view_t*)data, key);
+}
+
+static int16_t state_axis(void *data, unsigned pad, uint32_t axis)
+{
+   binding_reads++;
+   return input_pad_view_axis((const input_pad_view_t*)data, axis);
+}
+
+static int16_t state_mask(void *data, rarch_joypad_info_t *info,
+      const uint16_t *keys, const uint32_t *axes, unsigned port)
+{
+   state_reads++;
+   CHECK(data == &state_pad && info->joy_idx == 0 && port == 1,
+         "HID state: driver handle, pad or frontend port changed");
+   return input_pad_view_state((const input_pad_view_t*)data, info, keys, axes);
+}
+
+static void test_hid_state(void)
+{
+   rarch_joypad_info_t info = {0};
+   uint16_t keys[RARCH_FIRST_CUSTOM_BIND];
+   uint32_t axes[RARCH_FIRST_CUSTOM_BIND];
+   unsigned i;
+   int16_t mask;
+
+   state_driver.button = state_button;
+   state_driver.axis   = state_axis;
+   info.axis_threshold = 0.5f;
+   for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
+   {
+      keys[i] = i;
+      axes[i] = AXIS_NONE;
+   }
+   keys[1] = HAT_MAP(0, HAT_UP_MASK);
+   keys[2] = NO_BTN;
+   keys[3] = RARCH_MENU_TOGGLE;
+   axes[2] = AXIS_NEG(0);
+   axes[4] = AXIS_POS(1);
+   state_pad.hats = 1;
+   state_pad.axes[0] = -16385;
+   state_pad.axes[1] = 16384;
+   pad_view_set_buttons(&state_pad, 1, true);
+   CHECK(hid_joypad.init(NULL), "HID state: init");
+   mask = hid_joypad.state(&info, keys, axes, 1);
+   CHECK(mask == 15 && binding_reads, "HID state: fallback mask %d", mask);
+   hid_joypad.destroy();
+
+   state_driver.state = state_mask;
+   CHECK(hid_joypad.init(NULL), "HID state: reinit");
+   binding_reads = handle_reads = 0;
+   CHECK(hid_joypad.state(&info, keys, axes, 1) == mask,
+         "HID state: whole mask differs from per-binding reads");
+   CHECK(state_reads == 1 && handle_reads == 1 && !binding_reads,
+         "HID state: %u masks, %u handles, %u bindings",
+         state_reads, handle_reads, binding_reads);
+   pad_view_set_buttons(&state_pad, 0, false);
+   CHECK(hid_joypad.state(&info, keys, axes, 1) == 6,
+         "HID state: stale button or menu toggle");
+   state_reads = 0;
+   info.joy_idx = DEFAULT_MAX_PADS;
+   CHECK(!hid_joypad.state(&info, keys, axes, 1) && !state_reads,
+         "HID state: invalid pad reached backend");
+   hid_joypad.destroy();
+   info.joy_idx = 0;
+   CHECK(!hid_joypad.state(&info, keys, axes, 1) && !state_reads,
+         "HID state: read after teardown");
+}
+
+static void test_pad_lifetime(void)
+{
+   static const pad_connection_interface_t *const pads[] = {
+      &pad_connection_ps2adapter, &pad_connection_psxadapter,
+      &pad_connection_nesusb, &pad_connection_snesusb,
+      &pad_connection_kade, &pad_connection_dragonrise,
+      &pad_connection_ps4_hori_mini
+   };
+   unsigned i;
+   int handle;
+   for (i = 0; i < ARRAY_SIZE(pads); i++)
+   {
+      const pad_connection_interface_t *ifc = pads[i];
+      uint8_t packet[8];
+      input_bits_t buttons;
+      void *dev = ifc->init(&handle, 0, &stub_hid);
+      const input_pad_view_t *view;
+      unsigned j;
+      CHECK(dev, "pad %u: init failed", i);
+      if (!dev)
+         continue;
+      view = ifc->view(dev);
+      memset(packet, 0xff, sizeof(packet));
+      packet[1] = 1;
+      ifc->packet_handler(dev, packet, sizeof(packet));
+      ifc->get_buttons(dev, &buttons);
+      memset(packet, 0, sizeof(packet));
+      ifc->packet_handler(dev, packet, 1);
+      CHECK(buttons.data[0] && ifc->view(dev) == view
+            && !memcmp(&view->buttons, &buttons, sizeof(buttons)),
+            "pad %u: report storage reused or short report changed state", i);
+      view_check(ifc, dev);
+      ifc->deinit(dev);
+
+      dev = ifc->init(&handle, 0, &stub_hid);
+      CHECK(dev, "pad %u: reinit failed", i);
+      if (!dev)
+         continue;
+      view = ifc->view(dev);
+      for (j = 0; j < 256; j++)
+         CHECK(!BIT256_GET(view->buttons, j), "pad %u: stale key %u", i, j);
+      for (j = 0; j < INPUT_PAD_VIEW_AXES; j++)
+         CHECK(!view->axes[j], "pad %u: stale axis %u", i, j);
+      ifc->deinit(dev);
+   }
+}
+
 int main(void)
 {
    stub_hid.send_control = stub_send_control;
    stub_hid.set_report   = stub_set_report;
+   test_hid_state();
+   test_pad_lifetime();
    test_ps4();
    test_wiiugca();
    test_xid();

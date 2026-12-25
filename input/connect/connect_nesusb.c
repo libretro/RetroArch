@@ -14,164 +14,47 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <stdint.h>
-#include <string.h>
-#include <stdlib.h>
-
-#include <boolean.h>
-#include "joypad_connection.h"
-#include "../input_defines.h"
-
-struct hidpad_nesusb_data
-{
-   struct pad_connection* connection;
-   uint32_t slot;
-   uint32_t buttons;
-   uint8_t axis[2];
-   input_pad_view_t view;  /* what the getters answer */
-};
-
-static void* hidpad_nesusb_init(void *data,
-      uint32_t slot, hid_driver_t *driver)
-{
-   struct pad_connection* connection = (struct pad_connection*)data;
-   struct hidpad_nesusb_data* device = (struct hidpad_nesusb_data*)
-      calloc(1, sizeof(struct hidpad_nesusb_data));
-
-   if (!device)
-      return NULL;
-
-   if (!connection)
-   {
-      free(device);
-      return NULL;
-   }
-
-   device->connection   = connection;
-   device->slot         = slot;
-
-   return device;
-}
-
-static void hidpad_nesusb_deinit(void *data)
-{
-   struct hidpad_nesusb_data *device = (struct hidpad_nesusb_data*)data;
-
-   if (device)
-      free(device);
-}
-
-static void hidpad_nesusb_get_buttons(void *data, input_bits_t *state)
-{
-   struct hidpad_nesusb_data *device = (struct hidpad_nesusb_data*)data;
-   if (device)
-      *state = device->view.buttons;
-   else
-      BIT256_CLEAR_ALL_PTR(state);
-}
-
-static int16_t hidpad_nesusb_get_axis(void *data, unsigned axis)
-{
-   struct hidpad_nesusb_data *device = (struct hidpad_nesusb_data*)data;
-   if (!device || axis >= INPUT_PAD_VIEW_AXES)
-      return 0;
-   return device->view.axes[axis];
-}
-
-static int16_t hidpad_nesusb_axis_of(void *data, unsigned axis)
-{
-   int val;
-   struct hidpad_nesusb_data *device = (struct hidpad_nesusb_data*)data;
-
-   if (!device || axis >= 2)
-      return 0;
-
-   val = device->axis[axis];
-   val = (val << 8) - 0x8000;
-
-   if (abs(val) > 0x1000)
-      return val;
-   return 0;
-}
+#include "simple_pad.h"
 
 static void hidpad_nesusb_packet_handler(void *data,
       uint8_t *packet, uint16_t size)
 {
-   uint32_t i, pressed_keys;
-   static const uint32_t button_mapping[17] =
-   {
-      RETRO_DEVICE_ID_JOYPAD_L2,
-      RETRO_DEVICE_ID_JOYPAD_R2,
-      RETRO_DEVICE_ID_JOYPAD_L,
-      RETRO_DEVICE_ID_JOYPAD_R,
-      RETRO_DEVICE_ID_JOYPAD_SELECT,
-      RETRO_DEVICE_ID_JOYPAD_START,
-      NO_BTN,
-      NO_BTN,
-      NO_BTN,
-      NO_BTN,
-      NO_BTN,
-      NO_BTN,
-      RETRO_DEVICE_ID_JOYPAD_B,
-      RETRO_DEVICE_ID_JOYPAD_A,
-      RETRO_DEVICE_ID_JOYPAD_Y,
-      RETRO_DEVICE_ID_JOYPAD_X,
-   };
-   struct hidpad_nesusb_data *device = (struct hidpad_nesusb_data*)data;
+   input_pad_view_t *view = (input_pad_view_t*)data;
+   uint32_t buttons;
 
-   if (!device || size < 7)
+   if (!view || !packet || size < 7)
       return;
 
-   device->axis[0] = packet[3];
-   device->axis[1] = packet[4];
-
-   device->buttons = 0;
-   pressed_keys    = packet[6] | (packet[5] << 8);
-
-   for (i = 0; i < 16; i ++)
-      if (button_mapping[i] != NO_BTN)
-         device->buttons |= (pressed_keys & (1 << i)) ? (1 << button_mapping[i]) : 0;
-   /* the view, which the getters and the frontend read */
-   pad_view_set_buttons(&device->view, device->buttons & 0xffff, false);
-   {
-      unsigned a;
-      for (a = 0; a < 2; a++)
-         device->view.axes[a] = hidpad_nesusb_axis_of(device, a);
-   }
+   buttons = 0;
+   if (packet[5] & 0x10) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_B;
+   if (packet[5] & 0x20) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_A;
+   if (packet[5] & 0x40) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_Y;
+   if (packet[5] & 0x80) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_X;
+   if (packet[6] & 0x01) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_L2;
+   if (packet[6] & 0x02) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_R2;
+   if (packet[6] & 0x04) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_L;
+   if (packet[6] & 0x08) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_R;
+   if (packet[6] & 0x10) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_SELECT;
+   if (packet[6] & 0x20) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_START;
+   view->buttons.data[0] = buttons;
+   view->axes[0] = hidpad_simple_axis(packet[3]);
+   view->axes[1] = hidpad_simple_axis(packet[4]);
 }
 
-static void hidpad_nesusb_set_rumble(void *data,
-      enum retro_rumble_effect effect, uint16_t strength) { }
-
-/* As the pad calls itself: the chip's name, the same on an NES pad, an
- * SNES pad or a Saturn pad */
 const char * hidpad_nesusb_get_name(void *data)
 {
    return "USB Gamepad";
 }
 
-static int32_t hidpad_nesusb_button(void *data, uint16_t joykey)
-{
-   struct hidpad_nesusb_data *pad = (struct hidpad_nesusb_data*)data;
-   if (!pad || joykey > 31)
-      return 0;
-   return BIT256_GET(pad->view.buttons, joykey) ? 1 : 0;
-}
-
-static const input_pad_view_t *hidpad_nesusb_view(void *data)
-{
-   return &((struct hidpad_nesusb_data*)data)->view;
-}
-
 pad_connection_interface_t pad_connection_nesusb = {
-   hidpad_nesusb_init,
-   hidpad_nesusb_deinit,
+   hidpad_simple_init,
+   hidpad_simple_deinit,
    hidpad_nesusb_packet_handler,
-   hidpad_nesusb_set_rumble,
-   hidpad_nesusb_get_buttons,
-   hidpad_nesusb_get_axis,
+   hidpad_simple_set_rumble,
+   hidpad_simple_get_buttons,
+   hidpad_simple_get_axis,
    hidpad_nesusb_get_name,
-   hidpad_nesusb_button,
+   hidpad_simple_button,
    false, /* multi_pad */
    0,     /* max_pad */
    NULL,  /* pad_init */
@@ -179,5 +62,5 @@ pad_connection_interface_t pad_connection_nesusb = {
    NULL,  /* status */
    NULL,  /* joypad */
    NULL,  /* set_player */
-   hidpad_nesusb_view
+   hidpad_simple_view
 };

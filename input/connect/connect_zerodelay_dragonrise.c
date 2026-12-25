@@ -14,187 +14,41 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <stdint.h>
-#include <string.h>
-#include <stdlib.h>
+#include "simple_pad.h"
 
-#include <boolean.h>
-#include "joypad_connection.h"
-#include "../input_defines.h"
-
-struct hidpad_dragonrise_data
+static void hidpad_dragonrise_packet_handler(void *data,
+      uint8_t *packet, uint16_t size)
 {
-   struct pad_connection* connection;
-   uint32_t slot;
+   input_pad_view_t *view = (input_pad_view_t*)data;
    uint32_t buttons;
-   uint8_t axis[2];
    bool analog;
-   input_pad_view_t view;  /* what the getters answer */
-};
 
-static void* hidpad_dragonrise_init(void* data, uint32_t slot, hid_driver_t* driver)
-{
-   struct pad_connection* connection = (struct pad_connection*)data;
-   struct hidpad_dragonrise_data* device = (struct hidpad_dragonrise_data*)
-      calloc(1, sizeof(struct hidpad_dragonrise_data));
-
-   if (!device)
-      return NULL;
-
-   if (!connection)
-   {
-      free(device);
-      return NULL;
-   }
-
-   device->connection = connection;
-   device->slot = slot;
-
-   return device;
-}
-
-static void hidpad_dragonrise_deinit(void* data)
-{
-   struct hidpad_dragonrise_data* device =
-      (struct hidpad_dragonrise_data*)data;
-
-   if (device)
-      free(device);
-}
-
-static void hidpad_dragonrise_get_buttons(void *data, input_bits_t *state)
-{
-   struct hidpad_dragonrise_data *device = (struct hidpad_dragonrise_data*)data;
-   if (device)
-      *state = device->view.buttons;
-   else
-      BIT256_CLEAR_ALL_PTR(state);
-}
-
-static int16_t hidpad_dragonrise_get_axis(void *data, unsigned axis)
-{
-   struct hidpad_dragonrise_data *device = (struct hidpad_dragonrise_data*)data;
-   if (!device || axis >= INPUT_PAD_VIEW_AXES)
-      return 0;
-   return device->view.axes[axis];
-}
-
-static int16_t hidpad_dragonrise_axis_of(void *data, unsigned axis)
-{
-   int val = 0;
-   struct hidpad_dragonrise_data* device =
-      (struct hidpad_dragonrise_data*)data;
-
-   if (!device || axis >= 2 || !device->analog)
-      return 0;
-
-   val = device->axis[axis];
-   val = (val << 8) - 0x8000;
-
-   /* hard coded deadzone */
-   if (abs(val) > 0x1000)
-      return val;
-   return 0;
-}
-
-#define DRAGONRISE_H_GET(a)   (a & 0x0F) /*HAT MASK = 0x0F */
-#define DRAGONRISE_H_LEFT(a)  (a == 0x05) || (a == 0x06) || (a == 0x07)
-#define DRAGONRISE_H_RIGHT(a) (a == 0x01) || (a == 0x02) || (a == 0x03)
-#define DRAGONRISE_H_UP(a)    (a == 0x07) || (a == 0x00) || (a == 0x01)
-#define DRAGONRISE_H_DOWN(a)  (a == 0x03) || (a == 0x04) || (a == 0x05)
-
-static void hidpad_dragonrise_packet_handler(void* data,
-   uint8_t* packet, uint16_t size)
-{
-   uint32_t i, pressed_keys;
-   int16_t hat_value;
-   static const uint32_t button_mapping[16] =
-   {
-      RETRO_DEVICE_ID_JOYPAD_L2,
-      RETRO_DEVICE_ID_JOYPAD_R2,
-      RETRO_DEVICE_ID_JOYPAD_L,
-      RETRO_DEVICE_ID_JOYPAD_R,
-      RETRO_DEVICE_ID_JOYPAD_SELECT,
-      RETRO_DEVICE_ID_JOYPAD_START,
-      RETRO_DEVICE_ID_JOYPAD_L3,
-      RETRO_DEVICE_ID_JOYPAD_R3,
-      NO_BTN,
-      NO_BTN,
-      NO_BTN,
-      NO_BTN,
-      RETRO_DEVICE_ID_JOYPAD_X,
-      RETRO_DEVICE_ID_JOYPAD_A,
-      RETRO_DEVICE_ID_JOYPAD_B,
-      RETRO_DEVICE_ID_JOYPAD_Y,
-   };
-   struct hidpad_dragonrise_data* device =
-      (struct hidpad_dragonrise_data*)data;
-
-   if (!device || size < 7)
+   if (!view || !packet || size < 7)
       return;
 
-   device->axis[0] = packet[0];
-   device->axis[1] = packet[1];
-   device->analog  = packet[3] == 0x7F;
-
-   device->buttons = 0;
-
-   pressed_keys = packet[6] | (packet[5] << 8);
-
-   for (i = 0; i < 16; i++)
-      if (button_mapping[i] != NO_BTN)
-         device->buttons |= (pressed_keys & (1 << i)) ? (1 << button_mapping[i]) : 0;
-
-   if (!device->analog)
-   {
-      /* We're in digital mode, process the hat values*/
-      hat_value = DRAGONRISE_H_GET(packet[5]);
-      device->buttons |= DRAGONRISE_H_LEFT(hat_value) ? (1 << RETRO_DEVICE_ID_JOYPAD_LEFT) : 0;
-      device->buttons |= DRAGONRISE_H_RIGHT(hat_value) ? (1 << RETRO_DEVICE_ID_JOYPAD_RIGHT) : 0;
-      device->buttons |= DRAGONRISE_H_UP(hat_value) ? (1 << RETRO_DEVICE_ID_JOYPAD_UP) : 0;
-      device->buttons |= DRAGONRISE_H_DOWN(hat_value) ? (1 << RETRO_DEVICE_ID_JOYPAD_DOWN) : 0;
-   }
-   /* the view, which the getters and the frontend read */
-   pad_view_set_buttons(&device->view, device->buttons & 0xffff, false);
-   {
-      unsigned a;
-      for (a = 0; a < 2; a++)
-         device->view.axes[a] = hidpad_dragonrise_axis_of(device, a);
-   }
+   analog  = packet[3] == 0x7f;
+   buttons = hidpad_adapter_buttons(packet + 5);
+   if (!analog)
+      buttons |= hidpad_simple_hat(packet[5]);
+   view->buttons.data[0] = buttons;
+   view->axes[0] = analog ? hidpad_simple_axis(packet[0]) : 0;
+   view->axes[1] = analog ? hidpad_simple_axis(packet[1]) : 0;
 }
 
-static void hidpad_dragonrise_set_rumble(void* data,
-   enum retro_rumble_effect effect, uint16_t strength) { }
-
-/* For now we return a single static name */
 const char* hidpad_dragonrise_get_name(void* data)
 {
    return "DRAGONRISE Zero Delay Encoder";
 }
 
-static int32_t hidpad_dragonrise_button(void* data, uint16_t joykey)
-{
-   struct hidpad_dragonrise_data* pad =
-      (struct hidpad_dragonrise_data*)data;
-   if (!pad || joykey > 31)
-      return 0;
-   return BIT256_GET(pad->view.buttons, joykey) ? 1 : 0;
-}
-
-static const input_pad_view_t *hidpad_dragonrise_view(void *data)
-{
-   return &((struct hidpad_dragonrise_data*)data)->view;
-}
-
 pad_connection_interface_t pad_connection_dragonrise = {
-   hidpad_dragonrise_init,
-   hidpad_dragonrise_deinit,
+   hidpad_simple_init,
+   hidpad_simple_deinit,
    hidpad_dragonrise_packet_handler,
-   hidpad_dragonrise_set_rumble,
-   hidpad_dragonrise_get_buttons,
-   hidpad_dragonrise_get_axis,
+   hidpad_simple_set_rumble,
+   hidpad_simple_get_buttons,
+   hidpad_simple_get_axis,
    hidpad_dragonrise_get_name,
-   hidpad_dragonrise_button,
+   hidpad_simple_button,
    false, /* multi_pad */
    0,     /* max_pad */
    NULL,  /* pad_init */
@@ -202,5 +56,5 @@ pad_connection_interface_t pad_connection_dragonrise = {
    NULL,  /* status */
    NULL,  /* joypad */
    NULL,  /* set_player */
-   hidpad_dragonrise_view
+   hidpad_simple_view
 };

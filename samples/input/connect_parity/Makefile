@@ -8,6 +8,7 @@ CC     ?= cc
 CFLAGS += -std=gnu89 -O1 -g1 -Wall -DHAVE_HID \
           -I$(ROOT) -I$(ROOT)/libretro-common/include
 SOURCES := connect_parity_test.c \
+           $(ROOT)/input/drivers_joypad/hid_joypad.c \
            $(ROOT)/input/connect/connect_ps3.c \
            $(ROOT)/input/connect/connect_ps4.c \
            $(ROOT)/input/connect/connect_ps5.c \
@@ -37,7 +38,8 @@ CFLAGS  += -fsanitize=$(SANITIZER) -fno-omit-frame-pointer
 LDFLAGS += -fsanitize=$(SANITIZER)
 endif
 all: $(TARGET)
-$(TARGET): $(SOURCES)
+$(TARGET): $(SOURCES) $(ROOT)/input/connect/simple_pad.h \
+           $(ROOT)/input/connect/joypad_connection.h
 	$(CC) $(CFLAGS) -o $@ $(SOURCES) $(LDFLAGS) -lm
 check: all
 	./$(TARGET)

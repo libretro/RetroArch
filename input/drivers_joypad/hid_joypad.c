@@ -75,15 +75,20 @@ static int16_t hid_joypad_state(
    int16_t ret                          = 0;
    uint16_t port_idx                    = joypad_info->joy_idx;
 
-   if (port_idx >= DEFAULT_MAX_PADS)
+   if (!generic_hid || port_idx >= DEFAULT_MAX_PADS)
       return 0;
+
+   /* Let the backend borrow one view or take one button snapshot for
+    * the whole mask, under its own slot lifetime rules. */
+   if (generic_hid->state)
+      return generic_hid->state(hid_driver_get_data(), joypad_info,
+            joykeys, joyaxes, port);
 
    for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
    {
-      const uint64_t joykey  = joykeys[i];
+      const uint16_t joykey  = joykeys[i];
       const uint32_t joyaxis = joyaxes[i];
-      if ((uint16_t)joykey != NO_BTN && hid_joypad_button(
-               port_idx, (uint16_t)joykey))
+      if (joykey != NO_BTN && hid_joypad_button(port_idx, joykey))
          ret |= ( 1 << i);
       else if (joyaxis != AXIS_NONE &&
             ((float)abs(hid_joypad_axis(port_idx, joyaxis))
