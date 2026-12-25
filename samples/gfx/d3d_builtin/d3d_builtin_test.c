@@ -5,17 +5,60 @@
 #undef main
 #include "../../../gfx/common/d3d_builtin.h"
 #include <assert.h>
+#include <d3d9.h>
 #include "../../../gfx/include/dxsdk/d3d11.h"
+/* Whether @code's constant table names @name: what d3d9_hlsl finds
+ * each register by */
+static int d3d9_names(const void *code, size_t bytes, const char *name)
+{
+   size_t i, n = strlen(name) + 1;
+   if (strncmp((const char*)code + 8, "CTAB", 4))
+      return 0;
+   for (i = 12; i + n <= bytes; i++)
+      if (!memcmp((const char*)code + i, name, n))
+         return 1;
+   return 0;
+}
 int main(void)
 {
    struct shader_case { const char *program, *entry, *profile, *source; };
    struct shader_case cases[] = {
 #include ".generated/d3d_builtin_cases.h"
    };
-   size_t i;
+   /* The constants d3d9_hlsl sets by name */
+   static const struct { const char *program, *entry, *name; } named9[] = {
+      { "d3d9_stock", "main_vertex", "modelViewProj" },
+      { "d3d9_ribbon", "main_vertex", "Ribbon" },
+      { "d3d9_ribbon_simple", "main_vertex", "time" },
+      { "d3d9_ribbon_simple", "main_fragment", "alpha" },
+      { "d3d9_simple_snow", "main_vertex", "modelViewProj" },
+      { "d3d9_simple_snow", "main_vertex", "OutputSize" },
+      { "d3d9_snow", "main_vertex", "OutputSize" },
+      { "d3d9_bokeh", "main_vertex", "time" },
+      { "d3d9_snowflake", "main_vertex", "OutputSize" },
+      { "d3d9_views_ps_rect", "main_fragment", "views_c" },
+      { "d3d9_views_ps_blend", "main_fragment", "views_c" },
+      { "d3d9_bloom", "main_fragment", "p" }
+   };
+   size_t i, j, count9 = 0, stages9 = 0, names9 = 0;
    ID3D11Device *device = NULL;
+   IDirect3D9 *d3d9 = Direct3DCreate9(D3D_SDK_VERSION);
+   IDirect3DDevice9 *device9 = NULL;
+   D3DPRESENT_PARAMETERS pp;
+   D3DCAPS9 caps;
    assert(SUCCEEDED(D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL,
             0, NULL, 0, D3D11_SDK_VERSION, &device, NULL, NULL)));
+   memset(&pp, 0, sizeof(pp));
+   pp.Windowed         = TRUE;
+   pp.SwapEffect       = D3DSWAPEFFECT_DISCARD;
+   pp.BackBufferWidth  = 16;
+   pp.BackBufferHeight = 16;
+   pp.hDeviceWindow    = GetDesktopWindow();
+   assert(d3d9);
+   assert(SUCCEEDED(d3d9->lpVtbl->CreateDevice(d3d9, D3DADAPTER_DEFAULT,
+            D3DDEVTYPE_HAL, pp.hDeviceWindow,
+            D3DCREATE_SOFTWARE_VERTEXPROCESSING, &pp, &device9)));
+   assert(SUCCEEDED(device9->lpVtbl->GetDeviceCaps(device9, &caps)));
    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
    {
       D3DBlob named = NULL, keyed = NULL;
@@ -55,11 +98,54 @@ int main(void)
          assert(SUCCEEDED(result));
          shader->lpVtbl->Release(shader);
       }
+      /* d3d9_hlsl's: the device takes each its model reaches, and the
+       * driver reads the same bytes with no wrapper */
+      if (!strncmp(cases[i].program, "d3d9_", 5))
+      {
+         IUnknown *shader = NULL;
+         size_t bytes     = 0;
+         unsigned model   = (unsigned)(cases[i].profile[3] - '0');
+         count9++;
+         assert(d3d_builtin_shader_data(cases[i].program, cases[i].entry,
+                  cases[i].profile, &bytes) == data);
+         assert(bytes == named->lpVtbl->GetBufferSize(named));
+         for (j = 0; j < sizeof(named9) / sizeof(named9[0]); j++)
+            if (     !strcmp(named9[j].program, cases[i].program)
+                  && !strcmp(named9[j].entry, cases[i].entry))
+            {
+               assert(d3d9_names(data, bytes, named9[j].name));
+               names9++;
+            }
+         if (cases[i].profile[0] == 'v'
+               && caps.VertexShaderVersion >= D3DVS_VERSION(model, 0))
+         {
+            assert(SUCCEEDED(device9->lpVtbl->CreateVertexShader(device9,
+                        (const DWORD*)data, (IDirect3DVertexShader9**)&shader)));
+            shader->lpVtbl->Release(shader);
+            stages9++;
+         }
+         else if (cases[i].profile[0] == 'p'
+               && caps.PixelShaderVersion >= D3DPS_VERSION(model, 0))
+         {
+            assert(SUCCEEDED(device9->lpVtbl->CreatePixelShader(device9,
+                        (const DWORD*)data, (IDirect3DPixelShader9**)&shader)));
+            shader->lpVtbl->Release(shader);
+            stages9++;
+         }
+      }
       assert(named->lpVtbl->Release(named) == 0);
    }
+   /* 12 names at shader model 2, and 10 at 3, which has no views */
+   assert(names9 == 22);
+   assert(count9 == 36);
+   assert(stages9 == count9 || caps.PixelShaderVersion < D3DPS_VERSION(3, 0));
+   device9->lpVtbl->Release(device9);
+   d3d9->lpVtbl->Release(d3d9);
    device->lpVtbl->Release(device);
-   printf("PASS: %lu native stages, source lookup, borrowed bytes and COM lifetime\n",
-         (unsigned long)(sizeof(cases) / sizeof(cases[0])));
+   printf("PASS: %lu native stages, %lu of d3d9_hlsl's on a Direct3D 9 device, "
+         "source lookup, borrowed bytes and COM lifetime\n",
+         (unsigned long)(sizeof(cases) / sizeof(cases[0])),
+         (unsigned long)stages9);
    return 0;
 }
 
@@ -84,6 +170,29 @@ int main(void)
       }
    assert(!d3d_builtin_shader_named("opaque", "VSMain", "vs_2_0", &blob));
    assert(!d3d_builtin_shader_named("opaque", "VSMain", "vs_3_0", &blob));
+   /* d3d9_hlsl's own, at both shader models */
+   for (model = 2; model <= 3; model++)
+   {
+      static const char *programs[] = {
+         "d3d9_stock", "d3d9_ribbon", "d3d9_ribbon_simple",
+         "d3d9_simple_snow", "d3d9_snow", "d3d9_bokeh", "d3d9_snowflake"
+      };
+      char profile[7];
+      for (i = 0; i < sizeof(programs) / sizeof(programs[0]); i++)
+      {
+         snprintf(profile, sizeof(profile), "vs_%u_0", model);
+         assert(d3d_builtin_shader_data(programs[i], "main_vertex", profile, NULL));
+         snprintf(profile, sizeof(profile), "ps_%u_0", model);
+         assert(d3d_builtin_shader_data(programs[i], "main_fragment", profile, NULL));
+      }
+      assert(d3d_builtin_shader_data("d3d9_plastic", "main", profile, NULL));
+      assert(d3d_builtin_shader_data("d3d9_bloom", "main_fragment", profile, NULL));
+   }
+   assert(d3d_builtin_shader_data("d3d9_font_plastic", "main", "ps_3_0", NULL));
+   assert(!d3d_builtin_shader_data("d3d9_font_plastic", "main", "ps_2_0", NULL));
+   assert(d3d_builtin_shader_data("d3d9_views_ps_rect", "main_fragment", "ps_2_0", NULL));
+   assert(d3d_builtin_shader_data("d3d9_views_ps_blend", "main_fragment", "ps_2_0", NULL));
+   assert(d3d_builtin_shader_data("d3d9_views_ps_layer", "main_fragment", "ps_2_0", NULL));
    assert(!d3d_builtin_shader_named("planar11", "main", "cs_6_0", &blob));
    assert(!d3d_builtin_shader_named("planar", "PSMain", "ps_4_0", &blob));
    assert(d3d_builtin_shader_named("opaque", "VSMain", "vs_4_0", &blob));

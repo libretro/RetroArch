@@ -7,7 +7,7 @@
   },
   "optimization": "O3; strip reflection/debug for SM4+; DXC HV2016",
   "inputs": {
-    "tools/d3d_shader_sources.c": "844a74a1cb23e65740cecacb60495f6d63eb293dae12f81dc29929f304b9e7fd",
+    "tools/d3d_shader_sources.c": "3c5e17fa682b6b8ce750d8b09a83400711f1f17ceb07db230aaa2406eb17d6d8",
     "gfx/common/xmb_plastic.h": "9941ee447c0c05503fb6ea7149c293902f4cd5fee704c36bd4153ac955bc0b82",
     "gfx/drivers/xmb_plastic.h": "9d6f0c283af58766b8db3bdd01a15ff1b0e488eccce461bdc7baa29bbb5b4a48",
     "gfx/common/music_visualizer_shader.h": "83e43f277c56a728f06941d8f37a6156b8b3c110d419250be35a31eaf92a3d87",
@@ -97,7 +97,12 @@
     "gfx/drivers/d3d_sm6_shaders/effects/ribbon_sm6.hlsl.h": "66c384c4999674bc2bc6949462bfe9219c45a0e38a5d75b2fbec210c9b7b102e",
     "gfx/drivers/d3d_sm6_shaders/effects/simple_snow_sm6.hlsl.h": "65f6bb62f348e960c7f4d96e32db9356fa9043a9b6e28858ebd0045e61de4c2f",
     "gfx/drivers/d3d_sm6_shaders/effects/snowflake_sm6.hlsl.h": "4cf1b5fa5cca70949ce22e534fce52312577afe9d11803c9ca24cfcddc2fea68",
-    "gfx/drivers/d3d_sm6_shaders/effects/snow_sm6.hlsl.h": "b45c789c68052b4d95429b3ccc62554707402169291169c11529097c68543ca1"
+    "gfx/drivers/d3d_sm6_shaders/effects/snow_sm6.hlsl.h": "b45c789c68052b4d95429b3ccc62554707402169291169c11529097c68543ca1",
+    "gfx/drivers/d3d_sm2_shaders/effects/d3d9_bokeh_sm2.hlsl": "337a431eb0f4356ec8701f35e6d1f36abdd65a62fcef9bd17240bb55b1a1b3c6",
+    "gfx/drivers/d3d_sm2_shaders/effects/d3d9_simple_snow_sm2.hlsl": "12e8791c97d15fb3e6a4cc8d443a7c0efaca29569eb4e46e7856f65d09a42b55",
+    "gfx/drivers/d3d_sm2_shaders/effects/d3d9_snow_sm2.hlsl": "4fe00646d001545b9e87976ca0613328c1f8b0f5d54e65e631d5255d9223f567",
+    "gfx/drivers/d3d_sm2_shaders/effects/d3d9_snowflake_sm2.hlsl": "0f6a533346d098d6623e0d019d51850cd6b9803727e77cd1a12580bb23a34c31",
+    "gfx/drivers/d3d_sm3_shaders/d3d9_stock_sm3.hlsl.h": "bf85431c22a911228bd216de94919e9ba1b50d997281b973ad31b671428f7fbf"
   },
   "shaders": [
     {

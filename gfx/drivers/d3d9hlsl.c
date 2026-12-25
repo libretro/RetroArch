@@ -41,7 +41,9 @@
 #include <encodings/utf.h>
 
 #include <string.h>
+#ifdef _XBOX
 #include "d3d_sm3_shaders/effects/xmb_plastic_sm3.h"
+#endif
 #include <retro_inline.h>
 #include <retro_math.h>
 #include <math.h>
@@ -88,50 +90,13 @@
 #include "../../verbosity.h"
 #include "../../retroarch.h"
 
+#ifdef _XBOX
 #include "d3d_sm3_shaders/effects/shaders_common.h"
-
-static const char *stock_hlsl_program = CG(
-      void main_vertex
-      (
-         float3 position : POSITION,
-         float4 color    : COLOR,
-         float2 texCoord : TEXCOORD0,
-
-         uniform float4x4 modelViewProj,
-
-         out float4 oPosition : POSITION,
-         out float4 oColor : COLOR,
-         out float2 otexCoord : TEXCOORD
-      )
-      {
-         oPosition = mul(modelViewProj, float4(position, 1.0f));
-         oColor = color;
-         otexCoord = texCoord;
-      }
-
-      struct output
-      {
-         float4 color: COLOR;
-      };
-
-      struct input
-      {
-         float2 video_size;
-         float2 texture_size;
-         float2 output_size;
-         float frame_count;
-         float frame_direction;
-         float frame_rotation;
-      };
-
-      output main_fragment(float4 color : COLOR, float2 texCoord : TEXCOORD0,
-      uniform sampler2D decal : TEXUNIT0, uniform input IN)
-      {
-         output OUT;
-         OUT.color = color * tex2D(decal, texCoord);
-         return OUT;
-      }
-);
+#include "d3d_sm3_shaders/d3d9_stock_sm3.hlsl.h"
+#include "d3d_sm3_shaders/effects/bloom_sm3.hlsl.h"
+#else
+#include "../common/d3d_builtin.h"
+#endif
 
 #ifdef __WINRT__
 #error "UWP does not support D3D9"
@@ -656,20 +621,28 @@ static void hlsl_uniform_map_from_bytecode(
 
 typedef struct hlsl_pass_data
 {
-   DWORD *vs_bytecode;
-   DWORD *ps_bytecode;
+   const DWORD *vs_bytecode;
+   const DWORD *ps_bytecode;
    size_t vs_bytecode_dwords;
    size_t ps_bytecode_dwords;
    hlsl_uniform_map_t vs_map;
    hlsl_uniform_map_t ps_map;
+   /* A built-in program's bytecode is the catalog's, not this pass's */
+   bool bytecode_borrowed;
 } hlsl_pass_data_t;
 
 static void hlsl_pass_data_free(hlsl_pass_data_t *pd)
 {
-   if (pd->vs_bytecode) { free(pd->vs_bytecode); pd->vs_bytecode = NULL; }
-   if (pd->ps_bytecode) { free(pd->ps_bytecode); pd->ps_bytecode = NULL; }
+   if (!pd->bytecode_borrowed)
+   {
+      free((void*)pd->vs_bytecode);
+      free((void*)pd->ps_bytecode);
+   }
+   pd->vs_bytecode        = NULL;
+   pd->ps_bytecode        = NULL;
    pd->vs_bytecode_dwords = 0;
    pd->ps_bytecode_dwords = 0;
+   pd->bytecode_borrowed  = false;
 }
 
 /* BEGIN HLSL RENDERCHAIN */
@@ -744,6 +717,8 @@ static bool d3d9_hlsl_effect_drawable(const struct d3d9_hlsl_effect *fx)
 {
    return fx && fx->shader.vprg && fx->shader.fprg;
 }
+/* @prog is the program's source on the Xbox 360, which compiles it,
+ * and its name in the catalog of precompiled ones everywhere else */
 static bool d3d9_hlsl_load_program_ex(
       LPDIRECT3DDEVICE9 dev,
       struct shader_pass *pass,
@@ -2079,6 +2054,7 @@ static bool d3d9_hlsl_load_program_from_file(
 
 static DWORD *d3d9_hlsl_dup_bytecode(D3DBlob blob, size_t *out_dwords);
 
+#ifdef _XBOX
 static bool d3d9_hlsl_load_program_ex(
       LPDIRECT3DDEVICE9 dev,
       struct shader_pass *pass,
@@ -2123,6 +2099,110 @@ static bool d3d9_hlsl_load_program_ex(
 
    return true;
 }
+#else
+/* The shader model of the built-in programs @dev takes: 3, 2, or 0
+ * where it takes neither */
+static unsigned d3d9_hlsl_builtin_model(LPDIRECT3DDEVICE9 dev)
+{
+   D3DCAPS9 caps;
+   /* RETROARCH_D3D9_SM=2 keeps a shader model 2 device's programs, so
+    * they stay tested where 3 is there */
+   const char *want = getenv("RETROARCH_D3D9_SM");
+   memset(&caps, 0, sizeof(caps));
+   if (FAILED(IDirect3DDevice9_GetDeviceCaps(dev, &caps)))
+      return 0;
+   if (     caps.PixelShaderVersion  >= D3DPS_VERSION(3, 0)
+         && caps.VertexShaderVersion >= D3DVS_VERSION(3, 0)
+         && !(want && want[0] == '2'))
+      return 3;
+   if (     caps.PixelShaderVersion  >= D3DPS_VERSION(2, 0)
+         && caps.VertexShaderVersion >= D3DVS_VERSION(2, 0))
+      return 2;
+   return 0;
+}
+
+/* A built-in program's bytecode for shader model @model, the
+ * catalog's own: NULL where it has none */
+static const DWORD *d3d9_hlsl_builtin_code(const char *program,
+      const char *entry, bool vertex, unsigned model, size_t *dwords)
+{
+   char profile[7];
+   size_t bytes     = 0;
+   const void *code = NULL;
+   profile[0]       = vertex ? 'v' : 'p';
+   profile[1]       = 's';
+   profile[2]       = '_';
+   profile[3]       = (char)('0' + model);
+   profile[4]       = '_';
+   profile[5]       = '0';
+   profile[6]       = '\0';
+   if (model)
+      code          = d3d_builtin_shader_data(program, entry, profile, &bytes);
+   *dwords          = bytes / sizeof(DWORD);
+   return (const DWORD*)code;
+}
+
+/* A built-in pixel shader with nothing but @entry, and the register
+ * of its constant @name where it has one */
+static bool d3d9_hlsl_builtin_ps(LPDIRECT3DDEVICE9 dev, const char *program,
+      const char *entry, unsigned model, const char *name, int *reg,
+      LPDIRECT3DPIXELSHADER9 *ps)
+{
+   size_t dwords     = 0;
+   const DWORD *code = d3d9_hlsl_builtin_code(program, entry, false,
+         model, &dwords);
+   if (!code)
+      return false;
+   if (reg)
+      *reg = d3d9_hlsl_ctab_find_register(code, dwords, name, NULL, NULL);
+   return SUCCEEDED(IDirect3DDevice9_CreatePixelShader(dev, code, ps));
+}
+
+static bool d3d9_hlsl_load_program_ex(
+      LPDIRECT3DDEVICE9 dev,
+      struct shader_pass *pass,
+      const char *prog,
+      hlsl_pass_data_t *pd)
+{
+   size_t ps_dwords    = 0;
+   size_t vs_dwords    = 0;
+   unsigned model      = d3d9_hlsl_builtin_model(dev);
+   const DWORD *code_f = d3d9_hlsl_builtin_code(prog, "main_fragment",
+         false, model, &ps_dwords);
+   const DWORD *code_v = d3d9_hlsl_builtin_code(prog, "main_vertex",
+         true, model, &vs_dwords);
+
+   pass->ftable = NULL;
+   pass->vtable = NULL;
+
+   if (!code_f || !code_v)
+   {
+      /* Below shader model 2 there are no programs, as before */
+      if (!model)
+         return true;
+      RARCH_ERR("[D3D9 HLSL] No built-in program \"%s\".\n", prog);
+      return false;
+   }
+
+   if (pd)
+   {
+      pd->ps_bytecode        = code_f;
+      pd->vs_bytecode        = code_v;
+      pd->ps_bytecode_dwords = ps_dwords;
+      pd->vs_bytecode_dwords = vs_dwords;
+      pd->bytecode_borrowed  = true;
+      hlsl_uniform_map_from_bytecode(&pd->vs_map, code_v, vs_dwords);
+      hlsl_uniform_map_from_bytecode(&pd->ps_map, code_f, ps_dwords);
+   }
+
+   IDirect3DDevice9_CreatePixelShader(dev, code_f,
+         (LPDIRECT3DPIXELSHADER9*)&pass->fprg);
+   IDirect3DDevice9_CreateVertexShader(dev, code_v,
+         (LPDIRECT3DVERTEXSHADER9*)&pass->vprg);
+
+   return true;
+}
+#endif
 
 static bool hlsl_d3d9_renderchain_init_shader_fvf(
       d3d9_hlsl_renderchain_t *chain,
@@ -2842,7 +2922,15 @@ static void *gfx_display_d3d9_hlsl_effect_install(void *data,
 {
    d3d9_video_t *d3d = (d3d9_video_t*)data;
    struct d3d9_hlsl_effect *fx;
-   if (     !d3d || !d3d->dev || !desc || !desc->hlsl_sm3
+#ifdef _XBOX
+   const char *prog  = (desc && desc->hlsl_sm3) ? desc->hlsl_sm3 : "";
+#else
+   char prog[32];
+   prog[0]           = '\0';
+   if (desc && desc->d3d_program)
+      snprintf(prog, sizeof(prog), "d3d9_%s", desc->d3d_program);
+#endif
+   if (     !d3d || !d3d->dev || !*prog
          || d3d9_hlsl_effect_count >= ARRAY_SIZE(d3d9_hlsl_effects))
       return NULL;
    fx = &d3d9_hlsl_effects[d3d9_hlsl_effect_count];
@@ -2850,12 +2938,11 @@ static void *gfx_display_d3d9_hlsl_effect_install(void *data,
    hlsl_uniform_map_init(&fx->data.vs_map);
    hlsl_uniform_map_init(&fx->data.ps_map);
    fx->flags          = desc->flags;
-   if (!d3d9_hlsl_load_program_ex(d3d->dev, &fx->shader, desc->hlsl_sm3,
-            &fx->data))
+   if (!d3d9_hlsl_load_program_ex(d3d->dev, &fx->shader, prog, &fx->data))
    {
       /* Drawn through the stock shader instead: no programs, and no
        * registers to set */
-      RARCH_WARN("[D3D9 HLSL] Could not compile a menu effect, it is drawn with the stock shader.\n");
+      RARCH_WARN("[D3D9 HLSL] Could not load a menu effect, it is drawn with the stock shader.\n");
       d3d9_hlsl_release_programs(&fx->shader);
       hlsl_pass_data_free(&fx->data);
       memset(&fx->shader, 0, sizeof(fx->shader));
@@ -2949,6 +3036,7 @@ static bool hlsl_d3d9_renderchain_init(
    hlsl_uniform_map_init(&chain->stock_data.ps_map);
    chain->stock_data.vs_bytecode = NULL;
    chain->stock_data.ps_bytecode = NULL;
+#ifdef _XBOX
    if (!d3d9_hlsl_load_program_ex(chain->chain.dev, &chain->stock_shader,
             stock_hlsl_program, &chain->stock_data))
       return false;
@@ -2977,6 +3065,20 @@ static bool hlsl_d3d9_renderchain_init(
       if (code)
          code->lpVtbl->Release(code);
    }
+#else
+   if (!d3d9_hlsl_load_program_ex(chain->chain.dev, &chain->stock_shader,
+            "d3d9_stock", &chain->stock_data))
+      return false;
+
+   /* Text's plastic takes derivatives, which shader model 2 lacks */
+   {
+      unsigned model = d3d9_hlsl_builtin_model(dev);
+      d3d9_hlsl_builtin_ps(dev, "d3d9_plastic", "main", model, NULL, NULL,
+            &chain->plastic_shader);
+      d3d9_hlsl_builtin_ps(dev, "d3d9_font_plastic", "main", model, NULL,
+            NULL, &chain->font_plastic_shader);
+   }
+#endif
 
    IDirect3DDevice9_SetVertexShader(dev, (LPDIRECT3DVERTEXSHADER9)(&chain->stock_shader)->vprg);
    IDirect3DDevice9_SetPixelShader(dev, (LPDIRECT3DPIXELSHADER9)(&chain->stock_shader)->fprg);
@@ -6766,6 +6868,18 @@ static bool d3d9_hlsl_load_program_from_file_ex(
 /* END HLSL RENDERCHAIN */
 
 #ifdef D3D9_VIEWS
+#ifndef _XBOX
+/* Views pixel shader @i, the built-in @program, and its constant's
+ * register: shader model 2, which a device of either model draws
+ * transformed vertices with */
+static bool d3d9_hlsl_views_ps_make(d3d9_video_t *d3d, unsigned i,
+      const char *program)
+{
+   return d3d9_hlsl_builtin_ps(d3d->dev, program, "main_fragment", 2,
+         "views_c", &d3d->views.ps_reg[i],
+         (LPDIRECT3DPIXELSHADER9*)&d3d->views.ps[i]);
+}
+#else
 /* Views pixel shader @i from @src, and its constant's register */
 static bool d3d9_hlsl_views_ps_make(d3d9_video_t *d3d, unsigned i,
       const char *src)
@@ -6785,6 +6899,7 @@ static bool d3d9_hlsl_views_ps_make(d3d9_video_t *d3d, unsigned i,
    code->lpVtbl->Release(code);
    return ok;
 }
+#endif
 
 /* A chain of its own for a view @width x @height, a copy of the
  * preset's: its frame's textures, render targets and history its own,
@@ -6849,18 +6964,20 @@ static hlsl_renderchain_t *d3d9_hlsl_views_chain_new(d3d9_video_t *d3d,
    {
       hlsl_pass_data_t *pd       = &c->pass_data[i];
       const hlsl_pass_data_t *md = &main->pass_data[i];
+      DWORD *vs_copy             = NULL;
+      DWORD *ps_copy             = NULL;
       *pd             = *md;
-      pd->vs_bytecode = NULL;
-      pd->ps_bytecode = NULL;
       c->pass_data_count++;
-      if (md->vs_bytecode && (pd->vs_bytecode = (DWORD*)malloc(
+      if (md->vs_bytecode && (vs_copy = (DWORD*)malloc(
                   md->vs_bytecode_dwords * sizeof(DWORD))))
-         memcpy(pd->vs_bytecode, md->vs_bytecode,
+         memcpy(vs_copy, md->vs_bytecode,
                md->vs_bytecode_dwords * sizeof(DWORD));
-      if (md->ps_bytecode && (pd->ps_bytecode = (DWORD*)malloc(
+      if (md->ps_bytecode && (ps_copy = (DWORD*)malloc(
                   md->ps_bytecode_dwords * sizeof(DWORD))))
-         memcpy(pd->ps_bytecode, md->ps_bytecode,
+         memcpy(ps_copy, md->ps_bytecode,
                md->ps_bytecode_dwords * sizeof(DWORD));
+      pd->vs_bytecode = vs_copy;
+      pd->ps_bytecode = ps_copy;
       if (     (md->vs_bytecode && !pd->vs_bytecode)
             || (md->ps_bytecode && !pd->ps_bytecode))
          goto error;
@@ -7018,17 +7135,26 @@ static void d3d9_hlsl_views_draw_pass(d3d9_video_t *d3d,
 #define D3D9V_CHAINS_FREE(d, first) d3d9_hlsl_views_free_chains(d, first)
 #define D3D9V_PASS(p, d, c, r, cut, again) \
    d3d9_hlsl_views_draw_pass(p, d, c, r, cut, again)
+#ifdef _XBOX
 #define D3D9V_PS_MAKE(d, i, src)   d3d9_hlsl_views_ps_make(d, i, src)
+#else
+/* The catalog names each by the name of its source */
+#define D3D9V_PS_PRECOMPILED
+#define D3D9V_PS_MAKE(d, i, src)   d3d9_hlsl_views_ps_make(d, i, #src)
+#endif
 #define D3D9V_PS_FREE(d, i)        IDirect3DPixelShader9_Release( \
       (LPDIRECT3DPIXELSHADER9)(d)->views.ps[i])
 #define D3D9V_PS_BIND(d, i)        IDirect3DDevice9_SetPixelShader((d)->dev, \
       (LPDIRECT3DPIXELSHADER9)(d)->views.ps[i])
 #include "../common/d3d9_views.h"
 
-#include "d3d_sm3_shaders/effects/bloom_sm3.hlsl.h"
-
 static bool d3d9_hlsl_bloom_ps_make(d3d9_video_t *d3d)
 {
+#ifndef _XBOX
+   return d3d9_hlsl_builtin_ps(d3d->dev, "d3d9_bloom", "main_fragment",
+         d3d9_hlsl_builtin_model(d3d->dev), "p", &d3d->bloom.ps_reg,
+         (LPDIRECT3DPIXELSHADER9*)&d3d->bloom.ps);
+#else
    bool ok;
    D3DBlob code = NULL;
    if (!d3d_compile(bloom_sm3_ps_source, strlen(bloom_sm3_ps_source), "bloom", "main_fragment", "ps_3_0",
@@ -7043,6 +7169,7 @@ static bool d3d9_hlsl_bloom_ps_make(d3d9_video_t *d3d)
          NULL, NULL);
    code->lpVtbl->Release(code);
    return ok;
+#endif
 }
 
 #define D3D9B_FN(name) d3d9_hlsl_##name

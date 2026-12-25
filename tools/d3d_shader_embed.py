@@ -74,6 +74,8 @@ def refresh(sources):
         path.write_text(text)
 
 def production_guard(model, item):
+    if item.get('d3d9'):
+        return 'defined(D3D_BUILTIN_TEST) || (defined(HAVE_D3D9) && defined(HAVE_HLSL))'
     if item['raster_fallback']:
         return 'defined(D3D_BUILTIN_TEST)'
     if item['program'] in ('planar11', 'planar11_array'):
@@ -128,7 +130,7 @@ def main():
         rows = []
         for model, item, data in shaders:
             program = item['program']
-            source = 'NULL' if item['raster_fallback'] else ('music_source()' if program == 'music_mesh' else 'ribbon_source()' if program == 'ribbon' else
+            source = 'NULL' if item['raster_fallback'] else 'd3d9_source("%s")' % program if item.get('d3d9') else ('music_source()' if program == 'music_mesh' else 'ribbon_source()' if program == 'ribbon' else
                      program + '_source' if program.startswith('bloom_') else 'shader_' + program)
             rows.append('   {"%s", "%s", "%s", %s},' %
                         (program, item['entry'], item['profile'], source))

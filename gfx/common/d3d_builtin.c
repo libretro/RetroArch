@@ -6,9 +6,15 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef D3D_BUILTIN_TEST
+/* d3d9_hlsl's own programs; the raster fallbacks beside them are
+ * the test's alone */
+#if defined(D3D_BUILTIN_TEST) || (defined(HAVE_D3D9) && defined(HAVE_HLSL))
 #define D3D_BUILTIN_SM2
 #define D3D_BUILTIN_SM3
+#endif
+#if defined(D3D_BUILTIN_TEST) || defined(HAVE_D3D10) \
+   || defined(HAVE_D3D11) || defined(HAVE_D3D12)
+#define D3D_BUILTIN_BLOBS
 #endif
 #if defined(HAVE_D3D10) || defined(HAVE_D3D11)
 #define D3D_BUILTIN_SM4
@@ -35,6 +41,32 @@ typedef struct d3d_builtin_record
 #define D3D_BUILTIN_SOURCE(hash, bytes)
 #endif
 #include "d3d_builtin_data.h"
+static const d3d_builtin_record_t *d3d_builtin_find(const char *program,
+      const char *entry, const char *profile)
+{
+   size_t i;
+   if (!program || !entry || !profile)
+      return NULL;
+   for (i = 0; d3d_builtin_records[i].program; i++)
+   {
+      const d3d_builtin_record_t *record = &d3d_builtin_records[i];
+      if (     !strcmp(record->program, program)
+            && !strcmp(record->entry, entry)
+            && !strcmp(record->profile, profile))
+         return record;
+   }
+   return NULL;
+}
+const void *d3d_builtin_shader_data(const char *program, const char *entry,
+      const char *profile, size_t *bytes)
+{
+   const d3d_builtin_record_t *record = d3d_builtin_find(program, entry,
+         profile);
+   if (bytes)
+      *bytes = record ? record->bytes : 0;
+   return record ? record->data : NULL;
+}
+#ifdef D3D_BUILTIN_BLOBS
 typedef struct d3d_builtin_blob
 {
    ID3DBlob iface;
@@ -99,14 +131,10 @@ bool d3d_builtin_shader(const char *source, size_t size,
 bool d3d_builtin_shader_named(const char *program, const char *entry,
       const char *profile, D3DBlob *out)
 {
-   size_t i;
-   if (!program || !entry || !profile || !out) return false;
+   const d3d_builtin_record_t *record;
+   if (!out) return false;
    *out = NULL;
-   for (i = 0; d3d_builtin_records[i].program; i++)
-   {
-      const d3d_builtin_record_t *record = &d3d_builtin_records[i];
-      if (!strcmp(record->program, program) && !strcmp(record->entry, entry) && !strcmp(record->profile, profile))
-         return d3d_builtin_wrap(record, out);
-   }
-   return false;
+   record = d3d_builtin_find(program, entry, profile);
+   return record && d3d_builtin_wrap(record, out);
 }
+#endif

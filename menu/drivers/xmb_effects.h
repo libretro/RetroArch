@@ -216,7 +216,7 @@ static void xmb_effects_describe(void)
    d[XMB_EFFECT_SNOWFLAKE].hlsl_sm3     = hlsl_snowflake_program;
 #endif
 
-#ifdef XMB_EFFECTS_SM4
+#if defined(XMB_EFFECTS_SM3) || defined(XMB_EFFECTS_SM4)
    d[XMB_EFFECT_RIBBON].d3d_program = "ribbon";
    d[XMB_EFFECT_RIBBON_SIMPLE].d3d_program = "ribbon_simple";
    d[XMB_EFFECT_SNOW_SIMPLE].d3d_program = "simple_snow";

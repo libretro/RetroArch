@@ -155,7 +155,9 @@ typedef struct gfx_display_effect_desc
    size_t spirv_vertex_size;
    size_t spirv_fragment_size;
    /* HLSL: shader model 3 with main_vertex and main_fragment, for
-    * D3D9; a native program identifier with VSMain and PSMain, for D3D10 to 12 */
+    * D3D9's Cg and the Xbox 360; a native program identifier, with
+    * VSMain and PSMain for D3D10 to 12 and, after "d3d9_", with
+    * main_vertex and main_fragment for d3d9_hlsl */
    const char *hlsl_sm3;
    const char *d3d_program;
    /* Cg for GL, with main_vertex and main_fragment: what gl2 draws

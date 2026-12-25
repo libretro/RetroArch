@@ -176,6 +176,25 @@ jobs:
           python3 samples/gfx/menu_wine/run.py ./retroarch.exe \
             "$RUNNER_TEMP/menu-wine" d3d11 d3d10 d3d12 d3d9_hlsl d3d8 gl glcore
 
+      - name: d3d9_hlsl's precompiled shaders with no compiler, and a shader model 2 device's (Wine)
+        shell: bash .github/workflows/scripts/annotated-shell.sh -o pipefail {0}
+        run: |
+          set -eu
+          trap 'wineserver -k >/dev/null 2>&1 || true' EXIT
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export RA_MENU_ONLY='xmb|rgui'
+          # No D3DCompiler at all: the stock program and the menu's are
+          # read out of the executable
+          dlls=
+          for v in 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47; do
+            dlls="$dlls${dlls:+,}d3dcompiler_$v"
+          done
+          WINEDLLOVERRIDES="$dlls=" python3 samples/gfx/menu_wine/run.py \
+            ./retroarch.exe "$RUNNER_TEMP/menu-wine/no-compiler" d3d11 d3d9_hlsl
+          # The programs a device that stops at shader model 2 is given
+          RETROARCH_D3D9_SM=2 python3 samples/gfx/menu_wine/run.py \
+            ./retroarch.exe "$RUNNER_TEMP/menu-wine/sm2" d3d11 d3d9_hlsl
+
       - name: Embedded native D3D shader contracts
         shell: bash .github/workflows/scripts/annotated-shell.sh -o pipefail {0}
         run: |
@@ -224,6 +243,10 @@ jobs:
             -o ../../../harness_core.dll harness_core.c)
           python3 samples/gfx/menu_wine/swfb.py ./retroarch.exe \
             ./harness_core.dll "$RUNNER_TEMP/menu-wine/swfb" d3d9_hlsl
+          # Through the stock program of a shader model 2 device
+          RETROARCH_D3D9_SM=2 python3 samples/gfx/menu_wine/swfb.py \
+            ./retroarch.exe ./harness_core.dll \
+            "$RUNNER_TEMP/menu-wine/swfb-sm2" d3d9_hlsl
           python3 samples/gfx/menu_wine/swfb.py ./retroarch.exe \
             ./harness_core.dll "$RUNNER_TEMP/menu-wine/swfb-d3d10" d3d10
           python3 samples/gfx/menu_wine/swfb.py ./retroarch.exe \

@@ -17,7 +17,12 @@ each model is compiled separately for its actual native target profile.
 ## Runtime and build
 
 D3D10/11 built-ins use embedded DXBC. D3D12 uses DXIL on SM6 devices and DXBC
-on older devices. Blob wrappers borrow immutable executable data; releasing
+on older devices. d3d9_hlsl's built-ins, named `d3d9_*`, are embedded token
+streams: shader model 3 where the device has it for both stages, otherwise
+shader model 2, read in place with no blob around them. `RETROARCH_D3D9_SM=2`
+keeps the shader model 2 set on a device that has 3, for testing. The Xbox 360
+takes neither, and compiles the same sources with its own compiler; d3d9_cg
+goes through the Cg runtime. Blob wrappers borrow immutable executable data; releasing
 a wrapper never copies or frees shader bytes. Built-in paths select short program identifiers in the committed catalog;
 HLSL source strings and source fingerprints are not embedded for lookup. A
 missing identifier fails rather than invoking a shader compiler. User-supplied shader presets keep their runtime compilation path.
@@ -39,6 +44,9 @@ python tools/d3d_shader_precompile.py --sources PATH/TO/sources.exe --fxc PATH/T
 python tools/d3d_shader_embed.py --check
 ```
 
+Elsewhere build the sources for the host and add `--runner wine`: the same
+compilers under Wine make the same bytes.
+
 Commit the updated source and native blobs together. DXC uses the HLSL 2016
 language rules required by the existing HDR expressions.
 
@@ -50,6 +58,15 @@ pixel downsampling and stacked planar YUV conversion. SM4 also provides
 pixel downsampling and planar conversion alternatives to compute. The
 fallback entry points are `VSMain`/`PSMain`, with alpha and stereo entries
 where applicable. Effects use simpler math to fit native instruction limits.
+
+d3d9_hlsl's own programs are another matter: each is the source the driver
+has always drawn with, compiled for both models. Four menu effects' pixel
+shaders are past ps_2_0's 64 instructions (snow, simple snow, bokeh and
+snowflake), so `d3d_sm2_shaders/effects/d3d9_*_sm2.hlsl` draw them with fewer
+layers, lights or flakes and move what depends on time alone into the vertex
+shader. The plastic text shader takes derivatives, which shader model 2 lacks:
+text is drawn plain there. The views' pixel shaders are shader model 2 on
+every device, as their vertices are pretransformed.
 
 Geometry/compute stages are not available in SM2/SM3, and SM4 has no SM5
 compute kernels. These fallbacks require CPU-expanded sprite geometry or
