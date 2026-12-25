@@ -3201,33 +3201,24 @@ static INLINE float dxgi_linear_to_srgb(float l)
    return 1.055f * powf(l, 1.0f / 2.4f) - 0.055f;
 }
 
-/* Reverse of the forward "inverse tonemap" used to lift SDR into HDR
- * at composition time.  sdr = hdr / (1 + hdr * k), where
- * k = 1 - (paper_white / max_nits).  We always compose with the same
- * value for max_nits and paper_white at forward time, so this reduces
- * to a no-op for in-range SDR content and gently compresses super-white.
- * Applied per-pixel, on the max component, to preserve hue. */
-static INLINE void dxgi_tonemap_to_sdr(float *r, float *g, float *b,
-      float max_nits, float paper_white_nits)
+/* HDR10 has only 1024 codes. Keep the table local to the capture so
+ * simultaneous readbacks need no shared mutable state. For small
+ * rectangles evaluate only the requested codes. */
+static const float *dxgi_pq_table(float *table, unsigned width,
+      unsigned height, float scale)
 {
-   float peak_ratio, k, m, denom, scale;
+   unsigned i;
+   if ((size_t)width * height < 1024)
+      return NULL;
+   for (i = 0; i < 1024; i++)
+      table[i] = dxgi_st2084_to_linear((float)i * (1.0f / 1023.0f)) * scale;
+   return table;
+}
 
-   m = *r;
-   if (*g > m) m = *g;
-   if (*b > m) m = *b;
-   if (m < 1.0e-4f)
-      return;
-
-   peak_ratio = max_nits / paper_white_nits;
-   k          = 1.0f - (1.0f / peak_ratio);
-   denom      = 1.0f + m * k;
-   if (denom < 1.0e-4f)
-      denom = 1.0e-4f;
-
-   scale = 1.0f / denom;
-   *r *= scale;
-   *g *= scale;
-   *b *= scale;
+static INLINE float dxgi_pq_value(const float *table, unsigned code, float scale)
+{
+   return table ? table[code]
+         : dxgi_st2084_to_linear((float)code * (1.0f / 1023.0f)) * scale;
 }
 
 /* BT.2020 -> BT.709 colour-primary rotation.  Matches k2020to709 in
@@ -3279,6 +3270,8 @@ static bool dxgi_hdr_readback(
       const uint8_t* src_row = (const uint8_t*)src_data;
 
       const float scale = 10000.0f / paper_white_nits;
+      float values[1024];
+      const float *pq = dxgi_pq_table(values, width, height, scale);
       for (y = 0; y < height; y++, src_row += src_pitch)
       {
          uint8_t* dst = output + (ptrdiff_t)y * stride;
@@ -3286,23 +3279,13 @@ static bool dxgi_hdr_readback(
          for (x = 0; x < width; x++)
          {
             uint32_t px = src[x];
-            float r_pq = (float)((px      ) & 0x3FFu) * (1.0f / 1023.0f);
-            float g_pq = (float)((px >> 10) & 0x3FFu) * (1.0f / 1023.0f);
-            float b_pq = (float)((px >> 20) & 0x3FFu) * (1.0f / 1023.0f);
-            /* PQ -> linear, normalized so 1.0 = 10000 nits. */
-            float r = dxgi_st2084_to_linear(r_pq);
-            float g = dxgi_st2084_to_linear(g_pq);
-            float b = dxgi_st2084_to_linear(b_pq);
-            /* Rescale to paper-white-relative linear (SDR 1.0 == paper_white).
-             * The forward path scaled by (paper_white / 10000) before PQ
-             * encoding, so we undo it by multiplying by (10000 / paper_white). */
-            r *= scale;  g *= scale;  b *= scale;
+            float r = dxgi_pq_value(pq, px & 0x3FFu, scale);
+            float g = dxgi_pq_value(pq, (px >> 10) & 0x3FFu, scale);
+            float b = dxgi_pq_value(pq, (px >> 20) & 0x3FFu, scale);
             /* BT.2020 -> BT.709 so the final sRGB encode is meaningful. */
             dxgi_rec2020_to_rec709(&r, &g, &b);
-            /* Tonemap any super-white back into [0,1] using the same
-             * peak_ratio the forward inverse-tonemap used. */
-            dxgi_tonemap_to_sdr(&r, &g, &b, paper_white_nits, paper_white_nits);
-            /* sRGB OETF for the SDR output. */
+            /* Peak and paper white are equal, so the inverse tone
+             * map is the identity. The sRGB conversion clamps to [0,1]. */
             dst[step * x + 0] = dxgi_float_to_unorm8(dxgi_linear_to_srgb(b));
             dst[step * x + 1] = dxgi_float_to_unorm8(dxgi_linear_to_srgb(g));
             dst[step * x + 2] = dxgi_float_to_unorm8(dxgi_linear_to_srgb(r));
@@ -3382,6 +3365,8 @@ bool dxgi_hdr_readback_to_rgb16(
 
    if (src_format == DXGI_FORMAT_R10G10B10A2_UNORM)
    {
+      float values[1024];
+      const float *pq = dxgi_pq_table(values, width, height, 10000.0f);
       const uint8_t* src_row = (const uint8_t*)src_data
             + (size_t)src_pitch * src_y;
 
@@ -3405,8 +3390,7 @@ bool dxgi_hdr_readback_to_rgb16(
             dst[3 * x + 2] = (uint16_t)((b << 6) | (b >> 4));
             /* Light level = brightest channel decoded from PQ to nits. */
             mx  = r; if (g > mx) mx = g; if (b > mx) mx = b;
-            lvl = dxgi_st2084_to_linear((float)mx * (1.0f / 1023.0f))
-                  * 10000.0f;
+            lvl = dxgi_pq_value(pq, mx, 10000.0f);
             if (lvl > max_cll) max_cll = lvl;
             sum_fall += lvl;
          }
