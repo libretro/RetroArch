@@ -11,6 +11,9 @@ name: CI Linux EGL hardware core
 # Then a core that draws on a thread of its own through
 # RETRO_ENVIRONMENT_GET_HW_SHARED_CONTEXT_INTERFACE, on GLX and on EGL,
 # threaded and not: the colour on screen must be that thread's drawing.
+#
+# And a core that asks for its contexts to be kept, over four restarts of
+# the video on GLX, EGL on X11, Wayland and KMS, the last in a VM.
 
 on:
   push:
@@ -28,6 +31,13 @@ on:
       - 'samples/gfx/egl_hw_core/**'
       - 'samples/gfx/gl_shared_context/**'
       - 'gfx/drivers_context/x_ctx.c'
+      - 'gfx/drivers_context/wayland_ctx.c'
+      - 'gfx/drivers_context/drm_ctx.c'
+      - 'gfx/common/wayland_common.c'
+      - 'gfx/common/drm_common.c'
+      - 'samples/gfx/gl_context_restart/**'
+      - 'samples/gfx/drm_vkms_live/run_vm.sh'
+      - 'samples/gfx/drm_vkms_live/fetch_debs.sh'
       - 'runloop.c'
       - 'libretro-common/include/libretro.h'
       - '.github/workflows/Linux-egl-hw-core.yml'
@@ -44,6 +54,13 @@ on:
       - 'samples/gfx/egl_hw_core/**'
       - 'samples/gfx/gl_shared_context/**'
       - 'gfx/drivers_context/x_ctx.c'
+      - 'gfx/drivers_context/wayland_ctx.c'
+      - 'gfx/drivers_context/drm_ctx.c'
+      - 'gfx/common/wayland_common.c'
+      - 'gfx/common/drm_common.c'
+      - 'samples/gfx/gl_context_restart/**'
+      - 'samples/gfx/drm_vkms_live/run_vm.sh'
+      - 'samples/gfx/drm_vkms_live/fetch_debs.sh'
       - 'runloop.c'
       - 'libretro-common/include/libretro.h'
       - '.github/workflows/Linux-egl-hw-core.yml'
@@ -145,6 +162,118 @@ jobs:
           set -eu
           make -C samples/gfx/gl_shared_context
           timeout 300 python3 samples/gfx/gl_shared_context/gl_shared_context_test.py ./retroarch
+
+      - name: Save ccache
+        # Only master's pushes keep a cache: pull requests restore
+        # master's, so one push does not evict the next one's.
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ github.sha }}
+
+  gl-context-restart:
+    name: Keep a core's OpenGL contexts over a video restart
+    runs-on: ubuntu-latest
+    env:
+      APT_PKGS: build-essential zlib1g-dev ccache xvfb weston libgl1-mesa-dri libegl-mesa0 libgbm-dev libdrm-dev libudev-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libx11-dev libx11-xcb-dev libxcb1-dev libxext-dev libxxf86vm-dev libxrandr-dev libxinerama-dev libgl-dev libegl-dev qemu-system-x86 busybox-static zstd cpio
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Apt cache key
+        id: apt
+        run: sh .github/workflows/scripts/apt-cache-key.sh "$APT_PKGS"
+
+      - name: Restore apt cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.apt-cache
+          key: ${{ steps.apt.outputs.key }}
+          restore-keys: ${{ steps.apt.outputs.prefix }}
+
+      - name: Install dependencies
+        timeout-minutes: 20
+        run: sh .github/workflows/scripts/apt-install.sh $APT_PKGS
+
+      - name: Save apt cache
+        if: env.APT_CACHE_SAVE == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.apt-cache
+          key: ${{ steps.apt.outputs.key }}
+
+      - name: Link with lld
+        run: sh .github/workflows/scripts/use-lld.sh
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ github.workflow }}-${{ github.job }}-
+
+      - name: Enable ccache
+        run: |
+          set -eu
+          export CCACHE_DIR="$HOME/.ccache"
+          echo "CCACHE_DIR=$CCACHE_DIR" >> "$GITHUB_ENV"
+          echo "/usr/lib/ccache" >> "$GITHUB_PATH"
+          ccache -M 250M
+          ccache -z
+
+      - name: Build RetroArch (X11, Wayland and KMS + OpenGL + EGL, the rest off)
+        shell: bash
+        run: |
+          set -eu
+          ./configure --disable-qt --enable-wayland --enable-kms --disable-sdl \
+                      --disable-sdl2 --disable-ffmpeg --disable-vulkan \
+                      --disable-pulse --disable-discord \
+                      --disable-networking --disable-cheevos \
+                      --disable-glslang --disable-slang \
+                      --disable-spirv_cross --disable-xmb \
+                      --disable-materialui --disable-ozone \
+                      --disable-7zip --disable-flac \
+                      --disable-audiomixer --disable-translate \
+                      --disable-accessibility --disable-crtswitchres \
+                      --disable-langextra --disable-libretrodb \
+                      --disable-video_filter --disable-dsp_filter
+          grep -q '^HAVE_OPENGL = 1' config.mk
+          grep -q '^HAVE_EGL = 1' config.mk
+          grep -q '^HAVE_X11 = 1' config.mk
+          grep -q '^HAVE_WAYLAND = 1' config.mk
+          grep -q '^HAVE_KMS = 1' config.mk
+          make -j$(nproc)
+          ccache -s
+
+      - name: On GLX, EGL on X11 and Wayland
+        shell: bash
+        run: |
+          set -eu
+          make -C samples/gfx/gl_context_restart
+          samples/gfx/gl_context_restart/run.sh ./retroarch x egl_x wayland
+
+      - name: Kernel version
+        id: kernel
+        run: echo "kver=$(sh samples/gfx/drm_vkms_live/run_vm.sh --kernel-version)" >> "$GITHUB_OUTPUT"
+
+      # The one CI Linux samples/gfx keeps for its own VMs
+      - name: Restore kernel
+        uses: actions/cache/restore@v4
+        with:
+          path: samples/gfx/drm_vkms_live/.kernel
+          key: vkms-kernel-${{ steps.kernel.outputs.kver }}
+
+      - name: On KMS, in a VM
+        shell: bash
+        run: |
+          set -eu
+          # The card stays open and DRM master is given up and taken back,
+          # which only a kernel can refuse
+          samples/gfx/gl_context_restart/run.sh ./retroarch kms
 
       - name: Save ccache
         # Only master's pushes keep a cache: pull requests restore

@@ -10,6 +10,10 @@
 # into VKMS_CACHE (default .kernel here) and taken from there. Needs
 # qemu-system-x86_64, a static busybox, zstd and cpio; uses KVM where
 # /dev/kvm can be opened, and plain emulation otherwise.
+#
+# VM_FILES, when set, names a directory whose files are put at the root of
+# the VM as well, for what the test opens by name. VM_MEMORY is the VM's
+# memory in MiB: 1024 unless it is set.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -100,12 +104,18 @@ for lib in $(ldd "$test_bin" | sed -n 's/.*=> \(\/[^ ]*\).*/\1/p; s/^[[:space:]]
    mkdir -p "$ir$(dirname "$lib")"
    cp -L "$lib" "$ir$lib"
 done
+# Where the test finds libraries that are in no default place
+[ ! -f /etc/ld.so.cache ] || { mkdir -p "$ir/etc"; cp /etc/ld.so.cache "$ir/etc/"; }
+if [ -n "${VM_FILES:-}" ]; then
+   cp -R "$VM_FILES/." "$ir/"
+fi
 cat > "$ir/init" <<EOF
 #!/bin/busybox sh
 /bin/busybox --install -s /bin
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null
+export HOME=/tmp LIBGL_ALWAYS_SOFTWARE=1 LP_NATIVE_VECTOR_WIDTH=128
 export ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
 if insmod /vkms.ko enable_overlay=1 enable_writeback=1; then
    /test $*
@@ -122,7 +132,7 @@ accel="-cpu max"
 if [ -w /dev/kvm ]; then
    accel="-enable-kvm -cpu host"
 fi
-timeout 900 qemu-system-x86_64 $accel -m 1024 -smp 2 -nographic -vga none \
+timeout 900 qemu-system-x86_64 $accel -m "${VM_MEMORY:-1024}" -smp 2 -nographic -vga none \
    -no-reboot -kernel "$KERNEL_DIR/vmlinuz" -initrd "$work/initrd.gz" \
    -append "console=ttyS0 panic=-1 quiet" > "$work/log" 2>&1 || true
 
