@@ -920,19 +920,47 @@ static MENU_ICON_GCC_SIZE unsigned ozone_core_shape(const char *display)
 
 #undef OZ_CONTOUR
 
-static MENU_ICON_GCC_SIZE void ozone_sidebar_mask(uint32_t *p, unsigned icon)
+/* Match the two rounding steps of a full resolve followed by 2x reduction. */
+static void ozone_icon_resolve_half(uint32_t *p)
+{
+   uint32_t *out = p;
+   unsigned x, y;
+   for (y = 0; y < OZONE_ICON_SIZE; y += 2)
+   {
+      const uint32_t *row = p + y * OZONE_ICON_SIZE;
+      for (x = 0; x < OZONE_ICON_SIZE; x += 2)
+      {
+         const uint32_t *q = row + x;
+         uint32_t a = q[0], b = q[1];
+         uint32_t c = q[OZONE_ICON_SIZE], d = q[OZONE_ICON_SIZE + 1];
+         if (!(a | b | c | d))
+            *out++ = 0xffffffu;
+         else if ((a & b & c & d) == 0xffffffffu)
+            *out++ = 0xffffffffu;
+         else
+         {
+            unsigned sum = (ozone_icon_color(a) >> 24) + (ozone_icon_color(b) >> 24)
+                         + (ozone_icon_color(c) >> 24) + (ozone_icon_color(d) >> 24);
+            *out++ = 0xffffffu | (((sum + 2) >> 2) << 24);
+         }
+      }
+   }
+}
+
+static MENU_ICON_GCC_SIZE unsigned ozone_sidebar_mask(uint32_t *p,
+      unsigned icon, unsigned limit)
 {
    unsigned i;
    if (icon >= OZONE_SHAPE_SETTINGS_FIRST && icon < OZONE_SHAPE_BORDER)
    {
       menu_settings_icon_render(p, icon - OZONE_SHAPE_SETTINGS_FIRST);
-      return;
+      return OZONE_ICON_SIZE;
    }
    if (icon >= OZ_SYS_CPC && icon != OZONE_SHAPE_LAST)
    {
       unsigned id = icon - OZ_SYS_CPC + (icon < OZONE_SHAPE_LAST ? 1 : 0);
       menu_system_icon_render(p, id, MENU_ART_MONO);
-      return;
+      return OZONE_ICON_SIZE;
    }
    for (i = 0; i < OZONE_ICON_SIZE * OZONE_ICON_SIZE; i++)
       p[i] = 0;
@@ -1386,7 +1414,13 @@ static MENU_ICON_GCC_SIZE void ozone_sidebar_mask(uint32_t *p, unsigned icon)
          break;
    }
 
+   if (limit == OZONE_ICON_SIZE / 2)
+   {
+      ozone_icon_resolve_half(p);
+      return OZONE_ICON_SIZE / 2;
+   }
    ozone_icon_resolve(p);
+   return OZONE_ICON_SIZE;
 }
 
 #undef OZ_BOX

@@ -3809,10 +3809,13 @@ static bool ozone_upload_mask(gfx_surface_t **slot, unsigned shape,
          return false;
    }
    if (pointer)
+   {
       menu_pointer_render(*scratch);
+      img.width = img.height = MENU_POINTER_SIZE;
+   }
    else
-      ozone_sidebar_mask(*scratch, shape);
-   img.width = img.height = pointer ? MENU_POINTER_SIZE : OZONE_ICON_SIZE;
+      img.width = img.height = ozone_sidebar_mask(*scratch, shape,
+            menu_icon_limit(count));
    img.pixels = *scratch;
    img.supports_rgba = supports_rgba;
    return menu_icon_submit(gfx_surface_still(slot, gfx_display_texture_filter()),
@@ -13802,8 +13805,9 @@ static void ozone_reset_layout_and_textures(void *data)
    {
       unsigned home_icon;
       for (home_icon = 0; home_icon < OZ_HOME_COUNT; home_icon++)
-         ozone_upload_mask(&ozone->home.icons[home_icon],
-               ozone_home_style[home_icon].shape, supports_rgba, &work->scratch, 0);
+         if (ozone_home_icon_slot(home_icon) == home_icon)
+            ozone_upload_mask(&ozone->home.icons[home_icon],
+                  ozone_home_style[home_icon].shape, supports_rgba, &work->scratch, 0);
    }
 
    ozone_home_scenes(&ozone->home, supports_rgba, work->scratch);

@@ -31,6 +31,16 @@ static const struct
    { OZONE_SHAPE_GRID_SORT, MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SORT, 0 }
 };
 
+/* The owning slot alone uploads and frees the mask. */
+static unsigned ozone_home_icon_slot(unsigned id)
+{
+   if (id == OZ_HOME_MENU)
+      return OZ_HOME_RECENT;
+   if (id == OZ_HOME_COLLECTION)
+      return OZ_HOME_LIBRARY;
+   return id;
+}
+
 /* Small, reusable pixel landscapes for titles with no local art.
  * A white coverage map lets the renderer vary ink per game. */
 static void ozone_home_scenes(ozone_home_t *h, bool rgba, uint32_t *pixels)
@@ -1525,7 +1535,8 @@ static void ozone_home_glyph(ozone_handle_t *ozone, gfx_display_t *disp,
 {
    if (size > 0 && disp->dispctx && disp->dispctx->draw)
       ozone_draw_icon(disp, userdata, dims, size, size,
-            GFX_SURFACE_HANDLE(ozone->home.icons[id]), x - size / 2, y - size / 2,
+            GFX_SURFACE_HANDLE(ozone->home.icons[ozone_home_icon_slot(id)]),
+            x - size / 2, y - size / 2,
             0.0f, 1.0f, tint, matrix);
 }
 

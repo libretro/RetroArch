@@ -42,6 +42,40 @@ static void check_metadata_draw(void *data, const char *text, size_t text_len,
       } \
    } while (0)
 
+static void check_home_masks(void)
+{
+   unsigned i;
+   uint32_t *full = (uint32_t*)malloc(OZONE_ICON_SIZE * OZONE_ICON_SIZE * sizeof(*full));
+   uint32_t *half = (uint32_t*)malloc(OZONE_ICON_SIZE * OZONE_ICON_SIZE * sizeof(*half));
+   CHECK(full && half, "Home mask allocation");
+   for (i = 0; full && half && i < OZ_HOME_COUNT; i++)
+   {
+      unsigned x, y, j = 0;
+      unsigned icon = ozone_home_style[i].shape;
+      unsigned slot = ozone_home_icon_slot(i);
+      CHECK(slot <= i && ozone_home_style[slot].shape == icon,
+            "Home mask owner has the same shape");
+      CHECK(ozone_sidebar_mask(full, icon, OZONE_ICON_SIZE) == OZONE_ICON_SIZE,
+            "native Home mask size");
+      CHECK(ozone_sidebar_mask(half, icon, OZONE_ICON_SIZE / 2) == OZONE_ICON_SIZE / 2,
+            "half Home mask size");
+      for (y = 0; y < OZONE_ICON_SIZE; y += 2)
+         for (x = 0; x < OZONE_ICON_SIZE; x += 2)
+         {
+            const uint32_t *q = full + y * OZONE_ICON_SIZE + x;
+            unsigned sum = (q[0] >> 24) + (q[1] >> 24)
+                         + (q[OZONE_ICON_SIZE] >> 24) + (q[OZONE_ICON_SIZE + 1] >> 24);
+            full[j++] = 0xffffffu | (((sum + 2) >> 2) << 24);
+         }
+      CHECK(!memcmp(full, half, j * sizeof(*half)), "Home mask reduction matches full coverage");
+   }
+   CHECK(ozone_home_icon_slot(OZ_HOME_MENU) == OZ_HOME_RECENT
+         && ozone_home_icon_slot(OZ_HOME_COLLECTION) == OZ_HOME_LIBRARY,
+         "duplicate Home masks share one owner");
+   free(half);
+   free(full);
+}
+
 static void check_icon_masks(void)
 {
    unsigned side = MAX(OZONE_ICON_SIZE, MENU_POINTER_SIZE);
@@ -67,7 +101,7 @@ static void check_icon_masks(void)
       unsigned j;
       bool solid = false, partial = false, clear = false, white = true;
       memset(buffer + 1, 0, OZONE_ICON_SIZE * OZONE_ICON_SIZE * sizeof(*buffer));
-      ozone_sidebar_mask(buffer + 1, i);
+      ozone_sidebar_mask(buffer + 1, i, OZONE_ICON_SIZE);
       for (j = 1; j <= OZONE_ICON_SIZE * OZONE_ICON_SIZE; j++)
       {
          unsigned alpha = buffer[j] >> 24;
@@ -162,7 +196,7 @@ static void check_icon_masks(void)
       unsigned step = 256 / OZONE_ICON_SIZE;
       unsigned edge;
       unsigned pad = 1 + (132 / step) * OZONE_ICON_SIZE;
-      ozone_sidebar_mask(buffer + 1, OZ_SYS_GENESIS);
+      ozone_sidebar_mask(buffer + 1, OZ_SYS_GENESIS, OZONE_ICON_SIZE);
       CHECK((buffer[pad + 60 / step] >> 24) == 255
             && !(buffer[pad + 72 / step] >> 24)
             && !(buffer[pad + 84 / step] >> 24)
@@ -177,11 +211,11 @@ static void check_icon_masks(void)
             "Genesis rocker has four diagonal arrows");
       edge = buffer[1 + (140 / step) * OZONE_ICON_SIZE + 68 / step] >> 24;
       CHECK(edge > 100 && edge < 200, "Genesis rocker has a shaded face");
-      ozone_sidebar_mask(buffer + 1, OZ_SYS_S32X);
+      ozone_sidebar_mask(buffer + 1, OZ_SYS_S32X, OZONE_ICON_SIZE);
       CHECK(!(buffer[pad + 60 / step] >> 24)
             && (buffer[pad + 90 / step] >> 24) == 255,
             "32X retains its original controller mask");
-      ozone_sidebar_mask(buffer + 1, OZ_SYS_X360);
+      ozone_sidebar_mask(buffer + 1, OZ_SYS_X360, OZONE_ICON_SIZE);
       pad = 1 + (52 / step) * OZONE_ICON_SIZE;
       edge = buffer[pad + 66 / step] >> 24;
       CHECK(edge > 160 && edge < 240 && (buffer[pad + 188 / step] >> 24) == edge
@@ -204,7 +238,7 @@ static void check_icon_masks(void)
             && (buffer[1 + (92 / step) * OZONE_ICON_SIZE + 114 / step] >> 24) > 160
             && (buffer[1 + (80 / step) * OZONE_ICON_SIZE + 136 / step] >> 24) < 64,
             "Xbox 360 Guide ring separates the four player indicators");
-      ozone_sidebar_mask(buffer + 1, OZ_SYS_SATURN);
+      ozone_sidebar_mask(buffer + 1, OZ_SYS_SATURN, OZONE_ICON_SIZE);
       pad = 1 + (136 / step) * OZONE_ICON_SIZE;
       CHECK((buffer[pad + 62 / step] >> 24) > 160
             && (buffer[pad + 74 / step] >> 24) < 64
@@ -214,7 +248,7 @@ static void check_icon_masks(void)
             && !(buffer[1 + (118 / step) * OZONE_ICON_SIZE + 184 / step] >> 24)
             && !(buffer[1 + (142 / step) * OZONE_ICON_SIZE + 195 / step] >> 24),
             "Saturn Start and staggered button rows follow the Japanese pad");
-      ozone_sidebar_mask(buffer + 1, OZ_SYS_XBOX);
+      ozone_sidebar_mask(buffer + 1, OZ_SYS_XBOX, OZONE_ICON_SIZE);
       CHECK((buffer[1 + (108 / step) * OZONE_ICON_SIZE + 74 / step] >> 24) < 64
             && (buffer[1 + (110 / step) * OZONE_ICON_SIZE + 106 / step] >> 24) < 64,
             "Controller S stick and D-pad retain their circular rims");
@@ -226,25 +260,25 @@ static void check_icon_masks(void)
       CHECK(edge > 108 && edge < 185
             && edge == (buffer[pad + OZONE_ICON_SIZE - 1 - 58 / step] >> 24),
             "Controller S grip seams blend symmetrically");
-      ozone_sidebar_mask(buffer + 1, OZ_SYS_C128);
+      ozone_sidebar_mask(buffer + 1, OZ_SYS_C128, OZONE_ICON_SIZE);
       CHECK((buffer[1 + (150 / step) * OZONE_ICON_SIZE + 10 / step] >> 24) == 128,
             "Commodore 128 case has a half-opacity rim");
-      ozone_sidebar_mask(buffer + 1, ozone_system_shape("Atari - ST (Tapes)"));
+      ozone_sidebar_mask(buffer + 1, ozone_system_shape("Atari - ST (Tapes)"), OZONE_ICON_SIZE);
       edge = buffer[1 + (132 / step) * OZONE_ICON_SIZE + 24 / step] >> 24;
       CHECK(edge > 0 && edge < 64, "Atari ST tape keyboard softens the key edges");
    }
-   ozone_sidebar_mask(buffer + 1, OZONE_SHAPE_BORDER);
+   ozone_sidebar_mask(buffer + 1, OZONE_SHAPE_BORDER, OZONE_ICON_SIZE);
    CHECK(buffer[1 + OZONE_ICON_SIZE / 2] == 0xffffffu
          && buffer[1 + OZONE_ICON_SIZE * (OZONE_ICON_SIZE / 8) + OZONE_ICON_SIZE / 2] == 0xffffffffu
          && buffer[1 + OZONE_ICON_SIZE * (OZONE_ICON_SIZE / 2)] == 0xffffffu,
          "selection outline preserves padding and a transparent centre");
 
-   ozone_sidebar_mask(buffer + 1, OZONE_SHAPE_DIALOG);
+   ozone_sidebar_mask(buffer + 1, OZONE_SHAPE_DIALOG, OZONE_ICON_SIZE);
    CHECK(buffer[1] == 0xffffffu && buffer[1 + OZONE_ICON_SIZE / 16] == 0xffffffffu
          && buffer[1 + OZONE_ICON_SIZE * (OZONE_ICON_SIZE / 2)] == 0xffffffffu,
          "dialog corners end at the slice boundary");
 
-   ozone_sidebar_mask(buffer + 1, ozone_entry_shape(OZONE_ENTRIES_ICONS_TEXTURE_CLOCK));
+   ozone_sidebar_mask(buffer + 1, ozone_entry_shape(OZONE_ENTRIES_ICONS_TEXTURE_CLOCK), OZONE_ICON_SIZE);
    {
       unsigned unit = OZONE_ICON_SIZE / 64;
       unsigned left = OZONE_ICON_SIZE, top = OZONE_ICON_SIZE, right = 0, bottom = 0;
@@ -267,7 +301,7 @@ static void check_icon_masks(void)
       unsigned j, fill = 0;
       unsigned id = i == 4 ? OZONE_ENTRIES_ICONS_TEXTURE_BATTERY_FULL
          : OZONE_ENTRIES_ICONS_TEXTURE_BATTERY_20 - i;
-      ozone_sidebar_mask(buffer + 1, ozone_entry_shape(id));
+      ozone_sidebar_mask(buffer + 1, ozone_entry_shape(id), OZONE_ICON_SIZE);
       for (j = 1; j <= OZONE_ICON_SIZE * OZONE_ICON_SIZE; j++)
          fill += buffer[j] >> 24;
       CHECK(fill > previous_fill, "battery fill increases with charge");
@@ -292,7 +326,7 @@ static void check_icon_masks(void)
       };
       static const unsigned centres[][2] = {{32,17},{32,47},{17,32},{47,32}};
       unsigned j;
-      ozone_sidebar_mask(buffer + 1, ozone_entry_shape(controls[i]));
+      ozone_sidebar_mask(buffer + 1, ozone_entry_shape(controls[i]), OZONE_ICON_SIZE);
       for (j = 0; j < 4; j++)
       {
          unsigned x = centres[j][0] * OZONE_ICON_SIZE / 64;
@@ -3357,6 +3391,7 @@ int main(void)
    check_sidebar_label_collision();
    check_header_ticker(ozone);
    check_icon_masks();
+   check_home_masks();
    check_unicode_headers(ozone);
    check_playlist_header_icon(ozone);
    check_sidebar_name_borrow(ozone);
