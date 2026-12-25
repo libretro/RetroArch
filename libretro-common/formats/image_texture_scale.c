@@ -32,6 +32,7 @@
 #include <string.h>
 
 #include <boolean.h>
+#include <retro_endianness.h>
 #include <formats/image.h>
 #include <gfx/scaler/scaler.h>
 
@@ -292,17 +293,17 @@ static bool downscale_plan(unsigned w, unsigned h, unsigned cap,
       unsigned *dw, unsigned *dh, unsigned *f,
       unsigned *bw, unsigned *bh)
 {
-   double ratio;
-   unsigned k;
+   unsigned k, side;
 
    if (!cap || (w < 1) || (h < 1))
       return false;
    if ((w <= cap) && (h <= cap))
       return false;
 
-   ratio = (w > h) ? (double)cap / (double)w : (double)cap / (double)h;
-   *dw   = (unsigned)(w * ratio);
-   *dh   = (unsigned)(h * ratio);
+   /* The longest side is the cap itself, on every host */
+   side = (w > h) ? w : h;
+   *dw  = (unsigned)((uint64_t)w * cap / side);
+   *dh  = (unsigned)((uint64_t)h * cap / side);
 
    if ((*dw < 1) || (*dh < 1))
       return false;

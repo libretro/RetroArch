@@ -4871,6 +4871,20 @@ error:
  * still being inflated, so each slice is unfiltered while it is still
  * cache-warm instead of being re-read cold after a full-image inflate
  * pass). */
+#ifdef MSB_FIRST
+/* An image's words to the byte order rpng_set_rows's caller gets */
+static void rpng_row_bytes(uint32_t *row, size_t w)
+{
+   size_t x;
+   for (x = 0; x < w; x++)
+   {
+      uint32_t v = row[x];
+      row[x] = (v >> 24) | ((v >> 8) & 0xFF00u)
+             | ((v << 8) & 0xFF0000u) | (v << 24);
+   }
+}
+#endif
+
 /* An Adam7 image's even row r (the image's row 2r), to rpng_set_rows's
  * caller in byte order */
 static void rpng_rows_even_out(rpng_t *rpng, unsigned r, uint32_t *row)
@@ -4885,13 +4899,7 @@ static void rpng_rows_even_out(rpng_t *rpng, unsigned r, uint32_t *row)
    else
       row = p->half + (size_t)r * w;
 #ifdef MSB_FIRST
-   size_t x;
-   for (x = 0; x < w; x++)
-   {
-      uint32_t v = row[x];
-      row[x] = (v >> 24) | ((v >> 8) & 0xFF00u)
-             | ((v << 8) & 0xFF0000u) | (v << 24);
-   }
+   rpng_row_bytes(row, w);
 #endif
    if (rpng->rows->done)
       rpng->rows->done(rpng->rows->user, 2 * r, (const uint8_t*)row);
@@ -4913,13 +4921,7 @@ static void rpng_rows_flush_adam7(void *user)
    {
       uint32_t *row = half + (size_t)(r - rpng->rows_next) * w;
 #ifdef MSB_FIRST
-      size_t x;
-      for (x = 0; x < w; x++)
-      {
-         uint32_t v = row[x];
-         row[x] = (v >> 24) | ((v >> 8) & 0xFF00u)
-                | ((v << 8) & 0xFF0000u) | (v << 24);
-      }
+      rpng_row_bytes(row, w);
 #endif
       /* The first odd row has no predictor, so it always arrives
        * alone. Use the spare slot for row zero. Thereafter expand
@@ -5793,13 +5795,7 @@ static void rpng_rows_flush(rpng_t *rpng)
       else
          row = rpng->rows_buf + (size_t)(y - rpng->rows_next) * w;
 #ifdef MSB_FIRST
-      size_t x;
-      for (x = 0; x < w; x++)
-      {
-         uint32_t v = row[x];
-         row[x] = (v >> 24) | ((v >> 8) & 0xFF00u)
-                | ((v << 8) & 0xFF0000u) | (v << 24);
-      }
+      rpng_row_bytes(row, w);
 #endif
       if (rpng->rows->done)
          rpng->rows->done(rpng->rows->user, y, (const uint8_t*)row);

@@ -450,7 +450,10 @@ static void test_row_primitives(void)
          "encode_row: short BGR24 stride still zero fills");
    row32[0] = 0xFF112233u; row32[1] = 0xFF445566u; row32[2] = 0xFF778899u;
    out = rbmp_encode_row(line, row32, 3, 12, RBMP_SOURCE_TYPE_ARGB8888);
-   CHECK(out == (const uint8_t*)row32,
+   /* Its words are the file's bytes on a little-endian host only */
+   CHECK(out && out[0] == 0x33 && out[3] == 0xFF && out[4] == 0x66
+         && (out == (const uint8_t*)row32
+            || !rbmp_can_borrow_row(3, 12, RBMP_SOURCE_TYPE_ARGB8888)),
          "encode_row: ARGB passes through");
 
    /* Unaligned BGR24 converts into the scratch with zeroed padding. */

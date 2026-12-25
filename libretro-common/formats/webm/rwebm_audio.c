@@ -46,6 +46,7 @@
 #include <string.h>
 
 #include <limits.h>
+#include <retro_endianness.h>
 #include <formats/rwebm.h>
 #include <formats/rwebm_audio.h>
 

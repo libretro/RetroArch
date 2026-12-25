@@ -64,6 +64,7 @@
 #include <string.h>
 
 #include <retro_inline.h>
+#include <retro_endianness.h>
 #include <boolean.h>
 #include <formats/image.h>
 #include <formats/image_cms.h>
@@ -446,7 +447,7 @@ static INLINE uint32_t rjpeg_get16be(rjpeg_jpeg *s)
 #define RJPEG_ROWS_PER_CALL 8
 
 #define RJPEG_F2F(x)  ((int) (((x) * 4096 + 0.5)))
-#define RJPEG_FSH(x)  ((x) << 12)
+#define RJPEG_FSH(x)  ((x) * 4096)
 
 #define RJPEG_MARKER_NONE  0xff
 
@@ -1413,7 +1414,7 @@ static void rjpeg_idct_block(uint8_t *out, int out_stride, short data[64])
           *    (1|2|3|4|5|6|7)==0          0     seconds
           *    all separate               -0.047 seconds
           *    1 && 2|3 && 4|5 && 6|7:    -0.047 seconds */
-         int dcterm = d[0] << 2;
+         int dcterm = d[0] * 4;
          v[0] = v[8] = v[16] = v[24] = v[32] = v[40] = v[48] = v[56] = dcterm;
       }
       else
@@ -2273,7 +2274,7 @@ static void rjpeg_dequant_idct_block(uint8_t *out, int out_stride,
             && d[48] == 0
             && d[56] == 0)
       {
-         int dcterm = d[0] << 2;
+         int dcterm = d[0] * 4;
          v[0] = v[8] = v[16] = v[24] = v[32] = v[40] = v[48] = v[56] = dcterm;
       }
       else
@@ -4736,6 +4737,20 @@ static int rjpeg_resample_setup(rjpeg_jpeg *j, rjpeg_resample *res)
    return 1;
 }
 
+#ifdef MSB_FIRST
+/* BGRA/RGBA bytes to the words of an image, in place */
+static void rjpeg_row_words(uint32_t *row, unsigned n)
+{
+   unsigned i;
+   for (i = 0; i < n; i++)
+   {
+      uint32_t v = row[i];
+      row[i] = (v >> 24) | ((v >> 8) & 0xFF00u)
+             | ((v << 8) & 0xFF0000u) | (v << 24);
+   }
+}
+#endif
+
 /* Emit output rows until *cur_row reaches stop_row (clamped to the
  * image height), advancing the per-component resample cursors.
  *
@@ -4987,7 +5002,11 @@ static bool rjpeg_output_rows(rjpeg_jpeg *z, rjpeg_resample *res,
             for (i = 0; i < z->img_x; ++i)
             {
                uint32_t g = y[i];
+#ifdef MSB_FIRST
+               out32[i] = (g << 24) | (g << 16) | (g << 8) | 0xFFu;
+#else
                out32[i] = 0xFF000000u | (g << 16) | (g << 8) | g;
+#endif
             }
          }
       }
@@ -4996,8 +5015,15 @@ static bool rjpeg_output_rows(rjpeg_jpeg *z, rjpeg_resample *res,
       if (z->cms)
          image_cms_row_bytes(z->cms, out, z->img_x, supports_rgba);
 
-      if (rows && rows->done)
-         rows->done(rows->user, jj, out);
+      if (rows)
+      {
+         if (rows->done)
+            rows->done(rows->user, jj, out);
+      }
+#ifdef MSB_FIRST
+      else
+         rjpeg_row_words((uint32_t*)out, z->img_x);
+#endif
 
       (*cur_row)++;
    }
@@ -5995,6 +6021,9 @@ int rjpeg_process_image(rjpeg_t *rjpeg, void **buf_data,
             {
                uint8_t *p   = rjpeg->iter_output;
                uint8_t *end = p + (size_t)4 * j->img_x * j->img_y;
+#ifdef MSB_FIRST
+               p++;   /* the words' bytes are A, R, G, B */
+#endif
                for (; p < end; p += 4)
                {
                   uint8_t t = p[0];
@@ -6377,7 +6406,12 @@ bool rjpeg_preview(const rjpeg_t *r, uint32_t *dst, unsigned *w, unsigned *h)
             *dst = 0xff000000u | c[r->supports_rgba ? 0 : 2]
                   | (c[1] << 8) | (c[r->supports_rgba ? 2 : 0] << 16);
          else
+         {
             rjpeg_YCbCr_to_RGB_row((uint8_t*)dst, c, c+1, c+2, 1, 4, r->supports_rgba);
+#ifdef MSB_FIRST
+            rjpeg_row_words(dst, 1);
+#endif
+         }
       }
    }
    return true;

@@ -78,6 +78,7 @@ static bool mix_has_neon;
 #include <features/features_cpu.h>
 #endif
 #include <audio/audio_resampler.h>
+#include <retro_endianness.h>
 
 #ifdef HAVE_RWAV
 #include <formats/rwav.h>

@@ -6,6 +6,7 @@ LIBRETRO_COMM_DIR := ../../..
 
 SOURCES := \
 	image_cms_test.c \
+	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
 	$(LIBRETRO_COMM_DIR)/formats/image/image_cms.c \
 	$(LIBRETRO_COMM_DIR)/formats/png/rpng.c \
 	$(LIBRETRO_COMM_DIR)/formats/png/rpng_apng.c \

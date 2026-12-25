@@ -33,6 +33,8 @@
 #include "../paths.h"
 #include "../retroarch.h"
 #include "../runloop.h"
+#include <retro_endianness.h>
+
 #include "../verbosity.h"
 #include "../defaults.h"
 

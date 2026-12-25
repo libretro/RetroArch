@@ -70,6 +70,8 @@
 #include "../gfx_widgets.h"
 #endif
 
+#include <retro_endianness.h>
+
 #include "../font_driver.h"
 #include "../video_driver.h"
 #include "../gfx_instrument.h"

@@ -5,6 +5,7 @@
 #include <formats/rjp2.h>
 #include <gfx/font/rtt.h>
 #include <encodings/deflate.h>
+#include <retro_endianness.h>
 #include "rpdf_font.h"
 #include <streams/file_stream.h>
 #include <stdlib.h>
@@ -1814,11 +1815,23 @@ static void rpdf_scan_done(void *user,unsigned y,const uint8_t *bytes)
 {
    struct rpdf_jpeg_scan *scan=(struct rpdf_jpeg_scan*)user;
    unsigned x,step=scan->step;
+#ifdef MSB_FIRST
+   if (y%step==0)
+#else
    if (step>1 && y%step==0)
+#endif
    {
       uint32_t *dst=scan->image->pixels+(y/step)*scan->width;
       for (x=0;x<scan->width;x++)
+      {
+#ifdef MSB_FIRST
+         const uint8_t *p=bytes+4*x*step;
+         dst[x]=(uint32_t)p[0] | ((uint32_t)p[1]<<8)
+               | ((uint32_t)p[2]<<16) | ((uint32_t)p[3]<<24);
+#else
          memcpy(dst+x,bytes+4*x*step,4);
+#endif
+      }
    }
 }
 

@@ -128,17 +128,34 @@ check "everything" \
 echo
 cm_flush
 echo "== big-endian branches =="
-# The MSB_FIRST code of the readers below, which only big-endian targets
-# compile. It is held to C89 like the rest. Units that include
-# retro_endianness.h are left out: it refuses MSB_FIRST on this host.
-check "formats: MSB_FIRST" \
-  "-DMSB_FIRST -Wdeclaration-after-statement -Werror=declaration-after-statement" \
-  libretro-common/formats/webp/rwebp.c libretro-common/formats/vp8/rvp8.c \
-  libretro-common/formats/vp9/rvp9.c libretro-common/formats/bmp/rbmp.c \
-  libretro-common/formats/image_texture_scale.c \
-  libretro-common/formats/mp4/rmp4_audio.c \
+# The MSB_FIRST code of the units below, which only big-endian targets
+# compile: retro_endianness.h takes the byte order from the compiler, so
+# it is told another. A unit that tests MSB_FIRST without including that
+# header compiles its little-endian code there, so each must include it.
+BE="-U__BYTE_ORDER__ -D__BYTE_ORDER__=__ORDER_BIG_ENDIAN__ -DHAVE_RJPEG"
+BE_TU="libretro-common/formats/webp/rwebp.c libretro-common/formats/vp8/rvp8.c
+  libretro-common/formats/vp9/rvp9.c libretro-common/formats/bmp/rbmp.c
+  libretro-common/formats/bmp/rbmp_encode.c
+  libretro-common/formats/jpeg/rjpeg.c libretro-common/formats/png/rpng.c
+  libretro-common/formats/tga/rtga.c libretro-common/formats/pdf/rpdf.c
+  libretro-common/formats/image/image_cms.c
+  libretro-common/formats/image_texture_scale.c
+  libretro-common/formats/audio_transfer.c
+  libretro-common/formats/mp4/rmp4_audio.c
+  libretro-common/formats/mp4/rmp4_video.c
   libretro-common/formats/webm/rwebm_audio.c
-
+  libretro-common/encodings/encoding_rlz4.c
+  libretro-common/audio/audio_mixer.c"
+check "big-endian branches" \
+  "$BE -Wdeclaration-after-statement -Werror=declaration-after-statement" $BE_TU
+for tu in $BE_TU; do
+   if $CC $INC $BASE $BE -E -dM "$tu" 2>/dev/null | grep -q "define MSB_FIRST"; then
+      :
+   else
+      echo "FAIL  $tu does not include retro_endianness.h"
+      fail=1
+   fi
+done
 
 # mem_stats selects one platform backend out of a dozen, and its includes
 # and its bodies must both follow that one choice.  When they were two

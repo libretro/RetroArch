@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <retro_endianness.h>
 #include <string.h>
 static size_t preview_resizes, preview_mallocs, preview_copies, preview_moves;
 static void *preview_last_resize;

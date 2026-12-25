@@ -43,6 +43,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <retro_inline.h>
+#include <retro_endianness.h>
 #include <formats/image.h>
 #include <formats/image_cms.h>
 #include <formats/rwebp.h>

@@ -47,6 +47,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <retro_endianness.h>
 #include <formats/rmp4.h>
 #include <formats/rmp4_audio.h>
 

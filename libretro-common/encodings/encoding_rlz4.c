@@ -22,6 +22,7 @@
 
 #include <string.h>
 
+#include <retro_endianness.h>
 #include <encodings/rlz4.h>
 
 /* Read a saturating length extension: the nibble said 15, so bytes
@@ -50,6 +51,10 @@ static int rlz4_extend(const uint8_t *src, size_t limit, size_t *pos,
 static void rlz4_copy_match_blind(uint8_t *to, const uint8_t *from,
       size_t match_len, size_t offset)
 {
+   static const unsigned inc32[8] = { 0, 1, 2,  1,  0, 4, 4, 4 };
+   static const int      dec64[8] = { 0, 0, 0, -1, -4, 1, 2, 3 };
+   uint8_t *end = to + match_len;
+
    /* offset 1 would overlap the two-byte base copy (the reference
     * asserts it away and pre-filters upstream); one splat is both
     * legal and the fastest thing for it. */
@@ -59,9 +64,6 @@ static void rlz4_copy_match_blind(uint8_t *to, const uint8_t *from,
       return;
    }
 
-   static const unsigned inc32[8] = { 0, 1, 2,  1,  0, 4, 4, 4 };
-   static const int      dec64[8] = { 0, 0, 0, -1, -4, 1, 2, 3 };
-   uint8_t *end = to + match_len;
    if (offset < 8)
    {
       memcpy(to,     from,     2);

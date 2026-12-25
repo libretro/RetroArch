@@ -32,6 +32,7 @@
 #include <string.h>
 
 #include <retro_inline.h>
+#include <retro_endianness.h>
 #include <retro_atomic.h>
 #include <formats/rvp8.h>
 

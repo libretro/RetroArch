@@ -79,6 +79,7 @@
 #include "dts/rdts_output.h"
 #endif
 #include <compat/strcasestr.h>
+#include <retro_endianness.h>
 #include <string/stdstring.h>
 #ifdef HAVE_RWMA
 #include <formats/rwma_stream.h>

@@ -822,6 +822,16 @@ static bool rows_size(void *user, unsigned w, unsigned h)
    return !c->refuse;
 }
 
+/* Rows are bytes, an image is words */
+static int rows_differ(const uint8_t *px, const uint32_t *want, size_t n)
+{
+   size_t i;
+   for (i = 0; i < n * 4; i++)
+      if (px[i] != (uint8_t)(want[i / 4] >> (8 * (i % 4))))
+         return 1;
+   return 0;
+}
+
 static uint8_t *rows_row(void *user, unsigned y)
 {
    struct rows_ctx *c = (struct rows_ctx*)user;
@@ -931,7 +941,7 @@ static void test_rows_match_image(void)
                   files[f].name, rgba ? "RGBA" : "BGRA",
                   mode == 0 ? "caller's" : mode == 1 ? "rjpeg's" : "mixed");
             check(ok && !c.bad && c.next == h && rw == w && rh == h
-                  && !memcmp(c.img, want, (size_t)4 * w * h), msg);
+                  && !rows_differ(c.img, (const uint32_t*)want, (size_t)w * h), msg);
 
 #ifdef RJPEG_TEST_COUNT_ALLOCS
             if (!pass && !f && !rgba && !mode)
@@ -951,7 +961,7 @@ static void test_rows_match_image(void)
                ok = rjpeg_decode_rows(r, files[f].jpg, files[f].len,
                      false, &rows, &rw, &rh);
                check(ok && !c.bad && c.next == h && allocs == n_before + 1
-                     && !memcmp(c.img, want, (size_t)4 * w * h),
+                     && !rows_differ(c.img, (const uint32_t*)want, (size_t)w * h),
                      "retry allocates just one reusable fallback row");
             }
 #endif
@@ -1168,7 +1178,7 @@ static void test_set_rows(void)
                else
                   check(ret == IMAGE_PROCESS_END && !got && !c.bad
                         && c.next == h
-                        && !memcmp(c.img, want, (size_t)4 * w * h), msg);
+                        && !rows_differ(c.img, (const uint32_t*)want, (size_t)w * h), msg);
 
                free(got);
                for (y = 0; y < h; y++)

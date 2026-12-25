@@ -312,6 +312,16 @@ static void rows_done(void *user, unsigned y, const uint8_t *px)
       memcpy(d->copy + (size_t)y * d->w * 4, px, (size_t)d->w * 4);
 }
 
+/* Rows are bytes, an image is words */
+static int rows_differ(const uint8_t *px, const uint32_t *want, size_t n)
+{
+   size_t i;
+   for (i = 0; i < n * 4; i++)
+      if (px[i] != (uint8_t)(want[i / 4] >> (8 * (i % 4))))
+         return 1;
+   return 0;
+}
+
 /* A TGA of the given type, bpp and origin with random pixels; RLE
  * types get runs and literals.  Returns the length. */
 static size_t make_tga(uint8_t *out, int type, int bpp, int w, int h,
@@ -822,8 +832,7 @@ static void test_set_rows(void)
                               {
                                  const uint8_t *p = ((y & 1) ? d.copy : d.pic)
                                     + (size_t)y * w * 4;
-                                 if (memcmp(p, (const uint8_t*)(want
-                                             + (size_t)y * w), (size_t)w * 4))
+                                 if (rows_differ(p, want + (size_t)y * w, w))
                                  {
                                     bad++;
                                     break;
@@ -932,7 +941,7 @@ static void test_interleave(void)
                                  1, &rows, &out, &w, &height);
                            if (rc != IMAGE_PROCESS_END || out
                                  || d.told != h || d.asked != h || d.bad_order
-                                 || memcmp(d.copy, want, (size_t)h * 12))
+                                 || rows_differ(d.copy, want, (size_t)h * 3))
                               bad++;
                            free(out);
                            free(d.pic);

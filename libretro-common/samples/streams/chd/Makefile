@@ -44,6 +44,7 @@ THREADS_OBJS := $(call sample_objs,$(THREADS_SOURCES:.c=.o))
 # Makefile.common builds when HAVE_RCHD is off, minus the codecs the
 # uncompressed images here never reach.
 LIBCHDR_SOURCES := \
+	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
 	$(LIBRETRO_COMM_DIR)/formats/libchdr/libchdr_chd.c \
 	$(LIBRETRO_COMM_DIR)/formats/libchdr/libchdr_bitstream.c \
 	$(LIBRETRO_COMM_DIR)/formats/libchdr/libchdr_cdrom.c \

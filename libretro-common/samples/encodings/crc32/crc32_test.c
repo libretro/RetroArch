@@ -90,6 +90,7 @@
 #include <string.h>
 #include <stdint.h>
 
+#include <retro_endianness.h>
 #include <encodings/crc32.h>
 #include <retro_atomic.h>
 

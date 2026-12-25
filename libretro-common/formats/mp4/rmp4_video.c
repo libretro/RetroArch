@@ -45,6 +45,7 @@
 #endif
 
 #include <retro_inline.h>
+#include <retro_endianness.h>
 
 #include <formats/image.h>
 #ifdef HAVE_RWMV3
@@ -1680,6 +1681,19 @@ static uint8_t *rmp4_mjpa_row(void *user, unsigned y)
    return (uint8_t*)(s->frame + (size_t)(2 * y + s->field) * s->width);
 }
 
+#ifdef MSB_FIRST
+/* rjpeg's rows are bytes, a frame's are words */
+static void rmp4_mjpa_done(void *user, unsigned y, const uint8_t *px)
+{
+   rmp4_video_stream_t *s = (rmp4_video_stream_t*)user;
+   uint32_t *row = s->frame + (size_t)(2 * y + s->field) * s->width;
+   unsigned x;
+   for (x = 0; x < s->width; x++, px += 4)
+      row[x] = (uint32_t)px[0]         | ((uint32_t)px[1] <<  8)
+             | ((uint32_t)px[2] << 16) | ((uint32_t)px[3] << 24);
+}
+#endif
+
 /* QuickTime Motion JPEG A stores the offset of the second field
  * in the first JPEG's APP1 directory, including any field padding. */
 static bool rmp4_mjpa_decode(rmp4_video_stream_t *s, const uint8_t *p, size_t n)
@@ -1698,7 +1712,11 @@ static bool rmp4_mjpa_decode(rmp4_video_stream_t *s, const uint8_t *p, size_t n)
    if (!s->frame) return false;
    rows.size = rmp4_mjpa_size;
    rows.row  = rmp4_mjpa_row;
+#ifdef MSB_FIRST
+   rows.done = rmp4_mjpa_done;
+#else
    rows.done = NULL;
+#endif
    rows.user = s;
    s->field = 0;
    if (!rjpeg_decode_rows(s->mjpa, p, split, !s->emit_argb, &rows, NULL, NULL))

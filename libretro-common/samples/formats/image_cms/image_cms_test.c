@@ -14,6 +14,7 @@
 #include <zlib.h>
 
 #include <boolean.h>
+#include <retro_endianness.h>
 #include <formats/image.h>
 #include <formats/image_cms.h>
 #include <formats/rpng.h>
@@ -427,7 +428,12 @@ static void seen_done(void *u, unsigned y, const uint8_t *px)
    struct seen *s = (struct seen*)u;
    if (y < s->h)
    {
-      memcpy(s->img + (size_t)y * s->w, px, (size_t)s->w * 4);
+      /* Rows are bytes, an image is words */
+      uint32_t *row = s->img + (size_t)y * s->w;
+      unsigned  x;
+      for (x = 0; x < s->w; x++, px += 4)
+         row[x] = (uint32_t)px[0]         | ((uint32_t)px[1] <<  8)
+                | ((uint32_t)px[2] << 16) | ((uint32_t)px[3] << 24);
       s->told++;
    }
 }
@@ -912,6 +918,19 @@ static uint8_t *jdecode(const uint8_t *jpg, size_t len, int way, bool rgba,
       }
       return seen.img;
    }
+#ifdef MSB_FIRST
+   {
+      /* An image is words */
+      uint32_t *px = (uint32_t*)out;
+      size_t    i;
+      for (i = 0; i < (size_t)*w * *h; i++)
+      {
+         uint32_t v = px[i];
+         px[i] = (v >> 24) | ((v >> 8) & 0xFF00u)
+               | ((v << 8) & 0xFF0000u) | (v << 24);
+      }
+   }
+#endif
    return (uint8_t*)out;
 }
 
@@ -1230,7 +1249,10 @@ static void test_rows_exact(void)
    image_cms_t *cms[2];
    image_cms_t *c10[2];
    uint32_t src[37], a[37], b[37], want[37];
-   uint8_t  by[37 * 4], s8[37 * 4];
+   uint8_t  s8[37 * 4];
+#ifndef MSB_FIRST
+   uint8_t  by[37 * 4];
+#endif
    size_t   n, i;
    int      bad = 0, k, rgba;
    struct image_cms_space sp;

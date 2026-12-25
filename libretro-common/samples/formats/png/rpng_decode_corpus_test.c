@@ -60,6 +60,7 @@
 #include <stdint.h>
 
 #include <boolean.h>
+#include <retro_endianness.h>
 #include <encodings/crc32.h>
 #include <formats/rpng.h>
 #include <formats/image.h>
@@ -851,6 +852,21 @@ static void check_image_mode(const struct fmt *f, unsigned width,
    uint32_t *got;
    unsigned dw = 0, dh = 0, x, y;
 
+#if SIZE_MAX <= 0xFFFFFFFFu
+   /* rpng refuses these on a 32-bit host */
+   if (width > 0x4000u || height > 0x4000u)
+   {
+      if (png && (got = decode(png, len, false, &dw, &dh)))
+      {
+         printf("FAIL %-8s w=%-5u h=%u: decoded on a 32-bit host\n",
+               f->name, width, height);
+         failures++;
+         free(got);
+      }
+      free(png);
+      return;
+   }
+#endif
    if (!png)
    {
       printf("FAIL %-8s w=%-5u f=%d i=%d: could not build test image\n",

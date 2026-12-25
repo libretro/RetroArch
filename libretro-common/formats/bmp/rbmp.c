@@ -50,6 +50,7 @@
 #include <limits.h> /* INT_MAX */
 
 #include <retro_inline.h>
+#include <retro_endianness.h>
 
 #include <formats/image.h>
 #include <formats/image_cms.h>

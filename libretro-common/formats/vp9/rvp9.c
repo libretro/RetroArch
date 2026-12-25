@@ -24,6 +24,7 @@
 #include <string.h>
 
 #include <retro_inline.h>
+#include <retro_endianness.h>
 #include <formats/rvp9_hw.h>
 #include <retro_atomic.h>
 #if defined(__GNUC__)

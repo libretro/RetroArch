@@ -5,6 +5,7 @@
 #include <string.h>
 #include <time.h>
 #include <limits.h>
+#include <retro_endianness.h>
 #include <formats/image.h>
 #include <gfx/scaler/scaler.h>
 
@@ -261,6 +262,38 @@ static void large_box(unsigned factor, int pix10, uint32_t pixel)
    assert(!live);
 }
 
+/* A row as the decoders hand it over: bytes, not words */
+static const uint8_t *row_bytes(const uint32_t *px, unsigned w)
+{
+#ifdef MSB_FIRST
+   static uint8_t row[4100 * 4];
+   unsigned i;
+   assert(w <= 4100);
+   for (i = 0; i < w * 4; i++)
+      row[i] = (uint8_t)(px[i / 4] >> (8 * (i % 4)));
+   return row;
+#else
+   return (const uint8_t*)px;
+#endif
+}
+
+/* The longest side lands on the cap, the other in proportion */
+static void capped_sizes(void)
+{
+   static const unsigned caps[] = { 1, 32, 64, 128, 192, 256, 512, 720, 1080 };
+   unsigned c, w, dw, dh, f, bw, bh;
+   for (c = 0; c < sizeof(caps) / sizeof(caps[0]); c++)
+      for (w = caps[c] + 1; w <= 4096; w++)
+      {
+         assert(downscale_plan(w, w, caps[c], &dw, &dh, &f, &bw, &bh));
+         assert(dw == caps[c] && dh == caps[c]);
+      }
+   assert(downscale_plan(513, 385, 128, &dw, &dh, &f, &bw, &bh));
+   assert(dw == 128 && dh == 96);
+   assert(downscale_plan(385, 513, 128, &dw, &dh, &f, &bw, &bh));
+   assert(dw == 96 && dh == 128);
+}
+
 /* image_texture_downscale_sink fed a row at a time, in either order,
  * gives what image_texture_scale gives the whole surface, bit for bit;
  * it declines what the scale would not box; a row short and it fails. */
@@ -286,7 +319,7 @@ static void rows_one(unsigned w, unsigned h, unsigned cap, int bottom_up)
       {
          unsigned row = bottom_up ? h - 1 - y : y;
          image_texture_downscale_sink.put(b, row,
-               (const uint8_t*)(img.pixels + (size_t)row * w));
+               row_bytes(img.pixels + (size_t)row * w, w));
       }
       ok = image_texture_downscale_sink.finish(b, &out, &ow, &oh);
       image_texture_downscale_sink.release(b);
@@ -306,7 +339,7 @@ static void rows_one(unsigned w, unsigned h, unsigned cap, int bottom_up)
       assert(b);
       for (y = 1; y < h; y++)
          image_texture_downscale_sink.put(b, y,
-               (const uint8_t*)(img.pixels + (size_t)y * w));
+               row_bytes(img.pixels + (size_t)y * w, w));
       out = NULL;
       assert(!image_texture_downscale_sink.finish(b, &out, &ow, &oh));
       assert(!out);
@@ -443,6 +476,7 @@ int main(int argc, char **argv)
    large_box(4096, 1, 0xc0000000u | (1000u << 20) | (511u << 10) | 777u);
    large_box(4096, 0, 0xffffffffu);
    large_box(8192, 0, 0xf1e2d3c4u);
+   capped_sizes();
    row_alignment();
    row_storage(2, 40);
    row_storage(16, 33);

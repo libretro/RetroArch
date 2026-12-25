@@ -70,8 +70,7 @@ bool rbmp_save_image_stream(
     * no line buffer, no per-row calls, zero copies on this side. */
    if (     s_pitch > 0
          && (size_t)s_pitch == line_size
-         && (   type == RBMP_SOURCE_TYPE_BGR24
-             || type == RBMP_SOURCE_TYPE_ARGB8888))
+         && rbmp_can_borrow_row(width, pitch, type))
    {
       int64_t block = (int64_t)line_size * height;
       return intfstream_write(intf_s, src, block) == block;

@@ -134,8 +134,10 @@ bool rbmp_can_borrow_row(unsigned width, unsigned pitch,
 {
    if (!width)
       return false;
+#ifndef MSB_FIRST
    if (type == RBMP_SOURCE_TYPE_ARGB8888)
       return true;
+#endif
    if (type != RBMP_SOURCE_TYPE_BGR24)
       return false;
    /* Keep existing padding only for an exact positive stride. Otherwise
@@ -157,9 +159,20 @@ static const uint8_t *rbmp_fill_row(uint8_t *line, const uint8_t *src,
    switch (type)
    {
       case RBMP_SOURCE_TYPE_ARGB8888:
-         /* ARGB8888 byte order matches the output and a 32bpp row is
-          * naturally 4-byte aligned, so no padding exists. */
+         /* A 32bpp row is naturally 4-byte aligned, so no padding
+          * exists, and on a little-endian host its words are the
+          * file's bytes. */
+#ifdef MSB_FIRST
+         for (copy = 0; copy < width; copy++)
+         {
+            uint32_t v;
+            memcpy(&v, src + copy * 4, sizeof(v));
+            retro_set_unaligned_32le(line + copy * 4, v);
+         }
+         return line;
+#else
          return src;
+#endif
       case RBMP_SOURCE_TYPE_BGR24:
          if (rbmp_can_borrow_row(width, pitch, type))
             return src;

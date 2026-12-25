@@ -76,6 +76,10 @@ static int failures = 0;
  * can allocate it, a 32-bit one cannot */
 #define ITER_PAST_32 ((unsigned long long)SIZE_MAX > UINT32_MAX ? 0 : -1)
 
+/* The read path wants one byte more than the content: 4 GiB - 1 is
+ * already too much for a 32-bit host */
+#define READ_PAST_32 ITER_PAST_32
+
 /* --- oracle: the patched iterate-path guard --------------------- *
  * Must be kept in sync with archive_file_zstd.c:
  *     zstd_parse_file_iterate_step.
@@ -123,19 +127,20 @@ int main(void)
       { "zero",                           0,                       0,   0 },
       { "typical small",                  1024,                    0,   0 },
       { "100 MiB",                        100ULL * 1024 * 1024,    0,   0 },
-      { "UINT32_MAX exactly",             (unsigned long long)UINT32_MAX, 0,  0 },
-      { "UINT32_MAX + 1 (past 32 bits)",  (unsigned long long)UINT32_MAX + 1, ITER_PAST_32, 0 },
-      { "4 GiB          (past 32 bits)",  4ULL * 1024 * 1024 * 1024, ITER_PAST_32, 0 },
-      { "2^63           (past 32 bits)",  1ULL << 63,               ITER_PAST_32, 0 },
+      { "UINT32_MAX exactly",             (unsigned long long)UINT32_MAX, 0,  READ_PAST_32 },
+      { "UINT32_MAX + 1 (past 32 bits)",  (unsigned long long)UINT32_MAX + 1, ITER_PAST_32, READ_PAST_32 },
+      { "4 GiB          (past 32 bits)",  4ULL * 1024 * 1024 * 1024, ITER_PAST_32, READ_PAST_32 },
+      { "2^63           (past 32 bits)",  1ULL << 63,               ITER_PAST_32, READ_PAST_32 },
       { "ZSTD_CONTENTSIZE_ERROR sentinel",ZSTD_CONTENTSIZE_ERROR,   -1, -1 },
       { "ZSTD_CONTENTSIZE_UNKNOWN",       ZSTD_CONTENTSIZE_UNKNOWN, -1, -1 },
       /* SIZE_MAX case -- on 64-bit, SIZE_MAX == ULLONG_MAX - 1,
        * which equals ZSTD_CONTENTSIZE_ERROR, so the sentinel check
        * catches it.  On 32-bit, SIZE_MAX is far smaller and the
        * >= SIZE_MAX branch catches it first.  Either way: rejected
-       * on the read path.  On the iterate path it's also rejected
-       * (past what size_t holds, or the error sentinel). */
-      { "SIZE_MAX (read-path guard)",     (unsigned long long)SIZE_MAX, -1, -1 },
+       * on the read path.  The iterate path takes it on 32-bit, where
+       * size_t holds it. */
+      { "SIZE_MAX (read-path guard)",     (unsigned long long)SIZE_MAX,
+         sizeof(size_t) > 4 ? -1 : 0, -1 },
    };
 
    for (i = 0; i < sizeof(cases)/sizeof(cases[0]); i++)

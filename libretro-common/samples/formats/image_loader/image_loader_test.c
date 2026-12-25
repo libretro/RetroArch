@@ -90,14 +90,7 @@ static uint32_t expect_argb(unsigned x, unsigned y)
 
 static uint32_t expect_rgba(unsigned x, unsigned y)
 {
-   uint32_t v;
-   uint8_t b[4];
-   b[0] = (uint8_t)x;
-   b[1] = (uint8_t)y;
-   b[2] = (uint8_t)(x ^ y);
-   b[3] = 0xff;
-   memcpy(&v, b, 4);
-   return v;
+   return 0xff000000u | (((x ^ y) & 0xff) << 16) | ((y & 0xff) << 8) | (x & 0xff);
 }
 
 static uint8_t *make_png_size(size_t *out_len, bool apng,
@@ -338,7 +331,12 @@ static void *rows_begin(void *user, unsigned w, unsigned h)
 
 static void rows_put(void *user, unsigned y, const uint8_t *px)
 {
-   memcpy((uint8_t*)user + y * W * 4, px, W * 4);
+   /* Rows are bytes, an image is words */
+   uint32_t *row = (uint32_t*)user + y * W;
+   unsigned x;
+   for (x = 0; x < W; x++, px += 4)
+      row[x] = (uint32_t)px[0]         | ((uint32_t)px[1] <<  8)
+             | ((uint32_t)px[2] << 16) | ((uint32_t)px[3] << 24);
 }
 
 static bool rows_finish(void *user, uint32_t **pixels, unsigned *w, unsigned *h)
@@ -1202,6 +1200,69 @@ static void grey_block(void *ud, unsigned c, unsigned x, unsigned y, uint8_t *px
    }
 }
 
+static bool near_word(uint32_t got, uint32_t want)
+{
+   unsigned i;
+   for (i = 0; i < 32; i += 8)
+   {
+      int d = (int)((got >> i) & 0xff) - (int)((want >> i) & 0xff);
+      if (d < -3 || d > 3)
+         return false;
+   }
+   return true;
+}
+
+/* A JPEG of one colour gives the same words whole and capped, in either
+ * channel order, whatever the host's byte order */
+static void check_jpeg_words(void)
+{
+   /* 0x32, 0xC8, 0x64 as Y, Cb and Cr */
+   static uint8_t y[64 * 64], cb[32 * 64], cr[32 * 64];
+   size_t cap   = rjpeg_encode_bound(64, 64), n;
+   uint8_t *buf = (uint8_t*)malloc(cap);
+   rjpeg_encoder_t e;
+   int kind, rgba;
+   if (!buf) abort();
+   memset(y, 144, sizeof(y));
+   memset(cb, 103, sizeof(cb));
+   memset(cr, 61, sizeof(cr));
+   rjpeg_encoder_init(&e, 95);
+   for (kind = 0; kind < 3; kind++)
+   {
+      if (kind == 2)
+      {
+         struct rjpeg_encode_source grey = {0};
+         static uint8_t flat[JPEG_W * JPEG_H];
+         memset(flat, 0x70, sizeof(flat));
+         grey.block = grey_block;
+         grey.user  = flat;
+         grey.grey  = 1;
+         n = rjpeg_encode_blocks(&e, buf, cap, 64, 64, &grey);
+      }
+      else
+         n = (kind ? rjpeg_encode_progressive : rjpeg_encode)(&e, buf, cap,
+               64, 64, RJPEG_ENCODE_422, y, 64, cb, 32, cr, 32);
+      for (rgba = 0; rgba < 2; rgba++)
+      {
+         struct texture_image whole = {0}, capped = {0};
+         image_texture_request_t req = {0};
+         uint32_t want = kind == 2 ? 0xff707070u
+               : rgba ? 0xff64c832u : 0xff32c864u;
+         req.rgba = rgba != 0;
+         CHECK(n && image_texture_load_buffer_request(&whole,
+                  IMAGE_TYPE_JPEG, buf, n, &req, NULL, NULL)
+               && near_word(whole.pixels[70], want), "JPEG words, whole");
+         CHECK(n && image_texture_load_buffer_sink(NULL, NULL, &capped,
+                  IMAGE_TYPE_JPEG, buf, n, &req, 16,
+                  &image_texture_downscale_sink) && capped.width == 16
+               && near_word(capped.pixels[5], want), "JPEG words, capped");
+         image_texture_free(&whole);
+         image_texture_free(&capped);
+      }
+   }
+   free(buf);
+}
+
 static void check_jpeg_window(enum jpeg_test_mode mode, bool profile)
 {
    struct window_input input = {0};
@@ -1290,7 +1351,8 @@ static void check_jpeg_window(enum jpeg_test_mode mode, bool profile)
          released = true;
    } while (st == IMAGE_LOADER_RUNNING && ++steps < 10000);
    if (mode == TEST_PROGRESSIVE)
-      CHECK(preview.pixels && preview.width == 65 && preview.height == 49,
+      CHECK(preview.pixels && preview.width == 65 && preview.height == 49
+            && preview.pixels[0] >> 24 == 0xff,
             "DC preview before final output");
    else
       CHECK(!preview.pixels, "baseline decode has no progressive preview");
@@ -1408,6 +1470,7 @@ int main(void)
    check_png_window(true);
    check_jpeg_previews(false);
    check_jpeg_previews(true);
+   check_jpeg_words();
    check_jpeg_window(TEST_PROGRESSIVE, false);
    check_jpeg_window(TEST_PROGRESSIVE, true);
    check_jpeg_window(TEST_BASELINE, true);

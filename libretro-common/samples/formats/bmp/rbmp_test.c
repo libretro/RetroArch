@@ -34,6 +34,7 @@
 #include <stdint.h>
 
 #include <boolean.h>
+#include <retro_endianness.h>
 #include <formats/rbmp.h>
 #include <formats/image.h>
 #include <formats/image_cms.h>
@@ -694,6 +695,16 @@ static void seen_done(void *user, unsigned y, const uint8_t *px)
    r->told++;
 }
 
+/* Rows are bytes, an image is words */
+static int rows_differ(const uint8_t *px, const uint32_t *want, size_t n)
+{
+   size_t i;
+   for (i = 0; i < n * 4; i++)
+      if (px[i] != (uint8_t)(want[i / 4] >> (8 * (i % 4))))
+         return 1;
+   return 0;
+}
+
 static int rows_decode(uint8_t *file, size_t len, bool rgba, size_t chunk,
       const struct rbmp_rows *rows, uint32_t **out, unsigned *w,
       unsigned *h)
@@ -1210,9 +1221,7 @@ static void test_set_rows(void)
                         }
                         else if (rc != IMAGE_PROCESS_END || got || seen.bad
                               || seen.told != (int)wh || !seen.img
-#ifndef MSB_FIRST
-                              || memcmp(seen.img, want, (size_t)ww * wh * 4)
-#endif
+                              || rows_differ(seen.img, want, (size_t)ww * wh)
                               )
                         {
                            printf("[ERROR] rbmp_set_rows: kind %d %ux%u td %d "
@@ -1297,9 +1306,7 @@ static int rle_check(const char *name, uint8_t *file, size_t len,
    free(part);
    rc = rows_decode(file, len, true, 7, &rows, &part, &pw, &ph);
    if (     rc != IMAGE_PROCESS_END || part || seen.told != h || !seen.img
-#ifndef MSB_FIRST
-         || memcmp(seen.img, out, w * h * 4)
-#endif
+         || rows_differ(seen.img, out, w * h)
          )
       bad++;
    free(seen.img);
@@ -1737,7 +1744,7 @@ static void embed_case(const char *name, uint32_t kind,
    rows.user = &seen;
    rc = rows_decode(file, 54 + plen, true, 7, &rows, &got, &w, &h);
    if (     rc != IMAGE_PROCESS_END || got || seen.told != wh || seen.bad
-         || !seen.img || memcmp(seen.img, want, n))
+         || !seen.img || rows_differ(seen.img, want, (size_t)ww * wh))
       bad |= 4;
    free(seen.img);
    free(got);
@@ -1890,9 +1897,7 @@ static void cs_case(const char *name, unsigned bpp, uint32_t cs,
    rows.user = &seen;
    rc = rows_decode(f, len, rgba, 7, &rows, &part, &pw, &ph);
    if (     rc != IMAGE_PROCESS_END || part || seen.told != h || !seen.img
-#ifndef MSB_FIRST
-         || !got || memcmp(seen.img, got, n * 4)
-#endif
+         || !got || rows_differ(seen.img, got, n)
          )
       bad |= 8;
    free(seen.img);

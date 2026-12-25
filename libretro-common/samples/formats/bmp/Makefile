@@ -16,6 +16,7 @@ EMBED_SOURCES := \
 # What they need, which the encode test already has
 SOURCES := \
 	rbmp_test.c \
+	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
 	$(LIBRETRO_COMM_DIR)/formats/bmp/rbmp.c \
 	$(EMBED_SOURCES) \
 	$(LIBRETRO_COMM_DIR)/streams/trans_stream.c \
