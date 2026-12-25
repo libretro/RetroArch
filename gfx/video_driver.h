@@ -1734,6 +1734,9 @@ typedef struct video_driver
     * screenshot: three uint16_t per pixel (R,G,B, host order) written to
     * @buffer (which must hold width*height*6 bytes), bottom-up like
     * read_viewport, without the HDR->SDR tone-map that read_viewport applies.
+    * With a NULL buffer, report whether the current output mode allows
+    * HDR capture without rendering, reading pixels or writing metadata.
+    * A subsequent read can still fail if the mode or viewport changes.
     * Fills *out_meta with the colour-space metadata to tag the PNG (PQ /
     * Rec.2020 etc.). Returns false if HDR read-back is unavailable (the
     * caller then falls back to the ordinary SDR read_viewport); a NULL vtable

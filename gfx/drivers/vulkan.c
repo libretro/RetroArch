@@ -24453,6 +24453,8 @@ static bool vulkan_read_viewport_hdr(void *data, uint16_t *buffer,
 
    if (!is_scrgb && !vulkan_is_hdr10_format(vk->context->swapchain_format))
       return false;
+   if (!buffer)
+      return true;
 
    caller_dims = vk->vp.dims;
 

@@ -13125,11 +13125,19 @@ static bool gl2_read_viewport_hdr(void *data, uint16_t *buffer,
    hdr_readback_light_t light = {0};
 
    /* Reads the backbuffer as FP16 scRGB; a PQ one is not */
-   if (!gl || !(gl->scrgb.active) || gl->scrgb.pq_out || !buffer)
+   if (!gl || !(gl->scrgb.active) || gl->scrgb.pq_out)
       return false;
+   if (!buffer)
+      return true;
 
    if (!is_idle)
+   {
+      /* The destination was sized before the cached redraw. */
+      unsigned dims = gl->vp.dims;
       video_driver_cached_frame();
+      if (gl->vp.dims != dims)
+         return false;
+   }
 
    vp_x = (VIDEO_POS_X(gl->vp.pos) > 0) ? VIDEO_POS_X(gl->vp.pos) : 0;
    vp_y = (VIDEO_POS_Y(gl->vp.pos) > 0) ? VIDEO_POS_Y(gl->vp.pos) : 0;

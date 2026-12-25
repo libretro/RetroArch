@@ -5770,7 +5770,7 @@ static bool video_thread_read_viewport_hdr(void *data,
 {
    thread_packet_t pkt;
    thread_video_t *thr = (thread_video_t*)data;
-   if (!thr || !buffer)
+   if (!thr)
       return false;
    pkt.type = CMD_READ_VIEWPORT_HDR;
    pkt.data.hdr_viewport.buffer = buffer;

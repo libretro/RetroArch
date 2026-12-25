@@ -21,7 +21,7 @@ static struct methods methods={acquire};
 static struct swapchain swapchain={&methods};
 static void video_driver_cached_frame(void)
 { assert(!held);redraws++;state.vp.dims=next_dims; }
-static bool hdr_admission(d3d11_video_t *d3d11,bool is_idle)
+static bool hdr_admission(d3d11_video_t *d3d11,bool is_idle,void *buffer)
 {
  ID3D11Texture2D *BackBuffer=NULL;
  DXGISwapChain m_SwapChain;
@@ -34,10 +34,12 @@ static void reset(unsigned before,unsigned after)
 { state.vp.dims=before;state.flags=D3D11_ST_FLAG_HDR_ENABLE;state.swapChain=&swapchain;next_dims=after;held=acquires=redraws=0; }
 int main(void)
 {
- reset(2,4);assert(!hdr_admission(&state,false));assert(redraws==1 && !acquires && !held);
- reset(4,2);assert(!hdr_admission(&state,false));assert(redraws==1 && !acquires && !held);
- reset(2,2);assert(hdr_admission(&state,false));assert(redraws==1 && acquires==1 && !held);
- reset(2,4);assert(hdr_admission(&state,true));assert(!redraws && acquires==1 && !held);
- reset(2,4);state.flags=0;assert(!hdr_admission(&state,false));assert(!redraws && !acquires);
- assert(!hdr_admission(NULL,false));puts("D3D11 HDR readback admission: passed");return 0;
+ reset(2,4);assert(hdr_admission(&state,false,NULL));assert(!redraws && !acquires);
+ state.flags=0;assert(!hdr_admission(&state,false,NULL));assert(!redraws && !acquires);
+ reset(2,4);assert(!hdr_admission(&state,false,&texture));assert(redraws==1 && !acquires && !held);
+ reset(4,2);assert(!hdr_admission(&state,false,&texture));assert(redraws==1 && !acquires && !held);
+ reset(2,2);assert(hdr_admission(&state,false,&texture));assert(redraws==1 && acquires==1 && !held);
+ reset(2,4);assert(hdr_admission(&state,true,&texture));assert(!redraws && acquires==1 && !held);
+ reset(2,4);state.flags=0;assert(!hdr_admission(&state,false,&texture));assert(!redraws && !acquires);
+ assert(!hdr_admission(NULL,false,&texture));puts("D3D11 HDR readback admission: passed");return 0;
 }

@@ -12755,6 +12755,8 @@ static bool d3d11_gfx_read_viewport_hdr(void *data, uint16_t *buffer,
    /* Need an active HDR swapchain; SDR falls back to read_viewport. */
    if (!(d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE))
       return false;
+   if (!buffer)
+      return true;
 
    /* The redraw may resize the swapchain. Do not retain a backbuffer
     * across it, or copy a changed extent into the caller's old buffer. */

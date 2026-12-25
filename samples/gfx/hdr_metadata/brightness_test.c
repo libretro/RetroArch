@@ -37,6 +37,7 @@ static void capture(unsigned index,const char *out)
  w=VIDEO_SCALE_W(vp.dims);h=VIDEO_SCALE_H(vp.dims);
  CHECK(w && h && w<4096 && h<4096 && v->current_video->read_viewport_hdr);
  if(!w || !h || w>=4096 || h>=4096 || !v->current_video->read_viewport_hdr)return;
+ if(!probe_sdr)CHECK(v->current_video->read_viewport_hdr(v->data,NULL,false,NULL));
  p=(uint16_t*)calloc((size_t)w*h,6);CHECK(p!=NULL);if(!p)return;
  memset(&meta,0,sizeof(meta));
  if(probe_sdr)

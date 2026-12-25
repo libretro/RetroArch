@@ -14827,9 +14827,17 @@ static bool d3d12_gfx_read_viewport_hdr(void *data, uint16_t *buffer,
    is_scrgb = (fmt == DXGI_FORMAT_R16G16B16A16_FLOAT);
    if (!is_scrgb && (fmt != DXGI_FORMAT_R10G10B10A2_UNORM))
       return false;
+   if (!buffer)
+      return true;
 
    if (!is_idle)
+   {
+      /* The destination was sized before the cached redraw. */
+      unsigned dims = d3d12->vp.dims;
       video_driver_cached_frame();
+      if (d3d12->vp.dims != dims)
+         return false;
+   }
 
    /* Ensure the cached_frame submission has finished before reusing the
     * command allocator. */

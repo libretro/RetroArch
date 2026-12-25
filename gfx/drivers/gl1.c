@@ -4535,11 +4535,19 @@ static bool gl1_read_viewport_hdr(void *data, uint16_t *buffer,
    hdr_readback_light_t light = {0};
    unsigned vw, vh;
 
-   if (!gl1 || !(gl1->scrgb.active) || !buffer)
+   if (!gl1 || !(gl1->scrgb.active))
       return false;
+   if (!buffer)
+      return true;
 
    if (!is_idle)
+   {
+      /* The destination was sized before the cached redraw. */
+      unsigned dims = gl1->vp.dims;
       video_driver_cached_frame();
+      if (gl1->vp.dims != dims)
+         return false;
+   }
 
    vw   = VIDEO_SCALE_W(gl1->screen_dims);
    vh   = VIDEO_SCALE_H(gl1->screen_dims);

@@ -971,7 +971,9 @@ static bool take_screenshot_viewport(
     * (e.g. not in HDR mode, or the driver has no HDR read-back), we fall
     * straight through to the ordinary 8-bit SDR read_viewport below, so
     * normal screenshots are unaffected. */
-   if (video_st->current_video->read_viewport_hdr && !frame_max)
+   if (!frame_max && video_st->current_video->read_viewport_hdr
+         && video_st->current_video->read_viewport_hdr(video_st->data,
+               NULL, runloop_flags & RUNLOOP_FLAG_IDLE, NULL))
    {
       struct rpng_hdr_metadata hdr;
       uint16_t *hdr_buffer = (uint16_t*)malloc(VIDEO_SCALE_AREA(vp.dims) * 6);

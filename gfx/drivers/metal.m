@@ -7764,6 +7764,8 @@ static bool metal_main_view_read_viewport_hdr(metal_main_view_t *view,
    float maxCLL  = 0.0f;
    float maxFALL = 0.0f;
    bool enabled  = view->context->capture_enabled;
+   if (!buffer)
+      return view->context->hdr_enabled;
    if (!enabled)
       metal_context_set_capture_enabled(view->context, YES);
 
