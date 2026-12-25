@@ -1624,6 +1624,21 @@ int main(void)
          }
       }
       CHECK(ok, "successive sets decode their files; missing, empty and NULL paths stay empty");
+      {
+         const char *many[33];
+         struct texture_image *out = (struct texture_image*)calloc(33, sizeof(*out));
+         for (i = 0; i < 33; i++)
+            many[i] = names[i % 2];
+         ok = out && image_texture_load_set(many, out, 33, &req) == 33;
+         for (i = 0; out && i < 33; i++)
+         {
+            if (!pixels_match(&out[i], false))
+               ok = 0;
+            image_texture_free(&out[i]);
+         }
+         free(out);
+         CHECK(ok, "sets larger than the worker count retain every decoded image");
+      }
       for (i = 0; i < 5; i++)
          if (i != 2 && i != 3)
             remove(names[i]);

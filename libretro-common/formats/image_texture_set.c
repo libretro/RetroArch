@@ -40,10 +40,15 @@
 #include <streams/file_stream.h>
 #include <retro_miscellaneous.h>
 #endif
+#if defined(HAVE_GCD) || defined(HAVE_THREADS)
+#include <retro_atomic.h>
+#if defined(HAVE_GCD) && !defined(RETRO_ATOMIC_BACKEND_VOLATILE)
+#define IMAGE_SET_GCD_POOL
+#endif
+#endif
 #ifdef HAVE_GCD
 #include <dispatch/dispatch.h>
 #elif defined(HAVE_THREADS)
-#include <retro_atomic.h>
 #include <rthreads/rthreads.h>
 #include <features/features_cpu.h>
 #if defined(_WIN32) && !defined(_XBOX)
@@ -61,7 +66,7 @@ static void image_texture_load_one(unsigned i, void *ud);
 static void image_texture_load_batch_item(unsigned i, void *ud,
       struct image_png_batch *batch);
 
-#if !defined(HAVE_GCD) && defined(HAVE_THREADS)
+#if defined(IMAGE_SET_GCD_POOL) || (!defined(HAVE_GCD) && defined(HAVE_THREADS))
 /* The next index a worker takes */
 typedef struct
 {
@@ -103,7 +108,9 @@ static void image_texture_set_worker(void *data)
    }
 #endif
 }
+#endif
 
+#if !defined(HAVE_GCD) && defined(HAVE_THREADS)
 static void image_texture_set_thread(void *data)
 {
    image_texture_set_t *set = (image_texture_set_t*)data;
@@ -144,6 +151,25 @@ static void image_texture_set_run_internal(unsigned n,
    {
       if (on_caller)
          on_caller(arg);
+#ifdef IMAGE_SET_GCD_POOL
+      if (fn == image_texture_load_one)
+      {
+         /* dispatch_apply joins before returning. Capture the pointer
+          * so all blocks claim work from the same cursor, with private
+          * decoder storage released when each block finishes. */
+         image_texture_set_t set;
+         image_texture_set_t *shared = &set;
+         set.fn = fn;
+         set.ud = ud;
+         set.n  = n;
+         set.thread_done = NULL;
+         retro_atomic_int_init(&set.next, 0);
+         dispatch_apply(n < 8 ? n : 8,
+               dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+               ^(size_t at) { (void)at; image_texture_set_worker(shared); });
+         return;
+      }
+#endif
       dispatch_apply(n,
             dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
             ^(size_t at) { fn((unsigned)at, ud); });
