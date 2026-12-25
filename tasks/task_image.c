@@ -38,7 +38,8 @@ enum image_flags_enum
    IMAGE_FLAG_IS_FINISHED                = (1 << 0),
    /* The caller takes half floats (TASK_IMAGE_LOAD_HDR): an HDR video
     * still is asked for them where the driver offers FP16. */
-   IMAGE_FLAG_WANT_HDR                   = (1 << 1)
+   IMAGE_FLAG_WANT_HDR                   = (1 << 1),
+   IMAGE_FLAG_INLINE_RESULT              = (1 << 2)
 };
 
 struct nbio_image_handle
@@ -60,6 +61,14 @@ struct task_image_state
 {
    nbio_handle_t nbio;
    struct nbio_image_handle image;
+};
+
+/* Only callbacks opting into borrowed images use this larger state.
+ * The queue runs cleanup after the callback has moved any pixels. */
+struct task_image_inline
+{
+   struct task_image_state state;
+   struct texture_image result;
 };
 
 /* Decode-time window, shared by every image task in a tick.
@@ -128,6 +137,8 @@ static void task_image_cleanup(nbio_handle_t *nbio)
 
    if (image)
    {
+      if (image->flags & IMAGE_FLAG_INLINE_RESULT)
+         image_texture_free(&((struct task_image_inline*)nbio)->result);
       image_loader_free(image->loader);
       image->loader = NULL;
       if (image->art)
@@ -349,7 +360,10 @@ bool task_image_load_handler(retro_task_t *task)
          && (image && (image->flags & IMAGE_FLAG_IS_FINISHED))
          && ((!((flg & RETRO_TASK_FLG_CANCELLED) > 0))))
    {
-      struct texture_image *img = (struct texture_image*)malloc(sizeof(struct texture_image));
+      bool borrowed = (image->flags & IMAGE_FLAG_INLINE_RESULT) != 0;
+      struct texture_image *img = borrowed
+            ? &((struct task_image_inline*)nbio)->result
+            : (struct texture_image*)malloc(sizeof(*img));
 
       if (img)
       {
@@ -358,7 +372,8 @@ bool task_image_load_handler(retro_task_t *task)
                   image->upscale_threshold, image->downscale_cap);
          else
          {
-            free(img);
+            if (!borrowed)
+               free(img);
             img = NULL;
          }
       }
@@ -732,7 +747,9 @@ bool task_push_image_load_ex(const char *fullpath, unsigned load_flags,
    struct nbio_image_handle   *image = NULL;
    retro_task_t                   *t;
    struct task_image_state *state;
-   size_t state_size = sizeof(*state) + (artwork ? sizeof(task_image_art_t) : 0);
+   bool borrowed = (load_flags & TASK_IMAGE_LOAD_BORROW_IMAGES) != 0;
+   size_t base_size = borrowed ? sizeof(struct task_image_inline) : sizeof(*state);
+   size_t state_size = base_size + (artwork ? sizeof(task_image_art_t) : 0);
    size_t path_size = 0;
 
    /* Unsupported audio has no artwork loader; do not read its audio payload just
@@ -771,7 +788,7 @@ bool task_push_image_load_ex(const char *fullpath, unsigned load_flags,
 
    image->type                       = type;
    image->loader                     = NULL;
-   image->art = artwork ? (task_image_art_t*)(state + 1) : NULL;
+   image->art = artwork ? (task_image_art_t*)((char*)state + base_size) : NULL;
    if (image->art)
       memset(image->art, 0, sizeof(*image->art));
    image->frame_duration             = 0;
@@ -781,6 +798,12 @@ bool task_push_image_load_ex(const char *fullpath, unsigned load_flags,
    image->flags                      = (load_flags & TASK_IMAGE_LOAD_HDR)
       ? IMAGE_FLAG_WANT_HDR : 0;
 
+   if (borrowed)
+   {
+      struct task_image_inline *in = (struct task_image_inline*)state;
+      memset(&in->result, 0, sizeof(in->result));
+      image->flags |= IMAGE_FLAG_INLINE_RESULT;
+   }
    image->supports_rgba              = supports_rgba;
 
    switch (image->type)

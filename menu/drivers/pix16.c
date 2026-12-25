@@ -552,6 +552,7 @@ typedef struct
    unsigned background;       /* PIX16_BACKGROUND_* */
    uint16_t bg_ramp[8];       /* bg_dark .. bg_light .. near white */
    struct pix16_art *arts[PIX16_ART_BUCKETS];
+   uint32_t *art_scratch; /* shared by procedural misses in one render */
    size_t *grid_map;          /* systems grid: display order -> list index */
    size_t grid_count;
    size_t grid_cap;
@@ -4056,6 +4057,8 @@ static void pix16_draw_desc(pix16_t *pix, int x, int y, int w,
 static void pix16_art_free_all(pix16_t *pix)
 {
    size_t i;
+   free(pix->art_scratch);
+   pix->art_scratch = NULL;
    for (i = 0; i < PIX16_ART_BUCKETS; i++)
    {
       struct pix16_art *art = pix->arts[i];
@@ -4300,7 +4303,8 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
    }
    if (!custom && !strncmp(playlist_base, "~core-", 6))
    {
-      struct pix16_sprite_canvas canvas = {pix, NULL, PIX16_DOT, PIX16_DOT, 0, 0};
+      struct pix16_sprite_canvas canvas = {NULL, NULL, PIX16_DOT, PIX16_DOT, 0, 0};
+      canvas.pix = pix;
       /* Measure the rectangles first, then draw into the cropped cache. */
       pix16_core_sprite(playlist_base + 6, &canvas);
       if (canvas.right <= canvas.left || canvas.bottom <= canvas.top
@@ -4387,12 +4391,14 @@ cache:
       {
          memset(&ti, 0, sizeof(ti));
          ti.width = ti.height = MENU_ART_SIZE;
-         ti.pixels = (uint32_t*)malloc(MENU_ART_SIZE * MENU_ART_SIZE * sizeof(uint32_t));
+         if (!pix->art_scratch)
+            pix->art_scratch = (uint32_t*)malloc(MENU_ART_SIZE * MENU_ART_SIZE
+                  * sizeof(*pix->art_scratch));
+         ti.pixels = pix->art_scratch;
          if (!ti.pixels)
             return NULL;
          menu_system_icon_render(ti.pixels, platform, MENU_ART_SPRITE);
          ok = pix16_art_from_dot_art(pix, &art, playlist_base, n, &ti, 64);
-         free(ti.pixels);
          if (!ok)
             return NULL;
       }
@@ -5234,15 +5240,15 @@ static void pix16_picker_open(pix16_t *pix, bool pce, size_t host, size_t select
  * name per line. Applied once per grid build, never in the sort. */
 static char (*pix16_order)[NAME_MAX_LENGTH];
 static size_t pix16_order_n, pix16_order_cap;
-/* First n slots are scratch for grid positions or Save. The next 2n
- * index saved names, so redraws need no allocations or name scans. */
+/* The name array is followed by n grid positions or Save indices
+ * and 2n hash buckets. Only the ranks are bounded by INT_MAX. */
 static size_t *pix16_order_work;
 static bool pix16_order_tried, pix16_order_incomplete;
 
-static bool pix16_order_reserve(size_t count)
+static bool pix16_order_reserve(size_t count, size_t kept)
 {
    char (*names)[NAME_MAX_LENGTH];
-   size_t *work;
+   size_t stride = sizeof(*names) + sizeof(size_t) + 2 * sizeof(unsigned);
    size_t cap = pix16_order_cap ? pix16_order_cap : 64;
    if (count <= pix16_order_cap)
       return true;
@@ -5250,15 +5256,18 @@ static bool pix16_order_reserve(size_t count)
       return false;
    while (cap < count)
       cap *= 2;
-   if (cap > SIZE_MAX / sizeof(*names) || cap > SIZE_MAX / (3 * sizeof(*work)))
+   if (cap > SIZE_MAX / stride)
       return false;
-   work = (size_t*)realloc(pix16_order_work, 3 * cap * sizeof(*work));
-   if (!work)
-      return false;
-   pix16_order_work = work;
-   names = (char (*)[NAME_MAX_LENGTH])realloc(pix16_order, cap * sizeof(*names));
+   names = (char (*)[NAME_MAX_LENGTH])realloc(pix16_order, cap * stride);
    if (!names)
       return false;
+   /* Capacity is a multiple of 64, keeping the workspace aligned.
+    * Only Save needs its compacted indices across growth. The hash
+    * table is rebuilt after loading or committing the names. */
+   pix16_order_work = (size_t*)(names + cap);
+   if (kept)
+      memmove(pix16_order_work, names + pix16_order_cap,
+            kept * sizeof(*pix16_order_work));
    pix16_order = names;
    pix16_order_cap = cap;
    return true;
@@ -5316,10 +5325,10 @@ static void pix16_order_base(const char *path, char *out, size_t len)
 static void pix16_order_index(void)
 {
    size_t i, buckets = 2 * pix16_order_n;
-   size_t *index;
+   unsigned *index;
    if (!buckets)
       return;
-   index = pix16_order_work + pix16_order_n;
+   index = (unsigned*)(pix16_order_work + pix16_order_n);
    memset(index, 0, buckets * sizeof(*index));
    /* Rank plus one keeps zero empty. Insert in file order so the first
     * occurrence still wins when a name appears more than once. */
@@ -5329,7 +5338,7 @@ static void pix16_order_index(void)
       while (index[pos])
          if (++pos == buckets)
             pos = 0;
-      index[pos] = i + 1;
+      index[pos] = (unsigned)i + 1;
    }
 }
 
@@ -5357,7 +5366,7 @@ static void pix16_order_load(void)
       pix16_trim(line);
       if (!line[0] || line[0] == '#')
          continue;
-      if (!pix16_order_reserve(pix16_order_n + 1))
+      if (!pix16_order_reserve(pix16_order_n + 1, 0))
       {
          pix16_order_incomplete = true;
          break;
@@ -5394,11 +5403,11 @@ static bool pix16_order_save(void)
  * arrangement does not name it, so it sorts after the named ones */
 static int pix16_order_name_rank(const char *base, size_t len)
 {
-   const size_t *index;
+   const unsigned *index;
    size_t pos, buckets = 2 * pix16_order_n;
    if (!buckets)
       return -1;
-   index = pix16_order_work + pix16_order_n;
+   index = (unsigned*)(pix16_order_work + pix16_order_n);
    pos = pix16_name_hash(base, len) % buckets;
    while (index[pos])
    {
@@ -5521,7 +5530,7 @@ static bool pix16_order_commit(pix16_t *pix)
       if (!pix16_order_work[k] && pix16_order_name_rank(
                pix16_order[k], strlen(pix16_order[k])) == (int)k)
          pix16_order_work[kept++] = k;
-   if (!pix16_order_reserve(visible + kept))
+   if (!pix16_order_reserve(visible + kept, kept))
       return false;
    for (k = 0; k < kept; k++)
    {
@@ -13342,7 +13351,7 @@ static void pix16_grid_rect(void *ctx, unsigned dims, int x, int y,
       pix16_fill(pix, x + pix->view_x, y + pix->view_y, w, h, pix->conv(argb));
 }
 
-static void pix16_render(void *data, unsigned dims, bool is_idle)
+static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
 {
    pix16_t *pix               = (pix16_t*)data;
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -13930,6 +13939,19 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
    GFX_ANIMATION_CLEAR_ACTIVE(p_anim);
 }
 
+static void pix16_render(void *data, unsigned dims, bool is_idle)
+{
+   pix16_t *pix = (pix16_t*)data;
+   pix16_render_frame(data, dims, is_idle);
+   /* The renderer has several early exits. Release the raster only
+    * after the last tile, without pinning a full-size icon between frames. */
+   if (pix && pix->art_scratch)
+   {
+      free(pix->art_scratch);
+      pix->art_scratch = NULL;
+   }
+}
+
 static void pix16_render_messagebox(void *data, const char *msg)
 {
    pix16_t *pix = (pix16_t*)data;
@@ -14144,7 +14166,6 @@ static void pix16_free(void *data)
    pix->order_row = NULL;
    free(pix->order_slots);
    free(pix16_order);
-   free(pix16_order_work);
    pix16_order = NULL;
    pix16_order_work = NULL;
    pix16_order_cap = pix16_order_n = 0;

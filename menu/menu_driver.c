@@ -2814,10 +2814,46 @@ static void menu_entries_settings_deinit(struct menu_state *menu_st)
 }
 
 static bool menu_driver_displaylist_push_internal(
-      const char *label,
+      const char *path, const char *label,
       menu_displaylist_info_t *info,
       settings_t *settings)
 {
+   enum menu_displaylist_ctl_state tab = DISPLAYLIST_NONE;
+   if (string_is_equal(label, MENU_ENUM_LABEL_MUSIC_TAB_STR))
+      tab = DISPLAYLIST_MUSIC_HISTORY;
+   else if (string_is_equal(label, MENU_ENUM_LABEL_VIDEO_TAB_STR))
+      tab = DISPLAYLIST_VIDEO_HISTORY;
+   else if (string_is_equal(label, MENU_ENUM_LABEL_IMAGES_TAB_STR))
+      tab = DISPLAYLIST_IMAGES_HISTORY;
+   else if (string_is_equal(label, MENU_ENUM_LABEL_PLAYLISTS_TAB_STR))
+      tab = DISPLAYLIST_DATABASE_PLAYLISTS;
+
+   /* Build the owned strings once, after resolving tab overrides. */
+   if (tab == DISPLAYLIST_DATABASE_PLAYLISTS && *settings->paths.directory_playlist)
+      path = settings->paths.directory_playlist;
+   if (path && *path)
+      info->path = strdup(path);
+   if (tab != DISPLAYLIST_NONE)
+   {
+      filebrowser_clear_type();
+      info->type  = 42;
+      info->exts  = strldup("lpl", sizeof("lpl"));
+      info->label = strdup(MENU_ENUM_LABEL_PLAYLISTS_TAB_STR);
+      if (tab != DISPLAYLIST_DATABASE_PLAYLISTS)
+         menu_entries_clear(info->list);
+      else if (!*settings->paths.directory_playlist)
+      {
+         menu_entries_clear(info->list);
+         info->flags |= MD_FLAG_NEED_REFRESH
+                      | MD_FLAG_NEED_PUSH_NO_PLAYLIST_ENTRIES
+                      | MD_FLAG_NEED_PUSH;
+         return true;
+      }
+      return menu_displaylist_ctl(tab, info, settings);
+   }
+   if (label && *label)
+      info->label = strdup(label);
+
    if (string_is_equal(label, MENU_ENUM_LABEL_HISTORY_TAB_STR))
       return menu_displaylist_ctl(DISPLAYLIST_HISTORY, info, settings);
    else if (string_is_equal(label, MENU_ENUM_LABEL_FAVORITES_TAB_STR))
@@ -2828,86 +2864,6 @@ static bool menu_driver_displaylist_push_internal(
    else if (string_is_equal(label, MENU_ENUM_LABEL_CHEAT_SEARCH_SETTINGS_STR))
       return menu_displaylist_ctl(DISPLAYLIST_CHEAT_SEARCH_SETTINGS_LIST, info, settings);
 #endif
-   else if (string_is_equal(label, MENU_ENUM_LABEL_MUSIC_TAB_STR))
-   {
-      filebrowser_clear_type();
-      info->type = 42;
-
-      if (info->exts && *info->exts)
-         free(info->exts);
-      if (info->label && *info->label)
-         free(info->label);
-
-      info->exts  = strldup("lpl", sizeof("lpl"));
-      info->label = strdup(MENU_ENUM_LABEL_PLAYLISTS_TAB_STR);
-
-      menu_entries_clear(info->list);
-      return menu_displaylist_ctl(DISPLAYLIST_MUSIC_HISTORY, info, settings);
-   }
-   else if (string_is_equal(label, MENU_ENUM_LABEL_VIDEO_TAB_STR))
-   {
-      filebrowser_clear_type();
-      info->type = 42;
-
-      if (info->exts && *info->exts)
-         free(info->exts);
-      if (info->label && *info->label)
-         free(info->label);
-
-      info->exts  = strldup("lpl", sizeof("lpl"));
-      info->label = strdup(MENU_ENUM_LABEL_PLAYLISTS_TAB_STR);
-
-      menu_entries_clear(info->list);
-      return menu_displaylist_ctl(DISPLAYLIST_VIDEO_HISTORY, info, settings);
-   }
-   else if (string_is_equal(label, MENU_ENUM_LABEL_IMAGES_TAB_STR))
-   {
-      filebrowser_clear_type();
-      info->type = 42;
-
-      if (info->exts && *info->exts)
-         free(info->exts);
-      if (info->label && *info->label)
-         free(info->label);
-
-      info->exts  = strldup("lpl", sizeof("lpl"));
-      info->label = strdup(MENU_ENUM_LABEL_PLAYLISTS_TAB_STR);
-
-      menu_entries_clear(info->list);
-      return menu_displaylist_ctl(DISPLAYLIST_IMAGES_HISTORY, info, settings);
-   }
-   else if (string_is_equal(label, MENU_ENUM_LABEL_PLAYLISTS_TAB_STR))
-   {
-      const char *dir_playlist    = settings->paths.directory_playlist;
-
-      filebrowser_clear_type();
-      info->type                  = 42;
-
-      if (info->exts && *info->exts)
-         free(info->exts);
-      if (info->label && *info->label)
-         free(info->label);
-
-      info->exts  = strldup("lpl", sizeof("lpl"));
-      info->label = strdup(MENU_ENUM_LABEL_PLAYLISTS_TAB_STR);
-
-      if (!dir_playlist || !*dir_playlist)
-      {
-         menu_entries_clear(info->list);
-         info->flags |= MD_FLAG_NEED_REFRESH
-                      | MD_FLAG_NEED_PUSH_NO_PLAYLIST_ENTRIES
-                      | MD_FLAG_NEED_PUSH;
-         return true;
-      }
-
-      if (info->path && *info->path)
-         free(info->path);
-
-      info->path = strdup(dir_playlist);
-
-      return menu_displaylist_ctl(
-               DISPLAYLIST_DATABASE_PLAYLISTS, info, settings);
-   }
    else if (string_is_equal(label, MENU_ENUM_LABEL_ADD_TAB_STR))
       return menu_displaylist_ctl(DISPLAYLIST_SCAN_DIRECTORY_LIST, info, settings);
 #if defined(HAVE_LIBRETRODB)
@@ -2965,16 +2921,10 @@ static bool menu_driver_displaylist_push(
    info.type      = type;
    info.enum_idx  = enum_idx;
 
-   if (path && *path)
-      info.path  = strdup(path);
-
-   if (label && *label)
-      info.label = strdup(label);
-
    if (!info.list)
       goto error;
 
-   if (menu_driver_displaylist_push_internal(label, &info, settings))
+   if (menu_driver_displaylist_push_internal(path, label, &info, settings))
    {
       ret = menu_displaylist_process(&info);
       goto end;

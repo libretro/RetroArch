@@ -357,7 +357,7 @@ static void image_loaded_cb(retro_task_t *task,
       if (px != 0xff646464u)
          cb_bad_image++;
    }
-   if (img)
+   if (img && user_data != (void*)2)
    {
       image_texture_free(img);
       free(img);
@@ -929,6 +929,16 @@ int main(void)
       CHECK(!task_image_set_tag(NULL, &tag), "a set tag is only a set's");
    }
 
+   cb_done = cb_bad_image = 0;
+   /* Leave the inline result untouched for task cleanup. Exercise both
+    * the trailing path and the optional artwork scanner. */
+   CHECK(task_push_image_load_ex("slice_fixture.png", TASK_IMAGE_LOAD_BORROW_IMAGES,
+            0, 0, image_loaded_cb, (void*)2), "inline PNG queued");
+   CHECK(task_push_image_load_ex("slice_art.flac",
+            TASK_IMAGE_LOAD_BORROW_PATHS | TASK_IMAGE_LOAD_BORROW_IMAGES,
+            0, 0, image_loaded_cb, (void*)2), "inline artwork queued");
+   pump_and_measure(2, 0, NULL);
+   CHECK(cb_done == 2 && cb_bad_image == 0, "single inline results survive until callback");
    cb_done = cb_bad_image = 0;
    CHECK(!task_push_image_load("slice_audio.wav", false, 0, 0, image_loaded_cb, NULL),
          "unsupported artwork does not queue an audio-file read");

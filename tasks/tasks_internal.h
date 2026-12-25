@@ -327,7 +327,7 @@ enum task_image_load_flags
    /* Keep each string valid until its completion callback.
     * For sets the array may go away as soon as the push returns. */
    TASK_IMAGE_LOAD_BORROW_PATHS = (1 << 2),
-   /* Sets only. The callback borrows the descriptor and its contents
+   /* The callback borrows the descriptor and its contents
     * until return. Clear any fields moved out before returning. */
    TASK_IMAGE_LOAD_BORROW_IMAGES = (1 << 3)
 };

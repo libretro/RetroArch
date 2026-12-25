@@ -1820,7 +1820,7 @@ static void gfx_thumbnail_handle_upload(
    (void)err;
    gfx_thumbnail_still_landed(task, (struct texture_image*)task_data,
          (gfx_thumbnail_tag_t*)user_data, task_image_png_probe(task),
-         GFX_STILL_TAKE_BOTH);
+         GFX_STILL_BORROW_IMAGE);
 }
 
 static void gfx_thumbnail_set_landed(struct texture_image *img,
@@ -1894,7 +1894,8 @@ static bool gfx_thumbnail_unpark(gfx_thumbnail_t *thumbnail,
 static bool gfx_thumbnail_push_single(gfx_thumbnail_tag_t *tag)
 {
    if (task_push_image_load_ex(tag->path,
-            GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS,
+            GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS
+               | TASK_IMAGE_LOAD_BORROW_IMAGES,
             tag->upscale_threshold, gfx_thumbnail_downscale_cap(),
             gfx_thumbnail_handle_upload, tag))
       return true;
@@ -1957,7 +1958,8 @@ void gfx_thumbnail_flush_requests(void)
       count = j;
       if (count == 1)
          queued = task_push_image_load_ex(first->path,
-               GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS,
+               GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS
+                  | TASK_IMAGE_LOAD_BORROW_IMAGES,
                first->upscale_threshold, cap,
                gfx_thumbnail_handle_upload, first);
       else

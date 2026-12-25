@@ -65,6 +65,8 @@ struct cache_vbo
    GLuint vbo_secondary;
    size_t len_primary;
    size_t len_secondary;
+   size_t cap_primary;
+   size_t cap_secondary;
    GLfloat *buffer_primary;
    GLfloat *buffer_secondary;
 };
@@ -820,10 +822,12 @@ static void gl_glsl_reset_attrib(glsl_shader_data_t *glsl)
 /* Coords change from one draw to the next (each font flush, each menu
  * quad), so the buffer is re-specified many times a frame: GL_STREAM_DRAW
  * says so, and lets the driver keep it where the CPU writes it cheaply. */
-static void gl_glsl_set_vbo(GLfloat **buffer, size_t *buffer_elems,
+static void gl_glsl_set_vbo(glsl_shader_data_t *glsl,
+      GLfloat **buffer, size_t *buffer_elems, size_t *capacity,
       const GLfloat *data, size_t elems)
 {
-   if (elems > *buffer_elems)
+   /* A short draw changes the comparison length, not the allocation. */
+   if (elems > *capacity)
    {
       GLfloat *new_buffer = (GLfloat*)
          realloc(*buffer, elems * sizeof(GLfloat));
@@ -842,10 +846,22 @@ static void gl_glsl_set_vbo(GLfloat **buffer, size_t *buffer_elems,
          return;
       }
 
-      *buffer             = new_buffer;
+      *buffer   = new_buffer;
+      *capacity = elems;
    }
 
-   memcpy(*buffer, data, elems * sizeof(GLfloat));
+   /* For long draws the packed coordinates are already in owned
+    * storage. Trade equal-sized buffers without shrinking scratch
+    * or moving an oversized cache between shader programs. */
+   if (data == glsl->coord_scratch
+         && *capacity * sizeof(GLfloat) == glsl->coord_scratch_cap)
+   {
+      GLfloat *previous = *buffer;
+      *buffer = glsl->coord_scratch;
+      glsl->coord_scratch = previous;
+   }
+   else
+      memcpy(*buffer, data, elems * sizeof(GLfloat));
    glBufferData(GL_ARRAY_BUFFER, elems * sizeof(GLfloat),
          data, GL_STREAM_DRAW);
    *buffer_elems = elems;
@@ -853,7 +869,7 @@ static void gl_glsl_set_vbo(GLfloat **buffer, size_t *buffer_elems,
 
 static INLINE void gl_glsl_set_attribs(glsl_shader_data_t *glsl,
       GLuint vbo,
-      GLfloat **buffer, size_t *buffer_elems,
+      GLfloat **buffer, size_t *buffer_elems, size_t *capacity,
       const GLfloat *data, size_t elems,
       const struct glsl_attrib *attrs, size_t num_attrs)
 {
@@ -863,7 +879,7 @@ static INLINE void gl_glsl_set_attribs(glsl_shader_data_t *glsl,
 
    if (elems != *buffer_elems ||
          memcmp(data, *buffer, elems * sizeof(GLfloat)))
-      gl_glsl_set_vbo(buffer, buffer_elems, data, elems);
+      gl_glsl_set_vbo(glsl, buffer, buffer_elems, capacity, data, elems);
 
    for (i = 0; i < num_attrs; i++)
    {
@@ -1887,6 +1903,7 @@ static void gl_glsl_set_params(void *dat, void *shader_data)
       gl_glsl_set_attribs(glsl, glsl->vbo[glsl->active_idx].vbo_secondary,
             &glsl->vbo[glsl->active_idx].buffer_secondary,
             &glsl->vbo[glsl->active_idx].len_secondary,
+            &glsl->vbo[glsl->active_idx].cap_secondary,
             buffer, size, attribs, attribs_size);
 
    glActiveTexture(GL_TEXTURE0);
@@ -2037,6 +2054,7 @@ static bool gl_glsl_set_coords(void *shader_data,
             glsl->vbo[glsl->active_idx].vbo_primary,
             &glsl->vbo[glsl->active_idx].buffer_primary,
             &glsl->vbo[glsl->active_idx].len_primary,
+            &glsl->vbo[glsl->active_idx].cap_primary,
             buffer, size,
             attribs, attribs_size);
 
