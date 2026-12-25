@@ -2473,12 +2473,14 @@ static struct dx_opnd dx_convert(struct dx_emit *e, struct dx_opnd v, unsigned f
    return t;
 }
 
-/* a / b and a % b of signed integers, truncating toward zero. */
+/* a / b and a % b of signed integers, truncating toward zero. The
+ * negated result made by ineg: movc's negate is a float's, of the sign
+ * bit alone. */
 static struct dx_opnd dx_sdivmod(struct dx_emit *e, struct dx_opnd a, struct dx_opnd b,
       unsigned n, bool mod)
 {
    struct dx_opnd ua = dx_tmp(e, n), ub = dx_tmp(e, n), q = dx_tmp(e, n), r = dx_tmp(e, n);
-   struct dx_opnd s = dx_tmp(e, n), d[2], src[2];
+   struct dx_opnd s = dx_tmp(e, n), g = dx_tmp(e, n), d[2], src[2];
    dx_op2(e, DX_IMAX, ua, a, dx_negate(a, false));
    dx_op2(e, DX_IMAX, ub, b, dx_negate(b, false));
    d[0] = q; d[1] = r;
@@ -2487,12 +2489,14 @@ static struct dx_opnd dx_sdivmod(struct dx_emit *e, struct dx_opnd a, struct dx_
    if (mod)
    {
       dx_op2(e, DX_ILT, s, a, dx_splat(dx_immu(0), n));
-      dx_op3(e, DX_MOVC, r, s, dx_negate(r, false), r);
+      dx_op1(e, DX_INEG, g, r);
+      dx_op3(e, DX_MOVC, r, s, g, r);
       return r;
    }
    dx_op2(e, DX_XOR, s, a, b);
    dx_op2(e, DX_ILT, s, s, dx_splat(dx_immu(0), n));
-   dx_op3(e, DX_MOVC, q, s, dx_negate(q, false), q);
+   dx_op1(e, DX_INEG, g, q);
+   dx_op3(e, DX_MOVC, q, s, g, q);
    return q;
 }
 

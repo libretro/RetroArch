@@ -31,6 +31,56 @@
 
 static int fails;
 
+/* Whether an operand from @p (before @end) or those it is indexed by is
+ * negated; @p moved past it */
+static int dx_operand_negated(const uint32_t **p, const uint32_t *end)
+{
+   uint32_t tok, dims, d;
+   int neg = 0;
+   if (*p >= end)
+      return 0;
+   tok = *(*p)++;
+   if (tok & 0x80000000u)
+   {
+      /* the extended operand token: a modifier (type 1), negate 1 or 3 */
+      if (*p < end && (**p & 0x3fu) == 1u && (((**p >> 6) & 0xffu) & 1u))
+         neg = 1;
+      (*p)++;
+   }
+   if (((tok >> 12) & 0xffu) == 4u)    /* an immediate: one or four words */
+   {
+      *p += (tok & 3u) == 1u ? 1 : 4;
+      return neg;
+   }
+   dims = (tok >> 20) & 3u;
+   for (d = 0; d < dims; d++)
+   {
+      const uint32_t rep = (tok >> (22 + 3 * d)) & 7u;
+      if (rep == 0u || rep == 3u)
+         (*p)++;
+      else if (rep == 1u || rep == 4u)
+         *p += 2;
+      if (rep >= 2u)
+         neg |= dx_operand_negated(p, end);
+   }
+   return neg;
+}
+
+/* Whether an instruction's sources (its operands after the first) from
+ * @p, past its opcode token, to @end are negated */
+static int dx_negates(const uint32_t *p, const uint32_t *end)
+{
+   int neg = 0, first = 1;
+   while (p < end)
+   {
+      const int n = dx_operand_negated(&p, end);
+      if (!first)
+         neg |= n;
+      first = 0;
+   }
+   return neg;
+}
+
 #define CHECK(cond) do { \
    if (!(cond)) { \
       fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
@@ -470,6 +520,18 @@ static const char *const fs_fetch_level =
    "   ivec3 at = ivec3(gl_FragCoord.xyx);\n"
    "   col = texelFetch(f1, at.x, 1) + texelFetch(f2, at.xy, 2)\n"
    "       + texelFetch(f2a, at, 1) + texelFetch(f3, at, 2);\n"
+   "}\n";
+
+/* signed quotients and remainders of a negative dividend: Direct3D has
+ * them of unsigned integers alone, so the sign is put back, by ineg (a
+ * movc's negate is a float's, which flips the sign bit alone) */
+static const char *const fs_sdiv =
+   "#version 450\n"
+   "layout(location=0) flat in ivec2 v;\n"
+   "layout(location=0) out ivec4 col;\n"
+   "void main()\n"
+   "{\n"
+   "   col = ivec4(v.x / v.y, v.x % v.y, (v.x % 8 + 8) % 8, -v.x / 3);\n"
    "}\n";
 
 /* What a renderer's generated stages ask of Direct3D bytecode beyond
@@ -1798,7 +1860,8 @@ int main(int argc, char **argv)
          { "dx_more", fs_dx_more, RSLC_STAGE_FRAGMENT, 0 },
          { "dx_clip6", vs_dx_clip6, RSLC_STAGE_VERTEX, 1 },
          { "members", fs_members, RSLC_STAGE_FRAGMENT, 0 },
-         { "fetch_level", fs_fetch_level, RSLC_STAGE_FRAGMENT, 0 }
+         { "fetch_level", fs_fetch_level, RSLC_STAGE_FRAGMENT, 0 },
+         { "sdiv", fs_sdiv, RSLC_STAGE_FRAGMENT, 0 }
       };
       unsigned i;
       for (i = 0; i < sizeof(dx) / sizeof(dx[0]); i++)
@@ -1828,7 +1891,7 @@ int main(int argc, char **argv)
             {
                const uint32_t *t = r.spirv + shex / 4 + 2;
                uint32_t words = t[1], k = 2;
-               unsigned big_cb = 0, flags_seen = 0, fetches = 0, prims = 0, prim_reads = 0;
+               unsigned big_cb = 0, flags_seen = 0, fetches = 0, prims = 0, prim_reads = 0, movcs = 0;
                uint32_t before = 0, q;
                while (k < words)
                {
@@ -1853,6 +1916,13 @@ int main(int argc, char **argv)
                      fetches++;
                      CHECK(before && (t[before] & 0x7ffu) == 54 && ((t[before + 1] >> 4) & 15u) == 8u);
                   }
+                  /* movc: no source negated (its negate is a float's) where
+                   * the program has no float to negate */
+                  if (op == 55 && dx[i].src == fs_sdiv)
+                  {
+                     movcs++;
+                     CHECK(!dx_negates(t + k + 1, t + k + len));
+                  }
                   /* dcl_input vPrim (its operand of no components), and
                    * vPrim read as one component */
                   if (op == 95 && len == 2 && t[k + 1] == 0x0000b000u)
@@ -1868,6 +1938,7 @@ int main(int argc, char **argv)
                CHECK(prims == (dx[i].src == gs_primitive ? 1u : 0u));
                CHECK((prim_reads != 0) == (dx[i].src == gs_primitive));
                CHECK(fetches == (dx[i].src == fs_fetch_level ? 4u : 0u));
+               CHECK((movcs != 0) == (dx[i].src == fs_sdiv));
                CHECK(flags_seen == 1);
                CHECK(big_cb == (dx[i].src == vs_unsized_uniform ? 2u : 0u));
             }
