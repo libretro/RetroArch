@@ -1091,6 +1091,136 @@ static void test_version_condition(const char *tmp)
    }
 }
 
+/* What a list handed over, and how */
+static char listed[512];
+static bool listed_file;
+static void on_list(void *user_data, const char *path, bool success, RFILE *file)
+{
+   run_t  *run = (run_t*)user_data;
+   int64_t n   = file ? filestream_read(file, listed, sizeof(listed) - 1) : 0;
+   (void)path;
+   listed[n > 0 ? n : 0] = '\0';
+   listed_file           = file != NULL;
+   if (file)
+      filestream_close(file);
+   run->calls++;
+   run->success = success;
+}
+
+/* The bucket lists the objects under the sync's prefix, a page at a time */
+static void test_list(const char *tmp)
+{
+#define MD5 "0123456789abcdef0123456789abcdef"
+#define OBJ(k, e) "<Contents><Key>" k "</Key><LastModified>2026-12-25T00:00:00.000Z</LastModified>" \
+      "<ETag>&quot;" e "&quot;</ETag><Size>3</Size></Contents>"
+#define HEAD "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" \
+      "<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>bucket</Name>" \
+      "<Prefix>retroarch/</Prefix><EncodingType>url</EncodingType>"
+   static const char page1[] = HEAD "<IsTruncated>true</IsTruncated>"
+      "<NextContinuationToken>tok/1=</NextContinuationToken>"
+      OBJ("retroarch/manifest.server", MD5)
+      OBJ("retroarch/saves/it%27s+a+%231%2B.srm", MD5)
+      OBJ("retroarch/deleted/saves/a.srm-261225-000000-000", MD5)
+      OBJ("retroarch/saves/", MD5)
+      OBJ("other/x.srm", MD5)
+      "</ListBucketResult>";
+   static const char page2[] = HEAD "<IsTruncated>false</IsTruncated>"
+      OBJ("retroarch/saves/big.srm", "0123456789abcdef0123456789abcdef-3")
+      OBJ("retroarch/saves/UP.srm", "0123456789ABCDEF0123456789abcdef")
+      "<Contents><Key>retroarch/saves/bare.srm</Key></Contents>"
+      "</ListBucketResult>";
+   static const char *bad[] = {
+      HEAD "<IsTruncated>true</IsTruncated>" OBJ("retroarch/saves/a.srm", MD5) "</ListBucketResult>",
+      HEAD "<IsTruncated>false</IsTruncated>" OBJ("retroarch/saves/a.srm", MD5),
+      "<Error><Code>AccessDenied</Code></Error>", "" };
+   static const struct { const char *url, *first; } shape[] = {
+      { "https://bucket.s3.us-east-1.amazonaws.com/retroarch/",
+        "https://bucket.s3.us-east-1.amazonaws.com/?encoding-type=url&list-type=2&prefix=retroarch%2F" },
+      { "https://s3.us-east-1.amazonaws.com/bucket/retroarch",
+        "https://s3.us-east-1.amazonaws.com/bucket?encoding-type=url&list-type=2&prefix=retroarch%2F" },
+      { "https://bucket.s3.us-east-1.amazonaws.com",
+        "https://bucket.s3.us-east-1.amazonaws.com/?encoding-type=url&list-type=2&prefix=" } };
+   http_transfer_data_t resp;
+   stub_request_t       req;
+   run_t                run;
+   unsigned             i;
+
+   for (i = 0; i < 3; i++)
+   {
+      use_endpoint(shape[i].url);
+      memset(&run, 0, sizeof(run));
+      stub_has_pending = false;
+      CHECK(s3_list(tmp, on_list, &run), "the list must start for %s", shape[i].url);
+      CHECK(stub_has_pending && !strcmp(stub_pending.method, "GET")
+            && !strcmp(stub_pending.url, shape[i].first),
+            "the bucket is asked, got %s", stub_pending.url);
+      CHECK(strstr(stub_pending.headers, "Authorization: AWS4-HMAC-SHA256 "),
+            "and the request is signed");
+      if (i == 2)
+      {
+         /* no prefix: every key is the sync's */
+         REPLY(200, NULL, HEAD "<IsTruncated>false</IsTruncated>" OBJ("saves/a.srm", MD5) "</ListBucketResult>");
+         CHECK(run.calls == 1 && run.success && !strcmp(listed, "saves/a.srm\t\"" MD5 "\"\t" MD5 "\n"),
+               "no prefix: got \"%s\"", listed);
+         continue;
+      }
+      REPLY(200, NULL, page1);
+      CHECK(stub_has_pending && strstr(stub_pending.url,
+               "?continuation-token=tok%2F1%3D&encoding-type=url&list-type=2&prefix=retroarch%2F"),
+            "the next page is asked for from where the first ended, got %s", stub_pending.url);
+      REPLY(200, NULL, page2);
+      CHECK(!stub_has_pending && run.calls == 1 && run.success && listed_file, "and that is all");
+      CHECK(!strcmp(listed, "saves/it's a #1+.srm\t\"" MD5 "\"\t" MD5 "\n"
+               "saves/big.srm\t\"" MD5 "-3\"\nsaves/UP.srm\t\"0123456789ABCDEF0123456789abcdef\"\n"
+               "saves/bare.srm\n"),
+            "the objects, each with its version, and its MD5 where that is it: got \"%s\"", listed);
+   }
+   /* A URL the bucket cannot be told from has no list */
+   use_endpoint("https://bucket.s3.us-east-1.amazonaws.com/retroarch/");
+   strlcpy(s3_state_get_ptr()->bucket, "another", sizeof(s3_state_get_ptr()->bucket));
+   stub_has_pending = false;
+   CHECK(!s3_list(tmp, on_list, &run) && !stub_has_pending, "no bucket in the URL, no list");
+   use_endpoint("https://bucketeer.s3.us-east-1.amazonaws.com/retroarch/");
+   strlcpy(s3_state_get_ptr()->bucket, "bucket", sizeof(s3_state_get_ptr()->bucket));
+   CHECK(!s3_list(tmp, on_list, &run) && !stub_has_pending, "nor with one that only starts the host's name");
+
+   /* Nothing there is an empty list, and one that cannot be whole is none */
+   use_endpoint("https://bucket.s3.us-east-1.amazonaws.com/retroarch/");
+   memset(&run, 0, sizeof(run));
+   s3_list(tmp, on_list, &run);
+   REPLY(200, NULL, HEAD "<KeyCount>0</KeyCount><IsTruncated>false</IsTruncated></ListBucketResult>");
+   CHECK(run.calls == 1 && run.success && !listed_file && access(tmp, F_OK) != 0,
+         "no objects: an empty list, and no file");
+   for (i = 0; i < 6; i++)
+   {
+      memset(&run, 0, sizeof(run));
+      stub_has_pending = false;
+      s3_list(tmp, on_list, &run);
+      if (i < 4)
+         REPLY(200, NULL, bad[i]);
+      else if (i == 4)
+         REPLY(403, NULL, "<Error><Code>AccessDenied</Code></Error>");
+      else
+      {
+         REPLY(200, NULL, page1);
+         REPLY(500, NULL, "");
+      }
+      CHECK(!stub_has_pending && run.calls == 1 && !run.success && !listed_file
+            && access(tmp, F_OK) != 0, "list %u: must fail, once, and leave no file", i);
+   }
+   {
+      FILE *f = fopen(tmp, "wb");
+      if (f)
+      {
+         fputs("SAVEDATA", f);
+         fclose(f);
+      }
+   }
+#undef MD5
+#undef OBJ
+#undef HEAD
+}
+
 /* What a URL is signed for */
 static void test_regions(void)
 {
@@ -1173,6 +1303,7 @@ int main(void)
    test_query_order();
    test_signature_known();
    test_version_condition(tmp);
+   test_list(tmp);
    test_regions();
 
    remove(tmp);

@@ -544,6 +544,17 @@ bool cloud_sync_update(const char *path, RFILE *file,
    return driver->cloud_sync_update(path, file, version, cb, user_data);
 }
 
+bool cloud_sync_list(const char *file,
+      cloud_sync_complete_handler_t cb, void *user_data)
+{
+   const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
+   /* None of the drivers that block has one */
+   if (     !driver || !driver->cloud_sync_list
+         || (driver->flags & CLOUD_SYNC_DRIVER_FLG_BLOCKING))
+      return false;
+   return driver->cloud_sync_list(file, cb, user_data);
+}
+
 bool cloud_sync_free(const char *path, cloud_sync_version_t *version,
       cloud_sync_complete_handler_t cb, void *user_data)
 {

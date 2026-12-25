@@ -715,6 +715,136 @@ static void test_version_condition(const char *tmp)
    }
 }
 
+/* What a list handed over, and how */
+static char     listed[512];
+static bool     listed_file;
+static void on_list(void *user_data, const char *path, bool success, RFILE *file)
+{
+   run_t  *run = (run_t*)user_data;
+   int64_t n   = file ? filestream_read(file, listed, sizeof(listed) - 1) : 0;
+   (void)path;
+   listed[n > 0 ? n : 0] = '\0';
+   listed_file           = file != NULL;
+   if (file)
+      filestream_close(file);
+   run->calls++;
+   run->success = success;
+}
+
+static void reply_body(int status, const char *body)
+{
+   http_transfer_data_t resp;
+   stub_request_t       req = stub_pending;
+   CHECK(stub_has_pending, "a request must be pending");
+   stub_has_pending = false;
+   memset(&resp, 0, sizeof(resp));
+   resp.status = status;
+   resp.data   = (char*)body;
+   resp.len    = body ? strlen(body) : 0;
+   req.cb(NULL, &resp, req.user_data, NULL);
+}
+
+/* The server's files are listed a collection at a time: the sync's own
+ * and every one under it but the backups, each file with its version */
+static void test_list(const char *tmp)
+{
+#define COLL "<D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat>"
+#define FILE_(e) "<D:propstat><D:prop><D:getetag>" e "</D:getetag><D:resourcetype/></D:prop></D:propstat>"
+   static const char root[] =
+      "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">\n"
+      "<D:response><D:href>/dav/</D:href>" COLL "</D:response>\n"
+      "<D:response><D:href>/dav/manifest.server</D:href>" FILE_("\"m1\"") "</D:response>\n"
+      "<D:response><D:href>/dav/saves/</D:href>" COLL "</D:response>\n"
+      "<D:response><D:href>/dav/deleted/</D:href>" COLL "</D:response>\n"
+      "<D:response><D:href>http://127.0.0.1/dav/top%20file.cfg</D:href>" FILE_("&quot;t1&quot;") "</D:response>\n"
+      "<d:response xmlns:d=\"DAV:\"><d:href>\n /dav/states \n</d:href><d:propstat><d:prop><d:resourcetype>"
+      "<d:collection/></d:resourcetype></d:prop></d:propstat></d:response>\n"
+      "<D:response><D:href>/elsewhere/x.srm</D:href>" FILE_("\"x\"") "</D:response>\n"
+      "<D:response><D:href>/dav/tab%09bed.srm</D:href>" FILE_("\"x\"") "</D:response>\n"
+      "</D:multistatus>\n";
+   static const char saves[] =
+      "<multistatus xmlns=\"DAV:\"><response><href>/dav/saves/</href></response>"
+      "<response><href>/dav/</href><propstat><prop><resourcetype><collection/></resourcetype></prop></propstat></response>"
+      "<response><href>/dav/states/s.state</href><propstat><prop><getetag>\"s1\"</getetag></prop></propstat></response>"
+      "<response><href>/dav/saves/a%26b.srm</href><propstat><prop><getetag>W/\"weak\"</getetag></prop></propstat></response>"
+      "<response><href>/dav/saves/sub/</href><propstat><prop><resourcetype><collection/></resourcetype></prop></propstat></response>"
+      "</multistatus>";
+   static const char sub[] =
+      "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/dav/saves/sub/</D:href>" COLL "</D:response>"
+      "<D:response><D:href>/dav/saves/sub/c.srm</D:href>" FILE_("\"c1\"") "</D:response></D:multistatus>";
+   static const char *bad[] = { "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/dav/a.srm</D:hr",
+      "<html><body>Welcome</body></html>", "", NULL };
+   run_t    run;
+   unsigned i;
+
+   start_fresh(&run, true);
+   webdav_state_get_ptr()->dav_verified = true;
+   CHECK(webdav_list(tmp, on_list, &run), "the list must start");
+   CHECK(stub_has_pending && !strcmp(stub_pending.method, "PROPFIND")
+         && !strcmp(stub_pending.url, BASE)
+         && strstr(stub_pending.headers, "Authorization: ") == stub_pending.headers
+         && strstr(stub_pending.headers, "Depth: 1\r\n"),
+         "the sync's own collection is asked for its members, got %s %s",
+         stub_pending.url, stub_pending.headers);
+   /* asked again for its credentials, it asks the same */
+   reply(401, challenge_headers);
+   CHECK(stub_has_pending && !strcmp(stub_pending.url, BASE)
+         && strstr(stub_pending.headers, "Depth: 1\r\n"), "asked again with credentials");
+   reply_body(207, root);
+   CHECK(stub_has_pending && !strcmp(stub_pending.url, BASE "saves/"),
+         "then the first collection in it, got %s", stub_pending.url);
+   /* each collection can be asked for its credentials anew */
+   reply(401, challenge_headers);
+   CHECK(stub_has_pending && !strcmp(stub_pending.url, BASE "saves/"), "asked again there too");
+   reply_body(207, saves);
+   CHECK(stub_has_pending && !strcmp(stub_pending.url, BASE "states/"),
+         "then the next, got %s", stub_pending.url);
+   /* gone meanwhile: nothing in it */
+   reply_body(404, NULL);
+   CHECK(stub_has_pending && !strcmp(stub_pending.url, BASE "saves/sub/"),
+         "then the one found in the first, got %s", stub_pending.url);
+   reply_body(207, sub);
+   CHECK(!stub_has_pending && run.calls == 1 && run.success && listed_file,
+         "and no other: the backups and what lies elsewhere are not walked");
+   CHECK(!strcmp(listed, "top file.cfg\t\"t1\"\nsaves/a&b.srm\nsaves/sub/c.srm\t\"c1\"\n"),
+         "the files, each with its strong version: got \"%s\"", listed);
+
+   /* No collection, no files */
+   start_fresh(&run, true);
+   webdav_list(tmp, on_list, &run);
+   reply_body(404, NULL);
+   CHECK(run.calls == 1 && run.success && !listed_file, "nothing there is an empty list");
+   CHECK(access(tmp, F_OK) != 0, "and leaves no file");
+   start_fresh(&run, true);
+   webdav_list(tmp, on_list, &run);
+   reply_body(207, "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/dav/</D:href>" COLL "</D:response></D:multistatus>");
+   CHECK(run.calls == 1 && run.success && !listed_file, "an empty collection too");
+
+   /* A list that cannot be whole is none */
+   for (i = 0; i < 6; i++)
+   {
+      start_fresh(&run, true);
+      if (i == 5)
+         stub_fail_start = 1;
+      webdav_list(tmp, on_list, &run);
+      if (i < 3)
+         reply_body(207, bad[i]);
+      else if (i == 3)
+         reply_body(500, NULL);
+      else if (i == 4)
+      {
+         reply_body(207, root);
+         reply_body(403, NULL);
+      }
+      CHECK(!stub_has_pending && run.calls == 1 && !run.success && !listed_file,
+            "list %u: must fail, once", i);
+      CHECK(access(tmp, F_OK) != 0, "list %u: and leave no file", i);
+   }
+   filestream_write_file(tmp, "SAVEDATA", 8);
+#undef COLL
+#undef FILE_
+}
+
 int main(void)
 {
    settings_t     *settings  = config_get_ptr();
@@ -747,6 +877,7 @@ int main(void)
    test_delete_already_gone();
    test_backup_name_taken(tmp);
    test_version_condition(tmp);
+   test_list(tmp);
    test_side_by_side(tmp, 0);
    test_side_by_side(tmp, 1);
    test_side_by_side(tmp, 5);

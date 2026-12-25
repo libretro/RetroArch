@@ -77,6 +77,14 @@ typedef struct cloud_sync_driver
     * settings - a blocking driver's calls run on a worker, and one may
     * still be running when the frontend frees them on exit. */
    void (*cloud_sync_capture)(void);
+
+   /* Optional. Writes to @file a line for each file the server has, its
+    * manifest and the backups it keeps aside: the key, and after a tab
+    * each, the file's version (cloud_sync_version_t::etag) and its MD5 in
+    * hex where the server says them. The handler gets the file open, or
+    * success with none where the server has no files. All or nothing: a
+    * list with a file missing is a failure. */
+   bool (*cloud_sync_list)(const char *file, cloud_sync_complete_handler_t cb, void *user_data);
 } cloud_sync_driver_t;
 
 /* The driver's calls block on the network until they are done and
@@ -142,6 +150,8 @@ bool cloud_sync_end(cloud_sync_complete_handler_t cb, void *user_data);
 bool cloud_sync_read(const char *path, const char *file, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data);
 bool cloud_sync_update(const char *path, RFILE *file, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data);
 bool cloud_sync_free(const char *path, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data);
+/* False where the driver cannot list what the server has */
+bool cloud_sync_list(const char *file, cloud_sync_complete_handler_t cb, void *user_data);
 
 /**
  * cloud_sync_poll:

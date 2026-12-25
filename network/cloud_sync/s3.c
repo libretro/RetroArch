@@ -20,6 +20,9 @@
 #include <string/stdstring.h>
 #include <time/rtime.h>
 #include <formats/rjson.h>
+#include <formats/rxml.h>
+#include <net/net_http.h>
+#include <streams/file_stream.h>
 #include <retro_miscellaneous.h>
 
 #include "../cloud_sync_driver.h"
@@ -102,6 +105,28 @@ typedef struct
    char **part_etags;
    bool aborting;
 } s3_multipart_state_t;
+
+/* A listing of the bucket's objects under the sync's prefix, a page at
+ * a time */
+typedef struct
+{
+   cloud_sync_complete_handler_t cb;
+   void    *user_data;
+   RFILE   *out;
+   /* Where the next page starts, as the last one said */
+   char    *token;
+   size_t   prefix_len;
+   unsigned pages;
+   /* The bucket's own URL and what it is signed as, and the keys' common
+    * start */
+   char     root[PATH_MAX_LENGTH];
+   char     root_uri[NAME_MAX_LENGTH + 2];
+   char     prefix[PATH_MAX_LENGTH];
+   char     file[PATH_MAX_LENGTH];
+} s3_list_state_t;
+
+/* More pages than this of a thousand objects each is no sync's */
+#define S3_LIST_PAGES 1000
 
 static s3_state_t s3_driver_st = {0};
 
@@ -2499,6 +2524,241 @@ static bool s3_free(const char *path, cloud_sync_version_t *version,
 }
 
 /* S3 cloud sync driver */
+static void s3_list_next(s3_list_state_t *st);
+
+static void s3_list_finish(s3_list_state_t *st, bool success)
+{
+   RFILE  *file = NULL;
+   int64_t len  = filestream_tell(st->out);
+
+   if (filestream_close(st->out) != 0)
+      success = false;
+   if (success && len > 0 && !(file = filestream_open(st->file,
+               RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+      success = false;
+   if (!file)
+      filestream_delete(st->file);
+   st->cb(st->user_data, NULL, success, file);
+   free(st->token);
+   free(st);
+}
+
+/* The text of @node's child element @name, or NULL. */
+static const char *s3_xml_child(struct rxml_node *node, const char *name)
+{
+   for (node = node->children; node; node = node->next)
+      if (node->name && string_is_equal(node->name, name))
+         return node->data ? node->data : "";
+   return NULL;
+}
+
+/* One <Contents> of a listing, written to the list. False when the list
+ * cannot be whole. */
+static bool s3_list_entry(s3_list_state_t *st, struct rxml_node *contents)
+{
+   char        key[PATH_MAX_LENGTH];
+   const char *coded = s3_xml_child(contents, "Key");
+   const char *etag  = s3_xml_child(contents, "ETag");
+   const char *rel;
+   size_t      i, _len;
+
+   if (!coded)
+      return true;
+   /* Asked for encoded as in a form, so that any key can be told: a
+    * space is a plus */
+   if (strlcpy(key, coded, sizeof(key)) >= sizeof(key))
+      return false;
+   for (i = 0; key[i]; i++)
+      if (key[i] == '+')
+         key[i] = ' ';
+   if (net_http_urldecode_inplace(key) < 0)
+      return false;
+   if (strncmp(key, st->prefix, st->prefix_len))
+      return true;
+   rel  = key + st->prefix_len;
+   _len = strlen(rel);
+   /* The manifest and the backups are no files of the sync's, nor is
+    * the mark some tools leave for a folder */
+   if (     !_len || rel[_len - 1] == '/'
+         || string_is_equal(rel, CLOUD_SYNC_SERVER_MANIFEST)
+         || string_starts_with(rel, "deleted/")
+         || strchr(rel, '\t') || strchr(rel, '\n'))
+      return true;
+   if (filestream_write(st->out, rel, (int64_t)_len) != (int64_t)_len)
+      return false;
+   if (etag && etag[0] == '"' && !strchr(etag, '\n') && !strchr(etag, '\t'))
+   {
+      _len = strlen(etag);
+      if (     filestream_write(st->out, "\t", 1) != 1
+            || filestream_write(st->out, etag, (int64_t)_len) != (int64_t)_len)
+         return false;
+      /* An object sent whole has its MD5 for a version */
+      if (     _len == 34 && etag[33] == '"'
+            && strspn(etag + 1, "0123456789abcdef") == 32
+            && (   filestream_write(st->out, "\t", 1) != 1
+                || filestream_write(st->out, etag + 1, 32) != 32))
+         return false;
+   }
+   return filestream_write(st->out, "\n", 1) == 1;
+}
+
+static void s3_list_cb(retro_task_t *task, void *task_data, void *user_data, const char *err)
+{
+   s3_list_state_t      *st    = (s3_list_state_t*)user_data;
+   http_transfer_data_t *data  = (http_transfer_data_t*)task_data;
+   rxml_document_t      *doc   = NULL;
+   struct rxml_node     *root  = NULL;
+   struct rxml_node     *node;
+   const char           *more  = NULL;
+   const char           *token = NULL;
+   char                 *body;
+   bool                  ok    = true;
+
+   (void)task;
+
+   if (!st)
+      return;
+   if (     !data || data->status < 200 || data->status >= 300
+         || !data->data || !data->len
+         || !(body = (char*)malloc(data->len + 1)))
+   {
+      if (data)
+         s3_log_http_failure("the list of objects", data, err);
+      s3_list_finish(st, false);
+      return;
+   }
+   memcpy(body, data->data, data->len);
+   body[data->len] = '\0';
+   /* A body with a NUL in it is no XML, and one cut short no list */
+   if (     strlen(body) != data->len
+         || !(doc  = rxml_load_document_owned_opts(body, data->len,
+               RXML_OPT_STRICT_EOF, NULL))
+         || !(root = rxml_root_node(doc))
+         || !root->name || !string_is_equal(root->name, "ListBucketResult"))
+      ok = false;
+   for (node = ok ? root->children : NULL; node && ok; node = node->next)
+      if (node->name && string_is_equal(node->name, "Contents"))
+         ok = s3_list_entry(st, node);
+   if (ok)
+   {
+      more  = s3_xml_child(root, "IsTruncated");
+      token = s3_xml_child(root, "NextContinuationToken");
+      free(st->token);
+      st->token = NULL;
+      /* More to come, and nowhere to go on from, is no whole list */
+      if (more && string_is_equal(more, "true"))
+         ok = !string_is_empty(token) && ++st->pages < S3_LIST_PAGES
+            && (st->token = strdup(token)) != NULL;
+   }
+   if (doc)
+      rxml_free_document(doc);
+   if (!ok)
+   {
+      RARCH_WARN(S3_PFX "Could not make out the list of objects.\n");
+      s3_list_finish(st, false);
+   }
+   else if (st->token)
+      s3_list_next(st);
+   else
+      s3_list_finish(st, true);
+}
+
+/* ListObjectsV2, from where the last page ended */
+static void s3_list_next(s3_list_state_t *st)
+{
+   char  *prefix = s3_url_encode_query_value(st->prefix);
+   char  *token  = st->token ? s3_url_encode_query_value(st->token) : NULL;
+   size_t len    = (prefix ? strlen(prefix) : 0) + (token ? strlen(token) : 0) + 80;
+   char  *query  = (char*)malloc(len);
+   char  *url    = NULL;
+   char  *auth   = NULL;
+   bool   ok     = false;
+
+   /* The parameters in the order they are signed in */
+   if (prefix && query && (token || !st->token))
+   {
+      snprintf(query, len, "%s%s%sencoding-type=url&list-type=2&prefix=%s",
+            token ? "continuation-token=" : "", token ? token : "",
+            token ? "&" : "", prefix);
+      url  = s3_build_url_with_query(st->root, query);
+      auth = s3_build_auth_header("GET", st->root_uri, query,
+            "host;x-amz-content-sha256;x-amz-date", S3_EMPTY_PAYLOAD_SHA256,
+            s3_state_get_ptr());
+      RARCH_DBG(S3_PFX "LIST %s\n", url ? url : "");
+      ok   = url && auth && task_push_http_transfer_with_headers(url, true,
+            "GET", auth, s3_list_cb, st) != NULL;
+   }
+   free(prefix);
+   free(token);
+   free(query);
+   free(url);
+   free(auth);
+   if (!ok)
+      s3_list_finish(st, false);
+}
+
+/* Lists by the bucket's own URL, which is the sync's with the bucket in
+ * its host or first in its path; any other shape has no list. */
+static bool s3_list(const char *file, cloud_sync_complete_handler_t cb, void *user_data)
+{
+   s3_state_t      *s3_st  = s3_state_get_ptr();
+   s3_list_state_t *st;
+   const char      *scheme = strstr(s3_st->url, "://");
+   const char      *host   = scheme ? scheme + 3 : s3_st->url;
+   const char      *path   = strchr(host, '/');
+   size_t           blen   = strlen(s3_st->bucket);
+   size_t           hlen   = path ? (size_t)(path - s3_st->url) : strlen(s3_st->url);
+   size_t           _len;
+
+   if (!blen || hlen + blen + 2 >= sizeof(st->root))
+      return false;
+   if (!(st = (s3_list_state_t*)calloc(1, sizeof(*st))))
+      return false;
+   path = path ? path + 1 : "";
+   memcpy(st->root, s3_st->url, hlen);
+   if (!strncmp(host, s3_st->bucket, blen) && host[blen] == '.')
+      strlcpy_lit(st->root_uri, "/", sizeof(st->root_uri));
+   else if (!strncmp(path, s3_st->bucket, blen) && (path[blen] == '/' || !path[blen]))
+   {
+      st->root[hlen] = '/';
+      memcpy(st->root + hlen + 1, s3_st->bucket, blen + 1);
+      st->root_uri[0] = '/';
+      strlcpy(st->root_uri + 1, s3_st->bucket, sizeof(st->root_uri) - 1);
+      path += blen;
+   }
+   else
+   {
+      free(st);
+      return false;
+   }
+   if (!st->root[hlen])
+   {
+      st->root[hlen]     = '/';
+      st->root[hlen + 1] = '\0';
+   }
+   while (*path == '/')
+      path++;
+   if (     net_http_urldecode(st->prefix, sizeof(st->prefix) - 1, path) < 0
+         || strlcpy(st->file, file, sizeof(st->file)) >= sizeof(st->file)
+         || !(st->out = filestream_open(st->file, RETRO_VFS_FILE_ACCESS_WRITE,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+   {
+      free(st);
+      return false;
+   }
+   _len = strlen(st->prefix);
+   while (_len && st->prefix[_len - 1] == '/')
+      st->prefix[--_len] = '\0';
+   if (_len)
+      st->prefix[_len++] = '/';
+   st->prefix[_len] = '\0';
+   st->prefix_len   = _len;
+   st->cb           = cb;
+   st->user_data    = user_data;
+   s3_list_next(st);
+   return true;
+}
+
 cloud_sync_driver_t cloud_sync_s3 = {
    s3_sync_begin,
    s3_sync_end,
@@ -2506,5 +2766,7 @@ cloud_sync_driver_t cloud_sync_s3 = {
    s3_update,
    s3_free,
    "s3",
-   CLOUD_SYNC_DRIVER_FLG_VERSIONS
+   CLOUD_SYNC_DRIVER_FLG_VERSIONS,
+   NULL,
+   s3_list
 };

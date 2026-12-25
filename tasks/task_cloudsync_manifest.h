@@ -134,4 +134,16 @@ static INLINE bool cloud_manifest_search(const cloud_manifest_t *m,
       }
    return false;
 }
+
+/* The same in a sorted manifest */
+static INLINE struct cloud_file *cloud_manifest_find(const cloud_manifest_t *m,
+      const char *needle)
+{
+   struct cloud_file key;
+   if (!m || !m->size || !needle)
+      return NULL;
+   key.key = (char*)needle;
+   return (struct cloud_file*)bsearch(&key, m->list, m->size,
+         sizeof(*m->list), cloud_manifest_compare);
+}
 #endif

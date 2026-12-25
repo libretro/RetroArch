@@ -120,6 +120,16 @@ void *task_push_webdav_put_stream(const char *url,
    return stub_record("PUT", url, NULL, headers, cb, user_data);
 }
 
+void *task_push_http_transfer_with_content(const char *url,
+      const char *method, const void *content, size_t content_len,
+      const char *content_type, bool mute, bool headers_accept_err,
+      const char *headers, retro_task_callback_t cb, void *user_data)
+{
+   (void)content; (void)content_len; (void)content_type; (void)mute;
+   (void)headers_accept_err;
+   return stub_record(method, url, NULL, headers, cb, user_data);
+}
+
 void *task_push_webdav_delete(const char *url, bool suppress,
       const char *headers, retro_task_callback_t cb, void *user_data)
 {

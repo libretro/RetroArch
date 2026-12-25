@@ -97,12 +97,15 @@ void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 bool verbosity_is_enabled(void) { return false; }
 settings_t *config_get_ptr(void) { return NULL; }
 char *dir_get_ptr(enum rarch_dir_type type) { (void)type; return NULL; }
+/* A save the running core has, besides */
+static const char *live_path;
 bool content_savefile_is_live(const char *path)
 {
    retro_atomic_inc_int(&ownership_checks);
    if (!task_is_on_main_thread())
       retro_atomic_inc_int(&off_main);
-   return live && !strcmp(path, local_path);
+   return (live && !strcmp(path, local_path))
+      || (live_path && !strcmp(path, live_path));
 }
 void task_window_progress_cb(retro_task_t *task) { (void)task; }
 size_t fill_pathname_application_special(char *s, size_t len,
@@ -121,6 +124,23 @@ static const char *manifest_again = "";
 static unsigned manifest_reads, manifest_writes;
 /* The next writes of it are refused, as when another device replaced it:
  * each time it becomes the next of these, the last one for good */
+/* The downloads lying beside the saves when the manifest is written,
+ * and the reads for a missing manifest that went there */
+static unsigned beside_at_manifest, beside_reads;
+static unsigned count_beside(void)
+{
+   char         path[160];
+   struct RDIR *d;
+   unsigned     n = 0;
+   snprintf(path, sizeof(path), "%s/disk", directory);
+   d = retro_opendir(path);
+   while (d && retro_readdir(d))
+      if (strstr(retro_dirent_get_name(d), ".rafetching"))
+         n++;
+   if (d)
+      retro_closedir(d);
+   return n;
+}
 static unsigned manifest_refusals;
 static const char *manifest_then[4];
 /* The version the server names for its manifest, and the one each write
@@ -214,6 +234,7 @@ bool cloud_sync_update(const char *path, RFILE *file,
    {
       asked_for(manifest_asked, sizeof(manifest_asked), NULL, version);
       manifest_writes++;
+      beside_at_manifest = count_beside();
    }
    cb(ud, path, server == SERVER_OK, file);
    return true;
@@ -234,6 +255,40 @@ bool cloud_sync_free(const char *path, cloud_sync_version_t *version, cloud_sync
    }
    cb(ud, path, server == SERVER_OK, NULL);
    return true;
+}
+/* The server's list of its files, when it has one; "!" is a server that
+ * fails to give it */
+static const char *listing;
+static unsigned lists;
+/* asked for, and answered a few runs of the task later */
+static cloud_sync_complete_handler_t list_cb;
+static void *list_ud;
+static char  list_file[256];
+static unsigned list_wait;
+bool cloud_sync_list(const char *file, cloud_sync_complete_handler_t cb, void *ud)
+{
+   if (!listing)
+      return false;
+   lists++;
+   list_cb   = cb;
+   list_ud   = ud;
+   list_wait = 3;
+   strlcpy(list_file, file, sizeof(list_file));
+   return true;
+}
+static void answer_list(void)
+{
+   RFILE *f = NULL;
+   cloud_sync_complete_handler_t cb = list_cb;
+   if (!cb || --list_wait)
+      return;
+   list_cb = NULL;
+   if (*listing && *listing != '!')
+   {
+      filestream_write_file(list_file, listing, strlen(listing));
+      f = filestream_open(list_file, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   }
+   cb(list_ud, NULL, *listing != '!', f);
 }
 void cloud_sync_poll(cloud_sync_poll_budget_t within, void *budget)
 { (void)within; (void)budget; polls++; }
@@ -503,6 +558,8 @@ static void answer(task_cloud_sync_fetch_state_t *fetch)
    const struct stored *f    = fetch->upload ? there : unlisted ? unlisted : served;
    RFILE               *file = NULL;
 
+   if (fetch->find && fetch->local)
+      beside_reads++;
    strlcat(haves, key, sizeof(haves));
    strlcat(haves, "=", sizeof(haves));
    strlcat(haves, fetch->version.have, sizeof(haves));
@@ -560,12 +617,15 @@ static void diff(const char *name, const struct entry *on_server,
    manifest_reads          = manifest_writes = 0;
    *sent = *deleted        = '\0';
    *asked = *manifest_asked = *haves = '\0';
+   lists                   = 0;
+   beside_at_manifest      = beside_reads = 0;
    task_cloud_sync_task_setup(task, st, "Cloud Sync");
    task_queue_init(false, NULL);
    task_queue_push(task);
    for (i = 0; i < 2000 && !retired; i++)
    {
       task_queue_check();
+      answer_list();
       while (pending_count)
          answer((task_cloud_sync_fetch_state_t*)pending[--pending_count]);
    }
@@ -1370,7 +1430,8 @@ static void delete_lanes(void)
       manifest_again = "";
       WANT(found, found_l, false);
       diff("found, unsent", NULL, plain, 0);
-      CHECK(!strcmp(haves, "saves/b.srm=" TWO " saves/a.srm=" ONE " saves/b.srm= "));
+      /* and the one it sent is the one the diff puts in place */
+      CHECK(!strcmp(haves, "saves/b.srm=" TWO " saves/a.srm=" ONE " ") && fetches == 2);
       CHECK(!*sent && no_fetching_left());
       snprintf(path, sizeof(path), "%s/disk/b.srm", directory);
       CHECK(holds(path, "new"));
@@ -1401,6 +1462,175 @@ static void delete_lanes(void)
       dir_listing_free(backups);
    }
 #undef ROWV
+}
+
+/* Nothing of a fetch is left beside the saves */
+static bool no_fetching_beside(void)
+{
+   char         path[160];
+   struct RDIR *d;
+   bool         ok;
+   snprintf(path, sizeof(path), "%s/disk", directory);
+   ok = (d = retro_opendir(path)) != NULL;
+   while (d && retro_readdir(d))
+      if (strstr(retro_dirent_get_name(d), ".rafetching"))
+         ok = false;
+   if (d)
+      retro_closedir(d);
+   return ok && no_fetching_left();
+}
+
+/* A server without a manifest that can list its files is asked only for
+ * those, each once */
+static void list_lanes(void)
+{
+   static const struct stored files[] = { { "saves/a.srm", "one", "\"a5\"" },
+      { "saves/b.srm", "two", "\"b5\"" }, { "saves/c.srm", "new", "\"c5\"" },
+      { "other/x.bin", "xxx", NULL }, { "saves/t.tmp", "xxx", NULL },
+      { "saves/../x.srm", "xxx", NULL }, { NULL, NULL } };
+   static const struct entry none[]   = { { NULL, NULL } };
+   static const struct entry ab[]     = { { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry abc[]    = { { "saves/a.srm", ONE },
+      { "saves/b.srm", TWO }, { "saves/c.srm", NEW }, { NULL, NULL } };
+   static const struct entry abc_v[]  = { { "saves/a.srm", ONE, "\"a5\"" },
+      { "saves/b.srm", TWO, "\"b5\"" }, { "saves/c.srm", NEW, "\"c5\"" }, { NULL, NULL } };
+   char path[160];
+
+   server         = SERVER_OK;
+   manifest_again = "";
+   unlisted       = files;
+   upload_tag     = NULL;
+   snprintf(path, sizeof(path), "%s/disk/c.srm", directory);
+
+   /* A file this device never saw is found, read once and put in place */
+   put("a.srm", "one");
+   put("b.srm", "two");
+   put("c.srm", NULL);
+   listing = "saves/a.srm\t\"a5\"\nsaves/b.srm\t\"b5\"\nsaves/c.srm\t\"c5\"\n"
+      "other/x.bin\t\nsaves/t.tmp\nmanifest.local\n";
+   WANT(abc_v, abc, false);
+   diff("listed, never seen", NULL, ab, 0);
+   CHECK(lists == 1 && fetches == 3 && !*sent && holds(path, "new") && no_fetching_beside());
+   CHECK(!strcmp(haves, "saves/c.srm= saves/b.srm=" TWO " saves/a.srm=" ONE " "));
+   /* The server's word that it has the file this device last had is
+    * taken: nothing is read */
+   put("c.srm", NULL);
+   listing = "saves/a.srm\t\"a5\"\t" ONE "\nsaves/b.srm\t\"b5\"\t" TWO "\nsaves/c.srm\t\"c5\"\t" NEW "\n";
+   put("c.srm", "new");
+   diff("listed, by its MD5", NULL, abc, 0);
+   CHECK(lists == 1 && !fetches && !*sent && !*deleted);
+   /* but not for another: that one is read, and then is here */
+   put("c.srm", "two");
+   {
+      static const struct entry had[] = { { "saves/a.srm", ONE },
+         { "saves/b.srm", TWO }, { "saves/c.srm", TWO }, { NULL, NULL } };
+      diff("listed, another by its MD5", NULL, had, 0);
+      CHECK(fetches == 1 && !strcmp(haves, "saves/c.srm=" TWO " ") && holds(path, "new")
+            && no_fetching_beside());
+   }
+   /* What it does not list it does not have: not asked for, and sent */
+   listing = "saves/a.srm\t\"a5\"\n";
+   {
+      static const struct entry got[] = { { "saves/a.srm", ONE, "\"a5\"" },
+         { "saves/b.srm", TWO }, { "saves/c.srm", NEW }, { NULL, NULL } };
+      WANT(got, abc, false);
+      diff("listed, not all", NULL, abc, 0);
+      CHECK(fetches == 1 && !strcmp(sent, "saves/b.srm saves/c.srm ")
+            && !strcmp(asked, "saves/b.srm=none saves/c.srm=none "));
+   }
+   /* nor anything at all, of an empty one */
+   listing = "";
+   WANT(abc, abc, false);
+   diff("listed, nothing", NULL, none, 0);
+   CHECK(lists == 1 && !fetches && !strcmp(sent, "saves/a.srm saves/b.srm saves/c.srm "));
+   /* A file deleted here that it does not list stays deleted, and one it
+    * lists is back */
+   {
+      static const struct entry had[]  = { { "saves/a.srm", ONE },
+         { "saves/b.srm", TWO }, { "saves/c.srm", "" }, { NULL, NULL } };
+      static const struct entry gone[] = { { "saves/a.srm", ONE, "\"a5\"" },
+         { "saves/b.srm", TWO, "\"b5\"" }, { "saves/c.srm", "" }, { NULL, NULL } };
+      put("c.srm", NULL);
+      listing = "saves/a.srm\t\"a5\"\t" ONE "\nsaves/b.srm\t\"b5\"\t" TWO "\n";
+      WANT(gone, had, false);
+      diff("listed, deleted", NULL, had, 0);
+      CHECK(!fetches && !*sent && !*deleted);
+      /* with no version named, as good as any */
+      listing = "saves/a.srm\t\"a5\"\t" ONE "\nsaves/b.srm\t\"b5\"\t" TWO "\nsaves/c.srm\n";
+      WANT(abc_v, abc, false);
+      diff("listed, back", NULL, had, 0);
+      CHECK(fetches == 1 && holds(path, "new") && no_fetching_beside());
+   }
+   /* A copy of it here that was never synced: read to tell, and not kept */
+   listing = "saves/a.srm\t\"a5\"\nsaves/b.srm\t\"b5\"\nsaves/c.srm\t\"c5\"\n";
+   WANT(abc_v, abc, false);
+   diff("listed, a copy here", NULL, none, 0);
+   CHECK(fetches == 3 && !*sent && no_fetching_beside());
+   CHECK(manifest_writes == 1 && !beside_at_manifest && beside_reads == 3);
+   /* One the running core has is read elsewhere, and left to it */
+   put("c.srm", NULL);
+   {
+      char live_c[160];
+      snprintf(live_c, sizeof(live_c), "%s/disk/c.srm", directory);
+      pathname_conform_slashes_to_os(live_c);
+      live_path = live_c;
+      WANT(abc_v, ab, false);
+      diff("listed, a live save", NULL, ab, 0);
+      CHECK(fetches == 3 && beside_reads == 2 && !path_is_valid(live_c)
+            && no_fetching_beside());
+      live_path = NULL;
+   }
+   put("c.srm", "new");
+   /* Changed here and there: kept for a fetch that never comes, and gone
+    * with the sync */
+   put("c.srm", "one");
+   {
+      static const struct entry had[] = { { "saves/a.srm", ONE },
+         { "saves/b.srm", TWO }, { "saves/c.srm", TWO }, { NULL, NULL } };
+      WANT(abc_v, ab, true);
+      diff("listed, a conflict", NULL, had, 0);
+      CHECK(fetches == 3 && holds(path, "one") && no_fetching_beside());
+   }
+   put("c.srm", "new");
+   /* A key that leaves its directory is read to no place of its own, and
+    * goes nowhere */
+   listing = "saves/a.srm\t\"a5\"\t" ONE "\nsaves/b.srm\t\"b5\"\t" TWO
+      "\nsaves/c.srm\t\"c5\"\t" NEW "\nsaves/../x.srm\t\n";
+   {
+      static const struct entry got[] = { { "saves/../x.srm", "f561aaf6ef0bf14d4208bb46a4ccb3ad" },
+         { "saves/a.srm", ONE, "\"a5\"" }, { "saves/b.srm", TWO, "\"b5\"" },
+         { "saves/c.srm", NEW, "\"c5\"" }, { NULL, NULL } };
+      char out[160];
+      snprintf(out, sizeof(out), "%s/x.srm", directory);
+      WANT(got, abc, true);
+      diff("listed, a key that climbs", NULL, abc, 0);
+      CHECK(fetches == 1 && !path_is_valid(out) && no_fetching_beside());
+      snprintf(out, sizeof(out), "%s/x.srm.rafetching", directory);
+      CHECK(!path_is_valid(out));
+   }
+   /* No list to be had: the files this device knows of are asked for */
+   put("c.srm", NULL);
+   listing = "!";
+   {
+      static const struct entry got[] = { { "saves/a.srm", ONE, "\"a5\"" },
+         { "saves/b.srm", TWO, "\"b5\"" }, { NULL, NULL } };
+      WANT(got, ab, false);
+      diff("listed, not", NULL, ab, 0);
+      CHECK(lists == 1 && fetches == 2 && !path_is_valid(path));
+   }
+   listing  = NULL;
+   unlisted = NULL;
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+   {
+      size_t              i;
+      struct dir_listing *backups;
+      snprintf(path, sizeof(path), "%s/cloud_backups/saves", directory);
+      backups = dir_paths_new(path, NULL, false, false, true, true);
+      for (i = 0; backups && i < backups->size; i++)
+         filestream_delete(backups->entries[i].name);
+      dir_listing_free(backups);
+   }
 }
 
 static void empty_root_lane(void)
@@ -1491,6 +1721,7 @@ int main(void)
    overlap_lanes();
    version_lanes();
    delete_lanes();
+   list_lanes();
    empty_root_lane();
    puts(failures ? "FAIL cloudsync_commit_test" : "PASS cloudsync_commit_test");
    return failures ? 1 : 0;
