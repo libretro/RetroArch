@@ -2869,6 +2869,32 @@ static INLINE uint32_t rd_insert_end(uint32_t stop, uint32_t end)
    return stop < lim ? stop : lim;
 }
 
+/* A distance-one match repeats one byte. Every key wholly inside it
+ * hashes to the bucket just updated at pos, so link those positions
+ * directly and publish the head once. Split at the ring boundary to
+ * keep the stores contiguous. The last two keys can cross the match. */
+static void rd_insert_repeat(struct rdeflate *s, uint32_t pos,
+      uint32_t stop, int bounded)
+{
+   uint32_t h = rd_hash(s, s->view + pos);
+   uint32_t q = pos + 1;
+   uint32_t tail = stop - (RD_MIN_MATCH - 1);
+   int32_t off = s->hoff;
+   while (q < tail)
+   {
+      uint32_t i = q & RD_WMASK;
+      uint32_t n = RD_WINDOW - i;
+      uint32_t j;
+      if (n > tail - q)
+         n = tail - q;
+      for (j = 0; j < n; j++)
+         s->prev[i + j] = off + (int32_t)(q + j - 1);
+      q += n;
+   }
+   s->head[h] = off + (int32_t)(tail - 1);
+   rd_insert_range(s, tail, rd_insert_end(stop, s->win_len), bounded);
+}
+
 /* `first` is the chain head rd_insert() returned for `pos` - the
  * previous occurrence, zero-based - which the caller has already found
  * to exist; an empty chain never gets here. */
@@ -3337,8 +3363,11 @@ static INLINE void rd_parse_until(struct rdeflate *s, uint32_t limit, int bounde
                RD_PARSE_MATCH(mlen, mdist);
                stop = pos + mlen;
                /* Preserve the greedy loop's insertion limit for long matches. */
-               rd_insert_range(s, pos + 1, rd_insert_end(
-                     !lazy && mlen > 32 ? pos + 8 : stop, end), bounded);
+               if (lazy && mdist == 1 && mlen >= 32)
+                  rd_insert_repeat(s, pos, stop, bounded);
+               else
+                  rd_insert_range(s, pos + 1, rd_insert_end(
+                        !lazy && mlen > 32 ? pos + 8 : stop, end), bounded);
                pos = stop;
             }
             else

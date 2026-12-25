@@ -64,6 +64,45 @@ static int test_match_end(void)
    return ok;
 }
 
+/* Compare every link against individual inserts at a ring wrap, with
+ * zero, one or both trailing keys available after the repeated byte. */
+static int test_repeat_links(void)
+{
+   struct rdeflate *a = (struct rdeflate*)rdeflate_new(6, 15);
+   struct rdeflate *b = (struct rdeflate*)rdeflate_new(6, 15);
+   unsigned len, extra;
+   int ok = a && b;
+   for (len = 32; ok && len <= RD_MAX_MATCH; len++)
+   {
+      uint32_t pos = RD_WINDOW - len / 2;
+      uint32_t stop = pos + len;
+      for (extra = 0; extra <= 4; extra++)
+      {
+         uint32_t q;
+         int bounded = extra < 4;
+         a->hoff = b->hoff = RD_WINDOW + 1;
+         a->win_len = b->win_len = stop + extra;
+         memset(a->win + pos - 1, len, len + 1);
+         memset(a->win + stop, len + 1, extra);
+         b->view = a->win;
+         rd_insert(a, pos, bounded);
+         rd_insert_repeat(a, pos, stop, bounded);
+         for (q = pos; q < rd_insert_end(stop, b->win_len); q++)
+            rd_insert(b, q, bounded);
+         if (memcmp(a->head, b->head, sizeof(a->head)) ||
+             memcmp(a->prev, b->prev, sizeof(a->prev)))
+         {
+            printf("FAIL: repeat length %u, trailing bytes %u\n", len, extra);
+            ok = 0;
+            break;
+         }
+      }
+   }
+   rdeflate_free(a);
+   rdeflate_free(b);
+   return ok;
+}
+
 int main(void)
 {
 #if defined(RD_CRC32_HASH_RUNTIME)
@@ -71,7 +110,7 @@ int main(void)
    unsigned i, fails = 0;
 
 #endif
-   if (!test_match_end())
+   if (!test_match_end() || !test_repeat_links())
       return 1;
 #if defined(RD_CRC32_HASH_RUNTIME)
    if (!(cpu_features_get() & RETRO_SIMD_SSE42))
