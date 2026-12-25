@@ -74,9 +74,19 @@ static const unsigned char unb64[]={
 #define B64_HAS_SSSE3() base64_has_ssse3()
 static int base64_has_ssse3(void)
 {
-   int regs[4];
-   __cpuid(regs, 1);
-   return regs[2] & (1 << 9);
+   /* CPUID can dominate small PEM decodes under virtualization.
+    * Publish a single aligned value on MSVC x64, even if several
+    * threads probe concurrently. Zero means not yet queried. */
+   static volatile long supported;
+   long result = supported;
+   if (!result)
+   {
+      int regs[4];
+      __cpuid(regs, 1);
+      result = (regs[2] & (1 << 9)) ? 1 : -1;
+      _InterlockedExchange(&supported, result);
+   }
+   return result > 0;
 }
 #else
 #define B64_HAS_SSSE3() __builtin_cpu_supports("ssse3")
@@ -330,8 +340,8 @@ size_t base64_inplace(unsigned char *buffer, size_t len, size_t capacity)
 /* Decode complete quartets only. Match unb64 even for non-alphabet
  * bytes, which this permissive API maps to zero. */
 B64_SSSE3
-static int base64_decode_blocks(const unsigned char *src, unsigned char *dst,
-      int len)
+static __inline int base64_decode_lane(const unsigned char *src,
+      unsigned char *dst, int strict)
 {
    /* Each low nibble selects a mask of allowed high nibbles.
     * For example, 0x54 allows '+', 'K', 'k' for low nibble 11. */
@@ -344,23 +354,33 @@ static int base64_decode_blocks(const unsigned char *src, unsigned char *dst,
    const __m128i order = _mm_setr_epi8(
          2,1,0,6,5,4,10,9,8,14,13,12,-1,-1,-1,-1);
    const __m128i mask = _mm_set1_epi8(15);
+   __m128i x = _mm_loadu_si128((const __m128i*)src);
+   __m128i hi = _mm_and_si128(_mm_srli_epi16(x, 4), mask);
+   __m128i lo = _mm_and_si128(x, mask);
+   __m128i valid = _mm_and_si128(_mm_shuffle_epi8(allowed, lo),
+         _mm_shuffle_epi8(bits, hi));
+   /* '/' uses offset 16 instead of the '+' offset 19. */
+   __m128i index = _mm_add_epi8(hi, _mm_cmpeq_epi8(x, _mm_set1_epi8('/')));
+   __m128i invalid = _mm_cmpeq_epi8(valid, _mm_setzero_si128());
+   __m128i sextets = _mm_andnot_si128(invalid,
+         _mm_add_epi8(x, _mm_shuffle_epi8(offsets, index)));
+   __m128i pairs = _mm_maddubs_epi16(sextets, _mm_set1_epi16(0x0140));
+   __m128i words = _mm_madd_epi16(pairs, _mm_set1_epi32(0x00011000));
+   __m128i packed = _mm_shuffle_epi8(words, order);
+   if (strict && _mm_movemask_epi8(invalid))
+      return 0;
+   memcpy(dst, &packed, 12);
+   return 1;
+}
+
+B64_SSSE3
+static int base64_decode_blocks(const unsigned char *src, unsigned char *dst,
+      int len)
+{
    int i;
    for (i = 0; i <= len - 16; i += 16)
    {
-      __m128i x = _mm_loadu_si128((const __m128i*)(src + i));
-      __m128i hi = _mm_and_si128(_mm_srli_epi16(x, 4), mask);
-      __m128i lo = _mm_and_si128(x, mask);
-      __m128i valid = _mm_and_si128(_mm_shuffle_epi8(allowed, lo),
-            _mm_shuffle_epi8(bits, hi));
-      /* '/' uses offset 16 instead of the '+' offset 19. */
-      __m128i index = _mm_add_epi8(hi, _mm_cmpeq_epi8(x, _mm_set1_epi8('/')));
-      __m128i sextets = _mm_andnot_si128(_mm_cmpeq_epi8(valid, _mm_setzero_si128()),
-            _mm_add_epi8(x, _mm_shuffle_epi8(offsets, index)));
-      __m128i pairs = _mm_maddubs_epi16(sextets, _mm_set1_epi16(0x0140));
-      __m128i words = _mm_madd_epi16(pairs, _mm_set1_epi32(0x00011000));
-      __m128i packed = _mm_shuffle_epi8(words, order);
-      /* Exact stores keep both allocated and in-place tails untouched. */
-      memcpy(dst, &packed, 12);
+      base64_decode_lane(src + i, dst, 0);
       dst += 12;
    }
    return i;
@@ -514,11 +534,22 @@ static const unsigned char unb64_into[256] = {
   128,128,128,128,128,128,128,128,128,128,128,128,128,128,128,128,
 };
 
-size_t unbase64_into(const char *ascii, size_t len, unsigned char *out)
+static __inline int base64_decode_quartet(const unsigned char *in,
+      unsigned char *o)
 {
-   const unsigned char *in  = (const unsigned char*)ascii;
-   const unsigned char *end = in + len;
-   unsigned char       *o   = out;
+   unsigned a = unb64_into[in[0]], b = unb64_into[in[1]];
+   unsigned c = unb64_into[in[2]], d = unb64_into[in[3]];
+   if ((a | b | c | d) >= 64)
+      return 0;
+   o[0] = (unsigned char)((a << 2) | (b >> 4));
+   o[1] = (unsigned char)((b << 4) | (c >> 2));
+   o[2] = (unsigned char)((c << 6) | d);
+   return 1;
+}
+
+static size_t base64_decode_tail(const unsigned char *in,
+      const unsigned char *end, unsigned char *o, unsigned char *out)
+{
    unsigned long        acc = 0;
    unsigned             n   = 0;
 
@@ -534,13 +565,8 @@ size_t unbase64_into(const char *ascii, size_t len, unsigned char *out)
       {
          while (end - in >= 4)
          {
-            unsigned a = unb64_into[in[0]], b = unb64_into[in[1]];
-            unsigned c = unb64_into[in[2]], d = unb64_into[in[3]];
-            if ((a | b | c | d) >= 64)
+            if (!base64_decode_quartet(in, o))
                break;
-            o[0] = (unsigned char)((a << 2) | (b >> 4));
-            o[1] = (unsigned char)((b << 4) | (c >> 2));
-            o[2] = (unsigned char)((c << 6) | d);
             o += 3;
             in += 4;
          }
@@ -580,4 +606,48 @@ size_t unbase64_into(const char *ascii, size_t len, unsigned char *out)
          break;
    }
    return (size_t)(o - out);
+}
+
+#ifdef B64_HAS_SSSE3
+/* PEM lines normally contain 64 characters. Skip separators only
+ * between complete quartets. The scalar tail handles padding,
+ * whitespace within quartets and errors. */
+B64_SSSE3
+static size_t base64_decode_pem(const unsigned char *in,
+      const unsigned char *end, unsigned char *out)
+{
+   unsigned char *o = out;
+   while (end - in >= 16)
+   {
+      if (!base64_decode_lane(in, o, 1))
+      {
+         /* Finish partial lines, e.g. 76-column wrapping. */
+         while (end - in >= 4 && base64_decode_quartet(in, o))
+         {
+            in += 4;
+            o += 3;
+         }
+         if (in == end || unb64_into[*in] != 64)
+            break;
+         do
+            in++;
+         while (in < end && unb64_into[*in] == 64);
+         continue;
+      }
+      in += 16;
+      o += 12;
+   }
+   return base64_decode_tail(in, end, o, out);
+}
+#endif
+
+size_t unbase64_into(const char *ascii, size_t len, unsigned char *out)
+{
+   const unsigned char *in  = (const unsigned char*)ascii;
+   const unsigned char *end = in + len;
+#ifdef B64_HAS_SSSE3
+   if (len >= 256 && B64_HAS_SSSE3())
+      return base64_decode_pem(in, end, out);
+#endif
+   return base64_decode_tail(in, end, out, out);
 }

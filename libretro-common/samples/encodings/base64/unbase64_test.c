@@ -194,10 +194,51 @@ static void check_decode_blocks(void)
    free(decoded);
 }
 
+static void check_pem_lines(void)
+{
+   char input[512], inplace[512];
+   unsigned char decoded[300];
+   size_t width, i;
+   for (width = 64; width <= 76; width += 12)
+   {
+      size_t len = 0;
+      for (i = 0; i < 400; i++)
+      {
+         if (i % width == 0)
+         {
+            input[len++] = '\r';
+            input[len++] = '\n';
+         }
+         input[len++] = "QUJD"[i % 4];
+      }
+      memcpy(inplace, input, len);
+      if (unbase64_into(input, len, decoded) != sizeof(decoded)
+            || unbase64_into(inplace, len, (unsigned char*)inplace) != sizeof(decoded)
+            || memcmp(decoded, inplace, sizeof(decoded)))
+         failures++;
+      for (i = 0; i < sizeof(decoded); i++)
+         if (decoded[i] != "ABC"[i % 3])
+         {
+            failures++;
+            break;
+         }
+      /* Reject invalid characters anywhere in a vector lane. */
+      for (i = 2; i < 18; i++)
+      {
+         char saved = input[i];
+         input[i] = (char)0xff;
+         if (unbase64_into(input, len, decoded) != (size_t)-1)
+            failures++;
+         input[i] = saved;
+      }
+   }
+}
+
 int main(void)
 {
    check_inplace_encode();
    check_decode_blocks();
+   check_pem_lines();
    /* --- Malformed inputs that used to overflow or misbehave --- */
    expect_reject("AB=", 3);            /* canonical repro: 1-byte OOB write */
    expect_reject("A==", 3);            /* another 3-char pad case          */
