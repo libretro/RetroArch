@@ -1665,7 +1665,7 @@ static void gdrive_do_read(gdrive_cb_state_t *cb_st)
 }
 
 static bool gdrive_read(const char *path, const char *file,
-      cloud_sync_complete_handler_t cb, void *user_data)
+      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    gdrive_cb_state_t *cb_st =
       (gdrive_cb_state_t *)calloc(1, sizeof(*cb_st));
@@ -1968,7 +1968,7 @@ static void gdrive_do_update(gdrive_cb_state_t *cb_st)
 }
 
 static bool gdrive_update(const char *path, RFILE *rfile,
-      cloud_sync_complete_handler_t cb, void *user_data)
+      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    gdrive_cb_state_t *cb_st =
       (gdrive_cb_state_t *)calloc(1, sizeof(*cb_st));

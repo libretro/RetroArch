@@ -86,7 +86,7 @@ static int first_sync_bad(void)
    for (i = 0; i < sizeof(missing) / sizeof(missing[0]); i++)
    {
       ok = false;
-      smb_read(missing[i], "cloud_sync_test.tmp", on_done, &ok);
+      smb_read(missing[i], "cloud_sync_test.tmp", NULL, on_done, &ok);
       if (!ok)
       {
          fprintf(stderr, "FAIL: read of missing %s\n", missing[i]);

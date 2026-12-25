@@ -109,7 +109,7 @@ static void run_update(const char *path, bool destructive,
 
    rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_NONE);
-   CHECK(gdrive_update(path, rfile, on_done, run), "%s: update must start", path);
+   CHECK(gdrive_update(path, rfile, NULL, on_done, run), "%s: update must start", path);
 
    while (stub_has_pending && run->steps < MAX_STEPS)
    {
@@ -306,7 +306,7 @@ static void test_answer_without_a_list(const char *tmp)
          memset(&run, 0, sizeof(run));
          stub_has_pending = false;
          if (op == 0)
-            gdrive_read("saves/a.srm", tmp, on_done, &run);
+            gdrive_read("saves/a.srm", tmp, NULL, on_done, &run);
          else if (op == 1)
             gdrive_delete("saves/a.srm", on_done, &run);
          else
@@ -314,7 +314,7 @@ static void test_answer_without_a_list(const char *tmp)
             rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
                   RETRO_VFS_FILE_ACCESS_HINT_NONE);
             gdrive_update(op == 2 ? "saves/a.srm" : "newdir/a.srm",
-                  rfile, on_done, &run);
+                  rfile, NULL, on_done, &run);
          }
          req = stub_pending;
          CHECK(stub_has_pending && classify(&req) == REQ_SEARCH, "a search comes first");

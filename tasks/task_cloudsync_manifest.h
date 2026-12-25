@@ -12,6 +12,9 @@ struct cloud_file
    char *path;
    char *key;
    char *hash;
+   /* The file's version on the server as its driver names it, in a server
+    * manifest; an empty one is known not to be had. */
+   char *version;
 };
 
 typedef struct cloud_manifest
@@ -19,8 +22,16 @@ typedef struct cloud_manifest
    struct cloud_file *list;
    size_t size;
    size_t capacity;
-   bool parsing_key;
+   /* The member being parsed: a CLOUD_MANIFEST_MEMBER_* */
+   unsigned char parsing;
 } cloud_manifest_t;
+
+enum
+{
+   CLOUD_MANIFEST_MEMBER_HASH = 0,
+   CLOUD_MANIFEST_MEMBER_KEY,
+   CLOUD_MANIFEST_MEMBER_VERSION
+};
 
 static INLINE struct cloud_file *cloud_manifest_push(cloud_manifest_t *m)
 {
@@ -47,6 +58,7 @@ static INLINE void cloud_manifest_pop(cloud_manifest_t *m)
    free(row->path);
    free(row->key);
    free(row->hash);
+   free(row->version);
 }
 
 static INLINE bool cloud_manifest_append(cloud_manifest_t *m,
@@ -58,6 +70,20 @@ static INLINE bool cloud_manifest_append(cloud_manifest_t *m,
    if ((path && !(row->path = strdup(path))) ||
        (key && !(row->key = strdup(key))) ||
        (hash && !(row->hash = strdup(hash))))
+   {
+      cloud_manifest_pop(m);
+      return false;
+   }
+   return true;
+}
+
+/* As cloud_manifest_append(), with the file's version on the server */
+static INLINE bool cloud_manifest_append_version(cloud_manifest_t *m,
+      const char *key, const char *hash, const char *version)
+{
+   if (!cloud_manifest_append(m, NULL, key, hash))
+      return false;
+   if (version && !(m->list[m->size - 1].version = strdup(version)))
    {
       cloud_manifest_pop(m);
       return false;

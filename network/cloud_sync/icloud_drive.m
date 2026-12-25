@@ -200,7 +200,7 @@ static bool icloud_drive_sync_end(cloud_sync_complete_handler_t cb, void *user_d
    return true;
 }
 
-static bool icloud_drive_read(const char *p, const char *f, cloud_sync_complete_handler_t cb, void *user_data)
+static bool icloud_drive_read(const char *p, const char *f, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    char *path = strdup(p);
    char *file = strdup(f);
@@ -265,7 +265,7 @@ static bool icloud_drive_replace(NSURL *url, NSString *file)
    return ok;
 }
 
-static bool icloud_drive_update(const char *p, RFILE *rfile, cloud_sync_complete_handler_t cb, void *user_data)
+static bool icloud_drive_update(const char *p, RFILE *rfile, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    char     *path = strdup(p);
    NSString *file = [NSString stringWithUTF8String:filestream_get_path(rfile)];

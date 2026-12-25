@@ -69,7 +69,8 @@ typedef struct
    cloud_sync_complete_handler_t cb;
    void *user_data;
    RFILE *rfile;
-   /* Sent with the manifest's condition */
+   cloud_sync_version_t *version;
+   /* Sent with a condition */
    bool conditional;
 } s3_cb_state_t;
 
@@ -81,7 +82,6 @@ typedef struct
    char host[NAME_MAX_LENGTH];
    char access_key_id[128];
    char secret_access_key[186];
-   cloud_sync_version_t manifest;
    bool connected;
    /* The endpoint has no conditional writes (501): none are asked for */
    bool unconditional;
@@ -871,7 +871,8 @@ static void s3_log_http_failure(const char *path,
       RARCH_WARN(S3_PFX "%.*s\n", (int)data->len, (const char*)data->data);
 }
 
-static bool s3_update_upload(const char *path, RFILE *file, cloud_sync_complete_handler_t cb, void *user_data);
+static bool s3_update_upload(const char *path, RFILE *file, cloud_sync_version_t *version,
+      cloud_sync_complete_handler_t cb, void *user_data);
 
 static bool s3_body_has(const http_transfer_data_t *data, const char *tag)
 {
@@ -898,16 +899,18 @@ static bool s3_object_missing(const http_transfer_data_t *data)
    return data->status == 400 && s3_body_has(data, "NoSuchKey");
 }
 
-/* What @data says of the server manifest's version: the ETag of a file
- * read or written, or that there is none (@missing). A weak ETag is no
- * use: If-Match never matches one. */
-static void s3_manifest_seen(const http_transfer_data_t *data, bool ok,
-      bool missing)
+/* What @data says of the version of a file read or written: its ETag,
+ * or that there is none (@missing). A weak ETag is no use: If-Match never
+ * matches one. */
+static void s3_version_seen(cloud_sync_version_t *v,
+      const http_transfer_data_t *data, bool ok, bool missing)
 {
-   cloud_sync_version_t *v = &s3_state_get_ptr()->manifest;
-   const char *etag        = ok && data && !missing
-      ? net_http_header_value(data->headers, "ETag") : NULL;
+   const char *etag;
 
+   if (!v)
+      return;
+   etag       = ok && data && !missing
+      ? net_http_header_value(data->headers, "ETag") : NULL;
    v->known   = false;
    v->etag[0] = '\0';
    if (ok && missing)
@@ -918,17 +921,72 @@ static void s3_manifest_seen(const http_transfer_data_t *data, bool ok,
       v->etag[0] = '\0';
 }
 
-/* "If-Match" for the version seen, "If-None-Match: *" when there was no
- * manifest, nothing when it is not known. */
-static size_t s3_manifest_condition(char *s, size_t len)
+/* The version of an object made of parts, which CompleteMultipartUpload
+ * names in its answer's body: <ETag>"..."</ETag>, the quotes as they are
+ * or as &quot; */
+static void s3_version_completed(cloud_sync_version_t *v,
+      const http_transfer_data_t *data)
 {
-   const cloud_sync_version_t *v = &s3_state_get_ptr()->manifest;
+   static const char open[] = "<ETag>";
+   size_t i, n = 0;
+
+   if (!v)
+      return;
+   v->known   = false;
+   v->etag[0] = '\0';
+   if (!data || !data->data)
+      return;
+   for (i = 0; i + STRLEN_CONST(open) <= data->len; i++)
+      if (!memcmp(data->data + i, open, STRLEN_CONST(open)))
+         break;
+   for (i += STRLEN_CONST(open); i < data->len && data->data[i] != '<'; i++)
+   {
+      char c = data->data[i];
+      if (c == '&' && i + 6 <= data->len && !memcmp(data->data + i, "&quot;", 6))
+      {
+         c  = '"';
+         i += 5;
+      }
+      if (n + 1 >= sizeof(v->etag))
+         return;
+      v->etag[n++] = c;
+   }
+   v->etag[n] = '\0';
+   if (i < data->len && n > 2 && v->etag[0] == '"' && v->etag[n - 1] == '"')
+      v->known = true;
+   else
+      v->etag[0] = '\0';
+}
+
+/* "If-Match" for the version to replace, "If-None-Match: *" when there
+ * must be no file, nothing when it is not known. */
+static size_t s3_version_condition(const cloud_sync_version_t *v,
+      char *s, size_t len)
+{
    s[0] = '\0';
-   if (!v->known)
+   if (!v || !v->known)
       return 0;
    if (!v->etag[0])
       return strlcpy(s, "If-None-Match: *\r\n", len);
    return (size_t)snprintf(s, len, "If-Match: %s\r\n", v->etag);
+}
+
+/* Adds to the request @auth_header signs that it replaces @version, or
+ * no object: another device's is refused (412). The condition needs no
+ * signing. False when the request asks for nothing. */
+static bool s3_add_condition(char **auth_header, const cloud_sync_version_t *version)
+{
+   char   condition[200];
+   size_t auth_len = strlen(*auth_header);
+   char  *with;
+
+   if (     s3_state_get_ptr()->unconditional
+         || !s3_version_condition(version, condition, sizeof(condition))
+         || !(with = (char*)realloc(*auth_header, auth_len + strlen(condition) + 1)))
+      return false;
+   strlcpy(with + auth_len, condition, strlen(condition) + 1);
+   *auth_header = with;
+   return true;
 }
 
 static void s3_read_cb(retro_task_t *task, void *task_data, void *user_data, const char *err)
@@ -962,8 +1020,8 @@ static void s3_read_cb(retro_task_t *task, void *task_data, void *user_data, con
       }
    }
 
-   if (string_is_equal(s3_cb_st->path, CLOUD_SYNC_SERVER_MANIFEST))
-      s3_manifest_seen(data, success, !(data && data->status >= 200 && data->status < 300));
+   s3_version_seen(s3_cb_st->version, data, success,
+         !(data && data->status >= 200 && data->status < 300));
 
    if (s3_cb_st->cb)
       s3_cb_st->cb(s3_cb_st->user_data, s3_cb_st->path, success, file);
@@ -992,17 +1050,21 @@ static void s3_update_cb(retro_task_t *task, void *task_data, void *user_data, c
    if (     s3_cb_st->conditional && data
          && (data->status == 501 || s3_body_has(data, "NotImplemented")))
    {
-      RARCH_WARN(S3_PFX "No conditional writes here, replacing the manifest without.\n");
+      RARCH_WARN(S3_PFX "No conditional writes here, uploading without.\n");
       s3_state_get_ptr()->unconditional = true;
-      if (s3_update_upload(s3_cb_st->path, s3_cb_st->rfile, s3_cb_st->cb, s3_cb_st->user_data))
+      if (s3_update_upload(s3_cb_st->path, s3_cb_st->rfile, s3_cb_st->version,
+               s3_cb_st->cb, s3_cb_st->user_data))
       {
          free(s3_cb_st);
          return;
       }
    }
 
-   if (string_is_equal(s3_cb_st->path, CLOUD_SYNC_SERVER_MANIFEST))
-      s3_manifest_seen(data, success, false);
+   s3_version_seen(s3_cb_st->version, data, success, false);
+   /* 409: another write of the same key was under way */
+   if (s3_cb_st->version && s3_cb_st->conditional && data
+         && (data->status == 412 || data->status == 409))
+      s3_cb_st->version->refused = true;
 
    if (s3_cb_st->cb)
       s3_cb_st->cb(s3_cb_st->user_data, s3_cb_st->path, success, s3_cb_st->rfile);
@@ -1328,6 +1390,7 @@ static void s3_multipart_finish(s3_multipart_state_t *mp_st, bool success)
 }
 
 static void s3_multipart_upload_next_part(s3_multipart_state_t *mp_st);
+static void s3_multipart_complete(s3_multipart_state_t *mp_st);
 static void s3_multipart_abort(s3_multipart_state_t *mp_st);
 static bool s3_multipart_start(s3_multipart_state_t *mp_st);
 
@@ -1409,6 +1472,7 @@ static bool s3_multipart_fallback_single_put(s3_multipart_state_t *mp_st)
       free(payload_hash);
       return false;
    }
+   mp_st->cb_state->conditional = s3_add_condition(&auth_header, mp_st->cb_state->version);
 
    if (!s3_http_put_async(mp_st->url, auth_header, mp_st->cb_state))
    {
@@ -1529,9 +1593,29 @@ static void s3_multipart_complete_cb(retro_task_t *task, void *task_data, void *
 
    if (!success)
    {
+      s3_cb_state_t *st = mp_st->cb_state;
+      /* As for an object sent whole: an endpoint without conditional
+       * writes is asked again without, another device's object stays */
+      if (     st && st->conditional && data
+            && (data->status == 501 || s3_body_has(data, "NotImplemented")))
+      {
+         RARCH_WARN(S3_PFX "No conditional writes here, uploading without.\n");
+         s3_state_get_ptr()->unconditional = true;
+         s3_multipart_complete(mp_st);
+         return;
+      }
+      if (st && st->version)
+      {
+         st->version->known   = false;
+         st->version->etag[0] = '\0';
+         if (st->conditional && data && (data->status == 412 || data->status == 409))
+            st->version->refused = true;
+      }
       s3_multipart_fail(mp_st, data, err, "complete");
       return;
    }
+   if (mp_st->cb_state)
+      s3_version_completed(mp_st->cb_state->version, data);
 
    RARCH_LOG(S3_PFX "Multipart upload complete: %s (%zu parts)\n",
          mp_st->cb_state ? mp_st->cb_state->path : "<unknown>",
@@ -1598,6 +1682,11 @@ static void s3_multipart_complete(s3_multipart_state_t *mp_st)
          "host;x-amz-content-sha256;x-amz-date", payload_hash, s3_st);
    if (!payload_hash || !url_with_query || !auth_header)
       goto fail;
+   /* The parts become the object here, so this is the request that
+    * replaces a version */
+   if (mp_st->cb_state)
+      mp_st->cb_state->conditional = s3_add_condition(&auth_header,
+            mp_st->cb_state->version);
 
    if (!task_push_http_transfer_with_content(url_with_query, "POST",
             xml_body, xml_len, "application/xml", true, false,
@@ -1836,7 +1925,6 @@ static bool s3_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
 
    if (!string_is_equal(s3_st->url, settings->arrays.s3_url))
       s3_st->unconditional = false;
-   s3_st->manifest.known   = false;
    /* Copy configuration - TODO: Use actual settings when available */
    strlcpy(s3_st->url, settings->arrays.s3_url, sizeof(settings->arrays.s3_url));
    strlcpy(s3_st->access_key_id, settings->arrays.access_key_id, sizeof(settings->arrays.access_key_id));
@@ -1906,7 +1994,8 @@ static char *s3_object_urls(s3_state_t *s3_st, const char *path,
    return url;
 }
 
-static bool s3_read(const char *path, const char *file, cloud_sync_complete_handler_t cb, void *user_data)
+static bool s3_read(const char *path, const char *file, cloud_sync_version_t *version,
+      cloud_sync_complete_handler_t cb, void *user_data)
 {
    s3_cb_state_t *s3_cb_st = (s3_cb_state_t*)calloc(1, sizeof(s3_cb_state_t));
    s3_state_t *s3_st = s3_state_get_ptr();
@@ -1920,6 +2009,7 @@ static bool s3_read(const char *path, const char *file, cloud_sync_complete_hand
 
    s3_cb_st->cb = cb;
    s3_cb_st->user_data = user_data;
+   s3_cb_st->version = version;
    strlcpy(s3_cb_st->path, path, sizeof(s3_cb_st->path));
    strlcpy(s3_cb_st->file, file, sizeof(s3_cb_st->file));
 
@@ -1959,7 +2049,8 @@ cleanup:
 }
 
 /* Update file to S3 */
-static bool s3_update_upload(const char *path, RFILE *file, cloud_sync_complete_handler_t cb, void *user_data)
+static bool s3_update_upload(const char *path, RFILE *file, cloud_sync_version_t *version,
+      cloud_sync_complete_handler_t cb, void *user_data)
 {
    s3_cb_state_t *s3_cb_st = (s3_cb_state_t*)calloc(1, sizeof(s3_cb_state_t));
    s3_multipart_state_t *mp_st = NULL;
@@ -1978,6 +2069,7 @@ static bool s3_update_upload(const char *path, RFILE *file, cloud_sync_complete_
    s3_cb_st->cb = cb;
    s3_cb_st->user_data = user_data;
    s3_cb_st->rfile = file;
+   s3_cb_st->version = version;
    strlcpy(s3_cb_st->path, path, sizeof(s3_cb_st->path));
 
    /* The body is streamed from the file, never read into memory whole:
@@ -2069,23 +2161,7 @@ static bool s3_update_upload(const char *path, RFILE *file, cloud_sync_complete_
          goto cleanup;
       }
 
-      /* The manifest replaces the one this sync read, or none: another
-       * device's is refused (412), and the sync merges it and tries
-       * again. The condition needs no signing. */
-      {
-         char   condition[200];
-         size_t auth_len = strlen(auth_header);
-         char  *with;
-         if (     !s3_st->unconditional
-               && string_is_equal(path, CLOUD_SYNC_SERVER_MANIFEST)
-               && s3_manifest_condition(condition, sizeof(condition))
-               && (with = (char*)realloc(auth_header, auth_len + strlen(condition) + 1)))
-         {
-            auth_header = with;
-            strlcpy(auth_header + auth_len, condition, strlen(condition) + 1);
-            s3_cb_st->conditional = true;
-         }
-      }
+      s3_cb_st->conditional = s3_add_condition(&auth_header, version);
 
       /* Perform HTTP PUT request */
       if (!s3_http_put_async(url, auth_header, s3_cb_st))
@@ -2166,6 +2242,7 @@ typedef struct
 {
    char path[PATH_MAX_LENGTH];
    RFILE *rfile;
+   cloud_sync_version_t *version;
    cloud_sync_complete_handler_t cb;
    void *user_data;
    bool is_delete;
@@ -2247,7 +2324,7 @@ static void s3_backup_cb(retro_task_t *task, void *task_data, void *user_data, c
    {
       bool started = st->is_delete
          ? s3_delete_object(st->path, st->cb, st->user_data)
-         : s3_update_upload(st->path, st->rfile, st->cb, st->user_data);
+         : s3_update_upload(st->path, st->rfile, st->version, st->cb, st->user_data);
       /* Past this point the request is asynchronous: a start that
        * fails has to be reported here, since the caller was already
        * told it began. */
@@ -2279,7 +2356,8 @@ typedef struct
    char copy_source[PATH_MAX_LENGTH + NAME_MAX_LENGTH];
 } s3_backup_names_t;
 
-static bool s3_backup_then(const char *path, RFILE *file, bool is_delete,
+static bool s3_backup_then(const char *path, RFILE *file,
+      cloud_sync_version_t *version, bool is_delete,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
    s3_state_t        *s3_st       = s3_state_get_ptr();
@@ -2306,6 +2384,7 @@ static bool s3_backup_then(const char *path, RFILE *file, bool is_delete,
       goto done;
    strlcpy(st->path, path, sizeof(st->path));
    st->rfile     = file;
+   st->version   = version;
    st->cb        = cb;
    st->user_data = user_data;
    st->is_delete = is_delete;
@@ -2338,17 +2417,18 @@ done:
    return ok;
 }
 
-static bool s3_update(const char *path, RFILE *file, cloud_sync_complete_handler_t cb, void *user_data)
+static bool s3_update(const char *path, RFILE *file, cloud_sync_version_t *version,
+      cloud_sync_complete_handler_t cb, void *user_data)
 {
    if (s3_wants_backup(path))
-      return s3_backup_then(path, file, false, cb, user_data);
-   return s3_update_upload(path, file, cb, user_data);
+      return s3_backup_then(path, file, version, false, cb, user_data);
+   return s3_update_upload(path, file, version, cb, user_data);
 }
 
 static bool s3_free(const char *path, cloud_sync_complete_handler_t cb, void *user_data)
 {
    if (s3_wants_backup(path))
-      return s3_backup_then(path, NULL, true, cb, user_data);
+      return s3_backup_then(path, NULL, NULL, true, cb, user_data);
    return s3_delete_object(path, cb, user_data);
 }
 
@@ -2360,5 +2440,5 @@ cloud_sync_driver_t cloud_sync_s3 = {
    s3_update,
    s3_free,
    "s3",
-   0
+   CLOUD_SYNC_DRIVER_FLG_VERSIONS
 };

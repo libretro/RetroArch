@@ -32,13 +32,18 @@ RETRO_BEGIN_DECLS
  * upload replaces) leave this one alone: it is rewritten every sync. */
 #define CLOUD_SYNC_SERVER_MANIFEST "manifest.server"
 
-/* The server manifest's version as a driver last read or wrote it, for
- * replacing it only if no other device has since: the ETag, empty when
- * the server had none. Not known, the upload asks for nothing. */
+/* A file's version on the server, for replacing it only if no other
+ * device has since, where the driver can ask that of the server
+ * (CLOUD_SYNC_DRIVER_FLG_VERSIONS). The caller's, until the handler runs.
+ * A read leaves what it read here. An update replaces only this version
+ * - with an empty @etag, only if there is no file - or whatever is there
+ * when it is not known; it leaves the new file's version, or @refused
+ * when the server's was another. */
 typedef struct
 {
    char etag[160];
    bool known;
+   bool refused;
 } cloud_sync_version_t;
 
 /* Backups are named by the second. A name that is taken is left alone
@@ -52,8 +57,9 @@ typedef struct cloud_sync_driver
    bool (*cloud_sync_begin)(cloud_sync_complete_handler_t cb, void *user_data);
    bool (*cloud_sync_end)(cloud_sync_complete_handler_t cb, void *user_data);
 
-   bool (*cloud_sync_read)(const char *path, const char *file, cloud_sync_complete_handler_t cb, void *user_data);
-   bool (*cloud_sync_update)(const char *path, RFILE *file, cloud_sync_complete_handler_t cb, void *user_data);
+   /* @version may be NULL */
+   bool (*cloud_sync_read)(const char *path, const char *file, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data);
+   bool (*cloud_sync_update)(const char *path, RFILE *file, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data);
    bool (*cloud_sync_free)(const char *path, cloud_sync_complete_handler_t cb, void *user_data);
 
    const char *ident;
@@ -70,6 +76,9 @@ typedef struct cloud_sync_driver
  * call back before returning (SMB, NFS). With threads they are run on
  * a worker, and their results are handed back by cloud_sync_poll(). */
 #define CLOUD_SYNC_DRIVER_FLG_BLOCKING (1 << 0)
+/* The driver reads and writes cloud_sync_version_t; without it, it is
+ * handed none. */
+#define CLOUD_SYNC_DRIVER_FLG_VERSIONS (1 << 1)
 
 typedef struct
 {
@@ -123,8 +132,8 @@ void cloud_sync_capture(void);
 bool cloud_sync_begin(cloud_sync_complete_handler_t cb, void *user_data);
 bool cloud_sync_end(cloud_sync_complete_handler_t cb, void *user_data);
 
-bool cloud_sync_read(const char *path, const char *file, cloud_sync_complete_handler_t cb, void *user_data);
-bool cloud_sync_update(const char *path, RFILE *file, cloud_sync_complete_handler_t cb, void *user_data);
+bool cloud_sync_read(const char *path, const char *file, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data);
+bool cloud_sync_update(const char *path, RFILE *file, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data);
 bool cloud_sync_free(const char *path, cloud_sync_complete_handler_t cb, void *user_data);
 
 /**

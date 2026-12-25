@@ -270,7 +270,7 @@ static void test_read_present(void)
    char local[320];
    path_in(local, sizeof(local), root, "local_a.srm");
 
-   icloud_drive_read("saves/a.srm", local, on_report, &r);
+   icloud_drive_read("saves/a.srm", local, NULL, on_report, &r);
    wait_reports(&r);
    check_once("read present", &r, true);
    CHECK(r.file && rfile_is(r.file, "cloud-copy"),
@@ -285,7 +285,7 @@ static void test_read_missing(void)
    char local[320];
    path_in(local, sizeof(local), root, "local_missing.srm");
 
-   icloud_drive_read("saves/missing.srm", local, on_report, &r);
+   icloud_drive_read("saves/missing.srm", local, NULL, on_report, &r);
    wait_reports(&r);
    check_once("read missing", &r, true);
    CHECK(!r.file, "read missing: must hand back no file");
@@ -299,7 +299,7 @@ static void test_read_unwritable_local(void)
    write_file(local, "not a directory");
    path_in(local, sizeof(local), root, "a_file/local_a.srm");
 
-   icloud_drive_read("saves/a.srm", local, on_report, &r);
+   icloud_drive_read("saves/a.srm", local, NULL, on_report, &r);
    wait_reports(&r);
    check_once("read, local file cannot be created", &r, false);
    if (r.file)
@@ -313,7 +313,7 @@ static void test_read_unloadable_cloud_file(void)
    path_in(local, sizeof(local), root, "local_dir.srm");
 
    /* saves/dir.srm is a directory: it exists, but has no contents. */
-   icloud_drive_read("saves/dir.srm", local, on_report, &r);
+   icloud_drive_read("saves/dir.srm", local, NULL, on_report, &r);
    wait_reports(&r);
    check_once("read, cloud file cannot be loaded", &r, false);
    if (r.file)
@@ -332,7 +332,7 @@ static void test_update(void)
    rfile = filestream_open(local, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_NONE);
 
-   icloud_drive_update("saves/new/upload.srm", rfile, on_report, &r);
+   icloud_drive_update("saves/new/upload.srm", rfile, NULL, on_report, &r);
    wait_reports(&r);
    check_once("update", &r, true);
    CHECK(file_is(cloud, "local-copy"),
@@ -352,7 +352,7 @@ static void test_update_unreadable_local(void)
          RETRO_VFS_FILE_ACCESS_HINT_NONE);
    remove(local);
 
-   icloud_drive_update("saves/vanished.srm", rfile, on_report, &r);
+   icloud_drive_update("saves/vanished.srm", rfile, NULL, on_report, &r);
    wait_reports(&r);
    check_once("update, local file cannot be read", &r, false);
    filestream_close(rfile);
@@ -385,13 +385,13 @@ static void test_no_container(void)
 
    test_container = nil;
    path_in(local, sizeof(local), root, "local_nc.srm");
-   icloud_drive_read("saves/a.srm", local, on_report, &rr);
+   icloud_drive_read("saves/a.srm", local, NULL, on_report, &rr);
    wait_reports(&rr);
    check_once("read, no iCloud container", &rr, false);
    if (rr.file)
       filestream_close(rr.file);
 
-   icloud_drive_update("saves/a.srm", rfile, on_report, &ru);
+   icloud_drive_update("saves/a.srm", rfile, NULL, on_report, &ru);
    wait_reports(&ru);
    check_once("update, no iCloud container", &ru, false);
 
@@ -478,7 +478,7 @@ static void upload(const char *what, const char *rel, const char *text, bool suc
    path_in(local, sizeof(local), root, "upload.srm");
    write_file(local, text);
    rfile = filestream_open(local, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
-   icloud_drive_update(rel, rfile, on_report, &r);
+   icloud_drive_update(rel, rfile, NULL, on_report, &r);
    wait_reports(&r);
    check_once(what, &r, success);
    filestream_close(rfile);
@@ -546,7 +546,7 @@ static void test_evicted(void)
    evict("a.srm");
    offline = true;
    memset(&r, 0, sizeof(r));
-   icloud_drive_read("saves/a.srm", local, on_report, &r);
+   icloud_drive_read("saves/a.srm", local, NULL, on_report, &r);
    wait_reports(&r);
    check_once("read, evicted, no network", &r, false);
    CHECK(!r.file, "nothing to hand back");
@@ -556,7 +556,7 @@ static void test_evicted(void)
 
    offline = false;
    memset(&r, 0, sizeof(r));
-   icloud_drive_read("saves/a.srm", local, on_report, &r);
+   icloud_drive_read("saves/a.srm", local, NULL, on_report, &r);
    wait_reports(&r);
    check_once("read, evicted", &r, true);
    CHECK(r.file && rfile_is(r.file, "in the cloud") && downloads == 1,
@@ -603,7 +603,7 @@ static void read_manifest(const char *what, int after, bool present, int want_se
       check_once("begin", &b, true);
    }
    start = [NSDate date];
-   icloud_drive_read(CLOUD_SYNC_SERVER_MANIFEST, local, on_report, &r);
+   icloud_drive_read(CLOUD_SYNC_SERVER_MANIFEST, local, NULL, on_report, &r);
    wait_reports(&r);
    check_once(what, &r, true);
    /* wait_reports() itself takes half a second more */
@@ -635,7 +635,7 @@ static void test_manifest_not_listed_yet(void)
    /* Nothing else is waited for */
    searches = 0;
    path_in(local, sizeof(local), root, "local_none");
-   icloud_drive_read("saves/none.srm", local, on_report, &r);
+   icloud_drive_read("saves/none.srm", local, NULL, on_report, &r);
    wait_reports(&r);
    check_once("read, not there", &r, true);
    CHECK(!r.file && !searches, "a save is not searched for");

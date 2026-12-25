@@ -108,7 +108,7 @@ static void upload(const char *path, const char *text, bool destructive,
    config_get_ptr()->bools.cloud_sync_destructive = destructive;
    smb_sync_capture();
    memset(done, 0, sizeof(*done));
-   smb_update(path, rfile, on_done, done);
+   smb_update(path, rfile, NULL, on_done, done);
    filestream_close(rfile);
 }
 
@@ -339,7 +339,7 @@ static void test_cut_off_between_renames(void)
    fake_smb_put("saves/a.srm.rareplaced", "OLD-SAVE-DATA");
    memset(&done, 0, sizeof(done));
    remove(tmp);
-   smb_read("saves/a.srm", tmp, on_read, &done);
+   smb_read("saves/a.srm", tmp, NULL, on_read, &done);
    CHECK(done.calls == 1 && done.success && !strcmp(got, "OLD-SAVE-DATA"),
          "the file set aside must still be read, got \"%s\"", got);
 
@@ -368,14 +368,14 @@ static void test_download_ends_early(void)
    fake_smb_put("saves/a.srm", "WHOLE-SAVE-DATA");
    memset(&done, 0, sizeof(done));
    remove(tmp);
-   smb_read("saves/a.srm", tmp, on_read, &done);
+   smb_read("saves/a.srm", tmp, NULL, on_read, &done);
    CHECK(done.calls == 1 && done.success && !strcmp(got, "WHOLE-SAVE-DATA"),
          "a whole download must succeed, got \"%s\"", got);
 
    fake_smb.read_ends_at = 6;
    memset(&done, 0, sizeof(done));
    remove(tmp);
-   smb_read("saves/a.srm", tmp, on_read, &done);
+   smb_read("saves/a.srm", tmp, NULL, on_read, &done);
    CHECK(done.calls == 1 && !done.success,
          "a download that ends early must fail, got \"%s\"", got);
 }

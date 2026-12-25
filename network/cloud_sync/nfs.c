@@ -288,7 +288,7 @@ static bool nfs_sync_end(cloud_sync_complete_handler_t cb, void *user_data)
  * leaves the local file as it was. Success with no file means the
  * server answered that the file is not there. */
 static bool nfs_read(const char *path, const char *file,
-      cloud_sync_complete_handler_t cb, void *user_data)
+      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    nfs_sync_scratch_t *s      = nfs_st.s;
    struct rnfs_ctx    *ctx    = nfs_st.ctx;
@@ -397,7 +397,7 @@ static bool nfs_write_file(struct rnfs_ctx *ctx, uint8_t *buf, size_t len,
  * final rename fails. Whenever the server's answer is missing the
  * upload fails rather than skip the backup. */
 static bool nfs_update(const char *path, RFILE *rfile,
-      cloud_sync_complete_handler_t cb, void *user_data)
+      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    nfs_sync_scratch_t *s        = nfs_st.s;
    struct rnfs_ctx    *ctx      = nfs_st.ctx;

@@ -37,6 +37,7 @@ typedef struct
    cloud_sync_complete_handler_t cb;
    void *user_data;
    RFILE *rfile;
+   cloud_sync_version_t *version;
    /* Backup names the server has refused as taken */
    unsigned taken;
    /* Set once this request has been retried with fresh credentials;
@@ -89,7 +90,6 @@ typedef struct
    char *opaque;
    unsigned nc;
    char cnonce[33];
-   cloud_sync_version_t manifest;
    bool qop_auth;
    bool dav_verified;
 } webdav_state_t;
@@ -606,16 +606,18 @@ static const char *webdav_get_auth_header(const char *method,
    return webdav_create_digest_auth_header(method, url);
 }
 
-/* What @data says of the server manifest's version: the ETag of a file
- * read or written, or that there is none (@missing). A weak ETag is no
- * use: If-Match never matches one. */
-static void webdav_manifest_seen(const http_transfer_data_t *data, bool ok,
-      bool missing)
+/* What @data says of the version of a file read or written: its ETag,
+ * or that there is none (@missing). A weak ETag is no use: If-Match never
+ * matches one. */
+static void webdav_version_seen(cloud_sync_version_t *v,
+      const http_transfer_data_t *data, bool ok, bool missing)
 {
-   cloud_sync_version_t *v = &webdav_state_get_ptr()->manifest;
-   const char *etag        = ok && data && !missing
-      ? net_http_header_value(data->headers, "ETag") : NULL;
+   const char *etag;
 
+   if (!v)
+      return;
+   etag       = ok && data && !missing
+      ? net_http_header_value(data->headers, "ETag") : NULL;
    v->known   = false;
    v->etag[0] = '\0';
    if (ok && missing)
@@ -626,13 +628,13 @@ static void webdav_manifest_seen(const http_transfer_data_t *data, bool ok,
       v->etag[0] = '\0';
 }
 
-/* "If-Match" for the version seen, "If-None-Match: *" when there was no
- * manifest, nothing when it is not known. */
-static size_t webdav_manifest_condition(char *s, size_t len)
+/* "If-Match" for the version to replace, "If-None-Match: *" when there
+ * must be no file, nothing when it is not known. */
+static size_t webdav_version_condition(const cloud_sync_version_t *v,
+      char *s, size_t len)
 {
-   const cloud_sync_version_t *v = &webdav_state_get_ptr()->manifest;
    s[0] = '\0';
-   if (!v->known)
+   if (!v || !v->known)
       return 0;
    if (!v->etag[0])
       return strlcpy(s, "If-None-Match: *\r\n", len);
@@ -896,8 +898,7 @@ static bool webdav_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
 
    /* A new sync knows nothing about the server's collections yet. */
    webdav_dirs_free(webdav_st);
-   webdav_st->dav_verified   = false;
-   webdav_st->manifest.known = false;
+   webdav_st->dav_verified = false;
 
    /* URL/username/password may have changed, redo auth check */
    free(webdav_st->basic_auth_header);
@@ -1024,8 +1025,7 @@ static void webdav_read_cb(retro_task_t *task, void *task_data, void *user_data,
       }
    }
 
-   if (string_is_equal(webdav_cb_st->path, CLOUD_SYNC_SERVER_MANIFEST))
-      webdav_manifest_seen(data, success, !found);
+   webdav_version_seen(webdav_cb_st->version, data, success, !found);
 
    webdav_cb_st->cb(webdav_cb_st->user_data,
          webdav_cb_st->path, success, file);
@@ -1033,6 +1033,7 @@ static void webdav_read_cb(retro_task_t *task, void *task_data, void *user_data,
 }
 
 static bool webdav_read(const char *path, const char *file,
+      cloud_sync_version_t *version,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
    void              *t;
@@ -1048,6 +1049,7 @@ static bool webdav_read(const char *path, const char *file,
 
    webdav_cb_st->cb        = cb;
    webdav_cb_st->user_data = user_data;
+   webdav_cb_st->version   = version;
    strlcpy(webdav_cb_st->path, path, sizeof(webdav_cb_st->path));
    strlcpy(webdav_cb_st->file, file, sizeof(webdav_cb_st->file));
 
@@ -1299,8 +1301,9 @@ static void webdav_update_cb(retro_task_t *task, void *task_data,
       return;
    }
 
-   if (string_is_equal(webdav_cb_st->path, CLOUD_SYNC_SERVER_MANIFEST))
-      webdav_manifest_seen(data, success, false);
+   webdav_version_seen(webdav_cb_st->version, data, success, false);
+   if (webdav_cb_st->version && data && data->status == 412)
+      webdav_cb_st->version->refused = true;
 
    webdav_cb_st->cb(webdav_cb_st->user_data, webdav_cb_st->path, success, webdav_cb_st->rfile);
    free(webdav_cb_st);
@@ -1360,10 +1363,9 @@ static void webdav_do_update(bool success, webdav_cb_state_t *webdav_cb_st)
 
    RARCH_DBG("[webdav] PUT %s\n", url_encoded);
    auth_header = webdav_get_auth_header("PUT", url_encoded);
-   /* The manifest replaces the one this sync read, or none: another
-    * device's is refused (412), and the sync merges it and tries again */
-   if (     string_is_equal(webdav_cb_st->path, CLOUD_SYNC_SERVER_MANIFEST)
-         && webdav_manifest_condition(condition, sizeof(condition)))
+   /* Replaces the version the caller knows, or none: another device's is
+    * refused (412) */
+   if (webdav_version_condition(webdav_cb_st->version, condition, sizeof(condition)))
    {
       size_t auth_len = auth_header ? strlen(auth_header) : 0;
       if ((headers = (char*)malloc(auth_len + strlen(condition) + 1)))
@@ -1498,6 +1500,7 @@ static void webdav_do_update_backup(bool success, webdav_cb_state_t *webdav_cb_s
 }
 
 static bool webdav_update(const char *path, RFILE *rfile,
+      cloud_sync_version_t *version,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
    settings_t        *settings     = config_get_ptr();
@@ -1509,7 +1512,8 @@ static bool webdav_update(const char *path, RFILE *rfile,
    webdav_cb_st->cb = cb;
    webdav_cb_st->user_data = user_data;
    strlcpy(webdav_cb_st->path, path, sizeof(webdav_cb_st->path));
-   webdav_cb_st->rfile = rfile;
+   webdav_cb_st->rfile   = rfile;
+   webdav_cb_st->version = version;
 
    /* With destructive sync off, a delete keeps the server's copy in
     * deleted/, and so does an upload that replaces it: otherwise the
@@ -1694,5 +1698,5 @@ cloud_sync_driver_t cloud_sync_webdav = {
    webdav_update,
    webdav_delete,
    "webdav", /* ident */
-   0 /* flags */
+   CLOUD_SYNC_DRIVER_FLG_VERSIONS
 };

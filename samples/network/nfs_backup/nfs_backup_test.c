@@ -176,14 +176,14 @@ static void upload(const char *path, const char *text, bool destructive,
    config_get_ptr()->bools.cloud_sync_destructive = destructive;
    nfs_sync_capture();
    memset(done, 0, sizeof(*done));
-   nfs_update(path, rfile, on_done, done);
+   nfs_update(path, rfile, NULL, on_done, done);
    filestream_close(rfile);
 }
 
 static void download(const char *path, done_t *done)
 {
    memset(done, 0, sizeof(*done));
-   nfs_read(path, local_save, on_done, done);
+   nfs_read(path, local_save, NULL, on_done, done);
 }
 
 static void delete_remote(const char *path, bool destructive, done_t *done)

@@ -170,6 +170,10 @@ typedef struct
    size_t find_idx;
    bool server_unlisted;
    bool server_read_again;
+   bool versions_inherited;
+   /* The server manifest's version as last read, which is the one the
+    * updated manifest replaces */
+   cloud_sync_version_t manifest_version;
    uint8_t manifest_tries;
    bool need_manifest_uploaded;
    bool failures;
@@ -213,6 +217,7 @@ typedef struct tcs_manifest_add
    struct tcs_manifest_add *next;
    char *key;     /* a copy, until the manifest has its own */
    char *hash;    /* a copy: the manifest's from here on */
+   char *version; /* the same */
    bool server;
 } tcs_manifest_add_t;
 #else
@@ -280,6 +285,9 @@ static void task_cloud_sync_delete_server_file(task_cloud_sync_state_t *sync_sta
 /* Defined below task_cloud_sync_write_updated_manifest(), used above it
  * by the server-manifest upload callback. */
 static void task_cloud_sync_commit_local_manifest(task_cloud_sync_state_t *sync_state);
+struct tcs_fetch;
+static void task_cloud_sync_refused(struct tcs_fetch *rec, bool there, const char *hash);
+static void task_cloud_sync_see_refused(struct tcs_fetch *rec);
 
 static void task_cloud_sync_begin_handler(void *user_data, const char *path, bool success, RFILE *file)
 {
@@ -313,7 +321,13 @@ static bool tcs_object_member_handler(void *ctx, const char *s, size_t len)
    cloud_manifest_t      *list = (cloud_manifest_t *)ctx;
    if (!list->size)
       return false;
-   list->parsing_key = string_is_equal(s, "path");
+   /* Any member but these two is the hash, as it always was */
+   if (string_is_equal(s, "path"))
+      list->parsing = CLOUD_MANIFEST_MEMBER_KEY;
+   else if (string_is_equal(s, "etag"))
+      list->parsing = CLOUD_MANIFEST_MEMBER_VERSION;
+   else
+      list->parsing = CLOUD_MANIFEST_MEMBER_HASH;
    return true;
 }
 
@@ -326,7 +340,9 @@ static bool tcs_string_handler(void *ctx, const char *s, size_t len)
    if (!list->size || !(copy = strdup(s)))
       return false;
    item = &list->list[list->size - 1];
-   field = list->parsing_key ? &item->key : &item->hash;
+   field = list->parsing == CLOUD_MANIFEST_MEMBER_KEY     ? &item->key
+         : list->parsing == CLOUD_MANIFEST_MEMBER_VERSION ? &item->version
+         : &item->hash;
    free(*field);
    *field = copy;
    return true;
@@ -335,7 +351,7 @@ static bool tcs_string_handler(void *ctx, const char *s, size_t len)
 static bool tcs_start_object_handler(void *ctx)
 {
    cloud_manifest_t *list = (cloud_manifest_t *)ctx;
-   list->parsing_key = false;
+   list->parsing = CLOUD_MANIFEST_MEMBER_HASH;
    return cloud_manifest_push(list) != NULL;
 }
 
@@ -461,7 +477,9 @@ static void task_cloud_sync_fetch_server_manifest(task_cloud_sync_state_t *sync_
          sync_state->dir_core_assets);
 
    task_cloud_sync_waiting_set(sync_state, 1);
-   if (!cloud_sync_read(MANIFEST_FILENAME_SERVER, manifest_path, task_cloud_sync_manifest_handler, sync_state))
+   if (!cloud_sync_read(MANIFEST_FILENAME_SERVER, manifest_path,
+            &sync_state->manifest_version,
+            task_cloud_sync_manifest_handler, sync_state))
    {
       RARCH_WARN(CSPFX "Could not read server manifest.\n");
       task_cloud_sync_waiting_set(sync_state, 0);
@@ -1038,20 +1056,27 @@ static void task_cloud_sync_update_progress(retro_task_t *task)
 	   task_set_progress(task, 100);
 }
 
+/* Adds @key to the updated server manifest, with its @version there: an
+ * empty one where the file was written or read and the server named none,
+ * NULL where it was neither and has the version it had
+ * (task_cloud_sync_inherit_versions()). */
 #if defined(TCS_LOCK_FREE)
-static void task_cloud_sync_add_to_updated_manifest(task_cloud_sync_state_t *sync_state, const char *key, const char *hash, bool server)
+static void task_cloud_sync_add_server_row(task_cloud_sync_state_t *sync_state,
+      const char *key, const char *hash, const char *version, bool server)
 {
    void *head;
    tcs_manifest_add_t *add = (tcs_manifest_add_t*)malloc(sizeof(*add));
 
    if (add)
    {
-      add->key  = key  ? strdup(key)  : NULL;
-      add->hash = hash ? strdup(hash) : NULL;
-      if ((key && !add->key) || (hash && !add->hash))
+      add->key     = key  ? strdup(key)  : NULL;
+      add->hash    = hash ? strdup(hash) : NULL;
+      add->version = version ? strdup(version) : NULL;
+      if ((key && !add->key) || (hash && !add->hash) || (version && !add->version))
       {
          free(add->key);
          free(add->hash);
+         free(add->version);
          free(add);
          add = NULL;
       }
@@ -1087,28 +1112,31 @@ static void task_cloud_sync_fold_manifest_adds(task_cloud_sync_state_t *sync_sta
       struct cloud_file *row = list ? cloud_manifest_push(list) : NULL;
       if (row)
       {
-         row->key  = add->key;
-         row->hash = add->hash;
+         row->key     = add->key;
+         row->hash    = add->hash;
+         row->version = add->version;
       }
       else
       {
          sync_state->failures = true;
          free(add->key);
          free(add->hash);
+         free(add->version);
       }
       free(add);
       add = next;
    }
 }
 #else
-static void task_cloud_sync_add_to_updated_manifest(task_cloud_sync_state_t *sync_state, const char *key, const char *hash, bool server)
+static void task_cloud_sync_add_server_row(task_cloud_sync_state_t *sync_state,
+      const char *key, const char *hash, const char *version, bool server)
 {
    cloud_manifest_t *list;
 #ifdef HAVE_THREADS
    slock_lock(tcs_manifest_lock);
 #endif
    list = server ? sync_state->updated_server_manifest : sync_state->updated_local_manifest;
-   if (!cloud_manifest_append(list, NULL, key, hash))
+   if (!cloud_manifest_append_version(list, key, hash, version))
       sync_state->failures = true;
 #ifdef HAVE_THREADS
    slock_unlock(tcs_manifest_lock);
@@ -1117,6 +1145,47 @@ static void task_cloud_sync_add_to_updated_manifest(task_cloud_sync_state_t *syn
 
 #define task_cloud_sync_fold_manifest_adds(sync_state) ((void)0)
 #endif
+
+static void task_cloud_sync_add_to_updated_manifest(
+      task_cloud_sync_state_t *sync_state, const char *key,
+      const char *hash, bool server)
+{
+   task_cloud_sync_add_server_row(sync_state, key, hash, NULL, server);
+}
+
+/* What the server named the version of a file just read or written */
+static const char *task_cloud_sync_version_name(const cloud_sync_version_t *v)
+{
+   return v->known ? v->etag : "";
+}
+
+/* The rows of the updated server manifest for files this sync neither
+ * wrote nor read have the versions the server manifest had for them, as
+ * long as it has the same file. Once, with nothing in flight. */
+static void task_cloud_sync_inherit_versions(task_cloud_sync_state_t *sync_state)
+{
+   cloud_manifest_t *was = sync_state->server_manifest;
+   cloud_manifest_t *now = sync_state->updated_server_manifest;
+   size_t            i, j = 0;
+
+   if (sync_state->versions_inherited)
+      return;
+   sync_state->versions_inherited = true;
+   if (!was || !now)
+      return;
+   cloud_manifest_sort(was);
+   cloud_manifest_sort(now);
+   for (i = 0; i < now->size; i++)
+   {
+      struct cloud_file *row = &now->list[i];
+      int                c   = 1;
+      while (j < was->size && (c = cloud_manifest_compare(&was->list[j], row)) < 0)
+         j++;
+      if (     !c && !row->version && was->list[j].version
+            && string_is_equal(row->hash, was->list[j].hash))
+         row->version = strdup(was->list[j].version);
+   }
+}
 
 /* Records for @key what the two manifests hold for it now, for a file this
  * sync did not get to change on either side: the next one sees the same
@@ -1431,8 +1500,13 @@ typedef struct tcs_fetch
     * and where the driver writes it until then. */
    char                    *local;
    char                    *fetching;
+   /* The file's version on the server: what the driver read, or wrote */
+   cloud_sync_version_t     version;
    /* Only to see what the server has; there is no local then */
    bool                     find;
+   /* An upload, with server_file the current manifest's row; refused,
+    * the same to see what the server has in its place */
+   bool                     upload;
 } task_cloud_sync_fetch_state_t;
 
 /* A download is written here first and moved into place only once it
@@ -1495,11 +1569,12 @@ static void task_cloud_sync_fetch_discard(
 
 /* What a complete download leaves in the manifests. */
 static void task_cloud_sync_fetched(task_cloud_sync_state_t *sync_state,
-      struct cloud_file *server_file, const char *path, const char *hash)
+      struct cloud_file *server_file, const char *path, const char *hash,
+      const char *version)
 {
    RARCH_LOG(CSPFX "Successfully fetched \"%s\".\n", path);
    task_cloud_sync_add_to_updated_manifest(sync_state, path, hash, false);
-   task_cloud_sync_add_to_updated_manifest(sync_state, path, hash, true);
+   task_cloud_sync_add_server_row(sync_state, path, hash, version, true);
    /* if the file fetched from the server does not match its own hash, the manifest needs to be updated */
    if (!string_is_equal(hash, CS_FILE_HASH(server_file)))
       sync_state->need_manifest_uploaded = true;
@@ -1603,6 +1678,13 @@ static void task_cloud_sync_fetched_run(task_cloud_sync_state_t *sync_state,
       const char                    *key = CS_FILE_KEY(rec->server_file);
       char                           hash[33];
 
+      /* A refused upload: asked of the driver here, as every read is */
+      if (!rec->file)
+      {
+         sync_state->fetched = rec->next;
+         task_cloud_sync_see_refused(rec);
+         continue;
+      }
       if (!sync_state->hash_fetched.file)
       {
          task_cloud_sync_fetched_lend(rec);
@@ -1626,10 +1708,16 @@ static void task_cloud_sync_fetched_run(task_cloud_sync_state_t *sync_state,
          free(h);
       }
       filestream_close(rec->file);
-      if (rec->find)
+      if (rec->upload)
       {
          task_cloud_sync_fetch_discard(rec);
-         if (!hash[0] || !cloud_manifest_append(sync_state->server_manifest, NULL, key, hash))
+         task_cloud_sync_refused(rec, true, hash);
+      }
+      else if (rec->find)
+      {
+         task_cloud_sync_fetch_discard(rec);
+         if (!hash[0] || !cloud_manifest_append_version(sync_state->server_manifest,
+                  key, hash, task_cloud_sync_version_name(&rec->version)))
             retro_atomic_store_release_int(&sync_state->find_failed, 1);
       }
       else if (!hash[0])
@@ -1640,7 +1728,8 @@ static void task_cloud_sync_fetched_run(task_cloud_sync_state_t *sync_state,
          sync_state->failures = true;
       }
       else if (task_cloud_sync_fetch_commit(rec, key))
-         task_cloud_sync_fetched(sync_state, rec->server_file, key, hash);
+         task_cloud_sync_fetched(sync_state, rec->server_file, key, hash,
+               task_cloud_sync_version_name(&rec->version));
       sync_state->fetched = rec->next;
       free(rec);
       task_cloud_sync_waiting_dec(sync_state);
@@ -1663,6 +1752,13 @@ static void task_cloud_sync_fetch_cb(void *user_data, const char *path, bool suc
        * in flight until then */
       task_cloud_sync_fetched_push(fetch_state, file);
       return;
+   }
+   else if (fetch_state->upload)
+   {
+      if (file)
+         filestream_close(file);
+      task_cloud_sync_fetch_discard(fetch_state);
+      task_cloud_sync_refused(fetch_state, success, NULL);
    }
    else if (fetch_state->find)
    {
@@ -1777,6 +1873,8 @@ static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_stat
    fetch_state->sync_state  = sync_state;
    fetch_state->server_file = server_file;
    fetch_state->find        = false;
+   fetch_state->upload      = false;
+   memset(&fetch_state->version, 0, sizeof(fetch_state->version));
    fetch_state->local       = (char*)(fetch_state + 1);
    fetch_state->fetching    = fetch_state->local + cap;
    _len = fill_pathname_join_special(fetch_state->local, dir, path, cap);
@@ -1795,7 +1893,7 @@ static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_stat
    memcpy(fetch_state->fetching + _len, CS_FETCHING_SUFFIX,
          sizeof(CS_FETCHING_SUFFIX));
    if (     _len + STRLEN_CONST(CS_FETCHING_SUFFIX) < PATH_MAX_LENGTH
-         && cloud_sync_read(key, fetch_state->fetching,
+         && cloud_sync_read(key, fetch_state->fetching, &fetch_state->version,
             task_cloud_sync_fetch_cb, fetch_state))
       task_cloud_sync_waiting_inc(sync_state);
    else
@@ -1840,27 +1938,35 @@ static void task_cloud_sync_resolve_conflict(
 
 static void task_cloud_sync_upload_cb(void *user_data, const char *path, bool success, RFILE *file)
 {
-   task_cloud_sync_state_t *sync_state = (task_cloud_sync_state_t *)user_data;
-   size_t                   idx;
+   task_cloud_sync_fetch_state_t *rec = (task_cloud_sync_fetch_state_t *)user_data;
+   task_cloud_sync_state_t       *sync_state;
 
    if (file)
       filestream_close(file);
 
-   if (!sync_state)
+   if (!rec)
       return;
+   sync_state = rec->sync_state;
 
    if (success)
    {
       /* need to update server manifest as well */
-      if (cloud_manifest_search(sync_state->current_manifest, path, &idx))
-      {
-         struct cloud_file *current_file = &sync_state->current_manifest->list[idx];
-         task_cloud_sync_add_to_updated_manifest(sync_state, path, CS_FILE_HASH(current_file), true);
-         task_cloud_sync_add_to_updated_manifest(sync_state, path, CS_FILE_HASH(current_file), false);
-         sync_state->need_manifest_uploaded = true;
-      }
+      const char *hash = CS_FILE_HASH(rec->server_file);
+      task_cloud_sync_add_server_row(sync_state, path, hash,
+            task_cloud_sync_version_name(&rec->version), true);
+      task_cloud_sync_add_to_updated_manifest(sync_state, path, hash, false);
+      sync_state->need_manifest_uploaded = true;
       RARCH_LOG(CSPFX "Uploading \"%s\" succeeded.\n", path);
       sync_state->uploads++;
+   }
+   else if (rec->version.refused)
+   {
+      /* Not the file this sync knew of: the task thread looks at what is
+       * there (task_cloud_sync_see_refused()), and the upload stays in
+       * flight until it has */
+      RARCH_WARN(CSPFX "The server has another \"%s\" than the one to replace.\n", path);
+      task_cloud_sync_fetched_push(rec, NULL);
+      return;
    }
    else
    {
@@ -1870,6 +1976,92 @@ static void task_cloud_sync_upload_cb(void *user_data, const char *path, bool su
    }
 
    task_cloud_sync_waiting_dec(sync_state);
+   free(rec);
+}
+
+/* What a refused upload found on the server in its file's place: @hash
+ * when @there, nothing when it is gone, and no answer without @there or
+ * with an empty @hash. Ends the upload. */
+static void task_cloud_sync_refused(task_cloud_sync_fetch_state_t *rec,
+      bool there, const char *hash)
+{
+   task_cloud_sync_state_t *sync_state = rec->sync_state;
+   const char              *key        = CS_FILE_KEY(rec->server_file);
+   size_t                   idx;
+
+   if (!there || (hash && !*hash))
+   {
+      RARCH_WARN(CSPFX "Could not tell what the server has for \"%s\".\n", key);
+      task_cloud_sync_keep_records(sync_state, key);
+      sync_state->failures = true;
+      return;
+   }
+   if (hash && string_is_equal(hash, CS_FILE_HASH(rec->server_file)))
+   {
+      /* Ours already: an earlier sync got this far and no further, or
+       * another device has the same file */
+      RARCH_LOG(CSPFX "The server has this \"%s\" already.\n", key);
+      task_cloud_sync_add_server_row(sync_state, key, hash,
+            task_cloud_sync_version_name(&rec->version), true);
+      task_cloud_sync_add_to_updated_manifest(sync_state, key, hash, false);
+      sync_state->need_manifest_uploaded = true;
+      return;
+   }
+   /* Another device's, or its delete: the server manifest says what is
+    * there now and ours what we last had from it, which is a conflict
+    * for this sync and for the next */
+   RARCH_WARN(CSPFX "Conflicting change of %s: another device %s it during this sync.\n",
+         key, hash ? "replaced" : "deleted");
+   if (hash)
+      task_cloud_sync_add_server_row(sync_state, key, hash,
+            task_cloud_sync_version_name(&rec->version), true);
+   else if (cloud_manifest_search(sync_state->server_manifest, key, &idx))
+      task_cloud_sync_add_to_updated_manifest(sync_state, key, NULL, true);
+   if (cloud_manifest_search(sync_state->local_manifest, key, &idx))
+      task_cloud_sync_add_to_updated_manifest(sync_state, key,
+            CS_FILE_HASH(&sync_state->local_manifest->list[idx]), false);
+   sync_state->need_manifest_uploaded = true;
+   sync_state->conflicts              = true;
+}
+
+/* Reads what the server has in place of the file @rec's upload was to
+ * replace. The task thread. */
+static void task_cloud_sync_see_refused(task_cloud_sync_fetch_state_t *rec)
+{
+   task_cloud_sync_state_t *sync_state = rec->sync_state;
+
+   if (cloud_sync_read(CS_FILE_KEY(rec->server_file), rec->fetching,
+            &rec->version, task_cloud_sync_fetch_cb, rec))
+      return;
+   task_cloud_sync_refused(rec, false, NULL);
+   task_cloud_sync_waiting_dec(sync_state);
+   free(rec);
+}
+
+/* The version of @key the server is to replace with an upload: the one its
+ * manifest has, none where the manifest has no such file, any where it
+ * does not say or the player chose to keep this device's files. */
+static void task_cloud_sync_version_to_replace(
+      task_cloud_sync_state_t *sync_state, const char *key,
+      cloud_sync_version_t *v)
+{
+   size_t                   idx;
+   const struct cloud_file *row = NULL;
+
+   v->known   = false;
+   v->refused = false;
+   v->etag[0] = '\0';
+   if (sync_state->conflict_resolution == 1)
+      return;
+   if (cloud_manifest_search(sync_state->server_manifest, key, &idx))
+      row = &sync_state->server_manifest->list[idx];
+   if (!row || string_is_empty(row->hash))
+      v->known = true;
+   else if (row->version && *row->version
+         && strlcpy(v->etag, row->version, sizeof(v->etag)) < sizeof(v->etag))
+      v->known = true;
+   else
+      v->etag[0] = '\0';
 }
 
 /**
@@ -1887,6 +2079,9 @@ static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_st
    const char       *path     = CS_FILE_KEY(item);
    const char       *filename = item->path;
    RFILE            *file;
+   char              name[48];
+   size_t            cap;
+   task_cloud_sync_fetch_state_t *rec;
 
    if (task_cloud_sync_should_ignore_file(path))
    {
@@ -1916,15 +2111,31 @@ static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_st
 
    RARCH_LOG(CSPFX "Uploading \"%s\".\n", path);
 
+   /* The upload's own, with where a look at the server's file would go
+    * should the upload be refused */
+   snprintf(name, sizeof(name), "cloudsync-u%u" CS_FETCHING_SUFFIX,
+         (unsigned)sync_state->current_idx);
+   cap = strlen(sync_state->dir_core_assets) + strlen(name) + 2;
+   if ((rec = (task_cloud_sync_fetch_state_t*)calloc(1, sizeof(*rec) + cap)))
+   {
+      rec->sync_state  = sync_state;
+      rec->server_file = item;
+      rec->fetching    = (char*)(rec + 1);
+      rec->upload      = true;
+      fill_pathname_join_special(rec->fetching, sync_state->dir_core_assets, name, cap);
+      task_cloud_sync_version_to_replace(sync_state, path, &rec->version);
+   }
+
    filestream_seek(file, 0, SEEK_SET);
    task_cloud_sync_waiting_inc(sync_state);
-   if (!cloud_sync_update(path, file, task_cloud_sync_upload_cb, sync_state))
+   if (!rec || !cloud_sync_update(path, file, &rec->version, task_cloud_sync_upload_cb, rec))
    {
       task_cloud_sync_keep_records(sync_state, path);
       filestream_close(file);
       task_cloud_sync_waiting_dec(sync_state);
       sync_state->failures = true;
       RARCH_WARN(CSPFX "Uploading \"%s\" failed.\n", path);
+      free(rec);
    }
 }
 
@@ -2109,8 +2320,11 @@ static void task_cloud_sync_find_next(task_cloud_sync_state_t *sync_state)
    fetch_state->local       = NULL;
    fetch_state->fetching    = (char*)(fetch_state + 1);
    fetch_state->find        = true;
+   fetch_state->upload      = false;
+   memset(&fetch_state->version, 0, sizeof(fetch_state->version));
    fill_pathname_join_special(fetch_state->fetching, sync_state->dir_core_assets, name, cap);
-   if (cloud_sync_read(want->key, fetch_state->fetching, task_cloud_sync_fetch_cb, fetch_state))
+   if (cloud_sync_read(want->key, fetch_state->fetching, &fetch_state->version,
+            task_cloud_sync_fetch_cb, fetch_state))
       task_cloud_sync_waiting_inc(sync_state);
    else
    {
@@ -2421,6 +2635,17 @@ static RFILE *task_cloud_sync_write_updated_manifest(cloud_manifest_t *manifest,
       rjsonwriter_add_string(writer, CS_FILE_KEY(item));
       rjsonwriter_raw(writer, ",\n", 2);
 
+      /* Ahead of the hash, and never without one: a build that knows no
+       * versions takes the last string in a row for its hash */
+      if (!string_is_empty(item->version) && !string_is_empty(item->hash))
+      {
+         rjsonwriter_add_spaces(writer, 4);
+         rjsonwriter_add_string(writer, "etag");
+         rjsonwriter_raw(writer, ": ", 2);
+         rjsonwriter_add_string(writer, item->version);
+         rjsonwriter_raw(writer, ",\n", 2);
+      }
+
       rjsonwriter_add_spaces(writer, 4);
       rjsonwriter_add_string(writer, "hash");
       rjsonwriter_raw(writer, ": ", 2);
@@ -2577,6 +2802,7 @@ static bool task_cloud_sync_merge_manifest(task_cloud_sync_state_t *sync_state)
       const struct cloud_file *row[3];
       const struct cloud_file *first = NULL;
       const struct cloud_file *keep;
+      const char              *version;
 
       for (i = 0; i < 3; i++)
       {
@@ -2613,7 +2839,13 @@ static bool task_cloud_sync_merge_manifest(task_cloud_sync_state_t *sync_state)
             }
          }
       }
-      if (keep && !cloud_manifest_append(merged, NULL, keep->key, keep->hash))
+      /* The same file in both: theirs is the later word on its version */
+      if (     keep && keep == row[2] && row[1] && row[1]->version
+            && task_cloud_sync_same_row(row[1], row[2]))
+         version = row[1]->version;
+      else
+         version = keep ? keep->version : NULL;
+      if (keep && !cloud_manifest_append_version(merged, keep->key, keep->hash, version))
       {
          cloud_manifest_free(merged);
          return false;
@@ -2632,7 +2864,10 @@ static bool task_cloud_sync_same_manifest(const cloud_manifest_t *a,
       return false;
    for (i = 0; i < n; i++)
       if (     cloud_manifest_compare(&a->list[i], &b->list[i]) != 0
-            || !task_cloud_sync_same_row(&a->list[i], &b->list[i]))
+            || !task_cloud_sync_same_row(&a->list[i], &b->list[i])
+            || !string_is_equal(
+               a->list[i].version ? a->list[i].version : "",
+               b->list[i].version ? b->list[i].version : ""))
          return false;
    return true;
 }
@@ -2645,6 +2880,7 @@ static void task_cloud_sync_update_manifests(task_cloud_sync_state_t *sync_state
    /* The diff is over and nothing is in flight: the manifests are
     * read from here on, so they take what was added to them. */
    task_cloud_sync_fold_manifest_adds(sync_state);
+   task_cloud_sync_inherit_versions(sync_state);
 
    if (sync_state->need_manifest_uploaded)
    {
@@ -2661,6 +2897,7 @@ static void task_cloud_sync_update_manifests(task_cloud_sync_state_t *sync_state
          }
          task_cloud_sync_waiting_set(sync_state, 1);
          if (!cloud_sync_read(MANIFEST_FILENAME_SERVER, manifest_path,
+                  &sync_state->manifest_version,
                   task_cloud_sync_manifest_again_cb, sync_state))
             task_cloud_sync_manifest_again_cb(sync_state, NULL, false, NULL);
          return;
@@ -2700,7 +2937,9 @@ static void task_cloud_sync_update_manifests(task_cloud_sync_state_t *sync_state
       }
       filestream_seek(file, 0, SEEK_SET);
       task_cloud_sync_waiting_set(sync_state, 1);
-      if (!cloud_sync_update(MANIFEST_FILENAME_SERVER, file, task_cloud_sync_update_manifest_cb, sync_state))
+      if (!cloud_sync_update(MANIFEST_FILENAME_SERVER, file,
+               &sync_state->manifest_version,
+               task_cloud_sync_update_manifest_cb, sync_state))
       {
          RARCH_ERR(CSPFX "Uploading updated manifest failed.\n");
          filestream_close(file);
@@ -2952,7 +3191,8 @@ static void task_cloud_sync_cleanup(retro_task_t *task)
    {
       task_cloud_sync_fetch_state_t *rec = sync_state->fetched;
       sync_state->fetched = rec->next;
-      filestream_close(rec->file);
+      if (rec->file)
+         filestream_close(rec->file);
       task_cloud_sync_fetch_discard(rec);
       free(rec);
    }

@@ -64,10 +64,10 @@ bool cloud_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
 bool cloud_sync_end(cloud_sync_complete_handler_t cb, void *user_data)
 { (void)cb; (void)user_data; return false; }
 bool cloud_sync_read(const char *path, const char *file,
-      cloud_sync_complete_handler_t cb, void *user_data)
+      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 { (void)path; (void)file; (void)cb; (void)user_data; return false; }
 bool cloud_sync_update(const char *path, RFILE *file,
-      cloud_sync_complete_handler_t cb, void *user_data)
+      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 { (void)path; (void)file; (void)cb; (void)user_data; return false; }
 bool cloud_sync_free(const char *path, cloud_sync_complete_handler_t cb,
       void *user_data)

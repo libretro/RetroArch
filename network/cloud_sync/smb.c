@@ -295,7 +295,7 @@ static bool smb_settle_replaced(const char *smb_path, bool restore)
 }
 
 static bool smb_read(const char *path, const char *file,
-      cloud_sync_complete_handler_t cb, void *user_data)
+      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    char smb_path[PATH_MAX_LENGTH];
    struct smb2_stat_64 st;
@@ -523,7 +523,7 @@ static bool smb_write_file(const char *smb_path, RFILE *rfile,
  * the old file is put back.  The server manifest is rewritten every sync
  * and is never kept. */
 static bool smb_update(const char *path, RFILE *rfile,
-      cloud_sync_complete_handler_t cb, void *user_data)
+      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    char smb_path[PATH_MAX_LENGTH];
    char tmp_path[PATH_MAX_LENGTH];

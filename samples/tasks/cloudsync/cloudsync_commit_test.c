@@ -123,13 +123,37 @@ static unsigned manifest_reads, manifest_writes;
  * each time it becomes the next of these, the last one for good */
 static unsigned manifest_refusals;
 static const char *manifest_then[4];
+/* The version the server names for its manifest, and the one each write
+ * of it was to replace */
+static const char *manifest_tag;
+static char manifest_asked[64];
+static void asked_for(char *s, size_t len, const char *path,
+      const cloud_sync_version_t *v)
+{
+   if (path)
+   {
+      strlcat(s, path, len);
+      strlcat(s, "=", len);
+   }
+   strlcat(s, !v ? "?" : !v->known ? "any" : v->etag[0] ? v->etag : "none", len);
+   strlcat(s, " ", len);
+}
+static void names(cloud_sync_version_t *v, const char *tag)
+{
+   v->known = tag != NULL;
+   strlcpy(v->etag, tag ? tag : "", sizeof(v->etag));
+}
 bool cloud_sync_read(const char *path, const char *file,
-      cloud_sync_complete_handler_t cb, void *ud)
+      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *ud)
 {
   if (!strcmp(path, CLOUD_SYNC_SERVER_MANIFEST))
   {
      RFILE *f = NULL;
      manifest_reads++;
+     names(version, manifest_again && *manifest_again ? manifest_tag : NULL);
+     /* none there is known too */
+     if (manifest_again && !*manifest_again)
+        version->known = true;
      if (manifest_again && *manifest_again)
      {
         filestream_write_file(file, manifest_again, strlen(manifest_again));
@@ -147,8 +171,12 @@ bool cloud_sync_read(const char *path, const char *file,
 enum { SERVER_AWAY = 0, SERVER_REFUSES, SERVER_OK };
 static int server;
 static char sent[256], deleted[256];
+/* The version each upload of a save was to replace; the one the server
+ * names for what it stored; and the save it refuses as not that version */
+static char asked[256];
+static const char *upload_tag, *refuse;
 bool cloud_sync_update(const char *path, RFILE *file,
-      cloud_sync_complete_handler_t cb, void *ud)
+      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *ud)
 {
    if (server == SERVER_AWAY)
       return false;
@@ -156,6 +184,14 @@ bool cloud_sync_update(const char *path, RFILE *file,
    {
       strlcat(sent, path, sizeof(sent));
       strlcat(sent, " ", sizeof(sent));
+      asked_for(asked, sizeof(asked), path, version);
+      if (refuse && !strcmp(path, refuse))
+      {
+         version->refused = true;
+         cb(ud, path, false, file);
+         return true;
+      }
+      names(version, server == SERVER_OK ? upload_tag : NULL);
    }
    else if (manifest_refusals)
    {
@@ -165,11 +201,16 @@ bool cloud_sync_update(const char *path, RFILE *file,
          manifest_again = manifest_then[0];
       for (i = 0; i < 3 && manifest_then[i + 1]; i++)
          manifest_then[i] = manifest_then[i + 1];
+      asked_for(manifest_asked, sizeof(manifest_asked), NULL, version);
+      version->refused = true;
       cb(ud, path, false, file);
       return true;
    }
    else
+   {
+      asked_for(manifest_asked, sizeof(manifest_asked), NULL, version);
       manifest_writes++;
+   }
    cb(ud, path, server == SERVER_OK, file);
    return true;
 }
@@ -376,7 +417,7 @@ static void park_lane(void)
 
 /* ---- whole diffs: what is on disk against the two manifests ---- */
 
-struct entry { const char *key, *hash; };
+struct entry { const char *key, *hash, *version; };
 
 static struct entry want_server[8], want_local[8];
 static bool want_failure;
@@ -395,10 +436,13 @@ static void check_manifest(const char *name, cloud_manifest_t *m,
    }
    for (i = 0; i < m->size; i++)
       if (i >= n || strcmp(m->list[i].key, want[i].key)
-            || strcmp(m->list[i].hash ? m->list[i].hash : "", want[i].hash))
+            || strcmp(m->list[i].hash ? m->list[i].hash : "", want[i].hash)
+            || strcmp(m->list[i].version ? m->list[i].version : "",
+               want[i].version ? want[i].version : ""))
       {
-         fprintf(stderr, "FAIL %s: has %s \"%s\"\n", name, m->list[i].key,
-               m->list[i].hash ? m->list[i].hash : "");
+         fprintf(stderr, "FAIL %s: has %s \"%s\" version %s\n", name, m->list[i].key,
+               m->list[i].hash ? m->list[i].hash : "",
+               m->list[i].version ? m->list[i].version : "");
          failures++;
       }
 }
@@ -421,7 +465,7 @@ static cloud_manifest_t *manifest_of(const struct entry *e)
 {
    cloud_manifest_t *m = (cloud_manifest_t*)calloc(1, sizeof(*m));
    for (; e->key; e++)
-      cloud_manifest_append(m, NULL, e->key, *e->hash ? e->hash : NULL);
+      cloud_manifest_append_version(m, e->key, *e->hash ? e->hash : NULL, e->version);
    cloud_manifest_sort(m);
    return m;
 }
@@ -434,13 +478,16 @@ static cloud_manifest_t *manifest_of(const struct entry *e)
 
 /* The files of a server that has lost its manifest: set, @on_server is
  * not used. A NULL text is a server that does not answer. */
-struct stored { const char *key, *text; };
+struct stored { const char *key, *text, *tag; };
 static const struct stored *unlisted;
+/* The same for a server with a manifest, and what one that refused an
+ * upload has in the file's place */
+static const struct stored *served, *there;
 
 static void answer(task_cloud_sync_fetch_state_t *fetch)
 {
    const char          *key  = CS_FILE_KEY(fetch->server_file);
-   const struct stored *f    = unlisted;
+   const struct stored *f    = fetch->upload ? there : unlisted ? unlisted : served;
    RFILE               *file = NULL;
 
    while (f && f->key && strcmp(f->key, key))
@@ -455,6 +502,7 @@ static void answer(task_cloud_sync_fetch_state_t *fetch)
       CHECK(filestream_write_file(fetch->fetching, f->text, 3));
       file = filestream_open(fetch->fetching, RETRO_VFS_FILE_ACCESS_READ,
             RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      names(&fetch->version, f->tag);
    }
    task_cloud_sync_fetch_cb(fetch, key, true, file);
 }
@@ -487,6 +535,7 @@ static void diff(const char *name, const struct entry *on_server,
    fetches                 = 0;
    manifest_reads          = manifest_writes = 0;
    *sent = *deleted        = '\0';
+   *asked = *manifest_asked = '\0';
    task_cloud_sync_task_setup(task, st, "Cloud Sync");
    task_queue_init(false, NULL);
    task_queue_push(task);
@@ -905,6 +954,271 @@ static void overlap_lanes(void)
 }
 
 /* A directory that is not set is none to sync: "" with a slash is "/" */
+/* No download is left behind in the directory the sync keeps its own in */
+static bool no_fetching_left(void)
+{
+   struct RDIR *d = retro_opendir(directory);
+   bool   ok = d != NULL;
+   while (d && retro_readdir(d))
+      if (strstr(retro_dirent_get_name(d), ".rafetching"))
+         ok = false;
+   if (d)
+      retro_closedir(d);
+   return ok;
+}
+
+/* Each upload names the version it replaces, and a refused one is settled
+ * by what the server has */
+static void version_lanes(void)
+{
+#define ROWV(k, v, h) "{\"path\":\"saves/" k "\",\"etag\":\"\\\"" v "\\\"\",\"hash\":\"" h "\"}"
+   static const struct entry before[]  = { { "saves/a.srm", OLD, "\"a1\"" },
+      { "saves/b.srm", TWO, "\"b1\"" }, { NULL, NULL } };
+   static const struct entry after[]   = { { "saves/a.srm", ONE, "\"a2\"" },
+      { "saves/b.srm", TWO, "\"b1\"" }, { NULL, NULL } };
+   static const struct entry plain[]   = { { "saves/a.srm", ONE },
+      { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry untold[]  = { { "saves/a.srm", ONE },
+      { "saves/b.srm", TWO, "\"b1\"" }, { NULL, NULL } };
+   static const struct entry b_only[]  = { { "saves/b.srm", TWO, "\"b1\"" }, { NULL, NULL } };
+   static const struct entry a_gone[]  = { { "saves/a.srm", "" },
+      { "saves/b.srm", TWO, "\"b1\"" }, { NULL, NULL } };
+   static const struct entry old_rows[] = { { "saves/a.srm", OLD },
+      { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry theirs[]  = { { "saves/a.srm", NEW, "\"a9\"" },
+      { "saves/b.srm", TWO, "\"b1\"" }, { NULL, NULL } };
+   static const struct entry same[]    = { { "saves/a.srm", ONE, "\"a9\"" },
+      { "saves/b.srm", TWO, "\"b1\"" }, { NULL, NULL } };
+   static const struct entry b_new[]   = { { "saves/a.srm", ONE, "\"a1\"" },
+      { "saves/b.srm", NEW, "\"b1\"" }, { NULL, NULL } };
+   static const struct entry b_got[]   = { { "saves/a.srm", ONE, "\"a1\"" },
+      { "saves/b.srm", NEW, "\"b7\"" }, { NULL, NULL } };
+   static const struct entry b_local[] = { { "saves/a.srm", ONE },
+      { "saves/b.srm", NEW }, { NULL, NULL } };
+   static const struct stored new_a[]  = { { "saves/a.srm", "new", "\"a9\"" }, { NULL, NULL } };
+   static const struct stored one_a[]  = { { "saves/a.srm", "one", "\"a9\"" }, { NULL, NULL } };
+   static const struct stored no_a[]   = { { NULL, NULL } };
+   static const struct stored dumb[]   = { { "saves/a.srm", NULL }, { NULL, NULL } };
+   static const struct stored new_b[]  = { { "saves/b.srm", "new", "\"b7\"" }, { NULL, NULL } };
+   const char *still = "[" ROWV("a.srm", "a1", OLD) "," ROWV("b.srm", "b1", TWO) "]";
+
+   put("a.srm", "one");
+   put("b.srm", "two");
+   put("c.srm", NULL);
+   put("sub/b.srm", NULL);
+   server         = SERVER_OK;
+   manifest_again = still;
+   manifest_tag   = "\"m1\"";
+   upload_tag     = "\"a2\"";
+
+   /* The version the manifest has for the file; what the server names the
+    * new one goes into the manifest, beside the one of a file left alone */
+   WANT(after, plain, false);
+   diff("version, replaced", before, old_rows, 0);
+   CHECK(!strcmp(asked, "saves/a.srm=\"a1\" "));
+   CHECK(!strcmp(manifest_asked, "\"m1\" "));
+   /* None named: the file has none, not the one it had */
+   upload_tag = NULL;
+   WANT(untold, plain, false);
+   diff("version, not named", before, old_rows, 0);
+   upload_tag = "\"a2\"";
+   /* A manifest without versions asks for nothing */
+   manifest_again = "[" ROW("a.srm", OLD) "," ROW("b.srm", TWO) "]";
+   {
+      static const struct entry got[] = { { "saves/a.srm", ONE, "\"a2\"" },
+         { "saves/b.srm", TWO }, { NULL, NULL } };
+      WANT(got, plain, false);
+      diff("version, none known", old_rows, old_rows, 0);
+      CHECK(!strcmp(asked, "saves/a.srm=any "));
+   }
+   /* A file the manifest does not have, or has as deleted, must not be there */
+   manifest_again = "[" ROWV("b.srm", "b1", TWO) "]";
+   WANT(after, plain, false);
+   diff("version, new file", b_only, b_only, 0);
+   CHECK(!strcmp(asked, "saves/a.srm=none "));
+   manifest_again = "[" ROW("a.srm", "") "," ROWV("b.srm", "b1", TWO) "]";
+   diff("version, deleted file", a_gone, b_only, 1);
+   CHECK(!strcmp(asked, "saves/a.srm=any "));
+   diff("version, deleted file", a_gone, a_gone, 0);
+   CHECK(!strcmp(asked, "saves/a.srm=none "));
+   /* Keeping this device's files replaces whatever is there */
+   manifest_again = "[" ROWV("a.srm", "a1", NEW) "," ROWV("b.srm", "b1", TWO) "]";
+   {
+      static const struct entry was[] = { { "saves/a.srm", NEW, "\"a1\"" },
+         { "saves/b.srm", TWO, "\"b1\"" }, { NULL, NULL } };
+      WANT(after, plain, false);
+      diff("version, keep local", was, old_rows, 1);
+      CHECK(!strcmp(asked, "saves/a.srm=any "));
+   }
+
+   /* Refused: another device's file is there. It stays, the manifest says
+    * so, and ours keeps what we last had */
+   manifest_again = still;
+   refuse         = "saves/a.srm";
+   there          = new_a;
+   WANT(theirs, old_rows, true);
+   diff("refused, another file", before, old_rows, 0);
+   CHECK(!strcmp(asked, "saves/a.srm=\"a1\" ") && fetches == 1 && manifest_writes == 1);
+   CHECK(no_fetching_left());
+   {
+      char path[160];
+      snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+      CHECK(holds(path, "one"));
+   }
+   /* Never synced here, it is a conflict too */
+   manifest_again = "[" ROWV("b.srm", "b1", TWO) "]";
+   {
+      static const struct entry b_plain[] = { { "saves/b.srm", TWO }, { NULL, NULL } };
+      WANT(theirs, b_plain, true);
+      diff("refused, another file, new here", b_only, b_plain, 0);
+   }
+   CHECK(!strcmp(asked, "saves/a.srm=none "));
+   /* The same file: nothing to do but write it down */
+   manifest_again = still;
+   there = one_a;
+   WANT(same, plain, false);
+   diff("refused, the same file", before, old_rows, 0);
+   CHECK(fetches == 1 && manifest_writes == 1 && no_fetching_left());
+   /* Gone: deleted there, changed here */
+   there = no_a;
+   WANT(a_gone, old_rows, true);
+   diff("refused, gone", before, old_rows, 0);
+   /* No answer: nothing is known, and nothing changes */
+   there = dumb;
+   WANT(before, old_rows, true);
+   diff("refused, no answer", before, old_rows, 0);
+   CHECK(!manifest_writes && no_fetching_left());
+   pending_count = 8;
+   diff("refused, not asked", before, old_rows, 0);
+   CHECK(!manifest_writes);
+   refuse = NULL;
+   there  = NULL;
+
+   /* A download has the version it was read at */
+   manifest_again = "[" ROWV("a.srm", "a1", ONE) "," ROWV("b.srm", "b1", NEW) "]";
+   served         = new_b;
+   WANT(b_got, b_local, false);
+   diff("version, downloaded", b_new, plain, 0);
+   CHECK(fetches == 1 && !*sent && !manifest_writes);
+   {
+      /* The manifest had another hash than the file: it is written again,
+       * with what was read */
+      static const struct entry lied[] = { { "saves/a.srm", ONE, "\"a1\"" },
+         { "saves/b.srm", OLD, "\"b1\"" }, { NULL, NULL } };
+      manifest_again = "[" ROWV("a.srm", "a1", ONE) "," ROWV("b.srm", "b1", OLD) "]";
+      put("b.srm", "two");
+      WANT(b_got, b_local, false);
+      diff("version, downloaded another", lied, plain, 0);
+      CHECK(manifest_writes == 1);
+   }
+   served = NULL;
+   put("b.srm", "two");
+
+   /* A server without a manifest: the versions of the files found */
+   {
+      static const struct stored files[] = { { "saves/a.srm", "one", "\"a5\"" },
+         { "saves/b.srm", "two", NULL }, { NULL, NULL } };
+      static const struct entry found[]  = { { "saves/a.srm", ONE, "\"a5\"" },
+         { "saves/b.srm", TWO }, { NULL, NULL } };
+      unlisted       = files;
+      manifest_again = "";
+      WANT(found, plain, false);
+      diff("version, found", NULL, plain, 0);
+      CHECK(!*sent && !strcmp(manifest_asked, "none "));
+      unlisted       = NULL;
+   }
+
+   /* Another device replaced the manifest: its version of a file both
+    * have, and ours of the one we wrote */
+   manifest_tag      = "\"m1\"";
+   manifest_again    = still;
+   manifest_refusals = 1;
+   manifest_then[0]  = "[" ROWV("a.srm", "a1", OLD) "," ROWV("b.srm", "b2", TWO) "]";
+   manifest_then[1]  = NULL;
+   {
+      static const struct entry got[] = { { "saves/a.srm", ONE, "\"a2\"" },
+         { "saves/b.srm", TWO, "\"b2\"" }, { NULL, NULL } };
+      WANT(got, plain, false);
+      diff("version, manifest replaced", before, old_rows, 0);
+      CHECK(manifest_writes == 1);
+   }
+   manifest_then[0] = NULL;
+   manifest_tag     = NULL;
+
+   /* As written: the version ahead of the hash, which is the last string
+    * of a row for a build that reads any but the path as the hash; never
+    * in a row without a hash, nor in this device's own manifest */
+   {
+      char               path[160];
+      char              *text = NULL;
+      int64_t            len  = 0;
+      RFILE             *f;
+      cloud_manifest_t  *m    = (cloud_manifest_t*)calloc(1, sizeof(*m));
+      snprintf(path, sizeof(path), "%s/written.manifest", directory);
+      CHECK(cloud_manifest_append_version(m, "saves/a.srm", ONE, "\"a\\1\""));
+      CHECK(cloud_manifest_append_version(m, "saves/b.srm", NULL, "\"b1\""));
+      CHECK(cloud_manifest_append_version(m, "saves/c.srm", TWO, ""));
+      f = task_cloud_sync_write_updated_manifest(m, path);
+      CHECK(f != NULL);
+      if (f)
+         filestream_close(f);
+      cloud_manifest_free(m);
+      CHECK(filestream_read_file(path, (void**)&text, &len) && text);
+      if (text)
+      {
+         const char *etag = strstr(text, "\"etag\"");
+         const char *hash = strstr(text, "\"hash\"");
+         CHECK(etag && hash && etag < hash && !strstr(etag + 1, "\"etag\""));
+         free(text);
+      }
+      f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      m = f ? task_cloud_sync_create_manifest(f) : NULL;
+      if (f)
+         filestream_close(f);
+      CHECK(m && m->size == 3);
+      if (m && m->size == 3)
+      {
+         CHECK(!strcmp(m->list[0].hash, ONE) && !strcmp(m->list[0].version, "\"a\\1\""));
+         CHECK(string_is_empty(m->list[1].hash) && !m->list[1].version);
+         CHECK(!strcmp(m->list[2].hash, TWO) && !m->list[2].version);
+      }
+      cloud_manifest_free(m);
+      filestream_delete(path);
+   }
+   /* A row keeps the version the manifest had only for the same file */
+   {
+      static const struct entry was[] = { { "saves/a.srm", ONE, "\"a1\"" },
+         { "saves/b.srm", TWO, "\"b1\"" }, { "saves/c.srm", "", "\"c1\"" }, { NULL, NULL } };
+      static const struct entry now[] = { { "saves/a.srm", NEW },
+         { "saves/b.srm", TWO }, { "saves/c.srm", "" }, { NULL, NULL } };
+      task_cloud_sync_state_t st;
+      memset(&st, 0, sizeof(st));
+      st.server_manifest         = manifest_of(was);
+      st.updated_server_manifest = manifest_of(now);
+      task_cloud_sync_inherit_versions(&st);
+      CHECK(!st.updated_server_manifest->list[0].version);
+      CHECK(st.updated_server_manifest->list[1].version
+            && !strcmp(st.updated_server_manifest->list[1].version, "\"b1\""));
+      CHECK(!st.updated_server_manifest->list[2].version);
+      cloud_manifest_free(st.server_manifest);
+      cloud_manifest_free(st.updated_server_manifest);
+   }
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+   {
+      char                path[160];
+      size_t              i;
+      struct dir_listing *backups;
+      snprintf(path, sizeof(path), "%s/cloud_backups/saves", directory);
+      backups = dir_paths_new(path, NULL, false, false, true, true);
+      CHECK(backups && backups->size == 2);
+      for (i = 0; backups && i < backups->size; i++)
+         filestream_delete(backups->entries[i].name);
+      dir_listing_free(backups);
+   }
+#undef ROWV
+}
+
 static void empty_root_lane(void)
 {
    struct tcs_root roots[2] = { { "saves", "" }, { "states", "x" } };
@@ -991,6 +1305,7 @@ int main(void)
    emptied_lanes();
    unlisted_lanes();
    overlap_lanes();
+   version_lanes();
    empty_root_lane();
    puts(failures ? "FAIL cloudsync_commit_test" : "PASS cloudsync_commit_test");
    return failures ? 1 : 0;

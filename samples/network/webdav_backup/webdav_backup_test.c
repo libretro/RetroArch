@@ -110,7 +110,7 @@ static void run_update(const char *path, bool destructive,
 
    stub_has_pending       = false;
    stub_pending.overlapped = false;
-   webdav_update(path, rfile, on_done, run);
+   webdav_update(path, rfile, NULL, on_done, run);
 
    while (stub_has_pending && run->steps < MAX_STEPS)
    {
@@ -380,7 +380,7 @@ static void test_requests_that_cannot_start(const char *tmp)
          {
             rfile   = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
                   RETRO_VFS_FILE_ACCESS_HINT_NONE);
-            started = webdav_update("saves/a.srm", rfile, on_done, &run);
+            started = webdav_update("saves/a.srm", rfile, NULL, on_done, &run);
          }
          else
             started = webdav_delete("saves/a.srm", on_done, &run);
@@ -427,7 +427,7 @@ static void test_backup_name_taken(const char *tmp)
          {
             rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
                   RETRO_VFS_FILE_ACCESS_HINT_NONE);
-            webdav_update("saves/a.srm", rfile, on_done, &run);
+            webdav_update("saves/a.srm", rfile, NULL, on_done, &run);
          }
          while (stub_has_pending && run.steps++ < MAX_STEPS)
          {
@@ -481,7 +481,7 @@ static void test_side_by_side(const char *tmp, unsigned fail)
       snprintf(path, sizeof(path), "saves/core/%u.srm", i);
       rfile[i] = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
             RETRO_VFS_FILE_ACCESS_HINT_NONE);
-      webdav_update(path, rfile[i], on_done, &run[i]);
+      webdav_update(path, rfile[i], NULL, on_done, &run[i]);
    }
    for (done = 0; done < stub_queued && stub_queued < 60; done++)
    {
@@ -534,38 +534,48 @@ static void reply(int status, char *headers)
    req.cb(NULL, &resp, req.user_data, NULL);
 }
 
-/* The manifest is replaced only as this sync read it: the upload names
- * the version, and anything else is asked for nothing. */
-static void test_manifest_condition(const char *tmp)
+/* A file is replaced only as its caller last saw it: a read leaves its
+ * version, an upload names it and leaves the new one, and one given no
+ * version asks for nothing. */
+static void test_version_condition(const char *tmp)
 {
    /* a header block: each line and its NUL, and the closing NUL */
    static char strong[] = "Content-Length: 2\0ETag: \"v1\"\0";
    static char weak[]   = "Content-Length: 2\0ETag: W/\"v1\"\0";
    static char none[]   = "Content-Length: 2\0";
    static char put2[]   = "etag: \"v2\"\0";
-   static const struct { int status; char *headers; const char *want; } c[] = {
-      { 200, strong, "If-Match: \"v1\"\r\n" },
-      { 404, NULL,   "If-None-Match: *\r\n" },
-      { 200, weak,   NULL },
-      { 200, none,   NULL },
-      { 500, NULL,   NULL }
+   static const struct { int status; char *headers; const char *want; bool known; } c[] = {
+      { 200, strong, "If-Match: \"v1\"\r\n",  true  },
+      { 404, NULL,   "If-None-Match: *\r\n", true  },
+      { 200, weak,   NULL,                   false },
+      { 200, none,   NULL,                   false },
+      { 500, NULL,   NULL,                   false }
    };
-   unsigned i;
-   run_t    run;
-   RFILE   *rfile;
+   static const char *paths[] = { CLOUD_SYNC_SERVER_MANIFEST, "a.srm" };
+   unsigned             i, p;
+   run_t                run;
+   RFILE               *rfile;
+   cloud_sync_version_t v;
 
-   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   for (i = 0; i < 2 * sizeof(c) / sizeof(c[0]); i++)
    {
+      p = i & 1;
+      i >>= 1;
       start_fresh(&run, true);
       filestream_write_file(tmp, "[]", 2);
-      webdav_read(CLOUD_SYNC_SERVER_MANIFEST, tmp, on_read, NULL);
+      memset(&v, 0xff, sizeof(v));
+      v.refused = false;
+      webdav_read(paths[p], tmp, &v, on_read, NULL);
       reply(c[i].status, c[i].headers);
+      CHECK(v.known == c[i].known && !v.refused
+            && !strcmp(v.etag, i ? "" : "\"v1\""),
+            "case %u: read as %d \"%s\"", i, v.known, v.etag);
       rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
-      /* A save is replaced whatever it is */
-      webdav_update("a.srm", rfile, on_done, &run);
-      CHECK(!strstr(stub_pending.headers, "If-"), "a save gets no condition");
+      /* Without a version, whatever is there is replaced */
+      webdav_update(paths[p], rfile, NULL, on_done, &run);
+      CHECK(!strstr(stub_pending.headers, "If-"), "no version, no condition");
       reply(201, NULL);
-      webdav_update(CLOUD_SYNC_SERVER_MANIFEST, rfile, on_done, &run);
+      webdav_update(paths[p], rfile, &v, on_done, &run);
       CHECK(strstr(stub_pending.headers, "Authorization: ") == stub_pending.headers,
             "case %u: the credentials come first, got %s", i, stub_pending.headers);
       if (c[i].want)
@@ -576,34 +586,57 @@ static void test_manifest_condition(const char *tmp)
          CHECK(!strstr(stub_pending.headers, "If-"), "case %u: no condition, got %s",
                i, stub_pending.headers);
 
-      /* Written, its new version is the one to replace next */
+      /* Written, its new version is the one to replace next; refused,
+       * nothing is known of what is there */
+      run.calls = 0;
       reply(i ? 412 : 201, i ? NULL : put2);
-      webdav_update(CLOUD_SYNC_SERVER_MANIFEST, rfile, on_done, &run);
       if (!i)
-         CHECK(strstr(stub_pending.headers, "If-Match: \"v2\"\r\n") != NULL,
-               "after a write: wanted v2 in %s", stub_pending.headers);
+         CHECK(v.known && !v.refused && !strcmp(v.etag, "\"v2\"")
+               && run.calls == 1 && run.success,
+               "after a write: wanted v2, got %d \"%s\"", v.known, v.etag);
       else
-         CHECK(!strstr(stub_pending.headers, "If-"),
-               "case %u: a refused version is not asked for again", i);
-      reply(201, NULL);
+         CHECK(!v.known && v.refused && !*v.etag && run.calls == 1 && !run.success,
+               "case %u: refused, and told so once", i);
+
+      /* Another failure is not a refusal */
+      v.refused = false;
+      webdav_update(paths[p], rfile, &v, on_done, &run);
+      reply(500, NULL);
+      CHECK(!v.refused && !v.known, "case %u: a server error refuses nothing", i);
+      /* nor is a written file with no version one to hold on to */
+      v.known = true;
+      strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+      webdav_update(paths[p], rfile, &v, on_done, &run);
+      reply(204, weak);
+      CHECK(!v.refused && !v.known && !*v.etag, "case %u: no strong ETag, no version", i);
 
       filestream_close(rfile);
+      i = (i << 1) | p;
    }
 
-   /* and a new sync knows nothing of the last one's */
-   start_fresh(&run, true);
-   webdav_read(CLOUD_SYNC_SERVER_MANIFEST, tmp, on_read, NULL);
-   reply(200, strong);
-   strlcpy(config_get_ptr()->arrays.webdav_url, BASE,
-         sizeof(config_get_ptr()->arrays.webdav_url));
-   webdav_sync_begin(on_done, &run);
-   reply(500, NULL);
+   /* The copy kept of the file replaced is asked for nothing; the upload
+    * after it is */
+   start_fresh(&run, false);
+   config_get_ptr()->bools.cloud_sync_destructive = false;
+   webdav_state_get_ptr()->dav_verified           = true;
    rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
-   webdav_update(CLOUD_SYNC_SERVER_MANIFEST, rfile, on_done, &run);
-   CHECK(!strstr(stub_pending.headers, "If-"), "a new sync starts without a version");
-   reply(201, NULL);
+   v.known   = true;
+   v.refused = false;
+   strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+   webdav_update("a.srm", rfile, &v, on_done, &run);
+   for (i = 0; i < 4 && stub_has_pending && strcmp(stub_pending.method, "PUT"); i++)
+   {
+      CHECK(!strstr(stub_pending.headers ? stub_pending.headers : "", "If-"),
+            "%s asks for no version", stub_pending.method);
+      reply(201, NULL);
+   }
+   CHECK(stub_has_pending && !strcmp(stub_pending.method, "PUT")
+         && strstr(stub_pending.headers, "If-Match: \"v1\"\r\n"),
+         "the upload after the backup names the version");
+   reply(412, NULL);
+   CHECK(v.refused, "and is refused as any other");
    filestream_close(rfile);
-   webdav_state_get_ptr()->dav_verified = true;
+   config_get_ptr()->bools.cloud_sync_destructive = true;
    filestream_write_file(tmp, "SAVEDATA", 8);
 }
 
@@ -638,7 +671,7 @@ int main(void)
    test_each_request_reauths(tmp);
    test_delete_already_gone();
    test_backup_name_taken(tmp);
-   test_manifest_condition(tmp);
+   test_version_condition(tmp);
    test_side_by_side(tmp, 0);
    test_side_by_side(tmp, 1);
    test_side_by_side(tmp, 5);

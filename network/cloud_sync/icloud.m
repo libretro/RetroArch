@@ -158,7 +158,7 @@ static bool icloud_ck_read_done(CKRecord *record, const char *path, const char *
    return true;
 }
 
-static bool icloud_read(const char *p, const char *f, cloud_sync_complete_handler_t cb, void *user_data)
+static bool icloud_read(const char *p, const char *f, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    char *path = strdup(p);
    char *file = strdup(f);
@@ -192,7 +192,7 @@ static bool icloud_read(const char *p, const char *f, cloud_sync_complete_handle
    return true;
 }
 
-static bool icloud_update(const char *p, RFILE *rfile, cloud_sync_complete_handler_t cb, void *user_data)
+static bool icloud_update(const char *p, RFILE *rfile, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    char *path = strdup(p);
    bool  keep = icloud_ck_wants_backup(p);

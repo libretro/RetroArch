@@ -360,7 +360,7 @@ static void test_reads(void)
    server_put("saves/a.srm", "cloud-copy");
 
    memset(&r, 0, sizeof(r));
-   icloud_read("saves/a.srm", local, on_report, &r);
+   icloud_read("saves/a.srm", local, NULL, on_report, &r);
    wait_reports(&r);
    check_once("read present", &r, true);
    if (r.file)
@@ -372,13 +372,13 @@ static void test_reads(void)
    }
 
    memset(&r, 0, sizeof(r));
-   icloud_read("saves/missing.srm", local, on_report, &r);
+   icloud_read("saves/missing.srm", local, NULL, on_report, &r);
    wait_reports(&r);
    check_once("read missing", &r, true);
    CHECK(!r.file, "read missing: must hand back no file");
 
    memset(&r, 0, sizeof(r));
-   icloud_read("saves/a.srm", bad, on_report, &r);
+   icloud_read("saves/a.srm", bad, NULL, on_report, &r);
    wait_reports(&r);
    check_once("read, local file cannot be created", &r, false);
    if (r.file)
@@ -387,7 +387,7 @@ static void test_reads(void)
    records_at("saves/a.srm", &rec);
    unlink([((CKAsset *)rec[@"data"]).fileURL.path UTF8String]);
    memset(&r, 0, sizeof(r));
-   icloud_read("saves/a.srm", local, on_report, &r);
+   icloud_read("saves/a.srm", local, NULL, on_report, &r);
    wait_reports(&r);
    check_once("read, record data unreadable", &r, false);
    if (r.file)
@@ -407,7 +407,7 @@ static void test_upload_keeps_old(void)
    server_put("saves/a.srm", "OLD");
    rfile = local_upload("NEW");
 
-   icloud_update("saves/a.srm", rfile, on_report, &r);
+   icloud_update("saves/a.srm", rfile, NULL, on_report, &r);
    wait_reports(&r);
    check_once("non-destructive upload", &r, true);
    CHECK(records_at("saves/a.srm", &rec) == 1 && [text_of(rec) isEqualToString:@"NEW"],
@@ -427,7 +427,7 @@ static void test_upload_no_backup(void)
    config_get_ptr()->bools.cloud_sync_destructive = true;
    server_put("saves/a.srm", "OLD");
    memset(&r, 0, sizeof(r));
-   icloud_update("saves/a.srm", rfile, on_report, &r);
+   icloud_update("saves/a.srm", rfile, NULL, on_report, &r);
    wait_reports(&r);
    check_once("destructive upload", &r, true);
    CHECK(records_at("saves/a.srm", &rec) == 1 && [text_of(rec) isEqualToString:@"NEW"]
@@ -438,7 +438,7 @@ static void test_upload_no_backup(void)
    config_get_ptr()->bools.cloud_sync_destructive = false;
    server_put(CLOUD_SYNC_SERVER_MANIFEST, "OLD");
    memset(&r, 0, sizeof(r));
-   icloud_update(CLOUD_SYNC_SERVER_MANIFEST, rfile, on_report, &r);
+   icloud_update(CLOUD_SYNC_SERVER_MANIFEST, rfile, NULL, on_report, &r);
    wait_reports(&r);
    check_once("manifest upload", &r, true);
    CHECK(!backups_of(CLOUD_SYNC_SERVER_MANIFEST, &bak),
@@ -446,7 +446,7 @@ static void test_upload_no_backup(void)
 
    fresh_db();
    memset(&r, 0, sizeof(r));
-   icloud_update("saves/new.srm", rfile, on_report, &r);
+   icloud_update("saves/new.srm", rfile, NULL, on_report, &r);
    wait_reports(&r);
    check_once("new file upload", &r, true);
    CHECK(records_at("saves/new.srm", &rec) == 1 && !backups_of("saves/new.srm", &bak),
@@ -466,7 +466,7 @@ static void test_upload_failures(void)
    server_put("saves/a.srm", "OLD");
    db().failQuery = YES;
    memset(&r, 0, sizeof(r));
-   icloud_update("saves/a.srm", rfile, on_report, &r);
+   icloud_update("saves/a.srm", rfile, NULL, on_report, &r);
    wait_reports(&r);
    check_once("upload, lookup failed", &r, false);
    CHECK(records_at("saves/a.srm", &rec) == 1 && [text_of(rec) isEqualToString:@"OLD"],
@@ -476,7 +476,7 @@ static void test_upload_failures(void)
    server_put("saves/a.srm", "OLD");
    db().failSaveNumber = 1; /* the backup */
    memset(&r, 0, sizeof(r));
-   icloud_update("saves/a.srm", rfile, on_report, &r);
+   icloud_update("saves/a.srm", rfile, NULL, on_report, &r);
    wait_reports(&r);
    check_once("upload, backup failed", &r, false);
    CHECK(records_at("saves/a.srm", &rec) == 1 && [text_of(rec) isEqualToString:@"OLD"]
@@ -562,7 +562,7 @@ static void test_duplicates(void)
       config_get_ptr()->bools.cloud_sync_destructive = c[i].destructive;
       server_put(c[i].path, "ONE");
       server_put(c[i].path, "TWO");
-      icloud_read(c[i].path, local, on_report, &r);
+      icloud_read(c[i].path, local, NULL, on_report, &r);
       wait_reports(&r);
       check_once("read with a duplicate", &r, true);
       if (r.file)
@@ -587,7 +587,7 @@ static void test_read_without_fetch(void)
    fresh_db();
    server_put("saves/a.srm", "cloud-copy");
    db().failFetch = YES;
-   icloud_read("saves/a.srm", local, on_report, &r);
+   icloud_read("saves/a.srm", local, NULL, on_report, &r);
    wait_reports(&r);
    check_once("read, record not fetched again", &r, true);
    if (r.file)

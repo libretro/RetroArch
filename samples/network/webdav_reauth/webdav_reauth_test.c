@@ -176,7 +176,7 @@ static void test_get_not_started(http_transfer_data_t *challenge,
    done_t done = {0};
    stub_reset();
    stub_refuse_download = true;
-   CHECK(!webdav_read("saves/a.srm", tmp, on_done, &done) && !done.calls,
+   CHECK(!webdav_read("saves/a.srm", tmp, NULL, on_done, &done) && !done.calls,
          "GET not started: must fail, without a report");
    webdav_read_cb(NULL, challenge, new_cb_state("saves/a.srm", tmp, &done),
          NULL);

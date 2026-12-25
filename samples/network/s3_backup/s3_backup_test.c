@@ -97,7 +97,14 @@ typedef struct
    int         copy_status;
    /* nonzero: what CreateMultipartUpload answers, -1 a transport error */
    int         initiate_status;
+   /* what CompleteMultipartUpload answers, each time it is asked */
+   int         complete_status[2];
+   const char *complete_body;
+   unsigned    completes;
 } script_t;
+
+/* The version run_op()'s upload names */
+static cloud_sync_version_t *run_version;
 
 typedef struct
 {
@@ -135,7 +142,7 @@ static void use_endpoint(const char *url)
 static bool header_is(const stub_request_t *req, const char *name,
       const char *value);
 
-static void serve(const script_t *script, run_t *run)
+static void serve(script_t *script, run_t *run)
 {
    static char initiated[] =
       "<InitiateMultipartUploadResult><UploadId>up1</UploadId>"
@@ -176,6 +183,17 @@ static void serve(const script_t *script, run_t *run)
             resp.len  = strlen(initiated);
          }
       }
+      else if (!strcmp(req.method, "POST") && strstr(req.url, "?uploadId="))
+      {
+         if (script->completes < 2 && script->complete_status[script->completes])
+            resp.status = script->complete_status[script->completes];
+         script->completes++;
+         if (script->complete_body && resp.status == 200)
+         {
+            resp.data = (char*)script->complete_body;
+            resp.len  = strlen(script->complete_body);
+         }
+      }
       else if (!strcmp(req.method, "PUT") && strstr(req.url, "partNumber="))
          resp.headers = etag;
       else if (is_copy(&req))
@@ -195,7 +213,7 @@ static void serve(const script_t *script, run_t *run)
 }
 
 static void run_op(bool is_delete, const char *path, bool destructive,
-      const script_t *script, run_t *run, const char *tmp)
+      script_t *script, run_t *run, const char *tmp)
 {
    RFILE *rfile = NULL;
    bool   started;
@@ -211,7 +229,7 @@ static void run_op(bool is_delete, const char *path, bool destructive,
    {
       rfile   = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
             RETRO_VFS_FILE_ACCESS_HINT_NONE);
-      started = s3_update(path, rfile, on_done, run);
+      started = s3_update(path, rfile, run_version, on_done, run);
    }
 
    CHECK(started, "%s %s: request must start", is_delete ? "delete" : "update", path);
@@ -397,7 +415,7 @@ static void test_missing_or_failed(const char *tmp)
 
       memset(&run, 0, sizeof(run));
       stub_has_pending = false;
-      CHECK(s3_read(CLOUD_SYNC_SERVER_MANIFEST, tmp, on_done, &run), "read must start");
+      CHECK(s3_read(CLOUD_SYNC_SERVER_MANIFEST, tmp, NULL, on_done, &run), "read must start");
       answer(c[i].status, c[i].body);
       CHECK(run.calls == 1 && run.success == c[i].missing,
             "read: %d, %s: must %s", c[i].status, body,
@@ -547,6 +565,78 @@ static void test_multipart_streamed(const char *big)
             "multipart fallback: the single PUT must go to the object itself");
    }
    CHECK(run.calls == 1 && run.success, "multipart fallback: must report success once");
+
+   /* A version to replace is named where the parts become the object, and
+    * nowhere before; the new one is in the answer's body */
+   {
+      static const char *done[] = {
+         "<CompleteMultipartUploadResult><Key>k</Key><ETag>\"abc-3\"</ETag></CompleteMultipartUploadResult>",
+         "<CompleteMultipartUploadResult><ETag>&quot;abc-3&quot;</ETag></CompleteMultipartUploadResult>",
+         "<CompleteMultipartUploadResult><ETag>abc-3</ETag></CompleteMultipartUploadResult>",
+         "<CompleteMultipartUploadResult><ETag>\"abc-3\"",
+         NULL };
+      cloud_sync_version_t v;
+      unsigned c;
+      for (c = 0; c < 5; c++)
+      {
+         memset(&script, 0, sizeof(script));
+         script.complete_body = done[c];
+         memset(&v, 0, sizeof(v));
+         v.known = true;
+         strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+         run_version = &v;
+         run_op(false, "saves/big.srm", true, &script, &run, big);
+         CHECK(run.steps == 5 && run.calls == 1 && run.success, "multipart, named: goes up");
+         for (i = 0; i + 1 < run.steps; i++)
+            CHECK(!strstr(run.req[i].headers, "If-"), "multipart: request %u asks for nothing", i);
+         CHECK(strstr(run.req[run.steps - 1].headers, "If-Match: \"v1\"\r\n") != NULL,
+               "multipart: the completion names the version");
+         if (c < 2)
+            CHECK(v.known && !v.refused && !strcmp(v.etag, "\"abc-3\""),
+                  "multipart %u: the new version is \"%s\"", c, v.etag);
+         else
+            CHECK(!v.known && !v.refused && !*v.etag, "multipart %u: no version named", c);
+      }
+      /* Refused: the parts are given up, and nothing is known */
+      memset(&script, 0, sizeof(script));
+      script.complete_status[0] = 412;
+      v.known = true;
+      strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+      run_op(false, "saves/big.srm", true, &script, &run, big);
+      CHECK(run.calls == 1 && !run.success && v.refused && !v.known,
+            "multipart: a refused completion is reported as refused");
+      CHECK(run.steps == 6 && !strcmp(run.req[5].method, "DELETE"),
+            "multipart: and its parts are given up");
+      /* Another failure refuses nothing */
+      script.completes          = 0;
+      script.complete_status[0] = 500;
+      v.refused = false;
+      v.known   = true;
+      run_op(false, "saves/big.srm", true, &script, &run, big);
+      CHECK(run.calls == 1 && !run.success && !v.refused && !v.known,
+            "multipart: a server error refuses nothing");
+      /* No conditional writes: completed again without */
+      script.completes          = 0;
+      script.complete_status[0] = 501;
+      v.known = true;
+      strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+      run_op(false, "saves/big.srm", true, &script, &run, big);
+      CHECK(run.steps == 6 && run.calls == 1 && run.success && !v.refused
+            && strstr(run.req[4].headers, "If-Match")
+            && !strstr(run.req[5].headers, "If-")
+            && strstr(run.req[5].url, "?uploadId="),
+            "multipart: completed again without the condition");
+      /* The start failing, the one PUT names it */
+      use_endpoint(base);
+      memset(&script, 0, sizeof(script));
+      script.initiate_status = -1;
+      v.known = true;
+      strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+      run_op(false, "saves/big.srm", true, &script, &run, big);
+      CHECK(run.steps == 2 && strstr(run.req[1].headers, "If-Match: \"v1\"\r\n"),
+            "multipart fallback: the single PUT names the version");
+      run_version = NULL;
+   }
 }
 
 /* An upload of nothing still goes up, with the empty payload hash */
@@ -588,9 +678,9 @@ static void test_names_out_of_memory(const char *tmp)
                RETRO_VFS_FILE_ACCESS_HINT_NONE);
       fail_alloc = 1;
       if (i == 0 || i == 2)
-         started = s3_update("saves/a.srm", rfile, on_done, &run);
+         started = s3_update("saves/a.srm", rfile, NULL, on_done, &run);
       else if (i == 4)
-         started = s3_read("saves/a.srm", tmp, on_done, &run);
+         started = s3_read("saves/a.srm", tmp, NULL, on_done, &run);
       else
          started = s3_free("saves/a.srm", on_done, &run);
       fail_alloc = 0;
@@ -763,62 +853,108 @@ static void on_read(void *user_data, const char *path, bool success,
       filestream_close(file);
 }
 
-/* The manifest is replaced only as this sync read it; an endpoint
- * without conditional writes gets it without, from then on. */
-static void test_manifest_condition(const char *tmp)
+/* A file is replaced only as its caller last saw it; an endpoint without
+ * conditional writes gets it without, from then on. */
+static void test_version_condition(const char *tmp)
 {
    static char v1[]  = "ETag: \"v1\"\0";
    static char v2[]  = "ETag: \"v2\"\0";
+   static const char *paths[] = { CLOUD_SYNC_SERVER_MANIFEST, "saves/a.srm" };
    http_transfer_data_t resp;
    stub_request_t       req;
    run_t                run;
+   cloud_sync_version_t v;
    RFILE               *rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_NONE);
-   unsigned             i;
+   unsigned             i, p;
 #define REPLY(st, h, b) do { req = stub_pending; stub_has_pending = false; \
       memset(&resp, 0, sizeof(resp)); resp.status = st; resp.headers = h; \
       resp.data = (char*)b; resp.len = strlen(b); \
       req.cb(NULL, &resp, req.user_data, NULL); } while (0)
-#define READ_MANIFEST(st, h) do { stub_has_pending = false; \
-      s3_read(CLOUD_SYNC_SERVER_MANIFEST, tmp, on_read, NULL); REPLY(st, h, ""); } while (0)
-#define PUT(path) do { memset(&run, 0, sizeof(run)); stub_has_pending = false; \
-      CHECK(s3_update_upload(path, rfile, on_done, &run), "upload must start"); } while (0)
+#define READ(path, st, h) do { stub_has_pending = false; memset(&v, 0xff, sizeof(v)); \
+      v.refused = false; \
+      s3_read(path, tmp, &v, on_read, NULL); REPLY(st, h, ""); } while (0)
+#define PUT(path, ver) do { memset(&run, 0, sizeof(run)); stub_has_pending = false; \
+      CHECK(s3_update_upload(path, rfile, ver, on_done, &run), "upload must start"); } while (0)
 
    use_endpoint("https://bucket.s3.us-east-1.amazonaws.com/retroarch/");
    config_get_ptr()->bools.cloud_sync_destructive = true;
 
-   READ_MANIFEST(200, v1);
-   PUT(CLOUD_SYNC_SERVER_MANIFEST);
-   CHECK(strstr(stub_pending.headers, "\r\nIf-Match: \"v1\"\r\n") != NULL
-         && !strstr(stub_pending.headers, "if-match"),
-         "wanted If-Match v1, unsigned, in %s", stub_pending.headers);
-   REPLY(200, v2, "");
-   CHECK(run.calls == 1 && run.success, "the write succeeds");
-   PUT(CLOUD_SYNC_SERVER_MANIFEST);
-   CHECK(strstr(stub_pending.headers, "If-Match: \"v2\"\r\n") != NULL, "then v2");
-   REPLY(412, NULL, "<Error><Code>PreconditionFailed</Code></Error>");
-   CHECK(run.calls == 1 && !run.success, "a refused write fails, once");
-   PUT(CLOUD_SYNC_SERVER_MANIFEST);
-   CHECK(!strstr(stub_pending.headers, "If-"), "a refused version is not asked for again");
-   REPLY(200, v2, "");
+   for (p = 0; p < 2; p++)
+   {
+      READ(paths[p], 200, v1);
+      CHECK(v.known && !strcmp(v.etag, "\"v1\""), "read at v1");
+      PUT(paths[p], NULL);
+      CHECK(!strstr(stub_pending.headers, "If-"), "no version, no condition");
+      REPLY(200, v2, "");
+      PUT(paths[p], &v);
+      CHECK(strstr(stub_pending.headers, "\r\nIf-Match: \"v1\"\r\n") != NULL
+            && !strstr(stub_pending.headers, "if-match"),
+            "wanted If-Match v1, unsigned, in %s", stub_pending.headers);
+      REPLY(200, v2, "");
+      CHECK(run.calls == 1 && run.success && v.known && !v.refused
+            && !strcmp(v.etag, "\"v2\""), "the write succeeds, and leaves v2");
+      PUT(paths[p], &v);
+      CHECK(strstr(stub_pending.headers, "If-Match: \"v2\"\r\n") != NULL, "then v2");
+      REPLY(412, NULL, "<Error><Code>PreconditionFailed</Code></Error>");
+      CHECK(run.calls == 1 && !run.success && v.refused && !v.known,
+            "a refused write fails, once, as refused");
+      v.refused = false;
+      v.known   = true;
+      strlcpy(v.etag, "\"v2\"", sizeof(v.etag));
+      PUT(paths[p], &v);
+      REPLY(409, NULL, "<Error><Code>ConditionalRequestConflict</Code></Error>");
+      CHECK(run.calls == 1 && !run.success && v.refused, "another write under way refuses too");
+      v.refused = false;
+      PUT(paths[p], &v);
+      CHECK(!strstr(stub_pending.headers, "If-"), "nothing known, nothing asked");
+      REPLY(503, NULL, "");
+      CHECK(!v.refused, "a server error refuses nothing");
+      /* unconditional, a 409 is not about the version */
+      PUT(paths[p], &v);
+      REPLY(409, NULL, "<Error><Code>OperationAborted</Code></Error>");
+      CHECK(!v.refused, "nor a conflict nobody asked about");
 
-   READ_MANIFEST(404, NULL);
-   PUT(CLOUD_SYNC_SERVER_MANIFEST);
-   CHECK(strstr(stub_pending.headers, "If-None-Match: *\r\n") != NULL, "none there: must stay so");
-   REPLY(200, v1, "");
-   READ_MANIFEST(503, NULL);
-   PUT(CLOUD_SYNC_SERVER_MANIFEST);
-   CHECK(!strstr(stub_pending.headers, "If-"), "not read: no condition");
-   REPLY(200, v1, "");
-   PUT("saves/a.srm");
-   CHECK(!strstr(stub_pending.headers, "If-"), "a save gets no condition");
-   REPLY(200, v1, "");
+      READ(paths[p], 404, NULL);
+      CHECK(v.known && !*v.etag, "read as not there");
+      PUT(paths[p], &v);
+      CHECK(strstr(stub_pending.headers, "If-None-Match: *\r\n") != NULL, "none there: must stay so");
+      REPLY(200, v1, "");
+      READ(paths[p], 503, NULL);
+      CHECK(!v.known, "not read, not known");
+      PUT(paths[p], &v);
+      CHECK(!strstr(stub_pending.headers, "If-"), "not read: no condition");
+      REPLY(200, v1, "");
+   }
+
+   /* The copy kept of the file replaced is asked for nothing; the upload
+    * after it is */
+   config_get_ptr()->bools.cloud_sync_destructive = false;
+   READ("saves/a.srm", 200, v1);
+   memset(&run, 0, sizeof(run));
+   stub_has_pending = false;
+   CHECK(s3_update("saves/a.srm", rfile, &v, on_done, &run), "update must start");
+   for (i = 0; i < 4 && stub_has_pending
+         && (strcmp(stub_pending.method, "PUT") || strstr(stub_pending.url, "deleted/")); i++)
+   {
+      CHECK(!strstr(stub_pending.headers ? stub_pending.headers : "", "If-"),
+            "%s asks for no version", stub_pending.method);
+      REPLY(200, NULL, "");
+   }
+   CHECK(i > 0, "a copy is kept first");
+   CHECK(stub_has_pending && !strcmp(stub_pending.method, "PUT")
+         && strstr(stub_pending.headers, "If-Match: \"v1\"\r\n")
+         && !strstr(stub_pending.url, "deleted/"),
+         "the upload after the backup names the version");
+   REPLY(412, NULL, "");
+   CHECK(run.calls == 1 && !run.success && v.refused, "and is refused as any other");
+   config_get_ptr()->bools.cloud_sync_destructive = true;
 
    /* No conditional writes: sent again without, and reported once */
    for (i = 0; i < 2; i++)
    {
-      READ_MANIFEST(200, v1);
-      PUT(CLOUD_SYNC_SERVER_MANIFEST);
+      READ(CLOUD_SYNC_SERVER_MANIFEST, 200, v1);
+      PUT(CLOUD_SYNC_SERVER_MANIFEST, &v);
       if (!i)
       {
          CHECK(strstr(stub_pending.headers, "If-Match") != NULL, "asked for at first");
@@ -827,7 +963,7 @@ static void test_manifest_condition(const char *tmp)
       }
       CHECK(!strstr(stub_pending.headers, "If-"), "try %u: without the condition", i);
       REPLY(200, v2, "");
-      CHECK(run.calls == 1 && run.success, "and reported once");
+      CHECK(run.calls == 1 && run.success && !v.refused, "and reported once");
    }
    /* until the endpoint is another */
    strlcpy(config_get_ptr()->arrays.s3_url, "https://other.s3.us-east-1.amazonaws.com/",
@@ -835,8 +971,8 @@ static void test_manifest_condition(const char *tmp)
    strlcpy(config_get_ptr()->arrays.access_key_id, "k", sizeof(config_get_ptr()->arrays.access_key_id));
    strlcpy(config_get_ptr()->arrays.secret_access_key, "s", sizeof(config_get_ptr()->arrays.secret_access_key));
    s3_sync_begin(NULL, NULL);
-   READ_MANIFEST(200, v1);
-   PUT(CLOUD_SYNC_SERVER_MANIFEST);
+   READ(CLOUD_SYNC_SERVER_MANIFEST, 200, v1);
+   PUT(CLOUD_SYNC_SERVER_MANIFEST, &v);
    CHECK(strstr(stub_pending.headers, "If-Match") != NULL, "another endpoint is asked again");
    REPLY(200, v2, "");
    filestream_close(rfile);
@@ -923,7 +1059,7 @@ int main(void)
    test_signer_out_of_memory();
    test_query_order();
    test_signature_known();
-   test_manifest_condition(tmp);
+   test_version_condition(tmp);
    test_regions();
 
    remove(tmp);

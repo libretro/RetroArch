@@ -145,6 +145,7 @@ typedef struct cloud_sync_op
    cloud_sync_complete_handler_t cb;
    void                         *user_data;
    RFILE                        *file;  /* UPDATE's file; then the result's */
+   cloud_sync_version_t         *version; /* READ's and UPDATE's, the caller's */
    char                         *path;  /* NULL for BEGIN and END */
    char                         *local; /* READ's local file */
    unsigned                      flags;
@@ -192,11 +193,11 @@ static void cloud_sync_op_run(cloud_sync_op_t *op)
          driver->cloud_sync_end(cloud_sync_op_capture, op);
          break;
       case CLOUD_SYNC_OP_READ:
-         driver->cloud_sync_read(op->path, op->local,
+         driver->cloud_sync_read(op->path, op->local, op->version,
                cloud_sync_op_capture, op);
          break;
       case CLOUD_SYNC_OP_UPDATE:
-         driver->cloud_sync_update(op->path, op->file,
+         driver->cloud_sync_update(op->path, op->file, op->version,
                cloud_sync_op_capture, op);
          break;
       case CLOUD_SYNC_OP_FREE:
@@ -316,6 +317,7 @@ static void cloud_sync_worker(void *data)
  * the caller's. */
 static bool cloud_sync_op_push(const cloud_sync_driver_t *driver,
       int type, const char *path, const char *local, RFILE *file,
+      cloud_sync_version_t *version,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
    size_t           plen  = path  ? strlen(path)  + 1 : 0;
@@ -342,6 +344,7 @@ static bool cloud_sync_op_push(const cloud_sync_driver_t *driver,
    op->cb        = cb;
    op->user_data = user_data;
    op->file      = file;
+   op->version   = version;
    op->path      = plen ? (char*)(op + 1)    : NULL;
    op->local     = llen ? (char*)(op + 1) + plen : NULL;
    op->flags     = 0;
@@ -471,7 +474,7 @@ bool cloud_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
 #ifdef CLOUD_SYNC_ASYNC
    if (CLOUD_SYNC_BLOCKING(driver))
       return cloud_sync_op_push(driver, CLOUD_SYNC_OP_BEGIN,
-            NULL, NULL, NULL, cb, user_data);
+            NULL, NULL, NULL, NULL, cb, user_data);
 #endif
    return driver->cloud_sync_begin(cb, user_data);
 }
@@ -485,37 +488,59 @@ bool cloud_sync_end(cloud_sync_complete_handler_t cb,
 #ifdef CLOUD_SYNC_ASYNC
    if (CLOUD_SYNC_BLOCKING(driver))
       return cloud_sync_op_push(driver, CLOUD_SYNC_OP_END,
-            NULL, NULL, NULL, cb, user_data);
+            NULL, NULL, NULL, NULL, cb, user_data);
 #endif
    return driver->cloud_sync_end(cb, user_data);
 }
 
+/* @version for @driver's call: a driver that keeps none is handed none,
+ * and nothing is known of the file's afterwards. */
+static cloud_sync_version_t *cloud_sync_version_for(
+      const cloud_sync_driver_t *driver, cloud_sync_version_t *version,
+      bool read)
+{
+   bool keeps = (driver->flags & CLOUD_SYNC_DRIVER_FLG_VERSIONS) != 0;
+   if (!version)
+      return NULL;
+   version->refused = false;
+   if (read || !keeps)
+   {
+      version->known   = false;
+      version->etag[0] = '\0';
+   }
+   return keeps ? version : NULL;
+}
+
 bool cloud_sync_read(const char *path, const char *file,
+      cloud_sync_version_t *version,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
    const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
    if (!driver || !driver->cloud_sync_read)
       return false;
+   version = cloud_sync_version_for(driver, version, true);
 #ifdef CLOUD_SYNC_ASYNC
    if (CLOUD_SYNC_BLOCKING(driver))
       return cloud_sync_op_push(driver, CLOUD_SYNC_OP_READ,
-            path, file, NULL, cb, user_data);
+            path, file, NULL, version, cb, user_data);
 #endif
-   return driver->cloud_sync_read(path, file, cb, user_data);
+   return driver->cloud_sync_read(path, file, version, cb, user_data);
 }
 
 bool cloud_sync_update(const char *path, RFILE *file,
+      cloud_sync_version_t *version,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
    const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
    if (!driver || !driver->cloud_sync_update)
       return false;
+   version = cloud_sync_version_for(driver, version, false);
 #ifdef CLOUD_SYNC_ASYNC
    if (CLOUD_SYNC_BLOCKING(driver))
       return cloud_sync_op_push(driver, CLOUD_SYNC_OP_UPDATE,
-            path, NULL, file, cb, user_data);
+            path, NULL, file, version, cb, user_data);
 #endif
-   return driver->cloud_sync_update(path, file, cb, user_data);
+   return driver->cloud_sync_update(path, file, version, cb, user_data);
 }
 
 bool cloud_sync_free(const char *path,
@@ -527,7 +552,7 @@ bool cloud_sync_free(const char *path,
 #ifdef CLOUD_SYNC_ASYNC
    if (CLOUD_SYNC_BLOCKING(driver))
       return cloud_sync_op_push(driver, CLOUD_SYNC_OP_FREE,
-            path, NULL, NULL, cb, user_data);
+            path, NULL, NULL, NULL, cb, user_data);
 #endif
    return driver->cloud_sync_free(path, cb, user_data);
 }

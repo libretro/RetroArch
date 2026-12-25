@@ -136,21 +136,36 @@ static bool drv_end(cloud_sync_complete_handler_t cb, void *ud)
    return true;
 }
 static RFILE *const read_file = (RFILE*)(uintptr_t)0x1000;
+/* The version the driver was handed, as it was on the way in; it leaves
+ * its own */
+static cloud_sync_version_t *version_seen;
+static cloud_sync_version_t  version_was;
+static void drv_version(cloud_sync_version_t *version, const char *leaves)
+{
+   version_seen = version;
+   if (!version)
+      return;
+   version_was    = *version;
+   version->known = true;
+   strlcpy(version->etag, leaves, sizeof(version->etag));
+}
 static bool drv_read(const char *path, const char *file,
-      cloud_sync_complete_handler_t cb, void *ud)
+      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *ud)
 {
    char what[48];
    snprintf(what, sizeof(what), "read(%s)", file);
    drv_enter(what, path);
+   drv_version(version, "read");
    if (refuse)
       return false;
    cb(ud, path, true, strcmp(path, "missing") ? read_file : NULL);
    return true;
 }
 static bool drv_update(const char *path, RFILE *file,
-      cloud_sync_complete_handler_t cb, void *ud)
+      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *ud)
 {
    drv_enter("update", path);
+   drv_version(version, "written");
    if (refuse)
       return false;
    cb(ud, path, true, file);
@@ -265,11 +280,11 @@ int main(void)
    CHECK(cloud_sync_begin(on_done, (void*)1), "begin queued");
    strcpy(path, "saves/a.srm");
    strcpy(local, "/local/a.srm");
-   CHECK(cloud_sync_read(path, local, on_done, (void*)2), "read queued");
+   CHECK(cloud_sync_read(path, local, NULL, on_done, (void*)2), "read queued");
    strcpy(path, "XXXXXXXXXXX");
    strcpy(local, "XXXXXXXXXXXX");
-   CHECK(cloud_sync_read("missing", "/local/m", on_done, (void*)3), "read queued");
-   CHECK(cloud_sync_update("saves/b.srm", upload_file, on_done, (void*)4), "update queued");
+   CHECK(cloud_sync_read("missing", "/local/m", NULL, on_done, (void*)3), "read queued");
+   CHECK(cloud_sync_update("saves/b.srm", upload_file, NULL, on_done, (void*)4), "update queued");
    CHECK(cloud_sync_free("saves/c.srm", on_done, (void*)5), "free queued");
    CHECK(cloud_sync_end(on_done, (void*)6), "end queued");
 
@@ -326,8 +341,8 @@ int main(void)
    gate_release(1);
    CHECK(wait_results(1) && results[0].success, "second sync begins on a new worker");
    refuse = true;
-   cloud_sync_read("saves/a.srm", "/l", on_done, (void*)2);
-   cloud_sync_update("saves/b.srm", upload_file, on_done, (void*)3);
+   cloud_sync_read("saves/a.srm", "/l", NULL, on_done, (void*)2);
+   cloud_sync_update("saves/b.srm", upload_file, NULL, on_done, (void*)3);
    gate_release(2);
    CHECK(wait_results(3), "refused calls complete");
    CHECK(!results[1].success && !results[1].file, "refused read fails");
@@ -355,8 +370,8 @@ int main(void)
    {
       unsigned left;
       cloud_sync_begin(on_done, (void*)1);
-      cloud_sync_read("saves/a.srm", "/l", on_done, (void*)2);
-      cloud_sync_read("saves/b.srm", "/l", on_done, (void*)3);
+      cloud_sync_read("saves/a.srm", "/l", NULL, on_done, (void*)2);
+      cloud_sync_read("saves/b.srm", "/l", NULL, on_done, (void*)3);
       cloud_sync_end(on_done, (void*)4);
       gate_release(4);
       for (i = 0; i < 5000 && entered_count() < 4; i++)
@@ -400,8 +415,8 @@ int main(void)
             RETRO_VFS_FILE_ACCESS_HINT_NONE);
       CHECK(up != NULL, "upload file opened");
       cloud_sync_begin(on_done, (void*)1);
-      cloud_sync_read("saves/a.srm", "/l", on_done, (void*)2);
-      cloud_sync_update("saves/b.srm", up, on_done, (void*)3);
+      cloud_sync_read("saves/a.srm", "/l", NULL, on_done, (void*)2);
+      cloud_sync_update("saves/b.srm", up, NULL, on_done, (void*)3);
       for (i = 0; i < 2000 && entered_count() == 0; i++)
          retro_sleep(1);
       /* the blocked call is let go only once deinit holds the queue */
@@ -416,6 +431,46 @@ int main(void)
       /* LeakSanitizer reports the upload's RFILE if it was not closed */
       unlink(tmp);
    }
+
+   /* A file's version goes to a driver that keeps them, the caller's own
+    * on the worker too; any other is handed none, and none is known */
+   for (i = 0; i < 2; i++)
+   {
+      cloud_sync_version_t v;
+      reset();
+      blocking.flags = CLOUD_SYNC_DRIVER_FLG_BLOCKING
+         | (i ? CLOUD_SYNC_DRIVER_FLG_VERSIONS : 0);
+      memset(&v, 0xff, sizeof(v));
+      v.known = v.refused = true;
+      strcpy(v.etag, "mine");
+      cloud_sync_update("saves/b.srm", upload_file, &v, on_done, (void*)1);
+      gate_release(1);
+      CHECK(wait_results(1), "the update completes");
+      if (i)
+         CHECK(version_seen == &v && version_was.known && !version_was.refused
+               && !strcmp(version_was.etag, "mine") && !strcmp(v.etag, "written"),
+               "the driver replaces the version named, and names the new one");
+      else
+         CHECK(!version_seen && !v.known && !v.refused && !*v.etag,
+               "no versions kept: none handed over, none known");
+      v.known = v.refused = true;
+      strcpy(v.etag, "mine");
+      cloud_sync_read("saves/a.srm", "/l", &v, on_done, (void*)2);
+      gate_release(1);
+      CHECK(wait_results(2), "the read completes");
+      if (i)
+         CHECK(version_seen == &v && !version_was.known && !version_was.refused
+               && !*version_was.etag && !strcmp(v.etag, "read"),
+               "a read starts from nothing known, and names what it read");
+      else
+         CHECK(!version_seen && !v.known && !v.refused && !*v.etag,
+               "no versions kept: a read knows none");
+      cloud_sync_update("saves/b.srm", upload_file, NULL, on_done, (void*)3);
+      gate_release(1);
+      CHECK(wait_results(3) && !version_seen, "and none given is none");
+      cloud_sync_deinit(2000);
+   }
+   blocking.flags = CLOUD_SYNC_DRIVER_FLG_BLOCKING;
 
    /* exit with a call stuck: the wait gives up at its bound */
    reset();
