@@ -162,6 +162,13 @@ int main(void)
    CHECK(   meta.colour_primaries == 1 && meta.transfer_function == 16
          && meta.max_cll == 500.0f && meta.max_fall == 100.0f
          && meta.write_mdcv, "a PNG's description");
+   hdr_readback_meta_hdr10(&meta, &light, 3, 2);
+   CHECK(   meta.colour_primaries == 9 && meta.transfer_function == 16
+         && meta.max_cll == 500.0f && meta.max_fall == 100.0f
+         && meta.write_mdcv && meta.primary_chromaticity[0][0] == 0.708f
+         && meta.primary_chromaticity[1][1] == 0.797f
+         && meta.primary_chromaticity[2][1] == 0.046f
+         && meta.white_point[0] == 0.3127f, "an HDR10 PNG's description");
    printf("%s hdr_readback_test (off by %u of 65535 at most)\n",
          failures ? "FAIL" : "PASS", worst);
    return failures ? 1 : 0;

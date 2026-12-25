@@ -225,3 +225,16 @@ void hdr_readback_meta_scrgb(struct rpng_hdr_metadata *meta,
    meta->max_luminance              = 1000.0f;
    meta->min_luminance              = 0.001f;
 }
+
+void hdr_readback_meta_hdr10(struct rpng_hdr_metadata *meta,
+      const hdr_readback_light_t *light, unsigned width, unsigned height)
+{
+   hdr_readback_meta_scrgb(meta, light, width, height);
+   meta->colour_primaries           = 9;  /* BT.2020 */
+   meta->primary_chromaticity[0][0] = 0.708f;
+   meta->primary_chromaticity[0][1] = 0.292f;
+   meta->primary_chromaticity[1][0] = 0.170f;
+   meta->primary_chromaticity[1][1] = 0.797f;
+   meta->primary_chromaticity[2][0] = 0.131f;
+   meta->primary_chromaticity[2][1] = 0.046f;
+}

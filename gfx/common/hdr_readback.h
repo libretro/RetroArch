@@ -61,6 +61,10 @@ float hdr_readback_average(const hdr_readback_light_t *light,
 void hdr_readback_meta_scrgb(struct rpng_hdr_metadata *meta,
       const hdr_readback_light_t *light, unsigned width, unsigned height);
 
+/* The same of one that was HDR10 */
+void hdr_readback_meta_hdr10(struct rpng_hdr_metadata *meta,
+      const hdr_readback_light_t *light, unsigned width, unsigned height);
+
 RETRO_END_DECLS
 
 #endif

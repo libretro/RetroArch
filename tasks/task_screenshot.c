@@ -332,6 +332,23 @@ static void screenshot_readback_land(screenshot_task_state_t *state)
    const uint8_t *rows = NULL;
    if (state->frame || !state->readback.handle)
       return;
+   if (state->readback.wait_hdr)
+   {
+      size_t height  = VIDEO_SCALE_H(state->dims);
+      pitch          = (size_t)VIDEO_SCALE_W(state->dims) * 6;
+      state->userbuf = malloc(pitch * height);
+      if (     state->userbuf
+            && state->readback.wait_hdr(state->readback.handle,
+               (uint16_t*)state->userbuf, &state->hdr))
+      {
+         state->flags |= SS_TASK_FLAG_HDR;
+         state->frame  = (const uint8_t*)state->userbuf + (height - 1) * pitch;
+         state->pitch  = -(int)pitch;
+      }
+      state->readback.release(state->readback.handle);
+      state->readback.handle = NULL;
+      return;
+   }
    if ((rows = (const uint8_t*)state->readback.wait(
                state->readback.handle, &pitch)))
    {
@@ -990,6 +1007,12 @@ static bool take_screenshot_viewport(
    unsigned output_size;
    video_driver_state_t *video_st = video_state_get_ptr();
    uint8_t *buffer                = NULL;
+#if defined(HAVE_RPNG)
+   /* A thumbnail is scaled, which HDR rows are not */
+   bool native_hdr                = !frame_max && !savestate;
+#else
+   bool native_hdr                = false;
+#endif
 
    vp.pos                         = VIDEO_POS_PACK(0, 0);
    vp.dims                        = 0;
@@ -1000,12 +1023,33 @@ static bool take_screenshot_viewport(
    if (!VIDEO_SCALE_W(vp.dims) || !VIDEO_SCALE_H(vp.dims))
       return false;
 
+   /* The task waits for the GPU and not this thread, where the driver can */
+   if (     use_thread
+         && video_st->poke && video_st->poke->read_viewport_begin)
+   {
+      video_readback_t readback;
+      memset(&readback, 0, sizeof(readback));
+      if (video_st->poke->read_viewport_begin(video_st->data, &readback,
+               native_hdr))
+      {
+         if (screenshot_dump(screenshot_dir,
+                  name_base,
+                  NULL, readback.dims, 0, false, NULL, &readback,
+                  savestate, runloop_flags, fullpath, use_thread,
+                  RETRO_PIXEL_FORMAT_XRGB8888, NULL, frame_max,
+                  want_image, cb, user_data))
+            return true;
+         readback.release(readback.handle);
+         return false;
+      }
+   }
+
    /* Prefer a native HDR read-back when the driver offers one. This path is
     * entirely additive: if read_viewport_hdr is absent or returns false
     * (e.g. not in HDR mode, or the driver has no HDR read-back), we fall
     * straight through to the ordinary 8-bit SDR read_viewport below, so
     * normal screenshots are unaffected. */
-   if (!frame_max && video_st->current_video->read_viewport_hdr
+   if (native_hdr && video_st->current_video->read_viewport_hdr
          && video_st->current_video->read_viewport_hdr(video_st->data,
                NULL, runloop_flags & RUNLOOP_FLAG_IDLE, NULL))
    {
@@ -1042,26 +1086,6 @@ static bool take_screenshot_viewport(
       video_driver_get_viewport_info(&vp);
       if (!VIDEO_SCALE_W(vp.dims) || !VIDEO_SCALE_H(vp.dims))
          return false;
-   }
-
-   /* The task waits for the GPU and not this thread, where the driver can */
-   if (     use_thread
-         && video_st->poke && video_st->poke->read_viewport_begin)
-   {
-      video_readback_t readback;
-      memset(&readback, 0, sizeof(readback));
-      if (video_st->poke->read_viewport_begin(video_st->data, &readback))
-      {
-         if (screenshot_dump(screenshot_dir,
-                  name_base,
-                  NULL, readback.dims, 0, false, NULL, &readback,
-                  savestate, runloop_flags, fullpath, use_thread,
-                  RETRO_PIXEL_FORMAT_XRGB8888, NULL, frame_max,
-                  want_image, cb, user_data))
-            return true;
-         readback.release(readback.handle);
-         return false;
-      }
    }
 
    if (!(buffer = (uint8_t*)malloc(VIDEO_SCALE_AREA(vp.dims) * 3)))

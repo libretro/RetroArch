@@ -7217,6 +7217,7 @@ typedef struct
 {
    thread_video_t   *thr;
    video_readback_t *rb;
+   bool              hdr;
 } thread_readback_t;
 
 static uintptr_t thread_readback_begin(void *data)
@@ -7224,11 +7225,13 @@ static uintptr_t thread_readback_begin(void *data)
    thread_readback_t *cmd = (thread_readback_t*)data;
    thread_video_t *thr    = cmd->thr;
    return thr->driver_data
-      && thr->poke->read_viewport_begin(thr->driver_data, cmd->rb);
+      && thr->poke->read_viewport_begin(thr->driver_data, cmd->rb,
+            cmd->hdr);
 }
 
 /* Waits for the video thread to draw the frame, not for the GPU */
-static bool thread_read_viewport_begin(void *data, video_readback_t *rb)
+static bool thread_read_viewport_begin(void *data, video_readback_t *rb,
+      bool hdr)
 {
    thread_readback_t cmd;
    thread_video_t *thr = (thread_video_t*)data;
@@ -7236,6 +7239,7 @@ static bool thread_read_viewport_begin(void *data, video_readback_t *rb)
       return false;
    cmd.thr = thr;
    cmd.rb  = rb;
+   cmd.hdr = hdr;
    return video_thread_run_blocking(thread_readback_begin, &cmd) != 0;
 }
 

@@ -3176,6 +3176,8 @@ typedef struct
    __unsafe_unretained id<MTLBuffer> pixels;
    __unsafe_unretained id<MTLCommandBuffer> copy;
    NSUInteger pitch;
+   unsigned dims;
+   bool scrgb;
 } metal_readback_t;
 
 static const void *metal_readback_wait(void *handle, size_t *pitch)
@@ -3191,6 +3193,36 @@ static const void *metal_readback_wait(void *handle, size_t *pitch)
    }
 }
 
+#if METAL_HDR_AVAILABLE
+/* As it was encoded, without a tonemap */
+static bool metal_readback_wait_hdr(void *handle, uint16_t *rgb,
+      struct rpng_hdr_metadata *meta)
+{
+   metal_readback_t *read     = (metal_readback_t *)handle;
+   hdr_readback_light_t light = {0};
+   unsigned width             = VIDEO_SCALE_W(read->dims);
+   unsigned height            = VIDEO_SCALE_H(read->dims);
+   size_t pitch;
+   const uint8_t *src         = (const uint8_t *)metal_readback_wait(handle, &pitch);
+   unsigned y;
+
+   if (!src)
+      return false;
+   for (y = 0; y < height; y++, src += pitch, rgb += (size_t)width * 3)
+   {
+      if (read->scrgb)
+         hdr_readback_row_half(rgb, (const uint16_t *)src, width, &light);
+      else
+         hdr_readback_row_pq10(rgb, (const uint32_t *)src, width, false, &light);
+   }
+   if (read->scrgb)
+      hdr_readback_meta_scrgb(meta, &light, width, height);
+   else
+      hdr_readback_meta_hdr10(meta, &light, width, height);
+   return true;
+}
+#endif
+
 static void metal_readback_release(void *handle)
 {
    metal_readback_t *read = (metal_readback_t *)handle;
@@ -3203,15 +3235,17 @@ static void metal_readback_release(void *handle)
 }
 
 /* What the screen shows of the viewport in the frame just drawn, copied by
- * the GPU into memory of the screenshot's own. Nothing waits here. */
+ * the GPU into memory of the screenshot's own. Nothing waits here. With
+ * @hdr an HDR frame is copied as it is. */
 static bool metal_context_read_begin(metal_context_t *context,
-      video_readback_t *rb)
+      video_readback_t *rb, bool hdr)
 {
    id<MTLTexture> texture = context->back_buffer;
    id<MTLCommandBuffer> cb;
    id<MTLBlitCommandEncoder> bce;
    metal_readback_t *read;
    MTLRegion rect;
+   NSUInteger bpp = 4;
    unsigned at;
 
    if (     !context->capture_enabled || !texture
@@ -3219,13 +3253,30 @@ static bool metal_context_read_begin(metal_context_t *context,
          || !(cb = [context->command_queue commandBuffer]))
       return false;
 #if METAL_HDR_AVAILABLE
-   if (context->hdr_enabled)
+   hdr = hdr && context->hdr_enabled
+      && (  texture.pixelFormat == MTLPixelFormatRGBA16Float
+         || texture.pixelFormat == MTLPixelFormatRGB10A2Unorm);
+   if (hdr)
+   {
+      hdr_readback_light_t light = {0};
+      if (texture.pixelFormat == MTLPixelFormatRGBA16Float)
+         bpp = 8;
+      else /* its table is made here, and not on two threads */
+         hdr_readback_row_pq10(NULL, NULL, 0, false, &light);
+   }
+   else if (context->hdr_enabled)
       texture = metal_context_tonemap(context, texture, cb);
+#else
+   hdr = false;
 #endif
-   if (     !texture || texture.pixelFormat != MTLPixelFormatBGRA8Unorm
+   if (     !texture
+         || (!hdr && texture.pixelFormat != MTLPixelFormatBGRA8Unorm)
          || !(read = (metal_readback_t *)calloc(1, sizeof(*read))))
       return false;
-   read->pitch = rect.size.width * 4;
+   read->pitch = rect.size.width * bpp;
+   read->scrgb = bpp == 8;
+   read->dims  = VIDEO_SCALE_PACK((unsigned)rect.size.width,
+         (unsigned)rect.size.height);
    RARCH_STRUCT_ASSIGN(read->pixels, RARCH_AUTORELEASE_R(
             [context->device newBufferWithLength:read->pitch * rect.size.height
                                  options:MTLResourceStorageModeShared]));
@@ -3243,11 +3294,15 @@ static bool metal_context_read_begin(metal_context_t *context,
    [bce endEncoding];
    [cb commit];
 
-   rb->handle  = read;
-   rb->wait    = metal_readback_wait;
-   rb->release = metal_readback_release;
-   rb->dims    = VIDEO_SCALE_PACK((unsigned)rect.size.width,
-         (unsigned)rect.size.height);
+   rb->handle   = read;
+   rb->release  = metal_readback_release;
+   rb->dims     = read->dims;
+   rb->wait     = hdr ? NULL : metal_readback_wait;
+#if METAL_HDR_AVAILABLE
+   rb->wait_hdr = hdr ? metal_readback_wait_hdr : NULL;
+#else
+   rb->wait_hdr = NULL;
+#endif
    return true;
 }
 
@@ -3371,7 +3426,7 @@ static void metal_context_record_take(metal_context_t *context)
 /* As it is encoded, without a tonemap: PQ codes of 16 bits, rows from the
  * bottom */
 static bool metal_context_read_viewport_hdr(metal_context_t *context,
-      uint16_t *buffer, float *outMaxCLL, float *outMaxFALL, bool *outIsSCRGB)
+      uint16_t *buffer, struct rpng_hdr_metadata *meta)
 {
    hdr_readback_light_t light = {0};
    id<MTLTexture> texture     = context->back_buffer;
@@ -3413,12 +3468,10 @@ static bool metal_context_read_viewport_hdr(metal_context_t *context,
       RARCH_STRUCT_ASSIGN(context->read_buffer, nil);
    }
 
-   if (outMaxCLL)
-      *outMaxCLL  = light.max;
-   if (outMaxFALL)
-      *outMaxFALL = hdr_readback_average(&light, width, height);
-   if (outIsSCRGB)
-      *outIsSCRGB = scrgb;
+   if (meta && scrgb)
+      hdr_readback_meta_scrgb(meta, &light, width, height);
+   else if (meta)
+      hdr_readback_meta_hdr10(meta, &light, width, height);
    return true;
 }
 #endif /* METAL_HDR_AVAILABLE */
@@ -7988,7 +8041,7 @@ static bool metal_main_view_read_viewport(metal_main_view_t *view,
 }
 
 static bool metal_main_view_read_viewport_begin(metal_main_view_t *view,
-      video_readback_t *rb)
+      video_readback_t *rb, bool hdr)
 {
    bool res;
    bool enabled = view->context->capture_enabled;
@@ -7997,7 +8050,7 @@ static bool metal_main_view_read_viewport_begin(metal_main_view_t *view,
 
    video_driver_cached_frame();
 
-   res = metal_context_read_begin(view->context, rb);
+   res = metal_context_read_begin(view->context, rb, hdr);
 
    if (!enabled)
       metal_context_set_capture_enabled(view->context, NO);
@@ -8009,10 +8062,7 @@ static bool metal_main_view_read_viewport_hdr(metal_main_view_t *view,
       uint16_t *buffer, struct rpng_hdr_metadata *meta)
 {
 #if METAL_HDR_AVAILABLE
-   bool res      = NO;
-   bool isSCRGB  = false;
-   float maxCLL  = 0.0f;
-   float maxFALL = 0.0f;
+   bool res;
    bool enabled  = view->context->capture_enabled;
    if (!buffer)
       return view->context->hdr_enabled;
@@ -8021,43 +8071,11 @@ static bool metal_main_view_read_viewport_hdr(metal_main_view_t *view,
 
    video_driver_cached_frame();
 
-   res = metal_context_read_viewport_hdr(view->context, buffer, &maxCLL, &maxFALL,
-         &isSCRGB);
+   res = metal_context_read_viewport_hdr(view->context, buffer, meta);
 
    if (!enabled)
       metal_context_set_capture_enabled(view->context, NO);
 
-   if (res && meta)
-   {
-      /* Same tagging as the vulkan / dxgi implementations: PQ transfer,
-       * BT.2100 primaries for HDR10 or BT.709 for scRGB, D65 white,
-       * cLLI from the measured levels, mDCV from the configured range. */
-      memset(meta, 0, sizeof(*meta));
-      meta->colour_primaries      = isSCRGB ? 1 : 9;
-      meta->transfer_function     = 16; /* SMPTE ST 2084 (PQ) */
-      meta->matrix_coefficients   = 0;  /* RGB (must be 0 for PNG) */
-      meta->video_full_range_flag = 1;
-      meta->max_cll               = maxCLL;
-      meta->max_fall              = maxFALL;
-      meta->write_mdcv            = 1;
-      if (isSCRGB)
-      {
-         meta->primary_chromaticity[0][0] = 0.640f; meta->primary_chromaticity[0][1] = 0.330f;
-         meta->primary_chromaticity[1][0] = 0.300f; meta->primary_chromaticity[1][1] = 0.600f;
-         meta->primary_chromaticity[2][0] = 0.150f; meta->primary_chromaticity[2][1] = 0.060f;
-      }
-      else
-      {
-         meta->primary_chromaticity[0][0] = 0.708f; meta->primary_chromaticity[0][1] = 0.292f;
-         meta->primary_chromaticity[1][0] = 0.170f; meta->primary_chromaticity[1][1] = 0.797f;
-         meta->primary_chromaticity[2][0] = 0.131f; meta->primary_chromaticity[2][1] = 0.046f;
-      }
-      meta->white_point[0] = 0.3127f; meta->white_point[1] = 0.3290f; /* D65 */
-      /* Same mastering-display defaults the vulkan and d3d12 drivers
-       * use; RetroArch has no per-display luminance query on Metal. */
-      meta->max_luminance  = 1000.0f;
-      meta->min_luminance  = 0.001f;
-   }
    return res;
 #else
    return NO;
@@ -10198,12 +10216,14 @@ static bool metal_read_viewport(void *data, uint8_t *buffer, bool is_idle)
    }
 }
 
-static bool metal_read_viewport_begin(void *data, video_readback_t *rb)
+static bool metal_read_viewport_begin(void *data, video_readback_t *rb,
+      bool hdr)
 {
    @autoreleasepool
    {
       MetalDriver *md = (__bridge MetalDriver *)data;
-      return md && metal_main_view_read_viewport_begin(md.frameView, rb);
+      return md && metal_main_view_read_viewport_begin(md.frameView, rb,
+            hdr);
    }
 }
 

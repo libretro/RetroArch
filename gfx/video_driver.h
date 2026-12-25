@@ -1230,6 +1230,10 @@ typedef struct video_readback
     * B,G,R,X rows from the top, @pitch bytes each. They stay the driver's,
     * and good until release(). NULL when the read failed. */
    const void *(*wait)(void *handle, size_t *pitch);
+   /* Instead of wait() for a frame that is HDR: the same rows as RGB of 16
+    * bits a channel, packed, into @rgb, and what a PNG says of them */
+   bool (*wait_hdr)(void *handle, uint16_t *rgb,
+         struct rpng_hdr_metadata *meta);
    /* Any thread, once, whether or not it was waited for */
    void (*release)(void *handle);
    unsigned dims;                /* VIDEO_SCALE_PACK, of what is visible */
@@ -1596,12 +1600,13 @@ typedef struct video_poke_interface
    /* A screenshot that does not hold up its caller: draws the cached
     * frame, as read_viewport does, and sets the visible part of the
     * viewport on its way into @rb, which waits for it later. The caller
-    * releases it. False when nothing was begun; read_viewport is the way
+    * releases it. With @hdr an HDR frame may come as one (wait_hdr);
+    * without, it is tonemapped. False when nothing was begun; read_viewport is the way
     * then. A driver with this draws in read_viewport and
     * read_viewport_hdr too: a screenshot does not draw ahead of them.
     * Placed last, so drivers using positional initializers leave it
     * NULL. */
-   bool (*read_viewport_begin)(void *data, video_readback_t *rb);
+   bool (*read_viewport_begin)(void *data, video_readback_t *rb, bool hdr);
 } video_poke_interface_t;
 
 /* dims is the frame's size, VIDEO_SCALE_PACK'd; msg is for showing a

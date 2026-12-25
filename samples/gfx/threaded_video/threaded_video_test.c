@@ -17310,6 +17310,7 @@ static uint8_t sblane_px[SBLANE_PITCH * SBLANE_H];
 static uintptr_t sblane_asker;
 static unsigned sblane_begun, sblane_waited, sblane_released, sblane_told;
 static bool sblane_fails, sblane_wait_on_asker, sblane_told_ok;
+static bool sblane_hdr, sblane_hdr_asked;
 
 static const void *sblane_wait(void *handle, size_t *pitch)
 {
@@ -17320,19 +17321,38 @@ static const void *sblane_wait(void *handle, size_t *pitch)
    return sblane_fails ? NULL : handle;
 }
 
+/* Dark above, bright below */
+static bool sblane_wait_hdr(void *handle, uint16_t *rgb,
+      struct rpng_hdr_metadata *meta)
+{
+   unsigned i;
+   size_t pitch;
+   if (!sblane_wait(handle, &pitch))
+      return false;
+   for (i = 0; i < SBLANE_W * SBLANE_H * 3; i++)
+      rgb[i] = i < SBLANE_W * SBLANE_H * 3 / 2 ? 0x1111 : 0xA5C3;
+   memset(meta, 0, sizeof(*meta));
+   meta->colour_primaries      = 9;
+   meta->transfer_function     = 16;
+   meta->video_full_range_flag = 1;
+   return true;
+}
+
 static void sblane_release(void *handle)
 {
    if (handle == sblane_px)
       sblane_released++;
 }
 
-static bool sblane_begin(void *data, video_readback_t *rb)
+static bool sblane_begin(void *data, video_readback_t *rb, bool hdr)
 {
    (void)data;
-   rb->handle  = sblane_px;
-   rb->wait    = sblane_wait;
-   rb->release = sblane_release;
-   rb->dims    = VIDEO_SCALE_PACK(SBLANE_W, SBLANE_H);
+   sblane_hdr_asked = hdr;
+   rb->handle   = sblane_px;
+   rb->wait     = sblane_hdr ? NULL : sblane_wait;
+   rb->wait_hdr = sblane_hdr ? sblane_wait_hdr : NULL;
+   rb->release  = sblane_release;
+   rb->dims     = VIDEO_SCALE_PACK(SBLANE_W, SBLANE_H);
    sblane_begun++;
    return true;
 }
@@ -17347,7 +17367,7 @@ static void sblane_done(retro_task_t *task, void *task_data,
    sblane_told++;
 }
 
-static void screenshot_begin_once(bool fails)
+static void screenshot_begin_once(bool fails, bool hdr)
 {
    char path[256];
    struct texture_image image;
@@ -17355,6 +17375,7 @@ static void screenshot_begin_once(bool fails)
    snprintf(path, sizeof(path), "/tmp/harness_shot_%ld.png", (long)getpid());
    filestream_delete(path);
    sblane_fails = fails;
+   sblane_hdr   = hdr;
    sblane_begun = sblane_waited = sblane_released = sblane_told = 0;
    sblane_wait_on_asker = false;
    CHECK(take_screenshot_notify(NULL, path, false, false, true, true, false,
@@ -17374,6 +17395,7 @@ static void screenshot_begin_once(bool fails)
          asked, sblane_told, sblane_waited,
          sblane_wait_on_asker ? " on the asking thread" : "",
          sblane_released);
+   CHECK(sblane_hdr_asked, "screenshot lane: an HDR frame was not welcome");
    CHECK(sblane_told_ok == !fails, "screenshot lane: said it %s",
          sblane_told_ok ? "worked" : "failed");
    memset(&image, 0, sizeof(image));
@@ -17386,7 +17408,26 @@ static void screenshot_begin_once(bool fails)
    {
       CHECK(image.width == SBLANE_W && image.height == SBLANE_H,
             "screenshot lane: %ux%u", image.width, image.height);
-      if (image.width == SBLANE_W && image.height == SBLANE_H)
+      if (hdr)
+      {
+         /* 16 bits a channel, the right way up */
+         uint8_t head[26] = {0};
+         RFILE *file      = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE);
+         if (file)
+         {
+            filestream_read(file, head, sizeof(head));
+            filestream_close(file);
+         }
+         CHECK(head[24] == 16 && head[25] == 2,
+               "screenshot lane: an HDR frame became %u bits, type %u",
+               head[24], head[25]);
+         CHECK(image.width == SBLANE_W && image.height == SBLANE_H
+               && (image.pixels[0] & 0xff)
+                < (image.pixels[SBLANE_W * SBLANE_H - 1] & 0xff),
+               "screenshot lane: an HDR frame is upside down");
+      }
+      else if (image.width == SBLANE_W && image.height == SBLANE_H)
          for (y = 0; y < SBLANE_H; y++)
             for (x = 0; x < SBLANE_W; x++)
             {
@@ -17425,7 +17466,8 @@ static void screenshot_begin_real(bool threaded)
    if (     (buf = (uint8_t*)malloc((size_t)w * h * 3))
          && video_st->current_video->read_viewport(video_st->data, buf, false))
    {
-      bool begun = video_st->poke->read_viewport_begin(video_st->data, &rb);
+      bool begun = video_st->poke->read_viewport_begin(video_st->data, &rb,
+            false);
       CHECK(begun, "screenshot lane: the driver began no read");
       if (begun)
       {
@@ -17483,8 +17525,10 @@ static void lane_screenshot_begin(void)
    task_queue_set_threaded();
    task_queue_check();
    CHECK(task_queue_is_threaded(), "screenshot lane: tasks have no thread");
-   screenshot_begin_once(false);
-   screenshot_begin_once(true);
+   screenshot_begin_once(false, false);
+   screenshot_begin_once(true, false);
+   screenshot_begin_once(false, true);
+   screenshot_begin_once(true, true);
    if (!saved_tasks)
    {
       task_queue_unset_threaded();

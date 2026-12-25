@@ -3,12 +3,16 @@
 #include <string.h>
 #include <defines/cocoa_defines.h>
 /* DISPLAY_HEADER */
-#define METAL_HDR_AVAILABLE 0
+#define METAL_HDR_AVAILABLE 1
+#include "hdr_readback.h"
 #undef RARCH_WARN
 #define RARCH_WARN(...) ((void)0)
 #undef RARCH_ERR
 #define RARCH_ERR(...) ((void)0)
-enum { MTLPixelFormatBGRA8Unorm = 1 };
+enum { MTLPixelFormatBGRA8Unorm = 1, MTLPixelFormatRGB10A2Unorm,
+   MTLPixelFormatRGBA16Float };
+static NSUInteger format = MTLPixelFormatBGRA8Unorm;
+#define TEXEL (format == MTLPixelFormatRGBA16Float ? 8 : 4)
 typedef struct { NSUInteger x, y, z; } MTLOrigin;
 typedef struct { NSUInteger width, height, depth; } MTLSize;
 typedef struct { MTLOrigin origin; MTLSize size; } MTLRegion;
@@ -28,7 +32,7 @@ static unsigned calls;
 @implementation Texture
 - (NSUInteger)width { return 5; }
 - (NSUInteger)height { return 3; }
-- (NSUInteger)pixelFormat { return MTLPixelFormatBGRA8Unorm; }
+- (NSUInteger)pixelFormat { return format; }
 @end
 
 @protocol MTLBuffer <NSObject>
@@ -101,7 +105,7 @@ static unsigned waits;
 {
    assert(!slice && !level && !at && size.width && size.height && size.depth == 1
          && o.x + size.width <= [t width] && o.y + size.height <= [t height]
-         && stride >= size.width * 4 && image == stride * size.height
+         && stride >= size.width * TEXEL && image == stride * size.height
          && [b length] >= image);
    memset([b contents], 77, [b length]);
    [b retain]; [buffer release];
@@ -118,7 +122,15 @@ static unsigned waits;
    for (NSUInteger y = 0; y < extent.height; y++)
       for (NSUInteger x = 0; x < extent.width; x++)
       {
-         uint8_t *pixel = (uint8_t *)[buffer contents] + pitch * y + x * 4;
+         uint8_t *pixel = (uint8_t *)[buffer contents] + pitch * y + x * TEXEL;
+         if (TEXEL == 8)
+         {
+            /* halves: 1 to 5 across, 1 to 3 down, 0.5 */
+            static const uint16_t half[] = { 0x3C00, 0x4000, 0x4200, 0x4400, 0x4500 };
+            uint16_t rgba[4] = { half[from.x + x], half[from.y + y], 0x3800, 0x3C00 };
+            memcpy(pixel, rgba, 8);
+            continue;
+         }
          pixel[0] = from.x + x + 1;
          pixel[1] = from.y + y + 1;
          pixel[2] = 85 + number;
@@ -145,9 +157,18 @@ typedef struct
    unsigned record_index;
    id<MTLDevice> device;
    id<MTLCommandQueue> command_queue;
-   bool capture_enabled;
+   bool capture_enabled, hdr_enabled;
    struct { unsigned pos, dims; } viewport;
 } metal_context_t;
+static unsigned tonemaps;
+static id<MTLTexture> metal_context_tonemap(metal_context_t *context,
+      id<MTLTexture> texture, id<MTLCommandBuffer> cb)
+{
+   (void)context; (void)cb;
+   tonemaps++;
+   format = MTLPixelFormatBGRA8Unorm;
+   return texture;
+}
 /* SHIPPING_READBACK */
 
 /* What pixel @x,@y of a @w wide viewport at @ox,@oy is, of the 5x3 screen */
@@ -201,11 +222,11 @@ static void check_begin(metal_context_t *ctx, int ox, int oy, int w, int h)
    {
       if (right <= left || bottom <= top)
       {
-         assert(!metal_context_read_begin(ctx, &rb) && !rb.handle && !calls);
+         assert(!metal_context_read_begin(ctx, &rb, true) && !rb.handle && !calls);
          return;
       }
-      assert(metal_context_read_begin(ctx, &rb));
-      assert(metal_context_read_begin(ctx, &second));
+      assert(metal_context_read_begin(ctx, &rb, true));
+      assert(metal_context_read_begin(ctx, &second, true));
    }
    assert(calls == 2 && !waits && !ctx->read_buffer);
    second.release(second.handle); /* never waited for */
@@ -223,17 +244,72 @@ static void check_begin(metal_context_t *ctx, int ox, int oy, int w, int h)
    @autoreleasepool
    {
       none_left = 1;
-      assert(!metal_context_read_begin(ctx, &rb));
+      assert(!metal_context_read_begin(ctx, &rb, true));
       none_left = 0;
       ctx->capture_enabled = false;
-      assert(!metal_context_read_begin(ctx, &rb));
+      assert(!metal_context_read_begin(ctx, &rb, true));
       ctx->capture_enabled = true;
       fails = true;
-      assert(metal_context_read_begin(ctx, &rb));
+      assert(metal_context_read_begin(ctx, &rb, true));
       assert(!rb.wait(rb.handle, &pitch));
       rb.release(rb.handle);
       fails = false;
    }
+}
+
+/* An HDR frame as it is, or tonemapped for who has no use for that */
+static void check_begin_hdr(metal_context_t *ctx, bool scrgb)
+{
+   video_readback_t rb = {0};
+   struct rpng_hdr_metadata meta;
+   uint16_t out[3 * 2 * 3 + 2];
+   size_t pitch;
+   format = scrgb ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGB10A2Unorm;
+   ctx->hdr_enabled   = true;
+   ctx->viewport.pos  = VIDEO_POS_PACK(1, 1);
+   ctx->viewport.dims = VIDEO_SCALE_PACK(3, 2);
+   tonemaps = waits = 0;
+   memset(out, 123, sizeof(out));
+   assert(metal_context_read_begin(ctx, &rb, true));
+   assert(!waits && !tonemaps && !rb.wait && rb.wait_hdr
+         && rb.dims == VIDEO_SCALE_PACK(3, 2));
+   assert(rb.wait_hdr(rb.handle, out + 1, &meta));
+   assert(waits == 1 && meta.colour_primaries == (scrgb ? 1 : 9)
+         && meta.transfer_function == 16 && meta.max_cll > 0.0f);
+   for (unsigned y = 0; y < 2; y++)
+      for (unsigned x = 0; x < 3; x++)
+      {
+         hdr_readback_light_t light = {0};
+         uint16_t expected[3];
+         if (scrgb)
+         {
+            float rgba[4] = { x + 2, y + 2, 0.5f, 1 };
+            hdr_readback_row_float(expected, rgba, 1, &light);
+         }
+         else
+         {
+            uint8_t px[4];
+            uint32_t word;
+            pixel(px, x + 1, y + 1, 0);
+            memcpy(&word, px, 4);
+            hdr_readback_row_pq10(expected, &word, 1, false, &light);
+         }
+         assert(!memcmp(out + 1 + (y * 3 + x) * 3, expected, 6));
+      }
+   assert(out[0] == 0x7b7b && out[1 + 18] == 0x7b7b);
+   rb.release(rb.handle);
+
+   fails = true;
+   assert(metal_context_read_begin(ctx, &rb, true));
+   assert(!rb.wait_hdr(rb.handle, out + 1, &meta));
+   rb.release(rb.handle);
+   fails = false;
+
+   assert(metal_context_read_begin(ctx, &rb, false));
+   assert(tonemaps == 1 && rb.wait && !rb.wait_hdr && rb.wait(rb.handle, &pitch));
+   rb.release(rb.handle);
+   ctx->hdr_enabled = false;
+   format = MTLPixelFormatBGRA8Unorm;
 }
 
 static Frame *drawn(metal_context_t *ctx, unsigned number)
@@ -346,6 +422,8 @@ int main(void)
          check_begin(ctx, views[i][0], views[i][1], views[i][2], views[i][3]);
          check_recording(ctx, views[i][0], views[i][1], views[i][2], views[i][3]);
       }
+      check_begin_hdr(ctx, false);
+      check_begin_hdr(ctx, true);
       {
          uint8_t out[45];
          ctx->viewport.pos  = 0;
