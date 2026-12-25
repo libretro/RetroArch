@@ -17,6 +17,15 @@
  * and a delete as done.  Without a container nothing was checked, so
  * those are failures.
  *
+ * A file iCloud has taken off the device is there all the same: it is
+ * downloaded to be read, and when that cannot be done the request fails.
+ * With destructive sync off, what an upload replaces or a delete removes
+ * is kept as <path>-<yymmdd-hhmmss>.
+ *
+ * Coordinated reads are answered here, in a category too: they move a
+ * file "evicted" by the test back into place, or fail as they do without
+ * a network.
+ *
  * The container is redirected to a temporary directory by overriding
  * URLForUbiquityContainerIdentifier: in a category, so the driver's
  * own code runs unchanged; a nil answer stands for "iCloud
@@ -72,7 +81,17 @@ void RARCH_DBG(const char *fmt, ...)
    va_end(ap);
 }
 
+settings_t *config_get_ptr(void)
+{
+   static settings_t settings;
+   return &settings;
+}
+
 static NSURL *test_container = nil;
+static bool   offline        = false;
+static int    downloads      = 0;
+/* Contents of evicted files, by the name of the file */
+static char   cloud_only[320];
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wobjc-protocol-method-implementation"
@@ -81,6 +100,34 @@ static NSURL *test_container = nil;
 {
    (void)identifier;
    return test_container;
+}
+@end
+
+@implementation NSFileCoordinator (ICloudDriveTest)
+- (void)coordinateReadingItemAtURL:(NSURL *)url
+                           options:(NSFileCoordinatorReadingOptions)options
+                             error:(NSError **)outError
+                        byAccessor:(void (^)(NSURL *newURL))reader
+{
+   NSString *name = [url lastPathComponent];
+   NSString *mark = [[[url path] stringByDeletingLastPathComponent]
+      stringByAppendingPathComponent:[NSString stringWithFormat:@".%@.icloud", name]];
+   (void)options;
+   if (!access([mark fileSystemRepresentation], F_OK))
+   {
+      NSString *held = [[NSString stringWithUTF8String:cloud_only]
+         stringByAppendingPathComponent:name];
+      if (offline)
+      {
+         if (outError)
+            *outError = [NSError errorWithDomain:@"FakeICloud" code:1 userInfo:nil];
+         return;
+      }
+      downloads++;
+      rename([held fileSystemRepresentation], [[url path] fileSystemRepresentation]);
+      unlink([mark fileSystemRepresentation]);
+   }
+   reader(url);
 }
 @end
 #pragma clang diagnostic pop
@@ -202,7 +249,9 @@ static void test_read_unwritable_local(void)
 {
    report_t r = {0};
    char local[320];
-   path_in(local, sizeof(local), root, "no/such/dir/local_a.srm");
+   path_in(local, sizeof(local), root, "a_file");
+   write_file(local, "not a directory");
+   path_in(local, sizeof(local), root, "a_file/local_a.srm");
 
    icloud_drive_read("saves/a.srm", local, on_report, &r);
    wait_reports(&r);
@@ -308,6 +357,187 @@ static void test_no_container(void)
    filestream_close(rfile);
 }
 
+/* ---- kept copies ---- */
+
+static void cloud_put(const char *rel, const char *text)
+{
+   char path[400];
+   path_in(path, sizeof(path), docs, rel);
+   write_file(path, text);
+}
+
+static bool cloud_is(const char *rel, const char *text)
+{
+   char path[400];
+   path_in(path, sizeof(path), docs, rel);
+   return file_is(path, text);
+}
+
+/* As iCloud frees the space of saves/<name> */
+static void evict(const char *name)
+{
+   char from[700], to[700];
+   snprintf(from, sizeof(from), "%s/saves/%s", docs, name);
+   snprintf(to, sizeof(to), "%s/%s", cloud_only, name);
+   rename(from, to);
+   snprintf(to, sizeof(to), "%s/saves/.%s.icloud", docs, name);
+   write_file(to, "placeholder");
+}
+
+/* Files in saves/ named <name>-yymmdd-hhmmss, with -2 and on behind it,
+ * and how many of them hold @text; everything else that is not <name>
+ * is counted in @strays. */
+static unsigned kept(const char *name, const char *text, unsigned *holding,
+      unsigned *strays)
+{
+   unsigned n = 0;
+   size_t   len = strlen(name);
+   NSString *dir = [NSString stringWithFormat:@"%s/saves", docs];
+   *holding = *strays = 0;
+   for (NSString *f in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:NULL])
+   {
+      const char *s = [f UTF8String];
+      char        rel[400];
+      if (!strcmp(s, name))
+         continue;
+      if (strncmp(s, name, len) || s[len] != '-' || strlen(s) < len + 14 || s[len + 7] != '-')
+      {
+         (*strays)++;
+         continue;
+      }
+      n++;
+      snprintf(rel, sizeof(rel), "saves/%s", s);
+      *holding += cloud_is(rel, text);
+   }
+   return n;
+}
+
+static void fresh_saves(bool destructive)
+{
+   char cmd[1200];
+   config_get_ptr()->bools.cloud_sync_destructive = destructive;
+   snprintf(cloud_only, sizeof(cloud_only), "%s/evicted", root);
+   snprintf(cmd, sizeof(cmd), "rm -rf '%s/saves' '%s' && mkdir -p '%s/saves' '%s'",
+         docs, cloud_only, docs, cloud_only);
+   system(cmd);
+   offline   = false;
+   downloads = 0;
+}
+
+static void upload(const char *what, const char *rel, const char *text, bool success)
+{
+   report_t r = {0};
+   char     local[320];
+   RFILE   *rfile;
+   path_in(local, sizeof(local), root, "upload.srm");
+   write_file(local, text);
+   rfile = filestream_open(local, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   icloud_drive_update(rel, rfile, on_report, &r);
+   wait_reports(&r);
+   check_once(what, &r, success);
+   filestream_close(rfile);
+}
+
+static void delete_it(const char *what, const char *rel, bool success)
+{
+   report_t r = {0};
+   icloud_drive_delete(rel, on_report, &r);
+   wait_reports(&r);
+   check_once(what, &r, success);
+}
+
+static void test_kept_copies(void)
+{
+   unsigned n, holding, strays;
+
+   fresh_saves(false);
+   cloud_put("saves/a.srm", "one");
+   upload("upload keeping", "saves/a.srm", "two", true);
+   n = kept("a.srm", "one", &holding, &strays);
+   CHECK(cloud_is("saves/a.srm", "two") && n == 1 && holding == 1 && !strays,
+         "an upload must keep what it replaces: %u kept, %u of them it, %u strays", n, holding, strays);
+   upload("upload keeping, again", "saves/a.srm", "three", true);
+   n = kept("a.srm", "two", &holding, &strays);
+   CHECK(cloud_is("saves/a.srm", "three") && n == 2 && holding == 1 && !strays,
+         "a second upload must keep both: %u kept", n);
+   delete_it("delete keeping", "saves/a.srm", true);
+   n = kept("a.srm", "three", &holding, &strays);
+   CHECK(!cloud_is("saves/a.srm", "three") && n == 3 && holding == 1 && !strays,
+         "a delete must keep what it removes: %u kept", n);
+
+   fresh_saves(false);
+   upload("upload of a new file", "saves/a.srm", "one", true);
+   CHECK(cloud_is("saves/a.srm", "one") && !kept("a.srm", "", &holding, &strays) && !strays,
+         "a new file has nothing to keep");
+
+   fresh_saves(true);
+   cloud_put("saves/a.srm", "one");
+   upload("destructive upload", "saves/a.srm", "two", true);
+   CHECK(cloud_is("saves/a.srm", "two") && !kept("a.srm", "", &holding, &strays) && !strays,
+         "a destructive upload keeps nothing");
+   delete_it("destructive delete", "saves/a.srm", true);
+   CHECK(!cloud_is("saves/a.srm", "two") && !kept("a.srm", "", &holding, &strays) && !strays,
+         "a destructive delete keeps nothing");
+
+   fresh_saves(false);
+   cloud_put(CLOUD_SYNC_SERVER_MANIFEST, "[1]");
+   upload("manifest", CLOUD_SYNC_SERVER_MANIFEST, "[2]", true);
+   CHECK(cloud_is(CLOUD_SYNC_SERVER_MANIFEST, "[2]")
+         && [[[NSFileManager defaultManager] contentsOfDirectoryAtPath:
+               [NSString stringWithUTF8String:docs] error:NULL] count] == 2,
+         "the server manifest is replaced, not kept");
+}
+
+static void test_evicted(void)
+{
+   report_t r;
+   unsigned n, holding, strays;
+   char     local[320];
+   path_in(local, sizeof(local), root, "local_ev.srm");
+
+   fresh_saves(false);
+   cloud_put("saves/a.srm", "in the cloud");
+   evict("a.srm");
+   offline = true;
+   memset(&r, 0, sizeof(r));
+   icloud_drive_read("saves/a.srm", local, on_report, &r);
+   wait_reports(&r);
+   check_once("read, evicted, no network", &r, false);
+   CHECK(!r.file, "nothing to hand back");
+   upload("upload over an evicted file, no network", "saves/a.srm", "new", false);
+   delete_it("delete of an evicted file, no network", "saves/a.srm", false);
+   CHECK(!downloads, "nothing can have been downloaded");
+
+   offline = false;
+   memset(&r, 0, sizeof(r));
+   icloud_drive_read("saves/a.srm", local, on_report, &r);
+   wait_reports(&r);
+   check_once("read, evicted", &r, true);
+   CHECK(r.file && rfile_is(r.file, "in the cloud") && downloads == 1,
+         "an evicted file must be downloaded and read");
+   if (r.file)
+      filestream_close(r.file);
+
+   evict("a.srm");
+   upload("upload over an evicted file", "saves/a.srm", "new", true);
+   n = kept("a.srm", "in the cloud", &holding, &strays);
+   CHECK(cloud_is("saves/a.srm", "new") && n == 1 && holding == 1 && !strays,
+         "the evicted file must be kept: %u kept, %u it, %u strays", n, holding, strays);
+
+   evict("a.srm");
+   delete_it("delete of an evicted file", "saves/a.srm", true);
+   n = kept("a.srm", "new", &holding, &strays);
+   CHECK(n == 2 && holding == 1 && !strays,
+         "the evicted file must be kept and gone: %u kept, %u strays", n, strays);
+
+   fresh_saves(true);
+   cloud_put("saves/a.srm", "in the cloud");
+   evict("a.srm");
+   delete_it("destructive delete of an evicted file", "saves/a.srm", true);
+   CHECK(!kept("a.srm", "", &holding, &strays) && !strays && !downloads,
+         "its placeholder must go, with nothing downloaded");
+}
+
 int main(void)
 {
    @autoreleasepool
@@ -339,6 +569,8 @@ int main(void)
       test_update_unreadable_local();
       test_delete();
       test_no_container();
+      test_kept_copies();
+      test_evicted();
 
       system(cmd);
    }

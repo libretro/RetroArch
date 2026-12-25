@@ -16,6 +16,8 @@
 
 #include <time.h>
 
+#include <streams/file_stream.h>
+
 #include "../cloud_sync_driver.h"
 #include "../../configuration.h"
 #include "../../verbosity.h"
@@ -37,7 +39,31 @@ static bool icloud_sync_end(cloud_sync_complete_handler_t cb, void *user_data)
    return true;
 }
 
-static CKRecord *icloud_remove_duplicates(NSArray<CKRecord *> *results)
+/* Read on the main thread, as the request is made */
+static bool icloud_ck_wants_backup(const char *path)
+{
+   settings_t *settings = config_get_ptr();
+   return settings
+       && !settings->bools.cloud_sync_destructive
+       && strcmp(path, CLOUD_SYNC_SERVER_MANIFEST) != 0;
+}
+
+static NSString *icloud_ck_backup_path(const char *path)
+{
+   char      ts[32];
+   time_t    now = time(NULL);
+   struct tm tm_;
+
+   localtime_r(&now, &tm_);
+   strftime(ts, sizeof(ts), "-%y%m%d-%H%M%S", &tm_);
+   return [NSString stringWithFormat:@"%s%s", path, ts];
+}
+
+/* The newest of the records for @path; two devices that made one at the
+ * same time leave two. With @keep the others are backups from here on,
+ * else they go. */
+static CKRecord *icloud_remove_duplicates(NSArray<CKRecord *> *results,
+      const char *path, bool keep)
 {
    if (!results || ![results count])
       return nil;
@@ -53,7 +79,16 @@ static CKRecord *icloud_remove_duplicates(NSArray<CKRecord *> *results)
          toDelete = newest;
          newest = rec;
       }
-      if (toDelete)
+      if (toDelete && keep)
+      {
+         toDelete[@"path"] = icloud_ck_backup_path(path);
+         [CKContainer.defaultContainer.privateCloudDatabase saveRecord:toDelete
+                                                     completionHandler:^(CKRecord * _Nullable saved, NSError * _Nullable error) {
+            RARCH_DBG("[iCloud] keeping a duplicate as %s %s\n",
+                  [(NSString *)toDelete[@"path"] UTF8String], error == nil ? "succeeded" : "failed");
+         }];
+      }
+      else if (toDelete)
       {
          [CKContainer.defaultContainer.privateCloudDatabase deleteRecordWithID:toDelete.recordID
                                                              completionHandler:^(CKRecordID * _Nullable recordID, NSError * _Nullable error) {
@@ -65,7 +100,7 @@ static CKRecord *icloud_remove_duplicates(NSArray<CKRecord *> *results)
    return newest;
 }
 
-static void icloud_query_path(const char *path, void(^cb)(CKRecord * results, NSError * error))
+static void icloud_query_path(const char *path, bool keep, void(^cb)(CKRecord * results, NSError * error))
 {
    NSPredicate *pred = [NSComparisonPredicate
                         predicateWithLeftExpression:[NSExpression expressionForKeyPath:@"path"]
@@ -87,7 +122,7 @@ static void icloud_query_path(const char *path, void(^cb)(CKRecord * results, NS
       else
       {
          RARCH_DBG("[iCloud] found %lu results looking for %s\n", (unsigned long)[results count], path);
-         cb(icloud_remove_duplicates(results), nil);
+         cb(icloud_remove_duplicates(results, path, keep), nil);
       }
    }];
 }
@@ -104,67 +139,45 @@ static void icloud_query_path(const char *path, void(^cb)(CKRecord * results, NS
  * saves a record under that name holding the old data.  The server
  * manifest is rewritten every sync and is not kept. */
 
-static bool icloud_ck_wants_backup(const char *path)
+/* Copies @record's file to @file, in the system, and reports it. False,
+ * with nothing reported, when it has none that can be read or @file
+ * cannot be written. */
+static bool icloud_ck_read_done(CKRecord *record, const char *path, const char *file,
+      cloud_sync_complete_handler_t cb, void *user_data)
 {
-   settings_t *settings = config_get_ptr();
-   return settings
-       && !settings->bools.cloud_sync_destructive
-       && strcmp(path, CLOUD_SYNC_SERVER_MANIFEST) != 0;
-}
+   CKAsset *asset = record[@"data"];
+   RFILE   *rfile;
 
-static NSString *icloud_ck_backup_path(const char *path)
-{
-   char      ts[32];
-   time_t    now = time(NULL);
-   struct tm tm_;
-
-   localtime_r(&now, &tm_);
-   strftime(ts, sizeof(ts), "-%y%m%d-%H%M%S", &tm_);
-   return [NSString stringWithFormat:@"%s%s", path, ts];
+   if (     !asset.fileURL
+         || filestream_copy([[asset.fileURL path] fileSystemRepresentation], file) != 0
+         || !(rfile = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ,
+               RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK)))
+      return false;
+   RARCH_DBG("[iCloud] successfully fetched %s\n", path);
+   cb(user_data, path, true, rfile);
+   return true;
 }
 
 static bool icloud_read(const char *p, const char *f, cloud_sync_complete_handler_t cb, void *user_data)
 {
    char *path = strdup(p);
    char *file = strdup(f);
-   icloud_query_path(path, ^(CKRecord *result, NSError *error) {
-      if (result)
+   icloud_query_path(path, icloud_ck_wants_backup(p), ^(CKRecord *result, NSError *error) {
+      /* The query's record comes with its file */
+      if (result && icloud_ck_read_done(result, path, file, cb, user_data))
+      {
+         free(path);
+         free(file);
+      }
+      else if (result)
       {
          [CKContainer.defaultContainer.privateCloudDatabase fetchRecordWithID:result.recordID
                                                             completionHandler:^(CKRecord * _Nullable fetchedRecord, NSError * _Nullable error) {
-            RFILE *rfile = NULL;
-            bool   ok    = false;
-
-            if (error)
-               RARCH_DBG("[iCloud] failed to fetch record for %s\n", path);
-            else
+            if (error || !icloud_ck_read_done(fetchedRecord, path, file, cb, user_data))
             {
-               CKAsset *asset = fetchedRecord[@"data"];
-               NSData  *data  = asset.fileURL
-                  ? [NSData dataWithContentsOfURL:asset.fileURL] : nil;
-
-               if (!data)
-                  RARCH_DBG("[iCloud] record for %s has no readable data\n", path);
-               else if (!(rfile = filestream_open(file,
-                           RETRO_VFS_FILE_ACCESS_READ_WRITE,
-                           RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK)))
-                  RARCH_DBG("[iCloud] could not open %s for writing\n", file);
-               else if (filestream_write(rfile, [data bytes], [data length])
-                     != (int64_t)[data length])
-               {
-                  RARCH_DBG("[iCloud] could not write %s\n", file);
-                  filestream_close(rfile);
-                  rfile = NULL;
-               }
-               else
-               {
-                  RARCH_DBG("[iCloud] successfully fetched %s, size %lu\n",
-                        path, (unsigned long)[data length]);
-                  filestream_seek(rfile, 0, SEEK_SET);
-                  ok = true;
-               }
+               RARCH_WARN("[iCloud] failed to fetch the data of %s\n", path);
+               cb(user_data, path, false, NULL);
             }
-            cb(user_data, path, ok, rfile);
             free(path);
             free(file);
          }];
@@ -182,7 +195,8 @@ static bool icloud_read(const char *p, const char *f, cloud_sync_complete_handle
 static bool icloud_update(const char *p, RFILE *rfile, cloud_sync_complete_handler_t cb, void *user_data)
 {
    char *path = strdup(p);
-   icloud_query_path(path, ^(CKRecord *record, NSError *error) {
+   bool  keep = icloud_ck_wants_backup(p);
+   icloud_query_path(path, keep, ^(CKRecord *record, NSError *error) {
       CKDatabase *db       = CKContainer.defaultContainer.privateCloudDatabase;
       bool        update   = (record != nil);
       CKAsset    *old_data = record ? record[@"data"] : nil;
@@ -217,7 +231,7 @@ static bool icloud_update(const char *p, RFILE *rfile, cloud_sync_complete_handl
          }];
       };
 
-      if (update && icloud_ck_wants_backup(path))
+      if (update && keep)
       {
          CKRecord *backup;
 
@@ -279,11 +293,10 @@ static bool icloud_delete(const char *p, cloud_sync_complete_handler_t cb, void 
       RARCH_DBG("[iCloud] %s %lu records for %s\n", keep ? "keeping" : "deleting",
             (unsigned long)[results count], [path UTF8String]);
       group       = dispatch_group_create();
-      backup_path = keep ? icloud_ck_backup_path(p) : nil;
+      backup_path = keep ? icloud_ck_backup_path([path UTF8String]) : nil;
 
-      /* Report once every record has been dealt with, and report what
-       * happened to them: the old code reported success before the
-       * deletes had even been sent, and whatever became of them. */
+      /* Report once every record has been dealt with, and what
+       * happened to them. */
       for (CKRecord *record in results)
       {
          dispatch_group_enter(group);

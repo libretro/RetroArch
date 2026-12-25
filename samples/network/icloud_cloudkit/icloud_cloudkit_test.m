@@ -17,6 +17,10 @@
  *   record under that name holding the old data - and not replace
  *   anything if that backup fails.  Destructive sync and the server
  *   manifest skip the backup.
+ * - Of two records for one path the newest is used, and the other is
+ *   kept as a backup, or deleted, by the same rule.
+ * - A read takes the file the lookup came with, and only fetches the
+ *   record again when it came without.
  * - Every request reports exactly once.
  *
  * CloudKit is replaced by an in-memory database: +[CKContainer
@@ -348,7 +352,9 @@ static void test_reads(void)
    CKRecord *rec;
 
    snprintf(local, sizeof(local), "%s/local", store_dir);
-   snprintf(bad, sizeof(bad), "%s/no/such/dir/local", store_dir);
+   snprintf(bad, sizeof(bad), "%s/a_file", store_dir);
+   write_text(bad, "not a directory");
+   snprintf(bad, sizeof(bad), "%s/a_file/local", store_dir);
 
    fresh_db();
    server_put("saves/a.srm", "cloud-copy");
@@ -500,7 +506,13 @@ static void test_deletes(void)
    config_get_ptr()->bools.cloud_sync_destructive = false;
    server_put("saves/a.srm", "OLD");
    memset(&r, 0, sizeof(r));
-   icloud_delete("saves/a.srm", on_report, &r);
+   {
+      /* The caller's path is gone once the call returns */
+      char *path = strdup("saves/a.srm");
+      icloud_delete(path, on_report, &r);
+      memset(path, '#', strlen(path));
+      free(path);
+   }
    wait_reports(&r);
    check_once("non-destructive delete", &r, true);
    CHECK(!records_at("saves/a.srm", &rec)
@@ -531,6 +543,61 @@ static void test_deletes(void)
    check_once("delete of a missing file", &r, true);
 }
 
+static void test_duplicates(void)
+{
+   static const struct { const char *path; bool destructive, keep; } c[] = {
+      { "saves/a.srm", false, true }, { "saves/a.srm", true, false },
+      { CLOUD_SYNC_SERVER_MANIFEST, false, false } };
+   unsigned i;
+
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      report_t  r = {0};
+      char      local[320];
+      CKRecord *rec, *bak;
+      unsigned  here, kept;
+
+      snprintf(local, sizeof(local), "%s/local", store_dir);
+      fresh_db();
+      config_get_ptr()->bools.cloud_sync_destructive = c[i].destructive;
+      server_put(c[i].path, "ONE");
+      server_put(c[i].path, "TWO");
+      icloud_read(c[i].path, local, on_report, &r);
+      wait_reports(&r);
+      check_once("read with a duplicate", &r, true);
+      if (r.file)
+         filestream_close(r.file);
+      here = records_at(c[i].path, &rec);
+      kept = backups_of(c[i].path, &bak);
+      CHECK(here == 1 && kept == (c[i].keep ? 1u : 0u)
+            && [db().records count] == here + kept,
+            "%s, destructive %d: %u left, %u kept", c[i].path, c[i].destructive, here, kept);
+      if (c[i].keep && rec && bak)
+         CHECK(![text_of(rec) isEqualToString:text_of(bak)], "both contents must be there");
+   }
+}
+
+/* The lookup brings the file along */
+static void test_read_without_fetch(void)
+{
+   report_t r = {0};
+   char     local[320], buf[64] = {0};
+
+   snprintf(local, sizeof(local), "%s/local", store_dir);
+   fresh_db();
+   server_put("saves/a.srm", "cloud-copy");
+   db().failFetch = YES;
+   icloud_read("saves/a.srm", local, on_report, &r);
+   wait_reports(&r);
+   check_once("read, record not fetched again", &r, true);
+   if (r.file)
+   {
+      filestream_read(r.file, buf, sizeof(buf) - 1);
+      filestream_close(r.file);
+   }
+   CHECK(!strcmp(buf, "cloud-copy"), "read: got \"%s\"", buf);
+}
+
 int main(void)
 {
    @autoreleasepool
@@ -547,6 +614,8 @@ int main(void)
       test_upload_no_backup();
       test_upload_failures();
       test_deletes();
+      test_duplicates();
+      test_read_without_fetch();
 
       snprintf(cmd, sizeof(cmd), "rm -rf '%s'", store_dir);
       system(cmd);
