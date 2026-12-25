@@ -249,6 +249,37 @@ static const struct pad_control pad_mini[] = {
    { "r", "button_c/14695cff/ffffffff/4", 120, -264, 75, 75 }
 };
 
+static const struct pad_control pad_neogeo[] = {
+   { "b", "button_a/c62b35ff/ffffffff/4", 508, 116, 72, 72 },
+   { "a", "button_b/eabc24ff/252525ff/4", 388, 13, 72, 72 },
+   { "y", "button_c/238454ff/ffffffff/4", 240, -38, 72, 72 },
+   { "x", "button_d/2766bdff/ffffffff/4", 88, -38, 72, 72 }
+};
+
+static const struct pad_control pad_pcfx[] = {
+   { "y", "button_iii", 400, 137, 71, 71 },
+   { "b", "button_ii", 254, 63, 71, 71 },
+   { "a", "button_i", 100, 21, 71, 71 },
+   { "x", "button_iv", 452, -16, 71, 71 },
+   { "l", "button_v", 306, -90, 71, 71 },
+   { "r", "button_vi", 152, -132, 71, 71 }
+};
+
+static const struct pad_control pad_3do[] = {
+   { "y", "button_a/292929ff/ffd063ff/4", 443, 83, 83, 83 },
+   { "b", "button_b/292929ff/ffd063ff/4", 283, -3, 83, 83 },
+   { "a", "button_c/292929ff/ffd063ff/4", 108, -52, 83, 83 },
+   { "l", "button_l", -209, -305, 127, 60 },
+   { "r", "button_r", 209, -305, 127, 60 }
+};
+
+static const struct pad_control pad_gp32[] = {
+   { "b", "button_b/e1e6ebff/273648ff/4", 305, 66, 94, 94 },
+   { "a", "button_a/e1e6ebff/273648ff/4", 118, -64, 94, 94 },
+   { "l", "button_l/33465aff/ffffffff/4", -209, -302, 130, 61 },
+   { "r", "button_r/33465aff/ffffffff/4", 209, -302, 130, 61 }
+};
+
 #define PAD_DUAL_EXTRAS \
    { "l", "button_l1", -280, -300, 75, 58 }, \
    { "r", "button_r1", 280, -300, 75, 58 }, \
@@ -390,7 +421,11 @@ const struct overlay_builtin_pad overlay_builtin_pads[] = {
    BUILTIN_PAD("vectrex", "Vectrex", "Vectrex", pad_menu, pad_vectrex, 0),
    BUILTIN_PAD("wswan", "WonderSwan / Color", "WonderSwan", pad_start, pad_ws, 0),
    BUILTIN_PAD("virtual-boy", "Virtual Boy", "Virtual-Boy", pad_center, pad_vb, 0),
-   BUILTIN_PAD("pokemini", "Pokemon Mini", "Pokemon-Mini", pad_mini_center, pad_mini, 0)
+   BUILTIN_PAD("pokemini", "Pokemon Mini", "Pokemon-Mini", pad_mini_center, pad_mini, 0),
+   BUILTIN_PAD("neogeo", "Neo Geo / CD", "Neo-Geo", pad_center, pad_neogeo, 0),
+   BUILTIN_PAD("pcfx", "PC-FX", "PC-FX", pad_center, pad_pcfx, 0),
+   BUILTIN_PAD("3do", "3DO", "3DO", pad_center, pad_3do, 0),
+   BUILTIN_PAD("gp32", "GamePark GP32", "GP32", pad_center, pad_gp32, 0)
 };
 #undef BUILTIN_PAD
 
@@ -453,7 +488,12 @@ static const struct pad_system pad_systems[] = {
    { "Bandai - WonderSwan", "builtin:wswan", "ws" },
    { "Bandai - WonderSwan Color", "builtin:wswan", "wsc" },
    { "Nintendo - Virtual Boy", "builtin:virtual-boy", "vb|vboy" },
-   { "Nintendo - Pokemon Mini", "builtin:pokemini", "min" }
+   { "Nintendo - Pokemon Mini", "builtin:pokemini", "min" },
+   { "SNK - Neo Geo", "builtin:neogeo", "" },
+   { "SNK - Neo Geo CD", "builtin:neogeo", "" },
+   { "NEC - PC-FX", "builtin:pcfx", "" },
+   { "The 3DO Company - 3DO", "builtin:3do", "" },
+   { "GamePark - GP32", "builtin:gp32", "gxb|fxe" }
 };
 
 static const struct pad_system *pad_system_find(const char *name, size_t len)

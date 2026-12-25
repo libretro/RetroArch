@@ -135,6 +135,7 @@ static const char *const primitives[] = {
    "button_cross", "button_circle", "button_1", "button_2", "button_l", "button_r",
    "button_i", "button_ii", "button_c_up", "button_c_down",
    "button_c_left", "button_c_right", "button_screens", "button_iii", "button_iv",
+   "button_v", "button_vi", "button_d",
    "label_SELECT", "label_RESET", "label_PAUSE", "label_TV_UP", "label_TV_DOWN",
    "label_LEFT_UP", "label_LEFT_DOWN", "label_RIGHT_UP", "label_RIGHT_DOWN", "label_FIRE", "label_BOOST", "label_TRIG",
    "label_X1", "label_X2", "label_X3", "label_X4",
@@ -407,6 +408,14 @@ static void overlay_art_button_mark(const char *kind, uint32_t *pixels,
    static const uint8_t roman_four[] = {
       4, 14,16, 20,16, 20,48, 14,48,
       7, 24,16, 30,16, 38,39, 46,16, 52,16, 41,48, 35,48, 0 };
+   static const uint8_t roman_five[] = {
+      7, 17,16, 24,16, 32,39, 40,16, 47,16, 35,48, 29,48, 0 };
+   static const uint8_t roman_six[] = {
+      7, 12,16, 18,16, 26,39, 34,16, 40,16, 29,48, 23,48,
+      4, 44,16, 50,16, 50,48, 44,48, 0 };
+   static const uint8_t d[] = {
+      8, 20,16, 32,16, 40,19, 45,26, 45,38, 40,45, 32,48, 20,48,
+      8, 26,21, 32,21, 37,24, 39,29, 39,35, 37,40, 32,43, 26,43, 0 };
    static const uint8_t one[] = {
       11, 21,23, 31,16, 36,16, 36,43, 44,43, 44,48, 21,48, 21,43,
       30,43, 30,23, 24,27, 0 };
@@ -437,6 +446,9 @@ static void overlay_art_button_mark(const char *kind, uint32_t *pixels,
          !strcmp(kind, "button_ii") ? roman_two :
          !strcmp(kind, "button_iii") ? roman_three :
          !strcmp(kind, "button_iv") ? roman_four :
+         !strcmp(kind, "button_v") ? roman_five :
+         !strcmp(kind, "button_vi") ? roman_six :
+         !strcmp(kind, "button_d") ? d :
          !strcmp(kind, "button_1") ? one :
          !strcmp(kind, "button_2") ? two :
          !strcmp(kind, "button_l") ? left :

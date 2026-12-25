@@ -969,6 +969,32 @@ bool overlay_editor_test(const char *dir)
          REQUIRE(overlay_editor_count() == 5 + overlay_builtin_pads[pad].center_count +
                overlay_builtin_pads[pad].face_count +
                2 * overlay_builtin_pads[pad].sticks);
+         {
+            static const struct {
+               const char *path;
+               const char *binds;
+               const char *shapes[6];
+            } layouts[] = {
+               { "builtin:neogeo", "bayx", {"button_a", "button_b", "button_c", "button_d"} },
+               { "builtin:pcfx", "ybaxlr", {"button_iii", "button_ii", "button_i",
+                     "button_iv", "button_v", "button_vi"} },
+               { "builtin:3do", "ybalr", {"button_a", "button_b", "button_c", "button_l", "button_r"} },
+               { "builtin:gp32", "balr", {"button_b", "button_a", "button_l", "button_r"} }
+            };
+            unsigned j;
+            for (j = 0; j < ARRAY_SIZE(layouts); j++)
+               if (!strcmp(overlay_builtin_pads[pad].path, layouts[j].path))
+               {
+                  unsigned k;
+                  for (k = 0; layouts[j].binds[k]; k++)
+                  {
+                     const char *bind = overlay_editor_value(8 + k, OVERLAY_EDIT_BINDING, value, sizeof(value));
+                     REQUIRE(bind[0] == layouts[j].binds[k] && !bind[1]);
+                     REQUIRE(!strcmp(overlay_editor_value(8 + k, OVERLAY_EDIT_SHAPE,
+                                 value, sizeof(value)), layouts[j].shapes[k]));
+                  }
+               }
+         }
          if (!strcmp(overlay_builtin_pads[pad].path, "builtin:wswan") ||
                !strcmp(overlay_builtin_pads[pad].path, "builtin:virtual-boy"))
          {

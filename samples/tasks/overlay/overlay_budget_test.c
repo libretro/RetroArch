@@ -1114,6 +1114,11 @@ static void lane_preferred_gamepad(void)
       { NULL, "Bandai - WonderSwan|Bandai - WonderSwan Color", "zip", "builtin:wswan" },
       { NULL, "Nintendo - Virtual Boy", "vb", "builtin:virtual-boy" },
       { "Nintendo - Pokemon Mini.lpl", NULL, "min", "builtin:pokemini" },
+      { "SNK - Neo Geo.lpl", "FBNeo - Arcade Games", "zip", "builtin:neogeo" },
+      { NULL, "SNK - Neo Geo CD", "chd", "builtin:neogeo" },
+      { NULL, "NEC - PC-FX", "cue", "builtin:pcfx" },
+      { NULL, "The 3DO Company - 3DO", "iso", "builtin:3do" },
+      { NULL, "GamePark - GP32", "fxe", "builtin:gp32" },
       { NULL, NULL, NULL, OVERLAY_V2_BUILTIN_PATH }
    };
    unsigned i;
@@ -1234,7 +1239,7 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24};
       unsigned pad;
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
       {
