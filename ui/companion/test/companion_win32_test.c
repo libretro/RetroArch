@@ -82,21 +82,21 @@ extern void companion_test_teardown_fixtures(const char *root);
  * links with --wrap for these, so the driver's (and the core's) calls
  * come here. Each fails the first call matching once armed, then
  * disarms. */
-void *__real_realloc(void *ptr, size_t size);
+void *__real_malloc(size_t size);
 void *__real_calloc(size_t nmemb, size_t size);
-static size_t fail_realloc_size; /* a growth to this many bytes */
+static size_t fail_malloc_size; /* the multi-select path allocation */
 static size_t fail_calloc_nmemb, fail_calloc_size;
 static int    failed_allocs;
 
-void *__wrap_realloc(void *ptr, size_t size)
+void *__wrap_malloc(size_t size)
 {
-   if (fail_realloc_size && ptr && size == fail_realloc_size)
+   if (fail_malloc_size && size == fail_malloc_size)
    {
-      fail_realloc_size = 0;
+      fail_malloc_size = 0;
       failed_allocs++;
       return NULL;
    }
-   return __real_realloc(ptr, size);
+   return __real_malloc(size);
 }
 
 void *__wrap_calloc(size_t nmemb, size_t size)
@@ -1072,8 +1072,8 @@ int main(void)
          send_command(h3, IDM_CW_VIEW_LIST);
          pump(d3, 200);
 
-         /* Add Files, nine files: the path list grows from 8 to 16,
-          * and that growth fails. The eight gathered are added. */
+         /* The picker reserves one table and all nine joined paths
+          * together. Failure must leave the playlist unchanged. */
          GetCurrentDirectoryA(sizeof(cwd), cwd);
          snprintf(dir, sizeof(dir), "%s\\add_a", root);
          add_files_make(dir, "add_a", 9, names, sizeof(names));
@@ -1082,14 +1082,16 @@ int main(void)
          add_files_names   = names;
          add_files_owner   = h3;
          failed_allocs     = 0;
-         fail_realloc_size = 16 * sizeof(char*);
+         /* Use the absolute directory returned by the dialog. */
+         fail_malloc_size = 9 * (sizeof(const char*) +
+               GetCurrentDirectoryA(sizeof(dir), dir) + strlen("add_a00.nes") + 2);
          SetTimer(NULL, 0, 50, add_files_answer);
          send_command(h3, IDM_CW_ADD_FILES);
-         fail_realloc_size = 0;
+         fail_malloc_size = 0;
          pump(d3, 600);
          CHECK(failed_allocs == 1
-               && companion_core_entry_count(p3->core) == before + 8,
-               "Add Files of 9 with the list's growth failing adds 8 "
+               && companion_core_entry_count(p3->core) == before,
+               "Add Files of 9 with path allocation failing adds none "
                "(%d failed, %u entries, was %u)", failed_allocs,
                (unsigned)companion_core_entry_count(p3->core), (unsigned)before);
 

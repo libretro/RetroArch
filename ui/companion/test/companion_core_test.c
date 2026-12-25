@@ -42,6 +42,7 @@
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <windows.h>
+#include <shellapi.h>
 #include <sys/utime.h>
 #else
 #include <utime.h>
@@ -280,9 +281,21 @@ void companion_test_teardown_fixtures(const char *r)
 
 static void teardown(void)
 {
+#ifdef _WIN32
+   /* SHFileOperation needs an absolute, double-NUL-terminated list. */
+   char path[sizeof(root) + 4] = {0};
+   SHFILEOPSTRUCTA op = {0};
+   DWORD len = GetFullPathNameA(root, sizeof(path) - 1, path, NULL);
+   op.wFunc = FO_DELETE;
+   op.pFrom = path;
+   op.fFlags = FOF_NO_UI;
+   if (!len || len >= sizeof(path) - 1 || SHFileOperationA(&op)
+         || op.fAnyOperationsAborted)
+#else
    char cmd[600];
    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", root);
    if (system(cmd) != 0)
+#endif
       printf("(could not remove %s)\n", root);
 }
 
