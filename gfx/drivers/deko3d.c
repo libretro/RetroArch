@@ -72,6 +72,11 @@
 #define DK3D_SW_SLOTS       (DK3D_MAX_FRAMES + 2)
 #define DK3D_FRAME_MEM_MAX  8
 #define DK3D_CMDMEM_SIZE    (256 * 1024)
+/* The scratch memory a warp has. The menu's music pipeline keeps arrays
+ * there, 5 KB on the Switch and 3.5 KB on the Switch 2, of which the
+ * library gives 2 KB unasked: warps wrote over each other's. In steps
+ * of 2 KB, as drako3d rounds what is between down. */
+#define DK3D_WARP_SCRATCH   (6 * 1024)
 #define DK3D_VBO_SIZE       (1024 * 1024)
 #define DK3D_HEAP_BLOCK     (16 * 1024 * 1024)
 #define DK3D_HEAP_BLOCKS    16
@@ -2647,14 +2652,16 @@ static bool dk3d_frame(void *data, const void *frame, unsigned dims,
       dkCmdBufClearColorFloat(f->cmdbuf, 0, DkColorMask_RGBA,
             0.0f, 0.0f, 0.0f, 1.0f);
       if (dk->src_kind != DK3D_SRC_NONE)
-         dkCmdBufBarrier(f->cmdbuf, DkBarrier_Fragments,
+         dkCmdBufBarrier(f->cmdbuf, DkBarrier_Full,
                DkInvalidateFlags_Image);
    }
    if (dk->src_kind != DK3D_SRC_NONE)
    {
       dk3d_blit_content(dk, &dk->sc_images[slot], &src);
-      /* The 3D engine draws over what the 2D one wrote */
-      dkCmdBufBarrier(f->cmdbuf, DkBarrier_Fragments,
+      /* The 3D engine draws over what the 2D one wrote, and signals
+       * the frame's fence behind it: a full barrier is the one that
+       * has it wait for another engine */
+      dkCmdBufBarrier(f->cmdbuf, DkBarrier_Full,
             DkInvalidateFlags_Image);
    }
    dk->draw_bound = false;
@@ -2966,7 +2973,8 @@ static void *dk3d_init(const video_info_t *video)
    if (!(dk->device = dk3d_device_create(&dm)))
       goto error;
    dkQueueMakerDefaults(&qm, dk->device);
-   qm.flags = DkQueueFlags_Graphics;
+   qm.flags                    = DkQueueFlags_Graphics;
+   qm.perWarpScratchMemorySize = DK3D_WARP_SCRATCH;
    if (!(dk->queue = dkQueueCreate(&qm)))
       goto error;
    if (     !dk3d_swapchain_init(dk)

@@ -101,12 +101,20 @@ typedef struct DkQueueMaker
 {
    DkDevice device;
    uint32_t flags;
+   uint32_t commandMemorySize;
+   uint32_t flushThreshold;
+   uint32_t perWarpScratchMemorySize;
+   uint32_t maxConcurrentComputeJobs;
 } DkQueueMaker;
 
 static inline void dkQueueMakerDefaults(DkQueueMaker *maker, DkDevice device)
 {
    maker->device = device;
    maker->flags  = DkQueueFlags_Graphics;
+   maker->commandMemorySize        = 0x10000;
+   maker->flushThreshold           = 0x2000;
+   maker->perWarpScratchMemorySize = 0x800;
+   maker->maxConcurrentComputeJobs = 0;
 }
 
 /* The fence's state lives in the test's model */

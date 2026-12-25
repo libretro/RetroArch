@@ -222,8 +222,21 @@ static op_t *push(DkCmdBuf c, int kind)
    o->kind = kind;
    return o;
 }
-void dkCmdBufSignalFence(DkCmdBuf c, DkFence *f, bool flush) { (void)flush; push(c, OP_SIGNAL)->fence = f; }
-void dkCmdBufBarrier(DkCmdBuf c, DkBarrier m, uint32_t fl) { (void)m; push(c, OP_BARRIER)->flags = fl; }
+/* The fence is the 3D engine's, which waits for the 2D one at a full
+ * barrier alone */
+static bool blit_open;
+void dkCmdBufSignalFence(DkCmdBuf c, DkFence *f, bool flush)
+{
+   (void)flush;
+   CHECK(!blit_open, "a fence behind a blit with no full barrier");
+   push(c, OP_SIGNAL)->fence = f;
+}
+void dkCmdBufBarrier(DkCmdBuf c, DkBarrier m, uint32_t fl)
+{
+   if (m == DkBarrier_Full)
+      blit_open = false;
+   push(c, OP_BARRIER)->flags = fl;
+}
 /* The pipeline state draws are recorded with */
 static const void *cur_vs, *cur_fs;
 static uint32_t cur_stride, cur_attribs;
@@ -322,6 +335,7 @@ void dkCmdBufBlitImage(DkCmdBuf c, DkImageView const *sv, DkImageRect const *sr,
       DkImageView const *dv, DkImageRect const *dr, uint32_t flags, uint32_t factor)
 {
    op_t *o = push(c, OP_BLIT);
+   blit_open = true;
    (void)dv; (void)factor;
    o->src   = *sv->pImage;
    o->sr    = *sr;
@@ -331,7 +345,13 @@ void dkCmdBufBlitImage(DkCmdBuf c, DkImageView const *sv, DkImageRect const *sr,
    blits++;
 }
 
-DkQueue dkQueueCreate(DkQueueMaker const *m) { (void)m; return &the_queue; }
+static uint32_t warp_scratch;
+DkQueue dkQueueCreate(DkQueueMaker const *m)
+{
+   CHECK(!(m->perWarpScratchMemorySize % 2048), "scratch memory drako3d rounds down");
+   warp_scratch = m->perWarpScratchMemorySize;
+   return &the_queue;
+}
 void    dkQueueDestroy(DkQueue q) { (void)q; }
 void    dkQueueWaitFence(DkQueue q, DkFence *f) { (void)q; (void)f; }
 void    dkQueueSubmitCommands(DkQueue q, DkCmdList l)
@@ -352,7 +372,18 @@ void dkQueueWaitIdle(DkQueue q) { (void)q; completed = submitted; }
 int  dkQueueAcquireImage(DkQueue q, DkSwapchain s) { (void)q; s->slot = (s->slot + 1) % (int)s->images; return s->slot; }
 void dkQueuePresentImage(DkQueue q, DkSwapchain s, int slot) { (void)q; (void)s; (void)slot; presents++; }
 
-void dkShaderInitialize(DkShader *s, DkShaderMaker const *m) { s->control = m->control; s->code = m->codeMem; s->offset = m->codeOffset; }
+void dkShaderInitialize(DkShader *s, DkShaderMaker const *m)
+{
+   /* The header names where the program's own is, whose sixth word is the
+    * scratch memory a warp of it needs */
+   uint32_t at, need;
+   memcpy(&at, (const uint8_t*)m->control + 16, sizeof(at));
+   memcpy(&need, (const uint8_t*)m->control + at + 20, sizeof(need));
+   CHECK(need <= warp_scratch, "a shader needs more scratch memory than the queue has");
+   s->control = m->control;
+   s->code    = m->codeMem;
+   s->offset  = m->codeOffset;
+}
 void dkImageLayoutInitialize(DkImageLayout *l, DkImageLayoutMaker const *m)
 {
    l->maker = *m;
