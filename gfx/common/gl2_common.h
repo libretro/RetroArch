@@ -273,6 +273,14 @@ struct gl2
    unsigned video_dims;
 
    unsigned tex_index; /* For use with PREV. */
+   /* The software frame texture[tex_index] holds, for the cached
+    * frame's redraws; src NULL when it must go up again */
+   struct
+   {
+      const void *src;
+      unsigned pitch;
+      unsigned dims;
+   } upload;
    unsigned textures;
    unsigned fbo_feedback_pass;
    unsigned rotation;

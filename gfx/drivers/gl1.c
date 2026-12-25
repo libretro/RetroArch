@@ -72,6 +72,7 @@
 
 #include "../font_driver.h"
 #include "../video_driver.h"
+#include "../gfx_instrument.h"
 #ifndef VITA
 #include "../common/gl_hdr_readback.h"
 #endif
@@ -362,6 +363,9 @@ typedef struct gl1
     * in VIDEO_SCALE_PACK's layout. */
    unsigned frame_dims;
    unsigned frame_pitch;
+   /* The frame gl1->tex holds, at frame_dims and frame_pitch, for the
+    * cached frame's redraws; NULL when it must go up again */
+   const void *frame_kept;
    unsigned screen_dims;
    unsigned menu_dims;
    unsigned menu_pitch;
@@ -3109,6 +3113,7 @@ static bool gl1_frame(void *data, const void *frame,
    bool draw                        = true;
    bool do_swap                     = false;
    bool read_early                  = false;
+   bool kept                        = false;
    gl1_t *gl1                       = (gl1_t*)data;
    unsigned bits                    = gl1->frame_bits;
    unsigned pot_width               = 0;
@@ -3203,6 +3208,13 @@ static bool gl1_frame(void *data, const void *frame,
     * pitch of the texture actually uploaded by the video thread. */
    if (draw && frame_width > 4 && frame_height > 4)
    {
+      /* The cached frame redrawn: its texture still holds it */
+      kept = video_info->frame_repeat && frame == gl1->frame_kept
+         && gl1->frame_dims == dims && gl1->frame_pitch == pitch
+#ifdef GL1_VIEWS
+         && !video_info->views.num_views
+#endif
+         ;
       /* Staging storage depends on the dimensions, not the source stride. */
       if (!gl1->video_buf || gl1->frame_dims != dims)
       {
@@ -3222,7 +3234,9 @@ static bool gl1_frame(void *data, const void *frame,
    pot_width     = GET_POT(width);
    pot_height    = GET_POT(height);
 
-   if (draw && gl1->video_buf)
+   if (kept)
+      GFX_INSTR_INC(GFX_INSTR_FRAME_KEPT);
+   else if (draw && gl1->video_buf)
    {
       frame_to_copy = gl1->video_buf;
       src_row       = pot_width;
@@ -3309,15 +3323,22 @@ static bool gl1_frame(void *data, const void *frame,
       {
          gl1_views_write(gl1, video_info, view_chains, frame_to_copy,
                src_row, src_fmt);
+         gl1->frame_kept = NULL;
          gl1_views_render(gl1, video_info, view_chains, &view_picks,
                views_blend);
       }
       else
 #endif
-      if (frame_to_copy)
+      if (frame_to_copy || kept)
+      {
          gl1_draw_tex(gl1, pot_width, pot_height,
                width, height, gl1->tex, frame_to_copy, src_row, src_fmt,
                true, true);
+         /* The wrapper fills its buffers again, and an HDR10 frame may
+          * be tonemapped by settings the menu changes */
+         gl1->frame_kept = (gl1->source_hdr10
+               || video_driver_thread_wrapper_active()) ? NULL : frame;
+      }
    }
 #ifdef GL1_VIEWS
    else if (!frame && views && gl1->readback_buffer_screenshot)

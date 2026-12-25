@@ -4528,6 +4528,7 @@ static void gl2_init_textures(gl2_t *gl)
    GLenum texture_type = gl->texture_type;
    GLenum texture_fmt  = gl->texture_fmt;
 
+   gl->upload.src      = NULL;
 #ifdef HAVE_PSGL
    if (!gl->pbo)
       glGenBuffers(1, &gl->pbo);
@@ -9406,6 +9407,7 @@ static bool gl2_frame(void *data, const void *frame,
    bool overlay_here                   = true;
 #endif
    bool movie_frame                    = false;
+   bool kept;
 #if defined(GL2_VIEWS) && defined(HAVE_VIDEO_WINDOWS)
    video_views_ui_dims_t window_ui_saved;
    unsigned window_ui_away             = 0;
@@ -9579,13 +9581,29 @@ static bool gl2_frame(void *data, const void *frame,
          gl2_set_viewport(gl, VIDEO_SCALE_PACK(width, height), false, true);
    }
 
-   if (frame)
-      gl->tex_index = ((gl->tex_index + 1) % gl->textures);
+   /* The cached frame redrawn: its texture still holds it. Not where
+    * the preset reads earlier frames, which a redraw moves on. */
+   kept = frame && video_info->frame_repeat
+      && frame == gl->upload.src
+      && dims  == gl->upload.dims
+      && pitch == gl->upload.pitch
+      && !video_info->views.num_views
+      && !(gl->flags & GL2_FLAG_HW_RENDER_FBO_INIT)
+      && !gl->shader->get_prev_textures(gl->shader_data);
+   if (kept)
+      GFX_INSTR_INC(GFX_INSTR_FRAME_KEPT);
+   else if (frame)
+   {
+      gl->tex_index  = ((gl->tex_index + 1) % gl->textures);
+      gl->upload.src = NULL;
+   }
 
    glBindTexture(GL_TEXTURE_2D, gl->texture[gl->tex_index]);
 
    /* Can be NULL for frame dupe / NULL render. */
-   if (frame)
+   if (kept)
+      gl2_update_input_size(gl, frame_width, frame_height, pitch, true);
+   else if (frame)
    {
       if (!(gl->flags & GL2_FLAG_HW_RENDER_FBO_INIT))
       {
@@ -9596,8 +9614,22 @@ static bool gl2_frame(void *data, const void *frame,
             views_sw = frame;
          else
 #endif
-         gl2_renderchain_copy_frame(gl, chain, use_rgba,
-               frame, frame_width, frame_height, pitch);
+         {
+            gl2_renderchain_copy_frame(gl, chain, use_rgba,
+                  frame, frame_width, frame_height, pitch);
+            /* The wrapper fills its buffers again; a frame lent by
+             * kms_frames is attached, not copied */
+            if (     !video_driver_thread_wrapper_active()
+#ifdef GL2_KMS_FRAMES
+                  && !gl->kms_frames
+#endif
+               )
+            {
+               gl->upload.src   = frame;
+               gl->upload.pitch = pitch;
+               gl->upload.dims  = dims;
+            }
+         }
       }
 
       /* No point regenerating mipmaps
@@ -11501,6 +11533,9 @@ static void gl2_update_tex_filter_frame(gl2_t *gl, bool video_smooth)
 
    if (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
+
+   /* The mipmaps a preset asks for are made as a frame goes up */
+   gl->upload.src        = NULL;
 
    if (!gl->shader->filter_type(gl->shader_data,
             1, &smooth))
