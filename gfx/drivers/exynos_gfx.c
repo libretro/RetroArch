@@ -178,6 +178,9 @@ struct exynos_data
 
   /* parameters for blitting core fb to screen */
   unsigned blit_params[6];
+  /* Where in its buffer the frame starts */
+  unsigned frame_src_x;
+  unsigned frame_src_y;
 
   /* bytes per pixel */
   unsigned bpp;
@@ -1094,7 +1097,13 @@ static int exynos_copy_frame(
    exynos_perf_memcpy(&pdata->perf, true);
 #endif
 
-   memcpy(pdata->buf[buf_type]->vaddr, frame, size);
+   /* A part of this buffer, lent, that the G2D cannot start from */
+   if (     (const uint8_t*)frame >= (const uint8_t*)pdata->buf[buf_type]->vaddr
+         && (const uint8_t*)frame <  (const uint8_t*)
+            pdata->buf[buf_type]->vaddr + pdata->buf[buf_type]->size)
+      memmove(pdata->buf[buf_type]->vaddr, frame, size);
+   else
+      memcpy(pdata->buf[buf_type]->vaddr, frame, size);
    src->stride = src_pitch;
 
 #if (EXYNOS_GFX_DEBUG_PERF == 1)
@@ -1102,6 +1111,17 @@ static int exynos_copy_frame(
 #endif
 
    return 0;
+}
+
+/* The frame starts at (@x, @y) of the image the G2D reads it from */
+static void exynos_frame_at(struct exynos_data *pdata, unsigned x,
+      unsigned y)
+{
+   struct g2d_image *src = pdata->src[EXYNOS_IMAGE_FRAME];
+   pdata->frame_src_x    = x;
+   pdata->frame_src_y    = y;
+   src->width            = x + pdata->blit_params[4];
+   src->height           = y + pdata->blit_params[5];
 }
 
 /* @w x @h pixels of @src turned @rot quarter turns counter-clockwise
@@ -1168,6 +1188,7 @@ static int exynos_turn_frame(struct exynos_data *pdata, const void *frame,
    }
    exynos_turn_copy((uint8_t*)pdata->turn->vaddr, stride,
          (const uint8_t*)frame, src_pitch, w, h, bpp, rot);
+   exynos_frame_at(pdata, 0, 0);
    src->buf_type = G2D_IMGBUF_GEM;
    src->bo[0]    = pdata->turn->handle;
    src->stride   = stride;
@@ -1183,16 +1204,34 @@ static int exynos_upload_frame(
 {
    const enum exynos_buffer_type
       buf_type           = defaults[EXYNOS_IMAGE_FRAME].buf_type;
-   const unsigned size   = src_pitch * pdata->blit_params[5];
+   struct exynos_bo *buf = pdata->buf[buf_type];
    struct g2d_image *src = pdata->src[EXYNOS_IMAGE_FRAME];
+   const uint8_t *base   = (const uint8_t*)buf->vaddr;
 
-   /* A frame the core rendered into the buffer it was lent is there */
-   if (frame == pdata->buf[buf_type]->vaddr && size <= pdata->buf[buf_type]->size)
+   exynos_frame_at(pdata, 0, 0);
+
+   /* A frame the core rendered into the buffer it was lent is there,
+    * and so is a part of it: the G2D starts from its corner */
+   if (     (const uint8_t*)frame >= base
+         && (const uint8_t*)frame <  base + buf->size)
    {
-      src->buf_type = G2D_IMGBUF_GEM;
-      src->bo[0]    = pdata->buf[buf_type]->handle;
-      src->stride   = src_pitch;
-      return 0;
+      const unsigned bpp = (src->color_mode & G2D_COLOR_FMT_MASK)
+         == G2D_COLOR_FMT_RGB565 ? 2 : 4;
+      const size_t off   = (size_t)((const uint8_t*)frame - base);
+      const size_t x     = off % src_pitch;
+      const size_t row   = (size_t)pdata->blit_params[4] * bpp;
+      if (     !(x % bpp) && x + row <= src_pitch
+            && off + (size_t)src_pitch * (pdata->blit_params[5] - 1) + row
+               <= buf->size)
+      {
+         src->buf_type = G2D_IMGBUF_GEM;
+         src->bo[0]    = buf->handle;
+         src->stride   = src_pitch;
+         exynos_frame_at(pdata, (unsigned)(x / bpp),
+               (unsigned)(off / src_pitch));
+         return 0;
+      }
+      return exynos_copy_frame(pdata, frame, src_pitch);
    }
    if (exynos_userptr_frame(pdata, frame, src_pitch))
       return 0;
@@ -1207,6 +1246,9 @@ static int exynos_scale_frame(struct exynos_data *pdata,
       unsigned dx, unsigned dy, unsigned dw, unsigned dh)
 {
    struct g2d_image *src = pdata->src[EXYNOS_IMAGE_FRAME];
+
+   sx += pdata->frame_src_x;
+   sy += pdata->frame_src_y;
 
 #if (EXYNOS_GFX_DEBUG_PERF == 1)
    exynos_perf_g2d(&pdata->perf, true);

@@ -10,7 +10,9 @@
  *   a multiple of 8 included, and nothing read past the frame's last
  *   row's pixels;
  * - rows that line up go over in one copy, others one copy a row;
- * - a frame of new dimensions gets a new texture, the old one freed. */
+ * - a frame of new dimensions gets a new texture, the old one freed;
+ * - a part of the texture the core was lent is copied out of it before
+ *   it goes, and that size is not lent again. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -248,6 +250,52 @@ static void upload(vita_video_t *vita, unsigned w, unsigned h,
    free(frame);
 }
 
+static unsigned retires;
+void video_driver_cached_frame_retire(void) { retires++; }
+
+/* A core that crops the borders of the frame it drew into the loan */
+static void lent_window(void)
+{
+   vita_video_t vita;
+   struct retro_framebuffer fb;
+   unsigned x, y, bad = 0;
+   const uint32_t *row;
+
+   memset(&vita, 0, sizeof(vita));
+   memset(&fb, 0, sizeof(fb));
+   vita.format = SCE_GXM_TEXTURE_FORMAT_X8U8U8U8_1RGB;
+   vita.rgb32  = true;
+   fb.width    = 320;
+   fb.height   = 240;
+   CHECK(gxm_get_current_sw_framebuffer(&vita, &fb) && fb.data,
+         "the texture is lent");
+   for (y = 0; y < 240; y++)
+      for (x = 0; x < 320; x++)
+         ((uint32_t*)((uint8_t*)fb.data + y * fb.pitch))[x] = y * 1000 + x;
+   retires = 0;
+   gxm_upload_frame(&vita, (uint8_t*)fb.data + 4 * fb.pitch + 8 * 4,
+         VIDEO_SCALE_PACK(304, 232), (unsigned)fb.pitch);
+   for (y = 0; y < 232; y++)
+   {
+      row = (const uint32_t*)((const uint8_t*)
+            sceGxmTextureGetData(&vita.texture->gxm_tex)
+            + y * gxm_texture_get_stride(vita.texture));
+      for (x = 0; x < 304; x++)
+         if (row[x] != (y + 4) * 1000 + x + 8)
+            bad++;
+   }
+   CHECK(!bad, "a part of the loan reaches the new texture");
+   CHECK(blocks_live == 1, "the one it lay in freed after");
+   CHECK(retires == 1, "the cached frame let go of first");
+   CHECK(!gxm_get_current_sw_framebuffer(&vita, &fb),
+         "that size is not lent again");
+   fb.width = 256;
+   CHECK(gxm_get_current_sw_framebuffer(&vita, &fb) && retires == 2,
+         "another size is");
+   gxm_free_texture(vita.texture);
+   CHECK(blocks_live == 0, "every texture freed");
+}
+
 int main(void)
 {
    vita_video_t vita;
@@ -276,6 +324,8 @@ int main(void)
    upload(&vita, 250, 100, 256 * 2, 2, 3, 1, "rgb565, rows of 256");
    gxm_free_texture(vita.texture);
    CHECK(blocks_live == 0, "every texture freed");
+
+   lent_window();
 
    if (failures)
    {

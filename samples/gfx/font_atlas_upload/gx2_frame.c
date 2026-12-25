@@ -1,7 +1,7 @@
 /* The GX2 driver's frame texture, extracted from the shipping source:
  * a frame goes into the image the last frame does not show, which then
  * becomes the shown one; a core is lent that same image, and a frame it
- * wrote there is shown without a copy. */
+ * wrote there, whole or its borders cropped, is shown without a copy. */
 
 #include <assert.h>
 #include <stdint.h>
@@ -29,11 +29,15 @@ typedef struct
    GX2Texture texture;
    void      *frame_image[2];
    unsigned   frame_slot;
+   unsigned   frame_x, frame_y;
    unsigned   width, height;
    bool       rgb32;
 } wiiu_video_t;
 
-static unsigned    copies, inits, invalidates;
+static unsigned    copies, inits, invalidates, retires;
+
+static void video_driver_cached_frame_retire(void) { retires++; }
+#define MEM2_free free
 static const void *invalidated;
 
 static void *test_memcpy(void *dst, const void *src, size_t n)
@@ -147,6 +151,30 @@ int main(void)
    gx2_frame_upload(&w, fb.data, W - 2, H - 1, (unsigned)fb.pitch);
    assert(copies == 0 && inits == 1 && w.frame_slot == 1);
 
+   /* Its borders cropped: from where it starts, and again on a redraw */
+   assert(gx2_get_current_software_framebuffer(&w, &fb));
+   fill((uint32_t*)fb.data, tex_pitch, 4);
+   gx2_frame_upload(&w, (uint32_t*)fb.data + tex_pitch + 2, W - 4, H - 2,
+         (unsigned)fb.pitch);
+   assert(copies == 0 && inits == 1 && w.frame_slot == 0);
+   assert(w.frame_x == 2 && w.frame_y == 1);
+   gx2_frame_upload(&w, (uint32_t*)fb.data + tex_pitch + 2, W - 4, H - 2,
+         (unsigned)fb.pitch);
+   assert(copies == 0 && inits == 1 && w.frame_slot == 0);
+   assert(w.frame_x == 2 && w.frame_y == 1);
+
+   /* Every other row of it: not as it lies, copied before it goes */
+   assert(gx2_get_current_software_framebuffer(&w, &fb));
+   fill((uint32_t*)fb.data, tex_pitch, 5);
+   gx2_frame_upload(&w, (uint32_t*)fb.data + tex_pitch, W, H / 2,
+         (unsigned)fb.pitch * 2);
+   assert(inits == 2 && retires == 1 && !w.frame_x && !w.frame_y);
+   {
+      const uint32_t *img = (const uint32_t*)w.texture.surface.image;
+      assert(img[0] == 5 + 1000 && img[3] == 5 + 1003);
+      assert(img[w.texture.surface.pitch] == 5 + 3000);
+   }
+
    /* Refused: another size, and a 16-bit frame, which is byte-swapped
     * on its way in */
    fb.width = W + 1;
@@ -164,7 +192,7 @@ int main(void)
          px[i] = (uint16_t)(0x1234 + i);
       gx2_frame_upload(&w, px, W + 6, H, 16 * 2);
       img = (const uint16_t*)w.texture.surface.image;
-      assert(inits == 2);
+      assert(inits == 3);
       assert(img == w.frame_image[w.frame_slot]);
       assert(img[0] == 0x3412);
       assert(img[w.texture.surface.pitch + 1]

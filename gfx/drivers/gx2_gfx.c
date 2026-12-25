@@ -227,6 +227,9 @@ typedef struct
     * copy, or by a core it was lent to */
    void *frame_image[2];
    unsigned frame_slot;
+   /* Where in the shown one the frame starts: a part of a loan */
+   unsigned frame_x;
+   unsigned frame_y;
    int frames;
    OSTime last_vsync;
    unsigned rotation;
@@ -2150,10 +2153,12 @@ static void gx2_views_place(wiiu_video_t *wiiu, const video_views_map_t *map,
       frame_vertex_t *q;
       const video_views_placement_t *p  = &layout.placements[i];
       const struct retro_video_view *rv = &map->views[index[p->view]];
-      float u0 = (float)rv->x / tex->width;
-      float v0 = (float)rv->y / tex->height;
-      float u1 = (float)(rv->x + rv->width)  / tex->width;
-      float v1 = (float)(rv->y + rv->height) / tex->height;
+      unsigned x = wiiu->frame_x + rv->x;
+      unsigned y = wiiu->frame_y + rv->y;
+      float u0 = (float)x / tex->width;
+      float v0 = (float)y / tex->height;
+      float u1 = (float)(x + rv->width)  / tex->width;
+      float v1 = (float)(y + rv->height) / tex->height;
       if (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
       {
          if (!(p->flags & VIDEO_VIEWS_PLACEMENT_INSET))
@@ -2736,20 +2741,59 @@ static void gx2_update_uniform_block(wiiu_video_t *wiiu,
 
 /* A frame into the frame texture's image the last frame does not show,
  * which then becomes the shown one: copied there, or already there when
- * the core wrote it into that image as lent. */
+ * the core wrote it into that image as lent, whole or a part of it. */
 static void gx2_frame_upload(wiiu_video_t *wiiu, const void *frame,
       unsigned width, unsigned height, unsigned pitch)
 {
    unsigned i;
-   unsigned next = wiiu->frame_slot ^ 1;
-   /* A frame the core wrote into the image it was lent is shown
-    * from there */
-   bool     lent = wiiu->frame_image[next]
-      && frame == wiiu->frame_image[next]
-      && pitch == wiiu->texture.surface.pitch * sizeof(uint32_t);
+   void *replaced       = NULL;
+   unsigned next        = wiiu->frame_slot ^ 1;
+   const uint8_t *image = NULL;
+   bool lent            = false;
+
+   /* In the image lent, or, drawn again, in the one shown */
+   for (i = 0; i < 2 && !lent; i++)
+   {
+      unsigned slot = i ? wiiu->frame_slot : (wiiu->frame_slot ^ 1);
+      image         = (const uint8_t*)wiiu->frame_image[slot];
+      if (     image && (const uint8_t*)frame >= image
+            && (const uint8_t*)frame < image
+               + wiiu->texture.surface.imageSize)
+      {
+         next       = slot;
+         lent       = true;
+      }
+   }
+
+   wiiu->frame_x = wiiu->frame_y = 0;
+   if (lent)
+   {
+      /* A frame the core wrote into the image it was lent is shown
+       * from there, wherever in it it starts */
+      size_t off = (size_t)((const uint8_t*)frame - image);
+      unsigned x = pitch ? (unsigned)(off % pitch) / sizeof(uint32_t) : 0;
+      unsigned y = pitch ? (unsigned)(off / pitch) : 0;
+      if (     wiiu->rgb32 && !(off % sizeof(uint32_t))
+            && pitch      == wiiu->texture.surface.pitch * sizeof(uint32_t)
+            && x + width  <= wiiu->texture.surface.width
+            && y + height <= wiiu->texture.surface.height)
+      {
+         wiiu->frame_x = x;
+         wiiu->frame_y = y;
+      }
+      else
+      {
+         /* Not as it lies: that image goes once the frame is copied */
+         video_driver_cached_frame_retire();
+         replaced                = wiiu->frame_image[next];
+         wiiu->frame_image[next] = NULL;
+         lent                    = false;
+      }
+   }
 
    if (     !lent
-         && (    (width  != wiiu->texture.surface.width)
+         && (    replaced
+              || (width  != wiiu->texture.surface.width)
               || (height != wiiu->texture.surface.height)))
    {
       wiiu_init_frame_textures(wiiu, width, height);
@@ -2794,6 +2838,7 @@ static void gx2_frame_upload(wiiu_video_t *wiiu, const void *frame,
       }
    }
 
+   MEM2_free(replaced);
    if (wiiu->frame_image[next])
       GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE,
             wiiu->frame_image[next], wiiu->texture.surface.imageSize);
@@ -2867,7 +2912,9 @@ static bool gx2_frame(void *data, const void *frame,
    if (frame)
    {
       gx2_frame_upload(wiiu, frame, width, height, pitch);
-      gx2_set_tex_coords(wiiu->v, &wiiu->texture, 0, 0, width, height, wiiu->rotation);
+      gx2_set_tex_coords(wiiu->v, &wiiu->texture,
+            wiiu->frame_x, wiiu->frame_y,
+            wiiu->frame_x + width, wiiu->frame_y + height, wiiu->rotation);
    }
 
    if (views)

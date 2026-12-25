@@ -14,6 +14,7 @@
 #include <string.h>
 #include <boolean.h>
 #include <libretro.h>
+#include <gfx/video_defines.h>
 #include <retro_atomic.h>
 #include <rthreads/rthreads.h>
 #include <rthreads/retro_eventcount.h>
@@ -37,6 +38,7 @@ typedef struct
    rsx_texture_t texture[RSX_MAX_TEXTURES];
    struct { bool is_threaded; } video_info;
    int  tex_index;
+   unsigned lent_dims, lent_declined_dims;
    bool hw_render;
    bool rgb32;
 } rsx_t;

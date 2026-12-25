@@ -682,6 +682,52 @@ static void test_frame_fail(void)
    printf("frame_fail: ok\n");
 }
 
+/* A core that crops the borders of the frame it drew into the texture
+ * it was lent */
+static void test_lent_part(void)
+{
+   static u8 own[320 * 240 * 4];
+   video_frame_info_t video_info;
+   struct retro_framebuffer fb;
+   rsx_t *rsx = driver_up();
+   unsigned x, y, bpp, bad = 0;
+   const u8 *shown;
+
+   memset(&video_info, 0, sizeof(video_info));
+   memset(&fb, 0, sizeof(fb));
+   bpp       = rsx->rgb32 ? 4 : 2;
+   fb.width  = 320;
+   fb.height = 240;
+   for (x = 0; x < RSX_MAX_TEXTURES + 1; x++)
+      frame_out(rsx, own, VIDEO_SCALE_PACK(320, 240), x, 320 * bpp, NULL,
+            &video_info);
+   for (x = 0; x < RSX_MAX_TEXTURES; x++)
+      rsx->texture[x].fence = *(volatile u32*)
+         gcmGetLabelAddress(RSX_FRAME_LABEL);
+   CHECK(rsx_get_current_software_framebuffer(rsx, &fb),
+         "lent_part: the texture is lent");
+   if (fb.data)
+   {
+      for (y = 0; y < 240; y++)
+         for (x = 0; x < 320 * bpp; x++)
+            ((u8*)fb.data)[y * fb.pitch + x] = (u8)(y * 31 + x * 7);
+      frame_out(rsx, (u8*)fb.data + 4 * fb.pitch + 8 * bpp,
+            VIDEO_SCALE_PACK(304, 232), 9, (unsigned)fb.pitch, NULL,
+            &video_info);
+      shown = (const u8*)rsx->texture[rsx->tex_index].data;
+      for (y = 0; y < 232; y++)
+         for (x = 0; x < 304 * bpp; x++)
+            if (shown[y * fb.pitch + x]
+                  != (u8)((y + 4) * 31 + (x + 8 * bpp) * 7))
+               bad++;
+      CHECK(!bad, "lent_part: a part of the loan is what is drawn");
+      CHECK(!rsx_get_current_software_framebuffer(rsx, &fb),
+            "lent_part: that size is not lent again");
+   }
+   driver_down(rsx);
+   printf("lent_part: ok\n");
+}
+
 static bool driver_whole(const rsx_t *rsx)
 {
    unsigned i;
@@ -1916,6 +1962,7 @@ int main(int argc, char **argv)
       { "texture_grow",  test_texture_grow  },
       { "texture_fail",  test_texture_fail  },
       { "frame_fail",    test_frame_fail    },
+      { "lent_part",     test_lent_part     },
       { "init_sweep",    test_init_sweep    },
       { "font_sweep",    test_font_sweep    },
       { "overlay_sweep", test_overlay_sweep },

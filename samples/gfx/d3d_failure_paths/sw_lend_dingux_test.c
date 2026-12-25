@@ -2,14 +2,16 @@
  * functions against a stand-in surface: a frame at the surface's size
  * and tight pitch is written where it is shown, anywhere else or in
  * the menu it is declined, and the surface's lock is held once and
- * always released. */
+ * always released. A part of the loan is copied out, the surface being
+ * made anew at its size. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <boolean.h>
 #include <libretro.h>
 
-typedef struct { void *pixels; int pitch; int locks; } SDL_Surface;
+typedef struct { void *pixels; int pitch; int h; int locks; } SDL_Surface;
 #define SDL_MUSTLOCK(s) 1
 static int SDL_LockSurface(SDL_Surface *s) { s->locks++; return 0; }
 static void SDL_UnlockSurface(SDL_Surface *s) { s->locks--; }
@@ -24,6 +26,7 @@ typedef struct
    unsigned content_width, content_height;
    void *sw_lend;
    bool sw_lend_locked;
+   uint8_t *sw_lend_copy;
 } VIDEO_T;
 
 static unsigned retired;
@@ -43,6 +46,12 @@ static void ask(struct retro_framebuffer *fb, unsigned w, unsigned h)
    fb->width = w; fb->height = h; fb->access_flags = RETRO_MEMORY_ACCESS_WRITE;
 }
 
+/* The surface's size, as the core pushes it */
+static bool take(VIDEO_T *v, const void *frame, unsigned pitch)
+{
+   return TAKE(v, &frame, W, H, &pitch);
+}
+
 int main(void)
 {
    static uint32_t own[W * H];
@@ -53,6 +62,7 @@ int main(void)
    memset(&v, 0, sizeof(v));
    screen.pixels    = pixels;
    screen.pitch     = W * 4;
+   screen.h         = H + 20;
    v.screen         = &screen;
    v.rgb32          = true;
    v.mode_valid     = true;
@@ -65,7 +75,7 @@ int main(void)
    CHECK(GET_FB(&v, &fb));
    CHECK(fb.data == pixels && fb.pitch == W * 4 && screen.locks == 1);
    CHECK(fb.format == RETRO_PIXEL_FORMAT_XRGB8888);
-   CHECK(TAKE(&v, fb.data, W * 4));
+   CHECK(take(&v, fb.data, W * 4));
    CHECK(screen.locks == 0 && !v.sw_lend && retired == 1);
 
    /* A skipped frame leaves the loan open: locked once, lent again */
@@ -77,14 +87,40 @@ int main(void)
 
    /* The core's own buffer goes through the blit; the lock is let go
     * and the cached frame kept */
-   CHECK(!TAKE(&v, own, W * 4));
+   CHECK(!take(&v, own, W * 4));
    CHECK(screen.locks == 0 && !v.sw_lend && retired == 1);
 
    /* A loan pushed at another pitch is not the frame */
    ask(&fb, W, H);
    CHECK(GET_FB(&v, &fb));
-   CHECK(!TAKE(&v, fb.data, W * 2));
+   CHECK(!take(&v, fb.data, W * 2));
    CHECK(screen.locks == 0);
+
+   /* A part of it, its borders cropped */
+   {
+      unsigned x, y, pitch = W * 4, n = retired;
+      const void *frame;
+      ask(&fb, W, H);
+      CHECK(GET_FB(&v, &fb));
+      for (y = 0; y < H; y++)
+         for (x = 0; x < W; x++)
+            ((uint32_t*)fb.data)[y * W + x] = y * 1000 + x;
+      frame = (uint32_t*)fb.data + 4 * W + 8;
+      CHECK(!TAKE(&v, &frame, W - 16, H - 8, &pitch));
+      CHECK(screen.locks == 0 && !v.sw_lend && retired == n + 1);
+      memset(pixels, 0, sizeof(pixels));
+      CHECK(frame && pitch == (W - 16) * 4);
+      for (y = 0; y < H - 8; y++)
+         for (x = 0; x < W - 16; x++)
+            CHECK(((const uint32_t*)frame)[y * (W - 16) + x]
+                  == (y + 4) * 1000 + x + 8);
+      /* From its corner, shorter: still not the surface's size */
+      ask(&fb, W, H);
+      CHECK(GET_FB(&v, &fb));
+      frame = fb.data;
+      pitch = W * 4;
+      CHECK(!TAKE(&v, &frame, W, H - 8, &pitch) && frame == v.sw_lend_copy);
+   }
 
    ask(&fb, W, H);
    fb.access_flags |= RETRO_MEMORY_ACCESS_READ;
@@ -107,7 +143,7 @@ int main(void)
    v.rgb32       = false;
    CHECK(GET_FB(&v, &fb));
    CHECK(fb.format == RETRO_PIXEL_FORMAT_RGB565 && fb.pitch == W * 2);
-   TAKE(&v, NULL, 0);
+   take(&v, NULL, 0);
 
 #ifdef DINGUX_LANE
    /* Padding above the picture: lent from where the picture starts */
@@ -117,10 +153,11 @@ int main(void)
    ask(&fb, W, H);
    CHECK(GET_FB(&v, &fb));
    CHECK(fb.data == (uint8_t*)pixels + 8 * W * 4);
-   TAKE(&v, NULL, 0);
+   take(&v, NULL, 0);
 #endif
    CHECK(screen.locks == 0);
 
+   free(v.sw_lend_copy);
    puts("PASS: " LANE " software framebuffer lend");
    return 0;
 }

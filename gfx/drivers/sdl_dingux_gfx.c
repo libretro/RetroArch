@@ -81,6 +81,8 @@ typedef struct sdl_dingux_video
    /* The back buffer lent to the core, and its lock */
    void *sw_lend;
    bool sw_lend_locked;
+   /* A part of it the core pushed, copied out */
+   uint8_t *sw_lend_copy;
    /* What the last frame said the IPU filter should be: set_filtering()
     * runs on the video thread under the threaded wrapper, and reading
     * the setting there races the menu writing it. */
@@ -331,6 +333,7 @@ static void sdl_dingux_gfx_free(void *data)
 
    if (vid->sw_lend_locked)
       SDL_UnlockSurface(vid->screen);
+   free(vid->sw_lend_copy);
 
    /* It is good manners to leave IPU scaling
     * parameters in the default state when
@@ -725,18 +728,39 @@ static bool sdl_dingux_get_current_software_framebuffer(void *data,
 
 /* The frame has come: true when it is the loan, already on the surface.
  * The cached frame then names the back buffer, which is about to be
- * flipped away from. */
-static bool sdl_dingux_sw_lend_take(sdl_dingux_video_t *vid, const void *frame,
-      unsigned pitch)
+ * flipped away from. A part of the loan has another size, for which the
+ * surface is made anew: it is copied out first, *frame NULL if that
+ * fails. */
+static bool sdl_dingux_sw_lend_take(sdl_dingux_video_t *vid, const void **frame,
+      unsigned width, unsigned height, unsigned *pitch)
 {
-   bool lent = frame && frame == vid->sw_lend
-      && pitch == (unsigned)vid->screen->pitch;
+   const uint8_t *src  = (const uint8_t*)*frame;
+   const uint8_t *base = (const uint8_t*)vid->screen->pixels;
+   bool lent = src && src == (const uint8_t*)vid->sw_lend
+      && width  == vid->frame_width && height == vid->frame_height
+      && *pitch == (unsigned)vid->screen->pitch;
+   bool part = !lent && src && vid->sw_lend && src >= base
+      && src < base + (size_t)vid->screen->pitch * vid->screen->h;
+   if (part)
+   {
+      unsigned y;
+      size_t row    = (size_t)width * (vid->rgb32 ? 4 : 2);
+      uint8_t *copy = (uint8_t*)realloc(vid->sw_lend_copy, row * height);
+      if (copy)
+      {
+         vid->sw_lend_copy = copy;
+         for (y = 0; y < height; y++)
+            memcpy(copy + y * row, src + (size_t)y * *pitch, row);
+         *pitch            = (unsigned)row;
+      }
+      *frame = copy;
+   }
    if (vid->sw_lend_locked)
    {
       SDL_UnlockSurface(vid->screen);
       vid->sw_lend_locked = false;
    }
-   if (lent)
+   if (lent || part)
       video_driver_cached_frame_retire();
    vid->sw_lend = NULL;
    return lent;
@@ -772,7 +796,9 @@ static bool sdl_dingux_gfx_frame(void *data, const void *frame,
    if (unlikely(!vid || (!frame && !vid->menu_active)))
       return true;
 
-   lent = sdl_dingux_sw_lend_take(vid, frame, pitch);
+   lent = sdl_dingux_sw_lend_take(vid, &frame, width, height, &pitch);
+   if (unlikely(!frame && !vid->menu_active))
+      return true;
 
    /* If fast forward is currently active, we may
     * push frames at an 'unlimited' rate. Since the

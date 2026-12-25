@@ -169,6 +169,8 @@ typedef struct vita_video
    /* The size of the frame the core last handed over, packed. */
    unsigned dims;
    SceGxmTextureFilter tex_filter;
+   /* The size of a loan the core pushed a part of: not lent again */
+   unsigned declined_dims;
 
    video_viewport_t vp;
 
@@ -2058,11 +2060,24 @@ static void gxm_common_dialog_update(void)
 static void gxm_upload_frame(vita_video_t *vita, const void *frame,
       unsigned dims, unsigned pitch)
 {
+   gxm_texture_t *replaced = NULL;
+
    if (vita->dims != dims && vita->texture)
    {
+      /* A part of the texture the core was lent: that goes once the
+       * frame is copied out of it, and is not lent at that size again,
+       * or both would be made anew every frame */
+      const uint8_t *base = (const uint8_t*)
+         sceGxmTextureGetData(&vita->texture->gxm_tex);
+      if (     (const uint8_t*)frame >= base
+            && (const uint8_t*)frame < base
+               + (size_t)gxm_texture_get_stride(vita->texture)
+               * VIDEO_SCALE_H(vita->dims))
+         vita->declined_dims = vita->dims;
       if (gxm_initialized)
          sceGxmFinish(gxm_context);
-      gxm_free_texture(vita->texture);
+      video_driver_cached_frame_retire();
+      replaced      = vita->texture;
       vita->texture = NULL;
    }
 
@@ -2072,7 +2087,10 @@ static void gxm_upload_frame(vita_video_t *vita, const void *frame,
       vita->texture = gxm_create_empty_texture_format(VIDEO_SCALE_W(dims),
             VIDEO_SCALE_H(dims), vita->format);
       if (!vita->texture)
+      {
+         gxm_free_texture(replaced);
          return;
+      }
       gxm_texture_set_filters(vita->texture, vita->tex_filter,
             vita->tex_filter);
    }
@@ -2082,6 +2100,7 @@ static void gxm_upload_frame(vita_video_t *vita, const void *frame,
          VIDEO_SCALE_W(dims)
          * ((vita->format == SCE_GXM_TEXTURE_FORMAT_X8U8U8U8_1RGB) ? 4 : 2),
          VIDEO_SCALE_H(dims));
+   gxm_free_texture(replaced);
 }
 
 static bool gxm_frame(void *data, const void *frame,
@@ -2101,7 +2120,9 @@ static bool gxm_frame(void *data, const void *frame,
    bool statistics_show                   = video_info->statistics_show;
    struct font_params *osd_params         = (struct font_params*)&video_info->osd_stat_params;
 
-   if (frame && !(vita->texture
+   /* A frame drawn into the texture itself, lent, is there already */
+   if (frame && !(vita->texture && vita->dims == dims
+            && pitch == gxm_texture_get_stride(vita->texture)
             && sceGxmTextureGetData(&vita->texture->gxm_tex) == frame))
       gxm_upload_frame(vita, frame, dims, pitch);
 
@@ -2526,6 +2547,10 @@ static bool gxm_get_current_sw_framebuffer(void *data,
 {
    vita_video_t *vita = (vita_video_t*)data;
 
+   if (vita->declined_dims == VIDEO_SCALE_PACK(framebuffer->width,
+            framebuffer->height))
+      return false;
+
    if (     !vita->texture
          || (vita->dims != VIDEO_SCALE_PACK(framebuffer->width,
                   framebuffer->height)))
@@ -2534,6 +2559,8 @@ static bool gxm_get_current_sw_framebuffer(void *data,
       {
          if (gxm_initialized)
             sceGxmFinish(gxm_context);
+         /* The cached frame can point into it */
+         video_driver_cached_frame_retire();
          gxm_free_texture(vita->texture);
          vita->texture = NULL;
       }
@@ -2543,6 +2570,8 @@ static bool gxm_get_current_sw_framebuffer(void *data,
       vita->texture = gxm_create_empty_texture_format(
             VIDEO_SCALE_W(vita->dims), VIDEO_SCALE_H(vita->dims),
             vita->format);
+      if (!vita->texture)
+         return false;
       gxm_texture_set_filters(vita->texture,
             vita->tex_filter,vita->tex_filter);
    }

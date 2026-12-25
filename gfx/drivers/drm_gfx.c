@@ -348,6 +348,8 @@ struct drm_video
 {
    /* Abstract surface management stuff */
    struct drm_surface *main_surface;
+   /* The one it replaced, until the frame that did it is drawn */
+   struct drm_surface *replaced_surface;
    struct drm_surface *menu_surface;
    /* A core's views composed for the plane to scale to the screen */
    struct drm_surface *views_surface;
@@ -2478,7 +2480,7 @@ whole:
    return false;
 }
 
-static bool drm_frame(void *data, const void *frame,
+static bool drm_frame_body(void *data, const void *frame,
       unsigned dims, uint64_t frame_count, unsigned pitch, const char *msg,
       video_frame_info_t *video_info)
 {
@@ -2565,7 +2567,8 @@ static bool drm_frame(void *data, const void *frame,
       /* The cached frame can point into a page the core rendered to */
       if (old_surface && old_surface->lent)
          video_driver_cached_frame_retire();
-      drm_surface_free(_drmvars, &old_surface);
+      /* So can this frame, a part of the page: it goes once drawn */
+      _drmvars->replaced_surface = old_surface;
    }
 
 #ifdef HAVE_MENU
@@ -2626,6 +2629,17 @@ static bool drm_frame(void *data, const void *frame,
    _drmvars->msg = NULL;
    drm_fmem_sweep(_drmvars);
    return true;
+}
+
+static bool drm_frame(void *data, const void *frame,
+      unsigned dims, uint64_t frame_count, unsigned pitch, const char *msg,
+      video_frame_info_t *video_info)
+{
+   struct drm_video *v = (struct drm_video*)data;
+   bool ret            = drm_frame_body(data, frame, dims, frame_count,
+         pitch, msg, video_info);
+   drm_surface_free(v, &v->replaced_surface);
+   return ret;
 }
 
 static void drm_set_texture_enable(void *data, bool state, bool full_screen)

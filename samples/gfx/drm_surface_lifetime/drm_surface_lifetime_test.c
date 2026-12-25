@@ -1043,6 +1043,28 @@ int main(void)
       core_frame(v, 320, 240);
       CHECK(retires == 1, "the cache was retired %u times before the lent pages went",
             retires);
+      /* A part of the lent page pushed, its borders cropped: a new
+       * surface takes it, and the page it lies in outlives the copy */
+      {
+         unsigned maps, bad = 0;
+         fb.width  = 320;
+         fb.height = 240;
+         CHECK(drm_get_current_software_framebuffer(v, &fb), "the page is lent");
+         for (y = 0; y < 240; y++)
+            for (x = 0; x < 320; x++)
+               ((uint32_t*)((uint8_t*)fb.data + y * fb.pitch))[x] = y * 1000 + x;
+         maps = maps_alive;
+         drm_frame(v, (uint8_t*)fb.data + 4 * fb.pitch + 8 * 4,
+               VIDEO_SCALE_PACK(304, 232), 0, (unsigned)fb.pitch, NULL, NULL);
+         s = v->main_surface;
+         row = s->pages[!s->flip_page].buf.map;
+         for (y = 0; y < 232; y++, row += s->pages[0].buf.stride)
+            for (x = 0; x < 304; x++)
+               if (((const uint32_t*)row)[x] != (y + 4) * 1000 + x + 8)
+                  bad++;
+         CHECK(!bad, "%u pixels of the part pushed are wrong", bad);
+         CHECK(maps_alive == maps, "the old surface was left behind");
+      }
       retires = 0;
       core_frame(v, 640, 480);
       CHECK(retires == 0, "a surface never lent retires nothing (%u)", retires);

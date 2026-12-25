@@ -666,6 +666,29 @@ int main(void)
       fb.access_flags = RETRO_MEMORY_ACCESS_WRITE | RETRO_MEMORY_ACCESS_READ;
       CHECK(!exynos_get_current_software_framebuffer(v, &fb),
             "not lent to a core that reads its frame back");
+      /* Its borders cropped: a part of the loan, read where it lies */
+      fb.access_flags = RETRO_MEMORY_ACCESS_WRITE;
+      CHECK(exynos_get_current_software_framebuffer(v, &fb), "lent again");
+      for (y = 0; y < 224; y++)
+         for (x = 0; x < 256; x++)
+            ((uint32_t*)fb.data)[y * 256 + x] = (x < 8 || x >= 248 || y < 4
+                  || y >= 220) ? 0xff00ff : pattern_px(x, 255 - y);
+      m0 = memcpys;
+      frame(v, (uint32_t*)fb.data + 4 * 256 + 8, 240, 216,
+            (unsigned)fb.pitch, NULL, &vi);
+      s = screen(&pitch);
+      CHECK(memcpys == m0, "a part of the loan is not copied");
+      CHECK(s && (s[360 * pitch + 640] & 0xffffff)
+            == pattern_px(8 + 120, 255 - (4 + 108)),
+            "the part pushed reaches the screen");
+      {
+         bool border = false;
+         for (y = 0; s && y < 720; y++)
+            for (x = 0; x < 1280; x++)
+               if ((s[y * pitch + x] & 0xffffff) == 0xff00ff)
+                  border = true;
+         CHECK(!border, "and what was cropped does not");
+      }
       m0 = memcpys;
       frame(v, frame_px, 256, 224, 256 * 4, NULL, &vi);
       CHECK(memcpys == m0 + 1, "a frame of the core's own is copied");

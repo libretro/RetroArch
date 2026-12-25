@@ -200,6 +200,10 @@ typedef struct
    u8 menu_mem_view_block;
    /* Blocks in use: none without the threaded wrapper */
    u8 frame_mem_count;
+   /* The size of the frame texture last lent to the core, and of one it
+    * pushed a part of: not lent again (VIDEO_SCALE_PACK) */
+   unsigned lent_dims;
+   unsigned lent_declined_dims;
    /* Textures with upload slots lent: each frame then ends on a fence */
    unsigned lend_textures;
    /* Sampled by a quad drawn with no texture: solid colour */
@@ -1431,7 +1435,13 @@ static bool rsx_load_texture_data(rsx_t* rsx, rsx_texture_t *texture,
    /* A frame drawn into this texture, lent, is there already */
    if ((const void*)texture->data != frame)
    {
-      if (row == pitch)
+      /* A part of it: each row lands at or before where it is read */
+      if (     (const u8*)frame >  (const u8*)texture->data
+            && (const u8*)frame <  (const u8*)texture->data + texture->size)
+         for (y = 0; y < height; y++)
+            memmove((u8*)texture->data + y * pitch,
+                  (const u8*)frame + y * pitch, row);
+      else if (row == pitch)
          memcpy(texture->data, frame, height * pitch);
       else
          for (y = 0; y < height; y++)
@@ -3062,6 +3072,8 @@ static bool rsx_get_current_software_framebuffer(void *data,
    if (     !gcm || !fb || !fb->width || !fb->height
          || gcm->hw_render || gcm->video_info.is_threaded)
       return false;
+   if (gcm->lent_declined_dims == VIDEO_SCALE_PACK(fb->width, fb->height))
+      return false;
    pitch = (size_t)fb->width * (gcm->rgb32 ? 4 : 2);
    t     = &gcm->texture[(gcm->tex_index + 1) % RSX_MAX_TEXTURES];
    if (!t->data || pitch * fb->height > t->size)
@@ -3069,6 +3081,7 @@ static bool rsx_get_current_software_framebuffer(void *data,
    done  = *(volatile u32*)gcmGetLabelAddress(RSX_FRAME_LABEL);
    if ((int32_t)(done - t->fence) < 0)
       return false;
+   gcm->lent_dims   = VIDEO_SCALE_PACK(fb->width, fb->height);
    fb->data         = t->data;
    fb->pitch        = pitch;
    fb->format       = gcm->rgb32
@@ -3207,6 +3220,12 @@ static bool rsx_frame(void* data, const void* frame,
    {
       /* A failed load leaves the last good frame the cached one */
       unsigned next   = (gcm->tex_index + 1) % RSX_MAX_TEXTURES;
+      const u8 *lent  = (const u8*)gcm->texture[next].data;
+      /* A part of the texture the core was lent is moved by reading it
+       * back from RSX memory, slowly: not lent at that size again */
+      if (     lent && (const u8*)frame > lent
+            && (const u8*)frame < lent + gcm->texture[next].size)
+         gcm->lent_declined_dims = gcm->lent_dims;
       if (rsx_load_texture_data(gcm,
             &gcm->texture[next],
             frame, width, height, pitch, gcm->rgb32, false,

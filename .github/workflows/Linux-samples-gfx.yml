@@ -3266,6 +3266,19 @@ jobs:
           make clean
           echo "[pass] exynos_g2d_test"
 
+      - name: Build and run gxm_frame_upload_test (ASan + UBSan)
+        shell: bash
+        working-directory: samples/gfx/gxm_frame_upload
+        run: |
+          set -eu
+          # gfx/drivers/gxm_gfx.c's upload of the core's frame, and a
+          # part of the texture it was lent copied out before that goes
+          make clean && make -j$(nproc) all SANITIZER=address,undefined
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+             timeout 60 ./gxm_frame_upload_test
+          make clean
+          echo "[pass] gxm_frame_upload_test"
+
       - name: Build and run egl_gbm_frames_test (ASan + UBSan)
         shell: bash
         working-directory: samples/gfx/egl_gbm_frames
