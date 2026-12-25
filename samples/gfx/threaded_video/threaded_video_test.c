@@ -37,6 +37,7 @@
 
 #include "../../../runloop.h"
 #include "../../../retroarch.h"
+#include "../../../ui/ui_companion_driver.h"
 #include "../../../configuration.h"
 #include "../../../command.h"
 #include "../../../driver.h"
@@ -21823,6 +21824,10 @@ int main(int argc, char *argv[])
       fprintf(stderr, "FAIL: retroarch_main_init failed\n");
       return 1;
    }
+#ifdef _WIN32
+   /* As the program does next: it destroys a window no driver takes */
+   ui_companion_driver_init_first(false, false, 0);
+#endif
    {
       const char *requested = getenv("HARNESS_VIDEO_DRIVER");
       const char *actual    = video_driver_get_ident();

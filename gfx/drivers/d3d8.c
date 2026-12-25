@@ -2637,6 +2637,9 @@ static bool d3d8_init_internal(d3d8_video_t *d3d,
     * family says what creating the window sets up */
    d3d->windowClass.lpfnWndProc = win32_window_proc;
    win32_window_proc_setup(WIN32_WINDOW_D3D);
+   /* the window may be left up for the next d3d8 driver, and taken from
+    * the last (win32_window_keep()) */
+   win32_window_tag("d3d8");
    win32_window_init(&d3d->windowClass, true, NULL);
 #endif
 
@@ -2701,7 +2704,21 @@ static bool d3d8_init_internal(d3d8_video_t *d3d,
 
    d3d->video_info                       = *info;
    if (!d3d8_initialize(d3d, &d3d->video_info))
-      return false;
+   {
+#if defined(HAVE_WINDOW) && defined(HAVE_MONITOR)
+      /* No device on a window the last driver left up: a new window,
+       * and once more */
+      if (     d3d->dev
+            || !win32_window_was_taken())
+         return false;
+      if (d3d->d3d8)
+         IDirect3D8_Release(d3d->d3d8);
+      d3d->d3d8 = NULL;
+      if (     !win32_window_remake(d3d, d3d->vp.full_dims, info->fullscreen)
+            || !d3d8_initialize(d3d, &d3d->video_info))
+#endif
+         return false;
+   }
 
    /* no input driver of this driver's own: the frontend starts the
     * one that goes with a Windows window */
@@ -2856,10 +2873,17 @@ static void d3d8_free(void *data)
    d3d8_deinitialize_symbols();
 #endif
 
-#ifndef _XBOX
-   win32_monitor_from_window();
-   win32_destroy_window();
+#if defined(HAVE_WINDOW) && defined(HAVE_MONITOR)
+   /* left up for the next d3d8 driver, where it can be: the device and
+    * everything made on it are gone by now */
+   if (!win32_window_keep())
 #endif
+   {
+#ifndef _XBOX
+      win32_monitor_from_window();
+      win32_destroy_window();
+#endif
+   }
 #ifdef HAVE_THREADS
    gfx_cpu_menu_memory_destroy(&d3d->menu_mem);
 #endif
