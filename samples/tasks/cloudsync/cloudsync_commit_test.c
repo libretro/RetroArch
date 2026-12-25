@@ -115,9 +115,25 @@ bool cloud_sync_begin(cloud_sync_complete_handler_t cb, void *ud)
 { (void)cb; (void)ud; return false; }
 bool cloud_sync_end(cloud_sync_complete_handler_t cb, void *ud)
 { cb(ud, NULL, true, NULL); return true; }
+/* The server's manifest as the sync finds it before replacing it, JSON;
+ * NULL: it does not answer */
+static const char *manifest_again = "";
+static unsigned manifest_reads, manifest_writes;
 bool cloud_sync_read(const char *path, const char *file,
       cloud_sync_complete_handler_t cb, void *ud)
-{ (void)path; (void)file; (void)cb;
+{
+  if (!strcmp(path, CLOUD_SYNC_SERVER_MANIFEST))
+  {
+     RFILE *f = NULL;
+     manifest_reads++;
+     if (manifest_again && *manifest_again)
+     {
+        filestream_write_file(file, manifest_again, strlen(manifest_again));
+        f = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+     }
+     cb(ud, path, manifest_again != NULL, f);
+     return true;
+  }
   fetches++;
   if (pending_count == 8)
      return false;
@@ -137,6 +153,8 @@ bool cloud_sync_update(const char *path, RFILE *file,
       strlcat(sent, path, sizeof(sent));
       strlcat(sent, " ", sizeof(sent));
    }
+   else
+      manifest_writes++;
    cb(ud, path, server == SERVER_OK, file);
    return true;
 }
@@ -452,6 +470,7 @@ static void diff(const char *name, const struct entry *on_server,
    live                    = 0;
    pending_count           = 0;
    fetches                 = 0;
+   manifest_reads          = manifest_writes = 0;
    *sent = *deleted        = '\0';
    task_cloud_sync_task_setup(task, st, "Cloud Sync");
    task_queue_init(false, NULL);
@@ -731,6 +750,84 @@ static void unlisted_lanes(void)
    put("sub/b.srm", NULL);
 }
 
+/* Another device replaces the manifest while this one syncs: a.srm and
+ * b.srm are here, and a.srm changed since both were synced */
+static void overlap_lanes(void)
+{
+#define ROW(k, h) "{\"path\":\"saves/" k "\",\"hash\":\"" h "\"}"
+   static const struct entry before[] = {
+      { "saves/a.srm", OLD }, { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry ours[]   = {
+      { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry b_new[]  = {
+      { "saves/a.srm", ONE }, { "saves/b.srm", NEW }, { NULL, NULL } };
+   static const struct entry b_gone[] = {
+      { "saves/a.srm", ONE }, { "saves/b.srm", "" }, { NULL, NULL } };
+   static const struct entry with_c[] = { { "saves/a.srm", ONE },
+      { "saves/b.srm", TWO }, { "saves/c.srm", NEW }, { NULL, NULL } };
+   static const struct entry a_new[]  = {
+      { "saves/a.srm", NEW }, { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry b_only[] = {
+      { "saves/b.srm", TWO }, { NULL, NULL } };
+
+   put("a.srm", "one");
+   put("b.srm", "two");
+   server = SERVER_OK;
+
+   manifest_again = "[" ROW("a.srm", OLD) "," ROW("b.srm", TWO) "]";
+   WANT(ours, ours, false);
+   diff("overlap, none", before, before, 0);
+   CHECK(!strcmp(sent, "saves/a.srm ") && manifest_reads == 1 && manifest_writes == 1);
+
+   /* Theirs is kept in the server's, and seen as a change next time */
+   manifest_again = "[" ROW("b.srm", NEW) "," ROW("a.srm", OLD) "]";
+   WANT(b_new, ours, false);
+   diff("overlap, another file changed", before, before, 0);
+   manifest_again = "[" ROW("a.srm", OLD) "," ROW("b.srm", "") "]";
+   WANT(b_gone, ours, false);
+   diff("overlap, another file deleted", before, before, 0);
+   manifest_again = "[" ROW("a.srm", OLD) "," ROW("b.srm", TWO) "," ROW("c.srm", NEW) "]";
+   WANT(with_c, ours, false);
+   diff("overlap, a file added", before, before, 0);
+
+   /* The same file: a conflict, unless it is the same change */
+   manifest_again = "[" ROW("a.srm", NEW) "," ROW("b.srm", TWO) "]";
+   WANT(a_new, b_only, true);
+   diff("overlap, the same file", before, before, 0);
+   CHECK(manifest_writes == 1);
+   manifest_again = "[" ROW("a.srm", ONE) "," ROW("b.srm", TWO) "]";
+   WANT(ours, ours, false);
+   diff("overlap, the same change", before, before, 0);
+
+   /* Changed there, deleted here */
+   put("b.srm", NULL);
+   manifest_again = "[" ROW("a.srm", OLD) "," ROW("b.srm", NEW) "]";
+   {
+      static const struct entry a_only[] = { { "saves/a.srm", ONE }, { NULL, NULL } };
+      WANT(b_new, a_only, true);
+      diff("overlap, deleted here", before, before, 0);
+      CHECK(!strcmp(deleted, "saves/b.srm "));
+   }
+   put("b.srm", "two");
+
+   /* A manifest that cannot be read is not replaced */
+   WANT(ours, ours, true);
+   manifest_again = NULL;
+   diff("overlap, no answer", before, before, 0);
+   CHECK(!manifest_writes);
+   manifest_again = "[{\"path\":\"saves/a";
+   diff("overlap, half written", before, before, 0);
+   CHECK(!manifest_writes);
+
+   /* and nothing is read again when there is nothing to write */
+   manifest_again = "";
+   WANT(ours, ours, false);
+   diff("overlap, nothing to write", ours, ours, 0);
+   CHECK(!manifest_reads && !manifest_writes);
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+}
+
 /* A directory that is not set is none to sync: "" with a slash is "/" */
 static void empty_root_lane(void)
 {
@@ -817,6 +914,7 @@ int main(void)
    diff_lanes();
    emptied_lanes();
    unlisted_lanes();
+   overlap_lanes();
    empty_root_lane();
    puts(failures ? "FAIL cloudsync_commit_test" : "PASS cloudsync_commit_test");
    return failures ? 1 : 0;

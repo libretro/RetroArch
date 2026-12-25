@@ -19,6 +19,9 @@
 #define ICLOUD_DRIVE_LISTING_WAIT_SEC 20
 #endif
 
+/* This sync has waited for the server manifest (icloud_drive_wait_listed()) */
+static bool icloud_drive_waited;
+
 /* Cloud sync counts its outstanding requests and waits for each one
  * to report, so every request below calls @cb exactly once, on every
  * path.  Without a container nothing could be checked, so that is a
@@ -64,17 +67,25 @@ static NSURL *icloud_drive_on_disk(NSURL *url)
 /* A device new to the container hears of what is in it bit by bit, and
  * nothing says when that is all. Searches for @url's file until it turns
  * up or the wait is over: only the server manifest is worth that, which
- * every container but an unused one has. The search runs on the main
+ * every container but an unused one has, and that once a sync, whose
+ * reads of it come one after the other. The search runs on the main
  * queue, which it needs, and the wait on the caller's. */
 static bool icloud_drive_wait_listed(NSURL *url)
 {
-   __block NSMetadataQuery *query = nil;
+   __block NSMetadataQuery *query;
    __block id gathered            = nil;
    __block id updated             = nil;
    NSString *name                 = [url lastPathComponent];
    NSNotificationCenter *nc       = [NSNotificationCenter defaultCenter];
-   dispatch_semaphore_t found     = dispatch_semaphore_create(0);
-   void (^look)(NSNotification *) = ^(NSNotification *note) {
+   dispatch_semaphore_t found;
+   void (^look)(NSNotification *);
+
+   if (icloud_drive_waited)
+      return false;
+   icloud_drive_waited = true;
+   query               = nil;
+   found               = dispatch_semaphore_create(0);
+   look                = ^(NSNotification *note) {
       if ([(NSMetadataQuery *)[note object] resultCount])
          dispatch_semaphore_signal(found);
    };
@@ -175,6 +186,7 @@ static bool icloud_drive_backup(NSURL *url)
 
 static bool icloud_drive_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
 {
+   icloud_drive_waited = false;
    dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
       bool available = [[NSFileManager defaultManager] URLForUbiquityContainerIdentifier:ICLOUD_CONTAINER_NAME] != nil;
       cb(user_data, NULL, available, NULL);

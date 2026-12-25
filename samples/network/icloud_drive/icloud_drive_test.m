@@ -595,6 +595,13 @@ static void read_manifest(const char *what, int after, bool present, int want_se
    listed_after = after;
    listed       = false;
    searches     = stopped = 0;
+   if (want_searches)
+   {
+      report_t b = {0};
+      icloud_drive_sync_begin(on_report, &b);
+      wait_reports(&b);
+      check_once("begin", &b, true);
+   }
    start = [NSDate date];
    icloud_drive_read(CLOUD_SYNC_SERVER_MANIFEST, local, on_report, &r);
    wait_reports(&r);
@@ -621,6 +628,7 @@ static void test_manifest_not_listed_yet(void)
    path_in(manifest_at, sizeof(manifest_at), docs, CLOUD_SYNC_SERVER_MANIFEST);
    unlink(manifest_at);
    read_manifest("manifest, unused container", -1, false, 1);
+   read_manifest("manifest, a second time in one sync", -1, false, 0);
    read_manifest("manifest, listed late", 300, true, 1);
    read_manifest("manifest, on disk", -1, true, 0);
 

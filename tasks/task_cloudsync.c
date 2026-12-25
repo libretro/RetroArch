@@ -108,6 +108,9 @@ typedef struct
    /* Manifest present on the server (may be modified by other clients)*/
    cloud_manifest_t *server_manifest;
    size_t server_idx;
+   /* The same, read again before it is replaced: what other devices have
+    * changed since. NULL when the server has none. */
+   cloud_manifest_t *server_now;
    /* Server entries under a directory this sync does not cover (its
     * toggle is off), counted once when the diff starts, and how many of
     * them the diff has stepped over so far.  Progress leaves both out:
@@ -162,6 +165,7 @@ typedef struct
    cloud_manifest_t *find;
    size_t find_idx;
    bool server_unlisted;
+   bool server_read_again;
    bool need_manifest_uploaded;
    bool failures;
    bool conflicts;
@@ -2497,6 +2501,114 @@ static void task_cloud_sync_commit_local_manifest(task_cloud_sync_state_t *sync_
    free(manifest_path);
 }
 
+static void task_cloud_sync_manifest_again_cb(void *user_data, const char *path,
+      bool success, RFILE *file)
+{
+   task_cloud_sync_state_t *sync_state = (task_cloud_sync_state_t *)user_data;
+
+   if (!sync_state)
+      return;
+   if (success && file && filestream_get_size(file) > 0
+         && !(sync_state->server_now = task_cloud_sync_create_manifest(file)))
+      success = false;
+   if (file)
+      filestream_close(file);
+   if (success)
+      sync_state->server_read_again = true;
+   else
+   {
+      RARCH_ERR(CSPFX "Could not read the server manifest again, not replacing it.\n");
+      sync_state->failures = true;
+      task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
+   }
+   task_cloud_sync_waiting_set(sync_state, 0);
+}
+
+/* Whether two manifests say the same of a file; no row is unlike a row
+ * without a hash, which is a file deleted. */
+static bool task_cloud_sync_same_row(const struct cloud_file *a,
+      const struct cloud_file *b)
+{
+   if (!a || !b)
+      return a == b;
+   return string_is_equal(a->hash ? a->hash : "", b->hash ? b->hash : "");
+}
+
+/* Puts what other devices have changed in the server's manifest during
+ * this sync into the one about to replace it. Where one changed a file
+ * this sync changed too, its word stands and the file leaves the local
+ * manifest, which makes it a conflict from the next sync on. */
+static bool task_cloud_sync_merge_manifest(task_cloud_sync_state_t *sync_state)
+{
+   /* as it was, as it is, and as this sync would have it */
+   cloud_manifest_t *list[3];
+   size_t            at[3] = { 0, 0, 0 };
+   cloud_manifest_t *merged;
+   size_t            i;
+
+   if (!sync_state->server_now)
+      return true;
+   if (!(merged = (cloud_manifest_t*)calloc(1, sizeof(*merged))))
+      return false;
+
+   list[0] = sync_state->server_manifest;
+   list[1] = sync_state->server_now;
+   list[2] = sync_state->updated_server_manifest;
+   for (i = 0; i < 3; i++)
+      cloud_manifest_sort(list[i]);
+
+   for (;;)
+   {
+      const struct cloud_file *row[3];
+      const struct cloud_file *first = NULL;
+      const struct cloud_file *keep;
+
+      for (i = 0; i < 3; i++)
+      {
+         row[i] = list[i] && at[i] < list[i]->size ? &list[i]->list[at[i]] : NULL;
+         if (row[i] && (!first || cloud_manifest_compare(row[i], first) < 0))
+            first = row[i];
+      }
+      if (!first)
+         break;
+      for (i = 0; i < 3; i++)
+      {
+         if (row[i] && cloud_manifest_compare(row[i], first) != 0)
+            row[i] = NULL;
+         if (row[i])
+            at[i]++;
+      }
+
+      keep = row[2];
+      if (!task_cloud_sync_same_row(row[0], row[1]))
+      {
+         keep = row[1];
+         if (     !task_cloud_sync_same_row(row[0], row[2])
+               && !task_cloud_sync_same_row(row[1], row[2]))
+         {
+            cloud_manifest_t *local = sync_state->updated_local_manifest;
+            RARCH_WARN(CSPFX "\"%s\" was changed by another device during this sync.\n", first->key);
+            sync_state->conflicts = true;
+            if (cloud_manifest_search(local, first->key, &i))
+            {
+               struct cloud_file row_gone = local->list[i];
+               local->list[i]             = local->list[local->size - 1];
+               local->list[local->size - 1] = row_gone;
+               cloud_manifest_pop(local);
+            }
+         }
+      }
+      if (keep && !cloud_manifest_append(merged, NULL, keep->key, keep->hash))
+      {
+         cloud_manifest_free(merged);
+         return false;
+      }
+   }
+   cloud_manifest_free(sync_state->updated_server_manifest);
+   sync_state->updated_server_manifest = merged;
+   return true;
+}
+
 static void task_cloud_sync_update_manifests(task_cloud_sync_state_t *sync_state)
 {
    char   manifest_path[PATH_MAX_LENGTH];
@@ -2508,9 +2620,24 @@ static void task_cloud_sync_update_manifests(task_cloud_sync_state_t *sync_state
 
    if (sync_state->need_manifest_uploaded)
    {
-      RARCH_LOG(CSPFX "Uploading updated manifest to server...\n");
       task_cloud_sync_manifest_filename(manifest_path, sizeof(manifest_path), true,
             sync_state->dir_core_assets);
+      if (!sync_state->server_read_again)
+      {
+         task_cloud_sync_waiting_set(sync_state, 1);
+         if (!cloud_sync_read(MANIFEST_FILENAME_SERVER, manifest_path,
+                  task_cloud_sync_manifest_again_cb, sync_state))
+            task_cloud_sync_manifest_again_cb(sync_state, NULL, false, NULL);
+         return;
+      }
+      if (!task_cloud_sync_merge_manifest(sync_state))
+      {
+         RARCH_ERR(CSPFX "Out of memory, not replacing the server manifest.\n");
+         sync_state->failures = true;
+         task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
+         return;
+      }
+      RARCH_LOG(CSPFX "Uploading updated manifest to server...\n");
       file = task_cloud_sync_write_updated_manifest(sync_state->updated_server_manifest, manifest_path);
       /* task_cloud_sync_write_updated_manifest() returns NULL when the
        * manifest cannot be opened for writing or the json writer cannot
@@ -2756,6 +2883,8 @@ static void task_cloud_sync_cleanup(retro_task_t *task)
 
    if (sync_state->server_manifest)
       cloud_manifest_free(sync_state->server_manifest);
+   if (sync_state->server_now)
+      cloud_manifest_free(sync_state->server_now);
    if (sync_state->local_manifest)
       cloud_manifest_free(sync_state->local_manifest);
    if (sync_state->current_manifest)
