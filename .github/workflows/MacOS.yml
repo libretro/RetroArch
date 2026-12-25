@@ -32,6 +32,9 @@ jobs:
     name: PyroWave Metal compute codec
     runs-on: macos-latest
     timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash .github/workflows/scripts/annotated-shell.sh {0}
     steps:
     - uses: actions/checkout@v6
     - name: Install shader build tools
@@ -40,7 +43,7 @@ jobs:
       run: |
         make -C samples/gfx/pyrowave_metal clean check native
     - name: Native GPU encode, decode and malformed-body checks
-      shell: bash
+      shell: bash .github/workflows/scripts/annotated-shell.sh -o pipefail {0}
       run: |
         set +e
         samples/gfx/pyrowave_metal/pyrowave_metal_native_test 2>&1 | tee pyrowave-metal-native.log

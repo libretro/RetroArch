@@ -124,7 +124,7 @@ def check():
                         and src['type']['qualType'] == 'int'):
                     errors.append('C4018: signed operand in unsigned menu button comparison')
     if errors:
-        sys.exit('\n'.join(errors))
+        sys.exit('FAIL  VC8 types\n' + '\n'.join(errors))
     print('ok    VC8 JACK ports, thumbnail and Pix16 indexes, file watch context and menu button bounds')
 
 

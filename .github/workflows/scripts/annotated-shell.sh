@@ -6,9 +6,21 @@
 #   defaults:
 #     run:
 #       shell: bash .github/workflows/scripts/annotated-shell.sh {0}
-log=$(mktemp)
-bash -e "$1" 2>&1 | tee "$log"
-rc=${PIPESTATUS[0]}
+#
+# "shell: bash" is a bash with pipefail as well: "-o pipefail {0}" here.
+dir=$(mktemp -d)
+log=$dir/log
+mkfifo "$dir/out"
+tee "$log" < "$dir/out" &
+tee_pid=$!
+bash -e "$@" > "$dir/out" 2>&1
+rc=$?
+# What the step left running (a wineserver, an Xvfb) still holds the pipe
+# and must not hold the step: the log gets five seconds to end by itself.
+for _ in $(seq 50); do
+   kill -0 "$tee_pid" 2> /dev/null || break
+   sleep 0.1
+done
 if [ "$rc" != 0 ]; then
    # The lines that name a fault, then how it ended. An annotation holds
    # 4 KB to be read in full; colours and other controls are dropped.
@@ -20,5 +32,5 @@ if [ "$rc" != 0 ]; then
    text=${text//$'\n'/%0A}
    echo "::error title=${GITHUB_JOB:-job}, exit $rc::$text"
 fi
-rm -f "$log"
+rm -rf "$dir"
 exit "$rc"

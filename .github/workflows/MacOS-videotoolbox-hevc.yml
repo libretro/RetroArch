@@ -57,6 +57,9 @@ jobs:
   videotoolbox-hevc:
     runs-on: macos-latest
     timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash .github/workflows/scripts/annotated-shell.sh {0}
     steps:
     - uses: actions/checkout@v6
     - name: VideoToolbox HEVC hardware decode and pixel ownership
