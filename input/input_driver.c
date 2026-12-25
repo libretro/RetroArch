@@ -6510,6 +6510,17 @@ static bool input_overlay_poll(
       switch (desc->type)
       {
          case OVERLAY_TYPE_BUTTONS:
+            if (ol->active->motions && ol->active->motions[i].threshold)
+            {
+               struct overlay_v2_motion *m = &ol->active->motions[i];
+               /* Bottom is rest, top is fully depressed. Wait for exclusive
+                * hitbox arbitration before contributing the button mask. */
+               float t = desc->range_y > 0.0f ? 0.5f - y_dist / (2 * desc->range_y) : 0.0f;
+               int16_t travel = (int16_t)(clamp_float(t, 0.0f, 1.0f) * 32767);
+               if (travel > m->travel)
+                  m->travel = travel;
+               break;
+            }
             bits_or_bits(out->buttons.data,
                   desc->button_mask.data,
                   ARRAY_SIZE(desc->button_mask.data));
@@ -6548,8 +6559,15 @@ static bool input_overlay_poll(
             break;
          case OVERLAY_TYPE_ANALOG_L2:
          case OVERLAY_TYPE_ANALOG_R2:
-            out->triggers[desc->type == OVERLAY_TYPE_ANALOG_R2] =
-                  input_overlay_pedal(desc, x_dist, y_dist);
+            {
+               int16_t travel = input_overlay_pedal(desc, x_dist, y_dist);
+               out->triggers[desc->type == OVERLAY_TYPE_ANALOG_R2] = travel;
+               /* Two pedals may share a binding. Only this pedal's own
+                * touches should drive its appearance and detent. */
+               if ((ol->active->flags & OVERLAY_HAS_TRAVEL)
+                     && travel > ol->active->motions[i].travel)
+                  ol->active->motions[i].travel = travel;
+            }
             /* The pedal face travels less than the finger so the user
              * can still see the track endpoints under their thumb. */
             if (desc->flags & OVERLAY_DESC_HORIZONTAL)
@@ -7797,6 +7815,7 @@ INPUT_NOINLINE static void input_poll_overlay(
    int i, j;
    input_overlay_t *ol                      = (input_overlay_t*)ol_data;
    int blocked_touch_idx                    = -1;
+   bool pedal_click                         = false;
    uint16_t ptrdev_touch_mask               = 0;
    uint16_t hitbox_touch_mask               = 0;
    bool button_pressed                      = false;
@@ -7990,6 +8009,33 @@ INPUT_NOINLINE static void input_poll_overlay(
                ptr_state->count, old_ptr_count);
    }
 
+   if (ol->active->flags & OVERLAY_HAS_TRAVEL)
+   {
+      size_t d;
+      for (d = 0; d < ol->active->size; d++)
+      {
+         struct overlay_v2_motion *m = &ol->active->motions[d];
+         struct overlay_desc *desc = &ol->active->descs[d];
+         bool pedal = desc->type == OVERLAY_TYPE_ANALOG_L2 ||
+               desc->type == OVERLAY_TYPE_ANALOG_R2;
+         if (!m->threshold && !(pedal && m->depth))
+         {
+            m->travel = 0;
+            continue;
+         }
+         if (!desc->touch_mask || (ol->flags & INPUT_OVERLAY_BLOCKED))
+            m->travel = 0;
+         if (overlay_v2_detent(m) && pedal)
+            pedal_click = true;
+         if (!pedal && m->latched)
+            bits_or_bits(ol_state->buttons.data, desc->button_mask.data,
+                  ARRAY_SIZE(desc->button_mask.data));
+         if (m->depth)
+            m->visual_scale = 1.0f - (m->travel / 32767.0f) * (m->depth * 0.01f);
+         m->travel = 0;
+      }
+   }
+
    /* Only touches set overlay keys. Keep the release poll, then
     * skip unchanged words before collecting modifiers. */
    if (ol_state->touch_count || old_ol_state->touch_count)
@@ -8162,8 +8208,13 @@ INPUT_NOINLINE static void input_poll_overlay(
       size_t d;
       retro_time_t now = cpu_features_get_time_usec();
       for (d = 0; d < ol->active->size; d++)
-         overlay_v2_motion_sample(&ol->active->motions[d], now,
-               ol->active->descs[d].touch_mask != 0);
+      {
+         struct overlay_v2_motion *m = &ol->active->motions[d];
+         enum overlay_type type = ol->active->descs[d].type;
+         if (!m->depth || (!m->threshold && type != OVERLAY_TYPE_ANALOG_L2
+               && type != OVERLAY_TYPE_ANALOG_R2))
+            overlay_v2_motion_sample(m, now, ol->active->descs[d].touch_mask != 0);
+      }
    }
    if (button_pressed || ol_state->touch_count)
       input_overlay_post_poll(ol,
@@ -8178,7 +8229,7 @@ INPUT_NOINLINE static void input_poll_overlay(
          && ol_state->touch_count
          && ol_state->touch_count >= old_ol_state->touch_count)
    {
-      if (     osk_state_changed
+      if (     osk_state_changed || pedal_click
             || bits_any_different(
                      ol_state->buttons.data,
                      old_ol_state->buttons.data,

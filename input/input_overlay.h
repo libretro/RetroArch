@@ -173,7 +173,8 @@ enum OVERLAY_FLAGS
    OVERLAY_SECONDARY_DISPLAY  = (1 << 10),
    OVERLAY_PRIMARY_DISPLAY    = (1 << 11),
    /* Generated controls have no stable legacy LED slot numbers. */
-   OVERLAY_HAS_SHAPES         = (1 << 12)
+   OVERLAY_HAS_SHAPES         = (1 << 12),
+   OVERLAY_HAS_TRAVEL         = (1 << 13)
 };
 
 enum OVERLAY_DESC_FLAGS

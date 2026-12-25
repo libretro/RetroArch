@@ -240,7 +240,7 @@ bool overlay_editor_arrange(unsigned i, const bool *marked, unsigned count,
 
 bool overlay_editor_adjust(unsigned i, enum overlay_editor_property prop, int delta)
 {
-   if (prop == OVERLAY_EDIT_OPACITY)
+   if (prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_DEPTH)
    {
       style_delta = delta;
       return true;
@@ -968,6 +968,13 @@ static void check_tools(unsigned dims, bool touch)
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
    choose_context_item(dims, MSG_OVERLAY_EDIT_GROW);
    assert(arranged == OVERLAY_ARRANGE_GROW);
+   point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_FEEL);
+   assert(overlay_canvas.context.tools[0] == MSG_OVERLAY_EDIT_DEPTH);
+   point(&menu, dims, x, y, false, MENU_ACTION_RIGHT);
+   assert(style_delta == 1 && overlay_canvas.context.open);
+   point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
    choose_context_item(dims, MSG_OVERLAY_EDIT_STYLE);

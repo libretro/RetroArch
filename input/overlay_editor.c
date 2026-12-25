@@ -977,6 +977,14 @@ void overlay_editor_animation(unsigned index, unsigned *trigger, unsigned *ms,
    *opacity = 1.0f;
    if (index < overlay_editor_count())
    {
+      float depth = editor_reach(index, "_press_depth", 0.0f);
+      if (depth > 0 && depth <= 30)
+      {
+         *trigger = 1;
+         *ms = 40;
+         *scale = 1.0f - depth * 0.01f;
+         return;
+      }
       mode = editor_desc(index, "_anim_trigger");
       duration = editor_desc(index, "_anim_ms");
       *scale = editor_reach(index, "_anim_scale", 1.0f);
@@ -1276,6 +1284,20 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
 {
    struct overlay_v2_style style;
    unsigned i;
+   if (prop == OVERLAY_EDIT_DEPTH || prop == OVERLAY_EDIT_SLIDE || prop == OVERLAY_EDIT_DETENT)
+   {
+      const char *desc;
+      bool pedal;
+      if (!overlay_editor_can_bind(index))
+         return false;
+      desc = editor_desc(index, "");
+      pedal = !strncmp(desc, "analog_l2,", 10) || !strncmp(desc, "analog_r2,", 10);
+      if (!pedal && (!strncmp(desc, "analog_", 7) || !strncmp(desc, "retrok_", 7)
+            || !strncmp(desc, "nul,", 4) || editor_switches_page(desc)))
+         return false;
+      return prop == OVERLAY_EDIT_DEPTH || (pedal ? prop == OVERLAY_EDIT_DETENT
+            : prop == OVERLAY_EDIT_SLIDE);
+   }
    if (prop == OVERLAY_EDIT_LED)
       return editor_led(index) != 0;
    if (prop == OVERLAY_EDIT_OPACITY)
@@ -2738,6 +2760,15 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
    float x, y, w, h;
    if (!editor_doc || editor_saving)
       return "";
+   if (prop == OVERLAY_EDIT_DEPTH || prop == OVERLAY_EDIT_SLIDE || prop == OVERLAY_EDIT_DETENT)
+   {
+      const char *value = editor_desc(index, prop == OVERLAY_EDIT_DEPTH ?
+            "_press_depth" : "_travel_threshold");
+      if (!*value || !strcmp(value, "0"))
+         return "off";
+      snprintf(buf, size, "%s%%", value);
+      return buf;
+   }
    if (prop == OVERLAY_EDIT_LED)
       return editor_desc(index, "_led");
    if (prop == OVERLAY_EDIT_LED_COLOR || prop == OVERLAY_EDIT_LED_OPACITY || prop == OVERLAY_EDIT_OPACITY)
@@ -2831,6 +2862,30 @@ bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, in
       return false;
    switch (prop)
    {
+      case OVERLAY_EDIT_DEPTH:
+      case OVERLAY_EDIT_SLIDE:
+      case OVERLAY_EDIT_DETENT:
+      {
+         bool depth = prop == OVERLAY_EDIT_DEPTH;
+         const char *suffix = depth ? "_press_depth" : "_travel_threshold";
+         int v;
+         char number[12];
+         if (!overlay_editor_can_adjust(index, prop))
+            return false;
+         editor_key(key, sizeof(key), index, suffix);
+         v = atoi(editor_field(key));
+         if (depth)
+            v = delta < 0 ? (v <= 0 ? 30 : v - 5) : (v >= 30 ? 0 : v + 5);
+         else
+            v = delta < 0 ? (v <= 0 ? 90 : v <= 20 ? 0 : v - 10)
+                          : (v <= 0 ? 20 : v >= 90 ? 0 : v + 10);
+         /* Hand-authored values need not fall on a menu step. */
+         if (v > (depth ? 30 : 90) || (!depth && v < 20))
+            v = 0;
+         snprintf(number, sizeof(number), "%d", v);
+         editor_start_change();
+         return editor_set(key, v > 0 ? number : NULL);
+      }
       case OVERLAY_EDIT_ANIM_TRIGGER:
       case OVERLAY_EDIT_ANIM_MS:
       case OVERLAY_EDIT_ANIM_SCALE:

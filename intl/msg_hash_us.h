@@ -42463,6 +42463,22 @@ MSG_HASH(
    "Disable Snapping"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_FEEL,
+   "Button Feel..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_DEPTH,
+   "Press Depth"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SLIDE,
+   "Slide Up to Press"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_DETENT,
+   "Haptic Tick"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_OPACITY,
    "Opacity"
    )

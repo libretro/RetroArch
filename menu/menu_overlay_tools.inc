@@ -51,6 +51,9 @@ static enum overlay_editor_property overlay_canvas_style_prop(enum msg_hash_enum
       case MSG_OVERLAY_EDIT_SHAPE: return OVERLAY_EDIT_SHAPE;
       case MSG_OVERLAY_EDIT_FILL: return OVERLAY_EDIT_FILL;
       case MSG_OVERLAY_EDIT_STROKE: return OVERLAY_EDIT_STROKE;
+      case MSG_OVERLAY_EDIT_DEPTH: return OVERLAY_EDIT_DEPTH;
+      case MSG_OVERLAY_EDIT_SLIDE: return OVERLAY_EDIT_SLIDE;
+      case MSG_OVERLAY_EDIT_DETENT: return OVERLAY_EDIT_DETENT;
       default: return OVERLAY_EDIT_OPACITY;
    }
 }
@@ -127,6 +130,8 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
             rows[n++] = MSG_OVERLAY_EDIT_BINDING;
          if (overlay_editor_can_adjust(index, OVERLAY_EDIT_FILL))
             rows[n++] = MSG_OVERLAY_EDIT_STYLE;
+         if (overlay_editor_can_adjust(index, OVERLAY_EDIT_DEPTH))
+            rows[n++] = MSG_OVERLAY_EDIT_FEEL;
       }
       if (!locked)
       {
@@ -159,6 +164,13 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
          rows[n++] = MSG_OVERLAY_EDIT_SPACE_X;
          rows[n++] = MSG_OVERLAY_EDIT_SPACE_Y;
       }
+   }
+   else if (choice == MSG_OVERLAY_EDIT_FEEL)
+   {
+      ctx->style = true;
+      rows[n++] = MSG_OVERLAY_EDIT_DEPTH;
+      rows[n++] = overlay_editor_can_adjust(index, OVERLAY_EDIT_DETENT)
+            ? MSG_OVERLAY_EDIT_DETENT : MSG_OVERLAY_EDIT_SLIDE;
    }
    else if (choice == MSG_OVERLAY_EDIT_STYLE)
    {
@@ -225,6 +237,24 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
             overlay_canvas_publish();
          }
          return;
+      }
+   }
+   else if (choice == MSG_OVERLAY_EDIT_DEPTH || choice == MSG_OVERLAY_EDIT_SLIDE ||
+         choice == MSG_OVERLAY_EDIT_DETENT)
+   {
+      changed = overlay_editor_adjust(index, overlay_canvas_style_prop(choice), delta);
+      if (changed)
+      {
+         /* A change of feel never invalidates the artwork. */
+         struct overlay_v2_motion *m = &bank->sprites[index].motion;
+         unsigned trigger;
+         memset(m, 0, sizeof(*m));
+         overlay_editor_animation(index, &trigger, &m->duration_ms, &m->scale, &m->opacity);
+         m->loop = trigger == 2;
+         if (!trigger)
+            m->duration_ms = 0;
+         ctx->open = true;
+         overlay_canvas_style_values(ctx, index);
       }
    }
    else

@@ -335,6 +335,8 @@ static bool write_fixture(const char *path, unsigned overlays,
             "overlay0_desc0_visual_scale_x = 1.5\n"
             "overlay0_desc0_visual_scale_y = 0.5\n"
             "overlay0_desc0_anim_trigger = press\n"
+            "overlay0_desc1_press_depth = 15\n"
+            "overlay0_desc1_travel_threshold = 50\n"
             "overlay0_desc0_anim_ms = 80\n"
             "overlay0_desc0_anim_scale = 1.5\n"
             "overlay0_desc0_anim_opacity = 0.5\n", f);
@@ -541,10 +543,14 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    {
       struct overlay *ol = data->overlays;
       CHECK(ol->flags & OVERLAY_SECONDARY_DISPLAY, "missing secondary target");
-      CHECK(disable_motion ? !ol->motions :
-            ol->motions && ol->motions[0].duration_ms == 80
-            && ol->motions[0].scale == 1.5f && ol->motions[0].opacity == 0.5f
-            && !ol->motions[1].duration_ms, "per-instance animation parsing");
+      CHECK(ol->motions && (ol->flags & OVERLAY_HAS_TRAVEL) &&
+            ol->motions[1].threshold == 50, "travel must survive disabled animations");
+      CHECK(ol->motions && (disable_motion ?
+            (!ol->motions[0].duration_ms && !ol->motions[1].duration_ms) :
+            (ol->motions[0].duration_ms == 80 &&
+             ol->motions[0].scale == 1.5f && ol->motions[0].opacity == 0.5f &&
+             ol->motions[1].depth == 15 && ol->motions[1].duration_ms == 40)),
+            "per-instance animation parsing");
       CHECK(ol->load_images_size == 3, "missing generated controls");
       CHECK(ol->size == 2 && ol->descs[0].range_x == ol->descs[1].range_x
             && ol->descs[0].range_y == ol->descs[1].range_y
@@ -1087,6 +1093,21 @@ static void lane_motion_time(void)
 {
    struct overlay_v2_motion m;
    memset(&m, 0, sizeof(m));
+   m.threshold = 50;
+   m.travel = 15000;
+   CHECK(!overlay_v2_detent(&m) && !m.latched, "early threshold");
+   m.travel = 16383;
+   CHECK(overlay_v2_detent(&m) && m.latched, "half travel");
+   m.travel = 15000;
+   CHECK(!overlay_v2_detent(&m) && m.latched, "threshold chatter");
+   m.travel = 32767;
+   CHECK(!overlay_v2_detent(&m) && m.latched, "duplicate tick");
+   m.travel = 12000;
+   CHECK(!overlay_v2_detent(&m) && !m.latched, "release threshold");
+   m.travel = 32767;
+   CHECK(overlay_v2_detent(&m), "detent must re-arm");
+   m.travel = 0;
+   CHECK(!overlay_v2_detent(&m) && !m.latched, "lift");
    m.duration_ms = 80;
    m.scale = 1.5f;
    m.opacity = 0.5f;

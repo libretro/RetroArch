@@ -999,7 +999,15 @@ bool overlay_editor_test(const char *dir)
          {
             struct editor_clip_control *page;
             REQUIRE(overlay_editor_group_parent(11) == 10);
+            REQUIRE(!overlay_editor_can_adjust(10, OVERLAY_EDIT_DEPTH));
+            REQUIRE(!overlay_editor_can_adjust(12, OVERLAY_EDIT_SLIDE));
+            REQUIRE(overlay_editor_adjust(12, OVERLAY_EDIT_DETENT, 1));
+            REQUIRE(overlay_editor_adjust(8, OVERLAY_EDIT_SLIDE, 1));
+            REQUIRE(overlay_editor_adjust(8, OVERLAY_EDIT_DEPTH, 1));
+            REQUIRE(!strcmp(overlay_editor_value(8, OVERLAY_EDIT_DEPTH, value, sizeof(value)), "5%"));
+            REQUIRE(overlay_editor_undo() && overlay_editor_redo());
             REQUIRE(overlay_editor_qr_write_page(page_text, sizeof(page_text), &qr_error));
+            REQUIRE(strstr(page_text, "\tZ5") && strstr(page_text, "\t[20"));
             REQUIRE(strstr(page_text, "\tY125") && strstr(page_text, "analog_l2,") && strstr(page_text, "analog_r2,")
                   && strstr(page_text, "\tXhorizontal") && strstr(page_text, "\tXvertical_invert"));
             page = overlay_editor_qr_read(page_text);

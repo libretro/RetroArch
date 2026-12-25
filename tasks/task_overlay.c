@@ -1149,10 +1149,26 @@ static bool task_overlay_load_desc(
    if (loader->format_version == 2)
    {
       const struct config_entry_list *entry;
+      unsigned depth = 0, threshold = 0;
+      bool animate;
+      bool pedal = desc->type == OVERLAY_TYPE_ANALOG_L2 ||
+            desc->type == OVERLAY_TYPE_ANALOG_R2;
+      if (pedal || desc->type == OVERLAY_TYPE_BUTTONS)
+      {
+         strlcpy_lit(conf_key + _len, "_press_depth", sizeof(conf_key) - _len);
+         if (!(loader->flags & OVERLAY_LOADER_NO_ANIM) &&
+               config_get_uint(conf, conf_key, &depth) && depth > 30)
+            depth = 0;
+         strlcpy_lit(conf_key + _len, "_travel_threshold", sizeof(conf_key) - _len);
+         if (!config_get_uint(conf, conf_key, &threshold) || threshold < 20 ||
+               threshold > 90 || BIT256_GET(desc->button_mask, RARCH_OVERLAY_NEXT))
+            threshold = 0;
+      }
       strlcpy_lit(conf_key + _len, "_anim_trigger", sizeof(conf_key) - _len);
       entry = config_get_entry(conf, conf_key);
-      if (entry && entry->value && !(loader->flags & OVERLAY_LOADER_NO_ANIM)
-            && (!strcmp(entry->value, "press") || !strcmp(entry->value, "loop")))
+      animate = entry && entry->value && !(loader->flags & OVERLAY_LOADER_NO_ANIM)
+            && (!strcmp(entry->value, "press") || !strcmp(entry->value, "loop"));
+      if (animate || depth || threshold)
       {
          struct overlay_v2_motion *m;
          unsigned duration;
@@ -1161,7 +1177,11 @@ static bool task_overlay_load_desc(
                         sizeof(*input_overlay->motions))))
             return false;
          m = &input_overlay->motions[desc_idx];
-         m->loop = !strcmp(entry->value, "loop");
+         m->depth = (uint8_t)depth;
+         m->threshold = (uint8_t)threshold;
+         if (threshold || (pedal && depth))
+            input_overlay->flags |= OVERLAY_HAS_TRAVEL;
+         m->loop = !depth && animate && !strcmp(entry->value, "loop");
          strlcpy_lit(conf_key + _len, "_anim_ms", sizeof(conf_key) - _len);
          m->duration_ms = config_get_uint(conf, conf_key, &duration)
                && duration && duration <= 60000 ? duration : 120;
@@ -1171,6 +1191,14 @@ static bool task_overlay_load_desc(
          strlcpy_lit(conf_key + _len, "_anim_opacity", sizeof(conf_key) - _len);
          m->opacity = config_get_float(conf, conf_key, &tmp_float)
                && tmp_float >= 0 && tmp_float <= 1 ? tmp_float : 1.0f;
+         if (depth)
+         {
+            m->duration_ms = 40;
+            m->scale = 1.0f - depth * 0.01f;
+            m->opacity = 1.0f;
+         }
+         else if (!animate)
+            m->duration_ms = 0;
          m->visual_scale = m->visual_opacity = m->sent_scale = 1.0f;
       }
       strlcpy_lit(conf_key + _len, "_visual_scale_x", sizeof(conf_key) - _len);

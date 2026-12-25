@@ -57,6 +57,33 @@ A styled reference takes the form `@shape/kind/fill/stroke/width`. Fill and stro
 
 Motion belongs to each descriptor. Two buttons can share a texture and animate independently. The frontend updates draw geometry and opacity using elapsed time. The texture and input hitbox stay in place in memory. The overlay animation preference also controls procedural motion.
 
+### Button feel
+
+Select a control on the canvas and open **Edit Button → Button Feel**.
+Use **Press Depth** alone for an immediate digital press with a simulated
+depression. A depth of 10 shrinks the artwork to 90% of its resting size
+over 40 ms. The hitbox stays the same. A nonzero depth takes precedence
+over the animation settings above. Turning depth off restores them.
+
+To activate a digital button at half travel, use **Slide Up to Press**.
+The bottom of the hitbox is 0% and the top is 100%. Touching above the
+activation point presses immediately. Sliding below 40% releases a button
+set to 50%. Lifting always releases it. Travel measures position, not force.
+
+~~~ini
+overlay0_desc0_press_depth = 10
+overlay0_desc0_travel_threshold = 50
+~~~
+
+On an `analog_l2` or `analog_r2` pedal the same threshold sets **Haptic Tick**.
+The core still receives the full analog range. A tick requires keypress
+vibration to be enabled and supported by the device. Move back at least
+ten percentage points below the threshold or lift before triggering again.
+
+Depth accepts 0–30 percent and the threshold accepts 20–90 percent.
+Omitting either setting or setting it to zero disables that effect.
+Turning off overlay animations leaves input thresholds active.
+
 ### Displays
 
 Set `overlay0_display = "secondary"` to request secondary-display presentation for page 0. The setting is per page. Output placement and direct touchscreen input depend on the platform and video driver. Use `primary` to keep that page on the primary display or `auto` to follow the frontend preference. Omitting the key also selects automatic routing.
