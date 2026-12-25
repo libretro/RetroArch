@@ -142,6 +142,8 @@ static size_t base64_encode_blocks(const unsigned char *src, char *dst,
 #define B64_HAS_AVX2() 1
 #define B64_AVX2_INLINE
 #define B64_AVX2
+#elif defined(__SCE__)
+/* SCE Clang exposes only the intrinsics enabled for the console CPU. */
 #elif !defined(_MSC_VER) || defined(__clang__)
 #define B64_HAS_AVX2() __builtin_cpu_supports("avx2")
 #define B64_AVX2_INLINE __attribute__((target("avx2")))
