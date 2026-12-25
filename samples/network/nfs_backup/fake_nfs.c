@@ -11,6 +11,7 @@
 #define FAKE_NFS3ERR_ISDIR 21
 
 fake_nfs_t fake_nfs;
+uint32_t   fake_nfs_no_links;
 
 struct rnfs_ctx
 {
@@ -97,6 +98,7 @@ static fake_node_t *fake_new(const char *path, int dir)
          memset(n, 0, sizeof(*n));
          n->used = 1;
          n->dir  = dir;
+         n->file = ++fake_nfs.files;
          strcpy(n->path, path);
          return n;
       }
@@ -133,6 +135,12 @@ fake_node_t *fake_nfs_mkdir_node(const char *path)
 {
    fake_node_t *n = fake_nfs_find(path);
    return n ? n : fake_new(path, 1);
+}
+
+static void fake_look(void)
+{
+   if (fake_nfs.gap_of && !fake_nfs_find(fake_nfs.gap_of))
+      fake_nfs.gaps++;
 }
 
 static void fake_drop(fake_node_t *n)
@@ -204,6 +212,14 @@ struct rnfs_file *rnfs_open(struct rnfs_ctx *c, const char *path, int flags)
          fake_answer(c, FAKE_NFS3ERR_IO);
          return NULL;
       }
+   }
+   if (flags & (RNFS_O_TRUNC | RNFS_O_WRONLY | RNFS_O_RDWR))
+   {
+      int i;
+      for (i = 0; i < FAKE_NFS_MAX_NODES; i++)
+         if (     fake_nfs.nodes[i].used && &fake_nfs.nodes[i] != n
+               && fake_nfs.nodes[i].file == n->file)
+            fake_nfs.wrote_linked++;
    }
    if (flags & RNFS_O_TRUNC)
    {
@@ -284,6 +300,7 @@ int rnfs_unlink(struct rnfs_ctx *c, const char *path)
    if (!(n = fake_nfs_find(path)))
       return fake_answer(c, RNFS_STATUS_NOENT);
    fake_drop(n);
+   fake_look();
    return fake_answer(c, 0);
 }
 
@@ -316,6 +333,33 @@ int rnfs_rename(struct rnfs_ctx *c, const char *from, const char *to)
    if ((dst = fake_nfs_find(to)) && dst != src)
       fake_drop(dst);
    strcpy(src->path, fake_norm(to));
+   fake_look();
+   return fake_answer(c, 0);
+}
+
+/* never replaces, as LINK does not */
+int rnfs_link(struct rnfs_ctx *c, const char *from, const char *to)
+{
+   fake_node_t *src, *dst;
+   if (fake_fails(c, FAKE_OP_LINK, to))
+      return -1;
+   if (fake_nfs_no_links)
+      return fake_answer(c, fake_nfs_no_links);
+   if (fake_nfs.race_to && !strcmp(fake_norm(to), fake_nfs.race_to))
+      fake_nfs_put(to, "other");
+   if (!(src = fake_nfs_find(from)) || !fake_parent_ok(to))
+      return fake_answer(c, RNFS_STATUS_NOENT);
+   if (fake_nfs_find(to))
+      return fake_answer(c, RNFS_STATUS_EXIST);
+   if (strlen(fake_norm(to)) >= sizeof(src->path) || !(dst = fake_new(to, 0)))
+      return fake_answer(c, FAKE_NFS3ERR_IO);
+   dst->file  = src->file;
+   dst->mtime = src->mtime;
+   dst->size  = src->size;
+   dst->data  = (uint8_t*)malloc(src->size + 1);
+   if (src->size)
+      memcpy(dst->data, src->data, src->size);
+   fake_look();
    return fake_answer(c, 0);
 }
 

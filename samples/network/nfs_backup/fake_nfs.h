@@ -21,6 +21,7 @@ enum fake_nfs_op
    FAKE_OP_UNLINK,
    FAKE_OP_MKDIR,
    FAKE_OP_RENAME,
+   FAKE_OP_LINK,
    FAKE_OP_COUNT
 };
 
@@ -32,6 +33,7 @@ typedef struct
    uint8_t *data;
    size_t   size;
    uint64_t mtime;   /* in ns: the clock ticks at every write */
+   unsigned file;    /* a number that the links of one file share */
 } fake_node_t;
 
 typedef struct
@@ -50,11 +52,19 @@ typedef struct
    const char *fail_opendir_of;
    int         open_dirs;
    int         close_drops;  /* a file closed lost its last byte */
+   unsigned    files;
+   int         wrote_linked; /* a file was written that has another name */
+   const char *race_to;      /* a file put here as a link to it is asked */
+   const char *gap_of;       /* a look at this file after every change... */
+   int         gaps;         /* ... that found none */
    uint64_t    clock;
    uint64_t    clock_step;   /* ns between two writes */
 } fake_nfs_t;
 
 extern fake_nfs_t fake_nfs;
+/* What the server says to a link, or 0 to make it. Not of the export: a
+ * reset leaves it. */
+extern uint32_t fake_nfs_no_links;
 
 void         fake_nfs_reset(void);
 void         fake_nfs_fail(int op, unsigned nth, uint32_t status);

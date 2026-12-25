@@ -55,6 +55,7 @@ typedef struct
    char dir[PATH_MAX_LENGTH];       /* directories made on the way */
    char local_tmp[PATH_MAX_LENGTH]; /* <file>.rafetching */
    cloud_sync_tmp_t upload;         /* the name of <tmp> */
+   bool no_links;                   /* the server makes none */
 } nfs_sync_scratch_t;
 
 typedef struct
@@ -188,38 +189,91 @@ static bool nfs_sync_parent_dir(struct rnfs_ctx *ctx, const char *remote,
    return nfs_sync_mkdirs(ctx, dir);
 }
 
-/* A free name beside @remote for the copy a non-destructive replace or
- * delete keeps: <remote>-<yymmdd-hhmmss>, then -2 to -9 within the same
- * second. False when none is free or the server does not answer. */
-static bool nfs_sync_backup_name(struct rnfs_ctx *ctx, char *s, size_t len,
-      const char *remote)
+/* <remote>-<yymmdd-hhmmss> into @s, for the copy a non-destructive
+ * replace or delete keeps. Its length, or 0 when it does not fit with a
+ * number after it. */
+static size_t nfs_sync_backup_base(char *s, size_t len, const char *remote)
 {
    char      ts[24];
    struct tm tm_buf;
    time_t    t;
    size_t    _len;
-   unsigned  n;
 
    time(&t);
    rtime_localtime(&t, &tm_buf);
    if (!strftime(ts, sizeof(ts), "-%y%m%d-%H%M%S", &tm_buf))
-      return false;
+      return 0;
    if (     (_len = strlcpy(s, remote, len)) >= len
          || (_len += strlcpy(s + _len, ts, len - _len)) + 3 > len)
-      return false;
-   for (n = 1; n <= 9; n++)
+      return 0;
+   return _len;
+}
+
+/* The @n'th name within the second: as it is, then -2 and up */
+static void nfs_sync_backup_number(char *s, size_t _len, unsigned n)
+{
+   if (n < 2)
+      return;
+   s[_len]     = '-';
+   s[_len + 1] = (char)('0' + n);
+   s[_len + 2] = '\0';
+}
+
+/* A free name for the copy of @remote. False when none is free or the
+ * server does not answer. */
+static bool nfs_sync_backup_name(struct rnfs_ctx *ctx, char *s, size_t len,
+      const char *remote)
+{
+   size_t   _len = nfs_sync_backup_base(s, len, remote);
+   unsigned n;
+   for (n = 1; _len && n <= CLOUD_SYNC_BACKUP_NAMES; n++)
    {
       struct rnfs_stat st;
-      if (n > 1)
-      {
-         s[_len]     = '-';
-         s[_len + 1] = (char)('0' + n);
-         s[_len + 2] = '\0';
-      }
+      nfs_sync_backup_number(s, _len, n);
       if (rnfs_stat(ctx, s, &st) != 0)
          return rnfs_get_status(ctx) == RNFS_STATUS_NOENT;
    }
    return false;
+}
+
+/* A link of @from as @to: 1 when made, 0 when there are no links to be
+ * had, -1 when the name is taken or the server does not say. */
+static int nfs_sync_link(struct rnfs_ctx *ctx, nfs_sync_scratch_t *s,
+      const char *from, const char *to)
+{
+   if (s->no_links)
+      return 0;
+   if (rnfs_link(ctx, from, to) == 0)
+      return 1;
+   switch (rnfs_get_status(ctx))
+   {
+      case RNFS_STATUS_EXIST:
+      case RNFS_STATUS_NOENT:
+      case RNFS_STATUS_NONE:
+         return -1;
+   }
+   /* Not asked again in this sync */
+   RARCH_DBG(NFSPFX "No hard links here: %s\n", rnfs_get_error(ctx));
+   s->no_links = true;
+   return 0;
+}
+
+/* The file at s->remote under the name of its copy as well, s->backup:
+ * it is there all along until the new one replaces it. As
+ * nfs_sync_link(). */
+static int nfs_sync_link_backup(struct rnfs_ctx *ctx, nfs_sync_scratch_t *s)
+{
+   size_t   _len = nfs_sync_backup_base(s->backup, sizeof(s->backup), s->remote);
+   unsigned n;
+   for (n = 1; _len && n <= CLOUD_SYNC_BACKUP_NAMES; n++)
+   {
+      int rc;
+      nfs_sync_backup_number(s->backup, _len, n);
+      if (     (rc = nfs_sync_link(ctx, s, s->remote, s->backup)) >= 0
+            || rnfs_get_status(ctx) != RNFS_STATUS_EXIST)
+         return rc;
+   }
+   return -1;
 }
 
 static bool nfs_sync_begin(cloud_sync_complete_handler_t cb,
@@ -278,6 +332,7 @@ static bool nfs_sync_begin(cloud_sync_complete_handler_t cb,
    if (!nfs_sync_mkdirs(ctx, s->dir))
       goto fail;
 
+   s->no_links = false;
    cloud_sync_tmp_init(&s->upload);
    if (cloud_sync_tmp_noted(&s->upload, nfs_set.note))
    {
@@ -491,15 +546,21 @@ static bool nfs_write_file(struct rnfs_ctx *ctx, uint8_t *buf, size_t len,
 
 /* The upload is written to a file beside <path> and renamed over it,
  * which RENAME does in one step. With destructive sync off the copy
- * being replaced is first renamed to a backup name, and put back if the
- * final rename fails. Whenever the server's answer is missing the
- * upload fails rather than skip the backup. */
+ * being replaced is first given a backup name as well, by a hard link,
+ * so that there is no moment without a file at <path>. One that is not
+ * to be there yet is put there by a link too, which does not replace
+ * another device's. Where the server makes no links, the old copy is
+ * renamed instead, and put back if the final rename fails. Whenever the
+ * server's answer is missing the upload fails rather than skip the
+ * backup. */
 static bool nfs_update(const char *path, RFILE *rfile,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    nfs_sync_scratch_t *s        = nfs_st.s;
    struct rnfs_ctx    *ctx      = nfs_st.ctx;
    bool                backed_up = false;
+   bool                absent    = false;
+   int                 linked    = 0;
    bool                known     = version && version->known;
    bool                keep_old  = !nfs_set.destructive
          && !string_is_equal(path, CLOUD_SYNC_SERVER_MANIFEST);
@@ -522,10 +583,17 @@ static bool nfs_update(const char *path, RFILE *rfile,
       cb(user_data, path, false, rfile);
       return true;
    }
-   /* One that could not be removed from another directory: once more,
-    * while it is still noted */
-   if (s->upload.left && !string_is_equal(s->upload.path, s->tmp))
+   /* One that could not be removed: once more, while it is still noted.
+    * It is not written over: it can be a save's other name. */
+   if (s->upload.left)
       nfs_drop_tmp(ctx, s, s->upload.path);
+   if (s->upload.left && string_is_equal(s->upload.path, s->tmp))
+   {
+      RARCH_ERR(NFSPFX "Could not remove '%s': %s\n",
+            s->tmp, rnfs_get_error(ctx));
+      cb(user_data, path, false, rfile);
+      return true;
+   }
    cloud_sync_tmp_note(&s->upload, nfs_set.note, s->tmp);
 
    MD5_Init(&md5);
@@ -557,7 +625,7 @@ static bool nfs_update(const char *path, RFILE *rfile,
             if (is != 1)
                goto fail;
          }
-         if (keep_old)
+         if (keep_old && !(linked = nfs_sync_link_backup(ctx, s)))
          {
             if (     !nfs_sync_backup_name(ctx, s->backup, sizeof(s->backup),
                         s->remote)
@@ -568,6 +636,12 @@ static bool nfs_update(const char *path, RFILE *rfile,
                goto fail;
             }
             backed_up = true;
+         }
+         if (linked < 0)
+         {
+            RARCH_ERR(NFSPFX "Could not keep the old '%s': %s\n",
+                  s->remote, rnfs_get_error(ctx));
+            goto fail;
          }
       }
       else if (rnfs_get_status(ctx) != RNFS_STATUS_NOENT)
@@ -581,17 +655,38 @@ static bool nfs_update(const char *path, RFILE *rfile,
          nfs_refuse(version, s->remote);
          goto fail;
       }
+      else
+         absent = true;
    }
 
-   if (rnfs_rename(ctx, s->tmp, s->remote) != 0)
+   if (absent && (linked = nfs_sync_link(ctx, s, s->tmp, s->remote)))
+   {
+      if (linked < 0)
+      {
+         RARCH_ERR(NFSPFX "Could not link '%s' as '%s': %s\n",
+               s->tmp, s->remote, rnfs_get_error(ctx));
+         /* Another device's is there since */
+         if (known && rnfs_get_status(ctx) == RNFS_STATUS_EXIST)
+            nfs_refuse(version, s->remote);
+         goto fail;
+      }
+      nfs_drop_tmp(ctx, s, s->tmp);
+   }
+   else if (rnfs_rename(ctx, s->tmp, s->remote) != 0)
    {
       RARCH_ERR(NFSPFX "Rename '%s' -> '%s' failed: %s\n",
             s->tmp, s->remote, rnfs_get_error(ctx));
+      /* The old one's own name again, or no longer a second one. That
+       * only after the server said no: a rename it did not answer may
+       * have been made, and then this is the one copy. */
       if (backed_up)
          rnfs_rename(ctx, s->backup, s->remote);
+      else if (linked > 0 && rnfs_get_status(ctx) != RNFS_STATUS_NONE)
+         rnfs_unlink(ctx, s->backup);
       goto fail;
    }
-   s->upload.left = false;
+   else
+      s->upload.left = false;
    nfs_version_hashed(version, &md5);
    if (version)
       cloud_sync_stat_version(version, sent.size, sent.mtime, sent.mtime_nsec);

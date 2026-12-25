@@ -65,6 +65,7 @@
 #define NFS_MKDIR       9
 #define NFS_REMOVE      12
 #define NFS_RENAME      14
+#define NFS_LINK        15
 #define NFS_READDIR     16
 #define NFS_READDIRPLUS 17
 
@@ -75,6 +76,7 @@
 #define OP_CREATE         6
 #define OP_GETATTR        9
 #define OP_GETFH          10
+#define OP_LINK           11
 #define OP_LOOKUP         15
 #define OP_OPEN           18
 #define OP_OPEN_CONFIRM   20
@@ -1883,30 +1885,38 @@ static int nfs4_dirop(struct rnfs_ctx *c, int mkdir, const char *path)
    return 0;
 }
 
-static int nfs4_rename(struct rnfs_ctx *c, const char *from, const char *to)
+/* RENAME, or LINK of a file under a second name */
+static int nfs4_rename(struct rnfs_ctx *c, const char *from, const char *to,
+      int link)
 {
    struct rnfs_fh fdir, tdir;
    char flast[256], tlast[256];
    uint8_t ops[2 * NFS3_FHSIZE + 16 + 600];
    struct xdr x, r;
-   if (nfs4_walk(c, from, &fdir, NULL, 1, flast, sizeof(flast)) != 0 || !flast[0])
+   if (link)
+   {
+      if (nfs4_walk(c, from, &fdir, NULL, 0, NULL, 0) != 0)
+         return -1;
+   }
+   else if (nfs4_walk(c, from, &fdir, NULL, 1, flast, sizeof(flast)) != 0 || !flast[0])
       return -1;
    if (nfs4_walk(c, to, &tdir, NULL, 1, tlast, sizeof(tlast)) != 0 || !tlast[0])
       return -1;
-   /* saved fh = source dir, current fh = target dir */
+   /* saved fh = source dir, or the file to link; current fh = target dir */
    x.p = ops; x.end = ops + sizeof(ops); x.fail = 0;
    nfs4_put_fh(&x, &fdir);
    xdr_u32(&x, OP_SAVEFH);
    nfs4_put_fh(&x, &tdir);
-   xdr_u32(&x, OP_RENAME);
-   xdr_string(&x, flast);
+   xdr_u32(&x, link ? OP_LINK : OP_RENAME);
+   if (!link)
+      xdr_string(&x, flast);
    xdr_string(&x, tlast);
    if (x.fail || nfs4_compound(c, ops, (size_t)(x.p - ops), 4, &r) != 0)
       return -1;
    if (nfs4_res(&r) != NFS3_OK || nfs4_res(&r) != NFS3_OK
          || nfs4_res(&r) != NFS3_OK || nfs4_res(&r) != NFS3_OK)
    {
-      rnfs_err(c, "rename failed");
+      rnfs_err(c, link ? "link failed" : "rename failed");
       return -1;
    }
    return 0;
@@ -3392,7 +3402,7 @@ int rnfs_rename(struct rnfs_ctx *c, const char *from, const char *to)
    struct xdr x, reply;
    rnfs_dcache_flush(c);   /* a directory may move */
    if (c->version == 4)
-      return nfs4_rename(c, from, to);
+      return nfs4_rename(c, from, to, 0);
    if (rnfs_walk(c, from, &fdir, NULL, 1, flast, sizeof(flast)) != 0 || !flast[0])
       return -1;
    if (rnfs_walk(c, to, &tdir, NULL, 1, tlast, sizeof(tlast)) != 0 || !tlast[0])
@@ -3404,6 +3414,29 @@ int rnfs_rename(struct rnfs_ctx *c, const char *from, const char *to)
          || c->status != NFS3_OK)
    {
       rnfs_err(c, "rename failed");
+      return -1;
+   }
+   return 0;
+}
+
+int rnfs_link(struct rnfs_ctx *c, const char *from, const char *to)
+{
+   struct rnfs_fh file, dir;
+   char last[256];
+   uint8_t args[2 * (NFS3_FHSIZE + 4) + 260];
+   struct xdr x, reply;
+   if (c->version == 4)
+      return nfs4_rename(c, from, to, 1);
+   if (     rnfs_walk(c, from, &file, NULL, 0, NULL, 0) != 0
+         || rnfs_walk(c, to, &dir, NULL, 1, last, sizeof(last)) != 0 || !last[0])
+      return -1;
+   x.p = args; x.end = args + sizeof(args); x.fail = 0;
+   xdr_fh(&x, &file);
+   xdr_fh(&x, &dir); xdr_string(&x, last);
+   if (x.fail || rnfs_call(c, NFS_LINK, args, (size_t)(x.p - args), &reply) != 0
+         || c->status != NFS3_OK)
+   {
+      rnfs_err(c, "link failed");
       return -1;
    }
    return 0;

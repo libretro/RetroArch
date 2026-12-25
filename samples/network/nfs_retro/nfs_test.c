@@ -61,6 +61,27 @@ int main(int argc, char **argv)
    CHECK(rnfs_rename(c, "rnfs_repl.bin", "rnfs_old.bin") == 0, "rename over a file");
    CHECK(rnfs_stat(c, "rnfs_old.bin", &st) == 0 && st.size == 10, "rename replaced the target");
    CHECK(rnfs_stat(c, "rnfs_repl.bin", &st) != 0, "rename source gone");
+   /* LINK gives a file a second name, and takes no other's */
+   CHECK(rnfs_stat(c, "rnfs_link.bin", &st) != 0, "no such name yet");
+   if (rnfs_link(c, "rnfs_old.bin", "rnfs_link.bin") == 0)
+   {
+      CHECK(rnfs_stat(c, "rnfs_link.bin", &st) == 0 && st.size == 10
+            && rnfs_stat(c, "rnfs_old.bin", &st) == 0 && st.size == 10, "both names");
+      CHECK(rnfs_link(c, "rnfs_test.bin", "rnfs_link.bin") != 0
+            && rnfs_get_status(c) == RNFS_STATUS_EXIST, "link onto a taken name is EXIST");
+      CHECK(rnfs_rename(c, "rnfs_test.bin", "rnfs_old.bin") == 0, "rename over one of the names");
+      CHECK(rnfs_stat(c, "rnfs_link.bin", &st) == 0 && st.size == 10, "the other name keeps the file");
+      CHECK(rnfs_rename(c, "rnfs_old.bin", "rnfs_test.bin") == 0
+            && rnfs_rename(c, "rnfs_link.bin", "rnfs_old.bin") == 0, "names as they were");
+      CHECK(rnfs_link(c, "no_such", "rnfs_link.bin") != 0
+            && rnfs_get_status(c) == RNFS_STATUS_NOENT, "link of a missing file is NOENT");
+      printf("hard links: yes\n");
+   }
+   else
+   {
+      CHECK(rnfs_get_status(c) != RNFS_STATUS_NONE, "a refused link has an answer");
+      printf("hard links: no (%u)\n", (unsigned)rnfs_get_status(c));
+   }
    CHECK(rnfs_unlink(c, "rnfs_old.bin") == 0, "unlink replaced");
    /* A call that gets no answer must not report the status of the one
     * before it: callers read NOENT as \"the file is not there\". First

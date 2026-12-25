@@ -109,7 +109,12 @@ int rnfs_close(struct rnfs_ctx *c, struct rnfs_file *f);
 int rnfs_stat(struct rnfs_ctx *c, const char *path, struct rnfs_stat *st);
 int rnfs_unlink(struct rnfs_ctx *c, const char *path);
 int rnfs_mkdir(struct rnfs_ctx *c, const char *path);
+/* Replaces a file at @to, in one step. */
 int rnfs_rename(struct rnfs_ctx *c, const char *from, const char *to);
+/* Gives the file at @from the name @to as well (a hard link). Never
+ * replaces: RNFS_STATUS_EXIST when the name is taken. Not every server
+ * or file system can. */
+int rnfs_link(struct rnfs_ctx *c, const char *from, const char *to);
 
 struct rnfs_dir *rnfs_opendir(struct rnfs_ctx *c, const char *path);
 const struct rnfs_dirent *rnfs_readdir(struct rnfs_ctx *c, struct rnfs_dir *d);
@@ -136,8 +141,9 @@ int rnfs_get_read_plus(const struct rnfs_ctx *c);
  * no answer - no connection, a timeout, a path the client refused
  * before sending - leaves RNFS_STATUS_NONE, so an earlier answer never
  * stands in for it. RNFS_STATUS_NOENT is NFS3ERR_NOENT and
- * NFS4ERR_NOENT alike. */
+ * NFS4ERR_NOENT alike, and so is RNFS_STATUS_EXIST. */
 #define RNFS_STATUS_NOENT 2
+#define RNFS_STATUS_EXIST 17
 #define RNFS_STATUS_NONE  ((uint32_t)0xFFFFFFFFUL)
 uint32_t rnfs_get_status(const struct rnfs_ctx *c);
 int rnfs_get_fd(const struct rnfs_ctx *c);

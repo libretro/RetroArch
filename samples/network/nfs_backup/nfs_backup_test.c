@@ -344,6 +344,7 @@ static void test_download(void)
 
 static void test_upload(void)
 {
+   int    i;
    done_t       d;
    fake_node_t *bk;
 
@@ -404,15 +405,16 @@ static void test_upload(void)
    CHECK(backups_of("cloud_sync/saves/core/b.srm", NULL) == 0, "unanswered stat makes no backup");
    CHECK(no_temp_files(), "no temporary after an unanswered stat");
 
-   /* the backup rename failing */
-   fake_nfs_fail(FAKE_OP_RENAME, fake_nfs.calls[FAKE_OP_RENAME] + 1, 13);
+   /* the backup's rename, or its link, not answered */
+   i = fake_nfs_no_links ? FAKE_OP_RENAME : FAKE_OP_LINK;
+   fake_nfs_fail(i, fake_nfs.calls[i] + 1, RNFS_STATUS_NONE);
    upload("saves/core/b.srm", "b3", false, &d);
    CHECK(d.calls == 1 && !d.success, "failed backup reported");
    CHECK(remote_is("cloud_sync/saves/core/b.srm", "b2"), "failed backup leaves the old file");
    CHECK(no_temp_files(), "no temporary after a failed backup");
 
    /* the final rename failing: the old file is put back */
-   fake_nfs_fail(FAKE_OP_RENAME, fake_nfs.calls[FAKE_OP_RENAME] + 2, RNFS_STATUS_NONE);
+   fake_nfs_fail(FAKE_OP_RENAME, fake_nfs.calls[FAKE_OP_RENAME] + (fake_nfs_no_links ? 2 : 1), 13);
    upload("saves/core/b.srm", "b3", false, &d);
    CHECK(d.calls == 1 && !d.success, "failed final rename reported");
    CHECK(remote_is("cloud_sync/saves/core/b.srm", "b2"), "failed final rename restores the old file");
@@ -523,9 +525,10 @@ static void test_paths(void)
    download(key, &d);
    CHECK(d.calls == 1 && !d.success, "over-long name refused on download");
    CHECK(local_is(local_save, "local"), "over-long download leaves the local file");
+   before = fake_nfs.calls[FAKE_OP_UNLINK];
    delete_remote(key, true, &d);
    CHECK(d.calls == 1 && !d.success, "over-long name refused on delete");
-   CHECK(fake_nfs.calls[FAKE_OP_UNLINK] == 0, "nothing unlinked for an over-long name");
+   CHECK(fake_nfs.calls[FAKE_OP_UNLINK] == before, "nothing unlinked for an over-long name");
    free(key);
    end();
 }
@@ -890,6 +893,101 @@ static void test_own_upload_file(void)
    }
 }
 
+/* The old one is there until the new one is, and what another device has
+ * put there in between stays */
+static void test_links(void)
+{
+   cloud_sync_version_t v;
+   done_t               d;
+   fake_node_t         *kept;
+   unsigned             i, known;
+
+   begin("");
+   fake_nfs_mkdir_node("cloud_sync/saves");
+   fake_nfs_put("cloud_sync/saves/a.srm", "old");
+   fake_nfs.gap_of = "cloud_sync/saves/a.srm";
+   upload("saves/a.srm", "new", false, &d);
+   CHECK(d.success && backups_of("cloud_sync/saves/a.srm", &kept) == 1
+         && kept->size == 3 && !memcmp(kept->data, "old", 3), "the old one is kept");
+   CHECK((fake_nfs.gaps != 0) == (fake_nfs_no_links != 0), "%d time(s) without one", fake_nfs.gaps);
+   CHECK(fake_nfs.calls[FAKE_OP_LINK] == 1, "one request for it");
+   upload("saves/a.srm", "newer", false, &d);
+   upload("saves/a.srm", "newest", false, &d);
+   CHECK(d.success && backups_of("cloud_sync/saves/a.srm", NULL) == 3, "each is kept");
+   if (fake_nfs_no_links)
+      CHECK(fake_nfs.calls[FAKE_OP_LINK] == 1, "a server without links is asked once");
+   fake_nfs.gap_of = NULL;
+   end();
+
+   if (fake_nfs_no_links)
+      return;
+
+   /* a name beside it for every one of the second's, and no more */
+   begin("");
+   fake_nfs_mkdir_node("cloud_sync/saves");
+   fake_nfs_put("cloud_sync/saves/a.srm", "old");
+   for (i = 0; i < 12; i++)
+      upload("saves/a.srm", i & 1 ? "odd" : "even", false, &d);
+   CHECK(backups_of("cloud_sync/saves/a.srm", NULL) >= 9, "nine names in a second");
+   CHECK(no_temp_files(), "nothing left");
+   end();
+
+   /* the last rename not answered: it may have been made */
+   for (i = 0; i < 2; i++)
+   {
+      begin("");
+      fake_nfs_mkdir_node("cloud_sync/saves");
+      fake_nfs_put("cloud_sync/saves/a.srm", "old");
+      fake_nfs_fail(FAKE_OP_RENAME, 1, i ? 13 : RNFS_STATUS_NONE);
+      upload("saves/a.srm", "new", false, &d);
+      CHECK(!d.success && remote_is("cloud_sync/saves/a.srm", "old"), "it stays");
+      CHECK(backups_of("cloud_sync/saves/a.srm", NULL) == (i ? 0u : 1u), "case %u: its other name", i);
+      fake_nfs_reset_fail();
+      end();
+   }
+
+   /* another device's is put there between the look and the link */
+   for (known = 0; known < 2; known++)
+   {
+      begin("");
+      memset(&v, 0, sizeof(v));
+      v.known          = known != 0;
+      upload_version   = &v;
+      fake_nfs.race_to = "cloud_sync/saves/a.srm";
+      upload("saves/a.srm", "new", false, &d);
+      CHECK(!d.success && remote_is("cloud_sync/saves/a.srm", "other") && no_temp_files(),
+            "known %u: the other's stays", known);
+      CHECK(v.refused == (known != 0), "known %u: refused %d", known, v.refused);
+      fake_nfs.race_to = NULL;
+      /* and an answer that does not come is no other device's */
+      memset(&v, 0, sizeof(v));
+      v.known          = known != 0;
+      fake_nfs_fail(FAKE_OP_LINK, fake_nfs.calls[FAKE_OP_LINK] + 1, RNFS_STATUS_NONE);
+      upload("saves/b.srm", "new", false, &d);
+      CHECK(!d.success && !v.refused && !fake_nfs_find("cloud_sync/saves/b.srm") && no_temp_files(),
+            "known %u: no answer", known);
+      fake_nfs_reset_fail();
+      upload_version   = NULL;
+      end();
+   }
+
+   /* The upload's own name for a new save cannot be removed: the save is
+    * there, and the next upload does not write to it by that name */
+   begin("");
+   fake_nfs_mkdir_node("cloud_sync/saves");
+   fake_nfs_fail_path(FAKE_OP_UNLINK, own_file(), RNFS_STATUS_NONE);
+   upload("saves/a.srm", "one", false, &d);
+   CHECK(d.success && remote_is("cloud_sync/saves/a.srm", "one"), "it is there");
+   upload("saves/b.srm", "two", false, &d);
+   CHECK(!d.success && !fake_nfs.wrote_linked && remote_is("cloud_sync/saves/a.srm", "one"),
+         "the save is not written to by its other name");
+   fake_nfs_reset_fail();
+   upload("saves/b.srm", "two", false, &d);
+   CHECK(d.success && !fake_nfs.wrote_linked && remote_is("cloud_sync/saves/a.srm", "one")
+         && remote_is("cloud_sync/saves/b.srm", "two") && no_temp_files(), "after it is gone");
+   end();
+}
+
 /* An upload is hashed as it goes */
 static void test_upload_hashed(void)
 {
@@ -947,6 +1045,7 @@ static void test_download_hashed(void)
 
 int main(void)
 {
+   int i;
 #ifdef _WIN32
    snprintf(dir, sizeof(dir), "nfs_backup_%lu_%lu",
          (unsigned long)time(NULL), (unsigned long)clock());
@@ -962,15 +1061,21 @@ int main(void)
    snprintf(local_tmp, sizeof(local_tmp), "%s" NFS_LOCAL_TMP_SUFFIX, local_save);
    snprintf(note, sizeof(note), "%s/cloud_sync_nfs.upload", dir);
 
-   test_download();
-   test_upload();
-   test_delete();
-   test_paths();
-   test_list();
-   test_download_hashed();
-   test_upload_hashed();
-   test_versions();
-   test_own_upload_file();
+   /* NFS4ERR_NOTSUPP and NFS3ERR_NOTSUPP */
+   for (i = 0; i < 2; i++)
+   {
+      fake_nfs_no_links = i ? 10004 : 0;
+      test_download();
+      test_upload();
+      test_delete();
+      test_paths();
+      test_list();
+      test_download_hashed();
+      test_upload_hashed();
+      test_versions();
+      test_own_upload_file();
+      test_links();
+   }
 
    remove(note);
    remove(upload_src);
