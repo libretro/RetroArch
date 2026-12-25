@@ -2067,6 +2067,33 @@ uint32_t *rbmp_decode_buffer(rbmp_t *bmp, const void *data, size_t len,
    return bmp->spare;
 }
 
+uint32_t *rbmp_take_output(rbmp_t *bmp, size_t *capacity)
+{
+   uint32_t *pixels;
+   if (!bmp || !capacity)
+      return NULL;
+   pixels = bmp->spare;
+   *capacity = bmp->spare_bytes;
+   bmp->spare = NULL;
+   bmp->spare_bytes = 0;
+   return pixels;
+}
+
+void rbmp_recycle_output(rbmp_t *bmp, uint32_t *pixels, size_t capacity)
+{
+   if (!pixels)
+      return;
+   if (!bmp || (bmp->spare && bmp->spare_bytes >= capacity))
+   {
+      free(pixels);
+      return;
+   }
+   if (bmp->spare)
+      free(bmp->spare);
+   bmp->spare = pixels;
+   bmp->spare_bytes = capacity;
+}
+
 void rbmp_free(rbmp_t *rbmp)
 {
    if (!rbmp)

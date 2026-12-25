@@ -172,6 +172,12 @@ bool rbmp_set_rows(rbmp_t *rbmp, const struct rbmp_rows *rows);
 uint32_t *rbmp_decode_buffer(rbmp_t *bmp, const void *data, size_t len,
       unsigned *width, unsigned *height, bool supports_rgba);
 
+/* Detach the last successful whole-buffer decode. The caller must
+ * free the pixels or return them with the exact capacity reported.
+ * Recycle only when no borrowed result remains in use on this decoder. */
+uint32_t *rbmp_take_output(rbmp_t *bmp, size_t *capacity);
+void rbmp_recycle_output(rbmp_t *bmp, uint32_t *pixels, size_t capacity);
+
 void rbmp_free(rbmp_t *rbmp);
 
 rbmp_t *rbmp_alloc(void);

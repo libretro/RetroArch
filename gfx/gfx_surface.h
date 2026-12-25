@@ -94,6 +94,7 @@ struct gfx_surface
    struct texture_image img;       /* the frame in flight */
 #ifdef HAVE_RBMP
    struct rbmp *bmp;
+   size_t bmp_bytes; /* allocation held by the current upload */
 #endif
 #ifdef HAVE_RPNG
    struct rpng_pool *png_pool;      /* repeated synchronous buffer decodes */
@@ -178,6 +179,7 @@ struct gfx_surface
    /* A planar surface (I420, NV12): the colour space its frames are
     * in, as IMAGE_YUV_FLAG_* (BT709, FULL_RANGE, VU). */
    uint8_t yuv;
+   uint8_t pending_type; /* decoder owning the queued pixels, or IMAGE_TYPE_NONE */
    /* Only planar surfaces submit planes. A non-planar still can use
     * the same space to hold a replacement until the upload completes. */
    union
@@ -186,8 +188,8 @@ struct gfx_surface
       struct
       {
          struct texture_image img;
-#ifdef HAVE_RPNG
-         size_t png_bytes; /* owned allocation including inflate padding */
+#if defined(HAVE_RPNG) || defined(HAVE_RBMP)
+         size_t bytes; /* owned allocation including inflate padding */
 #endif
       } pending;
    } frame;

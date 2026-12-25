@@ -1451,13 +1451,13 @@ int main(void)
             && st_pool_decodes == decodes + 2, "PNG scratch was not reused");
       CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "p", 1, true)
             && s->next_img && s->next_img->pixels != pixels
-            && s->frame.pending.png_bytes == 1040
+            && s->frame.pending.bytes == 1040
             && s->png_pool->output_bytes == 1024
             && s->png_pool->buf[RPNG_POOL_RING] == scratch,
             "queued PNG disturbed active output");
       CHECK(!gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "xx", 2, true)
             && s->png_pool->output_bytes == 1024 && s->next_img
-            && s->frame.pending.png_bytes == 1040, "failed replacement lost sizes");
+            && s->frame.pending.bytes == 1040, "failed replacement lost sizes");
       st_flush();
       CHECK(s->inflight && !s->next_img && s->png_pool->output_bytes == 1040
             && s->png_pool->buf[RPNG_POOL_OUT] == pixels,
@@ -1509,6 +1509,23 @@ int main(void)
       st_flush();
       CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_BMP, bmp, sizeof(bmp), true)
             && s->inflight && s->img.pixels == pixels, "BMP after PNG");
+      bmp[54] = 123;
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_BMP, bmp, sizeof(bmp), true)
+            && s->next_img && s->next_img->pixels != pixels
+            && s->next_img->pixels[240] != pixels[240], "BMP modified live pixels");
+      CHECK(!gfx_surface_submit_buffer(s, IMAGE_TYPE_BMP, bmp, 12, true)
+            && s->next_img && s->pending_type == IMAGE_TYPE_BMP,
+            "truncated BMP lost pending reply");
+      st_flush();
+      CHECK(s->inflight && s->img.pixels != pixels, "BMP replacement did not start");
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_BMP, bmp, sizeof(bmp), true)
+            && s->next_img && s->next_img->pixels == pixels,
+            "queued BMP did not reuse completed pixels");
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true)
+            && s->pending_type != IMAGE_TYPE_BMP, "PNG did not supersede BMP");
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_BMP, bmp, sizeof(bmp), true)
+            && s->next_img && s->next_img->pixels == pixels,
+            "BMP did not reuse skipped pixels");
       gfx_surface_free(s);
       st_flush();
       CHECK(!st_live, "pending BMP leaked its texture");
