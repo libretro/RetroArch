@@ -5,24 +5,36 @@
  *
  * It fails when Metal turns a binary down whose source it takes. Pictures
  * that differ are listed: two compilers round apart, and a pass that cuts
- * a value in two shows it, so what is listed is for reading. */
+ * a value in two shows it, so what is listed is for reading.
+ *
+ * Once a draw goes wrong on the GPU, Metal ignores all that the process
+ * draws after it. So the passes are drawn by a process of their own, one
+ * at a time, and what it leaves is for the next one. */
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <dispatch/dispatch.h>
+#include <fcntl.h>
 #include <math.h>
+#include <spawn.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #define SIDE   64
 #define PIXELS (SIDE * SIDE)
 
 typedef struct { float position[4], uv[2], pad[2]; } corner_t;
 
+extern char **environ;
+
 enum verdict
 {
-   SAME = 0,   /* within rounding, on all but a hundredth of the pixels */
+   PENDING = 0,
+   SAME,       /* within rounding, on all but a hundredth of the pixels */
    APART,
    BLANK,      /* one value all over: nothing is seen of the shader */
    REFUSED,    /* the binary is, the source is not */
@@ -32,6 +44,7 @@ enum verdict
 typedef struct
 {
    enum verdict verdict;
+   unsigned     drawing; /* 1 its source, 2 its binary: seen if that is the end */
    unsigned     off;
    float        worst;
    double       ms[2];  /* bytes to pipeline, as source and as binary */
@@ -43,6 +56,8 @@ static id<MTLCommandQueue> queue;
 static id<MTLTexture>      picture;
 static id<MTLSamplerState> sampler;
 static NSString           *dir;
+static dispatch_queue_t    turns; /* one draw at a time */
+static BOOL                dead;  /* a draw went wrong: on @turns */
 
 static id<MTLFunction> load(unsigned n, const char *stage, BOOL air, result_t *r)
 {
@@ -98,7 +113,8 @@ static id<MTLRenderPipelineState> make(unsigned n, BOOL air, result_t *r)
    return state;
 }
 
-static BOOL draw(id<MTLRenderPipelineState> state, NSData *use, id<MTLBuffer> out, result_t *r)
+/* 0, 1 when this draw went wrong, 2 when one before it did */
+static int draw(id<MTLRenderPipelineState> state, NSData *use, id<MTLBuffer> out, result_t *r)
 {
    static const corner_t quad[4] = {
       { { -1, -1, 0, 1 }, { 0, 1 }, { 0, 0 } }, { { 1, -1, 0, 1 }, { 1, 1 }, { 0, 0 } },
@@ -159,9 +175,12 @@ static BOOL draw(id<MTLRenderPipelineState> state, NSData *use, id<MTLBuffer> ou
    [bce endEncoding];
    [cb commit];
    [cb waitUntilCompleted];
-   if (cb.error)
-      snprintf(r->why, sizeof(r->why), "draw: %s", cb.error.localizedDescription.UTF8String);
-   return cb.error == nil;
+   if (!cb.error)
+      return 0;
+   if (cb.error.code == MTLCommandBufferErrorAccessRevoked)
+      return 2;
+   snprintf(r->why, sizeof(r->why), "draw: %s", cb.error.localizedDescription.UTF8String);
+   return 1;
 }
 
 static void compare(const float *a, const float *b, result_t *r)
@@ -194,39 +213,133 @@ static void one(unsigned n, result_t *r)
    id<MTLBuffer> out[2];
    NSData *use = [NSData dataWithContentsOfFile:[NSString stringWithFormat:@"%@/%u.use", dir, n]];
    unsigned k;
-   r->verdict = NO_SOURCE;
+   __block BOOL gone = NO;
+   dispatch_sync(turns, ^{ gone = dead; });
+   if (gone)
+      return;
    if (use.length < 24 || !(state[0] = make(n, NO, r)))
+   {
+      r->verdict = NO_SOURCE;
       return;
-   r->verdict = REFUSED;
+   }
    if (!(state[1] = make(n, YES, r)))
+   {
+      r->verdict = REFUSED;
       return;
+   }
    for (k = 0; k < 2; k++)
    {
-      out[k] = [device newBufferWithLength:PIXELS * 16 options:MTLResourceStorageModeShared];
-      if (!draw(state[k], use, out[k], r))
+      id<MTLRenderPipelineState> with = state[k];
+      id<MTLBuffer> to = [device newBufferWithLength:PIXELS * 16 options:MTLResourceStorageModeShared];
+      __block int bad  = 2;
+      out[k]           = to;
+      dispatch_sync(turns, ^
       {
+         if (dead)
+            return;
+         r->drawing = k + 1;
+         bad        = draw(with, use, to, r);
+         r->drawing = 0;
+         dead       = bad != 0;
+      });
+      if (bad == 1)
          r->verdict = k ? REFUSED : NO_SOURCE;
+      if (bad)
          return;
-      }
    }
    compare((const float*)out[0].contents, (const float*)out[1].contents, r);
+}
+
+/* Draws what is left; 3 when it was cut short */
+static int draw_passes(unsigned total, result_t *results)
+{
+   static uint8_t pixels[PIXELS * 4];
+   MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
+      MTLPixelFormatRGBA8Unorm width:SIDE height:SIDE mipmapped:NO];
+   MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
+   unsigned i;
+   /* a ramp each way under squares of eight and a few lone pixels */
+   for (i = 0; i < PIXELS; i++)
+   {
+      unsigned x = i % SIDE, y = i / SIDE;
+      pixels[4 * i]     = (uint8_t)(x * 4);
+      pixels[4 * i + 1] = (uint8_t)(y * 4);
+      pixels[4 * i + 2] = (uint8_t)(((x / 8 + y / 8) & 1) * 200 + (i % 37 ? 20 : 55));
+      pixels[4 * i + 3] = 255;
+   }
+   turns   = dispatch_queue_create("turns", DISPATCH_QUEUE_SERIAL);
+   queue   = [device newCommandQueue];
+   picture = [device newTextureWithDescriptor:td];
+   [picture replaceRegion:MTLRegionMake2D(0, 0, SIDE, SIDE) mipmapLevel:0 withBytes:pixels
+             bytesPerRow:SIDE * 4];
+   sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear;
+   sampler      = [device newSamplerStateWithDescriptor:sd];
+
+   dispatch_apply(total, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(size_t n)
+   {
+      @autoreleasepool
+      {
+         if (results[n].verdict == PENDING)
+            one((unsigned)n, &results[n]);
+      }
+   });
+   return dead ? 3 : 0;
+}
+
+static unsigned pending(const result_t *results, unsigned total)
+{
+   unsigned i, n = 0;
+   for (i = 0; i < total; i++)
+      n += results[i].verdict == PENDING;
+   return n;
+}
+
+/* One process after another, for as long as each gets something done */
+static void draw_all(const char *self, unsigned total, result_t *results)
+{
+   unsigned i, left = pending(results, total);
+   while (left)
+   {
+      char *args[] = { (char*)self, (char*)dir.UTF8String, "-", NULL };
+      pid_t pid;
+      int status     = 0;
+      unsigned after;
+      fflush(stdout);
+      if (posix_spawn(&pid, self, NULL, NULL, args, environ) || waitpid(pid, &status, 0) != pid)
+      {
+         printf("FAIL cannot start %s\n", self);
+         return;
+      }
+      for (i = 0; i < total; i++)
+         if (results[i].verdict == PENDING && results[i].drawing)
+         {
+            results[i].verdict = results[i].drawing == 2 ? REFUSED : NO_SOURCE;
+            results[i].drawing = 0;
+            snprintf(results[i].why, sizeof(results[i].why), "draw: the process ended, status 0x%x", status);
+         }
+      after = pending(results, total);
+      if (after == left)
+      {
+         printf("FAIL %u passes are left, and status 0x%x\n", left, status);
+         return;
+      }
+      left = after;
+   }
 }
 
 int main(int argc, char **argv)
 {
    @autoreleasepool
    {
-      static uint8_t pixels[PIXELS * 4];
-      static const char *const word[] = { "same", "APART", "blank", "REFUSED", "no source" };
+      static const char *const word[] = { "PENDING", "same", "APART", "blank", "REFUSED", "no source" };
       NSString *text;
       NSArray<NSString*> *lines;
-      MTLTextureDescriptor *td    = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
-         MTLPixelFormatRGBA8Unorm width:SIDE height:SIDE mipmapped:NO];
-      MTLSamplerDescriptor *sd    = [MTLSamplerDescriptor new];
-      result_t *results;
-      unsigned count[5] = { 0, 0, 0, 0, 0 };
+      result_t *results = MAP_FAILED;
+      unsigned count[6] = { 0, 0, 0, 0, 0, 0 };
       double ms[2]      = { 0, 0 };
       unsigned i, total, timed = 0;
+      BOOL worker       = argc > 2;
+      int fd;
 
       dir    = [NSString stringWithUTF8String:argc > 1 ? argv[1] : "."];
       text   = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:@"passes.txt"]
@@ -239,40 +352,24 @@ int main(int argc, char **argv)
          printf("no Metal device: nothing was checked\n");
          return 77;
       }
-      if (!total || !(results = calloc(total, sizeof(*results))))
+      /* the processes' answers, in a file that they share */
+      fd = open([dir stringByAppendingPathComponent:@"results"].UTF8String,
+            O_RDWR | O_CREAT | (worker ? 0 : O_TRUNC), 0644);
+      if (total && fd >= 0 && !ftruncate(fd, (off_t)total * sizeof(*results)))
+         results = mmap(NULL, total * sizeof(*results), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+      if (results == MAP_FAILED)
       {
          printf("FAIL no passes in %s\n", dir.UTF8String);
          return 1;
       }
-      /* a ramp each way under squares of eight and a few lone pixels */
-      for (i = 0; i < PIXELS; i++)
-      {
-         unsigned x = i % SIDE, y = i / SIDE;
-         pixels[4 * i]     = (uint8_t)(x * 4);
-         pixels[4 * i + 1] = (uint8_t)(y * 4);
-         pixels[4 * i + 2] = (uint8_t)(((x / 8 + y / 8) & 1) * 200 + (i % 37 ? 20 : 55));
-         pixels[4 * i + 3] = 255;
-      }
-      queue   = [device newCommandQueue];
-      picture = [device newTextureWithDescriptor:td];
-      [picture replaceRegion:MTLRegionMake2D(0, 0, SIDE, SIDE) mipmapLevel:0 withBytes:pixels
-                bytesPerRow:SIDE * 4];
-      sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear;
-      sampler      = [device newSamplerStateWithDescriptor:sd];
-
-      dispatch_apply(total, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(size_t n)
-      {
-         @autoreleasepool
-         {
-            one((unsigned)n, &results[n]);
-         }
-      });
-
+      if (worker)
+         return draw_passes(total, results);
+      draw_all(argv[0], total, results);
       for (i = 0; i < total; i++)
       {
          const result_t *r = &results[i];
          count[r->verdict]++;
-         if (r->verdict <= BLANK)
+         if (r->verdict >= SAME && r->verdict <= BLANK)
          {
             ms[0] += r->ms[0];
             ms[1] += r->ms[1];
@@ -290,6 +387,30 @@ int main(int argc, char **argv)
             "%.1f ms a pass as source, %.1f as a binary, on %s\n", total, count[SAME], count[APART],
             count[BLANK], count[REFUSED], count[NO_SOURCE], timed ? ms[0] / timed : 0.0,
             timed ? ms[1] / timed : 0.0, device.name.UTF8String);
+      if (count[REFUSED])
+      {
+         unsigned shown = 0;
+         printf("::error title=Binaries that Metal refuses::");
+         for (i = 0; i < total && shown < 20; i++)
+            if (results[i].verdict == REFUSED)
+               printf("%s%s (%u): %.120s", shown++ ? "%0A" : "", lines[i].lastPathComponent.UTF8String, i,
+                     results[i].why);
+         printf("\n");
+      }
+      /* a source that no GPU gets through says nothing of the binary, but
+       * is not to pass unseen */
+      for (i = 0, timed = 0; i < total; i++)
+         timed += results[i].verdict == NO_SOURCE;
+      if (timed)
+      {
+         unsigned shown = 0;
+         printf("::notice title=Sources that Metal refuses::");
+         for (i = 0; i < total && shown < 20; i++)
+            if (results[i].verdict == NO_SOURCE)
+               printf("%s%s (%u): %.120s", shown++ ? "%0A" : "", lines[i].lastPathComponent.UTF8String, i,
+                     results[i].why);
+         printf("\n");
+      }
       for (i = 0, timed = 0; i < total && timed < 40; i++)
          if (results[i].verdict == APART)
             timed++;
@@ -307,10 +428,9 @@ int main(int argc, char **argv)
             }
          printf("\n");
       }
-      for (i = 0; i < 5; i++)
+      for (i = 0; i < 6; i++)
          printf("%s %u  ", word[i], count[i]);
       printf("\n");
-      free(results);
-      return count[REFUSED] != 0;
+      return count[REFUSED] || count[PENDING];
    }
 }
