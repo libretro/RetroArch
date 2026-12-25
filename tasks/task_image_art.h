@@ -461,6 +461,14 @@ static int task_image_art_ogg(task_image_art_t *art,
       size_t n = p[27 + i];
       if (art->packets == 1)
       {
+         /* Consecutive laces of this packet share one contiguous page
+          * span. Grow once and copy the span once. The assembled packet
+          * stays writable for in-place base64 decoding. */
+         while (p[27 + i] == 255 && i + 1 < p[26])
+         {
+            i++;
+            n += p[27 + i];
+         }
          if (n > (size_t)-1 - art->used) return -1;
          if (art->used + n > art->capacity)
          {
@@ -483,7 +491,7 @@ static int task_image_art_ogg(task_image_art_t *art,
          else if (n >= 7 && !memcmp(data + body, "\1vorbis", 7)) art->version = 2;
          else return -1;
       }
-      body += n; art->continued = n == 255;
+      body += n; art->continued = p[27 + i] == 255;
       if (!art->continued && ++art->packets == 2)
       {
          size_t start = art->version == 1 ? 8 : 7, vendor;
