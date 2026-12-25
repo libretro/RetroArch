@@ -171,7 +171,7 @@ static size_t    g_frame_pitch;
 static uint8_t  *g_frame;
 static int       g_reused_decode;
 
-void video_driver_frame(const void *data, unsigned width,
+void video_driver_frame_transient(const void *data, unsigned width,
       unsigned height, size_t pitch)
 {
    size_t n = pitch * height;
@@ -268,21 +268,27 @@ static uint8_t *make_bmp(int w, int h, size_t *len)
    return b;
 }
 
-static void reply(const void *data, size_t len)
+static void reply_capacity(const void *data, size_t len, size_t capacity)
 {
    translation_response_t r;
    memset(&r, 0, sizeof(r));
    r.image_data = (void*)data;
    r.image_size = len;
+   r.image_capacity = capacity;
    check(g_live == 0, "live allocations before reply");
    g_response_ptr = data;
-   g_response_size = len;
+   g_response_size = capacity ? capacity : len;
    g_peak = g_total = 0;
    g_alloc_calls = 0;
    handle_translation_response(&r, NULL);
    check(g_live == 0, "reply leaked callback allocations");
    check(g_decoded_pixels == NULL, "reply leaked decoded PNG pixels");
    g_response_ptr = NULL;
+}
+
+static void reply(const void *data, size_t len)
+{
+   reply_capacity(data, len, 0);
 }
 
 /* Green and blue of the drawn pixel at (x, y). */
@@ -500,6 +506,52 @@ static void lane_png_guards(void)
 }
 #endif
 
+static void lane_http_storage(void)
+{
+   size_t len;
+   uint8_t *bmp = make_bmp(64, 48, &len);
+   size_t capacity = (len + 2) / 3 * 4;
+   uint8_t *storage = (uint8_t*)malloc(capacity + 17);
+   uint8_t expected[32 * 24 * 4];
+   unsigned shift, fmt;
+   for (fmt = 0; fmt < 2; fmt++)
+   {
+      size_t bytes = 32 * 24 * (fmt ? 2 : 4);
+      start(32, 24, fmt ? RETRO_PIXEL_FORMAT_RGB565 : RETRO_PIXEL_FORMAT_XRGB8888);
+      reply(bmp, len);
+      memcpy(expected, g_frame, bytes);
+      for (shift = 0; shift < 16; shift++)
+      {
+         uint8_t *field = storage + shift;
+         size_t pad = (16 - ((uintptr_t)(field + len) & 15)) & 15;
+         size_t exact = len + pad + bytes;
+         memcpy(field, bmp, len);
+         field[exact] = 0xa5;
+         reply_capacity(field, len, exact);
+         check(!g_alloc_calls && !memcmp(g_frame, expected, bytes)
+               && !memcmp(field, bmp, len) && field[exact] == 0xa5,
+               "BMP reply storage shift %u format %u", shift, fmt);
+         reply_capacity(field, len, exact - 1);
+         check(g_alloc_calls == 1 && !memcmp(g_frame, expected, bytes),
+               "short BMP reply storage shift %u format %u", shift, fmt);
+      }
+   }
+#ifdef HAVE_RPNG
+   start(8, 6, RETRO_PIXEL_FORMAT_XRGB8888);
+   g_png_ok = 1;
+   g_png_width = 7;
+   g_png_height = 5;
+   reply(png_reply, sizeof(png_reply));
+   memcpy(expected, g_frame, 8 * 6 * 4);
+   memcpy(storage + 1, png_reply, sizeof(png_reply));
+   reply_capacity(storage + 1, sizeof(png_reply), 8 * 6 * 4 + 15);
+   check(!g_alloc_calls && !memcmp(g_frame, expected, 8 * 6 * 4),
+         "PNG reply storage");
+#endif
+   free(storage);
+   free(bmp);
+}
+
 static void lane_allocation_failures(void)
 {
    size_t len;
@@ -686,6 +738,7 @@ int main(int argc, char **argv)
    }
    lane_png_guards();
 #endif
+   lane_http_storage();
    lane_allocation_failures();
    lane_bmp_formats();
    lane_odd_offset();

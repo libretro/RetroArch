@@ -92,6 +92,7 @@ typedef struct translation_response
    /* Decoded image data (BMP/PNG file bytes, NOT base64) */
    void *image_data;
    size_t image_size;
+   size_t image_capacity; /* writable HTTP image field, zero for other backends */
 
    /* Decoded audio data (WAV bytes, NOT base64) */
    void *sound_data;
@@ -392,7 +393,7 @@ static void handle_translation_response(
       void *user_data)
 {
    bool has_image;
-   uint8_t* raw_output_data          = NULL;
+   uint8_t* owned_output             = NULL;
    const void* raw_image_data        = NULL;
    void* raw_image_data_alpha        = NULL;
    settings_t* settings              = config_get_ptr();
@@ -506,6 +507,7 @@ static void handle_translation_response(
          bool     image_top_down   = false;
          enum scaler_pix_fmt image_fmt = SCALER_FMT_BGR24;
          size_t pitch;
+         uint8_t *raw_output_data;
          unsigned dims = 0, w, h;
          bool rgb565 = video_st->pix_fmt != RETRO_PIXEL_FORMAT_XRGB8888;
          bool png_opaque = false;
@@ -632,12 +634,35 @@ static void handle_translation_response(
          pitch = (size_t)w * (rgb565 ? 2 : 4);
          if (raw_image_data_alpha && w <= image_width && h <= image_height)
          {
-            raw_output_data      = (uint8_t*)raw_image_data_alpha;
-            raw_image_data_alpha = NULL;
+            raw_output_data = (uint8_t*)raw_image_data_alpha;
          }
-         else if (pitch > SIZE_MAX / h
-               || !(raw_output_data = (uint8_t*)malloc(pitch * h)))
-            goto finish;
+         else
+         {
+            /* Base64 was decoded in place. BMP sampling still needs the
+             * file, but after PNG decode the entire field is available.
+             * The HTTP callback owns the storage through presentation. */
+            size_t used = raw_image_data_alpha ? 0 : response->image_size;
+            size_t capacity = response->image_capacity;
+            size_t bytes;
+            if (pitch > SIZE_MAX / h)
+               goto finish;
+            bytes = pitch * h;
+            raw_output_data = NULL;
+            if (capacity >= used && capacity - used >= bytes)
+            {
+               uint8_t *start = (uint8_t*)response->image_data + used;
+               size_t pad = (16 - ((uintptr_t)start & 15)) & 15;
+               if (pad <= capacity - used - bytes)
+                  raw_output_data = start + pad;
+            }
+            if (!raw_output_data)
+            {
+               owned_output = (uint8_t*)malloc(bytes);
+               if (!owned_output)
+                  goto finish;
+               raw_output_data = owned_output;
+            }
+         }
 
          if (image_fmt == SCALER_FMT_ARGB8888)
          {
@@ -659,7 +684,7 @@ static void handle_translation_response(
             translation_scale_bmp(raw_output_data, top, image_width, image_height,
                   image_top_down ? (int)image_row : -(int)image_row, w, h, rgb565);
          }
-         video_driver_frame(raw_output_data,
+         video_driver_frame_transient(raw_output_data,
                VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), pitch);
       }
    }
@@ -794,8 +819,8 @@ static void handle_translation_response(
 finish:
    if (raw_image_data_alpha)
        free(raw_image_data_alpha);
-   if (raw_output_data)
-      free(raw_output_data);
+   if (owned_output)
+      free(owned_output);
 
    /* Handle auto-translate */
    if (response->auto_translate)
@@ -1330,6 +1355,7 @@ static void handle_translation_cb(
          switch (json_current_key)
          {
             case 0: /* image - base64 encoded */
+               response.image_capacity = str_len;
                response.image_size = unbase64_inplace(str, str_len);
                response.image_data = response.image_size ? str : NULL;
                break;

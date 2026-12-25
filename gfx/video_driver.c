@@ -1072,6 +1072,7 @@ static unsigned    frame_cache_undrawn;
 #define FRAME_CACHE_REPLAY_MASK (~FRAME_CACHE_MAPPED)
 #define VIDEO_REPLAY_WORKER_REPEAT 2u
 #define VIDEO_REPLAY_WORKER_UPLOAD 3u
+#define VIDEO_FRAME_TRANSIENT 4u
 
 #ifdef HAVE_THREADS
 /* The producer's callback can run after the cached tuple is retired. */
@@ -13891,7 +13892,8 @@ static bool video_driver_frame_present(const void *data, unsigned width,
    static bool last_frame_duped   = true;
    bool render_frame              = true;
    bool consumed                  = false;
-   bool worker_redraw             = repeat >= VIDEO_REPLAY_WORKER_REPEAT;
+   bool worker_redraw             = repeat == VIDEO_REPLAY_WORKER_REPEAT
+                                  || repeat == VIDEO_REPLAY_WORKER_UPLOAD;
    bool dupe_skipped              = false;
    bool convert_deferred          = false;
    bool convert_lent              = false;
@@ -15306,6 +15308,14 @@ void video_driver_session_retire(unsigned console)
    video_st->session_fresh         &= ~(1u << console);
    video_st->session_fallback_held &= ~(1u << console);
    video_st->session_map_dirty      = true;
+}
+
+void video_driver_frame_transient(const void *data, unsigned width,
+      unsigned height, size_t pitch)
+{
+   /* Present fresh pixels without publishing a core frame, offering
+    * its pointer for replay or staging a console's borrowed frame. */
+   video_driver_frame_present(data, width, height, pitch, VIDEO_FRAME_TRANSIENT);
 }
 
 void video_driver_frame(const void *data, unsigned width,

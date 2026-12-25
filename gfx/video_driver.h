@@ -3835,6 +3835,10 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
  **/
 void video_driver_frame(const void *data, unsigned width,
       unsigned height, size_t pitch);
+/* Present a temporary software frame without replacing the cached core
+ * frame. The producer owns the pixels through the call. */
+void video_driver_frame_transient(const void *data, unsigned width,
+      unsigned height, size_t pitch);
 /* By instance slot (core_instance.h); slot 0's is the function itself. */
 extern const retro_video_refresh_t video_driver_frame_slot[];
 
