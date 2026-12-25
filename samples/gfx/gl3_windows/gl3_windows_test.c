@@ -277,6 +277,7 @@ static struct
    const video_views_layout_t *published[RETRO_VIDEO_VIEWS_MAX];
    unsigned publishes[RETRO_VIDEO_VIEWS_MAX];
    unsigned attached;
+   unsigned closed;
    unsigned retire, create, update;
    unsigned generation;
    bool offscreen;
@@ -331,7 +332,10 @@ video_views_layout_t *video_driver_window_layout_blank(unsigned w,
    return out;
 }
 void video_driver_close_windows(const video_windows_frame_t *f,
-      unsigned screens) { }
+      unsigned screens)
+{
+   fe.closed |= screens;
+}
 unsigned video_driver_window_generation(void)
 {
    return ++fe.generation;
@@ -589,6 +593,7 @@ static void reset(void)
    cx.bind_ok            = true;
    cx.create_ok          = true;
    frame.window_screens[1] = 1u << 1;
+   frame.window_places[1] = frame.window_screens[1];
    info.windows          = &frame;
    info.dims             = VIDEO_SCALE_PACK(640, 480);
    gl.video_dims         = info.dims;
@@ -717,6 +722,16 @@ int main(void)
    run_frame(false);
    CHECK(!gl.windows.held.live && fe.attached == (1u << 1) && warnings);
 
+   /* Swapped, screen 1's window shows screen 0: a failure and a close
+    * are still screen 1's */
+   reset();
+   frame.window_screens[1] = 1u << 0;
+   cx.create_ok            = false;
+   run_frame(false);
+   CHECK(fe.attached == (1u << 1));
+   gl3_window_attach(&gl, &frame, 1, true);
+   CHECK(fe.closed == (1u << 1));
+
    /* The overlay routed to it: across its whole back buffer, after its
     * screens and their blend, before its swap */
    reset();
@@ -791,6 +806,7 @@ int main(void)
    reset();
    pick_main[0]            = &chain_a;
    frame.window_screens[1] = 0;
+   frame.window_places[1]  = 0;
    frame.window_ui[1]      = VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU);
    gl.flags               |= GL3_FLAG_MENU_TEXTURE_ENABLE;
    gl.menu_texture         = 9;
@@ -866,6 +882,7 @@ int main(void)
    reset();
    pick_main[0]            = &chain_a;
    frame.window_screens[1] = 0;
+   frame.window_places[1]  = 0;
    frame.window_ui[1]      = VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU);
    gl.flags               |= GL3_FLAG_MENU_TEXTURE_ENABLE;
    gl.menu_texture         = 9;
@@ -886,6 +903,7 @@ int main(void)
     * the window, but neither names it nor is asked for */
    reset();
    frame.window_screens[1] = (1u << 0) | (1u << 1);
+   frame.window_places[1]  = frame.window_screens[1];
    frame.core.over         = 1u << 0;
    run_frame(false);
    CHECK(!strcmp(cx.request.name, "Bottom"));

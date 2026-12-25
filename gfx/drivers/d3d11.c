@@ -10996,13 +10996,13 @@ static void d3d11_window_attach(d3d11_video_t *d3d11,
 {
    if (user)
    {
-      video_driver_close_windows(f, f->window_screens[w]);
+      video_driver_close_windows(f, f->window_places[w]);
       d3d11->windows.held.closed_edit[w] = f->settings[w].edit;
       d3d11->windows.held.closed        |= 1u << w;
    }
    else
    {
-      video_driver_attach_windows(f->window_screens[w], f->retry);
+      video_driver_attach_windows(f->window_places[w], f->retry);
       d3d11->windows.held.failed        |= 1u << w;
    }
    if (d3d11->windows.held.live & (1u << w))

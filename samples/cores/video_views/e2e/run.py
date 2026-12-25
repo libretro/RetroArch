@@ -17,8 +17,9 @@ The screens cases check what the frontend makes of the screens the
 core describes: which maps it accepts and the log of the screens it
 keeps, a light gun kept off a screen that takes no input, which
 screens it lays out, leaves out or draws black by the core's show and
-state, the user's setting and the core's own file of choices, and the
-pictures of image screens on the drivers that draw them.
+state, the user's setting and the core's own file of choices, where each
+screen layout puts them, and the pictures of image screens on the
+drivers that draw them.
 In full it needs a GPU, gamescope and a RetroArch build.
 
 With RA_E2E_XVFB=1 each case runs on an Xvfb server of its own instead
@@ -50,6 +51,7 @@ Usage: run.py <retroarch binary> <output dir> <driver> [driver ...]
 """
 
 import collections
+import contextlib
 import ctypes
 import importlib.util
 import itertools
@@ -133,6 +135,26 @@ CASES = [
     ('ds-auto', 'ds',
      {'video_stereo_mode': '0', 'video_screen_layout': '2'},
      [(400, 480, GREEN), (1200, 480, YELLOW), (400, 100, BLACK)]),
+    # At ratio 2 the large screen is x 0-1067, y 80-880, and the small
+    # ones 533x400 right of it: one at y 280, Hybrid's two at 80 and 480.
+    ('ds-large', 'ds',
+     {'video_stereo_mode': '0', 'video_screen_layout': '3'},
+     [(533, 480, GREEN), (1333, 480, YELLOW), (1333, 180, BLACK)]),
+    ('ds-large-swap', 'ds',
+     {'video_stereo_mode': '0', 'video_screen_layout': '3',
+      'video_screen_swap': 'true'},
+     [(533, 480, YELLOW), (1333, 480, GREEN)]),
+    ('ds-hybrid', 'ds',
+     {'video_stereo_mode': '0', 'video_screen_layout': '4'},
+     [(533, 480, GREEN), (1333, 280, GREEN), (1333, 680, YELLOW)]),
+    ('ds-single', 'ds',
+     {'video_stereo_mode': '0', 'video_screen_layout': '5'},
+     [(800, 480, GREEN), (100, 480, BLACK)]),
+    # At 2x, 192 pixels of black between the screens.
+    ('ds-gap', 'ds',
+     {'video_stereo_mode': '0', 'video_screen_layout': '0',
+      'video_screen_gap': '96'},
+     [(800, 480, BLACK), (800, 200, GREEN), (800, 760, YELLOW)]),
     ('vb-sbs-full', 'vb', {'video_stereo_mode': '2'},
      [(400, 480, RED), (1200, 480, BLUE)]),
     # A custom viewport larger than the window is cropped, not squeezed:
@@ -1502,6 +1524,117 @@ SCREENS_STATE_CASES = [
     ('screens-shown-sized', 'shown_sized',
      [(1440, 480, YELLOW), (640, 480, GREEN), (1440, 200, BLACK)], {}),
 ]
+# What the core says of where its screens go, on every driver, and the
+# two hotkeys. Large + Small and Hybrid put the screens where ds-large
+# and ds-hybrid have them. Entries as SCREENS_DRAW_CASES'.
+HOTKEY_RE = re.compile(r'\[Video\] (?:Screens swapped|Layout: )')
+EMPHASIS_MOVED_RE = re.compile(r'\[video_views\] emphasis has moved for')
+
+
+def hotkey_steps(how, swap, next_layout):
+    """run_case()'s screen_steps for the ds map in Vertical: Swap Screens
+    twice, then Next Screen Layout, each sent as send_hotkey() has it.
+    The points at x 600 are in both layouts: a hotkey that did the
+    other's work would leave another colour there."""
+    rest = [(600, 240, GREEN), (600, 720, YELLOW)]
+    return [('rest', None, [], rest),
+            ('swapped', None, [(how, swap)],
+             [(600, 240, YELLOW), (600, 720, GREEN)]),
+            ('back', None, [(how, swap)], rest),
+            ('next', None, [(how, next_layout)], None)]
+
+
+# After hotkey_steps(): Horizontal, not swapped
+HOTKEY_POINTS = [(400, 480, GREEN), (1200, 480, YELLOW), (600, 720, GREEN),
+                 (400, 100, BLACK)]
+SCREENS_LAYOUT_CASES = [
+    ('ds-hotkeys', 'off', HOTKEY_POINTS,
+     {'settings': {'video_screen_layout': '0'},
+      'screen_steps': hotkey_steps('command', 'SWAP_SCREENS',
+                                   'SCREEN_LAYOUT_NEXT')}),
+    # The pair the third screen alone declares, with Top: in place until
+    # Swap trades the two. Without it Swap would trade Top and Bottom
+    ('screens-layout-pair', 'pair',
+     [(533, 480, RED), (1333, 280, YELLOW), (1333, 680, GREEN)],
+     {'settings': {'video_screen_layout': '3'},
+      'screen_steps': [
+          ('rest', None, [],
+           [(533, 480, GREEN), (1333, 280, YELLOW), (1333, 680, RED)]),
+          ('swapped', None, [('command', 'SWAP_SCREENS')], None)]}),
+    # Bottom large; the small ones stay in the screens' order
+    ('screens-layout-emphasis', 'emphasis',
+     [(533, 480, YELLOW), (1333, 280, GREEN), (1333, 680, YELLOW)],
+     {'settings': {'video_screen_layout': '4'}}),
+    # Bottom first everywhere
+    ('screens-layout-order', 'order',
+     [(533, 480, YELLOW), (1333, 280, YELLOW), (1333, 680, GREEN)],
+     {'settings': {'video_screen_layout': '4'}}),
+    # Both others small; Swap trades the first two and leaves the third
+    ('screens-layout-three', 'three',
+     [(533, 480, YELLOW), (1333, 280, GREEN), (1333, 680, RED)],
+     {'settings': {'video_screen_layout': '3', 'video_screen_swap': 'true'}}),
+    # Bottom, held first, stays large while the emphasis is on Top and on
+    # none in turn: taken once, either would leave Top large for good
+    ('screens-layout-emphasis-flip', 'emphasis-flip',
+     [(533, 480, YELLOW), (1333, 480, GREEN)],
+     {'settings': {'video_screen_layout': '3'},
+      'screen_steps': [('moved', EMPHASIS_MOVED_RE, [], None)]}),
+]
+# The hotkeys again by the keys bound to them, on SCREENS_DRIVERS on Xvfb
+SCREENS_KEY_CASE = (
+    'ds-hotkeys-keys', 'off', HOTKEY_POINTS,
+    {'settings': {'video_screen_layout': '0', 'input_swap_screens': 'f10',
+                  'input_screen_layout_next': 'f12'},
+     'screen_steps': hotkey_steps('key', 'F10', 'F12')})
+# Hybrid through a preset that draws each copy's own width as red, and as
+# blue a FinalViewportSize that is not the copy's size. Side by side each
+# eye is 800 wide and draws Top twice: a view's four draws, at two sizes.
+# Entries as SCREENS_PRESET_CASES'.
+HYBRID_SHADER = {'video_screen_layout': '4', 'video_shader_enable': 'true'}
+SCREENS_LAYOUT_PRESET_CASES = [
+    ('ds-hybrid-shader', 'off',
+     [(533, 480, (133, 255, 0)), (1333, 280, (66, 255, 0)),
+      (1333, 680, (66, 255, 0))],
+     {'settings': HYBRID_SHADER, 'preset': 'output_size'}),
+    ('ds-hybrid-shader-sbs', 'off',
+     [(eye + x, y, (red, 255, 0)) for eye in (0, 800)
+      for x, y, red in ((266, 480, 66), (666, 380, 33), (666, 580, 33))],
+     {'settings': dict(HYBRID_SHADER, video_stereo_mode='2'),
+      'preset': 'output_size'}),
+]
+# On xvideo: a layout whose image is larger than the adaptor gives, then no
+# map from the core. The SCREENS status stays off while the same settings
+# would fail again: a change of one turns it on, the change back off.
+# [(name, map, settings, the adaptor's longest side, [(menu entry, its
+# value, the action that changes it, the value then, the action back)])]
+GAME_SCREENS = ('Settings', 'Video', 'Game Screens')
+XV_FAILED_CASES = [
+    # An image 3200 wide
+    ('screens-layout-failed-large', 'ds',
+     {'video_screen_layout': '3', 'video_screen_ratio': '5.0'}, 3000,
+     [('Large Screen Ratio', '5.0', 'left', '4.5', 'right'),
+      ('Small Screen Position', 'Right', 'right', 'Right, Bottom', 'left'),
+      ('Screen Gap', '0', 'right', '1', 'left')]),
+    # 2518 wide
+    ('screens-layout-failed-small', 'ds',
+     {'video_screen_layout': '1', 'video_screen_small_size': '50',
+      'video_screen_gap': '245'}, 2400,
+     [('Small Screen Size', '50%', 'right', '55%', 'left')]),
+    # 2246 wide, and 2082 with the smaller screen large
+    ('screens-layout-failed-swap', '3ds', {'video_screen_layout': '3'}, 2160,
+     [('Swap Screens', 'OFF', 'right', 'ON', 'left')]),
+]
+# The left button at the centre of each copy of Top in Hybrid, with the
+# menu closed: at the centre of Top's view both times.
+LAYOUT_TOUCH_CASE = (
+    'ds-hybrid-touch', 'ds',
+    {'video_stereo_mode': '0', 'video_screen_layout': '4'},
+    [(533, 480, GREEN), (1333, 280, GREEN)])
+LAYOUT_TOUCH_POINTS = ((533, 480), (1333, 280))
+LAYOUT_TOUCH_AT = (128, 96)
+TOUCH_RE = re.compile(r'\[video_views\] pointer x=-?\d+ y=-?\d+ '
+                      r'pressed=1 packed=\((\d+),(\d+)\)')
+RELEASED_RE = re.compile(r'\[video_views\] pointer pressed=0')
 # A LAYER while RetroArch draws no blend, on SCREENS_LAYER_DRIVERS: the
 # core that reads the status sends none and multiplies Top by Gel
 # itself; one sent anyway is left out, Top as it was. Entries as
@@ -3727,6 +3860,35 @@ def x11_lib():
     return x11
 
 
+@contextlib.contextmanager
+def held(display, key=None):
+    """Holds down key, an X keysym's name, or the left button, on a
+    case's own Xvfb."""
+    x11 = x11_lib()
+    # On the runners it comes with x11-utils
+    xtst = ctypes.CDLL('libXtst.so.6')
+    x11.XStringToKeysym.restype = ctypes.c_ulong
+    x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
+    x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+    x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    fake = xtst.XTestFakeKeyEvent if key else xtst.XTestFakeButtonEvent
+    fake.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int,
+                     ctypes.c_ulong]
+    dpy = x11.XOpenDisplay(display.encode())
+    if not dpy:
+        raise RuntimeError("can't open %s to press on" % display)
+    code = x11.XKeysymToKeycode(
+        dpy, x11.XStringToKeysym(key.encode())) if key else 1
+    try:
+        fake(dpy, code, 1, 0)
+        x11.XSync(dpy, 0)
+        yield
+    finally:
+        fake(dpy, code, 0, 0)
+        x11.XSync(dpy, 0)
+        x11.XCloseDisplay(dpy)
+
+
 def screen2_window(x11, dpy, title=SCREEN2_WINDOW):
     """The window named title on dpy (screen 2's by default), None when
     it has none."""
@@ -4112,6 +4274,18 @@ def send_screen_cmd(script_path, ack_path, serial, text, p, timeout=20):
     return False
 
 
+def send_hotkey(p, d, env, port, how, what):
+    """Swap Screens or Next Screen Layout, by 'command' what or 'key'
+    what held down, until the logs have its notice and the frames after
+    it are drawn. Whether they came."""
+    count = len(HOTKEY_RE.findall(log_text(d))) + 1
+    if how == 'key':
+        with held(env['DISPLAY'], what):
+            return wait_matched(p, d, HOTKEY_RE, count)
+    send(what, port)
+    return wait_matched(p, d, HOTKEY_RE, count)
+
+
 def check_png_points(path, points, raw, tolerance, label=''):
     """Verify (x, y, rgb) probes against one captured screenshot."""
     prefix = (label + ': ') if label else ''
@@ -4359,7 +4533,11 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     it is true, for at most 20 s. cmds, commands, are sent once it has
     settled, a SET_SHADER, and a SHADER_TOGGLE where the driver logs it,
     waited on until SHADER_APPLIED_RE logs, any other given 3 s; a tuple
-    of them is sent BURST_GAP apart, its last waited on so."""
+    of them is sent BURST_GAP apart, its last waited on so. screen_steps,
+    (label, regex the logs must have first or None, commands, points or
+    None) each, come before them: a command is a line for the test
+    binary's script, or send_hotkey()'s last two arguments, and the
+    points are checked in a shot taken after the step's."""
     name, mapopt, settings, points = case
     hdr = HDR and driver == 'vulkan'
     d = case_dir(root, driver, name, hw)
@@ -4516,7 +4694,10 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
                 ok = True
                 for sc in step_cmds:
                     serial += 1
-                    if not send_screen_cmd(script_path, ack_path, serial, sc, p):
+                    if not (send_hotkey(p, d, env, port, *sc)
+                            if isinstance(sc, tuple) else
+                            send_screen_cmd(script_path, ack_path, serial,
+                                            sc, p)):
                         unlogged.append('%s: "%s" not acknowledged' % (label, sc))
                         ok = False
                         break
@@ -5247,6 +5428,77 @@ def run_screens_show_case(retroarch, root, driver, case, screens=None):
             errors.append('%s is %r after the run, want %r'
                           % (path, found, want))
     return errors
+
+
+def run_layout_touch_case(retroarch, root, driver):
+    """Both copies of a screen Hybrid shows twice take touch: a press at
+    either's centre is at the centre of the screen's view."""
+    def touch_errors(p, d, env, port):
+        errors = []
+        for i, point in enumerate(LAYOUT_TOUCH_POINTS):
+            if not move_pointer(d, i, point):
+                return errors + ['the pointer did not move']
+            text = log_text(d)
+            touches = len(TOUCH_RE.findall(text))
+            released = len(RELEASED_RE.findall(text))
+            sizes = log_sizes(d)
+            with held(env['DISPLAY']):
+                wait_matched(p, d, TOUCH_RE, touches + 1)
+            # No line of this press is left to come once this one is
+            wait_matched(p, d, RELEASED_RE, released + 1)
+            at = sorted(set((int(x), int(y)) for x, y in
+                            TOUCH_RE.findall(log_since(d, sizes))))
+            if not at or any(abs(got - want) > 2 for xy in at
+                             for got, want in zip(xy, LAYOUT_TOUCH_AT)):
+                errors.append('the press at %s is at packed %s, want %s'
+                              % (point, at, LAYOUT_TOUCH_AT))
+        return errors
+
+    return run_case(retroarch, root, driver, LAYOUT_TOUCH_CASE,
+                    need_pointer=True, window_hook=touch_errors)
+
+
+def run_xv_failed_case(retroarch, root, driver, case):
+    """The SCREENS status after an image that failed and a map that went:
+    off, and on only while a setting differs from what failed."""
+    name, mapopt, settings, longest, entries = case
+
+    def screens_errors(p, d, env, port):
+        steps = [(None, None, None, 0)]
+        for label, value, change, changed, back in entries:
+            steps += [(label, change, changed, 1), (label, back, value, 0)]
+        for label, action, value, want in steps:
+            if label:
+                try:
+                    got = menu_press(port, d, GAME_SCREENS, label, action)
+                except (OSError, RuntimeError) as e:
+                    return ['%s %s: %s (see menu.log)' % (label, action, e)]
+                if got != value:
+                    return ['%s %s gave %s, not %s (see menu.log)'
+                            % (label, action, got, value)]
+                send('MENU close', port)
+            deadline = time.monotonic() + 10
+            found = last_status(d)
+            while ((not found or found[3] != want) and p.poll() is None
+                   and time.monotonic() < deadline):
+                time.sleep(0.05)
+                found = last_status(d)
+            if not found:
+                return ['the core logged no views status']
+            if found[3] != want:
+                return ['status screens=%d after %s, want screens=%d'
+                        % (1 - want, '%s %s' % (label, value) if label
+                           else 'the image failed', want)]
+        return []
+
+    return run_case(retroarch, root, driver,
+                    (name, mapopt, dict(settings, video_stereo_mode='0',
+                                        menu_driver='rgui'),
+                     [(400, 240, GREEN), (800, 720, YELLOW)]),
+                    opts={'video_views_test_map_change': 'none'},
+                    env_extra={'XV_STANDIN_MAX': str(longest)},
+                    after='[video_views] map changed at frame',
+                    window_hook=screens_errors)
 
 
 def screen_linear_files(driver):
@@ -6227,8 +6479,10 @@ def driver_jobs(retroarch, root, driver):
 
     def screens_preset(case):
         name, mode, points, extra = case
-        preset = os.path.join(HERE, SCREENS_PRESETS[driver])
-        extra = dict(extra, args=('--set-shader=' + preset,))
+        stem, ext = os.path.splitext(SCREENS_PRESETS[driver])
+        extra = dict(extra)
+        preset = os.path.join(HERE, extra.pop('preset', stem) + ext)
+        extra['args'] = ('--set-shader=' + preset,)
         errors = run_screens_show_case(retroarch, root, driver,
                                        (name, mode, points, extra))
         d = case_dir(root, driver, name)
@@ -6250,6 +6504,21 @@ def driver_jobs(retroarch, root, driver):
         errors = run_screens_image_case(retroarch, root, driver, case, hw)
         name = case[0] if hw == 'off' else '%s (hw %s)' % (case[0], hw)
         return report('%s/%s' % (driver, name), errors), bool(errors)
+
+    def xv_failed(case):
+        errors = run_xv_failed_case(retroarch, root, driver, case)
+        return report('%s/%s' % (driver, case[0]), errors), bool(errors)
+
+    def left_out(names, reason):
+        for name in names:
+            if wanted(name):
+                print('[e2e] %s/%s: %s; not run' % (driver, name, reason),
+                      flush=True)
+
+    def layout_touch():
+        errors = run_layout_touch_case(retroarch, root, driver)
+        return report('%s/%s' % (driver, LAYOUT_TOUCH_CASE[0]), errors), \
+            bool(errors)
 
     def screens_menu():
         errors = run_screens_menu_case(retroarch, root, driver)
@@ -6307,14 +6576,29 @@ def driver_jobs(retroarch, root, driver):
                        else []) if wanted(c[0])]
     jobs += [lambda c=c: screens_show(
                  c, 1 if driver in SCREENS_STATUS_DRIVERS else None)
-             for c in SCREENS_DRAW_CASES
+             for c in SCREENS_DRAW_CASES + SCREENS_LAYOUT_CASES
+             + ([SCREENS_KEY_CASE] if driver in SCREENS_DRIVERS
+                and XVFB and not WINE else [])
              if wanted(c[0]) and not (driver in NO_REDRAW_DRIVERS
                                       and c[0] in SCREENS_NULL_CASES)]
+    if (driver in SCREENS_DRIVERS and XVFB and not WINE
+            and wanted(LAYOUT_TOUCH_CASE[0])):
+        jobs.append(layout_touch)
+    if WINE or (driver in SCREENS_DRIVERS and not XVFB):
+        left_out((SCREENS_KEY_CASE[0], LAYOUT_TOUCH_CASE[0]),
+                 'it needs Xvfb, and not Wine')
     if driver == 'xvideo' and wanted(SCREENS_XV_INTERLACED_CASE[0]):
         jobs.append(lambda: screens_show(SCREENS_XV_INTERLACED_CASE))
+    if driver == 'xvideo':
+        if XVFB and XV_STANDIN:
+            jobs += [lambda c=c: xv_failed(c) for c in XV_FAILED_CASES
+                     if wanted(c[0])]
+        else:
+            left_out([c[0] for c in XV_FAILED_CASES],
+                     'it needs the XVideo stand-in and Xvfb')
     jobs += [lambda c=c: screens_preset(c)
-             for c in (SCREENS_PRESET_CASES if driver in SCREENS_PRESETS
-                       else [])
+             for c in (SCREENS_PRESET_CASES + SCREENS_LAYOUT_PRESET_CASES
+                       if driver in SCREENS_PRESETS else [])
              if wanted(c[0])
              and c[0] not in SCREENS_PRESET_SOLID.get(driver, ())]
     jobs += [lambda c=c: screens_show(c)

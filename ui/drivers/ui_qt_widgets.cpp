@@ -9580,6 +9580,8 @@ QWidget *VideoPage::widget()
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_SETTINGS));
    SettingsGroup *gameScreensGroup = new SettingsGroup(
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_GAME_SCREENS_SETTINGS));
+   SettingsGroup *layoutNextGroup = new SettingsGroup(
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_SETTINGS));
 #ifdef HAVE_OPENXR
    SettingsGroup *headsetGroup = new SettingsGroup(
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_HEADSET_SETTINGS));
@@ -9829,6 +9831,8 @@ QWidget *VideoPage::widget()
          DISPLAYLIST_VIDEO_STEREO_SETTINGS_LIST, NULL, 0, NULL, 0);
    qt_settings_group_add_displaylist(gameScreensGroup,
          DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, NULL, 0, NULL, 0);
+   qt_settings_group_add_displaylist(layoutNextGroup,
+         DISPLAYLIST_VIDEO_LAYOUT_NEXT_SETTINGS_LIST, NULL, 0, NULL, 0);
 #ifdef HAVE_OPENXR
    qt_settings_group_add_displaylist(headsetGroup,
          DISPLAYLIST_VIDEO_HEADSET_SETTINGS_LIST, NULL, 0, NULL, 0);
@@ -9897,6 +9901,7 @@ QWidget *VideoPage::widget()
 #endif
    rightColumn->addWidget(stereo3dGroup);
    rightColumn->addWidget(gameScreensGroup);
+   rightColumn->addWidget(layoutNextGroup);
 #ifdef HAVE_OPENXR
    rightColumn->addWidget(headsetGroup);
 #endif

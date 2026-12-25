@@ -300,6 +300,8 @@ static unsigned gl_android_openxr_host_state(void *user)
       bits |= VIDEO_XR_HEADSET_TRACKING;
    if (openxr_session_focused(&xr->session))
       bits |= VIDEO_XR_HEADSET_FOCUSED;
+   if (openxr_session_visible(&xr->session))
+      bits |= VIDEO_XR_HEADSET_VISIBLE;
    return bits;
 }
 

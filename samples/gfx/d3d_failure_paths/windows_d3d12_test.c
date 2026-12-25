@@ -429,6 +429,7 @@ static struct
    const video_views_layout_t *published[RETRO_VIDEO_VIEWS_MAX];
    unsigned publishes[RETRO_VIDEO_VIEWS_MAX];
    unsigned attached;
+   unsigned closed;
    unsigned created, shown, kept, destroyed, swept;
    video_window_request_t request;
    bool create_ok;
@@ -483,7 +484,10 @@ video_views_layout_t *video_driver_window_layout_blank(unsigned w,
    return out;
 }
 void video_driver_close_windows(const video_windows_frame_t *f,
-      unsigned screens) { }
+      unsigned screens)
+{
+   fe.closed |= screens;
+}
 unsigned video_driver_window_generation(void)
 {
    return ++fe.generation;
@@ -688,6 +692,7 @@ static void reset(void)
    frame_texture                = fake_new();
    fe.create_ok                 = true;
    frame.window_screens[1]      = 1u << 1;
+   frame.window_places[1]       = frame.window_screens[1];
    info.windows                 = &frame;
 }
 
@@ -822,6 +827,16 @@ int main(void)
    CHECK(!d3d12.windows.held.live && fe.attached == (1u << 1));
    CHECK(!fe.shown && fe.destroyed == 1 && live_objects == base);
 
+   /* Swapped, screen 1's window shows screen 0: a failure and a close
+    * are still screen 1's */
+   reset();
+   frame.window_screens[1] = 1u << 0;
+   dx.create_hr            = E_FAIL;
+   run_frame(true, main_chains, true, false);
+   CHECK(fe.attached == (1u << 1));
+   d3d12_window_attach(&d3d12, &frame, 1, true);
+   CHECK(fe.closed == (1u << 1));
+
    /* A resize that fails puts the screens back */
    reset();
    run_frame(true, main_chains, true, false);
@@ -847,6 +862,7 @@ int main(void)
     * the window, but neither names it nor is asked for */
    reset();
    frame.window_screens[1] = (1u << 0) | (1u << 1);
+   frame.window_places[1]  = frame.window_screens[1];
    frame.core.over         = 1u << 0;
    run_frame(true, main_chains, true, false);
    CHECK(!strcmp(fe.request.name, "Bottom"));

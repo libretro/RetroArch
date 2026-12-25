@@ -24,9 +24,62 @@ S_ACTION(VIDEO_GAME_SCREENS_SETTINGS,
       "Arrange a game's screens and choose where each appears, or split one image into two screens.")
 S_UINT_EX(video_screen_layout, VIDEO_SCREEN_LAYOUT,
       "video_screen_layout",
-      0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 2, 1, 0, setting_action_ok_uint, setting_get_string_representation_video_screen_layout, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 5, 1, 0, setting_action_ok_uint, setting_get_string_representation_video_screen_layout, NULL, NULL, setting_uint_action_left_with_refresh, setting_uint_action_right_with_refresh, ST_UI_TYPE_UINT_COMBOBOX,
       "Screen Layout",
       "How to arrange the screens of multi-screen systems.")
+S_BOOL(video_screen_swap, VIDEO_SCREEN_SWAP,
+      "video_screen_swap",
+      false, SD_FLAG_NONE, 0, 0,
+      "Swap Screens",
+      "Trade the places of the game's two main screens, across displays too.")
+S_FLOAT_EX(video_screen_ratio, VIDEO_SCREEN_RATIO,
+      "video_screen_ratio",
+      VIDEO_SCREEN_RATIO_DEFAULT, SETTING_FMT_1, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, VIDEO_SCREEN_RATIO_MIN, VIDEO_SCREEN_RATIO_MAX, 0.5, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      "Large Screen Ratio",
+      "How many times bigger the large screen is than the small ones.")
+S_UINT_EX(video_screen_small_position, VIDEO_SCREEN_SMALL_POSITION,
+      "video_screen_small_position",
+      VIDEO_SMALL_POSITION_RIGHT, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 7, 1, 0, setting_action_ok_uint, setting_get_string_representation_video_screen_small_position, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      "Small Screen Position",
+      "Where the small screens go beside the large one.")
+S_UINT_EX(video_screen_small_size, VIDEO_SCREEN_SMALL_SIZE,
+      "video_screen_small_size",
+      VIDEO_SMALL_SIZE_MAX, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, VIDEO_SMALL_SIZE_MIN, VIDEO_SMALL_SIZE_MAX, 5, 0, setting_action_ok_uint, setting_get_string_representation_percentage, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      "Small Screen Size",
+      "The size of every screen after the first, as a share of its full size.")
+S_UINT_EX(video_screen_gap, VIDEO_SCREEN_GAP,
+      "video_screen_gap",
+      0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, VIDEO_SCREEN_GAP_MAX, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      "Screen Gap",
+      "Space between screens, in the game's pixels.")
+S_ACTION(VIDEO_LAYOUT_NEXT_SETTINGS,
+      "video_layout_next_settings",
+      "Next Layout Includes",
+      "Choose the layouts the Next Screen Layout hotkey steps through.")
+S_BOOL_NS(video_layout_next_vertical, VIDEO_LAYOUT_NEXT_VERTICAL,
+      "video_layout_next_vertical",
+      true, SD_FLAG_NONE, 0, 0,
+      "Vertical")
+S_BOOL_NS(video_layout_next_horizontal, VIDEO_LAYOUT_NEXT_HORIZONTAL,
+      "video_layout_next_horizontal",
+      true, SD_FLAG_NONE, 0, 0,
+      "Horizontal")
+S_BOOL_NS(video_layout_next_auto, VIDEO_LAYOUT_NEXT_AUTO,
+      "video_layout_next_auto",
+      false, SD_FLAG_NONE, 0, 0,
+      "Auto")
+S_BOOL_NS(video_layout_next_large_small, VIDEO_LAYOUT_NEXT_LARGE_SMALL,
+      "video_layout_next_large_small",
+      true, SD_FLAG_NONE, 0, 0,
+      "Large + Small")
+S_BOOL_NS(video_layout_next_hybrid, VIDEO_LAYOUT_NEXT_HYBRID,
+      "video_layout_next_hybrid",
+      true, SD_FLAG_NONE, 0, 0,
+      "Hybrid")
+S_BOOL_NS(video_layout_next_single, VIDEO_LAYOUT_NEXT_SINGLE,
+      "video_layout_next_single",
+      true, SD_FLAG_NONE, 0, 0,
+      "Single")
 S_UINT_EX(video_split_screens, VIDEO_SPLIT_SCREENS,
       "video_split_screens",
       0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 2, 1, 0, setting_action_ok_uint, setting_get_string_representation_video_split_screens, NULL, NULL, setting_uint_action_left_with_refresh, setting_uint_action_right_with_refresh, ST_UI_TYPE_UINT_COMBOBOX,

@@ -6,7 +6,9 @@
  * completion event a put asks for queued as the server would send it -
  * at once, the image having been read. A put whose
  * source lies outside the image aborts: the driver handed the adaptor
- * something a real one would read past the end of.
+ * something a real one would read past the end of. XV_STANDIN_MAX, an
+ * even number below STANDIN_MAX, is the longest side it gives an image
+ * instead: one asked for larger comes back smaller.
  *
  *   make
  *   LD_PRELOAD=$PWD/libxv_standin.so retroarch --appendconfig xv.cfg
@@ -41,6 +43,13 @@ static enum standin_fmt standin_format(void)
    if (f && !strcmp(f, "I420"))
       return FMT_I420;
    return FMT_YUY2;
+}
+
+static int standin_max(void)
+{
+   const char *s = getenv("XV_STANDIN_MAX");
+   int max       = s ? atoi(s) : 0;
+   return (max > 0 && max < STANDIN_MAX) ? max : STANDIN_MAX;
 }
 
 static int standin_fourcc(enum standin_fmt f)
@@ -156,13 +165,14 @@ XvImage *XvShmCreateImage(Display *dpy, XvPortID port, int id,
 {
    XvImage *img;
    int planes = id == standin_fourcc(FMT_I420) ? 3 : 1;
+   int max    = standin_max();
    (void)dpy;
    if (port != STANDIN_PORT || width <= 0 || height <= 0)
       return NULL;
-   if (width > STANDIN_MAX)
-      width = STANDIN_MAX;
-   if (height > STANDIN_MAX)
-      height = STANDIN_MAX;
+   if (width > max)
+      width = max;
+   if (height > max)
+      height = max;
    width  = (width + 1) & ~1;
    if (planes == 3)
       height = (height + 1) & ~1;

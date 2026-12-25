@@ -14623,7 +14623,7 @@ static void vulkan_window_attach(vk_t *vk,
    {
       if (f)
       {
-         video_driver_close_windows(f, f->window_screens[w]);
+         video_driver_close_windows(f, f->window_places[w]);
          vk->windows.held.closed_edit[w] = f->settings[w].edit;
       }
       vk->windows.held.closed |= 1u << w;
@@ -14631,7 +14631,7 @@ static void vulkan_window_attach(vk_t *vk,
    else
    {
       if (f)
-         video_driver_attach_windows(f->window_screens[w], f->retry);
+         video_driver_attach_windows(f->window_places[w], f->retry);
       vk->windows.held.failed |= 1u << w;
    }
    vulkan_window_retire(vk, w, false);

@@ -44,8 +44,28 @@ enum video_screen_layout
    VIDEO_SCREEN_LAYOUT_VERTICAL = 0,
    VIDEO_SCREEN_LAYOUT_HORIZONTAL,
    VIDEO_SCREEN_LAYOUT_AUTO,
+   VIDEO_SCREEN_LAYOUT_LARGE_SMALL,
+   VIDEO_SCREEN_LAYOUT_HYBRID,
+   VIDEO_SCREEN_LAYOUT_SINGLE,
    VIDEO_SCREEN_LAYOUT_LAST
 };
+
+/* Where Large + Small and Hybrid put the small screens */
+enum video_small_position
+{
+   VIDEO_SMALL_POSITION_RIGHT_TOP = 0,
+   VIDEO_SMALL_POSITION_RIGHT,          /* the default */
+   VIDEO_SMALL_POSITION_RIGHT_BOTTOM,
+   VIDEO_SMALL_POSITION_LEFT_TOP,
+   VIDEO_SMALL_POSITION_LEFT,
+   VIDEO_SMALL_POSITION_LEFT_BOTTOM,
+   VIDEO_SMALL_POSITION_ABOVE,
+   VIDEO_SMALL_POSITION_BELOW,
+   VIDEO_SMALL_POSITION_LAST
+};
+
+/* The widest gap between screens, in core pixels */
+#define VIDEO_SCREEN_GAP_MAX 256
 
 /* video_split_screens: a frame from a core that gives no view map, cut
  * into two screens of its own (video_views_split()) */
@@ -251,6 +271,11 @@ typedef struct video_views_map
    /* The frontend's, set by arrange. */
    unsigned integer;       /* resolved Integer Scale On, INTEGER included */
    unsigned integer_core;  /* integer's value came from the core's INTEGER */
+   /* The frontend's, set by video_views_places(); validation leaves
+    * them 0. */
+   uint32_t place;         /* 4 bits a screen: its rank from 1; all 0: by number */
+   uint32_t swap;          /* 4 bits a screen: 1 + the one it trades with; 0 none */
+   unsigned emphasis;      /* screens to put first where one is larger */
    /* The frontend's, set per frame; validation leaves it 0. */
    unsigned unshaded;      /* drawn without a shader: None, or a file that cannot run */
    /* The frontend's, set per frame by video_screen_shaders_frame();
@@ -416,9 +441,11 @@ bool video_views_eye_pair(const video_views_map_t *map, int eyes[2]);
 
 /* The views of @roots and their insets as a map of their own in @out,
  * their screens counted from 0 in @map's order, bases renumbered with
- * them; @index[i] is @out's view i's index in @map. For a driver that
- * shows some screens on one display and the rest on another. False,
- * with @out emptied, when none of those screens has a place. */
+ * them; @index[i] is @out's view i's index in @map. A screen without
+ * its swap partner takes that partner's place; one emphasis bit
+ * survives, the large screen's. For a driver that shows some screens on
+ * one display and the rest on another. False, with @out emptied, when
+ * none of those screens has a place. */
 bool video_views_select_screens(const video_views_map_t *map,
       unsigned roots, video_views_map_t *out, unsigned *index);
 
@@ -438,7 +465,9 @@ bool video_views_snapshot(const video_views_map_t *map,
       unsigned frame_dims, unsigned out_dims,
       video_views_map_t *out);
 
-#define VIDEO_VIEWS_MAX_PLACEMENTS (RETRO_VIDEO_VIEWS_MAX * 2)
+/* Hybrid shows a root twice, its insets with it, in each eye */
+#define VIDEO_VIEWS_MAX_SHOWN      (RETRO_VIDEO_VIEWS_MAX * 2)
+#define VIDEO_VIEWS_MAX_PLACEMENTS (VIDEO_VIEWS_MAX_SHOWN * 2)
 
 #define VIDEO_VIEWS_PLACEMENT_BLANK (1u << 0)   /* drawn black */
 #define VIDEO_VIEWS_PLACEMENT_INSET (1u << 1)   /* drawn over its base's */
@@ -491,12 +520,17 @@ typedef struct video_views_layout_settings
 {
    video_views_rect_t custom_vp;   /* window pixels; dims 0: none */
    float single_aspect;
+   float ratio;                    /* this to small_size: as in the params */
+   unsigned gap;
+   unsigned small_position;
+   unsigned small_size;
    unsigned stereo_mode;
    unsigned screen_layout;
    unsigned rotation;
    unsigned core_rotation;    /* rotation minus this is the user's turn */
    bool stretch;
    bool swap_eyes;
+   bool swap_screens;    /* the map has the pairs; XVideo compares this */
    bool scale_integer;   /* global; the map's integer bits decide */
 } video_views_layout_settings_t;
 
@@ -508,6 +542,14 @@ typedef struct video_views_layout_params
     * value, or 0 for the view's own; stretch fills the area instead. */
    const video_views_rect_t *custom_vp;
    float single_aspect;
+   /* Large + Small and Hybrid: the large screen's scale is this many
+    * times the others', which sit at small_position; below 1 is 1 */
+   float ratio;
+   unsigned gap;              /* core pixels between neighbours */
+   unsigned small_position;   /* enum video_small_position */
+   /* Vertical and Horizontal: percent of the shared scale for the
+    * screens after the first; 0 is 100 */
+   unsigned small_size;
    bool stretch;
    unsigned dims;
    unsigned stereo_mode;
@@ -572,6 +614,37 @@ unsigned video_views_with_insets(const video_views_map_t *map,
 unsigned video_views_stack_members(const video_views_map_t *map,
       unsigned roots);
 
+/* The places of @map's screens from the core's @screens (NULL: by
+ * number), and with @swap the pairs that trade them: in Hybrid and
+ * Single one of them has the large screen. @emphasis: the emphasised
+ * screens to honour. A session's map gets none. */
+void video_views_places(video_views_map_t *map,
+      const video_views_screens_t *screens, unsigned screen_layout,
+      bool swap, unsigned emphasis);
+
+#define VIDEO_VIEWS_EMPHASIS_HOLD 30   /* frames */
+
+typedef struct video_views_emphasis
+{
+   unsigned held;
+   unsigned want;
+   unsigned frames;
+   bool valid;
+} video_views_emphasis_t;
+
+/* The emphasis to use this frame: the first seen at once, a later one
+ * after it was wanted for EMPHASIS_HOLD frames in a row. */
+unsigned video_views_emphasis_take(video_views_emphasis_t *e,
+      unsigned want);
+
+/* The layout Next Layout goes to from @now: the next VIDEO_SCREEN_LAYOUT_
+ * whose bit is in @ticked, round again; @now when no other one's is. */
+unsigned video_views_next_layout(unsigned now, unsigned ticked);
+
+/* The screens shown where @screens would be without the swap. */
+unsigned video_views_swapped(const video_views_map_t *map,
+      unsigned screens);
+
 /* The size the menu and widgets lay out at: one eye's UI size when
  * @layout draws the UI per eye, else @dims. NULL is a frame drawn
  * whole. */
@@ -634,8 +707,8 @@ void video_views_ui_point(const video_views_layout_t *layout,
  * odd while they change. Zeroed, it holds none. */
 typedef struct video_views_touch
 {
-   video_views_rect_t dst[RETRO_VIDEO_VIEWS_MAX];
-   struct retro_video_view src[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t dst[VIDEO_VIEWS_MAX_SHOWN];
+   struct retro_video_view src[VIDEO_VIEWS_MAX_SHOWN];
    unsigned count;
    unsigned no_input;   /* bit i: entry i takes no input */
    unsigned dims;

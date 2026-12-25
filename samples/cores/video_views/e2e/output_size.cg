@@ -1,0 +1,22 @@
+/* output_size.slang for d3d9, which has no FinalViewportSize */
+struct input
+{
+   float2 video_size;
+   float2 texture_size;
+   float2 output_size;
+};
+
+void main_vertex(float4 position : POSITION, float2 texCoord : TEXCOORD0,
+      uniform float4x4 modelViewProj,
+      out float4 oPosition : POSITION, out float2 oTexCoord : TEXCOORD0)
+{
+   oPosition = mul(modelViewProj, position);
+   oTexCoord = texCoord;
+}
+
+float4 main_fragment(float2 texCoord : TEXCOORD0,
+      uniform sampler2D decal : TEXUNIT0, uniform input IN) : COLOR
+{
+   return float4(IN.output_size.x / 2048.0,
+         tex2D(decal, texCoord).gb, 1.0);
+}

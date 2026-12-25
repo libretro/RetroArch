@@ -245,6 +245,9 @@ typedef ID3D12InfoQueue*                          D3D12InfoQueue;
 /* A constant buffer's slots lie this far apart: root views take
  * 256-byte aligned addresses */
 #define D3D12_CB_STRIDE(size) (((UINT)(size) + 255u) & ~255u)
+
+/* Most draws of a view's last pass in a frame */
+#define D3D12_CHAIN_DRAWS (VIDEO_VIEWS_MAX_PLACEMENTS / RETRO_VIDEO_VIEWS_MAX)
 /* The part of the sprite ring the frame being recorded writes */
 #define D3D12_SPRITES_BASE(d3d12) \
    ((int)(d3d12)->queue.slot * (d3d12)->sprites.capacity)
@@ -572,6 +575,8 @@ typedef struct d3d12_filter_chain
    bool                        history_made;
    D3D12Resource               frame_res;
    d3d12_texture_t            *final;
+   /* Its last pass's draws into placements this frame */
+   unsigned                    draws;
    /* The frame its passes read sensors for */
    uint64_t                    sensor_frame;
    /* An own chain's clone's passes reading sensors, counted as readers */
@@ -9802,11 +9807,14 @@ static void d3d12_pass_sampler(d3d12_video_t *d3d12,
 
 /* Pass @i's pipe, constants, textures and samplers, bound under the
  * preset root signature; with @frame_res, the frame read there in place
- * of history[0]. */
+ * of history[0]. @draw: which of the frame's draws of a view's last
+ * pass this is, as the GPU reads each one's constants later. */
 static void d3d12_chain_bind_pass(d3d12_video_t *d3d12,
-      d3d12_filter_chain_t *c, unsigned i, D3D12Resource frame_res)
+      d3d12_filter_chain_t *c, unsigned i, D3D12Resource frame_res,
+      unsigned draw)
 {
    unsigned j;
+   unsigned cb_slot             = d3d12->queue.slot + draw * D3D12_FRAMES;
    D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
    d3d12_pass_t *pass           = &c->pass[i];
    const float *sensors         = pass->semantics.reads_sensors
@@ -9836,8 +9844,8 @@ static void d3d12_chain_bind_pass(d3d12_video_t *d3d12,
             d3d12_device_removed(d3d12, hr);
             continue;
          }
-         /* The frame's slot of the buffer */
-         mapped_data += (size_t)d3d12->queue.slot
+         /* The frame's slot of the buffer, for this draw */
+         mapped_data += (size_t)cb_slot
             * D3D12_CB_STRIDE(pass->buffer_view[j].SizeInBytes);
          while (uniform->size)
          {
@@ -9860,7 +9868,7 @@ static void d3d12_chain_bind_pass(d3d12_video_t *d3d12,
                cmd, j == SLANG_CBUFFER_UBO
                ? ROOT_ID_UBO
                : ROOT_ID_PC,
-               d3d12_cb_slot(&pass->buffer_view[j], d3d12->queue.slot));
+               d3d12_cb_slot(&pass->buffer_view[j], cb_slot));
       }
    }
 #if 0
@@ -9981,10 +9989,11 @@ static d3d12_texture_t *d3d12_chain_render(d3d12_video_t *d3d12,
       d3d12_chain_history_data(c, c->history);
    D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
 
+   c->draws = 0;
    for (i = 0; i < c->shader_preset->passes; i++)
    {
       d3d12_pass_t *pass = &c->pass[i];
-      d3d12_chain_bind_pass(d3d12, c, i, frame_res);
+      d3d12_chain_bind_pass(d3d12, c, i, frame_res, 0);
       if (pass->rt.handle)
       {
          UINT start_vertex_location = 4;
@@ -11193,11 +11202,15 @@ static d3d12_filter_chain_t *d3d12_chain_clone(d3d12_video_t *d3d12,
          }
          if (sp->buffers[j])
          {
+            /* The last pass's, with a slot for each draw */
+            unsigned size = sp->buffer_view[j].SizeInBytes;
             d3d12_cb_create(d3d12->device, d3d12->cpu_write_heap,
-                  &pass->buffer_view[j], sp->buffer_view[j].SizeInBytes,
+                  &pass->buffer_view[j], (i == passes - 1)
+                  ? D3D12_CHAIN_DRAWS * D3D12_CB_STRIDE(size) : size,
                   &pass->buffers[j]);
             if (!pass->buffers[j])
                goto error;
+            pass->buffer_view[j].SizeInBytes = size;
          }
       }
    }
@@ -11723,12 +11736,30 @@ static void d3d12_views_draw_pass(d3d12_video_t *d3d12,
    }
    else
    {
+      /* This placement's OutputSize and FinalViewportSize, for this
+       * draw only: the passes ran sized for the first placement */
       d3d12_pass_t *last = &c->pass[c->shader_preset->passes - 1];
+      float4_t out_size  = last->rt.size_data;
+      float4_t vp_size   = c->output_size;
+      bool turned        = c != d3d12->media_shader_chain
+            && (video_driver_get_rotation_snapshot() % 2);
+      if (c->draws >= D3D12_CHAIN_DRAWS)
+         return;
+      c->output_size.x     = (float)VIDEO_SCALE_W(dst->dims);
+      c->output_size.y     = (float)VIDEO_SCALE_H(dst->dims);
+      c->output_size.z     = 1.0f / c->output_size.x;
+      c->output_size.w     = 1.0f / c->output_size.y;
+      last->rt.size_data.x = turned ? c->output_size.y : c->output_size.x;
+      last->rt.size_data.y = turned ? c->output_size.x : c->output_size.y;
+      last->rt.size_data.z = 1.0f / last->rt.size_data.x;
+      last->rt.size_data.w = 1.0f / last->rt.size_data.y;
       d3d12_views_bind(d3d12);
       cmd->lpVtbl->SetGraphicsRootSignature(cmd,
             d3d12->desc.sl_rootSignature);
       d3d12_chain_bind_pass(d3d12, c, c->shader_preset->passes - 1,
-            c->frame_res);
+            c->frame_res, c->draws++);
+      last->rt.size_data = out_size;
+      c->output_size     = vp_size;
       if (d3d12->views.blended && last->alpha_pipe)
          cmd->lpVtbl->SetPipelineState(cmd, last->alpha_pipe);
    }
@@ -12712,13 +12743,13 @@ static void d3d12_window_attach(d3d12_video_t *d3d12,
 {
    if (user)
    {
-      video_driver_close_windows(f, f->window_screens[w]);
+      video_driver_close_windows(f, f->window_places[w]);
       d3d12->windows.held.closed_edit[w] = f->settings[w].edit;
       d3d12->windows.held.closed        |= 1u << w;
    }
    else
    {
-      video_driver_attach_windows(f->window_screens[w], f->retry);
+      video_driver_attach_windows(f->window_places[w], f->retry);
       d3d12->windows.held.failed        |= 1u << w;
    }
    if (d3d12->windows.held.live & (1u << w))

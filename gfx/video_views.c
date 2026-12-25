@@ -21,6 +21,9 @@
 #include "video_views.h"
 #include "video_defines.h"
 
+/* Hybrid's extra copy of a root */
+#define VIDEO_VIEWS_MAX_SLOTS (RETRO_VIDEO_VIEWS_MAX + 1)
+
 typedef struct video_views_stack_fit
 {
    video_views_frect_t bounds;   /* after both turns, in root units */
@@ -893,10 +896,17 @@ bool video_views_eye_pair(const video_views_map_t *map, int eyes[2])
    return true;
 }
 
+/* @s's rank in the layout, by number where none is given. */
+static unsigned video_views_rank(const video_views_map_t *map, unsigned s)
+{
+   unsigned place = VIDEO_VIEWS_NIBBLE(map->place, s);
+   return place ? place : s + 1;
+}
+
 bool video_views_select_screens(const video_views_map_t *map,
       unsigned roots, video_views_map_t *out, unsigned *index)
 {
-   unsigned i, s, sel, n = 0;
+   unsigned i, s, sel, large, n = 0;
    unsigned num[RETRO_VIDEO_VIEWS_MAX];
    memset(out, 0, sizeof(*out));
    if (!map)
@@ -920,13 +930,28 @@ bool video_views_select_screens(const video_views_map_t *map,
       return false;
    /* Selected screens with no view count too; viewless marks them. */
    out->num_screens = n;
+   /* Only the lowest-numbered emphasised one: a screen in its partner's
+    * place has another number. */
+   large  = video_views_swapped(map, video_views_roots(map) & sel)
+         & map->emphasis;
+   large &= ~large + 1;
    for (s = 0; s < map->num_screens; s++)
    {
-      unsigned j, b;
+      unsigned j, b, partner;
+      unsigned held = s;   /* whose place it takes */
       if (!(sel & (1u << s)))
          continue;
       j              = num[s];
       b              = VIDEO_VIEWS_NIBBLE(map->base, s);
+      if ((partner = VIDEO_VIEWS_NIBBLE(map->swap, s)))
+      {
+         if (sel & (1u << (partner - 1)))
+            out->swap |= (uint32_t)(num[partner - 1] + 1) << (j * 4);
+         else
+            held = partner - 1;
+      }
+      out->place    |= (uint32_t)video_views_rank(map, held) << (j * 4);
+      out->emphasis |= ((large >> held) & 1u) << j;
       out->no_input |= ((map->no_input >> s) & 1u) << j;
       out->viewless |= ((map->viewless >> s) & 1u) << j;
       out->left_out |= ((map->left_out >> s) & 1u) << j;
@@ -1007,13 +1032,29 @@ static int video_views_round(double v)
    return (int)floor(v + 0.5);
 }
 
-/* The scale at which rows x cols cells fit an area of size dims. */
-static double video_views_grid_scale(unsigned rows, unsigned cols,
-      double cell_w, double cell_h, unsigned dims, bool integer)
+/* The scale at which screens of w x h in all, with gaps_w gaps across and
+ * gaps_h down between them, fit an area of size dims. With @hold, a gap
+ * that alone keeps them under 1x shrinks to the room they leave there. */
+static double video_views_fit_scale(double w, double h, unsigned gaps_w,
+      unsigned gaps_h, double *gap, unsigned dims, bool integer, bool hold)
 {
-   double scale = (double)VIDEO_SCALE_W(dims) / (cols * cell_w);
-   if ((double)VIDEO_SCALE_H(dims) / (rows * cell_h) < scale)
-      scale = (double)VIDEO_SCALE_H(dims) / (rows * cell_h);
+   double cw    = VIDEO_SCALE_W(dims);
+   double ch    = VIDEO_SCALE_H(dims);
+   double scale = cw / (w + gaps_w * *gap);
+   if (ch / (h + gaps_h * *gap) < scale)
+      scale = ch / (h + gaps_h * *gap);
+   /* As in video_views_whole_scale(), a rounding error over still fits */
+   if (     hold && *gap > 0.0 && scale < 1.0
+         && w <= cw * (1.0 + 1e-6) && h <= ch * (1.0 + 1e-6))
+   {
+      if (gaps_w && gaps_w * *gap > cw - w)
+         *gap = (cw - w) / gaps_w;
+      if (gaps_h && gaps_h * *gap > ch - h)
+         *gap = (ch - h) / gaps_h;
+      if (*gap < 0.0)
+         *gap = 0.0;
+      return 1.0;
+   }
    if (integer && scale >= 1.0)
       scale = floor(scale);
    return scale;
@@ -1038,10 +1079,32 @@ typedef struct video_views_grid
    unsigned cols;
 } video_views_grid_t;
 
+static void video_views_fit_measure(unsigned count, const double *disp_w,
+      const double *disp_h, video_views_fit_extent_t *e)
+{
+   unsigned i;
+
+   e->sum_w = 0.0;
+   e->sum_h = 0.0;
+   e->max_w = 0.0;
+   e->max_h = 0.0;
+   e->count = count;
+   for (i = 0; i < count; i++)
+   {
+      e->sum_w += disp_w[i];
+      e->sum_h += disp_h[i];
+      if (disp_w[i] > e->max_w)
+         e->max_w = disp_w[i];
+      if (disp_h[i] > e->max_h)
+         e->max_h = disp_h[i];
+   }
+}
+
 /* Rows of the grid that shows count cells biggest in an area of dims;
  * a tie goes to fewer empty cells, then fewer rows. */
 static unsigned video_views_grid_rows(unsigned count, double cell_w,
-      double cell_h, unsigned dims, bool integer, double *best_scale)
+      double cell_h, double gap, unsigned dims, bool integer, bool hold,
+      double *best_scale)
 {
    unsigned r;
    unsigned rows  = 0;
@@ -1052,8 +1115,9 @@ static unsigned video_views_grid_rows(unsigned count, double cell_w,
    {
       unsigned cols = (count + r - 1) / r;
       unsigned e    = r * cols - count;
-      double scale  = video_views_grid_scale(r, cols, cell_w, cell_h,
-            dims, integer);
+      double held   = gap;
+      double scale  = video_views_fit_scale(cols * cell_w, r * cell_h,
+            cols - 1, r - 1, &held, dims, integer, hold);
       if (     rows
             && (   scale < best * (1.0 - 1e-6)
                || (scale <= best * (1.0 + 1e-6) && e >= empty)))
@@ -1066,80 +1130,63 @@ static unsigned video_views_grid_rows(unsigned count, double cell_w,
    return rows;
 }
 
-/* The grid of items 0..num-1 not in skip in an area of size cdims: their
- * extent in e and the grid that shows them biggest in g; its scale, 0
- * with no item. */
-static double video_views_grid_measure(unsigned num, unsigned skip,
+/* The grid of count items in an area of size cdims: their extent in e
+ * and the grid that shows them biggest in g; its scale, 0 with no
+ * item. */
+static double video_views_grid_measure(unsigned count,
       const double *disp_w, const double *disp_h, unsigned cdims,
       bool integer, video_views_fit_extent_t *e, video_views_grid_t *g)
 {
-   unsigned i;
-
-   e->sum_w = 0.0;
-   e->sum_h = 0.0;
-   e->max_w = 0.0;
-   e->max_h = 0.0;
-   e->count = 0;
+   video_views_fit_measure(count, disp_w, disp_h, e);
    g->scale = 0.0;
    g->rows  = 0;
    g->cols  = 0;
-   for (i = 0; i < num; i++)
-   {
-      if (skip & (1u << i))
-         continue;
-      e->sum_w += disp_w[i];
-      e->sum_h += disp_h[i];
-      if (disp_w[i] > e->max_w)
-         e->max_w = disp_w[i];
-      if (disp_h[i] > e->max_h)
-         e->max_h = disp_h[i];
-      e->count++;
-   }
-   if (!e->count)
+   if (!count)
       return 0.0;
 
-   g->rows = video_views_grid_rows(e->count, e->max_w, e->max_h, cdims,
-         integer, &g->scale);
-   g->cols = (e->count + g->rows - 1) / g->rows;
+   g->rows = video_views_grid_rows(count, e->max_w, e->max_h, 0.0, cdims,
+         integer, false, &g->scale);
+   g->cols = (count + g->rows - 1) / g->rows;
    return g->scale;
 }
 
-/* Items 0..num-1 not in skip as grid g within an area of size cdims:
- * equal cells of the largest item's size, each item centred in its own,
- * a short last row centred. */
-static void video_views_fit_grid(unsigned num, unsigned skip,
-      const double *disp_w, const double *disp_h, unsigned cdims,
+/* The e->count items as grid g within an area of size cdims: equal
+ * cells of the largest item's size, gap apart, each item centred in its
+ * own, a short last row centred. */
+static void video_views_fit_grid(const double *disp_w,
+      const double *disp_h, double gap, unsigned cdims,
       const video_views_fit_extent_t *e, const video_views_grid_t *g,
       video_views_frect_t *fit)
 {
    unsigned i;
-   unsigned k      = 0;
    unsigned last   = (e->count - 1) / g->cols;
    unsigned in_end = e->count - last * g->cols;
    double cell_w   = e->max_w * g->scale;
    double cell_h   = e->max_h * g->scale;
-   double ox       = ((double)VIDEO_SCALE_W(cdims) - g->cols * cell_w) / 2.0;
-   double oy       = ((double)VIDEO_SCALE_H(cdims) - g->rows * cell_h) / 2.0;
+   double space    = gap * g->scale;
+   double step_w   = cell_w + space;
+   double step_h   = cell_h + space;
+   double ox       = ((double)VIDEO_SCALE_W(cdims)
+         - (g->cols * cell_w + (g->cols - 1) * space)) / 2.0;
+   double oy       = ((double)VIDEO_SCALE_H(cdims)
+         - (g->rows * cell_h + (g->rows - 1) * space)) / 2.0;
 
-   for (i = 0; i < num; i++)
+   for (i = 0; i < e->count; i++)
    {
       double x, y, w, h;
       unsigned row, in_row;
-      if (skip & (1u << i))
-         continue;
-      row         = k / g->cols;
+      row         = i / g->cols;
       in_row      = (row == last) ? in_end : g->cols;
       w           = disp_w[i] * g->scale;
       h           = disp_h[i] * g->scale;
-      x           = ox + (k % g->cols) * cell_w
-                       + (g->cols - in_row) * cell_w / 2.0
+      x           = ox + (i % g->cols) * step_w
+                       + (g->cols - in_row) * step_w / 2.0
                        + (cell_w - w) / 2.0;
-      y           = oy + row * cell_h + (cell_h - h) / 2.0;
+      y           = oy + row * step_h + (cell_h - h) / 2.0;
       fit[i].x    = x;
       fit[i].y    = y;
       fit[i].w    = w;
       fit[i].h    = h;
-      k++;
    }
 }
 
@@ -1148,15 +1195,17 @@ static void video_views_fit_grid(unsigned num, unsigned skip,
  * g). The biggest wins; a tie goes to fewer empty cells, then fewer
  * rows. */
 static unsigned video_views_auto_layout(const video_views_fit_extent_t *e,
-      unsigned cdims, bool integer, video_views_grid_t *g)
+      double gap, unsigned cdims, bool integer, bool hold,
+      video_views_grid_t *g)
 {
    double scale;
+   double held    = gap;
    unsigned empty = 0;
    unsigned pick  = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
-   double best    = video_views_grid_scale(1, 1, e->sum_w, e->max_h,
-         cdims, integer);
-   unsigned rows  = video_views_grid_rows(e->count, e->max_w, e->max_h,
-         cdims, integer, &scale);
+   double best    = video_views_fit_scale(e->sum_w, e->max_h, e->count - 1,
+         0, &held, cdims, integer, hold);
+   unsigned rows  = video_views_grid_rows(e->count, e->max_w, e->max_h, gap,
+         cdims, integer, hold, &scale);
 
    if (rows > 1 && rows < e->count && scale > best * (1.0 + 1e-6))
    {
@@ -1167,21 +1216,23 @@ static unsigned video_views_auto_layout(const video_views_fit_extent_t *e,
       best     = scale;
       pick     = VIDEO_SCREEN_LAYOUT_AUTO;
    }
-   scale = video_views_grid_scale(1, 1, e->max_w, e->sum_h, cdims, integer);
+   held  = gap;
+   scale = video_views_fit_scale(e->max_w, e->sum_h, 0, e->count - 1, &held,
+         cdims, integer, hold);
    if (     scale > best * (1.0 + 1e-6)
          || (scale >= best * (1.0 - 1e-6) && empty))
       pick = VIDEO_SCREEN_LAYOUT_VERTICAL;
    return pick;
 }
 
-/* A merged map's consoles as the grid's items, each console's screens
- * not in @skip_screens arranged by the layout within its item; Auto
- * takes the arrangement the grid shows bigger, a tie to Column. */
+/* A merged map's consoles as the grid's items, each console's slots
+ * arranged by the layout within its item; Auto and the layouts after it
+ * take the arrangement the grid shows bigger, a tie to Column. */
 static void video_views_fit_units(const video_views_layout_params_t *p,
-      unsigned cdims, unsigned skip_screens, const double *disp_w,
-      const double *disp_h, video_views_frect_t *fit)
+      unsigned cdims, const unsigned *slots, unsigned count,
+      const double *disp_w, const double *disp_h, video_views_frect_t *fit)
 {
-   unsigned s, u, a;
+   unsigned i, u, a;
    /* [0] stacks a console's screens, [1] lines them up */
    double unit_w[2][RETRO_VIDEO_VIEWS_MAX];
    double unit_h[2][RETRO_VIDEO_VIEWS_MAX];
@@ -1189,78 +1240,208 @@ static void video_views_fit_units(const video_views_layout_params_t *p,
    video_views_fit_extent_t e;
    video_views_grid_t g;
    video_views_frect_t item[RETRO_VIDEO_VIEWS_MAX];
+   unsigned at[VIDEO_VIEWS_MAX_SLOTS];   /* a slot's item */
    const video_views_map_t *map = p->map;
-   unsigned units               = map->num_units;
-   unsigned skip                = (1u << units) - 1;
+   unsigned units               = 0;
 
-   for (u = 0; u < units; u++)
+   /* A console with nothing here takes no item */
+   for (u = 0; u < map->num_units; u++)
    {
-      unit_w[0][u] = unit_h[0][u] = 0.0;
-      unit_w[1][u] = unit_h[1][u] = 0.0;
-      pos[u]       = 0.0;
-   }
-   for (s = 0; s < map->num_screens; s++)
-   {
-      if (skip_screens & (1u << s))
-         continue;
-      u     = map->unit[video_views_find(map, s, RETRO_VIDEO_VIEW_EYE_NONE)];
-      skip &= ~(1u << u);
-      if (disp_w[s] > unit_w[0][u])
-         unit_w[0][u] = disp_w[s];
-      unit_h[0][u] += disp_h[s];
-      unit_w[1][u] += disp_w[s];
-      if (disp_h[s] > unit_h[1][u])
-         unit_h[1][u] = disp_h[s];
+      unsigned n   = units;
+      unit_w[0][n] = unit_h[0][n] = 0.0;
+      unit_w[1][n] = unit_h[1][n] = 0.0;
+      pos[n]       = 0.0;
+      for (i = 0; i < count; i++)
+      {
+         if (map->unit[video_views_find(map, slots[i],
+                  RETRO_VIDEO_VIEW_EYE_NONE)] != u)
+            continue;
+         at[i] = n;
+         units = n + 1;
+         if (disp_w[i] > unit_w[0][n])
+            unit_w[0][n] = disp_w[i];
+         unit_h[0][n] += disp_h[i];
+         unit_w[1][n] += disp_w[i];
+         if (disp_h[i] > unit_h[1][n])
+            unit_h[1][n] = disp_h[i];
+      }
    }
 
    a = (p->screen_layout == VIDEO_SCREEN_LAYOUT_HORIZONTAL) ? 1 : 0;
-   if (p->screen_layout == VIDEO_SCREEN_LAYOUT_AUTO)
+   if (p->screen_layout >= VIDEO_SCREEN_LAYOUT_AUTO)
    {
-      double col = video_views_grid_measure(units, skip, unit_w[0],
+      double col = video_views_grid_measure(units, unit_w[0],
             unit_h[0], cdims, p->scale_integer, &e, &g);
-      double row = video_views_grid_measure(units, skip, unit_w[1],
+      double row = video_views_grid_measure(units, unit_w[1],
             unit_h[1], cdims, p->scale_integer, &e, &g);
       a = (row > col * (1.0 + 1e-6)) ? 1 : 0;
    }
 
-   video_views_grid_measure(units, skip, unit_w[a], unit_h[a], cdims,
+   video_views_grid_measure(units, unit_w[a], unit_h[a], cdims,
          p->scale_integer, &e, &g);
-   video_views_fit_grid(units, skip, unit_w[a], unit_h[a], cdims, &e, &g,
-         item);
+   video_views_fit_grid(unit_w[a], unit_h[a], 0.0, cdims, &e, &g, item);
 
-   for (s = 0; s < map->num_screens; s++)
+   for (i = 0; i < count; i++)
    {
       int x0, y0;
       double sx, sy, x, y, w, h;
-      if (skip_screens & (1u << s))
-         continue;
-      u  = map->unit[video_views_find(map, s, RETRO_VIDEO_VIEW_EYE_NONE)];
+      u  = at[i];
       x0 = video_views_round(item[u].x);
       y0 = video_views_round(item[u].y);
       sx = VIDEO_SCALE_CLAMP(video_views_round(item[u].x + item[u].w) - x0)
          / unit_w[a][u];
       sy = VIDEO_SCALE_CLAMP(video_views_round(item[u].y + item[u].h) - y0)
          / unit_h[a][u];
-      w  = disp_w[s] * sx;
-      h  = disp_h[s] * sy;
+      w  = disp_w[i] * sx;
+      h  = disp_h[i] * sy;
       x  = VIDEO_POS_CLAMP(x0);
       y  = VIDEO_POS_CLAMP(y0);
       if (a)
       {
          x      += pos[u];
-         y      += (unit_h[a][u] - disp_h[s]) * sy / 2.0;
+         y      += (unit_h[a][u] - disp_h[i]) * sy / 2.0;
          pos[u] += w;
       }
       else
       {
-         x      += (unit_w[a][u] - disp_w[s]) * sx / 2.0;
+         x      += (unit_w[a][u] - disp_w[i]) * sx / 2.0;
          y      += pos[u];
          pos[u] += h;
       }
-      fit[s].x = x;
-      fit[s].y = y;
-      fit[s].w = w;
-      fit[s].h = h;
+      fit[i].x = x;
+      fit[i].y = y;
+      fit[i].w = w;
+      fit[i].h = h;
+   }
+}
+
+/* A screen's own Integer Scale. A quotient a rounding error short of a
+ * whole number is that number. */
+static double video_views_whole_scale(double scale)
+{
+   double whole = floor(scale + 1e-6);
+   return whole >= 1.0 ? whole : scale;
+}
+
+/* The sizes of slots at scales k in fit; those after the first as a
+ * group, gap apart in a column or a row; and the box around the first
+ * and that group beside it. */
+static void video_views_measure_large(const double *disp_w,
+      const double *disp_h, const double *k, unsigned count, bool column,
+      double gap, video_views_frect_t *fit, video_views_frect_t *group,
+      video_views_frect_t *box)
+{
+   unsigned i;
+
+   group->w = 0.0;
+   group->h = 0.0;
+   for (i = 0; i < count; i++)
+   {
+      double w = disp_w[i] * k[i];
+      double h = disp_h[i] * k[i];
+      fit[i].w = w;
+      fit[i].h = h;
+      if (!i)
+         continue;
+      if (column)
+      {
+         group->h += (i > 1) ? gap + h : h;
+         if (w > group->w)
+            group->w = w;
+      }
+      else
+      {
+         group->w += (i > 1) ? gap + w : w;
+         if (h > group->h)
+            group->h = h;
+      }
+   }
+   if (column)
+   {
+      box->w = fit[0].w + gap + group->w;
+      box->h = (group->h > fit[0].h) ? group->h : fit[0].h;
+   }
+   else
+   {
+      box->w = (group->w > fit[0].w) ? group->w : fit[0].w;
+      box->h = fit[0].h + gap + group->h;
+   }
+}
+
+/* Large + Small and Hybrid: the first slot at ratio times the scale of
+ * the others, each then floored where its screen is in @on. */
+static void video_views_fit_large(const video_views_layout_params_t *p,
+      unsigned cdims, const unsigned *slots, unsigned count, unsigned on,
+      const double *disp_w, const double *disp_h, video_views_frect_t *fit)
+{
+   unsigned i;
+   double k[VIDEO_VIEWS_MAX_SLOTS];
+   video_views_frect_t group, box;
+   double scale;
+   double cw         = VIDEO_SCALE_W(cdims);
+   double ch         = VIDEO_SCALE_H(cdims);
+   double gap        = p->gap;
+   unsigned position = p->small_position;
+   bool column       = position < VIDEO_SMALL_POSITION_ABOVE;
+   bool before       = position == VIDEO_SMALL_POSITION_ABOVE
+         || (column && position >= VIDEO_SMALL_POSITION_LEFT_TOP);
+
+   for (i = 0; i < count; i++)
+      k[i] = (i && p->ratio > 1.0f) ? 1.0 / p->ratio : 1.0;
+   video_views_measure_large(disp_w, disp_h, k, count, column, gap,
+         fit, &group, &box);
+   scale = cw / box.w;
+   if (ch / box.h < scale)
+      scale = ch / box.h;
+   /* As in video_views_fit(): no rectangles */
+   if (!(scale > 0.0) || scale > DBL_MAX)
+   {
+      for (i = 0; i < count; i++)
+         fit[i].x = fit[i].y = fit[i].w = fit[i].h = 0.0;
+      return;
+   }
+   for (i = 0; i < count; i++)
+   {
+      k[i] *= scale;
+      if (on & (1u << slots[i]))
+         k[i] = video_views_whole_scale(k[i]);
+   }
+   gap  *= k[0];
+   video_views_measure_large(disp_w, disp_h, k, count, column, gap,
+         fit, &group, &box);
+
+   box.x = (cw - box.w) / 2.0;
+   box.y = (ch - box.h) / 2.0;
+   if (column)
+   {
+      /* Top, middle or bottom */
+      double align = (position % 3) / 2.0;
+      fit[0].x = box.x + (before ? group.w + gap : 0.0);
+      fit[0].y = box.y + (box.h - fit[0].h) * align;
+      group.x  = box.x + (before ? 0.0 : fit[0].w + gap);
+      group.y  = box.y + (box.h - group.h) * align;
+   }
+   else
+   {
+      fit[0].x = box.x + (box.w - fit[0].w) / 2.0;
+      fit[0].y = box.y + (before ? group.h + gap : 0.0);
+      group.x  = box.x + (box.w - group.w) / 2.0;
+      group.y  = box.y + (before ? 0.0 : fit[0].h + gap);
+   }
+   for (i = 1; i < count; i++)
+   {
+      fit[i].x = group.x;
+      fit[i].y = group.y;
+      if (column)
+      {
+         fit[i].x += (group.w - fit[i].w) / 2.0;
+         group.y  += fit[i].h + gap;
+      }
+      else
+      {
+         fit[i].y += (group.h - fit[i].h) / 2.0;
+         group.x  += fit[i].w + gap;
+      }
    }
 }
 
@@ -1281,52 +1462,49 @@ static void video_views_keep_cropped_root(const video_views_frect_t *area,
 
 /* At the shared 1x fallback, allocate disjoint cells from the roots
  * alone: art outside its own cell cannot displace the next root. */
-static void video_views_fit_shared_crop(unsigned num, unsigned count, unsigned skip,
+static void video_views_fit_shared_crop(const unsigned *slots, unsigned count,
       unsigned cdims, bool vertical, const video_views_grid_t *grid,
       const double *disp_w, const double *disp_h,
       const video_views_stack_fit_t *stacks, video_views_frect_t *fit,
       video_views_crop_cell_t *cells)
 {
-   unsigned s, k = 0;
+   unsigned i;
    double total = 0.0, pos = 0.0;
    double cw = VIDEO_SCALE_W(cdims);
    double ch = VIDEO_SCALE_H(cdims);
    if (!grid)
-      for (s = 0; s < num; s++)
-         if (!(skip & (1u << s)))
-         {
-            double extent = vertical ? disp_h[s] : disp_w[s];
-            if (stacks[s].w > 0.0)
-               extent /= vertical ? stacks[s].bounds.h : stacks[s].bounds.w;
-            total += extent;
-         }
-   for (s = 0; s < num; s++)
-   {
-      video_views_crop_cell_t *cell = &cells[s];
-      video_views_frect_t *r = &fit[s];
-      video_views_frect_t area;
-      double w, h;
-      if (skip & (1u << s))
-         continue;
-      w = disp_w[s];
-      h = disp_h[s];
-      if (stacks[s].w > 0.0)
+      for (i = 0; i < count; i++)
       {
-         w /= stacks[s].bounds.w;
-         h /= stacks[s].bounds.h;
+         const video_views_stack_fit_t *stack = &stacks[slots[i]];
+         double extent = vertical ? disp_h[i] : disp_w[i];
+         if (stack->w > 0.0)
+            extent /= vertical ? stack->bounds.h : stack->bounds.w;
+         total += extent;
+      }
+   for (i = 0; i < count; i++)
+   {
+      const video_views_stack_fit_t *stack = &stacks[slots[i]];
+      video_views_crop_cell_t *cell = &cells[i];
+      video_views_frect_t *r = &fit[i];
+      video_views_frect_t area;
+      double w = disp_w[i];
+      double h = disp_h[i];
+      if (stack->w > 0.0)
+      {
+         w /= stack->bounds.w;
+         h /= stack->bounds.h;
       }
       if (grid)
       {
-         unsigned row   = k / grid->cols;
+         unsigned row   = i / grid->cols;
          unsigned used  = count - row * grid->cols;
-         double col     = k % grid->cols;
+         double col     = i % grid->cols;
          if (used < grid->cols)
             col += (grid->cols - used) / 2.0;
          cell->left   = cw * col / grid->cols;
          cell->top    = ch * row / grid->rows;
          cell->right  = cw * (col + 1.0) / grid->cols;
          cell->bottom = ch * (row + 1u) / grid->rows;
-         k++;
       }
       else if (vertical)
       {
@@ -1348,31 +1526,33 @@ static void video_views_fit_shared_crop(unsigned num, unsigned count, unsigned s
       area.y = cell->top;
       area.w = cell->right - cell->left;
       area.h = cell->bottom - cell->top;
-      r->w = disp_w[s];
-      r->h = disp_h[s];
+      r->w = disp_w[i];
+      r->h = disp_h[i];
       r->x = area.x + (area.w - r->w) / 2.0;
       r->y = area.y + (area.h - r->h) / 2.0;
-      if (stacks[s].w > 0.0)
-         video_views_keep_cropped_root(&area, &stacks[s].bounds, r);
+      if (stack->w > 0.0)
+         video_views_keep_cropped_root(&area, &stack->bounds, r);
    }
 }
 
-/* Fit the roots in screen order. Return the arrangement of the clipping
- * cells at the shared 1x fallback, or LAST if no cells are needed. */
+/* Fit the @count @slots in order: @fit and @cells are by slot, @stacks by
+ * screen. Return the arrangement of the clipping cells at the shared 1x
+ * fallback, or LAST if no cells are needed. */
 static enum video_screen_layout video_views_fit(
-      const video_views_layout_params_t *p, unsigned cdims, unsigned count,
-      unsigned first, unsigned skip,
+      const video_views_layout_params_t *p, unsigned cdims,
+      const unsigned *slots, unsigned count,
       const video_views_stack_fit_t *stacks, video_views_frect_t *fit,
       video_views_crop_cell_t *cells)
 {
-   unsigned s;
-   double disp_w[RETRO_VIDEO_VIEWS_MAX];
-   double disp_h[RETRO_VIDEO_VIEWS_MAX];
+   unsigned i;
+   double disp_w[VIDEO_VIEWS_MAX_SLOTS];
+   double disp_h[VIDEO_VIEWS_MAX_SLOTS];
    double tw, th, scale, ox, oy, pos = 0.0;
    video_views_fit_extent_t e;
    const video_views_map_t *map = p->map;
    unsigned cw   = VIDEO_SCALE_W(cdims);
    unsigned ch   = VIDEO_SCALE_H(cdims);
+   unsigned first = slots[0];
    bool vertical = (p->screen_layout != VIDEO_SCREEN_LAYOUT_HORIZONTAL);
    /* The one-screen settings; an image keeps its aspect */
    bool single   = count == 1 && (!(map->image & (1u << first))
@@ -1382,14 +1562,22 @@ static enum video_screen_layout video_views_fit(
    unsigned on   = count == 1 ? map->integer
       : (map->integer & ~map->integer_core)
       | (p->scale_integer ? map->integer_core : 0u);
-   bool integer  = !(((1u << map->num_screens) - 1u) & ~skip & ~on);
+   bool integer  = true;
    bool has_stack = false;
+   double gap    = p->gap;
+   /* Small Screen Size applies; such a layout never crops */
+   bool reduced  = count > 1 && p->small_size && p->small_size < 100
+         && p->screen_layout <= VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+
+   for (i = 0; i < count; i++)
+      if (!(on & (1u << slots[i])))
+         integer = false;
 
    if (single && p->stretch && !integer)
    {
-      fit[first].x = fit[first].y = 0.0;
-      fit[first].w = cw;
-      fit[first].h = ch;
+      fit[0].x = fit[0].y = 0.0;
+      fit[0].w = cw;
+      fit[0].h = ch;
       return VIDEO_SCREEN_LAYOUT_LAST;
    }
 
@@ -1401,68 +1589,68 @@ static enum video_screen_layout video_views_fit(
    {
       double sx = (double)cw / VIDEO_SCALE_W(p->dims);
       double sy = (double)ch / VIDEO_SCALE_H(p->dims);
-      fit[first].x = VIDEO_POS_X(p->custom_vp->pos) * sx;
-      fit[first].y = VIDEO_POS_Y(p->custom_vp->pos) * sy;
-      fit[first].w = VIDEO_SCALE_W(p->custom_vp->dims) * sx;
-      fit[first].h = VIDEO_SCALE_H(p->custom_vp->dims) * sy;
+      fit[0].x = VIDEO_POS_X(p->custom_vp->pos) * sx;
+      fit[0].y = VIDEO_POS_Y(p->custom_vp->pos) * sy;
+      fit[0].w = VIDEO_SCALE_W(p->custom_vp->dims) * sx;
+      fit[0].h = VIDEO_SCALE_H(p->custom_vp->dims) * sy;
       return VIDEO_SCREEN_LAYOUT_LAST;
    }
 
-   e.sum_w = 0.0;
-   e.sum_h = 0.0;
-   e.max_w = 0.0;
-   e.max_h = 0.0;
-   e.count = count;
-   for (s = 0; s < map->num_screens; s++)
+   for (i = 0; i < count; i++)
    {
-      if (skip & (1u << s))
-         continue;
+      unsigned s = slots[i];
       if (stacks && stacks[s].w > 0.0)
       {
-         disp_w[s] = stacks[s].w;
-         disp_h[s] = stacks[s].h;
+         disp_w[i] = stacks[s].w;
+         disp_h[i] = stacks[s].h;
          has_stack = true;
       }
       else
       {
-         video_views_extent(map, s, p->rotation, &disp_w[s], &disp_h[s]);
+         video_views_extent(map, s, p->rotation, &disp_w[i], &disp_h[i]);
          if (single && p->single_aspect > 0.0f)
-            disp_w[s] = disp_h[s] * ((p->rotation & 1)
+            disp_w[i] = disp_h[i] * ((p->rotation & 1)
                   ? 1.0 / p->single_aspect : p->single_aspect);
       }
-      e.sum_w  += disp_w[s];
-      e.sum_h  += disp_h[s];
-      if (disp_w[s] > e.max_w)
-         e.max_w = disp_w[s];
-      if (disp_h[s] > e.max_h)
-         e.max_h = disp_h[s];
    }
 
    if (map->num_units >= 2)
    {
-      video_views_fit_units(p, cdims, skip, disp_w, disp_h, fit);
+      video_views_fit_units(p, cdims, slots, count, disp_w, disp_h, fit);
       return VIDEO_SCREEN_LAYOUT_LAST;
    }
+
+   if (count > 1 && p->screen_layout >= VIDEO_SCREEN_LAYOUT_LARGE_SMALL)
+   {
+      video_views_fit_large(p, cdims, slots, count, on, disp_w, disp_h, fit);
+      return VIDEO_SCREEN_LAYOUT_LAST;
+   }
+
+   for (i = 1; reduced && i < count; i++)
+   {
+      disp_w[i] = disp_w[i] * p->small_size / 100.0;
+      disp_h[i] = disp_h[i] * p->small_size / 100.0;
+   }
+   video_views_fit_measure(count, disp_w, disp_h, &e);
 
    if (p->screen_layout == VIDEO_SCREEN_LAYOUT_AUTO)
    {
       video_views_grid_t g = {0};
-      unsigned pick = video_views_auto_layout(&e, cdims, p->scale_integer,
-            &g);
+      unsigned pick = video_views_auto_layout(&e, gap, cdims,
+            p->scale_integer, integer, &g);
       if (pick == VIDEO_SCREEN_LAYOUT_AUTO)
       {
-         if (integer && has_stack && g.scale > 0.0)
+         /* Again, for the gap this grid keeps */
+         g.scale = video_views_fit_scale(g.cols * e.max_w, g.rows * e.max_h,
+               g.cols - 1, g.rows - 1, &gap, cdims,
+               p->scale_integer || (integer && has_stack), integer);
+         if (integer && has_stack && g.scale > 0.0 && g.scale < 1.0)
          {
-            if (g.scale < 1.0)
-            {
-               video_views_fit_shared_crop(map->num_screens, count, skip, cdims,
-                     false, &g, disp_w, disp_h, stacks, fit, cells);
-               return VIDEO_SCREEN_LAYOUT_AUTO;
-            }
-            g.scale = floor(g.scale);
+            video_views_fit_shared_crop(slots, count, cdims, false, &g,
+                  disp_w, disp_h, stacks, fit, cells);
+            return VIDEO_SCREEN_LAYOUT_AUTO;
          }
-         video_views_fit_grid(map->num_screens, skip,
-               disp_w, disp_h, cdims, &e, &g, fit);
+         video_views_fit_grid(disp_w, disp_h, gap, cdims, &e, &g, fit);
          return VIDEO_SCREEN_LAYOUT_LAST;
       }
       vertical = (pick != VIDEO_SCREEN_LAYOUT_HORIZONTAL);
@@ -1471,17 +1659,14 @@ static enum video_screen_layout video_views_fit(
    tw = vertical ? e.max_w : e.sum_w;
    th = vertical ? e.sum_h : e.max_h;
 
-   scale = (double)cw / tw;
-   if ((double)ch / th < scale)
-      scale = (double)ch / th;
-   if (integer && scale >= 1.0)
-      scale = floor(scale);
-   else if (integer && has_stack && scale > 0.0)
+   scale = video_views_fit_scale(tw, th, vertical ? 0 : count - 1,
+         vertical ? count - 1 : 0, &gap, cdims, integer, integer);
+   if (integer && has_stack && !reduced && scale > 0.0 && scale < 1.0)
    {
       if (count > 1)
       {
-         video_views_fit_shared_crop(map->num_screens, count, skip, cdims,
-               vertical, NULL, disp_w, disp_h, stacks, fit, cells);
+         video_views_fit_shared_crop(slots, count, cdims, vertical, NULL,
+               disp_w, disp_h, stacks, fit, cells);
          return vertical ? VIDEO_SCREEN_LAYOUT_VERTICAL
             : VIDEO_SCREEN_LAYOUT_HORIZONTAL;
       }
@@ -1490,38 +1675,54 @@ static enum video_screen_layout video_views_fit(
    /* Extents a double cannot scale (NaN too): no rectangles */
    if (!(scale > 0.0) || scale > DBL_MAX)
    {
-      for (s = 0; s < map->num_screens; s++)
-         if (!(skip & (1u << s)))
-            fit[s].x = fit[s].y = fit[s].w = fit[s].h = 0.0;
+      for (i = 0; i < count; i++)
+         fit[i].x = fit[i].y = fit[i].w = fit[i].h = 0.0;
       return VIDEO_SCREEN_LAYOUT_LAST;
    }
+   if (reduced)
+   {
+      /* Each reduced screen by its own Integer Scale, then measured
+       * again so that the whole stays centred */
+      double own  = scale * (p->small_size / 100.0);
+      double part = video_views_whole_scale(own) / own;
+      for (i = 1; i < count; i++)
+         if (on & (1u << slots[i]))
+         {
+            disp_w[i] *= part;
+            disp_h[i] *= part;
+         }
+      video_views_fit_measure(count, disp_w, disp_h, &e);
+      tw = vertical ? e.max_w : e.sum_w;
+      th = vertical ? e.sum_h : e.max_h;
+   }
+   if (vertical)
+      th += (count - 1) * gap;
+   else
+      tw += (count - 1) * gap;
    ox = ((double)cw - tw * scale) / 2.0;
    oy = ((double)ch - th * scale) / 2.0;
 
-   for (s = 0; s < map->num_screens; s++)
+   for (i = 0; i < count; i++)
    {
       double x, y;
-      double w, h;
-      if (skip & (1u << s))
-         continue;
-      w = disp_w[s] * scale;
-      h = disp_h[s] * scale;
+      double w = disp_w[i] * scale;
+      double h = disp_h[i] * scale;
       if (vertical)
       {
-         x    = ox + (tw - disp_w[s]) * scale / 2.0;
+         x    = ox + (tw - disp_w[i]) * scale / 2.0;
          y    = oy + pos;
-         pos += h;
+         pos += h + gap * scale;
       }
       else
       {
          x    = ox + pos;
-         y    = oy + (th - disp_h[s]) * scale / 2.0;
-         pos += w;
+         y    = oy + (th - disp_h[i]) * scale / 2.0;
+         pos += w + gap * scale;
       }
-      fit[s].x = x;
-      fit[s].y = y;
-      fit[s].w = w;
-      fit[s].h = h;
+      fit[i].x = x;
+      fit[i].y = y;
+      fit[i].w = w;
+      fit[i].h = h;
    }
    if (     single && integer && has_stack && scale == 1.0
          && (tw > cw || th > ch))
@@ -1530,20 +1731,19 @@ static enum video_screen_layout video_views_fit(
       area.x = area.y = 0.0;
       area.w = cw;
       area.h = ch;
-      video_views_keep_cropped_root(&area, &stacks[first].bounds, &fit[first]);
+      video_views_keep_cropped_root(&area, &stacks[first].bounds, &fit[0]);
    }
    return VIDEO_SCREEN_LAYOUT_LAST;
 }
 
-/* Inset @s's rectangle over @base's, both in fit's units. */
+/* Inset @s's rectangle over its base's, @br, in the same units. */
 static void video_views_fit_inset(const video_views_layout_params_t *p,
-      unsigned s, unsigned base, video_views_rect_t *fit)
+      unsigned s, const video_views_rect_t *br, video_views_rect_t *out)
 {
    int x0, y0, x1, y1;
    video_views_frect_t b, r;
    double w = 1.0, h = 1.0;
    const video_views_map_t *map = p->map;
-   const video_views_rect_t *br = &fit[base];
    b.x = VIDEO_POS_X(br->pos);
    b.y = VIDEO_POS_Y(br->pos);
    b.w = VIDEO_SCALE_W(br->dims);
@@ -1564,8 +1764,8 @@ static void video_views_fit_inset(const video_views_layout_params_t *p,
       x1 = x0 + 1;
    if (y1 <= y0)
       y1 = y0 + 1;
-   fit[s].pos  = VIDEO_POS_PACK(x0, y0);
-   fit[s].dims = VIDEO_SCALE_PACK(x1 - x0, y1 - y0);
+   out->pos  = VIDEO_POS_PACK(x0, y0);
+   out->dims = VIDEO_SCALE_PACK(x1 - x0, y1 - y0);
 }
 
 /* Map r from an area of size cdims into area, scaling as needed. */
@@ -1610,6 +1810,134 @@ unsigned video_views_with_insets(const video_views_map_t *map,
          }
          if (b < RETRO_VIDEO_VIEWS_MAX && (roots & (1u << b)))
             out |= 1u << s;
+      }
+   return out;
+}
+
+/* Adds @s to the @count screens of @list, kept by @key, then number. */
+static void video_views_insert(unsigned *list, unsigned count,
+      const unsigned *key, unsigned s)
+{
+   for (; count && key[list[count - 1]] > key[s]; count--)
+      list[count] = list[count - 1];
+   list[count] = s;
+}
+
+static void video_views_pair(video_views_map_t *map, unsigned a, unsigned b)
+{
+   map->swap |= (uint32_t)(b + 1) << (a * 4);
+   map->swap |= (uint32_t)(a + 1) << (b * 4);
+}
+
+void video_views_places(video_views_map_t *map,
+      const video_views_screens_t *screens, unsigned screen_layout,
+      bool swap, unsigned emphasis)
+{
+   unsigned i, s, roots, first;
+   unsigned order[RETRO_VIDEO_VIEWS_MAX];
+   unsigned ranked[RETRO_VIDEO_VIEWS_MAX];
+   unsigned count = 0;
+
+   map->place     = 0;
+   map->swap      = 0;
+   map->emphasis  = 0;
+   if (map->num_units >= 2)
+      return;
+   map->emphasis  = emphasis;
+
+   for (s = 0; s < map->num_screens; s++)
+   {
+      order[s] = (screens && s < screens->count)
+         ? screens->screens[s].order : 0;
+      if (!(map->layer & (1u << s)))
+         video_views_insert(ranked, count++, order, s);
+   }
+   for (i = 0; i < count; i++)
+      map->place |= (uint32_t)(i + 1) << (ranked[i] * 4);
+   if (!swap)
+      return;
+
+   roots = video_views_roots(map);
+   for (s = 0; screens && s < screens->count; s++)
+   {
+      unsigned partner = screens->screens[s].swap_with;
+      if (     partner && (roots & (1u << s))
+            && (roots & (1u << (partner - 1))))
+         video_views_pair(map, s, partner - 1);
+   }
+   if (map->swap && screen_layout < VIDEO_SCREEN_LAYOUT_HYBRID)
+      return;
+
+   /* The large screen, or the first, with the first of the others */
+   first = map->num_screens;
+   if (screen_layout >= VIDEO_SCREEN_LAYOUT_LARGE_SMALL)
+      for (first = 0; first < map->num_screens; first++)
+         if (roots & emphasis & (1u << first))
+            break;
+   for (i = 0; i < count; i++)
+   {
+      s = ranked[i];
+      if (!(roots & (1u << s)) || s == first)
+         continue;
+      if (first < map->num_screens)
+      {
+         /* Hybrid and Single show no trade of two others */
+         if (!VIDEO_VIEWS_NIBBLE(map->swap, first))
+         {
+            map->swap = 0;
+            video_views_pair(map, first, s);
+         }
+         return;
+      }
+      first = s;
+   }
+}
+
+unsigned video_views_emphasis_take(video_views_emphasis_t *e,
+      unsigned want)
+{
+   if (!e->valid || want == e->held)
+   {
+      e->valid  = true;
+      e->held   = want;
+      e->frames = 0;
+      return want;
+   }
+   if (want != e->want)
+   {
+      e->want   = want;
+      e->frames = 0;
+   }
+   if (++e->frames >= VIDEO_VIEWS_EMPHASIS_HOLD)
+   {
+      e->held   = want;
+      e->frames = 0;
+   }
+   return e->held;
+}
+
+unsigned video_views_next_layout(unsigned now, unsigned ticked)
+{
+   unsigned i;
+   for (i = 1; i < VIDEO_SCREEN_LAYOUT_LAST; i++)
+   {
+      unsigned next = (now + i) % VIDEO_SCREEN_LAYOUT_LAST;
+      if (ticked & (1u << next))
+         return next;
+   }
+   return now;
+}
+
+unsigned video_views_swapped(const video_views_map_t *map,
+      unsigned screens)
+{
+   unsigned s;
+   unsigned out = 0;
+   for (s = 0; s < map->num_screens; s++)
+      if (screens & (1u << s))
+      {
+         unsigned partner = VIDEO_VIEWS_NIBBLE(map->swap, s);
+         out |= 1u << (partner ? partner - 1 : s);
       }
    return out;
 }
@@ -1850,15 +2178,15 @@ static void video_views_fit_stack_inset(const video_views_layout_params_t *p,
 }
 
 static void video_views_layout_stacks(const video_views_layout_params_t *p,
-      unsigned cdims, unsigned roots, unsigned count, unsigned first,
+      unsigned cdims, unsigned roots, const unsigned *slots, unsigned count,
       video_views_layout_t *out)
 {
-   unsigned a, s;
+   unsigned a, n, s;
    video_views_stack_fit_t stacks[RETRO_VIDEO_VIEWS_MAX] = {0};
-   video_views_frect_t fit[RETRO_VIDEO_VIEWS_MAX];
-   video_views_crop_cell_t cells[RETRO_VIDEO_VIEWS_MAX];
+   video_views_frect_t fit[VIDEO_VIEWS_MAX_SLOTS];
+   video_views_crop_cell_t cells[VIDEO_VIEWS_MAX_SLOTS];
    const video_views_map_t *map = p->map;
-   unsigned insets = video_views_with_insets(map, roots) & ~roots;
+   unsigned drawn = video_views_with_insets(map, roots);
    double cw = VIDEO_SCALE_W(cdims);
    double ch = VIDEO_SCALE_H(cdims);
    enum video_screen_layout crop_layout;
@@ -1866,10 +2194,10 @@ static void video_views_layout_stacks(const video_views_layout_params_t *p,
    if (!(cw > 0.0 && ch > 0.0))
       return;
    for (s = 0; s < map->num_screens; s++)
-      if ((roots | insets) & (1u << s))
-         video_views_measure_stack(p, s, count == 1 && s == first, &stacks[s]);
-   crop_layout = video_views_fit(p, cdims, count, first, ~roots,
-         stacks, fit, cells);
+      if (drawn & (1u << s))
+         video_views_measure_stack(p, s, count == 1 && s == slots[0],
+               &stacks[s]);
+   crop_layout = video_views_fit(p, cdims, slots, count, stacks, fit, cells);
 
    for (a = 0; a < out->num_areas; a++)
    {
@@ -1877,7 +2205,6 @@ static void video_views_layout_stacks(const video_views_layout_params_t *p,
       const video_views_rect_t *area = &out->areas[a];
       unsigned aw = VIDEO_SCALE_W(area->dims);
       unsigned ah = VIDEO_SCALE_H(area->dims);
-      unsigned pending = insets;
       unsigned remaining = count;
       bool column = crop_layout == VIDEO_SCREEN_LAYOUT_VERTICAL;
       unsigned span = column ? ah
@@ -1896,16 +2223,15 @@ static void video_views_layout_stacks(const video_views_layout_params_t *p,
       eye.clip.y = eye.y;
       eye.clip.w = aw;
       eye.clip.h = ah;
-      for (s = 0; s < map->num_screens; s++)
+      for (n = 0; n < count; n++)
       {
-         unsigned prev;
+         unsigned prev, pending;
          video_views_frect_t adjusted;
-         const video_views_frect_t *root_fit = &fit[s];
-         if (!(roots & (1u << s)))
-            continue;
+         const video_views_frect_t *root_fit = &fit[n];
+         s = slots[n];
          if (crop_layout != VIDEO_SCREEN_LAYOUT_LAST)
          {
-            const video_views_crop_cell_t *cell = &cells[s];
+            const video_views_crop_cell_t *cell = &cells[n];
             double x = floor(cell->left * eye.sx + 0.5);
             double y = floor(cell->top  * eye.sy + 0.5);
             double right  = floor(cell->right  * eye.sx + 0.5);
@@ -1958,8 +2284,10 @@ static void video_views_layout_stacks(const video_views_layout_params_t *p,
          }
          memset(eye.drawn, 0, sizeof(eye.drawn));
          video_views_emit_stack(p, s, &stacks[s], root_fit, &eye, out);
-         /* An inset can itself own a stack. Visit each inset once per eye,
-          * after the base has emitted its clipped destination. */
+         /* An inset can itself own a stack. Visit each of this root's
+          * insets once per slot, after the base has emitted its clipped
+          * destination. */
+         pending = video_views_with_insets(map, 1u << s) & ~(1u << s);
          do
          {
             unsigned i;
@@ -1984,14 +2312,94 @@ static void video_views_layout_stacks(const video_views_layout_params_t *p,
    }
 }
 
+/* The screens of @roots in layout order, one a slot: for Single the
+ * first alone, for Hybrid the first and then all of them. */
+static unsigned video_views_slots(const video_views_layout_params_t *p,
+      unsigned roots, unsigned slots[VIDEO_VIEWS_MAX_SLOTS])
+{
+   unsigned i, s;
+   unsigned rank[RETRO_VIDEO_VIEWS_MAX];
+   unsigned count = 0;
+   const video_views_map_t *map = p->map;
+   /* Whose places these are; they can be on another display */
+   unsigned held   = video_views_swapped(map, roots);
+   /* A session has no large screen */
+   unsigned layout = (map->num_units >= 2) ? VIDEO_SCREEN_LAYOUT_AUTO
+         : p->screen_layout;
+   bool first      = layout >= VIDEO_SCREEN_LAYOUT_LARGE_SMALL;
+   for (s = 0; s < map->num_screens; s++)
+   {
+      unsigned bit = 1u << s;
+      if (!(held & bit))
+         continue;
+      rank[s] = video_views_rank(map, s);
+      /* The lowest-numbered emphasised one is the large screen */
+      if (first && (map->emphasis & bit))
+      {
+         rank[s] = 0;
+         first   = false;
+      }
+      video_views_insert(slots, count++, rank, s);
+   }
+   /* Then who holds them */
+   for (i = 0; i < count; i++)
+   {
+      unsigned partner = VIDEO_VIEWS_NIBBLE(map->swap, slots[i]);
+      if (partner)
+         slots[i] = partner - 1;
+   }
+   if (layout == VIDEO_SCREEN_LAYOUT_SINGLE && count)
+      return 1;
+   if (layout != VIDEO_SCREEN_LAYOUT_HYBRID || count < 2)
+      return count;
+   /* Beside the large one each is in its own place, or in that of a
+    * partner on another display. */
+   for (i = 0, s = 0; s < map->num_screens; s++)
+   {
+      unsigned partner = VIDEO_VIEWS_NIBBLE(map->swap, s);
+      if (!(roots & (1u << s)))
+         continue;
+      rank[s] = video_views_rank(map,
+            (partner && !(roots & (1u << (partner - 1)))) ? partner - 1 : s);
+      video_views_insert(slots + 1, i++, rank, s);
+   }
+   return count + 1;
+}
+
+/* Screen @s at @r, of an area of size @cdims, into area @a. */
+static void video_views_emit_screen(const video_views_layout_params_t *p,
+      unsigned s, unsigned flags, const video_views_rect_t *r,
+      unsigned cdims, unsigned a, video_views_layout_t *out)
+{
+   const video_views_map_t *map = p->map;
+   unsigned eye = (out->num_areas == 2 && ((a == 1) != p->swap_eyes))
+      ? RETRO_VIDEO_VIEW_EYE_RIGHT : RETRO_VIDEO_VIEW_EYE_LEFT;
+   video_views_placement_t *pl;
+   if (out->num_placements >= VIDEO_VIEWS_MAX_PLACEMENTS)
+      return;
+   pl       = &out->placements[out->num_placements++];
+   pl->area = a;
+   if (map->image & (1u << s))
+   {
+      pl->view = s;
+      flags   |= VIDEO_VIEWS_PLACEMENT_IMAGE;
+   }
+   else
+      pl->view = (unsigned)video_views_find(map, s, eye);
+   if (map->blank & (1u << s))
+      flags |= VIDEO_VIEWS_PLACEMENT_BLANK;
+   pl->flags = flags;
+   video_views_place(r, cdims, &out->areas[a], &pl->dst);
+}
+
 void video_views_layout(const video_views_layout_params_t *p,
       video_views_layout_t *out)
 {
-   unsigned a, i, s, n = 0, count = 0, first = 0;
+   unsigned a, i, s, count;
    unsigned w, h, cdims, roots, insets;
-   unsigned order[RETRO_VIDEO_VIEWS_MAX];
-   video_views_rect_t fit[RETRO_VIDEO_VIEWS_MAX];
-   video_views_frect_t wide[RETRO_VIDEO_VIEWS_MAX];
+   unsigned slots[VIDEO_VIEWS_MAX_SLOTS];
+   video_views_rect_t fit[VIDEO_VIEWS_MAX_SLOTS];
+   video_views_frect_t wide[VIDEO_VIEWS_MAX_SLOTS];
    const video_views_map_t *map = p->map;
    bool stacks = false;
 
@@ -2002,14 +2410,11 @@ void video_views_layout(const video_views_layout_params_t *p,
       return;
 
    roots = video_views_roots(map) & ~p->exclude_screens;
-   for (s = 0; s < map->num_screens; s++)
-      if (roots & (1u << s))
-      {
-         first = s;
-         count++;
-      }
-   if (!count)
+   if (!(count = video_views_slots(p, roots, slots)))
       return;
+   /* Single: what is over the others goes with them */
+   if (count == 1)
+      roots = 1u << slots[0];
    if (     p->core_rotation && (map->stack.caps & VIDEO_VIEWS_CAP_UPRIGHT)
          && (map->upright & video_views_with_insets(map, roots)))
       stacks = true;
@@ -2080,63 +2485,38 @@ void video_views_layout(const video_views_layout_params_t *p,
 
    if (stacks)
    {
-      video_views_layout_stacks(p, cdims, roots, count, first, out);
+      video_views_layout_stacks(p, cdims, roots, slots, count, out);
       return;
    }
-   video_views_fit(p, cdims, count, first, ~roots, NULL, wide, NULL);
-   for (s = 0; s < map->num_screens; s++)
-      if (roots & (1u << s))
-      {
-         int x = video_views_round(wide[s].x);
-         int y = video_views_round(wide[s].y);
-         fit[s].pos  = VIDEO_POS_PACK(x, y);
-         fit[s].dims = VIDEO_SCALE_PACK(
-               video_views_round(wide[s].x + wide[s].w) - x,
-               video_views_round(wide[s].y + wide[s].h) - y);
-      }
+   video_views_fit(p, cdims, slots, count, NULL, wide, NULL);
+   for (i = 0; i < count; i++)
+   {
+      int x = video_views_round(wide[i].x);
+      int y = video_views_round(wide[i].y);
+      fit[i].pos  = VIDEO_POS_PACK(x, y);
+      fit[i].dims = VIDEO_SCALE_PACK(
+            video_views_round(wide[i].x + wide[i].w) - x,
+            video_views_round(wide[i].y + wide[i].h) - y);
+   }
 
-   /* Each root, then the insets over it in screen order. */
+   /* Each slot, then the insets over it in screen order. */
    insets = video_views_with_insets(map, roots) & ~roots;
-   for (s = 0; s < map->num_screens; s++)
-   {
-      if (!(roots & (1u << s)))
-         continue;
-      order[n++] = s;
-      for (i = 0; i < map->num_screens; i++)
-         if (     (insets & (1u << i))
-               && VIDEO_VIEWS_NIBBLE(map->base, i) == s)
-         {
-            video_views_fit_inset(p, i, s, fit);
-            order[n++] = i;
-         }
-   }
-
    for (a = 0; a < out->num_areas; a++)
-   {
-      unsigned eye = RETRO_VIDEO_VIEW_EYE_LEFT;
-      if (out->num_areas == 2 && ((a == 1) != p->swap_eyes))
-         eye = RETRO_VIDEO_VIEW_EYE_RIGHT;
-      for (i = 0; i < n; i++)
+      for (i = 0; i < count; i++)
       {
-         video_views_placement_t *pl =
-               &out->placements[out->num_placements++];
-         s        = order[i];
-         pl->area = a;
-         if (map->image & (1u << s))
+         video_views_emit_screen(p, slots[i], 0, &fit[i], cdims, a, out);
+         for (s = 0; s < map->num_screens; s++)
          {
-            pl->view  = s;
-            pl->flags = VIDEO_VIEWS_PLACEMENT_IMAGE;
+            video_views_rect_t r;
+            if (     !(insets & (1u << s))
+                  || VIDEO_VIEWS_NIBBLE(map->base, s) != slots[i])
+               continue;
+            video_views_fit_inset(p, s, &fit[i], &r);
+            video_views_emit_screen(p, s, VIDEO_VIEWS_PLACEMENT_INSET
+                  | VIDEO_VIEWS_PLACEMENT_ALPHA_BITS(map->opacity[s]),
+                  &r, cdims, a, out);
          }
-         else
-            pl->view  = (unsigned)video_views_find(map, s, eye);
-         if (map->blank & (1u << s))
-            pl->flags |= VIDEO_VIEWS_PLACEMENT_BLANK;
-         if (insets & (1u << s))
-            pl->flags |= VIDEO_VIEWS_PLACEMENT_INSET
-                  | VIDEO_VIEWS_PLACEMENT_ALPHA_BITS(map->opacity[s]);
-         video_views_place(&fit[s], cdims, &out->areas[a], &pl->dst);
       }
-   }
 }
 
 unsigned video_views_placement_screen(const video_views_map_t *map,
@@ -2171,7 +2551,7 @@ void video_views_touch_publish(video_views_touch_t *t,
    t->count    = 0;
    t->no_input = 0;
    for (i = 0; layout && i < layout->num_placements
-         && t->count < RETRO_VIDEO_VIEWS_MAX; i++)
+         && t->count < VIDEO_VIEWS_MAX_SHOWN; i++)
    {
       const video_views_placement_t *p = &layout->placements[i];
       unsigned n                       = t->count;
@@ -2205,7 +2585,7 @@ bool video_views_touch_point(video_views_touch_t *t, int x, int y,
       bool valid;
       if (seq & 1)
          continue;
-      valid  = count && count <= RETRO_VIDEO_VIEWS_MAX
+      valid  = count && count <= VIDEO_VIEWS_MAX_SHOWN
             && VIDEO_SCALE_W(fdims) && VIDEO_SCALE_H(fdims);
       /* The touch in the display's pixels */
       px     = ((long)x + 0x7fff) * (long)VIDEO_SCALE_W(dims) / 0xfffe;
@@ -2541,8 +2921,8 @@ void video_views_session_cells(unsigned units, unsigned cell_dims,
    double scale;
    unsigned w    = VIDEO_SCALE_W(cell_dims);
    unsigned h    = VIDEO_SCALE_H(cell_dims);
-   unsigned rows = video_views_grid_rows(units, w, h,
-         VIDEO_VIEWS_SESSION_AREA, false, &scale);
+   unsigned rows = video_views_grid_rows(units, w, h, 0.0,
+         VIDEO_VIEWS_SESSION_AREA, false, false, &scale);
 
    if (!rows)
    {

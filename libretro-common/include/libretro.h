@@ -3325,15 +3325,16 @@ struct retro_video_view
 /* retro_video_screen::flags. NO_INPUT: pointer, touch and light gun input
  * pass through it; for a screen drawn over or beside the one that takes
  * the input. EMPHASIS: the lowest-numbered emphasised screen gets a
- * layout's large slot under Auto. PRIVATE: in netplay, shown only where an
- * owner plays locally. SHARP, INTEGER: nearest filtering and integer scale
- * by default. GROUP_VERTICAL: on a group's lowest-numbered screen, the
- * group stacks top to bottom. UPRIGHT: RETRO_ENVIRONMENT_SET_ROTATION does
- * not turn the screen; a frontend that cannot draw it upright leaves it
- * out while the core's rotation is not 0. LAYER_OFF: on a LAYER, off until
- * the user turns it on; ignored on other screens. NO_SHADER: drawn without
- * the frontend's shader for the game until the user picks one for the
- * screen. */
+ * layout's large slot, unless the user has swapped it out. Hold the flag
+ * steady: a frontend may wait before it follows a change. PRIVATE: in
+ * netplay, shown only where an owner plays locally. SHARP, INTEGER: nearest
+ * filtering and integer scale by default. GROUP_VERTICAL: on a group's
+ * lowest-numbered screen, the group stacks top to bottom. UPRIGHT:
+ * RETRO_ENVIRONMENT_SET_ROTATION does not turn the screen; a frontend that
+ * cannot draw it upright leaves it out while the core's rotation is not 0.
+ * LAYER_OFF: on a LAYER, off until the user turns it on; ignored on other
+ * screens. NO_SHADER: drawn without the frontend's shader for the game
+ * until the user picks one for the screen. */
 #define RETRO_VIDEO_SCREEN_FLAG_NO_INPUT       (1 << 0)
 #define RETRO_VIDEO_SCREEN_FLAG_EMPHASIS       (1 << 1)
 #define RETRO_VIDEO_SCREEN_FLAG_PRIVATE        (1 << 2)

@@ -1216,6 +1216,10 @@ MSG_HASH(
    "deferred_video_game_screens_settings_list"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_NEXT_SETTINGS_LIST,
+   "deferred_video_layout_next_settings_list"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_DEFERRED_VIDEO_HEADSET_SETTINGS_LIST,
    "deferred_video_headset_settings_list"
    )

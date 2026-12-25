@@ -158,7 +158,7 @@ struct vulkan_views_draw_ctx
 #define RETRO_VIDEO_SCREENS_MAX 8
 
 /* gfx/video_views.h's */
-#define VIDEO_VIEWS_MAX_PLACEMENTS (RETRO_VIDEO_VIEWS_MAX * 2)
+#define VIDEO_VIEWS_MAX_PLACEMENTS (RETRO_VIDEO_VIEWS_MAX * 4)
 
 #define VIDEO_VIEWS_PLACEMENT_BLANK (1u << 0)   /* drawn black */
 #define VIDEO_VIEWS_PLACEMENT_INSET (1u << 1)   /* drawn over its base's */

@@ -142,6 +142,8 @@ static unsigned vulkan_openxr_host_state(void *user)
    if (     shown && openxr_session_alive(&xr->session)
          && openxr_session_running(&xr->session))
       bits |= VIDEO_XR_HEADSET_TRACKING;
+   if (shown && openxr_session_visible(&xr->session))
+      bits |= VIDEO_XR_HEADSET_VISIBLE;
    return bits;
 }
 

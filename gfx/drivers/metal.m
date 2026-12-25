@@ -5824,7 +5824,8 @@ static void metal_main_view_chain_render_external(metal_main_view_t *view,
       const struct retro_video_view *v, unsigned vp_dims, bool fresh);
 static id<MTLTexture> metal_view_chain_final(metal_view_chain_t *c);
 static BOOL metal_main_view_chain_bind_last(metal_main_view_t *view,
-      metal_view_chain_t *c, id<MTLRenderCommandEncoder> rce);
+      metal_view_chain_t *c, unsigned vp_dims,
+      id<MTLRenderCommandEncoder> rce);
 static void metal_main_view_free_shader(metal_main_view_t *view,
       struct video_shader *shader);
 static unsigned metal_mip_levels(unsigned _width, unsigned _height);
@@ -6200,7 +6201,8 @@ static void metal_views_draw_pass(metal_views_t *vs,
             simd_make_float4(0.5f / tw, 0.5f / th,
                1.0f - 0.5f / tw, 1.0f - 0.5f / th));
    }
-   else if (!metal_main_view_chain_bind_last(vs->frameView, c, d->rce))
+   else if (!metal_main_view_chain_bind_last(vs->frameView, c, dst->dims,
+            d->rce))
       return;
    [d->rce setViewport:metal_views_vp(dst)];
    [d->rce setScissorRect:metal_views_sc(cut)];
@@ -9206,11 +9208,37 @@ static id<MTLTexture> metal_view_chain_final(metal_view_chain_t *c)
 }
 
 static BOOL metal_main_view_chain_bind_last(metal_main_view_t *view,
-      metal_view_chain_t *c, id<MTLRenderCommandEncoder> rce)
+      metal_view_chain_t *c, unsigned vp_dims,
+      id<MTLRenderCommandEncoder> rce)
 {
-   return c->engine.frame.valid
-      && metal_main_view_chain_bind(view, &c->engine,
-            c->engine.shader->passes - 1, rce);
+   BOOL bound;
+   size_t last;
+   float4_t out_size, vp_size;
+   engine_t *e = &c->engine;
+
+   if (!e->frame.valid)
+      return NO;
+   last     = e->shader->passes - 1;
+   out_size = e->pass[last].rt.size_data;
+   vp_size  = e->frame.output_size;
+   /* This placement's OutputSize and FinalViewportSize, for this draw
+    * only: the passes ran sized for the first placement */
+   e->frame.output_size.x     = VIDEO_SCALE_W(vp_dims);
+   e->frame.output_size.y     = VIDEO_SCALE_H(vp_dims);
+   e->frame.output_size.z     = 1.0f / VIDEO_SCALE_W(vp_dims);
+   e->frame.output_size.w     = 1.0f / VIDEO_SCALE_H(vp_dims);
+   e->pass[last].rt.size_data = e->frame.output_size;
+   if (!e->media && retroarch_get_rotation() % 2)
+   {
+      e->pass[last].rt.size_data.x = e->frame.output_size.y;
+      e->pass[last].rt.size_data.y = e->frame.output_size.x;
+      e->pass[last].rt.size_data.z = e->frame.output_size.w;
+      e->pass[last].rt.size_data.w = e->frame.output_size.z;
+   }
+   bound = metal_main_view_chain_bind(view, e, last, rce);
+   e->pass[last].rt.size_data = out_size;
+   e->frame.output_size       = vp_size;
+   return bound;
 }
 
 static void metal_main_view_free_shader(metal_main_view_t *view,

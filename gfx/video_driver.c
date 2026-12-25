@@ -1472,17 +1472,21 @@ video_views_layout_t *video_driver_lend_window_layout(unsigned window)
 static bool video_window_layout_key_same(const video_window_layout_key_t *a,
       const video_window_layout_key_t *b)
 {
-   return     a->single_aspect == b->single_aspect
-           && a->core_gen      == b->core_gen
-           && a->screens       == b->screens
-           && a->dims          == b->dims
-           && a->stereo_mode   == b->stereo_mode
-           && a->screen_layout == b->screen_layout
-           && a->rotation      == b->rotation
-           && a->core_rotation == b->core_rotation
-           && a->stretch       == b->stretch
-           && a->swap_eyes     == b->swap_eyes
-           && a->scale_integer == b->scale_integer;
+   return     a->single_aspect  == b->single_aspect
+           && a->ratio          == b->ratio
+           && a->gap            == b->gap
+           && a->small_position == b->small_position
+           && a->small_size     == b->small_size
+           && a->core_gen       == b->core_gen
+           && a->screens        == b->screens
+           && a->dims           == b->dims
+           && a->stereo_mode    == b->stereo_mode
+           && a->screen_layout  == b->screen_layout
+           && a->rotation       == b->rotation
+           && a->core_rotation  == b->core_rotation
+           && a->stretch        == b->stretch
+           && a->swap_eyes      == b->swap_eyes
+           && a->scale_integer  == b->scale_integer;
 }
 
 static void video_driver_views_layout(
@@ -1536,21 +1540,25 @@ video_views_layout_t *video_driver_window_layout_lent_caps(
    video_window_layout_t *slot;
    if (!window || window >= RETRO_VIDEO_VIEWS_MAX)
       return NULL;
-   slot              = &video_driver_st.window_layouts[window - 1].slot[
+   slot               = &video_driver_st.window_layouts[window - 1].slot[
       video_driver_st.window_layouts[window - 1].next];
-   key.single_aspect = settings->single_aspect;
-   key.core_gen      = frame->core_gen;
-   key.screens       = screens;
-   key.dims          = dims;
-   key.stereo_mode   = settings->stereo_mode;
-   key.screen_layout = settings->screen_layout;
-   key.rotation      = settings->rotation;
-   key.core_rotation = settings->core_rotation;
-   key.stretch       = settings->stretch;
-   key.swap_eyes     = settings->swap_eyes;
-   key.scale_integer = settings->scale_integer;
-   effective_caps    = frame->core.stack.caps & caps;
-   restricted        = effective_caps != frame->core.stack.caps;
+   key.single_aspect  = settings->single_aspect;
+   key.ratio          = settings->ratio;
+   key.gap            = settings->gap;
+   key.small_position = settings->small_position;
+   key.small_size     = settings->small_size;
+   key.core_gen       = frame->core_gen;
+   key.screens        = screens;
+   key.dims           = dims;
+   key.stereo_mode    = settings->stereo_mode;
+   key.screen_layout  = settings->screen_layout;
+   key.rotation       = settings->rotation;
+   key.core_rotation  = settings->core_rotation;
+   key.stretch        = settings->stretch;
+   key.swap_eyes      = settings->swap_eyes;
+   key.scale_integer  = settings->scale_integer;
+   effective_caps     = frame->core.stack.caps & caps;
+   restricted         = effective_caps != frame->core.stack.caps;
    if (restricted)
    {
       slot->core_map = frame->core;
@@ -1825,14 +1833,14 @@ bool video_driver_window_fullscreen_toggle(void)
       unsigned s;
       video_screen_values_t now;
       const video_window_layout_t *slot;
-      unsigned screens = video_st->windows.window_screens[w]
+      unsigned screens = video_st->windows.window_places[w]
          & ~video_st->windows.core.over;
       if (     !screens
             || !(video_st->windows_wanted & (1u << w))
             || !(slot = video_driver_window_drawn(w))
             || !slot->focused)
          continue;
-      /* Its first screen, as its title names */
+      /* The first of the screens whose window it is */
       for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
          if (screens & (1u << s))
             break;
@@ -6458,6 +6466,144 @@ void video_driver_screen_set(unsigned screen, unsigned bits,
          ? video_driver_screens_insets(video_st) : video_st->screens_insets);
 }
 
+static void video_driver_screen_layout_defaults(video_layout_values_t *out)
+{
+   memset(out, 0, sizeof(*out));
+   out->ratio          = VIDEO_SCREEN_RATIO_DEFAULT;
+   out->small_position = VIDEO_SMALL_POSITION_RIGHT;
+   out->small_size     = VIDEO_SMALL_SIZE_MAX;
+}
+
+void video_driver_screen_layout_get(video_layout_values_t *out)
+{
+   video_layout_values_t defaults;
+   const video_screen_prefs_t *prefs = &video_driver_st.screen_prefs;
+   settings_t *settings              = config_get_ptr();
+   video_driver_screen_layout_defaults(&defaults);
+   if (!settings)
+   {
+      *out = defaults;
+      return;
+   }
+   out->layout         = settings->uints.video_screen_layout;
+   out->swap           = settings->bools.video_screen_swap;
+   out->ratio          = settings->floats.video_screen_ratio;
+   out->gap            = settings->uints.video_screen_gap;
+   out->small_position = settings->uints.video_screen_small_position;
+   out->small_size     = settings->uints.video_screen_small_size;
+   video_layout_prefs_check(out, &defaults);
+   video_layout_prefs_resolve(prefs->in_use ? prefs : NULL, out, out);
+}
+
+void video_driver_screen_layout_set(unsigned bits,
+      const video_layout_values_t *values)
+{
+   video_layout_values_t defaults;
+   video_driver_state_t *video_st = &video_driver_st;
+   settings_t *settings           = config_get_ptr();
+   if (video_st->screen_prefs.in_use)
+   {
+      video_layout_prefs_set(&video_st->screen_prefs, bits, values);
+      return;
+   }
+   if (!settings)
+      return;
+   if (!values)
+   {
+      video_driver_screen_layout_defaults(&defaults);
+      values = &defaults;
+   }
+   if (bits & VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT))
+      settings->uints.video_screen_layout         = values->layout;
+   if (bits & VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP))
+      settings->bools.video_screen_swap           = values->swap;
+   if (bits & VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_RATIO))
+      settings->floats.video_screen_ratio         = values->ratio;
+   if (bits & VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_GAP))
+      settings->uints.video_screen_gap            = values->gap;
+   if (bits & VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SMALL_POSITION))
+      settings->uints.video_screen_small_position = values->small_position;
+   if (bits & VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SMALL_SIZE))
+      settings->uints.video_screen_small_size     = values->small_size;
+   settings->flags |= SETTINGS_FLG_MODIFIED;
+}
+
+/* What limits the last frame's layout, an enum video_layout_result. A
+ * headset draws the screens itself, whatever the window does. */
+static unsigned video_driver_layout_limit(
+      const video_driver_state_t *video_st)
+{
+   bool headset   = false;
+   unsigned roots = video_st->views_presented
+      ? video_views_roots(&video_st->views_core) : 0;
+#ifdef HAVE_OPENXR
+   headset        = (video_driver_xr_headset()
+         & VIDEO_XR_HEADSET_VISIBLE) != 0;
+#endif
+   if (!(roots & (roots - 1)) || (video_st->views_fallback && !headset))
+      return VIDEO_LAYOUT_ONE_SCREEN;
+   if (video_st->views_core.num_units >= 2)
+      return VIDEO_LAYOUT_SESSION;
+   return headset ? VIDEO_LAYOUT_HEADSET : VIDEO_LAYOUT_DONE;
+}
+
+/* Whether a display of the last frame has two screens to lay out: one
+ * alone looks the same in every layout */
+static bool video_driver_layout_shows(const video_driver_state_t *video_st)
+{
+#ifdef HAVE_VIDEO_WINDOWS
+   const video_windows_frame_t *f = &video_st->windows;
+   unsigned roots   = video_views_roots(&video_st->views_core);
+   unsigned screens = f->plan.main_mask & roots;
+   unsigned w;
+   if (!video_st->windows_wanted)
+      return true;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX && !(screens & (screens - 1)); w++)
+      screens = f->window_screens[w] & roots;
+   return (screens & (screens - 1)) != 0;
+#else
+   return true;
+#endif
+}
+
+unsigned video_driver_screens_swap(void)
+{
+   video_layout_values_t values;
+   unsigned limit = video_driver_layout_limit(&video_driver_st);
+   if (limit != VIDEO_LAYOUT_DONE)
+      return limit;
+   video_driver_screen_layout_get(&values);
+   values.swap = !values.swap;
+   video_driver_screen_layout_set(
+         VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP), &values);
+   return VIDEO_LAYOUT_DONE;
+}
+
+unsigned video_driver_screen_layout_next(unsigned ticked,
+      unsigned *layout)
+{
+   video_layout_values_t values;
+   unsigned limit = video_driver_layout_limit(&video_driver_st);
+   if (limit == VIDEO_LAYOUT_ONE_SCREEN)
+      return limit;
+   /* Neither a session nor a headset draws the others */
+   if (limit != VIDEO_LAYOUT_DONE)
+      ticked &= (1u << VIDEO_SCREEN_LAYOUT_LARGE_SMALL) - 1u;
+   else if (!video_driver_layout_shows(&video_driver_st))
+      return VIDEO_LAYOUT_ONE_EACH;
+   if (!ticked)
+      return VIDEO_LAYOUT_NONE_TICKED;
+   video_driver_screen_layout_get(&values);
+   *layout = video_views_next_layout(values.layout, ticked);
+   if (*layout != values.layout)
+   {
+      values.layout = *layout;
+      video_driver_screen_layout_set(
+            VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT), &values);
+   }
+   return VIDEO_LAYOUT_DONE;
+}
+
 void video_driver_screen_set_shader(unsigned screen, const char *path)
 {
    video_screen_values_t values;
@@ -6816,16 +6962,23 @@ void video_driver_headset_poll(void)
 static void video_driver_views_params(const settings_t *settings,
       video_views_layout_settings_t *out)
 {
+   video_layout_values_t layout;
    unsigned aspect_idx = settings->uints.video_aspect_ratio_idx;
 
+   video_driver_screen_layout_get(&layout);
    /* The redraw compares and publishes the whole value. */
    memset(out, 0, sizeof(*out));
+   out->ratio          = layout.ratio;
+   out->gap            = layout.gap;
+   out->small_position = layout.small_position;
+   out->small_size     = layout.small_size;
    out->stereo_mode    = settings->uints.video_stereo_mode;
-   out->screen_layout  = settings->uints.video_screen_layout;
+   out->screen_layout  = layout.layout;
    out->rotation       = retroarch_get_rotation() % 4;
    out->core_rotation  = (out->rotation - settings->uints.video_rotation) & 3u;
    out->stretch        = !settings->bools.video_force_aspect;
    out->swap_eyes      = settings->bools.video_stereo_swap_eyes;
+   out->swap_screens   = layout.swap;
    out->scale_integer  = settings->bools.video_scale_integer;
 
    if (aspect_idx == ASPECT_RATIO_CUSTOM)
@@ -6855,6 +7008,10 @@ static void video_driver_views_layout_params(
    params->custom_vp       = (custom_vp && settings->custom_vp.dims)
       ? &settings->custom_vp : NULL;
    params->single_aspect   = settings->single_aspect;
+   params->ratio           = settings->ratio;
+   params->gap             = settings->gap;
+   params->small_position  = settings->small_position;
+   params->small_size      = settings->small_size;
    params->stretch         = settings->stretch;
    params->dims            = dims;
    params->stereo_mode     = stereo_mode;
@@ -6900,6 +7057,10 @@ static bool video_driver_views_params_same(
 {
    if (     a->map             != b->map
          || a->single_aspect   != b->single_aspect
+         || a->ratio           != b->ratio
+         || a->gap             != b->gap
+         || a->small_position  != b->small_position
+         || a->small_size      != b->small_size
          || a->stretch         != b->stretch
          || a->dims            != b->dims
          || a->stereo_mode     != b->stereo_mode
@@ -7771,6 +7932,8 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
    for (i = 1; i < RETRO_VIDEO_VIEWS_MAX; i++)
       if (out->window_screens[i] & route->named)
          out->window_named |= 1u << i;
+   /* Last: everything above goes by the screens' own places */
+   video_windows_swap(out);
    if (!redraw)
       video_driver_windows_asked(video_st, out, display_was);
    return out;
@@ -7961,6 +8124,7 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
    const size_t bytes  = sizeof(video_views_map_t) - offset;
    unsigned char *frame = (unsigned char*)&video_st->views_frame + offset;
    video_views_map_t *core = &video_st->views_core;
+   video_layout_values_t layout;
    if (!arranged && !upload)
       return;
    if (arranged)
@@ -7986,6 +8150,18 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
       video_screen_prefs_arrange(video_st->screens_resolved,
             video_st->screens_defaults, screens,
             video_st->views_images_arranged, turned, core);
+      video_driver_screen_layout_get(&layout);
+      if (!repeat)
+      {
+         unsigned s;
+         unsigned emphasis = 0;
+         for (s = 0; s < screens->count; s++)
+            if (screens->screens[s].flags & RETRO_VIDEO_SCREEN_FLAG_EMPHASIS)
+               emphasis |= 1u << s;
+         video_views_emphasis_take(&video_st->views_emphasis, emphasis);
+      }
+      video_views_places(core, screens, layout.layout, layout.swap,
+            video_st->views_emphasis.held);
       drawn = ((1u << core->num_screens) - 1u)
             & ~(core->viewless | core->left_out | core->blank | core->image);
       /* The frame repeated has no pixels for a screen it did not draw */
@@ -13872,7 +14048,10 @@ static VIDEO_NOINLINE retro_time_t video_driver_frame_time_from_display(
 static bool video_driver_frame_present(const void *data, unsigned width,
       unsigned height, size_t pitch, unsigned repeat)
 {
-   char status_text[256];
+   /* Static: video_info leaves it no room in a 4 KiB frame. A repeat can
+    * run inside a new frame, a worker redraw beside either */
+   static char status_texts[3][256];
+   char *status_text = status_texts[MIN(repeat, VIDEO_REPLAY_WORKER_REPEAT)];
    const char *status_line = status_text;
    unsigned dims        = VIDEO_SCALE_PACK(width, height);
    settings_t *settings = config_get_ptr();
@@ -14320,14 +14499,14 @@ static bool video_driver_frame_present(const void *data, unsigned width,
             label_len        = strlen(label);
             label_generation = generation;
          }
-         _len = video_status_append(status_text, sizeof(status_text),
+         _len = video_status_append(status_text, sizeof(status_texts[0]),
                _len, label, label_len);
-         if (sizeof(status_text) - _len > 3)
+         if (sizeof(status_texts[0]) - _len > 3)
          {
             status_text[_len++] = ':';
             status_text[_len++] = ' ';
             _len += video_status_frame_count(status_text + _len,
-                  sizeof(status_text) - _len, video_st->frame_count);
+                  sizeof(status_texts[0]) - _len, video_st->frame_count);
          }
       }
 
@@ -14365,7 +14544,7 @@ static bool video_driver_frame_present(const void *data, unsigned width,
             _len        = mem_len;
          }
          else
-            _len = video_status_append(status_text, sizeof(status_text),
+            _len = video_status_append(status_text, sizeof(status_texts[0]),
                   _len, mem_text, mem_len);
       }
 
@@ -14436,7 +14615,7 @@ static bool video_driver_frame_present(const void *data, unsigned width,
       else
       {
          const char *core_text = runloop_st->core_status_msg.str;
-         _len = video_status_append(status_text, sizeof(status_text),
+         _len = video_status_append(status_text, sizeof(status_texts[0]),
                _len, core_text, runloop_st->core_status_msg.len);
       }
    }
@@ -14493,7 +14672,7 @@ static bool video_driver_frame_present(const void *data, unsigned width,
          _len        = time_len;
       }
       else
-         _len = video_status_append(status_text, sizeof(status_text),
+         _len = video_status_append(status_text, sizeof(status_texts[0]),
                _len, time_text, time_len);
    }
 

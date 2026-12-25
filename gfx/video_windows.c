@@ -60,6 +60,23 @@ void video_windows_plan(const video_views_map_t *map,
    }
 }
 
+void video_windows_swap(video_windows_frame_t *f)
+{
+   unsigned w;
+   memcpy(f->window_places, f->window_screens, sizeof(f->window_places));
+   if (!f->core.swap)
+      return;
+   f->plan.main_mask     = video_views_swapped(&f->core, f->plan.main_mask);
+   f->plan.separate_mask = video_views_swapped(&f->core,
+         f->plan.separate_mask);
+   f->plan.hidden_mask   = video_views_swapped(&f->core,
+         f->plan.hidden_mask);
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      f->window_screens[w] = video_views_with_insets(&f->core,
+            video_views_swapped(&f->core,
+               f->window_places[w] & ~f->core.over));
+}
+
 /* @d's name, lent; for one without, "Monitor N" by its ordinal, built
  * in @buf, which holds VIDEO_WINDOW_DISPLAY_NAME_SIZE. A lent name may
  * fill its array: read it no further than
@@ -1335,7 +1352,7 @@ unsigned video_windows_wanted(const video_windows_frame_t *frame)
    unsigned w;
    unsigned wanted = 0;
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
-      if (     frame->window_screens[w] || frame->window_ui[w]
+      if (     frame->window_places[w] || frame->window_ui[w]
             || (frame->window_keep & (1u << w)))
          wanted |= 1u << w;
    return wanted;
@@ -1346,7 +1363,7 @@ static void video_windows_held_made(video_windows_held_t *held,
 {
    unsigned bit           = 1u << w;
    held->made[w]          = frame->settings[w];
-   held->made_screens[w]  = frame->window_screens[w]
+   held->made_screens[w]  = frame->window_places[w]
       & ~(frame->core.over | frame->core.layer);
    held->made_known      |= bit;
    held->made_named       = (held->made_named & ~bit)
@@ -1368,7 +1385,7 @@ static enum video_windows_change video_windows_made_change(
    const video_window_settings_t *b = &frame->settings[w];
    if (     a->mode != b->mode
          ||    held->made_screens[w]
-            != (frame->window_screens[w]
+            != (frame->window_places[w]
                & ~(frame->core.over | frame->core.layer)))
       return VIDEO_WINDOWS_REMAKE;
    if (a->edit != b->edit)

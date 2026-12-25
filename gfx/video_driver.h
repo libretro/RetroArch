@@ -1830,11 +1830,13 @@ typedef struct video_driver
 /* What the headset's host says of it. */
 enum video_xr_headset_bits
 {
-   /* Its frames reach the headset. */
+   /* Its session is alive and the driver doesn't hide it. */
    VIDEO_XR_HEADSET_PRESENTING = (1 << 0),
    VIDEO_XR_HEADSET_FOCUSED    = (1 << 1),
    /* The pose calls answer: a core's RETRO_VIDEO_VIEWS_STATUS_HMD. */
-   VIDEO_XR_HEADSET_TRACKING   = (1 << 2)
+   VIDEO_XR_HEADSET_TRACKING   = (1 << 2),
+   /* The headset shows its frames. */
+   VIDEO_XR_HEADSET_VISIBLE    = (1 << 3)
 };
 
 /* What owns the OpenXR session: the desktop's XR thread, or a Quest
@@ -1929,6 +1931,10 @@ typedef struct video_window_bounds
 typedef struct video_window_layout_key
 {
    float single_aspect;
+   float ratio;
+   unsigned gap;
+   unsigned small_position;
+   unsigned small_size;
    unsigned core_gen;
    unsigned screens;
    unsigned dims;
@@ -2536,6 +2542,8 @@ typedef struct
    unsigned views_split_core;
    /* The screens the last snapshot drew with pixels, a bit a screen */
    unsigned views_drawn;
+   /* The core's emphasis as the layouts take it, main thread */
+   video_views_emphasis_t views_emphasis;
    /* The view count the driver instance was last told. */
    unsigned views_driver_count;
    /* The status video_driver_views_status_changed() last saw. */
@@ -3071,6 +3079,37 @@ unsigned video_driver_screen_get(unsigned screen, video_screen_values_t *out);
  * of 0, Default, clears the core's entry too. */
 void video_driver_screen_set(unsigned screen, unsigned bits,
       const video_screen_values_t *values);
+/* Main thread. The layout settings as RetroArch uses them: a global one
+ * out of its range is its default. */
+void video_driver_screen_layout_get(video_layout_values_t *out);
+/* Main thread. Writes the VIDEO_LAYOUT_PREF_BIT()s @bits of @values where
+ * video_driver_screen_set() writes. NULL @values clears the core's
+ * entries, or sets the global ones to their defaults. */
+void video_driver_screen_layout_set(unsigned bits,
+      const video_layout_values_t *values);
+
+enum video_layout_result
+{
+   VIDEO_LAYOUT_DONE = 0,
+   VIDEO_LAYOUT_ONE_SCREEN,   /* fewer than two roots, or no views drawn */
+   VIDEO_LAYOUT_SESSION,      /* local multiplayer has no swap */
+   VIDEO_LAYOUT_HEADSET,      /* nor has a headset */
+   VIDEO_LAYOUT_ONE_EACH,     /* a screen a display: a swap still shows */
+   VIDEO_LAYOUT_NONE_TICKED
+};
+
+/* Main thread. Trades the places of the last frame's two main screens,
+ * on one display or two, or trades them back; an enum
+ * video_layout_result, nothing written but for DONE. */
+unsigned video_driver_screens_swap(void);
+/* Main thread. Switches to the next layout of @ticked, a bit a
+ * VIDEO_SCREEN_LAYOUT_; in a session or with a headset Vertical,
+ * Horizontal and Auto are all there are. An enum video_layout_result,
+ * nothing written but for DONE: then @layout is the layout in use now,
+ * the same one when no other is ticked. */
+unsigned video_driver_screen_layout_next(unsigned ticked,
+      unsigned *layout);
+
 /* Main thread, only while screen_prefs.in_use: screen @screen's Shader
  * set to the file @path, kept as given. */
 void video_driver_screen_set_shader(unsigned screen, const char *path);

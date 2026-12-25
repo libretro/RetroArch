@@ -207,7 +207,7 @@ typedef struct
       frame_vertex_t *v;
       unsigned count[2];
       /* Each quad's place on its display */
-      video_views_rect_t dst[2][RETRO_VIDEO_VIEWS_MAX];
+      video_views_rect_t dst[2][VIDEO_VIEWS_MAX_SHOWN];
       /* The quads drawn black, a bit each: blank insets */
       unsigned blank[2];
       /* The part of the last frame the texture holds */
@@ -2129,7 +2129,7 @@ static void gx2_views_place(wiiu_video_t *wiiu, const video_views_map_t *map,
    video_views_map_t sub;
    video_views_layout_t layout;
    unsigned index[RETRO_VIDEO_VIEWS_MAX];
-   frame_vertex_t *v = wiiu->views.v + d * RETRO_VIDEO_VIEWS_MAX * 4;
+   frame_vertex_t *v = wiiu->views.v + d * VIDEO_VIEWS_MAX_SHOWN * 4;
    GX2Surface *tex   = &wiiu->texture.surface;
 
    wiiu->views.count[d] = 0;
@@ -2145,7 +2145,7 @@ static void gx2_views_place(wiiu_video_t *wiiu, const video_views_map_t *map,
    video_driver_views_layout_flat(&sub, settings, dims, d == GX2_VIEWS_TV,
          &layout);
    for (i = 0; i < layout.num_placements
-         && wiiu->views.count[d] < RETRO_VIDEO_VIEWS_MAX; i++)
+         && wiiu->views.count[d] < VIDEO_VIEWS_MAX_SHOWN; i++)
    {
       frame_vertex_t *q;
       const video_views_placement_t *p  = &layout.placements[i];
@@ -2193,8 +2193,8 @@ static void gx2_views_seed(const wiiu_video_t *wiiu)
 }
 
 /* Whether this frame draws its views: no preset, and the map fits the
- * frame. Sets views.split, the GamePad taking the screens after the
- * first. */
+ * frame. Sets views.split, the GamePad taking every place but the first
+ * screen's. */
 static bool gx2_views_setup(wiiu_video_t *wiiu,
       const video_views_map_t *map, bool prefer_drc, bool secondary)
 {
@@ -2205,7 +2205,7 @@ static bool gx2_views_setup(wiiu_video_t *wiiu,
 
    if (views && !wiiu->views.v)
    {
-      wiiu->views.v = (frame_vertex_t*)MEM2_alloc(2 * RETRO_VIDEO_VIEWS_MAX
+      wiiu->views.v = (frame_vertex_t*)MEM2_alloc(2 * VIDEO_VIEWS_MAX_SHOWN
             * 4 * sizeof(frame_vertex_t), GX2_VERTEX_BUFFER_ALIGNMENT);
       views         = wiiu->views.v != NULL;
       wiiu->views.failed = !views;
@@ -2244,7 +2244,7 @@ static bool gx2_views_setup(wiiu_video_t *wiiu,
 static void gx2_views_draw(wiiu_video_t *wiiu, unsigned d)
 {
    unsigned i;
-   frame_vertex_t *v = wiiu->views.v + d * RETRO_VIDEO_VIEWS_MAX * 4;
+   frame_vertex_t *v = wiiu->views.v + d * VIDEO_VIEWS_MAX_SHOWN * 4;
    for (i = 0; i < wiiu->views.count[d]; i++)
    {
       const video_views_rect_t *r = &wiiu->views.dst[d][i];
@@ -2874,16 +2874,18 @@ static bool gx2_frame(void *data, const void *frame,
    {
       const video_views_map_t *map = &video_info->views;
       unsigned roots               = video_views_roots(map);
+      /* The first screen's place is the TV */
+      unsigned on_tv               = wiiu->views.split
+         ? video_views_swapped(map, roots & 1u) : roots;
       unsigned tv_dims             = VIDEO_SCALE_PACK(
             wiiu->color_buffer.surface.width,
             wiiu->color_buffer.surface.height);
       /* The GamePad's touches land on what it shows */
       gx2_views_place(wiiu, map, &video_info->views_settings,
-            wiiu->views.split ? (roots & 1u) : roots, tv_dims,
-            GX2_VIEWS_TV, !wiiu->views.split);
+            on_tv, tv_dims, GX2_VIEWS_TV, !wiiu->views.split);
       if (wiiu->views.split)
          gx2_views_place(wiiu, map, &video_info->views_settings,
-               roots & ~1u,
+               roots & ~on_tv,
                VIDEO_SCALE_PACK(GX2_VIEWS_DRC_WIDTH, GX2_VIEWS_DRC_HEIGHT),
                GX2_VIEWS_DRC, true);
    }

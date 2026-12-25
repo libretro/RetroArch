@@ -8936,7 +8936,7 @@ static void gl2_window_attach(gl2_t *gl, const video_windows_frame_t *f,
    {
       if (f)
       {
-         video_driver_close_windows(f, f->window_screens[w]);
+         video_driver_close_windows(f, f->window_places[w]);
          gl->windows.held.closed_edit[w] = f->settings[w].edit;
       }
       gl->windows.held.closed |= 1u << w;
@@ -8944,7 +8944,7 @@ static void gl2_window_attach(gl2_t *gl, const video_windows_frame_t *f,
    else
    {
       if (f)
-         video_driver_attach_windows(f->window_screens[w], f->retry);
+         video_driver_attach_windows(f->window_places[w], f->retry);
       gl->windows.held.failed |= 1u << w;
    }
    if (gl->windows.held.live & (1u << w))

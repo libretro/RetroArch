@@ -4209,6 +4209,71 @@ static bool core_session_states_refused(void)
    return true;
 }
 
+static void command_event_screen_layout_notice(const char *msg, size_t len)
+{
+   RARCH_LOG("[Video] %s\n", msg);
+   runloop_msg_queue_push(msg, len, 1, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+}
+
+/* Why Swap Screens or Next Screen Layout changed nothing */
+static const char *command_event_screen_layout_refused(unsigned result)
+{
+   return msg_hash_to_str((result == VIDEO_LAYOUT_ONE_SCREEN)
+         ? MSG_SCREEN_LAYOUT_ONE_SCREEN
+         : (result == VIDEO_LAYOUT_SESSION)
+         ? MSG_SWAP_SCREENS_SESSION
+         : (result == VIDEO_LAYOUT_HEADSET)
+         ? MSG_SWAP_SCREENS_HEADSET
+         : (result == VIDEO_LAYOUT_ONE_EACH)
+         ? MSG_SCREEN_LAYOUT_ONE_EACH
+         : MSG_SCREEN_LAYOUT_NONE_TICKED);
+}
+
+static void command_event_screens_swap(void)
+{
+   unsigned result  = video_driver_screens_swap();
+   const char *_msg = (result == VIDEO_LAYOUT_DONE)
+      ? msg_hash_to_str(MSG_SCREENS_SWAPPED)
+      : command_event_screen_layout_refused(result);
+   command_event_screen_layout_notice(_msg, strlen(_msg));
+}
+
+static void command_event_screen_layout_next(const settings_t *settings)
+{
+   static const msg_hash_id_t names[VIDEO_SCREEN_LAYOUT_LAST] = {
+      MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL,
+      MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL,
+      MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO,
+      MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_LARGE_SMALL,
+      MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HYBRID,
+      MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_SINGLE };
+   char msg[256];
+   size_t _len;
+   unsigned layout = VIDEO_SCREEN_LAYOUT_VERTICAL;
+   unsigned ticked =
+        (settings->bools.video_layout_next_vertical
+         ? 1u << VIDEO_SCREEN_LAYOUT_VERTICAL    : 0)
+      | (settings->bools.video_layout_next_horizontal
+         ? 1u << VIDEO_SCREEN_LAYOUT_HORIZONTAL  : 0)
+      | (settings->bools.video_layout_next_auto
+         ? 1u << VIDEO_SCREEN_LAYOUT_AUTO        : 0)
+      | (settings->bools.video_layout_next_large_small
+         ? 1u << VIDEO_SCREEN_LAYOUT_LARGE_SMALL : 0)
+      | (settings->bools.video_layout_next_hybrid
+         ? 1u << VIDEO_SCREEN_LAYOUT_HYBRID      : 0)
+      | (settings->bools.video_layout_next_single
+         ? 1u << VIDEO_SCREEN_LAYOUT_SINGLE      : 0);
+   unsigned result = video_driver_screen_layout_next(ticked, &layout);
+   if (result == VIDEO_LAYOUT_DONE)
+      _len = snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_SCREEN_LAYOUT),
+            msg_hash_to_str((enum msg_hash_enums)names[layout]));
+   else
+      _len = strlcpy(msg, command_event_screen_layout_refused(result),
+            sizeof(msg));
+   command_event_screen_layout_notice(msg, _len);
+}
+
 bool command_event(enum event_command cmd, void *data)
 {
    struct rarch_state *p_rarch     = &rarch_st;
@@ -7092,6 +7157,12 @@ bool command_event(enum event_command cmd, void *data)
             runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
                   MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
          }
+         break;
+      case CMD_EVENT_SCREENS_SWAP:
+         command_event_screens_swap();
+         break;
+      case CMD_EVENT_SCREEN_LAYOUT_NEXT:
+         command_event_screen_layout_next(settings);
          break;
       case CMD_EVENT_LASER_POINTER_TOGGLE:
          {

@@ -7862,6 +7862,7 @@ bool runloop_event_init_core(
 
    /* The core's own screen choices, over its overrides */
    memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+   memset(&video_st->views_emphasis, 0, sizeof(video_st->views_emphasis));
    video_st->screen_prefs.core_loaded = (type != CORE_TYPE_DUMMY);
    if (video_st->screen_prefs.core_loaded)
    {
@@ -10426,6 +10427,10 @@ static enum runloop_state_enum runloop_check_state(
 
    /* Check Blank Unused Screens hotkey */
    HOTKEY_CHECK(RARCH_BLANK_UNUSED_TOGGLE, CMD_EVENT_BLANK_UNUSED_TOGGLE, true, NULL);
+
+   /* Check screen layout hotkeys */
+   HOTKEY_CHECK(RARCH_SWAP_SCREENS, CMD_EVENT_SCREENS_SWAP, true, NULL);
+   HOTKEY_CHECK(RARCH_SCREEN_LAYOUT_NEXT, CMD_EVENT_SCREEN_LAYOUT_NEXT, true, NULL);
 
    /* Check turbo toggle hotkey */
    HOTKEY_CHECK(RARCH_TURBO_FIRE_TOGGLE, CMD_EVENT_TURBO_FIRE_TOGGLE, true, NULL);

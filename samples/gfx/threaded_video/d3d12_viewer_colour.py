@@ -26,6 +26,8 @@ fixture = r'''
 #define SLANG_CBUFFER_MAX 2
 #define SLANG_NUM_BINDINGS 4
 #define D3D12_FRAMES 2
+#define D3D12_CHAIN_DRAWS 4
+#define D3D12_CB_STRIDE(size) (((unsigned)(size) + 255u) & ~255u)
 #define D3D12_DESCRIPTOR_HEAP_TYPE_RTV 1
 #define D3D12_DESCRIPTOR_HEAP_FLAG_NONE 0
 typedef struct { size_t ptr; } handle;
@@ -96,6 +98,8 @@ static void d3d12_cb_create(void *d,unsigned kind,buffer_view *v,unsigned bytes,
 {
    (void)d;(void)kind;
    if (++creates==fail_create) return;
+   /* One pass, so its view's last: room for each draw */
+   assert(!(bytes%(D3D12_CHAIN_DRAWS*256)));
    *out=(object*)calloc(1,sizeof(object));assert(*out);v->SizeInBytes=bytes;live_buffers++;
 }
 static void d3d12_views_chain_destroy(d3d12_video_t *v,d3d12_filter_chain_t *c)
