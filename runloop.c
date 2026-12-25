@@ -7181,6 +7181,13 @@ static runloop_pace_facts_t runloop_pace_gather(settings_t *settings,
    if (settings->bools.video_scanline_sync)                f |= PACE_FACT_SCANLINE_SYNC;
    if (video_st->scanline[SCANLINE_TARGET])                f |= PACE_FACT_SCANLINE_LOCKED;
    if (settings->bools.audio_rate_control)                 f |= PACE_FACT_RATE_CONTROL;
+   if (     audio_st->device_period_frames
+         && !audio_st->pipe_threaded && !audio_st->callback.callback
+         && (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL)
+         && audio_st->rate_control_delta > 0.0f
+         && !(runloop_st->flags & RUNLOOP_FLAG_SLOWMOTION)
+         && audio_st->input > 0.0 && video_st->av_info.timing.sample_rate > 0.0)
+      f |= PACE_FACT_AUDIO_PERIOD;
    if (     runloop_st->vsync_outruns
          && (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_ACTIVE)
          && !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_NONBLOCK)
@@ -12062,6 +12069,14 @@ end:
             (video_st->video_refresh_rate_original)
                ? video_st->video_refresh_rate_original
                : settings->floats.video_refresh_rate);
+   }
+   else if (runloop_pace_audio_period(pace_facts, runloop_st->pace))
+   {
+      float hz = (float)(video_st->core_hz * (double)audio_st->input
+            / video_st->av_info.timing.sample_rate);
+      runloop_st->pace |= RUNLOOP_PACE_TIMER;
+      pace_limit_min    = runloop_content_frame_time_us(hz);
+      pace_limit_ns     = runloop_content_frame_time_ns(hz);
    }
    else if (   runloop_pace_driver_fallback(pace_facts, runloop_st->pace)
             || runloop_pace_dupe_skip_engages(pace_facts, runloop_st->pace)

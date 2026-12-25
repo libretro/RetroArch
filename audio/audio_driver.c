@@ -6864,7 +6864,7 @@ static INLINE void audio_driver_pause_track(audio_driver_state_t *audio_st,
  * driver's per-write limit and bounded by write_avail(), so a blocking
  * write cannot wait on it.
  **/
-static void audio_driver_resume_topup(audio_driver_state_t *audio_st)
+static void audio_driver_resume_topup(audio_driver_state_t *audio_st, size_t frames)
 {
    const audio_driver_t *audio = audio_st->current_audio;
    static const float zeros[1024 * 2];
@@ -6882,6 +6882,17 @@ static void audio_driver_resume_topup(audio_driver_state_t *audio_st)
    {
       size_t keep = audio_st->buffer_size / 2;
       room = (room > keep) ? room - keep : 0;
+      /* The pump cannot move silence into an empty endpoint until
+       * its next event. Leave the synchronous writer space for the
+       * batch that follows immediately, even when write_avail()
+       * counts that endpoint as free. */
+      if (room && !audio_st->pipe_threaded && audio->queue_write_avail)
+      {
+         size_t queue = audio->queue_write_avail(audio_st->context_audio_data);
+         size_t batch = audio_driver_output_bound(audio_st->src_ratio_orig
+               * (1.0 + audio_st->rate_control_delta), frames) * fb;
+         room = MIN(room, queue > batch ? queue - batch : 0);
+      }
    }
    room -= room % fb;
    limit = room;
@@ -7519,7 +7530,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
       retro_atomic_store_release_int(&audio_st->core_float_seen, is_float);
 
    if (audio_st->resume_topup_pending)
-      audio_driver_resume_topup(audio_st);
+      audio_driver_resume_topup(audio_st, samples / 2);
 
    /* Fast path: if driver handles resampling and no DSP/mixer is active,
     * bypass software resampling entirely. An active in-process MIDI synth

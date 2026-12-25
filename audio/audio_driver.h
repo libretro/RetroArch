@@ -553,6 +553,9 @@ typedef struct audio_driver
    /* After a short or failed write_end, the producer may still read
     * the unaccepted suffix until the next driver call. */
    bool lend_tail_readable;
+   /* Optional immediate producer space in bytes when write_avail()
+    * also counts a downstream queue serviced by another thread. */
+   size_t (*queue_write_avail)(void *data);
 } audio_driver_t;
 
 /* What a driver's device-clock word holds until it has an estimate.

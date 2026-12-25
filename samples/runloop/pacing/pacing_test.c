@@ -1227,6 +1227,19 @@ static void test_outrun(void)
       | PACE_FACT_PRESENTABLE | PACE_FACT_VSYNC | PACE_FACT_AUDIO_HOLDING
       | PACE_FACT_RATE_CONTROL | PACE_FACT_VSYNC_OUTRUNS;
 
+   runloop_pace_facts_t p = (o & ~(PACE_FACT_VSYNC | PACE_FACT_VSYNC_OUTRUNS))
+      | PACE_FACT_AUDIO_PERIOD;
+   DRIVER_ROW(p, RUNLOOP_PACE_AUDIO | RUNLOOP_PACE_TIMER,
+         "shared audio alone: smooth period-sized releases");
+   DRIVER_ROW(p & ~PACE_FACT_RATE_CONTROL, RUNLOOP_PACE_AUDIO,
+         "without rate control the device remains the only clock");
+   DRIVER_ROW(p | PACE_FACT_SCANLINE_SYNC, RUNLOOP_PACE_AUDIO | RUNLOOP_PACE_TIMER,
+         "smooth shared audio while scanline sync is acquiring");
+   DRIVER_ROW(p | PACE_FACT_SCANLINE_SYNC | PACE_FACT_SCANLINE_LOCKED,
+         RUNLOOP_PACE_AUDIO | RUNLOOP_PACE_SCANLINE, "locked scanline owns release");
+   DRIVER_ROW(p | PACE_FACT_VSYNC, RUNLOOP_PACE_AUDIO | RUNLOOP_PACE_VSYNC,
+         "vsync owns release");
+
    DRIVER_ROW(o, RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_AUDIO | RUNLOOP_PACE_TIMER,
          "outrun: the timer at the content's period");
    DRIVER_ROW(o & ~PACE_FACT_AUDIO_HOLDING,

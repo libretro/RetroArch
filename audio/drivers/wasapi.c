@@ -3381,6 +3381,16 @@ static size_t wasapi_shared_write_avail(wasapi_t *w, size_t ring_room)
    return ring_room + (w->engine_buffer_size - padding * w->frame_size);
 }
 
+static size_t wasapi_queue_write_avail(void *wh)
+{
+#ifdef HAVE_THREADS
+   wasapi_t *w = (wasapi_t*)wh;
+   if (w->pump && !(w->flags & WASAPI_FLG_EXCLUSIVE) && !w->ac3)
+      return wasapi_ring_room(w);
+#endif
+   return SIZE_MAX;
+}
+
 static size_t wasapi_write_avail(void *wh)
 {
    wasapi_t *w = (wasapi_t*)wh;
@@ -3744,5 +3754,7 @@ audio_driver_t audio_wasapi = {
    wasapi_write_end,
    wasapi_presentation_position,
    wasapi_set_pass_bytes,
-   true  /* lend_complete */
+   true, /* lend_complete */
+   false, /* lend_tail_readable */
+   wasapi_queue_write_avail
 };

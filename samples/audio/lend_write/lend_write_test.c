@@ -141,6 +141,7 @@ static ssize_t test_end(void *data, size_t len)
    return (ssize_t)len;
 }
 
+static size_t test_queue_avail(void *data) { (void)data; return 1440 * 6 * sizeof(float); }
 static size_t test_avail(void *data) { (void)data; return device_bytes; }
 static size_t test_wait(void *data, size_t len)
 { (void)data; (void)len; return device_bytes; }
@@ -469,7 +470,7 @@ static void resume_silence_case(void)
       captured_bytes = write_calls = begin_calls = end_calls = 0;
       span_cap = i == 1 ? fb - 1 : 0;
       commit_limit = i == 2 ? 0 : 15 * fb;
-      audio_driver_resume_topup(&st);
+      audio_driver_resume_topup(&st, 736);
       for (j = 0; j < captured_bytes && !captured[j]; j++) {}
       if (captured_bytes != 500 * fb || j != captured_bytes
             || captured[captured_bytes] != 0x7f
@@ -481,6 +482,26 @@ static void resume_silence_case(void)
       }
    }
    commit_limit = span_cap = 0;
+
+   /* 52 ms total at 48 kHz, but only 30 ms writable before the pump
+    * wakes. The first 44.1 kHz batch must fit after the silence. */
+   driver.queue_write_avail = test_queue_avail;
+   st.src_ratio_orig = 48000.0 / 44100.0;
+   device_bytes = st.buffer_size = 2496 * fb;
+   captured_bytes = 0;
+   audio_driver_resume_topup(&st, 736);
+   if (captured_bytes != (1440 - audio_driver_output_bound(st.src_ratio_orig, 736)) * fb)
+   {
+      puts("FAIL: resume silence must leave room for the first batch");
+      failures++;
+   }
+   captured_bytes = 0;
+   audio_driver_resume_topup(&st, 1500);
+   if (captured_bytes)
+   {
+      puts("FAIL: no room for resume silence");
+      failures++;
+   }
 }
 
 static ssize_t short_second_end(void *data, size_t len)

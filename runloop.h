@@ -975,6 +975,7 @@ enum runloop_pace_fact
    PACE_FACT_DUPE_SKIP       = (1 << 21), /* Skip Duplicate Frames is
                                              leaving the core's repeats
                                              unpresented */
+   PACE_FACT_AUDIO_PERIOD    = (1 << 23), /* synchronous, rate-controlled pump */
    PACE_FACT_VSYNC_OUTRUNS   = (1 << 22)  /* runloop_sync_vsync_outruns(),
                                              with audio that blocks */
 };
@@ -1085,6 +1086,21 @@ static INLINE bool runloop_pace_outrun_engages(runloop_pace_facts_t f,
           && (pace & ~RUNLOOP_PACE_AUDIO) == RUNLOOP_PACE_VSYNC;
 }
 
+/* A shared endpoint releases whole periods at once. When the write
+ * alone holds the loop it can alternate one and two periods per frame.
+ * Meter the frames at the rate fed to the resampler while rate control
+ * keeps the queue clear of the blocking point. */
+static INLINE bool runloop_pace_audio_period(runloop_pace_facts_t f,
+      unsigned pace)
+{
+   return pace == RUNLOOP_PACE_AUDIO
+      && (f & PACE_FACT_AUDIO_PERIOD)
+      && (f & PACE_FACT_RATE_CONTROL)
+      && (f & PACE_FACT_CORE_RAN)
+      && !(f & (PACE_FACT_FASTMOTION | PACE_FACT_NONBLOCKING
+              | PACE_FACT_PAUSED | PACE_FACT_MENU_ALIVE | PACE_FACT_VRR));
+}
+
 static INLINE unsigned runloop_pace_sources(runloop_pace_facts_t f)
 {
    unsigned pace = RUNLOOP_PACE_NONE;
@@ -1155,6 +1171,8 @@ static INLINE unsigned runloop_pace_decide(runloop_pace_facts_t f)
             (f & PACE_FACT_FASTMOTION)    != 0,
             (f & PACE_FACT_SCANLINE_SYNC) != 0,
             (f & PACE_FACT_RATE_CONTROL)  != 0))
+      pace |= RUNLOOP_PACE_TIMER;
+   else if (runloop_pace_audio_period(f, pace))
       pace |= RUNLOOP_PACE_TIMER;
    else if (runloop_pace_driver_fallback(f, pace))
       pace |= RUNLOOP_PACE_TIMER;
