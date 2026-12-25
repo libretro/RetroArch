@@ -389,6 +389,7 @@ enum pix16_flags
 struct pix16_art
 {
    bool custom;
+   bool inline_pixels;
    struct pix16_art *next;    /* the cache key follows this struct */
    uint16_t *px;              /* converted pixels followed by the mask */
    uint8_t *mask;             /* 0 transparent, 1 opaque, 2 opaque with glint */
@@ -4064,7 +4065,8 @@ static void pix16_art_free_all(pix16_t *pix)
       while (art)
       {
          struct pix16_art *next = art->next;
-         free(art->px);       /* mask is in its block */
+         if (!art->inline_pixels)
+            free(art->px);       /* mask is in its block */
          free(art);
          art = next;
       }
@@ -4186,29 +4188,66 @@ static const char *pix16_icon_of(const char *playlist);
 
 #include "pix16_core_sprites.inc"
 
-/* Reconstruct the native 32x32 design before the usual crop, palette
- * conversion and shine mask. Explicit user artwork bypasses this path. */
-static bool pix16_dot_render(const char *name, uint32_t *pixels)
+/* Native Dot-Art consists entirely of opaque rectangles. Their union
+ * determines the crop without first drawing a 32x32 ARGB image. */
+static struct pix16_art *pix16_dot_build(pix16_t *pix, size_t index,
+      const char *name, size_t len)
 {
-   size_t i = pix16_dot_find(name, (size_t)-1);
-   unsigned j;
-   if (i == ARRAY_SIZE(pix16_dot_programs))
-      return pix16_core_sprite(name, pixels);
-   memset(pixels, 0, PIX16_DOT * PIX16_DOT * sizeof(*pixels));
-   for (j = 0; j < pix16_dot_programs[i].count; j++)
+   const uint32_t *boxes = pix16_dot_boxes + pix16_dot_programs[index].start;
+   unsigned count = pix16_dot_programs[index].count;
+   unsigned left = PIX16_DOT, top = PIX16_DOT, right = 0, bottom = 0;
+   unsigned i, pixels;
+   size_t key_bytes = (len + 2) & ~(size_t)1;
+   uint16_t black = pix->conv(0xff000000u);
+   struct pix16_art *art;
+
+   for (i = 0; i < count; i++)
    {
-      /* Five bits each for x, y, width-1 and height-1, then RGB index. */
-      uint32_t box = pix16_dot_boxes[pix16_dot_programs[i].start + j];
-      uint32_t color = pix16_dot_colors[box >> 20] | 0xff000000u;
+      uint32_t box = boxes[i];
       unsigned x = box & 31, y = (box >> 5) & 31;
-      unsigned w = 1 + ((box >> 10) & 31);
-      unsigned h = 1 + ((box >> 15) & 31);
+      unsigned xend = x + 1 + ((box >> 10) & 31);
+      unsigned yend = y + 1 + ((box >> 15) & 31);
+      if (x < left) left = x;
+      if (y < top) top = y;
+      if (xend > right) right = xend;
+      if (yend > bottom) bottom = yend;
+   }
+   if (!count || right > PIX16_DOT || bottom > PIX16_DOT)
+      return NULL;
+   pixels = (right - left) * (bottom - top);
+   art = (struct pix16_art*)malloc(sizeof(*art) + key_bytes
+         + pixels * (sizeof(uint16_t) + 1));
+   if (!art)
+      return NULL;
+   art->custom = false;
+   art->inline_pixels = true;
+   art->w = right - left;
+   art->h = bottom - top;
+   memcpy(art + 1, name, len + 1);
+   art->px = (uint16_t*)((uint8_t*)(art + 1) + key_bytes);
+   art->mask = (uint8_t*)(art->px + pixels);
+   memset(art->mask, 0, pixels);
+   for (i = 0; i < pixels; i++)
+      art->px[i] = black;
+
+   for (i = 0; i < count; i++)
+   {
+      uint32_t box = boxes[i];
+      uint16_t color = pix->conv(pix16_dot_colors[box >> 20] | 0xff000000u);
+      unsigned x = (box & 31) - left, y = ((box >> 5) & 31) - top;
+      unsigned w = 1 + ((box >> 10) & 31), h = 1 + ((box >> 15) & 31);
       unsigned row, col;
       for (row = y; row < y + h; row++)
-         for (col = x; col < x + w; col++)
-            pixels[row * PIX16_DOT + col] = color;
+      {
+         unsigned at = row * art->w + x;
+         for (col = 0; col < w; col++)
+         {
+            art->px[at + col] = color;
+            art->mask[at + col] = 2;
+         }
+      }
    }
-   return true;
+   return art;
 }
 
 /* Tiles borrow entries until video reset. Inserting another icon must
@@ -4235,15 +4274,25 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
          return art->px ? art : NULL;
 
    /* The caller may reuse its label buffer immediately after lookup. */
-   if (n >= (size_t)-1 - sizeof(*art))
+   if (n > (size_t)-1 - sizeof(*art) - 2 - PIX16_DOT * PIX16_DOT * 3)
       return NULL;
+   if (!custom && playlist_base[0] != '@')
+   {
+      i = pix16_dot_find(playlist_base, (size_t)-1);
+      if (i < ARRAY_SIZE(pix16_dot_programs) && pix16_dot_programs[i].count)
+      {
+         if (!(art = pix16_dot_build(pix, i, playlist_base, n)))
+            return NULL;
+         goto cache;
+      }
+   }
    if (!(art = (struct pix16_art*)malloc(sizeof(*art) + n + 1)))
       return NULL;
    memset(art, 0, sizeof(*art));
    art->custom = custom;
    memcpy(art + 1, playlist_base, n + 1);
 
-   if (!custom && playlist_base[0] != '@')
+   if (!custom && !strncmp(playlist_base, "~core-", 6))
    {
       memset(&ti, 0, sizeof(ti));
       if (!(ti.pixels = (uint32_t*)malloc(
@@ -4252,7 +4301,7 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
          free(art);
          return NULL;
       }
-      if (pix16_dot_render(playlist_base, ti.pixels))
+      if (pix16_core_sprite(playlist_base, ti.pixels))
       {
          ti.width = ti.height = PIX16_DOT;
          ok = pix16_art_from_dot_art(pix, art, &ti, PIX16_DOT, true);
