@@ -998,6 +998,7 @@ static uint32_t *wdecode(const uint8_t *webp, size_t len, int rows_way,
    rows.done = wseen_done;
    rows.user = &seen;
    rwebp_set_buf_ptr(r, copy, len);
+   rwebp_set_raw_colour(r, raw_colour);
    if (rows_way)
       rwebp_set_rows(r, &rows);
    while (     (ret = rwebp_process_image(r, &out, len, w, h, rgba))
@@ -1055,6 +1056,18 @@ static void webp_still(const char *name, const uint8_t *tagged, size_t tlen,
          snprintf(what, sizeof(what), "%s, %s (%s)", name,
                way ? "rwebp_set_rows" : "whole", rgba ? "RGBA" : "ARGB");
          CHECK(ok, what);
+         free(got);
+         free(ref);
+
+         /* As stored, on request */
+         ref        = wdecode(plain, plen, way, rgba, &pw, &ph);
+         raw_colour = true;
+         got        = wdecode(tagged, tlen, way, rgba, &w, &h);
+         raw_colour = false;
+         snprintf(what, sizeof(what), "%s, %s (%s): as stored", name,
+               way ? "rwebp_set_rows" : "whole", rgba ? "RGBA" : "ARGB");
+         CHECK(got && ref && w == pw && h == ph
+               && !memcmp(got, ref, (size_t)w * h * 4), what);
          free(got);
          free(ref);
       }

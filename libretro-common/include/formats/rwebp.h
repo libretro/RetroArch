@@ -86,6 +86,11 @@ struct rwebp_rows
  * caller's until then.  Returns false once a decode has begun. */
 bool rwebp_set_rows(rwebp_t *rwebp, const struct rwebp_rows *rows);
 
+/* Before decoding: a still's samples as they are stored, whatever colour
+ * profile the image carries. For images that hold data, a game's textures
+ * say. */
+void rwebp_set_raw_colour(rwebp_t *rwebp, bool raw);
+
 void rwebp_free(rwebp_t *rwebp);
 
 rwebp_t *rwebp_alloc(void);

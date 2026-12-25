@@ -125,6 +125,21 @@ check "everything" \
   $AUDIO
 
 
+echo
+cm_flush
+echo "== big-endian branches =="
+# The MSB_FIRST code of the readers below, which only big-endian targets
+# compile. It is held to C89 like the rest. Units that include
+# retro_endianness.h are left out: it refuses MSB_FIRST on this host.
+check "formats: MSB_FIRST" \
+  "-DMSB_FIRST -Wdeclaration-after-statement -Werror=declaration-after-statement" \
+  libretro-common/formats/webp/rwebp.c libretro-common/formats/vp8/rvp8.c \
+  libretro-common/formats/vp9/rvp9.c libretro-common/formats/bmp/rbmp.c \
+  libretro-common/formats/image_texture_scale.c \
+  libretro-common/formats/mp4/rmp4_audio.c \
+  libretro-common/formats/webm/rwebm_audio.c
+
+
 # mem_stats selects one platform backend out of a dozen, and its includes
 # and its bodies must both follow that one choice.  When they were two
 # separate chains, a platform matching an early arm while still defining
