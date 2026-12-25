@@ -382,18 +382,3 @@ jobs:
         with:
           path: ~/.ccache
           key: ccache-${{ github.workflow }}-${{ github.job }}-${{ github.sha }}
-
-  samples-formats:
-    name: Build and run samples/formats
-    runs-on: ubuntu-latest
-    needs: [formats-core, vp9-matroska]
-    if: always()
-    timeout-minutes: 1
-    steps:
-      - name: Require both format suites
-        env:
-          FORMATS_RESULT: ${{ needs.formats-core.result }}
-          CODECS_RESULT: ${{ needs.vp9-matroska.result }}
-        run: |
-          test "$FORMATS_RESULT" = success
-          test "$CODECS_RESULT" = success

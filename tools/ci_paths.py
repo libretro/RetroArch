@@ -238,13 +238,30 @@ def ungrouped(wf):
     return not re.search(r'^concurrency: *\S', wf.text, re.M)
 
 
+def chained(wf):
+    """The jobs a push or pull request starts only after another job.
+
+    Each waits for a runner of its own once the first is done, at the
+    back of the queue: a run then takes two waits, which can be a day
+    each. One that only a release or a request by hand starts may."""
+    if not re.search(r'^  (?:push|pull_request):', wf.text, re.M):
+        return []
+    jobs = re.split(r'^  ([\w-]+):\n', wf.text.split('\njobs:\n')[-1], flags=re.M)
+    return [name for name, body in zip(jobs[1::2], jobs[2::2])
+            if re.search(r'^    needs:', body, re.M)
+            and not re.search(r'^    if: .*(?:inputs\.|workflow_dispatch|release)',
+                              body, re.M)]
+
+
 def main(argv):
     check = '--check' in argv
     stale = []
     alone = []
+    queued = []
     for wf in c.load_workflows():
         if ungrouped(wf):
             alone.append(wf.file)
+        queued += ['%s: %s' % (wf.file, job) for job in chained(wf)]
         paths = plan(wf)
         if paths is None:
             continue
@@ -262,7 +279,10 @@ def main(argv):
         for f in alone:
             print('ci_paths: %s: every push queues a run of its own; give it '
                   'the concurrency group the other workflows have' % f)
-        if stale or alone:
+        for f in queued:
+            print('ci_paths: %s waits for another job, and then for a runner '
+                  'again; do both in one job' % f)
+        if stale or alone or queued:
             return 1
         print('ci_paths: every generated paths filter is current')
         return 0

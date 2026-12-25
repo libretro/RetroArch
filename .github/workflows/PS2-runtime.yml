@@ -45,34 +45,26 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    container:
-      image: reallibretroretroarch/libretro-build-ps2:latest
-      options: --user root --dns 1.1.1.1 --dns 8.8.8.8
-
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Build ps2_whole_file
-      working-directory: samples/frontend/ps2_whole_file
-      run: make PS2=1
-
-    - uses: actions/upload-artifact@v4
-      with:
-        name: ps2-runtime-elfs
-        path: samples/frontend/ps2_whole_file/ps2_whole_file_test.elf
-
+  # One job: a second one would wait for a runner all over again
   run:
-    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
+      PS2_IMAGE: reallibretroretroarch/libretro-build-ps2:latest
       APT_PKGS: cmake ninja-build zlib1g-dev libbz2-dev libssl-dev
 
     steps:
     - uses: actions/checkout@v5
+
+    - name: Build ps2_whole_file
+      timeout-minutes: 15
+      working-directory: samples/frontend/ps2_whole_file
+      run: |
+        docker run --rm --user root --dns 1.1.1.1 --dns 8.8.8.8 \
+          -v "$GITHUB_WORKSPACE":/src -w /src/samples/frontend/ps2_whole_file \
+          --entrypoint make "$PS2_IMAGE" PS2=1
+        mkdir "$GITHUB_WORKSPACE/run"
+        cp ps2_whole_file_test.elf "$GITHUB_WORKSPACE/run/"
 
     - uses: actions/checkout@v5
       with:
@@ -113,11 +105,6 @@ jobs:
         cmake -S Play -B Play/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
           -DBUILD_PLAY=OFF -DBUILD_TESTS=ON
         cmake --build Play/build --target autotest
-
-    - uses: actions/download-artifact@v4
-      with:
-        name: ps2-runtime-elfs
-        path: run
 
     - name: Run under AutoTest
       shell: bash
