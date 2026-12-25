@@ -982,6 +982,10 @@ static bool task_overlay_load_desc(
       desc->type          = OVERLAY_TYPE_ANALOG_LEFT;
    else if (strncmp(elems[0], "analog_right", 12) == 0)
       desc->type          = OVERLAY_TYPE_ANALOG_RIGHT;
+   else if (!strcmp(elems[0], "analog_l2"))
+      desc->type          = OVERLAY_TYPE_ANALOG_L2;
+   else if (!strcmp(elems[0], "analog_r2"))
+      desc->type          = OVERLAY_TYPE_ANALOG_R2;
    else if (strncmp(elems[0], "dpad_area", 9) == 0)
       desc->type          = OVERLAY_TYPE_DPAD_AREA;
    else if (strncmp(elems[0], "abxy_area", 9) == 0)
@@ -1077,7 +1081,25 @@ static bool task_overlay_load_desc(
    {
       case OVERLAY_TYPE_ANALOG_LEFT:
       case OVERLAY_TYPE_ANALOG_RIGHT:
-         if (desc->hitbox != OVERLAY_HITBOX_RADIAL)
+      case OVERLAY_TYPE_ANALOG_L2:
+      case OVERLAY_TYPE_ANALOG_R2:
+      {
+         bool pedal = desc->type == OVERLAY_TYPE_ANALOG_L2 ||
+               desc->type == OVERLAY_TYPE_ANALOG_R2;
+         const struct config_entry_list *axis;
+         strlcpy_lit(overlay_key + _len, "_axis", sizeof(overlay_key) - _len);
+         axis = config_get_entry(conf, overlay_key);
+         if (axis && axis->value)
+         {
+            if (!strcmp(axis->value, "horizontal") ||
+                  !strcmp(axis->value, "horizontal_invert"))
+               desc->flags |= OVERLAY_DESC_HORIZONTAL;
+            if (!strcmp(axis->value, "horizontal_invert") ||
+                  (pedal && !strcmp(axis->value, "vertical_invert")))
+               desc->flags |= OVERLAY_DESC_INVERT;
+         }
+         if (!pedal && !(desc->flags & OVERLAY_DESC_HORIZONTAL)
+               && desc->hitbox != OVERLAY_HITBOX_RADIAL)
          {
             RARCH_ERR("[Overlay] Analog hitbox type must be \"radial\".\n");
             return false;
@@ -1091,6 +1113,7 @@ static bool task_overlay_load_desc(
          else
             desc->analog_saturate_pct = 1.0f;
          break;
+      }
       case OVERLAY_TYPE_DPAD_AREA:
       case OVERLAY_TYPE_ABXY_AREA:
          task_overlay_desc_populate_eightway_config(

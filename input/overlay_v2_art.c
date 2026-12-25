@@ -139,7 +139,8 @@ static const char *const primitives[] = {
    "label_SELECT", "label_RESET", "label_PAUSE", "label_TV_UP", "label_TV_DOWN",
    "label_LEFT_UP", "label_LEFT_DOWN", "label_RIGHT_UP", "label_RIGHT_DOWN", "label_FIRE", "label_BOOST", "label_TRIG",
    "label_X1", "label_X2", "label_X3", "label_X4",
-   "label_Y1", "label_Y2", "label_Y3", "label_Y4", "label_POWER", "label_SHAKE"
+   "label_Y1", "label_Y2", "label_Y3", "label_Y4", "label_POWER", "label_SHAKE",
+   "wheel", "label_GAS", "label_BRAKE"
 };
 
 static bool overlay_art_hex(const char *s, uint32_t *value)
@@ -495,6 +496,7 @@ static void overlay_art_legend(const char *text, uint32_t *pixels,
    const char *suffix = strchr(text, '_');
    int cells = (int)(suffix ? suffix - text + 1 : strlen(text)) * 6 - 1;
    int step = cells > 20 ? 3200 / cells : cells == 11 ? 224 : 154;
+   int row_step = !strcmp(text, "BRAKE") || !strcmp(text, "GAS") ? 100 : 300;
    int x = (4096 - cells * step) / 2;
    for (; *text; text++, x += 6 * step)
    {
@@ -512,8 +514,8 @@ static void overlay_art_legend(const char *text, uint32_t *pixels,
             if (inside != set)
             {
                int x0 = x + col * step;
-               int y0 = 998 + row * 300;
-               overlay_art_edge(pixels, width, height, 16, 4, x0, y0, x0, y0 + 300);
+               int y0 = 2048 - 7 * row_step / 2 + row * row_step;
+               overlay_art_edge(pixels, width, height, 16, 4, x0, y0, x0, y0 + row_step);
                inside = set;
             }
          }
@@ -661,7 +663,21 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
        * fill on. Transparent primitives have always stored zero RGB. */
       overlay_art_box(image->pixels, width, height, 240 * 16, flat * 16, 0x10000u);
       overlay_art_box(image->pixels, width, height, inner * 16, flat * 16, 0x10001u);
-      if (legend)
+      if (!strcmp(style.kind, "wheel"))
+      {
+         /* Three spokes inside the rim. */
+         static const uint16_t recipe[] = {0, 65535};
+#define WHEEL_PT(x, y) ((x) >> 4), ((((x) & 15) << 4) | ((y) >> 8)), ((y) & 255)
+         static const uint8_t spokes[] = {
+            8, WHEEL_PT(375,1872), WHEEL_PT(3721,1872),
+            WHEEL_PT(3721,2150), WHEEL_PT(2340,2400),
+            WHEEL_PT(2180,3721), WHEEL_PT(1916,3721),
+            WHEEL_PT(1756,2400), WHEEL_PT(375,2150)
+         };
+#undef WHEEL_PT
+         overlay_art_edges(spokes, recipe, image->pixels, width, height, 16);
+      }
+      else if (legend)
          overlay_art_legend(style.kind + 6, image->pixels, width, height);
       else if (!strncmp(style.kind, "button_", 7))
          overlay_art_button_mark(style.kind, image->pixels, width, height);

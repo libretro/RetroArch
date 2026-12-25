@@ -995,6 +995,17 @@ bool overlay_editor_test(const char *dir)
                   }
                }
          }
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:arcade-racing"))
+         {
+            struct editor_clip_control *page;
+            REQUIRE(overlay_editor_group_parent(11) == 10);
+            REQUIRE(overlay_editor_qr_write_page(page_text, sizeof(page_text), &qr_error));
+            REQUIRE(strstr(page_text, "analog_l2,") && strstr(page_text, "analog_r2,")
+                  && strstr(page_text, "\tXhorizontal") && strstr(page_text, "\tXvertical_invert"));
+            page = overlay_editor_qr_read(page_text);
+            REQUIRE(page);
+            overlay_editor_qr_free(page);
+         }
          if (!strcmp(overlay_builtin_pads[pad].path, "builtin:wswan") ||
                !strcmp(overlay_builtin_pads[pad].path, "builtin:virtual-boy"))
          {

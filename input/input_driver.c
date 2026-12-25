@@ -4925,7 +4925,17 @@ static int16_t input_state_device(
                         res = ret;
 
 #ifdef HAVE_OVERLAY
-                        if (     (input_st->overlay_ptr)
+                        if (idx == RETRO_DEVICE_INDEX_ANALOG_BUTTON && port == 0
+                              && (id == RETRO_DEVICE_ID_JOYPAD_L2 || id == RETRO_DEVICE_ID_JOYPAD_R2)
+                              && input_st->overlay_ptr
+                              && (input_st->overlay_ptr->flags & INPUT_OVERLAY_ALIVE))
+                        {
+                           int16_t pressure = INPUT_OVERLAY_ST(input_st->overlay_ptr)->triggers[
+                                 id == RETRO_DEVICE_ID_JOYPAD_R2];
+                           if (pressure > res)
+                              res = pressure;
+                        }
+                        else if (input_st->overlay_ptr
                               && (input_st->overlay_ptr->flags & INPUT_OVERLAY_ALIVE)
                               && (port == 0)
                               && (idx != RETRO_DEVICE_INDEX_ANALOG_BUTTON)
@@ -6047,6 +6057,8 @@ static bool input_overlay_add_inputs_inner(overlay_desc_t *desc,
 
          /* fall-through */
 
+      case OVERLAY_TYPE_ANALOG_L2:
+      case OVERLAY_TYPE_ANALOG_R2:
       case OVERLAY_TYPE_DPAD_AREA:
       case OVERLAY_TYPE_ABXY_AREA:
          return (desc->touch_mask != 0);
@@ -6258,6 +6270,16 @@ static void input_overlay_get_analog_state(
    static float x_center[2];
    static float y_center[2];
 
+   /* Anchor steering to touchdown so grabbing off-centre never turns
+    * the car. Ignore vertical drift even with stick recentering enabled. */
+   if (desc->flags & OVERLAY_DESC_HORIZONTAL)
+   {
+      out->analog[base] = input_overlay_steer(desc, x, first_touch);
+      *x_dist = desc->range_x * (out->analog[base] / 32767.0f);
+      *y_dist = 0.0f;
+      return;
+   }
+
    if (first_touch)
    {
       unsigned recenter_zone =  /* [0,100] */
@@ -6453,6 +6475,13 @@ static bool input_overlay_poll(
       use_range_mod = (old_touch_idx != -1)
             && BIT32_GET(desc->old_touch_mask, old_touch_idx);
 
+      /* A second finger crossing the wheel cannot reset its origin. */
+      if ((desc->flags & OVERLAY_DESC_HORIZONTAL)
+            && !use_range_mod && (desc->old_touch_mask || desc->touch_mask)
+            && (desc->type == OVERLAY_TYPE_ANALOG_LEFT ||
+                desc->type == OVERLAY_TYPE_ANALOG_RIGHT))
+         continue;
+
       if (!input_overlay_coords_inside_hitbox(desc, x, y, use_range_mod))
          continue;
 
@@ -6515,6 +6544,23 @@ static bool input_overlay_poll(
                         desc->eightway_config, &out->buttons, touch_idx,
                         x_dist, y_dist, touch_scale,
                         settings->uints.input_overlay_contact_scale);
+            }
+            break;
+         case OVERLAY_TYPE_ANALOG_L2:
+         case OVERLAY_TYPE_ANALOG_R2:
+            out->triggers[desc->type == OVERLAY_TYPE_ANALOG_R2] =
+                  input_overlay_pedal(desc, x_dist, y_dist);
+            /* The pedal face travels less than the finger so the user
+             * can still see the track endpoints under their thumb. */
+            if (desc->flags & OVERLAY_DESC_HORIZONTAL)
+            {
+               x_dist = 0.25f * clamp_float(x_dist, -desc->range_x, desc->range_x);
+               y_dist = 0.0f;
+            }
+            else
+            {
+               x_dist = 0.0f;
+               y_dist = 0.25f * clamp_float(y_dist, -desc->range_y, desc->range_y);
             }
             break;
          case OVERLAY_TYPE_ANALOG_RIGHT:
@@ -7904,6 +7950,9 @@ INPUT_NOINLINE static void input_poll_overlay(
                for (j = 0; j < 4; j++)
                   if (polled_data.analog[j])
                      ol_state->analog[j] = polled_data.analog[j];
+               for (j = 0; j < 2; j++)
+                  if (polled_data.triggers[j] > ol_state->triggers[j])
+                     ol_state->triggers[j] = polled_data.triggers[j];
             }
 
             hitbox_touch_mask |= (1 << i);

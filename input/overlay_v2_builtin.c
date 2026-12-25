@@ -390,6 +390,17 @@ static const struct pad_control pad_sticks[] = {
    { "analog_right", "thumb", 167, 352, 72, 72 }
 };
 
+/* Keep the lower corners clear for two thumbs. The rim is stationary,
+ * while its hub follows the steering finger horizontally. */
+static const struct pad_control pad_racing[] = {
+   { "a", "button_a", 110, -395, 76, 76 },
+   { "b", "button_b", 295, -395, 76, 76 },
+   { "analog_left", "wheel", -230, 14, 194, 194 },
+   { "analog_left", "thumb", -230, 14, 65, 65 },
+   { "analog_l2", "label_BRAKE/492826ff/ff927bff/4", 355, 14, 106, 148 },
+   { "analog_r2", "label_GAS/143b32ff/64f1bcff/4", 122, 14, 106, 148 }
+};
+
 #define BUILTIN_PAD(id, name, file, center, face, sticks) \
    { "builtin:" id, name, file "-custom.cfg", center, sizeof(center) / sizeof(*center), \
      face, sizeof(face) / sizeof(*face), sticks }
@@ -425,7 +436,8 @@ const struct overlay_builtin_pad overlay_builtin_pads[] = {
    BUILTIN_PAD("neogeo", "Neo Geo / CD", "Neo-Geo", pad_center, pad_neogeo, 0),
    BUILTIN_PAD("pcfx", "PC-FX", "PC-FX", pad_center, pad_pcfx, 0),
    BUILTIN_PAD("3do", "3DO", "3DO", pad_center, pad_3do, 0),
-   BUILTIN_PAD("gp32", "GamePark GP32", "GP32", pad_center, pad_gp32, 0)
+   BUILTIN_PAD("gp32", "GamePark GP32", "GP32", pad_center, pad_gp32, 0),
+   BUILTIN_PAD("arcade-racing", "Arcade Racing", "Arcade-Racing", pad_center, pad_racing, 0)
 };
 #undef BUILTIN_PAD
 
@@ -596,6 +608,8 @@ config_file_t *overlay_builtin_load(const char *path)
          bool secondary = (pad->face == pad_ws || pad->face == pad_vb)
                && i >= common && i < common + directions;
          float x = c->x, y = height - (pad->sticks ? 510 : 370) + c->y;
+         if (pad->face == pad_racing && i < directions)
+            y -= 395;
          /* Negative face-cluster offsets anchor controls to the left edge. */
          if (i >= common)
             x = x < 0 ? -x : width - x;
@@ -607,7 +621,7 @@ config_file_t *overlay_builtin_load(const char *path)
          snprintf(key, sizeof(key), "overlay%u_desc%u", page, i);
          snprintf(value, sizeof(value), "%s,%.6f,%.6f,%s,%.6f,%.6f",
                c->bind, x / width, y / height,
-               i < directions || secondary || c->w >= 2 * c->h || (c->shape && !strncmp(c->shape, "label_", 6))
+               i < directions || secondary || (pad->face == pad_racing && i >= common + 2) || c->w >= 2 * c->h || (c->shape && !strncmp(c->shape, "label_", 6))
                   ? "rect" : "radial",
                c->w / width, c->h / height);
          config_set_string(conf, key, value);
@@ -630,6 +644,35 @@ config_file_t *overlay_builtin_load(const char *path)
             bool thumb = !strcmp(c->shape, "thumb");
             snprintf(key, sizeof(key), "overlay%u_desc%u_group", page, i);
             config_set_string(conf, key, c->bind);
+            if (pad->face == pad_racing)
+            {
+               bool steering = !strcmp(c->bind, "analog_left");
+               snprintf(key, sizeof(key), "overlay%u_desc%u_axis", page, i);
+               config_set_string(conf, key, steering ? "horizontal" : "vertical_invert");
+               /* Capture on the whole wheel, even when starting off-centre. */
+               if (steering)
+               {
+                  snprintf(key, sizeof(key), "overlay%u_desc%u_reach_x", page, i);
+                  config_set_float(conf, key, thumb ? 3.0f : 0.0f);
+                  snprintf(key, sizeof(key), "overlay%u_desc%u_reach_y", page, i);
+                  config_set_float(conf, key, thumb ? 3.0f : 0.0f);
+               }
+               if (!steering || thumb)
+               {
+                  snprintf(key, sizeof(key), "overlay%u_desc%u_movable", page, i);
+                  config_set_string(conf, key, "true");
+                  snprintf(key, sizeof(key), "overlay%u_desc%u_range_mod", page, i);
+                  config_set_float(conf, key, 12.0f);
+                  snprintf(key, sizeof(key), "overlay%u_desc%u_range_mod_exclusive", page, i);
+                  config_set_string(conf, key, "true");
+               }
+               if (thumb)
+               {
+                  snprintf(key, sizeof(key), "overlay%u_desc%u_saturate_pct", page, i);
+                  config_set_float(conf, key, 2.0f);
+               }
+               continue;
+            }
             if (thumb)
             {
                snprintf(key, sizeof(key), "overlay%u_desc%u_movable", page, i);

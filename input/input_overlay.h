@@ -55,6 +55,8 @@ enum overlay_type
    OVERLAY_TYPE_DPAD_AREA,
    OVERLAY_TYPE_ABXY_AREA,
    OVERLAY_TYPE_KEYBOARD,
+   OVERLAY_TYPE_ANALOG_L2,
+   OVERLAY_TYPE_ANALOG_R2,
    OVERLAY_TYPE_LAST
 };
 
@@ -184,7 +186,9 @@ enum OVERLAY_DESC_FLAGS
    /* Only explicit page targets participate in auto-rotation. */
    OVERLAY_DESC_TARGET_PORTRAIT     = (1 << 3),
    OVERLAY_DESC_TARGET_LANDSCAPE    = (1 << 4),
-   OVERLAY_DESC_HAS_IMAGE           = (1 << 5)
+   OVERLAY_DESC_HAS_IMAGE           = (1 << 5),
+   OVERLAY_DESC_HORIZONTAL          = (1 << 6),
+   OVERLAY_DESC_INVERT              = (1 << 7)
 };
 
 enum overlay_lightgun_action
@@ -284,6 +288,7 @@ struct overlay_desc
    float alpha_mod;
    float range_mod;
    float analog_saturate_pct;
+   float steering_origin;
    float range_x, range_y;
    /* Authored image half-extents after visual scaling, in page units. */
    float visual_range_x, visual_range_y;
@@ -407,6 +412,7 @@ typedef struct input_overlay_state
    uint32_t keys[RETROK_LAST / 32 + 1];
    /* Left X, Left Y, Right X, Right Y */
    int16_t analog[4];
+   int16_t triggers[2];
    /* This is a bitmask of (1 << key_bind_id). */
    input_bits_t buttons;
 
@@ -414,6 +420,37 @@ typedef struct input_overlay_state
    uint32_t touch[OVERLAY_MAX_TOUCH];
    int touch_count;
 } input_overlay_state_t;
+
+static INLINE int16_t input_overlay_steer(struct overlay_desc *desc,
+      float x, bool first_touch)
+{
+   float travel = desc->range_x * desc->analog_saturate_pct;
+   float v;
+   if (first_touch)
+      desc->steering_origin = x;
+   if (!(travel > 0.0f))
+      return 0;
+   v = (x - desc->steering_origin) / travel;
+   if (desc->flags & OVERLAY_DESC_INVERT)
+      v = -v;
+   return v <= -1.0f ? -32767 : v >= 1.0f ? 32767 : (int16_t)(v * 32767.0f);
+}
+
+/* A pedal covers the full range from one end of its track to the other.
+ * Clamp beyond the track while the original finger retains capture. */
+static INLINE int16_t input_overlay_pedal(const struct overlay_desc *desc,
+      float dx, float dy)
+{
+   bool horizontal = (desc->flags & OVERLAY_DESC_HORIZONTAL) != 0;
+   float range = horizontal ? desc->range_x : desc->range_y;
+   float v;
+   if (!(range > 0.0f))
+      return 0;
+   v = (horizontal ? dx : dy) / range;
+   if (desc->flags & OVERLAY_DESC_INVERT)
+      v = -v;
+   return v <= -1.0f ? 0 : v >= 1.0f ? 32767 : (int16_t)((v + 1.0f) * 16383.5f);
+}
 
 typedef struct input_overlay_mouse_state
 {

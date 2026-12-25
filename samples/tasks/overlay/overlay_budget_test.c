@@ -471,6 +471,30 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                   && BIT256_GET(e->down_right, ws ? RETRO_DEVICE_ID_JOYPAD_R : RETRO_DEVICE_ID_JOYPAD_R3)
                   && !BIT256_GET(e->up_left, RETRO_DEVICE_ID_JOYPAD_UP), "secondary pad directions");
          }
+      if (!strcmp(data->overlay_path, "builtin:arcade-racing"))
+         for (i = 0; i < data->size; i++)
+         {
+            struct overlay_desc *d = data->overlays[i].descs;
+            struct overlay_desc *hub = d + 11;
+            unsigned k;
+            CHECK(hub->type == OVERLAY_TYPE_ANALOG_LEFT &&
+                  (hub->flags & OVERLAY_DESC_HORIZONTAL) &&
+                  (hub->flags & OVERLAY_DESC_RANGE_MOD_EXCLUSIVE) &&
+                  !input_overlay_steer(hub, 0.34f, true) &&
+                  input_overlay_steer(hub, 0.99f, false) == 32767 &&
+                  input_overlay_steer(hub, 0.01f, false) == -32767 &&
+                  !input_overlay_steer(hub, 0.18f, true), "steering capture");
+            for (k = 12; k <= 13; k++)
+            {
+               struct overlay_desc *p = d + k;
+               CHECK(p->type == (k == 12 ? OVERLAY_TYPE_ANALOG_L2 : OVERLAY_TYPE_ANALOG_R2)
+                     && p->hitbox == OVERLAY_HITBOX_RECT &&
+                     input_overlay_pedal(p, 0, p->range_y) == 0 &&
+                     input_overlay_pedal(p, 0.3f, 0) == 16383 &&
+                     input_overlay_pedal(p, 0, -2 * p->range_y) == 32767,
+                     "independent inverted racing pedal");
+            }
+         }
       if (sticks == 1)
          for (i = 0; i < data->size; i++)
          {
@@ -1239,7 +1263,7 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28};
       unsigned pad;
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
       {

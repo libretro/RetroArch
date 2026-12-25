@@ -1068,7 +1068,7 @@ static const char *const editor_bindings[] = {
    "l", "r", "l2", "r2", "l3", "r3", "menu_toggle", "pause_toggle",
    "hold_enable", "turbo_enable", "toggle_fast_forward", "save_state", "load_state",
    "osk_toggle", "retrok_enter", "retrok_space", "retrok_escape",
-   "analog_left", "analog_right", "nul"
+   "analog_l2", "analog_r2", "analog_left", "analog_right", "nul"
 };
 
 static unsigned editor_binding_index(const char *desc, size_t len)
