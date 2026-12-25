@@ -1619,18 +1619,33 @@ static void test_switch_pro(void)
       deliver(ifc, dev, p, (uint16_t)sp_report(p, 0x30, &st));
    /* told its port once ready: the lights as a command of their own,
     * port 5 as the console lights it; on no port, out */
+   ifc->set_rumble(dev, RETRO_RUMBLE_STRONG, 0xffff);
    ifc->set_player(dev, 5);
-   for (n = 0; n < 2; n++)
-      deliver(ifc, dev, p, (uint16_t)sp_report(p, 0x30, &st));
-   CHECK(sp_sent_command(0, 0x30, 0x09), "switch_pro: not relit for port 5");
    count = sent_count;
-   for (n = 0; n < 4; n++)
+   for (n = 0; n < 2 && sent_count == count; n++)
       deliver(ifc, dev, p, (uint16_t)sp_report(p, 0x30, &st));
-   CHECK(sent_count == count, "switch_pro: lit again unchanged");
+   CHECK(sent_count == count + 1 && sp_sent_command(0, 0x30, 0x09)
+         && sent[3] == 200,
+         "switch_pro: missing motor or lights for port 5");
+   count = sent_count;
+   for (n = 0; n < 5; n++)
+      deliver(ifc, dev, p, (uint16_t)sp_report(p, 0x30, &st));
+   CHECK(sent_count == count, "switch_pro: command rumble repeated early");
+   deliver(ifc, dev, p, (uint16_t)sp_report(p, 0x30, &st));
+   CHECK(sent_count == count + 1 && sent[0] == 0x10 && sent[3] == 200,
+         "switch_pro: command rumble not refreshed");
+   ifc->set_rumble(dev, RETRO_RUMBLE_STRONG, 0);
    ifc->set_player(dev, 0);
    for (n = 0; n < 2; n++)
       deliver(ifc, dev, p, (uint16_t)sp_report(p, 0x30, &st));
    CHECK(sp_sent_command(0, 0x30, 0x00), "switch_pro: lit on no port");
+   CHECK(!memcmp(sent + 2, neutral, 8), "switch_pro: lights missed stop");
+   count = sent_count;
+   ifc->set_player(dev, 3);
+   ifc->set_player(dev, 0);
+   for (n = 0; n < 8; n++)
+      deliver(ifc, dev, p, (uint16_t)sp_report(p, 0x30, &st));
+   CHECK(sent_count == count, "switch_pro: cancelled lights or stop repeated");
    CHECK(!strcmp(ifc->get_name(dev), "Pro Controller"), "switch_pro: misnamed");
 
    /* motion: nothing until a core asks; then the sensors turned on,

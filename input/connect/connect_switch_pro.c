@@ -50,7 +50,7 @@
 #include <retro_atomic.h>
 #include <features/features_cpu.h>
 
-#include "joypad_connection.h"
+#include "pad_motors.h"
 #include "../input_defines.h"
 #include "../../verbosity.h"
 #include "../common/pad_motion.h"
@@ -101,9 +101,10 @@
 
 struct hidpad_switch_pro_data
 {
+   hidpad_motors_t requested;
+   uint16_t motors[2];  /* strengths encoded by the output path */
    struct pad_connection *connection;
    hid_driver_t *driver;
-   uint32_t slot;
    /* the RetroPad's buttons, then Home and Capture as 16 and 17; the
     * sticks as 0 to 3 */
    input_pad_view_t view;
@@ -111,8 +112,6 @@ struct hidpad_switch_pro_data
    int16_t centre[4];
    int16_t reach_up[4];
    int16_t reach_down[4];
-   retro_atomic_int_t requested[2]; /* strong, weak: written by the core */
-   uint16_t motors[2];  /* strengths encoded by the output path */
    uint8_t rumble_report[SWITCH_PRO_RUMBLE_LEN];
    uint8_t state;
    uint8_t command;
@@ -135,11 +134,10 @@ struct hidpad_switch_pro_data
    bool imu_on;         /* as the pad was last told */
    bool imu_seen;       /* a report has had a sample */
    retro_time_t quiet_since; /* the first poll without a report; 0: one came */
-   int player;          /* told: from 1, -1 for none; 0 not yet */
-   bool lights_due;     /* told another once its commands are done */
+   retro_atomic_int_t lights; /* requested LED pattern */
+   uint8_t sent_lights;
    bool bluetooth;
    bool stack;          /* behind a Bluetooth stack's header */
-   bool motors_due;
 };
 
 static void hidpad_switch_pro_write(struct hidpad_switch_pro_data *device,
@@ -162,16 +160,14 @@ static void hidpad_switch_pro_usb_command(
 
 /* The player's lights as the console lights them: one for player 1,
  * four for 4, then patterns to 8; its slot's until it is told. */
-static uint8_t hidpad_switch_pro_lights(struct hidpad_switch_pro_data *device)
+static uint8_t hidpad_switch_pro_lights(unsigned player)
 {
    static const uint8_t pattern[8] = {
       0x01, 0x03, 0x07, 0x0f, 0x09, 0x05, 0x0d, 0x06 };
-   int player = device->player ? device->player : (int)device->slot + 1;
-   device->lights_due = false;
    return player > 0 ? pattern[(player - 1) % 8] : 0;
 }
 
-static void hidpad_switch_pro_update_motors(struct hidpad_switch_pro_data *device);
+static bool hidpad_switch_pro_update_motors(struct hidpad_switch_pro_data *device);
 
 static void hidpad_switch_pro_send_command(
       struct hidpad_switch_pro_data *device)
@@ -179,7 +175,10 @@ static void hidpad_switch_pro_send_command(
    uint8_t r[SWITCH_PRO_COMMAND_LEN];
    unsigned address = 0, len = 0;
 
-   memset(r, 0, sizeof(r));
+   /* The command already carries both motors. Only its tail needs
+    * clearing, and a separate rumble report can wait for a change
+    * or the usual refresh. */
+   memset(r + SWITCH_PRO_RUMBLE_LEN, 0, sizeof(r) - SWITCH_PRO_RUMBLE_LEN);
    r[0]  = 0x01;
    r[1]  = device->number++ & 0x0f;
    hidpad_switch_pro_update_motors(device);
@@ -196,7 +195,8 @@ static void hidpad_switch_pro_send_command(
          break;
       case SWITCH_PRO_CMD_LIGHTS:
          r[10] = 0x30;
-         r[11] = hidpad_switch_pro_lights(device);
+         device->sent_lights = (uint8_t)retro_atomic_load_relaxed_int(&device->lights);
+         r[11] = device->sent_lights;
          break;
       case SWITCH_PRO_CMD_FACTORY:
          address = SWITCH_PRO_FACTORY_CAL;
@@ -357,12 +357,11 @@ static void *hidpad_switch_pro_open(void *data, uint32_t slot,
 
    device->connection = connection;
    device->driver     = driver;
-   device->slot       = slot;
+   retro_atomic_int_init(&device->lights, hidpad_switch_pro_lights(slot + 1));
    device->bluetooth  = driver && driver->is_bluetooth
       && driver->is_bluetooth(connection);
    device->quiet_rest = quiet_rest;
-   retro_atomic_int_init(&device->requested[0], 0);
-   retro_atomic_int_init(&device->requested[1], 0);
+   hidpad_motors_init(&device->requested);
    device->rumble_report[0] = 0x10;
    hidpad_switch_pro_encode(device->rumble_report + 2, 0, quiet_rest);
    hidpad_switch_pro_encode(device->rumble_report + 6, 0, quiet_rest);
@@ -631,20 +630,23 @@ static bool hidpad_switch_pro_encode(uint8_t *p, uint16_t strength,
 
 /* Only the output path touches the report. A motor request during a
  * write stays pending without changing the bytes lent to the driver. */
-static void hidpad_switch_pro_update_motors(struct hidpad_switch_pro_data *device)
+static bool hidpad_switch_pro_update_motors(struct hidpad_switch_pro_data *device)
 {
    unsigned i;
+   bool changed = false;
    for (i = 0; i < 2; i++)
    {
-      uint16_t strength = (uint16_t)retro_atomic_load_relaxed_int(
-            &device->requested[i]);
+      retro_atomic_u16_t *request = i ? &device->requested.weak
+                                      : &device->requested.strong;
+      uint16_t strength = retro_atomic_load_relaxed_u16(request);
       if (device->motors[i] == strength)
          continue;
       device->motors[i] = strength;
       if (hidpad_switch_pro_encode(device->rumble_report + 2 + i * 4,
                strength, device->quiet_rest))
-         device->motors_due = true;
+         changed = true;
    }
+   return changed;
 }
 
 /* The USB greeting's answers. */
@@ -813,8 +815,8 @@ static void hidpad_switch_pro_packet_handler(void *data,
     * when a core changes its mind, each as a command of its own; their
     * answers are not waited for */
    if (     device->state == SWITCH_PRO_READY
-         && device->lights_due
-         && device->since_sent >= SWITCH_PRO_RUMBLE_GAP)
+         && device->since_sent >= SWITCH_PRO_RUMBLE_GAP
+         && device->sent_lights != retro_atomic_load_relaxed_int(&device->lights))
    {
       device->command = SWITCH_PRO_CMD_LIGHTS;
       hidpad_switch_pro_send_command(device);
@@ -834,15 +836,13 @@ static void hidpad_switch_pro_packet_handler(void *data,
    if (     device->state == SWITCH_PRO_READY
          && device->since_sent >= SWITCH_PRO_RUMBLE_GAP)
    {
-      hidpad_switch_pro_update_motors(device);
-      if (device->motors_due
+      if (hidpad_switch_pro_update_motors(device)
             || ((device->motors[0] || device->motors[1])
                && device->since_sent >= SWITCH_PRO_RUMBLE_HOLD))
       {
          device->rumble_report[1] = device->number++ & 0x0f;
          hidpad_switch_pro_write(device, device->rumble_report,
                sizeof(device->rumble_report));
-         device->motors_due = false;
       }
    }
 }
@@ -875,17 +875,6 @@ static void hidpad_switch_pro_idle(void *data)
    }
    device->since_sent = SWITCH_PRO_RETRY_AFTER;
    hidpad_switch_pro_retry(device);
-}
-
-static void hidpad_switch_pro_set_rumble(void *data,
-      enum retro_rumble_effect effect, uint16_t strength)
-{
-   struct hidpad_switch_pro_data *device =
-      (struct hidpad_switch_pro_data*)data;
-   unsigned idx = (effect == RETRO_RUMBLE_STRONG) ? 0 : 1;
-
-   if (device)
-      retro_atomic_store_relaxed_int(&device->requested[idx], strength);
 }
 
 /* A core asks for the accelerometer or the gyroscope, or is done with
@@ -926,10 +915,8 @@ static void hidpad_switch_pro_set_player(void *data, unsigned player)
    struct hidpad_switch_pro_data *device =
       (struct hidpad_switch_pro_data*)data;
    if (device)
-   {
-      device->player     = player ? (int)player : -1;
-      device->lights_due = true;
-   }
+      retro_atomic_store_relaxed_int(&device->lights,
+            hidpad_switch_pro_lights(player));
 }
 
 static void hidpad_switch_pro_get_buttons(void *data, input_bits_t *state)
@@ -976,7 +963,7 @@ pad_connection_interface_t pad_connection_switch_pro = {
    hidpad_switch_pro_init,
    hidpad_switch_pro_deinit,
    hidpad_switch_pro_packet_handler,
-   hidpad_switch_pro_set_rumble,
+   hidpad_set_rumble,
    hidpad_switch_pro_get_buttons,
    hidpad_switch_pro_get_axis,
    hidpad_switch_pro_get_name,
@@ -998,7 +985,7 @@ pad_connection_interface_t pad_connection_switch_pro_n64 = {
    hidpad_switch_pro_n64_init,
    hidpad_switch_pro_deinit,
    hidpad_switch_pro_packet_handler,
-   hidpad_switch_pro_set_rumble,
+   hidpad_set_rumble,
    hidpad_switch_pro_get_buttons,
    hidpad_switch_pro_get_axis,
    hidpad_switch_pro_get_name,
