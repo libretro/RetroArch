@@ -21,7 +21,7 @@ struct overlay_builtin_pad
    unsigned sticks;
 };
 
-extern const struct overlay_builtin_pad overlay_builtin_pads[19];
+extern const struct overlay_builtin_pad overlay_builtin_pads[22];
 const struct overlay_builtin_pad *overlay_builtin_find(const char *path);
 /* Borrowed preset path, or NULL for file-based autoloading. */
 const char *overlay_builtin_preferred(const char *preset, const char *playlist_db,

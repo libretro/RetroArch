@@ -968,7 +968,26 @@ bool overlay_editor_test(const char *dir)
          REQUIRE(overlay_editor_select_page(1) && overlay_editor_rotation_partner() == 0);
          REQUIRE(overlay_editor_count() == 5 + overlay_builtin_pads[pad].center_count +
                overlay_builtin_pads[pad].face_count +
-               (overlay_builtin_pads[pad].sticks == 2 ? 10 : 2 * overlay_builtin_pads[pad].sticks));
+               2 * overlay_builtin_pads[pad].sticks);
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:gamecube"))
+         {
+            static const char *const binds[] = {"a", "b", "x", "y", "l3", "r3", "l2", "r2", "r"};
+            unsigned k;
+            for (k = 0; k < ARRAY_SIZE(binds); k++)
+               REQUIRE(!strcmp(overlay_editor_value(7 + k, OVERLAY_EDIT_BINDING, value, sizeof(value)), binds[k]));
+            REQUIRE(!strcmp(overlay_editor_value(19, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "button_c"));
+         }
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:ds"))
+         {
+            REQUIRE(!strcmp(overlay_editor_value(14, OVERLAY_EDIT_BINDING, value, sizeof(value)), "r2|r3"));
+            REQUIRE(!strcmp(overlay_editor_value(14, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "button_screens"));
+         }
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:3ds"))
+         {
+            REQUIRE(!strcmp(overlay_editor_value(14, OVERLAY_EDIT_BINDING, value, sizeof(value)), "l2"));
+            REQUIRE(!strcmp(overlay_editor_value(15, OVERLAY_EDIT_BINDING, value, sizeof(value)), "r2"));
+            REQUIRE(!strcmp(overlay_editor_value(19, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "button_c"));
+         }
          if (!strcmp(overlay_builtin_pads[pad].path, "builtin:n64"))
          {
             static const char *const binds[] = {"b", "y", "r2|a", "r2|b", "r2|x", "r2|y", "l", "r", "l2"};

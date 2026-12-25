@@ -164,19 +164,31 @@ static const struct pad_control pad_lynx[] = {
    { "a", "button_a/25252aff/ffb444ff/4", 120, -39, 90, 90 }
 };
 
+#define PAD_DUAL_EXTRAS \
+   { "l", "button_l1", -280, -300, 75, 58 }, \
+   { "r", "button_r1", 280, -300, 75, 58 }, \
+   { "l2", "button_l2", -102, -300, 75, 58 }, \
+   { "r2", "button_r2", 102, -300, 75, 58 }, \
+   { "l3", "button_l3", -353, 266, 54, 46 }, \
+   { "r3", "button_r3", 353, 266, 54, 46 }
+
 static const struct pad_control pad_ps[] = {
    { "y", "button_square/282828ff/ff9bd1ff/4", 357, 0, 72, 72 },
    { "x", "button_triangle/282828ff/64e6bbff/4", 232, -125, 72, 72 },
    { "b", "button_cross/282828ff/83b9ffff/4", 232, 125, 72, 72 },
-   { "a", "button_circle/282828ff/ff7676ff/4", 107, 0, 72, 72 }
+   { "a", "button_circle/282828ff/ff7676ff/4", 107, 0, 72, 72 },
+   PAD_DUAL_EXTRAS
 };
 
 static const struct pad_control pad_dual[] = {
    { "y", "button_y", 357, 0, 72, 72 },
    { "x", "button_x", 232, -125, 72, 72 },
    { "b", "button_b", 232, 125, 72, 72 },
-   { "a", "button_a", 107, 0, 72, 72 }
+   { "a", "button_a", 107, 0, 72, 72 },
+   PAD_DUAL_EXTRAS
 };
+
+#undef PAD_DUAL_EXTRAS
 
 /* N64 C directions use the RetroPad R2 modifier. */
 static const struct pad_control pad_n64[] = {
@@ -220,14 +232,39 @@ static const struct pad_control pad_psp[] = {
    { "r", "button_r", 232, -300, 127, 60 }
 };
 
-static const struct pad_control pad_dual_extras[] = {
-   { "l", "button_l1", -280, -300, 75, 58 },
-   { "r", "button_r1", 280, -300, 75, 58 },
-   { "l2", "button_l2", -102, -300, 75, 58 },
-   { "r2", "button_r2", 102, -300, 75, 58 },
-   { "l3", "button_l3", -353, 266, 54, 46 },
-   { "r3", "button_r3", 353, 266, 54, 46 }
+static const struct pad_control pad_gc[] = {
+   { "a", "button_a/208653ff/ffffffff/4", 223, 0, 100, 100 },
+   { "b", "button_b/c63240ff/ffffffff/4", 374, 99, 64, 64 },
+   { "x", "button_x/aaaab6ff/292936ff/4", 67, -42, 48, 96 },
+   { "y", "button_y/aaaab6ff/292936ff/4", 270, -157, 96, 48 },
+   { "l3", "button_l3", -282, -331, 73, 58 },
+   { "r3", "button_r3", 282, -331, 73, 58 },
+   { "l2", "button_l", -102, -331, 80, 58 },
+   { "r2", "button_r", 102, -331, 80, 58 },
+   { "r", "button_z/52468fff/ffffffff/4", 442, -302, 65, 65 }
 };
+
+#define PAD_HANDHELD_BUTTONS \
+   { "y", "button_y", 357, 0, 72, 72 }, \
+   { "x", "button_x", 232, -125, 72, 72 }, \
+   { "b", "button_b", 232, 125, 72, 72 }, \
+   { "a", "button_a", 107, 0, 72, 72 }
+
+static const struct pad_control pad_ds[] = {
+   PAD_HANDHELD_BUTTONS,
+   { "l", "button_l", -209, -300, 127, 60 },
+   { "r", "button_r", 232, -300, 127, 60 },
+   { "r2|r3", "button_screens", -100, -500, 60, 60 }
+};
+
+static const struct pad_control pad_3ds[] = {
+   PAD_HANDHELD_BUTTONS,
+   { "l", "button_l", -122, -310, 93, 56 },
+   { "r", "button_r", 122, -310, 93, 56 },
+   { "l2", "button_l2", -316, -310, 72, 56 },
+   { "r2", "button_r2", 316, -310, 72, 56 }
+};
+#undef PAD_HANDHELD_BUTTONS
 
 /* Each stick has a fixed decorative ring and a movable input thumb. */
 static const struct pad_control pad_sticks[] = {
@@ -259,7 +296,10 @@ const struct overlay_builtin_pad overlay_builtin_pads[] = {
    BUILTIN_PAD("n64", "Nintendo 64", "Nintendo-64", pad_start, pad_n64, 1),
    BUILTIN_PAD("dreamcast", "Dreamcast", "Dreamcast", pad_center, pad_dc, 1),
    BUILTIN_PAD("saturn", "Saturn", "Saturn", pad_start, pad_saturn, 0),
-   BUILTIN_PAD("psp", "PSP", "PSP", pad_center, pad_psp, 1)
+   BUILTIN_PAD("psp", "PSP", "PSP", pad_center, pad_psp, 1),
+   BUILTIN_PAD("gamecube", "GameCube", "GameCube", pad_start, pad_gc, 2),
+   BUILTIN_PAD("ds", "Nintendo DS / DSi", "Nintendo-DS", pad_center, pad_ds, 0),
+   BUILTIN_PAD("3ds", "Nintendo 3DS", "Nintendo-3DS", pad_center, pad_3ds, 2)
 };
 #undef BUILTIN_PAD
 
@@ -308,7 +348,14 @@ static const struct pad_system pad_systems[] = {
    { "Sega - Dreamcast", "builtin:dreamcast", "gdi|cdi" },
    { "Sega - Saturn", "builtin:saturn", "" },
    { "Sony - PlayStation Portable", "builtin:psp", "cso" },
-   { "Sony - PlayStation Portable (PSN)", "builtin:psp", "" }
+   { "Sony - PlayStation Portable (PSN)", "builtin:psp", "" },
+   { "Nintendo - GameCube", "builtin:gamecube", "gcm" },
+   { "Nintendo - Nintendo DS", "builtin:ds", "nds" },
+   { "Nintendo - Nintendo DS (Download Play)", "builtin:ds", "" },
+   { "Nintendo - Nintendo DSi", "builtin:ds", "dsi" },
+   { "Nintendo - Nintendo DSi Decrypted", "builtin:ds", "" },
+   { "Nintendo - Nintendo DSi (Digital)", "builtin:ds", "" },
+   { "Nintendo - Nintendo 3DS", "builtin:3ds", "3ds|cci|cxi" }
 };
 
 static const struct pad_system *pad_system_find(const char *name, size_t len)
@@ -381,8 +428,6 @@ config_file_t *overlay_builtin_load(const char *path)
       return overlay_v2_builtin_config();
    common = directions + pad->center_count;
    stick_start = common + pad->face_count;
-   if (pad->sticks == 2)
-      stick_start += sizeof(pad_dual_extras) / sizeof(*pad_dual_extras);
    count = stick_start + 2 * pad->sticks;
    if (!(conf = config_file_new_alloc()))
       return NULL;
@@ -406,8 +451,7 @@ config_file_t *overlay_builtin_load(const char *path)
       {
          const struct pad_control *c = i < directions ? pad_dpad + i :
                i < common ? pad->center + (i - directions) :
-               i < common + pad->face_count ? pad->face + (i - common) :
-               i < stick_start ? pad_dual_extras + (i - common - pad->face_count) :
+               i < stick_start ? pad->face + (i - common) :
                pad_sticks + (i - stick_start);
          float x = c->x, y = height - (pad->sticks ? 510 : 370) + c->y;
          /* Negative face-cluster offsets anchor controls to the left edge. */
@@ -426,8 +470,16 @@ config_file_t *overlay_builtin_load(const char *path)
          config_set_string(conf, key, value);
          if (c->shape)
          {
+            const char *shape = c->shape;
             snprintf(key, sizeof(key), "overlay%u_desc%u_overlay", page, i);
-            snprintf(value, sizeof(value), "@shape/%s", c->shape);
+            if (i == stick_start + 3)
+            {
+               if (pad->face == pad_gc)
+                  shape = "button_c/f6ce39ff/302810ff/4";
+               else if (pad->face == pad_3ds)
+                  shape = "button_c/aaaaaaff/282828ff/4";
+            }
+            snprintf(value, sizeof(value), "@shape/%s", shape);
             config_set_string(conf, key, value);
          }
          if (!strncmp(c->bind, "analog_", 7))

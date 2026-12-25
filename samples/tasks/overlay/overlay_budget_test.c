@@ -430,8 +430,10 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    {
       bool neo = !strcmp(data->overlay_path, OVERLAY_V2_BUILTIN_PATH);
       unsigned sticks = overlay_builtin_find(data->overlay_path)->sticks;
+      bool c_stick = !strcmp(data->overlay_path, "builtin:gamecube") ||
+            !strcmp(data->overlay_path, "builtin:3ds");
       CHECK(neo ? data->size == 12 && data->image_count == 31 :
-            data->size == 2 && data->image_count == data->overlays[0].size - (sticks == 2 ? 3 : 1),
+            data->size == 2 && data->image_count == data->overlays[0].size - (sticks == 2 ? (c_stick ? 2 : 3) : 1),
             "built-in pages or shared shape textures missing");
       CHECK(data->size && (data->overlays[0].flags & OVERLAY_HAS_SHAPES)
             && (data->overlays[0].flags & OVERLAY_TAKES_INPUT),
@@ -462,12 +464,13 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          for (i = 0; i < data->size; i++)
          {
             struct overlay *ol = data->overlays + i;
-            CHECK(ol->size == 22 && ol->descs[19].type == OVERLAY_TYPE_ANALOG_LEFT
-                  && ol->descs[21].type == OVERLAY_TYPE_ANALOG_RIGHT
-                  && (ol->descs[19].flags & OVERLAY_DESC_MOVABLE)
-                  && (ol->descs[21].flags & OVERLAY_DESC_MOVABLE)
-                  && ol->descs[19].reach_right == 1.75f
-                  && ol->descs[21].reach_up == 1.75f, "invalid stick layout");
+            unsigned n = ol->size;
+            CHECK(n >= 4 && ol->descs[n-3].type == OVERLAY_TYPE_ANALOG_LEFT
+                  && ol->descs[n-1].type == OVERLAY_TYPE_ANALOG_RIGHT
+                  && (ol->descs[n-3].flags & OVERLAY_DESC_MOVABLE)
+                  && (ol->descs[n-1].flags & OVERLAY_DESC_MOVABLE)
+                  && ol->descs[n-3].reach_right == 1.75f
+                  && ol->descs[n-1].reach_up == 1.75f, "invalid stick layout");
          }
       for (i = 0; i < data->image_count; i++)
       {
@@ -1080,6 +1083,11 @@ static void lane_preferred_gamepad(void)
       { "Sega - Dreamcast.lpl", "Sega - Dreamcast|Sega - Naomi", "chd", "builtin:dreamcast" },
       { NULL, "Sega - Saturn", "chd", "builtin:saturn" },
       { NULL, "Sony - PlayStation Portable", "iso", "builtin:psp" },
+      { NULL, "Nintendo - GameCube|Nintendo - Wii", "gcm", "builtin:gamecube" },
+      { NULL, "Nintendo - GameCube|Nintendo - Wii", "iso", OVERLAY_V2_BUILTIN_PATH },
+      { "Nintendo - GameCube.lpl", "Nintendo - GameCube|Nintendo - Wii", "rvz", "builtin:gamecube" },
+      { NULL, "Nintendo - Nintendo DS|Nintendo - Nintendo DS (Download Play)|Nintendo - Nintendo DSi|Nintendo - Nintendo DSi Decrypted|Nintendo - Nintendo DSi (Digital)", "zip", "builtin:ds" },
+      { NULL, "Nintendo - Nintendo 3DS", "3ds", "builtin:3ds" },
       { NULL, NULL, NULL, OVERLAY_V2_BUILTIN_PATH }
    };
    unsigned i;
@@ -1200,7 +1208,7 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40};
       unsigned pad;
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
       {
