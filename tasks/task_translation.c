@@ -1427,7 +1427,7 @@ static char *translation_request_body(uint8_t *storage, size_t capacity,
       ", \"up\": 0, \"down\": 0, \"left\": 0, \"right\": 0"
       ", \"a\": 0, \"x\": 0, \"l\": 0, \"r\": 0"
       ", \"l2\": 0, \"r2\": 0, \"l3\": 0, \"r3\": 0 } }";
-   const char *parts[2] = { system_id, label };
+   const char *parts[2];
    size_t encoded, total, raw[2], escaped[2];
    unsigned i;
    unsigned flags = ((unsigned)held << 1) | (paused ? 1u : 0u);
@@ -1442,6 +1442,8 @@ static char *translation_request_body(uint8_t *storage, size_t capacity,
    {
       if (total >= INT_MAX - sizeof(label_key) - 3)
          goto error;
+      parts[0] = system_id;
+      parts[1] = label;
       total += sizeof(label_key) - 1 + 4; /* quotes and "__" */
       for (i = 0; i < 2; i++)
       {
