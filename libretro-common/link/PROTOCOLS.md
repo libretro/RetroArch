@@ -24,7 +24,7 @@ gives its own. Repositories named RetroXR/... are on github.com, branch
 | `jag-uart` | Jaguar UART | 1000000000 | RetroXR/virtualjaguar-libretro `src/jerry/jlink_linkbus.c` |
 | `lynx-comlynx` | Lynx ComLynx | 16000000 | RetroXR/beetle-lynx-libretro `mednafen/lynx/link.cpp` |
 | `ngp-sio` | Neo Geo Pocket serial port | 6144000 | RetroXR/beetle-ngp-libretro `mednafen/ngp/link.c` |
-| `ps2-ilink-1394` | PlayStation 2 i.LINK | 36864000 | RetroXR/ps2 `pcsx2/FW.cpp` |
+| `ps2-ilink-1394` | PlayStation 2 i.LINK | 36864000 | RetroXR/ps2 `pcsx2/FW.cpp`; libretro/parallel-ps2 `pcsx2/FireWire/fw_cable.c`, below |
 | `psp-adhoc` | PlayStation Portable wireless LAN in ad hoc mode | 60000000 | libretro-fork/parallel-psp `libretro/libretro_link.c` and `Core/HLE/adhoc_link.c`, below |
 | `psx-sio` | PlayStation serial port | 33868800 | RetroXR/pcsx_rearmed `frontend/sio1_netlink.c` |
 | `quake-dgram` | Quake's network datagrams between consoles running the game, in place of a LAN | The console's frame rate | TyrQuake `common/net_link.c`, below |
@@ -184,6 +184,40 @@ The one message, LEVEL, is 8 bytes, sent to every peer when the sender's LED
 Every edge of a burst is stamped the same number of ticks after it happened,
 and never before the sender's promise, so flashes keep their length. A port's
 receiver sees light while its peer's LED is on.
+
+## ps2-ilink-1394
+
+Defined by RetroXR's PCSX2 (RetroXR/ps2, `pcsx2/FW.cpp`) and spoken by
+ParaLLEl PS2 (libretro/parallel-ps2, `pcsx2/FireWire/fw_cable.c`). A bus
+joins up to 63 consoles. A tick is a cycle of the IOP, 36864000 Hz. A
+console's index on the bus is its physical ID, and the highest is the root.
+
+A message is a whole number of 32-bit words, little-endian, and goes to
+every peer (`RETRO_LINK_BROADCAST`). The first word is its kind; one of
+another kind, or shorter than its kind needs, is ignored.
+
+| Kind | | Words after the kind |
+| --- | --- | --- |
+| 1 | The sender's link layer | Flags: bit 0, its link is on; bit 1, its PHT1 takes block writes. Then 1 if it has not heard every other console yet, 0 if it has |
+| 2 | A bus reset | None. Every node, the sender too, goes into reset at the landing tick |
+| 3 | A packet | The speed, 0 to 2 for S100 to S400; the number of quadlets; the quadlets |
+
+A packet is in wire form with its CRCs left out: the destination's ID is in
+the upper half of the first quadlet and the source's in that of the second.
+It is sent with at most 516 quadlets, a block of 2048 bytes and its header;
+RetroXR's core takes at most 160. A node ignores one whose physical ID in
+the destination is neither its own nor 63.
+
+No ack crosses the link. The sender knows it: a packet to an ID nobody
+holds is missed; a response is complete; a block write is complete if the
+receiver's flags say its PHT1 takes them, and pending if not; any other
+request is pending. A write acked complete gets no response packet, and a
+receiver with no room for it takes it once it has.
+
+A console sends its flags when they change, in answer to a message of kind
+1 that asks or is the first it has from that peer, and after each advance
+until it has heard every peer. A change in the bus's membership resets the
+bus at each console, with no message.
 
 ## psp-adhoc
 
