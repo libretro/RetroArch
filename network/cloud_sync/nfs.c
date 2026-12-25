@@ -509,8 +509,9 @@ static bool nfs_read(const char *path, const char *file,
    return true;
 }
 
+/* *@opened says whether the file could be made */
 static bool nfs_write_file(struct rnfs_ctx *ctx, uint8_t *buf, size_t len,
-      const char *path, RFILE *local, MD5_CTX *md5)
+      const char *path, RFILE *local, MD5_CTX *md5, bool *opened)
 {
    struct rnfs_file *remote;
    int64_t           count = 0;
@@ -518,7 +519,12 @@ static bool nfs_write_file(struct rnfs_ctx *ctx, uint8_t *buf, size_t len,
 
    if (!(remote = rnfs_open(ctx, path,
                RNFS_O_WRONLY | RNFS_O_CREAT | RNFS_O_TRUNC)))
+   {
+      *opened = false;
       return false;
+   }
+   *opened = true;
+   MD5_Init(md5);
    if (filestream_seek(local, 0, RETRO_VFS_SEEK_POSITION_START) != 0)
       ok = false;
    while (ok && (count = filestream_read(local, buf, len)) > 0)
@@ -560,6 +566,8 @@ static bool nfs_update(const char *path, RFILE *rfile,
    struct rnfs_ctx    *ctx      = nfs_st.ctx;
    bool                backed_up = false;
    bool                absent    = false;
+   bool                opened;
+   bool                ok;
    int                 linked    = 0;
    bool                known     = version && version->known;
    bool                keep_old  = !nfs_set.destructive
@@ -576,13 +584,6 @@ static bool nfs_update(const char *path, RFILE *rfile,
       cb(user_data, path, false, rfile);
       return true;
    }
-   if (!nfs_sync_parent_dir(ctx, s->remote, s->dir, sizeof(s->dir)))
-   {
-      RARCH_ERR(NFSPFX "No directory for '%s': %s\n",
-            s->remote, rnfs_get_error(ctx));
-      cb(user_data, path, false, rfile);
-      return true;
-   }
    /* One that could not be removed: once more, while it is still noted.
     * It is not written over: it can be a save's other name. */
    if (s->upload.left)
@@ -596,8 +597,13 @@ static bool nfs_update(const char *path, RFILE *rfile,
    }
    cloud_sync_tmp_note(&s->upload, nfs_set.note, s->tmp);
 
-   MD5_Init(&md5);
-   if (!nfs_write_file(ctx, s->io, sizeof(s->io), s->tmp, rfile, &md5))
+   ok = nfs_write_file(ctx, s->io, sizeof(s->io), s->tmp, rfile, &md5, &opened);
+   /* Its directory is there more often than not, and is not asked for
+    * before */
+   if (!ok && !opened && rnfs_get_status(ctx) == RNFS_STATUS_NOENT)
+      ok = nfs_sync_parent_dir(ctx, s->remote, s->dir, sizeof(s->dir))
+         && nfs_write_file(ctx, s->io, sizeof(s->io), s->tmp, rfile, &md5, &opened);
+   if (!ok)
    {
       RARCH_ERR(NFSPFX "Write '%s' failed: %s\n",
             s->tmp, rnfs_get_error(ctx));

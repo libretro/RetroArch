@@ -140,6 +140,27 @@ int64_t rsmb_write(struct rsmb_ctx *c, struct rsmb_file *f, const void *buf, siz
 int64_t rsmb_seek(struct rsmb_ctx *c, struct rsmb_file *f, int64_t off, int whence);
 int64_t rsmb_tell(const struct rsmb_file *f);
 int rsmb_close(struct rsmb_ctx *c, struct rsmb_file *f);
+/* And says what the file is then, for no request more: 0, or 1 when it is
+ * closed and the server did not say. */
+int rsmb_close_stat(struct rsmb_ctx *c, struct rsmb_file *f,
+      struct rsmb_stat *st);
+/**
+ * rsmb_put_begin:
+ * @path    : the file, made or replaced
+ * @len     : its size, up to RSMB_PUT_MAX
+ *
+ * Writes a whole file with one message. Returns where its content is to
+ * go, @len octets of the message itself, for the caller to fill before
+ * rsmb_put_end() sends it: nothing else may be asked of @c between the
+ * two. It may be left at that, too. NULL when the file is too large.
+ *
+ * rsmb_put_end() returns 0 with @st what the file is then; 1 when the
+ * server did not say; -ENOENT when there is no directory for it; -ENOSYS
+ * when it is to be written with rsmb_open() and the others; or -1.
+ **/
+#define RSMB_PUT_MAX (64 * 1024)
+uint8_t *rsmb_put_begin(struct rsmb_ctx *c, const char *path, size_t len);
+int rsmb_put_end(struct rsmb_ctx *c, struct rsmb_stat *st);
 /* Sets the end of file. */
 int rsmb_ftruncate(struct rsmb_ctx *c, struct rsmb_file *f, uint64_t size);
 /* Per-request I/O limits negotiated with the server. */

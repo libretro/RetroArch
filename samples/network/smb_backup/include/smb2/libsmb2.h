@@ -35,6 +35,10 @@ int smb2_rename(struct smb2_context *smb2, const char *oldpath, const char *newp
 #define SMB2_HAVE_RENAME_OVER
 int smb2_rename_over(struct smb2_context *smb2, const char *oldpath, const char *newpath);
 int smb2_copy(struct smb2_context *smb2, const char *from, const char *to);
+#define SMB2_HAVE_PUT
+int smb2_close_stat(struct smb2_context *smb2, struct smb2fh *fh, struct smb2_stat_64 *st);
+uint8_t *smb2_put_begin(struct smb2_context *smb2, const char *path, size_t len);
+int smb2_put_end(struct smb2_context *smb2, struct smb2_stat_64 *st);
 int smb2_unlink(struct smb2_context *smb2, const char *path);
 int smb2_mkdir(struct smb2_context *smb2, const char *path);
 

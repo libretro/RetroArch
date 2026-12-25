@@ -348,7 +348,7 @@ static const char *script_sent(struct script *s)
          unsigned cmd = smb_get16(h + 12);
          char     one[2];
          one[0] = cmd == SMB2_CREATE ? 'o' : cmd == SMB2_CLOSE ? 'c'
-                : cmd == SMB2_SET_INFO ? 's' : cmd == SMB2_IOCTL ? 'i' : '?';
+                : cmd == SMB2_WRITE ? 'w' : cmd == SMB2_SET_INFO ? 's' : cmd == SMB2_IOCTL ? 'i' : '?';
          one[1] = '\0';
          strlcat(text, one, sizeof(text));
          if (smb_get64(h + 24) != s->mid++)
@@ -505,6 +505,47 @@ static void test_chains(void)
    CHECK(rsmb_stat(s.c, "a", &st) == -1, "and names no file to close");
    SENT(&s, "[oc]");
    script_close(&s);
+
+   /* a file in one message */
+   for (i = 0; i < 7; i++)
+   {
+      static const int rcs[] = { 0, 1, 1, -ENOENT, -ENOSYS, -1, -1 };
+      uint8_t *h, *to;
+      script_open(&s, 10);
+      s.c->max_write = 65536;
+      s.c->chains    = 1;
+      to = rsmb_put_begin(s.c, "d/a", 5);
+      memcpy(to, "hello", 5);
+      if (i == 3)
+         for (h = NULL; !h || s.n < 200; )
+            h = script_reply(&s, SMB2_CREATE, 7 + (s.n > 0) + (s.n > 80), STATUS_OBJECT_PATH_NOT_FOUND, 9);
+      else
+      {
+         script_reply(&s, SMB2_CREATE, 7, 0, 88);
+         h = script_reply(&s, SMB2_WRITE, 8, i == 5 ? invalid : 0, 16);
+         smb_put32(h + 64 + 4, i == 4 ? 3 : 5);
+         h = script_reply(&s, SMB2_CLOSE, 9, i == 6 ? invalid : 0, i == 2 ? 24 : 60);
+         if (i == 0 || i == 2 || i == 4)
+            h[64 + 2] = 1;
+         if (i != 2)
+         {
+            smb_put64(h + 64 + 24, (uint64_t)11644473600u * 10000000u + 70000001u);
+            smb_put64(h + 64 + 48, 5);
+         }
+      }
+      script_send(&s);
+      if (i == 6)
+      {
+         script_reply(&s, SMB2_CLOSE, 10, invalid, 9);
+         script_send(&s);
+      }
+      memset(&st, 0, sizeof(st));
+      CHECK(rsmb_put_end(s.c, &st) == rcs[i], "a put comes to what it is told");
+      if (!i)
+         CHECK(st.size == 5 && st.mtime == 7 && st.mtime_nsec == 100, "and says what the file is");
+      SENT(&s, i == 6 ? "[owc]c" : "[owc]");
+      script_close(&s);
+   }
 
    /* what a copy is told that is not so */
    for (i = 0; i < 5; i++)

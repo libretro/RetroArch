@@ -157,6 +157,28 @@ struct rsmb_dir
    uint8_t   done;
 };
 
+/* Requests on one file that go out as one message (a compound of related
+ * operations), for one round trip: the first is a CREATE, or names the
+ * file, and the ones after it take RSMB_RELATED for its id. */
+#define RSMB_CHAIN 3
+
+struct rsmb_op
+{
+   uint8_t *out;                /* the reply's body, up to @cap of it */
+   size_t   cap;
+   size_t   len;                /* how much there is in @out */
+   size_t   at;                 /* the message in c->tx, after the slot */
+   size_t   body;               /* its body's octets */
+   uint32_t status;
+   unsigned fid_at;             /* the file's id in the body; 0 in a CREATE */
+};
+
+struct rsmb_chain
+{
+   struct rsmb_op op[RSMB_CHAIN];
+   unsigned       n;
+};
+
 struct rsmb_ctx
 {
    /* files open on this context: freed with it, as libsmb2 frees a
@@ -179,6 +201,12 @@ struct rsmb_ctx
    uint32_t io_size;            /* largest single read or write */
    size_t   buf_size;           /* rx and tx capacity */
    int      credits;            /* granted by the server, unspent */
+   /* rsmb_put_begin()'s, for rsmb_put_end() */
+   struct rsmb_chain put;
+   size_t   put_len;
+   uint8_t  put_created[88];
+   uint8_t  put_written[16];
+   uint8_t  put_closed[60];
    int      chains;             /* 1: it has carried one out; -1: it does not */
    unsigned charge;             /* CreditCharge of the next message */
    uint32_t status;
@@ -1003,28 +1031,6 @@ static int rsmb_call(struct rsmb_ctx *c, size_t body_len,
 }
 
 /* ---- chains ------------------------------------------------------- */
-
-/* Requests on one file that go out as one message (a compound of related
- * operations), for one round trip: the first is a CREATE, or names the
- * file, and the ones after it take RSMB_RELATED for its id. */
-#define RSMB_CHAIN 3
-
-struct rsmb_op
-{
-   uint8_t *out;                /* the reply's body, up to @cap of it */
-   size_t   cap;
-   size_t   len;                /* how much there is in @out */
-   size_t   at;                 /* the message in c->tx, after the slot */
-   size_t   body;               /* its body's octets */
-   uint32_t status;
-   unsigned fid_at;             /* the file's id in the body; 0 in a CREATE */
-};
-
-struct rsmb_chain
-{
-   struct rsmb_op op[RSMB_CHAIN];
-   unsigned       n;
-};
 
 static const uint8_t RSMB_RELATED[16] = {
    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -2211,10 +2217,26 @@ static void rsmb_chain_create(struct rsmb_ctx *c, struct rsmb_chain *ch,
    ch->op[0].body = rsmb_put_create(b, path, access, disposition, options);
 }
 
-static void rsmb_chain_close(struct rsmb_ctx *c, struct rsmb_chain *ch)
+/* With @reply (60 octets), the file's attributes are asked for as well */
+static void rsmb_chain_close(struct rsmb_ctx *c, struct rsmb_chain *ch,
+      uint8_t *reply)
 {
-   uint8_t *b            = rsmb_chain_add(c, ch, SMB2_CLOSE, 8, NULL, 0);
+   uint8_t *b            = rsmb_chain_add(c, ch, SMB2_CLOSE, 8, reply,
+         reply ? 60 : 0);
    ch->op[ch->n - 1].body = rsmb_put_close(b, RSMB_RELATED);
+   if (reply)
+      b[2] = 1;                              /* POSTQUERY_ATTRIB */
+}
+
+/* The attributes in @len octets of a CLOSE's reply; 1 when it has none */
+static int rsmb_closed_stat(struct rsmb_stat *st, const uint8_t *r, size_t len)
+{
+   if (len < 60 || !(r[2] & 1) || !smb_get64(r + 24))
+      return 1;
+   rsmb_filetime(st, smb_get64(r + 24));     /* LastWriteTime */
+   st->size   = smb_get64(r + 48);
+   st->is_dir = (smb_get32(r + 56) & SMB2_FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+   return 0;
 }
 
 /* Opens @path and closes it: for what the reply says (@reply, 88 octets),
@@ -2225,7 +2247,7 @@ static int rsmb_touch(struct rsmb_ctx *c, const char *path, uint32_t access,
    struct rsmb_chain ch;
    int               ret;
    rsmb_chain_create(c, &ch, path, access, disposition, options, reply);
-   rsmb_chain_close(c, &ch);
+   rsmb_chain_close(c, &ch, NULL);
    if (rsmb_chain_run(c, &ch) != 0)
       return -1;
    if ((ret = rsmb_created(c, ch.op[0].status, ch.op[0].len)) != 0)
@@ -2523,10 +2545,23 @@ static void rsmb_file_unlink(struct rsmb_ctx *c, struct rsmb_file *f)
 
 int rsmb_close(struct rsmb_ctx *c, struct rsmb_file *f)
 {
-   int r;
+   return rsmb_close_stat(c, f, NULL);
+}
+
+int rsmb_close_stat(struct rsmb_ctx *c, struct rsmb_file *f,
+      struct rsmb_stat *st)
+{
+   uint8_t *b, *reply;
+   size_t   rlen;
+   int      r = -1;
    if (!f)
       return -1;
-   r = rsmb_close_fid(c, f->fid);
+   b = rsmb_begin(c, SMB2_CLOSE);
+   rsmb_put_close(b, f->fid);
+   if (st)
+      b[2] = 1;                              /* POSTQUERY_ATTRIB */
+   if (rsmb_call(c, 24, &reply, &rlen, 0) == 0 && c->status == STATUS_SUCCESS)
+      r = st ? rsmb_closed_stat(st, reply, rlen) : 0;
    rsmb_file_unlink(c, f);
    free(f->ra);
    free(f);
@@ -2581,6 +2616,64 @@ int rsmb_stat(struct rsmb_ctx *c, const char *path, struct rsmb_stat *st)
    st->is_dir = (smb_get32(r + 56) & SMB2_FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
    rsmb_filetime(st, smb_get64(r + 32));                  /* LastWriteTime */
    return 0;
+}
+
+/* A small file in one message: CREATE, WRITE, CLOSE */
+uint8_t *rsmb_put_begin(struct rsmb_ctx *c, const char *path, size_t len)
+{
+   struct rsmb_chain *ch = &c->put;
+   uint8_t           *b  = NULL;
+   if (len > RSMB_PUT_MAX || len > c->max_write)
+      return NULL;
+   c->put_len = len;
+   rsmb_chain_create(c, ch, path, SMB2_FILE_READ_ATTRIBUTES | SMB2_SYNCHRONIZE
+         | SMB2_FILE_WRITE_DATA | SMB2_FILE_APPEND_DATA
+         | SMB2_FILE_WRITE_ATTRIBUTES, SMB2_FILE_OVERWRITE_IF,
+         SMB2_FILE_NON_DIRECTORY_FILE, c->put_created);
+   if (len)
+   {
+      b = rsmb_chain_add(c, ch, SMB2_WRITE, 16, c->put_written,
+            sizeof(c->put_written));
+      memset(b, 0, 48);
+      smb_put16(b, 49);
+      smb_put16(b + 2, SMB2_HDR_SIZE + 48);
+      smb_put32(b + 4, (uint32_t)len);
+      memcpy(b + 16, RSMB_RELATED, 16);
+      ch->op[1].body = 48 + len;
+   }
+   rsmb_chain_close(c, ch, c->put_closed);
+   /* with nothing to put there, somewhere all the same */
+   return b ? b + 48 : c->put_written;
+}
+
+int rsmb_put_end(struct rsmb_ctx *c, struct rsmb_stat *st)
+{
+   struct rsmb_chain *ch   = &c->put;
+   struct rsmb_op    *last = &ch->op[ch->n - 1];
+   int                ret  = rsmb_chain_run(c, ch);
+   if (ret != 0)
+      return ret < 0 ? -1 : -ENOSYS;
+   if ((ret = rsmb_created(c, ch->op[0].status, ch->op[0].len)) != 0)
+      return ret;
+   if (c->put_len)
+   {
+      c->status = ch->op[1].status;
+      if (c->status != STATUS_SUCCESS || ch->op[1].len < 16)
+      {
+         rsmb_err(c, "write failed");
+         return -1;
+      }
+      /* it takes less at a time */
+      if (smb_get32(c->put_written + 4) != c->put_len)
+         return -ENOSYS;
+   }
+   c->status = last->status;
+   if (c->status != STATUS_SUCCESS)
+   {
+      rsmb_err(c, "close failed");
+      return -1;
+   }
+   return rsmb_closed_stat(st, c->put_closed, last->len);
 }
 
 int rsmb_unlink(struct rsmb_ctx *c, const char *path)
@@ -2644,7 +2737,7 @@ int rsmb_rename(struct rsmb_ctx *c, const char *from, const char *to,
       smb_put32(b + 48, (uint32_t)nlen);
       ch.op[1].body = rsmb_put_set_info(b, RSMB_RELATED,
             10 /* FileRenameInformation */, 20 + nlen);
-      rsmb_chain_close(c, &ch);
+      rsmb_chain_close(c, &ch, NULL);
    } while ((ret = rsmb_chain_run(c, &ch)) > 0);
    if (ret != 0)
       return -1;
@@ -2807,7 +2900,7 @@ int rsmb_copy(struct rsmb_ctx *c, const char *from, const char *to)
       rsmb_chain_set_info(c, &ch, dst + 64, 4, info, sizeof(info));
       info[0] = 0;
       rsmb_chain_set_info(c, &ch, RSMB_RELATED, 13, info, 1);
-      rsmb_chain_close(c, &ch);
+      rsmb_chain_close(c, &ch, NULL);
       if (rsmb_chain_run(c, &ch) != 0)
          return -1;
       if (ch.op[2].status != STATUS_SUCCESS && rsmb_close_fid(c, dst + 64) != 0)

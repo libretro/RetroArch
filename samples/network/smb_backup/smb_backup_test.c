@@ -367,6 +367,7 @@ static void on_read(void *user_data, const char *path, bool success,
 static void test_cut_off_between_renames(void)
 {
    done_t done;
+   int    i;
 
    /* the old file set aside, the new one not yet in place */
    fresh_share("");
@@ -380,9 +381,22 @@ static void test_cut_off_between_renames(void)
    fresh_share("");
    fake_smb_put("saves/a.srm.rareplaced", "OLD-SAVE-DATA");
    upload("saves/a.srm", "NEW", true, &done);
-   CHECK(done.success && fake_smb_is("saves/a.srm", "NEW")
-         && !fake_smb_find("saves/a.srm.rareplaced"),
-         "the next upload must clear away the file set aside");
+   CHECK(done.success && fake_smb_is("saves/a.srm", "NEW"), "the next upload is in its place");
+   for (i = 0; i < 2; i++)
+   {
+      config_get_ptr()->bools.cloud_sync_destructive = i == 0;
+      smb_sync_capture();
+      memset(&done, 0, sizeof(done));
+      smb_free("saves/a.srm", NULL, on_done, &done);
+      CHECK(done.success && !fake_smb_find("saves/a.srm.rareplaced"),
+            "a delete must clear away the file set aside, too");
+      memset(&done, 0, sizeof(done));
+      remove(tmp);
+      smb_read("saves/a.srm", tmp, NULL, on_read, &done);
+      CHECK(done.success && !strcmp(got, "(no file)"), "or it would come back, got \"%s\"", got);
+      fake_smb_put("saves/a.srm.rareplaced", "OLD-SAVE-DATA");
+      fake_smb_put("saves/a.srm", "NEW");
+   }
 
    fresh_share("");
    fake_smb_put("saves/a.srm.rareplaced", "OLD-SAVE-DATA");
@@ -875,7 +889,10 @@ static void test_one_step(void)
    fake_smb_put("saves/a.srm.rareplaced", "OLDER");
    upload("saves/a.srm", "NEW", true, &done);
    CHECK(done.success && fake_smb_is("saves/a.srm", "NEW")
-         && !fake_smb_find("saves/a.srm.rareplaced") && no_temp_files(), "replaced");
+         && no_temp_files(), "replaced");
+   CHECK(!fake_smb_no_over || !fake_smb_find("saves/a.srm.rareplaced"), "nothing is left aside");
+   if (!fake_smb_no_over)
+      smb2_unlink(NULL, "saves/a.srm.rareplaced");
    CHECK(fake_smb.overs == !fake_smb_no_over && fake_smb.renames == (fake_smb_no_over ? 2u : 0u),
          "in %u step(s) and %u rename(s)", fake_smb.overs, fake_smb.renames);
    upload("saves/new.srm", "NEW", true, &done);
@@ -969,6 +986,77 @@ static void test_one_step(void)
    }
 }
 
+/* What an upload asks for, and what a small one is told */
+static void test_put(void)
+{
+   static const char big[] = "more than the message takes, in the fake: 64 octets, and so this one goes in pieces";
+   cloud_sync_version_t v;
+   done_t               done;
+   unsigned             i;
+
+   fresh_share("");
+   memset(&v, 0, sizeof(v));
+   upload_version = &v;
+   upload("saves/a/one.srm", "one", true, &done);
+   CHECK(done.success && fake_smb_is("saves/a/one.srm", "one"), "a directory that is not there is made");
+   CHECK(fake_smb.mkdirs == 2, "in %u step(s)", fake_smb.mkdirs);
+   fake_smb.stats = 0;
+   for (i = 0; i < 4; i++)
+   {
+      const char *text = i == 1 ? "" : i == 2 ? big : "two";
+      fake_smb.puts    = 0;
+      fake_smb.stats   = 0;
+      memset(&v, 0, sizeof(v));
+      upload("saves/a/two.srm", text, true, &done);
+      CHECK(done.success && fake_smb_is("saves/a/two.srm", text) && no_temp_files(), "upload %u", i);
+      CHECK(v.known && !strncmp(v.etag, v.md5, 32), "its version");
+      CHECK(fake_smb.puts == (i != 2 && !fake_smb_no_put), "%u in one message", fake_smb.puts);
+      CHECK(fake_smb.stats == (fake_smb_no_put ? 2u : 1u), "upload %u: %u looks", i, fake_smb.stats);
+      /* it is the version that a look finds */
+      CHECK(smb_free("saves/a/two.srm", &v, on_done, &done) && done.success && !v.refused, "the version is that of the file");
+   }
+   CHECK(fake_smb.mkdirs == 2, "and not asked for again, %u", fake_smb.mkdirs);
+   CHECK(!fake_smb.truncates, "nor is a new file cut");
+   upload_version = NULL;
+
+   if (!fake_smb_no_put)
+   {
+      static const int says[] = { 1, -ENOSYS, -1, -ENOENT };
+      for (i = 0; i < 4; i++)
+      {
+         fresh_share("");
+         fake_smb_add_dir("saves");
+         memset(&v, 0, sizeof(v));
+         upload_version    = &v;
+         fake_smb.put_says = says[i];
+         upload("saves/a.srm", "text", true, &done);
+         upload_version    = NULL;
+         CHECK(done.calls == 1 && done.success == (says[i] != -1) && no_temp_files(), "told %d", says[i]);
+         CHECK(says[i] == -1 ? !fake_smb_find("saves/a.srm")
+               : fake_smb_is("saves/a.srm", "text") && !strcmp(v.md5, "1cb251ec0d568de6a929b520c4aed8d1"),
+               "told %d: \"%s\"", says[i], v.md5);
+      }
+   }
+
+   /* no directory to be had */
+   fresh_share("");
+   fake_smb_put("saves", "a file");
+   upload("saves/a.srm", "text", true, &done);
+   CHECK(done.calls == 1 && !done.success && no_temp_files(), "no directory, no upload");
+
+   /* one that could not be removed is written over, all of it */
+   fresh_share("");
+   fake_smb_add_dir("saves");
+   fake_smb.fail_unlink_tmp = true;
+   fake_smb.fail_stat_of    = "saves/a.srm";
+   upload("saves/a.srm", "a longer one", true, &done);
+   CHECK(!done.success && !no_temp_files(), "it is left");
+   fake_smb.fail_stat_of    = NULL;
+   upload("saves/a.srm", "short", true, &done);
+   CHECK(done.success && fake_smb_is("saves/a.srm", "short") && no_temp_files(), "and used again");
+   CHECK(fake_smb.truncates == (fake_smb_no_put ? 1u : 0u), "cut where it is opened");
+}
+
 /* An upload is hashed as it goes */
 static void test_upload_hashed(void)
 {
@@ -1032,10 +1120,11 @@ int main(void)
    strlcpy(config_get_ptr()->paths.directory_core_assets, note_dir,
          sizeof(config_get_ptr()->paths.directory_core_assets));
 
-   for (i = 0; i < 4; i++)
+   for (i = 0; i < 8; i++)
    {
       fake_smb_no_over = (i & 1) != 0;
       fake_smb_no_copy = (i & 2) != 0;
+      fake_smb_no_put  = (i & 4) != 0;
       test_keeps_old_copy();
       test_no_backup_cases();
       test_failed_write_keeps_old(false);
@@ -1053,6 +1142,7 @@ int main(void)
       test_upload_hashed();
       test_versions();
       test_one_step();
+      test_put();
       test_own_upload_file();
    }
 

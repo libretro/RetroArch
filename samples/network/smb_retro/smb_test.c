@@ -96,6 +96,43 @@ int main(int argc, char **argv)
    CHECK(rsmb_rename(c, "rsmb_ren_b", "rsmb_ren_a", 1) == -ENOENT, "rename a missing file");
    CHECK(rsmb_unlink(c, "rsmb_ren_a") == 0, "remove the renamed");
 
+   /* a file in one message, and what it is then: as a look says it is */
+   {
+      static const size_t sizes[] = { 0, 1, 8192, RSMB_PUT_MAX };
+      uint8_t *data = (uint8_t*)malloc(RSMB_PUT_MAX);
+      size_t   n;
+      CHECK(data, "memory");
+      for (i = 0; i < 4; i++)
+      {
+         struct rsmb_stat put;
+         uint8_t *to = rsmb_put_begin(c, "rsmb_put", sizes[i]);
+         int      rc;
+         CHECK(to, "a small file goes in one message");
+         for (n = 0; n < sizes[i]; n++)
+            to[n] = (uint8_t)(n * 7 + i);
+         rc = rsmb_put_end(c, &put);
+         CHECK(rc == 0 && put.size == sizes[i] && !put.is_dir, "written");
+         CHECK(rsmb_stat(c, "rsmb_put", &st) == 0 && st.size == sizes[i]
+               && st.mtime == put.mtime && st.mtime_nsec == put.mtime_nsec, "as it is found to be");
+         f = rsmb_open(c, "rsmb_put", RSMB_O_RDONLY);
+         CHECK(f && (!sizes[i] || rsmb_read(c, f, data, sizes[i]) == (int64_t)sizes[i])
+               && rsmb_close(c, f) == 0, "read back");
+         for (n = 0; n < sizes[i]; n++)
+            CHECK(data[n] == (uint8_t)(n * 7 + i), "its content");
+         /* and in pieces */
+         f = rsmb_open(c, "rsmb_put", RSMB_O_WRONLY | RSMB_O_CREAT | RSMB_O_TRUNC);
+         CHECK(f && (!sizes[i] || rsmb_write(c, f, data, sizes[i]) == (int64_t)sizes[i]), "written in pieces");
+         CHECK(rsmb_close_stat(c, f, &put) == 0 && put.size == sizes[i], "closed, and what it is");
+         CHECK(rsmb_stat(c, "rsmb_put", &st) == 0
+               && st.mtime == put.mtime && st.mtime_nsec == put.mtime_nsec, "as it is found to be");
+      }
+      free(data);
+      CHECK(!rsmb_put_begin(c, "rsmb_put", RSMB_PUT_MAX + 1), "a large one does not");
+      CHECK(rsmb_put_begin(c, "no_such_dir/rsmb_put", 1) && rsmb_put_end(c, &st) == -ENOENT, "no directory");
+      CHECK(rsmb_put_begin(c, "rsmb_put", 5) != NULL, "one that is not sent");
+      CHECK(rsmb_unlink(c, "rsmb_put") == 0, "leaves nothing behind");
+   }
+
    /* a copy made by the server: of nothing, of a little, and of more than
     * one request takes */
    {

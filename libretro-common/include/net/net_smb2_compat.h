@@ -199,6 +199,13 @@ static INLINE int smb2_ftruncate(struct smb2_context *ctx, struct smb2fh *fh, ui
 }
 static INLINE uint32_t smb2_get_max_read_size(struct smb2_context *ctx)  { return rsmb_max_read(SMB2_CTX(ctx)); }
 static INLINE uint32_t smb2_get_max_write_size(struct smb2_context *ctx) { return rsmb_max_write(SMB2_CTX(ctx)); }
+static INLINE void smb2_compat_stat(struct smb2_stat_64 *st, const struct rsmb_stat *rs)
+{
+   st->smb2_type  = rs->is_dir ? SMB2_TYPE_DIRECTORY : SMB2_TYPE_FILE;
+   st->smb2_size  = rs->size;
+   st->smb2_mtime = rs->mtime;
+   st->smb2_mtime_nsec = rs->mtime_nsec;
+}
 static INLINE int smb2_stat(struct smb2_context *ctx, const char *path, struct smb2_stat_64 *st)
 {
    struct rsmb_stat rs;
@@ -206,11 +213,27 @@ static INLINE int smb2_stat(struct smb2_context *ctx, const char *path, struct s
    /* any failure negative, as callers test: no path leaves @st unset */
    if (rc != 0)
       return rc < 0 ? rc : -1;
-   st->smb2_type  = rs.is_dir ? SMB2_TYPE_DIRECTORY : SMB2_TYPE_FILE;
-   st->smb2_size  = rs.size;
-   st->smb2_mtime = rs.mtime;
-   st->smb2_mtime_nsec = rs.mtime_nsec;
+   smb2_compat_stat(st, &rs);
    return 0;
+}
+/* Not of libsmb2: rsmb_close_stat(), rsmb_put_begin() and rsmb_put_end() */
+#define SMB2_HAVE_PUT
+static INLINE int smb2_close_stat(struct smb2_context *ctx, struct smb2fh *fh, struct smb2_stat_64 *st)
+{
+   struct rsmb_stat rs;
+   int rc = rsmb_close_stat(SMB2_CTX(ctx), SMB2_FH(fh), &rs);
+   if (rc == 0)
+      smb2_compat_stat(st, &rs);
+   return rc;
+}
+static INLINE uint8_t *smb2_put_begin(struct smb2_context *ctx, const char *path, size_t len) { return rsmb_put_begin(SMB2_CTX(ctx), path, len); }
+static INLINE int smb2_put_end(struct smb2_context *ctx, struct smb2_stat_64 *st)
+{
+   struct rsmb_stat rs;
+   int rc = rsmb_put_end(SMB2_CTX(ctx), &rs);
+   if (rc == 0)
+      smb2_compat_stat(st, &rs);
+   return rc;
 }
 static INLINE int smb2_unlink(struct smb2_context *ctx, const char *path)  { return rsmb_unlink(SMB2_CTX(ctx), path); }
 static INLINE int smb2_mkdir(struct smb2_context *ctx, const char *path)   { return rsmb_mkdir(SMB2_CTX(ctx), path); }

@@ -36,6 +36,11 @@ typedef struct
    unsigned overs;              /* files replaced by a rename */
    uint64_t find_mtime;         /* the test's */
    bool     fail_stat_after_copy;
+   unsigned puts;               /* files written in one message */
+   int      put_says;           /* what the next one says instead */
+   unsigned mkdirs;             /* asked for */
+   unsigned truncates;
+   unsigned stats;
    unsigned copies;             /* asked for */
    const char *race_copy;       /* a file written or, with race_gone, ... */
    bool     race_gone;          /* ... removed once there is a copy of it */
@@ -56,6 +61,8 @@ extern fake_smb_t fake_smb;
 extern bool fake_smb_no_over;
 /* Nor does the share make a copy, likewise */
 extern bool fake_smb_no_copy;
+/* Nor takes a file in one message, or says at its close what it is */
+extern bool fake_smb_no_put;
 
 struct smb2_context *fake_smb_ctx(void);
 void         fake_smb_reset(void);

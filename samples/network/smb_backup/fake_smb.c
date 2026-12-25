@@ -26,6 +26,20 @@ static struct smb2_context the_ctx;
 
 bool fake_smb_no_over;
 bool fake_smb_no_copy;
+bool fake_smb_no_put;
+
+/* Whether there is a directory for @path */
+static bool fake_parent_ok(const char *path)
+{
+   char         buf[512];
+   char        *slash;
+   fake_node_t *n;
+   snprintf(buf, sizeof(buf), "%s", path);
+   if (!(slash = strrchr(buf, '/')))
+      return true;
+   *slash = '\0';
+   return (n = fake_smb_find(buf)) && n->dir;
+}
 
 static void fake_look(void)
 {
@@ -120,6 +134,7 @@ int smb2_stat(struct smb2_context *smb2, const char *path,
 {
    fake_node_t *n = fake_smb_find(path);
    (void)smb2;
+   fake_smb.stats++;
    if (fake_smb.fail_stat_of && !strcmp(path, fake_smb.fail_stat_of))
       return -EIO;
    if (fake_smb.fail_stat_after_copy && fake_smb.copies)
@@ -137,6 +152,7 @@ int smb2_stat(struct smb2_context *smb2, const char *path,
 int smb2_mkdir(struct smb2_context *smb2, const char *path)
 {
    (void)smb2;
+   fake_smb.mkdirs++;
    if (fake_smb_find(path))
       return -EEXIST;
    return fake_smb_add(path, true) ? 0 : -ENOSPC;
@@ -150,7 +166,7 @@ struct smb2fh *smb2_open(struct smb2_context *smb2, const char *path, int flags)
 
    if (!n)
    {
-      if (!(flags & O_CREAT))
+      if (!(flags & O_CREAT) || !fake_parent_ok(path))
          return NULL;
       if (!(n = fake_smb_add(path, false)))
          return NULL;
@@ -184,6 +200,7 @@ int smb2_ftruncate(struct smb2_context *smb2, struct smb2fh *fh,
       uint64_t length)
 {
    (void)smb2;
+   fake_smb.truncates++;
    if (length < fh->node->len)
       fh->node->len = (size_t)length;
    if (fh->node->pos > fh->node->len)
@@ -202,7 +219,8 @@ int smb2_read(struct smb2_context *smb2, struct smb2fh *fh,
          ? (size_t)fake_smb.read_ends_at - n->pos : 0;
    if (count > left)
       count = (uint32_t)left;
-   memcpy(buf, n->data + n->pos, count);
+   if (count)
+      memcpy(buf, n->data + n->pos, count);
    n->pos += count;
    return (int)count;
 }
@@ -231,6 +249,65 @@ int smb2_write(struct smb2_context *smb2, struct smb2fh *fh,
    n->mtime          = fake_smb.clock += fake_smb.clock_step;
    fake_smb.written += count;
    return (int)count;
+}
+
+int smb2_close_stat(struct smb2_context *smb2, struct smb2fh *fh,
+      struct smb2_stat_64 *st)
+{
+   fake_node_t *n  = fh->node;
+   int          rc = smb2_close(smb2, fh);
+   if (rc < 0 || fake_smb_no_put)
+      return rc < 0 ? rc : 1;
+   st->smb2_type       = SMB2_TYPE_FILE;
+   st->smb2_size       = n->len;
+   st->smb2_mtime      = n->mtime / 1000000000u;
+   st->smb2_mtime_nsec = n->mtime % 1000000000u;
+   return 0;
+}
+
+static struct
+{
+   uint8_t data[64];
+   char    path[512];
+   size_t  len;
+} fake_putting;
+
+uint8_t *smb2_put_begin(struct smb2_context *smb2, const char *path, size_t len)
+{
+   (void)smb2;
+   if (fake_smb_no_put || len > sizeof(fake_putting.data))
+      return NULL;
+   snprintf(fake_putting.path, sizeof(fake_putting.path), "%s", path);
+   fake_putting.len = len;
+   return fake_putting.data;
+}
+
+int smb2_put_end(struct smb2_context *smb2, struct smb2_stat_64 *st)
+{
+   struct smb2fh *fh;
+   int            n = 0, says = fake_smb.put_says;
+   fake_smb.puts++;
+   fake_smb.put_says = 0;
+   if (!fake_parent_ok(fake_putting.path))
+      return -ENOENT;
+   if (says < 0)
+      return says;
+   if (!(fh = smb2_open(smb2, fake_putting.path, O_WRONLY | O_CREAT | O_TRUNC)))
+      return -EACCES;
+   if (fake_putting.len)
+      n = smb2_write(smb2, fh, fake_putting.data, (uint32_t)fake_putting.len);
+   if (n < 0 || (size_t)n != fake_putting.len)
+   {
+      smb2_close(smb2, fh);
+      return n < 0 ? -1 : -ENOSYS;
+   }
+   n = smb2_close_stat(smb2, fh, st);
+   if (n == 0 && says > 0)
+   {
+      memset(st, 0xff, sizeof(*st));
+      return says;
+   }
+   return n;
 }
 
 int smb2_unlink(struct smb2_context *smb2, const char *path)

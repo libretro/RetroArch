@@ -545,36 +545,71 @@ static int smb_make_backup(char *s, size_t len, const char *smb_path,
    return rc;
 }
 
-/* Write the @size bytes of @rfile to a new remote file at @smb_path,
- * through one buffer the size of a write. */
+/* Write the @size bytes of @rfile to a new remote file at @smb_path, and
+ * have what it is then in @sent. A small one goes in one message, read
+ * into it from the disk; others through one buffer the size of a write.
+ * *@opened says whether the file could be made; @tail that there may be
+ * one already. */
 static bool smb_write_file(const char *smb_path, RFILE *rfile,
-      uint64_t size, MD5_CTX *md5)
+      uint64_t size, MD5_CTX *md5, struct smb2_stat_64 *sent,
+      bool tail, bool *opened)
 {
    uint64_t       offset = 0;
    uint32_t       chunk  = smb2_get_max_write_size(smb_st.ctx);
    uint8_t       *buf    = NULL;
+   int            rc;
    struct smb2fh *fh;
+
+   *opened = true;
+   MD5_Init(md5);
+   if (filestream_seek(rfile, 0, SEEK_SET) < 0)
+      goto unread;
+#ifdef SMB2_HAVE_PUT
+   if (     size == (size_t)size
+         && (buf = smb2_put_begin(smb_st.ctx, smb_path, (size_t)size)))
+   {
+      if (filestream_read(rfile, buf, (int64_t)size) != (int64_t)size)
+         goto unread;
+      MD5_Update(md5, buf, (unsigned long)size);
+      buf = NULL;
+      switch (rc = smb2_put_end(smb_st.ctx, sent))
+      {
+         case 0:
+            return true;
+         case 1:
+            return smb2_stat(smb_st.ctx, smb_path, sent) >= 0;
+         case -ENOENT:
+            *opened = false;
+            return false;
+         case -ENOSYS:
+            break;
+         default:
+            RARCH_ERR(SMBPFX "Write error on '%s': %s\n",
+                  smb_path, smb2_get_error(smb_st.ctx));
+            return false;
+      }
+      /* not this server: as the large ones */
+      MD5_Init(md5);
+      if (filestream_seek(rfile, 0, SEEK_SET) < 0)
+         goto unread;
+   }
+#endif
 
    if ((uint64_t)chunk > size)
       chunk = (uint32_t)size;
-   if (     filestream_seek(rfile, 0, SEEK_SET) < 0
-         || (size && (!chunk || !(buf = (uint8_t *)malloc(chunk)))))
-   {
-      RARCH_ERR(SMBPFX "Could not read local file for '%s'\n", smb_path);
-      return false;
-   }
+   if (size && (!chunk || !(buf = (uint8_t *)malloc(chunk))))
+      goto unread;
 
    if (!(fh = smb2_open(smb_st.ctx, smb_path, O_WRONLY | O_CREAT | O_TRUNC)))
    {
       free(buf);
-      RARCH_ERR(SMBPFX "Failed to open '%s' for writing: %s\n",
-            smb_path, smb2_get_error(smb_st.ctx));
+      *opened = false;
       return false;
    }
 
-   /* O_TRUNC is not honoured by every server; the file is new anyway,
-    * but a stale one from an interrupted upload must not keep a tail. */
-   smb2_ftruncate(smb_st.ctx, fh, 0);
+   /* O_TRUNC is not honoured by every server */
+   if (tail)
+      smb2_ftruncate(smb_st.ctx, fh, 0);
 
    while (offset < size)
    {
@@ -610,13 +645,23 @@ static bool smb_write_file(const char *smb_path, RFILE *rfile,
       smb2_close(smb_st.ctx, fh);
       return false;
    }
-   if (smb2_close(smb_st.ctx, fh) < 0)
+#ifdef SMB2_HAVE_PUT
+   rc = smb2_close_stat(smb_st.ctx, fh, sent);
+#else
+   if ((rc = smb2_close(smb_st.ctx, fh)) >= 0)
+      rc = 1;
+#endif
+   if (rc < 0)
    {
       RARCH_ERR(SMBPFX "Could not finish '%s': %s\n",
             smb_path, smb2_get_error(smb_st.ctx));
       return false;
    }
-   return true;
+   return rc == 0 || smb2_stat(smb_st.ctx, smb_path, sent) >= 0;
+
+unread:
+   RARCH_ERR(SMBPFX "Could not read local file for '%s'\n", smb_path);
+   return false;
 }
 
 /* The upload goes to a temporary file first and is renamed into place
@@ -646,6 +691,9 @@ static bool smb_update(const char *path, RFILE *rfile,
    bool keep_old;
    bool had_old;
    bool in_place = false;
+   bool tail;
+   bool opened;
+   bool ok;
    int rc;
    int64_t file_size;
    MD5_CTX md5;
@@ -654,14 +702,6 @@ static bool smb_update(const char *path, RFILE *rfile,
    if (!cloud_sync_tmp_path(&smb_tmp, tmp_path, PATH_MAX_LENGTH, smb_path))
    {
       RARCH_ERR(SMBPFX "Path too long for '%s'\n", path);
-      cb(user_data, path, false, rfile);
-      return true;
-   }
-
-   /* Ensure parent directories exist */
-   if (!smb_sync_ensure_parent_dir(smb_st.ctx, smb_path))
-   {
-      RARCH_ERR(SMBPFX "Failed to create parent dirs for '%s'\n", smb_path);
       cb(user_data, path, false, rfile);
       return true;
    }
@@ -678,10 +718,25 @@ static bool smb_update(const char *path, RFILE *rfile,
     * while it is still noted */
    if (smb_tmp.left && !string_is_equal(smb_tmp.path, tmp_path))
       smb_drop_tmp(smb_tmp.path);
+   tail = smb_tmp.left;
    cloud_sync_tmp_note(&smb_tmp, smb_set.note, tmp_path);
 
-   MD5_Init(&md5);
-   if (!smb_write_file(tmp_path, rfile, (uint64_t)file_size, &md5))
+   ok = smb_write_file(tmp_path, rfile, (uint64_t)file_size, &md5, &sent,
+         tail, &opened);
+   /* Its directory is there more often than not, and is not asked for
+    * before */
+   if (!ok && !opened)
+   {
+      if (!smb_sync_ensure_parent_dir(smb_st.ctx, smb_path))
+         RARCH_ERR(SMBPFX "Failed to create parent dirs for '%s'\n", smb_path);
+      else
+         ok = smb_write_file(tmp_path, rfile, (uint64_t)file_size, &md5, &sent,
+               tail, &opened);
+      if (!ok && !opened)
+         RARCH_ERR(SMBPFX "Failed to open '%s' for writing: %s\n",
+               tmp_path, smb2_get_error(smb_st.ctx));
+   }
+   if (!ok)
    {
       smb_drop_tmp(tmp_path);
       cb(user_data, path, false, rfile);
@@ -689,8 +744,7 @@ static bool smb_update(const char *path, RFILE *rfile,
    }
 
    /* As it will be once renamed */
-   if (     smb2_stat(smb_st.ctx, tmp_path, &sent) < 0
-         || sent.smb2_size != (uint64_t)file_size)
+   if (sent.smb2_size != (uint64_t)file_size)
    {
       RARCH_ERR(SMBPFX "'%s' is not as it was written\n", tmp_path);
       smb_drop_tmp(tmp_path);
@@ -813,8 +867,9 @@ static bool smb_update(const char *path, RFILE *rfile,
 
    smb_tmp.left = false;
 
-   /* There may still be one from an upload cut off */
-   if (smb_set.destructive || (had_old && !keep_old))
+   /* One that is left by an upload cut off goes with the save, in
+    * smb_free() */
+   if (had_old && !keep_old && !in_place)
       smb_settle_replaced(smb_path, false);
 
    RARCH_DBG(SMBPFX "Updated %s (%u bytes)\n",
@@ -890,6 +945,8 @@ static bool smb_free(const char *path,
       }
       RARCH_DBG(SMBPFX "Backed up %s -> %s\n", smb_path, new_path);
    }
+   /* Set aside by an upload cut off, it would come back as this one */
+   smb_settle_replaced(smb_path, false);
 
    cb(user_data, path, true, NULL);
    return true;
