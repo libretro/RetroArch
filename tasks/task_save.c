@@ -25,6 +25,7 @@
 #include <streams/rzip_stream.h>
 #include <rthreads/rthreads.h>
 #include <file/file_path.h>
+#include <string/stdstring.h>
 #include <retro_miscellaneous.h>
 #include <retro_timers.h>
 #include <features/features_cpu.h>
@@ -1896,6 +1897,14 @@ bool content_deserialize_state(const void *s, size_t len)
    return true;
 }
 
+/* The player loaded or wrote the auto state: a later one may take its
+ * place. */
+static void auto_state_seen(const char *path)
+{
+   if (string_ends_with(path, ".auto"))
+      runloop_state_get_ptr()->auto_state_unread = false;
+}
+
 /**
  * content_load_state_cb:
  * @path      : path that state will be loaded from.
@@ -1978,6 +1987,7 @@ static void content_load_state_apply(retro_task_t *task,
    if (!ret)
       goto error;
 
+   auto_state_seen(load_data->path);
    if (load_data->done_cb)
       load_data->done_cb(task, load_data->path, user_data, NULL);
    free(buf);
@@ -1985,6 +1995,10 @@ static void content_load_state_apply(retro_task_t *task,
    return;
 
 error:
+   /* A state on a share may be sound: the read may have broken off */
+   if (error && (load_data->flags & SAVE_TASK_FLAG_AUTOLOAD))
+      runloop_state_get_ptr()->auto_state_unread =
+            path_is_share(load_data->path);
    RARCH_ERR("[State] %s \"%s\".\n",
          msg_hash_to_str(MSG_FAILED_TO_LOAD_STATE),
          load_data->path);
@@ -2031,6 +2045,8 @@ static void save_state_cb(retro_task_t *task,
    /* Out of the core whichever way this callback exits. */
    if (save_state_tasks_pending)
       save_state_tasks_pending--;
+   if (!error)
+      auto_state_seen(state->path);
    if (state->done_cb)
       state->done_cb(task, state->path, user_data, error);
 #ifdef HAVE_SCREENSHOTS
@@ -2324,6 +2340,7 @@ bool content_auto_save_state(const char *path)
    size_t _len;
    int _close_ret;
    settings_t *settings = config_get_ptr();
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
    void *serial_data    = NULL;
    intfstream_t *file   = NULL;
    char tmp_path[PATH_MAX_LENGTH];
@@ -2336,6 +2353,17 @@ bool content_auto_save_state(const char *path)
       RARCH_LOG("[State] %s\n",
             msg_hash_to_str(MSG_CORE_DOES_NOT_SUPPORT_SAVESTATES));
       return false;
+   }
+
+   if (runloop_st->auto_state_unread)
+   {
+      if (path_presence(path) != 0)
+      {
+         RARCH_WARN("[State] \"%s\" was not read, and is left as it is.\n",
+               path);
+         return false;
+      }
+      runloop_st->auto_state_unread = false;
    }
 
    /* sized as it is written: the core is asked for its size once */

@@ -277,6 +277,10 @@ void retro_vfs_file_prefetch_impl(
 int retro_vfs_stat_impl(const char *path, int32_t *size);
 
 int retro_vfs_stat_64_impl(const char *path, int64_t *size);
+
+/* 1 when @path is there, 0 when it is not, -1 when the network share
+ * it is on did not say. */
+int retro_vfs_presence_impl(const char *path);
 #ifdef HAVE_ZIP_ASSETS
 bool retro_vfs_is_native_directory(const char *path);
 bool retro_vfs_native_path_missing(const char *path);

@@ -183,6 +183,8 @@ enum rsmb_phase rsmb_get_phase(const struct rsmb_ctx *c);
  * 2 AES-GMAC (3.1.1, when the server chose it). */
 unsigned rsmb_get_sign_alg(const struct rsmb_ctx *c);
 int rsmb_get_fd(const struct rsmb_ctx *c);
+/* The connection was given up after a call had no answer in time. */
+int rsmb_timed_out(const struct rsmb_ctx *c);
 
 RETRO_END_DECLS
 

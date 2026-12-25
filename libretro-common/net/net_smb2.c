@@ -198,6 +198,7 @@ struct rsmb_ctx
    uint8_t  session_ready;      /* keys derived: sign / verify from here */
    uint8_t  encrypt;            /* seal everything after setup */
    uint8_t  connected;
+   uint8_t  timed_out;          /* hung up on a server that went silent */
    char     server[256];
    char     error[128];
    /* a send or receive that fails is RSMB_PHASE_CONNECT, whatever
@@ -227,6 +228,28 @@ static uint64_t smb_get64(const uint8_t *p)
 static void rsmb_err(struct rsmb_ctx *c, const char *msg)
 {
    strlcpy(c->error, msg, sizeof(c->error));
+}
+
+/* The octets of a path's name in a request */
+#define RSMB_NAME_MAX 2048
+
+/* Whether rsmb_utf16() has room for all of @path: cut, it would name
+ * another file */
+static bool rsmb_name_fits(struct rsmb_ctx *c, const char *path)
+{
+   size_t n = 0;
+   while (*path)
+   {
+      uint32_t cp = utf8_walk(&path);
+      if (!cp)
+         break;
+      n += cp >= 0x10000 ? 4 : 2;
+   }
+   if (n <= RSMB_NAME_MAX)
+      return true;
+   rsmb_err(c, "name too long");
+   c->status = 0;
+   return false;
 }
 
 /* UTF-8 to UTF-16LE; returns octets written, or 0 for empty. Path
@@ -337,7 +360,7 @@ static bool rsmb_cancelled(struct rsmb_ctx *c)
 
 /* Only cancellable operations use short waits. Keep the existing transport
  * path for streams and other callers without a cancellation callback. */
-static bool rsmb_transfer(struct rsmb_ctx *c, void *data, size_t len, bool send)
+static bool rsmb_transfer_once(struct rsmb_ctx *c, void *data, size_t len, bool send)
 {
    uint8_t *p = (uint8_t*)data;
    retro_time_t deadline;
@@ -373,6 +396,27 @@ static bool rsmb_transfer(struct rsmb_ctx *c, void *data, size_t len, bool send)
          return false;
    }
    return true;
+}
+
+/* Hangs up after a wait of the whole timeout: each further call would
+ * wait as long again. */
+static bool rsmb_transfer(struct rsmb_ctx *c, void *data, size_t len, bool send)
+{
+   retro_time_t start = cpu_features_get_time_usec();
+   if (c->fd < 0)
+      return false;
+   if (rsmb_transfer_once(c, data, len, send))
+      return true;
+   if (     c->fd >= 0
+         && cpu_features_get_time_usec() - start
+            >= (retro_time_t)c->timeout * 900000)
+   {
+      socket_close(c->fd);
+      c->fd        = -1;
+      c->connected = 0;
+      c->timed_out = 1;
+   }
+   return false;
 }
 
 /* Sends one NetBIOS-framed message. @msg lives in c->tx, which keeps
@@ -1881,6 +1925,7 @@ unsigned    rsmb_get_sign_alg(const struct rsmb_ctx *c)
    return c->dialect == DIALECT_311 ? c->sign_alg : SIGN_AES_CMAC;
 }
 int         rsmb_get_fd(const struct rsmb_ctx *c)     { return c->fd; }
+int         rsmb_timed_out(const struct rsmb_ctx *c)  { return c->timed_out; }
 
 /* ---- files -------------------------------------------------------- */
 
@@ -1895,6 +1940,8 @@ static int rsmb_create(struct rsmb_ctx *c, const char *path,
 
    while (*path == '/' || *path == '\\')
       path++;
+   if (!rsmb_name_fits(c, path))
+      return -1;
    memset(b, 0, 56);
    smb_put16(b, 57);
    b[3] = 0;                                 /* oplock: none */
@@ -1905,7 +1952,7 @@ static int rsmb_create(struct rsmb_ctx *c, const char *path,
    smb_put32(b + 36, disposition);
    smb_put32(b + 40, options);
    smb_put16(b + 44, SMB2_HDR_SIZE + 56);
-   nlen = rsmb_utf16(path, b + 56, 2048, 1);
+   nlen = rsmb_utf16(path, b + 56, RSMB_NAME_MAX, 1);
    smb_put16(b + 46, (unsigned)nlen);
    if (!nlen)
       b[56] = 0;                             /* empty name: the share root */
@@ -2322,6 +2369,8 @@ int rsmb_rename(struct rsmb_ctx *c, const char *from, const char *to)
    size_t   rlen, nlen;
    int      ret = -1;
 
+   if (!rsmb_name_fits(c, to))
+      return -1;
    if (rsmb_create(c, from, SMB2_DELETE | SMB2_SYNCHRONIZE, SMB2_FILE_OPEN, 0,
             fid, NULL, NULL) != 0)
       return -1;
@@ -2336,7 +2385,7 @@ int rsmb_rename(struct rsmb_ctx *c, const char *from, const char *to)
    memcpy(b + 16, fid, 16);
    memset(b + 32, 0, 20);
    b[32] = 1;                                 /* ReplaceIfExists */
-   nlen = rsmb_utf16(to, b + 52, 2048, 1);
+   nlen = rsmb_utf16(to, b + 52, RSMB_NAME_MAX, 1);
    smb_put32(b + 48, (uint32_t)nlen);
    smb_put32(b + 4, (uint32_t)(20 + nlen));       /* BufferLength */
    if (rsmb_call(c, 52 + nlen, &r, &rlen, 0) == 0 && c->status == STATUS_SUCCESS)

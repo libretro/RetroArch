@@ -308,6 +308,18 @@ int retro_vfs_file_close_smb(libretro_vfs_implementation_file *stream)
    return -1;
 }
 
+int retro_vfs_file_remove_smb(const char *path)
+{
+   (void)path;
+   return -1;
+}
+
+int retro_vfs_file_rename_smb(const char *old_path, const char *new_path)
+{
+   (void)old_path; (void)new_path;
+   return -1;
+}
+
 int retro_vfs_file_error_smb(libretro_vfs_implementation_file *stream)
 {
    (void)stream;
@@ -378,6 +390,11 @@ int retro_vfs_stat_smb(const char *path, int64_t *size)
    if (n > 4 && !strcmp(path + n - 4, ".bin"))
       return RETRO_VFS_STAT_IS_VALID;
    return RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_DIRECTORY;
+}
+
+int retro_vfs_presence_smb(const char *path)
+{
+   return retro_vfs_stat_smb(path, NULL) ? 1 : -1;
 }
 
 /* What smb_url_check() and smb_url_failure() answer, and how often

@@ -2276,14 +2276,14 @@ int retro_vfs_file_close_cached_impl(libretro_vfs_implementation_file *stream,
 #ifdef HAVE_SMBCLIENT
    if (stream->scheme == VFS_SCHEME_SMB)
    {
-      retro_vfs_file_close_smb(stream);
+      result = retro_vfs_file_close_smb(stream);
       goto netend;
    }
 #endif
 #ifdef HAVE_NFSCLIENT
    if (stream->scheme == VFS_SCHEME_NFS)
    {
-      retro_vfs_file_close_nfs(stream);
+      result = retro_vfs_file_close_nfs(stream);
       goto netend;
    }
 #endif
@@ -4455,6 +4455,14 @@ int retro_vfs_file_flush_impl(libretro_vfs_implementation_file *stream)
 
 int retro_vfs_file_remove_impl(const char *path)
 {
+#ifdef HAVE_SMBCLIENT
+   if (path_is_smb(path))
+      return retro_vfs_file_remove_smb(path);
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (path_is_nfs(path))
+      return retro_vfs_file_remove_nfs(path);
+#endif
    if (path && *path)
    {
       int ret          = -1;
@@ -4609,7 +4617,7 @@ static int win32_rename_replace_local(const char *old_local,
 }
 #endif
 
-int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
+static int vfs_rename_local(const char *old_path, const char *new_path)
 {
 #if defined(ANDROID) && defined(HAVE_SAF)
       if (path_is_saf(old_path) && path_is_saf(new_path))
@@ -4882,6 +4890,19 @@ int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
       return -1;
    return rename(old_path, new_path) == 0 ? 0 : -1;
 #endif
+}
+
+int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
+{
+#ifdef HAVE_SMBCLIENT
+   if (path_is_smb(old_path) || path_is_smb(new_path))
+      return retro_vfs_file_rename_smb(old_path, new_path);
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (path_is_nfs(old_path) || path_is_nfs(new_path))
+      return retro_vfs_file_rename_nfs(old_path, new_path);
+#endif
+   return vfs_rename_local(old_path, new_path);
 }
 
 const char *retro_vfs_file_get_path_impl(
@@ -6222,6 +6243,19 @@ int retro_vfs_stat_64_impl(const char *path, int64_t *size)
       flags = file_archive_stat(path, size);
 #endif
    return flags;
+}
+
+int retro_vfs_presence_impl(const char *path)
+{
+#ifdef HAVE_SMBCLIENT
+   if (path_is_smb(path))
+      return retro_vfs_presence_smb(path);
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (path_is_nfs(path))
+      return retro_vfs_presence_nfs(path);
+#endif
+   return (retro_vfs_stat_64_impl(path, NULL) & RETRO_VFS_STAT_IS_VALID) ? 1 : 0;
 }
 
 int retro_vfs_get_mtime_impl(const char *path, int64_t *mtime)

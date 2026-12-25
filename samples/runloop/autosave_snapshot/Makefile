@@ -21,7 +21,7 @@ CFLAGS += -std=gnu89 -Wall -Wextra -g -O1 -DHAVE_THREADS \
           -I$(ROOT) -I$(ROOT)/libretro-common/include
 LDFLAGS += -Wl,--gc-sections -Wl,--wrap=filestream_finish_atomic_temp \
            -Wl,--wrap=filestream_read_file -Wl,--wrap=filestream_matches_buf \
-           -Wl,--wrap=filestream_rename
+           -Wl,--wrap=filestream_rename -Wl,--wrap=path_presence
 LDLIBS += -lpthread
 
 # PE linkers retain unrelated external save.c functions without LTO.

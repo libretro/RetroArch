@@ -6417,6 +6417,7 @@ static void runloop_reset_auto_state_load(runloop_state_t *runloop_st)
    runloop_st->auto_state_load_ready     = false;
    runloop_st->auto_state_load_core_ran  = false;
    runloop_st->auto_state_load_asked     = false;
+   runloop_st->auto_state_unread         = false;
 }
 
 static void runloop_apply_fastmotion_override(runloop_state_t *runloop_st,

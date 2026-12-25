@@ -34459,6 +34459,10 @@ MSG_HASH(
    "Failed to save SRAM"
    )
 MSG_HASH(
+   MSG_SAVE_WRITE_RECOVERED_TO,
+   "Couldn't save %s; your progress is in %s."
+   )
+MSG_HASH(
    MSG_FAILED_TO_LOAD_SRAM,
    "Failed to load SRAM"
    )

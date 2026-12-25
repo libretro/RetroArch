@@ -4939,14 +4939,12 @@ bool command_event(enum event_command cmd, void *data)
                return false;
             if (settings->bools.savestate_auto_index)
             {
-               int next_slot = command_event_get_next_savestate_auto_index(
-                     settings);
+               if (!command_event_advance_savestate_auto_index(settings))
+                  return false;
                RARCH_LOG("[State] auto-index advance: slot %d -> %d "
                      "(max_keep %u) before save.\n",
-                     prev_slot, next_slot,
+                     prev_slot, settings->ints.state_slot,
                      settings->uints.savestate_max_keep);
-               configuration_set_int(settings, settings->ints.state_slot,
-                  next_slot);
                advanced = true;
             }
             if (!command_event_main_state(cmd))

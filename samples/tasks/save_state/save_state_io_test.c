@@ -426,7 +426,10 @@ void runloop_savestate_files_changed(void) { }
 
 bool runloop_get_savestate_path(char *path, size_t len, int slot)
 {
-   snprintf(path, len, "save_state_io_test_auto_%d.state", slot);
+   if (slot < 0)
+      snprintf(path, len, "save_state_io_test.state.auto");
+   else
+      snprintf(path, len, "save_state_io_test_%d.state", slot);
    return true;
 }
 
@@ -1954,6 +1957,72 @@ static void test_automatic_save_waits(void)
    filestream_delete(path);
 }
 
+static bool silent_share;
+int __real_path_presence(const char *path);
+int __wrap_path_presence(const char *path);
+int __wrap_path_presence(const char *path)
+{
+   return silent_share ? -1 : __real_path_presence(path);
+}
+
+/* The share of the auto state gave no answer when the game started: no
+ * auto state, at the close or by the timer, takes the place of the one
+ * that may be there. */
+static void test_unread_auto_state(void)
+{
+   char path[256];
+   frontend_reset();
+   runloop_get_savestate_path(path, sizeof(path), -1);
+   filestream_delete(path);
+   stub_settings.uints.savestate_automatic_interval = 1;
+   core_fill(3 * TEST_SAVE_STATE_CHUNK);
+   memset(core_mem, 0x11, core_len);
+   okf(content_auto_save_state(path), "unread: a first auto state");
+
+   stub_runloop.auto_state_unread = true;
+   memset(core_mem, 0x22, core_len);
+   silent_share = true;
+   okf(!content_auto_save_state(path), "unread: none while the share is away");
+   silent_share = false;
+   okf(!content_auto_save_state(path), "unread: none over the one it has");
+   okf(!content_save_state_automatic((retro_time_t)1 << 42),
+         "unread: nor by the timer");
+   okf(stub_runloop.auto_state_unread, "unread: it stays unread");
+
+   /* loaded by hand, it is the player's own */
+   content_load_state(path, false, false);
+   drain_states(false);
+   okf(core_mem[0] == 0x11 && core_mem[core_len - 1] == 0x11,
+         "unread: the old state is whole");
+   memset(core_mem, 0x33, core_len);
+   okf(content_auto_save_state(path), "unread: saved again once loaded");
+
+   /* written by hand */
+   stub_runloop.auto_state_unread = true;
+   memset(core_mem, 0x44, core_len);
+   content_save_state(path, true);
+   drain_states(false);
+   okf(!stub_runloop.auto_state_unread && content_auto_save_state(path),
+         "unread: saved again once written by hand");
+
+   /* the share says there is none */
+   filestream_delete(path);
+   stub_runloop.auto_state_unread = true;
+   okf(content_auto_save_state(path) && !stub_runloop.auto_state_unread,
+         "unread: saved where there is none");
+
+   /* the share breaks off a load, and may be back by its end */
+   filestream_delete(path);
+   content_load_state("smb://host/share/game.state.auto", false, true);
+   drain_states(false);
+   okf(stub_runloop.auto_state_unread, "unread: a load the share broke off");
+   stub_runloop.auto_state_unread = false;
+   content_load_state(path, false, true);
+   drain_states(false);
+   okf(!stub_runloop.auto_state_unread, "unread: not for another failure");
+   filestream_delete(path);
+}
+
 /* -----------------------------------------------------------------
  *     A state is sized once, and with undo off a RAM state keeps its
  *     allocation.
@@ -2499,6 +2568,7 @@ static int run_default_lane(void)
    test_refused_state_is_told();
    test_ram_load_keeps_sram();
    test_automatic_save_waits();
+   test_unread_auto_state();
    test_state_sized_once();
 #ifdef HAVE_COMPRESSION
    test_undo_save_restores_file(false);

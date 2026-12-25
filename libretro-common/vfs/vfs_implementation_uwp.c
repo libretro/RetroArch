@@ -1153,6 +1153,12 @@ int retro_vfs_stat_64_impl(const char *path, int64_t *size)
    return ret;
 }
 
+/* The stat above has no network schemes */
+int retro_vfs_presence_impl(const char *path)
+{
+   return (retro_vfs_stat_64_impl(path, NULL) & RETRO_VFS_STAT_IS_VALID) ? 1 : 0;
+}
+
 /* VFS API v5 ------------------------------------------------------- */
 
 static int64_t uwp_filetime_to_unix(const FILETIME *ft)

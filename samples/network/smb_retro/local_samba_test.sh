@@ -13,10 +13,10 @@ ${RUNNER:-} ./smb_dir_bounds_test${EXE:-}
 ${RUNNER:-} ./smb_cfg_race_test${EXE:-}
 command -v smbd >/dev/null 2>&1 || { echo "skip: no smbd"; exit 0; }
 [ "$(id -u)" = 0 ] || { echo "skip: needs root for port 445"; exit 0; }
-make -s smb_test vfs_test vfs_threads_test smb_idle_test cloud_sync_test
+make -s smb_test vfs_test vfs_threads_test smb_idle_test cloud_sync_test replace_test
 # WITH_LIBSMB2=1: the VFS tests over a system libsmb2 as well (the
 # --enable-libsmb build), on every case the built-in client passes
-[ -n "${WITH_LIBSMB2:-}" ] && make -s vfs_test_libsmb2 vfs_threads_test_libsmb2 smb_idle_test_libsmb2 cloud_sync_test_libsmb2
+[ -n "${WITH_LIBSMB2:-}" ] && make -s vfs_test_libsmb2 vfs_threads_test_libsmb2 smb_idle_test_libsmb2 cloud_sync_test_libsmb2 replace_test_libsmb2
 RUN=${RUNNER:-}
 EXE=${EXE:-}
 D=$(mktemp -d); chmod 755 $D; mkdir -p $D/share $D/priv $D/run /run/samba
@@ -259,6 +259,18 @@ if [ -n "${WITH_LIBSMB2:-}" ]; then
    fi
 fi
 rm -f $D/share/rsmb_test.bin
+
+# a save replaced on the share, whole through every cut of the
+# connection; its relay listens on 127.0.0.2:445
+replaced() { # label binary
+   if $RUN ./$2$EXE 127.0.0.1 share rsmbtest 'Sekret1!' RETRO >$D/out 2>&1; then
+      echo "ok:   $1"
+   else
+      echo "FAIL: $1: $(cat $D/out)"; exit 1
+   fi
+}
+replaced "a save replaced on the share, and across cut connections" replace_test
+[ -z "${WITH_LIBSMB2:-}" ] || replaced "libsmb2: a save replaced on the share, and across cut connections" replace_test_libsmb2
 
 # smb:// files kept open across a server restart (a NAS rebooting):
 # the stream mends its connection, opens its file again and goes on
