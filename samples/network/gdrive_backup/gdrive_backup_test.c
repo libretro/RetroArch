@@ -621,7 +621,60 @@ static void test_list(const char *tmp)
          "nor for one there are two of, got %s", stub_pending.url);
    answer(200, "{\"files\":[]}");
 
-   /* More folders than are remembered: all are listed all the same */
+   /* Nor is a file listed: it is read by its ID, that once */
+#define BY_ID(id) (stub_has_pending && !strcmp(stub_pending.url, \
+         GDRIVE_API_BASE "/files/" id "?alt=media"))
+#define SEARCHED(name) (stub_has_pending && strstr(stub_pending.url, "q=name='" name "'"))
+#define READ(path) do { memset(&run, 0, sizeof(run)); \
+         gdrive_read(path, tmp, NULL, on_read, &run); } while (0)
+   READ("saves/twice.srm");
+   CHECK(BY_ID("f6"), "read by the ID listed, got %s", stub_pending.url);
+   answer(500, "");
+   CHECK(run.calls == 1 && !run.success && !stub_has_pending, "failed, that is all");
+   READ("saves/twice.srm");
+   CHECK(SEARCHED("twice.srm"), "then searched for again, got %s", stub_pending.url);
+   answer(200, "{\"files\":[]}");
+   READ("saves");
+   CHECK(SEARCHED("saves"), "two files of a name are searched for, got %s", stub_pending.url);
+   answer(200, "{\"files\":[]}");
+   READ("saves/nested.sr");
+   CHECK(SEARCHED("nested.sr"), "as is one not listed, got %s", stub_pending.url);
+   answer(200, "{\"files\":[]}");
+   /* Gone since: there may be another by its name */
+   READ("saves/long.srm");
+   CHECK(BY_ID("fg"), "by its ID, got %s", stub_pending.url);
+   answer(404, "{}");
+   CHECK(!run.calls && SEARCHED("long.srm"), "gone: searched for, got %s", stub_pending.url);
+   answer(200, "{\"files\":[{\"id\":\"NEWER\"}]}");
+   CHECK(BY_ID("NEWER"), "and read, got %s", stub_pending.url);
+   answer(404, "{}");
+   CHECK(run.calls == 1 && !run.success && !stub_has_pending, "a searched one is not searched for twice");
+   /* The token runs out */
+   READ("saves/short.srm");
+   CHECK(BY_ID("fc"), "by its ID, got %s", stub_pending.url);
+   answer(401, "{}");
+   answer(200, "{\"access_token\":\"token-4\",\"expires_in\":3599}");
+   CHECK(!run.calls && SEARCHED("short.srm"), "asked for again, got %s", stub_pending.url);
+   answer(200, "{\"files\":[]}");
+   CHECK(run.calls == 1 && run.success, "and answered");
+   /* Deleted: its ID may be that of the copy kept */
+   gdrive_delete("saves/UP.srm", NULL, on_read, &run);
+   CHECK(SEARCHED("UP.srm"), "a delete searches, got %s", stub_pending.url);
+   answer(200, "{\"files\":[]}");
+   READ("saves/UP.srm");
+   CHECK(SEARCHED("UP.srm"), "and so does a read after it, got %s", stub_pending.url);
+   answer(200, "{\"files\":[]}");
+   /* Not kept past the sync */
+   gdrive_sync_end(on_list, &run);
+   strlcpy(gdrive_st.folder_id, "ROOT", sizeof(gdrive_st.folder_id));
+   READ("saves/nested.srm");
+   CHECK(SEARCHED("saves"), "another sync looks for itself, got %s", stub_pending.url);
+   answer(500, "");
+#undef BY_ID
+#undef SEARCHED
+#undef READ
+
+   /* More folders than are remembered */
    {
       char  *many = (char*)malloc(65536);
       char  *line;
@@ -634,11 +687,18 @@ static void test_list(const char *tmp)
       answer(200, many);
       for (i = 0, line = listed; (line = strchr(line, '\n')); line++)
          i++;
-      CHECK(run.success && gdrive_st.folder_count == GDRIVE_MAX_FOLDERS
-            && i == GDRIVE_MAX_FOLDERS + 20,
-            "%d folders remembered, %u files listed", gdrive_st.folder_count, i);
-      CHECK(!gdrive_st.folder_evict && !strcmp(gdrive_st.folders[0].path, "d000"),
-            "none forgotten for another");
+      CHECK(run.success && i == GDRIVE_MAX_FOLDERS + 20, "%u files listed", i);
+      /* a folder of each is known for as long as the sync lasts */
+      for (i = 0; i < GDRIVE_MAX_FOLDERS + 20; i++)
+      {
+         char path[32], want[32];
+         snprintf(path, sizeof(path), "d%03u/new.srm", i);
+         snprintf(want, sizeof(want), "'D%u'+in+parents", i);
+         gdrive_read(path, tmp, NULL, on_read, &run);
+         CHECK(classify(&stub_pending) == REQ_SEARCH && strstr(stub_pending.url, want),
+               "folder %u is not searched for, got %s", i, stub_pending.url);
+         answer(200, "{\"files\":[]}");
+      }
       free(many);
    }
 
@@ -1232,6 +1292,91 @@ static void test_shared_search_fails(void)
    }
 }
 
+/* The token running out during the look for a folder, or the create of one
+ * or of a file, is no failure: a new one is asked for, once. */
+static void test_folder_token_refresh(const char *tmp)
+{
+   static const char none[]    = "{\"files\":[]}";
+   static const char token[]   = "{\"access_token\":\"token-new\",\"expires_in\":3599}";
+   static const char created[] = "{\"id\":\"F_TOK\"}";
+   unsigned how;
+
+   printf("[folder token refresh]\n");
+   /* 0: the search, 1: the create, 2: again after it, 3: no new token,
+    * 4: it cannot be asked for */
+   for (how = 0; how < 5; how++)
+   {
+      resolve_result_t   r[2];
+      gdrive_cb_state_t *st;
+      unsigned           i, n = 0;
+      bool               fine = how < 2;
+
+      memset(r, 0, sizeof(r));
+      stub_multi_reset();
+      stub_multi_mode = true;
+      strlcpy(gdrive_st.access_token, "token-old", sizeof(gdrive_st.access_token));
+      for (i = 0; i < 2; i++)
+         if ((st = new_resolve_state(&r[i], i ? "saves/tok/b.srm" : "saves/tok/a.srm")))
+            gdrive_resolve_parent(st->path, parent_resolved, st);
+      if (how == 1)
+         stub_multi_complete(n++, 200, none);
+      stub_fail_next_push = how == 4;
+      stub_multi_complete(n++, 401, "{}");
+      if (how != 4)
+      {
+         CHECK(!r[0].calls && !r[1].calls && multi_find_kind(REQ_TOKEN, 0) == (int)n,
+               "case %u: a new token is asked for", how);
+         stub_multi_complete(n++, how == 3 ? 400 : 200, token);
+      }
+      if (how < 3)
+      {
+         CHECK(multi_find_kind(REQ_SEARCH, 0) == (int)n
+               && strstr(stub_multi_requests[n].headers, "token-new"),
+               "case %u: searched for again, with it", how);
+         stub_multi_complete(n++, how == 2 ? 401 : 200, how == 2 ? "{}" : none);
+      }
+      if (fine)
+      {
+         CHECK(multi_find_kind(REQ_CREATE, 0) == (int)n, "case %u: and created", how);
+         stub_multi_complete(n++, 200, created);
+         gdrive_st.folder_count--;
+      }
+      for (i = 0; i < 2; i++)
+         CHECK(r[i].calls == 1 && r[i].success == fine, "case %u: %u is told %u times, %d",
+               how, i, r[i].calls, r[i].success);
+      CHECK(stub_multi_count == n && !gdrive_st.pending_folders,
+            "case %u: and that is all, %u asked", how, stub_multi_count);
+      stub_multi_mode = false;
+   }
+
+   /* A file's */
+   for (how = 0; how < 2; how++)
+   {
+      run_t  run;
+      RFILE *rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      memset(&run, 0, sizeof(run));
+      stub_has_pending = false;
+      gdrive_update("tok.srm", rfile, NULL, on_done, &run);
+      answer(200, none);
+      CHECK(classify(&stub_pending) == REQ_CREATE, "a file to create");
+      answer(401, "{}");
+      CHECK(!run.calls && classify(&stub_pending) == REQ_TOKEN, "a new token is asked for");
+      answer(200, token);
+      answer(200, none);
+      CHECK(classify(&stub_pending) == REQ_CREATE, "and it is created again");
+      answer(how ? 401 : 200, how ? "{}" : created);
+      if (!how)
+      {
+         CHECK(classify(&stub_pending) == REQ_PATCH, "then sent");
+         answer(200, "{}");
+      }
+      CHECK(run.calls == 1 && run.success == !how && !stub_has_pending,
+            "file, case %u: %u reports, %d", how, run.calls, run.success);
+      filestream_close(rfile);
+   }
+}
+
 static void test_distinct_pending_keys(void)
 {
    static const char no_folders[] = "{\"files\":[]}";
@@ -1724,6 +1869,7 @@ int main(void)
    test_search_after_cache_fill();
    test_existing_folder_resolution();
    test_shared_search_fails();
+   test_folder_token_refresh(tmp);
    test_distinct_pending_keys();
    test_nested_folder_waiters();
    test_overlong_folder_segment();
