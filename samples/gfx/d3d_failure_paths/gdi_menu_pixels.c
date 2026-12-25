@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <wingdi.h>
 #include <boolean.h>
+#include <formats/image.h>
 #include <memalign.h>
 #include "../../../gfx/video_defines.h"
 
@@ -20,6 +21,7 @@ typedef struct
 } gdi_t;
 #include "callbacks.inc"
 #include "pixels.inc"
+#include "textures.inc"
 
 static void check(gdi_t *gdi, uint32_t *dest, unsigned width)
 {
@@ -52,6 +54,58 @@ static void check(gdi_t *gdi, uint32_t *dest, unsigned width)
          }
 }
 
+/* A picture wider than 2048 is a texture, blitted from the bitmap it was
+ * written into, and written over in place */
+static void check_texture(gdi_t *gdi, const uint32_t *dest)
+{
+   static uint32_t px[3840 * 2];
+   struct texture_image image;
+   BLENDFUNCTION blend;
+   gdi_texture_t *t;
+   uint32_t *bits;
+   HBITMAP old;
+   unsigned i;
+   memset(&image, 0, sizeof(image));
+   memset(&blend, 0, sizeof(blend));
+   image.width  = 3840;
+   image.height = 2;
+   image.pixels = px;
+   for (i = 0; i < 3840 * 2; i++)
+      px[i] = 0xff000000u | i;
+   t = (gdi_texture_t*)gdi_load_texture(gdi, &image, false,
+         TEXTURE_FILTER_LINEAR);
+   assert(t && t->bmp && !t->has_alpha);
+   if (!gdi->texDC)
+      gdi->texDC = CreateCompatibleDC(gdi->winDC);
+   old = (HBITMAP)SelectObject(gdi->texDC, t->bmp);
+   BitBlt(gdi->memDC, 0, 0, 8, 2, gdi->texDC, 3832, 0, SRCCOPY);
+   GdiFlush();
+   for (i = 0; i < 16; i++)
+      assert((dest[i] & 0xffffff) == (i / 8) * 3840 + 3832 + i % 8);
+
+   /* Half red over black */
+   for (i = 0; i < 3840 * 2; i++)
+      px[i] = 0x80ff0000u;
+   bits = t->bits;
+   gdi_update_texture_internal(t, &image);
+   assert(t->bits == bits && t->has_alpha);
+   PatBlt(gdi->memDC, 0, 0, 8, 2, BLACKNESS);
+   blend.BlendOp             = AC_SRC_OVER;
+   blend.SourceConstantAlpha = 255;
+   blend.AlphaFormat         = AC_SRC_ALPHA;
+   assert(AlphaBlend(gdi->memDC, 0, 0, 8, 2, gdi->texDC, 3832, 0, 8, 2,
+            blend));
+   GdiFlush();
+   for (i = 0; i < 16; i++)
+      assert((dest[i] & 0xffffff) == 0x800000);
+   SelectObject(gdi->texDC, old);
+   gdi_unload_texture(gdi, false, (uintptr_t)t);
+
+   image.pixels = NULL;
+   assert(!gdi_load_texture(gdi, &image, false, TEXTURE_FILTER_LINEAR));
+   puts("PASS GDI textures: 3840 wide, written once, updated in place");
+}
+
 int main(void)
 {
    gdi_t gdi;
@@ -75,6 +129,7 @@ int main(void)
          (void**)&dest, NULL, 0);
    assert(bitmap && dest);
    old = (HBITMAP)SelectObject(gdi.memDC, bitmap);
+   check_texture(&gdi, dest);
    for (i = 0; i < 2; i++)
    {
       pixels[i] = (uint16_t*)gdi_menu_mem_alloc(&gdi, sizeof(raw), &ids[i]);

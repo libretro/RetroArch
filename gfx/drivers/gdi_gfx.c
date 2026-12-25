@@ -79,15 +79,13 @@ struct bitmap_info
 
 /* GDI texture cache.
  *
- * We hold three things per texture:
- *   - data:       BGRA32 pixels in *premultiplied* alpha form.  PNGs
- *                 arrive as straight alpha (BGRA, byte order B,G,R,A
- *                 since supports_rgba is false on this driver), and
+ * We hold two things per texture:
+ *   - bmp, bits:  a top-down 32 bpp DIB section and its pixels, BGRA
+ *                 in *premultiplied* alpha form.  PNGs arrive as
+ *                 straight alpha (BGRA, byte order B,G,R,A since
+ *                 supports_rgba is false on this driver), and
  *                 AlphaBlend with AC_SRC_ALPHA requires premultiplied
  *                 source pixels.  We do the multiply once at load.
- *   - bmp:        a DIB section backed by `data` (top-down, 32 bpp).
- *                 Created lazily on first draw so we don't pay the
- *                 cost for textures that never reach the screen.
  *   - has_alpha:  cleared if the source had no transparent pixels;
  *                 lets the draw path use plain StretchBlt (faster
  *                 than AlphaBlend) for icons that are fully opaque. */
@@ -95,13 +93,11 @@ typedef struct gdi_texture
 {
    HBITMAP bmp;
    HBITMAP bmp_old;
-   void *data;            /* Owned BGRA premultiplied pixel buffer. */
-   void *bits;            /* bmp's pixels, once realized. */
+   uint32_t *bits;        /* bmp's pixels: BGRA, premultiplied. */
 
-   unsigned dims;         /* Pixel size of `data`, packed. */
+   unsigned dims;         /* Pixel size of bmp, packed. */
 
    bool has_alpha;
-   bool premultiplied;
 
    enum texture_filter_type type;
 } gdi_texture_t;
@@ -878,7 +874,7 @@ static void gfx_display_gdi_scissor_end(void *data, unsigned video_dims)
 }
 
 /* Pre-multiply a per-call source alpha into a texture's pixel data.
- * Called for one-shot tinted icon draws; we copy texture->data into
+ * Called for one-shot tinted icon draws; we copy texture->bits into
  * a scratch buffer, multiply, blit, then discard.  Only used when
  * the caller wants RGB tinting; pure alpha modulation goes through
  * the cheaper SourceConstantAlpha path on AlphaBlend. */
@@ -944,7 +940,7 @@ static void gdi_blit_texture_modulated(
       return;
    stride = VIDEO_SCALE_W(gdi->scratch_quad_dims);
 
-   src   = (const uint32_t*)texture->data;
+   src   = texture->bits;
    dst   = gdi->scratch_quad_pixels;
 
    /* Source pixels are already premultiplied with their own alpha
@@ -996,58 +992,6 @@ static void gdi_blit_texture_modulated(
    SelectObject(gdi->texDC, scratch_old);
 }
 #endif /* GDI_HAS_ALPHABLEND */
-
-/* Lazily build a per-texture DIB section from texture->data.
- * Called the first time a given texture is drawn; the DIB is
- * cached on the gdi_texture_t so subsequent frames just bind it.
- * Returns false if the texture has no usable pixel data. */
-static bool gdi_texture_realize(gdi_t *gdi, gdi_texture_t *texture)
-{
-   BITMAPINFO bmi;
-   void *pixels = NULL;
-   HBITMAP bmp;
-
-   if (!texture || !texture->data)
-      return false;
-   if (texture->bmp)
-      return true;
-   if (!gdi || !gdi->memDC)
-      return false;
-
-   bmi.bmiHeader.biSize          = sizeof(BITMAPINFOHEADER);
-   bmi.bmiHeader.biWidth         = (LONG)VIDEO_SCALE_W(texture->dims);
-   bmi.bmiHeader.biHeight        = -(LONG)VIDEO_SCALE_H(texture->dims);
-   bmi.bmiHeader.biPlanes        = 1;
-   bmi.bmiHeader.biBitCount      = 32;
-   bmi.bmiHeader.biCompression   = BI_RGB;
-   bmi.bmiHeader.biSizeImage     = 0;
-   bmi.bmiHeader.biXPelsPerMeter = 0;
-   bmi.bmiHeader.biYPelsPerMeter = 0;
-   bmi.bmiHeader.biClrUsed       = 0;
-   bmi.bmiHeader.biClrImportant  = 0;
-   bmi.bmiColors[0].rgbBlue      = 0;
-   bmi.bmiColors[0].rgbGreen     = 0;
-   bmi.bmiColors[0].rgbRed       = 0;
-   bmi.bmiColors[0].rgbReserved  = 0;
-
-   bmp = CreateDIBSection(gdi->memDC, &bmi, DIB_RGB_COLORS,
-         &pixels, NULL, 0);
-   if (!bmp || !pixels)
-   {
-      if (bmp)
-         DeleteObject(bmp);
-      return false;
-   }
-
-   /* texture->data was already premultiplied at load time
-    * (gdi_load_texture).  Just copy it into the DIB-backed memory. */
-   memcpy(pixels, texture->data,
-         VIDEO_SCALE_AREA(texture->dims) * sizeof(uint32_t));
-
-   texture->bmp  = bmp;
-   texture->bits = pixels;
-   return true;
-}
 
 static void gfx_display_gdi_draw(gfx_display_ctx_draw_t *draw,
       void *data, unsigned video_dims)
@@ -1589,9 +1533,8 @@ static void gfx_display_gdi_draw(gfx_display_ctx_draw_t *draw,
       return;
    }
 
-   /* Real texture path.  Make sure the per-texture DIB exists,
-    * then composite it onto the menu surface. */
-   if (!gdi_texture_realize(gdi, texture))
+   /* Real texture path: composite its DIB onto the menu surface. */
+   if (!texture)
       return;
 
 #if GDI_HAS_ALPHABLEND
@@ -3874,36 +3817,45 @@ static bool gdi_texture_premultiply(uint32_t *dst, const uint32_t *src,
    return has_alpha;
 }
 
+/* The pixels go premultiplied straight into the DIB the draws blit
+ * from: of any size, as a 4K picture is */
 static uintptr_t gdi_load_texture(void *video_data, void *data,
       bool threaded, enum texture_filter_type filter_type)
 {
+   BITMAPINFO bmi;
+   void *bits                  = NULL;
    gdi_texture_t *texture      = NULL;
    struct texture_image *image = (struct texture_image*)data;
-   size_t          total;
 
-   if (!image || image->width > 2048 || image->height > 2048)
+   if (     !image || !image->pixels || !image->width || !image->height
+         || !VIDEO_SCALE_FITS(image->width, image->height))
+      return 0;
+   if (!(texture = (gdi_texture_t*)calloc(1, sizeof(*texture))))
       return 0;
 
-   texture                     = (gdi_texture_t*)calloc(1, sizeof(*texture));
+   memset(&bmi, 0, sizeof(bmi));
+   bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+   bmi.bmiHeader.biWidth       = (LONG)image->width;
+   bmi.bmiHeader.biHeight      = -(LONG)image->height;
+   bmi.bmiHeader.biPlanes      = 1;
+   bmi.bmiHeader.biBitCount    = 32;
+   bmi.bmiHeader.biCompression = BI_RGB;
 
-   if (!texture)
-      return 0;
-
-   texture->dims               = VIDEO_SCALE_PACK(image->width, image->height);
-   texture->type               = filter_type;
-   total                       = VIDEO_SCALE_AREA(texture->dims);
-   texture->data               = calloc(1, total * sizeof(uint32_t));
-
-   if (!texture->data)
+   texture->bmp = CreateDIBSection(NULL, &bmi, DIB_RGB_COLORS, &bits,
+         NULL, 0);
+   if (!texture->bmp || !bits)
    {
+      if (texture->bmp)
+         DeleteObject(texture->bmp);
       free(texture);
       return 0;
    }
 
-   texture->has_alpha     = gdi_texture_premultiply(
-         (uint32_t*)texture->data, (const uint32_t*)image->pixels, total);
-   texture->premultiplied = true;
-
+   texture->dims      = VIDEO_SCALE_PACK(image->width, image->height);
+   texture->type      = filter_type;
+   texture->bits      = (uint32_t*)bits;
+   texture->has_alpha = gdi_texture_premultiply(texture->bits,
+         (const uint32_t*)image->pixels, VIDEO_SCALE_AREA(texture->dims));
    return (uintptr_t)texture;
 }
 
@@ -3912,14 +3864,9 @@ static uintptr_t gdi_load_texture(void *video_data, void *data,
 static void gdi_update_texture_internal(gdi_texture_t *texture,
       const struct texture_image *ti)
 {
-   size_t total       = VIDEO_SCALE_AREA(texture->dims);
-   texture->has_alpha = gdi_texture_premultiply(
-         (uint32_t*)texture->data, (const uint32_t*)ti->pixels, total);
-   if (texture->bits)
-   {
-      GdiFlush();
-      memcpy(texture->bits, texture->data, total * sizeof(uint32_t));
-   }
+   GdiFlush();
+   texture->has_alpha = gdi_texture_premultiply(texture->bits,
+         (const uint32_t*)ti->pixels, VIDEO_SCALE_AREA(texture->dims));
 }
 
 #ifdef HAVE_THREADS
@@ -3969,15 +3916,7 @@ static void gdi_unload_texture(void *data,
    if (!texture)
       return;
 
-   if (texture->data)
-      free(texture->data);
-
-   if (texture->bmp)
-   {
-      DeleteObject(texture->bmp);
-      texture->bmp = NULL;
-   }
-
+   DeleteObject(texture->bmp);
    free(texture);
 }
 
@@ -4353,8 +4292,7 @@ static bool gdi_overlay_load(void *data,
    return true;
 }
 
-/* A page of the pack's textures: each one's DIB, realized here once
- * for every page it is on */
+/* A page of the pack's textures: each one's DIB */
 static bool gdi_overlay_load_textures(void *data,
       const uintptr_t *textures, unsigned num_textures)
 {
@@ -4378,7 +4316,7 @@ static bool gdi_overlay_load_textures(void *data,
    for (i = 0; i < num_textures; i++)
    {
       gdi_texture_t *texture = (gdi_texture_t*)textures[i];
-      if (texture && gdi_texture_realize(gdi, texture))
+      if (texture)
          gdi_overlay_defaults(&gdi->overlays[i], texture->bmp,
                texture->dims);
    }

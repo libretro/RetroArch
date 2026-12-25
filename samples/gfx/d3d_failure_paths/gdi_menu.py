@@ -23,6 +23,14 @@ with tempfile.TemporaryDirectory(prefix="gdi-menu-") as directory:
         "static void gdi_menu_mem_free(", "static void gdi_set_texture_frame(")))
     (temp / "pixels.inc").write_text("\n".join(function(name) for name in (
         "static bool gdi_ensure_scratch_rgui(", "static void gdi_blit_rgui_alpha(")))
+    start = source.index("#define GDI_DIV255(")
+    kind = source.index("typedef struct gdi_texture\n")
+    (temp / "textures.inc").write_text("\n".join(
+        [source[start:source.index("\n", start) + 1],
+         source[kind:source.index("} gdi_texture_t;\n", kind) + 17]]
+        + [function(name) for name in (
+        "static bool gdi_texture_premultiply(", "static uintptr_t gdi_load_texture(",
+        "static void gdi_update_texture_internal(", "static void gdi_unload_texture(")]))
     cc = shlex.split(os.environ.get("CC", "cc"))
     windows = os.name == "nt" or "mingw" in cc[0]
     flags = ["-std=c89", "-O1", "-g1", "-Wall", "-Wextra", "-DHAVE_THREADS",
