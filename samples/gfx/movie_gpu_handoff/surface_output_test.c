@@ -496,9 +496,9 @@ static void planar_start(void)
       CHECK(gfx_surface_player_present(&gsp, &frame) == VIDEO_PLAYER_PRESENT_BUSY);
       surface.inflight = 0;
       /* A refused upload retries retained decoder planes, not unwritten slots. */
-      surface.planar = view;
-      surface.planar.yuv = 2;
-      surface.img.planar = &surface.planar;
+      surface.frame.planar = view;
+      surface.frame.planar.yuv = 2;
+      surface.img.planar = &surface.frame.planar;
       surface.dropped = 1;
       held_plane_submits = 0;
       CHECK(gfx_surface_player_release(&gsp, &surface, 1));

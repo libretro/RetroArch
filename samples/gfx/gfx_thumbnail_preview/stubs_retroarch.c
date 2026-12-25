@@ -69,6 +69,7 @@ bool video_driver_get_video_output_size(unsigned *dims, char *d, size_t l)
 bool video_driver_get_viewport_info(void *vp) { (void)vp; return false; }
 void *video_state_get_ptr(void) { static char b[4096]; return b; }
 unsigned gfx_display_texture_filter(void) { return 0; }
+void gfx_display_flush_batch(void *p_disp) { (void)p_disp; }
 /* gfx_thumbnail_draw() reaches the display driver through this rather
  * than through one of the helpers, so it needs its own stub even
  * though nothing here draws.

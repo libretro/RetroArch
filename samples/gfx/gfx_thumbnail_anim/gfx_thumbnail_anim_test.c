@@ -75,6 +75,7 @@
 #include "gfx/gfx_thumbnail.h"
 #include "gfx/gfx_surface.h"
 #include "gfx/gfx_instrument.h"
+#include "../../../tasks/tasks_internal.h"
 #include <formats/image_yuv_blit.h>
 
 static const unsigned char anim_webp[] = {
@@ -134,6 +135,7 @@ extern retro_task_callback_t gt_still_cb;
 extern void *gt_still_ud;
 extern const char *gt_still_path;
 extern int   gt_still_capture;
+extern unsigned gt_still_flags;
 
 /* A decoded still as the load task would hand it over: 4x4, @seed
  * telling one from another for the upload counter. */
@@ -158,6 +160,19 @@ static struct texture_image *gt_still_image(uint32_t seed, int fp16)
    return img;
 }
 
+/* The callback run as the load task runs it. A request may ask to be
+ * lent the image, and then what the callback left of it is the task's
+ * to free; otherwise the callback owns it. */
+static void gt_still_deliver(struct texture_image *img)
+{
+   bool lent = (gt_still_flags & TASK_IMAGE_LOAD_BORROW_IMAGES) != 0;
+   gt_still_cb(NULL, img, gt_still_ud, NULL);
+   if (!lent)
+      return;
+   image_texture_free(img);
+   free(img);
+}
+
 /* The still path end to end on the real gfx_thumbnail.c: a request
  * whose task is stubbed, its callback run with an image here. */
 static int gt_still_request(const char *path, gfx_thumbnail_t *th,
@@ -171,7 +186,7 @@ static int gt_still_request(const char *path, gfx_thumbnail_t *th,
       return 0;
    if (!(img = gt_still_image(seed, fp16)))
       return 0;
-   gt_still_cb(NULL, img, gt_still_ud, NULL);
+   gt_still_deliver(img);
    return 1;
 }
 
@@ -555,7 +570,7 @@ static int test_poster_return(const char *path)
    gt_still_capture = 0;
    if (!gt_still_cb || !(img = gt_still_image(0x7142u, 0)))
       return 1;
-   gt_still_cb(NULL, img, gt_still_ud, NULL);
+   gt_still_deliver(img);
    poster = th.anim_surface;
    if (!poster || !th.texture)
    {
@@ -1731,7 +1746,7 @@ int main(void)
       {
          struct texture_image *img = gt_still_image(0xA000u, 0);
          if (img)
-            gt_still_cb(NULL, img, gt_still_ud, NULL);
+            gt_still_deliver(img);
       }
       /* shown: the viewer must take it as is */
       if (     (int)th.status != GFX_THUMBNAIL_STATUS_AVAILABLE

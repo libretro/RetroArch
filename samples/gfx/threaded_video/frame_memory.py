@@ -27,7 +27,8 @@ cc = shlex.split(os.environ.get('CC', 'cc'))
 windows = os.name == 'nt' or any('mingw' in part for part in cc)
 with tempfile.TemporaryDirectory(prefix='retroarch-frame-memory-') as directory:
     temp = Path(directory)
-    start = wrapper.index('typedef struct video_thread_private\n')
+    # From the retirement node on, which the private state embeds
+    start = wrapper.index('typedef struct video_thread_tex_retire video_thread_tex_retire_t;\n')
     private = wrapper[start:wrapper.index('} video_thread_private_t;', start) + len('} video_thread_private_t;')]
     start = wrapper.index('static uint8_t *video_thread_host_alloc(')
     end = wrapper.index('/* Video thread: the busy frame buffers', start)

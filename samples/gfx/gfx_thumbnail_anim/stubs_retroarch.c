@@ -231,6 +231,7 @@ const char *msg_hash_to_str(unsigned id) { (void)id; return ""; }
 /* Animation queue stubs live with the fade lifecycle test. */
 float gfx_display_rotate_z(void *a, void *b) { (void)a; (void)b; return 0.0f; }
 unsigned gfx_display_texture_filter(void) { return 0; }
+void gfx_display_flush_batch(void *p_disp) { (void)p_disp; }
 enum rarch_content_type path_is_media_type_ext(const char *path, const char *ext)
 {
    return path && image_texture_get_type_ext(ext) == IMAGE_TYPE_WEBP
@@ -279,6 +280,7 @@ retro_task_callback_t gt_still_cb;
 void *gt_still_ud;
 const char *gt_still_path;
 int   gt_still_capture;
+unsigned gt_still_flags;
 bool task_push_image_load_ex(const char *a, unsigned b, unsigned c,
       unsigned d, retro_task_callback_t e, void *f)
 {
@@ -286,6 +288,7 @@ bool task_push_image_load_ex(const char *a, unsigned b, unsigned c,
    if (!gt_still_capture)
       return false;
    gt_still_path = a;
+   gt_still_flags = b;
    gt_still_cb = e;
    gt_still_ud = f;
    return true;
