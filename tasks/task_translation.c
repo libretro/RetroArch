@@ -963,6 +963,74 @@ static void translation_sw_convert_cb(void *userdata,
          width * 3);
 }
 
+/* The readback allocation fits the larger of the input and output.
+ * Reduce first so even a mixed resize needs no intermediate frame.
+ * Point sampling is separable, so the two axes keep their original
+ * centre samples regardless of the order in which we resize them. */
+#if defined(__GNUC__) && !defined(__clang__)
+/* Inlining at the allocation site can turn each fixed-size pixel
+ * store into a call to __memcpy_chk on fortified GCC builds. */
+__attribute__((noinline))
+#endif
+static bool translation_resize_viewport(struct scaler_ctx *scaler,
+      uint8_t *pixels, unsigned src_dims, unsigned dst_dims)
+{
+   unsigned iw = VIDEO_SCALE_W(src_dims), ih = VIDEO_SCALE_H(src_dims);
+   unsigned ow = VIDEO_SCALE_W(dst_dims), oh = VIDEO_SCALE_H(dst_dims);
+   unsigned w = iw < ow ? iw : ow, h = ih < oh ? ih : oh;
+   uint64_t dx, dy, x0, y0;
+   unsigned y, last = h;
+   if (!w || !h)
+      return false;
+   if (w != iw || h != ih)
+   {
+      scaler->in_fmt = SCALER_FMT_BGR24;
+      if (!video_frame_convert_to_bgr24(scaler, pixels, pixels,
+               iw, ih, iw * 3, w, h, w * 3))
+         return false;
+   }
+   if (w == ow && h == oh)
+      return true;
+
+   /* During expansion each source pixel is at or before its target.
+    * Walk backwards and load the complete triplet before overwriting. */
+   dx = ((uint64_t)w << 16) / ow;
+   dy = ((uint64_t)h << 16) / oh;
+   x0 = ((uint64_t)w << 15) / ow;
+   y0 = ((uint64_t)h << 15) / oh;
+   for (y = oh; y-- > 0; )
+   {
+      unsigned sy = (unsigned)((y0 + y * dy) >> 16);
+      uint8_t *dst = pixels + (size_t)y * ow * 3;
+      const uint8_t *src = pixels + (size_t)sy * w * 3;
+      if (sy == last)
+         memcpy(dst, dst + ow * 3, ow * 3);
+      else if (w == ow)
+      {
+         if (dst != src)
+            memmove(dst, src, ow * 3);
+      }
+      else
+      {
+         unsigned x;
+         uint64_t pos = x0 + (ow - 1) * dx;
+         dst += ow * 3;
+         for (x = ow; x-- > 0; pos -= dx)
+         {
+            const uint8_t *sample = src + (pos >> 16) * 3;
+            uint16_t bg;
+            uint8_t r = sample[2];
+            memcpy(&bg, sample, sizeof(bg));
+            dst -= 3;
+            memcpy(dst, &bg, sizeof(bg));
+            dst[2] = r;
+         }
+      }
+      last = sy;
+   }
+   return true;
+}
+
 bool run_translation_service(settings_t *settings, bool paused)
 {
    return run_translation_service_notify(settings, paused, NULL, NULL);
@@ -976,7 +1044,6 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
    size_t pitch;
    unsigned dims                     = 0;
    uint8_t *bit24_image              = NULL;
-   uint8_t *bit24_image_prev         = NULL;
    struct scaler_ctx scaler_storage  = {0};
    struct scaler_ctx *scaler         = &scaler_storage;
    bool success                      = false;
@@ -1001,6 +1068,7 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
       if (!has_cpu_pixels
             || video_st->pix_fmt == RETRO_PIXEL_FORMAT_SCRGB_RGBA16F)
       {
+         size_t area;
          /* HW render core, or no cached frame yet.  Fall back to
           * read_viewport for OCR -- not ideal (the viewport may
           * have shaders applied that degrade OCR quality), but
@@ -1015,49 +1083,26 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
 
          video_driver_get_viewport_info(&vp);
 
-         if (!VIDEO_SCALE_W(vp.dims) || !VIDEO_SCALE_H(vp.dims)
-               || VIDEO_SCALE_AREA(vp.dims) > SIZE_MAX / 3)
+         area = VIDEO_SCALE_AREA(vp.dims);
+         if (!area || !VIDEO_SCALE_AREA(dims))
             goto finish;
-
-         bit24_image_prev = (uint8_t*)malloc(VIDEO_SCALE_AREA(vp.dims) * 3);
-
-         if (!bit24_image_prev)
+         if (area < VIDEO_SCALE_AREA(dims))
+            area = VIDEO_SCALE_AREA(dims);
+         if (area > SIZE_MAX / 3
+               || !(bit24_image = (uint8_t*)malloc(area * 3)))
             goto finish;
 
          if (!(      video_st->current_video->read_viewport
                   && video_st->current_video->read_viewport(
-                     video_st->data, bit24_image_prev, false)))
+                     video_st->data, bit24_image, false)))
          {
             RARCH_LOG("[Translation] Could not read viewport for translation service.\n");
             goto finish;
          }
 
-         if (VIDEO_SCALE_W(vp.dims) >= VIDEO_SCALE_W(dims)
-               && VIDEO_SCALE_H(vp.dims) >= VIDEO_SCALE_H(dims))
-         {
-            bit24_image      = bit24_image_prev;
-            bit24_image_prev = NULL;
-         }
-         else if (VIDEO_SCALE_AREA(dims) > SIZE_MAX / 3
-               || !(bit24_image = (uint8_t*)malloc(VIDEO_SCALE_AREA(dims) * 3)))
+         if (vp.dims != dims && !translation_resize_viewport(
+                  scaler, bit24_image, vp.dims, dims))
             goto finish;
-
-         if (vp.dims != dims)
-         {
-            scaler->in_fmt = SCALER_FMT_BGR24;
-            if (!video_frame_convert_to_bgr24(scaler, bit24_image,
-                     bit24_image_prev ? bit24_image_prev : bit24_image,
-                     VIDEO_SCALE_W(vp.dims), VIDEO_SCALE_H(vp.dims),
-                     VIDEO_SCALE_W(vp.dims) * 3,
-                     VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims),
-                     VIDEO_SCALE_W(dims) * 3))
-               goto finish;
-            if (bit24_image_prev)
-            {
-               free(bit24_image_prev);
-               bit24_image_prev = NULL;
-            }
-         }
       }
       else
       {
@@ -1147,8 +1192,6 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
 finish:
    if (scaler)
       scaler_ctx_gen_reset(scaler);
-   if (bit24_image_prev)
-      free(bit24_image_prev);
    if (bit24_image)
       free(bit24_image);
    return success;

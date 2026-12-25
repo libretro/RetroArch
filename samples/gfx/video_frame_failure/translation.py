@@ -11,9 +11,6 @@ s = (root / 'tasks/task_translation.c').read_text()
 start = s.index('struct translation_sw_ctx\n')
 end = s.index('\nbool run_translation_service(', start)
 callback = s[start:end]
-start = s.index('         if (VIDEO_SCALE_W(vp.dims) >=')
-end = s.index('\n      }\n      else', start)
-transfer = s[start:end]
 response = s[s.index('typedef struct translation_response\n'):s.index('typedef struct translation_driver\n')]
 start = s.index('/* Context passed through HTTP task for callback */')
 http = s[start:s.index('\n}', s.index('static void handle_translation_cb(', start)) + 2]
@@ -186,33 +183,13 @@ static void check_response(void)
    }
 }
 ''' + callback + r'''
-static bool transfer_test(uint8_t **out, uint8_t **prev, unsigned input_dims, unsigned dims)
-{
-   struct { unsigned dims; } vp;
-   struct scaler_ctx context;
-   struct scaler_ctx *scaler = &context;
-   uint8_t *bit24_image = NULL;
-   uint8_t *bit24_image_prev = *prev;
-   bool result = true;
-   memset(&context, 0, sizeof(context));
-   vp.dims = input_dims;
-''' + transfer + r'''
-   goto done;
-finish:
-   result = false;
-done:
-   *out = bit24_image;
-   *prev = bit24_image_prev;
-   scaler_ctx_gen_reset(scaler);
-   return result;
-}
 int main(void)
 {
    struct scaler_ctx scaler;
    struct translation_sw_ctx ctx;
    uint32_t pixels[16];
    uint8_t output[50];
-   uint8_t *owned, *out, *prev;
+   uint8_t *out;
    unsigned i;
    memset(&scaler, 0, sizeof(scaler));
    scaler.in_fmt = SCALER_FMT_ARGB8888;
@@ -230,19 +207,19 @@ int main(void)
    scaler_ctx_gen_reset(&scaler);
    {
       unsigned w, h, x, y;
-      for (w = 1; w <= 17; w++)
-         for (h = 1; h <= 13; h++)
+      for (w = 1; w <= 37; w++)
+         for (h = 1; h <= 29; h++)
          {
             unsigned iw = 17, ih = 13;
             unsigned step_x = (iw << 16) / w, step_y = (ih << 16) / h;
-            owned = (uint8_t*)malloc(iw * ih * 3);
-            assert(owned);
+            size_t area = iw * ih > w * h ? iw * ih : w * h;
+            out = (uint8_t*)malloc(area * 3);
+            assert(out);
             for (i = 0; i < iw * ih * 3; i++)
-               owned[i] = (uint8_t)(i * 137 + i / 7);
-            prev = owned;
-            assert(transfer_test(&out, &prev, VIDEO_SCALE_PACK(iw, ih),
-                     VIDEO_SCALE_PACK(w, h)));
-            assert(out == owned && !prev);
+               out[i] = (uint8_t)(i * 137 + i / 7);
+            assert(translation_resize_viewport(&scaler, out,
+                     VIDEO_SCALE_PACK(iw, ih), VIDEO_SCALE_PACK(w, h)));
+            assert(!scaler.frame_arena && !scaler.filter_arena);
             for (y = 0; y < h; y++)
                for (x = 0; x < w; x++)
                {
@@ -256,11 +233,6 @@ int main(void)
             free(out);
          }
    }
-   prev = (uint8_t*)calloc(48, 1);
-   assert(prev);
-   assert(transfer_test(&out, &prev, VIDEO_SCALE_PACK(4, 4), VIDEO_SCALE_PACK(8, 8)));
-   assert(out && !prev);
-   free(out);
    check_request();
    check_response();
    puts("PASS: translation snapshot bounds and zero-copy readback ownership transfer");
