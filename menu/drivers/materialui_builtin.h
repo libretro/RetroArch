@@ -3524,10 +3524,55 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
    return true;
 }
 
+/* One reference for the builder and one for each pending upload.
+ * Surface completion releases payloads on the main thread. */
+struct mui_icon_block
+{
+   unsigned refs;
+   unsigned used;
+   unsigned capacity;
+};
+
+static void mui_icon_block_release(void *data)
+{
+   struct mui_icon_block *block = (struct mui_icon_block*)data;
+   if (block && !--block->refs)
+      free(block);
+}
+
+static struct mui_icon_block *mui_icon_block_new(materialui_handle_t *mui,
+      unsigned first)
+{
+   struct mui_icon_block *block;
+   unsigned i, capacity = 0;
+   /* Bound the reservation by the remaining missing icons. Stop at
+    * the first whole icon that reaches a keyboard cap's footprint. */
+   for (i = first; i < MUI_TEXTURE_LAST
+         && capacity < MUI_BUILTIN_ICON_SIZE * MUI_BUILTIN_ICON_SIZE; i++)
+   {
+      gfx_surface_t *s = mui->textures.list[i];
+      unsigned side;
+      if (s && (s->handle || s->inflight))
+         continue;
+      side = mui_icon_size(i);
+      capacity += side * side;
+   }
+   block = (struct mui_icon_block*)malloc(sizeof(*block)
+         + capacity * sizeof(uint32_t));
+   if (block)
+   {
+      block->refs = 1;
+      block->used = 0;
+      block->capacity = capacity;
+   }
+   return block;
+}
+
 static MUI_ICON_ATTR void materialui_builtin_icons(materialui_handle_t *mui,
                                      enum texture_filter_type filter, bool rgba,
                                      bool threaded, uint32_t *scratch)
 {
+   struct mui_icon_block *block = NULL;
    unsigned i;
    for (i = 0; i < MUI_TEXTURE_LAST; i++)
    {
@@ -3540,10 +3585,18 @@ static MUI_ICON_ATTR void materialui_builtin_icons(materialui_handle_t *mui,
       if (*slot && ((*slot)->handle || (*slot)->inflight))
          continue;
       size = mui_icon_size(i);
-      /* Synchronous uploads borrow a single buffer large enough for
-       * the keyboard caps. The video thread retains its own pixels. */
+      /* Render into the unused tail. In-place reduction leaves the
+       * rest of that space available to the following icons. */
       if (threaded)
-         pixels = (uint32_t *)malloc(size * size * sizeof(*pixels));
+      {
+         if (!block || block->capacity - block->used < size * size)
+         {
+            mui_icon_block_release(block);
+            block = mui_icon_block_new(mui, i);
+         }
+         pixels = block ? (uint32_t*)(block + 1) + block->used
+                        : (uint32_t*)malloc(size * size * sizeof(*pixels));
+      }
       else
       {
          if (!scratch)
@@ -3555,7 +3608,7 @@ static MUI_ICON_ATTR void materialui_builtin_icons(materialui_handle_t *mui,
          break;
       if (!mui_icon_render(pixels, i, rgba))
       {
-         if (threaded)
+         if (threaded && !block)
             free(pixels);
          continue;
       }
@@ -3565,12 +3618,22 @@ static MUI_ICON_ATTR void materialui_builtin_icons(materialui_handle_t *mui,
       if (threaded)
       {
          menu_icon_reduce(&img, menu_icon_limit(0));
-         if (!gfx_surface_take_image(gfx_surface_still(slot, filter), &img))
+         if (block)
+         {
+            block->refs++;
+            if (gfx_surface_submit_image_borrowed(gfx_surface_still(slot, filter),
+                     &img, block, mui_icon_block_release))
+               block->used += img.width * img.height;
+            else
+               mui_icon_block_release(block);
+         }
+         else if (!gfx_surface_take_image(gfx_surface_still(slot, filter), &img))
             image_texture_free(&img);
       }
       else
          menu_icon_submit(gfx_surface_still(slot, filter), &img, 0);
    }
+   mui_icon_block_release(block);
    free(scratch);
 }
 
