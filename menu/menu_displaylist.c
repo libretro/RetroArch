@@ -7119,6 +7119,7 @@ static const char *const ps3_playlists_by_popularity[] = {
    "Capcom - CPS-1 and CPS-2",
    "Nintendo - GameCube",
    "Sega - Dreamcast",
+   "Sega - Mega-CD - Sega CD",
    "Sega - Master System - Mark III",
    "Sega - Game Gear",
    "NEC - PC Engine - TurboGrafx 16",
@@ -7140,10 +7141,14 @@ static const char *const ps3_playlists_by_popularity[] = {
    "Nintendo - Virtual Boy",
    "Atari - Lynx",
    "Atari - 7800",
+   "Coleco - ColecoVision",
+   "Sega - SG-1000",
    "NEC - PC Engine SuperGrafx",
    "Atari - 8-bit Family",
    "Mattel - Intellivision",
-   "GCE - Vectrex"
+   "GCE - Vectrex",
+   "Nintendo - Pokemon Mini",
+   "Handheld Electronic Game"
 };
 
 /* Moves the known systems of a sorted listing to its front, in the order
