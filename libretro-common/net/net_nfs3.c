@@ -2464,6 +2464,7 @@ struct rnfs_file *rnfs_open(struct rnfs_ctx *c, const char *path, int flags)
          }
          if (nfs4_open_create(c, &dir, last, (flags & RNFS_O_TRUNC) != 0, f) != 0)
          {
+            nfs4_state_unlink(f);
             free(f);
             return NULL;
          }
