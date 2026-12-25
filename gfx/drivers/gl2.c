@@ -11204,6 +11204,7 @@ static void *gl2_init(const video_info_t *video)
    }
    else
       gl->flags           &= ~GL2_FLAG_HAVE_FBO;
+   gl->planar_target       = (gl->flags & GL2_FLAG_HAVE_FBO) != 0;
 
    if (!gl2_resolve_extensions(gl, ctx_driver->ident, video))
       goto error;
@@ -12827,8 +12828,7 @@ static bool gl2_supports_texture_format(void *data,
 #endif
       case TEXTURE_GPU_FORMAT_YUV420:
 #ifdef HAVE_GL_PLANAR
-         return gl && (gl->flags & GL2_FLAG_HAVE_FBO)
-            && GL_PLANAR_OK(&gl->planar);
+         return gl && gl->planar_target && GL_PLANAR_OK(&gl->planar);
 #else
          return false;
 #endif

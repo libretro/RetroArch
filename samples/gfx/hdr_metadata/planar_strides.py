@@ -25,7 +25,6 @@ fixture = r'''
 #include <string.h>
 #include <formats/image.h>
 #define HAVE_GL_PLANAR 1
-#define GL2_FLAG_HAVE_FBO 1
 #define GL_PLANAR_FAILED 1
 #define GL_PLANAR_OK(p) (!((p)->flags & GL_PLANAR_FAILED))
 #define GL_UNPACK_ALIGNMENT 1
@@ -35,7 +34,7 @@ fixture = r'''
 typedef unsigned GLenum;
 typedef int GLint;
 typedef struct {
-   unsigned flags;
+   bool planar_target;
    bool fp16_textures;
    struct { bool fp16_ok; } scrgb;
    struct { unsigned flags; } planar;
@@ -56,7 +55,7 @@ int main(void)
 {
    gl2_t gl;
    unsigned char pixels[32] = {0};
-   memset(&gl, 0, sizeof(gl)); gl.flags = GL2_FLAG_HAVE_FBO;
+   memset(&gl, 0, sizeof(gl)); gl.planar_target = true;
    assert(gl2_supports_texture_format(&gl, TEXTURE_GPU_FORMAT_YUV420));
    assert(gl2_supports_texture_format(&gl, TEXTURE_GPU_FORMAT_YUV420_STRIDED)
          == EXPECT_STRIDED);
@@ -66,9 +65,9 @@ int main(void)
    uploads = 0;
    gl_planar_plane(0, 1, 5, 4, pixels, 5);
    assert(uploads == 1);
-   gl.flags = 0;
+   gl.planar_target = false;
    assert(!gl2_supports_texture_format(&gl, TEXTURE_GPU_FORMAT_YUV420_STRIDED));
-   gl.flags = GL2_FLAG_HAVE_FBO; gl.planar.flags = GL_PLANAR_FAILED;
+   gl.planar_target = true; gl.planar.flags = GL_PLANAR_FAILED;
    assert(!gl2_supports_texture_format(&gl, TEXTURE_GPU_FORMAT_YUV420_STRIDED));
    puts("PASS: plane-stride capability matches real upload call counts");
    return 0;

@@ -718,6 +718,11 @@ bool task_push_image_load_set(const char *const *paths,
    set->downscale_cap     = downscale_cap;
    set->flags             = (load_flags & TASK_IMAGE_LOAD_HDR)
       ? IMAGE_FLAG_WANT_HDR : 0;
+   if (load_flags & TASK_IMAGE_LOAD_HDR)
+   {
+      gfx_surface_requirements_t want;
+      gfx_surface_query_requirements(0, &want);
+   }
    t->handler  = task_image_set_handler;
    t->cleanup  = task_image_set_cleanup;
    t->callback = task_image_set_done;
@@ -815,6 +820,13 @@ bool task_push_image_load_ex(const char *fullpath, unsigned load_flags,
       image->flags |= IMAGE_FLAG_INLINE_RESULT;
    }
    image->supports_rgba              = supports_rgba;
+   /* HDR can have been switched since the last look: the decode reads
+    * what this leaves. */
+   if (load_flags & TASK_IMAGE_LOAD_HDR)
+   {
+      gfx_surface_requirements_t want;
+      gfx_surface_query_requirements(0, &want);
+   }
 
    switch (image->type)
    {

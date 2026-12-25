@@ -338,6 +338,10 @@ struct gl2
    bool pbo_readback_valid[4];
    /* At init: textures take half floats (TEXTURE_GPU_FORMAT_RGBA16F) */
    bool fp16_textures;
+   /* At init: planar frames can be drawn into a texture
+    * (GL2_FLAG_HAVE_FBO). Read by the main thread with threaded video,
+    * where flags is not read. */
+   bool planar_target;
    /* At init: ARB_sync is there (GL2_FLAG_HAVE_SYNC). Read by the
     * ring's capture on the core's thread, where flags is not read. */
    bool hw_ring_have_sync;

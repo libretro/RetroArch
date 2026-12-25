@@ -5461,6 +5461,12 @@ static void video_driver_views_core_publish(video_driver_state_t *video_st,
       const video_views_layout_settings_t *settings);
 #endif
 
+/* What the driver up answered the main thread last: bit 0 whether it
+ * updates in place, the others by enum texture_gpu_format. Decodes ask
+ * from their own threads, where the driver itself may be going away
+ * under a reinit. Written by the main thread alone. */
+static retro_atomic_int_t video_driver_texture_caps;
+
 void video_driver_free_internal(void)
 {
    video_driver_state_t *video_st = &video_driver_st;
@@ -5633,6 +5639,7 @@ void video_driver_free_internal(void)
     * instance reported the capability absent, which is how HDR10
     * negotiation broke on core switch. Dead instances answer nothing. */
    video_st->poke = NULL;
+   retro_atomic_store_release_int(&video_driver_texture_caps, 0);
 
 #ifdef HAVE_THREADS
    /* The threaded video worker may be converting a frame with them */
@@ -10103,15 +10110,53 @@ enum video_texture_update video_driver_texture_update(uintptr_t id,
    return r;
 }
 
-bool video_driver_supports_texture_format(enum texture_gpu_format fmt)
+static bool video_driver_texture_cap_publish(unsigned bit, bool on)
+{
+   int caps = retro_atomic_load_acquire_int(&video_driver_texture_caps);
+   int now  = on ? (caps | (1 << bit)) : (caps & ~(1 << bit));
+   if (now != caps)
+      retro_atomic_store_release_int(&video_driver_texture_caps, now);
+   return on;
+}
+
+static bool video_driver_texture_format_ask(enum texture_gpu_format fmt)
 {
    video_driver_state_t *video_st     = &video_driver_st;
    const video_poke_interface_t *poke = video_st->poke;
-   return poke && poke->supports_texture_format
-      && poke->supports_texture_format(video_st->data, fmt);
+   return video_driver_texture_cap_publish((unsigned)fmt,
+            poke && poke->supports_texture_format
+         && poke->supports_texture_format(video_st->data, fmt));
+}
+
+static bool video_driver_texture_update_ask(void);
+
+/* A driver came up: its answers, before any decode asks. */
+static void video_driver_texture_caps_ask(void)
+{
+   unsigned fmt;
+   for (fmt = TEXTURE_GPU_FORMAT_NONE + 1;
+         fmt <= TEXTURE_GPU_FORMAT_YUV420_STRIDED; fmt++)
+      video_driver_texture_format_ask((enum texture_gpu_format)fmt);
+   video_driver_texture_update_ask();
+}
+
+bool video_driver_supports_texture_format(enum texture_gpu_format fmt)
+{
+   if (!task_is_on_main_thread())
+      return (retro_atomic_load_acquire_int(&video_driver_texture_caps)
+            & (1 << (unsigned)fmt)) != 0;
+   return video_driver_texture_format_ask(fmt);
 }
 
 bool video_driver_texture_can_update(void)
+{
+   if (!task_is_on_main_thread())
+      return (retro_atomic_load_acquire_int(&video_driver_texture_caps)
+            & 1) != 0;
+   return video_driver_texture_update_ask();
+}
+
+static bool video_driver_texture_update_ask(void)
 {
    video_driver_state_t *video_st     = &video_driver_st;
    const video_poke_interface_t *poke = video_st->poke;
@@ -10119,9 +10164,11 @@ bool video_driver_texture_can_update(void)
    /* The wrapper's poke forwards the call whether or not the driver
     * beneath it has one; ask about that driver. */
    if (video_driver_thread_wrapper_active())
-      return video_thread_texture_can_update();
+      return video_driver_texture_cap_publish(0,
+            video_thread_texture_can_update());
 #endif
-   return poke && poke->update_texture;
+   return video_driver_texture_cap_publish(0,
+         poke && poke->update_texture);
 }
 
 bool video_driver_texture_lend_needs_refresh(void)
@@ -13147,6 +13194,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
    if (video_st->current_video->poke_interface)
       video_st->current_video->poke_interface(
             video_st->data, &video_st->poke);
+   video_driver_texture_caps_ask();
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
    /* Load the initial shader preset for drivers that don't
