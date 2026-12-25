@@ -141,6 +141,9 @@ static bool ps3_started_by_multiman(int argc, char *argv[])
 #endif
 
 #ifndef IS_SALAMANDER
+#ifdef HAVE_CRT_TOOLSET
+#include "../../retrorsx/crt_toolset.h"
+#endif
 static enum frontend_fork ps3_fork_mode = FRONTEND_FORK_NONE;
 /* This SELF's own path, from the argv the system started it with. When
  * content is passed, task_content swaps argv for its own list, whose
@@ -800,6 +803,12 @@ static void frontend_ps3_exitspawn(char *s, size_t len, char *args)
       frontend_ctx_driver_t *frontend = frontend_get_ptr();
 
 #if defined(__PSL1GHT__) && defined(HAVE_MULTIMAN)
+#ifdef HAVE_CRT_TOOLSET
+      if (retrorsx_crt_requested
+            && retro_atomic_load_acquire_int(&ps3_sysutil_exit_state)
+               == PS3_SYSUTIL_EXIT_NONE)
+         frontend_ps3_exec(CRT_TOOLSET_SELF, false);
+#endif
       /* Quit back to multiMAN when it started us. Not when the PS
        * button's Quit asked for the XMB. Returns only if the spawn
        * failed; then quit as usual. */

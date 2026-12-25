@@ -18,5 +18,10 @@ S_UINT(video_rsx_crt, VIDEO_RSX_CRT,
 S_BOOL(video_rsx_crt_tv, VIDEO_RSX_CRT_TV,
       "video_rsx_crt_tv",
       DEFAULT_VIDEO_RSX_CRT_TV, SD_FLAG_NONE, 0, CMD_EVENT_VIDEO_SET_ASPECT_RATIO,
+#ifdef HAVE_CRT_TOOLSET
+      "CRT TV Picture / 240p Setup",
+      "Left/Right toggles line doubling. OK turns it on and restarts into CRT Toolset for native 240p or 288p. Close content first. Requires 4.93 CFW and analog SD. Reboot to restore stock timing.")
+#else
       "CRT TV Picture (240p)",
       "For a real CRT TV on AV Multi Out in 480i, 576i, 240p or 288p: every game line fills exactly two rows, so both fields show the same picture. Replaces Integer Scale and the CRT Filter there. Does not switch the TV to 240p, and does nothing at 720p or 1080p.")
+#endif
