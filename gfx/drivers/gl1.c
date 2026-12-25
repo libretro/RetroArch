@@ -4518,15 +4518,11 @@ static bool gl1_has_windowed(void *data)
 }
 
 #ifndef VITA
-static void gl1_read_hdr_pixels(int x, int y, unsigned w, unsigned h,
-      float *pixels)
-{
-   glReadPixels(x, y, w, h, GL_RGBA, GL_FLOAT, pixels);
-}
+#include "../common/gl_hdr_readback.h"
 #endif
 
 /* Native (no tone-map) HDR read-back of the encoded FP16 scRGB
- * backbuffer, in batches as floats; GL rows arrive bottom-up matching
+ * backbuffer, in batches; GL rows arrive bottom-up matching
  * the 48-bit buffer convention. Metadata matches the shared scRGB
  * tagging. */
 static bool gl1_read_viewport_hdr(void *data, uint16_t *buffer,
@@ -4569,8 +4565,8 @@ static bool gl1_read_viewport_hdr(void *data, uint16_t *buffer,
    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
    glReadBuffer(GL_BACK);
 
-   hdr_readback_float_rect(buffer, vp_x, vp_y, w, h, &light,
-         gl1_read_hdr_pixels);
+   gl_hdr_readback(gl1->ctx_driver, gl1->version_major, buffer,
+         vp_x, vp_y, w, h, &light);
 
    if (out_meta)
       hdr_readback_meta_scrgb(out_meta, &light, w, h);

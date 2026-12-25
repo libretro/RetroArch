@@ -11,7 +11,12 @@ $(TARGET): $(SRCS) $(ROOT)/gfx/common/hdr_readback.h
 check: all
 	./$(TARGET)
 
-clean:
-	rm -f $(TARGET)
+check-gl: gl_hdr_readback_test.c $(ROOT)/gfx/common/gl_hdr_readback.h
+	$(CC) $(CFLAGS) -std=c99 -o gl_hdr_readback_test gl_hdr_readback_test.c \
+		$(ROOT)/gfx/common/hdr_readback.c $(LDFLAGS) -lEGL -lGL -lm
+	./gl_hdr_readback_test
 
-.PHONY: all check clean
+clean:
+	rm -f $(TARGET) gl_hdr_readback_test
+
+.PHONY: all check check-gl clean

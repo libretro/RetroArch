@@ -5671,35 +5671,7 @@ static void gl3_viewport_info(void *data, struct video_viewport *vp)
    VIDEO_POS_PUT_Y(vp->pos, top_dist);
 }
 
-#ifndef HAVE_OPENGLES
-static void gl3_read_hdr_half(int x, int y, unsigned w, unsigned h,
-      uint16_t *pixels)
-{
-   glReadPixels(x, y, w, h, GL_RGBA, GL_HALF_FLOAT, pixels);
-}
-
-static bool gl3_hdr_backbuffer_half(void)
-{
-   GLint type = 0, r = 0, g = 0, b = 0;
-   glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_BACK_LEFT,
-         GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE, &type);
-   if (type != GL_FLOAT)
-      return false;
-   glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_BACK_LEFT,
-         GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE, &r);
-   glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_BACK_LEFT,
-         GL_FRAMEBUFFER_ATTACHMENT_GREEN_SIZE, &g);
-   glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_BACK_LEFT,
-         GL_FRAMEBUFFER_ATTACHMENT_BLUE_SIZE, &b);
-   return r == 16 && g == 16 && b == 16;
-}
-#endif
-
-static void gl3_read_hdr_pixels(int x, int y, unsigned w, unsigned h,
-      float *pixels)
-{
-   glReadPixels(x, y, w, h, GL_RGBA, GL_FLOAT, pixels);
-}
+#include "../common/gl_hdr_readback.h"
 
 /* Native (no tone-map) HDR read-back: read the encoded FP16 scRGB
  * backbuffer in batches and convert to 48-bit PQ-coded
@@ -5714,7 +5686,6 @@ static bool gl3_read_viewport_hdr(void *data, uint16_t *buffer,
    int      vp_x, vp_y;
    unsigned w, h;
    hdr_readback_light_t light = {0};
-   unsigned rows = 0;
 
    /* Reads the backbuffer as FP16 scRGB; a PQ one is not */
    if (!gl || !(gl->scrgb.active) || gl->scrgb.pq_out)
@@ -5744,14 +5715,10 @@ static bool gl3_read_viewport_hdr(void *data, uint16_t *buffer,
    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
 #ifndef HAVE_OPENGLES
    glReadBuffer(GL_BACK);
-   if ((size_t)w * h >= HDR_READBACK_HALF_MIN_PIXELS && gl3_hdr_backbuffer_half())
-      rows = hdr_readback_half_batches(buffer, vp_x, vp_y, w, h, &light,
-            gl3_read_hdr_half);
 #endif
 
-   hdr_readback_float_rect(buffer + (size_t)rows * w * 3, vp_x,
-         vp_y + (int)rows, w, h - rows, &light,
-         gl3_read_hdr_pixels);
+   gl_hdr_readback(gl->ctx_driver, gl->version_major, buffer,
+         vp_x, vp_y, w, h, &light);
 
    if (out_meta)
       hdr_readback_meta_scrgb(out_meta, &light, w, h);

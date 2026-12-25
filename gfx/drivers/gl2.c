@@ -13125,14 +13125,10 @@ static bool gl2_focus(void *data)
    return true;
 }
 
-static void gl2_read_hdr_pixels(int x, int y, unsigned w, unsigned h,
-      float *pixels)
-{
-   glReadPixels(x, y, w, h, GL_RGBA, GL_FLOAT, pixels);
-}
+#include "../common/gl_hdr_readback.h"
 
 /* Native (no tone-map) HDR read-back of the encoded FP16 scRGB
- * backbuffer, in batches as floats; GL rows arrive bottom-up matching
+ * backbuffer, in batches; GL rows arrive bottom-up matching
  * the 48-bit buffer convention. Metadata matches the shared scRGB
  * tagging (PQ transfer, BT.709 primaries, D65, measured cLLI,
  * 1000 / 0.001 nit mastering defaults). */
@@ -13173,8 +13169,8 @@ static bool gl2_read_viewport_hdr(void *data, uint16_t *buffer,
    glReadBuffer(GL_BACK);
 #endif
 
-   hdr_readback_float_rect(buffer, vp_x, vp_y, w, h, &light,
-         gl2_read_hdr_pixels);
+   gl_hdr_readback(gl->ctx_driver, gl->version_major, buffer,
+         vp_x, vp_y, w, h, &light);
 
    if (out_meta)
       hdr_readback_meta_scrgb(out_meta, &light, w, h);
