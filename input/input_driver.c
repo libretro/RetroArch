@@ -9183,6 +9183,9 @@ void *input_driver_init_wrap(input_driver_t *input, const char *name)
    input_driver_st.mouse_absent        = 0;
    if ((ret = input->init(name)))
    {
+      /* Sensor enables belong to the previous driver instance. Let the
+       * next poll replay any outstanding core or shader requests. */
+      input_driver_st.frontend_sensors_enabled = false;
       input_driver_init_joypads();
       return ret;
    }
