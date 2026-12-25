@@ -354,6 +354,14 @@ int gt_thumbnail_lookup_test(void)
    bad |= lk_case(pd, &cfg, "title falls back to BMP", "Game.v2.bmp");
    lk_file("Game.v2.bmp", false);
    cfg.playlist_allow_non_png = false;
+   lk_entry(pd, "Game.v2", "/roms/Game.v2 (USA).nes");
+   lk_probes = 0;
+   bad |= lk_case(pd, &cfg, "short name repeats the missing label", NULL);
+   if (lk_probes != 2)
+   {
+      printf("[FAIL] lookup: %u checks for two distinct names\n", lk_probes);
+      bad = 1;
+   }
    cfg.playlist_use_filename = false;
 
    lk_entry(pd, "Tetris (USA) (Tengen) (Unl)", "/roms/Tetris (Tengen).nes");

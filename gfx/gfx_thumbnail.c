@@ -5502,10 +5502,10 @@ void gfx_thumbnail_dir_config_capture(gfx_thumbnail_dir_config_t *cfg)
 /* Try the generated name first. On a miss, reuse the extension
  * position for every alternate format in repository order. */
 static bool gfx_thumbnail_find_local(char *path, char *extension,
-      bool allow_non_png)
+      bool allow_non_png, bool known_missing)
 {
    size_t i, capacity;
-   if (path_is_valid(path))
+   if (!known_missing && path_is_valid(path))
       return true;
    if (!allow_non_png)
       return false;
@@ -5521,7 +5521,7 @@ static bool gfx_thumbnail_find_local(char *path, char *extension,
       if (len >= capacity)
          continue;
       memcpy(extension, gfx_thumbnail_image_exts[i].suffix, len + 1);
-      if (path_is_valid(path))
+      if (!known_missing && path_is_valid(path))
          return true;
    }
    return false;
@@ -5673,12 +5673,12 @@ static const char *gfx_thumbnail_update_path_values(
 
       strlcpy(name, path_data->content_img, capacity);
       thumbnail_found = gfx_thumbnail_find_local(thumbnail_path, NULL,
-            playlist_allow_non_png);
+            playlist_allow_non_png, false);
       if (!thumbnail_found && *path_data->content_img_full)
       {
          strlcpy(name, path_data->content_img_full, capacity);
          thumbnail_found = gfx_thumbnail_find_local(thumbnail_path, NULL,
-               playlist_allow_non_png);
+               playlist_allow_non_png, false);
       }
 
       /* Explicit filename matching also accepts a title-only local image. */
@@ -5695,8 +5695,11 @@ static const char *gfx_thumbnail_update_path_values(
             {
                memcpy(name, filename, title_len);
                memcpy(name + title_len, ".png", sizeof(".png"));
+               /* The untagged filename often equals the label we just
+                * missed. Preserve the final suffix without probing again. */
                thumbnail_found = gfx_thumbnail_find_local(thumbnail_path,
-                     name + title_len, playlist_allow_non_png);
+                     name + title_len, playlist_allow_non_png,
+                     string_is_equal(name, path_data->content_img));
             }
             else
                *name = '\0';
