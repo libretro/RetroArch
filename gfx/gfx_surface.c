@@ -1452,6 +1452,17 @@ void gfx_surface_image_request(image_texture_request_t *req,
    req->jpeg_thumbnail  = false;
 }
 
+#ifdef HAVE_RPNG
+/* The surface lives through its upload completion even on teardown.
+ * A retired surface has already dropped its pool, so just free then. */
+static void gfx_surface_return_png(void *payload)
+{
+   gfx_surface_t *s = (gfx_surface_t*)payload;
+   rpng_pool_recycle_output(s->png_pool, s->img.pixels);
+   s->img.pixels = NULL;
+}
+#endif
+
 bool gfx_surface_submit_buffer(gfx_surface_t *s,
       enum image_type_enum type, const void *buf, size_t len,
       bool supports_rgba)
@@ -1466,11 +1477,22 @@ bool gfx_surface_submit_buffer(gfx_surface_t *s,
     * a decoder for a one-off upload. A pool never owns queued pixels. */
    if (type == IMAGE_TYPE_PNG && s->handle && !s->png_pool)
       s->png_pool = (struct rpng_pool*)calloc(1, sizeof(*s->png_pool));
-   if (type == IMAGE_TYPE_PNG && s->png_pool)
+   if (type == IMAGE_TYPE_PNG && s->png_pool && !s->inflight)
    {
+      s->png_pool->output_bytes = 0;
       if (!image_texture_load_buffer_sink_pooled(s->png_pool, NULL, NULL,
                &img, type, buf, len, &req, NULL, NULL, NULL, 0, NULL))
          return false;
+      /* A mislabeled buffer may have used a different decoder. Only
+       * recycle the owned PNG allocation, never a pending replacement. */
+      if (s->png_pool->output_bytes && img.pixels && !img.compressed && !img.planar)
+      {
+         s->img.pixels = img.pixels;
+         if (gfx_surface_submit_image_borrowed(s, &img, s, gfx_surface_return_png))
+            return true;
+         gfx_surface_return_png(s);
+         return false;
+      }
    }
    else
 #endif

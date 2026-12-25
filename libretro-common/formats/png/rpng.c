@@ -3372,6 +3372,17 @@ static void rpng_release_decoder(rpng_t *rpng)
       free(rpng);
 }
 
+void rpng_pool_recycle_output(struct rpng_pool *pool, void *pixels)
+{
+   if (!pool || !pool->output_bytes)
+      free(pixels);
+   else
+   {
+      rpng_pool_give(pool, RPNG_POOL_OUT, pixels, pool->output_bytes);
+      pool->output_bytes = 0;
+   }
+}
+
 void rpng_pool_release(struct rpng_pool *pool)
 {
    int i;
@@ -3379,6 +3390,7 @@ void rpng_pool_release(struct rpng_pool *pool)
       return;
    rpng_release_decoder(pool->idle);
    pool->idle = NULL;
+   pool->output_bytes = 0;
    if (pool->stream)
       pool->stream_backend->stream_free(pool->stream);
    pool->stream         = NULL;
@@ -5043,21 +5055,29 @@ static int rpng_load_image_argb_process_output_init(
    /* The caller's own memory (rpng_set_output): nothing to allocate */
    else if (rpng->out_dst)
       *data = rpng->out_dst;
-   /* A pool's buffer was allocated here too, so it is aligned alike. */
-   else if (!(*data = (uint32_t*)rpng_pool_take(rpng->pool, RPNG_POOL_OUT,
-               (size_t)rpng->ihdr.width * (size_t)rpng->ihdr.height
-               * sizeof(uint32_t))))
+   else
+   {
+      size_t output_bytes;
+      if (!rpng->ihdr.height || rows_w > (SIZE_MAX - pad)
+            / sizeof(uint32_t) / rpng->ihdr.height)
+         return -1;
+      output_bytes = rows_w * rpng->ihdr.height * sizeof(uint32_t) + pad;
+      /* Pooled stills may change colour type without changing size.
+       * Include any extra bytes the inflate ring needs after the pixels. */
+      *data = (uint32_t*)rpng_pool_take(rpng->pool, RPNG_POOL_OUT, output_bytes);
+      if (!*data)
+      {
 #ifdef GEKKO
-   /* We often use these in textures, make sure 
-    * they're 32-byte aligned */
-   *data = (uint32_t*)memalign(32, (size_t)rpng->ihdr.width *
-         (size_t)rpng->ihdr.height * sizeof(uint32_t) + pad);
+         *data = (uint32_t*)memalign(32, output_bytes);
 #else
-   *data = (uint32_t*)malloc((size_t)rpng->ihdr.width *
-         (size_t)rpng->ihdr.height * sizeof(uint32_t) + pad);
+         *data = (uint32_t*)malloc(output_bytes);
 #endif
-   if (!*data && !rpng->rows)
-      return -1;
+      }
+      if (!*data)
+         return -1;
+      if (rpng->pool)
+         rpng->pool->output_bytes = output_bytes;
+   }
 
    if (!process->inflate_base)
    {

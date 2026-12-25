@@ -51,10 +51,11 @@ struct trans_stream_backend;
 
 struct rpng_pool
 {
-   bool reuse_decoder; /* still batches keep the decoder, never output pixels */
+   bool reuse_decoder; /* keep the decoder independently of output ownership */
    rpng_t *idle;
    void  *buf[RPNG_POOL_SLOTS];
    size_t cap[RPNG_POOL_SLOTS];
+   size_t output_bytes; /* latest owned output, including inflate padding */
    /* An inflate stream finished with, kept for the next decode when
     * its backend can reset one (trans_stream_backend.reset). */
    void  *stream;
@@ -63,6 +64,9 @@ struct rpng_pool
 
 rpng_t *rpng_alloc(void);
 rpng_t *rpng_alloc_pooled(struct rpng_pool *pool);
+/* Return the most recent pooled decode's owned pixels before the next
+ * decode on this pool. A NULL pool just frees the allocation. */
+void rpng_pool_recycle_output(struct rpng_pool *pool, void *pixels);
 void rpng_pool_release(struct rpng_pool *pool);
 
 bool rpng_is_valid(rpng_t *rpng);

@@ -373,14 +373,36 @@ bool image_texture_load_buffer_sink_pooled(struct rpng_pool *pool,
    if (!pool->buf[RPNG_POOL_RING])
       pool->buf[RPNG_POOL_RING] = malloc(64);
    st_pool_decodes++;
-   return image_texture_load_buffer_request(img, type, buf, len, req,
-         abort_cb, ud);
+   if (!image_texture_load_buffer_request(img, type, buf, len, req,
+            abort_cb, ud))
+      return false;
+   if (pool->buf[RPNG_POOL_OUT])
+   {
+      free(img->pixels);
+      img->pixels = pool->buf[RPNG_POOL_OUT];
+      pool->buf[RPNG_POOL_OUT] = NULL;
+   }
+   pool->output_bytes = img->width * img->height * 4;
+   return true;
+}
+
+void rpng_pool_recycle_output(struct rpng_pool *pool, void *pixels)
+{
+   if (!pool)
+      free(pixels);
+   else
+   {
+      CHECK(!pool->buf[RPNG_POOL_OUT], "recycled over live output");
+      pool->buf[RPNG_POOL_OUT] = pixels;
+      pool->output_bytes = 0;
+   }
 }
 
 void rpng_pool_release(struct rpng_pool *pool)
 {
    if (pool && pool->buf[RPNG_POOL_RING])
    {
+      free(pool->buf[RPNG_POOL_OUT]);
       free(pool->buf[RPNG_POOL_RING]);
       pool->buf[RPNG_POOL_RING] = NULL;
       st_pool_releases++;
@@ -1366,8 +1388,8 @@ int main(void)
             "file submission did not transfer pixels");
       st_flush();
       CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true)
-            && s->inflight && s->payload == s->img.pixels
-            && s->payload_free == free, "buffer did not transfer pixels");
+            && s->inflight && s->payload && s->img.pixels
+            && s->payload_free, "buffer did not transfer pixels");
       st_flush();
       CHECK(!s->payload && VIDEO_SCALE_W(s->dims) == 16,
             "buffer upload did not complete");
@@ -1379,16 +1401,22 @@ int main(void)
    {
       unsigned decodes = st_pool_decodes, releases = st_pool_releases;
       gfx_surface_t *s = gfx_surface_new_still(TEXTURE_FILTER_NEAREST);
-      void *scratch;
+      void *scratch, *pixels;
       CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true)
             && !s->png_pool, "single PNG retained a pool");
       st_flush();
       CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true)
             && s->png_pool, "second PNG did not start a batch");
+      pixels = s->img.pixels;
+      CHECK(pixels && !s->png_pool->buf[RPNG_POOL_OUT],
+            "pending pixels already reusable");
       st_flush();
+      CHECK(s->png_pool->buf[RPNG_POOL_OUT] == pixels,
+            "completed upload did not recycle pixels");
       scratch = s->png_pool->buf[RPNG_POOL_RING];
       CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true)
             && s->inflight && s->payload && s->payload != scratch
+            && s->img.pixels == pixels && !s->png_pool->buf[RPNG_POOL_OUT]
             && s->png_pool->buf[RPNG_POOL_RING] == scratch
             && st_pool_decodes == decodes + 2, "PNG scratch was not reused");
       gfx_surface_free(s);
@@ -1438,6 +1466,28 @@ int main(void)
       gfx_surface_free(s);
       CHECK(st_live == 0, "%d textures live at the end", st_live);
    }
+
+#ifdef HAVE_RPNG
+   {
+      gfx_surface_t *s = gfx_surface_new_still(TEXTURE_FILTER_NEAREST);
+      void *pixels;
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true)
+            && gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true),
+            "direct PNG submissions failed");
+      pixels = s->png_pool->buf[RPNG_POOL_OUT];
+      CHECK(pixels && !s->img.pixels, "direct upload retained pixels");
+      st_refuse = 1;
+      st_load_fail = 1;
+      CHECK(!gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true)
+            && s->png_pool->buf[RPNG_POOL_OUT] == pixels,
+            "failed upload lost its PNG allocation");
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true)
+            && s->png_pool->buf[RPNG_POOL_OUT] == pixels,
+            "retry did not return PNG pixels");
+      gfx_surface_free(s);
+      CHECK(!st_live, "direct PNG leaked a texture");
+   }
+#endif
 
    /* 9. planar: converted once from where the planes lie, the slot
     * never lent, the colour space the surface's */

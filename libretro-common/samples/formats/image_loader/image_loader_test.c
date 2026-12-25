@@ -100,10 +100,10 @@ static uint32_t expect_rgba(unsigned x, unsigned y)
 }
 
 static uint8_t *make_png_size(size_t *out_len, bool apng,
-      unsigned width, unsigned height, size_t split)
+      unsigned width, unsigned height, size_t split, unsigned channels)
 {
    static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a };
-   size_t raw_len = (size_t)height * (width * 3 + 1);
+   size_t raw_len = (size_t)height * (width * channels + 1);
    uint8_t *raw   = (uint8_t*)malloc(raw_len);
    size_t zcap    = raw_len + (raw_len / 65535 + 2) * 5 + 8;
    uint8_t *z     = (uint8_t*)malloc(zcap);
@@ -116,13 +116,15 @@ static uint8_t *make_png_size(size_t *out_len, bool apng,
       exit(1);
    for (y = 0; y < height; y++)
    {
-      uint8_t *row = raw + y * (width * 3 + 1);
+      uint8_t *row = raw + y * (width * channels + 1);
       row[0] = 0;
       for (x = 0; x < width; x++)
       {
-         row[1 + x * 3] = (uint8_t)x;
-         row[2 + x * 3] = (uint8_t)y;
-         row[3 + x * 3] = (uint8_t)(x ^ y);
+         row[1 + x * channels] = (uint8_t)x;
+         row[2 + x * channels] = (uint8_t)y;
+         row[3 + x * channels] = (uint8_t)(x ^ y);
+         if (channels == 4)
+            row[4 + x * channels] = 255;
       }
    }
    z[zlen++] = 0x78;
@@ -156,7 +158,7 @@ static uint8_t *make_png_size(size_t *out_len, bool apng,
       put_be32(ihdr,     width);
       put_be32(ihdr + 4, height);
       ihdr[8]  = 8;
-      ihdr[9]  = 2;   /* RGB */
+      ihdr[9]  = channels == 4 ? 6 : 2;
       ihdr[10] = 0;
       ihdr[11] = 0;
       ihdr[12] = 0;
@@ -185,7 +187,7 @@ static uint8_t *make_png_size(size_t *out_len, bool apng,
 
 static uint8_t *make_png(size_t *out_len, bool apng)
 {
-   return make_png_size(out_len, apng, W, H, IDAT_SPLIT);
+   return make_png_size(out_len, apng, W, H, IDAT_SPLIT, 3);
 }
 
 static int pixels_match(const struct texture_image *img, bool rgba)
@@ -1148,7 +1150,7 @@ static void check_png_window(bool apng)
    size_t len;
    unsigned steps = 0;
    bool released = false;
-   uint8_t *png = make_png_size(&len, apng, 513, 385, apng ? 8192 : 1048576);
+   uint8_t *png = make_png_size(&len, apng, 513, 385, apng ? 8192 : 1048576, 3);
    struct window_input input = {png, 0};
    data_transfer_t *dt = data_transfer_open_window_reader(len, 0, window_read, &input);
    image_loader_t *l = image_loader_new(IMAGE_TYPE_PNG, NULL);
@@ -1527,6 +1529,32 @@ int main(void)
       s.fp16 = true;
       CHECK(!image_texture_scale(&s, 64, 4), "half floats are left at their size");
       free(s.pixels);
+   }
+
+   /* Same dimensions, different inflate padding. The first RGBA
+    * decode may need a larger buffer. The second must reuse it. */
+   {
+      struct rpng_pool pool = {0};
+      image_texture_request_t request = {0};
+      size_t rgba_len;
+      uint8_t *rgba = make_png_size(&rgba_len, false, W, H, IDAT_SPLIT, 4);
+      uint32_t *previous = NULL;
+      unsigned pass;
+      request.rgba = true;
+      for (pass = 0; pass < 3; pass++)
+      {
+         struct texture_image frame = {0};
+         CHECK(image_texture_load_buffer_sink_pooled(&pool, NULL, NULL,
+                  &frame, IMAGE_TYPE_PNG, pass ? rgba : png,
+                  pass ? rgba_len : len, &request, NULL, NULL, NULL, 0, NULL)
+               && pixels_match(&frame, true), "pooled PNG output");
+         if (pass == 2)
+            CHECK(previous && previous == frame.pixels, "reuse padded PNG output");
+         previous = frame.pixels;
+         rpng_pool_recycle_output(&pool, frame.pixels);
+      }
+      rpng_pool_release(&pool);
+      free(rgba);
    }
 
    /* 5b: a file load answers the APNG question from its own read */
