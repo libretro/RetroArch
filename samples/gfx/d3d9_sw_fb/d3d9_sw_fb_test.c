@@ -241,6 +241,16 @@ int main(void)
    CHECK(locked_as(&c, TEX_W, TEX_H),
          "under a lock of the whole texture");
 
+   printf("the same window the frame after:\n");
+   CHECK(d3d9_sw_fb_lend(&sw, tx(&c), dims, BPP, &fb), "c is lent");
+   write_frame(c.mem, TEX_W * BPP, 7, 320, 240);
+   d3d9_sw_fb_settle(&sw, c.mem + 4 * TEX_W * BPP + 8 * BPP, 304, 232,
+         TEX_W * BPP, BPP, VIDEO_SCALE_PACK(304, 232));
+   CHECK(holds(&c, 7, 8, 4, 304, 232) && !c.locked,
+         "is moved to the corner, the loan cleared past it");
+   CHECK(locked_as(&c, 320, 240),
+         "under the loan's own lock, so only the loan goes up");
+
    printf("a window at a narrower pitch inside the loan:\n");
    tex_init(&c, 0xAB);
    CHECK(d3d9_sw_fb_lend(&sw, tx(&c), dims, BPP, &fb), "c is lent");
