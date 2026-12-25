@@ -573,10 +573,6 @@ bool decompress_manifest_save(decompress_manifest_t *m, bool clean);
 
 void task_file_load_handler(retro_task_t *task);
 
-#if defined(HAVE_SCREENSHOTS) && defined(HAVE_RPNG)
-void screenshot_png_cache_free(void);
-#endif
-
 bool take_screenshot(
       const char *screenshot_dir,
       const char *path, bool silence,

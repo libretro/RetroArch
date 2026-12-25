@@ -1809,6 +1809,36 @@ static RPNG_SSSE3_TARGET void rpng_copy_line_rgba_argb_ssse3(uint32_t *data,
               | ((unsigned)src[i*4+1] <<  8) | ((unsigned)src[i*4+2]);
 }
 
+/* Retain RGBA predictors in the inflate ring, and output ARGB while
+ * the reconstructed pixels are still in registers. */
+static RPNG_SSSE3_TARGET void rpng_sub_rgba_argb_ssse3(uint32_t *dst,
+      uint8_t *raw, unsigned width)
+{
+   const __m128i swap = _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7,
+         10, 9, 8, 11, 14, 13, 12, 15);
+   __m128i carry = _mm_setzero_si128();
+   unsigned i = 0;
+   for (; width - i >= 4; i += 4)
+   {
+      uint8_t *p = raw + (size_t)i * 4;
+      __m128i x = _mm_loadu_si128((const __m128i*)p);
+      x = _mm_add_epi8(x, _mm_slli_si128(x, 4));
+      x = _mm_add_epi8(x, _mm_slli_si128(x, 8));
+      x = _mm_add_epi8(x, carry);
+      _mm_storeu_si128((__m128i*)p, x);
+      _mm_storeu_si128((__m128i*)(dst + i), _mm_shuffle_epi8(x, swap));
+      carry = _mm_shuffle_epi32(x, 0xff);
+   }
+   if (i < width)
+   {
+      uint8_t *p = raw + (size_t)i * 4;
+      unsigned j;
+      for (j = 0; j < (width - i) * 4; j++)
+         p[j] += (p - 4)[j];
+      rpng_copy_line_rgba_argb_ssse3(dst + i, p, width - i);
+   }
+}
+
 #if defined(RPNG_AVX2)
 /* Reconstruct the RGBA bytes in the ring for the next row while
  * converting the same samples to output pixels. */
@@ -4095,6 +4125,14 @@ static int rpng_reverse_filter_copy_line(uint32_t *data,
          break;
       case PNG_FILTER_SUB:
 #ifdef RPNG_SSSE3
+         if (pngp->ssse3 && !pngp->supports_rgba && !pngp->cms
+               && !ihdr->interlace && ihdr->color_type == PNG_IHDR_COLOR_RGBA
+               && ihdr->depth == 8 && ihdr->width >= 16)
+         {
+            rpng_sub_rgba_argb_ssse3(data, dec, ihdr->width);
+            pngp->prev_line = dec;
+            return IMAGE_PROCESS_NEXT;
+         }
          if (pngp->ssse3 && (pngp->bpp == 3 || pngp->bpp == 6))
          {
             rpng_sub_rgb(dec, pngp->pitch, pngp->bpp, NULL, false);

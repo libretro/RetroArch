@@ -42,6 +42,9 @@
  * the decoder in rpng.c: retro_environment.h spells MSVC's SSE2
  * targets as __SSE2__. */
 #include <retro_environment.h>
+#ifdef HAVE_SCREENSHOTS
+#include <retro_atomic.h>
+#endif
 #include <retro_endianness.h>
 
 #if defined(__SSE2__)
@@ -235,18 +238,18 @@ static INLINE __m128i rpng_swap_rb(__m128i v, __m128i keep)
 }
 #endif
 
-static void copy_argb_line(uint8_t *dst, const uint32_t *src, unsigned width)
+static void copy_argb_line(uint8_t *dst, const uint8_t *src, unsigned width)
 {
    unsigned i = 0;
 #if defined(RPNG_ENC_SSE2)
    for (; i + 4 <= width; i += 4)
       _mm_storeu_si128((__m128i*)(dst + (size_t)i * 4),
-            rpng_swap_rb(_mm_loadu_si128((const __m128i*)(src + i)),
+            rpng_swap_rb(_mm_loadu_si128((const __m128i*)(src + (size_t)i * 4)),
                _mm_set1_epi32((int)0xff00ff00)));
 #elif defined(RPNG_ENC_NEON) && !defined(MSB_FIRST)
    for (; i + 16 <= width; i += 16)
    {
-      uint8x16x4_t p = vld4q_u8((const uint8_t*)(src + i));
+      uint8x16x4_t p = vld4q_u8((const uint8_t*)(src + (size_t)i * 4));
       uint8x16_t b = p.val[0];
       p.val[0] = p.val[2];
       p.val[2] = b;
@@ -255,8 +258,9 @@ static void copy_argb_line(uint8_t *dst, const uint32_t *src, unsigned width)
 #endif
    for (; i < width; i++)
    {
-      uint32_t col = src[i];
-      uint32_t rgba = retro_cpu_to_be32((col << 8) | (col >> 24));
+      uint32_t col, rgba;
+      memcpy(&col, src + (size_t)i * 4, sizeof(col));
+      rgba = retro_cpu_to_be32((col << 8) | (col >> 24));
       memcpy(dst + (size_t)i * 4, &rgba, sizeof(rgba));
    }
 }
@@ -567,23 +571,25 @@ static void rpng_pack_565_avx2(uint8_t *dst, const uint8_t *src, unsigned width)
  * three uint16_t per pixel in R,G,B order (already the PNG channel order,
  * unlike the BGR 8-bit path). */
 #ifndef MSB_FIRST
-static void copy_rgb48_line(uint8_t *dst, const uint16_t *src, unsigned width)
+static void copy_rgb48_line(uint8_t *dst, const uint8_t *src, unsigned width)
 {
    size_t i = 0, samples = (size_t)width * 3;
 #if defined(RPNG_ENC_SSE2)
    for (; i + 8 <= samples; i += 8)
    {
-      __m128i v = _mm_loadu_si128((const __m128i*)(src + i));
+      __m128i v = _mm_loadu_si128((const __m128i*)(src + 2 * i));
       _mm_storeu_si128((__m128i*)(dst + 2 * i),
             _mm_or_si128(_mm_slli_epi16(v, 8), _mm_srli_epi16(v, 8)));
    }
 #elif defined(RPNG_ENC_NEON)
    for (; i + 8 <= samples; i += 8)
-      vst1q_u8(dst + 2 * i, vrev16q_u8(vld1q_u8((const uint8_t*)(src + i))));
+      vst1q_u8(dst + 2 * i, vrev16q_u8(vld1q_u8((const uint8_t*)(src + 2 * i))));
 #endif
    for (; i < samples; i++)
    {
-      uint16_t sample = retro_cpu_to_be16(src[i]);
+      uint16_t sample;
+      memcpy(&sample, src + 2 * i, sizeof(sample));
+      sample = retro_cpu_to_be16(sample);
       memcpy(dst + 2 * i, &sample, sizeof(sample));
    }
 }
@@ -1146,6 +1152,29 @@ void rpng_encode_free(rpng_encoder_t *e)
    free(e);
 }
 
+/* Share one idle workspace across screenshots, file and memory saves.
+ * Active encoders are exclusively owned. Standalone library builds
+ * without the screenshot shutdown hook retain nothing. */
+#if defined(HAVE_SCREENSHOTS) && defined(RETRO_ATOMIC_HAS_PTR)
+static retro_atomic_ptr_t rpng_idle;
+#endif
+
+void rpng_encode_recycle(rpng_encoder_t *e)
+{
+#if defined(HAVE_SCREENSHOTS) && defined(RETRO_ATOMIC_HAS_PTR)
+   if (e && e->complete)
+      e = (rpng_encoder_t*)retro_atomic_exchange_ptr(&rpng_idle, e);
+#endif
+   rpng_encode_free(e);
+}
+
+void rpng_encode_cache_free(void)
+{
+#if defined(HAVE_SCREENSHOTS) && defined(RETRO_ATOMIC_HAS_PTR)
+   rpng_encode_free((rpng_encoder_t*)retro_atomic_exchange_ptr(&rpng_idle, NULL));
+#endif
+}
+
 /* Memory encodes reserve the chunk header in the final buffer. Keep
  * the same IDAT boundaries as file encodes, bounding the last span
  * by the bytes still available in the memory stream. */
@@ -1217,14 +1246,11 @@ rpng_encoder_t *rpng_encode_restart(rpng_encoder_t *e, const uint8_t *data,
    memory = intfstream_writable_memory(intf_s, &capacity);
    line_len = (size_t)width * bpp;
 
-   /* Two filter candidates, each with a tag byte immediately before
-    * its pixels. Converted input needs the current row and, only for
-    * multi-row images, a predictor. Native rows borrow the source. */
-   rows = fmt == RPNG_PIXFMT_RGBA32 ? 2 : (height == 1 ? 3 : 4);
-#ifdef MSB_FIRST
-   if (fmt == RPNG_PIXFMT_RGB48)
-      rows = 2;
-#endif
+   /* Byte permutations commute with all five filters. Borrow those
+    * source rows as predictors and reorder only the winning residual.
+    * Only scaling or changes of pixel size need converted rows. */
+   rows = scale || fmt == RPNG_PIXFMT_RGB565 || fmt == RPNG_PIXFMT_XRGB8888
+         || fmt == RPNG_PIXFMT_XBGR8888 ? (height == 1 ? 3 : 4) : 2;
    fixed = sizeof(*e) + 64 + (memory ? 0 : IDAT_CHUNK_SIZE + 12);
    if (line_len > ((size_t)-1 - fixed) / rows - 64)
       GOTO_END_ERROR();
@@ -1233,6 +1259,10 @@ rpng_encoder_t *rpng_encode_restart(rpng_encoder_t *e, const uint8_t *data,
 
    /* A successful final flush leaves the compressor idle. Discard
     * unfinished streams, whose window can still hold pending input. */
+#if defined(HAVE_SCREENSHOTS) && defined(RETRO_ATOMIC_HAS_PTR)
+   if (!e)
+      e = (rpng_encoder_t*)retro_atomic_exchange_ptr(&rpng_idle, NULL);
+#endif
    if (e && !e->complete)
    {
       rpng_encode_free(e);
@@ -1500,21 +1530,14 @@ static bool rpng_encode_row(rpng_encoder_t *e)
    else switch (e->fmt)
    {
       case RPNG_PIXFMT_ARGB32:
-         copy_argb_line(e->rgba_line, (const uint32_t*)data, width);
-         break;
-#ifdef MSB_FIRST
+      case RPNG_PIXFMT_BGR24:
       case RPNG_PIXFMT_RGB48:
-#endif
       case RPNG_PIXFMT_RGBA32:
+      default:
          line = data;
          if (e->row)
             prev = data - e->pitch;
          break;
-#ifndef MSB_FIRST
-      case RPNG_PIXFMT_RGB48:
-         copy_rgb48_line(e->rgba_line, (const uint16_t*)data, width);
-         break;
-#endif
       case RPNG_PIXFMT_XRGB8888:
       case RPNG_PIXFMT_XBGR8888:
 #ifdef RPNG_ENC_WIDE
@@ -1537,15 +1560,6 @@ static bool rpng_encode_row(rpng_encoder_t *e)
          else
 #endif
             copy_rgb565_line(e->rgba_line, (const uint16_t*)(const void*)data, width);
-         break;
-      case RPNG_PIXFMT_BGR24:
-      default:
-#ifdef RPNG_ENC_WIDE
-         if (e->shuffle_bgr)
-            rpng_bgr24_ssse3(e->rgba_line, data, line_len);
-         else
-#endif
-            copy_bgr24_line(e->rgba_line, data, width);
          break;
    }
 
@@ -1634,6 +1648,37 @@ static bool rpng_encode_row(rpng_encoder_t *e)
    }
    if (fused && filter == 3)
       filter_avg(chosen_filtered, line, prev, width, bpp);
+   /* The other filter slot is dead. Use it for the wire byte order,
+    * retaining the original deflate feed boundaries. Repeated rows
+    * jump past this since zero residuals need no permutation. */
+   if (!e->rgba_line && e->fmt != RPNG_PIXFMT_RGBA32
+#ifdef MSB_FIRST
+         && e->fmt != RPNG_PIXFMT_RGB48
+#endif
+      )
+   {
+      uint8_t *dst = e->filtered[chosen_filtered == e->filtered[0]];
+      const uint8_t *src = chosen_filtered ? chosen_filtered : line;
+      if (e->fmt == RPNG_PIXFMT_ARGB32)
+         copy_argb_line(dst, src, width);
+#ifndef MSB_FIRST
+      else if (e->fmt == RPNG_PIXFMT_RGB48)
+         copy_rgb48_line(dst, src, width);
+#endif
+      else
+      {
+#ifdef RPNG_ENC_WIDE
+         if (e->shuffle_bgr)
+            rpng_bgr24_ssse3(dst, src, line_len);
+         else
+#endif
+            copy_bgr24_line(dst, src, width);
+      }
+      if (chosen_filtered)
+         chosen_filtered = dst;
+      else
+         line = dst;
+   }
 feed_row:
    if (chosen_filtered)
    {
@@ -1729,7 +1774,7 @@ bool rpng_save_image_stream_fmt(const uint8_t *data,
    if (!e)
       return false;
    r = rpng_encode_step(e, NULL, NULL);
-   rpng_encode_free(e);
+   rpng_encode_recycle(e);
    return r == 1;
 }
 
@@ -1798,7 +1843,7 @@ static uint8_t *rpng_encode_memory(const uint8_t *data,
       e = rpng_encode_begin(data, stream, width, height, pitch, fmt, hdr);
       if (e && rpng_encode_step(e, NULL, NULL) == 1)
          written = intfstream_get_ptr(stream);
-      rpng_encode_free(e);
+      rpng_encode_recycle(e);
       intfstream_close(stream);
       free(stream);
    }

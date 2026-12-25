@@ -1275,6 +1275,7 @@ int main(int argc, char *argv[])
    test_stepped_identical(path, RPNG_PIXFMT_RGB48, 6, 65537, 2, true, true);
    test_stepped_identical(path, RPNG_PIXFMT_RGBA32, 4, 65537, 2, true, false);
    rpng_encode_free(reuse);
+   rpng_encode_cache_free();
    reuse = NULL;
    test_rgba_borrow(path);
 

@@ -2385,6 +2385,9 @@ struct rdeflate
    int      use_crc_hash; /* settled once at construction; see rd_hash */
    int      good, lazy, nice, chain;  /* match-finder tuning per level     */
    uint32_t max_dist;  /* the window window_bits asked for, <= RD_WINDOW */
+#ifdef RD_ADLER_AVX2
+   uint8_t  match_width;
+#endif
    uint8_t  cmf;       /* zlib header: CM=8 with CINFO for max_dist     */
 
    /* view points into win except while processing a contiguous loan. */
@@ -2943,6 +2946,50 @@ static void rd_insert_repeat(struct rdeflate *s, uint32_t pos,
    rd_insert_range(s, tail, rd_insert_end(stop, s->win_len), bounded);
 }
 
+#ifdef RD_ADLER_AVX2
+/* Compare the 256-byte prefix only with full lookahead. Return its
+ * first difference or leave the final two bytes to the caller.
+ * Keep these out of line on MSVC so it can still inline the greedy
+ * match search and isolate wide instructions behind CPU dispatch. */
+RD_TARGET("avx2")
+#ifdef _MSC_VER
+__declspec(noinline)
+#endif
+static uint32_t rd_prefix32(const uint8_t *a, const uint8_t *b)
+{
+   uint32_t i;
+   for (i = 0; i < 256; i += 32)
+   {
+      __m256i x = _mm256_loadu_si256((const __m256i*)(a + i));
+      __m256i y = _mm256_loadu_si256((const __m256i*)(b + i));
+      uint32_t diff = ~(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(x, y));
+      if (diff)
+         return i + (uint32_t)compat_ctz_u64(diff);
+   }
+   return i;
+}
+
+#ifdef RD_ADLER_AVX512
+RD_TARGET("avx512f,avx512bw")
+#ifdef _MSC_VER
+__declspec(noinline)
+#endif
+static uint32_t rd_prefix64(const uint8_t *a, const uint8_t *b)
+{
+   uint32_t i;
+   for (i = 0; i < 256; i += 64)
+   {
+      __m512i x = _mm512_loadu_si512(a + i);
+      __m512i y = _mm512_loadu_si512(b + i);
+      uint64_t diff = _mm512_cmpneq_epi8_mask(x, y);
+      if (diff)
+         return i + (uint32_t)compat_ctz_u64(diff);
+   }
+   return i;
+}
+#endif
+#endif
+
 /* `first` is the chain head rd_insert() returned for `pos` - the
  * previous occurrence, zero-based - which the caller has already found
  * to exist; an empty chain never gets here. */
@@ -3010,6 +3057,22 @@ static INLINE uint32_t rd_longest_match(struct rdeflate *s, uint32_t pos,
             const uint8_t *sc  = scan;
             const uint8_t *mp  = m;
             uint32_t l = 0;
+#ifdef RD_ADLER_AVX2
+            /* Keep short greedy searches inline. Only the bulk lazy
+             * parser has both the lookahead and long-match workload. */
+            if (!bounded && max_len == RD_MAX_MATCH && s->lazy
+                  && s->match_width >= 32)
+            {
+#ifdef RD_ADLER_AVX512
+               if (s->match_width == 64)
+                  l = rd_prefix64(sc, mp);
+               else
+#endif
+                  l = rd_prefix32(sc, mp);
+               if (l < 256)
+                  goto match_done;
+            }
+#endif
 #ifdef RD_MATCH_SSE2
             /* Bound code growth when the full lookahead is constant. */
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
@@ -4092,6 +4155,9 @@ void *rdeflate_alloc_with_tail(size_t bytes, void **tail)
    if (tail)
       *tail = s + 1;
    s->view = s->win;
+#ifdef RD_ADLER_AVX2
+   s->match_width = (uint8_t)rd_adler_widest();
+#endif
 #if defined(RD_CRC32_HASH_RUNTIME)
    s->use_crc_hash = (cpu_features_get() & RETRO_SIMD_SSE42) ? 1 : 0;
 #endif

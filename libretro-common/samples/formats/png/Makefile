@@ -152,7 +152,7 @@ CFLAGS += -Wall -pedantic -std=gnu99 -O0 -g1 -I$(LIBRETRO_COMM_DIR)/include
 # sanitizer report in it), so that target gets its own objects built
 # without it.  Everything else keeps the trace it has always had.
 CORPUS_CFLAGS := $(CFLAGS)
-CFLAGS        += -DRPNG_TEST
+CFLAGS        += -DRPNG_TEST -DHAVE_SCREENSHOTS
 
 ifneq ($(SANITIZER),)
    CFLAGS        := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer $(CFLAGS)

@@ -195,10 +195,13 @@
 #include "cheevos/cheevos_menu.h"
 #endif
 
+#if defined(HAVE_TRANSLATE) || defined(HAVE_RPNG)
+#include <formats/rpng.h>
+#endif
+
 #ifdef HAVE_TRANSLATE
 #include <encodings/base64.h>
 #include <formats/rbmp.h>
-#include <formats/rpng.h>
 #include <formats/rjson.h>
 #include "translation_defines.h"
 #endif
@@ -7622,7 +7625,7 @@ void main_exit(void *args)
    global_free(p_rarch);
    task_queue_deinit();
 #if defined(HAVE_SCREENSHOTS) && defined(HAVE_RPNG)
-   screenshot_png_cache_free();
+   rpng_encode_cache_free();
 #endif
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
    gfx_music_player_reap();

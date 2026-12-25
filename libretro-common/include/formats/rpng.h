@@ -265,6 +265,10 @@ rpng_encoder_t *rpng_encode_restart(rpng_encoder_t *e, const uint8_t *data,
 int rpng_encode_step(rpng_encoder_t *e,
       bool (*within)(void *userdata), void *userdata);
 void rpng_encode_free(rpng_encoder_t *e);
+/* Consume the encoder, keeping at most one completed workspace in
+ * screenshot builds. Drain the cache after all workers have stopped. */
+void rpng_encode_recycle(rpng_encoder_t *e);
+void rpng_encode_cache_free(void);
 
 /* Bytes-per-pixel variant of rpng_save_image_stream_fmt, kept for
  * callers that predate the format enum: 3 = BGR24, 4 = ARGB32,

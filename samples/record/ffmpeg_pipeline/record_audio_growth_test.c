@@ -286,6 +286,31 @@ static int direct_planar_s16(void)
    return failed;
 }
 
+static int direct_planar_float(void)
+{
+   int16_t input[17 * 8];
+   float packed[17 * 8], expected[17 * 8], out[17 * 8];
+   unsigned channels, i, split;
+   for (i = 0; i < 17 * 8; i++)
+      input[i] = (int16_t)(i * 991 - 32768);
+   input[1] = 32767;
+   for (channels = 2; channels <= 8; channels++)
+   {
+      unsigned n = 17 * channels;
+      convert_s16_to_float(packed, input, n, 1.0f);
+      planarize_float(expected, packed, 17, channels);
+      for (split = 1; split <= n; split++)
+      {
+         memset(out, 0, sizeof(out));
+         ffmpeg_planar_float_span(out, input, 0, split, 17, channels);
+         ffmpeg_planar_float_span(out, input + split, split, n - split, 17, channels);
+         if (memcmp(out, expected, n * sizeof(float)))
+            return 1;
+      }
+   }
+   return 0;
+}
+
 static int wrapped_float_tail(void)
 {
    ffmpeg_t ff = {0};
@@ -449,6 +474,7 @@ int record_audio_growth_test_run(void)
    failed |= silence_tail(0, false);
    failed |= wrapped_silence();
    failed |= direct_planar_s16();
+   failed |= direct_planar_float();
    failed |= wrapped_float_tail();
    failed |= converted_fifo_push();
    failed |= silence_tail(1, false);

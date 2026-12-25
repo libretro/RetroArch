@@ -2856,6 +2856,31 @@ static bool ffmpeg_read_planar_s16(ffmpeg_t *handle, size_t frames)
    return true;
 }
 
+/* Convert packed S16 directly into the final float planes. A FIFO
+ * wrap can occur between any two channels, not just between frames. */
+static void ffmpeg_planar_float_span(float *out, const int16_t *src,
+      size_t offset, size_t count, size_t frames, unsigned channels)
+{
+   size_t i;
+   unsigned ch;
+   if (channels == 2 && !offset && count == 2 * frames)
+   {
+      for (i = 0; i < frames; i++)
+      {
+         out[i]          = src[2 * i]     * (1.0f / 32768.0f);
+         out[frames + i] = src[2 * i + 1] * (1.0f / 32768.0f);
+      }
+      return;
+   }
+   for (ch = 0; ch < channels && ch < count; ch++)
+   {
+      size_t sample = offset + ch;
+      float *plane = out + (sample % channels) * frames + sample / channels;
+      for (i = ch; i < count; i += channels)
+         *plane++ = src[i] * (1.0f / 32768.0f);
+   }
+}
+
 /* Read up to one unconverted block straight into the empty encoder frame.
  * The FIFO space is released before resampling or encoding can block. */
 static bool ffmpeg_audio_fifo_take(ffmpeg_t *handle, void **scratch,
@@ -2892,16 +2917,30 @@ static bool ffmpeg_audio_fifo_take(ffmpeg_t *handle, void **scratch,
       {
          float *out = (float*)handle->audio.buffer;
          size_t samples = first_bytes / sizeof(int16_t);
-         convert_s16_to_float(out, (const int16_t*)first, samples, 1.0f);
-         if (second)
-            convert_s16_to_float(out + samples, (const int16_t*)second,
-                  (bytes - first_bytes) / sizeof(int16_t), 1.0f);
+         bool planar = handle->audio.is_planar && handle->params.channels > 1
+               && frames == (size_t)handle->audio.codec->frame_size;
+         if (planar)
+         {
+            ffmpeg_planar_float_span(out, (const int16_t*)first, 0, samples,
+                  frames, handle->params.channels);
+            if (second)
+               ffmpeg_planar_float_span(out, (const int16_t*)second, samples,
+                     (bytes - first_bytes) / sizeof(int16_t), frames,
+                     handle->params.channels);
+         }
+         else
+         {
+            convert_s16_to_float(out, (const int16_t*)first, samples, 1.0f);
+            if (second)
+               convert_s16_to_float(out + samples, (const int16_t*)second,
+                     (bytes - first_bytes) / sizeof(int16_t), 1.0f);
+         }
          retro_spsc_read_end(&handle->audio_fifo, bytes);
          if (notify_space)
             retro_eventcount_notify(&handle->space);
          handle->audio.frames_in_buffer = frames;
          return frames < (size_t)handle->audio.codec->frame_size
-               || ffmpeg_encode_buffered_audio(handle, false);
+               || ffmpeg_encode_buffered_audio(handle, planar);
       }
       retro_spsc_read_end(&handle->audio_fifo, 0);
    }

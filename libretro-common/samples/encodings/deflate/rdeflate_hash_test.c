@@ -120,12 +120,40 @@ static int test_repeat_links(void)
    return ok;
 }
 
+#ifdef RD_ADLER_AVX2
+/* Every mismatch lane, including the no-mismatch result. */
+static int test_match_vectors(void)
+{
+   uint8_t a[257] = {0}, b[258] = {0};
+   unsigned width = rd_adler_widest();
+   unsigned i;
+   for (i = 0; i <= 256; i++)
+   {
+      if (i < 256)
+         b[i + 2] = 1;
+      if (width >= 32 && rd_prefix32(a + 1, b + 2) != i)
+         return 0;
+#ifdef RD_ADLER_AVX512
+      if (width >= 64 && rd_prefix64(a + 1, b + 2) != i)
+         return 0;
+#endif
+      if (i < 256)
+         b[i + 2] = 0;
+   }
+   return 1;
+}
+#endif
+
 int main(void)
 {
 #if defined(RD_CRC32_HASH_RUNTIME)
    uint32_t seed = 0x12345678u;
    unsigned i, fails = 0;
 
+#endif
+#ifdef RD_ADLER_AVX2
+   if (!test_match_vectors())
+      return 1;
 #endif
    if (!test_match_end() || !test_repeat_links())
       return 1;
