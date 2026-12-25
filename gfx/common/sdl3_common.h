@@ -33,7 +33,6 @@ enum sdl3_flags
 {
    SDL3_FLAG_QUITTING         = (1 << 0),
    SDL3_FLAG_SHOULD_RESIZE    = (1 << 1),
-   SDL3_FLAG_ADAPTIVE_VSYNC   = (1 << 2),
    /* The overlay textures are the overlay pack's (load_textures),
     * not this driver's to destroy. */
    SDL3_FLAG_OVERLAY_BORROWED = (1 << 3),
@@ -108,6 +107,9 @@ typedef struct _sdl3_video
 
    /* The largest swap interval the renderer took at init */
    unsigned swap_interval_cap;
+   /* The renderer takes adaptive VSync. Set at init; read by the main
+    * thread, where flags is not read. */
+   bool adaptive_vsync_cap;
 
    /* Resolution steps asked for on the main thread, taken on the
     * video thread */

@@ -128,8 +128,8 @@ static bool sdl3_init_renderer(sdl3_video_t *vid)
       vid->flags |= SDL3_FLAG_NATIVE_RGBA4444;
 
    /* Try setting vsync in order to determine whether or not it's supported. */
-   if (SDL_SetRenderVSync(vid->renderer, SDL_RENDERER_VSYNC_ADAPTIVE))
-      vid->flags |= SDL3_FLAG_ADAPTIVE_VSYNC;
+   vid->adaptive_vsync_cap = SDL_SetRenderVSync(vid->renderer,
+         SDL_RENDERER_VSYNC_ADAPTIVE);
 
    /* The largest interval the renderer takes, found the same way, so
     * auto swap interval never picks one presented at 1. */
@@ -145,7 +145,7 @@ static bool sdl3_init_renderer(sdl3_video_t *vid)
          SDL_RENDERER_VSYNC_DISABLED;
    if (     vsync == 1
          && vid->video.adaptive_vsync
-         && (vid->flags & SDL3_FLAG_ADAPTIVE_VSYNC))
+         && vid->adaptive_vsync_cap)
       vsync = SDL_RENDERER_VSYNC_ADAPTIVE;
 
    if (!SDL_SetRenderVSync(vid->renderer, vsync) && vsync != SDL_RENDERER_VSYNC_DISABLED)
@@ -1743,7 +1743,7 @@ static uint32_t sdl3_get_flags(void *data)
    /* Advertising this makes the Adaptive VSync setting visible in the
     * menu, which is what routes adaptive_vsync_enabled into
     * sdl3_gfx_set_nonblock_state. */
-   if (vid && (vid->flags & SDL3_FLAG_ADAPTIVE_VSYNC))
+   if (vid && vid->adaptive_vsync_cap)
       BIT32_SET(flags, GFX_CTX_FLAGS_ADAPTIVE_VSYNC);
    /* The viewport readback redraws the core's frame alone, so a GPU
     * recording never holds the menu or messages. */
