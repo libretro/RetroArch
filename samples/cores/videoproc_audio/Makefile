@@ -13,6 +13,8 @@ TARGET    := videoproc_audio_test
 SOURCES_C := \
 	videoproc_audio_test.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
+	$(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
+	$(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
 	$(LIBRETRO_COMM_DIR)/string/stdstring.c \
 	$(LIBRETRO_COMM_DIR)/string/rstrtod.c \
 	$(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c
@@ -20,7 +22,7 @@ SOURCES_C := \
 OBJS      := $(call sample_objs,$(SOURCES_C:.c=.o))
 
 INCDIRS   := -I$(LIBRETRO_COMM_DIR)/include
-CFLAGS   += -Wall $(INCDIRS) -DHAVE_ALSA -D_GNU_SOURCE
+CFLAGS   += -Wall $(INCDIRS) -DHAVE_ALSA -DHAVE_THREADS -D_GNU_SOURCE
 LDFLAGS  += -Wl,--wrap=snd_pcm_open -Wl,--wrap=snd_pcm_readi -Wl,--wrap=snd_pcm_close \
             -Wl,--wrap=pthread_mutex_lock -lv4l2 -lasound -lm -lpthread
 
