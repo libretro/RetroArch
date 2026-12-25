@@ -515,6 +515,9 @@ static int rinf_start_phase(int wrap)
  * to the canonical slow path. Distance codes have a smaller alphabet
  * and rarely need the full literal lookup width. */
 #define RINF_FAST_BITS 11
+/* Output a pass of the fast loop may write: 48 one-bit literals, then
+ * a match of 258 bytes copied in steps of 16 (272) */
+#define RINF_OUT_RESERVE (48 + 272)
 #define RINF_DIST_BITS  9
 #define RINF_CL_BITS    7
 #define RINF_MAX_BITS  15
@@ -1760,12 +1763,13 @@ fast_again:
                size_t   out_size     = s->out_size;
                size_t   reach        = s->wprior;
 
-               /* The output guard reserves the longest match plus the
-                * copy over-run pad: the inlined copies below write in
-                * whole 8- or 16-byte steps and may run up to 15 bytes
-                * past the match end.  Those bytes lie beyond out_pos,
-                * so they are scratch - either rewritten by later output
-                * or beyond the produced length entirely.  The margin in
+               /* The output guard reserves a literal chain, the longest
+                * match and the copy over-run pad: the inlined copies
+                * below write in whole 8- or 16-byte steps and may run
+                * up to 15 bytes past the match end.  Those bytes lie
+                * beyond out_pos, so they are scratch - either rewritten
+                * by later output or beyond the produced length
+                * entirely.  The margin in
                 * the careful path's hand-back check must stay equal to
                 * this one: a larger value there would re-enter a loop
                 * whose own guard immediately fails, bouncing control
@@ -1782,7 +1786,7 @@ fast_again:
                uint32_t e_pre    = 0;
                int      have_pre = 0;
                while (in_pos + 8 <= in_size
-                     && out_pos + 258 + 16 <= out_size)
+                     && out_pos + RINF_OUT_RESERVE <= out_size)
                {
                   uint32_t e;
                   /* Refill only when the buffer cannot already cover a
@@ -1833,9 +1837,8 @@ fast_again:
                    * most 15, so several literals can be emitted before
                    * the next refill.  bitcnt >= 15 before each lookup
                    * guarantees the entry's code length is covered; the
-                   * output side is covered by the loop guard's 258+16
-                   * reserve, which no chain can outrun (a literal code
-                   * is at least one bit, so at most 47 emissions). */
+                   * output side is covered by the loop guard, which
+                   * counts a chain and the match after it. */
                   while (e & RINF_PF_LIT)
                   {
                      bitbuf >>= (e & 15);
@@ -2151,7 +2154,7 @@ fast_again:
                if (   !s->copy_active && s->ld_step == 0
                    && !s->have_pending_lit
                    && s->in_pos + 8 <= s->in_size
-                   && s->out_pos + 258 + 16 <= s->out_size)
+                   && s->out_pos + RINF_OUT_RESERVE <= s->out_size)
                   goto fast_again;
                /* finish any pending back-reference copy first */
                if (s->copy_active)

@@ -36,6 +36,8 @@
  *
  * Every lane compares the decoded bytes with the original.
  *
+ *   margin    - short literals right before a long match near the end
+ *               of the output: nothing is written behind it.
  *   small     - rdeflate writing through an output of a few bytes,
  *               rebound before every call, in each container: the
  *               stream must be the one written in one go.
@@ -485,6 +487,98 @@ static void check_ring_limits(uint8_t *dst)
    rinflate_free(z);
 }
 
+typedef struct
+{
+   uint8_t data[1024];
+   size_t bits;
+} bit_writer_t;
+
+static void put_bits(bit_writer_t *b, unsigned value, unsigned count)
+{
+   for (; count; count--, value >>= 1, b->bits++)
+      if (value & 1)
+         b->data[b->bits >> 3] |= (uint8_t)(1 << (b->bits & 7));
+}
+
+/* A dynamic block with a literal of one bit: @literals of them, a
+ * match of 257 bytes from 1000 back, the end. */
+static size_t margin_stream(bit_writer_t *b, unsigned literals)
+{
+   unsigned i;
+
+   memset(b, 0, sizeof(*b));
+   put_bits(b, 1 | (2 << 1), 3);
+   put_bits(b, 286 - 257, 5);
+   put_bits(b, 20 - 1, 5);
+   put_bits(b, 18 - 4, 4);
+   /* Code lengths 0, 1 and 2 are written as 0, 10 and 11. */
+   for (i = 0; i < 18; i++)
+      put_bits(b, i == 3 ? 1 : i == 15 || i == 17 ? 2 : 0, 3);
+   for (i = 0; i < 286 + 20; i++)
+   {
+      if (i == 'a' || i == 286 + 19)
+         put_bits(b, 1, 2);
+      else if (i == 256 || i == 284)
+         put_bits(b, 3, 2);
+      else
+         put_bits(b, 0, 1);
+   }
+   put_bits(b, 0, literals);
+   put_bits(b, 3, 2);
+   put_bits(b, 257 - 227, 5);
+   put_bits(b, 0, 1);
+   put_bits(b, 1000 - 769, 8);
+   put_bits(b, 1, 2);
+   return (b->bits + 7) >> 3;
+}
+
+/* The match copies in wide steps: not past the bound output, however
+ * many literals went before it.  @first bytes go to a binding of their
+ * own, so the match is read from the window or from the output. */
+static void check_margin(size_t first)
+{
+   static bit_writer_t b;
+   uint8_t head[2048], tail[2048];
+   size_t before, room, i;
+   unsigned damaged = 0, wrong = 0;
+
+   for (before = first ? 0 : 1000; before < (first ? 80u : 1080u); before++)
+      for (room = before + 257; room < before + 340; room++)
+      {
+         size_t rd = 0, wr = 0, len = margin_stream(&b, (unsigned)(first + before));
+         void *z   = rinflate_new(-15);
+         int st;
+
+         if (!z)
+         {
+            CHECK(0, "create inflater for the margin");
+            return;
+         }
+         memset(tail, 0xa5, sizeof(tail));
+         /* Input beyond the stream keeps the fast loop running. */
+         rinflate_set_in(z, b.data, len + 64);
+         if (first)
+         {
+            rinflate_set_out(z, head, first);
+            rinflate_process(z, &rd, &wr);
+            wrong += wr != first;
+            rinflate_set_in(z, b.data + rd, len + 64 - rd);
+         }
+         rinflate_set_out(z, tail, room);
+         st     = rinflate_process(z, &rd, &wr);
+         wrong += st != RDEFLATE_PROCESS_END || wr != before + 257;
+         for (i = 0; i < before + 257; i++)
+            wrong += tail[i] != 'a';
+         for (i = room; i < room + 64; i++)
+            damaged += tail[i] != 0xa5;
+         rinflate_free(z);
+      }
+   printf("[margin] %4lu bytes bound before: %u wrong, %u behind the output\n",
+         (unsigned long)first, wrong, damaged);
+   CHECK(!wrong, "decoded bytes differ at the margin");
+   CHECK(!damaged, "written behind the bound output");
+}
+
 int main(void)
 {
    static const size_t windows[] = { 32768, 65536, 100003, 262144 };
@@ -503,6 +597,8 @@ int main(void)
 
    check_inflater_tail();
    check_ring_limits(dst);
+   check_margin(0);
+   check_margin(2000);
    build_data(orig, DATA_SIZE);
    if (!compress_raw(orig, DATA_SIZE, &comp, &comp_len))
    {
