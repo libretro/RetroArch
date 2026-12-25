@@ -7343,7 +7343,7 @@ static void metal_hw_driver_down(bool keep)
                video_viewport_t vp;
                MTLViewport      menu_vp;
                vp.full_dims     = _viewport->full_dims;
-               video_driver_update_viewport(&vp, false, _keepAspect, false);
+               video_driver_update_viewport(&vp, false, _keepAspect, YES);
                menu_vp.originX  = (double)VIDEO_POS_X(vp.pos);
                menu_vp.originY  = (double)VIDEO_POS_Y(vp.pos);
                menu_vp.width    = (double)VIDEO_SCALE_W(vp.dims);
