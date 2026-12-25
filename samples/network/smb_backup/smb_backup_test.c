@@ -910,8 +910,10 @@ static void test_one_step(void)
    fake_smb.gap_of = NULL;
    upload("saves/a.srm", "NEWEST", false, &done);
    CHECK(done.success && fake_smb_is("saves/a.srm", "NEWEST"), "and again");
+#ifndef SMB_TEST_PLAIN
    CHECK(fake_smb.copies >= (fake_smb_no_copy ? 1u : 2u) && !(fake_smb_no_copy && fake_smb.copies > 1),
          "a share that makes no copy is asked once, %u", fake_smb.copies);
+#endif
    CHECK(no_temp_files() && !fake_smb_find("saves/a.srm.rareplaced"), "nothing left");
 
    /* A rename that fails for another reason says nothing of that */
@@ -984,6 +986,51 @@ static void test_one_step(void)
       CHECK(!fake_smb_find("saves/a.srm.rareplaced"), "known %u, keep %u: nothing is set aside", known, keep);
       CHECK(backups_of("saves/a.srm", &backup) == (keep == 2), "known %u, keep %u: the old is kept as set", known, keep);
    }
+}
+
+/* A file comes whole, whatever part of it came with its opening */
+static void test_get(void)
+{
+   static const char  text[]   = "0123456789abcdefghijklmnopqrstuvwxyz";
+   static const long  brings[] = { -1, 1, 8, 35, 36, 1000 };
+   static const size_t sizes[] = { 0, 1, 8, 36 };
+   cloud_sync_version_t v;
+   done_t               done;
+   unsigned             i, k;
+
+   for (i = 0; i < 6; i++)
+   for (k = 0; k < 4; k++)
+   {
+      char want[40];
+      snprintf(want, sizeof(want), "%.*s", (int)sizes[k], text);
+      fresh_share("");
+      fake_smb_put("saves/a.srm", want);
+      fake_smb.brings = brings[i];
+      memset(&v, 0, sizeof(v));
+      memset(&done, 0, sizeof(done));
+      remove(tmp);
+      smb_read("saves/a.srm", tmp, &v, on_list, &done);
+      CHECK(done.calls == 1 && done.success && !strcmp(listed, want), "%ld of %u: \"%s\"", brings[i], (unsigned)sizes[k], listed);
+      CHECK(v.known && !strncmp(v.etag, v.md5, 32), "its version");
+      CHECK(!fake_smb.open_files, "%d left open", fake_smb.open_files);
+      upload_version = &v;
+      upload("saves/a.srm", "new", true, &done);
+      upload_version = NULL;
+      CHECK(done.success && !v.refused, "the version is that of the file");
+   }
+#ifdef SMB2_HAVE_OPEN_READ
+   fresh_share("");
+   fake_smb_put("saves/a.srm", "one");
+   memset(&done, 0, sizeof(done));
+   smb_read("saves/a.srm", tmp, NULL, on_list, &done);
+   CHECK(done.success && fake_smb.opens == 1 && fake_smb.stats == 1 && fake_smb.reads == 1, "in one go");
+#endif
+   /* nowhere to write it */
+   fresh_share("");
+   fake_smb_put("saves/a.srm", "one");
+   memset(&done, 0, sizeof(done));
+   smb_read("saves/a.srm", "/nonexistent/dir/file", &v, on_list, &done);
+   CHECK(done.calls == 1 && !done.success && !fake_smb.open_files, "nor left open then");
 }
 
 /* What an upload asks for, and what a small one is told */
@@ -1122,6 +1169,10 @@ int main(void)
 
    for (i = 0; i < 8; i++)
    {
+#ifdef SMB_TEST_PLAIN
+      if (i != 7)
+         continue;
+#endif
       fake_smb_no_over = (i & 1) != 0;
       fake_smb_no_copy = (i & 2) != 0;
       fake_smb_no_put  = (i & 4) != 0;
@@ -1142,6 +1193,7 @@ int main(void)
       test_upload_hashed();
       test_versions();
       test_one_step();
+      test_get();
       test_put();
       test_own_upload_file();
    }

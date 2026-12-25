@@ -171,6 +171,12 @@ struct rsmb_op
    size_t   body;               /* its body's octets */
    uint32_t status;
    unsigned fid_at;             /* the file's id in the body; 0 in a CREATE */
+   unsigned charge;             /* the credits it takes, and the ids */
+   unsigned mid;                /* its id, from the first one's on */
+   /* the whole reply's body where it was received, for one that is large:
+    * until something else is, and NULL when something was */
+   const uint8_t *view;
+   size_t   view_len;
 };
 
 struct rsmb_chain
@@ -1038,8 +1044,8 @@ static const uint8_t RSMB_RELATED[16] = {
 
 /* One more request, whose body is the caller's to write where this says,
  * and its length to give in op->body before the next. */
-static uint8_t *rsmb_chain_add(struct rsmb_ctx *c, struct rsmb_chain *ch,
-      unsigned cmd, unsigned fid_at, uint8_t *out, size_t cap)
+static uint8_t *rsmb_chain_add_charge(struct rsmb_ctx *c, struct rsmb_chain *ch,
+      unsigned cmd, unsigned fid_at, uint8_t *out, size_t cap, unsigned charge)
 {
    struct rsmb_op *op = &ch->op[ch->n];
    uint8_t *base = c->tx + SMB2_TRANSFORM_HDR_SIZE;
@@ -1048,10 +1054,12 @@ static uint8_t *rsmb_chain_add(struct rsmb_ctx *c, struct rsmb_chain *ch,
    op->out    = out;
    op->cap    = cap;
    op->fid_at = fid_at;
+   op->charge = charge;
    if (ch->n)
    {
       const struct rsmb_op *prev = op - 1;
       size_t end = prev->at + SMB2_HDR_SIZE + prev->body;
+      op->mid    = prev->mid + prev->charge;
       op->at     = (end + 7) & ~(size_t)7;
       memset(base + end, 0, op->at - end);
       smb_put32(base + prev->at + 20, (uint32_t)(op->at - prev->at)); /* NextCommand */
@@ -1061,11 +1069,11 @@ static uint8_t *rsmb_chain_add(struct rsmb_ctx *c, struct rsmb_chain *ch,
    memset(h, 0, SMB2_HDR_SIZE);
    h[0] = 0xfe; h[1] = 'S'; h[2] = 'M'; h[3] = 'B';
    smb_put16(h + 4, 64);
-   smb_put16(h + 6, 1);
+   smb_put16(h + 6, charge);
    smb_put16(h + 12, cmd);
    smb_put16(h + 14, 64);
    smb_put32(h + 16, ch->n ? SMB2_FLAGS_RELATED : 0);
-   smb_put64(h + 24, c->message_id + ch->n);
+   smb_put64(h + 24, c->message_id + op->mid);
    smb_put32(h + 32, 0xfeff);
    smb_put32(h + 36, c->tree_id);
    smb_put64(h + 40, c->session_id);
@@ -1073,10 +1081,18 @@ static uint8_t *rsmb_chain_add(struct rsmb_ctx *c, struct rsmb_chain *ch,
    return h + SMB2_HDR_SIZE;
 }
 
+static uint8_t *rsmb_chain_add(struct rsmb_ctx *c, struct rsmb_chain *ch,
+      unsigned cmd, unsigned fid_at, uint8_t *out, size_t cap)
+{
+   return rsmb_chain_add_charge(c, ch, cmd, fid_at, out, cap, 1);
+}
+
 static void rsmb_op_reply(struct rsmb_op *op, uint32_t status,
       const uint8_t *body, size_t len)
 {
-   op->status = status;
+   op->status   = status;
+   op->view     = body;
+   op->view_len = len;
    op->len    = len < op->cap ? len : op->cap;
    if (op->len)
       memcpy(op->out, body, op->len);
@@ -1092,13 +1108,16 @@ static int rsmb_chain_recv(struct rsmb_ctx *c, struct rsmb_chain *ch,
    {
       size_t   left;
       uint8_t *p = c->rx;
+      unsigned i;
       if (rsmb_recv_plain(c, &left) != 0)
          return -1;
+      for (i = 0; i < ch->n; i++)
+         ch->op[i].view = NULL;
       for (;;)
       {
          size_t   next, len;
          uint32_t status;
-         uint64_t slot;
+         uint64_t mid;
          if (left < SMB2_HDR_SIZE || p[0] != 0xfe)
             break;
          next = smb_get32(p + 20);
@@ -1106,7 +1125,7 @@ static int rsmb_chain_recv(struct rsmb_ctx *c, struct rsmb_chain *ch,
             break;
          len    = next ? next : left;
          status = smb_get32(p + 8);
-         slot   = smb_get64(p + 24) - first;
+         mid    = smb_get64(p + 24) - first;
          /* not the interim one that says to wait */
          if (status != 0x00000103 || !(smb_get32(p + 16) & 0x2))
          {
@@ -1117,12 +1136,13 @@ static int rsmb_chain_recv(struct rsmb_ctx *c, struct rsmb_chain *ch,
                return -1;
             }
             c->credits += (int)smb_get16(p + 14);
-            if (slot < ch->n && !(got & (1u << slot)))
-            {
-               got |= 1u << slot;
-               rsmb_op_reply(&ch->op[slot], status, p + SMB2_HDR_SIZE,
-                     len - SMB2_HDR_SIZE);
-            }
+            for (i = 0; i < ch->n; i++)
+               if (mid == ch->op[i].mid && !(got & (1u << i)))
+               {
+                  got |= 1u << i;
+                  rsmb_op_reply(&ch->op[i], status, p + SMB2_HDR_SIZE,
+                        len - SMB2_HDR_SIZE);
+               }
          }
          left -= len;
          if (!next)
@@ -1152,6 +1172,8 @@ static int rsmb_chain_apart(struct rsmb_ctx *c, struct rsmb_chain *ch)
       struct rsmb_op *op = &ch->op[i];
       uint8_t        *r;
       size_t          rlen;
+      op->view  = NULL;
+      c->charge = op->charge;
       /* down to where a message is sent from, over ones that are gone */
       memmove(base, base + op->at, SMB2_HDR_SIZE + op->body);
       smb_put32(base + 16, 0);
@@ -1193,16 +1215,17 @@ static int rsmb_chain_run(struct rsmb_ctx *c, struct rsmb_chain *ch)
    int      closes = smb_get16(base + last->at + 12) == SMB2_CLOSE;
    int      sent;
    unsigned i, failed = 0;
+   unsigned charge    = last->mid + last->charge;
 
-   if (c->chains < 0 || c->credits < (int)ch->n)
+   if (c->chains < 0 || c->credits < (int)charge)
       return rsmb_chain_apart(c, ch);
 
    if (c->signing && c->session_ready && !c->encrypt)
       for (i = 0; i < ch->n; i++)
          rsmb_sign(c, base + ch->op[i].at,
                (i + 1 < ch->n ? ch->op[i + 1].at : total) - ch->op[i].at);
-   c->message_id += ch->n;
-   c->credits    -= (int)ch->n;
+   c->message_id += charge;
+   c->credits    -= (int)charge;
    if (!c->encrypt)
       sent = rsmb_send_raw(c, base, total);
    else if (rsmb_seal(c, c->tx, total) != 0)
@@ -2037,6 +2060,15 @@ int rsmb_connect(struct rsmb_ctx *c, const char *server, const char *share)
    /* Non-blocking, so every send and receive is bounded by the
     * context timeout instead of waiting on a server forever. */
    socket_set_block(fd, false);
+#ifdef TCP_NODELAY
+   /* Every message is one write. Several go out together - the READs of a
+    * window, a CLOSE nobody waits for - and the later ones are not to be
+    * held back until the first is acknowledged. */
+   {
+      int one = 1;
+      setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof(one));
+   }
+#endif
    c->fd            = fd;
    c->message_id    = 0;
    c->credits       = 1;
@@ -2285,6 +2317,78 @@ struct rsmb_file *rsmb_open(struct rsmb_ctx *c, const char *path, int flags)
       c->files->prev = f;
    c->files = f;
    return f;
+}
+
+struct rsmb_file *rsmb_open_read(struct rsmb_ctx *c, const char *path,
+      struct rsmb_stat *st, const uint8_t **data, size_t *len, int *error)
+{
+   uint8_t           r[88];
+   struct rsmb_chain ch;
+   struct rsmb_file *f   = (struct rsmb_file*)calloc(1, sizeof(*f));
+   size_t            n   = c->max_read < c->io_size ? c->max_read : c->io_size;
+   int               ret = -1;
+
+   *data = NULL;
+   *len  = 0;
+   if (!f)
+   {
+      rsmb_err(c, "out of memory");
+      goto done;
+   }
+   /* as much as there are credits for beside the CREATE, and room for its
+    * reply in the same frame */
+   if (n > SMB2_MAX_IO && c->credits - 1 < (int)((n + SMB2_MAX_IO - 1) / SMB2_MAX_IO))
+      n = c->credits > 2 ? (size_t)(c->credits - 1) * SMB2_MAX_IO : SMB2_MAX_IO;
+   do
+   {
+      uint8_t *b;
+      rsmb_chain_create(c, &ch, path, SMB2_FILE_READ_ATTRIBUTES
+            | SMB2_SYNCHRONIZE | SMB2_FILE_READ_DATA | SMB2_FILE_READ_EA,
+            SMB2_FILE_OPEN, SMB2_FILE_NON_DIRECTORY_FILE, r);
+      b = rsmb_chain_add_charge(c, &ch, SMB2_READ, 16, NULL, 0,
+            (unsigned)((n + SMB2_MAX_IO - 1) / SMB2_MAX_IO));
+      memset(b, 0, 49);
+      smb_put16(b, 49);
+      b[2]          = 0x50;                      /* Padding */
+      smb_put32(b + 4, (uint32_t)n);
+      memcpy(b + 16, RSMB_RELATED, 16);
+      ch.op[1].body = 49;
+   } while ((ret = rsmb_chain_run(c, &ch)) > 0);
+   if (ret != 0)
+      goto done;
+   if ((ret = rsmb_created(c, ch.op[0].status, ch.op[0].len)) != 0)
+      goto done;
+   memcpy(f->fid, r + 64, 16);
+   f->size    = smb_get64(r + 48);
+   st->size   = f->size;
+   st->is_dir = 0;
+   rsmb_filetime(st, smb_get64(r + 32));         /* LastWriteTime */
+   f->next = c->files;
+   if (c->files)
+      c->files->prev = f;
+   c->files = f;
+   /* What came of it. Without, the reads that follow say why. */
+   if (     ch.op[1].status == STATUS_SUCCESS && ch.op[1].view
+         && ch.op[1].view_len >= 16)
+   {
+      const uint8_t *v    = ch.op[1].view;
+      size_t         doff = v[2], dlen = smb_get32(v + 4);
+      if (     doff >= SMB2_HDR_SIZE + 16 && dlen <= n
+            && doff - SMB2_HDR_SIZE <= ch.op[1].view_len
+            && dlen <= ch.op[1].view_len - (doff - SMB2_HDR_SIZE))
+      {
+         *data      = v + (doff - SMB2_HDR_SIZE);
+         *len       = dlen;
+         f->offset  = dlen;
+      }
+   }
+   *error = 0;
+   return f;
+
+done:
+   free(f);
+   *error = ret < 0 ? ret : -1;
+   return NULL;
 }
 
 /* Up to this many READ requests in flight at once: the fetch of a
@@ -2566,6 +2670,24 @@ int rsmb_close_stat(struct rsmb_ctx *c, struct rsmb_file *f,
    free(f->ra);
    free(f);
    return r;
+}
+
+/* A CLOSE whose reply is not waited for: a call skips it when it comes, as
+ * it does any that is not its own */
+void rsmb_close_later(struct rsmb_ctx *c, struct rsmb_file *f)
+{
+   uint64_t mid;
+   unsigned charge;
+   if (!f)
+      return;
+   if (c->credits > 1)
+      rsmb_send_msg(c, rsmb_put_close(rsmb_begin(c, SMB2_CLOSE), f->fid), 0,
+            &mid, &charge);
+   else
+      rsmb_close_fid(c, f->fid);
+   rsmb_file_unlink(c, f);
+   free(f->ra);
+   free(f);
 }
 
 int rsmb_ftruncate(struct rsmb_ctx *c, struct rsmb_file *f, uint64_t size)

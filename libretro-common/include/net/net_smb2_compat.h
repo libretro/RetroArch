@@ -216,6 +216,18 @@ static INLINE int smb2_stat(struct smb2_context *ctx, const char *path, struct s
    smb2_compat_stat(st, &rs);
    return 0;
 }
+/* Not of libsmb2: rsmb_open_read() and rsmb_close_later() */
+#define SMB2_HAVE_OPEN_READ
+static INLINE struct smb2fh *smb2_open_read(struct smb2_context *ctx, const char *path,
+      struct smb2_stat_64 *st, const uint8_t **data, size_t *len, int *error)
+{
+   struct rsmb_stat  rs;
+   struct rsmb_file *f = rsmb_open_read(SMB2_CTX(ctx), path, &rs, data, len, error);
+   if (f)
+      smb2_compat_stat(st, &rs);
+   return (struct smb2fh*)(void*)f;
+}
+static INLINE void smb2_close_later(struct smb2_context *ctx, struct smb2fh *fh) { rsmb_close_later(SMB2_CTX(ctx), SMB2_FH(fh)); }
 /* Not of libsmb2: rsmb_close_stat(), rsmb_put_begin() and rsmb_put_end() */
 #define SMB2_HAVE_PUT
 static INLINE int smb2_close_stat(struct smb2_context *ctx, struct smb2fh *fh, struct smb2_stat_64 *st)

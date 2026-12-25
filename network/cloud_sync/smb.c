@@ -388,12 +388,41 @@ static void smb_refuse(cloud_sync_version_t *v, const char *smb_path)
    v->refused = true;
 }
 
+/* Opens the file at @smb_path to read it: what it is into @st, and into
+ * @data what came along of it already. NULL with *@rc why. */
+static struct smb2fh *smb_open_read(const char *smb_path,
+      struct smb2_stat_64 *st, const uint8_t **data, size_t *len, int *rc)
+{
+#ifdef SMB2_HAVE_OPEN_READ
+   return smb2_open_read(smb_st.ctx, smb_path, st, data, len, rc);
+#else
+   struct smb2fh *fh = NULL;
+   *data             = NULL;
+   *len              = 0;
+   if (     (*rc = smb2_stat(smb_st.ctx, smb_path, st)) >= 0
+         && !(fh = smb2_open(smb_st.ctx, smb_path, O_RDONLY)))
+      *rc = -EIO;
+   return fh;
+#endif
+}
+
+static void smb_close_read(struct smb2fh *fh)
+{
+#ifdef SMB2_HAVE_OPEN_READ
+   smb2_close_later(smb_st.ctx, fh);
+#else
+   smb2_close(smb_st.ctx, fh);
+#endif
+}
+
 static bool smb_read(const char *path, const char *file,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    char *smb_path = smb_paths[0];
    struct smb2_stat_64 st;
    struct smb2fh *fh;
+   const uint8_t *data;
+   size_t len;
    uint8_t *buf       = NULL;
    uint64_t file_size = 0;
    uint64_t offset    = 0;
@@ -405,12 +434,11 @@ static bool smb_read(const char *path, const char *file,
 
    smb_sync_build_path(smb_path, PATH_MAX_LENGTH, smb_st.subdir, path);
 
-   /* Check if file exists */
-   rc = smb2_stat(smb_st.ctx, smb_path, &st);
+   fh = smb_open_read(smb_path, &st, &data, &len, &rc);
    /* An upload cut off between its two renames left the old one */
-   if (-rc == ENOENT && smb_settle_replaced(smb_path, true))
-      rc = smb2_stat(smb_st.ctx, smb_path, &st);
-   if (rc < 0)
+   if (!fh && -rc == ENOENT && smb_settle_replaced(smb_path, true))
+      fh = smb_open_read(smb_path, &st, &data, &len, &rc);
+   if (!fh)
    {
       if (-rc == ENOENT)
       {
@@ -421,50 +449,50 @@ static bool smb_read(const char *path, const char *file,
          cb(user_data, path, true, NULL);
          return true;
       }
-      RARCH_ERR(SMBPFX "Stat '%s' failed: %s\n",
-            smb_path, smb2_get_error(smb_st.ctx));
-      cb(user_data, path, false, NULL);
-      return true;
-   }
-
-   file_size = st.smb2_size;
-
-   fh = smb2_open(smb_st.ctx, smb_path, O_RDONLY);
-   if (!fh)
-   {
       RARCH_ERR(SMBPFX "Failed to open '%s': %s\n",
             smb_path, smb2_get_error(smb_st.ctx));
       cb(user_data, path, false, NULL);
       return true;
    }
 
+   file_size = st.smb2_size;
+   if (len > file_size)
+      len = (size_t)file_size;
+
    /* Each read goes to the local file as it arrives, through one
     * buffer the size of a read, rather than the whole file gathered
-    * in memory first -- at whatever size the server reported. */
+    * in memory first -- at whatever size the server reported. What came
+    * with the opening needs none. */
    rfile = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ_WRITE,
          RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
    if (!rfile)
    {
       RARCH_ERR(SMBPFX "Failed to open local file '%s'\n", file);
-      smb2_close(smb_st.ctx, fh);
-      cb(user_data, path, false, NULL);
-      return true;
-   }
-
-   chunk = smb2_get_max_read_size(smb_st.ctx);
-   if ((uint64_t)chunk > file_size)
-      chunk = (uint32_t)file_size;
-   if (chunk && !(buf = (uint8_t *)malloc(chunk)))
-   {
-      filestream_close(rfile);
-      smb2_close(smb_st.ctx, fh);
+      smb_close_read(fh);
       cb(user_data, path, false, NULL);
       return true;
    }
 
    /* Hashed as it comes, for a caller that would read it back to */
    MD5_Init(&md5);
-   while (offset < file_size)
+   if (len)
+   {
+      if (filestream_write(rfile, data, (int64_t)len) != (int64_t)len)
+      {
+         RARCH_ERR(SMBPFX "Failed to write local file '%s'\n", file);
+         failed = true;
+      }
+      MD5_Update(&md5, data, (unsigned long)len);
+      offset = len;
+   }
+
+   chunk = smb2_get_max_read_size(smb_st.ctx);
+   if ((uint64_t)chunk > file_size - offset)
+      chunk = (uint32_t)(file_size - offset);
+   if (!failed && chunk && !(buf = (uint8_t *)malloc(chunk)))
+      failed = true;
+
+   while (!failed && offset < file_size)
    {
       uint32_t to_read = (uint32_t)((file_size - offset) < chunk
             ? (file_size - offset) : chunk);
@@ -489,7 +517,7 @@ static bool smb_read(const char *path, const char *file,
    }
 
    free(buf);
-   smb2_close(smb_st.ctx, fh);
+   smb_close_read(fh);
 
    if (!failed && offset < file_size)
    {

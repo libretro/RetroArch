@@ -36,6 +36,9 @@ typedef struct
    unsigned overs;              /* files replaced by a rename */
    uint64_t find_mtime;         /* the test's */
    bool     fail_stat_after_copy;
+   unsigned opens;              /* files opened with their first content */
+   long     brings;             /* how much of it comes, 0 for 8, -1 none */
+   int      open_files;         /* handles that are not closed */
    unsigned puts;               /* files written in one message */
    int      put_says;           /* what the next one says instead */
    unsigned mkdirs;             /* asked for */

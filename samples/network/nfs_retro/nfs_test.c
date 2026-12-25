@@ -132,6 +132,49 @@ int main(int argc, char **argv)
       }
    }
 
+   /* a file opened with what it has: none, some, and more than comes */
+   {
+      static const size_t sizes[] = { 0, 1, 65536, 65537, 3000001 };
+      uint8_t *want = (uint8_t*)malloc(2 * 3000002);
+      uint8_t *have = want + 3000002;
+      size_t   k, at;
+      CHECK(want, "memory");
+      for (k = 0; k < sizes[4]; k++)
+         want[k] = (uint8_t)((k * 2654435761u) >> 9);
+      for (i = 0; i < 5; i++)
+      {
+         struct rnfs_stat was;
+         const uint8_t   *data;
+         size_t           len;
+         f = rnfs_open(c, "rnfs_get.bin", RNFS_O_WRONLY | RNFS_O_CREAT | RNFS_O_TRUNC);
+         CHECK(f && (!sizes[i] || rnfs_write(c, f, want, sizes[i]) == (int64_t)sizes[i])
+               && rnfs_close(c, f) == 0 && rnfs_stat(c, "rnfs_get.bin", &was) == 0, "written");
+         f = rnfs_open_read(c, "rnfs_get.bin", &st, &data, &len);
+         CHECK(f && st.size == sizes[i] && st.mtime == was.mtime
+               && st.mtime_nsec == was.mtime_nsec && !st.is_dir, "opened, and what it is");
+         CHECK(len <= sizes[i], "with content");
+         if (len)
+            memcpy(have, data, len);
+         at = len;
+         while (at < sizes[i])
+         {
+            int64_t got = rnfs_read(c, f, have + at, sizes[i] - at);
+            CHECK(got > 0, "and the rest");
+            at += (size_t)got;
+         }
+         CHECK(!memcmp(want, have, sizes[i]) && rnfs_close(c, f) == 0, "its content");
+      }
+      free(want);
+      {
+         const uint8_t *data;
+         size_t         len;
+         CHECK(!rnfs_open_read(c, "no_such", &st, &data, &len)
+               && rnfs_get_status(c) == RNFS_STATUS_NOENT, "missing");
+         CHECK(!rnfs_open_read(c, "/", &st, &data, &len), "a directory");
+      }
+      CHECK(rnfs_unlink(c, "rnfs_get.bin") == 0, "remove it");
+   }
+
    /* LINK gives a file a second name, and takes no other's */
    CHECK(rnfs_stat(c, "rnfs_link.bin", &st) != 0, "no such name yet");
    if (rnfs_link(c, "rnfs_old.bin", "rnfs_link.bin") == 0)

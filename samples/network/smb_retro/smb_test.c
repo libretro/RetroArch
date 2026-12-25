@@ -133,6 +133,58 @@ int main(int argc, char **argv)
       CHECK(rsmb_unlink(c, "rsmb_put") == 0, "leaves nothing behind");
    }
 
+   /* a file opened with what it has: none, some, and more than comes */
+   {
+      static const size_t sizes[] = { 0, 1, 65536, 1000000, 3000001 };
+      uint8_t *want = (uint8_t*)malloc(2 * 3000002);
+      uint8_t *have = want + 3000002;
+      size_t   n, at;
+      CHECK(want, "memory");
+      for (n = 0; n < sizes[4]; n++)
+         want[n] = (uint8_t)((n * 2654435761u) >> 9);
+      for (i = 0; i < 5; i++)
+      {
+         struct rsmb_stat was;
+         const uint8_t   *data;
+         size_t           len;
+         int              error;
+         f = rsmb_open(c, "rsmb_get", RSMB_O_WRONLY | RSMB_O_CREAT | RSMB_O_TRUNC);
+         CHECK(f, "create");
+         for (at = 0; at < sizes[i]; )
+         {
+            int64_t put = rsmb_write(c, f, want + at, sizes[i] - at);
+            CHECK(put > 0, "write");
+            at += (size_t)put;
+         }
+         CHECK(rsmb_close(c, f) == 0 && rsmb_stat(c, "rsmb_get", &was) == 0, "written");
+         f = rsmb_open_read(c, "rsmb_get", &st, &data, &len, &error);
+         CHECK(f && !error && st.size == sizes[i] && st.mtime == was.mtime
+               && st.mtime_nsec == was.mtime_nsec, "opened, and what it is");
+         CHECK(len == sizes[i] || (len >= 65536 && len < sizes[i]), "with content");
+         if (len)
+            memcpy(have, data, len);
+         at = len;
+         while (at < sizes[i])
+         {
+            int64_t got = rsmb_read(c, f, have + at, sizes[i] - at);
+            CHECK(got > 0, "and the rest");
+            at += (size_t)got;
+         }
+         CHECK(!memcmp(want, have, sizes[i]), "its content");
+         rsmb_close_later(c, f);
+         CHECK(rsmb_stat(c, "rsmb_get", &st) == 0 && st.size == sizes[i], "a call after one that is not waited for");
+      }
+      {
+         const uint8_t *data;
+         size_t         len;
+         int            error;
+         CHECK(!rsmb_open_read(c, "no_such", &st, &data, &len, &error) && error == -ENOENT, "missing");
+         CHECK(!rsmb_open_read(c, "/", &st, &data, &len, &error) && error == -1, "a directory");
+      }
+      free(want);
+      CHECK(rsmb_unlink(c, "rsmb_get") == 0, "remove it");
+   }
+
    /* a copy made by the server: of nothing, of a little, and of more than
     * one request takes */
    {

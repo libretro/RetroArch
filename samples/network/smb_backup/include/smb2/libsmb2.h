@@ -32,10 +32,20 @@ int smb2_ftruncate(struct smb2_context *smb2, struct smb2fh *fh, uint64_t length
 int smb2_stat(struct smb2_context *smb2, const char *path, struct smb2_stat_64 *st);
 int smb2_rename(struct smb2_context *smb2, const char *oldpath, const char *newpath);
 /* net_smb2_compat.h's; the fake can refuse them, which is as without */
+#ifndef SMB_TEST_PLAIN
 #define SMB2_HAVE_RENAME_OVER
+#endif
 int smb2_rename_over(struct smb2_context *smb2, const char *oldpath, const char *newpath);
 int smb2_copy(struct smb2_context *smb2, const char *from, const char *to);
+/* SMB_TEST_PLAIN builds the driver as with libsmb2 itself */
+#ifndef SMB_TEST_PLAIN
+#define SMB2_HAVE_OPEN_READ
+#endif
+struct smb2fh *smb2_open_read(struct smb2_context *smb2, const char *path, struct smb2_stat_64 *st, const uint8_t **data, size_t *len, int *error);
+void smb2_close_later(struct smb2_context *smb2, struct smb2fh *fh);
+#ifndef SMB_TEST_PLAIN
 #define SMB2_HAVE_PUT
+#endif
 int smb2_close_stat(struct smb2_context *smb2, struct smb2fh *fh, struct smb2_stat_64 *st);
 uint8_t *smb2_put_begin(struct smb2_context *smb2, const char *path, size_t len);
 int smb2_put_end(struct smb2_context *smb2, struct smb2_stat_64 *st);

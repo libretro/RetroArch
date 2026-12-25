@@ -311,13 +311,13 @@ static void test_download(void)
    CHECK(d.calls == 1 && !d.success, "refused open fails");
    CHECK(local_is(local_save, "local"), "refused open leaves the local file");
 
-   /* a read failing after the first 64 KiB chunk */
+   /* a read failing after what came with the opening */
    big = (char*)malloc(200001);
    for (i = 0; i < 200000; i++)
       big[i] = (char)('a' + i % 26);
    big[200000] = '\0';
    fake_nfs_put("cloud_sync/saves/big.srm", big);
-   fake_nfs_fail(FAKE_OP_READ, fake_nfs.calls[FAKE_OP_READ] + 2, RNFS_STATUS_NONE);
+   fake_nfs_fail(FAKE_OP_READ, fake_nfs.calls[FAKE_OP_READ] + 1, RNFS_STATUS_NONE);
    download("saves/big.srm", &d);
    CHECK(d.calls == 1 && !d.success && !d.file, "partial read fails");
    CHECK(local_is(local_save, "local"), "partial read leaves the local file");
@@ -988,6 +988,49 @@ static void test_links(void)
    end();
 }
 
+/* A file comes whole, whatever part of it came with its opening */
+static void test_get(void)
+{
+   static const long   brings[] = { -1, 1, 8, 70000, 100000 };
+   static const size_t sizes[]  = { 0, 1, 8, 65536, 70001, 2500000 };
+   cloud_sync_version_t v;
+   done_t               d;
+   unsigned             i, k;
+   size_t               n;
+
+   for (i = 0; i < 5; i++)
+   for (k = 0; k < 6; k++)
+   {
+      fake_node_t *node;
+      uint8_t     *got  = (uint8_t*)malloc(sizes[k] + 2);
+      begin("");
+      node       = fake_nfs_put("cloud_sync/saves/a.srm", "");
+      node->data = (uint8_t*)realloc(node->data, sizes[k] + 1);
+      node->size = sizes[k];
+      for (n = 0; n < sizes[k]; n++)
+         node->data[n] = (uint8_t)((n * 2654435761u) >> 11);
+      fake_nfs.brings = brings[i];
+      memset(&v, 0, sizeof(v));
+      memset(&d, 0, sizeof(d));
+      nfs_read("saves/a.srm", local_save, &v, on_done, &d);
+      CHECK(d.calls == 1 && d.success && d.file, "it comes");
+      n = d.file ? (size_t)filestream_read(d.file, got, (int64_t)sizes[k] + 2) : 0;
+      if (d.file)
+         filestream_close(d.file);
+      CHECK(n == sizes[k] && (!n || !memcmp(got, node->data, n)), "%ld of %u: whole", brings[i], (unsigned)sizes[k]);
+      CHECK(v.known && !strncmp(v.etag, v.md5, 32), "its version");
+      CHECK(!fake_nfs.open_files, "%d left open", fake_nfs.open_files);
+      /* no request to find out that there is no more */
+      if (brings[i] == 70000)
+         CHECK(fake_nfs.calls[FAKE_OP_READ] == (sizes[k] <= 70000 ? 0u : sizes[k] == 70001 ? 1u : 3u),
+               "%u: %u read(s)", (unsigned)sizes[k], fake_nfs.calls[FAKE_OP_READ]);
+      nfs_free("saves/a.srm", &v, on_done, &d);
+      CHECK(d.success && !v.refused, "the version is that of the file");
+      free(got);
+      end();
+   }
+}
+
 /* What an upload asks for, and what a small one is told */
 static void test_put(void)
 {
@@ -1087,6 +1130,7 @@ static void test_download_hashed(void)
       filestream_close(d.file);
    CHECK(!strcmp(v.md5, "d41d8cd98f00b204e9800998ecf8427e"), "an empty one too, got \"%s\"", v.md5);
    /* failing part way, there is none to take for the whole file's */
+   fake_nfs.brings = 1;
    fake_nfs_fail(FAKE_OP_READ, fake_nfs.calls[FAKE_OP_READ] + 1, RNFS_STATUS_NONE);
    memset(&v, 0, sizeof(v));
    memset(&d, 0, sizeof(d));
@@ -1129,6 +1173,7 @@ int main(void)
       test_versions();
       test_own_upload_file();
       test_links();
+      test_get();
       test_put();
    }
 

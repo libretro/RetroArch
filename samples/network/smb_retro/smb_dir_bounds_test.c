@@ -348,11 +348,12 @@ static const char *script_sent(struct script *s)
          unsigned cmd = smb_get16(h + 12);
          char     one[2];
          one[0] = cmd == SMB2_CREATE ? 'o' : cmd == SMB2_CLOSE ? 'c'
-                : cmd == SMB2_WRITE ? 'w' : cmd == SMB2_SET_INFO ? 's' : cmd == SMB2_IOCTL ? 'i' : '?';
+                : cmd == SMB2_WRITE ? 'w' : cmd == SMB2_READ ? 'r' : cmd == SMB2_SET_INFO ? 's' : cmd == SMB2_IOCTL ? 'i' : '?';
          one[1] = '\0';
          strlcat(text, one, sizeof(text));
-         if (smb_get64(h + 24) != s->mid++)
+         if (smb_get64(h + 24) != s->mid)
             strlcat(text, "#", sizeof(text));
+         s->mid += smb_get16(h + 6);
          /* the ids it goes by: its own on its own, none in a chain */
          if (cmd == SMB2_CLOSE && h[64 + 8] != (many ? 0xff : 0xab))
             strlcat(text, "!", sizeof(text));
@@ -504,6 +505,74 @@ static void test_chains(void)
    script_send(&s);
    CHECK(rsmb_stat(s.c, "a", &st) == -1, "and names no file to close");
    SENT(&s, "[oc]");
+   script_close(&s);
+
+   /* a file opened with its content */
+   for (i = 0; i < 9; i++)
+   {
+      /* whole; empty; data past the frame; before its place; more than
+       * was asked for; refused; in a frame of its own; CREATE's after it;
+       * a large one, for more credits */
+      static const size_t lens[] = { 5, 0, 0, 0, 0, 0, 5, 0, 5 };
+      struct rsmb_file *f;
+      const uint8_t    *data;
+      size_t            len;
+      int               error, wide = i == 8;
+      uint8_t          *h;
+      script_open(&s, wide ? 40 : 10);
+      s.c->chains   = 1;
+      s.c->max_read = wide ? 300000 : 65536;
+      s.c->io_size  = wide ? 1 << 20 : 65536;
+      if (i != 7)
+      {
+         script_reply(&s, SMB2_CREATE, 7, 0, 88);
+         if (i == 6)
+            script_send(&s);
+      }
+      h = script_reply(&s, SMB2_READ, 8, i == 1 ? STATUS_END_OF_FILE : i == 5 ? invalid : 0, i == 1 || i == 5 ? 9 : 16 + 5);
+      if (i != 1 && i != 5)
+      {
+         h[64 + 2] = i == 3 ? 70 : 80;
+         smb_put32(h + 64 + 4, i == 2 ? 6 : i == 4 ? 65537 : 5);
+         memcpy(h + 80, "hello", 5);
+      }
+      script_send(&s);
+      if (i == 7)
+      {
+         script_reply(&s, SMB2_CREATE, 7, 0, 88);
+         script_send(&s);
+      }
+      f = rsmb_open_read(s.c, "a", &st, &data, &len, &error);
+      CHECK(f && !error && st.size == 4321 && len == lens[i]
+            && (!len || (data && !memcmp(data, "hello", 5))), "what came with it");
+      if (!f || len != lens[i])
+         printf("[FAIL] open_read %u: %u\n", i, (unsigned)len);
+      /* its CLOSE is answered when something else is */
+      rsmb_close_later(s.c, f);
+      CHECK(!len || !memcmp(data, "hello", 5), "it is there still");
+      {
+         unsigned after = wide ? 7 + 1 + 5 : 9;
+         script_reply(&s, SMB2_CLOSE, after, 0, 60);
+         script_send(&s);
+         script_reply(&s, SMB2_CREATE, after + 1, 0, 88);
+         script_reply(&s, SMB2_CLOSE, after + 2, 0, 60);
+         script_send(&s);
+      }
+      CHECK(rsmb_stat(s.c, "a", &st) == 0, "a stat after it");
+      SENT(&s, "[or]c[oc]");
+      script_close(&s);
+   }
+   script_open(&s, 10);
+   {
+      const uint8_t *data;
+      size_t         len;
+      int            error;
+      s.c->max_read = 65536;
+      script_reply(&s, SMB2_CREATE, 7, STATUS_OBJECT_NAME_NOT_FOUND, 9);
+      script_reply(&s, SMB2_READ, 8, STATUS_OBJECT_NAME_NOT_FOUND, 9);
+      script_send(&s);
+      CHECK(!rsmb_open_read(s.c, "a", &st, &data, &len, &error) && error == -ENOENT && !len, "no file");
+   }
    script_close(&s);
 
    /* a file in one message */

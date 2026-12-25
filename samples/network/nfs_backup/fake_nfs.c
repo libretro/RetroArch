@@ -230,7 +230,28 @@ struct rnfs_file *rnfs_open(struct rnfs_ctx *c, const char *path, int flags)
    }
    f       = (struct rnfs_file*)calloc(1, sizeof(*f));
    f->node = n;
+   fake_nfs.open_files++;
    fake_answer(c, 0);
+   return f;
+}
+
+static void fake_stat(struct rnfs_stat *st, const fake_node_t *n);
+struct rnfs_file *rnfs_open_read(struct rnfs_ctx *c, const char *path,
+      struct rnfs_stat *st, const uint8_t **data, size_t *len)
+{
+   struct rnfs_file *f = rnfs_open(c, path, RNFS_O_RDONLY);
+   *data = NULL;
+   *len  = 0;
+   if (!f)
+      return NULL;
+   fake_stat(st, f->node);
+   if (fake_nfs.brings >= 0)
+   {
+      size_t most = fake_nfs.brings ? (size_t)fake_nfs.brings : 8;
+      *data  = f->node->data;
+      *len   = f->node->size < most ? f->node->size : most;
+      f->pos = *len;
+   }
    return f;
 }
 
@@ -271,6 +292,7 @@ int rnfs_close(struct rnfs_ctx *c, struct rnfs_file *f)
    int failed = fake_fails(c, FAKE_OP_CLOSE, f->node->path);
    if (fake_nfs.close_drops && f->node->size)
       f->node->size--;
+   fake_nfs.open_files--;
    free(f);
    return failed ? -1 : fake_answer(c, 0);
 }
@@ -329,6 +351,7 @@ int rnfs_put_end(struct rnfs_ctx *c, struct rnfs_stat *st)
    if (fake_putting.len && rnfs_write(c, f, fake_putting.data, fake_putting.len) < 0)
    {
       uint32_t status = c->status;
+      fake_nfs.open_files--;
       free(f);
       c->status = status;
       return -1;

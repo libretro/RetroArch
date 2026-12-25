@@ -518,6 +518,63 @@ static void test_put(void)
    script_close(&s);
 }
 
+/* A file opened with its content */
+static void test_open_read(void)
+{
+   unsigned i;
+   for (i = 0; i < 5; i++)
+   {
+      /* whole; empty; not there; cut off in the data, and then it goes
+       * the long way, whose first step is refused; a directory, likewise */
+      struct script     s;
+      struct rnfs_stat  st;
+      struct rnfs_file *f;
+      const uint8_t    *data;
+      size_t            len;
+      script_open(&s);
+      script_reply(&s, i == 2 ? 2 : i == 4 ? 21 : 0, 6);
+      script_ok(&s, OP_PUTFH, 1);
+      if (i == 2)
+      {
+         xdr_u32(&s.x, OP_LOOKUP); xdr_u32(&s.x, 2);
+      }
+      else
+      {
+         script_ok(&s, OP_LOOKUP, 1);
+         script_ok(&s, OP_GETFH, 1);
+         xdr_opaque(&s.x, "file", 4);
+         script_attrs(&s);
+         xdr_u32(&s.x, OP_READ);
+         xdr_u32(&s.x, i == 4 ? 21 : 0);
+         if (i != 4)
+         {
+            xdr_u32(&s.x, 1);
+            xdr_opaque(&s.x, "hello", i == 1 ? 0 : 5);
+         }
+      }
+      script_send(&s, i == 3 ? 4 : 0);
+      if (i > 2)
+      {
+         script_reply(&s, 13, 2);
+         script_ok(&s, OP_PUTFH, 1);
+         xdr_u32(&s.x, OP_LOOKUP); xdr_u32(&s.x, 13);
+         script_send(&s, 0);
+      }
+      f = rnfs_open_read(s.c, "/a", &st, &data, &len);
+      CHECK((f != NULL) == (i < 2), "opened or not");
+      if (f)
+      {
+         CHECK(st.size == 5 && st.mtime == 77 && st.mtime_nsec == 88, "what it is");
+         CHECK(len == (i ? 0u : 5u) && (!len || !memcmp(data, "hello", 5)), "what came with it");
+         CHECK(rnfs_tell(f) == (int64_t)len, "and where it goes on");
+         rnfs_close(s.c, f);
+      }
+      if (i == 2)
+         CHECK(rnfs_get_status(s.c) == RNFS_STATUS_NOENT, "not there");
+      script_close(&s);
+   }
+}
+
 /* Which directories a move leaves in the cache */
 static void test_dcache(void)
 {
@@ -550,6 +607,7 @@ int main(void)
 {
 #ifndef _WIN32
    test_put();
+   test_open_read();
    test_dcache();
 #endif
    test_nfs4_res();

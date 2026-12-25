@@ -41,6 +41,8 @@
 /* More directories than a sync's could hold is an export that leads in
  * circles */
 #define NFS_LIST_DIRS 8192
+/* What a large download asks for at a time */
+#define NFS_READ_CHUNK (1024 * 1024)
 
 /* Per-session scratch, allocated once in begin: path buffers and the
  * transfer buffer stay off the task thread's stack and out of the
@@ -429,7 +431,12 @@ static bool nfs_read(const char *path, const char *file,
    struct rnfs_ctx    *ctx    = nfs_st.ctx;
    struct rnfs_file   *remote = NULL;
    RFILE              *local  = NULL;
-   int64_t             count  = 0;
+   uint64_t            offset = 0;
+   uint8_t            *buf    = NULL;
+   uint8_t            *into;
+   const uint8_t      *data;
+   size_t              len;
+   size_t              chunk;
    bool                ok     = true;
    MD5_CTX             md5;
    struct rnfs_stat    st;
@@ -442,10 +449,7 @@ static bool nfs_read(const char *path, const char *file,
       cb(user_data, path, false, NULL);
       return true;
    }
-   /* Before it is opened: one put in its place since is then another than
-    * the version says, and not one that passes for it */
-   if (     (version && rnfs_stat(ctx, s->remote, &st) != 0)
-         || !(remote = rnfs_open(ctx, s->remote, RNFS_O_RDONLY)))
+   if (!(remote = rnfs_open_read(ctx, s->remote, &st, &data, &len)))
    {
       if (rnfs_get_status(ctx) == RNFS_STATUS_NOENT)
       {
@@ -469,21 +473,49 @@ static bool nfs_read(const char *path, const char *file,
    }
    /* Hashed as it comes, for a caller that would read it back to */
    MD5_Init(&md5);
-   while ((count = rnfs_read(ctx, remote, s->io, sizeof(s->io))) > 0)
+   if (len > st.size)
+      len = (size_t)st.size;
+   if (len)
    {
-      if (filestream_write(local, s->io, count) != count)
+      if (filestream_write(local, data, (int64_t)len) != (int64_t)len)
+         ok = false;
+      MD5_Update(&md5, data, (unsigned long)len);
+      offset = len;
+   }
+   /* A large one goes on in pieces that take several requests, for them to
+    * be under way together */
+   into  = s->io;
+   chunk = sizeof(s->io);
+   if (ok && st.size - offset > chunk)
+   {
+      size_t large = st.size - offset < NFS_READ_CHUNK
+         ? (size_t)(st.size - offset) : NFS_READ_CHUNK;
+      if ((buf = (uint8_t*)malloc(large)))
       {
+         into  = buf;
+         chunk = large;
+      }
+   }
+   while (ok && offset < st.size)
+   {
+      int64_t count = rnfs_read(ctx, remote, into,
+            st.size - offset < chunk ? (size_t)(st.size - offset) : chunk);
+      if (count <= 0)
+      {
+         if (count < 0)
+            RARCH_ERR(NFSPFX "Read '%s' failed: %s\n",
+                  s->remote, rnfs_get_error(ctx));
+         else
+            RARCH_ERR(NFSPFX "'%s' ended before its end\n", s->remote);
          ok = false;
          break;
       }
-      MD5_Update(&md5, s->io, (unsigned long)count);
+      if (filestream_write(local, into, count) != count)
+         ok = false;
+      MD5_Update(&md5, into, (unsigned long)count);
+      offset += (uint64_t)count;
    }
-   if (count < 0)
-   {
-      RARCH_ERR(NFSPFX "Read '%s' failed: %s\n",
-            s->remote, rnfs_get_error(ctx));
-      ok = false;
-   }
+   free(buf);
    rnfs_close(ctx, remote);
    if (filestream_close(local) != 0)
       ok = false;

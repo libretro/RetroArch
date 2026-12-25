@@ -184,7 +184,42 @@ struct smb2fh *smb2_open(struct smb2_context *smb2, const char *path, int flags)
    fh       = (struct smb2fh*)calloc(1, sizeof(*fh));
    fh->node = n;
    n->pos   = 0;
+   fake_smb.open_files++;
    return fh;
+}
+
+struct smb2fh *smb2_open_read(struct smb2_context *smb2, const char *path,
+      struct smb2_stat_64 *st, const uint8_t **data, size_t *len, int *error)
+{
+   struct smb2fh *fh;
+   fake_node_t   *n = fake_smb_find(path);
+   *data = NULL;
+   *len  = 0;
+   if ((*error = smb2_stat(smb2, path, st)) < 0)
+      return NULL;
+   if (!(fh = smb2_open(smb2, path, O_RDONLY)))
+   {
+      *error = -EACCES;
+      return NULL;
+   }
+   fake_smb.opens++;
+   if (fake_smb.brings >= 0)
+   {
+      size_t most = fake_smb.brings ? (size_t)fake_smb.brings : 8;
+      if (fake_smb.read_ends_at >= 0 && most > (size_t)fake_smb.read_ends_at)
+         most = (size_t)fake_smb.read_ends_at;
+      *data  = n->data;
+      *len   = n->len < most ? n->len : most;
+      n->pos = *len;
+   }
+   return fh;
+}
+
+void smb2_close_later(struct smb2_context *smb2, struct smb2fh *fh)
+{
+   (void)smb2;
+   fake_smb.open_files--;
+   free(fh);
 }
 
 int smb2_close(struct smb2_context *smb2, struct smb2fh *fh)
@@ -192,6 +227,7 @@ int smb2_close(struct smb2_context *smb2, struct smb2fh *fh)
    (void)smb2;
    if (fake_smb.close_drops && fh->node->len)
       fh->node->len--;
+   fake_smb.open_files--;
    free(fh);
    return fake_smb.fail_close ? -EIO : 0;
 }

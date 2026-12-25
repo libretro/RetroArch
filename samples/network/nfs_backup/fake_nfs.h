@@ -54,6 +54,9 @@ typedef struct
    int         close_drops;  /* a file closed lost its last byte */
    unsigned    files;
    int         wrote_linked; /* a file was written that has another name */
+   long        brings;       /* how much of a file comes with its opening:
+                              * 0 for 8, -1 for none */
+   int         open_files;   /* handles that are not closed */
    unsigned    puts;         /* files written in one request */
    int         put_says;     /* what the next one says instead */
    const char *race_to;      /* a file put here as a link to it is asked */

@@ -110,6 +110,17 @@ int rnfs_close(struct rnfs_ctx *c, struct rnfs_file *f);
 int rnfs_close_stat(struct rnfs_ctx *c, struct rnfs_file *f,
       struct rnfs_stat *st);
 /**
+ * rnfs_open_read:
+ *
+ * Opens the file at @path to read it, with its size and date in @st. Over
+ * NFSv4 the first of its content comes along: *@len octets at *@data,
+ * which are the connection's and good until the next call on it, other
+ * than an rnfs_close() of this file. They are the whole of a small one. An
+ * rnfs_read() goes on after them.
+ **/
+struct rnfs_file *rnfs_open_read(struct rnfs_ctx *c, const char *path,
+      struct rnfs_stat *st, const uint8_t **data, size_t *len);
+/**
  * rnfs_put_begin:
  * @path    : the file, made or replaced
  * @len     : its size, up to RNFS_PUT_MAX

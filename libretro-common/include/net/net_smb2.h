@@ -145,6 +145,21 @@ int rsmb_close(struct rsmb_ctx *c, struct rsmb_file *f);
 int rsmb_close_stat(struct rsmb_ctx *c, struct rsmb_file *f,
       struct rsmb_stat *st);
 /**
+ * rsmb_open_read:
+ *
+ * Opens the file at @path to read it, and brings its size and date into
+ * @st and the first of its content along, for one round trip: *@len octets
+ * at *@data, which are the connection's and good until the next call on
+ * it, other than rsmb_close_later(). They are the whole of a small file. A
+ * rsmb_read() goes on after them.
+ *
+ * Returns: the file; or NULL, with *@error -ENOENT or -1.
+ **/
+struct rsmb_file *rsmb_open_read(struct rsmb_ctx *c, const char *path,
+      struct rsmb_stat *st, const uint8_t **data, size_t *len, int *error);
+/* Closes a file that was read, and does not wait for it */
+void rsmb_close_later(struct rsmb_ctx *c, struct rsmb_file *f);
+/**
  * rsmb_put_begin:
  * @path    : the file, made or replaced
  * @len     : its size, up to RSMB_PUT_MAX

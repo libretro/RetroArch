@@ -163,7 +163,8 @@ struct rnfs_file
    uint64_t size;
    uint8_t  stateid[16];     /* v4: from OPEN, all-zero for the anonymous one */
    uint8_t  opened;          /* v4: an OPEN state to CLOSE */
-   /* v3: what the last reply said the file is */
+   /* what it was when it was opened to read; v3: what the last reply to
+    * a write said that it is, if @said */
    uint8_t  said;
    struct rnfs_stat st;
    char    *path;            /* v4, opened: to open again if the server lost it */
@@ -586,6 +587,15 @@ static int rnfs_tcp_connect(struct rnfs_ctx *c, uint16_t port)
    }
    freeaddrinfo_retro(addr);
    socket_set_block(fd, false);
+#ifdef TCP_NODELAY
+   /* Every request is one write. Several go out together, the READs of a
+    * window, and the later ones are not to be held back until the first is
+    * acknowledged. */
+   {
+      int one = 1;
+      setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof(one));
+   }
+#endif
    return fd;
 }
 
@@ -2716,6 +2726,7 @@ static struct rnfs_file *rnfs_open_once(struct rnfs_ctx *c, const char *path, in
          return NULL;
       }
       f->size = (flags & RNFS_O_TRUNC) ? 0 : st.size;
+      f->st   = st;
       return f;
    }
 
@@ -2794,8 +2805,83 @@ static struct rnfs_file *rnfs_open_once(struct rnfs_ctx *c, const char *path, in
          }
          st.size = 0;
       }
+      f->st = st;
    }
    f->size = st.size;
+   return f;
+}
+
+/* PUTFH, the LOOKUPs, GETFH, GETATTR and a READ. 1 when it is to be done
+ * by rnfs_open() and rnfs_read(): this one answers nothing but success and
+ * a file that is not there */
+static int nfs4_open_read(struct rnfs_ctx *c, const char *path,
+      struct rnfs_file *f, struct rnfs_stat *st,
+      const uint8_t **data, size_t *len)
+{
+   struct nfs4_where w;
+   uint8_t           ops[NFS4_WHERE_SIZE + 80];
+   struct xdr        x, r;
+   const uint8_t    *d;
+   size_t            n;
+
+   if (nfs4_find(c, &w, path, 0) != 0)
+      return c->status == NFS3ERR_NOENT ? -1 : 1;
+   x.p = ops; x.end = ops + sizeof(ops); x.fail = 0;
+   nfs4_put_where(&x, &w);
+   xdr_u32(&x, OP_GETFH);
+   nfs4_getattr_req(&x);
+   xdr_u32(&x, OP_READ);
+   memset(x.p, 0, 16); x.p += 16;       /* the anonymous state */
+   xdr_u64(&x, 0);
+   xdr_u32(&x, c->io_size);
+   if (nfs4_compound(c, ops, (size_t)(x.p - ops), w.n + 4, &r) != 0)
+      return 1;
+   if (nfs4_where_res(c, &r, &w) != 0)
+      return c->status == NFS3ERR_NOENT ? -1 : 1;
+   if (     nfs4_res(&r) != NFS3_OK || xdr_get_fh(&r, &f->fh) != 0
+         || nfs4_res(&r) != NFS3_OK || nfs4_get_fattr(&r, st) != 0
+         || nfs4_res(&r) != NFS3_OK)
+      return 1;
+   xdr_get_u32(&r);                     /* eof */
+   d = xdr_get_opaque(&r, &n);
+   if (r.fail || st->is_dir)
+      return 1;
+   *data = d;
+   *len  = n;
+   return 0;
+}
+
+struct rnfs_file *rnfs_open_read(struct rnfs_ctx *c, const char *path,
+      struct rnfs_stat *st, const uint8_t **data, size_t *len)
+{
+   struct rnfs_file *f;
+   *data = NULL;
+   *len  = 0;
+   if (c->version == 4)
+   {
+      int ret;
+      c->error[0] = '\0';
+      if (!(f = (struct rnfs_file*)calloc(1, sizeof(*f))))
+      {
+         rnfs_err(c, "out of memory");
+         return NULL;
+      }
+      /* It changes nothing, and can be asked again over a new connection */
+      ret = nfs4_open_read(c, path, f, st, data, len);
+      if (ret > 0 && c->fd < 0 && !c->redialing)
+         ret = nfs4_open_read(c, path, f, st, data, len);
+      if (ret == 0)
+      {
+         f->size   = st->size;
+         f->offset = *len;
+         return f;
+      }
+      free(f);
+      if (ret < 0)
+         return NULL;
+   }
+   if ((f = rnfs_open(c, path, RNFS_O_RDONLY)))
+      *st = f->st;
    return f;
 }
 
