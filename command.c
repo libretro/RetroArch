@@ -7297,6 +7297,7 @@ bool command_event_load_entry_state(settings_t *settings)
 bool command_event_load_auto_state(void)
 {
    size_t _len;
+   int there;
    char savestate_name_auto[PATH_MAX_LENGTH];
    runloop_state_t *runloop_st     = runloop_state_get_ptr();
    const char *name_savestate      = runloop_st->name.savestate;
@@ -7326,8 +7327,24 @@ bool command_event_load_auto_state(void)
    strlcpy_lit(savestate_name_auto + _len, ".auto",
          sizeof(savestate_name_auto) - _len);
 
-   if (!path_is_valid(savestate_name_auto))
+   there                         = path_presence(savestate_name_auto);
+   runloop_st->auto_state_unread = there < 0;
+   if (there <= 0)
+   {
+      if (there < 0)
+      {
+         char msg[NAME_MAX_LENGTH + 64];
+         _len = snprintf(msg, sizeof(msg),
+               msg_hash_to_str(MSG_AUTOLOADING_SAVESTATE_FAILED),
+               path_basename(savestate_name_auto));
+         if (_len >= sizeof(msg))
+            _len = sizeof(msg) - 1;
+         RARCH_ERR("[State] %s\n", msg);
+         runloop_msg_queue_push(msg, _len, 2, 360, false, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+      }
       return false;
+   }
 
    if (must_initialize && !runloop_st->auto_state_load_ready)
    {

@@ -495,6 +495,9 @@ struct runloop
    /* The auto state was asked for by name (Load State > Auto), so it
     * loads whatever Auto Load State says. */
    bool auto_state_load_asked;
+   /* The auto state's share did not say whether one is there: none is
+    * written over it until it does. */
+   bool auto_state_unread;
 #ifdef HAVE_RUNAHEAD
    bool runahead_state_owned;
 #if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)

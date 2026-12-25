@@ -112,6 +112,13 @@ bool path_is_valid(const char *path)
    return true;
 }
 
+/* The share the auto state is on gives no answer */
+static bool silent_share;
+int path_presence(const char *path)
+{
+   return silent_share ? -1 : path_is_valid(path);
+}
+
 /* The state scan reads the same fixture entry by entry. */
 struct RDIR { unsigned next; };
 static struct RDIR dirent_cursor;
@@ -771,6 +778,19 @@ int main(void)
    reset(100, false);
    assert(command_event_load_auto_state());
    assert(loads == 1 && size_checks == 0);
+
+   /* A share that gives no answer: no load, and no state over it. */
+   reset(1, true);
+   silent_share = true;
+   assert(!command_event_load_auto_state());
+   assert(loads == 0 && !runloop_state.auto_state_load_pending);
+   assert(runloop_state.auto_state_unread);
+   silent_share = false;
+   assert(command_event_load_auto_state());
+   assert(!runloop_state.auto_state_unread);
+   runloop_state.auto_state_unread = true;
+   runloop_reset_auto_state_load(&runloop_state);
+   assert(!runloop_state.auto_state_unread);
 
 #ifdef HAVE_NETWORKING
    reset(1, true);
