@@ -5,6 +5,11 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <retro_timers.h>
+#include <file/file_path.h>
+
+/* The saves of the test's own folder count as on a share */
+static bool on_share;
+#define path_is_share(path) (on_share)
 #include "../../../save.c"
 
 #define SRAM_SIZE 17
@@ -176,8 +181,7 @@ void RARCH_WARN(const char *fmt, ...)
 }
 const char *msg_hash_to_str(enum msg_hash_enums msg)
 {
-   (void)msg;
-   return "";
+   return msg == MSG_SAVE_WRITE_RECOVERED_TO ? "%s|%s" : "";
 }
 static bool app_data;
 static const char *config_path = "";
@@ -209,14 +213,22 @@ bool core_get_memory_console(unsigned console, retro_ctx_memory_info_t *info)
 }
 
 static unsigned osd_errors;
+/* Where the player was last told a save went */
+static char told_path[PATH_MAX_LENGTH];
+static bool told_flush; /* taking the place of what was told before */
 void runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration, bool flush, char *title,
       enum message_queue_icon icon, enum message_queue_category category)
 {
-   (void)prio; (void)duration; (void)flush; (void)title; (void)icon;
+   (void)prio; (void)duration; (void)title; (void)icon;
    assert(strlen(msg) == len);
    if (category == MESSAGE_QUEUE_CATEGORY_ERROR)
       osd_errors++;
+   else if (!strncmp(msg, "a.srm|", 6))
+   {
+      strlcpy(told_path, msg + 6, sizeof(told_path));
+      told_flush = flush;
+   }
 }
 
 /* A file that is there and cannot be read, or cannot be moved */
@@ -236,6 +248,15 @@ int __real_filestream_rename(const char *from, const char *to);
 int __wrap_filestream_rename(const char *from, const char *to)
 {
    return fail_rename ? -1 : __real_filestream_rename(from, to);
+}
+
+/* The paths whose share does not answer: those ending in it */
+static const char *silent;
+int __real_path_presence(const char *path);
+int __wrap_path_presence(const char *path)
+{
+   return silent && string_ends_with(path, silent) ? -1
+      : __real_path_presence(path);
 }
 
 static bool bytes_are(const unsigned char *data, size_t len, int value)
@@ -418,6 +439,52 @@ static void test_save_during_autosave(void)
    assert(current->superseded && current->write_due);
    path_deinit_savefile();
    stop_save();
+}
+
+/* A game started while the save's share did not answer does not take
+ * the place of a save that was there all along. */
+static void test_silent_share(void)
+{
+   remove_save_files();
+   assert(path_mkdir(T));
+   path_init_savefile_new();
+   savefile_add(T "/a.srm", RETRO_MEMORY_SAVE_RAM);
+   memset(mem0, 0x71, sizeof(mem0));
+   assert(filestream_write_file(T "/a.srm", mem0, sizeof(mem0)));
+   memset(mem0, 0, sizeof(mem0));
+
+   osd_errors = 0;
+   silent     = ".srm";
+   assert(!event_load_save_files(false));
+   assert(osd_errors == 1 && "a share that did not answer read as no save");
+   assert(autosave_init(false, 1) && !autosave_state.list[0]);
+   autosave_deinit();
+   assert(!event_save_files(true, false, NULL, NULL));
+   assert(file_is(T "/a.srm", 0x71));
+
+   /* Gone again before a free name was found: nothing is replaced */
+   silent = ".unreadable";
+   assert(!event_save_files(true, false, NULL, NULL));
+   assert(file_is(T "/a.srm", 0x71));
+
+   silent = NULL;
+   assert(event_save_files(true, false, NULL, NULL));
+   assert(file_is(T "/a.srm", 0));
+   assert(file_is(T "/a.srm.unreadable", 0x71)
+         && "a save its share did not tell of was lost");
+   filestream_delete(T "/a.srm.unreadable");
+   filestream_delete(T "/a.srm");
+
+   /* None there after all: an ordinary first save */
+   silent = ".srm";
+   assert(!event_load_save_files(false));
+   silent = NULL;
+   assert(event_save_files(true, false, NULL, NULL));
+   assert(file_is(T "/a.srm", 0)
+         && !path_is_valid(T "/a.srm.unreadable"));
+
+   path_deinit_savefile();
+   remove_save_files();
 }
 
 /* A save that is there and cannot be read is not written over by the
@@ -623,6 +690,78 @@ static void test_recovery_file(void)
    remove_save_files();
 }
 
+/* A save on a share that was away, or broke off, as the game started may
+ * be sound: neither the autosave, which was running by then, nor the
+ * close moves it or takes its place, with the share back or not. */
+static void test_save_stays_on_share(void)
+{
+   unsigned i, opened;
+   remove_save_files();
+   assert(path_mkdir(T));
+   on_share = app_data = true;
+   memset(mem0, 0x71, sizeof(mem0));
+   assert(filestream_write_file(T "/a.srm", mem0, sizeof(mem0)));
+
+   for (i = 0; i < 2; i++)
+   {
+      path_deinit_savefile();
+      path_init_savefile_new();
+      savefile_add(T "/a.srm", RETRO_MEMORY_SAVE_RAM);
+      memset(mem0, 0, sizeof(mem0));
+      assert(autosave_init(false, 1) && autosave_state.list[0]);
+      current   = autosave_state.list[0];
+      if (i)
+         fail_read = true;
+      else
+         silent    = ".srm";
+      assert(!event_load_save_files(false));
+      fail_read = false;
+      silent    = NULL;
+      wait_requested();
+      autosave_check();
+      assert(retro_atomic_load_acquire_int(&current->snapshot_requested)
+            && "autosave took the place of an unread save");
+      autosave_deinit();
+
+      told_path[0] = '\0';
+      told_flush   = true;
+      mem0[0]      = 0x70 + i;
+      assert(!event_save_files(true, false, NULL, NULL));
+      assert(image_is(told_path, mem0, sizeof(mem0))
+            && !told_flush
+            && "the player was not told where the save went");
+      filestream_delete(told_path);
+      assert(file_is(T "/a.srm", 0x71)
+            && !path_is_valid(T "/a.srm.unreadable")
+            && "the close moved or replaced an unread save");
+   }
+
+   /* Read again, it is this game's own */
+   assert(event_load_save_files(false) && mem0[0] == 0x71);
+   mem0[0] = 0x72;
+   assert(event_save_files(true, false, NULL, NULL)
+         && image_is(T "/a.srm", mem0, sizeof(mem0)));
+
+   /* A larger one the share does not tell of is not cut */
+   path_deinit_savefile();
+   memset(ram, 0x31, SRAM_SIZE);
+   start_save(false);
+   opened = opens;
+   silent = ".srm";
+   ram[0] = 'X';
+   capture_and_wait();
+   assert(opens == opened && "autosave wrote with the share away");
+   silent = NULL;
+   ram[0] = 'Y';
+   capture_and_wait();
+   assert(opens == opened + 1);
+   stop_save();
+
+   on_share = app_data = false;
+   filestream_delete(T "/a.srm");
+   remove_save_files();
+}
+
 int main(void)
 {
    unsigned i;
@@ -739,6 +878,8 @@ int main(void)
    test_save_consoles();
    test_unreadable_save();
    test_recovery_file();
+   test_silent_share();
+   test_save_stays_on_share();
    test_larger_save();
    scond_free(io_cond);
    slock_free(io_lock);
