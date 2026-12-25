@@ -1182,7 +1182,7 @@ static void task_cloud_sync_inherit_versions(task_cloud_sync_state_t *sync_state
       while (j < was->size && (c = cloud_manifest_compare(&was->list[j], row)) < 0)
          j++;
       if (     !c && !row->version && was->list[j].version
-            && string_is_equal(row->hash, was->list[j].hash))
+            && row->hash && string_is_equal(row->hash, was->list[j].hash))
          row->version = strdup(was->list[j].version);
    }
 }
