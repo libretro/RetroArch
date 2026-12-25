@@ -24616,7 +24616,7 @@ static bool vulkan_read_viewport_begin(void *data, video_readback_t *rb,
 #ifdef HAVE_THREADS
       slock_lock(vk->context->queue_lock);
 #endif
-      res = vkQueueSubmit(vk->context->queue, 0, NULL, shot->fence);
+      res = vulkan_queue_signal_fence(vk->context->queue, shot->fence);
 #ifdef HAVE_THREADS
       slock_unlock(vk->context->queue_lock);
 #endif
