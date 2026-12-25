@@ -308,6 +308,18 @@ int retro_vfs_file_close_smb(libretro_vfs_implementation_file *stream)
    return -1;
 }
 
+int retro_vfs_file_remove_smb(const char *path)
+{
+   (void)path;
+   return -1;
+}
+
+int retro_vfs_file_rename_smb(const char *old_path, const char *new_path)
+{
+   (void)old_path; (void)new_path;
+   return -1;
+}
+
 int retro_vfs_file_error_smb(libretro_vfs_implementation_file *stream)
 {
    (void)stream;

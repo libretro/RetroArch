@@ -123,6 +123,10 @@ int64_t retro_vfs_file_seek_smb(libretro_vfs_implementation_file *stream,
         int64_t offset, int whence);
 int64_t retro_vfs_file_tell_smb(libretro_vfs_implementation_file *stream);
 int     retro_vfs_file_close_smb(libretro_vfs_implementation_file *stream);
+int     retro_vfs_file_remove_smb(const char *path);
+/* Replaces @new_path. -1, with nothing changed, unless both URLs name
+ * the same server and share. */
+int     retro_vfs_file_rename_smb(const char *old_path, const char *new_path);
 
 /* Nonblocking discovery. Time is supplied in monotonic microseconds.
  * Poll returns true when complete; host strings are borrowed until free. */
