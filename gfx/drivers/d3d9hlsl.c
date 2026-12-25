@@ -54,6 +54,7 @@
 #include "../common/d3d9_common.h"
 
 #include "../video_driver.h"
+#include "../gfx_instrument.h"
 #include "../video_thread_hw_fence.h"
 
 #ifdef HAVE_CONFIG_H
@@ -183,6 +184,12 @@ typedef struct d3d9_hlsl_renderchain
       LPDIRECT3DVERTEXBUFFER9 vertex_buf[TEXTURES];
       unsigned ptr;
       unsigned last_dims[TEXTURES];
+      /* The frame last uploaded, for a redraw to draw it from its slot
+       * again; NULL when none may */
+      const void *kept_src;
+      unsigned kept_dims;
+      unsigned kept_pitch;
+      bool sampled; /* a pass reads the earlier frames */
    } prev;
    LPDIRECT3DDEVICE9 dev;
    D3DVIEWPORT9 *out_vp;
@@ -397,6 +404,7 @@ static bool d3d9_hlsl_renderchain_fit_frame(d3d9_hlsl_renderchain_t *chain,
       d3d9_sw_fb_release(chain->sw_fb, chain->prev.tex[i]);
       chain->prev.tex[i]       = tex;
       chain->prev.last_dims[i] = 0;
+      chain->prev.kept_src     = NULL;
    }
    first->tex             = chain->prev.tex[chain->prev.ptr];
    first->last_dims       = 0;
@@ -2632,6 +2640,7 @@ static void d3d9_hlsl_renderchain_render_pass(
                IDirect3DDevice9_SetSamplerState(chain->chain.dev,
                      ps_idx, D3DSAMP_ADDRESSV, D3DTADDRESS_BORDER);
                d3d9_note_bound_slot(&chain->chain.bound_tex, ps_idx);
+               chain->chain.prev.sampled = true;
             }
 
             {
@@ -3139,16 +3148,46 @@ static void d3d9_hlsl_renderchain_end(hlsl_renderchain_t *chain)
    chain->chain.prev.ptr = (chain->chain.prev.ptr + 1) & TEXTURESMASK;
 }
 
+/* What to upload of @frame: NULL for the cached frame redrawn, which
+ * its slot still holds and is drawn from again. Not where a pass reads
+ * the earlier frames, which a redraw moves on, nor under the wrapper,
+ * whose buffers are filled again. */
+static const void *d3d9_hlsl_renderchain_keep_frame(d3d9_hlsl_renderchain_t *chain,
+      const void *frame, unsigned dims, unsigned pitch, bool repeat)
+{
+   if (     repeat && frame && frame == chain->prev.kept_src
+         && dims  == chain->prev.kept_dims
+         && pitch == chain->prev.kept_pitch
+         && !chain->prev.sampled)
+   {
+      GFX_INSTR_INC(GFX_INSTR_FRAME_KEPT);
+      chain->prev.ptr     = (chain->prev.ptr - 1) & TEXTURESMASK;
+      return NULL;
+   }
+   chain->prev.kept_src   = video_driver_thread_wrapper_active()
+      ? NULL : frame;
+   chain->prev.kept_dims  = dims;
+   chain->prev.kept_pitch = pitch;
+   return frame;
+}
+
 static void hlsl_d3d9_renderchain_render(
       d3d9_video_t *d3d,
       const void *frame,
       unsigned width, unsigned height,
-      unsigned pitch, unsigned rotation)
+      unsigned pitch, unsigned rotation, bool repeat)
 {
    unsigned last_dims;
    hlsl_renderchain_t *chain        = (hlsl_renderchain_t*)
       d3d->renderchain_data;
 
+#ifdef D3D9_HW_RENDER
+   if (chain->chain.hw_tex)
+      chain->chain.prev.kept_src = NULL;
+   else
+#endif
+   frame = d3d9_hlsl_renderchain_keep_frame(&chain->chain, frame,
+         VIDEO_SCALE_PACK(width, height), pitch, repeat);
    d3d9_hlsl_renderchain_run(d3d, chain, frame, width, height, pitch,
          &last_dims);
    d3d9_hlsl_renderchain_last(d3d, chain, last_dims, chain->chain.out_vp,
@@ -9066,6 +9105,7 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
       d.rects      = view_rects;
       d.pitch      = pitch;
       d.tex        = _chain->chain.prev.tex[_chain->chain.prev.ptr];
+      _chain->chain.prev.kept_src = NULL;
       d.tex_dims   = first->info.tex_dims;
       d.filter     = (DWORD)d3d_translate_filter(first->info.pass->filter);
       d.rotation   = d3d->dev_rotation;
@@ -9118,7 +9158,7 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
       {
          hlsl_d3d9_renderchain_render(
                d3d, frame, frame_width, frame_height,
-               pitch, d3d->dev_rotation);
+               pitch, d3d->dev_rotation, false);
          /* The core draws into it next */
          IDirect3DDevice9_SetTexture(d3d->dev, 0, NULL);
          _chain->chain.hw_tex = NULL;
@@ -9128,7 +9168,7 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
 #endif
    hlsl_d3d9_renderchain_render(
          d3d, frame, frame_width, frame_height,
-         pitch, d3d->dev_rotation);
+         pitch, d3d->dev_rotation, video_info->frame_repeat);
 
    if (black_frame_insertion && !d3d->menu->enabled)
    {

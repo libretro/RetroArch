@@ -22150,6 +22150,8 @@ int main(int argc, char *argv[])
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "glcore")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d8")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d9_hlsl")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d11")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d12")))
       lane_paused_kept_frame();

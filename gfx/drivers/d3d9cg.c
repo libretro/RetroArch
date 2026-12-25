@@ -62,6 +62,7 @@
 #include "../include/Cg/cg.h"
 #include "../include/Cg/cgD3D9.h"
 #include "../video_driver.h"
+#include "../gfx_instrument.h"
 #include "../../configuration.h"
 #include "../../dynamic.h"
 #include "../../frontend/frontend_driver.h"
@@ -167,6 +168,12 @@ typedef struct d3d9_cg_renderchain
       LPDIRECT3DVERTEXBUFFER9 vertex_buf[TEXTURES];
       unsigned ptr;
       unsigned last_dims[TEXTURES];
+      /* The frame last uploaded, for a redraw to draw it from its slot
+       * again; NULL when none may */
+      const void *kept_src;
+      unsigned kept_dims;
+      unsigned kept_pitch;
+      bool sampled; /* a pass reads the earlier frames */
    } prev;
    LPDIRECT3DDEVICE9 dev;
    D3DVIEWPORT9 *out_vp;
@@ -395,6 +402,7 @@ static bool d3d9_cg_renderchain_fit_frame(d3d9_cg_renderchain_t *chain,
       d3d9_sw_fb_release(chain->sw_fb, chain->prev.tex[i]);
       chain->prev.tex[i]       = tex;
       chain->prev.last_dims[i] = 0;
+      chain->prev.kept_src     = NULL;
    }
    first->tex             = chain->prev.tex[chain->prev.ptr];
    first->last_dims       = 0;
@@ -2437,6 +2445,7 @@ static void d3d9_cg_renderchain_bind_prev(d3d9_cg_renderchain_t *chain,
 
          IDirect3DDevice9_SetTexture(chain->dev, index, (IDirect3DBaseTexture9*)tex);
          d3d9_note_bound_slot(&chain->bound_tex, index);
+         chain->prev.sampled = true;
 
          IDirect3DDevice9_SetSamplerState(chain->dev, index, D3DSAMP_MINFILTER,
                prev_filter);
@@ -3148,11 +3157,34 @@ static void d3d9_cg_renderchain_render_pass(
    chain->bound_vert.count = 0;
 }
 
+/* What to upload of @frame: NULL for the cached frame redrawn, which
+ * its slot still holds and is drawn from again. Not where a pass reads
+ * the earlier frames, which a redraw moves on, nor under the wrapper,
+ * whose buffers are filled again. */
+static const void *d3d9_cg_renderchain_keep_frame(d3d9_cg_renderchain_t *chain,
+      const void *frame, unsigned dims, unsigned pitch, bool repeat)
+{
+   if (     repeat && frame && frame == chain->prev.kept_src
+         && dims  == chain->prev.kept_dims
+         && pitch == chain->prev.kept_pitch
+         && !chain->prev.sampled)
+   {
+      GFX_INSTR_INC(GFX_INSTR_FRAME_KEPT);
+      chain->prev.ptr     = (chain->prev.ptr - 1) & TEXTURESMASK;
+      return NULL;
+   }
+   chain->prev.kept_src   = video_driver_thread_wrapper_active()
+      ? NULL : frame;
+   chain->prev.kept_dims  = dims;
+   chain->prev.kept_pitch = pitch;
+   return frame;
+}
+
 static void d3d9_cg_renderchain_render(
       d3d9_video_t *d3d,
       const void *frame_data,
       unsigned width, unsigned height,
-      unsigned pitch, unsigned rotation)
+      unsigned pitch, unsigned rotation, bool repeat)
 {
    LPDIRECT3DSURFACE9 back_buffer, target;
    unsigned i, current_width, current_height, out_width = 0, out_height = 0;
@@ -3160,6 +3192,9 @@ static void d3d9_cg_renderchain_render(
    struct shader_pass *first_pass = NULL;
    cg_renderchain_t *_chain       = (cg_renderchain_t*)d3d->renderchain_data;
    d3d9_cg_renderchain_t *chain      = (d3d9_cg_renderchain_t*)&_chain->chain;
+
+   frame_data = d3d9_cg_renderchain_keep_frame(chain, frame_data,
+         VIDEO_SCALE_PACK(width, height), pitch, repeat);
 
    /* Start render: copy prev frame state into pass 0 */
    chain->passes[0].tex         = chain->prev.tex[chain->prev.ptr];
@@ -4822,6 +4857,7 @@ static bool d3d9_cg_frame(void *data, const void *frame,
       d.rects      = view_rects;
       d.pitch      = pitch;
       d.tex        = _chain->chain.prev.tex[_chain->chain.prev.ptr];
+      _chain->chain.prev.kept_src = NULL;
       d.tex_dims   = first->info.tex_dims;
       d.filter     = (DWORD)d3d_translate_filter(first->info.pass->filter);
       d.rotation   = d3d->dev_rotation;
@@ -4850,7 +4886,7 @@ static bool d3d9_cg_frame(void *data, const void *frame,
 #endif
    d3d9_cg_renderchain_render(
             d3d, frame, frame_width, frame_height,
-            pitch, d3d->dev_rotation);
+            pitch, d3d->dev_rotation, video_info->frame_repeat);
 
    if (black_frame_insertion && !d3d->menu->enabled)
    {

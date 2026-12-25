@@ -4,6 +4,7 @@
  * the loan goes up with no copy, unlocked once, the texture cleared past
  * it only when its size changed; a redraw of that frame touches nothing;
  * a frame from elsewhere is copied in under a lock of its rectangle only,
+ * but not for the cached frame's redraw, whose texture still holds it;
  * a loan the core did not push being given back first; a loan larger
  * than a held one is taken again, and none past the texture or while it
  * is to be restored. */
@@ -58,6 +59,10 @@ static void unlock_rect(tex_t *t)
 #define IDirect3DTexture8_UnlockRect(t, level) unlock_rect(t)
 #define IDirect3DDevice8_SetTexture(dev, stage, t) ((void)(dev), (void)(t))
 
+static bool wrapper;
+static bool video_driver_thread_wrapper_active(void) { return wrapper; }
+#define GFX_INSTR_INC(x) ((void)0)
+
 #include "sw_lend_d3d8.inc"
 
 static unsigned failures;
@@ -108,34 +113,55 @@ int main(void)
     * texture cleared past the frame for its new size */
    memset(tex.mem + 256 * 25, 0xAB, 256);
    memset(fb.data, 0x11, 40 * 4);
-   d3d8_blit_to_texture(&chain, fb.data, 40, 20, fb.pitch);
+   d3d8_blit_to_texture(&chain, fb.data, 40, 20, fb.pitch, false);
    CHECK(!tex.locked && !chain.lent && chain.held == tex.mem);
    CHECK(tex.mem[0] == 0x11 && tex.mem[256 * 25] == 0);
    CHECK(tex.mem[40 * 4] == 0);
    /* drawn again (a redraw): nothing locked, nothing written */
    locks = tex.locks;
-   d3d8_blit_to_texture(&chain, tex.mem, 40, 20, 256);
+   d3d8_blit_to_texture(&chain, tex.mem, 40, 20, 256, false);
    CHECK(tex.locks == locks && tex.mem[0] == 0x11);
 
    /* The next loan at the same size: no clearing past it */
    CHECK(lend(&d3d, 40, 20, &fb) && !chain.held);
    memset(tex.mem + 256 * 25, 0xCD, 4);
-   d3d8_blit_to_texture(&chain, fb.data, 40, 20, fb.pitch);
+   d3d8_blit_to_texture(&chain, fb.data, 40, 20, fb.pitch, false);
    CHECK(tex.unlocks == tex.locks && tex.mem[256 * 25] == 0xCD);
 
    /* A frame from elsewhere with a loan out: the loan given back, the
     * frame copied under a lock of its rectangle only */
    CHECK(lend(&d3d, 40, 20, &fb));
    memset(own, 0x22, sizeof(own));
-   d3d8_blit_to_texture(&chain, own, 40, 20, 40 * 4);
+   d3d8_blit_to_texture(&chain, own, 40, 20, 40 * 4, false);
    CHECK(!tex.locked && !chain.lent && !chain.held);
    CHECK(!tex.whole && tex.rect.right == 40 && tex.rect.bottom == 20);
    CHECK(tex.mem[0] == 0x22 && tex.mem[256 * 19 + 159] == 0x22);
    CHECK(tex.mem[256 * 25] == 0);
    /* the same frame again: copied again, it may have changed */
    locks = tex.locks;
-   d3d8_blit_to_texture(&chain, own, 40, 20, 40 * 4);
+   d3d8_blit_to_texture(&chain, own, 40, 20, 40 * 4, false);
    CHECK(tex.locks == locks + 1);
+   /* the cached frame redrawn: the texture still holds it */
+   d3d8_blit_to_texture(&chain, own, 40, 20, 40 * 4, true);
+   CHECK(tex.locks == locks + 1 && tex.mem[0] == 0x22);
+   /* at another pitch or size it does not */
+   d3d8_blit_to_texture(&chain, own, 20, 10, 40 * 4, true);
+   CHECK(tex.locks > locks + 1);
+   locks = tex.locks;
+   d3d8_blit_to_texture(&chain, own, 20, 10, 20 * 4, true);
+   CHECK(tex.locks == locks + 1);
+   /* nor once it was lent and given back */
+   CHECK(lend(&d3d, 20, 10, &fb));
+   memset(fb.data, 0x33, 20 * 4);
+   d3d8_blit_to_texture(&chain, own, 20, 10, 20 * 4, true);
+   CHECK(tex.mem[0] == 0x22);
+   /* the wrapper fills its buffers again: copied every time */
+   wrapper = true;
+   d3d8_blit_to_texture(&chain, own, 20, 10, 20 * 4, false);
+   locks = tex.locks;
+   d3d8_blit_to_texture(&chain, own, 20, 10, 20 * 4, true);
+   CHECK(tex.locks == locks + 1);
+   wrapper = false;
 
    /* A bigger loan than the one out: taken again */
    CHECK(lend(&d3d, 20, 10, &fb));
