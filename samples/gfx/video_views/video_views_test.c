@@ -3091,6 +3091,29 @@ static void test_cpu_compose_over(void)
    video_views_cpu_free(&cpu);
 }
 
+/* A copy takes the placements in use and writes nothing past them. */
+static void test_layout_copy(void)
+{
+   video_views_map_t map;
+   video_views_layout_t l, copy;
+   const unsigned char *b = (const unsigned char*)&copy;
+   size_t i;
+   bool past = true;
+
+   map_ds(&map);
+   t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
+   CHECK(l.num_placements == 2);
+   memset(&copy, 0xa5, sizeof(copy));
+   video_views_layout_copy(&copy, &l);
+   CHECK(video_views_layout_same(&copy, &l));
+   for (i = VIDEO_VIEWS_LAYOUT_BYTES(2); i < sizeof(copy); i++)
+      if (b[i] != 0xa5)
+         past = false;
+   CHECK(past);
+   video_views_layout_clear(&copy);
+   CHECK(!copy.num_placements && !copy.num_areas && !copy.offscreen);
+}
+
 /* Nothing drawn: composed at the window's size. */
 static void test_cpu_scale_none(void)
 {
@@ -11251,6 +11274,7 @@ int main(void)
    test_cpu_draw_blank_inset();
    test_cpu_clear_around();
    test_cpu_compose_over();
+   test_layout_copy();
    test_cpu_scale_none();
    test_cut_source();
    test_touch();

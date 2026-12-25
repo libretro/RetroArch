@@ -609,7 +609,7 @@ static void D3D9V_FN(views_render)(d3d9_video_t *d3d,
    IDirect3DDevice9_SetTexture(d3d->dev, 0, NULL);
    IDirect3DDevice9_SetPixelShader(d3d->dev, NULL);
    if (!video_views_layout_same(&d3d->views.layout, layout))
-      d3d->views.layout = *layout;
+      video_views_layout_copy(&d3d->views.layout, layout);
 }
 
 /* Moves UI drawing into the UI layer, laid out at one eye's size */

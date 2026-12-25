@@ -656,8 +656,8 @@ static void sdl_views_render(sdl_video_t *vid,
          slot = i;
    /* The placements cover what they did: past them it is black still */
    if (     slot == SDL_VIEWS_CLEAN
-         || memcmp(&vid->views.clean[slot].layout, layout,
-            sizeof(*layout)))
+         || !video_views_layout_same(&vid->views.clean[slot].layout,
+            layout))
       for (i = 0; i < (unsigned)target->h; i++)
          memset((uint8_t*)target->pixels + (size_t)i * target->pitch, 0,
                (size_t)target->w * sizeof(uint32_t));
@@ -669,7 +669,7 @@ static void sdl_views_render(sdl_video_t *vid,
       vid->views.clean_next = (slot + 1) % SDL_VIEWS_CLEAN;
    }
    vid->views.clean[slot].pixels = target->pixels;
-   vid->views.clean[slot].layout = *layout;
+   video_views_layout_copy(&vid->views.clean[slot].layout, layout);
    if (layout->offscreen)
       video_views_blend_xrgb8888((const uint32_t*)target->pixels,
             target->pitch >> 2, (uint32_t*)vid->screen->pixels,

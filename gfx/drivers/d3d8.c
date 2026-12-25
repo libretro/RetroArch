@@ -3778,7 +3778,8 @@ static bool d3d8_frame(void *data, const void *frame,
       unsigned v;
       settings_t *settings = config_get_ptr();
       d3d->views.map       = video_info->views;
-      d3d->views.layout    = video_info->views_layout;
+      video_views_layout_copy(&d3d->views.layout,
+            &video_info->views_layout);
       d3d->views.dims      = video_info->dims;
       d3d->views.blend     = views_blend;
       for (v = 0; v < RETRO_VIDEO_VIEWS_MAX; v++)

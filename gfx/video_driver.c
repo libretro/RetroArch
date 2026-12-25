@@ -1448,7 +1448,7 @@ void video_driver_publish_window_layout(unsigned window,
    {
       if (layout != &slot->layout)
       {
-         slot->layout    = *layout;
+         video_views_layout_copy(&slot->layout, layout);
          slot->key_valid = false;
       }
       /* Taken already when it was lent laid out */
@@ -1633,7 +1633,7 @@ video_views_layout_t *video_driver_window_layout_blank(unsigned window,
    video_views_layout_t *layout = video_driver_lend_window_layout(window);
    if (layout)
    {
-      memset(layout, 0, sizeof(*layout));
+      video_views_layout_clear(layout);
       layout->canvas_dims = dims;
    }
    return layout;
@@ -7087,11 +7087,11 @@ static VIDEO_NOINLINE void video_driver_views_layout_frame(
          && video_driver_views_params_same(&params,
             &video_st->views_layout_key))
    {
-      *out = video_st->views_layout;
+      video_views_layout_copy(out, &video_st->views_layout);
       return;
    }
    video_views_layout(&params, out);
-   video_st->views_layout     = *out;
+   video_views_layout_copy(&video_st->views_layout, out);
    video_st->views_layout_key = params;
    if (params.custom_vp)
    {
@@ -8459,8 +8459,8 @@ static VIDEO_NOINLINE void video_driver_views_frame(
    }
    else
    {
-      memset(&video_info->views,        0, sizeof(video_info->views));
-      memset(&video_info->views_layout, 0, sizeof(video_info->views_layout));
+      memset(&video_info->views, 0, sizeof(video_info->views));
+      video_views_layout_clear(&video_info->views_layout);
    }
    if (redraw)
       return;

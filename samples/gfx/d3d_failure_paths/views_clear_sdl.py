@@ -29,10 +29,11 @@ with tempfile.TemporaryDirectory(prefix="retroarch-sdl-views-clear-") as directo
         function("static void sdl_views_render("))), encoding="utf-8")
     cc = shlex.split(os.environ.get("CC", "cc"))
     exe = temp / ("views_clear_sdl.exe" if os.name == "nt" or "mingw" in cc[0] else "views_clear_sdl")
-    flags = ["-std=gnu89", "-O1", "-g1", "-Wall", "-Wextra", "-Wno-unused-parameter",
+    flags = ["-std=gnu89", "-O1", "-g1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-type-limits",
         "-Werror=declaration-after-statement"]
     flags += shlex.split(os.environ.get("CFLAGS", ""))
     subprocess.run(cc + flags + ["-I" + str(temp), "-I" + str(root),
         "-I" + str(root / "libretro-common/include"),
-        str(Path(__file__).with_name("views_clear_sdl_test.c")), "-o", str(exe)], check=True)
+        str(Path(__file__).with_name("views_clear_sdl_test.c")),
+        str(root / "gfx/video_views.c"), "-o", str(exe), "-lm"], check=True)
     subprocess.run(shlex.split(os.environ.get("RUNNER", "")) + [str(exe)], check=True)

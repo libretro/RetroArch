@@ -1283,7 +1283,7 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
       /* Kept for the viewport readback to draw again */
       unsigned i;
       vid->views.map    = video_info->views;
-      vid->views.layout = video_info->views_layout;
+      video_views_layout_copy(&vid->views.layout, &video_info->views_layout);
       vid->views.dims   = video_info->dims;
       vid->views.blend  = views_blend;
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)

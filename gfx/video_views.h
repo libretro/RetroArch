@@ -18,6 +18,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <boolean.h>
 #include <retro_inline.h>
@@ -496,7 +497,6 @@ typedef struct video_views_placement
 
 typedef struct video_views_layout
 {
-   video_views_placement_t placements[VIDEO_VIEWS_MAX_PLACEMENTS];
    video_views_rect_t areas[2];
    unsigned num_placements;
    unsigned num_areas;
@@ -512,7 +512,26 @@ typedef struct video_views_layout
    bool offscreen;
    /* The UI is drawn once and placed in each eye's area. */
    bool ui_per_eye;
+   /* Last: a copy takes only those in use, and what follows them is
+    * not defined */
+   video_views_placement_t placements[VIDEO_VIEWS_MAX_PLACEMENTS];
 } video_views_layout_t;
+
+/* The bytes of a layout with @count placements in use */
+#define VIDEO_VIEWS_LAYOUT_BYTES(count) \
+   (offsetof(video_views_layout_t, placements) \
+    + (count) * sizeof(video_views_placement_t))
+
+static INLINE void video_views_layout_copy(video_views_layout_t *out,
+      const video_views_layout_t *in)
+{
+   memcpy(out, in, VIDEO_VIEWS_LAYOUT_BYTES(in->num_placements));
+}
+
+static INLINE void video_views_layout_clear(video_views_layout_t *out)
+{
+   memset(out, 0, VIDEO_VIEWS_LAYOUT_BYTES(0));
+}
 
 /* What the settings give every layout, filled once a frame on the main
  * thread */

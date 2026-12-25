@@ -5324,7 +5324,8 @@ static bool video_thread_frame(void *data, const void *frame_,
       if (video_info)
       {
          const video_views_redraw_t *views = &thr->video_st->views_published;
-         thr->frame.slot[slot].video_info = *video_info;
+         memcpy(&thr->frame.slot[slot].video_info, video_info,
+               VIDEO_FRAME_INFO_BYTES(video_info));
          if (thr->frame.slot[slot].views.serial != views->serial)
             thr->frame.slot[slot].views = *views;
 #ifdef HAVE_OZONE

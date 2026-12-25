@@ -831,7 +831,6 @@ typedef struct video_frame_info
    /* This frame's views and where each is drawn. views.num_views is 0
     * when the frame is drawn whole. */
    video_views_map_t views;
-   video_views_layout_t views_layout;
    video_views_layout_settings_t views_settings;
 #ifdef HAVE_THREADS
    unsigned cached_replay;
@@ -872,7 +871,14 @@ typedef struct video_frame_info
    /* The tracked eyes' views, which the headset shows as its
     * projection; -1 while it shows none. */
    int headset_eye[2];
+   /* Last, as its placements are: VIDEO_FRAME_INFO_BYTES() */
+   video_views_layout_t views_layout;
 } video_frame_info_t;
+
+/* The bytes of @info that are in use */
+#define VIDEO_FRAME_INFO_BYTES(info) \
+   (offsetof(video_frame_info_t, views_layout) \
+    + VIDEO_VIEWS_LAYOUT_BYTES((info)->views_layout.num_placements))
 
 enum gfx_ctx_shared_kind
 {
