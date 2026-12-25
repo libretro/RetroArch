@@ -1678,13 +1678,12 @@ static bool discord_download_avatar(
    net_http_urlencode_full(url_encoded, url, sizeof(url_encoded));
    snprintf(buf, sizeof(buf), "%s" FILE_PATH_PNG_EXTENSION, avatar_id);
 
-   transf            = (file_transfer_t *)malloc(sizeof(*transf));
-   transf->enum_idx  = MENU_ENUM_LABEL_CB_DISCORD_AVATAR;
-   strlcpy(transf->path, buf, sizeof(transf->path));
-   transf->user_data = NULL;
-
-   task_push_http_transfer_file(url_encoded, true, NULL,
-         cb_generic_download, transf);
+   if (!(transf = file_transfer_new(buf, NULL)))
+      return false;
+   transf->enum_idx = MENU_ENUM_LABEL_CB_DISCORD_AVATAR;
+   if (!task_push_http_transfer_file(url_encoded, true, NULL,
+            cb_generic_download, transf))
+      free(transf);
    return false;
 }
 #endif

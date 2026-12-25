@@ -188,11 +188,10 @@ typedef struct core_updater_download_handle
    char *remote_filename;
    char *remote_core_path;
    char *local_core_path;
-   /* Staged install only: the core's own staging directory beside the
-    * cores, and the new core extracted into it until the backup task
-    * moves the old one out and it in */
-   char *staging_dir; /* owns both paths below */
-   char *staged_download_path;
+   /* Ordinary downloads own just download_path. Staged installs keep
+    * the directory, archive and extracted core in a single block. */
+   char *staging_dir; /* owns both paths below when staged */
+   char *download_path;
    char *staged_core_path;
    char *display_name;
    retro_task_t *http_task;
@@ -1130,25 +1129,21 @@ void cb_http_task_core_updater_download(
       void *user_data, const char *err)
 {
    http_transfer_data_t *data                      = (http_transfer_data_t*)task_data;
-   file_transfer_t *transf                         = (file_transfer_t*)user_data;
-   core_updater_download_handle_t *download_handle = NULL;
+   core_updater_download_handle_t *download_handle =
+         (core_updater_download_handle_t*)user_data;
    char output_dir[DIR_MAX_LENGTH];
 
-   /* Resolved before any bail-out: the handle's reference for this
-    * callback is dropped at the end on every path */
-   if (!transf)
-      goto finish;
-   if (!(download_handle = (core_updater_download_handle_t*)transf->user_data))
-      goto finish;
+   if (!download_handle)
+      return;
 
-   if (!data || !*transf->path)
+   if (!data || !*download_handle->download_path)
    {
       if (!err || !*err)
          err = "Download failed.";
       goto finish;
    }
 
-   /* The body was streamed to transf->path as it arrived, so
+   /* The body was streamed to download_handle->download_path as it arrived, so
     * data->data is NULL by design and there is nothing to write here.
     * task_push_http_download_file() replaces the file only when the
     * transfer finished cleanly, so after a failure whatever is at the
@@ -1164,7 +1159,7 @@ void cb_http_task_core_updater_download(
 
    /* Recomputed for the decompress call below; the directory itself
     * was created before the transfer started. */
-   strlcpy(output_dir, transf->path, sizeof(output_dir));
+   strlcpy(output_dir, download_handle->download_path, sizeof(output_dir));
    path_basedir_wrapper(output_dir);
 
 #if defined(HAVE_COMPRESSION)
@@ -1174,13 +1169,13 @@ void cb_http_task_core_updater_download(
     * whole thing falls apart...
     * We assume that the build process is configured
     * in such a way that this cannot happen... */
-   if (path_is_compressed_file(transf->path))
+   if (path_is_compressed_file(download_handle->download_path))
    {
       /* The decompress callback's reference, taken before the push,
        * which it may outrun; a failed push runs no callback */
       retro_atomic_fetch_add_int(&download_handle->refs, 1);
       if (!(download_handle->decompress_task = (retro_task_t*)task_push_decompress(
-            transf->path, output_dir,
+            download_handle->download_path, output_dir,
             NULL, NULL, NULL,
             cb_decompress_task_core_updater_download,
             (void*)download_handle,
@@ -1198,32 +1193,23 @@ finish:
    if (err && *err)
    {
       RARCH_ERR("[Core Updater] Download of \"%s\" failed: %s.\n",
-            (transf ? transf->path: "unknown"), err);
-      /* download_handle is still NULL on the early bail-outs above
-       * (no transfer, no user_data), so it cannot be dereferenced
-       * unconditionally here. */
-      if (download_handle)
-         download_handle->http_task_error = true;
+            download_handle->download_path, err);
+      download_handle->http_task_error = true;
    }
-   if (transf)
-      free(transf);
 
-   if (download_handle)
-   {
-      /* If no decompress task was queued, mark it as completed */
-      if (!download_handle->decompress_task)
-         retro_atomic_store_release_int(
-               &download_handle->decompress_task_complete, 1);
+   /* If no decompress task was queued, mark it as completed */
+   if (!download_handle->decompress_task)
+      retro_atomic_store_release_int(
+            &download_handle->decompress_task_complete, 1);
 
-      /* Publish last: decompress_task, http_task_error and the
-       * decompress flag above are the payload the worker reads once
-       * it acquires this. */
-      retro_atomic_store_release_int(&download_handle->http_task_complete, 1);
-      task_queue_wake(download_handle->ident);
+   /* Publish last: decompress_task, http_task_error and the
+    * decompress flag above are the payload the worker reads once
+    * it acquires this. */
+   retro_atomic_store_release_int(&download_handle->http_task_complete, 1);
+   task_queue_wake(download_handle->ident);
 
-      /* The download task may have retired already */
-      core_updater_download_handle_release(download_handle);
-   }
+   /* The download task may have retired already */
+   core_updater_download_handle_release(download_handle);
 }
 
 /* .<core filename>.staging: one per core, so each has exactly one
@@ -1355,6 +1341,8 @@ static void free_core_updater_download_handle(core_updater_download_handle_t *do
                download_handle->staging_dir);
       free(download_handle->staging_dir);
    }
+   else
+      free(download_handle->download_path);
 
    /* A task cancelled part-way through the sliced CRC still holds an
     * open intfstream; without this it leaks the handle and the fd. */
@@ -1450,10 +1438,10 @@ static bool core_updater_download_stage(
       if ((paths = (char*)malloc(dir_size + download_size + core_size)))
       {
          download_handle->staging_dir          = paths;
-         download_handle->staged_download_path = paths + dir_size;
+         download_handle->download_path = paths + dir_size;
          download_handle->staged_core_path     = paths + dir_size + download_size;
          memcpy(paths, staging, dir_size);
-         memcpy(download_handle->staged_download_path, member, download_size);
+         memcpy(download_handle->download_path, member, download_size);
          memcpy(download_handle->staged_core_path, installed, core_size);
          staged = true;
       }
@@ -1493,7 +1481,7 @@ static bool core_updater_staging_only_core(
    bool only           = true;
    const char *core    = path_basename(download_handle->staged_core_path);
    const char *archive = path_basename(
-         download_handle->staged_download_path);
+         download_handle->download_path);
    size_t core_len     = strlen(core);
    struct RDIR *rdir   = retro_opendir_include_hidden(
          download_handle->staging_dir, true);
@@ -1946,39 +1934,38 @@ static void task_core_updater_download_handler(retro_task_t *task)
          {
             size_t _len;
             size_t _tlen;
-            file_transfer_t *transf = NULL;
             char task_title[128];
             char output_dir[DIR_MAX_LENGTH];
             char http_title[NAME_MAX_LENGTH];
 
-            /* Configure file transfer object */
-            if (!(transf = (file_transfer_t*)calloc(1,
-                        sizeof(file_transfer_t))))
-               goto task_finished;
-
-            if (download_handle->staged_download_path)
-               strlcpy(transf->path, download_handle->staged_download_path,
-                     sizeof(transf->path));
-            else
-               fill_pathname_join_special(transf->path,
+            /* The callback's handle reference keeps this path live
+             * through the handoff to decompression. Staging already
+             * provided it alongside the directory and core paths. */
+            if (!download_handle->download_path)
+            {
+               size_t capacity = strlen(download_handle->path_dir_libretro)
+                     + strlen(download_handle->remote_filename) + 2;
+               if (capacity > PATH_MAX_LENGTH)
+                  capacity = PATH_MAX_LENGTH;
+               if (!(download_handle->download_path = (char*)malloc(capacity)))
+                  goto task_finished;
+               fill_pathname_join_special(download_handle->download_path,
                      download_handle->path_dir_libretro,
-                     download_handle->remote_filename, sizeof(transf->path));
+                     download_handle->remote_filename, capacity);
+            }
 
-            transf->user_data = (void*)download_handle;
-
-            /* The body is streamed straight to transf->path as it
+            /* The body is streamed straight to download_handle->download_path as it
              * arrives, so every check that gates the write has to
              * happen before the transfer starts rather than after
              * it. */
-            strlcpy(output_dir, transf->path, sizeof(output_dir));
+            strlcpy(output_dir, download_handle->download_path, sizeof(output_dir));
             path_basedir_wrapper(output_dir);
 
             if (!path_mkdir(output_dir))
             {
                RARCH_ERR("[Core Updater] Download of \"%s\" failed: %s.\n",
-                     transf->path,
+                     download_handle->download_path,
                      msg_hash_to_str(MSG_FAILED_TO_CREATE_THE_DIRECTORY));
-               free(transf);
                download_handle->status = CORE_UPDATER_DOWNLOAD_ERROR;
                break;
             }
@@ -1988,13 +1975,12 @@ static void task_core_updater_download_handler(retro_task_t *task)
              * already being decompressed by another task -- otherwise
              * we would now be overwriting the very file that task is
              * reading. */
-            if (path_is_compressed_file(transf->path)
-                  && task_check_decompress(transf->path))
+            if (path_is_compressed_file(download_handle->download_path)
+                  && task_check_decompress(download_handle->download_path))
             {
                RARCH_ERR("[Core Updater] Download of \"%s\" failed: %s.\n",
-                     transf->path,
+                     download_handle->download_path,
                      msg_hash_to_str(MSG_DECOMPRESSION_ALREADY_IN_PROGRESS));
-               free(transf);
                download_handle->status = CORE_UPDATER_DOWNLOAD_ERROR;
                break;
             }
@@ -2009,13 +1995,12 @@ static void task_core_updater_download_handler(retro_task_t *task)
                   msg_hash_to_str(MSG_DOWNLOADING));
             strlcpy_append(http_title, sizeof(http_title), &_tlen, ": ");
             strlcpy_append(http_title, sizeof(http_title), &_tlen,
-                  transf->path);
+                  download_handle->download_path);
 
             /* Push HTTP transfer task
              * > The callback's reference is taken before the
              *   push, which it may outrun; a failed push runs no
-             *   callback, so it is dropped again here along with
-             *   the transfer object
+             *   callback, so it is dropped again here
              * > A failed push is a failed download: with no
              *   callback, nothing would ever start the extraction
              *   WAIT_DECOMPRESS waits for.  No callback also means
@@ -2023,11 +2008,10 @@ static void task_core_updater_download_handler(retro_task_t *task)
             retro_atomic_fetch_add_int(&download_handle->refs, 1);
             if (!(download_handle->http_task = (retro_task_t*)
                      task_push_http_download_file(
-                        download_handle->remote_core_path, transf->path,
+                        download_handle->remote_core_path, download_handle->download_path,
                         true, http_title,
-                        cb_http_task_core_updater_download, transf)))
+                        cb_http_task_core_updater_download, download_handle)))
             {
-               free(transf);
                retro_atomic_fetch_sub_int(&download_handle->refs, 1);
                download_handle->http_task_error = true;
             }

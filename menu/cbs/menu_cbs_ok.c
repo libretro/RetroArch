@@ -6223,13 +6223,12 @@ static int generic_action_ok_network(const char *path,
     * retries.  The nonblocking refresh is only left raised for a
     * transfer that will end it: no callback would ever clear it
     * otherwise, holding back every later menu refresh. */
-   if ((transf = (file_transfer_t*)calloc(1, sizeof(*transf))))
+   if ((transf = file_transfer_new(url_path, NULL)))
    {
       const file_transfer_t *prev = pending
          ? (const file_transfer_t*)*pending : NULL;
 
       transf->enum_idx = enum_idx;
-      strlcpy(transf->path, url_path, sizeof(transf->path));
 
       net_http_urlencode_full(url_path_encoded, url_path, sizeof(url_path_encoded));
 
@@ -6436,7 +6435,7 @@ void cb_generic_download(retro_task_t *task,
    file_transfer_t *transf    = (file_transfer_t*)user_data;
    settings_t *settings       = config_get_ptr();
    http_transfer_data_t *data = (http_transfer_data_t*)task_data;
-   bool streamed              = transf && *transf->sink_path;
+   bool streamed              = transf && transf->sink_path;
 
    if (!data || !transf)
       goto finish;
@@ -6675,7 +6674,9 @@ static int action_ok_download_generic(const char *path,
    char s[PATH_MAX_LENGTH];
    char s2[PATH_MAX_LENGTH];
    char s3[PATH_MAX_LENGTH];
-   file_transfer_t *transf      = NULL;
+   file_transfer_t *transf;
+   const char *sink_path       = NULL;
+   bool keep_zip               = false;
    /* The subdirectory where the file will be downloaded to. */
    const char *content_subdir   = NULL;
    bool suppress_msg            = false;
@@ -6758,46 +6759,51 @@ static int action_ok_download_generic(const char *path,
 
    fill_pathname_join_special(s2, s, path, sizeof(s2));
 
-   transf           = (file_transfer_t*)calloc(1, sizeof(*transf));
-   /* NULL-check transf: the ->enum_idx write and strlcpy(transf->
-    * path, ...) below NULL-deref on OOM.  Return 0 (same as the
-    * success path below) to leave the menu state unchanged; the
-    * user can re-trigger the download once memory is available. */
-   if (!transf)
-      return 0;
-   transf->enum_idx = enum_idx;
-
-   /* When there is a content sub-directory, prefix the local
-    * path with the same category path. Otherwise, just grab
-    * the path. */
-   if (content_subdir && *content_subdir)
-      fill_pathname_join_special(transf->path, content_subdir, path,
-            sizeof(transf->path));
-   else
-      strlcpy(transf->path, path, sizeof(transf->path));
-
    if (string_is_equal(path, s))
       net_http_urlencode_full(s3, s, sizeof(s3));
    else
       net_http_urlencode_full(s3, s2, sizeof(s3));
 
+   /* The encoded URL is in s3. Reuse s2 for the local name before
+    * reusing s, which may still contain content_subdir. */
+   if (content_subdir && *content_subdir)
+      fill_pathname_join_special(s2, content_subdir, path, sizeof(s2));
+   else
+      strlcpy(s2, path, sizeof(s2));
+
    /* Bundles go straight to disk as they arrive.  The destination is
     * resolved now rather than at completion; the extraction settings
     * still are (see cb_generic_download). */
 #ifdef HAVE_ASSET_MOUNTS
-   transf->keep_zip = settings->bools.keep_assets_in_zip &&
+   keep_zip = settings->bools.keep_assets_in_zip &&
          (enum_idx == MENU_ENUM_LABEL_CB_UPDATE_ASSETS ||
           enum_idx == MENU_ENUM_LABEL_CB_UPDATE_AUTOCONFIG_PROFILES);
    /* Switching off before restart still leaves a live mapping. Neither
     * the streaming sink nor its buffered fallback may truncate it. */
-   if (!transf->keep_zip)
+   if (!keep_zip)
    {
       if (enum_idx == MENU_ENUM_LABEL_CB_UPDATE_ASSETS && file_archive_mounted(0))
-         strlcpy_lit(transf->path, "assets-extract.zip", sizeof(transf->path));
+         strlcpy_lit(s2, "assets-extract.zip", sizeof(s2));
       if (enum_idx == MENU_ENUM_LABEL_CB_UPDATE_AUTOCONFIG_PROFILES && file_archive_mounted(1))
-         strlcpy_lit(transf->path, "autoconfig-extract.zip", sizeof(transf->path));
+         strlcpy_lit(s2, "autoconfig-extract.zip", sizeof(s2));
    }
-#ifndef __EMSCRIPTEN__
+#endif
+   if (download_streams_to_disk(enum_idx) && !keep_zip)
+   {
+      const char *dir_path = download_dir_for_transfer(enum_idx,
+            settings, s, sizeof(s));
+      if (dir_path && *dir_path)
+      {
+         fill_pathname_join_special(s, dir_path, s2, sizeof(s));
+         sink_path = s;
+      }
+   }
+
+   if (!(transf = file_transfer_new(s2, sink_path)))
+      return 0;
+   transf->enum_idx = enum_idx;
+   transf->keep_zip = keep_zip;
+#if defined(HAVE_ASSET_MOUNTS) && !defined(__EMSCRIPTEN__)
    if (transf->keep_zip)
    {
       char tag[128];
@@ -6812,51 +6818,42 @@ static int action_ok_download_generic(const char *path,
       }
    }
 #endif
-#endif
-   if (download_streams_to_disk(enum_idx) && !transf->keep_zip)
+   if (transf->sink_path)
    {
-      const char *dir_path = download_dir_for_transfer(enum_idx,
-            settings, s, sizeof(s));
+      size_t _len;
 
-      if (dir_path && *dir_path)
-      {
-         size_t _len;
-
-         fill_pathname_join_special(transf->sink_path, dir_path,
-               transf->path, sizeof(transf->sink_path));
-
-         /* The sink truncates its file when the task is pushed, so
-          * an archive still being extracted must not be the target. */
+      /* The sink truncates its file when the task is pushed, so
+       * an archive still being extracted must not be the target. */
 #ifdef HAVE_COMPRESSION
-         if (     path_is_compressed_file(transf->sink_path)
-               && task_check_decompress(transf->sink_path))
-         {
-            free(transf);
-            return 0;
-         }
+      if (     path_is_compressed_file(transf->sink_path)
+            && task_check_decompress(transf->sink_path))
+      {
+         free(transf);
+         return 0;
+      }
 #endif
 
-         strlcpy(s2, transf->sink_path, sizeof(s2));
-         path_basedir_wrapper(s2);
+      strlcpy(s2, transf->sink_path, sizeof(s2));
+      path_basedir_wrapper(s2);
 
-         if (path_mkdir(s2))
-         {
-            _len = strlcpy(s2, msg_hash_to_str(MSG_DOWNLOADING), sizeof(s2));
-            _len += strlcpy(s2 + _len, ": ", sizeof(s2) - _len);
-            strlcpy(s2 + _len, transf->path, sizeof(s2) - _len);
+      if (path_mkdir(s2))
+      {
+         _len = strlcpy(s2, msg_hash_to_str(MSG_DOWNLOADING), sizeof(s2));
+         _len += strlcpy(s2 + _len, ": ", sizeof(s2) - _len);
+         strlcpy(s2 + _len, transf->path, sizeof(s2) - _len);
 
-            if (task_push_http_download_file(s3, transf->sink_path,
-                     suppress_msg, s2, cb, transf))
-               return 0;
-         }
-
-         /* Could not stream; fall back to the in-memory transfer. */
-         transf->sink_path[0] = '\0';
+         if (task_push_http_download_file(s3, transf->sink_path,
+                  suppress_msg, s2, cb, transf))
+            return 0;
       }
+
+      /* Could not stream; fall back to the in-memory transfer. */
+      transf->sink_path = NULL;
    }
 
-   task_push_http_transfer_file(s3, suppress_msg,
-         msg_hash_to_str(enum_idx), cb, transf);
+   if (!task_push_http_transfer_file(s3, suppress_msg,
+            msg_hash_to_str(enum_idx), cb, transf))
+      free(transf);
    return 0;
 }
 

@@ -440,6 +440,21 @@ int main(int argc, char **argv)
    char *small, *thresh, *big, *huge, *tiny;
    int  conc = (argc > 1 && !strcmp(argv[1], "conc"));
 
+   /* The producer reuses both buffers before asynchronous completion. */
+   char local[] = "dir/core.zip";
+   char sink[]  = "/tmp/dir/core.zip";
+   file_transfer_t *streamed = file_transfer_new(local, sink);
+   file_transfer_t *buffered = file_transfer_new(local, NULL);
+   local[0] = sink[0] = 0;
+   if (!streamed || !buffered || !streamed->sink_path
+         || strcmp(streamed->path, "dir/core.zip")
+         || strcmp(streamed->sink_path, "/tmp/dir/core.zip")
+         || strcmp(buffered->path, "dir/core.zip")
+         || buffered->sink_path || buffered->keep_zip || buffered->user_data)
+      return 1;
+   free(streamed);
+   free(buffered);
+
    task_queue_init(true, NULL);
 
    tiny   = mkfile("tiny",    64);
