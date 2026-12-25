@@ -19439,6 +19439,310 @@ static void test_layout_display_load(void)
    layout_display_end();
 }
 
+/* A phone's panel with RetroArch on it, "DP Screen", and with a third
+ * "HDMI Screen": placed windows, not monitors */
+static void layout_placed_list(unsigned count)
+{
+   static const char *const names[3] = {
+      "Built-in Screen", "DP Screen", "HDMI Screen" };
+   video_window_display_t displays[3];
+   unsigned i;
+   for (i = 0; i < count; i++)
+      window_test_display(&displays[i], i + 1,
+            VIDEO_WINDOW_CONNECTION_UNKNOWN, i == 0, names[i]);
+   video_driver_publish_window_displays(displays, count);
+}
+
+/* layout_display_begin() with both screens on both of two displays */
+static void layout_placed_begin(void)
+{
+   unsigned i;
+   settings_t *settings = config_get_ptr();
+   layout_display_begin();
+   settings->bools.video_windows_enable = true;
+   for (i = 0; i < 2; i++)
+      strlcpy(settings->arrays.video_screen_display[i],
+            VIDEO_WINDOW_DISPLAY_BOTH,
+            sizeof(settings->arrays.video_screen_display[i]));
+   layout_placed_list(2);
+}
+
+static void layout_placed_end(void)
+{
+   settings_t *settings = config_get_ptr();
+   settings->arrays.video_screen_display[0][0] = '\0';
+   settings->arrays.video_screen_display[1][0] = '\0';
+   video_driver_publish_window_layout(VIDEO_WINDOWS_PRESENTATION, 0, 0,
+         NULL, NULL, 0, 0);
+   layout_display_end();
+}
+
+/* The last frame's screens laid out at @dims by @values */
+static void layout_placed_want(const video_layout_values_t *values,
+      unsigned dims, video_views_layout_t *out)
+{
+   video_views_layout_settings_t settings = window_test_settings;
+   settings.screen_layout  = values->layout;
+   settings.ratio          = values->ratio;
+   settings.gap            = values->gap;
+   settings.small_position = values->small_position;
+   settings.small_size     = values->small_size;
+   video_driver_views_layout_flat(&window_test_seen.core, &settings, dims,
+         false, out);
+}
+
+/* The placed window's layout for the last frame, as a driver has it lent */
+static video_views_layout_t *layout_placed_lent(unsigned dims)
+{
+   return video_driver_window_layout_lent(&window_test_seen,
+         &window_test_settings, VIDEO_WINDOWS_PRESENTATION,
+         window_test_seen.window_screens[VIDEO_WINDOWS_PRESENTATION], dims);
+}
+
+/* A touch in the middle of each of @layout's placements is on the screen
+ * placed there */
+static void layout_placed_touch(const video_views_layout_t *layout,
+      unsigned window, unsigned generation)
+{
+   unsigned i;
+   for (i = 0; i < layout->num_placements; i++)
+   {
+      const video_views_rect_t *dst = &layout->placements[i].dst;
+      uint32_t pos                  = VIDEO_POS_PACK(-0x8000, -0x8000);
+      CHECK(video_driver_translate_window_point(window, generation,
+               VIDEO_POS_X(dst->pos) + (int)VIDEO_SCALE_W(dst->dims) / 2,
+               VIDEO_POS_Y(dst->pos) + (int)VIDEO_SCALE_H(dst->dims) / 2,
+               true, &pos));
+      CHECK(pos != VIDEO_POS_PACK(-0x8000, -0x8000));
+      CHECK((unsigned)window_test_pixel(VIDEO_POS_X(pos), 8) / 4
+            == layout->placements[i].view);
+   }
+}
+
+/* Both screens on two displays, each in that display's own layout:
+ * drawn, and touched. One without a layout has the default, not the
+ * other's. */
+static void test_layout_two_displays(void)
+{
+   static const char *const names[2] = { "Built-in Screen", "DP Screen" };
+   static video_views_layout_t want[2];
+   static video_views_layout_t drawn;
+   static video_windows_frame_t capable;
+   const unsigned w                  = VIDEO_WINDOWS_PRESENTATION;
+   const unsigned dims[2]            = {
+      VIDEO_SCALE_PACK(800, 480), VIDEO_SCALE_PACK(640, 480) };
+   video_layout_values_t values[2];
+   video_layout_values_t global;
+   video_views_layout_t *lent;
+   unsigned c, d, gen;
+   layout_placed_begin();
+   gen = video_driver_window_generation();
+   memset(&global, 0, sizeof(global));
+   global.layout         = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+   global.ratio          = VIDEO_SCREEN_RATIO_DEFAULT;
+   global.small_position = VIDEO_SMALL_POSITION_RIGHT;
+   global.small_size     = VIDEO_SMALL_SIZE_MAX;
+   video_driver_screen_layout_set(NULL, VIDEO_LAYOUT_DISPLAY_PREFS, &global);
+   for (c = 0; c < 2; c++)
+   {
+      /* Hybrid on display c + 1, Vertical on the other */
+      screens_layout_values(&values[c]);
+      values[c].gap     = 1;
+      values[!c]        = global;
+      values[!c].layout = VIDEO_SCREEN_LAYOUT_VERTICAL;
+      values[!c].gap    = 2;
+      for (d = 0; d < 2; d++)
+         video_driver_screen_layout_set(names[d],
+               VIDEO_LAYOUT_DISPLAY_PREFS, &values[d]);
+      layout_display_frame();
+      CHECK(window_test_seen.display == 2);
+      CHECK(window_test_seen.plan.main_mask == 3u);
+      CHECK(window_test_seen.window_screens[w] == 3u);
+      for (d = 0; d < 2; d++)
+         layout_placed_want(&values[d], dims[d], &want[d]);
+      CHECK(want[c].num_placements == 3 && want[!c].num_placements == 2);
+      CHECK(video_views_layout_same(&window_test_seen_layout, &want[0]));
+      lent = layout_placed_lent(dims[1]);
+      CHECK(lent && video_views_layout_same(lent, &want[1]));
+      video_driver_publish_window_layout(w, gen, window_test_seen.display,
+            lent, &window_test_seen.core, window_test_seen.core_dims,
+            dims[1]);
+      layout_placed_touch(&want[0], 0, 0);
+      layout_placed_touch(&want[1], w, gen);
+      /* Laid out by the driver itself, and with fewer caps than the
+       * frame's */
+      video_driver_window_layout_screens(&window_test_seen,
+            &window_test_settings, 3u, dims[1], &drawn);
+      CHECK(video_views_layout_same(&drawn, &want[1]));
+      capable                  = window_test_seen;
+      capable.core.stack.caps |= VIDEO_VIEWS_CAP_BLENDS;
+      lent = video_driver_window_layout_lent_caps(&capable,
+            &window_test_settings, w, 3u, dims[1], 0);
+      CHECK(lent && video_views_layout_same(lent, &want[1]));
+   }
+   video_driver_screen_layout_clear("DP Screen");
+   layout_display_frame();
+   layout_placed_want(&global, dims[1], &want[1]);
+   lent = layout_placed_lent(dims[1]);
+   CHECK(video_views_layout_same(&window_test_seen_layout, &want[0]));
+   CHECK(lent && video_views_layout_same(lent, &want[1]));
+   CHECK(!video_views_layout_same(&want[0], &want[1]));
+   layout_placed_end();
+}
+
+/* A session's screens and a visible headset's have the default on the
+ * placed window's display too, from their first frame on */
+static void test_layout_placed_default(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+#ifdef HAVE_OPENXR
+   unsigned state                 = VIDEO_XR_HEADSET_PRESENTING
+                                  | VIDEO_XR_HEADSET_VISIBLE;
+   video_xr_host_t host;
+#endif
+   layout_placed_begin();
+   layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+   layout_display_set("DP Screen", VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_display_frame();
+   CHECK(window_test_seen.display == 2);
+   CHECK(window_test_seen.layout.layout == VIDEO_SCREEN_LAYOUT_HYBRID);
+   video_st->views.num_units = 2;
+   video_st->views.unit[1]   = 1;
+   video_st->views_gen++;
+   layout_display_frame();
+   CHECK(window_test_seen_views.num_units == 2);
+   CHECK(window_test_seen.display == 2);
+   CHECK(window_test_seen.layout.layout == VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+   window_test_views();
+   layout_display_frame();
+   CHECK(window_test_seen.layout.layout == VIDEO_SCREEN_LAYOUT_HYBRID);
+#ifdef HAVE_OPENXR
+   memset(&host, 0, sizeof(host));
+   host.state = menu_test_headset_state;
+   host.user  = &state;
+   video_driver_set_xr_host(&host);
+   layout_display_frame();
+   CHECK(window_test_seen.display == 2);
+   CHECK(window_test_seen.layout.layout == VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+   video_driver_set_xr_host(NULL);
+   layout_display_frame();
+   CHECK(window_test_seen.layout.layout == VIDEO_SCREEN_LAYOUT_HYBRID);
+#endif
+   /* Without a store both windows have the global setting */
+   video_st->screen_prefs.in_use = false;
+   layout_display_frame();
+   CHECK(window_test_seen.layout.layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
+   CHECK(window_test_settings.screen_layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
+   layout_placed_end();
+}
+
+/* The placed window's slot is looked up only after the layouts, the list
+ * or its display moved: until then a wrong one planted here stays */
+static void test_layout_placed_no_compare(void)
+{
+   static void (*const shows[])(void) = {
+      window_test_run, window_test_repeat, window_test_paused };
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   unsigned i, j;
+   layout_placed_begin();
+   layout_placed_list(3);
+   strlcpy(settings->arrays.video_screen_display[0],
+         VIDEO_WINDOW_DISPLAY_MAIN,
+         sizeof(settings->arrays.video_screen_display[0]));
+   strlcpy(settings->arrays.video_screen_display[1], "DP Screen",
+         sizeof(settings->arrays.video_screen_display[1]));
+   layout_display_set("DP Screen", VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_display_set("HDMI Screen", VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+   layout_display_set("Built-in Screen", VIDEO_SCREEN_LAYOUT_LARGE_SMALL);
+   for (i = 0; i < 4; i++)
+   {
+      const unsigned slot = (i == 3) ? 1 : 0;
+      layout_display_frame();
+      CHECK(window_test_seen.display == 2 + slot);
+      CHECK(video_st->layout_placed.slot == (int)slot);
+      CHECK(window_test_seen.layout.layout == (slot
+               ? VIDEO_SCREEN_LAYOUT_HORIZONTAL
+               : VIDEO_SCREEN_LAYOUT_HYBRID));
+      video_st->layout_placed.slot = 2;
+      for (j = 0; j < ARRAY_SIZE(shows); j++)
+      {
+         CHECK(!video_driver_hdr_main_poll());
+         shows[j]();
+         CHECK(video_st->layout_placed.slot == 2);
+         CHECK(window_test_seen.layout.layout
+               == VIDEO_SCREEN_LAYOUT_LARGE_SMALL);
+      }
+      if (i == 0)
+         layout_display_set("HDMI Screen", VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+      else if (i == 1)
+         layout_placed_list(3);
+      else if (i == 2)
+         strlcpy(settings->arrays.video_screen_display[1], "HDMI Screen",
+               sizeof(settings->arrays.video_screen_display[1]));
+   }
+   layout_placed_end();
+}
+
+/* A redraw on the video thread has the placed window's layout as the
+ * last frame published it, also when that alone was edited, and never
+ * the store's */
+static void test_layout_placed_redraw(void)
+{
+#ifdef HAVE_THREADS
+   static video_driver_t driver;
+   static video_views_layout_t want;
+   const unsigned dims            = VIDEO_SCALE_PACK(640, 480);
+   const video_driver_t *threaded = NULL;
+   void *data                     = NULL;
+   video_layout_values_t values;
+   video_views_layout_t *lent;
+   video_info_t info;
+   memset(&driver, 0, sizeof(driver));
+   memset(&info, 0, sizeof(info));
+   driver.init          = snapshot_init;
+   driver.frame         = window_test_frame;
+   driver.free          = snapshot_free;
+   driver.viewport_info = redraw_viewport;
+   driver.read_viewport = redraw_read_viewport;
+   driver.ident         = "redraw";
+   info.input_scale     = 1;
+   info.rgb32           = true;
+   layout_placed_begin();
+   if (video_init_thread(&threaded, &data, &driver, info))
+   {
+      video_state_get_ptr()->thread_wrapper_active = false;
+      layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_VERTICAL);
+      layout_display_set("DP Screen", VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+      layout_display_frame();
+      window_test_redraw(threaded, data);
+      video_driver_screen_layout_get("DP Screen", &values);
+      layout_placed_want(&values, dims, &want);
+      lent = layout_placed_lent(dims);
+      CHECK(lent && video_views_layout_same(lent, &want));
+      /* Not yet in a frame */
+      layout_display_set("DP Screen", VIDEO_SCREEN_LAYOUT_HYBRID);
+      window_test_redraw(threaded, data);
+      lent = layout_placed_lent(dims);
+      CHECK(lent && video_views_layout_same(lent, &want));
+      window_test_paused();
+      memset(&window_test_seen, 0, sizeof(window_test_seen));
+      window_test_redraw(threaded, data);
+      video_driver_screen_layout_get("DP Screen", &values);
+      layout_placed_want(&values, dims, &want);
+      CHECK(want.num_placements == 3);
+      lent = layout_placed_lent(dims);
+      CHECK(lent && video_views_layout_same(lent, &want));
+      /* The main window's stays */
+      CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_VERTICAL));
+      threaded->free(data);
+   }
+   else
+      CHECK(false);
+   layout_placed_end();
+#endif
+}
+
 /* @first and @second as the Displays of Game Screens 1 and 2, with
  * RetroArch on the first of two monitors, or of a phone's two panels */
 static void swap_test_displays(bool monitors, const char *first,
@@ -22390,6 +22694,10 @@ int main(int argc, char **argv)
    test_layout_display_headset_session();
    test_layout_display_no_compare();
    test_layout_display_load();
+   test_layout_two_displays();
+   test_layout_placed_default();
+   test_layout_placed_no_compare();
+   test_layout_placed_redraw();
    test_swap_windows();
    test_swap_window_bounds();
    test_swap_window_close();

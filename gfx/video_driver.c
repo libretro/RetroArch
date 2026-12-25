@@ -1129,6 +1129,17 @@ video_driver_state_t *video_state_get_ptr(void)
    return &video_driver_st;
 }
 
+/* @layout for the views, but for Swap: the map has the pairs */
+static void video_driver_layout_params(const video_layout_values_t *layout,
+      video_views_layout_settings_t *out)
+{
+   out->screen_layout  = layout->layout;
+   out->ratio          = layout->ratio;
+   out->gap            = layout->gap;
+   out->small_position = layout->small_position;
+   out->small_size     = layout->small_size;
+}
+
 #ifdef HAVE_VIDEO_WINDOWS
 /* The last generation: held there, below INT_MAX by more than any
  * number of threads asking at once, so the counter never wraps round
@@ -1546,11 +1557,26 @@ static bool video_window_core_restriction_same(const video_views_map_t *a,
    return true;
 }
 
+/* @settings for a window of @frame: one placed on a display has that
+ * display's layout, put in @own */
+static const video_views_layout_settings_t *video_driver_window_layout_settings(
+      const video_windows_frame_t *frame,
+      const video_views_layout_settings_t *settings,
+      video_views_layout_settings_t *own)
+{
+   if (!frame->display)
+      return settings;
+   *own = *settings;
+   video_driver_layout_params(&frame->layout, own);
+   return own;
+}
+
 video_views_layout_t *video_driver_window_layout_lent_caps(
       const video_windows_frame_t *frame,
       const video_views_layout_settings_t *settings, unsigned window,
       unsigned screens, unsigned dims, unsigned caps)
 {
+   video_views_layout_settings_t own;
    bool core_changed;
    bool restricted;
    unsigned effective_caps;
@@ -1560,6 +1586,8 @@ video_views_layout_t *video_driver_window_layout_lent_caps(
       return NULL;
    slot               = &video_driver_st.window_layouts[window - 1].slot[
       video_driver_st.window_layouts[window - 1].next];
+   settings           = video_driver_window_layout_settings(frame,
+         settings, &own);
    key.single_aspect  = settings->single_aspect;
    key.ratio          = settings->ratio;
    key.gap            = settings->gap;
@@ -1595,8 +1623,8 @@ video_views_layout_t *video_driver_window_layout_lent_caps(
    if (core_changed || !slot->key_valid
          || !video_window_layout_key_same(&slot->key, &key))
    {
-      video_driver_window_layout_screens(frame, settings, screens, dims,
-            &slot->layout);
+      video_driver_views_layout(settings, &frame->core, dims,
+            settings->stereo_mode, false, ~screens, &slot->layout);
       slot->key       = key;
       slot->key_valid = true;
    }
@@ -7027,16 +7055,40 @@ static int video_driver_layout_slot_main(video_driver_state_t *video_st)
       w->slot = video_driver_layout_slot(video_driver_layouts(video_st),
             w->key);
    }
-   /* Every window of a session has the default, as a headset does */
-   if (     w->slot >= 0
-         && video_st->views_core.num_units < 2
-         && !video_driver_headset_visible())
+   /* Every window of a session has the default, as a headset does; read
+    * once a frame, so that its windows agree */
+   video_st->layout_default_only = video_st->views_core.num_units >= 2
+      || video_driver_headset_visible();
+   if (!video_st->layout_default_only)
       return w->slot;
 #else
    (void)video_st;
 #endif
    return -1;
 }
+
+#ifdef HAVE_VIDEO_WINDOWS
+/* The same for @list's display @ordinal, which has the placed window */
+static int video_driver_layout_slot_placed(video_driver_state_t *video_st,
+      const video_window_display_t *list, unsigned count, unsigned ordinal)
+{
+   video_layout_window_t *w = &video_st->layout_placed;
+   if (video_driver_layout_window_moved(video_st, w, ordinal))
+   {
+      unsigned i;
+      w->key[0] = '\0';
+      for (i = 0; i < count; i++)
+         if (list[i].ordinal == ordinal)
+         {
+            video_windows_display_key(list, i, w->key, sizeof(w->key));
+            break;
+         }
+      w->slot = video_driver_layout_slot(video_driver_layouts(video_st),
+            w->key);
+   }
+   return video_st->layout_default_only ? -1 : w->slot;
+}
+#endif
 
 const char *video_driver_main_display_key(void)
 {
@@ -7559,12 +7611,8 @@ static void video_driver_views_params(const settings_t *settings,
          video_driver_layout_slot_main(&video_driver_st), &layout);
    /* The redraw compares and publishes the whole value. */
    memset(out, 0, sizeof(*out));
-   out->ratio          = layout.ratio;
-   out->gap            = layout.gap;
-   out->small_position = layout.small_position;
-   out->small_size     = layout.small_size;
+   video_driver_layout_params(&layout, out);
    out->stereo_mode    = settings->uints.video_stereo_mode;
-   out->screen_layout  = layout.layout;
    out->rotation       = retroarch_get_rotation() % 4;
    out->core_rotation  = (out->rotation - settings->uints.video_rotation) & 3u;
    out->stretch        = !settings->bools.video_force_aspect;
@@ -7713,6 +7761,8 @@ void video_driver_window_layout_screens(const video_windows_frame_t *frame,
       const video_views_layout_settings_t *settings, unsigned screens,
       unsigned dims, video_views_layout_t *out)
 {
+   video_views_layout_settings_t own;
+   settings = video_driver_window_layout_settings(frame, settings, &own);
    video_driver_views_layout(settings, &frame->core, dims,
          settings->stereo_mode, false, ~screens, out);
 }
@@ -8220,6 +8270,26 @@ static void video_driver_windows_hdr(const settings_t *settings,
    }
 }
 
+/* App thread: the layout of the display @route places a window on into
+ * @route, all zero for none; whether it changed */
+static bool video_driver_windows_layout(video_driver_state_t *video_st,
+      const video_window_display_t *list, unsigned count,
+      video_windows_route_t *route)
+{
+   video_layout_values_t layout;
+   memset(&layout, 0, sizeof(layout));
+   if (route->display)
+   {
+      video_driver_layout_resolve(video_driver_layout_slot_placed(video_st,
+               list, count, route->display), &layout);
+      layout.swap = false;
+   }
+   if (!memcmp(&layout, &route->layout, sizeof(layout)))
+      return false;
+   route->layout = layout;
+   return true;
+}
+
 /* Borrow the display from the same snapshot as the inset's base. */
 static const char *video_driver_screen_route(const video_views_map_t *core,
       const video_screen_values_t *resolved, bool presented, unsigned s)
@@ -8446,6 +8516,8 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
          placed->hdr = video_hdr_poll.windows;
          changed     = true;
       }
+      if (video_driver_windows_layout(video_st, list, count, placed))
+         changed     = true;
       /* Published when it differs from the last published */
       if (     changed
             && (  !box->last
@@ -8480,6 +8552,8 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
             out->settings[i].monitor = route->target[i];
          }
    out->display     = route->display;
+   if (route->display)
+      out->layout   = route->layout;
    out->monitors    = route->monitors;
    out->monitors_present = route->present;
    out->window_keep = route->keep ? 1u << VIDEO_WINDOWS_PRESENTATION : 0;

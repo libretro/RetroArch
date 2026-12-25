@@ -530,6 +530,9 @@ typedef struct video_windows_route
    /* Screens whose Display names a listed monitor */
    unsigned named;
    video_windows_hdr_t hdr;
+   /* @display's layout, all zero without one. Its swap stays unset: the
+    * map has the pairs. */
+   video_layout_values_t layout;
    /* The main window has nothing to show: the idle logo */
    bool logo;
    /* From video_windows_resolve(): @screens are those with a window of
@@ -642,6 +645,9 @@ typedef struct video_windows_frame
    /* Where the platform puts the windows: a display's ordinal, 0 where
     * the native layer places each one itself */
    unsigned display;
+   /* That display's layout, the main window's being in the frame's
+    * views_settings; read only when @display is not 0 */
+   video_layout_values_t layout;
    /* The screens each window shows, insets with their base, by window
     * id; [0] is the main window's and stays 0 */
    unsigned window_screens[RETRO_VIDEO_VIEWS_MAX];
@@ -861,8 +867,9 @@ void video_driver_blank_unused_resend(void);
 #endif
 
 /* A window showing @screens, from @frame's snapshot at @dims by
- * @settings (its frame's, without the custom viewport): the map with
- * every screen outside @screens left out. Any thread. */
+ * @settings (its frame's, without the custom viewport; on a display,
+ * @frame's layout goes for theirs): the map with every screen outside
+ * @screens left out. Any thread. */
 void video_driver_window_layout_screens(const video_windows_frame_t *frame,
       const video_views_layout_settings_t *settings, unsigned screens,
       unsigned dims, video_views_layout_t *out);

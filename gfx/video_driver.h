@@ -2724,8 +2724,11 @@ typedef struct
 #ifdef HAVE_VIDEO_WINDOWS
    /* Each secondary's published layouts */
    video_window_layouts_t window_layouts[RETRO_VIDEO_VIEWS_MAX - 1];
-   /* RetroArch's display */
+   /* RetroArch's display, and the one the placed window is on */
    video_layout_window_t layout_main;
+   video_layout_window_t layout_placed;
+   /* Every window of this frame has the default */
+   bool layout_default_only;
    video_window_displays_t window_displays;
    /* The screens' own windows: this frame's snapshot, and the screens
     * a close attached until video_driver_restore_windows() and its
