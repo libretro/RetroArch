@@ -26,6 +26,9 @@
  * file "evicted" by the test back into place, or fail as they do without
  * a network.
  *
+ * The server manifest is waited for on a device that does not have it, as
+ * long as iCloud may still be telling it what there is.
+ *
  * The container is redirected to a temporary directory by overriding
  * URLForUbiquityContainerIdentifier: in a category, so the driver's
  * own code runs unchanged; a nil answer stands for "iCloud
@@ -45,6 +48,7 @@
 
 #include <streams/file_stream.h>
 
+#define ICLOUD_DRIVE_LISTING_WAIT_SEC 2
 #include "../../../network/cloud_sync/icloud_drive.m"
 
 void RARCH_LOG(const char *fmt, ...)
@@ -92,6 +96,12 @@ static bool   offline        = false;
 static int    downloads      = 0;
 /* Contents of evicted files, by the name of the file */
 static char   cloud_only[320];
+/* A search finds the manifest, this much later; -1: never */
+static int    listed_after = -1;
+static int    searches     = 0;
+static int    stopped      = 0;
+static bool   listed       = false;
+static char   manifest_at[400];
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wobjc-protocol-method-implementation"
@@ -130,6 +140,29 @@ static char   cloud_only[320];
    reader(url);
 }
 @end
+
+static void write_file(const char *path, const char *text);
+
+@implementation NSMetadataQuery (ICloudDriveTest)
+- (BOOL)startQuery
+{
+   searches++;
+   /* What the device knows at once, which is not the file */
+   [[NSNotificationCenter defaultCenter]
+      postNotificationName:NSMetadataQueryDidFinishGatheringNotification object:self];
+   if (listed_after >= 0)
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, listed_after * (int64_t)NSEC_PER_MSEC),
+            dispatch_get_main_queue(), ^{
+         write_file(manifest_at, "[late]");
+         listed = true;
+         [[NSNotificationCenter defaultCenter]
+            postNotificationName:NSMetadataQueryDidUpdateNotification object:self];
+      });
+   return YES;
+}
+- (void)stopQuery { stopped++; }
+- (NSUInteger)resultCount { return listed ? 1 : 0; }
+@end
 #pragma clang diagnostic pop
 
 static unsigned failures = 0;
@@ -163,13 +196,26 @@ static void on_report(void *user_data, const char *path, bool success,
    __sync_fetch_and_add(&r->calls, 1);
 }
 
+/* What the driver puts on the main queue runs here */
+static void run_main(double seconds)
+{
+   @autoreleasepool
+   {
+      NSDate *until = [NSDate dateWithTimeIntervalSinceNow:seconds];
+      do
+         [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                  beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+      while ([until timeIntervalSinceNow] > 0);
+   }
+}
+
 /* Up to 5 s for the first report, then 500 ms more for a second. */
 static void wait_reports(report_t *r)
 {
    int i;
    for (i = 0; i < 500 && !__sync_fetch_and_add(&r->calls, 0); i++)
-      usleep(10000);
-   usleep(500000);
+      run_main(0.01);
+   run_main(0.5);
    __sync_synchronize();
 }
 
@@ -538,6 +584,55 @@ static void test_evicted(void)
          "its placeholder must go, with nothing downloaded");
 }
 
+static void read_manifest(const char *what, int after, bool present, int want_searches)
+{
+   report_t r = {0};
+   char     local[320];
+   NSDate  *start;
+
+   path_in(local, sizeof(local), root, "local_manifest");
+   path_in(manifest_at, sizeof(manifest_at), docs, CLOUD_SYNC_SERVER_MANIFEST);
+   listed_after = after;
+   listed       = false;
+   searches     = stopped = 0;
+   start = [NSDate date];
+   icloud_drive_read(CLOUD_SYNC_SERVER_MANIFEST, local, on_report, &r);
+   wait_reports(&r);
+   check_once(what, &r, true);
+   /* wait_reports() itself takes half a second more */
+   CHECK(!present || -[start timeIntervalSinceNow] < ICLOUD_DRIVE_LISTING_WAIT_SEC,
+         "%s: must not wait on once it is there", what);
+   CHECK((r.file != NULL) == present, "%s: %s", what,
+         present ? "must hand it back" : "there is none");
+   if (r.file)
+   {
+      CHECK(rfile_is(r.file, "[late]"), "%s: contents", what);
+      filestream_close(r.file);
+   }
+   CHECK(searches == want_searches && stopped == searches,
+         "%s: %d searches, %d stopped", what, searches, stopped);
+}
+
+static void test_manifest_not_listed_yet(void)
+{
+   report_t r = {0};
+   char     local[320];
+
+   path_in(manifest_at, sizeof(manifest_at), docs, CLOUD_SYNC_SERVER_MANIFEST);
+   unlink(manifest_at);
+   read_manifest("manifest, unused container", -1, false, 1);
+   read_manifest("manifest, listed late", 300, true, 1);
+   read_manifest("manifest, on disk", -1, true, 0);
+
+   /* Nothing else is waited for */
+   searches = 0;
+   path_in(local, sizeof(local), root, "local_none");
+   icloud_drive_read("saves/none.srm", local, on_report, &r);
+   wait_reports(&r);
+   check_once("read, not there", &r, true);
+   CHECK(!r.file && !searches, "a save is not searched for");
+}
+
 int main(void)
 {
    @autoreleasepool
@@ -571,6 +666,7 @@ int main(void)
       test_no_container();
       test_kept_copies();
       test_evicted();
+      test_manifest_not_listed_yet();
 
       system(cmd);
    }

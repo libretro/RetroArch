@@ -396,7 +396,35 @@ static cloud_manifest_t *manifest_of(const struct entry *e)
 /* MD5 of "one" and "two", which the files hold */
 #define ONE "f97c5d29941bfb1b2fdab0874906ab82"
 #define TWO "b8a9f715dbb64fd5c56e7783c6820a61"
+#define NEW "22af645d1859cb5ca6da0c484f1f37ea"
 #define OLD "00000000000000000000000000000000"
+
+/* The files of a server that has lost its manifest: set, @on_server is
+ * not used. A NULL text is a server that does not answer. */
+struct stored { const char *key, *text; };
+static const struct stored *unlisted;
+
+static void answer(task_cloud_sync_fetch_state_t *fetch)
+{
+   const char          *key  = CS_FILE_KEY(fetch->server_file);
+   const struct stored *f    = unlisted;
+   RFILE               *file = NULL;
+
+   while (f && f->key && strcmp(f->key, key))
+      f++;
+   if (!f || (f->key && !f->text))
+   {
+      task_cloud_sync_fetch_cb(fetch, key, false, NULL);
+      return;
+   }
+   if (f->key)
+   {
+      CHECK(filestream_write_file(fetch->fetching, f->text, 3));
+      file = filestream_open(fetch->fetching, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   }
+   task_cloud_sync_fetch_cb(fetch, key, true, file);
+}
 
 /* Syncs the files under directory/disk as "saves" */
 static void diff(const char *name, const struct entry *on_server,
@@ -410,7 +438,9 @@ static void diff(const char *name, const struct entry *on_server,
    snprintf(root_path, sizeof(root_path), "%s/disk", directory);
    root.path               = root_path;
    st->dirlist             = task_cloud_sync_copy_roots(&root, 1);
-   st->server_manifest     = manifest_of(on_server);
+   st->server_unlisted     = unlisted != NULL;
+   if (!unlisted)
+      st->server_manifest  = manifest_of(on_server);
    st->local_manifest      = manifest_of(on_local);
    st->conflict_resolution = resolution;
    strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
@@ -430,12 +460,7 @@ static void diff(const char *name, const struct entry *on_server,
    {
       task_queue_check();
       while (pending_count)
-      {
-         void *fetch = pending[--pending_count];
-         task_cloud_sync_fetch_cb(fetch, CS_FILE_KEY(
-               ((task_cloud_sync_fetch_state_t*)fetch)->server_file),
-               false, NULL);
-      }
+         answer((task_cloud_sync_fetch_state_t*)pending[--pending_count]);
    }
    CHECK(retired == 1);
    task_queue_deinit();
@@ -611,6 +636,101 @@ static void emptied_lanes(void)
    put("a.srm", NULL);
 }
 
+/* A server without a manifest is asked for the files themselves */
+static void unlisted_lanes(void)
+{
+   static const struct entry none[]    = { { NULL, NULL } };
+   static const struct entry both[]    = {
+      { "saves/a.srm", ONE }, { "saves/sub/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry a_new[]   = {
+      { "saves/a.srm", NEW }, { "saves/sub/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry b_only[]  = {
+      { "saves/sub/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry with_c[]  = { { "saves/a.srm", ONE },
+      { "saves/c.srm", OLD }, { "saves/sub/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry c_gone[]  = { { "saves/a.srm", ONE },
+      { "saves/c.srm", "" }, { "saves/sub/b.srm", TWO }, { NULL, NULL } };
+   static const struct stored empty[]  = { { NULL, NULL } };
+   static const struct stored same_a[] = { { "saves/a.srm", "one" }, { NULL, NULL } };
+   static const struct stored new_a[]  = { { "saves/a.srm", "new" }, { NULL, NULL } };
+   static const struct stored has_c[]  = { { "saves/a.srm", "one" },
+      { "saves/c.srm", "new" }, { "saves/sub/b.srm", "two" }, { NULL, NULL } };
+   static const struct stored no_b[]   = { { "saves/a.srm", "new" },
+      { "saves/sub/b.srm", NULL }, { NULL, NULL } };
+   char path[160], left[200];
+   unsigned i;
+   struct dir_listing *backups;
+
+   put("a.srm", "one");
+   put("sub/b.srm", "two");
+   server = SERVER_OK;
+
+   unlisted = empty;
+   WANT(both, both, false);
+   diff("unlisted, empty", NULL, none, 0);
+   CHECK(!strcmp(sent, "saves/a.srm saves/sub/b.srm ") && fetches == 2 && !*deleted);
+
+   unlisted = same_a;
+   diff("unlisted, has one of ours", NULL, none, 0);
+   CHECK(!strcmp(sent, "saves/sub/b.srm ") && !*deleted);
+
+   /* Another device's save is a conflict, not something to replace */
+   unlisted = new_a;
+   WANT(a_new, b_only, true);
+   diff("unlisted, another's save", NULL, none, 0);
+   CHECK(!strcmp(sent, "saves/sub/b.srm ") && !*deleted);
+
+   /* unless the player says so: then nothing is asked */
+   WANT(both, both, false);
+   diff("unlisted, keep local", NULL, none, 1);
+   CHECK(!strcmp(sent, "saves/a.srm saves/sub/b.srm ") && !fetches);
+
+   /* Ours is as last synced, theirs is newer: it is downloaded */
+   WANT(a_new, a_new, false);
+   diff("unlisted, a newer save", NULL, both, 0);
+   snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+   CHECK(!strcmp(sent, "saves/sub/b.srm ") && holds(path, "new"));
+   put("a.srm", "one");
+
+   /* One file it does not answer for stops the sync */
+   unlisted = no_b;
+   WANT(none, none, true);
+   diff("unlisted, no answer", NULL, both, 0);
+   CHECK(!*sent && !*deleted && holds(path, "one"));
+
+   /* Synced before and not here: looked for all the same */
+   unlisted = has_c;
+   {
+      static const struct entry want[] = { { "saves/a.srm", ONE },
+         { "saves/c.srm", NEW }, { "saves/sub/b.srm", TWO }, { NULL, NULL } };
+      WANT(want, both, true);
+      diff("unlisted, changed there and gone here", NULL, with_c, 0);
+      CHECK(!*sent && !*deleted && fetches == 3);
+   }
+
+   /* What is known to be deleted stays so, and is not asked for */
+   unlisted = same_a;
+   WANT(c_gone, c_gone, false);
+   diff("unlisted, a deleted file", NULL, c_gone, 0);
+   CHECK(!strcmp(sent, "saves/sub/b.srm ") && !*deleted && fetches == 2);
+
+   for (i = 0; i < 8; i++)
+   {
+      snprintf(left, sizeof(left), "%s/cloudsync-%u.rafetching", directory, i);
+      CHECK(!path_is_valid(left));
+   }
+   /* What the download replaced */
+   snprintf(path, sizeof(path), "%s/cloud_backups/saves", directory);
+   backups = dir_paths_new(path, NULL, false, false, true, true);
+   CHECK(backups && backups->size == 1 && holds(backups->entries[0].name, "one"));
+   for (i = 0; backups && i < backups->size; i++)
+      filestream_delete(backups->entries[i].name);
+   dir_listing_free(backups);
+   unlisted = NULL;
+   put("a.srm", NULL);
+   put("sub/b.srm", NULL);
+}
+
 /* A directory that is not set is none to sync: "" with a slash is "/" */
 static void empty_root_lane(void)
 {
@@ -696,6 +816,7 @@ int main(void)
    across_volumes = 0;
    diff_lanes();
    emptied_lanes();
+   unlisted_lanes();
    empty_root_lane();
    puts(failures ? "FAIL cloudsync_commit_test" : "PASS cloudsync_commit_test");
    return failures ? 1 : 0;

@@ -64,6 +64,7 @@ enum task_cloud_sync_phase
    CLOUD_SYNC_PHASE_FETCH_SERVER_MANIFEST,
    CLOUD_SYNC_PHASE_READ_LOCAL_MANIFEST,
    CLOUD_SYNC_PHASE_BUILD_CURRENT_MANIFEST,
+   CLOUD_SYNC_PHASE_FIND_SERVER_FILES,
    CLOUD_SYNC_PHASE_DIFF,
    CLOUD_SYNC_PHASE_UPDATE_MANIFESTS,
    CLOUD_SYNC_PHASE_END
@@ -101,6 +102,9 @@ typedef struct
     * All accesses go through the task_cloud_sync_waiting_* helpers
     * below; see the comment there for the ordering contract. */
    retro_atomic_int_t waiting;
+   /* Set, by the callbacks too, when the server did not answer whether
+    * it has a file; see task_cloud_sync_find_server_files(). */
+   retro_atomic_int_t find_failed;
    /* Manifest present on the server (may be modified by other clients)*/
    cloud_manifest_t *server_manifest;
    size_t server_idx;
@@ -153,6 +157,11 @@ typedef struct
     * (task_cloud_sync_check_emptied()), as keys ending in a slash. What
     * is under them is left out of the diff. */
    cloud_manifest_t *unread;
+   /* What to ask a server without a manifest for, and how far that is
+    * (task_cloud_sync_find_server_files()) */
+   cloud_manifest_t *find;
+   size_t find_idx;
+   bool server_unlisted;
    bool need_manifest_uploaded;
    bool failures;
    bool conflicts;
@@ -429,6 +438,8 @@ static void task_cloud_sync_manifest_handler(void *user_data, const char *path,
          return;
       }
    }
+   else
+      sync_state->server_unlisted = true;
    task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_READ_LOCAL_MANIFEST);
    task_cloud_sync_waiting_set(sync_state, 0);
 }
@@ -852,6 +863,46 @@ static bool task_cloud_sync_check_emptied(task_cloud_sync_state_t *sync_state)
  * per run as @b allows and at least one, so a large directory does not
  * hold up one run of the handler - the frame loop, with Threaded Tasks
  * off. */
+/* All three states are known: what is left to settle before the diff */
+static void task_cloud_sync_diff_begin(task_cloud_sync_state_t *sync_state)
+{
+   if (!task_cloud_sync_check_emptied(sync_state))
+   {
+      sync_state->failures = true;
+      task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
+      return;
+   }
+   sync_state->server_out_of_scope =
+      task_cloud_sync_count_out_of_scope(sync_state);
+   task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_DIFF);
+}
+
+/* A server without a manifest need not be empty: the manifest can be
+ * lost, or not have reached this device yet, with another device's saves
+ * there. Lists what to look for: every file here, and every file synced
+ * before. False when out of memory. */
+static bool task_cloud_sync_find_list(task_cloud_sync_state_t *sync_state)
+{
+   size_t i;
+   cloud_manifest_t *find;
+
+   if (     !(sync_state->server_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t)))
+         || !(sync_state->find = find     = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t))))
+      return false;
+   /* A row with a hash, any hash, is one to look for */
+   for (i = 0; i < sync_state->current_manifest->size; i++)
+      if (!cloud_manifest_append(find, NULL,
+               sync_state->current_manifest->list[i].key, "-"))
+         return false;
+   for (i = 0; sync_state->local_manifest && i < sync_state->local_manifest->size; i++)
+      if (!cloud_manifest_append(find, NULL,
+               sync_state->local_manifest->list[i].key,
+               string_is_empty(sync_state->local_manifest->list[i].hash) ? NULL : "-"))
+         return false;
+   cloud_manifest_sort(find);
+   return true;
+}
+
 static void task_cloud_sync_build_current_manifest(
       task_cloud_sync_state_t *sync_state, nbio_budget_t *b)
 {
@@ -923,16 +974,19 @@ static void task_cloud_sync_build_current_manifest(
 
    task_cloud_sync_walk_free(sync_state);
    cloud_manifest_sort(sync_state->current_manifest);
-   if (!task_cloud_sync_check_emptied(sync_state))
+   RARCH_LOG(CSPFX "Created in-memory manifest of current disk state with %u files.\n", (unsigned)sync_state->current_manifest->size);
+   if (!sync_state->server_unlisted || sync_state->conflict_resolution == 1)
+      task_cloud_sync_diff_begin(sync_state);
+   else if (task_cloud_sync_find_list(sync_state))
+   {
+      RARCH_LOG(CSPFX "No manifest on the server, looking for its files.\n");
+      task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_FIND_SERVER_FILES);
+   }
+   else
    {
       sync_state->failures = true;
       task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
-      return;
    }
-   sync_state->server_out_of_scope =
-      task_cloud_sync_count_out_of_scope(sync_state);
-   task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_DIFF);
-   RARCH_LOG(CSPFX "Created in-memory manifest of current disk state with %u files.\n", (unsigned)sync_state->current_manifest->size);
 }
 
 /**
@@ -1368,6 +1422,8 @@ typedef struct tcs_fetch
     * and where the driver writes it until then. */
    char                    *local;
    char                    *fetching;
+   /* Only to see what the server has; there is no local then */
+   bool                     find;
 } task_cloud_sync_fetch_state_t;
 
 /* A download is written here first and moved into place only once it
@@ -1561,7 +1617,13 @@ static void task_cloud_sync_fetched_run(task_cloud_sync_state_t *sync_state,
          free(h);
       }
       filestream_close(rec->file);
-      if (!hash[0])
+      if (rec->find)
+      {
+         task_cloud_sync_fetch_discard(rec);
+         if (!hash[0] || !cloud_manifest_append(sync_state->server_manifest, NULL, key, hash))
+            retro_atomic_store_release_int(&sync_state->find_failed, 1);
+      }
+      else if (!hash[0])
       {
          RARCH_WARN(CSPFX "Could not read the download of \"%s\" back.\n", key);
          task_cloud_sync_fetch_discard(rec);
@@ -1592,6 +1654,17 @@ static void task_cloud_sync_fetch_cb(void *user_data, const char *path, bool suc
        * in flight until then */
       task_cloud_sync_fetched_push(fetch_state, file);
       return;
+   }
+   else if (fetch_state->find)
+   {
+      if (!success)
+      {
+         RARCH_WARN(CSPFX "Could not tell whether the server has \"%s\".\n", path);
+         if (file)
+            filestream_close(file);
+         task_cloud_sync_fetch_discard(fetch_state);
+         retro_atomic_store_release_int(&sync_state->find_failed, 1);
+      }
    }
    else if (success)
    {
@@ -1694,6 +1767,7 @@ static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_stat
    }
    fetch_state->sync_state  = sync_state;
    fetch_state->server_file = server_file;
+   fetch_state->find        = false;
    fetch_state->local       = (char*)(fetch_state + 1);
    fetch_state->fetching    = fetch_state->local + cap;
    _len = fill_pathname_join_special(fetch_state->local, dir, path, cap);
@@ -1983,6 +2057,87 @@ static void task_cloud_sync_delete_server_file(task_cloud_sync_state_t *sync_sta
       /* we don't mark need_manifest_uploaded here, nothing has changed */
       sync_state->failures = true;
       task_cloud_sync_waiting_dec(sync_state);
+   }
+}
+
+/* Asks the server for the next file of the list. */
+static void task_cloud_sync_find_next(task_cloud_sync_state_t *sync_state)
+{
+   cloud_manifest_t              *find = sync_state->find;
+   struct cloud_file             *row  = &find->list[sync_state->find_idx];
+   struct cloud_file             *want = row;
+   task_cloud_sync_fetch_state_t *fetch_state;
+   char                           name[48];
+   size_t                         cap;
+
+   /* The same file from both lists */
+   for (; sync_state->find_idx < find->size
+         && !cloud_manifest_compare(&find->list[sync_state->find_idx], row);
+         sync_state->find_idx++)
+      if (find->list[sync_state->find_idx].hash)
+         want = &find->list[sync_state->find_idx];
+
+   if (task_cloud_sync_should_ignore_file(row->key))
+      return;
+   /* Known to be deleted */
+   if (!want->hash)
+   {
+      if (!cloud_manifest_append(sync_state->server_manifest, NULL, row->key, NULL))
+         retro_atomic_store_release_int(&sync_state->find_failed, 1);
+      return;
+   }
+
+   snprintf(name, sizeof(name), "cloudsync-%u" CS_FETCHING_SUFFIX,
+         (unsigned)sync_state->find_idx);
+   cap = strlen(sync_state->dir_core_assets) + strlen(name) + 2;
+   if (!(fetch_state = (task_cloud_sync_fetch_state_t*)malloc(sizeof(*fetch_state) + cap)))
+   {
+      retro_atomic_store_release_int(&sync_state->find_failed, 1);
+      return;
+   }
+   fetch_state->sync_state  = sync_state;
+   fetch_state->server_file = want;
+   fetch_state->local       = NULL;
+   fetch_state->fetching    = (char*)(fetch_state + 1);
+   fetch_state->find        = true;
+   fill_pathname_join_special(fetch_state->fetching, sync_state->dir_core_assets, name, cap);
+   if (cloud_sync_read(want->key, fetch_state->fetching, task_cloud_sync_fetch_cb, fetch_state))
+      task_cloud_sync_waiting_inc(sync_state);
+   else
+   {
+      retro_atomic_store_release_int(&sync_state->find_failed, 1);
+      free(fetch_state);
+   }
+}
+
+/* Makes the manifest the server does not have from the files it does,
+ * and goes on to the diff with it. One answer missing and nothing is
+ * synced: what was not seen could be replaced. */
+static void task_cloud_sync_find_server_files(task_cloud_sync_state_t *sync_state,
+      nbio_budget_t *b)
+{
+   while (     sync_state->find_idx < sync_state->find->size
+            && !retro_atomic_load_acquire_int(&sync_state->find_failed)
+            && task_cloud_sync_waiting_get(sync_state) <= 4
+            && task_nbio_slice_within_budget(b, 0, 0))
+      task_cloud_sync_find_next(sync_state);
+
+   if (task_cloud_sync_waiting_get(sync_state))
+      return;
+   if (retro_atomic_load_acquire_int(&sync_state->find_failed))
+   {
+      sync_state->failures    = true;
+      sync_state->fatal_error = "Cannot read the files on the server";
+      task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
+   }
+   else if (sync_state->find_idx >= sync_state->find->size)
+   {
+      cloud_manifest_sort(sync_state->server_manifest);
+      RARCH_LOG(CSPFX "The server has %u of %u files.\n",
+            (unsigned)sync_state->server_manifest->size,
+            (unsigned)sync_state->find->size);
+      sync_state->need_manifest_uploaded = true;
+      task_cloud_sync_diff_begin(sync_state);
    }
 }
 
@@ -2438,13 +2593,15 @@ static void task_cloud_sync_end_handler(void *user_data, const char *path, bool 
 static void task_cloud_sync_task_step(retro_task_t *task,
       task_cloud_sync_state_t *sync_state, nbio_budget_t *b)
 {
+   enum task_cloud_sync_phase phase = task_cloud_sync_phase_get(sync_state);
 
    /* We can transfer more than one file at a time.  Both loads are
     * acquire: completion callbacks may transition `phase` and drop
     * `waiting` concurrently with this poll, and everything they
     * published beforehand is visible once the loads observe it. */
    if (task_cloud_sync_waiting_get(sync_state) >
-         ((task_cloud_sync_phase_get(sync_state) == CLOUD_SYNC_PHASE_DIFF) ? 4 : 0))
+         ((     phase == CLOUD_SYNC_PHASE_DIFF
+             || phase == CLOUD_SYNC_PHASE_FIND_SERVER_FILES) ? 4 : 0))
    {
       /* Until a transfer is done; downloads left to hash keep it going */
       if (!sync_state->fetched)
@@ -2477,6 +2634,13 @@ static void task_cloud_sync_task_step(retro_task_t *task,
          break;
       case CLOUD_SYNC_PHASE_BUILD_CURRENT_MANIFEST:
          task_cloud_sync_build_current_manifest(sync_state, b);
+         break;
+      case CLOUD_SYNC_PHASE_FIND_SERVER_FILES:
+         task_cloud_sync_find_server_files(sync_state, b);
+         if (     task_cloud_sync_phase_get(sync_state) == CLOUD_SYNC_PHASE_FIND_SERVER_FILES
+               && sync_state->find_idx >= sync_state->find->size
+               && !sync_state->fetched)
+            task_queue_park(task, CS_PARK_USEC);
          break;
       case CLOUD_SYNC_PHASE_DIFF:
          {
@@ -2602,6 +2766,8 @@ static void task_cloud_sync_cleanup(retro_task_t *task)
       cloud_manifest_free(sync_state->updated_local_manifest);
    if (sync_state->unread)
       cloud_manifest_free(sync_state->unread);
+   if (sync_state->find)
+      cloud_manifest_free(sync_state->find);
    free(sync_state->dirlist);
    task_cloud_sync_walk_free(sync_state);
    if (sync_state->hash_cur.file)
@@ -2709,6 +2875,7 @@ static bool task_push_cloud_sync_with_mode(int conflict_resolution,
     * (illegal formally under C11 stdatomic, and a class type on the
     * C++11 backend) - initialize it explicitly. */
    retro_atomic_int_init(&sync_state->waiting, 0);
+   retro_atomic_int_init(&sync_state->find_failed, 0);
    retro_atomic_int_init(&sync_state->phase, (int)CLOUD_SYNC_PHASE_BEGIN);
 
    task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_BEGIN);

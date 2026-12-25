@@ -13,6 +13,12 @@
 #define ICLOUD_CONTAINER_NAME @"iCloud.com.libretro.dist.RetroArch"
 #define DOCUMENTS_BASE_FOLDER @"Documents"
 
+/* How long a device that has no server manifest waits to hear of one.
+ * A test can set its own. */
+#ifndef ICLOUD_DRIVE_LISTING_WAIT_SEC
+#define ICLOUD_DRIVE_LISTING_WAIT_SEC 20
+#endif
+
 /* Cloud sync counts its outstanding requests and waits for each one
  * to report, so every request below calls @cb exactly once, on every
  * path.  Without a container nothing could be checked, so that is a
@@ -53,6 +59,47 @@ static NSURL *icloud_drive_on_disk(NSURL *url)
       return url;
    placeholder = icloud_drive_placeholder(url);
    return [fm fileExistsAtPath:[placeholder path]] ? placeholder : nil;
+}
+
+/* A device new to the container hears of what is in it bit by bit, and
+ * nothing says when that is all. Searches for @url's file until it turns
+ * up or the wait is over: only the server manifest is worth that, which
+ * every container but an unused one has. The search runs on the main
+ * queue, which it needs, and the wait on the caller's. */
+static bool icloud_drive_wait_listed(NSURL *url)
+{
+   __block NSMetadataQuery *query = nil;
+   __block id gathered            = nil;
+   __block id updated             = nil;
+   NSString *name                 = [url lastPathComponent];
+   NSNotificationCenter *nc       = [NSNotificationCenter defaultCenter];
+   dispatch_semaphore_t found     = dispatch_semaphore_create(0);
+   void (^look)(NSNotification *) = ^(NSNotification *note) {
+      if ([(NSMetadataQuery *)[note object] resultCount])
+         dispatch_semaphore_signal(found);
+   };
+
+   dispatch_async(dispatch_get_main_queue(), ^{
+      query = [[NSMetadataQuery alloc] init];
+      [query setSearchScopes:[NSArray arrayWithObject:NSMetadataQueryUbiquitousDocumentsScope]];
+      [query setPredicate:[NSPredicate predicateWithFormat:@"%K == %@", NSMetadataItemFSNameKey, name]];
+      gathered = [nc addObserverForName:NSMetadataQueryDidFinishGatheringNotification
+                                 object:query queue:nil usingBlock:look];
+      updated  = [nc addObserverForName:NSMetadataQueryDidUpdateNotification
+                                 object:query queue:nil usingBlock:look];
+      [query startQuery];
+   });
+   dispatch_semaphore_wait(found, dispatch_time(DISPATCH_TIME_NOW,
+            (int64_t)ICLOUD_DRIVE_LISTING_WAIT_SEC * NSEC_PER_SEC));
+   dispatch_async(dispatch_get_main_queue(), ^{
+      [query stopQuery];
+      if (gathered)
+         [nc removeObserver:gathered];
+      if (updated)
+         [nc removeObserver:updated];
+      query = nil;
+   });
+   return icloud_drive_on_disk(url) != nil;
 }
 
 /* Runs @use on @url's file with its contents on this device: a
@@ -153,7 +200,9 @@ static bool icloud_drive_read(const char *p, const char *f, cloud_sync_complete_
 
       if (!url)
          RARCH_DBG("[iCloudDrive] iCloud is not available for %s\n", path);
-      else if (!icloud_drive_on_disk(url))
+      else if (!icloud_drive_on_disk(url)
+            && (   strcmp(path, CLOUD_SYNC_SERVER_MANIFEST) != 0
+                || !icloud_drive_wait_listed(url)))
       {
          RARCH_DBG("[iCloudDrive] File %s is not present\n", path);
          ok = true;
