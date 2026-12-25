@@ -15,7 +15,15 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <retro_endianness.h>
 #include "../../../audio/drivers/asio_convert.h"
+
+/* 16 bits as an int16_t of the host's holds them */
+#ifdef MSB_FIRST
+#define ASIO_INT16_HOST ASIOSTInt16MSB
+#else
+#define ASIO_INT16_HOST ASIOSTInt16LSB
+#endif
 
 static unsigned failures = 0;
 
@@ -168,7 +176,7 @@ int main(void)
       int16_t l[128], r[128];
       int i;
       for (i = 0; i < 100; i++) { src[i * 2] = 0.5f; src[i * 2 + 1] = -0.5f; }
-      { void *bufs_[2]; bufs_[0] = l; bufs_[1] = r; asio_convert_frames(ASIOSTInt16LSB, src, 100, 128, 2, bufs_, false); }
+      { void *bufs_[2]; bufs_[0] = l; bufs_[1] = r; asio_convert_frames(ASIO_INT16_HOST, src, 100, 128, 2, bufs_, false); }
       CHECK(l[0] == 16384 && r[0] == -16384, "run-out: frames before the ramp were changed");
       CHECK(l[100 - ASIO_FADE_FRAMES - 1] == 16384, "run-out: frame before the ramp was changed");
       CHECK(l[99] == 0 && r[99] == 0, "run-out: the last supplied frame is not zero (%d)", l[99]);
@@ -186,7 +194,7 @@ int main(void)
       int16_t l[64], r[64];
       int i;
       for (i = 0; i < 64; i++) { src[i * 2] = 0.5f; src[i * 2 + 1] = -0.5f; }
-      { void *bufs_[2]; bufs_[0] = l; bufs_[1] = r; asio_convert_frames(ASIOSTInt16LSB, src, 64, 64, 2, bufs_, true); }
+      { void *bufs_[2]; bufs_[0] = l; bufs_[1] = r; asio_convert_frames(ASIO_INT16_HOST, src, 64, 64, 2, bufs_, true); }
       CHECK(l[0] < 1000 && l[0] > 0, "fade-in: the first frame is not near zero (%d)", l[0]);
       CHECK(l[ASIO_FADE_FRAMES - 1] == 16384, "fade-in: the last ramp frame is not full (%d)",
             l[ASIO_FADE_FRAMES - 1]);
@@ -199,7 +207,7 @@ int main(void)
       int16_t l[64], r[64];
       int i;
       for (i = 0; i < 64; i++) { src[i * 2] = 0.5f; src[i * 2 + 1] = -0.5f; }
-      { void *bufs_[2]; bufs_[0] = l; bufs_[1] = r; asio_convert_frames(ASIOSTInt16LSB, src, 64, 64, 2, bufs_, false); }
+      { void *bufs_[2]; bufs_[0] = l; bufs_[1] = r; asio_convert_frames(ASIO_INT16_HOST, src, 64, 64, 2, bufs_, false); }
       CHECK(l[0] == 16384 && l[63] == 16384, "full period: a fade was applied (%d, %d)", l[0], l[63]);
    }
 
@@ -232,7 +240,7 @@ int main(void)
          for (c = 0; c < 6; c++)
             src[i * 6 + c] = (float)(c + 1) * 0.1f;
       for (c = 0; c < 6; c++) bufs[c] = out[c];
-      asio_convert_frames(ASIOSTInt16LSB, src, 40, 64, 6, bufs, false);
+      asio_convert_frames(ASIO_INT16_HOST, src, 40, 64, 6, bufs, false);
       for (c = 0; c < 6; c++)
       {
          if (out[c][0] != (int16_t)asio_float_to_int((float)(c + 1) * 0.1f, 16)) bad++;

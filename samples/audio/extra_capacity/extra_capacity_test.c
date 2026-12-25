@@ -2534,9 +2534,11 @@ static void check_wide_front_clamp(void)
       0xff800000, 0x80000000, 0, 0x3f800001, 0xbf800001};
    static const float gains[] = {1.0f, 0.375f, 2.0f, 0.0f};
    float wide[17 * 11], expected[34], actual[35];
-   bool saved = audio_clamp_simd_enabled;
    unsigned ch, g, n, i;
+#ifdef AUDIO_CLAMP_FEATURE
+   bool saved = audio_clamp_simd_enabled;
    audio_clamp_simd_enabled = audio_upmix_simd_enabled;
+#endif
    for (i = 0; i < ARRAY_SIZE(wide); i++)
       wide[i] = ((int)i - 77) / 61.0f;
    for (ch = 3; ch <= 11; ch++)
@@ -2555,7 +2557,9 @@ static void check_wide_front_clamp(void)
             CHECK(actual[n * 2] == 9.0f);
          }
    }
+#ifdef AUDIO_CLAMP_FEATURE
    audio_clamp_simd_enabled = saved;
+#endif
 }
 
 static void check_float_front_view(void)

@@ -51,6 +51,7 @@
 #include <unistd.h>
 #include <sys/syscall.h>
 #include <linux/futex.h>
+#include <rthreads/retro_futex_time.h>
 #elif defined(RETRO_SEC_WIN32)
 #include <windows.h>
 #endif
@@ -115,7 +116,7 @@ void retro_shared_eventcount_notify(retro_shared_eventcount_handle_t *handle)
       return;
 #if defined(RETRO_SEC_LINUX)
    (void)waiters;
-   syscall(SYS_futex, (void*)&shared->epoch, FUTEX_WAKE,
+   syscall(RETRO_FUTEX_NR, (void*)&shared->epoch, FUTEX_WAKE,
          INT_MAX, NULL, NULL, 0);
 #else
    /* A permit per thread in a window.  One that then finds the epoch
@@ -158,7 +159,7 @@ void retro_shared_eventcount_commit_wait(
    /* The kernel sleeps only while the word still holds @key; a wake,
     * a signal or a spurious return all come back here */
    while (retro_atomic_load_acquire_int(&shared->epoch) == key)
-      syscall(SYS_futex, (void*)&shared->epoch, FUTEX_WAIT,
+      syscall(RETRO_FUTEX_NR, (void*)&shared->epoch, FUTEX_WAIT,
             key, NULL, NULL, 0);
 #else
    if (retro_atomic_load_acquire_int(&shared->epoch) == key)
@@ -186,13 +187,14 @@ bool retro_shared_eventcount_commit_wait_timeout(
       while (retro_atomic_load_acquire_int(&shared->epoch) == key)
       {
          struct timespec wait;
+         retro_futex_time_t ft;
          int64_t left = retro_sec_left(&deadline);
          if (left <= 0)
             break;
          wait.tv_sec  = (time_t)(left / 1000000000);
          wait.tv_nsec = (long)(left % 1000000000);
-         syscall(SYS_futex, (void*)&shared->epoch, FUTEX_WAIT,
-               key, &wait, NULL, 0);
+         syscall(RETRO_FUTEX_NR, (void*)&shared->epoch, FUTEX_WAIT,
+               key, RETRO_FUTEX_TIME(&ft, &wait), NULL, 0);
       }
    }
 #else

@@ -484,6 +484,7 @@ typedef sys_lwcond_attribute_t rthreads_ps3_lwcond_attr_t;
 #if defined(__linux__) && !defined(USE_WIN32_THREADS)
 #include <sys/syscall.h>
 #include <errno.h>
+#include <rthreads/retro_futex_time.h>
 #define RTHREADS_FUTEX_SCOND 1
 #define RTHREADS_FUTEX_WAIT_BITSET_PRIVATE  (9 | 128)
 #define RTHREADS_FUTEX_WAKE_PRIVATE         (1 | 128)
@@ -3616,7 +3617,7 @@ void scond_wait(scond_t *cond, slock_t *lock)
    int seq = retro_atomic_load_acquire_int(&cond->seq);
    retro_atomic_fetch_add_int(&cond->waiters, 1);
    slock_unlock(lock);
-   syscall(__NR_futex, &cond->seq, RTHREADS_FUTEX_WAIT_BITSET_PRIVATE,
+   syscall(RETRO_FUTEX_NR, &cond->seq, RTHREADS_FUTEX_WAIT_BITSET_PRIVATE,
          seq, NULL, NULL, RTHREADS_FUTEX_MATCH_ANY);
    retro_atomic_fetch_add_int(&cond->waiters, -1);
    slock_lock(lock);
@@ -3708,7 +3709,7 @@ int scond_broadcast(scond_t *cond)
    if (retro_atomic_load_acquire_int(&cond->waiters) > 0)
    {
       retro_atomic_fetch_add_int(&cond->seq, 1);
-      syscall(__NR_futex, &cond->seq, RTHREADS_FUTEX_WAKE_PRIVATE,
+      syscall(RETRO_FUTEX_NR, &cond->seq, RTHREADS_FUTEX_WAKE_PRIVATE,
             0x7fffffff, NULL, NULL, 0);
    }
    return 0;
@@ -3802,7 +3803,7 @@ void scond_signal(scond_t *cond)
    if (retro_atomic_load_acquire_int(&cond->waiters) > 0)
    {
       retro_atomic_fetch_add_int(&cond->seq, 1);
-      syscall(__NR_futex, &cond->seq, RTHREADS_FUTEX_WAKE_PRIVATE,
+      syscall(RETRO_FUTEX_NR, &cond->seq, RTHREADS_FUTEX_WAKE_PRIVATE,
             1, NULL, NULL, 0);
    }
 #else
@@ -4002,6 +4003,7 @@ bool scond_wait_timeout(scond_t *cond, slock_t *lock, int64_t timeout_us)
    /* FUTEX_WAIT_BITSET takes an absolute CLOCK_MONOTONIC deadline, so
     * a spurious wake never shortens or stretches the wait. */
    struct timespec dl;
+   retro_futex_time_t ft;
    int seq, rc;
    if (timeout_us <= 0)
       return false;
@@ -4016,8 +4018,9 @@ bool scond_wait_timeout(scond_t *cond, slock_t *lock, int64_t timeout_us)
    seq = retro_atomic_load_acquire_int(&cond->seq);
    retro_atomic_fetch_add_int(&cond->waiters, 1);
    slock_unlock(lock);
-   rc = (int)syscall(__NR_futex, &cond->seq,
-         RTHREADS_FUTEX_WAIT_BITSET_PRIVATE, seq, &dl, NULL,
+   rc = (int)syscall(RETRO_FUTEX_NR, &cond->seq,
+         RTHREADS_FUTEX_WAIT_BITSET_PRIVATE, seq,
+         RETRO_FUTEX_TIME(&ft, &dl), NULL,
          RTHREADS_FUTEX_MATCH_ANY);
    retro_atomic_fetch_add_int(&cond->waiters, -1);
    slock_lock(lock);

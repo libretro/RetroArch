@@ -113,6 +113,7 @@
 #include <sys/system_properties.h>
 #endif
 #include <sys/syscall.h>
+#include <rthreads/retro_futex_time.h>
 #include <dirent.h>
 #include <fcntl.h>
 #endif
@@ -511,7 +512,7 @@ static void pb_pageflip(void)
  * barrier holds the CPU a runnable target needs to run its handler, and
  * with more threads than CPUs every acknowledgement then costs a
  * scheduler quantum. ABI values, the same from 2.6.22 on. */
-#if defined(__NR_futex)
+#if defined(RETRO_FUTEX_NR)
 #define PB_FUTEX_WAIT_PRIVATE 128
 #define PB_FUTEX_WAKE_PRIVATE 129
 #endif
@@ -581,7 +582,7 @@ static void pb_ack_handler(int sig, siginfo_t *si, void *uc)
          retro_atomic_int_t *acks = slot->acks;
          retro_atomic_fetch_add_int(acks, 1);
 #if defined(PB_FUTEX_WAKE_PRIVATE)
-         syscall(__NR_futex, (void*)acks, PB_FUTEX_WAKE_PRIVATE, 1,
+         syscall(RETRO_FUTEX_NR, (void*)acks, PB_FUTEX_WAKE_PRIVATE, 1,
                NULL, NULL, 0);
 #endif
       }
@@ -872,11 +873,12 @@ static void pb_ack_wait(const int *idx, const int *gen, int n,
 #if defined(PB_FUTEX_WAIT_PRIVATE)
       {
          struct timespec ts;
+         retro_futex_time_t ft;
          ts.tv_sec  = 0;
          ts.tv_nsec = wait_ns;
          /* Returns at once if an acknowledgement landed since the load. */
-         if (syscall(__NR_futex, (void*)acks, PB_FUTEX_WAIT_PRIVATE, got,
-                  &ts, NULL, 0) == 0 || errno != ETIMEDOUT)
+         if (syscall(RETRO_FUTEX_NR, (void*)acks, PB_FUTEX_WAIT_PRIVATE, got,
+                  RETRO_FUTEX_TIME(&ft, &ts), NULL, 0) == 0 || errno != ETIMEDOUT)
             continue;
          if (wait_ns < PB_ACK_RECHECK_MAX_NS)
             wait_ns *= 2;

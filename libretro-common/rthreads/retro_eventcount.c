@@ -173,6 +173,7 @@ typedef char retro_eventcount_epoch_is_a_word_
 #include <limits.h>
 #include <sys/syscall.h>
 #include <linux/futex.h>
+#include <rthreads/retro_futex_time.h>
 
 /* Older kernel headers predate the _PRIVATE flags; the syscall has
  * carried them since 2.6.22 and the numbers are ABI. */
@@ -1655,7 +1656,7 @@ void retro_eventcount_notify(retro_eventcount_t *ec)
 #endif
 
 #if defined(RETRO_EC_ADDR_LINUX)
-   syscall(SYS_futex, (void*)&ec->epoch, FUTEX_WAKE_PRIVATE,
+   syscall(RETRO_FUTEX_NR, (void*)&ec->epoch, FUTEX_WAKE_PRIVATE,
          INT_MAX, NULL, NULL, 0);
 #else
 #if defined(RETRO_EC_ADDR_SWITCH)
@@ -1884,7 +1885,7 @@ void retro_eventcount_commit_wait(retro_eventcount_t *ec, int key)
 #if defined(RETRO_EC_ADDR_LINUX)
    int expect = key;
    if (!ec_linux_spun(ec, key, NULL, 0))
-      syscall(SYS_futex, (void*)&ec->epoch, FUTEX_WAIT_PRIVATE,
+      syscall(RETRO_FUTEX_NR, (void*)&ec->epoch, FUTEX_WAIT_PRIVATE,
             expect, NULL, NULL, 0);
    retro_atomic_fetch_sub_int(&ec->waiters, 1);
 #else
@@ -1992,8 +1993,9 @@ static bool ec_commit_wait_timeout(retro_eventcount_t *ec,
             signalled = retro_atomic_load_acquire_int(&ec->epoch) != key;
          else if (remaining > 0)
          {
-            if (syscall(SYS_futex, (void*)&ec->epoch, FUTEX_WAIT_PRIVATE,
-                     expect, &ts, NULL, 0) != 0 && errno == ETIMEDOUT)
+            retro_futex_time_t ft;
+            if (syscall(RETRO_FUTEX_NR, (void*)&ec->epoch, FUTEX_WAIT_PRIVATE,
+                     expect, RETRO_FUTEX_TIME(&ft, &ts), NULL, 0) != 0 && errno == ETIMEDOUT)
                signalled = false;
          }
       }
@@ -2071,7 +2073,7 @@ bool retro_eventcount_commit_wait_until(retro_eventcount_t *ec,
       int key, int64_t deadline_us, int64_t remaining_us)
 {
 #if defined(RETRO_EC_ADDR_LINUX) && defined(FUTEX_WAIT_BITSET_PRIVATE) && LONG_MAX > 2147483647L
-   /* Native 64-bit timespec matches SYS_futex here. Preserve the
+   /* Native 64-bit timespec matches __NR_futex here. Preserve the
     * relative backend on systems with a different kernel time ABI. */
    if (remaining_us > 0 && deadline_us > 0)
    {
@@ -2084,7 +2086,7 @@ bool retro_eventcount_commit_wait_until(retro_eventcount_t *ec,
       }
       ts.tv_sec  = (time_t)(deadline_us / 1000000);
       ts.tv_nsec = (long)((deadline_us % 1000000) * 1000);
-      rc = syscall(SYS_futex, (void*)&ec->epoch, FUTEX_WAIT_BITSET_PRIVATE,
+      rc = syscall(RETRO_FUTEX_NR, (void*)&ec->epoch, FUTEX_WAIT_BITSET_PRIVATE,
             key, &ts, NULL, FUTEX_BITSET_MATCH_ANY);
       if (rc == 0 || (errno != ENOSYS && errno != EPERM))
       {

@@ -43,23 +43,25 @@
 #include <sys/syscall.h>
 #include <linux/futex.h>
 #include <time.h>
+#include <rthreads/retro_futex_time.h>
 
 #include "hostnx/switch.h"
 
 Result svcWaitForAddress(void *address, u32 arb_type, s64 value, s64 timeout)
 {
    struct timespec ts;
-   struct timespec *tp = NULL;
+   retro_futex_time_t ft;
+   const retro_futex_time_t *tp = NULL;
    (void)arb_type;   /* only WaitIfEqual is asked for */
    if (timeout >= 0)
    {
       ts.tv_sec  = (time_t)(timeout / 1000000000);
       ts.tv_nsec = (long)(timeout % 1000000000);
-      tp = &ts;
+      tp = RETRO_FUTEX_TIME(&ft, &ts);
    }
    for (;;)
    {
-      if (syscall(SYS_futex, address, FUTEX_WAIT_PRIVATE,
+      if (syscall(RETRO_FUTEX_NR, address, FUTEX_WAIT_PRIVATE,
                (int)value, tp, NULL, 0) == 0)
          return 0;
       if (errno == EAGAIN)
@@ -73,7 +75,7 @@ Result svcWaitForAddress(void *address, u32 arb_type, s64 value, s64 timeout)
 Result svcSignalToAddress(void *address, u32 signal_type, s32 value, s32 count)
 {
    (void)signal_type; (void)value;
-   syscall(SYS_futex, address, FUTEX_WAKE_PRIVATE,
+   syscall(RETRO_FUTEX_NR, address, FUTEX_WAKE_PRIVATE,
          count < 0 ? INT_MAX : count, NULL, NULL, 0);
    return 0;
 }

@@ -33,6 +33,7 @@
 #include <sys/syscall.h>
 #include <linux/futex.h>
 #include <time.h>
+#include <rthreads/retro_futex_time.h>
 
 #include "hostgekko/gekko/thread.h"
 
@@ -41,16 +42,18 @@ uint32_t gk_tb_hz = 60750000u;
 int gk_futex_wait(volatile uint32_t *addr, uint32_t expected,
       uint64_t timeout)
 {
-   struct timespec ts, *tp = NULL;
+   struct timespec ts;
+   retro_futex_time_t ft;
+   const retro_futex_time_t *tp = NULL;
    if (timeout != GK_WAIT_FOREVER)
    {
       uint64_t ns = timeout / gk_tb_hz * 1000000000u
          + timeout % gk_tb_hz * 1000000000u / gk_tb_hz;
       ts.tv_sec  = (time_t)(ns / 1000000000u);
       ts.tv_nsec = (long)(ns % 1000000000u);
-      tp         = &ts;
+      tp         = RETRO_FUTEX_TIME(&ft, &ts);
    }
-   if (syscall(SYS_futex, (void*)addr, FUTEX_WAIT_PRIVATE, expected, tp,
+   if (syscall(RETRO_FUTEX_NR, (void*)addr, FUTEX_WAIT_PRIVATE, expected, tp,
             NULL, 0) == 0)
       return GK_OK;
    if (errno == ETIMEDOUT)
@@ -63,6 +66,6 @@ int gk_futex_wake(volatile uint32_t *addr, int count)
 {
    if (getenv("HOSTGEKKO_LOSE_WAKES"))
       return 0;
-   return (int)syscall(SYS_futex, (void*)addr, FUTEX_WAKE_PRIVATE,
+   return (int)syscall(RETRO_FUTEX_NR, (void*)addr, FUTEX_WAKE_PRIVATE,
          count, NULL, NULL, 0);
 }

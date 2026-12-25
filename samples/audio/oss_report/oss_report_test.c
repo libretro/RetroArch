@@ -27,14 +27,26 @@
  * remainder dropped was a click - static, at its rate of writes.
  *
  * The driver is this translation unit; a closed descriptor makes the
- * real ioctl fail, and ioctl, select, write and close are wrapped
- * (--wrap) so one descriptor is the modelled device. */
+ * real ioctl fail. ioctl and select are the driver's by name, and
+ * write and close are wrapped (--wrap), so one descriptor is the
+ * modelled device. A C library with a 64-bit time_t on a 32-bit system
+ * links the first two under other names, which --wrap would miss. */
 
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/select.h>
+#include <sys/time.h>
 
+static int dev_ioctl(int fd, unsigned long req, ...);
+static int dev_select(int n, fd_set *r, fd_set *w, fd_set *e,
+      struct timeval *tv);
+#define ioctl  dev_ioctl
+#define select dev_select
 #include "../../../audio/drivers/oss.c"
+#undef ioctl
+#undef select
 
 static unsigned failures  = 0;
 static unsigned log_lines = 0;
@@ -74,9 +86,6 @@ static uint8_t  dev_played[1 << 16];
 static size_t   dev_played_bytes;
 static unsigned dev_cut_nodes;
 
-int __real_ioctl(int fd, unsigned long req, ...);
-int __real_select(int n, fd_set *r, fd_set *w, fd_set *e,
-      struct timeval *tv);
 ssize_t __real_write(int fd, const void *buf, size_t len);
 int __real_close(int fd);
 
@@ -88,7 +97,7 @@ int __wrap_close(int fd)
    return 0;
 }
 
-int __wrap_ioctl(int fd, unsigned long req, ...)
+static int dev_ioctl(int fd, unsigned long req, ...)
 {
    va_list ap;
    void *arg;
@@ -96,7 +105,7 @@ int __wrap_ioctl(int fd, unsigned long req, ...)
    arg = va_arg(ap, void*);
    va_end(ap);
    if (fd != DEV_FD)
-      return __real_ioctl(fd, req, arg);
+      return ioctl(fd, req, arg);
    if (req == SNDCTL_DSP_GETOSPACE)
    {
       audio_buf_info *info = (audio_buf_info*)arg;
@@ -109,11 +118,11 @@ int __wrap_ioctl(int fd, unsigned long req, ...)
    return -1;
 }
 
-int __wrap_select(int n, fd_set *r, fd_set *w, fd_set *e,
+static int dev_select(int n, fd_set *r, fd_set *w, fd_set *e,
       struct timeval *tv)
 {
    if (!w || !FD_ISSET(DEV_FD, w))
-      return __real_select(n, r, w, e, tv);
+      return select(n, r, w, e, tv);
    dev_selects++;
    if (dev_select_blind)
       return 1;

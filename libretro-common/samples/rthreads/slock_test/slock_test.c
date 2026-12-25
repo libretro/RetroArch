@@ -16,6 +16,9 @@
  * lost wake hangs, which the runner's timeout turns into a failure. */
 #include <stdio.h>
 #include <stdlib.h>
+#if defined(__linux__)
+#include <time.h>
+#endif
 
 #include <boolean.h>
 #include <retro_atomic.h>
@@ -154,6 +157,33 @@ static bool timeout(void)
    return t && !signalled && held_flag;
 }
 
+#if defined(__linux__)
+/* A bounded wait nobody ends lasts as long as asked. Build with
+ * CC="gcc -m32 -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64" for a struct
+ * timespec that is not the kernel's. */
+static bool bound(void)
+{
+   int i;
+   long shortest = 1000000;
+   for (i = 0; i < 4; i++)
+   {
+      struct timespec a, b;
+      long us;
+      slock_lock(lock);
+      clock_gettime(CLOCK_MONOTONIC, &a);
+      scond_wait_timeout(cond, lock, 40000);
+      clock_gettime(CLOCK_MONOTONIC, &b);
+      slock_unlock(lock);
+      us = (long)(b.tv_sec - a.tv_sec) * 1000000L
+         + (long)(b.tv_nsec - a.tv_nsec) / 1000;
+      if (us < shortest)
+         shortest = us;
+   }
+   printf("bound: a 40000 us wait took %ld us at least\n", shortest);
+   return shortest >= 39000;
+}
+#endif
+
 int main(void)
 {
    bool ok;
@@ -168,6 +198,9 @@ int main(void)
    ok = try_lock()  && ok;
    ok = handoff()   && ok;
    ok = timeout()   && ok;
+#if defined(__linux__)
+   ok = bound()     && ok;
+#endif
    scond_free(cond);
    slock_free(lock);
    puts(ok ? "PASS: slock" : "FAIL");

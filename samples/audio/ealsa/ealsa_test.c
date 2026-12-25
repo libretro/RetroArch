@@ -170,7 +170,8 @@ int main(void)
    ealsa_mock_reset(&c);
    config_get_ptr()->uints.audio_format_negotiation = AUDIO_FORMAT_NEGOTIATION_INT16;
    h = drv->init("0,0", 48000, 64, &new_rate);
-   CHECK(h && !drv->use_float(h) && ealsa_mock_format() == EALSA_FMT_S16_LE,
+   CHECK(h && !drv->use_float(h) && ealsa_mock_format() ==
+         (is_little_endian() ? EALSA_FMT_S16_LE : EALSA_FMT_S16_BE),
          "explicit Int16 request did not open an S16 PCM");
    if (h)
       drv->free(h);

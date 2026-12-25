@@ -26,8 +26,14 @@ __attribute__((constructor)) static void hidden_sem_init(void)
       abort();
    real_wait      = (int (*)(sem_t*))dlsym(libc, "sem_wait");
    real_post      = (int (*)(sem_t*))dlsym(libc, "sem_post");
-   real_timedwait = (int (*)(sem_t*, const struct timespec*))
-      dlsym(libc, "sem_timedwait");
+   /* Where a 32-bit system's time_t is 64-bit, the plain name is the
+    * call for the other one */
+   if (sizeof(time_t) > sizeof(long))
+      real_timedwait = (int (*)(sem_t*, const struct timespec*))
+         dlsym(libc, "__sem_timedwait64");
+   if (!real_timedwait)
+      real_timedwait = (int (*)(sem_t*, const struct timespec*))
+         dlsym(libc, "sem_timedwait");
    if (!real_wait || !real_post || !real_timedwait)
       abort();
 }

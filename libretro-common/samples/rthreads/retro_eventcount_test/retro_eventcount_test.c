@@ -464,6 +464,9 @@ static int lane_broadcast_stress(void)
 #define TIMED_RACE_ROUNDS   100
 #define TIMED_RACE_BOUND_US 50
 
+/* A hold is the number of its burst, 0 for none, and the notifier
+ * answers with that number: it may sleep through a whole burst and find
+ * the next hold where it left the last one. */
 static retro_atomic_int_t timed_stop;
 static retro_atomic_int_t timed_hold;
 static retro_atomic_int_t timed_held;
@@ -481,10 +484,11 @@ static void timed_notifier(void *unused)
    (void)unused;
    while (!retro_atomic_load_acquire_int(&timed_stop))
    {
-      if (retro_atomic_load_acquire_int(&timed_hold))
+      int hold = retro_atomic_load_acquire_int(&timed_hold);
+      if (hold)
       {
-         retro_atomic_store_release_int(&timed_held, 1);
-         while (retro_atomic_load_acquire_int(&timed_hold))
+         retro_atomic_store_release_int(&timed_held, hold);
+         while (retro_atomic_load_acquire_int(&timed_hold) == hold)
             retro_cpu_relax();
          continue;
       }
@@ -528,9 +532,8 @@ static int lane_timed_race(void)
       }
 
       /* Hold the notifier, then a wait with nothing to wake it */
-      retro_atomic_store_release_int(&timed_held, 0);
-      retro_atomic_store_release_int(&timed_hold, 1);
-      while (!retro_atomic_load_acquire_int(&timed_held))
+      retro_atomic_store_release_int(&timed_hold, b + 1);
+      while (retro_atomic_load_acquire_int(&timed_held) != b + 1)
          retro_cpu_relax();
 
       key = retro_eventcount_prepare_wait(&ec);
@@ -753,6 +756,35 @@ static int lane_poll(void)
    return 0;
 }
 
+/* A bounded wait nobody ends takes its time: half of it at least, as a
+ * coarse timer may end it a tick early. Build with
+ * CC="gcc -m32 -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64" for a struct
+ * timespec that is not the kernel's. */
+static int lane_bound(void)
+{
+   int i, rc = 0;
+   if (!retro_eventcount_init(&ec)) return 1;
+   for (i = 0; i < 4; i++)
+   {
+      retro_time_t began = cpu_features_get_time_usec(), took;
+      int  key           = retro_eventcount_prepare_wait(&ec);
+      bool woken         = i & 1
+            ? retro_eventcount_commit_wait_deadline(&ec, key, 40000)
+            : retro_eventcount_commit_wait_timeout(&ec, key, 40000);
+      took = cpu_features_get_time_usec() - began;
+      if (woken || took < 20000)
+      {
+         fprintf(stderr, "FAIL: bound: a 40000 us wait %s after %ld us\n",
+               woken ? "was woken" : "expired", (long)took);
+         rc = 1;
+      }
+   }
+   retro_eventcount_free(&ec);
+   if (!rc)
+      puts("  bound      waits nobody ends last as long as asked");
+   return rc;
+}
+
 int main(void)
 {
    sthread_t *wd;
@@ -769,6 +801,7 @@ int main(void)
    do { rc |= f(); retro_atomic_fetch_add_int(&watchdog_lane, 1); } while (0)
    EC_LANE(lane_handoff);
    EC_LANE(lane_poll);
+   EC_LANE(lane_bound);
    EC_LANE(lane_wakeup);
    EC_LANE(lane_broadcast);
    EC_LANE(lane_broadcast_stress);

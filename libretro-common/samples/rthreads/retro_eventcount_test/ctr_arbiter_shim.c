@@ -33,18 +33,21 @@
 #include <sys/syscall.h>
 #include <linux/futex.h>
 #include <time.h>
+#include <rthreads/retro_futex_time.h>
 
 #include "hostctr/3ds/synchronization.h"
 #include "hostctr/3ds/result.h"
 
 static Result ctr_wait(s32 *addr, s32 value, const struct timespec *tp)
 {
+   retro_futex_time_t ft;
    for (;;)
    {
       s32 v = __atomic_load_n(addr, __ATOMIC_ACQUIRE);
       if (!(v < value))
          return 0;
-      if (syscall(SYS_futex, addr, FUTEX_WAIT_PRIVATE, v, tp, NULL, 0) == 0)
+      if (syscall(RETRO_FUTEX_NR, addr, FUTEX_WAIT_PRIVATE, v,
+               tp ? RETRO_FUTEX_TIME(&ft, tp) : NULL, NULL, 0) == 0)
          return 0;
       if (errno == ETIMEDOUT)
          return (Result)RD_TIMEOUT;
@@ -56,7 +59,7 @@ Result syncArbitrateAddress(s32 *addr, ArbitrationType type, s32 value)
 {
    if (type == ARBITRATION_SIGNAL)
    {
-      syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE,
+      syscall(RETRO_FUTEX_NR, addr, FUTEX_WAKE_PRIVATE,
             value < 0 ? INT_MAX : value, NULL, NULL, 0);
       return 0;
    }

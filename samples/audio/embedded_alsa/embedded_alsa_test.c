@@ -35,6 +35,9 @@ static unsigned failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("      FAIL: "); printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
 
 /* --- the device ------------------------------------------------- */
+/* of the host's byte order */
+#define DEV_FMT_S16   (is_little_endian() ? EALSA_FMT_S16_LE   : EALSA_FMT_S16_BE)
+#define DEV_FMT_FLOAT (is_little_endian() ? EALSA_FMT_FLOAT_LE : EALSA_FMT_FLOAT_BE)
 static struct {
    int      open;
    unsigned min_rate, max_rate, max_channels;
@@ -103,8 +106,8 @@ static int mock_refine(struct ealsa_hw_params *p)
 
    if (!mask_has(acc, EALSA_ACCESS_RW_INTERLEAVED))
       return -1;
-   if (!mask_has(fmt, EALSA_FMT_S16_LE)
-         && !(dev.takes_float && mask_has(fmt, EALSA_FMT_FLOAT_LE)))
+   if (!mask_has(fmt, DEV_FMT_S16)
+         && !(dev.takes_float && mask_has(fmt, DEV_FMT_FLOAT)))
       return -1;
    iv_set(rate, dev.min_rate, dev.max_rate);
    iv_set(ch,   1,            dev.max_channels);
@@ -134,8 +137,8 @@ static int mock_ioctl(int fd, unsigned long req, void *arg)
          dev.channels = p->intervals[EALSA_P_CHANNELS - EALSA_P_FIRST_INTERVAL].min;
          dev.period   = p->intervals[EALSA_P_PERIOD_SIZE - EALSA_P_FIRST_INTERVAL].min;
          dev.periods  = p->intervals[EALSA_P_PERIODS - EALSA_P_FIRST_INTERVAL].min;
-         dev.format   = mask_has(&p->masks[EALSA_P_FORMAT - EALSA_P_FIRST_MASK], EALSA_FMT_FLOAT_LE)
-                      ? EALSA_FMT_FLOAT_LE : EALSA_FMT_S16_LE;
+         dev.format   = mask_has(&p->masks[EALSA_P_FORMAT - EALSA_P_FIRST_MASK], DEV_FMT_FLOAT)
+                      ? DEV_FMT_FLOAT : DEV_FMT_S16;
          dev.capacity = (size_t)dev.period * dev.periods;
          return 0;
       }
@@ -214,12 +217,12 @@ int main(void)
    CHECK(h != NULL, "init failed");
    if (!h) { printf("%u failure(s)\n", failures); return 1; }
    printf("      %u Hz, %u channels, %s; period %u, buffer %u frames\n",
-         dev.rate, dev.channels, dev.format == EALSA_FMT_FLOAT_LE ? "float" : "s16",
+         dev.rate, dev.channels, dev.format == DEV_FMT_FLOAT ? "float" : "s16",
          dev.period, (unsigned)dev.capacity);
    CHECK(new_rate == dev.rate, "the device took %u Hz and the frontend was told %u", dev.rate, new_rate);
-   CHECK(drv->use_float(h) == (dev.format == EALSA_FMT_FLOAT_LE),
+   CHECK(drv->use_float(h) == (dev.format == DEV_FMT_FLOAT),
          "use_float disagrees with the format the device took");
-   CHECK(drv->buffer_size(h) == dev.capacity * (dev.format == EALSA_FMT_FLOAT_LE ? 4 : 2) * dev.channels,
+   CHECK(drv->buffer_size(h) == dev.capacity * (dev.format == DEV_FMT_FLOAT ? 4 : 2) * dev.channels,
          "buffer_size is %u bytes for %u frames", (unsigned)drv->buffer_size(h), (unsigned)dev.capacity);
    drv->free(h);
    CHECK(dev.open == 0, "free left the device open");
@@ -245,7 +248,7 @@ int main(void)
    if (h)
    {
       CHECK(!drv->use_float(h), "float was reported for an s16-only device");
-      CHECK(dev.format == EALSA_FMT_S16_LE, "the device was given a float stream");
+      CHECK(dev.format == DEV_FMT_S16, "the device was given a float stream");
       drv->free(h);
    }
 
@@ -255,7 +258,7 @@ int main(void)
    CHECK(h != NULL, "init failed");
    if (h)
    {
-      size_t frame_bytes = (dev.format == EALSA_FMT_FLOAT_LE ? 4 : 2) * dev.channels;
+      size_t frame_bytes = (dev.format == DEV_FMT_FLOAT ? 4 : 2) * dev.channels;
       size_t chunk = dev.period * frame_bytes;
       size_t sent  = 0;
       if (chunk > sizeof(buf)) chunk = sizeof(buf);

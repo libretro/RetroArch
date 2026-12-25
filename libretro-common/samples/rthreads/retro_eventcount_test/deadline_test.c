@@ -54,7 +54,7 @@ static long deadline_syscall(long number, ...)
 #endif
    if (op == FUTEX_WAIT_PRIVATE)
    {
-      const struct timespec *ts = va_arg(args, const struct timespec*);
+      const retro_futex_time_t *ts = va_arg(args, const retro_futex_time_t*);
       parks++;
       parked_ns = (int64_t)ts->tv_sec * 1000000000 + ts->tv_nsec;
    }

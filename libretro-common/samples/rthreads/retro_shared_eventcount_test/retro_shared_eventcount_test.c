@@ -27,6 +27,7 @@
 
 #if defined(__linux__)
 #include <signal.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
@@ -147,10 +148,21 @@ static void test_timeout(shared_t *s)
    retro_time_t start, took;
    bool notified;
    int key;
+#if defined(__linux__)
+   struct rusage before, after;
+#endif
    retro_shared_eventcount_attach(&h, &s->pong, "retro_sec_test_pong_t");
    key      = retro_shared_eventcount_prepare_wait(&h);
    start    = cpu_features_get_time_usec();
+#if defined(__linux__)
+   getrusage(RUSAGE_SELF, &before);
+#endif
    notified = retro_shared_eventcount_commit_wait_timeout(&h, key, 30000);
+#if defined(__linux__)
+   getrusage(RUSAGE_SELF, &after);
+   CHECK(after.ru_nvcsw - before.ru_nvcsw < 20,
+         "timeout: one sleep, not many short ones");
+#endif
    took     = cpu_features_get_time_usec() - start;
    CHECK(!notified, "timeout: false with nothing published");
    CHECK(took >= 29000 && took < 1000000, "timeout: about the time asked for");
