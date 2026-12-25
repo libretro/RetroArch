@@ -10,7 +10,7 @@ enum overlay_editor_property
    OVERLAY_EDIT_STROKE_WIDTH, OVERLAY_EDIT_BINDING, OVERLAY_EDIT_ANIM_TRIGGER,
    OVERLAY_EDIT_ANIM_MS, OVERLAY_EDIT_ANIM_SCALE, OVERLAY_EDIT_ANIM_OPACITY,
    OVERLAY_EDIT_HIT_WIDTH, OVERLAY_EDIT_HIT_HEIGHT,
-   OVERLAY_EDIT_LED, OVERLAY_EDIT_LED_COLOR, OVERLAY_EDIT_LED_OPACITY
+   OVERLAY_EDIT_LED, OVERLAY_EDIT_LED_COLOR, OVERLAY_EDIT_LED_OPACITY, OVERLAY_EDIT_OPACITY
 };
 bool overlay_editor_open(void);
 bool overlay_editor_busy(void);
@@ -57,6 +57,29 @@ bool overlay_editor_hitbox(unsigned index, float *cx, float *cy, float *half_w, 
 void overlay_editor_animation(unsigned index, unsigned *trigger, unsigned *ms, float *scale, float *opacity);
 bool overlay_editor_save_copy(void);
 #define OVERLAY_EDITOR_ADJUST_STEP 0.005f
+enum overlay_arrange_action
+{
+   OVERLAY_ARRANGE_ROW,
+   OVERLAY_ARRANGE_COLUMN,
+   OVERLAY_ARRANGE_SPACE_X,
+   OVERLAY_ARRANGE_SPACE_Y,
+   OVERLAY_ARRANGE_GROW,
+   OVERLAY_ARRANGE_SHRINK,
+   OVERLAY_ARRANGE_GROUP,
+   OVERLAY_ARRANGE_UNGROUP,
+   OVERLAY_ARRANGE_LOCK,
+   OVERLAY_ARRANGE_UNLOCK,
+   OVERLAY_ARRANGE_FRONT,
+   OVERLAY_ARRANGE_BACK
+};
+bool overlay_editor_arrange(unsigned index, const bool *marked, unsigned count,
+      enum overlay_arrange_action action, unsigned *first, unsigned *total);
+bool overlay_editor_locked(unsigned index);
+bool overlay_editor_grouped(unsigned index);
+unsigned overlay_editor_binding_count(void);
+const char *overlay_editor_binding_label(unsigned option);
+bool overlay_editor_can_bind(unsigned index);
+bool overlay_editor_bind(unsigned index, unsigned option);
 bool overlay_editor_move_selection(const bool *selected, unsigned count, float dx, float dy);
 bool overlay_editor_place(unsigned index, float cx, float cy);
 bool overlay_editor_resize(unsigned index, float half_w, float half_h);

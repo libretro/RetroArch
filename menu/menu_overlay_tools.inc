@@ -1,0 +1,269 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+static void overlay_canvas_snap(const struct canvas_view *view, unsigned index,
+      float *x, float *y)
+{
+   float best_x = 6.0f / view->w, best_y = 6.0f / view->h;
+   float dx = 0, dy = 0;
+   unsigned i, parent = overlay_editor_group_parent(index);
+   overlay_canvas.guide_x = overlay_canvas.guide_y = -1;
+   if (overlay_canvas.snap == 2)
+   {
+      *x = overlay_canvas.guide_x = roundf(*x * 20) / 20;
+      *y = overlay_canvas.guide_y = roundf(*y * 20) / 20;
+      return;
+   }
+   for (i = 0; i <= overlay_canvas.bank->count; i++)
+   {
+      int edge;
+      float cx = 0.5f, cy = 0.5f, w = 0.5f, h = 0.5f;
+      if (i < overlay_canvas.bank->count &&
+            (i == index || !*overlay_editor_art(i) ||
+             overlay_editor_group_parent(i) == parent ||
+             !overlay_editor_bounds(i, true, &cx, &cy, &w, &h)))
+         continue;
+      for (edge = -1; edge <= 1; edge++)
+      {
+         float ax = cx + edge * w, ay = cy + edge * h;
+         float offset_x = ax - (*x + edge * overlay_canvas.w);
+         float offset_y = ay - (*y + edge * overlay_canvas.h);
+         if (fabsf(offset_x) < best_x)
+         {
+            best_x = fabsf(offset_x);
+            dx = offset_x;
+            overlay_canvas.guide_x = ax;
+         }
+         if (fabsf(offset_y) < best_y)
+         {
+            best_y = fabsf(offset_y);
+            dy = offset_y;
+            overlay_canvas.guide_y = ay;
+         }
+      }
+   }
+   *x += dx;
+   *y += dy;
+}
+
+static enum overlay_editor_property overlay_canvas_style_prop(enum msg_hash_enums id)
+{
+   switch (id)
+   {
+      case MSG_OVERLAY_EDIT_SHAPE: return OVERLAY_EDIT_SHAPE;
+      case MSG_OVERLAY_EDIT_FILL: return OVERLAY_EDIT_FILL;
+      case MSG_OVERLAY_EDIT_STROKE: return OVERLAY_EDIT_STROKE;
+      default: return OVERLAY_EDIT_OPACITY;
+   }
+}
+
+static void overlay_canvas_style_values(struct canvas_context *ctx, unsigned index)
+{
+   unsigned i;
+   for (i = 0; i + 1 < ctx->tool_count; i++)
+   {
+      char buf[48];
+      const char *value = overlay_editor_value(index,
+            overlay_canvas_style_prop(ctx->tools[i]), buf, sizeof(buf));
+      snprintf(overlay_canvas.page_names[i], sizeof(overlay_canvas.page_names[i]),
+            "-  %s  %s  +", msg_hash_to_str(ctx->tools[i]), value);
+   }
+}
+
+/* The picker reads immutable binding names on the render thread. */
+static void overlay_canvas_binding_text(char *out, size_t size,
+      const char *name, bool current)
+{
+   bool upper = true;
+   size_t used = 0;
+   if (current && size > 2)
+   {
+      out[used++] = '>';
+      out[used++] = ' ';
+   }
+   for (; *name && used + 1 < size; name++)
+   {
+      char c = *name;
+      if (c == '|')
+         c = '+';
+      else if (c == '_')
+         c = ' ';
+      else if (upper && c >= 'a' && c <= 'z')
+         c -= 'a' - 'A';
+      out[used++] = c;
+      upper = c == '+' || c == ' ';
+   }
+   out[used] = 0;
+}
+
+static void overlay_canvas_tool_action(struct menu_state *menu_st,
+      enum msg_hash_enums choice, enum menu_action action)
+{
+   struct canvas_context *ctx = &overlay_canvas.context;
+   struct canvas_bank *bank = overlay_canvas.bank;
+   unsigned index = *overlay_canvas.selection, first = index, total = 0;
+   enum msg_hash_enums *rows = ctx->tools;
+   unsigned n = 0;
+   bool changed = false;
+   int delta = (action == MENU_ACTION_LEFT ||
+         (action == MENU_ACTION_NOOP && ctx->decrement)) ? -1 : 1;
+   if (choice == MSG_OVERLAY_EDIT_TOOLS || choice == MSG_OVERLAY_EDIT_ARRANGE)
+   {
+      bool multi = bank->marked_count > 1;
+      bool locked = overlay_editor_locked(index);
+      bool grouped = overlay_editor_grouped(index);
+      unsigned j;
+      if (multi)
+         for (j = 0; j < bank->count; j++)
+            if (bank->marked[j])
+            {
+               locked |= overlay_editor_locked(j);
+               grouped |= overlay_editor_grouped(j);
+            }
+      ctx->bindings = false;
+      if (multi)
+         rows[n++] = MSG_OVERLAY_EDIT_ALIGN;
+      else
+      {
+         if (overlay_editor_can_bind(index))
+            rows[n++] = MSG_OVERLAY_EDIT_BINDING;
+         if (overlay_editor_can_adjust(index, OVERLAY_EDIT_FILL))
+            rows[n++] = MSG_OVERLAY_EDIT_STYLE;
+      }
+      if (!locked)
+      {
+         rows[n++] = MSG_OVERLAY_EDIT_GROW;
+         rows[n++] = MSG_OVERLAY_EDIT_SHRINK;
+      }
+      if (multi)
+         rows[n++] = MSG_OVERLAY_EDIT_GROUP;
+      if (grouped)
+         rows[n++] = MSG_OVERLAY_EDIT_UNGROUP;
+      rows[n++] = MSG_OVERLAY_EDIT_FRONT;
+      rows[n++] = MSG_OVERLAY_EDIT_BACK;
+      rows[n++] = locked ? MSG_OVERLAY_EDIT_UNLOCK : MSG_OVERLAY_EDIT_LOCK;
+      if (!multi)
+      {
+         if (overlay_canvas.snap != 1)
+            rows[n++] = MSG_OVERLAY_EDIT_SNAP;
+         if (overlay_canvas.snap != 2)
+            rows[n++] = MSG_OVERLAY_EDIT_GRID;
+         if (overlay_canvas.snap)
+            rows[n++] = MSG_OVERLAY_EDIT_NO_SNAP;
+      }
+   }
+   else if (choice == MSG_OVERLAY_EDIT_ALIGN)
+   {
+      rows[n++] = MSG_OVERLAY_EDIT_ROW;
+      rows[n++] = MSG_OVERLAY_EDIT_COLUMN;
+      if (bank->marked_count >= 3)
+      {
+         rows[n++] = MSG_OVERLAY_EDIT_SPACE_X;
+         rows[n++] = MSG_OVERLAY_EDIT_SPACE_Y;
+      }
+   }
+   else if (choice == MSG_OVERLAY_EDIT_STYLE)
+   {
+      ctx->style = true;
+      rows[n++] = MSG_OVERLAY_EDIT_SHAPE;
+      rows[n++] = MSG_OVERLAY_EDIT_FILL;
+      rows[n++] = MSG_OVERLAY_EDIT_STROKE;
+      rows[n++] = MSG_OVERLAY_EDIT_OPACITY;
+   }
+   else if ((choice == MSG_OVERLAY_EDIT_BINDING && !ctx->bindings) ||
+         choice == MSG_OVERLAY_EDIT_MORE_BINDS)
+   {
+      unsigned count = overlay_editor_binding_count();
+      unsigned start = ctx->bindings ? ctx->binding_first + 6 : 0;
+      overlay_editor_value(index, OVERLAY_EDIT_BINDING, ctx->current_binding, sizeof(ctx->current_binding));
+      if (!ctx->bindings)
+      {
+         unsigned j;
+         for (j = 0; j < count; j++)
+            if (!strcmp(overlay_editor_binding_label(j), ctx->current_binding))
+            {
+               start = j / 6 * 6;
+               break;
+            }
+      }
+      ctx->bindings = true;
+      ctx->binding_first = start < count ? start : 0;
+      while (n < 6 && ctx->binding_first + n < count)
+         rows[n++] = MSG_OVERLAY_EDIT_BINDING;
+      if (count > 6)
+         rows[n++] = MSG_OVERLAY_EDIT_MORE_BINDS;
+   }
+   else if (choice == MSG_OVERLAY_EDIT_BINDING)
+      changed = overlay_editor_bind(index, ctx->binding_first + ctx->focus);
+   else if (choice == MSG_OVERLAY_EDIT_SNAP || choice == MSG_OVERLAY_EDIT_GRID ||
+         choice == MSG_OVERLAY_EDIT_NO_SNAP)
+   {
+      overlay_canvas.snap = choice == MSG_OVERLAY_EDIT_SNAP ? 1 :
+            choice == MSG_OVERLAY_EDIT_GRID ? 2 : 0;
+      return;
+   }
+   else if (choice >= MSG_OVERLAY_EDIT_ROW && choice <= MSG_OVERLAY_EDIT_BACK)
+   {
+      static const enum overlay_arrange_action actions[] = {
+         OVERLAY_ARRANGE_ROW, OVERLAY_ARRANGE_COLUMN, OVERLAY_ARRANGE_SPACE_X,
+         OVERLAY_ARRANGE_SPACE_Y, OVERLAY_ARRANGE_GROW, OVERLAY_ARRANGE_SHRINK,
+         OVERLAY_ARRANGE_GROUP, OVERLAY_ARRANGE_UNGROUP, OVERLAY_ARRANGE_LOCK,
+         OVERLAY_ARRANGE_UNLOCK, OVERLAY_ARRANGE_FRONT, OVERLAY_ARRANGE_BACK
+      };
+      enum overlay_arrange_action op = actions[choice - MSG_OVERLAY_EDIT_ROW];
+      changed = overlay_editor_arrange(index, bank->marked_count > 1 ? bank->marked : NULL,
+            bank->count, op, &first, &total);
+      if (changed && (op == OVERLAY_ARRANGE_FRONT || op == OVERLAY_ARRANGE_BACK))
+      {
+         unsigned j;
+         overlay_canvas_inserted(menu_st, first, true);
+         bank = overlay_canvas.bank;
+         if (bank && total > 1)
+         {
+            for (j = first; j < first + total; j++)
+               bank->marked[j] = true;
+            bank->marked_count = total;
+            bank->refresh = true;
+            overlay_canvas_publish();
+         }
+         return;
+      }
+   }
+   else
+   {
+      changed = overlay_editor_adjust(index, overlay_canvas_style_prop(choice), delta);
+      if (changed)
+      {
+         /* Published frames retain their previews. Invalidate only the
+          * edited sprite, even when it owns a shared native texture. */
+         struct canvas_sprite *sprite = &bank->sprites[index];
+         sprite->restyled = true;
+         overlay_canvas_preview_release(sprite->preview);
+         sprite->preview = NULL;
+         bank->next_preview = MIN(index, bank->next_preview);
+         ctx->open = true;
+         overlay_canvas_style_values(ctx, index);
+      }
+   }
+   if (n)
+   {
+      rows[n++] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
+      ctx->tool_count = n;
+      if (ctx->style)
+         overlay_canvas_style_values(ctx, index);
+      ctx->focus = 0;
+      ctx->open = true;
+   }
+   else if (changed)
+   {
+      if (!ctx->style)
+         bank->geometry_revision++;
+      menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   }
+   else
+   {
+      const char *msg = msg_hash_to_str(MSG_OVERLAY_EDIT_ERROR);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 150, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   }
+   bank->refresh = true;
+   overlay_canvas_publish();
+}

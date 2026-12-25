@@ -214,8 +214,37 @@ bool overlay_editor_resize(unsigned i, float w, float h)
    return true;
 }
 
+static int style_delta;
+static unsigned bound_option;
+bool overlay_editor_can_bind(unsigned i) { return true; }
+bool overlay_editor_grouped(unsigned i) { return false; }
+static enum overlay_arrange_action arranged;
+bool overlay_editor_locked(unsigned i) { return false; }
+bool overlay_editor_can_adjust(unsigned i, enum overlay_editor_property prop) { return true; }
+unsigned overlay_editor_binding_count(void) { return 7; }
+const char *overlay_editor_binding_label(unsigned i) { return i == 6 ? "start" : "a"; }
+const char *overlay_editor_value(unsigned i, enum overlay_editor_property prop, char *buf, size_t size)
+{
+   strcpy(buf, "a");
+   return buf;
+}
+bool overlay_editor_bind(unsigned i, unsigned option) { bound_option = option; return true; }
+bool overlay_editor_arrange(unsigned i, const bool *marked, unsigned count,
+      enum overlay_arrange_action op, unsigned *first, unsigned *total)
+{
+   assert(count == control_count);
+   arranged = op;
+   *total = 1;
+   return true;
+}
+
 bool overlay_editor_adjust(unsigned i, enum overlay_editor_property prop, int delta)
 {
+   if (prop == OVERLAY_EDIT_OPACITY)
+   {
+      style_delta = delta;
+      return true;
+   }
    assert(prop == OVERLAY_EDIT_X);
    center_x += delta * 0.01f;
    return true;
@@ -577,7 +606,7 @@ static void choose_first_action(unsigned dims, bool target)
    struct canvas_panel panel;
    int x, y;
    overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
-   assert(panel.count == (target ? 9u : 8u) + QR_ROWS);
+   assert(panel.count == (target ? 10u : 8u) + QR_ROWS);
    x = panel.x + panel.w / 2;
    y = panel.y + panel.row / 2;
    point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
@@ -593,13 +622,13 @@ static void check_panel_size(void)
    int corner;
    ctx.target = true;
    overlay_canvas_panel(VIDEO_SCALE_PACK(3840, 2160), &ctx, &panel);
-   assert(panel.count == 8 + QR_ROWS && panel.w <= 800 && panel.row <= 120);
+   assert(panel.count == 9 + QR_ROWS && panel.w <= 800 && panel.row <= 120);
    assert(panel.x + panel.w / 2 == 3360 && panel.y == 180);
    ctx.history = ctx.preview = ctx.discard = true;
    overlay_canvas_panel(VIDEO_SCALE_PACK(800, 360), &ctx, &panel);
-   assert(panel.row >= 330 / (11 + QR_ROWS) && panel.y + (11 + QR_ROWS) * panel.row <= 360);
+   assert(panel.row >= 330 / (12 + QR_ROWS) && panel.y + (12 + QR_ROWS) * panel.row <= 360);
    overlay_canvas_panel(VIDEO_SCALE_PACK(360, 800), &ctx, &panel);
-   assert(panel.row >= 44 && panel.y + (11 + QR_ROWS) * panel.row == 800);
+   assert(panel.row >= 44 && panel.y + (12 + QR_ROWS) * panel.row == 800);
    ctx.at_pointer = true;
    for (corner = 0; corner < 4; corner++)
    {
@@ -799,6 +828,7 @@ static void check_context_menu(unsigned dims)
    point(&menu, dims, x, y, false, MENU_ACTION_UP);
    point(&menu, dims, x, y, false, MENU_ACTION_UP);
    point(&menu, dims, x, y, false, MENU_ACTION_UP);
+   point(&menu, dims, x, y, false, MENU_ACTION_UP);
    point(&menu, dims, x, y, false, MENU_ACTION_OK);
    assert(!overlay_canvas.context.open && overlay_canvas.test_press);
    point(&menu, dims, x, y, false, MENU_ACTION_START);
@@ -907,6 +937,73 @@ static void choose_context_item(unsigned dims, enum msg_hash_enums id)
       point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
    assert(i < panel.count);
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+}
+
+static void check_tools(unsigned dims, bool touch)
+{
+   unsigned selected = 0, tap;
+   struct canvas_view view;
+   int x, y;
+   menu.input_state.pointer.type = touch ? MENU_POINTER_TOUCHSCREEN : MENU_POINTER_MOUSE;
+   control_count = 1;
+   center_x = center_y = 0.5f;
+   assert(menu_overlay_canvas_open(&selected));
+   overlay_canvas_view(dims, overlay_editor_aspect(), &view);
+   x = view.x + view.w / 2;
+   y = view.y + view.h / 2;
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+   for (tap = 0; tap < 2; tap++)
+   {
+      menu.current_time_us += 125000;
+      point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+      point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+   }
+   assert(overlay_canvas.context.open && overlay_canvas.context.tool_count);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_BINDING);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_MORE_BINDS);
+   assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   choose_context_item(dims, MSG_OVERLAY_EDIT_BINDING);
+   assert(bound_option == 6 && !overlay_canvas.context.open);
+   point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_GROW);
+   assert(arranged == OVERLAY_ARRANGE_GROW);
+   point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_STYLE);
+   {
+      struct canvas_panel panel;
+      struct canvas_bank *bank = overlay_canvas.bank;
+      overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
+      for (tap = 0; tap < 2; tap++)
+      {
+         point(&menu, dims, panel.x + (tap ? 3 : 1) * panel.w / 4,
+               panel.y + 3 * panel.row + panel.row / 2, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+         assert(style_delta == (tap ? 1 : -1));
+         assert(overlay_canvas.context.open && overlay_canvas.bank == bank);
+         assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      }
+   }
+   point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
+   point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_GRID);
+   point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+   point(&menu, dims, x + view.w * 11 / 100, y, true, MENU_ACTION_NOOP);
+   assert(fabsf(center_x - 0.6f) < 0.0001f);
+   assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+   assert(overlay_canvas.guide_x < 0);
+   point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_SNAP);
+   point(&menu, dims, x + view.w / 10, y, true, MENU_ACTION_NOOP);
+   point(&menu, dims, x + 2, y, true, MENU_ACTION_NOOP);
+   assert(fabsf(center_x - 0.5f) < 0.0001f && overlay_canvas.guide_x == 0.5f);
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+   overlay_canvas.snap = 0;
+   overlay_canvas_free();
 }
 
 static void check_pages(unsigned dims)
@@ -1477,6 +1574,8 @@ int main(void)
    check_panel_size();
    check_context_menu(VIDEO_SCALE_PACK(800, 360));
    check_context_menu(VIDEO_SCALE_PACK(360, 800));
+   check_tools(VIDEO_SCALE_PACK(800, 360), false);
+   check_tools(VIDEO_SCALE_PACK(360, 800), true);
    check_pages(VIDEO_SCALE_PACK(800, 360));
    check_pages(VIDEO_SCALE_PACK(360, 800));
    puts("PASS overlay canvas input, preview, animation and teardown");

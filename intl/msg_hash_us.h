@@ -42375,6 +42375,90 @@ MSG_HASH(
    "Restore Default Rotation"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_ROW,
+   "Align in a Row"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_COLUMN,
+   "Align in a Column"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SPACE_X,
+   "Space Horizontally"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SPACE_Y,
+   "Space Vertically"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GROW,
+   "Larger"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SHRINK,
+   "Smaller"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GROUP,
+   "Group"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_UNGROUP,
+   "Ungroup"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_LOCK,
+   "Lock Position"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_UNLOCK,
+   "Unlock Position"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_FRONT,
+   "Bring to Front"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BACK,
+   "Send to Back"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TOOLS,
+   "Edit Button..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ARRANGE,
+   "Arrange Selection..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ALIGN,
+   "Align and Space..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STYLE,
+   "Appearance..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_MORE_BINDS,
+   "More Bindings"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SNAP,
+   "Snap to Controls"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GRID,
+   "Snap to Grid"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_NO_SNAP,
+   "Disable Snapping"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_OPACITY,
+   "Opacity"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_NEW_PAGE,
    "New Page..."
    )

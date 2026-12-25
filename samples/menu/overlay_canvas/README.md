@@ -12,6 +12,31 @@ ratio. Drag the selection to move it or use its resize handle.
 * Choose a binding in the editor to make a decoration interactive. The default
   `nul` binding leaves the image decorative.
 
+## Editing and arranging controls
+
+Double-click or double-tap a button to edit it. You can also choose
+**Edit Button...** from the context menu. Select **Input Binding** and
+pick an action. **More Bindings** cycles through the available actions.
+The current binding has a > marker. Changing the binding leaves the
+artwork alone.
+
+For supported procedural shapes, **Appearance...** lets you change the
+shape, fill, stroke and opacity in place. Tap the left or right half of
+a row to decrease or increase its value, or use Left and Right on a pad.
+
+Choose **Snap to Controls** for centre and edge guides during a single
+drag, or **Snap to Grid** for five-percent steps. Snapping starts off
+and can be disabled again from the same menu.
+
+Drag a box around multiple controls, then choose **Arrange Selection...**.
+Align centres in a row or column, or space three or more centres evenly
+between the outermost ones. Existing groups move together. **Larger** and
+**Smaller** scale artwork, touch areas and spacing together. **Group**
+joins the selection and **Ungroup** separates its members. **Bring to
+Front** and **Send to Back** preserve the relative order of selected
+controls. **Lock Position** blocks moving and resizing while leaving
+button editing available. Use **Unlock Position** to move again.
+
 ## Adding a procedural LED
 
 Choose **Add LED** from the canvas menu. A green circle appears at the

@@ -812,12 +812,22 @@ static bool editor_move_one(unsigned index, float dx, float dy)
    return editor_set_number(key, cy + dy);
 }
 
+bool overlay_editor_grouped(unsigned index)
+{
+   return *editor_desc(index, "_group") != 0;
+}
+
+bool overlay_editor_locked(unsigned index)
+{
+   return !strcmp(editor_desc(index, "_locked"), "true");
+}
+
 bool overlay_editor_place(unsigned index, float cx, float cy)
 {
    unsigned i, n = overlay_editor_count();
    float x, y, w, h;
    const char *group;
-   if (!(cx >= 0 && cx <= 1 && cy >= 0 && cy <= 1)
+   if (overlay_editor_locked(index) || !(cx >= 0 && cx <= 1 && cy >= 0 && cy <= 1)
          || !overlay_editor_bounds(index, false, &x, &y, &w, &h))
       return false;
    editor_start_change();
@@ -825,7 +835,7 @@ bool overlay_editor_place(unsigned index, float cx, float cy)
    for (i = 0; i < n; i++)
       if (i == index || (*group && !strcmp(group, editor_desc(i, "_group"))))
       {
-         if (!editor_move_one(i, cx - x, cy - y))
+         if (overlay_editor_locked(i) || !editor_move_one(i, cx - x, cy - y))
          {
             editor_clear_changes(&editor_previous, true);
             return false;
@@ -864,7 +874,7 @@ bool overlay_editor_move_selection(const bool *selected, unsigned count,
       float x, y, w, h;
       if (!editor_selection_includes(selected, count, i))
          continue;
-      if (!overlay_editor_bounds(i, false, &x, &y, &w, &h))
+      if (overlay_editor_locked(i) || !overlay_editor_bounds(i, false, &x, &y, &w, &h))
          return false;
       if (dx > 0) dx = MIN(dx, MAX(0.0f, 1.0f - x));
       if (dx < 0) dx = MAX(dx, MIN(0.0f, -x));
@@ -910,7 +920,7 @@ static bool editor_scale_group(unsigned parent, float sx, float sy)
       float x, y;
       if (strcmp(group, editor_desc(i, "_group")))
          continue;
-      if (!overlay_editor_bounds(i, false, &x, &y, &w, &h)
+      if (overlay_editor_locked(i) || !overlay_editor_bounds(i, false, &x, &y, &w, &h)
             || !editor_move_one(i, (x - cx) * (sx - 1), (y - cy) * (sy - 1)))
          return false;
       editor_key(key, sizeof(key), i, "_layout_scale_x");
@@ -927,7 +937,7 @@ bool overlay_editor_resize(unsigned index, float w, float h)
 {
    char key[64];
    float cx, cy, rw, rh;
-   if (!overlay_editor_bounds(index, false, &cx, &cy, &rw, &rh)
+   if (overlay_editor_locked(index) || !overlay_editor_bounds(index, false, &cx, &cy, &rw, &rh)
          || !(rw > 0 && rh > 0 && w > 0 && h > 0 && w <= 1 && h <= 1))
       return false;
    editor_start_change();
@@ -1124,6 +1134,31 @@ static bool editor_set_binding(unsigned index, const char *binding)
    return ok;
 }
 
+unsigned overlay_editor_binding_count(void)
+{
+   return ARRAY_SIZE(editor_bindings);
+}
+
+const char *overlay_editor_binding_label(unsigned option)
+{
+   return option < ARRAY_SIZE(editor_bindings) ? editor_bindings[option] : "";
+}
+
+bool overlay_editor_can_bind(unsigned index)
+{
+   return index < overlay_editor_count() && !editor_led(index) &&
+         strncmp(editor_desc(index, ""), "dpad_area,", 10) &&
+         strncmp(editor_desc(index, ""), "abxy_area,", 10);
+}
+
+bool overlay_editor_bind(unsigned index, unsigned option)
+{
+   if (editor_gesture || !overlay_editor_can_bind(index) || option >= ARRAY_SIZE(editor_bindings))
+      return false;
+   editor_start_change();
+   return editor_set_binding(index, editor_bindings[option]);
+}
+
 bool overlay_editor_can_link(unsigned index)
 {
    const char *desc;
@@ -1239,6 +1274,9 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
    unsigned i;
    if (prop == OVERLAY_EDIT_LED)
       return editor_led(index) != 0;
+   if (prop == OVERLAY_EDIT_OPACITY)
+      return editor_style(index, &style);
+
    if (prop == OVERLAY_EDIT_LED_COLOR || prop == OVERLAY_EDIT_LED_OPACITY)
       return editor_led(index) && editor_style(index, &style);
    if (prop != OVERLAY_EDIT_FILL && prop != OVERLAY_EDIT_STROKE
@@ -1279,7 +1317,7 @@ static bool editor_adjust_style(unsigned index, enum overlay_editor_property pro
       style.fill = style.stroke = (colors[((int)i + delta + count) % count] << 8)
             | (style.fill & 255);
    }
-   else if (prop == OVERLAY_EDIT_LED_OPACITY)
+   else if (prop == OVERLAY_EDIT_LED_OPACITY || prop == OVERLAY_EDIT_OPACITY)
    {
       int level = (int)(((style.fill & 255) * 10 + 127) / 255) + delta;
       unsigned alpha = (MAX(1, MIN(10, level)) * 255 + 5) / 10;
@@ -2538,6 +2576,8 @@ static bool editor_transfer_fields(unsigned i, unsigned page, unsigned dest,
    return true;
 }
 
+#include "overlay_editor_arrange.inc"
+
 static bool editor_move_descriptor(unsigned i, unsigned dest, bool drop)
 {
    return editor_transfer_fields(i, editor_page, dest, !drop, true);
@@ -2696,7 +2736,7 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       return "";
    if (prop == OVERLAY_EDIT_LED)
       return editor_desc(index, "_led");
-   if (prop == OVERLAY_EDIT_LED_COLOR || prop == OVERLAY_EDIT_LED_OPACITY)
+   if (prop == OVERLAY_EDIT_LED_COLOR || prop == OVERLAY_EDIT_LED_OPACITY || prop == OVERLAY_EDIT_OPACITY)
    {
       struct overlay_v2_style style;
       if (!editor_style(index, &style))
@@ -2814,6 +2854,7 @@ bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, in
       case OVERLAY_EDIT_SHAPE:
       case OVERLAY_EDIT_LED_COLOR:
       case OVERLAY_EDIT_LED_OPACITY:
+      case OVERLAY_EDIT_OPACITY:
       case OVERLAY_EDIT_FILL:
       case OVERLAY_EDIT_STROKE:
       case OVERLAY_EDIT_STROKE_WIDTH:

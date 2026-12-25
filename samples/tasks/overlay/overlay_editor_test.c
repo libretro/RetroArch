@@ -112,6 +112,45 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_open());
    REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-digital"));
    REQUIRE(overlay_editor_page_count() == 12 && !overlay_editor_select_page(12));
+   {
+      unsigned first = 0, total = 0;
+      bool mask[3] = {true, true, true};
+      REQUIRE(overlay_editor_new_page(false));
+      REQUIRE(overlay_editor_add_at(0.2f, 0.3f, &added));
+      REQUIRE(overlay_editor_add_at(0.4f, 0.6f, &added));
+      REQUIRE(overlay_editor_add_at(0.8f, 0.7f, &added));
+      REQUIRE(overlay_editor_bind(0, 0) && overlay_editor_bind(1, 1) && overlay_editor_bind(2, 2));
+      REQUIRE(!overlay_editor_bind(0, overlay_editor_binding_count()));
+      REQUIRE(overlay_editor_arrange(0, mask, 3, OVERLAY_ARRANGE_ROW, &first, &total));
+      REQUIRE(total == 3 && overlay_editor_bounds(0, true, &x, &y, &w, &h));
+      REQUIRE(fabs(y-0.5) < 0.00001);
+      REQUIRE(overlay_editor_arrange(0, mask, 3, OVERLAY_ARRANGE_SPACE_X, &first, &total));
+      REQUIRE(overlay_editor_bounds(1, true, &dx, &dy, &dw, &dh) && fabs(dx-0.5) < 0.00001);
+      REQUIRE(overlay_editor_arrange(0, mask, 3, OVERLAY_ARRANGE_GROUP, &first, &total));
+      REQUIRE(overlay_editor_group_parent(2) == 0);
+      REQUIRE(overlay_editor_arrange(1, NULL, 3, OVERLAY_ARRANGE_GROW, &first, &total));
+      REQUIRE(overlay_editor_bounds(0, true, &dx, &dy, &dw, &dh));
+      REQUIRE(fabs(dx-0.17) < 0.00001 && fabs(dw-w*1.1) < 0.00001);
+      REQUIRE(overlay_editor_undo() && overlay_editor_group_parent(2) == 0);
+      REQUIRE(overlay_editor_arrange(0, NULL, 3, OVERLAY_ARRANGE_LOCK, &first, &total));
+      REQUIRE(overlay_editor_locked(2) && !overlay_editor_place(1, 0.2f, 0.1f));
+      REQUIRE(!overlay_editor_move_selection(mask, 3, 0.1f, 0));
+      REQUIRE(overlay_editor_arrange(2, NULL, 3, OVERLAY_ARRANGE_UNLOCK, &first, &total));
+      REQUIRE(overlay_editor_arrange(0, NULL, 3, OVERLAY_ARRANGE_UNGROUP, &first, &total));
+      REQUIRE(overlay_editor_group_parent(2) == 2);
+      mask[1] = false;
+      REQUIRE(overlay_editor_arrange(0, mask, 3, OVERLAY_ARRANGE_FRONT, &first, &total));
+      REQUIRE(first == 1 && total == 2);
+      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_BINDING, value, sizeof(value)), "b"));
+      REQUIRE(!strcmp(overlay_editor_value(1, OVERLAY_EDIT_BINDING, value, sizeof(value)), "a"));
+      REQUIRE(!strcmp(overlay_editor_value(2, OVERLAY_EDIT_BINDING, value, sizeof(value)), "x"));
+      REQUIRE(overlay_editor_undo() && overlay_editor_redo());
+      REQUIRE(overlay_editor_arrange(2, NULL, 3, OVERLAY_ARRANGE_BACK, &first, &total));
+      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_BINDING, value, sizeof(value)), "x"));
+      REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_OPACITY, -1));
+      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_OPACITY, value, sizeof(value)), "90%"));
+      REQUIRE(overlay_editor_discard() && overlay_editor_page_index() == 0);
+   }
    REQUIRE(overlay_editor_page_linked() && !overlay_editor_remove_page());
    {
       float initial_aspect = overlay_editor_aspect();
