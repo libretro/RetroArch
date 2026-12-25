@@ -958,7 +958,7 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    rows++;
 #endif
    if (ctx->pages)
-      rows = ctx->new_page ? 3 + ctx->can_fit + ctx->can_pair
+      rows = ctx->new_page ? 3u + ctx->can_fit + ctx->can_pair
             : ctx->transfer ? 3 : overlay_canvas_page_rows(ctx) + 1
             + (ctx->page_count > CANVAS_PAGE_ROWS)
             + (ctx->picker == MSG_OVERLAY_EDIT_PAIR_WITH && ctx->clear_pair)

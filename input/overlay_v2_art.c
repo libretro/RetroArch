@@ -496,7 +496,7 @@ static void overlay_art_legend(const char *text, uint32_t *pixels,
       {127,65,65,34,28}, {127,48,8,6,127}
    };
    const char *suffix = strchr(text, '_');
-   int cells = (int)(suffix ? suffix - text + 1 : strlen(text)) * 6 - 1;
+   int cells = (int)(suffix ? (size_t)(suffix - text) + 1 : strlen(text)) * 6 - 1;
    int step = cells > 20 ? 3200 / cells : cells == 11 ? 224 : 154;
    int row_step = !strcmp(text, "BRAKE") || !strcmp(text, "GAS") ? 100 :
          !strcmp(text, "HANDBRAKE") ? 216 : 300;

@@ -1162,7 +1162,7 @@ static void check_pages(unsigned dims)
       choose_context_item(dims, MSG_OVERLAY_EDIT_MORE_PAGES);
       assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
       point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
-      assert(transferred == !!i && selected == 1 && test_page == 5 + i);
+      assert(transferred == !!i && selected == 1 && test_page == 5u + i);
       assert(overlay_canvas.bank->marked_count == (i ? 2 : 0));
    }
    for (i = 0; i < 2; i++)
