@@ -9660,6 +9660,10 @@ void video_driver_update_viewport(
                      ol_y);
             }
          }
+         /* The overlay's origin is the top left */
+         if (!y_down)
+            VIDEO_POS_PUT_Y(vp->pos, VIDEO_POS_FLIP_Y(
+                  VIDEO_SCALE_H(vp->full_dims), vp->pos, vp->dims));
          return;  /* Skip all other viewport calculations */
       }
    }
