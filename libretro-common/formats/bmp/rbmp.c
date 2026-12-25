@@ -90,6 +90,8 @@ struct rbmp
 {
    uint8_t      *buff_data;
    uint32_t     *output_image;
+   uint32_t     *spare;
+   size_t        spare_bytes;
    rbmp_context  s;              /* stream cursor, latched at begin */
    uint32_t      pal32[256];     /* palette modes: entry -> pixel */
    unsigned int  mr, mg, mb, ma;
@@ -755,8 +757,22 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
 
    if (!bmp->rows)
    {
-      output = (uint32_t*)malloc(
-            (size_t)s->img_x * (size_t)s->img_y * sizeof(uint32_t));
+      size_t bytes = (size_t)s->img_x * s->img_y * sizeof(uint32_t);
+      if (bmp->spare && bmp->spare_bytes >= bytes)
+      {
+         output = bmp->spare;
+         bmp->spare = NULL;
+      }
+      else
+      {
+         if (bmp->spare)
+         {
+            free(bmp->spare);
+            bmp->spare = NULL;
+         }
+         bmp->spare_bytes = bytes;
+         output = (uint32_t*)malloc(bytes);
+      }
       if (!output)
          return false;
       bmp->output_image = output;
@@ -2013,6 +2029,44 @@ bool rbmp_set_buf_ptr(rbmp_t *rbmp, void *data)
    return true;
 }
 
+uint32_t *rbmp_decode_buffer(rbmp_t *bmp, const void *data, size_t len,
+      unsigned *width, unsigned *height, bool supports_rgba)
+{
+   uint32_t *spare;
+   size_t capacity;
+   void *pixels = NULL;
+   int ret;
+   if (!bmp || !data || !len || !width || !height)
+      return NULL;
+
+   spare = bmp->spare;
+   capacity = spare ? bmp->spare_bytes : 0;
+   rbmp_proc_reset(bmp);
+   if (bmp->rows_row)
+      free(bmp->rows_row);
+   memset(bmp, 0, sizeof(*bmp));
+   bmp->spare = spare;
+   bmp->spare_bytes = capacity;
+   bmp->buff_data = (uint8_t*)data;
+   do
+      ret = rbmp_process_image(bmp, &pixels, len, width, height, supports_rgba);
+   while (ret == IMAGE_PROCESS_NEXT);
+   if (ret != IMAGE_PROCESS_END || !pixels)
+   {
+      rbmp_proc_reset(bmp);
+      return NULL;
+   }
+   /* Embedded PNG/JPEG decoders supply their own allocation and may
+    * leave the previous BMP spare untouched. */
+   if (bmp->spare || !bmp->spare_bytes)
+   {
+      free(bmp->spare);
+      bmp->spare_bytes = (size_t)*width * *height * sizeof(uint32_t);
+   }
+   bmp->spare = (uint32_t*)pixels;
+   return bmp->spare;
+}
+
 void rbmp_free(rbmp_t *rbmp)
 {
    if (!rbmp)
@@ -2022,6 +2076,8 @@ void rbmp_free(rbmp_t *rbmp)
     * one still holds a partial surface. */
    rbmp_proc_reset(rbmp);
 
+   if (rbmp->spare)
+      free(rbmp->spare);
    free(rbmp->rows_row);
    free(rbmp);
 }

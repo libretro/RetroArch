@@ -21,6 +21,9 @@
 #include <retro_miscellaneous.h>
 #include <formats/image_yuv_blit.h>
 #include <streams/image_texture_file.h>
+#ifdef HAVE_RBMP
+#include <formats/rbmp.h>
+#endif
 
 #include "gfx_surface.h"
 #include "gfx_instrument.h"
@@ -229,6 +232,16 @@ gfx_surface_t *gfx_surface_new_import(unsigned dims,
    s->imported = 1;
    GFX_INSTR_INC(GFX_INSTR_SURFACE_NEW);
    return s;
+}
+
+/* Borrowed BMP pixels live until the last upload completes. */
+static void gfx_surface_destroy(gfx_surface_t *s)
+{
+#ifdef HAVE_RBMP
+   rbmp_free(s->bmp);
+#endif
+   free(s->rgb);
+   free(s);
 }
 
 /* A decoded image a still was given, pixels and descriptor */
@@ -680,8 +693,7 @@ static void gfx_surface_done(void *user, uintptr_t handle)
          gfx_surface_unload(&s->handle);
       if (s->retired_handle)
          gfx_surface_unload(&s->retired_handle);
-      free(s->rgb);
-      free(s);
+      gfx_surface_destroy(s);
       return;
    }
    /* An image given while this one was on its way goes up now */
@@ -1262,8 +1274,7 @@ void gfx_surface_free(gfx_surface_t *s)
    /* Its producers are gone by now: a retired texture goes too */
    if (s->retired_handle)
       gfx_surface_unload(&s->retired_handle);
-   free(s->rgb);
-   free(s);
+   gfx_surface_destroy(s);
 }
 
 enum gfx_surface_submit_result gfx_surface_submit_import(gfx_surface_t *s,
@@ -1472,6 +1483,17 @@ bool gfx_surface_submit_buffer(gfx_surface_t *s,
    if (!s || !buf || !len)
       return false;
    gfx_surface_image_request(&req, supports_rgba, GFX_SURFACE_REQ_COMPRESSED);
+#ifdef HAVE_RBMP
+   if (type == IMAGE_TYPE_BMP && s->handle && !s->inflight)
+   {
+      if (!s->bmp)
+         s->bmp = rbmp_alloc();
+      img.supports_rgba = req.rgba;
+      img.pixels = rbmp_decode_buffer(s->bmp, buf, len,
+            &img.width, &img.height, req.rgba);
+      return img.pixels && gfx_surface_submit_image_borrowed(s, &img, NULL, NULL);
+   }
+#endif
 #ifdef HAVE_RPNG
    /* A second upload is evidence of a stream of stills. Avoid keeping
     * a decoder for a one-off upload. A pool never owns queued pixels. */
@@ -1863,8 +1885,7 @@ static void gfx_surface_decoded(retro_task_t *task, void *task_data,
             gfx_surface_unload(&s->handle);
          if (s->retired_handle)
             gfx_surface_unload(&s->retired_handle);
-         free(s->rgb);
-      free(s);
+         gfx_surface_destroy(s);
       }
       return;
    }

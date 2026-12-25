@@ -27,6 +27,7 @@
 #include <boolean.h>
 #include <encodings/crc32.h>
 #include <formats/image.h>
+#include <formats/rbmp.h>
 #include <formats/data_transfer.h>
 #include <formats/rjpeg_encode.h>
 #include <formats/image_orientation.h>
@@ -1346,6 +1347,44 @@ static bool keep_after_signature(RFILE *file, void *ud)
    return false;
 }
 
+static void check_bmp_reuse(void)
+{
+   uint8_t data[78] = { 'B', 'M', 78 };
+   rbmp_t *bmp = rbmp_alloc();
+   unsigned w, h, i;
+   uint32_t *first = NULL;
+   data[10] = 54;
+   data[14] = 40;
+   data[26] = 1;
+   data[28] = 24;
+   for (i = 0; i < 4; i++)
+   {
+      struct texture_image ref = {0};
+      image_texture_request_t req = {0};
+      uint32_t *p;
+      unsigned j;
+      req.rgba = i & 1;
+      data[18] = i == 1 ? 1 : 3;
+      exif32(data + 22, i & 1 ? -2 : 2, 1);
+      for (j = 54; j < sizeof(data); j++)
+         data[j] = (uint8_t)(j * 7 + i);
+      if (i == 3)
+         CHECK(!rbmp_decode_buffer(bmp, data, 12, &w, &h, false),
+               "accepted truncated BMP");
+      CHECK(image_texture_load_buffer_request(&ref, IMAGE_TYPE_BMP, data,
+               sizeof(data), &req, NULL, NULL), "BMP reference");
+      p = rbmp_decode_buffer(bmp, data, sizeof(data), &w, &h, req.rgba);
+      CHECK(p && ref.pixels && w == ref.width && h == ref.height
+            && !memcmp(p, ref.pixels, w * h * sizeof(*p)), "BMP reuse pixels");
+      if (!i)
+         first = p;
+      else
+         CHECK(p == first, "lost BMP capacity");
+      image_texture_free(&ref);
+   }
+   rbmp_free(bmp);
+}
+
 int main(void)
 {
    size_t len = 0, apng_len = 0;
@@ -1355,6 +1394,7 @@ int main(void)
    image_texture_request_t req;
    image_loader_t *l;
 
+   check_bmp_reuse();
    check_webp_prefix(webp_lossless_p3, sizeof(webp_lossless_p3), 1);
    check_vp8_window();
    check_vp8l_window();

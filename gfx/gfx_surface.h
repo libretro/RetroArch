@@ -92,6 +92,9 @@ struct gfx_surface
    video_thread_async_load_t node; /* the one handoff, embedded */
 #endif
    struct texture_image img;       /* the frame in flight */
+#ifdef HAVE_RBMP
+   struct rbmp *bmp;
+#endif
 #ifdef HAVE_RPNG
    struct rpng_pool *png_pool;      /* repeated synchronous buffer decodes */
 #endif

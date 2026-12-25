@@ -1426,6 +1426,33 @@ int main(void)
    }
 #endif
 
+#ifdef HAVE_RBMP
+   {
+      uint8_t bmp[54 + 16 * 16 * 3] = { 'B', 'M', 54, 3 };
+      gfx_surface_t *s = gfx_surface_new_still(TEXTURE_FILTER_NEAREST);
+      uint32_t *pixels;
+      bmp[10] = 54;
+      bmp[14] = 40;
+      bmp[18] = bmp[22] = 16;
+      bmp[26] = 1;
+      bmp[28] = 24;
+      CHECK(gfx_surface_submit_image(s, st_image(16)), "BMP seed");
+      st_flush();
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_BMP, bmp, sizeof(bmp), true)
+            && s->inflight && s->bmp, "BMP was not borrowed");
+      pixels = s->img.pixels;
+      st_flush();
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true),
+            "PNG after BMP");
+      st_flush();
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_BMP, bmp, sizeof(bmp), true)
+            && s->inflight && s->img.pixels == pixels, "BMP after PNG");
+      gfx_surface_free(s);
+      st_flush();
+      CHECK(!st_live, "pending BMP leaked its texture");
+   }
+#endif
+
    /* 8. direct: the image goes up at once */
    st_async = 0;
    {
