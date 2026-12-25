@@ -1310,12 +1310,12 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
          if (in_place)
             vid->frame_held.held_src = NULL;
          else if (!vid->frame.tex || !video_frame_held_is(&vid->frame_held,
-                  frame, dims, pitch, video_info->frame_repeat))
+                  frame, dims, pitch, video_info))
          {
             sdl_refresh_input_size(vid, false, vid->video.rgb32, dims);
             video_frame_held_set(&vid->frame_held,
                   SDL_UpdateTexture(vid->frame.tex, NULL, frame, pitch) == 0
-                  ? frame : NULL, dims, pitch);
+                  ? frame : NULL, dims, pitch, video_info);
          }
       }
 

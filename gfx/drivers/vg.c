@@ -601,10 +601,10 @@ static bool vg_frame(void *data, const void *frame,
    vgSeti(VG_SCISSORING, VG_TRUE);
 
    if (!video_frame_held_is(&vg->frame_held, frame, dims, pitch,
-            video_info->frame_repeat))
+            video_info))
    {
       vg_copy_frame(vg, frame, frame_width, frame_height, pitch);
-      video_frame_held_set(&vg->frame_held, frame, dims, pitch);
+      video_frame_held_set(&vg->frame_held, frame, dims, pitch, video_info);
    }
 
 #ifdef HAVE_MENU

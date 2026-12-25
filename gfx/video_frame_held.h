@@ -19,6 +19,7 @@
 #ifndef _VIDEO_FRAME_HELD_H
 #define _VIDEO_FRAME_HELD_H
 
+#include <stdint.h>
 #include <boolean.h>
 #include <retro_inline.h>
 
@@ -30,27 +31,32 @@ typedef struct video_frame_held
    const void *held_src;   /* NULL: nothing to be drawn again */
    unsigned held_dims;     /* VIDEO_SCALE_PACK */
    unsigned held_pitch;
+   uint32_t held_id;       /* frame_pixels_id, 0 without the wrapper */
 } video_frame_held_t;
 
-/* Whether @frame is the cached one redrawn, @repeat
- * (video_frame_info_t's frame_repeat), and held */
+/* Whether @frame is held: the cached one redrawn, or under the threaded
+ * wrapper, whose buffers are filled again, the same pixels by their id */
 static INLINE bool video_frame_held_is(const video_frame_held_t *held,
-      const void *frame, unsigned dims, unsigned pitch, bool repeat)
+      const void *frame, unsigned dims, unsigned pitch,
+      const video_frame_info_t *info)
 {
-   if (     !repeat || !frame || frame != held->held_src
-         || dims != held->held_dims || pitch != held->held_pitch)
+   if (     !frame || frame != held->held_src
+         || dims != held->held_dims || pitch != held->held_pitch
+         || info->frame_pixels_id != held->held_id
+         || !(info->frame_repeat || info->frame_pixels_id))
       return false;
    GFX_INSTR_INC(GFX_INSTR_FRAME_KEPT);
    return true;
 }
 
-/* @frame went into the texture; NULL when something else did. Not kept
- * under the threaded wrapper, whose buffers are filled again. */
+/* @frame went into the texture; NULL when something else did */
 static INLINE void video_frame_held_set(video_frame_held_t *held,
-      const void *frame, unsigned dims, unsigned pitch)
+      const void *frame, unsigned dims, unsigned pitch,
+      const video_frame_info_t *info)
 {
-   held->held_src   = (frame && !video_driver_thread_wrapper_active())
-      ? frame : NULL;
+   held->held_id    = info->frame_pixels_id;
+   held->held_src   = (frame && (held->held_id
+         || !video_driver_thread_wrapper_active())) ? frame : NULL;
    held->held_dims  = dims;
    held->held_pitch = pitch;
 }

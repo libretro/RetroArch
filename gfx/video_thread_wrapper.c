@@ -4894,6 +4894,7 @@ static bool video_thread_frame(void *data, const void *frame_,
    bool spare_in       = false;
    bool waited         = false;
    size_t lent_off     = 0;
+   uint32_t pixels_id  = 0;
    unsigned held_pitch = 0;
    unsigned filter_bpp = 0;
    unsigned convert;
@@ -5131,6 +5132,9 @@ static bool video_thread_frame(void *data, const void *frame_,
       if (m >= 0)
       {
          zero_copy                    = true;
+         /* A core that pushes from there again may have drawn anew */
+         if (repeat)
+            pixels_id                 = thr->frame.mem[m].pixels_id;
          thr->frame.slot[slot].mem    = m;
          thr->frame.slot[slot].buffer = thr->frame.mem[m].ptr;
       }
@@ -5283,6 +5287,16 @@ static bool video_thread_frame(void *data, const void *frame_,
          }
       }
 
+      /* New pixels in the slot's buffer */
+      if (src && hw_slot < 0 && !pixels_id)
+      {
+         if (!++thr->frame.pixels_id)
+            thr->frame.pixels_id = 1;
+         pixels_id = thr->frame.pixels_id;
+         if (thr->frame.slot[slot].mem >= 0)
+            thr->frame.mem[thr->frame.slot[slot].mem].pixels_id = pixels_id;
+      }
+
       video_thread_slot_movie(thr, slot);
       thr->frame.slot[slot].dims   = VIDEO_SCALE_PACK(width, height);
       thr->frame.slot[slot].offset = zero_copy ? lent_off : 0;
@@ -5326,6 +5340,7 @@ static bool video_thread_frame(void *data, const void *frame_,
          const video_views_redraw_t *views = &thr->video_st->views_published;
          memcpy(&thr->frame.slot[slot].video_info, video_info,
                VIDEO_FRAME_INFO_BYTES(video_info));
+         thr->frame.slot[slot].video_info.frame_pixels_id = pixels_id;
          if (thr->frame.slot[slot].views.serial != views->serial)
             thr->frame.slot[slot].views = *views;
 #ifdef HAVE_OZONE

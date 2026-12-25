@@ -2614,13 +2614,13 @@ static bool dk3d_frame(void *data, const void *frame, unsigned dims,
    else if (frame && dims
          && !(dk->src_kind == DK3D_SRC_LINEAR
             && video_frame_held_is(&dk->frame_held, frame, dims, pitch,
-               video_info->frame_repeat)))
+               video_info)))
    {
       if (dk3d_sw_source(dk, frame, dims, pitch, &src, &owner))
       {
          dk->src_kind = DK3D_SRC_LINEAR;
          dk->last_src = src;
-         video_frame_held_set(&dk->frame_held, frame, dims, pitch);
+         video_frame_held_set(&dk->frame_held, frame, dims, pitch, video_info);
       }
    }
    src = dk->last_src;

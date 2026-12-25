@@ -2785,7 +2785,7 @@ static bool ctr_frame(void* data, const void* frame,
       height = ctr->texture_height;
 
    if (frame && !video_frame_held_is(&ctr->frame_held, frame, dims, pitch,
-            video_info->frame_repeat))
+            video_info))
    {
       if ( ((((u32)(frame)) >= 0x14000000 && ((u32)(frame)) < 0x40000000)) /* Frame in linear memory */
          && !((u32)frame & 0x7F)                                           /* 128-byte aligned */
@@ -2830,7 +2830,7 @@ static bool ctr_frame(void* data, const void* frame,
       ctr->frame_coords->u1 = width;
       ctr->frame_coords->v1 = height;
       GSPGPU_FlushDataCache(ctr->frame_coords, sizeof(ctr_vertex_t));
-      video_frame_held_set(&ctr->frame_held, frame, dims, pitch);
+      video_frame_held_set(&ctr->frame_held, frame, dims, pitch, video_info);
    }
 
    if (ctr->state_capture_pending)

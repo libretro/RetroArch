@@ -2632,11 +2632,11 @@ static bool drm_frame_body(void *data, const void *frame,
          && _drmvars->ov.mode == DRM_OVERLAY_BLEND)
       plain     = false;
 #endif
-   held         = plain && video_info
+   held         = plain
       && (main_surface->held_page == next
             || (!_drmvars->menu_active && !_drmvars->plane_dirty))
       && video_frame_held_is(&main_surface->frame_held, frame, dims, pitch,
-            video_info->frame_repeat);
+            video_info);
 
    /* Update main surface: locate free page, blit and flip. Under the
     * menu it is not shown: the next is written over it, and it goes up
@@ -2646,7 +2646,7 @@ static bool drm_frame_body(void *data, const void *frame,
       drm_surface_update(_drmvars, frame, pitch, main_surface);
       main_surface->held_page = next;
       video_frame_held_set(&main_surface->frame_held,
-            plain ? frame : NULL, dims, pitch);
+            plain ? frame : NULL, dims, pitch, video_info);
    }
    if (!_drmvars->menu_active)
    {

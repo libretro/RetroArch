@@ -863,11 +863,12 @@ static bool ps2_frame(void *data, const void *frame,
       }
 
       /* Sent up again only when it is another frame */
-      if (!video_frame_held_is(&ps2->frame_held, frame, dims, pitch,
-               video_info->frame_repeat && frame != RETRO_HW_FRAME_BUFFER_VALID))
+      if (     frame == RETRO_HW_FRAME_BUFFER_VALID
+            || !video_frame_held_is(&ps2->frame_held, frame, dims, pitch,
+               video_info))
       {
          gsKit_TexManager_invalidate(ps2->gsGlobal, tex);
-         video_frame_held_set(&ps2->frame_held, frame, dims, pitch);
+         video_frame_held_set(&ps2->frame_held, frame, dims, pitch, video_info);
       }
    }
 

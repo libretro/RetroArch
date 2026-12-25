@@ -594,7 +594,7 @@ static bool psp_frame(void *data, const void *frame,
    if (psp->hw_render)
       psp->frame_held.held_src = NULL;
    else if (video_frame_held_is(&psp->frame_held, frame, dims, pitch,
-            video_info->frame_repeat))
+            video_info))
       frame = NULL; /* in VRAM still, as for a dupe */
 
    if (!psp->hw_render)
@@ -685,7 +685,7 @@ static bool psp_frame(void *data, const void *frame,
                   0, width, height, pitch >> psp->bpp_log2,
                   (void*)((u32)frame & ~0xF), 0, 0, dest_stride,
                   psp->texture);
-         video_frame_held_set(&psp->frame_held, frame, dims, pitch);
+         video_frame_held_set(&psp->frame_held, frame, dims, pitch, video_info);
       }
       sceGuTexImage(0, next_pow2(width), next_pow2(height), dest_stride,
             psp->texture);

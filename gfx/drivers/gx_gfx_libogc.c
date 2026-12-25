@@ -1751,7 +1751,7 @@ static bool gx_frame(void *data, const void *frame,
    gx->current_framebuf ^= 1;
 
    if (frame && !video_frame_held_is(&gx->frame_held, frame, dims, pitch,
-            video_info->frame_repeat))
+            video_info))
    {
       if (gx->rgb32)
          convert_texture32(frame, g_tex.data, width, height, pitch);
@@ -1760,7 +1760,7 @@ static bool gx_frame(void *data, const void *frame,
       else
          convert_texture16(frame, g_tex.data, width, height, pitch);
       DCFlushRange(g_tex.data, height * (width << (gx->rgb32 ? 2 : 1)));
-      video_frame_held_set(&gx->frame_held, frame, dims, pitch);
+      video_frame_held_set(&gx->frame_held, frame, dims, pitch, video_info);
    }
 
    if (gx->menu_texture_enable && gx->menu_data)

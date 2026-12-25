@@ -1154,7 +1154,7 @@ static bool sunxi_frame(void *data, const void *frame,
    text = (msg && *msg)
       || (video_info->statistics_show && video_info->stat_text_len);
    if (!text && video_frame_held_is(&_dispvars->frame_held, frame, dims,
-            pitch, video_info->frame_repeat))
+            pitch, video_info))
    {
       sunxi_update_viewport(_dispvars);
       sunxi_flip(_dispvars, _dispvars->pages[_dispvars->shown].offset,
@@ -1167,7 +1167,7 @@ static bool sunxi_frame(void *data, const void *frame,
    sunxi_draw_frame(_dispvars, frame, pitch, page);
    sunxi_draw_texts(_dispvars, page, _dispvars->page_dims, msg, video_info);
    video_frame_held_set(&_dispvars->frame_held, text ? NULL : frame, dims,
-         pitch);
+         pitch, video_info);
 
    sunxi_update_viewport(_dispvars);
    sunxi_flip(_dispvars, _dispvars->pages[_dispvars->next].offset,

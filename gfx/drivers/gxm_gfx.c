@@ -2128,11 +2128,11 @@ static bool gxm_frame(void *data, const void *frame,
             && pitch == gxm_texture_get_stride(vita->texture)
             && sceGxmTextureGetData(&vita->texture->gxm_tex) == frame)
          && !video_frame_held_is(&vita->frame_held, frame, dims, pitch,
-            video_info->frame_repeat))
+            video_info))
    {
       gxm_upload_frame(vita, frame, dims, pitch);
       video_frame_held_set(&vita->frame_held,
-            vita->texture ? frame : NULL, dims, pitch);
+            vita->texture ? frame : NULL, dims, pitch, video_info);
    }
 
    if (vita->should_resize)

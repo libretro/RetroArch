@@ -4647,9 +4647,9 @@ static bool nxg_frame(switch_video_t *sw, const void *frame,
     * dupe reads the last one again */
    if (     frame && dims
          && !(g->last_owner && video_frame_held_is(&g->frame_held, frame,
-               dims, pitch, video_info->frame_repeat))
+               dims, pitch, video_info))
          && nxg_content(sw, frame, dims, pitch))
-      video_frame_held_set(&g->frame_held, frame, dims, pitch);
+      video_frame_held_set(&g->frame_held, frame, dims, pitch, video_info);
 
    if (!nxg_frame_begin(g, sw->win))
       return false;

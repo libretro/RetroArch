@@ -750,7 +750,7 @@ static bool gekko_frame(void *data, const void *frame, unsigned dims,
       width  = MIN(width,  gx->tex_size);
       height = MIN(height, gx->tex_size);
       if (!video_frame_held_is(&gx->frame_held, frame, dims, pitch,
-               video_info->frame_repeat))
+               video_info))
       {
          if (gx->rgb32)
             tile32((const uint32_t*)frame, (uint16_t*)gx->tex_data, width,
@@ -761,7 +761,7 @@ static bool gekko_frame(void *data, const void *frame, unsigned dims,
          gk_dcache_flush(gx->tex_data, (size_t)width * height
                * (gx->rgb32 ? 4 : 2));
          gk_gx_invalidate_tex();
-         video_frame_held_set(&gx->frame_held, frame, dims, pitch);
+         video_frame_held_set(&gx->frame_held, frame, dims, pitch, video_info);
       }
       if (width != gx->tex_w || height != gx->tex_h)
       {

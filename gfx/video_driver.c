@@ -11394,6 +11394,7 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
          video_driver_thread_wrapper_active();
    video_info->cached_replay               = 0;
 #endif
+   video_info->frame_pixels_id             = 0;
    /* The video thread's drivers edit their bits of 'flags' through
     * the atomic funnel; one acquire read sees them whole. */
    disp_flags                              =

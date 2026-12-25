@@ -1643,7 +1643,7 @@ static bool xv_frame(void *data, const void *frame,
       /* The frame drawn again: the image shown holds it */
       held  = plain && menu == xv->held_menu && !(menu && xv->menu_changed)
          && video_frame_held_is(&xv->frame_held, frame, dims,
-            pitch, video_info->frame_repeat);
+            pitch, video_info);
       if (held)
       {
          xv->cur   = &xv->images[xv->shown];
@@ -1691,7 +1691,7 @@ static bool xv_frame(void *data, const void *frame,
    xv->cur->pending = true;
    xv->shown        = (unsigned)(xv->cur - xv->images);
    video_frame_held_set(&xv->frame_held,
-         (plain && !views_dims) ? frame : NULL, dims, pitch);
+         (plain && !views_dims) ? frame : NULL, dims, pitch, video_info);
    xv->held_menu    = menu;
    xv->menu_changed = false;
 

@@ -1112,7 +1112,7 @@ static bool oga_frame(void *data, const void *frame,
          height = (unsigned)(vid->frame_surface->height - sy);
 
       if (!lent && !video_frame_held_is(&vid->frame_held, frame, dims, pitch,
-               video_info->frame_repeat))
+               video_info))
       {
          size_t dst_pitch = (size_t)vid->frame_surface->pitch;
          size_t bpp       = vid->frame_surface->rk_format == RK_FORMAT_BGRA_8888 ? 4 : 2;
@@ -1124,7 +1124,7 @@ static bool oga_frame(void *data, const void *frame,
          else
             for (y = 0; y < height; y++)
                memcpy(dst + y * dst_pitch, src + (size_t)y * pitch, row);
-         video_frame_held_set(&vid->frame_held, frame, dims, pitch);
+         video_frame_held_set(&vid->frame_held, frame, dims, pitch, video_info);
       }
 
       if (!oga_views_frame(vid, frame, dims, width, height, sx, sy,

@@ -3261,7 +3261,7 @@ static bool gdi_frame(void *data, const void *frame,
    /* The frame drawn again with nothing over it: bmp holds it */
    if (     draw && core_frame && !need_bmp_menu
          && video_frame_held_is(&gdi->frame_held, frame, dims, frame_pitch,
-            video_info->frame_repeat))
+            video_info))
       draw = false;
    if (draw)
    {
@@ -3379,7 +3379,7 @@ static bool gdi_frame(void *data, const void *frame,
           * for want of bmp_menu, are not kept */
          video_frame_held_set(&gdi->frame_held,
                (core_frame && !need_bmp_menu) ? frame : NULL, dims,
-               frame_pitch);
+               frame_pitch, video_info);
       }
    }
 

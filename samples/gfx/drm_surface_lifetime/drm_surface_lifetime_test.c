@@ -704,10 +704,11 @@ static unsigned failures;
    printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 static uint32_t frame_px[640 * 480];
+static video_frame_info_t plain_info;
 
 static void core_frame(struct drm_video *v, unsigned w, unsigned h)
 {
-   drm_frame(v, frame_px, VIDEO_SCALE_PACK(w, h), 0, w * 4, NULL, NULL);
+   drm_frame(v, frame_px, VIDEO_SCALE_PACK(w, h), 0, w * 4, NULL, &plain_info);
 }
 
 /* The source pixel shown at (ox, oy) of a @w x @h frame turned @rot
@@ -981,7 +982,7 @@ int main(void)
          for (y = 0; y < h; y++)
             for (x = 0; x < w; x++)
                wide[y * 360 + x] = frame_px[y * w + x] ^ 0xffffffu;
-         drm_frame(v, wide, VIDEO_SCALE_PACK(w, h), 0, 360 * 4, NULL, NULL);
+         drm_frame(v, wide, VIDEO_SCALE_PACK(w, h), 0, 360 * 4, NULL, &plain_info);
          row = s->pages[!s->flip_page].buf.map;
          for (y = 0; y < h; y += 7, row += 7 * s->pages[0].buf.stride)
             for (x = 0; x < w; x += 13)
@@ -1009,7 +1010,7 @@ int main(void)
       for (y = 0; y < h; y++)
          ((uint32_t*)((uint8_t*)fb.data + y * fb.pitch))[0] = 0xabcdefu + y;
       drm_frame(v, fb.data, VIDEO_SCALE_PACK(w, h), 0, (unsigned)fb.pitch,
-            NULL, NULL);
+            NULL, &plain_info);
       CHECK(plane_fb == lent_fb, "the lent page goes to the plane");
       CHECK(((uint32_t*)((uint8_t*)fb.data + 5 * fb.pitch))[0] == 0xabcdefu + 5,
             "what the core rendered is what is shown");
@@ -1026,7 +1027,7 @@ int main(void)
 
       /* A dupe changes nothing and does not crash */
       lent_fb = plane_fb;
-      drm_frame(v, NULL, VIDEO_SCALE_PACK(w, h), 0, 0, NULL, NULL);
+      drm_frame(v, NULL, VIDEO_SCALE_PACK(w, h), 0, 0, NULL, &plain_info);
       CHECK(plane_fb == lent_fb && v->main_surface == s,
             "a duped frame leaves the plane on the frame it shows");
 
@@ -1056,7 +1057,7 @@ int main(void)
                ((uint32_t*)((uint8_t*)fb.data + y * fb.pitch))[x] = y * 1000 + x;
          maps = maps_alive;
          drm_frame(v, (uint8_t*)fb.data + 4 * fb.pitch + 8 * 4,
-               VIDEO_SCALE_PACK(304, 232), 0, (unsigned)fb.pitch, NULL, NULL);
+               VIDEO_SCALE_PACK(304, 232), 0, (unsigned)fb.pitch, NULL, &plain_info);
          s = v->main_surface;
          row = s->pages[!s->flip_page].buf.map;
          for (y = 0; y < 232; y++, row += s->pages[0].buf.stride)
@@ -1502,7 +1503,7 @@ int main(void)
       CHECK(pp[0].rot == DRM_MODE_ROTATE_0, "the menu is shown unturned");
       drm_set_texture_enable(v, false, false);
       CHECK(pp[0].rot == DRM_MODE_ROTATE_180, "and the frame turned after it");
-      drm_frame(v, NULL, VIDEO_SCALE_PACK(64, 32), 0, 256, NULL, NULL);
+      drm_frame(v, NULL, VIDEO_SCALE_PACK(64, 32), 0, 256, NULL, &plain_info);
       drm_gfx_free(v);
    }
    CHECK(pp[0].rot == DRM_MODE_ROTATE_0, "the plane is left unturned");
@@ -1657,7 +1658,7 @@ int main(void)
          for (y = 0; y < h; y++)
             for (x = 0; x < w; x++)
                ((uint32_t*)(mem[k] + y * fp))[x] = (k << 20) | (y << 8) | x;
-      drm_frame(v, mem[0], VIDEO_SCALE_PACK(w, h), 0, fp, NULL, NULL);
+      drm_frame(v, mem[0], VIDEO_SCALE_PACK(w, h), 0, fp, NULL, &plain_info);
       s  = v->main_surface;
       fb = plane_fb;
       CHECK(s && s->current_page && s->current_page->buf.map == mem[0]
@@ -1668,14 +1669,14 @@ int main(void)
       CHECK(s && s->pages[0].buf.map && !((uint32_t*)s->pages[0].buf.map)[1]
             && !((uint32_t*)s->pages[1].buf.map)[1],
             "and nothing was copied");
-      drm_frame(v, mem[1], VIDEO_SCALE_PACK(w, h), 0, fp, NULL, NULL);
+      drm_frame(v, mem[1], VIDEO_SCALE_PACK(w, h), 0, fp, NULL, &plain_info);
       CHECK(drm_frame_mem_ready(v, id[0]) && !drm_frame_mem_ready(v, id[1]),
             "once off the screen it is written again");
-      drm_frame(v, mem[0], VIDEO_SCALE_PACK(w, h), 0, fp, NULL, NULL);
+      drm_frame(v, mem[0], VIDEO_SCALE_PACK(w, h), 0, fp, NULL, &plain_info);
       CHECK(plane_fb == fb && fb_alive[fb], "its framebuffer is kept");
       /* A frame inside the buffer: from where it starts */
       drm_frame(v, mem[1] + fp, VIDEO_SCALE_PACK(w, h - 1), 0, fp, NULL,
-            NULL);
+            &plain_info);
       CHECK(fb_offset[plane_fb] == fp && v->main_surface->current_page
             && v->main_surface->current_page->buf.map == mem[1] + fp,
             "a frame inside a buffer is scanned out from its start");
@@ -1684,25 +1685,25 @@ int main(void)
       {
          uint32_t shown_fb = plane_fb;
          unsigned b0       = blanks;
-         drm_frame(v, mem[1], VIDEO_SCALE_PACK(w, h - 1), 0, fp, NULL, NULL);
+         drm_frame(v, mem[1], VIDEO_SCALE_PACK(w, h - 1), 0, fp, NULL, &plain_info);
          CHECK(blanks == b0 && fb_alive[shown_fb]
                && v->main_surface->current_page->buf.map != mem[1],
                "the framebuffer shown was removed for a frame placed otherwise"
                " in its buffer (%u blanks)", blanks - b0);
          drm_frame(v, mem[1] + fp, VIDEO_SCALE_PACK(w, h - 1), 0, fp, NULL,
-               NULL);
+               &plain_info);
       }
       /* Freed while shown: kept until the plane leaves it */
       drm_frame_mem_free(v, id[1]);
       CHECK(fb_alive[plane_fb] && !blanks, "freed while shown, it stays");
-      drm_frame(v, mem[2], VIDEO_SCALE_PACK(w, h - 1), 0, fp, NULL, NULL);
+      drm_frame(v, mem[2], VIDEO_SCALE_PACK(w, h - 1), 0, fp, NULL, &plain_info);
       CHECK(!v->fmem[id[1] - 1].base && !blanks,
             "and goes once the plane has left it");
       id[1] = drm_frame_mem_alloc(v, 448 * h, &id[1], NULL, NULL)
          ? id[1] : 0;
       /* Without vsync: never the one on its way either */
       drm_set_nonblock_state(v, true, false, 0);
-      drm_frame(v, mem[0], VIDEO_SCALE_PACK(w, h - 1), 0, fp, NULL, NULL);
+      drm_frame(v, mem[0], VIDEO_SCALE_PACK(w, h - 1), 0, fp, NULL, &plain_info);
       CHECK(flight && !drm_frame_mem_ready(v, id[0])
             && !drm_frame_mem_ready(v, id[2]),
             "the buffer on its way and the one shown are not written");
@@ -1716,9 +1717,9 @@ int main(void)
       pitch_align   = 128;
       {
          unsigned c0 = next_fb, a0;
-         drm_frame(v, mem[2], VIDEO_SCALE_PACK(w, h), 0, fp, NULL, NULL);
+         drm_frame(v, mem[2], VIDEO_SCALE_PACK(w, h), 0, fp, NULL, &plain_info);
          a0 = addfb_calls;
-         drm_frame(v, mem[2], VIDEO_SCALE_PACK(w, h), 0, fp, NULL, NULL);
+         drm_frame(v, mem[2], VIDEO_SCALE_PACK(w, h), 0, fp, NULL, &plain_info);
          CHECK(addfb_calls == a0, "a refused pitch is not asked again");
          s = v->main_surface;
          CHECK(s && s->current_page && s->current_page >= s->pages
@@ -1733,13 +1734,13 @@ int main(void)
       /* Turned by the copy: copied */
       pp[0].has_rot = 0;
       drm_set_rotation(v, 1);
-      drm_frame(v, mem[0], VIDEO_SCALE_PACK(w, h), 0, fp, NULL, NULL);
+      drm_frame(v, mem[0], VIDEO_SCALE_PACK(w, h), 0, fp, NULL, &plain_info);
       s = v->main_surface;
       CHECK(s && s->rot == 1 && s->current_page >= s->pages
             && s->current_page < s->pages + s->numpages,
             "a frame the copy turns is copied");
       drm_set_rotation(v, 0);
-      drm_frame(v, mem[0], VIDEO_SCALE_PACK(w, h), 0, fp, NULL, NULL);
+      drm_frame(v, mem[0], VIDEO_SCALE_PACK(w, h), 0, fp, NULL, &plain_info);
       drm_gfx_free(v);
    }
    pitch_align = 1;

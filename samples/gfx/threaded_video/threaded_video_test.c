@@ -10830,6 +10830,100 @@ static void lane_paused_kept_frame(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Lane: a frame is kept under the wrapper, and only the right one      */
+/*   The wrapper fills its buffers again, so a driver goes by the id    */
+/*   that comes with the pixels. Paused redraws keep the frame, and a   */
+/*   frame shown before never shows for a later one in its buffer.      */
+/* ------------------------------------------------------------------ */
+
+#define KEPT_IDS 5
+
+static void lane_threaded_kept_frame(void)
+{
+   unsigned had = failures;
+   dylib_t lib = runloop_state_get_ptr()->lib_handle;
+   void (*freeze)(unsigned) = lib ? (void (*)(unsigned))dylib_proc(lib, "harness_core_freeze") : NULL;
+   unsigned (*last)(void) = lib ? (unsigned (*)(void))dylib_proc(lib, "harness_core_last_pushed") : NULL;
+   settings_t *settings = config_get_ptr();
+   const char *driver   = getenv("HARNESS_VIDEO_DRIVER");
+   bool widgets         = settings->bools.menu_enable_widgets;
+   uint8_t *shot[KEPT_IDS];
+   unsigned dims[KEPT_IDS];
+   unsigned i, k, n;
+
+   memset(shot, 0, sizeof(shot));
+   memset(dims, 0, sizeof(dims));
+   if (!freeze || !last)
+      return;
+   /* As in the lane above, GDI's widgets take the whole window */
+   if (driver && !strcmp(driver, "gdi"))
+      settings->bools.menu_enable_widgets = false;
+   set_threaded_via_setting(true);
+   if (settings->bools.menu_enable_widgets != widgets)
+      command_event(CMD_EVENT_REINIT, NULL);
+   if (menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   run_frames(8);
+   expect_wrapper(true, "threaded kept frame lane");
+
+   /* There and back: each frame shown twice, after different ones */
+   for (i = 0; i < 2 * KEPT_IDS; i++)
+   {
+      unsigned got_dims = 0;
+      uint8_t *got;
+      n = i < KEPT_IDS ? i : 2 * KEPT_IDS - 1 - i;
+      freeze(70001 + n * 1111);
+      for (k = 0; k < 4 && last() != 70001 + n * 1111; k++)
+         run_frames(1);
+      command_event(CMD_EVENT_PAUSE, NULL);
+      run_frames(4);
+#ifdef HAVE_GFX_INSTRUMENT
+      gfx_instrument_reset();
+#endif
+      run_frames(20);
+#ifdef HAVE_GFX_INSTRUMENT
+      {
+         int kept = gfx_instrument_get(GFX_INSTR_FRAME_KEPT);
+         CHECK(kept >= 15, "threaded kept frame lane: frame %u, only %d of 20"
+               " redraws kept it", n, kept);
+      }
+#endif
+      got = frame_mem_lane_read(&got_dims);
+      CHECK(got != NULL, "threaded kept frame lane: no read");
+      if (got && !shot[n])
+      {
+         shot[n] = got;
+         dims[n] = got_dims;
+         CHECK(!n || !shot[n - 1] || memcmp(shot[n], shot[n - 1],
+                  VIDEO_SCALE_AREA(got_dims) * 3),
+               "threaded kept frame lane: frame %u shows the one before", n);
+      }
+      else if (got)
+      {
+         size_t len = (size_t)VIDEO_SCALE_W(got_dims)
+            * (VIDEO_SCALE_H(got_dims) * 3 / 4) * 3;
+         CHECK(got_dims == dims[n] && !memcmp(got, shot[n], len),
+               "threaded kept frame lane: frame %u shows another", n);
+         free(got);
+      }
+      command_event(CMD_EVENT_UNPAUSE, NULL);
+      run_frames(1 + (i & 1));
+   }
+   for (i = 0; i < KEPT_IDS; i++)
+      free(shot[i]);
+   freeze(0);
+   settings->bools.menu_enable_widgets = widgets;
+   set_threaded_via_setting(false);
+   if (driver && !strcmp(driver, "gdi"))
+      command_event(CMD_EVENT_REINIT, NULL);
+   run_frames(2);
+   if (!menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   if (failures == had)
+      fprintf(stderr, "[pass] threaded kept frame lane\n");
+}
+
+/* ------------------------------------------------------------------ */
 /* Lane: an idle software menu over a paused game costs nothing         */
 /*   XShm and XVideo blend RGUI into the window's image on the CPU. The */
 /*   image shown holds both while neither changes; a menu frame         */
@@ -10889,6 +10983,16 @@ static void lane_idle_menu_kept(void)
    set_threaded_via_setting(true);
    run_frames(20);
    expect_wrapper(true, "idle menu lane");
+#ifdef HAVE_GFX_INSTRUMENT
+   gfx_instrument_reset();
+   run_frames(30);
+   {
+      int kept = gfx_instrument_get(GFX_INSTR_FRAME_KEPT);
+      CHECK(kept >= 20, "idle menu lane: only %d of 30 redraws kept the image"
+            " under the wrapper", kept);
+      fprintf(stderr, "[baseline] idle menu lane: %d kept, threaded\n", kept);
+   }
+#endif
    shot[2] = idle_menu_read(&dims[2]);
    for (i = 1; i < 3; i++)
       CHECK(shot[0] && shot[i] && dims[0] == dims[i]
@@ -22254,6 +22358,13 @@ int main(int argc, char *argv[])
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d11")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d12")))
       lane_paused_kept_frame();
+   if (getenv("HARNESS_VIDEO_DRIVER")
+         && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl2")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl3")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "x11")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "xvideo")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gdi")))
+      lane_threaded_kept_frame();
    if (getenv("HARNESS_VIDEO_DRIVER")
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "x11")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "xvideo")))

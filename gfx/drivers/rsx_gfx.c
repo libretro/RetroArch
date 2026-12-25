@@ -3220,7 +3220,7 @@ static bool rsx_frame(void* data, const void* frame,
       draw = true;
    }
    else if (!gcm->hw_render && video_frame_held_is(&gcm->frame_held,
-            frame, dims, pitch, video_info->frame_repeat))
+            frame, dims, pitch, video_info))
    {
       /* The filter may have changed under the menu */
       rsx_texture_describe(&gcm->texture[gcm->tex_index], width, height,
@@ -3251,7 +3251,7 @@ static bool rsx_frame(void* data, const void* frame,
       {
          gcm->tex_index            = next;
          gcm->frame_mem_view_block = 0;
-         video_frame_held_set(&gcm->frame_held, frame, dims, pitch);
+         video_frame_held_set(&gcm->frame_held, frame, dims, pitch, video_info);
          /* TODO/FIXME - pipeline ID being used here is RSX_SHADER_MENU,
           * shouldn't this be RSX_SHADER_STOCK_BLEND instead? */
          rsx_set_texture(gcm, &gcm->texture[gcm->tex_index]);

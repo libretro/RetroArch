@@ -1228,7 +1228,7 @@ static void dispmanx_texts_commit(struct dispmanx_video *_dispvars,
 
 static void dispmanx_surface_update(struct dispmanx_video *_dispvars,
       const void *frame, unsigned pitch, struct dispmanx_surface *surface,
-      bool repeat)
+      const video_frame_info_t *info)
 {
    struct dispmanx_page *page;
    bool held;
@@ -1238,16 +1238,17 @@ static void dispmanx_surface_update(struct dispmanx_video *_dispvars,
       return;
 
    /* Frame blitting, unless a page holds the frame already */
-   held = video_frame_held_is(&surface->frame_held, frame,
-         surface->frame_dims, pitch, repeat);
+   held = info && video_frame_held_is(&surface->frame_held, frame,
+         surface->frame_dims, pitch, info);
    if (!held)
    {
       vc_dispmanx_resource_write_data(surface->next_page->resource,
             surface->pixformat, (int)surface->pitch,
             (void*)dispmanx_surface_stage(surface, frame, pitch),
             &surface->bmp_rect);
-      video_frame_held_set(&surface->frame_held, frame,
-            surface->frame_dims, pitch);
+      if (info)
+         video_frame_held_set(&surface->frame_held, frame,
+               surface->frame_dims, pitch, info);
    }
 
    /* Dispmanx doesn't support more than one pending pageflip. Doing so would overwrite
@@ -1500,7 +1501,7 @@ static bool dispmanx_views_frame(struct dispmanx_video *_dispvars,
          scale, cdims, _dispvars->views_pixels, cpitch / 4,
          layout->offscreen ? _dispvars->views_canvas : NULL);
    dispmanx_surface_update(_dispvars, _dispvars->views_pixels, cpitch,
-         _dispvars->views_surface, false);
+         _dispvars->views_surface, NULL);
    return true;
 
 whole:
@@ -1586,7 +1587,7 @@ static bool dispmanx_frame(void *data, const void *frame,
 
    /* Update main surface: locate free page, blit and flip. */
    dispmanx_surface_update(_dispvars, frame, pitch, _dispvars->main_surface,
-         video_info->frame_repeat);
+         video_info);
    return true;
 }
 

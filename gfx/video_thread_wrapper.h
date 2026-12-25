@@ -902,8 +902,10 @@ typedef struct thread_video
          size_t size;
          uintptr_t id;
          retro_atomic_int_t busy;
+         uint32_t pixels_id; /* what ptr holds: frame_pixels_id */
          bool cached;
       } mem[VIDEO_THREAD_FRAME_MEM];
+      uint32_t pixels_id;    /* the last one given; main thread */
       /* Skipped stock loan: signed pool index + 1, or an idle/consumed
        * state. A negative index reserves the buffer for the worker. */
       retro_atomic_int_t stock_loan;

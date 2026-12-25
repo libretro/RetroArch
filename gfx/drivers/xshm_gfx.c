@@ -702,14 +702,14 @@ static bool xshm_frame_again(xshm_t *xshm, const void *frame,
       const video_frame_info_t *info)
 {
    struct xshm_image *im = &xshm->images[xshm->shown];
-   if (     !info->frame_repeat || info->views.num_views || (msg && *msg)
+   if (     info->views.num_views || (msg && *msg)
          || xshm->menu.enable != xshm->held_menu
          || (xshm->menu.enable ? xshm->menu.changed : info->statistics_show))
       return false;
    video_driver_update_viewport(&xshm->vp, false, true, true);
    if (     im->clean_pos  != xshm->vp.pos
          || im->clean_dims != xshm->vp.dims
-         || !video_frame_held_is(&xshm->frame_held, frame, dims, pitch, true))
+         || !video_frame_held_is(&xshm->frame_held, frame, dims, pitch, info))
       return false;
    /* The server may be reading it for the window already */
    if (!im->pending)
@@ -873,7 +873,7 @@ static bool xshm_frame(void *data, const void *frame,
    /* The menu over the frame is kept with it, not text or views */
    video_frame_held_set(&xshm->frame_held,
          (im->clean || (xshm->menu.enable && !views && !(msg && *msg)))
-         ? frame : NULL, dims, pitch);
+         ? frame : NULL, dims, pitch, video_info);
    xshm->held_menu    = xshm->menu.enable;
    xshm->menu.changed = false;
 

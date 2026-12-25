@@ -2915,11 +2915,11 @@ static bool gx2_frame(void *data, const void *frame,
    if (frame)
    {
       if (!video_frame_held_is(&wiiu->frame_held, frame, dims, pitch,
-               video_info->frame_repeat))
+               video_info))
       {
          gx2_frame_upload(wiiu, frame, width, height, pitch);
          video_frame_held_set(&wiiu->frame_held,
-               wiiu->texture.surface.image ? frame : NULL, dims, pitch);
+               wiiu->texture.surface.image ? frame : NULL, dims, pitch, video_info);
       }
       gx2_set_tex_coords(wiiu->v, &wiiu->texture,
             wiiu->frame_x, wiiu->frame_y,

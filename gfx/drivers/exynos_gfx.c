@@ -2279,7 +2279,7 @@ static bool exynos_frame(void *data, const void *frame,
 
       page = exynos_free_page(vid->data);
       held = video_frame_held_is(&vid->data->frame_held, frame, dims, pitch,
-            video_info->frame_repeat);
+            video_info);
 
       if (vid->rotation)
       {
@@ -2302,7 +2302,7 @@ static bool exynos_frame(void *data, const void *frame,
       }
       else if (exynos_blit_frame(vid->data, frame, pitch, held) != 0)
          goto fail;
-      video_frame_held_set(&vid->data->frame_held, frame, dims, pitch);
+      video_frame_held_set(&vid->data->frame_held, frame, dims, pitch, video_info);
    }
 
    /* If at this point the dimension parameters are still zero, setup some  *

@@ -5798,9 +5798,9 @@ static bool metal_main_view_defer_frame(metal_main_view_t *view,
 static void metal_main_view_commit_frame(metal_main_view_t *view);
 static void metal_main_view_drop_frame(metal_main_view_t *view);
 static bool metal_main_view_holds_frame(metal_main_view_t *view,
-      void const *src, NSUInteger pitch, bool repeat);
+      void const *src, NSUInteger pitch, const video_frame_info_t *info);
 static void metal_main_view_update_frame(metal_main_view_t *view,
-      void const *src, NSUInteger pitch);
+      void const *src, NSUInteger pitch, const video_frame_info_t *info);
 static int metal_main_view_mem_find(metal_main_view_t *view, const void *src,
       NSUInteger pitch, NSUInteger *offset);
 static void metal_main_view_init_texture(metal_main_view_t *view, texture_t *t,
@@ -5866,7 +5866,7 @@ static void metal_pull_cached_frame_cb(void *userdata,
          || !VIDEO_SCALE_H(dims) || !pitch)
       return;
    metal_main_view_set_size(ctx->view, CGSizeMake(VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims)));
-   metal_main_view_update_frame(ctx->view, data, pitch);
+   metal_main_view_update_frame(ctx->view, data, pitch, NULL);
    *ctx->uploaded_flag = true;
 }
 
@@ -7182,10 +7182,11 @@ static void metal_hw_driver_down(bool keep)
                && metal_main_view_defer_frame(_frameView, frame, pitch)))
          {
             if (metal_main_view_holds_frame(_frameView, frame, pitch,
-                     video_info->frame_repeat))
+                     video_info))
                metal_main_view_sync_viewport(_frameView);
             else
-               metal_main_view_update_frame(_frameView, frame, pitch);
+               metal_main_view_update_frame(_frameView, frame, pitch,
+                     video_info);
          }
          _frameEverUploaded   = true;
       }
@@ -8150,7 +8151,7 @@ static void metal_main_view_commit_frame(metal_main_view_t *view)
    if (!src)
       return;
    view->pending_src = NULL;
-   metal_main_view_update_frame(view, src, view->pending_pitch);
+   metal_main_view_update_frame(view, src, view->pending_pitch, NULL);
 }
 
 static void metal_main_view_drop_frame(metal_main_view_t *view)
@@ -8183,7 +8184,7 @@ static bool metal_main_view_write(metal_main_view_t *view, const void *src,
 /* Whether the front slot holds frame @src, being drawn again. With a
  * preset's history the frame goes in again, as each one moves it on. */
 static bool metal_main_view_holds_frame(metal_main_view_t *view,
-      void const *src, NSUInteger pitch, bool repeat)
+      void const *src, NSUInteger pitch, const video_frame_info_t *info)
 {
    if (     (view->shader && view->shader->history_size)
          || view->movie_frame || view->front_lent
@@ -8191,11 +8192,12 @@ static bool metal_main_view_holds_frame(metal_main_view_t *view,
       return false;
    return video_frame_held_is(&view->frame_held, src,
          VIDEO_SCALE_PACK((unsigned)view->size.width,
-            (unsigned)view->size.height), (unsigned)pitch, repeat);
+            (unsigned)view->size.height), (unsigned)pitch, info);
 }
 
+/* @info is the frame's, NULL when it is not to be kept */
 static void metal_main_view_update_frame(metal_main_view_t *view,
-      void const *src, NSUInteger pitch)
+      void const *src, NSUInteger pitch, const video_frame_info_t *info)
 {
    NSUInteger offset = 0;
    unsigned dims     = VIDEO_SCALE_PACK((unsigned)view->size.width,
@@ -8213,8 +8215,11 @@ static void metal_main_view_update_frame(metal_main_view_t *view,
    view->loan_last = mem;
    written   = metal_main_view_write(view, src, pitch, dims, mem, offset,
          view->engine.frame.texture[0].view);
-   video_frame_held_set(&view->frame_held, written ? src : NULL, dims,
-         (unsigned)pitch);
+   if (info)
+      video_frame_held_set(&view->frame_held, written ? src : NULL, dims,
+            (unsigned)pitch, info);
+   else
+      view->frame_held.held_src = NULL;
 }
 
 /* METAL_MOVIE_FRAME_BEGIN */

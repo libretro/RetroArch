@@ -1332,12 +1332,12 @@ static bool sdl3_gfx_frame(void *data, const void *frame,
          vid->frame_held.held_src = NULL;
       else if (frame && (!vid->frame.tex
                || !video_frame_held_is(&vid->frame_held, frame, dims, pitch,
-                  video_info->frame_repeat)))
+                  video_info)))
       {
          sdl3_refresh_input_size(vid, false, vid->video.rgb32, width, height);
          video_frame_held_set(&vid->frame_held,
                sdl3_stream_upload(&vid->frame, frame, pitch)
-               ? frame : NULL, dims, pitch);
+               ? frame : NULL, dims, pitch, video_info);
       }
 
       sdl3_blit_frame(vid);

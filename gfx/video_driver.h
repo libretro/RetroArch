@@ -864,6 +864,9 @@ typedef struct video_frame_info
    bool headset_menu_follow;
    /* The last frame sent again (paused, menu), not a new core frame. */
    bool frame_repeat;
+   /* Threaded wrapper: names the frame's pixels, the same id only for the
+    * same ones; 0 when it has none. Its buffers' addresses do not. */
+   uint32_t frame_pixels_id;
    /* Backend output: success without consuming the supplied frame. */
    bool frame_not_consumed;
    /* Edit mode moves the headset's items: the menu's quad stays up. */
