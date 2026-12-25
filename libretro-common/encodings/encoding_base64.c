@@ -62,6 +62,74 @@ static const unsigned char unb64[]={
   0,   0,   0,   0,   0,   0,
 }; /* This array has 256 elements */
 
+#if defined(__SSSE3__) || defined(__AVX__) || (defined(_M_X64) && !defined(_M_ARM64EC)) || \
+      ((defined(__x86_64__) || defined(__i386__)) && \
+       (defined(__clang__) || __GNUC__ >= 5))
+#include <immintrin.h>
+#include <string.h>
+#if defined(__SSSE3__) || defined(__AVX__)
+#define B64_HAS_SSSE3() 1
+#elif defined(_MSC_VER)
+#include <intrin.h>
+#define B64_HAS_SSSE3() base64_has_ssse3()
+static int base64_has_ssse3(void)
+{
+   int regs[4];
+   __cpuid(regs, 1);
+   return regs[2] & (1 << 9);
+}
+#else
+#define B64_HAS_SSSE3() __builtin_cpu_supports("ssse3")
+#define B64_SSSE3 __attribute__((target("ssse3")))
+#endif
+#ifndef B64_SSSE3
+#define B64_SSSE3
+#endif
+/* Shuffle each triple ABC into BA CB. The two 16-bit lanes now
+ * contain overlapping pairs from which to extract four sextets. */
+B64_SSSE3
+static __m128i base64_encode_block(const unsigned char *src)
+{
+   const __m128i offsets = _mm_setr_epi8(
+         65,71,-4,-4,-4,-4,-4,-4,-4,-4,-4,-4,-19,-16,0,0);
+   __m128i bytes = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)src),
+         _mm_setr_epi8(1,0,2,1,4,3,5,4,7,6,8,7,10,9,11,10));
+   __m128i even = _mm_mulhi_epu16(_mm_and_si128(bytes,
+            _mm_set1_epi32(0x0fc0fc00)), _mm_set1_epi32(0x04000040));
+   __m128i odd = _mm_mullo_epi16(_mm_and_si128(bytes,
+            _mm_set1_epi32(0x003f03f0)), _mm_set1_epi32(0x01000010));
+   __m128i v = _mm_or_si128(even, odd);
+   /* A-Z select 0, a-z select 1, and 0-9+/ select 2 through 13. */
+   __m128i idx = _mm_sub_epi8(_mm_subs_epu8(v, _mm_set1_epi8(51)),
+         _mm_cmpgt_epi8(v, _mm_set1_epi8(25)));
+   return _mm_add_epi8(v, _mm_shuffle_epi8(offsets, idx));
+}
+
+B64_SSSE3
+static size_t base64_encode_blocks(const unsigned char *src, char *dst,
+      size_t len, int backwards)
+{
+   size_t i = 0;
+   if (backwards)
+   {
+      dst += len / 3 * 4;
+      /* The four extra bytes read are inside the expanded buffer. */
+      while (len >= 12)
+      {
+         len -= 12;
+         dst -= 16;
+         _mm_storeu_si128((__m128i*)dst,
+               base64_encode_block(src + len));
+      }
+      return len;
+   }
+   for (; len - i >= 16; i += 12, dst += 16)
+      _mm_storeu_si128((__m128i*)dst, base64_encode_block(src + i));
+   return i;
+}
+
+#endif
+
 char* base64(const void* binaryData, int len, int *flen)
 {
    size_t groups;
@@ -87,7 +155,15 @@ size_t base64_into(char *res, size_t capacity, const void *binaryData, size_t le
    if (!res || !capacity || groups > (capacity - 1) / 4)
       return (size_t)-1;
 
-   for (byteNo = 0; byteNo < len - tail; byteNo += 3)
+   byteNo = 0;
+#ifdef B64_HAS_SSSE3
+   if (len >= 256 && B64_HAS_SSSE3())
+   {
+      byteNo = base64_encode_blocks(bin, res, len, 0);
+      rc = byteNo / 3 * 4;
+   }
+#endif
+   for (; byteNo < len - tail; byteNo += 3)
    {
       unsigned char BYTE0            = bin[byteNo];
       unsigned char BYTE1            = bin[byteNo+1];
@@ -142,6 +218,13 @@ size_t base64_inplace(unsigned char *buffer, size_t len, size_t capacity)
       buffer[out + 2] = tail == 2 ? b64[(bits & 15) << 2] : '=';
       buffer[out + 3] = '=';
    }
+#ifdef B64_HAS_SSSE3
+   if (len >= 256 && B64_HAS_SSSE3())
+   {
+      len = base64_encode_blocks(buffer, (char*)buffer, len, 1);
+      out = len / 3 * 4;
+   }
+#endif
    while (len)
    {
       uint32_t bits;
@@ -157,28 +240,10 @@ size_t base64_inplace(unsigned char *buffer, size_t len, size_t capacity)
    return groups * 4;
 }
 
+#ifdef B64_HAS_SSSE3
 /* Decode complete quartets only. Match unb64 even for non-alphabet
  * bytes, which this permissive API maps to zero. */
-#if defined(__SSSE3__) || defined(__AVX__) || (defined(_M_X64) && !defined(_M_ARM64EC)) || \
-      ((defined(__x86_64__) || defined(__i386__)) && \
-       (defined(__clang__) || __GNUC__ >= 5))
-#include <tmmintrin.h>
-#include <string.h>
-#if defined(__SSSE3__) || defined(__AVX__)
-#define B64_HAS_SSSE3() 1
-#elif defined(_MSC_VER)
-#include <intrin.h>
-#define B64_HAS_SSSE3() base64_has_ssse3()
-static int base64_has_ssse3(void)
-{
-   int regs[4];
-   __cpuid(regs, 1);
-   return regs[2] & (1 << 9);
-}
-#else
-#define B64_HAS_SSSE3() __builtin_cpu_supports("ssse3")
-__attribute__((target("ssse3")))
-#endif
+B64_SSSE3
 static int base64_decode_blocks(const unsigned char *src, unsigned char *dst,
       int len)
 {
@@ -214,6 +279,52 @@ static int base64_decode_blocks(const unsigned char *src, unsigned char *dst,
    }
    return i;
 }
+
+#if defined(__AVX2__)
+#define B64_HAS_AVX2() 1
+#elif !defined(_MSC_VER)
+#define B64_HAS_AVX2() __builtin_cpu_supports("avx2")
+__attribute__((target("avx2")))
+#endif
+#ifdef B64_HAS_AVX2
+static int base64_decode_avx2(const unsigned char *src, unsigned char *dst,
+      int len)
+{
+   /* Each low nibble selects a mask of allowed high nibbles.
+    * For example, 0x54 allows '+', 'K', 'k' for low nibble 11. */
+   const __m256i allowed = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+         -88,-8,-8,-8,-8,-8,-8,-8,-8,-8,-16,84,80,80,80,84));
+   const __m256i bits = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+         0,0,4,8,16,32,64,-128,0,0,0,0,0,0,0,0));
+   const __m256i offsets = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+         0,16,19,4,-65,-65,-71,-71,0,0,0,0,0,0,0,0));
+   const __m256i order = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+         2,1,0,6,5,4,10,9,8,14,13,12,-1,-1,-1,-1));
+   const __m256i mask = _mm256_set1_epi8(15);
+   int i;
+   for (i = 0; i <= len - 32; i += 32)
+   {
+      __m256i x = _mm256_loadu_si256((const __m256i*)(src + i));
+      __m256i hi = _mm256_and_si256(_mm256_srli_epi16(x, 4), mask);
+      __m256i lo = _mm256_and_si256(x, mask);
+      __m256i valid = _mm256_and_si256(_mm256_shuffle_epi8(allowed, lo),
+            _mm256_shuffle_epi8(bits, hi));
+      /* '/' uses offset 16 instead of the '+' offset 19. */
+      __m256i index = _mm256_add_epi8(hi, _mm256_cmpeq_epi8(x, _mm256_set1_epi8('/')));
+      __m256i sextets = _mm256_andnot_si256(_mm256_cmpeq_epi8(valid, _mm256_setzero_si256()),
+            _mm256_add_epi8(x, _mm256_shuffle_epi8(offsets, index)));
+      __m256i pairs = _mm256_maddubs_epi16(sextets, _mm256_set1_epi16(0x0140));
+      __m256i words = _mm256_madd_epi16(pairs, _mm256_set1_epi32(0x00011000));
+      __m256i packed = _mm256_shuffle_epi8(words, order);
+      /* Exact stores keep both allocated and in-place tails untouched. */
+      __m128i tail = _mm256_extracti128_si256(packed, 1);
+      _mm_storeu_si128((__m128i*)dst, _mm256_castsi256_si128(packed));
+      memcpy(dst + 12, &tail, 12);
+      dst += 24;
+   }
+   return i;
+}
+#endif
 #endif
 
 static unsigned char *base64_decode_padded(const char *ascii, int len,
@@ -246,7 +357,12 @@ static unsigned char *base64_decode_padded(const char *ascii, int len,
 #ifdef B64_HAS_SSSE3
    if (len >= 256 && B64_HAS_SSSE3())
    {
-      charNo = base64_decode_blocks(safeAsciiPtr, bin, len - pad);
+#ifdef B64_HAS_AVX2
+      if (B64_HAS_AVX2())
+         charNo = base64_decode_avx2(safeAsciiPtr, bin, len - pad);
+      else
+#endif
+         charNo = base64_decode_blocks(safeAsciiPtr, bin, len - pad);
       cb     = (charNo / 4) * 3;
    }
 #endif
@@ -328,13 +444,34 @@ size_t unbase64_into(const char *ascii, size_t len, unsigned char *out)
    /* Each group of three is written after its fourth character is
     * read, so with @out at or before @ascii the writes stay behind
     * the reads. */
-   for (; in < end; in++)
+   while (in < end)
    {
-      unsigned v = unb64_into[*in];
-      if (v & 64)
-         continue;
+      unsigned v;
+      /* Decode uninterrupted runs a quartet at a time. Resume the
+       * scalar parser at the first quartet containing a separator. */
+      if (!n)
+      {
+         while (end - in >= 4)
+         {
+            unsigned a = unb64_into[in[0]], b = unb64_into[in[1]];
+            unsigned c = unb64_into[in[2]], d = unb64_into[in[3]];
+            if ((a | b | c | d) >= 64)
+               break;
+            o[0] = (unsigned char)((a << 2) | (b >> 4));
+            o[1] = (unsigned char)((b << 4) | (c >> 2));
+            o[2] = (unsigned char)((c << 6) | d);
+            o += 3;
+            in += 4;
+         }
+         if (in == end)
+            break;
+      }
+      v = unb64_into[*in];
       if (v & 128)
          break;
+      in++;
+      if (v & 64)
+         continue;
       acc = (acc << 6) | v;
       if (++n == 4)
       {

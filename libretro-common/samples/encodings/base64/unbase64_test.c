@@ -115,6 +115,20 @@ static void check_inplace_encode(void)
    {
       int len;
       char *expected = base64(src, (int)n, &len);
+      size_t pos;
+      /* Check SIMD output against independent short scalar calls. */
+      for (pos = 0; expected && pos < n; pos += 3)
+      {
+         char group[5];
+         size_t take = n - pos < 3 ? n - pos : 3;
+         if (base64_into(group, sizeof(group), src + pos, take) != 4
+               || memcmp(group, expected + pos / 3 * 4, 4))
+         {
+            printf("[FAILED] bulk base64 length %u\n", (unsigned)n);
+            failures++;
+            break;
+         }
+      }
       memset(buf, 0xa5, sizeof(buf));
       if (!expected || base64_into((char*)buf, len, src, n) != (size_t)-1
             || buf[0] != 0xa5
@@ -201,6 +215,8 @@ int main(void)
    expect_into("SGVsbG8h",           "Hello!", 6);
    expect_into("SGVs\r\nbG8h\n",     "Hello!", 6);   /* PEM line breaks */
    expect_into(" S G V s bG8=",      "Hello",  5);
+   expect_into("QUJDREVG\r\nR0hJ SktM", "ABCDEFGHIJKL", 12);
+   expect_into("QUJDREVG*Gg=",       "",      -1);
    expect_into("QQ==",               "A",      1);
    expect_into("QUI",                "AB",     2);   /* unpadded tail */
    expect_into("",                   "",       0);
