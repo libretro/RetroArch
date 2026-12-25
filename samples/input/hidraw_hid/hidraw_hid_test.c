@@ -60,21 +60,21 @@ extern hid_driver_t hidraw_hid;
 
 static unsigned test_view_reads, test_button_copies;
 static bool test_no_view;
+static joypad_connection_t *test_slot;
+static void (*test_get_buttons)(void*, input_bits_t*);
 
 const input_pad_view_t *__real_pad_connection_view(joypad_connection_t *slot);
 const input_pad_view_t *__wrap_pad_connection_view(joypad_connection_t *slot)
 {
+   test_slot = slot;
    test_view_reads++;
    return test_no_view ? NULL : __real_pad_connection_view(slot);
 }
 
-void __real_pad_connection_get_buttons(joypad_connection_t *slot,
-      unsigned pad, input_bits_t *buttons);
-void __wrap_pad_connection_get_buttons(joypad_connection_t *slot,
-      unsigned pad, input_bits_t *buttons)
+static void counted_buttons(void *data, input_bits_t *buttons)
 {
    test_button_copies++;
-   __real_pad_connection_get_buttons(slot, pad, buttons);
+   test_get_buttons(data, buttons);
 }
 
 #include "../joypad_bridge_checked/bridge_view.h"
@@ -737,6 +737,7 @@ int main(void)
       uint16_t keys[RARCH_FIRST_CUSTOM_BIND];
       uint32_t axes[RARCH_FIRST_CUSTOM_BIND];
       unsigned i;
+      pad_connection_interface_t counted, *original;
       int16_t state;
       memset(&info, 0, sizeof(info));
       for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
@@ -744,6 +745,13 @@ int main(void)
          keys[i] = 0;
          axes[i] = AXIS_NONE;
       }
+      /* Count at the handler, whether called under a single-button
+       * admission or one admission for the entire mask. */
+      original = test_slot->iface;
+      counted = *original;
+      test_get_buttons = counted.get_buttons;
+      counted.get_buttons = counted_buttons;
+      test_slot->iface = &counted;
       keys[0] = 1;
       keys[1] = HAT_MAP(0, HAT_LEFT_MASK);
       axes[2] = AXIS_POS(0);
@@ -759,6 +767,7 @@ int main(void)
       CHECK(state == 5 && test_view_reads == 1 && test_button_copies == 1,
             "without a view the binds should share one button snapshot");
       test_no_view = false;
+      test_slot->iface = original;
    }
    {
       const input_pad_view_t *v = hidraw_hid.view(hid, 0);

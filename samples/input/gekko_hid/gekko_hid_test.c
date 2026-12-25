@@ -271,10 +271,7 @@ int gk_usb_cancel(uint32_t id, uint8_t ep)
 static retro_atomic_int_t pad_deinits, packets, disconnects;
 static retro_atomic_int_t destroyed;
 
-joypad_connection_t *pad_connection_init(unsigned pads)
-{
-   return (joypad_connection_t*)calloc(pads + 1, sizeof(joypad_connection_t));
-}
+#include "../hid_slot_stubs.h"
 
 void pad_connection_destroy(joypad_connection_t *joyconn)
 {
@@ -320,22 +317,6 @@ const char *pad_connection_get_name(joypad_connection_t *joyconn,
 {
    (void)joyconn; (void)idx;
    return "pad";
-}
-
-static input_bits_t fake_pad_buttons;
-static int16_t      fake_pad_axes[16];
-void pad_connection_get_buttons(joypad_connection_t *joyconn,
-   unsigned idx, input_bits_t *state)
-{
-   (void)joyconn; (void)idx;
-   *state = fake_pad_buttons;
-}
-
-int16_t pad_connection_get_axis(joypad_connection_t *joyconn,
-   unsigned idx, unsigned i)
-{
-   (void)joyconn; (void)idx;
-   return (i < 16) ? fake_pad_axes[i] : 0;
 }
 
 bool pad_connection_rumble(joypad_connection_t *s,

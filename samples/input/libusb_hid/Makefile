@@ -32,6 +32,9 @@ endif
 
 all: $(TARGET)
 
+libusb_hid_test.o: ../hid_slot_stubs.h
+$(filter %/libusb_hid.o,$(OBJS)): $(RARCH_DIR)/input/drivers_hid/usb_hid_state.h
+
 %.o: %.c
 	$(CC) -c -o $@ $< $(CFLAGS)
 

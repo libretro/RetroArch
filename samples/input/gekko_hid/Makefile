@@ -26,7 +26,9 @@ ifneq ($(SANITIZER),)
    LDFLAGS := -fsanitize=$(SANITIZER) $(LDFLAGS)
 endif
 
-DEPS := gekko_hid_test.c $(RARCH_DIR)/input/drivers_hid/gekko_hid.c
+DEPS := gekko_hid_test.c ../hid_slot_stubs.h \
+        $(RARCH_DIR)/input/drivers_hid/usb_hid_state.h \
+        $(RARCH_DIR)/input/drivers_hid/gekko_hid.c
 
 all: $(TARGET) $(TARGET_BROKEN)
 

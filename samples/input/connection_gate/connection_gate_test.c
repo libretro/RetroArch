@@ -40,6 +40,7 @@ static void gate_yield(void)
 #endif
 #include "../../../input/connect/joypad_connection.c"
 #undef sthread_yield
+#include "../../../input/drivers_hid/usb_hid_state.h"
 
 static bool ignored;
 static unsigned ignore_checks, connects;
@@ -79,7 +80,8 @@ pad_connection_interface_t pad_connection_wii, pad_connection_wiiupro,
 
 static int payload;
 static retro_atomic_int_t destroyed, stop, bad_reads;
-static int admitted;
+static int bound_mask;
+static unsigned button_reads, axis_reads;
 
 #define CHECK(c, msg) do { if (!(c)) { \
    fprintf(stderr, "FAIL: %s\n", msg); exit(1); } } while (0)
@@ -181,15 +183,45 @@ static void publish(joypad_connection_t *slot)
    CHECK(pad_connection_pad_init_entry(slot, &entry, NULL, NULL) == 0,
          "slot was not reusable");
 }
+static void bound_buttons(void *data, input_bits_t *buttons)
+{
+   CHECK(*(int*)data == 42, "button reader lost its payload");
+   button_reads++;
+   BIT256_CLEAR_ALL_PTR(buttons);
+   BIT256_SET_PTR(buttons, 255);
+}
+
+static int16_t bound_axis(void *data, unsigned axis)
+{
+   CHECK(*(int*)data == 42, "axis reader lost its payload");
+   axis_reads++;
+   return axis == 15 ? -32768 : 16385;
+}
+
+/* The owner closes admission while the first read is paused. The
+ * complete mask must still come from that pad, including both axes. */
 static void reader(void *data)
 {
-   joypad_connection_t *slot = (joypad_connection_t*)data;
-   admitted = pad_connection_acquire(slot);
-   if (admitted)
+   rarch_joypad_info_t info = {0};
+   uint16_t keys[RARCH_FIRST_CUSTOM_BIND];
+   uint32_t axes[RARCH_FIRST_CUSTOM_BIND];
+   unsigned i;
+   for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
    {
-      CHECK(*(int*)slot->connection == 42, "admitted reader lost its payload");
-      pad_connection_release(slot);
+      keys[i] = NO_BTN;
+      axes[i] = AXIS_NONE;
    }
+   info.axis_threshold = 0.5f;
+   keys[0] = 255;
+   axes[0] = AXIS_POS(1); /* suppressed by the button */
+   axes[1] = AXIS_POS(0);
+   axes[2] = AXIS_NEG(0);
+   axes[3] = AXIS_POS(0);
+   axes[4] = AXIS_NEG(15);
+   axes[5] = AXIS_POS(16);
+   keys[6] = 1;
+   bound_mask = usb_hid_bound_state((joypad_connection_t*)data, &info,
+         keys, axes);
 }
 static void retire(void *data)
 {
@@ -226,6 +258,8 @@ int main(void)
    CHECK(!pad_connection_acquire(slot), "closed slot admitted a reader");
    publish(slot);
 
+   fake_iface.get_buttons = bound_buttons;
+   fake_iface.get_axis    = bound_axis;
    blocked_gate = &slot->gate;
    r = sthread_create(reader, slot);
    CHECK(r, "reader creation failed");
@@ -245,7 +279,9 @@ int main(void)
    retro_atomic_store_release_int(&claim_resume, 1);
    sthread_join(r);
    sthread_join(owner);
-   CHECK(admitted && retro_atomic_load_acquire_int(&destroyed) == 1,
+   CHECK(bound_mask == 27, "retirement split a bound read across slots");
+   CHECK(button_reads == 1 && axis_reads == 2, "repeated bound input read");
+   CHECK(retro_atomic_load_acquire_int(&destroyed) == 1,
          "admitted reader did not finish before destruction");
 
    retro_atomic_store_release_int(&claim_entered, 0);
@@ -260,8 +296,13 @@ int main(void)
    retro_atomic_store_release_int(&claim_resume, 1);
    sthread_join(r);
    blocked_gate = NULL;
-   CHECK(!admitted && retro_atomic_load_acquire_int(&slot->gate) == CONNECTION_LIVE,
+   CHECK(!bound_mask && button_reads == 1 && axis_reads == 2,
+         "rejected mask read reached a replacement pad");
+   CHECK(retro_atomic_load_acquire_int(&slot->gate) == CONNECTION_LIVE,
          "old rejected reader corrupted the reused gate");
+   fake_iface.get_axis = fake_axis;
+   CHECK(usb_hid_bound_axis(slot, 0, AXIS_POS(0)) == 42,
+         "reused slot lost its axis");
    CHECK(pad_connection_acquire(slot), "reused slot rejected a new reader");
    pad_connection_release(slot);
    pad_connection_pad_deinit(slot, 0);

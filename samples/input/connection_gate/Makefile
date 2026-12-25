@@ -15,10 +15,12 @@ LDLIBS += -fsanitize=$(SANITIZER)
 endif
 all: $(TARGET)
 $(TARGET): $(SOURCES) $(REPO_ROOT)/input/connect/joypad_connection.c \
-   $(REPO_ROOT)/input/connect/joypad_connection.h
+   $(REPO_ROOT)/input/connect/joypad_connection.h \
+   $(REPO_ROOT)/input/drivers_hid/usb_hid_state.h
 	$(CC) $(CFLAGS) -o $@ $(SOURCES) $(LDLIBS)
 connection_gate_spin_test: $(SOURCES) $(REPO_ROOT)/input/connect/joypad_connection.c \
-   $(REPO_ROOT)/input/connect/joypad_connection.h
+   $(REPO_ROOT)/input/connect/joypad_connection.h \
+   $(REPO_ROOT)/input/drivers_hid/usb_hid_state.h
 	$(CC) $(CFLAGS) -DCONNECTION_GATE_TEST_NO_PARK -o $@ $(SOURCES) $(LDLIBS)
 check: all connection_gate_spin_test
 	./$(TARGET)

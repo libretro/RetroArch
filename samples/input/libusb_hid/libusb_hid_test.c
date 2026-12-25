@@ -81,8 +81,8 @@ static void *last_device;
 static retro_atomic_int_t send_on_packet = RETRO_ATOMIC_INT_INITIALIZER(0);
 static unsigned char packet_cmds;
 
-joypad_connection_t *pad_connection_init(unsigned pads)
-{ return (joypad_connection_t*)calloc(pads, sizeof(joypad_connection_t)); }
+#include "../hid_slot_stubs.h"
+
 void pad_connection_destroy(joypad_connection_t *c) { free(c); }
 int32_t pad_connection_pad_init(joypad_connection_t *c, const char *name,
       uint16_t vid, uint16_t pid, void *data, hid_driver_t *driver)
@@ -108,13 +108,6 @@ void pad_connection_packet(joypad_connection_t *c, uint32_t idx,
    }
 }
 bool pad_connection_has_interface(joypad_connection_t *c, unsigned idx) { return true; }
-static input_bits_t fake_pad_buttons;
-static unsigned test_button_reads;
-static int16_t      fake_pad_axes[16];
-void pad_connection_get_buttons(joypad_connection_t *c, unsigned idx, input_bits_t *s)
-{ test_button_reads++; *s = fake_pad_buttons; }
-int16_t pad_connection_get_axis(joypad_connection_t *c, unsigned idx, unsigned i)
-{ return (i < 16) ? fake_pad_axes[i] : 0; }
 bool pad_connection_rumble(joypad_connection_t *c, unsigned pad,
       enum retro_rumble_effect e, uint16_t s) { return false; }
 void pad_connection_set_player(joypad_connection_t *c, unsigned player) { }

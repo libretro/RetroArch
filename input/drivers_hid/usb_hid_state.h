@@ -40,26 +40,36 @@ static int16_t usb_hid_bound_axis(joypad_connection_t *slot,
    return 0;
 }
 
-/* USB reports may arrive on another thread. Keep one local button
- * snapshot for this query, and only take it on the first digital bind. */
+/* Keep one admission for the mask. A removal must not split a read
+ * between the retiring pad and its replacement. Reports can still
+ * arrive, so sample each bound control once, only when needed. */
 static int16_t usb_hid_bound_state(joypad_connection_t *slot,
       const rarch_joypad_info_t *info, const uint16_t *joykeys,
       const uint32_t *joyaxes)
 {
+   const pad_connection_interface_t *iface;
    input_bits_t buttons;
    bool have_buttons = false;
+   unsigned seen = 0, negative = 0, positive = 0;
    int16_t result = 0;
-   unsigned i;
+   unsigned i = 0;
 
-   for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
+   while (i < RARCH_FIRST_CUSTOM_BIND && joykeys[i] >= 256
+         && joyaxes[i] == AXIS_NONE)
+      i++;
+   if (i == RARCH_FIRST_CUSTOM_BIND || !slot || !pad_connection_acquire(slot))
+      return 0;
+
+   iface = slot->iface;
+   for (; i < RARCH_FIRST_CUSTOM_BIND; i++)
    {
       uint16_t key = joykeys[i];
       uint32_t axis = joyaxes[i];
-      if (key < 256 && !GET_HAT_DIR(key))
+      if (key < 256 && iface && iface->get_buttons)
       {
          if (!have_buttons)
          {
-            pad_connection_get_buttons(slot, info->joy_idx, &buttons);
+            iface->get_buttons(slot->connection, &buttons);
             have_buttons = true;
          }
          if (BIT256_GET(buttons, key))
@@ -68,11 +78,37 @@ static int16_t usb_hid_bound_state(joypad_connection_t *slot,
             continue;
          }
       }
-      if (axis != AXIS_NONE &&
-            (float)abs(usb_hid_bound_axis(slot, info->joy_idx, axis))
-            / 0x8000 > info->axis_threshold)
-         result |= 1 << i;
+      if (axis != AXIS_NONE)
+      {
+         bool neg = AXIS_NEG_GET(axis) < INPUT_PAD_VIEW_AXES;
+         unsigned idx = neg ? AXIS_NEG_GET(axis) : AXIS_POS_GET(axis);
+         unsigned bit;
+         /* Even a neutral half-axis exceeds a negative threshold. */
+         if (info->axis_threshold < 0)
+         {
+            result |= 1 << i;
+            continue;
+         }
+         if (idx >= INPUT_PAD_VIEW_AXES || !iface || !iface->get_axis)
+            continue;
+         bit = 1u << idx;
+         if (!(seen & bit))
+         {
+            int16_t value = iface->get_axis(slot->connection, idx);
+            seen |= bit;
+            if ((float)abs(value) / 0x8000 > info->axis_threshold)
+            {
+               if (value < 0)
+                  negative |= bit;
+               else
+                  positive |= bit;
+            }
+         }
+         if ((neg ? negative : positive) & bit)
+            result |= 1 << i;
+      }
    }
+   pad_connection_release(slot);
    return result;
 }
 
