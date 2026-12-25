@@ -3894,7 +3894,7 @@ static void frontend_unix_init(void *data)
    GET_METHOD_ID(env, android_app->isScreenReaderEnabled, class,
          "isScreenReaderEnabled", "()Z");
    GET_METHOD_ID(env, android_app->accessibilitySpeak, class,
-         "accessibilitySpeak", "(Ljava/lang/String;)V");
+         "accessibilitySpeak", "(Ljava/lang/String;Z)V");
    GET_METHOD_ID(env, android_app->showKeyboard, class,
          "showKeyboard", "(Ljava/lang/String;Ljava/lang/String;)V");
    GET_METHOD_ID(env, android_app->hideKeyboard, class,
@@ -4836,9 +4836,16 @@ static bool accessibility_speak_android(int speed,
    JNIEnv *env = jni_thread_getenv();
 
    if (env != NULL)
+   {
+      jstring jtext = (*env)->NewStringUTF(env, speak_text);
+
+      /* a lower-priority message waits for the current speech */
       CALL_VOID_METHOD_PARAM(env, g_android->activity->clazz,
-            g_android->accessibilitySpeak,
-            (*env)->NewStringUTF(env, speak_text));
+            g_android->accessibilitySpeak, jtext,
+            (jboolean)(priority >= 10 ? JNI_TRUE : JNI_FALSE));
+      if (jtext)
+         (*env)->DeleteLocalRef(env, jtext);
+   }
 
    return true;
 }
