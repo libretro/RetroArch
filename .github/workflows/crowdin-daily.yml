@@ -27,6 +27,10 @@ jobs:
           python-version: '3.10'
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          # The branch as it is when the job starts. The run's own commit is
+          # the one of midnight, and a runner may come hours later.
+          ref: ${{ github.ref_name }}
 
       - name: Link with lld
         run: sh .github/workflows/scripts/use-lld.sh
@@ -45,5 +49,13 @@ jobs:
             echo "No translation changes to commit."
           else
             git commit -m "Fetch translations from Crowdin"
-            git push
+            # Others push while the translations download
+            for i in 1 2 3 4 5; do
+              if git push origin "HEAD:$GITHUB_REF_NAME"; then
+                exit 0
+              fi
+              git pull --rebase origin "$GITHUB_REF_NAME"
+            done
+            echo "::error::The branch moved before each of 5 pushes."
+            exit 1
           fi

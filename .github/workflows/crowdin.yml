@@ -13,6 +13,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 jobs:
   sync:
     runs-on: ubuntu-latest
@@ -29,6 +33,10 @@ jobs:
           python-version: '3.10'
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          # The branch as it is when the job starts: a run that waited for
+          # a runner would send Crowdin the strings of an older commit
+          ref: ${{ github.ref_name }}
 
       - name: Link with lld
         run: sh .github/workflows/scripts/use-lld.sh

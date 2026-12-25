@@ -219,8 +219,8 @@ def rewrite(wf, paths):
     return '\n'.join(result + lines[i:])
 
 
-# Pushed by the translations' own commits, and by release tags
-UNGROUPED = {'crowdin.yml', 'SourceRelease.yml'}
+# Pushed by release tags
+UNGROUPED = {'SourceRelease.yml'}
 
 
 def ungrouped(wf):
