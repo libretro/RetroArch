@@ -1463,6 +1463,12 @@ unsigned video_driver_window_displays_taken(void)
    return video_hdr_poll.displays;
 }
 
+bool video_driver_window_displays_wanted(void)
+{
+   return retro_atomic_load_acquire_int(
+         &video_driver_st.window_displays_wanted) != 0;
+}
+
 /* windows_ui_display for a desktop screen window's UI: past any
  * display ordinal */
 #define VIDEO_WINDOWS_UI_WINDOW_KEY(w) (0x100u + (w))
@@ -3792,13 +3798,16 @@ unsigned video_driver_hdr_main_mode(void)
 
 #ifdef HAVE_VIDEO_WINDOWS
 /* App thread: follow and return the main window's display in @displays.
- * If none is marked as its own, keep the remembered key and return NULL. */
+ * Without a confirmed main display, keep the remembered key and return
+ * NULL. A pending list's guess is not confirmation. */
 static const video_window_display_t *video_driver_main_display_follow(
       const video_window_display_t *displays, unsigned count)
 {
    unsigned i;
    settings_t *settings    = config_get_ptr();
    video_hdr_poll.followed = video_hdr_poll.displays;
+   if (video_driver_window_displays_pending(&video_driver_st))
+      return NULL;
    for (i = 0; i < count; i++)
    {
       char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
@@ -3829,6 +3838,17 @@ static void video_driver_window_displays_frame(
       video_driver_take_window_displays(video_st, &count);
    if (video_hdr_poll.followed != video_hdr_poll.displays)
       video_driver_main_display_follow(displays, count);
+}
+
+/* App thread, on a presented frame: two screens to lay out ask for the
+ * displays, until the core is unloaded */
+static void video_driver_window_displays_want(
+      video_driver_state_t *video_st)
+{
+   unsigned roots = video_views_roots(&video_st->views_core);
+   if (     (roots & (roots - 1))
+         && !retro_atomic_load_relaxed_int(&video_st->window_displays_wanted))
+      retro_atomic_store_release_int(&video_st->window_displays_wanted, 1);
 }
 #endif
 
@@ -6639,6 +6659,9 @@ void video_driver_clear_views(void)
    video_st->views_hdr_layers      = 0;
    video_st->views_hdr_bases       = 0;
    video_st->views_hdr_described   = false;
+#ifdef HAVE_VIDEO_WINDOWS
+   retro_atomic_store_release_int(&video_st->window_displays_wanted, 0);
+#endif
    video_driver_views_refresh_hdr(video_st, settings);
    /* Without the core's defaults or its arrangement */
    if (settings)
@@ -9457,6 +9480,10 @@ static VIDEO_NOINLINE void video_driver_views_frame(
    if (redraw)
       return;
    video_st->views_presented = presented;
+#ifdef HAVE_VIDEO_WINDOWS
+   if (presented)
+      video_driver_window_displays_want(video_st);
+#endif
    /* For the frames after this one. The driver still gets the map, and
     * clears the flag once it draws views again. */
    video_st->views_fallback = presented

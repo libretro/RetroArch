@@ -2130,7 +2130,7 @@ typedef struct video_window_displays
    unsigned next;                 /* the publisher's: slot to fill */
    unsigned last;                 /* the publisher's: slot + 1 */
    unsigned held;                 /* the app thread's: slot + 1 */
-   bool pending[3];               /* no list yet, one is coming */
+   bool pending[3];               /* one is coming; own is a guess */
 #ifdef HAVE_THREADS
    int ordinal_gen[3];
    retro_atomic_int_t latest_ordinal_gen; /* invalidates a retained route */
@@ -2835,6 +2835,9 @@ typedef struct
    video_layout_values_t layout_default;
    bool layout_default_only;
    video_window_displays_t window_displays;
+   /* 1 while a core runs that has shown two screens; set by the main
+    * thread, read by any */
+   retro_atomic_int_t window_displays_wanted;
    /* The screens' own windows: this frame's snapshot, and the screens
     * a close attached until video_driver_restore_windows() and its
     * count; main thread. */

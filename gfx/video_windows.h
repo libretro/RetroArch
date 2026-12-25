@@ -852,7 +852,8 @@ void video_driver_publish_window_displays(
 
 /* As above, but the list to place them by is still coming: until it
  * or another publish, the frame keeps the screens in the main window,
- * so their windows are made once, where that list puts them. */
+ * so their windows are made once, where that list puts them, and the
+ * remembered display does not follow this one's own. */
 void video_driver_publish_window_displays_pending(
       const video_window_display_t *displays, unsigned count);
 
@@ -875,6 +876,10 @@ const video_window_display_t *video_driver_borrow_window_displays(
 
 /* App thread: moves each time a new list is taken */
 unsigned video_driver_window_displays_taken(void);
+
+/* Any thread: a core runs that has shown two screens, whose layouts go
+ * by the display. For a platform whose list costs something to keep. */
+bool video_driver_window_displays_wanted(void);
 
 #ifdef ANDROID
 /* Any thread: the next frame sends Java the whole set of displays to

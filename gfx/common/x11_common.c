@@ -2511,10 +2511,12 @@ static unsigned x11_video_monitors_serial;
 /* From the worker's start to the context's teardown */
 static bool x11_video_monitors_on;
 static bool x11_video_monitors_published;
-/* A context is up that starts the worker once the windows are on */
+/* A context is up that starts the worker once the list is needed */
 static bool x11_video_monitors_lazy;
-/* The frame waits until the worker has looked for g_x11_win */
+/* The worker has not looked for g_x11_win yet: the frame waits */
 static bool x11_video_monitors_pending;
+/* Or goes by the last context's list, which stays up until then */
+static bool x11_video_monitors_carried;
 /* The monitors' bounds the windows were last checked against */
 static video_window_rect_t x11_video_monitor_areas[VIDEO_WINDOW_DISPLAYS_MAX];
 static unsigned x11_video_monitor_area_count;
@@ -2583,6 +2585,7 @@ static void x11_video_monitors_publish(void)
             && (!x11_video_monitors_on || x11_monitors_state() < 0))
       {
          x11_video_monitors_pending = false;
+         x11_video_monitors_carried = false;
          video_driver_publish_window_displays(NULL, 0);
       }
       return;
@@ -2632,6 +2635,8 @@ static void x11_video_monitors_publish(void)
          x11_video_windows_replace(areas, count);
    }
    x11_video_monitors_serial = serial;
+   if (x11_video_monitors_carried && !located)
+      return;
    if (     x11_video_monitors_published
          && !(x11_video_monitors_pending && located)
          && count == x11_video_monitors_count
@@ -2648,16 +2653,18 @@ static void x11_video_monitors_publish(void)
       return;
    }
    x11_video_monitors_pending   = false;
+   x11_video_monitors_carried   = false;
    video_driver_publish_lent_window_displays(count, false);
 }
 
-/* A thread and an X connection, so only for the screens' windows.
- * From the context's thread; kept once started, as a detached thread
- * cannot be stopped. */
+/* A thread and an X connection, so only for the screens' windows, or a
+ * core whose screens' layout goes by the display. From the context's
+ * thread; kept once started, as a detached thread cannot be stopped. */
 static void x11_video_monitors_start(void)
 {
    settings_t *settings = config_get_ptr();
-   if (!settings->bools.video_windows_enable)
+   if (     !settings->bools.video_windows_enable
+         && !video_driver_window_displays_wanted())
       return;
    x11_video_monitors_lazy      = false;
    x11_video_monitors_on        = x11_monitors_start(
@@ -2675,6 +2682,7 @@ void x11_video_windows_free(void *owner,
    x11_video_monitors_published = false;
    x11_video_monitors_lazy      = false;
    x11_video_monitors_pending   = false;
+   x11_video_monitors_carried   = false;
    x11_video_monitors_last      = x11_video_monitors_count;
    x11_video_monitors_count     = 0;
    video_driver_publish_window_displays(NULL, 0);
@@ -3030,19 +3038,20 @@ bool x11_connect(void)
    x11_video_monitors_start();
    /* Before any frame: one without the list would place them blind.
     * Windows kept across a reinit are placed, and the frames that wait
-    * would let them go: they stay on the last list. */
-   if (x11_video_windows_kept() && x11_video_monitors_last)
+    * would let them go: they stay on the last list, while a worker is
+    * there to replace it. */
+   x11_video_monitors_pending = true;
+   x11_video_monitors_carried = x11_video_monitors_on
+      && x11_video_monitors_last && x11_video_windows_kept();
+   if (x11_video_monitors_carried)
    {
-      x11_video_monitors_count   = x11_video_monitors_last;
-      x11_video_monitors_pending = false;
+      x11_video_monitors_count     = x11_video_monitors_last;
+      x11_video_monitors_published = true;
       video_driver_publish_window_displays(x11_video_monitors,
             x11_video_monitors_count);
    }
    else
-   {
-      x11_video_monitors_pending = true;
       video_driver_publish_window_displays_pending(NULL, 0);
-   }
 #endif
 
 #ifdef RARCH_HAVE_DBUS_SCREENSAVER

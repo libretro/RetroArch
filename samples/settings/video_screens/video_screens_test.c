@@ -56,6 +56,7 @@
 
 #ifdef HAVE_X11
 #include <dynamic/dylib.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/resource.h>
@@ -1635,6 +1636,26 @@ static void window_test_views(void)
    memset(&map, 0, sizeof(map));
    map.views     = views;
    map.num_views = 2;
+   CHECK(video_driver_set_views(&map));
+}
+
+/* One screen: the 8x2 frame, or with @eyes a half for each eye */
+static void window_test_one_screen(bool eyes)
+{
+   static struct retro_video_view views[2];
+   struct retro_video_views map;
+   memset(views, 0, sizeof(views));
+   views[0].width  = views[1].width  = eyes ? 4 : 8;
+   views[0].height = views[1].height = 2;
+   views[1].x      = 4;
+   if (eyes)
+   {
+      views[0].eye = RETRO_VIDEO_VIEW_EYE_LEFT;
+      views[1].eye = RETRO_VIDEO_VIEW_EYE_RIGHT;
+   }
+   memset(&map, 0, sizeof(map));
+   map.views     = views;
+   map.num_views = eyes ? 2 : 1;
    CHECK(video_driver_set_views(&map));
 }
 
@@ -19054,7 +19075,7 @@ static void swap_test_set(bool on)
 
 /* Two monitors, "DP-1" and "DP-2", RetroArch on the one of number @own;
  * 2 marks neither */
-static void layout_display_list(unsigned own)
+static void layout_display_list_pending(unsigned own, bool pending)
 {
    video_window_display_t displays[2];
    window_test_display(&displays[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
@@ -19062,7 +19083,15 @@ static void layout_display_list(unsigned own)
    window_test_display(&displays[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
          own == 1, "DP-2");
    displays[0].monitor = displays[1].monitor = true;
-   video_driver_publish_window_displays(displays, 2);
+   if (pending)
+      video_driver_publish_window_displays_pending(displays, 2);
+   else
+      video_driver_publish_window_displays(displays, 2);
+}
+
+static void layout_display_list(unsigned own)
+{
+   layout_display_list_pending(own, false);
 }
 
 /* window_test_views() of a core with a store, in the main window alone,
@@ -19201,6 +19230,31 @@ static void test_layout_display_remembered(void)
    video_driver_publish_window_displays(NULL, 0);
    layout_display_frame();
    CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
+   layout_display_end();
+}
+
+/* A pending list only guesses RetroArch's display: the one known stays,
+ * and its layout, until the list that is final */
+static void test_layout_display_pending(void)
+{
+   unsigned i;
+   layout_display_begin();
+   layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_VERTICAL);
+   layout_display_set("DP-1", VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_display_list(0);
+   layout_display_frame();
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
+   layout_display_list_pending(1, true);
+   for (i = 0; i < 2; i++)
+   {
+      layout_display_frame();
+      CHECK(string_is_equal(video_driver_main_display_key(), "DP-1"));
+      CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
+   }
+   layout_display_list(1);
+   layout_display_frame();
+   CHECK(string_is_equal(video_driver_main_display_key(), "DP-2"));
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_VERTICAL));
    layout_display_end();
 }
 
@@ -21346,6 +21400,63 @@ static void test_layout_next_relisted(void)
    CHECK(video_driver_window_displays_taken() != taken);
    layout_next_steps(2, 0x3b);
    layout_pair_end();
+}
+
+/* The displays are asked for once a frame has shown two screens to lay
+ * out, and until the core is unloaded */
+static void test_window_displays_wanted(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   settings_t *settings = config_get_ptr();
+   load_fixture("");
+   video_driver_clear_views();
+   screens_test_core();
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   /* Two in the map, and no frame yet or none drawn as views */
+   CHECK(!video_driver_window_displays_wanted());
+   window_test_flags = 0;
+   window_test_run();
+   CHECK(!video_driver_window_displays_wanted());
+   window_test_flags = 1u << GFX_CTX_FLAGS_VIDEO_VIEWS;
+   window_test_one_screen(false);
+   window_test_run();
+   CHECK(window_test_placements() == 1);
+   CHECK(!video_driver_window_displays_wanted());
+   window_test_one_screen(true);
+   window_test_run();
+   CHECK(window_test_placements());
+   CHECK(!video_driver_window_displays_wanted());
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_OVER,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(window_test_placements() == 2);
+   CHECK(!video_driver_window_displays_wanted());
+
+   window_test_views();
+   CHECK(!video_driver_window_displays_wanted());
+   window_test_run();
+   CHECK(video_driver_window_displays_wanted());
+   window_test_one_screen(false);
+   window_test_run();
+   CHECK(video_driver_window_displays_wanted());
+   /* The core's unload */
+   video_driver_clear_views();
+   CHECK(!video_driver_window_displays_wanted());
+   window_test_run();
+   CHECK(!video_driver_window_displays_wanted());
+
+   settings->uints.video_split_screens = VIDEO_SPLIT_SCREENS_STACKED;
+   window_test_run();
+   CHECK(window_test_seen_views.num_screens == 2);
+   CHECK(video_driver_window_displays_wanted());
+   window_test_end();
+   CHECK(!video_driver_window_displays_wanted());
+   screens_test_core_done();
+   load_fixture("");
 }
 
 /* @first and @second as the Displays of Game Screens 1 and 2, with
@@ -23684,9 +23795,16 @@ static void test_window_native_lifecycle(const char *ident, bool core)
    }
 #ifdef HAVE_X11
    if (native_x11_ident(ident))
+   {
+#ifdef RARCH_HAVE_X11_MONITORS
+      native_x11_listed(ident, api,
+            api == GFX_CTX_VULKAN_API ? 1 : (core ? 3 : 0),
+            api == GFX_CTX_VULKAN_API ? 0 : (core ? 2 : 0));
+#endif
       native_x11_kept(ident, api,
             api == GFX_CTX_VULKAN_API ? 1 : (core ? 3 : 0),
             api == GFX_CTX_VULKAN_API ? 0 : (core ? 2 : 0));
+   }
    else
 #endif
    if (strcmp(ident, "d3d") != 0)
@@ -24294,6 +24412,7 @@ int main(int argc, char **argv)
    test_main_display_key();
    test_layout_display_main();
    test_layout_display_remembered();
+   test_layout_display_pending();
    test_layout_display_edit();
    test_layout_display_no_slot();
    test_layout_display_headset_session();
@@ -24315,6 +24434,7 @@ int main(int argc, char **argv)
    test_layout_next_display();
    test_layout_split_store();
    test_layout_next_relisted();
+   test_window_displays_wanted();
    test_swap_windows();
    test_swap_window_bounds();
    test_swap_window_close();
