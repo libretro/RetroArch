@@ -22,9 +22,9 @@
 
 /* Input-only pads with no state beyond the view. Decode each report
  * before returning it to the transport. Only the view lives until
- * deinit. These pads write only the low button word. All other words
- * stay zero from allocation. */
-static void *hidpad_simple_init(void *data, uint32_t slot, hid_driver_t *driver)
+ * deinit. Only the low button word and, on pads with Home, the
+ * menu toggle can change. Other bits stay zero from allocation. */
+static INLINE void *hidpad_simple_init(void *data, uint32_t slot, hid_driver_t *driver)
 {
    (void)slot;
    (void)driver;
@@ -61,7 +61,7 @@ static void hidpad_simple_get_buttons(void *data, input_bits_t *state)
 static int32_t hidpad_simple_button(void *data, uint16_t joykey)
 {
    const input_pad_view_t *view = hidpad_simple_view(data);
-   return view && joykey < 32 && BIT256_GET(view->buttons, joykey);
+   return view && joykey < 256 && BIT256_GET(view->buttons, joykey);
 }
 
 static int16_t hidpad_simple_get_axis(void *data, unsigned axis)

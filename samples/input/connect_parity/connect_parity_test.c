@@ -474,6 +474,29 @@ static void test_wiiugca(void)
       ifc->set_rumble(pads[0], RETRO_RUMBLE_STRONG, 0);
       deliver(ifc, dev, p, REF_GCA_LEN);
       CHECK(sent_count == count + 2 && sent[1] == 0, "wiiugca: rumble not stopped");
+      /* A power or connection change can require a new report even
+       * when the core has made no further rumble calls. */
+      ifc->set_rumble(pads[0], RETRO_RUMBLE_WEAK, 1);
+      deliver(ifc, dev, p, REF_GCA_LEN);
+      count = sent_count;
+      p[1] = 0x10;
+      deliver(ifc, dev, p, REF_GCA_LEN);
+      CHECK(sent_count == count + 1 && !sent[1],
+            "wiiugca: lost motor power without stopping");
+      p[1] = 0x14;
+      deliver(ifc, dev, p, REF_GCA_LEN);
+      CHECK(sent_count == count + 2 && sent[1],
+            "wiiugca: restored power lost the pending request");
+      p[1] = 0x04;
+      deliver(ifc, dev, p, REF_GCA_LEN);
+      CHECK(sent_count == count + 3 && !sent[1],
+            "wiiugca: removed pad left its motor active");
+      /* A request arriving before the old slot retires is stale too. */
+      ifc->set_rumble(pads[0], RETRO_RUMBLE_STRONG, 1);
+      p[1] = 0x14;
+      deliver(ifc, dev, p, REF_GCA_LEN);
+      CHECK(sent_count == count + 3 && !sent[1],
+            "wiiugca: replacement inherited rumble");
    }
    for (i = 0; i < 4; i++)
       if (pads[i])
@@ -921,6 +944,12 @@ static void test_retrode(void)
    memset(joy, 0, sizeof(joy));
    for (i = 0; i < 4; i++)
       pads[i] = ifc->pad_init(dev, (int)i, &joy[i]);
+   CHECK(pads[0] && ifc->view(dev) == ifc->view(pads[0]),
+         "retrode: device must expose port one");
+   for (i = 0; i < 4; i++)
+      CHECK(pads[i] && ifc->joypad(dev, i) == &joy[i]
+            && !ifc->pad_init(dev, i, &joy[i]),
+            "retrode: binding port %u twice", i);
    srand(9);
    for (n = 0; n < 20000; n++)
    {
@@ -1944,6 +1973,8 @@ static void test_wiiupro(void)
             bad++;
       }
    }
+   for (k = 0; k < INPUT_PAD_VIEW_AXES; k++)
+      CHECK(!ifc->get_axis(dev, k), "wiiupro: unexpected stick input");
    CHECK(!bad, "wiiupro: %u reads disagree with the old handler", bad);
    CHECK(!touched, "wiiupro: the report was changed in %u of the handler's reads", touched);
    /* a report too short to hold the buttons is not read, nor another

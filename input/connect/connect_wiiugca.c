@@ -45,15 +45,13 @@ typedef struct hidpad_wiiugca_data gca_device_data_t;
 struct hidpad_wiiugca_pad_data
 {
    uint8_t datatype;
-   gca_device_data_t *device_data;
+   uint8_t connected;
+   retro_atomic_int_t motors; /* requested strong and weak effects */
    joypad_connection_t *joypad;
-   int pad_index;
    /* the sticks as 0 to 3, L and R's travel as 4 and 5 */
    input_pad_view_t view;
    uint8_t low[6];
    uint8_t high[6];
-   bool rumble_strong;  /* what the core asked last */
-   bool rumble_weak;
 };
 
 struct hidpad_wiiugca_data
@@ -61,10 +59,8 @@ struct hidpad_wiiugca_data
    uint8_t datatype;
    void *handle;
    hid_driver_t *driver;
-   char connected[GCA_MAX_PAD];
    gca_pad_data_t pad_data[GCA_MAX_PAD];
    uint8_t rumble_report[1 + GCA_MAX_PAD]; /* ID and last motor states */
-   bool motors_due;
 };
 
 /* The adapter's report: an ID, then nine bytes for each of the four
@@ -88,28 +84,22 @@ static void* hidpad_wiiugca_init(void *data, uint32_t slot, hid_driver_t *driver
    static uint8_t magic_data[] = {0x13};
 #endif
    int i;
-   gca_device_data_t * device  = (gca_device_data_t *)calloc(1, sizeof(gca_device_data_t));
-
+   gca_device_data_t *device;
+   (void)slot;
+   if (!data || !driver || !driver->send_control)
+      return NULL;
+   device = (gca_device_data_t*)calloc(1, sizeof(*device));
    if (!device)
       return NULL;
 
-   if (!data)
-   {
-      free(device);
-      return NULL;
-   }
-
-   device->handle                     = data;
-   device->rumble_report[0]           = 0x11;
+   device->handle           = data;
+   device->driver           = driver;
+   device->rumble_report[0] = 0x11;
    for (i = 0; i < GCA_MAX_PAD; i++)
    {
-      device->pad_data[i].datatype    = GCA_TYPE_PAD;
-      device->pad_data[i].device_data = device;
-      device->pad_data[i].joypad      = NULL;
-      device->pad_data[i].pad_index   = i;
+      device->pad_data[i].datatype = GCA_TYPE_PAD;
+      retro_atomic_int_init(&device->pad_data[i].motors, 0);
    }
-
-   device->driver                     = driver;
 
    /* what SDL sends first, which Nyko's and EVORETRO's adapters need */
    if (device->driver->set_protocol)
@@ -127,11 +117,12 @@ static void hidpad_wiiugca_deinit(void *device_data)
       free(device);
 }
 
-/* the device stands for its first port */
+/* Only the leading tag is common to the device and a port. A device
+ * read stands for port one, but only individual ports take rumble. */
 static gca_pad_data_t *hidpad_wiiugca_pad(void *pad_data)
 {
    gca_pad_data_t *pad = (gca_pad_data_t *)pad_data;
-   if (pad && pad->datatype != GCA_TYPE_PAD)
+   if (pad_data && *(const uint8_t*)pad_data != GCA_TYPE_PAD)
       return &((gca_device_data_t *)pad_data)->pad_data[0];
    return pad;
 }
@@ -161,35 +152,22 @@ static int16_t hidpad_wiiugca_get_axis(void *pad_data, unsigned axis)
    return pad->view.axes[axis_data.axis];
 }
 
-static void update_button_state(gca_pad_data_t *pad, const uint8_t *data)
+static void hidpad_wiiugca_buttons(gca_pad_data_t *pad, const uint8_t *data)
 {
-   uint32_t i, pressed_keys, buttons = 0;
-
-   static const uint32_t button_mapping[12] =
-   {
-      RETRO_DEVICE_ID_JOYPAD_A,
-      RETRO_DEVICE_ID_JOYPAD_B,
-      RETRO_DEVICE_ID_JOYPAD_X,
-      RETRO_DEVICE_ID_JOYPAD_Y,
-      RETRO_DEVICE_ID_JOYPAD_LEFT,
-      RETRO_DEVICE_ID_JOYPAD_RIGHT,
-      RETRO_DEVICE_ID_JOYPAD_DOWN,
-      RETRO_DEVICE_ID_JOYPAD_UP,
-      RETRO_DEVICE_ID_JOYPAD_START,
-      RETRO_DEVICE_ID_JOYPAD_SELECT,
-      RETRO_DEVICE_ID_JOYPAD_R,
-      RETRO_DEVICE_ID_JOYPAD_L,
-   };
-
-   if (!pad)
-      return;
-
-   pressed_keys     = data[1] | (data[2] << 8);
-
-   for (i = 0; i < 12; i++)
-      buttons |= (pressed_keys & (1 << i)) ?
-         (1 << button_mapping[i]) : 0;
-   pad_view_set_buttons(&pad->view, buttons, false);
+   uint32_t buttons = 0;
+   if (data[1] & 0x01) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_A;
+   if (data[1] & 0x02) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_B;
+   if (data[1] & 0x04) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_X;
+   if (data[1] & 0x08) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_Y;
+   if (data[1] & 0x10) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_LEFT;
+   if (data[1] & 0x20) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT;
+   if (data[1] & 0x40) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_DOWN;
+   if (data[1] & 0x80) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_UP;
+   if (data[2] & 0x01) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_START;
+   if (data[2] & 0x02) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_SELECT;
+   if (data[2] & 0x04) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_R;
+   if (data[2] & 0x08) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_L;
+   pad->view.buttons.data[0] = buttons;
 }
 
 static void hidpad_wiiugca_reset_reach(gca_pad_data_t *pad)
@@ -230,101 +208,80 @@ static void update_analog_state(gca_pad_data_t *pad, const uint8_t *data)
                data[3 + i]) >> 1);
 }
 
-/* Report 0x11: a byte for each port's motor. A port is only rumbled
- * when its pad has the power for it - the second plug in - and is not
- * a WaveBird, as SDL does. Sent from the packet handler, when changed.
- * Not on macOS, where iohidmanager sends every report as 0x01. */
-static void hidpad_wiiugca_send_rumble(gca_device_data_t *device)
+/* Each port owns nine bytes in the report. Fold motor changes into
+ * the same pass so a power change is seen even without a new request. */
+static void hidpad_wiiugca_packet_handler(void *device_data,
+      uint8_t *packet, uint16_t len)
 {
+   gca_device_data_t *device = (gca_device_data_t*)device_data;
+   unsigned port;
 #if !defined(__APPLE__) || defined(WIIU)
-   unsigned i;
    bool changed = false;
-
-   device->motors_due = false;
-   for (i = 0; i < GCA_MAX_PAD; i++)
-   {
-      const gca_pad_data_t *pad = &device->pad_data[i];
-      uint8_t motor = (uint8_t)(
-               (pad->rumble_strong || pad->rumble_weak)
-            && (device->connected[i] & GCA_PORT_RUMBLE_POWER)
-            &&  device->connected[i] != GCA_WAVEBIRD_CONNECTED);
-      if (motor != device->rumble_report[1 + i])
-      {
-         device->rumble_report[1 + i] = motor;
-         changed = true;
-      }
-   }
-   if (changed && device->driver && device->driver->send_control)
-      device->driver->send_control(device->handle, device->rumble_report,
-            sizeof(device->rumble_report));
-#else
-   device->motors_due = false;
 #endif
-}
 
-/* A port's nine bytes, read where they lie in the report. */
-static void hidpad_wiiugca_pad_packet_handler(gca_pad_data_t *pad,
-      const uint8_t *packet)
-{
-   update_button_state(pad, packet);
-   update_analog_state(pad, packet);
-}
-
-static void hidpad_wiiugca_packet_handler(void *device_data, uint8_t *packet, uint16_t len)
-{
-   uint32_t i;
-   gca_device_data_t *device = (gca_device_data_t *)device_data;
-
-   /* the whole report or nothing: it is read where it lies, and the
-    * copy it replaced took any length into 64 bytes */
-   if (!device || len < GCA_REPORT_LEN)
+   if (!device || !packet || len < GCA_REPORT_LEN)
       return;
 
-   for (i = 1; i < GCA_REPORT_LEN; i += 9)
+   for (port = 0; port < GCA_MAX_PAD; port++)
    {
-      int port                     = i / 9;
-      unsigned char port_connected = packet[i];
-
-      if (port_connected > GCA_PORT_POWERED)
+      gca_pad_data_t *pad = &device->pad_data[port];
+      const uint8_t *data = packet + 1 + 9 * port;
+      uint8_t status = data[0] > GCA_PORT_POWERED ? data[0] : 0;
+#if !defined(__APPLE__) || defined(WIIU)
+      uint8_t motor = 0;
+#endif
+      if (status)
       {
-         /* a pad just put in: its sticks' reach is its own */
-         if (!device->connected[port])
-            hidpad_wiiugca_reset_reach(&device->pad_data[port]);
-         device->connected[port] = port_connected;
-         hidpad_wiiugca_pad_packet_handler(&device->pad_data[port], &packet[i]);
+         if (!pad->connected)
+         {
+            /* Discard even requests made after the last unplug while
+             * the old port was still bound. */
+            retro_atomic_store_relaxed_int(&pad->motors, 0);
+            hidpad_wiiugca_reset_reach(pad);
+         }
+         hidpad_wiiugca_buttons(pad, data);
+         update_analog_state(pad, data);
       }
-      else
-         device->connected[port] = 0;
-   }
+      pad->connected = status;
 
-   if (device->motors_due)
-      hidpad_wiiugca_send_rumble(device);
+#if !defined(__APPLE__) || defined(WIIU)
+      if ((status & GCA_PORT_RUMBLE_POWER) && status != GCA_WAVEBIRD_CONNECTED)
+         motor = retro_atomic_load_relaxed_int(&pad->motors) != 0;
+      if (motor != device->rumble_report[1 + port])
+      {
+         device->rumble_report[1 + port] = motor;
+         changed = true;
+      }
+#endif
+   }
+#if !defined(__APPLE__) || defined(WIIU)
+   /* iohidmanager sends every report as 0x01, not 0x11. */
+   if (changed)
+      device->driver->send_control(device->handle, device->rumble_report,
+            sizeof(device->rumble_report));
+#endif
 }
 
 static void hidpad_wiiugca_set_rumble(void *data,
       enum retro_rumble_effect effect, uint16_t strength)
 {
-   gca_pad_data_t *pad = (gca_pad_data_t *)data;
-   bool on;
-
-   /* a port's motor is on or off: on while either strength is asked */
-   if (!pad || pad->datatype != GCA_TYPE_PAD)
+   gca_pad_data_t *pad = (gca_pad_data_t*)data;
+   int bit = effect == RETRO_RUMBLE_STRONG ? 1 : 2;
+   if (!pad || *(const uint8_t*)data != GCA_TYPE_PAD)
       return;
-   on = strength != 0;
-   if (effect == RETRO_RUMBLE_STRONG)
-      pad->rumble_strong = on;
+   if (strength)
+      retro_atomic_fetch_or_int(&pad->motors, bit);
    else
-      pad->rumble_weak   = on;
-   pad->device_data->motors_due = true;
+      retro_atomic_fetch_and_int(&pad->motors, ~bit);
 }
 
 const char *hidpad_wiiugca_get_name(void *pad_data)
 {
    gca_pad_data_t *pad = (gca_pad_data_t *)pad_data;
-   if (!pad || pad->datatype != GCA_TYPE_PAD)
+   if (!pad || *(const uint8_t*)pad_data != GCA_TYPE_PAD)
       return DEVICE_NAME;
 
-   switch(pad->device_data->connected[pad->pad_index])
+   switch(pad->connected)
    {
       case 0:
          return DEVICE_NAME;
@@ -356,7 +313,9 @@ static void *hidpad_wiiugca_pad_init(void *device_data, int pad_index, joypad_co
 {
    gca_device_data_t *device = (gca_device_data_t *)device_data;
 
-   if (!device || pad_index < 0 || pad_index >= GCA_MAX_PAD || !joypad || device->pad_data[pad_index].joypad || !device->connected[pad_index])
+   if (!device || pad_index < 0 || pad_index >= GCA_MAX_PAD || !joypad
+         || device->pad_data[pad_index].joypad
+         || !device->pad_data[pad_index].connected)
       return NULL;
 
    device->pad_data[pad_index].joypad = joypad;
@@ -379,7 +338,7 @@ static int8_t hidpad_wiiugca_status(void *device_data, int pad_index)
    if (!device || pad_index < 0 || pad_index >= GCA_MAX_PAD)
       return 0;
 
-   if (device->connected[pad_index])
+   if (device->pad_data[pad_index].connected)
       result |= PAD_CONNECT_READY;
 
    if (device->pad_data[pad_index].joypad)

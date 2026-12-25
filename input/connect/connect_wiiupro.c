@@ -14,122 +14,37 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <stdint.h>
-#include <string.h>
-#include <stdlib.h>
+#include "simple_pad.h"
 
-#include <boolean.h>
-
-#include "joypad_connection.h"
-#include "../input_defines.h"
-#include "../../driver.h"
-
-/* report 0x34, its ID first: the sticks from 3, the buttons from 0x0B
- * to 0x0D */
+/* Report 0x34, ID first. The driver exposes the buttons at 0x0B
+ * through 0x0D. Its axes have always returned zero. */
 #define WIIUPRO_REPORT_ID  0x34
 #define WIIUPRO_REPORT_MIN 0x0E
 
-struct wiiupro
+static void *hidpad_wiiupro_init(void *data, uint32_t slot, hid_driver_t *driver)
 {
-   int32_t hatvalue[4];
-};
+   static uint8_t mode[] = { 0xa2, 0x12, 0x00, WIIUPRO_REPORT_ID };
+   void *view;
+   unsigned offset;
 
-struct hidpad_wiiupro_data
-{
-   struct pad_connection* connection;
-   hid_driver_t *driver;
-   struct wiiupro data;
-   input_pad_view_t view;  /* the buttons, which the getters answer */
-   uint32_t slot;
-   bool ids_first;      /* the driver wants no HIDP header */
-   bool have_led;
-   uint16_t motors[2];
-   struct
-   {
-      int32_t hatvalue_calib[4];
-      uint16_t calib_round;
-   } calib;
-};
-
-static void hidpad_wiiupro_send_control(struct hidpad_wiiupro_data* device)
-{
-   /* 0x12 = Set data report; 0x34 = All buttons and analogs; after the
-    * HIDP header where the driver takes one */
-   static uint8_t report_buffer[4] = { 0xA2, 0x12, 0x00, 0x34 };
-   if (device->ids_first)
-      device->driver->send_control(device->connection,
-            report_buffer + 1, sizeof(report_buffer) - 1);
-   else
-      device->driver->send_control(device->connection,
-            report_buffer, sizeof(report_buffer));
-}
-
-static void* hidpad_wiiupro_init(void *data,
-      uint32_t slot, hid_driver_t *driver)
-{
-   struct pad_connection* connection  = (struct pad_connection*)data;
-   struct hidpad_wiiupro_data* device = (struct hidpad_wiiupro_data*)
-      calloc(1, sizeof(struct hidpad_wiiupro_data));
-
-   if (!device)
+   if (!driver || !driver->send_control)
+      return NULL;
+   if (!(view = hidpad_simple_init(data, slot, driver)))
       return NULL;
 
-   if (!connection)
-   {
-      free(device);
-      return NULL;
-   }
-
-   device->connection        = connection;
-   device->slot              = slot;
-   device->driver            = driver;
-   device->ids_first         = PAD_CONNECTION_IDS_FIRST(driver);
-
-   device->calib.calib_round = 0;
-   /* Without this, the digital buttons won't be reported. */
-   hidpad_wiiupro_send_control(device);
-
-   return device;
-}
-
-static void hidpad_wiiupro_deinit(void *data)
-{
-   struct hidpad_wiiupro_data *device = (struct hidpad_wiiupro_data*)data;
-
-   if (device)
-      free(device);
-}
-
-static void hidpad_wiiupro_get_buttons(void *data, input_bits_t *state)
-{
-   struct hidpad_wiiupro_data *device = (struct hidpad_wiiupro_data*)data;
-   if (device)
-      *state = device->view.buttons;
-}
-
-static int16_t hidpad_wiiupro_get_axis(void *data, unsigned axis)
-{
-#if 0
-   struct hidpad_wiiupro_data *device = (struct hidpad_wiiupro_data*)data;
-   struct wiiupro *rpt = device ? (struct wiiupro*)&device->data : NULL;
-
-   if (device && (axis < 4))
-   {
-      int val = rpt ? rpt->hatvalue[axis] : 0;
-      val = (val << 8) - 0x8000;
-      return (abs(val) > 0x1000) ? val : 0;
-   }
-#endif
-
-   return 0;
+   /* Request buttons once, omitting the HIDP header on ID-first
+    * transports. No later report needs the transport handle. */
+   offset = PAD_CONNECTION_IDS_FIRST(driver) ? 1 : 0;
+   driver->send_control(data, mode + offset, sizeof(mode) - offset);
+   return view;
 }
 
 static void hidpad_wiiupro_packet_handler(void *data,
       uint8_t *packet, uint16_t size)
 {
-   struct hidpad_wiiupro_data *device = (struct hidpad_wiiupro_data*)data;
+   input_pad_view_t *view = (input_pad_view_t*)data;
 
-   if (!device || !packet)
+   if (!view || !packet)
       return;
    /* a Bluetooth stack's DATA | INPUT header */
    if (size && packet[0] == 0xa1)
@@ -139,14 +54,6 @@ static void hidpad_wiiupro_packet_handler(void *data,
    }
    if (size < WIIUPRO_REPORT_MIN || packet[0] != WIIUPRO_REPORT_ID)
       return;
-
-#if 0
-   if (!device->have_led)
-   {
-      hidpad_wiiupro_send_control(device);
-      device->have_led      = true;
-   }
-#endif
 
    /* the buttons are low when held; read where they lie, the report
     * left as it was given */
@@ -171,57 +78,23 @@ static void hidpad_wiiupro_packet_handler(void *data,
       if (c & 0x80) b |= 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT;
       if (d & 0x01) b |= 1u << RETRO_DEVICE_ID_JOYPAD_UP;
       if (c & 0x40) b |= 1u << RETRO_DEVICE_ID_JOYPAD_DOWN;
-      pad_view_set_buttons(&device->view, b, (c & 0x08) != 0);
+      view->buttons.data[0] = b;
+      if (c & 0x08)
+         BIT256_SET(view->buttons, RARCH_MENU_TOGGLE);
+      else
+         BIT256_CLEAR(view->buttons, RARCH_MENU_TOGGLE);
    }
-
-   if (device->calib.calib_round < 5)
-   {
-       device->calib.hatvalue_calib[0] = (packet[3] |  (packet[3 + 1] << 8));
-       device->calib.hatvalue_calib[1] = (packet[7] |  (packet[7 + 1] << 8));
-       device->calib.hatvalue_calib[2] = (packet[5] |  (packet[5 + 1] << 8));
-       device->calib.hatvalue_calib[3] = (packet[9] |  (packet[9 + 1] << 8));
-
-       device->calib.calib_round++;
-   }
-   else
-   {
-       device->data.hatvalue[0] = (packet[3] |  (packet[3 + 1] << 8))
-          - device->calib.hatvalue_calib[0];
-       device->data.hatvalue[1] = (packet[7] |  (packet[7 + 1] << 8))
-          - device->calib.hatvalue_calib[1];
-       device->data.hatvalue[2] = (packet[5] |  (packet[5 + 1] << 8))
-          - device->calib.hatvalue_calib[2];
-       device->data.hatvalue[3] = (packet[9] |  (packet[9 + 1] << 8))
-          - device->calib.hatvalue_calib[3];
-   }
-}
-
-/* TODO/FIXME */
-static void hidpad_wiiupro_set_rumble(void *data,
-      enum retro_rumble_effect effect, uint16_t strength) { }
-
-static int32_t hidpad_wiiupro_button(void *data, uint16_t joykey)
-{
-   struct hidpad_wiiupro_data *device = (struct hidpad_wiiupro_data*)data;
-   if (!device || joykey >= 256)
-      return 0;
-   return BIT256_GET(device->view.buttons, joykey) ? 1 : 0;
-}
-
-static const input_pad_view_t *hidpad_wiiupro_view(void *data)
-{
-   return &((struct hidpad_wiiupro_data*)data)->view;
 }
 
 pad_connection_interface_t pad_connection_wiiupro = {
    hidpad_wiiupro_init,
-   hidpad_wiiupro_deinit,
+   hidpad_simple_deinit,
    hidpad_wiiupro_packet_handler,
-   hidpad_wiiupro_set_rumble,
-   hidpad_wiiupro_get_buttons,
-   hidpad_wiiupro_get_axis,
+   hidpad_simple_set_rumble,
+   hidpad_simple_get_buttons,
+   hidpad_simple_get_axis,
    NULL, /* get_name */
-   hidpad_wiiupro_button,
+   hidpad_simple_button,
    false, /* multi_pad */
    0,     /* max_pad */
    NULL,  /* pad_init */
@@ -229,5 +102,5 @@ pad_connection_interface_t pad_connection_wiiupro = {
    NULL,  /* status */
    NULL,  /* joypad */
    NULL,  /* set_player */
-   hidpad_wiiupro_view
+   hidpad_simple_view
 };
