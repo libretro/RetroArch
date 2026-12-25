@@ -214,7 +214,11 @@ static INLINE int smb2_stat(struct smb2_context *ctx, const char *path, struct s
 }
 static INLINE int smb2_unlink(struct smb2_context *ctx, const char *path)  { return rsmb_unlink(SMB2_CTX(ctx), path); }
 static INLINE int smb2_mkdir(struct smb2_context *ctx, const char *path)   { return rsmb_mkdir(SMB2_CTX(ctx), path); }
-static INLINE int smb2_rename(struct smb2_context *ctx, const char *a, const char *b) { return rsmb_rename(SMB2_CTX(ctx), a, b); }
+static INLINE int smb2_rename(struct smb2_context *ctx, const char *a, const char *b) { return rsmb_rename(SMB2_CTX(ctx), a, b, 0); }
+/* Not of libsmb2, whose rename is refused when the name is taken: this
+ * replaces the file there, in one step */
+#define SMB2_HAVE_RENAME_OVER
+static INLINE int smb2_rename_over(struct smb2_context *ctx, const char *a, const char *b) { return rsmb_rename(SMB2_CTX(ctx), a, b, 1); }
 
 static INLINE struct smb2dir *smb2_opendir(struct smb2_context *ctx, const char *path)
 {

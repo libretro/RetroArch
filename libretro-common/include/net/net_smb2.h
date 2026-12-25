@@ -147,9 +147,14 @@ uint32_t rsmb_max_read(const struct rsmb_ctx *c);
 uint32_t rsmb_max_write(const struct rsmb_ctx *c);
 
 int rsmb_stat(struct rsmb_ctx *c, const char *path, struct rsmb_stat *st);
+/* These return 0, -ENOENT when there is no such file or directory,
+ * -EEXIST when the new name is taken, and -1 for any other failure. */
 int rsmb_unlink(struct rsmb_ctx *c, const char *path);
 int rsmb_mkdir(struct rsmb_ctx *c, const char *path);
-int rsmb_rename(struct rsmb_ctx *c, const char *from, const char *to);
+/* With @replace a file at @to is replaced, in one step on the server:
+ * there is no moment without a file of that name. */
+int rsmb_rename(struct rsmb_ctx *c, const char *from, const char *to,
+      int replace);
 
 struct rsmb_dir *rsmb_opendir(struct rsmb_ctx *c, const char *path);
 /* NULL at the end; "." and ".." are skipped. */

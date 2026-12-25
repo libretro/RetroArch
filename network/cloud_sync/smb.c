@@ -618,13 +618,14 @@ static bool smb_write_file(const char *smb_path, RFILE *rfile,
  * it and wrote: a write that failed part way left the server holding a
  * truncated save.
  *
- * Before the rename, the file being replaced is moved aside:
- * with destructive sync off it becomes <path>-<yymmdd-hhmmss>, the copy
- * a non-destructive delete keeps, so an upload no longer destroys the
- * server's copy either; with it on, it becomes <path>.rareplaced until
- * the new one is there, and is then removed.  If the final rename fails,
- * the old file is put back.  The server manifest is rewritten every sync
- * and is never kept. */
+ * With destructive sync off, the file being replaced is first renamed to
+ * <path>-<yymmdd-hhmmss>, the copy a non-destructive delete keeps, so an
+ * upload no longer destroys the server's copy either.  With it on, the
+ * rename replaces it, in one step.  Where that cannot be - libsmb2 has no
+ * such rename, and a server may refuse it for a file that is open - the
+ * old one becomes <path>.rareplaced until the new one is there, and is
+ * then removed.  If the final rename fails, the old file is put back.
+ * The server manifest is rewritten every sync and is never kept. */
 static bool smb_update(const char *path, RFILE *rfile,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
@@ -637,6 +638,8 @@ static bool smb_update(const char *path, RFILE *rfile,
    struct smb2_stat_64 sent;
    bool keep_old;
    bool had_old;
+   bool in_place = false;
+   int rc;
    int64_t file_size;
    MD5_CTX md5;
 
@@ -689,11 +692,11 @@ static bool smb_update(const char *path, RFILE *rfile,
    }
 
    {
-      int rc  = smb2_stat(smb_st.ctx, smb_path, &st);
+      rc = smb2_stat(smb_st.ctx, smb_path, &st);
       /* The one meant may be where an upload cut off has set it aside */
       if (     -rc == ENOENT && version && version->known && *version->etag
             && smb_settle_replaced(smb_path, true))
-         rc   = smb2_stat(smb_st.ctx, smb_path, &st);
+         rc = smb2_stat(smb_st.ctx, smb_path, &st);
       had_old = rc >= 0;
       /* No answer is not an answer that it is not there */
       if (rc < 0 && -rc != ENOENT)
@@ -723,9 +726,13 @@ static bool smb_update(const char *path, RFILE *rfile,
            && !smb_set.destructive
            && !string_is_equal(path, CLOUD_SYNC_SERVER_MANIFEST);
 
-   if (had_old)
+#ifdef SMB2_HAVE_RENAME_OVER
+   if (had_old && !keep_old)
+      in_place = smb2_rename_over(smb_st.ctx, tmp_path, smb_path) >= 0;
+#endif
+
+   if (had_old && !in_place)
    {
-      int rc;
       if (keep_old)
          rc = smb_rename_to_backup(backup_path, PATH_MAX_LENGTH, smb_path);
       else
@@ -747,12 +754,18 @@ static bool smb_update(const char *path, RFILE *rfile,
          RARCH_DBG(SMBPFX "Backed up %s -> %s\n", smb_path, backup_path);
    }
 
-   if (smb2_rename(smb_st.ctx, tmp_path, smb_path) < 0)
+   if (!in_place && (rc = smb2_rename(smb_st.ctx, tmp_path, smb_path)) < 0)
    {
       RARCH_ERR(SMBPFX "Rename '%s' -> '%s' failed: %s\n",
             tmp_path, smb_path, smb2_get_error(smb_st.ctx));
-      if (had_old)
-         smb2_rename(smb_st.ctx, backup_path, smb_path);
+      /* Another device's is there since */
+      if (rc == -EEXIST && version && version->known)
+         smb_refuse(version, smb_path);
+      /* The old one back, or gone where another's is there and it is
+       * not to be kept: set aside, it would come back later on */
+      if (had_old && smb2_rename(smb_st.ctx, backup_path, smb_path) == -EEXIST
+            && !keep_old)
+         smb2_unlink(smb_st.ctx, backup_path);
       smb_drop_tmp(tmp_path);
       cb(user_data, path, false, rfile);
       return true;
@@ -760,7 +773,7 @@ static bool smb_update(const char *path, RFILE *rfile,
 
    smb_tmp.left = false;
 
-   /* With no old file there may still be one from an upload cut off */
+   /* There may still be one from an upload cut off */
    if (smb_set.destructive || (had_old && !keep_old))
       smb_settle_replaced(smb_path, false);
 

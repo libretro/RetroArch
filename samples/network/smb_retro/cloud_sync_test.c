@@ -104,6 +104,64 @@ static int first_sync_bad(void)
    return bad;
 }
 
+static char    got[16];
+static int64_t listed;
+
+static void on_got(void *user_data, const char *path, bool success, RFILE *file)
+{
+   int64_t len = file ? filestream_read(file, got, sizeof(got) - 1) : 0;
+   (void)path;
+   got[len > 0 ? len : 0] = '\0';
+   listed           = file ? filestream_get_size(file) : 0;
+   if (file)
+      filestream_close(file);
+   *(bool*)user_data = success;
+}
+
+static bool sync_put(const char *text, cloud_sync_version_t *v)
+{
+   bool   ok = false;
+   RFILE *f;
+   if (     !filestream_write_file("cloud_sync_test.tmp", text, strlen(text))
+         || !(f = filestream_open("cloud_sync_test.tmp",
+               RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+      return false;
+   smb_update("saves/a.srm", f, v, on_done, &ok);
+   filestream_close(f);
+   return ok;
+}
+
+/* A save made, replaced, refused to another and removed */
+static int replace_bad(bool destructive)
+{
+   cloud_sync_version_t v, old;
+   bool ok  = false;
+   int  bad = 0;
+   smb_set.destructive = destructive;
+   memset(&v, 0, sizeof(v));
+   smb_sync_begin(on_done, &ok);
+   if (!ok)
+      return 1;
+#define STEP(cond, what) \
+   do { if (!(cond)) { bad++; fprintf(stderr, "FAIL: %s, destructive %d\n", what, destructive); } } while (0)
+   STEP(sync_put("one", &v) && v.known, "make");
+   old = v;
+   STEP(sync_put("three", &v) && strcmp(old.etag, v.etag), "replace");
+   STEP(!sync_put("two", &old) && old.refused, "another's is refused");
+   smb_read("saves/a.srm", "cloud_sync_test.tmp", NULL, on_got, &ok);
+   STEP(ok && !strcmp(got, "three"), "read back");
+   smb_list("cloud_sync_test.tmp", on_got, &ok);
+   STEP(ok && listed == 12 && !strcmp(got, "saves/a.srm\n"), "one file, and nothing left beside it");
+   smb_free("saves/a.srm", &v, on_done, &ok);
+   STEP(ok, "remove");
+   smb_read("saves/a.srm", "cloud_sync_test.tmp", NULL, on_got, &ok);
+   STEP(ok && !*got, "removed");
+#undef STEP
+   smb_sync_end(on_done, &ok);
+   filestream_delete("cloud_sync_test.tmp");
+   return bad;
+}
+
 int main(int argc, char **argv)
 {
    struct smb_settings cfg;
@@ -156,7 +214,7 @@ int main(int argc, char **argv)
       if (t[i])
          sthread_join(t[i]);
    retro_vfs_file_close_smb(&held);
-   if (first_sync_bad())
+   if (first_sync_bad() || replace_bad(true) || replace_bad(false))
    {
       smb_shutdown();
       return 1;
@@ -169,6 +227,6 @@ int main(int argc, char **argv)
             sync_bad, ROUNDS, stat_bad, ROUNDS * 2);
       return 1;
    }
-   printf("PASS: cloud sync beside private VFS connections, first sync\n");
+   printf("PASS: cloud sync beside private VFS connections, first sync, replaces\n");
    return 0;
 }

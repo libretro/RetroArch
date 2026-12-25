@@ -78,6 +78,23 @@ int main(int argc, char **argv)
    CHECK(rsmb_stat(c, "rsmb_test_dir", &st) == 0 && st.is_dir, "stat directory");
    CHECK(rsmb_mkdir(c, "no_such_parent/child") == -ENOENT, "mkdir missing parent");
    CHECK(rsmb_unlink(c, "rsmb_test_dir") == 0, "remove directory");
+   CHECK(rsmb_unlink(c, "rsmb_test_dir") == -ENOENT, "remove missing");
+
+   /* a rename onto a name that is taken, refused and not */
+   for (i = 0; i < 2; i++)
+   {
+      f = rsmb_open(c, i ? "rsmb_ren_b" : "rsmb_ren_a", RSMB_O_WRONLY | RSMB_O_CREAT | RSMB_O_TRUNC);
+      CHECK(f && rsmb_write(c, f, "abc", i + 1) == (int64_t)i + 1 && rsmb_close(c, f) == 0, "create for rename");
+   }
+   CHECK(rsmb_rename(c, "rsmb_ren_a", "rsmb_ren_b", 0) == -EEXIST, "rename onto a taken name");
+   CHECK(rsmb_stat(c, "rsmb_ren_a", &st) == 0 && st.size == 1
+         && rsmb_stat(c, "rsmb_ren_b", &st) == 0 && st.size == 2, "both as they were");
+   CHECK(rsmb_rename(c, "rsmb_ren_a", "rsmb_ren_b", 1) == 0, "rename over a file");
+   CHECK(rsmb_stat(c, "rsmb_ren_a", &st) == -ENOENT
+         && rsmb_stat(c, "rsmb_ren_b", &st) == 0 && st.size == 1, "replaced");
+   CHECK(rsmb_rename(c, "rsmb_ren_b", "rsmb_ren_a", 0) == 0, "rename to a free name");
+   CHECK(rsmb_rename(c, "rsmb_ren_b", "rsmb_ren_a", 1) == -ENOENT, "rename a missing file");
+   CHECK(rsmb_unlink(c, "rsmb_ren_a") == 0, "remove the renamed");
 
    for (i = 0; i < sizeof(big); i++)
       big[i] = (uint8_t)(i * 31 + 7);

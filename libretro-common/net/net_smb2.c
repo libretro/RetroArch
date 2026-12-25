@@ -2298,9 +2298,10 @@ int rsmb_stat(struct rsmb_ctx *c, const char *path, struct rsmb_stat *st)
 int rsmb_unlink(struct rsmb_ctx *c, const char *path)
 {
    uint8_t fid[16];
-   if (rsmb_create(c, path, SMB2_DELETE | SMB2_SYNCHRONIZE, SMB2_FILE_OPEN,
-            SMB2_FILE_DELETE_ON_CLOSE, fid, NULL, NULL) != 0)
-      return -1;
+   int rc = rsmb_create(c, path, SMB2_DELETE | SMB2_SYNCHRONIZE, SMB2_FILE_OPEN,
+         SMB2_FILE_DELETE_ON_CLOSE, fid, NULL, NULL);
+   if (rc != 0)
+      return rc;
    return rsmb_close_fid(c, fid);
 }
 
@@ -2314,17 +2315,18 @@ int rsmb_mkdir(struct rsmb_ctx *c, const char *path)
    return rsmb_close_fid(c, fid);
 }
 
-int rsmb_rename(struct rsmb_ctx *c, const char *from, const char *to)
+int rsmb_rename(struct rsmb_ctx *c, const char *from, const char *to,
+      int replace)
 {
    /* SET_INFO FileRenameInformation on a handle opened with DELETE */
    uint8_t  fid[16];
    uint8_t *b, *r;
    size_t   rlen, nlen;
-   int      ret = -1;
+   int      ret = rsmb_create(c, from, SMB2_DELETE | SMB2_SYNCHRONIZE,
+         SMB2_FILE_OPEN, 0, fid, NULL, NULL);
 
-   if (rsmb_create(c, from, SMB2_DELETE | SMB2_SYNCHRONIZE, SMB2_FILE_OPEN, 0,
-            fid, NULL, NULL) != 0)
-      return -1;
+   if (ret != 0)
+      return ret;
    while (*to == '/' || *to == '\\')
       to++;
    b = rsmb_begin(c, SMB2_SET_INFO);
@@ -2335,14 +2337,16 @@ int rsmb_rename(struct rsmb_ctx *c, const char *from, const char *to)
    smb_put16(b + 8, SMB2_HDR_SIZE + 32);          /* BufferOffset */
    memcpy(b + 16, fid, 16);
    memset(b + 32, 0, 20);
-   b[32] = 1;                                 /* ReplaceIfExists */
+   b[32] = replace ? 1 : 0;                   /* ReplaceIfExists */
    nlen = rsmb_utf16(to, b + 52, 2048, 1);
    smb_put32(b + 48, (uint32_t)nlen);
    smb_put32(b + 4, (uint32_t)(20 + nlen));       /* BufferLength */
-   if (rsmb_call(c, 52 + nlen, &r, &rlen, 0) == 0 && c->status == STATUS_SUCCESS)
-      ret = 0;
-   else
-      rsmb_err(c, "rename failed");
+   if (rsmb_call(c, 52 + nlen, &r, &rlen, 0) != 0)
+      ret = -1;
+   else if (c->status != STATUS_SUCCESS)
+      ret = c->status == STATUS_OBJECT_NAME_COLLISION ? -EEXIST : -1;
+   if (ret != 0)
+      rsmb_err(c, ret == -EEXIST ? "name taken" : "rename failed");
    rsmb_close_fid(c, fid);
    return ret;
 }

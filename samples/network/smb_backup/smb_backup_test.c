@@ -11,8 +11,9 @@
  *
  * Uploads now write to a file of their own beside it (cloud_sync_share.h)
  * and rename it into place once complete; the file being replaced is first renamed to the backup name
- * (non-destructive) or removed (destructive), and put back if the final
- * rename fails.  The test runs smb.c against an in-memory libsmb2 and
+ * (non-destructive), or replaced by the rename (destructive); where no
+ * rename replaces, it is set aside and then removed. It is put back if
+ * the final rename fails.  The test runs smb.c against an in-memory libsmb2 and
  * checks what the share holds afterwards:
  *
  * - non-destructive: new content in place, old content kept beside it;
@@ -258,6 +259,8 @@ static void test_failed_backup_keeps_old(void)
          "a backup that cannot be made must leave the old file in place");
    CHECK(no_temp_files(), "a failed backup must not leave a temporary file");
 
+   if (!fake_smb_no_over)
+      return;
    fresh_share("");
    fake_smb_put("saves/a.srm", "OLD-SAVE-DATA");
    fake_smb.fail_rename_number = 1; /* old -> .rareplaced */
@@ -285,6 +288,8 @@ static void test_failed_final_rename_restores_old(void)
          "the old file must be back in place, not left under the backup name");
    CHECK(no_temp_files(), "a failed final rename must not leave a temporary file");
 
+   if (!fake_smb_no_over)
+      return;
    fresh_share("");
    fake_smb_put("saves/a.srm", "OLD-SAVE-DATA");
    fake_smb.fail_rename_number = 2;
@@ -843,6 +848,67 @@ static void test_own_upload_file(void)
    }
 }
 
+/* The new file takes the old one's place in one step, where it can */
+static void test_one_step(void)
+{
+   cloud_sync_version_t v;
+   done_t               done;
+   fake_node_t         *backup;
+   unsigned             known, keep;
+
+   fresh_share("");
+   fake_smb_put("saves/a.srm", "OLD");
+   fake_smb_put("saves/a.srm.rareplaced", "OLDER");
+   upload("saves/a.srm", "NEW", true, &done);
+   CHECK(done.success && fake_smb_is("saves/a.srm", "NEW")
+         && !fake_smb_find("saves/a.srm.rareplaced") && no_temp_files(), "replaced");
+   CHECK(fake_smb.overs == !fake_smb_no_over && fake_smb.renames == (fake_smb_no_over ? 2u : 0u),
+         "in %u step(s) and %u rename(s)", fake_smb.overs, fake_smb.renames);
+   upload("saves/new.srm", "NEW", true, &done);
+   CHECK(done.success && fake_smb.overs == !fake_smb_no_over, "one that replaces none replaces none");
+   fake_smb.overs = 0;
+   upload("saves/a.srm", "NEWER", false, &done);
+   CHECK(done.success && !fake_smb.overs && backups_of("saves/a.srm", &backup) == 1,
+         "nor does one that keeps the old");
+
+   /* A rename that fails for another reason says nothing of that */
+   fresh_share("");
+   memset(&v, 0, sizeof(v));
+   v.known                     = true;
+   upload_version              = &v;
+   fake_smb.fail_rename_number = 1;
+   upload("saves/a.srm", "NEW", true, &done);
+   upload_version              = NULL;
+   CHECK(!done.success && !v.refused && v.known, "failed, and not refused");
+
+   /* Another device's is put there between the look and the rename */
+   for (known = 0; known < 2; known++)
+   for (keep = 0; keep < 3; keep++)
+   {
+      if (keep == 1 && !fake_smb_no_over)
+         continue; /* replaced without a rename to lose */
+      fresh_share("");
+      memset(&v, 0, sizeof(v));
+      memset(&done, 0, sizeof(done));
+      if (keep)
+         fake_smb_put("saves/a.srm", "OLD");
+      if (known)
+      {
+         smb_read("saves/a.srm", tmp, &v, on_list, &done);
+         CHECK(v.known, "known");
+      }
+      upload_version   = &v;
+      fake_smb.race_to = "saves/a.srm";
+      upload("saves/a.srm", "NEW", keep != 2, &done);
+      upload_version   = NULL;
+      CHECK(!done.success && fake_smb_is("saves/a.srm", "other") && no_temp_files(),
+            "known %u, keep %u: the other's stays", known, keep);
+      CHECK(v.refused == (known != 0) && !(known && v.known), "known %u, keep %u: refused %d", known, keep, v.refused);
+      CHECK(!fake_smb_find("saves/a.srm.rareplaced"), "known %u, keep %u: nothing is set aside", known, keep);
+      CHECK(backups_of("saves/a.srm", &backup) == (keep == 2), "known %u, keep %u: the old is kept as set", known, keep);
+   }
+}
+
 /* An upload is hashed as it goes */
 static void test_upload_hashed(void)
 {
@@ -898,6 +964,7 @@ static void test_download_hashed(void)
 
 int main(void)
 {
+   int i;
    snprintf(tmp, sizeof(tmp), "/tmp/smb_backup_%ld", (long)getpid());
    snprintf(note_dir, sizeof(note_dir), "%s_note", tmp);
    snprintf(note, sizeof(note), "%s/cloud_sync_smb.upload", note_dir);
@@ -905,23 +972,28 @@ int main(void)
    strlcpy(config_get_ptr()->paths.directory_core_assets, note_dir,
          sizeof(config_get_ptr()->paths.directory_core_assets));
 
-   test_keeps_old_copy();
-   test_no_backup_cases();
-   test_failed_write_keeps_old(false);
-   test_failed_write_keeps_old(true);
-   test_failed_backup_keeps_old();
-   test_failed_final_rename_restores_old();
-   test_no_answer_about_old();
-   test_partial_writes();
-   test_cut_off_between_renames();
-   test_download_ends_early();
-   test_backup_name_taken();
-   test_empty_and_subdir();
-   test_list();
-   test_download_hashed();
-   test_upload_hashed();
-   test_versions();
-   test_own_upload_file();
+   for (i = 0; i < 2; i++)
+   {
+      fake_smb_no_over = i != 0;
+      test_keeps_old_copy();
+      test_no_backup_cases();
+      test_failed_write_keeps_old(false);
+      test_failed_write_keeps_old(true);
+      test_failed_backup_keeps_old();
+      test_failed_final_rename_restores_old();
+      test_no_answer_about_old();
+      test_partial_writes();
+      test_cut_off_between_renames();
+      test_download_ends_early();
+      test_backup_name_taken();
+      test_empty_and_subdir();
+      test_list();
+      test_download_hashed();
+      test_upload_hashed();
+      test_versions();
+      test_one_step();
+      test_own_upload_file();
+   }
 
    fake_smb_reset();
    remove(tmp);

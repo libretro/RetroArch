@@ -33,6 +33,8 @@ typedef struct
    long     read_ends_at;       /* reads end here, short of the size */
    size_t   written;
    unsigned renames;
+   unsigned overs;              /* files replaced by a rename */
+   const char *race_to;         /* a file put here as a rename to it begins */
    const char *fail_opendir_of; /* this directory cannot be listed */
    unsigned opendirs;
    int      open_dirs;          /* listings begun and not ended */
@@ -43,6 +45,8 @@ typedef struct
 } fake_smb_t;
 
 extern fake_smb_t fake_smb;
+/* No rename replaces a file. Not of the share: a reset leaves it. */
+extern bool fake_smb_no_over;
 
 struct smb2_context *fake_smb_ctx(void);
 void         fake_smb_reset(void);

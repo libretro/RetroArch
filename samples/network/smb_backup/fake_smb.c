@@ -24,6 +24,8 @@ struct smb2fh       { fake_node_t *node; };
 
 static struct smb2_context the_ctx;
 
+bool fake_smb_no_over;
+
 void fake_smb_reset(void)
 {
    int i;
@@ -246,10 +248,35 @@ int smb2_rename(struct smb2_context *smb2, const char *oldpath,
       return -EACCES;
    if (!n)
       return -ENOENT;
+   if (fake_smb.race_to && !strcmp(newpath, fake_smb.race_to))
+   {
+      fake_smb.race_to = NULL;
+      fake_smb_put(newpath, "other");
+   }
    if (fake_smb.names_taken && fake_smb.names_taken--)
       return -EEXIST;
    if (fake_smb_find(newpath))
       return -EEXIST;
+   snprintf(n->path, sizeof(n->path), "%s", newpath);
+   return 0;
+}
+
+int smb2_rename_over(struct smb2_context *smb2, const char *oldpath,
+      const char *newpath)
+{
+   fake_node_t *n  = fake_smb_find(oldpath);
+   fake_node_t *to = fake_smb_find(newpath);
+   (void)smb2;
+   if (fake_smb_no_over)
+      return -EACCES;
+   if (!n)
+      return -ENOENT;
+   if (to)
+   {
+      free(to->data);
+      memset(to, 0, sizeof(*to));
+   }
+   fake_smb.overs++;
    snprintf(n->path, sizeof(n->path), "%s", newpath);
    return 0;
 }
