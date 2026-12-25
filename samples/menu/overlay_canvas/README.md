@@ -81,6 +81,14 @@ again to change it. **Remove Page Link** leaves a standalone switch
 unbound and keeps other actions on a combined button. Save the preset
 to keep the changes.
 
+To send a button or a box selection to another page, choose **Pages...**
+then **Transfer Selection...**. Choose **Copy to Page...** to keep the
+originals or **Move to Page...** to remove them from the source. Pick a
+destination. The transferred controls open selected, ready to drag together.
+Positions and sizes are relative to the page, so check the result when
+switching orientation. Named links keep their destinations. The clipboard
+is unchanged. Undo reverses the whole transfer and returns to the source.
+
 Choose **New Page...** and select **New Landscape Page** or **New Portrait Page**.
 The initial choice follows the screen orientation. The new page opens blank.
 Add a button or paste a selection, then link a button back to the original

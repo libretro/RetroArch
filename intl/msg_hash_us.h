@@ -42331,6 +42331,26 @@ MSG_HASH(
    "Pages..."
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_TRANSFER,
+   "Transfer Selection..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_COPY_PAGE,
+   "Copy to Page..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_MOVE_PAGE,
+   "Move to Page..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_COPY_TO,
+   "Copy to"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_MOVE_TO,
+   "Move to"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_NEW_PAGE,
    "New Page..."
    )

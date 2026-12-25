@@ -40,7 +40,7 @@ struct editor_page_state
 {
    unsigned *dims;
    unsigned count, page;
-   bool active;
+   bool active, page_only;
 };
 static struct editor_page_state editor_page_alt, editor_page_original;
 
@@ -53,8 +53,14 @@ static void editor_page_forget(struct editor_page_state *state)
 static void editor_page_swap(struct editor_page_state *state)
 {
    struct editor_page_state current = {
-      editor_source_dims, editor_source_pages, editor_page, true
+      editor_source_dims, editor_source_pages, editor_page, true, false
    };
+   if (state->page_only)
+   {
+      editor_page = state->page;
+      state->page = current.page;
+      return;
+   }
    editor_source_dims = state->dims;
    editor_source_pages = state->count;
    editor_page = state->page;
@@ -717,6 +723,19 @@ static float editor_scale(unsigned index, const char *suffix)
    return *s ? (float)rstrtod(s, NULL) : 1.0f;
 }
 
+static unsigned editor_control_dims(unsigned index)
+{
+   char key[64];
+   bool normalized = false;
+   if (!editor_source_dims || editor_page >= editor_source_pages || !editor_source_dims[editor_page])
+      return 0;
+   snprintf(key, sizeof(key), "overlay%u_normalized", editor_page);
+   config_get_bool(editor_doc, key, &normalized);
+   editor_key(key, sizeof(key), index, "_normalized");
+   config_get_bool(editor_doc, key, &normalized);
+   return normalized ? 0 : editor_source_dims[editor_page];
+}
+
 bool overlay_editor_bounds(unsigned index, bool visual, float *cx, float *cy,
       float *half_w, float *half_h)
 {
@@ -734,16 +753,9 @@ bool overlay_editor_bounds(unsigned index, bool visual, float *cx, float *cy,
    *cy = (float)rstrtod(y, NULL);
    *half_w = (float)rstrtod(w, NULL) * editor_scale(index, "_layout_scale_x");
    *half_h = (float)rstrtod(h, NULL) * editor_scale(index, "_layout_scale_y");
-   if (editor_source_dims && editor_page < editor_source_pages && editor_source_dims[editor_page])
    {
-      char key[64];
-      bool normalized = false;
-      unsigned dims = editor_source_dims[editor_page];
-      snprintf(key, sizeof(key), "overlay%u_normalized", editor_page);
-      config_get_bool(editor_doc, key, &normalized);
-      editor_key(key, sizeof(key), index, "_normalized");
-      config_get_bool(editor_doc, key, &normalized);
-      if (!normalized)
+      unsigned dims = editor_control_dims(index);
+      if (dims)
       {
          *cx /= VIDEO_SCALE_W(dims);
          *cy /= VIDEO_SCALE_H(dims);
@@ -1440,9 +1452,8 @@ static bool editor_copy_control(unsigned index, struct editor_clip_control *cont
 {
    struct overlay_editor_change *snapshot = NULL;
    const struct config_entry_list *entry;
-   char prefix[64], key[64];
+   char prefix[64];
    size_t len;
-   bool normalized = false;
    if (!editor_doc || editor_saving || index >= overlay_editor_count())
       return false;
    editor_key(prefix, sizeof(prefix), index, "");
@@ -1457,12 +1468,7 @@ static bool editor_copy_control(unsigned index, struct editor_clip_control *cont
       }
    if (!snapshot)
       return false;
-   snprintf(key, sizeof(key), "overlay%u_normalized", editor_page);
-   config_get_bool(editor_doc, key, &normalized);
-   editor_key(key, sizeof(key), index, "_normalized");
-   config_get_bool(editor_doc, key, &normalized);
-   control->dims = !normalized && editor_source_dims && editor_page < editor_source_pages
-         ? editor_source_dims[editor_page] : 0;
+   control->dims = editor_control_dims(index);
    control->fields = snapshot;
    control->prefix = len;
    return true;
@@ -1525,6 +1531,41 @@ static bool editor_clip_center(const struct editor_clip_control *c, float *x, fl
    return *x >= -400 && *x <= 400 && *y >= -400 && *y <= 400;
 }
 
+static bool editor_finish_control(unsigned n, unsigned dims,
+      float x, float y, const char *group, bool reposition)
+{
+   char key[64];
+   editor_key(key, sizeof(key), n, "_normalized");
+   if (!editor_set(key, "true"))
+      return false;
+   /* The saved descriptor keeps its binding and raw ranges. Convert its
+    * layout multipliers once when the source used pixel coordinates. */
+   if (dims)
+   {
+      editor_key(key, sizeof(key), n, "_layout_scale_x");
+      if (!editor_set_number(key, editor_scale(n, "_layout_scale_x") / VIDEO_SCALE_W(dims)))
+         return false;
+      editor_key(key, sizeof(key), n, "_layout_scale_y");
+      if (!editor_set_number(key, editor_scale(n, "_layout_scale_y") / VIDEO_SCALE_H(dims)))
+         return false;
+   }
+   if (dims || reposition)
+   {
+      editor_key(key, sizeof(key), n, "_center_x");
+      if (!editor_set_number(key, x))
+         return false;
+      editor_key(key, sizeof(key), n, "_center_y");
+      if (!editor_set_number(key, y))
+         return false;
+   }
+   if (group && *group)
+   {
+      editor_key(key, sizeof(key), n, "_group");
+      return editor_set(key, group);
+   }
+   return true;
+}
+
 static bool editor_append_control(const struct editor_clip_control *c, unsigned n,
       float x, float y, const char *group)
 {
@@ -1552,32 +1593,7 @@ static bool editor_append_control(const struct editor_clip_control *c, unsigned 
       if (editor_change_failed)
          return false;
    }
-   editor_key(key, sizeof(key), n, "_normalized");
-   if (!editor_set(key, "true"))
-      return false;
-   /* The saved descriptor keeps its binding and raw ranges. Convert its
-    * layout multipliers once when the source used pixel coordinates. */
-   if (c->dims)
-   {
-      editor_key(key, sizeof(key), n, "_layout_scale_x");
-      if (!editor_set_number(key, editor_scale(n, "_layout_scale_x") / VIDEO_SCALE_W(c->dims)))
-         return false;
-      editor_key(key, sizeof(key), n, "_layout_scale_y");
-      if (!editor_set_number(key, editor_scale(n, "_layout_scale_y") / VIDEO_SCALE_H(c->dims)))
-         return false;
-   }
-   editor_key(key, sizeof(key), n, "_center_x");
-   if (!editor_set_number(key, x))
-      return false;
-   editor_key(key, sizeof(key), n, "_center_y");
-   if (!editor_set_number(key, y))
-      return false;
-   if (group && *group)
-   {
-      editor_key(key, sizeof(key), n, "_group");
-      return editor_set(key, group);
-   }
-   return true;
+   return editor_finish_control(n, c->dims, x, y, group, true);
 }
 
 static float editor_clip_extent(const struct editor_clip_control *c,
@@ -2473,46 +2489,58 @@ bool overlay_editor_add(unsigned *new_index)
    return overlay_editor_add_at(0.5f, 0.5f, new_index);
 }
 
-static bool editor_move_descriptor(unsigned i, unsigned dest, bool drop)
+/* Borrow values directly from the source. Keep keys on the stack for
+ * ordinary descriptors since config_unset retires its key immediately. */
+static bool editor_transfer_fields(unsigned i, unsigned page, unsigned dest,
+      bool copy, bool remove)
 {
    struct config_entry_list *entry;
-   size_t prefix;
+   size_t prefix, dst_len;
    char src[64], dst[64];
    editor_key(src, sizeof(src), i, "");
    prefix = strlen(src);
-   editor_key(dst, sizeof(dst), dest, "");
+   snprintf(dst, sizeof(dst), "overlay%u_desc%u", page, dest);
+   dst_len = strlen(dst);
    for (entry = editor_doc->entries; entry; entry = entry->next)
    {
       const char *suffix;
-      char *name;
-      char *old_name;
+      char local[128], *key;
       size_t cap;
+      bool ok = true;
       if (!entry->key || strncmp(entry->key, src, prefix))
          continue;
       suffix = entry->key + prefix;
-      if (*suffix && *suffix != '_')
+      if ((*suffix && *suffix != '_') ||
+            (!remove && (!strcmp(suffix, "_group") || !strcmp(suffix, "_normalized"))))
          continue;
-      cap = strlen(dst) + strlen(suffix) + 1;
-      name = (char*)malloc(cap);
-      old_name = strdup(entry->key);
-      if (!old_name || !name)
+      cap = MAX(prefix, dst_len) + strlen(suffix) + 1;
+      key = cap <= sizeof(local) ? local : (char*)malloc(cap);
+      if (!key)
       {
-         free(name);
-         free(old_name);
          editor_clear_changes(&editor_previous, true);
          return false;
       }
-      snprintf(name, cap, "%s%s", dst, suffix);
-      if (!drop)
-         editor_set(name, entry->value);
-      if (!editor_change_failed)
-         editor_set(old_name, NULL);
-      free(name);
-      free(old_name);
-      if (editor_change_failed)
+      if (copy)
+      {
+         snprintf(key, cap, "%s%s", dst, suffix);
+         ok = editor_set(key, entry->value);
+      }
+      if (ok && remove)
+      {
+         strcpy(key, entry->key);
+         ok = editor_set(key, NULL);
+      }
+      if (key != local)
+         free(key);
+      if (!ok)
          return false;
    }
    return true;
+}
+
+static bool editor_move_descriptor(unsigned i, unsigned dest, bool drop)
+{
+   return editor_transfer_fields(i, editor_page, dest, !drop, true);
 }
 
 #ifdef HAVE_RPNG
@@ -2550,13 +2578,10 @@ bool overlay_editor_background(unsigned index)
 /* Compact the descriptors in original draw order. Move all properties,
  * including unknown keys supplied by newer authors. Each new destination
  * key is independent of the source entry that the unset will retire. */
-static bool editor_remove_descriptors(const bool *selected, unsigned n, unsigned first)
+static bool editor_compact_descriptors(const bool *selected, unsigned n, unsigned first)
 {
    unsigned i, removed = 0;
    char key[64], value[32];
-   if (editor_saving || first >= n)
-      return false;
-   editor_start_change();
    for (i = first; i < n; i++)
    {
       bool drop = selected ? selected[i] : i == first;
@@ -2568,6 +2593,82 @@ static bool editor_remove_descriptors(const bool *selected, unsigned n, unsigned
    snprintf(key, sizeof(key), "overlay%u_descs", editor_page);
    snprintf(value, sizeof(value), "%u", n - removed);
    return editor_set(key, value);
+}
+
+static bool editor_remove_descriptors(const bool *selected, unsigned n, unsigned first)
+{
+   if (editor_saving || first >= n)
+      return false;
+   editor_start_change();
+   return editor_compact_descriptors(selected, n, first);
+}
+
+bool overlay_editor_transfer(unsigned page, bool move, unsigned index,
+      const bool *selected, unsigned count, unsigned *added)
+{
+   unsigned source = editor_page, first, n, i, start = index;
+   char key[64], value[32];
+   if (!editor_doc || editor_saving || editor_gesture || page >= editor_pages ||
+         page == source || count != overlay_editor_count())
+      return false;
+   if (selected)
+      for (start = 0; start < count && !selected[start]; start++) {}
+   if (start >= count)
+      return false;
+   editor_page = page;
+   first = n = overlay_editor_count();
+   editor_page = source;
+   if (first >= 65535)
+      return false;
+   editor_start_change();
+   for (i = start; i < count; i++)
+   {
+      unsigned dims, parent, j, serial = 0;
+      char group[64] = {0};
+      float x, y, w, h;
+      bool grouped;
+      if (selected ? !selected[i] : i != index)
+         continue;
+      if (n >= 65535 || !overlay_editor_bounds(i, false, &x, &y, &w, &h))
+         goto fail;
+      dims = editor_control_dims(i);
+      grouped = selected && *editor_desc(i, "_group");
+      parent = grouped ? overlay_editor_group_parent(i) : i;
+      if (!editor_transfer_fields(i, page, n, true, false))
+         goto fail;
+      editor_page = page;
+      /* Reuse a fresh name for each source group without joining a
+       * pre-existing group on the destination page. */
+      if (grouped)
+      {
+         do
+         {
+            snprintf(group, sizeof(group), "transfer-%u-%u-%u", first, parent, serial++);
+            for (j = 0; j < first; j++)
+               if (!strcmp(group, editor_desc(j, "_group")))
+                  break;
+         } while (j < first);
+      }
+      if (!editor_finish_control(n++, dims, x, y, group, false))
+         goto fail;
+      editor_page = source;
+   }
+   snprintf(key, sizeof(key), "overlay%u_descs", page);
+   snprintf(value, sizeof(value), "%u", n);
+   if (!editor_set(key, value) ||
+         (move && !editor_compact_descriptors(selected, count, start)))
+      goto fail;
+   editor_page_alt.active = editor_page_alt.page_only = true;
+   editor_page_alt.page = source;
+   editor_page = page;
+   if (added)
+      *added = first;
+   return true;
+
+fail:
+   editor_page = source;
+   editor_clear_changes(&editor_previous, true);
+   return false;
 }
 
 bool overlay_editor_remove(unsigned index)

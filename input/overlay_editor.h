@@ -91,6 +91,9 @@ bool overlay_editor_paste(float x, float y, unsigned *new_index);
 bool overlay_editor_add_led_at(float x, float y, unsigned *new_index);
 bool overlay_editor_add_at(float x, float y, unsigned *new_index);
 bool overlay_editor_add(unsigned *new_index);
+/* A NULL mask transfers only index. On success select the appended range. */
+bool overlay_editor_transfer(unsigned page, bool move, unsigned index,
+      const bool *selected, unsigned count, unsigned *added);
 bool overlay_editor_remove_selection(const bool *selected, unsigned count);
 bool overlay_editor_remove(unsigned index);
 #ifdef HAVE_RPNG

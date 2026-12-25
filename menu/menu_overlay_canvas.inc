@@ -71,7 +71,8 @@ static void overlay_canvas_preview_release(struct canvas_preview *p)
 #define CANVAS_PAGE_ROWS 5
 struct canvas_context
 {
-   bool pages, new_page, confirm_page, linking, can_link, linked;
+   bool pages, new_page, confirm_page, can_link, linked, transfer;
+   enum msg_hash_enums picker;
    unsigned destination;
    unsigned page_first, page_count, page_current;
    float x, y;
@@ -873,7 +874,7 @@ static unsigned overlay_canvas_page_rows(const struct canvas_context *ctx)
 static unsigned overlay_canvas_page_at(const struct canvas_context *ctx, unsigned row)
 {
    unsigned page = ctx->page_first + row;
-   return page + (ctx->linking && page >= ctx->page_current);
+   return page + (ctx->picker != MSG_UNKNOWN && page >= ctx->page_current);
 }
 
 static void overlay_canvas_pages(struct canvas_context *ctx, unsigned first)
@@ -881,17 +882,19 @@ static void overlay_canvas_pages(struct canvas_context *ctx, unsigned first)
    unsigned i;
    ctx->pages = true;
    ctx->page_current = overlay_editor_page_index();
-   ctx->page_count = overlay_editor_page_count() - ctx->linking;
+   ctx->page_count = overlay_editor_page_count() - (ctx->picker != MSG_UNKNOWN);
    ctx->page_first = first;
    ctx->focus = 0;
    for (i = 0; i < overlay_canvas_page_rows(ctx); i++)
    {
       unsigned page = overlay_canvas_page_at(ctx, i);
-      bool active = page == (ctx->linking ? ctx->destination : ctx->page_current);
+      bool active = ctx->picker == MSG_OVERLAY_EDIT_LINK_TO ? page == ctx->destination
+            : ctx->picker == MSG_UNKNOWN && page == ctx->page_current;
       const char *name = overlay_editor_page_label(page);
       snprintf(overlay_canvas.page_names[i], sizeof(overlay_canvas.page_names[i]),
             "%s%s%s%u  %s", active ? "> " : "",
-            ctx->linking ? msg_hash_to_str(MSG_OVERLAY_EDIT_LINK_TO) : "", ctx->linking ? " " : "", page + 1,
+            ctx->picker != MSG_UNKNOWN ? msg_hash_to_str(ctx->picker) : "",
+            ctx->picker != MSG_UNKNOWN ? " " : "", page + 1,
             *name ? name : msg_hash_to_str(MSG_OVERLAY_EDIT_PAGE));
       if (active)
          ctx->focus = i;
@@ -911,8 +914,9 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    rows++;
 #endif
    if (ctx->pages)
-      rows = ctx->new_page ? 3 : overlay_canvas_page_rows(ctx) + 1 + (ctx->page_count > CANVAS_PAGE_ROWS)
-            + (ctx->linking ? 0 : 3 + (ctx->page_count > 1) + ctx->can_link + 2 * ctx->linked);
+      rows = ctx->new_page || ctx->transfer ? 3 : overlay_canvas_page_rows(ctx) + 1 + (ctx->page_count > CANVAS_PAGE_ROWS)
+            + (ctx->picker != MSG_UNKNOWN ? 0 : 3 + (ctx->page_count > 1) * (1 + ctx->target)
+                  + ctx->can_link + 2 * ctx->linked);
    /* Keep finger-sized rows on small screens without scaling the
     * whitespace to a fixed fraction of a desktop or TV display. */
    panel->row = MAX(44, sheet ? w / 9 : MIN(w, h) / 20);
@@ -961,13 +965,16 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
    if (ctx->pages)
    {
       unsigned entries = overlay_canvas_page_rows(ctx);
+      if (ctx->transfer)
+         return !focus ? MSG_OVERLAY_EDIT_COPY_PAGE : focus == 1
+               ? MSG_OVERLAY_EDIT_MOVE_PAGE : MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
       if (ctx->new_page)
          return !focus ? MSG_OVERLAY_EDIT_NEW_LANDSCAPE : focus == 1
                ? MSG_OVERLAY_EDIT_NEW_PORTRAIT : MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
       if (ctx->confirm_page)
          return focus ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL : MSG_OVERLAY_EDIT_CONFIRM_PAGE;
       if (focus < entries)
-         return ctx->linking ? MSG_OVERLAY_EDIT_LINK_TO : MSG_OVERLAY_EDIT_PAGE;
+         return ctx->picker != MSG_UNKNOWN ? ctx->picker : MSG_OVERLAY_EDIT_PAGE;
       focus -= entries;
       if (ctx->page_count > CANVAS_PAGE_ROWS)
       {
@@ -975,8 +982,10 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
             return MSG_OVERLAY_EDIT_MORE_PAGES;
          focus--;
       }
-      if (ctx->linking)
+      if (ctx->picker != MSG_UNKNOWN)
          return MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
+      if (ctx->target && ctx->page_count > 1 && !focus--)
+         return MSG_OVERLAY_EDIT_TRANSFER;
       if (ctx->can_link && !focus--)
          return MSG_OVERLAY_EDIT_LINK_PAGE;
       if (ctx->linked)
@@ -1083,6 +1092,20 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
          return MSG_UNKNOWN;
       }
 #endif
+      if (!dismiss && choice == MSG_OVERLAY_EDIT_TRANSFER)
+      {
+         ctx->transfer = true;
+         ctx->focus = 0;
+         return MSG_UNKNOWN;
+      }
+      if (!dismiss && (choice == MSG_OVERLAY_EDIT_COPY_PAGE || choice == MSG_OVERLAY_EDIT_MOVE_PAGE))
+      {
+         ctx->transfer = false;
+         ctx->picker = choice == MSG_OVERLAY_EDIT_COPY_PAGE
+               ? MSG_OVERLAY_EDIT_COPY_TO : MSG_OVERLAY_EDIT_MOVE_TO;
+         overlay_canvas_pages(ctx, 0);
+         return MSG_UNKNOWN;
+      }
       if (!dismiss && choice == MSG_OVERLAY_EDIT_NEW_PAGE)
       {
          ctx->new_page = true;
@@ -1092,7 +1115,7 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
       if (!dismiss && choice == MSG_OVERLAY_EDIT_LINK_PAGE)
       {
          unsigned row = ctx->linked ? ctx->destination - (ctx->destination > ctx->page_current) : 0;
-         ctx->linking = true;
+         ctx->picker = MSG_OVERLAY_EDIT_LINK_TO;
          overlay_canvas_pages(ctx, row / CANVAS_PAGE_ROWS * CANVAS_PAGE_ROWS);
          return MSG_UNKNOWN;
       }
@@ -1352,6 +1375,21 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          return;
       }
 #endif
+      if (choice == MSG_OVERLAY_EDIT_COPY_TO || choice == MSG_OVERLAY_EDIT_MOVE_TO)
+      {
+         struct canvas_bank *bank = overlay_canvas.bank;
+         if (overlay_editor_transfer(overlay_canvas_page_at(ctx, ctx->focus),
+                  choice == MSG_OVERLAY_EDIT_MOVE_TO, i,
+                  bank->marked_count > 1 ? bank->marked : NULL, n, &added))
+            overlay_canvas_inserted(menu_st, added, false);
+         else
+         {
+            const char *msg = msg_hash_to_str(MSG_OVERLAY_EDIT_ERROR);
+            runloop_msg_queue_push(msg, strlen(msg), 1, 150, true, NULL,
+                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         }
+         return;
+      }
       if (choice == MSG_OVERLAY_EDIT_RENAME_PAGE)
       {
          menu_input_ctx_line_t line = {0};
@@ -1478,7 +1516,8 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas.last_pos = hw->pos;
       ctx->at_pointer = right && menu_st->input_state.pointer.type == MENU_POINTER_MOUSE;
       ctx->anchor = hw->pos;
-      ctx->pages = ctx->new_page = ctx->confirm_page = ctx->linking = false;
+      ctx->pages = ctx->new_page = ctx->confirm_page = ctx->transfer = false;
+      ctx->picker = MSG_UNKNOWN;
       ctx->confirm_discard = false;
 #ifdef HAVE_RQR
       ctx->qr_options = false;
@@ -1982,7 +2021,8 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          char prompt[128];
          int size = MIN(panel.row / 2, panel.w / 9);
          const char *text = msg_hash_to_str(choice);
-         if (choice == MSG_OVERLAY_EDIT_PAGE || choice == MSG_OVERLAY_EDIT_LINK_TO)
+         if (choice == MSG_OVERLAY_EDIT_PAGE || choice == MSG_OVERLAY_EDIT_LINK_TO
+               || choice == MSG_OVERLAY_EDIT_COPY_TO || choice == MSG_OVERLAY_EDIT_MOVE_TO)
             text = frame->page_names[i];
          else if (choice == MSG_OVERLAY_EDIT_CONFIRM_PAGE || choice == MSG_OVERLAY_EDIT_REMOVE_PAGE
                || choice == MSG_OVERLAY_EDIT_DUPLICATE_PAGE || choice == MSG_OVERLAY_EDIT_FOLLOW_PAGE)

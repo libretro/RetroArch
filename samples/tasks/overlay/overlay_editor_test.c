@@ -102,7 +102,7 @@ bool overlay_editor_test(const char *dir)
 {
    struct input_overlay pack;
    float x, y, w, h, dx, dy, dw, dh;
-   unsigned n, added, ticks, indicator, traced, layered, palette[3], blended;
+   unsigned n, added, transferred, ticks, indicator, traced, layered, palette[3], blended;
    enum overlay_qr_error qr_error;
    char saved[PATH_MAX_LENGTH], value[64];
    config_file_t *saved_doc;
@@ -125,6 +125,34 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_select_page(0) && overlay_editor_link_page(14, 12));
    REQUIRE(overlay_editor_select_page(12) && overlay_editor_page_linked());
    REQUIRE(overlay_editor_page_target(0) == 0);
+   REQUIRE(!overlay_editor_transfer(12, true, 0, NULL, 1, &added));
+   REQUIRE(!overlay_editor_transfer(14, true, 0, NULL, 1, &added));
+   REQUIRE(overlay_editor_transfer(13, true, 0, NULL, 1, &added) && !added);
+   REQUIRE(overlay_editor_page_index() == 13 && overlay_editor_page_target(0) == 0);
+   REQUIRE(overlay_editor_select_page(12) && !overlay_editor_count());
+   REQUIRE(overlay_editor_select_page(13) && overlay_editor_undo());
+   REQUIRE(overlay_editor_page_index() == 12 && overlay_editor_page_target(0) == 0);
+   REQUIRE(overlay_editor_redo() && overlay_editor_page_index() == 13);
+   REQUIRE(overlay_editor_select_page(0) && overlay_editor_copy(14));
+   {
+      bool mask[40] = {false};
+      mask[0] = mask[1] = mask[14] = true;
+      REQUIRE(overlay_editor_bounds(1, true, &x, &y, &w, &h));
+      REQUIRE(overlay_editor_transfer(12, false, 0, mask, 40, &added) && added == 0);
+      REQUIRE(overlay_editor_count() == 3 && overlay_editor_group_parent(1) == 0);
+      REQUIRE(overlay_editor_bounds(1, true, &dx, &dy, &dw, &dh));
+      REQUIRE(fabs(x-dx) < 0.00001 && fabs(y-dy) < 0.00001 && w == dw && h == dh);
+      REQUIRE(overlay_editor_select_page(0) && overlay_editor_count() == 40);
+      REQUIRE(overlay_editor_transfer(12, true, 0, mask, 40, &added) && added == 3);
+      REQUIRE(overlay_editor_group_parent(4) == 3 && overlay_editor_page_target(5) == 12);
+      REQUIRE(overlay_editor_select_page(0) && overlay_editor_count() == 37);
+      REQUIRE(overlay_editor_select_page(12) && overlay_editor_undo());
+      REQUIRE(overlay_editor_page_index() == 0 && overlay_editor_count() == 40);
+      REQUIRE(overlay_editor_page_target(14) == 12);
+      REQUIRE(overlay_editor_redo() && overlay_editor_count() == 6);
+      REQUIRE(overlay_editor_paste(0.5f, 0.5f, &added) && added == 6);
+      REQUIRE(overlay_editor_count() == 7 && overlay_editor_page_target(6) == 12);
+   }
    REQUIRE(overlay_editor_discard() && overlay_editor_page_index() == 0);
    REQUIRE(overlay_editor_duplicate_page() && overlay_editor_page_index() == 12);
    REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-digital-copy-1"));
@@ -730,6 +758,7 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_select_page(0));
    REQUIRE(overlay_editor_duplicate_page() && overlay_editor_page_count() == 14);
    REQUIRE(!strcmp(overlay_editor_art(n), "@shape/circle/ff4040e6/ff4040e6/0"));
+   REQUIRE(overlay_editor_transfer(1, false, n, NULL, overlay_editor_count(), &transferred));
    REQUIRE(overlay_editor_new_page(false) && !overlay_editor_count());
    REQUIRE(overlay_editor_aspect() > 1.0f);
    overlay_editor_page(1);
@@ -746,6 +775,10 @@ bool overlay_editor_test(const char *dir)
       task_queue_check();
    REQUIRE(overlay_editor_open() && !strcmp(overlay_editor_source(), saved));
    REQUIRE(overlay_editor_page_target(15) == 12);
+   REQUIRE(overlay_editor_select_page(1) && overlay_editor_count() == transferred + 1);
+   REQUIRE(!strcmp(overlay_editor_art(transferred), "@shape/circle/ff4040e6/ff4040e6/0"));
+   REQUIRE(!strcmp(overlay_editor_value(transferred, OVERLAY_EDIT_LED, value, sizeof(value)), "32"));
+   REQUIRE(overlay_editor_select_page(0));
    overlay_editor_page(-1);
    REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-page-1"));
    REQUIRE(!overlay_editor_count() && overlay_editor_remove_page());

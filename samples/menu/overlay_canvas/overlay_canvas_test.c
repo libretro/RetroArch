@@ -527,6 +527,18 @@ bool overlay_editor_select_page(unsigned page)
    test_page = page;
    return true;
 }
+static bool transferred;
+bool overlay_editor_transfer(unsigned page, bool move, unsigned index,
+      const bool *selected, unsigned count, unsigned *added)
+{
+   assert(count == control_count && page != test_page && page < test_pages);
+   assert(index < count && (!move || (selected && selected[0] && selected[1])));
+   test_page = page;
+   *added = 1;
+   control_count = move ? 3 : 2;
+   transferred = move;
+   return true;
+}
 static bool new_portrait;
 bool overlay_editor_new_page(bool portrait)
 {
@@ -914,7 +926,7 @@ static void check_pages(unsigned dims)
       choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
    }
    choose_context_item(dims, MSG_OVERLAY_EDIT_LINK_PAGE);
-   assert(ctx->linking && ctx->page_count == 11);
+   assert(ctx->picker == MSG_OVERLAY_EDIT_LINK_TO && ctx->page_count == 11);
    choose_context_item(dims, MSG_OVERLAY_EDIT_MORE_PAGES);
    point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
@@ -962,6 +974,24 @@ static void check_pages(unsigned dims)
    choose_context_item(dims, MSG_OVERLAY_EDIT_ADD);
    assert(control_count == 1 && selected == 0);
    marquee_fixture = false;
+   for (i = 0; i < 2; i++)
+   {
+      if (i)
+      {
+         overlay_canvas.bank->marked[0] = overlay_canvas.bank->marked[1] = true;
+         overlay_canvas.bank->marked_count = 2;
+      }
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_TRANSFER);
+      choose_context_item(dims, i ? MSG_OVERLAY_EDIT_MOVE_PAGE : MSG_OVERLAY_EDIT_COPY_PAGE);
+      assert(ctx->page_count == 12);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_MORE_PAGES);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(transferred == !!i && selected == 1 && test_page == 5 + i);
+      assert(overlay_canvas.bank->marked_count == (i ? 2 : 0));
+   }
    point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
    overlay_canvas_free();
 }
