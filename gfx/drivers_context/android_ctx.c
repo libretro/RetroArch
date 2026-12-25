@@ -250,6 +250,7 @@ static void *android_gfx_ctx_init(void *video_driver)
 
 #ifdef HAVE_EGL
    RARCH_LOG("[Android] EGL: GLES version = %d.\n", g_es3 ? 3 : 2);
+   and->egl.keeps_display = true; /* EGL's own default */
 
    if (!egl_init_context(&and->egl, EGL_NONE, EGL_DEFAULT_DISPLAY,
             &major, &minor, &n, attribs, NULL))

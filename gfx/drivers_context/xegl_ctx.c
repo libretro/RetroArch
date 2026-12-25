@@ -308,6 +308,9 @@ static void *gfx_ctx_xegl_init(void *video_driver)
 
    if (!(xegl = (xegl_ctx_data_t*)calloc(1, sizeof(xegl_ctx_data_t))))
       return NULL;
+#ifdef HAVE_EGL
+   xegl->egl.keeps_display = true; /* x11_connect's */
+#endif
 
    switch (xegl_api)
    {

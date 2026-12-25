@@ -34,6 +34,7 @@
 #endif
 
 #include "egl_common.h"
+#include "../video_driver.h"
 #include "../../verbosity.h"
 #include "../../frontend/frontend_driver.h"
 
@@ -281,6 +282,9 @@ gfx_ctx_proc_t egl_get_proc_address(const char *symbol)
     * find it. */
    if (g_egl_gl_dll_version)
    {
+      /* The library of contexts that were kept was left open for the core */
+      if (g_egl_gl_dll)
+         dylib_close(g_egl_gl_dll);
       if (g_egl_gl_dll_version == EGL_OPENGL_ES3_BIT_KHR)
          g_egl_gl_dll = dylib_load("libGLESv3.so");
       else if (g_egl_gl_dll_version == EGL_OPENGL_ES2_BIT)
@@ -333,8 +337,88 @@ void egl_destroy_gl_dll(void)
 #endif
 }
 
+/* The contexts of a video that went while the core wanted its own kept
+ * (VIDEO_FLAG_CACHE_CONTEXT), for the next one, and what they were made
+ * for. Their display is not terminated, which would destroy them. */
+static struct
+{
+   EGLDisplay dpy;
+   EGLContext ctx;
+   EGLContext hw_ctx;
+   EGLint config_id;
+   EGLint ctx_attribs[32];
+} egl_kept;
+
+static EGLint egl_config_id(egl_ctx_data_t *egl)
+{
+   EGLint id = 0;
+   _egl_get_config_attrib(egl->dpy, egl->config, EGL_CONFIG_ID, &id);
+   return id;
+}
+
+static bool egl_keep_contexts(egl_ctx_data_t *egl)
+{
+   if (     !egl->keeps_display
+         || !egl->ctx_attribs_ok
+         || egl->ctx == EGL_NO_CONTEXT
+         || !((uint32_t)retro_atomic_load_relaxed_int(
+               &video_state_get_ptr()->flags) & VIDEO_FLAG_CACHE_CONTEXT))
+      return false;
+   egl_kept.dpy       = egl->dpy;
+   egl_kept.ctx       = egl->ctx;
+   egl_kept.hw_ctx    = egl->hw_ctx;
+   egl_kept.config_id = egl_config_id(egl);
+   memcpy(egl_kept.ctx_attribs, egl->ctx_attribs,
+         sizeof(egl_kept.ctx_attribs));
+   return true;
+}
+
+static bool egl_same_attribs(const EGLint *a, const EGLint *b)
+{
+   for (; *a == *b; a += 2, b += 2)
+   {
+      if (*a == EGL_NONE)
+         return true;
+      if (a[1] != b[1])
+         return false;
+   }
+   return false;
+}
+
+/* Hands them on, or lets go of them */
+static bool egl_take_contexts(egl_ctx_data_t *egl)
+{
+   bool same;
+   if (egl_kept.ctx == EGL_NO_CONTEXT)
+      return false;
+   same =   egl_kept.dpy == egl->dpy
+         && egl->ctx_attribs_ok
+         && egl_kept.config_id == egl_config_id(egl)
+         && egl_same_attribs(egl_kept.ctx_attribs, egl->ctx_attribs)
+         && (egl_kept.hw_ctx != EGL_NO_CONTEXT) == egl->use_hw_ctx;
+   if (same)
+   {
+      egl->ctx      = egl_kept.ctx;
+      egl->hw_ctx   = egl_kept.hw_ctx;
+      egl->ctx_kept = true;
+   }
+   else
+   {
+      if (egl_kept.hw_ctx != EGL_NO_CONTEXT)
+         _egl_destroy_context(egl_kept.dpy, egl_kept.hw_ctx);
+      _egl_destroy_context(egl_kept.dpy, egl_kept.ctx);
+      if (egl_kept.dpy != egl->dpy)
+         egl_terminate(egl_kept.dpy);
+   }
+   egl_kept.ctx    = EGL_NO_CONTEXT;
+   egl_kept.hw_ctx = EGL_NO_CONTEXT;
+   egl_kept.dpy    = EGL_NO_DISPLAY;
+   return same;
+}
+
 void egl_destroy(egl_ctx_data_t *egl)
 {
+   bool keep = false;
    if (egl->dpy)
    {
 #if defined HAVE_OPENGL
@@ -349,21 +433,36 @@ void egl_destroy(egl_ctx_data_t *egl)
 
       _egl_make_current(egl->dpy,
             EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-      if (egl->ctx != EGL_NO_CONTEXT)
-         _egl_destroy_context(egl->dpy, egl->ctx);
+      if (!(keep = egl_keep_contexts(egl)))
+      {
+         if (egl->ctx != EGL_NO_CONTEXT)
+            _egl_destroy_context(egl->dpy, egl->ctx);
 
-      if (egl->hw_ctx != EGL_NO_CONTEXT)
-         _egl_destroy_context(egl->dpy, egl->hw_ctx);
+         if (egl->hw_ctx != EGL_NO_CONTEXT)
+            _egl_destroy_context(egl->dpy, egl->hw_ctx);
+      }
 
       if (egl->hw_surf != EGL_NO_SURFACE)
          _egl_destroy_surface(egl->dpy, egl->hw_surf);
 
       if (egl->surf != EGL_NO_SURFACE)
          _egl_destroy_surface(egl->dpy, egl->surf);
-      egl_terminate(egl->dpy);
+      if (!keep)
+      {
+         /* It takes any that were kept on it along */
+         if (egl_kept.dpy == egl->dpy)
+         {
+            egl_kept.ctx    = EGL_NO_CONTEXT;
+            egl_kept.hw_ctx = EGL_NO_CONTEXT;
+            egl_kept.dpy    = EGL_NO_DISPLAY;
+         }
+         egl_terminate(egl->dpy);
+      }
    }
 
-   egl_destroy_gl_dll();
+   /* The core has functions of it */
+   if (!keep)
+      egl_destroy_gl_dll();
 
    /* Be as careful as possible in deinit.
     * If we screw up, any TTY will not restore.
@@ -375,6 +474,7 @@ void egl_destroy(egl_ctx_data_t *egl)
    egl->surf     = EGL_NO_SURFACE;
    egl->dpy      = EGL_NO_DISPLAY;
    egl->config   = 0;
+   egl->ctx_kept = false;
    g_egl_inited  = false;
 
    frontend_driver_destroy_signal_handler_state();
@@ -930,7 +1030,7 @@ static void egl_keep_context_attribs(egl_ctx_data_t *egl,
    egl->ctx_attribs_ok = true;
 }
 
-bool egl_create_context(egl_ctx_data_t *egl, const EGLint *egl_attribs)
+static bool egl_new_contexts(egl_ctx_data_t *egl, const EGLint *egl_attribs)
 {
    EGLContext ctx = _egl_create_context(egl->dpy, egl->config, EGL_NO_CONTEXT,
          egl_attribs);
@@ -938,7 +1038,6 @@ bool egl_create_context(egl_ctx_data_t *egl, const EGLint *egl_attribs)
    if (ctx == EGL_NO_CONTEXT)
       return false;
 
-   egl_keep_context_attribs(egl, egl_attribs);
    egl->ctx     = ctx;
    egl->hw_ctx  = NULL;
    egl->hw_surf = EGL_NO_SURFACE;
@@ -956,6 +1055,14 @@ bool egl_create_context(egl_ctx_data_t *egl, const EGLint *egl_attribs)
    }
 
    return true;
+}
+
+bool egl_create_context(egl_ctx_data_t *egl, const EGLint *egl_attribs)
+{
+   egl_keep_context_attribs(egl, egl_attribs);
+   if (egl_take_contexts(egl))
+      return true;
+   return egl_new_contexts(egl, egl_attribs);
 }
 
 #ifndef EGL_PRESENT_OPAQUE_EXT
@@ -990,6 +1097,7 @@ static void egl_window_attribs(egl_ctx_data_t *egl, EGLint *window_attribs)
 
 bool egl_create_surface(egl_ctx_data_t *egl, void *native_window)
 {
+   bool ok;
    EGLint window_attribs[5];
 
    if (!egl_destroy_surface(egl))
@@ -1003,7 +1111,27 @@ bool egl_create_surface(egl_ctx_data_t *egl, void *native_window)
       return false;
 
    /* Connect the context to the surface. */
-   if (!_egl_make_current(egl->dpy, egl->surf, egl->surf, egl->ctx))
+   ok = _egl_make_current(egl->dpy, egl->surf, egl->surf, egl->ctx);
+   if (egl->ctx_kept)
+   {
+      egl->ctx_kept = false;
+      if (ok)
+      {
+         video_driver_cache_context_ack_set();
+         RARCH_LOG("[EGL] Using cached GL context.\n");
+      }
+      else
+      {
+         /* The GPU lost it in between; the core is told, unacknowledged */
+         if (egl->hw_ctx != EGL_NO_CONTEXT)
+            _egl_destroy_context(egl->dpy, egl->hw_ctx);
+         _egl_destroy_context(egl->dpy, egl->ctx);
+         egl->ctx = EGL_NO_CONTEXT;
+         ok = egl_new_contexts(egl, egl->ctx_attribs)
+            && _egl_make_current(egl->dpy, egl->surf, egl->surf, egl->ctx);
+      }
+   }
+   if (!ok)
    {
       _egl_destroy_surface(egl->dpy, egl->surf);
       egl->surf = EGL_NO_SURFACE;

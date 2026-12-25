@@ -72,8 +72,15 @@ typedef struct
    EGLint ctx_attribs[32];
    bool ctx_attribs_ok;
 
+   /* Set by a context driver, before the display is opened, whose native
+    * display is still there after it is freed: the contexts of a core that
+    * wants its own kept can then outlive the video (egl_destroy). */
+   bool keeps_display;
+
    /* egl "private" */
    bool use_hw_ctx;
+   /* ctx is the last video's, and not known to be good yet */
+   bool ctx_kept;
 } egl_ctx_data_t;
 
 extern bool g_egl_inited;
