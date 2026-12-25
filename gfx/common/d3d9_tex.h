@@ -57,6 +57,11 @@ static INLINE void d3d9_tex_unlock(LPDIRECT3DTEXTURE9 tex, UINT level,
    (void)wrote;
    IDirect3DTexture9_UnlockRect(tex, level);
 }
+
+static INLINE void d3d9_tex_release(LPDIRECT3DTEXTURE9 tex)
+{
+   IDirect3DTexture9_Release(tex);
+}
 #else
 /* What an SDK older than Vista leaves out: the device's Ex interface,
  * asked for by its IID, and the mode CreateDeviceEx takes for a full
@@ -212,6 +217,17 @@ static INLINE LPDIRECT3DTEXTURE9 d3d9_tex_twin(LPDIRECT3DTEXTURE9 tex)
       return NULL;
    twin->lpVtbl->Release(twin);
    return (LPDIRECT3DTEXTURE9)twin;
+}
+
+/* Lets go of a texture of d3d9_tex_create. With its last holder the twin
+ * goes first: a texture still bound outlives its release, and would keep
+ * a twin that holds the device. */
+static INLINE void d3d9_tex_release(LPDIRECT3DTEXTURE9 tex)
+{
+   IDirect3DTexture9_AddRef(tex);
+   if (IDirect3DTexture9_Release(tex) == 1)
+      IDirect3DTexture9_FreePrivateData(tex, &d3d9_tex_twin_guid);
+   IDirect3DTexture9_Release(tex);
 }
 
 /* As IDirect3DTexture9_LockRect, on the twin where there is one, which

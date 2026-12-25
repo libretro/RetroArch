@@ -385,7 +385,7 @@ static INLINE void d3d9_sw_fb_release(d3d9_sw_fb_t *fb, LPDIRECT3DTEXTURE9 tex)
          fb->frame_tex = NULL;
       }
    }
-   IDirect3DTexture9_Release(tex);
+   d3d9_tex_release(tex);
 }
 
 static INLINE void d3d9_sw_fb_collect(d3d9_sw_fb_t *fb)
@@ -402,7 +402,7 @@ static INLINE void d3d9_sw_fb_collect(d3d9_sw_fb_t *fb)
          fb->frame     = NULL;
          fb->frame_tex = NULL;
       }
-      IDirect3DTexture9_Release(fb->parked[i]);
+      d3d9_tex_release(fb->parked[i]);
       fb->parked[i] = NULL;
    }
 }

@@ -612,8 +612,10 @@ static void lifetime_run(HWND w, bool ex)
 }
 
 /* A driver that goes with a texture still bound takes its device with
- * it: the texture let go, nothing the device holds may hold it back. */
-static void unbind_run(HWND w, bool ex)
+ * it: the texture let go, nothing the device holds may hold it back;
+ * nor once a draw read it, whose state the runtime may keep until the
+ * next. */
+static void unbind_run(HWND w, bool ex, bool drawn)
 {
    d3d9_video_t *d3d       = (d3d9_video_t*)calloc(1, sizeof(*d3d));
    LPDIRECT3DTEXTURE9 tex  = NULL;
@@ -626,15 +628,31 @@ static void unbind_run(HWND w, bool ex)
       {
          IDirect3DDevice9_SetTexture(d3d->dev, 0,
                (IDirect3DBaseTexture9*)tex);
-         IDirect3DTexture9_Release(tex);
+         if (drawn)
+         {
+            static const float tri[3][6] = {
+               { 0, 0, 0, 1, 0, 0 }, { 9, 0, 0, 1, 1, 0 }, { 0, 9, 0, 1, 0, 1 }
+            };
+            IDirect3DDevice9_SetFVF(d3d->dev, D3DFVF_XYZRHW | D3DFVF_TEX1);
+            IDirect3DDevice9_BeginScene(d3d->dev);
+            IDirect3DDevice9_DrawPrimitiveUP(d3d->dev, D3DPT_TRIANGLELIST,
+                  1, tri, sizeof(tri[0]));
+            IDirect3DDevice9_EndScene(d3d->dev);
+         }
+         /* Two holders, as of a preset's image: the twin stays for one */
+         IDirect3DTexture9_AddRef(tex);
+         d3d9_tex_release(tex);
+         CHECK(!!d3d9_tex_twin(tex) == ex, "a shared texture keeps its twin");
+         d3d9_tex_release(tex);
       }
       d3d9_hlsl_deinitialize(d3d);
       left = IDirect3DDevice9_Release(d3d->dev);
    }
    if (!tex || left)
       fails++;
-   printf("[%s] D3D9%s: a bound texture does not keep the device (%lu left)\n",
-         (!tex || left) ? "FAIL" : "pass", ex ? "Ex" : "", (unsigned long)left);
+   printf("[%s] D3D9%s: a bound texture%s does not keep the device (%lu left)\n",
+         (!tex || left) ? "FAIL" : "pass", ex ? "Ex" : "",
+         drawn ? " drawn with" : "", (unsigned long)left);
    free(d3d);
 }
 
@@ -1108,8 +1126,10 @@ int main(void)
    present_run(w);
    layout_run();
    recursive_run();
-   unbind_run(w, false);
-   unbind_run(w, true);
+   unbind_run(w, false, false);
+   unbind_run(w, true, false);
+   unbind_run(w, false, true);
+   unbind_run(w, true, true);
    dead_run(w);
    lifetime_run(w, false);
    lifetime_run(w, true);

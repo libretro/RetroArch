@@ -662,7 +662,7 @@ static uintptr_t d3d9_cg_video_texture_unload_wrap_d3d(void *data)
    if (id)
    {
       LPDIRECT3DTEXTURE9 texid = (LPDIRECT3DTEXTURE9)id;
-      IDirect3DTexture9_Release(texid);
+      d3d9_tex_release(texid);
    }
    return 0;
 }
@@ -756,7 +756,7 @@ static void d3d9_cg_unload_texture(void *data,
 #endif
 
    texid = (LPDIRECT3DTEXTURE9)id;
-   IDirect3DTexture9_Release(texid);
+   d3d9_tex_release(texid);
 }
 
 static void gfx_display_d3d9_cg_bind_texture(gfx_display_ctx_draw_t *draw,
@@ -1456,7 +1456,7 @@ static void d3d9_cg_font_free(void *data, bool is_threaded)
       font->font_driver->free(font->font_data);
 
    if (font->texture)
-      IDirect3DTexture9_Release(font->texture);
+      d3d9_tex_release(font->texture);
 
    free(font->scratch_verts);
    free(font);
@@ -1694,7 +1694,7 @@ static void d3d9_cg_font_render_msg(
       {
          respecified      = true;
          if (font->texture)
-            IDirect3DTexture9_Release(font->texture);
+            d3d9_tex_release(font->texture);
 
          font->tex_dims   = VIDEO_SCALE_PACK(font->atlas->width,
                font->atlas->height);
@@ -2618,7 +2618,7 @@ void d3d9_cg_renderchain_free(void *data)
    for (i = 0; i < (int)chain->chain.lut_count; i++)
    {
       if (chain->chain.luts[i].tex)
-         IDirect3DTexture9_Release(chain->chain.luts[i].tex);
+         d3d9_tex_release(chain->chain.luts[i].tex);
    }
 
    cgD3D9UnloadAllPrograms();
@@ -3531,7 +3531,7 @@ static void d3d9_cg_deinitialize(d3d9_video_t *d3d)
 
    if (d3d9_cg_white_texture)
    {
-      IDirect3DTexture9_Release(d3d9_cg_white_texture);
+      d3d9_tex_release(d3d9_cg_white_texture);
       d3d9_cg_white_texture = NULL;
    }
 }
@@ -4280,7 +4280,7 @@ static void d3d9_cg_free_overlays(d3d9_video_t *d3d)
    {
       if (     (LPDIRECT3DTEXTURE9)d3d->overlays[i].tex
             && !d3d->overlays_borrowed)
-         IDirect3DTexture9_Release((LPDIRECT3DTEXTURE9)d3d->overlays[i].tex);
+         d3d9_tex_release((LPDIRECT3DTEXTURE9)d3d->overlays[i].tex);
       d3d9_vertex_buffer_free(d3d->overlays[i].vert_buf, NULL);
    }
    free(d3d->overlays);
@@ -4484,7 +4484,7 @@ static void d3d9_cg_free_overlay(overlay_t *overlay)
       return;
    if (overlay->tex)
    {
-      IDirect3DTexture9_Release((LPDIRECT3DTEXTURE9)overlay->tex);
+      d3d9_tex_release((LPDIRECT3DTEXTURE9)overlay->tex);
       overlay->tex = NULL;
    }
 }
@@ -5108,7 +5108,7 @@ static void d3d9_cg_set_menu_texture_frame(void *data,
             || (d3d->menu_tex_rgb32 != rgb32))
    {
       if (d3d->menu->tex)
-         IDirect3DTexture9_Release((LPDIRECT3DTEXTURE9)d3d->menu->tex);
+         d3d9_tex_release((LPDIRECT3DTEXTURE9)d3d->menu->tex);
 
       d3d->menu->tex = NULL;
       {
