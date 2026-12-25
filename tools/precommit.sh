@@ -61,6 +61,10 @@ if has "$src|\.inc$|^Makefile\.griffin$|^tools/msvc2005_types_check\.py$"; then
    fi
 fi
 
+if has '^(gfx/(common|drivers)/.*\.(h|hlsl|inc|dxbc|dxil|cso|json)$|gfx/drivers_shader/video_hdr\.inc|tools/d3d_shader_)'; then
+   run "D3D shaders compiled of these sources" $PY tools/d3d_shader_embed.py --check --output gfx/common/d3d_builtin_data.h
+fi
+
 if has '^(gfx|libretro-common/vulkan)/'; then
    run "context presentable" tools/check.sh tools/ctx_presentable_check.c
    run "Vulkan idle waits" tools/check.sh tools/vulkan_idle_wait_check.c

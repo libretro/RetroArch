@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+import subprocess
 from pyrowave_shaders import array, write_changed
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -38,7 +39,7 @@ def records():
         manifest=json.loads((directory/'manifest.json').read_text())
         for name,digest in manifest['inputs'].items():
             data=(ROOT/name).read_bytes().replace(b'\r\n',b'\n')
-            if hashlib.sha256(data).hexdigest()!=digest: raise ValueError('Stale D3D shaders: '+name)
+            if hashlib.sha256(data).hexdigest()!=digest: raise ValueError('Stale D3D shaders: '+name+' (--refresh, if no program of it changed)')
         for item in manifest['shaders']:
             data=(directory/item['file']).read_bytes()
             if len(data)!=item['bytes'] or hashlib.sha256(data).hexdigest()!=item['sha256']:
@@ -47,6 +48,30 @@ def records():
             verify_profile(data, item['profile'])
             result.append((model,item,data))
     return result
+
+def refresh(sources):
+    """Takes the inputs as they are now, when every program compiled is
+    still made of the very source it was: a comment changed, say."""
+    texts=[]
+    for model in range(2,7):
+        directory=ROOT/('gfx/drivers/d3d_sm%d_shaders'%model)
+        path=directory/'manifest.json'
+        text=path.read_text()
+        manifest=json.loads(text)
+        for item in manifest['shaders']:
+            if item['raster_fallback']:
+                continue
+            data=subprocess.check_output([str(sources.resolve()),item['program']]).replace(b'\r\n',b'\n')
+            if hashlib.sha256(data).hexdigest()!=item['source_sha256']:
+                raise SystemExit('SM%d %s has changed: compile it with tools/d3d_shader_precompile.py'%(model,item['program']))
+        for name,digest in manifest['inputs'].items():
+            now=hashlib.sha256((ROOT/name).read_bytes().replace(b'\r\n',b'\n')).hexdigest()
+            if now!=digest and name.endswith('.hlsl'):
+                raise SystemExit(name+' has changed: compile it with tools/d3d_shader_precompile.py')
+            text=text.replace('"%s": "%s"'%(name,digest),'"%s": "%s"'%(name,now))
+        texts.append((path,text))
+    for path,text in texts:
+        path.write_text(text)
 
 def production_guard(model, item):
     if item['raster_fallback']:
@@ -59,7 +84,8 @@ def production_guard(model, item):
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--output',type=Path);p.add_argument('--check',action='store_true');p.add_argument('--test-output',type=Path);a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--output',type=Path);p.add_argument('--check',action='store_true');p.add_argument('--test-output',type=Path);p.add_argument('--refresh',type=Path,metavar='SOURCES',help='accept inputs that changed without changing a program; SOURCES is built from d3d_shader_sources.c');a=p.parse_args()
+    if a.refresh: refresh(a.refresh)
     shaders=records()
     if not a.output and not a.check:p.error('Pass --output or --check')
     if a.output:

@@ -69,7 +69,7 @@
     "gfx/drivers/d3d_sm4_shaders/effects/simple_snow_sm4.hlsl.h": "17112ab63a0062e508f9e1da2505d940090f23863cb5c0ebf24db17e0cb88a25",
     "gfx/drivers/d3d_sm4_shaders/effects/snowflake_sm4.hlsl.h": "9b2a8ee419cb738ea69c387c63b5d48e10fffc786ff43ab47ccacc5ae9362eb4",
     "gfx/drivers/d3d_sm4_shaders/effects/snow_sm4.hlsl.h": "64fa4c5a3b9864f9c0c23ceaec375c740630b6565b3589e15f6bcd7e86fb9368",
-    "gfx/drivers/d3d_sm5_shaders/hdr_sm5.hlsl.h": "2490e8e28f1f5981c84194fd3b6e792c0bbaf6a3621bf674cb0ab58e0a17859a",
+    "gfx/drivers/d3d_sm5_shaders/hdr_sm5.hlsl.h": "1c478c0ff5ce3c4396ece01b9fcc0c19c2a1ac4c82b41ee54b9fd30e1cf2f5f7",
     "gfx/drivers/d3d_sm5_shaders/mesh_sm5.hlsl.h": "5dbf374e8d6b63b5508e36620877e371ee778439d1acaf6d0c6ac055ab597f01",
     "gfx/drivers/d3d_sm5_shaders/mipmapgen_sm5.h": "cb11e3786911198247c89cc254cfa863938dd7e991374845473527624e390d19",
     "gfx/drivers/d3d_sm5_shaders/nv12_d3d12.hlsl.h": "aa51c183b66e85663ff25490c1d5e5d1a39752d8b11f63784abbd4a0c78e8e72",
