@@ -5655,8 +5655,14 @@ static void gl3_viewport_info(void *data, struct video_viewport *vp)
    VIDEO_POS_PUT_Y(vp->pos, top_dist);
 }
 
+static void gl3_read_hdr_pixels(int x, int y, unsigned w, unsigned h,
+      float *pixels)
+{
+   glReadPixels(x, y, w, h, GL_RGBA, GL_FLOAT, pixels);
+}
+
 /* Native (no tone-map) HDR read-back: read the encoded FP16 scRGB
- * backbuffer as floats, row by row, and convert to 48-bit PQ-coded
+ * backbuffer as float batches and convert to 48-bit PQ-coded
  * RGB bottom-up (GL rows already come bottom-up, so the buffer is
  * filled sequentially). Metadata matches the other drivers' scRGB
  * tagging: PQ transfer, BT.709 primaries, D65, measured cLLI and the
@@ -5667,8 +5673,6 @@ static bool gl3_read_viewport_hdr(void *data, uint16_t *buffer,
    gl3_t *gl = (gl3_t*)data;
    int      vp_x, vp_y;
    unsigned w, h;
-   size_t   y;
-   float   *row;
    hdr_readback_light_t light = {0};
 
    /* Reads the backbuffer as FP16 scRGB; a PQ one is not */
@@ -5693,10 +5697,6 @@ static bool gl3_read_viewport_hdr(void *data, uint16_t *buffer,
    if (!w || !h)
       return false;
 
-   row = (float*)malloc((size_t)w * 4 * sizeof(float));
-   if (!row)
-      return false;
-
    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
    glPixelStorei(GL_PACK_ALIGNMENT, 4);
    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
@@ -5705,14 +5705,8 @@ static bool gl3_read_viewport_hdr(void *data, uint16_t *buffer,
    glReadBuffer(GL_BACK);
 #endif
 
-   for (y = 0; y < h; y++)
-   {
-      uint16_t *dst = buffer + y * (size_t)w * 3;
-      glReadPixels(vp_x, vp_y + (int)y, w, 1, GL_RGBA, GL_FLOAT, row);
-      hdr_readback_row_float(dst, row, w, &light);
-   }
-
-   free(row);
+   hdr_readback_float_rect(buffer, vp_x, vp_y, w, h, &light,
+         gl3_read_hdr_pixels);
 
    if (out_meta)
       hdr_readback_meta_scrgb(out_meta, &light, w, h);

@@ -2,6 +2,7 @@
  * SMPTE ST 2084 worked out in double. */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <math/float16.h>
@@ -17,6 +18,81 @@ static double test_pq(double nits)
    return pow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), 78.84375);
 }
 
+static unsigned reads;
+
+static void read_pixels(int x, int y, unsigned w, unsigned h, float *p)
+{
+   unsigned i, j;
+   reads++;
+   CHECK(!((uintptr_t)p & 3), "aligned RGBA input");
+   for (j = 0; j < h; j++)
+      for (i = 0; i < w; i++, p += 4)
+      {
+         p[0] = (float)((x + i) % 17) / 8;
+         p[1] = (float)((y + j) % 23) / 16;
+         p[2] = p[0] + p[1];
+         p[3] = 1;
+      }
+}
+
+static void test_rect(unsigned w, unsigned h, unsigned offset)
+{
+   size_t bytes = (size_t)w * h * 6;
+   uint16_t *base = (uint16_t*)malloc(bytes + offset * 2);
+   uint16_t *expected = (uint16_t*)malloc(bytes);
+   float *row = (float*)malloc(w * 4 * sizeof(float));
+   hdr_readback_light_t ref = {0}, actual = {0};
+   unsigned i;
+   CHECK(base && expected && row, "rectangle allocation");
+   if (base && expected && row)
+   {
+      base[0] = 0xbeef;
+      for (i = 0; i < h; i++)
+      {
+         read_pixels(5, 7 + i, w, 1, row);
+         hdr_readback_row_float(expected + i * w * 3, row, w, &ref);
+      }
+      reads = 0;
+      hdr_readback_float_rect(base + offset, 5, 7, w, h, &actual, read_pixels);
+      CHECK(!offset || base[0] == 0xbeef, "rectangle prefix");
+      CHECK(!memcmp(expected, base + offset, bytes), "batched RGB48");
+      CHECK(actual.sum == ref.sum && actual.max == ref.max, "batched light");
+      if (h >= 128)
+         CHECK(reads < h / 2, "batched read count");
+   }
+   free(row);
+   free(expected);
+   free(base);
+}
+
+static void test_runs(void)
+{
+   uint16_t half[64 * 4], ref[64 * 3], out[64 * 3];
+   float values[64 * 4];
+   hdr_readback_light_t single = {0}, group = {0}, floats = {0};
+   unsigned i;
+   for (i = 0; i < 64; i++)
+   {
+      unsigned j = i * 4;
+      half[j]     = i < 31 ? 0x3c00 : 0x4000;
+      half[j + 1] = i < 32 ? 0x7e00 : 0x3800;
+      half[j + 2] = i < 33 ? 0x3400 : 0x3c00;
+      half[j + 3] = i;
+      values[j]     = retro_half_to_float(half[j]);
+      values[j + 1] = retro_half_to_float(half[j + 1]);
+      values[j + 2] = retro_half_to_float(half[j + 2]);
+      values[j + 3] = (float)i;
+      hdr_readback_row_half(ref + 3 * i, half + j, 1, &single);
+   }
+   hdr_readback_row_half(out, half, 64, &group);
+   CHECK(!memcmp(out, ref, sizeof(out)) && single.sum == group.sum
+         && single.max == group.max, "half runs with varying alpha");
+   memset(out, 0, sizeof(out));
+   hdr_readback_row_float(out, values, 64, &floats);
+   CHECK(!memcmp(out, ref, sizeof(out)) && single.sum == floats.sum
+         && single.max == floats.max, "float runs with varying alpha");
+}
+
 int main(void)
 {
    hdr_readback_light_t light;
@@ -25,6 +101,16 @@ int main(void)
    unsigned i, worst = 0, high = 0;
    uint16_t half[4], out[3], from_float[3];
    float value[4];
+
+   test_runs();
+   for (i = 1; i <= 19; i++)
+   {
+      test_rect(1, i, 0);
+      test_rect(257, i, 1);
+      test_rect(513, i, 0);
+   }
+   test_rect(1920, 128, 1);
+   test_rect(17, 2160, 0);
 
    memset(half, 0, sizeof(half));
    memset(value, 0, sizeof(value));

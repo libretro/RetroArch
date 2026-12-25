@@ -66,7 +66,7 @@ static uint16_t hdr_readback_pq16(float nits)
    return (uint16_t)(pq * 65535.0f + 0.5f);
 }
 
-static void hdr_readback_scrgb(uint16_t *dst, float r, float g, float b,
+static float hdr_readback_scrgb(uint16_t *dst, float r, float g, float b,
       hdr_readback_light_t *light)
 {
    float level;
@@ -83,23 +83,84 @@ static void hdr_readback_scrgb(uint16_t *dst, float r, float g, float b,
    if (level > light->max)
       light->max = level;
    light->sum += level;
+   return level;
 }
 
 void hdr_readback_row_half(uint16_t *dst, const uint16_t *src,
       unsigned width, hdr_readback_light_t *light)
 {
-   unsigned x;
-   for (x = 0; x < width; x++, src += 4, dst += 3)
-      hdr_readback_scrgb(dst, retro_half_to_float(src[0]),
+   while (width)
+   {
+      const uint16_t *first = dst;
+      float level = hdr_readback_scrgb(dst, retro_half_to_float(src[0]),
             retro_half_to_float(src[1]), retro_half_to_float(src[2]), light);
+      /* Alpha is discarded. Account for each repeated pixel in the
+       * same order as the scalar conversion to keep MaxFALL exact. */
+      while (--width && !memcmp(src, src + 4, 3 * sizeof(*src)))
+      {
+         memcpy(dst + 3, first, 3 * sizeof(*dst));
+         light->sum += level;
+         src += 4;
+         dst += 3;
+      }
+      src += 4;
+      dst += 3;
+   }
 }
 
 void hdr_readback_row_float(uint16_t *dst, const float *src,
       unsigned width, hdr_readback_light_t *light)
 {
-   unsigned x;
-   for (x = 0; x < width; x++, src += 4, dst += 3)
-      hdr_readback_scrgb(dst, src[0], src[1], src[2], light);
+   while (width)
+   {
+      const uint16_t *first = dst;
+      float level = hdr_readback_scrgb(dst, src[0], src[1], src[2], light);
+      while (--width && !memcmp(src, src + 4, 3 * sizeof(*src)))
+      {
+         memcpy(dst + 3, first, 3 * sizeof(*dst));
+         light->sum += level;
+         src += 4;
+         dst += 3;
+      }
+      src += 4;
+      dst += 3;
+   }
+}
+
+void hdr_readback_float_rect(uint16_t *dst, int x, int y,
+      unsigned width, unsigned height, hdr_readback_light_t *light,
+      void (*read_pixels)(int, int, unsigned, unsigned, float *))
+{
+   unsigned row = 0;
+   while (height - row >= 4)
+   {
+      unsigned n = (height - row) / 4;
+      size_t pixels = (size_t)n * width;
+      /* Four RGB48 pixels provide 24 bytes. Reserve six for output,
+       * then align the 16-byte RGBA input using at most two more.
+       * Keep the two regions disjoint throughout conversion. */
+      uint16_t *tail = dst + pixels * 3;
+      float *src = (float*)(tail + (((uintptr_t)tail & 2) != 0));
+      read_pixels(x, y + (int)row, width, n, src);
+      hdr_readback_row_float(dst, src, (unsigned)pixels, light);
+      dst = tail;
+      row += n;
+   }
+
+   /* Even a one-row viewport needs no heap storage. */
+   for (; row < height; row++)
+   {
+      float scratch[256 * 4];
+      unsigned col = 0;
+      while (col < width)
+      {
+         unsigned n = width - col > 256 ? 256 : width - col;
+         read_pixels(x + (int)col, y + (int)row, n, 1, scratch);
+         hdr_readback_row_float(dst, scratch, n, light);
+         dst += n * 3;
+         col += n;
+      }
+   }
 }
 
 void hdr_readback_row_pq10(uint16_t *dst, const uint32_t *src,

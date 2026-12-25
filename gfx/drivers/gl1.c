@@ -4517,8 +4517,16 @@ static bool gl1_has_windowed(void *data)
    return false;
 }
 
+#ifndef VITA
+static void gl1_read_hdr_pixels(int x, int y, unsigned w, unsigned h,
+      float *pixels)
+{
+   glReadPixels(x, y, w, h, GL_RGBA, GL_FLOAT, pixels);
+}
+#endif
+
 /* Native (no tone-map) HDR read-back of the encoded FP16 scRGB
- * backbuffer, row by row as floats; GL rows arrive bottom-up matching
+ * backbuffer, in batches as floats; GL rows arrive bottom-up matching
  * the 48-bit buffer convention. Metadata matches the shared scRGB
  * tagging. */
 static bool gl1_read_viewport_hdr(void *data, uint16_t *buffer,
@@ -4530,8 +4538,6 @@ static bool gl1_read_viewport_hdr(void *data, uint16_t *buffer,
    gl1_t *gl1 = (gl1_t*)data;
    int      vp_x, vp_y;
    unsigned w, h;
-   size_t   y;
-   float   *row;
    hdr_readback_light_t light = {0};
    unsigned vw, vh;
 
@@ -4558,23 +4564,13 @@ static bool gl1_read_viewport_hdr(void *data, uint16_t *buffer,
    if (!w || !h)
       return false;
 
-   row = (float*)malloc((size_t)w * 4 * sizeof(float));
-   if (!row)
-      return false;
-
    gl1->scrgb.BindFramebuffer(GL_FRAMEBUFFER, 0);
    glPixelStorei(GL_PACK_ALIGNMENT, 4);
    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
    glReadBuffer(GL_BACK);
 
-   for (y = 0; y < h; y++)
-   {
-      uint16_t *dst = buffer + y * (size_t)w * 3;
-      glReadPixels(vp_x, vp_y + (int)y, w, 1, GL_RGBA, GL_FLOAT, row);
-      hdr_readback_row_float(dst, row, w, &light);
-   }
-
-   free(row);
+   hdr_readback_float_rect(buffer, vp_x, vp_y, w, h, &light,
+         gl1_read_hdr_pixels);
 
    if (out_meta)
       hdr_readback_meta_scrgb(out_meta, &light, w, h);

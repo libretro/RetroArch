@@ -41,6 +41,12 @@ void hdr_readback_row_half(uint16_t *dst, const uint16_t *src,
 void hdr_readback_row_float(uint16_t *dst, const float *src,
       unsigned width, hdr_readback_light_t *light);
 
+/* Read tightly packed RGBA floats in bottom-up order, borrowing the
+ * unwritten part of the RGB48 destination for complete batches. */
+void hdr_readback_float_rect(uint16_t *dst, int x, int y,
+      unsigned width, unsigned height, hdr_readback_light_t *light,
+      void (*read_pixels)(int, int, unsigned, unsigned, float *));
+
 /* HDR10: PQ in 10 bits a channel, green in the middle, and red in the
  * lowest bits or with @red_high in the highest (above them the alpha) */
 void hdr_readback_row_pq10(uint16_t *dst, const uint32_t *src,
