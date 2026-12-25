@@ -107,6 +107,10 @@ typedef struct image_cms image_cms_t;
  * pixel (or memory ran out: then the image is left as it is) */
 image_cms_t *image_cms_new(const struct image_cms_space *s, unsigned flags);
 
+/* Optional caller-owned temporary space, borrowed during construction. */
+image_cms_t *image_cms_new_with_scratch(const struct image_cms_space *s,
+      unsigned flags, double scratch[3][256]);
+
 void image_cms_free(image_cms_t *cms);
 
 /* @n pixels in place, alpha kept: @rgba, red in the low byte and

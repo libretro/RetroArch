@@ -784,7 +784,13 @@ static int cms_round(double v)
 
 image_cms_t *image_cms_new(const struct image_cms_space *s, unsigned flags)
 {
-   double   m[9], (*lin)[256];
+   return image_cms_new_with_scratch(s, flags, NULL);
+}
+
+image_cms_t *image_cms_new_with_scratch(const struct image_cms_space *s,
+      unsigned flags, double scratch[3][256])
+{
+   double   m[9], (*lin)[256] = scratch;
    const double *lc[3];
    bool     matrix = false;
    unsigned c, v, code;
@@ -814,7 +820,7 @@ image_cms_t *image_cms_new(const struct image_cms_space *s, unsigned flags)
          && s->curve[2].type == IMAGE_CMS_CURVE_SRGB)
       return NULL;
 
-   if (!(lin = (double (*)[256])malloc(3 * sizeof(*lin))))
+   if (!lin && !(lin = (double (*)[256])malloc(3 * sizeof(*lin))))
       return NULL;
 
    /* Without a matrix: no transform if every code maps to itself */
@@ -844,14 +850,14 @@ image_cms_t *image_cms_new(const struct image_cms_space *s, unsigned flags)
             }
       if (same)
       {
-         free(lin);
+         if (!scratch) free(lin);
          return NULL;
       }
    }
 
    if (!(cms = (image_cms_t*)calloc(1, sizeof(*cms))))
    {
-      free(lin);
+      if (!scratch) free(lin);
       return NULL;
    }
    cms->matrix = matrix;
@@ -871,7 +877,7 @@ image_cms_t *image_cms_new(const struct image_cms_space *s, unsigned flags)
          cms->in[c][v]     = (uint16_t)cms_round(lc[c][v] * CMS_LIN_ONE);
          cms->direct[c][v] = (uint8_t)cms_code(lc[c][v]);
       }
-   free(lin);
+   if (!scratch) free(lin);
    /* Light to code in one walk up the boundaries */
    for (i = 0, code = 0; i <= CMS_LIN_ONE; i++)
    {

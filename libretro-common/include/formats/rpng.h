@@ -43,6 +43,7 @@ enum rpng_pool_slot
 {
    RPNG_POOL_RING = 0,   /* the inflate ring                         */
    RPNG_POOL_OUT,        /* the decoded image, given back by the caller */
+   RPNG_POOL_ICC,        /* inflated color profile and curve scratch */
    RPNG_POOL_SLOTS
 };
 

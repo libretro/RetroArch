@@ -5788,6 +5788,11 @@ static image_cms_t *rpng_cms_new(rpng_t *rpng)
       const uint8_t *p   = rpng->iccp;
       const uint8_t *end = rpng->iccp + rpng->iccp_len;
       image_cms_t   *cms = NULL;
+      /* ICC curves point into the profile until table construction ends.
+       * Keep the aligned curve workspace after the profile in a batch. */
+      struct rpng_pool *pool = rpng->pool && rpng->pool->reuse_decoder
+            ? rpng->pool : NULL;
+      size_t size = RPNG_ICC_MAX + (pool ? 3 * 256 * sizeof(double) : 0);
       uint8_t       *icc;
       void          *st;
       uint32_t       rd  = 0, wn = 0;
@@ -5798,9 +5803,13 @@ static image_cms_t *rpng_cms_new(rpng_t *rpng)
       if (end - p < 3 || p[1] != 0)
          return NULL;
       p += 2;
-      if (!be || !be->stream_new || !(st = be->stream_new()))
+      if (!be || !be->stream_new)
          return NULL;
-      if ((icc = (uint8_t*)malloc(RPNG_ICC_MAX)))
+      st = rpng_pool_take_stream(pool, be);
+      if (!st && !(st = be->stream_new()))
+         return NULL;
+      icc = (uint8_t*)rpng_pool_take(pool, RPNG_POOL_ICC, size);
+      if (icc || (icc = (uint8_t*)malloc(size)))
       {
          be->set_in(st, p, (uint32_t)(end - p));
          be->set_out(st, icc, RPNG_ICC_MAX);
@@ -5808,10 +5817,11 @@ static image_cms_t *rpng_cms_new(rpng_t *rpng)
                && err == TRANS_STREAM_ERROR_NONE
                && image_cms_icc_is_gray(icc, wn) == gray
                && image_cms_space_from_icc(&sp, icc, wn))
-            cms = image_cms_new(&sp, flags);
-         free(icc);
+            cms = image_cms_new_with_scratch(&sp, flags,
+                  pool ? (double (*)[256])(icc + RPNG_ICC_MAX) : NULL);
+         rpng_pool_give(pool, RPNG_POOL_ICC, icc, size);
       }
-      be->stream_free(st);
+      rpng_pool_give_stream(pool, be, st);
       return cms;
    }
 
