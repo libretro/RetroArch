@@ -366,7 +366,7 @@ void overlay_editor_close(void)
    {
       input_overlay_t *ol = input_driver_editor_overlay(editor_origin);
       overlay_editor_discard();
-      if (ol && ol->path && strcmp(editor_origin, OVERLAY_V2_BUILTIN_PATH)
+      if (ol && ol->path && !overlay_builtin_find(editor_origin)
             && !strcmp(editor_origin, ol->path) && !ol->editable_conf)
          ol->editable_conf = editor_doc;
       else
@@ -563,17 +563,16 @@ bool overlay_editor_open(void)
       ol->editable_conf = NULL;
       editor_page = (unsigned)ol->index;
    }
-   else if (strcmp(path, OVERLAY_V2_BUILTIN_PATH))
+   else if (!overlay_builtin_find(path))
    {
       editor_queue_open(path);
       return false;
    }
    else
    {
-      editor_doc = overlay_v2_builtin_config();
-      if (ol && path && !strcmp(path, OVERLAY_V2_BUILTIN_PATH))
+      editor_doc = overlay_builtin_load(path);
+      if (ol && ol->path && !strcmp(path, ol->path))
          editor_page = (unsigned)ol->index;
-      path = OVERLAY_V2_BUILTIN_PATH;
    }
    if (!editor_doc)
       return false;
@@ -2967,19 +2966,21 @@ static void editor_written(retro_task_t *task, void *data, void *user_data,
 static bool editor_queue_save(bool copy)
 {
    struct overlay_editor_write *save;
+   const struct overlay_builtin_pad *pad;
    retro_task_t *task;
    if (!editor_doc || editor_saving
          || !(save = (struct overlay_editor_write*)calloc(1, sizeof(*save))))
       return false;
-   if (!strcmp(editor_origin, OVERLAY_V2_BUILTIN_PATH))
+   if ((pad = overlay_builtin_find(editor_origin)))
    {
+      const char *filename = pad->filename;
       const char *dir = config_overlay_directory();
       if (!*dir)
          fill_pathname_resolve_relative(save->path,
-               path_get(RARCH_PATH_CONFIG), "Neo-Retropad-custom.cfg", sizeof(save->path));
+               path_get(RARCH_PATH_CONFIG), filename, sizeof(save->path));
       else
          fill_pathname_join_special(save->path, dir,
-               "Neo-Retropad-custom.cfg", sizeof(save->path));
+               filename, sizeof(save->path));
       copy = true;
    }
    else if (copy)

@@ -14,6 +14,6 @@ S_PATH_DS(path_overlay, OVERLAY_PRESET,
       "input_overlay",
       directory_overlay, SD_FLAG_NONE, CMD_EVENT_OVERLAY_INIT, "cfg", NULL, 0,
       "Overlay Preset",
-      "Select an overlay from File Browser.")
+      "Choose a built-in procedural gamepad or browse for custom and legacy image overlays.")
 #endif
 #endif

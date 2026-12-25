@@ -1725,7 +1725,7 @@ static void task_overlay_handler(retro_task_t *task)
       /* The editor may adopt the parsed document from a loose v2 preset.
        * Archive configs have an IO context owned by this loader. */
       if (loader->format_version == 2 && !loader->conf_archive
-            && strcmp(loader->overlay_path, OVERLAY_V2_BUILTIN_PATH))
+            && !overlay_builtin_find(loader->overlay_path))
       {
          data->editable_conf = loader->conf;
          loader->conf = NULL;
@@ -1819,8 +1819,8 @@ bool task_push_overlay_load_default(
       }
    }
 
-   if (string_is_equal(overlay_path, OVERLAY_V2_BUILTIN_PATH))
-      conf = overlay_v2_builtin_config();
+   if (overlay_builtin_find(overlay_path))
+      conf = overlay_builtin_load(overlay_path);
    else
 #ifdef HAVE_COMPRESSION
    if (loader->conf_archive)

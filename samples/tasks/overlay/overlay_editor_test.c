@@ -957,6 +957,20 @@ bool overlay_editor_test(const char *dir)
    input_state.overlay_ptr = NULL;
    config_file_free(pack.editable_conf);
    overlay_editor_close();
+   {
+      unsigned pad;
+      for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
+      {
+         strlcpy(settings.paths.path_overlay, overlay_builtin_pads[pad].path,
+               sizeof(settings.paths.path_overlay));
+         REQUIRE(overlay_editor_open() && overlay_editor_rotation_partner() == 1);
+         REQUIRE(overlay_editor_select_page(1) && overlay_editor_rotation_partner() == 0);
+         REQUIRE(overlay_editor_count() == (pad == 1 ? 10 : 14));
+         overlay_editor_close();
+      }
+      strlcpy(settings.paths.path_overlay, OVERLAY_V2_BUILTIN_PATH,
+            sizeof(settings.paths.path_overlay));
+   }
    REQUIRE(overlay_editor_open() && overlay_editor_select_page(0));
    REQUIRE(overlay_editor_select_page(overlay_editor_rotation_partner()));
    REQUIRE(overlay_editor_duplicate_pair() && overlay_editor_page_index() == 12);

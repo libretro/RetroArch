@@ -66,6 +66,7 @@
 
 #include "../../core.h"
 #include "../../configuration.h"
+#include "../../input/overlay_v2_builtin.h"
 #include "../../core_info.h"
 #include "../../core_session.h"
 #include "../../audio/audio_driver.h"
@@ -1325,6 +1326,13 @@ int generic_action_ok_displaylist_push(
          info_label         = MENU_ENUM_LABEL_OVERLAY_PRESET_STR;
          info.enum_idx      = MENU_ENUM_LABEL_OVERLAY_PRESET;
          dl_type            = DISPLAYLIST_FILE_BROWSER_SELECT_FILE;
+#ifdef HAVE_OVERLAY
+         if (type != FILE_TYPE_OVERLAY_BROWSE)
+         {
+            info_path = OVERLAY_V2_PICKER_PATH;
+            break;
+         }
+#endif
 
          {
             char expanded[PATH_MAX_LENGTH];
@@ -3138,6 +3146,21 @@ DEFAULT_ACTION_OK_SET(action_ok_set_path_audiofilter, ACTION_OK_SET_PATH_AUDIO_F
 DEFAULT_ACTION_OK_SET(action_ok_set_path_videofilter, ACTION_OK_SET_PATH_VIDEO_FILTER, MSG_UNKNOWN)
 DEFAULT_ACTION_OK_SET(action_ok_set_path_overlay,     ACTION_OK_SET_PATH_OVERLAY,      MSG_UNKNOWN)
 DEFAULT_ACTION_OK_SET(action_ok_set_path_osk_overlay, ACTION_OK_SET_PATH_OSK_OVERLAY,  MSG_UNKNOWN)
+
+#ifdef HAVE_OVERLAY
+static int action_ok_builtin_overlay(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   int ret;
+   if (entry_idx >= ARRAY_SIZE(overlay_builtin_pads))
+      return -1;
+   retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_OVERLAY_PRESET, NULL);
+   ret = set_path_generic(MENU_ENUM_LABEL_OVERLAY_PRESET_STR,
+         overlay_builtin_pads[entry_idx].path);
+   menu_entries_flush_stack(MENU_ENUM_LABEL_DEFERRED_ONSCREEN_OVERLAY_SETTINGS_LIST_STR, 0);
+   return ret;
+}
+#endif
 
 #ifdef HAVE_COMPRESSION
 static int action_ok_compressed_archive_push_overlay(const char *path,
@@ -11488,6 +11511,14 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
          case FILE_TYPE_VIDEO_FONT:
             BIND_ACTION_OK(cbs, action_ok_set_path_video_font);
             break;
+#ifdef HAVE_OVERLAY
+         case FILE_TYPE_OVERLAY_BUILTIN:
+            BIND_ACTION_OK(cbs, action_ok_builtin_overlay);
+            break;
+         case FILE_TYPE_OVERLAY_BROWSE:
+            BIND_ACTION_OK(cbs, action_ok_overlay_preset);
+            break;
+#endif
          case FILE_TYPE_OVERLAY:
             BIND_ACTION_OK(cbs, action_ok_set_path_overlay);
             break;

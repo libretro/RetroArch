@@ -185,38 +185,27 @@ static void lane_start_picks(enum msg_hash_enums idx, const char *name)
 }
 
 #ifdef HAVE_OVERLAY
-/* The bundled presets a mobile build resets to; file_path_special.h
- * names them on mobile only */
+#define OVERLAY_DEFAULT OVERLAY_V2_BUILTIN_PATH
 #ifdef RARCH_MOBILE
-#define OVERLAY_DEFAULT     OVERLAY_V2_BUILTIN_PATH
 #define OSK_OVERLAY_DEFAULT FILE_PATH_DEFAULT_OSK_OVERLAY
 #else
-#define OVERLAY_DEFAULT     NULL
 #define OSK_OVERLAY_DEFAULT NULL
 #endif
 
-/* Start on an overlay preset row restores what a fresh configuration
- * has: on mobile, where touch devices have no other controls, the
- * bundled preset under the overlay directory; elsewhere none. The
- * row's default string is the directory its file browser opens in,
- * which is no preset. A tree built with CFLAGS=-DRARCH_MOBILE runs
- * the mobile half. */
 static void lane_overlay_preset_start(enum msg_hash_enums idx,
-      const char *name, const char *mobile_default)
+      const char *name, const char *preset_default)
 {
    char want[PATH_MAX_LENGTH];
    rarch_setting_t *s = menu_setting_find_enum(idx);
 
    want[0] = '\0';
-#ifdef RARCH_MOBILE
    if (idx == MENU_ENUM_LABEL_OVERLAY_PRESET)
-      strlcpy(want, mobile_default, sizeof(want));
+      strlcpy(want, preset_default, sizeof(want));
+#ifdef RARCH_MOBILE
    else
       fill_pathname_join_special(want,
-            config_get_ptr()->paths.directory_overlay, mobile_default,
+            config_get_ptr()->paths.directory_overlay, preset_default,
             sizeof(want));
-#else
-   (void)mobile_default;
 #endif
 
    CHECK(s != NULL, "fixture: %s is not a setting", name);

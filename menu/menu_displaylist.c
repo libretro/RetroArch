@@ -124,6 +124,7 @@
 
 #ifdef HAVE_OVERLAY
 #include "../input/overlay_editor.h"
+#include "../input/overlay_v2_builtin.h"
 #endif
 #include "../configuration.h"
 #include "../file_path_special.h"
@@ -16171,10 +16172,10 @@ unsigned menu_displaylist_build_list(
 
             static menu_displaylist_build_info_selective_t build_list[] = {
                {MENU_ENUM_LABEL_INPUT_OVERLAY_ENABLE,                      PARSE_ONLY_BOOL,  true  },
+               {MENU_ENUM_LABEL_OVERLAY_PRESET,                            PARSE_ONLY_PATH,  false },
                {MENU_ENUM_LABEL_OVERLAY_AUTOLOAD_PREFERRED,                PARSE_ONLY_BOOL,  false },
                {MENU_ENUM_LABEL_OVERLAY_EDITOR, PARSE_ACTION, true},
                {MENU_ENUM_LABEL_OVERLAY_PARAMETERS, PARSE_ACTION, true},
-               {MENU_ENUM_LABEL_OVERLAY_PRESET,                            PARSE_ONLY_PATH,  false },
                {MENU_ENUM_LABEL_OVERLAY_OPACITY,                           PARSE_ONLY_FLOAT, false },
                {MENU_ENUM_LABEL_INPUT_OVERLAY_BEHIND_MENU,                 PARSE_ONLY_BOOL,  false },
                {MENU_ENUM_LABEL_INPUT_OVERLAY_TOUCH_SCREEN,                PARSE_ONLY_BOOL,  false },
@@ -21626,6 +21627,31 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_FILE_BROWSER_SELECT_SIDELOAD_CORE:
             menu_entries_clear(info->list);
             filebrowser_clear_type();
+#ifdef HAVE_OVERLAY
+            if (type == DISPLAYLIST_OVERLAYS && string_is_equal(info->path, OVERLAY_V2_PICKER_PATH))
+            {
+               unsigned pad;
+               for (pad = 0; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
+                  if (menu_entries_append(info->list, overlay_builtin_pads[pad].name,
+                           "", MSG_UNKNOWN, FILE_TYPE_OVERLAY_BUILTIN, 0, pad, NULL))
+                  {
+                     if (string_is_equal(settings->paths.path_overlay, overlay_builtin_pads[pad].path))
+                     {
+                        menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
+                              info->list->list[count].actiondata;
+                        if (cbs)
+                           cbs->checked = true;
+                        menu_st->selection_ptr = count;
+                     }
+                     count++;
+                  }
+               if (menu_entries_append(info->list, msg_hash_to_str(MSG_OVERLAY_BROWSE_PRESETS),
+                        "", MSG_UNKNOWN, FILE_TYPE_OVERLAY_BROWSE, 0, 0, NULL))
+                  count++;
+               info->flags |= MD_FLAG_NEED_REFRESH | MD_FLAG_NEED_PUSH;
+               break;
+            }
+#endif
             switch (type)
             {
                case DISPLAYLIST_VIDEO_FILTERS:

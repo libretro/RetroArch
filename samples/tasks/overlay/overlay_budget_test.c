@@ -426,9 +426,11 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    if (!data)
       return;
 
-   if (strcmp(data->overlay_path, OVERLAY_V2_BUILTIN_PATH) == 0)
+   if (overlay_builtin_find(data->overlay_path))
    {
-      CHECK(data->size == 12 && data->image_count == 31,
+      bool neo = !strcmp(data->overlay_path, OVERLAY_V2_BUILTIN_PATH);
+      CHECK(neo ? data->size == 12 && data->image_count == 31 :
+            data->size == 2 && data->image_count == data->overlays[0].size - 1,
             "built-in pages or shared shape textures missing");
       CHECK(data->size && (data->overlays[0].flags & OVERLAY_HAS_SHAPES)
             && (data->overlays[0].flags & OVERLAY_TAKES_INPUT),
@@ -1114,6 +1116,21 @@ int main(void)
    task_queue_deinit();
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
+   {
+      unsigned pad;
+      for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
+      {
+         loaded_overlays = loaded_descs = images_loaded = 0;
+         task_queue_init(false, NULL);
+         CHECK(task_push_overlay_load_default(overlay_cb, overlay_builtin_pads[pad].path,
+                  0, NULL), "built-in gamepad unavailable");
+         while (queue_busy())
+            task_queue_check();
+         task_queue_deinit();
+         CHECK(loaded_overlays == 2 && loaded_descs == (pad == 1 ? 20 : 28)
+               && !images_loaded, "gamepad pages incomplete or required external images");
+      }
+   }
    editor_lane = true;
    CHECK(overlay_editor_test(fixture_dir), "editor round trip");
    editor_lane = false;

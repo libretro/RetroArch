@@ -6936,11 +6936,9 @@ static void config_set_defaults_with_rows(settings_t *target,
             g_defaults.dirs[DEFAULT_DIR_CORE_INFO],
             sizeof(settings->paths.path_libretro_info));
 #ifdef HAVE_OVERLAY
-#ifdef RARCH_MOBILE
    if (!*settings->paths.path_overlay)
       strlcpy(settings->paths.path_overlay, OVERLAY_V2_BUILTIN_PATH,
             sizeof(settings->paths.path_overlay));
-#endif
    if (*g_defaults.dirs[DEFAULT_DIR_OVERLAY])
    {
       fill_pathname_expand_special(settings->paths.directory_overlay,

@@ -42459,6 +42459,10 @@ MSG_HASH(
    "Opacity"
    )
 MSG_HASH(
+   MSG_OVERLAY_BROWSE_PRESETS,
+   "Browse Overlay Files..."
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_NEW_PAGE,
    "New Page..."
    )

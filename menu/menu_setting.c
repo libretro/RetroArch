@@ -20370,10 +20370,7 @@ static void settings_build_onscreen_notifications(
 }
 
 #ifdef HAVE_OVERLAY
-/* Start on an overlay preset row: back to what a fresh configuration
- * has, which on mobile is the bundled gamepad (or keyboard), as touch
- * devices have no other controls, and elsewhere no overlay. The row's
- * default string is where its file browser opens, not a preset. */
+/* Reset to the built-in gamepad. Only mobile bundles an OSK preset. */
 static int setting_overlay_preset_action_start(rarch_setting_t *setting)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -20384,9 +20381,9 @@ static int setting_overlay_preset_action_start(rarch_setting_t *setting)
    if (!setting || !setting->value.target.string)
       return -1;
    setting->value.target.string[0] = '\0';
-#ifdef RARCH_MOBILE
    if (setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_PRESET)
       strlcpy(setting->value.target.string, OVERLAY_V2_BUILTIN_PATH, setting->size);
+#ifdef RARCH_MOBILE
    else if (*settings->paths.directory_overlay)
       fill_pathname_join_special(setting->value.target.string,
             settings->paths.directory_overlay, FILE_PATH_DEFAULT_OSK_OVERLAY,
