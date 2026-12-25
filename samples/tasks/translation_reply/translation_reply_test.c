@@ -429,8 +429,7 @@ static void lane_png(unsigned fw, unsigned fh, enum retro_pixel_format fmt)
       check(g_alloc_calls == 0 && g_total == 0 && g_reused_decode,
             "native PNG frame was not reused without allocations");
    else
-      check(g_alloc_calls == 2 && g_total == sizeof(struct scaler_ctx)
-            + (size_t)fw * fh * (fmt == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2)
+      check(g_alloc_calls == 1 && g_total == (size_t)fw * fh * (fmt == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2)
             && !g_reused_decode, "PNG conversion did not use its own output");
    for (y = 0; y < fh; y++)
       for (x = 0; x < fw; x++)
@@ -491,7 +490,7 @@ static void lane_allocation_failures(void)
          g_alloc_budget = budget;
          reply(png ? png_reply : bmp, png ? sizeof(png_reply) : len);
          g_alloc_budget = -1;
-         check(g_frames == (png == 1 || png == 3 || budget == 2 ? 1u : 0u),
+         check(g_frames == (png == 1 || png == 3 || budget >= 1 ? 1u : 0u),
                "image case %d allocation budget %d: %u frames", png,
                budget, g_frames);
       }
@@ -515,7 +514,7 @@ static void lane_odd_offset(void)
    {
       drawn(6, 4, &g, &b);
       check(g == 4 && b == 6, "unaligned BMP pixels: wrong color");
-      check(g_alloc_calls == 2, "BMP copied borrowed pixels");
+      check(g_alloc_calls == 1, "BMP copied borrowed pixels");
    }
    free(bmp);
    free(shifted);
@@ -568,6 +567,7 @@ int main(int argc, char **argv)
    size_t   len;
    uint8_t *bmp;
    (void)argv;
+   (void)reply_calloc; /* Keep tracking future calloc regressions. */
    if (argc > 1)
    {
       benchmark();

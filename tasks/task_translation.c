@@ -298,7 +298,8 @@ static void handle_translation_response(
       void *user_data)
 {
    uint8_t* raw_output_data          = NULL;
-   struct scaler_ctx* scaler         = NULL;
+   struct scaler_ctx scaler_storage;
+   struct scaler_ctx *scaler         = NULL;
    const void* raw_image_data        = NULL;
    void* raw_image_data_alpha        = NULL;
    settings_t* settings              = config_get_ptr();
@@ -553,8 +554,8 @@ static void handle_translation_response(
             goto draw_image;
          }
 
-         if (!(scaler = (struct scaler_ctx*)calloc(1, sizeof(struct scaler_ctx))))
-            goto finish;
+         scaler = &scaler_storage;
+         memset(scaler, 0, sizeof(*scaler));
 
          /* The assigned pitch may not be reliable.  The width of
             the video frame can change during run-time, but the
@@ -751,10 +752,7 @@ finish:
    if (raw_image_data_alpha)
        free(raw_image_data_alpha);
    if (scaler)
-   {
       scaler_ctx_gen_reset(scaler);
-      free(scaler);
-   }
    if (raw_output_data)
       free(raw_output_data);
 
@@ -982,7 +980,8 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
    unsigned dims                     = 0;
    uint8_t *bit24_image              = NULL;
    uint8_t *bit24_image_prev         = NULL;
-   struct scaler_ctx *scaler         = NULL;
+   struct scaler_ctx scaler_storage  = {0};
+   struct scaler_ctx *scaler         = &scaler_storage;
    bool success                      = false;
    char *sys_lbl                     = NULL;
    core_info_t *core_info            = NULL;
@@ -998,10 +997,7 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
    }
 #endif
 
-   if (!(scaler = (struct scaler_ctx*)calloc(1, sizeof(struct scaler_ctx))))
-      goto finish;
-
-   /* get the core info here so we can pass long the game name */
+   /* Pass the system and game name to the translation backend. */
    core_info_get_current_core(&core_info);
 
    if (core_info)
@@ -1134,6 +1130,7 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
       }
    }
    scaler_ctx_gen_reset(scaler);
+   scaler = NULL;
 
    if (!bit24_image)
       goto finish;
@@ -1180,12 +1177,12 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
    }
 
 finish:
+   if (scaler)
+      scaler_ctx_gen_reset(scaler);
    if (bit24_image_prev)
       free(bit24_image_prev);
    if (bit24_image)
       free(bit24_image);
-   if (scaler)
-      free(scaler);
    if (sys_lbl)
       free(sys_lbl);
    return success;
@@ -1362,6 +1359,90 @@ static size_t translation_url_append(char *s, size_t size, size_t _len,
    return _len;
 }
 
+/* Base64 needs no JSON escaping. Write the image and the fixed-width
+ * state directly into the allocation handed to the HTTP task. */
+static char *translation_request_body(const uint8_t *png, uint64_t bytes,
+      const char *label, bool paused, uint16_t held, size_t *body_len)
+{
+   static const char prefix[] = "{ \"image\": \"";
+   static const char label_key[] = ", \"label\": ";
+   static const char state[] = ", \"state\": { \"paused\": 0"
+      ", \"b\": 0, \"y\": 0, \"select\": 0, \"start\": 0"
+      ", \"up\": 0, \"down\": 0, \"left\": 0, \"right\": 0"
+      ", \"a\": 0, \"x\": 0, \"l\": 0, \"r\": 0"
+      ", \"l2\": 0, \"r2\": 0, \"l3\": 0, \"r3\": 0 } }";
+   size_t encoded, total, len = 0;
+   unsigned flags = ((unsigned)held << 1) | (paused ? 1u : 0u);
+   rjsonwriter_t *writer = NULL;
+   char *body = NULL, *p;
+
+   if (!png || !bytes || bytes > INT_MAX / 4 * 3)
+      return NULL;
+   encoded = (bytes + 2) / 3 * 4;
+   total = sizeof(prefix) + encoded + sizeof(state) - 1;
+   if (label)
+   {
+      /* Borrow plain labels. Keep RJSON's escaping rules, including
+       * the special handling of a slash following '<'. */
+      while (label[len] && (unsigned char)label[len] >= 0x20
+            && label[len] != '"' && label[len] != '\\'
+            && !(label[len] == '/' && len && label[len - 1] == '<'))
+         len++;
+      if (label[len])
+      {
+         int escaped;
+         if (!(writer = rjsonwriter_open_memory()))
+            return NULL;
+         rjsonwriter_add_string(writer, label);
+         if (!(label = rjsonwriter_get_memory_buffer(writer, &escaped)))
+            goto done;
+         len = (size_t)escaped;
+      }
+      if (len > INT_MAX - sizeof(label_key) - 2 || total >= INT_MAX)
+         goto done;
+      total += sizeof(label_key) - 1 + len + (writer ? 0 : 2);
+   }
+   if (total >= INT_MAX || !(body = (char*)malloc(total + 1)))
+      goto done;
+   memcpy(body, prefix, sizeof(prefix) - 1);
+   p = body + sizeof(prefix) - 1;
+   if (base64_into(p, encoded + 1, png, (size_t)bytes) != encoded)
+   {
+      free(body);
+      body = NULL;
+      goto done;
+   }
+   p += encoded;
+   *p++ = '"';
+   if (label)
+   {
+      memcpy(p, label_key, sizeof(label_key) - 1);
+      p += sizeof(label_key) - 1;
+      if (!writer)
+         *p++ = '"';
+      memcpy(p, label, len);
+      p += len;
+      if (!writer)
+         *p++ = '"';
+   }
+   memcpy(p, state, sizeof(state));
+   /* Only the values contain zeroes, in pause then RetroPad order. */
+   while (flags && *p)
+   {
+      if (*p == '0')
+      {
+         *p = (char)('0' + (flags & 1));
+         flags >>= 1;
+      }
+      p++;
+   }
+   *body_len = total;
+done:
+   if (writer)
+      rjsonwriter_free(writer);
+   return body;
+}
+
 static bool http_translate(
       const uint8_t *bit24_image,
       unsigned dims,
@@ -1375,14 +1456,10 @@ static bool http_translate(
 {
    uint8_t *bmp_buffer               = NULL;
    uint64_t buffer_bytes             = 0;
-   static const char prefix[]        = "{ \"image\": \"";
-   const char *suffix                = NULL;
-   int suffix_len                    = 0;
+   uint16_t held                     = 0;
    size_t body_len                   = 0;
-   rjsonwriter_t *jsonwriter         = NULL;
    char *json_buffer                 = NULL;
    http_translate_ctx_t *ctx         = NULL;
-   int bmp64_len                     = 0;
    bool success                      = false;
    settings_t *settings              = config_get_ptr();
 #ifdef HAVE_GFX_WIDGETS
@@ -1413,80 +1490,17 @@ static bool http_translate(
 #endif
    }
 
-   if (!bmp_buffer || !buffer_bytes || buffer_bytes > INT_MAX / 4 * 3)
-      goto finish;
-   bmp64_len = (int)((buffer_bytes + 2) / 3 * 4);
-   if (!(jsonwriter = rjsonwriter_open_memory()))
-      goto finish;
-
-   /* Build only the suffix. Base64 contains no JSON metacharacters. */
-   rjsonwriter_raw(jsonwriter, "\"", 1);
-   if (sys_lbl)
-   {
-      rjsonwriter_raw(jsonwriter, ",", 1);
-      rjsonwriter_raw(jsonwriter, " ", 1);
-      rjsonwriter_add_string(jsonwriter, "label");
-      rjsonwriter_raw(jsonwriter, ":", 1);
-      rjsonwriter_raw(jsonwriter, " ", 1);
-      rjsonwriter_add_string(jsonwriter, sys_lbl);
-   }
-
-   rjsonwriter_raw(jsonwriter, ",", 1);
-   rjsonwriter_raw(jsonwriter, " ", 1);
-   rjsonwriter_add_string(jsonwriter, "state");
-   rjsonwriter_raw(jsonwriter, ":", 1);
-   rjsonwriter_raw(jsonwriter, " ", 1);
-   rjsonwriter_raw(jsonwriter, "{", 1);
-   rjsonwriter_raw(jsonwriter, " ", 1);
-   rjsonwriter_add_string(jsonwriter, "paused");
-   rjsonwriter_raw(jsonwriter, ":", 1);
-   rjsonwriter_raw(jsonwriter, " ", 1);
-   rjsonwriter_rawf(jsonwriter, "%u", (paused ? 1 : 0));
-   {
-      static const char* state_labels[] = { "b", "y", "select", "start", "up", "down", "left", "right", "a", "x", "l", "r", "l2", "r2", "l3", "r3" };
-      int i;
 #ifdef HAVE_ACCESSIBILITY
-      /* in RetroPad order, as the labels are */
-      uint16_t held = input_driver_ai_gamepad_held();
+   held = input_driver_ai_gamepad_held();
 #endif
-      for (i = 0; i < (int)ARRAY_SIZE(state_labels); i++)
-      {
-         rjsonwriter_raw(jsonwriter, ",", 1);
-         rjsonwriter_raw(jsonwriter, " ", 1);
-         rjsonwriter_add_string(jsonwriter, state_labels[i]);
-         rjsonwriter_raw(jsonwriter, ":", 1);
-         rjsonwriter_raw(jsonwriter, " ", 1);
-#ifdef HAVE_ACCESSIBILITY
-         rjsonwriter_rawf(jsonwriter, "%u",
-               (unsigned)((held >> i) & 1u));
-#else
-         rjsonwriter_rawf(jsonwriter, "%u", 0);
-#endif
-      }
-   }
-   rjsonwriter_raw(jsonwriter, " ", 1);
-   rjsonwriter_raw(jsonwriter, "}", 1);
-   rjsonwriter_raw(jsonwriter, " ", 1);
-   rjsonwriter_raw(jsonwriter, "}", 1);
-
-   if ((suffix = rjsonwriter_get_memory_buffer(jsonwriter, &suffix_len)))
+   json_buffer = translation_request_body(bmp_buffer, buffer_bytes,
+         sys_lbl, paused, held, &body_len);
+   free(bmp_buffer);
+   if (json_buffer)
    {
-      if ((size_t)bmp64_len + sizeof(prefix) + suffix_len > INT_MAX)
-         goto finish;
-      body_len = sizeof(prefix) - 1 + bmp64_len + suffix_len;
-      if (!(json_buffer = (char*)malloc(body_len + 1)))
-         goto finish;
-      memcpy(json_buffer, prefix, sizeof(prefix) - 1);
-      if (base64_into(json_buffer + sizeof(prefix) - 1, (size_t)bmp64_len + 1,
-               bmp_buffer, (size_t)buffer_bytes) != (size_t)bmp64_len)
-         goto finish;
-      memcpy(json_buffer + sizeof(prefix) - 1 + bmp64_len, suffix,
-            (size_t)suffix_len + 1);
-      free(bmp_buffer);
-      bmp_buffer = NULL;
 #ifdef DEBUG
       if (access_st->ai_service_auto != 2)
-         RARCH_LOG("[Translation] Request size: %d\n", bmp64_len);
+         RARCH_LOG("[Translation] Request size: %d\n", (int)body_len);
 #endif
 
       {
@@ -1580,12 +1594,7 @@ static bool http_translate(
       }
    }
 
-finish:
-   if (bmp_buffer)
-      free(bmp_buffer);
    free(json_buffer);
-   if (jsonwriter)
-      rjsonwriter_free(jsonwriter);
    return success;
 }
 

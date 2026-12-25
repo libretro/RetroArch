@@ -17,8 +17,10 @@ transfer = s[start:end]
 response = s[s.index('typedef struct translation_response\n'):s.index('typedef struct translation_driver\n')]
 start = s.index('/* Context passed through HTTP task for callback */')
 http = s[start:s.index('\n}', s.index('static void handle_translation_cb(', start)) + 2]
+request = s[s.index('static char *translation_request_body('):s.rindex('static bool http_translate(')]
 program = r'''
 #include <assert.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -56,7 +58,28 @@ static void translation_notify(void *u, const char *text, const char *error)
    assert(!text && error);
    callbacks++;
 }
-''' + http + r'''
+''' + http + request + r'''
+static void check_request(void)
+{
+   static const uint8_t bytes[] = { 0, 1, 2, 3 };
+   static const char expected[] = "{ \"image\": \"AAECAw==\", \"label\": \"core__Game\""
+      ", \"state\": { \"paused\": 1, \"b\": 1, \"y\": 0, \"select\": 1, \"start\": 0"
+      ", \"up\": 1, \"down\": 0, \"left\": 1, \"right\": 0"
+      ", \"a\": 1, \"x\": 0, \"l\": 1, \"r\": 0"
+      ", \"l2\": 1, \"r2\": 0, \"l3\": 1, \"r3\": 1 } }";
+   size_t n;
+   char *body = translation_request_body(bytes, 4, "core__Game", true, 0xd555, &n);
+   assert(body && n == sizeof(expected) - 1 && !strcmp(body, expected));
+   free(body);
+   body = translation_request_body(bytes, 3, NULL, false, 0, &n);
+   assert(body && n == strlen(body) && !strstr(body, "label")
+         && strstr(body, "\"paused\": 0") && !strstr(body, ": 1"));
+   free(body);
+   body = translation_request_body(bytes, 2, "a\"b\n</", false, 0, &n);
+   assert(body && n == strlen(body) && strstr(body, "\"label\": \"a\\\"b\\n<\\/\""));
+   free(body);
+   assert(!translation_request_body(bytes, INT_MAX, NULL, false, 0, &n));
+}
 static void check_large_image(translation_response_t *r, void *u)
 {
    http_transfer_data_t *body = (http_transfer_data_t*)u;
@@ -159,6 +182,7 @@ int main(void)
    assert(out && out != prev && prev);
    free(out);
    free(prev);
+   check_request();
    check_response();
    puts("PASS: translation snapshot bounds and zero-copy readback ownership transfer");
    return 0;
