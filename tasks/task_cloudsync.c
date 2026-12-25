@@ -402,6 +402,7 @@ static bool task_cloud_sync_write_local_manifest(
 struct tcs_fetch;
 static bool task_cloud_sync_refused(struct tcs_fetch *rec, bool there, const char *hash);
 static void task_cloud_sync_see_refused(struct tcs_fetch *rec);
+static void task_cloud_sync_send_looked(struct tcs_fetch *rec);
 static void task_cloud_sync_delete_cb(void *user_data, const char *path, bool success, RFILE *file);
 static void task_cloud_sync_upload_cb(void *user_data, const char *path, bool success, RFILE *file);
 
@@ -2734,9 +2735,10 @@ static bool task_cloud_sync_large_waits(const task_cloud_sync_state_t *sync_stat
    item = &sync_state->current_manifest->list[sync_state->current_idx];
    if (item->bytes < CS_LARGE_FILE)
       return false;
-   /* Nothing to send of one that has not changed */
+   /* An unchanged file can still need sending if the server has no row. */
    synced = task_cloud_sync_same_name(sync_state->local_manifest, item->key);
-   return !synced || !string_is_equal(synced->hash, item->hash);
+   return !synced || !string_is_equal(synced->hash, item->hash)
+      || !cloud_manifest_find(sync_state->server_manifest, item->key);
 }
 
 /* The diff's current file hashed inside @b, so a large one is spread
@@ -3011,12 +3013,51 @@ typedef struct tcs_fetch
    bool                     gone;
    /* The download is hashed, and file is the one that it is to replace */
    bool                     replaces;
-   /* An upload of CS_LARGE_FILE or more, under way */
+   /* Holds a large upload slot, including a look before sending. */
    bool                     large;
    /* That one is not what the diff saw: written since */
    bool                     written;
+   /* The upload is of a file the server's manifest has no word of, and
+    * waits for a look at whether the server has it (CS_LOOK_*) */
+   uint8_t                  look;
    char                     hash[33];
 } task_cloud_sync_fetch_state_t;
+
+#define CS_LOOK_ASK  1 /* not looked yet */
+#define CS_LOOK_SEND 2 /* it has none: to be sent */
+
+static void task_cloud_sync_large_begin(task_cloud_sync_fetch_state_t *rec)
+{
+   if (!rec->large && rec->server_file->bytes >= CS_LARGE_FILE)
+   {
+      rec->large = true;
+      rec->sync_state->large++;
+   }
+}
+
+static void task_cloud_sync_large_end(task_cloud_sync_fetch_state_t *rec)
+{
+   if (rec->large)
+   {
+      rec->sync_state->large--;
+      rec->large = false;
+   }
+}
+
+static bool task_cloud_sync_send(task_cloud_sync_fetch_state_t *rec, RFILE *file)
+{
+   struct cloud_file *item = rec->server_file;
+   /* A preceding read's result does not describe the upload. */
+   rec->version.same    = false;
+   rec->version.refused = false;
+   rec->version.md5[0]  = '\0';
+   strlcpy(rec->version.have, item->hash, sizeof(rec->version.have));
+   task_cloud_sync_large_begin(rec);
+   if (cloud_sync_update(item->key, file, &rec->version, task_cloud_sync_upload_cb, rec))
+      return true;
+   task_cloud_sync_large_end(rec);
+   return false;
+}
 
 /* A download is written here first and moved into place only once it
  * is whole, so a transfer that fails part-way leaves the local file as
@@ -3398,6 +3439,12 @@ static void task_cloud_sync_fetched_run(task_cloud_sync_state_t *sync_state,
             }
             continue;
          }
+         if (rec->look == CS_LOOK_SEND)
+         {
+            sync_state->fetched = rec->next;
+            task_cloud_sync_send_looked(rec);
+            continue;
+         }
          /* The server has the file the read named, and sent none */
          if (rec->version.same)
          {
@@ -3473,10 +3520,14 @@ static void task_cloud_sync_fetch_cb(void *user_data, const char *path, bool suc
       if (file)
          filestream_close(file);
       task_cloud_sync_fetch_discard(fetch_state);
-      /* None there: for the task thread, which may ask again */
+      /* None there: for the task thread, which sends the file or may ask
+       * again */
       if (success)
       {
-         fetch_state->gone = true;
+         if (fetch_state->look)
+            fetch_state->look = CS_LOOK_SEND;
+         else
+            fetch_state->gone = true;
          task_cloud_sync_fetched_push(fetch_state, NULL);
          return;
       }
@@ -3736,9 +3787,6 @@ static void task_cloud_sync_upload_cb(void *user_data, const char *path, bool su
    if (!rec)
       return;
    sync_state = rec->sync_state;
-   if (rec->large)
-      sync_state->large--;
-   rec->large = false;
 
    if (success)
    {
@@ -3778,6 +3826,7 @@ static void task_cloud_sync_upload_cb(void *user_data, const char *path, bool su
       sync_state->failures = true;
    }
 
+   task_cloud_sync_large_end(rec);
    task_cloud_sync_waiting_dec(sync_state);
    free(rec);
 }
@@ -3793,8 +3842,10 @@ static bool task_cloud_sync_refused(task_cloud_sync_fetch_state_t *rec,
    const char              *key        = CS_FILE_KEY(rec->server_file);
    bool                     same       = hash
       && string_is_equal(hash, CS_FILE_HASH(rec->server_file));
+   bool                     outdated   = false;
    size_t                   idx;
 
+   task_cloud_sync_large_end(rec);
    if (!there || (hash && !*hash))
    {
       RARCH_WARN(CSPFX "Could not tell what the server has for \"%s\".\n", key);
@@ -3815,12 +3866,13 @@ static bool task_cloud_sync_refused(task_cloud_sync_fetch_state_t *rec,
    if (     !rec->deleting && !same && !rec->again
          && task_cloud_sync_journal_has(sync_state, key, hash))
    {
-      RFILE *file = filestream_open(rec->server_file->path,
+      RFILE *file   = filestream_open(rec->server_file->path,
             RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS);
+      bool   looked = rec->look != 0;
       rec->again           = true;
+      rec->look            = 0;
       rec->gone            = false;
       rec->file            = NULL;
-      rec->version.have[0] = '\0';
       if (!hash)
       {
          rec->version.known   = true;
@@ -3829,7 +3881,10 @@ static bool task_cloud_sync_refused(task_cloud_sync_fetch_state_t *rec,
       RARCH_LOG(CSPFX "The server has \"%s\" as this device last left it.\n", key);
       if (file)
       {
-         if (cloud_sync_update(key, file, &rec->version, task_cloud_sync_upload_cb, rec))
+         /* Not noted yet after a look */
+         if (looked)
+            task_cloud_sync_journal_add(sync_state, key, CS_FILE_HASH(rec->server_file));
+         if (task_cloud_sync_send(rec, file))
             return true;
          filestream_close(file);
       }
@@ -3868,19 +3923,28 @@ static bool task_cloud_sync_refused(task_cloud_sync_fetch_state_t *rec,
    }
    /* Another device's, or its delete: the server manifest says what is
     * there now and ours what we last had from it, which is a conflict
-    * for this sync and for the next */
-   RARCH_WARN(CSPFX "Conflicting change of %s: another device %s it during this sync.\n",
-         key, hash ? "replaced" : "deleted");
+    * for this sync and for the next. Unless this device did not change
+    * its own, a look found: then the next sync downloads the other. */
    if (hash)
       task_cloud_sync_add_server_row(sync_state, key, hash,
             task_cloud_sync_version_name(&rec->version), NULL, true);
    else if (cloud_manifest_search(sync_state->server_manifest, key, &idx))
       task_cloud_sync_add_to_updated_manifest(sync_state, key, NULL, true);
    if (cloud_manifest_search(sync_state->local_manifest, key, &idx))
-      task_cloud_sync_add_to_updated_manifest(sync_state, key,
-            CS_FILE_HASH(&sync_state->local_manifest->list[idx]), false);
+   {
+      const char *was = CS_FILE_HASH(&sync_state->local_manifest->list[idx]);
+      outdated        = rec->look && string_is_equal(was, CS_FILE_HASH(rec->server_file));
+      task_cloud_sync_add_to_updated_manifest(sync_state, key, was, false);
+   }
    sync_state->need_manifest_uploaded = true;
-   sync_state->conflicts              = true;
+   if (outdated)
+      RARCH_LOG(CSPFX "The server has a newer \"%s\", for the next sync.\n", key);
+   else
+   {
+      RARCH_WARN(CSPFX "Conflicting change of %s: another device %s it during this sync.\n",
+            key, hash ? "replaced" : "deleted");
+      sync_state->conflicts = true;
+   }
    return false;
 }
 
@@ -3898,6 +3962,34 @@ static void task_cloud_sync_see_refused(task_cloud_sync_fetch_state_t *rec)
             &rec->version, task_cloud_sync_fetch_cb, rec))
       return;
    task_cloud_sync_refused(rec, false, NULL);
+   task_cloud_sync_waiting_dec(sync_state);
+   free(rec);
+}
+
+/* Sends the file of @rec's upload, which the server was found not to have.
+ * The task thread. */
+static void task_cloud_sync_send_looked(task_cloud_sync_fetch_state_t *rec)
+{
+   task_cloud_sync_state_t *sync_state = rec->sync_state;
+   const char              *key        = CS_FILE_KEY(rec->server_file);
+   RFILE                   *file       = filestream_open(rec->server_file->path,
+         RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS);
+
+   /* None, still */
+   rec->look            = 0;
+   rec->version.known   = true;
+   rec->version.etag[0] = '\0';
+   if (file)
+   {
+      task_cloud_sync_journal_add(sync_state, key, CS_FILE_HASH(rec->server_file));
+      if (task_cloud_sync_send(rec, file))
+         return;
+      filestream_close(file);
+   }
+   task_cloud_sync_large_end(rec);
+   RARCH_WARN(CSPFX "Uploading \"%s\" failed.\n", key);
+   task_cloud_sync_keep_records(sync_state, key);
+   sync_state->failures = true;
    task_cloud_sync_waiting_dec(sync_state);
    free(rec);
 }
@@ -3935,7 +4027,13 @@ static void task_cloud_sync_version_to_replace(
  * Uploads the current file to the cloud. The current file is defined
  * as whatever file is indicated by the current manifest (that is, the
  * local, actually true manifest) combined with whatever the iteration
- * variable indicates (the one specific to the current manifest)
+ * variable indicates (the one specific to the current manifest).
+ *
+ * One the last sync had and the server's manifest does not is looked for
+ * on the server first: the manifest can have been lost and made again by
+ * a device that does not know the file. A server that refuses to replace
+ * another device's makes a conflict of it even where this device changed
+ * nothing, and one that cannot refuse loses it.
  */
 static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_state)
 {
@@ -3945,6 +4043,7 @@ static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_st
    RFILE            *file;
    char              name[48];
    size_t            cap;
+   const struct cloud_file       *synced;
    task_cloud_sync_fetch_state_t *rec;
 
    if (task_cloud_sync_should_ignore_file(path))
@@ -3996,21 +4095,29 @@ static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_st
       rec->server_file = item;
       rec->fetching    = (char*)(rec + 1);
       rec->upload      = true;
-      rec->large       = item->bytes >= CS_LARGE_FILE;
       fill_pathname_join_special(rec->fetching, sync_state->dir_core_assets, name, cap);
       task_cloud_sync_version_to_replace(sync_state, path, &rec->version);
-      strlcpy(rec->version.have, item->hash, sizeof(rec->version.have));
    }
 
-   task_cloud_sync_journal_add(sync_state, path, item->hash);
-   filestream_seek(file, 0, SEEK_SET);
    task_cloud_sync_waiting_inc(sync_state);
-   if (rec && rec->large)
-      sync_state->large++;
-   if (!rec || !cloud_sync_update(path, file, &rec->version, task_cloud_sync_upload_cb, rec))
+   /* A server without a manifest was asked for every file already */
+   if (     rec && sync_state->conflict_resolution != 1
+         && !sync_state->server_unlisted
+         && !cloud_manifest_find(sync_state->server_manifest, path)
+         && (synced = cloud_manifest_find(sync_state->local_manifest, path))
+         && !string_is_empty(synced->hash))
    {
-      if (rec && rec->large)
-         sync_state->large--;
+      rec->look = CS_LOOK_ASK;
+      task_cloud_sync_large_begin(rec);
+      filestream_close(file);
+      task_cloud_sync_fetched_push(rec, NULL);
+      return;
+   }
+   if (rec)
+      task_cloud_sync_journal_add(sync_state, path, item->hash);
+   filestream_seek(file, 0, SEEK_SET);
+   if (!rec || !task_cloud_sync_send(rec, file))
+   {
       task_cloud_sync_keep_records(sync_state, path);
       filestream_close(file);
       task_cloud_sync_waiting_dec(sync_state);
@@ -4372,7 +4479,6 @@ static void task_cloud_sync_find_next(task_cloud_sync_state_t *sync_state)
    const char                    *path;
    char                           name[48];
    size_t                         i, cap;
-   bool                           gone   = false;
 
    /* The same file from each list */
    for (; sync_state->find_idx < find->size
@@ -4382,14 +4488,14 @@ static void task_cloud_sync_find_next(task_cloud_sync_state_t *sync_state)
       struct cloud_file *r = &find->list[sync_state->find_idx];
       if (r->version)
          listed = r;
-      else if (r->hash)
+      else
       {
+         /* One deleted here is asked for too: another device may have made
+          * it again */
          want = r;
-         if (strlen(r->hash) == 32)
+         if (r->hash && strlen(r->hash) == 32)
             have = r->hash;
       }
-      else
-         gone = true;
    }
 
    if (task_cloud_sync_should_ignore_file(row->key))
@@ -4398,11 +4504,7 @@ static void task_cloud_sync_find_next(task_cloud_sync_state_t *sync_state)
    {
       /* Not one of the server's: nothing to ask it */
       if (!(want = listed))
-      {
-         if (gone && !cloud_manifest_append(sync_state->server_manifest, NULL, row->key, NULL))
-            retro_atomic_store_release_int(&sync_state->find_failed, 1);
          return;
-      }
       /* The file this device last had, by the server's own word */
       if (have && string_is_equal(listed->hash, have))
       {
@@ -4412,16 +4514,10 @@ static void task_cloud_sync_find_next(task_cloud_sync_state_t *sync_state)
          return;
       }
    }
-   /* Known to be deleted */
-   else if (!want)
-   {
-      if (!cloud_manifest_append(sync_state->server_manifest, NULL, row->key, NULL))
-         retro_atomic_store_release_int(&sync_state->find_failed, 1);
-      return;
-   }
 
-   /* Read to where the diff would fetch it, to stay if it does */
-   if ((path = cloud_sync_manifest_key_path(want->key)))
+   /* Read to where the diff would fetch it, to stay if it does; one deleted
+    * here has no directory there to be made for a mere question */
+   if (want->hash && (path = cloud_sync_manifest_key_path(want->key)))
       for (i = 0; sync_state->dirlist[i].name; i++)
          if (string_starts_with(want->key, sync_state->dirlist[i].name))
          {
@@ -4463,6 +4559,33 @@ static void task_cloud_sync_find_next(task_cloud_sync_state_t *sync_state)
    }
 }
 
+/* What the last sync knew to be deleted, and the server does not have, the
+ * manifest made for it says too. False when out of memory. */
+static bool task_cloud_sync_find_gone(task_cloud_sync_state_t *sync_state)
+{
+   cloud_manifest_t       *server = sync_state->server_manifest;
+   const cloud_manifest_t *local  = sync_state->local_manifest;
+   size_t                  i, j   = 0, n;
+
+   cloud_manifest_sort(server);
+   n = server->size;
+   for (i = 0; local && i < local->size; i++)
+   {
+      const struct cloud_file *row = &local->list[i];
+      /* The list was not searched for what this sync does not cover */
+      if (     !string_is_empty(row->hash)
+            || (sync_state->listed && !task_cloud_sync_key_in_scope(sync_state, row->key)))
+         continue;
+      while (j < n && cloud_manifest_compare(&server->list[j], row) < 0)
+         j++;
+      if (     (j >= n || cloud_manifest_compare(&server->list[j], row) != 0)
+            && !cloud_manifest_append(server, NULL, row->key, NULL))
+         return false;
+   }
+   cloud_manifest_sort(server);
+   return true;
+}
+
 /* Makes the manifest the server does not have from the files it does,
  * and goes on to the diff with it. One answer missing and nothing is
  * synced: what was not seen could be replaced. */
@@ -4501,7 +4624,9 @@ static void task_cloud_sync_find_server_files(task_cloud_sync_state_t *sync_stat
 
    if (task_cloud_sync_waiting_get(sync_state))
       return;
-   if (retro_atomic_load_acquire_int(&sync_state->find_failed))
+   if (     retro_atomic_load_acquire_int(&sync_state->find_failed)
+         || (     sync_state->find_idx >= sync_state->find->size
+               && !task_cloud_sync_find_gone(sync_state)))
    {
       sync_state->failures    = true;
       sync_state->fatal_error = "Cannot read the files on the server";
@@ -4509,7 +4634,6 @@ static void task_cloud_sync_find_server_files(task_cloud_sync_state_t *sync_stat
    }
    else if (sync_state->find_idx >= sync_state->find->size)
    {
-      cloud_manifest_sort(sync_state->server_manifest);
       if (sync_state->listed)
          RARCH_LOG(CSPFX "The server has %u files of this sync's.\n",
                (unsigned)sync_state->server_manifest->size);

@@ -156,6 +156,7 @@ static void write_file(const char *path, size_t size, unsigned seed);
 /* Nonzero: a fetch writes half its bytes and then reports failure, as
  * a transfer cut off part-way. */
 static int fetch_fail;
+static bool fetch_missing;
 /* What a fetch was asked, and whether it says to have gone on from what
  * was there; that many times, with other bytes each time */
 static char fetch_file[256];
@@ -187,6 +188,11 @@ bool cloud_sync_read(const char *path, const char *file,
 {
    fetch_job_t *job;
    sthread_t   *t;
+   if (fetch_missing && string_starts_with(path, "saves/"))
+   {
+      cb(user_data, path, true, NULL);
+      return true;
+   }
    if (!fetch_size || !(job = (fetch_job_t*)calloc(1, sizeof(*job))))
    {
       transfers++;
@@ -245,11 +251,26 @@ bool cloud_sync_update(const char *path, RFILE *file,
    return true;
 }
 
-/* The oldest one under way */
-static void upload_finish(int ok)
+/* The named upload, or the oldest one still under way. */
+static bool upload_finish(const char *key, int ok)
 {
-   unsigned i = uploads_finished++;
-   uploads[i].cb(uploads[i].ud, uploads[i].key, ok != 0, uploads[i].file);
+   unsigned i;
+   for (i = 0; i < uploads_started; i++)
+      if (uploads[i].file && (!key || string_is_equal(key, uploads[i].key)))
+      {
+         RFILE *file = uploads[i].file;
+         uploads[i].file = NULL;
+         uploads_finished++;
+         if (ok < 0)
+         {
+            task_cloud_sync_fetch_state_t *rec =
+               (task_cloud_sync_fetch_state_t*)uploads[i].ud;
+            rec->version.refused = true;
+         }
+         uploads[i].cb(uploads[i].ud, uploads[i].key, ok > 0, file);
+         return true;
+      }
+   return false;
 }
 bool cloud_sync_free(const char *path, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb,
       void *user_data)
@@ -1054,7 +1075,7 @@ static void queue_run(int ends)
 
 /* Large files, one that the server has already among them, and small ones,
  * all uploads left under way by the server. */
-static void large_lane(void)
+static void large_lane(bool look)
 {
    /* L: 1 MiB, new; S: the same, synced already; s: small, new */
    static const char files[] = "LLSssLLsL";
@@ -1085,35 +1106,41 @@ static void large_lane(void)
          list_add(st->server_manifest, key, NULL, hash_of(path));
          list_add(st->local_manifest,  key, NULL, hash_of(path));
       }
+      else if (look && files[i] == 'L')
+         list_add(st->local_manifest, key, NULL, hash_of(path));
    }
 
    task_cloud_sync_task_setup(task, st, "Cloud Sync in progress");
    grant           = 100;
    transfers       = 0;
    uploads_hold    = 1;
+   fetch_missing   = look;
    uploads_started = uploads_finished = 0;
 #define LARGE_RUN() for (i = 0; i < 200; i++) task_cloud_sync_task_handler(task)
    LARGE_RUN();
    check("large uploads: two under way, small ones next to them",
          uploads_started == 4 && st->large == 2);
-   upload_finish(1);
+   check("large uploads: the first large file is in flight",
+         upload_finish("saves/l0.srm", look ? -1 : 1));
+   if (look)
+      check("large uploads: a refusal keeps its slot until the lookup settles",
+            st->large == 2);
    LARGE_RUN();
    check("large uploads: one through, the next starts",
          uploads_started == 5 && st->large == 2);
-   upload_finish(0);
+   check("large uploads: the second large file is in flight",
+         upload_finish("saves/l1.srm", 0));
    LARGE_RUN();
    check("large uploads: one failed, likewise, and what follows it",
          uploads_started == 7 && st->large == 2);
-   while (uploads_finished < uploads_started)
-   {
-      upload_finish(1);
+   while (upload_finish(NULL, 1))
       LARGE_RUN();
-   }
 #undef LARGE_RUN
    check("large uploads: every one is sent, and none left counted",
-         uploads_started == 8 && !st->large
+         uploads_started == 8 && uploads_finished == 8 && !st->large
          && task_cloud_sync_phase_get(st) != CLOUD_SYNC_PHASE_DIFF);
    uploads_hold = 0;
+   fetch_missing = false;
 
    for (i = 0; i < sizeof(files) - 1; i++)
    {
@@ -1240,7 +1267,8 @@ int main(void)
 #ifdef OLD_ASIDES
    server_aside_lane("saves/x.srm.old2");
 #endif
-   large_lane();
+   large_lane(false);
+   large_lane(true);
    queue_lane();
    begin_lane();
    followup_lane();

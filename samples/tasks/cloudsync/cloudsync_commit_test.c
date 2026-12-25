@@ -2684,6 +2684,86 @@ static void other_server_lanes(void)
    free(settings);
 }
 
+/* A file the last sync had is not in the server's manifest: another device
+ * made that without it, and what the server has is looked at */
+static void look_lanes(void)
+{
+   static const struct entry b_only[]   = { { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry both[]     = {
+      { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry theirs[]   = {
+      { "saves/a.srm", NEW }, { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct stored none[]    = { { NULL, NULL } };
+   static const struct stored one_a[]   = { { "saves/a.srm", "one" }, { NULL, NULL } };
+   static const struct stored new_a[]   = { { "saves/a.srm", "new" }, { NULL, NULL } };
+   static const struct stored silent[]  = { { "saves/a.srm", NULL }, { NULL, NULL } };
+   static const struct stored two_a[]   = { { "saves/a.srm", "two" }, { NULL, NULL } };
+   static const struct entry abc[]      = {
+      { "saves/a.srm", "900150983cd24fb0d6963f7d28e17f72" },
+      { "saves/b.srm", TWO }, { NULL, NULL } };
+
+   server = SERVER_OK;
+   put("a.srm", "one");
+   put("b.srm", "two");
+
+   there = new_a;
+   WANT(theirs, both, false);
+   diff("look, a newer one", b_only, both, 0);
+   CHECK(!*sent && fetches == 1);
+   /* A conflict only if this device changed its own too */
+   put("a.srm", "two");
+   WANT(theirs, both, true);
+   diff("look, another's", b_only, both, 0);
+   CHECK(!*sent && fetches == 1);
+   put("a.srm", "one");
+   there = one_a;
+   WANT(both, both, false);
+   diff("look, the same", b_only, both, 0);
+   CHECK(!*sent && fetches == 1);
+   there = none;
+   diff("look, none", b_only, both, 0);
+   CHECK(!strcmp(sent, "saves/a.srm ") && !strcmp(asked, "saves/a.srm=none ") && fetches == 1);
+   there = silent;
+   WANT(b_only, both, true);
+   diff("look, no answer", b_only, both, 0);
+   CHECK(!*sent && fetches == 1);
+   /* Not asked where the player chose, nor for a file that is new */
+   there = new_a;
+   WANT(both, both, false);
+   diff("look, keep local", b_only, both, 1);
+   CHECK(!strcmp(sent, "saves/a.srm ") && !fetches);
+   diff("look, a new file", b_only, b_only, 0);
+   CHECK(!strcmp(sent, "saves/a.srm ") && !fetches);
+   /* The server goes away after the look */
+   there  = none;
+   server = SERVER_AWAY;
+   WANT(b_only, both, true);
+   diff("look, not sent", b_only, both, 0);
+   CHECK(!*sent && fetches == 1);
+
+   /* What was sent after a look and got no answer is noted, so that the next
+    * look knows it for this device's own: twice, played on in between */
+   wrote  = true;
+   server = SERVER_REFUSES;
+   put("a.srm", "new");
+   diff("look, sent without an answer", b_only, both, 0);
+   CHECK(!strcmp(sent, "saves/a.srm ") && fetches == 1);
+   put("a.srm", "two");
+   there  = new_a;
+   diff("look, sent again without an answer", b_only, NULL, 0);
+   CHECK(!strcmp(sent, "saves/a.srm ") && fetches == 1);
+   put("a.srm", "abc");
+   there  = two_a;
+   server = SERVER_OK;
+   wrote  = false;
+   WANT(abc, abc, false);
+   diff("look, its own", b_only, NULL, 0);
+   CHECK(!strcmp(sent, "saves/a.srm ") && fetches == 1);
+   there  = NULL;
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+}
+
 /* An empty file on the server, whatever its manifest says of it */
 static void empty_lanes(void)
 {
@@ -2901,11 +2981,23 @@ static void unlisted_lanes(void)
       put("a.srm", "one");
    }
 
-   /* What is known to be deleted stays so, and is not asked for */
+   /* What is known to be deleted stays so where the server has none */
    unlisted = same_a;
    WANT(c_gone, c_gone, false);
    diff("unlisted, a deleted file", NULL, c_gone, 0);
-   CHECK(!strcmp(sent, "saves/sub/b.srm ") && !*deleted && fetches == 2);
+   CHECK(!strcmp(sent, "saves/sub/b.srm ") && !*deleted && fetches == 3);
+
+   /* Another device has made it again: it is downloaded, not deleted */
+   unlisted = has_c;
+   {
+      static const struct entry want[] = { { "saves/a.srm", ONE },
+         { "saves/c.srm", NEW }, { "saves/sub/b.srm", TWO }, { NULL, NULL } };
+      WANT(want, want, false);
+      diff("unlisted, deleted here and made again", NULL, c_gone, 0);
+      snprintf(path, sizeof(path), "%s/disk/c.srm", directory);
+      CHECK(!*sent && !*deleted && holds(path, "new"));
+      put("c.srm", NULL);
+   }
 
    for (i = 0; i < 8; i++)
    {
@@ -4095,6 +4187,14 @@ static void list_lanes(void)
          { "saves/b.srm", TWO, "\"b5\"" }, { "saves/c.srm", "" }, { NULL, NULL } };
       put("c.srm", NULL);
       listing = "saves/a.srm\t\"a5\"\t" ONE "\nsaves/b.srm\t\"b5\"\t" TWO "\n";
+      {
+         /* one that this sync does not cover it says nothing of */
+         static const struct entry with[] = { { "saves/a.srm", ONE },
+            { "saves/b.srm", TWO }, { "saves/c.srm", "" },
+            { "states/x.state", "" }, { NULL, NULL } };
+         WANT(gone, with, false);
+         diff("listed, a root not synced", NULL, with, 0);
+      }
       WANT(gone, had, false);
       diff("listed, deleted", NULL, had, 0);
       CHECK(!fetches && !*sent && !*deleted);
@@ -4451,6 +4551,7 @@ int main(void)
    temporary_lanes();
    other_server_lanes();
    empty_lanes();
+   look_lanes();
    full_disk_lanes();
    recording_lane();
    memory_lanes();
