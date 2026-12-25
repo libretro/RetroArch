@@ -85,7 +85,10 @@ static req_kind_t classify(const stub_request_t *req)
       return REQ_COPY;
    if (!strcmp(req->method, "PATCH") && strstr(req->url, "uploadType=media"))
       return REQ_PATCH;
-   if (!strcmp(req->method, "POST") && !strcmp(req->url, GDRIVE_API_BASE "/files"))
+   /* a folder, and a file with its content */
+   if (!strcmp(req->method, "POST") && (   !strcmp(req->url, GDRIVE_API_BASE "/files")
+            || !strcmp(req->url, GDRIVE_UPLOAD_BASE
+               "/files?uploadType=multipart&fields=id,md5Checksum")))
       return REQ_CREATE;
    return REQ_OTHER;
 }
@@ -270,8 +273,8 @@ static void test_no_backup_wanted(const char *tmp)
 
    run_update("saves/a.srm", false, &missing, &run, tmp);
    CHECK(!count(&run, REQ_COPY) && count(&run, REQ_CREATE) == 1
-         && count(&run, REQ_PATCH) == 1 && run.calls == 1 && run.success,
-         "a file that does not exist yet has nothing to keep");
+         && !count(&run, REQ_PATCH) && run.calls == 1 && run.success,
+         "a file that does not exist yet has nothing to keep, and is sent at once");
 
    run_update(CLOUD_SYNC_SERVER_MANIFEST, false, &exists, &run, tmp);
    CHECK(!count(&run, REQ_COPY) && count(&run, REQ_PATCH) == 1
@@ -1348,8 +1351,8 @@ static void test_version_condition(const char *tmp)
       { DEL,  M1, OK, NULL, "SM", { "200" FOUND(M1), "404{}" } },
       { ASIDE, M1, OK, NULL, "SM", { "200" FOUND(M1), "200" META("a.srm-261225-000000", "false", M1) } },
       /* there was none, and is none, or one with nothing in it yet */
-      { UP,   "", OK, M2, "SNP",  { "200" NONE, "200{\"id\":\"FILE1\"}", "200" IDM(M2) } },
-      { UP,   "", OK, M2, "SMNP", { "200" FOUND(M1), "200" META("other", "false", M1), "200{\"id\":\"FILE1\"}", "200" IDM(M2) } },
+      { UP,   "", OK, M2, "SN",   { "200" NONE, "200" IDM(M2) } },
+      { UP,   "", OK, M2, "SMN",  { "200" FOUND(M1), "200" META("other", "false", M1), "200" IDM(M2) } },
       { UP,   "", OK, M2, "SMP",  { "200" FOUND(M0), "200" META("a.srm", "false", M0), "200" IDM(M2) } },
       { KEEP, "", OK, M2, "SMCP", { "200" FOUND(M0), "200{\"name\":\"a.srm\"}", "200" IDM(M0), "200" IDM(M2) } },
       { UP,   "", REFUSED, "", "SM", { "200" FOUND(M0), "200" META("a.srm", "false", M1) } },
@@ -1361,6 +1364,7 @@ static void test_version_condition(const char *tmp)
       { DEL,  "",   OK, NULL, "SD", { "200" FOUND(M1), "204" } },
       /* no answer is no leave */
       { UP,   M1, FAIL, NULL, "SM", { "200" FOUND(M1), "500" } },
+      { UP,   "", FAIL, NULL, "SN", { "200" NONE, "500" } },
       { DEL,  M1, FAIL, NULL, "SM", { "200" FOUND(M1), "200{}" } },
       { UP,   M1, FAIL, NULL, "SMTSM", { "200" FOUND(M1), "401{}", "200{\"access_token\":\"t\"}", "200" FOUND(M1), "401{}" } },
       { UP,   M1, OK, M2, "SMTSMP", { "200" FOUND(M1), "401{}", "200{\"access_token\":\"t\"}", "200" FOUND(M1), "200" META("a.srm", "false", M1), "200" IDM(M2) } },
@@ -1401,7 +1405,7 @@ static void test_version_condition(const char *tmp)
             asked[n] = strstr(u, "/token") ? 'T' : strstr(u, "?q=") ? 'S'
                : !strcmp(u, GDRIVE_API_BASE "/files/FILE1/copy?fields=id,md5Checksum") ? 'C'
                : !strcmp(u, GDRIVE_UPLOAD_BASE "/files/FILE1?uploadType=media&fields=id,md5Checksum") ? 'P'
-               : !strcmp(u, GDRIVE_API_BASE "/files") ? 'N'
+               : !strcmp(u, GDRIVE_UPLOAD_BASE "/files?uploadType=multipart&fields=id,md5Checksum") ? 'N'
                : !strcmp(u, GDRIVE_API_BASE "/files/FILE1?fields=name,trashed,md5Checksum") ? 'M'
                : strcmp(u, GDRIVE_API_BASE "/files/FILE1") ? '?'
                : !strcmp(m, "DELETE") ? 'D' : !strcmp(m, "PATCH") ? 'R' : '?';
@@ -1456,6 +1460,100 @@ static void test_version_condition(const char *tmp)
 #undef NONE
 #undef META
 #undef IDM
+}
+
+/* A new file is one request: what it is called and where, then what is in
+ * it, whichever way the bytes are taken, and again when it is replayed. */
+static void test_create_body(const char *tmp)
+{
+   static const size_t sizes[] = { 0, 1, 5000 };
+   static const size_t runs[]  = { 1, 7, 300, 8192 };
+   static char         data[5000], got[8192];
+   char                want[512], bound[80];
+   run_t               run;
+   RFILE              *rfile;
+   unsigned            i, r, again;
+
+   for (i = 0; i < sizeof(data); i++)
+      data[i] = (char)(i * 7);
+   for (i = 0; i < 3; i++)
+   {
+      size_t head, len = sizes[i];
+      const char *b;
+      filestream_write_file(tmp, data, (int64_t)len);
+      rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      filestream_seek(rfile, 0, SEEK_END);
+      memset(&run, 0, sizeof(run));
+      stub_has_pending = false;
+      gdrive_update("it's \"1\".srm", rfile, NULL, on_done, &run);
+      answer(200, "{\"files\":[]}");
+      CHECK(classify(&stub_pending) == REQ_CREATE && stub_pending.rewound,
+            "one that can be replayed, got %s", stub_pending.url);
+      b = !strncmp(stub_pending.type, "multipart/related; boundary=", 28)
+         ? stub_pending.type + 28 : "";
+      CHECK(strlen(b) > 20 && strlen(b) <= 70 && !strpbrk(b, " \"()<>@,;:/[]?="),
+            "its type names the boundary, got %s", stub_pending.type);
+      strlcpy(bound, b, sizeof(bound));
+      head = snprintf(want, sizeof(want),
+            "--%s\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
+            "{\"name\":\"it's \\\"1\\\".srm\",\"parents\":[\"%s\"]}\r\n--%s\r\n"
+            "Content-Type: application/octet-stream\r\n\r\n",
+            bound, gdrive_st.folder_id, bound);
+      snprintf(want + head, sizeof(want) - head, "\r\n--%s--\r\n", bound);
+      CHECK(stub_pending.body_len == strlen(want) + len, "%u bytes said, %u there",
+            (unsigned)stub_pending.body_len, (unsigned)(strlen(want) + len));
+      /* what went out first, with the file handed over at its end */
+      r = len < sizeof(stub_pending.body) - 1 - head
+         ? (unsigned)len : (unsigned)(sizeof(stub_pending.body) - 1 - head);
+      CHECK(!memcmp(stub_pending.body, want, head)
+            && !memcmp(stub_pending.body + head, data, r), "%u bytes, first time", (unsigned)len);
+      /* No more of a file than was said, should it have grown */
+      if (len == 1)
+         filestream_write_file(tmp, data, 9);
+      for (r = 0; r < 4; r++)
+         for (again = 0; again < 2; again++)
+         {
+            void   *st  = stub_pending.user_data;
+            size_t  n   = 0;
+            int64_t did = 1;
+            while (n < stub_pending.body_len && did > 0)
+            {
+               size_t left = stub_pending.body_len - n;
+               did = gdrive_create_source(st, got + n, runs[r] < left ? runs[r] : left);
+               n  += did > 0 ? (size_t)did : 0;
+            }
+            CHECK(n == stub_pending.body_len && !memcmp(got, want, head)
+                  && !memcmp(got + head, data, len)
+                  && !memcmp(got + head + len, want + head, n - head - len),
+                  "%u bytes by %u: %u taken", (unsigned)len, (unsigned)runs[r], (unsigned)n);
+            CHECK(gdrive_create_rewind(st), "and over again");
+         }
+      answer(200, "{\"id\":\"NEW\"}");
+      CHECK(run.calls == 1 && run.success && !stub_has_pending, "that is all");
+      /* A file cut short since is not made up for */
+      if (len > 1)
+      {
+         gdrive_update("cut.srm", rfile, NULL, on_done, &run);
+         answer(200, "{\"files\":[]}");
+         filestream_write_file(tmp, data, 1);
+         for (r = 0; r < 9 && gdrive_create_source(stub_pending.user_data,
+                  got, sizeof(got)) > 0; r++);
+         CHECK(r < 9, "the end of a file cut short is its end");
+         answer(500, "");
+      }
+      filestream_close(rfile);
+   }
+   /* Not to be asked for: told, once, and nothing is kept */
+   filestream_write_file(tmp, "SAVEDATA", 8);
+   rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   memset(&run, 0, sizeof(run));
+   gdrive_update("a.srm", rfile, NULL, on_done, &run);
+   stub_fail_next_push = true;
+   answer(200, "{\"files\":[]}");
+   CHECK(run.calls == 1 && !run.success && !stub_has_pending, "a create refused is a failure");
+   filestream_close(rfile);
 }
 
 /* The token running out during the look for a folder, or the create of one
@@ -1532,11 +1630,6 @@ static void test_folder_token_refresh(const char *tmp)
       answer(200, none);
       CHECK(classify(&stub_pending) == REQ_CREATE, "and it is created again");
       answer(how ? 401 : 200, how ? "{}" : created);
-      if (!how)
-      {
-         CHECK(classify(&stub_pending) == REQ_PATCH, "then sent");
-         answer(200, "{}");
-      }
       CHECK(run.calls == 1 && run.success == !how && !stub_has_pending,
             "file, case %u: %u reports, %d", how, run.calls, run.success);
       filestream_close(rfile);
@@ -2037,6 +2130,7 @@ int main(void)
    test_shared_search_fails();
    test_folder_token_refresh(tmp);
    test_version_condition(tmp);
+   test_create_body(tmp);
    test_distinct_pending_keys();
    test_nested_folder_waiters();
    test_overlong_folder_segment();

@@ -152,6 +152,13 @@ typedef struct gdrive_cb_state
     * where to start over (gdrive_check()) */
    void (*act)(struct gdrive_cb_state *cb_st);
    void (*redo)(struct gdrive_cb_state *cb_st);
+   /* What a new file is sent between (gdrive_create_source()): its first
+    * head_len bytes ahead of it, the rest behind */
+   char *wrap;
+   size_t head_len;
+   size_t wrap_len;
+   int64_t body_len;
+   int64_t body_pos;
    /* Of a download, as it comes */
    MD5_CTX md5;
    bool retried;
@@ -2134,46 +2141,6 @@ static GDRIVE_NOINLINE void gdrive_do_patch(gdrive_cb_state_t *cb_st)
    free(headers);
 }
 
-static void gdrive_create_cb(retro_task_t *task, void *task_data,
-      void *user_data, const char *err)
-{
-   gdrive_cb_state_t    *cb_st = (gdrive_cb_state_t *)user_data;
-   http_transfer_data_t *data  = (http_transfer_data_t *)task_data;
-
-   if (!cb_st)
-      return;
-
-   /* Nothing was created */
-   if (data && data->status == 401 && !cb_st->retried)
-   {
-      cb_st->retried = true;
-      gdrive_refresh_then_retry(gdrive_do_update, cb_st);
-      return;
-   }
-
-   if (!data || data->status < 200 || data->status >= 300)
-   {
-      if (data)
-         gdrive_log_http_failure(cb_st->path, data);
-      gdrive_cb_state_finish(cb_st, false);
-      return;
-   }
-
-   if (!gdrive_json_string(data->data, data->len,
-            "id", cb_st->file_id, sizeof(cb_st->file_id)))
-   {
-      RARCH_WARN(GDPFX "Create response missing file ID for %s\n",
-            cb_st->path);
-      gdrive_cb_state_finish(cb_st, false);
-      return;
-   }
-
-   RARCH_DBG(GDPFX "Created file %s (id: %s)\n",
-         cb_st->path, cb_st->file_id);
-   cb_st->retried = false;
-   gdrive_do_patch(cb_st);
-}
-
 /* With destructive sync off, a delete keeps the server's copy - renamed
  * in place to <name>-<yymmdd-hhmmss> - but an upload replaced its
  * content outright.  Before the PATCH, copy the file (files.copy, done
@@ -2264,31 +2231,119 @@ static GDRIVE_NOINLINE void gdrive_backup_then_patch(
    free(headers);
 }
 
-/* The file doesn't exist: create its metadata first, then upload */
+/* The body of a create: what goes ahead of the file, the file as it is
+ * read, and what goes behind it. */
+static int64_t gdrive_create_source(void *userdata, void *buf, size_t len)
+{
+   int64_t            n;
+   gdrive_cb_state_t *cb_st = (gdrive_cb_state_t*)userdata;
+   int64_t            pos   = cb_st->body_pos;
+   int64_t            head  = (int64_t)cb_st->head_len;
+   int64_t            left  = head - pos;
+
+   if (left <= 0)
+   {
+      if ((left = head + cb_st->body_len - pos) > 0)
+      {
+         n = filestream_read(cb_st->rfile, buf,
+               left < (int64_t)len ? left : (int64_t)len);
+         if (n > 0)
+            cb_st->body_pos += n;
+         return n;
+      }
+      /* Behind the file: on in wrap from where the head ended */
+      pos -= cb_st->body_len;
+      left = (int64_t)cb_st->wrap_len - pos;
+   }
+   n = left < (int64_t)len ? left : (int64_t)len;
+   memcpy(buf, cb_st->wrap + pos, (size_t)n);
+   cb_st->body_pos += n;
+   return n;
+}
+
+static bool gdrive_create_rewind(void *userdata)
+{
+   gdrive_cb_state_t *cb_st = (gdrive_cb_state_t*)userdata;
+   cb_st->body_pos          = 0;
+   return gdrive_upload_rewind(cb_st->rfile);
+}
+
+static void gdrive_create_cb(retro_task_t *task, void *task_data,
+      void *user_data, const char *err)
+{
+   gdrive_cb_state_t    *cb_st = (gdrive_cb_state_t *)user_data;
+   http_transfer_data_t *data  = (http_transfer_data_t *)task_data;
+
+   if (!cb_st)
+      return;
+
+   free(cb_st->wrap);
+   cb_st->wrap = NULL;
+
+   /* Nothing was created */
+   if (data && data->status == 401 && !cb_st->retried)
+   {
+      cb_st->retried = true;
+      gdrive_refresh_then_retry(gdrive_do_update, cb_st);
+      return;
+   }
+   gdrive_upload_cb(task, task_data, user_data, err);
+}
+
+/* The file doesn't exist: created with its content, in one request, so
+ * that none is left there without. */
 static GDRIVE_NOINLINE void gdrive_create_file(gdrive_cb_state_t *cb_st)
 {
-   char json[PATH_MAX_LENGTH + 512];
-   size_t pos;
-   char *headers;
+   char type[80];
+   const char *boundary;
+   char *headers    = NULL;
+   bool pushed      = false;
+   size_t pos       = 0;
+   size_t size      = PATH_MAX_LENGTH + 1024;
    const char *name = path_basename(cb_st->path);
 
-   pos  = strlcpy(json, "{\"name\":\"", sizeof(json));
-   pos += gdrive_json_escape_n(json + pos, PATH_MAX_LENGTH,
-         name, strlen(name));
-   snprintf(json + pos, sizeof(json) - pos,
-         "\",\"parents\":[\"%s\"]}", cb_st->parent_id);
+   cb_st->body_len  = filestream_get_size(cb_st->rfile);
+   if (     cb_st->body_len >= 0
+         && (cb_st->wrap = (char*)malloc(size))
+         && gdrive_create_rewind(cb_st))
+   {
+      /* Not in the file, by the time it is made */
+      retro_time_t now = cpu_features_get_time_usec();
+      snprintf(type, sizeof(type),
+            "multipart/related; boundary=retroarch-%08x%08x-cloudsync",
+            (unsigned)((uint64_t)now >> 32), (unsigned)now);
+      boundary = strchr(type, '=') + 1;
 
-   headers = gdrive_get_headers("Content-Type: application/json\r\n");
+      pos  = snprintf(cb_st->wrap, size,
+            "--%s\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
+            "{\"name\":\"", boundary);
+      pos += gdrive_json_escape_n(cb_st->wrap + pos, PATH_MAX_LENGTH,
+            name, strlen(name));
+      pos += snprintf(cb_st->wrap + pos, size - pos,
+            "\",\"parents\":[\"%s\"]}\r\n--%s\r\n"
+            "Content-Type: application/octet-stream\r\n\r\n",
+            cb_st->parent_id, boundary);
+      cb_st->head_len = pos;
+      cb_st->wrap_len = pos + snprintf(cb_st->wrap + pos, size - pos,
+            "\r\n--%s--\r\n", boundary);
 
-   RARCH_DBG(GDPFX "Creating file %s\n", cb_st->path);
-   if (!task_push_http_post_transfer_with_headers(
-         GDRIVE_API_BASE "/files", json, true, NULL,
-         headers, gdrive_create_cb, cb_st))
+      RARCH_DBG(GDPFX "Create %s (%lld bytes)\n",
+            cb_st->path, (long long)cb_st->body_len);
+      headers = gdrive_get_headers(NULL);
+      pushed  = task_push_http_transfer_with_source(
+            GDRIVE_UPLOAD_BASE "/files?uploadType=multipart&fields=id,md5Checksum",
+            "POST", gdrive_create_source, gdrive_create_rewind, cb_st,
+            cb_st->wrap_len + (size_t)cb_st->body_len, type,
+            true, false, headers, gdrive_create_cb, cb_st) != NULL;
+      free(headers);
+   }
+   if (!pushed)
    {
       RARCH_WARN(GDPFX "Could not create %s\n", cb_st->path);
+      free(cb_st->wrap);
+      cb_st->wrap = NULL;
       gdrive_cb_state_finish(cb_st, false);
    }
-   free(headers);
 }
 
 /* Replaces the file of file_id */

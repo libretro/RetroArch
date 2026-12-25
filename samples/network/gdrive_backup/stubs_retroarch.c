@@ -187,11 +187,12 @@ void *task_push_http_transfer_with_source(const char *url,
 {
    stub_request_t *req;
    size_t got = 0;
-   (void)content_type; (void)mute; (void)headers_accept_err;
+   (void)mute; (void)headers_accept_err;
    req = (stub_request_t*)stub_record(method, url, headers, len,
          cb, user_data);
    if (!req)
       return NULL;
+   strlcpy(req->type, content_type ? content_type : "", sizeof(req->type));
    while (got + 1 < sizeof(req->body))
    {
       size_t  ask = sizeof(req->body) - 1 - got;
