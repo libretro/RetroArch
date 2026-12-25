@@ -538,6 +538,52 @@ static void lane_allocation_failures(void)
    free(bmp);
 }
 
+/* Compare every output byte with the original point-scaler path. */
+static void lane_bmp_formats(void)
+{
+   unsigned top, fmt, w, h;
+   for (top = 0; top < 2; top++)
+   {
+      size_t len;
+      uint8_t *bmp = make_bmp(13, top ? -9 : 9, &len);
+      const uint8_t *src = bmp + 54 + (top ? 0 : 8 * 40);
+      size_t i;
+      for (i = 54; i < len; i++)
+         bmp[i] = (uint8_t)(i * 37 + i / 11);
+      for (fmt = 0; fmt < 2; fmt++)
+         for (w = 1; w <= 19; w++)
+            for (h = 1; h <= 15; h++)
+            {
+               struct scaler_ctx ctx = {0};
+               uint32_t expected[19 * 15];
+               ctx.in_fmt      = SCALER_FMT_BGR24;
+               ctx.out_fmt     = fmt ? SCALER_FMT_RGB565 : SCALER_FMT_ARGB8888;
+               ctx.scaler_type = SCALER_TYPE_POINT;
+               ctx.in_width    = 13;
+               ctx.in_height   = 9;
+               ctx.in_stride   = top ? 40 : -40;
+               ctx.out_width   = w;
+               ctx.out_height  = h;
+               ctx.out_stride  = w * (fmt ? 2 : 4);
+               if (!scaler_ctx_gen_filter(&ctx))
+               {
+                  check(0, "BMP reference scaler failed");
+                  continue;
+               }
+               scaler_ctx_scale_direct((&ctx), expected, src);
+               scaler_ctx_gen_reset(&ctx);
+               start(w, h, fmt ? RETRO_PIXEL_FORMAT_RGB565
+                     : RETRO_PIXEL_FORMAT_XRGB8888);
+               reply(bmp, len);
+               check(g_frames == 1 && g_alloc_calls == 1
+                     && g_frame_pitch == w * (fmt ? 2u : 4u)
+                     && !memcmp(g_frame, expected, g_frame_pitch * h),
+                     "BMP %ux%u top=%u rgb565=%u", w, h, top, fmt);
+            }
+      free(bmp);
+   }
+}
+
 static void lane_odd_offset(void)
 {
    size_t len;
@@ -641,6 +687,7 @@ int main(int argc, char **argv)
    lane_png_guards();
 #endif
    lane_allocation_failures();
+   lane_bmp_formats();
    lane_odd_offset();
 
    bmp = make_bmp(64, 48, &len);

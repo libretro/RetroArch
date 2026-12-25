@@ -290,6 +290,54 @@ static void ai_service_call_auto_translate_task(access_state_t *access_st,
    }
 }
 
+/* BMP rows may be padded, bottom-up and unaligned. Read only the
+ * selected BGR triples and write the final display format directly. */
+static void translation_scale_bmp(uint8_t *out, const uint8_t *pixels,
+      unsigned iw, unsigned ih, int stride, unsigned ow, unsigned oh,
+      bool rgb565)
+{
+   unsigned dx = (iw << 16) / ow, dy = (ih << 16) / oh;
+   unsigned x0 = (iw << 15) / ow, yp = (ih << 15) / oh;
+   unsigned pitch = ow * (rgb565 ? 2 : 4);
+   unsigned x, y, last = ih;
+   if (iw == ow && ih == oh)
+   {
+      if (rgb565)
+         conv_bgr24_rgb565(out, pixels, ow, oh, pitch, stride);
+      else
+         conv_bgr24_argb8888(out, pixels, ow, oh, pitch, stride);
+      return;
+   }
+   for (y = 0; y < oh; y++, yp += dy, out += pitch)
+   {
+      unsigned sy = yp >> 16;
+      const uint8_t *row = pixels + (ptrdiff_t)sy * stride;
+      unsigned xp = x0;
+      if (sy == last)
+         memcpy(out, out - pitch, pitch);
+      else if (rgb565)
+      {
+         uint16_t *dst = (uint16_t*)out;
+         for (x = 0; x < ow; x++, xp += dx)
+         {
+            const uint8_t *p = row + (xp >> 16) * 3;
+            dst[x] = (uint16_t)(((p[2] & 0xf8) << 8)
+                  | ((p[1] & 0xfc) << 3) | (p[0] >> 3));
+         }
+      }
+      else
+      {
+         uint32_t *dst = (uint32_t*)out;
+         for (x = 0; x < ow; x++, xp += dx)
+         {
+            const uint8_t *p = row + (xp >> 16) * 3;
+            dst[x] = 0xff000000u | (p[2] << 16) | (p[1] << 8) | p[0];
+         }
+      }
+      last = sy;
+   }
+}
+
 /* Match the point scaler's fixed-point pixel centres. When neither
  * dimension grows, each write ends at or before the sampled pixel's
  * end, so the decoded PNG can also be the destination. */
@@ -344,8 +392,6 @@ static void handle_translation_response(
       void *user_data)
 {
    uint8_t* raw_output_data          = NULL;
-   struct scaler_ctx scaler_storage;
-   struct scaler_ctx *scaler         = NULL;
    const void* raw_image_data        = NULL;
    void* raw_image_data_alpha        = NULL;
    settings_t* settings              = config_get_ptr();
@@ -354,8 +400,6 @@ static void handle_translation_response(
 #endif
    video_driver_state_t
       *video_st                      = video_state_get_ptr();
-   const enum retro_pixel_format
-      video_driver_pix_fmt           = video_st->pix_fmt;
    access_state_t *access_st         = access_state_get_ptr();
 #ifdef HAVE_GFX_WIDGETS
    bool gfx_widgets_paused           = (video_st->main_flags &
@@ -404,25 +448,7 @@ static void handle_translation_response(
    {
       char *raw_image_file_data = (char*)response->image_data;
       int new_image_size        = (int)response->image_size;
-      unsigned image_width, image_height;
-      /* Bytes from one row of raw_image_data to the next, and whether
-       * the first row in memory is the top of the image. */
-      size_t   image_row        = 0;
-      bool     image_top_down   = false;
-      enum scaler_pix_fmt image_fmt = SCALER_FMT_BGR24;
-      /* Get the video frame dimensions reference */
-      unsigned dims   = 0;
-      bool     is_hw_fb;
-      video_driver_cached_frame_info(&dims, NULL, NULL);
-      is_hw_fb = video_driver_cached_frame_is_hw_render()
-         || video_driver_pix_fmt == RETRO_PIXEL_FORMAT_SCRGB_RGBA16F;
-
-      /* try two different modes for text display *
-       * In the first mode, we use display widget overlays, but they require
-       * the video poke interface to be able to load image buffers.
-       *
-       * The other method is to draw to the video buffer directly, which needs
-       * a software core to be running. */
+      /* The widget surface draws the reply at viewport size. */
 #ifdef HAVE_GFX_WIDGETS
       if (   video_st->poke
           && video_st->poke->load_texture
@@ -465,11 +491,24 @@ static void handle_translation_response(
 #endif
       /* Can't use display widget overlays, so try writing to video buffer */
       {
+         unsigned image_width, image_height;
+         /* Bytes from one row of raw_image_data to the next, and whether
+          * the first row in memory is the top of the image. */
+         size_t   image_row        = 0;
+         bool     image_top_down   = false;
+         enum scaler_pix_fmt image_fmt = SCALER_FMT_BGR24;
          size_t pitch;
+         unsigned dims = 0, w, h;
+         bool rgb565 = video_st->pix_fmt != RETRO_PIXEL_FORMAT_XRGB8888;
          bool png_opaque = false;
-         if (!VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
+         if (!video_driver_cached_frame_info(&dims, NULL, NULL))
             goto finish;
-         if (is_hw_fb)
+         w = VIDEO_SCALE_W(dims);
+         h = VIDEO_SCALE_H(dims);
+         if (!w || !h)
+            goto finish;
+         if (video_driver_cached_frame_is_hw_render()
+               || video_st->pix_fmt == RETRO_PIXEL_FORMAT_SCRGB_RGBA16F)
          {
             RARCH_LOG("[Translation] Hardware frame buffer core, but selected video driver isn't supported.\n");
             goto finish;
@@ -582,22 +621,18 @@ static void handle_translation_response(
             goto finish;
          }
 
-         if (image_fmt == SCALER_FMT_ARGB8888
-               && (video_driver_pix_fmt == RETRO_PIXEL_FORMAT_XRGB8888
-                  || video_driver_pix_fmt == RETRO_PIXEL_FORMAT_RGB565))
+         pitch = (size_t)w * (rgb565 ? 2 : 4);
+         if (raw_image_data_alpha && w <= image_width && h <= image_height)
          {
-            unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
-            bool rgb565 = video_driver_pix_fmt == RETRO_PIXEL_FORMAT_RGB565;
-            pitch = (size_t)w * (rgb565 ? 2 : 4);
-            if (w <= image_width && h <= image_height)
-            {
-               raw_output_data      = (uint8_t*)raw_image_data_alpha;
-               raw_image_data_alpha = NULL;
-            }
-            else if (pitch > SIZE_MAX / h
-                  || !(raw_output_data = (uint8_t*)malloc(pitch * h)))
-               goto finish;
+            raw_output_data      = (uint8_t*)raw_image_data_alpha;
+            raw_image_data_alpha = NULL;
+         }
+         else if (pitch > SIZE_MAX / h
+               || !(raw_output_data = (uint8_t*)malloc(pitch * h)))
+            goto finish;
 
+         if (image_fmt == SCALER_FMT_ARGB8888)
+         {
             if (w != image_width || h != image_height)
                translation_scale_png(raw_output_data, (const uint32_t*)raw_image_data,
                      image_width, image_height, w, h, rgb565);
@@ -607,62 +642,15 @@ static void handle_translation_response(
             else if (!png_opaque)
                translation_opaque_png((uint32_t*)raw_output_data,
                      VIDEO_SCALE_AREA(dims));
-            goto draw_image;
-         }
-
-         scaler = &scaler_storage;
-         memset(scaler, 0, sizeof(*scaler));
-
-         /* The assigned pitch may not be reliable.  The width of
-            the video frame can change during run-time, but the
-            pitch may not, so we just assign it as the width
-            times the byte depth.
-         */
-
-         if (video_driver_pix_fmt == RETRO_PIXEL_FORMAT_XRGB8888)
-         {
-            raw_output_data    = (uint8_t*)malloc(VIDEO_SCALE_AREA(dims) * 4 * sizeof(uint8_t));
-            scaler->out_fmt    = SCALER_FMT_ARGB8888;
-            pitch              = VIDEO_SCALE_W(dims) * 4;
-            scaler->out_stride = (int)pitch;
          }
          else
          {
-            raw_output_data    = (uint8_t*)malloc(VIDEO_SCALE_AREA(dims) * 2 * sizeof(uint8_t));
-            scaler->out_fmt    = SCALER_FMT_RGB565;
-            pitch              = VIDEO_SCALE_W(dims) * 2;
-            scaler->out_stride = (int)pitch;
+            const uint8_t *top = (const uint8_t*)raw_image_data;
+            if (!image_top_down)
+               top += (image_height - 1) * image_row;
+            translation_scale_bmp(raw_output_data, top, image_width, image_height,
+                  image_top_down ? (int)image_row : -(int)image_row, w, h, rgb565);
          }
-
-         if (!raw_output_data)
-            goto finish;
-
-         scaler->in_fmt        = image_fmt;
-         scaler->in_width      = image_width;
-         scaler->in_height     = image_height;
-         scaler->out_width     = VIDEO_SCALE_W(dims);
-         scaler->out_height    = VIDEO_SCALE_H(dims);
-         scaler->scaler_type   = SCALER_TYPE_POINT;
-         if (!scaler_ctx_gen_filter(scaler))
-            goto finish;
-
-         /* The server's image need not match the frame: the input
-          * steps by its own rows, top row first, and the output is the
-          * frame's size. */
-         if (image_top_down)
-         {
-            scaler->in_stride  = (int)image_row;
-            scaler_ctx_scale_direct(scaler, raw_output_data,
-                  raw_image_data);
-         }
-         else
-         {
-            scaler->in_stride  = -(int)image_row;
-            scaler_ctx_scale_direct(scaler, raw_output_data,
-                  (const uint8_t*)raw_image_data
-                  + (image_height - 1) * image_row);
-         }
-draw_image:
          video_driver_frame(raw_output_data,
                VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), pitch);
       }
@@ -798,8 +786,6 @@ draw_image:
 finish:
    if (raw_image_data_alpha)
        free(raw_image_data_alpha);
-   if (scaler)
-      scaler_ctx_gen_reset(scaler);
    if (raw_output_data)
       free(raw_output_data);
 
