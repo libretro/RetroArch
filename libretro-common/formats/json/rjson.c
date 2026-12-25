@@ -143,7 +143,6 @@ typedef unsigned int _rjson_char_t;
 #define _rjson_push_stack _rjson_push_stack_borrowed
 #define _rjson_read_name _rjson_read_name_borrowed
 #define _rjson_optional_skip _rjson_optional_skip_borrowed
-#define rjson_next _rjson_next_borrowed
 #include "rjson_parser.h"
 #undef _rjson_error
 #undef _rjson_error_char
@@ -161,7 +160,6 @@ typedef unsigned int _rjson_char_t;
 #undef _rjson_push_stack
 #undef _rjson_read_name
 #undef _rjson_optional_skip
-#undef rjson_next
 #undef RJSON_BORROWED
 
 static void _rjson_setup(rjson_t *json, rjson_io_t io, void *user_data,

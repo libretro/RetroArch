@@ -31,6 +31,10 @@ OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
 CFLAGS  += -Wall -pedantic -std=gnu99 -g1 -I$(LIBRETRO_COMM_DIR)/include
 
+# Static cores prefix the exported names on the command line; this fails to
+# link if a unit loses such a name.
+CFLAGS  += -Drjson_next=core_rjson_next
+
 # The samples workflow passes SANITIZER=address,undefined to every
 # sample dir.  Without this block the variable was accepted and
 # ignored, so these targets built unsanitized while the workflow

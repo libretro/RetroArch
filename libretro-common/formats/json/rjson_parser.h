@@ -809,9 +809,10 @@ static bool _rjson_optional_skip(rjson_t *json, const unsigned char **p, const u
 }
 
 #ifdef RJSON_BORROWED
-static
-#endif
+static enum rjson_type _rjson_next_borrowed(rjson_t *json)
+#else
 enum rjson_type rjson_next(rjson_t *json)
+#endif
 {
    unsigned char tok;
    struct _rjson_stack *stack = json->stack_top;
