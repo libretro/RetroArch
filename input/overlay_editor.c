@@ -617,8 +617,6 @@ const char *overlay_editor_page_name(void)
    return overlay_editor_page_label(editor_page);
 }
 
-#include "overlay_editor_pages.inc"
-
 float overlay_editor_aspect(void)
 {
    char key[48];
@@ -1082,6 +1080,8 @@ static bool editor_switches_page(const char *desc)
    }
    return false;
 }
+
+#include "overlay_editor_pages.inc"
 
 static bool editor_write_binding(unsigned index, const char *desc)
 {

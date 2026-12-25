@@ -107,43 +107,148 @@ bool overlay_editor_rename_page(const char *name)
    return editor_page_set(editor_page, "_name", name);
 }
 
+/* Match runtime auto-rotation: the first named switch for the other
+ * orientation wins, including switches outside the visible canvas. */
+static unsigned editor_rotation_target(void)
+{
+   const char *name = overlay_editor_page_name();
+   const char *match = strstr(name, "landscape") ? "portrait" :
+         strstr(name, "portrait") ? "landscape" : NULL;
+   unsigned i, n = overlay_editor_count();
+   if (match)
+      for (i = 0; i < n; i++)
+      {
+         const char *target = editor_desc(i, "_next_target");
+         if (strstr(target, match) && editor_switches_page(editor_desc(i, "")))
+         {
+            unsigned page;
+            for (page = 0; page < editor_pages; page++)
+               if (!strcmp(target, overlay_editor_page_label(page)))
+                  return page;
+            break;
+         }
+      }
+   return editor_pages;
+}
+
+unsigned overlay_editor_rotation_partner(void)
+{
+   unsigned source = editor_page, partner;
+   if (!editor_doc || editor_saving || editor_gesture)
+      return editor_pages;
+   partner = editor_rotation_target();
+   if (partner == editor_pages || partner == source)
+      return editor_pages;
+   editor_page = partner;
+   if (editor_rotation_target() != source)
+      partner = editor_pages;
+   editor_page = source;
+   return partner;
+}
+
+static void editor_copy_name(char *name, size_t size, const char *source)
+{
+   unsigned serial = 1;
+   const char *base = *source && strlen(source) < 46 ? source :
+         strstr(source, "portrait") ? "portrait" : "landscape";
+   do
+      snprintf(name, size, "%s-copy-%u", base, serial++);
+   while (editor_has_page(name));
+}
+
+/* Fit the controls uniformly, bottom aligned in portrait and centred
+ * horizontally in landscape. Preserve off-screen rotation switches. */
+static bool editor_fit_controls(unsigned dest, bool portrait)
+{
+   float aspect = overlay_editor_aspect();
+   float target = portrait ? 0.5625f : 1.7777778f;
+   float sx = MIN(1.0f, aspect / target);
+   float sy = MIN(1.0f, target / aspect);
+   unsigned i, n = overlay_editor_count();
+   if (!editor_page_set(dest, "_normalized", "true"))
+      return false;
+   for (i = 0; i < n; i++)
+   {
+      unsigned dims = editor_control_dims(i);
+      float x, y, w, h;
+      float scale_x = editor_scale(i, "_layout_scale_x") * sx;
+      float scale_y = editor_scale(i, "_layout_scale_y") * sy;
+      char key[64];
+      if (!overlay_editor_bounds(i, false, &x, &y, &w, &h))
+         return false;
+      if (dims)
+      {
+         scale_x /= VIDEO_SCALE_W(dims);
+         scale_y /= VIDEO_SCALE_H(dims);
+      }
+      if (x >= 0 && x <= 1 && y >= 0 && y <= 1)
+      {
+         x = 0.5f + (x - 0.5f) * sx;
+         y = 1.0f + (y - 1.0f) * sy;
+      }
+      snprintf(key, sizeof(key), "overlay%u_desc%u_center_x", dest, i);
+      if (!editor_set_number(key, x))
+         return false;
+      snprintf(key, sizeof(key), "overlay%u_desc%u_center_y", dest, i);
+      if (!editor_set_number(key, y))
+         return false;
+      snprintf(key, sizeof(key), "overlay%u_desc%u_layout_scale_x", dest, i);
+      if (!editor_set_number(key, scale_x))
+         return false;
+      snprintf(key, sizeof(key), "overlay%u_desc%u_layout_scale_y", dest, i);
+      if (!editor_set_number(key, scale_y))
+         return false;
+   }
+   return true;
+}
+
 enum editor_page_operation
 {
-   EDITOR_PAGE_REMOVE, EDITOR_PAGE_DUPLICATE,
+   EDITOR_PAGE_REMOVE, EDITOR_PAGE_DUPLICATE, EDITOR_PAGE_PAIR, EDITOR_PAGE_FIT,
    EDITOR_PAGE_LANDSCAPE, EDITOR_PAGE_PORTRAIT
 };
 
 static bool editor_change_page_count(enum editor_page_operation op)
 {
    bool append = op != EDITOR_PAGE_REMOVE;
-   bool blank = append && op != EDITOR_PAGE_DUPLICATE;
+   bool blank = op == EDITOR_PAGE_LANDSCAPE || op == EDITOR_PAGE_PORTRAIT;
+   bool fit = op == EDITOR_PAGE_FIT, pair = op == EDITOR_PAGE_PAIR;
+   bool portrait = op == EDITOR_PAGE_PORTRAIT;
    struct editor_page_state next = {0};
    const struct config_entry_list *entry;
-   unsigned count = append ? editor_pages + 1 : editor_pages - 1;
-   char name[64], number[16];
-   const char *source;
+   unsigned count = append ? editor_pages + 1 + pair : editor_pages - 1;
+   unsigned partner = editor_pages;
+   char name[64], other_name[64], number[16];
+   const char *source, *other = NULL;
    if (!editor_doc || editor_saving || editor_gesture || !editor_pages ||
-         (append ? editor_pages >= 65535 : editor_pages == 1 || overlay_editor_page_linked()))
+         (append ? count > 65535 : editor_pages == 1 || overlay_editor_page_linked()))
       return false;
 
    source = overlay_editor_page_name();
-   if (blank)
+   if (pair)
+   {
+      partner = overlay_editor_rotation_partner();
+      if (partner >= editor_pages)
+         return false;
+      other = overlay_editor_page_label(partner);
+      editor_copy_name(other_name, sizeof(other_name), other);
+   }
+   if (fit)
+   {
+      if (!overlay_editor_count())
+         return false;
+      portrait = overlay_editor_aspect() >= 1.0f;
+   }
+   if (blank || fit)
    {
       unsigned serial = 1;
-      const char *orientation = op == EDITOR_PAGE_PORTRAIT ? "portrait" : "landscape";
+      const char *orientation = portrait ? "portrait" : "landscape";
       do
          snprintf(name, sizeof(name), "%s-page-%u", orientation, serial++);
       while (editor_has_page(name));
    }
    else if (append)
-   {
-      unsigned serial = 1;
-      const char *base = *source && strlen(source) < 46 ? source :
-            strstr(source, "portrait") ? "portrait" : "landscape";
-      do
-         snprintf(name, sizeof(name), "%s-copy-%u", base, serial++);
-      while (editor_has_page(name));
-   }
+      editor_copy_name(name, sizeof(name), source);
 
    next.page = append ? editor_pages : MIN(editor_page, count - 1);
    next.active = true;
@@ -156,9 +261,16 @@ static bool editor_change_page_count(enum editor_page_operation op)
       next.count = count;
       for (i = 0; i < count; i++)
       {
-         unsigned from = append ? (i == editor_pages ? editor_page : i)
-               : (i >= editor_page ? i + 1 : i);
-         if (!(blank && i == editor_pages) && from < editor_source_pages)
+         unsigned from = i;
+         if (!append && i >= editor_page)
+            from++;
+         else if (i >= editor_pages)
+         {
+            if (blank || fit)
+               break;
+            from = i == editor_pages ? editor_page : partner;
+         }
+         if (from < editor_source_pages)
             next.dims[i] = editor_source_dims[from];
       }
    }
@@ -196,14 +308,39 @@ static bool editor_change_page_count(enum editor_page_operation op)
          unsigned page;
          const char *suffix = editor_page_suffix(entry->key, &page);
          const char *value = entry->value;
-         if (!suffix || page != editor_page || !value || !strcmp(suffix, "_name"))
+         unsigned dest;
+         if (!suffix || (page != editor_page && (!pair || page != partner))
+               || !value || !strcmp(suffix, "_name"))
             continue;
-         if (*source && strstr(suffix, "_next_target") && !strcmp(value, source))
-            value = name;
-         if (!editor_page_set(editor_pages, suffix, value))
+         dest = editor_pages + (page != editor_page);
+         if (fit)
+         {
+            if (!strcmp(suffix, "_overlay") || !strcmp(suffix, "_rect") ||
+                  !strcmp(suffix, "_viewport") || !strcmp(suffix, "_aspect_ratio") ||
+                  !strcmp(suffix, "_normalized"))
+               continue;
+            if (!strncmp(suffix, "_desc", 5))
+            {
+               const char *field = suffix + 5 + strspn(suffix + 5, "0123456789");
+               if (!strcmp(field, "_normalized") || !strcmp(field, "_center_x") ||
+                     !strcmp(field, "_center_y") || !strcmp(field, "_layout_scale_x") ||
+                     !strcmp(field, "_layout_scale_y"))
+                  continue;
+            }
+         }
+         if (editor_page_target_suffix(suffix))
+         {
+            if (*source && !strcmp(value, source))
+               value = name;
+            else if (pair && !strcmp(value, other))
+               value = other_name;
+         }
+         if (!editor_page_set(dest, suffix, value))
             goto fail;
       }
-      if (!editor_page_set(editor_pages, "_name", name))
+      if (!editor_page_set(editor_pages, "_name", name) ||
+            (pair && !editor_page_set(editor_pages + 1, "_name", other_name)) ||
+            (fit && !editor_fit_controls(editor_pages, portrait)))
          goto fail;
    }
    else
@@ -251,6 +388,16 @@ bool overlay_editor_new_page(bool portrait)
 bool overlay_editor_duplicate_page(void)
 {
    return editor_change_page_count(EDITOR_PAGE_DUPLICATE);
+}
+
+bool overlay_editor_duplicate_pair(void)
+{
+   return editor_change_page_count(EDITOR_PAGE_PAIR);
+}
+
+bool overlay_editor_fit_page(void)
+{
+   return editor_change_page_count(EDITOR_PAGE_FIT);
 }
 
 bool overlay_editor_remove_page(void)

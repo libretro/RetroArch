@@ -539,6 +539,14 @@ bool overlay_editor_transfer(unsigned page, bool move, unsigned index,
    transferred = move;
    return true;
 }
+unsigned overlay_editor_rotation_partner(void) { return test_page == 0 ? 1 : test_pages; }
+bool overlay_editor_duplicate_pair(void)
+{
+   test_page = test_pages;
+   test_pages += 2;
+   return true;
+}
+bool overlay_editor_fit_page(void) { test_page = test_pages++; return true; }
 static bool new_portrait;
 bool overlay_editor_new_page(bool portrait)
 {
@@ -991,6 +999,17 @@ static void check_pages(unsigned dims)
       point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
       assert(transferred == !!i && selected == 1 && test_page == 5 + i);
       assert(overlay_canvas.bank->marked_count == (i ? 2 : 0));
+   }
+   for (i = 0; i < 2; i++)
+   {
+      test_page = i;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_NEW_PAGE);
+      assert(ctx->can_pair == !i && ctx->can_fit);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      choose_context_item(dims, i ? MSG_OVERLAY_EDIT_FIT_PORTRAIT : MSG_OVERLAY_EDIT_DUPLICATE_PAIR);
+      assert(!ctx->open && test_page == (i ? 15 : 13));
    }
    point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
    overlay_canvas_free();

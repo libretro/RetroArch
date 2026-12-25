@@ -113,8 +113,49 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-digital"));
    REQUIRE(overlay_editor_page_count() == 12 && !overlay_editor_select_page(12));
    REQUIRE(overlay_editor_page_linked() && !overlay_editor_remove_page());
+   {
+      float initial_aspect = overlay_editor_aspect();
+      unsigned partner = overlay_editor_rotation_partner();
+      REQUIRE(partner < 12 && partner != 0 && overlay_editor_page_index() == 0);
+      REQUIRE(overlay_editor_duplicate_pair() && overlay_editor_page_count() == 14);
+      REQUIRE(overlay_editor_page_index() == 12 && overlay_editor_rotation_partner() == 13);
+      REQUIRE(overlay_editor_select_page(13) && overlay_editor_rotation_partner() == 12);
+      REQUIRE(overlay_editor_select_page(0) && overlay_editor_rotation_partner() == partner);
+      REQUIRE(overlay_editor_select_page(12) && overlay_editor_undo());
+      REQUIRE(overlay_editor_page_count() == 12 && overlay_editor_page_index() == 0);
+      REQUIRE(overlay_editor_redo() && overlay_editor_rotation_partner() == 13);
+      REQUIRE(overlay_editor_discard() && overlay_editor_page_count() == 12);
+      REQUIRE(overlay_editor_fit_page() && overlay_editor_count() == 40);
+      REQUIRE(overlay_editor_aspect() < 1 && overlay_editor_group_parent(1) == 0);
+      for (n = 0; n < 40; n++)
+      {
+         unsigned visual;
+         for (visual = 0; visual <= 1; visual++)
+         {
+            float sy = 0.5625f / initial_aspect;
+            REQUIRE(overlay_editor_select_page(0));
+            REQUIRE(overlay_editor_bounds(n, visual, &x, &y, &w, &h));
+            REQUIRE(overlay_editor_select_page(12));
+            REQUIRE(overlay_editor_bounds(n, visual, &dx, &dy, &dw, &dh));
+            REQUIRE(fabs(dx-x) < 0.00001 && fabs(dw-w) < 0.00001);
+            REQUIRE(fabs(dh-h*sy) < 0.00001);
+            if (x >= 0 && x <= 1 && y >= 0 && y <= 1)
+               REQUIRE(fabs(dy-(1+(y-1)*sy)) < 0.00001);
+            else
+               REQUIRE(fabs(dy-y) < 0.00001);
+         }
+      }
+      REQUIRE(overlay_editor_fit_page() && overlay_editor_aspect() > 1);
+      REQUIRE(overlay_editor_bounds(1, true, &dx, &dy, &dw, &dh));
+      REQUIRE(overlay_editor_select_page(12));
+      REQUIRE(overlay_editor_bounds(1, true, &x, &y, &w, &h));
+      REQUIRE(fabs(dx-(0.5+(x-0.5)*0.5625/1.7777778)) < 0.00001);
+      REQUIRE(fabs(dw-w*0.5625/1.7777778) < 0.00001 && fabs(dy-y) < 0.00001);
+      REQUIRE(overlay_editor_discard() && overlay_editor_page_index() == 0);
+   }
    REQUIRE(overlay_editor_new_page(true) && !overlay_editor_count());
    REQUIRE(!strcmp(overlay_editor_page_name(), "portrait-page-1"));
+   REQUIRE(!overlay_editor_duplicate_pair() && overlay_editor_can_undo());
    REQUIRE(overlay_editor_aspect() < 1.0f);
    REQUIRE(overlay_editor_undo() && overlay_editor_page_index() == 0);
    REQUIRE(overlay_editor_redo() && overlay_editor_page_index() == 12);
@@ -857,6 +898,28 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(!strcmp(settings.paths.path_overlay, OVERLAY_V2_BUILTIN_PATH));
    input_state.overlay_ptr = NULL;
    config_file_free(pack.editable_conf);
+   overlay_editor_close();
+   REQUIRE(overlay_editor_open() && overlay_editor_select_page(0));
+   REQUIRE(overlay_editor_select_page(overlay_editor_rotation_partner()));
+   REQUIRE(overlay_editor_duplicate_pair() && overlay_editor_page_index() == 12);
+   REQUIRE(overlay_editor_aspect() < 1 && overlay_editor_rotation_partner() == 13);
+   REQUIRE(overlay_editor_fit_page() && overlay_editor_page_index() == 14);
+   REQUIRE(overlay_editor_bounds(1, true, &x, &y, &w, &h));
+   ticks = activated;
+   REQUIRE(overlay_editor_save());
+   for (n = 0; activated == ticks && n < 1000; n++)
+      task_queue_check();
+   REQUIRE(activated > ticks);
+   overlay_editor_close();
+   REQUIRE(!overlay_editor_open() && overlay_editor_loading());
+   for (ticks = 0; overlay_editor_loading() && ticks < 1000; ticks++)
+      task_queue_check();
+   REQUIRE(overlay_editor_open() && overlay_editor_page_count() == 15);
+   REQUIRE(overlay_editor_select_page(12) && overlay_editor_rotation_partner() == 13);
+   REQUIRE(overlay_editor_select_page(13) && overlay_editor_rotation_partner() == 12);
+   REQUIRE(overlay_editor_select_page(14) && overlay_editor_aspect() > 1);
+   REQUIRE(overlay_editor_bounds(1, true, &dx, &dy, &dw, &dh));
+   REQUIRE(x == dx && y == dy && w == dw && h == dh);
    overlay_editor_close();
    task_queue_deinit();
    return true;

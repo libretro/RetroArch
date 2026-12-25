@@ -42351,6 +42351,18 @@ MSG_HASH(
    "Move to"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_FIT_PORTRAIT,
+   "Fit Controls to Portrait"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_FIT_LANDSCAPE,
+   "Fit Controls to Landscape"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_DUPLICATE_PAIR,
+   "Duplicate Rotation Pair"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_NEW_PAGE,
    "New Page..."
    )

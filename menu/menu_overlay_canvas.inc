@@ -71,6 +71,7 @@ static void overlay_canvas_preview_release(struct canvas_preview *p)
 #define CANVAS_PAGE_ROWS 5
 struct canvas_context
 {
+   bool can_fit, fit_portrait, can_pair;
    bool pages, new_page, confirm_page, can_link, linked, transfer;
    enum msg_hash_enums picker;
    unsigned destination;
@@ -914,7 +915,9 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    rows++;
 #endif
    if (ctx->pages)
-      rows = ctx->new_page || ctx->transfer ? 3 : overlay_canvas_page_rows(ctx) + 1 + (ctx->page_count > CANVAS_PAGE_ROWS)
+      rows = ctx->new_page ? 3 + ctx->can_fit + ctx->can_pair
+            : ctx->transfer ? 3 : overlay_canvas_page_rows(ctx) + 1
+            + (ctx->page_count > CANVAS_PAGE_ROWS)
             + (ctx->picker != MSG_UNKNOWN ? 0 : 3 + (ctx->page_count > 1) * (1 + ctx->target)
                   + ctx->can_link + 2 * ctx->linked);
    /* Keep finger-sized rows on small screens without scaling the
@@ -969,8 +972,15 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
          return !focus ? MSG_OVERLAY_EDIT_COPY_PAGE : focus == 1
                ? MSG_OVERLAY_EDIT_MOVE_PAGE : MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
       if (ctx->new_page)
-         return !focus ? MSG_OVERLAY_EDIT_NEW_LANDSCAPE : focus == 1
-               ? MSG_OVERLAY_EDIT_NEW_PORTRAIT : MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
+      {
+         if (focus < 2)
+            return focus ? MSG_OVERLAY_EDIT_NEW_PORTRAIT : MSG_OVERLAY_EDIT_NEW_LANDSCAPE;
+         if (ctx->can_fit && focus == 2)
+            return ctx->fit_portrait ? MSG_OVERLAY_EDIT_FIT_PORTRAIT : MSG_OVERLAY_EDIT_FIT_LANDSCAPE;
+         if (ctx->can_pair && focus == 2u + ctx->can_fit)
+            return MSG_OVERLAY_EDIT_DUPLICATE_PAIR;
+         return MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
+      }
       if (ctx->confirm_page)
          return focus ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL : MSG_OVERLAY_EDIT_CONFIRM_PAGE;
       if (focus < entries)
@@ -1109,6 +1119,9 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
       if (!dismiss && choice == MSG_OVERLAY_EDIT_NEW_PAGE)
       {
          ctx->new_page = true;
+         ctx->can_fit = overlay_editor_count() > 0;
+         ctx->fit_portrait = overlay_editor_aspect() >= 1.0f;
+         ctx->can_pair = overlay_editor_rotation_partner() < overlay_editor_page_count();
          ctx->focus = VIDEO_SCALE_H(dims) > VIDEO_SCALE_W(dims);
          return MSG_UNKNOWN;
       }
@@ -1408,6 +1421,8 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       if (choice == MSG_OVERLAY_EDIT_PAGE || choice == MSG_OVERLAY_EDIT_DUPLICATE_PAGE
             || choice == MSG_OVERLAY_EDIT_FOLLOW_PAGE || choice == MSG_OVERLAY_EDIT_LINK_TO
             || choice == MSG_OVERLAY_EDIT_UNLINK_PAGE
+            || choice == MSG_OVERLAY_EDIT_DUPLICATE_PAIR
+            || choice == MSG_OVERLAY_EDIT_FIT_PORTRAIT || choice == MSG_OVERLAY_EDIT_FIT_LANDSCAPE
             || choice == MSG_OVERLAY_EDIT_NEW_LANDSCAPE || choice == MSG_OVERLAY_EDIT_NEW_PORTRAIT
             || choice == MSG_OVERLAY_EDIT_CONFIRM_PAGE)
       {
@@ -1422,6 +1437,10 @@ static void overlay_canvas_input(struct menu_state *menu_st,
                ? overlay_editor_select_page(ctx->page_first + ctx->focus)
                : choice == MSG_OVERLAY_EDIT_DUPLICATE_PAGE
                ? overlay_editor_duplicate_page()
+               : choice == MSG_OVERLAY_EDIT_DUPLICATE_PAIR
+               ? overlay_editor_duplicate_pair()
+               : choice == MSG_OVERLAY_EDIT_FIT_PORTRAIT || choice == MSG_OVERLAY_EDIT_FIT_LANDSCAPE
+               ? overlay_editor_fit_page()
                : choice == MSG_OVERLAY_EDIT_CONFIRM_PAGE
                ? overlay_editor_remove_page()
                : overlay_editor_new_page(choice == MSG_OVERLAY_EDIT_NEW_PORTRAIT);

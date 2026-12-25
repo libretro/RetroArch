@@ -95,6 +95,22 @@ Add a button or paste a selection, then link a button back to the original
 page so you can return during play. On the original page, link a button to
 the new page. Save the preset to keep both links.
 
+**New Page...** also offers two ways to reuse a layout.
+
+- **Duplicate Rotation Pair** appears when the active page and its opposite
+  orientation switch back to each other on rotation. It copies both pages
+  and connects the copies. Links to other pages still point to their
+  original destinations. Link a button on an existing page to the new pair
+  to reach it during play.
+- **Fit Controls to Portrait** or **Fit Controls to Landscape** creates a
+  single page with uniformly scaled controls. Portrait places the layout
+  at the bottom. Landscape centres it horizontally. The new page uses the
+  full canvas and leaves out the source background, page rectangle and
+  viewport. Check the positions and set up navigation before saving.
+  Fitting alone does not pair the new page with the original.
+
+Undo removes the entire new layout, including both pages of a copied pair.
+
 **Rename Page** opens the keyboard with the current name. Enter a unique
 name. The editor keeps the existing orientation marker, so typing
 `Arcade` on a landscape page gives you `landscape-Arcade`. The full name
