@@ -133,7 +133,8 @@ static const char *const primitives[] = {
    "archive", "back", "add", "information", "keycap",
    "button_c", "button_z", "button_triangle", "button_square",
    "button_cross", "button_circle", "button_1", "button_2", "button_l", "button_r",
-   "button_i", "button_ii"
+   "button_i", "button_ii", "button_c_up", "button_c_down",
+   "button_c_left", "button_c_right"
 };
 
 static bool overlay_art_hex(const char *s, uint32_t *value)
@@ -409,7 +410,15 @@ static void overlay_art_button_mark(const char *kind, uint32_t *pixels,
       11, 25,15, 34,15, 38,20, 38,29, 35,34, 40,49, 35,49, 31,35,
       29,35, 29,49, 25,49,
       6, 29,21, 33,21, 34,23, 34,27, 33,29, 29,29, 0 };
-   const uint8_t *p = !strcmp(kind, "button_i") ? roman_one :
+   static const uint8_t up[] = { 3, 32,14, 50,44, 14,44, 0 };
+   static const uint8_t down[] = { 3, 32,50, 50,20, 14,20, 0 };
+   static const uint8_t west[] = { 3, 14,32, 44,14, 44,50, 0 };
+   static const uint8_t east[] = { 3, 50,32, 20,14, 20,50, 0 };
+   const uint8_t *p = !strcmp(kind, "button_c_up") ? up :
+         !strcmp(kind, "button_c_down") ? down :
+         !strcmp(kind, "button_c_left") ? west :
+         !strcmp(kind, "button_c_right") ? east :
+         !strcmp(kind, "button_i") ? roman_one :
          !strcmp(kind, "button_ii") ? roman_two :
          !strcmp(kind, "button_1") ? one :
          !strcmp(kind, "button_2") ? two :

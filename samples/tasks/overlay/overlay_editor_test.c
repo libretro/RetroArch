@@ -968,7 +968,29 @@ bool overlay_editor_test(const char *dir)
          REQUIRE(overlay_editor_select_page(1) && overlay_editor_rotation_partner() == 0);
          REQUIRE(overlay_editor_count() == 5 + overlay_builtin_pads[pad].center_count +
                overlay_builtin_pads[pad].face_count +
-               (overlay_builtin_pads[pad].sticks ? 10 : 0));
+               (overlay_builtin_pads[pad].sticks == 2 ? 10 : 2 * overlay_builtin_pads[pad].sticks));
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:n64"))
+         {
+            static const char *const binds[] = {"b", "y", "r2|a", "r2|b", "r2|x", "r2|y", "l", "r", "l2"};
+            unsigned k;
+            for (k = 0; k < ARRAY_SIZE(binds); k++)
+               REQUIRE(!strcmp(overlay_editor_value(7 + k, OVERLAY_EDIT_BINDING, value, sizeof(value)), binds[k]));
+         }
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:dreamcast"))
+         {
+            REQUIRE(!strcmp(overlay_editor_value(10, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "button_a"));
+            REQUIRE(!strcmp(overlay_editor_value(12, OVERLAY_EDIT_BINDING, value, sizeof(value)), "l2"));
+         }
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:saturn"))
+         {
+            REQUIRE(!strcmp(overlay_editor_value(9, OVERLAY_EDIT_BINDING, value, sizeof(value)), "r"));
+            REQUIRE(!strcmp(overlay_editor_value(12, OVERLAY_EDIT_BINDING, value, sizeof(value)), "l"));
+         }
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:psp"))
+         {
+            REQUIRE(!strcmp(overlay_editor_value(10, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "button_cross"));
+            REQUIRE(!strcmp(overlay_editor_value(12, OVERLAY_EDIT_BINDING, value, sizeof(value)), "l"));
+         }
          if (!strcmp(overlay_builtin_pads[pad].path, "builtin:ngp"))
          {
             REQUIRE(!strcmp(overlay_editor_value(7, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "button_a"));

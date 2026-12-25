@@ -429,9 +429,9 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    if (overlay_builtin_find(data->overlay_path))
    {
       bool neo = !strcmp(data->overlay_path, OVERLAY_V2_BUILTIN_PATH);
-      bool sticks = overlay_builtin_find(data->overlay_path)->sticks;
+      unsigned sticks = overlay_builtin_find(data->overlay_path)->sticks;
       CHECK(neo ? data->size == 12 && data->image_count == 31 :
-            data->size == 2 && data->image_count == data->overlays[0].size - (sticks ? 3 : 1),
+            data->size == 2 && data->image_count == data->overlays[0].size - (sticks == 2 ? 3 : 1),
             "built-in pages or shared shape textures missing");
       CHECK(data->size && (data->overlays[0].flags & OVERLAY_HAS_SHAPES)
             && (data->overlays[0].flags & OVERLAY_TAKES_INPUT),
@@ -449,7 +449,16 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                      "control outside gamepad bounds");
             }
          }
-      if (sticks)
+      if (sticks == 1)
+         for (i = 0; i < data->size; i++)
+         {
+            struct overlay *ol = data->overlays + i;
+            CHECK(ol->size >= 2 && ol->descs[ol->size - 1].type == OVERLAY_TYPE_ANALOG_LEFT
+                  && (ol->descs[ol->size - 1].flags & OVERLAY_DESC_MOVABLE)
+                  && ol->descs[ol->size - 1].reach_right == 1.75f,
+                  "missing movable left thumb");
+         }
+      if (sticks == 2)
          for (i = 0; i < data->size; i++)
          {
             struct overlay *ol = data->overlays + i;
@@ -1065,6 +1074,12 @@ static void lane_preferred_gamepad(void)
       { "FBNeo - Arcade Games.lpl", NULL, "zip", "builtin:arcade-6" },
       { NULL, "MAME 2003-Plus", "zip", "builtin:arcade-6" },
       { NULL, "MAME - Software List", "zip", OVERLAY_V2_BUILTIN_PATH },
+      { NULL, "Nintendo - Nintendo 64|Nintendo - Nintendo 64DD", "zip", "builtin:n64" },
+      { NULL, "Sega - Dreamcast|Sega - Naomi", "gdi", "builtin:dreamcast" },
+      { NULL, "Sega - Dreamcast|Sega - Naomi", "chd", OVERLAY_V2_BUILTIN_PATH },
+      { "Sega - Dreamcast.lpl", "Sega - Dreamcast|Sega - Naomi", "chd", "builtin:dreamcast" },
+      { NULL, "Sega - Saturn", "chd", "builtin:saturn" },
+      { NULL, "Sony - PlayStation Portable", "iso", "builtin:psp" },
       { NULL, NULL, NULL, OVERLAY_V2_BUILTIN_PATH }
    };
    unsigned i;
@@ -1185,7 +1200,7 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32};
       unsigned pad;
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
       {

@@ -18,10 +18,10 @@ struct overlay_builtin_pad
    unsigned center_count;
    const struct pad_control *face;
    unsigned face_count;
-   bool sticks;
+   unsigned sticks;
 };
 
-extern const struct overlay_builtin_pad overlay_builtin_pads[15];
+extern const struct overlay_builtin_pad overlay_builtin_pads[19];
 const struct overlay_builtin_pad *overlay_builtin_find(const char *path);
 /* Borrowed preset path, or NULL for file-based autoloading. */
 const char *overlay_builtin_preferred(const char *preset, const char *playlist_db,

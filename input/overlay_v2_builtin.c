@@ -178,14 +178,59 @@ static const struct pad_control pad_dual[] = {
    { "a", "button_a", 107, 0, 72, 72 }
 };
 
-/* Each stick has a fixed decorative ring and a movable input thumb. */
-static const struct pad_control pad_sticks[] = {
+/* N64 C directions use the RetroPad R2 modifier. */
+static const struct pad_control pad_n64[] = {
+   { "b", "button_a/285ccaff/ffffffff/4", 204, 202, 86, 86 },
+   { "y", "button_b/278446ff/ffffffff/4", 375, 84, 76, 76 },
+   { "r2|a", "button_c_right/f6ce39ff/302810ff/4", 84, -56, 57, 57 },
+   { "r2|b", "button_c_down/f6ce39ff/302810ff/4", 182, 42, 57, 57 },
+   { "r2|x", "button_c_up/f6ce39ff/302810ff/4", 182, -154, 57, 57 },
+   { "r2|y", "button_c_left/f6ce39ff/302810ff/4", 280, -56, 57, 57 },
+   { "l", "button_l", -173, -310, 127, 60 },
+   { "r", "button_r", 173, -310, 127, 60 },
+   { "l2", "button_z", -405, -267, 74, 74 }
+};
+
+static const struct pad_control pad_dc[] = {
+   { "y", "button_x/397abaff/ffffffff/4", 357, 0, 72, 72 },
+   { "x", "button_y/e8bd32ff/282828ff/4", 232, -125, 72, 72 },
+   { "b", "button_a/208b50ff/ffffffff/4", 232, 125, 72, 72 },
+   { "a", "button_b/c63240ff/ffffffff/4", 107, 0, 72, 72 },
+   { "l2", "button_l", -209, -300, 127, 60 },
+   { "r2", "button_r", 232, -300, 127, 60 }
+};
+
+static const struct pad_control pad_saturn[] = {
+   { "b", "button_a", 424, 127, 76, 76 },
+   { "a", "button_b", 261, 76, 76, 76 },
+   { "r", "button_c", 98, 56, 76, 76 },
+   { "y", "button_x", 424, -37, 57, 57 },
+   { "x", "button_y", 261, -88, 57, 57 },
+   { "l", "button_z", 98, -108, 57, 57 },
+   { "l2", "button_l", -209, -300, 127, 60 },
+   { "r2", "button_r", 232, -300, 127, 60 }
+};
+
+static const struct pad_control pad_psp[] = {
+   { "y", "button_square", 357, 0, 72, 72 },
+   { "x", "button_triangle", 232, -125, 72, 72 },
+   { "b", "button_cross", 232, 125, 72, 72 },
+   { "a", "button_circle", 107, 0, 72, 72 },
+   { "l", "button_l", -209, -300, 127, 60 },
+   { "r", "button_r", 232, -300, 127, 60 }
+};
+
+static const struct pad_control pad_dual_extras[] = {
    { "l", "button_l1", -280, -300, 75, 58 },
    { "r", "button_r1", 280, -300, 75, 58 },
    { "l2", "button_l2", -102, -300, 75, 58 },
    { "r2", "button_r2", 102, -300, 75, 58 },
    { "l3", "button_l3", -353, 266, 54, 46 },
-   { "r3", "button_r3", 353, 266, 54, 46 },
+   { "r3", "button_r3", 353, 266, 54, 46 }
+};
+
+/* Each stick has a fixed decorative ring and a movable input thumb. */
+static const struct pad_control pad_sticks[] = {
    { "analog_left", "ring", -167, 352, 125, 125 },
    { "analog_left", "thumb", -167, 352, 72, 72 },
    { "analog_right", "ring", 167, 352, 125, 125 },
@@ -196,21 +241,25 @@ static const struct pad_control pad_sticks[] = {
    { "builtin:" id, name, file "-custom.cfg", center, sizeof(center) / sizeof(*center), \
      face, sizeof(face) / sizeof(*face), sticks }
 const struct overlay_builtin_pad overlay_builtin_pads[] = {
-   { OVERLAY_V2_BUILTIN_PATH, "Neo-Retropad", "Neo-Retropad-custom.cfg", NULL, 0, NULL, 0, false },
-   BUILTIN_PAD("classic-2", "Classic 2-Button", "Classic-2", pad_center, pad_two, false),
-   BUILTIN_PAD("classic-4", "Classic 4-Button", "Classic-4", pad_center, pad_four, false),
-   BUILTIN_PAD("arcade-6", "Arcade 6-Button", "Arcade-6", pad_center, pad_six, false),
-   BUILTIN_PAD("genesis", "Genesis / Mega Drive", "Genesis", pad_center, pad_genesis, false),
-   BUILTIN_PAD("snes", "SNES / Super Famicom", "SNES", pad_center, pad_snes, false),
-   BUILTIN_PAD("game-boy", "Game Boy / Color", "Game-Boy", pad_center, pad_gameboy, false),
-   BUILTIN_PAD("playstation", "PlayStation", "PlayStation", pad_center, pad_ps, true),
-   BUILTIN_PAD("dual-analog", "Dual Analog", "Dual-Analog", pad_center, pad_dual, true),
-   BUILTIN_PAD("gba", "Game Boy Advance", "Game-Boy-Advance", pad_center, pad_gba, false),
-   BUILTIN_PAD("nes", "NES / Famicom", "NES", pad_center, pad_nes, false),
-   BUILTIN_PAD("sms", "Master System / Game Gear", "Master-System", pad_start, pad_sms, false),
-   BUILTIN_PAD("pce", "PC Engine / TurboGrafx-16", "PC-Engine", pad_center, pad_pce, false),
-   BUILTIN_PAD("ngp", "Neo Geo Pocket / Color", "Neo-Geo-Pocket", pad_start, pad_ngp, false),
-   BUILTIN_PAD("lynx", "Atari Lynx", "Atari-Lynx", pad_options, pad_lynx, false)
+   { OVERLAY_V2_BUILTIN_PATH, "Neo-Retropad", "Neo-Retropad-custom.cfg", NULL, 0, NULL, 0, 0 },
+   BUILTIN_PAD("classic-2", "Classic 2-Button", "Classic-2", pad_center, pad_two, 0),
+   BUILTIN_PAD("classic-4", "Classic 4-Button", "Classic-4", pad_center, pad_four, 0),
+   BUILTIN_PAD("arcade-6", "Arcade 6-Button", "Arcade-6", pad_center, pad_six, 0),
+   BUILTIN_PAD("genesis", "Genesis / Mega Drive", "Genesis", pad_center, pad_genesis, 0),
+   BUILTIN_PAD("snes", "SNES / Super Famicom", "SNES", pad_center, pad_snes, 0),
+   BUILTIN_PAD("game-boy", "Game Boy / Color", "Game-Boy", pad_center, pad_gameboy, 0),
+   BUILTIN_PAD("playstation", "PlayStation", "PlayStation", pad_center, pad_ps, 2),
+   BUILTIN_PAD("dual-analog", "Dual Analog", "Dual-Analog", pad_center, pad_dual, 2),
+   BUILTIN_PAD("gba", "Game Boy Advance", "Game-Boy-Advance", pad_center, pad_gba, 0),
+   BUILTIN_PAD("nes", "NES / Famicom", "NES", pad_center, pad_nes, 0),
+   BUILTIN_PAD("sms", "Master System / Game Gear", "Master-System", pad_start, pad_sms, 0),
+   BUILTIN_PAD("pce", "PC Engine / TurboGrafx-16", "PC-Engine", pad_center, pad_pce, 0),
+   BUILTIN_PAD("ngp", "Neo Geo Pocket / Color", "Neo-Geo-Pocket", pad_start, pad_ngp, 0),
+   BUILTIN_PAD("lynx", "Atari Lynx", "Atari-Lynx", pad_options, pad_lynx, 0),
+   BUILTIN_PAD("n64", "Nintendo 64", "Nintendo-64", pad_start, pad_n64, 1),
+   BUILTIN_PAD("dreamcast", "Dreamcast", "Dreamcast", pad_center, pad_dc, 1),
+   BUILTIN_PAD("saturn", "Saturn", "Saturn", pad_start, pad_saturn, 0),
+   BUILTIN_PAD("psp", "PSP", "PSP", pad_center, pad_psp, 1)
 };
 #undef BUILTIN_PAD
 
@@ -253,7 +302,13 @@ static const struct pad_system pad_systems[] = {
    { "MAME 2003 (Midway)", "builtin:arcade-6", "" },
    { "MAME 2010", "builtin:arcade-6", "" },
    { "MAME 2015", "builtin:arcade-6", "" },
-   { "MAME 2016", "builtin:arcade-6", "" }
+   { "MAME 2016", "builtin:arcade-6", "" },
+   { "Nintendo - Nintendo 64", "builtin:n64", "n64|z64|v64" },
+   { "Nintendo - Nintendo 64DD", "builtin:n64", "ndd" },
+   { "Sega - Dreamcast", "builtin:dreamcast", "gdi|cdi" },
+   { "Sega - Saturn", "builtin:saturn", "" },
+   { "Sony - PlayStation Portable", "builtin:psp", "cso" },
+   { "Sony - PlayStation Portable (PSN)", "builtin:psp", "" }
 };
 
 static const struct pad_system *pad_system_find(const char *name, size_t len)
@@ -317,7 +372,7 @@ config_file_t *overlay_builtin_load(const char *path)
 {
    const struct overlay_builtin_pad *pad = overlay_builtin_find(path);
    const unsigned directions = sizeof(pad_dpad) / sizeof(*pad_dpad);
-   unsigned common;
+   unsigned common, stick_start;
    unsigned page, count;
    config_file_t *conf;
    if (!pad)
@@ -325,9 +380,10 @@ config_file_t *overlay_builtin_load(const char *path)
    if (pad == overlay_builtin_pads)
       return overlay_v2_builtin_config();
    common = directions + pad->center_count;
-   count = common + pad->face_count;
-   if (pad->sticks)
-      count += sizeof(pad_sticks) / sizeof(*pad_sticks);
+   stick_start = common + pad->face_count;
+   if (pad->sticks == 2)
+      stick_start += sizeof(pad_dual_extras) / sizeof(*pad_dual_extras);
+   count = stick_start + 2 * pad->sticks;
    if (!(conf = config_file_new_alloc()))
       return NULL;
    config_set_uint(conf, "overlay_format_version", 2);
@@ -351,7 +407,8 @@ config_file_t *overlay_builtin_load(const char *path)
          const struct pad_control *c = i < directions ? pad_dpad + i :
                i < common ? pad->center + (i - directions) :
                i < common + pad->face_count ? pad->face + (i - common) :
-               pad_sticks + (i - common - pad->face_count);
+               i < stick_start ? pad_dual_extras + (i - common - pad->face_count) :
+               pad_sticks + (i - stick_start);
          float x = c->x, y = height - (pad->sticks ? 510 : 370) + c->y;
          /* Negative face-cluster offsets anchor controls to the left edge. */
          if (i >= common)
@@ -364,7 +421,7 @@ config_file_t *overlay_builtin_load(const char *path)
          snprintf(key, sizeof(key), "overlay%u_desc%u", page, i);
          snprintf(value, sizeof(value), "%s,%.6f,%.6f,%s,%.6f,%.6f",
                c->bind, x / width, y / height,
-               i < directions || (pad->face == pad_gba && i >= common + 2) ? "rect" : "radial",
+               i < directions || c->w >= 2 * c->h ? "rect" : "radial",
                c->w / width, c->h / height);
          config_set_string(conf, key, value);
          if (c->shape)
