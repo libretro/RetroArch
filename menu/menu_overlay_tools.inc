@@ -69,6 +69,8 @@ static void overlay_canvas_style_values(struct canvas_context *ctx, unsigned ind
       if (ctx->tools[i] == MSG_OVERLAY_EDIT_TEST_TRAVEL)
       {
          overlay_editor_feel(index, &ctx->depth, &ctx->threshold, &ctx->digital);
+         overlay_editor_pedal_offset(index, &ctx->pedal_x, &ctx->pedal_y);
+         ctx->testing_travel = false;
          ctx->digital_pressed = false;
          ctx->travel = 0;
          ctx->latched = false;

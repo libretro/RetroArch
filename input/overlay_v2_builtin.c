@@ -390,6 +390,23 @@ static const struct pad_control pad_sticks[] = {
    { "analog_right", "thumb", 167, 352, 72, 72 }
 };
 
+/* Independent radial buttons allow multi-touch chords. Up sits below
+ * the three finger keys for thumb jumps. */
+static const struct pad_control pad_leverless[] = {
+   { "left",  "button_c_left/202e41ff/abcfffff/4",  -82, -62, 62, 62 },
+   { "down",  "button_c_down/202e41ff/abcfffff/4", -218, -90, 62, 62 },
+   { "right", "button_c_right/202e41ff/abcfffff/4", -354, -54, 62, 62 },
+   { "up",    "button_c_up/143b32ff/64f1bcff/4",   -354, 118, 82, 82 },
+   { "y",  "button_y",  486, -60, 62, 62 },
+   { "x",  "button_x",  350, -96, 62, 62 },
+   { "r",  "round_R1",  214, -96, 62, 62 },
+   { "l",  "round_L1",   78, -68, 62, 62 },
+   { "b",  "button_b",  486,  76, 62, 62 },
+   { "a",  "button_a",  350,  40, 62, 62 },
+   { "r2", "round_R2",  214,  40, 62, 62 },
+   { "l2", "round_L2",   78,  68, 62, 62 }
+};
+
 /* Keep the lower corners clear for two thumbs. The rim and spokes
  * turn around the stationary hub. */
 static const struct pad_control pad_racing[] = {
@@ -451,7 +468,9 @@ const struct overlay_builtin_pad overlay_builtin_pads[] = {
    BUILTIN_PAD("arcade-racing-rally", "Arcade Racing - Rally", "Arcade-Racing-Rally",
          pad_center, pad_racing, 0),
    BUILTIN_PAD_N("arcade-racing-bike", "Arcade Racing - Motorcycle", "Arcade-Racing-Motorcycle",
-         pad_center, pad_racing, sizeof(pad_racing) / sizeof(*pad_racing) - 1, 0)
+         pad_center, pad_racing, sizeof(pad_racing) / sizeof(*pad_racing) - 1, 0),
+   BUILTIN_PAD("leverless", "Leverless Arcade Controls", "Leverless-Arcade-Controls",
+         pad_center, pad_leverless, 0)
 };
 #undef BUILTIN_PAD
 #undef BUILTIN_PAD_N
@@ -584,7 +603,8 @@ config_file_t *overlay_builtin_load(const char *path)
 {
    const struct overlay_builtin_pad *pad = overlay_builtin_find(path);
    bool bike = pad && !strcmp(pad->path, "builtin:arcade-racing-bike");
-   const unsigned directions = sizeof(pad_dpad) / sizeof(*pad_dpad);
+   bool leverless = pad && pad->face == pad_leverless;
+   const unsigned directions = leverless ? 0 : sizeof(pad_dpad) / sizeof(*pad_dpad);
    const struct pad_control *primary;
    unsigned common, stick_start;
    unsigned page, count;
@@ -623,7 +643,8 @@ config_file_t *overlay_builtin_load(const char *path)
                pad_sticks + (i - stick_start);
          bool secondary = (pad->face == pad_ws || pad->face == pad_vb)
                && i >= common && i < common + directions;
-         float x = c->x, y = height - (pad->sticks ? 510 : 370) + c->y;
+         float size = leverless && !page && i >= common ? 1.4f : 1.0f;
+         float x = c->x * size, y = height - (pad->sticks ? 510 : 370) + c->y * size;
          if (pad->face == pad_racing && i < directions)
             y -= 395;
          /* Negative face-cluster offsets anchor controls to the left edge. */
@@ -639,7 +660,7 @@ config_file_t *overlay_builtin_load(const char *path)
                c->bind, x / width, y / height,
                i < directions || secondary || (pad->face == pad_racing && i >= common + 2) || c->w >= 2 * c->h || (c->shape && !strncmp(c->shape, "label_", 6))
                   ? "rect" : "radial",
-               c->w / width, c->h / height);
+               c->w * size / width, c->h * size / height);
          config_set_string(conf, key, value);
          if (c->shape)
          {

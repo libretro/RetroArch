@@ -90,11 +90,19 @@ preview shows the digital threshold.
 Drag across **Test Travel** to preview a partial press. The marker shows
 the threshold. Release to reset. With a gamepad, use Left and Right for
 five-percent steps and Confirm to switch between full and released.
+Movable pedals follow their configured axis during the preview.
 Testing leaves the preset and game inputs unchanged.
 
 Depth accepts 0–30 percent. Slide Up to Press and Haptic Tick accept
 20–90 percent. Omit a setting or set it to zero to disable that effect.
 Turning off overlay animations leaves input thresholds active.
+
+### Leverless Arcade Controls
+
+Use separate Left, Down and Right buttons with a larger Up button below
+for thumb jumps. Hold two directions together for diagonals. The action
+rows are Y, X, R1, L1 above B, A, R2, L2. Each button can be moved,
+resized and rebound independently. Landscape enlarges both clusters.
 
 ### Arcade Racing
 

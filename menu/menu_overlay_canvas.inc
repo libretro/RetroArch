@@ -74,7 +74,8 @@ struct canvas_context
    enum msg_hash_enums tools[12];
    unsigned tool_count, binding_first;
    unsigned travel, depth, threshold, digital;
-   bool latched, digital_pressed;
+   float pedal_x, pedal_y;
+   bool latched, digital_pressed, testing_travel;
    bool bindings, multi, style, decrement;
    char current_binding[48];
    bool can_fit, fit_portrait, can_pair;
@@ -1163,6 +1164,7 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
          if (overlay_v2_crossed(ctx->digital, travel, &ctx->digital_pressed) || tick)
             input_driver_keypress_vibrate();
       }
+      ctx->testing_travel = overlay_canvas.choosing ? down : value != 0;
       ctx->travel = value;
       overlay_canvas.choosing = down;
       overlay_canvas.pressed = down;
@@ -2145,6 +2147,13 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             continue;
          if (!pass)
          {
+            if (selected && frame->context.open && frame->context.testing_travel &&
+                  frame->context.tool_count && frame->context.tools[0] == MSG_OVERLAY_EDIT_DEPTH)
+            {
+               float position = frame->context.travel * 0.02f - 1.0f;
+               cx += frame->context.pedal_x * position;
+               cy += frame->context.pedal_y * position;
+            }
             rw *= c->scale;
             rh *= c->scale;
          }

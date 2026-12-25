@@ -456,10 +456,11 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       unsigned sticks = overlay_builtin_find(data->overlay_path)->sticks;
       bool c_stick = !strcmp(data->overlay_path, "builtin:gamecube") ||
             !strcmp(data->overlay_path, "builtin:3ds");
+      bool leverless = !strcmp(data->overlay_path, "builtin:leverless");
       bool ws = !strcmp(data->overlay_path, "builtin:wswan");
       bool second = ws || !strcmp(data->overlay_path, "builtin:virtual-boy");
       CHECK(neo ? data->size == 12 && data->image_count == 31 :
-            data->size == 2 && data->image_count == data->overlays[0].size - (sticks == 2 ? (c_stick ? 2 : 3) : second ? 2 : 1),
+            data->size == 2 && data->image_count == data->overlays[0].size - (sticks == 2 ? (c_stick ? 2 : 3) : second ? 2 : leverless ? 0 : 1),
             "built-in pages or shared shape textures missing");
       CHECK(data->size && (data->overlays[0].flags & OVERLAY_HAS_SHAPES)
             && (data->overlays[0].flags & OVERLAY_TAKES_INPUT),
@@ -472,6 +473,19 @@ static void overlay_cb(retro_task_t *task, void *task_data,
             for (j = 0; j < ol->size; j++)
             {
                const struct overlay_desc *d = ol->descs + j;
+               if (leverless && j >= 3)
+               {
+                  unsigned k;
+                  CHECK(d->type == OVERLAY_TYPE_BUTTONS && d->hitbox == OVERLAY_HITBOX_RADIAL
+                        && d->reach_right > 0, "leverless button must take direct input");
+                  for (k = 0; k < j; k++)
+                  {
+                     const struct overlay_desc *other = ol->descs + k;
+                     CHECK(fabsf(d->x - other->x) >= d->range_x + other->range_x ||
+                           fabsf(d->y - other->y) >= d->range_y + other->range_y,
+                           "overlapping leverless controls");
+                  }
+               }
                CHECK(d->x >= d->range_x && d->x + d->range_x <= 1.0f &&
                      d->y >= d->range_y && d->y + d->range_y <= 1.0f,
                      "control outside gamepad bounds");
@@ -1371,7 +1385,7 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30};
       unsigned pad;
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
       {

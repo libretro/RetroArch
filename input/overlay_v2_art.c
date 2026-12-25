@@ -140,6 +140,7 @@ static const char *const primitives[] = {
    "label_LEFT_UP", "label_LEFT_DOWN", "label_RIGHT_UP", "label_RIGHT_DOWN", "label_FIRE", "label_BOOST", "label_TRIG",
    "label_X1", "label_X2", "label_X3", "label_X4",
    "label_Y1", "label_Y2", "label_Y3", "label_Y4", "label_POWER", "label_SHAKE",
+   "round_L1", "round_R1", "round_L2", "round_R2",
    "handlebar", "label_THROTTLE",
    "wheel", "label_GAS", "label_BRAKE", "label_GEAR_DOWN", "label_GEAR_UP",
    "label_HANDBRAKE"
@@ -701,7 +702,7 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
          overlay_art_edges(spokes, recipe, image->pixels, width, height, 16);
       }
 #undef ART_PT
-      else if (legend)
+      else if (legend || !strncmp(style.kind, "round_", 6))
          overlay_art_legend(style.kind + 6, image->pixels, width, height);
       else if (!strncmp(style.kind, "button_", 7))
          overlay_art_button_mark(style.kind, image->pixels, width, height);

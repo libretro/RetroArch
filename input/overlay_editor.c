@@ -969,6 +969,28 @@ static bool editor_style(unsigned index, struct overlay_v2_style *style)
    return !strncmp(art, "@shape/", 7) && input_overlay_v2_style_parse(art, style);
 }
 
+/* Full-travel displacement in page coordinates. Match the runtime's
+ * quarter-range motion before applying visual scale or press depth. */
+void overlay_editor_pedal_offset(unsigned index, float *dx, float *dy)
+{
+   char key[64];
+   const char *axis;
+   float x, y, w, h;
+   bool movable;
+   *dx = *dy = 0.0f;
+   if (!overlay_editor_can_adjust(index, OVERLAY_EDIT_DIGITAL_THRESHOLD))
+      return;
+   editor_key(key, sizeof(key), index, "_movable");
+   if (!config_get_bool(editor_doc, key, &movable) || !movable ||
+         !overlay_editor_bounds(index, false, &x, &y, &w, &h))
+      return;
+   axis = editor_desc(index, "_axis");
+   if (!strcmp(axis, "horizontal") || !strcmp(axis, "horizontal_invert"))
+      *dx = w * (!strcmp(axis, "horizontal") ? 0.25f : -0.25f);
+   else
+      *dy = h * (!strcmp(axis, "vertical_invert") ? -0.25f : 0.25f);
+}
+
 void overlay_editor_feel(unsigned index, unsigned *depth, unsigned *threshold,
       unsigned *digital)
 {
