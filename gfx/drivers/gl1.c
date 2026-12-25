@@ -160,6 +160,68 @@ enum gl1_src_fmt
 #ifndef APIENTRY
 #define APIENTRY
 #endif
+
+#ifndef GL_PIXEL_PACK_BUFFER
+#define GL_PIXEL_PACK_BUFFER 0x88EB
+#endif
+#ifndef GL_STREAM_READ
+#define GL_STREAM_READ 0x88E1
+#endif
+#ifndef GL_READ_ONLY
+#define GL_READ_ONLY 0x88B8
+#endif
+#ifndef GL_SYNC_GPU_COMMANDS_COMPLETE
+#define GL_SYNC_GPU_COMMANDS_COMPLETE 0x9117
+#define GL_SYNC_FLUSH_COMMANDS_BIT    0x00000001
+#define GL_TIMEOUT_EXPIRED            0x911B
+#define GL_WAIT_FAILED                0x911D
+#endif
+#ifndef GL_UNSIGNED_INT_8_8_8_8_REV
+#define GL_UNSIGNED_INT_8_8_8_8_REV 0x8367
+#endif
+#ifndef GL_HALF_FLOAT
+#define GL_HALF_FLOAT 0x140B
+#endif
+
+/* Pixel buffers and fences, of GL 2.1 and 3.2, for a screenshot that is
+ * not waited for */
+typedef void   (APIENTRY *gl1_glGenBuffers_t)(GLsizei n, GLuint *ids);
+typedef void   (APIENTRY *gl1_glDeleteBuffers_t)(GLsizei n, const GLuint *ids);
+typedef void   (APIENTRY *gl1_glBindBuffer_t)(GLenum target, GLuint id);
+typedef void   (APIENTRY *gl1_glBufferData_t)(GLenum target, ptrdiff_t len, const void *data, GLenum usage);
+typedef void  *(APIENTRY *gl1_glMapBuffer_t)(GLenum target, GLenum access);
+typedef GLboolean (APIENTRY *gl1_glUnmapBuffer_t)(GLenum target);
+typedef void  *(APIENTRY *gl1_glFenceSync_t)(GLenum condition, GLbitfield flags);
+typedef GLenum (APIENTRY *gl1_glClientWaitSync_t)(void *sync, GLbitfield flags, uint64_t timeout);
+typedef void   (APIENTRY *gl1_glDeleteSync_t)(void *sync);
+
+typedef struct
+{
+   gl1_glGenBuffers_t     GenBuffers;
+   gl1_glDeleteBuffers_t  DeleteBuffers;
+   gl1_glBindBuffer_t     BindBuffer;
+   gl1_glBufferData_t     BufferData;
+   gl1_glMapBuffer_t      MapBuffer;
+   gl1_glUnmapBuffer_t    UnmapBuffer;
+   gl1_glFenceSync_t      FenceSync;
+   gl1_glClientWaitSync_t ClientWaitSync;
+   gl1_glDeleteSync_t     DeleteSync;
+} gl1_later_t;
+
+/* A screenshot under way (read_viewport_begin), as gl_capture.h has it for
+ * gl and glcore */
+typedef struct
+{
+   gl1_later_t gl;
+   uint8_t *rows;
+   void *sync;
+   GLuint pbo;
+   unsigned dims;
+   /* scRGB, half floats: the output's, and not the SDR frame behind it */
+   bool hdr;
+   bool failed;
+} gl1_screenshot_t;
+
 typedef GLuint (APIENTRY *gl1_scrgb_glCreateShader_t)(GLenum type);
 typedef void   (APIENTRY *gl1_scrgb_glShaderSource_t)(GLuint shader, GLsizei count, const char **string, const GLint *length);
 typedef void   (APIENTRY *gl1_scrgb_glCompileShader_t)(GLuint shader);
@@ -247,6 +309,12 @@ typedef struct gl1
    struct video_tex_info tex_info;
    uint8_t *readback_buffer_screenshot;
    unsigned readback_dims;
+#ifndef VITA
+   /* The pending readback goes into this one's own buffer instead */
+   gl1_screenshot_t *screenshot;
+   /* All set, or none where the GL has them not */
+   gl1_later_t later;
+#endif
    GLuint *overlay_tex;
    float *overlay_vertex_coord;
    float *overlay_tex_coord;
@@ -448,6 +516,7 @@ static bool gl1_source_10bit_native(gl1_t *gl1)
 #ifndef VITA
 /* Defined with the scRGB helpers ahead of gl1_frame; called from
  * gl1_init above them. */
+static void gl1_later_resolve(gl1_t *gl1, const char *extensions);
 static bool gl1_scrgb_init_program(gl1_t *gl1);
 #endif
 
@@ -1593,6 +1662,10 @@ static void *gl1_init(const video_info_t *video)
    }
 #endif
 
+#ifndef VITA
+   gl1_later_resolve(gl1, extensions);
+#endif
+
    gl1->source_10bit = video->source_10bit;
    gl1->source_hdr10 = video->source_hdr10;
    /* A wrong combination here is silent - the image is merely graded
@@ -2064,12 +2137,14 @@ static void gl1_readback(gl1_t *gl1,
       void *src)
 {
 #ifndef VITA
-   glPixelStorei(GL_PACK_ALIGNMENT, alignment);
-   glPixelStorei(GL_PACK_ROW_LENGTH, 0);
    /* Under scRGB, read the pre-encode SDR offscreen -- roundtrip-free
     * SDR capture, same as the gl/glcore drivers. */
-   if (gl1->scrgb.active && gl1->scrgb.fbo
-         && !(gl1->source_hdr10 && gl1_source_10bit_native(gl1)))
+   bool offscreen = gl1->scrgb.active && gl1->scrgb.fbo
+         && !(gl1->source_hdr10 && gl1_source_10bit_native(gl1))
+         && !(gl1->screenshot && gl1->screenshot->hdr);
+   glPixelStorei(GL_PACK_ALIGNMENT, alignment);
+   glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+   if (offscreen)
    {
       gl1->scrgb.BindFramebuffer(GL_FRAMEBUFFER, gl1->scrgb.fbo);
       glReadBuffer(GL_COLOR_ATTACHMENT0);
@@ -2086,8 +2161,7 @@ static void gl1_readback(gl1_t *gl1,
          (GLenum)fmt, (GLenum)type, (GLvoid*)src);
 
 #ifndef VITA
-   if (gl1->scrgb.active && gl1->scrgb.fbo
-         && !(gl1->source_hdr10 && gl1_source_10bit_native(gl1)))
+   if (offscreen)
       gl1->scrgb.BindFramebuffer(GL_FRAMEBUFFER, 0);
 #endif
 }
@@ -2108,6 +2182,25 @@ static void gl1_screenshot_readback(gl1_t *gl1,
       return;
 
 #ifndef VITA
+   if (gl1->screenshot)
+   {
+      gl1_screenshot_t *shot = gl1->screenshot;
+      shot->dims             = VIDEO_SCALE_PACK(w, h);
+      shot->gl.GenBuffers(1, &shot->pbo);
+      shot->gl.BindBuffer(GL_PIXEL_PACK_BUFFER, shot->pbo);
+      shot->gl.BufferData(GL_PIXEL_PACK_BUFFER,
+            (ptrdiff_t)w * h * (shot->hdr ? 8 : 4), NULL, GL_STREAM_READ);
+      if (shot->hdr)
+         gl1_readback(gl1, 4, GL_RGBA, GL_HALF_FLOAT,
+               video_width, video_height, NULL);
+      else
+         gl1_readback(gl1, 4, GL_BGRA_EXT, GL_UNSIGNED_INT_8_8_8_8_REV,
+               video_width, video_height, NULL);
+      shot->gl.BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+      shot->sync = shot->gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl1->readback_buffer_screenshot = NULL;
+      return;
+   }
    /* BGR24 rows are tightly packed, including odd widths. A clipped
     * recording still needs the full viewport stride and black padding. */
    if ((gl1->flags & GL1_FLAG_SUPPORTS_BGRA)
@@ -2228,6 +2321,39 @@ static const char *gl1_scrgb_frag_src[] = {
    "   gl_FragColor = vec4(lin, src.a);\n"
    "}\n"
 };
+
+/* A context may give an address for what it does not have, so its version
+ * or extensions have to name it too */
+static void gl1_later_resolve(gl1_t *gl1, const char *extensions)
+{
+   gl1_later_t gl;
+   const gfx_ctx_driver_t *ctx = gl1->ctx_driver;
+   unsigned version            = gl1->version_major * 10 + gl1->version_minor;
+   if (     !ctx || !ctx->get_proc_address
+         || (version < 32 && !gl1_extension_listed(extensions, "GL_ARB_sync"))
+         || (version < 21 && !gl1_extension_listed(extensions,
+               "GL_ARB_pixel_buffer_object")))
+      return;
+   if (     (gl.GenBuffers     = (gl1_glGenBuffers_t)
+               ctx->get_proc_address("glGenBuffers"))
+         && (gl.DeleteBuffers  = (gl1_glDeleteBuffers_t)
+               ctx->get_proc_address("glDeleteBuffers"))
+         && (gl.BindBuffer     = (gl1_glBindBuffer_t)
+               ctx->get_proc_address("glBindBuffer"))
+         && (gl.BufferData     = (gl1_glBufferData_t)
+               ctx->get_proc_address("glBufferData"))
+         && (gl.MapBuffer      = (gl1_glMapBuffer_t)
+               ctx->get_proc_address("glMapBuffer"))
+         && (gl.UnmapBuffer    = (gl1_glUnmapBuffer_t)
+               ctx->get_proc_address("glUnmapBuffer"))
+         && (gl.FenceSync      = (gl1_glFenceSync_t)
+               ctx->get_proc_address("glFenceSync"))
+         && (gl.ClientWaitSync = (gl1_glClientWaitSync_t)
+               ctx->get_proc_address("glClientWaitSync"))
+         && (gl.DeleteSync     = (gl1_glDeleteSync_t)
+               ctx->get_proc_address("glDeleteSync")))
+      gl1->later = gl;
+}
 
 static bool gl1_scrgb_resolve(gl1_t *gl1)
 {
@@ -3869,6 +3995,108 @@ static bool gl1_read_viewport_bgrx(void *data, uint8_t *buffer,
    return gl1_read_viewport_internal(gl1, buffer, is_idle, true);
 }
 
+#ifndef VITA
+static bool gl1_screenshot_poll(void *handle, bool block)
+{
+   gl1_screenshot_t *shot = (gl1_screenshot_t*)handle;
+   GLenum status;
+   if (shot->rows || shot->failed)
+      return true;
+   /* A tenth of a second at a time: it is asked again */
+   status = shot->gl.ClientWaitSync(shot->sync, GL_SYNC_FLUSH_COMMANDS_BIT,
+         block ? 100000000 : 0);
+   if (status == GL_TIMEOUT_EXPIRED)
+      return false;
+   if (status != GL_WAIT_FAILED)
+   {
+      shot->gl.BindBuffer(GL_PIXEL_PACK_BUFFER, shot->pbo);
+      shot->rows = (uint8_t*)shot->gl.MapBuffer(GL_PIXEL_PACK_BUFFER,
+            GL_READ_ONLY);
+      shot->gl.BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+   }
+   shot->failed = !shot->rows;
+   return true;
+}
+
+static const void *gl1_screenshot_wait(void *handle, ptrdiff_t *pitch)
+{
+   gl1_screenshot_t *shot = (gl1_screenshot_t*)handle;
+   ptrdiff_t stride       = (ptrdiff_t)VIDEO_SCALE_W(shot->dims) * 4;
+   if (!shot->rows)
+      return NULL;
+   /* GL's first row is the lowest */
+   *pitch = -stride;
+   return shot->rows + (VIDEO_SCALE_H(shot->dims) - 1) * stride;
+}
+
+static bool gl1_screenshot_wait_hdr(void *handle, uint16_t *rgb,
+      struct rpng_hdr_metadata *meta)
+{
+   gl1_screenshot_t *shot     = (gl1_screenshot_t*)handle;
+   hdr_readback_light_t light = {0};
+   unsigned w                 = VIDEO_SCALE_W(shot->dims);
+   unsigned h                 = VIDEO_SCALE_H(shot->dims);
+   if (!shot->rows)
+      return false;
+   hdr_readback_half_rect(rgb, shot->rows, (size_t)w * 8, w, h, true, &light);
+   hdr_readback_meta_scrgb(meta, &light, w, h);
+   return true;
+}
+
+static void gl1_screenshot_release(void *handle)
+{
+   gl1_screenshot_t *shot = (gl1_screenshot_t*)handle;
+   if (shot->sync)
+      shot->gl.DeleteSync(shot->sync);
+   if (shot->pbo)
+   {
+      if (shot->rows)
+      {
+         shot->gl.BindBuffer(GL_PIXEL_PACK_BUFFER, shot->pbo);
+         shot->gl.UnmapBuffer(GL_PIXEL_PACK_BUFFER);
+         shot->gl.BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+      }
+      shot->gl.DeleteBuffers(1, &shot->pbo);
+   }
+   free(shot);
+}
+
+static bool gl1_read_viewport_begin(void *data, video_readback_t *rb,
+      bool hdr)
+{
+   gl1_t *gl1 = (gl1_t*)data;
+   gl1_screenshot_t *shot;
+   if (     !gl1 || !gl1->later.FenceSync || gl1->readback_buffer_screenshot
+         || !(gl1->flags & GL1_FLAG_SUPPORTS_BGRA))
+      return false;
+   /* What read_viewport_hdr has */
+   hdr = hdr && gl1->scrgb.active;
+   if (hdr && gl1->version_major < 3)
+      return false;
+   if (!(shot = (gl1_screenshot_t*)calloc(1, sizeof(*shot))))
+      return false;
+   shot->gl        = gl1->later;
+   shot->hdr       = hdr;
+   gl1->screenshot = shot;
+   /* Only that a readback is wanted: it is never written to */
+   gl1_read_viewport_internal(gl1, (uint8_t*)shot, false, false);
+   gl1->screenshot = NULL;
+   if (!shot->sync)
+   {
+      gl1_screenshot_release(shot);
+      return false;
+   }
+   rb->handle       = shot;
+   rb->poll         = gl1_screenshot_poll;
+   rb->wait         = hdr ? NULL : gl1_screenshot_wait;
+   rb->wait_hdr     = hdr ? gl1_screenshot_wait_hdr : NULL;
+   rb->release      = gl1_screenshot_release;
+   rb->dims         = shot->dims;
+   rb->holds_driver = true;
+   return true;
+}
+#endif
+
 static void gl1_set_texture_frame(void *data,
       const void *frame, bool rgb32, unsigned dims,
       float alpha)
@@ -4331,7 +4559,21 @@ static const video_poke_interface_t gl1_poke_interface = {
 #else
    NULL, /* menu_mem_alloc */
 #endif
-   0 /* menu_mem_pitch_align */
+   0,    /* menu_mem_pitch_align */
+   false, /* texture_lend_per_write */
+   NULL, /* driver_pacing_set */
+   NULL, /* driver_pacing_wait */
+   NULL, /* driver_pacing_mark */
+   NULL, /* prepare_import_texture */
+   NULL, /* frame_mem_map */
+   NULL, /* present_immediate */
+   NULL, /* hw_context_destroyed */
+   NULL, /* get_last_present_frame */
+#ifndef VITA
+   gl1_read_viewport_begin
+#else
+   NULL  /* read_viewport_begin */
+#endif
 };
 
 static void gl1_get_poke_interface(void *data,
