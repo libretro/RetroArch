@@ -13204,6 +13204,12 @@ static void ozone_refresh_thumbnail_image(void *data, size_t i,
    if (!ozone || menu_media_controls_settings_active(&ozone->media))
       return;
 
+   if (ozone->home.active && reason == MENU_THUMBNAIL_REFRESH_CONTENT)
+   {
+      ozone_home_clear_covers(&ozone->home);
+      return;
+   }
+
    /* Type changes are reconciled by ozone_update_covers(). */
    if (reason == MENU_THUMBNAIL_REFRESH_CONTENT)
    {
@@ -18574,6 +18580,35 @@ static bool ozone_hits_row_cover(ozone_handle_t *ozone, menu_rows_t *list,
          GFX_THUMBNAIL_ALIGN_CENTRE);
 }
 
+static int ozone_home_replace_art(ozone_handle_t *ozone,
+      const struct menu_file_drop *drop)
+{
+   ozone_home_t *h = &ozone->home;
+   playlist_t *pl = g_defaults.content_history;
+   char dst[PATH_MAX_LENGTH];
+   int hit;
+   if (!h->active || !ozone_home_root(ozone) || ozone->more_open
+         || menu_input_dialog_get_display_kb()
+         || (ozone->flags & OZONE_FLAG_SHOW_SCREENSAVER)
+         || (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+         || (h->grid && (h->browser.popup || h->browser.lists)))
+      return -1;
+   if (drop)
+      hit = ozone_home_hit(h, drop->x, drop->y);
+   else if (!h->lower && !(h->grid && h->browser.focus))
+      hit = (int)h->tile;
+   else
+      return -1;
+   if (h->grid && h->catalog && h->catalog->view)
+      pl = h->catalog->view;
+   if (hit < 0 || (unsigned)hit >= h->count || h->tiles[hit].id != OZ_HOME_RECENT
+         || !ozone_home_art_path(pl, h->tiles[hit].index, dst))
+      return -1;
+   if (menu_home_cover_replace(drop, dst))
+      ozone_home_clear_covers(h);
+   return 0;
+}
+
 static int ozone_drop_row_cover(ozone_handle_t *ozone,
       const struct menu_file_drop *drop)
 {
@@ -18630,9 +18665,14 @@ static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdat
                   && row->y < (int)VIDEO_SCALE_H(ozone->last_dims) - ozone->dimensions.footer_height
                   && row->y > y && row->y < y + OZONE_NODE_HEIGHT(node) ? 0 : -1;
          }
+      case MENU_ENVIRON_PASTE_HOME_COVER:
+         return ozone_home_replace_art(ozone, NULL);
       case MENU_ENVIRON_DROP_COVER_URL:
-         return ozone_drop_row_cover(ozone, (const struct menu_file_drop*)data);
       case MENU_ENVIRON_DROP_THUMBNAIL:
+         if (ozone->home.active)
+            return ozone_home_replace_art(ozone, (const struct menu_file_drop*)data);
+         if (type == MENU_ENVIRON_DROP_COVER_URL)
+            return ozone_drop_row_cover(ozone, (const struct menu_file_drop*)data);
          if (!ozone_drop_row_cover(ozone, (const struct menu_file_drop*)data))
             return 0;
          return ozone_sidebar_image(ozone, (const struct menu_file_drop*)data, false);

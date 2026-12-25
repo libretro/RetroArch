@@ -714,6 +714,26 @@ static unsigned ozone_cover_slot(const ozone_home_t *h, unsigned i)
    return h->grid ? (h->page_start + i) % OZONE_HOME_PAGE : i;
 }
 
+/* History entries may lack a database and share a basename (EBOOT.BIN).
+ * Key Home overrides by the complete content path, independent of order. */
+static bool ozone_home_art_path(playlist_t *pl, size_t index, char *out)
+{
+   const struct playlist_entry *entry = NULL;
+   const char *root = config_get_ptr()->paths.directory_thumbnails;
+   const unsigned char *p;
+   uint64_t hash = UINT64_C(14695981039346656037);
+   char name[64];
+   playlist_get_index(pl, index, &entry);
+   if (!entry || string_is_empty(entry->path) || !*root)
+      return false;
+   for (p = (const unsigned char*)entry->path; *p; p++)
+      hash = (hash ^ *p) * UINT64_C(1099511628211);
+   snprintf(name, sizeof(name), "Home/%08x%08x.png",
+         (unsigned)(hash >> 32), (unsigned)hash);
+   return strlen(root) + strlen(name) + 2 <= PATH_MAX_LENGTH
+         && fill_pathname_join(out, root, name, PATH_MAX_LENGTH);
+}
+
 static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
       const settings_t *settings, unsigned dims, bool pointer)
 {
@@ -878,6 +898,12 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
          unsigned slot = ozone_cover_slot(h, i);
          unsigned char *attempt = &h->attempts[slot];
          gfx_thumbnail_t *cover = &h->covers[slot];
+         if (!*attempt && cover->status == GFX_THUMBNAIL_STATUS_UNKNOWN)
+         {
+            char art[PATH_MAX_LENGTH];
+            if (ozone_home_art_path(pl, item->index, art) && path_is_valid(art))
+               gfx_thumbnail_request_file(art, cover, batch.upscale_threshold);
+         }
          if (cover->status == GFX_THUMBNAIL_STATUS_MISSING && *attempt + 1u < ARRAY_SIZE(types))
          {
             gfx_thumbnail_reset(cover);

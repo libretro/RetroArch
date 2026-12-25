@@ -1594,6 +1594,7 @@ struct menu_file_drop
 bool menu_drop_hits_thumbnail(const struct menu_file_drop *drop,
       gfx_thumbnail_t *thumb, float x, float y, unsigned box,
       enum gfx_thumbnail_alignment alignment);
+bool menu_home_cover_replace(const struct menu_file_drop *drop, const char *dst);
 bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown,
       const gfx_thumbnail_path_data_t *entry);
 struct menu_file_drop *menu_driver_drop_files_new(int x, int y);

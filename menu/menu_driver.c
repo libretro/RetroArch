@@ -11066,6 +11066,15 @@ bool menu_driver_paste_load_content(void)
 
 #ifdef HAVE_AUDIOMIXER
    unsigned slot = menu_selected_mixer_slot();
+#endif
+#if defined(HAVE_OZONE) && defined(HAVE_RPNG)
+   if (!viewer && (menu_driver_state.flags & MENU_ST_FLAG_ALIVE)
+         && menu_driver_state.driver_ctx == &menu_ctx_ozone
+         && menu_driver_state.driver_ctx->environ_cb(MENU_ENVIRON_PASTE_HOME_COVER,
+               NULL, menu_driver_state.userdata) == 0)
+      return true;
+#endif
+#ifdef HAVE_AUDIOMIXER
    if (!viewer && slot < AUDIO_MIXER_MAX_STREAMS)
    {
       char *file = frontend_clipboard_get_file();
@@ -11466,6 +11475,94 @@ static void menu_thumbnail_url_loaded(retro_task_t *task, void *data,
 #endif
 #endif
 
+#ifdef HAVE_RPNG
+static bool menu_thumbnail_write(const struct menu_file_drop *drop, const char *dst)
+{
+   enum image_type_enum type;
+   const char *src;
+   void *bytes = NULL;
+   int64_t len = 0;
+   bool ok;
+
+   src = drop->data;
+#ifdef HAVE_NETWORKING
+   if (drop->url)
+   {
+      char *target = strdup(dst);
+      if (!target || !task_push_http_transfer(src, true, NULL,
+               menu_thumbnail_url_loaded, target))
+         free(target);
+      /* The completion callback refreshes the menu after the write. */
+      return false;
+   }
+#endif
+   if (drop->image_size)
+   {
+      len = drop->image_size;
+      bytes = drop->data;
+      type = menu_drop_image_type(src, drop->image_size);
+      if (type == IMAGE_TYPE_NONE)
+         return false;
+   }
+   else
+   {
+      type = image_texture_get_type(src);
+      if (type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_PDF || image_type_is_movie(type)
+            || !filestream_read_file(src, &bytes, &len))
+         return false;
+   }
+   ok = menu_write_dropped_image(dst, type, bytes, len);
+   if (!drop->image_size)
+      free(bytes);
+   return ok;
+}
+#endif
+
+bool menu_home_cover_replace(const struct menu_file_drop *drop, const char *dst)
+{
+#ifdef HAVE_RPNG
+   char path[PATH_MAX_LENGTH];
+   struct menu_file_drop source = {0};
+   struct clipboard_image image = {0};
+   char *file;
+   if (drop)
+      return drop->count == 1 && menu_thumbnail_write(drop, dst);
+
+   file = frontend_clipboard_get_file();
+   if (file)
+   {
+      bool ok;
+      source.data = file;
+      ok = menu_thumbnail_write(&source, dst);
+      free(file);
+      return ok;
+   }
+   if (frontend_clipboard_get_image(&image))
+   {
+      uint64_t len = 0;
+      uint8_t *png = rpng_save_image_xrgb_string(image.pixels,
+            image.width, image.height, false, &len);
+      bool ok = png && len <= SIZE_MAX &&
+            menu_write_dropped_image(dst, IMAGE_TYPE_PNG, png, (size_t)len);
+      free(png);
+      free(image.pixels);
+      return ok;
+   }
+   if (!menu_driver_read_clipboard_path(path))
+      return false;
+#ifdef HAVE_NETWORKING
+   if (string_starts_with_case_insensitive(path, "file://")
+         && !menu_file_uri_path(path, path))
+      return false;
+   source.url = menu_content_url(path, strlen(path));
+#endif
+   source.data = path;
+   return menu_thumbnail_write(&source, dst);
+#else
+   return false;
+#endif
+}
+
 /* Only a repository artwork path may be replaced. A driver's preview
  * may also display the content itself, a savestate or a camera frame. */
 bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown,
@@ -11476,12 +11573,6 @@ bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown
    char dst[PATH_MAX_LENGTH];
    const char *relative, *category, *end;
    size_t category_len;
-   enum image_type_enum type;
-   const char *src;
-   void *bytes = NULL;
-   int64_t len = 0;
-   bool ok;
-
    if (!shown || !*shown || !*root || drop->count != 1 || !entry
          || !entry->content_img[0] || strpbrk(entry->content_img, "/\\")
          || string_is_equal(shown, entry->content_path)
@@ -11514,37 +11605,7 @@ bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown
          && !CATEGORY_IS("Named_Titles"))
       return false;
 #undef CATEGORY_IS
-   src = drop->data;
-#ifdef HAVE_NETWORKING
-   if (drop->url)
-   {
-      char *target = strdup(dst);
-      if (!target || !task_push_http_transfer(src, true, NULL,
-               menu_thumbnail_url_loaded, target))
-         free(target);
-      /* The completion callback refreshes the menu after the write. */
-      return false;
-   }
-#endif
-   if (drop->image_size)
-   {
-      len = drop->image_size;
-      bytes = drop->data;
-      type = menu_drop_image_type(src, drop->image_size);
-      if (type == IMAGE_TYPE_NONE)
-         return false;
-   }
-   else
-   {
-      type = image_texture_get_type(src);
-      if (type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_PDF || image_type_is_movie(type)
-            || !filestream_read_file(src, &bytes, &len))
-         return false;
-   }
-   ok = menu_write_dropped_image(dst, type, bytes, len);
-   if (!drop->image_size)
-      free(bytes);
-   return ok;
+   return menu_thumbnail_write(drop, dst);
 #else
    return false;
 #endif
