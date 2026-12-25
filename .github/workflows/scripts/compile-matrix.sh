@@ -693,6 +693,12 @@ platform_video "ios coretext rasterizer" "$CORETEXT -DTARGET_OS_IPHONE=1" \
    "-I$STUBS/apple" gfx/drivers_font_renderer/coretext.c ""
 platform_video "macos font driver" "$CORETEXT" "-I$STUBS/apple" \
    gfx/font_driver.c ""
+# gl1 takes Apple's GL headers as they are, which lack names that the
+# others have; the stub is the host's without those
+platform_video "macos gl1 video" \
+   "$HOSTOFF -D__APPLE__ -D__MACH__ -DHAVE_OPENGL -DHAVE_OPENGL1 -DHAVE_OVERLAY -DHAVE_GFX_WIDGETS" \
+   "-I$STUBS/apple -Wdeclaration-after-statement -Werror=declaration-after-statement" \
+   gfx/drivers/gl1.c /usr/include/GL/gl.h
 arm "dos/djgpp"  ""         "-D__DJGPP__ -D__unix__"
 arm "linux"      ""         ""
 

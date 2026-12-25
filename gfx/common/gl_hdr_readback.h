@@ -34,6 +34,11 @@
 #define GL_FRAMEBUFFER_ATTACHMENT_BLUE_SIZE 0x8214
 #endif
 
+/* Apple's headers have no name for the calling convention */
+#ifndef APIENTRY
+#define APIENTRY
+#endif
+
 typedef void (APIENTRY *gl_hdr_query_t)(GLenum, GLenum, GLenum, GLint *);
 
 static void gl_read_hdr_half(int x, int y, unsigned w, unsigned h,
