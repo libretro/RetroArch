@@ -188,6 +188,7 @@ void video_driver_frame(const void *data, unsigned width,
 /* ---- rpng: native ARGB texels with varying alpha, or a failure ---- */
 static int g_png_ok;
 static unsigned g_png_width = 2, g_png_height = 2;
+static unsigned g_png_calls, g_png_type = 6, g_png_trns;
 struct rpng { int unused; };
 static struct rpng g_rpng;
 
@@ -197,12 +198,23 @@ bool rpng_set_buf_ptr(rpng_t *r, void *d, size_t n)
 { (void)r; (void)d; (void)n; return true; }
 bool rpng_start(rpng_t *r) { (void)r; return true; }
 bool rpng_iterate_image(rpng_t *r) { (void)r; return false; }
+bool rpng_get_info(const rpng_t *r, struct rpng_info *info)
+{
+   (void)r;
+   memset(info, 0, sizeof(*info));
+   info->width = g_png_width;
+   info->height = g_png_height;
+   info->color_type = g_png_type;
+   info->has_trns = g_png_trns;
+   return true;
+}
 int rpng_process_image(rpng_t *r, void **data, size_t size,
       unsigned *w, unsigned *h, bool rgba)
 {
    unsigned x, y;
    uint32_t *pixels;
    (void)r; (void)size; (void)rgba;
+   g_png_calls++;
    if (!g_png_ok)
       return IMAGE_PROCESS_ERROR;
    *w    = g_png_width;
@@ -212,7 +224,7 @@ int rpng_process_image(rpng_t *r, void **data, size_t size,
    if (pixels)
       for (y = 0; y < *h; y++)
          for (x = 0; x < *w; x++)
-            pixels[(size_t)y * *w + x] = (((x + y * 3) * 67 & 255) << 24)
+            pixels[(size_t)y * *w + x] = ((g_png_type < 3 && !g_png_trns ? 255u : (x + y * 3) * 67 & 255) << 24)
                | (((x * 31 + 17) & 255) << 16)
                | (((y * 53 + 29) & 255) << 8)
                | ((x * 19 + y * 7 + 13) & 255);
@@ -454,6 +466,17 @@ static void lane_png(unsigned fw, unsigned fh, enum retro_pixel_format fmt)
 
 static void lane_png_guards(void)
 {
+   unsigned before;
+   for (g_png_type = 0; g_png_type <= 2; g_png_type += 2)
+   {
+      g_png_trns = 0;
+      lane_png(7, 5, RETRO_PIXEL_FORMAT_XRGB8888);
+      g_png_trns = 1;
+      lane_png(7, 5, RETRO_PIXEL_FORMAT_XRGB8888);
+   }
+   g_png_type = 6;
+   g_png_trns = 0;
+   before = g_png_calls;
    g_png_ok = 1;
    g_png_width = 7;
    g_png_height = 5;
@@ -468,6 +491,12 @@ static void lane_png_guards(void)
    start(7, 5, RETRO_PIXEL_FORMAT_SCRGB_RGBA16F);
    reply(png_reply, sizeof(png_reply));
    check(g_frames == 0, "native PNG accepted an HDR software frame");
+   start(7, 5, RETRO_PIXEL_FORMAT_XRGB8888);
+   g_png_width = TRANSLATION_IMAGE_DIM_MAX + 1;
+   reply(png_reply, sizeof(png_reply));
+   check(!g_frames && g_png_calls == before,
+         "unusable PNG reached pixel decoding");
+   g_png_width = 7;
 }
 #endif
 
@@ -556,16 +585,18 @@ static void benchmark(void)
             (unsigned long)g_peak, g_alloc_calls);
    }
 #ifdef HAVE_RPNG
-   for (png = 0; png < 2; png++)
+   for (png = 0; png < 3; png++)
    {
       clock_t begin = clock();
+      g_png_type = png == 2 ? 2 : 6;
       for (i = 0; i < 20; i++)
       {
-         start(1920, 1080, png ? RETRO_PIXEL_FORMAT_RGB565 : RETRO_PIXEL_FORMAT_XRGB8888);
+         start(1920, 1080, png == 1 ? RETRO_PIXEL_FORMAT_RGB565 : RETRO_PIXEL_FORMAT_XRGB8888);
          reply(png_reply, sizeof(png_reply));
       }
       printf("PNG native 1920x1080 %s: %.3f ms, callback peak %lu bytes, %u allocations, reused=%d\n",
-            png ? "RGB565" : "XRGB8888", 1000.0 * (clock() - begin) / CLOCKS_PER_SEC / 20,
+            png == 2 ? "opaque XRGB8888" : (png ? "RGB565" : "XRGB8888"),
+            1000.0 * (clock() - begin) / CLOCKS_PER_SEC / 20,
             (unsigned long)g_peak, g_alloc_calls, g_reused_decode);
    }
 #endif

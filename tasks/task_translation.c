@@ -466,7 +466,14 @@ static void handle_translation_response(
       /* Can't use display widget overlays, so try writing to video buffer */
       {
          size_t pitch;
-         /* Write to video buffer directly (software cores only) */
+         bool png_opaque = false;
+         if (!VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
+            goto finish;
+         if (is_hw_fb)
+         {
+            RARCH_LOG("[Translation] Hardware frame buffer core, but selected video driver isn't supported.\n");
+            goto finish;
+         }
 
          /* This is a BMP file coming back: a 54-byte header and 24-bit
           * rows padded to four bytes, bottom-up unless the height is
@@ -511,25 +518,33 @@ static void handle_translation_response(
          {
             /* PNG file */
 #ifdef HAVE_RPNG
+            struct rpng_info info;
             int retval   = 0;
             rpng_t *rpng = rpng_alloc();
             if (!rpng)
                goto finish;
 
-            image_width  =
-                  ((uint32_t) ((uint8_t)raw_image_file_data[16]) << 24)
-                + ((uint32_t) ((uint8_t)raw_image_file_data[17]) << 16)
-                + ((uint32_t) ((uint8_t)raw_image_file_data[18]) << 8)
-                + ((uint32_t) ((uint8_t)raw_image_file_data[19]) << 0);
-            image_height =
-                  ((uint32_t) ((uint8_t)raw_image_file_data[20]) << 24)
-                + ((uint32_t) ((uint8_t)raw_image_file_data[21]) << 16)
-                + ((uint32_t) ((uint8_t)raw_image_file_data[22]) << 8)
-                + ((uint32_t) ((uint8_t)raw_image_file_data[23]) << 0);
-
-            rpng_set_buf_ptr(rpng, raw_image_file_data, (size_t)new_image_size);
-            rpng_start(rpng);
+            if (!rpng_set_buf_ptr(rpng, raw_image_file_data, (size_t)new_image_size)
+                  || !rpng_start(rpng))
+            {
+               rpng_free(rpng);
+               goto finish;
+            }
             while (rpng_iterate_image(rpng));
+
+            /* Reject oversized replies before allocating decoded pixels.
+             * A plain grayscale or RGB source already decodes opaque. */
+            if (!rpng_get_info(rpng, &info) || !info.width || !info.height
+                  || info.width > TRANSLATION_IMAGE_DIM_MAX
+                  || info.height > TRANSLATION_IMAGE_DIM_MAX)
+            {
+               rpng_free(rpng);
+               goto finish;
+            }
+            image_width  = info.width;
+            image_height = info.height;
+            png_opaque = !info.has_trns
+                  && (info.color_type == 0 || info.color_type == 2);
 
             do
             {
@@ -567,21 +582,6 @@ static void handle_translation_response(
             goto finish;
          }
 
-         if (    !VIDEO_SCALE_W(dims)
-              || !VIDEO_SCALE_H(dims))
-            goto finish;
-
-         if (is_hw_fb)
-         {
-            /*
-               In this case, we used the viewport to grab the image
-               and translate it, and we have the translated image in
-               the raw_image_data buffer.
-            */
-            RARCH_LOG("[Translation] Hardware frame buffer core, but selected video driver isn't supported.\n");
-            goto finish;
-         }
-
          if (image_fmt == SCALER_FMT_ARGB8888
                && (video_driver_pix_fmt == RETRO_PIXEL_FORMAT_XRGB8888
                   || video_driver_pix_fmt == RETRO_PIXEL_FORMAT_RGB565))
@@ -604,7 +604,7 @@ static void handle_translation_response(
             else if (rgb565)
                conv_argb8888_rgb565(raw_output_data, raw_output_data,
                      w, h, (int)pitch, (int)image_row);
-            else
+            else if (!png_opaque)
                translation_opaque_png((uint32_t*)raw_output_data,
                      VIDEO_SCALE_AREA(dims));
             goto draw_image;
