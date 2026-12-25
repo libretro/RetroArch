@@ -1939,7 +1939,9 @@ static void webdav_list_cb(retro_task_t *task, void *task_data,
    webdav_list_state_t  *st   = (webdav_list_state_t*)user_data;
    http_transfer_data_t *data = (http_transfer_data_t*)task_data;
    rxml_document_t      *doc  = NULL;
-   struct rxml_node     *node;
+   /* MSVC does not follow that @ok goes with it, and /sdl fails the UWP
+    * build on a pointer that it takes for unset (C4703) */
+   struct rxml_node     *node = NULL;
    char                 *body = NULL;
    bool                  ok   = true;
 
