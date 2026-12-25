@@ -2381,9 +2381,8 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
          MAX(MENU_STAGED_ROW_FRAME_MAX, rows->source_size / 4));
    /* This runs on the main thread even with a threaded task queue. */
    retro_perf_tick_t mark = CPU_FEATURES_MARK();
-   if (!rows->index && rows->source_strings && !rows->search_count
-         && rows->browser_type != FILEBROWSER_SELECT_DIR
-         && rows->browser_type != FILEBROWSER_SCAN_DIR)
+   if (!rows->index && rows->source_strings
+         && (rows->source_matched || !rows->search_count))
       rows->source_borrowed = menu_rows_borrow_strings(&rows->list, rows->source_strings);
    while (rows->index < rows->source_size && n < row_limit)
    {
@@ -2491,7 +2490,7 @@ static int filebrowser_parse(
          && path_is_compressed_file(path);
    bool metadata = !path_is_compressed && menu_filebrowser_has_metadata(sort_mode);
    const menu_search_terms_t *search_terms      = menu_entries_search_get_terms();
-   bool individual_names = (search_terms && search_terms->size)
+   bool individual_archive_names = (search_terms && search_terms->size)
          || filebrowser_type == FILEBROWSER_SELECT_DIR
          || filebrowser_type == FILEBROWSER_SCAN_DIR;
 #if TARGET_OS_IPHONE
@@ -2586,7 +2585,7 @@ static int filebrowser_parse(
          if (listed)
          {
             menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
-            archive_members.individual_names = individual_names;
+            archive_members.individual_names = individual_archive_names;
             walk_status = menu_dirwalk_request_listing(path, archive_exts,
                   archive_sort, MENU_DIRWALK_TAG_FILEBROWSER,
                   menu_archive_read_listing, &archive_members);
@@ -2640,26 +2639,26 @@ static int filebrowser_parse(
                   filter_ext ? subsystem->roms[content_get_subsystem_rom_id()].valid_extensions : NULL,
                   true, show_hidden_files, true,
                   sort_mode,
-                  walk_tag, &walk_list, individual_names, search_terms);
+                  walk_tag, &walk_list, false, search_terms);
       }
       else if (filebrowser_type == FILEBROWSER_SELECT_FILE_SESSION)
          walk_status = menu_dirwalk_request_mode(full_path,
                filter_ext ? menu_session_setup_supported_exts() : NULL,
                true, show_hidden_files, true,
                MENU_DIRWALK_SORT_DIR_FIRST,
-               walk_tag, &walk_list, individual_names, search_terms);
+               walk_tag, &walk_list, false, search_terms);
       else if (   type_default == FILE_TYPE_MANUAL_SCAN_DAT
                || type_default == FILE_TYPE_SIDELOAD_CORE)
          walk_status = menu_dirwalk_request_mode(full_path,
                exts, true, show_hidden_files, false,
                MENU_DIRWALK_SORT_DIR_FIRST,
-               walk_tag, &walk_list, individual_names, search_terms);
+               walk_tag, &walk_list, false, search_terms);
       else
          walk_status = menu_dirwalk_request_mode(full_path,
                filter_ext ? exts : NULL,
                true, show_hidden_files, true,
                sort_mode,
-               walk_tag, &walk_list, individual_names, search_terms);
+               walk_tag, &walk_list, false, search_terms);
 
       if (walk_status == MENU_DIRWALK_DONE && walk_list)
          ret = true;
@@ -2735,7 +2734,8 @@ static int filebrowser_parse(
       source_matched = walk_list->search != NULL;
       entries = walk_list->rows;
       list_size = walk_list->size;
-      if (walk_preview && walk_list->strings && !individual_names)
+      if (walk_preview && walk_list->strings
+            && (source_matched || !search_terms || !search_terms->size))
          menu_rows_borrow_strings(info_list, walk_list->strings);
       if (!walk_preview)
       {
@@ -2882,13 +2882,10 @@ static int filebrowser_parse(
       return 0;
    }
 
-   /* Completed unfiltered walks can lend immutable names to the menu.
-    * A filtered view may receive an already-pending pooled walk; copy
-    * its matches so rejected names can be released with the store. */
+   /* A walk started with these terms holds only matches. If a search
+    * joined an unfiltered walk, copy matches to release rejected names. */
    if (!walk_preview && source_strings
-         && (!search_terms || !search_terms->size)
-         && filebrowser_type != FILEBROWSER_SELECT_DIR
-         && filebrowser_type != FILEBROWSER_SCAN_DIR)
+         && (source_matched || !search_terms || !search_terms->size))
       source_borrowed = menu_rows_borrow_strings(info_list, source_strings);
 
    for (i = 0; i < list_size; i++)

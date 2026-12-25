@@ -688,7 +688,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
    buf = selection_buf();
    CHECK(buf && buf->size > 1
          && menu_string_store_has(buf->strings, buf->list[1].path) == !search,
-         "published rows borrow unfiltered names and copy filtered matches");
+         "searches joining an unfiltered walk copy only matching names");
    if (!search)
    {
       for (index = 0; buf && index < buf->size; index++)
@@ -1762,7 +1762,7 @@ int main(int argc, char *argv[])
          menu_rows_t *list;
          size_t i;
          bool found = false;
-         unsigned images = 0, image_date = 0, hints = 0;
+         unsigned images = 0, image_date = 0, hints = 0, pooled_matches = 0;
          bool by_date = pass == 1 || pass == 3;
          unsigned expected = pass == 0 ? FILE_TYPE_PLAIN
                : pass == 1 ? FILE_TYPE_IMAGE : FILE_TYPE_IMAGEVIEWER;
@@ -1884,10 +1884,15 @@ int main(int argc, char *argv[])
                      (const menu_file_list_cbs_t*)list->list[i].actiondata;
                if (cbs && cbs->file_extension_state == MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
                   hints++;
+               if (pass == 4 && menu_string_store_has(list->strings, list->list[i].path))
+                  pooled_matches++;
             }
          CHECK(hints == 40, "completed listing keeps all duplicate stem hints");
          if (pass == 4)
+         {
             CHECK(!images && !found, "filtered folder excludes rejected names");
+            CHECK(pooled_matches == 40, "local search keeps matching names in pooled storage");
+         }
          else
          {
             CHECK(images == 2, "both image extensions listed");

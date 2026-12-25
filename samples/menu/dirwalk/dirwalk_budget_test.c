@@ -1101,15 +1101,16 @@ int main(int argc, char *argv[])
       menu_search_set_term(&search, 0, ".BIN");
       ok = menu_dirwalk_request_mode(small_dir, NULL, true, false, true,
             MENU_DIRWALK_SORT_DIR_FIRST, MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE,
-            &out, true, &search) == MENU_DIRWALK_PENDING;
+            &out, false, &search) == MENU_DIRWALK_PENDING;
       /* Mutate the caller's buffer while the first sort is pending. */
       menu_search_set_term(&search, 0, ".TXT");
       search.size = 2;
       menu_search_set_term(&search, 1, "F00002");
       ok = ok && menu_dirwalk_request_mode(small_dir, NULL, true, false, true,
             MENU_DIRWALK_SORT_DIR_FIRST, MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE,
-            &out, true, &search) == MENU_DIRWALK_DONE
-            && out && out->size == 1 && !strcmp(out->rows[0].name, "f00002.txt");
+            &out, false, &search) == MENU_DIRWALK_DONE
+            && out && out->size == 1 && !strcmp(out->rows[0].name, "f00002.txt")
+            && menu_string_store_has(out->strings, out->rows[0].name);
       menu_dirwalk_list_free(out);
       if (!ok)
       {
@@ -1123,10 +1124,11 @@ int main(int argc, char *argv[])
       /* Counting files would push this mixed tree over the inline sort limit. */
       bool ok = menu_dirwalk_request_mode(small_dir, NULL, true, false, true,
             MENU_DIRWALK_SORT_DIR_FIRST, MENU_DIRWALK_TAG_DIRECTORIES,
-            &out, true, NULL) == MENU_DIRWALK_DONE
+            &out, false, NULL) == MENU_DIRWALK_DONE
             && out && out->size == SMALL_DIRS && !menu_dirwalk_pending();
       for (i = 0; ok && i < out->size; i++)
          ok = out->rows[i].type == RARCH_DIRECTORY
+               && menu_string_store_has(out->strings, out->rows[i].name)
                && !strcmp(out->rows[i].name, path_basename(out->rows[i].name));
       menu_dirwalk_list_free(out);
       if (!ok)
