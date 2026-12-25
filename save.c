@@ -43,6 +43,7 @@
 #include "core_instance.h"
 #include "file_path_special.h"
 #include "msg_hash.h"
+#include "paths.h"
 #include "runloop.h"
 #include "verbosity.h"
 #ifdef HAVE_CHEATS
@@ -765,34 +766,54 @@ static bool content_load_ram_file(unsigned console, unsigned slot)
 
 /**
  * dump_to_file_desperate:
+ * @console      : session console of the data, 0 without a session
  * @data         : pointer to data buffer.
  * @size         : size of @data.
  * @type         : type of file to be saved.
  *
- * Attempt to save valuable RAM data somewhere.
+ * Attempt to save valuable RAM data somewhere: beside the config file,
+ * which a player can reach on every system, or else in the application's
+ * data folder.
  **/
-static bool dump_to_file_desperate(const void *data,
-      size_t len, unsigned type)
+static bool dump_to_file_desperate(unsigned console,
+      const void *data, size_t len, unsigned type)
 {
-   size_t _len;
+   char name[80];
    char path[PATH_MAX_LENGTH + 256 + 32];
-   path[0] = '\0';
-   _len    = fill_pathname_application_data(path,
-            sizeof(path));
+   unsigned i, n;
+   size_t _len;
+   time_t time_;
+   struct tm tm_;
+   const char *config = path_get(RARCH_PATH_CONFIG);
 
-   if (_len)
+   /* rtime_localtime leaves tm_ unwritten when localtime() fails */
+   memset(&tm_, 0, sizeof(tm_));
+   time(&time_);
+   rtime_localtime(&time_, &tm_);
+   _len     = strlcpy_lit(name, "RetroArch-recovery-", sizeof(name));
+   if (console)
+      _len += snprintf(name + _len, sizeof(name) - _len, "P%u-", console + 1);
+   _len    += snprintf(name + _len, sizeof(name) - _len, "%u-", type);
+   strftime(name + _len, sizeof(name) - _len, "%Y-%m-%d-%H-%M-%S", &tm_);
+
+   for (i = 0; i < 2; i++)
    {
-      time_t time_;
-      struct tm tm_;
+      if (i)
+      {
+         if (!fill_pathname_application_data(path, sizeof(path)))
+            break;
+      }
+      else if (config && *config && !path_is_share(config))
+         fill_pathname_basedir(path, config, sizeof(path));
+      else
+         continue;
 
-      /* rtime_localtime leaves tm_ unwritten when localtime() fails */
-      memset(&tm_, 0, sizeof(tm_));
-      time(&time_);
-      rtime_localtime(&time_, &tm_);
-      _len += strlcpy_lit(path  + _len, "/RetroArch-recovery-", sizeof(path) - _len);
-      _len += snprintf(path + _len, sizeof(path) - _len, "%u-", type);
-      strftime(path + _len, sizeof(path) - _len,
-            "%Y-%m-%d-%H-%M-%S", &tm_);
+      _len  = fill_pathname_slash(path, sizeof(path));
+      _len += strlcpy(path + _len, name, sizeof(path) - _len);
+      for (n = 2; n < 100 && path_is_valid(path); n++)
+         snprintf(path + _len, sizeof(path) - _len, "-%u", n);
+      if (n == 100)
+         continue;
 
       /* Fallback (emergency) saves are always
        * uncompressed
@@ -808,6 +829,8 @@ static bool dump_to_file_desperate(const void *data,
          RARCH_WARN("[SRAM] Succeeded in saving RAM data to \"%s\".\n", path);
          return true;
       }
+      /* what a full disk took of it */
+      filestream_delete(path);
    }
 
    return false;
@@ -922,9 +945,14 @@ fail:
    /* In case the file could not be written to,
     * the fallback function 'dump_to_file_desperate'
     * will be called. */
-   if (!dump_to_file_desperate(
+   if (!dump_to_file_desperate(console,
             mem_info.data, mem_info.size, ram.type))
+   {
+      const char *msg = msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM);
       RARCH_WARN("[SRAM] Failed. Cannot recover save file.\n");
+      runloop_msg_queue_push(msg, strlen(msg), 2, 360, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   }
    return false;
 }
 

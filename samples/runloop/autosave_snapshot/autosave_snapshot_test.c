@@ -3,6 +3,7 @@
  * and writes are real. */
 #include <assert.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <retro_timers.h>
 #include "../../../save.c"
 
@@ -159,17 +160,35 @@ static unsigned char mem1[8];
 
 runloop_state_t *runloop_state_get_ptr(void) { return &test_runloop; }
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
-void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
+/* Where a recovery copy was written */
+static char recovered[8][PATH_MAX_LENGTH];
+static unsigned recovered_count;
+void RARCH_WARN(const char *fmt, ...)
+{
+   if (strstr(fmt, "saving RAM data to") && recovered_count < 8)
+   {
+      va_list ap;
+      va_start(ap, fmt);
+      strlcpy(recovered[recovered_count++], va_arg(ap, const char*),
+            sizeof(recovered[0]));
+      va_end(ap);
+   }
+}
 const char *msg_hash_to_str(enum msg_hash_enums msg)
 {
    (void)msg;
    return "";
 }
+static bool app_data;
+static const char *config_path = "";
+const char *path_get(enum rarch_path_type type)
+{
+   return type == RARCH_PATH_CONFIG ? config_path : "";
+}
 bool fill_pathname_application_data(char *s, size_t len)
 {
-   (void)len;
-   *s = '\0';
-   return false;
+   strlcpy(s, app_data ? T : "", len);
+   return app_data;
 }
 
 bool core_get_memory_console(unsigned console, retro_ctx_memory_info_t *info)
@@ -533,6 +552,77 @@ static void test_larger_save(void)
    remove_save_files();
 }
 
+/* The recovery copy of a save that cannot be written goes beside the
+ * config file, or else into the application's folder, and never over
+ * another one. */
+static void test_recovery_file(void)
+{
+   static const struct { const char *config; bool data; const char *dir; } row[] = {
+      { T "/cfg/retroarch.cfg",   true,  T "/cfg/" },
+      { T "/cfg/retroarch.cfg",   false, T "/cfg/" },
+      { T "/gone/retroarch.cfg",  true,  T "/" },
+      { "",                       true,  T "/" },
+      { "smb://host/s/retro.cfg", true,  T "/" },
+      { T "/gone/retroarch.cfg",  false, NULL },
+      { "",                       false, NULL }
+   };
+   unsigned i;
+   size_t _len;
+   remove_save_files();
+   assert(path_mkdir(T "/cfg"));
+   path_init_savefile_new();
+   savefile_add(T "/none/a.srm", RETRO_MEMORY_SAVE_RAM);
+   memset(mem0, 0x55, sizeof(mem0));
+   memset(mem1, 0x66, sizeof(mem1));
+   for (i = 0; i < sizeof(row) / sizeof(row[0]); i++)
+   {
+      config_path     = row[i].config;
+      app_data        = row[i].data;
+      recovered_count = osd_errors = 0;
+      assert(!event_save_files(true, false, NULL, NULL));
+      if (!row[i].dir)
+      {
+         assert(!recovered_count && osd_errors == 1
+               && "the player was not told that the save is lost");
+         continue;
+      }
+      _len = strlen(row[i].dir);
+      assert(recovered_count == 1 && !osd_errors);
+      assert(!strncmp(recovered[0], row[i].dir, _len)
+            && !strncmp(recovered[0] + _len, "RetroArch-recovery-0-",
+               STRLEN_CONST("RetroArch-recovery-0-"))
+            && image_is(recovered[0], mem0, sizeof(mem0)));
+      filestream_delete(recovered[0]);
+   }
+
+   /* Both consoles of a session, and then twice more */
+   config_path                   = row[0].config;
+   recovered_count               = 0;
+   test_runloop.consoles[1].save = save_console_new();
+   assert(test_runloop.consoles[1].save);
+   path_init_savefile_new_console(1);
+   savefile_list_append(save_console_files(1), T "/none/a (P2).srm",
+         RETRO_MEMORY_SAVE_RAM);
+   for (i = 0; i < 3; i++)
+      assert(!event_save_files(true, false, NULL, NULL));
+   assert(recovered_count == 6);
+   for (i = 0; i < 6; i++)
+      assert(image_is(recovered[i], (i & 1) ? mem1 : mem0, sizeof(mem0))
+            && !strstr(recovered[i], "-P2-") == !(i & 1)
+            && "a recovery file was written over");
+   for (i = 0; i < 6; i++)
+      assert(filestream_delete(recovered[i]) == 0
+            && "two saves had one recovery file");
+   path_deinit_savefile_console(1);
+   save_console_free(test_runloop.consoles[1].save);
+   test_runloop.consoles[1].save = NULL;
+   config_path = "";
+   app_data    = false;
+   path_deinit_savefile();
+   filestream_delete(T "/cfg");
+   remove_save_files();
+}
+
 int main(void)
 {
    unsigned i;
@@ -648,6 +738,7 @@ int main(void)
    test_savefile_slot_growth();
    test_save_consoles();
    test_unreadable_save();
+   test_recovery_file();
    test_larger_save();
    scond_free(io_cond);
    slock_free(io_lock);
