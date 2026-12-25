@@ -4914,6 +4914,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 #endif
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_SCREENS:
       case MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT:
+      case MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT:
       case MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS:
       case MENU_ENUM_LABEL_VIDEO_LAYOUT_NEXT_SETTINGS:
          return MUI_TEXTURE_GAME_SCREENS;
@@ -4921,11 +4922,15 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_SWAP;
       case MENU_ENUM_LABEL_VIDEO_SPLIT_SCREENS:
       case MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_POSITION:
+      case MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SMALL_POSITION:
          return MUI_TEXTURE_SCALING;
       case MENU_ENUM_LABEL_VIDEO_SPLIT_GAP:
       case MENU_ENUM_LABEL_VIDEO_SCREEN_RATIO:
       case MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_SIZE:
       case MENU_ENUM_LABEL_VIDEO_SCREEN_GAP:
+      case MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_RATIO:
+      case MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SMALL_SIZE:
+      case MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_GAP:
          return MUI_TEXTURE_SCALE;
 #ifdef HAVE_VIDEO_WINDOWS
       case MENU_ENUM_LABEL_VIDEO_WINDOWS_ENABLE:
@@ -4941,6 +4946,8 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOWS_RESTORE:
          return MUI_TEXTURE_RESTART;
 #endif
+      case MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_CLEAR:
+         return MUI_TEXTURE_RESTART;
 #ifdef ANDROID
       case MENU_ENUM_LABEL_VIDEO_BLANK_UNUSED_SCREENS:
          return MUI_TEXTURE_VISIBILITY;
@@ -6184,6 +6191,9 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          if (id >= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS
                && id < MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_LAST)
             return MUI_TEXTURE_MONITOR;
+         if (id >= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS
+               && id < MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS_LAST)
+            return MUI_TEXTURE_MONITOR;
 #endif
          if (id >= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY
                && id < MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_LAST)
@@ -6513,6 +6523,8 @@ static void materialui_compute_entries_box_default(
 #ifdef HAVE_VIDEO_WINDOWS
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_DISPLAY_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST_STR)
 #endif
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_VIDEO_SYNCHRONIZATION_SETTINGS_LIST_STR)
@@ -19400,8 +19412,10 @@ static void materialui_list_insert(void *userdata,
             }
 #endif
 #ifdef HAVE_VIDEO_WINDOWS
-            else if (string_starts_with_size(label, "video_hdr_display",
-                     STRLEN_CONST("video_hdr_display"))
+            else if ((  string_starts_with_size(label, "video_hdr_display",
+                        STRLEN_CONST("video_hdr_display"))
+                     || string_starts_with_size(label, "video_layout_display",
+                        STRLEN_CONST("video_layout_display")))
                   && string_ends_with_size(label, "_settings",
                      strlen(label), STRLEN_CONST("_settings")))
             {

@@ -2008,7 +2008,13 @@ static size_t menu_action_setting_disp_set_label(menu_rows_t* list,
    *w                        = 19;
 
    if (setting && setting->actions->repr)
+   {
+      rarch_setting_t draw;
+      video_layout_values_t values;
+      if (menu_setting_video_layout_draw_value(setting, &draw, &values))
+         setting = &draw;
       _len = setting->actions->repr(setting, s, len);
+   }
    else
       *s                     = '\0';
    menu_value_copy_path(s2, len2, path);
@@ -2118,6 +2124,22 @@ static size_t menu_action_setting_disp_set_label_video_screen_settings(
 }
 
 #ifdef HAVE_VIDEO_WINDOWS
+/* A Game Screens display row: the layout its display has, or Default, by
+ * the row's number as it was listed */
+static size_t menu_action_setting_disp_set_label_video_layout_display(
+      menu_rows_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   *w = 19;
+   menu_value_copy_path(s2, len2, path);
+   return menu_setting_video_layout_display_repr(list->list[i].entry_idx,
+         s, len);
+}
+
 /* A Video > HDR display row: the HDR output its display got, the main
  * window's on its own display, else the lowest screen window's made
  * there, or "..." with none; from the row's record, never the display
@@ -2950,6 +2972,13 @@ int menu_cbs_init_bind_get_string_representation(menu_file_list_cbs_t *cbs,
    {
       BIND_ACTION_GET_VALUE(cbs,
             menu_action_setting_disp_set_label_video_hdr_display);
+      return 0;
+   }
+   if (     cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS
+         && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS_LAST)
+   {
+      BIND_ACTION_GET_VALUE(cbs,
+            menu_action_setting_disp_set_label_video_layout_display);
       return 0;
    }
 #endif

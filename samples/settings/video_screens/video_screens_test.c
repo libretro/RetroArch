@@ -10,6 +10,12 @@
 #include <limits.h>
 #include <math.h>
 
+#ifndef _WIN32
+#include <errno.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #include <compat/strl.h>
 #include <file/config_file.h>
 #include <file/file_path.h>
@@ -89,6 +95,7 @@
 
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
 #define NATIVE_WIN32
+#include <encodings/utf.h>
 #include "../../../gfx/common/win32_common.h"
 #include "../../../ui/ui_companion_driver.h"
 #include <queues/task_queue.h>
@@ -16401,6 +16408,8 @@ static void layout_menu_pick(unsigned layout)
    window_menu_press(MENU_ACTION_OK);
    CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST));
    CHECK(window_menu_shown.size == VIDEO_SCREEN_LAYOUT_LAST);
+   CHECK(layout < window_menu_shown.size && string_is_equal(
+            window_menu_shown.list[layout].path, layout_menu_names[layout]));
    menu_state_get_ptr()->selection_ptr = layout;
    window_menu_press(MENU_ACTION_OK);
    CHECK(!layout_menu_in_place);
@@ -21402,6 +21411,964 @@ static void test_layout_next_relisted(void)
    layout_pair_end();
 }
 
+/* A menu iteration, as the runloop makes it */
+static void layout_display_iterate(void)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   bool alive                 = (menu_st->flags & MENU_ST_FLAG_ALIVE) != 0;
+   menu_st->flags            |= MENU_ST_FLAG_ALIVE;
+   menu_setting_video_screens_shown();
+   window_menu_press(MENU_ACTION_NOOP);
+   if (!alive)
+      menu_st->flags         &= ~MENU_ST_FLAG_ALIVE;
+}
+
+/* Game Screens has a display row @n, called @name and showing @value;
+ * NULL: it has none */
+static bool layout_display_row(unsigned n, const char *name,
+      const char *value)
+{
+   char label[64];
+   struct menu_row_text fields;
+   char title_text[MENU_LABEL_MAX_LENGTH];
+   struct menu_row_view entry;
+   snprintf(label, sizeof(label), "video_layout_display%u_settings", n);
+   if (!name || !window_menu_has(&window_menu_shown, label))
+      return !name && !window_menu_has(&window_menu_shown, label);
+   window_menu_entry(label, &entry, title_text, &fields);
+   return string_is_equal(entry.value, value)
+      && hdr_menu_row_shows(label, name,
+            MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS);
+}
+
+/* Game Screens has a row a display after Next Layout Includes while two
+ * are listed, or the one listed has a layout of its own. Each shows that
+ * layout, or Default, as the main thread last found it: rows are drawn on
+ * the video thread under threaded video. None without a store. */
+static void test_layout_display_rows(void)
+{
+   static video_window_display_t displays[2];
+   static video_window_display_t moved[2];
+   video_driver_state_t *video_st = video_state_get_ptr();
+   menu_rows_t *shown             = &window_menu_shown;
+   menu_rows_t list;
+   layout_display_begin();
+   hdr_menu_displays(displays);
+   layout_menu_open();
+   layout_display_iterate();
+   CHECK(layout_display_row(1, NULL, NULL));
+   /* One, and nothing saved for it: the page as it is without displays */
+   video_driver_publish_window_displays(displays, 1);
+   layout_display_iterate();
+   CHECK(layout_menu_shows(VIDEO_SCREEN_LAYOUT_VERTICAL));
+   layout_display_set("Built-in Screen", VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_display_iterate();
+   CHECK(layout_menu_in_place);
+   CHECK(layout_display_row(1, "Built-in Screen (1920x1080)", "Hybrid"));
+   CHECK(layout_display_row(2, NULL, NULL));
+   CHECK(window_menu_index(shown, "video_layout_display1_settings")
+         == window_menu_index(shown, "video_layout_next_settings") + 1);
+   CHECK(window_menu_index(shown, "video_split_screens")
+         == window_menu_index(shown, "video_layout_next_settings") + 2);
+   video_driver_screen_layout_clear("Built-in Screen");
+   layout_display_iterate();
+   CHECK(layout_menu_shows(VIDEO_SCREEN_LAYOUT_VERTICAL));
+
+   video_driver_publish_window_displays(displays, 2);
+   layout_display_iterate();
+   CHECK(layout_display_row(1, "Built-in Screen (1920x1080)", "Default"));
+   CHECK(layout_display_row(2, "Screen-2 (AYN 1240x1080)", "Default"));
+   CHECK(layout_display_row(3, NULL, NULL));
+   CHECK(window_menu_index(shown, "video_layout_display2_settings")
+         == window_menu_index(shown, "video_layout_display1_settings") + 1);
+   CHECK(window_menu_index(shown, "video_split_screens")
+         == window_menu_index(shown, "video_layout_display1_settings") + 2);
+
+   /* The same rows with another value are not built again, and drawing
+    * them reads neither the store nor the display list */
+   layout_menu_in_place = false;
+   layout_display_set("Screen-2", VIDEO_SCREEN_LAYOUT_LARGE_SMALL);
+   video_driver_publish_window_displays(displays, 2);
+   CHECK(layout_display_row(2, "Screen-2 (AYN 1240x1080)", "Default"));
+   CHECK(retro_atomic_load_acquire_int(
+            &video_st->window_displays.published) != 0);
+   layout_display_iterate();
+   CHECK(!layout_menu_in_place);
+   CHECK(layout_display_row(1, "Built-in Screen (1920x1080)", "Default"));
+   CHECK(layout_display_row(2, "Screen-2 (AYN 1240x1080)",
+            "Large + Small"));
+
+   /* The desktop companion builds the page once: no rows of displays,
+    * and the ones shown are left as they are */
+   memset(&list, 0, sizeof(list));
+   menu_displaylist_build_list(&list, config_get_ptr(),
+         DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
+   CHECK(layout_menu_lists(&list, 0x1fu));
+   menu_rows_deinitialize(&list);
+   layout_display_set("Screen-2", VIDEO_SCREEN_LAYOUT_SINGLE);
+   layout_display_iterate();
+   CHECK(layout_display_row(2, "Screen-2 (AYN 1240x1080)", "Single"));
+
+   window_menu_go("video_layout_display2_settings");
+   strlcpy(displays[1].model, "Dock", sizeof(displays[1].model));
+   video_driver_publish_window_displays(displays, 2);
+   layout_display_iterate();
+   CHECK(layout_display_row(2, "Screen-2 (Dock 1240x1080)", "Single"));
+   CHECK(window_menu_on("video_layout_display2_settings"));
+   displays[1].dims = VIDEO_SCALE_PACK(2560, 1440);
+   video_driver_publish_window_displays(displays, 2);
+   layout_display_iterate();
+   CHECK(layout_display_row(2, "Screen-2 (Dock 2560x1440)", "Single"));
+   CHECK(window_menu_on("video_layout_display2_settings"));
+   hdr_menu_displays(displays);
+
+   /* The cursor stays on its display, wherever the list puts it, and
+    * goes to Screen Layout with its row */
+   window_menu_go("video_layout_display2_settings");
+   moved[0]         = displays[1];
+   moved[1]         = displays[0];
+   moved[0].ordinal = 1;
+   moved[1].ordinal = 2;
+   video_driver_publish_window_displays(moved, 2);
+   layout_display_iterate();
+   CHECK(layout_display_row(1, "Screen-2 (AYN 1240x1080)", "Single"));
+   CHECK(layout_display_row(2, "Built-in Screen (1920x1080)", "Default"));
+   CHECK(window_menu_on("video_layout_display1_settings"));
+   video_driver_publish_window_displays(displays, 1);
+   layout_display_iterate();
+   CHECK(layout_menu_shows(VIDEO_SCREEN_LAYOUT_VERTICAL));
+
+   /* The core's unload */
+   video_driver_publish_window_displays(displays, 2);
+   layout_display_iterate();
+   CHECK(layout_display_row(2, "Screen-2 (AYN 1240x1080)", "Single"));
+   video_driver_clear_views();
+   screens_test_core_done();
+   layout_display_iterate();
+   CHECK(layout_display_row(1, NULL, NULL));
+   CHECK(layout_display_row(2, NULL, NULL));
+   hdr_menu_close();
+   layout_display_end();
+}
+
+/* They come with the store: with the first frame split for a core that
+ * sends no map, or with a core's first map */
+static void test_layout_display_rows_start(void)
+{
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   unsigned i;
+   for (i = 0; i < 2; i++)
+   {
+      layout_display_begin();
+      video_driver_clear_views();
+      screens_test_core();
+      layout_display_list(0);
+      layout_menu_open();
+      layout_display_iterate();
+      CHECK(layout_display_row(1, NULL, NULL));
+      if (i)
+         window_test_views();
+      else
+      {
+         config_get_ptr()->uints.video_split_screens =
+            VIDEO_SPLIT_SCREENS_STACKED;
+         window_test_run();
+         CHECK(!prefs->in_use);
+      }
+      CHECK(video_screen_prefs_layouts_used(prefs));
+      layout_display_iterate();
+      CHECK(layout_display_row(1, "DP-1", "Default"));
+      CHECK(layout_display_row(2, "DP-2", "Default"));
+      hdr_menu_close();
+      layout_display_end();
+   }
+}
+
+/* The page of @layout's rows is shown, and with @own the row that gives
+ * the layout up after them */
+static bool layout_display_page(unsigned layout, bool own)
+{
+   static const char *const rows[] = {
+      "video_layout_display_layout", "video_layout_display_ratio",
+      "video_layout_display_small_position",
+      "video_layout_display_small_size", "video_layout_display_gap",
+      "video_layout_display_clear" };
+   /* Swap Screens' bit is Screen Layout's here: always listed */
+   unsigned listed = layout_menu_listed[layout] | (own ? 0x20u : 0);
+   size_t next     = 0;
+   unsigned r;
+   for (r = 0; r < ARRAY_SIZE(rows); r++)
+   {
+      size_t at = window_menu_index(&window_menu_shown, rows[r]);
+      if (at != (((listed >> r) & 1u) ? next : window_menu_shown.size))
+         return false;
+      if ((listed >> r) & 1u)
+         next++;
+   }
+   return next == window_menu_shown.size && window_menu_top(
+         MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST);
+}
+
+/* The page of Game Screens' display row @n, opened as the menu opens it,
+ * is @name's; the menu is shown until hdr_menu_close(), so that an edit
+ * has its list built again */
+static void layout_display_open(unsigned n, const char *name)
+{
+   char label[64];
+   char s[64];
+   snprintf(label, sizeof(label), "video_layout_display%u_settings", n);
+   menu_state_get_ptr()->flags |= MENU_ST_FLAG_ALIVE;
+   window_menu_go(label);
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST));
+   s[0] = '\0';
+   menu_entries_get_title(s, sizeof(s));
+   CHECK(string_is_equal(s, name));
+}
+
+/* @display has a layout of its own, and it is @layout */
+static bool layout_display_own(const char *display, unsigned layout)
+{
+   video_layout_values_t values;
+   return video_driver_screen_layout_get(display, &values)
+      && values.layout == layout;
+}
+
+/* With no display listed, the last one known has a row while it has a
+ * layout of its own, and its page can give it up */
+static void test_layout_display_rows_unlisted(void)
+{
+   video_layout_values_t values;
+   layout_display_begin();
+   layout_display_list(0);
+   layout_display_frame();
+   layout_display_set("DP-1", VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_display_set("DP-2", VIDEO_SCREEN_LAYOUT_SINGLE);
+   video_driver_publish_window_displays(NULL, 0);
+   layout_display_frame();
+   CHECK(string_is_equal(video_driver_main_display_key(), "DP-1"));
+   layout_menu_open();
+   CHECK(layout_display_row(1, "DP-1", "Hybrid"));
+   CHECK(layout_display_row(2, NULL, NULL));
+   layout_display_open(1, "DP-1");
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_HYBRID, true));
+   window_menu_go("video_layout_display_clear");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(!video_driver_screen_layout_get("DP-1", &values));
+   CHECK(layout_display_own("DP-2", VIDEO_SCREEN_LAYOUT_SINGLE));
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_VERTICAL, false));
+   CHECK(menu_state_get_ptr()->selection_ptr < window_menu_shown.size);
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+   CHECK(layout_menu_lists(&window_menu_shown,
+            layout_menu_listed[VIDEO_SCREEN_LAYOUT_VERTICAL]));
+   CHECK(menu_state_get_ptr()->selection_ptr < window_menu_shown.size);
+   hdr_menu_close();
+   layout_display_end();
+}
+
+/* A row's value as the menu words it */
+static void layout_display_text(const char *name, char *s, size_t len)
+{
+   rarch_setting_t *setting = menu_setting_find(name);
+   s[0] = '\0';
+   CHECK(setting && setting->actions->repr);
+   if (setting && setting->actions->repr)
+      setting->actions->repr(setting, s, len);
+}
+
+static void layout_display_save_denied(const char *path,
+      video_screen_prefs_t *prefs)
+{
+   bool saved;
+#if defined(NATIVE_WIN32)
+   HANDLE file = INVALID_HANDLE_VALUE;
+   wchar_t *wide = utf8_to_utf16_string_alloc(path);
+   if (wide)
+   {
+      file = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ, NULL,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+      free(wide);
+   }
+   CHECK(file != INVALID_HANDLE_VALUE);
+   if (file == INVALID_HANDLE_VALUE)
+      return;
+   puts("Last core display layout: denying deletion with a Win32 file handle");
+   saved = config_save_video_screen_prefs(prefs->library_name, prefs, NULL);
+   CHECK(CloseHandle(file));
+#elif !defined(_WIN32)
+   struct stat st;
+   char dir[DIR_MAX_LENGTH];
+   bool denied;
+
+   if (geteuid() == 0)
+   {
+      puts("SKIP last core display layout permission check: running as root");
+      return;
+   }
+   fill_pathname_basedir(dir, path, sizeof(dir));
+   if (chmod(dir, 0) != 0)
+   {
+      CHECK(false);
+      return;
+   }
+   denied = stat(path, &st) == -1 && errno == EACCES;
+   CHECK(denied);
+   if (denied)
+      puts("Last core display layout: stat on the saved file returned EACCES");
+   saved = config_save_video_screen_prefs(prefs->library_name, prefs, NULL);
+   CHECK(chmod(dir, 0700) == 0);
+#else
+   (void)path;
+   (void)prefs;
+   return;
+#endif
+   CHECK(!saved);
+   CHECK(prefs->layouts.dirty);
+}
+
+static void test_layout_display_clear_persistence(void)
+{
+   static const char name[] = "Last Display Layout Core";
+   static const char text[] =
+      "video_layout_display1_name = \"DP-1\"\n"
+      "video_layout_display1_layout = \"4\"\n";
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   char path[PATH_MAX_LENGTH];
+
+   layout_display_begin();
+   screens_file_begin(name, path, sizeof(path));
+   screens_file_write(path, text);
+   strlcpy(prefs->library_name, name, sizeof(prefs->library_name));
+   CHECK(config_load_video_screen_prefs(name, prefs, NULL));
+   CHECK(!prefs->dirty && !prefs->layouts.dirty);
+   layout_display_list(1);
+   layout_display_frame();
+   layout_menu_open();
+   layout_display_open(1, "DP-1");
+   CHECK(!prefs->layouts.set);
+   CHECK(layout_display_own("DP-1", VIDEO_SCREEN_LAYOUT_HYBRID));
+   window_menu_go("video_layout_display_clear");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(!prefs->layouts.display[0].set);
+   CHECK(!prefs->dirty && prefs->layouts.dirty);
+
+   layout_display_save_denied(path, prefs);
+   CHECK(screens_file_holds(path, text));
+   CHECK(config_save_video_screen_prefs(name, prefs, NULL));
+   CHECK(!path_is_valid(path));
+   CHECK(!prefs->dirty && !prefs->layouts.dirty);
+
+   /* Clearing a layout that was never saved also completes the save. */
+   layout_display_set("DP-1", VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_display_iterate();
+   window_menu_go("video_layout_display_clear");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(!prefs->layouts.display[0].set && prefs->layouts.dirty);
+   CHECK(!path_is_valid(path));
+   CHECK(config_save_video_screen_prefs(name, prefs, NULL));
+   CHECK(!path_is_valid(path));
+   CHECK(!prefs->dirty && !prefs->layouts.dirty);
+
+   hdr_menu_close();
+   screens_file_end();
+   layout_display_end();
+}
+
+/* A display's page has the rows its layout uses, called and worded as
+ * Game Screens has them. The first edit copies the default, Start takes
+ * the default's value now, and Use the Default Layout is there while the
+ * display has a layout of its own. */
+static void test_layout_display_page(void)
+{
+   static const struct
+   {
+      const char *name;
+      const char *game;
+      enum msg_hash_enums label;
+      enum msg_hash_enums sublabel;
+   } rows[] = {
+      { "video_layout_display_layout", "video_screen_layout",
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT,
+        MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT },
+      { "video_layout_display_ratio", "video_screen_ratio",
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_RATIO,
+        MENU_ENUM_SUBLABEL_VIDEO_SCREEN_RATIO },
+      { "video_layout_display_small_position", "video_screen_small_position",
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION,
+        MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SMALL_POSITION },
+      { "video_layout_display_gap", "video_screen_gap",
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_GAP,
+        MENU_ENUM_SUBLABEL_VIDEO_SCREEN_GAP },
+      { "video_layout_display_small_size", "video_screen_small_size",
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_SIZE,
+        MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SMALL_SIZE }
+   };
+   const unsigned all = (1u << VIDEO_LAYOUT_PREF_COUNT) - 1;
+   video_layout_values_t values, expect, defaults;
+   menu_displaylist_info_t info;
+   menu_rows_t page;
+   struct menu_row_view entry;
+   struct menu_row_text fields;
+   char title[MENU_LABEL_MAX_LENGTH];
+   char text[64], game[64];
+   unsigned i;
+   layout_display_begin();
+   layout_display_list(1);
+   layout_display_frame();
+   screens_layout_values(&defaults);
+   defaults.layout = VIDEO_SCREEN_LAYOUT_LARGE_SMALL;
+   defaults.swap   = false;
+   video_driver_screen_layout_set(NULL, all, &defaults);
+   layout_menu_open();
+   layout_display_open(2, "DP-2");
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_LARGE_SMALL, false));
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      /* Large + Small has all but the last */
+      if (i == ARRAY_SIZE(rows) - 1)
+      {
+         layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_VERTICAL);
+         layout_display_iterate();
+         CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_VERTICAL, false));
+      }
+      layout_display_text(rows[i].name, text, sizeof(text));
+      layout_display_text(rows[i].game, game, sizeof(game));
+      CHECK(*text && string_is_equal(text, game));
+      window_menu_entry(rows[i].name, &entry, title, &fields);
+      CHECK(string_is_equal(entry.path, msg_hash_to_str(rows[i].label)));
+      CHECK(hdr_menu_row_shows(rows[i].name, NULL, rows[i].sublabel));
+   }
+   layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_LARGE_SMALL);
+   layout_display_iterate();
+   /* Start on what follows the default gives it no layout */
+   window_menu_go("video_layout_display_gap");
+   window_menu_press(MENU_ACTION_START);
+   CHECK(!video_driver_screen_layout_get("DP-2", &values));
+
+   expect     = defaults;
+   expect.gap = defaults.gap + 1;
+   window_menu_press(MENU_ACTION_RIGHT);
+   CHECK(video_driver_screen_layout_get("DP-2", &values));
+   CHECK(screens_layout_is(&values, &expect));
+   CHECK(!video_driver_screen_layout_get("DP-1", &values));
+   CHECK(screens_layout_is(&values, &defaults));
+   CHECK(layout_menu_in_place);
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_LARGE_SMALL, true));
+   CHECK(window_menu_on("video_layout_display_gap"));
+   window_menu_entry("video_layout_display_clear", &entry, title, &fields);
+   CHECK(string_is_equal(entry.path, "Use the Default Layout"));
+   CHECK(hdr_menu_row_shows("video_layout_display_clear", NULL,
+            MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DISPLAY_CLEAR));
+
+   /* The default moves on: the display's stays, and Start takes it */
+   defaults.gap   = 30;
+   defaults.ratio = 4.0f;
+   video_driver_screen_layout_set(NULL, all, &defaults);
+   layout_display_iterate();
+   CHECK(video_driver_screen_layout_get("DP-2", &values));
+   CHECK(screens_layout_is(&values, &expect));
+   window_menu_press(MENU_ACTION_START);
+   expect.gap = 30;
+   CHECK(video_driver_screen_layout_get("DP-2", &values));
+   CHECK(screens_layout_is(&values, &expect));
+   window_menu_go("video_layout_display_ratio");
+   window_menu_press(MENU_ACTION_RIGHT);
+   expect.ratio += 0.5f;
+   CHECK(video_driver_screen_layout_get("DP-2", &values));
+   CHECK(screens_layout_is(&values, &expect));
+
+   /* Each layout's rows, by a step and from the dropdown */
+   window_menu_go("video_layout_display_layout");
+   window_menu_press(MENU_ACTION_RIGHT);
+   CHECK(layout_menu_in_place);
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_HYBRID, true));
+   CHECK(window_menu_on("video_layout_display_layout"));
+   for (i = 0; i < VIDEO_SCREEN_LAYOUT_LAST; i++)
+   {
+      layout_menu_pick(i);
+      CHECK(layout_display_own("DP-2", i));
+      CHECK(layout_display_page(i, true));
+      CHECK(window_menu_on("video_layout_display_layout"));
+      menu_value("video_layout_display_layout", layout_menu_names[i]);
+   }
+   window_menu_press(MENU_ACTION_START);
+   CHECK(layout_display_own("DP-2", VIDEO_SCREEN_LAYOUT_LARGE_SMALL));
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_LARGE_SMALL, true));
+
+   window_menu_go("video_layout_display_clear");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(!video_driver_screen_layout_get("DP-2", &values));
+   CHECK(screens_layout_is(&values, &defaults));
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_LARGE_SMALL, false));
+   CHECK(menu_state_get_ptr()->selection_ptr < window_menu_shown.size);
+   /* Without one it follows the default while the page is open */
+   layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_VERTICAL);
+   layout_display_iterate();
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_VERTICAL, false));
+   menu_value("video_layout_display_layout", "Vertical");
+   layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_LARGE_SMALL);
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+   CHECK(window_menu_on("video_layout_display2_settings"));
+   CHECK(layout_display_row(2, "DP-2", "Default"));
+
+   /* A page's row edits nobody's layout without a page, not the default */
+   CHECK(!menu_setting_video_layout_display_open(NULL));
+   video_driver_screen_layout_get(NULL, &expect);
+   menu_action("video_layout_display_layout", MENU_ACTION_RIGHT);
+   menu_action("video_layout_display_gap", MENU_ACTION_START);
+   menu_action("video_layout_display_clear", MENU_ACTION_OK);
+   video_driver_screen_layout_get(NULL, &values);
+   CHECK(screens_layout_is(&values, &expect));
+   CHECK(!video_driver_screen_layout_get("DP-1", &values));
+   CHECK(!video_driver_screen_layout_get("DP-2", &values));
+   memset(&page, 0, sizeof(page));
+   menu_displaylist_info_init(&info);
+   info.list = &page;
+   menu_displaylist_ctl(DISPLAYLIST_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST,
+         &info, config_get_ptr());
+   menu_displaylist_info_free(&info);
+   CHECK(page.size == 1 && window_menu_has(&page,
+            msg_hash_to_str(MENU_ENUM_LABEL_NO_SETTINGS_FOUND)));
+   menu_rows_deinitialize(&page);
+
+   /* The core's unload with the page open leaves nothing to edit */
+   layout_display_open(2, "DP-2");
+   layout_display_iterate();
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_LARGE_SMALL, false));
+   video_driver_clear_views();
+   screens_test_core_done();
+   layout_display_iterate();
+   CHECK(window_menu_shown.size == 1 && window_menu_has(&window_menu_shown,
+            msg_hash_to_str(MENU_ENUM_LABEL_NO_SETTINGS_FOUND)));
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+   /* Nor does a pick from a dropdown opened before it */
+   screens_test_core();
+   window_test_views();
+   layout_display_iterate();
+   layout_display_open(2, "DP-2");
+   window_menu_go("video_layout_display_layout");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST));
+   video_driver_clear_views();
+   screens_test_core_done();
+   menu_state_get_ptr()->selection_ptr = VIDEO_SCREEN_LAYOUT_SINGLE;
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST));
+   CHECK(window_menu_shown.size == 1 && window_menu_has(&window_menu_shown,
+            msg_hash_to_str(MENU_ENUM_LABEL_NO_SETTINGS_FOUND)));
+   video_driver_screen_layout_get(NULL, &values);
+   CHECK(values.layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
+   screens_test_core();
+   window_test_views();
+   CHECK(!video_driver_screen_layout_get("DP-2", &values));
+   CHECK(values.layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
+   hdr_menu_close();
+   layout_display_end();
+}
+
+/* The list OK opens on the row @name is called @title */
+static void layout_menu_titled(const char *name, enum msg_hash_enums title)
+{
+   char s[64];
+   window_menu_go(name);
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST));
+   s[0] = '\0';
+   menu_entries_get_title(s, sizeof(s));
+   CHECK(string_is_equal(s, msg_hash_to_str(title)));
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_on(name));
+}
+
+/* The lists of values a display's page and Game Screens open are called as
+ * their rows are */
+static void test_layout_dropdown_titles(void)
+{
+   static const struct
+   {
+      const char *names[2];  /* Game Screens' and the page's */
+      unsigned layout;       /* one that has the row */
+      enum msg_hash_enums title;
+   } rows[] = {
+      { { "video_screen_layout", "video_layout_display_layout" },
+        VIDEO_SCREEN_LAYOUT_VERTICAL,
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT },
+      { { "video_screen_small_size", "video_layout_display_small_size" },
+        VIDEO_SCREEN_LAYOUT_VERTICAL,
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_SIZE },
+      { { "video_screen_ratio", "video_layout_display_ratio" },
+        VIDEO_SCREEN_LAYOUT_HYBRID,
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_RATIO },
+      { { "video_screen_small_position",
+          "video_layout_display_small_position" },
+        VIDEO_SCREEN_LAYOUT_HYBRID,
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION },
+      { { "video_screen_gap", "video_layout_display_gap" },
+        VIDEO_SCREEN_LAYOUT_HYBRID,
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_GAP }
+   };
+   unsigned page, i;
+   layout_display_begin();
+   layout_display_list(1);
+   layout_display_frame();
+   layout_menu_open();
+   for (page = 0; page < 2; page++)
+   {
+      if (page)
+         layout_display_open(2, "DP-2");
+      for (i = 0; i < ARRAY_SIZE(rows); i++)
+      {
+         layout_display_set(NULL, rows[i].layout);
+         layout_display_iterate();
+         layout_menu_titled(rows[i].names[page], rows[i].title);
+      }
+   }
+   hdr_menu_close();
+   layout_display_end();
+}
+
+/* A display's page has the grouped look of Next Layout Includes, the other
+ * page of Game Screens */
+static void test_layout_display_grouped(void)
+{
+   static const enum msg_hash_enums labels[4] = {
+      MENU_ENUM_LABEL_SETTINGS,
+      MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST,
+      MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST,
+      MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST };
+   struct menu_row rows[4];
+   menu_rows_t stack;
+   unsigned i;
+   memset(rows, 0, sizeof(rows));
+   memset(&stack, 0, sizeof(stack));
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+      rows[i].label = (char*)msg_hash_to_str(labels[i]);
+   stack.list = rows;
+   stack.size = ARRAY_SIZE(rows);
+   CHECK(menu_settings_groups_at_root(&stack, 0));
+   rows[2].label = (char*)msg_hash_to_str(
+         MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_SETTINGS_LIST);
+   CHECK(!menu_settings_groups_at_root(&stack, 0));
+}
+
+/* The page is its display's while that display is not listed: an edit
+ * gives it a free slot, or none while every slot is a listed display's.
+ * It is never the layout of the display that took its place. */
+static void test_layout_display_page_unplugged(void)
+{
+   static video_window_display_t displays[VIDEO_WINDOW_DISPLAYS_MAX];
+   video_layout_values_t values;
+   char name[32];
+   unsigned i;
+   layout_display_begin();
+   layout_display_list(0);
+   layout_menu_open();
+   layout_display_open(2, "DP-2");
+   window_test_display(&displays[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         true, "DP-1");
+   window_test_display(&displays[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, "DP-3");
+   video_driver_publish_window_displays(displays, 1);
+   layout_display_iterate();
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_VERTICAL, false));
+   window_menu_go("video_layout_display_layout");
+   window_menu_press(MENU_ACTION_START);
+   CHECK(!video_driver_screen_layout_get("DP-2", &values));
+   window_menu_press(MENU_ACTION_RIGHT);
+   CHECK(layout_display_own("DP-2", VIDEO_SCREEN_LAYOUT_HORIZONTAL));
+   CHECK(!video_driver_screen_layout_get("DP-1", &values));
+   CHECK(values.layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_HORIZONTAL, true));
+
+   /* Another in its place, with its number */
+   video_driver_publish_window_displays(displays, 2);
+   layout_display_iterate();
+   window_menu_press(MENU_ACTION_RIGHT);
+   CHECK(layout_display_own("DP-2", VIDEO_SCREEN_LAYOUT_AUTO));
+   CHECK(!video_driver_screen_layout_get("DP-3", &values));
+   window_menu_press(MENU_ACTION_START);
+   CHECK(layout_display_own("DP-2", VIDEO_SCREEN_LAYOUT_VERTICAL));
+   CHECK(!video_driver_screen_layout_get("DP-1", &values));
+   CHECK(!video_driver_screen_layout_get("DP-3", &values));
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+   CHECK(layout_display_row(1, "DP-1", "Default"));
+   CHECK(layout_display_row(2, "DP-3", "Default"));
+
+   for (i = 0; i < VIDEO_WINDOW_DISPLAYS_MAX; i++)
+   {
+      snprintf(name, sizeof(name), "HDMI-%u", i + 1);
+      window_test_display(&displays[i], i + 1,
+            VIDEO_WINDOW_CONNECTION_UNKNOWN, i == 0, name);
+   }
+   video_driver_publish_window_displays(displays, VIDEO_WINDOW_DISPLAYS_MAX);
+   for (i = 1; i < VIDEO_WINDOW_DISPLAYS_MAX; i++)
+   {
+      snprintf(name, sizeof(name), "HDMI-%u", i);
+      layout_display_set(name, VIDEO_SCREEN_LAYOUT_SINGLE);
+   }
+   layout_display_iterate();
+   CHECK(layout_display_row(7, "HDMI-7", "Single"));
+   layout_display_open(8, "HDMI-8");
+   window_test_display(&displays[7], 8, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, "HDMI-9");
+   video_driver_publish_window_displays(displays, VIDEO_WINDOW_DISPLAYS_MAX);
+   layout_display_set("HDMI-9", VIDEO_SCREEN_LAYOUT_SINGLE);
+   layout_display_iterate();
+   window_menu_go("video_layout_display_layout");
+   window_menu_press(MENU_ACTION_RIGHT);
+   CHECK(!video_driver_screen_layout_get("HDMI-8", &values));
+   CHECK(values.layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
+   for (i = 0; i < 7; i++)
+      CHECK(layout_display_own(displays[i].name, VIDEO_SCREEN_LAYOUT_SINGLE));
+   CHECK(layout_display_own("HDMI-9", VIDEO_SCREEN_LAYOUT_SINGLE));
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_VERTICAL, false));
+   menu_value("video_layout_display_layout", "Vertical");
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+   CHECK(layout_display_row(8, "HDMI-9", "Single"));
+
+   /* A row whose display has gone opens no page */
+   video_driver_publish_window_displays(displays, 7);
+   window_menu_go("video_layout_display8_settings");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+   CHECK(layout_display_row(7, "HDMI-7", "Single"));
+   CHECK(layout_display_row(8, NULL, NULL));
+   hdr_menu_close();
+   layout_display_end();
+}
+
+/* A hotkey changes the open page's display: its rows are listed again, as
+ * Game Screens' are, and the cursor stays on its row, or goes to Screen
+ * Layout when the row is gone. So does the page of a display that follows
+ * the default, and RetroArch's move or a display's leaving keeps both. */
+static void test_layout_display_rows_elsewhere(void)
+{
+   static const struct
+   {
+      unsigned from, to;
+      const char *on;
+      const char *then;
+   } cases[] = {
+      { VIDEO_SCREEN_LAYOUT_HYBRID,       VIDEO_SCREEN_LAYOUT_VERTICAL,
+        "video_layout_display_gap",        "video_layout_display_gap" },
+      { VIDEO_SCREEN_LAYOUT_VERTICAL,     VIDEO_SCREEN_LAYOUT_HYBRID,
+        "video_layout_display_clear",      "video_layout_display_clear" },
+      { VIDEO_SCREEN_LAYOUT_VERTICAL,     VIDEO_SCREEN_LAYOUT_HORIZONTAL,
+        "video_layout_display_small_size", "video_layout_display_small_size" },
+      { VIDEO_SCREEN_LAYOUT_HYBRID,       VIDEO_SCREEN_LAYOUT_SINGLE,
+        "video_layout_display_gap",        "video_layout_display_layout" },
+      { VIDEO_SCREEN_LAYOUT_HORIZONTAL,   VIDEO_SCREEN_LAYOUT_LARGE_SMALL,
+        "video_layout_display_small_size", "video_layout_display_layout" }
+   };
+   struct menu_state *menu_st = menu_state_get_ptr();
+   video_window_display_t display;
+   video_layout_values_t values;
+   unsigned i, layout;
+   for (i = 0; i < 2 * ARRAY_SIZE(cases); i++)
+   {
+      const bool own      = !(i & 1);
+      const unsigned from = cases[i / 2].from;
+      const unsigned to   = cases[i / 2].to;
+      size_t was;
+      /* Only a layout of its own can be given up */
+      if (!own && string_is_equal(cases[i / 2].on,
+               "video_layout_display_clear"))
+         continue;
+      layout_display_begin();
+      layout_display_list(0);
+      layout_display_set(own ? "DP-1" : NULL, from);
+      layout_display_frame();
+      layout_menu_open();
+      window_menu_ctx.navigation_set = layout_menu_navigation_set;
+      layout_display_open(own ? 1 : 2, own ? "DP-1" : "DP-2");
+      layout_display_iterate();
+      CHECK(layout_display_page(from, own));
+      window_menu_go(cases[i / 2].on);
+      was                            = menu_st->selection_ptr;
+      layout_menu_navigated          = 0;
+      layout_menu_in_place           = false;
+      CHECK(video_driver_screen_layout_next(1u << to, &layout)
+            == VIDEO_LAYOUT_DONE);
+      CHECK(layout == to);
+      CHECK(video_driver_screen_layout_get("DP-1", &values) == own);
+      layout_display_iterate();
+      CHECK(layout_menu_in_place);
+      CHECK(layout_display_page(to, own));
+      CHECK(window_menu_on(cases[i / 2].then));
+      CHECK(layout_menu_navigated == (was != menu_st->selection_ptr));
+      hdr_menu_close();
+      layout_display_end();
+   }
+
+   layout_display_begin();
+   layout_display_list(0);
+   layout_display_set("DP-1", VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_display_frame();
+   layout_menu_open();
+   layout_display_open(1, "DP-1");
+   layout_display_iterate();
+   window_menu_go("video_layout_display_gap");
+   /* RetroArch goes to the other one, whose layout the hotkey has then */
+   layout_display_list(1);
+   layout_display_frame();
+   layout_display_iterate();
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_HYBRID, true));
+   CHECK(window_menu_on("video_layout_display_gap"));
+   layout_menu_in_place = false;
+   CHECK(video_driver_screen_layout_next(1u << VIDEO_SCREEN_LAYOUT_SINGLE,
+            &layout) == VIDEO_LAYOUT_DONE);
+   layout_display_frame();
+   layout_display_iterate();
+   CHECK(!layout_menu_in_place);
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_HYBRID, true));
+   CHECK(window_menu_on("video_layout_display_gap"));
+   window_test_display(&display, 1, VIDEO_WINDOW_CONNECTION_UNKNOWN, true,
+         "DP-2");
+   video_driver_publish_window_displays(&display, 1);
+   layout_display_frame();
+   layout_display_iterate();
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_HYBRID, true));
+   CHECK(window_menu_on("video_layout_display_gap"));
+   hdr_menu_close();
+   layout_display_end();
+}
+
+/* Back from Screen 3's page, which has no rows any more: by the row's
+ * number, not to the display whose page was open before */
+static void layout_display_back_screen(bool unload)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   size_t was;
+   layout_display_begin();
+   config_get_ptr()->bools.video_windows_enable = true;
+   layout_pair_map(3);
+   layout_display_list(0);
+   layout_display_frame();
+   layout_menu_open();
+   layout_display_open(2, "DP-2");
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_on("video_layout_display2_settings"));
+   window_menu_go("video_screen3_settings");
+   was = menu_st->selection_ptr;
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SETTINGS_LIST));
+   if (unload)
+   {
+      video_driver_clear_views();
+      screens_test_core_done();
+   }
+   else
+   {
+      window_test_views();
+      layout_display_frame();
+   }
+   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                   | MENU_ST_FLAG_PREVENT_POPULATE;
+   layout_display_iterate();
+   CHECK(window_menu_shown.size == 1 && window_menu_has(&window_menu_shown,
+            msg_hash_to_str(MENU_ENUM_LABEL_NO_SETTINGS_FOUND)));
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+   CHECK(!window_menu_has(&window_menu_shown, "video_screen3_settings"));
+   CHECK(menu_st->selection_ptr == (was < window_menu_shown.size
+            ? was : window_menu_shown.size - 1));
+   hdr_menu_close();
+   layout_display_end();
+}
+
+/* Back from a display's page is on that display's row, whatever moved the
+ * rows meanwhile, and on Screen Layout when it has none. Only the page
+ * just left counts. */
+static void test_layout_display_back(void)
+{
+   static video_window_display_t displays[3];
+   static const char *const names[3] = { "DP-1", "DP-2", "DP-3" };
+   struct menu_state *menu_st        = menu_state_get_ptr();
+   unsigned i;
+   layout_display_begin();
+   for (i = 0; i < 3; i++)
+      window_test_display(&displays[i], i + 1,
+            VIDEO_WINDOW_CONNECTION_UNKNOWN, i == 0, names[i]);
+   video_driver_publish_window_displays(displays, 3);
+   layout_display_frame();
+   layout_menu_open();
+   window_menu_ctx.navigation_set = layout_menu_navigation_set;
+   /* The default's rows, above them, are others */
+   layout_display_open(3, "DP-3");
+   layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_display_iterate();
+   layout_menu_navigated          = 0;
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_on("video_layout_display3_settings"));
+   CHECK(layout_menu_navigated == 1);
+   /* Nothing moved */
+   layout_display_open(3, "DP-3");
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_on("video_layout_display3_settings"));
+   CHECK(layout_menu_navigated == 1);
+   /* A display before it left, and it has another number */
+   layout_display_open(3, "DP-3");
+   displays[1] = displays[2];
+   video_driver_publish_window_displays(displays, 2);
+   layout_display_iterate();
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_on("video_layout_display2_settings"));
+   CHECK(layout_display_row(2, "DP-3", "Default"));
+   /* It left itself, and another has its number */
+   layout_display_open(2, "DP-3");
+   window_test_display(&displays[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, "DP-2");
+   video_driver_publish_window_displays(displays, 2);
+   layout_display_iterate();
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(layout_display_row(2, "DP-2", "Default"));
+   CHECK(window_menu_on("video_screen_layout"));
+   /* A page that goes over another list, or opens anew */
+   window_menu_go("video_layout_next_settings");
+   window_menu_press(MENU_ACTION_OK);
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_on("video_layout_next_settings"));
+   layout_display_open(2, "DP-2");
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_on("video_layout_display2_settings"));
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST));
+   window_menu_go("video_game_screens_settings");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(!window_menu_on("video_layout_display2_settings"));
+   /* The core's unload took every display's row */
+   layout_display_open(2, "DP-2");
+   layout_display_iterate();
+   video_driver_clear_views();
+   screens_test_core_done();
+   layout_display_iterate();
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+   CHECK(layout_display_row(1, NULL, NULL));
+   CHECK(window_menu_on("video_screen_layout"));
+   menu_st->flags &= ~MENU_ST_FLAG_ALIVE;
+   hdr_menu_close();
+   layout_display_end();
+   layout_display_back_screen(false);
+   layout_display_back_screen(true);
+}
+
 /* The displays are asked for once a frame has shown two screens to lay
  * out, and until the core is unloaded */
 static void test_window_displays_wanted(void)
@@ -24433,6 +25400,16 @@ int main(int argc, char **argv)
    test_layout_core_gen_steady();
    test_layout_next_display();
    test_layout_split_store();
+   test_layout_display_rows();
+   test_layout_display_rows_start();
+   test_layout_display_rows_unlisted();
+   test_layout_display_page();
+   test_layout_display_clear_persistence();
+   test_layout_dropdown_titles();
+   test_layout_display_grouped();
+   test_layout_display_page_unplugged();
+   test_layout_display_rows_elsewhere();
+   test_layout_display_back();
    test_layout_next_relisted();
    test_window_displays_wanted();
    test_swap_windows();

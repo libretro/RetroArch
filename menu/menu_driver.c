@@ -791,6 +791,20 @@ static void menu_shader_row(struct menu_row_view *entry)
 }
 #endif
 
+#ifdef HAVE_CONFIGFILE
+static VIDEO_NOINLINE bool menu_entry_baseline_differs(
+      const settings_t *settings, const rarch_setting_t *setting)
+{
+   rarch_setting_t draw;
+   video_layout_values_t values;
+   bool differs = false;
+   if (menu_setting_video_layout_draw_value(setting, &draw, &values))
+      setting = &draw;
+   return config_baseline_compare_setting(settings, setting,
+         settings->ints.menu_changed_setting_source, &differs) && differs;
+}
+#endif
+
 static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_idx,
       size_t i, void *userdata, bool use_representation,
       enum menu_entry_resolve_mode mode)
@@ -1055,13 +1069,10 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
    if ((entry_flags & MENU_ENTRY_FLAG_BASELINE_ENABLED) && cbs && cbs->setting)
    {
       settings_t *settings = config_get_ptr();
-      bool differs         = false;
       /* Nothing to tint with the highlight off: no comparison either */
       if (     settings->uints.menu_changed_setting_color
                   != MENU_CHANGED_SETTING_COLOR_OFF
-            && config_baseline_compare_setting(settings,
-               cbs->setting, settings->ints.menu_changed_setting_source,
-               &differs) && differs)
+            && menu_entry_baseline_differs(settings, cbs->setting))
          entry->flags |= MENU_ENTRY_FLAG_BASELINE_DIFFERS;
    }
 #endif
@@ -4522,7 +4533,8 @@ bool menu_settings_groups_at_root(const menu_rows_t *stack, size_t root)
              && string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_MANAGER_SETTINGS_STR);
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR))
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST_STR)
-             && string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_NEXT_SETTINGS_LIST_STR);
+             && (string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_NEXT_SETTINGS_LIST_STR)
+              || string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST_STR));
       if (!string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR))
          return false;
       if (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_ONSCREEN_NOTIFICATIONS_SETTINGS_LIST_STR))

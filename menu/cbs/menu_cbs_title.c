@@ -749,6 +749,8 @@ static int action_get_title_dropdown_item(
                else if (
                         (   enum_idx - 2 >= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY
                          && enum_idx - 2 <= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_LAST)
+                     || (   enum_idx - 2 >= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT
+                         && enum_idx - 2 <= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_GAP)
                      || enum_idx - 2 == MENU_ENUM_LABEL_VIDEO_MENU_DISPLAY)
                {
                   /* The row's own label */
@@ -1244,7 +1246,7 @@ static int action_get_title_video_screen_settings_list(
 #endif
 
 #ifdef HAVE_VIDEO_WINDOWS
-/* A display's HDR page: the display's key, its path */
+/* A display's HDR or screen layout page: the display's key, its path */
 static int action_get_title_video_hdr_display_settings_list(
       const char *path, const char *label,
       unsigned menu_type, char *s, size_t len)
@@ -1335,6 +1337,8 @@ static int menu_cbs_init_bind_title_compare_label(menu_file_list_cbs_t *cbs,
 #endif
 #ifdef HAVE_VIDEO_WINDOWS
       {MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_DISPLAY_SETTINGS_LIST,
+         action_get_title_video_hdr_display_settings_list},
+      {MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST,
          action_get_title_video_hdr_display_settings_list},
 #endif
 #ifdef HAVE_CHEEVOS

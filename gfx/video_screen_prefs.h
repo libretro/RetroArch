@@ -23,6 +23,7 @@
 #include <retro_miscellaneous.h>
 #include <libretro.h>
 
+#include "video_defines.h"
 #include "video_views.h"
 #include "video_windows.h"
 
@@ -106,8 +107,6 @@ enum video_layout_pref
 #define VIDEO_LAYOUT_DISPLAY_PREFS \
    (  (VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1) \
     & ~VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP))
-
-#define VIDEO_LAYOUT_DISPLAYS_MAX    8
 
 #define VIDEO_SCREEN_RATIO_MIN       1.5f
 #define VIDEO_SCREEN_RATIO_MAX       5.0f
