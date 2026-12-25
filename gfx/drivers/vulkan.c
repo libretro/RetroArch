@@ -25028,6 +25028,20 @@ static void vulkan_render_overlay(vk_t *vk, unsigned dims)
    vk->vp = vp;
 }
 
+#include "../overlay_rotation.h"
+
+static void vulkan_overlay_vertex_rotate(void *data, unsigned image,
+      float x, float y, float w, float h, float radians)
+{
+   vk_t *vk = (vk_t*)data;
+   struct vk_vertex *v;
+   if (!vk || !vk->overlay.vertex || image >= vk->overlay.count)
+      return;
+   v = &vk->overlay.vertex[4 * image];
+   overlay_rotate_quad(x, y, w, h, radians, &v[0].x, &v[0].y,
+         &v[2].x, &v[2].y, &v[1].x, &v[1].y, &v[3].x, &v[3].y);
+}
+
 static void vulkan_overlay_vertex_geom(void *data, unsigned image,
       float x, float y,
       float w, float h)
@@ -25190,6 +25204,8 @@ static const video_overlay_interface_t vulkan_overlay_interface = {
    vulkan_overlay_vertex_geom,
    vulkan_overlay_full_screen,
    vulkan_overlay_set_alpha,
+   NULL,
+   vulkan_overlay_vertex_rotate,
 };
 
 static void vulkan_get_overlay_interface(void *data,

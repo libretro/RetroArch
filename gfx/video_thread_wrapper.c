@@ -1763,12 +1763,16 @@ static bool video_thread_handle_packet(
          if (     thr->driver_data && thr->overlay
                && thr->overlay->vertex_geom
                && pkt->data.rect.index < thr->overlay_count)
-            thr->overlay->vertex_geom(thr->driver_data,
-                  pkt->data.rect.index,
-                  pkt->data.rect.x,
-                  pkt->data.rect.y,
-                  pkt->data.rect.w,
-                  pkt->data.rect.h);
+         {
+            if (pkt->data.rect.radians && thr->overlay->vertex_rotate)
+               thr->overlay->vertex_rotate(thr->driver_data,
+                     pkt->data.rect.index, pkt->data.rect.x, pkt->data.rect.y,
+                     pkt->data.rect.w, pkt->data.rect.h, pkt->data.rect.radians);
+            else
+               thr->overlay->vertex_geom(thr->driver_data,
+                     pkt->data.rect.index, pkt->data.rect.x, pkt->data.rect.y,
+                     pkt->data.rect.w, pkt->data.rect.h);
+         }
          video_thread_reply(thr, pkt);
          break;
 
@@ -6110,8 +6114,8 @@ static void thread_overlay_tex_geom(void *data,
    }
 }
 
-static void thread_overlay_vertex_geom(void *data,
-      unsigned idx, float x, float y, float w, float h)
+static void thread_overlay_vertex_rotate(void *data,
+      unsigned idx, float x, float y, float w, float h, float radians)
 {
    thread_video_t *thr = (thread_video_t*)data;
 
@@ -6124,7 +6128,8 @@ static void thread_overlay_vertex_geom(void *data,
 
       if (!queued)
          pkt = &fallback;
-      pkt->type            = CMD_OVERLAY_VERTEX_GEOM;
+      pkt->type              = CMD_OVERLAY_VERTEX_GEOM;
+      pkt->data.rect.radians = radians;
       pkt->data.rect.index = idx;
       pkt->data.rect.x     = x;
       pkt->data.rect.y     = y;
@@ -6138,6 +6143,12 @@ static void thread_overlay_vertex_geom(void *data,
       else
          video_thread_send_and_wait_user_to_thread(thr, pkt);
    }
+}
+
+static void thread_overlay_vertex_geom(void *data,
+      unsigned idx, float x, float y, float w, float h)
+{
+   thread_overlay_vertex_rotate(data, idx, x, y, w, h, 0.0f);
 }
 
 static void thread_overlay_full_screen(void *data, bool enable)
@@ -6197,6 +6208,7 @@ static const video_overlay_interface_t thread_overlay = {
    thread_overlay_full_screen,
    thread_overlay_set_alpha,
    thread_overlay_secondary_display,
+   thread_overlay_vertex_rotate,
 };
 
 static void video_thread_get_overlay_interface(void *data,

@@ -153,7 +153,7 @@ typedef struct thread_packet
       struct
       {
          unsigned index;
-         float x, y, w, h;
+         float x, y, w, h, radians;
       } rect;
 
       struct

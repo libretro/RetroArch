@@ -390,8 +390,8 @@ static const struct pad_control pad_sticks[] = {
    { "analog_right", "thumb", 167, 352, 72, 72 }
 };
 
-/* Keep the lower corners clear for two thumbs. The rim is stationary,
- * while its hub follows the steering finger horizontally. */
+/* Keep the lower corners clear for two thumbs. The rim and spokes
+ * turn around the stationary hub. */
 static const struct pad_control pad_racing[] = {
    { "a", "button_a", 110, -395, 76, 76 },
    { "b", "button_b", 295, -395, 76, 76 },
@@ -649,27 +649,25 @@ config_file_t *overlay_builtin_load(const char *path)
                bool steering = !strcmp(c->bind, "analog_left");
                snprintf(key, sizeof(key), "overlay%u_desc%u_axis", page, i);
                config_set_string(conf, key, steering ? "horizontal" : "vertical_invert");
-               /* Capture on the whole wheel, even when starting off-centre. */
-               if (steering)
-               {
-                  snprintf(key, sizeof(key), "overlay%u_desc%u_reach_x", page, i);
-                  config_set_float(conf, key, thumb ? 3.0f : 0.0f);
-                  snprintf(key, sizeof(key), "overlay%u_desc%u_reach_y", page, i);
-                  config_set_float(conf, key, thumb ? 3.0f : 0.0f);
-               }
-               if (!steering || thumb)
-               {
-                  snprintf(key, sizeof(key), "overlay%u_desc%u_movable", page, i);
-                  config_set_string(conf, key, "true");
-                  snprintf(key, sizeof(key), "overlay%u_desc%u_range_mod", page, i);
-                  config_set_float(conf, key, 12.0f);
-                  snprintf(key, sizeof(key), "overlay%u_desc%u_range_mod_exclusive", page, i);
-                  config_set_string(conf, key, "true");
-               }
                if (thumb)
                {
+                  snprintf(key, sizeof(key), "overlay%u_desc%u_reach_x", page, i);
+                  config_set_float(conf, key, 0.0f);
+                  continue;
+               }
+               snprintf(key, sizeof(key), "overlay%u_desc%u_movable", page, i);
+               config_set_string(conf, key, "true");
+               snprintf(key, sizeof(key), "overlay%u_desc%u_range_mod", page, i);
+               config_set_float(conf, key, 12.0f);
+               snprintf(key, sizeof(key), "overlay%u_desc%u_range_mod_exclusive", page, i);
+               config_set_string(conf, key, "true");
+               if (steering)
+               {
+                  /* Keep the original 130-unit drag to full lock. */
                   snprintf(key, sizeof(key), "overlay%u_desc%u_saturate_pct", page, i);
-                  config_set_float(conf, key, 2.0f);
+                  config_set_float(conf, key, 130.0f / c->w);
+                  snprintf(key, sizeof(key), "overlay%u_desc%u_rotation_range", page, i);
+                  config_set_uint(conf, key, 125);
                }
                continue;
             }

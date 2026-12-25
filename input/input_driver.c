@@ -6612,9 +6612,22 @@ static void input_overlay_update_desc_geom(input_overlay_t *ol,
    {
       float w = desc->mod_w * scale;
       float h = desc->mod_h * scale;
-      ol->iface->vertex_geom(ol->iface_data, desc->image_index,
-            desc->mod_x + desc->delta_x + (desc->mod_w - w) * 0.5f,
-            desc->mod_y + desc->delta_y + (desc->mod_h - h) * 0.5f, w, h);
+      float x = desc->mod_x + (desc->mod_w - w) * 0.5f;
+      float y = desc->mod_y + (desc->mod_h - h) * 0.5f;
+      if (desc->rotation_range)
+      {
+         float travel = desc->range_x * ol->active->mod_w;
+         float turn = travel > 0.0f ? desc->delta_x / travel : 0.0f;
+         if (ol->iface->vertex_rotate)
+            ol->iface->vertex_rotate(ol->iface_data, desc->image_index,
+                  x, y, w, h, turn * desc->rotation_range * (float)(M_PI / 180.0));
+         else
+            ol->iface->vertex_geom(ol->iface_data, desc->image_index,
+                  x + turn * w * 0.05f, y, w, h);
+      }
+      else
+         ol->iface->vertex_geom(ol->iface_data, desc->image_index,
+               x + desc->delta_x, y + desc->delta_y, w, h);
       desc->sent_dx = desc->delta_x;
       desc->sent_dy = desc->delta_y;
       if (m)

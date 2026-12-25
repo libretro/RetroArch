@@ -57,6 +57,7 @@
 #include <vfs/vfs_implementation.h>
 
 #include "../../../input/input_overlay.h"
+#include "../../../gfx/overlay_rotation.h"
 #include "../../../tasks/tasks_internal.h"
 
 static unsigned failures = 0;
@@ -475,15 +476,27 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          for (i = 0; i < data->size; i++)
          {
             struct overlay_desc *d = data->overlays[i].descs;
-            struct overlay_desc *hub = d + 11;
+            struct overlay_desc *wheel = d + 10;
             unsigned k;
-            CHECK(hub->type == OVERLAY_TYPE_ANALOG_LEFT &&
-                  (hub->flags & OVERLAY_DESC_HORIZONTAL) &&
-                  (hub->flags & OVERLAY_DESC_RANGE_MOD_EXCLUSIVE) &&
-                  !input_overlay_steer(hub, 0.34f, true) &&
-                  input_overlay_steer(hub, 0.99f, false) == 32767 &&
-                  input_overlay_steer(hub, 0.01f, false) == -32767 &&
-                  !input_overlay_steer(hub, 0.18f, true), "steering capture");
+            float v[8];
+            float h = i ? -0.5f : 0.5f;
+            /* A clockwise quarter turn sends top-left to top-right.
+             * Exercise both viewport Y directions with unequal scales. */
+            overlay_rotate_quad(0.25f, 0.5f, 0.25f, h, 1.57079633f,
+                  v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6, v + 7);
+            CHECK(fabsf(v[0] - 0.5f) < 0.00001f && fabsf(v[1] - 0.5f) < 0.00001f &&
+                  fabsf(v[2] - 0.5f) < 0.00001f && fabsf(v[3] - 0.5f - h) < 0.00001f &&
+                  fabsf(v[4] - 0.25f) < 0.00001f && fabsf(v[5] - 0.5f) < 0.00001f &&
+                  fabsf(v[6] - 0.25f) < 0.00001f && fabsf(v[7] - 0.5f - h) < 0.00001f,
+                  "wheel rotation changed centre or aspect");
+            CHECK(wheel->rotation_range == 125 && !d[11].reach_right &&
+                  wheel->type == OVERLAY_TYPE_ANALOG_LEFT &&
+                  (wheel->flags & OVERLAY_DESC_HORIZONTAL) &&
+                  (wheel->flags & OVERLAY_DESC_RANGE_MOD_EXCLUSIVE) &&
+                  !input_overlay_steer(wheel, 0.34f, true) &&
+                  input_overlay_steer(wheel, 0.99f, false) == 32767 &&
+                  input_overlay_steer(wheel, 0.01f, false) == -32767 &&
+                  !input_overlay_steer(wheel, 0.18f, true), "steering capture");
             for (k = 12; k <= 13; k++)
             {
                struct overlay_desc *p = d + k;

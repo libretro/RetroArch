@@ -1098,6 +1098,13 @@ static bool task_overlay_load_desc(
                   (pedal && !strcmp(axis->value, "vertical_invert")))
                desc->flags |= OVERLAY_DESC_INVERT;
          }
+         if (!pedal && (desc->flags & OVERLAY_DESC_HORIZONTAL))
+         {
+            unsigned degrees;
+            strlcpy_lit(overlay_key + _len, "_rotation_range", sizeof(overlay_key) - _len);
+            if (config_get_uint(conf, overlay_key, &degrees) && degrees <= 360)
+               desc->rotation_range = (uint16_t)degrees;
+         }
          if (!pedal && !(desc->flags & OVERLAY_DESC_HORIZONTAL)
                && desc->hitbox != OVERLAY_HITBOX_RADIAL)
          {

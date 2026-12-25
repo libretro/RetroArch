@@ -4381,17 +4381,24 @@ static d3d12_sprite_t *d3d12_overlay_sprite(d3d12_video_t *d3d12,
 }
 
 static void
-d3d12_overlay_vertex_geom(void* data, unsigned index, float x, float y, float w, float h)
+d3d12_overlay_vertex_rotate(void* data, unsigned index, float x, float y, float w, float h, float radians)
 {
    d3d12_sprite_t* sprite = d3d12_overlay_sprite((d3d12_video_t*)data, index);
 
    if (!sprite)
       return;
 
+   sprite->params.rotation = radians;
    sprite->pos.x = x;
    sprite->pos.y = y;
    sprite->pos.w = w;
    sprite->pos.h = h;
+}
+
+static void d3d12_overlay_vertex_geom(void *data, unsigned index,
+      float x, float y, float w, float h)
+{
+   d3d12_overlay_vertex_rotate(data, index, x, y, w, h, 0.0f);
 }
 
 static void d3d12_overlay_tex_geom(void* data, unsigned index, float u, float v, float w, float h)
@@ -4534,7 +4541,7 @@ static void d3d12_get_overlay_interface(void* data, const video_overlay_interfac
    static const video_overlay_interface_t overlay_interface = {
       d3d12_overlay_enable,      d3d12_overlay_load,        d3d12_overlay_load_textures,
       d3d12_overlay_tex_geom,    d3d12_overlay_vertex_geom, d3d12_overlay_full_screen,
-      d3d12_overlay_set_alpha,
+      d3d12_overlay_set_alpha, NULL, d3d12_overlay_vertex_rotate,
    };
 
    *iface = &overlay_interface;

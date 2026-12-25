@@ -3827,6 +3827,20 @@ static void gl2_free_overlay(gl2_t *gl)
    gl->overlays             = 0;
 }
 
+#include "../overlay_rotation.h"
+
+static void gl2_overlay_vertex_rotate(void *data, unsigned image,
+      float x, float y, float w, float h, float radians)
+{
+   gl2_t *gl = (gl2_t*)data;
+   GLfloat *v;
+   if (!gl || !gl->overlay_vertex_coord || image >= gl->overlays)
+      return;
+   v = &gl->overlay_vertex_coord[image * 8];
+   overlay_rotate_quad(x, 1.0f - y, w, -h, radians,
+         v, v+1, v+2, v+3, v+4, v+5, v+6, v+7);
+}
+
 static void gl2_overlay_vertex_geom(void *data,
       unsigned image,
       float x, float y,
@@ -11919,6 +11933,8 @@ static const video_overlay_interface_t gl2_overlay_interface = {
    gl2_overlay_vertex_geom,
    gl2_overlay_full_screen,
    gl2_overlay_set_alpha,
+   NULL,
+   gl2_overlay_vertex_rotate,
 };
 
 static void gl2_get_overlay_interface(void *data,

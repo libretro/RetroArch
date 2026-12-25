@@ -251,6 +251,9 @@ typedef struct video_overlay_interface
    void (*set_alpha)(void *data, unsigned image, float mod);
    /* Optional per-page presentation target. */
    void (*secondary_display)(void *data, bool secondary);
+   /* Optional clockwise rotation in radians about a square image's centre. */
+   void (*vertex_rotate)(void *data, unsigned image,
+         float x, float y, float w, float h, float radians);
 } video_overlay_interface_t;
 
 typedef struct overlay_eightway_config
@@ -332,6 +335,7 @@ struct overlay_desc
     * image shows under the overlay LED driver; 0 for none. */
    uint8_t led;
    uint8_t flags;
+   uint16_t rotation_range; /* degrees at full steering lock */
 };
 
 struct overlay
