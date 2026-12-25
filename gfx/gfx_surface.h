@@ -183,7 +183,13 @@ struct gfx_surface
    union
    {
       struct texture_planar planar;
-      struct texture_image pending;
+      struct
+      {
+         struct texture_image img;
+#ifdef HAVE_RPNG
+         size_t png_bytes; /* owned allocation including inflate padding */
+#endif
+      } pending;
    } frame;
    /* A planar surface under a driver that does not: the frame
     * converted for upload, made on the first such frame. The

@@ -252,16 +252,35 @@ static void gfx_surface_image_free(void *payload)
    free(img);
 }
 
+#ifdef HAVE_RPNG
+static bool gfx_surface_upload_png(gfx_surface_t *s,
+      struct texture_image *img, size_t bytes);
+#endif
+
 static void gfx_surface_discard_pending(gfx_surface_t *s)
 {
    struct texture_image *img = s->next_img;
    if (!img)
       return;
    s->next_img = NULL;
-   if (img == &s->frame.pending)
-      image_texture_free(img);
-   else
+   if (img != &s->frame.pending.img)
+   {
       gfx_surface_image_free(img);
+      return;
+   }
+#ifdef HAVE_RPNG
+   if (s->frame.pending.png_bytes && s->png_pool)
+   {
+      /* A newer reply superseded this one before it reached the driver. */
+      size_t active = s->png_pool->output_bytes;
+      s->png_pool->output_bytes = s->frame.pending.png_bytes;
+      rpng_pool_recycle_output(s->png_pool, img->pixels);
+      s->png_pool->output_bytes = active;
+      img->pixels = NULL;
+      return;
+   }
+#endif
+   image_texture_free(img);
 }
 
 /* Whether a 2101010 frame has to be narrowed for the driver up. */
@@ -711,8 +730,15 @@ static void gfx_surface_done(void *user, uintptr_t handle)
    {
       struct texture_image *img = s->next_img;
       s->next_img               = NULL;
-      if (img == &s->frame.pending)
-         gfx_surface_take_image(s, img);
+      if (img == &s->frame.pending.img)
+      {
+#ifdef HAVE_RPNG
+         if (s->frame.pending.png_bytes)
+            gfx_surface_upload_png(s, img, s->frame.pending.png_bytes);
+         else
+#endif
+            gfx_surface_take_image(s, img);
+      }
       else
          gfx_surface_submit_image(s, img);
    }
@@ -1483,6 +1509,17 @@ static void gfx_surface_return_png(void *payload)
    rpng_pool_recycle_output(s->png_pool, s->img.pixels);
    s->img.pixels = NULL;
 }
+
+static bool gfx_surface_upload_png(gfx_surface_t *s,
+      struct texture_image *img, size_t bytes)
+{
+   s->png_pool->output_bytes = bytes;
+   s->img.pixels = img->pixels;
+   if (gfx_surface_submit_image_borrowed(s, img, s, gfx_surface_return_png))
+      return true;
+   gfx_surface_return_png(s);
+   return false;
+}
 #endif
 
 bool gfx_surface_submit_buffer(gfx_surface_t *s,
@@ -1508,23 +1545,34 @@ bool gfx_surface_submit_buffer(gfx_surface_t *s,
 #ifdef HAVE_RPNG
    /* A second upload is evidence of a stream of stills. Avoid keeping
     * a decoder for a one-off upload. A pool never owns queued pixels. */
-   if (type == IMAGE_TYPE_PNG && s->handle && !s->png_pool)
+   if (type == IMAGE_TYPE_PNG && (s->handle || s->inflight) && !s->png_pool)
       s->png_pool = (struct rpng_pool*)calloc(1, sizeof(*s->png_pool));
-   if (type == IMAGE_TYPE_PNG && s->png_pool && !s->inflight)
+   if (type == IMAGE_TYPE_PNG && s->png_pool)
    {
+      /* Scratch is idle as soon as decode returns. Preserve the active
+       * allocation size even if the new decode fails or detects JPEG. */
+      size_t active = s->png_pool->output_bytes;
+      size_t bytes;
+      bool ok;
       s->png_pool->output_bytes = 0;
-      if (!image_texture_load_buffer_sink_pooled(s->png_pool, NULL, NULL,
-               &img, type, buf, len, &req, NULL, NULL, NULL, 0, NULL))
+      ok = image_texture_load_buffer_sink_pooled(s->png_pool, NULL, NULL,
+            &img, type, buf, len, &req, NULL, NULL, NULL, 0, NULL);
+      bytes = s->png_pool->output_bytes;
+      s->png_pool->output_bytes = active;
+      if (!ok)
          return false;
-      /* A mislabeled buffer may have used a different decoder. Only
-       * recycle the owned PNG allocation, never a pending replacement. */
-      if (s->png_pool->output_bytes && img.pixels && !img.compressed && !img.planar)
+      if (bytes && img.pixels && !img.compressed && !img.planar)
       {
-         s->img.pixels = img.pixels;
-         if (gfx_surface_submit_image_borrowed(s, &img, s, gfx_surface_return_png))
+         if (!s->inflight)
+            return gfx_surface_upload_png(s, &img, bytes);
+         if (!s->num_slots && !GFX_SURFACE_IS_PLANAR(s))
+         {
+            gfx_surface_discard_pending(s);
+            s->frame.pending.img = img;
+            s->frame.pending.png_bytes = bytes;
+            s->next_img = &s->frame.pending.img;
             return true;
-         gfx_surface_return_png(s);
-         return false;
+         }
       }
    }
    else
@@ -1553,8 +1601,11 @@ bool gfx_surface_take_image(gfx_surface_t *s, struct texture_image *img)
       if (s->inflight && img->width && img->height)
       {
          gfx_surface_discard_pending(s);
-         s->frame.pending = *img;
-         s->next_img = &s->frame.pending;
+         s->frame.pending.img = *img;
+#ifdef HAVE_RPNG
+         s->frame.pending.png_bytes = 0;
+#endif
+         s->next_img = &s->frame.pending.img;
          img->pixels = NULL;
          return true;
       }

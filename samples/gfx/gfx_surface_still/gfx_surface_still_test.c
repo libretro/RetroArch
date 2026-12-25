@@ -373,6 +373,7 @@ bool image_texture_load_buffer_sink_pooled(struct rpng_pool *pool,
    if (!pool->buf[RPNG_POOL_RING])
       pool->buf[RPNG_POOL_RING] = malloc(64);
    st_pool_decodes++;
+   pool->output_bytes = 99; /* a failed decode can have allocated output */
    if (!image_texture_load_buffer_request(img, type, buf, len, req,
             abort_cb, ud))
       return false;
@@ -383,6 +384,11 @@ bool image_texture_load_buffer_sink_pooled(struct rpng_pool *pool,
       pool->buf[RPNG_POOL_OUT] = NULL;
    }
    pool->output_bytes = img->width * img->height * 4;
+   if (*(const char*)buf == 'p')
+   {
+      pool->output_bytes += 16;
+      img->pixels = realloc(img->pixels, pool->output_bytes);
+   }
    return true;
 }
 
@@ -392,8 +398,11 @@ void rpng_pool_recycle_output(struct rpng_pool *pool, void *pixels)
       free(pixels);
    else
    {
-      CHECK(!pool->buf[RPNG_POOL_OUT], "recycled over live output");
-      pool->buf[RPNG_POOL_OUT] = pixels;
+      CHECK(pool->buf[RPNG_POOL_OUT] != pixels, "recycled live output twice");
+      if (pool->buf[RPNG_POOL_OUT])
+         free(pixels);
+      else
+         pool->buf[RPNG_POOL_OUT] = pixels;
       pool->output_bytes = 0;
    }
 }
@@ -1367,15 +1376,15 @@ int main(void)
             && s->payload == pixels, "first pixel buffer did not move");
       free(first);
       CHECK(gfx_surface_take_image(s, next) && !next->pixels
-            && s->next_img == &s->frame.pending && s->next_img->width == 16,
+            && s->next_img == &s->frame.pending.img && s->next_img->width == 16,
             "queued replacement did not retain its descriptor");
       free(next);
       CHECK(gfx_surface_submit_image(s, st_image(4))
-            && s->next_img != &s->frame.pending, "owned replacement");
+            && s->next_img != &s->frame.pending.img, "owned replacement");
       next = st_image(16);
       pixels = next->pixels;
       CHECK(gfx_surface_take_image(s, next) && !next->pixels
-            && s->next_img == &s->frame.pending, "inline replacement");
+            && s->next_img == &s->frame.pending.img, "inline replacement");
       free(next);
       st_flush();
       CHECK(!s->next_img && s->payload == pixels, "replacement pixels copied");
@@ -1392,7 +1401,7 @@ int main(void)
       struct texture_image *next = st_image(8);
       CHECK(gfx_surface_submit_image(s, st_image(16)) && s->inflight
             && gfx_surface_take_image(s, next) && !next->pixels
-            && s->next_img == &s->frame.pending, "pending cancellation");
+            && s->next_img == &s->frame.pending.img, "pending cancellation");
       free(next);
       gfx_surface_free(s);
       st_flush();
@@ -1440,6 +1449,38 @@ int main(void)
             && s->img.pixels == pixels && !s->png_pool->buf[RPNG_POOL_OUT]
             && s->png_pool->buf[RPNG_POOL_RING] == scratch
             && st_pool_decodes == decodes + 2, "PNG scratch was not reused");
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "p", 1, true)
+            && s->next_img && s->next_img->pixels != pixels
+            && s->frame.pending.png_bytes == 1040
+            && s->png_pool->output_bytes == 1024
+            && s->png_pool->buf[RPNG_POOL_RING] == scratch,
+            "queued PNG disturbed active output");
+      CHECK(!gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "xx", 2, true)
+            && s->png_pool->output_bytes == 1024 && s->next_img
+            && s->frame.pending.png_bytes == 1040, "failed replacement lost sizes");
+      st_flush();
+      CHECK(s->inflight && !s->next_img && s->png_pool->output_bytes == 1040
+            && s->png_pool->buf[RPNG_POOL_OUT] == pixels,
+            "pending PNG did not take over");
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true)
+            && s->next_img && s->next_img->pixels == pixels,
+            "queued decode did not reuse completed output");
+      st_flush();
+      CHECK(s->inflight && s->img.pixels == pixels
+            && s->png_pool->output_bytes == 1024, "queued PNG handoff");
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true)
+            && s->next_img, "queued PNG before teardown");
+      pixels = s->next_img->pixels;
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true)
+            && s->png_pool->buf[RPNG_POOL_OUT] == pixels
+            && s->png_pool->output_bytes == 1024, "superseded PNG not recycled");
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true)
+            && s->next_img && s->next_img->pixels == pixels,
+            "burst did not reuse skipped PNG");
+      st_flush();
+      CHECK(s->inflight && s->img.pixels == pixels, "burst lost latest PNG");
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true)
+            && s->next_img, "queued PNG on shutdown");
       gfx_surface_free(s);
       CHECK(st_pool_releases == releases + 1, "pending upload kept PNG scratch");
       st_flush();
