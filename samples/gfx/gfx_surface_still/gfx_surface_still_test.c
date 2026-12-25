@@ -4,6 +4,7 @@
  * in order. Stub driver, simulated wrapper, task queue and image
  * decoder. */
 #include <stdio.h>
+#include <streams/image_texture_file.h>
 #include <stdlib.h>
 #include <string.h>
 #include <formats/image_narrow.h>
@@ -322,6 +323,20 @@ bool image_texture_load_request(struct texture_image *img,
    }
    slock_unlock(st_decode_lock);
    return true;
+}
+
+void image_png_batch_release(struct image_png_batch *batch)
+{
+   (void)batch;
+}
+
+bool image_texture_load_request_sink_batch(struct image_png_batch *batch,
+      struct texture_image *img, const char *path, const image_texture_request_t *req,
+      bool (*should_abort)(void *ud), void *ud, int *probe,
+      unsigned cap, const struct image_row_sink *sink)
+{
+   (void)batch; (void)probe; (void)cap; (void)sink;
+   return image_texture_load_request(img, path, req, should_abort, ud);
 }
 
 /* The set's own threads hand back their read pools as they finish;

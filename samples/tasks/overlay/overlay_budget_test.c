@@ -42,6 +42,7 @@
 #include "../../../input/overlay_v2_art.h"
 #include "../../../input/overlay_v2_builtin.h"
 #include <stdio.h>
+#include <streams/image_texture_file.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -207,6 +208,20 @@ bool image_texture_load_request(struct texture_image *img,
 {
    return image_texture_load_request_ex(img, path, req, should_abort,
          ud, NULL);
+}
+
+void image_png_batch_release(struct image_png_batch *batch)
+{
+   (void)batch;
+}
+
+bool image_texture_load_request_sink_batch(struct image_png_batch *batch,
+      struct texture_image *img, const char *path, const image_texture_request_t *req,
+      bool (*should_abort)(void *ud), void *ud, int *probe,
+      unsigned cap, const struct image_row_sink *sink)
+{
+   (void)batch; (void)probe; (void)cap; (void)sink;
+   return image_texture_load_request(img, path, req, should_abort, ud);
 }
 
 /* The editor lane uses owned pixels, unlike the loader's shared stubs. */

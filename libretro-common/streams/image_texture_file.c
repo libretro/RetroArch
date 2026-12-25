@@ -94,13 +94,14 @@ bool image_texture_load_request_sink_batch(struct image_png_batch *batch,
        * is a threshold, not an allocation size. Keep cancellable opens
        * lazy and retain the usual 64 KiB plus short tail for other loads. */
       bool thumbnail = !should_abort && type == IMAGE_TYPE_PNG && cap && sink;
+      bool reuse = batch && !should_abort && type == IMAGE_TYPE_PNG;
       size_t first_read = thumbnail ? 1024 * 1024 : (64 + 4) * 1024;
       data_transfer_t *window = data_transfer_open_window_cached(path, 0,
-            should_abort ? 0 : first_read, thumbnail && batch ? &batch->input : NULL);
+            should_abort ? 0 : first_read, reuse ? &batch->input : NULL);
       if (window)
       {
          bool loaded;
-         if (thumbnail && data_transfer_complete(window))
+         if ((thumbnail || reuse) && data_transfer_complete(window))
          {
             /* Borrow the whole resident span only for this decode. */
             size_t len;
