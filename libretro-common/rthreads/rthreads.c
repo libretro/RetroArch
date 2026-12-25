@@ -221,7 +221,13 @@ static INLINE int rthreads_gk_cond_broadcast(gk_cond_t *c)
 #define USE_SWITCH_THREADS
 #include <switch.h>
 #include <retro_horizon.h>
+#ifdef __SWITCH2__
+/* the memory is all taken at create, and there is enough of it: what a
+ * core's threads count on elsewhere (shader compilers, TLS) */
+#define STACKSIZE (2 * 1024 * 1024)
+#else
 #define STACKSIZE (128 * 1024)
+#endif
 #elif defined(VITA)
 #define USE_VITA_THREADS
 #include <psp2/kernel/threadmgr.h>
