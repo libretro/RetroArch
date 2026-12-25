@@ -1051,11 +1051,14 @@ static void lane_preferred_gamepad(void)
       { NULL, gb, "zip", "builtin:game-boy" },
       { NULL, snes, NULL, "builtin:snes" },
       { "Custom.lpl", sega, "MD", "builtin:genesis" },
-      { NULL, sega, "sms", "builtin:classic-2" },
+      { NULL, sega, "sms", "builtin:sms" },
       { NULL, sega, "bin", OVERLAY_V2_BUILTIN_PATH },
       { NULL, sega, "gbc", OVERLAY_V2_BUILTIN_PATH },
       { NULL, "Unknown|Nintendo - Game Boy", "zip", OVERLAY_V2_BUILTIN_PATH },
-      { NULL, "Nintendo - Game Boy|Nintendo - Game Boy Advance", "gba", "builtin:classic-4" },
+      { NULL, "Nintendo - Game Boy|Nintendo - Game Boy Advance", "gba", "builtin:gba" },
+      { "Nintendo - Family Computer Disk System.lpl", NULL, "fds", "builtin:nes" },
+      { NULL, "Nintendo - Nintendo Entertainment System", "zip", "builtin:nes" },
+      { NULL, "Sega - Game Gear", "gg", "builtin:sms" },
       { NULL, NULL, NULL, OVERLAY_V2_BUILTIN_PATH }
    };
    unsigned i;
@@ -1176,7 +1179,7 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18};
       unsigned pad;
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
       {

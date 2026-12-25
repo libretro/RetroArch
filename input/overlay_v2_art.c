@@ -132,7 +132,7 @@ static const char *const primitives[] = {
    "ring", "thumb", "circle", "square", "rounded-rect", "star-circle",
    "archive", "back", "add", "information", "keycap",
    "button_c", "button_z", "button_triangle", "button_square",
-   "button_cross", "button_circle"
+   "button_cross", "button_circle", "button_1", "button_2", "button_l", "button_r"
 };
 
 static bool overlay_art_hex(const char *s, uint32_t *value)
@@ -389,7 +389,25 @@ static void overlay_art_button_mark(const char *kind, uint32_t *pixels,
    static const uint8_t cross[] = {
       12, 16,20, 20,16, 32,28, 44,16, 48,20, 36,32, 48,44, 44,48,
       32,36, 20,48, 16,44, 28,32, 0 };
-   const uint8_t *p = !strcmp(kind, "button_c") ? c :
+   static const uint8_t one[] = {
+      11, 21,23, 31,16, 36,16, 36,43, 44,43, 44,48, 21,48, 21,43,
+      30,43, 30,23, 24,27, 0 };
+   static const uint8_t two[] = {
+      23, 20,23, 24,18, 30,16, 36,16, 42,19, 44,24, 44,28, 41,33,
+      29,43, 44,43, 44,48, 20,48, 20,44, 36,30, 38,27, 38,24,
+      36,22, 33,21, 30,21, 27,22, 24,26, 22,25, 21,24, 0 };
+   /* Narrow letters compensate for the wide shoulder buttons. */
+   static const uint8_t left[] = {
+      6, 26,15, 30,15, 30,43, 39,43, 39,49, 26,49, 0 };
+   static const uint8_t right[] = {
+      11, 25,15, 34,15, 38,20, 38,29, 35,34, 40,49, 35,49, 31,35,
+      29,35, 29,49, 25,49,
+      6, 29,21, 33,21, 34,23, 34,27, 33,29, 29,29, 0 };
+   const uint8_t *p = !strcmp(kind, "button_1") ? one :
+         !strcmp(kind, "button_2") ? two :
+         !strcmp(kind, "button_l") ? left :
+         !strcmp(kind, "button_r") ? right :
+         !strcmp(kind, "button_c") ? c :
          !strcmp(kind, "button_z") ? z :
          !strcmp(kind, "button_triangle") ? triangle :
          !strcmp(kind, "button_square") ? square : cross;
@@ -542,7 +560,8 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
    else
    {
       int flat = !strcmp(style.kind, "square") ? 240
-         : (!strcmp(style.kind, "rounded-rect") ? 175 : 0);
+         : (!strcmp(style.kind, "rounded-rect") ||
+            !strcmp(style.kind, "button_l") || !strcmp(style.kind, "button_r") ? 175 : 0);
       int inner = 240 - (int)((style.width * 512 + 50) / 100);
       /* The outer box paints ink. The inner box toggles ink off and
        * fill on. Transparent primitives have always stored zero RGB. */

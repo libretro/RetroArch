@@ -961,12 +961,24 @@ bool overlay_editor_test(const char *dir)
       unsigned pad;
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
       {
+         bool sms = !strcmp(overlay_builtin_pads[pad].path, "builtin:sms");
          strlcpy(settings.paths.path_overlay, overlay_builtin_pads[pad].path,
                sizeof(settings.paths.path_overlay));
          REQUIRE(overlay_editor_open() && overlay_editor_rotation_partner() == 1);
          REQUIRE(overlay_editor_select_page(1) && overlay_editor_rotation_partner() == 0);
-         REQUIRE(overlay_editor_count() == 8 + overlay_builtin_pads[pad].face_count +
+         REQUIRE(overlay_editor_count() == (sms ? 7 : 8) + overlay_builtin_pads[pad].face_count +
                (overlay_builtin_pads[pad].sticks ? 10 : 0));
+         if (sms)
+         {
+            REQUIRE(!strcmp(overlay_editor_value(5, OVERLAY_EDIT_BINDING, value, sizeof(value)), "start"));
+            REQUIRE(!strcmp(overlay_editor_value(7, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "button_1"));
+            REQUIRE(!strcmp(overlay_editor_value(8, OVERLAY_EDIT_BINDING, value, sizeof(value)), "a"));
+         }
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:gba"))
+         {
+            REQUIRE(!strcmp(overlay_editor_value(10, OVERLAY_EDIT_BINDING, value, sizeof(value)), "l"));
+            REQUIRE(!strcmp(overlay_editor_value(11, OVERLAY_EDIT_BINDING, value, sizeof(value)), "r"));
+         }
          if (!strcmp(overlay_builtin_pads[pad].path, "builtin:genesis"))
          {
             REQUIRE(!strcmp(overlay_editor_value(10, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "button_c"));
