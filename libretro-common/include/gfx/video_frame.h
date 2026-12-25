@@ -164,6 +164,8 @@ static INLINE void video_frame_convert_argb8888_to_abgr8888(
    scaler_ctx_scale_direct(scaler, output, input);
 }
 
+/* Packed positive-stride BGR24 can be downsampled in place. With both
+ * steps >= 1 pixel, each source is at or ahead of its destination. */
 static INLINE bool video_frame_convert_to_bgr24(
       struct scaler_ctx *scaler,
       void *output, const void *input,
@@ -196,6 +198,12 @@ static INLINE bool video_frame_convert_to_bgr24(
          const uint8_t *row = (const uint8_t*)input
             + (ptrdiff_t)(y_pos >> 16) * in_pitch;
          int64_t x_pos = x_start;
+         if (scaler->in_fmt == SCALER_FMT_BGR24 && in_width == out_width)
+         {
+            if (dst != row)
+               memmove(dst, row, (size_t)out_width * 3);
+            continue;
+         }
          for (x = 0; x < out_width; x++, x_pos += x_step)
          {
             const uint8_t *src = row + (size_t)(x_pos >> 16) * bpp;
@@ -217,7 +225,12 @@ static INLINE bool video_frame_convert_to_bgr24(
                dst[3 * x + 2] = (uint8_t)(pixel >> 16);
             }
             else
-               memcpy(dst + 3 * x, src, 3);
+            {
+               /* A sample may already occupy its destination. */
+               uint8_t pixel[3];
+               memcpy(pixel, src, sizeof(pixel));
+               memcpy(dst + 3 * x, pixel, sizeof(pixel));
+            }
          }
       }
       return true;

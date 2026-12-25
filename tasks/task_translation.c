@@ -1015,7 +1015,8 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
 
          video_driver_get_viewport_info(&vp);
 
-         if (!VIDEO_SCALE_W(vp.dims) || !VIDEO_SCALE_H(vp.dims))
+         if (!VIDEO_SCALE_W(vp.dims) || !VIDEO_SCALE_H(vp.dims)
+               || VIDEO_SCALE_AREA(vp.dims) > SIZE_MAX / 3)
             goto finish;
 
          bit24_image_prev = (uint8_t*)malloc(VIDEO_SCALE_AREA(vp.dims) * 3);
@@ -1031,24 +1032,31 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
             goto finish;
          }
 
-         if (vp.dims == dims)
+         if (VIDEO_SCALE_W(vp.dims) >= VIDEO_SCALE_W(dims)
+               && VIDEO_SCALE_H(vp.dims) >= VIDEO_SCALE_H(dims))
          {
             bit24_image      = bit24_image_prev;
             bit24_image_prev = NULL;
          }
-         else
+         else if (VIDEO_SCALE_AREA(dims) > SIZE_MAX / 3
+               || !(bit24_image = (uint8_t*)malloc(VIDEO_SCALE_AREA(dims) * 3)))
+            goto finish;
+
+         if (vp.dims != dims)
          {
-            bit24_image = (uint8_t*)malloc(VIDEO_SCALE_AREA(dims) * 3);
-            if (!bit24_image)
-               goto finish;
             scaler->in_fmt = SCALER_FMT_BGR24;
             if (!video_frame_convert_to_bgr24(scaler, bit24_image,
-                     bit24_image_prev,
+                     bit24_image_prev ? bit24_image_prev : bit24_image,
                      VIDEO_SCALE_W(vp.dims), VIDEO_SCALE_H(vp.dims),
                      VIDEO_SCALE_W(vp.dims) * 3,
                      VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims),
                      VIDEO_SCALE_W(dims) * 3))
                goto finish;
+            if (bit24_image_prev)
+            {
+               free(bit24_image_prev);
+               bit24_image_prev = NULL;
+            }
          }
       }
       else
@@ -1067,7 +1075,8 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
          const enum retro_pixel_format
             video_driver_pix_fmt           = video_st->pix_fmt;
 
-         if (!(bit24_image = (uint8_t*)malloc(VIDEO_SCALE_AREA(dims) * 3)))
+         if (VIDEO_SCALE_AREA(dims) > SIZE_MAX / 3
+               || !(bit24_image = (uint8_t*)malloc(VIDEO_SCALE_AREA(dims) * 3)))
             goto finish;
 
          if (video_driver_pix_fmt == RETRO_PIXEL_FORMAT_XRGB8888)
