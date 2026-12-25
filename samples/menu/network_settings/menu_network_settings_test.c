@@ -1111,6 +1111,7 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
    struct dir_listing oracle  = {0};
    menu_rows_t *buf;
    char zip[600], small[600], at17[32];
+   uintptr_t preview_path = 0;
    size_t depth               = stack ? stack->size : 0;
    unsigned i, frames, max_inserts = 0;
    bool was_threaded          = task_queue_is_threaded();
@@ -1179,7 +1180,8 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
          previewed = string_is_equal(buf->list[buf->size - 1].path,
                msg_hash_to_str(MSG_LOADING));
          CHECK(menu_string_store_has(buf->strings, buf->list[17].path),
-               "nested archive preview owns a pooled member path");
+               "nested archive preview uses a pooled member path");
+         preview_path = (uintptr_t)buf->list[17].path;
          menu_st->selection_ptr = 17;
          strlcpy(at17, buf->list[17].path ? buf->list[17].path : "",
                sizeof(at17));
@@ -1213,6 +1215,9 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
       order = string_is_equal(buf->list[i].path, oracle.entries[i].name);
    dir_listing_clear(&oracle);
    CHECK(order, "a large archive keeps nested member paths in sorted order");
+   CHECK(buf && buf->size > 17 && preview_path
+         && (uintptr_t)buf->list[17].path == preview_path,
+         "archive preview and completed menu share the selected member path");
    CHECK(buf && buf->list == rows_test_items,
          "a large archive is published by ownership transfer without copying rows");
    CHECK(menu_st->selection_ptr == 17 && buf && buf->size > 17

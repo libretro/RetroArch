@@ -2766,6 +2766,10 @@ static int filebrowser_parse(
          {
             menu_filebrowser_rows->source    = entries;
             menu_filebrowser_rows->source_strings = source_strings;
+            /* The archive sort is complete. Both menus can read the
+             * same immutable names, even if staging is cancelled. */
+            if (source_strings)
+               menu_rows_borrow_strings(info_list, source_strings);
             source_strings = NULL;
             menu_filebrowser_rows->source_size = list_size;
             menu_filebrowser_rows->requested = true;
@@ -2801,7 +2805,7 @@ static int filebrowser_parse(
       }
    }
 
-   /* Preview names must outlive the worker or cache that lent them.
+   /* Worker and cache previews need copies that outlive their source.
     * Pool the copies for a populated window. Live searches may discard
     * nearly every name, whereas cached windows are already filtered.
     * Completed walks can lend their name store to the rows. */
