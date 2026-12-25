@@ -72,6 +72,9 @@
 
 #include "../font_driver.h"
 #include "../video_driver.h"
+#ifndef VITA
+#include "../common/gl_hdr_readback.h"
+#endif
 
 #include "../../configuration.h"
 #include "../../retroarch.h"
@@ -312,6 +315,9 @@ typedef struct gl1
 #ifndef VITA
    /* The pending readback goes into this one's own buffer instead */
    gl1_screenshot_t *screenshot;
+   /* Or is the scRGB output's, into its buffer as RGB48 with this set. The
+    * frame reads it: after its swap the back buffer is undefined. */
+   hdr_readback_light_t *readback_light;
    /* All set, or none where the GL has them not */
    gl1_later_t later;
 #endif
@@ -2182,6 +2188,20 @@ static void gl1_screenshot_readback(gl1_t *gl1,
       return;
 
 #ifndef VITA
+   if (gl1->readback_light)
+   {
+      gl1->scrgb.BindFramebuffer(GL_FRAMEBUFFER, 0);
+      glPixelStorei(GL_PACK_ALIGNMENT, 4);
+      glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+      glReadBuffer(GL_BACK);
+      gl_hdr_readback(gl1->ctx_driver, gl1->version_major, (uint16_t*)dst,
+            (VIDEO_POS_X(gl1->vp.pos) > 0) ? VIDEO_POS_X(gl1->vp.pos) : 0,
+            (VIDEO_POS_Y(gl1->vp.pos) > 0) ? VIDEO_POS_Y(gl1->vp.pos) : 0,
+            w, h, gl1->readback_light);
+      gl1->readback_dims              = VIDEO_SCALE_PACK(w, h);
+      gl1->readback_buffer_screenshot = NULL;
+      return;
+   }
    if (gl1->screenshot)
    {
       gl1_screenshot_t *shot = gl1->screenshot;
@@ -4759,10 +4779,6 @@ static bool gl1_has_windowed(void *data)
    return false;
 }
 
-#ifndef VITA
-#include "../common/gl_hdr_readback.h"
-#endif
-
 /* Native (no tone-map) HDR read-back of the encoded FP16 scRGB
  * backbuffer, in batches; GL rows arrive bottom-up matching
  * the 48-bit buffer convention. Metadata matches the shared scRGB
@@ -4774,44 +4790,26 @@ static bool gl1_read_viewport_hdr(void *data, uint16_t *buffer,
    return false;
 #else
    gl1_t *gl1 = (gl1_t*)data;
-   int      vp_x, vp_y;
-   unsigned w, h;
    hdr_readback_light_t light = {0};
-   unsigned vw, vh;
+   bool done;
 
    if (!gl1 || !(gl1->scrgb.active))
       return false;
    if (!buffer)
       return true;
-
-   if (!is_idle)
-   {
-      /* The destination was sized before the cached redraw. */
-      unsigned dims = gl1->vp.dims;
-      video_driver_cached_frame();
-      if (gl1->vp.dims != dims)
-         return false;
-   }
-
-   vw   = VIDEO_SCALE_W(gl1->screen_dims);
-   vh   = VIDEO_SCALE_H(gl1->screen_dims);
-   vp_x = (VIDEO_POS_X(gl1->vp.pos) > 0) ? VIDEO_POS_X(gl1->vp.pos) : 0;
-   vp_y = (VIDEO_POS_Y(gl1->vp.pos) > 0) ? VIDEO_POS_Y(gl1->vp.pos) : 0;
-   w    = (VIDEO_SCALE_W(gl1->vp.dims)  > vw) ? vw : VIDEO_SCALE_W(gl1->vp.dims);
-   h    = (VIDEO_SCALE_H(gl1->vp.dims) > vh) ? vh : VIDEO_SCALE_H(gl1->vp.dims);
-   if (!w || !h)
+   if (gl1->readback_light)
       return false;
 
-   gl1->scrgb.BindFramebuffer(GL_FRAMEBUFFER, 0);
-   glPixelStorei(GL_PACK_ALIGNMENT, 4);
-   glPixelStorei(GL_PACK_ROW_LENGTH, 0);
-   glReadBuffer(GL_BACK);
-
-   gl_hdr_readback(gl1->ctx_driver, gl1->version_major, buffer,
-         vp_x, vp_y, w, h, &light);
+   gl1->readback_light = &light;
+   done = gl1_read_viewport_internal(gl1, (uint8_t*)buffer, is_idle, false);
+   gl1->readback_light = NULL;
+   if (!done)
+      return false;
 
    if (out_meta)
-      hdr_readback_meta_scrgb(out_meta, &light, w, h);
+      hdr_readback_meta_scrgb(out_meta, &light,
+            VIDEO_SCALE_W(gl1->readback_dims),
+            VIDEO_SCALE_H(gl1->readback_dims));
    return true;
 #endif /* VITA */
 }

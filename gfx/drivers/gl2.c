@@ -3228,6 +3228,8 @@ static bool gl2_renderchain_read_viewport(
       shot.dims   = gl->vp.dims;
       shot.bgrx   = bgrx;
       shot.done   = false;
+      shot.hdr    = NULL;
+      shot.light  = NULL;
 #ifdef GL_CAPTURE_LATER
       shot.later  = NULL;
 #endif
@@ -3552,6 +3554,13 @@ static void gl2_renderchain_readback(
 static void gl2_capture_viewport(gl2_t *gl)
 {
    gl2_renderchain_unbind_pbo();
+   if (gl->capture->hdr)
+   {
+      gl2_bind_fb(0);
+      gl_capture_hdr(gl->capture, gl->ctx_driver, gl->version_major,
+            gl->vp.pos, gl->vp.dims, gl->video_dims);
+      return;
+   }
    gl2_renderchain_readback(gl, 0, 0, 0, gl->capture);
 }
 
@@ -13166,8 +13175,6 @@ static bool gl2_focus(void *data)
    return true;
 }
 
-#include "../common/gl_hdr_readback.h"
-
 /* Native (no tone-map) HDR read-back of the encoded FP16 scRGB
  * backbuffer, in batches; GL rows arrive bottom-up matching
  * the 48-bit buffer convention. Metadata matches the shared scRGB
@@ -13177,8 +13184,7 @@ static bool gl2_read_viewport_hdr(void *data, uint16_t *buffer,
       bool is_idle, struct rpng_hdr_metadata *out_meta)
 {
    gl2_t *gl = (gl2_t*)data;
-   int      vp_x, vp_y;
-   unsigned w, h;
+   struct gl_capture shot;
    hdr_readback_light_t light = {0};
 
    /* Reads the backbuffer as FP16 scRGB; a PQ one is not */
@@ -13186,35 +13192,30 @@ static bool gl2_read_viewport_hdr(void *data, uint16_t *buffer,
       return false;
    if (!buffer)
       return true;
-
-   if (!is_idle)
-   {
-      /* The destination was sized before the cached redraw. */
-      unsigned dims = gl->vp.dims;
-      video_driver_cached_frame();
-      if (gl->vp.dims != dims)
-         return false;
-   }
-
-   vp_x = (VIDEO_POS_X(gl->vp.pos) > 0) ? VIDEO_POS_X(gl->vp.pos) : 0;
-   vp_y = (VIDEO_POS_Y(gl->vp.pos) > 0) ? VIDEO_POS_Y(gl->vp.pos) : 0;
-   w    = MIN(VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_W(gl->video_dims));
-   h    = MIN(VIDEO_SCALE_H(gl->vp.dims), VIDEO_SCALE_H(gl->video_dims));
-   if (!w || !h)
+   if (gl->capture)
       return false;
 
-   gl2_bind_fb(0);
-   glPixelStorei(GL_PACK_ALIGNMENT, 4);
-#ifndef HAVE_OPENGLES
-   glPixelStorei(GL_PACK_ROW_LENGTH, 0);
-   glReadBuffer(GL_BACK);
+   shot.buffer = NULL;
+   shot.dims   = gl->vp.dims;
+   shot.bgrx   = false;
+   shot.done   = false;
+   shot.hdr    = buffer;
+   shot.light  = &light;
+#ifdef GL_CAPTURE_LATER
+   shot.later  = NULL;
 #endif
-
-   gl_hdr_readback(gl->ctx_driver, gl->version_major, buffer,
-         vp_x, vp_y, w, h, &light);
+   gl->capture = &shot;
+   if (is_idle)
+      gl2_capture_viewport(gl);
+   else
+      video_driver_cached_frame();
+   gl->capture = NULL;
+   if (!shot.done)
+      return false;
 
    if (out_meta)
-      hdr_readback_meta_scrgb(out_meta, &light, w, h);
+      hdr_readback_meta_scrgb(out_meta, &light, VIDEO_SCALE_W(shot.dims),
+            VIDEO_SCALE_H(shot.dims));
    return true;
 }
 

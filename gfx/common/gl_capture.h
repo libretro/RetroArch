@@ -8,6 +8,7 @@
 #include <glsym/glsym.h>
 #include "../video_defines.h"
 #include "../video_driver.h"
+#include "gl_hdr_readback.h"
 
 /* Pixel buffers and fences: a screenshot need not be waited for */
 #if !defined(HAVE_PSGL) \
@@ -15,7 +16,6 @@
    && defined(GL_PIXEL_PACK_BUFFER) \
    && defined(GL_SYNC_GPU_COMMANDS_COMPLETE)
 #define GL_CAPTURE_LATER
-#include "hdr_readback.h"
 #ifdef HAVE_OPENGLES
 #include <gfx/scaler/pixconv.h>
 /* GLES need not read a float surface as half floats, but does as floats */
@@ -41,6 +41,10 @@ struct gl_capture
    unsigned dims;
    bool bgrx;
    bool done;
+   /* The scRGB output into this one as RGB48, and not into @buffer. The
+    * frame reads it: after its swap the back buffer is undefined. */
+   uint16_t *hdr;
+   hdr_readback_light_t *light;
 #ifdef GL_CAPTURE_LATER
    /* Into a buffer of its own rather than @buffer, which is not waited for */
    struct gl_screenshot *later;
@@ -205,6 +209,8 @@ static bool gl_screenshot_begin(void *driver, unsigned dims, bool hdr,
    frame.dims   = dims;
    frame.bgrx   = true;
    frame.done   = false;
+   frame.hdr    = NULL;
+   frame.light  = NULL;
    frame.later  = shot;
    bind(driver, true);
    *capture     = &frame;
@@ -285,6 +291,31 @@ static INLINE void gl_capture_pixels(struct gl_capture *shot,
       free(rgba);
    }
 #endif
+   shot->done = true;
+}
+
+/* The caller has bound the default framebuffer for reading */
+static INLINE void gl_capture_hdr(struct gl_capture *shot,
+      const gfx_ctx_driver_t *ctx, int major,
+      unsigned pos, unsigned dims, unsigned surface)
+{
+   unsigned w = VIDEO_SCALE_W(dims) < VIDEO_SCALE_W(surface)
+      ? VIDEO_SCALE_W(dims) : VIDEO_SCALE_W(surface);
+   unsigned h = VIDEO_SCALE_H(dims) < VIDEO_SCALE_H(surface)
+      ? VIDEO_SCALE_H(dims) : VIDEO_SCALE_H(surface);
+   int x      = VIDEO_POS_X(pos);
+   int y      = VIDEO_POS_Y(pos);
+
+   if (shot->done || dims != shot->dims || !w || !h)
+      return;
+   glPixelStorei(GL_PACK_ALIGNMENT, 4);
+#ifndef HAVE_OPENGLES
+   glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+   glReadBuffer(GL_BACK);
+#endif
+   gl_hdr_readback(ctx, major, shot->hdr, x > 0 ? x : 0, y > 0 ? y : 0,
+         w, h, shot->light);
+   shot->dims = VIDEO_SCALE_PACK(w, h);
    shot->done = true;
 }
 
