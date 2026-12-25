@@ -229,6 +229,8 @@ struct rnfs_ctx
    struct rnfs_file *stateful;      /* v4 files holding open state */
    uint8_t  reclaiming;
    uint8_t  redialing;
+   uint8_t  timed_out;          /* the last dial or call had no answer */
+   uint8_t  one_try;            /* a walk is not walked again after that */
    /* why the last READ or WRITE failed, for its one retry */
    uint8_t  lost_session;
    uint8_t  stale_state;
@@ -377,8 +379,11 @@ static void rnfs_err_connect(struct rnfs_ctx *c, uint16_t port, int err,
 #endif
 #endif
    if (!why && waited >= (retro_time_t)c->timeout * 900000)
+   {
+      c->timed_out = 1;
       snprintf(c->error, sizeof(c->error), "connect to %.64s:%u timed out after %us",
             c->server, (unsigned)port, c->timeout);
+   }
    else if (!why)
       snprintf(c->error, sizeof(c->error), "connect to %.64s:%u failed (error %d)",
             c->server, (unsigned)port, err);
@@ -392,8 +397,11 @@ static void rnfs_err_connect(struct rnfs_ctx *c, uint16_t port, int err,
 static void rnfs_err_recv(struct rnfs_ctx *c, retro_time_t start)
 {
    if (cpu_features_get_time_usec() - start >= (retro_time_t)c->timeout * 900000)
+   {
+      c->timed_out = 1;
       snprintf(c->error, sizeof(c->error), "no reply from %.64s in %us",
             c->server, c->timeout);
+   }
    else
       snprintf(c->error, sizeof(c->error), "%.64s closed the connection",
             c->server);
@@ -553,6 +561,7 @@ static int rnfs_tcp_connect(struct rnfs_ctx *c, uint16_t port)
    struct addrinfo *addr = NULL;
    retro_time_t start;
    int fd = socket_init((void**)&addr, port, c->server, SOCKET_TYPE_STREAM, AF_UNSPEC);
+   c->timed_out = 0;
    if (fd < 0 || !addr)
    {
       if (addr)
@@ -585,11 +594,13 @@ static int rnfs_rpc_send(struct rnfs_ctx *c, int fd, uint32_t prog, uint32_t ver
    uint32_t   xid = ++c->xid;
    uint32_t   len;
    int        to = (int)c->timeout * 1000;
+   retro_time_t start = cpu_features_get_time_usec();
    static const char machine[] = "retroarch";
 
    /* the reply to this request is the only status that may stand */
-   c->status = RNFS_STATUS_NONE;
-   *xid_out  = xid;
+   c->status    = RNFS_STATUS_NONE;
+   c->timed_out = 0;
+   *xid_out     = xid;
    x.p = msg + 4; x.end = msg + c->buf_size; x.fail = 0;
    xdr_u32(&x, xid);
    xdr_u32(&x, 0);                            /* CALL */
@@ -622,6 +633,8 @@ static int rnfs_rpc_send(struct rnfs_ctx *c, int fd, uint32_t prog, uint32_t ver
    msg[2] = (uint8_t)(len >> 8); msg[3] = (uint8_t)len;
    if (!socket_send_all_blocking_with_timeout(fd, msg, 4 + len, to, true))
    {
+      c->timed_out = cpu_features_get_time_usec() - start
+            >= (retro_time_t)c->timeout * 900000;
       rnfs_err(c, "send failed or timed out");
       return -1;
    }
@@ -1725,7 +1738,7 @@ static int nfs4_walk(struct rnfs_ctx *c, const char *path, struct rnfs_fh *fh,
    c->status = RNFS_STATUS_NONE;
    if (nfs4_walk_once(c, path, fh, st, parent, last, last_len) == 0)
       return 0;
-   if (c->fd >= 0 || c->redialing)
+   if (c->fd >= 0 || c->redialing || (c->one_try && c->timed_out))
       return -1;
    return nfs4_walk_once(c, path, fh, st, parent, last, last_len);
 }
@@ -1999,6 +2012,7 @@ void rnfs_free(struct rnfs_ctx *c)
 }
 
 void rnfs_set_timeout(struct rnfs_ctx *c, unsigned seconds) { c->timeout = seconds ? seconds : 10; }
+int  rnfs_timed_out(const struct rnfs_ctx *c) { return c->timed_out; }
 void rnfs_set_identity(struct rnfs_ctx *c, uint32_t uid, uint32_t gid) { c->uid = uid; c->gid = gid; }
 void rnfs_set_version(struct rnfs_ctx *c, unsigned version)
 {
@@ -2387,7 +2401,7 @@ static int rnfs_walk(struct rnfs_ctx *c, const char *path, struct rnfs_fh *fh,
    c->status = RNFS_STATUS_NONE;
    if (rnfs_walk_once(c, path, fh, st, parent, last, last_len) == 0)
       return 0;
-   if (c->fd >= 0 || c->redialing)
+   if (c->fd >= 0 || c->redialing || (c->one_try && c->timed_out))
       return -1;
    return rnfs_walk_once(c, path, fh, st, parent, last, last_len);
 }
@@ -3376,15 +3390,20 @@ static int rnfs_dirop(struct rnfs_ctx *c, uint32_t proc, const char *path, int m
 
 int rnfs_unlink(struct rnfs_ctx *c, const char *path)
 {
+   int ret;
    rnfs_dcache_flush(c);
-   return c->version == 4 ? nfs4_dirop(c, 0, path) : rnfs_dirop(c, NFS_REMOVE, path, 0);
+   c->one_try = 1;
+   ret        = c->version == 4 ? nfs4_dirop(c, 0, path)
+                                : rnfs_dirop(c, NFS_REMOVE, path, 0);
+   c->one_try = 0;
+   return ret;
 }
 int rnfs_mkdir(struct rnfs_ctx *c, const char *path)
 {
    return c->version == 4 ? nfs4_dirop(c, 1, path) : rnfs_dirop(c, NFS_MKDIR, path, 1);
 }
 
-int rnfs_rename(struct rnfs_ctx *c, const char *from, const char *to)
+static int rnfs_rename_once(struct rnfs_ctx *c, const char *from, const char *to)
 {
    struct rnfs_fh fdir, tdir;
    char flast[256], tlast[256];
@@ -3407,6 +3426,15 @@ int rnfs_rename(struct rnfs_ctx *c, const char *from, const char *to)
       return -1;
    }
    return 0;
+}
+
+int rnfs_rename(struct rnfs_ctx *c, const char *from, const char *to)
+{
+   int ret;
+   c->one_try = 1;
+   ret        = rnfs_rename_once(c, from, to);
+   c->one_try = 0;
+   return ret;
 }
 
 /* ---- directories -------------------------------------------------- */

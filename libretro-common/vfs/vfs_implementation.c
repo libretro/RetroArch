@@ -2283,7 +2283,7 @@ int retro_vfs_file_close_cached_impl(libretro_vfs_implementation_file *stream,
 #ifdef HAVE_NFSCLIENT
    if (stream->scheme == VFS_SCHEME_NFS)
    {
-      retro_vfs_file_close_nfs(stream);
+      result = retro_vfs_file_close_nfs(stream);
       goto netend;
    }
 #endif
@@ -4459,6 +4459,10 @@ int retro_vfs_file_remove_impl(const char *path)
    if (path_is_smb(path))
       return retro_vfs_file_remove_smb(path);
 #endif
+#ifdef HAVE_NFSCLIENT
+   if (path_is_nfs(path))
+      return retro_vfs_file_remove_nfs(path);
+#endif
    if (path && *path)
    {
       int ret          = -1;
@@ -4893,6 +4897,10 @@ int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
 #ifdef HAVE_SMBCLIENT
    if (path_is_smb(old_path) || path_is_smb(new_path))
       return retro_vfs_file_rename_smb(old_path, new_path);
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (path_is_nfs(old_path) || path_is_nfs(new_path))
+      return retro_vfs_file_rename_nfs(old_path, new_path);
 #endif
    return vfs_rename_local(old_path, new_path);
 }

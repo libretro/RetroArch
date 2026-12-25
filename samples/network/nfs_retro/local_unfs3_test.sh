@@ -61,6 +61,14 @@ else
    echo "FAIL: $(cat $D/out)"; exit 1
 fi
 rm -rf $D/export/*
+# a save replaced on the export, whole through every cut of the
+# connection; its relay listens on the port after the server's
+if make -s replace_test && $RUN ./replace_test$EXE 127.0.0.1 $D/export 20049 20048 > $D/out 2>&1; then
+   echo "ok:   a save replaced on the export, and across cut connections"
+else
+   echo "FAIL: $(cat $D/out)"; exit 1
+fi
+rm -rf $D/export/*
 if $RUN ./nfs_test$EXE 127.0.0.1 /nonexistent/export 20049 20048 > $D/out 2>&1; then
    echo "FAIL: unknown export was accepted"; exit 1
 else

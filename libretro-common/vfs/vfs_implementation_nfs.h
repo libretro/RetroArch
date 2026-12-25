@@ -85,6 +85,10 @@ int64_t retro_vfs_file_seek_nfs(libretro_vfs_implementation_file *stream,
       int64_t offset, int whence);
 int64_t retro_vfs_file_tell_nfs(libretro_vfs_implementation_file *stream);
 int retro_vfs_file_close_nfs(libretro_vfs_implementation_file *stream);
+int retro_vfs_file_remove_nfs(const char *path);
+/* Replaces @new_path. -1, with nothing changed, unless both URLs name
+ * the same server and export. */
+int retro_vfs_file_rename_nfs(const char *old_path, const char *new_path);
 
 /* Directory operations */
 nfs_dir_handle *retro_vfs_opendir_nfs(const char *path, bool include_hidden);
