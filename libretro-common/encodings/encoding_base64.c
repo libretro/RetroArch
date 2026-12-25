@@ -139,20 +139,21 @@ static size_t base64_encode_blocks(const unsigned char *src, char *dst,
 }
 
 #if defined(__AVX2__)
-#define B64_HAS_AVX2(n) 1
+#define B64_HAS_AVX2() 1
 #define B64_AVX2_INLINE
 #define B64_AVX2
 #elif !defined(_MSC_VER) || defined(__clang__)
-#define B64_HAS_AVX2(n) __builtin_cpu_supports("avx2")
+#define B64_HAS_AVX2() __builtin_cpu_supports("avx2")
 #define B64_AVX2_INLINE __attribute__((target("avx2")))
 #define B64_AVX2 B64_AVX2_INLINE
 #elif _MSC_VER >= 1920
 #include <intrin.h>
-/* Amortize the extra CPUID calls over larger inputs. */
-#define B64_HAS_AVX2(n) ((n) >= 8192 && base64_has_avx2())
+/* Short AVX2 blocks can leave a longer scalar tail than SSSE3. */
+#define B64_HAS_AVX2() base64_has_avx2()
+#define B64_USE_AVX2(n) ((n) >= 512 && B64_HAS_AVX2())
 #define B64_AVX2_INLINE __forceinline
 #define B64_AVX2 __declspec(noinline)
-static int base64_has_avx2(void)
+static int base64_probe_avx2(void)
 {
    int regs[4];
    __cpuid(regs, 1);
@@ -164,9 +165,26 @@ static int base64_has_avx2(void)
    __cpuidex(regs, 7, 0);
    return regs[1] & 32;
 }
+
+/* Cache both outcomes so repeated calls avoid serializing CPUID and
+ * XGETBV, including on systems limited to SSSE3. */
+static int base64_has_avx2(void)
+{
+   static volatile long supported;
+   long result = supported;
+   if (!result)
+   {
+      result = base64_probe_avx2() ? 1 : -1;
+      _InterlockedExchange(&supported, result);
+   }
+   return result > 0;
+}
 #endif
 
 #ifdef B64_HAS_AVX2
+#ifndef B64_USE_AVX2
+#define B64_USE_AVX2(n) B64_HAS_AVX2()
+#endif
 /* Two overlapping loads place twelve input bytes in each lane.
  * The last four bytes of the second load are ignored. */
 B64_AVX2_INLINE
@@ -246,7 +264,7 @@ size_t base64_into(char *res, size_t capacity, const void *binaryData, size_t le
    if (len >= 256 && B64_HAS_SSSE3())
    {
 #ifdef B64_HAS_AVX2
-      if (B64_HAS_AVX2(len))
+      if (B64_USE_AVX2(len))
          byteNo = base64_encode_avx2_blocks(bin, res, len, 0);
       else
 #endif
@@ -310,10 +328,11 @@ size_t base64_inplace(unsigned char *buffer, size_t len, size_t capacity)
       buffer[out + 3] = '=';
    }
 #ifdef B64_HAS_SSSE3
-   if (len >= 256 && B64_HAS_SSSE3())
+   /* The 256 and 257 byte cases leave 255 bytes after padding. */
+   if (len >= 255 && B64_HAS_SSSE3())
    {
 #ifdef B64_HAS_AVX2
-      if (B64_HAS_AVX2(len))
+      if (B64_HAS_AVX2())
          len = base64_encode_avx2_blocks(buffer, (char*)buffer, len, 1);
       else
 #endif
@@ -459,7 +478,7 @@ static unsigned char *base64_decode_padded(const char *ascii, int len,
    if (len >= 256 && B64_HAS_SSSE3())
    {
 #ifdef B64_HAS_AVX2
-      if (B64_HAS_AVX2(len))
+      if (B64_USE_AVX2(len))
          charNo = base64_decode_avx2(safeAsciiPtr, bin, len - pad);
       else
 #endif

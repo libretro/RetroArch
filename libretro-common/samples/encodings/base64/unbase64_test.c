@@ -111,7 +111,7 @@ static void check_inplace_encode(void)
    size_t n;
    for (n = 0; n < sizeof(src); n++)
       src[n] = (unsigned char)(n * 137 + n / 7);
-   /* Exercise both sides of the MSVC runtime dispatch threshold. */
+   /* Exercise short inputs and a full set of SIMD tails around 8 KiB. */
    for (n = 0; n <= sizeof(src); n++)
    {
       int len;
