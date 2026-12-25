@@ -497,7 +497,7 @@ typedef struct pix16_media_view
 
 typedef struct
 {
-   size_t index;
+   unsigned index; /* list size is bounded by INT_MAX */
    int rank;
    unsigned char state; /* 0 tile, 1 merged away, 2 hidden */
    char label[40];
@@ -676,7 +676,7 @@ typedef struct
    int order_sel;             /* highlighted row */
    size_t order_n, order_begin; /* rows and first visible row */
    size_t order_cap;
-   size_t *order_row;          /* display row -> stable slot */
+   unsigned *order_row;        /* display row -> stable slot, after order_slots */
    pix16_order_slot_t *order_slots;
    bool picker_pce;           /* ...and it is the PC Engine one */
    bool from_gear;            /* options were opened with the gear */
@@ -6654,18 +6654,21 @@ static void pix16_order_fill(pix16_t *pix, bool refresh)
       return;
    if (list->size > pix->order_cap)
    {
-      size_t *rows;
       pix16_order_slot_t *slots;
-      if (list->size > INT_MAX || list->size > SIZE_MAX / sizeof(*slots))
+      unsigned *rows;
+      size_t stride = sizeof(*slots) + sizeof(*rows);
+      if (list->size > INT_MAX || list->size > SIZE_MAX / stride)
          return;
-      rows = (size_t*)realloc(pix->order_row, list->size * sizeof(*rows));
-      if (!rows)
-         return;
-      pix->order_row = rows;
-      slots = (pix16_order_slot_t*)realloc(pix->order_slots, list->size * sizeof(*slots));
+      slots = (pix16_order_slot_t*)realloc(pix->order_slots, list->size * stride);
       if (!slots)
          return;
+      rows = (unsigned*)(slots + list->size);
+      /* Non-playlist entries can grow the list without changing the
+       * arrangement. Move pending edits before filling the new slots. */
+      if (refresh && previous)
+         memmove(rows, slots + pix->order_cap, previous * sizeof(*rows));
       pix->order_slots = slots;
+      pix->order_row = rows;
       pix->order_cap = list->size;
    }
    for (i = 0; i < list->size; i++)
@@ -6679,7 +6682,7 @@ static void pix16_order_fill(pix16_t *pix, bool refresh)
       host = pix16_group_host_of(list->list[i].path);
       if (pix->order_n >= previous || pix->order_slots[pix->order_n].index != i)
          refresh = false;
-      pix->order_slots[pix->order_n].index = i;
+      pix->order_slots[pix->order_n].index = (unsigned)i;
       pix->order_slots[pix->order_n].state =
            (host && string_is_equal_noncase(host, "HIDDEN")) ? 2
          : (host && !string_is_equal_noncase(host, "HOME")
@@ -6695,7 +6698,7 @@ static void pix16_order_fill(pix16_t *pix, bool refresh)
    if (refresh && previous == pix->order_n)
       return;
    for (i = 0; i < pix->order_n; i++)
-      pix->order_row[i] = i;
+      pix->order_row[i] = (unsigned)i;
 
    /* The list comes in the menu's own order; show the arrangement the
     * user set instead, so the window does not fall back to alphabetical
@@ -6716,7 +6719,7 @@ static void pix16_order_fill(pix16_t *pix, bool refresh)
          {
             memmove(pix->order_row + pos + 1, pix->order_row + pos,
                   (i - pos) * sizeof(*pix->order_row));
-            pix->order_row[pos] = i;
+            pix->order_row[pos] = (unsigned)i;
          }
       }
    }
@@ -6725,7 +6728,7 @@ static void pix16_order_fill(pix16_t *pix, bool refresh)
 static void pix16_order_move(pix16_t *pix, int delta)
 {
    int row = pix->order_sel;
-   size_t slot = pix->order_row[row];
+   unsigned slot = pix->order_row[row];
    pix->order_row[row] = pix->order_row[row + delta];
    pix->order_row[row + delta] = slot;
    pix->order_sel += delta;
@@ -14138,7 +14141,7 @@ static void pix16_free(void *data)
    font_driver_free(pix->media_font);
    pix->media_font = NULL;
    pix16_art_free_all(pix);
-   free(pix->order_row);
+   pix->order_row = NULL;
    free(pix->order_slots);
    free(pix16_order);
    free(pix16_order_work);
