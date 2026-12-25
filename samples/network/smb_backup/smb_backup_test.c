@@ -9,8 +9,8 @@
  *   write that failed part way - a dropped connection, a full share -
  *   left the server holding a truncated save, in either mode.
  *
- * Uploads now write to <path>.rauploading and rename it into place once
- * complete; the file being replaced is first renamed to the backup name
+ * Uploads now write to a file of their own beside it (cloud_sync_share.h)
+ * and rename it into place once complete; the file being replaced is first renamed to the backup name
  * (non-destructive) or removed (destructive), and put back if the final
  * rename fails.  The test runs smb.c against an in-memory libsmb2 and
  * checks what the share holds afterwards:
@@ -36,6 +36,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 #include <boolean.h>
 #include <streams/file_stream.h>
@@ -52,6 +53,11 @@ void RARCH_ERR(const char *fmt, ...)
 { va_list ap; va_start(ap, fmt); printf("ERR: "); vprintf(fmt, ap); va_end(ap); }
 void RARCH_DBG(const char *fmt, ...)
 { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); }
+
+/* Without HAVE_CRYPTO a name is made of the clocks */
+static retro_time_t clock_usec = 1000;
+retro_time_t cpu_features_get_time_usec(void) { return clock_usec++; }
+retro_perf_tick_t cpu_features_get_perf_counter(void) { return 7; }
 
 settings_t *config_get_ptr(void)
 {
@@ -88,6 +94,19 @@ static void on_done(void *user_data, const char *path, bool success,
 }
 
 static char tmp[64];
+static char note_dir[96];
+static char note[128];
+
+static bool note_is(const char *text)
+{
+   char  s[256];
+   FILE *f = fopen(note, "rb");
+   size_t n = f ? fread(s, 1, sizeof(s) - 1, f) : 0;
+   if (f)
+      fclose(f);
+   s[n] = '\0';
+   return f && !strcmp(s, text);
+}
 
 static cloud_sync_version_t *upload_version;
 static void upload(const char *path, const char *text, bool destructive,
@@ -154,6 +173,7 @@ static void fresh_share(const char *subdir)
 {
    fake_smb_reset();
    smb_st.ctx = fake_smb_ctx();
+   cloud_sync_tmp_init(&smb_tmp);
    strlcpy(smb_st.subdir, subdir, sizeof(smb_st.subdir));
 }
 
@@ -625,7 +645,7 @@ static void test_versions(void)
                "%s, case %u: replaced, with a version of its own", what, then);
       else
          CHECK(!fake_smb_find("saves/a.srm"), "%s, case %u, keep %u, sent %u: removed", what, then, keep, sent);
-      CHECK(!fake_smb_find("saves/a.srm.rauploading"), "%s, case %u: nothing left of the upload", what, then);
+      CHECK(no_temp_files(), "%s, case %u: nothing left of the upload", what, then);
    }
 
    /* A file that is not to be there yet */
@@ -666,9 +686,161 @@ static void test_versions(void)
    fake_smb.close_drops = true;
    upload("saves/a.srm", "new", true, &d);
    CHECK(!d.success && !v.refused && fake_smb_is("saves/a.srm", "two")
-         && !fake_smb_find("saves/a.srm.rauploading"), "a short one is not put in place");
+         && no_temp_files(), "a short one is not put in place");
    fake_smb.close_drops = false;
    upload_version = NULL;
+}
+
+/* A sync from its beginning, on a share that is new or as it was */
+static void start(bool fresh)
+{
+   settings_t *settings = config_get_ptr();
+   done_t      d;
+   if (fresh)
+      fake_smb_reset();
+   strlcpy(settings->arrays.smb_client_server_address, "server",
+         sizeof(settings->arrays.smb_client_server_address));
+   strlcpy(settings->arrays.smb_client_share, "share",
+         sizeof(settings->arrays.smb_client_share));
+   smb_sync_capture();
+   memset(&d, 0, sizeof(d));
+   smb_sync_begin(on_done, &d);
+   CHECK(d.calls == 1 && d.success, "begin");
+}
+
+static void stop(void)
+{
+   done_t d;
+   memset(&d, 0, sizeof(d));
+   smb_sync_end(on_done, &d);
+   CHECK(d.calls == 1 && d.success, "end");
+}
+
+/* An upload goes to a file of the sync's own, and one cut off is cleared
+ * away by the next sync */
+static void test_own_upload_file(void)
+{
+   cloud_sync_tmp_t t, u;
+   char             s[64];
+   char             was[256];
+   done_t           d;
+   unsigned         i;
+
+   /* No two syncs have one name */
+   cloud_sync_tmp_init(&t);
+   CHECK(strlen(t.name) == 16 + 12 && !strcmp(t.name + 16, ".rauploading"), "named \"%s\"", t.name);
+   for (i = 0; i < 100; i++, t = u)
+   {
+      cloud_sync_tmp_init(&u);
+      CHECK(strcmp(t.name, u.name), "sync %u has another's name", i);
+   }
+   CHECK(cloud_sync_tmp_path(&t, s, 6 + 28 + 1, "a/b/c/long name.srm") && !strncmp(s, "a/b/c/", 6)
+         && !strcmp(s + 6, t.name), "beside the file, got \"%s\"", s);
+   CHECK(!cloud_sync_tmp_path(&t, s, 6 + 28, "a/b/c/x"), "one that does not fit is not cut short");
+   CHECK(!cloud_sync_tmp_path(&t, s, 5, "a/b/c/x"), "nor its directory");
+   CHECK(cloud_sync_tmp_path(&t, s, sizeof(s), "x.cfg") && !strcmp(s, t.name), "at the top");
+
+   /* Another device's, under way or not, is not this one's */
+   start(true);
+   fake_smb_add_dir("cloud_sync/saves");
+   fake_smb_put("cloud_sync/saves/a.srm.rauploading", "older");
+   fake_smb_put("cloud_sync/saves/0123456789abcdef.rauploading", "other");
+   upload("saves/a.srm", "one", true, &d);
+   CHECK(d.success && fake_smb_is("cloud_sync/saves/a.srm", "one")
+         && fake_smb_is("cloud_sync/saves/a.srm.rauploading", "older")
+         && fake_smb_is("cloud_sync/saves/0123456789abcdef.rauploading", "other"), "another device's is left alone");
+   CHECK(path_is_valid(note), "it is noted while the sync lasts");
+   stop();
+   CHECK(!path_is_valid(note), "and not after");
+   start(true);
+   stop();
+   CHECK(!path_is_valid(note), "with nothing sent there is no note");
+
+   /* Cut off: it cannot be written to its end, nor removed */
+   for (i = 0; i < 4; i++)
+   {
+      start(true);
+      fake_smb_add_dir("cloud_sync/saves");
+      /* the note follows from one directory to another */
+      upload("states/a.state", "one", true, &d);
+      fake_smb.fail_write_after = (long)fake_smb.written + 4;
+      fake_smb.fail_unlink_tmp  = true;
+      upload("saves/a.srm", "one two", true, &d);
+      CHECK(!d.success, "cut off");
+      strlcpy(was, smb_tmp.path, sizeof(was));
+      CHECK(fake_smb_find(was) && !strncmp(was, "cloud_sync/saves/", 17), "it is there, \"%s\"", was);
+      CHECK(note_is(was), "and noted");
+      switch (i)
+      {
+         case 0: /* The same sync, and the same directory: written over */
+            fake_smb.fail_write_after = -1;
+            fake_smb.fail_unlink_tmp  = false;
+            upload("saves/b.srm", "two", true, &d);
+            CHECK(d.success && fake_smb_is("cloud_sync/saves/b.srm", "two") && !fake_smb_find(was), "used again");
+            break;
+         case 1: /* another directory */
+            fake_smb.fail_write_after = -1;
+            fake_smb.fail_unlink_tmp  = false;
+            upload("states/b.state", "two", true, &d);
+            CHECK(d.success && !fake_smb_find(was), "removed before the note is written over");
+            break;
+         case 2: /* the next sync */
+            stop();
+            CHECK(note_is(was), "the note stays");
+            fake_smb.fail_write_after = -1;
+            fake_smb.fail_unlink_tmp  = false;
+            start(false);
+            CHECK(!fake_smb_find(was) && !path_is_valid(note), "removed by the next sync");
+            break;
+         case 3: /* the next sync cannot either */
+            stop();
+            start(false);
+            CHECK(fake_smb_find(was) && note_is(was), "still there, and noted");
+            fake_smb.fail_write_after = -1;
+            fake_smb.fail_unlink_tmp  = false;
+            stop();
+            start(false);
+            CHECK(!fake_smb_find(was) && !path_is_valid(note), "removed by the one after it");
+            break;
+      }
+      stop();
+      CHECK(!path_is_valid(note), "case %u: no note is left", i);
+   }
+
+   /* A note of something else removes nothing */
+   for (i = 0; i < 3; i++)
+   {
+      static const char *says[] = { "cloud_sync/saves/a.srm", ".rauploading", "" };
+      FILE *f = fopen(note, "wb");
+      fputs(says[i], f);
+      fclose(f);
+      fake_smb_reset();
+      fake_smb_add_dir("cloud_sync/saves");
+      fake_smb_put(".rauploading", "one");
+      fake_smb_put("cloud_sync/saves/a.srm", "one");
+      start(false);
+      CHECK(fake_smb_is(".rauploading", "one")
+            && fake_smb_is("cloud_sync/saves/a.srm", "one"), "a note of \"%s\" removes nothing", says[i]);
+      stop();
+      remove(note);
+   }
+
+   /* Nowhere to write the note */
+   start(true);
+   strlcpy(smb_set.note, "/nonexistent/dir/note", sizeof(smb_set.note));
+   smb_tmp.path[0] = '\0';
+   {
+      char keep_dir[256];
+      settings_t *settings = config_get_ptr();
+      strlcpy(keep_dir, settings->paths.directory_core_assets, sizeof(keep_dir));
+      strlcpy(settings->paths.directory_core_assets, "/nonexistent/dir",
+            sizeof(settings->paths.directory_core_assets));
+      upload("saves/a.srm", "one", true, &d);
+      CHECK(d.success && fake_smb_is("cloud_sync/saves/a.srm", "one"), "the upload goes ahead without one");
+      stop();
+      strlcpy(settings->paths.directory_core_assets, keep_dir,
+            sizeof(settings->paths.directory_core_assets));
+   }
 }
 
 /* An upload is hashed as it goes */
@@ -727,6 +899,11 @@ static void test_download_hashed(void)
 int main(void)
 {
    snprintf(tmp, sizeof(tmp), "/tmp/smb_backup_%ld", (long)getpid());
+   snprintf(note_dir, sizeof(note_dir), "%s_note", tmp);
+   snprintf(note, sizeof(note), "%s/cloud_sync_smb.upload", note_dir);
+   mkdir(note_dir, 0700);
+   strlcpy(config_get_ptr()->paths.directory_core_assets, note_dir,
+         sizeof(config_get_ptr()->paths.directory_core_assets));
 
    test_keeps_old_copy();
    test_no_backup_cases();
@@ -744,9 +921,12 @@ int main(void)
    test_download_hashed();
    test_upload_hashed();
    test_versions();
+   test_own_upload_file();
 
    fake_smb_reset();
    remove(tmp);
+   remove(note);
+   rmdir(note_dir);
 
    if (failures)
    {

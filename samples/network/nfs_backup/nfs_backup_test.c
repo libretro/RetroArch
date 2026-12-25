@@ -11,7 +11,7 @@
  * - only the server answering NOENT reads as "not there": an
  *   unanswered open, stat or unlink fails instead of reporting a
  *   missing file or a completed delete;
- * - an upload goes through <path>.rauploading and one RENAME over the
+ * - an upload goes through a file of its own and one RENAME over the
  *   old file - never an unlink first; with destructive sync off the
  *   old file is kept as <path>-<yymmdd-hhmmss>, a second backup in the
  *   same second gets its own name, and a stat, backup or final rename
@@ -48,6 +48,11 @@ void RARCH_DBG(const char *fmt, ...)
 { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); }
 
 bool network_init(void) { return true; }
+
+/* Without HAVE_CRYPTO a name is made of the clocks */
+static retro_time_t clock_usec = 1000;
+retro_time_t cpu_features_get_time_usec(void) { return clock_usec++; }
+retro_perf_tick_t cpu_features_get_perf_counter(void) { return 7; }
 
 settings_t *config_get_ptr(void)
 {
@@ -89,6 +94,18 @@ static char dir[64];
 static char upload_src[96];
 static char local_save[96];
 static char local_tmp[128];
+static char note[128];
+
+static bool note_is(const char *text)
+{
+   char  s[256];
+   FILE *f = fopen(note, "rb");
+   size_t n = f ? fread(s, 1, sizeof(s) - 1, f) : 0;
+   if (f)
+      fclose(f);
+   s[n] = '\0';
+   return f && !strcmp(s, text);
+}
 
 static void write_local(const char *path, const char *text, size_t len)
 {
@@ -133,10 +150,19 @@ static bool remote_is(const char *path, const char *text)
       && (!n->size || !memcmp(n->data, text, n->size));
 }
 
+/* A sync on the export as it is */
+static void start(void)
+{
+   done_t d;
+   nfs_sync_capture();
+   memset(&d, 0, sizeof(d));
+   nfs_sync_begin(on_done, &d);
+   CHECK(d.calls == 1 && d.success, "begin");
+}
+
 static void begin_subdirs(const char *subdir, const char *sync_subdir)
 {
    settings_t *settings = config_get_ptr();
-   done_t      d;
    fake_nfs_reset();
    memset(settings, 0, sizeof(*settings));
    strlcpy(settings->arrays.nfs_server, "server", sizeof(settings->arrays.nfs_server));
@@ -144,10 +170,9 @@ static void begin_subdirs(const char *subdir, const char *sync_subdir)
    strlcpy(settings->arrays.nfs_subdir, subdir, sizeof(settings->arrays.nfs_subdir));
    strlcpy(settings->arrays.cloud_sync_nfs_subdir, sync_subdir,
          sizeof(settings->arrays.cloud_sync_nfs_subdir));
-   nfs_sync_capture();
-   memset(&d, 0, sizeof(d));
-   nfs_sync_begin(on_done, &d);
-   CHECK(d.calls == 1 && d.success, "begin");
+   strlcpy(settings->paths.directory_core_assets, dir,
+         sizeof(settings->paths.directory_core_assets));
+   start();
 }
 
 static void begin(const char *subdir)
@@ -155,12 +180,17 @@ static void begin(const char *subdir)
    begin_subdirs(subdir, "");
 }
 
-static void end(void)
+static void finish(void)
 {
    done_t d;
    memset(&d, 0, sizeof(d));
    nfs_sync_end(on_done, &d);
    CHECK(d.calls == 1 && d.success, "end");
+}
+
+static void end(void)
+{
+   finish();
    fake_nfs_reset();
 }
 
@@ -480,6 +510,7 @@ static void test_paths(void)
     * nothing written under a truncated name */
    key = (char*)malloc(PATH_MAX_LENGTH);
    memset(key, 'k', PATH_MAX_LENGTH - 20);
+   key[PATH_MAX_LENGTH - 26] = '/';
    key[PATH_MAX_LENGTH - 20] = '\0';
    before = fake_nfs_count();
    upload(key, "z", false, &d);
@@ -659,7 +690,7 @@ static void test_versions(void)
                "%s, case %u: replaced, with a version of its own", what, then);
       else
          CHECK(!fake_nfs_find("cloud_sync/saves/a.srm"), "%s, case %u, keep %u, sent %u: removed", what, then, keep, sent);
-      CHECK(!fake_nfs_find("cloud_sync/saves/a.srm.rauploading"), "%s, case %u: nothing left of the upload", what, then);
+      CHECK(no_temp_files(), "%s, case %u: nothing left of the upload", what, then);
       end();
    }
 
@@ -712,10 +743,151 @@ static void test_versions(void)
    fake_nfs.close_drops = 1;
    upload("saves/a.srm", "new", true, &d);
    CHECK(!d.success && !v.refused && fake_nfs_is("cloud_sync/saves/a.srm", "two")
-         && !fake_nfs_find("cloud_sync/saves/a.srm.rauploading"), "a short one is not put in place");
+         && no_temp_files(), "a short one is not put in place");
    fake_nfs.close_drops = 0;
    upload_version = NULL;
    end();
+}
+
+/* Where an upload to saves/ goes first */
+static const char *own_file(void)
+{
+   static char s[128];
+   snprintf(s, sizeof(s), "cloud_sync/saves/%s", nfs_st.s->upload.name);
+   return s;
+}
+
+/* An upload goes to a file of the sync's own, and one cut off is cleared
+ * away by the next sync */
+static void test_own_upload_file(void)
+{
+   cloud_sync_tmp_t t, u;
+   char             s[64];
+   char             was[256];
+   done_t           d;
+   unsigned         i;
+
+   /* No two syncs have one name */
+   cloud_sync_tmp_init(&t);
+   CHECK(strlen(t.name) == 16 + 12 && !strcmp(t.name + 16, ".rauploading"), "named \"%s\"", t.name);
+   for (i = 0; i < 100; i++, t = u)
+   {
+      cloud_sync_tmp_init(&u);
+      CHECK(strcmp(t.name, u.name), "sync %u has another's name", i);
+   }
+   CHECK(cloud_sync_tmp_path(&t, s, 6 + 28 + 1, "a/b/c/long name.srm") && !strncmp(s, "a/b/c/", 6)
+         && !strcmp(s + 6, t.name), "beside the file, got \"%s\"", s);
+   CHECK(!cloud_sync_tmp_path(&t, s, 6 + 28, "a/b/c/x"), "one that does not fit is not cut short");
+   CHECK(!cloud_sync_tmp_path(&t, s, 5, "a/b/c/x"), "nor its directory");
+   CHECK(cloud_sync_tmp_path(&t, s, sizeof(s), "x.cfg") && !strcmp(s, t.name), "at the top");
+
+   /* Another device's, under way or not, is not this one's */
+   begin("");
+   if (!fake_nfs_find("cloud_sync"))
+         fake_nfs_mkdir_node("cloud_sync");
+      fake_nfs_mkdir_node("cloud_sync/saves");
+   fake_nfs_put("cloud_sync/saves/a.srm.rauploading", "older");
+   fake_nfs_put("cloud_sync/saves/0123456789abcdef.rauploading", "other");
+   upload("saves/a.srm", "one", true, &d);
+   CHECK(d.success && fake_nfs_is("cloud_sync/saves/a.srm", "one")
+         && fake_nfs_is("cloud_sync/saves/a.srm.rauploading", "older")
+         && fake_nfs_is("cloud_sync/saves/0123456789abcdef.rauploading", "other"), "another device's is left alone");
+   CHECK(path_is_valid(note), "it is noted while the sync lasts");
+   end();
+   CHECK(!path_is_valid(note), "and not after");
+   begin("");
+   end();
+   CHECK(!path_is_valid(note), "with nothing sent there is no note");
+
+   /* Cut off: it cannot be written to its end, nor removed */
+   for (i = 0; i < 4; i++)
+   {
+      begin("");
+      if (!fake_nfs_find("cloud_sync"))
+         fake_nfs_mkdir_node("cloud_sync");
+      fake_nfs_mkdir_node("cloud_sync/saves");
+      /* the note follows from one directory to another */
+      upload("states/a.state", "one", true, &d);
+      fake_nfs.close_drops = 1;
+      fake_nfs_fail_path(FAKE_OP_UNLINK, own_file(), RNFS_STATUS_NONE);
+      upload("saves/a.srm", "one two", true, &d);
+      CHECK(!d.success, "cut off");
+      strlcpy(was, nfs_st.s->upload.path, sizeof(was));
+      CHECK(fake_nfs_find(was) && !strncmp(was, "cloud_sync/saves/", strlen("cloud_sync/saves/")), "it is there, \"%s\"", was);
+      CHECK(note_is(was), "and noted");
+      switch (i)
+      {
+         case 0: /* The same sync, and the same directory: written over */
+            fake_nfs.close_drops = 0;
+            fake_nfs_reset_fail();
+            upload("saves/b.srm", "two", true, &d);
+            CHECK(d.success && fake_nfs_is("cloud_sync/saves/b.srm", "two") && !fake_nfs_find(was), "used again");
+            break;
+         case 1: /* another directory */
+            fake_nfs.close_drops = 0;
+            fake_nfs_reset_fail();
+            upload("states/b.state", "two", true, &d);
+            CHECK(d.success && !fake_nfs_find(was), "removed before the note is written over");
+            break;
+         case 2: /* the next sync */
+            finish();
+            CHECK(note_is(was), "the note stays");
+            fake_nfs.close_drops = 0;
+            fake_nfs_reset_fail();
+            start();
+            CHECK(!fake_nfs_find(was) && !path_is_valid(note), "removed by the next sync");
+            break;
+         case 3: /* the next sync cannot either */
+            finish();
+            start();
+            CHECK(fake_nfs_find(was) && note_is(was), "still there, and noted");
+            fake_nfs.close_drops = 0;
+            fake_nfs_reset_fail();
+            finish();
+            start();
+            CHECK(!fake_nfs_find(was) && !path_is_valid(note), "removed by the one after it");
+            break;
+      }
+      end();
+      CHECK(!path_is_valid(note), "case %u: no note is left", i);
+   }
+
+   /* A note of something else removes nothing */
+   for (i = 0; i < 3; i++)
+   {
+      static const char *says[] = { "cloud_sync/saves/a.srm", ".rauploading", "" };
+      FILE *f = fopen(note, "wb");
+      fputs(says[i], f);
+      fclose(f);
+      fake_nfs_reset();
+      if (!fake_nfs_find("cloud_sync"))
+         fake_nfs_mkdir_node("cloud_sync");
+      fake_nfs_mkdir_node("cloud_sync/saves");
+      fake_nfs_put(".rauploading", "one");
+      fake_nfs_put("cloud_sync/saves/a.srm", "one");
+      start();
+      CHECK(fake_nfs_is(".rauploading", "one")
+            && fake_nfs_is("cloud_sync/saves/a.srm", "one"), "a note of \"%s\" removes nothing", says[i]);
+      end();
+      remove(note);
+   }
+
+   /* Nowhere to write the note */
+   begin("");
+   strlcpy(nfs_set.note, "/nonexistent/dir/note", sizeof(nfs_set.note));
+   nfs_st.s->upload.path[0] = '\0';
+   {
+      char keep_dir[256];
+      settings_t *settings = config_get_ptr();
+      strlcpy(keep_dir, settings->paths.directory_core_assets, sizeof(keep_dir));
+      strlcpy(settings->paths.directory_core_assets, "/nonexistent/dir",
+            sizeof(settings->paths.directory_core_assets));
+      upload("saves/a.srm", "one", true, &d);
+      CHECK(d.success && fake_nfs_is("cloud_sync/saves/a.srm", "one"), "the upload goes ahead without one");
+      end();
+      strlcpy(settings->paths.directory_core_assets, keep_dir,
+            sizeof(settings->paths.directory_core_assets));
+   }
 }
 
 /* An upload is hashed as it goes */
@@ -788,6 +960,7 @@ int main(void)
    snprintf(upload_src, sizeof(upload_src), "%s/upload", dir);
    snprintf(local_save, sizeof(local_save), "%s/save.srm", dir);
    snprintf(local_tmp, sizeof(local_tmp), "%s" NFS_LOCAL_TMP_SUFFIX, local_save);
+   snprintf(note, sizeof(note), "%s/cloud_sync_nfs.upload", dir);
 
    test_download();
    test_upload();
@@ -797,7 +970,9 @@ int main(void)
    test_download_hashed();
    test_upload_hashed();
    test_versions();
+   test_own_upload_file();
 
+   remove(note);
    remove(upload_src);
    remove(local_save);
    remove(local_tmp);

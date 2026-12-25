@@ -22,20 +22,22 @@
 #include <retro_miscellaneous.h>
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
+#include <file/file_path.h>
 #include <time/rtime.h>
 #include <lrc_hash.h>
 
 #include "../cloud_sync_driver.h"
+#include "../cloud_sync_share.h"
 #include "../../configuration.h"
 #include "../../verbosity.h"
 
 #define NFSPFX "[NFS] "
 
 /* Downloads land in <file>.rafetching and are renamed over the local
- * file only once complete; uploads land in <path>.rauploading on the
- * server and are renamed into place the same way. */
+ * file only once complete; uploads land in a file of the sync's own on
+ * the server (cloud_sync_share.h) and are renamed into place the same
+ * way. */
 #define NFS_LOCAL_TMP_SUFFIX  ".rafetching"
-#define NFS_REMOTE_TMP_SUFFIX ".rauploading"
 /* More directories than a sync's could hold is an export that leads in
  * circles */
 #define NFS_LIST_DIRS 8192
@@ -48,10 +50,11 @@ typedef struct
    uint8_t io[64 * 1024];
    char base[PATH_MAX_LENGTH];      /* <subdir>/cloud_sync */
    char remote[PATH_MAX_LENGTH];    /* the file on the server */
-   char tmp[PATH_MAX_LENGTH];       /* <remote>.rauploading */
+   char tmp[PATH_MAX_LENGTH];       /* the upload, beside <remote> */
    char backup[PATH_MAX_LENGTH];    /* <remote>-<yymmdd-hhmmss>[-n] */
    char dir[PATH_MAX_LENGTH];       /* directories made on the way */
    char local_tmp[PATH_MAX_LENGTH]; /* <file>.rafetching */
+   cloud_sync_tmp_t upload;         /* the name of <tmp> */
 } nfs_sync_scratch_t;
 
 typedef struct
@@ -68,6 +71,7 @@ static struct
    char server[256];
    char export_path[PATH_MAX_LENGTH];
    char subdir[PATH_MAX_LENGTH];
+   char note[PATH_MAX_LENGTH];      /* of an upload under way */
    unsigned timeout;
    unsigned port;
    unsigned mount_port;
@@ -93,6 +97,18 @@ static void nfs_sync_capture(void)
    nfs_set.version     = settings->uints.nfs_version;
    nfs_set.readahead   = settings->uints.nfs_readahead;
    nfs_set.destructive = settings->bools.cloud_sync_destructive;
+   fill_pathname_join_special(nfs_set.note,
+         settings->paths.directory_core_assets, "cloud_sync_nfs.upload",
+         sizeof(nfs_set.note));
+}
+
+/* Removes an upload's temporary file */
+static void nfs_drop_tmp(struct rnfs_ctx *ctx, nfs_sync_scratch_t *s,
+      const char *path)
+{
+   if (     rnfs_unlink(ctx, path) == 0
+         || rnfs_get_status(ctx) == RNFS_STATUS_NOENT)
+      s->upload.left = false;
 }
 
 /* @a/@b into @s; false when it does not fit, so a truncated name is
@@ -262,6 +278,13 @@ static bool nfs_sync_begin(cloud_sync_complete_handler_t cb,
    if (!nfs_sync_mkdirs(ctx, s->dir))
       goto fail;
 
+   cloud_sync_tmp_init(&s->upload);
+   if (cloud_sync_tmp_noted(&s->upload, nfs_set.note))
+   {
+      nfs_drop_tmp(ctx, s, s->upload.path);
+      cloud_sync_tmp_settle(&s->upload, nfs_set.note);
+   }
+
    nfs_st.ctx = ctx;
    nfs_st.s   = s;
    RARCH_LOG(NFSPFX "Connected successfully\n");
@@ -280,6 +303,8 @@ static bool nfs_sync_end(cloud_sync_complete_handler_t cb, void *user_data)
 {
    if (nfs_st.ctx)
       rnfs_free(nfs_st.ctx);
+   if (nfs_st.s)
+      cloud_sync_tmp_settle(&nfs_st.s->upload, nfs_set.note);
    free(nfs_st.s);
    nfs_st.ctx = NULL;
    nfs_st.s   = NULL;
@@ -464,7 +489,7 @@ static bool nfs_write_file(struct rnfs_ctx *ctx, uint8_t *buf, size_t len,
    return ok;
 }
 
-/* The upload is written to <path>.rauploading and renamed over <path>,
+/* The upload is written to a file beside <path> and renamed over it,
  * which RENAME does in one step. With destructive sync off the copy
  * being replaced is first renamed to a backup name, and put back if the
  * final rename fails. Whenever the server's answer is missing the
@@ -483,8 +508,8 @@ static bool nfs_update(const char *path, RFILE *rfile,
    struct rnfs_stat    sent;
 
    if (     !nfs_sync_join(s->remote, sizeof(s->remote), s->base, path)
-         || !nfs_sync_suffix(s->tmp, sizeof(s->tmp), s->remote,
-               NFS_REMOTE_TMP_SUFFIX))
+         || !cloud_sync_tmp_path(&s->upload, s->tmp, sizeof(s->tmp),
+               s->remote))
    {
       RARCH_ERR(NFSPFX "Path too long for '%s'\n", path);
       cb(user_data, path, false, rfile);
@@ -497,6 +522,12 @@ static bool nfs_update(const char *path, RFILE *rfile,
       cb(user_data, path, false, rfile);
       return true;
    }
+   /* One that could not be removed from another directory: once more,
+    * while it is still noted */
+   if (s->upload.left && !string_is_equal(s->upload.path, s->tmp))
+      nfs_drop_tmp(ctx, s, s->upload.path);
+   cloud_sync_tmp_note(&s->upload, nfs_set.note, s->tmp);
+
    MD5_Init(&md5);
    if (!nfs_write_file(ctx, s->io, sizeof(s->io), s->tmp, rfile, &md5))
    {
@@ -505,8 +536,7 @@ static bool nfs_update(const char *path, RFILE *rfile,
       goto fail;
    }
 
-   /* As it will be once renamed. Another device can be at the same
-    * temporary file. */
+   /* As it will be once renamed */
    if (     rnfs_stat(ctx, s->tmp, &sent) != 0
          || sent.size != (uint64_t)filestream_tell(rfile))
    {
@@ -561,6 +591,7 @@ static bool nfs_update(const char *path, RFILE *rfile,
          rnfs_rename(ctx, s->backup, s->remote);
       goto fail;
    }
+   s->upload.left = false;
    nfs_version_hashed(version, &md5);
    if (version)
       cloud_sync_stat_version(version, sent.size, sent.mtime, sent.mtime_nsec);
@@ -568,7 +599,7 @@ static bool nfs_update(const char *path, RFILE *rfile,
    return true;
 
 fail:
-   rnfs_unlink(ctx, s->tmp);
+   nfs_drop_tmp(ctx, s, s->tmp);
    cb(user_data, path, false, rfile);
    return true;
 }
@@ -698,7 +729,7 @@ static bool nfs_list(const char *file, cloud_sync_complete_handler_t cb,
             ok             = nfs_list_push(&dirs, &count, &cap, s->tmp);
          }
          else if (     !(!at && string_is_equal(name, CLOUD_SYNC_SERVER_MANIFEST))
-                    && !string_ends_with(name, NFS_REMOTE_TMP_SUFFIX)
+                    && !string_ends_with(name, CLOUD_SYNC_TMP_SUFFIX)
                     && !cloud_sync_backup_name(name))
          {
             _len          += strlcpy(s->tmp + _len, name, sizeof(s->tmp) - _len);

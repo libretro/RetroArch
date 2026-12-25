@@ -28,10 +28,12 @@
 #include <retro_miscellaneous.h>
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
+#include <file/file_path.h>
 #include <time/rtime.h>
 #include <lrc_hash.h>
 
 #include "../cloud_sync_driver.h"
+#include "../cloud_sync_share.h"
 #include "../../configuration.h"
 #include "../../libretro-common/vfs/vfs_implementation_smb.h"
 #include "../../verbosity.h"
@@ -49,6 +51,8 @@ typedef struct
 
 static smb_sync_state_t smb_st = {0};
 
+static cloud_sync_tmp_t smb_tmp;
+
 /* The paths of an upload or a delete, off the stack */
 static char smb_paths[3][PATH_MAX_LENGTH];
 
@@ -58,6 +62,7 @@ static struct
    char server[256];
    char share[256];
    char subdir[PATH_MAX_LENGTH];
+   char note[PATH_MAX_LENGTH];  /* of smb_tmp */
    char user[128];
    char password[128];
    char workgroup[64];
@@ -181,6 +186,17 @@ static void smb_sync_capture(void)
    smb_set.auth_mode   = settings->uints.smb_client_auth_mode;
    smb_set.timeout     = settings->uints.smb_client_timeout;
    smb_set.destructive = settings->bools.cloud_sync_destructive;
+   fill_pathname_join_special(smb_set.note,
+         settings->paths.directory_core_assets, "cloud_sync_smb.upload",
+         sizeof(smb_set.note));
+}
+
+/* Removes an upload's temporary file */
+static void smb_drop_tmp(const char *tmp_path)
+{
+   int rc = smb2_unlink(smb_st.ctx, tmp_path);
+   if (rc >= 0 || -rc == ENOENT)
+      smb_tmp.left = false;
 }
 
 static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
@@ -265,6 +281,13 @@ static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
       }
    }
 
+   cloud_sync_tmp_init(&smb_tmp);
+   if (cloud_sync_tmp_noted(&smb_tmp, smb_set.note))
+   {
+      smb_drop_tmp(smb_tmp.path);
+      cloud_sync_tmp_settle(&smb_tmp, smb_set.note);
+   }
+
    RARCH_LOG(SMBPFX "Connected successfully\n");
    cb(user_data, NULL, true, NULL);
    return true;
@@ -277,6 +300,7 @@ static bool smb_sync_end(cloud_sync_complete_handler_t cb, void *user_data)
       smb2_disconnect_share(smb_st.ctx);
       smb_ctx_free(smb_st.ctx);
       smb_st.ctx = NULL;
+      cloud_sync_tmp_settle(&smb_tmp, smb_set.note);
    }
    smb_st.subdir[0] = '\0';
 
@@ -617,8 +641,12 @@ static bool smb_update(const char *path, RFILE *rfile,
    MD5_CTX md5;
 
    smb_sync_build_path(smb_path, PATH_MAX_LENGTH, smb_st.subdir, path);
-   strlcpy(tmp_path, smb_path, PATH_MAX_LENGTH);
-   strlcat(tmp_path, ".rauploading", PATH_MAX_LENGTH);
+   if (!cloud_sync_tmp_path(&smb_tmp, tmp_path, PATH_MAX_LENGTH, smb_path))
+   {
+      RARCH_ERR(SMBPFX "Path too long for '%s'\n", path);
+      cb(user_data, path, false, rfile);
+      return true;
+   }
 
    /* Ensure parent directories exist */
    if (!smb_sync_ensure_parent_dir(smb_st.ctx, smb_path))
@@ -636,21 +664,26 @@ static bool smb_update(const char *path, RFILE *rfile,
       return true;
    }
 
+   /* One that could not be removed from another directory: once more,
+    * while it is still noted */
+   if (smb_tmp.left && !string_is_equal(smb_tmp.path, tmp_path))
+      smb_drop_tmp(smb_tmp.path);
+   cloud_sync_tmp_note(&smb_tmp, smb_set.note, tmp_path);
+
    MD5_Init(&md5);
    if (!smb_write_file(tmp_path, rfile, (uint64_t)file_size, &md5))
    {
-      smb2_unlink(smb_st.ctx, tmp_path);
+      smb_drop_tmp(tmp_path);
       cb(user_data, path, false, rfile);
       return true;
    }
 
-   /* As it will be once renamed. Another device can be at the same
-    * temporary file. */
+   /* As it will be once renamed */
    if (     smb2_stat(smb_st.ctx, tmp_path, &sent) < 0
          || sent.smb2_size != (uint64_t)file_size)
    {
       RARCH_ERR(SMBPFX "'%s' is not as it was written\n", tmp_path);
-      smb2_unlink(smb_st.ctx, tmp_path);
+      smb_drop_tmp(tmp_path);
       cb(user_data, path, false, rfile);
       return true;
    }
@@ -667,7 +700,7 @@ static bool smb_update(const char *path, RFILE *rfile,
       {
          RARCH_ERR(SMBPFX "Stat '%s' failed: %s\n",
                smb_path, smb2_get_error(smb_st.ctx));
-         smb2_unlink(smb_st.ctx, tmp_path);
+         smb_drop_tmp(tmp_path);
          cb(user_data, path, false, rfile);
          return true;
       }
@@ -681,7 +714,7 @@ static bool smb_update(const char *path, RFILE *rfile,
       {
          if (!is)
             smb_refuse(version, smb_path);
-         smb2_unlink(smb_st.ctx, tmp_path);
+         smb_drop_tmp(tmp_path);
          cb(user_data, path, false, rfile);
          return true;
       }
@@ -706,7 +739,7 @@ static bool smb_update(const char *path, RFILE *rfile,
       {
          RARCH_ERR(SMBPFX "Not replacing '%s': could not move the old copy: %s\n",
                smb_path, smb2_get_error(smb_st.ctx));
-         smb2_unlink(smb_st.ctx, tmp_path);
+         smb_drop_tmp(tmp_path);
          cb(user_data, path, false, rfile);
          return true;
       }
@@ -720,10 +753,12 @@ static bool smb_update(const char *path, RFILE *rfile,
             tmp_path, smb_path, smb2_get_error(smb_st.ctx));
       if (had_old)
          smb2_rename(smb_st.ctx, backup_path, smb_path);
-      smb2_unlink(smb_st.ctx, tmp_path);
+      smb_drop_tmp(tmp_path);
       cb(user_data, path, false, rfile);
       return true;
    }
+
+   smb_tmp.left = false;
 
    /* With no old file there may still be one from an upload cut off */
    if (smb_set.destructive || (had_old && !keep_old))
@@ -881,7 +916,7 @@ static bool smb_list(const char *file, cloud_sync_complete_handler_t cb,
          }
          else if (     !(!at && string_is_equal(name, CLOUD_SYNC_SERVER_MANIFEST))
                     && !string_ends_with(name, ".rareplaced")
-                    && !string_ends_with(name, ".rauploading")
+                    && !string_ends_with(name, CLOUD_SYNC_TMP_SUFFIX)
                     && !cloud_sync_backup_name(name))
          {
             _len       += strlcpy(rel + _len, name, PATH_MAX_LENGTH - _len);

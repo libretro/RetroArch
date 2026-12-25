@@ -226,7 +226,7 @@ int smb2_unlink(struct smb2_context *smb2, const char *path)
 {
    fake_node_t *n = fake_smb_find(path);
    (void)smb2;
-   if (fake_smb.fail_unlink && !strstr(path, ".rauploading"))
+   if (strstr(path, ".rauploading") ? fake_smb.fail_unlink_tmp : fake_smb.fail_unlink)
       return -EACCES;
    if (!n || n->dir)
       return -ENOENT;

@@ -25,6 +25,7 @@ typedef struct
    long     fail_write_after;   /* total bytes after which writes fail */
    unsigned fail_rename_number; /* 1-based: which rename call fails */
    bool     fail_unlink;        /* unlinks of real files fail */
+   bool     fail_unlink_tmp;    /* and those of an upload's own */
    const char *fail_stat_of;    /* a stat of this path gets EIO */
    bool     fail_close;         /* closes report a failed write */
    int      names_taken;        /* renames refused with EEXIST */
