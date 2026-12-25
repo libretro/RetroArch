@@ -389,7 +389,6 @@ enum pix16_flags
 struct pix16_art
 {
    bool custom;
-   bool inline_pixels;
    struct pix16_art *next;    /* the cache key follows this struct */
    uint16_t *px;              /* converted pixels followed by the mask */
    uint8_t *mask;             /* 0 transparent, 1 opaque, 2 opaque with glint */
@@ -4065,8 +4064,6 @@ static void pix16_art_free_all(pix16_t *pix)
       while (art)
       {
          struct pix16_art *next = art->next;
-         if (!art->inline_pixels)
-            free(art->px);       /* mask is in its block */
          free(art);
          art = next;
       }
@@ -4096,11 +4093,39 @@ static INLINE bool pix16_solid_cell(const uint32_t *src, unsigned stride, unsign
    return true;
 }
 
+/* Pack the key, aligned 16-bit pixels and byte mask into one cache
+ * entry. A miss stores only the key. Callers check the key length. */
+static struct pix16_art *pix16_art_alloc(const char *name, size_t len,
+      unsigned width, unsigned height)
+{
+   size_t key_bytes = len + 1;
+   size_t base = sizeof(struct pix16_art) + key_bytes;
+   size_t stride = sizeof(uint16_t) + 1;
+   size_t pixels;
+   struct pix16_art *art;
+
+   if (width && height)
+      base += key_bytes & 1;
+   if (height && width > ((size_t)-1 - base) / stride / height)
+      return NULL;
+   pixels = (size_t)width * height;
+   art = (struct pix16_art*)malloc(base + pixels * stride);
+   if (!art)
+      return NULL;
+   memcpy(art + 1, name, len + 1);
+   art->w = width;
+   art->h = height;
+   art->px = pixels ? (uint16_t*)((uint8_t*)art + base) : NULL;
+   art->mask = pixels ? (uint8_t*)(art->px + pixels) : NULL;
+   return art;
+}
+
 /* A blank or undersized image is a cacheable miss. Only allocation
  * failure needs a retry. */
-static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
-      struct texture_image *ti, unsigned side)
+static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art **out,
+      const char *name, size_t len, struct texture_image *ti, unsigned side)
 {
+   struct pix16_art *art;
    /* the sprite is averaged down inside the decoded image: block
     * (x, y) is stored at y * side + x, never past the first of its own
     * source pixels, so nothing still to be read is overwritten */
@@ -4157,13 +4182,10 @@ static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
    h = y1 - y0 + 1;
    /* kept at the size it was drawn: the blit fits it to the tile, so a
     * wide flat console and a tall one end up the same visual size */
-   art->w    = w;
-   art->h    = h;
-   /* one block: the pixels, then the mask */
-   if (!(art->px = (uint16_t*)malloc(art->w * art->h
-               * (sizeof(uint16_t) + 1))))
+   art = pix16_art_alloc(name, len, w, h);
+   if (!art)
       return false;
-   art->mask = (uint8_t*)(art->px + art->w * art->h);
+   *out = art;
    for (y = 0; y < art->h; y++)
       for (x = 0; x < art->w; x++)
       {
@@ -4181,22 +4203,11 @@ static const char *pix16_icon_of(const char *playlist);
 static struct pix16_art *pix16_sprite_alloc(pix16_t *pix, const char *name,
       size_t len, unsigned width, unsigned height)
 {
-   unsigned i, pixels;
-   size_t key_bytes = (len + 2) & ~(size_t)1;
+   unsigned i, pixels = width * height;
    uint16_t black = pix->conv(0xff000000u);
-   struct pix16_art *art;
-   pixels = width * height;
-   art = (struct pix16_art*)malloc(sizeof(*art) + key_bytes
-         + pixels * (sizeof(uint16_t) + 1));
+   struct pix16_art *art = pix16_art_alloc(name, len, width, height);
    if (!art)
       return NULL;
-   art->custom = false;
-   art->inline_pixels = true;
-   art->w = width;
-   art->h = height;
-   memcpy(art + 1, name, len + 1);
-   art->px = (uint16_t*)((uint8_t*)(art + 1) + key_bytes);
-   art->mask = (uint8_t*)(art->px + pixels);
    memset(art->mask, 0, pixels);
    for (i = 0; i < pixels; i++)
       art->px[i] = black;
@@ -4277,7 +4288,7 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
          return art->px ? art : NULL;
 
    /* The caller may reuse its label buffer immediately after lookup. */
-   if (n > (size_t)-1 - sizeof(*art) - 2 - PIX16_DOT * PIX16_DOT * 3)
+   if (n > (size_t)-1 - sizeof(*art) - 2)
       return NULL;
    if (!custom && playlist_base[0] != '@')
    {
@@ -4305,11 +4316,6 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
       pix16_core_sprite(playlist_base + 6, &canvas);
       goto cache;
    }
-   if (!(art = (struct pix16_art*)malloc(sizeof(*art) + n + 1)))
-      return NULL;
-   memset(art, 0, sizeof(*art));
-   art->custom = custom;
-   memcpy(art + 1, playlist_base, n + 1);
 
    /* "@boot_logo": assets/pix16/boot_logo.png; a system: its icon in
     * the XMB Dot-Art theme, assets/xmb/dot-art/png/<system>.png */
@@ -4329,10 +4335,7 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
       {
          capacity = PATH_MAX_LENGTH;
          if (!(path = (char*)malloc(capacity)))
-         {
-            free(art);
             return NULL;
-         }
       }
       fill_pathname_join_special_ext(path, dir, subdir,
             playlist_base + (logo ? 1 : 0), ".png", capacity);
@@ -4350,17 +4353,15 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
    }
 
    if (playlist_base[0] != '@')
-      ok = pix16_art_from_dot_art(pix, art, &ti, PIX16_DOT);
+      ok = pix16_art_from_dot_art(pix, &art, playlist_base, n, &ti, PIX16_DOT);
    else
    {
-      n          = (size_t)ti.width * ti.height;
-      /* one block: the pixels, then the mask */
-      art->px    = (uint16_t*)malloc(n * (sizeof(uint16_t) + 1));
-      ok         = art->px != NULL;
+      art = pix16_art_alloc(playlist_base, n, ti.width, ti.height);
+      ok = art != NULL;
       if (ok)
       {
-         art->mask  = (uint8_t*)(art->px + n);
-         for (i = 0; i < n; i++)
+         size_t pixels = (size_t)ti.width * ti.height;
+         for (i = 0; i < pixels; i++)
          {
             uint32_t c   = ti.pixels[i];
             /* Rec. 601 luma: the light lines of a logo, not the dark
@@ -4372,20 +4373,15 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
                   : (l >= PIX16_SHINE_LUMA ? 2 : 1);
             art->px[i]    = pix->conv(c | 0xFF000000);
          }
-         art->w = ti.width;
-         art->h = ti.height;
       }
    }
    image_texture_free(&ti);
    if (!ok)
-   {
-      free(art);
       return NULL;
-   }
 cache:
    /* Keep native Dot-Art and explicit overrides. The grouped Arcade tile
     * tries FBNeo next when Arcade.png is absent. */
-   if (!art->px && !custom && playlist_base[0] != '@'
+   if (!art && !custom && playlist_base[0] != '@'
          && !string_is_equal_noncase(playlist_base, "Arcade"))
    {
       unsigned platform = menu_system_platform(playlist_base);
@@ -4394,15 +4390,19 @@ cache:
          memset(&ti, 0, sizeof(ti));
          ti.width = ti.height = MENU_ART_SIZE;
          ti.pixels = (uint32_t*)malloc(MENU_ART_SIZE * MENU_ART_SIZE * sizeof(uint32_t));
-         if (ti.pixels)
-         {
-            menu_system_icon_render(ti.pixels, platform, MENU_ART_SPRITE);
-            pix16_art_from_dot_art(pix, art, &ti, 64);
-            free(ti.pixels);
-         }
+         if (!ti.pixels)
+            return NULL;
+         menu_system_icon_render(ti.pixels, platform, MENU_ART_SPRITE);
+         ok = pix16_art_from_dot_art(pix, &art, playlist_base, n, &ti, 64);
+         free(ti.pixels);
+         if (!ok)
+            return NULL;
       }
    }
 
+   if (!art && !(art = pix16_art_alloc(playlist_base, n, 0, 0)))
+      return NULL;
+   art->custom = custom;
    art->next = pix->arts[bucket];
    pix->arts[bucket] = art;
    return art->px ? art : NULL;
