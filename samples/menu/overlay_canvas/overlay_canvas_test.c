@@ -312,16 +312,24 @@ void gfx_display_blend_end(gfx_display_ctx_driver_t *disp, void *userdata)
 {
    assert(blend_step++ == 3);
 }
-void gfx_surface_free(gfx_surface_t *surface) { assert(!surface); }
+static bool simulate_upload;
+void gfx_surface_free(gfx_surface_t *surface)
+{
+   assert(!surface || simulate_upload);
+   free(surface);
+}
 gfx_surface_t *gfx_surface_still(gfx_surface_t **slot, enum texture_filter_type filter)
 {
-   assert(0);
-   return NULL;
+   assert(simulate_upload && !*slot);
+   return *slot = (gfx_surface_t*)calloc(1, sizeof(**slot));
 }
 bool gfx_surface_take_image(gfx_surface_t *s, struct texture_image *img)
 {
-   assert(0);
-   return false;
+   assert(simulate_upload && s && img->pixels);
+   free(img->pixels);
+   img->pixels = NULL;
+   s->inflight = 1;
+   return true;
 }
 bool gfx_surface_wants_rgba(void) { return false; }
 void image_texture_free(struct texture_image *img) { free(img->pixels); }
@@ -1435,6 +1443,47 @@ static void check_button_coverage(void)
    }
 }
 
+static void check_resize_upload(void)
+{
+   struct canvas_bank *bank;
+   struct canvas_sprite *sprite;
+   struct canvas_view view = {0};
+   const struct canvas_frame *frame;
+   unsigned selected = 0, i;
+   view.w = 600;
+   view.h = 320;
+   control_count = 1;
+   simulate_upload = true;
+   assert(menu_overlay_canvas_open(&selected));
+   bank = overlay_canvas.bank;
+   overlay_canvas_prepare(false);
+   sprite = bank->sprites;
+   sprite->surface->handle = 1; /* original circle */
+   sprite->surface->inflight = 0;
+   sprite->restyled = true;
+   overlay_canvas_resize_preview(&view, false);
+   sprite->preview->surface->handle = 2; /* edited diamond */
+   sprite->preview->surface->inflight = 0;
+   overlay_canvas_publish();
+   /* Two resizes before upload completion must both show the diamond. */
+   for (i = 0; i < 2; i++)
+   {
+      view.w *= 2;
+      overlay_canvas_resize_preview(&view, false);
+      assert(sprite->preview->surface->inflight);
+      overlay_canvas_publish();
+      frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+      assert(frame->controls[0].texture == 2 && bank->refresh);
+   }
+   sprite->preview->surface->handle = 3;
+   sprite->preview->surface->inflight = 0;
+   overlay_canvas_publish();
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(frame->controls[0].texture == 3 && !sprite->last_ready);
+   overlay_canvas_free();
+   simulate_upload = false;
+}
+
 static void check_shared_previews(void)
 {
    struct canvas_bank *bank;
@@ -1628,6 +1677,7 @@ int main(void)
       overlay_canvas_free();
    }
    check_shared_previews();
+   check_resize_upload();
    check_primitive_coverage();
    check_button_coverage();
    check_marquee_move(false);

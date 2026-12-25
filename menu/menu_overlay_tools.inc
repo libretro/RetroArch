@@ -306,8 +306,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
           * edited sprite, even when it owns a shared native texture. */
          struct canvas_sprite *sprite = &bank->sprites[index];
          sprite->restyled = true;
-         overlay_canvas_preview_release(sprite->preview);
-         sprite->preview = NULL;
+         overlay_canvas_invalidate_preview(sprite);
          bank->next_preview = MIN(index, bank->next_preview);
          ctx->open = true;
          overlay_canvas_style_values(ctx, index);

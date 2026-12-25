@@ -19,7 +19,7 @@ struct canvas_sprite
 {
    /* Resource owner is the first row referencing this artwork on this page. */
    unsigned owner, preview_w, preview_h;
-   struct canvas_preview *preview;
+   struct canvas_preview *preview, *last_ready;
    struct canvas_bank *pending_bank;
    struct texture_image *external;
    bool software_menu, restyled;
@@ -179,6 +179,7 @@ static void overlay_canvas_release(struct canvas_bank *bank)
    {
       struct texture_image *external = bank->sprites[i].external;
       overlay_canvas_preview_release(bank->sprites[i].preview);
+      overlay_canvas_preview_release(bank->sprites[i].last_ready);
       gfx_surface_free(bank->sprites[i].surface);
       image_texture_free(&bank->sprites[i].raster);
       if (external)
@@ -287,6 +288,22 @@ static void overlay_canvas_publish_preview(struct canvas_control *c,
       bank->refresh = true;
 }
 
+/* Retain the last drawable raster across asynchronous resizes. The
+ * native texture can still contain the shape from before a style edit.
+ * Transfer the sprite reference, leaving published frames untouched. */
+static void overlay_canvas_invalidate_preview(struct canvas_sprite *sprite)
+{
+   struct canvas_preview *p = sprite->preview;
+   if (p && (p->image.pixels || GFX_SURFACE_HANDLE(p->surface)))
+   {
+      overlay_canvas_preview_release(sprite->last_ready);
+      sprite->last_ready = p;
+   }
+   else
+      overlay_canvas_preview_release(p);
+   sprite->preview = NULL;
+}
+
 static void overlay_canvas_publish(void)
 {
    struct canvas_bank *bank = overlay_canvas.bank;
@@ -381,7 +398,25 @@ static void overlay_canvas_publish(void)
          c->software = sprite->external ? sprite->external
                : sprite->raster.pixels ? &sprite->raster : NULL;
       }
-      overlay_canvas_publish_preview(c, bank->sprites[i].preview, bank);
+      {
+         struct canvas_sprite *sprite = &bank->sprites[i];
+         struct canvas_preview *p = sprite->preview;
+         if (sprite->last_ready)
+         {
+            if (p && (p->image.pixels || GFX_SURFACE_HANDLE(p->surface)))
+            {
+               overlay_canvas_preview_release(sprite->last_ready);
+               sprite->last_ready = NULL;
+            }
+            else
+            {
+               if (p && p->surface && p->surface->inflight)
+                  bank->refresh = true;
+               p = sprite->last_ready;
+            }
+         }
+         overlay_canvas_publish_preview(c, p, bank);
+      }
       if (!geometry_changed)
          continue;
       for (pass = 0; pass <= (unsigned)(i == frame->selected); pass++)
@@ -641,7 +676,7 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
        * Keep the planned size in the page budget when dropping a copy. */
       if (!sprite->restyled && (software
             ? owner->raster.pixels && owner->raster.width == w && owner->raster.height == h
-            : owner->surface && (owner->surface->handle || owner->surface->inflight)
+            : owner->surface && owner->surface->handle
                && owner->surface->dims == VIDEO_SCALE_PACK(w, h)))
          w = h = 0;
       /* Native artwork owners identify identical shape and style strings.
@@ -662,7 +697,7 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
             if (shared != p)
             {
                shared->refs++;
-               overlay_canvas_preview_release(p);
+               overlay_canvas_invalidate_preview(sprite);
                sprite->preview = p = shared;
                bank->refresh = true;
             }
@@ -671,18 +706,22 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
       }
       if (p && p->width == w && p->height == h)
          continue;
-      if (p)
-      {
-         overlay_canvas_preview_release(p);
-         sprite->preview = NULL;
-         bank->refresh = true;
-      }
       if (!w || !h)
+      {
+         if (p || sprite->last_ready)
+         {
+            overlay_canvas_preview_release(p);
+            overlay_canvas_preview_release(sprite->last_ready);
+            sprite->preview = sprite->last_ready = NULL;
+            bank->refresh = true;
+         }
          continue;
+      }
       art = overlay_editor_art(index);
       p = overlay_canvas_make_preview(art, w, h, software);
       if (!p)
          return;
+      overlay_canvas_invalidate_preview(sprite);
       sprite->preview = p;
       bank->refresh = true;
       break;
