@@ -90,6 +90,23 @@ def named_paths(text, base):
     return out
 
 
+_FILES = {}
+
+
+def sample_file(full, at):
+    """Whether a file of a sample walks a samples tree, and the sample
+    directories it names. Most workflows reach the same ones."""
+    if full not in _FILES:
+        _FILES[full] = (False, ())
+        if os.path.getsize(full) <= 1 << 20:
+            text = read(os.path.relpath(full, c.ROOT).replace(os.sep, '/'))
+            if '\0' not in text:
+                dirs = set(sample_dir(p) for p in named_paths(text, at))
+                _FILES[full] = (bool(_ALL_SAMPLES.search(code(text))),
+                                sorted(d for d in dirs if d))
+    return _FILES[full]
+
+
 def plan(wf):
     """The generated filter for a workflow, or None to leave it alone."""
     trig = wf.triggers()
@@ -144,18 +161,10 @@ def plan(wf):
         for at, subdirs, names in os.walk(top):
             subdirs[:] = [s for s in subdirs if not s.startswith(('.', 'obj'))]
             for n in names:
-                full = os.path.join(at, n)
-                if os.path.getsize(full) > 1 << 20:
-                    continue
-                rel = os.path.relpath(full, c.ROOT).replace(os.sep, '/')
-                text = read(rel)
-                if '\0' in text:
-                    continue
-                if _ALL_SAMPLES.search(code(text)):
-                    keep_samples = True
-                for p in named_paths(text, at):
-                    nd = sample_dir(p)
-                    if nd and nd not in dirs:
+                whole, named = sample_file(os.path.join(at, n), at)
+                keep_samples = keep_samples or whole
+                for nd in named:
+                    if nd not in dirs:
                         dirs.add(nd)
                         todo.append(nd)
 
