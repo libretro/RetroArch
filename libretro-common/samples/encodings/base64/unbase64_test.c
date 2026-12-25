@@ -130,6 +130,9 @@ static void check_inplace_encode(void)
             || memcmp(buf, src, n)
             || base64_inplace(buf, n, len + 1) != (size_t)len
             || memcmp(buf, expected, len + 1)
+            || buf[len + 1] != 0xa5
+            || unbase64_inplace((char*)buf, len) != n
+            || memcmp(buf, src, n)
             || buf[len + 1] != 0xa5)
       {
          printf("[FAILED] in-place base64 length %u\n", (unsigned)n);

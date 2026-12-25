@@ -157,10 +157,10 @@ size_t base64_inplace(unsigned char *buffer, size_t len, size_t capacity)
    return groups * 4;
 }
 
-unsigned char* unbase64(const char* ascii, int len, int *flen)
+static unsigned char *base64_decode_padded(const char *ascii, int len,
+      int *flen, unsigned char *bin)
 {
    int charNo;
-   unsigned char *bin;
    const unsigned char *safeAsciiPtr = (const unsigned char*) ascii;
    int cb                            = 0;
    int pad                           = 0;
@@ -179,8 +179,8 @@ unsigned char* unbase64(const char* ascii, int len, int *flen)
    if (safeAsciiPtr[len-2]=='=')
       ++pad;
   
-   *flen = 3*len/4 - pad;
-   if (!(bin = (unsigned char*)malloc(*flen)))
+   *flen = (len / 4) * 3 - pad;
+   if (!bin && !(bin = (unsigned char*)malloc(*flen)))
       return 0;
   
    for (charNo=0; charNo <= len-4-pad; charNo+=4)
@@ -213,6 +213,20 @@ unsigned char* unbase64(const char* ascii, int len, int *flen)
    }
   
    return bin;
+}
+
+unsigned char* unbase64(const char* ascii, int len, int *flen)
+{
+   return base64_decode_padded(ascii, len, flen, NULL);
+}
+
+size_t unbase64_inplace(char *ascii, size_t len)
+{
+   int decoded;
+   if (!ascii || len > INT_MAX
+         || !base64_decode_padded(ascii, (int)len, &decoded, (unsigned char*)ascii))
+      return 0;
+   return (size_t)decoded;
 }
 
 /* unbase64_into(): 0-63 a sextet, 64 whitespace (skipped), 128 '=' or

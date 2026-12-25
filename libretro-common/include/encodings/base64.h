@@ -43,6 +43,10 @@ size_t base64_inplace(unsigned char *buffer, size_t len, size_t capacity);
  */
 unsigned char* unbase64(const char* ascii, int len, int *flen);
 
+/* Same padded input rules as unbase64, replacing the encoded bytes.
+ * Return the decoded length or zero on failure. */
+size_t unbase64_inplace(char *ascii, size_t len);
+
 /**
  * Decodes @len characters of base64 at @ascii into @out, skipping
  * whitespace (line breaks included) and stopping at '='.

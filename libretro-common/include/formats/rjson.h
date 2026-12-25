@@ -128,6 +128,12 @@ enum rjson_type rjson_next(rjson_t *json);
  * The returned pointer is only valid until the parsing continues. */
 const char *rjson_get_string(rjson_t *json, size_t *length);
 
+/* For RJSON_STRING from rjson_open_lent only. Return writable, unescaped
+ * text in the consumed input. It remains valid through later tokens and
+ * rjson_free until the caller reuses the buffer. Do not request source
+ * context while retaining these strings, as it restores delimiters. */
+char *rjson_get_lent_string(rjson_t *json, size_t *length);
+
 /* Returns the current number (or string) converted to double or int */
 double rjson_get_double(rjson_t *json);
 int    rjson_get_int(rjson_t *json);

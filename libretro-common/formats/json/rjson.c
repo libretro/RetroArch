@@ -273,6 +273,24 @@ const char *rjson_get_string(rjson_t *json, size_t *len)
    return str;
 }
 
+char *rjson_get_lent_string(rjson_t *json, size_t *length)
+{
+   size_t len = json->string_len;
+   char *dst;
+   /* Decoding JSON escapes never expands the original string. Place
+    * temporary parser text immediately before its closing quote. */
+   if (json->io || !json->user_data
+         || len >= (size_t)(json->input_p - (const unsigned char*)json->user_data))
+      return NULL;
+   dst = (char*)json->input_p - 1 - len;
+   if (!json->string_pass_through)
+      memcpy(dst, json->string, len);
+   dst[len] = '\0';
+   if (length)
+      *length = len;
+   return dst;
+}
+
 double rjson_get_double(rjson_t *json)
 {
    char* str = (json->string_pass_through ? json->string_pass_through : json->string);

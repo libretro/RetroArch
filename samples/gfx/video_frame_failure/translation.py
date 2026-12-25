@@ -14,6 +14,9 @@ callback = s[start:end]
 start = s.index('         if (vp.dims == dims)')
 end = s.index('\n      }\n      else', start)
 transfer = s[start:end]
+response = s[s.index('typedef struct translation_response\n'):s.index('typedef struct translation_driver\n')]
+start = s.index('/* Context passed through HTTP task for callback */')
+http = s[start:s.index('\n}', s.index('static void handle_translation_cb(', start)) + 2]
 program = r'''
 #include <assert.h>
 #include <stdlib.h>
@@ -21,6 +24,86 @@ program = r'''
 #include <string.h>
 #include <gfx/video_frame.h>
 #include "gfx/video_defines.h"
+#include <formats/rjson.h>
+#include <encodings/base64.h>
+typedef void retro_task_t;
+typedef struct { char *data; size_t len; } http_transfer_data_t;
+typedef struct { int ai_service_auto; } access_state_t;
+static access_state_t access_state;
+#define access_state_get_ptr() (&access_state)
+#define RARCH_ERR(...) ((void)0)
+#define string_is_equal(a,b) (!strcmp((a),(b)))
+#ifndef ARRAY_SIZE
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+#endif
+''' + response + r'''
+static int callbacks;
+static void handle_translation_response_notify(translation_response_t *r, void *u)
+{
+   http_transfer_data_t *body = (http_transfer_data_t*)u;
+   uintptr_t start = (uintptr_t)body->data;
+   assert((uintptr_t)r->image_data - start < body->len);
+   assert((uintptr_t)r->sound_data - start < body->len);
+   assert((uintptr_t)r->text - start < body->len);
+   assert(r->image_size == 5 && !memcmp(r->image_data, "image", 5));
+   assert(r->sound_size == 4 && !memcmp(r->sound_data, "wave", 4));
+   assert(!strcmp(r->text, "hello\nworld") && !strcmp(r->key_presses, "a b"));
+   assert(r->auto_translate && !strcmp(r->error, "No text found."));
+   callbacks++;
+}
+static void translation_notify(void *u, const char *text, const char *error)
+{
+   assert(!text && error);
+   callbacks++;
+}
+''' + http + r'''
+static void check_large_image(translation_response_t *r, void *u)
+{
+   http_transfer_data_t *body = (http_transfer_data_t*)u;
+   const unsigned char *image = (const unsigned char*)r->image_data;
+   size_t i;
+   assert(r->image_size == 3 * 65536 && !strcmp(r->text, "after"));
+   assert((uintptr_t)image - (uintptr_t)body->data <= body->len - r->image_size);
+   for (i = 0; i < r->image_size; i++)
+      assert(!image[i]);
+   callbacks++;
+}
+static void check_response(void)
+{
+   char bytes[] = "{\"text\":\"old\",\"image\":\"aW1hZ2U=\",\"text\":\"hello\\nworld\","
+      "\"sound\":\"d2F2ZQ\\u003d=\",\"auto\":\"auto\",\"press\":\"a\\u0020b\","
+      "\"error\":\"No text found.\"}";
+   http_transfer_data_t body;
+   unsigned i;
+   body.data = bytes;
+   body.len = sizeof(bytes) - 1;
+   for (i = 0; i < 3; i++)
+   {
+      http_translate_ctx_t *ctx = (http_translate_ctx_t*)malloc(sizeof(*ctx));
+      assert(ctx);
+      ctx->callback = handle_translation_response_notify;
+      ctx->userdata = &body;
+      handle_translation_cb(NULL, &body, ctx, i == 2 ? "error" : NULL);
+      body.len = 0;
+      assert(callbacks == (int)i + 1);
+   }
+   {
+      static const char prefix[] = "{\"image\":\"";
+      static const char suffix[] = "\",\"text\":\"after\"}";
+      http_translate_ctx_t *ctx = (http_translate_ctx_t*)malloc(sizeof(*ctx));
+      body.len = sizeof(prefix) - 1 + 4 * 65536 + sizeof(suffix) - 1;
+      body.data = (char*)malloc(body.len);
+      assert(ctx && body.data);
+      memcpy(body.data, prefix, sizeof(prefix) - 1);
+      memset(body.data + sizeof(prefix) - 1, 'A', 4 * 65536);
+      memcpy(body.data + body.len - sizeof(suffix) + 1, suffix, sizeof(suffix) - 1);
+      ctx->callback = check_large_image;
+      ctx->userdata = &body;
+      handle_translation_cb(NULL, &body, ctx, NULL);
+      assert(callbacks == 4);
+      free(body.data);
+   }
+}
 ''' + callback + r'''
 static bool transfer_test(uint8_t **out, uint8_t **prev, unsigned dims)
 {
@@ -76,6 +159,7 @@ int main(void)
    assert(out && out != prev && prev);
    free(out);
    free(prev);
+   check_response();
    puts("PASS: translation snapshot bounds and zero-copy readback ownership transfer");
    return 0;
 }
@@ -91,6 +175,8 @@ with tempfile.TemporaryDirectory(prefix='translation-frame-') as tmp:
         '-Wdeclaration-after-statement', '-I'+str(root), '-I'+str(lrc/'include'),
         str(src)]
     cmd += [str(lrc/'gfx/scaler'/f) for f in ('scaler.c','scaler_int.c','pixconv.c','scaler_filter.c')]
+    cmd += [str(lrc/'string/rstrtod.c'),
+            str(lrc/'formats/json/rjson.c'), str(lrc/'encodings/encoding_base64.c')]
     cmd += ['-lm', '-o', str(exe)]
     subprocess.run(cmd, check=True)
     subprocess.run(shlex.split(os.environ.get('RUNNER', '')) + [str(exe)], check=True)

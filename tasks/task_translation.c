@@ -1213,10 +1213,7 @@ static void handle_translation_cb(
    rjson_t *json                  = NULL;
    int json_current_key           = 0;
    translation_response_t response;
-   int new_image_size             = 0;
-   int new_sound_size             = 0;
-   char *err_str                  = NULL;
-   char *auto_str                 = NULL;
+   const char *err_str            = NULL;
    access_state_t *access_st      = access_state_get_ptr();
 
    /* Initialize response */
@@ -1231,13 +1228,13 @@ static void handle_translation_cb(
    {
       if (error)
          RARCH_ERR("[Translation] HTTP error: %s\n", error);
-      err_str = strdup(error ? error : "The AI service did not answer.");
+      err_str = error ? error : "The AI service did not answer.";
       goto failed;
    }
 
-   if (!(json = rjson_open_buffer(data->data, data->len)))
+   if (!(json = rjson_open_lent(data->data, data->len)))
    {
-      err_str = strdup("Invalid JSON body.");
+      err_str = "Invalid JSON body.";
       goto failed;
    }
 
@@ -1247,7 +1244,7 @@ static void handle_translation_cb(
       static const char *keys[] = {
          "image", "sound", "text", "error", "auto", "press"
       };
-      const char *str           = NULL;
+      char *str                 = NULL;
       size_t str_len            = 0;
       enum rjson_type json_type = rjson_next(json);
 
@@ -1257,7 +1254,13 @@ static void handle_translation_cb(
          continue;
       if (rjson_get_context_type(json) != RJSON_OBJECT)
          continue;
-      str = rjson_get_string(json, &str_len);
+      /* HTTP retains the writable body through the callback. Keep each
+       * value in its own consumed token, including escaped strings. */
+      if (!(str = rjson_get_lent_string(json, &str_len)))
+      {
+         err_str = "Invalid JSON body.";
+         goto failed;
+      }
 
       if ((rjson_get_context_count(json) & 1) == 1)
       {
@@ -1277,42 +1280,29 @@ static void handle_translation_cb(
          switch (json_current_key)
          {
             case 0: /* image - base64 encoded */
-               response.image_data = unbase64(str, (int)str_len, &new_image_size);
-               response.image_size = new_image_size;
+               response.image_size = unbase64_inplace(str, str_len);
+               response.image_data = response.image_size ? str : NULL;
                break;
             case 1: /* sound - base64 encoded */
-               response.sound_data = unbase64(str, (int)str_len, &new_sound_size);
-               response.sound_size = new_sound_size;
+               response.sound_size = unbase64_inplace(str, str_len);
+               response.sound_data = response.sound_size ? str : NULL;
                break;
             case 2: /* text */
-               response.text = strdup(str);
+               response.text = str;
                break;
             case 3: /* error */
-               err_str = strdup(str);
+               response.error = str;
                break;
             case 4: /* auto */
-               auto_str = strdup(str);
+               response.auto_translate = string_is_equal(str, "auto");
                break;
             case 5: /* press */
-               response.key_presses = strdup(str);
+               response.key_presses = str;
                break;
          }
          json_current_key = -1;
       }
    }
-
-   /* Handle "No text found" as a special error */
-   if (string_is_equal(err_str, "No text found."))
-      response.error = err_str;
-   else if (err_str)
-   {
-      response.error = err_str;
-      err_str = NULL; /* Transfer ownership */
-   }
-
-   /* Check for auto-translate flag */
-   if (auto_str && string_is_equal(auto_str, "auto"))
-      response.auto_translate = true;
 
    /* Validate we have something to process */
    if (   !response.image_data
@@ -1323,8 +1313,7 @@ static void handle_translation_cb(
        && access_st->ai_service_auto != 2)
    {
       RARCH_ERR("[Translation] Invalid JSON body.\n");
-      if (!err_str)
-         err_str = strdup("Invalid JSON body.");
+      err_str = "Invalid JSON body.";
       goto failed;
    }
 
@@ -1344,22 +1333,6 @@ finish:
       free(ctx);
    if (json)
       rjson_free(json);
-   if (auto_str)
-      free(auto_str);
-   /* Note: response fields are freed by caller or handle_translation_response
-    * except for these which we own: */
-   if (response.image_data)
-      free(response.image_data);
-   if (response.sound_data)
-      free(response.sound_data);
-   if (response.text)
-      free(response.text);
-   if (response.error && response.error != err_str)
-      free(response.error);
-   if (err_str)
-      free(err_str);
-   if (response.key_presses)
-      free(response.key_presses);
 }
 
 /* ============================================================
