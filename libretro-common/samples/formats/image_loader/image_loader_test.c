@@ -1431,6 +1431,28 @@ int main(void)
    image_loader_free(l);
    image_texture_free(&img);
 
+   /* The task owns this storage across loader cleanup and reuse. */
+   {
+      size_t bytes = image_loader_size();
+      void *storage = malloc(bytes);
+      unsigned pass;
+      CHECK(storage && !image_loader_init_inplace(storage, bytes - 1,
+               IMAGE_TYPE_PNG, &req), "undersized loader storage rejected");
+      for (pass = 0; storage && pass < 2; pass++)
+      {
+         memset(storage, 0xa5, bytes);
+         memset(&img, 0, sizeof(img));
+         l = image_loader_init_inplace(storage, bytes, IMAGE_TYPE_PNG, &req);
+         CHECK(l && image_loader_start(l, png, len, len)
+               && image_loader_step(l, NULL, 0) == IMAGE_LOADER_DONE
+               && image_loader_finish(l, &img) && pixels_match(&img, false),
+               "caller-owned loader storage produces reference pixels");
+         image_loader_free(l);
+         image_texture_free(&img);
+      }
+      free(storage);
+   }
+
    /* 2: timed steps */
    {
       int steps = 0, transfer_steps = 0, first_pixels_step = -1;

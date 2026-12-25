@@ -207,6 +207,7 @@ struct image_loader
    size_t orientation_at;
    unsigned orientation;
    bool orientation_ready;
+   bool borrowed_storage;
    struct image_orientation_pixels orientation_pixels;
    unsigned width;
    unsigned height;
@@ -322,6 +323,23 @@ static void image_loader_init(image_loader_t *l, enum image_type_enum type,
    l->state = IMAGE_LOADER_RUNNING;
    if (req)
       l->req = *req;
+}
+
+size_t image_loader_size(void)
+{
+   return sizeof(image_loader_t);
+}
+
+image_loader_t *image_loader_init_inplace(void *storage, size_t size,
+      enum image_type_enum type, const image_texture_request_t *req)
+{
+   image_loader_t *l = (image_loader_t*)storage;
+   if (!l || size < sizeof(*l) || type == IMAGE_TYPE_NONE)
+      return NULL;
+   memset(l, 0, sizeof(*l));
+   image_loader_init(l, type, req);
+   l->borrowed_storage = true;
+   return l;
 }
 
 image_loader_t *image_loader_new(enum image_type_enum type,
@@ -892,7 +910,8 @@ void image_loader_free(image_loader_t *l)
    if (!l)
       return;
    image_loader_release(l);
-   free(l);
+   if (!l->borrowed_storage)
+      free(l);
 }
 
 static void image_texture_clear(struct texture_image *img)
