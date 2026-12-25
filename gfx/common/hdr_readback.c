@@ -108,6 +108,67 @@ void hdr_readback_row_half(uint16_t *dst, const uint16_t *src,
    }
 }
 
+static void hdr_readback_half_table(uint16_t *table)
+{
+   unsigned i;
+   /* Negative values and NaNs are black. At 125 scRGB units
+    * (binary16 0x57d0) brightness saturates at 10000 nits. */
+   for (i = 0; i < 0x57d0; i++)
+      table[i] = hdr_readback_pq16(hdr_readback_scrgb_nits(
+               retro_half_to_float((uint16_t)i)));
+   memset(table + 0x57d0, 0xff, (0x7c01 - 0x57d0) * sizeof(*table));
+   memset(table + 0x7c01, 0, (65536 - 0x7c01) * sizeof(*table));
+}
+
+static INLINE void hdr_readback_half_lookup(uint16_t *out, const uint16_t *p,
+      unsigned width, const uint16_t *table, hdr_readback_light_t *light)
+{
+   unsigned x;
+   for (x = 0; x < width; x++, p += 4, out += 3)
+   {
+      /* Positive half codes sort in brightness order. */
+      unsigned peak = p[0] <= 0x7c00 ? p[0] : 0;
+      float level;
+      if (p[1] <= 0x7c00 && p[1] > peak) peak = p[1];
+      if (p[2] <= 0x7c00 && p[2] > peak) peak = p[2];
+      level = hdr_readback_scrgb_nits(retro_half_to_float((uint16_t)peak));
+      if (level > light->max)
+         light->max = level;
+      light->sum += level;
+      out[0] = table[p[0]];
+      out[1] = table[p[1]];
+      out[2] = table[p[2]];
+   }
+}
+
+unsigned hdr_readback_half_batches(uint16_t *dst, int x, int y,
+      unsigned width, unsigned height, hdr_readback_light_t *light,
+      void (*read_pixels)(int, int, unsigned, unsigned, uint16_t *))
+{
+   size_t stride = (size_t)width * 3;
+   unsigned row = 0;
+   unsigned rows;
+   uint16_t *table;
+   if ((size_t)width * height < HDR_READBACK_HALF_MIN_PIXELS || height < 4)
+      return 0;
+   rows = height - (unsigned)(1 + 65535 / stride);
+   table = dst + rows * stride;
+   hdr_readback_half_table(table);
+   while (rows - row >= 3)
+   {
+      /* Each pixel needs three output and four input components.
+       * Keep both regions below the table and above earlier output. */
+      unsigned n = (rows - row) * 3 / 7;
+      unsigned count = n * width;
+      uint16_t *src = dst + n * stride;
+      read_pixels(x, y + (int)row, width, n, src);
+      hdr_readback_half_lookup(dst, src, count, table, light);
+      dst += n * stride;
+      row += n;
+   }
+   return row;
+}
+
 void hdr_readback_half_rect(uint16_t *dst, const uint8_t *src, size_t pitch,
       unsigned width, unsigned height, bool flip, hdr_readback_light_t *light)
 {
@@ -118,39 +179,16 @@ void hdr_readback_half_rect(uint16_t *dst, const uint8_t *src, size_t pitch,
 
    /* Borrow whole rows that will be written last. Each binary16 code
     * needs one RGB48 component. Keep small captures on the row path. */
-   if ((size_t)width * height >= 512 * 1024 && height > 1)
+   if ((size_t)width * height >= HDR_READBACK_HALF_MIN_PIXELS && height > 1)
    {
       unsigned rows = height - (unsigned)(1 + 65535 / stride);
       uint16_t *table = flip ? dst : dst + rows * stride;
-      unsigned i;
-      /* Negative values and NaNs are black. At 125 scRGB units
-       * (binary16 0x57d0) brightness saturates at 10000 nits. */
-      for (i = 0; i < 0x57d0; i++)
-         table[i] = hdr_readback_pq16(hdr_readback_scrgb_nits(
-                  retro_half_to_float((uint16_t)i)));
-      memset(table + 0x57d0, 0xff, (0x7c01 - 0x57d0) * sizeof(*table));
-      memset(table + 0x7c01, 0, (65536 - 0x7c01) * sizeof(*table));
-
+      hdr_readback_half_table(table);
       for (; y < rows; y++)
       {
          const uint16_t *p = (const uint16_t*)(src + y * pitch);
          uint16_t *out = dst + (flip ? height - 1 - y : y) * stride;
-         unsigned x;
-         for (x = 0; x < width; x++, p += 4, out += 3)
-         {
-            /* Positive half codes sort in brightness order. */
-            unsigned peak = p[0] <= 0x7c00 ? p[0] : 0;
-            float level;
-            if (p[1] <= 0x7c00 && p[1] > peak) peak = p[1];
-            if (p[2] <= 0x7c00 && p[2] > peak) peak = p[2];
-            level = hdr_readback_scrgb_nits(retro_half_to_float((uint16_t)peak));
-            if (level > light->max)
-               light->max = level;
-            light->sum += level;
-            out[0] = table[p[0]];
-            out[1] = table[p[1]];
-            out[2] = table[p[2]];
-         }
+         hdr_readback_half_lookup(out, p, width, table, light);
       }
    }
    for (; y < height; y++)

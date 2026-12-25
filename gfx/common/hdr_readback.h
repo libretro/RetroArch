@@ -45,6 +45,14 @@ void hdr_readback_half_rect(uint16_t *dst, const uint8_t *src, size_t pitch,
 void hdr_readback_row_float(uint16_t *dst, const float *src,
       unsigned width, hdr_readback_light_t *light);
 
+#define HDR_READBACK_HALF_MIN_PIXELS (512u * 1024u)
+
+/* Return the number of complete RGBA16F rows converted. Finish the
+ * remaining rows with hdr_readback_float_rect after releasing the table. */
+unsigned hdr_readback_half_batches(uint16_t *dst, int x, int y,
+      unsigned width, unsigned height, hdr_readback_light_t *light,
+      void (*read_pixels)(int, int, unsigned, unsigned, uint16_t *));
+
 /* Read tightly packed RGBA floats in bottom-up order, borrowing the
  * unwritten part of the RGB48 destination for complete batches. */
 void hdr_readback_float_rect(uint16_t *dst, int x, int y,

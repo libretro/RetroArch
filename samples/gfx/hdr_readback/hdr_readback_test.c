@@ -35,6 +35,22 @@ static void read_pixels(int x, int y, unsigned w, unsigned h, float *p)
       }
 }
 
+static void read_half(int x, int y, unsigned w, unsigned h, uint16_t *p)
+{
+   unsigned i, j;
+   reads++;
+   for (j = 0; j < h; j++)
+      for (i = 0; i < w; i++, p += 4)
+      {
+         float r = (float)((x + i) % 17) / 8;
+         float g = (float)((y + j) % 23) / 16;
+         p[0] = retro_float_to_half(r);
+         p[1] = retro_float_to_half(g);
+         p[2] = retro_float_to_half(r + g);
+         p[3] = 0x3c00;
+      }
+}
+
 static void test_rect(unsigned w, unsigned h, unsigned offset)
 {
    size_t bytes = (size_t)w * h * 6;
@@ -53,7 +69,11 @@ static void test_rect(unsigned w, unsigned h, unsigned offset)
          hdr_readback_row_float(expected + i * w * 3, row, w, &ref);
       }
       reads = 0;
-      hdr_readback_float_rect(base + offset, 5, 7, w, h, &actual, read_pixels);
+      i = hdr_readback_half_batches(base + offset, 5, 7, w, h, &actual, read_half);
+      CHECK((i != 0) == ((size_t)w * h >= HDR_READBACK_HALF_MIN_PIXELS),
+            "half batch selection");
+      hdr_readback_float_rect(base + offset + i * w * 3, 5, 7 + i, w,
+            h - i, &actual, read_pixels);
       CHECK(!offset || base[0] == 0xbeef, "rectangle prefix");
       CHECK(!memcmp(expected, base + offset, bytes), "batched RGB48");
       CHECK(actual.sum == ref.sum && actual.max == ref.max, "batched light");
@@ -152,6 +172,8 @@ int main(void)
       test_rect(513, i, 0);
    }
    test_rect(1920, 128, 1);
+   test_rect(1024, 512, 0);
+   test_rect(1031, 517, 1);
    test_rect(17, 2160, 0);
 
    memset(half, 0, sizeof(half));
