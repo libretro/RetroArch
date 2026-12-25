@@ -102,8 +102,15 @@ static void *stub_record(const char *method, const char *url,
 
    if (stub_multi_mode)
    {
+      unsigned i;
       if (stub_multi_count >= STUB_MULTI_MAX)
          return NULL;
+      /* As task_http.c does: a GET that is already being made */
+      for (i = 0; i < stub_multi_count && (!method || !strcmp(method, "GET")); i++)
+         if (     !stub_multi_requests[i].completed
+               && !strcmp(stub_multi_requests[i].method, "GET")
+               && !strcmp(stub_multi_requests[i].url, url))
+            return NULL;
       request = &stub_multi_requests[stub_multi_count++];
       memset(request, 0, sizeof(*request));
       strlcpy(request->method, method ? method : "GET",

@@ -83,6 +83,9 @@ static const char *gdrive_client_secret(void)
 /* ========== Types ========== */
 
 #define GDRIVE_MAX_FOLDERS 128
+/* More pages than this of a thousand files each is no sync's */
+#define GDRIVE_LIST_PAGES 1000
+#define GDRIVE_FOLDER_TYPE   "application/vnd.google-apps.folder"
 
 /* Longest folder name a walk resolves, terminator included */
 #define GDRIVE_MAX_SEGMENT 256
@@ -154,8 +157,9 @@ typedef struct gdrive_folder_walk
    struct gdrive_folder_walk *next_waiter;
 } gdrive_folder_walk_t;
 
-/* parent_id and segment are lent by the walk that issued the create:
- * it stays on the waiter list for as long as the entry exists. */
+/* parent_id and segment are lent by the walk that issued the search:
+ * it stays on the waiter list, its last, for as long as the entry
+ * exists. */
 struct gdrive_pending_folder_entry
 {
    const char *parent_id;
@@ -164,6 +168,32 @@ struct gdrive_pending_folder_entry
    gdrive_folder_walk_t *waiters;
    gdrive_pending_folder_entry_t *next;
 };
+
+/* A file or folder of a listing, by the ID of the folder it is in */
+typedef struct gdrive_list_entry
+{
+   char  *id;
+   char  *name;
+   char  *parent;
+   char  *path;                    /* a folder's, once it is known */
+   struct gdrive_list_entry *next; /* folder to go through after it */
+   size_t seq;                     /* place in the server's answer */
+   char   md5[33];
+   bool   folder;
+} gdrive_list_entry_t;
+
+/* A listing, a page at a time */
+typedef struct
+{
+   cloud_sync_complete_handler_t cb;
+   void    *user_data;
+   gdrive_list_entry_t **entries;
+   size_t   count;
+   size_t   cap;
+   char    *token;                 /* where the next page starts */
+   unsigned pages;
+   char     file[PATH_MAX_LENGTH];
+} gdrive_list_state_t;
 
 /* For the begin sequence (token + folder lookup) */
 typedef struct
@@ -499,9 +529,10 @@ static bool gdrive_json_int(const char *json_data, size_t json_len,
  * Extract the ID of the first file from a Google Drive file list response.
  * Sets id_out to empty string if the files array is empty.  False when the
  * response holds no complete list: that does not say there is no such file.
+ * md5_out, 33 bytes, may be NULL; it is empty when the response has none.
  */
 static bool gdrive_extract_first_id(const char *data, size_t len,
-      char *id_out, size_t id_size)
+      char *id_out, size_t id_size, char *md5_out)
 {
    rjson_t *json;
    enum rjson_type type;
@@ -513,6 +544,8 @@ static bool gdrive_extract_first_id(const char *data, size_t len,
 
    id_out[0] = '\0';
    key[0]    = '\0';
+   if (md5_out)
+      md5_out[0] = '\0';
 
    if (!data || !len)
       return false;
@@ -565,6 +598,9 @@ static bool gdrive_extract_first_id(const char *data, size_t len,
             {
                if (in_file_obj && string_is_equal(key, "id"))
                   strlcpy(id_out, str, id_size);
+               else if (md5_out && in_file_obj
+                     && string_is_equal(key, "md5Checksum"))
+                  strlcpy(md5_out, str, 33);
                is_key = true;
             }
             break;
@@ -717,7 +753,7 @@ static void gdrive_find_folder_cb(retro_task_t *task, void *task_data,
    }
 
    if (!gdrive_extract_first_id(data->data, data->len,
-         gdrive_st.folder_id, sizeof(gdrive_st.folder_id)))
+         gdrive_st.folder_id, sizeof(gdrive_st.folder_id), NULL))
    {
       RARCH_WARN(GDPFX "No list of files in the answer to the folder search\n");
       gdrive_st.folder_id[0] = '\0';
@@ -888,9 +924,11 @@ static void gdrive_folder_walk_resolved(gdrive_folder_walk_t *walk,
    gdrive_folder_walk_enter(walk, folder_id);
 }
 
-/* Pending creates are keyed by the Drive parent ID and the raw child name.
- * They are separate from the completed-folder cache: an entry owns every
- * walk waiting for the one in-flight POST for that key. */
+/* Folders being looked for, and created when there is none, are keyed by
+ * the Drive parent ID and the raw child name. They are separate from the
+ * completed-folder cache: an entry owns every walk waiting for that key.
+ * One search for it is in flight at a time - the HTTP task refuses a GET
+ * that another is already making - and so is one create. */
 static gdrive_pending_folder_entry_t *gdrive_pending_folder_find(
       const char *parent_id, const char *segment, size_t segment_len)
 {
@@ -973,39 +1011,23 @@ static void gdrive_folder_create_cb(retro_task_t *task, void *task_data,
    gdrive_pending_folder_finish(entry, folder_id, true);
 }
 
-/* Issue the one create for the walk's current segment. The request body
- * is written once, into the buffer it is sent from. */
-static GDRIVE_NOINLINE void gdrive_folder_create(gdrive_folder_walk_t *walk,
-      size_t segment_len)
+/* Issue the one create for a folder the search did not find. The request
+ * body is written once, into the buffer it is sent from. */
+static GDRIVE_NOINLINE void gdrive_folder_create(
+      gdrive_pending_folder_entry_t *pending)
 {
    char json[2048];
    size_t pos;
    char *headers;
-   gdrive_pending_folder_entry_t *pending =
-      (gdrive_pending_folder_entry_t*)calloc(1, sizeof(*pending));
-
-   if (!pending)
-   {
-      RARCH_WARN(GDPFX "Out of memory tracking folder creation\n");
-      gdrive_walk_fail(walk);
-      return;
-   }
-
-   pending->parent_id        = walk->current_parent;
-   pending->segment          = walk->remaining;
-   pending->segment_len      = segment_len;
-   pending->waiters          = walk;
-   pending->next             = gdrive_st.pending_folders;
-   gdrive_st.pending_folders = pending;
 
    pos  = strlcpy(json, "{\"name\":\"", sizeof(json));
    pos += gdrive_json_escape_n(json + pos, sizeof(json) - pos,
-         walk->remaining, segment_len);
+         pending->segment, pending->segment_len);
    snprintf(json + pos, sizeof(json) - pos,
          "\","
          "\"mimeType\":\"application/vnd.google-apps.folder\","
          "\"parents\":[\"%s\"]}",
-         walk->current_parent);
+         pending->parent_id);
 
    headers = gdrive_get_headers("Content-Type: application/json\r\n");
    if (!task_push_http_post_transfer_with_headers(
@@ -1013,7 +1035,7 @@ static GDRIVE_NOINLINE void gdrive_folder_create(gdrive_folder_walk_t *walk,
          headers, gdrive_folder_create_cb, pending))
    {
       RARCH_WARN(GDPFX "Could not request creation of folder \"%.*s\"\n",
-            (int)segment_len, walk->remaining);
+            (int)pending->segment_len, pending->segment);
       gdrive_pending_folder_finish(pending, NULL, false);
    }
    free(headers);
@@ -1022,51 +1044,31 @@ static GDRIVE_NOINLINE void gdrive_folder_create(gdrive_folder_walk_t *walk,
 static void gdrive_folder_search_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
-   gdrive_folder_walk_t *walk = (gdrive_folder_walk_t *)user_data;
+   gdrive_pending_folder_entry_t *pending =
+      (gdrive_pending_folder_entry_t *)user_data;
    http_transfer_data_t *data = (http_transfer_data_t *)task_data;
-   const gdrive_folder_entry_t *cached;
-   gdrive_pending_folder_entry_t *pending;
-   size_t segment_len;
    char folder_id[256];
 
    if (!data || data->status < 200 || data->status >= 300)
    {
       if (data)
          gdrive_log_http_failure("folder search", data);
-      gdrive_walk_fail(walk);
-      return;
-   }
-
-   /* A create for this folder may have completed, or still be in
-    * flight, since the search was sent: either one is the answer. */
-   if ((cached = gdrive_folder_cache_find(walk->dir_path,
-         gdrive_walk_cache_len(walk))))
-   {
-      gdrive_folder_walk_enter(walk, cached->id);
-      return;
-   }
-
-   segment_len = gdrive_walk_segment_len(walk);
-   if ((pending = gdrive_pending_folder_find(walk->current_parent,
-         walk->remaining, segment_len)))
-   {
-      walk->next_waiter = pending->waiters;
-      pending->waiters  = walk;
+      gdrive_pending_folder_finish(pending, NULL, false);
       return;
    }
 
    if (!gdrive_extract_first_id(data->data, data->len,
-         folder_id, sizeof(folder_id)))
+         folder_id, sizeof(folder_id), NULL))
    {
       RARCH_WARN(GDPFX "No list of files in the answer to the folder search\n");
-      gdrive_walk_fail(walk);
+      gdrive_pending_folder_finish(pending, NULL, false);
       return;
    }
 
    if (folder_id[0])
-      gdrive_folder_walk_resolved(walk, folder_id);
+      gdrive_pending_folder_finish(pending, folder_id, true);
    else
-      gdrive_folder_create(walk, segment_len);
+      gdrive_folder_create(pending);
 }
 
 static GDRIVE_NOINLINE void gdrive_folder_walk_next(
@@ -1075,6 +1077,7 @@ static GDRIVE_NOINLINE void gdrive_folder_walk_next(
    char url[2048];
    size_t pos;
    char *headers;
+   gdrive_pending_folder_entry_t *pending;
    size_t segment_len = gdrive_walk_segment_len(walk);
 
    if (segment_len >= GDRIVE_MAX_SEGMENT)
@@ -1083,6 +1086,29 @@ static GDRIVE_NOINLINE void gdrive_folder_walk_next(
       gdrive_walk_fail(walk);
       return;
    }
+
+   /* Being looked for by another walk */
+   if ((pending = gdrive_pending_folder_find(walk->current_parent,
+         walk->remaining, segment_len)))
+   {
+      walk->next_waiter = pending->waiters;
+      pending->waiters  = walk;
+      return;
+   }
+
+   if (!(pending = (gdrive_pending_folder_entry_t*)
+            calloc(1, sizeof(*pending))))
+   {
+      RARCH_WARN(GDPFX "Out of memory looking for a folder\n");
+      gdrive_walk_fail(walk);
+      return;
+   }
+   pending->parent_id        = walk->current_parent;
+   pending->segment          = walk->remaining;
+   pending->segment_len      = segment_len;
+   pending->waiters          = walk;
+   pending->next             = gdrive_st.pending_folders;
+   gdrive_st.pending_folders = pending;
 
    pos  = strlcpy(url, GDRIVE_API_BASE "/files?q=name='", sizeof(url));
    pos += gdrive_url_put_name(url + pos, sizeof(url) - pos,
@@ -1096,11 +1122,11 @@ static GDRIVE_NOINLINE void gdrive_folder_walk_next(
 
    headers = gdrive_get_headers(NULL);
    if (!task_push_http_transfer_with_headers(url, true, NULL,
-         headers, gdrive_folder_search_cb, walk))
+         headers, gdrive_folder_search_cb, pending))
    {
       RARCH_WARN(GDPFX "Could not search for folder \"%.*s\"\n",
             (int)segment_len, walk->remaining);
-      gdrive_walk_fail(walk);
+      gdrive_pending_folder_finish(pending, NULL, false);
    }
    free(headers);
 }
@@ -1194,7 +1220,7 @@ static bool gdrive_search_file(const char *name,
          name, strlen(name));
    snprintf(url + pos, sizeof(url) - pos,
          "'+and+'%s'+in+parents+and+trashed=false"
-         "&fields=files(id)&pageSize=1",
+         "&fields=files(id,md5Checksum)&pageSize=1",
          parent_id);
 
    headers = gdrive_get_headers(NULL);
@@ -1623,6 +1649,7 @@ static void gdrive_read_search_cb(retro_task_t *task, void *task_data,
 {
    gdrive_cb_state_t    *cb_st = (gdrive_cb_state_t *)user_data;
    http_transfer_data_t *data  = (http_transfer_data_t *)task_data;
+   char md5[33];
    char url[2048];
    char *headers;
 
@@ -1640,7 +1667,7 @@ static void gdrive_read_search_cb(retro_task_t *task, void *task_data,
    }
 
    if (!gdrive_extract_first_id(data->data, data->len,
-         cb_st->file_id, sizeof(cb_st->file_id)))
+         cb_st->file_id, sizeof(cb_st->file_id), md5))
    {
       RARCH_WARN(GDPFX "No list of files in the answer for %s\n", cb_st->path);
       gdrive_cb_state_finish(cb_st, false);
@@ -1650,6 +1677,15 @@ static void gdrive_read_search_cb(retro_task_t *task, void *task_data,
    if (!cb_st->file_id[0])
    {
       /* File doesn't exist on server - that's OK */
+      gdrive_cb_state_finish(cb_st, true);
+      return;
+   }
+
+   /* The file the caller has */
+   if (     cb_st->version && *md5
+         && string_is_equal(cb_st->version->have, md5))
+   {
+      cb_st->version->same = true;
       gdrive_cb_state_finish(cb_st, true);
       return;
    }
@@ -1959,7 +1995,7 @@ static void gdrive_update_search_cb(retro_task_t *task, void *task_data,
    }
 
    if (!gdrive_extract_first_id(data->data, data->len,
-         cb_st->file_id, sizeof(cb_st->file_id)))
+         cb_st->file_id, sizeof(cb_st->file_id), NULL))
    {
       RARCH_WARN(GDPFX "No list of files in the answer for %s\n", cb_st->path);
       gdrive_cb_state_finish(cb_st, false);
@@ -2062,7 +2098,7 @@ static void gdrive_delete_search_cb(retro_task_t *task, void *task_data,
    }
 
    if (!gdrive_extract_first_id(data->data, data->len,
-         cb_st->file_id, sizeof(cb_st->file_id)))
+         cb_st->file_id, sizeof(cb_st->file_id), NULL))
    {
       RARCH_WARN(GDPFX "No list of files in the answer for %s\n", cb_st->path);
       gdrive_cb_state_finish(cb_st, false);
@@ -2156,6 +2192,402 @@ static bool gdrive_delete(const char *path,
    return true;
 }
 
+/* ========== List ========== */
+
+static void gdrive_list_entry_free(gdrive_list_entry_t *e)
+{
+   if (!e)
+      return;
+   free(e->id);
+   free(e->name);
+   free(e->parent);
+   free(e->path);
+   free(e);
+}
+
+/* The completion of the listing's own requests: @file is the list */
+static void gdrive_list_done(void *user_data, const char *path,
+      bool success, RFILE *file)
+{
+   size_t               i;
+   gdrive_list_state_t *st = (gdrive_list_state_t*)user_data;
+
+   if (!success)
+      RARCH_WARN(GDPFX "Could not list the files.\n");
+   st->cb(st->user_data, NULL, success, file);
+   for (i = 0; i < st->count; i++)
+      gdrive_list_entry_free(st->entries[i]);
+   free(st->entries);
+   free(st->token);
+   free(st);
+}
+
+/* Takes @e, whole or not. False when out of memory. */
+static bool gdrive_list_add(gdrive_list_state_t *st, gdrive_list_entry_t *e)
+{
+   /* In no folder, or with a name no key can hold: not the sync's */
+   if (     !e->id || !e->parent || string_is_empty(e->name)
+         || strpbrk(e->name, "/\t\n")
+         || string_is_equal(e->name, ".") || string_is_equal(e->name, ".."))
+   {
+      gdrive_list_entry_free(e);
+      return true;
+   }
+   if (st->count == st->cap)
+   {
+      size_t                cap     = st->cap ? st->cap * 2 : 256;
+      gdrive_list_entry_t **entries = (gdrive_list_entry_t**)
+            realloc(st->entries, cap * sizeof(*entries));
+      if (!entries)
+      {
+         gdrive_list_entry_free(e);
+         return false;
+      }
+      st->entries = entries;
+      st->cap     = cap;
+   }
+   e->seq                   = st->count;
+   st->entries[st->count++] = e;
+   return true;
+}
+
+/* A page's files, and where the next one starts. False when it is not a
+ * whole page. */
+static bool gdrive_list_page(gdrive_list_state_t *st,
+      const char *data, size_t len)
+{
+   enum rjson_type      type;
+   rjson_t             *json;
+   char                 key[32];   /* of the page, or of a file */
+   gdrive_list_entry_t *e        = NULL;
+   int                  depth    = 0;
+   bool                 ok       = true;
+   bool                 files    = false;
+   bool                 in_files = false;
+
+   key[0] = '\0';
+   if (!data || !len || !(json = rjson_open_buffer(data, len)))
+      return false;
+
+   while (   ok
+         && (type = rjson_next(json)) != RJSON_DONE
+         && type != RJSON_ERROR)
+   {
+      switch (type)
+      {
+         case RJSON_OBJECT:
+            if (++depth == 3 && in_files)
+               ok = (e = (gdrive_list_entry_t*)calloc(1, sizeof(*e))) != NULL;
+            break;
+         case RJSON_ARRAY:
+            if (++depth == 2 && string_is_equal(key, "files"))
+               files = in_files = true;
+            break;
+         case RJSON_OBJECT_END:
+            if (--depth == 2 && e)
+            {
+               ok = gdrive_list_add(st, e);
+               e  = NULL;
+            }
+            break;
+         case RJSON_ARRAY_END:
+            if (--depth == 1)
+               in_files = false;
+            break;
+         case RJSON_TRUE:
+            /* Not all was looked through */
+            if (depth == 1 && string_is_equal(key, "incompleteSearch"))
+               ok = false;
+            break;
+         case RJSON_STRING:
+         {
+            const char *str = rjson_get_string(json, NULL);
+            char      **to  = NULL;
+
+            if (     rjson_get_context_type(json) == RJSON_OBJECT
+                  && (rjson_get_context_count(json) & 1))
+            {
+               if (depth == 1 || (depth == 3 && e))
+                  strlcpy(key, str, sizeof(key));
+            }
+            else if (depth == 1)
+            {
+               if (string_is_equal(key, "nextPageToken"))
+                  to = &st->token;
+            }
+            else if (!e)
+               break;
+            else if (depth == 4)
+            {
+               if (string_is_equal(key, "parents"))
+                  to = &e->parent;
+            }
+            else if (string_is_equal(key, "id"))
+               to = &e->id;
+            else if (string_is_equal(key, "name"))
+               to = &e->name;
+            else if (string_is_equal(key, "mimeType"))
+               e->folder = string_is_equal(str, GDRIVE_FOLDER_TYPE);
+            else if (string_is_equal(key, "md5Checksum")
+                  && strlen(str) == 32
+                  && strspn(str, "0123456789abcdef") == 32)
+               strlcpy(e->md5, str, sizeof(e->md5));
+
+            if (to && !*to)
+               ok = (*to = strdup(str)) != NULL;
+            break;
+         }
+         default:
+            break;
+      }
+   }
+   gdrive_list_entry_free(e);
+   rjson_free(json);
+   return ok && files && type == RJSON_DONE;
+}
+
+/* By folder, then name, files first, then as the server listed them */
+static int gdrive_list_cmp(const void *a_, const void *b_)
+{
+   const gdrive_list_entry_t *a = *(gdrive_list_entry_t* const*)a_;
+   const gdrive_list_entry_t *b = *(gdrive_list_entry_t* const*)b_;
+   int ret                      = strcmp(a->parent, b->parent);
+   if (!ret)
+      ret = strcmp(a->name, b->name);
+   if (!ret)
+      ret = (int)a->folder - (int)b->folder;
+   if (!ret)
+      ret = a->seq < b->seq ? -1 : 1;
+   return ret;
+}
+
+/* Drive lets a folder hold any number of files of one name. They are one
+ * file to the sync, and which one a search finds is not told, so its MD5
+ * is not either. Of folders the first is kept. */
+static void gdrive_list_unique(gdrive_list_state_t *st)
+{
+   size_t i, n = 0;
+   qsort(st->entries, st->count, sizeof(*st->entries), gdrive_list_cmp);
+   for (i = 0; i < st->count; i++)
+   {
+      gdrive_list_entry_t *e    = st->entries[i];
+      gdrive_list_entry_t *last = n ? st->entries[n - 1] : NULL;
+      if (     last && last->folder == e->folder
+            && string_is_equal(last->parent, e->parent)
+            && string_is_equal(last->name, e->name))
+      {
+         /* The same one can be on two pages */
+         if (!string_is_equal(last->id, e->id))
+         {
+            RARCH_WARN(GDPFX "More than one %s \"%s\" in the same folder.\n",
+                  e->folder ? "folder" : "file", e->name);
+            last->md5[0] = '\0';
+         }
+         gdrive_list_entry_free(e);
+      }
+      else
+         st->entries[n++] = e;
+   }
+   st->count = n;
+}
+
+/* The first entry in the folder @id, or where it would be */
+static size_t gdrive_list_first_in(const gdrive_list_state_t *st,
+      const char *id)
+{
+   size_t lo = 0, hi = st->count;
+   while (lo < hi)
+   {
+      size_t mid = lo + (hi - lo) / 2;
+      if (strcmp(st->entries[mid]->parent, id) < 0)
+         lo = mid + 1;
+      else
+         hi = mid;
+   }
+   return lo;
+}
+
+/* Writes the files under the sync's folder, going through it from the
+ * top: what is not reached that way is in another. The manifest and the
+ * copies kept of files replaced or deleted are none of the sync's. */
+static bool gdrive_list_write(gdrive_list_state_t *st, RFILE *out)
+{
+   const char          *id   = gdrive_st.folder_id;
+   const char          *dir  = "";
+   gdrive_list_entry_t *at   = NULL;
+   gdrive_list_entry_t *tail = NULL;
+   gdrive_list_entry_t *head = NULL;
+
+   gdrive_list_unique(st);
+   for (;;)
+   {
+      size_t i;
+      size_t dir_len = strlen(dir);
+      for (i = gdrive_list_first_in(st, id); i < st->count
+            && string_is_equal(st->entries[i]->parent, id); i++)
+      {
+         gdrive_list_entry_t *e = st->entries[i];
+         size_t            _len = strlen(e->name);
+
+         if (dir_len + _len + 2 > PATH_MAX_LENGTH)
+            return false;
+         if (e->folder)
+         {
+            /* Been there: moved between two pages, into its own */
+            if (e->path)
+               continue;
+            if (!(e->path = (char*)malloc(dir_len + _len + 2)))
+               return false;
+            memcpy(e->path, dir, dir_len);
+            memcpy(e->path + dir_len, e->name, _len);
+            /* Not to be searched for again, while there is room */
+            if (gdrive_st.folder_count < GDRIVE_MAX_FOLDERS)
+               gdrive_folder_cache_add(e->path, dir_len + _len, e->id);
+            e->path[dir_len + _len]     = '/';
+            e->path[dir_len + _len + 1] = '\0';
+            if (tail)
+               tail->next = e;
+            else
+               head       = e;
+            tail          = e;
+            continue;
+         }
+         if (     (!dir_len && string_is_equal(e->name, CLOUD_SYNC_SERVER_MANIFEST))
+               || cloud_sync_backup_name(e->name))
+            continue;
+         if (     filestream_write(out, dir, (int64_t)dir_len) != (int64_t)dir_len
+               || filestream_write(out, e->name, (int64_t)_len) != (int64_t)_len
+               || (*e->md5 && (   filestream_write(out, "\t\t", 2) != 2
+                               || filestream_write(out, e->md5, 32) != 32))
+               || filestream_write(out, "\n", 1) != 1)
+            return false;
+      }
+      at = at ? at->next : head;
+      if (!at)
+         return true;
+      id  = at->id;
+      dir = at->path;
+   }
+}
+
+/* The list file, from all pages */
+static void gdrive_list_finish(gdrive_list_state_t *st,
+      gdrive_cb_state_t *cb_st)
+{
+   int64_t len = 0;
+   bool    ok  = false;
+   RFILE  *out = filestream_open(st->file, RETRO_VFS_FILE_ACCESS_WRITE,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+
+   if (out)
+   {
+      ok  = gdrive_list_write(st, out);
+      len = filestream_tell(out);
+      if (filestream_close(out) != 0)
+         ok = false;
+      if (ok && len > 0 && !(cb_st->rfile = filestream_open(st->file,
+                  RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+         ok = false;
+      if (!cb_st->rfile)
+         filestream_delete(st->file);
+   }
+   gdrive_cb_state_finish(cb_st, ok);
+}
+
+static void gdrive_do_list(gdrive_cb_state_t *cb_st);
+
+static void gdrive_list_cb(retro_task_t *task, void *task_data,
+      void *user_data, const char *err)
+{
+   gdrive_cb_state_t    *cb_st = (gdrive_cb_state_t*)user_data;
+   gdrive_list_state_t  *st    = (gdrive_list_state_t*)cb_st->user_data;
+   http_transfer_data_t *data  = (http_transfer_data_t*)task_data;
+
+   if (!data || data->status < 200 || data->status >= 300)
+   {
+      if (data && data->status == 401 && !cb_st->retried)
+      {
+         cb_st->retried = true;
+         gdrive_refresh_then_retry(gdrive_do_list, cb_st);
+         return;
+      }
+      gdrive_log_http_failure("the list of files", data);
+      gdrive_cb_state_finish(cb_st, false);
+      return;
+   }
+
+   cb_st->retried = false;
+   free(st->token);
+   st->token      = NULL;
+   if (     !gdrive_list_page(st, data->data, data->len)
+         || (st->token && ++st->pages >= GDRIVE_LIST_PAGES))
+   {
+      RARCH_WARN(GDPFX "Could not make out the list of files.\n");
+      gdrive_cb_state_finish(cb_st, false);
+   }
+   else if (st->token)
+      gdrive_do_list(cb_st);
+   else
+      gdrive_list_finish(st, cb_st);
+}
+
+/* All that the sync may see is what it made (GDRIVE_SCOPE), so that is
+ * asked for whole, a thousand files a page, and not a folder at a time. */
+static void gdrive_do_list(gdrive_cb_state_t *cb_st)
+{
+   static const char query[] = GDRIVE_API_BASE "/files?q=trashed=false"
+         "&fields=nextPageToken,incompleteSearch,"
+         "files(id,name,parents,mimeType,md5Checksum)&pageSize=1000";
+   gdrive_list_state_t *st      = (gdrive_list_state_t*)cb_st->user_data;
+   char                *token   = NULL;
+   char                *url     = NULL;
+   char                *headers = NULL;
+   bool                 ok      = false;
+
+   if (st->token)
+      net_http_urlencode(&token, st->token);
+   if (token || !st->token)
+   {
+      size_t len = sizeof(query) + sizeof("&pageToken=")
+            + (token ? strlen(token) : 0);
+      if ((url = (char*)malloc(len)))
+      {
+         snprintf(url, len, "%s%s%s", query,
+               token ? "&pageToken=" : "", token ? token : "");
+         RARCH_DBG(GDPFX "LIST page %u\n", st->pages + 1);
+         headers = gdrive_get_headers(NULL);
+         ok      = headers && task_push_http_transfer_with_headers(url, true,
+               NULL, headers, gdrive_list_cb, cb_st) != NULL;
+      }
+   }
+   free(token);
+   free(url);
+   free(headers);
+   if (!ok)
+      gdrive_cb_state_finish(cb_st, false);
+}
+
+static bool gdrive_list(const char *file, cloud_sync_complete_handler_t cb,
+      void *user_data)
+{
+   gdrive_cb_state_t   *cb_st = (gdrive_cb_state_t*)calloc(1, sizeof(*cb_st));
+   gdrive_list_state_t *st    = (gdrive_list_state_t*)calloc(1, sizeof(*st));
+
+   if (     !cb_st || !st
+         || strlcpy(st->file, file, sizeof(st->file)) >= sizeof(st->file))
+   {
+      free(cb_st);
+      free(st);
+      return false;
+   }
+   st->cb           = cb;
+   st->user_data    = user_data;
+   cb_st->cb        = gdrive_list_done;
+   cb_st->user_data = st;
+   gdrive_do_list(cb_st);
+   return true;
+}
+
 /* ========== Driver Struct ========== */
 
 cloud_sync_driver_t cloud_sync_google_drive = {
@@ -2165,5 +2597,7 @@ cloud_sync_driver_t cloud_sync_google_drive = {
    gdrive_update,
    gdrive_delete,
    "google_drive",
-   CLOUD_SYNC_DRIVER_FLG_HASHES
+   CLOUD_SYNC_DRIVER_FLG_HASHES,
+   NULL,
+   gdrive_list
 };

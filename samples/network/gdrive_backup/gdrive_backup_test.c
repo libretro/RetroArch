@@ -21,6 +21,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 #include <unistd.h>
@@ -470,6 +471,293 @@ static void test_read_hashes(const char *tmp)
    filestream_write_file(tmp, "SAVEDATA", 8);
 }
 
+/* What a list handed over, and how */
+static char listed[16384];
+static bool listed_file;
+static void on_list(void *user_data, const char *path, bool success, RFILE *file)
+{
+   run_t  *run = (run_t*)user_data;
+   int64_t n   = file ? filestream_read(file, listed, sizeof(listed) - 1) : 0;
+   (void)path;
+   listed[n > 0 ? n : 0] = '\0';
+   listed_file           = file != NULL;
+   run->calls++;
+   run->success          = success;
+   if (file)
+      filestream_close(file);
+}
+
+static void answer(int status, const char *body)
+{
+   http_transfer_data_t resp;
+   stub_request_t       req = stub_pending;
+   char                *own = NULL;
+   CHECK(stub_has_pending, "a request must be pending");
+   if (!stub_has_pending)
+      return;
+   stub_has_pending = false;
+   memset(&resp, 0, sizeof(resp));
+   resp.status = status;
+   resp.len    = strlen(body);
+   /* sized to the body: a read past it is an ASan report */
+   if (resp.len && (own = (char*)malloc(resp.len)))
+      memcpy(own, body, resp.len);
+   resp.data   = own;
+   req.cb(NULL, &resp, req.user_data, NULL);
+   free(own);
+}
+
+static void list_start(run_t *run, const char *tmp)
+{
+   memset(run, 0, sizeof(*run));
+   gdrive_sync_end(on_list, run);
+   memset(run, 0, sizeof(*run));
+   strlcpy(gdrive_st.access_token, "token-1", sizeof(gdrive_st.access_token));
+   strlcpy(gdrive_st.folder_id, "ROOT", sizeof(gdrive_st.folder_id));
+   stub_has_pending        = false;
+   stub_pending.overlapped = false;
+   strlcpy(listed, "unanswered", sizeof(listed));
+   CHECK(cloud_sync_google_drive.cloud_sync_list(tmp, on_list, run),
+         "the list must start");
+}
+
+/* All the sync made is asked for, and what is under its folder told by
+ * walking down from it. */
+static void test_list(const char *tmp)
+{
+#define M1 "0123456789abcdef0123456789abcdef"
+#define M2 "ffffffffffffffffffffffffffffffff"
+#define F(id, name, parent, md5) "{\"id\":\"" id "\",\"name\":\"" name "\"," \
+      "\"mimeType\":\"application/octet-stream\",\"parents\":[\"" parent "\"]," \
+      "\"md5Checksum\":\"" md5 "\"}"
+#define D(id, name, parent) "{\"parents\":[\"" parent "\"],\"id\":\"" id "\"," \
+      "\"mimeType\":\"application/vnd.google-apps.folder\",\"name\":\"" name "\"}"
+#define ONE "{\"files\":[" F("a", "a.srm", "ROOT", M1) "]"
+   static const char base[] = GDRIVE_API_BASE "/files?q=trashed=false"
+      "&fields=nextPageToken,incompleteSearch,"
+      "files(id,name,parents,mimeType,md5Checksum)&pageSize=1000";
+   /* files before the folders they are in, and those before theirs */
+   static const char page1[] = "{\"kind\":\"drive#fileList\",\"incompleteSearch\":false,"
+      "\"files\":["
+      F("f1", "it's a \\\"#1\\\" \\u00e9.srm", "SUB", M1) ","
+      F("f2", "manifest.server", "ROOT", M1) ","
+      F("f3", "manifest.server", "SAVES", M1) ","
+      F("f4", "a.srm-261225-000000", "SAVES", M1) ","
+      F("f5", "x.srm", "ELSEWHERE", M1) ","
+      F("f6", "twice.srm", "SAVES", M1) ","
+      F("f7", "two.srm", "SAVES", M1) ","
+      F("f8", "two.srm", "SAVES", M2) ","
+      F("f9", "sla/sh.srm", "SAVES", M1) ","
+      F("fa", "ta\\tb.srm", "SAVES", M1) ","
+      F("fb", "..", "SAVES", M1) ","
+      F("fc", "short.srm", "SAVES", "0123") ","
+      F("fg", "long.srm", "SAVES", M1 "-3") ","
+      F("fd", "UP.srm", "SAVES", "0123456789ABCDEF0123456789abcdef") ","
+      "{\"id\":\"fe\",\"name\":\"shared.srm\"},"
+      "{\"id\":\"ff\",\"name\":\"nested.srm\",\"parents\":[\"SAVES\",\"ELSEWHERE\"],"
+      "\"owner\":{\"name\":\"me\",\"id\":\"9\",\"tags\":[\"t\"]}}"
+      "],\"nextPageToken\":\"~!!~/ x=+&\"}";
+   static const char page2[] = "{\"nextPageToken\":\"2\",\"files\":["
+      F("f6", "twice.srm", "SAVES", M1) ","
+      D("ROOT", "RetroArch", "MYDRIVE") ","
+      D("SUB", "sub dir", "SAVES") ","
+      D("LOOP1", "loop", "LOOP2") "," D("LOOP2", "loop", "LOOP1") "],"
+      "\"other\":[" F("fz", "other.srm", "SAVES", M1) "]}";
+   static const char page3[] = "{\"files\":["
+      F("g3", "saves", "ROOT", M1) ","
+      D("SAVES", "saves", "ROOT") "," D("SAVES2", "saves", "ROOT") ","
+      F("g1", "hidden.srm", "SAVES2", M1) ","
+      F("g2", "saves", "ROOT", M2) ","
+      D("EMPTY", "states", "ROOT") "]}";
+   static const char *bad[] = {
+      "", "{}", "[]", "{\"files\":{}}", "{\"files\":{\"x\":[]}}", "{\"files\":[", ONE,
+      ONE ",\"incompleteSearch\":true}",
+      "{\"a\":{\"files\":[]}}",
+      "<html>Sign in</html>",
+      "{\"error\":{\"code\":403}}" };
+   run_t    run;
+   unsigned i;
+
+   list_start(&run, tmp);
+   CHECK(!strcmp(stub_pending.url, base) && !strcmp(stub_pending.method, "GET"),
+         "the first page, got %s", stub_pending.url);
+   CHECK(!strcmp(stub_pending.headers, "Authorization: Bearer token-1\r\n"),
+         "with the token, got %s", stub_pending.headers);
+   answer(200, page1);
+   CHECK(!run.calls && stub_has_pending
+         && !strncmp(stub_pending.url, base, sizeof(base) - 1)
+         && !strcmp(stub_pending.url + sizeof(base) - 1,
+            "&pageToken=%7E%21%21%7E/%20x%3D%2B%26"),
+         "the next from where it ended, got %s", stub_pending.url);
+   /* The token has run out: that page again, with the next one */
+   answer(401, "{}");
+   CHECK(!run.calls && classify(&stub_pending) == REQ_TOKEN, "the token is refreshed");
+   answer(200, "{\"access_token\":\"token-2\",\"expires_in\":3599}");
+   CHECK(strstr(stub_pending.url, "x%3D") && strstr(stub_pending.headers, "token-2"),
+         "and that page asked for again, got %s", stub_pending.url);
+   answer(200, page2);
+   CHECK(strstr(stub_pending.url, "&pageToken=2"), "the third, got %s", stub_pending.url);
+   /* Each page may be the one to find it so */
+   answer(401, "{}");
+   answer(200, "{\"access_token\":\"token-3\",\"expires_in\":3599}");
+   answer(200, page3);
+   CHECK(!stub_has_pending && run.calls == 1 && run.success && listed_file
+         && !stub_pending.overlapped, "and that is all");
+   CHECK(!strcmp(listed,
+            "saves\n"
+            "saves/UP.srm\nsaves/long.srm\nsaves/manifest.server\t\t" M1 "\nsaves/nested.srm\n"
+            "saves/short.srm\nsaves/twice.srm\t\t" M1 "\nsaves/two.srm\n"
+            "saves/sub dir/it's a \"#1\" \xc3\xa9.srm\t\t" M1 "\n"),
+         "the sync's files, with an MD5 where it can be told: got \"%s\"", listed);
+
+   /* The folders are known now: a read goes straight to the one listed */
+   gdrive_read("saves/sub dir/b.srm", tmp, NULL, on_read, &run);
+   CHECK(classify(&stub_pending) == REQ_SEARCH
+         && strstr(stub_pending.url, "'SUB'+in+parents"),
+         "no search for a folder listed, got %s", stub_pending.url);
+   answer(200, "{\"files\":[]}");
+   gdrive_read("saves/b.srm", tmp, NULL, on_read, &run);
+   CHECK(strstr(stub_pending.url, "'SAVES'+in+parents") != NULL,
+         "nor for one there are two of, got %s", stub_pending.url);
+   answer(200, "{\"files\":[]}");
+
+   /* More folders than are remembered: all are listed all the same */
+   {
+      char  *many = (char*)malloc(65536);
+      char  *line;
+      size_t pos  = strlcpy(many, "{\"files\":[", 65536);
+      for (i = 0; i < GDRIVE_MAX_FOLDERS + 20; i++)
+         pos += snprintf(many + pos, 65536 - pos, "%s" D("D%u", "d%03u", "ROOT")
+               "," F("X%u", "%u", "D%u", M1), i ? "," : "", i, i, i, i, i);
+      strlcpy(many + pos, "]}", 65536 - pos);
+      list_start(&run, tmp);
+      answer(200, many);
+      for (i = 0, line = listed; (line = strchr(line, '\n')); line++)
+         i++;
+      CHECK(run.success && gdrive_st.folder_count == GDRIVE_MAX_FOLDERS
+            && i == GDRIVE_MAX_FOLDERS + 20,
+            "%d folders remembered, %u files listed", gdrive_st.folder_count, i);
+      CHECK(!gdrive_st.folder_evict && !strcmp(gdrive_st.folders[0].path, "d000"),
+            "none forgotten for another");
+      free(many);
+   }
+
+   /* A folder inside itself is gone through, and that ends */
+   list_start(&run, tmp);
+   answer(200, "{\"files\":[" D("A", "a", "ROOT") "," D("A", "b", "A") ","
+         F("1", "x", "A", M1) "]}");
+   CHECK(run.calls == 1 && run.success && !strcmp(listed, "a/x\t\t" M1 "\na/b/x\t\t" M1 "\n"),
+         "a folder in itself: got \"%s\"", listed);
+
+   /* Nothing there is an empty list, and no file */
+   list_start(&run, tmp);
+   answer(200, "{\"files\":[]}");
+   CHECK(run.calls == 1 && run.success && !listed_file && access(tmp, F_OK) != 0,
+         "no files: an empty list");
+   list_start(&run, tmp);
+   answer(200, "{\"files\":[" F("m", "manifest.server", "ROOT", M1) "]}");
+   CHECK(run.calls == 1 && run.success && !listed_file && access(tmp, F_OK) != 0,
+         "none of the sync's: an empty list");
+
+   /* One that cannot be whole is none */
+   for (i = 0; i < sizeof(bad) / sizeof(bad[0]) + 5; i++)
+   {
+      unsigned n = sizeof(bad) / sizeof(bad[0]);
+      list_start(&run, tmp);
+      if (i < n)
+         answer(200, bad[i]);
+      else if (i == n)
+         answer(403, "{}");
+      else if (i == n + 1)
+      {
+         answer(200, page1);
+         answer(500, "");
+      }
+      else if (i == n + 2)
+      {
+         answer(401, "{}");
+         answer(400, "{\"error\":\"invalid_grant\"}");
+      }
+      else if (i == n + 3)
+      {
+         answer(401, "{}");
+         answer(200, "{\"access_token\":\"token-2\"}");
+         answer(401, "{}");
+      }
+      else
+      {
+         stub_fail_next_push = true;
+         answer(200, page1);
+      }
+      CHECK(run.calls == 1 && !run.success && !stub_has_pending && !listed_file
+            && access(tmp, F_OK) != 0,
+            "bad list %u: %u reports, success %d", i, run.calls, run.success);
+   }
+   /* A server that never comes to an end */
+   list_start(&run, tmp);
+   for (i = 0; stub_has_pending && i < GDRIVE_LIST_PAGES + 5; i++)
+      answer(200, "{\"files\":[],\"nextPageToken\":\"again\"}");
+   CHECK(run.calls == 1 && !run.success && i == GDRIVE_LIST_PAGES,
+         "given up after %u pages", i);
+   /* A key too long to tell */
+   {
+      char name[1500], *deep = (char*)malloc(16384);
+      memset(name, 'n', sizeof(name) - 1);
+      name[sizeof(name) - 1] = '\0';
+      snprintf(deep, 16384, "{\"files\":[" D("1", "%s", "ROOT") "," D("2", "%s", "1") ","
+            F("3", "%s", "2", M1) "]}", name, name, name);
+      list_start(&run, tmp);
+      answer(200, deep);
+      CHECK(run.calls == 1 && !run.success && access(tmp, F_OK) != 0,
+            "a file that cannot be named: no list");
+      free(deep);
+   }
+   /* Nowhere to write it */
+   list_start(&run, "/nonexistent-dir/list");
+   answer(200, ONE "}");
+   CHECK(run.calls == 1 && !run.success, "no list file: a failure");
+
+   /* A read that names the file Drive has is not sent it */
+   {
+      static const struct { const char *have, *body; bool same; } c[] = {
+         { M1, "{\"files\":[{\"id\":\"FILE1\",\"md5Checksum\":\"" M1 "\"}]}", true  },
+         { M2, "{\"files\":[{\"id\":\"FILE1\",\"md5Checksum\":\"" M1 "\"}]}", false },
+         { "", "{\"files\":[{\"id\":\"FILE1\"}]}",                            false },
+         { M1, "{\"files\":[{\"id\":\"FILE1\"}]}",                            false } };
+      cloud_sync_version_t v;
+      for (i = 0; i < 4; i++)
+      {
+         memset(&run, 0, sizeof(run));
+         memset(&v, 0, sizeof(v));
+         strlcpy(v.have, c[i].have, sizeof(v.have));
+         gdrive_read("a.srm", tmp, &v, on_read, &run);
+         CHECK(strstr(stub_pending.url, "&fields=files(id,md5Checksum)&") != NULL,
+               "asked for the MD5, got %s", stub_pending.url);
+         answer(200, c[i].body);
+         if (c[i].same)
+            CHECK(run.calls == 1 && run.success && v.same && !stub_has_pending,
+                  "read %u: not sent", i);
+         else
+         {
+            CHECK(!run.calls && !v.same && strstr(stub_pending.url, "alt=media"),
+                  "read %u: sent", i);
+            answer(500, "");
+         }
+      }
+      memset(&run, 0, sizeof(run));
+      gdrive_read("a.srm", tmp, NULL, on_read, &run);
+      answer(200, c[0].body);
+      CHECK(stub_has_pending && strstr(stub_pending.url, "alt=media"), "nor held to one not named");
+      answer(500, "");
+   }
+   filestream_write_file(tmp, "SAVEDATA", 8);
+#undef M1
+#undef M2
+#undef F
+#undef D
+#undef ONE
+}
+
 /* The same for the folder everything is in: a second one would hide all
  * that the first holds. */
 static void test_root_search_without_a_list(void)
@@ -605,16 +893,13 @@ static void test_concurrent_folder_resolution(void)
 
    gdrive_resolve_parent(a_st->path, parent_resolved, a_st);
    gdrive_resolve_parent(b_st->path, parent_resolved, b_st);
-   CHECK(stub_multi_count == 2 && multi_count_kind(REQ_SEARCH) == 2,
-         "both independent resolutions should begin with a search");
+   CHECK(stub_multi_count == 1 && multi_count_kind(REQ_SEARCH) == 1
+         && !a.calls && !b.calls,
+         "both resolutions should wait for one search: another is refused");
 
    stub_multi_complete(0, 200, no_folders);
    CHECK(multi_count_kind(REQ_CREATE) == 1,
-         "Search A should queue Create A");
-
-   stub_multi_complete(1, 200, no_folders);
-   CHECK(multi_count_kind(REQ_CREATE) == 1,
-         "Search B must join the in-flight create, not queue Create B");
+         "the search should queue one create");
 
    create_a = multi_find_kind(REQ_CREATE, 0);
    if (create_a >= 0)
@@ -675,17 +960,14 @@ static void test_concurrent_folder_stress(void)
       return;
    }
 
-   /* Queue every search before answering any of them. */
+   /* All of them before the search is answered. */
    for (i = 0; i < STRESS_WAITER_COUNT; i++)
       gdrive_resolve_parent(states[i]->path, parent_resolved, states[i]);
 
-   CHECK(stub_multi_count == STRESS_WAITER_COUNT,
-         "all %u simultaneous lookups should be queued, got %u",
+   CHECK(stub_multi_count == 1,
+         "%u simultaneous lookups should share one search, got %u",
          (unsigned)STRESS_WAITER_COUNT, stub_multi_count);
-
-   /* Every search reports the same missing child folder. */
-   for (i = 0; i < STRESS_WAITER_COUNT; i++)
-      stub_multi_complete(i, 200, no_folders);
+   stub_multi_complete(0, 200, no_folders);
 
    CHECK(multi_count_kind(REQ_CREATE) == 1,
          "%u simultaneous misses for one key must queue exactly one create",
@@ -746,7 +1028,6 @@ static void test_create_failure_and_retry(void)
    gdrive_resolve_parent(a_st->path, parent_resolved, a_st);
    gdrive_resolve_parent(b_st->path, parent_resolved, b_st);
    stub_multi_complete(0, 200, no_folders);
-   stub_multi_complete(1, 200, no_folders);
    create_index = multi_find_kind(REQ_CREATE, 0);
    CHECK(create_index >= 0, "one shared create should be pending before failure");
    if (create_index >= 0)
@@ -762,9 +1043,9 @@ static void test_create_failure_and_retry(void)
    if (retry_st)
    {
       gdrive_resolve_parent(retry_st->path, parent_resolved, retry_st);
-      CHECK(stub_multi_count == 4,
+      CHECK(stub_multi_count == 3,
             "a later operation must start a fresh search after failure");
-      stub_multi_complete(3, 200, no_folders);
+      stub_multi_complete(2, 200, no_folders);
       create_index = multi_find_kind(REQ_CREATE, 0);
       CHECK(create_index >= 0, "retry must be allowed to create the folder");
       if (create_index >= 0)
@@ -860,20 +1141,18 @@ static void test_search_after_cache_fill(void)
    }
 
    gdrive_resolve_parent(a_st->path, parent_resolved, a_st);
-   gdrive_resolve_parent(b_st->path, parent_resolved, b_st);
    stub_multi_complete(0, 200, no_folders);
    CHECK(multi_count_kind(REQ_CREATE) == 1,
          "first empty search should start one create");
-   stub_multi_complete(2, 200, created);
+   /* Comes while the create is under way */
+   gdrive_resolve_parent(b_st->path, parent_resolved, b_st);
+   CHECK(stub_multi_count == 2 && !b.calls,
+         "late operation must not issue another create or search");
+   stub_multi_complete(1, 200, created);
    CHECK(a.calls == 1 && a.success, "first operation should resolve from create");
-
-   stub_multi_complete(1, 200, no_folders);
-   CHECK(b.calls == 1 && b.success,
-         "late empty search should resolve from completed-folder cache");
-   CHECK(!strcmp(a.parent_id, b.parent_id),
-         "late search should reuse the cached canonical folder ID");
-   CHECK(stub_multi_count == 3,
-         "late search must not issue another create or search");
+   CHECK(b.calls == 1 && b.success && !strcmp(a.parent_id, b.parent_id),
+         "late operation should resolve to the same folder");
+   CHECK(stub_multi_count == 2, "with nothing more asked");
    stub_multi_mode = false;
 }
 
@@ -903,6 +1182,54 @@ static void test_existing_folder_resolution(void)
    CHECK(stub_multi_count == 1,
          "existing folder resolution must not issue a create request");
    stub_multi_mode = false;
+}
+
+/* The one search failing fails all that wait for it, once, whether it is
+ * refused, answered with an error, or with no list; the next asks again. */
+static void test_shared_search_fails(void)
+{
+   unsigned how;
+
+   printf("[shared search fails]\n");
+   for (how = 0; how < 3; how++)
+   {
+      resolve_result_t   r[3];
+      gdrive_cb_state_t *st[3];
+      unsigned           i;
+
+      memset(r, 0, sizeof(r));
+      stub_multi_reset();
+      stub_multi_mode     = true;
+      stub_fail_next_push = how == 2;
+      for (i = 0; i < 2; i++)
+      {
+         st[i] = new_resolve_state(&r[i], i ? "saves/nope/b.srm" : "saves/nope/a.srm");
+         if (st[i] && (how != 2 || !i))
+            gdrive_resolve_parent(st[i]->path, parent_resolved, st[i]);
+      }
+      if (how == 2)
+      {
+         CHECK(r[0].calls == 1 && !r[0].success, "a search refused is a failure");
+         free(st[1]);
+      }
+      else
+      {
+         CHECK(stub_multi_count == 1, "one search for both");
+         stub_multi_complete(0, how ? 200 : 500, "{}");
+         CHECK(r[0].calls == 1 && !r[0].success && r[1].calls == 1 && !r[1].success,
+               "case %u: both must fail, once each", how);
+      }
+      CHECK(!gdrive_st.pending_folders && !multi_count_kind(REQ_CREATE),
+            "case %u: nothing left pending, nor created", how);
+      stub_multi_reset();
+      if ((st[2] = new_resolve_state(&r[2], "saves/nope/c.srm")))
+         gdrive_resolve_parent(st[2]->path, parent_resolved, st[2]);
+      CHECK(stub_multi_count == 1, "case %u: asked again", how);
+      stub_multi_complete(0, 200, "{\"files\":[{\"id\":\"F_NOPE\"}]}");
+      CHECK(r[2].success && !strcmp(r[2].parent_id, "F_NOPE"), "and found");
+      gdrive_st.folder_count--;   /* not remembered for the next case */
+      stub_multi_mode = false;
+   }
 }
 
 static void test_distinct_pending_keys(void)
@@ -973,17 +1300,15 @@ static void test_nested_folder_waiters(void)
    gdrive_resolve_parent(a_st->path, parent_resolved, a_st);
    gdrive_resolve_parent(b_st->path, parent_resolved, b_st);
    stub_multi_complete(0, 200, no_folders);
-   stub_multi_complete(1, 200, no_folders);
    CHECK(multi_count_kind(REQ_CREATE) == 1,
          "both walks should share the first nested folder create");
-   stub_multi_complete(2, 200, core_created);
-   CHECK(stub_multi_count == 5 && multi_count_kind(REQ_SEARCH) == 2,
-         "each waiter should continue its own remaining nested path");
-   stub_multi_complete(3, 200, no_folders);
-   stub_multi_complete(4, 200, no_folders);
+   stub_multi_complete(1, 200, core_created);
+   CHECK(stub_multi_count == 3 && multi_count_kind(REQ_SEARCH) == 1,
+         "both should go on to one search for the next level");
+   stub_multi_complete(2, 200, no_folders);
    CHECK(multi_count_kind(REQ_CREATE) == 1,
          "the second nested folder should also have one shared create");
-   stub_multi_complete(5, 200, roms_created);
+   stub_multi_complete(3, 200, roms_created);
    CHECK(a.calls == 1 && a.success && b.calls == 1 && b.success,
          "both nested operations should complete once");
    CHECK(!strcmp(a.parent_id, "F_ROMS11")
@@ -1091,15 +1416,18 @@ static void test_full_cache_keeps_new_folder(void)
    gdrive_resolve_parent(a_st->path, parent_resolved, a_st);
    gdrive_resolve_parent(b_st->path, parent_resolved, b_st);
    stub_multi_complete(0, 200, no_folders);
-   stub_multi_complete(2, 200, created);
-   stub_multi_complete(1, 200, no_folders);
-   CHECK(stub_multi_count == 3,
-         "a search answered after the create must not create again");
+   stub_multi_complete(1, 200, created);
+   CHECK(stub_multi_count == 2, "one search and one create");
    CHECK(a.calls == 1 && a.success && b.calls == 1 && b.success
          && !strcmp(a.parent_id, "F_FULL") && !strcmp(b.parent_id, "F_FULL"),
          "both operations must resolve to the one created folder");
    CHECK(gdrive_st.folder_count == GDRIVE_MAX_FOLDERS,
          "a full cache must stay at its capacity");
+   memset(&a, 0, sizeof(a));
+   if ((a_st = new_resolve_state(&a, "full/c.srm")))
+      gdrive_resolve_parent(a_st->path, parent_resolved, a_st);
+   CHECK(stub_multi_count == 2 && a.calls == 1 && !strcmp(a.parent_id, "F_FULL"),
+         "a folder just created must be remembered");
    stub_multi_mode = false;
 }
 
@@ -1363,6 +1691,7 @@ static void test_oauth_poll(void)
 
 int main(void)
 {
+   run_t ended;
    char  tmp[64];
    FILE *f;
 
@@ -1382,6 +1711,10 @@ int main(void)
    test_no_backup_wanted(tmp);
    test_answer_without_a_list(tmp);
    test_read_hashes(tmp);
+   test_list(tmp);
+   gdrive_sync_end(on_list, &ended);
+   strlcpy(gdrive_st.folder_id, "ROOT", sizeof(gdrive_st.folder_id));
+   gdrive_folder_cache_add("saves", 5, "F_SAVES");
    test_root_search_without_a_list();
    test_concurrent_folder_resolution();
    test_concurrent_folder_stress();
@@ -1390,6 +1723,7 @@ int main(void)
    test_immediate_create_push_failure();
    test_search_after_cache_fill();
    test_existing_folder_resolution();
+   test_shared_search_fails();
    test_distinct_pending_keys();
    test_nested_folder_waiters();
    test_overlong_folder_segment();

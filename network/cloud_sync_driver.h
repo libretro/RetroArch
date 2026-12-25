@@ -103,7 +103,7 @@ typedef struct cloud_sync_driver
  * handed none. */
 #define CLOUD_SYNC_DRIVER_FLG_VERSIONS (1 << 1)
 /* The driver leaves cloud_sync_version_t::md5 on a read, and is handed
- * the version for that alone when it keeps none. */
+ * the version for that and for @have alone when it keeps none. */
 #define CLOUD_SYNC_DRIVER_FLG_HASHES   (1 << 2)
 
 /* Whether @name is one a driver gives the copy it keeps of a file,
