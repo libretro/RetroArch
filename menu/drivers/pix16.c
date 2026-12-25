@@ -4099,7 +4099,7 @@ static INLINE bool pix16_solid_cell(const uint32_t *src, unsigned stride, unsign
 /* A blank or undersized image is a cacheable miss. Only allocation
  * failure needs a retry. */
 static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
-      struct texture_image *ti, unsigned side, bool native)
+      struct texture_image *ti, unsigned side)
 {
    /* the sprite is averaged down inside the decoded image: block
     * (x, y) is stored at y * side + x, never past the first of its own
@@ -4115,39 +4115,31 @@ static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
    for (y = 0; y < side; y++)
       for (x = 0; x < side; x++)
       {
-         uint32_t *dst = sprite + y * side + x;
          uint32_t pixel;
-         /* Native drawings already contain transparent black or opaque
-          * ARGB at the target size. Borrow them directly for cropping. */
-         if (native)
-            pixel = *dst;
+         const uint32_t *src = ti->pixels + (size_t)y * bh * ti->width + x * bw;
+         if (bw == bh && (bw == 1
+                  || (bw == 8 && pix16_solid_cell(src, ti->width, 8))
+                  || (bw == 4 && pix16_solid_cell(src, ti->width, 4))
+                  || (bw == 2 && pix16_solid_cell(src, ti->width, 2))))
+            pixel = (*src >> 24) < 110 ? 0 : *src | 0xff000000u;
          else
          {
-            const uint32_t *src = ti->pixels + (size_t)y * bh * ti->width + x * bw;
-            if (bw == bh && (bw == 1
-                     || (bw == 8 && pix16_solid_cell(src, ti->width, 8))
-                     || (bw == 4 && pix16_solid_cell(src, ti->width, 4))
-                     || (bw == 2 && pix16_solid_cell(src, ti->width, 2))))
-               pixel = (*src >> 24) < 110 ? 0 : *src | 0xff000000u;
-            else
-            {
-               unsigned i, j;
-               uint32_t r = 0, g = 0, b = 0, a = 0;
-               for (j = 0; j < bh; j++)
-                  for (i = 0; i < bw; i++)
-                  {
-                     uint32_t c = src[j * ti->width + i];
-                     unsigned alpha = c >> 24;
-                     a += alpha;
-                     r += ((c >> 16) & 0xff) * alpha;
-                     g += ((c >>  8) & 0xff) * alpha;
-                     b += ( c        & 0xff) * alpha;
-                  }
-               pixel = a < threshold ? 0 : 0xff000000u
-                     | ((r / a) << 16) | ((g / a) << 8) | (b / a);
-            }
-            *dst = pixel;
+            unsigned i, j;
+            uint32_t r = 0, g = 0, b = 0, a = 0;
+            for (j = 0; j < bh; j++)
+               for (i = 0; i < bw; i++)
+               {
+                  uint32_t c = src[j * ti->width + i];
+                  unsigned alpha = c >> 24;
+                  a += alpha;
+                  r += ((c >> 16) & 0xff) * alpha;
+                  g += ((c >>  8) & 0xff) * alpha;
+                  b += ( c        & 0xff) * alpha;
+               }
+            pixel = a < threshold ? 0 : 0xff000000u
+                  | ((r / a) << 16) | ((g / a) << 8) | (b / a);
          }
+         sprite[y * side + x] = pixel;
          if (!pixel)
             continue;
          if (x < x0)
@@ -4186,6 +4178,32 @@ static void pix16_order_refresh(pix16_t *pix);
 static const char *pix16_icon_of(const char *playlist);
 
 
+static struct pix16_art *pix16_sprite_alloc(pix16_t *pix, const char *name,
+      size_t len, unsigned width, unsigned height)
+{
+   unsigned i, pixels;
+   size_t key_bytes = (len + 2) & ~(size_t)1;
+   uint16_t black = pix->conv(0xff000000u);
+   struct pix16_art *art;
+   pixels = width * height;
+   art = (struct pix16_art*)malloc(sizeof(*art) + key_bytes
+         + pixels * (sizeof(uint16_t) + 1));
+   if (!art)
+      return NULL;
+   art->custom = false;
+   art->inline_pixels = true;
+   art->w = width;
+   art->h = height;
+   memcpy(art + 1, name, len + 1);
+   art->px = (uint16_t*)((uint8_t*)(art + 1) + key_bytes);
+   art->mask = (uint8_t*)(art->px + pixels);
+   memset(art->mask, 0, pixels);
+   for (i = 0; i < pixels; i++)
+      art->px[i] = black;
+
+   return art;
+}
+
 #include "pix16_core_sprites.inc"
 
 /* Native Dot-Art consists entirely of opaque rectangles. Their union
@@ -4196,9 +4214,7 @@ static struct pix16_art *pix16_dot_build(pix16_t *pix, size_t index,
    const uint32_t *boxes = pix16_dot_boxes + pix16_dot_programs[index].start;
    unsigned count = pix16_dot_programs[index].count;
    unsigned left = PIX16_DOT, top = PIX16_DOT, right = 0, bottom = 0;
-   unsigned i, pixels;
-   size_t key_bytes = (len + 2) & ~(size_t)1;
-   uint16_t black = pix->conv(0xff000000u);
+   unsigned i;
    struct pix16_art *art;
 
    for (i = 0; i < count; i++)
@@ -4214,22 +4230,9 @@ static struct pix16_art *pix16_dot_build(pix16_t *pix, size_t index,
    }
    if (!count || right > PIX16_DOT || bottom > PIX16_DOT)
       return NULL;
-   pixels = (right - left) * (bottom - top);
-   art = (struct pix16_art*)malloc(sizeof(*art) + key_bytes
-         + pixels * (sizeof(uint16_t) + 1));
+   art = pix16_sprite_alloc(pix, name, len, right - left, bottom - top);
    if (!art)
       return NULL;
-   art->custom = false;
-   art->inline_pixels = true;
-   art->w = right - left;
-   art->h = bottom - top;
-   memcpy(art + 1, name, len + 1);
-   art->px = (uint16_t*)((uint8_t*)(art + 1) + key_bytes);
-   art->mask = (uint8_t*)(art->px + pixels);
-   memset(art->mask, 0, pixels);
-   for (i = 0; i < pixels; i++)
-      art->px[i] = black;
-
    for (i = 0; i < count; i++)
    {
       uint32_t box = boxes[i];
@@ -4286,35 +4289,27 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
          goto cache;
       }
    }
+   if (!custom && !strncmp(playlist_base, "~core-", 6))
+   {
+      struct pix16_sprite_canvas canvas = {pix, NULL, PIX16_DOT, PIX16_DOT, 0, 0};
+      /* Measure the rectangles first, then draw into the cropped cache. */
+      pix16_core_sprite(playlist_base + 6, &canvas);
+      if (canvas.right <= canvas.left || canvas.bottom <= canvas.top
+            || canvas.right > PIX16_DOT || canvas.bottom > PIX16_DOT)
+         return NULL;
+      art = pix16_sprite_alloc(pix, playlist_base, n,
+            canvas.right - canvas.left, canvas.bottom - canvas.top);
+      if (!art)
+         return NULL;
+      canvas.art = art;
+      pix16_core_sprite(playlist_base + 6, &canvas);
+      goto cache;
+   }
    if (!(art = (struct pix16_art*)malloc(sizeof(*art) + n + 1)))
       return NULL;
    memset(art, 0, sizeof(*art));
    art->custom = custom;
    memcpy(art + 1, playlist_base, n + 1);
-
-   if (!custom && !strncmp(playlist_base, "~core-", 6))
-   {
-      memset(&ti, 0, sizeof(ti));
-      if (!(ti.pixels = (uint32_t*)malloc(
-                  PIX16_DOT * PIX16_DOT * sizeof(*ti.pixels))))
-      {
-         free(art);
-         return NULL;
-      }
-      if (pix16_core_sprite(playlist_base, ti.pixels))
-      {
-         ti.width = ti.height = PIX16_DOT;
-         ok = pix16_art_from_dot_art(pix, art, &ti, PIX16_DOT, true);
-         free(ti.pixels);
-         if (!ok)
-         {
-            free(art);
-            return NULL;
-         }
-         goto cache;
-      }
-      free(ti.pixels);
-   }
 
    /* "@boot_logo": assets/pix16/boot_logo.png; a system: its icon in
     * the XMB Dot-Art theme, assets/xmb/dot-art/png/<system>.png */
@@ -4355,7 +4350,7 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
    }
 
    if (playlist_base[0] != '@')
-      ok = pix16_art_from_dot_art(pix, art, &ti, PIX16_DOT, false);
+      ok = pix16_art_from_dot_art(pix, art, &ti, PIX16_DOT);
    else
    {
       n          = (size_t)ti.width * ti.height;
@@ -4402,7 +4397,7 @@ cache:
          if (ti.pixels)
          {
             menu_system_icon_render(ti.pixels, platform, MENU_ART_SPRITE);
-            pix16_art_from_dot_art(pix, art, &ti, 64, false);
+            pix16_art_from_dot_art(pix, art, &ti, 64);
             free(ti.pixels);
          }
       }

@@ -1,16 +1,43 @@
 /* Original 32-cell sprites for core families without a Dot-Art asset.
  * Internal keys are shared so related cores use one cached sprite. */
-static void pix16_sprite_box(uint32_t *p, unsigned x, unsigned y,
+struct pix16_sprite_canvas
+{
+   pix16_t *pix;
+   struct pix16_art *art;
+   unsigned left, top, right, bottom;
+};
+
+static void pix16_sprite_box(struct pix16_sprite_canvas *p, unsigned x, unsigned y,
       unsigned w, unsigned h, uint32_t color)
 {
    unsigned i, j;
+   uint16_t ink;
+   if (!w || !h)
+      return;
+   if (!p->art)
+   {
+      if (x < p->left) p->left = x;
+      if (y < p->top) p->top = y;
+      if (x + w > p->right) p->right = x + w;
+      if (y + h > p->bottom) p->bottom = y + h;
+      return;
+   }
+   ink = p->pix->conv(0xff000000u | color);
+   x -= p->left;
+   y -= p->top;
    for (j = y; j < y + h; j++)
-      for (i = x; i < x + w; i++)
-         p[j * PIX16_DOT + i] = 0xff000000u | color;
+   {
+      unsigned at = j * p->art->w + x;
+      for (i = 0; i < w; i++)
+      {
+         p->art->px[at + i] = ink;
+         p->art->mask[at + i] = 2;
+      }
+   }
 }
 
 /* Bevel with a one-cell outline and clipped corners. */
-static void pix16_sprite_shell(uint32_t *p, unsigned x, unsigned y,
+static void pix16_sprite_shell(struct pix16_sprite_canvas *p, unsigned x, unsigned y,
       unsigned w, unsigned h, uint32_t face, uint32_t shadow)
 {
    pix16_sprite_box(p,x+1,y,w-2,h,0x11111a);
@@ -20,7 +47,7 @@ static void pix16_sprite_shell(uint32_t *p, unsigned x, unsigned y,
    pix16_sprite_box(p,x+2,y+1,w-5,1,0xf5f2ee);
 }
 
-static bool pix16_core_sprite(const char *name, uint32_t *p)
+static void pix16_core_sprite(const char *name, struct pix16_sprite_canvas *p)
 {
    static const uint32_t bars[] = {
       0xf3f1dc, 0xffd642, 0x46d5df, 0x53c654, 0xda5dbb, 0xe94a43, 0x5154cb
@@ -28,10 +55,6 @@ static bool pix16_core_sprite(const char *name, uint32_t *p)
    const uint32_t dark = 0x171724, grey = 0x797987, light = 0xd7d8db;
    const uint32_t red = 0xe53e49, gold = 0xffc448, green = 0x69da87;
    unsigned i, j;
-   if (strncmp(name, "~core-", 6))
-      return false;
-   name += 6;
-   memset(p, 0, PIX16_DOT * PIX16_DOT * sizeof(*p));
 #define IS(k) (!strcmp(name, #k))
 #define BOX(x,y,w,h,c) pix16_sprite_box(p,x,y,w,h,c)
 #define SHELL(x,y,w,h,c,s) pix16_sprite_shell(p,x,y,w,h,c,s)
@@ -237,5 +260,4 @@ static bool pix16_core_sprite(const char *name, uint32_t *p)
 #undef SHELL
 #undef BOX
 #undef IS
-   return true;
 }
