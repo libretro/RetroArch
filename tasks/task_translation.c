@@ -132,7 +132,6 @@ typedef struct translation_driver
     * source_lang: Source language code or NULL for auto-detect
     * target_lang: Target language code
     * mode: 0=image, 1=speech, 2=narrator, 3=image+speech
-    * game_label: "system__gamename" identifier
     * paused: Current pause state
     * callback: Function to call with results
     * userdata: Passed to callback
@@ -143,7 +142,6 @@ typedef struct translation_driver
          const char *source_lang,
          const char *target_lang,
          unsigned mode,
-         const char *game_label,
          bool paused,
          translation_response_cb_t callback,
          void *userdata);
@@ -156,7 +154,6 @@ static bool http_translate(
       const char *source_lang,
       const char *target_lang,
       unsigned mode,
-      const char *sys_lbl,
       bool paused,
       translation_response_cb_t callback,
       void *userdata);
@@ -983,8 +980,6 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
    struct scaler_ctx scaler_storage  = {0};
    struct scaler_ctx *scaler         = &scaler_storage;
    bool success                      = false;
-   char *sys_lbl                     = NULL;
-   core_info_t *core_info            = NULL;
    video_driver_state_t *video_st    = video_state_get_ptr();
 #ifdef HAVE_GFX_WIDGETS
    access_state_t *access_st         = access_state_get_ptr();
@@ -996,42 +991,6 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
       goto finish;
    }
 #endif
-
-   /* Pass the system and game name to the translation backend. */
-   core_info_get_current_core(&core_info);
-
-   if (core_info)
-   {
-      size_t lbl_len;
-      const char *lbl                     = NULL;
-      const char *sys_id                  = core_info->system_id
-         ? core_info->system_id : "core";
-      size_t sys_id_len                   = strlen(sys_id);
-      const struct playlist_entry *entry  = NULL;
-      playlist_t *current_playlist        = playlist_get_cached();
-
-      if (current_playlist)
-      {
-         playlist_get_index_by_path(
-            current_playlist, path_get(RARCH_PATH_CONTENT), &entry);
-
-         if (entry && entry->label && *entry->label)
-            lbl = entry->label;
-      }
-
-      if (!lbl)
-         lbl       = path_basename(path_get(RARCH_PATH_BASENAME));
-      lbl_len      = strlen(lbl);
-      sys_lbl      = (char*)malloc(lbl_len + sys_id_len + 3);
-
-      if (sys_lbl)
-      {
-         memcpy(sys_lbl, sys_id, sys_id_len);
-         memcpy(sys_lbl + sys_id_len, "__", 2);
-         memcpy(sys_lbl + 2 + sys_id_len, lbl, lbl_len);
-         sys_lbl[sys_id_len + 2 + lbl_len] = '\0';
-      }
-   }
 
    {
       bool has_cpu_pixels = false;
@@ -1169,7 +1128,7 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
                bit24_image, dims,
                source_lang, target_lang,
                ai_service_mode,
-               sys_lbl, paused,
+               paused,
                notify ? handle_translation_response_notify
                       : handle_translation_response, notify)))
             free(notify);
@@ -1183,8 +1142,6 @@ finish:
       free(bit24_image_prev);
    if (bit24_image)
       free(bit24_image);
-   if (sys_lbl)
-      free(sys_lbl);
    return success;
 }
 
@@ -1362,7 +1319,8 @@ static size_t translation_url_append(char *s, size_t size, size_t _len,
 /* Base64 needs no JSON escaping. Write the image and the fixed-width
  * state directly into the allocation handed to the HTTP task. */
 static char *translation_request_body(const uint8_t *png, uint64_t bytes,
-      const char *label, bool paused, uint16_t held, size_t *body_len)
+      const char *system_id, const char *label, bool paused, uint16_t held,
+      size_t *body_len)
 {
    static const char prefix[] = "{ \"image\": \"";
    static const char label_key[] = ", \"label\": ";
@@ -1371,59 +1329,65 @@ static char *translation_request_body(const uint8_t *png, uint64_t bytes,
       ", \"up\": 0, \"down\": 0, \"left\": 0, \"right\": 0"
       ", \"a\": 0, \"x\": 0, \"l\": 0, \"r\": 0"
       ", \"l2\": 0, \"r2\": 0, \"l3\": 0, \"r3\": 0 } }";
-   size_t encoded, total, len = 0;
+   const char *parts[2] = { system_id, label };
+   size_t encoded, total, raw[2], escaped[2];
+   unsigned i;
    unsigned flags = ((unsigned)held << 1) | (paused ? 1u : 0u);
-   rjsonwriter_t *writer = NULL;
-   char *body = NULL, *p;
+   char *body, *p;
 
    if (!png || !bytes || bytes > INT_MAX / 4 * 3)
       return NULL;
    encoded = (bytes + 2) / 3 * 4;
    total = sizeof(prefix) + encoded + sizeof(state) - 1;
-   if (label)
+   if (system_id && label)
    {
-      /* Borrow plain labels. Keep RJSON's escaping rules, including
-       * the special handling of a slash following '<'. */
-      while (label[len] && (unsigned char)label[len] >= 0x20
-            && label[len] != '"' && label[len] != '\\'
-            && !(label[len] == '/' && len && label[len - 1] == '<'))
-         len++;
-      if (label[len])
+      if (total >= INT_MAX - sizeof(label_key) - 3)
+         return NULL;
+      total += sizeof(label_key) - 1 + 4; /* quotes and "__" */
+      for (i = 0; i < 2; i++)
       {
-         int escaped;
-         if (!(writer = rjsonwriter_open_memory()))
+         raw[i] = strlen(parts[i]);
+         escaped[i] = rjson_escape_string_into(NULL, INT_MAX - total - 1,
+               parts[i], raw[i]);
+         if (escaped[i] == (size_t)-1)
             return NULL;
-         rjsonwriter_add_string(writer, label);
-         if (!(label = rjsonwriter_get_memory_buffer(writer, &escaped)))
-            goto done;
-         len = (size_t)escaped;
+         total += escaped[i];
       }
-      if (len > INT_MAX - sizeof(label_key) - 2 || total >= INT_MAX)
-         goto done;
-      total += sizeof(label_key) - 1 + len + (writer ? 0 : 2);
    }
    if (total >= INT_MAX || !(body = (char*)malloc(total + 1)))
-      goto done;
+      return NULL;
    memcpy(body, prefix, sizeof(prefix) - 1);
    p = body + sizeof(prefix) - 1;
    if (base64_into(p, encoded + 1, png, (size_t)bytes) != encoded)
    {
       free(body);
-      body = NULL;
-      goto done;
+      return NULL;
    }
    p += encoded;
    *p++ = '"';
-   if (label)
+   if (system_id && label)
    {
       memcpy(p, label_key, sizeof(label_key) - 1);
       p += sizeof(label_key) - 1;
-      if (!writer)
-         *p++ = '"';
-      memcpy(p, label, len);
-      p += len;
-      if (!writer)
-         *p++ = '"';
+      *p++ = '"';
+      for (i = 0; i < 2; i++)
+      {
+         if (i)
+         {
+            *p++ = '_';
+            *p++ = '_';
+         }
+         if (escaped[i] == raw[i])
+            memcpy(p, parts[i], raw[i]);
+         else if (rjson_escape_string_into(p, escaped[i], parts[i], raw[i])
+               != escaped[i])
+         {
+            free(body);
+            return NULL;
+         }
+         p += escaped[i];
+      }
+      *p++ = '"';
    }
    memcpy(p, state, sizeof(state));
    /* Only the values contain zeroes, in pause then RetroPad order. */
@@ -1437,9 +1401,6 @@ static char *translation_request_body(const uint8_t *png, uint64_t bytes,
       p++;
    }
    *body_len = total;
-done:
-   if (writer)
-      rjsonwriter_free(writer);
    return body;
 }
 
@@ -1449,13 +1410,15 @@ static bool http_translate(
       const char *source_lang,
       const char *target_lang,
       unsigned mode,
-      const char *sys_lbl,
       bool paused,
       translation_response_cb_t callback,
       void *userdata)
 {
    uint8_t *bmp_buffer               = NULL;
    uint64_t buffer_bytes             = 0;
+   core_info_t *core_info            = NULL;
+   const char *sys_id                = NULL;
+   const char *lbl                   = NULL;
    uint16_t held                     = 0;
    size_t body_len                   = 0;
    char *json_buffer                 = NULL;
@@ -1490,11 +1453,34 @@ static bool http_translate(
 #endif
    }
 
+   if (!bmp_buffer)
+      return false;
+   /* Borrow both strings only while building the owned HTTP body. */
+   core_info_get_current_core(&core_info);
+
+   if (core_info)
+   {
+      const struct playlist_entry *entry  = NULL;
+      playlist_t *current_playlist        = playlist_get_cached();
+
+      sys_id = core_info->system_id ? core_info->system_id : "core";
+      if (current_playlist)
+      {
+         playlist_get_index_by_path(
+            current_playlist, path_get(RARCH_PATH_CONTENT), &entry);
+
+         if (entry && entry->label && *entry->label)
+            lbl = entry->label;
+      }
+
+      if (!lbl)
+         lbl = path_basename(path_get(RARCH_PATH_BASENAME));
+   }
 #ifdef HAVE_ACCESSIBILITY
    held = input_driver_ai_gamepad_held();
 #endif
    json_buffer = translation_request_body(bmp_buffer, buffer_bytes,
-         sys_lbl, paused, held, &body_len);
+         sys_id, lbl, paused, held, &body_len);
    free(bmp_buffer);
    if (json_buffer)
    {
@@ -1666,12 +1652,10 @@ static bool apple_translate(
       const char *source_lang,
       const char *target_lang,
       unsigned mode,
-      const char *game_label,
       bool paused,
       translation_response_cb_t callback,
       void *userdata)
 {
-   (void)game_label;
    (void)paused;
 
    apple_translate_ctx.callback = callback;

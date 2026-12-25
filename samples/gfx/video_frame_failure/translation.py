@@ -68,17 +68,38 @@ static void check_request(void)
       ", \"a\": 1, \"x\": 0, \"l\": 1, \"r\": 0"
       ", \"l2\": 1, \"r2\": 0, \"l3\": 1, \"r3\": 1 } }";
    size_t n;
-   char *body = translation_request_body(bytes, 4, "core__Game", true, 0xd555, &n);
+   char *body = translation_request_body(bytes, 4, "core", "Game", true, 0xd555, &n);
    assert(body && n == sizeof(expected) - 1 && !strcmp(body, expected));
    free(body);
-   body = translation_request_body(bytes, 3, NULL, false, 0, &n);
+   body = translation_request_body(bytes, 3, NULL, NULL, false, 0, &n);
    assert(body && n == strlen(body) && !strstr(body, "label")
          && strstr(body, "\"paused\": 0") && !strstr(body, ": 1"));
    free(body);
-   body = translation_request_body(bytes, 2, "a\"b\n</", false, 0, &n);
-   assert(body && n == strlen(body) && strstr(body, "\"label\": \"a\\\"b\\n<\\/\""));
+   body = translation_request_body(bytes, 2, "c\\ore", "a\"b\n</", false, 0, &n);
+   assert(body && n == strlen(body) && strstr(body, "\"label\": \"c\\\\ore__a\\\"b\\n<\\/\""));
    free(body);
-   assert(!translation_request_body(bytes, INT_MAX, NULL, false, 0, &n));
+   {
+      char input[256], out[1537];
+      size_t i, len;
+      int expected_len;
+      rjsonwriter_t *writer = rjsonwriter_open_memory();
+      const char *expected_raw;
+      assert(writer);
+      for (i = 0; i < sizeof(input); i++)
+         input[i] = (char)i;
+      rjsonwriter_raw_string_len(writer, input, sizeof(input));
+      expected_raw = rjsonwriter_get_memory_buffer(writer, &expected_len);
+      len = rjson_escape_string_into(NULL, sizeof(out), input, sizeof(input));
+      assert(expected_raw && len == (size_t)expected_len);
+      memset(out, 0x55, sizeof(out));
+      assert(rjson_escape_string_into(out, len - 1, input, sizeof(input)) == (size_t)-1);
+      assert(out[len - 1] == 0x55);
+      assert(rjson_escape_string_into(out, len, input, sizeof(input)) == len);
+      assert(out[len] == 0x55 && !memcmp(out, expected_raw, len));
+      assert(!memcmp(out, "\\u0000\\u0001", 12));
+      rjsonwriter_free(writer);
+   }
+   assert(!translation_request_body(bytes, INT_MAX, NULL, NULL, false, 0, &n));
 }
 static void check_large_image(translation_response_t *r, void *u)
 {

@@ -1148,42 +1148,69 @@ void rjsonwriter_rawf(rjsonwriter_t *writer, const char *fmt, ...)
    writer->buf_num += need;
 }
 
-void _rjsonwriter_add_escaped(rjsonwriter_t *writer, unsigned char c)
+static unsigned rjson_escape_char(char *out, unsigned char c)
 {
-   char esc_buf[8], esc_len = 2;
-   const char* esc;
+   static const char hex[] = "0123456789abcdef";
+   out[0] = '\\';
    switch (c)
    {
-      case '\b':
-         esc = "\\b";
-         break;
-      case '\t':
-         esc = "\\t";
-         break;
-      case '\n':
-         esc = "\\n";
-         break;
-      case '\f':
-         esc = "\\f";
-         break;
-      case '\r':
-         esc = "\\r";
-         break;
-      case '\"':
-         esc = "\\\"";
-         break;
+      case '\b': out[1] = 'b'; break;
+      case '\t': out[1] = 't'; break;
+      case '\n': out[1] = 'n'; break;
+      case '\f': out[1] = 'f'; break;
+      case '\r': out[1] = 'r'; break;
+      case '"':
       case '\\':
-         esc = "\\\\";
-         break;
       case '/':
-         esc = "\\/";
+         out[1] = (char)c;
          break;
       default:
-         snprintf(esc_buf, sizeof(esc_buf), "\\u%04x", c);
-         esc     = esc_buf;
-         esc_len = 6;
+         out[1] = 'u';
+         out[2] = '0';
+         out[3] = '0';
+         out[4] = hex[c >> 4];
+         out[5] = hex[c & 15];
+         return 6;
    }
-   rjsonwriter_raw(writer, esc, esc_len);
+   return 2;
+}
+
+static void _rjsonwriter_add_escaped(rjsonwriter_t *writer, unsigned char c)
+{
+   char esc[6];
+   unsigned len = rjson_escape_char(esc, c);
+   rjsonwriter_raw(writer, esc, (int)len);
+}
+
+size_t rjson_escape_string_into(char *dst, size_t capacity,
+      const char *src, size_t len)
+{
+   size_t start = 0, used = 0, i;
+   for (i = 0; i < len; i++)
+   {
+      unsigned char c = (unsigned char)src[i];
+      char esc[6];
+      size_t count, run;
+      if (c >= 0x20 && c != '"' && c != '\\'
+            && (c != '/' || !i || src[i - 1] != '<'))
+         continue;
+      run = i - start;
+      count = rjson_escape_char(esc, c);
+      if (run > capacity - used || count > capacity - used - run)
+         return (size_t)-1;
+      if (dst)
+      {
+         memcpy(dst + used, src + start, run);
+         memcpy(dst + used + run, esc, count);
+      }
+      used += run + count;
+      start = i + 1;
+   }
+   if (len - start > capacity - used)
+      return (size_t)-1;
+   if (dst && len != start)
+      memcpy(dst + used, src + start, len - start);
+   return used + (len - start);
 }
 
 void rjsonwriter_add_string(rjsonwriter_t *writer, const char *value)

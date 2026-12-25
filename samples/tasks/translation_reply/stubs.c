@@ -23,13 +23,7 @@ int  rjson_get_context_type(void) { return 0; }
 char *rjson_get_lent_string(void) { return NULL; }
 int  rjson_next(void) { return 0; }
 void *rjson_open_lent(void) { return NULL; }
-void rjsonwriter_add_string(void) { }
-void rjsonwriter_add_string_len(void) { }
-int  rjsonwriter_free(void) { return 0; }
-char *rjsonwriter_get_memory_buffer(void) { return NULL; }
-void *rjsonwriter_open_memory(void) { return NULL; }
-void rjsonwriter_raw(void) { }
-void rjsonwriter_rawf(void) { }
+size_t rjson_escape_string_into(void) { return 0; }
 void *rpng_save_image_bgr24_string(void) { return NULL; }
 void runloop_msg_queue_push(void) { }
 void *task_push_http_post_transfer_owned(void) { return NULL; }

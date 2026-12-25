@@ -289,6 +289,12 @@ void rjsonwriter_rawf(rjsonwriter_t *writer, const char *fmt, ...);
  * Special and control characters are automatically escaped.
  * If NULL is passed an empty string will be written (not JSON null). */
 void rjsonwriter_add_string(rjsonwriter_t *writer, const char *value);
+/* Escape len bytes without quotes or a terminator. Return the number of
+ * bytes written, or (size_t)-1 if capacity is insufficient. A NULL dst
+ * measures the output subject to the same limit. Buffers must not overlap. */
+size_t rjson_escape_string_into(char *dst, size_t capacity,
+      const char *src, size_t len);
+
 /* Write escaped string contents without the enclosing quotes. */
 void rjsonwriter_raw_string_len(rjsonwriter_t *writer, const char *value, int len);
 void rjsonwriter_add_string_len(rjsonwriter_t *writer, const char *value, int len);
