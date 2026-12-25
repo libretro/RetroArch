@@ -84,7 +84,8 @@ typedef struct
    d3d10_chain_t chain;
    D3D10Device device;
 } d3d10_video_t;
-#define d3d10_chain_bind_pass(drv, c, i) (binds[i]++)
+typedef void *D3D10ShaderResourceView;
+#define d3d10_chain_bind_pass(drv, c, i, view) (binds[i]++)
 #endif
 
 static void nothing() { }
@@ -126,7 +127,7 @@ static int run(int main_chain, int target)
 #elif API == 11
    return d3d11_chain_render(&drv, c, NULL, NULL) != NULL;
 #else
-   return d3d10_chain_render(&drv, c, NULL) != NULL;
+   return d3d10_chain_render(&drv, c, NULL, NULL) != NULL;
 #endif
 }
 

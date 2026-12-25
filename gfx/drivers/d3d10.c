@@ -417,10 +417,10 @@ typedef struct
 
    /* The preset's passes; without one history[0] is the frame */
    d3d10_chain_t        chain;
-   /* A software frame without a preset is written straight into this
-    * dynamic texture, mapped WRITE_DISCARD so a frame the GPU still
-    * reads is renamed rather than waited for, and drawn from it: no
-    * staging copy, no copy on the GPU. `format` is the format it was
+   /* A software frame is written straight into this dynamic texture,
+    * mapped WRITE_DISCARD so a frame the GPU still reads is renamed
+    * rather than waited for, and drawn from it, or read there by a preset
+    * that keeps no history: no staging copy, no copy on the GPU. `format` is the format it was
     * made for, which the texture may hold as another; `active` while
     * the frame on screen, repeats of it included, is in it. */
    struct
@@ -429,6 +429,19 @@ typedef struct
       DXGI_FORMAT     format;
       bool            active;
    } sw_direct;
+   /* The software frame chain.history[0] - or sw_direct's texture, with
+    * direct set - holds: a redraw of it is drawn from there, not
+    * uploaded again. Without the threaded wrapper only, whose buffers
+    * a frame the driver never drew can refill. src NULL for none. */
+   struct
+   {
+      const void   *src;
+      const void   *preset;
+      unsigned      pitch;
+      unsigned      dims;
+      DXGI_FORMAT   format;
+      bool          direct;
+   } upload;
    /* Software frames the core renders straight into, without a copy on
     * the CPU: staging textures lent through
     * get_current_software_framebuffer, mapped READ_WRITE (host cached)
@@ -820,7 +833,8 @@ static void *d3d10_frame_mem_alloc(void *data, size_t size, uintptr_t *id,
    D3D10_TEXTURE2D_DESC desc;
    unsigned i, edge = 1, width, height;
    DXGI_FORMAT format;
-   /* A preset already needs a GPU copy; stock uploads use a dynamic texture. */
+   /* For a preset only: lent, a frame costs a copy on the GPU in place of
+    * the CPU's. */
    if (!d3d10 || !d3d10->device || !size
          || !d3d10->chain.shader_preset
          || d3d10->format != DXGI_FORMAT_B8G8R8X8_UNORM)
@@ -3138,6 +3152,7 @@ static void d3d10_free_shader_preset(d3d10_video_t* d3d10)
    d3d10_views_free_chains(d3d10, 0);
    d3d10->views.chains.preset_failed = false;
    d3d10_chain_free(&d3d10->chain, false);
+   d3d10->upload.src = NULL;
    d3d10->flags &= ~(D3D10_ST_FLAG_INIT_HISTORY | D3D10_ST_FLAG_RESIZE_RTS);
    d3d10_sensor_readers_sync(&d3d10->chain, &d3d10->sensor_readers);
 }
@@ -4581,9 +4596,10 @@ static void d3d10_chain_frame(d3d10_video_t *d3d10, d3d10_chain_t *c,
    }
 }
 
-/* Pass @i's shaders, constants, textures and samplers, bound */
+/* Pass @i's shaders, constants, textures and samplers, bound; with
+ * @frame_view, the frame read there in place of history[0]. */
 static void d3d10_chain_bind_pass(d3d10_video_t *d3d10, d3d10_chain_t *c,
-      unsigned i)
+      unsigned i, D3D10ShaderResourceView frame_view)
 {
    unsigned j;
    D3D10RenderTargetView null_rt                        = NULL;
@@ -4647,6 +4663,9 @@ static void d3d10_chain_bind_pass(d3d10_video_t *d3d10, d3d10_chain_t *c,
       int binding       = texture_sem->binding;
       textures[binding] = *(D3D10ShaderResourceView*)
          texture_sem->texture_data;
+      if (     frame_view
+            && texture_sem->texture_data == (void*)&c->history[0].view)
+         textures[binding] = frame_view;
       samplers[binding] = d3d10->samplers[
          texture_sem->filter == RARCH_FILTER_UNSPEC
          ? c->unspec : texture_sem->filter][texture_sem->wrap];
@@ -4661,7 +4680,8 @@ static void d3d10_chain_bind_pass(d3d10_video_t *d3d10, d3d10_chain_t *c,
  * main chain's left bound for that draw. @rolling: the frame's info, when a
  * rolling scanline cuts each pass to this sub-frame's rows. */
 static d3d10_texture_t *d3d10_chain_render(d3d10_video_t *d3d10,
-      d3d10_chain_t *c, const video_frame_info_t *rolling)
+      d3d10_chain_t *c, D3D10ShaderResourceView frame_view,
+      const video_frame_info_t *rolling)
 {
    unsigned i;
    d3d10_texture_t *texture = c->history;
@@ -4674,7 +4694,7 @@ static d3d10_texture_t *d3d10_chain_render(d3d10_video_t *d3d10,
       /* Each draw of a view's last pass binds it, at that draw's size */
       if (!pass->rt.handle && c != &d3d10->chain)
          return NULL;
-      d3d10_chain_bind_pass(d3d10, c, i);
+      d3d10_chain_bind_pass(d3d10, c, i, frame_view);
       if (!pass->rt.handle)
          return NULL;
 
@@ -5395,7 +5415,7 @@ static void d3d10_views_draw_pass(d3d10_video_t *d3d10,
       c->output_size.z   = 1.0f / c->output_size.x;
       c->output_size.w   = 1.0f / c->output_size.y;
       last->rt.size_data = c->output_size;
-      d3d10_chain_bind_pass(d3d10, c, c->shader_preset->passes - 1);
+      d3d10_chain_bind_pass(d3d10, c, c->shader_preset->passes - 1, NULL);
       last->rt.size_data = out_size;
       c->output_size     = vp_size;
       dev->lpVtbl->IASetPrimitiveTopology(dev,
@@ -5511,7 +5531,7 @@ static void d3d10_views_render(d3d10_video_t *d3d10,
       d3d10_views_chain_frame(d3d10, c, &video_info->views.views[i],
             rects[i].dims, frame, pitch, direct ? src : NULL);
       d3d10_chain_frame(d3d10, c, video_info, frame_count, one_subframe);
-      c->final = d3d10_chain_render(d3d10, c, NULL);
+      c->final = d3d10_chain_render(d3d10, c, NULL, NULL);
    }
 
    d3d10_views_bind(d3d10);
@@ -5634,6 +5654,57 @@ static void d3d10_set_view_count(void *data, unsigned count)
    d3d10_views_free_chains(d3d10, d3d10->views.chains.count);
 }
 
+/* Software frame @frame, for history[0]'s readers: copied there from
+ * the lent memory it was rendered into, or written into sw_direct's
+ * texture, or into history[0] through its staging twin where a preset
+ * keeps it as history. */
+static void d3d10_frame_upload(d3d10_video_t *d3d10, const void *frame,
+      unsigned width, unsigned height, unsigned pitch, bool views,
+      bool repeat)
+{
+   const struct video_shader *preset = d3d10->chain.shader_preset;
+   bool history                      = preset && preset->history_size;
+   bool lent                         = false;
+
+   /* The cached frame redrawn: already where the last upload put it */
+   if (     repeat
+         && frame              == d3d10->upload.src
+         && pitch              == d3d10->upload.pitch
+         && d3d10->format      == d3d10->upload.format
+         && (const void*)preset == d3d10->upload.preset
+         && VIDEO_SCALE_PACK(width, height) == d3d10->upload.dims)
+   {
+      d3d10->sw_direct.active = d3d10->upload.direct;
+      return;
+   }
+   d3d10->upload.src = NULL;
+   /* Views may read the frame, so it stays mapped */
+   if (!views)
+   {
+      unsigned lx = 0, ly = 0;
+      int slot = d3d10_sw_lend_find(d3d10, frame, width, height,
+            pitch, &lx, &ly);
+      lent = d3d10_frame_mem_push(d3d10, frame, width, height, pitch)
+         || d3d10_sw_lend_push(d3d10, slot, lx, ly, width, height);
+   }
+   /* For views the main chain, and its history, is not drawn */
+   d3d10->sw_direct.active = !lent && (views || !history)
+      && d3d10_sw_direct_upload(d3d10, width, height, pitch, frame);
+   if (     !lent && !d3d10->sw_direct.active
+         && d3d10->chain.history[0].staging)
+      d3d10_update_texture(d3d10->device, width, height, pitch,
+            d3d10->format, frame, &d3d10->chain.history[0]);
+   if (!history && !video_driver_thread_wrapper_active())
+   {
+      d3d10->upload.src    = frame;
+      d3d10->upload.preset = preset;
+      d3d10->upload.pitch  = pitch;
+      d3d10->upload.dims   = VIDEO_SCALE_PACK(width, height);
+      d3d10->upload.format = d3d10->format;
+      d3d10->upload.direct = d3d10->sw_direct.active;
+   }
+}
+
 static bool d3d10_gfx_frame(
       void*               data,
       const void*         frame,
@@ -5678,7 +5749,6 @@ static bool d3d10_gfx_frame(
    bool views                     = false;
    bool views_blend               = false;
    unsigned views_direct          = 0;
-   bool lent                      = false;
    bool views_per_eye             = false;
    bool views_ui                  = false;
    bool one_subframe              = black_frame_insertion || nonblock_state
@@ -5834,31 +5904,14 @@ static bool d3d10_gfx_frame(
          d3d10->flags &= ~D3D10_ST_FLAG_RESIZE_RTS;
       }
 
-      /* Rendered into a lent slot: copied on the GPU, drawn from
-       * history[0]. Views may read the frame, so it stays mapped. */
-      if (!views && frame != RETRO_HW_FRAME_BUFFER_VALID)
-      {
-         unsigned lx = 0, ly = 0;
-         int slot = d3d10_sw_lend_find(d3d10, frame, width, height,
-               pitch, &lx, &ly);
-         lent = d3d10_frame_mem_push(d3d10, frame, width, height, pitch)
-            || d3d10_sw_lend_push(d3d10, slot, lx, ly, width, height);
-      }
-      /* Without a preset, or for views (the main chain is not drawn
-       * then), a software frame is drawn from where it was written; a
-       * preset's passes read frame.texture[0]. */
-      d3d10->sw_direct.active = !lent
-         && (views || !d3d10->chain.shader_preset)
-         && frame != RETRO_HW_FRAME_BUFFER_VALID
-         && d3d10_sw_direct_upload(d3d10, width, height, pitch, frame);
-      if (     !lent && !d3d10->sw_direct.active
-            && frame != RETRO_HW_FRAME_BUFFER_VALID
-            && d3d10->chain.history[0].staging)
-         d3d10_update_texture(
-               d3d10->device,
-               width, height, pitch, d3d10->format,
-               frame, &d3d10->chain.history[0]);
+      if (frame != RETRO_HW_FRAME_BUFFER_VALID)
+         d3d10_frame_upload(d3d10, frame, width, height, pitch, views,
+               video_info->frame_repeat);
+      else
+         d3d10->sw_direct.active = false;
    }
+   else if (frame)
+      d3d10->upload.src = NULL;   /* not uploaded: no repeat of it is kept */
 
    stride = sizeof(d3d10_vertex_t);
    context->lpVtbl->IASetVertexBuffers(
@@ -5879,7 +5932,9 @@ static bool d3d10_gfx_frame(
 #endif
       d3d10_chain_frame(d3d10, &d3d10->chain, video_info, frame_count,
             one_subframe);
-      texture = d3d10_chain_render(d3d10, &d3d10->chain, rolling);
+      texture = d3d10_chain_render(d3d10, &d3d10->chain,
+            d3d10->sw_direct.active ? d3d10->sw_direct.texture.view : NULL,
+            rolling);
       context->lpVtbl->OMSetRenderTargets(context, 1,
             &d3d10->renderTargetView, NULL);
    }
