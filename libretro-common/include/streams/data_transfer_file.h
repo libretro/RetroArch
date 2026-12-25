@@ -43,6 +43,11 @@ data_transfer_t *data_transfer_open_prefix(const char *path,
 /* data_transfer_open_window_reader over the file at @path */
 data_transfer_t *data_transfer_open_window(const char *path, size_t keep);
 
+/* Start *cache at NULL. A result equal to *cache is borrowed until
+ * the next call. Free other results and finally *cache normally. */
+data_transfer_t *data_transfer_open_window_cached(const char *path, size_t keep,
+      size_t first_read, data_transfer_t **cache);
+
 /* A window for consumers that immediately request @first_read bytes.
  * Files fitting that read may be resident from the start. */
 data_transfer_t *data_transfer_open_window_ex(const char *path, size_t keep,

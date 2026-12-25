@@ -492,6 +492,15 @@ bool image_texture_load_buffer_sink_ex(struct data_transfer *keep,
       bool (*should_abort)(void *ud), void *ud,
       unsigned cap, const struct image_row_sink *sink);
 
+struct rpng_pool;
+bool image_texture_load_buffer_sink_pooled(struct rpng_pool *pool,
+      struct data_transfer *keep,
+      bool *kept, struct texture_image *out_img,
+      enum image_type_enum type, const void *ptr, size_t len,
+      const image_texture_request_t *req,
+      bool (*should_abort)(void *ud), void *abort_ud, int *png_probe,
+      unsigned cap, const struct image_row_sink *sink);
+
 /* As above, also returning the PNG animation verdict from the decoded bytes. */
 bool image_texture_load_buffer_sink_probe(struct data_transfer *keep,
       bool *kept, struct texture_image *out_img,

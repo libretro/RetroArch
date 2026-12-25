@@ -55,6 +55,7 @@
 #include "../../gfx/gfx_animation.h"
 #include "../../gfx/gfx_display.h"
 #include "../../gfx/gfx_thumbnail.h"
+#include <streams/image_texture_file.h>
 
 #include "../../config.def.h"
 #include "../../configuration.h"

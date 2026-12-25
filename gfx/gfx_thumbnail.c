@@ -2147,7 +2147,7 @@ static const char *gfx_thumbnail_update_path_values(
 #ifdef HAVE_OZONE
 static void gfx_thumbnail_load_initial_file(const char *path,
       gfx_thumbnail_t *thumbnail, unsigned upscale_threshold,
-      unsigned *downscale_cap)
+      unsigned *downscale_cap, struct image_png_batch *batch)
 {
    enum image_type_enum type;
    struct texture_image img = {0};
@@ -2162,7 +2162,7 @@ static void gfx_thumbnail_load_initial_file(const char *path,
    req.jpeg_thumbnail = true;
    if (*downscale_cap == UINT_MAX)
       *downscale_cap = gfx_thumbnail_downscale_cap();
-   if (!image_texture_load_request_sink_probe(&img, path, &req, NULL, NULL,
+   if (!image_texture_load_request_sink_batch(batch, &img, path, &req, NULL, NULL,
             &png_probe, *downscale_cap, &image_texture_downscale_sink))
    {
       image_texture_free(&img);
@@ -2208,7 +2208,7 @@ static void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_dat
       }
       return;
    }
-   gfx_thumbnail_load_initial_file(path, thumbnail, upscale_threshold, downscale_cap);
+   gfx_thumbnail_load_initial_file(path, thumbnail, upscale_threshold, downscale_cap, NULL);
 }
 
 void gfx_thumbnail_request_cover_file(gfx_thumbnail_cover_batch_t *batch,
@@ -2224,7 +2224,7 @@ void gfx_thumbnail_request_cover_file(gfx_thumbnail_cover_batch_t *batch,
     * candidate before the first draw, without queuing a duplicate decode. */
    if (path_is_valid(path))
       gfx_thumbnail_load_initial_file(path, thumbnail,
-            batch->upscale_threshold, &batch->downscale_cap);
+            batch->upscale_threshold, &batch->downscale_cap, batch->png_batch);
    if (GFX_THUMB_STATUS_LOAD(&thumbnail->status) == GFX_THUMBNAIL_STATUS_UNKNOWN)
       GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_MISSING);
 }
@@ -2236,6 +2236,7 @@ void gfx_thumbnail_cover_batch_init(gfx_thumbnail_cover_batch_t *batch,
    const settings_t *settings = config_get_ptr();
    /* One cleanup pass for the entire visible and prefetched range. */
    gfx_thumbnail_reap_players();
+   batch->png_batch = NULL;
    batch->paths = paths;
    batch->playlist = playlist;
    batch->anim = anim_get_ptr();

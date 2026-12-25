@@ -28,7 +28,24 @@
 #include <boolean.h>
 #include <formats/image.h>
 
+#include <formats/rpng.h>
+
 RETRO_BEGIN_DECLS
+
+/* Zero-initialize before sequential synchronous requests. Release after
+ * the batch. Returned textures own their pixels independently. */
+struct image_png_batch
+{
+   struct rpng_pool pool;
+   struct data_transfer *input;
+};
+
+void image_png_batch_release(struct image_png_batch *batch);
+bool image_texture_load_request_sink_batch(struct image_png_batch *batch,
+      struct texture_image *out_img,
+      const char *path, const image_texture_request_t *req,
+      bool (*should_abort)(void *ud), void *ud, int *png_probe,
+      unsigned cap, const struct image_row_sink *sink);
 
 /* Images loaded by path: the file read whole through
  * data_transfer_open_prefix - filestream/VFS routing, so overlays and

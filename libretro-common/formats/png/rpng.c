@@ -3361,6 +3361,8 @@ void rpng_pool_release(struct rpng_pool *pool)
    int i;
    if (!pool)
       return;
+   free(pool->idle);
+   pool->idle = NULL;
    if (pool->stream)
       pool->stream_backend->stream_free(pool->stream);
    pool->stream         = NULL;
@@ -4922,6 +4924,9 @@ static bool rpng_alloc_ring(struct rpng_process *p, size_t extra)
    if (extra > SIZE_MAX - p->ring_size)
       return false;
    size = p->ring_size + extra;
+   /* Preserve the high-water capacity across smaller images. */
+   if (p->pool && p->pool->cap[RPNG_POOL_RING] > size)
+      size = p->pool->cap[RPNG_POOL_RING];
    buf  = (uint8_t*)rpng_pool_take(p->pool, RPNG_POOL_RING, size);
    if (!buf && !(buf = (uint8_t*)malloc(size)))
       return false;
@@ -5161,7 +5166,8 @@ static bool rpng_ring_in_output(const rpng_t *rpng,
 {
    const struct png_ihdr *ihdr = &rpng->ihdr;
    bool single = process->ring_size == process->inflate_buf_size;
-   if (ihdr->interlace || rpng->rows || rpng->out_dst || rpng->pool)
+   if (ihdr->interlace || rpng->rows || rpng->out_dst
+         || (rpng->pool && !rpng->pool->reuse_decoder))
       return false;
 
    /* Grayscale expands forwards like indexed pixels. A color-managed
@@ -6218,6 +6224,11 @@ void rpng_free(rpng_t *rpng)
       }
    }
 
+   if (rpng->pool && rpng->pool->reuse_decoder && !rpng->pool->idle)
+   {
+      rpng->pool->idle = rpng;
+      return;
+   }
 #ifdef RPNG_WORKER_POOL
    if (rpng_worker_pool && !rpng_worker_pool->idle)
    {
@@ -6464,6 +6475,19 @@ bool rpng_set_output(rpng_t *rpng, uint32_t *dst, size_t stride)
    rpng->out_dst        = dst;
    rpng->out_dst_stride = stride;
    return true;
+}
+
+rpng_t *rpng_alloc_pooled(struct rpng_pool *pool)
+{
+   rpng_t *rpng = pool->idle;
+   pool->idle = NULL;
+   pool->reuse_decoder = true;
+   if (rpng)
+      memset(rpng, 0, sizeof(*rpng));
+   else
+      rpng = rpng_alloc();
+   rpng_set_pool(rpng, pool);
+   return rpng;
 }
 
 rpng_t *rpng_alloc(void)

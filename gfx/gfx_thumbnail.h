@@ -505,6 +505,7 @@ unsigned gfx_thumbnail_downscale_cap(void);
  * for this update only. Include prefetched rows with visible = false. */
 typedef struct gfx_thumbnail_cover_batch
 {
+   struct image_png_batch *png_batch;
    gfx_thumbnail_path_data_t *paths;
    playlist_t *playlist;
    gfx_animation_t *anim;

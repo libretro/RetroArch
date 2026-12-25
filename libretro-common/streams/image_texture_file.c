@@ -59,6 +59,25 @@ bool image_texture_load_request_sink_probe(struct texture_image *out_img,
       bool (*should_abort)(void *ud), void *ud, int *png_probe,
       unsigned cap, const struct image_row_sink *sink)
 {
+   return image_texture_load_request_sink_batch(NULL, out_img, path, req,
+         should_abort, ud, png_probe, cap, sink);
+}
+
+void image_png_batch_release(struct image_png_batch *batch)
+{
+#ifdef HAVE_RPNG
+   rpng_pool_release(&batch->pool);
+#endif
+   data_transfer_free(batch->input);
+   batch->input = NULL;
+}
+
+bool image_texture_load_request_sink_batch(struct image_png_batch *batch,
+      struct texture_image *out_img,
+      const char *path, const image_texture_request_t *req,
+      bool (*should_abort)(void *ud), void *ud, int *png_probe,
+      unsigned cap, const struct image_row_sink *sink)
+{
    enum image_type_enum type = image_texture_get_type(path);
 
    if (png_probe)
@@ -76,8 +95,8 @@ bool image_texture_load_request_sink_probe(struct texture_image *out_img,
        * lazy and retain the usual 64 KiB plus short tail for other loads. */
       bool thumbnail = !should_abort && type == IMAGE_TYPE_PNG && cap && sink;
       size_t first_read = thumbnail ? 1024 * 1024 : (64 + 4) * 1024;
-      data_transfer_t *window = data_transfer_open_window_ex(path, 0,
-            should_abort ? 0 : first_read);
+      data_transfer_t *window = data_transfer_open_window_cached(path, 0,
+            should_abort ? 0 : first_read, thumbnail && batch ? &batch->input : NULL);
       if (window)
       {
          bool loaded;
@@ -86,13 +105,15 @@ bool image_texture_load_request_sink_probe(struct texture_image *out_img,
             /* Borrow the whole resident span only for this decode. */
             size_t len;
             const uint8_t *bytes = data_transfer_window_base(window, &len);
-            loaded = image_texture_load_buffer_sink_probe(NULL, NULL, out_img,
+            loaded = image_texture_load_buffer_sink_pooled(batch ? &batch->pool : NULL,
+                  NULL, NULL, out_img,
                   type, bytes, len, req, NULL, NULL, png_probe, cap, sink);
          }
          else
             loaded = image_texture_load_window_sink_probe(window, out_img,
                   type, req, should_abort, ud, png_probe, cap, sink);
-         data_transfer_free(window);
+         if (!batch || window != batch->input)
+            data_transfer_free(window);
          if (loaded) return true;
          type = IMAGE_TYPE_NONE;
       }

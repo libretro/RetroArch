@@ -779,6 +779,7 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
    playlist_t *pl = g_defaults.content_history;
    unsigned i;
    gfx_thumbnail_cover_batch_t batch;
+   struct image_png_batch png_batch;
    bool initial = !h->active;
    /* Entering the Main Menu tab from the sidebar opens its list.
     * Keep that choice across tab changes until an explicit return Home. */
@@ -923,6 +924,11 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
    gfx_thumbnail_cover_batch_init(&batch, ozone->cover_path, pl,
          menu_driver_get_current_time(), initial);
    batch.network_on_demand = false;
+   if (!h->grid && batch.load_now)
+   {
+      memset(&png_batch, 0, sizeof(png_batch));
+      batch.png_batch = &png_batch;
+   }
    for (i = h->first; i < (h->grid ? h->count : h->first + h->columns); i++)
    {
       ozone_home_item_t *item = &h->tiles[i];
@@ -992,6 +998,8 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
             strlcpy(h->subtitle, e->core_name, sizeof(h->subtitle));
       }
    }
+   if (batch.png_batch)
+      image_png_batch_release(batch.png_batch);
 }
 
 static void ozone_home_move(ozone_home_t *h, int delta, bool wrap)

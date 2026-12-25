@@ -1550,6 +1550,21 @@ int main(void)
                NULL, NULL, &probe_anim, 2, &image_texture_downscale_sink)
             && probe_anim == 1, "row sink identifies an animated PNG");
       image_texture_free(&img);
+      {
+         struct image_png_batch batch = {0};
+         struct texture_image first = {0};
+         CHECK(image_texture_load_request_sink_batch(&batch, &first, anim_name,
+                  &req, NULL, NULL, &probe_anim, 2, &image_texture_downscale_sink)
+               && probe_anim == 1, "batch decodes animated PNG");
+         CHECK(image_texture_load_request_sink_batch(&batch, &img, still_name,
+                  &req, NULL, NULL, &probe_still, 4096, &image_texture_downscale_sink)
+               && probe_still == 0, "batch resets animation verdict");
+         image_png_batch_release(&batch);
+         CHECK(first.pixels && pixels_match(&img, false),
+               "returned images survive batch reuse and release");
+         image_texture_free(&first);
+         image_texture_free(&img);
+      }
       remove(still_name);
       remove(anim_name);
    }

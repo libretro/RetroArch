@@ -35,7 +35,34 @@ RETRO_BEGIN_DECLS
 
 typedef struct rpng rpng_t;
 
+/* Buffers a decode can hand back for the next one to take instead of
+ * allocating, for a caller that decodes many images of similar size in
+ * a row - an APNG stream, every frame.  One per role; a slot holds at
+ * most one buffer, kept if it is the larger.  See rpng.c. */
+enum rpng_pool_slot
+{
+   RPNG_POOL_RING = 0,   /* the inflate ring                         */
+   RPNG_POOL_OUT,        /* the decoded image, given back by the caller */
+   RPNG_POOL_SLOTS
+};
+
+struct trans_stream_backend;
+
+struct rpng_pool
+{
+   bool reuse_decoder; /* still batches keep the decoder, never output pixels */
+   rpng_t *idle;
+   void  *buf[RPNG_POOL_SLOTS];
+   size_t cap[RPNG_POOL_SLOTS];
+   /* An inflate stream finished with, kept for the next decode when
+    * its backend can reset one (trans_stream_backend.reset). */
+   void  *stream;
+   const struct trans_stream_backend *stream_backend;
+};
+
 rpng_t *rpng_alloc(void);
+rpng_t *rpng_alloc_pooled(struct rpng_pool *pool);
+void rpng_pool_release(struct rpng_pool *pool);
 
 bool rpng_is_valid(rpng_t *rpng);
 

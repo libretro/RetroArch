@@ -164,6 +164,7 @@ data_transfer_t *data_transfer_open_window(const char *path, size_t keep)
 
 struct data_transfer_first_read
 {
+   data_transfer_t **cache;
    size_t limit;
    size_t len;
    data_transfer_t *dt;
@@ -187,18 +188,28 @@ static bool data_transfer_try_resident(RFILE *f, void *ud)
 #endif
    if (first->len > first->limit)
       return false;
-   first->dt = data_transfer_read_window(first->len, data_transfer_file_read, f);
+   first->dt = data_transfer_read_window_reuse(first->cache ? *first->cache : NULL,
+         first->len, data_transfer_file_read, f);
+   if (first->cache)
+      *first->cache = first->dt;
    return first->dt != NULL;
 }
 
 data_transfer_t *data_transfer_open_window_ex(const char *path, size_t keep,
       size_t first_read)
 {
+   return data_transfer_open_window_cached(path, keep, first_read, NULL);
+}
+
+data_transfer_t *data_transfer_open_window_cached(const char *path, size_t keep,
+      size_t first_read, data_transfer_t **cache)
+{
    data_transfer_t *dt;
    struct data_transfer_first_read first = {0};
    RFILE *f;
    if (first_read)
    {
+      first.cache = cache;
       first.limit = first_read;
       f = filestream_open_read_or_consume(path, data_transfer_try_resident, &first);
       if (!f)

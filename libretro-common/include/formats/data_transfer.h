@@ -187,6 +187,10 @@ data_transfer_t *data_transfer_from_view(const uint8_t *data, size_t len,
 data_transfer_t *data_transfer_window_from_view(const uint8_t *data, size_t len,
       void *owner, data_transfer_release_t release);
 
+/* Consumes a previous resident window (or NULL), even on error. */
+data_transfer_t *data_transfer_read_window_reuse(data_transfer_t *dt,
+      size_t len, data_transfer_source_read_t read_cb, void *ud);
+
 /* Fill a resident window in one synchronous callback. The callback
  * must supply exactly len bytes. No reference to ud is retained. */
 data_transfer_t *data_transfer_read_window(size_t len,

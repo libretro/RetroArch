@@ -569,11 +569,33 @@ data_transfer_t *data_transfer_window_from_view(const uint8_t *data, size_t len,
 data_transfer_t *data_transfer_read_window(size_t len,
       data_transfer_source_read_t read_cb, void *ud)
 {
-   data_transfer_t *dt;
+   return data_transfer_read_window_reuse(NULL, len, read_cb, ud);
+}
+
+data_transfer_t *data_transfer_read_window_reuse(data_transfer_t *dt,
+      size_t len, data_transfer_source_read_t read_cb, void *ud)
+{
    uint8_t *bytes;
+   size_t capacity = len;
+   if (dt && dt->borrowed != (const uint8_t*)(dt + 1))
+   {
+      data_transfer_free(dt);
+      dt = NULL;
+   }
+   if (dt && dt->cap < len)
+   {
+      data_transfer_free(dt);
+      dt = NULL;
+   }
+   if (dt)
+      capacity = dt->cap;
    if (!len || !read_cb || len > SIZE_MAX - sizeof(*dt)
-         || (uint64_t)len > INT64_MAX
-         || !(dt = (data_transfer_t*)malloc(sizeof(*dt) + len)))
+         || (uint64_t)len > INT64_MAX)
+   {
+      data_transfer_free(dt);
+      return NULL;
+   }
+   if (!dt && !(dt = (data_transfer_t*)malloc(sizeof(*dt) + len)))
       return NULL;
    bytes = (uint8_t*)(dt + 1);
    if (read_cb(ud, bytes, len) != (int64_t)len)
@@ -584,6 +606,7 @@ data_transfer_t *data_transfer_read_window(size_t len,
    /* A complete read-only view into our own allocation. Nothing to
     * detach, decommit or release separately. */
    memset(dt, 0, sizeof(*dt));
+   dt->cap = capacity;
    dt->borrowed = bytes;
    dt->len = dt->avail = dt->readable_head = dt->keep = dt->whi = len;
    dt->done = dt->window = 1;
