@@ -205,6 +205,50 @@ static const struct pad_control pad_vectrex[] = {
    { "y", "button_iv", 88, -38, 72, 72 }
 };
 
+/* Secondary pads use the same left/right/up/down order as pad_dpad.
+ * The area owns input, and the four visible keys reflect its bindings. */
+static const struct pad_control pad_ws_x[] = {
+   { "dpad_area", NULL, 209, 0, 174, 174 },
+   { "left", "label_X4", 103, 0, 65, 50 },
+   { "right", "label_X2", 315, 0, 65, 50 },
+   { "up", "label_X1", 209, -106, 65, 50 },
+   { "down", "label_X3", 209, 106, 65, 50 }
+};
+
+static const struct pad_control pad_ws[] = {
+   { "dpad_area", NULL, -209, -387, 174, 174 },
+   { "l", "label_Y4", -103, -387, 65, 50 },
+   { "r", "label_Y2", -315, -387, 65, 50 },
+   { "r2", "label_Y1", -209, -493, 65, 50 },
+   { "l2", "label_Y3", -209, -281, 65, 50 },
+   { "b", "button_b", 295, 64, 87, 87 },
+   { "a", "button_a", 130, -64, 87, 87 }
+};
+
+static const struct pad_control pad_vb[] = {
+   { "dpad_area", NULL, 209, -155, 174, 174 },
+   { "r2", "dpad_left/281818ff/ff6464ff/4", 305, -155, 78, 56 },
+   { "r3", "dpad_right/281818ff/ff6464ff/4", 113, -155, 78, 56 },
+   { "l2", "dpad_up/281818ff/ff6464ff/4", 209, -251, 56, 78 },
+   { "l3", "dpad_down/281818ff/ff6464ff/4", 209, -59, 56, 78 },
+   { "b", "button_b/aa1724ff/ffffffff/4", 371, 110, 75, 75 },
+   { "a", "button_a/aa1724ff/ffffffff/4", 199, 110, 75, 75 },
+   { "l", "button_l", -209, -474, 122, 59 },
+   { "r", "button_r", 209, -474, 122, 59 }
+};
+
+static const struct pad_control pad_mini_center[] = {
+   { "start", "label_POWER", -169, 0, 100, 47 },
+   { "l", "label_SHAKE", 169, 0, 100, 47 },
+   { "menu_toggle", "menu_hamburger", 0, 0, 39, 39 }
+};
+
+static const struct pad_control pad_mini[] = {
+   { "b", "button_b/14695cff/ffffffff/4", 312, 52, 89, 89 },
+   { "a", "button_a/14695cff/ffffffff/4", 120, -40, 89, 89 },
+   { "r", "button_c/14695cff/ffffffff/4", 120, -264, 75, 75 }
+};
+
 #define PAD_DUAL_EXTRAS \
    { "l", "button_l1", -280, -300, 75, 58 }, \
    { "r", "button_r1", 280, -300, 75, 58 }, \
@@ -343,7 +387,10 @@ const struct overlay_builtin_pad overlay_builtin_pads[] = {
    BUILTIN_PAD("3ds", "Nintendo 3DS", "Nintendo-3DS", pad_center, pad_3ds, 2),
    BUILTIN_PAD("2600", "Atari 2600", "Atari-2600", pad_2600_center, pad_2600, 0),
    BUILTIN_PAD("7800", "Atari 7800", "Atari-7800", pad_7800_center, pad_7800, 0),
-   BUILTIN_PAD("vectrex", "Vectrex", "Vectrex", pad_menu, pad_vectrex, 0)
+   BUILTIN_PAD("vectrex", "Vectrex", "Vectrex", pad_menu, pad_vectrex, 0),
+   BUILTIN_PAD("wswan", "WonderSwan / Color", "WonderSwan", pad_start, pad_ws, 0),
+   BUILTIN_PAD("virtual-boy", "Virtual Boy", "Virtual-Boy", pad_center, pad_vb, 0),
+   BUILTIN_PAD("pokemini", "Pokemon Mini", "Pokemon-Mini", pad_mini_center, pad_mini, 0)
 };
 #undef BUILTIN_PAD
 
@@ -402,7 +449,11 @@ static const struct pad_system pad_systems[] = {
    { "Nintendo - Nintendo 3DS", "builtin:3ds", "3ds|cci|cxi" },
    { "Atari - 2600", "builtin:2600", "a26" },
    { "Atari - 7800", "builtin:7800", "a78" },
-   { "GCE - Vectrex", "builtin:vectrex", "vec" }
+   { "GCE - Vectrex", "builtin:vectrex", "vec" },
+   { "Bandai - WonderSwan", "builtin:wswan", "ws" },
+   { "Bandai - WonderSwan Color", "builtin:wswan", "wsc" },
+   { "Nintendo - Virtual Boy", "builtin:virtual-boy", "vb|vboy" },
+   { "Nintendo - Pokemon Mini", "builtin:pokemini", "min" }
 };
 
 static const struct pad_system *pad_system_find(const char *name, size_t len)
@@ -466,6 +517,7 @@ config_file_t *overlay_builtin_load(const char *path)
 {
    const struct overlay_builtin_pad *pad = overlay_builtin_find(path);
    const unsigned directions = sizeof(pad_dpad) / sizeof(*pad_dpad);
+   const struct pad_control *primary;
    unsigned common, stick_start;
    unsigned page, count;
    config_file_t *conf;
@@ -473,6 +525,7 @@ config_file_t *overlay_builtin_load(const char *path)
       return NULL;
    if (pad == overlay_builtin_pads)
       return overlay_v2_builtin_config();
+   primary = pad->face == pad_ws ? pad_ws_x : pad_dpad;
    common = directions + pad->center_count;
    stick_start = common + pad->face_count;
    count = stick_start + 2 * pad->sticks;
@@ -496,10 +549,12 @@ config_file_t *overlay_builtin_load(const char *path)
       config_set_uint(conf, page ? "overlay1_descs" : "overlay0_descs", count);
       for (i = 0; i < count; i++)
       {
-         const struct pad_control *c = i < directions ? pad_dpad + i :
+         const struct pad_control *c = i < directions ? primary + i :
                i < common ? pad->center + (i - directions) :
                i < stick_start ? pad->face + (i - common) :
                pad_sticks + (i - stick_start);
+         bool secondary = (pad->face == pad_ws || pad->face == pad_vb)
+               && i >= common && i < common + directions;
          float x = c->x, y = height - (pad->sticks ? 510 : 370) + c->y;
          /* Negative face-cluster offsets anchor controls to the left edge. */
          if (i >= common)
@@ -512,7 +567,7 @@ config_file_t *overlay_builtin_load(const char *path)
          snprintf(key, sizeof(key), "overlay%u_desc%u", page, i);
          snprintf(value, sizeof(value), "%s,%.6f,%.6f,%s,%.6f,%.6f",
                c->bind, x / width, y / height,
-               i < directions || c->w >= 2 * c->h || (c->shape && !strncmp(c->shape, "label_", 6))
+               i < directions || secondary || c->w >= 2 * c->h || (c->shape && !strncmp(c->shape, "label_", 6))
                   ? "rect" : "radial",
                c->w / width, c->h / height);
          config_set_string(conf, key, value);
@@ -556,11 +611,21 @@ config_file_t *overlay_builtin_load(const char *path)
             snprintf(key, sizeof(key), "overlay%u_desc%u_saturate_pct", page, i);
             config_set_float(conf, key, thumb ? 1.75f : 1000000.0f);
          }
-         if (i < directions)
+         if (i < directions || secondary)
          {
+            unsigned part = secondary ? i - common : i;
             snprintf(key, sizeof(key), "overlay%u_desc%u_group", page, i);
-            config_set_string(conf, key, "dpad");
-            if (i)
+            config_set_string(conf, key, secondary ? "dpad2" : "dpad");
+            if (secondary && !part)
+            {
+               unsigned k;
+               for (k = 1; k < directions; k++)
+               {
+                  snprintf(key, sizeof(key), "overlay%u_desc%u_%s", page, i, pad_dpad[k].bind);
+                  config_set_string(conf, key, pad->face[k].bind);
+               }
+            }
+            if (part)
             {
                snprintf(key, sizeof(key), "overlay%u_desc%u_reach_x", page, i);
                config_set_uint(conf, key, 0);

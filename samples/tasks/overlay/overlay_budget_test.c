@@ -247,6 +247,12 @@ unsigned input_config_translate_str_to_bind_id(const char *str)
       return RETRO_DEVICE_ID_JOYPAD_A;
    if (!strcmp(str, "b"))
       return RETRO_DEVICE_ID_JOYPAD_B;
+   if (!strcmp(str, "l")) return RETRO_DEVICE_ID_JOYPAD_L;
+   if (!strcmp(str, "r")) return RETRO_DEVICE_ID_JOYPAD_R;
+   if (!strcmp(str, "l2")) return RETRO_DEVICE_ID_JOYPAD_L2;
+   if (!strcmp(str, "r2")) return RETRO_DEVICE_ID_JOYPAD_R2;
+   if (!strcmp(str, "l3")) return RETRO_DEVICE_ID_JOYPAD_L3;
+   if (!strcmp(str, "r3")) return RETRO_DEVICE_ID_JOYPAD_R3;
    return RARCH_BIND_LIST_END;
 }
 
@@ -432,8 +438,10 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       unsigned sticks = overlay_builtin_find(data->overlay_path)->sticks;
       bool c_stick = !strcmp(data->overlay_path, "builtin:gamecube") ||
             !strcmp(data->overlay_path, "builtin:3ds");
+      bool ws = !strcmp(data->overlay_path, "builtin:wswan");
+      bool second = ws || !strcmp(data->overlay_path, "builtin:virtual-boy");
       CHECK(neo ? data->size == 12 && data->image_count == 31 :
-            data->size == 2 && data->image_count == data->overlays[0].size - (sticks == 2 ? (c_stick ? 2 : 3) : 1),
+            data->size == 2 && data->image_count == data->overlays[0].size - (sticks == 2 ? (c_stick ? 2 : 3) : second ? 2 : 1),
             "built-in pages or shared shape textures missing");
       CHECK(data->size && (data->overlays[0].flags & OVERLAY_HAS_SHAPES)
             && (data->overlays[0].flags & OVERLAY_TAKES_INPUT),
@@ -450,6 +458,18 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                      d->y >= d->range_y && d->y + d->range_y <= 1.0f,
                      "control outside gamepad bounds");
             }
+         }
+      if (second)
+         for (i = 0; i < data->size; i++)
+         {
+            struct overlay *ol = data->overlays + i;
+            unsigned n = ws ? 7 : 8;
+            overlay_eightway_config_t *e = ol->size > n ? ol->descs[n].eightway_config : NULL;
+            CHECK(e && BIT256_GET(e->up_left, ws ? RETRO_DEVICE_ID_JOYPAD_R2 : RETRO_DEVICE_ID_JOYPAD_L2)
+                  && BIT256_GET(e->up_left, ws ? RETRO_DEVICE_ID_JOYPAD_L : RETRO_DEVICE_ID_JOYPAD_R2)
+                  && BIT256_GET(e->down_right, ws ? RETRO_DEVICE_ID_JOYPAD_L2 : RETRO_DEVICE_ID_JOYPAD_L3)
+                  && BIT256_GET(e->down_right, ws ? RETRO_DEVICE_ID_JOYPAD_R : RETRO_DEVICE_ID_JOYPAD_R3)
+                  && !BIT256_GET(e->up_left, RETRO_DEVICE_ID_JOYPAD_UP), "secondary pad directions");
          }
       if (sticks == 1)
          for (i = 0; i < data->size; i++)
@@ -1091,6 +1111,9 @@ static void lane_preferred_gamepad(void)
       { "Atari - 2600.lpl", NULL, "bin", "builtin:2600" },
       { NULL, "Atari - 7800", "a78", "builtin:7800" },
       { NULL, "GCE - Vectrex", "vec", "builtin:vectrex" },
+      { NULL, "Bandai - WonderSwan|Bandai - WonderSwan Color", "zip", "builtin:wswan" },
+      { NULL, "Nintendo - Virtual Boy", "vb", "builtin:virtual-boy" },
+      { "Nintendo - Pokemon Mini.lpl", NULL, "min", "builtin:pokemini" },
       { NULL, NULL, NULL, OVERLAY_V2_BUILTIN_PATH }
    };
    unsigned i;
@@ -1211,7 +1234,7 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22};
       unsigned pad;
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
       {
