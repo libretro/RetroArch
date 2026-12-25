@@ -128,6 +128,82 @@ static size_t base64_encode_blocks(const unsigned char *src, char *dst,
    return i;
 }
 
+#if defined(__AVX2__)
+#define B64_HAS_AVX2(n) 1
+#define B64_AVX2_INLINE
+#define B64_AVX2
+#elif !defined(_MSC_VER) || defined(__clang__)
+#define B64_HAS_AVX2(n) __builtin_cpu_supports("avx2")
+#define B64_AVX2_INLINE __attribute__((target("avx2")))
+#define B64_AVX2 B64_AVX2_INLINE
+#elif _MSC_VER >= 1920
+#include <intrin.h>
+/* Amortize the extra CPUID calls over larger inputs. */
+#define B64_HAS_AVX2(n) ((n) >= 8192 && base64_has_avx2())
+#define B64_AVX2_INLINE __forceinline
+#define B64_AVX2 __declspec(noinline)
+static int base64_has_avx2(void)
+{
+   int regs[4];
+   __cpuid(regs, 1);
+   if ((regs[2] & 0x18000000) != 0x18000000 || (_xgetbv(0) & 6) != 6)
+      return 0;
+   __cpuid(regs, 0);
+   if (regs[0] < 7)
+      return 0;
+   __cpuidex(regs, 7, 0);
+   return regs[1] & 32;
+}
+#endif
+
+#ifdef B64_HAS_AVX2
+/* Two overlapping loads place twelve input bytes in each lane.
+ * The last four bytes of the second load are ignored. */
+B64_AVX2_INLINE
+static __m256i base64_encode_avx2_block(const unsigned char *src)
+{
+   const __m256i offsets = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+         65,71,-4,-4,-4,-4,-4,-4,-4,-4,-4,-4,-19,-16,0,0));
+   __m256i bytes = _mm256_shuffle_epi8(
+         _mm256_inserti128_si256(_mm256_castsi128_si256(
+               _mm_loadu_si128((const __m128i*)src)),
+               _mm_loadu_si128((const __m128i*)(src + 12)), 1),
+         _mm256_broadcastsi128_si256(_mm_setr_epi8(1,0,2,1,4,3,5,4,7,6,8,7,10,9,11,10)));
+   __m256i even = _mm256_mulhi_epu16(_mm256_and_si256(bytes,
+            _mm256_set1_epi32(0x0fc0fc00)), _mm256_set1_epi32(0x04000040));
+   __m256i odd = _mm256_mullo_epi16(_mm256_and_si256(bytes,
+            _mm256_set1_epi32(0x003f03f0)), _mm256_set1_epi32(0x01000010));
+   __m256i v = _mm256_or_si256(even, odd);
+   /* A-Z select 0, a-z select 1, and 0-9+/ select 2 through 13. */
+   __m256i idx = _mm256_sub_epi8(_mm256_subs_epu8(v, _mm256_set1_epi8(51)),
+         _mm256_cmpgt_epi8(v, _mm256_set1_epi8(25)));
+   return _mm256_add_epi8(v, _mm256_shuffle_epi8(offsets, idx));
+}
+
+B64_AVX2
+static size_t base64_encode_avx2_blocks(const unsigned char *src, char *dst,
+      size_t len, int backwards)
+{
+   size_t i = 0;
+   if (backwards)
+   {
+      dst += len / 3 * 4;
+      /* The four extra bytes read are inside the expanded buffer. */
+      while (len >= 24)
+      {
+         len -= 24;
+         dst -= 32;
+         _mm256_storeu_si256((__m256i*)dst,
+               base64_encode_avx2_block(src + len));
+      }
+      return len;
+   }
+   for (; len - i >= 28; i += 24, dst += 32)
+      _mm256_storeu_si256((__m256i*)dst, base64_encode_avx2_block(src + i));
+   return i;
+}
+#endif
+
 #endif
 
 char* base64(const void* binaryData, int len, int *flen)
@@ -159,7 +235,12 @@ size_t base64_into(char *res, size_t capacity, const void *binaryData, size_t le
 #ifdef B64_HAS_SSSE3
    if (len >= 256 && B64_HAS_SSSE3())
    {
-      byteNo = base64_encode_blocks(bin, res, len, 0);
+#ifdef B64_HAS_AVX2
+      if (B64_HAS_AVX2(len))
+         byteNo = base64_encode_avx2_blocks(bin, res, len, 0);
+      else
+#endif
+         byteNo = base64_encode_blocks(bin, res, len, 0);
       rc = byteNo / 3 * 4;
    }
 #endif
@@ -221,7 +302,12 @@ size_t base64_inplace(unsigned char *buffer, size_t len, size_t capacity)
 #ifdef B64_HAS_SSSE3
    if (len >= 256 && B64_HAS_SSSE3())
    {
-      len = base64_encode_blocks(buffer, (char*)buffer, len, 1);
+#ifdef B64_HAS_AVX2
+      if (B64_HAS_AVX2(len))
+         len = base64_encode_avx2_blocks(buffer, (char*)buffer, len, 1);
+      else
+#endif
+         len = base64_encode_blocks(buffer, (char*)buffer, len, 1);
       out = len / 3 * 4;
    }
 #endif
@@ -280,13 +366,8 @@ static int base64_decode_blocks(const unsigned char *src, unsigned char *dst,
    return i;
 }
 
-#if defined(__AVX2__)
-#define B64_HAS_AVX2() 1
-#elif !defined(_MSC_VER)
-#define B64_HAS_AVX2() __builtin_cpu_supports("avx2")
-__attribute__((target("avx2")))
-#endif
 #ifdef B64_HAS_AVX2
+B64_AVX2
 static int base64_decode_avx2(const unsigned char *src, unsigned char *dst,
       int len)
 {
@@ -358,7 +439,7 @@ static unsigned char *base64_decode_padded(const char *ascii, int len,
    if (len >= 256 && B64_HAS_SSSE3())
    {
 #ifdef B64_HAS_AVX2
-      if (B64_HAS_AVX2())
+      if (B64_HAS_AVX2(len))
          charNo = base64_decode_avx2(safeAsciiPtr, bin, len - pad);
       else
 #endif

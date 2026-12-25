@@ -107,15 +107,19 @@ static void expect_into(const char *ascii, const char *want, int want_len)
 
 static void check_inplace_encode(void)
 {
-   unsigned char src[1024], buf[1370];
+   static unsigned char src[8256], buf[11010];
    size_t n;
    for (n = 0; n < sizeof(src); n++)
       src[n] = (unsigned char)(n * 137 + n / 7);
+   /* Exercise both sides of the MSVC runtime dispatch threshold. */
    for (n = 0; n <= sizeof(src); n++)
    {
       int len;
-      char *expected = base64(src, (int)n, &len);
+      char *expected;
       size_t pos;
+      if (n > 1024 && n < 8192 - 4)
+         continue;
+      expected = base64(src, (int)n, &len);
       /* Check SIMD output against independent short scalar calls. */
       for (pos = 0; expected && pos < n; pos += 3)
       {
