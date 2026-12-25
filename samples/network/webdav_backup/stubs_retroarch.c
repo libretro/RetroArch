@@ -78,6 +78,7 @@ static void *stub_record(const char *method, const char *url,
       strlcpy(req->dest, dest ? dest : "", sizeof(req->dest));
       req->cb        = cb;
       req->user_data = user_data;
+      strlcpy(req->headers, headers ? headers : "", sizeof(req->headers));
       return req;
    }
    /* The driver starts one request at a time and waits for its
@@ -89,6 +90,7 @@ static void *stub_record(const char *method, const char *url,
    strlcpy(stub_pending.url, url ? url : "", sizeof(stub_pending.url));
    strlcpy(stub_pending.dest, dest ? dest : "", sizeof(stub_pending.dest));
    stub_pending.had_auth  = (headers != NULL);
+   strlcpy(stub_pending.headers, headers ? headers : "", sizeof(stub_pending.headers));
    stub_pending.cb        = cb;
    stub_pending.user_data = user_data;
    stub_has_pending       = true;

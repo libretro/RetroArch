@@ -52,6 +52,10 @@
 /* Watchdog on a parked sync; a finished transfer wakes it. */
 #define CS_PARK_USEC 1000000
 
+/* How often a server manifest that another device replaced meanwhile is
+ * merged and sent again */
+#define CS_MANIFEST_TRIES 3
+
 #define MANIFEST_FILENAME_LOCAL  "manifest.local"
 #define MANIFEST_FILENAME_SERVER CLOUD_SYNC_SERVER_MANIFEST
 
@@ -166,6 +170,7 @@ typedef struct
    size_t find_idx;
    bool server_unlisted;
    bool server_read_again;
+   uint8_t manifest_tries;
    bool need_manifest_uploaded;
    bool failures;
    bool conflicts;
@@ -2359,6 +2364,16 @@ static void task_cloud_sync_update_manifest_cb(void *user_data, const char *path
        * task_cloud_sync_commit_local_manifest(). */
       task_cloud_sync_commit_local_manifest(sync_state);
    }
+   /* Refused where another device has replaced it since it was read, by
+    * the drivers that can ask for that: read once more, merged and sent */
+   else if (sync_state->manifest_tries < CS_MANIFEST_TRIES)
+   {
+      RARCH_WARN(CSPFX "Uploading updated manifest failed, reading it again.\n");
+      sync_state->manifest_tries++;
+      sync_state->server_read_again = false;
+      task_cloud_sync_waiting_set(sync_state, 0);
+      return;
+   }
    else
    {
       RARCH_ERR(CSPFX "Uploading updated manifest failed.\n");
@@ -2609,6 +2624,19 @@ static bool task_cloud_sync_merge_manifest(task_cloud_sync_state_t *sync_state)
    return true;
 }
 
+static bool task_cloud_sync_same_manifest(const cloud_manifest_t *a,
+      const cloud_manifest_t *b)
+{
+   size_t i, n = a ? a->size : 0;
+   if (n != (b ? b->size : 0))
+      return false;
+   for (i = 0; i < n; i++)
+      if (     cloud_manifest_compare(&a->list[i], &b->list[i]) != 0
+            || !task_cloud_sync_same_row(&a->list[i], &b->list[i]))
+         return false;
+   return true;
+}
+
 static void task_cloud_sync_update_manifests(task_cloud_sync_state_t *sync_state)
 {
    char   manifest_path[PATH_MAX_LENGTH];
@@ -2624,10 +2652,28 @@ static void task_cloud_sync_update_manifests(task_cloud_sync_state_t *sync_state
             sync_state->dir_core_assets);
       if (!sync_state->server_read_again)
       {
+         /* A further try starts from what the last one merged with */
+         if (sync_state->manifest_tries)
+         {
+            cloud_manifest_free(sync_state->server_manifest);
+            sync_state->server_manifest = sync_state->server_now;
+            sync_state->server_now      = NULL;
+         }
          task_cloud_sync_waiting_set(sync_state, 1);
          if (!cloud_sync_read(MANIFEST_FILENAME_SERVER, manifest_path,
                   task_cloud_sync_manifest_again_cb, sync_state))
             task_cloud_sync_manifest_again_cb(sync_state, NULL, false, NULL);
+         return;
+      }
+      cloud_manifest_sort(sync_state->server_now);
+      /* Nobody replaced it: the server will not have ours */
+      if (     sync_state->manifest_tries
+            && task_cloud_sync_same_manifest(sync_state->server_manifest,
+               sync_state->server_now))
+      {
+         RARCH_ERR(CSPFX "Uploading updated manifest failed.\n");
+         sync_state->failures = true;
+         task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
          return;
       }
       if (!task_cloud_sync_merge_manifest(sync_state))

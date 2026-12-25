@@ -119,6 +119,10 @@ bool cloud_sync_end(cloud_sync_complete_handler_t cb, void *ud)
  * NULL: it does not answer */
 static const char *manifest_again = "";
 static unsigned manifest_reads, manifest_writes;
+/* The next writes of it are refused, as when another device replaced it:
+ * each time it becomes the next of these, the last one for good */
+static unsigned manifest_refusals;
+static const char *manifest_then[4];
 bool cloud_sync_read(const char *path, const char *file,
       cloud_sync_complete_handler_t cb, void *ud)
 {
@@ -152,6 +156,17 @@ bool cloud_sync_update(const char *path, RFILE *file,
    {
       strlcat(sent, path, sizeof(sent));
       strlcat(sent, " ", sizeof(sent));
+   }
+   else if (manifest_refusals)
+   {
+      unsigned i;
+      manifest_refusals--;
+      if (manifest_then[0])
+         manifest_again = manifest_then[0];
+      for (i = 0; i < 3 && manifest_then[i + 1]; i++)
+         manifest_then[i] = manifest_then[i + 1];
+      cb(ud, path, false, file);
+      return true;
    }
    else
       manifest_writes++;
@@ -809,6 +824,67 @@ static void overlap_lanes(void)
       CHECK(!strcmp(deleted, "saves/b.srm "));
    }
    put("b.srm", "two");
+
+   /* Replaced by another device just before ours is written: the server
+    * refuses, and theirs is merged in */
+   manifest_again    = "[" ROW("a.srm", OLD) "," ROW("b.srm", TWO) "]";
+   manifest_refusals = 1;
+   manifest_then[0]  = "[" ROW("a.srm", OLD) "," ROW("b.srm", NEW) "]";
+   WANT(b_new, ours, false);
+   diff("refused, another file changed", before, before, 0);
+   CHECK(manifest_reads == 2 && manifest_writes == 1);
+
+   manifest_again    = "[" ROW("a.srm", OLD) "," ROW("b.srm", TWO) "]";
+   manifest_refusals = 2;
+   manifest_then[0]  = "[" ROW("a.srm", OLD) "," ROW("b.srm", NEW) "]";
+   manifest_then[1]  = "[" ROW("a.srm", OLD) "," ROW("b.srm", NEW) "," ROW("c.srm", NEW) "]";
+   {
+      static const struct entry want[] = { { "saves/a.srm", ONE },
+         { "saves/b.srm", NEW }, { "saves/c.srm", NEW }, { NULL, NULL } };
+      WANT(want, ours, false);
+      diff("refused twice", before, before, 0);
+      CHECK(manifest_reads == 3 && manifest_writes == 1);
+   }
+   manifest_then[1]  = NULL;
+
+   manifest_again    = "[" ROW("a.srm", OLD) "," ROW("b.srm", TWO) "]";
+   manifest_refusals = 1;
+   manifest_then[0]  = "[" ROW("a.srm", NEW) "," ROW("b.srm", TWO) "]";
+   WANT(a_new, b_only, true);
+   diff("refused, the same file", before, before, 0);
+   CHECK(manifest_writes == 1);
+
+   /* There was none, and now there is another device's */
+   manifest_again    = "";
+   manifest_refusals = 1;
+   manifest_then[0]  = "[" ROW("c.srm", NEW) "]";
+   {
+      static const struct entry none[] = { { NULL, NULL } };
+      static const struct entry want[] = { { "saves/a.srm", ONE },
+         { "saves/b.srm", TWO }, { "saves/c.srm", NEW }, { NULL, NULL } };
+      WANT(want, ours, false);
+      diff("refused, the first manifest", none, none, 1);
+      CHECK(manifest_writes == 1);
+   }
+
+   /* Refused with nothing changed, or every time: the sync fails */
+   manifest_again    = "[" ROW("a.srm", OLD) "," ROW("b.srm", TWO) "]";
+   manifest_refusals = 9;
+   manifest_then[0]  = NULL;
+   WANT(ours, ours, true);
+   diff("refused for another reason", before, before, 0);
+   CHECK(manifest_reads == 2 && !manifest_writes);
+   manifest_refusals = 9;
+   manifest_then[0]  = "[" ROW("a.srm", OLD) "," ROW("b.srm", NEW) "]";
+   manifest_then[1]  = "[" ROW("a.srm", OLD) "," ROW("b.srm", TWO) "]";
+   manifest_then[2]  = "[" ROW("a.srm", OLD) "," ROW("b.srm", NEW) "]";
+   manifest_then[3]  = "[" ROW("a.srm", OLD) "," ROW("b.srm", TWO) "," ROW("c.srm", NEW) "]";
+   WANT(b_new, ours, true);
+   diff("refused every time", before, before, 0);
+   CHECK(manifest_reads == 4 && !manifest_writes);
+   manifest_refusals = 0;
+   memset(manifest_then, 0, sizeof(manifest_then));
+   manifest_again    = "[" ROW("a.srm", OLD) "," ROW("b.srm", TWO) "]";
 
    /* A manifest that cannot be read is not replaced */
    WANT(ours, ours, true);

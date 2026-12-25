@@ -755,6 +755,93 @@ static void test_signature_known(void)
    }
 }
 
+static void on_read(void *user_data, const char *path, bool success,
+      RFILE *file)
+{
+   (void)user_data; (void)path; (void)success;
+   if (file)
+      filestream_close(file);
+}
+
+/* The manifest is replaced only as this sync read it; an endpoint
+ * without conditional writes gets it without, from then on. */
+static void test_manifest_condition(const char *tmp)
+{
+   static char v1[]  = "ETag: \"v1\"\0";
+   static char v2[]  = "ETag: \"v2\"\0";
+   http_transfer_data_t resp;
+   stub_request_t       req;
+   run_t                run;
+   RFILE               *rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   unsigned             i;
+#define REPLY(st, h, b) do { req = stub_pending; stub_has_pending = false; \
+      memset(&resp, 0, sizeof(resp)); resp.status = st; resp.headers = h; \
+      resp.data = (char*)b; resp.len = strlen(b); \
+      req.cb(NULL, &resp, req.user_data, NULL); } while (0)
+#define READ_MANIFEST(st, h) do { stub_has_pending = false; \
+      s3_read(CLOUD_SYNC_SERVER_MANIFEST, tmp, on_read, NULL); REPLY(st, h, ""); } while (0)
+#define PUT(path) do { memset(&run, 0, sizeof(run)); stub_has_pending = false; \
+      CHECK(s3_update_upload(path, rfile, on_done, &run), "upload must start"); } while (0)
+
+   use_endpoint("https://bucket.s3.us-east-1.amazonaws.com/retroarch/");
+   config_get_ptr()->bools.cloud_sync_destructive = true;
+
+   READ_MANIFEST(200, v1);
+   PUT(CLOUD_SYNC_SERVER_MANIFEST);
+   CHECK(strstr(stub_pending.headers, "\r\nIf-Match: \"v1\"\r\n") != NULL
+         && !strstr(stub_pending.headers, "if-match"),
+         "wanted If-Match v1, unsigned, in %s", stub_pending.headers);
+   REPLY(200, v2, "");
+   CHECK(run.calls == 1 && run.success, "the write succeeds");
+   PUT(CLOUD_SYNC_SERVER_MANIFEST);
+   CHECK(strstr(stub_pending.headers, "If-Match: \"v2\"\r\n") != NULL, "then v2");
+   REPLY(412, NULL, "<Error><Code>PreconditionFailed</Code></Error>");
+   CHECK(run.calls == 1 && !run.success, "a refused write fails, once");
+   PUT(CLOUD_SYNC_SERVER_MANIFEST);
+   CHECK(!strstr(stub_pending.headers, "If-"), "a refused version is not asked for again");
+   REPLY(200, v2, "");
+
+   READ_MANIFEST(404, NULL);
+   PUT(CLOUD_SYNC_SERVER_MANIFEST);
+   CHECK(strstr(stub_pending.headers, "If-None-Match: *\r\n") != NULL, "none there: must stay so");
+   REPLY(200, v1, "");
+   READ_MANIFEST(503, NULL);
+   PUT(CLOUD_SYNC_SERVER_MANIFEST);
+   CHECK(!strstr(stub_pending.headers, "If-"), "not read: no condition");
+   REPLY(200, v1, "");
+   PUT("saves/a.srm");
+   CHECK(!strstr(stub_pending.headers, "If-"), "a save gets no condition");
+   REPLY(200, v1, "");
+
+   /* No conditional writes: sent again without, and reported once */
+   for (i = 0; i < 2; i++)
+   {
+      READ_MANIFEST(200, v1);
+      PUT(CLOUD_SYNC_SERVER_MANIFEST);
+      if (!i)
+      {
+         CHECK(strstr(stub_pending.headers, "If-Match") != NULL, "asked for at first");
+         REPLY(501, NULL, "<Error><Code>NotImplemented</Code></Error>");
+         CHECK(!run.calls && stub_has_pending, "sent again");
+      }
+      CHECK(!strstr(stub_pending.headers, "If-"), "try %u: without the condition", i);
+      REPLY(200, v2, "");
+      CHECK(run.calls == 1 && run.success, "and reported once");
+   }
+   /* until the endpoint is another */
+   strlcpy(config_get_ptr()->arrays.s3_url, "https://other.s3.us-east-1.amazonaws.com/",
+         sizeof(config_get_ptr()->arrays.s3_url));
+   strlcpy(config_get_ptr()->arrays.access_key_id, "k", sizeof(config_get_ptr()->arrays.access_key_id));
+   strlcpy(config_get_ptr()->arrays.secret_access_key, "s", sizeof(config_get_ptr()->arrays.secret_access_key));
+   s3_sync_begin(NULL, NULL);
+   READ_MANIFEST(200, v1);
+   PUT(CLOUD_SYNC_SERVER_MANIFEST);
+   CHECK(strstr(stub_pending.headers, "If-Match") != NULL, "another endpoint is asked again");
+   REPLY(200, v2, "");
+   filestream_close(rfile);
+}
+
 /* What a URL is signed for */
 static void test_regions(void)
 {
@@ -836,6 +923,7 @@ int main(void)
    test_signer_out_of_memory();
    test_query_order();
    test_signature_known();
+   test_manifest_condition(tmp);
    test_regions();
 
    remove(tmp);

@@ -69,6 +69,8 @@ typedef struct
    cloud_sync_complete_handler_t cb;
    void *user_data;
    RFILE *rfile;
+   /* Sent with the manifest's condition */
+   bool conditional;
 } s3_cb_state_t;
 
 typedef struct
@@ -79,7 +81,10 @@ typedef struct
    char host[NAME_MAX_LENGTH];
    char access_key_id[128];
    char secret_access_key[186];
+   cloud_sync_version_t manifest;
    bool connected;
+   /* The endpoint has no conditional writes (501): none are asked for */
+   bool unconditional;
 } s3_state_t;
 
 typedef struct
@@ -866,6 +871,8 @@ static void s3_log_http_failure(const char *path,
       RARCH_WARN(S3_PFX "%.*s\n", (int)data->len, (const char*)data->data);
 }
 
+static bool s3_update_upload(const char *path, RFILE *file, cloud_sync_complete_handler_t cb, void *user_data);
+
 static bool s3_body_has(const http_transfer_data_t *data, const char *tag)
 {
    size_t i, len = strlen(tag);
@@ -889,6 +896,39 @@ static bool s3_object_missing(const http_transfer_data_t *data)
    if (data->status == 404)
       return !s3_body_has(data, "NoSuchBucket");
    return data->status == 400 && s3_body_has(data, "NoSuchKey");
+}
+
+/* What @data says of the server manifest's version: the ETag of a file
+ * read or written, or that there is none (@missing). A weak ETag is no
+ * use: If-Match never matches one. */
+static void s3_manifest_seen(const http_transfer_data_t *data, bool ok,
+      bool missing)
+{
+   cloud_sync_version_t *v = &s3_state_get_ptr()->manifest;
+   const char *etag        = ok && data && !missing
+      ? net_http_header_value(data->headers, "ETag") : NULL;
+
+   v->known   = false;
+   v->etag[0] = '\0';
+   if (ok && missing)
+      v->known = true;
+   else if (etag && *etag == '"' && strlcpy(v->etag, etag, sizeof(v->etag)) < sizeof(v->etag))
+      v->known = true;
+   else
+      v->etag[0] = '\0';
+}
+
+/* "If-Match" for the version seen, "If-None-Match: *" when there was no
+ * manifest, nothing when it is not known. */
+static size_t s3_manifest_condition(char *s, size_t len)
+{
+   const cloud_sync_version_t *v = &s3_state_get_ptr()->manifest;
+   s[0] = '\0';
+   if (!v->known)
+      return 0;
+   if (!v->etag[0])
+      return strlcpy(s, "If-None-Match: *\r\n", len);
+   return (size_t)snprintf(s, len, "If-Match: %s\r\n", v->etag);
 }
 
 static void s3_read_cb(retro_task_t *task, void *task_data, void *user_data, const char *err)
@@ -922,6 +962,9 @@ static void s3_read_cb(retro_task_t *task, void *task_data, void *user_data, con
       }
    }
 
+   if (string_is_equal(s3_cb_st->path, CLOUD_SYNC_SERVER_MANIFEST))
+      s3_manifest_seen(data, success, !(data && data->status >= 200 && data->status < 300));
+
    if (s3_cb_st->cb)
       s3_cb_st->cb(s3_cb_st->user_data, s3_cb_st->path, success, file);
    free(s3_cb_st);
@@ -943,6 +986,23 @@ static void s3_update_cb(retro_task_t *task, void *task_data, void *user_data, c
             s3_cb_st->path, (err && *err) ? ": " : "", (err && *err) ? err : "");
    else if (!success)
       s3_log_http_failure(s3_cb_st->path, data, err);
+
+   /* Not every S3-compatible endpoint has conditional writes: sent again
+    * without, and the next ones too */
+   if (     s3_cb_st->conditional && data
+         && (data->status == 501 || s3_body_has(data, "NotImplemented")))
+   {
+      RARCH_WARN(S3_PFX "No conditional writes here, replacing the manifest without.\n");
+      s3_state_get_ptr()->unconditional = true;
+      if (s3_update_upload(s3_cb_st->path, s3_cb_st->rfile, s3_cb_st->cb, s3_cb_st->user_data))
+      {
+         free(s3_cb_st);
+         return;
+      }
+   }
+
+   if (string_is_equal(s3_cb_st->path, CLOUD_SYNC_SERVER_MANIFEST))
+      s3_manifest_seen(data, success, false);
 
    if (s3_cb_st->cb)
       s3_cb_st->cb(s3_cb_st->user_data, s3_cb_st->path, success, s3_cb_st->rfile);
@@ -1774,6 +1834,9 @@ static bool s3_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
    if (!settings)
       return false;
 
+   if (!string_is_equal(s3_st->url, settings->arrays.s3_url))
+      s3_st->unconditional = false;
+   s3_st->manifest.known   = false;
    /* Copy configuration - TODO: Use actual settings when available */
    strlcpy(s3_st->url, settings->arrays.s3_url, sizeof(settings->arrays.s3_url));
    strlcpy(s3_st->access_key_id, settings->arrays.access_key_id, sizeof(settings->arrays.access_key_id));
@@ -2004,6 +2067,24 @@ static bool s3_update_upload(const char *path, RFILE *file, cloud_sync_complete_
       {
          RARCH_ERR(S3_PFX "Failed to build authorization header\n");
          goto cleanup;
+      }
+
+      /* The manifest replaces the one this sync read, or none: another
+       * device's is refused (412), and the sync merges it and tries
+       * again. The condition needs no signing. */
+      {
+         char   condition[200];
+         size_t auth_len = strlen(auth_header);
+         char  *with;
+         if (     !s3_st->unconditional
+               && string_is_equal(path, CLOUD_SYNC_SERVER_MANIFEST)
+               && s3_manifest_condition(condition, sizeof(condition))
+               && (with = (char*)realloc(auth_header, auth_len + strlen(condition) + 1)))
+         {
+            auth_header = with;
+            strlcpy(auth_header + auth_len, condition, strlen(condition) + 1);
+            s3_cb_st->conditional = true;
+         }
       }
 
       /* Perform HTTP PUT request */

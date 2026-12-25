@@ -12,6 +12,7 @@ typedef struct
    char url[512];
    char dest[512];
    bool had_auth;
+   char headers[512];
    bool overlapped;
    retro_task_callback_t cb;
    void *user_data;

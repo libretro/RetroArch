@@ -513,6 +513,100 @@ static void test_side_by_side(const char *tmp, unsigned fail)
    CHECK(mkcols == fail + (fail < 5 ? 2 : 0), "%u MKCOLs failed: %u sent", fail, mkcols);
 }
 
+static void on_read(void *user_data, const char *path, bool success,
+      RFILE *file)
+{
+   (void)user_data; (void)path; (void)success;
+   if (file)
+      filestream_close(file);
+}
+
+/* Answers the request pending with @status and @headers */
+static void reply(int status, char *headers)
+{
+   http_transfer_data_t resp;
+   stub_request_t       req = stub_pending;
+   CHECK(stub_has_pending, "a request must be pending");
+   stub_has_pending = false;
+   memset(&resp, 0, sizeof(resp));
+   resp.status  = status;
+   resp.headers = headers;
+   req.cb(NULL, &resp, req.user_data, NULL);
+}
+
+/* The manifest is replaced only as this sync read it: the upload names
+ * the version, and anything else is asked for nothing. */
+static void test_manifest_condition(const char *tmp)
+{
+   /* a header block: each line and its NUL, and the closing NUL */
+   static char strong[] = "Content-Length: 2\0ETag: \"v1\"\0";
+   static char weak[]   = "Content-Length: 2\0ETag: W/\"v1\"\0";
+   static char none[]   = "Content-Length: 2\0";
+   static char put2[]   = "etag: \"v2\"\0";
+   static const struct { int status; char *headers; const char *want; } c[] = {
+      { 200, strong, "If-Match: \"v1\"\r\n" },
+      { 404, NULL,   "If-None-Match: *\r\n" },
+      { 200, weak,   NULL },
+      { 200, none,   NULL },
+      { 500, NULL,   NULL }
+   };
+   unsigned i;
+   run_t    run;
+   RFILE   *rfile;
+
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      start_fresh(&run, true);
+      filestream_write_file(tmp, "[]", 2);
+      webdav_read(CLOUD_SYNC_SERVER_MANIFEST, tmp, on_read, NULL);
+      reply(c[i].status, c[i].headers);
+      rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      /* A save is replaced whatever it is */
+      webdav_update("a.srm", rfile, on_done, &run);
+      CHECK(!strstr(stub_pending.headers, "If-"), "a save gets no condition");
+      reply(201, NULL);
+      webdav_update(CLOUD_SYNC_SERVER_MANIFEST, rfile, on_done, &run);
+      CHECK(strstr(stub_pending.headers, "Authorization: ") == stub_pending.headers,
+            "case %u: the credentials come first, got %s", i, stub_pending.headers);
+      if (c[i].want)
+         CHECK(strstr(stub_pending.headers, c[i].want) != NULL
+               && !strcmp(strstr(stub_pending.headers, c[i].want), c[i].want),
+               "case %u: wanted %s in %s", i, c[i].want, stub_pending.headers);
+      else
+         CHECK(!strstr(stub_pending.headers, "If-"), "case %u: no condition, got %s",
+               i, stub_pending.headers);
+
+      /* Written, its new version is the one to replace next */
+      reply(i ? 412 : 201, i ? NULL : put2);
+      webdav_update(CLOUD_SYNC_SERVER_MANIFEST, rfile, on_done, &run);
+      if (!i)
+         CHECK(strstr(stub_pending.headers, "If-Match: \"v2\"\r\n") != NULL,
+               "after a write: wanted v2 in %s", stub_pending.headers);
+      else
+         CHECK(!strstr(stub_pending.headers, "If-"),
+               "case %u: a refused version is not asked for again", i);
+      reply(201, NULL);
+
+      filestream_close(rfile);
+   }
+
+   /* and a new sync knows nothing of the last one's */
+   start_fresh(&run, true);
+   webdav_read(CLOUD_SYNC_SERVER_MANIFEST, tmp, on_read, NULL);
+   reply(200, strong);
+   strlcpy(config_get_ptr()->arrays.webdav_url, BASE,
+         sizeof(config_get_ptr()->arrays.webdav_url));
+   webdav_sync_begin(on_done, &run);
+   reply(500, NULL);
+   rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   webdav_update(CLOUD_SYNC_SERVER_MANIFEST, rfile, on_done, &run);
+   CHECK(!strstr(stub_pending.headers, "If-"), "a new sync starts without a version");
+   reply(201, NULL);
+   filestream_close(rfile);
+   webdav_state_get_ptr()->dav_verified = true;
+   filestream_write_file(tmp, "SAVEDATA", 8);
+}
+
 int main(void)
 {
    settings_t     *settings  = config_get_ptr();
@@ -544,6 +638,7 @@ int main(void)
    test_each_request_reauths(tmp);
    test_delete_already_gone();
    test_backup_name_taken(tmp);
+   test_manifest_condition(tmp);
    test_side_by_side(tmp, 0);
    test_side_by_side(tmp, 1);
    test_side_by_side(tmp, 5);

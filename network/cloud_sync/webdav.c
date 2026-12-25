@@ -89,6 +89,7 @@ typedef struct
    char *opaque;
    unsigned nc;
    char cnonce[33];
+   cloud_sync_version_t manifest;
    bool qop_auth;
    bool dav_verified;
 } webdav_state_t;
@@ -605,6 +606,39 @@ static const char *webdav_get_auth_header(const char *method,
    return webdav_create_digest_auth_header(method, url);
 }
 
+/* What @data says of the server manifest's version: the ETag of a file
+ * read or written, or that there is none (@missing). A weak ETag is no
+ * use: If-Match never matches one. */
+static void webdav_manifest_seen(const http_transfer_data_t *data, bool ok,
+      bool missing)
+{
+   cloud_sync_version_t *v = &webdav_state_get_ptr()->manifest;
+   const char *etag        = ok && data && !missing
+      ? net_http_header_value(data->headers, "ETag") : NULL;
+
+   v->known   = false;
+   v->etag[0] = '\0';
+   if (ok && missing)
+      v->known = true;
+   else if (etag && *etag == '"' && strlcpy(v->etag, etag, sizeof(v->etag)) < sizeof(v->etag))
+      v->known = true;
+   else
+      v->etag[0] = '\0';
+}
+
+/* "If-Match" for the version seen, "If-None-Match: *" when there was no
+ * manifest, nothing when it is not known. */
+static size_t webdav_manifest_condition(char *s, size_t len)
+{
+   const cloud_sync_version_t *v = &webdav_state_get_ptr()->manifest;
+   s[0] = '\0';
+   if (!v->known)
+      return 0;
+   if (!v->etag[0])
+      return strlcpy(s, "If-None-Match: *\r\n", len);
+   return (size_t)snprintf(s, len, "If-Match: %s\r\n", v->etag);
+}
+
 static void webdav_log_http_failure(const char *path,
       http_transfer_data_t *data, const char *err)
 {
@@ -862,7 +896,8 @@ static bool webdav_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
 
    /* A new sync knows nothing about the server's collections yet. */
    webdav_dirs_free(webdav_st);
-   webdav_st->dav_verified = false;
+   webdav_st->dav_verified   = false;
+   webdav_st->manifest.known = false;
 
    /* URL/username/password may have changed, redo auth check */
    free(webdav_st->basic_auth_header);
@@ -988,6 +1023,9 @@ static void webdav_read_cb(retro_task_t *task, void *task_data, void *user_data,
          success = false;
       }
    }
+
+   if (string_is_equal(webdav_cb_st->path, CLOUD_SYNC_SERVER_MANIFEST))
+      webdav_manifest_seen(data, success, !found);
 
    webdav_cb_st->cb(webdav_cb_st->user_data,
          webdav_cb_st->path, success, file);
@@ -1261,6 +1299,9 @@ static void webdav_update_cb(retro_task_t *task, void *task_data,
       return;
    }
 
+   if (string_is_equal(webdav_cb_st->path, CLOUD_SYNC_SERVER_MANIFEST))
+      webdav_manifest_seen(data, success, false);
+
    webdav_cb_st->cb(webdav_cb_st->user_data, webdav_cb_st->path, success, webdav_cb_st->rfile);
    free(webdav_cb_st);
 }
@@ -1280,8 +1321,10 @@ static bool webdav_upload_rewind(void *userdata)
 static void webdav_do_update(bool success, webdav_cb_state_t *webdav_cb_st)
 {
    char            url_encoded[PATH_MAX_LENGTH];
+   char            condition[200];
    int64_t         len;
    const char     *auth_header;
+   char           *headers = NULL;
 
    if (!webdav_cb_st)
       return;
@@ -1317,10 +1360,24 @@ static void webdav_do_update(bool success, webdav_cb_state_t *webdav_cb_st)
 
    RARCH_DBG("[webdav] PUT %s\n", url_encoded);
    auth_header = webdav_get_auth_header("PUT", url_encoded);
+   /* The manifest replaces the one this sync read, or none: another
+    * device's is refused (412), and the sync merges it and tries again */
+   if (     string_is_equal(webdav_cb_st->path, CLOUD_SYNC_SERVER_MANIFEST)
+         && webdav_manifest_condition(condition, sizeof(condition)))
+   {
+      size_t auth_len = auth_header ? strlen(auth_header) : 0;
+      if ((headers = (char*)malloc(auth_len + strlen(condition) + 1)))
+      {
+         memcpy(headers, auth_header ? auth_header : "", auth_len);
+         strlcpy(headers + auth_len, condition, strlen(condition) + 1);
+         auth_header = headers;
+      }
+   }
    if (!task_push_webdav_put_stream(url_encoded,
          webdav_upload_source, webdav_upload_rewind, webdav_cb_st->rfile,
          (size_t)len, true, auth_header, webdav_update_cb, webdav_cb_st))
       webdav_update_cb(NULL, NULL, webdav_cb_st, NULL);
+   free(headers);
 }
 
 /* Where the backup of @path goes: deleted/<path>-<yymmdd-hhmmss>, the

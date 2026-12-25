@@ -32,6 +32,15 @@ RETRO_BEGIN_DECLS
  * upload replaces) leave this one alone: it is rewritten every sync. */
 #define CLOUD_SYNC_SERVER_MANIFEST "manifest.server"
 
+/* The server manifest's version as a driver last read or wrote it, for
+ * replacing it only if no other device has since: the ETag, empty when
+ * the server had none. Not known, the upload asks for nothing. */
+typedef struct
+{
+   char etag[160];
+   bool known;
+} cloud_sync_version_t;
+
 /* Backups are named by the second. A name that is taken is left alone
  * and the next tried: <name>-2, up to this. */
 #define CLOUD_SYNC_BACKUP_NAMES 9
