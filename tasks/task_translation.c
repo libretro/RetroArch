@@ -391,6 +391,7 @@ static void handle_translation_response(
       translation_response_t *response,
       void *user_data)
 {
+   bool has_image;
    uint8_t* raw_output_data          = NULL;
    const void* raw_image_data        = NULL;
    void* raw_image_data_alpha        = NULL;
@@ -402,6 +403,7 @@ static void handle_translation_response(
       *video_st                      = video_state_get_ptr();
    access_state_t *access_st         = access_state_get_ptr();
 #ifdef HAVE_GFX_WIDGETS
+   bool replace_overlay              = false;
    bool gfx_widgets_paused           = (video_st->main_flags &
       VIDEO_FLAG_WIDGETS_PAUSED) ? true : false;
 #endif
@@ -415,13 +417,19 @@ static void handle_translation_response(
    if (!response)
       goto finish;
 
+   has_image = response->image_data && response->image_size >= 8
+         && response->image_size <= INT_MAX;
 #ifdef HAVE_GFX_WIDGETS
 #ifdef HAVE_ACCESSIBILITY
-   /* When auto mode is on, we turn off the overlay
-    * once we have the result for the next call.*/
-   if (gfx_widgets_ai_service_overlay_get_state() != 0
-       && access_st->ai_service_auto == 2)
-      gfx_widgets_ai_service_overlay_unload();
+   if (access_st->ai_service_auto == 2
+         && gfx_widgets_ai_service_overlay_get_state() == 1)
+   {
+      replace_overlay = !response->error && has_image
+            && video_st->poke && video_st->poke->load_texture
+            && video_st->poke->unload_texture;
+      if (!replace_overlay)
+         gfx_widgets_ai_service_overlay_unload();
+   }
 #endif
 #endif
 
@@ -442,9 +450,7 @@ static void handle_translation_response(
    /* Handle image overlay */
    /* Shorter than a PNG signature is no image at all, and both paths
     * below read the first bytes to tell the format. */
-   if (     response->image_data
-         && response->image_size >= 8
-         && response->image_size <= 0x7fffffff)
+   if (has_image)
    {
       char *raw_image_file_data = (char*)response->image_data;
       int new_image_size        = (int)response->image_size;
@@ -465,13 +471,15 @@ static void handle_translation_response(
             image_type = IMAGE_TYPE_PNG;
          else
          {
+            if (replace_overlay)
+               gfx_widgets_ai_service_overlay_unload();
             RARCH_LOG("[Translation] Invalid image type.\n");
             goto finish;
          }
 
          if (!gfx_widgets_ai_service_overlay_load(
                raw_image_file_data, (unsigned)new_image_size,
-               image_type))
+               image_type, replace_overlay))
          {
             /* TODO/FIXME - localize */
             const char *_msg = "Video driver not supported.";

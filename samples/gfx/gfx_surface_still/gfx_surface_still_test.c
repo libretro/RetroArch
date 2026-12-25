@@ -1368,6 +1368,17 @@ int main(void)
       }
       {
          struct texture_image *img = st_image(16);
+         int loads = st_loads, updates = st_updates;
+         a = s->handle;
+         CHECK(gfx_surface_take_image(s, img) && !img->pixels
+               && s->handle == a && st_loads == loads
+               && st_updates == updates + 1 && st_live == 1,
+               "direct same-size still recreated its texture");
+         free(img);
+      }
+      {
+         struct texture_image *img = st_image(16);
+         st_refuse = 1;
          st_load_fail = 1;
          CHECK(!gfx_surface_take_image(s, img) && !img->pixels && st_live == 1,
                "failed load left ownership with the caller");

@@ -1490,6 +1490,7 @@ bool gfx_surface_submit_image_borrowed(gfx_surface_t *s,
       gfx_surface_payload_free_t payload_free)
 {
    bool ok;
+   bool threaded = false;
    uintptr_t tex = 0;
 
    if (     !s || !img || !img->width || !img->height
@@ -1505,9 +1506,14 @@ bool gfx_surface_submit_image_borrowed(gfx_surface_t *s,
       return false;
 
 #ifdef HAVE_THREADS
-   if (     VIDEO_SCALE_FITS(img->width, img->height)
-         && video_driver_thread_wrapper_active()
-         && task_is_on_main_thread())
+   threaded = video_driver_thread_wrapper_active();
+   if (threaded && !task_is_on_main_thread())
+      goto plain_load;
+#endif
+   /* Direct stills can use the same format, size and filter checks
+    * as queued uploads when the driver supports texture updates. */
+   if (!s->num_slots && (threaded || s->can_update)
+         && VIDEO_SCALE_FITS(img->width, img->height))
    {
       gfx_surface_src_t src;
       enum gfx_surface_submit_result r;
@@ -1528,8 +1534,12 @@ bool gfx_surface_submit_image_borrowed(gfx_surface_t *s,
             payload_free(payload);
          return true;
       }
-      /* Refused: the plain load takes it */
+      /* Direct submission already tried a replacement load. */
+      if (!threaded)
+         return false;
    }
+#ifdef HAVE_THREADS
+plain_load:
 #endif
    ok = video_driver_texture_load(img, s->filter, &tex);
    if (!ok || !tex)

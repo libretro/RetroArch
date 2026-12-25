@@ -307,9 +307,6 @@ typedef struct dispgfx_widget
    float backdrop_orig[16];
    float msg_queue_bg[16];
    float pure_white[16];
-#ifdef HAVE_TRANSLATE
-   unsigned ai_service_overlay_dims;
-#endif
 
    uint8_t flags;
    /* Kept next to 'flags' rather than at the end of the struct.  It is
@@ -507,7 +504,7 @@ void gfx_widget_state_slot_show(void *data,
 #ifdef HAVE_TRANSLATE
 bool gfx_widgets_ai_service_overlay_load(
       char* buffer, unsigned buffer_len,
-      enum image_type_enum image_type);
+      enum image_type_enum image_type, bool replace);
 
 void gfx_widgets_ai_service_overlay_unload(void);
 

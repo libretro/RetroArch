@@ -3181,18 +3181,27 @@ void gfx_widgets_ai_service_overlay_set_state(int state)
 
 bool gfx_widgets_ai_service_overlay_load(
       char* buffer, unsigned buffer_len,
-      enum image_type_enum image_type)
+      enum image_type_enum image_type, bool replace)
 {
    dispgfx_widget_t *p_dispwidget   = &dispwidget_st;
-   if (gfx_widgets_ai_service_overlay_get_state() == 0)
+   int state = gfx_widgets_ai_service_overlay_get_state();
+   if (!state || (state == 1 && replace))
    {
-      gfx_surface_t *s = gfx_surface_still(
+      gfx_surface_t *s = p_dispwidget->ai_service_overlay_texture;
+      /* An older queued upload must not land over its replacement. */
+      if (s && s->inflight)
+         gfx_widgets_ai_service_overlay_unload();
+      s = gfx_surface_still(
             &p_dispwidget->ai_service_overlay_texture,
             gfx_display_texture_filter());
       if (!gfx_surface_submit_buffer(s, image_type, buffer, buffer_len,
                gfx_surface_wants_rgba()))
+      {
+         gfx_surface_free(s);
+         p_dispwidget->ai_service_overlay_texture = NULL;
+         gfx_widgets_ai_service_overlay_set_state(0);
          return false;
-      p_dispwidget->ai_service_overlay_dims = s->dims;
+      }
       gfx_widgets_ai_service_overlay_set_state(1);
    }
    return true;
