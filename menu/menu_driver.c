@@ -4989,6 +4989,7 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
       case MENU_ENUM_LABEL_NETPLAY_ANALOG_JOYPADS:
          return 75;
       case MENU_ENUM_LABEL_NETPLAY_LOCKSTEP:
+      case MENU_ENUM_LABEL_NETPLAY_LINK:
       case MENU_ENUM_LABEL_NETPLAY_ALLOW_SLAVES:
       case MENU_ENUM_LABEL_NETPLAY_REQUIRE_SLAVES:
          return 76;

@@ -264,6 +264,18 @@ bool netplay_discovery_driver_ctl(enum rarch_netplay_discovery_ctl_state state,
    void *data);
 #endif
 
+/* The link cable over netplay (netplay_link.c), when the setting asks for
+ * it. netplay_link_environment answers a core's GET_LINK_INTERFACE and
+ * makes the link netplay's netpacket user, in place of the core. */
+bool netplay_link_environment(void *data);
+bool netplay_link_active(void);
+/* After retro_unload_game. */
+void netplay_link_unload(void);
+
+/* Sends what is held back, then sleeps until a peer has sent something or
+ * for timeout_ms. False when no peer is left to wait for. */
+bool netplay_netpacket_wait(int timeout_ms);
+
 extern const mitm_server_t netplay_mitm_server_list[NETPLAY_MITM_SERVERS];
 
 RETRO_END_DECLS

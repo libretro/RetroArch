@@ -8273,6 +8273,7 @@ QWidget *NetplayPage::widget()
       MENU_ENUM_LABEL_NETWORK_ON_DEMAND_THUMBNAILS,
       MENU_ENUM_LABEL_NETPLAY_ANALOG_JOYPADS,
       MENU_ENUM_LABEL_NETPLAY_LOCKSTEP,
+      MENU_ENUM_LABEL_NETPLAY_LINK,
       MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICES,
 #ifdef HAVE_SMBCLIENT
       MENU_ENUM_LABEL_SMB_CLIENT_SETTINGS,
@@ -8288,6 +8289,7 @@ QWidget *NetplayPage::widget()
    checksLayout->add(menu_setting_find_enum(MENU_ENUM_LABEL_NETPLAY_ALLOW_PAUSING));
    checksLayout->add(menu_setting_find_enum(MENU_ENUM_LABEL_NETPLAY_ANALOG_JOYPADS));
    checksLayout->add(menu_setting_find_enum(MENU_ENUM_LABEL_NETPLAY_LOCKSTEP));
+   checksLayout->add(menu_setting_find_enum(MENU_ENUM_LABEL_NETPLAY_LINK));
    checksLayout->add(menu_setting_find_enum(MENU_ENUM_LABEL_NETWORK_ON_DEMAND_THUMBNAILS));
    {
       const enum msg_hash_enums colorSettings[] = {

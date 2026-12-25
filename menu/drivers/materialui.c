@@ -5947,6 +5947,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_NETPLAY_SHARE_ANALOG:
          return MUI_TEXTURE_LEFT_STICK;
       case MENU_ENUM_LABEL_NETPLAY_LOCKSTEP:
+      case MENU_ENUM_LABEL_NETPLAY_LINK:
          return MUI_TEXTURE_GAME_SCREENS;
       case MENU_ENUM_LABEL_NETPLAY_ALLOW_SLAVES:
          return MUI_TEXTURE_NETPLAY;

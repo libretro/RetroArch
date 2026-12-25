@@ -35803,6 +35803,14 @@ MSG_HASH(
    "Netplay and a session cannot run together."
    )
 MSG_HASH(
+   MSG_NETPLAY_LINK_JOINED,
+   "Link cable: %u consoles connected"
+   )
+MSG_HASH(
+   MSG_NETPLAY_LINK_LOST,
+   "Link cable: a console stopped answering"
+   )
+MSG_HASH(
    MSG_SESSION_CONSOLE_FAILED,
    "Session closed: console %u did not start."
    )

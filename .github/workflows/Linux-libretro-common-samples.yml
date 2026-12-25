@@ -580,6 +580,8 @@ jobs:
             seh_test
             # The link bus alone, one check per rule.
             link_bus_test
+            # The link between machines: consoles in processes of their own.
+            link_net_test
             # The link scheduler: consoles on libco cothreads over the bus.
             link_sched_test
             # Its cothreads' guarded stacks: a fault below one kills a child.

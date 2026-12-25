@@ -3023,6 +3023,8 @@ ifeq ($(HAVE_NETWORKING), 1)
    DEFINES += -DHAVE_NETWORK_CMD
    OBJ += \
 	  network/netplay/netplay_frontend.o \
+	  network/netplay/netplay_link.o \
+	  $(LIBRETRO_COMM_DIR)/link/link_net.o \
 	  network/netplay/netplay_room_parse.o
 
    # RetroAchievements

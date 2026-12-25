@@ -11547,6 +11547,32 @@ static void RETRO_CALLCONV netplay_netpacket_poll_receive_cb(void)
    netplay_poll_net_input(netplay);
 }
 
+bool netplay_netpacket_wait(int timeout_ms)
+{
+   struct pollfd fds[MAX_CLIENTS];
+   net_driver_state_t *net_st = &networking_driver_st;
+   netplay_t *netplay         = net_st->data;
+   unsigned count             = 0;
+   size_t i;
+
+   if (!netplay)
+      return false;
+   netplay_send_flush_all(netplay, NULL);
+   for (i = 0; i < netplay->connections_size && count < MAX_CLIENTS; i++)
+   {
+      if (!(netplay->connections[i].flags & NETPLAY_CONN_FLAG_ACTIVE))
+         continue;
+      fds[count].fd      = netplay->connections[i].fd;
+      fds[count].events  = POLLIN;
+      fds[count].revents = 0;
+      count++;
+   }
+   if (!count)
+      return false;
+   socket_poll(fds, count, timeout_ms);
+   return true;
+}
+
 /* Netplay Widgets */
 
 #ifdef HAVE_GFX_WIDGETS

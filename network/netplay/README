@@ -17,6 +17,12 @@ So long as both sides agree on which frame is which, it should be impossible
 for them to become de-synced, since each input event always happens at the
 correct frame.
 
+With the Link Cable setting on, a core that uses the libretro link interface
+(RETRO_ENVIRONMENT_GET_LINK_INTERFACE) is played differently: each player runs
+a console of their own, nothing is rewound, and netplay carries what the
+consoles say to each other, as it does for a core with a netpacket interface.
+netplay_link.c joins the two; libretro-common/link/link_net.c is the link.
+
 In terms of the implementation, Netplay is in effect a state buffer
 (implemented as a ring of buffers) and some pre- and post-frame behaviors.
 

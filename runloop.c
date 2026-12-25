@@ -5425,6 +5425,9 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          }
 #endif
 #ifdef HAVE_NETWORKING
+         /* The link cable has the network: the core's packets go nowhere. */
+         if (netplay_link_active())
+            return data == NULL;
          RARCH_LOG("[Environ] SET_NETPACKET_INTERFACE.\n");
          if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_SET_CORE_PACKET_INTERFACE, data))
          {
@@ -5512,6 +5515,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          /* run-ahead's shadow gets none */
          if (slot == CORE_INSTANCE_MAIN_SLOT && core_session_pending())
             return core_session_link_interface(0, data);
+#ifdef HAVE_NETWORKING
+         if (slot == CORE_INSTANCE_MAIN_SLOT && netplay_link_environment(data))
+            break;
+#endif
          /* fall through */
       default:
          RARCH_LOG("[Environ] UNSUPPORTED (#%u).\n", cmd);
@@ -6366,6 +6373,9 @@ static bool core_unload_game(void)
       runloop_st->current_core.retro_unload_game();
       CORE_SESSION_CONSOLE_GONE(runloop_st, 0);
       CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
+#ifdef HAVE_NETWORKING
+      netplay_link_unload();
+#endif
 #ifdef HAVE_THREADS
       video_thread_core_context_release();
 #endif

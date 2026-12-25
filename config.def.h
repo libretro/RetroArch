@@ -1728,6 +1728,10 @@
  * rewind on play lockstep whatever this says. */
 #define DEFAULT_NETPLAY_LOCKSTEP false
 
+/* Netplay carries the link cable of cores that have one: each player runs
+ * a console of their own. */
+#define DEFAULT_NETPLAY_LINK false
+
 /* Allow connections in slave mode */
 #define DEFAULT_NETPLAY_ALLOW_SLAVES true
 
