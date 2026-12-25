@@ -360,6 +360,34 @@ bool image_texture_load_buffer_request(struct texture_image *img,
       && image_texture_load_request(img, "16", req, should_abort, ud);
 }
 
+#ifdef HAVE_RPNG
+static unsigned st_pool_decodes, st_pool_releases;
+
+bool image_texture_load_buffer_sink_pooled(struct rpng_pool *pool,
+      struct data_transfer *keep, bool *kept, struct texture_image *img,
+      enum image_type_enum type, const void *buf, size_t len,
+      const image_texture_request_t *req, bool (*abort_cb)(void *),
+      void *ud, int *probe, unsigned cap, const struct image_row_sink *sink)
+{
+   (void)keep; (void)kept; (void)probe; (void)cap; (void)sink;
+   if (!pool->buf[RPNG_POOL_RING])
+      pool->buf[RPNG_POOL_RING] = malloc(64);
+   st_pool_decodes++;
+   return image_texture_load_buffer_request(img, type, buf, len, req,
+         abort_cb, ud);
+}
+
+void rpng_pool_release(struct rpng_pool *pool)
+{
+   if (pool && pool->buf[RPNG_POOL_RING])
+   {
+      free(pool->buf[RPNG_POOL_RING]);
+      pool->buf[RPNG_POOL_RING] = NULL;
+      st_pool_releases++;
+   }
+}
+#endif
+
 void image_texture_narrow_10bit(struct texture_image *img)
 {
    if (!img || !img->pix10 || !img->pixels) return;
@@ -1346,6 +1374,29 @@ int main(void)
       gfx_surface_free(s);
       CHECK(!st_live, "single uploads leaked a texture");
    }
+
+#ifdef HAVE_RPNG
+   {
+      unsigned decodes = st_pool_decodes, releases = st_pool_releases;
+      gfx_surface_t *s = gfx_surface_new_still(TEXTURE_FILTER_NEAREST);
+      void *scratch;
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true)
+            && !s->png_pool, "single PNG retained a pool");
+      st_flush();
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true)
+            && s->png_pool, "second PNG did not start a batch");
+      st_flush();
+      scratch = s->png_pool->buf[RPNG_POOL_RING];
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true)
+            && s->inflight && s->payload && s->payload != scratch
+            && s->png_pool->buf[RPNG_POOL_RING] == scratch
+            && st_pool_decodes == decodes + 2, "PNG scratch was not reused");
+      gfx_surface_free(s);
+      CHECK(st_pool_releases == releases + 1, "pending upload kept PNG scratch");
+      st_flush();
+      CHECK(!st_live, "pending PNG leaked its texture");
+   }
+#endif
 
    /* 8. direct: the image goes up at once */
    st_async = 0;

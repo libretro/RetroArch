@@ -1236,6 +1236,16 @@ void gfx_surface_free(gfx_surface_t *s)
    if (!s)
       return;
    GFX_INSTR_INC(GFX_INSTR_SURFACE_FREE);
+#ifdef HAVE_RPNG
+   /* Only the decoded pixels can still be in flight. The synchronous
+    * decoder has returned all scratch storage before submission. */
+   if (s->png_pool)
+   {
+      rpng_pool_release(s->png_pool);
+      free(s->png_pool);
+      s->png_pool = NULL;
+   }
+#endif
    if (s->inflight || s->decoding)
    {
       /* The video thread still reads the slot and, for a load, will
@@ -1451,6 +1461,19 @@ bool gfx_surface_submit_buffer(gfx_surface_t *s,
    if (!s || !buf || !len)
       return false;
    gfx_surface_image_request(&req, supports_rgba, GFX_SURFACE_REQ_COMPRESSED);
+#ifdef HAVE_RPNG
+   /* A second upload is evidence of a stream of stills. Avoid keeping
+    * a decoder for a one-off upload. A pool never owns queued pixels. */
+   if (type == IMAGE_TYPE_PNG && s->handle && !s->png_pool)
+      s->png_pool = (struct rpng_pool*)calloc(1, sizeof(*s->png_pool));
+   if (type == IMAGE_TYPE_PNG && s->png_pool)
+   {
+      if (!image_texture_load_buffer_sink_pooled(s->png_pool, NULL, NULL,
+               &img, type, buf, len, &req, NULL, NULL, NULL, 0, NULL))
+         return false;
+   }
+   else
+#endif
    if (!image_texture_load_buffer_request(&img, type, buf, len, &req,
             NULL, NULL))
       return false;
