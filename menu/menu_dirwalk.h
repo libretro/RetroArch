@@ -172,6 +172,8 @@ struct menu_dirwalk_list
    unsigned prefix;
    bool by_extension;
    bool individual_names;
+   unsigned preview_skipped;
+   const uint8_t *search; /* packed lengths and bytes following the header */
 };
 
 void menu_dirwalk_list_free(struct menu_dirwalk_list *list);
@@ -214,11 +216,13 @@ enum menu_dirwalk_status menu_dirwalk_request(
 /* Like menu_dirwalk_request(), but choose individual name allocations
  * when a filtered consumer will discard most of the result. A pending
  * request retains the ownership mode with which it was started. */
+struct menu_search_terms;
 enum menu_dirwalk_status menu_dirwalk_request_mode(
       const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
       enum menu_dirwalk_sort sort_mode, unsigned tag,
-      struct menu_dirwalk_list **out_list, bool individual_names);
+      struct menu_dirwalk_list **out_list, bool individual_names,
+      const struct menu_search_terms *search);
 
 /* Read an archive listing into the caller's empty header. Larger
  * sorts move to a task. Repeating a pending request polls or consumes

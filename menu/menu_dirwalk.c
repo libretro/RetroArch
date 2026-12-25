@@ -26,6 +26,8 @@
 #endif
 #include <lists/dir_list.h>
 #include "menu_rows.h"
+#include "menu_entries.h"
+#include <compat/strcasestr.h>
 #include <retro_miscellaneous.h>
 #include <lists/retro_msort.h>
 #include <queues/task_queue.h>
@@ -64,6 +66,7 @@
 typedef struct
 {
    char *dir;
+   const uint8_t *search;
    char *ext;   /* NULL when the request had none */
    unsigned sort_mode;
    unsigned tag;
@@ -195,11 +198,48 @@ void menu_dirwalk_list_free(struct menu_dirwalk_list *list)
    }
 }
 
+/* An unfiltered walk can serve any subsequent search. Once names have
+ * been discarded, only the same terms can consume the result. */
+static bool menu_dirwalk_search_matches(const uint8_t *packed,
+      const menu_search_terms_t *search)
+{
+   unsigned i;
+   if (!packed)
+      return true;
+   if (!search || *packed++ != search->size)
+      return false;
+   for (i = 0; i < search->size; i++)
+   {
+      unsigned len = *packed++;
+      if (len != search->term_bytes[i] || memcmp(packed, search->terms[i], len))
+         return false;
+      packed += len;
+   }
+   return true;
+}
+
 static bool menu_dirwalk_entry_emit(void *ctx, const char *name, int type,
       const int64_t *key)
 {
    struct menu_dirwalk_list *list = (struct menu_dirwalk_list*)ctx;
    struct menu_dirwalk_entry *row;
+   if (list->search)
+   {
+      const uint8_t *term = list->search;
+      unsigned count = *term++;
+      while (count--)
+      {
+         unsigned len = *term++;
+         if (len && !compat_strcasestr_len(name, (const char*)term, len))
+         {
+            /* Preserve the original preview window even for sparse hits. */
+            if (list->size + list->preview_skipped < MENU_DIRWALK_PREVIEW_ENTRIES)
+               list->preview_skipped++;
+            return true;
+         }
+         term += len;
+      }
+   }
    if (list->size == list->capacity)
    {
       size_t cap = list->capacity ? list->capacity * 2 : 32;
@@ -510,10 +550,10 @@ static bool menu_dirwalk_task_alive(void *userdata)
       menu_dirwalk_task_state_t *state = (menu_dirwalk_task_state_t*)task->state;
       if (state->list && menu_dirwalk_progressive(state->tag)
             && !state->preview_sent
-            && state->list->size >= MENU_DIRWALK_PREVIEW_ENTRIES)
+            && state->list->size + state->list->preview_skipped >= MENU_DIRWALK_PREVIEW_ENTRIES)
       {
          struct menu_dirwalk_list *preview;
-         size_t count = MENU_DIRWALK_PREVIEW_ENTRIES;
+         size_t count = MENU_DIRWALK_PREVIEW_ENTRIES - state->list->preview_skipped;
          state->preview_sent = true;
          preview = (struct menu_dirwalk_list*)malloc(sizeof(*preview)
                + count * sizeof(*preview->rows));
@@ -521,14 +561,16 @@ static bool menu_dirwalk_task_alive(void *userdata)
          {
             preview->strings = menu_string_store_freeze_prefix(
                   &state->list->strings);
+            preview->search = state->list->search;
             preview->individual_names = state->list->individual_names;
             preview->rows = (struct menu_dirwalk_entry*)(preview + 1);
             preview->size = count;
             preview->capacity = 0;
             /* Strings belong to the task until its main-thread callback.
              * Elements need a snapshot: the worker reallocates and sorts. */
-            memcpy(preview->rows, state->list->rows,
-                  count * sizeof(*preview->rows));
+            if (count)
+               memcpy(preview->rows, state->list->rows,
+                     count * sizeof(*preview->rows));
             menu_dirwalk_sort(preview, state->sort_mode);
             retro_atomic_store_release_ptr(&state->preview, preview);
          }
@@ -734,6 +776,7 @@ static void menu_dirwalk_task_callback(retro_task_t *task,
       /* Publish the failure for the refresh-triggered request to consume.
        * Restarting here would loop forever on an unreachable SMB server. */
       dirwalk_st.done_list = NULL;
+      dirwalk_st.ident.search = NULL; /* The failed task releases its list. */
       dirwalk_st.ready = true;
    }
 
@@ -904,7 +947,8 @@ static enum menu_dirwalk_status menu_dirwalk_request_internal(
       bool include_dirs, bool include_hidden, bool include_compressed,
       enum menu_dirwalk_sort sort_mode, unsigned tag,
       struct menu_dirwalk_list **out_list, struct menu_dirwalk_names **out_names,
-      struct menu_string_store **strings, bool individual_names)
+      struct menu_string_store **strings, bool individual_names,
+      const menu_search_terms_t *search)
 {
    dir_list_iter_t *iter    = NULL;
    struct menu_dirwalk_list *list = NULL;
@@ -917,6 +961,7 @@ static enum menu_dirwalk_status menu_dirwalk_request_internal(
 
    if (   dirwalk_st.have_ident
        && dirwalk_st.ident.name_rows == (out_names != NULL)
+       && menu_dirwalk_search_matches(dirwalk_st.ident.search, search)
        && menu_dirwalk_ident_matches(&dirwalk_st.ident, dir, ext,
             include_dirs, include_hidden, include_compressed,
             (unsigned)sort_mode, tag))
@@ -979,8 +1024,32 @@ static enum menu_dirwalk_status menu_dirwalk_request_internal(
       }
    }
    /* Allocate row storage on the first accepted entry. */
-   else if (!(list = (struct menu_dirwalk_list*)calloc(1, sizeof(*list))))
-      return MENU_DIRWALK_FAILED;
+   else
+   {
+      size_t bytes = 0;
+      unsigned i;
+      if (search && search->size)
+      {
+         bytes = 1;
+         for (i = 0; i < search->size; i++)
+            bytes += 1 + search->term_bytes[i];
+      }
+      if (!(list = (struct menu_dirwalk_list*)calloc(1, sizeof(*list) + bytes)))
+         return MENU_DIRWALK_FAILED;
+      if (bytes)
+      {
+         uint8_t *dst = (uint8_t*)(list + 1);
+         list->search = dst;
+         *dst++ = search->size;
+         for (i = 0; i < search->size; i++)
+         {
+            unsigned len = search->term_bytes[i];
+            *dst++ = (uint8_t)len;
+            memcpy(dst, search->terms[i], len);
+            dst += len;
+         }
+      }
+   }
 
    if (list)
    {
@@ -1049,6 +1118,7 @@ defer:
     * remaining work (walk and/or sort) to a task. */
    dirwalk_st.ident.dir = menu_dirwalk_copy_request(dir, ext,
          &dirwalk_st.ident.ext);
+   dirwalk_st.ident.search             = list ? list->search : NULL;
    dirwalk_st.ident.name_rows          = out_names != NULL;
    dirwalk_st.ident.include_dirs       = include_dirs;
    dirwalk_st.ident.include_hidden     = include_hidden;
@@ -1078,18 +1148,19 @@ enum menu_dirwalk_status menu_dirwalk_request(
       struct menu_dirwalk_list **out_list)
 {
    return menu_dirwalk_request_mode(dir, ext, include_dirs, include_hidden,
-         include_compressed, sort_mode, tag, out_list, false);
+         include_compressed, sort_mode, tag, out_list, false, NULL);
 }
 
 enum menu_dirwalk_status menu_dirwalk_request_mode(
       const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
       enum menu_dirwalk_sort sort_mode, unsigned tag,
-      struct menu_dirwalk_list **out_list, bool individual_names)
+      struct menu_dirwalk_list **out_list, bool individual_names,
+      const menu_search_terms_t *search)
 {
    return menu_dirwalk_request_internal(dir, ext, include_dirs,
          include_hidden, include_compressed, sort_mode, tag,
-         out_list, NULL, NULL, individual_names);
+         out_list, NULL, NULL, individual_names, search);
 }
 
 enum menu_dirwalk_status menu_dirwalk_request_names(const char *dir,
@@ -1103,7 +1174,7 @@ enum menu_dirwalk_status menu_dirwalk_request_names(const char *dir,
    status = menu_dirwalk_request_internal(dir, ext, include_dirs, include_hidden,
          false, tag == MENU_DIRWALK_TAG_PLAYLISTS
                ? MENU_DIRWALK_SORT_IGNORE_EXT : MENU_DIRWALK_SORT_DIR_FIRST,
-         tag, NULL, &names, strings, false);
+         tag, NULL, &names, strings, false, NULL);
    if (status == MENU_DIRWALK_DONE)
    {
       menu_string_store_release(*strings);

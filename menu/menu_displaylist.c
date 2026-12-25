@@ -314,6 +314,7 @@ typedef struct menu_filebrowser_rows
    bool requested;
    bool seeded;
    bool source_borrowed;
+   bool source_matched;
    bool ready;
    bool extensions;
    bool cached_preview;
@@ -2400,7 +2401,7 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
             elem->type,
             rows->type_default, (enum menu_displaylist_ctl_state)rows->type_data,
             rows->browser_type, rows->media, rows->images,
-            rows + 1, rows->search_count, true);
+            rows + 1, rows->source_matched ? 0 : rows->search_count, true);
       if (appended > 0 && have_key)
          menu_filebrowser_sort_value(&rows->list, key, rows->sort_mode, &last_date);
       if (!rows->source_strings)
@@ -2462,6 +2463,7 @@ static int filebrowser_parse(
    bool walk_deferred                           = false;
    bool walk_preview                            = false;
    bool source_borrowed                         = false;
+   bool source_matched                          = false;
    bool cache_failed                            = false;
    menu_filebrowser_rows_t *cached               = NULL;
    menu_filebrowser_rows_t *staged               = NULL;
@@ -2638,26 +2640,26 @@ static int filebrowser_parse(
                   filter_ext ? subsystem->roms[content_get_subsystem_rom_id()].valid_extensions : NULL,
                   true, show_hidden_files, true,
                   sort_mode,
-                  walk_tag, &walk_list, individual_names);
+                  walk_tag, &walk_list, individual_names, search_terms);
       }
       else if (filebrowser_type == FILEBROWSER_SELECT_FILE_SESSION)
          walk_status = menu_dirwalk_request_mode(full_path,
                filter_ext ? menu_session_setup_supported_exts() : NULL,
                true, show_hidden_files, true,
                MENU_DIRWALK_SORT_DIR_FIRST,
-               walk_tag, &walk_list, individual_names);
+               walk_tag, &walk_list, individual_names, search_terms);
       else if (   type_default == FILE_TYPE_MANUAL_SCAN_DAT
                || type_default == FILE_TYPE_SIDELOAD_CORE)
          walk_status = menu_dirwalk_request_mode(full_path,
                exts, true, show_hidden_files, false,
                MENU_DIRWALK_SORT_DIR_FIRST,
-               walk_tag, &walk_list, individual_names);
+               walk_tag, &walk_list, individual_names, search_terms);
       else
          walk_status = menu_dirwalk_request_mode(full_path,
                filter_ext ? exts : NULL,
                true, show_hidden_files, true,
                sort_mode,
-               walk_tag, &walk_list, individual_names);
+               walk_tag, &walk_list, individual_names, search_terms);
 
       if (walk_status == MENU_DIRWALK_DONE && walk_list)
          ret = true;
@@ -2730,6 +2732,7 @@ static int filebrowser_parse(
    list_size = 0;
    if (walk_list)
    {
+      source_matched = walk_list->search != NULL;
       entries = walk_list->rows;
       list_size = walk_list->size;
       if (walk_preview && walk_list->strings && !individual_names)
@@ -2862,6 +2865,7 @@ static int filebrowser_parse(
    {
       if (entries && !walk_preview)
       {
+         staged->source_matched = source_matched;
          staged->source = entries;
          staged->source_strings = source_strings;
          source_strings = NULL;
@@ -2920,7 +2924,7 @@ static int filebrowser_parse(
                type_default, type, filebrowser_type,
                builtin_mediaplayer_enable,
                builtin_imageviewer_enable, search_terms,
-               search_terms ? search_terms->size : 0, false) > 0)
+               !source_matched && search_terms ? search_terms->size : 0, false) > 0)
       {
          count++;
          /* Filtered previews grow on demand. Once enough rows survive

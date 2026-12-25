@@ -48,6 +48,7 @@
 #include <file/file_path.h>
 
 #include "../../../menu/menu_dirwalk.h"
+#include "../../../menu/menu_entries.h"
 #include "preview_fixture.h"
 
 #define SMALL_FILES        200
@@ -1094,11 +1095,35 @@ int main(int argc, char *argv[])
    clock_frozen = true;
    {
       struct menu_dirwalk_list *out = NULL;
+      menu_search_terms_t search = {0};
+      bool ok;
+      search.size = 1;
+      menu_search_set_term(&search, 0, ".BIN");
+      ok = menu_dirwalk_request_mode(small_dir, NULL, true, false, true,
+            MENU_DIRWALK_SORT_DIR_FIRST, MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE,
+            &out, true, &search) == MENU_DIRWALK_PENDING;
+      /* Mutate the caller's buffer while the first sort is pending. */
+      menu_search_set_term(&search, 0, ".TXT");
+      search.size = 2;
+      menu_search_set_term(&search, 1, "F00002");
+      ok = ok && menu_dirwalk_request_mode(small_dir, NULL, true, false, true,
+            MENU_DIRWALK_SORT_DIR_FIRST, MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE,
+            &out, true, &search) == MENU_DIRWALK_DONE
+            && out && out->size == 1 && !strcmp(out->rows[0].name, "f00002.txt");
+      menu_dirwalk_list_free(out);
+      if (!ok)
+      {
+         fprintf(stderr, "FAIL changed directory search\n");
+         goto out_queue;
+      }
+   }
+   {
+      struct menu_dirwalk_list *out = NULL;
       size_t i;
       /* Counting files would push this mixed tree over the inline sort limit. */
       bool ok = menu_dirwalk_request_mode(small_dir, NULL, true, false, true,
             MENU_DIRWALK_SORT_DIR_FIRST, MENU_DIRWALK_TAG_DIRECTORIES,
-            &out, true) == MENU_DIRWALK_DONE
+            &out, true, NULL) == MENU_DIRWALK_DONE
             && out && out->size == SMALL_DIRS && !menu_dirwalk_pending();
       for (i = 0; ok && i < out->size; i++)
          ok = out->rows[i].type == RARCH_DIRECTORY
@@ -1114,7 +1139,7 @@ int main(int argc, char *argv[])
       struct menu_dirwalk_list *out = NULL;
       bool ok = menu_dirwalk_request_mode(small_dir, NULL, true, false, true,
             MENU_DIRWALK_SORT_NONE, MENU_DIRWALK_TAG_FILEBROWSER,
-            &out, true) == MENU_DIRWALK_DONE
+            &out, true, NULL) == MENU_DIRWALK_DONE
             && out && out->size && out->individual_names && !out->strings;
       menu_dirwalk_list_free(out);
       if (!ok)
