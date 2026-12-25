@@ -776,9 +776,9 @@ static void free_drm_resources(gfx_ctx_drm_data_t *drm)
       }
       else
 #endif
-      if (g_drm_fd >= 0)
       {
-         drmDropMaster(g_drm_fd);
+         /* g_drm_fd is not set yet where the card was turned down */
+         drmDropMaster(drm->fd);
          close(drm->fd);
       }
    }
@@ -1140,7 +1140,7 @@ have_device:
    /* A lease carries master for the objects it granted; asking for
     * it again is neither needed nor permitted. */
    if (!drm->leased)
-      drmSetMaster(g_drm_fd);
+      drmSetMaster(fd);
 
    drm->gbm_dev      = gbm_create_device(fd);
 
