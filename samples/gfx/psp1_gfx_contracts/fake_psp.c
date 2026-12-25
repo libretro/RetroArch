@@ -544,6 +544,7 @@ void video_driver_update_viewport(struct video_viewport *vp,
    vp->dims   = VIDEO_SCALE_PACK((unsigned)vp_w, (unsigned)vp_h);
 }
 
+bool video_driver_thread_wrapper_active(void) { return false; }
 video_driver_state_t *video_state_get_ptr(void)
 {
    static video_driver_state_t st;

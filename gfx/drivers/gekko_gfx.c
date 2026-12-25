@@ -45,6 +45,7 @@
 
 #include "../bitmapfont.h"
 #include "../video_views.h"
+#include "../video_frame_held.h"
 #include "../display_servers/dispserv_gx.h"
 #include "../../configuration.h"
 #include "../../driver.h"
@@ -122,6 +123,8 @@ typedef struct gekko_video
    /* The page's textures are the pack's (load_textures) */
    bool                  overlay_borrowed;
 #endif
+   /* The frame tex_data holds, for its redraws */
+   video_frame_held_t frame_held;
    uint8_t font_rows[BITMAPFONT_ROWS];
 } gekko_video_t;
 
@@ -746,15 +749,20 @@ static bool gekko_frame(void *data, const void *frame, unsigned dims,
    {
       width  = MIN(width,  gx->tex_size);
       height = MIN(height, gx->tex_size);
-      if (gx->rgb32)
-         tile32((const uint32_t*)frame, (uint16_t*)gx->tex_data, width,
-               height, pitch);
-      else
-         tile16((const uint16_t*)frame, (uint16_t*)gx->tex_data, width,
-               height, pitch);
-      gk_dcache_flush(gx->tex_data, (size_t)width * height
-            * (gx->rgb32 ? 4 : 2));
-      gk_gx_invalidate_tex();
+      if (!video_frame_held_is(&gx->frame_held, frame, dims, pitch,
+               video_info->frame_repeat))
+      {
+         if (gx->rgb32)
+            tile32((const uint32_t*)frame, (uint16_t*)gx->tex_data, width,
+                  height, pitch);
+         else
+            tile16((const uint16_t*)frame, (uint16_t*)gx->tex_data, width,
+                  height, pitch);
+         gk_dcache_flush(gx->tex_data, (size_t)width * height
+               * (gx->rgb32 ? 4 : 2));
+         gk_gx_invalidate_tex();
+         video_frame_held_set(&gx->frame_held, frame, dims, pitch);
+      }
       if (width != gx->tex_w || height != gx->tex_h)
       {
          gk_gx_tex_init(&gx->frame_tex, gx->tex_data, width, height,

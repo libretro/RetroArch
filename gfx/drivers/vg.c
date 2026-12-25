@@ -37,6 +37,7 @@
 #endif
 
 #include "../font_driver.h"
+#include "../video_frame_held.h"
 
 #include "../../retroarch.h"
 #include "../../driver.h"
@@ -87,6 +88,8 @@ typedef struct
    bool should_resize;
    bool keep_aspect;
    bool mEglImageBuf;
+   /* The frame mImage holds, for its redraws */
+   video_frame_held_t frame_held;
 } vg_t;
 
 static PFNVGCREATEEGLIMAGETARGETKHRPROC pvgCreateEGLImageTargetKHR;
@@ -597,7 +600,12 @@ static bool vg_frame(void *data, const void *frame,
    vgClear(0, 0, width, height);
    vgSeti(VG_SCISSORING, VG_TRUE);
 
-   vg_copy_frame(vg, frame, frame_width, frame_height, pitch);
+   if (!video_frame_held_is(&vg->frame_held, frame, dims, pitch,
+            video_info->frame_repeat))
+   {
+      vg_copy_frame(vg, frame, frame_width, frame_height, pitch);
+      video_frame_held_set(&vg->frame_held, frame, dims, pitch);
+   }
 
 #ifdef HAVE_MENU
    menu_driver_frame(menu_is_alive, video_info);

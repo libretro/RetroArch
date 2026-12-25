@@ -46,6 +46,7 @@ static void done(void)
 
 static video_info_t   vinfo;
 static video_frame_info_t finfo;
+static bool           repeat;
 
 static void *driver_init(void)
 {
@@ -60,6 +61,7 @@ static void driver_frame(void *psp, const void *frame, unsigned w,
       unsigned h, unsigned pitch, const char *msg)
 {
    memset(&finfo, 0, sizeof(finfo));
+   finfo.frame_repeat = repeat;
    video_psp1.frame(psp, frame, VIDEO_SCALE_PACK(w, h), 0, pitch, msg,
          &finfo);
 }
@@ -551,6 +553,49 @@ static void test_blit_geometry_and_content(void)
    }
 }
 
+/* The cached frame redrawn: drawn from the VRAM it was copied into */
+static void test_redraw_copies_nothing(void)
+{
+   /* A pitch the GE takes whole, and one that goes a row at a time */
+   static const unsigned pitches[2] = { 256, 260 };
+   unsigned c, i;
+
+   for (c = 0; c < 2; c++)
+   {
+      unsigned short *src;
+      const unsigned short *tex;
+      size_t px = (size_t)pitches[c] * 224;
+      void *psp;
+
+      begin("a redraw does not copy the frame again");
+      psp = driver_init();
+      src = psp ? (unsigned short*)psp1_fake_ram_alloc(px * 2) : NULL;
+      CHECK(src != NULL, "no driver or source buffer");
+      if (!src)
+         return;
+      for (i = 0; i < px; i++)
+         src[i] = 0x1111;
+      driver_frame(psp, src, 256, 224, pitches[c] * 2, NULL);
+      for (i = 0; i < px; i++)
+         src[i] = 0x2222;
+      repeat = true;
+      driver_frame(psp, src, 256, 224, pitches[c] * 2, NULL);
+      tex = (const unsigned short*)psp1_fake.tex_image;
+      CHECK(tex && tex[300] == 0x1111, "pitch %u: copied again", pitches[c]);
+      driver_frame(psp, src, 256, 200, pitches[c] * 2, NULL);
+      tex = (const unsigned short*)psp1_fake.tex_image;
+      CHECK(tex && tex[300] == 0x2222, "another size not copied");
+      for (i = 0; i < px; i++)
+         src[i] = 0x3333;
+      repeat = false;
+      driver_frame(psp, src, 256, 200, pitches[c] * 2, NULL);
+      tex = (const unsigned short*)psp1_fake.tex_image;
+      CHECK(tex && tex[300] == 0x3333, "a new frame not copied");
+      video_psp1.free(psp);
+      done();
+   }
+}
+
 /* Pacing: a vsync frame waits for a vblank unless one already went by
  * while it was being drawn. psp_on_vblank() reports that from interrupt
  * context, which is the only writer the main thread races. */
@@ -635,6 +680,7 @@ int main(void)
    test_tex_coords_follow_the_geometry();
    test_screen_coords_tile_the_viewport();
    test_blit_geometry_and_content();
+   test_redraw_copies_nothing();
    test_vsync_waits_for_one_vblank();
    test_osd_does_not_race_the_ge();
    test_teardown_after_failed_alloc();

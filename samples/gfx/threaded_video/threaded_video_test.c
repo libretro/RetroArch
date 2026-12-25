@@ -10746,12 +10746,22 @@ static void lane_paused_kept_frame(void)
    unsigned (*last)(void) = lib ? (unsigned (*)(void))dylib_proc(lib, "harness_core_last_pushed") : NULL;
    unsigned ref_dims = 0, got_dims = 0, i;
    uint8_t *ref, *got;
+   settings_t *settings = config_get_ptr();
+   const char *driver   = getenv("HARNESS_VIDEO_DRIVER");
+   bool widgets         = settings->bools.menu_enable_widgets;
+   bool gdi             = driver && !strcmp(driver, "gdi");
 
    CHECK(freeze && use_fb && last, "kept frame lane: harness core lacks its exports");
    if (!freeze || !use_fb || !last)
       return;
 
+   /* GDI draws the paused widget over the frame on the CPU, the whole
+    * window with it: its frame is kept with nothing over it */
+   if (gdi)
+      settings->bools.menu_enable_widgets = false;
    set_threaded_via_setting(false);
+   if (gdi)
+      command_event(CMD_EVENT_REINIT, NULL);
    if (menu_is_up())
       command_event(CMD_EVENT_MENU_TOGGLE, NULL);
    use_fb(0);
@@ -10806,6 +10816,11 @@ static void lane_paused_kept_frame(void)
    free(got);
 
    freeze(0);
+   if (gdi)
+   {
+      settings->bools.menu_enable_widgets = widgets;
+      command_event(CMD_EVENT_REINIT, NULL);
+   }
    run_frames(2);
    if (!menu_is_up())
       command_event(CMD_EVENT_MENU_TOGGLE, NULL);
@@ -22157,6 +22172,9 @@ int main(int argc, char *argv[])
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "glcore")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl2")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl3")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "x11")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "xvideo")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gdi")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d8")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d9_hlsl")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d11")

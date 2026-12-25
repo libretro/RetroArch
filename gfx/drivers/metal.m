@@ -59,6 +59,7 @@
 #include "../../record/drivers/record_metal.h"
 #include "../font_driver.h"
 #include "../video_driver.h"
+#include "../video_frame_held.h"
 #include "../common/media_history.h"
 #include "../common/media_history_ring.h"
 #include "../gfx_instrument.h"
@@ -5716,6 +5717,8 @@ struct metal_main_view
    int         pending_mem;
    NSUInteger  pending_off;
    bool        written_seen;
+   /* The frame the front slot holds, for its redraws */
+   video_frame_held_t frame_held;
 
    /* Frame memory: shared-storage buffers a frame pushed from is
     * blitted out of, with no host copy - the threaded wrapper's frame
@@ -5794,6 +5797,8 @@ static bool metal_main_view_defer_frame(metal_main_view_t *view,
       void const *src, NSUInteger pitch);
 static void metal_main_view_commit_frame(metal_main_view_t *view);
 static void metal_main_view_drop_frame(metal_main_view_t *view);
+static bool metal_main_view_holds_frame(metal_main_view_t *view,
+      void const *src, NSUInteger pitch, bool repeat);
 static void metal_main_view_update_frame(metal_main_view_t *view,
       void const *src, NSUInteger pitch);
 static int metal_main_view_mem_find(metal_main_view_t *view, const void *src,
@@ -7175,11 +7180,18 @@ static void metal_hw_driver_down(bool keep)
          if (!(   video_info->views.num_views && video_info->shader_active
                && shader && shader->passes
                && metal_main_view_defer_frame(_frameView, frame, pitch)))
-            metal_main_view_update_frame(_frameView, frame, pitch);
+         {
+            if (metal_main_view_holds_frame(_frameView, frame, pitch,
+                     video_info->frame_repeat))
+               metal_main_view_sync_viewport(_frameView);
+            else
+               metal_main_view_update_frame(_frameView, frame, pitch);
+         }
          _frameEverUploaded   = true;
       }
       else if (frame && _hwTexture && width && height)
       {
+         _frameView->frame_held.held_src = NULL;
          metal_main_view_update_texture(_frameView, _hwTexture,
                CGSizeMake(width, height));
          _frameEverUploaded = true;
@@ -7873,6 +7885,7 @@ static void metal_main_view_set_format(metal_main_view_t *view,
 {
    view->format = format;
    view->bpp    = RPixelFormatToBPP(view->format);
+   view->frame_held.held_src = NULL;
 }
 
 /* METAL_FRAME_HISTORY_BEGIN */
@@ -8127,6 +8140,7 @@ static bool metal_main_view_defer_frame(metal_main_view_t *view,
    view->pending_pitch = pitch;
    view->pending_mem   = metal_main_view_mem_find(view, src, pitch, &view->pending_off);
    view->loan_last     = view->pending_mem;
+   view->frame_held.held_src = NULL;
    return true;
 }
 
@@ -8149,28 +8163,44 @@ static void metal_main_view_drop_frame(metal_main_view_t *view)
  * at @offset; see metal_main_view_mem_find) - a loan, a window into one, or a frame
  * the threaded wrapper put there - they are read where they lie, and else
  * copied into the frame's own memory once. */
-static void metal_main_view_write(metal_main_view_t *view, const void *src,
+static bool metal_main_view_write(metal_main_view_t *view, const void *src,
       NSUInteger pitch, unsigned dims, int mem, NSUInteger offset,
       id<MTLTexture> dst)
 {
    if (mem >= 0)
    {
       GFX_INSTR_INC(GFX_INSTR_FRAME_MEM);
-      if (metal_context_write_buffer(view->context, dst, dims, view->mem[mem], offset,
+      if (!metal_context_write_buffer(view->context, dst, dims, view->mem[mem], offset,
             pitch, view->format))
-         RARCH_STRUCT_ASSIGN(view->mem_reader[mem], metal_context_blit_command_buffer(view->context));
+         return false;
+      RARCH_STRUCT_ASSIGN(view->mem_reader[mem], metal_context_blit_command_buffer(view->context));
+      return true;
    }
-   else
-   {
-      GFX_INSTR_INC(GFX_INSTR_FRAME_COPY_HOST);
-      metal_context_write_pixels(view->context, dst, dims, src, pitch, view->format);
-   }
+   GFX_INSTR_INC(GFX_INSTR_FRAME_COPY_HOST);
+   return metal_context_write_pixels(view->context, dst, dims, src, pitch, view->format);
+}
+
+/* Whether the front slot holds frame @src, being drawn again. With a
+ * preset's history the frame goes in again, as each one moves it on. */
+static bool metal_main_view_holds_frame(metal_main_view_t *view,
+      void const *src, NSUInteger pitch, bool repeat)
+{
+   if (     (view->shader && view->shader->history_size)
+         || view->movie_frame || view->front_lent
+         || view->core_format != MTLPixelFormatInvalid)
+      return false;
+   return video_frame_held_is(&view->frame_held, src,
+         VIDEO_SCALE_PACK((unsigned)view->size.width,
+            (unsigned)view->size.height), (unsigned)pitch, repeat);
 }
 
 static void metal_main_view_update_frame(metal_main_view_t *view,
       void const *src, NSUInteger pitch)
 {
    NSUInteger offset = 0;
+   unsigned dims     = VIDEO_SCALE_PACK((unsigned)view->size.width,
+         (unsigned)view->size.height);
+   bool written;
    int mem;
 
    metal_main_view_clear_movie_frame(view);
@@ -8181,9 +8211,10 @@ static void metal_main_view_update_frame(metal_main_view_t *view,
 
    mem       = metal_main_view_mem_find(view, src, pitch, &offset);
    view->loan_last = mem;
-   metal_main_view_write(view, src, pitch,
-         VIDEO_SCALE_PACK((unsigned)view->size.width, (unsigned)view->size.height), mem,
-         offset, view->engine.frame.texture[0].view);
+   written   = metal_main_view_write(view, src, pitch, dims, mem, offset,
+         view->engine.frame.texture[0].view);
+   video_frame_held_set(&view->frame_held, written ? src : NULL, dims,
+         (unsigned)pitch);
 }
 
 /* METAL_MOVIE_FRAME_BEGIN */
@@ -11295,6 +11326,7 @@ static enum video_texture_update metal_import_movie_frame(void *data,
 {
    MetalDriver *md = (__bridge MetalDriver*)data;
    if (!md || !md.frameView) return VIDEO_TEXTURE_UPDATE_REFUSED;
+   md.frameView->frame_held.held_src = NULL;
    return metal_main_view_import_movie_frame(md.frameView, frame);
 }
 

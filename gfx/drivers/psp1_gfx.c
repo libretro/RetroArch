@@ -34,6 +34,8 @@
 
 #include <defines/psp_defines.h>
 
+#include "../video_frame_held.h"
+
 #ifndef SCEGU_SCR_WIDTH
 #define SCEGU_SCR_WIDTH 480
 #endif
@@ -120,6 +122,8 @@ typedef struct psp1_video
    bool keep_aspect;
    bool should_resize;
    bool hw_render;
+   /* The frame texture holds, for its redraws */
+   video_frame_held_t frame_held;
 } psp1_video_t;
 
 /* Both row and column count need to be a power of 2. The split decides
@@ -587,6 +591,12 @@ static bool psp_frame(void *data, const void *frame,
    else if (frame)
       psp->hw_render = false;
 
+   if (psp->hw_render)
+      psp->frame_held.held_src = NULL;
+   else if (video_frame_held_is(&psp->frame_held, frame, dims, pitch,
+            video_info->frame_repeat))
+      frame = NULL; /* in VRAM still, as for a dupe */
+
    if (!psp->hw_render)
    {
       unsigned max_height;
@@ -675,6 +685,7 @@ static bool psp_frame(void *data, const void *frame,
                   0, width, height, pitch >> psp->bpp_log2,
                   (void*)((u32)frame & ~0xF), 0, 0, dest_stride,
                   psp->texture);
+         video_frame_held_set(&psp->frame_held, frame, dims, pitch);
       }
       sceGuTexImage(0, next_pow2(width), next_pow2(height), dest_stride,
             psp->texture);

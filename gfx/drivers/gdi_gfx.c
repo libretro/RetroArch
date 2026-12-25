@@ -2925,10 +2925,13 @@ static bool gdi_frame(void *data, const void *frame,
    unsigned frame_height = VIDEO_SCALE_H(dims);
    struct bitmap_info info;
    unsigned mode_dims              = 0;
+   unsigned frame_pitch            = pitch;
+   bool need_bmp_menu              = false;
    const void *frame_to_copy        = frame;
    unsigned width                   = 0;
    unsigned height                  = 0;
    bool draw                        = true;
+   bool core_frame                  = false;
    gdi_t *gdi                       = (gdi_t*)data;
    unsigned bits                    = gdi->frame_bits;
    HWND hwnd                        = win32_get_window();
@@ -3082,7 +3085,6 @@ static bool gdi_frame(void *data, const void *frame,
    menu_textured = menu_is_alive && gdi->menu_enable && !gdi->menu_source;
 #endif
    {
-      bool need_bmp_menu = false;
 #ifdef HAVE_MENU
       if (menu_textured)
          need_bmp_menu = true;
@@ -3244,6 +3246,7 @@ static bool gdi_frame(void *data, const void *frame,
       /* The views were drawn already. */
       if (views)
          draw = false;
+      core_frame = true;
    }
 
    /* --- Step 8: resize bmp if its current size doesn't match the
@@ -3266,6 +3269,7 @@ static bool gdi_frame(void *data, const void *frame,
       if (gdi->bmp)
          DeleteObject(gdi->bmp);
 
+      gdi->frame_held.held_src = NULL;
       gdi->bmp_dims = VIDEO_SCALE_PACK(width, height);
       gdi->bmp          = CreateCompatibleBitmap(
             gdi->winDC,
@@ -3311,6 +3315,11 @@ static bool gdi_frame(void *data, const void *frame,
       gdi->vp.full_dims = gdi->views.vp.full_dims;
       video_driver_update_viewport(&gdi->vp, false, gdi->keep_aspect, true);
    }
+   /* The frame drawn again with nothing over it: bmp holds it */
+   if (     draw && core_frame && !need_bmp_menu
+         && video_frame_held_is(&gdi->frame_held, frame, dims, frame_pitch,
+            video_info->frame_repeat))
+      draw = false;
    if (draw)
    {
       memset(&info, 0, sizeof(info));
@@ -3423,6 +3432,11 @@ static bool gdi_frame(void *data, const void *frame,
                frame_to_copy, (BITMAPINFO*)&info, DIB_RGB_COLORS, SRCCOPY);
          SelectObject(gdi->memDC, gdi->bmp_old);
          gdi->bmp_old = NULL;
+         /* The core's frame alone: RGUI's, and what goes over the frame
+          * for want of bmp_menu, are not kept */
+         video_frame_held_set(&gdi->frame_held,
+               (core_frame && !need_bmp_menu) ? frame : NULL, dims,
+               frame_pitch);
       }
    }
 

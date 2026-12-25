@@ -44,6 +44,7 @@
 #include "../common/x11_common.h"
 #include "../font_driver.h"
 #include "../video_views.h"
+#include "../video_frame_held.h"
 #include "../video_views_cpu.h"
 #include "../../configuration.h"
 #include "../../frontend/frontend_driver.h"
@@ -113,6 +114,9 @@ typedef struct xshm
    bool smooth;
    bool fullscreen;
    bool direct_seen;
+   /* The frame the image shown holds, nothing drawn over it, for its
+    * redraws */
+   video_frame_held_t frame_held;
 } xshm_t;
 
 /* The image's rows, in bytes */
@@ -654,6 +658,47 @@ error:
    return NULL;
 }
 
+/* @im to the window */
+static void xshm_image_put(xshm_t *xshm, struct xshm_image *im)
+{
+   if (xshm->use_shm)
+   {
+      /* Its completion says when it may be drawn into again */
+      XShmPutImage(xshm->dpy, g_x11_win, xshm->gc, im->image,
+            0, 0, 0, 0, xshm->width, xshm->height, True);
+      im->pending = true;
+   }
+   else
+      XPutImage(xshm->dpy, g_x11_win, xshm->gc, im->image,
+            0, 0, 0, 0, xshm->width, xshm->height);
+   XFlush(xshm->dpy);
+   xshm->shown = (unsigned)(im - xshm->images);
+}
+
+/* The frame drawn again with nothing over it: the image shown holds it */
+static bool xshm_frame_again(xshm_t *xshm, const void *frame,
+      unsigned dims, unsigned pitch, const char *msg,
+      const video_frame_info_t *info)
+{
+   struct xshm_image *im = &xshm->images[xshm->shown];
+#ifdef HAVE_MENU
+   if ((info->menu_st_flags & MENU_ST_FLAG_ALIVE) || xshm->menu.enable)
+      return false;
+#endif
+   if (     !info->frame_repeat || !im->clean || info->views.num_views
+         || info->statistics_show || (msg && *msg))
+      return false;
+   video_driver_update_viewport(&xshm->vp, false, true, true);
+   if (     im->clean_pos  != xshm->vp.pos
+         || im->clean_dims != xshm->vp.dims
+         || !video_frame_held_is(&xshm->frame_held, frame, dims, pitch, true))
+      return false;
+   /* The server may be reading it for the window already */
+   if (!im->pending)
+      xshm_image_put(xshm, im);
+   return true;
+}
+
 static bool xshm_frame(void *data, const void *frame,
       unsigned dims, uint64_t frame_count,
       unsigned pitch, const char *msg, video_frame_info_t *video_info)
@@ -679,7 +724,13 @@ static bool xshm_frame(void *data, const void *frame,
       return false;
    /* Drawn only into an image the server is done reading. While it is
     * behind on all of them the frame goes unshown, never waited for. */
-   if (!(im = xshm_image_next(xshm)))
+   im = xshm_image_next(xshm);
+   if (xshm_frame_again(xshm, frame, dims, pitch, msg, video_info))
+   {
+      x11_update_title(NULL);
+      return true;
+   }
+   if (!im)
    {
       video_info->frame_not_consumed = true;
       return true;
@@ -800,18 +851,9 @@ static bool xshm_frame(void *data, const void *frame,
          }
    }
 
-   if (xshm->use_shm)
-   {
-      /* Its completion says when it may be drawn into again */
-      XShmPutImage(xshm->dpy, g_x11_win, xshm->gc, im->image,
-            0, 0, 0, 0, xshm->width, xshm->height, True);
-      im->pending = true;
-   }
-   else
-      XPutImage(xshm->dpy, g_x11_win, xshm->gc, im->image,
-            0, 0, 0, 0, xshm->width, xshm->height);
-   XFlush(xshm->dpy);
-   xshm->shown = (unsigned)(im - xshm->images);
+   xshm_image_put(xshm, im);
+   video_frame_held_set(&xshm->frame_held, im->clean ? frame : NULL, dims,
+         pitch);
 
    x11_update_title(NULL);
 
@@ -853,8 +895,10 @@ static void xshm_free(void *data)
 static void xshm_poke_set_filtering(void *data, unsigned index, bool smooth, bool ctx_scaling)
 {
    xshm_t *xshm = (xshm_t*)data;
-   if (xshm)
-      xshm->smooth = smooth;
+   if (!xshm)
+      return;
+   xshm->smooth              = smooth;
+   xshm->frame_held.held_src = NULL;
 }
 
 /* The viewport is laid out every frame */

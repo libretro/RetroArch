@@ -27,6 +27,7 @@
 
 #include "../video_defines.h"
 #include "../video_views.h"
+#include "../video_frame_held.h"
 
 /* A DIB section views draw into, and its pixels */
 struct gdi_views_dib
@@ -238,6 +239,8 @@ typedef struct gdi
    /* overlays[].bmp are the overlay pack's (load_textures) */
    bool overlays_borrowed;
 #endif
+   /* The frame bmp holds, for its redraws */
+   video_frame_held_t frame_held;
 } gdi_t;
 
 #endif

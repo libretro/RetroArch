@@ -43,6 +43,7 @@
 
 #include "../font_driver.h"
 #include "../video_views.h"
+#include "../video_frame_held.h"
 #include "../video_views_cpu.h"
 
 #include "../../configuration.h"
@@ -158,6 +159,9 @@ typedef struct xv
    bool views_on;
    bool views_seen;
    bool views_failed_menu;
+   /* The frame the image shown holds, nothing drawn over it, for its
+    * redraws */
+   video_frame_held_t frame_held;
 } xv_t;
 
 static void xv_set_nonblock_state(void *data, bool state, bool c, unsigned d)
@@ -858,6 +862,7 @@ static void xv_images_free(xv_t *xv)
          XFree(im->image);
       memset(im, 0, sizeof(*im));
    }
+   xv->frame_held.held_src = NULL;
    xv->cur    = NULL;
    xv->image  = NULL;
    xv->width  = 0;
@@ -1559,6 +1564,9 @@ static bool xv_frame(void *data, const void *frame,
    unsigned views_dims       = 0;
    bool menu                 = false;
    bool skip                 = false;
+   /* Nothing drawn over the frame */
+   bool plain                = !(msg && *msg) && !(video_info->statistics_show
+         && video_info->stat_text && *video_info->stat_text);
    xv_t *xv                  = (xv_t*)data;
    bool rgb32                = xv->rgb32;
 #ifdef HAVE_MENU
@@ -1593,6 +1601,9 @@ static bool xv_frame(void *data, const void *frame,
       return true;
    }
 
+   if (views_dims || menu)
+      plain = false;
+
    if (views_dims)
    {
       if (menu)
@@ -1608,6 +1619,7 @@ static bool xv_frame(void *data, const void *frame,
    {
       /* The menu blended over the game's frame, or over black */
       bool alone = menu && !(frame && width && height);
+      bool ready, held;
       if (alone)
       {
          width  = xv->tex_width;
@@ -1615,7 +1627,19 @@ static bool xv_frame(void *data, const void *frame,
       }
       if (!width || !height)
          return true;
-      if (!xv_check_resize(xv, width, height))
+      ready = xv_check_resize(xv, width, height);
+      /* The frame drawn again: the image shown holds it */
+      held  = plain && video_frame_held_is(&xv->frame_held, frame, dims,
+            pitch, video_info->frame_repeat);
+      if (held)
+      {
+         xv->cur   = &xv->images[xv->shown];
+         xv->image = xv->cur->image;
+         /* The server is reading it for the window already */
+         if (xv->cur->pending)
+            return true;
+      }
+      else if (!ready)
       {
          video_info->frame_not_consumed = true;
          return true;
@@ -1625,10 +1649,13 @@ static bool xv_frame(void *data, const void *frame,
 
       if (alone)
          xv_views_clear(xv);
-      else if (rgb32)
-         xv->render_func32(xv, frame, width, height, pitch);
-      else
-         xv->render_func16(xv, frame, width, height, pitch);
+      else if (!held)
+      {
+         if (rgb32)
+            xv->render_func32(xv, frame, width, height, pitch);
+         else
+            xv->render_func16(xv, frame, width, height, pitch);
+      }
       if (menu)
          xv_views_blend_menu(xv, 0, 0, (int)width, (int)height,
                VIDEO_SCALE_PACK(width, height));
@@ -1650,6 +1677,7 @@ static bool xv_frame(void *data, const void *frame,
    XFlush(xv->dpy);
    xv->cur->pending = true;
    xv->shown        = (unsigned)(xv->cur - xv->images);
+   video_frame_held_set(&xv->frame_held, plain ? frame : NULL, dims, pitch);
 
    x11_update_title(NULL);
 

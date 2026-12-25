@@ -36,6 +36,7 @@
 #include "../../verbosity.h"
 
 #include "../gfx_display.h"
+#include "../video_frame_held.h"
 
 /* Generic tint color */
 #define GS_TEXT GS_SETREG_RGBA(0x80, 0x80, 0x80, 0x80)
@@ -114,6 +115,9 @@ typedef struct ps2_video
    /* Current scaling calculation result */
    int iDisplayWidth;
    int iDisplayHeight;
+
+   /* The frame coreTexture sent up, for its redraws */
+   video_frame_held_t frame_held;
 } ps2_video_t;
 
 static struct rm_mode rm_mode_table[NUM_RM_VMODES] = {
@@ -858,7 +862,13 @@ static bool ps2_frame(void *data, const void *frame,
          setupScalingMode(ps2, iTextureWidth, iTextureHeight, fDAR, bScaleInteger);
       }
 
-      gsKit_TexManager_invalidate(ps2->gsGlobal, tex);
+      /* Sent up again only when it is another frame */
+      if (!video_frame_held_is(&ps2->frame_held, frame, dims, pitch,
+               video_info->frame_repeat && frame != RETRO_HW_FRAME_BUFFER_VALID))
+      {
+         gsKit_TexManager_invalidate(ps2->gsGlobal, tex);
+         video_frame_held_set(&ps2->frame_held, frame, dims, pitch);
+      }
    }
 
    /* Center texture on framebuffer */
