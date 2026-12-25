@@ -314,7 +314,7 @@ static void translation_scale_bmp(uint8_t *out, const uint8_t *pixels,
       const uint8_t *row = pixels + (ptrdiff_t)sy * stride;
       unsigned xp = x0;
       if (sy == last)
-         memcpy(out, out - pitch, pitch);
+         memmove(out, out - pitch, pitch);
       else if (rgb565)
       {
          uint16_t *dst = (uint16_t*)out;
@@ -354,7 +354,7 @@ static void translation_scale_png(uint8_t *out, const uint32_t *pixels,
       const uint32_t *row = pixels + (size_t)sy * iw;
       unsigned xp = x0;
       if (sy == last)
-         memcpy(out, out - pitch, pitch);
+         memmove(out, out - pitch, pitch);
       else if (rgb565)
       {
          for (x = 0; x < ow; x++, xp += dx)
@@ -1048,7 +1048,7 @@ static bool translation_resize_viewport(struct scaler_ctx *scaler,
       uint8_t *dst = pixels + (size_t)y * ow * 3;
       const uint8_t *src = pixels + (size_t)sy * w * 3;
       if (sy == last)
-         memcpy(dst, dst + ow * 3, ow * 3);
+         memmove(dst, dst + ow * 3, ow * 3);
       else if (w == ow)
       {
          if (dst != src)
