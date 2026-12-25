@@ -59,6 +59,18 @@ static INLINE bool gfx_cpu_menu_memory_free(gfx_cpu_menu_memory_t *pool,
    return false;
 }
 
+/* Whether @frame is one of @pool's: it stays as it is until its slot is
+ * ready again, so a driver that draws it more than once need not copy */
+static INLINE bool gfx_cpu_menu_memory_holds(const gfx_cpu_menu_memory_t *pool,
+      const void *frame)
+{
+   unsigned i;
+   for (i = 0; frame && i < GFX_CPU_MENU_SLOTS; i++)
+      if (pool->slots[i] == frame)
+         return true;
+   return false;
+}
+
 static INLINE void gfx_cpu_menu_memory_destroy(gfx_cpu_menu_memory_t *pool)
 {
    unsigned i;

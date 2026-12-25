@@ -10829,6 +10829,80 @@ static void lane_paused_kept_frame(void)
       fprintf(stderr, "[pass] kept frame lane\n");
 }
 
+/* ------------------------------------------------------------------ */
+/* Lane: an idle software menu over a paused game costs nothing         */
+/*   XShm and XVideo blend RGUI into the window's image on the CPU. The */
+/*   image shown holds both while neither changes; a menu frame         */
+/*   published again is drawn again, to the same picture.               */
+/* ------------------------------------------------------------------ */
+
+/* What the window shows, the cached frame left as it is */
+static uint8_t *idle_menu_read(unsigned *dims)
+{
+   struct video_viewport vp;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   uint8_t *buf;
+   memset(&vp, 0, sizeof(vp));
+   video_driver_get_viewport_info(&vp);
+   *dims = vp.dims;
+   if (!vp.dims || !(buf = (uint8_t*)malloc(VIDEO_SCALE_AREA(vp.dims) * 3)))
+      return NULL;
+   if (video_st->current_video->read_viewport(video_st->data, buf, false))
+      return buf;
+   free(buf);
+   return NULL;
+}
+
+static void lane_idle_menu_kept(void)
+{
+   unsigned had          = failures;
+   unsigned dims[3]      = { 0, 0, 0 };
+   uint8_t *shot[3]      = { NULL, NULL, NULL };
+   gfx_display_t *p_disp = disp_get_ptr();
+   unsigned i;
+
+   set_threaded_via_setting(false);
+   if (!menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   run_frames(20);
+#ifdef HAVE_GFX_INSTRUMENT
+   gfx_instrument_reset();
+#endif
+   run_frames(30);
+#ifdef HAVE_GFX_INSTRUMENT
+   {
+      int kept = gfx_instrument_get(GFX_INSTR_FRAME_KEPT);
+      CHECK(kept >= 25, "idle menu lane: only %d of 30 redraws kept the image",
+            kept);
+      fprintf(stderr, "[baseline] idle menu lane: %d kept\n", kept);
+   }
+#endif
+   shot[0] = idle_menu_read(&dims[0]);
+   /* Published again: drawn again into both images */
+   for (i = 0; i < 2; i++)
+   {
+      p_disp->flags |= GFX_DISP_FLAG_FB_DIRTY;
+      run_frames(1);
+   }
+   shot[1] = idle_menu_read(&dims[1]);
+   /* Under the wrapper, composed in the driver's own menu memory */
+   set_threaded_via_setting(true);
+   run_frames(20);
+   expect_wrapper(true, "idle menu lane");
+   shot[2] = idle_menu_read(&dims[2]);
+   for (i = 1; i < 3; i++)
+      CHECK(shot[0] && shot[i] && dims[0] == dims[i]
+            && !memcmp(shot[0], shot[i], VIDEO_SCALE_AREA(dims[0]) * 3),
+            "idle menu lane: %s is not the picture kept",
+            i == 1 ? "the menu drawn again" : "the menu under the wrapper");
+   for (i = 0; i < 3; i++)
+      free(shot[i]);
+   set_threaded_via_setting(false);
+   run_frames(2);
+   if (failures == had)
+      fprintf(stderr, "[pass] idle menu lane\n");
+}
+
 static const char *const frame_mem_lane_names[3] = {
    "frame memory lane, copied frames",
    "frame memory lane, lent frames",
@@ -22180,6 +22254,10 @@ int main(int argc, char *argv[])
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d11")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d12")))
       lane_paused_kept_frame();
+   if (getenv("HARNESS_VIDEO_DRIVER")
+         && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "x11")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "xvideo")))
+      lane_idle_menu_kept();
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d12")

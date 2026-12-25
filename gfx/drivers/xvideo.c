@@ -44,6 +44,7 @@
 #include "../font_driver.h"
 #include "../video_views.h"
 #include "../video_frame_held.h"
+#include "../common/cpu_menu_memory.h"
 #include "../video_views_cpu.h"
 
 #include "../../configuration.h"
@@ -142,6 +143,9 @@ typedef struct xv
    size_t views_canvas_size;
    uint32_t *menu_scaled;
    size_t menu_scaled_size;
+   /* The size it was scaled to, 0 until it is */
+   unsigned menu_scaled_dims;
+   gfx_cpu_menu_memory_t menu_mem;
 
    /* The window's size, which the views are laid out on */
    unsigned out_dims;
@@ -159,9 +163,12 @@ typedef struct xv
    bool views_on;
    bool views_seen;
    bool views_failed_menu;
-   /* The frame the image shown holds, nothing drawn over it, for its
-    * redraws */
+   /* The frame the image shown holds, the menu over it or nothing, for
+    * its redraws */
    video_frame_held_t frame_held;
+   bool held_menu;
+   /* The menu is not in the image shown as it is now */
+   bool menu_changed;
 } xv_t;
 
 static void xv_set_nonblock_state(void *data, bool state, bool c, unsigned d)
@@ -1238,16 +1245,24 @@ static void xv_views_blend_menu(xv_t *xv, int x0, int y0, int w, int h,
    int cy1         = y0 + h > (int)VIDEO_SCALE_H(cdims)
       ? (int)VIDEO_SCALE_H(cdims) : y0 + h;
 
-   if (     !xv->tex_frame || w <= 0 || h <= 0 || cx1 <= cx0 || cy1 <= cy0
-         || !xv_grow(&xv->menu_scaled, &xv->menu_scaled_size,
-            (size_t)w * h * sizeof(uint32_t))
-         || !(ctx = video_views_cpu_scaler(&xv->views_cpu,
-               xv->tex_rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGBA4444,
-               SCALER_TYPE_BILINEAR, (int)xv->tex_width,
-               (int)xv->tex_height, (int)xv->tex_pitch, w, h,
-               w * (int)sizeof(uint32_t))))
+   if (!xv->tex_frame || w <= 0 || h <= 0 || cx1 <= cx0 || cy1 <= cy0)
       return;
-   scaler_ctx_scale_direct(ctx, xv->menu_scaled, xv->tex_frame);
+   /* Scaled once for each menu frame and size */
+   if (xv->menu_scaled_dims != VIDEO_SCALE_PACK(w, h))
+   {
+      xv->menu_scaled_dims = 0;
+      if (     !xv_grow(&xv->menu_scaled, &xv->menu_scaled_size,
+               (size_t)w * h * sizeof(uint32_t))
+            || !(ctx = video_views_cpu_scaler(&xv->views_cpu,
+                  xv->tex_rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGBA4444,
+                  SCALER_TYPE_BILINEAR, (int)xv->tex_width,
+                  (int)xv->tex_height, (int)xv->tex_pitch, w, h,
+                  w * (int)sizeof(uint32_t))))
+         return;
+      scaler_ctx_scale_direct(ctx, xv->menu_scaled, xv->tex_frame);
+      if (VIDEO_SCALE_FITS(w, h))
+         xv->menu_scaled_dims = VIDEO_SCALE_PACK(w, h);
+   }
    if (alpha > 256)
       alpha = 256;
    for (y = cy0; y < cy1; y++)
@@ -1564,7 +1579,7 @@ static bool xv_frame(void *data, const void *frame,
    unsigned views_dims       = 0;
    bool menu                 = false;
    bool skip                 = false;
-   /* Nothing drawn over the frame */
+   /* No text over the frame */
    bool plain                = !(msg && *msg) && !(video_info->statistics_show
          && video_info->stat_text && *video_info->stat_text);
    xv_t *xv                  = (xv_t*)data;
@@ -1601,9 +1616,6 @@ static bool xv_frame(void *data, const void *frame,
       return true;
    }
 
-   if (views_dims || menu)
-      plain = false;
-
    if (views_dims)
    {
       if (menu)
@@ -1629,7 +1641,8 @@ static bool xv_frame(void *data, const void *frame,
          return true;
       ready = xv_check_resize(xv, width, height);
       /* The frame drawn again: the image shown holds it */
-      held  = plain && video_frame_held_is(&xv->frame_held, frame, dims,
+      held  = plain && menu == xv->held_menu && !(menu && xv->menu_changed)
+         && video_frame_held_is(&xv->frame_held, frame, dims,
             pitch, video_info->frame_repeat);
       if (held)
       {
@@ -1656,7 +1669,7 @@ static bool xv_frame(void *data, const void *frame,
          else
             xv->render_func16(xv, frame, width, height, pitch);
       }
-      if (menu)
+      if (menu && !held)
          xv_views_blend_menu(xv, 0, 0, (int)width, (int)height,
                VIDEO_SCALE_PACK(width, height));
 
@@ -1677,7 +1690,10 @@ static bool xv_frame(void *data, const void *frame,
    XFlush(xv->dpy);
    xv->cur->pending = true;
    xv->shown        = (unsigned)(xv->cur - xv->images);
-   video_frame_held_set(&xv->frame_held, plain ? frame : NULL, dims, pitch);
+   video_frame_held_set(&xv->frame_held,
+         (plain && !views_dims) ? frame : NULL, dims, pitch);
+   xv->held_menu    = menu;
+   xv->menu_changed = false;
 
    x11_update_title(NULL);
 
@@ -1713,6 +1729,7 @@ static void xv_free(void *data)
    free(xv->views_row);
    free(xv->views_canvas);
    free(xv->menu_scaled);
+   gfx_cpu_menu_memory_destroy(&xv->menu_mem);
 
    if (xv->font)
       xv->font_driver->free(xv->font);
@@ -1790,6 +1807,33 @@ static uint32_t xv_poke_get_flags(void *data)
    return flags;
 }
 
+#ifdef HAVE_THREADS
+/* Menu frames the threaded wrapper has RGUI compose here, drawn from
+ * where they lie */
+static void *xv_menu_mem_alloc(void *data, size_t size, uintptr_t *id)
+{
+   xv_t *xv = (xv_t*)data;
+   return gfx_cpu_menu_memory_alloc(xv ? &xv->menu_mem : NULL, size, id);
+}
+
+/* The one shown is scaled again when the window changes */
+static bool xv_menu_mem_ready(void *data, uintptr_t id)
+{
+   const xv_t *xv = (const xv_t*)data;
+   return !xv || (uintptr_t)xv->tex_frame != id;
+}
+
+static void xv_menu_mem_free(void *data, uintptr_t id)
+{
+   xv_t *xv = (xv_t*)data;
+   if (!xv)
+      return;
+   if ((uintptr_t)xv->tex_frame == id)
+      xv->tex_frame = NULL;
+   gfx_cpu_menu_memory_free(&xv->menu_mem, id);
+}
+#endif
+
 static void xv_poke_set_texture_frame(void *data,
       const void *frame, bool rgb32,
       unsigned dims, float alpha)
@@ -1801,6 +1845,8 @@ static void xv_poke_set_texture_frame(void *data,
    xv->tex_height = VIDEO_SCALE_H(dims);
    xv->tex_pitch = VIDEO_SCALE_W(dims) * (rgb32 ? 4 : 2);
    xv->tex_alpha = alpha;
+   xv->menu_scaled_dims = 0;
+   xv->menu_changed     = true;
 }
 
 static video_poke_interface_t xv_video_poke_interface = {
@@ -1833,7 +1879,50 @@ static video_poke_interface_t xv_video_poke_interface = {
    NULL, /* set_hdr_paper_white_nits */
    NULL, /* set_hdr_expand_gamut */
    NULL, /* set_hdr_scanlines */
-   NULL  /* set_hdr_subpixel_layout */
+   NULL, /* set_hdr_subpixel_layout */
+   NULL, /* supports_texture_format */
+   NULL, /* load_texture_compressed */
+   NULL, /* present_last */
+   NULL, /* get_last_present_time */
+   NULL, /* hw_ring_install */
+   NULL, /* hw_ring_fence_new */
+   NULL, /* hw_ring_fence_free */
+   NULL, /* hw_ring_fence_signal */
+   NULL, /* hw_ring_fence_wait */
+   NULL, /* hw_ring_capture */
+   NULL, /* hw_ring_present_slot */
+   NULL, /* hw_ring_context_new */
+   NULL, /* hw_ring_context_free */
+   NULL, /* hw_ring_framebuffer */
+   NULL, /* update_texture */
+   NULL, /* get_swap_interval_cap */
+   NULL, /* texture_lend */
+   NULL, /* texture_lend_ready */
+   NULL, /* get_last_present_wait */
+   NULL, /* set_view_count */
+   NULL, /* hw_context_destroying */
+   NULL, /* get_headset_refresh */
+   NULL, /* set_frame_format */
+   NULL, /* frame_mem_alloc */
+#ifdef HAVE_THREADS
+   xv_menu_mem_ready,
+   xv_menu_mem_free,
+#else
+   NULL, /* frame_mem_ready */
+   NULL, /* frame_mem_free */
+#endif
+   NULL, /* get_device */
+   NULL, /* import_texture */
+   NULL, /* get_last_present_sync */
+   NULL, /* record_read */
+   NULL, /* import_movie_frame */
+   NULL, /* get_menu_framebuffer */
+#ifdef HAVE_THREADS
+   xv_menu_mem_alloc,
+#else
+   NULL, /* menu_mem_alloc */
+#endif
+   0 /* menu_mem_pitch_align */
 };
 
 static void xv_get_poke_interface(void *data,
