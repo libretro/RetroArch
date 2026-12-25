@@ -130,7 +130,9 @@ def picture(preset, threaded, binary):
     shot = base / "shot.png"
     if shot.exists():
         shot.unlink()
-    keys = dict(video_driver=args.driver, video_threaded=threaded, video_vsync=False, video_fullscreen=False,
+    # 512x448: a window the screen is too low for is cut to what fits, a
+    # few lines more or less from one run to the next
+    keys = dict(video_driver=args.driver, video_scale=2, video_threaded=threaded, video_vsync=False, video_fullscreen=False,
                 video_font_enable=False, menu_enable_widgets=False, video_smooth=False, video_gpu_screenshot=True,
                 video_shader_enable=True, video_hdr_mode=0, input_driver="null", input_joypad_driver="null", audio_driver="null",
                 menu_driver="null", config_save_on_exit=False, pause_nonactive=False,
@@ -170,9 +172,14 @@ failed = False
 for preset in PRESETS:
     for threaded in (False, True):
         name = preset + (", threaded video" if threaded else "")
-        source, bad = picture(preset, threaded, False)
-        binary, more = picture(preset, threaded, True)
-        bad += more
+        # the window's size is the system's to settle, and not what is
+        # tested: two pictures that differ in it are taken again
+        for _ in range(3):
+            source, bad = picture(preset, threaded, False)
+            binary, more = picture(preset, threaded, True)
+            bad += more
+            if bad or source[:2] == binary[:2]:
+                break
         if not bad:
             w, h, a = source
             w2, h2, b = binary
