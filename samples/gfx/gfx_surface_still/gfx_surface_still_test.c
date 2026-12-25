@@ -1367,15 +1367,36 @@ int main(void)
             && s->payload == pixels, "first pixel buffer did not move");
       free(first);
       CHECK(gfx_surface_take_image(s, next) && !next->pixels
-            && s->next_img && s->next_img->width == 16,
+            && s->next_img == &s->frame.pending && s->next_img->width == 16,
             "queued replacement did not retain its descriptor");
       free(next);
+      CHECK(gfx_surface_submit_image(s, st_image(4))
+            && s->next_img != &s->frame.pending, "owned replacement");
+      next = st_image(16);
+      pixels = next->pixels;
+      CHECK(gfx_surface_take_image(s, next) && !next->pixels
+            && s->next_img == &s->frame.pending, "inline replacement");
+      free(next);
       st_flush();
+      CHECK(!s->next_img && s->payload == pixels, "replacement pixels copied");
       st_flush();
       CHECK(!s->inflight && !s->payload && VIDEO_SCALE_W(s->dims) == 16,
             "queued replacement did not complete");
       gfx_surface_free(s);
       CHECK(!st_live, "taken images leaked a texture");
+   }
+
+   /* Cancel while both the driver and the pending slot own pixels. */
+   {
+      gfx_surface_t *s = gfx_surface_new_still(TEXTURE_FILTER_NEAREST);
+      struct texture_image *next = st_image(8);
+      CHECK(gfx_surface_submit_image(s, st_image(16)) && s->inflight
+            && gfx_surface_take_image(s, next) && !next->pixels
+            && s->next_img == &s->frame.pending, "pending cancellation");
+      free(next);
+      gfx_surface_free(s);
+      st_flush();
+      CHECK(!st_live, "cancelled replacement leaked a texture");
    }
 
    /* Single decodes keep only the pixels past the submit call. */
@@ -1620,8 +1641,8 @@ int main(void)
       memset(s->slots[0], 0x55, IMAGE_PIXFMT_FRAME_SIZE(s->pixfmt, 4, 4));
       CHECK(gfx_surface_submit_planes_held(s, 1, &p, false)
             == GFX_SURFACE_SUBMIT_QUEUED, "leased planes not queued");
-      CHECK(s->planar.planes[0] == frame && s->planar.planes[1] == frame + 17
-            && s->planar.planes[2] == frame + 16 && s->planar.strides[1] == 8
+      CHECK(s->frame.planar.planes[0] == frame && s->frame.planar.planes[1] == frame + 17
+            && s->frame.planar.planes[2] == frame + 16 && s->frame.planar.strides[1] == 8
             && ((uint8_t*)s->slots[0])[0] == 0x55 && !s->rgb,
             "leased planes copied or lost padded chroma metadata");
       CHECK(gfx_surface_submit_planes_held(s, 1, &p, false)

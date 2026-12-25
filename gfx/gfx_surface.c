@@ -252,6 +252,18 @@ static void gfx_surface_image_free(void *payload)
    free(img);
 }
 
+static void gfx_surface_discard_pending(gfx_surface_t *s)
+{
+   struct texture_image *img = s->next_img;
+   if (!img)
+      return;
+   s->next_img = NULL;
+   if (img == &s->frame.pending)
+      image_texture_free(img);
+   else
+      gfx_surface_image_free(img);
+}
+
 /* Whether a 2101010 frame has to be narrowed for the driver up. */
 static bool gfx_surface_must_narrow(uint32_t pixfmt)
 {
@@ -680,9 +692,7 @@ static void gfx_surface_done(void *user, uintptr_t handle)
 
    if (s->dying)
    {
-      if (s->next_img)
-         gfx_surface_image_free(s->next_img);
-      s->next_img = NULL;
+      gfx_surface_discard_pending(s);
       if (s->imported && s->dropped && s->import.abandon)
          s->import.abandon(s->import.owner, s->import.done,
                s->import.done_value);
@@ -701,7 +711,10 @@ static void gfx_surface_done(void *user, uintptr_t handle)
    {
       struct texture_image *img = s->next_img;
       s->next_img               = NULL;
-      gfx_surface_submit_image(s, img);
+      if (img == &s->frame.pending)
+         gfx_surface_take_image(s, img);
+      else
+         gfx_surface_submit_image(s, img);
    }
    /* The last touch: a release may free the surface (gfx_display's
     * texture loads do). dropped is cleared on the next completion. */
@@ -832,11 +845,11 @@ static bool gfx_surface_planar(gfx_surface_t *s,
       unsigned i;
       for (i = 0; i < 3; i++)
       {
-         s->planar.planes[i]  = p->planes[i];
-         s->planar.strides[i] = p->strides[i];
+         s->frame.planar.planes[i]  = p->planes[i];
+         s->frame.planar.strides[i] = p->strides[i];
       }
-      s->planar.chroma_step = p->chroma_step;
-      s->planar.yuv         = s->yuv & ~IMAGE_YUV_FLAG_VU;
+      s->frame.planar.chroma_step = p->chroma_step;
+      s->frame.planar.yuv         = s->yuv & ~IMAGE_YUV_FLAG_VU;
       s->img.pixels         = NULL;
       s->img.width          = w;
       s->img.height         = h;
@@ -844,7 +857,7 @@ static bool gfx_surface_planar(gfx_surface_t *s,
       s->img.compressed     = NULL;
       s->img.pix10          = false;
       s->img.fp16           = false;
-      s->img.planar         = &s->planar;
+      s->img.planar         = &s->frame.planar;
       *fmt                  = 8;
       return true;
    }
@@ -1267,8 +1280,7 @@ void gfx_surface_free(gfx_surface_t *s)
       return;
    }
    gfx_surface_unlend(s, false);
-   if (s->next_img)
-      gfx_surface_image_free(s->next_img);
+   gfx_surface_discard_pending(s);
    if (s->handle)
       gfx_surface_unload(&s->handle);
    /* Its producers are gone by now: a retired texture goes too */
@@ -1347,8 +1359,7 @@ static bool gfx_surface_submit_image_internal(gfx_surface_t *s,
    {
       if (borrow_now)
          return false;
-      if (s->next_img)
-         gfx_surface_image_free(s->next_img);
+      gfx_surface_discard_pending(s);
       s->next_img = img;
       return true;
    }
@@ -1534,10 +1545,20 @@ bool gfx_surface_take_image(gfx_surface_t *s, struct texture_image *img)
       return false;
    /* A plain upload only retains the pixels. Fit narrows in place,
     * so the completion can free them without a heap descriptor.
-    * Pending replacements and compressed images need the full image. */
-   if (!s->inflight && img->pixels && !img->compressed && !img->planar)
+    * While busy, keep the next still separate from the driver's image. */
+   if (img->pixels && !img->compressed && !img->planar
+         && (!s->inflight || (!s->num_slots && !GFX_SURFACE_IS_PLANAR(s))))
    {
-      bool ok = gfx_surface_submit_image_borrowed(s, img, img->pixels, free);
+      bool ok;
+      if (s->inflight && img->width && img->height)
+      {
+         gfx_surface_discard_pending(s);
+         s->frame.pending = *img;
+         s->next_img = &s->frame.pending;
+         img->pixels = NULL;
+         return true;
+      }
+      ok = gfx_surface_submit_image_borrowed(s, img, img->pixels, free);
       if (!ok)
          free(img->pixels);
       img->pixels = NULL;
@@ -1879,8 +1900,7 @@ static void gfx_surface_decoded(retro_task_t *task, void *task_data,
       if (!s->decoding && !s->inflight)
       {
          gfx_surface_unlend(s, false);
-         if (s->next_img)
-            gfx_surface_image_free(s->next_img);
+         gfx_surface_discard_pending(s);
          if (s->handle)
             gfx_surface_unload(&s->handle);
          if (s->retired_handle)
@@ -2553,11 +2573,11 @@ bool gfx_surface_player_release(gfx_surface_player_t *gsp,
          unsigned i;
          for (i = 0; i < 3; i++)
          {
-            planes.planes[i] = s->planar.planes[i];
-            planes.strides[i] = s->planar.strides[i];
+            planes.planes[i] = s->frame.planar.planes[i];
+            planes.strides[i] = s->frame.planar.strides[i];
          }
-         planes.chroma_step = s->planar.chroma_step;
-         gfx_surface_set_yuv(s, s->planar.yuv);
+         planes.chroma_step = s->frame.planar.chroma_step;
+         gfx_surface_set_yuv(s, s->frame.planar.yuv);
          r = gfx_surface_submit_planes_held(s, slot, &planes, rgba);
       }
       else if (gsp && gsp->hold_canvas && s->img.pixels

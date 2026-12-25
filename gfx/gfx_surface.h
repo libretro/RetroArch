@@ -178,9 +178,13 @@ struct gfx_surface
    /* A planar surface (I420, NV12): the colour space its frames are
     * in, as IMAGE_YUV_FLAG_* (BT709, FULL_RANGE, VU). */
    uint8_t yuv;
-   /* A planar surface's frame as the driver is given it, when the
-    * driver converts YCbCr itself (TEXTURE_GPU_FORMAT_YUV420). */
-   struct texture_planar planar;
+   /* Only planar surfaces submit planes. A non-planar still can use
+    * the same space to hold a replacement until the upload completes. */
+   union
+   {
+      struct texture_planar planar;
+      struct texture_image pending;
+   } frame;
    /* A planar surface under a driver that does not: the frame
     * converted for upload, made on the first such frame. The
     * conversion reads the planes where they lie, so it is the one pass
