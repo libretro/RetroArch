@@ -48,6 +48,8 @@ static enum overlay_editor_property overlay_canvas_style_prop(enum msg_hash_enum
 {
    switch (id)
    {
+      case MSG_OVERLAY_EDIT_WIDTH: return OVERLAY_EDIT_WIDTH;
+      case MSG_OVERLAY_EDIT_HEIGHT: return OVERLAY_EDIT_HEIGHT;
       case MSG_OVERLAY_EDIT_SHAPE: return OVERLAY_EDIT_SHAPE;
       case MSG_OVERLAY_EDIT_FILL: return OVERLAY_EDIT_FILL;
       case MSG_OVERLAY_EDIT_STROKE: return OVERLAY_EDIT_STROKE;
@@ -186,6 +188,29 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       if (overlay_editor_can_adjust(index, OVERLAY_EDIT_DIGITAL_THRESHOLD))
          rows[n++] = MSG_OVERLAY_EDIT_DIGITAL_THRESHOLD;
       rows[n++] = MSG_OVERLAY_EDIT_TEST_TRAVEL;
+   }
+   else if (choice == MSG_OVERLAY_EDIT_SHAPE && !ctx->style)
+   {
+      float w, h;
+      ctx->style = true;
+      ctx->at_pointer = false;
+      overlay_editor_bounds(index, true, &ctx->x, &ctx->y, &w, &h);
+      rows[n++] = MSG_OVERLAY_EDIT_SHAPE;
+      if (!overlay_editor_locked(index))
+      {
+         rows[n++] = MSG_OVERLAY_EDIT_WIDTH;
+         rows[n++] = MSG_OVERLAY_EDIT_HEIGHT;
+      }
+   }
+   else if (choice == MSG_OVERLAY_EDIT_WIDTH || choice == MSG_OVERLAY_EDIT_HEIGHT)
+   {
+      changed = overlay_editor_adjust(index, overlay_canvas_style_prop(choice), delta);
+      ctx->open = true;
+      if (changed)
+      {
+         bank->geometry_revision++;
+         overlay_canvas_style_values(ctx, index);
+      }
    }
    else if (choice == MSG_OVERLAY_EDIT_STYLE)
    {

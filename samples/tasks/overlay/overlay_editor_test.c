@@ -560,7 +560,22 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_add(&added) && added == n);
    REQUIRE(overlay_editor_bounds(added, true, &x, &y, &w, &h));
    REQUIRE(x == 0.5f && y == 0.5f);
-   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_SHAPE, 1));
+   REQUIRE(fabsf(w * overlay_editor_aspect() - h) < 0.00001f);
+   {
+      static const char *const shapes[] = {"square", "rounded-rect",
+         "paddle-left", "paddle-right", "diamond"};
+      unsigned k;
+      for (k = 0; k < ARRAY_SIZE(shapes); k++)
+      {
+         struct texture_image cap = {0};
+         REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_SHAPE, 1));
+         REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_SHAPE, value, sizeof(value)), shapes[k]));
+         REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_BINDING, value, sizeof(value)), "a"));
+         REQUIRE(input_overlay_v2_render_art(&cap, overlay_editor_art(added)));
+         REQUIRE(cap.pixels[64 * 128 + 64] && !cap.pixels[0]);
+         free(cap.pixels);
+      }
+   }
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_FILL, 1));
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_BINDING, 1));
    REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_BINDING,

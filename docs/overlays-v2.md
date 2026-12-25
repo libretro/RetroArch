@@ -8,7 +8,14 @@ Choose **… → Save Overlay Copy** to keep your changes in a new .cfg file wit
 
 After you make an edit, the menu offers **Undo Edit** and **Discard All Edits**. To start over without leaving the canvas, open **… → Discard All Edits** and confirm **Discard All Edits**. This restores all pages to their last saved or loaded state and clears Undo and Redo. Choose **Cancel** to keep your changes.
 
-To move several controls together, drag a rectangle from empty canvas space with a finger or the left mouse button. Release, then drag any highlighted control to move the selection, or press **Delete** to remove all highlighted entries. To duplicate the highlighted controls, press **Ctrl+C**, move the pointer to the destination and press **Ctrl+V**. The copies keep their spacing and are selected together. Use the gamepad D-pad or keyboard arrows to nudge the highlighted controls together. One **Undo Edit** reverses the entire move, deletion or paste. Open **…** again and choose **Redo Edit** in the same spot to reapply it before making another edit. In the parameter list, press Left or Right to adjust a value. With a mouse or touch, use the left half of the screen on that row to step backward and the right half to step forward. Use the property list to select a page or control, adjust position and size, change a binding, or add and remove buttons. To edit shapes, colors, touch areas, display routing or animation, edit the saved .cfg or enable **Settings → User Interface → Show Advanced Settings**. For controls with a visible press animation, **… → Test Press** (Start) previews the selected control's press animation without sending game input. Toggle it again to preview release. Use **Save Copy** to keep a separately named preset.
+**Add Button** opens **Shape** immediately. For an existing procedural button,
+right-click it, hold it for half a second, or select it and press RetroPad
+**X** (Search). Choose **Shape** just below **Copy**. Tap the left or right
+half of each row or use the D-pad to cycle shapes and adjust width and
+height independently. The panel opens opposite the button. Changes affect
+the artwork and preserve the binding and touch area. Press Back to close.
+
+To move several controls together, drag a rectangle from empty canvas space with a finger or the left mouse button. Release, then drag any highlighted control to move the selection, or press **Delete** to remove all highlighted entries. To duplicate the highlighted controls, press **Ctrl+C**, move the pointer to the destination and press **Ctrl+V**. The copies keep their spacing and are selected together. Use the gamepad D-pad or keyboard arrows to nudge the highlighted controls together. One **Undo Edit** reverses the entire move, deletion or paste. Open **…** again and choose **Redo Edit** in the same spot to reapply it before making another edit. In the parameter list, press Left or Right to adjust a value. With a mouse or touch, use the left half of the screen on that row to step backward and the right half to step forward. Use the property list to select a page or control, adjust position and size, change a binding, or add and remove buttons. To edit touch areas, display routing or animation, edit the saved .cfg or enable **Settings → User Interface → Show Advanced Settings**. For controls with a visible press animation, **… → Test Press** (Start) previews the selected control's press animation without sending game input. Toggle it again to preview release. Use **Save Copy** to keep a separately named preset.
 
 ## File format
 
@@ -35,7 +42,7 @@ With normalized coordinates, the descriptor fields are action, center X, center 
 
 ### Appearance
 
-Generic shapes include `circle`, `ring`, `square`, `rounded-rect` and `thumb`. The built-in preset also uses named artwork such as `button_a` and `dpad_up`.
+Generic shapes include `circle`, `ring`, `square`, `rounded-rect`, `paddle-left`, `paddle-right`, `diamond` and `thumb`. The built-in preset also uses named artwork such as `button_a` and `dpad_up`.
 
 A styled reference takes the form `@shape/kind/fill/stroke/width`. Fill and stroke each use eight hexadecimal digits in red, green, blue, alpha order. For generic shapes the width is an integer percentage of the shorter side. Named artwork retains its authored outlines and symbols. For example, `@shape/rounded-rect/282828ff/c0c0c0ff/4` draws a dark rounded rectangle with a silver border.
 
@@ -102,7 +109,8 @@ Turning off overlay animations leaves input thresholds active.
 Use separate Left, Down and Right buttons with a larger Up button below
 for thumb jumps. Hold two directions together for diagonals. The action
 rows are Y, X, R1, L1 above B, A, R2, L2. Each button can be moved,
-resized and rebound independently. Landscape enlarges both clusters.
+resized and rebound independently. The red direction buttons and black
+action buttons form one bank. Select, Menu and Start sit above it.
 
 ### Arcade Racing
 

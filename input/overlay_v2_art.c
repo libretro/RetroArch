@@ -141,6 +141,7 @@ static const char *const primitives[] = {
    "label_X1", "label_X2", "label_X3", "label_X4",
    "label_Y1", "label_Y2", "label_Y3", "label_Y4", "label_POWER", "label_SHAKE",
    "round_L1", "round_R1", "round_L2", "round_R2",
+   "paddle-left", "paddle-right", "diamond",
    "handlebar", "label_THROTTLE",
    "wheel", "label_GAS", "label_BRAKE", "label_GEAR_DOWN", "label_GEAR_UP",
    "label_HANDBRAKE"
@@ -593,6 +594,38 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
       const uint16_t *recipe = overlay_art_edges(contour_points, art->contours,
             image->pixels, width, height, 0);
       overlay_art_edges(contour_points, recipe, image->pixels, width, height, 16);
+   }
+   else if (!strncmp(style.kind, "paddle-", 7) || !strcmp(style.kind, "diamond"))
+   {
+      /* Mirror one curved cap, drawing its border and face directly
+       * into the two coverage layers used by the other primitives. */
+      static const int8_t paddle[][2] = {
+         {-117, 52}, {-110, 17}, {-96,-16}, {-75,-47}, {-48,-73},
+         {-17,-94}, {17,-109}, {52,-117}, {73,-116}, {92,-108},
+         {107,-93}, {115,-74}, {116,-53}, {110,-33}, {97,-16},
+         {78,-5}, {51,2}, {32,11}, {15,25}, {3,43}, {-4,67},
+         {-11,87}, {-26,104}, {-46,114}, {-68,116}, {-88,109},
+         {-105,95}, {-115,75}
+      };
+      static const int8_t diamond[][2] = {{0,-120},{120,0},{0,120},{-120,0}};
+      bool angular = !strcmp(style.kind, "diamond");
+      const int8_t (*points)[2] = angular ? diamond : paddle;
+      unsigned count = angular ? 4 : sizeof(paddle) / sizeof(*paddle);
+      int mirror = !strcmp(style.kind, "paddle-left") ? -1 : 1;
+      unsigned pass;
+      for (pass = 0; pass < 3; pass++)
+      {
+         int radius = pass ? 1920 - (int)style.width * 41 : 1920;
+         unsigned j, prev = count - 1;
+         if (radius <= 0)
+            break;
+         for (j = 0; j < count; prev = j++)
+            overlay_art_edge(image->pixels, width, height, pass == 2 ? 0 : 16, 4,
+                  2048 + mirror * points[prev][0] * radius / 120,
+                  2048 + points[prev][1] * radius / 120,
+                  2048 + mirror * points[j][0] * radius / 120,
+                  2048 + points[j][1] * radius / 120);
+      }
    }
    else if (!strcmp(style.kind, "keycap"))
    {

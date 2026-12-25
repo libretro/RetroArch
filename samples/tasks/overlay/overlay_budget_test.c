@@ -460,7 +460,8 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       bool ws = !strcmp(data->overlay_path, "builtin:wswan");
       bool second = ws || !strcmp(data->overlay_path, "builtin:virtual-boy");
       CHECK(neo ? data->size == 12 && data->image_count == 31 :
-            data->size == 2 && data->image_count == data->overlays[0].size - (sticks == 2 ? (c_stick ? 2 : 3) : second ? 2 : leverless ? 0 : 1),
+            data->size == 2 && data->image_count == (leverless ? 5 :
+               data->overlays[0].size - (sticks == 2 ? (c_stick ? 2 : 3) : second ? 2 : 1)),
             "built-in pages or shared shape textures missing");
       CHECK(data->size && (data->overlays[0].flags & OVERLAY_HAS_SHAPES)
             && (data->overlays[0].flags & OVERLAY_TAKES_INPUT),
@@ -470,6 +471,14 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          {
             unsigned j;
             struct overlay *ol = data->overlays + i;
+            if (leverless)
+            {
+               const struct overlay_desc *d = ol->descs;
+               CHECK(ol->size == 15 && d[0].y < d[8].y && d[3].y == d[4].y &&
+                     d[5].y > d[4].y && d[6].x > d[5].x && d[6].x < d[11].x &&
+                     d[6].y > d[11].y && d[6].range_x > d[5].range_x &&
+                     d[7].x - d[5].x < 2.5f * d[5].range_x, "leverless key bank");
+            }
             for (j = 0; j < ol->size; j++)
             {
                const struct overlay_desc *d = ol->descs + j;

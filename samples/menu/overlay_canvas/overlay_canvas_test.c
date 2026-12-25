@@ -222,7 +222,7 @@ bool overlay_editor_can_bind(unsigned i) { return true; }
 bool overlay_editor_grouped(unsigned i) { return false; }
 static enum overlay_arrange_action arranged;
 bool overlay_editor_locked(unsigned i) { return false; }
-bool overlay_editor_can_adjust(unsigned i, enum overlay_editor_property prop) { return true; }
+bool overlay_editor_can_adjust(unsigned i, enum overlay_editor_property prop) { return prop != OVERLAY_EDIT_SHAPE || !raster; }
 unsigned overlay_editor_binding_count(void) { return 7; }
 const char *overlay_editor_binding_label(unsigned i) { return i == 6 ? "start" : "a"; }
 const char *overlay_editor_value(unsigned i, enum overlay_editor_property prop, char *buf, size_t size)
@@ -242,7 +242,7 @@ bool overlay_editor_arrange(unsigned i, const bool *marked, unsigned count,
 
 bool overlay_editor_adjust(unsigned i, enum overlay_editor_property prop, int delta)
 {
-   if (prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_DEPTH)
+   if (prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_DEPTH || prop == OVERLAY_EDIT_SHAPE || prop == OVERLAY_EDIT_WIDTH)
    {
       style_delta = delta;
       return true;
@@ -484,7 +484,7 @@ static void check_qr_actions(unsigned dims)
       unsigned j;
       qr_count = i == 2 ? 7 : 5;
       point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
-      for (j = 0; j < 7; j++)
+      for (j = 0; j < 8; j++)
          point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
       point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
       assert(overlay_canvas.context.qr_options);
@@ -622,12 +622,18 @@ static void choose_first_action(unsigned dims, bool target)
    struct canvas_panel panel;
    int x, y;
    overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
-   assert(panel.count == (target ? 10u : 8u) + QR_ROWS);
+   assert(panel.count == (target ? 11u : 8u) + QR_ROWS);
    x = panel.x + panel.w / 2;
    y = panel.y + panel.row / 2;
    point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
    assert(overlay_canvas.context.open);
    point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+   if (!target)
+   {
+      assert(overlay_canvas.context.open && overlay_canvas.context.style);
+      assert(overlay_canvas.context.tools[0] == MSG_OVERLAY_EDIT_SHAPE);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+   }
    assert(!overlay_canvas.context.open && suspended);
 }
 
@@ -742,10 +748,11 @@ static void check_context_menu(unsigned dims)
    overlay_canvas_input(&menu, MENU_ACTION_NOOP, dims);
    assert(overlay_canvas.context.open && selected == 1);
    assert(overlay_canvas.context.at_pointer);
-   assert(overlay_canvas_choice(&overlay_canvas.context, 3) == MSG_OVERLAY_EDIT_ADD_LED);
-   assert(overlay_canvas_choice(&overlay_canvas.context, 5) == MSG_OVERLAY_EDIT_SAVE);
-   assert(overlay_canvas_choice(&overlay_canvas.context, 6) == MSG_OVERLAY_EDIT_SAVE_COPY);
-   assert(overlay_canvas_choice(&overlay_canvas.context, 7 + QR_ROWS) == MSG_OVERLAY_EDIT_TEST);
+   assert(overlay_canvas_choice(&overlay_canvas.context, 1) == MSG_OVERLAY_EDIT_SHAPE);
+   assert(overlay_canvas_choice(&overlay_canvas.context, 4) == MSG_OVERLAY_EDIT_ADD_LED);
+   assert(overlay_canvas_choice(&overlay_canvas.context, 6) == MSG_OVERLAY_EDIT_SAVE);
+   assert(overlay_canvas_choice(&overlay_canvas.context, 7) == MSG_OVERLAY_EDIT_SAVE_COPY);
+   assert(overlay_canvas_choice(&overlay_canvas.context, 8 + QR_ROWS) == MSG_OVERLAY_EDIT_TEST);
    overlay_canvas_input(&menu, MENU_ACTION_NOOP, dims);
    point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
    assert(overlay_canvas.context.open);
@@ -897,6 +904,13 @@ static void check_context_menu(unsigned dims)
    assert(overlay_canvas.context.open && selected == 2);
    point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
    assert(overlay_canvas.context.focus == 1 && selected == 2);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(overlay_canvas.context.style && overlay_canvas.context.tools[0] == MSG_OVERLAY_EDIT_SHAPE);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
+   assert(style_delta == -1);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+   assert(style_delta == 1);
    point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
    assert(!overlay_canvas.context.open && suspended);
    point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
@@ -906,7 +920,7 @@ static void check_context_menu(unsigned dims)
    for (x = 0; x < 2; x++)
    {
       point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
-      for (y = 0; y < 5; y++)
+      for (y = 0; y < 6; y++)
          point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
       assert(overlay_canvas.context.redo == (x == 1));
       point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
@@ -914,7 +928,7 @@ static void check_context_menu(unsigned dims)
    }
    /* Save a copy without leaving the canvas or editing a lent document. */
    point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
-   for (x = 0; x < 7; x++)
+   for (x = 0; x < 8; x++)
       point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
    assert(saving && saves == 1 && suspended && !overlay_canvas.context.open);
@@ -1154,6 +1168,7 @@ static void check_pages(unsigned dims)
    point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_ADD);
    assert(control_count == 1 && selected == 0);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
    marquee_fixture = false;
    for (i = 0; i < 2; i++)
    {

@@ -88,7 +88,7 @@ struct canvas_context
    float x, y;
    unsigned focus;
    uint32_t anchor;
-   bool at_pointer, open, target, trace, preview, confirm_discard, history, redo, discard;
+   bool at_pointer, open, target, trace, shape, preview, confirm_discard, history, redo, discard;
 #ifdef HAVE_RQR
    bool qr_options;
 #endif
@@ -952,7 +952,7 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    bool sheet = h > w && !ctx->at_pointer;
    int bar = overlay_canvas_bar(h);
-   int rows = 6 + ctx->trace + (ctx->target ? 3 : 0) + ctx->history
+   int rows = 6 + (ctx->trace || ctx->shape) + (ctx->target ? 3 : 0) + ctx->history
          + (ctx->target && ctx->preview) + ctx->discard;
    int height;
 #ifdef HAVE_RQR
@@ -989,6 +989,14 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    {
       panel->x = sheet ? 0 : MIN(w - panel->w, 7 * w / 8 - panel->w / 2);
       panel->y = sheet ? h - height : bar;
+   }
+   /* Put the live shape controls opposite the selected button. */
+   if (ctx->style && ctx->tool_count && ctx->tools[0] == MSG_OVERLAY_EDIT_SHAPE)
+   {
+      if (sheet && ctx->y > 0.5f)
+         panel->y = bar;
+      else if (!sheet && ctx->x > 0.5f)
+         panel->x = 0;
    }
    /* Keep Cancel under the original Discard row even near an edge. */
    panel->count = ctx->confirm_discard || ctx->confirm_page ? 2 : rows;
@@ -1079,10 +1087,10 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
 #endif
    if (ctx->confirm_discard)
       return focus ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL : MSG_OVERLAY_EDIT_DISCARD;
-   if (ctx->trace && focus)
+   if ((ctx->trace || ctx->shape) && focus)
    {
       if (focus == 1)
-         return MSG_OVERLAY_EDIT_TRACE;
+         return ctx->shape ? MSG_OVERLAY_EDIT_SHAPE : MSG_OVERLAY_EDIT_TRACE;
       focus--;
    }
    if (!ctx->target)
@@ -1492,7 +1500,8 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas_publish();
       if (choice == MSG_UNKNOWN)
          return;
-      if (ctx->tool_count || choice == MSG_OVERLAY_EDIT_TOOLS || choice == MSG_OVERLAY_EDIT_ARRANGE)
+      if (ctx->tool_count || choice == MSG_OVERLAY_EDIT_SHAPE ||
+            choice == MSG_OVERLAY_EDIT_TOOLS || choice == MSG_OVERLAY_EDIT_ARRANGE)
       {
          overlay_canvas_tool_action(menu_st, choice, action);
          return;
@@ -1590,7 +1599,16 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          if (choice == MSG_OVERLAY_EDIT_ADD_LED
                ? overlay_editor_add_led_at(x, y, &added)
                : overlay_editor_add_at(x, y, &added))
+         {
             overlay_canvas_inserted(menu_st, added, false);
+            if (choice == MSG_OVERLAY_EDIT_ADD && overlay_canvas.bank &&
+                  added < overlay_canvas.bank->count)
+            {
+               memset(ctx, 0, sizeof(*ctx));
+               ctx->target = true;
+               overlay_canvas_tool_action(menu_st, MSG_OVERLAY_EDIT_SHAPE, MENU_ACTION_OK);
+            }
+         }
          else
          {
             const char *msg = msg_hash_to_str(MSG_OVERLAY_EDIT_ERROR);
@@ -1672,6 +1690,8 @@ static void overlay_canvas_input(struct menu_state *menu_st,
 #endif
       ctx->open = true;
       ctx->target = !overlay_canvas.bank->empty_box;
+      ctx->shape = ctx->target && !ctx->multi && *overlay_canvas.selection < n &&
+            overlay_editor_can_adjust(*overlay_canvas.selection, OVERLAY_EDIT_SHAPE);
       ctx->can_link = ctx->target && overlay_canvas.bank->marked_count < 2
             && overlay_editor_can_link(*overlay_canvas.selection);
       ctx->destination = ctx->can_link ? overlay_editor_page_target(*overlay_canvas.selection)

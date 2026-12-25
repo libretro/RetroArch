@@ -1316,7 +1316,10 @@ bool overlay_editor_unlink_page(unsigned index)
    return ok;
 }
 
-static const char *const editor_shapes[] = {"circle", "square", "rounded-rect", "ring", "thumb"};
+static const char *const editor_shapes[] = {
+   "circle", "square", "rounded-rect", "paddle-left", "paddle-right",
+   "diamond", "ring", "thumb"
+};
 
 bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop)
 {
@@ -2531,17 +2534,15 @@ static bool editor_add_at(float x, float y, unsigned *new_index, unsigned led)
    /* Write the centre directly into the descriptor, independent of locale. */
    cx = (unsigned)(x * 10000000.0 + 0.5);
    cy = (unsigned)(y * 10000000.0 + 0.5);
-   if (led)
    {
       float aspect = overlay_editor_aspect();
-      unsigned rw = (unsigned)(120000 / MAX(1.0f, aspect) + 0.5f);
-      unsigned rh = (unsigned)(120000 * MIN(1.0f, aspect) + 0.5f);
-      snprintf(value, sizeof(value), "nul,%u.%07u,%u.%07u,radial,0.%07u,0.%07u",
-            cx / 10000000, cx % 10000000, cy / 10000000, cy % 10000000, rw, rh);
+      float radius = led ? 120000.0f : 750000.0f;
+      unsigned rw = (unsigned)(radius / MAX(1.0f, aspect) + 0.5f);
+      unsigned rh = (unsigned)(radius * MIN(1.0f, aspect) + 0.5f);
+      snprintf(value, sizeof(value), "%s,%u.%07u,%u.%07u,radial,0.%07u,0.%07u",
+            led ? "nul" : "a", cx / 10000000, cx % 10000000,
+            cy / 10000000, cy % 10000000, rw, rh);
    }
-   else
-      snprintf(value, sizeof(value), "a,%u.%07u,%u.%07u,radial,0.05,0.075",
-            cx / 10000000, cx % 10000000, cy / 10000000, cy % 10000000);
    editor_start_change();
    editor_key(key, sizeof(key), n, "");
    if (!editor_set(key, value))
