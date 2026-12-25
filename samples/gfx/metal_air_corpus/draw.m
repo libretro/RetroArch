@@ -5,7 +5,8 @@
  *
  * It fails when Metal turns a binary down whose source it takes. Pictures
  * that differ are listed: two compilers round apart, and a pass that cuts
- * a value in two shows it, so what is listed is for reading.
+ * a value in two shows it, so what is listed is for reading. Those that
+ * were read are in known[], and only another is a warning.
  *
  * Once a draw goes wrong on the GPU, Metal ignores all that the process
  * draws after it. So the passes are drawn by a process of their own, one
@@ -50,6 +51,31 @@ typedef struct
    double       ms[2];  /* bytes to pipeline, as source and as binary */
    char         why[400];
 } result_t;
+
+/* Passes whose two pictures differ through no fault of the binary */
+static const char *const known[] = {
+   /* never write their alpha, or add to variables they never set */
+   "fizzer-power-coils.slang",
+   "mattz-gabor-to-the-power-of-2.slang",
+   "sdf-platform.slang",
+   /* comparisons of distances that are all but equal, as bits */
+   "xbr-lv3-pass0.slang",
+   /* a hash of a sine's last digits, or a ray's last step at an edge */
+   "vt220.slang",
+   "bergi-cave-quest.slang",
+   "leon-spell-demons-souls.slang",
+   "reinder-alotofspheres.slang",
+   "shane-quasi-infinite-zoom-voronoi.slang"
+};
+
+static BOOL is_known(const char *name)
+{
+   unsigned i;
+   for (i = 0; i < sizeof(known) / sizeof(known[0]); i++)
+      if (!strcmp(name, known[i]))
+         return YES;
+   return NO;
+}
 
 static id<MTLDevice>       device;
 static id<MTLCommandQueue> queue;
@@ -411,22 +437,19 @@ int main(int argc, char **argv)
                      results[i].why);
          printf("\n");
       }
-      for (i = 0, timed = 0; i < total && timed < 40; i++)
-         if (results[i].verdict == APART)
-            timed++;
-      if (timed)
       {
          /* one annotation: a run shows ten */
          unsigned shown = 0;
-         printf("::warning title=Pictures that differ::");
-         for (i = 0; i < total && shown < timed; i++)
-            if (results[i].verdict == APART)
-            {
-               NSString *line = lines[i];
-               printf("%s%s (%u, %.3g)", shown++ ? "%0A" : "", line.lastPathComponent.UTF8String,
-                     results[i].off, results[i].worst);
-            }
-         printf("\n");
+         for (i = 0; i < total && shown < 40; i++)
+         {
+            const char *name = lines[i].lastPathComponent.UTF8String;
+            if (results[i].verdict != APART || is_known(name))
+               continue;
+            printf("%s%s (%u, %.3g)", shown++ ? "%0A" : "::warning title=Pictures that differ::",
+                  name, results[i].off, results[i].worst);
+         }
+         if (shown)
+            printf("\n");
       }
       for (i = 0; i < 6; i++)
          printf("%s %u  ", word[i], count[i]);
