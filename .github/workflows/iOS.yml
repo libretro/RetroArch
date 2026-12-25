@@ -35,6 +35,9 @@ jobs:
   build:
     runs-on: macos-latest
     timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash .github/workflows/scripts/annotated-shell.sh {0}
 
     steps:
     - uses: actions/checkout@v6

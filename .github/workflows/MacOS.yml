@@ -60,6 +60,9 @@ jobs:
     name: Metal loads and draws rslc's AIR
     runs-on: macos-latest
     timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash .github/workflows/scripts/annotated-shell.sh {0}
     steps:
     - uses: actions/checkout@v6
     - name: Each stage from its .metallib and from its source
@@ -68,6 +71,9 @@ jobs:
   build:
     runs-on: macos-latest
     timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash .github/workflows/scripts/annotated-shell.sh {0}
 
     steps:
     - uses: actions/checkout@v6
@@ -170,6 +176,9 @@ jobs:
   metal-harness:
     runs-on: macos-latest
     timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash .github/workflows/scripts/annotated-shell.sh {0}
 
     steps:
     - uses: actions/checkout@v6
