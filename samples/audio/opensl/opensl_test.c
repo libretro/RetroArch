@@ -200,7 +200,7 @@ static void reopen_case(void)
 {
    void    *h;
    unsigned i;
-   size_t   total = 0, played;
+   size_t   total = 0, played, whole;
 
    opensl_mock_reset();
    take_reinit_request();
@@ -337,8 +337,22 @@ static void reopen_case(void)
    CHECK(h != NULL, "reopen: init again failed");
    if (!h)
       return;
-   for (i = 0; i < 16; i++)
-      audio_opensl.write(h, pcm, total / 4);
+   /* On a busy machine the mock's thread can start later than the
+    * watchdog waits, and what is written meanwhile is dropped: write
+    * until the device has played a whole queue, twice over. */
+   played = opensl_mock_consumed();
+   whole  = 2 * (size_t)opensl_mock_num_buffers();
+   for (i = 0; i < 64 && opensl_mock_consumed() - played < whole; i++)
+   {
+      unsigned j;
+      size_t before = opensl_mock_consumed();
+      audio_opensl.write(h, pcm, total);
+      for (j = 0; j < 2000 && opensl_mock_consumed() == before; j++)
+         usleep(1000);
+   }
+   CHECK(opensl_mock_consumed() - played >= whole,
+         "reopen: the device played less than its queue");
+   audio_opensl.write(h, pcm, total / 4);
    audio_opensl.free(h);
    h = reopen_open(&total);
    CHECK(h != NULL, "reopen: init again failed");
