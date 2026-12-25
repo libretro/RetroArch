@@ -1153,7 +1153,7 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
          video_driver_get_viewport_info(&vp);
 
          area = VIDEO_SCALE_AREA(vp.dims);
-         if (!area || !VIDEO_SCALE_AREA(dims))
+         if (!area || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
             goto finish;
          if (area < VIDEO_SCALE_AREA(dims))
             area = VIDEO_SCALE_AREA(dims);
