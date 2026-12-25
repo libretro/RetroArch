@@ -31,9 +31,10 @@ int smb2_write(struct smb2_context *smb2, struct smb2fh *fh, const uint8_t *buf,
 int smb2_ftruncate(struct smb2_context *smb2, struct smb2fh *fh, uint64_t length);
 int smb2_stat(struct smb2_context *smb2, const char *path, struct smb2_stat_64 *st);
 int smb2_rename(struct smb2_context *smb2, const char *oldpath, const char *newpath);
-/* net_smb2_compat.h's; the fake can refuse it, which is as without it */
+/* net_smb2_compat.h's; the fake can refuse them, which is as without */
 #define SMB2_HAVE_RENAME_OVER
 int smb2_rename_over(struct smb2_context *smb2, const char *oldpath, const char *newpath);
+int smb2_copy(struct smb2_context *smb2, const char *from, const char *to);
 int smb2_unlink(struct smb2_context *smb2, const char *path);
 int smb2_mkdir(struct smb2_context *smb2, const char *path);
 

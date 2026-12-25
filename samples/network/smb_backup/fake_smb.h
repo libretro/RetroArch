@@ -34,6 +34,13 @@ typedef struct
    size_t   written;
    unsigned renames;
    unsigned overs;              /* files replaced by a rename */
+   uint64_t find_mtime;         /* the test's */
+   bool     fail_stat_after_copy;
+   unsigned copies;             /* asked for */
+   const char *race_copy;       /* a file written or, with race_gone, ... */
+   bool     race_gone;          /* ... removed once there is a copy of it */
+   const char *gap_of;          /* a look at this file after every change... */
+   unsigned gaps;               /* ... that found none */
    const char *race_to;         /* a file put here as a rename to it begins */
    const char *fail_opendir_of; /* this directory cannot be listed */
    unsigned opendirs;
@@ -47,6 +54,8 @@ typedef struct
 extern fake_smb_t fake_smb;
 /* No rename replaces a file. Not of the share: a reset leaves it. */
 extern bool fake_smb_no_over;
+/* Nor does the share make a copy, likewise */
+extern bool fake_smb_no_copy;
 
 struct smb2_context *fake_smb_ctx(void);
 void         fake_smb_reset(void);

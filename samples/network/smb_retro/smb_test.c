@@ -96,6 +96,47 @@ int main(int argc, char **argv)
    CHECK(rsmb_rename(c, "rsmb_ren_b", "rsmb_ren_a", 1) == -ENOENT, "rename a missing file");
    CHECK(rsmb_unlink(c, "rsmb_ren_a") == 0, "remove the renamed");
 
+   /* a copy made by the server: of nothing, of a little, and of more than
+    * one request takes */
+   {
+      static const size_t sizes[] = { 0, 1, 0x100000, 17 * 0x100000 + 5 };
+      struct rsmb_stat was;
+      uint8_t *data = (uint8_t*)malloc(sizes[3] * 2);
+      size_t   n, at;
+      CHECK(data, "memory");
+      for (n = 0; n < sizes[3]; n++)
+         data[n] = (uint8_t)((n * 2654435761u) >> 13);
+      for (i = 0; i < 4; i++)
+      {
+         f = rsmb_open(c, "rsmb_cp_a", RSMB_O_WRONLY | RSMB_O_CREAT | RSMB_O_TRUNC);
+         CHECK(f, "create for copy");
+         for (at = 0; at < sizes[i]; at += n)
+         {
+            n = sizes[i] - at < 60000 ? sizes[i] - at : 60000;
+            CHECK(rsmb_write(c, f, data + at, n) == (int64_t)n, "write for copy");
+         }
+         CHECK(rsmb_close(c, f) == 0 && rsmb_stat(c, "rsmb_cp_a", &was) == 0, "written");
+         CHECK(rsmb_copy(c, "rsmb_cp_a", "rsmb_cp_b") == 0, "copy");
+         CHECK(rsmb_stat(c, "rsmb_cp_b", &st) == 0 && st.size == sizes[i]
+               && st.mtime == was.mtime && st.mtime_nsec == was.mtime_nsec, "its size and date");
+         f = rsmb_open(c, "rsmb_cp_b", RSMB_O_RDONLY);
+         CHECK(f, "open the copy");
+         for (at = 0; at < sizes[i]; at += n)
+         {
+            int64_t got = rsmb_read(c, f, data + sizes[3] + at, 60000);
+            CHECK(got > 0, "read the copy");
+            n = (size_t)got;
+         }
+         CHECK(rsmb_close(c, f) == 0 && !memcmp(data, data + sizes[3], sizes[i]), "the copy's content");
+         CHECK(rsmb_copy(c, "rsmb_cp_a", "rsmb_cp_b") == -EEXIST, "copy onto a taken name");
+         CHECK(rsmb_unlink(c, "rsmb_cp_b") == 0, "remove the copy");
+      }
+      free(data);
+      CHECK(rsmb_unlink(c, "rsmb_cp_a") == 0, "remove the copied");
+      CHECK(rsmb_copy(c, "rsmb_cp_a", "rsmb_cp_b") == -ENOENT
+            && rsmb_stat(c, "rsmb_cp_b", &st) == -ENOENT, "copy of a missing file");
+   }
+
    for (i = 0; i < sizeof(big); i++)
       big[i] = (uint8_t)(i * 31 + 7);
    f = rsmb_open(c, "rsmb_test.bin", RSMB_O_WRONLY | RSMB_O_CREAT | RSMB_O_TRUNC);

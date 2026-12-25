@@ -155,6 +155,11 @@ int rsmb_mkdir(struct rsmb_ctx *c, const char *path);
  * there is no moment without a file of that name. */
 int rsmb_rename(struct rsmb_ctx *c, const char *from, const char *to,
       int replace);
+/* A copy of the file at @from as @to, made by the server: none of it
+ * comes over. It keeps the date of the file, and never replaces one. A
+ * copy that is not finished is not left behind. -ENOSYS when the server
+ * answers but cannot. */
+int rsmb_copy(struct rsmb_ctx *c, const char *from, const char *to);
 
 struct rsmb_dir *rsmb_opendir(struct rsmb_ctx *c, const char *path);
 /* NULL at the end; "." and ".." are skipped. */

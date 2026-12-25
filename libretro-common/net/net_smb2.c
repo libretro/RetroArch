@@ -50,6 +50,7 @@
 #define SMB2_CLOSE            0x0006
 #define SMB2_READ             0x0008
 #define SMB2_WRITE            0x0009
+#define SMB2_IOCTL            0x000b
 #define SMB2_ECHO             0x000d
 #define SMB2_QUERY_DIRECTORY  0x000e
 #define SMB2_QUERY_INFO       0x0010
@@ -80,6 +81,8 @@
 #define SMB2_CANCEL_CMD   0x000C
 
 #define SMB2_HDR_SIZE 64
+#define FSCTL_SRV_REQUEST_RESUME_KEY 0x00140078
+#define FSCTL_SRV_COPYCHUNK_WRITE    0x001480f2
 #define SMB2_TRANSFORM_HDR_SIZE 52
 /* One credit's worth of data, and the unit of the small buffers
  * (directory pages, the srvsvc pipe). Reads and writes go up to
@@ -2348,6 +2351,149 @@ int rsmb_rename(struct rsmb_ctx *c, const char *from, const char *to,
    if (ret != 0)
       rsmb_err(c, ret == -EEXIST ? "name taken" : "rename failed");
    rsmb_close_fid(c, fid);
+   return ret;
+}
+
+/* An FSCTL on @fid with @in_len octets of input at body offset 56, already
+ * there: rsmb_begin() was for SMB2_IOCTL. The output, *@out_len octets of
+ * at most @max_out, or NULL when the server refused. */
+static const uint8_t *rsmb_fsctl(struct rsmb_ctx *c, uint8_t *b,
+      const uint8_t *fid, uint32_t code, size_t in_len, uint32_t max_out,
+      size_t *out_len)
+{
+   uint8_t *r;
+   size_t   rlen, off, n;
+   memset(b, 0, 56);
+   smb_put16(b, 57);
+   smb_put32(b + 4, code);
+   memcpy(b + 8, fid, 16);
+   if (in_len)
+      smb_put32(b + 24, SMB2_HDR_SIZE + 56);     /* InputOffset */
+   else
+      b[56] = 0;
+   smb_put32(b + 28, (uint32_t)in_len);          /* InputCount */
+   smb_put32(b + 44, max_out);                   /* MaxOutputResponse */
+   smb_put32(b + 48, 1);                         /* Flags: FSCTL */
+   if (     rsmb_call(c, 56 + (in_len ? in_len : 1), &r, &rlen, 0) != 0
+         || c->status != STATUS_SUCCESS || rlen < 48)
+      return NULL;
+   off = smb_get32(r + 32);
+   n   = smb_get32(r + 36);
+   if (     n > max_out || off < SMB2_HDR_SIZE + 48
+         || off - SMB2_HDR_SIZE > rlen || n > rlen - (off - SMB2_HDR_SIZE))
+      return NULL;
+   *out_len = n;
+   return r + (off - SMB2_HDR_SIZE);
+}
+
+/* SET_INFO of file information @level on @fid */
+static int rsmb_set_file_info(struct rsmb_ctx *c, const uint8_t *fid,
+      unsigned level, const uint8_t *info, size_t len)
+{
+   uint8_t *b = rsmb_begin(c, SMB2_SET_INFO);
+   uint8_t *r;
+   size_t   rlen;
+   memset(b, 0, 32);
+   smb_put16(b, 33);
+   b[2] = 1;                                     /* InfoType: FILE */
+   b[3] = (uint8_t)level;
+   smb_put32(b + 4, (uint32_t)len);              /* BufferLength */
+   smb_put16(b + 8, SMB2_HDR_SIZE + 32);         /* BufferOffset */
+   memcpy(b + 16, fid, 16);
+   memcpy(b + 32, info, len);
+   return rsmb_call(c, 32 + len, &r, &rlen, 0) == 0
+      && c->status == STATUS_SUCCESS ? 0 : -1;
+}
+
+/* @size octets of the file open as @src into the one open as @dst, by the
+ * server: FSCTL_SRV_COPYCHUNK_WRITE of what every server takes at once,
+ * 16 chunks of 1 MiB. */
+static int rsmb_copy_chunks(struct rsmb_ctx *c, const uint8_t *src,
+      const uint8_t *dst, uint64_t size)
+{
+   uint8_t        key[24];
+   uint64_t       at = 0;
+   size_t         n;
+   const uint8_t *out = rsmb_fsctl(c, rsmb_begin(c, SMB2_IOCTL), src,
+         FSCTL_SRV_REQUEST_RESUME_KEY, 0, 32, &n);
+   if (!out || n < sizeof(key))
+      return -1;
+   memcpy(key, out, sizeof(key));
+   while (at < size)
+   {
+      uint8_t *b     = rsmb_begin(c, SMB2_IOCTL);
+      uint8_t *p     = b + 56;
+      uint32_t count = 0;
+      uint32_t sum   = 0;
+      memcpy(p, key, sizeof(key));
+      for (; count < 16 && at + sum < size; count++)
+      {
+         uint64_t left = size - at - sum;
+         uint32_t len  = left < 0x100000 ? (uint32_t)left : 0x100000;
+         uint8_t *e    = p + 32 + count * 24;
+         smb_put64(e, at + sum);                 /* SourceOffset */
+         smb_put64(e + 8, at + sum);             /* TargetOffset */
+         smb_put32(e + 16, len);
+         smb_put32(e + 20, 0);
+         sum += len;
+      }
+      smb_put32(p + 24, count);
+      smb_put32(p + 28, 0);
+      out = rsmb_fsctl(c, b, dst, FSCTL_SRV_COPYCHUNK_WRITE,
+            32 + count * 24, 12, &n);
+      if (!out || n < 12 || smb_get32(out + 8) != sum)
+         return -1;
+      at += sum;
+   }
+   return 0;
+}
+
+int rsmb_copy(struct rsmb_ctx *c, const char *from, const char *to)
+{
+   uint8_t  src[16], dst[16], info[40];
+   uint64_t size = 0;
+   uint8_t  written[8];
+   int      ret = rsmb_create(c, from, SMB2_FILE_READ_DATA
+         | SMB2_FILE_READ_ATTRIBUTES | SMB2_SYNCHRONIZE, SMB2_FILE_OPEN,
+         SMB2_FILE_NON_DIRECTORY_FILE, src, &size, NULL);
+   if (ret != 0)
+      return ret;
+   memcpy(written, c->rx + SMB2_HDR_SIZE + 32, 8);   /* LastWriteTime */
+   ret = rsmb_create(c, to, SMB2_FILE_WRITE_DATA | SMB2_FILE_APPEND_DATA
+         | SMB2_FILE_READ_ATTRIBUTES | SMB2_FILE_WRITE_ATTRIBUTES
+         | SMB2_DELETE | SMB2_SYNCHRONIZE, SMB2_FILE_CREATE,
+         SMB2_FILE_NON_DIRECTORY_FILE, dst, NULL, NULL);
+   if (ret == 0)
+   {
+      /* To be deleted when it is closed, until it is whole: also when
+       * that is the server's doing, the connection having gone. */
+      int doomed;
+      info[0] = 1;                               /* DeletePending */
+      doomed  = rsmb_set_file_info(c, dst, 13, info, 1) == 0;
+      if (!doomed || (size && rsmb_copy_chunks(c, src, dst, size) != 0))
+         ret  = -1;
+      else
+      {
+         /* It keeps the date of the first; that it cannot is no matter */
+         memset(info, 0, sizeof(info));
+         memcpy(info + 16, written, 8);
+         rsmb_set_file_info(c, dst, 4, info, sizeof(info));
+         info[0] = 0;
+         ret     = rsmb_set_file_info(c, dst, 13, info, 1);
+      }
+      if (rsmb_close_fid(c, dst) != 0)
+         ret     = -1;
+      else if (ret != 0)
+      {
+         /* It answers, so it was the copy that it would not do */
+         if (!doomed)
+            rsmb_unlink(c, to);
+         ret     = -ENOSYS;
+      }
+      if (ret != 0)
+         rsmb_err(c, "copy failed");
+   }
+   rsmb_close_fid(c, src);
    return ret;
 }
 

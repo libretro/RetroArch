@@ -25,6 +25,13 @@ struct smb2fh       { fake_node_t *node; };
 static struct smb2_context the_ctx;
 
 bool fake_smb_no_over;
+bool fake_smb_no_copy;
+
+static void fake_look(void)
+{
+   if (fake_smb.gap_of && !fake_smb_find(fake_smb.gap_of))
+      fake_smb.gaps++;
+}
 
 void fake_smb_reset(void)
 {
@@ -114,6 +121,8 @@ int smb2_stat(struct smb2_context *smb2, const char *path,
    fake_node_t *n = fake_smb_find(path);
    (void)smb2;
    if (fake_smb.fail_stat_of && !strcmp(path, fake_smb.fail_stat_of))
+      return -EIO;
+   if (fake_smb.fail_stat_after_copy && fake_smb.copies)
       return -EIO;
    if (!n)
       return -ENOENT;
@@ -258,6 +267,43 @@ int smb2_rename(struct smb2_context *smb2, const char *oldpath,
    if (fake_smb_find(newpath))
       return -EEXIST;
    snprintf(n->path, sizeof(n->path), "%s", newpath);
+   fake_look();
+   return 0;
+}
+
+int smb2_copy(struct smb2_context *smb2, const char *from, const char *to)
+{
+   fake_node_t *n = fake_smb_find(from);
+   fake_node_t *copy;
+   (void)smb2;
+   fake_smb.copies++;
+   if (!n)
+      return -ENOENT;
+   /* names_taken is the rename's then */
+   if (fake_smb_no_copy)
+      return -ENOSYS;
+   if (fake_smb.names_taken && fake_smb.names_taken--)
+      return -EEXIST;
+   if (fake_smb_find(to))
+      return -EEXIST;
+   if (!(copy = fake_smb_add(to, false)))
+      return -EIO;
+   copy->data = (uint8_t*)malloc(n->len + 1);
+   if (n->len)
+      memcpy(copy->data, n->data, n->len);
+   copy->len   = n->len;
+   copy->mtime = n->mtime;
+   if (fake_smb.race_copy && !strcmp(from, fake_smb.race_copy))
+   {
+      fake_smb.race_copy = NULL;
+      if (fake_smb.race_gone)
+      {
+         free(n->data);
+         memset(n, 0, sizeof(*n));
+      }
+      else
+         fake_smb_put(from, "other");
+   }
    return 0;
 }
 
@@ -278,6 +324,7 @@ int smb2_rename_over(struct smb2_context *smb2, const char *oldpath,
    }
    fake_smb.overs++;
    snprintf(n->path, sizeof(n->path), "%s", newpath);
+   fake_look();
    return 0;
 }
 

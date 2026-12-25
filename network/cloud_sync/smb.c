@@ -47,6 +47,7 @@ typedef struct
 {
    struct smb2_context *ctx;
    char subdir[PATH_MAX_LENGTH];
+   bool no_copy;   /* the server makes no copies */
 } smb_sync_state_t;
 
 static smb_sync_state_t smb_st = {0};
@@ -251,7 +252,8 @@ static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
       return true;
    }
 
-   smb_st.ctx = ctx;
+   smb_st.ctx     = ctx;
+   smb_st.no_copy = false;
 
    /* Build cloud sync subdir: {smb_client_subdir}/cloud_sync */
    smb_st.subdir[0] = '\0';
@@ -512,11 +514,15 @@ static bool smb_read(const char *path, const char *file,
    return true;
 }
 
+typedef int (*smb_two_paths_t)(struct smb2_context *ctx, const char *from,
+      const char *to);
+
 /* Renames @smb_path to <smb_path>-<yymmdd-hhmmss>, beside it, into @s:
- * where a non-destructive delete has always put the copy it keeps. The
- * server refuses a name that is taken, and the next is tried. Returns
- * the rename's result. */
-static int smb_rename_to_backup(char *s, size_t len, const char *smb_path)
+ * where a non-destructive delete has always put the copy it keeps. Or
+ * copies it, @make being either. The server refuses a name that is
+ * taken, and the next is tried. Returns the result of @make. */
+static int smb_make_backup(char *s, size_t len, const char *smb_path,
+      smb_two_paths_t make)
 {
    time_t    t;
    struct tm tm_buf;
@@ -533,7 +539,7 @@ static int smb_rename_to_backup(char *s, size_t len, const char *smb_path)
    strlcpy(s, smb_path, len);
    if ((_len = strlcat(s, ts, len)) + 2 >= len)
       return rc;
-   while ((rc = smb2_rename(smb_st.ctx, smb_path, s)) == -EEXIST
+   while ((rc = make(smb_st.ctx, smb_path, s)) == -EEXIST
          && ++n <= CLOUD_SYNC_BACKUP_NAMES)
       snprintf(s + _len, len - _len, "-%u", n);
    return rc;
@@ -618,13 +624,14 @@ static bool smb_write_file(const char *smb_path, RFILE *rfile,
  * it and wrote: a write that failed part way left the server holding a
  * truncated save.
  *
- * With destructive sync off, the file being replaced is first renamed to
- * <path>-<yymmdd-hhmmss>, the copy a non-destructive delete keeps, so an
- * upload no longer destroys the server's copy either.  With it on, the
- * rename replaces it, in one step.  Where that cannot be - libsmb2 has no
- * such rename, and a server may refuse it for a file that is open - the
- * old one becomes <path>.rareplaced until the new one is there, and is
- * then removed.  If the final rename fails, the old file is put back.
+ * The rename replaces the old file, in one step.  With destructive sync
+ * off, the server first makes a copy of it, <path>-<yymmdd-hhmmss>, as a
+ * non-destructive delete keeps, so an upload no longer destroys the
+ * server's copy either.  Where that cannot be - libsmb2 has neither, not
+ * every server makes copies, and one may refuse to replace a file that is
+ * open - the old one is renamed first: to that name, or to
+ * <path>.rareplaced until the new one is there, and is then removed.  If
+ * the final rename fails, the old file is put back.
  * The server manifest is rewritten every sync and is never kept. */
 static bool smb_update(const char *path, RFILE *rfile,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
@@ -727,14 +734,47 @@ static bool smb_update(const char *path, RFILE *rfile,
            && !string_is_equal(path, CLOUD_SYNC_SERVER_MANIFEST);
 
 #ifdef SMB2_HAVE_RENAME_OVER
-   if (had_old && !keep_old)
+   if (keep_old && !smb_st.no_copy)
+   {
+      struct smb2_stat_64 now;
+      if ((rc = smb_make_backup(backup_path, PATH_MAX_LENGTH, smb_path,
+                  smb2_copy)) == -ENOSYS)
+         smb_st.no_copy = true;
+      /* Another device can have been there while the copy was made; then
+       * its own is set aside below, and not this one replaced */
+      else if (rc >= 0)
+      {
+         rc       = smb2_stat(smb_st.ctx, smb_path, &now);
+         in_place = rc >= 0
+            && now.smb2_size       == st.smb2_size
+            && now.smb2_mtime      == st.smb2_mtime
+            && now.smb2_mtime_nsec == st.smb2_mtime_nsec;
+         if (!in_place && ((version && version->known) || rc < 0))
+         {
+            /* No answer is not an answer that it is another */
+            if (version && version->known && (rc >= 0 || -rc == ENOENT))
+               smb_refuse(version, smb_path);
+            smb2_unlink(smb_st.ctx, backup_path);
+            smb_drop_tmp(tmp_path);
+            cb(user_data, path, false, rfile);
+            return true;
+         }
+         if (in_place)
+            in_place = smb2_rename_over(smb_st.ctx, tmp_path, smb_path) >= 0;
+         if (in_place)
+            RARCH_DBG(SMBPFX "Backed up %s -> %s\n", smb_path, backup_path);
+         else
+            smb2_unlink(smb_st.ctx, backup_path);
+      }
+   }
+   else if (had_old && !keep_old)
       in_place = smb2_rename_over(smb_st.ctx, tmp_path, smb_path) >= 0;
 #endif
 
    if (had_old && !in_place)
    {
       if (keep_old)
-         rc = smb_rename_to_backup(backup_path, PATH_MAX_LENGTH, smb_path);
+         rc = smb_make_backup(backup_path, PATH_MAX_LENGTH, smb_path, smb2_rename);
       else
       {
          smb_replaced_path(backup_path, PATH_MAX_LENGTH, smb_path);
@@ -841,7 +881,7 @@ static bool smb_free(const char *path,
    {
       /* Non-destructive: rename with timestamp */
       char *new_path = smb_paths[1];
-      if ((rc = smb_rename_to_backup(new_path, PATH_MAX_LENGTH, smb_path)) < 0)
+      if ((rc = smb_make_backup(new_path, PATH_MAX_LENGTH, smb_path, smb2_rename)) < 0)
       {
          RARCH_ERR(SMBPFX "Rename '%s' -> '%s' failed: %s\n",
                smb_path, new_path, smb2_get_error(smb_st.ctx));

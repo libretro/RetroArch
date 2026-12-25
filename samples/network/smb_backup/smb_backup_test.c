@@ -173,7 +173,8 @@ static bool no_temp_files(void)
 static void fresh_share(const char *subdir)
 {
    fake_smb_reset();
-   smb_st.ctx = fake_smb_ctx();
+   smb_st.ctx     = fake_smb_ctx();
+   smb_st.no_copy = false;
    cloud_sync_tmp_init(&smb_tmp);
    strlcpy(smb_st.subdir, subdir, sizeof(smb_st.subdir));
 }
@@ -251,6 +252,11 @@ static void test_failed_backup_keeps_old(void)
    fresh_share("");
    fake_smb_put("saves/a.srm", "OLD-SAVE-DATA");
    fake_smb.fail_rename_number = 1; /* old -> backup */
+   if (!fake_smb_no_over && !fake_smb_no_copy)
+   {
+      fake_smb.fail_rename_number = 0;
+      fake_smb.names_taken        = 2 * CLOUD_SYNC_BACKUP_NAMES;
+   }
    upload("saves/a.srm", "NEW-SAVE-DATA!", false, &done);
 
    CHECK(done.calls == 1 && !done.success,
@@ -277,6 +283,8 @@ static void test_failed_final_rename_restores_old(void)
 
    fresh_share("");
    fake_smb_put("saves/a.srm", "OLD-SAVE-DATA");
+   if (!fake_smb_no_over && !fake_smb_no_copy)
+      return; /* there is one rename, or neither is needed */
    fake_smb.fail_rename_number = 2; /* temp -> path, after old -> backup */
    upload("saves/a.srm", "NEW-SAVE-DATA!", false, &done);
 
@@ -427,6 +435,9 @@ static void test_backup_name_taken(void)
       { 1, "-2" }, { 8, "-9" }, { 9, NULL } };
    unsigned i, op;
 
+   /* a copy that no rename follows is made for nothing, and has had names */
+   if (fake_smb_no_over && !fake_smb_no_copy)
+      return;
    for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
       for (op = 0; op < 2; op++)
       {
@@ -436,6 +447,9 @@ static void test_backup_name_taken(void)
          fresh_share("");
          fake_smb_put("saves/a.srm", "OLD");
          fake_smb.names_taken = c[i].taken;
+         /* for the copy, and then for the rename */
+         if (!op && !c[i].end && !fake_smb_no_copy)
+            fake_smb.names_taken *= 2;
          if (op)
          {
             config_get_ptr()->bools.cloud_sync_destructive = false;
@@ -867,9 +881,21 @@ static void test_one_step(void)
    upload("saves/new.srm", "NEW", true, &done);
    CHECK(done.success && fake_smb.overs == !fake_smb_no_over, "one that replaces none replaces none");
    fake_smb.overs = 0;
+   fake_smb.gap_of = "saves/a.srm";
+   fake_smb.find_mtime = fake_smb_find("saves/a.srm")->mtime;
    upload("saves/a.srm", "NEWER", false, &done);
-   CHECK(done.success && !fake_smb.overs && backups_of("saves/a.srm", &backup) == 1,
-         "nor does one that keeps the old");
+   CHECK(done.success && fake_smb.overs == !(fake_smb_no_over || fake_smb_no_copy)
+         && backups_of("saves/a.srm", &backup) == 1 && backup->len == 3
+         && !memcmp(backup->data, "NEW", 3) && backup->mtime == fake_smb.find_mtime,
+         "one that keeps the old");
+   CHECK((fake_smb.gaps == 0) == !(fake_smb_no_over || fake_smb_no_copy),
+         "%u time(s) without one", fake_smb.gaps);
+   fake_smb.gap_of = NULL;
+   upload("saves/a.srm", "NEWEST", false, &done);
+   CHECK(done.success && fake_smb_is("saves/a.srm", "NEWEST"), "and again");
+   CHECK(fake_smb.copies >= (fake_smb_no_copy ? 1u : 2u) && !(fake_smb_no_copy && fake_smb.copies > 1),
+         "a share that makes no copy is asked once, %u", fake_smb.copies);
+   CHECK(no_temp_files() && !fake_smb_find("saves/a.srm.rareplaced"), "nothing left");
 
    /* A rename that fails for another reason says nothing of that */
    fresh_share("");
@@ -881,11 +907,45 @@ static void test_one_step(void)
    upload_version              = NULL;
    CHECK(!done.success && !v.refused && v.known, "failed, and not refused");
 
+   /* The old one is another, or gone, when its copy is made */
+   if (!fake_smb_no_copy)
+      for (known = 0; known < 2; known++)
+      for (keep = 0; keep < 3; keep++)
+      {
+         fresh_share("");
+         memset(&v, 0, sizeof(v));
+         memset(&done, 0, sizeof(done));
+         fake_smb_put("saves/a.srm", "OLDER"); /* as long as the other */
+         if (known)
+            smb_read("saves/a.srm", tmp, &v, on_list, &done);
+         upload_version     = &v;
+         fake_smb.race_copy = "saves/a.srm";
+         fake_smb.race_gone = keep == 1;
+         if (keep == 2)
+            fake_smb.fail_stat_after_copy = true;
+         upload("saves/a.srm", "NEW", false, &done);
+         upload_version     = NULL;
+         CHECK(no_temp_files(), "nothing left");
+         if (keep == 2)
+            CHECK(!done.success && !v.refused && fake_smb_is("saves/a.srm", "other")
+                  && !backups_of("saves/a.srm", &backup), "known %u: no answer is not another", known);
+         else if (known)
+            CHECK(!done.success && v.refused && !backups_of("saves/a.srm", &backup)
+                  && (keep ? !fake_smb_find("saves/a.srm") : fake_smb_is("saves/a.srm", "other")),
+                  "known, gone %u: refused", keep);
+         else if (!keep)
+            CHECK(done.success && fake_smb_is("saves/a.srm", "NEW")
+                  && backups_of("saves/a.srm", &backup) == 1
+                  && backup->len == 5 && !memcmp(backup->data, "other", 5),
+                  "not known: the other's is the one kept");
+      }
+
    /* Another device's is put there between the look and the rename */
    for (known = 0; known < 2; known++)
    for (keep = 0; keep < 3; keep++)
    {
-      if (keep == 1 && !fake_smb_no_over)
+      if ((keep == 1 && !fake_smb_no_over)
+            || (keep == 2 && !fake_smb_no_over && !fake_smb_no_copy))
          continue; /* replaced without a rename to lose */
       fresh_share("");
       memset(&v, 0, sizeof(v));
@@ -972,9 +1032,10 @@ int main(void)
    strlcpy(config_get_ptr()->paths.directory_core_assets, note_dir,
          sizeof(config_get_ptr()->paths.directory_core_assets));
 
-   for (i = 0; i < 2; i++)
+   for (i = 0; i < 4; i++)
    {
-      fake_smb_no_over = i != 0;
+      fake_smb_no_over = (i & 1) != 0;
+      fake_smb_no_copy = (i & 2) != 0;
       test_keeps_old_copy();
       test_no_backup_cases();
       test_failed_write_keeps_old(false);
