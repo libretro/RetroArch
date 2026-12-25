@@ -97,10 +97,22 @@ static void test_fattr(void)
    reply_u32(&r, 24);
    reply_u32(&r, NF4DIR);
    reply_u32(&r, 0); reply_u32(&r, 0x1234);
-   reply_u32(&r, 0); reply_u32(&r, 77); reply_u32(&r, 0);
+   reply_u32(&r, 0); reply_u32(&r, 77); reply_u32(&r, 123456789);
    reply_xdr(&r, &x);
    CHECK(nfs4_get_fattr(&x, &st) == 0, "whole fattr4 decodes");
-   CHECK(st.is_dir && st.size == 0x1234 && st.mtime == 77, "fattr4 values");
+   CHECK(st.is_dir && st.size == 0x1234 && st.mtime == 77
+         && st.mtime_nsec == 123456789, "fattr4 values");
+   free(r.mem);
+
+   /* a fattr3: its 21 words numbered, mtime being the 18th and 19th */
+   reply_init(&r, 4 * 21);
+   reply_u32(&r, NF3DIR);
+   for (ret = 2; ret <= 21; ret++)
+      reply_u32(&r, (uint32_t)ret);
+   reply_xdr(&r, &x);
+   xdr_get_fattr(&x, &st);
+   CHECK(!x.fail && st.is_dir && st.size == (((uint64_t)6 << 32) | 7)
+         && st.mtime == 18 && st.mtime_nsec == 19, "fattr3 values");
    free(r.mem);
 }
 

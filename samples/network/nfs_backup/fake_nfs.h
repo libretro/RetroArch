@@ -31,6 +31,7 @@ typedef struct
    char     path[PATH_MAX_LENGTH + 64];
    uint8_t *data;
    size_t   size;
+   uint64_t mtime;   /* in ns: the clock ticks at every write */
 } fake_node_t;
 
 typedef struct
@@ -48,6 +49,9 @@ typedef struct
    /* this directory cannot be listed; listings begun and not ended */
    const char *fail_opendir_of;
    int         open_dirs;
+   int         close_drops;  /* a file closed lost its last byte */
+   uint64_t    clock;
+   uint64_t    clock_step;   /* ns between two writes */
 } fake_nfs_t;
 
 extern fake_nfs_t fake_nfs;

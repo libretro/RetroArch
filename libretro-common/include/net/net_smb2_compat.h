@@ -61,7 +61,7 @@ struct smb2_compat_ctx
  * as libsmb2's does. */
 struct smb2fh;
 #define SMB2_FH(fh) ((struct rsmb_file*)(void*)(fh))
-struct smb2_stat_64 { uint32_t smb2_type; uint64_t smb2_size; uint64_t smb2_mtime; };
+struct smb2_stat_64 { uint32_t smb2_type; uint64_t smb2_size; uint64_t smb2_mtime; uint64_t smb2_mtime_nsec; };
 struct smb2dirent { const char *name; struct smb2_stat_64 st; };
 struct smb2dir { struct rsmb_dir *d; struct smb2dirent ent; };
 
@@ -209,6 +209,7 @@ static INLINE int smb2_stat(struct smb2_context *ctx, const char *path, struct s
    st->smb2_type  = rs.is_dir ? SMB2_TYPE_DIRECTORY : SMB2_TYPE_FILE;
    st->smb2_size  = rs.size;
    st->smb2_mtime = rs.mtime;
+   st->smb2_mtime_nsec = rs.mtime_nsec;
    return 0;
 }
 static INLINE int smb2_unlink(struct smb2_context *ctx, const char *path)  { return rsmb_unlink(SMB2_CTX(ctx), path); }
@@ -236,6 +237,7 @@ static INLINE struct smb2dirent *smb2_readdir(struct smb2_context *ctx, struct s
    d->ent.st.smb2_type  = e->st.is_dir ? SMB2_TYPE_DIRECTORY : SMB2_TYPE_FILE;
    d->ent.st.smb2_size  = e->st.size;
    d->ent.st.smb2_mtime = e->st.mtime;
+   d->ent.st.smb2_mtime_nsec = e->st.mtime_nsec;
    return &d->ent;
 }
 static INLINE void smb2_closedir(struct smb2_context *ctx, struct smb2dir *d)

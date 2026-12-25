@@ -15,6 +15,7 @@ typedef struct
    uint8_t *data;
    size_t   len;
    size_t   pos;
+   uint64_t mtime;              /* in ns: the clock ticks at every write */
 } fake_node_t;
 
 typedef struct
@@ -34,6 +35,10 @@ typedef struct
    const char *fail_opendir_of; /* this directory cannot be listed */
    unsigned opendirs;
    int      open_dirs;          /* listings begun and not ended */
+   uint64_t clock;
+   uint64_t clock_step;         /* ns between two writes */
+   unsigned reads;              /* files opened to be read */
+   bool     close_drops;        /* a file closed lost its last byte */
 } fake_smb_t;
 
 extern fake_smb_t fake_smb;

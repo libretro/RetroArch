@@ -312,13 +312,13 @@ static void rsmb_utf8(const uint8_t *in, size_t in_len, char *out, size_t cap)
    out[o] = '\0';
 }
 
-/* Windows FILETIME (100 ns since 1601) to Unix seconds. */
-static uint64_t rsmb_filetime(uint64_t ft)
+/* Windows FILETIME (100 ns since 1601) to Unix time. */
+static void rsmb_filetime(struct rsmb_stat *st, uint64_t ft)
 {
    const uint64_t epoch = (uint64_t)116444736u * 1000000000u;
-   if (ft < epoch)
-      return 0;
-   return (ft - epoch) / 10000000u;
+   ft             = ft < epoch ? 0 : ft - epoch;
+   st->mtime      = ft / 10000000u;
+   st->mtime_nsec = (uint32_t)(ft % 10000000u) * 100;
 }
 
 /* ---- transport ---------------------------------------------------- */
@@ -2290,7 +2290,7 @@ int rsmb_stat(struct rsmb_ctx *c, const char *path, struct rsmb_stat *st)
    /* mtime from the CREATE reply: LastWriteTime at offset 32 */
    st->size   = size;
    st->is_dir = is_dir;
-   st->mtime  = rsmb_filetime(smb_get64(c->rx + SMB2_HDR_SIZE + 32));
+   rsmb_filetime(st, smb_get64(c->rx + SMB2_HDR_SIZE + 32));
    rsmb_close_fid(c, fid);
    return 0;
 }
@@ -2466,7 +2466,7 @@ const struct rsmb_dirent *rsmb_readdir(struct rsmb_ctx *c, struct rsmb_dir *d)
       if (next && ((size_t)next < entry_len || (size_t)next > remaining))
          return NULL;
       d->ent.st.size   = smb_get64(e + 40);
-      d->ent.st.mtime  = rsmb_filetime(smb_get64(e + 24));
+      rsmb_filetime(&d->ent.st, smb_get64(e + 24));
       d->ent.st.is_dir = (smb_get32(e + 56) & SMB2_FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
       rsmb_utf8(e + 64, name_len, d->ent.name, sizeof(d->ent.name));
       d->buf_off = next ? d->buf_off + next : d->buf_len;

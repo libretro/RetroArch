@@ -2105,9 +2105,8 @@ static void gdrive_session_send(gdrive_cb_state_t *cb_st)
    range[0] = '\0';
    if (cb_st->arrived)
       snprintf(range, sizeof(range),
-            "Content-Range: bytes %lld-%lld/%lld\r\n",
-            (long long)cb_st->arrived, (long long)(cb_st->body_len - 1),
-            (long long)cb_st->body_len);
+            "Content-Range: bytes %" PRId64 "-%" PRId64 "/%" PRId64 "\r\n",
+            cb_st->arrived, cb_st->body_len - 1, cb_st->body_len);
    headers = gdrive_get_headers(range);
    RARCH_DBG(GDPFX "Upload %s from byte %lld of %lld\n", cb_st->path,
          (long long)cb_st->arrived, (long long)cb_st->body_len);
@@ -2133,8 +2132,8 @@ static void gdrive_session_ask(gdrive_cb_state_t *cb_st)
    char  range[64];
    char *headers;
 
-   snprintf(range, sizeof(range), "Content-Range: bytes */%lld\r\n",
-         (long long)cb_st->body_len);
+   snprintf(range, sizeof(range), "Content-Range: bytes */%" PRId64 "\r\n",
+         cb_st->body_len);
    headers = gdrive_get_headers(range);
    if (!task_push_http_transfer_with_content(cb_st->session, "PUT",
             NULL, 0, NULL, true, true, headers, gdrive_session_cb, cb_st))
@@ -2263,7 +2262,7 @@ static GDRIVE_NOINLINE void gdrive_session_start(gdrive_cb_state_t *cb_st)
             create ? "" : "/", cb_st->file_id);
       snprintf(extra, sizeof(extra),
             "X-Upload-Content-Type: application/octet-stream\r\n"
-            "X-Upload-Content-Length: %lld\r\n", (long long)cb_st->body_len);
+            "X-Upload-Content-Length: %" PRId64 "\r\n", cb_st->body_len);
       headers = gdrive_get_headers(extra);
       RARCH_DBG(GDPFX "%s %s (%lld bytes)\n", create ? "Create" : "Replace",
             cb_st->path, (long long)cb_st->body_len);

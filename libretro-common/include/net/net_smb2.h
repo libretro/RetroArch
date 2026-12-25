@@ -62,6 +62,7 @@ struct rsmb_stat
 {
    uint64_t size;
    uint64_t mtime;      /* seconds since 1970 */
+   uint32_t mtime_nsec; /* and what is left, in the 100 ns the server keeps */
    int      is_dir;
 };
 

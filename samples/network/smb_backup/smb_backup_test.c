@@ -549,6 +549,128 @@ static void test_list(void)
    CHECK(done.calls == 1 && done.success && !listed_file, "no files: an empty list");
 }
 
+/* A save is replaced or removed only as it was read or sent last: by its
+ * size and time where these tell, by its MD5 where they do not. */
+static void test_versions(void)
+{
+   /* What another device did since: nothing; put another of the same size;
+    * removed it; put the same again, or only touched it; and with a server
+    * whose times are whole seconds, nothing, and another within the same */
+   enum { NOTHING, ANOTHER, GONE, SAME_AGAIN, SECONDS, SECONDS_ANOTHER, THEN_COUNT };
+   enum { REPLACE, REMOVE, OP_COUNT };
+   static const bool goes[THEN_COUNT] = { true, false, false, true, true, false };
+   static const bool hashed[THEN_COUNT] = { false, true, false, true, true, true };
+   cloud_sync_version_t v, was;
+   done_t               d;
+   unsigned             then, op, keep, sent, reads;
+
+   CHECK((cloud_sync_smb.flags & CLOUD_SYNC_DRIVER_FLG_VERSIONS) != 0, "it keeps versions");
+   for (then = 0; then < THEN_COUNT; then++)
+   for (op = 0; op < OP_COUNT; op++)
+   for (keep = 0; keep < 2; keep++)
+   for (sent = 0; sent < 2; sent++)
+   {
+      const char *what = op == REPLACE ? "replace" : "remove";
+      bool        ok   = goes[then] || (then == GONE && op == REMOVE);
+      fresh_share("");
+      if (then >= SECONDS)
+      {
+         fake_smb.clock      = (uint64_t)1700000000u * 1000000000u;
+         fake_smb.clock_step = 0;
+      }
+      memset(&v, 0, sizeof(v));
+      memset(&d, 0, sizeof(d));
+      upload_version = &v;
+      if (sent)
+         upload("saves/a.srm", "one", true, &d);
+      else
+      {
+         fake_smb_put("saves/a.srm", "one");
+         smb_read("saves/a.srm", tmp, &v, on_list, &d);
+      }
+      CHECK(d.success && v.known && *v.etag && !v.refused, "it has a version, \"%s\"", v.etag);
+      was = v;
+      switch (then)
+      {
+         case ANOTHER:
+         case SECONDS_ANOTHER: fake_smb_put("saves/a.srm", "two"); break;
+         case SAME_AGAIN:      fake_smb_put("saves/a.srm", "one"); break;
+         case GONE:
+         {
+            fake_node_t *n = fake_smb_find("saves/a.srm");
+            free(n->data);
+            n->data = NULL;
+            n->used = 0;
+            break;
+         }
+      }
+      reads = fake_smb.reads;
+      memset(&d, 0, sizeof(d));
+      if (op == REPLACE)
+         upload("saves/a.srm", "new", !keep, &d);
+      else
+      {
+         config_get_ptr()->bools.cloud_sync_destructive = !keep;
+         smb_sync_capture();
+         smb_free("saves/a.srm", &v, on_done, &d);
+      }
+      CHECK(d.calls == 1 && d.success == ok && v.refused == !ok,
+            "%s, case %u, keep %u, sent %u: success %d, refused %d", what, then, keep, sent, d.success, v.refused);
+      CHECK((fake_smb.reads != reads) == hashed[then], "%s, case %u: its MD5 is taken only when it must be", what, then);
+      if (!ok)
+         CHECK(!v.known && !*v.etag && (then == GONE ? !fake_smb_find("saves/a.srm")
+                  : fake_smb_is("saves/a.srm", "two")), "%s, case %u: the other is left as it is", what, then);
+      else if (op == REPLACE)
+         CHECK(fake_smb_is("saves/a.srm", "new") && v.known && *v.etag && strcmp(v.etag, was.etag),
+               "%s, case %u: replaced, with a version of its own", what, then);
+      else
+         CHECK(!fake_smb_find("saves/a.srm"), "%s, case %u, keep %u, sent %u: removed", what, then, keep, sent);
+      CHECK(!fake_smb_find("saves/a.srm.rauploading"), "%s, case %u: nothing left of the upload", what, then);
+   }
+
+   /* A file that is not to be there yet */
+   for (then = 0; then < 2; then++)
+   {
+      fresh_share("");
+      memset(&v, 0, sizeof(v));
+      memset(&d, 0, sizeof(d));
+      smb_read("saves/a.srm", tmp, &v, on_list, &d);
+      CHECK(d.success && v.known && !*v.etag, "that there is none is known");
+      if (then)
+         fake_smb_put("saves/a.srm", "two");
+      upload("saves/a.srm", "new", true, &d);
+      CHECK(d.success == !then && v.refused == (then != 0)
+            && fake_smb_is("saves/a.srm", then ? "two" : "new"), "none, case %u", then);
+   }
+
+   /* One whose version is not known is replaced as it is */
+   fresh_share("");
+   fake_smb_put("saves/a.srm", "two");
+   memset(&v, 0, sizeof(v));
+   upload("saves/a.srm", "new", true, &d);
+   CHECK(d.success && !v.refused && fake_smb_is("saves/a.srm", "new"), "not known: replaced");
+
+   /* The one meant is where an upload cut off had set it aside */
+   fresh_share("");
+   memset(&v, 0, sizeof(v));
+   upload("saves/a.srm", "one", true, &d);
+   smb2_rename(NULL, "saves/a.srm", "saves/a.srm.rareplaced");
+   upload("saves/a.srm", "new", true, &d);
+   CHECK(d.success && !v.refused && fake_smb_is("saves/a.srm", "new")
+         && !fake_smb_find("saves/a.srm.rareplaced"), "set aside: found, and replaced");
+
+   /* What arrived is not what was sent */
+   fresh_share("");
+   fake_smb_put("saves/a.srm", "two");
+   memset(&v, 0, sizeof(v));
+   fake_smb.close_drops = true;
+   upload("saves/a.srm", "new", true, &d);
+   CHECK(!d.success && !v.refused && fake_smb_is("saves/a.srm", "two")
+         && !fake_smb_find("saves/a.srm.rauploading"), "a short one is not put in place");
+   fake_smb.close_drops = false;
+   upload_version = NULL;
+}
+
 /* An upload is hashed as it goes */
 static void test_upload_hashed(void)
 {
@@ -621,6 +743,7 @@ int main(void)
    test_list();
    test_download_hashed();
    test_upload_hashed();
+   test_versions();
 
    fake_smb_reset();
    remove(tmp);

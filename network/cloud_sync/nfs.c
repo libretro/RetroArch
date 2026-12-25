@@ -297,6 +297,47 @@ static void nfs_version_hashed(cloud_sync_version_t *v, MD5_CTX *md5)
    cloud_sync_md5_hex(v->md5, digest);
 }
 
+/* Whether the file at @path, @st, is the one of @v: 1 or 0, or -1 when that
+ * cannot be told. */
+static int nfs_is_version(struct rnfs_ctx *ctx, uint8_t *buf, size_t len,
+      const char *path, const struct rnfs_stat *st,
+      const cloud_sync_version_t *v)
+{
+   MD5_CTX           md5;
+   unsigned char     digest[16];
+   char              hex[33];
+   int64_t           count;
+   struct rnfs_file *remote;
+
+   if (cloud_sync_stat_same(v, st->size, st->mtime, st->mtime_nsec))
+      return 1;
+   if (!(remote = rnfs_open(ctx, path, RNFS_O_RDONLY)))
+   {
+      RARCH_ERR(NFSPFX "Open '%s' failed: %s\n", path, rnfs_get_error(ctx));
+      return -1;
+   }
+   MD5_Init(&md5);
+   while ((count = rnfs_read(ctx, remote, buf, len)) > 0)
+      MD5_Update(&md5, buf, (unsigned long)count);
+   if (count < 0)
+      RARCH_ERR(NFSPFX "Read '%s' failed: %s\n", path, rnfs_get_error(ctx));
+   rnfs_close(ctx, remote);
+   if (count < 0)
+      return -1;
+   MD5_Final(digest, &md5);
+   cloud_sync_md5_hex(hex, digest);
+   return !strncmp(v->etag, hex, 32);
+}
+
+/* The file there is another than the one meant, or there is one, or none */
+static void nfs_refuse(cloud_sync_version_t *v, const char *path)
+{
+   RARCH_LOG(NFSPFX "'%s' is not the one the manifest has\n", path);
+   v->known   = false;
+   v->etag[0] = '\0';
+   v->refused = true;
+}
+
 /* The local file is replaced only by a complete download: it is
  * written beside it and renamed over it, so a failure at any point
  * leaves the local file as it was. Success with no file means the
@@ -311,6 +352,7 @@ static bool nfs_read(const char *path, const char *file,
    int64_t             count  = 0;
    bool                ok     = true;
    MD5_CTX             md5;
+   struct rnfs_stat    st;
 
    if (     !nfs_sync_join(s->remote, sizeof(s->remote), s->base, path)
          || !nfs_sync_suffix(s->local_tmp, sizeof(s->local_tmp), file,
@@ -320,10 +362,15 @@ static bool nfs_read(const char *path, const char *file,
       cb(user_data, path, false, NULL);
       return true;
    }
-   if (!(remote = rnfs_open(ctx, s->remote, RNFS_O_RDONLY)))
+   /* Before it is opened: one put in its place since is then another than
+    * the version says, and not one that passes for it */
+   if (     (version && rnfs_stat(ctx, s->remote, &st) != 0)
+         || !(remote = rnfs_open(ctx, s->remote, RNFS_O_RDONLY)))
    {
       if (rnfs_get_status(ctx) == RNFS_STATUS_NOENT)
       {
+         if (version)
+            version->known = true;
          cb(user_data, path, true, NULL);
          return true;
       }
@@ -373,8 +420,11 @@ static bool nfs_read(const char *path, const char *file,
    }
    local = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_NONE);
-   if (local)
+   if (local && version)
+   {
       nfs_version_hashed(version, &md5);
+      cloud_sync_stat_version(version, st.size, st.mtime, st.mtime_nsec);
+   }
    cb(user_data, path, local != NULL, local);
    return true;
 }
@@ -425,8 +475,12 @@ static bool nfs_update(const char *path, RFILE *rfile,
    nfs_sync_scratch_t *s        = nfs_st.s;
    struct rnfs_ctx    *ctx      = nfs_st.ctx;
    bool                backed_up = false;
+   bool                known     = version && version->known;
+   bool                keep_old  = !nfs_set.destructive
+         && !string_is_equal(path, CLOUD_SYNC_SERVER_MANIFEST);
    MD5_CTX             md5;
    struct rnfs_stat    st;
+   struct rnfs_stat    sent;
 
    if (     !nfs_sync_join(s->remote, sizeof(s->remote), s->base, path)
          || !nfs_sync_suffix(s->tmp, sizeof(s->tmp), s->remote,
@@ -451,25 +505,50 @@ static bool nfs_update(const char *path, RFILE *rfile,
       goto fail;
    }
 
-   if (     !nfs_set.destructive
-         && !string_is_equal(path, CLOUD_SYNC_SERVER_MANIFEST))
+   /* As it will be once renamed. Another device can be at the same
+    * temporary file. */
+   if (     rnfs_stat(ctx, s->tmp, &sent) != 0
+         || sent.size != (uint64_t)filestream_tell(rfile))
+   {
+      RARCH_ERR(NFSPFX "'%s' is not as it was written\n", s->tmp);
+      goto fail;
+   }
+
+   if (keep_old || known)
    {
       if (rnfs_stat(ctx, s->remote, &st) == 0)
       {
-         if (     !nfs_sync_backup_name(ctx, s->backup, sizeof(s->backup),
-                     s->remote)
-               || rnfs_rename(ctx, s->remote, s->backup) != 0)
+         if (known)
          {
-            RARCH_ERR(NFSPFX "Could not keep the old '%s': %s\n",
-                  s->remote, rnfs_get_error(ctx));
-            goto fail;
+            int is = *version->etag ? nfs_is_version(ctx, s->io,
+                  sizeof(s->io), s->remote, &st, version) : 0;
+            if (!is)
+               nfs_refuse(version, s->remote);
+            if (is != 1)
+               goto fail;
          }
-         backed_up = true;
+         if (keep_old)
+         {
+            if (     !nfs_sync_backup_name(ctx, s->backup, sizeof(s->backup),
+                        s->remote)
+                  || rnfs_rename(ctx, s->remote, s->backup) != 0)
+            {
+               RARCH_ERR(NFSPFX "Could not keep the old '%s': %s\n",
+                     s->remote, rnfs_get_error(ctx));
+               goto fail;
+            }
+            backed_up = true;
+         }
       }
       else if (rnfs_get_status(ctx) != RNFS_STATUS_NOENT)
       {
          RARCH_ERR(NFSPFX "Stat '%s' failed: %s\n",
                s->remote, rnfs_get_error(ctx));
+         goto fail;
+      }
+      else if (known && *version->etag)
+      {
+         nfs_refuse(version, s->remote);
          goto fail;
       }
    }
@@ -483,6 +562,8 @@ static bool nfs_update(const char *path, RFILE *rfile,
       goto fail;
    }
    nfs_version_hashed(version, &md5);
+   if (version)
+      cloud_sync_stat_version(version, sent.size, sent.mtime, sent.mtime_nsec);
    cb(user_data, path, true, rfile);
    return true;
 
@@ -500,8 +581,9 @@ static bool nfs_free(const char *path,
 {
    nfs_sync_scratch_t *s        = nfs_st.s;
    struct rnfs_ctx    *ctx      = nfs_st.ctx;
+   bool                check    = version && version->known && *version->etag;
    struct rnfs_stat    st;
-   int                 rc;
+   int                 rc       = 0;
 
    if (!nfs_sync_join(s->remote, sizeof(s->remote), s->base, path))
    {
@@ -509,11 +591,28 @@ static bool nfs_free(const char *path,
       cb(user_data, path, false, NULL);
       return true;
    }
-   if (nfs_set.destructive)
-      rc = rnfs_unlink(ctx, s->remote);
-   else if ((rc = rnfs_stat(ctx, s->remote, &st)) == 0)
-      rc = nfs_sync_backup_name(ctx, s->backup, sizeof(s->backup), s->remote)
-         ? rnfs_rename(ctx, s->remote, s->backup) : -1;
+   if (check || !nfs_set.destructive)
+      rc = rnfs_stat(ctx, s->remote, &st);
+   if (rc == 0 && check)
+   {
+      int is = nfs_is_version(ctx, s->io, sizeof(s->io), s->remote,
+            &st, version);
+      if (is != 1)
+      {
+         if (!is)
+            nfs_refuse(version, s->remote);
+         cb(user_data, path, false, NULL);
+         return true;
+      }
+   }
+   if (rc == 0)
+   {
+      if (nfs_set.destructive)
+         rc = rnfs_unlink(ctx, s->remote);
+      else
+         rc = nfs_sync_backup_name(ctx, s->backup, sizeof(s->backup), s->remote)
+            ? rnfs_rename(ctx, s->remote, s->backup) : -1;
+   }
    if (rc != 0 && rnfs_get_status(ctx) == RNFS_STATUS_NOENT)
       rc = 0;
    if (rc != 0)
@@ -635,7 +734,8 @@ cloud_sync_driver_t cloud_sync_nfs = {
    nfs_update,
    nfs_free,
    "nfs",
-   CLOUD_SYNC_DRIVER_FLG_BLOCKING | CLOUD_SYNC_DRIVER_FLG_HASHES,
+   CLOUD_SYNC_DRIVER_FLG_BLOCKING | CLOUD_SYNC_DRIVER_FLG_VERSIONS
+      | CLOUD_SYNC_DRIVER_FLG_HASHES,
    nfs_sync_capture,
    nfs_list
 };

@@ -574,6 +574,150 @@ static void test_list(void)
    end();
 }
 
+static bool fake_nfs_is(const char *path, const char *text)
+{
+   fake_node_t *n = fake_nfs_find(path);
+   return n && n->size == strlen(text) && !memcmp(n->data, text, n->size);
+}
+
+/* A save is replaced or removed only as it was read or sent last: by its
+ * size and time where these tell, by its MD5 where they do not. */
+static void test_versions(void)
+{
+   /* What another device did since: nothing; put another of the same size;
+    * removed it; put the same again, or only touched it; and with a server
+    * whose times are whole seconds, nothing, and another within the same */
+   enum { NOTHING, ANOTHER, GONE, SAME_AGAIN, SECONDS, SECONDS_ANOTHER, THEN_COUNT };
+   enum { REPLACE, REMOVE, OP_COUNT };
+   static const bool goes[THEN_COUNT] = { true, false, false, true, true, false };
+   static const bool hashed[THEN_COUNT] = { false, true, false, true, true, true };
+   cloud_sync_version_t v, was;
+   done_t               d;
+   unsigned             then, op, keep, sent, reads;
+
+   CHECK((cloud_sync_nfs.flags & CLOUD_SYNC_DRIVER_FLG_VERSIONS) != 0, "it keeps versions");
+   for (then = 0; then < THEN_COUNT; then++)
+   for (op = 0; op < OP_COUNT; op++)
+   for (keep = 0; keep < 2; keep++)
+   for (sent = 0; sent < 2; sent++)
+   {
+      const char *what = op == REPLACE ? "replace" : "remove";
+      bool        ok   = goes[then] || (then == GONE && op == REMOVE);
+      begin("");
+      if (then >= SECONDS)
+      {
+         fake_nfs.clock      = (uint64_t)1700000000u * 1000000000u;
+         fake_nfs.clock_step = 0;
+      }
+      memset(&v, 0, sizeof(v));
+      memset(&d, 0, sizeof(d));
+      upload_version = &v;
+      if (sent)
+         upload("saves/a.srm", "one", true, &d);
+      else
+      {
+         fake_nfs_mkdir_node("cloud_sync/saves");
+         fake_nfs_put("cloud_sync/saves/a.srm", "one");
+         nfs_read("saves/a.srm", local_save, &v, on_done, &d);
+      if (d.file)
+         filestream_close(d.file);
+      }
+      CHECK(d.success && v.known && *v.etag && !v.refused, "it has a version, \"%s\"", v.etag);
+      was = v;
+      switch (then)
+      {
+         case ANOTHER:
+         case SECONDS_ANOTHER: fake_nfs_put("cloud_sync/saves/a.srm", "two"); break;
+         case SAME_AGAIN:      fake_nfs_put("cloud_sync/saves/a.srm", "one"); break;
+         case GONE:
+         {
+            fake_node_t *n = fake_nfs_find("cloud_sync/saves/a.srm");
+            free(n->data);
+            n->data = NULL;
+            n->used = 0;
+            break;
+         }
+      }
+      reads = fake_nfs.calls[FAKE_OP_READ];
+      memset(&d, 0, sizeof(d));
+      if (op == REPLACE)
+         upload("saves/a.srm", "new", !keep, &d);
+      else
+      {
+         config_get_ptr()->bools.cloud_sync_destructive = !keep;
+         nfs_sync_capture();
+         nfs_free("saves/a.srm", &v, on_done, &d);
+      }
+      CHECK(d.calls == 1 && d.success == ok && v.refused == !ok,
+            "%s, case %u, keep %u, sent %u: success %d, refused %d", what, then, keep, sent, d.success, v.refused);
+      CHECK((fake_nfs.calls[FAKE_OP_READ] != reads) == hashed[then], "%s, case %u: its MD5 is taken only when it must be", what, then);
+      if (!ok)
+         CHECK(!v.known && !*v.etag && (then == GONE ? !fake_nfs_find("cloud_sync/saves/a.srm")
+                  : fake_nfs_is("cloud_sync/saves/a.srm", "two")), "%s, case %u: the other is left as it is", what, then);
+      else if (op == REPLACE)
+         CHECK(fake_nfs_is("cloud_sync/saves/a.srm", "new") && v.known && *v.etag && strcmp(v.etag, was.etag),
+               "%s, case %u: replaced, with a version of its own", what, then);
+      else
+         CHECK(!fake_nfs_find("cloud_sync/saves/a.srm"), "%s, case %u, keep %u, sent %u: removed", what, then, keep, sent);
+      CHECK(!fake_nfs_find("cloud_sync/saves/a.srm.rauploading"), "%s, case %u: nothing left of the upload", what, then);
+      end();
+   }
+
+   /* A file that is not to be there yet */
+   for (then = 0; then < 2; then++)
+   {
+      begin("");
+      memset(&v, 0, sizeof(v));
+      memset(&d, 0, sizeof(d));
+      nfs_read("saves/a.srm", local_save, &v, on_done, &d);
+      if (d.file)
+         filestream_close(d.file);
+      CHECK(d.success && v.known && !*v.etag, "that there is none is known");
+      if (then)
+         fake_nfs_put("cloud_sync/saves/a.srm", "two");
+      upload("saves/a.srm", "new", true, &d);
+      CHECK(d.success == !then && v.refused == (then != 0)
+            && fake_nfs_is("cloud_sync/saves/a.srm", then ? "two" : "new"), "none, case %u", then);
+      end();
+   }
+
+   /* One whose version is not known is replaced as it is */
+   begin("");
+   fake_nfs_put("cloud_sync/saves/a.srm", "two");
+   memset(&v, 0, sizeof(v));
+   upload("saves/a.srm", "new", true, &d);
+   CHECK(d.success && !v.refused && fake_nfs_is("cloud_sync/saves/a.srm", "new"), "not known: replaced");
+   end();
+
+   /* A copy is kept as set, whatever the version */
+   for (keep = 0; keep < 2; keep++)
+   {
+      int i, kept = 0;
+      begin("");
+      memset(&v, 0, sizeof(v));
+      upload("saves/a.srm", "one", true, &d);
+      upload("saves/a.srm", "new", !keep, &d);
+      for (i = 0; i < FAKE_NFS_MAX_NODES; i++)
+         kept += fake_nfs.nodes[i].used
+            && !strncmp(fake_nfs.nodes[i].path, "cloud_sync/saves/a.srm-", 23);
+      CHECK(d.success && kept == (int)keep, "keep %u: %d kept", keep, kept);
+      end();
+   }
+
+   /* What arrived is not what was sent */
+   begin("");
+   fake_nfs_mkdir_node("cloud_sync/saves");
+   fake_nfs_put("cloud_sync/saves/a.srm", "two");
+   memset(&v, 0, sizeof(v));
+   fake_nfs.close_drops = 1;
+   upload("saves/a.srm", "new", true, &d);
+   CHECK(!d.success && !v.refused && fake_nfs_is("cloud_sync/saves/a.srm", "two")
+         && !fake_nfs_find("cloud_sync/saves/a.srm.rauploading"), "a short one is not put in place");
+   fake_nfs.close_drops = 0;
+   upload_version = NULL;
+   end();
+}
+
 /* An upload is hashed as it goes */
 static void test_upload_hashed(void)
 {
@@ -652,6 +796,7 @@ int main(void)
    test_list();
    test_download_hashed();
    test_upload_hashed();
+   test_versions();
 
    remove(upload_src);
    remove(local_save);

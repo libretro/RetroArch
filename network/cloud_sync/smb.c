@@ -312,6 +312,56 @@ static void smb_version_hashed(cloud_sync_version_t *v, MD5_CTX *md5)
    cloud_sync_md5_hex(v->md5, digest);
 }
 
+/* Whether the file at @smb_path, @st, is the one of @v: 1 or 0, or -1 when
+ * that cannot be told. */
+static int smb_is_version(const char *smb_path,
+      const struct smb2_stat_64 *st, const cloud_sync_version_t *v)
+{
+   MD5_CTX        md5;
+   unsigned char  digest[16];
+   char           hex[33];
+   struct smb2fh *fh;
+   uint32_t       chunk = smb2_get_max_read_size(smb_st.ctx);
+   uint8_t       *buf   = NULL;
+   int            n     = -1;
+
+   if (cloud_sync_stat_same(v, st->smb2_size, st->smb2_mtime,
+            (uint32_t)st->smb2_mtime_nsec))
+      return 1;
+   if (!(fh = smb2_open(smb_st.ctx, smb_path, O_RDONLY)))
+   {
+      RARCH_ERR(SMBPFX "Failed to open '%s': %s\n",
+            smb_path, smb2_get_error(smb_st.ctx));
+      return -1;
+   }
+   if ((uint64_t)chunk > st->smb2_size)
+      chunk = (uint32_t)st->smb2_size + 1;
+   MD5_Init(&md5);
+   if ((buf = (uint8_t*)malloc(chunk)))
+      while ((n = smb2_read(smb_st.ctx, fh, buf, chunk)) > 0)
+         MD5_Update(&md5, buf, (unsigned long)n);
+   free(buf);
+   smb2_close(smb_st.ctx, fh);
+   if (n < 0)
+   {
+      RARCH_ERR(SMBPFX "Read error on '%s': %s\n",
+            smb_path, smb2_get_error(smb_st.ctx));
+      return -1;
+   }
+   MD5_Final(digest, &md5);
+   cloud_sync_md5_hex(hex, digest);
+   return !strncmp(v->etag, hex, 32);
+}
+
+/* The file there is another than the one meant, or there is one, or none */
+static void smb_refuse(cloud_sync_version_t *v, const char *smb_path)
+{
+   RARCH_LOG(SMBPFX "'%s' is not the one the manifest has\n", smb_path);
+   v->known   = false;
+   v->etag[0] = '\0';
+   v->refused = true;
+}
+
 static bool smb_read(const char *path, const char *file,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
@@ -340,6 +390,8 @@ static bool smb_read(const char *path, const char *file,
       {
          /* File doesn't exist on server — that's a valid "success" */
          RARCH_DBG(SMBPFX "File not found: %s\n", smb_path);
+         if (version)
+            version->known = true;
          cb(user_data, path, true, NULL);
          return true;
       }
@@ -427,6 +479,9 @@ static bool smb_read(const char *path, const char *file,
    }
    filestream_seek(rfile, 0, SEEK_SET);
    smb_version_hashed(version, &md5);
+   if (version)
+      cloud_sync_stat_version(version, st.smb2_size, st.smb2_mtime,
+            (uint32_t)st.smb2_mtime_nsec);
 
    RARCH_DBG(SMBPFX "Read %s (%u bytes)\n", smb_path, (unsigned)offset);
    cb(user_data, path, true, rfile);
@@ -555,6 +610,7 @@ static bool smb_update(const char *path, RFILE *rfile,
    char *tmp_path    = smb_paths[1];
    char *backup_path = smb_paths[2];
    struct smb2_stat_64 st;
+   struct smb2_stat_64 sent;
    bool keep_old;
    bool had_old;
    int64_t file_size;
@@ -588,14 +644,43 @@ static bool smb_update(const char *path, RFILE *rfile,
       return true;
    }
 
+   /* As it will be once renamed. Another device can be at the same
+    * temporary file. */
+   if (     smb2_stat(smb_st.ctx, tmp_path, &sent) < 0
+         || sent.smb2_size != (uint64_t)file_size)
+   {
+      RARCH_ERR(SMBPFX "'%s' is not as it was written\n", tmp_path);
+      smb2_unlink(smb_st.ctx, tmp_path);
+      cb(user_data, path, false, rfile);
+      return true;
+   }
+
    {
       int rc  = smb2_stat(smb_st.ctx, smb_path, &st);
+      /* The one meant may be where an upload cut off has set it aside */
+      if (     -rc == ENOENT && version && version->known && *version->etag
+            && smb_settle_replaced(smb_path, true))
+         rc   = smb2_stat(smb_st.ctx, smb_path, &st);
       had_old = rc >= 0;
       /* No answer is not an answer that it is not there */
       if (rc < 0 && -rc != ENOENT)
       {
          RARCH_ERR(SMBPFX "Stat '%s' failed: %s\n",
                smb_path, smb2_get_error(smb_st.ctx));
+         smb2_unlink(smb_st.ctx, tmp_path);
+         cb(user_data, path, false, rfile);
+         return true;
+      }
+   }
+   if (version && version->known)
+   {
+      int is = had_old == (*version->etag != '\0');
+      if (is && had_old)
+         is = smb_is_version(smb_path, &st, version);
+      if (is != 1)
+      {
+         if (!is)
+            smb_refuse(version, smb_path);
          smb2_unlink(smb_st.ctx, tmp_path);
          cb(user_data, path, false, rfile);
          return true;
@@ -647,6 +732,9 @@ static bool smb_update(const char *path, RFILE *rfile,
    RARCH_DBG(SMBPFX "Updated %s (%u bytes)\n",
          smb_path, (unsigned)file_size);
    smb_version_hashed(version, &md5);
+   if (version)
+      cloud_sync_stat_version(version, sent.smb2_size, sent.smb2_mtime,
+            (uint32_t)sent.smb2_mtime_nsec);
    cb(user_data, path, true, rfile);
    return true;
 }
@@ -676,6 +764,15 @@ static bool smb_free(const char *path,
       }
       RARCH_ERR(SMBPFX "Stat '%s' failed: %s\n",
             smb_path, smb2_get_error(smb_st.ctx));
+      cb(user_data, path, false, NULL);
+      return true;
+   }
+
+   if (version && version->known && *version->etag
+         && (rc = smb_is_version(smb_path, &st, version)) != 1)
+   {
+      if (!rc)
+         smb_refuse(version, smb_path);
       cb(user_data, path, false, NULL);
       return true;
    }
@@ -823,7 +920,8 @@ cloud_sync_driver_t cloud_sync_smb = {
    smb_update,
    smb_free,
    "smb",
-   CLOUD_SYNC_DRIVER_FLG_BLOCKING | CLOUD_SYNC_DRIVER_FLG_HASHES,
+   CLOUD_SYNC_DRIVER_FLG_BLOCKING | CLOUD_SYNC_DRIVER_FLG_VERSIONS
+      | CLOUD_SYNC_DRIVER_FLG_HASHES,
    smb_sync_capture,
    smb_list
 };

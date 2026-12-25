@@ -32,6 +32,8 @@ void fake_smb_reset(void)
    memset(&fake_smb, 0, sizeof(fake_smb));
    fake_smb.fail_write_after = -1;
    fake_smb.read_ends_at     = -1;
+   fake_smb.clock      = (uint64_t)1700000000u * 1000000000u;
+   fake_smb.clock_step = 100;
 }
 
 fake_node_t *fake_smb_find(const char *path)
@@ -73,6 +75,7 @@ void fake_smb_put(const char *path, const char *text)
    n->len  = strlen(text);
    n->data = (uint8_t*)malloc(n->len + 1);
    memcpy(n->data, text, n->len + 1);
+   n->mtime = fake_smb.clock += fake_smb.clock_step;
 }
 
 bool fake_smb_is(const char *path, const char *text)
@@ -115,6 +118,8 @@ int smb2_stat(struct smb2_context *smb2, const char *path,
    memset(st, 0, sizeof(*st));
    st->smb2_type = n->dir ? SMB2_TYPE_DIRECTORY : SMB2_TYPE_FILE;
    st->smb2_size = n->len;
+   st->smb2_mtime      = n->mtime / 1000000000u;
+   st->smb2_mtime_nsec = n->mtime % 1000000000u;
    return 0;
 }
 
@@ -147,6 +152,8 @@ struct smb2fh *smb2_open(struct smb2_context *smb2, const char *path, int flags)
       n->data = NULL;
       n->len  = 0;
    }
+   if (!(flags & (O_WRONLY | O_CREAT)))
+      fake_smb.reads++;
    fh       = (struct smb2fh*)calloc(1, sizeof(*fh));
    fh->node = n;
    n->pos   = 0;
@@ -156,6 +163,8 @@ struct smb2fh *smb2_open(struct smb2_context *smb2, const char *path, int flags)
 int smb2_close(struct smb2_context *smb2, struct smb2fh *fh)
 {
    (void)smb2;
+   if (fake_smb.close_drops && fh->node->len)
+      fh->node->len--;
    free(fh);
    return fake_smb.fail_close ? -EIO : 0;
 }
@@ -208,6 +217,7 @@ int smb2_write(struct smb2_context *smb2, struct smb2fh *fh,
    }
    memcpy(n->data + n->pos, buf, count);
    n->pos           += count;
+   n->mtime          = fake_smb.clock += fake_smb.clock_step;
    fake_smb.written += count;
    return (int)count;
 }

@@ -31,6 +31,8 @@ void fake_nfs_reset(void)
       free(fake_nfs.nodes[i].data);
    memset(&fake_nfs, 0, sizeof(fake_nfs));
    fake_nfs.fail_op = -1;
+   fake_nfs.clock      = (uint64_t)1700000000u * 1000000000u;
+   fake_nfs.clock_step = 1;
 }
 
 void fake_nfs_fail(int op, unsigned nth, uint32_t status)
@@ -123,6 +125,7 @@ fake_node_t *fake_nfs_put(const char *path, const char *text)
    n->size = strlen(text);
    n->data = (uint8_t*)malloc(n->size + 1);
    memcpy(n->data, text, n->size + 1);
+   n->mtime = fake_nfs.clock += fake_nfs.clock_step;
    return n;
 }
 
@@ -240,6 +243,7 @@ int64_t rnfs_write(struct rnfs_ctx *c, struct rnfs_file *f, const void *buf, siz
    }
    memcpy(n->data + f->pos, buf, len);
    f->pos += len;
+   n->mtime = fake_nfs.clock += fake_nfs.clock_step;
    fake_answer(c, 0);
    return (int64_t)len;
 }
@@ -247,6 +251,8 @@ int64_t rnfs_write(struct rnfs_ctx *c, struct rnfs_file *f, const void *buf, siz
 int rnfs_close(struct rnfs_ctx *c, struct rnfs_file *f)
 {
    int failed = fake_fails(c, FAKE_OP_CLOSE, f->node->path);
+   if (fake_nfs.close_drops && f->node->size)
+      f->node->size--;
    free(f);
    return failed ? -1 : fake_answer(c, 0);
 }
@@ -258,13 +264,14 @@ int rnfs_stat(struct rnfs_ctx *c, const char *path, struct rnfs_stat *st)
       return -1;
    if (!*fake_norm(path))
    {
-      st->size = 0; st->mtime = 0; st->is_dir = 1;
+      st->size = 0; st->mtime = 0; st->mtime_nsec = 0; st->is_dir = 1;
       return fake_answer(c, 0);
    }
    if (!(n = fake_nfs_find(path)))
       return fake_answer(c, RNFS_STATUS_NOENT);
    st->size   = n->size;
-   st->mtime  = 0;
+   st->mtime  = n->mtime / 1000000000u;
+   st->mtime_nsec = (uint32_t)(n->mtime % 1000000000u);
    st->is_dir = n->dir;
    return fake_answer(c, 0);
 }

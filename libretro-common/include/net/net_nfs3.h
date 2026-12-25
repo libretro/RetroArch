@@ -52,6 +52,7 @@ struct rnfs_stat
 {
    uint64_t size;
    uint64_t mtime;
+   uint32_t mtime_nsec;
    int      is_dir;
 };
 

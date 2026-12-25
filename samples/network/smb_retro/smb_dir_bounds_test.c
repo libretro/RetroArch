@@ -35,6 +35,8 @@ static void page_entry(struct page *p, uint32_t next, uint32_t name_len,
    uint8_t *e = p->mem + p->fill;
    size_t   n = strlen(name), i;
    smb_put32(e, next);
+   /* written 1234567 * 100 ns past second 77 of 1970 */
+   smb_put64(e + 24, ((uint64_t)11644473600u + 77) * 10000000u + 1234567);
    smb_put64(e + 40, size);
    smb_put32(e + 56, is_dir ? SMB2_FILE_ATTRIBUTE_DIRECTORY : 0);
    smb_put32(e + 60, name_len != 0xFFFFFFFFu ? name_len : (uint32_t)(n * 2));
@@ -109,6 +111,7 @@ static void test_good_page(void)
    e = walk(&d, &p);
    CHECK(e && !strcmp(e->name, "a.bin") && !e->st.is_dir && e->st.size == 1234,
          "first entry after . is the file");
+   CHECK(e && e->st.mtime == 77 && e->st.mtime_nsec == 123456700, "and when it was written");
    e = rsmb_readdir(NULL, &d);
    CHECK(e && !strcmp(e->name, "dir") && e->st.is_dir, "last entry ends the page");
    CHECK(rsmb_readdir(NULL, &d) == NULL, "listing ends after the last entry");

@@ -523,7 +523,8 @@ static void xdr_get_fattr(struct xdr *x, struct rnfs_stat *st)
    xdr_get_u32(x); xdr_get_u32(x);            /* rdev */
    xdr_get_u64(x); xdr_get_u64(x);            /* fsid fileid */
    xdr_get_u32(x); xdr_get_u32(x);            /* atime */
-   st->mtime = xdr_get_u32(x); xdr_get_u32(x);
+   st->mtime      = xdr_get_u32(x);
+   st->mtime_nsec = xdr_get_u32(x);
    xdr_get_u32(x); xdr_get_u32(x);            /* ctime */
    st->is_dir = (type == NF3DIR);
 }
@@ -1024,8 +1025,8 @@ static int nfs4_get_fattr(struct xdr *r, struct rnfs_stat *st)
       st->size = xdr_get_u64(&a);
    if (w1 & FATTR4_W1_TIME_MODIFY)
    {
-      st->mtime = xdr_get_u64(&a);
-      xdr_get_u32(&a);
+      st->mtime      = xdr_get_u64(&a);
+      st->mtime_nsec = xdr_get_u32(&a);
    }
    return a.fail ? -1 : 0;
 }

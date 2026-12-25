@@ -16,7 +16,10 @@
 #define __CLOUD_SYNC_DRIVER__H
 
 #include <boolean.h>
+#include <inttypes.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <retro_inline.h>
@@ -136,6 +139,31 @@ static INLINE void cloud_sync_md5_hex(char *s, const unsigned char *digest)
       s[i * 2 + 1] = hex[digest[i] & 15];
    }
    s[32] = '\0';
+}
+
+/* A version for a share, which names none of its own: the file's MD5,
+ * then its size and when it was written, as the share has them. */
+
+/* That of the file of @v->md5, into @v->etag. */
+static INLINE void cloud_sync_stat_version(cloud_sync_version_t *v,
+      uint64_t size, uint64_t mtime, uint32_t nsec)
+{
+   v->known = true;
+   snprintf(v->etag, sizeof(v->etag), "%s:%" PRIu64 ":%" PRIu64 ".%09u",
+         v->md5, size, mtime, (unsigned)nsec);
+}
+
+/* Whether a file is still that version by size and time alone. Not that
+ * it is another when not: a time can change by itself, and one in whole
+ * seconds does not tell two writes apart. Then its MD5, the first 32 of
+ * @v->etag, does. */
+static INLINE bool cloud_sync_stat_same(const cloud_sync_version_t *v,
+      uint64_t size, uint64_t mtime, uint32_t nsec)
+{
+   char s[64];
+   snprintf(s, sizeof(s), ":%" PRIu64 ":%" PRIu64 ".%09u",
+         size, mtime, (unsigned)nsec);
+   return nsec && strlen(v->etag) > 32 && !strcmp(v->etag + 32, s);
 }
 
 typedef struct
