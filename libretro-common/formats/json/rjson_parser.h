@@ -116,6 +116,18 @@ static bool _rjson_grow_string(rjson_t *json)
 
 static INLINE bool _rjson_pushchar(rjson_t *json, _rjson_char_t c)
 {
+#ifndef RJSON_BORROWED
+   if (json->string_pass_through)
+   {
+      if (json->string_len >= _RJSON_MAX_SIZE - 1)
+      {
+         _rjson_error(json, "string token too large");
+         return false;
+      }
+      json->string_pass_through[json->string_len++] = (char)c;
+      return true;
+   }
+#endif
    json->string[json->string_len++] = (char)c;
    return (json->string_len != json->string_cap || _rjson_grow_string(json));
 }
@@ -126,12 +138,25 @@ static INLINE bool _rjson_pushchars(rjson_t *json,
    unsigned char* string;
    size_t _len    = json->string_len;
    size_t new_len = _len + (to - from);
+#ifndef RJSON_BORROWED
+   if (json->string_pass_through)
+   {
+      if (new_len >= _RJSON_MAX_SIZE)
+      {
+         _rjson_error(json, "string token too large");
+         return false;
+      }
+      /* After an escape the next run can overlap its destination. */
+      memmove(json->string_pass_through + _len, from, to - from);
+      json->string_len = new_len;
+      return true;
+   }
+#endif
    while (new_len >= json->string_cap)
       if (!_rjson_grow_string(json))
          return false;
    string = (unsigned char *)json->string;
-   while (_len != new_len)
-      string[_len++] = *(from++);
+   memmove(string + _len, from, to - from);
    json->string_len = new_len;
    return true;
 }
@@ -399,12 +424,15 @@ static enum rjson_type _rjson_read_string(rjson_t *json)
                unsigned at = (sizeof(size_t) == 8
                      ? (unsigned)compat_ctz_u64((uint64_t)stops)
                      : (unsigned)compat_ctz((unsigned)stops)) >> 3;
-               if (at && (w & _rJSON_WORD_HIGHS
-                        & (((size_t)1 << (at << 3)) - 1)))
+               /* Only high bits before the first stop belong to this run. */
+               if (w & _rJSON_WORD_HIGHS & ((stops & -stops) - 1))
                   utf8mask = 0x80;
                p += at;
-#endif
+               c = *p;
+               goto string_stop;
+#else
                break;
+#endif
             }
             if (w & _rJSON_WORD_HIGHS)
                utf8mask = 0x80;
@@ -419,6 +447,9 @@ static enum rjson_type _rjson_read_string(rjson_t *json)
          }
          if (p == end)
             continue;
+#ifdef LSB_FIRST
+string_stop:
+#endif
          if (c == '"')
          {
             json->input_p = p + 1;
@@ -432,7 +463,7 @@ static enum rjson_type _rjson_read_string(rjson_t *json)
                return RJSON_STRING;
             }
 #endif
-            if (json->string_len == 0 && p + 1 != end)
+            if (json->string_len == 0 && (p + 1 != end || !json->io))
             {
                /* raw string fully inside input buffer, pass through */
                json->string_len          = p - raw;
@@ -460,10 +491,19 @@ static enum rjson_type _rjson_read_string(rjson_t *json)
                utf8mask = 0;
             }
             else
+#else
+            /* The plain prefix is already in place. Escapes consume
+             * more bytes than they emit, so later runs fit behind the
+             * read cursor and never overwrite the next token. */
+            if (!json->io && !json->string_pass_through)
+            {
+               json->string_pass_through = (char*)raw;
+               json->string_len = p - raw;
+            }
+            else
 #endif
             if (raw != p)
             {
-               /* Can't pass through string with escapes, use string buffer */
                if (!_rjson_pushchars(json, raw, p))
                   return RJSON_ERROR;
             }
@@ -522,6 +562,9 @@ escape_pushchar:
 #ifdef RJSON_BORROWED
          if (span_only)
             return _rjson_error(json, "unterminated string literal");
+#else
+         if (!json->io)
+            return _rjson_error(json, "unterminated string literal");
 #endif
          if (raw != p)
          {
@@ -542,9 +585,30 @@ static enum rjson_type _rjson_read_number(rjson_t *json)
    const unsigned char *p     = json->input_p - 1;
    const unsigned char *end   = json->input_end;
    const unsigned char *start = p;
+   const unsigned char *q = p + (*p == '-');
 
    json->string_len = 0;
    json->string_pass_through = NULL;
+
+   /* A complete integer needs only one pass. Leave leading zeros,
+    * fractions, exponents and split tokens to the general
+    * scanner, which also diagnoses misplaced signs. */
+   if (q != end && *q >= '1' && *q <= '9')
+   {
+      q++;
+      while (q != end && *q >= '0' && *q <= '9')
+         q++;
+      if (q != end && (*q == ',' || *q == ']' || *q == '}'))
+      {
+         json->input_p = q;
+#ifndef RJSON_BORROWED
+         if (!_rjson_pushchars(json, p, q))
+            return RJSON_ERROR;
+#endif
+         return RJSON_NUMBER;
+      }
+      p = q;
+   }
    for (;;)
    {
       if (_rJSON_LIKELY(p != end))
@@ -830,10 +894,7 @@ enum rjson_type rjson_next(rjson_t *json)
                if (passed_token)
                   goto read_value;
                if (_rJSON_LIKELY(tok == _rJSON_TOK_COLON))
-               {
-                  passed_token = true;
-                  continue;
-               }
+                  goto separator;
                json->input_p = p;
                return _rjson_error_token(json,
                      "expected ':' not %s after member name", (enum _rjson_token)tok);
@@ -861,10 +922,7 @@ enum rjson_type rjson_next(rjson_t *json)
             }
             /* Expecting comma followed by member name. */
             if (_rJSON_LIKELY(tok == _rJSON_TOK_COMMA))
-            {
-               passed_token = true;
-               continue;
-            }
+               goto separator;
             json->input_p = p;
             return _rjson_error_token(json,
                   "expected ',' or '}' not %s after member value", (enum _rjson_token)tok);
@@ -882,10 +940,7 @@ enum rjson_type rjson_next(rjson_t *json)
             if (stack->count == 0)
                goto read_value;
             if (_rJSON_LIKELY(tok == _rJSON_TOK_COMMA))
-            {
-               passed_token = true;
-               continue;
-            }
+               goto separator;
             json->input_p = p;
             return _rjson_error_token(json,
                   "expected ',' or ']' not %s in array", (enum _rjson_token)tok);
@@ -905,6 +960,28 @@ enum rjson_type rjson_next(rjson_t *json)
             json->input_p--;
             return RJSON_DONE;
          }
+
+         /* Separators in compact JSON often lead straight to a string.
+          * This is legal after both a colon and a comma, including
+          * where an object specifically requires a name. */
+         separator:
+         if (p != end)
+         {
+            if (*p == '"')
+            {
+               p++;
+               tok = _rJSON_TOK_STRING;
+               goto read_value;
+            }
+            if (stack->type == RJSON_ARRAY
+                  && (tok = token_lut[*p]) > _rJSON_TOK_OPTIONAL_SKIP)
+            {
+               p++;
+               goto read_value;
+            }
+         }
+         passed_token = true;
+         continue;
 
          /* read value for current token */
          read_value:

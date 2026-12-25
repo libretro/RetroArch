@@ -74,6 +74,29 @@ static int test_input_storage(void)
    return ok && lent_size == sizeof(rjson_t);
 }
 
+static int test_lent_escapes(void)
+{
+   char input[8192];
+   rjson_t *json;
+   char *value;
+   size_t before, len;
+   int ok;
+   memset(input, 'x', sizeof(input));
+   input[0] = input[sizeof(input) - 1] = '"';
+   input[1024] = '\\';
+   input[1025] = 'n';
+   json = rjson_open_lent(input, sizeof(input));
+   if (!json)
+      return 0;
+   before = allocations;
+   ok = rjson_next(json) == RJSON_STRING;
+   value = ok ? rjson_get_lent_string(json, &len) : NULL;
+   ok = value == input + 1 && len == sizeof(input) - 3
+         && rjson_next(json) == RJSON_DONE && before == allocations;
+   rjson_free(json);
+   return ok && value[1023] == '\n' && value[len - 1] == 'x' && !value[len];
+}
+
 static int test_formatted_growth(void)
 {
    char input[4097];
@@ -137,7 +160,7 @@ int main(void)
       return 1;
    }
 
-   if (!test_input_storage() || !test_formatted_growth())
+   if (!test_input_storage() || !test_lent_escapes() || !test_formatted_growth())
       return 1;
    puts("rjson_oom_test: ok");
    return 0;

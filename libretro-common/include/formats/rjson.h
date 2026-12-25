@@ -101,8 +101,8 @@ rjson_t *rjson_open_buffer(const void *buffer, size_t len);
 rjson_t *rjson_open_string(const char *string, size_t len);
 
 /* Parses @buffer in place, copying none of it. It stays lent to the
- * parser until rjson_free, which writes into it (string terminators),
- * so it is the caller's to discard afterwards, not to parse again. */
+ * parser until rjson_free. String escapes are decoded in place and
+ * terminators overwrite delimiters, so discard the input afterwards. */
 rjson_t *rjson_open_lent(void *buffer, size_t len);
 rjson_t *rjson_open_user(rjson_io_t io, void *user_data, int io_block_size);
 

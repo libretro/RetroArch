@@ -275,20 +275,14 @@ const char *rjson_get_string(rjson_t *json, size_t *len)
 
 char *rjson_get_lent_string(rjson_t *json, size_t *length)
 {
+   char *str = json->string_pass_through;
    size_t len = json->string_len;
-   char *dst;
-   /* Decoding JSON escapes never expands the original string. Place
-    * temporary parser text immediately before its closing quote. */
-   if (json->io || !json->user_data
-         || len >= (size_t)(json->input_p - (const unsigned char*)json->user_data))
+   if (json->io || !str)
       return NULL;
-   dst = (char*)json->input_p - 1 - len;
-   if (!json->string_pass_through)
-      memcpy(dst, json->string, len);
-   dst[len] = '\0';
+   str[len] = '\0';
    if (length)
       *length = len;
-   return dst;
+   return str;
 }
 
 double rjson_get_double(rjson_t *json)
@@ -646,7 +640,7 @@ bool rjson_decode_string(const char *data, size_t length,
    if (ok)
    {
       if (json.string_pass_through)
-         memcpy(output, json.string_pass_through, json.string_len);
+         memmove(output, json.string_pass_through, json.string_len);
       output[json.string_len] = '\0';
       if (written)
          *written = json.string_len;
