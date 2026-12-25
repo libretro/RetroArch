@@ -39,6 +39,11 @@ ifneq ($(SANITIZER),)
    LDFLAGS := -fsanitize=$(SANITIZER) $(LDFLAGS)
 endif
 
+# file_path.c asks the bundle where it is
+ifeq ($(shell uname -s),Darwin)
+   LDFLAGS += -framework CoreFoundation
+endif
+
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
 all: $(TARGET)
@@ -60,7 +65,7 @@ check: $(TARGET)
 	find "$(SHADERS)" -name '*.slang' | LC_ALL=C sort | ./$(TARGET) $(PASSES)
 
 check-native: check
-	$(CC) -O2 -fobjc-arc -Wall -Wextra -o $(SAMPLE_OBJDIR)/draw draw.m -framework Foundation -framework Metal
+	$(CC) -O2 -fobjc-arc -Wall -Wextra -o $(SAMPLE_OBJDIR)/draw draw.m -framework Foundation -framework Metal -framework CoreGraphics
 	$(SAMPLE_OBJDIR)/draw $(PASSES)
 
 clean:
