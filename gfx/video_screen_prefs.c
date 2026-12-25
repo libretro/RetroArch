@@ -685,3 +685,10 @@ void video_layout_set_free(video_layout_set_t *set, int slot)
       set->dirty = true;
    memset(&set->display[slot], 0, sizeof(set->display[slot]));
 }
+
+void video_screen_prefs_layouts_moved(video_screen_prefs_t *prefs)
+{
+   /* Counted here: a core's load and unload zero @prefs */
+   static unsigned gen;
+   prefs->layouts_gen = ++gen;
+}

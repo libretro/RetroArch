@@ -154,6 +154,8 @@ typedef struct video_screen_prefs
    video_screen_values_t values[RETRO_VIDEO_VIEWS_MAX];
    unsigned set[RETRO_VIDEO_VIEWS_MAX];  /* VIDEO_SCREEN_PREF_BIT()s */
    video_layout_set_t layouts;           /* with a dirty of its own */
+   unsigned layouts_gen;                 /* new value on each change to layouts,
+                                          * or to which set is in use */
    char library_name[NAME_MAX_LENGTH];   /* the core loaded, whose file it is */
    bool core_loaded;  /* a core, not the dummy, is loaded: the store is its */
    bool in_use;       /* it uses views: it sent a map since loading, or had a file */
@@ -230,6 +232,10 @@ void video_layout_set_put(video_layout_set_t *set, int slot, unsigned bits,
 
 /* Frees @slot; dirty when it was used */
 void video_layout_set_free(video_layout_set_t *set, int slot);
+
+/* Main thread, after each change to @prefs' layouts, or to which of them
+ * are in use: gives layouts_gen a value it never had */
+void video_screen_prefs_layouts_moved(video_screen_prefs_t *prefs);
 
 RETRO_END_DECLS
 

@@ -10200,6 +10200,7 @@ bool config_load_video_screen_prefs(const char *library_name,
    }
    free(path);
    config_load_video_layouts(conf, &prefs->layouts);
+   video_screen_prefs_layouts_moved(prefs);
    /* Each entry checked as the global load checks its key, if it has one */
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {

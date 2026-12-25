@@ -12501,7 +12501,7 @@ static VIDEO_NOINLINE unsigned menu_displaylist_screen_layout_rows(
          MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT, PARSE_ONLY_UINT, false);
    count += menu_displaylist_add_setting(list, settings,
          MENU_ENUM_LABEL_VIDEO_SCREEN_SWAP, PARSE_ONLY_BOOL, false);
-   video_driver_screen_layout_get(&values);
+   video_driver_screen_layout_get(NULL, &values);
    if (!include_everything)
       menu_state_get_ptr()->screen_layout_listed = values.layout;
    if (     include_everything

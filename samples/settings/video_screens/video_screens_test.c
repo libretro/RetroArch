@@ -8692,26 +8692,26 @@ static void test_layout_per_core(void)
    screens_file_path("Core A", path, sizeof(path));
    filestream_delete(path);
    screens_layout_load("Core A");
-   video_driver_screen_layout_get(&values);
+   video_driver_screen_layout_get(NULL, &values);
    CHECK(values.layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
    settings->flags &= ~SETTINGS_FLG_MODIFIED;
    values.layout    = VIDEO_SCREEN_LAYOUT_HYBRID;
-   video_driver_screen_layout_set(
+   video_driver_screen_layout_set(NULL,
          VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT), &values);
    CHECK(settings->uints.video_screen_layout
          == VIDEO_SCREEN_LAYOUT_VERTICAL);
    CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
    CHECK(config_save_video_screen_prefs(prefs->library_name, prefs, NULL));
    screens_layout_load("Core B");
-   video_driver_screen_layout_get(&values);
+   video_driver_screen_layout_get(NULL, &values);
    CHECK(values.layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
    screens_layout_load("Core A");
-   video_driver_screen_layout_get(&values);
+   video_driver_screen_layout_get(NULL, &values);
    CHECK(values.layout == VIDEO_SCREEN_LAYOUT_HYBRID);
    /* Cleared, the global value shows */
-   video_driver_screen_layout_set(
+   video_driver_screen_layout_set(NULL,
          VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT), NULL);
-   video_driver_screen_layout_get(&values);
+   video_driver_screen_layout_get(NULL, &values);
    CHECK(values.layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
    video_driver_clear_views();
    screens_test_core_done();
@@ -8741,7 +8741,7 @@ static void test_layout_global_bad_values(void)
    unsigned i;
    load_fixture("");
    screens_test_core();
-   video_driver_screen_layout_get(&defaults);
+   video_driver_screen_layout_get(NULL, &defaults);
    for (i = 0; i < ARRAY_SIZE(bad); i++)
    {
       load_fixture(bad[i].text);
@@ -8755,7 +8755,7 @@ static void test_layout_global_bad_values(void)
       settings->bools.video_screen_swap = true;
       for (prefs->in_use = false; ; prefs->in_use = true)
       {
-         video_driver_screen_layout_get(&got);
+         video_driver_screen_layout_get(NULL, &got);
          CHECK(got.swap);
          got.swap = false;
          CHECK(screens_layout_is(&got, &defaults));
@@ -8776,14 +8776,14 @@ static void test_layout_global(void)
    video_layout_values_t defaults, values, got;
    load_fixture("");
    screens_test_core();
-   video_driver_screen_layout_get(&defaults);
+   video_driver_screen_layout_get(NULL, &defaults);
    CHECK(defaults.layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
    CHECK(!defaults.swap && defaults.ratio == 2.0f && !defaults.gap);
    CHECK(defaults.small_position == VIDEO_SMALL_POSITION_RIGHT);
    CHECK(defaults.small_size == 100);
    settings->flags &= ~SETTINGS_FLG_MODIFIED;
    screens_layout_values(&values);
-   video_driver_screen_layout_set(all, &values);
+   video_driver_screen_layout_set(NULL, all, &values);
    CHECK(settings->flags & SETTINGS_FLG_MODIFIED);
    CHECK(!video_state_get_ptr()->screen_prefs.layouts.set);
    CHECK(settings->uints.video_screen_layout == values.layout);
@@ -8794,9 +8794,9 @@ static void test_layout_global(void)
          == values.small_position);
    CHECK(settings->uints.video_screen_small_size == values.small_size);
    settings->flags &= ~SETTINGS_FLG_MODIFIED;
-   video_driver_screen_layout_set(all, NULL);
+   video_driver_screen_layout_set(NULL, all, NULL);
    CHECK(settings->flags & SETTINGS_FLG_MODIFIED);
-   video_driver_screen_layout_get(&got);
+   video_driver_screen_layout_get(NULL, &got);
    CHECK(screens_layout_is(&got, &defaults));
    screens_test_core_done();
 }
@@ -8910,7 +8910,7 @@ static void test_screen_prefs_not_in_override(void)
    video_driver_screen_get(1, &got);
    CHECK(string_is_equal(got.display, VIDEO_WINDOW_DISPLAY_OFF));
    screens_layout_values(&layout);
-   video_driver_screen_layout_set(
+   video_driver_screen_layout_set(NULL,
          VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT), &layout);
    /* A global change is captured, the core's own is not */
    strlcpy(settings->arrays.video_screen_display[2], VIDEO_WINDOW_DISPLAY_OFF,
@@ -16634,7 +16634,7 @@ static void test_layout_rows_per_core(void)
    CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
    CHECK(layout_menu_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
    hdr_menu_close();
-   video_driver_screen_layout_set(all, NULL);
+   video_driver_screen_layout_set(NULL, all, NULL);
 
    /* Another global value for each of the rest */
    settings->bools.video_screen_swap          = true;
@@ -16643,7 +16643,7 @@ static void test_layout_rows_per_core(void)
       VIDEO_SMALL_POSITION_LEFT_TOP;
    settings->uints.video_screen_small_size    = 70;
    settings->uints.video_screen_gap           = 4;
-   video_driver_screen_layout_get(&global);
+   video_driver_screen_layout_get(NULL, &global);
    for (i = 0; i < ARRAY_SIZE(rows); i++)
    {
       menu_value(rows[i].name, rows[i].value);
@@ -16652,7 +16652,7 @@ static void test_layout_rows_per_core(void)
       CHECK(prefs->layouts.set == VIDEO_LAYOUT_PREF_BIT(rows[i].pref));
       kept          = *prefs;
       prefs->in_use = false;
-      video_driver_screen_layout_get(&now);
+      video_driver_screen_layout_get(NULL, &now);
       CHECK(screens_layout_is(&now, &global));
       menu_value(rows[i].name, rows[i].value);
       *prefs        = kept;
@@ -16668,7 +16668,7 @@ static void test_layout_rows_per_core(void)
    CHECK(row != NULL);
    now     = global;
    now.gap = 9;
-   video_driver_screen_layout_set(
+   video_driver_screen_layout_set(NULL,
          VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_GAP), &now);
    menu_setting_video_screens_shown();
    if (row)
@@ -16677,7 +16677,7 @@ static void test_layout_rows_per_core(void)
       CHECK(string_is_equal(s, "9"));
       /* And one written since, as the row is stepped */
       now.gap = 20;
-      video_driver_screen_layout_set(
+      video_driver_screen_layout_set(NULL,
             VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_GAP), &now);
       CHECK(menu_action_handle_setting(row, 0, MENU_ACTION_RIGHT, false)
             == 0);
@@ -16704,7 +16704,7 @@ static void test_layout_rows_per_core(void)
    CHECK(settings->uints.video_screen_gap == 5);
    for (i = 0; i < ARRAY_SIZE(rows); i++)
       menu_action(rows[i].name, MENU_ACTION_START);
-   video_driver_screen_layout_get(&now);
+   video_driver_screen_layout_get(NULL, &now);
    CHECK(!now.swap && now.ratio == VIDEO_SCREEN_RATIO_DEFAULT && !now.gap);
    CHECK(now.small_position == VIDEO_SMALL_POSITION_RIGHT);
    CHECK(now.small_size == VIDEO_SMALL_SIZE_MAX);
@@ -16748,14 +16748,14 @@ static void test_layout_rows_reset(void)
       VIDEO_SMALL_POSITION_LEFT_TOP;
    settings->uints.video_screen_small_size     = 70;
    settings->uints.video_screen_gap            = 4;
-   video_driver_screen_layout_get(&global);
+   video_driver_screen_layout_get(NULL, &global);
    own.layout         = VIDEO_SCREEN_LAYOUT_SINGLE;
    own.swap           = false;
    own.ratio          = 4.0f;
    own.small_position = VIDEO_SMALL_POSITION_LEFT;
    own.small_size     = 80;
    own.gap            = 8;
-   video_driver_screen_layout_set(left, &own);
+   video_driver_screen_layout_set(NULL, left, &own);
    CHECK(prefs->layouts.set == left);
    for (i = 0; i < ARRAY_SIZE(rows); i++)
    {
@@ -16764,7 +16764,7 @@ static void test_layout_rows_reset(void)
       left &= ~VIDEO_LAYOUT_PREF_BIT(rows[i].pref);
       CHECK(prefs->layouts.set == left);
    }
-   video_driver_screen_layout_get(&now);
+   video_driver_screen_layout_get(NULL, &now);
    CHECK(screens_layout_is(&now, &global));
    /* Hybrid lists every row but Small Screen Size, Vertical that one too */
    for (l = VIDEO_SCREEN_LAYOUT_VERTICAL; l <= VIDEO_SCREEN_LAYOUT_HYBRID;
@@ -16790,7 +16790,7 @@ static void test_layout_rows_reset(void)
             menu_setting_find("video_split_screens")));
    CHECK(!settings->uints.video_split_screens);
    prefs->in_use = false;
-   video_driver_screen_layout_get(&now);
+   video_driver_screen_layout_get(NULL, &now);
    CHECK(screens_layout_is(&now, &global));
    prefs->in_use = true;
    screen_menu_end();
@@ -16800,7 +16800,7 @@ static void test_layout_rows_reset(void)
    for (i = 0; i < ARRAY_SIZE(rows); i++)
       CHECK(menu_setting_reset_to_default(menu_setting_find(rows[i].name)));
    CHECK(!prefs->layouts.set);
-   video_driver_screen_layout_get(&now);
+   video_driver_screen_layout_get(NULL, &now);
    CHECK(now.layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
    CHECK(!now.swap && now.ratio == VIDEO_SCREEN_RATIO_DEFAULT && !now.gap);
    CHECK(now.small_position == VIDEO_SMALL_POSITION_RIGHT);
@@ -17001,10 +17001,10 @@ static void test_layout_rows_changed(void)
    CHECK(layout_menu_differs("video_split_screens") == 2);
    CHECK(layout_menu_differs("video_screen_layout") == 2);
    CHECK(layout_menu_differs("video_screen_gap") == 2);
-   video_driver_screen_layout_get(&values);
+   video_driver_screen_layout_get(NULL, &values);
    values.layout = VIDEO_SCREEN_LAYOUT_VERTICAL;
    values.gap    = 0;
-   video_driver_screen_layout_set(bits, &values);
+   video_driver_screen_layout_set(NULL, bits, &values);
    CHECK(settings->uints.video_screen_layout
          == VIDEO_SCREEN_LAYOUT_HORIZONTAL);
    CHECK(settings->uints.video_screen_gap == 4);
@@ -17013,7 +17013,7 @@ static void test_layout_rows_changed(void)
    CHECK(layout_menu_differs("video_screen_gap") == 1);
    values.layout = VIDEO_SCREEN_LAYOUT_HYBRID;
    values.gap    = 8;
-   video_driver_screen_layout_set(bits, &values);
+   video_driver_screen_layout_set(NULL, bits, &values);
    CHECK(layout_menu_differs("video_screen_layout") == 3);
    CHECK(layout_menu_differs("video_screen_gap") == 3);
    /* Its entry as saved, over global values that are not */
@@ -17021,10 +17021,10 @@ static void test_layout_rows_changed(void)
    settings->uints.video_screen_gap    = 9;
    values.layout = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
    values.gap    = 4;
-   video_driver_screen_layout_set(bits, &values);
+   video_driver_screen_layout_set(NULL, bits, &values);
    CHECK(layout_menu_differs("video_screen_layout") == 2);
    CHECK(layout_menu_differs("video_screen_gap") == 2);
-   video_driver_screen_layout_set(bits, NULL);
+   video_driver_screen_layout_set(NULL, bits, NULL);
    CHECK(layout_menu_differs("video_screen_layout") == 3);
    CHECK(layout_menu_differs("video_screen_gap") == 3);
    screen_menu_end();
@@ -17307,7 +17307,7 @@ static void test_layout_hotkeys(void)
       {
          settings->flags &= ~SETTINGS_FLG_MODIFIED;
          CHECK(layout_hotkey_says(CMD_EVENT_SCREENS_SWAP, "Screens swapped"));
-         video_driver_screen_layout_get(&now);
+         video_driver_screen_layout_get(NULL, &now);
          CHECK(now.swap == !i);
          CHECK(prefs->layouts.set == (c ? swap : 0));
          CHECK(settings->bools.video_screen_swap == (!c && !i));
@@ -17320,7 +17320,7 @@ static void test_layout_hotkeys(void)
          settings->flags &= ~SETTINGS_FLG_MODIFIED;
          CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
                   steps[i].says));
-         video_driver_screen_layout_get(&now);
+         video_driver_screen_layout_get(NULL, &now);
          CHECK(now.layout == steps[i].layout);
          CHECK(prefs->layouts.set == (c ? swap | layout : 0));
          CHECK(settings->uints.video_screen_layout
@@ -17337,7 +17337,7 @@ static void test_layout_hotkeys(void)
    settings->uints.video_screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
    CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
             "Layout: Large + Small"));
-   video_driver_screen_layout_set(layout, NULL);
+   video_driver_screen_layout_set(NULL, layout, NULL);
    /* Only the one in use is ticked: it is named, and stays the global
     * one's */
    settings->uints.video_screen_layout          = VIDEO_SCREEN_LAYOUT_HYBRID;
@@ -17396,7 +17396,7 @@ static void test_swap_hotkey_one_screen(void)
       {
          window_test_run();
          CHECK(layout_hotkey_says(CMD_EVENT_SCREENS_SWAP, "Screens swapped"));
-         video_driver_screen_layout_set(
+         video_driver_screen_layout_set(NULL,
                VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP), NULL);
          window_test_flags = 0;
       }
@@ -17407,7 +17407,7 @@ static void test_swap_hotkey_one_screen(void)
       CHECK(layout_hotkey_says(CMD_EVENT_SCREENS_SWAP, layout_hotkey_one));
       CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
                layout_hotkey_one));
-      video_driver_screen_layout_get(&now);
+      video_driver_screen_layout_get(NULL, &now);
       CHECK(!now.swap && now.layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
       CHECK(layout_hotkey_wrote_nothing());
       video_driver_clear_views();
@@ -17563,14 +17563,14 @@ static void test_layout_hotkeys_headset(void)
                "Layout: Horizontal"));
       CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
                "Layout: Vertical"));
-      video_driver_screen_layout_set(
+      video_driver_screen_layout_set(NULL,
             VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT), NULL);
       settings->bools.video_layout_next_vertical   = false;
       settings->bools.video_layout_next_horizontal = false;
       CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
                layout_hotkey_ticked));
       CHECK(layout_hotkey_wrote_nothing());
-      video_driver_screen_layout_get(&now);
+      video_driver_screen_layout_get(NULL, &now);
       CHECK(now.layout == VIDEO_SCREEN_LAYOUT_VERTICAL && !now.swap);
       video_driver_set_xr_host(NULL);
       layout_hotkey_end();
@@ -17625,12 +17625,12 @@ static void test_layout_hotkeys_session(void)
    CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT, "Layout: Auto"));
    CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
             "Layout: Vertical"));
-   video_driver_screen_layout_set(
+   video_driver_screen_layout_set(NULL,
          VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT), NULL);
    settings->uints.video_screen_layout = VIDEO_SCREEN_LAYOUT_HYBRID;
    CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
             "Layout: Vertical"));
-   video_driver_screen_layout_set(
+   video_driver_screen_layout_set(NULL,
          VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT), NULL);
    settings->bools.video_layout_next_vertical   = false;
    settings->bools.video_layout_next_horizontal = false;
@@ -17638,7 +17638,7 @@ static void test_layout_hotkeys_session(void)
    CHECK(layout_hotkey_says(CMD_EVENT_SCREEN_LAYOUT_NEXT,
             layout_hotkey_ticked));
    CHECK(layout_hotkey_wrote_nothing());
-   video_driver_screen_layout_get(&now);
+   video_driver_screen_layout_get(NULL, &now);
    CHECK(now.layout == VIDEO_SCREEN_LAYOUT_HYBRID && !now.swap);
    layout_hotkey_end();
 }
@@ -18800,8 +18800,8 @@ static void test_layout_reaches_frame(void)
    for (i = 0; i < 2; i++)
    {
       video_st->screen_prefs.in_use = i != 0;
-      video_driver_screen_layout_set(all, NULL);
-      video_driver_screen_layout_get(&defaults);
+      video_driver_screen_layout_set(NULL, all, NULL);
+      video_driver_screen_layout_get(NULL, &defaults);
       window_test_run();
       CHECK(window_test_settings.screen_layout == defaults.layout);
       CHECK(window_test_settings.ratio == defaults.ratio);
@@ -18811,7 +18811,7 @@ static void test_layout_reaches_frame(void)
       CHECK(window_test_seen_views.place == 0x21u);
       CHECK(!window_test_seen_views.swap);
       video_st->screen_prefs.in_use = i != 0;
-      video_driver_screen_layout_set(all, &values);
+      video_driver_screen_layout_set(NULL, all, &values);
       window_test_run();
       CHECK(window_test_settings.screen_layout == values.layout);
       CHECK(window_test_settings.ratio == values.ratio);
@@ -18826,7 +18826,7 @@ static void test_layout_reaches_frame(void)
       CHECK(info.views_settings.ratio == values.ratio);
       /* The core's own differ from the global ones next */
       video_st->screen_prefs.in_use = false;
-      video_driver_screen_layout_set(all, NULL);
+      video_driver_screen_layout_set(NULL, all, NULL);
    }
    window_test_end();
    screens_test_core_done();
@@ -18883,7 +18883,7 @@ static void test_layout_swap_at_once(void)
       unsigned gen, windows_gen, on;
       settings->bools.video_windows_enable = false;
       video_st->screen_prefs.in_use        = (i & 1) != 0;
-      video_driver_screen_layout_set(swap, NULL);
+      video_driver_screen_layout_set(NULL, swap, NULL);
       window_test_run();
       CHECK(screens_layout_first(&window_test_seen_layout) == 0);
       for (on = 1; on < 3; on++)
@@ -18891,7 +18891,7 @@ static void test_layout_swap_at_once(void)
          values.swap = on == 1;
          gen         = video_st->views_core_gen;
          video_st->screen_prefs.in_use = (i & 1) != 0;
-         video_driver_screen_layout_set(swap, &values);
+         video_driver_screen_layout_set(NULL, swap, &values);
          show();
          CHECK(video_st->views_core_gen != gen);
          CHECK(screens_layout_first(&window_test_seen_layout)
@@ -18907,7 +18907,7 @@ static void test_layout_swap_at_once(void)
          gen         = video_st->views_core_gen;
          video_st->views_layout.areas[1].dims = VIDEO_SCALE_PACK(7, 7);
          video_st->screen_prefs.in_use = (i & 1) != 0;
-         video_driver_screen_layout_set(swap, &values);
+         video_driver_screen_layout_set(NULL, swap, &values);
          show();
          CHECK(video_st->views_core_gen == gen);
          CHECK(video_st->views_layout.areas[1].dims
@@ -18924,7 +18924,7 @@ static void test_layout_swap_at_once(void)
       windows_gen = window_test_seen.core_gen;
       values.swap = true;
       video_st->screen_prefs.in_use = (i & 1) != 0;
-      video_driver_screen_layout_set(swap, &values);
+      video_driver_screen_layout_set(NULL, swap, &values);
       show();
       CHECK(window_test_seen.core_gen != windows_gen);
       window      = video_driver_window_layout_lent(&window_test_seen,
@@ -18934,7 +18934,7 @@ static void test_layout_swap_at_once(void)
       show();
       CHECK(window_test_seen.core_gen == windows_gen);
       video_st->screen_prefs.in_use = false;
-      video_driver_screen_layout_set(swap, NULL);
+      video_driver_screen_layout_set(NULL, swap, NULL);
    }
    video_driver_publish_window_layout(1, 0, 0, NULL, NULL, 0, 0);
    window_test_end();
@@ -18974,7 +18974,7 @@ static void test_layout_swap_redraw(void)
       CHECK(screens_layout_first(&window_test_seen_layout) == 0);
       memset(&values, 0, sizeof(values));
       values.swap = true;
-      video_driver_screen_layout_set(
+      video_driver_screen_layout_set(NULL,
             VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP), &values);
       window_test_paused();
       memset(&window_test_seen_layout, 0, sizeof(window_test_seen_layout));
@@ -19013,8 +19013,430 @@ static void swap_test_set(bool on)
    video_layout_values_t values;
    memset(&values, 0, sizeof(values));
    values.swap = on;
-   video_driver_screen_layout_set(
+   video_driver_screen_layout_set(NULL,
          VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP), &values);
+}
+
+/* Two monitors, "DP-1" and "DP-2", RetroArch on the one of number @own;
+ * 2 marks neither */
+static void layout_display_list(unsigned own)
+{
+   video_window_display_t displays[2];
+   window_test_display(&displays[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         own == 0, "DP-1");
+   window_test_display(&displays[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         own == 1, "DP-2");
+   displays[0].monitor = displays[1].monitor = true;
+   video_driver_publish_window_displays(displays, 2);
+}
+
+/* window_test_views() of a core with a store, in the main window alone,
+ * drawn by a driver without HDR; no display known yet */
+static void layout_display_begin(void)
+{
+   load_fixture("");
+   screens_test_kept_count = window_test_displays(screens_test_kept,
+         VIDEO_WINDOW_DISPLAYS_MAX);
+   video_driver_publish_window_displays(NULL, 0);
+   screens_test_core();
+   window_test_begin();
+   config_get_ptr()->bools.video_windows_enable = false;
+   CHECK(video_state_get_ptr()->screen_prefs.in_use);
+   /* As video_driver_init_internal() */
+   retro_atomic_store_release_int(&video_state_get_ptr()->hdr_main_read, 0);
+   video_driver_hdr_main_adopt();
+}
+
+static void layout_display_end(void)
+{
+   screens_test_monitors_done();
+   window_test_end();
+   screens_test_core_done();
+   load_fixture("");
+}
+
+/* A frame as the runloop makes it: after the poll */
+static void layout_display_frame(void)
+{
+   CHECK(!video_driver_hdr_main_poll());
+   window_test_run();
+}
+
+static void layout_display_set(const char *display, unsigned layout)
+{
+   video_layout_values_t values;
+   memset(&values, 0, sizeof(values));
+   values.layout = layout;
+   video_driver_screen_layout_set(display,
+         VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT), &values);
+}
+
+/* The last frame was laid out as @layout: Hybrid alone draws one of two
+ * screens twice */
+static bool layout_display_shows(unsigned layout)
+{
+   return window_test_settings.screen_layout == layout
+      && window_test_seen_layout.num_placements
+         == (layout == VIDEO_SCREEN_LAYOUT_HYBRID ? 3u : 2u);
+}
+
+/* RetroArch's display is followed without HDR and without windows, and
+ * stays the last one known while none is marked or listed */
+static void test_main_display_key(void)
+{
+   layout_display_begin();
+   CHECK(!*video_driver_main_display_key());
+   layout_display_list(0);
+   layout_display_frame();
+   CHECK(string_is_equal(video_driver_main_display_key(), "DP-1"));
+   layout_display_list(1);
+   layout_display_frame();
+   CHECK(string_is_equal(video_driver_main_display_key(), "DP-2"));
+   layout_display_list(2);
+   layout_display_frame();
+   CHECK(string_is_equal(video_driver_main_display_key(), "DP-2"));
+   video_driver_publish_window_displays(NULL, 0);
+   layout_display_frame();
+   CHECK(string_is_equal(video_driver_main_display_key(), "DP-2"));
+   CHECK(!retro_atomic_load_acquire_int(
+            &video_state_get_ptr()->hdr_main_read));
+   layout_display_end();
+}
+
+/* The main window has the layout of the display it is on, the default
+ * where that has none, from the first frame after the list changes */
+static void test_layout_display_main(void)
+{
+   static video_frame_info_t info;
+   unsigned count;
+   layout_display_begin();
+   layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_VERTICAL);
+   layout_display_set("DP-1", VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_display_list(0);
+   layout_display_frame();
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
+   /* Swap stays the default's */
+   CHECK(!window_test_settings.swap_screens);
+   swap_test_set(true);
+   layout_display_frame();
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
+   CHECK(window_test_settings.swap_screens);
+   /* A frame built without views has it too */
+   memset(&info, 0, sizeof(info));
+   video_driver_build_info(&info);
+   CHECK(info.views_settings.screen_layout == VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_display_list(1);
+   layout_display_frame();
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_VERTICAL));
+   /* A menu row takes the list before the runloop's poll does */
+   layout_display_frame();
+   layout_display_list(0);
+   video_driver_borrow_window_displays(&count);
+   window_test_run();
+   layout_display_frame();
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
+   /* An edit is in the next frame */
+   layout_display_set("DP-1", VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+   layout_display_frame();
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_HORIZONTAL));
+   video_driver_screen_layout_clear("DP-1");
+   layout_display_frame();
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_VERTICAL));
+   layout_display_end();
+}
+
+/* A list that marks no display as RetroArch's, or has none, keeps the
+ * layout; one never known gives the default */
+static void test_layout_display_remembered(void)
+{
+   layout_display_begin();
+   layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_VERTICAL);
+   layout_display_set("DP-1", VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_display_frame();
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_VERTICAL));
+   layout_display_list(2);
+   layout_display_frame();
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_VERTICAL));
+   layout_display_list(0);
+   layout_display_frame();
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
+   layout_display_list(2);
+   layout_display_frame();
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
+   video_driver_publish_window_displays(NULL, 0);
+   layout_display_frame();
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
+   layout_display_end();
+}
+
+/* A display's first edit copies the default, global values included, and
+ * neither changes with the other after it */
+static void test_layout_display_edit(void)
+{
+   const unsigned swap         =
+      VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP);
+   const unsigned gap          =
+      VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_GAP);
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   video_layout_values_t first, later, want, got;
+   layout_display_begin();
+   screens_layout_values(&first);
+   first.swap = false;
+   video_driver_screen_layout_set(NULL, ~gap, &first);
+   config_get_ptr()->uints.video_screen_gap = first.gap;
+   CHECK(!video_driver_screen_layout_get("DP-2", &got));
+   CHECK(screens_layout_is(&got, &first));
+
+   /* Nothing to reset, and Swap is no display's: neither gives it a
+    * layout of its own */
+   prefs->layouts.dirty = false;
+   video_driver_screen_layout_set("DP-2", gap, NULL);
+   later      = first;
+   later.swap = true;
+   video_driver_screen_layout_set("DP-2", swap, &later);
+   CHECK(!video_driver_screen_layout_get("DP-2", &got));
+   CHECK(screens_layout_is(&got, &first));
+   CHECK(!prefs->layouts.dirty);
+
+   layout_display_set("DP-2", VIDEO_SCREEN_LAYOUT_SINGLE);
+   want        = first;
+   want.layout = VIDEO_SCREEN_LAYOUT_SINGLE;
+   CHECK(video_driver_screen_layout_get("DP-2", &got));
+   CHECK(screens_layout_is(&got, &want));
+   CHECK(prefs->layouts.dirty);
+   CHECK(!video_driver_screen_layout_get(NULL, &got));
+   CHECK(screens_layout_is(&got, &first));
+   CHECK(!video_driver_screen_layout_get("", &got));
+   CHECK(!video_driver_screen_layout_get("DP-1", &got));
+   CHECK(screens_layout_is(&got, &first));
+   video_driver_screen_layout_set("DP-2", swap, &later);
+   CHECK(video_driver_screen_layout_get("DP-2", &got));
+   CHECK(screens_layout_is(&got, &want));
+
+   /* The default changes: its own stay, but for Swap */
+   later.layout         = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+   later.ratio          = 4.0f;
+   later.gap            = 30;
+   later.small_position = VIDEO_SMALL_POSITION_ABOVE;
+   later.small_size     = 80;
+   video_driver_screen_layout_set(NULL, ~0u, &later);
+   want.swap = true;
+   CHECK(video_driver_screen_layout_get("DP-2", &got));
+   CHECK(screens_layout_is(&got, &want));
+   /* Start: the default's value as it is now */
+   video_driver_screen_layout_set("DP-2", gap, NULL);
+   want.gap  = later.gap;
+   CHECK(video_driver_screen_layout_get("DP-2", &got));
+   CHECK(screens_layout_is(&got, &want));
+   CHECK(!video_driver_screen_layout_get(NULL, &got));
+   CHECK(screens_layout_is(&got, &later));
+
+   video_driver_screen_layout_clear("DP-2");
+   CHECK(!video_driver_screen_layout_get("DP-2", &got));
+   CHECK(screens_layout_is(&got, &later));
+   CHECK(!*prefs->layouts.display[0].name);
+   layout_display_end();
+}
+
+/* A ninth display takes the slot of one that is not connected, with
+ * nothing of its layout; with all eight connected its edit changes
+ * nothing, the default's included */
+static void test_layout_display_no_slot(void)
+{
+   static video_layout_set_t before;
+   video_layout_set_t *set = &video_state_get_ptr()->screen_prefs.layouts;
+   settings_t *settings    = config_get_ptr();
+   video_window_display_t displays[VIDEO_WINDOW_DISPLAYS_MAX];
+   video_layout_values_t values, got;
+   char name[16];
+   unsigned i;
+   layout_display_begin();
+   layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+   screens_layout_values(&values);
+   for (i = 0; i < VIDEO_WINDOW_DISPLAYS_MAX; i++)
+   {
+      snprintf(name, sizeof(name), "D%u", i + 1);
+      window_test_display(&displays[i], i + 1,
+            VIDEO_WINDOW_CONNECTION_UNKNOWN, !i, name);
+      video_driver_screen_layout_set(name, ~0u, &values);
+      CHECK(video_driver_screen_layout_get(name, &got));
+   }
+   video_driver_publish_window_displays(displays, VIDEO_WINDOW_DISPLAYS_MAX);
+   memcpy(&before, set, sizeof(before));
+   layout_display_set("D9", VIDEO_SCREEN_LAYOUT_SINGLE);
+   video_driver_screen_layout_set("D9", ~0u, NULL);
+   video_driver_screen_layout_clear("D9");
+   video_driver_screen_layout_clear("");
+   video_driver_screen_layout_clear(NULL);
+   CHECK(!memcmp(&before, set, sizeof(before)));
+   CHECK(!video_driver_screen_layout_get("D9", &got));
+   CHECK(got.layout == VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+
+   /* "D3" is unplugged for it */
+   strlcpy(displays[2].name, "D9", sizeof(displays[2].name));
+   video_driver_publish_window_displays(displays, VIDEO_WINDOW_DISPLAYS_MAX);
+   values.gap = 3;
+   video_driver_screen_layout_set("D9",
+         VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_GAP), &values);
+   video_driver_screen_layout_get(NULL, &values);
+   values.gap = 3;
+   CHECK(video_driver_screen_layout_get("D9", &got));
+   CHECK(screens_layout_is(&got, &values));
+   CHECK(string_is_equal(set->display[2].name, "D9"));
+   CHECK(!video_driver_screen_layout_get("D3", &got));
+   /* The same values under another name are a change to save */
+   video_driver_screen_layout_set("D9", ~0u, NULL);
+   set->dirty = false;
+   strlcpy(displays[2].name, "D10", sizeof(displays[2].name));
+   video_driver_publish_window_displays(displays, VIDEO_WINDOW_DISPLAYS_MAX);
+   layout_display_set("D10", VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+   CHECK(set->dirty);
+   CHECK(string_is_equal(set->display[2].name, "D10"));
+   for (i = 0; i < VIDEO_LAYOUT_DISPLAYS_MAX; i++)
+      if (i != 2)
+         CHECK(!memcmp(&before.display[i], &set->display[i],
+                  sizeof(before.display[i])));
+
+   /* With no store in use a display has none either, and the global
+    * settings are not its */
+   screens_test_core();
+   settings->flags &= ~SETTINGS_FLG_MODIFIED;
+   layout_display_set("D9", VIDEO_SCREEN_LAYOUT_SINGLE);
+   video_driver_screen_layout_clear("D9");
+   CHECK(!video_driver_screen_layout_get("D9", &got));
+   CHECK(got.layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
+   CHECK(!*set->display[0].name && !set->set && !set->dirty);
+   CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
+   layout_display_end();
+}
+
+/* A headset and a session have the default, from their first frame on and
+ * no longer than they last */
+static void test_layout_display_headset_session(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+#ifdef HAVE_OPENXR
+   unsigned state                 = VIDEO_XR_HEADSET_PRESENTING;
+   video_xr_host_t host;
+#endif
+   layout_display_begin();
+   layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+   layout_display_set("DP-1", VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_display_list(0);
+   layout_display_frame();
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
+   /* As the merged map of two consoles, a screen each */
+   video_st->views.num_units = 2;
+   video_st->views.unit[1]   = 1;
+   video_st->views_gen++;
+   layout_display_frame();
+   CHECK(window_test_seen_views.num_units == 2);
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_HORIZONTAL));
+   window_test_paused();
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_HORIZONTAL));
+   window_test_views();
+   layout_display_frame();
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
+#ifdef HAVE_OPENXR
+   memset(&host, 0, sizeof(host));
+   host.state = menu_test_headset_state;
+   host.user  = &state;
+   video_driver_set_xr_host(&host);
+   layout_display_frame();
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
+   state     |= VIDEO_XR_HEADSET_VISIBLE;
+   layout_display_frame();
+   CHECK(window_test_settings.screen_layout
+         == VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+   video_driver_set_xr_host(NULL);
+   layout_display_frame();
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
+#endif
+   layout_display_end();
+}
+
+/* A frame looks its slot up only after the layouts, the list or the
+ * display's name moved: until then a wrong one planted here stays */
+static void test_layout_display_no_compare(void)
+{
+   static void (*const shows[])(void) = {
+      window_test_run, window_test_repeat, window_test_paused };
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   unsigned i, j;
+   layout_display_begin();
+   layout_display_set("DP-1", VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_display_set("DP-2", VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+   layout_display_list(0);
+   for (i = 0; i < 3; i++)
+   {
+      /* The poll sees the followed name move once more */
+      layout_display_frame();
+      layout_display_frame();
+      CHECK(video_st->layout_main.slot == 0);
+      video_st->layout_main.slot = 1;
+      for (j = 0; j < ARRAY_SIZE(shows); j++)
+      {
+         CHECK(!video_driver_hdr_main_poll());
+         shows[j]();
+         CHECK(video_st->layout_main.slot == 1);
+         CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_HORIZONTAL));
+      }
+      if (i == 0)
+         layout_display_set("DP-2", VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+      else if (i == 1)
+         video_driver_publish_window_displays(NULL, 0);
+      else
+         strlcpy(settings->arrays.video_hdr_main_display, "DP-3",
+               sizeof(settings->arrays.video_hdr_main_display));
+      layout_display_frame();
+      CHECK(video_st->layout_main.slot == (i == 2 ? -1 : 0));
+      CHECK(layout_display_shows(i == 2 ? VIDEO_SCREEN_LAYOUT_VERTICAL
+               : VIDEO_SCREEN_LAYOUT_HYBRID));
+   }
+   layout_display_end();
+}
+
+/* A load moves the store's edit count to a value it never had: the next
+ * core's slots are other displays' */
+static void test_layout_display_load(void)
+{
+   static const char *const cores[2] = { "Core A", "Core B" };
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   char path[PATH_MAX_LENGTH];
+   char text[256];
+   unsigned i, gen;
+   layout_display_begin();
+   screens_file_begin(cores[0], path, sizeof(path));
+   for (i = 0; i < 2; i++)
+   {
+      snprintf(text, sizeof(text),
+            "video_layout_display1_layout = \"%u\"\n"
+            "video_layout_display1_name = \"DP-%u\"\n"
+            "video_layout_display2_layout = \"%u\"\n"
+            "video_layout_display2_name = \"DP-%u\"\n",
+            (unsigned)VIDEO_SCREEN_LAYOUT_HYBRID, 1 + i,
+            (unsigned)VIDEO_SCREEN_LAYOUT_HORIZONTAL, 2 - i);
+      screens_file_path(cores[i], path, sizeof(path));
+      screens_file_write(path, text);
+   }
+   layout_display_list(0);
+   for (i = 0; i < 4; i++)
+   {
+      gen = prefs->layouts_gen;
+      screens_layout_load(cores[i & 1]);
+      CHECK(prefs->layouts_gen != gen);
+      layout_display_frame();
+      CHECK(layout_display_shows((i & 1) ? VIDEO_SCREEN_LAYOUT_HORIZONTAL
+               : VIDEO_SCREEN_LAYOUT_HYBRID));
+   }
+   for (i = 0; i < 2; i++)
+   {
+      screens_file_path(cores[i], path, sizeof(path));
+      filestream_delete(path);
+   }
+   screens_file_end();
+   layout_display_end();
 }
 
 /* @first and @second as the Displays of Game Screens 1 and 2, with
@@ -19042,7 +19464,7 @@ static void swap_test_end(void)
 {
    unsigned w;
    settings_t *settings = config_get_ptr();
-   video_driver_screen_layout_set(
+   video_driver_screen_layout_set(NULL,
          VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP), NULL);
    settings->uints.video_menu_follows          = 0;
    settings->arrays.video_screen_display[0][0] = '\0';
@@ -21960,6 +22382,14 @@ int main(int argc, char **argv)
    test_layout_reaches_frame();
    test_layout_swap_at_once();
    test_layout_swap_redraw();
+   test_main_display_key();
+   test_layout_display_main();
+   test_layout_display_remembered();
+   test_layout_display_edit();
+   test_layout_display_no_slot();
+   test_layout_display_headset_session();
+   test_layout_display_no_compare();
+   test_layout_display_load();
    test_swap_windows();
    test_swap_window_bounds();
    test_swap_window_close();

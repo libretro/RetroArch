@@ -5613,7 +5613,7 @@ static void setting_video_layout_read(rarch_setting_t *setting)
    unsigned pref;
    if (!setting_video_layout_member((enum msg_hash_enums)setting->enum_idx, &values, &pref))
       return;
-   video_driver_screen_layout_get(&values);
+   video_driver_screen_layout_get(NULL, &values);
    video_layout_prefs_take(&setting_video_layout_value, &values, pref);
 }
 
@@ -5625,10 +5625,11 @@ static void setting_video_layout_change(rarch_setting_t *setting)
    unsigned pref;
    if (!setting_video_layout_member((enum msg_hash_enums)setting->enum_idx, &values, &pref))
       return;
-   video_driver_screen_layout_get(&values);
+   video_driver_screen_layout_get(NULL, &values);
    if (     video_layout_prefs_take(&values, &setting_video_layout_value, pref)
          && video_layout_pref_valid(&values, pref))
-      video_driver_screen_layout_set(VIDEO_LAYOUT_PREF_BIT(pref), &values);
+      video_driver_screen_layout_set(NULL, VIDEO_LAYOUT_PREF_BIT(pref),
+            &values);
    setting_video_layout_read(setting);
 }
 
@@ -5640,7 +5641,7 @@ static int setting_video_layout_start(rarch_setting_t *setting)
          || !setting_video_layout_member((enum msg_hash_enums)setting->enum_idx,
             &setting_video_layout_value, &pref))
       return -1;
-   video_driver_screen_layout_set(VIDEO_LAYOUT_PREF_BIT(pref), NULL);
+   video_driver_screen_layout_set(NULL, VIDEO_LAYOUT_PREF_BIT(pref), NULL);
    setting_video_layout_read(setting);
    menu_state_get_ptr()->flags |= MENU_ST_FLAG_PREVENT_POPULATE
                                |  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
@@ -5676,7 +5677,7 @@ static bool setting_video_layout_take(void)
    video_layout_values_t values;
    unsigned p;
    bool moved = false;
-   video_driver_screen_layout_get(&values);
+   video_driver_screen_layout_get(NULL, &values);
    for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
       if (video_layout_prefs_take(&setting_video_layout_value, &values, p))
          moved = true;

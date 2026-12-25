@@ -2141,6 +2141,17 @@ typedef struct video_windows_routes
    unsigned held;                 /* the redraw's: slot + 1 */
 } video_windows_routes_t;
 
+/* App thread: the last frame's display key, layout slot and cache stamps.
+ * The key stays valid when a new list renumbers the displays. */
+typedef struct video_layout_window
+{
+   unsigned gen;        /* the layouts_gen */
+   unsigned displays;   /* the display list */
+   unsigned from;       /* video_hdr_poll.gen, or the display's ordinal */
+   int slot;            /* -1 for none */
+   char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+} video_layout_window_t;
+
 /* What the menu's rows show for one screen, published by the main
  * thread when it changes (rthreads/retro_seqlatch.h, as the names) */
 typedef struct video_screen_shown
@@ -2713,6 +2724,8 @@ typedef struct
 #ifdef HAVE_VIDEO_WINDOWS
    /* Each secondary's published layouts */
    video_window_layouts_t window_layouts[RETRO_VIDEO_VIEWS_MAX - 1];
+   /* RetroArch's display */
+   video_layout_window_t layout_main;
    video_window_displays_t window_displays;
    /* The screens' own windows: this frame's snapshot, and the screens
     * a close attached until video_driver_restore_windows() and its
@@ -3228,14 +3241,25 @@ unsigned video_driver_screen_get(unsigned screen, video_screen_values_t *out);
  * of 0, Default, clears the core's entry too. */
 void video_driver_screen_set(unsigned screen, unsigned bits,
       const video_screen_values_t *values);
-/* Main thread. The layout settings as RetroArch uses them: a global one
- * out of its range is its default. */
-void video_driver_screen_layout_get(video_layout_values_t *out);
+/* Main thread. The layout settings as RetroArch uses them on @display, a
+ * display's key; NULL or "" is the default, as is any without
+ * HAVE_VIDEO_WINDOWS. A global one out of its range is its default. True
+ * when @display has a layout of its own. */
+bool video_driver_screen_layout_get(const char *display,
+      video_layout_values_t *out);
 /* Main thread. Writes the VIDEO_LAYOUT_PREF_BIT()s @bits of @values where
  * video_driver_screen_set() writes. NULL @values clears the core's
- * entries, or sets the global ones to their defaults. */
-void video_driver_screen_layout_set(unsigned bits,
+ * entries, or sets the global ones to their defaults.
+ * With @display, its own layout in the core's store, which has no Swap:
+ * the first edit copies the default's values, NULL @values takes them
+ * again. Nothing is written with no store in use or no slot for it. */
+void video_driver_screen_layout_set(const char *display, unsigned bits,
       const video_layout_values_t *values);
+/* Main thread. @display uses the default again. */
+void video_driver_screen_layout_clear(const char *display);
+/* Main thread. The key of RetroArch's display, the last one known while
+ * none is listed; "" for none. */
+const char *video_driver_main_display_key(void);
 
 enum video_layout_result
 {
