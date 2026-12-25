@@ -95,78 +95,33 @@
 #define WIIMOTE_BUTTON_ALL                   0x1F9F
 #define CLASSIC_CTRL_BUTTON_ALL              0xFEFF
 
-/* expansion codes */
-#define EXP_NONE                             0
-#define EXP_CLASSIC                          2
-
-#define IDENT_NUNCHUK                        0xA4200000
 #define IDENT_CC                             0xA4200101
 
-typedef struct axis_t
+typedef struct wiimote_axis
 {
    bool has_center;
-
    uint8_t min;
    uint8_t center;
    uint8_t max;
-   uint8_t raw_value;
-   float value;
-} axis_t;
-
-typedef struct connect_wii_joystick_t
-{
-   axis_t x;
-   axis_t y;
-} connect_wii_joystick_t;
-
-typedef struct connect_wii_classic_ctrl_t
-{
-   int16_t btns;
-   struct connect_wii_joystick_t ljs;
-   struct connect_wii_joystick_t rjs;
-} connect_wii_classic_ctrl_t;
-
-/* Generic expansion device plugged into wiimote. */
-typedef struct connect_wii_expansion_t
-{
-   /* Type of expansion attached. */
-   int type;
-
-   union
-   {
-      struct connect_wii_classic_ctrl_t classic;
-   } cc;
-} connect_wii_expansion_t;
+} wiimote_axis_t;
 
 /* Wiimote structure. */
 typedef struct connect_wii_wiimote_t
 {
-   /* User specified ID. */
-   int unid;
-   /* the player its lights show: from 1, -1 for none, 0 not yet told -
-    * then its slot's */
-   int player;
-   bool leds_due;
-
    struct pad_connection* connection;
    hid_driver_t *driver;
    bool ids_first;      /* the driver wants no HIDP header: see wiimote_send */
 
    /* Various state flags. */
    uint32_t state;
-   /* Currently lit LEDs. */
+   retro_atomic_int_t requested_leds;
    uint8_t leds;
-   /* Battery level. */
-   float battery_level;
-   /* The state of the connection handshake. */
    uint8_t handshake_state;
+   bool classic;
    /* When the register write the handshake is waiting on went out;
     * see wiimote_handshake_write_settled(). */
    retro_time_t handshake_write_time;
-   /* Wiimote expansion device. */
-   struct connect_wii_expansion_t exp;
-   /* What buttons have just been pressed. */
-   uint16_t btns;
+   wiimote_axis_t axes[4];
    input_pad_view_t view;
 } connect_wii_wiimote;
 
@@ -241,28 +196,9 @@ static void wiimote_set_leds(struct connect_wii_wiimote_t* wm, int leds)
 }
 
 /* One light for players 1 to 4, as the console lights them. */
-static void wiimote_player_leds(struct connect_wii_wiimote_t* wm)
+static int wiimote_player_leds(unsigned player)
 {
-   int player   = wm->player ? wm->player : wm->unid + 1;
-   wm->leds_due = false;
-   wiimote_set_leds(wm, player > 0
-         ? WIIMOTE_LED_1 << ((player - 1) % 4) : WIIMOTE_LED_NONE);
-}
-
-/* Find what buttons are pressed. */
-static void wiimote_pressed_buttons(struct connect_wii_wiimote_t* wm, uint8_t* msg)
-{
-   /* Big-endian, and not necessarily aligned: assembled from bytes
-    * rather than loaded through a cast. */
-   wm->btns = (uint16_t)(((msg[0] << 8) | msg[1]) & WIIMOTE_BUTTON_ALL);
-}
-
-static int wiimote_classic_ctrl_handshake(struct connect_wii_wiimote_t* wm,
-      struct connect_wii_classic_ctrl_t* cc, uint8_t* data, uint16_t len)
-{
-   memset(cc, 0, sizeof(*cc));
-   wm->exp.type = EXP_CLASSIC;
-   return 1;
+   return player ? WIIMOTE_LED_1 << ((player - 1) % 4) : WIIMOTE_LED_NONE;
 }
 
 static float wiimote_normalize_and_interpolate(float min, float max, float t)
@@ -272,7 +208,7 @@ static float wiimote_normalize_and_interpolate(float min, float max, float t)
    return (t - min) / (max - min);
 }
 
-static void wiimote_process_axis(struct axis_t* axis, uint8_t raw)
+static int16_t wiimote_process_axis(wiimote_axis_t *axis, uint8_t raw)
 {
    if (!axis->has_center)
    {
@@ -286,39 +222,27 @@ static void wiimote_process_axis(struct axis_t* axis, uint8_t raw)
       axis->min    = raw;
    if (raw > axis->max)
       axis->max    = raw;
-   axis->raw_value = raw;
 
    if (raw < axis->center)
-      axis->value  = -wiimote_normalize_and_interpolate(
-            axis->center, axis->min, raw);
-   else if (raw > axis->center)
-      axis->value  = wiimote_normalize_and_interpolate(
-            axis->center, axis->max, raw);
-   else
-      axis->value  = 0;
+      return (int16_t)(-wiimote_normalize_and_interpolate(
+            axis->center, axis->min, raw) * 0x7fff);
+   if (raw > axis->center)
+      return (int16_t)(wiimote_normalize_and_interpolate(
+            axis->center, axis->max, raw) * 0x7fff);
+   return 0;
 }
 
-static void classic_ctrl_event(struct connect_wii_classic_ctrl_t* cc, uint8_t* msg)
+/* Only an expansion report changes the Classic Controller's half of
+ * the button word and its sticks. Remote-only reports leave them alone. */
+static void wiimote_classic_event(connect_wii_wiimote *wm, const uint8_t *msg)
 {
-   if (!cc)
-      return;
-
-   cc->btns = (uint16_t)(~((msg[4] << 8) | msg[5]) & CLASSIC_CTRL_BUTTON_ALL);
-
-   wiimote_process_axis(&cc->ljs.x, (msg[0] & 0x3F));
-   wiimote_process_axis(&cc->ljs.y, (msg[1] & 0x3F));
-   wiimote_process_axis(&cc->rjs.x, ((msg[0] & 0xC0) >> 3) |
-         ((msg[1] & 0xC0) >> 5) |   ((msg[2] & 0x80) >> 7));
-   wiimote_process_axis(&cc->rjs.y, (msg[2] & 0x1F));
-}
-
-/*
- * Handle data from the expansion.
- */
-static void wiimote_handle_expansion(struct connect_wii_wiimote_t* wm, uint8_t* msg)
-{
-   if (wm->exp.type == EXP_CLASSIC)
-      classic_ctrl_event(&wm->exp.cc.classic, msg);
+   uint32_t buttons = ~((msg[4] << 8) | msg[5]) & CLASSIC_CTRL_BUTTON_ALL;
+   wm->view.buttons.data[0] = (wm->view.buttons.data[0] & 0xffff) | (buttons << 16);
+   wm->view.axes[0] = wiimote_process_axis(&wm->axes[0], msg[0] & 0x3f);
+   wm->view.axes[1] = wiimote_process_axis(&wm->axes[1], msg[1] & 0x3f);
+   wm->view.axes[2] = wiimote_process_axis(&wm->axes[2],
+         ((msg[0] & 0xc0) >> 3) | ((msg[1] & 0xc0) >> 5) | (msg[2] >> 7));
+   wm->view.axes[3] = wiimote_process_axis(&wm->axes[3], msg[2] & 0x1f);
 }
 
 /* Extension setup writes one byte. The remaining 15 data bytes
@@ -422,6 +346,13 @@ static int wiimote_handshake(struct connect_wii_wiimote_t* wm,
    if (!wm)
       return 0;
 
+   /* Removal can interrupt either write or either read. Let the
+    * status handler cancel setup before accepting any more replies. */
+   if (event == WM_RPT_CTRL_STATUS
+         && !(data[2] & WM_CTRL_STATUS_BYTE1_ATTACHMENT)
+         && WIIMOTE_IS_SET(wm, WIIMOTE_STATE_EXP))
+      wm->handshake_state = 1;
+
    for (;;)
    {
       switch (wm->handshake_state)
@@ -489,7 +420,9 @@ static int wiimote_handshake(struct connect_wii_wiimote_t* wm,
                {
                   /* Attachment removed */
                   WIIMOTE_DISABLE_STATE(wm, WIIMOTE_STATE_EXP);
-                  wm->exp.type = EXP_NONE;
+                  wm->classic = false;
+                  wm->view.buttons.data[0] &= 0xffff;
+                  memset(wm->view.axes, 0, 4 * sizeof(wm->view.axes[0]));
 
                   if (WIIMOTE_IS_SET(wm,WIIMOTE_STATE_HANDSHAKE_COMPLETE))
                   {
@@ -525,6 +458,14 @@ static int wiimote_handshake(struct connect_wii_wiimote_t* wm,
                if (event != WM_RPT_READ)
                   return 0;
 
+               /* A failed ID read falls back to the remote alone. */
+               if (!len)
+               {
+                  wm->handshake_state = 2;
+                  continue;
+               }
+               if (len < 4)
+                  return 0;
                id =   ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16)
                     | ((uint32_t)data[2] << 8)  |  (uint32_t)data[3];
 
@@ -567,7 +508,8 @@ static int wiimote_handshake(struct connect_wii_wiimote_t* wm,
             if (event !=  WM_RPT_READ)
                return 0;
 
-            wiimote_classic_ctrl_handshake(wm, &wm->exp.cc.classic, data,len);
+            memset(wm->axes, 0, sizeof(wm->axes));
+            wm->classic = true;
             wm->handshake_state = 3;
             continue;
          case 6:
@@ -575,7 +517,7 @@ static int wiimote_handshake(struct connect_wii_wiimote_t* wm,
             WIIMOTE_ENABLE_STATE(wm, WIIMOTE_STATE_HANDSHAKE_COMPLETE);
             wm->handshake_state = 1;
 
-            wiimote_player_leds(wm);
+            wiimote_set_leds(wm, retro_atomic_load_relaxed_int(&wm->requested_leds));
             return 1;
          default:
             break;
@@ -587,10 +529,8 @@ static void hidpad_wii_set_player(void *data, unsigned player)
 {
    struct connect_wii_wiimote_t* device = (struct connect_wii_wiimote_t*)data;
    if (device)
-   {
-      device->player   = player ? (int)player : -1;
-      device->leds_due = true;
-   }
+      retro_atomic_store_relaxed_int(&device->requested_leds,
+            wiimote_player_leds(player));
 }
 
 static void hidpad_wii_deinit(void *data)
@@ -604,50 +544,19 @@ static void hidpad_wii_deinit(void *data)
 static void* hidpad_wii_init(void *data, uint32_t slot,
       hid_driver_t *driver)
 {
-   struct pad_connection *connection    = (struct pad_connection*)data;
-   struct connect_wii_wiimote_t *device = (struct connect_wii_wiimote_t*)
-      calloc(1, sizeof(struct connect_wii_wiimote_t));
+   connect_wii_wiimote *device;
+   if (!data || !driver || !driver->send_control)
+      return NULL;
+   if (!(device = (connect_wii_wiimote*)calloc(1, sizeof(*device))))
+      return NULL;
 
-   if (!device)
-      goto error;
-
-   if (!connection)
-      goto error;
-
-   device->connection = connection;
-   device->unid       = slot;
+   device->connection = (struct pad_connection*)data;
    device->state      = WIIMOTE_STATE_CONNECTED;
-   device->exp.type   = EXP_NONE;
    device->driver     = driver;
    device->ids_first  = PAD_CONNECTION_IDS_FIRST(driver);
-
-   wiimote_handshake(device, -1, NULL, -1);
-
+   retro_atomic_int_init(&device->requested_leds, wiimote_player_leds(slot + 1));
+   wiimote_handshake(device, -1, NULL, 0);
    return device;
-
-error:
-   hidpad_wii_deinit(device);
-   return NULL;
-}
-
-/* The remote's state into its view, at the end of each packet. */
-static void wiimote_view_update(struct connect_wii_wiimote_t* wm)
-{
-   const struct connect_wii_classic_ctrl_t *cc = &wm->exp.cc.classic;
-
-   /* TODO/FIXME - Broken? this doesn't match retropad! */
-   pad_view_set_buttons(&wm->view,
-         wm->btns | ((uint32_t)(uint16_t)cc->btns << 16), false);
-   if (wm->exp.type == EXP_CLASSIC)
-   {
-      wm->view.axes[0] = (int16_t)(cc->ljs.x.value * 0x7FFF);
-      wm->view.axes[1] = (int16_t)(cc->ljs.y.value * 0x7FFF);
-      wm->view.axes[2] = (int16_t)(cc->rjs.x.value * 0x7FFF);
-      wm->view.axes[3] = (int16_t)(cc->rjs.y.value * 0x7FFF);
-   }
-   else
-      wm->view.axes[0] = wm->view.axes[1] =
-      wm->view.axes[2] = wm->view.axes[3] = 0;
 }
 
 static int16_t hidpad_wii_get_axis(void *data, unsigned axis)
@@ -664,6 +573,8 @@ static void hidpad_wii_get_buttons(void *data, input_bits_t *state)
    struct connect_wii_wiimote_t* device = (struct connect_wii_wiimote_t*)data;
    if (device)
       *state = device->view.buttons;
+   else
+      BIT256_CLEAR_ALL_PTR(state);
 }
 
 static const input_pad_view_t *hidpad_wii_view(void *data)
@@ -685,45 +596,61 @@ static void hidpad_wii_packet_handler(void *data,
       packet++;
       size--;
    }
-   if (!size)
+   /* Every supported input starts with the remote's two buttons.
+    * Validate the rest before changing either input or setup state. */
+   if (size < 3)
       return;
    msg = packet + 1;
-
-   if (     device->leds_due
-         && WIIMOTE_IS_SET(device, WIIMOTE_STATE_HANDSHAKE_COMPLETE))
-      wiimote_player_leds(device);
-
    switch (packet[0])
    {
       case WM_RPT_BTN:
-         wiimote_pressed_buttons(device, msg);
-         /* Also the fallback that moves a handshake on past a write
-          * whose acknowledgement never came. */
-         if (     device->handshake_state == WIIMOTE_HS_AWAIT_INIT1_ACK
-               || device->handshake_state == WIIMOTE_HS_AWAIT_INIT2_ACK)
-            wiimote_handshake(device, WM_RPT_BTN, msg, -1);
          break;
       case WM_RPT_WRITE:
-         /* Acknowledgement of an output report: msg[2] is the report
-          * it answers, msg[3] the error code. */
-         wiimote_pressed_buttons(device, msg);
-         wiimote_handshake(device, WM_RPT_WRITE, msg, -1);
+      case WM_RPT_CTRL_STATUS:
+         if (size < 4)
+            return;
          break;
       case WM_RPT_READ:
-         wiimote_pressed_buttons(device, msg);
-         wiimote_handshake(device, WM_RPT_READ, msg + 5,
-               ((msg[2] & 0xF0) >> 4) + 1);
-         break;
-      case WM_RPT_CTRL_STATUS:
-         wiimote_pressed_buttons(device, msg);
-         wiimote_handshake(device,WM_RPT_CTRL_STATUS,msg,-1);
+         if (size < 6 || (!(msg[2] & 0x0f) && size < 7 + (msg[2] >> 4)))
+            return;
          break;
       case WM_RPT_BTN_EXP:
-         wiimote_pressed_buttons(device, msg);
-         wiimote_handle_expansion(device, msg+2);
+         if (size < 9)
+            return;
+         break;
+      default:
+         return;
+   }
+
+   if (WIIMOTE_IS_SET(device, WIIMOTE_STATE_HANDSHAKE_COMPLETE))
+   {
+      int leds = retro_atomic_load_relaxed_int(&device->requested_leds);
+      if (leds != device->leds)
+         wiimote_set_leds(device, leds);
+   }
+
+   device->view.buttons.data[0] = (device->view.buttons.data[0] & 0xffff0000u)
+      | (((msg[0] << 8) | msg[1]) & WIIMOTE_BUTTON_ALL);
+   switch (packet[0])
+   {
+      case WM_RPT_BTN:
+         if (device->handshake_state == WIIMOTE_HS_AWAIT_INIT1_ACK
+               || device->handshake_state == WIIMOTE_HS_AWAIT_INIT2_ACK)
+            wiimote_handshake(device, WM_RPT_BTN, msg, 0);
+         break;
+      case WM_RPT_WRITE:
+      case WM_RPT_CTRL_STATUS:
+         wiimote_handshake(device, packet[0], msg, 0);
+         break;
+      case WM_RPT_READ:
+         wiimote_handshake(device, WM_RPT_READ, msg + 5,
+               (msg[2] & 0x0f) ? 0 : (msg[2] >> 4) + 1);
+         break;
+      case WM_RPT_BTN_EXP:
+         if (device->classic)
+            wiimote_classic_event(device, msg + 2);
          break;
    }
-   wiimote_view_update(device);
 }
 
 static void hidpad_wii_set_rumble(void *data,

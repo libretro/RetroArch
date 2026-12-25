@@ -47,6 +47,13 @@ static void capture(void *handle, uint8_t *s, size_t len)
 }
 
 static hid_driver_t fake_driver;
+static void *changing_remote;
+
+static void change_player(void *handle, uint8_t *s, size_t len)
+{
+   capture(handle, s, len);
+   pad_connection_wii.set_player(changing_remote, 2);
+}
 
 /* sent[i][1] is the output report; for 0x16/0x17 bytes 2-5 are the
  * big-endian address and, for writes, byte 7 the first data byte. */
@@ -92,14 +99,36 @@ static void *new_remote(int slot)
    return pad_connection_wii.init(conn, slot, &fake_driver);
 }
 
-/* the getters as they read the remote's state before its view */
-static unsigned view_mismatches(struct connect_wii_wiimote_t *wm)
+/* Keep the old axis calculation independent of the handler's view. */
+struct reference_axis
 {
-   const struct connect_wii_classic_ctrl_t *cc = &wm->exp.cc.classic;
+   int min, center, max;
+   float value;
+};
+
+static void reference_move(struct reference_axis *a, int raw)
+{
+   if (!a->max)
+   {
+      a->center = raw;
+      /* The original unsigned minimum wraps below two, then the
+       * first sample immediately brings it back to raw. */
+      a->min = raw < 2 ? raw : raw - 2;
+      a->max = raw + 2;
+   }
+   if (raw < a->min)
+      a->min = raw;
+   if (raw > a->max)
+      a->max = raw;
+   a->value = (float)(raw - a->center) /
+      (raw < a->center ? a->center - a->min : a->max - a->center);
+}
+
+static unsigned view_mismatches(void *wm, uint32_t b,
+      const struct reference_axis *axes)
+{
    input_bits_t bits, want;
    unsigned k, bad = 0;
-   uint32_t b = wm->btns | ((uint32_t)(uint16_t)cc->btns << 16);
-
    BIT256_CLEAR_ALL(want);
    BITS_COPY32_PTR(&want, b);
    BIT256_CLEAR_ALL(bits);
@@ -110,15 +139,7 @@ static unsigned view_mismatches(struct connect_wii_wiimote_t *wm)
       bad++;
    for (k = 0; k < 16; k++)
    {
-      int16_t old = 0;
-      if (wm->exp.type == EXP_CLASSIC)
-         switch (k)
-         {
-            case 0: old = cc->ljs.x.value * 0x7FFF; break;
-            case 1: old = cc->ljs.y.value * 0x7FFF; break;
-            case 2: old = cc->rjs.x.value * 0x7FFF; break;
-            case 3: old = cc->rjs.y.value * 0x7FFF; break;
-         }
+      int16_t old = axes && k < 4 ? (int16_t)(axes[k].value * 0x7fff) : 0;
       if (     pad_connection_wii.get_axis(wm, k) != old
             || pad_connection_wii.view(wm)->axes[k] != old)
          bad++;
@@ -140,6 +161,7 @@ int main(void)
    static const uint8_t id_read[] = {
       0x52, 0x17, 0x04, 0xa4, 0x00, 0xfc, 0, 4 };
 
+   check(!new_remote(0), "reject a driver without send_control");
    fake_driver.send_control = capture;
 
    printf("acknowledged writes\n");
@@ -214,26 +236,97 @@ int main(void)
       pad_connection_wii.deinit(wm);
    }
 
-   printf("the view\n");
    {
-      struct connect_wii_wiimote_t *rm;
-      uint8_t exp[22];
+      uint8_t detached[] = { WM_RPT_CTRL_STATUS, 0, 0, 0, 0, 0, 0 };
+      uint8_t error[] = { WM_RPT_READ, 0, 0, 7, 0, 0xfc };
+      uint8_t cal[22] = { WM_RPT_READ, 0, 0, 0xf0, 0, 0x20 };
+      uint8_t exp[22] = { WM_RPT_BTN_EXP };
       unsigned n, i, bad = 0;
-      rm = (struct connect_wii_wiimote_t *)new_remote(3);
+      uint32_t classic = 0;
+      struct reference_axis axes[4] = {{0}};
+      bool attached = false;
+      ack[3] = WM_CMD_WRITE_DATA;
+      wm = new_remote(3);
+      base = nsent;
+      feed(wm, status, 3);
+      check(nsent == base, "short status leaves setup alone");
+      feed(wm, status, sizeof(status));
+      feed(wm, detached, sizeof(detached));
+      check(sent[nsent - 1][1] == WM_CMD_LED && sent[nsent - 1][2] == WIIMOTE_LED_4,
+            "unplug during setup returns to remote-only reporting");
+      base = nsent;
+      changing_remote = wm;
+      fake_driver.send_control = change_player;
+      pad_connection_wii.set_player(wm, 1);
+      feed(wm, btn, sizeof(btn));
+      fake_driver.send_control = capture;
+      changing_remote = NULL;
+      feed(wm, btn, sizeof(btn));
+      check(nsent == base + 2 && sent[base][2] == WIIMOTE_LED_1
+            && sent[base + 1][2] == WIIMOTE_LED_2,
+            "a player change during output survives until the next report");
+      pad_connection_wii.set_player(wm, 0);
+      pad_connection_wii.set_player(wm, 2);
+      feed(wm, btn, sizeof(btn));
+      check(nsent == base + 2, "cancelled player change sends nothing");
+      pad_connection_wii.deinit(wm);
+
+      wm = new_remote(3);
+      feed(wm, status, sizeof(status));
+      feed(wm, ack, sizeof(ack));
+      feed(wm, ack, sizeof(ack));
+      base = nsent;
+      feed(wm, error, sizeof(error));
+      check(nsent == base + 2 && sent[base][3] == WM_RPT_BTN,
+            "a failed extension ID read restores remote-only reporting");
+      pad_connection_wii.deinit(wm);
+
+      wm = new_remote(3);
       srand(5);
       for (n = 0; n < 20000; n++)
       {
-         /* a classic controller comes and goes */
          if (n % 5000 == 0)
-            rm->exp.type = (n / 5000) & 1 ? EXP_NONE : EXP_CLASSIC;
+         {
+            attached = !attached;
+            classic = 0;
+            memset(axes, 0, sizeof(axes));
+            if (attached)
+            {
+               feed(wm, status, sizeof(status));
+               feed(wm, ack, sizeof(ack));
+               feed(wm, ack, sizeof(ack));
+               base = nsent;
+               feed(wm, id_cc, 9);
+               check(nsent == base, "truncated extension ID ignored");
+               feed(wm, id_cc, sizeof(id_cc));
+               feed(wm, cal, sizeof(cal));
+               exp[1] = 1;
+               feed(wm, exp, 8);
+               check(!view_mismatches(wm, 0, NULL), "short expansion report ignored");
+            }
+            else
+            {
+               feed(wm, detached, sizeof(detached));
+               check(!view_mismatches(wm, 0, NULL), "unplug releases buttons and sticks");
+            }
+         }
          for (i = 0; i < sizeof(exp); i++)
             exp[i] = (uint8_t)rand();
          exp[0] = (rand() & 3) ? WM_RPT_BTN_EXP : WM_RPT_BTN;
-         feed(rm, exp, sizeof(exp));
-         bad += view_mismatches(rm);
+         if (attached && exp[0] == WM_RPT_BTN_EXP)
+         {
+            classic = (uint32_t)(~((exp[7] << 8) | exp[8]) & CLASSIC_CTRL_BUTTON_ALL) << 16;
+            reference_move(&axes[0], exp[3] & 63);
+            reference_move(&axes[1], exp[4] & 63);
+            reference_move(&axes[2], ((exp[3] >> 6) << 3) | ((exp[4] >> 6) << 1) | (exp[5] >> 7));
+            reference_move(&axes[3], exp[5] & 31);
+         }
+         feed(wm, exp, sizeof(exp));
+         bad += view_mismatches(wm, classic | (((exp[1] << 8) | exp[2])
+                  & WIIMOTE_BUTTON_ALL), axes);
       }
-      check(!bad, "its buttons and sticks are what the getters read from the remote");
-      pad_connection_wii.deinit(rm);
+      check(!bad, "buttons and sticks match across 20000 reports and hotplug");
+      pad_connection_wii.deinit(wm);
    }
 
    if (failures)
