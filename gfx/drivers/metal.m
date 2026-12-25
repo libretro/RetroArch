@@ -9011,15 +9011,17 @@ static unsigned metal_mip_levels(unsigned _width, unsigned _height)
 static bool metal_air_refused;
 
 /* Whether presets' passes are given to Metal as its own binary, which
- * rslc makes, rather than as source for its compiler. Asked for by
- * RETROARCH_METAL_AIR=1; the binary is for macOS 10.13, iOS 11. */
+ * rslc makes, rather than as source for its compiler: most of a pass's
+ * load is that compiler's. The binary is for macOS 10.13, iOS 11;
+ * RETROARCH_METAL_AIR=0 has every pass be source, to tell a fault of
+ * the binary's from one of the preset's. */
 static bool metal_air_wanted(void)
 {
    const char *want;
    if (metal_air_refused || metal_msl_version() < 20000)
       return false;
    want = getenv("RETROARCH_METAL_AIR");
-   return want && want[0] == '1' && !want[1];
+   return !want || want[0] != '0' || want[1];
 }
 
 /* The entry point of the .metallib in @air, whose reference is taken:

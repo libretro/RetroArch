@@ -299,15 +299,12 @@ int main(void)
    context.device = [MockDevice new];
    view.context   = &context;
 
-   /* not asked for: the source, and nothing else is tried */
-   unsetenv("RETROARCH_METAL_AIR");
-   preset("plain.slang", "plain.slang");
-   assert(build(false) == 0 && dev.sources == 4 && !data_made && !warnings);
+   /* turned off: the source, and nothing else is tried */
    setenv("RETROARCH_METAL_AIR", "0", 1);
    preset("plain.slang", "plain.slang");
    assert(build(false) == 0 && dev.sources == 4 && !data_made && !warnings);
 
-   setenv("RETROARCH_METAL_AIR", "1", 1);
+   unsetenv("RETROARCH_METAL_AIR");
    /* a Metal older than the binary's */
    msl_version = 10200;
    preset("plain.slang", "plain.slang");

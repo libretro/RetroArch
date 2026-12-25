@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """RetroArch itself with a preset, its passes given to Metal as rslc's
-binaries (RETROARCH_METAL_AIR=1) and as source, threaded video off and on:
+binaries and as source (RETROARCH_METAL_AIR=0), threaded video off and on:
 the binaries must be taken and the two pictures be one.
 
 --driver vulkan runs the same presets where there is no Metal; the variable
@@ -138,7 +138,9 @@ def picture(preset, threaded, binary):
     config = base / "retroarch.cfg"
     config.write_text("".join('%s = "%s"\n' % (k, str(v).lower() if isinstance(v, bool) else v)
                               for k, v in keys.items()), encoding="utf-8")
-    env = dict(os.environ, RETROARCH_METAL_AIR="1" if binary else "0")
+    env = {k: v for k, v in os.environ.items() if k != "RETROARCH_METAL_AIR"}
+    if not binary:
+        env["RETROARCH_METAL_AIR"] = "0"
     done = subprocess.run([str(args.retroarch.resolve()), "--config", str(config), "--verbose", "-L", str(core),
                            "--set-shader", str(out / (preset + ".slangp")), "--max-frames", "120", "--max-frames-ss",
                            "--max-frames-ss-path", str(shot)],
