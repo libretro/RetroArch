@@ -1004,6 +1004,13 @@ bool overlay_editor_test(const char *dir)
             REQUIRE(overlay_editor_adjust(12, OVERLAY_EDIT_DETENT, 1));
             REQUIRE(overlay_editor_adjust(8, OVERLAY_EDIT_SLIDE, 1));
             REQUIRE(overlay_editor_adjust(8, OVERLAY_EDIT_DEPTH, 1));
+            {
+               unsigned depth, threshold;
+               overlay_editor_feel(8, &depth, &threshold);
+               REQUIRE(depth == 5 && threshold == 20);
+               overlay_editor_feel(12, &depth, &threshold);
+               REQUIRE(depth == 0 && threshold == 20);
+            }
             REQUIRE(!strcmp(overlay_editor_value(8, OVERLAY_EDIT_DEPTH, value, sizeof(value)), "5%"));
             REQUIRE(overlay_editor_undo() && overlay_editor_redo());
             REQUIRE(overlay_editor_qr_write_page(page_text, sizeof(page_text), &qr_error));

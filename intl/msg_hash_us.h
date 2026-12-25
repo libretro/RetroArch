@@ -42475,6 +42475,10 @@ MSG_HASH(
    "Slide Up to Press"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_TEST_TRAVEL,
+   "Test Travel"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_DETENT,
    "Haptic Tick"
    )

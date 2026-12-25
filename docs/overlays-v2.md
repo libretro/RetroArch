@@ -80,6 +80,11 @@ The core still receives the full analog range. A tick requires keypress
 vibration to be enabled and supported by the device. Move back at least
 ten percentage points below the threshold or lift before triggering again.
 
+Drag across **Test Travel** to preview a partial press. The marker shows
+the threshold. Release to reset. With a gamepad, use Left and Right for
+five-percent steps and Confirm to switch between full and released.
+Testing leaves the preset and game inputs unchanged.
+
 Depth accepts 0–30 percent and the threshold accepts 20–90 percent.
 Omitting either setting or setting it to zero disables that effect.
 Turning off overlay animations leaves input thresholds active.

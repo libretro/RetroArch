@@ -1220,6 +1220,7 @@ const char *input_driver_get_ident(void);
 /* Whether the input driver can make the device vibrate on a key
  * press. */
 bool input_driver_has_keypress_vibrate(void);
+void input_driver_keypress_vibrate(void);
 
 /* Which input driver a window gets: input_driver_choice.c. */
 #if defined(_WIN32) || defined(_XBOX) || defined(__WINRT__)

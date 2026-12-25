@@ -10802,6 +10802,13 @@ bool input_driver_has_keypress_vibrate(void)
    return input && input->keypress_vibrate;
 }
 
+void input_driver_keypress_vibrate(void)
+{
+   const input_driver_t *input = input_driver_st.current_driver;
+   if (input && input->keypress_vibrate && config_get_ptr()->bools.vibrate_on_keypress)
+      input->keypress_vibrate();
+}
+
 uint64_t input_driver_get_capabilities(void)
 {
    const input_driver_t *input       = input_driver_st.current_driver;

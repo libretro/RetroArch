@@ -30,6 +30,8 @@ static enum image_type_enum menu_drop_image_type(const char *src, size_t len)
 #endif
 static enum msg_hash_enums last_message;
 #define runloop_msg_queue_push(msg, ...) ((void)(msg), assert(overlay_editor_busy() || last_message == MSG_OVERLAY_EDIT_TRACED || last_message == MSG_OVERLAY_EDIT_TRACE_FAILED || last_message == MSG_OVERLAY_QR_MISSING_PAGE))
+static unsigned preview_ticks;
+void input_driver_keypress_vibrate(void) { preview_ticks++; }
 #include "../../../menu/menu_overlay_canvas.inc"
 #include "../../../menu/menu_overlay_blend.h"
 
@@ -248,6 +250,12 @@ bool overlay_editor_adjust(unsigned i, enum overlay_editor_property prop, int de
    assert(prop == OVERLAY_EDIT_X);
    center_x += delta * 0.01f;
    return true;
+}
+
+void overlay_editor_feel(unsigned index, unsigned *depth, unsigned *threshold)
+{
+   *depth = 20;
+   *threshold = 50;
 }
 
 void overlay_editor_animation(unsigned i, unsigned *trigger, unsigned *ms,
@@ -974,6 +982,26 @@ static void check_tools(unsigned dims, bool touch)
    assert(overlay_canvas.context.tools[0] == MSG_OVERLAY_EDIT_DEPTH);
    point(&menu, dims, x, y, false, MENU_ACTION_RIGHT);
    assert(style_delta == 1 && overlay_canvas.context.open);
+   {
+      struct canvas_panel panel;
+      int row, mid;
+      preview_ticks = 0;
+      overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
+      row = panel.y + 2 * panel.row + panel.row / 2;
+      mid = panel.x + (panel.w + 1) / 2;
+      point(&menu, dims, mid, row, true, MENU_ACTION_NOOP);
+      assert(preview_ticks == 1 && overlay_canvas.context.latched);
+      point(&menu, dims, panel.x + panel.w * 45 / 100, row, true, MENU_ACTION_NOOP);
+      assert(preview_ticks == 1 && overlay_canvas.context.latched);
+      point(&menu, dims, mid + panel.w, row, true, MENU_ACTION_NOOP);
+      assert(preview_ticks == 1 && overlay_canvas.context.travel == 100);
+      point(&menu, dims, mid, row, false, MENU_ACTION_NOOP);
+      assert(!overlay_canvas.context.travel && !overlay_canvas.context.latched);
+      point(&menu, dims, mid, row, false, MENU_ACTION_OK);
+      assert(preview_ticks == 2 && overlay_canvas.context.travel == 100);
+      point(&menu, dims, mid, row, false, MENU_ACTION_LEFT);
+      assert(overlay_canvas.context.travel == 95 && preview_ticks == 2);
+   }
    point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);

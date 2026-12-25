@@ -969,6 +969,18 @@ static bool editor_style(unsigned index, struct overlay_v2_style *style)
    return !strncmp(art, "@shape/", 7) && input_overlay_v2_style_parse(art, style);
 }
 
+void overlay_editor_feel(unsigned index, unsigned *depth, unsigned *threshold)
+{
+   unsigned amount = 0, point = 0;
+   if (index < overlay_editor_count())
+   {
+      amount = (unsigned)strtoul(editor_desc(index, "_press_depth"), NULL, 10);
+      point = (unsigned)strtoul(editor_desc(index, "_travel_threshold"), NULL, 10);
+   }
+   *depth = amount <= 30 ? amount : 0;
+   *threshold = point >= 20 && point <= 90 ? point : 0;
+}
+
 void overlay_editor_animation(unsigned index, unsigned *trigger, unsigned *ms,
       float *scale, float *opacity)
 {

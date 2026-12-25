@@ -64,7 +64,15 @@ static void overlay_canvas_style_values(struct canvas_context *ctx, unsigned ind
    for (i = 0; i + 1 < ctx->tool_count; i++)
    {
       char buf[48];
-      const char *value = overlay_editor_value(index,
+      const char *value;
+      if (ctx->tools[i] == MSG_OVERLAY_EDIT_TEST_TRAVEL)
+      {
+         overlay_editor_feel(index, &ctx->depth, &ctx->threshold);
+         ctx->travel = 0;
+         ctx->latched = false;
+         continue;
+      }
+      value = overlay_editor_value(index,
             overlay_canvas_style_prop(ctx->tools[i]), buf, sizeof(buf));
       snprintf(overlay_canvas.page_names[i], sizeof(overlay_canvas.page_names[i]),
             "-  %s  %s  +", msg_hash_to_str(ctx->tools[i]), value);
@@ -171,6 +179,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       rows[n++] = MSG_OVERLAY_EDIT_DEPTH;
       rows[n++] = overlay_editor_can_adjust(index, OVERLAY_EDIT_DETENT)
             ? MSG_OVERLAY_EDIT_DETENT : MSG_OVERLAY_EDIT_SLIDE;
+      rows[n++] = MSG_OVERLAY_EDIT_TEST_TRAVEL;
    }
    else if (choice == MSG_OVERLAY_EDIT_STYLE)
    {

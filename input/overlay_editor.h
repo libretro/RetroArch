@@ -55,6 +55,7 @@ bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, in
 bool overlay_editor_bounds(unsigned index, bool visual, float *cx, float *cy,
       float *half_w, float *half_h);
 bool overlay_editor_hitbox(unsigned index, float *cx, float *cy, float *half_w, float *half_h);
+void overlay_editor_feel(unsigned index, unsigned *depth, unsigned *threshold);
 void overlay_editor_animation(unsigned index, unsigned *trigger, unsigned *ms, float *scale, float *opacity);
 bool overlay_editor_save_copy(void);
 #define OVERLAY_EDITOR_ADJUST_STEP 0.005f

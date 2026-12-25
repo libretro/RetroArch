@@ -73,6 +73,8 @@ struct canvas_context
 {
    enum msg_hash_enums tools[12];
    unsigned tool_count, binding_first;
+   unsigned travel, depth, threshold;
+   bool latched;
    bool bindings, multi, style, decrement;
    char current_binding[48];
    bool can_fit, fit_portrait, can_pair;
@@ -360,7 +362,10 @@ static void overlay_canvas_publish(void)
       {
          const struct canvas_sprite *sprite = &bank->sprites[bank->sprites[i].owner];
          struct overlay_v2_motion *motion = &bank->sprites[i].motion;
-         if (!overlay_canvas.comparison && motion->duration_ms)
+         if (frame->context.open && frame->context.tool_count &&
+               frame->context.tools[0] == MSG_OVERLAY_EDIT_DEPTH && i == frame->selected)
+            c->scale = 1.0f - frame->context.travel * frame->context.depth * 0.0001f;
+         else if (!overlay_canvas.comparison && motion->duration_ms)
          {
             overlay_v2_motion_sample(motion, now, frame->pressed && i == frame->selected);
             if (motion->loop || (motion->pressed && motion->phase_us < motion->duration_ms * 1000)
@@ -1132,6 +1137,33 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
          ctx->decrement = px < panel.x + panel.w / 2;
          overlay_canvas.choosing = true;
       }
+   }
+   /* Scrubbing is preview-only. Capture the row until lift, including
+    * drags past the ends, without changing the preset or its undo stack. */
+   if (!dismiss && ctx->tool_count &&
+         ctx->tools[ctx->focus] == MSG_OVERLAY_EDIT_TEST_TRAVEL &&
+         (overlay_canvas.choosing || accept || action == MENU_ACTION_LEFT ||
+          action == MENU_ACTION_RIGHT))
+   {
+      unsigned value = ctx->travel;
+      if (overlay_canvas.choosing)
+      {
+         int offset = MAX(0, MIN(px - panel.x, panel.w));
+         value = down ? (unsigned)((offset * 100 + panel.w / 2) / MAX(1, panel.w)) : 0;
+      }
+      else if (action == MENU_ACTION_LEFT)
+         value = value > 5 ? value - 5 : 0;
+      else if (action == MENU_ACTION_RIGHT)
+         value = MIN(value + 5, 100u);
+      else
+         value = value ? 0 : 100;
+      if (overlay_v2_crossed(ctx->threshold, (int16_t)(value * 32767 / 100), &ctx->latched))
+         input_driver_keypress_vibrate();
+      ctx->travel = value;
+      overlay_canvas.choosing = down;
+      overlay_canvas.pressed = down;
+      overlay_canvas.bank->refresh = true;
+      return MSG_UNKNOWN;
    }
    if (overlay_canvas.choosing)
    {
@@ -2178,7 +2210,12 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
                   ? frame->context.destination + 1 : frame->context.page_current + 1);
             text = prompt;
          }
-         if (frame->context.style && i + 1 < panel.count)
+         if (choice == MSG_OVERLAY_EDIT_TEST_TRAVEL)
+         {
+            snprintf(prompt, sizeof(prompt), "%.108s  %u%%", msg_hash_to_str(choice), frame->context.travel);
+            text = prompt;
+         }
+         else if (frame->context.style && i + 1 < panel.count)
             text = frame->page_names[i];
          if (frame->context.bindings && choice == MSG_OVERLAY_EDIT_BINDING)
          {
@@ -2191,6 +2228,19 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             size = MIN(size, MAX(1, (int)(panel.w * 3 / (2 * (strlen(text) + 1)))));
          rect(ctx, dims, panel.x, top, panel.w, panel.row,
                focus ? 0xff48dacc : 0xff343c47);
+         if (choice == MSG_OVERLAY_EDIT_TEST_TRAVEL)
+         {
+            int line = MAX(1, panel.row / 16);
+            int y = top + panel.row - 2 * line;
+            int fill = panel.w * frame->context.travel / 100;
+            rect(ctx, dims, panel.x, y, panel.w, line, 0xff172028);
+            if (fill)
+               rect(ctx, dims, panel.x, y, fill, line,
+                     frame->context.latched ? 0xffffce54 : 0xffeefaff);
+            if (frame->context.threshold)
+               rect(ctx, dims, panel.x + panel.w * frame->context.threshold / 100,
+                     y - line, line, line * 3, 0xffff953c);
+         }
          if (choice == MSG_OVERLAY_EDIT_TEST && frame->pressed)
             rect(ctx, dims, panel.x + panel.row / 4, top + panel.row * 3 / 8,
                   panel.row / 4, panel.row / 4, focus ? 0xff101418 : 0xff48dacc);
