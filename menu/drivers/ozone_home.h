@@ -734,6 +734,34 @@ static bool ozone_home_art_path(playlist_t *pl, size_t index, char *out)
          && fill_pathname_join(out, root, name, PATH_MAX_LENGTH);
 }
 
+/* PS3 disc and installed games keep XMB artwork beside USRDIR.
+ * Match the executable layout before probing either file. */
+static bool ozone_home_ps3_art(playlist_t *pl, size_t index,
+      const char *name, char *out)
+{
+   const struct playlist_entry *entry = NULL;
+   const char *base;
+   size_t prefix;
+   playlist_get_index(pl, index, &entry);
+   if (!entry || string_is_empty(entry->path))
+      return false;
+   base = path_basename(entry->path);
+   if (!string_is_equal_case_insensitive(base, "EBOOT.BIN")
+         || strstr(entry->path, "://") || path_contains_compressed_file(entry->path))
+      return false;
+   prefix = base - entry->path;
+   if (prefix < STRLEN_CONST("USRDIR/"))
+      return false;
+   prefix -= STRLEN_CONST("USRDIR/");
+   if ((prefix && !PATH_CHAR_IS_SLASH(entry->path[prefix - 1]))
+         || !string_starts_with_case_insensitive(entry->path + prefix, "USRDIR")
+         || prefix + strlen(name) >= PATH_MAX_LENGTH)
+      return false;
+   memcpy(out, entry->path, prefix);
+   strlcpy(out + prefix, name, PATH_MAX_LENGTH - prefix);
+   return true;
+}
+
 static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
       const settings_t *settings, unsigned dims, bool pointer)
 {
@@ -898,18 +926,42 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
          unsigned slot = ozone_cover_slot(h, i);
          unsigned char *attempt = &h->attempts[slot];
          gfx_thumbnail_t *cover = &h->covers[slot];
-         if (!*attempt && cover->status == GFX_THUMBNAIL_STATUS_UNKNOWN)
+         enum { HOME_OVERRIDE, HOME_ICON, HOME_PICTURE, HOME_PLAYLIST };
+         /* Advance only on a miss, including asynchronous decode failures.
+          * Keep the final miss cached until this slot is recycled. */
+         while (cover->status == GFX_THUMBNAIL_STATUS_UNKNOWN
+               || cover->status == GFX_THUMBNAIL_STATUS_MISSING)
          {
             char art[PATH_MAX_LENGTH];
-            if (ozone_home_art_path(pl, item->index, art) && path_is_valid(art))
-               gfx_thumbnail_request_file(art, cover, batch.upscale_threshold);
+            if (cover->status == GFX_THUMBNAIL_STATUS_MISSING)
+            {
+               if (*attempt + 1u >= HOME_PLAYLIST + ARRAY_SIZE(types))
+                  break;
+               gfx_thumbnail_reset(cover);
+               (*attempt)++;
+            }
+            if (*attempt >= HOME_PLAYLIST)
+               break;
+            if (*attempt == HOME_OVERRIDE)
+            {
+               if (!ozone_home_art_path(pl, item->index, art))
+               {
+                  *attempt = HOME_ICON;
+                  continue;
+               }
+            }
+            else if (!ozone_home_ps3_art(pl, item->index,
+                     *attempt == HOME_ICON ? "ICON0.PNG" : "PIC1.PNG", art))
+            {
+               *attempt = HOME_PLAYLIST;
+               break;
+            }
+            gfx_thumbnail_request_file(art, cover, batch.upscale_threshold);
+            if (cover->status != GFX_THUMBNAIL_STATUS_MISSING)
+               break;
          }
-         if (cover->status == GFX_THUMBNAIL_STATUS_MISSING && *attempt + 1u < ARRAY_SIZE(types))
-         {
-            gfx_thumbnail_reset(cover);
-            (*attempt)++;
-         }
-         ozone->cover_path->playlist_right_mode = types[*attempt];
+         ozone->cover_path->playlist_right_mode = types[
+               *attempt >= HOME_PLAYLIST ? *attempt - HOME_PLAYLIST : 0];
          gfx_thumbnail_process_cover(&batch, item->index, cover, true);
       }
       if (i == h->tile)
