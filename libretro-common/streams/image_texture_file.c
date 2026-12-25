@@ -70,6 +70,8 @@ void image_png_batch_release(struct image_png_batch *batch)
 #endif
    data_transfer_free(batch->input);
    batch->input = NULL;
+   free(batch->file_spare);
+   batch->file_spare = NULL;
 }
 
 bool image_texture_load_request_sink_batch(struct image_png_batch *batch,
@@ -96,8 +98,9 @@ bool image_texture_load_request_sink_batch(struct image_png_batch *batch,
       bool thumbnail = !should_abort && type == IMAGE_TYPE_PNG && cap && sink;
       bool reuse = batch && !should_abort && type == IMAGE_TYPE_PNG;
       size_t first_read = thumbnail ? 1024 * 1024 : (64 + 4) * 1024;
-      data_transfer_t *window = data_transfer_open_window_cached(path, 0,
-            should_abort ? 0 : first_read, reuse ? &batch->input : NULL);
+      data_transfer_t *window = data_transfer_open_window_batch(path, 0,
+            should_abort ? 0 : first_read, reuse ? &batch->input : NULL,
+            reuse ? &batch->file_spare : NULL);
       if (window)
       {
          bool loaded;

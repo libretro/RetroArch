@@ -31,6 +31,14 @@
 
 RETRO_BEGIN_DECLS
 
+/* Internal pair for scoped file reads. Start *spare at NULL, free it
+ * after the batch. Only return handles opened with a non-NULL spare.
+ * An escaped handle may instead be closed by the ordinary close. */
+libretro_vfs_implementation_file *retro_vfs_file_open_cached_impl(
+      const char *path, unsigned mode, unsigned hints, void **spare);
+int retro_vfs_file_close_cached_impl(libretro_vfs_implementation_file *stream,
+      void **spare);
+
 libretro_vfs_implementation_file *retro_vfs_file_open_impl(const char *path, unsigned mode, unsigned hints);
 
 /* Deallocate a range of a file without changing its length; see

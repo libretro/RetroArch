@@ -1020,6 +1020,21 @@ bool retro_vfs_file_identity_impl(libretro_vfs_implementation_file *stream,
    return false;
 }
 
+/* UWP handles own their path separately. Keep ordinary ownership. */
+libretro_vfs_implementation_file *retro_vfs_file_open_cached_impl(
+      const char *path, unsigned mode, unsigned hints, void **spare)
+{
+   (void)spare;
+   return retro_vfs_file_open_impl(path, mode, hints);
+}
+
+int retro_vfs_file_close_cached_impl(libretro_vfs_implementation_file *stream,
+      void **spare)
+{
+   (void)spare;
+   return retro_vfs_file_close_impl(stream);
+}
+
 libretro_vfs_implementation_file *retro_vfs_file_open_stable_impl(
       const char *path, struct retro_vfs_file_identity *id)
 {

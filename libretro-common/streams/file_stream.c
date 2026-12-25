@@ -579,9 +579,28 @@ RFILE* filestream_open(const char *path, unsigned mode, unsigned hints)
 RFILE *filestream_open_read_or_consume(const char *path,
       bool (*consume)(RFILE *file, void *ud), void *ud)
 {
+   return filestream_open_read_cached(path, consume, ud, NULL);
+}
+
+RFILE *filestream_open_read_cached(const char *path,
+      bool (*consume)(RFILE *file, void *ud), void *ud, void **spare)
+{
    RFILE file;
    RFILE *owner;
-   if (!path || !consume || !filestream_init(&file, path,
+   if (!path || !consume)
+      return NULL;
+   if (filestream_open_cb || filestream_close_cb)
+      spare = NULL;
+   if (spare)
+   {
+      libretro_vfs_implementation_file *fp = retro_vfs_file_open_cached_impl(
+            path, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE, spare);
+      if (!fp)
+         return NULL;
+      filestream_attach(&file, (struct retro_vfs_file_handle*)fp,
+            RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   }
+   else if (!filestream_init(&file, path,
             RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE))
       return NULL;
    if (!consume(&file, ud) && (owner = (RFILE*)malloc(sizeof(*owner))))
@@ -589,6 +608,13 @@ RFILE *filestream_open_read_or_consume(const char *path,
       /* Move the entire cursor, including any pending lookahead. */
       *owner = file;
       return owner;
+   }
+   if (spare)
+   {
+      retro_vfs_file_close_cached_impl((libretro_vfs_implementation_file*)file.hfile, spare);
+      free(file.rbuf);
+      free(file.pbuf);
+      return NULL;
    }
    filestream_deinit(&file);
    return NULL;

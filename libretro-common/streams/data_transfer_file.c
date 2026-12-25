@@ -204,6 +204,12 @@ data_transfer_t *data_transfer_open_window_ex(const char *path, size_t keep,
 data_transfer_t *data_transfer_open_window_cached(const char *path, size_t keep,
       size_t first_read, data_transfer_t **cache)
 {
+   return data_transfer_open_window_batch(path, keep, first_read, cache, NULL);
+}
+
+data_transfer_t *data_transfer_open_window_batch(const char *path, size_t keep,
+      size_t first_read, data_transfer_t **cache, void **spare)
+{
    data_transfer_t *dt;
    struct data_transfer_first_read first = {0};
    RFILE *f;
@@ -211,7 +217,7 @@ data_transfer_t *data_transfer_open_window_cached(const char *path, size_t keep,
    {
       first.cache = cache;
       first.limit = first_read;
-      f = filestream_open_read_or_consume(path, data_transfer_try_resident, &first);
+      f = filestream_open_read_cached(path, data_transfer_try_resident, &first, spare);
       if (!f)
          return first.dt;
    }

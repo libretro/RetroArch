@@ -36,6 +36,7 @@
 #include "../image_cms/jpeg_fixtures.h"
 #include "../image_cms/webp_fixtures.h"
 #include <streams/image_texture_file.h>
+#include <streams/file_stream.h>
 #ifdef HAVE_THREADS
 #include <rthreads/rthreads.h>
 #endif
@@ -1330,6 +1331,19 @@ static void check_jpeg_window(enum jpeg_test_mode mode, bool profile)
    free(buf);
 }
 
+static bool read_signature(RFILE *file, void *ud)
+{
+   int *value = (int*)ud;
+   *value = filestream_getc(file);
+   return true;
+}
+
+static bool keep_after_signature(RFILE *file, void *ud)
+{
+   read_signature(file, ud);
+   return false;
+}
+
 int main(void)
 {
    size_t len = 0, apng_len = 0;
@@ -1590,6 +1604,23 @@ int main(void)
          }
       }
       paths[5] = NULL;
+      {
+         void *spare = NULL;
+         int first = -1;
+         RFILE *held;
+         filestream_open_read_cached(names[0], read_signature, &first, &spare);
+         CHECK(first == 137, "consume the first PNG signature");
+         held = filestream_open_read_cached(names[1], keep_after_signature,
+               &first, &spare);
+         filestream_open_read_cached(names[2], read_signature, &first, &spare);
+         first = -1;
+         filestream_open_read_cached(names[4], read_signature, &first, &spare);
+         free(spare);
+         CHECK(first == 137 && held && filestream_getc(held) == 'P',
+               "escaped stream keeps its cursor across failed opens and reuse");
+         if (held)
+            filestream_close(held);
+      }
       req.rgba = false;
       /* Exercise successive joins with the same output storage. */
       for (batch = 0; batch < 16; batch++)

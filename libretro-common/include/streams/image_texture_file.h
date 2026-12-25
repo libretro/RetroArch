@@ -38,6 +38,7 @@ struct image_png_batch
 {
    struct rpng_pool pool;
    struct data_transfer *input;
+   void *file_spare;
 };
 
 void image_png_batch_release(struct image_png_batch *batch);
