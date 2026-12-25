@@ -61,14 +61,28 @@ struct pad_control
    int x, y, w, h;
 };
 
-static const struct pad_control pad_common[] = {
+static const struct pad_control pad_dpad[] = {
    { "dpad_area", NULL, 209, 0, 174, 174 },
    { "left", "dpad_left", 113, 0, 78, 56 },
    { "right", "dpad_right", 305, 0, 78, 56 },
    { "up", "dpad_up", 209, -96, 56, 78 },
-   { "down", "dpad_down", 209, 96, 56, 78 },
+   { "down", "dpad_down", 209, 96, 56, 78 }
+};
+
+static const struct pad_control pad_center[] = {
    { "select", "button_select", -95, 0, 50, 36 },
    { "start", "button_start", 95, 0, 50, 36 },
+   { "menu_toggle", "menu_hamburger", 0, 0, 39, 39 }
+};
+
+static const struct pad_control pad_start[] = {
+   { "start", "button_start", 62, 0, 50, 36 },
+   { "menu_toggle", "menu_hamburger", -62, 0, 39, 39 }
+};
+
+static const struct pad_control pad_options[] = {
+   { "l", "button_1", -118, 0, 52, 52 },
+   { "r", "button_2", 118, 0, 52, 52 },
    { "menu_toggle", "menu_hamburger", 0, 0, 39, 39 }
 };
 
@@ -134,6 +148,22 @@ static const struct pad_control pad_sms[] = {
    { "a", "button_2", 120, 0, 96, 96 }
 };
 
+static const struct pad_control pad_pce[] = {
+   { "b", "button_ii/6a2347ff/ffffffff/4", 332, 0, 96, 96 },
+   { "a", "button_i/6a2347ff/ffffffff/4", 120, 0, 96, 96 }
+};
+
+/* The left A and right B keys bind to RetroPad B and A respectively. */
+static const struct pad_control pad_ngp[] = {
+   { "b", "button_a/25364aff/f5ede1ff/4", 322, 46, 92, 92 },
+   { "a", "button_b/25364aff/f5ede1ff/4", 120, -46, 92, 92 }
+};
+
+static const struct pad_control pad_lynx[] = {
+   { "b", "button_b/25252aff/ffb444ff/4", 325, 39, 90, 90 },
+   { "a", "button_a/25252aff/ffb444ff/4", 120, -39, 90, 90 }
+};
+
 static const struct pad_control pad_ps[] = {
    { "y", "button_square/282828ff/ff9bd1ff/4", 357, 0, 72, 72 },
    { "x", "button_triangle/282828ff/64e6bbff/4", 232, -125, 72, 72 },
@@ -162,21 +192,25 @@ static const struct pad_control pad_sticks[] = {
    { "analog_right", "thumb", 167, 352, 72, 72 }
 };
 
-#define BUILTIN_PAD(id, name, file, face, sticks) \
-   { "builtin:" id, name, file "-custom.cfg", face, sizeof(face) / sizeof(*face), sticks }
+#define BUILTIN_PAD(id, name, file, center, face, sticks) \
+   { "builtin:" id, name, file "-custom.cfg", center, sizeof(center) / sizeof(*center), \
+     face, sizeof(face) / sizeof(*face), sticks }
 const struct overlay_builtin_pad overlay_builtin_pads[] = {
-   { OVERLAY_V2_BUILTIN_PATH, "Neo-Retropad", "Neo-Retropad-custom.cfg", NULL, 0, false },
-   BUILTIN_PAD("classic-2", "Classic 2-Button", "Classic-2", pad_two, false),
-   BUILTIN_PAD("classic-4", "Classic 4-Button", "Classic-4", pad_four, false),
-   BUILTIN_PAD("arcade-6", "Arcade 6-Button", "Arcade-6", pad_six, false),
-   BUILTIN_PAD("genesis", "Genesis / Mega Drive", "Genesis", pad_genesis, false),
-   BUILTIN_PAD("snes", "SNES / Super Famicom", "SNES", pad_snes, false),
-   BUILTIN_PAD("game-boy", "Game Boy / Color", "Game-Boy", pad_gameboy, false),
-   BUILTIN_PAD("playstation", "PlayStation", "PlayStation", pad_ps, true),
-   BUILTIN_PAD("dual-analog", "Dual Analog", "Dual-Analog", pad_dual, true),
-   BUILTIN_PAD("gba", "Game Boy Advance", "Game-Boy-Advance", pad_gba, false),
-   BUILTIN_PAD("nes", "NES / Famicom", "NES", pad_nes, false),
-   BUILTIN_PAD("sms", "Master System / Game Gear", "Master-System", pad_sms, false)
+   { OVERLAY_V2_BUILTIN_PATH, "Neo-Retropad", "Neo-Retropad-custom.cfg", NULL, 0, NULL, 0, false },
+   BUILTIN_PAD("classic-2", "Classic 2-Button", "Classic-2", pad_center, pad_two, false),
+   BUILTIN_PAD("classic-4", "Classic 4-Button", "Classic-4", pad_center, pad_four, false),
+   BUILTIN_PAD("arcade-6", "Arcade 6-Button", "Arcade-6", pad_center, pad_six, false),
+   BUILTIN_PAD("genesis", "Genesis / Mega Drive", "Genesis", pad_center, pad_genesis, false),
+   BUILTIN_PAD("snes", "SNES / Super Famicom", "SNES", pad_center, pad_snes, false),
+   BUILTIN_PAD("game-boy", "Game Boy / Color", "Game-Boy", pad_center, pad_gameboy, false),
+   BUILTIN_PAD("playstation", "PlayStation", "PlayStation", pad_center, pad_ps, true),
+   BUILTIN_PAD("dual-analog", "Dual Analog", "Dual-Analog", pad_center, pad_dual, true),
+   BUILTIN_PAD("gba", "Game Boy Advance", "Game-Boy-Advance", pad_center, pad_gba, false),
+   BUILTIN_PAD("nes", "NES / Famicom", "NES", pad_center, pad_nes, false),
+   BUILTIN_PAD("sms", "Master System / Game Gear", "Master-System", pad_start, pad_sms, false),
+   BUILTIN_PAD("pce", "PC Engine / TurboGrafx-16", "PC-Engine", pad_center, pad_pce, false),
+   BUILTIN_PAD("ngp", "Neo Geo Pocket / Color", "Neo-Geo-Pocket", pad_start, pad_ngp, false),
+   BUILTIN_PAD("lynx", "Atari Lynx", "Atari-Lynx", pad_options, pad_lynx, false)
 };
 #undef BUILTIN_PAD
 
@@ -203,7 +237,23 @@ static const struct pad_system pad_systems[] = {
    { "Sega - Mega Drive - Genesis", "builtin:genesis", "md|gen|smd" },
    { "Sega - Mega-CD - Sega CD", "builtin:genesis", "" },
    { "Sega - 32X", "builtin:genesis", "32x" },
-   { "Sony - PlayStation", "builtin:playstation", "" }
+   { "Sony - PlayStation", "builtin:playstation", "" },
+   { "NEC - PC Engine - TurboGrafx 16", "builtin:pce", "pce" },
+   { "NEC - PC Engine CD - TurboGrafx-CD", "builtin:pce", "" },
+   { "NEC - PC Engine SuperGrafx", "builtin:pce", "sgx" },
+   { "SNK - Neo Geo Pocket", "builtin:ngp", "ngp" },
+   { "SNK - Neo Geo Pocket Color", "builtin:ngp", "ngc|ngpc" },
+   { "Atari - Lynx", "builtin:lynx", "lnx" },
+   { "FBNeo - Arcade Games", "builtin:arcade-6", "" },
+   { "HBMAME", "builtin:arcade-6", "" },
+   { "MAME", "builtin:arcade-6", "" },
+   { "MAME 2000", "builtin:arcade-6", "" },
+   { "MAME 2003", "builtin:arcade-6", "" },
+   { "MAME 2003-Plus", "builtin:arcade-6", "" },
+   { "MAME 2003 (Midway)", "builtin:arcade-6", "" },
+   { "MAME 2010", "builtin:arcade-6", "" },
+   { "MAME 2015", "builtin:arcade-6", "" },
+   { "MAME 2016", "builtin:arcade-6", "" }
 };
 
 static const struct pad_system *pad_system_find(const char *name, size_t len)
@@ -266,16 +316,15 @@ const char *overlay_builtin_preferred(const char *preset, const char *playlist_d
 config_file_t *overlay_builtin_load(const char *path)
 {
    const struct overlay_builtin_pad *pad = overlay_builtin_find(path);
-   unsigned common = sizeof(pad_common) / sizeof(*pad_common);
+   const unsigned directions = sizeof(pad_dpad) / sizeof(*pad_dpad);
+   unsigned common;
    unsigned page, count;
    config_file_t *conf;
    if (!pad)
       return NULL;
    if (pad == overlay_builtin_pads)
       return overlay_v2_builtin_config();
-   /* Master System and Game Gear have Start/Pause but no Select. */
-   if (pad->face == pad_sms)
-      common--;
+   common = directions + pad->center_count;
    count = common + pad->face_count;
    if (pad->sticks)
       count += sizeof(pad_sticks) / sizeof(*pad_sticks);
@@ -299,25 +348,23 @@ config_file_t *overlay_builtin_load(const char *path)
       config_set_uint(conf, page ? "overlay1_descs" : "overlay0_descs", count);
       for (i = 0; i < count; i++)
       {
-         unsigned slot = i + (pad->face == pad_sms && i >= 5);
-         const struct pad_control *c = i < common ? pad_common + slot :
+         const struct pad_control *c = i < directions ? pad_dpad + i :
+               i < common ? pad->center + (i - directions) :
                i < common + pad->face_count ? pad->face + (i - common) :
                pad_sticks + (i - common - pad->face_count);
          float x = c->x, y = height - (pad->sticks ? 510 : 370) + c->y;
          /* Negative face-cluster offsets anchor controls to the left edge. */
          if (i >= common)
             x = x < 0 ? -x : width - x;
-         else if (i >= 5)
+         else if (i >= directions)
          {
-            if (pad->face == pad_sms)
-               x = i == 5 ? 62 : -62;
             x += width / 2;
             y = height - 94;
          }
          snprintf(key, sizeof(key), "overlay%u_desc%u", page, i);
          snprintf(value, sizeof(value), "%s,%.6f,%.6f,%s,%.6f,%.6f",
                c->bind, x / width, y / height,
-               i < 5 || (pad->face == pad_gba && i >= common + 2) ? "rect" : "radial",
+               i < directions || (pad->face == pad_gba && i >= common + 2) ? "rect" : "radial",
                c->w / width, c->h / height);
          config_set_string(conf, key, value);
          if (c->shape)
@@ -352,7 +399,7 @@ config_file_t *overlay_builtin_load(const char *path)
             snprintf(key, sizeof(key), "overlay%u_desc%u_saturate_pct", page, i);
             config_set_float(conf, key, thumb ? 1.75f : 1000000.0f);
          }
-         if (i < 5)
+         if (i < directions)
          {
             snprintf(key, sizeof(key), "overlay%u_desc%u_group", page, i);
             config_set_string(conf, key, "dpad");

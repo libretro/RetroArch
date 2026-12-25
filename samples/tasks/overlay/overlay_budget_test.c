@@ -1059,6 +1059,12 @@ static void lane_preferred_gamepad(void)
       { "Nintendo - Family Computer Disk System.lpl", NULL, "fds", "builtin:nes" },
       { NULL, "Nintendo - Nintendo Entertainment System", "zip", "builtin:nes" },
       { NULL, "Sega - Game Gear", "gg", "builtin:sms" },
+      { NULL, "NEC - PC Engine SuperGrafx|NEC - PC Engine - TurboGrafx 16|NEC - PC Engine CD - TurboGrafx-CD", "chd", "builtin:pce" },
+      { NULL, "SNK - Neo Geo Pocket|SNK - Neo Geo Pocket Color", "zip", "builtin:ngp" },
+      { "Atari - Lynx.lpl", NULL, "lnx", "builtin:lynx" },
+      { "FBNeo - Arcade Games.lpl", NULL, "zip", "builtin:arcade-6" },
+      { NULL, "MAME 2003-Plus", "zip", "builtin:arcade-6" },
+      { NULL, "MAME - Software List", "zip", OVERLAY_V2_BUILTIN_PATH },
       { NULL, NULL, NULL, OVERLAY_V2_BUILTIN_PATH }
    };
    unsigned i;
@@ -1179,7 +1185,7 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20};
       unsigned pad;
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
       {

@@ -14,12 +14,14 @@ struct overlay_builtin_pad
    const char *path;
    const char *name;
    const char *filename;
+   const struct pad_control *center;
+   unsigned center_count;
    const struct pad_control *face;
    unsigned face_count;
    bool sticks;
 };
 
-extern const struct overlay_builtin_pad overlay_builtin_pads[12];
+extern const struct overlay_builtin_pad overlay_builtin_pads[15];
 const struct overlay_builtin_pad *overlay_builtin_find(const char *path);
 /* Borrowed preset path, or NULL for file-based autoloading. */
 const char *overlay_builtin_preferred(const char *preset, const char *playlist_db,
