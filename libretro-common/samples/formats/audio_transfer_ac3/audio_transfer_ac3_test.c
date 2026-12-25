@@ -15,6 +15,7 @@
 #include <formats/audio.h>
 #include <formats/rac3.h>
 #include "../ac3/ecpl_fixture.h"
+#include "../../le_reference.h"
 
 #ifdef RAC3_TEST_ALLOCS
 static size_t pcm_bytes;
@@ -64,6 +65,8 @@ static void shape(const char *name, const char *lavfi, unsigned dec_channels, un
    if (system(cmd) != 0) { CHECK(0, "%s: ffmpeg could not make the streams", name); return; }
    snprintf(cmd, sizeof(cmd), "/tmp/at_ac3_%s.ac3", name); ac3 = read_all(cmd, &ac3_len);
    snprintf(cmd, sizeof(cmd), "/tmp/at_ac3_%s.f32", name); ref = (float*)read_all(cmd, &ref_len);
+   if (ref)
+      le32_reference(ref, ref_len);
    ctx = audio_transfer_new(AUDIO_TYPE_AC3);
    audio_transfer_set_buffer_ptr(ctx, AUDIO_TYPE_AC3, ac3, ac3_len);
    CHECK(audio_transfer_start(ctx, AUDIO_TYPE_AC3), "%s: start", name);
@@ -178,6 +181,8 @@ static void one(const char *name, const char *lavfi, unsigned channels)
    ac3 = read_all(cmd, &ac3_len);
    snprintf(cmd, sizeof(cmd), "/tmp/at_ac3_%s.f32", name);
    ref = (float*)read_all(cmd, &ref_len);
+   if (ref)
+      le32_reference(ref, ref_len);
    if (!ac3 || !ref) { CHECK(0, "%s: no streams", name); return; }
 
    CHECK(audio_decode_get_type("music.ac3") == AUDIO_TYPE_AC3, "the .ac3 extension maps to the arm");

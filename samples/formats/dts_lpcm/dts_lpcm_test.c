@@ -20,6 +20,7 @@
 #include <formats/rlpcm.h>
 #include <formats/audio.h>
 #include <formats/iec61937.h>
+#include "../../../libretro-common/samples/le_reference.h"
 
 static unsigned failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("      FAIL: "); printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
@@ -347,6 +348,7 @@ static void lpcm_case(unsigned bits, unsigned channels, bool be)
    CHECK(raw && ref, "%u-bit: no data", bits);
    if (!raw || !ref)
       return;
+   le32_reference(ref, ref_len);
 
    memset(&fmt, 0, sizeof(fmt));
    fmt.sample_rate = 48000;

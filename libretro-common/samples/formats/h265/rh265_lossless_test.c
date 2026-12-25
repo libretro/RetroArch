@@ -28,6 +28,7 @@
 #include <formats/rmp4.h>
 #include <formats/rh265.h>
 #include <formats/rh265_hw.h>
+#include "../../le_reference.h"
 #ifdef HAVE_THREADS
 #include <rthreads/tpool.h>
 #endif
@@ -212,8 +213,8 @@ static long compare(const char *mp4, const uint8_t *ref_a, size_t alen,
          int st[3], w[3], hh[3], k;
          for (k = 0; k < 3; k++)
             p[k] = rh265_video_plane(h, k, &st[k], &w[k], &hh[k]);
-         /* above 8 bits the planes hold uint16_t samples and ffmpeg's
-          * raw output is little-endian 16-bit: compare bytes */
+         /* above 8 bits the planes and the reference hold uint16_t
+          * samples: compare bytes */
          int bps = (rh265_video_bit_depth(h) > 8) ? 2 : 1;
          for (k = 0; k < 3; k++)
          {
@@ -357,6 +358,9 @@ static void oracle_case(const char *name, const char *src, int frames,
       check(label, 0);
       return;
    }
+   /* above 8 bits, 16-bit samples in ffmpeg's order */
+   if (strstr(reference_pix, "le"))
+      le16_reference(ref, rlen);
    bad = compare(mp4, ref, rlen, ref, 0, &nf);
    printf("      %d frames, %ld differing samples%s\n", nf, bad < 0 ? 0 : bad,
          bad < 0 ? " (decode refused or failed)" : "");

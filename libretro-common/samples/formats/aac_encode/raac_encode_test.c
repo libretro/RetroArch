@@ -267,9 +267,11 @@ static int compare(const char *pa, const char *pb)
    rewind(fb);
    for (i = 0; i < na / 2 && i < nb / 2; i++)
    {
+      uint8_t le[2];   /* s16le */
       int dd;
-      if (fread(&a, 2, 1, fa) != 1 || fread(&b, 2, 1, fb) != 1)
+      if (fread(&a, 2, 1, fa) != 1 || fread(le, 2, 1, fb) != 1)
          return 1;
+      b  = (int16_t)(le[0] | (le[1] << 8));
       dd = a > b ? a - b : b - a;
       if (dd > worst)
          worst = dd;

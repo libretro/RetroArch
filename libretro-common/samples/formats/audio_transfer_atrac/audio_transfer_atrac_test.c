@@ -31,6 +31,7 @@
 #include "../atrac3/ratrac3_test_data.h"
 #include "../atrac3p/ratrac3p_test_data.h"
 #include "atrac_multichannel_data.h"
+#include "../../le_reference.h"
 
 static int failures;
 
@@ -413,6 +414,7 @@ static int run_compare(const char *file, const char *pcm_path)
    double   pos = 0, neg = 0, worst;
    if (!d || !ff)
       return 1;
+   le32_reference(ff, flen);
    ctx = audio_transfer_new(AUDIO_TYPE_ATRAC);
    audio_transfer_set_buffer_ptr(ctx, AUDIO_TYPE_ATRAC, d, len);
    if (!audio_transfer_start(ctx, AUDIO_TYPE_ATRAC)

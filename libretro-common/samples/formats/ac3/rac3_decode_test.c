@@ -16,6 +16,7 @@
 
 #include <formats/rac3.h>
 #include "ecpl_fixture.h"
+#include "../../le_reference.h"
 
 static unsigned failures = 0, skipped = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("      FAIL: "); printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
@@ -81,6 +82,8 @@ static void stream_case(const char *source, unsigned rate, unsigned channels, un
    }
    data = read_all(path, &len);
    ref  = (float*)read_all(refpath, &ref_len);
+   if (ref)
+      le32_reference(ref, ref_len);
    if (!data || !ref) { CHECK(0, "%s: files missing", name); return; }
    ref_frames = ref_len / (sizeof(float) * channels);
    ours = (float*)calloc(ref_frames + 1536, sizeof(float) * channels);
@@ -276,6 +279,8 @@ static void ecpl_ffmpeg_test(void)
       CHECK(system("ffmpeg -v error -y -request_sample_fmt fltp -i /tmp/rac3_ecpl_equivalent.eac3 -f f32le -c:a pcm_f32le /tmp/rac3_ecpl_equivalent.f32") == 0,
             "FFmpeg accepts equivalent ordinary-coupling frame");
       reference = (float*)read_all("/tmp/rac3_ecpl_equivalent.f32", &bytes);
+      if (reference)
+         le32_reference(reference, bytes);
       CHECK(reference && bytes == 1536*2*sizeof(float), "FFmpeg equivalent sample count");
       ecpl_test_packet(frame, 3, 5, 7, 1, amplitude, 0);
       rac3_decoder_reset(d);

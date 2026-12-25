@@ -15,6 +15,7 @@
 #include <math.h>
 
 #include <formats/rac3.h>
+#include "../../le_reference.h"
 
 static unsigned failures = 0, skipped = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("      FAIL: "); printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
@@ -132,6 +133,8 @@ static void stream_case(const char *name, unsigned rate, uint32_t layout, unsign
       goto done;
    }
    ref = (float*)read_all(refpath, &ref_len);
+   if (ref)
+      le32_reference(ref, ref_len);
    ours = (float*)calloc(nframes * 1536 * channels, sizeof(float));
    {
       size_t n_ref = ref_len / (sizeof(float) * channels);

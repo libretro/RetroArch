@@ -5,6 +5,7 @@
 #include <math.h>
 #include <formats/audio.h>
 #include <formats/rmp4.h>
+#include "../../le_reference.h"
 static void *load(const char *path, size_t *size)
 {
    FILE *f = fopen(path, "rb");
@@ -32,6 +33,7 @@ int main(int argc, char **argv)
    assert(argc == 4);
    data = (uint8_t*)load(argv[1], &size);
    reference = (float*)load(argv[2], &bytes);
+   le32_reference(reference, bytes);
    expected = atof(argv[3]);
    mp4 = rmp4_open_memory(data, size);
    assert(mp4 && fabs(rmp4_duration_ns(mp4) / 1e9 - expected) < .00001);

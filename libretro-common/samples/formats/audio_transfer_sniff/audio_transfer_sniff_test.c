@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include <formats/audio.h>
+#include "../../le_reference.h"
 
 static int failures;
 
@@ -385,6 +386,7 @@ static int run_file(const char *path, const char *want, int tones,
       if (fread(ref, 1, (size_t)rlen, rf) != (size_t)rlen)
          return 1;
       fclose(rf);
+      le32_reference(ref, (size_t)rlen);
       rn = (size_t)rlen / sizeof(float) / ch;
       for (i = 0; i < (rn < frames ? rn : frames) * ch; i++)
          if (fabs((double)pcm[i] - ref[i]) > worst)
@@ -415,6 +417,7 @@ static int run_file(const char *path, const char *want, int tones,
       if (fread(ref, 1, (size_t)rlen, rf) != (size_t)rlen)
          return 1;
       fclose(rf);
+      le32_reference(ref, (size_t)rlen);
       rn = (size_t)rlen / sizeof(float) / ch;
       n  = rn < frames ? rn : frames;
       /* where the decode lines up with the source */

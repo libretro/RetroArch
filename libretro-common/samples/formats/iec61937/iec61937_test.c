@@ -14,6 +14,7 @@
 
 #include <formats/iec61937.h>
 #include <formats/rac3.h>
+#include "../../le_reference.h"
 
 static unsigned failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("      FAIL: "); printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
@@ -83,6 +84,8 @@ static void through_ffmpeg_demuxer(void)
    CHECK(system("ffmpeg -hide_banner -loglevel error -y -f spdif -i /tmp/iec61937_ours.spdif -f f32le -c:a pcm_f32le /tmp/iec61937_ours.f32") == 0,
          "ffmpeg's spdif demuxer takes our bursts");
    ref = (float*)read_all("/tmp/iec61937_ours.f32", &ref_len);
+   if (ref)
+      le32_reference(ref, ref_len);
    if (ref)
    {
       size_t n = ref_len / 8, k; unsigned ch;
