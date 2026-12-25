@@ -17369,10 +17369,10 @@ static void sblane_done(retro_task_t *task, void *task_data,
 
 static void screenshot_begin_once(bool fails, bool hdr)
 {
-   char path[256];
+   char path[PATH_MAX_LENGTH];
    struct texture_image image;
    unsigned x, y, i, asked, bad = 0;
-   snprintf(path, sizeof(path), "/tmp/harness_shot_%ld.png", (long)getpid());
+   snprintf(path, sizeof(path), "%s/shot.png", harness_dir);
    filestream_delete(path);
    sblane_fails = fails;
    sblane_hdr   = hdr;
@@ -17494,11 +17494,77 @@ static void screenshot_begin_real(bool threaded)
    run_frames(2);
 }
 
+/* An HDR frame that way, against what read_viewport_hdr gives of it */
+static void screenshot_begin_hdr(bool threaded)
+{
+   struct video_viewport vp;
+   video_readback_t rb;
+   struct rpng_hdr_metadata meta[2];
+   size_t row;
+   unsigned y, h, bad             = 0;
+   uint16_t *old_way              = NULL;
+   uint16_t *rgb                  = NULL;
+   video_driver_state_t *video_st = NULL;
+   set_threaded_via_setting(threaded);
+   run_frames(4);
+   video_st = video_state_get_ptr();
+   command_event(CMD_EVENT_PAUSE, NULL);
+   run_frames(2);
+   memset(&vp, 0, sizeof(vp));
+   memset(&rb, 0, sizeof(rb));
+   memset(meta, 0, sizeof(meta));
+   video_driver_get_viewport_info(&vp);
+   row     = (size_t)VIDEO_SCALE_W(vp.dims) * 3;
+   h       = VIDEO_SCALE_H(vp.dims);
+   old_way = (uint16_t*)malloc(row * h * 2);
+   rgb     = (uint16_t*)malloc(row * h * 2);
+   if (     old_way && rgb
+         && video_st->current_video->read_viewport_hdr(video_st->data,
+            old_way, false, &meta[0])
+         && video_st->poke->read_viewport_begin(video_st->data, &rb, true))
+   {
+      run_frames(4);
+      CHECK(rb.wait_hdr != NULL, "screenshot lane: an HDR frame came as SDR");
+      if (rb.wait_hdr)
+      {
+         CHECK(rb.dims == vp.dims, "screenshot lane: HDR read %ux%u of %ux%u",
+               VIDEO_SCALE_W(rb.dims), VIDEO_SCALE_H(rb.dims),
+               VIDEO_SCALE_W(vp.dims), h);
+         CHECK(rb.wait_hdr(rb.handle, rgb, &meta[1]),
+               "screenshot lane: an HDR read failed");
+         if (rb.dims == vp.dims)
+            for (y = 0; y < h; y++)
+               if (memcmp(rgb + y * row, old_way + (h - 1 - y) * row, row * 2))
+                  bad++;
+         CHECK(!bad, "screenshot lane (%s): %u HDR rows differ from "
+               "read_viewport_hdr's", threaded ? "threaded" : "unthreaded",
+               bad);
+         CHECK(meta[1].colour_primaries == meta[0].colour_primaries
+               && meta[1].max_cll == meta[0].max_cll
+               && fabs(meta[1].max_fall - meta[0].max_fall) < 0.01
+               && meta[1].max_luminance == meta[0].max_luminance
+               && meta[1].max_cll > 0.0f,
+               "screenshot lane: HDR metadata: primaries %u and %u, "
+               "brightest %f and %f nits, on average %f and %f",
+               meta[1].colour_primaries, meta[0].colour_primaries,
+               meta[1].max_cll, meta[0].max_cll,
+               meta[1].max_fall, meta[0].max_fall);
+      }
+      rb.release(rb.handle);
+   }
+   else
+      CHECK(false, "screenshot lane: an HDR read failed");
+   free(old_way);
+   free(rgb);
+   command_event(CMD_EVENT_UNPAUSE, NULL);
+   run_frames(2);
+}
+
 /* The driver goes while screenshots of its frames are being encoded, or
  * held behind one that is: they are seen through first. */
 static void screenshot_begin_reinit(bool threaded, bool tasks)
 {
-   char path[3][256];
+   char path[3][PATH_MAX_LENGTH];
    unsigned i;
    struct texture_image image;
    struct video_viewport vp;
@@ -17515,8 +17581,7 @@ static void screenshot_begin_reinit(bool threaded, bool tasks)
    sblane_told = 0;
    for (i = 0; i < 3; i++)
    {
-      snprintf(path[i], sizeof(path[i]), "/tmp/harness_shot_%ld_%u.png",
-            (long)getpid(), i);
+      snprintf(path[i], sizeof(path[i]), "%s/shot_%u.png", harness_dir, i);
       filestream_delete(path[i]);
       CHECK(take_screenshot_notify(NULL, path[i], false, false, true, true,
                false, sblane_done, NULL), "screenshot lane: %u refused", i);
@@ -17556,6 +17621,7 @@ static void lane_screenshot_begin(void)
    const video_poke_interface_t *saved = NULL;
    bool saved_gpu                      = settings->bools.video_gpu_screenshot;
    bool saved_tasks                    = task_queue_is_threaded();
+   bool hdr                            = false;
 
    set_threaded_via_setting(false);
    run_frames(4);
@@ -17586,6 +17652,16 @@ static void lane_screenshot_begin(void)
 
    if (saved->read_viewport_begin)
    {
+      hdr = video_st->current_video->read_viewport_hdr
+         && video_st->current_video->read_viewport_hdr(video_st->data, NULL,
+               false, NULL);
+      CHECK(hdr || !getenv("HARNESS_HDR_MODE"),
+            "screenshot lane: the output is not in HDR");
+      if (hdr)
+      {
+         screenshot_begin_hdr(false);
+         screenshot_begin_hdr(true);
+      }
       screenshot_begin_real(false);
       screenshot_begin_real(true);
       screenshot_begin_reinit(false, true);
@@ -17601,8 +17677,9 @@ static void lane_screenshot_begin(void)
    task_queue_check();
    settings->bools.video_gpu_screenshot = saved_gpu;
    if (failures == had)
-      fprintf(stderr, "[pass] screenshot lane%s\n", saved->read_viewport_begin
-            ? ", the driver's own too" : "");
+      fprintf(stderr, "[pass] screenshot lane%s%s\n",
+            saved->read_viewport_begin ? ", the driver's own too" : "",
+            hdr ? ", and in HDR" : "");
 }
 
 static void lane_gpu_readback(void)
@@ -21585,6 +21662,11 @@ int main(int argc, char *argv[])
       goto shutdown;
    }
 
+   if (getenv("HARNESS_SCREENSHOT_ONLY"))
+   {
+      lane_screenshot_begin();
+      goto shutdown;
+   }
    if (getenv("HARNESS_HDR_MODE"))
    {
       lane_hdr_surface();

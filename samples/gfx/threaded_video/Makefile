@@ -219,6 +219,22 @@ check-movie-gpu:
 check-still:
 	HARNESS_STILL_ONLY=1 $(MAKE) check-driver
 
+# Screenshots of an HDR output on Vulkan, HDR10 and scRGB, on a surface
+# that a layer has offer them (../vulkan_hdr_ui_pass): needs an X display
+# of depth 30.
+libfake_hdr_layer.so: ../vulkan_hdr_ui_pass/fake_hdr_layer.c
+	$(CC) -O2 -shared -fPIC -o $@ $<
+
+fake_hdr_layer.json: Makefile
+	@printf '{\n "file_format_version": "1.1.2",\n "layer": {\n  "name": "VK_LAYER_RA_fake_hdr",\n  "type": "GLOBAL",\n  "library_path": "./libfake_hdr_layer.so",\n  "api_version": "1.3.0",\n  "implementation_version": "1",\n  "description": "Pairs 10-bit surface formats with HDR10"\n }\n}\n' > $@
+
+check-vulkan-hdr: libfake_hdr_layer.so fake_hdr_layer.json
+	@set -eu; for mode in 1:hdr10 2:scrgb; do \
+	   HARNESS_SCREENSHOT_ONLY=1 HARNESS_HDR_MODE=$${mode%%:*} \
+	   FAKE_HDR_SURFACES=$${mode#*:} VK_ADD_LAYER_PATH="$(CURDIR)" \
+	   VK_INSTANCE_LAYERS=VK_LAYER_RA_fake_hdr $(MAKE) check-vulkan; \
+	done
+
 # Native D3D11/D3D12 with an active HDR display; HDR10 and scRGB.
 check-hdr:
 	@set -eu; for mode in 1 2; do \
@@ -229,9 +245,10 @@ clean:
 	rm -f $(TARGET) $(TARGET).objs check.log harness_core.so retroarch_nomain.o retroarch_nomain.d \
 	      harness_main.o harness_main.d harness_cocoa.o harness_cocoa.d default.metallib \
 	      rebar.log mapfail.log libfake_rebar_layer.so fake_rebar_layer.dll fake_rebar_layer.json \
+	      libfake_hdr_layer.so fake_hdr_layer.json \
 	      vulkan_readback_types.h vulkan_readback_types.h.tmp
 
-.PHONY: all check check-vulkan check-vulkan-rebar check-vulkan-mapfail check-vulkan-noncoherent check-driver check-movie-gpu check-still check-hdr clean
+.PHONY: all check check-vulkan check-vulkan-rebar check-vulkan-mapfail check-vulkan-noncoherent check-driver check-movie-gpu check-still check-vulkan-hdr check-hdr clean
 
 # A multi-second movie fixture on a driver that can decode it.
 check-preview:

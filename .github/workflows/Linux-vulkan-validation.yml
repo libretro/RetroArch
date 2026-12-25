@@ -375,6 +375,18 @@ jobs:
           python3 samples/gfx/vulkan_hdr_ui_pass/run.py --retroarch ./retroarch \
             --log-dir "$RUNNER_TEMP/vulkan-hdr-ui-pass"
 
+      - name: HDR screenshots under the validation layer (lavapipe, fake HDR10 and scRGB surfaces)
+        shell: bash
+        run: |
+          set -eu
+          # The picture the screenshot's task gets against what
+          # read_viewport_hdr gives of the same frame
+          export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+          SAN=none VK_DEBUG=1 GFX_INSTRUMENT=1 CYCLES=1 \
+            xvfb-run -a -s '-screen 0 1024x768x30' \
+            make -C samples/gfx/threaded_video check-vulkan-hdr
+          make -C samples/gfx/threaded_video clean
+
       - name: Views under HDR output, end to end (Xvfb depth 30, lavapipe, fake HDR10, scRGB and SDR surfaces)
         shell: bash
         run: |
