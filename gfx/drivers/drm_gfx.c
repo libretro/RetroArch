@@ -47,6 +47,7 @@
 #include "../video_views.h"
 #include "../video_views_cpu.h"
 #include "../video_turn.h"
+#include "../video_frame_held.h"
 #include "../font_driver.h"
 #ifdef HAVE_OVERLAY
 #include "../../input/input_overlay.h"
@@ -250,6 +251,10 @@ struct drm_surface
    unsigned hw_rot;
    /* The page the next frame is written into */
    unsigned flip_page;
+   /* The page the last frame was written into, and that frame, for its
+    * redraws */
+   struct drm_page *held_page;
+   video_frame_held_t frame_held;
    /* A page went to the core to render into */
    bool lent;
 };
@@ -2487,6 +2492,10 @@ static bool drm_frame_body(void *data, const void *frame,
    unsigned width = VIDEO_SCALE_W(dims);
    unsigned height = VIDEO_SCALE_H(dims);
    struct drm_video *_drmvars = data;
+   struct drm_surface *main_surface;
+   struct drm_page *next;
+   bool plain;
+   bool held;
 #ifdef HAVE_MENU
    bool menu_is_alive         = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false;
 #endif
@@ -2612,10 +2621,33 @@ static bool drm_frame_body(void *data, const void *frame,
       }
    }
 
+   /* The frame drawn again is in a page already, unless the message or
+    * the overlay is drawn over it. The menu closing and a plane placed
+    * again put the next page up, so there it is to be in that one. */
+   main_surface = _drmvars->main_surface;
+   next         = &main_surface->pages[main_surface->flip_page];
+   plain        = !_drmvars->msg;
+#ifdef HAVE_OVERLAY
+   if (     _drmvars->ov.enabled && _drmvars->ov.count
+         && _drmvars->ov.mode == DRM_OVERLAY_BLEND)
+      plain     = false;
+#endif
+   held         = plain && video_info
+      && (main_surface->held_page == next
+            || (!_drmvars->menu_active && !_drmvars->plane_dirty))
+      && video_frame_held_is(&main_surface->frame_held, frame, dims, pitch,
+            video_info->frame_repeat);
+
    /* Update main surface: locate free page, blit and flip. Under the
     * menu it is not shown: the next is written over it, and it goes up
     * when the menu closes. */
-   drm_surface_update(_drmvars, frame, pitch, _drmvars->main_surface);
+   if (!held)
+   {
+      drm_surface_update(_drmvars, frame, pitch, main_surface);
+      main_surface->held_page = next;
+      video_frame_held_set(&main_surface->frame_held,
+            plain ? frame : NULL, dims, pitch);
+   }
    if (!_drmvars->menu_active)
    {
       if (_drmvars->plane_dirty)
@@ -2624,7 +2656,7 @@ static bool drm_frame_body(void *data, const void *frame,
          drm_plane_setup(_drmvars->main_surface);
       }
       else
-         drm_page_flip(_drmvars->main_surface);
+         drm_page_flip_to(main_surface, main_surface->held_page);
    }
    _drmvars->msg = NULL;
    drm_fmem_sweep(_drmvars);
@@ -2802,6 +2834,9 @@ static bool drm_get_current_software_framebuffer(void *data,
 
    buf              = &s->pages[s->flip_page].buf;
    s->lent          = true;
+   /* The core writes over what it holds */
+   if (s->held_page == &s->pages[s->flip_page])
+      s->frame_held.held_src = NULL;
    fb->data         = buf->map;
    fb->pitch        = buf->stride;
    fb->format       = v->rgb32

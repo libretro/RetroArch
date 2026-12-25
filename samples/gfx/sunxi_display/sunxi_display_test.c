@@ -37,6 +37,7 @@ void RARCH_ERR(const char *fmt, ...) { (void)fmt; errors_logged++; }
 void video_driver_set_output_dims(unsigned dims) { (void)dims; }
 static unsigned rotation_snap;
 unsigned video_driver_get_rotation_snapshot(void) { return rotation_snap; }
+bool video_driver_thread_wrapper_active(void) { return false; }
 static settings_t settings;
 settings_t *config_get_ptr(void) { return &settings; }
 
@@ -771,6 +772,52 @@ static void test_lend_shot_text(void)
    check(__LINE__, font_freed == font_made, "font left made");
 }
 
+/* The cached frame redrawn: flipped to where it is, not copied */
+static void test_redraw(void)
+{
+   struct sunxi_video *v = open_driver(true);
+   static uint32_t own[64 * 32];
+   video_frame_info_t fi;
+   unsigned b, f, at;
+
+   frame_info(&fi);
+   push(v, own, 64, 32, 256);
+   push(v, own, 64, 32, 256);
+   at = set_fb.addr[0];
+   b  = blits;
+   f  = set_fbs;
+   fi.frame_repeat = true;
+   sunxi_frame(v, own, VIDEO_SCALE_PACK(64, 32), 0, 256, NULL, &fi);
+   sunxi_frame(v, own, VIDEO_SCALE_PACK(64, 32), 0, 256, NULL, &fi);
+   check(__LINE__, blits == b, "a redraw copied the frame %u times", blits - b);
+   check(__LINE__, set_fbs == f + 2 && set_fb.addr[0] == at,
+         "a redraw did not flip to the page shown");
+   /* A message goes over a copy, and the frame comes back without it */
+   fi.font_size        = 45.0f;
+   fi.font_msg_pos_y   = 0.5f;
+   fi.font_msg_color_r = 1.0f;
+   sunxi_frame(v, own, VIDEO_SCALE_PACK(64, 32), 0, 256, "A", &fi);
+   check(__LINE__, (shown_px(0, 16) & 0xffffff) == 0xff0000,
+         "message not drawn over a redraw");
+   sunxi_frame(v, own, VIDEO_SCALE_PACK(64, 32), 0, 256, NULL, &fi);
+   check(__LINE__, blits == b + 2 && !(shown_px(0, 16) & 0xffffff),
+         "message left on the frame: %08x", shown_px(0, 16));
+   /* A frame of another shape, a turned one and a new one are copied */
+   sunxi_frame(v, own, VIDEO_SCALE_PACK(32, 32), 0, 256, NULL, &fi);
+   check(__LINE__, blits == b + 3, "a frame of another size not copied");
+   sunxi_set_rotation(v, 1);
+   own[31] = 0x123456;
+   sunxi_frame(v, own, VIDEO_SCALE_PACK(32, 32), 0, 256, NULL, &fi);
+   check(__LINE__, (shown_px(0, 0) & 0xffffff) == 0x123456,
+         "a turned frame not drawn: %08x", shown_px(0, 0));
+   sunxi_set_rotation(v, 0);
+   push(v, own, 32, 32, 256);
+   b = blits;
+   push(v, own, 32, 32, 256);
+   check(__LINE__, blits == b + 1, "a new frame not copied");
+   sunxi_free(v);
+}
+
 int main(void)
 {
    fbmem = (uint8_t*)malloc(smem_len);
@@ -782,6 +829,7 @@ int main(void)
    test_no_vsync();
    test_menu();
    test_lend_shot_text();
+   test_redraw();
    check(__LINE__, fds_open == 0 && mapped == 0, "fds %d maps %d left",
          fds_open, mapped);
    free(fbmem);

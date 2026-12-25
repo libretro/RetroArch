@@ -43,6 +43,7 @@
 #include "../video_views.h"
 #include "../video_views_cpu.h"
 #include "../video_turn.h"
+#include "../video_frame_held.h"
 
 #include "../../configuration.h"
 #include "../../retroarch.h"
@@ -503,6 +504,8 @@ struct sunxi_video
    /* The page to draw next, and the one last flipped to */
    unsigned next;
    unsigned shown;
+   /* The frame the shown page holds, for its redraws */
+   video_frame_held_t frame_held;
    /* A core's views, composed straight into the pages the scaler
     * enlarges to the whole screen: the size they are composed at, 0
     * while the frame is drawn whole */
@@ -657,6 +660,7 @@ static bool sunxi_setup_pages(struct sunxi_video *_dispvars, unsigned dims)
    _dispvars->page_stride = stride;
    /* The menu finds its place past these when it next draws */
    _dispvars->menu_dims   = 0;
+   _dispvars->frame_held.held_src = NULL;
    return true;
 }
 
@@ -1098,6 +1102,7 @@ static bool sunxi_frame(void *data, const void *frame,
       unsigned dims, uint64_t frame_count, unsigned pitch, const char *msg,
       video_frame_info_t *video_info)
 {
+   bool text;
    unsigned pdims;
    uint32_t *page;
    struct sunxi_video *_dispvars = (struct sunxi_video*)data;
@@ -1145,10 +1150,24 @@ static bool sunxi_frame(void *data, const void *frame,
    if (!_dispvars->page_dims)
       return true;
 
+   /* The frame drawn again, no text over it: the page shown holds it */
+   text = (msg && *msg)
+      || (video_info->statistics_show && video_info->stat_text_len);
+   if (!text && video_frame_held_is(&_dispvars->frame_held, frame, dims,
+            pitch, video_info->frame_repeat))
+   {
+      sunxi_update_viewport(_dispvars);
+      sunxi_flip(_dispvars, _dispvars->pages[_dispvars->shown].offset,
+            _dispvars->page_stride, _dispvars->page_dims, &_dispvars->vp);
+      return true;
+   }
+
    /* A frame the core rendered into the lent page is there already */
    page = _dispvars->pages[_dispvars->next].address;
    sunxi_draw_frame(_dispvars, frame, pitch, page);
    sunxi_draw_texts(_dispvars, page, _dispvars->page_dims, msg, video_info);
+   video_frame_held_set(&_dispvars->frame_held, text ? NULL : frame, dims,
+         pitch);
 
    sunxi_update_viewport(_dispvars);
    sunxi_flip(_dispvars, _dispvars->pages[_dispvars->next].offset,

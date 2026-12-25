@@ -702,6 +702,58 @@ int main(void)
    if (failures == before)
       printf("   ok   the core renders into the buffer the G2D reads\n");
 
+   /* ---- the cached frame redrawn: read from where it was copied ---- */
+   before = failures;
+   {
+      static uint32_t own[256 * 224];
+      struct retro_framebuffer fb;
+      unsigned pitch, r;
+      const uint32_t *s;
+      for (r = 0; r < 2; r++)
+      {
+         exynos_set_rotation(v, r * 2);
+         for (i = 0; i < 256 * 224; i++)
+            own[i] = 0x112233;
+         frame(v, own, 256, 224, 1024, NULL, &vi);
+         for (i = 0; i < 256 * 224; i++)
+            own[i] = 0x445566;
+         vi.frame_repeat = true;
+         for (i = 0; i < 4; i++)
+         {
+            frame(v, own, 256, 224, 1024, NULL, &vi);
+            s = screen(&pitch);
+            CHECK(s && (s[360 * pitch + 640] & 0xffffff) == 0x112233,
+                  "redraw %u, turned %u: the frame was copied again", i, r * 2);
+         }
+         vi.frame_repeat = false;
+         frame(v, own, 256, 224, 1024, NULL, &vi);
+         s = screen(&pitch);
+         CHECK(s && (s[360 * pitch + 640] & 0xffffff) == 0x445566,
+               "a new frame at the same address is copied");
+      }
+      /* Turned back while paused */
+      exynos_set_rotation(v, 0);
+      vi.frame_repeat = true;
+      own[112 * 256 + 128] = own[111 * 256 + 127] = 0x778899;
+      frame(v, own, 256, 224, 1024, NULL, &vi);
+      s = screen(&pitch);
+      CHECK(s && (s[360 * pitch + 640] & 0xffffff) == 0x778899,
+            "a rotation changed takes the frame again");
+      /* The buffer it was in lent and written over */
+      memset(&fb, 0, sizeof(fb));
+      fb.width = 256; fb.height = 224;
+      fb.access_flags = RETRO_MEMORY_ACCESS_WRITE;
+      if (exynos_get_current_software_framebuffer(v, &fb))
+         memset(fb.data, 0, 1024 * 224);
+      frame(v, own, 256, 224, 1024, NULL, &vi);
+      s = screen(&pitch);
+      CHECK(s && (s[360 * pitch + 640] & 0xffffff) == 0x778899,
+            "so does its buffer lent to the core");
+      vi.frame_repeat = false;
+   }
+   if (failures == before)
+      printf("   ok   the cached frame redrawn is not copied again\n");
+
    /* ---- vsync off: no waits, a frame before the flip not shown ---- */
    before = failures;
    {

@@ -36,6 +36,7 @@ static video_driver_state_t video_st;
 video_driver_state_t *video_state_get_ptr(void) { return &video_st; }
 static unsigned retires;
 void video_driver_cached_frame_retire(void) { retires++; }
+bool video_driver_thread_wrapper_active(void) { return false; }
 static unsigned output_dims;
 void video_driver_set_output_dims(unsigned dims) { output_dims = dims; }
 static enum rarch_display_type display_type;
@@ -1950,6 +1951,86 @@ int main(void)
    if (failures == before)
       printf("   ok   on-screen messages drawn where they are seen\n");
 
+
+   /* The cached frame redrawn goes up from the page it is in; under the
+    * menu it is copied once for the page shown when that closes */
+   info.font_enable = true;
+   for (i = 0; i < 2; i++)
+   {
+      static video_frame_info_t vi;
+      struct retro_framebuffer fb;
+      unsigned k, n = 64 * 32;
+#define SHOWN() (((const uint32_t*)v->main_surface->current_page->buf.map)[70])
+#define PUSH(px, again, msg) do { for (k = 0; k < n; k++) frame_px[k] = (px); \
+      vi.frame_repeat = (again); \
+      drm_frame(v, frame_px, VIDEO_SCALE_PACK(64, 32), 0, 256, msg, &vi); \
+      vblank(); drm_flip_drain(0); } while (0)
+      vi.font_size      = 32.0f;
+      vi.font_msg_pos_x = 0.0f;
+      vi.font_msg_pos_y = 0.0f;
+      if (!(v = (struct drm_video*)drm_init(&info)))
+         break;
+      drm_set_nonblock_state(v, i == 1, false, 1);
+      PUSH(1, false, NULL);
+      PUSH(2, false, NULL);
+      for (k = 0; k < 5; k++)
+      {
+         unsigned at = plane_fb, kk = k;
+         PUSH(3, true, NULL);
+         k = kk;
+         CHECK(plane_fb == at && SHOWN() == 2,
+               "redraw %u: copied again (%u)", k, SHOWN());
+      }
+      PUSH(4, false, NULL);
+      CHECK(SHOWN() == 4, "a new frame is copied (%u)", SHOWN());
+      /* A message is drawn over a copy, and goes with it */
+      PUSH(5, true, "A");
+      CHECK(SHOWN() == 5, "a redraw with a message is copied (%u)", SHOWN());
+      PUSH(6, true, NULL);
+      CHECK(SHOWN() == 6, "and the one after it (%u)", SHOWN());
+      PUSH(7, true, NULL);
+      CHECK(SHOWN() == 6, "but not the next (%u)", SHOWN());
+      /* The menu: what shows when it closes is the frame */
+      drm_set_texture_enable(v, true, false);
+      drm_set_texture_frame(v, frame_px, true, VIDEO_SCALE_PACK(32, 24), 1.0f);
+      PUSH(8, true, NULL);
+      PUSH(9, true, NULL);
+      drm_set_texture_enable(v, false, false);
+      CHECK(SHOWN() == 8, "copied once under the menu (%u)", SHOWN());
+      PUSH(10, true, NULL);
+      CHECK(SHOWN() == 8, "and kept when it closes (%u)", SHOWN());
+      /* The plane placed again puts the next page up */
+      v->plane_dirty = true;
+      PUSH(11, true, NULL);
+      CHECK(SHOWN() == 11, "the plane placed again shows the frame (%u)",
+            SHOWN());
+      /* The core rendered into the page it was lent: shown from there
+       * again, and still there when the next one is lent */
+      memset(&fb, 0, sizeof(fb));
+      fb.width = 64; fb.height = 32;
+      CHECK(drm_get_current_software_framebuffer(v, &fb), "a page is lent");
+      if (fb.data)
+      {
+         void *held = fb.data;
+         for (k = 0; k < fb.pitch / 4 * 32; k++)
+            ((uint32_t*)fb.data)[k] = 12;
+         vi.frame_repeat = false;
+         drm_frame(v, held, VIDEO_SCALE_PACK(64, 32), 0,
+               (unsigned)fb.pitch, NULL, &vi);
+         vblank(); drm_flip_drain(0);
+         vi.frame_repeat = true;
+         drm_frame(v, held, VIDEO_SCALE_PACK(64, 32), 0,
+               (unsigned)fb.pitch, NULL, &vi);
+         vblank(); drm_flip_drain(0);
+         CHECK(SHOWN() == 12 && v->main_surface->current_page->buf.map
+               == (uint8_t*)held, "a lent page is shown again as it is");
+         CHECK(drm_get_current_software_framebuffer(v, &fb)
+               && fb.data != held, "the page shown is not lent");
+      }
+      drm_gfx_free(v);
+   }
+   if (failures == before)
+      printf("   ok   the cached frame redrawn is not copied again\n");
 
    if (failures)
    {

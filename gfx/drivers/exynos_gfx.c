@@ -47,6 +47,7 @@
 
 #include "../font_driver.h"
 #include "../video_views.h"
+#include "../video_frame_held.h"
 #ifdef HAVE_OVERLAY
 #include <formats/image.h>
 #endif
@@ -181,6 +182,8 @@ struct exynos_data
   /* Where in its buffer the frame starts */
   unsigned frame_src_x;
   unsigned frame_src_y;
+  /* The frame that buffer holds, for its redraws */
+  video_frame_held_t frame_held;
 
   /* bytes per pixel */
   unsigned bpp;
@@ -1282,9 +1285,10 @@ static int exynos_scale_frame(struct exynos_data *pdata,
 static int exynos_blit_frame(
       struct exynos_data *pdata,
       const void *frame,
-      unsigned src_pitch)
+      unsigned src_pitch,
+      bool held)
 {
-   if (     exynos_upload_frame(pdata, frame, src_pitch) != 0
+   if (     (!held && exynos_upload_frame(pdata, frame, src_pitch) != 0)
          || exynos_scale_frame(pdata, frame, src_pitch, 0, 0,
             pdata->blit_params[4], pdata->blit_params[5],
             pdata->blit_params[0], pdata->blit_params[1],
@@ -1305,11 +1309,12 @@ static int exynos_blit_views(
       const void *frame,
       unsigned src_pitch,
       const video_views_map_t *map,
-      const video_views_layout_t *layout)
+      const video_views_layout_t *layout,
+      bool held)
 {
    unsigned i;
 
-   if (exynos_upload_frame(pdata, frame, src_pitch) != 0)
+   if (!held && exynos_upload_frame(pdata, frame, src_pitch) != 0)
       return -1;
    if (exynos_clear_buffer(pdata->g2d, pdata->dst) != 0)
       return -1;
@@ -2247,6 +2252,8 @@ static bool exynos_frame(void *data, const void *frame,
 
    if (frame)
    {
+      bool held;
+
       if (vid->dims != dims || vid->aspect_changed)
       {
          /* Sanity check on new dimension parameters. */
@@ -2267,17 +2274,20 @@ static bool exynos_frame(void *data, const void *frame,
 
          vid->dims           = dims;
          vid->aspect_changed = false;
+         vid->data->frame_held.held_src = NULL;
       }
 
       page = exynos_free_page(vid->data);
+      held = video_frame_held_is(&vid->data->frame_held, frame, dims, pitch,
+            video_info->frame_repeat);
 
       if (vid->rotation)
       {
          struct exynos_data *pd = vid->data;
          /* The views are laid out for the frame unturned: drawn whole */
          exynos_views_frame(vid, NULL, dims, pitch, video_info, page);
-         if (     exynos_turn_frame(pd, frame, pitch, width, height,
-                     vid->rotation) != 0
+         if (     (!held && exynos_turn_frame(pd, frame, pitch, width,
+                     height, vid->rotation) != 0)
                || exynos_scale_frame(pd, NULL, pitch, 0, 0,
                      pd->blit_params[4], pd->blit_params[5],
                      pd->blit_params[0], pd->blit_params[1],
@@ -2287,11 +2297,12 @@ static bool exynos_frame(void *data, const void *frame,
       else if (exynos_views_frame(vid, frame, dims, pitch, video_info, page))
       {
          if (exynos_blit_views(vid->data, frame, pitch,
-                  &video_info->views, &video_info->views_layout) != 0)
+                  &video_info->views, &video_info->views_layout, held) != 0)
             goto fail;
       }
-      else if (exynos_blit_frame(vid->data, frame, pitch) != 0)
+      else if (exynos_blit_frame(vid->data, frame, pitch, held) != 0)
          goto fail;
+      video_frame_held_set(&vid->data->frame_held, frame, dims, pitch);
    }
 
    /* If at this point the dimension parameters are still zero, setup some  *
@@ -2351,6 +2362,7 @@ fail:
    /* Since we didn't manage to issue a pageflip to this page, set *
     * it to 'unused' again, and hope that it works next time.      */
    page->used = false;
+   vid->data->frame_held.held_src = NULL;
 
    return false;
 }
@@ -2480,6 +2492,8 @@ static bool exynos_get_current_software_framebuffer(void *data,
             fb->width * fb->height * bpp) != 0)
       return false;
    pdata->main_lent = true;
+   /* The core writes over what it holds */
+   pdata->frame_held.held_src = NULL;
    fb->data         = pdata->buf[EXYNOS_BUFFER_MAIN]->vaddr;
    fb->pitch        = fb->width * bpp;
    fb->format       = bpp == 4

@@ -78,6 +78,7 @@ int font_renderer_create_default(const font_renderer_driver_t **drv,
 static settings_t settings;
 settings_t *config_get_ptr(void) { return &settings; }
 
+bool video_driver_thread_wrapper_active(void) { return false; }
 void video_driver_display_type_set(enum rarch_display_type t) { (void)t; }
 void video_driver_set_output_dims(unsigned dims) { (void)dims; }
 
@@ -1003,6 +1004,55 @@ static void test_screen(void)
    lay_dims = 0;
 }
 
+/* The cached frame redrawn: shown from the page it is in, not sent up */
+static void test_redraw(void)
+{
+   void *d     = open_driver(true, false);
+   uint16_t *f = make_frame(320, 240, 640);
+   video_frame_info_t fi;
+   struct dispmanx_surface *s;
+   unsigned w, n, i, used;
+   uint32_t shown;
+
+   lay_pos  = VIDEO_POS_PACK(240, 0);
+   lay_dims = VIDEO_SCALE_PACK(1440, 1080);
+   push(d, f, 320, 240, 640);
+   push(d, f, 320, 240, 640);
+   s     = ((struct dispmanx_video*)d)->main_surface;
+   shown = elem_on(0)->res;
+   w     = writes;
+   n     = submits;
+   frame_info(&fi);
+   fi.frame_repeat = true;
+   for (i = 0; i < 4; i++)
+   {
+      dispmanx_frame(d, f, VIDEO_SCALE_PACK(320, 240), 0, 640, NULL, &fi);
+      used = (unsigned)retro_atomic_load_acquire_int(&s->current_page->used);
+      check(__LINE__, used == 1 && s->current_page != s->next_page,
+            "redraw %u: the page shown is free to write", i);
+   }
+   check(__LINE__, writes == w, "redraws sent the frame up %u times",
+         writes - w);
+   check(__LINE__, submits == n + 4 && elem_on(0)->res == shown,
+         "%u flips for 4 redraws", submits - n);
+   /* Moved while paused */
+   lay_pos = VIDEO_POS_PACK(100, 0);
+   dispmanx_frame(d, f, VIDEO_SCALE_PACK(320, 240), 0, 640, NULL, &fi);
+   check(__LINE__, writes == w && elem_on(0)->dst.x == 100,
+         "a redraw did not move the frame");
+   /* New frames, many: sent up, and the pages still go round */
+   for (i = 0; i < 6; i++)
+   {
+      push(d, f, 320, 240, 640);
+      check(__LINE__, writes == w + i + 1 && s->current_page != s->next_page
+            && elem_on(0)->res == s->current_page->resource,
+            "new frame %u not sent up to a page of its own", i);
+   }
+   dispmanx_free(d);
+   free(f);
+   lay_dims = 0;
+}
+
 int main(void)
 {
    unsigned i;
@@ -1017,6 +1067,7 @@ int main(void)
    test_text();
    test_filtering();
    test_menu();
+   test_redraw();
 
    for (i = 0; i < MAX_RES; i++)
       check(__LINE__, !res[i].live, "resource %u left alive", i);

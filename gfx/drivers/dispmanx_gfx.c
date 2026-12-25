@@ -41,6 +41,7 @@
 #include "../video_views.h"
 #include "../video_views_cpu.h"
 #include "../video_turn.h"
+#include "../video_frame_held.h"
 #include "../font_driver.h"
 #include "../../configuration.h"
 
@@ -121,6 +122,8 @@ struct dispmanx_surface
    unsigned bpp;
    /* Quarter turns counter-clockwise the CPU gives the frame */
    unsigned turn;
+   /* The frame the shown page holds, for its redraws */
+   video_frame_held_t frame_held;
    /* Where it shows changed since the element was last told */
    bool dirty;
 };
@@ -336,7 +339,7 @@ static void dispmanx_vsync_callback(DISPMANX_UPDATE_HANDLE_T u, void *data)
    /* Marking the page as free must be done before the signaling
     * so when update_main continues (it won't continue until we signal)
     * we can chose this page as free */
-   if (surface->current_page)
+   if (surface->current_page && surface->current_page != page)
    {
       /* We mark as free the page that was visible until now */
       retro_atomic_store_release_int(&surface->current_page->used, 0);
@@ -1224,28 +1227,42 @@ static void dispmanx_texts_commit(struct dispmanx_video *_dispvars,
 }
 
 static void dispmanx_surface_update(struct dispmanx_video *_dispvars,
-      const void *frame, unsigned pitch, struct dispmanx_surface *surface)
+      const void *frame, unsigned pitch, struct dispmanx_surface *surface,
+      bool repeat)
 {
+   struct dispmanx_page *page;
+   bool held;
+
    if (     _dispvars->nonblock
          && retro_atomic_load_acquire_int(&_dispvars->pageflip_pending) > 0)
       return;
 
-   /* Frame blitting */
-   vc_dispmanx_resource_write_data(surface->next_page->resource,
-         surface->pixformat, (int)surface->pitch,
-         (void*)dispmanx_surface_stage(surface, frame, pitch),
-         &surface->bmp_rect);
+   /* Frame blitting, unless a page holds the frame already */
+   held = video_frame_held_is(&surface->frame_held, frame,
+         surface->frame_dims, pitch, repeat);
+   if (!held)
+   {
+      vc_dispmanx_resource_write_data(surface->next_page->resource,
+            surface->pixformat, (int)surface->pitch,
+            (void*)dispmanx_surface_stage(surface, frame, pitch),
+            &surface->bmp_rect);
+      video_frame_held_set(&surface->frame_held, frame,
+            surface->frame_dims, pitch);
+   }
 
    /* Dispmanx doesn't support more than one pending pageflip. Doing so would overwrite
     * the page in the callback function, so we would be always freeing the same page. */
    dispmanx_drain_flips(_dispvars);
+
+   /* With no flip on its way, the page holding it is the one shown */
+   page = held ? surface->current_page : surface->next_page;
 
    /* Issue a page flip that will be done at the next vsync, and a new
     * place on the screen with it */
    _dispvars->update = vc_dispmanx_update_start(0);
 
    vc_dispmanx_element_change_source(_dispvars->update, surface->element,
-         surface->next_page->resource);
+         page->resource);
    if (surface->dirty)
       dispmanx_surface_restate(_dispvars->update, surface);
 #ifdef HAVE_OVERLAY
@@ -1256,10 +1273,11 @@ static void dispmanx_surface_update(struct dispmanx_video *_dispvars,
    retro_atomic_fetch_add_int(&_dispvars->pageflip_pending, 1);
 
    vc_dispmanx_update_submit(_dispvars->update,
-      dispmanx_vsync_callback, (void*)(surface->next_page));
+      dispmanx_vsync_callback, (void*)page);
 
    /* This may block waiting on a new page when max_swapchain_images <= 2 */
-   surface->next_page = dispmanx_get_free_page(_dispvars, surface);
+   if (!held)
+      surface->next_page = dispmanx_get_free_page(_dispvars, surface);
 }
 
 /* Enable/disable bilinear filtering. */
@@ -1482,7 +1500,7 @@ static bool dispmanx_views_frame(struct dispmanx_video *_dispvars,
          scale, cdims, _dispvars->views_pixels, cpitch / 4,
          layout->offscreen ? _dispvars->views_canvas : NULL);
    dispmanx_surface_update(_dispvars, _dispvars->views_pixels, cpitch,
-         _dispvars->views_surface);
+         _dispvars->views_surface, false);
    return true;
 
 whole:
@@ -1567,7 +1585,8 @@ static bool dispmanx_frame(void *data, const void *frame,
 #endif
 
    /* Update main surface: locate free page, blit and flip. */
-   dispmanx_surface_update(_dispvars, frame, pitch, _dispvars->main_surface);
+   dispmanx_surface_update(_dispvars, frame, pitch, _dispvars->main_surface,
+         video_info->frame_repeat);
    return true;
 }
 
