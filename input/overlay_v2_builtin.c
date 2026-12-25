@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <compat/msvc.h>
+#include <string/stdstring.h>
+#include "../core_info.h"
 #include "overlay_v2_builtin.h"
 
 #include "overlay_v2_builtin.inc"
@@ -157,6 +159,89 @@ const struct overlay_builtin_pad overlay_builtin_pads[] = {
    BUILTIN_PAD("dual-analog", "Dual Analog", "Dual-Analog", pad_dual, true)
 };
 #undef BUILTIN_PAD
+
+/* Only use extensions to disambiguate systems advertised by the core.
+ * A generic .bin, .zip or .chd alone cannot identify a controller. */
+struct pad_system
+{
+   const char *database;
+   const char *path;
+   const char *extensions;
+};
+
+static const struct pad_system pad_systems[] = {
+   { "Nintendo - Nintendo Entertainment System", "builtin:classic-2", "nes|unf|unif" },
+   { "Nintendo - Family Computer Disk System", "builtin:classic-2", "fds" },
+   { "Nintendo - Game Boy", "builtin:game-boy", "gb" },
+   { "Nintendo - Game Boy Color", "builtin:game-boy", "gbc" },
+   { "Nintendo - Game Boy Advance", "builtin:classic-4", "gba" },
+   { "Nintendo - Super Nintendo Entertainment System", "builtin:snes", "sfc|smc" },
+   { "Nintendo - Satellaview", "builtin:snes", "bs" },
+   { "Nintendo - Sufami Turbo", "builtin:snes", "st" },
+   { "Sega - Game Gear", "builtin:classic-2", "gg" },
+   { "Sega - Master System - Mark III", "builtin:classic-2", "sms" },
+   { "Sega - Mega Drive - Genesis", "builtin:genesis", "md|gen|smd" },
+   { "Sega - Mega-CD - Sega CD", "builtin:genesis", "" },
+   { "Sega - 32X", "builtin:genesis", "32x" },
+   { "Sony - PlayStation", "builtin:playstation", "" }
+};
+
+static const struct pad_system *pad_system_find(const char *name, size_t len)
+{
+   unsigned i;
+   for (i = 0; i < sizeof(pad_systems) / sizeof(*pad_systems); i++)
+      if (strlen(pad_systems[i].database) == len &&
+            !memcmp(name, pad_systems[i].database, len))
+         return &pad_systems[i];
+   return NULL;
+}
+
+const char *overlay_builtin_preferred(const char *preset, const char *playlist_db,
+      const char *core_dbs, const char *extension)
+{
+   const char *name, *common = NULL;
+   size_t len;
+   bool ambiguous = false;
+   if (!overlay_builtin_find(preset))
+      return NULL;
+   if (strcmp(preset, OVERLAY_V2_BUILTIN_PATH))
+      return preset;
+
+   if (playlist_db && *playlist_db)
+   {
+      const struct pad_system *system;
+      len = strlen(playlist_db);
+      if (len >= 4 && string_is_equal_case_insensitive(playlist_db + len - 4, ".lpl"))
+         len -= 4;
+      system = pad_system_find(playlist_db, len);
+      if (system)
+         return system->path;
+   }
+
+   /* Single-system cores often list multiple related databases. */
+   while ((name = core_info_next_token(&core_dbs, &len)))
+   {
+      const struct pad_system *system = pad_system_find(name, len);
+      if (!system)
+         ambiguous = true;
+      else
+      {
+         if (extension && *extension)
+         {
+            const char *extensions = system->extensions;
+            const char *ext;
+            size_t n;
+            while ((ext = core_info_next_token(&extensions, &n)))
+               if (strlen(extension) == n && string_starts_with_case_insensitive(ext, extension))
+                  return system->path;
+         }
+         if (common && strcmp(common, system->path))
+            ambiguous = true;
+         common = system->path;
+      }
+   }
+   return common && !ambiguous ? common : preset;
+}
 
 config_file_t *overlay_builtin_load(const char *path)
 {

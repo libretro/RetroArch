@@ -1039,6 +1039,39 @@ static void lane_motion_time(void)
    CHECK(m.visual_scale == 1.0f, "loop long pause");
 }
 
+static void lane_preferred_gamepad(void)
+{
+   static const char sega[] = "Sega - Master System - Mark III|Sega - Mega Drive - Genesis";
+   static const char gb[] = "Nintendo - Game Boy|Nintendo - Game Boy Color";
+   static const char snes[] = "Nintendo - Super Nintendo Entertainment System|Nintendo - Sufami Turbo|Nintendo - Satellaview";
+   static const char *const cases[][4] = {
+      { "Nintendo - Game Boy Color.lpl", sega, "md", "builtin:game-boy" },
+      { "Sony - PlayStation", NULL, "bin", "builtin:playstation" },
+      { NULL, "Sony - PlayStation 2", "bin", OVERLAY_V2_BUILTIN_PATH },
+      { NULL, gb, "zip", "builtin:game-boy" },
+      { NULL, snes, NULL, "builtin:snes" },
+      { "Custom.lpl", sega, "MD", "builtin:genesis" },
+      { NULL, sega, "sms", "builtin:classic-2" },
+      { NULL, sega, "bin", OVERLAY_V2_BUILTIN_PATH },
+      { NULL, sega, "gbc", OVERLAY_V2_BUILTIN_PATH },
+      { NULL, "Unknown|Nintendo - Game Boy", "zip", OVERLAY_V2_BUILTIN_PATH },
+      { NULL, "Nintendo - Game Boy|Nintendo - Game Boy Advance", "gba", "builtin:classic-4" },
+      { NULL, NULL, NULL, OVERLAY_V2_BUILTIN_PATH }
+   };
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(cases); i++)
+   {
+      const char *path = overlay_builtin_preferred(OVERLAY_V2_BUILTIN_PATH,
+            cases[i][0], cases[i][1], cases[i][2]);
+      CHECK(path && overlay_builtin_find(path) && !strcmp(path, cases[i][3]),
+            "incorrect automatic gamepad");
+   }
+   CHECK(!overlay_builtin_preferred("custom.cfg", NULL, gb, "gb"),
+         "file preset lost named overlay lookup");
+   CHECK(!strcmp(overlay_builtin_preferred("builtin:dual-analog", NULL, gb, "gb"),
+            "builtin:dual-analog"), "explicit built-in gamepad was replaced");
+}
+
 static void lane_shape_style(void)
 {
    const char *ref = "@shape/rounded-rect/e12f5780/192736ff/6";
@@ -1090,6 +1123,7 @@ int main(void)
       return 1;
    }
 
+   lane_preferred_gamepad();
    lane_shape_style();
    lane_motion_time();
    run_load(2, 0, 0);

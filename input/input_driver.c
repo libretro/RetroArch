@@ -54,6 +54,7 @@
 #include "common/input_ignore_devices.h"
 #include "common/overlay_contact.h"
 #ifdef HAVE_OVERLAY
+#include "overlay_v2_builtin.h"
 #include "../led/led_defines.h"
 #endif
 #include "../gfx/gfx_instrument.h"
@@ -14890,6 +14891,8 @@ static void input_overlay_loaded(retro_task_t *task,
 
 static const char *input_overlay_path(bool want_osk)
 {
+   const struct playlist_entry *entry = NULL;
+   const char *preferred;
    static char   system_overlay_path[PATH_MAX_LENGTH] = {0};
    char          overlay_directory[PATH_MAX_LENGTH];
    const char *a = NULL;
@@ -14910,35 +14913,32 @@ static const char *input_overlay_path(bool want_osk)
    a = path_get(RARCH_PATH_CORE);
    if (!a || !*a)
       return settings->paths.path_overlay;
-   /* Let's go hunting */
+   if (playlist && content_path && *content_path)
+      playlist_get_index_by_path(playlist, content_path, &entry);
+   core_info_get_current_core(&core_info);
+   preferred = overlay_builtin_preferred(settings->paths.path_overlay,
+         entry ? entry->db_name : NULL, core_info ? core_info->databases : NULL,
+         content_path ? path_get_extension(content_path) : NULL);
+   if (preferred)
+      return preferred;
+
+   /* File presets retain the existing Named_Overlays lookup. */
    fill_pathname_expand_special(overlay_directory,
          settings->paths.directory_overlay,
          sizeof(overlay_directory));
-
-   /* Try based on the playlist entry first */
-   if (playlist)
+   if (entry && entry->db_name)
    {
-      if (content_path && *content_path)
-      {
-         const struct playlist_entry *entry = NULL;
-         playlist_get_index_by_path(playlist, content_path, &entry);
-         if (entry && entry->db_name)
-         {
-            size_t _len = fill_pathname_join_special_ext(system_overlay_path,
-                  overlay_directory, SYSTEM_OVERLAY_DIR, entry->db_name, "",
-                  sizeof(system_overlay_path));
-            char *ext = path_get_extension_mutable(system_overlay_path);
-            if (!ext)
-               ext = system_overlay_path + _len;
-            strlcpy_lit(ext, ".cfg", 5);
-            if (path_is_valid(system_overlay_path))
-               return system_overlay_path;
-         }
-      }
+      size_t _len = fill_pathname_join_special_ext(system_overlay_path,
+            overlay_directory, SYSTEM_OVERLAY_DIR, entry->db_name, "",
+            sizeof(system_overlay_path));
+      char *ext = path_get_extension_mutable(system_overlay_path);
+      if (!ext)
+         ext = system_overlay_path + _len;
+      strlcpy_lit(ext, ".cfg", 5);
+      if (path_is_valid(system_overlay_path))
+         return system_overlay_path;
    }
 
-   /* Maybe the core info will have some clues... */
-   core_info_get_current_core(&core_info);
    if (core_info)
    {
       size_t name_len;

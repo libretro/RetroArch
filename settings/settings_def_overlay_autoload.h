@@ -9,5 +9,5 @@ S_BOOL_CH(input_overlay_enable_autopreferred, OVERLAY_AUTOLOAD_PREFERRED,
       "input_overlay_enable_autopreferred",
       DEFAULT_OVERLAY_ENABLE_AUTOPREFERRED, SD_FLAG_NONE, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, 0, overlay_enable_toggle_change_handler,
       "Autoload Preferred Overlay",
-      "Load the autoconfig-preferred overlay for the current core/content, if one exists.")
+      "With Neo-Retropad, choose a built-in gamepad for the current system. File presets use matching files in Named_Overlays. Other built-in gamepads stay selected.")
 #endif
