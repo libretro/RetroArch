@@ -290,6 +290,55 @@ static void ai_service_call_auto_translate_task(access_state_t *access_st,
    }
 }
 
+/* Match the point scaler's fixed-point pixel centres. When neither
+ * dimension grows, each write ends at or before the sampled pixel's
+ * end, so the decoded PNG can also be the destination. */
+static void translation_scale_png(uint8_t *out, const uint32_t *pixels,
+      unsigned iw, unsigned ih, unsigned ow, unsigned oh, bool rgb565)
+{
+   unsigned dx = (iw << 16) / ow, dy = (ih << 16) / oh;
+   unsigned x0 = (iw << 15) / ow, yp = (ih << 15) / oh;
+   size_t pitch = (size_t)ow * (rgb565 ? 2 : 4);
+   unsigned x, y, last = ih;
+   for (y = 0; y < oh; y++, yp += dy, out += pitch)
+   {
+      unsigned sy = yp >> 16;
+      const uint32_t *row = pixels + (size_t)sy * iw;
+      unsigned xp = x0;
+      if (sy == last)
+         memcpy(out, out - pitch, pitch);
+      else if (rgb565)
+      {
+         for (x = 0; x < ow; x++, xp += dx)
+         {
+            uint32_t p = row[xp >> 16];
+            uint16_t color = (uint16_t)(((p >> 8) & 0xf800)
+                  | ((p >> 5) & 0x07e0) | ((p >> 3) & 0x001f));
+            memcpy(out + x * 2, &color, sizeof(color));
+         }
+      }
+      else
+      {
+         uint32_t *dst = (uint32_t*)out;
+         for (x = 0; x < ow; x++, xp += dx)
+            dst[x] = row[xp >> 16] | 0xff000000u;
+      }
+      last = sy;
+   }
+}
+
+/* Separate the contiguous loop from the point sampler so GCC can
+ * vectorize the native-size path. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((noinline))
+#endif
+static void translation_opaque_png(uint32_t *pixels, size_t count)
+{
+   size_t i;
+   for (i = 0; i < count; i++)
+      pixels[i] |= 0xff000000u;
+}
+
 static void handle_translation_response(
       translation_response_t *response,
       void *user_data)
@@ -535,19 +584,29 @@ static void handle_translation_response(
 
          if (image_fmt == SCALER_FMT_ARGB8888
                && (video_driver_pix_fmt == RETRO_PIXEL_FORMAT_XRGB8888
-                  || video_driver_pix_fmt == RETRO_PIXEL_FORMAT_RGB565)
-               && image_width == VIDEO_SCALE_W(dims)
-               && image_height == VIDEO_SCALE_H(dims))
+                  || video_driver_pix_fmt == RETRO_PIXEL_FORMAT_RGB565))
          {
-            raw_output_data      = (uint8_t*)raw_image_data_alpha;
-            raw_image_data_alpha = NULL;
-            pitch                = image_row;
-            if (video_driver_pix_fmt == RETRO_PIXEL_FORMAT_RGB565)
+            unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+            bool rgb565 = video_driver_pix_fmt == RETRO_PIXEL_FORMAT_RGB565;
+            pitch = (size_t)w * (rgb565 ? 2 : 4);
+            if (w <= image_width && h <= image_height)
             {
-               pitch = (size_t)image_width * sizeof(uint16_t);
-               conv_argb8888_rgb565(raw_output_data, raw_output_data,
-                     image_width, image_height, (int)pitch, (int)image_row);
+               raw_output_data      = (uint8_t*)raw_image_data_alpha;
+               raw_image_data_alpha = NULL;
             }
+            else if (pitch > SIZE_MAX / h
+                  || !(raw_output_data = (uint8_t*)malloc(pitch * h)))
+               goto finish;
+
+            if (w != image_width || h != image_height)
+               translation_scale_png(raw_output_data, (const uint32_t*)raw_image_data,
+                     image_width, image_height, w, h, rgb565);
+            else if (rgb565)
+               conv_argb8888_rgb565(raw_output_data, raw_output_data,
+                     w, h, (int)pitch, (int)image_row);
+            else
+               translation_opaque_png((uint32_t*)raw_output_data,
+                     VIDEO_SCALE_AREA(dims));
             goto draw_image;
          }
 
@@ -604,15 +663,6 @@ static void handle_translation_response(
                   + (image_height - 1) * image_row);
          }
 draw_image:
-         if (image_fmt == SCALER_FMT_ARGB8888
-               && video_driver_pix_fmt == RETRO_PIXEL_FORMAT_XRGB8888)
-         {
-            uint32_t *pixels = (uint32_t*)raw_output_data;
-            size_t i;
-            /* The software frame has always discarded the PNG alpha. */
-            for (i = 0; i < VIDEO_SCALE_AREA(dims); i++)
-               pixels[i] |= 0xff000000u;
-         }
          video_driver_frame(raw_output_data,
                VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), pitch);
       }

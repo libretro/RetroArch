@@ -425,9 +425,9 @@ static void lane_png(unsigned fw, unsigned fh, enum retro_pixel_format fmt)
    check(g_frames == 1, "PNG %ux%u: no frame", fw, fh);
    if (g_frames != 1)
       return;
-   if (fw == 7 && fh == 5)
+   if (fw <= 7 && fh <= 5)
       check(g_alloc_calls == 0 && g_total == 0 && g_reused_decode,
-            "native PNG frame was not reused without allocations");
+            "PNG frame was not reused without allocations");
    else
       check(g_alloc_calls == 1 && g_total == (size_t)fw * fh * (fmt == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2)
             && !g_reused_decode, "PNG conversion did not use its own output");
@@ -475,23 +475,35 @@ static void lane_allocation_failures(void)
 {
    size_t len;
    uint8_t *bmp = make_bmp(7, 5, &len);
-   int png, budget, formats = 1;
+   static const struct {
+      unsigned w, h;
+      enum retro_pixel_format fmt;
+      int reuse;
+   } cases[] = {
+      {7, 5, RETRO_PIXEL_FORMAT_XRGB8888, 0}, /* BMP */
 #ifdef HAVE_RPNG
-   formats = 5;
+      {7, 5, RETRO_PIXEL_FORMAT_XRGB8888, 1},
+      {3, 2, RETRO_PIXEL_FORMAT_XRGB8888, 1},
+      {7, 5, RETRO_PIXEL_FORMAT_RGB565, 1},
+      {3, 2, RETRO_PIXEL_FORMAT_RGB565, 1},
+      {13, 9, RETRO_PIXEL_FORMAT_XRGB8888, 0},
+      {13, 9, RETRO_PIXEL_FORMAT_RGB565, 0},
 #endif
-   for (png = 0; png < formats; png++)
+   };
+   unsigned png;
+   int budget;
+   for (png = 0; png < sizeof(cases) / sizeof(cases[0]); png++)
       for (budget = 0; budget <= 2; budget++)
       {
-         start(png == 2 || png == 4 ? 3 : 7, png == 2 || png == 4 ? 2 : 5,
-               png >= 3 ? RETRO_PIXEL_FORMAT_RGB565 : RETRO_PIXEL_FORMAT_XRGB8888);
+         start(cases[png].w, cases[png].h, cases[png].fmt);
          g_png_ok = 1;
          g_png_width = 7;
          g_png_height = 5;
          g_alloc_budget = budget;
          reply(png ? png_reply : bmp, png ? sizeof(png_reply) : len);
          g_alloc_budget = -1;
-         check(g_frames == (png == 1 || png == 3 || budget >= 1 ? 1u : 0u),
-               "image case %d allocation budget %d: %u frames", png,
+         check(g_frames == (cases[png].reuse || budget >= 1 ? 1u : 0u),
+               "image case %u allocation budget %d: %u frames", png,
                budget, g_frames);
       }
    free(bmp);
@@ -586,12 +598,15 @@ int main(int argc, char **argv)
    lane_auto_translate_waits();
    lane_scaled("larger than the frame",               128, 96, 64, 48);
 #ifdef HAVE_RPNG
-   lane_png(7, 5, RETRO_PIXEL_FORMAT_XRGB8888);
-   lane_png(3, 2, RETRO_PIXEL_FORMAT_XRGB8888);
-   lane_png(13, 9, RETRO_PIXEL_FORMAT_XRGB8888);
-   lane_png(7, 5, RETRO_PIXEL_FORMAT_RGB565);
-   lane_png(3, 2, RETRO_PIXEL_FORMAT_RGB565);
-   lane_png(13, 9, RETRO_PIXEL_FORMAT_RGB565);
+   {
+      unsigned w, h;
+      for (w = 1; w <= 15; w++)
+         for (h = 1; h <= 11; h++)
+         {
+            lane_png(w, h, RETRO_PIXEL_FORMAT_XRGB8888);
+            lane_png(w, h, RETRO_PIXEL_FORMAT_RGB565);
+         }
+   }
    lane_png_guards();
 #endif
    lane_allocation_failures();
