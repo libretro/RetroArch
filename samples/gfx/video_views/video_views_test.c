@@ -2997,6 +2997,100 @@ static void test_cpu_draw_blank_inset(void)
    video_views_cpu_free(&cpu);
 }
 
+/* What no rectangle covers is black, what one covers is not written, and
+ * the rows' padding is left alone. */
+static void test_cpu_clear_around(void)
+{
+   enum { W = 61, H = 47, STRIDE = 64 };
+   static uint32_t out[STRIDE * H];
+   unsigned round, seed = 1;
+   bool ok = true;
+
+   for (round = 0; round < 2000; round++)
+   {
+      video_views_rect_t r[6];
+      unsigned i;
+      unsigned count = round % 7;
+      int x, y;
+      for (i = 0; i < count; i++)
+      {
+         unsigned left, top;
+         seed      = seed * 1103515245u + 12345u;
+         left      = (seed >> 16) % W;
+         top       = (seed >> 22) % H;
+         seed      = seed * 1103515245u + 12345u;
+         r[i].pos  = VIDEO_POS_PACK(left, top);
+         r[i].dims = VIDEO_SCALE_PACK(1 + (seed >> 16) % (W - left),
+               1 + (seed >> 22) % (H - top));
+      }
+      memset(out, 0xa5, sizeof(out));
+      video_views_cpu_clear_around(out, STRIDE, W, H, r, count);
+      for (y = 0; y < H; y++)
+         for (x = 0; x < STRIDE; x++)
+         {
+            bool kept = x >= W;
+            for (i = 0; i < count; i++)
+               if (     x >= VIDEO_POS_X(r[i].pos)
+                     && y >= VIDEO_POS_Y(r[i].pos)
+                     && x <  VIDEO_POS_X(r[i].pos)
+                        + (int)VIDEO_SCALE_W(r[i].dims)
+                     && y <  VIDEO_POS_Y(r[i].pos)
+                        + (int)VIDEO_SCALE_H(r[i].dims))
+                  kept = true;
+            if (out[y * STRIDE + x] != (kept ? 0xa5a5a5a5u : 0u))
+               ok = false;
+         }
+   }
+   CHECK(ok);
+}
+
+/* Over a surface that held something else, every layout composes to what
+ * it does over a black one. */
+static void test_cpu_compose_over(void)
+{
+   enum { W = 200, H = 150 };
+   static uint32_t frame[256 * 384];
+   static uint32_t black[W * H];
+   static uint32_t over[W * H];
+   unsigned i, layout, turn;
+   video_views_map_t map;
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+   video_views_cpu_t cpu;
+
+   memset(&cpu, 0, sizeof(cpu));
+   for (i = 0; i < 256 * 384; i++)
+      frame[i] = 0xff000000u | (i * 2654435761u >> 8);
+   for (layout = 0; layout < 2 * VIDEO_SCREEN_LAYOUT_LAST; layout++)
+      for (turn = 0; turn < 2; turn++)
+      {
+         if (layout < VIDEO_SCREEN_LAYOUT_LAST)
+            map_ds(&map);
+         else
+            map_ds_inset(&map);
+         memset(&p, 0, sizeof(p));
+         p.map            = &map;
+         p.dims           = VIDEO_SCALE_PACK(W, H);
+         p.screen_layout  = layout % VIDEO_SCREEN_LAYOUT_LAST;
+         p.ratio          = 2.0f;
+         p.gap            = 7;
+         p.small_position = VIDEO_SMALL_POSITION_LEFT_TOP;
+         p.rotation       = turn;
+         cpu.rot          = turn;
+         video_views_layout(&p, &l);
+         memset(black, 0, sizeof(black));
+         memset(over, 0xa5, sizeof(over));
+         video_views_cpu_compose(&cpu, &map, &l, frame, 256 * 4,
+               SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, 1.0f, p.dims,
+               black, W, NULL);
+         video_views_cpu_compose(&cpu, &map, &l, frame, 256 * 4,
+               SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, 1.0f, p.dims,
+               over, W, NULL);
+         CHECK(!memcmp(black, over, sizeof(over)));
+      }
+   video_views_cpu_free(&cpu);
+}
+
 /* Nothing drawn: composed at the window's size. */
 static void test_cpu_scale_none(void)
 {
@@ -11155,6 +11249,8 @@ int main(void)
    test_cpu_compose();
    test_cpu_draw_blank();
    test_cpu_draw_blank_inset();
+   test_cpu_clear_around();
+   test_cpu_compose_over();
    test_cpu_scale_none();
    test_cut_source();
    test_touch();

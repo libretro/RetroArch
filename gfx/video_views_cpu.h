@@ -102,8 +102,8 @@ static INLINE struct scaler_ctx *video_views_cpu_scaler(
 
 /* The @in_w x @in_h rectangle at @in (of @fmt, rows @in_stride bytes
  * apart) scaled over @dst of the surface at @pixels (rows @stride bytes
- * apart), drawing only the part in @cut */
-static INLINE void video_views_cpu_draw(video_views_cpu_t *cpu,
+ * apart), drawing only the part in @cut. False with nothing drawn. */
+static INLINE bool video_views_cpu_draw(video_views_cpu_t *cpu,
       enum scaler_pix_fmt fmt, enum scaler_type type,
       const void *in, unsigned in_w, unsigned in_h, unsigned in_stride,
       uint8_t *pixels, unsigned stride,
@@ -122,25 +122,26 @@ static INLINE void video_views_cpu_draw(video_views_cpu_t *cpu,
    /* Whole: straight into the surface */
    if (cut->pos == dst->pos && cut->dims == dst->dims)
    {
-      if ((ctx = video_views_cpu_scaler(cpu, fmt, type, (int)in_w,
+      if (!(ctx = video_views_cpu_scaler(cpu, fmt, type, (int)in_w,
                (int)in_h, (int)in_stride, dw, dh, (int)stride)))
-         scaler_ctx_scale_direct(ctx, pixels + (size_t)cy * stride
-               + (size_t)cx * sizeof(uint32_t), in);
-      return;
+         return false;
+      scaler_ctx_scale_direct(ctx, pixels + (size_t)cy * stride
+            + (size_t)cx * sizeof(uint32_t), in);
+      return true;
    }
    /* Cut: scaled whole aside, the part shown copied */
    if (size > cpu->scratch_size)
    {
       uint32_t *grown = (uint32_t*)realloc(cpu->scratch, size);
       if (!grown)
-         return;
+         return false;
       cpu->scratch      = grown;
       cpu->scratch_size = size;
    }
    if (!(ctx = video_views_cpu_scaler(cpu, fmt, type, (int)in_w,
             (int)in_h, (int)in_stride, dw, dh,
             dw * (int)sizeof(uint32_t))))
-      return;
+      return false;
    scaler_ctx_scale_direct(ctx, cpu->scratch, in);
    for (y = 0; y < ch; y++)
       memcpy(pixels + (size_t)(cy + y) * stride
@@ -148,11 +149,12 @@ static INLINE void video_views_cpu_draw(video_views_cpu_t *cpu,
             cpu->scratch + (size_t)(cy - VIDEO_POS_Y(dst->pos) + y) * dw
             + (cx - VIDEO_POS_X(dst->pos)),
             cw * sizeof(uint32_t));
+   return true;
 }
 
 /* View @v of the frame at @frame (rows @pitch bytes apart, of @fmt)
- * over @dst, cut to @cut */
-static INLINE void video_views_cpu_draw_view(video_views_cpu_t *cpu,
+ * over @dst, cut to @cut. False with nothing drawn. */
+static INLINE bool video_views_cpu_draw_view(video_views_cpu_t *cpu,
       enum scaler_pix_fmt fmt, enum scaler_type type,
       const struct retro_video_view *v, const void *frame, unsigned pitch,
       uint8_t *pixels, unsigned stride,
@@ -165,11 +167,8 @@ static INLINE void video_views_cpu_draw_view(video_views_cpu_t *cpu,
       + (size_t)v->x * bpp;
 
    if (!(cpu->rot & 3))
-   {
-      video_views_cpu_draw(cpu, fmt, type, in, v->width, v->height, pitch,
-            pixels, stride, dst, cut);
-      return;
-   }
+      return video_views_cpu_draw(cpu, fmt, type, in, v->width, v->height,
+            pitch, pixels, stride, dst, cut);
    /* Turned first, then scaled like any other */
    tw   = (cpu->rot & 1) ? v->height : v->width;
    th   = (cpu->rot & 1) ? v->width  : v->height;
@@ -178,14 +177,14 @@ static INLINE void video_views_cpu_draw_view(video_views_cpu_t *cpu,
    {
       uint8_t *grown = (uint8_t*)realloc(cpu->turned, size);
       if (!grown)
-         return;
+         return false;
       cpu->turned      = grown;
       cpu->turned_size = size;
    }
    video_turn_copy(cpu->turned, (size_t)tw * bpp, in, pitch,
          v->width, v->height, bpp, cpu->rot & 3);
-   video_views_cpu_draw(cpu, fmt, type, cpu->turned, tw, th, tw * bpp,
-         pixels, stride, dst, cut);
+   return video_views_cpu_draw(cpu, fmt, type, cpu->turned, tw, th,
+         tw * bpp, pixels, stride, dst, cut);
 }
 
 /* The scale a driver whose display hardware scales a surface to the
@@ -291,21 +290,100 @@ static INLINE bool video_views_cpu_cut(const video_views_layout_t *layout,
    return true;
 }
 
+static INLINE void video_views_cpu_black(uint32_t *target, size_t tstride,
+      const video_views_rect_t *r)
+{
+   unsigned y;
+   for (y = 0; y < VIDEO_SCALE_H(r->dims); y++)
+      memset(target + (size_t)(VIDEO_POS_Y(r->pos) + y) * tstride
+            + VIDEO_POS_X(r->pos), 0,
+            VIDEO_SCALE_W(r->dims) * sizeof(uint32_t));
+}
+
+/* Blacks what none of the @count rectangles at @r, all inside the @w x
+ * @h target, covers: each pixel is written once. */
+static INLINE void video_views_cpu_clear_around(uint32_t *target,
+      size_t tstride, int w, int h, const video_views_rect_t *r,
+      unsigned count)
+{
+   int y = 0;
+   while (y < h)
+   {
+      /* The rows down to the next edge are alike */
+      unsigned i;
+      video_views_rect_t gap;
+      int x    = 0;
+      int next = h;
+      for (i = 0; i < count; i++)
+      {
+         int top    = VIDEO_POS_Y(r[i].pos);
+         int bottom = top + (int)VIDEO_SCALE_H(r[i].dims);
+         if (top > y && top < next)
+            next = top;
+         if (bottom > y && bottom < next)
+            next = bottom;
+      }
+      while (x < w)
+      {
+         int right = w;   /* where the gap at x ends */
+         int past  = x;   /* where what covers x ends */
+         for (i = 0; i < count; i++)
+         {
+            int left = VIDEO_POS_X(r[i].pos);
+            int top  = VIDEO_POS_Y(r[i].pos);
+            int end  = left + (int)VIDEO_SCALE_W(r[i].dims);
+            if (top > y || top + (int)VIDEO_SCALE_H(r[i].dims) <= y)
+               continue;
+            if (left > x)
+            {
+               if (left < right)
+                  right = left;
+            }
+            else if (end > past)
+               past = end;
+         }
+         if (past > x)
+         {
+            x = past;
+            continue;
+         }
+         gap.pos  = VIDEO_POS_PACK(x, y);
+         gap.dims = VIDEO_SCALE_PACK(right - x, next - y);
+         video_views_cpu_black(target, tstride, &gap);
+         x = right;
+      }
+      y = next;
+   }
+}
+
 /* @layout's placements drawn at @scale into the XRGB8888 @target, rows
  * @tstride pixels apart: the layout's size at that scale, @dims, or with
- * @offscreen the canvas of both eyes side by side, unblended. Cleared
- * first. Each view straight from the frame. */
+ * @offscreen the canvas of both eyes side by side, unblended. Black
+ * where none is. Each view straight from the frame. */
 static INLINE void video_views_cpu_draw_placements(video_views_cpu_t *cpu,
       const video_views_map_t *map, const video_views_layout_t *layout,
       const void *frame, unsigned pitch, enum scaler_pix_fmt fmt,
       enum scaler_type type, float scale, unsigned dims, bool offscreen,
       uint32_t *target, unsigned tstride)
 {
-   unsigned i, y;
-   unsigned tw = offscreen ? 2 * VIDEO_SCALE_W(dims) : VIDEO_SCALE_W(dims);
+   unsigned i;
+   video_views_rect_t covered[VIDEO_VIEWS_MAX_PLACEMENTS];
+   unsigned count = 0;
+   unsigned tw    = offscreen ? 2 * VIDEO_SCALE_W(dims) : VIDEO_SCALE_W(dims);
 
-   for (y = 0; y < VIDEO_SCALE_H(dims); y++)
-      memset(target + (size_t)y * tstride, 0, tw * sizeof(uint32_t));
+   for (i = 0; i < layout->num_placements; i++)
+   {
+      video_views_rect_t dst;
+      const video_views_placement_t *p = &layout->placements[i];
+      /* An inset is over its base */
+      if (     !(p->flags & (VIDEO_VIEWS_PLACEMENT_BLANK
+                  | VIDEO_VIEWS_PLACEMENT_INSET))
+            && video_views_cpu_cut(layout, p, scale, dims, offscreen,
+               &dst, &covered[count]))
+         count++;
+   }
+   video_views_cpu_clear_around(target, tstride, (int)tw,
+         (int)VIDEO_SCALE_H(dims), covered, count);
    for (i = 0; i < layout->num_placements; i++)
    {
       video_views_rect_t dst, cut;
@@ -317,17 +395,11 @@ static INLINE void video_views_cpu_draw_placements(video_views_cpu_t *cpu,
             || !video_views_cpu_cut(layout, p, scale, dims, offscreen,
                &dst, &cut))
          continue;
-      if (!(p->flags & VIDEO_VIEWS_PLACEMENT_BLANK))
-      {
-         video_views_cpu_draw_view(cpu, fmt, type, &map->views[p->view],
-               frame, pitch, (uint8_t*)target, tstride * sizeof(uint32_t),
-               &dst, &cut);
-         continue;
-      }
-      for (y = 0; y < VIDEO_SCALE_H(cut.dims); y++)
-         memset(target + (size_t)(VIDEO_POS_Y(cut.pos) + y) * tstride
-               + VIDEO_POS_X(cut.pos), 0,
-               VIDEO_SCALE_W(cut.dims) * sizeof(uint32_t));
+      if (     (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
+            || !video_views_cpu_draw_view(cpu, fmt, type,
+               &map->views[p->view], frame, pitch, (uint8_t*)target,
+               tstride * sizeof(uint32_t), &dst, &cut))
+         video_views_cpu_black(target, tstride, &cut);
    }
 }
 
