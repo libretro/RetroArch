@@ -238,11 +238,11 @@ void hdr_readback_float_rect(uint16_t *dst, int x, int y,
    /* Even a one-row viewport needs no heap storage. */
    for (; row < height; row++)
    {
-      float scratch[256 * 4];
+      float scratch[240 * 4];
       unsigned col = 0;
       while (col < width)
       {
-         unsigned n = width - col > 256 ? 256 : width - col;
+         unsigned n = width - col > 240 ? 240 : width - col;
          read_pixels(x + (int)col, y + (int)row, n, 1, scratch);
          hdr_readback_row_float(dst, scratch, n, light);
          dst += n * 3;
