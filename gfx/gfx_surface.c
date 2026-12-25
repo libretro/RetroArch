@@ -1701,10 +1701,14 @@ static unsigned gfx_surface_submit_named_internal(gfx_surface_t **slots, unsigne
    const char *paths[GFX_SURFACE_DECODE_BATCH];
    unsigned capacity = n < GFX_SURFACE_DECODE_BATCH
          ? n : GFX_SURFACE_DECODE_BATCH;
+   /* Pack completed paths together. Always leave a full path for the
+    * next callback, submitting early if a long prefix fills the arena. */
+   size_t bytes = PATH_MAX_LENGTH + (size_t)(capacity ? capacity - 1 : 0)
+         * (PATH_MAX_LENGTH < 256 ? PATH_MAX_LENGTH : 256);
    unsigned first = 0, done = 0;
    char *buf;
 
-   if (!slots || !n || !(buf = (char*)malloc((size_t)capacity * PATH_MAX_LENGTH)))
+   if (!slots || !n || !(buf = (char*)malloc(bytes)))
    {
       if (work)
          work(arg);
@@ -1715,16 +1719,17 @@ static unsigned gfx_surface_submit_named_internal(gfx_surface_t **slots, unsigne
     * Only the current batch needs path storage, even for large themes. */
    while (first < n)
    {
-      unsigned i, count = n - first;
-      if (count > capacity)
-         count = capacity;
-      for (i = 0; i < count; i++)
+      size_t used = 0;
+      unsigned count = 0;
+      while (count < capacity && count < n - first && bytes - used >= PATH_MAX_LENGTH)
       {
-         char *at = buf + (size_t)i * PATH_MAX_LENGTH;
-         gfx_surface_still(&slots[first + i], filter);
+         char *at = buf + used;
+         gfx_surface_still(&slots[first + count], filter);
          *at = '\0';
-         path(first + i, ud, at, PATH_MAX_LENGTH);
-         paths[i] = at;
+         path(first + count, ud, at, PATH_MAX_LENGTH);
+         at[PATH_MAX_LENGTH - 1] = '\0';
+         paths[count++] = at;
+         used += strlen(at) + 1;
       }
       done += gfx_surface_submit_files_internal(slots + first, paths, count,
             supports_rgba, immediate, work, arg);

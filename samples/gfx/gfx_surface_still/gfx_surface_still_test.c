@@ -518,6 +518,16 @@ static void st_set_path(unsigned i, void *ud, char *buf, size_t len)
       snprintf(buf, len, "%u.png", 8 + i);
 }
 
+static void st_long_path(unsigned i, void *ud, char *buf, size_t len)
+{
+   unsigned *next = (unsigned*)ud;
+   CHECK(i == *next, "path callback out of order at %u", i);
+   (*next)++;
+   snprintf(buf, len, "%u.", 8 + i);
+   memset(buf + strlen(buf), 'x', len - strlen(buf) - 1);
+   buf[len - 1] = '\0';
+}
+
 static void st_abandon_import(void *owner, uint64_t done, uint64_t value)
 {
    CHECK(owner == &st_abandoned && done == 42 && value == 7,
@@ -1282,6 +1292,18 @@ int main(void)
       for (i = 0; i < SET_N; i++)
          gfx_surface_free(slots[i]);
       CHECK(st_live == 0, "%d live after the set went", st_live);
+      memset(slots, 0, sizeof(slots));
+      calls = 0;
+      up = gfx_surface_submit_named(slots, SET_N, TEXTURE_FILTER_NEAREST,
+            st_long_path, &calls, true);
+      CHECK(up == SET_N && calls == SET_N, "long paths lost slots");
+      st_flush();
+      for (i = 0; i < SET_N; i++)
+      {
+         CHECK(slots[i] && VIDEO_SCALE_W(slots[i]->dims) == 8 + i,
+               "long path reached the wrong slot at %u", i);
+         gfx_surface_free(slots[i]);
+      }
    }
 
    /* A temporary descriptor may go away immediately. A replacement
