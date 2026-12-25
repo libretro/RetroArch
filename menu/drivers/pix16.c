@@ -558,10 +558,8 @@ typedef struct
    size_t *sub_idx;           /* playlists inside another tile */
    size_t *sub_host;
    size_t sub_count;
-   size_t sub_cap;
    size_t *arcade_idx;        /* arcade playlists behind one ARCADE tile */
    size_t arcade_count;
-   size_t arcade_cap;
    dir_list_iter_t *cnt_walk; /* the boot game count, a slice per frame */
    RFILE *cnt_fp;
    char *cnt_buf;
@@ -5587,32 +5585,18 @@ static void pix16_grid_build(pix16_t *pix)
    pix->top_idx[1]   = PIX16_TOP_NONE; /* Favorites */
    if (n > pix->grid_cap)
    {
-      size_t *m = (size_t*)realloc(pix->grid_map, n * sizeof(size_t));
-      if (!m)
+      size_t *maps;
+      /* All indices are rebuilt below. Avoid copying the old grid. */
+      if (n > (size_t)-1 / (3 * sizeof(*maps)))
          return;
-      pix->grid_map = m;
+      maps = (size_t*)malloc(3 * n * sizeof(*maps));
+      if (!maps)
+         return;
+      free(pix->grid_map);
+      pix->grid_map = maps;
+      pix->sub_idx  = maps + n;
+      pix->sub_host = maps + 2 * n;
       pix->grid_cap = n;
-   }
-   if (n > pix->arcade_cap)
-   {
-      size_t *m = (size_t*)realloc(pix->arcade_idx, n * sizeof(size_t));
-      if (!m)
-         return;
-      pix->arcade_idx = m;
-      pix->arcade_cap = n;
-   }
-
-   if (n > pix->sub_cap)
-   {
-      size_t *a = (size_t*)realloc(pix->sub_idx,  n * sizeof(size_t));
-      size_t *b = a ? (size_t*)realloc(pix->sub_host, n * sizeof(size_t)) : NULL;
-      if (a)
-         pix->sub_idx  = a;
-      if (b)
-         pix->sub_host = b;
-      if (!a || !b)
-         return;
-      pix->sub_cap = n;
    }
 
    /* pix16_groups.txt: playlists shown inside another system's tile */
@@ -5649,6 +5633,9 @@ static void pix16_grid_build(pix16_t *pix)
          break;
       }
    }
+   /* Grouped rows are skipped below, so the remaining host slots
+    * always fit the arcade indices. Repartition even on capacity reuse. */
+   pix->arcade_idx = n ? pix->sub_host + pix->sub_count : NULL;
    /* ARCADE: two or more arcade playlists share one tile; the first in
     * list order stands in for the group */
    for (i = 0; i < n; i++)
@@ -14162,8 +14149,9 @@ static void pix16_free(void *data)
    pix16_preview_reset(pix);
    free(pix->grid_map);
    pix->grid_map = NULL;
-   free(pix->arcade_idx);
-   free(pix->sub_idx);
+   pix->sub_idx = NULL;
+   pix->sub_host = NULL;
+   pix->grid_cap = 0;
    pix16_boot_count_free(pix);
 #ifdef HAVE_LANGEXTRA
    pix16_sheets_free(pix);
@@ -14175,7 +14163,6 @@ static void pix16_free(void *data)
    pix16_ovr_loaded = false;
    if (pix16_mg_owner == pix)
       pix16_mg_owner = NULL;
-   free(pix->sub_host);
    pix16_wiz_close(pix);
    if (pix16_wiz_owner == pix)
       pix16_wiz_owner = NULL;
