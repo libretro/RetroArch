@@ -959,12 +959,12 @@ static bool task_http_take_destination(struct http_connection_t *conn,
 {
    size_t d_len = strlen(dest);
    size_t h_len = headers ? strlen(headers) : 0;
-   size_t _len  = STRLEN_CONST("Destination: ");
+   size_t _len  = STRLEN_CONST("Overwrite: F\r\nDestination: ");
    char  *h     = (char*)malloc(_len + d_len + 2 + h_len + 1);
 
    if (!h)
       return false;
-   memcpy(h, "Destination: ", _len);
+   memcpy(h, "Overwrite: F\r\nDestination: ", _len);
    memcpy(h + _len, dest, d_len);
    _len      += d_len;
    h[_len++]  = '\r';

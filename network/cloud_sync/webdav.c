@@ -37,6 +37,8 @@ typedef struct
    cloud_sync_complete_handler_t cb;
    void *user_data;
    RFILE *rfile;
+   /* Backup names the server has refused as taken */
+   unsigned taken;
    /* Set once this request has been retried with fresh credentials;
     * see webdav_retry_auth(). */
    bool reauthed;
@@ -44,13 +46,18 @@ typedef struct
 
 typedef void (*webdav_mkdir_cb_t)(bool success, webdav_cb_state_t *state);
 
-typedef struct
+typedef struct webdav_mkdir_state
 {
    char url[PATH_MAX_LENGTH];
    char *last_slash;
-   char post_slash;
    webdav_mkdir_cb_t cb;
    webdav_cb_state_t *cb_st;
+   /* The next in the list this one is in: webdav_state_t's mkdirs, or
+    * another's waiters */
+   struct webdav_mkdir_state *next;
+   /* Those that need the collection this one has asked for */
+   struct webdav_mkdir_state *waiters;
+   char post_slash;
    bool reauthed;
 } webdav_mkdir_state_t;
 
@@ -65,6 +72,8 @@ typedef struct
    struct retro_array_size offsets_size;
    char *dir_urls;
    uint32_t *dir_offsets; /* Sorted by URL, bytewise and case-sensitive. */
+   /* The MKCOLs in flight */
+   webdav_mkdir_state_t *mkdirs;
 
    bool basic;
    char *basic_auth_header;
@@ -1071,6 +1080,8 @@ static void webdav_mkdir_cb(retro_task_t *task, void *task_data,
 static void webdav_mkdir_push(webdav_mkdir_state_t *webdav_mkdir_st)
 {
    const char *auth_header;
+   webdav_mkdir_state_t *st;
+   webdav_state_t       *webdav_st = webdav_state_get_ptr();
 
    /* Each collection in the walk is a request of its own. */
    webdav_mkdir_st->reauthed = false;
@@ -1084,11 +1095,37 @@ static void webdav_mkdir_push(webdav_mkdir_state_t *webdav_mkdir_st)
       return;
    }
 
+   /* One request per collection: several files in one directory are
+    * uploaded at a time, and a server need not cope with the same
+    * collection being made twice at once. */
+   for (st = webdav_st->mkdirs; st; st = st->next)
+      if (string_is_equal(st->url, webdav_mkdir_st->url))
+      {
+         webdav_mkdir_st->next = st->waiters;
+         st->waiters           = webdav_mkdir_st;
+         return;
+      }
+   webdav_mkdir_st->next = webdav_st->mkdirs;
+   webdav_st->mkdirs     = webdav_mkdir_st;
+
    RARCH_DBG("[webdav] MKCOL %s\n", webdav_mkdir_st->url);
    auth_header = webdav_get_auth_header("MKCOL", webdav_mkdir_st->url);
    if (!task_push_webdav_mkdir(webdav_mkdir_st->url, true, auth_header,
          webdav_mkdir_cb, webdav_mkdir_st))
       webdav_mkdir_cb(NULL, NULL, webdav_mkdir_st, NULL);
+}
+
+/* The request @st waited for is through. Made, the collection is known
+ * and they go on; otherwise the first of them asks for it again. */
+static void webdav_mkdir_resume(webdav_mkdir_state_t *st)
+{
+   while (st)
+   {
+      webdav_mkdir_state_t *next = st->next;
+      st->next                   = NULL;
+      webdav_mkdir_push(st);
+      st                         = next;
+   }
 }
 
 static void webdav_mkdir_cb(retro_task_t *task, void *task_data,
@@ -1098,6 +1135,8 @@ static void webdav_mkdir_cb(retro_task_t *task, void *task_data,
    webdav_mkdir_state_t *webdav_mkdir_st = (webdav_mkdir_state_t *)user_data;
    http_transfer_data_t *data            = (http_transfer_data_t*)task_data;
    webdav_state_t       *webdav_st       = webdav_state_get_ptr();
+   webdav_mkdir_state_t *waiters;
+   webdav_mkdir_state_t **at;
 
    if (!webdav_mkdir_st)
       return;
@@ -1110,6 +1149,16 @@ static void webdav_mkdir_cb(retro_task_t *task, void *task_data,
          webdav_mkdir_cb(NULL, NULL, webdav_mkdir_st, NULL);
       return;
    }
+
+   /* No longer in flight */
+   for (at = &webdav_st->mkdirs; *at; at = &(*at)->next)
+      if (*at == webdav_mkdir_st)
+      {
+         *at = webdav_mkdir_st->next;
+         break;
+      }
+   waiters                  = webdav_mkdir_st->waiters;
+   webdav_mkdir_st->waiters = NULL;
 
    /* HTTP 405 on MKCOL means it's already there (RFC 4918 9.3.1) -- but
     * only on a server that implements MKCOL at all.  A plain HTTP server
@@ -1127,6 +1176,7 @@ static void webdav_mkdir_cb(retro_task_t *task, void *task_data,
          RARCH_WARN("[webdav] Could not mkdir %s\n", webdav_mkdir_st ? webdav_mkdir_st->url : "<unknown>");
       webdav_mkdir_st->cb(false, webdav_mkdir_st->cb_st);
       free(webdav_mkdir_st);
+      webdav_mkdir_resume(waiters);
       return;
    }
 
@@ -1150,6 +1200,7 @@ static void webdav_mkdir_cb(retro_task_t *task, void *task_data,
       webdav_mkdir_st->cb(true, webdav_mkdir_st->cb_st);
       free(webdav_mkdir_st);
    }
+   webdav_mkdir_resume(waiters);
 }
 
 static void webdav_ensure_dir(const char *dir, webdav_mkdir_cb_t cb,
@@ -1175,6 +1226,8 @@ static void webdav_ensure_dir(const char *dir, webdav_mkdir_cb_t cb,
    webdav_mkdir_st->post_slash = webdav_mkdir_st->last_slash[1];
    webdav_mkdir_st->cb         = cb;
    webdav_mkdir_st->cb_st      = webdav_cb_st;
+   webdav_mkdir_st->next       = NULL;
+   webdav_mkdir_st->waiters    = NULL;
    webdav_mkdir_st->reauthed   = false;
 
    /* this is a recursive callback, set it up so it looks like it's still proceeding */
@@ -1271,19 +1324,35 @@ static void webdav_do_update(bool success, webdav_cb_state_t *webdav_cb_st)
 }
 
 /* Where the backup of @path goes: deleted/<path>-<yymmdd-hhmmss>, the
- * same place a non-destructive delete moves it to.  Keep the trailing
+ * same place a non-destructive delete moves it to, with a number behind
+ * it once @taken names were in use.  Keep the trailing
  * '/': with a bare "deleted" the join falls back to PATH_DEFAULT_SLASH,
  * which is a backslash on Windows and would then be sent as %5C
  * instead of a collection separator. */
-static bool webdav_backup_path(char *s, size_t len, const char *path)
+static bool webdav_backup_path(char *s, size_t len, const char *path,
+      unsigned taken)
 {
    struct tm tm_;
    time_t    cur_time = time(NULL);
+   size_t    _n;
    size_t    _len     = fill_pathname_join_special(s, "deleted/", path, len);
 
    rtime_localtime(&cur_time, &tm_);
-   return _len < len
-       && strftime(s + _len, len - _len, "-%y%m%d-%H%M%S", &tm_) != 0;
+   if (     _len >= len
+         || !(_n = strftime(s + _len, len - _len, "-%y%m%d-%H%M%S", &tm_)))
+      return false;
+   _len += _n;
+   return !taken
+       || (size_t)snprintf(s + _len, len - _len, "-%u", taken + 1) < len - _len;
+}
+
+/* The server left alone what is at the backup's name: whether there is
+ * another to try. */
+static bool webdav_next_backup(webdav_cb_state_t *webdav_cb_st,
+      const http_transfer_data_t *data)
+{
+   return data && data->status == 412
+       && ++webdav_cb_st->taken < CLOUD_SYNC_BACKUP_NAMES;
 }
 
 /* The upload itself: create the file's collection if needed, then PUT. */
@@ -1315,7 +1384,8 @@ static void webdav_update_backup_cb(retro_task_t *task, void *task_data,
       return;
    }
 
-   if (webdav_retry_auth(data, &webdav_cb_st->reauthed))
+   if (     webdav_retry_auth(data, &webdav_cb_st->reauthed)
+         || webdav_next_backup(webdav_cb_st, data))
    {
       webdav_do_update_backup(true, webdav_cb_st);
       return;
@@ -1352,7 +1422,7 @@ static void webdav_do_update_backup(bool success, webdav_cb_state_t *webdav_cb_s
       return;
 
    if (   !success
-       || !webdav_backup_path(dest, sizeof(dest), webdav_cb_st->path)
+       || !webdav_backup_path(dest, sizeof(dest), webdav_cb_st->path, webdav_cb_st->taken)
        || !webdav_url_for_path(url_encoded, sizeof(url_encoded), webdav_cb_st->path, NULL)
        || !webdav_url_for_path(dest_encoded, sizeof(dest_encoded), dest, NULL))
    {
@@ -1462,6 +1532,12 @@ static void webdav_backup_cb(retro_task_t *task, void *task_data,
       return;
    }
 
+   if (webdav_next_backup(webdav_cb_st, data))
+   {
+      webdav_do_backup(true, webdav_cb_st);
+      return;
+   }
+
    if (!success && data)
        webdav_log_http_failure(webdav_cb_st->path, data, err);
    else if (!data)
@@ -1495,7 +1571,7 @@ static void webdav_do_backup(bool success, webdav_cb_state_t *webdav_cb_st)
       return;
    }
 
-   if (   !webdav_backup_path(dest, sizeof(dest), webdav_cb_st->path)
+   if (   !webdav_backup_path(dest, sizeof(dest), webdav_cb_st->path, webdav_cb_st->taken)
        || !webdav_url_for_path(url_encoded, sizeof(url_encoded), webdav_cb_st->path, NULL)
        || !webdav_url_for_path(dest_encoded, sizeof(dest_encoded), dest, NULL))
    {

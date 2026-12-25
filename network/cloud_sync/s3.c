@@ -16,6 +16,7 @@
 #include <lrc_hash.h>
 #include <crypto/crypto.h>
 #include <crypto/kdf.h>
+#include <features/features_cpu.h>
 #include <string/stdstring.h>
 #include <time/rtime.h>
 #include <formats/rjson.h>
@@ -2076,8 +2077,8 @@ cleanup:
 
 /* With destructive sync off, cloud sync promises not to throw away the
  * server's copy of a file: before a delete or an upload replaces it,
- * the object is copied to deleted/<path>-<yymmdd-hhmmss>, the name the
- * WebDAV driver uses.  CopyObject is server-side, so the data does not
+ * the object is copied to deleted/<path>-<yymmdd-hhmmss>-<ms>, the name
+ * the WebDAV driver uses and the milliseconds.  CopyObject is server-side, so the data does not
  * come down and go back up.  The server manifest is rewritten every
  * sync and is not backed up. */
 typedef struct
@@ -2097,11 +2098,14 @@ static bool s3_wants_backup(const char *path)
        && !string_is_equal(path, CLOUD_SYNC_SERVER_MANIFEST);
 }
 
+/* An object is replaced without asking, and not every provider has a
+ * copy that asks. The milliseconds of a clock that only goes forward
+ * tell two backups within one second apart. */
 static bool s3_backup_key(char *s, size_t len, const char *path)
 {
    struct tm tm_;
    time_t    cur_time = time(NULL);
-   size_t    _len;
+   size_t    _len, _n;
 
    while (*path == '/')
       path++;
@@ -2112,7 +2116,11 @@ static bool s3_backup_key(char *s, size_t len, const char *path)
    if (_len >= len)
       return false;
    rtime_localtime(&cur_time, &tm_);
-   return strftime(s + _len, len - _len, "-%y%m%d-%H%M%S", &tm_) != 0;
+   if (!(_n = strftime(s + _len, len - _len, "-%y%m%d-%H%M%S", &tm_)))
+      return false;
+   _len += _n;
+   return (size_t)snprintf(s + _len, len - _len, "-%03u",
+         (unsigned)(cpu_features_get_time_usec() / 1000 % 1000)) < len - _len;
 }
 
 /* x-amz-copy-source is /<bucket>/<key>, URL-encoded, whichever

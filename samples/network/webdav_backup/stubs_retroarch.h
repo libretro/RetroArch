@@ -21,5 +21,8 @@ extern stub_request_t stub_pending;
 extern bool           stub_has_pending;
 /* N: the Nth request from here on cannot start, and has no callback */
 extern unsigned       stub_fail_start;
+/* Set, requests are kept here in order, for files uploaded side by side */
+extern stub_request_t *stub_queue;
+extern unsigned       stub_queued;
 
 #endif

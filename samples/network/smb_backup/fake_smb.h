@@ -26,6 +26,7 @@ typedef struct
    bool     fail_unlink;        /* unlinks of real files fail */
    const char *fail_stat_of;    /* a stat of this path gets EIO */
    bool     fail_close;         /* closes report a failed write */
+   int      names_taken;        /* renames refused with EEXIST */
    bool     short_writes;       /* writes take less than they are given */
    long     read_ends_at;       /* reads end here, short of the size */
    size_t   written;

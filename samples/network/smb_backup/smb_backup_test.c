@@ -380,6 +380,59 @@ static void test_download_ends_early(void)
          "a download that ends early must fail, got \"%s\"", got);
 }
 
+/* The file of @prefix's backup whose name ends in @end, or NULL */
+static fake_node_t *backup_ending(const char *prefix, const char *end)
+{
+   size_t len = strlen(prefix) + STRLEN_CONST("-yymmdd-hhmmss");
+   int    i;
+   for (i = 0; i < FAKE_SMB_MAX_NODES; i++)
+   {
+      fake_node_t *n = &fake_smb.nodes[i];
+      if (     n->used && !strncmp(n->path, prefix, strlen(prefix))
+            && strlen(n->path) >= len && !strcmp(n->path + len, end))
+         return n;
+   }
+   return NULL;
+}
+
+static void test_backup_name_taken(void)
+{
+   static const struct { int taken; const char *end; } c[] = {
+      { 1, "-2" }, { 8, "-9" }, { 9, NULL } };
+   unsigned i, op;
+
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+      for (op = 0; op < 2; op++)
+      {
+         done_t       done;
+         fake_node_t *n;
+
+         fresh_share("");
+         fake_smb_put("saves/a.srm", "OLD");
+         fake_smb.names_taken = c[i].taken;
+         if (op)
+         {
+            config_get_ptr()->bools.cloud_sync_destructive = false;
+            smb_sync_capture();
+            memset(&done, 0, sizeof(done));
+            smb_free("saves/a.srm", on_done, &done);
+         }
+         else
+            upload("saves/a.srm", "NEW", false, &done);
+         n = c[i].end ? backup_ending("saves/a.srm", c[i].end) : NULL;
+         CHECK(done.calls == 1 && done.success == (c[i].end != NULL)
+               && no_temp_files(), "%s, %d names taken: success %d",
+               op ? "delete" : "upload", c[i].taken, done.success);
+         if (c[i].end)
+            CHECK(n && n->len == 3 && !memcmp(n->data, "OLD", 3),
+                  "%d names taken: the old file must be kept as ...%s",
+                  c[i].taken, c[i].end);
+         else
+            CHECK(fake_smb_is("saves/a.srm", "OLD"),
+                  "with no name left the old file must stay");
+      }
+}
+
 static void test_empty_and_subdir(void)
 {
    done_t       done;
@@ -410,6 +463,7 @@ int main(void)
    test_partial_writes();
    test_cut_off_between_renames();
    test_download_ends_early();
+   test_backup_name_taken();
    test_empty_and_subdir();
 
    fake_smb_reset();

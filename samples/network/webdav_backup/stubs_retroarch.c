@@ -60,6 +60,8 @@ settings_t *config_get_ptr(void)
 stub_request_t stub_pending;
 bool           stub_has_pending;
 unsigned       stub_fail_start;
+stub_request_t *stub_queue;
+unsigned       stub_queued;
 
 static void *stub_record(const char *method, const char *url,
       const char *dest, const char *headers,
@@ -67,6 +69,17 @@ static void *stub_record(const char *method, const char *url,
 {
    if (stub_fail_start && !--stub_fail_start)
       return NULL;
+   if (stub_queue)
+   {
+      stub_request_t *req = &stub_queue[stub_queued++];
+      memset(req, 0, sizeof(*req));
+      req->method    = method;
+      strlcpy(req->url, url ? url : "", sizeof(req->url));
+      strlcpy(req->dest, dest ? dest : "", sizeof(req->dest));
+      req->cb        = cb;
+      req->user_data = user_data;
+      return req;
+   }
    /* The driver starts one request at a time and waits for its
     * answer, so one slot is enough; a second start before the answer
     * would be a driver bug the test reports. */

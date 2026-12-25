@@ -43,6 +43,7 @@
 #include <unistd.h>
 
 #include <boolean.h>
+#include <retro_timers.h>
 #include <streams/file_stream.h>
 
 /* Set to N to fail the driver's Nth allocation from here on, counting
@@ -246,7 +247,7 @@ static bool header_is(const stub_request_t *req, const char *name,
    return strstr(req->headers, want) != NULL;
 }
 
-/* <base>deleted/saves/a.srm-yymmdd-hhmmss */
+/* <base>deleted/saves/a.srm-yymmdd-hhmmss-mmm */
 static bool backup_url(const char *url, const char *base)
 {
    char want[512];
@@ -256,10 +257,10 @@ static bool backup_url(const char *url, const char *base)
    if (strncmp(url, want, strlen(want)))
       return false;
    p = url + strlen(want);
-   for (i = 0; i < 13; i++)
-      if (i == 6 ? p[i] != '-' : !isdigit((unsigned char)p[i]))
+   for (i = 0; i < 17; i++)
+      if (i == 6 || i == 13 ? p[i] != '-' : !isdigit((unsigned char)p[i]))
          return false;
-   return p[13] == '\0';
+   return p[17] == '\0';
 }
 
 static void check_backup_first(const char *what, const run_t *run,
@@ -274,7 +275,7 @@ static void check_backup_first(const char *what, const run_t *run,
    if (copy < 0)
       return;
    CHECK(backup_url(run->req[copy].url, base),
-         "%s: copy must target deleted/saves/a.srm-<yymmdd-hhmmss>, got %s",
+         "%s: copy must target deleted/saves/a.srm-<yymmdd-hhmmss>-<ms>, got %s",
          what, run->req[copy].url);
    CHECK(header_is(&run->req[copy], "x-amz-copy-source", source),
          "%s: x-amz-copy-source must be %s", what, source);
@@ -322,6 +323,23 @@ static void test_delete(const char *tmp)
    run_op(true, "saves/a.srm", false, &script, &run, tmp);
    check_backup_first("delete", &run, base,
          "/bucket/retroarch/saves/a.srm", "DELETE");
+}
+
+/* Backups of one file within a second have names of their own */
+static void test_backup_names_differ(void)
+{
+   char     name[8][64];
+   unsigned i, j;
+
+   for (i = 0; i < 8; i++)
+   {
+      CHECK(s3_backup_key(name[i], sizeof(name[i]), "saves/a.srm"), "name %u", i);
+      for (j = 0; j < i; j++)
+         CHECK(strcmp(name[i], name[j]), "backups %u and %u are both %s", j, i, name[i]);
+      retro_sleep(2);
+   }
+   CHECK(!s3_backup_key(name[0], sizeof("deleted/saves/a.srm-yymmdd-hhmmss-mm"), "saves/a.srm"),
+         "a name that does not fit whole must be refused");
 }
 
 static void test_nothing_to_keep(const char *tmp)
@@ -792,6 +810,7 @@ int main(void)
    test_update_path_style(tmp);
    test_delete(tmp);
    test_nothing_to_keep(tmp);
+   test_backup_names_differ();
    test_copy_fails(tmp);
    test_missing_or_failed(tmp);
    test_no_backup_wanted(tmp);

@@ -405,6 +405,114 @@ static void test_requests_that_cannot_start(const char *tmp)
    stub_fail_start = 0;
 }
 
+/* A backup's name that is taken: the server says 412 and the next is
+ * tried, on COPY (an upload) and on MOVE (a delete). */
+static void test_backup_name_taken(const char *tmp)
+{
+   static const int busy[] = { 1, 3, 8, 9, 100 };
+   unsigned i, op;
+
+   for (i = 0; i < sizeof(busy) / sizeof(busy[0]); i++)
+      for (op = 0; op < 2; op++)
+      {
+         run_t    run;
+         RFILE   *rfile = NULL;
+         unsigned asked = 0;
+         bool     want  = busy[i] < CLOUD_SYNC_BACKUP_NAMES;
+
+         start_fresh(&run, false);
+         if (op)
+            webdav_delete("saves/a.srm", on_done, &run);
+         else
+         {
+            rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
+                  RETRO_VFS_FILE_ACCESS_HINT_NONE);
+            webdav_update("saves/a.srm", rfile, on_done, &run);
+         }
+         while (stub_has_pending && run.steps++ < MAX_STEPS)
+         {
+            http_transfer_data_t resp;
+            stub_request_t req = stub_pending;
+
+            stub_has_pending   = false;
+            memset(&resp, 0, sizeof(resp));
+            resp.status        = 201;
+            if (!strcmp(req.method, op ? "MOVE" : "COPY"))
+            {
+               const char *name = rel(req.dest) + STRLEN_CONST("deleted/saves/a.srm-yymmdd-hhmmss");
+               char        end[8] = "";
+               if (asked)
+                  snprintf(end, sizeof(end), "-%u", asked + 1);
+               CHECK(!strcmp(name, end), "try %u goes to %s, wanted it to end in \"%s\"",
+                     asked + 1, rel(req.dest), end);
+               if (asked++ < (unsigned)busy[i])
+                  resp.status = 412;
+            }
+            else if (!strcmp(req.method, "PUT"))
+               CHECK(want, "%d names taken: nothing kept, so nothing may be replaced", busy[i]);
+            req.cb(NULL, &resp, req.user_data, NULL);
+         }
+         CHECK(run.calls == 1 && run.success == want
+               && asked == (want ? busy[i] + 1u : CLOUD_SYNC_BACKUP_NAMES),
+               "%s, %d names taken: %u tries, %u reports, success %d",
+               op ? "MOVE" : "COPY", busy[i], asked, run.calls, run.success);
+         if (rfile)
+            filestream_close(rfile);
+      }
+}
+
+/* Files uploaded side by side into one directory: each collection is
+ * asked for by one request at a time. With @fail that many of them are
+ * answered 500, and one file each fails, no more. */
+static void test_side_by_side(const char *tmp, unsigned fail)
+{
+   static stub_request_t queue[64];
+   run_t    run[5];
+   RFILE   *rfile[5];
+   unsigned i, done, puts_seen = 0, mkcols = 0, ok = 0;
+
+   start_fresh(&run[0], true);
+   stub_queue  = queue;
+   stub_queued = 0;
+   for (i = 0; i < 5; i++)
+   {
+      char path[32];
+      memset(&run[i], 0, sizeof(run[i]));
+      snprintf(path, sizeof(path), "saves/core/%u.srm", i);
+      rfile[i] = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      webdav_update(path, rfile[i], on_done, &run[i]);
+   }
+   for (done = 0; done < stub_queued && stub_queued < 60; done++)
+   {
+      http_transfer_data_t resp;
+      stub_request_t      *req = &queue[done];
+      memset(&resp, 0, sizeof(resp));
+      resp.status = 201;
+      if (!strcmp(req->method, "MKCOL"))
+      {
+         for (i = done + 1; i < stub_queued; i++)
+            CHECK(strcmp(queue[i].method, "MKCOL") || strcmp(queue[i].url, req->url),
+                  "%s is asked for twice at once", rel(req->url));
+         if (mkcols++ < fail)
+            resp.status = 500;
+      }
+      else
+         puts_seen++;
+      req->cb(NULL, &resp, req->user_data, NULL);
+   }
+   stub_queue = NULL;
+   for (i = 0; i < 5; i++)
+   {
+      CHECK(run[i].calls == 1, "file %u: %u reports", i, run[i].calls);
+      ok += run[i].success;
+      filestream_close(rfile[i]);
+   }
+   CHECK(ok == 5 - fail && puts_seen == ok && !webdav_state_get_ptr()->mkdirs,
+         "%u MKCOLs failed: %u of 5 files uploaded with %u PUTs", fail, ok, puts_seen);
+   CHECK(mkcols == fail + (fail < 5 ? 2 : 0), "%u MKCOLs failed: %u sent", fail, mkcols);
+}
+
 int main(void)
 {
    settings_t     *settings  = config_get_ptr();
@@ -435,6 +543,10 @@ int main(void)
    test_manifest(tmp);
    test_each_request_reauths(tmp);
    test_delete_already_gone();
+   test_backup_name_taken(tmp);
+   test_side_by_side(tmp, 0);
+   test_side_by_side(tmp, 1);
+   test_side_by_side(tmp, 5);
    test_requests_that_cannot_start(tmp);
 
    webdav_dirs_free(webdav_st);

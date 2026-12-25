@@ -106,9 +106,10 @@ typedef struct http_handle http_handle_t;
  * NULL-terminated array of alternating key/value C strings, so split
  * the blob.  Malformed and blank lines are skipped rather than sent
  * as-is.  @name, a literal, and @value go ahead of the blob's; a NULL
- * or empty @value adds none. */
+ * or empty @value adds none.  With @no_overwrite, "Overwrite: F" goes
+ * first. */
 static char **http_req_headers_parse(const char *name, const char *value,
-      const char *blob)
+      bool no_overwrite, const char *blob)
 {
    const char *end;
    const char *next;
@@ -120,7 +121,7 @@ static char **http_req_headers_parse(const char *name, const char *value,
 
    if (!blob)
       blob = "";
-   if (!value_size && !*blob)
+   if (!value_size && !no_overwrite && !*blob)
       return NULL;
 
    /* Reserve a pair per possible header and split a private copy
@@ -135,6 +136,8 @@ static char **http_req_headers_parse(const char *name, const char *value,
       lines++;
    if (value_size)
       lines++;
+   if (no_overwrite)
+      lines++;
    len = (size_t)(end - blob) + strlen(end) + 1;
    if (value_size > SIZE_MAX - len)
       return NULL;
@@ -146,6 +149,11 @@ static char **http_req_headers_parse(const char *name, const char *value,
       return NULL;
    p = (char*)(out + slots);
    memcpy(p, blob, len);
+   if (no_overwrite)
+   {
+      out[n++] = (char*)"Overwrite";
+      out[n++] = (char*)"F";
+   }
    if (value_size)
    {
       memcpy(p + len, value, value_size);
@@ -571,7 +579,7 @@ static void *task_push_http_transfer_generic(
       retro_task_callback_t cb, void *user_data)
 {
    return task_push_http_transfer_internal(url, method, data, data_len,
-         user_agent, http_req_headers_parse(NULL, NULL, headers), mute,
+         user_agent, http_req_headers_parse(NULL, NULL, false, headers), mute,
          title, NULL, false, cb, user_data);
 }
 
@@ -615,14 +623,14 @@ void* task_push_webdav_delete(const char *url, bool mute,
          headers, mute, NULL, cb, user_data);
 }
 
-/* MOVE and COPY (RFC 4918 9.8, 9.9): the target in a Destination
- * header, ahead of any caller headers. */
+/* MOVE and COPY (RFC 4918 9.8, 9.9), replacing nothing: the target in
+ * a Destination header, ahead of any caller headers. */
 void *task_push_webdav_move(const char *url,
       const char *dest, bool mute, const char *headers,
       retro_task_callback_t cb, void *user_data)
 {
    return task_push_http_transfer_internal(url, "MOVE", NULL, 0, NULL,
-         http_req_headers_parse("Destination", dest, headers), mute,
+         http_req_headers_parse("Destination", dest, true, headers), mute,
          NULL, NULL, false, cb, user_data);
 }
 
@@ -631,7 +639,7 @@ void *task_push_webdav_copy(const char *url,
       retro_task_callback_t cb, void *user_data)
 {
    return task_push_http_transfer_internal(url, "COPY", NULL, 0, NULL,
-         http_req_headers_parse("Destination", dest, headers), mute,
+         http_req_headers_parse("Destination", dest, true, headers), mute,
          NULL, NULL, false, cb, user_data);
 }
 
@@ -722,7 +730,7 @@ void *task_push_http_transfer_with_content(const char *url,
    /* Content-Type arrives as its own argument on this entry point but
     * is just another header to fetch. */
    return task_push_http_transfer_internal(url, method, content, content_len,
-         NULL, http_req_headers_parse("Content-Type", content_type, headers),
+         NULL, http_req_headers_parse("Content-Type", content_type, false, headers),
          mute, NULL, NULL, false, cb, user_data);
 }
 
@@ -742,7 +750,7 @@ static void *task_push_http_download(const char *url,
       return NULL;
 
    return task_push_http_transfer_internal(url, "GET", NULL, 0, NULL,
-         http_req_headers_parse(NULL, NULL, headers), mute, title, path,
+         http_req_headers_parse(NULL, NULL, false, headers), mute, title, path,
          in_place, cb, user_data);
 }
 

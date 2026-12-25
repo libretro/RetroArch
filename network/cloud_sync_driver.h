@@ -32,6 +32,10 @@ RETRO_BEGIN_DECLS
  * upload replaces) leave this one alone: it is rewritten every sync. */
 #define CLOUD_SYNC_SERVER_MANIFEST "manifest.server"
 
+/* Backups are named by the second. A name that is taken is left alone
+ * and the next tried: <name>-2, up to this. */
+#define CLOUD_SYNC_BACKUP_NAMES 9
+
 typedef void (*cloud_sync_complete_handler_t)(void *user_data, const char *path, bool success, RFILE *file);
 
 typedef struct cloud_sync_driver

@@ -164,6 +164,7 @@ void *task_push_webdav_put_stream(const char *url, net_http_source_t source,
       const char *headers, retro_task_callback_t cb, void *user_data);
 void *task_push_webdav_delete(const char *url, bool mute, const char *headers,
       retro_task_callback_t cb, void *userdata);
+/* Neither replaces what is at @dest: the answer is then 412 */
 void *task_push_webdav_move(const char *url, const char *dest, bool mute, const char *headers,
       retro_task_callback_t cb, void *userdata);
 void *task_push_webdav_copy(const char *url, const char *dest, bool mute, const char *headers,

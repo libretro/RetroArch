@@ -620,6 +620,46 @@ static void empty_root_lane(void)
    free(map);
 }
 
+/* Backups of one file made one after the other are all kept, up to the
+ * last name; then the file stays where it is. */
+static void backup_names_lane(void)
+{
+   char                backup_dir[128];
+   struct dir_listing *backups;
+   struct cloud_file   file;
+   unsigned            i, made = 0, seen = 0;
+
+   memset(&file, 0, sizeof(file));
+   file.path = local_path;
+   file.key  = "saves/save.srm";
+   for (i = 0; i < 6; i++)
+   {
+      char text[4];
+      snprintf(text, sizeof(text), "%03u", i);
+      CHECK(filestream_write_file(local_path, text, 3));
+      made += task_cloud_sync_backup_file(&file, directory);
+      CHECK(!path_is_valid(local_path));
+   }
+   CHECK(made == 6);
+   snprintf(backup_dir, sizeof(backup_dir), "%s/cloud_backups/saves", directory);
+   backups = dir_paths_new(backup_dir, NULL, false, false, true, true);
+   CHECK(backups && backups->size == 6);
+   for (i = 0; backups && i < backups->size; i++)
+   {
+      char     text[4];
+      unsigned k;
+      for (k = 0; k < 6; k++)
+      {
+         snprintf(text, sizeof(text), "%03u", k);
+         if (holds(backups->entries[i].name, text))
+            seen |= 1u << k;
+      }
+      filestream_delete(backups->entries[i].name);
+   }
+   CHECK(seen == 0x3f);
+   dir_listing_free(backups);
+}
+
 int main(void)
 {
    unsigned t;
@@ -650,6 +690,10 @@ int main(void)
       lane(t != 0, true, false, false);
       across_volumes = 0;
    }
+   backup_names_lane();
+   across_volumes = 1;
+   backup_names_lane();
+   across_volumes = 0;
    diff_lanes();
    emptied_lanes();
    empty_root_lane();

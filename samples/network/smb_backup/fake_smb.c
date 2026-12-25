@@ -236,6 +236,8 @@ int smb2_rename(struct smb2_context *smb2, const char *oldpath,
       return -EACCES;
    if (!n)
       return -ENOENT;
+   if (fake_smb.names_taken && fake_smb.names_taken--)
+      return -EEXIST;
    if (fake_smb_find(newpath))
       return -EEXIST;
    snprintf(n->path, sizeof(n->path), "%s", newpath);

@@ -517,10 +517,10 @@ static void lane_request_headers(void)
    static const char *const empty[]    = { "X", "", "Y", "1", NULL };
    static const char *const typed[]    = { "Content-Type", "t/x", "A", "1", NULL };
    static const char *const type[]     = { "Content-Type", "t/x", NULL };
-   static const char *const dest[]     = { "Destination", "http://h/d", "A", "1", NULL };
+   static const char *const dest[]     = { "Overwrite", "F", "Destination", "http://h/d", "A", "1", NULL };
    const char *longer[]                = { "Content-Type", "t/x", "Authorization", NULL,
       "X-Last", "end", NULL };
-   const char *far[]                   = { "Destination", NULL, NULL };
+   const char *far[]                   = { "Overwrite", "F", "Destination", NULL, NULL };
    unsigned had = failures;
    static char value[8193];
    static char blob[8300];
@@ -546,7 +546,7 @@ static void lane_request_headers(void)
    /* A bearer token of thousands of characters, and what follows it */
    memset(value, 't', sizeof(value) - 1);
    longer[3] = value;
-   far[1]    = value;
+   far[3]    = value;
    snprintf(blob, sizeof(blob), "Authorization: %s\r\nX-Last: end\r\n", value);
    check_headers("a long value",       PUT("t/x", blob), longer);
    check_headers("a long destination", task_push_webdav_move(URL, value, true,

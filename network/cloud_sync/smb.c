@@ -410,13 +410,18 @@ static bool smb_read(const char *path, const char *file,
    return true;
 }
 
-/* <smb_path>-<yymmdd-hhmmss>, beside the file: where a non-destructive
- * delete has always put the copy it keeps. */
-static void smb_backup_path(char *s, size_t len, const char *smb_path)
+/* Renames @smb_path to <smb_path>-<yymmdd-hhmmss>, beside it, into @s:
+ * where a non-destructive delete has always put the copy it keeps. The
+ * server refuses a name that is taken, and the next is tried. Returns
+ * the rename's result. */
+static int smb_rename_to_backup(char *s, size_t len, const char *smb_path)
 {
    time_t    t;
    struct tm tm_buf;
    char      ts[32];
+   size_t    _len;
+   unsigned  n  = 1;
+   int       rc = -ENAMETOOLONG;
 
    time(&t);
    rtime_localtime(&t, &tm_buf);
@@ -424,7 +429,12 @@ static void smb_backup_path(char *s, size_t len, const char *smb_path)
          tm_buf.tm_year % 100, tm_buf.tm_mon + 1, tm_buf.tm_mday,
          tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
    strlcpy(s, smb_path, len);
-   strlcat(s, ts, len);
+   if ((_len = strlcat(s, ts, len)) + 2 >= len)
+      return rc;
+   while ((rc = smb2_rename(smb_st.ctx, smb_path, s)) == -EEXIST
+         && ++n <= CLOUD_SYNC_BACKUP_NAMES)
+      snprintf(s + _len, len - _len, "-%u", n);
+   return rc;
 }
 
 /* Write the @size bytes of @rfile to a new remote file at @smb_path,
@@ -569,15 +579,17 @@ static bool smb_update(const char *path, RFILE *rfile,
 
    if (had_old)
    {
+      int rc;
       if (keep_old)
-         smb_backup_path(backup_path, sizeof(backup_path), smb_path);
+         rc = smb_rename_to_backup(backup_path, sizeof(backup_path), smb_path);
       else
       {
          smb_replaced_path(backup_path, sizeof(backup_path), smb_path);
          /* left by an upload that got no further */
          smb2_unlink(smb_st.ctx, backup_path);
+         rc = smb2_rename(smb_st.ctx, smb_path, backup_path);
       }
-      if (smb2_rename(smb_st.ctx, smb_path, backup_path) < 0)
+      if (rc < 0)
       {
          RARCH_ERR(SMBPFX "Not replacing '%s': could not move the old copy: %s\n",
                smb_path, smb2_get_error(smb_st.ctx));
@@ -655,13 +667,7 @@ static bool smb_free(const char *path,
    {
       /* Non-destructive: rename with timestamp */
       char new_path[PATH_MAX_LENGTH];
-      smb_backup_path(new_path, sizeof(new_path), smb_path);
-
-      /* Ensure parent dir of backup path exists */
-      smb_sync_ensure_parent_dir(smb_st.ctx, new_path);
-
-      rc = smb2_rename(smb_st.ctx, smb_path, new_path);
-      if (rc < 0)
+      if ((rc = smb_rename_to_backup(new_path, sizeof(new_path), smb_path)) < 0)
       {
          RARCH_ERR(SMBPFX "Rename '%s' -> '%s' failed: %s\n",
                smb_path, new_path, smb2_get_error(smb_st.ctx));

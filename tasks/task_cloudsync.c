@@ -1241,6 +1241,7 @@ static bool task_cloud_sync_backup_file(struct cloud_file *file,
 {
    struct tm   tm_;
    size_t      len;
+   unsigned    n                    = 1;
    bool        ok                   = false;
    /* one heap block for the three paths: the task runs on small stacks */
    char       *new_dir              = (char*)malloc(2 * DIR_MAX_LENGTH + PATH_MAX_LENGTH);
@@ -1262,11 +1263,18 @@ static bool task_cloud_sync_backup_file(struct cloud_file *file,
                                     CS_FILE_KEY(file),
                                     PATH_MAX_LENGTH);
    if (len < PATH_MAX_LENGTH)
-      strftime(new_path + len, PATH_MAX_LENGTH - len, "-%y%m%d-%H%M%S", &tm_);
+      len += strftime(new_path + len, PATH_MAX_LENGTH - len, "-%y%m%d-%H%M%S", &tm_);
    pathname_conform_slashes_to_os(new_path);
    fill_pathname_basedir(new_dir, new_path, DIR_MAX_LENGTH);
 
-   if (!path_mkdir(new_dir))
+   /* A rename or a copy replaces what is there */
+   while (path_is_valid(new_path) && ++n <= CLOUD_SYNC_BACKUP_NAMES
+         && len + 2 < PATH_MAX_LENGTH)
+      snprintf(new_path + len, PATH_MAX_LENGTH - len, "-%u", n);
+
+   if (path_is_valid(new_path))
+      RARCH_ERR(CSPFX "No free name to back \"%s\" up to.\n", file->path);
+   else if (!path_mkdir(new_dir))
       RARCH_ERR(CSPFX "Could not create backup directory \"%s\".\n", new_dir);
    else if (filestream_rename(file->path, new_path) == 0)
       ok = true;

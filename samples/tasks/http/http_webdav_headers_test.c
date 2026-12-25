@@ -241,9 +241,11 @@ int main(void)
 
    snprintf(line, sizeof(line), "Destination: %s\r\n", dest);
    CHECK(!strncmp(g_head[0], "MOVE ", 5), "MOVE: method");
+   CHECK(has_line(g_head[0], "Overwrite: F\r\n"), "MOVE: may replace a file");
    CHECK(has_line(g_head[0], line), "MOVE: Destination cut short");
    CHECK(has_line(g_head[0], auth), "MOVE: Authorization cut short");
    CHECK(!strncmp(g_head[1], "COPY ", 5), "COPY: method");
+   CHECK(has_line(g_head[1], "Overwrite: F\r\n"), "COPY: may replace a file");
    CHECK(has_line(g_head[1], line), "COPY: Destination cut short");
    CHECK(has_line(g_head[1], auth), "COPY: Authorization cut short");
    CHECK(!strncmp(g_head[2], "PUT ", 4), "PUT: method");
