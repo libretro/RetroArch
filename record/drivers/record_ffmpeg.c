@@ -2388,18 +2388,29 @@ static void ffmpeg_prepare_video_frame(ffmpeg_t *handle,
       unsigned bpp = (unsigned)handle->video.pix_size;
       unsigned w   = VIDEO_SCALE_W(vid->dims);
       unsigned h   = VIDEO_SCALE_H(vid->dims);
+      unsigned rot = handle->params.rotation & 3;
+      unsigned dims = (rot & 1) ? VIDEO_SCALE_PACK(h, w) : vid->dims;
+      AVFrame *frame = handle->video.conv_frame;
+      /* No conversion, padding or scaling remains after rotation. */
+      if (!handle->video.use_sws && dims == handle->params.out_dims
+            && handle->video.in_pix_fmt == handle->video.pix_fmt
+            && frame->linesize[0] == (int)(VIDEO_SCALE_W(dims) * bpp))
+      {
+         ffmpeg_rotate_frame(frame->data[0], (const uint8_t*)vid->data,
+               w, h, vid->pitch, bpp, rot);
+         return;
+      }
       if (!handle->video_rot_buf)
          handle->video_rot_buf = (uint8_t*)av_malloc(
                VIDEO_SCALE_AREA(handle->params.fb_dims) * bpp);
       if (     handle->video_rot_buf
             && (size_t)w * h <= VIDEO_SCALE_AREA(handle->params.fb_dims))
       {
-         unsigned rot = handle->params.rotation & 3;
          ffmpeg_rotate_frame(handle->video_rot_buf,
                (const uint8_t*)vid->data, w, h, vid->pitch, bpp, rot);
          rotated        = *vid;
          rotated.data   = handle->video_rot_buf;
-         rotated.dims   = (rot & 1) ? VIDEO_SCALE_PACK(h, w) : vid->dims;
+         rotated.dims   = dims;
          rotated.pitch  = (int)(VIDEO_SCALE_W(rotated.dims) * bpp);
          vid            = &rotated;
       }
@@ -2838,20 +2849,45 @@ static bool ffmpeg_push_audio_thread(ffmpeg_t *handle,
    return true;
 }
 
-/* Deinterleave a complete, contiguous S16 block directly into its
- * encoder frame. Leave split or unaligned spans for the packed path. */
+/* A ring wrap can split a frame between channels. Keep the contiguous
+ * fast path and scatter only split blocks by their absolute sample index. */
+static void ffmpeg_planar_s16_span(int16_t *out, const int16_t *src,
+      size_t offset, size_t count, size_t frames, unsigned channels)
+{
+   unsigned ch;
+   for (ch = 0; ch < channels && ch < count; ch++)
+   {
+      size_t i, sample = offset + ch;
+      int16_t *plane = out + (sample % channels) * frames + sample / channels;
+      for (i = ch; i < count; i += channels)
+         *plane++ = src[i];
+   }
+}
+
 static bool ffmpeg_read_planar_s16(ffmpeg_t *handle, size_t frames)
 {
-   const void *src;
-   size_t bytes = frames * handle->params.channels * sizeof(int16_t);
-   size_t span = retro_spsc_read_begin(&handle->audio_fifo, &src);
-   if (span < bytes || (uintptr_t)src % sizeof(int16_t))
+   const void *first, *second;
+   unsigned channels = handle->params.channels;
+   int16_t *out = (int16_t*)handle->audio.buffer;
+   size_t first_bytes, bytes = frames * channels * sizeof(int16_t);
+   size_t got = retro_spsc_read_begin_pair(&handle->audio_fifo, &first,
+         &first_bytes, &second, bytes);
+   if (got != bytes || first_bytes % sizeof(int16_t)
+         || (uintptr_t)first % sizeof(int16_t)
+         || (uintptr_t)second % sizeof(int16_t))
    {
       retro_spsc_read_end(&handle->audio_fifo, 0);
       return false;
    }
-   planarize_s16((int16_t*)handle->audio.buffer, (const int16_t*)src,
-         frames, handle->params.channels);
+   if (!second)
+      planarize_s16(out, (const int16_t*)first, frames, channels);
+   else
+   {
+      size_t n = first_bytes / sizeof(int16_t);
+      ffmpeg_planar_s16_span(out, (const int16_t*)first, 0, n, frames, channels);
+      ffmpeg_planar_s16_span(out, (const int16_t*)second, n,
+            frames * channels - n, frames, channels);
+   }
    retro_spsc_read_end(&handle->audio_fifo, bytes);
    return true;
 }

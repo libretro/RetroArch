@@ -282,13 +282,25 @@ static int direct_planar_s16(void)
          || !ffmpeg_read_planar_s16(&ff, 2)
          || memcmp(out, want, sizeof(out)) || ff.audio.planar_buf
          || retro_spsc_read(&ff.audio_fifo, out, sizeof(out));
+   /* After 60 bytes the next block wraps after channel two. */
+   if (!failed)
+   {
+      uint8_t pad[48] = {0};
+      retro_spsc_write(&ff.audio_fifo, pad, sizeof(pad));
+      retro_spsc_read(&ff.audio_fifo, pad, sizeof(pad));
+      retro_spsc_write(&ff.audio_fifo, src, sizeof(src));
+      memset(out, 0, sizeof(out));
+      failed = !ffmpeg_read_planar_s16(&ff, 2)
+            || memcmp(out, want, sizeof(out));
+   }
    retro_spsc_free(&ff.audio_fifo);
    return failed;
 }
 
-static int direct_planar_float(void)
+static int direct_planar_spans(void)
 {
    int16_t input[17 * 8];
+   int16_t planes[17 * 8], reference[17 * 8];
    float packed[17 * 8], expected[17 * 8], out[17 * 8];
    unsigned channels, i, split;
    for (i = 0; i < 17 * 8; i++)
@@ -298,9 +310,15 @@ static int direct_planar_float(void)
    {
       unsigned n = 17 * channels;
       convert_s16_to_float(packed, input, n, 1.0f);
+      planarize_s16(reference, input, 17, channels);
       planarize_float(expected, packed, 17, channels);
       for (split = 1; split <= n; split++)
       {
+         memset(planes, 0, sizeof(planes));
+         ffmpeg_planar_s16_span(planes, input, 0, split, 17, channels);
+         ffmpeg_planar_s16_span(planes, input + split, split, n - split, 17, channels);
+         if (memcmp(planes, reference, n * sizeof(int16_t)))
+            return 1;
          memset(out, 0, sizeof(out));
          ffmpeg_planar_float_span(out, input, 0, split, 17, channels);
          ffmpeg_planar_float_span(out, input + split, split, n - split, 17, channels);
@@ -474,7 +492,7 @@ int record_audio_growth_test_run(void)
    failed |= silence_tail(0, false);
    failed |= wrapped_silence();
    failed |= direct_planar_s16();
-   failed |= direct_planar_float();
+   failed |= direct_planar_spans();
    failed |= wrapped_float_tail();
    failed |= converted_fifo_push();
    failed |= silence_tail(1, false);

@@ -1155,7 +1155,15 @@ static void rpng_filter_sub_prefix2(uint8_t *decoded,
       decoded[i] = (uint8_t)(raw[i] + (i >= 2 ? decoded[i - 2] : 0));
 }
 
-static void rpng_filter_sub_prefix4(uint8_t *decoded,
+#if defined(__aarch64__) && !defined(MSB_FIRST)
+static INLINE uint8x16_t rpng_swap_rb_neon(uint8x16_t x)
+{
+   static const uint8_t order[16] = {2,1,0,3, 6,5,4,7, 10,9,8,11, 14,13,12,15};
+   return vqtbl1q_u8(x, vld1q_u8(order));
+}
+#endif
+
+static INLINE void rpng_filter_sub_prefix4(uint8_t *decoded, uint32_t *dst,
       const uint8_t *raw, size_t pitch)
 {
    size_t i         = 0;
@@ -1168,11 +1176,24 @@ static void rpng_filter_sub_prefix4(uint8_t *decoded,
       x = vaddq_u8(x, vextq_u8(zero, x, 8));
       x = vaddq_u8(x, carry);
       vst1q_u8(decoded + i, x);
+#if defined(__aarch64__) && !defined(MSB_FIRST)
+      if (dst)
+         vst1q_u8((uint8_t*)dst + i, rpng_swap_rb_neon(x));
+#else
+      (void)dst;
+#endif
       carry = vreinterpretq_u8_u32(vdupq_lane_u32(
             vreinterpret_u32_u8(vget_high_u8(x)), 1));
    }
    for (; i < pitch; i++)
       decoded[i] = (uint8_t)(raw[i] + (i >= 4 ? decoded[i - 4] : 0));
+#if defined(__aarch64__) && !defined(MSB_FIRST)
+   if (dst)
+      for (i = pitch & ~(size_t)15; i < pitch; i += 4)
+         dst[i / 4] = ((uint32_t)decoded[i + 3] << 24)
+               | ((uint32_t)decoded[i] << 16)
+               | ((uint32_t)decoded[i + 1] << 8) | decoded[i + 2];
+#endif
 }
 
 static void rpng_filter_sub_simd(uint8_t *decoded,
@@ -1189,7 +1210,7 @@ static void rpng_filter_sub_simd(uint8_t *decoded,
          rpng_filter_sub_prefix2(decoded, raw, pitch);
          return;
       case 4:
-         rpng_filter_sub_prefix4(decoded, raw, pitch);
+         rpng_filter_sub_prefix4(decoded, NULL, raw, pitch);
          return;
    }
    if (bpp <= 4)
@@ -1878,6 +1899,13 @@ static void rpng_copy_line_rgba_neon(uint32_t *data,
       const uint8_t *src, unsigned width, bool supports_rgba)
 {
    unsigned i = 0;
+#if defined(__aarch64__) && !defined(MSB_FIRST)
+   for (; width - i >= 4; i += 4)
+   {
+      uint8x16_t x = vld1q_u8(src + (size_t)i * 4);
+      vst1q_u8((uint8_t*)(data + i), supports_rgba ? x : rpng_swap_rb_neon(x));
+   }
+#else
    for (; (int)(width - i) >= 8; i += 8)
    {
       uint8x8x4_t px  = vld4_u8(src + i * 4); /* de-interleave R,G,B,A */
@@ -1899,6 +1927,7 @@ static void rpng_copy_line_rgba_neon(uint32_t *data,
       vst1q_u32(data + i,     lo_px);
       vst1q_u32(data + i + 4, hi_px);
    }
+#endif
    if (supports_rgba)
    {
       for (; i < width; i++)
@@ -4124,6 +4153,16 @@ static int rpng_reverse_filter_copy_line(uint32_t *data,
             memcpy(dec, raw, pngp->pitch);
          break;
       case PNG_FILTER_SUB:
+#if defined(RPNG_SIMD_NEON) && defined(__aarch64__) && !defined(MSB_FIRST)
+         if (!pngp->supports_rgba && !pngp->cms && !ihdr->interlace
+               && ihdr->color_type == PNG_IHDR_COLOR_RGBA
+               && ihdr->depth == 8 && ihdr->width >= 16)
+         {
+            rpng_filter_sub_prefix4(dec, data, raw, pngp->pitch);
+            pngp->prev_line = dec;
+            return IMAGE_PROCESS_NEXT;
+         }
+#endif
 #ifdef RPNG_SSSE3
          if (pngp->ssse3 && !pngp->supports_rgba && !pngp->cms
                && !ihdr->interlace && ihdr->color_type == PNG_IHDR_COLOR_RGBA

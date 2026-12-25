@@ -1035,7 +1035,7 @@ static unsigned rpng_paeth_avx512(uint8_t *dst, const uint8_t *row,
 
 static unsigned filter_paeth(uint8_t *target,
       const uint8_t *line, const uint8_t *prev,
-      unsigned width, unsigned bpp, unsigned wide)
+      unsigned width, unsigned bpp, unsigned wide, unsigned best)
 {
    size_t i, len = (size_t)width * bpp;
    unsigned cnt = 0;
@@ -1044,6 +1044,10 @@ static unsigned filter_paeth(uint8_t *target,
       target[i] = (uint8_t)(line[i] - prev[i]);  /* paeth(0, b, 0) == b */
       cnt      += rpng_abs8(target[i]);
    }
+   /* Paeth must strictly beat the incumbent. Only prune when the
+    * complete SAD cannot wrap. */
+   if (len <= UINT_MAX / 128 && cnt >= best)
+      return cnt;
 #ifdef RPNG_ENC_WIDE
    if (wide)
    {
@@ -1639,7 +1643,7 @@ static bool rpng_encode_row(rpng_encoder_t *e)
    if (prev && min_sad)
    {
       score = filter_paeth(e->filtered[slot], line, prev, width, bpp,
-            e->filter_bytes);
+            e->filter_bytes, min_sad);
       if (score < min_sad)
       {
          filter = 4;
@@ -1853,6 +1857,9 @@ static uint8_t *rpng_encode_memory(const uint8_t *data,
       return NULL;
    }
    *bytes = (uint64_t)written;
+   /* Avoid a potentially moving shrink for less than a cache line. */
+   if (capacity - (size_t)written < 64)
+      return buf;
    trimmed = (uint8_t*)realloc(buf, (size_t)written);
    return trimmed ? trimmed : buf;
 }

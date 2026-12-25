@@ -3,11 +3,55 @@
 #include "../../../record/drivers/record_ffmpeg.c"
 #undef record_ffmpeg
 
+static int direct_rotation_test(void)
+{
+   ffmpeg_t ff = {0};
+   AVFrame frame = {0};
+   struct record_video_data vid = {0};
+   uint8_t src[32], dst[24];
+   unsigned bpp, rot, i;
+   static const unsigned expected[3][6] = {
+      {2,5,1,4,0,3}, {5,4,3,2,1,0}, {3,0,4,1,5,2}
+   };
+   ff.video.conv_frame = &frame;
+   frame.data[0] = dst;
+   vid.dims = ff.params.fb_dims = VIDEO_SCALE_PACK(3, 2);
+   vid.data = src + 16;
+   vid.pitch = -16;
+   for (bpp = 3; bpp <= 4; bpp++)
+   {
+      ff.video.pix_size = bpp;
+      ff.video.pix_fmt = ff.video.in_pix_fmt =
+            bpp == 3 ? AV_PIX_FMT_BGR24 : AV_PIX_FMT_RGB32;
+      for (i = 0; i < 6; i++)
+         memset(src + (1 - i / 3) * 16 + i % 3 * bpp, i + 1, bpp);
+      for (rot = 1; rot <= 3; rot++)
+      {
+         ff.params.rotation = rot;
+         ff.params.out_dims = rot == 2 ? vid.dims : VIDEO_SCALE_PACK(2, 3);
+         frame.linesize[0] = VIDEO_SCALE_W(ff.params.out_dims) * bpp;
+         memset(dst, 0, sizeof(dst));
+         ffmpeg_prepare_video_frame(&ff, &vid);
+         if (ff.video_rot_buf)
+         {
+            av_free(ff.video_rot_buf);
+            return 1;
+         }
+         for (i = 0; i < 6 * bpp; i++)
+            if (dst[i] != expected[rot - 1][i / bpp] + 1)
+               return 1;
+      }
+   }
+   return 0;
+}
+
 int record_video_stride_test_run(void)
 {
    unsigned mirrored, negative, padded, rows, offset;
    static const unsigned tail_bytes[] = {0, 1, 19, 12};
    unsigned cases = 0;
+   if (direct_rotation_test())
+      return 1;
    for (mirrored = 0; mirrored < 2; mirrored++)
       for (negative = 0; negative < 2; negative++)
          for (padded = 0; padded < 2; padded++)
