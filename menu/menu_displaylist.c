@@ -316,6 +316,7 @@ typedef struct menu_filebrowser_rows
    bool ready;
    bool extensions;
    bool cached_preview;
+   bool cached_packed;
    uint8_t search_count;
 } menu_filebrowser_rows_t;
 
@@ -1389,7 +1390,7 @@ static void menu_filebrowser_rows_reap(void)
    {
       if (!(n & 15) && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 1000)
          break;
-      if (rows->cached_count)
+      if (rows->cached_count && !rows->cached_packed)
          free(rows->cached_paths[--rows->cached_count]);
       else if (rows->source && !rows->source_strings
             && rows->index < rows->source_size)
@@ -2038,8 +2039,8 @@ static menu_cached_file_t *menu_filebrowser_cached_files(
    return (menu_cached_file_t*)(view->cached_paths + view->cached_capacity);
 }
 
-/* The driver has released its nodes. Lend the window's owned filenames
- * to the cache instead of duplicating them just before the UI frees them. */
+/* Detach individually owned names. For pooled listings, keep just the
+ * visible window in the same allocation as its pointers and metadata. */
 void menu_displaylist_filebrowser_capture(menu_rows_t *list)
 {
    menu_filebrowser_rows_t *view = menu_filebrowser_view;
@@ -2048,6 +2049,8 @@ void menu_displaylist_filebrowser_capture(menu_rows_t *list)
    const menu_rows_t *stack = menu_st->entries.list
       ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
    size_t start, end, selected, i;
+   size_t lengths[MENU_FILEBROWSER_CACHE_WINDOW];
+   char *packed = NULL;
    unsigned count = 0;
    if (!view || view->target != list)
       return;
@@ -2084,13 +2087,33 @@ void menu_displaylist_filebrowser_capture(menu_rows_t *list)
    view->cached_capacity = (uint16_t)(end - start);
    if (view->cached_capacity)
    {
-      view->cached_paths = (char**)malloc(view->cached_capacity
-            * (sizeof(*view->cached_paths) + sizeof(menu_cached_file_t)));
+      size_t header = view->cached_capacity
+            * (sizeof(*view->cached_paths) + sizeof(menu_cached_file_t));
+      size_t bytes = header;
+      if (list->strings)
+      {
+         for (i = start; i < end; i++)
+         {
+            const char *path = list->list[i].path;
+            size_t len = path && *path ? strlen(path) + 1 : 0;
+            if (len > SIZE_MAX - bytes)
+            {
+               menu_filebrowser_rows_free(view);
+               return;
+            }
+            lengths[i - start] = len;
+            bytes += len;
+         }
+         view->cached_packed = true;
+      }
+      view->cached_paths = (char**)malloc(bytes);
       if (!view->cached_paths)
       {
          menu_filebrowser_rows_free(view);
          return;
       }
+      if (view->cached_packed)
+         packed = (char*)view->cached_paths + header;
    }
    /* The selected index is now relative to the filtered window. */
    view->selection = (size_t)-1;
@@ -2121,16 +2144,12 @@ void menu_displaylist_filebrowser_capture(menu_rows_t *list)
       if (i == selected)
          view->selection = view->cached_count;
       file->extension = cbs->file_extension_state;
-      if (menu_string_store_has(list->strings, item->path))
+      if (packed)
       {
-         /* A cached window must not retain an entire large walk store. */
-         char *path = strdup(item->path);
-         if (!path)
-         {
-            menu_filebrowser_cache_retire(view);
-            return;
-         }
-         view->cached_paths[view->cached_count++] = path;
+         size_t len = lengths[i - start];
+         memcpy(packed, item->path, len);
+         view->cached_paths[view->cached_count++] = packed;
+         packed += len;
       }
       else
       {
