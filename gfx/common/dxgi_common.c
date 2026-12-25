@@ -25,6 +25,7 @@
 
 #include "win32_common.h"
 #include "dxgi_common.h"
+#include "hdr_readback.h"
 #include "../../configuration.h"
 #include "../../verbosity.h"
 #include "../../ui/ui_companion_driver.h"
@@ -3649,3 +3650,78 @@ bool dxgi_readback_pixels(uint8_t *dst, const void *data, unsigned pitch,
    }
    return true;
 }
+
+const uint8_t *dxgi_screenshot_rows(uint8_t *rows, size_t *pitch,
+      DXGI_FORMAT *format, unsigned dims, float paper_white,
+      uint8_t **converted)
+{
+   struct video_viewport vp;
+   unsigned width  = VIDEO_SCALE_W(dims);
+   unsigned height = VIDEO_SCALE_H(dims);
+
+   switch (*format)
+   {
+      case DXGI_FORMAT_B8G8R8A8_UNORM:
+      case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+         return rows;
+      case DXGI_FORMAT_R8G8B8A8_UNORM:
+      case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+         conv_argb8888_abgr8888(rows, rows, (int)width, (int)height,
+               (int)*pitch, (int)*pitch);
+         *format = DXGI_FORMAT_B8G8R8A8_UNORM;
+         return rows;
+      default:
+         break;
+   }
+   if (!*converted)
+   {
+      memset(&vp, 0, sizeof(vp));
+      vp.pos       = VIDEO_POS_PACK(0, 0);
+      vp.dims      = dims;
+      vp.full_dims = dims;
+      if (!(*converted = (uint8_t*)malloc((size_t)width * height * 4)))
+         return NULL;
+      if (!dxgi_readback_pixels(*converted, rows, (unsigned)*pitch, *format,
+               width, height, &vp, true, paper_white))
+      {
+         free(*converted);
+         *converted = NULL;
+         return NULL;
+      }
+   }
+   *pitch = (size_t)width * 4;
+   return *converted;
+}
+
+#ifdef HAVE_DXGI_HDR
+bool dxgi_screenshot_is_hdr(DXGI_FORMAT format)
+{
+   if (format == DXGI_FORMAT_R10G10B10A2_UNORM)
+   {
+      hdr_readback_light_t light = {0};
+      hdr_readback_row_pq10(NULL, NULL, 0, false, &light);
+      return true;
+   }
+   return format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+}
+
+void dxgi_screenshot_rows_hdr(uint16_t *rgb, const uint8_t *rows,
+      size_t pitch, DXGI_FORMAT format, unsigned dims, float max_nits,
+      float min_nits, struct rpng_hdr_metadata *meta)
+{
+   hdr_readback_light_t light = {0};
+   unsigned width  = VIDEO_SCALE_W(dims);
+   unsigned height = VIDEO_SCALE_H(dims);
+   bool scrgb      = format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+   unsigned y;
+
+   if (scrgb)
+      hdr_readback_half_rect(rgb, rows, pitch, width, height, false, &light);
+   else
+      for (y = 0; y < height; y++)
+         hdr_readback_row_pq10(rgb + (size_t)y * width * 3,
+               (const uint32_t*)(rows + y * pitch), width, false, &light);
+   dxgi_hdr_meta_fill(meta, scrgb, light.max,
+         hdr_readback_average(&light, width, height), max_nits, min_nits);
+}
+#endif

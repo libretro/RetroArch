@@ -84,7 +84,6 @@
 
 #include "../common/d3d_common.h"
 #include "../common/dxgi_common.h"
-#include "../common/hdr_readback.h"
 #ifdef HAVE_TEMPORAL_UPSCALER
 #include "../common/d3d12_upscaler.h"
 #include "../video_upscaler.h"
@@ -15147,73 +15146,21 @@ static const void *d3d12_screenshot_wait(void *handle, size_t *pitch)
 {
    d3d12_screenshot_t *shot = (d3d12_screenshot_t*)handle;
    uint8_t *rows            = d3d12_screenshot_map(shot);
-   int width                = (int)VIDEO_SCALE_W(shot->dims);
-   int height               = (int)VIDEO_SCALE_H(shot->dims);
    *pitch                   = shot->footprint.Footprint.RowPitch;
-   if (!rows)
-      return NULL;
-   switch (shot->format)
-   {
-      case DXGI_FORMAT_B8G8R8A8_UNORM:
-      case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-         return rows;
-      case DXGI_FORMAT_R8G8B8A8_UNORM:
-      case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-         /* In place: the buffer is the screenshot's */
-         conv_argb8888_abgr8888(rows, rows, width, height,
-               (int)*pitch, (int)*pitch);
-         shot->format = DXGI_FORMAT_B8G8R8A8_UNORM;
-         return rows;
-      default:
-         break;
-   }
-   if (!shot->converted)
-   {
-      struct video_viewport vp;
-      memset(&vp, 0, sizeof(vp));
-      vp.pos       = VIDEO_POS_PACK(0, 0);
-      vp.dims      = shot->dims;
-      vp.full_dims = shot->dims;
-      if (!(shot->converted = (uint8_t*)malloc((size_t)width * height * 4)))
-         return NULL;
-      if (!dxgi_readback_pixels(shot->converted, rows, (unsigned)*pitch,
-               shot->format, (unsigned)width, (unsigned)height, &vp, true,
-               shot->paper_white))
-      {
-         free(shot->converted);
-         shot->converted = NULL;
-         return NULL;
-      }
-   }
-   *pitch = (size_t)width * 4;
-   return shot->converted;
+   return rows ? dxgi_screenshot_rows(rows, pitch, &shot->format, shot->dims,
+         shot->paper_white, &shot->converted) : NULL;
 }
 
 #ifdef HAVE_DXGI_HDR
 static bool d3d12_screenshot_wait_hdr(void *handle, uint16_t *rgb,
       struct rpng_hdr_metadata *meta)
 {
-   d3d12_screenshot_t *shot   = (d3d12_screenshot_t*)handle;
-   hdr_readback_light_t light = {0};
-   const uint8_t *rows        = d3d12_screenshot_map(shot);
-   size_t pitch               = shot->footprint.Footprint.RowPitch;
-   unsigned width             = VIDEO_SCALE_W(shot->dims);
-   unsigned height            = VIDEO_SCALE_H(shot->dims);
-   bool scrgb                 = shot->format == DXGI_FORMAT_R16G16B16A16_FLOAT;
-   unsigned y;
-
-   if (!rows)
-      return false;
-   if (scrgb)
-      hdr_readback_half_rect(rgb, rows, pitch, width, height, false, &light);
-   else
-      for (y = 0; y < height; y++)
-         hdr_readback_row_pq10(rgb + (size_t)y * width * 3,
-               (const uint32_t*)(rows + y * pitch), width, false, &light);
-   dxgi_hdr_meta_fill(meta, scrgb, light.max,
-         hdr_readback_average(&light, width, height),
-         shot->max_nits, shot->min_nits);
-   return true;
+   d3d12_screenshot_t *shot = (d3d12_screenshot_t*)handle;
+   const uint8_t *rows      = d3d12_screenshot_map(shot);
+   if (rows)
+      dxgi_screenshot_rows_hdr(rgb, rows, shot->footprint.Footprint.RowPitch,
+            shot->format, shot->dims, shot->max_nits, shot->min_nits, meta);
+   return rows != NULL;
 }
 #endif
 
@@ -15291,15 +15238,10 @@ static bool d3d12_gfx_read_viewport_begin(void *data, video_readback_t *rb,
    shot->min_nits    = d3d12->hdr.min_output_nits;
    if (     hdr
          && (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE)
-         && (  shot->format == DXGI_FORMAT_R16G16B16A16_FLOAT
-            || shot->format == DXGI_FORMAT_R10G10B10A2_UNORM))
+         && dxgi_screenshot_is_hdr(shot->format))
    {
-      hdr_readback_light_t light = {0};
       rb->wait     = NULL;
       rb->wait_hdr = d3d12_screenshot_wait_hdr;
-      /* its table is made here, and not on two threads */
-      if (shot->format == DXGI_FORMAT_R10G10B10A2_UNORM)
-         hdr_readback_row_pq10(NULL, NULL, 0, false, &light);
    }
 #else
    (void)hdr;

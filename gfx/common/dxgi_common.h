@@ -511,6 +511,15 @@ bool dxgi_readback_pixels(uint8_t *dst, const void *data, unsigned pitch,
       DXGI_FORMAT format, unsigned tex_w, unsigned tex_h,
       const struct video_viewport *vp, bool bgrx, float paper_white);
 
+/* A screenshot's rows as B,G,R,X, of its own back buffer copy @rows in
+ * *@format, @dims large: those rows, R,G,B,A swapped in place there (and
+ * *@format with them), or *@converted, allocated for a format that no PNG
+ * is made from and the caller's to free. *@pitch is theirs. NULL without
+ * memory for it. */
+const uint8_t *dxgi_screenshot_rows(uint8_t *rows, size_t *pitch,
+      DXGI_FORMAT *format, unsigned dims, float paper_white,
+      uint8_t **converted);
+
 void dxgi_copy(
       int         width,
       int         height,
@@ -594,6 +603,15 @@ bool dxgi_hdr_readback_to_rgb16(
       uint16_t*    dst_rgb48,
       float*       out_max_cll,
       float*       out_max_fall);
+
+/* The same rows of an HDR back buffer as RGB of 16 bits a channel from the
+ * top, and what a PNG says of them */
+void dxgi_screenshot_rows_hdr(uint16_t *rgb, const uint8_t *rows,
+      size_t pitch, DXGI_FORMAT format, unsigned dims, float max_nits,
+      float min_nits, struct rpng_hdr_metadata *meta);
+/* Whether that takes @format. The caller's thread makes what the rows
+ * need, so that a task does not make it beside another. */
+bool dxgi_screenshot_is_hdr(DXGI_FORMAT format);
 
 /* Fills PNG HDR metadata the same way the vulkan driver does: PQ
  * transfer, BT.2100 primaries for HDR10 sources or BT.709 for scRGB,

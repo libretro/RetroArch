@@ -1014,6 +1014,8 @@ typedef struct
       DXGI_FORMAT     format;
       bool            enable;
    } record;
+   /* The next frame is this screenshot's (read_viewport_begin) */
+   struct d3d11_screenshot *shot;
    d3d_driver_pacing_t   driver_pacing;
    /* win32_d3dkmt_generation() as the output was asked
     * (D3D11_ST_FLAG_FLIPS_ASKED) */
@@ -6937,6 +6939,234 @@ static void d3d11_record_capture(d3d11_video_t *d3d11)
    Release(back_buffer);
 }
 
+/* A screenshot under way (read_viewport_begin). Only the driver's thread
+ * may use its context, and mapping takes one. So the frame is copied into
+ * a texture that a device of the screenshot's own opens, and all that
+ * waits is done with that one, on the task's thread. The texture's keyed
+ * mutex is 0 while the driver has it and 1 from then on. */
+typedef struct d3d11_screenshot
+{
+   D3D11Texture2D shared;        /* the driver's device's */
+   HANDLE handle;
+   IDXGIAdapter *adapter;
+   D3D11Device device;           /* from here on its own */
+   D3D11DeviceContext context;
+   D3D11Texture2D staging;
+   D3D11_MAPPED_SUBRESOURCE map;
+   uint8_t *converted;           /* of a format no PNG is made from */
+   DXGI_FORMAT format;
+   unsigned dims;
+   float paper_white, max_nits, min_nits;
+   bool copied;
+   bool tried;
+} d3d11_screenshot_t;
+
+#define D3D11_SCREENSHOT_WAIT_MS 5000
+
+/* A system on which this went wrong once: the ordinary way from then on.
+ * Set on a task's thread. */
+static retro_atomic_int_t d3d11_screenshot_refused =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
+
+/* The part of the back buffer that the viewport shows, before Present */
+static void d3d11_screenshot_capture(d3d11_video_t *d3d11,
+      d3d11_screenshot_t *shot)
+{
+   D3D11Texture2D back_buffer = NULL;
+   IDXGIKeyedMutex *mutex     = NULL;
+   IDXGIResource *resource    = NULL;
+   IDXGIDevice *dxgi_device   = NULL;
+   D3D11_TEXTURE2D_DESC desc;
+   D3D11_BOX box;
+   int left, top, right, bottom;
+
+   d3d11->swapChain->lpVtbl->GetBuffer(d3d11->swapChain, 0,
+         uuidof(ID3D11Texture2D), (void**)&back_buffer);
+   if (!back_buffer)
+      return;
+   back_buffer->lpVtbl->GetDesc(back_buffer, &desc);
+   left   = MAX(VIDEO_POS_X(d3d11->vp.pos), 0);
+   top    = MAX(VIDEO_POS_Y(d3d11->vp.pos), 0);
+   right  = MIN(VIDEO_POS_X(d3d11->vp.pos)
+         + (int)VIDEO_SCALE_W(d3d11->vp.dims), (int)desc.Width);
+   bottom = MIN(VIDEO_POS_Y(d3d11->vp.pos)
+         + (int)VIDEO_SCALE_H(d3d11->vp.dims), (int)desc.Height);
+   if (right > left && bottom > top)
+   {
+      desc.Width          = (UINT)(right - left);
+      desc.Height         = (UINT)(bottom - top);
+      desc.MipLevels      = 1;
+      desc.ArraySize      = 1;
+      desc.Usage          = D3D11_USAGE_DEFAULT;
+      desc.BindFlags      = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+      desc.CPUAccessFlags = 0;
+      desc.MiscFlags      = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+      box.left            = (UINT)left;
+      box.top             = (UINT)top;
+      box.front           = 0;
+      box.right           = (UINT)right;
+      box.bottom          = (UINT)bottom;
+      box.back            = 1;
+      if (     SUCCEEDED(d3d11->device->lpVtbl->QueryInterface(d3d11->device,
+                  uuidof(IDXGIDevice), (void**)&dxgi_device))
+            && SUCCEEDED(dxgi_device->lpVtbl->GetAdapter(dxgi_device,
+                  &shot->adapter))
+            && SUCCEEDED(d3d11->device->lpVtbl->CreateTexture2D(d3d11->device,
+                  &desc, NULL, &shot->shared))
+            && SUCCEEDED(shot->shared->lpVtbl->QueryInterface(shot->shared,
+                  uuidof(IDXGIResource), (void**)&resource))
+            && SUCCEEDED(resource->lpVtbl->GetSharedHandle(resource,
+                  &shot->handle))
+            && SUCCEEDED(shot->shared->lpVtbl->QueryInterface(shot->shared,
+                  uuidof(IDXGIKeyedMutex), (void**)&mutex))
+            /* nobody else has it yet; a timeout is no failure to COM */
+            && mutex->lpVtbl->AcquireSync(mutex, 0, 0) == S_OK)
+      {
+         d3d11->context->lpVtbl->CopySubresourceRegion(d3d11->context,
+               (D3D11Resource)shot->shared, 0, 0, 0, 0,
+               (D3D11Resource)back_buffer, 0, &box);
+         shot->copied = SUCCEEDED(mutex->lpVtbl->ReleaseSync(mutex, 1));
+         shot->format = desc.Format;
+         shot->dims   = VIDEO_SCALE_PACK(desc.Width, desc.Height);
+      }
+   }
+   Release(mutex);
+   Release(resource);
+   Release(dxgi_device);
+   Release(back_buffer);
+}
+
+/* On the task's thread: the rows, once the GPU has written them */
+static uint8_t *d3d11_screenshot_map(d3d11_screenshot_t *shot)
+{
+   D3D11_TEXTURE2D_DESC desc;
+   D3D11Texture2D opened  = NULL;
+   IDXGIKeyedMutex *mutex = NULL;
+
+   if (shot->tried)
+      return (uint8_t*)shot->map.pData;
+   shot->tried = true;
+   if (     SUCCEEDED(D3D11CreateDevice(shot->adapter,
+               D3D_DRIVER_TYPE_UNKNOWN, NULL, 0, NULL, 0, D3D11_SDK_VERSION,
+               &shot->device, NULL, &shot->context))
+         && SUCCEEDED(shot->device->lpVtbl->OpenSharedResource(shot->device,
+               shot->handle, uuidof(ID3D11Texture2D), (void**)&opened))
+         && SUCCEEDED(opened->lpVtbl->QueryInterface(opened,
+               uuidof(IDXGIKeyedMutex), (void**)&mutex)))
+   {
+      opened->lpVtbl->GetDesc(opened, &desc);
+      desc.Usage          = D3D11_USAGE_STAGING;
+      desc.BindFlags      = 0;
+      /* R,G,B,A is swapped in it */
+      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
+      desc.MiscFlags      = 0;
+      if (     SUCCEEDED(shot->device->lpVtbl->CreateTexture2D(shot->device,
+                  &desc, NULL, &shot->staging))
+            && mutex->lpVtbl->AcquireSync(mutex, 1,
+               D3D11_SCREENSHOT_WAIT_MS) == S_OK)
+      {
+         shot->context->lpVtbl->CopyResource(shot->context,
+               (D3D11Resource)shot->staging, (D3D11Resource)opened);
+         mutex->lpVtbl->ReleaseSync(mutex, 1);
+         if (FAILED(shot->context->lpVtbl->Map(shot->context,
+                     (D3D11Resource)shot->staging, 0, D3D11_MAP_READ_WRITE,
+                     0, &shot->map)))
+            shot->map.pData = NULL;
+      }
+   }
+   Release(mutex);
+   Release(opened);
+   if (!shot->map.pData)
+   {
+      RARCH_ERR("[D3D11] A screenshot could not be read on a device of its own.\n");
+      retro_atomic_store_release_int(&d3d11_screenshot_refused, 1);
+   }
+   return (uint8_t*)shot->map.pData;
+}
+
+static const void *d3d11_screenshot_wait(void *handle, size_t *pitch)
+{
+   d3d11_screenshot_t *shot = (d3d11_screenshot_t*)handle;
+   uint8_t *rows            = d3d11_screenshot_map(shot);
+   *pitch                   = shot->map.RowPitch;
+   return rows ? dxgi_screenshot_rows(rows, pitch, &shot->format, shot->dims,
+         shot->paper_white, &shot->converted) : NULL;
+}
+
+#ifdef HAVE_DXGI_HDR
+static bool d3d11_screenshot_wait_hdr(void *handle, uint16_t *rgb,
+      struct rpng_hdr_metadata *meta)
+{
+   d3d11_screenshot_t *shot = (d3d11_screenshot_t*)handle;
+   const uint8_t *rows      = d3d11_screenshot_map(shot);
+   if (rows)
+      dxgi_screenshot_rows_hdr(rgb, rows, shot->map.RowPitch, shot->format,
+            shot->dims, shot->max_nits, shot->min_nits, meta);
+   return rows != NULL;
+}
+#endif
+
+static void d3d11_screenshot_release(void *handle)
+{
+   d3d11_screenshot_t *shot = (d3d11_screenshot_t*)handle;
+   if (shot->map.pData)
+      shot->context->lpVtbl->Unmap(shot->context,
+            (D3D11Resource)shot->staging, 0);
+   Release(shot->staging);
+   Release(shot->context);
+   Release(shot->device);
+   Release(shot->shared);
+   Release(shot->adapter);
+   free(shot->converted);
+   free(shot);
+}
+
+static bool d3d11_gfx_read_viewport_begin(void *data, video_readback_t *rb,
+      bool hdr)
+{
+   d3d11_video_t *d3d11 = (d3d11_video_t*)data;
+   d3d11_screenshot_t *shot;
+
+   if (     !d3d11
+         || d3d11->supportedFeatureLevel < D3D_FEATURE_LEVEL_10_0
+         || retro_atomic_load_acquire_int(&d3d11_screenshot_refused)
+         || !(shot = (d3d11_screenshot_t*)calloc(1, sizeof(*shot))))
+      return false;
+
+   d3d11->shot = shot;
+   video_driver_cached_frame();
+   d3d11->shot = NULL;
+   if (!shot->copied)
+   {
+      d3d11_screenshot_release(shot);
+      return false;
+   }
+
+   rb->handle       = shot;
+   rb->release      = d3d11_screenshot_release;
+   rb->dims         = shot->dims;
+   /* The texture is its device's: the next driver may want the window
+    * from a device that is gone */
+   rb->holds_driver = true;
+   rb->wait         = d3d11_screenshot_wait;
+   rb->wait_hdr     = NULL;
+#ifdef HAVE_DXGI_HDR
+   shot->paper_white = d3d11->hdr.ubo_values.paper_white_nits;
+   shot->max_nits    = d3d11->hdr.max_output_nits;
+   shot->min_nits    = d3d11->hdr.min_output_nits;
+   if (     hdr
+         && (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
+         && dxgi_screenshot_is_hdr(shot->format))
+   {
+      rb->wait     = NULL;
+      rb->wait_hdr = d3d11_screenshot_wait_hdr;
+   }
+#else
+   (void)hdr;
+#endif
+   return true;
+}
+
 /* Copies the current backbuffer into the retained texture, creating or
  * resizing that texture to match the swapchain when it does not. */
 static void d3d11_retain_backbuffer(d3d11_video_t *d3d11)
@@ -12531,6 +12761,13 @@ pick_views:
       d3d11->retained_dark  = 0;
    }
 
+   if (     d3d11->shot
+         && !(d3d11->flags & D3D11_ST_FLAG_FRAME_DUPE_LOCK))
+   {
+      d3d11_screenshot_capture(d3d11, d3d11->shot);
+      d3d11->shot = NULL;
+   }
+
    /* The recorder's copy of this frame, queued behind the render so
     * the GPU does it in its own time; read_viewport picks it up frames
     * later. Torn down when recording stops. */
@@ -14666,7 +14903,10 @@ static const video_poke_interface_t d3d11_poke_interface = {
    d3d11_driver_pacing_mark,
    NULL, /* prepare_import_texture */
    d3d11_frame_mem_map,
-   d3d11_present_immediate
+   d3d11_present_immediate,
+   NULL, /* hw_context_destroyed */
+   NULL, /* get_last_present_frame */
+   d3d11_gfx_read_viewport_begin
 };
 
 static void d3d11_gfx_get_poke_interface(void* data,
