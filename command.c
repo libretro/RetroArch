@@ -25,6 +25,9 @@
 #ifdef HAVE_NETWORKING
 #include <net/net_compat.h>
 #include <net/net_socket.h>
+#elif defined(HAVE_STDIN_CMD) && !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 #include <lists/dir_list.h>
 #include <retro_dirent.h>
@@ -555,6 +558,11 @@ command_t* command_stdin_new(void)
 #if !(defined(_WIN32) || defined(__EMSCRIPTEN__))
 #ifdef HAVE_NETWORKING
    if (!socket_nonblock(STDIN_FILENO))
+      return NULL;
+#elif defined(F_GETFL) && defined(O_NONBLOCK)
+   /* Or the next poll stops everything until there is a line */
+   int flags = fcntl(STDIN_FILENO, F_GETFL);
+   if (flags < 0 || fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK) < 0)
       return NULL;
 #endif
 #endif
