@@ -2057,8 +2057,11 @@ static void gdrive_version_sent(cloud_sync_version_t *v,
       const http_transfer_data_t *data)
 {
    char md5[33];
-   gdrive_version_set(v, gdrive_json_string(data->data, data->len,
-            "md5Checksum", md5, sizeof(md5)) ? md5 : NULL);
+   bool told = gdrive_json_string(data->data, data->len,
+         "md5Checksum", md5, sizeof(md5));
+   gdrive_version_set(v, told ? md5 : NULL);
+   if (v && told)
+      strlcpy(v->md5, md5, sizeof(v->md5));
 }
 
 /* What a new file is called and where it goes, into @s of @len bytes,

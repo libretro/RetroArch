@@ -116,7 +116,22 @@ void *task_push_webdav_put_stream(const char *url,
       void *source_data, size_t len, bool suppress, const char *headers,
       retro_task_callback_t cb, void *user_data)
 {
-   (void)source; (void)rewind; (void)source_data; (void)len; (void)suppress;
+   /* Drained as the socket would, after some of it on a connection that
+    * the server had closed */
+   char   run[64];
+   size_t total = 0;
+   (void)suppress;
+   if (len > 1)
+      source(source_data, run, 1);
+   if (!rewind(source_data))
+      return NULL;
+   while (total < len)
+   {
+      int64_t got = source(source_data, run, len - total < sizeof(run) ? len - total : sizeof(run));
+      if (got <= 0)
+         break;
+      total += (size_t)got;
+   }
    return stub_record("PUT", url, NULL, headers, cb, user_data);
 }
 

@@ -50,7 +50,9 @@ RETRO_BEGIN_DECLS
  *
  * @md5 is that of the file a read hands over, where its driver took it
  * as the file came (CLOUD_SYNC_DRIVER_FLG_HASHES), and empty otherwise:
- * the file need not be read again for it. */
+ * the file need not be read again for it. After an update it is that of
+ * the file as it was sent, or as the server says it has it, which can be
+ * another than it was before: it may have been written to meanwhile. */
 typedef struct
 {
    char etag[160];
@@ -102,8 +104,8 @@ typedef struct cloud_sync_driver
 /* The driver reads and writes cloud_sync_version_t; without it, it is
  * handed none. */
 #define CLOUD_SYNC_DRIVER_FLG_VERSIONS (1 << 1)
-/* The driver leaves cloud_sync_version_t::md5 on a read, and is handed
- * the version for that and for @have alone when it keeps none. */
+/* The driver leaves cloud_sync_version_t::md5 on a read and an update, and
+ * is handed the version for that and for @have alone when it keeps none. */
 #define CLOUD_SYNC_DRIVER_FLG_HASHES   (1 << 2)
 
 /* Whether @name is one a driver gives the copy it keeps of a file,

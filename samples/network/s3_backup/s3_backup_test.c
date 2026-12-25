@@ -511,6 +511,23 @@ static void sha_of(char *out, const char *path, long start, size_t len)
    out[64] = '\0';
 }
 
+/* The MD5 of the file @path, as hex */
+static void md5_of(const char *path, char *out)
+{
+   static uint8_t run[65536];
+   unsigned char  digest[16];
+   MD5_CTX        md5;
+   size_t         n;
+   FILE          *f = fopen(path, "rb");
+   MD5_Init(&md5);
+   while (f && (n = fread(run, 1, sizeof(run), f)))
+      MD5_Update(&md5, run, (unsigned long)n);
+   if (f)
+      fclose(f);
+   MD5_Final(digest, &md5);
+   cloud_sync_md5_hex(out, digest);
+}
+
 /* A file past the multipart threshold goes up in parts, each streamed
  * from its own range of the file and signed for those bytes; when the
  * multipart start fails in transport, the whole file goes up in one
@@ -576,6 +593,7 @@ static void test_multipart_streamed(const char *big)
          "<CompleteMultipartUploadResult><ETag>\"abc-3\"",
          NULL };
       cloud_sync_version_t v;
+      char md5[33];
       unsigned c;
       for (c = 0; c < 5; c++)
       {
@@ -596,6 +614,9 @@ static void test_multipart_streamed(const char *big)
                   "multipart %u: the new version is \"%s\"", c, v.etag);
          else
             CHECK(!v.known && !v.refused && !*v.etag, "multipart %u: no version named", c);
+         /* of all parts together, each of them replayed */
+         md5_of(big, md5);
+         CHECK(!strcmp(v.md5, md5), "multipart: MD5 \"%s\", wanted \"%s\"", v.md5, md5);
       }
       /* Refused: the parts are given up, and nothing is known */
       memset(&script, 0, sizeof(script));
@@ -933,6 +954,7 @@ static void test_version_condition(const char *tmp)
    READ("saves/a.srm", 200, v1);
    memset(&run, 0, sizeof(run));
    stub_has_pending = false;
+   v.md5[0]         = '\0';
    CHECK(s3_update("saves/a.srm", rfile, &v, on_done, &run), "update must start");
    for (i = 0; i < 4 && stub_has_pending
          && (strcmp(stub_pending.method, "PUT") || strstr(stub_pending.url, "deleted/")); i++)
@@ -948,7 +970,22 @@ static void test_version_condition(const char *tmp)
          "the upload after the backup names the version");
    REPLY(412, NULL, "");
    CHECK(run.calls == 1 && !run.success && v.refused, "and is refused as any other");
+   CHECK(!*v.md5, "one refused was not stored");
    config_get_ptr()->bools.cloud_sync_destructive = true;
+
+   /* What was sent is told by its MD5 */
+   {
+      char md5[33];
+      md5_of(tmp, md5);
+      PUT("saves/a.srm", &v);
+      REPLY(200, v1, "");
+      CHECK(!strcmp(v.md5, md5), "sent: MD5 \"%s\", wanted \"%s\"", v.md5, md5);
+      v.md5[0] = '\0';
+      PUT("saves/a.srm", &v);
+      REPLY(500, NULL, "");
+      CHECK(!*v.md5, "not stored: none");
+      v.known = false;
+   }
 
    /* No conditional writes: sent again without, and reported once */
    for (i = 0; i < 2; i++)

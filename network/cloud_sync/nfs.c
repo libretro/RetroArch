@@ -287,6 +287,16 @@ static bool nfs_sync_end(cloud_sync_complete_handler_t cb, void *user_data)
    return true;
 }
 
+/* The MD5 of what went over, for the caller to have */
+static void nfs_version_hashed(cloud_sync_version_t *v, MD5_CTX *md5)
+{
+   unsigned char digest[16];
+   if (!v)
+      return;
+   MD5_Final(digest, md5);
+   cloud_sync_md5_hex(v->md5, digest);
+}
+
 /* The local file is replaced only by a complete download: it is
  * written beside it and renamed over it, so a failure at any point
  * leaves the local file as it was. Success with no file means the
@@ -363,18 +373,14 @@ static bool nfs_read(const char *path, const char *file,
    }
    local = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_NONE);
-   if (local && version)
-   {
-      unsigned char digest[16];
-      MD5_Final(digest, &md5);
-      cloud_sync_md5_hex(version->md5, digest);
-   }
+   if (local)
+      nfs_version_hashed(version, &md5);
    cb(user_data, path, local != NULL, local);
    return true;
 }
 
 static bool nfs_write_file(struct rnfs_ctx *ctx, uint8_t *buf, size_t len,
-      const char *path, RFILE *local)
+      const char *path, RFILE *local, MD5_CTX *md5)
 {
    struct rnfs_file *remote;
    int64_t           count = 0;
@@ -388,6 +394,7 @@ static bool nfs_write_file(struct rnfs_ctx *ctx, uint8_t *buf, size_t len,
    while (ok && (count = filestream_read(local, buf, len)) > 0)
    {
       int64_t offset = 0;
+      MD5_Update(md5, buf, (unsigned long)count);
       while (offset < count)
       {
          int64_t written = rnfs_write(ctx, remote, buf + offset,
@@ -418,6 +425,7 @@ static bool nfs_update(const char *path, RFILE *rfile,
    nfs_sync_scratch_t *s        = nfs_st.s;
    struct rnfs_ctx    *ctx      = nfs_st.ctx;
    bool                backed_up = false;
+   MD5_CTX             md5;
    struct rnfs_stat    st;
 
    if (     !nfs_sync_join(s->remote, sizeof(s->remote), s->base, path)
@@ -435,7 +443,8 @@ static bool nfs_update(const char *path, RFILE *rfile,
       cb(user_data, path, false, rfile);
       return true;
    }
-   if (!nfs_write_file(ctx, s->io, sizeof(s->io), s->tmp, rfile))
+   MD5_Init(&md5);
+   if (!nfs_write_file(ctx, s->io, sizeof(s->io), s->tmp, rfile, &md5))
    {
       RARCH_ERR(NFSPFX "Write '%s' failed: %s\n",
             s->tmp, rnfs_get_error(ctx));
@@ -473,6 +482,7 @@ static bool nfs_update(const char *path, RFILE *rfile,
          rnfs_rename(ctx, s->backup, s->remote);
       goto fail;
    }
+   nfs_version_hashed(version, &md5);
    cb(user_data, path, true, rfile);
    return true;
 

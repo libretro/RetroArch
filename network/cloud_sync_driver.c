@@ -502,7 +502,7 @@ bool cloud_sync_end(cloud_sync_complete_handler_t cb,
  * file's afterwards. */
 static cloud_sync_version_t *cloud_sync_version_for(
       const cloud_sync_driver_t *driver, cloud_sync_version_t *version,
-      bool read)
+      bool read, bool hashes)
 {
    bool keeps = (driver->flags & CLOUD_SYNC_DRIVER_FLG_VERSIONS) != 0;
    if (!version)
@@ -515,7 +515,7 @@ static cloud_sync_version_t *cloud_sync_version_for(
       version->known   = false;
       version->etag[0] = '\0';
    }
-   return keeps || (read && (driver->flags & CLOUD_SYNC_DRIVER_FLG_HASHES))
+   return keeps || (hashes && (driver->flags & CLOUD_SYNC_DRIVER_FLG_HASHES))
       ? version : NULL;
 }
 
@@ -526,7 +526,7 @@ bool cloud_sync_read(const char *path, const char *file,
    const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
    if (!driver || !driver->cloud_sync_read)
       return false;
-   version = cloud_sync_version_for(driver, version, true);
+   version = cloud_sync_version_for(driver, version, true, true);
 #ifdef CLOUD_SYNC_ASYNC
    if (CLOUD_SYNC_BLOCKING(driver))
       return cloud_sync_op_push(driver, CLOUD_SYNC_OP_READ,
@@ -542,7 +542,7 @@ bool cloud_sync_update(const char *path, RFILE *file,
    const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
    if (!driver || !driver->cloud_sync_update)
       return false;
-   version = cloud_sync_version_for(driver, version, false);
+   version = cloud_sync_version_for(driver, version, false, true);
 #ifdef CLOUD_SYNC_ASYNC
    if (CLOUD_SYNC_BLOCKING(driver))
       return cloud_sync_op_push(driver, CLOUD_SYNC_OP_UPDATE,
@@ -571,7 +571,7 @@ bool cloud_sync_free(const char *path, cloud_sync_version_t *version,
    const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
    if (!driver || !driver->cloud_sync_free)
       return false;
-   version = cloud_sync_version_for(driver, version, false);
+   version = cloud_sync_version_for(driver, version, false, false);
 #ifdef CLOUD_SYNC_ASYNC
    if (CLOUD_SYNC_BLOCKING(driver))
       return cloud_sync_op_push(driver, CLOUD_SYNC_OP_FREE,

@@ -302,6 +302,16 @@ static bool smb_settle_replaced(const char *smb_path, bool restore)
    return smb2_unlink(smb_st.ctx, old_path) >= 0;
 }
 
+/* The MD5 of what went over, for the caller to have */
+static void smb_version_hashed(cloud_sync_version_t *v, MD5_CTX *md5)
+{
+   unsigned char digest[16];
+   if (!v)
+      return;
+   MD5_Final(digest, md5);
+   cloud_sync_md5_hex(v->md5, digest);
+}
+
 static bool smb_read(const char *path, const char *file,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
@@ -416,12 +426,7 @@ static bool smb_read(const char *path, const char *file,
       return true;
    }
    filestream_seek(rfile, 0, SEEK_SET);
-   if (version)
-   {
-      unsigned char digest[16];
-      MD5_Final(digest, &md5);
-      cloud_sync_md5_hex(version->md5, digest);
-   }
+   smb_version_hashed(version, &md5);
 
    RARCH_DBG(SMBPFX "Read %s (%u bytes)\n", smb_path, (unsigned)offset);
    cb(user_data, path, true, rfile);
@@ -458,7 +463,7 @@ static int smb_rename_to_backup(char *s, size_t len, const char *smb_path)
 /* Write the @size bytes of @rfile to a new remote file at @smb_path,
  * through one buffer the size of a write. */
 static bool smb_write_file(const char *smb_path, RFILE *rfile,
-      uint64_t size)
+      uint64_t size, MD5_CTX *md5)
 {
    uint64_t       offset = 0;
    uint32_t       chunk  = smb2_get_max_write_size(smb_st.ctx);
@@ -496,6 +501,7 @@ static bool smb_write_file(const char *smb_path, RFILE *rfile,
          RARCH_ERR(SMBPFX "Could not read local file for '%s'\n", smb_path);
          break;
       }
+      MD5_Update(md5, buf, (unsigned long)to_write);
       while (done < to_write)
       {
          int n = smb2_write(smb_st.ctx, fh, buf + done, to_write - done);
@@ -552,6 +558,7 @@ static bool smb_update(const char *path, RFILE *rfile,
    bool keep_old;
    bool had_old;
    int64_t file_size;
+   MD5_CTX md5;
 
    smb_sync_build_path(smb_path, PATH_MAX_LENGTH, smb_st.subdir, path);
    strlcpy(tmp_path, smb_path, PATH_MAX_LENGTH);
@@ -573,7 +580,8 @@ static bool smb_update(const char *path, RFILE *rfile,
       return true;
    }
 
-   if (!smb_write_file(tmp_path, rfile, (uint64_t)file_size))
+   MD5_Init(&md5);
+   if (!smb_write_file(tmp_path, rfile, (uint64_t)file_size, &md5))
    {
       smb2_unlink(smb_st.ctx, tmp_path);
       cb(user_data, path, false, rfile);
@@ -638,6 +646,7 @@ static bool smb_update(const char *path, RFILE *rfile,
 
    RARCH_DBG(SMBPFX "Updated %s (%u bytes)\n",
          smb_path, (unsigned)file_size);
+   smb_version_hashed(version, &md5);
    cb(user_data, path, true, rfile);
    return true;
 }

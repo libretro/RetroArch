@@ -195,6 +195,8 @@ static char sent[256], deleted[256];
  * names for what it stored; and the save it refuses as not that version */
 static char asked[256];
 static const char *upload_tag, *refuse;
+/* The MD5 its driver says a save was stored with, or none */
+static const char *upload_md5;
 /* How many deletes of it are refused */
 static unsigned refusals;
 /* The file each read said its caller has */
@@ -216,6 +218,7 @@ bool cloud_sync_update(const char *path, RFILE *file,
          return true;
       }
       names(version, server == SERVER_OK ? upload_tag : NULL);
+      strlcpy(version->md5, upload_md5 && server == SERVER_OK ? upload_md5 : "", sizeof(version->md5));
    }
    else if (manifest_refusals)
    {
@@ -1104,6 +1107,30 @@ static void version_lanes(void)
    diff("version, replaced", before, old_rows, 0);
    CHECK(!strcmp(asked, "saves/a.srm=\"a1\" "));
    CHECK(!strcmp(manifest_asked, "\"m1\" "));
+   /* As it is here, by the driver's word */
+   upload_md5 = ONE;
+   WANT(after, plain, false);
+   diff("version, stored as it is here", before, old_rows, 0);
+   /* and not: the save was written to while it was sent, or damaged. Both
+    * manifests have what is there, so the next sync has a change to send
+    * and no conflict to report */
+   upload_md5 = NEW;
+   {
+      static const struct entry there[] = { { "saves/a.srm", NEW, "\"a2\"" },
+         { "saves/b.srm", TWO, "\"b1\"" }, { NULL, NULL } };
+      static const struct entry synced[] = { { "saves/a.srm", NEW },
+         { "saves/b.srm", TWO }, { NULL, NULL } };
+      WANT(there, synced, true);
+      diff("stored as another", before, old_rows, 0);
+      CHECK(!strcmp(sent, "saves/a.srm "));
+      upload_md5     = ONE;
+      manifest_again = "[" ROWV("a.srm", "a2", NEW) "," ROWV("b.srm", "b1", TWO) "]";
+      WANT(after, plain, false);
+      diff("stored as another, sent again", there, synced, 0);
+      CHECK(!strcmp(asked, "saves/a.srm=\"a2\" ") && !strcmp(sent, "saves/a.srm "));
+      manifest_again = still;
+   }
+   upload_md5 = NULL;
    /* None named: the file has none, not the one it had */
    upload_tag = NULL;
    WANT(untold, plain, false);

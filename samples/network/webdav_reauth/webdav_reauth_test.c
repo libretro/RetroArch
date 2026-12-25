@@ -296,6 +296,43 @@ static void test_put(http_transfer_data_t *challenge, const char *tmp)
    filestream_close(rfile);
 }
 
+/* An upload is hashed anew for each attempt */
+static void test_put_hashes_afresh(http_transfer_data_t *challenge, const char *tmp)
+{
+   done_t                done  = {0};
+   RFILE                *rfile = open_upload(tmp);
+   http_transfer_data_t  ok;
+   cloud_sync_version_t  v;
+   MD5_CTX               md5;
+   unsigned char         digest[16];
+   char                  want[33];
+   retro_task_callback_t cb;
+   webdav_cb_state_t    *st = new_cb_state("saves/a.srm", NULL, &done);
+
+   MD5_Init(&md5);
+   MD5_Update(&md5, upload, sizeof(upload) - 1);
+   MD5_Final(digest, &md5);
+   cloud_sync_md5_hex(want, digest);
+   memset(&v, 0, sizeof(v));
+   make_response(&ok, 201, NULL, NULL, 0);
+   st->rfile   = rfile;
+   st->version = &v;
+   stub_reset();
+   webdav_do_update(true, st);
+   cb             = stub_req.cb;
+   stub_req.count = 0;
+   cb(NULL, challenge, stub_req.user_data, NULL);
+   CHECK(stub_req.count == 1 && !*v.md5, "PUT: sent again, nothing told yet");
+   if (stub_req.count)
+   {
+      stub_req.count = 0;
+      stub_req.cb(NULL, &ok, stub_req.user_data, NULL);
+   }
+   CHECK(done.calls == 1 && done.success && !strcmp(v.md5, want),
+         "PUT: MD5 \"%s\", wanted \"%s\"", v.md5, want);
+   filestream_close(rfile);
+}
+
 /* A stale nonce is one challenge, then success: still retried. */
 static void test_stale_nonce_recovers(http_transfer_data_t *challenge,
       const char *tmp)
@@ -621,6 +658,7 @@ int main(void)
    test_delete(&challenge);
    test_move(&challenge);
    test_mkcol(&challenge);
+   test_put_hashes_afresh(&challenge, tmp);
    test_stale_nonce_recovers(&challenge, tmp);
    test_reauth_hashes_afresh(&challenge, tmp);
    test_malformed_challenges();

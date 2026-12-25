@@ -575,6 +575,7 @@ static void test_version_condition(const char *tmp)
       webdav_update(paths[p], rfile, NULL, on_done, &run);
       CHECK(!strstr(stub_pending.headers, "If-"), "no version, no condition");
       reply(201, NULL);
+      v.md5[0] = '\0';
       webdav_update(paths[p], rfile, &v, on_done, &run);
       CHECK(strstr(stub_pending.headers, "Authorization: ") == stub_pending.headers,
             "case %u: the credentials come first, got %s", i, stub_pending.headers);
@@ -597,6 +598,11 @@ static void test_version_condition(const char *tmp)
       else
          CHECK(!v.known && v.refused && !*v.etag && run.calls == 1 && !run.success,
                "case %u: refused, and told so once", i);
+      if (!i)
+         CHECK(!strcmp(v.md5, "d751713988987e9331980363e24189ce"),
+               "and the MD5 of what was sent, got \"%s\"", v.md5);
+      else
+         CHECK(!*v.md5, "case %u: nothing was stored", i);
 
       /* Another failure is not a refusal */
       v.refused = false;

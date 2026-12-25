@@ -58,6 +58,10 @@
  * task thread as the socket takes it */
 typedef struct
 {
+   /* Of what was sent, and of what was before this body: of the parts of
+    * a file in their order, that is of the file */
+   MD5_CTX md5;
+   MD5_CTX before;
    int64_t start;
    RFILE  *file;
    size_t  len;
@@ -531,14 +535,19 @@ static int64_t s3_body_source(void *data, void *buf, size_t len)
    if (!b->pos && filestream_seek(b->file, b->start, SEEK_SET) < 0)
       return -1;
    if ((got = filestream_read(b->file, buf, (int64_t)len)) > 0)
+   {
       b->pos += (size_t)got;
+      MD5_Update(&b->md5, buf, (unsigned long)got);
+   }
    return got;
 }
 
 /* A replay on a fresh connection sends the range again from its start */
 static bool s3_body_rewind(void *data)
 {
-   ((s3_body_t*)data)->pos = 0;
+   s3_body_t *b = (s3_body_t*)data;
+   b->pos       = 0;
+   b->md5       = b->before;
    return true;
 }
 
@@ -548,6 +557,9 @@ static void s3_body_set(s3_body_t *b, RFILE *file, int64_t start, size_t len)
    b->file  = file;
    b->len   = len;
    b->pos   = 0;
+   if (!start)
+      MD5_Init(&b->md5);
+   b->before = b->md5;
 }
 
 /* URL encode a string according to RFC 3986 */
@@ -1030,6 +1042,16 @@ static bool s3_add_condition_as(char **auth_header,
 #define s3_add_condition(auth_header, version) \
    s3_add_condition_as(auth_header, version, NULL)
 
+/* The MD5 of what went over, for the caller to have */
+static void s3_version_hashed(cloud_sync_version_t *v, MD5_CTX *md5)
+{
+   unsigned char digest[16];
+   if (!v)
+      return;
+   MD5_Final(digest, md5);
+   cloud_sync_md5_hex(v->md5, digest);
+}
+
 /* What a download writes, hashed as it is written: the caller would read
  * the file back for this otherwise. */
 static void s3_read_tap(void *tap_data, const void *data, size_t len)
@@ -1084,12 +1106,8 @@ static void s3_read_cb(retro_task_t *task, void *task_data, void *user_data, con
       success  = true;
    }
 
-   if (file && s3_cb_st->version)
-   {
-      unsigned char digest[16];
-      MD5_Final(digest, &s3_cb_st->md5);
-      cloud_sync_md5_hex(s3_cb_st->version->md5, digest);
-   }
+   if (file)
+      s3_version_hashed(s3_cb_st->version, &s3_cb_st->md5);
 
    if (s3_cb_st->cb)
       s3_cb_st->cb(s3_cb_st->user_data, s3_cb_st->path, success, file);
@@ -1133,6 +1151,8 @@ static void s3_update_cb(retro_task_t *task, void *task_data, void *user_data, c
    if (s3_cb_st->version && s3_cb_st->conditional && data
          && (data->status == 412 || data->status == 409))
       s3_cb_st->version->refused = true;
+   if (success)
+      s3_version_hashed(s3_cb_st->version, &s3_cb_st->body.md5);
 
    if (s3_cb_st->cb)
       s3_cb_st->cb(s3_cb_st->user_data, s3_cb_st->path, success, s3_cb_st->rfile);
@@ -1711,7 +1731,10 @@ static void s3_multipart_complete_cb(retro_task_t *task, void *task_data, void *
       return;
    }
    if (mp_st->cb_state)
+   {
       s3_version_completed(mp_st->cb_state->version, data);
+      s3_version_hashed(mp_st->cb_state->version, &mp_st->part.md5);
+   }
 
    RARCH_LOG(S3_PFX "Multipart upload complete: %s (%zu parts)\n",
          mp_st->cb_state ? mp_st->cb_state->path : "<unknown>",

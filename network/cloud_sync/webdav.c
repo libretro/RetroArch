@@ -40,7 +40,7 @@ typedef struct
    void *user_data;
    RFILE *rfile;
    cloud_sync_version_t *version;
-   /* Of a download, as it comes */
+   /* Of a download as it comes, or an upload as it goes */
    MD5_CTX md5;
    /* Backup names the server has refused as taken */
    unsigned taken;
@@ -1006,6 +1006,16 @@ static bool webdav_sync_end(cloud_sync_complete_handler_t cb, void *user_data)
    return true;
 }
 
+/* The MD5 of what went over, for the caller to have */
+static void webdav_version_hashed(cloud_sync_version_t *v, MD5_CTX *md5)
+{
+   unsigned char digest[16];
+   if (!v)
+      return;
+   MD5_Final(digest, md5);
+   cloud_sync_md5_hex(v->md5, digest);
+}
+
 /* What a download writes, hashed as it is written: the caller would read
  * the file back for this otherwise. */
 static void webdav_read_tap(void *tap_data, const void *data, size_t len)
@@ -1090,12 +1100,8 @@ static void webdav_read_cb(retro_task_t *task, void *task_data, void *user_data,
    }
 
    webdav_version_seen(webdav_cb_st->version, data, success, !found);
-   if (file && webdav_cb_st->version)
-   {
-      unsigned char digest[16];
-      MD5_Final(digest, &webdav_cb_st->md5);
-      cloud_sync_md5_hex(webdav_cb_st->version->md5, digest);
-   }
+   if (file)
+      webdav_version_hashed(webdav_cb_st->version, &webdav_cb_st->md5);
 
    webdav_cb_st->cb(webdav_cb_st->user_data,
          webdav_cb_st->path, success, file);
@@ -1376,6 +1382,8 @@ static void webdav_update_cb(retro_task_t *task, void *task_data,
    webdav_version_seen(webdav_cb_st->version, data, success, false);
    if (webdav_cb_st->version && data && data->status == 412)
       webdav_cb_st->version->refused = true;
+   if (success)
+      webdav_version_hashed(webdav_cb_st->version, &webdav_cb_st->md5);
 
    webdav_cb_st->cb(webdav_cb_st->user_data, webdav_cb_st->path, success, webdav_cb_st->rfile);
    free(webdav_cb_st);
@@ -1385,12 +1393,18 @@ static void webdav_update_cb(retro_task_t *task, void *task_data,
  * task thread as the socket takes it. */
 static int64_t webdav_upload_source(void *userdata, void *buf, size_t len)
 {
-   return filestream_read((RFILE*)userdata, buf, (int64_t)len);
+   webdav_cb_state_t *st = (webdav_cb_state_t*)userdata;
+   int64_t            n  = filestream_read(st->rfile, buf, (int64_t)len);
+   if (n > 0)
+      MD5_Update(&st->md5, buf, (unsigned long)n);
+   return n;
 }
 
 static bool webdav_upload_rewind(void *userdata)
 {
-   return filestream_seek((RFILE*)userdata, 0, SEEK_SET) == 0;
+   webdav_cb_state_t *st = (webdav_cb_state_t*)userdata;
+   MD5_Init(&st->md5);
+   return filestream_seek(st->rfile, 0, SEEK_SET) == 0;
 }
 
 static void webdav_do_update(bool success, webdav_cb_state_t *webdav_cb_st)
@@ -1425,7 +1439,7 @@ static void webdav_do_update(bool success, webdav_cb_state_t *webdav_cb_st)
     * here with the file already read to its end, and without the seek
     * the upload would carry nothing. A short read fails the upload. */
    len = filestream_get_size(webdav_cb_st->rfile);
-   if (len < 0 || filestream_seek(webdav_cb_st->rfile, 0, SEEK_SET) < 0)
+   if (len < 0 || !webdav_upload_rewind(webdav_cb_st))
    {
       RARCH_ERR("[webdav] Could not read %s for upload.\n", webdav_cb_st->path);
       webdav_cb_st->cb(webdav_cb_st->user_data, webdav_cb_st->path, false, webdav_cb_st->rfile);
@@ -1440,7 +1454,7 @@ static void webdav_do_update(bool success, webdav_cb_state_t *webdav_cb_st)
    auth_header = webdav_conditional(auth_header, webdav_cb_st->version, false,
          conditional, sizeof(conditional), &headers);
    if (!task_push_webdav_put_stream(url_encoded,
-         webdav_upload_source, webdav_upload_rewind, webdav_cb_st->rfile,
+         webdav_upload_source, webdav_upload_rewind, webdav_cb_st,
          (size_t)len, true, auth_header, webdav_update_cb, webdav_cb_st))
       webdav_update_cb(NULL, NULL, webdav_cb_st, NULL);
    free(headers);

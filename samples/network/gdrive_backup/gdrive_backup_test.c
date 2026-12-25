@@ -1422,6 +1422,9 @@ static void test_version_condition(const char *tmp)
          if (told && c[i].left)
             CHECK(!strcmp(v.etag, c[i].left) && v.known == (*c[i].left != 0),
                   "case %u: left %d \"%s\"", i, v.known, v.etag);
+         if (told && up)
+            CHECK(!strcmp(v.md5, c[i].ret == OK ? c[i].left : ""),
+                  "case %u: stored with MD5 \"%s\"", i, v.md5);
          if (rfile)
             filestream_close(rfile);
       }

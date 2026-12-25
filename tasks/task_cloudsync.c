@@ -2055,6 +2055,18 @@ static void task_cloud_sync_upload_cb(void *user_data, const char *path, bool su
    {
       /* need to update server manifest as well */
       const char *hash = CS_FILE_HASH(rec->server_file);
+
+      /* Written to since it was hashed, or damaged on the way. Both
+       * manifests say what the server has: next to that this device has
+       * a change of its own, which the next sync sends. */
+      if (     *rec->version.md5
+            && !string_is_equal(rec->version.md5, hash))
+      {
+         RARCH_WARN(CSPFX "\"%s\" changed while it was uploaded, or was damaged on the way: the next sync compares it again.\n",
+                  path);
+         hash                 = rec->version.md5;
+         sync_state->failures = true;
+      }
       task_cloud_sync_add_server_row(sync_state, path, hash,
             task_cloud_sync_version_name(&rec->version), true);
       task_cloud_sync_add_to_updated_manifest(sync_state, path, hash, false);

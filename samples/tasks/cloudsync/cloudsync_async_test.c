@@ -507,8 +507,8 @@ int main(void)
    }
    blocking.flags = CLOUD_SYNC_DRIVER_FLG_BLOCKING;
 
-   /* A driver that only takes a file's MD5 as it reads it is handed the
-    * version for that, and for nothing else */
+   /* A driver that only takes a file's MD5 as it reads or sends it is
+    * handed the version for that, and for nothing else */
    {
       cloud_sync_version_t v;
       reset();
@@ -521,9 +521,14 @@ int main(void)
       gate_release(1);
       CHECK(wait_results(1) && version_seen == &v && !*version_was.md5
             && !version_was.known, "a read hands it over, with no MD5 yet");
+      v.known = true;
+      strcpy(v.etag, "mine");
+      strcpy(v.md5, "stale");
       cloud_sync_update("saves/b.srm", upload_file, &v, on_done, (void*)2);
       gate_release(1);
-      CHECK(wait_results(2) && !version_seen && !*v.md5, "an update does not");
+      CHECK(wait_results(2) && version_seen == &v && !*version_was.md5
+            && !version_was.known && !*version_was.etag,
+            "as does an update, with no version to go by");
       cloud_sync_free("saves/b.srm", &v, on_done, (void*)3);
       gate_release(1);
       CHECK(wait_results(3) && !version_seen, "nor a free");

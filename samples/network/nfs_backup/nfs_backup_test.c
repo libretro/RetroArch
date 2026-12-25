@@ -164,6 +164,7 @@ static void end(void)
    fake_nfs_reset();
 }
 
+static cloud_sync_version_t *upload_version;
 static void upload(const char *path, const char *text, bool destructive,
       done_t *done)
 {
@@ -176,7 +177,7 @@ static void upload(const char *path, const char *text, bool destructive,
    config_get_ptr()->bools.cloud_sync_destructive = destructive;
    nfs_sync_capture();
    memset(done, 0, sizeof(*done));
-   nfs_update(path, rfile, NULL, on_done, done);
+   nfs_update(path, rfile, upload_version, on_done, done);
    filestream_close(rfile);
 }
 
@@ -573,6 +574,29 @@ static void test_list(void)
    end();
 }
 
+/* An upload is hashed as it goes */
+static void test_upload_hashed(void)
+{
+   cloud_sync_version_t v;
+   done_t               d;
+
+   begin("");
+   upload_version = &v;
+   memset(&v, 0, sizeof(v));
+   upload("saves/a.srm", "one", true, &d);
+   CHECK(d.success && !strcmp(v.md5, "f97c5d29941bfb1b2fdab0874906ab82"), "MD5 of what was sent, got \"%s\"", v.md5);
+   memset(&v, 0, sizeof(v));
+   upload("saves/a.srm", "", false, &d);
+   CHECK(d.success && !strcmp(v.md5, "d41d8cd98f00b204e9800998ecf8427e"), "of an empty one too, got \"%s\"", v.md5);
+   fake_nfs_fail(FAKE_OP_WRITE, fake_nfs.calls[FAKE_OP_WRITE] + 1, RNFS_STATUS_NONE);
+   memset(&v, 0, sizeof(v));
+   upload("saves/a.srm", "one", false, &d);
+   CHECK(!d.success && !*v.md5, "one not written has none");
+   fake_nfs_reset_fail();
+   upload_version = NULL;
+   end();
+}
+
 /* A download is hashed as it comes */
 static void test_download_hashed(void)
 {
@@ -627,6 +651,7 @@ int main(void)
    test_paths();
    test_list();
    test_download_hashed();
+   test_upload_hashed();
 
    remove(upload_src);
    remove(local_save);

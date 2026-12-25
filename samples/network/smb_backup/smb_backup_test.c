@@ -89,6 +89,7 @@ static void on_done(void *user_data, const char *path, bool success,
 
 static char tmp[64];
 
+static cloud_sync_version_t *upload_version;
 static void upload(const char *path, const char *text, bool destructive,
       done_t *done)
 {
@@ -108,7 +109,7 @@ static void upload(const char *path, const char *text, bool destructive,
    config_get_ptr()->bools.cloud_sync_destructive = destructive;
    smb_sync_capture();
    memset(done, 0, sizeof(*done));
-   smb_update(path, rfile, NULL, on_done, done);
+   smb_update(path, rfile, upload_version, on_done, done);
    filestream_close(rfile);
 }
 
@@ -548,6 +549,28 @@ static void test_list(void)
    CHECK(done.calls == 1 && done.success && !listed_file, "no files: an empty list");
 }
 
+/* An upload is hashed as it goes */
+static void test_upload_hashed(void)
+{
+   cloud_sync_version_t v;
+   done_t               done;
+
+   fresh_share("");
+   upload_version = &v;
+   memset(&v, 0, sizeof(v));
+   upload("saves/a.srm", "one", true, &done);
+   CHECK(done.success && !strcmp(v.md5, "f97c5d29941bfb1b2fdab0874906ab82"), "MD5 of what was sent, got \"%s\"", v.md5);
+   memset(&v, 0, sizeof(v));
+   upload("saves/a.srm", "", false, &done);
+   CHECK(done.success && !strcmp(v.md5, "d41d8cd98f00b204e9800998ecf8427e"), "of an empty one too, got \"%s\"", v.md5);
+   fake_smb.fail_stat_of = "saves/a.srm";
+   memset(&v, 0, sizeof(v));
+   upload("saves/a.srm", "one", false, &done);
+   CHECK(!done.success && !*v.md5, "one not put in place has none");
+   fresh_share("");
+   upload_version = NULL;
+}
+
 /* A download is hashed as it comes */
 static void test_download_hashed(void)
 {
@@ -597,6 +620,7 @@ int main(void)
    test_empty_and_subdir();
    test_list();
    test_download_hashed();
+   test_upload_hashed();
 
    fake_smb_reset();
    remove(tmp);
