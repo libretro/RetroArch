@@ -385,6 +385,7 @@ struct rvorbis
    float *channel_store  [RVORBIS_MAX_CHANNELS];
    float *previous_window[RVORBIS_MAX_CHANNELS];
    int previous_length;
+   int packet_overhang;   /* frames the last packet gave past its granule */
 
    int16_t *finalY[RVORBIS_MAX_CHANNELS];
 
@@ -6158,6 +6159,7 @@ void rvorbis_packet_reset(rvorbis *f)
    if (!f)
       return;
    f->previous_length          = 0;
+   f->packet_overhang          = 0;
    f->first_decode             = 1;
    f->current_loc              = 0;
    f->current_loc_valid        = 0;
@@ -6193,6 +6195,10 @@ int rvorbis_packet_decode(rvorbis *f, const void *packet, size_t len,
       return 0;
    }
    frames = vorbis_finish_frame(f, frames, left, right);
+   /* A granule counts up to the centre of the last block, but a long block
+    * ahead of a short one is complete up to where their overlap starts.
+    * That is right - n / 2, n being (right + previous_length / 2) * 4 / 3. */
+   f->packet_overhang      = (right - f->previous_length) / 3;
    f->channel_buffer_start = left;
    f->channel_buffer_end   = left + frames;
    return frames;
@@ -6862,12 +6868,14 @@ int rvorbis_stream_process(rvorbis_stream_t *s, size_t *read, size_t *wrote)
 
       /* A page's granule is the position reached once every packet that
        * completes on it has been decoded.  So the instant its frames are
-       * drained, that granule is where the stream now stands - which is
+       * drained, that granule is where the stream now stands, but for
+       * what the last of them gave ahead of it - which is
        * what makes an exact seek possible after a mid-stream resync,
        * where nothing else says where the output landed. */
       if (s->page_done && s->pending <= 0)
       {
-         s->pos       = s->link_base + s->granule;
+         s->pos       = s->link_base + s->granule
+            + (s->opened ? s->dec->packet_overhang : 0);
          s->pos_known = 1;
          s->page_done = 0;
       }

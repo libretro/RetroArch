@@ -3054,7 +3054,13 @@ static size_t audio_transfer_vorbis_next_page(const uint8_t *data,
 /* Where to start decoding so that @frame is reached with the least of
  * it: the last page that ends at or before it with a packet of its own
  * to prime the overlap, found from the page headers alone, and in @ends
- * the frame it ends at. 0 is the head of the stream. */
+ * the frame it ends at. 0 is the head of the stream.
+ *
+ * A page can decode past the frame it says it ends at, by up to a quarter
+ * of the largest block, so one that ends closer than that is passed over:
+ * it might already be beyond @frame. */
+#define AUDIO_TRANSFER_VORBIS_OVERHANG 2048
+
 static size_t audio_transfer_vorbis_page_before(const uint8_t *data,
       size_t size, uint64_t frame, uint64_t *ends)
 {
@@ -3064,8 +3070,10 @@ static size_t audio_transfer_vorbis_page_before(const uint8_t *data,
    uint32_t serial;
 
    *ends = 0;
-   if (size < 27 || memcmp(data, "OggS", 4))
+   if (     frame < AUDIO_TRANSFER_VORBIS_OVERHANG
+         || size < 27 || memcmp(data, "OggS", 4))
       return 0;
+   frame -= AUDIO_TRANSFER_VORBIS_OVERHANG;
    serial =   (uint32_t)data[14]        | ((uint32_t)data[15] << 8)
           | ((uint32_t)data[16] << 16)  | ((uint32_t)data[17] << 24);
 

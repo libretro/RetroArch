@@ -33,6 +33,7 @@
 #include <formats/rvorbis.h>
 
 #include "vorbis_seek_fixture.h"
+#include "vorbis_blocks_fixture.h"
 
 #define READ_FRAMES 1000
 
@@ -215,12 +216,65 @@ static void test_windows(void)
       }
 }
 
+/* Pages that end in a long block ahead of a short one have decoded past
+ * their granule by then: a seek that starts from one lands where it was
+ * asked to all the same. */
+static void test_blocks(int s16)
+{
+   size_t   size  = s16 ? sizeof(int16_t) : sizeof(float);
+   unsigned ch    = 0, rate = 0;
+   uint64_t total = 0, at;
+   int      wrong = 0;
+   unsigned char *ref, *out;
+   void    *a = audio_transfer_new(AUDIO_TYPE_VORBIS);
+
+   if (!a)
+   {
+      failures++;
+      return;
+   }
+   audio_transfer_set_buffer_ptr(a, AUDIO_TYPE_VORBIS,
+         (void*)vorbis_blocks_fixture, sizeof(vorbis_blocks_fixture));
+   if (audio_transfer_start(a, AUDIO_TYPE_VORBIS))
+      audio_transfer_info(a, AUDIO_TYPE_VORBIS, &ch, &rate, &total);
+   ref = (unsigned char*)calloc((size_t)total + 1, size);
+   out = (unsigned char*)calloc(READ_FRAMES, size);
+   if (     !ref || !out || total != 16000
+         || read_frames(a, s16, ref, (size_t)total) != (size_t)total)
+   {
+      fprintf(stderr, "FAIL: blocks: playthrough\n");
+      failures++;
+      total = 0;
+   }
+   for (at = 0; at < total; at += 61)
+   {
+      size_t want = READ_FRAMES;
+      if (at + want > total)
+         want = (size_t)(total - at);
+      if (     !audio_transfer_seek(a, AUDIO_TYPE_VORBIS, at)
+            || read_frames(a, s16, out, want) != want
+            || memcmp(out, ref + (size_t)at * size, want * size))
+         wrong++;
+   }
+   if (wrong)
+   {
+      fprintf(stderr, "FAIL: blocks: %d %s seeks off the playthrough\n",
+            wrong, s16 ? "s16" : "f32");
+      failures++;
+   }
+   free(ref);
+   free(out);
+   audio_transfer_free(a, AUDIO_TYPE_VORBIS);
+}
+
 int main(void)
 {
    test_windows();
    test_pipeline(1);
    test_restart();
    test_pipeline(0);
+   test_blocks(1);
+   test_blocks(0);
    printf("audio_transfer_vorbis_seek: %s (%d failures)\n",
          failures ? "FAIL" : "PASS", failures);
    return failures ? 1 : 0;
