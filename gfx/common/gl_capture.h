@@ -15,10 +15,16 @@
    && defined(GL_PIXEL_PACK_BUFFER) \
    && defined(GL_SYNC_GPU_COMMANDS_COMPLETE)
 #define GL_CAPTURE_LATER
+#include "hdr_readback.h"
 #ifdef HAVE_OPENGLES
 #include <gfx/scaler/pixconv.h>
+/* GLES need not read a float surface as half floats, but does as floats */
+#define GL_CAPTURE_HDR_FLOAT
+#endif
+#ifdef GL_CAPTURE_HDR_FLOAT
+#define GL_CAPTURE_HDR_BPP 16
 #else
-#include "hdr_readback.h"
+#define GL_CAPTURE_HDR_BPP 8
 #endif
 #ifndef GL_HALF_FLOAT
 #define GL_HALF_FLOAT 0x140B
@@ -55,7 +61,7 @@ struct gl_screenshot
    GLsync sync;
    GLuint pbo;
    unsigned dims;
-   /* scRGB, half floats: the output's, and not the SDR frame behind it */
+   /* scRGB in floats: the output's, and not the SDR frame behind it */
    bool hdr;
    bool failed;
 };
@@ -66,16 +72,23 @@ static void gl_screenshot_capture(struct gl_screenshot *shot,
    shot->dims = VIDEO_SCALE_PACK(w, h);
    glGenBuffers(1, &shot->pbo);
    glBindBuffer(GL_PIXEL_PACK_BUFFER, shot->pbo);
-   glBufferData(GL_PIXEL_PACK_BUFFER, (size_t)w * h * (shot->hdr ? 8 : 4), NULL,
+   glBufferData(GL_PIXEL_PACK_BUFFER,
+         (size_t)w * h * (shot->hdr ? GL_CAPTURE_HDR_BPP : 4), NULL,
          GL_STREAM_READ);
    glPixelStorei(GL_PACK_ALIGNMENT, 4);
-#ifdef HAVE_OPENGLES
-   glReadPixels(x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-#else
+#ifndef HAVE_OPENGLES
    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+#endif
    if (shot->hdr)
+#ifdef GL_CAPTURE_HDR_FLOAT
+      glReadPixels(x, y, w, h, GL_RGBA, GL_FLOAT, NULL);
+#else
       glReadPixels(x, y, w, h, GL_RGBA, GL_HALF_FLOAT, NULL);
+#endif
    else
+#ifdef HAVE_OPENGLES
+      glReadPixels(x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+#else
       glReadPixels(x, y, w, h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, NULL);
 #endif
    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
@@ -100,8 +113,9 @@ static bool gl_screenshot_poll(void *handle, bool block)
 #ifdef HAVE_OPENGLES
          /* Written too: its reds and blues change places there */
          shot->rows = (uint8_t*)glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0,
-               (size_t)VIDEO_SCALE_AREA(shot->dims) * 4,
-               GL_MAP_READ_BIT | GL_MAP_WRITE_BIT);
+               (size_t)VIDEO_SCALE_AREA(shot->dims)
+                  * (shot->hdr ? GL_CAPTURE_HDR_BPP : 4), shot->hdr
+               ? GL_MAP_READ_BIT : GL_MAP_READ_BIT | GL_MAP_WRITE_BIT);
 #else
          shot->rows = (uint8_t*)glMapBuffer(GL_PIXEL_PACK_BUFFER,
                GL_READ_ONLY);
@@ -130,7 +144,6 @@ static const void *gl_screenshot_wait(void *handle, ptrdiff_t *pitch)
    return shot->rows + (VIDEO_SCALE_H(shot->dims) - 1) * stride;
 }
 
-#ifndef HAVE_OPENGLES
 static bool gl_screenshot_wait_hdr(void *handle, uint16_t *rgb,
       struct rpng_hdr_metadata *meta)
 {
@@ -140,11 +153,19 @@ static bool gl_screenshot_wait_hdr(void *handle, uint16_t *rgb,
    unsigned h                 = VIDEO_SCALE_H(shot->dims);
    if (!shot->rows)
       return false;
+#ifdef GL_CAPTURE_HDR_FLOAT
+   {
+      unsigned y;
+      for (y = 0; y < h; y++)
+         hdr_readback_row_float(rgb + (size_t)(h - 1 - y) * w * 3,
+               (const float*)shot->rows + (size_t)y * w * 4, w, &light);
+   }
+#else
    hdr_readback_half_rect(rgb, shot->rows, (size_t)w * 8, w, h, true, &light);
+#endif
    hdr_readback_meta_scrgb(meta, &light, w, h);
    return true;
 }
-#endif
 
 static void gl_screenshot_release(void *handle)
 {
@@ -167,8 +188,8 @@ static void gl_screenshot_release(void *handle)
 }
 
 /* Has the cached frame drawn, @capture the driver's pointer to what it is
- * to be read into. The frame reads the viewport, or not. @hdr: GL 3 and up
- * on the desktop, with an scRGB output. */
+ * to be read into. The frame reads the viewport, or not. @hdr: with an
+ * scRGB output, and GL 3 or GLES 3 and up. */
 static bool gl_screenshot_begin(void *driver, unsigned dims, bool hdr,
       struct gl_capture **capture, void (*bind)(void *driver, bool ours),
       video_readback_t *rb)
@@ -199,13 +220,11 @@ static bool gl_screenshot_begin(void *driver, unsigned dims, bool hdr,
    rb->poll         = gl_screenshot_poll;
    rb->wait         = gl_screenshot_wait;
    rb->wait_hdr     = NULL;
-#ifndef HAVE_OPENGLES
    if (hdr)
    {
       rb->wait      = NULL;
       rb->wait_hdr  = gl_screenshot_wait_hdr;
    }
-#endif
    rb->release      = gl_screenshot_release;
    rb->dims         = shot->dims;
    rb->holds_driver = true;

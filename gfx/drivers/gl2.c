@@ -11761,11 +11761,7 @@ static bool gl2_read_viewport_begin(void *data, video_readback_t *rb,
       return false;
    /* What read_viewport_hdr has */
    hdr = hdr && gl->scrgb.active && !gl->scrgb.pq_out;
-#ifdef HAVE_OPENGLES
-   if (hdr)
-#else
    if (hdr && gl->version_major < 3)
-#endif
       return false;
    return gl_screenshot_begin(gl, gl->vp.dims, hdr, &gl->capture,
          gl2_screenshot_bind, rb);

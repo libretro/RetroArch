@@ -5742,10 +5742,6 @@ static bool gl3_read_viewport_begin(void *data, video_readback_t *rb,
       return false;
    /* What read_viewport_hdr has */
    hdr = hdr && gl->scrgb.active && !gl->scrgb.pq_out;
-#ifdef HAVE_OPENGLES
-   if (hdr)
-      return false;
-#endif
    return gl_screenshot_begin(gl, gl->vp.dims, hdr, &gl->capture,
          gl3_screenshot_bind, rb);
 }
