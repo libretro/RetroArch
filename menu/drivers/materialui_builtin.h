@@ -3526,9 +3526,8 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
 
 static MUI_ICON_ATTR void materialui_builtin_icons(materialui_handle_t *mui,
                                      enum texture_filter_type filter, bool rgba,
-                                     bool threaded)
+                                     bool threaded, uint32_t *scratch)
 {
-   uint32_t *scratch = NULL;
    unsigned i;
    for (i = 0; i < MUI_TEXTURE_LAST; i++)
    {
@@ -3548,7 +3547,8 @@ static MUI_ICON_ATTR void materialui_builtin_icons(materialui_handle_t *mui,
       else
       {
          if (!scratch)
-            scratch = (uint32_t *)malloc(256 * 256 * sizeof(*scratch));
+            scratch = (uint32_t *)malloc(MUI_BUILTIN_ICON_SIZE
+                  * MUI_BUILTIN_ICON_SIZE * sizeof(*scratch));
          pixels = scratch;
       }
       if (!pixels)

@@ -69,6 +69,9 @@ typedef struct menu_tile_icon_set
 } menu_tile_icon_set_t;
 
 void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid);
+/* Build full-size tiles and return the 256x256 upload buffer for reuse.
+ * The caller frees it after its last synchronous upload. */
+uint32_t *menu_tile_icons_init_reuse(menu_tile_icon_set_t *icons);
 void menu_tile_icons_free(menu_tile_icon_set_t *icons);
 #endif
 

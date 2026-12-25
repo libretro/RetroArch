@@ -974,7 +974,7 @@ static INLINE unsigned menu_tile_alpha_2x2(const uint32_t *p, unsigned stride)
          + (p[stride] >> 24) + (p[stride + 1] >> 24);
 }
 
-void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid)
+static uint32_t *menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_grid)
 {
    menu_tiles_theme_t *theme = &icons->theme;
    enum texture_filter_type filter = gfx_display_texture_filter();
@@ -985,7 +985,7 @@ void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid)
    unsigned i;
    *theme = menu_tiles_default_theme;
    if (!pixels)
-      return;
+      return NULL;
    for (i = 0; i < MENU_TILE_ICON_COUNT; i++)
    {
       struct texture_image img = {0};
@@ -1044,7 +1044,6 @@ void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid)
                pixel_grid ? TEXTURE_FILTER_NEAREST : filter), &img,
             icon_policy.grid_limit);
    }
-   free(pixels);
    theme->userdata = icons;
    theme->icon_texture = menu_tile_texture;
    theme->play_backplate = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_PLAY_DISC]);
@@ -1060,6 +1059,17 @@ void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid)
    theme->sort_icon[1] = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_DESCENDING]);
    theme->view_icon[0] = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_GRID]);
    theme->view_icon[1] = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_LIST]);
+   return pixels;
+}
+
+void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid)
+{
+   free(menu_tile_icons_build(icons, pixel_grid));
+}
+
+uint32_t *menu_tile_icons_init_reuse(menu_tile_icon_set_t *icons)
+{
+   return menu_tile_icons_build(icons, false);
 }
 
 void menu_tile_icons_free(menu_tile_icon_set_t *icons)

@@ -21318,6 +21318,7 @@ void menu_button_textures_init(void)
 {
    unsigned id, level;
    uint8_t *mask = NULL;
+   uint32_t *pixels = NULL;
    for (id = MENU_SYMBOL_CIRCLE; id <= MENU_SYMBOL_KEY_RSHIFT; id++)
    {
       /* A single 60px level covers the small keyboard legends. */
@@ -21348,17 +21349,26 @@ void menu_button_textures_init(void)
             side /= 2;
             menu_button_reduce(mask, side);
          }
-         img.pixels = (uint32_t*)malloc(size * size * sizeof(uint32_t));
+         /* Synchronous uploads finish before the next level. Keep
+          * the reduced mask intact for generating smaller levels. */
+         if (!pixels && !video_driver_thread_wrapper_active())
+            pixels = (uint32_t*)malloc(MENU_BUTTON_SIZE * MENU_BUTTON_SIZE
+                  * sizeof(*pixels));
+         img.pixels = pixels ? pixels : (uint32_t*)malloc(size * size * sizeof(uint32_t));
          if (!img.pixels)
             continue;
          img.width = img.height = size;
          img.supports_rgba = gfx_surface_wants_rgba();
          for (i = 0; i < size * size; i++)
             img.pixels[i] = ((uint32_t)mask[i] << 24) | 0xffffffu;
-         if (!gfx_surface_take_image(gfx_surface_still(slot, TEXTURE_FILTER_LINEAR), &img))
+         if (pixels)
+            gfx_surface_submit_image_now_borrowed(
+                  gfx_surface_still(slot, TEXTURE_FILTER_LINEAR), &img);
+         else if (!gfx_surface_take_image(gfx_surface_still(slot, TEXTURE_FILTER_LINEAR), &img))
             image_texture_free(&img);
       }
    }
+   free(pixels);
    free(mask);
 }
 
