@@ -91,49 +91,32 @@ static void dword_write_be(uint8_t *buf, uint32_t val)
    *buf++ = (uint8_t)(val >>  0);
 }
 
-static bool png_write_crc_string(intfstream_t *intf_s, const uint8_t *data, size_t len)
+/* Frame a chunk in place, including the CRC over type and payload. */
+static void png_finish_chunk(uint8_t *raw, size_t size)
 {
-   uint8_t crc_raw[4] = {0};
-   uint32_t crc       = encoding_crc32(0, data, len);
+   dword_write_be(raw, (uint32_t)(size - 12));
+   dword_write_be(raw + size - 4, encoding_crc32(0, raw + 4, size - 8));
+}
 
-   dword_write_be(crc_raw, crc);
-   return intfstream_write(intf_s, crc_raw, sizeof(crc_raw)) == sizeof(crc_raw);
+static bool png_write_chunk(intfstream_t *intf_s, uint8_t *raw, size_t size)
+{
+   png_finish_chunk(raw, size);
+   return intfstream_write(intf_s, raw, size) == (int64_t)size;
 }
 
 static bool png_write_ihdr_string(intfstream_t *intf_s, const struct png_ihdr *ihdr)
 {
-   uint8_t ihdr_raw[21];
-
-   ihdr_raw[0]  = '0';                 /* Size */
-   ihdr_raw[1]  = '0';
-   ihdr_raw[2]  = '0';
-   ihdr_raw[3]  = '0';
-   ihdr_raw[4]  = 'I';
-   ihdr_raw[5]  = 'H';
-   ihdr_raw[6]  = 'D';
-   ihdr_raw[7]  = 'R';
-   ihdr_raw[8]  =   0;                 /* Width */
-   ihdr_raw[9]  =   0;
-   ihdr_raw[10] =   0;
-   ihdr_raw[11] =   0;
-   ihdr_raw[12] =   0;                 /* Height */
-   ihdr_raw[13] =   0;
-   ihdr_raw[14] =   0;
-   ihdr_raw[15] =   0;
+   uint8_t ihdr_raw[12 + 13];
+   memcpy(ihdr_raw + 4, "IHDR", 4);
    ihdr_raw[16] =   ihdr->depth;       /* Depth */
    ihdr_raw[17] =   ihdr->color_type;
    ihdr_raw[18] =   ihdr->compression;
    ihdr_raw[19] =   ihdr->filter;
    ihdr_raw[20] =   ihdr->interlace;
 
-   dword_write_be(ihdr_raw +  0, sizeof(ihdr_raw) - 8);
    dword_write_be(ihdr_raw +  8, ihdr->width);
    dword_write_be(ihdr_raw + 12, ihdr->height);
-   if (intfstream_write(intf_s, ihdr_raw, sizeof(ihdr_raw)) != sizeof(ihdr_raw))
-      return false;
-
-   return png_write_crc_string(intf_s, ihdr_raw + sizeof(uint32_t),
-         sizeof(ihdr_raw) - sizeof(uint32_t));
+   return png_write_chunk(intf_s, ihdr_raw, sizeof(ihdr_raw));
 }
 
 /* --- PNG 3rd-edition HDR colour-space chunks --------------------------
@@ -146,16 +129,13 @@ static bool png_write_cicp_string(intfstream_t *intf_s,
       const struct rpng_hdr_metadata *hdr)
 {
    /* 4-byte payload: primaries, transfer, matrix (0 for PNG), full range. */
-   uint8_t raw[12];
-   dword_write_be(raw + 0, 4);
+   uint8_t raw[12 + 4];
    raw[4]  = 'c'; raw[5] = 'I'; raw[6] = 'C'; raw[7] = 'P';
    raw[8]  = hdr->colour_primaries;
    raw[9]  = hdr->transfer_function;
    raw[10] = hdr->matrix_coefficients;
    raw[11] = hdr->video_full_range_flag;
-   if (intfstream_write(intf_s, raw, sizeof(raw)) != sizeof(raw))
-      return false;
-   return png_write_crc_string(intf_s, raw + 4, sizeof(raw) - 4);
+   return png_write_chunk(intf_s, raw, sizeof(raw));
 }
 
 static bool png_write_clli_string(intfstream_t *intf_s,
@@ -163,14 +143,11 @@ static bool png_write_clli_string(intfstream_t *intf_s,
 {
    /* 8-byte payload: MaxCLL, MaxFALL, each a 4-byte unsigned integer in
     * units of 0.0001 cd/m^2 (i.e. cd/m^2 * 10000). */
-   uint8_t raw[16];
-   dword_write_be(raw + 0, 8);
+   uint8_t raw[12 + 8];
    raw[4] = 'c'; raw[5] = 'L'; raw[6] = 'L'; raw[7] = 'I';
    dword_write_be(raw +  8, (uint32_t)(hdr->max_cll  * 10000.0f + 0.5f));
    dword_write_be(raw + 12, (uint32_t)(hdr->max_fall * 10000.0f + 0.5f));
-   if (intfstream_write(intf_s, raw, sizeof(raw)) != sizeof(raw))
-      return false;
-   return png_write_crc_string(intf_s, raw + 4, sizeof(raw) - 4);
+   return png_write_chunk(intf_s, raw, sizeof(raw));
 }
 
 static void word_write_be(uint8_t *buf, uint16_t val)
@@ -186,9 +163,8 @@ static bool png_write_mdcv_string(intfstream_t *intf_s,
     * a 2-byte unsigned integer in units of 0.00002 (value * 50000); then max
     * and min luminance as 4-byte unsigned integers in units of 0.0001
     * cd/m^2 (value * 10000). */
-   uint8_t raw[8 + 24];
+   uint8_t raw[12 + 24];
    int c;
-   dword_write_be(raw + 0, 24);
    raw[4] = 'm'; raw[5] = 'D'; raw[6] = 'C'; raw[7] = 'V';
    for (c = 0; c < 3; c++)
    {
@@ -201,9 +177,7 @@ static bool png_write_mdcv_string(intfstream_t *intf_s,
    word_write_be(raw + 22, (uint16_t)(hdr->white_point[1] * 50000.0f + 0.5f));
    dword_write_be(raw + 24, (uint32_t)(hdr->max_luminance * 10000.0f + 0.5f));
    dword_write_be(raw + 28, (uint32_t)(hdr->min_luminance * 10000.0f + 0.5f));
-   if (intfstream_write(intf_s, raw, sizeof(raw)) != sizeof(raw))
-      return false;
-   return png_write_crc_string(intf_s, raw + 4, sizeof(raw) - 4);
+   return png_write_chunk(intf_s, raw, sizeof(raw));
 }
 
 static bool png_write_hdr_chunks(intfstream_t *intf_s,
@@ -222,16 +196,10 @@ static bool png_write_hdr_chunks(intfstream_t *intf_s,
 
 static bool png_write_iend_string(intfstream_t* intf_s)
 {
-   const uint8_t data[] = {
-      0, 0, 0, 0,
-      'I', 'E', 'N', 'D',
+   static const uint8_t data[] = {
+      0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82
    };
-
-   if (intfstream_write(intf_s, data, sizeof(data)) != sizeof(data))
-      return false;
-
-   return png_write_crc_string(intf_s, data + sizeof(uint32_t),
-         sizeof(data) - sizeof(uint32_t));
+   return intfstream_write(intf_s, data, sizeof(data)) == sizeof(data);
 }
 
 /* enum rpng_pixfmt lives in rpng.h so that the path-based convenience
@@ -1159,7 +1127,7 @@ struct rpng_encoder
    /* IDAT in final memory or in stream staging storage:
     *   [0..4):        length field (filled in at flush time)
     *   [4..8):        "IDAT"
-    *   [8..8+IDAT_CHUNK_SIZE): deflate output */
+    *   [8..8+IDAT_CHUNK_SIZE): deflate output, followed by CRC */
    uint8_t *chunk_buf;
    uint8_t *memory;
    size_t capacity;
@@ -1221,17 +1189,19 @@ static bool rpng_flush_chunk(rpng_encoder_t *e, bool more)
 {
    if (e->chunk_fill)
    {
-      size_t len = e->chunk_fill + 8;
-      dword_write_be(e->chunk_buf, (uint32_t)e->chunk_fill);
+      size_t len = e->chunk_fill + 12;
       memcpy(e->chunk_buf + 4, "IDAT", 4);
       if (e->memory)
       {
+         /* A full final IDAT may leave exactly enough for IEND.
+          * Check CRC space only when there is data to commit. */
+         if (e->capacity - (size_t)(e->chunk_buf - e->memory) < len)
+            return false;
+         png_finish_chunk(e->chunk_buf, len);
          if (intfstream_seek(e->intf_s, (int64_t)len, SEEK_CUR) < 0)
             return false;
       }
-      else if (intfstream_write(e->intf_s, e->chunk_buf, len) != (int64_t)len)
-         return false;
-      if (!png_write_crc_string(e->intf_s, e->chunk_buf + 4, len - 4))
+      else if (!png_write_chunk(e->intf_s, e->chunk_buf, len))
          return false;
    }
    return !more || rpng_start_chunk(e);
@@ -1270,7 +1240,7 @@ rpng_encoder_t *rpng_encode_restart(rpng_encoder_t *e, const uint8_t *data,
    if (fmt == RPNG_PIXFMT_RGB48)
       rows = 2;
 #endif
-   fixed = sizeof(*e) + 64 + (memory ? 0 : IDAT_CHUNK_SIZE + 8);
+   fixed = sizeof(*e) + 64 + (memory ? 0 : IDAT_CHUNK_SIZE + 12);
    if (line_len > ((size_t)-1 - fixed) / rows - 64)
       GOTO_END_ERROR();
    row_stride = ((line_len + 64) / 64) * 64;

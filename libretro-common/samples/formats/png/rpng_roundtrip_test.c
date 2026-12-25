@@ -989,12 +989,14 @@ static void test_stepped_identical(const char *path, enum rpng_pixfmt fmt,
             with_hdr ? " hdr" : "", steps);
 
    /* A caller-owned memory stream may begin at a nonzero offset.
-    * Try the exact capacity and one byte short, with guard bytes. */
+    * Check exact capacity, a short IEND and a short final IDAT CRC. */
    if (a && alen)
    {
-      unsigned cut;
-      for (cut = 0; cut <= 1; cut++)
+      static const unsigned cuts[] = {0, 1, 13};
+      unsigned ci;
+      for (ci = 0; ci < sizeof(cuts) / sizeof(cuts[0]); ci++)
       {
+         unsigned cut = cuts[ci];
          int result = -1;
          uint8_t *buf = (uint8_t*)malloc(alen + 2);
          intfstream_t *stream;

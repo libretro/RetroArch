@@ -2392,17 +2392,16 @@ struct rdeflate
    uint32_t win_len;    /* valid bytes in win                              */
    uint32_t pos;        /* current parse position within win               */
    uint32_t block_start;/* start of the not-yet-emitted region             */
-   uint32_t strstart;   /* == pos, kept for clarity                        */
 
    int32_t  prev[RD_WINDOW];
-   uint32_t hash;
 
    /* deferred symbol buffer for the current block */
    struct rd_sym syms[RD_BLOCK_SYMS];
    uint32_t nsyms;
    uint32_t fixed_bits_acc;   /* running fixed-Huffman bit count for block */
-   uint32_t freq_lit[286];
-   uint32_t freq_dist[30];
+   /* Each symbol contributes at most one count per alphabet, plus EOB. */
+   uint16_t freq_lit[286];
+   uint16_t freq_dist[30];
 
    /* lazy-match state */
    int      have_prev;
@@ -2444,8 +2443,8 @@ struct rdeflate
    int      header_done;  /* container header bytes written */
 
    /* dynamic Huffman tables for the current block */
-   uint8_t  dyn_lit_len[288];
-   uint16_t dyn_lit_code[288];
+   uint8_t  dyn_lit_len[286];
+   uint16_t dyn_lit_code[286];
    uint8_t  dyn_dist_len[30];
    uint16_t dyn_dist_code[30];
    int      dyn_hlit, dyn_hdist, dyn_hclen;
@@ -2608,31 +2607,28 @@ static int rd_dist_sym(uint32_t dist)
  * since DEFLATE writes Huffman codes MSB-first within the LSB-first stream). */
 static uint16_t rd_bitrev(uint16_t code, int len)
 {
-   int i;
-   uint16_t r = 0;
-   for (i = 0; i < len; i++)
-   {
-      r = (uint16_t)((r << 1) | (code & 1));
-      code = (uint16_t)(code >> 1);
-   }
-   return r;
+   /* Reverse the low 16 bits in parallel, then discard the padding. */
+   uint32_t v = code;
+   v = ((v & 0x5555u) << 1) | ((v >> 1) & 0x5555u);
+   v = ((v & 0x3333u) << 2) | ((v >> 2) & 0x3333u);
+   v = ((v & 0x0f0fu) << 4) | ((v >> 4) & 0x0f0fu);
+   v = ((v & 0xffu) << 8) | (v >> 8);
+   return (uint16_t)(v >> (16 - len));
 }
 static void rd_codes_from_lengths(const uint8_t *lens, int n,
       uint16_t *codes)
 {
-   int   bl_count[16];
-   int   next_code[16];
-   int   bits, i;
-   int   code = 0;
-   for (i = 0; i < 16; i++)
-      bl_count[i] = 0;
+   uint16_t next_code[16] = {0};
+   int bits, i;
+   unsigned code = 0;
    for (i = 0; i < n; i++)
-      bl_count[lens[i]]++;
-   bl_count[0] = 0;
+      next_code[lens[i]]++;
+   /* Replace each count with its first canonical code. */
    for (bits = 1; bits < 16; bits++)
    {
-      code = (code + bl_count[bits - 1]) << 1;
-      next_code[bits] = code;
+      unsigned count = next_code[bits];
+      next_code[bits] = (uint16_t)code;
+      code = (code + count) << 1;
    }
    for (i = 0; i < n; i++)
    {
@@ -2642,8 +2638,6 @@ static void rd_codes_from_lengths(const uint8_t *lens, int n,
          uint16_t c = (uint16_t)next_code[l]++;
          codes[i] = rd_bitrev(c, l);   /* store reversed, ready to emit */
       }
-      else
-         codes[i] = 0;
    }
 }
 
@@ -3233,7 +3227,7 @@ static INLINE void rd_parse_until(struct rdeflate *s, uint32_t limit, int bounde
       const uint32_t lazy      = (uint32_t)s->lazy;
       const uint8_t *win       = s->view;
       struct rd_sym *syms      = s->syms;
-      uint32_t      *freq_lit  = s->freq_lit;
+      uint16_t      *freq_lit  = s->freq_lit;
 
 /* Record a literal against the local counters. */
 #define RD_PARSE_LIT(c) do { \
@@ -3293,9 +3287,6 @@ static INLINE void rd_parse_until(struct rdeflate *s, uint32_t limit, int bounde
          /* insert the current position into the hash chain and find a match */
          if (max_len >= RD_MIN_MATCH)
          {
-            /* An empty chain - about half of all positions on noisy
-             * input - has nothing to search, so the match finder is not
-             * entered for it; it would only have returned 0. */
             int32_t first = rd_insert(s, pos, bounded);
             /* When a match is pending from the previous byte, only a strictly
              * longer match here matters -- start the search bar at prev_len. */
@@ -3452,14 +3443,14 @@ static int rd_emit_block_stored(struct rdeflate *s)
  * always yielding a complete (Kraft-exact) code.  Builds a Huffman tree by
  * repeated lowest-weight sibling merges, reads off depths, then repairs any
  * over-long codes with a Kraft-sum redistribution. */
-static void rd_gen_lengths(struct rdeflate *s,
-      const uint32_t *freq, int n, int max_bits,
+static uint32_t rd_gen_lengths(struct rdeflate *s,
+      const uint16_t *freq, int n, int max_bits,
       uint8_t *lengths_out)
 {
    uint16_t *idx = s->gl_idx[0];
    uint16_t *fr  = s->gl_nodes[0];
    uint16_t *lc  = s->gl_nodes[1];
-   uint32_t all = 0;
+   uint32_t all = 0, cost = 0;
    int      m = 0;
    int      i;
 
@@ -3470,15 +3461,15 @@ static void rd_gen_lengths(struct rdeflate *s,
       {
          all |= freq[i];
          idx[m] = (uint16_t)i;
-         fr[m++] = (uint16_t)freq[i];
+         fr[m++] = freq[i];
       }
 
    if (m == 0)
-      return;
+      return 0;
    if (m == 1)
    {
       lengths_out[idx[0]] = 1;
-      return;
+      return fr[0];
    }
 
    /* Sort symbols by frequency ascending, ties in symbol order.  The
@@ -3624,8 +3615,14 @@ static void rd_gen_lengths(struct rdeflate *s,
       }
    }
 
+   /* The sorted leaf weights are still live. Count encoded bits as
+    * lengths are scattered, without scanning unused symbols again. */
    for (i = 0; i < m; i++)
+   {
       lengths_out[idx[i]] = (uint8_t)lc[i];
+      cost += (uint32_t)fr[i] * lc[i];
+   }
+   return cost;
 }
 
 /* order in which CL code lengths are written (RFC 1951 3.2.7) */
@@ -3636,7 +3633,7 @@ static const uint8_t rd_clc_order[19] = {
  * code-length alphabet (0-15 literal, 16=copy prev 3-6, 17=zero 3-10,
  * 18=zero 11-138).  Fills dyn_rle / dyn_rle_extra, sets dyn_rle_n, and
  * accumulates CL-symbol frequencies. */
-static void rd_rle_lengths(struct rdeflate *s, uint32_t *cl_freq)
+static void rd_rle_lengths(struct rdeflate *s, uint16_t *cl_freq)
 {
    const uint8_t *lens = s->dyn_lit_len;
    int base = 0, end = s->dyn_hlit;
@@ -3707,38 +3704,32 @@ static void rd_rle_lengths(struct rdeflate *s, uint32_t *cl_freq)
    s->dyn_rle_n = n;
 }
 
-/* Build the dynamic Huffman tables from the block's symbol frequencies.
+/* Build the dynamic Huffman lengths from the block's symbol frequencies.
  * Returns the estimated size in bits of a dynamic block (for the chooser). */
 static uint32_t rd_build_dynamic(struct rdeflate *s)
 {
-   uint32_t cl_freq[19];
+   uint16_t cl_freq[19];
    int i, maxlit, maxdist;
    uint32_t bits = 0;
 
    /* the end-of-block symbol (256) always occurs once */
    s->freq_lit[256]++;
 
-   rd_gen_lengths(s, s->freq_lit, 286, 15, s->dyn_lit_len);
-   rd_gen_lengths(s, s->freq_dist, 30, 15, s->dyn_dist_len);
+   bits += rd_gen_lengths(s, s->freq_lit, 286, 15, s->dyn_lit_len);
+   bits += rd_gen_lengths(s, s->freq_dist, 30, 15, s->dyn_dist_len);
 
    /* hlit: number of lit/len codes (257..286); hdist: dist codes (1..30) */
    maxlit = 285;
    while (maxlit > 256 && s->dyn_lit_len[maxlit] == 0) maxlit--;
    s->dyn_hlit = maxlit + 1;
-   if (s->dyn_hlit < 257) s->dyn_hlit = 257;
 
    maxdist = 29;
    while (maxdist > 0 && s->dyn_dist_len[maxdist] == 0) maxdist--;
    /* at least one distance code must be present */
    s->dyn_hdist = maxdist + 1;
-   if (s->dyn_hdist < 1) s->dyn_hdist = 1;
-
-   rd_codes_from_lengths(s->dyn_lit_len, 288, s->dyn_lit_code);
-   rd_codes_from_lengths(s->dyn_dist_len, 30, s->dyn_dist_code);
 
    rd_rle_lengths(s, cl_freq);
-   rd_gen_lengths(s, cl_freq, 19, 7, s->dyn_cl_len);
-   rd_codes_from_lengths(s->dyn_cl_len, 19, s->dyn_cl_code);
+   bits += rd_gen_lengths(s, cl_freq, 19, 7, s->dyn_cl_len);
 
    /* hclen: number of CL code lengths present (in clc_order), min 4 */
    s->dyn_hclen = 19;
@@ -3746,26 +3737,14 @@ static uint32_t rd_build_dynamic(struct rdeflate *s)
       s->dyn_hclen--;
 
    /* estimate size in bits: header + CL lengths + RLE stream + data */
-   bits = 3 + 5 + 5 + 4;             /* BFINAL,BTYPE,HLIT,HDIST,HCLEN(=14) */
+   bits += 3 + 5 + 5 + 4;             /* BFINAL,BTYPE,HLIT,HDIST,HCLEN(=14) */
    bits += 3 * s->dyn_hclen;
-   for (i = 0; i < s->dyn_rle_n; i++)
-   {
-      int sym = s->dyn_rle[i];
-      bits += s->dyn_cl_len[sym];
-      if (sym == 16) bits += 2;
-      else if (sym == 17) bits += 3;
-      else if (sym == 18) bits += 7;
-   }
-   /* data payload */
-   for (i = 0; i < 286; i++)
-      if (s->freq_lit[i])
-      {
-         bits += s->freq_lit[i] * s->dyn_lit_len[i];
-         if (i >= 257) bits += s->freq_lit[i] * rd_len_extra[i - 257];
-      }
-   for (i = 0; i < 30; i++)
-      if (s->freq_dist[i])
-         bits += s->freq_dist[i] * (s->dyn_dist_len[i] + rd_dist_extra[i]);
+   /* Extra bits are independent of the Huffman code lengths. */
+   bits += 2 * cl_freq[16] + 3 * cl_freq[17] + 7 * cl_freq[18];
+   for (i = 257; i < s->dyn_hlit; i++)
+      bits += (uint32_t)s->freq_lit[i] * rd_len_extra[i - 257];
+   for (i = 0; i < s->dyn_hdist; i++)
+      bits += (uint32_t)s->freq_dist[i] * rd_dist_extra[i];
    return bits;
 }
 
@@ -4022,8 +4001,7 @@ void rdeflate_reset(void *data, int level, int window_bits)
    else
       s->hoff += (int32_t)RD_WIN_CAP;
 
-   s->win_len = s->pos = s->block_start = s->strstart = 0;
-   s->hash = 0;
+   s->win_len = s->pos = s->block_start = 0;
    /* Clear the per-stream counters, frequencies, bit writer and
     * buffer bindings. Keep the CPU choice.
     * Symbols and dynamic tables are rebuilt before use. */
@@ -4054,7 +4032,7 @@ static int rd_emit_current_block(struct rdeflate *s)
          /* fixed-block size: accumulated during parse (no re-walk), plus the
           * 3-bit block header and the 7-bit end-of-block code. */
          uint32_t fixed_bits  = 3 + 7 + s->fixed_bits_acc;
-         /* dynamic-block size in bits (also builds the tables) */
+         /* dynamic-block size in bits, from lengths alone */
          uint32_t dyn_bits    = rd_build_dynamic(s);
          /* stored-block size in bits: header + align + 4 + payload */
          uint32_t stored_bits = 3 + 8 + 32 + total * 8;  /* upper bound */
@@ -4062,7 +4040,14 @@ static int rd_emit_current_block(struct rdeflate *s)
          if (stored_bits <= fixed_bits && stored_bits <= dyn_bits)
             s->use_stored = 1;
          else if (dyn_bits <= fixed_bits)
+         {
+            /* Only the winner needs canonical codes. The trimmed
+             * alphabets include every symbol that can be emitted. */
+            rd_codes_from_lengths(s->dyn_lit_len, s->dyn_hlit, s->dyn_lit_code);
+            rd_codes_from_lengths(s->dyn_dist_len, s->dyn_hdist, s->dyn_dist_code);
+            rd_codes_from_lengths(s->dyn_cl_len, 19, s->dyn_cl_code);
             s->use_dynamic = 1;
+         }
       }
    }
    if (s->use_stored)
@@ -4143,7 +4128,7 @@ int rdeflate_process(void *data, size_t *read, size_t *wrote)
          s->block_start    = s->pos;
          s->nsyms          = 0;
          s->fixed_bits_acc = 0;
-         if (s->level)
+         if (s->level && !s->block_final)
          {
             int i;
             for (i = 0; i < 286; i++)
