@@ -475,7 +475,8 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                   && !BIT256_GET(e->up_left, RETRO_DEVICE_ID_JOYPAD_UP), "secondary pad directions");
          }
       if (!strcmp(data->overlay_path, "builtin:arcade-racing") ||
-            !strcmp(data->overlay_path, "builtin:arcade-racing-manual"))
+            !strcmp(data->overlay_path, "builtin:arcade-racing-manual") ||
+            !strcmp(data->overlay_path, "builtin:arcade-racing-rally"))
          for (i = 0; i < data->size; i++)
          {
             struct overlay_desc *d = data->overlays[i].descs;
@@ -1095,7 +1096,13 @@ static void lane_motion_time(void)
    struct overlay_v2_motion m;
    memset(&m, 0, sizeof(m));
    {
-      input_overlay_state_t state;
+      input_overlay_state_t state, old;
+      struct overlay page;
+      uint32_t released = 1u << RETRO_DEVICE_ID_JOYPAD_R2;
+      memset(&page, 0, sizeof(page));
+      page.flags = OVERLAY_HAS_TRAVEL;
+      page.size = 1;
+      page.motions = &m;
       memset(&state, 0, sizeof(state));
       m.digital_threshold = 90;
       m.travel = state.triggers[1] = 16383;
@@ -1109,16 +1116,40 @@ static void lane_motion_time(void)
             state.triggers[1] == 30000, "digital click changed pressure");
       BIT256_CLEAR_ALL(state.buttons);
       m.travel = 27000;
-      input_overlay_trigger_click(&state, &m, OVERLAY_TYPE_ANALOG_R2);
+      CHECK(!input_overlay_trigger_click(&state, &m, OVERLAY_TYPE_ANALOG_R2),
+            "held trigger repeated click");
       CHECK(BIT256_GET(state.buttons, RETRO_DEVICE_ID_JOYPAD_R2), "trigger chatter");
+      old = state;
       BIT256_CLEAR_ALL(state.buttons);
       m.travel = 25000;
       input_overlay_trigger_click(&state, &m, OVERLAY_TYPE_ANALOG_R2);
       CHECK(!BIT256_GET(state.buttons, RETRO_DEVICE_ID_JOYPAD_R2), "trigger release");
+      CHECK(!input_overlay_feedback_changed(&state, &old, released),
+            "trigger release vibrated");
+      BIT256_SET(state.buttons, RETRO_DEVICE_ID_JOYPAD_X);
+      CHECK(input_overlay_feedback_changed(&state, &old, released),
+            "handbrake click lost on trigger release");
+      BIT256_CLEAR_ALL(state.buttons);
+      BIT256_SET(state.buttons, 33);
+      CHECK(input_overlay_feedback_changed(&state, &old, released),
+            "command lost on trigger release");
+      BIT256_CLEAR_ALL(state.buttons);
       m.digital_threshold = 100;
       m.travel = 32767;
       input_overlay_trigger_click(&state, &m, OVERLAY_TYPE_ANALOG_L2);
       CHECK(BIT256_GET(state.buttons, RETRO_DEVICE_ID_JOYPAD_L2), "left trigger full lock");
+      m.latched = true;
+      m.depth = 15;
+      m.visual_scale = 0.85f;
+      input_overlay_reset_travel(&page);
+      CHECK(!m.latched && !m.digital_pressed && !m.travel &&
+            m.visual_scale == 1.0f && m.digital_threshold == 100,
+            "cached page retained a pressed trigger");
+      m.travel = 31000;
+      BIT256_CLEAR_ALL(state.buttons);
+      input_overlay_trigger_click(&state, &m, OVERLAY_TYPE_ANALOG_L2);
+      CHECK(!BIT256_GET(state.buttons, RETRO_DEVICE_ID_JOYPAD_L2),
+            "new touch inherited the previous trigger latch");
    }
    m.threshold = 50;
    m.travel = 15000;
@@ -1324,7 +1355,7 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34};
       unsigned pad;
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
       {

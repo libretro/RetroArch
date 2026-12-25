@@ -140,7 +140,8 @@ static const char *const primitives[] = {
    "label_LEFT_UP", "label_LEFT_DOWN", "label_RIGHT_UP", "label_RIGHT_DOWN", "label_FIRE", "label_BOOST", "label_TRIG",
    "label_X1", "label_X2", "label_X3", "label_X4",
    "label_Y1", "label_Y2", "label_Y3", "label_Y4", "label_POWER", "label_SHAKE",
-   "wheel", "label_GAS", "label_BRAKE", "label_GEAR_DOWN", "label_GEAR_UP"
+   "wheel", "label_GAS", "label_BRAKE", "label_GEAR_DOWN", "label_GEAR_UP",
+   "label_HANDBRAKE"
 };
 
 static bool overlay_art_hex(const char *s, uint32_t *value)
@@ -482,7 +483,7 @@ static void overlay_art_button_mark(const char *kind, uint32_t *pixels,
 static void overlay_art_legend(const char *text, uint32_t *pixels,
       unsigned width, unsigned height)
 {
-   static const char alphabet[] = "ABCEFGHILOPRSTUV^v1234XYWK";
+   static const char alphabet[] = "ABCEFGHILOPRSTUV^v1234XYWKDN";
    static const uint8_t columns[][5] = {
       {63,72,72,72,63}, {127,73,73,73,54}, {62,65,65,65,34},
       {127,73,73,73,65}, {127,72,72,72,64}, {62,65,73,73,46},
@@ -491,12 +492,14 @@ static void overlay_art_legend(const char *text, uint32_t *pixels,
       {64,64,127,64,64}, {126,1,1,1,126}, {120,6,1,6,120},
       {16,32,127,32,16}, {4,2,127,2,4},
       {0,33,127,1,0}, {33,67,69,73,49}, {34,65,73,73,54}, {12,20,36,127,4},
-      {99,20,8,20,99}, {96,16,15,16,96}, {126,1,14,1,126}, {127,8,20,34,65}
+      {99,20,8,20,99}, {96,16,15,16,96}, {126,1,14,1,126}, {127,8,20,34,65},
+      {127,65,65,34,28}, {127,48,8,6,127}
    };
    const char *suffix = strchr(text, '_');
    int cells = (int)(suffix ? suffix - text + 1 : strlen(text)) * 6 - 1;
    int step = cells > 20 ? 3200 / cells : cells == 11 ? 224 : 154;
-   int row_step = !strcmp(text, "BRAKE") || !strcmp(text, "GAS") ? 100 : 300;
+   int row_step = !strcmp(text, "BRAKE") || !strcmp(text, "GAS") ? 100 :
+         !strcmp(text, "HANDBRAKE") ? 216 : 300;
    int x = (4096 - cells * step) / 2;
    for (; *text; text++, x += 6 * step)
    {

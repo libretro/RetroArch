@@ -399,9 +399,11 @@ static const struct pad_control pad_racing[] = {
    { "analog_left", "thumb", -230, 14, 65, 65 },
    { "analog_l2", "label_BRAKE/492826ff/ff927bff/4", 355, 14, 106, 148 },
    { "analog_r2", "label_GAS/143b32ff/64f1bcff/4", 122, 14, 106, 148 },
-   /* Only the manual layout includes the two paddles above the pedals. */
+   /* Manual and Rally add two paddles above the pedals. */
    { "l", "label_GEAR_DOWN/202e41ff/abcfffff/4", 355, -245, 106, 56 },
-   { "r", "label_GEAR_UP/202e41ff/abcfffff/4", 122, -245, 106, 56 }
+   { "r", "label_GEAR_UP/202e41ff/abcfffff/4", 122, -245, 106, 56 },
+   /* Rally only. Leave room for full pedal travel and Start in portrait. */
+   { "x", "label_HANDBRAKE/473117ff/ffca78ff/4", 173, 286, 157, 62 }
 };
 
 #define BUILTIN_PAD_N(id, name, file, center, face, count, sticks) \
@@ -443,8 +445,10 @@ const struct overlay_builtin_pad overlay_builtin_pads[] = {
    BUILTIN_PAD("3do", "3DO", "3DO", pad_center, pad_3do, 0),
    BUILTIN_PAD("gp32", "GamePark GP32", "GP32", pad_center, pad_gp32, 0),
    BUILTIN_PAD_N("arcade-racing", "Arcade Racing", "Arcade-Racing",
-         pad_center, pad_racing, sizeof(pad_racing) / sizeof(*pad_racing) - 2, 0),
-   BUILTIN_PAD("arcade-racing-manual", "Arcade Racing - Manual", "Arcade-Racing-Manual",
+         pad_center, pad_racing, sizeof(pad_racing) / sizeof(*pad_racing) - 3, 0),
+   BUILTIN_PAD_N("arcade-racing-manual", "Arcade Racing - Manual", "Arcade-Racing-Manual",
+         pad_center, pad_racing, sizeof(pad_racing) / sizeof(*pad_racing) - 1, 0),
+   BUILTIN_PAD("arcade-racing-rally", "Arcade Racing - Rally", "Arcade-Racing-Rally",
          pad_center, pad_racing, 0)
 };
 #undef BUILTIN_PAD

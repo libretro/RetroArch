@@ -7162,6 +7162,8 @@ void input_overlay_next_move_touch_masks(input_overlay_t *ol)
    const struct overlay *next   = ol->overlays + ol->next_index;
    size_t i, j;
 
+   if (active != next)
+      input_overlay_reset_travel(ol->active);
    for (i = 0; i < active->size; i++)
    {
       struct overlay_desc *desc = active->descs + i;
@@ -7816,6 +7818,7 @@ INPUT_NOINLINE static void input_poll_overlay(
    input_overlay_t *ol                      = (input_overlay_t*)ol_data;
    int blocked_touch_idx                    = -1;
    bool pedal_click                         = false;
+   uint32_t pedal_released                  = 0;
    uint16_t ptrdev_touch_mask               = 0;
    uint16_t hitbox_touch_mask               = 0;
    bool button_pressed                      = false;
@@ -8028,7 +8031,14 @@ INPUT_NOINLINE static void input_poll_overlay(
          if (overlay_v2_detent(m) && pedal)
             pedal_click = true;
          if (m->digital_threshold)
-            input_overlay_trigger_click(ol_state, m, desc->type);
+         {
+            bool held = m->digital_pressed;
+            if (input_overlay_trigger_click(ol_state, m, desc->type))
+               pedal_click = true;
+            if (held && !m->digital_pressed)
+               BIT32_SET(pedal_released, desc->type == OVERLAY_TYPE_ANALOG_R2
+                     ? RETRO_DEVICE_ID_JOYPAD_R2 : RETRO_DEVICE_ID_JOYPAD_L2);
+         }
          if (!pedal && m->latched)
             bits_or_bits(ol_state->buttons.data, desc->button_mask.data,
                   ARRAY_SIZE(desc->button_mask.data));
@@ -8224,21 +8234,15 @@ INPUT_NOINLINE static void input_poll_overlay(
    else
       input_overlay_poll_clear(ol, opacity);
 
-   /* Create haptic feedback for any change in button/key state,
-    * unless touch_count decreased. */
+   /* A deliberate threshold crossing still counts when a different
+    * finger lifts in the same poll. Coalesce both stages into one tick. */
    if (     input->keypress_vibrate
          && settings->bools.vibrate_on_keypress
          && ol_state->touch_count
-         && ol_state->touch_count >= old_ol_state->touch_count)
-   {
-      if (     osk_state_changed || pedal_click
-            || bits_any_different(
-                     ol_state->buttons.data,
-                     old_ol_state->buttons.data,
-                     ARRAY_SIZE(old_ol_state->buttons.data))
-         )
-         input->keypress_vibrate();
-   }
+         && (pedal_click || (ol_state->touch_count >= old_ol_state->touch_count
+               && (osk_state_changed || input_overlay_feedback_changed(
+                     ol_state, old_ol_state, pedal_released)))))
+      input->keypress_vibrate();
 
    old_hitbox_touch_mask  = hitbox_touch_mask;
    old_ptrdev_touch_mask  = ptrdev_touch_mask;
@@ -14523,6 +14527,7 @@ static void input_overlay_enable_(bool enable)
        * them (input_overlay_video_teardown), the driver still there. */
       ol->iface = NULL;
 
+      input_overlay_reset_travel(ol->active);
       memset(ol->overlay_states, 0, sizeof(ol->overlay_states));
       memset(&ol->pointer_state, 0, sizeof(input_overlay_pointer_state_t));
    }

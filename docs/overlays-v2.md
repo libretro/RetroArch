@@ -98,10 +98,11 @@ Turning off overlay animations leaves input thresholds active.
 
 ### Arcade Racing
 
-Both racing presets use horizontal left-stick steering, L2 for braking
+All three racing presets use horizontal left-stick steering, L2 for braking
 and R2 for acceleration. **Arcade Racing - Manual** adds two gear buttons
 above the pedals. They send RetroPad L for downshift and R for upshift.
-Change these bindings to match the game's gear controls. The original
+**Arcade Racing - Rally** keeps both gear buttons and adds a handbrake
+below the pedals on RetroPad X. Change these bindings to match the game. The original
 **Arcade Racing** keeps the space above the pedals clear.
 
 ### Displays

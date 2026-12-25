@@ -428,14 +428,43 @@ typedef struct input_overlay_state
 
 /* Add the digital stage to this poll without changing analog pressure
  * or clearing a button contributed by another finger. */
-static INLINE void input_overlay_trigger_click(input_overlay_state_t *state,
+static INLINE bool input_overlay_trigger_click(input_overlay_state_t *state,
       struct overlay_v2_motion *m, enum overlay_type type)
 {
    unsigned id = type == OVERLAY_TYPE_ANALOG_R2 ?
          RETRO_DEVICE_ID_JOYPAD_R2 : RETRO_DEVICE_ID_JOYPAD_L2;
-   overlay_v2_crossed(m->digital_threshold, m->travel, &m->digital_pressed);
+   bool clicked = overlay_v2_crossed(m->digital_threshold, m->travel, &m->digital_pressed);
    if (m->digital_pressed)
       BIT256_SET(state->buttons, id);
+   return clicked;
+}
+
+/* Trigger releases are silent. Preserve simultaneous changes from
+ * other controls, including commands in later words. */
+static INLINE bool input_overlay_feedback_changed(input_overlay_state_t *now,
+      input_overlay_state_t *old, uint32_t released)
+{
+   if ((now->buttons.data[0] ^ old->buttons.data[0]) & ~released)
+      return true;
+   return bits_any_different(now->buttons.data + 1, old->buttons.data + 1,
+         ARRAY_SIZE(now->buttons.data) - 1);
+}
+
+/* Release the page's detents before it goes into the cache. A new
+ * contact in the hysteresis band must start from the resting state. */
+static INLINE void input_overlay_reset_travel(const struct overlay *page)
+{
+   size_t i;
+   if (!page || !(page->flags & OVERLAY_HAS_TRAVEL))
+      return;
+   for (i = 0; i < page->size; i++)
+   {
+      struct overlay_v2_motion *m = &page->motions[i];
+      m->digital_pressed = m->latched = false;
+      m->travel = 0;
+      if (m->depth)
+         m->visual_scale = 1.0f;
+   }
 }
 
 static INLINE int16_t input_overlay_steer(struct overlay_desc *desc,

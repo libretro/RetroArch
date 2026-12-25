@@ -996,10 +996,17 @@ bool overlay_editor_test(const char *dir)
                }
          }
          if (!strcmp(overlay_builtin_pads[pad].path, "builtin:arcade-racing") ||
-               !strcmp(overlay_builtin_pads[pad].path, "builtin:arcade-racing-manual"))
+               !strcmp(overlay_builtin_pads[pad].path, "builtin:arcade-racing-manual") ||
+               !strcmp(overlay_builtin_pads[pad].path, "builtin:arcade-racing-rally"))
          {
             struct editor_clip_control *page;
-            if (overlay_editor_count() == 16)
+            if (!strcmp(overlay_builtin_pads[pad].path, "builtin:arcade-racing-rally"))
+            {
+               REQUIRE(overlay_editor_count() == 17);
+               REQUIRE(!strcmp(overlay_editor_value(16, OVERLAY_EDIT_BINDING, value, sizeof(value)), "x"));
+               REQUIRE(!strcmp(overlay_editor_value(16, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "label_HANDBRAKE"));
+            }
+            if (overlay_editor_count() >= 16)
             {
                REQUIRE(!strcmp(overlay_editor_value(14, OVERLAY_EDIT_BINDING, value, sizeof(value)), "l"));
                REQUIRE(!strcmp(overlay_editor_value(15, OVERLAY_EDIT_BINDING, value, sizeof(value)), "r"));
