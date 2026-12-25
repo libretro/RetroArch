@@ -2727,7 +2727,8 @@ typedef struct
    /* RetroArch's display, and the one the placed window is on */
    video_layout_window_t layout_main;
    video_layout_window_t layout_placed;
-   /* Every window of this frame has the default */
+   /* This frame's default, and whether every window has it */
+   video_layout_values_t layout_default;
    bool layout_default_only;
    video_window_displays_t window_displays;
    /* The screens' own windows: this frame's snapshot, and the screens

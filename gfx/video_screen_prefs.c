@@ -625,25 +625,31 @@ void video_layout_prefs_check(video_layout_values_t *values,
          video_layout_prefs_take(values, defaults, p);
 }
 
+void video_layout_prefs_copy(video_layout_values_t *to,
+      const video_layout_values_t *from, unsigned bits)
+{
+   unsigned p;
+   for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
+      if (bits & VIDEO_LAYOUT_PREF_BIT(p))
+         video_layout_prefs_take(to, from, p);
+}
+
+void video_layout_set_own(const video_layout_set_t *set, int slot,
+      video_layout_values_t *values)
+{
+   if (set && slot >= 0 && slot < VIDEO_LAYOUT_DISPLAYS_MAX)
+      video_layout_prefs_copy(values, &set->display[slot].values,
+            set->display[slot].set & VIDEO_LAYOUT_DISPLAY_PREFS);
+}
+
 void video_layout_set_resolve(const video_layout_set_t *set, int slot,
       const video_layout_values_t *global, video_layout_values_t *out)
 {
-   unsigned p;
-   const video_layout_display_t *own = NULL;
    if (out != global)
       *out = *global;
-   if (!set)
-      return;
-   if (slot >= 0 && slot < VIDEO_LAYOUT_DISPLAYS_MAX)
-      own = &set->display[slot];
-   for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
-   {
-      unsigned bit = VIDEO_LAYOUT_PREF_BIT(p);
-      if (own && (own->set & VIDEO_LAYOUT_DISPLAY_PREFS & bit))
-         video_layout_prefs_take(out, &own->values, p);
-      else if (set->set & bit)
-         video_layout_prefs_take(out, &set->values, p);
-   }
+   if (set)
+      video_layout_prefs_copy(out, &set->values, set->set);
+   video_layout_set_own(set, slot, out);
 }
 
 void video_layout_set_put(video_layout_set_t *set, int slot, unsigned bits,

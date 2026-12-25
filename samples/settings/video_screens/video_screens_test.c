@@ -19439,9 +19439,9 @@ static void test_layout_display_load(void)
    layout_display_end();
 }
 
-/* A phone's panel with RetroArch on it, "DP Screen", and with a third
- * "HDMI Screen": placed windows, not monitors */
-static void layout_placed_list(unsigned count)
+/* The first @count of a phone's panel, "DP Screen" and "HDMI Screen",
+ * RetroArch on number @own: placed windows, not monitors */
+static void layout_placed_list_on(unsigned count, unsigned own)
 {
    static const char *const names[3] = {
       "Built-in Screen", "DP Screen", "HDMI Screen" };
@@ -19449,8 +19449,14 @@ static void layout_placed_list(unsigned count)
    unsigned i;
    for (i = 0; i < count; i++)
       window_test_display(&displays[i], i + 1,
-            VIDEO_WINDOW_CONNECTION_UNKNOWN, i == 0, names[i]);
+            VIDEO_WINDOW_CONNECTION_UNKNOWN, i == own, names[i]);
    video_driver_publish_window_displays(displays, count);
+}
+
+/* With RetroArch on the panel */
+static void layout_placed_list(unsigned count)
+{
+   layout_placed_list_on(count, 0);
 }
 
 /* layout_display_begin() with both screens on both of two displays */
@@ -19741,6 +19747,324 @@ static void test_layout_placed_redraw(void)
       CHECK(false);
    layout_placed_end();
 #endif
+}
+
+/* What layout_pair_map()'s screens trade: the first two, or the
+ * emphasised last one and the first */
+#define LAYOUT_PAIR_VERTICAL     0x12u
+#define LAYOUT_PAIR_HYBRID(last) ((1u << ((last) * 4)) | ((last) + 1))
+
+/* @count screens side by side, the last emphasised, with none that says
+ * which it trades with */
+static void layout_pair_map(unsigned count)
+{
+   static struct retro_video_view views[5];
+   static struct retro_video_screen screens[5];
+   struct retro_video_views map;
+   unsigned i;
+   memset(views, 0, sizeof(views));
+   memset(screens, 0, sizeof(screens));
+   for (i = 0; i < count; i++)
+   {
+      views[i].x       = i;
+      views[i].width   = 1;
+      views[i].height  = 2;
+      views[i].screen  = i;
+      screens[i].state = RETRO_VIDEO_SCREEN_STATE_ACTIVE;
+      screens[i].show  = RETRO_VIDEO_SCREEN_SHOW_SHOWN;
+      screens[i].order = i + 1;
+   }
+   screens[count - 1].flags = RETRO_VIDEO_SCREEN_FLAG_EMPHASIS;
+   memset(&map, 0, sizeof(map));
+   map.views       = views;
+   map.num_views   = count;
+   map.flags       = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   map.screens     = screens;
+   map.num_screens = count;
+   memset(&video_state_get_ptr()->views_emphasis, 0,
+         sizeof(video_state_get_ptr()->views_emphasis));
+   CHECK(video_driver_set_views(&map));
+}
+
+/* layout_placed_begin() with three of them, Swap Screens on, Vertical for
+ * the panel and Hybrid for "DP Screen" */
+static void layout_pair_begin(void)
+{
+   layout_placed_begin();
+   layout_pair_map(3);
+   layout_display_set("Built-in Screen", VIDEO_SCREEN_LAYOUT_VERTICAL);
+   layout_display_set("DP Screen", VIDEO_SCREEN_LAYOUT_HYBRID);
+   swap_test_set(true);
+}
+
+static void layout_pair_displays(const char *const *displays, unsigned count)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned i;
+   for (i = 0; i < count; i++)
+      strlcpy(settings->arrays.video_screen_display[i], displays[i],
+            sizeof(settings->arrays.video_screen_display[i]));
+}
+
+static void layout_pair_end(void)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned i;
+   for (i = 0; i < 5; i++)
+      settings->arrays.video_screen_display[i][0] = '\0';
+   swap_test_set(false);
+   layout_placed_end();
+}
+
+/* The last frame trades @pair, in the main window's views and in the
+ * windows' alike */
+static bool layout_pair_is(uint32_t pair)
+{
+   const video_driver_state_t *video_st = video_state_get_ptr();
+   return    window_test_seen_views.swap == pair
+          && video_st->views_core.swap   == pair
+          && (  !window_test_handed
+             || (  window_test_seen.core.swap     == pair
+                && window_test_seen.core.place    == window_test_seen_views.place
+                && window_test_seen.core.emphasis == window_test_seen_views.emphasis
+                && window_test_seen.core_gen      == video_st->views_core_gen));
+}
+
+/* All of the last frame goes by one list: with "DP Screen" (@listed) the
+ * three screens are on that, in RetroArch's window (@own 1) or in a
+ * placed one, else they are on the panel */
+static bool layout_move_shows(bool listed, unsigned own)
+{
+   const bool placed     = listed && !own;
+   const unsigned main_l = (listed && own) ? VIDEO_SCREEN_LAYOUT_HYBRID
+      : VIDEO_SCREEN_LAYOUT_VERTICAL;
+   return    window_test_handed
+          && window_test_settings.screen_layout == main_l
+          && window_test_seen.display == (placed ? 2u : 0u)
+          && window_test_seen.plan.main_mask == (placed ? 0u : 7u)
+          && window_test_seen.window_screens[VIDEO_WINDOWS_PRESENTATION]
+             == (placed ? 7u : 0u)
+          && (  !placed || window_test_seen.layout.layout
+                == VIDEO_SCREEN_LAYOUT_HYBRID)
+          && layout_pair_is(listed ? LAYOUT_PAIR_HYBRID(2)
+                : LAYOUT_PAIR_VERTICAL);
+}
+
+/* The display all screens name goes: the next frame has RetroArch's
+ * display's layout, the pair that picks, and no window */
+static void test_layout_display_move(void)
+{
+   static const char *const displays[3] = {
+      "DP Screen", "DP Screen", "DP Screen" };
+   unsigned own;
+   layout_pair_begin();
+   layout_pair_displays(displays, 3);
+   for (own = 0; own < 2; own++)
+   {
+      layout_placed_list(1);
+      layout_display_frame();
+      CHECK(layout_move_shows(false, 0));
+      layout_placed_list_on(2, own);
+      layout_display_frame();
+      CHECK(layout_move_shows(true, own));
+      layout_placed_list(1);
+      layout_display_frame();
+      CHECK(layout_move_shows(false, 0));
+   }
+   layout_pair_end();
+}
+
+/* A list that comes after the runloop's poll is the next frame's for all
+ * it shows, whichever way that is drawn */
+static void test_layout_display_after_poll(void)
+{
+   static void (*const shows[])(void) = {
+      window_test_run, window_test_repeat, window_test_paused };
+   static const char *const displays[3] = {
+      "DP Screen", "DP Screen", "DP Screen" };
+   unsigned i;
+   layout_pair_begin();
+   layout_pair_displays(displays, 3);
+   layout_placed_list(1);
+   layout_display_frame();
+   for (i = 0; i < 2 * ARRAY_SIZE(shows); i++)
+   {
+      const unsigned own = i & 1;
+      CHECK(!video_driver_hdr_main_poll());
+      layout_placed_list_on(2, own);
+      shows[i / 2]();
+      CHECK(layout_move_shows(true, own));
+      CHECK(string_is_equal(video_driver_main_display_key(),
+               own ? "DP Screen" : "Built-in Screen"));
+      CHECK(!video_driver_hdr_main_poll());
+      layout_placed_list(1);
+      shows[i / 2]();
+      CHECK(layout_move_shows(false, 0));
+      CHECK(string_is_equal(video_driver_main_display_key(),
+               "Built-in Screen"));
+   }
+   layout_pair_end();
+}
+
+static void test_layout_display_log_after_frame(void)
+{
+   const char *message = "[Video] Main window display: \"DP-2\".";
+   const bool verbose  = verbosity_is_enabled();
+   layout_display_begin();
+   layout_display_list(0);
+   layout_display_frame();
+   layout_display_set("DP-2", VIDEO_SCREEN_LAYOUT_HYBRID);
+   hdr_window_slot(0, "DP-2", 2, 350.0f, 150.0f);
+   CHECK(video_driver_hdr_main()->mode == 0);
+   CHECK(!video_driver_hdr_main_poll());
+
+   retro_main_log_file_init(layer_test_log_path, false);
+   verbosity_enable();
+   layout_display_list(1);
+   window_test_run();
+   CHECK(string_is_equal(video_driver_main_display_key(), "DP-2"));
+   CHECK(layout_display_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
+   CHECK(layer_test_logged(message) == 0);
+   CHECK(video_driver_hdr_main_poll());
+   CHECK(video_driver_hdr_main_poll());
+   video_driver_hdr_main_adopt();
+   CHECK(video_driver_hdr_main()->mode == 2);
+   CHECK(layer_test_logged(message) == 1);
+   if (!verbose)
+      verbosity_disable();
+   retro_main_log_file_deinit();
+   layout_display_end();
+}
+
+#ifdef HAVE_OPENXR
+/* A headset that publishes a list when the frame being made asks it
+ * whether it shows: @user's count and own display */
+static unsigned layout_headset_publishes(void *user)
+{
+   unsigned *list = (unsigned*)user;
+   if (list[0])
+      layout_placed_list_on(list[0], list[1]);
+   list[0] = 0;
+   return VIDEO_XR_HEADSET_PRESENTING;
+}
+#endif
+
+/* One that comes while a frame is made is none of that frame's, and all
+ * of the next */
+static void test_layout_display_within_frame(void)
+{
+#ifdef HAVE_OPENXR
+   static const char *const displays[3] = {
+      "DP Screen", "DP Screen", "DP Screen" };
+   video_xr_host_t host;
+   unsigned i;
+   unsigned list[2] = { 0, 0 };
+   layout_pair_begin();
+   layout_pair_displays(displays, 3);
+   layout_placed_list(1);
+   layout_display_frame();
+   memset(&host, 0, sizeof(host));
+   host.state = layout_headset_publishes;
+   host.user  = list;
+   video_driver_set_xr_host(&host);
+   for (i = 0; i < 4; i++)
+   {
+      const unsigned own = i / 2;
+      const bool listed  = (i & 1) != 0;
+      CHECK(!video_driver_hdr_main_poll());
+      list[0] = listed ? 1 : 2;
+      list[1] = listed ? 0 : own;
+      window_test_run();
+      CHECK(!list[0]);
+      CHECK(layout_move_shows(listed, own));
+      window_test_run();
+      CHECK(layout_move_shows(!listed, own));
+   }
+   video_driver_set_xr_host(NULL);
+   layout_pair_end();
+#endif
+}
+
+/* One pair for the frame, by the layout of the display with the most
+ * screens; an inset is none, and RetroArch's display wins a tie */
+static void test_layout_pair_most_screens(void)
+{
+   static const struct
+   {
+      const char *displays[5];
+      unsigned count;
+      unsigned main_places;
+      unsigned places;
+      uint32_t pair;
+   } cases[] = {
+      { { "Built-in Screen", "DP Screen", "DP Screen" },
+         3, 0x1, 0x6, LAYOUT_PAIR_HYBRID(2) },
+      { { "Built-in Screen", "Built-in Screen", "DP Screen" },
+         3, 0x3, 0x4, LAYOUT_PAIR_VERTICAL },
+      { { "Built-in Screen", VIDEO_WINDOW_DISPLAY_BOTH, "DP Screen" },
+         3, 0x3, 0x6, LAYOUT_PAIR_VERTICAL },
+      { { "Built-in Screen", "DP Screen", "over:2", "over:2",
+            "Built-in Screen" },
+         5, 0x11, 0xe, LAYOUT_PAIR_VERTICAL } };
+   settings_t *settings = config_get_ptr();
+   unsigned i;
+   layout_pair_begin();
+   for (i = 0; i < ARRAY_SIZE(cases); i++)
+   {
+      layout_pair_map(cases[i].count);
+      layout_pair_displays(cases[i].displays, cases[i].count);
+      layout_display_frame();
+      CHECK(window_test_seen.display == 2);
+      CHECK(window_test_seen.window_places[VIDEO_WINDOWS_PRESENTATION]
+            == cases[i].places);
+      /* The plan is after the trade */
+      CHECK(window_test_seen.plan.main_mask == video_views_swapped(
+               &window_test_seen.core, cases[i].main_places));
+      CHECK(layout_pair_is(cases[i].pair));
+   }
+   /* One without a layout of its own has the default's say */
+   layout_pair_map(3);
+   layout_pair_displays(cases[0].displays, 3);
+   layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_HYBRID);
+   video_driver_screen_layout_clear("DP Screen");
+   layout_display_frame();
+   CHECK(window_test_settings.screen_layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
+   CHECK(layout_pair_is(LAYOUT_PAIR_HYBRID(2)));
+   /* No windows, whatever the last frame's showed */
+   settings->bools.video_windows_enable = false;
+   layout_display_frame();
+   CHECK(!window_test_handed);
+   CHECK(layout_pair_is(LAYOUT_PAIR_VERTICAL));
+   layout_pair_end();
+}
+
+/* Equal frames change no map, though the pair is not the one the main
+ * window's own layout would pick */
+static void test_layout_core_gen_steady(void)
+{
+   static const char *const displays[3] = {
+      "Built-in Screen", "DP Screen", "DP Screen" };
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   unsigned c, i, gen;
+   layout_pair_begin();
+   layout_pair_displays(displays, 3);
+   for (c = 0; c < 4; c++)
+   {
+      settings->bools.video_windows_enable = !(c & 2);
+      swap_test_set((c & 1) != 0);
+      layout_display_frame();
+      CHECK(layout_pair_is(!(c & 1) ? 0
+               : (c & 2) ? LAYOUT_PAIR_VERTICAL : LAYOUT_PAIR_HYBRID(2)));
+      gen = video_st->views_core_gen;
+      for (i = 0; i < 10; i++)
+      {
+         layout_display_frame();
+         CHECK(video_st->views_core_gen == gen);
+         CHECK(!window_test_handed || window_test_seen.core_gen == gen);
+      }
+   }
+   layout_pair_end();
 }
 
 /* @first and @second as the Displays of Game Screens 1 and 2, with
@@ -22698,6 +23022,12 @@ int main(int argc, char **argv)
    test_layout_placed_default();
    test_layout_placed_no_compare();
    test_layout_placed_redraw();
+   test_layout_display_move();
+   test_layout_display_after_poll();
+   test_layout_display_log_after_frame();
+   test_layout_display_within_frame();
+   test_layout_pair_most_screens();
+   test_layout_core_gen_steady();
    test_swap_windows();
    test_swap_window_bounds();
    test_swap_window_close();

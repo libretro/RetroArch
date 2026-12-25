@@ -214,6 +214,10 @@ bool video_layout_pref_valid(const video_layout_values_t *values,
 bool video_layout_prefs_take(video_layout_values_t *to,
       const video_layout_values_t *from, unsigned pref);
 
+/* Pure. Each pref of @bits from @from into @to */
+void video_layout_prefs_copy(video_layout_values_t *to,
+      const video_layout_values_t *from, unsigned bits);
+
 /* Pure. Each of @values out of its range becomes @defaults' */
 void video_layout_prefs_check(video_layout_values_t *values,
       const video_layout_values_t *defaults);
@@ -223,6 +227,11 @@ void video_layout_prefs_check(video_layout_values_t *values,
  * @global. */
 void video_layout_set_resolve(const video_layout_set_t *set, int slot,
       const video_layout_values_t *global, video_layout_values_t *out);
+
+/* Pure. The second half of that: @slot's values where set into @values,
+ * which holds the default's */
+void video_layout_set_own(const video_layout_set_t *set, int slot,
+      video_layout_values_t *values);
 
 /* Takes @bits of @values for @slot, -1 the default, marking them set; NULL
  * @values clears @bits. Swap is ignored with a slot. dirty only when

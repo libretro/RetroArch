@@ -867,9 +867,9 @@ void video_driver_blank_unused_resend(void);
 #endif
 
 /* A window showing @screens, from @frame's snapshot at @dims by
- * @settings (its frame's, without the custom viewport; on a display,
- * @frame's layout goes for theirs): the map with every screen outside
- * @screens left out. Any thread. */
+ * @settings (its frame's, without the custom viewport; for a window
+ * placed on a display, @frame's layout replaces theirs): the map with
+ * every screen outside @screens left out. Any thread. */
 void video_driver_window_layout_screens(const video_windows_frame_t *frame,
       const video_views_layout_settings_t *settings, unsigned screens,
       unsigned dims, video_views_layout_t *out);
