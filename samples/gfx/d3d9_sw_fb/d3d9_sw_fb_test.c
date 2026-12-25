@@ -97,6 +97,18 @@ static ULONG STDMETHODCALLTYPE tex_release(IDirect3DTexture9 *p)
    return (ULONG)--((struct fake_tex*)p)->refs;
 }
 
+static ULONG STDMETHODCALLTYPE tex_addref(IDirect3DTexture9 *p)
+{
+   return (ULONG)++((struct fake_tex*)p)->refs;
+}
+
+static HRESULT STDMETHODCALLTYPE tex_free_private(IDirect3DTexture9 *p,
+      REFGUID guid)
+{
+   (void)p; (void)guid;
+   return D3DERR_NOTFOUND;
+}
+
 static void tex_init(struct fake_tex *t, uint8_t fill)
 {
    memset(t, 0, sizeof(*t));
@@ -167,6 +179,8 @@ int main(void)
       tex_vtbl.UnlockRect = tex_unlock;
       tex_vtbl.Release    = tex_release;
       tex_vtbl.GetPrivateData = tex_get_private;
+      tex_vtbl.AddRef     = tex_addref;
+      tex_vtbl.FreePrivateData = tex_free_private;
    }
    memset(&sw, 0, sizeof(sw));
    tex_init(&a, 0xAB);
