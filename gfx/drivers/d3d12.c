@@ -84,6 +84,7 @@
 
 #include "../common/d3d_common.h"
 #include "../common/dxgi_common.h"
+#include "../common/hdr_readback.h"
 #ifdef HAVE_TEMPORAL_UPSCALER
 #include "../common/d3d12_upscaler.h"
 #include "../video_upscaler.h"
@@ -1226,8 +1227,10 @@ typedef struct
     * of this ring, a fence value is signalled behind the list, and
     * read_viewport maps the buffer copied D3D12_RECORD_RING frames ago
     * once its fence has passed - never waiting on the GPU. A GPU
-    * screenshot copies one frame into it with a list of its own and
-    * waits for that; the next frame not recorded frees the ring. */
+    * screenshot has its frame copied the same way and takes the buffer
+    * along (read_viewport_begin), or copies one frame into the ring with
+    * a list of its own and waits for that; the next frame not recorded
+    * frees the ring. */
 #define D3D12_RECORD_RING 3
    struct
    {
@@ -1241,6 +1244,8 @@ typedef struct
       UINT64        total_bytes;
       bool          enable;
       bool          streaming;
+      /* The next frame is a screenshot's: captured as a recorded one */
+      bool          shot;
       /* Set by the capture recorded into a frame's list, consumed by
        * the signal after that list is executed. */
       bool          pending;
@@ -14568,9 +14573,12 @@ recording_resize_deferred:;
     * Torn down when recording stops. */
    d3d12_record_reclaim(d3d12);
    d3d12->record.streaming = video_info->gpu_recording;
-   if (video_info->gpu_recording
+   if (     (video_info->gpu_recording || d3d12->record.shot)
          && !(d3d12->flags & D3D12_ST_FLAG_FRAME_DUPE_LOCK))
+   {
+      d3d12->record.shot = false;
       d3d12_record_capture(d3d12, cmd);
+   }
    else if (!video_info->gpu_recording && d3d12->record.enable)
       d3d12_record_free(d3d12);
 
@@ -15074,6 +15082,229 @@ static bool d3d12_gfx_read_viewport_bgrx(void *data, uint8_t *buffer,
 {
    *bottom_up = false;
    return d3d12_read_viewport(data, buffer, is_idle, true);
+}
+
+/* A screenshot under way (read_viewport_begin): the ring's buffer its
+ * frame was copied into, and the queue's fence at that frame. Both are
+ * held here, and with them the device: it outlives the driver. */
+typedef struct
+{
+   D3D12Resource readback;
+   D3D12Fence fence;
+   UINT64 value;
+   uint8_t *rows;
+   uint8_t *converted;           /* of a format no PNG is made from */
+   D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
+   SIZE_T size;
+   DXGI_FORMAT format;
+   unsigned pos, dims;           /* the visible part, in the buffer */
+   float paper_white, max_nits, min_nits;
+} d3d12_screenshot_t;
+
+/* Nobody else waits on this event: the driver's own is its thread's */
+static bool d3d12_screenshot_reached(d3d12_screenshot_t *shot)
+{
+   D3D12Fence fence = shot->fence;
+   if (fence->lpVtbl->GetCompletedValue(fence) < shot->value)
+   {
+      HANDLE event = CreateEvent(NULL, FALSE, FALSE, NULL);
+      if (event)
+      {
+         if (SUCCEEDED(fence->lpVtbl->SetEventOnCompletion(fence,
+                     shot->value, event)))
+            WaitForSingleObject(event, D3D12_FENCE_WAIT_MS);
+         CloseHandle(event);
+      }
+   }
+   return fence->lpVtbl->GetCompletedValue(fence) >= shot->value;
+}
+
+/* The visible part's rows as the GPU wrote them */
+static uint8_t *d3d12_screenshot_map(d3d12_screenshot_t *shot)
+{
+   unsigned bpp = shot->format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8 : 4;
+   if (!shot->rows)
+   {
+      D3D12_RANGE range;
+      void *mapped = NULL;
+      range.Begin  = 0;
+      range.End    = shot->size;
+      if (     !d3d12_screenshot_reached(shot)
+            /* a removed device's fence is at the top of its range */
+            || shot->fence->lpVtbl->GetCompletedValue(shot->fence)
+               == ~(UINT64)0
+            || FAILED(shot->readback->lpVtbl->Map(shot->readback, 0,
+                  &range, &mapped)))
+         return NULL;
+      shot->rows   = (uint8_t*)mapped + shot->footprint.Offset
+         + (size_t)VIDEO_POS_Y(shot->pos) * shot->footprint.Footprint.RowPitch
+         + (size_t)VIDEO_POS_X(shot->pos) * bpp;
+   }
+   return shot->rows;
+}
+
+static const void *d3d12_screenshot_wait(void *handle, size_t *pitch)
+{
+   d3d12_screenshot_t *shot = (d3d12_screenshot_t*)handle;
+   uint8_t *rows            = d3d12_screenshot_map(shot);
+   int width                = (int)VIDEO_SCALE_W(shot->dims);
+   int height               = (int)VIDEO_SCALE_H(shot->dims);
+   *pitch                   = shot->footprint.Footprint.RowPitch;
+   if (!rows)
+      return NULL;
+   switch (shot->format)
+   {
+      case DXGI_FORMAT_B8G8R8A8_UNORM:
+      case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+         return rows;
+      case DXGI_FORMAT_R8G8B8A8_UNORM:
+      case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+         /* In place: the buffer is the screenshot's */
+         conv_argb8888_abgr8888(rows, rows, width, height,
+               (int)*pitch, (int)*pitch);
+         shot->format = DXGI_FORMAT_B8G8R8A8_UNORM;
+         return rows;
+      default:
+         break;
+   }
+   if (!shot->converted)
+   {
+      struct video_viewport vp;
+      memset(&vp, 0, sizeof(vp));
+      vp.pos       = VIDEO_POS_PACK(0, 0);
+      vp.dims      = shot->dims;
+      vp.full_dims = shot->dims;
+      if (!(shot->converted = (uint8_t*)malloc((size_t)width * height * 4)))
+         return NULL;
+      if (!dxgi_readback_pixels(shot->converted, rows, (unsigned)*pitch,
+               shot->format, (unsigned)width, (unsigned)height, &vp, true,
+               shot->paper_white))
+      {
+         free(shot->converted);
+         shot->converted = NULL;
+         return NULL;
+      }
+   }
+   *pitch = (size_t)width * 4;
+   return shot->converted;
+}
+
+#ifdef HAVE_DXGI_HDR
+static bool d3d12_screenshot_wait_hdr(void *handle, uint16_t *rgb,
+      struct rpng_hdr_metadata *meta)
+{
+   d3d12_screenshot_t *shot   = (d3d12_screenshot_t*)handle;
+   hdr_readback_light_t light = {0};
+   const uint8_t *rows        = d3d12_screenshot_map(shot);
+   size_t pitch               = shot->footprint.Footprint.RowPitch;
+   unsigned width             = VIDEO_SCALE_W(shot->dims);
+   unsigned height            = VIDEO_SCALE_H(shot->dims);
+   bool scrgb                 = shot->format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+   unsigned y;
+
+   if (!rows)
+      return false;
+   if (scrgb)
+      hdr_readback_half_rect(rgb, rows, pitch, width, height, false, &light);
+   else
+      for (y = 0; y < height; y++)
+         hdr_readback_row_pq10(rgb + (size_t)y * width * 3,
+               (const uint32_t*)(rows + y * pitch), width, false, &light);
+   dxgi_hdr_meta_fill(meta, scrgb, light.max,
+         hdr_readback_average(&light, width, height),
+         shot->max_nits, shot->min_nits);
+   return true;
+}
+#endif
+
+static void d3d12_screenshot_release(void *handle)
+{
+   d3d12_screenshot_t *shot = (d3d12_screenshot_t*)handle;
+   /* The list that writes the buffer has to be done with it. One that
+    * never is leaves it behind: the device is lost. */
+   if (d3d12_screenshot_reached(shot))
+   {
+      if (shot->rows)
+      {
+         D3D12_RANGE none = { 0, 0 };
+         shot->readback->lpVtbl->Unmap(shot->readback, 0, &none);
+      }
+      Release(shot->readback);
+   }
+   Release(shot->fence);
+   free(shot->converted);
+   free(shot);
+}
+
+static bool d3d12_gfx_read_viewport_begin(void *data, video_readback_t *rb,
+      bool hdr)
+{
+   d3d12_video_t *d3d12 = (d3d12_video_t*)data;
+   d3d12_screenshot_t *shot;
+   unsigned slot;
+   int left, top, right, bottom;
+
+   if (!d3d12 || !(shot = (d3d12_screenshot_t*)calloc(1, sizeof(*shot))))
+      return false;
+
+   d3d12->record.shot = true;
+   video_driver_cached_frame();
+   slot = (d3d12->record.index + D3D12_RECORD_RING - 1) % D3D12_RECORD_RING;
+   /* Whether a frame was drawn, and what of the viewport it shows */
+   left   = MAX(VIDEO_POS_X(d3d12->vp.pos), 0);
+   top    = MAX(VIDEO_POS_Y(d3d12->vp.pos), 0);
+   right  = MIN(VIDEO_POS_X(d3d12->vp.pos) + (int)VIDEO_SCALE_W(d3d12->vp.dims),
+         (int)VIDEO_SCALE_W(d3d12->record.dims));
+   bottom = MIN(VIDEO_POS_Y(d3d12->vp.pos) + (int)VIDEO_SCALE_H(d3d12->vp.dims),
+         (int)VIDEO_SCALE_H(d3d12->record.dims));
+   if (     d3d12->record.shot
+         || !d3d12->record.valid[slot]
+         || !d3d12->record.readback[slot]
+         || right <= left || bottom <= top)
+   {
+      d3d12->record.shot = false;
+      free(shot);
+      return false;
+   }
+
+   shot->readback             = d3d12->record.readback[slot];
+   shot->value                = d3d12->record.fence[slot];
+   shot->fence                = d3d12->queue.fence;
+   AddRef(shot->fence);
+   shot->footprint            = d3d12->record.footprint;
+   shot->size                 = (SIZE_T)d3d12->record.total_bytes;
+   shot->format               = d3d12->record.format;
+   shot->pos                  = VIDEO_POS_PACK(left, top);
+   shot->dims                 = VIDEO_SCALE_PACK(right - left, bottom - top);
+   /* A recording makes itself another */
+   d3d12->record.readback[slot] = NULL;
+   d3d12->record.valid[slot]    = false;
+
+   rb->handle   = shot;
+   rb->release  = d3d12_screenshot_release;
+   rb->dims     = shot->dims;
+   rb->wait     = d3d12_screenshot_wait;
+   rb->wait_hdr = NULL;
+#ifdef HAVE_DXGI_HDR
+   shot->paper_white = d3d12->hdr.ubo_values.paper_white_nits;
+   shot->max_nits    = d3d12->hdr.max_output_nits;
+   shot->min_nits    = d3d12->hdr.min_output_nits;
+   if (     hdr
+         && (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE)
+         && (  shot->format == DXGI_FORMAT_R16G16B16A16_FLOAT
+            || shot->format == DXGI_FORMAT_R10G10B10A2_UNORM))
+   {
+      hdr_readback_light_t light = {0};
+      rb->wait     = NULL;
+      rb->wait_hdr = d3d12_screenshot_wait_hdr;
+      /* its table is made here, and not on two threads */
+      if (shot->format == DXGI_FORMAT_R10G10B10A2_UNORM)
+         hdr_readback_row_pq10(NULL, NULL, 0, false, &light);
+   }
+#else
+   (void)hdr;
+#endif
+   return true;
 }
 
 static void d3d12_gfx_viewport_info(void* data, struct video_viewport* vp)
@@ -17431,7 +17662,10 @@ static const video_poke_interface_t d3d12_poke_interface = {
    d3d12_driver_pacing_mark,
    NULL, /* prepare_import_texture */
    NULL, /* frame_mem_map */
-   d3d12_present_immediate
+   d3d12_present_immediate,
+   NULL, /* hw_context_destroyed */
+   NULL, /* get_last_present_frame */
+   d3d12_gfx_read_viewport_begin
 };
 
 static void d3d12_gfx_get_poke_interface(void* data, const video_poke_interface_t** iface)

@@ -21984,6 +21984,7 @@ int main(int argc, char *argv[])
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d12")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "metal")))
       lane_screenshot_begin();
    if (     real_driver()

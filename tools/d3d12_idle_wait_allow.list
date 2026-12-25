@@ -26,6 +26,8 @@ gfx/drivers/d3d12.c|d3d12_retire|d3d12_queue_drain|1
 # be read.
 gfx/drivers/d3d12.c|d3d12_read_viewport|d3d12_queue_drain|2
 gfx/drivers/d3d12.c|d3d12_gfx_read_viewport_hdr|d3d12_queue_drain|2
+# On the screenshot's task, with an event of its own: no frame waits.
+gfx/drivers/d3d12.c|d3d12_screenshot_reached|SetEventOnCompletion|1
 #
 # Hardware core handoff: waits on the core's own fences, which the
 # core asks for (wait_sync_index, the ring's fence wait), or before
