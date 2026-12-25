@@ -21,7 +21,9 @@ whose jobs walk the samples trees or read the workflow files keeps
 them whole. Workflows with a filter of their own are left as they are.
 
   tools/ci_paths.py           rewrite the generated filters
-  tools/ci_paths.py --check   exit 1 if any is out of date
+  tools/ci_paths.py --check   exit 1 if any is out of date, or if a
+                              workflow starts a run of its own for
+                              every push to a branch
 """
 import os
 import re
@@ -207,10 +209,32 @@ def rewrite(wf, paths):
     return '\n'.join(result + lines[i:])
 
 
+# Pushed by the translations' own commits, and by release tags
+UNGROUPED = {'crowdin.yml', 'SourceRelease.yml'}
+
+
+def ungrouped(wf):
+    """Whether pushes to a branch each queue a run of this workflow.
+
+    One group a branch, which a push to master does not cancel, leaves
+    the run that is going and the newest push behind it. Without one, or
+    with the commit in its name, a day of pushes queues a run each, and
+    every other workflow waits for the runners those take."""
+    if wf.file in UNGROUPED or not re.search(r'^  push:', wf.text, re.M):
+        return False
+    m = re.search(r'^concurrency:\n(?:  .*\n)*?  group: *(.*)', wf.text, re.M)
+    if m:
+        return 'github.sha' in m.group(1)
+    return not re.search(r'^concurrency: *\S', wf.text, re.M)
+
+
 def main(argv):
     check = '--check' in argv
     stale = []
+    alone = []
     for wf in c.load_workflows():
+        if ungrouped(wf):
+            alone.append(wf.file)
         paths = plan(wf)
         if paths is None:
             continue
@@ -225,6 +249,10 @@ def main(argv):
             for f in stale:
                 print('ci_paths: %s: the paths filter is out of date' % f)
             print('ci_paths: run tools/ci_paths.py and commit the result')
+        for f in alone:
+            print('ci_paths: %s: every push queues a run of its own; give it '
+                  'the concurrency group the other workflows have' % f)
+        if stale or alone:
             return 1
         print('ci_paths: every generated paths filter is current')
         return 0
