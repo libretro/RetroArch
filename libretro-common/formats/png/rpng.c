@@ -4919,6 +4919,7 @@ static void rpng_rows_flush_adam7(void *user)
  * pass 7 rounds the ring down to a whole number of scanlines. */
 static bool rpng_alloc_ring(struct rpng_process *p, size_t extra)
 {
+   const size_t mask = 2048 - 1;
    size_t size;
    uint8_t *buf;
    if (extra > SIZE_MAX - p->ring_size)
@@ -4928,6 +4929,17 @@ static bool rpng_alloc_ring(struct rpng_process *p, size_t extra)
    if (p->pool && p->pool->cap[RPNG_POOL_RING] > size)
       size = p->pool->cap[RPNG_POOL_RING];
    buf  = (uint8_t*)rpng_pool_take(p->pool, RPNG_POOL_RING, size);
+   /* Whole scanlines push otherwise similar rings just past a slice
+    * boundary. Round only fresh batch storage, never the active ring.
+    * Keep exact sizing for small icons and as a low-memory fallback. */
+   if (!buf && p->pool && p->pool->reuse_decoder
+         && size >= RPNG_INFLATE_SLICE && (size & mask)
+         && size <= SIZE_MAX - mask)
+   {
+      size_t capacity = (size + mask) & ~mask;
+      if ((buf = (uint8_t*)malloc(capacity)))
+         size = capacity;
+   }
    if (!buf && !(buf = (uint8_t*)malloc(size)))
       return false;
    p->inflate_alloc = size;
