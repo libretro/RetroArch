@@ -1284,6 +1284,7 @@ static void lane_switch_supersedes_pending(void)
 #define SAF_SHORT_READ 512
 
 static unsigned saf_read_calls;
+static int64_t saf_read_left = -1; /* then each read fails; -1: never */
 
 static int64_t saf_read(libretro_vfs_implementation_file *stream,
       void *s, uint64_t len)
@@ -1291,7 +1292,30 @@ static int64_t saf_read(libretro_vfs_implementation_file *stream,
    saf_read_calls++;
    if (len > SAF_SHORT_READ)
       len = SAF_SHORT_READ;
+   if (!saf_read_left)
+      return -1;
+   if (saf_read_left > 0)
+   {
+      if (len > (uint64_t)saf_read_left)
+         len = saf_read_left;
+      saf_read_left -= len;
+   }
    return retro_vfs_file_read_impl(stream, s, len);
+}
+
+/* What the share does not tell: the size of an open file, which is then 0,
+ * or of a path */
+enum { SAF_TELLS, SAF_NO_FILE_SIZE, SAF_NO_STAT };
+static int saf_silent = SAF_TELLS;
+
+static int64_t saf_size(libretro_vfs_implementation_file *stream)
+{
+   return saf_silent == SAF_NO_FILE_SIZE ? 0 : retro_vfs_file_size_impl(stream);
+}
+
+static int saf_stat(const char *path, int32_t *size)
+{
+   return saf_silent == SAF_NO_STAT ? 0 : retro_vfs_stat_impl(path, size);
 }
 
 static struct retro_vfs_interface saf_vfs;
@@ -1302,7 +1326,7 @@ static void saf_vfs_install(void)
    saf_vfs.get_path        = retro_vfs_file_get_path_impl;
    saf_vfs.open            = retro_vfs_file_open_impl;
    saf_vfs.close           = retro_vfs_file_close_impl;
-   saf_vfs.size            = retro_vfs_file_size_impl;
+   saf_vfs.size            = saf_size;
    saf_vfs.tell            = retro_vfs_file_tell_impl;
    saf_vfs.seek            = retro_vfs_file_seek_impl;
    saf_vfs.read            = saf_read;   /* the slow bit */
@@ -1311,7 +1335,7 @@ static void saf_vfs_install(void)
    saf_vfs.remove          = retro_vfs_file_remove_impl;
    saf_vfs.rename          = retro_vfs_file_rename_impl;
    saf_vfs.truncate        = retro_vfs_file_truncate_impl;
-   saf_vfs.stat            = retro_vfs_stat_impl;
+   saf_vfs.stat            = saf_stat;
    saf_vfs.mkdir           = retro_vfs_mkdir_impl;
    saf_vfs.opendir         = retro_vfs_opendir_impl;
    saf_vfs.readdir         = retro_vfs_readdir_impl;
@@ -1331,6 +1355,166 @@ static void saf_vfs_remove(void)
    none.required_interface_version = 0;
    none.iface                      = NULL;
    filestream_vfs_init(&none);
+}
+
+/* What the share says of a playlist that did not open */
+static int share_answer;
+static unsigned share_asked;
+int __real_path_presence(const char *path);
+int __wrap_path_presence(const char *path);
+int __wrap_path_presence(const char *path)
+{
+   if (!path_is_share(path))
+      return __real_path_presence(path);
+   share_asked++;
+   return share_answer;
+}
+
+#ifndef _WIN32
+static const char *pl_first_path(playlist_t *pl)
+{
+   const struct playlist_entry *e = NULL;
+   playlist_get_index(pl, 0, &e);
+   return e ? e->path : NULL;
+}
+#endif
+
+/* A playlist on a share that was not read whole is never written. The
+ * share is a folder that the URL names as a relative path, which
+ * Windows does not allow. */
+static void lane_share_unread(void)
+{
+#ifndef _WIN32
+   unsigned had = failures;
+   char cwd[512];
+   long len, was;
+   char *got, *doc;
+   int64_t left;
+   playlist_t *pl;
+   playlist_config_t config;
+   struct playlist_entry entry;
+   struct retro_vfs_interface_info none;
+   const char *path = "smb://host/a.lpl";
+
+   memset(&entry, 0, sizeof(entry));
+   entry.path      = (char*)"/games/b.sfc";
+   entry.core_path = (char*)"DETECT";
+   entry.core_name = (char*)"DETECT";
+   if (     !getcwd(cwd, sizeof(cwd)) || chdir(fixture_dir) != 0
+         || !path_mkdir("./smb:/host"))
+   {
+      CHECK(false, "share: fixture folder");
+      return;
+   }
+   config_defaults(&config, path);
+
+   share_answer = -1;
+   pl = playlist_init(&config);
+   CHECK(pl && share_asked == 1, "share: a playlist that did not open is asked for");
+   playlist_push(pl, &entry);
+   playlist_write_file(pl);
+   CHECK(!path_is_valid(path), "share: no answer, nothing written");
+   playlist_free(pl);
+
+   share_answer = 0;
+   pl = playlist_init(&config);
+   playlist_push(pl, &entry);
+   playlist_write_file(pl);
+   CHECK(path_is_valid(path), "share: a first playlist is written");
+   playlist_free(pl);
+
+   /* One with nothing in it is there, and is written */
+   share_answer = 1;
+   CHECK(write_whole(path, ""), "share: fixture");
+   pl = playlist_init(&config);
+   playlist_push(pl, &entry);
+   playlist_write_file(pl);
+   playlist_free(pl);
+   pl = playlist_init(&config);
+   CHECK(playlist_size(pl) == 1, "share: an empty playlist is written");
+   playlist_free(pl);
+
+   /* Reads that break off at once, and part-way */
+   doc = big_fixture_doc(20, "/games/share");
+   was = doc ? (long)strlen(doc) : 0;
+   CHECK(was > 1000 && write_whole(path, doc), "share: fixture");
+   share_answer = 1;
+   saf_vfs_install();
+   for (left = 0; was && left <= 1200; left += 60)
+   {
+      saf_read_left = left;
+      pl            = playlist_init(&config);
+      saf_read_left = -1;
+      CHECK(pl && playlist_size(pl) < 20, "share: the read broke off");
+      playlist_push(pl, &entry);
+      playlist_write_file(pl);
+      playlist_free(pl);
+      got = slurp(path, &len);
+      CHECK(got && len == was && !memcmp(got, doc, len),
+            "share: one read in part is left as it is");
+      free(got);
+   }
+
+   /* Nor is one of unknown size taken for an empty one. The first read,
+    * of 20 bytes, looks for a compressed file. */
+   share_answer = -1;
+   path_vfs_init(&saf_vfs_info);
+   for (left = SAF_NO_FILE_SIZE; was && left <= SAF_NO_STAT; left++)
+   {
+      saf_silent    = (int)left;
+      saf_read_left = 20;
+      pl            = playlist_init(&config);
+      saf_read_left = -1;
+      saf_silent    = SAF_TELLS;
+      playlist_push(pl, &entry);
+      playlist_write_file(pl);
+      playlist_free(pl);
+      got = slurp(path, &len);
+      CHECK(got && len == was && !memcmp(got, doc, len),
+            "share: one of unknown size is left as it is, %d", (int)left);
+      free(got);
+   }
+   /* Read whole, it is written with all it had */
+   saf_silent = SAF_NO_FILE_SIZE;
+   pl         = playlist_init(&config);
+   saf_silent = SAF_TELLS;
+   CHECK(playlist_size(pl) == 20, "share: one of unknown size is read");
+   playlist_push(pl, &entry);
+   playlist_write_file(pl);
+   playlist_free(pl);
+   pl = playlist_init(&config);
+   CHECK(playlist_size(pl) == 21, "share: one of unknown size is written");
+   playlist_free(pl);
+   share_answer = 1;
+   none.required_interface_version = 0;
+   none.iface                      = NULL;
+   path_vfs_init(&none);
+   saf_vfs_remove();
+
+   /* A damaged one that was read whole is written, as on a disk */
+   for (left = 0; was && left < 2; left++)
+   {
+      if (left)
+         doc[was / 2] = '\0';
+      else
+         doc[was / 2] = '}';
+      CHECK(write_whole(path, doc), "share: fixture");
+      pl = playlist_init(&config);
+      playlist_push(pl, &entry);
+      playlist_write_file(pl);
+      playlist_free(pl);
+      pl = playlist_init(&config);
+      CHECK(playlist_size(pl) > 1
+            && streq(pl_first_path(pl), "/games/b.sfc"),
+            "share: a damaged playlist is written again");
+      playlist_free(pl);
+   }
+   free(doc);
+   if (chdir(cwd) != 0)
+      CHECK(false, "share: back to the folder");
+   if (failures == had)
+      fprintf(stderr, "[pass] share lane\n");
+#endif
 }
 
 static void lane_saf_slow_reads(void)
@@ -2455,6 +2639,7 @@ int main(int argc, char *argv[])
    lane_old_format();
    lane_compressed();
    lane_missing();
+   lane_share_unread();
    lane_capacity();
    lane_budgeted_json();
    lane_budgeted_old_format();
