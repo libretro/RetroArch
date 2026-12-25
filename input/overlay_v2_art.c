@@ -140,6 +140,7 @@ static const char *const primitives[] = {
    "label_LEFT_UP", "label_LEFT_DOWN", "label_RIGHT_UP", "label_RIGHT_DOWN", "label_FIRE", "label_BOOST", "label_TRIG",
    "label_X1", "label_X2", "label_X3", "label_X4",
    "label_Y1", "label_Y2", "label_Y3", "label_Y4", "label_POWER", "label_SHAKE",
+   "handlebar", "label_THROTTLE",
    "wheel", "label_GAS", "label_BRAKE", "label_GEAR_DOWN", "label_GEAR_UP",
    "label_HANDBRAKE"
 };
@@ -498,7 +499,8 @@ static void overlay_art_legend(const char *text, uint32_t *pixels,
    const char *suffix = strchr(text, '_');
    int cells = (int)(suffix ? (size_t)(suffix - text) + 1 : strlen(text)) * 6 - 1;
    int step = cells > 20 ? 3200 / cells : cells == 11 ? 224 : 154;
-   int row_step = !strcmp(text, "BRAKE") || !strcmp(text, "GAS") ? 100 :
+   int row_step = !strcmp(text, "BRAKE") || !strcmp(text, "GAS") ||
+         !strcmp(text, "THROTTLE") ? 100 :
          !strcmp(text, "HANDBRAKE") ? 216 : 300;
    int x = (4096 - cells * step) / 2;
    for (; *text; text++, x += 6 * step)
@@ -638,19 +640,39 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
       overlay_art_edges(points, points == archive ? layers : points == info ? holes : single,
             image->pixels, width, height, 0);
    }
+#define ART_PT(x, y) ((x) >> 4), ((((x) & 15) << 4) | ((y) >> 8)), ((y) & 255)
+   else if (!strcmp(style.kind, "handlebar"))
+   {
+      /* Bent bar, clutch and brake levers, with inset rubber grips. */
+      static const uint8_t bar[] = {
+         12, ART_PT(144,1120), ART_PT(1110,1120), ART_PT(1690,1900),
+         ART_PT(2406,1900), ART_PT(2986,1120), ART_PT(3952,1120),
+         ART_PT(3952,1680), ART_PT(3030,1680), ART_PT(2610,2240),
+         ART_PT(1486,2240), ART_PT(1066,1680), ART_PT(144,1680),
+         4, ART_PT(224,700), ART_PT(1050,930), ART_PT(1050,1080), ART_PT(224,860),
+         4, ART_PT(3872,700), ART_PT(3046,930), ART_PT(3046,1080), ART_PT(3872,860)
+      };
+      static const uint8_t grips[] = {
+         4, ART_PT(260,1230), ART_PT(960,1230), ART_PT(960,1570), ART_PT(260,1570),
+         4, ART_PT(3136,1230), ART_PT(3836,1230), ART_PT(3836,1570), ART_PT(3136,1570)
+      };
+      static const uint16_t outline[] = {0, 37, 50, 65535};
+      static const uint16_t inset[] = {0, 13, 65535};
+      overlay_art_edges(bar, outline, image->pixels, width, height, 16);
+      overlay_art_edges(grips, inset, image->pixels, width, height, 16);
+      overlay_art_edges(grips, inset, image->pixels, width, height, 0);
+   }
    else if (!strcmp(style.kind, "star-circle"))
    {
       /* Material-style 24-unit disc with a five-point knockout. Toggle
        * the star in the same coverage layer to keep its centre clear. */
-#define STAR_POINT(x, y) ((x) >> 4), ((((x) & 15) << 4) | ((y) >> 8)), ((y) & 255)
       static const uint8_t star[] = {
-         10, STAR_POINT(2048, 896), STAR_POINT(2389, 1640),
-         STAR_POINT(3220, 1700), STAR_POINT(2560, 2250),
-         STAR_POINT(2750, 3040), STAR_POINT(2048, 2610),
-         STAR_POINT(1346, 3040), STAR_POINT(1536, 2250),
-         STAR_POINT(876, 1700), STAR_POINT(1707, 1640)
+         10, ART_PT(2048, 896), ART_PT(2389, 1640),
+         ART_PT(3220, 1700), ART_PT(2560, 2250),
+         ART_PT(2750, 3040), ART_PT(2048, 2610),
+         ART_PT(1346, 3040), ART_PT(1536, 2250),
+         ART_PT(876, 1700), ART_PT(1707, 1640)
       };
-#undef STAR_POINT
       static const uint16_t recipe[] = {0, 65535};
       overlay_art_box(image->pixels, width, height, 3413, 0, 1);
       overlay_art_edges(star, recipe, image->pixels, width, height, 0);
@@ -670,16 +692,15 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
       {
          /* Three spokes inside the rim. */
          static const uint16_t recipe[] = {0, 65535};
-#define WHEEL_PT(x, y) ((x) >> 4), ((((x) & 15) << 4) | ((y) >> 8)), ((y) & 255)
          static const uint8_t spokes[] = {
-            8, WHEEL_PT(375,1872), WHEEL_PT(3721,1872),
-            WHEEL_PT(3721,2150), WHEEL_PT(2340,2400),
-            WHEEL_PT(2180,3721), WHEEL_PT(1916,3721),
-            WHEEL_PT(1756,2400), WHEEL_PT(375,2150)
+            8, ART_PT(375,1872), ART_PT(3721,1872),
+            ART_PT(3721,2150), ART_PT(2340,2400),
+            ART_PT(2180,3721), ART_PT(1916,3721),
+            ART_PT(1756,2400), ART_PT(375,2150)
          };
-#undef WHEEL_PT
          overlay_art_edges(spokes, recipe, image->pixels, width, height, 16);
       }
+#undef ART_PT
       else if (legend)
          overlay_art_legend(style.kind + 6, image->pixels, width, height);
       else if (!strncmp(style.kind, "button_", 7))

@@ -997,9 +997,16 @@ bool overlay_editor_test(const char *dir)
          }
          if (!strcmp(overlay_builtin_pads[pad].path, "builtin:arcade-racing") ||
                !strcmp(overlay_builtin_pads[pad].path, "builtin:arcade-racing-manual") ||
-               !strcmp(overlay_builtin_pads[pad].path, "builtin:arcade-racing-rally"))
+               !strcmp(overlay_builtin_pads[pad].path, "builtin:arcade-racing-rally") ||
+               !strcmp(overlay_builtin_pads[pad].path, "builtin:arcade-racing-bike"))
          {
             struct editor_clip_control *page;
+            bool bike = !strcmp(overlay_builtin_pads[pad].path, "builtin:arcade-racing-bike");
+            if (bike)
+            {
+               REQUIRE(!strcmp(overlay_editor_value(10, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "handlebar"));
+               REQUIRE(!strcmp(overlay_editor_value(13, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "label_THROTTLE"));
+            }
             if (!strcmp(overlay_builtin_pads[pad].path, "builtin:arcade-racing-rally"))
             {
                REQUIRE(overlay_editor_count() == 17);
@@ -1035,7 +1042,7 @@ bool overlay_editor_test(const char *dir)
             REQUIRE(overlay_editor_qr_write_page(page_text, sizeof(page_text), &qr_error));
             REQUIRE(strstr(page_text, "\t\\100"));
             REQUIRE(strstr(page_text, "\tZ5") && strstr(page_text, "\t[20"));
-            REQUIRE(strstr(page_text, "\tY125") && strstr(page_text, "analog_l2,") && strstr(page_text, "analog_r2,")
+            REQUIRE(strstr(page_text, bike ? "\tY35" : "\tY125") && strstr(page_text, "analog_l2,") && strstr(page_text, "analog_r2,")
                   && strstr(page_text, "\tXhorizontal") && strstr(page_text, "\tXvertical_invert"));
             page = overlay_editor_qr_read(page_text);
             REQUIRE(page);

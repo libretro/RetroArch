@@ -399,7 +399,7 @@ static const struct pad_control pad_racing[] = {
    { "analog_left", "thumb", -230, 14, 65, 65 },
    { "analog_l2", "label_BRAKE/492826ff/ff927bff/4", 355, 14, 106, 148 },
    { "analog_r2", "label_GAS/143b32ff/64f1bcff/4", 122, 14, 106, 148 },
-   /* Manual and Rally add two paddles above the pedals. */
+   /* Manual, Motorcycle and Rally add two paddles above the pedals. */
    { "l", "label_GEAR_DOWN/202e41ff/abcfffff/4", 355, -245, 106, 56 },
    { "r", "label_GEAR_UP/202e41ff/abcfffff/4", 122, -245, 106, 56 },
    /* Rally only. Leave room for full pedal travel and Start in portrait. */
@@ -449,7 +449,9 @@ const struct overlay_builtin_pad overlay_builtin_pads[] = {
    BUILTIN_PAD_N("arcade-racing-manual", "Arcade Racing - Manual", "Arcade-Racing-Manual",
          pad_center, pad_racing, sizeof(pad_racing) / sizeof(*pad_racing) - 1, 0),
    BUILTIN_PAD("arcade-racing-rally", "Arcade Racing - Rally", "Arcade-Racing-Rally",
-         pad_center, pad_racing, 0)
+         pad_center, pad_racing, 0),
+   BUILTIN_PAD_N("arcade-racing-bike", "Arcade Racing - Motorcycle", "Arcade-Racing-Motorcycle",
+         pad_center, pad_racing, sizeof(pad_racing) / sizeof(*pad_racing) - 1, 0)
 };
 #undef BUILTIN_PAD
 #undef BUILTIN_PAD_N
@@ -581,6 +583,7 @@ const char *overlay_builtin_preferred(const char *preset, const char *playlist_d
 config_file_t *overlay_builtin_load(const char *path)
 {
    const struct overlay_builtin_pad *pad = overlay_builtin_find(path);
+   bool bike = pad && !strcmp(pad->path, "builtin:arcade-racing-bike");
    const unsigned directions = sizeof(pad_dpad) / sizeof(*pad_dpad);
    const struct pad_control *primary;
    unsigned common, stick_start;
@@ -641,6 +644,10 @@ config_file_t *overlay_builtin_load(const char *path)
          if (c->shape)
          {
             const char *shape = c->shape;
+            if (bike && c == pad_racing + 2)
+               shape = "handlebar/282828ff/abcfffff/4";
+            else if (bike && c == pad_racing + 5)
+               shape = "label_THROTTLE/143b32ff/64f1bcff/4";
             snprintf(key, sizeof(key), "overlay%u_desc%u_overlay", page, i);
             if (i == stick_start + 3)
             {
@@ -676,11 +683,11 @@ config_file_t *overlay_builtin_load(const char *path)
                config_set_string(conf, key, "true");
                if (steering)
                {
-                  /* Keep the original 130-unit drag to full lock. */
+                  /* Shorter thumb travel for motorcycle steering. */
                   snprintf(key, sizeof(key), "overlay%u_desc%u_saturate_pct", page, i);
-                  config_set_float(conf, key, 130.0f / c->w);
+                  config_set_float(conf, key, (bike ? 105.0f : 130.0f) / c->w);
                   snprintf(key, sizeof(key), "overlay%u_desc%u_rotation_range", page, i);
-                  config_set_uint(conf, key, 125);
+                  config_set_uint(conf, key, bike ? 35 : 125);
                }
                continue;
             }

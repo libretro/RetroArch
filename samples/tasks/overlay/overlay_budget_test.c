@@ -491,7 +491,8 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          }
       if (!strcmp(data->overlay_path, "builtin:arcade-racing") ||
             !strcmp(data->overlay_path, "builtin:arcade-racing-manual") ||
-            !strcmp(data->overlay_path, "builtin:arcade-racing-rally"))
+            !strcmp(data->overlay_path, "builtin:arcade-racing-rally") ||
+            !strcmp(data->overlay_path, "builtin:arcade-racing-bike"))
          for (i = 0; i < data->size; i++)
          {
             struct overlay_desc *d = data->overlays[i].descs;
@@ -508,7 +509,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                   fabsf(v[4] - 0.25f) < 0.00001f && fabsf(v[5] - 0.5f) < 0.00001f &&
                   fabsf(v[6] - 0.25f) < 0.00001f && fabsf(v[7] - 0.5f - h) < 0.00001f,
                   "wheel rotation changed centre or aspect");
-            CHECK(wheel->rotation_range == 125 && !d[11].reach_right &&
+            CHECK(wheel->rotation_range == (!strcmp(data->overlay_path, "builtin:arcade-racing-bike") ? 35 : 125) && !d[11].reach_right &&
                   wheel->type == OVERLAY_TYPE_ANALOG_LEFT &&
                   (wheel->flags & OVERLAY_DESC_HORIZONTAL) &&
                   (wheel->flags & OVERLAY_DESC_RANGE_MOD_EXCLUSIVE) &&
@@ -1370,7 +1371,7 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32};
       unsigned pad;
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
       {
