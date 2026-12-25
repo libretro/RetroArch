@@ -15,8 +15,9 @@ if start < 0:
 rotate = source[start:source.index('\n/* Take frame bottom-up. */', start)]
 start = source.index('struct ss_raw_copy\n')
 snapshot = source[start:source.index('\nstatic bool take_screenshot_choice(', start)]
-start = source.index('static void screenshot_png_callback_image(')
-callback_image = source[start:source.index('\n}', start) + 2]
+start = source.index('static void screenshot_png_base64(')
+callback = source.index('static void screenshot_png_callback_image(', start)
+callback_image = source[start:source.index('\n}', callback) + 2]
 program = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -236,6 +237,14 @@ static size_t base64_inplace(unsigned char *buf, size_t len, size_t capacity)
    memcpy(buf, "aW1hZ2U=", 9);
    return 8;
 }
+static size_t base64_into(char *out, size_t capacity, const void *src, size_t len)
+{
+   if (capacity < 9)
+      return (size_t)-1;
+   assert(src == file_bytes && len == 5);
+   memcpy(out, "aW1hZ2U=", 9);
+   return 8;
+}
 static char *base64(const void *src, int len, int *out_len)
 {
    assert(len == 5 && !memcmp(src, file_bytes, 5));
@@ -262,6 +271,14 @@ static void callback_storage(void)
    mapped = 1;
    screenshot_png_callback_image(&state, 5);
    CHECK(!reads && !calls && encoded_from == file_bytes, "mapped PNG copied");
+   state.dims = VIDEO_SCALE_PACK(1, 3);
+   state.image_b64 = NULL;
+   screenshot_png_callback_image(&state, 5);
+   CHECK(!reads && !calls && !state.userbuf && state.image_b64 == (char*)pixels
+         && !strcmp(state.image_b64, "aW1hZ2U="), "mapped PNG frame transfer");
+   state.userbuf = pixels;
+   state.image_b64 = NULL;
+   state.dims = VIDEO_SCALE_PACK(1, 2);
    mapped = 0;
    screenshot_png_callback_image(&state, -1);
    CHECK(reads == 1 && !calls && encoded_from == pixels, "source not reused");

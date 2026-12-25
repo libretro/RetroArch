@@ -37,6 +37,10 @@ struct http_connection_t;
 
 struct http_connection_t *net_http_connection_new(const char *url, const char *method, const char *data);
 
+/* Consume a malloc-owned request body, including on failure. */
+struct http_connection_t *net_http_connection_new_owned(const char *url,
+      const char *method, void *data, size_t len);
+
 /**
  * net_http_connection_iterate:
  *

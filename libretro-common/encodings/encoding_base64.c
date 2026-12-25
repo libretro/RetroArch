@@ -25,6 +25,7 @@
 */
 
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <encodings/base64.h>
@@ -61,26 +62,32 @@ static const unsigned char unb64[]={
   0,   0,   0,   0,   0,   0,
 }; /* This array has 256 elements */
 
-/*
-   Converts binary data of length=len to base64 characters.
-   Length of the resultant string is stored in flen
-   (you must pass pointer flen).
-*/
 char* base64(const void* binaryData, int len, int *flen)
 {
-   char* res;
-   int byteNo; /* I need this after the loop */
-   const unsigned char* bin = (const unsigned char*) binaryData;
-   int rc                   = 0; /* result counter */
-   int modulusLen           = len % 3 ;
-   /* 2 gives 1 and 1 gives 2, but 0 gives 0. */
-   int pad                  = ((modulusLen&1)<<1) + ((modulusLen&2)>>1);
+   size_t groups;
+   char *res;
+   if (!flen || len < 0)
+      return NULL;
+   groups = ((size_t)len + 2) / 3;
+   if (groups > INT_MAX / 4)
+      return NULL;
+   *flen = (int)(groups * 4);
+   res = (char*)malloc((size_t)*flen + 1);
+   if (res)
+      base64_into(res, (size_t)*flen + 1, binaryData, (size_t)len);
+   return res;
+}
 
-   *flen                    = 4*(len + pad)/3;
-   if (!(res = (char*) malloc(*flen + 1))) /* and one for the NULL */
-      return 0;
-  
-   for (byteNo=0; byteNo <= len-3; byteNo+=3)
+size_t base64_into(char *res, size_t capacity, const void *binaryData, size_t len)
+{
+   const unsigned char *bin = (const unsigned char*)binaryData;
+   size_t byteNo, rc = 0;
+   size_t tail = len % 3;
+   size_t groups = len / 3 + (tail != 0);
+   if (!res || !capacity || groups > (capacity - 1) / 4)
+      return (size_t)-1;
+
+   for (byteNo = 0; byteNo < len - tail; byteNo += 3)
    {
       unsigned char BYTE0            = bin[byteNo];
       unsigned char BYTE1            = bin[byteNo+1];
@@ -92,14 +99,14 @@ char* base64(const void* binaryData, int len, int *flen)
       res[rc++] = b64[0x3f&BYTE2];
    }
   
-   if (pad==2)
+   if (tail == 1)
    {
       res[rc++] = b64[bin[byteNo] >> 2];
       res[rc++] = b64[(0x3&bin[byteNo])<<4];
       res[rc++] = '=';
       res[rc++] = '=';
    }
-   else if (pad==1)
+   else if (tail == 2)
    {
       res[rc++] = b64[bin[byteNo] >> 2];
       res[rc++] = b64[((0x3&bin[byteNo])<<4) + (bin[byteNo+1] >> 4)];
@@ -107,8 +114,8 @@ char* base64(const void* binaryData, int len, int *flen)
       res[rc++] = '=';
    }
   
-   res[rc]=0; /* NULL TERMINATOR! ;) */
-   return res;
+   res[rc] = 0;
+   return rc;
 }
 
 /* Work back from the padded group. Each group is fully loaded before

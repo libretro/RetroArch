@@ -1346,6 +1346,14 @@ void* task_push_http_transfer_with_headers(const char *url, bool mute,
    return task_push_http_transfer_generic(conn, url, mute, false, cb, user_data);
 }
 
+void *task_push_http_post_transfer_owned(const char *url, char *body,
+      size_t len, bool mute, retro_task_callback_t cb, void *user_data)
+{
+   return task_push_http_transfer_generic(
+         net_http_connection_new_owned(url, "POST", body, len),
+         url, mute, false, cb, user_data);
+}
+
 void* task_push_http_post_transfer(const char *url,
       const char *post_data, bool mute,
       const char *type, retro_task_callback_t cb, void *user_data)

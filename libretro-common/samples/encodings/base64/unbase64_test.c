@@ -116,6 +116,14 @@ static void check_inplace_encode(void)
       int len;
       char *expected = base64(src, (int)n, &len);
       memset(buf, 0xa5, sizeof(buf));
+      if (!expected || base64_into((char*)buf, len, src, n) != (size_t)-1
+            || buf[0] != 0xa5
+            || base64_into((char*)buf, len + 1, src, n) != (size_t)len
+            || memcmp(buf, expected, len + 1) || buf[len + 1] != 0xa5)
+      {
+         printf("[FAILED] separate base64 length %u\n", (unsigned)n);
+         failures++;
+      }
       memcpy(buf, src, n);
       if (!expected
             || base64_inplace(buf, n, len) != (size_t)-1

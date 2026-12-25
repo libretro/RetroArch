@@ -177,8 +177,26 @@ static bool screenshot_png_begin(screenshot_task_state_t *state,
    return true;
 }
 
-/* The encoder is finished and the task owns its packed source until
- * cleanup. Reuse it for a read when the VFS cannot lend the PNG. */
+/* The encoder is finished. Transfer only owned frame storage to the
+ * callback, leaving mapped files and driver-owned pixels untouched. */
+static void screenshot_png_base64(screenshot_task_state_t *state,
+      const uint8_t *png, size_t len)
+{
+   if (state->userbuf && png != state->userbuf)
+   {
+      size_t capacity = (size_t)abs(state->pitch) * VIDEO_SCALE_H(state->dims);
+      size_t encoded = base64_into((char*)state->userbuf, capacity, png, len);
+      if (encoded != (size_t)-1)
+      {
+         state->image_b64 = (char*)state->userbuf;
+         state->image_b64_len = (int)encoded;
+         state->userbuf = NULL;
+         return;
+      }
+   }
+   state->image_b64 = base64(png, (int)len, &state->image_b64_len);
+}
+
 static void screenshot_png_callback_image(screenshot_task_state_t *state,
       int64_t len)
 {
@@ -229,7 +247,7 @@ static void screenshot_png_callback_image(screenshot_task_state_t *state,
          }
       }
       if (png)
-         state->image_b64 = base64(png, (int)len, &state->image_b64_len);
+         screenshot_png_base64(state, png, (size_t)len);
    }
    filestream_close(file);
 }
@@ -261,8 +279,7 @@ static void screenshot_png_end(screenshot_task_state_t *state, bool done)
                state->png = NULL;
             }
             else
-               state->image_b64 = base64(state->png, (int)len,
-                     &state->image_b64_len);
+               screenshot_png_base64(state, state->png, (size_t)len);
          }
       }
       else if (!done)

@@ -858,6 +858,23 @@ error:
    return NULL;
 }
 
+struct http_connection_t *net_http_connection_new_owned(const char *url,
+      const char *method, void *data, size_t len)
+{
+   struct http_connection_t *conn;
+   if (!data && len)
+      return NULL;
+   conn = net_http_connection_new(url, method, NULL);
+   if (!conn)
+   {
+      free(data);
+      return NULL;
+   }
+   conn->postdata = data;
+   conn->contentlength = len;
+   return conn;
+}
+
 /**
  * net_http_connection_iterate:
  *

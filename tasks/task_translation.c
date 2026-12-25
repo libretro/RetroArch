@@ -14,6 +14,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <limits.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -1401,9 +1402,12 @@ static bool http_translate(
 {
    uint8_t *bmp_buffer               = NULL;
    uint64_t buffer_bytes             = 0;
-   char *bmp64_buffer                = NULL;
+   static const char prefix[]        = "{ \"image\": \"";
+   const char *suffix                = NULL;
+   int suffix_len                    = 0;
+   size_t body_len                   = 0;
    rjsonwriter_t *jsonwriter         = NULL;
-   const char *json_buffer           = NULL;
+   char *json_buffer                 = NULL;
    http_translate_ctx_t *ctx         = NULL;
    int bmp64_len                     = 0;
    bool success                      = false;
@@ -1436,22 +1440,14 @@ static bool http_translate(
 #endif
    }
 
-   if (!(bmp64_buffer = base64((void *)bmp_buffer,
-         (int)(sizeof(uint8_t) * buffer_bytes),
-         &bmp64_len)))
+   if (!bmp_buffer || !buffer_bytes || buffer_bytes > INT_MAX / 4 * 3)
       goto finish;
-
+   bmp64_len = (int)((buffer_bytes + 2) / 3 * 4);
    if (!(jsonwriter = rjsonwriter_open_memory()))
       goto finish;
 
-   rjsonwriter_raw(jsonwriter, "{", 1);
-   rjsonwriter_raw(jsonwriter, " ", 1);
-   rjsonwriter_add_string(jsonwriter, "image");
-   rjsonwriter_raw(jsonwriter, ":", 1);
-   rjsonwriter_raw(jsonwriter, " ", 1);
-   rjsonwriter_add_string_len(jsonwriter, bmp64_buffer, bmp64_len);
-
-   /* Form request... */
+   /* Build only the suffix. Base64 contains no JSON metacharacters. */
+   rjsonwriter_raw(jsonwriter, "\"", 1);
    if (sys_lbl)
    {
       rjsonwriter_raw(jsonwriter, ",", 1);
@@ -1500,8 +1496,21 @@ static bool http_translate(
    rjsonwriter_raw(jsonwriter, " ", 1);
    rjsonwriter_raw(jsonwriter, "}", 1);
 
-   if ((json_buffer = rjsonwriter_get_memory_buffer(jsonwriter, NULL)))
+   if ((suffix = rjsonwriter_get_memory_buffer(jsonwriter, &suffix_len)))
    {
+      if ((size_t)bmp64_len + sizeof(prefix) + suffix_len > INT_MAX)
+         goto finish;
+      body_len = sizeof(prefix) - 1 + bmp64_len + suffix_len;
+      if (!(json_buffer = (char*)malloc(body_len + 1)))
+         goto finish;
+      memcpy(json_buffer, prefix, sizeof(prefix) - 1);
+      if (base64_into(json_buffer + sizeof(prefix) - 1, (size_t)bmp64_len + 1,
+               bmp_buffer, (size_t)buffer_bytes) != (size_t)bmp64_len)
+         goto finish;
+      memcpy(json_buffer + sizeof(prefix) - 1 + bmp64_len, suffix,
+            (size_t)suffix_len + 1);
+      free(bmp_buffer);
+      bmp_buffer = NULL;
 #ifdef DEBUG
       if (access_st->ai_service_auto != 2)
          RARCH_LOG("[Translation] Request size: %d\n", bmp64_len);
@@ -1589,9 +1598,11 @@ static bool http_translate(
          {
             ctx->callback = callback;
             ctx->userdata = userdata;
-            task_push_http_post_transfer(new_ai_service_url,
-                  json_buffer, true, NULL, handle_translation_cb, ctx);
-            success = true;
+            success = task_push_http_post_transfer_owned(new_ai_service_url,
+                  json_buffer, body_len, true, handle_translation_cb, ctx) != NULL;
+            json_buffer = NULL;
+            if (!success)
+               free(ctx);
          }
       }
    }
@@ -1599,8 +1610,7 @@ static bool http_translate(
 finish:
    if (bmp_buffer)
       free(bmp_buffer);
-   if (bmp64_buffer)
-      free(bmp64_buffer);
+   free(json_buffer);
    if (jsonwriter)
       rjsonwriter_free(jsonwriter);
    return success;

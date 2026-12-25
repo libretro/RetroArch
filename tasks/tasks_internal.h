@@ -127,6 +127,10 @@ void *task_push_http_transfer_with_user_agent(const char *url, bool mute, const 
 void *task_push_http_transfer_with_headers(const char *url, bool mute, const char *type,
    const char *headers, retro_task_callback_t cb, void *user_data);
 
+/* Takes ownership of body even if the request cannot be queued. */
+void *task_push_http_post_transfer_owned(const char *url, char *body,
+      size_t len, bool mute, retro_task_callback_t cb, void *user_data);
+
 void *task_push_http_post_transfer(const char *url, const char *post_data, bool mute, const char *type,
       retro_task_callback_t cb, void *userdata);
 

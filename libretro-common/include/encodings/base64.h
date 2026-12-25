@@ -21,6 +21,11 @@ RETRO_BEGIN_DECLS
  */
 char* base64(const void* binaryData, int len, int *flen);
 
+/* Encode into separate, non-overlapping storage. Capacity includes the
+ * NUL terminator. Return the length excluding it, or (size_t)-1 without
+ * writing when the output does not fit. */
+size_t base64_into(char *out, size_t capacity, const void *data, size_t len);
+
 /* Expand len bytes at the start of buffer into a NUL-terminated string.
  * Return the encoded length excluding the terminator, or (size_t)-1
  * without writing if capacity is insufficient. */

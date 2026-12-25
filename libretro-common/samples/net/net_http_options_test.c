@@ -81,7 +81,10 @@ static int fetch(const char *url, const char *method, const char *headers,
       const char *content, bool follow, char *body, size_t body_len,
       char **resp_headers)
 {
-   struct http_connection_t *conn = net_http_connection_new(url, method, NULL);
+   bool owned = content && !strcmp(method, "POST");
+   struct http_connection_t *conn = owned
+         ? net_http_connection_new_owned(url, method, strdup(content), strlen(content))
+         : net_http_connection_new(url, method, NULL);
    struct http_t            *http;
    uint8_t                  *data;
    size_t                    len = 0;
@@ -96,7 +99,7 @@ static int fetch(const char *url, const char *method, const char *headers,
    }
    if (headers)
       net_http_connection_set_headers(conn, headers);
-   if (content)
+   if (content && !owned)
       net_http_connection_set_content(conn, "text/plain", strlen(content),
             content);
    net_http_connection_set_redirects(conn, follow);
@@ -194,7 +197,7 @@ int main(void)
       return 1;
    }
    port       = ntohs(addr.sin_port);
-   s.requests = 6;
+   s.requests = 7;
    t          = sthread_create(server_thread, &s);
 
    /* 1: a redirect handed back as it is */
@@ -237,6 +240,13 @@ int main(void)
    CHECK(strstr(s.last, "Accept-Encoding: identity\r\n")
          && strstr(s.last, "User-Agent: libretro\r\n"),
          "default Accept-Encoding and User-Agent");
+
+   /* 7: the connection takes ownership, even on a bad URL. */
+   CHECK(!net_http_connection_new_owned("invalid", "POST", strdup("abc"), 3),
+         "invalid URL rejected");
+   status = fetch(url, "POST", NULL, "aW1hZ2U=", true, body, sizeof(body), NULL);
+   CHECK(status == 200 && strstr(s.last, "Content-Length: 8\r\n")
+         && strstr(s.last, "\r\n\r\naW1hZ2U="), "owned POST body");
 
    sthread_join(t);
    socket_close(s.fd);
