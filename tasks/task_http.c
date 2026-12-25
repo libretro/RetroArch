@@ -151,21 +151,6 @@ static bool task_http_parse_u64(const char **v, uint64_t *out)
    return true;
 }
 
-/* @n in decimal into @buf (at least 21 bytes). */
-static void task_http_u64_str(char *buf, uint64_t n)
-{
-   char tmp[21];
-   size_t i = 0, j = 0;
-   do
-   {
-      tmp[i++] = (char)('0' + (int)(n % 10));
-      n       /= 10;
-   } while (n);
-   while (i)
-      buf[j++] = tmp[--i];
-   buf[j] = '\0';
-}
-
 /* Does "bytes START-END/TOTAL" start at @start? */
 static bool task_http_range_starts_at(const char *v, uint64_t start)
 {
@@ -303,18 +288,33 @@ fail:
 static char *task_http_resume_headers(http_handle_t *http,
       const char *validator)
 {
-   char   offset[21];
+   static const char range[]    = "Range: bytes=";
+   static const char if_range[] = "-\r\nIf-Range: ";
+   char   offset[20];
+   size_t pos = sizeof(offset);
+   uint64_t value = http->sink_written;
    char  *h;
    size_t n;
    size_t v_len = strlen(validator);
    size_t h_len = http->sink_headers ? strlen(http->sink_headers) : 0;
 
-   n = STRLEN_CONST("Range: bytes=-\r\nIf-Range: \r\n")
-         + sizeof(offset) + v_len + h_len;
+   /* Write backwards once so we can size the request exactly. */
+   do
+   {
+      offset[--pos] = (char)('0' + (int)(value % 10));
+      value        /= 10;
+   } while (value);
+
+   n = sizeof(range) - 1 + (sizeof(offset) - pos) + sizeof(if_range) - 1
+         + v_len + 2 + h_len + 1;
    if (!(h = (char*)malloc(n)))
       return NULL;
-   task_http_u64_str(offset, http->sink_written);
-   n      = (size_t)snprintf(h, n, "Range: bytes=%s-\r\nIf-Range: ", offset);
+   memcpy(h, range, sizeof(range) - 1);
+   n = sizeof(range) - 1;
+   memcpy(h + n, offset + pos, sizeof(offset) - pos);
+   n += sizeof(offset) - pos;
+   memcpy(h + n, if_range, sizeof(if_range) - 1);
+   n += sizeof(if_range) - 1;
    memcpy(h + n, validator, v_len);
    n     += v_len;
    h[n++] = '\r';
