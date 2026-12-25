@@ -13,11 +13,19 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/* Crash log for DEBUG=1 libounce builds. The log is opened once at init
- * and kept open; the handlers format into a static buffer and write it
- * with one write(), so nothing allocates or takes a stdio lock while the
- * process is in an unknown state. Addresses are only read after
- * svcQueryMemory says they are mapped and readable. */
+/* The faults of the program, for libounce builds with DEBUG=1 or
+ * HAVE_DYNAMIC=1.
+ *
+ * libounce calls the one handler the program had when it started, so a
+ * core that is loaded later never gets its own: it asks for the faults
+ * with libnx_set_fault_handler(), and has them first. What it does not
+ * take is a crash.
+ *
+ * The crash log is opened once at init and kept open in a DEBUG=1 build,
+ * and at the crash in any other; the handlers format into a static buffer
+ * and write it with one write(), so nothing allocates or takes a stdio
+ * lock while the process is in an unknown state. Addresses are only read
+ * after svcQueryMemory says they are mapped and readable. */
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -43,6 +51,13 @@ static char   crash_buf[8192];
 static size_t crash_len;
 static int    crash_fd = -1;
 
+/* Does not return from a fault that is the core's own: it goes on where
+ * that was. false: not one. */
+typedef bool (*libnx_fault_handler_t)(ThreadExceptionDump *ctx);
+static libnx_fault_handler_t core_fault_handler;
+
+/* For a core, by name. NULL: no more of them, before the core goes. */
+void libnx_set_fault_handler(libnx_fault_handler_t handler);
 void libnx_crash_handler_init(void);
 void __libnx_exception_handler(ThreadExceptionDump *ctx);
 
@@ -66,6 +81,8 @@ static void crash_printf(const char *fmt, ...)
 
 static void crash_flush(void)
 {
+   if (crash_fd < 0)
+      crash_fd = open(CRASH_LOG_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0666);
    if (crash_fd >= 0 && crash_len)
       write(crash_fd, crash_buf, crash_len);
    crash_len = 0;
@@ -123,10 +140,20 @@ static void crash_signal_handler(int sig)
    svcExitProcess();
 }
 
+void libnx_set_fault_handler(libnx_fault_handler_t handler)
+{
+   __atomic_store_n(&core_fault_handler, handler, __ATOMIC_RELEASE);
+}
+
 void __libnx_exception_handler(ThreadExceptionDump *ctx)
 {
    int i;
    u64 sp = ctx->sp.x;
+   libnx_fault_handler_t handler = __atomic_load_n(&core_fault_handler,
+         __ATOMIC_ACQUIRE);
+
+   if (handler)
+      handler(ctx);
 
    crash_printf("\n=== EXCEPTION ===\n");
    crash_printf("desc=0x%x esr=0x%08x far=0x%016llx pstate=0x%08x\n",

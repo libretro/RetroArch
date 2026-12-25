@@ -138,9 +138,11 @@ BLACKLIST :=
 
 OBJ := $(filter-out $(BLACKLIST),$(OBJ))
 
-# Switch 2 crash handler
+# Switch 2 crash handler, which also hands a core that is loaded its faults
 ifeq ($(DEBUG),1)
   DEFINES += -DDEBUG
+endif
+ifneq (,$(filter 1,$(DEBUG) $(HAVE_DYNAMIC)))
   OBJ += os/libnx/crash_handler.o
 endif
 
@@ -188,6 +190,8 @@ LDFLAGS	=	-specs=$(DEVKITPRO)/libounce/switch.specs $(ARCH) -Wl,--allow-multiple
 
 ifeq ($(HAVE_DYNAMIC),1)
   LDFLAGS = -specs=$(SWITCH2_SHARED_SPECS) $(ARCH) $(SWITCH2_SHARED_LIBPATHS) -Wl,--allow-multiple-definition -Wl,-Map,$(notdir $*.map)
+  # (os/libnx/crash_handler.c: a core's nro finds it in the program)
+  LDFLAGS += -Wl,--export-dynamic-symbol='libnx_set_fault_handler' -Wl,--gc-keep-exported
 endif
 
 # add things from Makefile.common
