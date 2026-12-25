@@ -247,7 +247,7 @@ static char *base64(const void *src, int len, int *out_len)
 #undef free
 static void callback_storage(void)
 {
-   uint8_t pixels[6];
+   uint8_t pixels[9];
    screenshot_task_state_t state;
    memset(&state, 0, sizeof(state));
    state.pitch = -3;
@@ -262,16 +262,27 @@ static void callback_storage(void)
    mapped = 0;
    screenshot_png_callback_image(&state, -1);
    CHECK(reads == 1 && !calls && encoded_from == pixels, "source not reused");
+   state.dims = VIDEO_SCALE_PACK(1, 3);
+   state.image_b64 = NULL;
+   short_read = 1;
+   screenshot_png_callback_image(&state, 5);
+   CHECK(state.userbuf == pixels && !state.image_b64 && !calls, "failed read lost frame");
+   short_read = 0;
+   screenshot_png_callback_image(&state, 5);
+   CHECK(!state.userbuf && state.image_b64 == (char*)pixels && !calls
+         && !strcmp(state.image_b64, "aW1hZ2U="), "callback did not take frame");
+   state.image_b64 = NULL;
+   state.userbuf = pixels;
    state.dims = VIDEO_SCALE_PACK(1, 1);
    screenshot_png_callback_image(&state, 5);
-   CHECK(calls == 1 && live_bytes == 9 && reads == 2 && state.image_b64
+   CHECK(calls == 1 && live_bytes == 9 && reads == 4 && state.image_b64
          && !strcmp(state.image_b64, "aW1hZ2U=") && state.image_b64_len == 8,
          "small source fallback did not reuse callback allocation");
    snapshot_free(state.image_b64);
    state.image_b64 = NULL;
    budget = 0;
    screenshot_png_callback_image(&state, 5);
-   CHECK(!state.image_b64 && !live_bytes && reads == 2, "callback allocation failure");
+   CHECK(!state.image_b64 && !live_bytes && reads == 4, "callback allocation failure");
    budget = -1;
    short_read = 1;
    state.image_b64 = NULL;

@@ -214,23 +214,26 @@ static void screenshot_png_callback_image(screenshot_task_state_t *state,
       {
          size_t capacity = (size_t)abs(state->pitch) * VIDEO_SCALE_H(state->dims);
          void *dst = state->userbuf;
-         if (dst && (size_t)len <= capacity)
+         size_t bytes = ((size_t)len + 2) / 3 * 4 + 1;
+         if (dst && (size_t)len <= capacity && capacity < bytes)
             png = filestream_read(file, dst, len) == len
                ? (const uint8_t*)dst : NULL;
          else
          {
-            /* The packed source is too small. Read straight into the
-             * callback allocation and expand backwards in place. */
-            size_t bytes = ((size_t)len + 2) / 3 * 4 + 1;
-            uint8_t *out = (uint8_t*)malloc(bytes);
+            /* Transfer the packed frame to the callback when it fits
+             * both the file and its backwards Base64 expansion. */
+            uint8_t *out = dst && capacity >= bytes
+               ? (uint8_t*)dst : (uint8_t*)malloc(bytes);
             png = NULL;
             if (out && filestream_read(file, out, len) == len
                   && base64_inplace(out, (size_t)len, bytes) == bytes - 1)
             {
+               if (out == dst)
+                  state->userbuf = NULL;
                state->image_b64 = (char*)out;
                state->image_b64_len = (int)(bytes - 1);
             }
-            else
+            else if (out != dst)
                free(out);
          }
       }

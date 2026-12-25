@@ -70,31 +70,48 @@ static int test_repeat_links(void)
 {
    struct rdeflate *a = (struct rdeflate*)rdeflate_new(6, 15);
    struct rdeflate *b = (struct rdeflate*)rdeflate_new(6, 15);
-   unsigned len, extra;
+   unsigned len, extra, period;
    int ok = a && b;
    for (len = 32; ok && len <= RD_MAX_MATCH; len++)
    {
       uint32_t pos = RD_WINDOW - len / 2;
       uint32_t stop = pos + len;
-      for (extra = 0; extra <= 4; extra++)
+      for (period = 1; ok && period <= 8; period++)
       {
-         uint32_t q;
-         int bounded = extra < 4;
-         a->hoff = b->hoff = RD_WINDOW + 1;
-         a->win_len = b->win_len = stop + extra;
-         memset(a->win + pos - 1, len, len + 1);
-         memset(a->win + stop, len + 1, extra);
-         b->view = a->win;
-         rd_insert(a, pos, bounded);
-         rd_insert_repeat(a, pos, stop, bounded);
-         for (q = pos; q < rd_insert_end(stop, b->win_len); q++)
-            rd_insert(b, q, bounded);
-         if (memcmp(a->head, b->head, sizeof(a->head)) ||
-             memcmp(a->prev, b->prev, sizeof(a->prev)))
+         for (extra = 0; extra <= 4; extra++)
          {
-            printf("FAIL: repeat length %u, trailing bytes %u\n", len, extra);
-            ok = 0;
-            break;
+            uint32_t q;
+            uint8_t *input;
+            int bounded = extra < 4;
+            a->hoff = b->hoff = RD_WINDOW + 1;
+            a->win_len = b->win_len = stop + extra;
+            /* Exact-sized borrowed input exposes a fourth-byte overread.
+             * Include repeated phases to force the collision fallback. */
+            input = (uint8_t*)malloc(a->win_len);
+            if (!input)
+            {
+               ok = 0;
+               break;
+            }
+            for (q = pos; q < stop; q++)
+               input[q] = (uint8_t)(len % 7 ? q % period : 0);
+            memset(input + stop, len & 1 ? 0xff : 0, extra);
+            a->view = b->view = input;
+            rd_insert(a, pos, bounded);
+            rd_insert_repeat(a, pos, stop, period, bounded);
+            for (q = pos; q < rd_insert_end(stop, b->win_len); q++)
+               rd_insert(b, q, bounded);
+            free(input);
+            a->view = a->win;
+            b->view = b->win;
+            if (memcmp(a->head, b->head, sizeof(a->head)) ||
+                memcmp(a->prev, b->prev, sizeof(a->prev)))
+            {
+               printf("FAIL: period %u, length %u, trailing bytes %u\n",
+                     period, len, extra);
+               ok = 0;
+               break;
+            }
          }
       }
    }

@@ -2518,7 +2518,7 @@ static uint8_t *planarize_audio(ffmpeg_t *handle)
    return (uint8_t*)handle->audio.planar_buf;
 }
 
-static bool encode_audio(ffmpeg_t *handle, bool dry)
+static bool encode_audio(ffmpeg_t *handle, bool dry, bool prepared)
 {
    int ret;
    AVFrame *frame = handle->audio.frame;
@@ -2532,7 +2532,7 @@ static bool encode_audio(ffmpeg_t *handle, bool dry)
 #else
       int nb_channels = handle->audio.codec->channels;
 #endif
-      uint8_t *samples = planarize_audio(handle);
+      uint8_t *samples = prepared ? handle->audio.buffer : planarize_audio(handle);
       frame->nb_samples     = (int)handle->audio.frames_in_buffer;
       frame->pts            = handle->audio.frame_cnt;
 
@@ -2780,9 +2780,9 @@ static bool ffmpeg_audio_resample(ffmpeg_t *handle,
    return true;
 }
 
-static bool ffmpeg_encode_buffered_audio(ffmpeg_t *handle)
+static bool ffmpeg_encode_buffered_audio(ffmpeg_t *handle, bool prepared)
 {
-   if (!encode_audio(handle, false))
+   if (!encode_audio(handle, false, prepared))
       return false;
    handle->audio.frame_cnt += handle->audio.frames_in_buffer;
    handle->audio.frames_in_buffer = 0;
@@ -2832,9 +2832,27 @@ static bool ffmpeg_push_audio_thread(ffmpeg_t *handle,
             && require_block)
          break;
 
-      if (!ffmpeg_encode_buffered_audio(handle))
+      if (!ffmpeg_encode_buffered_audio(handle, false))
          return false;
    }
+   return true;
+}
+
+/* Deinterleave a complete, contiguous S16 block directly into its
+ * encoder frame. Leave split or unaligned spans for the packed path. */
+static bool ffmpeg_read_planar_s16(ffmpeg_t *handle, size_t frames)
+{
+   const void *src;
+   size_t bytes = frames * handle->params.channels * sizeof(int16_t);
+   size_t span = retro_spsc_read_begin(&handle->audio_fifo, &src);
+   if (span < bytes || (uintptr_t)src % sizeof(int16_t))
+   {
+      retro_spsc_read_end(&handle->audio_fifo, 0);
+      return false;
+   }
+   planarize_s16((int16_t*)handle->audio.buffer, (const int16_t*)src,
+         frames, handle->params.channels);
+   retro_spsc_read_end(&handle->audio_fifo, bytes);
    return true;
 }
 
@@ -2846,6 +2864,18 @@ static bool ffmpeg_audio_fifo_take(ffmpeg_t *handle, void **scratch,
    struct record_audio_data aud = {0};
    size_t bytes = frames * handle->params.channels * sizeof(int16_t);
    void *dst;
+   if (handle->audio.is_planar && !handle->audio.use_float
+         && !handle->audio.resampler && !handle->audio.resampler_int16
+         && !handle->audio.frames_in_buffer && handle->audio.buffer
+         && handle->params.channels > 1 && frames > 1
+         && frames == (size_t)handle->audio.codec->frame_size
+         && ffmpeg_read_planar_s16(handle, frames))
+   {
+      if (notify_space)
+         retro_eventcount_notify(&handle->space);
+      handle->audio.frames_in_buffer = frames;
+      return ffmpeg_encode_buffered_audio(handle, true);
+   }
    /* Convert each readable span before releasing it. A wrap can split a
     * multichannel frame, so the destination offset is measured in samples. */
    if (handle->audio.use_float && !handle->audio.resampler
@@ -2871,7 +2901,7 @@ static bool ffmpeg_audio_fifo_take(ffmpeg_t *handle, void **scratch,
             retro_eventcount_notify(&handle->space);
          handle->audio.frames_in_buffer = frames;
          return frames < (size_t)handle->audio.codec->frame_size
-               || ffmpeg_encode_buffered_audio(handle);
+               || ffmpeg_encode_buffered_audio(handle, false);
       }
       retro_spsc_read_end(&handle->audio_fifo, 0);
    }
@@ -2897,9 +2927,9 @@ static bool ffmpeg_audio_fifo_take(ffmpeg_t *handle, void **scratch,
 static void ffmpeg_flush_audio(ffmpeg_t *handle)
 {
    if (handle->audio.frames_in_buffer)
-      ffmpeg_encode_buffered_audio(handle);
+      ffmpeg_encode_buffered_audio(handle, false);
 
-   encode_audio(handle, true);
+   encode_audio(handle, true, false);
 }
 
 /* The frame copy the encoder side reads a frame into when the ring

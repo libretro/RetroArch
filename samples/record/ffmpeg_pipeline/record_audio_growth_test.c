@@ -193,7 +193,7 @@ static int planar_growth(unsigned channels, bool floating)
       release_buffers(ff);
       return failed;
    }
-   if (encode_audio(ff, false) || !ff->encode_failed || ff->audio.planar_buf
+   if (encode_audio(ff, false, false) || !ff->encode_failed || ff->audio.planar_buf
          || ff->audio.planar_buf_frames) failed = 1;
    fail_at = 0;
    if (!planarize_audio(ff)) failed = 1;
@@ -262,6 +262,26 @@ static int converted_fifo_push(void)
          || retro_spsc_read(&ff.audio_fifo, output, 48) != 48 || memcmp(input, output, 48))
       failed = 1;
    retro_eventcount_free(&ff.data);
+   retro_spsc_free(&ff.audio_fifo);
+   return failed;
+}
+
+static int direct_planar_s16(void)
+{
+   ffmpeg_t ff = {0};
+   const int16_t src[] = {1, 2, 3, 4, 5, 6};
+   const int16_t want[] = {1, 4, 2, 5, 3, 6};
+   int16_t out[6];
+   int failed;
+   ff.params.channels = 3;
+   ff.audio.buffer = (uint8_t*)out;
+   if (!retro_spsc_init(&ff.audio_fifo, 64))
+      return 1;
+   retro_spsc_write(&ff.audio_fifo, src, sizeof(src));
+   failed = ffmpeg_read_planar_s16(&ff, 3)
+         || !ffmpeg_read_planar_s16(&ff, 2)
+         || memcmp(out, want, sizeof(out)) || ff.audio.planar_buf
+         || retro_spsc_read(&ff.audio_fifo, out, sizeof(out));
    retro_spsc_free(&ff.audio_fifo);
    return failed;
 }
@@ -428,6 +448,7 @@ int record_audio_growth_test_run(void)
    int failed = 0;
    failed |= silence_tail(0, false);
    failed |= wrapped_silence();
+   failed |= direct_planar_s16();
    failed |= wrapped_float_tail();
    failed |= converted_fifo_push();
    failed |= silence_tail(1, false);

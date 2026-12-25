@@ -95,6 +95,7 @@
 #if defined(__SSE2__) || (defined(_MSC_VER) && (defined(_M_X64) \
    || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)))
 #include <emmintrin.h>
+#define RD_MATCH_SSE2 1
 #define RD_ADLER_SIMD 1
 
 static INLINE uint32_t rd_adler_hsum(__m128i v)
@@ -2759,6 +2760,14 @@ static uint32_t rd_hash(struct rdeflate *s, const uint8_t *p)
 #endif
 }
 
+static INLINE int32_t rd_link_hash(struct rdeflate *s, uint32_t pos, uint32_t h)
+{
+   int32_t prev = s->head[h];
+   s->prev[pos & RD_WMASK] = prev;
+   s->head[h] = (int32_t)pos + s->hoff;
+   return prev - s->hoff;
+}
+
 /* Insert position `pos` into its hash chain; return the previous head
  * as a position, or -1 if the chain was empty.
  *
@@ -2778,7 +2787,6 @@ static uint32_t rd_hash(struct rdeflate *s, const uint8_t *p)
 static INLINE int32_t rd_insert(struct rdeflate *s, uint32_t pos, int bounded)
 {
    uint32_t h;
-   int32_t prev;
    if (bounded && pos + RD_MIN_MATCH == s->win_len)
    {
       uint8_t key[4] = {0};
@@ -2787,10 +2795,7 @@ static INLINE int32_t rd_insert(struct rdeflate *s, uint32_t pos, int bounded)
    }
    else
       h = rd_hash(s, s->view + pos);
-   prev = s->head[h];
-   s->prev[pos & RD_WMASK] = prev;
-   s->head[h] = (int32_t)pos + s->hoff;
-   return prev - s->hoff;
+   return rd_link_hash(s, pos, h);
 }
 
 /* Insert every position in [q, stop) - the interior of a match just
@@ -2869,16 +2874,12 @@ static INLINE uint32_t rd_insert_end(uint32_t stop, uint32_t end)
    return stop < lim ? stop : lim;
 }
 
-/* A distance-one match repeats one byte. Every key wholly inside it
- * hashes to the bucket just updated at pos, so link those positions
- * directly and publish the head once. Split at the ring boundary to
- * keep the stores contiguous. The last two keys can cross the match. */
-static void rd_insert_repeat(struct rdeflate *s, uint32_t pos,
-      uint32_t stop, int bounded)
+/* In a periodic match with distinct hash buckets, each interior key
+ * links to the same phase of the previous period. Split at the ring
+ * boundary so that the stores stay contiguous. */
+static INLINE void rd_link_period(struct rdeflate *s, uint32_t q,
+      uint32_t tail, uint32_t period)
 {
-   uint32_t h = rd_hash(s, s->view + pos);
-   uint32_t q = pos + 1;
-   uint32_t tail = stop - (RD_MIN_MATCH - 1);
    int32_t off = s->hoff;
    while (q < tail)
    {
@@ -2888,10 +2889,57 @@ static void rd_insert_repeat(struct rdeflate *s, uint32_t pos,
       if (n > tail - q)
          n = tail - q;
       for (j = 0; j < n; j++)
-         s->prev[i + j] = off + (int32_t)(q + j - 1);
+         s->prev[i + j] = off + (int32_t)(q + j - period);
       q += n;
    }
-   s->head[h] = off + (int32_t)(tail - 1);
+}
+
+/* Seed one period. If two phases share a bucket (including patterns
+ * with a shorter period), finish with ordinary insertion. */
+static void rd_insert_repeat(struct rdeflate *s, uint32_t pos,
+      uint32_t stop, uint32_t period, int bounded)
+{
+   uint32_t q = pos + period;
+   uint32_t tail = stop - (RD_MIN_MATCH - 1);
+   uint32_t k;
+   int32_t off = s->hoff;
+   if (period == 1)
+   {
+      uint32_t h = rd_hash(s, s->view + pos);
+      /* Long runs often continue past the 258-byte match limit.
+       * Include both crossing keys if their bytes still repeat. */
+      if (stop + 2 <= s->win_len && s->view[stop] == s->view[pos]
+            && s->view[stop + 1] == s->view[pos])
+      {
+         rd_link_period(s, q, stop, 1);
+         s->head[h] = off + (int32_t)(stop - 1);
+         return;
+      }
+      rd_link_period(s, q, tail, 1);
+      s->head[h] = off + (int32_t)(tail - 1);
+      rd_insert_range(s, tail, rd_insert_end(stop, s->win_len), bounded);
+      return;
+   }
+   rd_insert_run(s, pos + 1, q);
+   for (k = 0; k < period; k++)
+   {
+      uint32_t h = rd_hash(s, s->view + pos + k);
+      if (s->head[h] != off + (int32_t)(pos + k))
+      {
+         rd_insert_range(s, q, rd_insert_end(stop, s->win_len), bounded);
+         return;
+      }
+   }
+   rd_link_period(s, q, tail, period);
+   for (k = 0; k < period; k++)
+   {
+      uint32_t last = tail - 1 - k;
+      /* Hash the preceding period so even a final three-byte key
+       * has a readable fourth byte on borrowed input. */
+      uint32_t h = rd_hash(s, s->view + last - period);
+      s->head[h] = off + (int32_t)last;
+   }
+   /* The last two keys can extend beyond the match. */
    rd_insert_range(s, tail, rd_insert_end(stop, s->win_len), bounded);
 }
 
@@ -2951,7 +2999,8 @@ static INLINE uint32_t rd_longest_match(struct rdeflate *s, uint32_t pos,
             continue;
          }
          {
-            /* Compare 8 bytes at a time: load a word from each side, XOR, and
+            /* Compare full SSE2 vectors where available. For the word
+             * loop, load a word from each side, XOR, and
              * on a mismatch locate the first differing byte from the low end of
              * the XOR (which corresponds to the first byte in memory order on
              * little-endian; on big-endian we take the high end).  This turns a
@@ -2961,6 +3010,25 @@ static INLINE uint32_t rd_longest_match(struct rdeflate *s, uint32_t pos,
             const uint8_t *sc  = scan;
             const uint8_t *mp  = m;
             uint32_t l = 0;
+#ifdef RD_MATCH_SSE2
+            /* Bound code growth when the full lookahead is constant. */
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
+#pragma GCC unroll 1
+#endif
+            while (l + 16 <= max_len)
+            {
+               __m128i a16 = _mm_loadu_si128((const __m128i*)(sc + l));
+               __m128i b16 = _mm_loadu_si128((const __m128i*)(mp + l));
+               unsigned diff = (unsigned)_mm_movemask_epi8(
+                     _mm_cmpeq_epi8(a16, b16)) ^ 0xffffu;
+               if (diff)
+               {
+                  l += (uint32_t)compat_ctz_u64(diff);
+                  goto match_done;
+               }
+               l += 16;
+            }
+#endif
             while (l < (bounded ? max_len & ~7u : max_len))
             {
                uint64_t a, b, x;
@@ -2987,6 +3055,9 @@ static INLINE uint32_t rd_longest_match(struct rdeflate *s, uint32_t pos,
             else if (bounded && l == (max_len & ~7u))
                while (l < max_len && sc[l] == mp[l])
                   l++;
+#ifdef RD_MATCH_SSE2
+match_done:
+#endif
             if (l > best_len)
             {
                best_len  = l;
@@ -3254,6 +3325,10 @@ static INLINE void rd_parse_until(struct rdeflate *s, uint32_t limit, int bounde
       const uint8_t *win       = s->view;
       struct rd_sym *syms      = s->syms;
       uint16_t      *freq_lit  = s->freq_lit;
+      /* Pipeline the next literal's hash with the current search.
+       * Even a maximum match leaves a full readable key because
+       * the bulk loop runs only with RD_MAX_MATCH + 7 lookahead. */
+      uint32_t hash = bounded ? 0 : rd_hash(s, win + pos);
 
 /* Record a literal against the local counters. */
 #define RD_PARSE_LIT(c) do { \
@@ -3278,8 +3353,10 @@ static INLINE void rd_parse_until(struct rdeflate *s, uint32_t limit, int bounde
          while (pos < limit && nsyms < RD_BLOCK_SYMS - 2)
          {
             uint32_t mdist = 0;
-            int32_t first = rd_insert(s, pos, 0);
-            uint32_t mlen = first < 0 ? 0 : rd_longest_match(s, pos,
+            int32_t first = rd_link_hash(s, pos, hash);
+            uint32_t mlen;
+            hash = rd_hash(s, win + pos + 1);
+            mlen = first < 0 ? 0 : rd_longest_match(s, pos,
                   first, RD_MAX_MATCH, RD_MIN_MATCH - 1, &mdist, 0);
             if (!mlen)
             {
@@ -3291,6 +3368,7 @@ static INLINE void rd_parse_until(struct rdeflate *s, uint32_t limit, int bounde
                RD_PARSE_MATCH(mlen, mdist);
                rd_insert_run(s, pos + 1, pos + (mlen > 32 ? 8 : mlen));
                pos += mlen;
+               hash = rd_hash(s, win + pos);
             }
          }
          s->pos = pos;
@@ -3313,7 +3391,10 @@ static INLINE void rd_parse_until(struct rdeflate *s, uint32_t limit, int bounde
          /* insert the current position into the hash chain and find a match */
          if (max_len >= RD_MIN_MATCH)
          {
-            int32_t first = rd_insert(s, pos, bounded);
+            int32_t first = bounded ? rd_insert(s, pos, 1)
+                  : rd_link_hash(s, pos, hash);
+            if (!bounded)
+               hash = rd_hash(s, win + pos + 1);
             /* When a match is pending from the previous byte, only a strictly
              * longer match here matters -- start the search bar at prev_len. */
             if (first >= 0)
@@ -3352,6 +3433,8 @@ static INLINE void rd_parse_until(struct rdeflate *s, uint32_t limit, int bounde
                stop = (pos - 1) + prev_len;
                rd_insert_range(s, pos + 1, rd_insert_end(stop, end), bounded);
                pos = stop;
+               if (!bounded)
+                  hash = rd_hash(s, win + pos);
             }
          }
          else
@@ -3363,12 +3446,14 @@ static INLINE void rd_parse_until(struct rdeflate *s, uint32_t limit, int bounde
                RD_PARSE_MATCH(mlen, mdist);
                stop = pos + mlen;
                /* Preserve the greedy loop's insertion limit for long matches. */
-               if (lazy && mdist == 1 && mlen >= 32)
-                  rd_insert_repeat(s, pos, stop, bounded);
+               if (lazy && mdist <= 8 && mlen >= 32)
+                  rd_insert_repeat(s, pos, stop, mdist, bounded);
                else
                   rd_insert_range(s, pos + 1, rd_insert_end(
                         !lazy && mlen > 32 ? pos + 8 : stop, end), bounded);
                pos = stop;
+               if (!bounded)
+                  hash = rd_hash(s, win + pos);
             }
             else
             {
@@ -3952,7 +4037,19 @@ static void rd_own_window(struct rdeflate *s)
 {
    if (s->view != s->win)
    {
-      memcpy(s->win, s->view, s->win_len);
+      /* After block selection only stored bytes and future matches
+       * need the input. Preserve an undecided block in full. */
+      uint32_t start = s->block_start;
+      if (s->emitting)
+         start = s->use_stored ? s->sym_cursor : s->pos;
+      if (!s->block_final)
+      {
+         uint32_t history = s->pos > s->max_dist ? s->pos - s->max_dist : 0;
+         if (history < start)
+            start = history;
+      }
+      if (start < s->win_len)
+         memcpy(s->win + start, s->view + start, s->win_len - start);
       s->view = s->win;
    }
 }

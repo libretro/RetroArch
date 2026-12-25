@@ -705,33 +705,6 @@ static INLINE int rpng_paeth_pred(int a, int b, int c)
    return (a & ~nota) | (bc & nota);
 }
 
-static unsigned count_sad(const uint8_t *data, size_t len)
-{
-   size_t i = 0;
-   unsigned cnt = 0;
-#if defined(RPNG_ENC_SSE2)
-   {
-      __m128i acc = _mm_setzero_si128();
-      for (; i + 16 <= len; i += 16)
-         acc = _mm_add_epi64(acc, _mm_sad_epu8(
-                  rpng_abs_i8(_mm_loadu_si128((const __m128i*)(data + i))),
-                  _mm_setzero_si128()));
-      cnt = rpng_sad_final(acc);
-   }
-#elif defined(RPNG_ENC_NEON)
-   {
-      uint32x4_t acc = vdupq_n_u32(0);
-      for (; i + 16 <= len; i += 16)
-         acc = vpadalq_u16(acc, vpaddlq_u8(rpng_abs_i8(vld1q_u8(data + i))));
-      cnt = vgetq_lane_u32(acc, 0) + vgetq_lane_u32(acc, 1)
-          + vgetq_lane_u32(acc, 2) + vgetq_lane_u32(acc, 3);
-   }
-#endif
-   for (; i < len; i++)
-      cnt += rpng_abs8(data[i]);
-   return cnt;
-}
-
 static unsigned filter_up(uint8_t *target, const uint8_t *line,
       const uint8_t *prev, unsigned width, unsigned bpp)
 {
@@ -773,47 +746,59 @@ static unsigned filter_up(uint8_t *target, const uint8_t *line,
 }
 
 static unsigned filter_sub(uint8_t *target, const uint8_t *line,
-      unsigned width, unsigned bpp)
+      unsigned width, unsigned bpp, unsigned *none)
 {
    size_t i, len = (size_t)width * bpp;
-   unsigned cnt = 0;
+   unsigned raw, cnt = 0;
    for (i = 0; i < bpp && i < len; i++)
    {
       target[i] = line[i];
       cnt      += rpng_abs8(target[i]);
    }
+   raw = cnt;
 #if defined(RPNG_ENC_SSE2)
    {
+      __m128i plain = _mm_setzero_si128();
       __m128i acc = _mm_setzero_si128();
       for (; i + 16 <= len; i += 16)
       {
-         __m128i v = _mm_sub_epi8(
-               _mm_loadu_si128((const __m128i*)(line + i)),
+         __m128i x = _mm_loadu_si128((const __m128i*)(line + i));
+         __m128i v = _mm_sub_epi8(x,
                _mm_loadu_si128((const __m128i*)(line + i - bpp)));
+         plain = _mm_add_epi64(plain,
+               _mm_sad_epu8(rpng_abs_i8(x), _mm_setzero_si128()));
          _mm_storeu_si128((__m128i*)(target + i), v);
          acc = _mm_add_epi64(acc,
                _mm_sad_epu8(rpng_abs_i8(v), _mm_setzero_si128()));
       }
+      raw += rpng_sad_final(plain);
       cnt += rpng_sad_final(acc);
    }
 #elif defined(RPNG_ENC_NEON)
    {
+      uint32x4_t plain = vdupq_n_u32(0);
       uint32x4_t acc = vdupq_n_u32(0);
       for (; i + 16 <= len; i += 16)
       {
-         uint8x16_t v = vsubq_u8(vld1q_u8(line + i), vld1q_u8(line + i - bpp));
+         uint8x16_t x = vld1q_u8(line + i);
+         uint8x16_t v = vsubq_u8(x, vld1q_u8(line + i - bpp));
+         plain = vpadalq_u16(plain, vpaddlq_u8(rpng_abs_i8(x)));
          vst1q_u8(target + i, v);
          acc = vpadalq_u16(acc, vpaddlq_u8(rpng_abs_i8(v)));
       }
+      raw += vgetq_lane_u32(plain, 0) + vgetq_lane_u32(plain, 1)
+           + vgetq_lane_u32(plain, 2) + vgetq_lane_u32(plain, 3);
       cnt += vgetq_lane_u32(acc, 0) + vgetq_lane_u32(acc, 1)
            + vgetq_lane_u32(acc, 2) + vgetq_lane_u32(acc, 3);
    }
 #endif
    for (; i < len; i++)
    {
+      raw += rpng_abs8(line[i]);
       target[i] = (uint8_t)(line[i] - line[i - bpp]);
       cnt      += rpng_abs8(target[i]);
    }
+   *none = raw;
    return cnt;
 }
 
@@ -1603,8 +1588,7 @@ static bool rpng_encode_row(rpng_encoder_t *e)
    else
 #endif
    {
-      scores.none = count_sad(line, line_len);
-      scores.sub  = filter_sub(e->filtered[0], line, width, bpp);
+      scores.sub  = filter_sub(e->filtered[0], line, width, bpp, &scores.none);
       /* On row zero Up ties None and Paeth ties Sub. */
       scores.up   = prev ? filter_up(e->filtered[1], line, prev, width, bpp)
                          : scores.none;
