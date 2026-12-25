@@ -7867,6 +7867,28 @@ static bool prlane_presentable_cb(void *data)
    return retro_atomic_load_acquire_int(&prlane_presentable) != 0;
 }
 
+/* Before driver init, model switching from a destroyed swapchain to
+ * a driver such as D3D12 that supplies no context driver of its own. */
+static void lane_presentable_teardown(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   gfx_ctx_driver_t saved = video_st->current_video_context;
+   unsigned had = failures;
+
+   retro_atomic_store_release_int(&prlane_presentable, 0);
+   video_st->current_video_context.presentable = prlane_presentable_cb;
+   CHECK(!video_context_driver_presentable_direct(),
+         "presentable teardown: active context ignored");
+   video_context_driver_destroy(&video_st->current_video_context);
+   CHECK(video_context_driver_presentable_direct(),
+         "presentable teardown: inherited a dead swapchain");
+   CHECK(video_st->current_video_context.get_metrics != NULL,
+         "presentable teardown: lost metrics fallback");
+   video_st->current_video_context = saved;
+   if (failures == had)
+      fprintf(stderr, "[pass] presentable teardown lane\n");
+}
+
 static void lane_presentable_refresh(void)
 {
    unsigned had = failures;
@@ -21686,6 +21708,8 @@ int main(int argc, char *argv[])
    FILE *cfg;
    char core_path[512];
    unsigned cycles = argc > 1 ? (unsigned)atoi(argv[1]) : 10;
+
+   lane_presentable_teardown();
 
    /* A scratch directory of our own. path_mkdir() rather than a
     * shell: on Windows system() is cmd.exe, which has no mkdir -p and

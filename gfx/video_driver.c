@@ -4111,37 +4111,14 @@ static bool video_context_driver_get_metrics_null(
 
 void video_context_driver_destroy(gfx_ctx_driver_t *ctx_driver)
 {
-   if (!ctx_driver)
-      return;
-
-   ctx_driver->init                       = NULL;
-   ctx_driver->bind_api                   = NULL;
-   ctx_driver->swap_interval              = NULL;
-   ctx_driver->set_video_mode             = NULL;
-   ctx_driver->get_video_size             = NULL;
-   ctx_driver->get_video_output_size      = NULL;
-   ctx_driver->get_video_output_prev      = NULL;
-   ctx_driver->get_video_output_next      = NULL;
-   ctx_driver->get_metrics                =
-      video_context_driver_get_metrics_null;
-   ctx_driver->translate_aspect           = NULL;
-   ctx_driver->update_window_title        = NULL;
-   ctx_driver->check_window               = NULL;
-   ctx_driver->set_resize                 = NULL;
-   ctx_driver->suppress_screensaver       = NULL;
-   ctx_driver->swap_buffers               = NULL;
-   ctx_driver->input_driver               = NULL;
-   ctx_driver->get_proc_address           = NULL;
-   ctx_driver->image_buffer_init          = NULL;
-   ctx_driver->image_buffer_write         = NULL;
-   ctx_driver->show_mouse                 = NULL;
-   ctx_driver->ident                      = NULL;
-   ctx_driver->get_flags                  = NULL;
-   ctx_driver->set_flags                  = NULL;
-   ctx_driver->bind_hw_render             = NULL;
-   ctx_driver->get_context_data           = NULL;
-   ctx_driver->make_current               = NULL;
-   ctx_driver->present_immediate          = NULL;
+   /* A driver such as D3D12 need not install a replacement context.
+    * Drop every hook, including presentable: querying a destroyed
+    * swapchain would keep the runloop in its no-window sleep. */
+   if (ctx_driver)
+   {
+      memset(ctx_driver, 0, sizeof(*ctx_driver));
+      ctx_driver->get_metrics = video_context_driver_get_metrics_null;
+   }
 }
 
 const gfx_ctx_driver_t *video_context_driver_init(
