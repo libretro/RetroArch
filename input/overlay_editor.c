@@ -969,16 +969,20 @@ static bool editor_style(unsigned index, struct overlay_v2_style *style)
    return !strncmp(art, "@shape/", 7) && input_overlay_v2_style_parse(art, style);
 }
 
-void overlay_editor_feel(unsigned index, unsigned *depth, unsigned *threshold)
+void overlay_editor_feel(unsigned index, unsigned *depth, unsigned *threshold,
+      unsigned *digital)
 {
-   unsigned amount = 0, point = 0;
+   unsigned amount = 0, point = 0, click = 0;
    if (index < overlay_editor_count())
    {
       amount = (unsigned)strtoul(editor_desc(index, "_press_depth"), NULL, 10);
       point = (unsigned)strtoul(editor_desc(index, "_travel_threshold"), NULL, 10);
+      if (overlay_editor_can_adjust(index, OVERLAY_EDIT_DIGITAL_THRESHOLD))
+         click = (unsigned)strtoul(editor_desc(index, "_digital_threshold"), NULL, 10);
    }
    *depth = amount <= 30 ? amount : 0;
    *threshold = point >= 20 && point <= 90 ? point : 0;
+   *digital = click >= 20 && click <= 100 ? click : 0;
 }
 
 void overlay_editor_animation(unsigned index, unsigned *trigger, unsigned *ms,
@@ -1296,7 +1300,8 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
 {
    struct overlay_v2_style style;
    unsigned i;
-   if (prop == OVERLAY_EDIT_DEPTH || prop == OVERLAY_EDIT_SLIDE || prop == OVERLAY_EDIT_DETENT)
+   if (prop == OVERLAY_EDIT_DEPTH || prop == OVERLAY_EDIT_SLIDE ||
+         prop == OVERLAY_EDIT_DETENT || prop == OVERLAY_EDIT_DIGITAL_THRESHOLD)
    {
       const char *desc;
       bool pedal;
@@ -1307,7 +1312,8 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
       if (!pedal && (!strncmp(desc, "analog_", 7) || !strncmp(desc, "retrok_", 7)
             || !strncmp(desc, "nul,", 4) || editor_switches_page(desc)))
          return false;
-      return prop == OVERLAY_EDIT_DEPTH || (pedal ? prop == OVERLAY_EDIT_DETENT
+      return prop == OVERLAY_EDIT_DEPTH || (pedal ?
+            (prop == OVERLAY_EDIT_DETENT || prop == OVERLAY_EDIT_DIGITAL_THRESHOLD)
             : prop == OVERLAY_EDIT_SLIDE);
    }
    if (prop == OVERLAY_EDIT_LED)
@@ -2772,10 +2778,12 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
    float x, y, w, h;
    if (!editor_doc || editor_saving)
       return "";
-   if (prop == OVERLAY_EDIT_DEPTH || prop == OVERLAY_EDIT_SLIDE || prop == OVERLAY_EDIT_DETENT)
+   if (prop == OVERLAY_EDIT_DEPTH || prop == OVERLAY_EDIT_SLIDE ||
+         prop == OVERLAY_EDIT_DETENT || prop == OVERLAY_EDIT_DIGITAL_THRESHOLD)
    {
       const char *value = editor_desc(index, prop == OVERLAY_EDIT_DEPTH ?
-            "_press_depth" : "_travel_threshold");
+            "_press_depth" : prop == OVERLAY_EDIT_DIGITAL_THRESHOLD ?
+            "_digital_threshold" : "_travel_threshold");
       if (!*value || !strcmp(value, "0"))
          return "off";
       snprintf(buf, size, "%s%%", value);
@@ -2877,9 +2885,13 @@ bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, in
       case OVERLAY_EDIT_DEPTH:
       case OVERLAY_EDIT_SLIDE:
       case OVERLAY_EDIT_DETENT:
+      case OVERLAY_EDIT_DIGITAL_THRESHOLD:
       {
          bool depth = prop == OVERLAY_EDIT_DEPTH;
-         const char *suffix = depth ? "_press_depth" : "_travel_threshold";
+         bool digital = prop == OVERLAY_EDIT_DIGITAL_THRESHOLD;
+         int limit = depth ? 30 : digital ? 100 : 90;
+         const char *suffix = depth ? "_press_depth" :
+               digital ? "_digital_threshold" : "_travel_threshold";
          int v;
          char number[12];
          if (!overlay_editor_can_adjust(index, prop))
@@ -2889,10 +2901,10 @@ bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, in
          if (depth)
             v = delta < 0 ? (v <= 0 ? 30 : v - 5) : (v >= 30 ? 0 : v + 5);
          else
-            v = delta < 0 ? (v <= 0 ? 90 : v <= 20 ? 0 : v - 10)
-                          : (v <= 0 ? 20 : v >= 90 ? 0 : v + 10);
+            v = delta < 0 ? (v <= 0 ? limit : v <= 20 ? 0 : v - 10)
+                          : (v <= 0 ? 20 : v >= limit ? 0 : v + 10);
          /* Hand-authored values need not fall on a menu step. */
-         if (v > (depth ? 30 : 90) || (!depth && v < 20))
+         if (v > limit || (!depth && v < 20))
             v = 0;
          snprintf(number, sizeof(number), "%d", v);
          editor_start_change();

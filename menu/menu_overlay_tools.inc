@@ -54,6 +54,7 @@ static enum overlay_editor_property overlay_canvas_style_prop(enum msg_hash_enum
       case MSG_OVERLAY_EDIT_DEPTH: return OVERLAY_EDIT_DEPTH;
       case MSG_OVERLAY_EDIT_SLIDE: return OVERLAY_EDIT_SLIDE;
       case MSG_OVERLAY_EDIT_DETENT: return OVERLAY_EDIT_DETENT;
+      case MSG_OVERLAY_EDIT_DIGITAL_THRESHOLD: return OVERLAY_EDIT_DIGITAL_THRESHOLD;
       default: return OVERLAY_EDIT_OPACITY;
    }
 }
@@ -67,7 +68,8 @@ static void overlay_canvas_style_values(struct canvas_context *ctx, unsigned ind
       const char *value;
       if (ctx->tools[i] == MSG_OVERLAY_EDIT_TEST_TRAVEL)
       {
-         overlay_editor_feel(index, &ctx->depth, &ctx->threshold);
+         overlay_editor_feel(index, &ctx->depth, &ctx->threshold, &ctx->digital);
+         ctx->digital_pressed = false;
          ctx->travel = 0;
          ctx->latched = false;
          continue;
@@ -179,6 +181,8 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       rows[n++] = MSG_OVERLAY_EDIT_DEPTH;
       rows[n++] = overlay_editor_can_adjust(index, OVERLAY_EDIT_DETENT)
             ? MSG_OVERLAY_EDIT_DETENT : MSG_OVERLAY_EDIT_SLIDE;
+      if (overlay_editor_can_adjust(index, OVERLAY_EDIT_DIGITAL_THRESHOLD))
+         rows[n++] = MSG_OVERLAY_EDIT_DIGITAL_THRESHOLD;
       rows[n++] = MSG_OVERLAY_EDIT_TEST_TRAVEL;
    }
    else if (choice == MSG_OVERLAY_EDIT_STYLE)
@@ -249,7 +253,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       }
    }
    else if (choice == MSG_OVERLAY_EDIT_DEPTH || choice == MSG_OVERLAY_EDIT_SLIDE ||
-         choice == MSG_OVERLAY_EDIT_DETENT)
+         choice == MSG_OVERLAY_EDIT_DETENT || choice == MSG_OVERLAY_EDIT_DIGITAL_THRESHOLD)
    {
       changed = overlay_editor_adjust(index, overlay_canvas_style_prop(choice), delta);
       if (changed)

@@ -252,10 +252,12 @@ bool overlay_editor_adjust(unsigned i, enum overlay_editor_property prop, int de
    return true;
 }
 
-void overlay_editor_feel(unsigned index, unsigned *depth, unsigned *threshold)
+void overlay_editor_feel(unsigned index, unsigned *depth, unsigned *threshold,
+      unsigned *digital)
 {
    *depth = 20;
    *threshold = 50;
+   *digital = 90;
 }
 
 void overlay_editor_animation(unsigned i, unsigned *trigger, unsigned *ms,
@@ -987,20 +989,23 @@ static void check_tools(unsigned dims, bool touch)
       int row, mid;
       preview_ticks = 0;
       overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
-      row = panel.y + 2 * panel.row + panel.row / 2;
+      assert(overlay_canvas.context.tools[2] == MSG_OVERLAY_EDIT_DIGITAL_THRESHOLD);
+      row = panel.y + 3 * panel.row + panel.row / 2;
       mid = panel.x + (panel.w + 1) / 2;
       point(&menu, dims, mid, row, true, MENU_ACTION_NOOP);
       assert(preview_ticks == 1 && overlay_canvas.context.latched);
       point(&menu, dims, panel.x + panel.w * 45 / 100, row, true, MENU_ACTION_NOOP);
       assert(preview_ticks == 1 && overlay_canvas.context.latched);
       point(&menu, dims, mid + panel.w, row, true, MENU_ACTION_NOOP);
-      assert(preview_ticks == 1 && overlay_canvas.context.travel == 100);
+      assert(preview_ticks == 2 && overlay_canvas.context.travel == 100 &&
+            overlay_canvas.context.digital_pressed);
       point(&menu, dims, mid, row, false, MENU_ACTION_NOOP);
-      assert(!overlay_canvas.context.travel && !overlay_canvas.context.latched);
+      assert(!overlay_canvas.context.travel && !overlay_canvas.context.latched &&
+            !overlay_canvas.context.digital_pressed);
       point(&menu, dims, mid, row, false, MENU_ACTION_OK);
-      assert(preview_ticks == 2 && overlay_canvas.context.travel == 100);
+      assert(preview_ticks == 3 && overlay_canvas.context.travel == 100);
       point(&menu, dims, mid, row, false, MENU_ACTION_LEFT);
-      assert(overlay_canvas.context.travel == 95 && preview_ticks == 2);
+      assert(overlay_canvas.context.travel == 95 && preview_ticks == 3);
    }
    point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);

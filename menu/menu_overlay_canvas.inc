@@ -73,8 +73,8 @@ struct canvas_context
 {
    enum msg_hash_enums tools[12];
    unsigned tool_count, binding_first;
-   unsigned travel, depth, threshold;
-   bool latched;
+   unsigned travel, depth, threshold, digital;
+   bool latched, digital_pressed;
    bool bindings, multi, style, decrement;
    char current_binding[48];
    bool can_fit, fit_portrait, can_pair;
@@ -1157,8 +1157,12 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
          value = MIN(value + 5, 100u);
       else
          value = value ? 0 : 100;
-      if (overlay_v2_crossed(ctx->threshold, (int16_t)(value * 32767 / 100), &ctx->latched))
-         input_driver_keypress_vibrate();
+      {
+         int16_t travel = (int16_t)(value * 32767 / 100);
+         bool tick = overlay_v2_crossed(ctx->threshold, travel, &ctx->latched);
+         if (overlay_v2_crossed(ctx->digital, travel, &ctx->digital_pressed) || tick)
+            input_driver_keypress_vibrate();
+      }
       ctx->travel = value;
       overlay_canvas.choosing = down;
       overlay_canvas.pressed = down;
@@ -2236,7 +2240,11 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             rect(ctx, dims, panel.x, y, panel.w, line, 0xff172028);
             if (fill)
                rect(ctx, dims, panel.x, y, fill, line,
+                     frame->context.digital_pressed ? 0xff4874ff :
                      frame->context.latched ? 0xffffce54 : 0xffeefaff);
+            if (frame->context.digital)
+               rect(ctx, dims, panel.x + (panel.w - line) * frame->context.digital / 100,
+                     y - line, line, line * 3, 0xff4874ff);
             if (frame->context.threshold)
                rect(ctx, dims, panel.x + panel.w * frame->context.threshold / 100,
                      y - line, line, line * 3, 0xffff953c);

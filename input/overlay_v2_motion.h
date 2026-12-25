@@ -15,6 +15,8 @@ struct overlay_v2_motion
    float sent_scale;
    unsigned duration_ms;
    unsigned phase_us;
+   uint8_t digital_threshold;
+   bool digital_pressed;
    int64_t last_us;
    bool loop, pressed, started;
    bool latched;

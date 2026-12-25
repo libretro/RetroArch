@@ -1149,7 +1149,7 @@ static bool task_overlay_load_desc(
    if (loader->format_version == 2)
    {
       const struct config_entry_list *entry;
-      unsigned depth = 0, threshold = 0;
+      unsigned depth = 0, threshold = 0, digital = 0;
       bool animate;
       bool pedal = desc->type == OVERLAY_TYPE_ANALOG_L2 ||
             desc->type == OVERLAY_TYPE_ANALOG_R2;
@@ -1164,11 +1164,17 @@ static bool task_overlay_load_desc(
                threshold > 90 || BIT256_GET(desc->button_mask, RARCH_OVERLAY_NEXT))
             threshold = 0;
       }
+      if (pedal)
+      {
+         strlcpy_lit(conf_key + _len, "_digital_threshold", sizeof(conf_key) - _len);
+         if (!config_get_uint(conf, conf_key, &digital) || digital < 20 || digital > 100)
+            digital = 0;
+      }
       strlcpy_lit(conf_key + _len, "_anim_trigger", sizeof(conf_key) - _len);
       entry = config_get_entry(conf, conf_key);
       animate = entry && entry->value && !(loader->flags & OVERLAY_LOADER_NO_ANIM)
             && (!strcmp(entry->value, "press") || !strcmp(entry->value, "loop"));
-      if (animate || depth || threshold)
+      if (animate || depth || threshold || digital)
       {
          struct overlay_v2_motion *m;
          unsigned duration;
@@ -1179,7 +1185,8 @@ static bool task_overlay_load_desc(
          m = &input_overlay->motions[desc_idx];
          m->depth = (uint8_t)depth;
          m->threshold = (uint8_t)threshold;
-         if (threshold || (pedal && depth))
+         m->digital_threshold = (uint8_t)digital;
+         if (threshold || digital || (pedal && depth))
             input_overlay->flags |= OVERLAY_HAS_TRAVEL;
          m->loop = !depth && animate && !strcmp(entry->value, "loop");
          strlcpy_lit(conf_key + _len, "_anim_ms", sizeof(conf_key) - _len);

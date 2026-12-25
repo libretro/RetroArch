@@ -426,6 +426,18 @@ typedef struct input_overlay_state
    int touch_count;
 } input_overlay_state_t;
 
+/* Add the digital stage to this poll without changing analog pressure
+ * or clearing a button contributed by another finger. */
+static INLINE void input_overlay_trigger_click(input_overlay_state_t *state,
+      struct overlay_v2_motion *m, enum overlay_type type)
+{
+   unsigned id = type == OVERLAY_TYPE_ANALOG_R2 ?
+         RETRO_DEVICE_ID_JOYPAD_R2 : RETRO_DEVICE_ID_JOYPAD_L2;
+   overlay_v2_crossed(m->digital_threshold, m->travel, &m->digital_pressed);
+   if (m->digital_pressed)
+      BIT256_SET(state->buttons, id);
+}
+
 static INLINE int16_t input_overlay_steer(struct overlay_desc *desc,
       float x, bool first_touch)
 {

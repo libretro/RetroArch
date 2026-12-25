@@ -42475,6 +42475,10 @@ MSG_HASH(
    "Slide Up to Press"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_DIGITAL_THRESHOLD,
+   "Digital Press"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_TEST_TRAVEL,
    "Test Travel"
    )

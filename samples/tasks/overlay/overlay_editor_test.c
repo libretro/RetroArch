@@ -995,25 +995,38 @@ bool overlay_editor_test(const char *dir)
                   }
                }
          }
-         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:arcade-racing"))
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:arcade-racing") ||
+               !strcmp(overlay_builtin_pads[pad].path, "builtin:arcade-racing-manual"))
          {
             struct editor_clip_control *page;
+            if (overlay_editor_count() == 16)
+            {
+               REQUIRE(!strcmp(overlay_editor_value(14, OVERLAY_EDIT_BINDING, value, sizeof(value)), "l"));
+               REQUIRE(!strcmp(overlay_editor_value(15, OVERLAY_EDIT_BINDING, value, sizeof(value)), "r"));
+               REQUIRE(!strcmp(overlay_editor_value(14, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "label_GEAR_DOWN"));
+               REQUIRE(!strcmp(overlay_editor_value(15, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "label_GEAR_UP"));
+            }
             REQUIRE(overlay_editor_group_parent(11) == 10);
+            REQUIRE(!overlay_editor_can_adjust(8, OVERLAY_EDIT_DIGITAL_THRESHOLD));
+            REQUIRE(overlay_editor_adjust(12, OVERLAY_EDIT_DIGITAL_THRESHOLD, -1));
             REQUIRE(!overlay_editor_can_adjust(10, OVERLAY_EDIT_DEPTH));
             REQUIRE(!overlay_editor_can_adjust(12, OVERLAY_EDIT_SLIDE));
             REQUIRE(overlay_editor_adjust(12, OVERLAY_EDIT_DETENT, 1));
             REQUIRE(overlay_editor_adjust(8, OVERLAY_EDIT_SLIDE, 1));
             REQUIRE(overlay_editor_adjust(8, OVERLAY_EDIT_DEPTH, 1));
             {
-               unsigned depth, threshold;
-               overlay_editor_feel(8, &depth, &threshold);
+               unsigned depth, threshold, digital;
+               overlay_editor_feel(8, &depth, &threshold, &digital);
+               REQUIRE(!digital);
                REQUIRE(depth == 5 && threshold == 20);
-               overlay_editor_feel(12, &depth, &threshold);
+               overlay_editor_feel(12, &depth, &threshold, &digital);
+               REQUIRE(digital == 100);
                REQUIRE(depth == 0 && threshold == 20);
             }
             REQUIRE(!strcmp(overlay_editor_value(8, OVERLAY_EDIT_DEPTH, value, sizeof(value)), "5%"));
             REQUIRE(overlay_editor_undo() && overlay_editor_redo());
             REQUIRE(overlay_editor_qr_write_page(page_text, sizeof(page_text), &qr_error));
+            REQUIRE(strstr(page_text, "\t\\100"));
             REQUIRE(strstr(page_text, "\tZ5") && strstr(page_text, "\t[20"));
             REQUIRE(strstr(page_text, "\tY125") && strstr(page_text, "analog_l2,") && strstr(page_text, "analog_r2,")
                   && strstr(page_text, "\tXhorizontal") && strstr(page_text, "\tXvertical_invert"));

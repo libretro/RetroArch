@@ -398,12 +398,17 @@ static const struct pad_control pad_racing[] = {
    { "analog_left", "wheel", -230, 14, 194, 194 },
    { "analog_left", "thumb", -230, 14, 65, 65 },
    { "analog_l2", "label_BRAKE/492826ff/ff927bff/4", 355, 14, 106, 148 },
-   { "analog_r2", "label_GAS/143b32ff/64f1bcff/4", 122, 14, 106, 148 }
+   { "analog_r2", "label_GAS/143b32ff/64f1bcff/4", 122, 14, 106, 148 },
+   /* Only the manual layout includes the two paddles above the pedals. */
+   { "l", "label_GEAR_DOWN/202e41ff/abcfffff/4", 355, -245, 106, 56 },
+   { "r", "label_GEAR_UP/202e41ff/abcfffff/4", 122, -245, 106, 56 }
 };
 
-#define BUILTIN_PAD(id, name, file, center, face, sticks) \
+#define BUILTIN_PAD_N(id, name, file, center, face, count, sticks) \
    { "builtin:" id, name, file "-custom.cfg", center, sizeof(center) / sizeof(*center), \
-     face, sizeof(face) / sizeof(*face), sticks }
+     face, count, sticks }
+#define BUILTIN_PAD(id, name, file, center, face, sticks) \
+   BUILTIN_PAD_N(id, name, file, center, face, sizeof(face) / sizeof(*face), sticks)
 const struct overlay_builtin_pad overlay_builtin_pads[] = {
    { OVERLAY_V2_BUILTIN_PATH, "Neo-Retropad", "Neo-Retropad-custom.cfg", NULL, 0, NULL, 0, 0 },
    BUILTIN_PAD("classic-2", "Classic 2-Button", "Classic-2", pad_center, pad_two, 0),
@@ -437,9 +442,13 @@ const struct overlay_builtin_pad overlay_builtin_pads[] = {
    BUILTIN_PAD("pcfx", "PC-FX", "PC-FX", pad_center, pad_pcfx, 0),
    BUILTIN_PAD("3do", "3DO", "3DO", pad_center, pad_3do, 0),
    BUILTIN_PAD("gp32", "GamePark GP32", "GP32", pad_center, pad_gp32, 0),
-   BUILTIN_PAD("arcade-racing", "Arcade Racing", "Arcade-Racing", pad_center, pad_racing, 0)
+   BUILTIN_PAD_N("arcade-racing", "Arcade Racing", "Arcade-Racing",
+         pad_center, pad_racing, sizeof(pad_racing) / sizeof(*pad_racing) - 2, 0),
+   BUILTIN_PAD("arcade-racing-manual", "Arcade Racing - Manual", "Arcade-Racing-Manual",
+         pad_center, pad_racing, 0)
 };
 #undef BUILTIN_PAD
+#undef BUILTIN_PAD_N
 
 /* Only use extensions to disambiguate systems advertised by the core.
  * A generic .bin, .zip or .chd alone cannot identify a controller. */

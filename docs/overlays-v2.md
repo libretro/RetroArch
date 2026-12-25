@@ -80,14 +80,29 @@ The core still receives the full analog range. A tick requires keypress
 vibration to be enabled and supported by the device. Move back at least
 ten percentage points below the threshold or lift before triggering again.
 
+For a two-stage trigger, set **Haptic Tick** to 50% and **Digital Press**
+to 90%. The halfway tick gives tactile feedback. At 90% the pedal also
+presses the matching digital L2 or R2 button, releasing it below 80%.
+Analog pressure stays continuous. The optional `_digital_threshold`
+accepts 20–100 percent and defaults to off. The blue marker in the
+preview shows the digital threshold.
+
 Drag across **Test Travel** to preview a partial press. The marker shows
 the threshold. Release to reset. With a gamepad, use Left and Right for
 five-percent steps and Confirm to switch between full and released.
 Testing leaves the preset and game inputs unchanged.
 
-Depth accepts 0–30 percent and the threshold accepts 20–90 percent.
-Omitting either setting or setting it to zero disables that effect.
+Depth accepts 0–30 percent. Slide Up to Press and Haptic Tick accept
+20–90 percent. Omit a setting or set it to zero to disable that effect.
 Turning off overlay animations leaves input thresholds active.
+
+### Arcade Racing
+
+Both racing presets use horizontal left-stick steering, L2 for braking
+and R2 for acceleration. **Arcade Racing - Manual** adds two gear buttons
+above the pedals. They send RetroPad L for downshift and R for upshift.
+Change these bindings to match the game's gear controls. The original
+**Arcade Racing** keeps the space above the pedals clear.
 
 ### Displays
 

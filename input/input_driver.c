@@ -8018,7 +8018,7 @@ INPUT_NOINLINE static void input_poll_overlay(
          struct overlay_desc *desc = &ol->active->descs[d];
          bool pedal = desc->type == OVERLAY_TYPE_ANALOG_L2 ||
                desc->type == OVERLAY_TYPE_ANALOG_R2;
-         if (!m->threshold && !(pedal && m->depth))
+         if (!m->threshold && !m->digital_threshold && !(pedal && m->depth))
          {
             m->travel = 0;
             continue;
@@ -8027,6 +8027,8 @@ INPUT_NOINLINE static void input_poll_overlay(
             m->travel = 0;
          if (overlay_v2_detent(m) && pedal)
             pedal_click = true;
+         if (m->digital_threshold)
+            input_overlay_trigger_click(ol_state, m, desc->type);
          if (!pedal && m->latched)
             bits_or_bits(ol_state->buttons.data, desc->button_mask.data,
                   ARRAY_SIZE(desc->button_mask.data));

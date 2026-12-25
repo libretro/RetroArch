@@ -35872,6 +35872,7 @@ enum msg_hash_enums
    MSG_OVERLAY_EDIT_SLIDE,
    MSG_OVERLAY_EDIT_DETENT,
    MSG_OVERLAY_EDIT_TEST_TRAVEL,
+   MSG_OVERLAY_EDIT_DIGITAL_THRESHOLD,
    MSG_LAST,
 
    /* Ensure sizeof(enum) == sizeof(int) */
