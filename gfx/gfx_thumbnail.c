@@ -2188,7 +2188,7 @@ static void gfx_thumbnail_load_initial_file(const char *path,
 
 static void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_data,
       playlist_t *playlist, size_t idx, gfx_thumbnail_t *thumbnail,
-      unsigned upscale_threshold, unsigned *downscale_cap)
+      gfx_thumbnail_cover_batch_t *batch)
 {
    const settings_t *settings;
    const char *path = NULL;
@@ -2215,7 +2215,8 @@ static void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_dat
       }
       return;
    }
-   gfx_thumbnail_load_initial_file(path, thumbnail, upscale_threshold, downscale_cap, NULL);
+   gfx_thumbnail_load_initial_file(path, thumbnail, batch->upscale_threshold,
+         &batch->downscale_cap, batch->png_batch);
 }
 
 void gfx_thumbnail_request_cover_file(gfx_thumbnail_cover_batch_t *batch,
@@ -2276,7 +2277,7 @@ void gfx_thumbnail_process_cover(gfx_thumbnail_cover_batch_t *batch,
          thumbnail->delay_timer = gfx_thumb_st.stream_delay;
       if (visible && batch->load_now)
          gfx_thumbnail_load_initial_cover(batch->paths, batch->playlist,
-               idx, thumbnail, batch->upscale_threshold, &batch->downscale_cap);
+               idx, thumbnail, batch);
    }
    gfx_thumbnail_process_stream(batch->paths, batch->anim, GFX_THUMBNAIL_RIGHT,
          batch->playlist, idx, thumbnail, true, batch->upscale_threshold,

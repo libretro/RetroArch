@@ -14269,6 +14269,7 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    size_t selection;
    unsigned thumbnail_type;
    gfx_thumbnail_cover_batch_t batch;
+   struct image_png_batch png_batch;
    bool refresh;
    bool initial_range = ozone->cover_load_visible
          || ozone->cover_first == ozone->cover_end;
@@ -14321,6 +14322,11 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    default_name   = playlist_get_default_core_name(playlist);
    gfx_thumbnail_cover_batch_init(&batch, ozone->cover_path, playlist,
          menu_driver_get_current_time(), initial_range || refresh);
+   if (batch.load_now)
+   {
+      memset(&png_batch, 0, sizeof(png_batch));
+      batch.png_batch = &png_batch;
+   }
    selection      = ozone_cover_selection(ozone, list);
    for (i = first; i < end; i++)
    {
@@ -14351,6 +14357,8 @@ static void ozone_update_covers(ozone_handle_t *ozone,
       gfx_thumbnail_process_cover(&batch, list->list[i].entry_idx,
             &node->cover->image, visible);
    }
+   if (batch.png_batch)
+      image_png_batch_release(batch.png_batch);
 }
 
 /* Match the shared playlist actions: an already-loaded path opens its
