@@ -56,6 +56,7 @@
 
 #include "../../retroarch.h"
 #include "../../verbosity.h"
+#include "../video_backdrop.h"
 
 /* The hardware ring's per-slot sync, handed from the core's thread to
  * the video thread by exchange so that one thread waits and deletes
@@ -8148,6 +8149,45 @@ static void gl3_picture_draw(gl3_t *gl, GLuint target, uintptr_t image_tex,
          gl->mvp_no_rot_yflip.data, !nearest);
 }
 
+/* The backdrop over the window, under the game's last pass */
+static void gl3_backdrop_draw(gl3_t *gl, const video_frame_info_t *video_info)
+{
+   struct gl3_viewport vp, sc;
+   struct retro_video_view src;
+   struct gl3_filter_chain_texture tex;
+   struct video_backdrop_quad quads[VIDEO_BACKDROP_QUADS_MAX];
+   int height = (int)VIDEO_SCALE_H(video_info->dims);
+   unsigned i;
+   unsigned n = video_backdrop_quads(video_info->dims,
+         video_info->backdrop_dims, video_info->backdrop_scale,
+         video_info->backdrop_zoom, quads);
+
+   if (!gl->pipelines.stock_rect_tried)
+      gl3_stock_rect_init(gl);
+   if (!gl->pipelines.stock_rect)
+      return;
+   memset(&src, 0, sizeof(src));
+   tex.image       = gl_media_pool_resolve(gl->media_pool,
+         (GLuint)video_info->backdrop_texture);
+   tex.dims        = video_info->backdrop_dims;
+   tex.padded_dims = tex.dims;
+   tex.origin      = 0;
+   tex.format      = GL_RGBA8;
+   src.height      = VIDEO_SCALE_H(tex.dims);
+   sc.pos          = 0;
+   sc.dims         = video_info->dims;
+   for (i = 0; i < n; i++)
+   {
+      src.x     = quads[i].src_x;
+      src.width = quads[i].src_width;
+      vp.pos    = VIDEO_POS_PACK(quads[i].x,
+            height - quads[i].y - quads[i].height);
+      vp.dims   = VIDEO_SCALE_PACK(quads[i].width, quads[i].height);
+      gl3_stock_rect_draw(gl, &tex, &src, false, &vp, &sc,
+            gl->mvp_no_rot_yflip.data, true);
+   }
+}
+
 /* Screen @screen's picture over @dst, cut to @cut, or chain @fc's final
  * pass, its Filter the chain's. A preset's last pass turns the blend
  * off, so the picture's draw turns it on again; through @fc it draws
@@ -10667,6 +10707,8 @@ pick_views:
                gl3_frame_target_fbo(gl, video_info->dims));
          glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
          glClear(GL_COLOR_BUFFER_BIT);
+         if (video_info->backdrop_texture)
+            gl3_backdrop_draw(gl, video_info);
          gl3_stock_rect_draw(gl, &texture, &whole,
                (gl->flags & GL3_FLAG_HW_RENDER_ENABLE)
                && (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT),
@@ -10686,6 +10728,8 @@ pick_views:
                gl3_frame_target_fbo(gl, video_info->dims));
          glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
          glClear(GL_COLOR_BUFFER_BIT);
+         if (video_info->backdrop_texture)
+            gl3_backdrop_draw(gl, video_info);
          gl3_filter_chain_build_viewport_pass(filter_chain,
                &gl->filter_chain_vp,
                (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT)

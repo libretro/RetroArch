@@ -601,6 +601,12 @@ typedef struct video_frame_info
    retro_perf_tick_t frame_mark;
    void *recording_gpu;
    void *userdata;
+   /* An image drawn behind the game screen: a load_texture handle, or
+    * 0. Placed by video_backdrop_quads(). */
+   uintptr_t backdrop_texture;
+   unsigned backdrop_dims;
+   unsigned backdrop_scale;
+   float backdrop_zoom;
    void *widgets_userdata;
    void *disp_userdata;
 

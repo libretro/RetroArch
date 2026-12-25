@@ -3995,6 +3995,23 @@ static int action_ok_menu_wallpaper_load(const char *path,
          ACTION_OK_LOAD_WALLPAPER, MSG_UNKNOWN);
 }
 
+static int action_ok_video_backdrop_load(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   char action_path[PATH_MAX_LENGTH];
+   const char *menu_path = NULL;
+   int ret;
+
+   filebrowser_clear_type();
+   menu_entries_get_last_stack(&menu_path, NULL, NULL, NULL, NULL);
+   fill_pathname_join_special(action_path, menu_path ? menu_path : "",
+         path, sizeof(action_path));
+   ret = set_path_generic(MENU_ENUM_LABEL_VIDEO_BACKDROP_STR, action_path);
+   menu_entries_flush_stack(
+         MENU_ENUM_LABEL_DEFERRED_VIDEO_OUTPUT_SETTINGS_LIST_STR, 0);
+   return ret;
+}
+
 int  generic_action_ok_help(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx,
       enum msg_hash_enums id, enum menu_dialog_type id2)
@@ -10704,6 +10721,7 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_SWITCH_CPU_PROFILE,                  action_ok_push_default},
 #endif
          {MENU_ENUM_LABEL_MENU_WALLPAPER,                      action_ok_menu_wallpaper},
+         {MENU_ENUM_LABEL_VIDEO_BACKDROP,                      action_ok_menu_wallpaper},
          {MENU_ENUM_LABEL_FILE_BROWSER_CORE,                   action_ok_load_core},
          {MENU_ENUM_LABEL_FILE_BROWSER_CORE_SELECT_FROM_COLLECTION,action_ok_core_deferred_set},
          {MENU_ENUM_LABEL_FILE_BROWSER_CORE_SELECT_FROM_COLLECTION_CURRENT_CORE,action_ok_core_deferred_set},
@@ -11302,7 +11320,10 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
                break;
             }
             /* TODO/FIXME - handle scan case */
-            BIND_ACTION_OK(cbs, action_ok_menu_wallpaper_load);
+            if (string_is_equal(menu_label, MENU_ENUM_LABEL_VIDEO_BACKDROP_STR))
+               BIND_ACTION_OK(cbs, action_ok_video_backdrop_load);
+            else
+               BIND_ACTION_OK(cbs, action_ok_menu_wallpaper_load);
             break;
          case FILE_TYPE_USE_DIRECTORY:
             if (     cbs->enum_idx == MSG_UNKNOWN

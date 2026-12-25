@@ -2390,6 +2390,7 @@ static struct config_path_setting *populate_settings_path_into(
    SETTING_PATH("video_xess_directory",          settings->paths.directory_xess, true, NULL, true);
 #endif
    SETTING_PATH("video_filter",                  settings->paths.path_softfilter_plugin, false, NULL, true);
+   SETTING_PATH("video_backdrop",                settings->paths.path_video_backdrop, false, NULL, true);
    SETTING_PATH("video_font_path",               settings->paths.path_font, false, NULL, true);
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
    SETTING_PATH("video_vulkan_driver_path",      settings->paths.path_vulkan_driver, false, NULL, true);
@@ -6844,6 +6845,7 @@ static void config_set_defaults_with_rows(settings_t *target,
    *settings->paths.path_stream_config     = '\0';
    *settings->paths.path_stream_url        = '\0';
    *settings->paths.path_softfilter_plugin = '\0';
+   *settings->paths.path_video_backdrop = '\0';
 
    *settings->paths.path_audio_dsp_plugin = '\0';
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER

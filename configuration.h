@@ -339,6 +339,7 @@ typedef struct settings
       unsigned video_openxr_placement;
       unsigned video_fse_negotiation;
       unsigned video_hw_decode;
+      unsigned video_backdrop_scale;
       unsigned screen_orientation;
       unsigned video_msg_bgcolor_red;
       unsigned video_msg_bgcolor_green;
@@ -656,6 +657,7 @@ typedef struct settings
       float video_autoswitch_pal_threshold;
       float crt_video_refresh_rate;
       float video_font_size;
+      float video_backdrop_zoom;
       float video_msg_pos_x;
       float video_msg_pos_y;
       float video_msg_color_r;
@@ -966,6 +968,7 @@ typedef struct settings
       bool notification_show_screenshot;
 #endif
       bool notification_show_refresh_rate;
+      bool video_backdrop_enable;
       bool notification_show_netplay_extra;
 #ifdef HAVE_MENU
       bool notification_show_when_menu_is_alive;
@@ -1655,6 +1658,7 @@ typedef struct settings
 #endif
       char bundle_assets_src[PATH_MAX_LENGTH];
       char bundle_assets_dst[PATH_MAX_LENGTH];
+      char path_video_backdrop[PATH_MAX_LENGTH];
       char path_menu_xmb_font[PATH_MAX_LENGTH];
       char path_menu_ozone_font[PATH_MAX_LENGTH];
       char path_cheat_database[PATH_MAX_LENGTH];
