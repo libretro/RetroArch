@@ -69,4 +69,11 @@ clean:
 	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(TARGET) $(OBJS)
 
-.PHONY: all check check-llvm check-native clean
+# How long Metal takes from a pass's bytes to its pipeline, both ways
+time-native: $(TARGET)
+	@mkdir -p $(SAMPLE_OBJDIR)/time
+	./$(TARGET) --time $(SAMPLE_OBJDIR)/time
+	$(CC) -O2 -fobjc-arc -Wall -Wextra -o $(SAMPLE_OBJDIR)/air_native air_native.m -framework Foundation -framework Metal
+	$(SAMPLE_OBJDIR)/air_native $(SAMPLE_OBJDIR)/time time
+
+.PHONY: all check check-llvm check-native time-native clean

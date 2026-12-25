@@ -142,6 +142,33 @@ static void draw(id<MTLCommandQueue> queue, id<MTLRenderPipelineState> state, id
       printf("FAIL draw: %s\n", cb.error.localizedDescription.UTF8String);
 }
 
+/* The time from a pass's bytes to its pipeline, over 16 passes no Metal
+ * has seen, taken in turn as source and as rslc's library */
+static int time_passes(id<MTLDevice> device, NSString *dir, id<MTLLibrary> __strong *vs, unsigned steps)
+{
+   double ms[2][2] = { { 0, 0 }, { 0, 0 } };
+   unsigned i, k;
+   for (i = 0; i < 16; i++)
+      for (k = 0; k < 2; k++)
+      {
+         unsigned air  = (i + k) & 1;
+         NSString *name = [NSString stringWithFormat:@"time_%u_%u", steps, i];
+         CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent(), t1;
+         id<MTLLibrary> fs = load(device, dir, name.UTF8String, air != 0);
+         t1 = CFAbsoluteTimeGetCurrent();
+         if (!fs || !pipeline(device, vs[air], fs, name.UTF8String))
+            return 1;
+         ms[air][0] += (t1 - t0) * 1000.0 / 16;
+         ms[air][1] += (CFAbsoluteTimeGetCurrent() - t1) * 1000.0 / 16;
+      }
+   /* on the run's page, where it is read without signing in */
+   printf("::notice title=A pass of %u texture reads::source %.2f ms (library %.2f, pipeline %.2f), "
+         "rslc's library %.2f ms (library %.2f, pipeline %.2f), on %s\n", steps,
+         ms[0][0] + ms[0][1], ms[0][0], ms[0][1], ms[1][0] + ms[1][1], ms[1][0], ms[1][1],
+         device.name.UTF8String);
+   return 0;
+}
+
 int main(int argc, char **argv)
 {
    @autoreleasepool
@@ -181,6 +208,8 @@ int main(int argc, char **argv)
       vs[1] = load(device, dir, "stock_vs", YES);
       if (!vs[0] || !vs[1])
          return 1;
+      if (argc > 2 && !strcmp(argv[2], "time"))
+         return time_passes(device, dir, vs, 2) || time_passes(device, dir, vs, 50);
 
       for (i = 0; i < sizeof(fragments) / sizeof(fragments[0]); i++)
       {

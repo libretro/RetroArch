@@ -67,6 +67,8 @@ jobs:
     - uses: actions/checkout@v6
     - name: Each stage from its .metallib and from its source
       run: make -C libretro-common/samples/gfx/rslc_air check check-native
+    - name: How long Metal takes over a pass either way
+      run: make -C libretro-common/samples/gfx/rslc_air time-native
 
   build:
     runs-on: macos-latest

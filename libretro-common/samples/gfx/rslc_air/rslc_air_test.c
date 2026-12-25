@@ -28,6 +28,8 @@
  *   rslc_air_test <dir>           and writes each stage there, as a
  *                                 .metallib and as the MSL it stands for;
  *                                 air_native.m draws with both on a Mac
+ *   rslc_air_test --time <dir>    the stages, and passes for air_native.m
+ *                                 to be timed over
  *   rslc_air_test --air <vert|frag> <in.glsl> <out.metallib> */
 
 #include <stdio.h>
@@ -409,8 +411,65 @@ static int one_file(const char *stage, const char *in, const char *out)
    return failures != 0;
 }
 
+/* A pass's fragment stage for the clock, both ways: @i makes each a
+ * stage of its own, as Metal keeps what it has compiled. @steps is its
+ * length; a filter's is a hundred lines or so. */
+static void time_stage(const char *dir, unsigned i, unsigned steps)
+{
+   static const enum rslc_dst dst[2] = { RSLC_DST_MSL, RSLC_DST_AIR };
+   static const char *const ext[2]   = { "metal", "metallib" };
+   char  *src = (char*)malloc(4096 + steps * 200);
+   char   path[1024], err[256];
+   size_t n;
+   unsigned k;
+   if (!src)
+   {
+      failures++;
+      return;
+   }
+   n = (size_t)sprintf(src, FRAG "void main() {\n   vec3 c = vec3(0.%u);\n   vec2 p;\n", 1000 + i);
+   for (k = 0; k < steps; k++)
+      n += (size_t)sprintf(src + n,
+            "   p = uv + vec2(%u.5, %u.25) * global.SourceSize.zw * sin(c.%c + params.bend);\n"
+            "   c = mix(c, pow(abs(texture(Source, p).%s), vec3(1.%u)), 0.%u);\n",
+            k % 7, k % 5, "rgb"[k % 3], k & 1 ? "rgb" : "bgr", k + 1, k % 8 + 1);
+   sprintf(src + n, "   colour = vec4(c, 1.0);\n}\n");
+   for (k = 0; k < 2; k++)
+   {
+      struct rslc_opts   o;
+      struct rslc_result r;
+      FILE *f;
+      if (!compile(src, RSLC_STAGE_FRAGMENT, dst[k], k ? RSLC_AIR_MACOS : 20000, &o, &r, err, sizeof(err)))
+      {
+         fprintf(stderr, "%u steps: %s\n", steps, err);
+         failures++;
+         continue;
+      }
+      sprintf(path, "%.900s/time_%u_%u.%s", dir, steps, i, ext[k]);
+      f = fopen(path, "wb");
+      if (!f || (k ? fwrite(r.spirv, 4, r.spirv_len, f) != r.spirv_len
+                   : fwrite(r.text, 1, r.text_len, f) != r.text_len))
+         failures++;
+      if (f)
+         fclose(f);
+      rslc_result_free(&r, &o);
+   }
+   free(src);
+}
+
 int main(int argc, char **argv)
 {
+   if (argc == 3 && !strcmp(argv[1], "--time"))
+   {
+      unsigned i;
+      test_stages(argv[2]);
+      for (i = 0; i < 16; i++)
+      {
+         time_stage(argv[2], i, 2);
+         time_stage(argv[2], i, 50);
+      }
+      return failures != 0;
+   }
    if (argc == 5 && !strcmp(argv[1], "--air"))
       return one_file(argv[2], argv[3], argv[4]);
    test_stages(argc == 2 ? argv[1] : NULL);
