@@ -508,6 +508,23 @@ static void test_png(void)
       free(plain_png);
    }
 
+   /* Abandon a decode with an active inflater, then reuse the same
+    * pool for the colour-managed images below. */
+   {
+      rpng_t *r = rpng_alloc_pooled(&pool);
+      void *out = NULL;
+      png = make_png(w, h, 2, 8, 0, NULL, &len);
+      if (r && png && rpng_set_buf_ptr(r, png, len) && rpng_start(r))
+         while (rpng_iterate_image(r))
+            ;
+      CHECK(r && rpng_is_valid(r)
+            && rpng_process_image(r, &out, len, &ww, &hh, false) == IMAGE_PROCESS_NEXT,
+            "abandon a pooled PNG after process initialization");
+      rpng_free(r);
+      free(out);
+      free(png);
+   }
+
    /* iCCP P3 over each colour type and both orders; the palette one
     * is converted on its palette, the rest by rows */
    for (i = 0; i < 5; i++)

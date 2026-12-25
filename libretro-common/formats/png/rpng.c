@@ -329,6 +329,9 @@ enum rpng_flags
 
 struct rpng
 {
+   /* In a still batch the decoder may live in the inflater's tail.
+    * Only the decoder may release that stream, never the pool slot. */
+   void *owned_stream;
    struct rpng_process *process;
    uint8_t *buff_data;
    uint8_t *buff_start;  /* fixed buffer base (buff_data advances)     */
@@ -3319,10 +3322,15 @@ struct rpng_worker *rpng_swap_worker_pool(struct rpng_worker *pool)
 /* The inflate stream: kept only where its backend can reset it, and
  * reset as it is taken, so a decode starts from exactly what
  * stream_new would have given it. */
-static void *rpng_pool_take_stream(struct rpng_pool *pool,
+static void *rpng_pool_take_stream(rpng_t *rpng, struct rpng_pool *pool,
       const struct trans_stream_backend *backend)
 {
    void *st;
+   if (rpng->owned_stream)
+   {
+      backend->reset(rpng->owned_stream);
+      return rpng->owned_stream;
+   }
 #ifdef RPNG_WORKER_POOL
    if (!pool && rpng_worker_pool)
       pool = &rpng_worker_pool->pool;
@@ -3336,10 +3344,10 @@ static void *rpng_pool_take_stream(struct rpng_pool *pool,
    return st;
 }
 
-static void rpng_pool_give_stream(struct rpng_pool *pool,
+static void rpng_pool_give_stream(rpng_t *rpng, struct rpng_pool *pool,
       const struct trans_stream_backend *backend, void *st)
 {
-   if (!st)
+   if (!st || st == rpng->owned_stream)
       return;
 #ifdef RPNG_WORKER_POOL
    if (!pool && rpng_worker_pool)
@@ -3356,12 +3364,20 @@ static void rpng_pool_give_stream(struct rpng_pool *pool,
    pool->stream_backend = backend;
 }
 
+static void rpng_release_decoder(rpng_t *rpng)
+{
+   if (rpng && rpng->owned_stream)
+      trans_stream_get_zlib_inflate_backend()->stream_free(rpng->owned_stream);
+   else
+      free(rpng);
+}
+
 void rpng_pool_release(struct rpng_pool *pool)
 {
    int i;
    if (!pool)
       return;
-   free(pool->idle);
+   rpng_release_decoder(pool->idle);
    pool->idle = NULL;
    if (pool->stream)
       pool->stream_backend->stream_free(pool->stream);
@@ -4825,7 +4841,7 @@ end:
     * is finished. */
    if (process->avail_out > 0 && rpng->ihdr.interlace != 1)
       goto error;
-   rpng_pool_give_stream(process->pool, process->stream_backend,
+   rpng_pool_give_stream(rpng, process->pool, process->stream_backend,
          process->stream);
    process->stream = NULL;
 
@@ -5277,7 +5293,7 @@ static struct rpng_process *rpng_process_init(rpng_t *rpng,
          process->ring_size = slice;
    }
 
-   if (!(process->stream = rpng_pool_take_stream(rpng->pool,
+   if (!(process->stream = rpng_pool_take_stream(rpng, rpng->pool,
                process->stream_backend)))
       process->stream = process->stream_backend->stream_new();
 
@@ -5302,7 +5318,7 @@ static struct rpng_process *rpng_process_init(rpng_t *rpng,
    return process;
 
 error:
-   if (process->stream)
+   if (process->stream && process->stream != rpng->owned_stream)
       process->stream_backend->stream_free(process->stream);
    memset(process, 0, sizeof(*process));
    return NULL;
@@ -5828,7 +5844,7 @@ static image_cms_t *rpng_cms_new(rpng_t *rpng)
       p += 2;
       if (!be || !be->stream_new)
          return NULL;
-      st = rpng_pool_take_stream(pool, be);
+      st = rpng_pool_take_stream(rpng, pool, be);
       if (!st && !(st = be->stream_new()))
          return NULL;
       /* Profile conversion ends before the first image scanline.
@@ -5862,7 +5878,7 @@ static image_cms_t *rpng_cms_new(rpng_t *rpng)
                   pool ? (double (*)[256])(icc + RPNG_ICC_MAX) : NULL);
          rpng_pool_give(pool, RPNG_POOL_RING, icc, size);
       }
-      rpng_pool_give_stream(pool, be, st);
+      rpng_pool_give_stream(rpng, pool, be, st);
       return cms;
    }
 
@@ -6116,7 +6132,7 @@ error:
        * buffers and the inflate window may all still be live here. */
       rpng_process_give_back(rpng->process);
       if (rpng->process->stream)
-         rpng_pool_give_stream(rpng->process->pool,
+         rpng_pool_give_stream(rpng, rpng->process->pool,
                rpng->process->stream_backend, rpng->process->stream);
       memset(&rpng->state, 0, sizeof(rpng->state));
       rpng->process = NULL;
@@ -6268,7 +6284,7 @@ void rpng_free(rpng_t *rpng)
       {
          if (   rpng->process->stream_backend 
              && rpng->process->stream_backend->stream_free)
-            rpng_pool_give_stream(rpng->process->pool,
+            rpng_pool_give_stream(rpng, rpng->process->pool,
                   rpng->process->stream_backend, rpng->process->stream);
          else
             free(rpng->process->stream);
@@ -6281,13 +6297,13 @@ void rpng_free(rpng_t *rpng)
       return;
    }
 #ifdef RPNG_WORKER_POOL
-   if (rpng_worker_pool && !rpng_worker_pool->idle)
+   if (!rpng->owned_stream && rpng_worker_pool && !rpng_worker_pool->idle)
    {
       rpng_worker_pool->idle = rpng;
       return;
    }
 #endif
-   free(rpng);
+   rpng_release_decoder(rpng);
 }
 
 /* APNG supplies the chunk boundaries. Drain each borrowed slice before
@@ -6534,8 +6550,26 @@ rpng_t *rpng_alloc_pooled(struct rpng_pool *pool)
    pool->idle = NULL;
    pool->reuse_decoder = true;
    if (rpng)
+   {
+      void *stream = rpng->owned_stream;
       memset(rpng, 0, sizeof(*rpng));
-   else
+      rpng->owned_stream = stream;
+   }
+#if !defined(HAVE_ZLIB) || !HAVE_ZLIB
+   else if (!pool->stream
+         && trans_stream_get_zlib_inflate_backend() == &deflate_inflate_backend)
+   {
+      void *tail = NULL;
+      void *stream = trans_stream_inflate_with_tail(sizeof(*rpng), &tail);
+      if (stream)
+      {
+         rpng = (rpng_t*)tail;
+         memset(rpng, 0, sizeof(*rpng));
+         rpng->owned_stream = stream;
+      }
+   }
+#endif
+   if (!rpng)
       rpng = rpng_alloc();
    rpng_set_pool(rpng, pool);
    return rpng;

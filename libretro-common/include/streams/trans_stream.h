@@ -136,6 +136,9 @@ const struct trans_stream_backend* trans_stream_get_deflate_inflate_backend(void
 extern const struct trans_stream_backend deflate_deflate_backend;
 extern const struct trans_stream_backend deflate_inflate_backend;
 
+/* Extra 16-byte aligned storage lives until the built-in inflater is freed. */
+void *trans_stream_inflate_with_tail(size_t bytes, void **tail);
+
 RETRO_END_DECLS
 
 #endif
