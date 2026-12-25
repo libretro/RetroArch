@@ -25,7 +25,7 @@
 #include "joypad_connection.h"
 #include "../input_defines.h"
 #include "../../driver.h"
-#include "../common/sony_pad_output.h"
+#include "sony_output.h"
 #include "../common/sony_pad_motion.h"
 #include "../common/sony_pad_touch.h"
 #include "../common/pad_motion.h"
@@ -67,18 +67,14 @@ enum hidpad_ps4_make
 
 struct hidpad_ps4_data
 {
-   struct pad_connection* connection;
-   hid_driver_t *driver;
-   uint32_t slot;
-   input_pad_view_t view; /* the RetroPad's buttons and the sticks */
-   uint8_t motors[2];   /* strong, weak: what the core asked last */
-   int player;          /* told: from 1, -1 for none; 0 not yet */
-   bool bluetooth;      /* the driver says so, or report 0x11 does */
-   bool stack;          /* behind a Bluetooth stack's header */
-   bool lights_sent;
-   bool motors_due;
+   hidpad_sony_output_t output;
    /* motion: in the full reports, after the triggers */
    sony_pad_motion_t motion;
+   struct pad_connection* connection;
+   hid_driver_t *driver;
+   input_pad_view_t view; /* the RetroPad's buttons and the sticks */
+   bool bluetooth;      /* the driver says so, or report 0x11 does */
+   bool stack;          /* behind a Bluetooth stack's header */
    uint8_t motion_want; /* pad_motion.h's bits */
    bool motion_seen;
    bool third;          /* not Sony's */
@@ -89,26 +85,6 @@ struct hidpad_ps4_data
    float gyro_mul;
 };
 
-/* One output report: the motors, and the first time the light bar. */
-static void hidpad_ps4_send(struct hidpad_ps4_data *device)
-{
-   uint8_t r[SONY_PAD_REPORT_MAX];
-   int player = device->player ? device->player
-      : (int)(device->slot % 4) + 1;
-   size_t len = sony_pad_output_report(r, sizeof(r), SONY_PAD_DS4,
-         device->bluetooth, false, device->motors[0], device->motors[1],
-         device->lights_sent && !device->third ? 0 : player);
-
-   /* and the light bar's blink, off */
-   if (device->third && !device->bluetooth)
-      r[1] |= 0x04;
-   if (     len && device->effects
-         && device->driver && device->driver->send_control)
-      device->driver->send_control(device->connection, r, len);
-   device->lights_sent = true;
-   device->motors_due  = false;
-}
-
 /* What a pad that passes for one has, from its feature report 0x03:
  * 48 bytes, 0x27 in byte 2; in byte 4 the sensors (0x02), light bar
  * (0x04) and rumble (0x08); from 10 its gyroscope's and accelerometer's
@@ -116,7 +92,7 @@ static void hidpad_ps4_send(struct hidpad_ps4_data *device)
 static void hidpad_ps4_third_party(struct hidpad_ps4_data *device,
       enum hidpad_ps4_make make)
 {
-   uint8_t f[64];
+   uint8_t f[48];
    unsigned num, den;
 
    memset(f, 0, sizeof(f));
@@ -125,7 +101,7 @@ static void hidpad_ps4_third_party(struct hidpad_ps4_data *device,
    device->sensors = false;
    if (     !device->driver || !device->driver->get_report
          ||  device->driver->get_report(device->connection,
-               HID_REPORT_FEATURE, 0x03, f, 48) != 48
+               HID_REPORT_FEATURE, 0x03, f, sizeof(f)) != 48
          ||  f[2] != 0x27)
       return;
    device->sensors = (f[4] & 0x02) != 0;
@@ -144,21 +120,15 @@ static void* hidpad_ps4_start(void *data, uint32_t slot,
       hid_driver_t *driver, enum hidpad_ps4_make make)
 {
    struct pad_connection* connection = (struct pad_connection*)data;
-   struct hidpad_ps4_data* device    = (struct hidpad_ps4_data*)
-      calloc(1, sizeof(struct hidpad_ps4_data));
-
-   if (!device)
-      return NULL;
-
+   struct hidpad_ps4_data *device;
    if (!connection)
-   {
-      free(device);
       return NULL;
-   }
+   if (!(device = (struct hidpad_ps4_data*)calloc(1, sizeof(*device))))
+      return NULL;
 
    device->connection = connection;
    device->driver     = driver;
-   device->slot       = slot;
+   hidpad_sony_output_init(&device->output, slot);
    device->bluetooth  = driver && driver->is_bluetooth
       && driver->is_bluetooth(connection);
    device->effects    = true;
@@ -173,10 +143,10 @@ static void* hidpad_ps4_start(void *data, uint32_t slot,
       hidpad_ps4_third_party(device, make);
    else if (driver && driver->get_report)
    {
-      uint8_t feature[64];
+      uint8_t feature[41];
       memset(feature, 0, sizeof(feature));
       driver->get_report(connection, HID_REPORT_FEATURE,
-            device->bluetooth ? 0x05 : 0x02, feature, 41);
+            device->bluetooth ? 0x05 : 0x02, feature, sizeof(feature));
    }
 
    return device;
@@ -323,32 +293,9 @@ static void hidpad_ps4_packet_handler(void *data,
       device->motion_seen = true;
    }
 
-   if (!device->stack && (!device->lights_sent || device->motors_due))
-      hidpad_ps4_send(device);
-}
-
-static void hidpad_ps4_set_rumble(void *data,
-      enum retro_rumble_effect effect, uint16_t strength)
-{
-   struct hidpad_ps4_data *device = (struct hidpad_ps4_data*)data;
-   unsigned idx  = (effect == RETRO_RUMBLE_STRONG) ? 0 : 1;
-   uint8_t motor = (uint8_t)(strength >> 8);
-
-   if (device && device->motors[idx] != motor)
-   {
-      device->motors[idx] = motor;
-      device->motors_due  = true;
-   }
-}
-
-static void hidpad_ps4_set_player(void *data, unsigned player)
-{
-   struct hidpad_ps4_data *device = (struct hidpad_ps4_data*)data;
-   if (device)
-   {
-      device->player      = player ? (int)player : -1;
-      device->lights_sent = false;
-   }
+   if (!device->stack && device->effects)
+      hidpad_sony_send(&device->output, device->driver, device->connection,
+            SONY_PAD_DS4, device->bluetooth, false, device->third);
 }
 
 static int32_t hidpad_ps4_button(void *data, uint16_t joykey)
@@ -397,7 +344,7 @@ pad_connection_interface_t pad_connection_ps4 = {
    hidpad_ps4_init,
    hidpad_ps4_deinit,
    hidpad_ps4_packet_handler,
-   hidpad_ps4_set_rumble,
+   hidpad_sony_set_rumble,
    hidpad_ps4_get_buttons,
    hidpad_ps4_get_axis,
    NULL, /* get_name */
@@ -408,7 +355,7 @@ pad_connection_interface_t pad_connection_ps4 = {
    NULL,  /* pad_deinit */
    NULL,  /* status */
    NULL,  /* joypad */
-   hidpad_ps4_set_player,
+   hidpad_sony_set_player,
    hidpad_ps4_view,
    NULL,  /* idle */
    hidpad_ps4_set_sensor,
@@ -420,7 +367,7 @@ pad_connection_interface_t pad_connection_ps4_third_party = {
    hidpad_ps4_third_init,
    hidpad_ps4_deinit,
    hidpad_ps4_packet_handler,
-   hidpad_ps4_set_rumble,
+   hidpad_sony_set_rumble,
    hidpad_ps4_get_buttons,
    hidpad_ps4_get_axis,
    NULL, /* get_name */
@@ -431,7 +378,7 @@ pad_connection_interface_t pad_connection_ps4_third_party = {
    NULL,  /* pad_deinit */
    NULL,  /* status */
    NULL,  /* joypad */
-   hidpad_ps4_set_player,
+   hidpad_sony_set_player,
    hidpad_ps4_view,
    NULL,  /* idle */
    hidpad_ps4_set_sensor,
@@ -441,7 +388,7 @@ pad_connection_interface_t pad_connection_ps4_razer = {
    hidpad_ps4_razer_init,
    hidpad_ps4_deinit,
    hidpad_ps4_packet_handler,
-   hidpad_ps4_set_rumble,
+   hidpad_sony_set_rumble,
    hidpad_ps4_get_buttons,
    hidpad_ps4_get_axis,
    NULL, /* get_name */
@@ -452,7 +399,7 @@ pad_connection_interface_t pad_connection_ps4_razer = {
    NULL,  /* pad_deinit */
    NULL,  /* status */
    NULL,  /* joypad */
-   hidpad_ps4_set_player,
+   hidpad_sony_set_player,
    hidpad_ps4_view,
    NULL,  /* idle */
    hidpad_ps4_set_sensor,
@@ -462,7 +409,7 @@ pad_connection_interface_t pad_connection_ps4_no_output = {
    hidpad_ps4_no_output_init,
    hidpad_ps4_deinit,
    hidpad_ps4_packet_handler,
-   hidpad_ps4_set_rumble,
+   hidpad_sony_set_rumble,
    hidpad_ps4_get_buttons,
    hidpad_ps4_get_axis,
    NULL, /* get_name */
@@ -473,7 +420,7 @@ pad_connection_interface_t pad_connection_ps4_no_output = {
    NULL,  /* pad_deinit */
    NULL,  /* status */
    NULL,  /* joypad */
-   hidpad_ps4_set_player,
+   hidpad_sony_set_player,
    hidpad_ps4_view,
    NULL,  /* idle */
    hidpad_ps4_set_sensor,

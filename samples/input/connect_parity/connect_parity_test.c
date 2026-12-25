@@ -217,6 +217,40 @@ static unsigned ps4_mismatches(void *dev, const struct ref_ps4 *r)
 
 static bool stub_is_bluetooth(void *handle) { (void)handle; return true; }
 
+static const pad_connection_interface_t *sony_changing_ifc;
+static void *sony_changing_pad;
+
+static void sony_change_during_send(void *handle, uint8_t *data, size_t len)
+{
+   stub_send_control(handle, data, len);
+   sony_changing_ifc->set_player(sony_changing_pad, 3);
+   sony_changing_ifc->set_rumble(sony_changing_pad, RETRO_RUMBLE_WEAK, 0x5500);
+}
+
+static void test_sony_output(const pad_connection_interface_t *ifc,
+      void *dev, uint8_t *packet, uint16_t len, enum sony_pad_model model)
+{
+   uint8_t want[SONY_PAD_REPORT_MAX];
+   unsigned count = sent_count;
+   size_t n = sony_pad_output_report(want, sizeof(want), model,
+         false, false, 0xab, 0x55, 3);
+   sony_changing_ifc = ifc;
+   sony_changing_pad = dev;
+   stub_hid.send_control = sony_change_during_send;
+   ifc->set_rumble(dev, RETRO_RUMBLE_STRONG, 0xab00);
+   deliver(ifc, dev, packet, len);
+   stub_hid.send_control = stub_send_control;
+   sony_changing_pad = NULL;
+   CHECK(sent_count == count + 1, "Sony %d: extra report during send", model);
+   deliver(ifc, dev, packet, len);
+   CHECK(sent_count == count + 2 && sent_len == n && !memcmp(sent, want, n),
+         "Sony %d: light or motor change during send lost", model);
+   ifc->set_rumble(dev, RETRO_RUMBLE_WEAK, 0);
+   ifc->set_rumble(dev, RETRO_RUMBLE_WEAK, 0x5500);
+   deliver(ifc, dev, packet, len);
+   CHECK(sent_count == count + 2, "Sony %d: unchanged output resent", model);
+}
+
 static void test_ps4(void)
 {
    uint8_t p[64];
@@ -290,6 +324,7 @@ static void test_ps4(void)
             "ps4: rumble not sent as report 0x05");
       deliver(ifc, dev, p, 64);
       CHECK(sent_count == count + 2, "ps4: rumble sent again unchanged");
+      test_sony_output(ifc, dev, p, 64, SONY_PAD_DS4);
       ifc->deinit(dev);
 
       /* over Bluetooth: report 0x11, with its CRC; behind a stack's
@@ -1228,6 +1263,7 @@ static void test_ps5(void)
    ifc->set_player(dev, 0);
    deliver(ifc, dev, p, (uint16_t)ps5_report(p, &st, 0));
    CHECK(ps5_sent_is(false, false, 0x80, 0xff, -1), "ps5: lit on no port");
+   test_sony_output(ifc, dev, p, (uint16_t)ps5_report(p, &st, 0), SONY_PAD_DUALSENSE);
    ifc->deinit(dev);
    /* told before its first report: that port lit, not its slot's */
    sent_count = 0;

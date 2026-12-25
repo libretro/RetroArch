@@ -41,7 +41,7 @@
 
 #include "joypad_connection.h"
 #include "../input_defines.h"
-#include "../common/sony_pad_output.h"
+#include "sony_output.h"
 #include "../common/sony_pad_motion.h"
 #include "../common/sony_pad_touch.h"
 #include "../common/pad_motion.h"
@@ -58,22 +58,18 @@
 
 struct hidpad_ps5_data
 {
+   hidpad_sony_output_t output;
+   /* motion: in the USB report and Bluetooth's full one, from 16 */
+   sony_pad_motion_t motion;
    struct pad_connection *connection;
    hid_driver_t *driver;
-   uint32_t slot;
    /* the RetroPad's buttons, then PS, touchpad and mute as 16, 17 and
     * 18; the sticks as 0 to 3 and the triggers as 4 and 5 */
    input_pad_view_t view;
-   uint8_t motors[2];   /* strong, weak: what the core asked last */
    uint8_t link;
-   int player;          /* told: from 1, -1 for none; 0 not yet */
    bool edge;
    bool bluetooth;      /* the driver says so: its reports' lengths do not */
    bool vibration_v2;   /* the newer way of driving the motors */
-   bool lights_sent;
-   bool motors_due;
-   /* motion: in the USB report and Bluetooth's full one, from 16 */
-   sony_pad_motion_t motion;
    uint8_t motion_want; /* pad_motion.h's bits */
    bool motion_seen;
    bool effects;        /* it takes the output report */
@@ -87,13 +83,13 @@ struct hidpad_ps5_data
  * nothing. */
 static void hidpad_ps5_third_party(struct hidpad_ps5_data *device)
 {
-   uint8_t feature[64];
+   uint8_t feature[48];
    memset(feature, 0, sizeof(feature));
    device->effects = false;
    device->sensors = false;
    if (     !device->driver || !device->driver->get_report
          ||  device->driver->get_report(device->connection,
-               HID_REPORT_FEATURE, 0x03, feature, 48) != 48
+               HID_REPORT_FEATURE, 0x03, feature, sizeof(feature)) != 48
          ||  feature[2] != 0x28)
       return;
    device->sensors = (feature[4] & 0x02) != 0;
@@ -114,7 +110,7 @@ static void *hidpad_ps5_start(void *data, uint32_t slot,
 
    device->connection   = connection;
    device->driver       = driver;
-   device->slot         = slot;
+   hidpad_sony_output_init(&device->output, slot);
    device->edge         = edge;
    device->bluetooth    = driver && driver->is_bluetooth
       && driver->is_bluetooth(connection);
@@ -195,24 +191,6 @@ static uint32_t hidpad_ps5_decode(const uint8_t *b)
    return r;
 }
 
-/* One output report: the rumble, and the first time the player's
- * lights. Sent from the poll, so a core changing its rumble every frame
- * costs one report a poll at most. */
-static void hidpad_ps5_send(struct hidpad_ps5_data *device)
-{
-   uint8_t r[SONY_PAD_REPORT_MAX];
-   size_t len = sony_pad_output_report(r, sizeof(r), SONY_PAD_DUALSENSE,
-         device->link == PS5_LINK_BT, device->vibration_v2,
-         device->motors[0], device->motors[1],
-         device->lights_sent ? 0 : device->player ? device->player
-         : (int)(device->slot % 4) + 1);
-
-   if (len && device->driver && device->driver->send_control)
-      device->driver->send_control(device->connection, r, len);
-   device->lights_sent = true;
-   device->motors_due  = false;
-}
-
 static void hidpad_ps5_packet_handler(void *data,
       uint8_t *packet, uint16_t size)
 {
@@ -283,33 +261,10 @@ static void hidpad_ps5_packet_handler(void *data,
       device->motion_seen = true;
    }
 
-   if (     device->link != PS5_LINK_STACK && device->effects
-         && (!device->lights_sent || device->motors_due))
-      hidpad_ps5_send(device);
-}
-
-static void hidpad_ps5_set_rumble(void *data,
-      enum retro_rumble_effect effect, uint16_t strength)
-{
-   struct hidpad_ps5_data *device = (struct hidpad_ps5_data*)data;
-   unsigned idx                   = (effect == RETRO_RUMBLE_STRONG) ? 0 : 1;
-   uint8_t motor                  = (uint8_t)(strength >> 8);
-
-   if (device && device->motors[idx] != motor)
-   {
-      device->motors[idx] = motor;
-      device->motors_due  = true;
-   }
-}
-
-static void hidpad_ps5_set_player(void *data, unsigned player)
-{
-   struct hidpad_ps5_data *device = (struct hidpad_ps5_data*)data;
-   if (device)
-   {
-      device->player      = player ? (int)player : -1;
-      device->lights_sent = false;
-   }
+   if (device->link != PS5_LINK_STACK && device->effects)
+      hidpad_sony_send(&device->output, device->driver, device->connection,
+            SONY_PAD_DUALSENSE, device->link == PS5_LINK_BT,
+            device->vibration_v2, false);
 }
 
 static void hidpad_ps5_get_buttons(void *data, input_bits_t *state)
@@ -382,7 +337,7 @@ pad_connection_interface_t pad_connection_ps5 = {
    hidpad_ps5_init,
    hidpad_ps5_deinit,
    hidpad_ps5_packet_handler,
-   hidpad_ps5_set_rumble,
+   hidpad_sony_set_rumble,
    hidpad_ps5_get_buttons,
    hidpad_ps5_get_axis,
    hidpad_ps5_get_name,
@@ -393,7 +348,7 @@ pad_connection_interface_t pad_connection_ps5 = {
    NULL,  /* pad_deinit */
    NULL,  /* status */
    NULL,  /* joypad */
-   hidpad_ps5_set_player,
+   hidpad_sony_set_player,
    hidpad_ps5_view,
    NULL,  /* idle */
    hidpad_ps5_set_sensor,
@@ -404,7 +359,7 @@ pad_connection_interface_t pad_connection_ps5_edge = {
    hidpad_ps5_edge_init,
    hidpad_ps5_deinit,
    hidpad_ps5_packet_handler,
-   hidpad_ps5_set_rumble,
+   hidpad_sony_set_rumble,
    hidpad_ps5_get_buttons,
    hidpad_ps5_get_axis,
    hidpad_ps5_get_name,
@@ -415,7 +370,7 @@ pad_connection_interface_t pad_connection_ps5_edge = {
    NULL,  /* pad_deinit */
    NULL,  /* status */
    NULL,  /* joypad */
-   hidpad_ps5_set_player,
+   hidpad_sony_set_player,
    hidpad_ps5_view,
    NULL,  /* idle */
    hidpad_ps5_set_sensor,
@@ -427,7 +382,7 @@ pad_connection_interface_t pad_connection_ps5_third_party = {
    hidpad_ps5_third_init,
    hidpad_ps5_deinit,
    hidpad_ps5_packet_handler,
-   hidpad_ps5_set_rumble,
+   hidpad_sony_set_rumble,
    hidpad_ps5_get_buttons,
    hidpad_ps5_get_axis,
    hidpad_ps5_get_name,
@@ -438,7 +393,7 @@ pad_connection_interface_t pad_connection_ps5_third_party = {
    NULL,  /* pad_deinit */
    NULL,  /* status */
    NULL,  /* joypad */
-   hidpad_ps5_set_player,
+   hidpad_sony_set_player,
    hidpad_ps5_view,
    NULL,  /* idle */
    hidpad_ps5_set_sensor,
