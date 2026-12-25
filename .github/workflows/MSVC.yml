@@ -61,7 +61,12 @@ jobs:
       - name: Compile RA
         working-directory: "${{github.workspace}}/pkg/msvc"
         run: |
-          msbuild -p:"Configuration=${{matrix.configuration}}" -p:"Platform=${{matrix.platform}}" .\RetroArch-msvc${{matrix.version}}.sln
+          msbuild -p:"Configuration=${{matrix.configuration}}" -p:"Platform=${{matrix.platform}}" .\RetroArch-msvc${{matrix.version}}.sln "-flp:logfile=errors.log;errorsonly;encoding=UTF-8"
+
+      - name: Say what failed on the run's page
+        if: failure()
+        shell: bash
+        run: sh .github/workflows/scripts/msbuild-errors.sh pkg/msvc/errors.log "${{matrix.version}} ${{matrix.configuration}}"
 
       - name: Get short SHA
         id: slug
@@ -103,7 +108,12 @@ jobs:
       - name: Compile RA
         working-directory: "${{github.workspace}}/pkg/msvc"
         run: |
-          msbuild -p:"Configuration=${{matrix.configuration}}" -p:"Platform=${{matrix.platform}}" .\RetroArch-msvc${{matrix.version}}.sln
+          msbuild -p:"Configuration=${{matrix.configuration}}" -p:"Platform=${{matrix.platform}}" .\RetroArch-msvc${{matrix.version}}.sln "-flp:logfile=errors.log;errorsonly;encoding=UTF-8"
+
+      - name: Say what failed on the run's page
+        if: failure()
+        shell: bash
+        run: sh .github/workflows/scripts/msbuild-errors.sh pkg/msvc/errors.log "${{matrix.version}} ${{matrix.configuration}}"
 
       - name: Get short SHA
         id: slug
