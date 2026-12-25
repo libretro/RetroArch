@@ -326,7 +326,10 @@ enum task_image_load_flags
    TASK_IMAGE_LOAD_HDR  = (1 << 1),
    /* Keep each string valid until its completion callback.
     * For sets the array may go away as soon as the push returns. */
-   TASK_IMAGE_LOAD_BORROW_PATHS = (1 << 2)
+   TASK_IMAGE_LOAD_BORROW_PATHS = (1 << 2),
+   /* Sets only. The callback borrows the descriptor and its contents
+    * until return. Clear any fields moved out before returning. */
+   TASK_IMAGE_LOAD_BORROW_IMAGES = (1 << 3)
 };
 
 /* task_push_image_load with its options as TASK_IMAGE_LOAD_* bits. */
@@ -365,7 +368,7 @@ int task_image_png_probe(retro_task_t *task);
  * task_push_image_load_ex does each. On the main thread @cb is then
  * called once per file, in order, with the image (NULL when the file
  * could not be decoded or the set was cancelled; the caller's to free
- * otherwise), the PNG verdict task_image_png_probe would give, and
+ * otherwise unless TASK_IMAGE_LOAD_BORROW_IMAGES is set), the PNG verdict task_image_png_probe would give, and
  * that file's @item_uds entry. @tag is the caller's, for
  * task_image_set_tag. Video files take task_push_image_load_ex: a set
  * has no decoder stream to hand over. The set decodes in one go on the

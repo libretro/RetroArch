@@ -465,6 +465,7 @@ typedef struct
    uint64_t tag;
    task_image_set_cb_t cb;
    image_texture_request_t req;
+   struct texture_image *images; /* optional inline results after items */
    unsigned n;
    unsigned upscale_threshold;
    unsigned downscale_cap;
@@ -541,7 +542,8 @@ static void task_image_set_one(unsigned i, void *ud)
       ptr = data_transfer_ptr(dt, &len);
    }
    if (     (artwork || data_transfer_complete(dt)) && ptr && len
-         && (item->data.img = (struct texture_image*)malloc(sizeof(*item->data.img))))
+         && (item->data.img = set->images ? &set->images[i]
+            : (struct texture_image*)malloc(sizeof(*item->data.img))))
    {
       if (image_texture_load_buffer_sink_probe(dt, &kept, item->data.img,
                type, ptr, len, &set->req, task_image_set_cancelled,
@@ -551,7 +553,8 @@ static void task_image_set_one(unsigned i, void *ud)
                set->upscale_threshold, set->downscale_cap);
       else
       {
-         free(item->data.img);
+         if (!set->images)
+            free(item->data.img);
          item->data.img = NULL;
       }
    }
@@ -599,11 +602,15 @@ static void task_image_set_done(retro_task_t *task, void *task_data,
    {
       task_image_set_item_t *item = task_image_set_items(set) + i;
       if (set->flags & IMAGE_FLAG_IS_FINISHED)
+      {
          set->cb(item->data.img, item->png_probe, item->ud);
+         if (set->images && item->data.img)
+            image_texture_free(item->data.img);
+      }
       else
          set->cb(NULL, 0, item->ud);
    }
-   /* Every image now belongs to its callback. Cleanup only needs
+   /* All results have been delivered or released. Cleanup only needs
     * to walk the items when retirement skipped delivery. */
    set->n = 0;
 }
@@ -618,7 +625,8 @@ static void task_image_set_release_images(task_image_set_t *set)
       if (item->data.img)
       {
          image_texture_free(item->data.img);
-         free(item->data.img);
+         if (!set->images)
+            free(item->data.img);
       }
    }
 }
@@ -638,6 +646,9 @@ bool task_push_image_load_set(const char *const *paths,
    retro_task_t *t;
    unsigned i;
    size_t count = n;
+   bool inline_images = (load_flags & TASK_IMAGE_LOAD_BORROW_IMAGES) != 0;
+   size_t stride = sizeof(task_image_set_item_t)
+         + (inline_images ? sizeof(struct texture_image) : 0);
    size_t bytes;
    char *dst = NULL;
    bool borrow = (load_flags & TASK_IMAGE_LOAD_BORROW_PATHS) != 0;
@@ -645,9 +656,9 @@ bool task_push_image_load_set(const char *const *paths,
    /* Owned strings follow the items and share their lifetime. Borrowed
     * strings need neither a sizing pass nor storage in the set. */
    if (!paths || !n || !cb
-         || count > ((size_t)-1 - sizeof(*set)) / sizeof(task_image_set_item_t))
+         || count > ((size_t)-1 - sizeof(*set)) / stride)
       return false;
-   bytes = sizeof(*set) + count * sizeof(task_image_set_item_t);
+   bytes = sizeof(*set) + count * stride;
    if (!borrow)
       for (i = 0; i < n; i++)
       {
@@ -660,8 +671,10 @@ bool task_push_image_load_set(const char *const *paths,
       return false;
    set = (task_image_set_t*)t->state;
    set->n = n;
+   set->images = inline_images
+         ? (struct texture_image*)(task_image_set_items(set) + count) : NULL;
    if (!borrow)
-      dst = (char*)(task_image_set_items(set) + count);
+      dst = (char*)task_image_set_items(set) + count * stride;
    for (i = 0; i < n; i++)
    {
       task_image_set_item_t *item = task_image_set_items(set) + i;

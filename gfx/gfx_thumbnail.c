@@ -282,7 +282,7 @@ static bool gfx_thumbnail_park_image(gfx_thumbnail_tag_t *tag,
    p->downscale_cap     = gfx_thumbnail_downscale_cap();
    p->owner             = tag;
    gfx_thumb_parked_n++;
-   free(img);
+   memset(img, 0, sizeof(*img));
    return true;
 }
 
@@ -1616,6 +1616,7 @@ enum gfx_still_ownership
 {
    GFX_STILL_TAKE_BOTH,
    GFX_STILL_BORROW_TAG,
+   GFX_STILL_BORROW_IMAGE,
    GFX_STILL_BORROW_BOTH
 };
 
@@ -1626,6 +1627,7 @@ static void gfx_thumbnail_still_landed(retro_task_t *task,
       int png_probe, enum gfx_still_ownership ownership)
 {
    bool immediate = ownership == GFX_STILL_BORROW_BOTH;
+   bool borrowed = ownership == GFX_STILL_BORROW_IMAGE;
    gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
    struct texture_image *src          = NULL;
    bool fade_enabled                  = false;
@@ -1678,6 +1680,8 @@ static void gfx_thumbnail_still_landed(retro_task_t *task,
       GFX_THUMB_STATUS_STORE(&thumbnail_tag->thumbnail->status,
             GFX_THUMBNAIL_STATUS_UNKNOWN);
       thumbnail_tag->thumbnail = NULL;
+      if (!borrowed)
+         free(img);
       return;
    }
 
@@ -1711,6 +1715,8 @@ static void gfx_thumbnail_still_landed(retro_task_t *task,
             gfx_thumbnail_parked_drop(p);
          }
       }
+      else if (s && borrowed)
+         up = gfx_surface_take_image(s, img);
       else if (s)
          up = immediate ? gfx_surface_submit_image_now_borrowed(s, img)
                         : gfx_surface_submit_image(s, img);
@@ -1790,7 +1796,7 @@ open_anim:
 
 end:
    /* Clean up */
-   if (img && !immediate)
+   if (img && !immediate && !borrowed)
    {
       image_texture_free(img);
       free(img);
@@ -1803,7 +1809,7 @@ end:
          gfx_thumbnail_init_fade(p_gfx_thumb,
                thumbnail_tag->thumbnail);
 
-      if (ownership == GFX_STILL_TAKE_BOTH)
+      if (ownership == GFX_STILL_TAKE_BOTH || borrowed)
          free(thumbnail_tag);
    }
 }
@@ -1821,7 +1827,7 @@ static void gfx_thumbnail_set_landed(struct texture_image *img,
       int png_probe, void *item_ud)
 {
    gfx_thumbnail_still_landed(NULL, img,
-         (gfx_thumbnail_tag_t*)item_ud, png_probe, GFX_STILL_TAKE_BOTH);
+         (gfx_thumbnail_tag_t*)item_ud, png_probe, GFX_STILL_BORROW_IMAGE);
 }
 
 /* How many stills a set takes: the cores the decode can use, where
@@ -1959,7 +1965,8 @@ void gfx_thumbnail_flush_requests(void)
          /* Each tag owns its path through gfx_thumbnail_set_landed. */
          paths[0] = first->path;
          queued = task_push_image_load_set(paths, &gfx_thumb_pending[i], count,
-               GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS,
+               GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS
+                  | TASK_IMAGE_LOAD_BORROW_IMAGES,
                first->upscale_threshold, cap,
                gfx_thumbnail_set_landed, first->list_id);
       }
