@@ -8113,9 +8113,10 @@ static VIDEO_NOINLINE void video_driver_screen_shaders_failed(
  * stack has no room to spare. */
 static VIDEO_NOINLINE void video_driver_views_arrange(
       video_driver_state_t *video_st, const settings_t *settings,
+      const video_views_layout_settings_t *layout,
       const video_views_map_t *map, const video_views_screens_t *screens,
       unsigned screen_status, bool arranged, bool repeat,
-      bool upload, bool presented, bool shader_active, bool turned)
+      bool upload, bool presented, bool shader_active)
 {
    unsigned drawn;
    /* Scaling changes only the views. The frame still holds the previous
@@ -8124,7 +8125,6 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
    const size_t bytes  = sizeof(video_views_map_t) - offset;
    unsigned char *frame = (unsigned char*)&video_st->views_frame + offset;
    video_views_map_t *core = &video_st->views_core;
-   video_layout_values_t layout;
    if (!arranged && !upload)
       return;
    if (arranged)
@@ -8149,8 +8149,8 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
          (screen_status & RETRO_VIDEO_VIEWS_STATUS_IMAGES) != 0;
       video_screen_prefs_arrange(video_st->screens_resolved,
             video_st->screens_defaults, screens,
-            video_st->views_images_arranged, turned, core);
-      video_driver_screen_layout_get(&layout);
+            video_st->views_images_arranged, layout->core_rotation != 0,
+            core);
       if (!repeat)
       {
          unsigned s;
@@ -8160,7 +8160,8 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
                emphasis |= 1u << s;
          video_views_emphasis_take(&video_st->views_emphasis, emphasis);
       }
-      video_views_places(core, screens, layout.layout, layout.swap,
+      video_views_places(core, screens, layout->screen_layout,
+            layout->swap_screens,
             video_st->views_emphasis.held);
       drawn = ((1u << core->num_screens) - 1u)
             & ~(core->viewless | core->left_out | core->blank | core->image);
@@ -8361,10 +8362,10 @@ static VIDEO_NOINLINE void video_driver_views_frame(
          video_st->screens_resolved[screen].xr;
       video_views_xr_normalize(&video_info->headset_screens[screen]);
    }
-   video_driver_views_arrange(video_st, settings, map, screens, screen_status,
+   video_driver_views_arrange(video_st, settings,
+         &video_info->views_settings, map, screens, screen_status,
          arranged, repeat,
-         render_frame && !redraw, presented, video_info->shader_active,
-         video_info->views_settings.core_rotation != 0);
+         render_frame && !redraw, presented, video_info->shader_active);
 #ifdef HAVE_THREADS
    if (redraw && was_presented && (laid->stack.caps & ~screen_status))
    {
@@ -14049,9 +14050,11 @@ static bool video_driver_frame_present(const void *data, unsigned width,
       unsigned height, size_t pitch, unsigned repeat)
 {
    /* Static: video_info leaves it no room in a 4 KiB frame. A repeat can
-    * run inside a new frame, a worker redraw beside either */
+    * run inside a new frame, a transient one included, and a worker redraw
+    * beside either */
    static char status_texts[3][256];
-   char *status_text = status_texts[MIN(repeat, VIDEO_REPLAY_WORKER_REPEAT)];
+   char *status_text = status_texts[repeat == VIDEO_FRAME_TRANSIENT
+      ? 0 : MIN(repeat, VIDEO_REPLAY_WORKER_REPEAT)];
    const char *status_line = status_text;
    unsigned dims        = VIDEO_SCALE_PACK(width, height);
    settings_t *settings = config_get_ptr();
