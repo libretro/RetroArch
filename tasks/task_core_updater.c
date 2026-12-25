@@ -187,12 +187,12 @@ typedef struct core_updater_download_handle
    char *path_dir_core_assets;
    char *remote_filename;
    char *remote_core_path;
-   char *local_download_path;
    char *local_core_path;
    /* Staged install only: the core's own staging directory beside the
     * cores, and the new core extracted into it until the backup task
     * moves the old one out and it in */
-   char *staging_dir;
+   char *staging_dir; /* owns both paths below */
+   char *staged_download_path;
    char *staged_core_path;
    char *display_name;
    retro_task_t *http_task;
@@ -1364,12 +1364,6 @@ static void free_core_updater_download_handle(core_updater_download_handle_t *do
     * reference and frees the record when it runs. */
    core_updater_sub_task_done_release(download_handle->backup_done);
 
-   if (download_handle->local_download_path)
-      free(download_handle->local_download_path);
-
-   if (download_handle->staged_core_path)
-      free(download_handle->staged_core_path);
-
    core_updater_download_handle_drop(download_handle);
 }
 
@@ -1397,41 +1391,38 @@ static bool core_updater_download_stage(
       core_updater_download_handle_t *download_handle, bool any_folder)
 {
    bool staged = false;
-   char *buf   = (char*)malloc(4 * PATH_MAX_LENGTH);
+   char *buf   = (char*)malloc(3 * PATH_MAX_LENGTH);
    char *member;
    char *installed;
    char *staging;
-   char *folder;
 
    if (!buf)
       return false;
    member    = buf;
    installed = buf +     PATH_MAX_LENGTH;
    staging   = buf + 2 * PATH_MAX_LENGTH;
-   folder    = buf + 3 * PATH_MAX_LENGTH;
 
    strlcpy(member, download_handle->remote_filename, PATH_MAX_LENGTH);
    if (path_is_compressed_file(member))
       path_remove_extension(member);
    fill_pathname_join_special(installed,
          download_handle->path_dir_libretro, member, PATH_MAX_LENGTH);
-   strlcpy(folder, download_handle->path_dir_libretro, PATH_MAX_LENGTH);
+   strlcpy(staging, download_handle->path_dir_libretro, PATH_MAX_LENGTH);
 
    if (     any_folder
          && !string_is_equal(installed, download_handle->local_core_path)
          && string_is_equal(path_basename_nocompression(
                download_handle->local_core_path), member))
    {
-      fill_pathname_parent_dir(folder, download_handle->local_core_path,
+      fill_pathname_parent_dir(staging, download_handle->local_core_path,
             PATH_MAX_LENGTH);
       strlcpy(installed, download_handle->local_core_path, PATH_MAX_LENGTH);
    }
 
    if (string_is_equal(installed, download_handle->local_core_path))
    {
-      char *download_path = NULL;
-      char *staged_core   = NULL;
-      char *staging_dir   = NULL;
+      char *paths;
+      size_t dir_size, download_size, core_size;
       size_t _len;
 
       /* .<member>.staging, beside the installed core ('installed' is
@@ -1445,29 +1436,26 @@ static bool core_updater_download_stage(
       }
       strlcpy(installed + _len, CORE_UPDATER_STAGING_EXT,
             PATH_MAX_LENGTH - _len);
-      fill_pathname_join_special(staging, folder, installed,
+      fill_pathname_join_special(staging, staging, installed,
             PATH_MAX_LENGTH);
-      staging_dir   = strdup(staging);
-      fill_pathname_join_special(installed, staging,
-            download_handle->remote_filename, PATH_MAX_LENGTH);
-      download_path = strdup(installed);
       fill_pathname_join_special(installed, staging, member,
             PATH_MAX_LENGTH);
-      staged_core   = strdup(installed);
-
-      if (download_path && staged_core && staging_dir)
+      /* The member name is now part of installed. Reuse its buffer
+       * for the archive, then retain only the three finished paths. */
+      fill_pathname_join_special(member, staging,
+            download_handle->remote_filename, PATH_MAX_LENGTH);
+      dir_size      = strlen(staging) + 1;
+      download_size = strlen(member) + 1;
+      core_size     = strlen(installed) + 1;
+      if ((paths = (char*)malloc(dir_size + download_size + core_size)))
       {
-         free(download_handle->local_download_path);
-         download_handle->local_download_path = download_path;
-         download_handle->staged_core_path    = staged_core;
-         download_handle->staging_dir         = staging_dir;
-         staged                               = true;
-      }
-      else
-      {
-         free(download_path);
-         free(staged_core);
-         free(staging_dir);
+         download_handle->staging_dir          = paths;
+         download_handle->staged_download_path = paths + dir_size;
+         download_handle->staged_core_path     = paths + dir_size + download_size;
+         memcpy(paths, staging, dir_size);
+         memcpy(download_handle->staged_download_path, member, download_size);
+         memcpy(download_handle->staged_core_path, installed, core_size);
+         staged = true;
       }
    }
 
@@ -1505,7 +1493,7 @@ static bool core_updater_staging_only_core(
    bool only           = true;
    const char *core    = path_basename(download_handle->staged_core_path);
    const char *archive = path_basename(
-         download_handle->local_download_path);
+         download_handle->staged_download_path);
    size_t core_len     = strlen(core);
    struct RDIR *rdir   = retro_opendir_include_hidden(
          download_handle->staging_dir, true);
@@ -1968,9 +1956,13 @@ static void task_core_updater_download_handler(retro_task_t *task)
                         sizeof(file_transfer_t))))
                goto task_finished;
 
-            strlcpy(
-                  transf->path, download_handle->local_download_path,
-                  sizeof(transf->path));
+            if (download_handle->staged_download_path)
+               strlcpy(transf->path, download_handle->staged_download_path,
+                     sizeof(transf->path));
+            else
+               fill_pathname_join_special(transf->path,
+                     download_handle->path_dir_libretro,
+                     download_handle->remote_filename, sizeof(transf->path));
 
             transf->user_data = (void*)download_handle;
 
@@ -2420,7 +2412,7 @@ static bool task_core_updater_download_finder(retro_task_t *task, void *user_dat
 }
 
 /* These inputs stay valid until the last finder or callback drops the
- * handle. Staging may replace local_download_path, so it stays separate. */
+ * handle. */
 static core_updater_download_handle_t *core_updater_download_handle_new(
       const core_updater_list_entry_t *entry, const char *core_dir,
       const char *assets_dir)
@@ -2484,13 +2476,11 @@ static void *task_push_core_updater_download_internal(
    size_t _len;
    task_finder_data_t find_data;
    char task_title[128];
-   char local_download_path[PATH_MAX_LENGTH];
    const core_updater_list_entry_t *list_entry     = NULL;
    retro_task_t *task                              = NULL;
    core_updater_download_handle_t *download_handle = NULL;
 
    task_title[0]          = '\0';
-   local_download_path[0] = '\0';
 
 #if defined(ANDROID)
    /* Regular core updater is disabled in
@@ -2539,15 +2529,8 @@ static void *task_push_core_updater_download_internal(
       goto error;
    }
 
-   /* Get local file download path */
    if (!path_dir_libretro || !*path_dir_libretro)
       goto error;
-
-   fill_pathname_join_special(
-         local_download_path,
-         path_dir_libretro,
-         list_entry->remote_filename,
-         sizeof(local_download_path));
 
    download_handle = core_updater_download_handle_new(list_entry,
          path_dir_libretro, path_dir_core_assets);
@@ -2565,8 +2548,6 @@ static void *task_push_core_updater_download_internal(
    download_handle->auto_backup              = auto_backup;
    download_handle->backup_compress          = backup_compress;
    download_handle->auto_backup_history_size = auto_backup_history_size;
-   if (!(download_handle->local_download_path = strdup(local_download_path)))
-      goto error;
    download_handle->local_crc                = crc;
    download_handle->remote_crc               = list_entry->crc;
    download_handle->crc_match                = false;
