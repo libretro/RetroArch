@@ -1556,6 +1556,230 @@ static void test_create_body(const char *tmp)
    filestream_close(rfile);
 }
 
+/* Answers with @headers, lines each with its NUL */
+static void answer_with(int status, const char *headers, const char *body)
+{
+   http_transfer_data_t resp;
+   stub_request_t       req = stub_pending;
+   CHECK(stub_has_pending, "a request must be pending");
+   if (!stub_has_pending)
+      return;
+   stub_has_pending = false;
+   memset(&resp, 0, sizeof(resp));
+   resp.status  = status;
+   resp.headers = (char*)headers;
+   resp.data    = (char*)body;
+   resp.len     = body ? strlen(body) : 0;
+   req.cb(NULL, &resp, req.user_data, NULL);
+}
+
+/* A file too large for one request goes by a session: begun, then sent,
+ * and gone on with from what has arrived when that breaks off. */
+static void test_session(const char *tmp)
+{
+#define BIG (GDRIVE_REQUEST_MAX + 1)
+#define SESSION "https://up.example/s?upload_id=1"
+#define M2 "ffffffffffffffffffffffffffffffff"
+#define TOK "200{\"access_token\":\"t\"}"
+   /* What is asked: B a session for a new file, O one over a file, U the
+    * bytes from the number that comes with it, A how much has arrived, T a
+    * token, S a search. Answered with a status, then "~N", N bytes having
+    * arrived, or a body. */
+   static const struct { bool create; bool ok; const char *asked; const char *said[24]; } c[] = {
+      { true,  true,  "SBU0",       { "200{\"files\":[]}", "200", "200{\"md5Checksum\":\"" M2 "\"}" } },
+      { false, true,  "SOU0",       { "200", "200", "201{\"md5Checksum\":\"" M2 "\"}" } },
+      /* broken off: gone on with, or whole after all */
+      { true,  true,  "SBU0AU1000", { "200{\"files\":[]}", "200", "503", "308~1000", "200{\"md5Checksum\":\"" M2 "\"}" } },
+      { true,  true,  "SBU0AU0",    { "200{\"files\":[]}", "200", "-01", "308", "200{\"md5Checksum\":\"" M2 "\"}" } },
+      { false, true,  "SOU0A",      { "200", "200", "000", "200{\"md5Checksum\":\"" M2 "\"}" } },
+      { true,  true,  "SBU0U70000", { "200{\"files\":[]}", "200", "308~70000", "200{\"md5Checksum\":\"" M2 "\"}" } },
+      { true,  true,  "SBU0AAU5",   { "200{\"files\":[]}", "200", "500", "500", "308~5", "200{\"md5Checksum\":\"" M2 "\"}" } },
+      /* the token */
+      { true,  true,  "SBTBU0TAU9TAU12", { "200{\"files\":[]}", "401", TOK, "200", "401", TOK, "308~9",
+         "401", TOK, "308~12", "200{\"md5Checksum\":\"" M2 "\"}" } },
+      { true,  false, "SBTB",       { "200{\"files\":[]}", "401", TOK, "401" } },
+      { true,  false, "SBU0TAU0",   { "200{\"files\":[]}", "200", "401", TOK, "308", "401" } },
+      { true,  false, "SBU0T",      { "200{\"files\":[]}", "200", "401", "400" } },
+      /* the session is no more: another, from the start */
+      { true,  true,  "SBU0AU7BU0", { "200{\"files\":[]}", "200", "500", "308~7", "404", "200", "200{\"md5Checksum\":\"" M2 "\"}" } },
+      { false, true,  "SOU0OU0",    { "200", "200", "410", "200", "200{\"md5Checksum\":\"" M2 "\"}" } },
+      /* refused */
+      { true,  false, "SB",         { "200{\"files\":[]}", "500" } },
+      { true,  false, "SBU0",       { "200{\"files\":[]}", "200", "403" } },
+      { true,  false, "SBU0A",      { "200{\"files\":[]}", "200", "500", "400" } },
+      /* more than there is */
+      { true,  false, "SBU0A",      { "200{\"files\":[]}", "200", "500", "308~5000001" } },
+      /* no end to it: given up, whatever it is that goes round */
+      { true,  false, "SBU0AAAA",   { "200{\"files\":[]}", "200", "500", "500", "500", "500", "500" } },
+      { true,  false, "SBU0U0U0U0U0", { "200{\"files\":[]}", "200", "308", "308", "308", "308", "308" } },
+      { true,  false, "SBU0AU3U3U3U3U3", { "200{\"files\":[]}", "200", "500", "308~3", "308~3", "308~3", "308~3", "308~3", "308~3" } },
+      { true,  false, "SBU0U4BU0U4BU0U4", { "200{\"files\":[]}", "200", "308~4", "404",
+         "200", "308~4", "404", "200", "308~4", "404" } }
+   };
+   static char data[BIG];
+   unsigned    i, k;
+   RFILE      *rfile;
+
+   for (i = 0; i < BIG; i++)
+      data[i] = (char)((i * 31) >> 3);
+   filestream_write_file(tmp, data, BIG);
+   config_get_ptr()->bools.cloud_sync_destructive = true;
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      cloud_sync_version_t v;
+      run_t                run;
+      char                 asked[128];
+      size_t               pos = 0;
+
+      rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      memset(&run, 0, sizeof(run));
+      memset(&v, 0, sizeof(v));
+      stub_has_pending = false;
+      gdrive_update("big.srm", rfile, &v, on_done, &run);
+      asked[0] = '\0';
+      for (k = 0; stub_has_pending && k < 24 && c[i].said[k] && pos < 100; k++)
+      {
+         const char *u     = stub_pending.url;
+         const char *h     = stub_pending.headers;
+         const char *said  = c[i].said[k];
+         int         st    = (said[0] == '-') ? -1 : atoi(said);
+         char        what  = '?';
+         long long   from  = 0, to = 0, of = 0;
+         const char *range = strstr(h, "\r\nContent-Range: bytes ");
+         char        hdr[80];
+
+         memset(hdr, 0, sizeof(hdr));
+         if (strstr(u, "/token"))
+            what = 'T';
+         else if (strstr(u, "?q="))
+            what = 'S';
+         else if (   (   !strcmp(u, GDRIVE_UPLOAD_BASE "/files?uploadType=resumable&fields=id,md5Checksum")
+                      && !strcmp(stub_pending.method, "POST")
+                      && !strcmp(stub_pending.body, "{\"name\":\"big.srm\",\"parents\":[\"ROOT\"]}"))
+                  || (   !strcmp(u, GDRIVE_UPLOAD_BASE "/files/FILE1?uploadType=resumable&fields=id,md5Checksum")
+                      && !strcmp(stub_pending.method, "PATCH")
+                      && !strcmp(stub_pending.body, "{}")))
+         {
+            if (   strstr(h, "\r\nX-Upload-Content-Length: 5000001\r\n")
+                && strstr(h, "\r\nX-Upload-Content-Type: application/octet-stream\r\n")
+                && !strcmp(stub_pending.type, "application/json; charset=UTF-8"))
+               what = c[i].create ? 'B' : 'O';
+            if (st == 200)
+               memcpy(hdr, "Location: " SESSION, sizeof("Location: " SESSION));
+         }
+         else if (strcmp(u, SESSION) || strcmp(stub_pending.method, "PUT")
+               || !strstr(h, "Authorization: Bearer "));
+         else if (range && !strcmp(range, "\r\nContent-Range: bytes */5000001\r\n"))
+            what = stub_pending.body_len ? '?' : 'A';
+         else if (!range || sscanf(range, "\r\nContent-Range: bytes %lld-%lld/%lld", &from, &to, &of) == 3)
+         {
+            static char got[4096];
+            size_t      n    = sizeof(stub_pending.body) - 1; /* taken when it was asked */
+            int64_t     did;
+            bool        same = true;
+            if (stub_pending.body_len == (size_t)(BIG - from)
+                  && (!range || (to == BIG - 1 && of == BIG && from)))
+               what = 'U';
+            /* the bytes themselves, up to the end of the file */
+            CHECK(!memcmp(stub_pending.body, data + from, n), "case %u: from %lld", i, from);
+            while ((did = gdrive_session_source(stub_pending.user_data, got, sizeof(got))) > 0)
+            {
+               same = same && n + did <= (size_t)(BIG - from) && !memcmp(got, data + from + n, (size_t)did);
+               n   += (size_t)did;
+            }
+            CHECK(same && n == (size_t)(BIG - from), "case %u: %u bytes from %lld", i, (unsigned)n, from);
+         }
+         asked[pos++] = what;
+         asked[pos]   = '\0';
+         if (what == 'U')
+            CHECK(!stub_pending.rewound, "case %u: not to be replayed: some may have arrived", i);
+         if (what == 'U')
+            pos += snprintf(asked + pos, sizeof(asked) - pos, "%lld", from);
+         if (said[3] == '~')
+            snprintf(hdr, sizeof(hdr) - 1, "Range: bytes=0-%lld", atoll(said + 4) - 1);
+         answer_with(st, hdr, what == 'S' && !c[i].create
+               ? "{\"files\":[{\"id\":\"FILE1\"}]}" : said[3] == '~' ? "" : said + 3);
+      }
+      CHECK(!stub_has_pending && !strcmp(asked, c[i].asked),
+            "case %u: asked %s, wanted %s", i, asked, c[i].asked);
+      CHECK(run.calls == 1 && run.success == c[i].ok, "case %u: %u reports, %d", i, run.calls, run.success);
+      if (c[i].ok)
+         CHECK(v.known && !strcmp(v.etag, M2), "case %u: left %d %s", i, v.known, v.etag);
+      filestream_close(rfile);
+   }
+
+   /* Another name's by now: a new file, not that one's content */
+   {
+      cloud_sync_version_t v;
+      run_t                run;
+      rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      memset(&run, 0, sizeof(run));
+      memset(&v, 0, sizeof(v));
+      v.known = true;
+      gdrive_update("big.srm", rfile, &v, on_done, &run);
+      answer(200, "{\"files\":[{\"id\":\"FILE1\"}]}");
+      answer(200, "{\"name\":\"big.srm-261225-000000\"}");
+      CHECK(!strcmp(stub_pending.method, "POST") && !strstr(stub_pending.url, "FILE1"),
+            "a new file, got %s", stub_pending.url);
+      answer(500, "");
+      filestream_close(rfile);
+   }
+
+   /* No place to send it to, no answer at all, or nothing to ask with */
+   for (i = 0; i < 5; i++)
+   {
+      run_t run;
+      rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      memset(&run, 0, sizeof(run));
+      gdrive_update("big.srm", rfile, NULL, on_done, &run);
+      stub_fail_next_push = i == 1;
+      answer(200, "{\"files\":[]}");
+      if (i != 1)
+      {
+         stub_fail_next_push = i == 2;
+         answer_with(200, i ? "Location: " SESSION "\0" : "X: y\0", "");
+      }
+      if (i > 2)
+      {
+         stub_request_t req = stub_pending;
+         stub_fail_next_push = i == 3;
+         stub_has_pending    = false;
+         if (i == 3)
+         {
+            stub_has_pending = true;
+            answer(500, "");
+         }
+         else
+            req.cb(NULL, NULL, req.user_data, "Task cancelled.");
+      }
+      CHECK(run.calls == 1 && !run.success && !stub_has_pending, "failure %u: %u reports", i, run.calls);
+      filestream_close(rfile);
+   }
+
+   /* The largest that one request is for */
+   {
+      run_t run;
+      filestream_write_file(tmp, data, GDRIVE_REQUEST_MAX);
+      for (i = 0; i < 2; i++)
+      {
+         rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+         memset(&run, 0, sizeof(run));
+         gdrive_update("big.srm", rfile, NULL, on_done, &run);
+         answer(200, i ? "{\"files\":[{\"id\":\"FILE1\"}]}" : "{\"files\":[]}");
+         CHECK(classify(&stub_pending) == (i ? REQ_PATCH : REQ_CREATE), "in one, got %s", stub_pending.url);
+         answer(200, "{}");
+         CHECK(run.success, "and done");
+         filestream_close(rfile);
+      }
+   }
+   config_get_ptr()->bools.cloud_sync_destructive = false;
+   filestream_write_file(tmp, "SAVEDATA", 8);
+#undef BIG
+#undef SESSION
+#undef M2
+#undef TOK
+}
+
 /* The token running out during the look for a folder, or the create of one
  * or of a file, is no failure: a new one is asked for, once. */
 static void test_folder_token_refresh(const char *tmp)
@@ -2131,6 +2355,7 @@ int main(void)
    test_folder_token_refresh(tmp);
    test_version_condition(tmp);
    test_create_body(tmp);
+   test_session(tmp);
    test_distinct_pending_keys();
    test_nested_folder_waiters();
    test_overlong_folder_segment();

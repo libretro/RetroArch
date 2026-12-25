@@ -85,6 +85,11 @@ static const char *gdrive_client_secret(void)
 #define GDRIVE_MAX_FOLDERS 128
 /* More pages than this of a thousand files each is no sync's */
 #define GDRIVE_LIST_PAGES 1000
+/* The most that Drive has a file sent with in one request; a larger one
+ * is sent by a session, which can be gone on with */
+#define GDRIVE_REQUEST_MAX 5000000
+/* How often a session is tried with nothing more having arrived */
+#define GDRIVE_SESSION_TRIES 5
 #define GDRIVE_FOLDER_TYPE   "application/vnd.google-apps.folder"
 
 /* Longest folder name a walk resolves, terminator included */
@@ -159,6 +164,12 @@ typedef struct gdrive_cb_state
    size_t wrap_len;
    int64_t body_len;
    int64_t body_pos;
+   /* An upload by session: where it goes, what has arrived of it, and the
+    * most that ever had, in this one or one before it */
+   char *session;
+   int64_t arrived;
+   int64_t reached;
+   unsigned tries;
    /* Of a download, as it comes */
    MD5_CTX md5;
    bool retried;
@@ -256,6 +267,7 @@ static void gdrive_cb_state_finish(gdrive_cb_state_t *cb_st, bool success)
    if (!cb_st)
       return;
    cb_st->cb(cb_st->user_data, cb_st->path, success, cb_st->rfile);
+   free(cb_st->session);
    free(cb_st);
 }
 
@@ -2040,6 +2052,231 @@ static GDRIVE_NOINLINE void gdrive_check(gdrive_cb_state_t *cb_st,
 static void gdrive_do_update(gdrive_cb_state_t *cb_st);
 static GDRIVE_NOINLINE void gdrive_do_patch(gdrive_cb_state_t *cb_st);
 
+/* The new file's version, from the answer to its upload */
+static void gdrive_version_sent(cloud_sync_version_t *v,
+      const http_transfer_data_t *data)
+{
+   char md5[33];
+   gdrive_version_set(v, gdrive_json_string(data->data, data->len,
+            "md5Checksum", md5, sizeof(md5)) ? md5 : NULL);
+}
+
+/* What a new file is called and where it goes, into @s of @len bytes,
+ * more than PATH_MAX_LENGTH + 512. */
+static size_t gdrive_create_json(const gdrive_cb_state_t *cb_st,
+      char *s, size_t len)
+{
+   const char *name = path_basename(cb_st->path);
+   size_t      _len = strlcpy(s, "{\"name\":\"", len);
+   _len            += gdrive_json_escape_n(s + _len, PATH_MAX_LENGTH,
+         name, strlen(name));
+   return _len + snprintf(s + _len, len - _len,
+         "\",\"parents\":[\"%s\"]}", cb_st->parent_id);
+}
+
+/* ========== Upload by Session ========== */
+
+static void gdrive_session_start(gdrive_cb_state_t *cb_st);
+
+/* What has not arrived of the file */
+static int64_t gdrive_session_source(void *userdata, void *buf, size_t len)
+{
+   gdrive_cb_state_t *cb_st = (gdrive_cb_state_t*)userdata;
+   int64_t            left  = cb_st->body_len - cb_st->body_pos;
+   int64_t            n     = filestream_read(cb_st->rfile, buf,
+         left < (int64_t)len ? left : (int64_t)len);
+   if (n > 0)
+      cb_st->body_pos      += n;
+   return n;
+}
+
+static void gdrive_session_cb(retro_task_t *task, void *task_data,
+      void *user_data, const char *err);
+
+/* Sends the rest of the file */
+static void gdrive_session_send(gdrive_cb_state_t *cb_st)
+{
+   char  range[128];
+   char *headers;
+
+   range[0] = '\0';
+   if (cb_st->arrived)
+      snprintf(range, sizeof(range),
+            "Content-Range: bytes %lld-%lld/%lld\r\n",
+            (long long)cb_st->arrived, (long long)(cb_st->body_len - 1),
+            (long long)cb_st->body_len);
+   headers = gdrive_get_headers(range);
+   RARCH_DBG(GDPFX "Upload %s from byte %lld of %lld\n", cb_st->path,
+         (long long)cb_st->arrived, (long long)cb_st->body_len);
+   cb_st->body_pos = cb_st->arrived;
+   /* Never replayed as it is: part of it may have arrived, and only an
+    * answer tells from where to go on */
+   if (     filestream_seek(cb_st->rfile, cb_st->arrived, SEEK_SET) != 0
+         || !task_push_http_transfer_with_source(cb_st->session, "PUT",
+               gdrive_session_source, NULL, cb_st,
+               (size_t)(cb_st->body_len - cb_st->arrived),
+               "application/octet-stream", true, true, headers,
+               gdrive_session_cb, cb_st))
+   {
+      RARCH_WARN(GDPFX "Could not upload %s\n", cb_st->path);
+      gdrive_cb_state_finish(cb_st, false);
+   }
+   free(headers);
+}
+
+/* Asks how much has arrived */
+static void gdrive_session_ask(gdrive_cb_state_t *cb_st)
+{
+   char  range[64];
+   char *headers;
+
+   snprintf(range, sizeof(range), "Content-Range: bytes */%lld\r\n",
+         (long long)cb_st->body_len);
+   headers = gdrive_get_headers(range);
+   if (!task_push_http_transfer_with_content(cb_st->session, "PUT",
+            NULL, 0, NULL, true, true, headers, gdrive_session_cb, cb_st))
+   {
+      RARCH_WARN(GDPFX "Could not upload %s\n", cb_st->path);
+      gdrive_cb_state_finish(cb_st, false);
+   }
+   free(headers);
+}
+
+/* The answer to either */
+static void gdrive_session_cb(retro_task_t *task, void *task_data,
+      void *user_data, const char *err)
+{
+   gdrive_cb_state_t    *cb_st  = (gdrive_cb_state_t *)user_data;
+   http_transfer_data_t *data   = (http_transfer_data_t *)task_data;
+   int                   status = data ? data->status : 0;
+
+   if (status >= 200 && status < 300)
+   {
+      gdrive_version_sent(cb_st->version, data);
+      gdrive_cb_state_finish(cb_st, true);
+      return;
+   }
+   if (status == 401 && !cb_st->retried)
+   {
+      cb_st->retried = true;
+      gdrive_refresh_then_retry(gdrive_session_ask, cb_st);
+      return;
+   }
+   if (status == 308)
+   {
+      const char *range   = net_http_header_value(data->headers, "Range");
+      int64_t     arrived = range && !strncmp(range, "bytes=0-", 8)
+         ? (int64_t)strtoll(range + 8, NULL, 10) + 1 : 0;
+      if (arrived >= 0 && arrived < cb_st->body_len)
+      {
+         if (arrived > cb_st->reached)
+         {
+            cb_st->reached = arrived;
+            cb_st->tries   = 0;
+            cb_st->retried = false;
+         }
+         else
+            cb_st->tries++;
+         cb_st->arrived = arrived;
+         if (cb_st->tries < GDRIVE_SESSION_TRIES)
+         {
+            gdrive_session_send(cb_st);
+            return;
+         }
+      }
+   }
+   /* No answer, or none that says what became of it, but for a task that
+    * was cancelled or never got to ask, which has no data */
+   else if (data && ++cb_st->tries < GDRIVE_SESSION_TRIES)
+   {
+      if (status < 400 || status >= 500)
+      {
+         gdrive_session_ask(cb_st);
+         return;
+      }
+      /* The session is no more */
+      if (status == 404 || status == 410)
+      {
+         gdrive_session_start(cb_st);
+         return;
+      }
+   }
+   if (data)
+      gdrive_log_http_failure(cb_st->path, data);
+   RARCH_WARN(GDPFX "Could not upload %s\n", cb_st->path);
+   gdrive_cb_state_finish(cb_st, false);
+}
+
+static void gdrive_session_start_cb(retro_task_t *task, void *task_data,
+      void *user_data, const char *err)
+{
+   gdrive_cb_state_t    *cb_st = (gdrive_cb_state_t *)user_data;
+   http_transfer_data_t *data  = (http_transfer_data_t *)task_data;
+   const char           *where = NULL;
+
+   if (data && data->status == 401 && !cb_st->retried)
+   {
+      cb_st->retried = true;
+      gdrive_refresh_then_retry(gdrive_session_start, cb_st);
+      return;
+   }
+   if (data && data->status >= 200 && data->status < 300)
+      where = net_http_header_value(data->headers, "Location");
+   else if (data)
+      gdrive_log_http_failure(cb_st->path, data);
+
+   if (string_is_empty(where) || !(cb_st->session = strdup(where)))
+   {
+      RARCH_WARN(GDPFX "Could not begin the upload of %s\n", cb_st->path);
+      gdrive_cb_state_finish(cb_st, false);
+      return;
+   }
+   cb_st->arrived = 0;
+   cb_st->retried = false;
+   gdrive_session_send(cb_st);
+}
+
+/* Begins the upload of body_len bytes, over the file of file_id or, with
+ * none, as a new one: nothing is there of either until it is whole. */
+static GDRIVE_NOINLINE void gdrive_session_start(gdrive_cb_state_t *cb_st)
+{
+   static const char type[] = "application/json; charset=UTF-8";
+   char  url[512];
+   char  extra[128];
+   char *headers = NULL;
+   bool  pushed  = false;
+   bool  create  = !*cb_st->file_id;
+   size_t size   = PATH_MAX_LENGTH + 1024;
+   char *json    = (char*)malloc(size);
+
+   free(cb_st->session);
+   cb_st->session = NULL;
+   if (json)
+   {
+      size_t len = create ? gdrive_create_json(cb_st, json, size)
+         : strlcpy(json, "{}", size);
+      snprintf(url, sizeof(url), GDRIVE_UPLOAD_BASE
+            "/files%s%s?uploadType=resumable&fields=id,md5Checksum",
+            create ? "" : "/", cb_st->file_id);
+      snprintf(extra, sizeof(extra),
+            "X-Upload-Content-Type: application/octet-stream\r\n"
+            "X-Upload-Content-Length: %lld\r\n", (long long)cb_st->body_len);
+      headers = gdrive_get_headers(extra);
+      RARCH_DBG(GDPFX "%s %s (%lld bytes)\n", create ? "Create" : "Replace",
+            cb_st->path, (long long)cb_st->body_len);
+      pushed  = task_push_http_transfer_with_content(url,
+            create ? "POST" : "PATCH", json, len, type, true, false,
+            headers, gdrive_session_start_cb, cb_st) != NULL;
+   }
+   free(headers);
+   free(json);
+   if (!pushed)
+   {
+      RARCH_WARN(GDPFX "Could not begin the upload of %s\n", cb_st->path);
+      gdrive_cb_state_finish(cb_st, false);
+   }
+}
+
 static void gdrive_upload_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
@@ -2067,14 +2304,9 @@ static void gdrive_upload_cb(retro_task_t *task, void *task_data,
    else if (!data)
       RARCH_WARN(GDPFX "Could not upload %s\n", cb_st->path);
    else
-   {
-      char md5[33];
-      gdrive_version_set(cb_st->version, gdrive_json_string(data->data,
-               data->len, "md5Checksum", md5, sizeof(md5)) ? md5 : NULL);
-   }
+      gdrive_version_sent(cb_st->version, data);
 
-   cb_st->cb(cb_st->user_data, cb_st->path, success, cb_st->rfile);
-   free(cb_st);
+   gdrive_cb_state_finish(cb_st, success);
 }
 
 /* The upload body, pulled from the open file by net_http as the socket
@@ -2107,6 +2339,13 @@ static GDRIVE_NOINLINE void gdrive_do_patch(gdrive_cb_state_t *cb_st)
    {
       RARCH_WARN(GDPFX "Could not determine size of %s\n", cb_st->path);
       gdrive_cb_state_finish(cb_st, false);
+      return;
+   }
+
+   if (len > GDRIVE_REQUEST_MAX)
+   {
+      cb_st->body_len = len;
+      gdrive_session_start(cb_st);
       return;
    }
 
@@ -2300,9 +2539,14 @@ static GDRIVE_NOINLINE void gdrive_create_file(gdrive_cb_state_t *cb_st)
    bool pushed      = false;
    size_t pos       = 0;
    size_t size      = PATH_MAX_LENGTH + 1024;
-   const char *name = path_basename(cb_st->path);
 
-   cb_st->body_len  = filestream_get_size(cb_st->rfile);
+   cb_st->file_id[0] = '\0';
+   cb_st->body_len   = filestream_get_size(cb_st->rfile);
+   if (cb_st->body_len > GDRIVE_REQUEST_MAX)
+   {
+      gdrive_session_start(cb_st);
+      return;
+   }
    if (     cb_st->body_len >= 0
          && (cb_st->wrap = (char*)malloc(size))
          && gdrive_create_rewind(cb_st))
@@ -2315,14 +2559,12 @@ static GDRIVE_NOINLINE void gdrive_create_file(gdrive_cb_state_t *cb_st)
       boundary = strchr(type, '=') + 1;
 
       pos  = snprintf(cb_st->wrap, size,
-            "--%s\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
-            "{\"name\":\"", boundary);
-      pos += gdrive_json_escape_n(cb_st->wrap + pos, PATH_MAX_LENGTH,
-            name, strlen(name));
+            "--%s\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n",
+            boundary);
+      pos += gdrive_create_json(cb_st, cb_st->wrap + pos, size - pos);
       pos += snprintf(cb_st->wrap + pos, size - pos,
-            "\",\"parents\":[\"%s\"]}\r\n--%s\r\n"
-            "Content-Type: application/octet-stream\r\n\r\n",
-            cb_st->parent_id, boundary);
+            "\r\n--%s\r\n"
+            "Content-Type: application/octet-stream\r\n\r\n", boundary);
       cb_st->head_len = pos;
       cb_st->wrap_len = pos + snprintf(cb_st->wrap + pos, size - pos,
             "\r\n--%s--\r\n", boundary);

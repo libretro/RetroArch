@@ -173,8 +173,18 @@ void *task_push_http_transfer_with_content(const char *url,
       const char *content_type, bool mute, bool headers_accept_err,
       const char *headers, retro_task_callback_t cb, void *user_data)
 {
-   (void)content; (void)content_type; (void)mute; (void)headers_accept_err;
-   return stub_record(method, url, headers, content_len, cb, user_data);
+   stub_request_t *req = (stub_request_t*)stub_record(method, url, headers,
+         content_len, cb, user_data);
+   (void)mute; (void)headers_accept_err;
+   if (req)
+   {
+      size_t n = content_len < sizeof(req->body) - 1 ? content_len : sizeof(req->body) - 1;
+      strlcpy(req->type, content_type ? content_type : "", sizeof(req->type));
+      if (content)
+         memcpy(req->body, content, n);
+      req->body[content ? n : 0] = '\0';
+   }
+   return req;
 }
 
 /* Plays the socket: takes the body from the source a few bytes at a

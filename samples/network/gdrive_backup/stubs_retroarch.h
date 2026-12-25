@@ -15,7 +15,7 @@ typedef struct
    char headers[2048];
    size_t body_len;
    char body[1024];
-   char type[96];   /* of a body pulled from a source */
+   char type[96];   /* of a body with content */
    bool overlapped;
    bool completed;
    bool streamed;   /* body pulled from a source rather than handed over */
