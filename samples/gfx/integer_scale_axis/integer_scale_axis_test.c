@@ -18,6 +18,10 @@
  *      the common case where it was.
  *   5. Hi-res sources on the half-step modes may use half steps, so
  *      the width is a whole multiple of half the frame width.
+ *   6. The X-only modes give both axes the same scale. Underscale is
+ *      the largest one that fits. It used to be one step too small if
+ *      the height fitted exactly, which left no picture at 1x, and to
+ *      ignore the width, so a narrow screen cropped the picture.
  *
  * A pick that falls back to non-integer scaling (the Smart mode's
  * margin rule, no room for 1x) is reported by the stub and not held
@@ -272,12 +276,60 @@ static void lane_hires(void)
       }
 }
 
+/* 6. X-only: one scale for both axes, and it fits */
+static void lane_x_only(void)
+{
+   static const struct { unsigned w, h; float aspect; } frames[] = {
+      { 320, 240, 4.0f / 3.0f   },
+      { 256, 224, 8.0f / 7.0f   },
+      { 240, 160, 3.0f / 2.0f   },  /* GBA */
+      { 256, 384, 2.0f / 3.0f   }   /* DS, both screens */
+   };
+   /* 1x, exact multiples of 240 and 160, and narrow screens */
+   static const unsigned screens[][2] = {
+      {  320,  240 }, {  640,  480 }, {  960,  720 }, { 1280,  960 },
+      {  960,  640 }, { 2560, 1440 }, { 1920, 1080 }, { 1280, 1024 },
+      {  800, 1280 }, { 1080, 2400 }
+   };
+   size_t f, v;
+   unsigned scaling;
+
+   for (f = 0; f < sizeof(frames) / sizeof(frames[0]); f++)
+      for (v = 0; v < sizeof(screens) / sizeof(screens[0]); v++)
+         for (scaling = 0; scaling < VIDEO_SCALE_INTEGER_SCALING_LAST;
+               scaling++)
+         {
+            unsigned w = 0, h = 0;
+            unsigned fit = MIN(screens[v][0] / frames[f].w,
+                  screens[v][1] / frames[f].h);
+
+            if (!run(screens[v][0], screens[v][1], frames[f].w,
+                     frames[f].h, frames[f].aspect,
+                     VIDEO_SCALE_INTEGER_AXIS_X, scaling, 0, &w, &h))
+               continue;
+
+            checked++;
+            if (     w / frames[f].w != h / frames[f].h
+                  || w % frames[f].w || h % frames[f].h || !h
+                  || (scaling == VIDEO_SCALE_INTEGER_SCALING_UNDERSCALE
+                     && w != frames[f].w * fit))
+            {
+               printf("[fail] x-only: %ux%u frame %ux%u %s -> %ux%u,"
+                     " %ux fits\n",
+                     screens[v][0], screens[v][1], frames[f].w,
+                     frames[f].h, scaling_name(scaling), w, h, fit);
+               failures++;
+            }
+         }
+}
+
 int main(void)
 {
    lane_report();
    lane_axes();
    lane_rotated();
    lane_hires();
+   lane_x_only();
 
    if (checked < 100)
    {
