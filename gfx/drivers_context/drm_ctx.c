@@ -320,6 +320,9 @@ static bool gfx_ctx_drm_egl_set_video_mode(gfx_ctx_drm_data_t *drm)
    }
 
 #ifdef HAVE_EGL
+   /* A lease ends with the video that asked for it */
+   drm->egl.keeps_display = !drm->leased;
+
    if (!egl_init_context(&drm->egl, EGL_PLATFORM_GBM_KHR,
             (EGLNativeDisplayType)drm->gbm_dev, &major,
             &minor, &n, attrib_ptr, drm->hdr10
@@ -749,7 +752,53 @@ static void gfx_ctx_drm_get_video_output_size(void *data,
    *dims = VIDEO_SCALE_PACK(drm->fb_width, drm->fb_height);
 }
 
-static void free_drm_resources(gfx_ctx_drm_data_t *drm)
+#ifdef HAVE_EGL
+/* The card of contexts a core asked to have kept, open across the video
+ * reinit: they are on its GBM device */
+static struct
+{
+   struct gbm_device *gbm_dev;
+   int fd;
+} drm_kept = { NULL, -1 };
+
+/* gfx/video_driver.c calls it, for a card nothing took back */
+void gfx_ctx_drm_release_kept(void);
+void gfx_ctx_drm_release_kept(void)
+{
+   if (!drm_kept.gbm_dev)
+      return;
+   egl_release_kept();
+   gbm_device_destroy(drm_kept.gbm_dev);
+   close(drm_kept.fd);
+   drm_kept.gbm_dev = NULL;
+   drm_kept.fd      = -1;
+}
+
+/* Takes it back where it is the card that is opened now */
+static bool gfx_ctx_drm_take_kept(gfx_ctx_drm_data_t *drm, const char *gpu)
+{
+   struct stat was, now;
+   if (     !drm_kept.gbm_dev
+         || fstat(drm_kept.fd, &was)
+         || stat(gpu, &now)
+         || was.st_rdev != now.st_rdev)
+      return false;
+   /* Older kernels give master back to root only. Opening the card again
+    * gets it, once this one is closed. */
+   if (drmSetMaster(drm_kept.fd))
+   {
+      gfx_ctx_drm_release_kept();
+      return false;
+   }
+   drm->fd          = drm_kept.fd;
+   drm->gbm_dev     = drm_kept.gbm_dev;
+   drm_kept.gbm_dev = NULL;
+   drm_kept.fd      = -1;
+   return true;
+}
+#endif
+
+static void free_drm_resources(gfx_ctx_drm_data_t *drm, bool keep)
 {
    if (!drm)
       return;
@@ -760,8 +809,24 @@ static void free_drm_resources(gfx_ctx_drm_data_t *drm)
    if (drm->gbm_surface)
       gbm_surface_destroy(drm->gbm_surface);
 
+#ifdef HAVE_EGL
+   if (keep)
+   {
+      gfx_ctx_drm_release_kept();
+      drm_kept.gbm_dev = drm->gbm_dev;
+      drm_kept.fd      = drm->fd;
+   }
+   else
+#endif
    if (drm->gbm_dev)
+   {
+#ifdef HAVE_EGL
+      /* Taken back, and then the card had no usable output */
+      if (!drm_kept.gbm_dev)
+         egl_release_kept();
+#endif
       gbm_device_destroy(drm->gbm_dev);
+   }
 
    drm_free();
 
@@ -779,7 +844,8 @@ static void free_drm_resources(gfx_ctx_drm_data_t *drm)
       {
          /* g_drm_fd is not set yet where the card was turned down */
          drmDropMaster(drm->fd);
-         close(drm->fd);
+         if (!keep)
+            close(drm->fd);
       }
    }
 
@@ -927,6 +993,8 @@ static bool gfx_ctx_drm_hdr_apply(gfx_ctx_drm_data_t *drm)
 
 static void gfx_ctx_drm_destroy_resources(gfx_ctx_drm_data_t *drm)
 {
+   bool keep = false;
+
    if (!drm)
       return;
 
@@ -949,10 +1017,10 @@ static void gfx_ctx_drm_destroy_resources(gfx_ctx_drm_data_t *drm)
 #endif
 
 #ifdef HAVE_EGL
-   egl_destroy(&drm->egl);
+   keep = egl_destroy(&drm->egl);
 #endif
 
-   free_drm_resources(drm);
+   free_drm_resources(drm, keep);
 
    g_drm_mode          = NULL;
    g_crtc_id           = 0;
@@ -1061,7 +1129,7 @@ static void *gfx_ctx_drm_init(void *video_driver)
 #endif
 
 nextgpu:
-   free_drm_resources(drm);
+   free_drm_resources(drm, false);
 
    if (was_preferred)
    {
@@ -1086,7 +1154,10 @@ nextgpu:
       }
    }
 
-   drm->fd    = open(gpu, O_RDWR);
+#ifdef HAVE_EGL
+   if (!gfx_ctx_drm_take_kept(drm, gpu))
+#endif
+      drm->fd = open(gpu, O_RDWR);
    if (drm->fd < 0)
    {
       RARCH_WARN("[KMS] Couldn't open DRM device.\n");
@@ -1142,7 +1213,8 @@ have_device:
    if (!drm->leased)
       drmSetMaster(fd);
 
-   drm->gbm_dev      = gbm_create_device(fd);
+   if (!drm->gbm_dev)
+      drm->gbm_dev   = gbm_create_device(fd);
 
    if (!drm->gbm_dev)
    {

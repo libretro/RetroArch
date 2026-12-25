@@ -25,11 +25,11 @@ def between(start, end):
     return SRC[i:SRC.index(end, i) + len(end)]
 
 
-KEEP = between('/* The contexts of a video that went while', '\nvoid egl_destroy(')
-KEEP = KEEP[:KEEP.rindex('void egl_destroy(')]
+KEEP = between('/* The contexts of a video that went while', '\nbool egl_destroy(')
+KEEP = KEEP[:KEEP.rindex('bool egl_destroy(')]
 CODE = '\n'.join((
     KEEP,
-    between('void egl_destroy(egl_ctx_data_t *egl)', '\n}\n'),
+    between('bool egl_destroy(egl_ctx_data_t *egl)', '\n}\n'),
     between('static void egl_keep_context_attribs(', '\n}\n'),
     between('static bool egl_new_contexts(', '\n}\n'),
     between('bool egl_create_context(egl_ctx_data_t *egl', '\n}\n'),
@@ -111,7 +111,7 @@ static void egl_terminate(EGLDisplay d)
 }
 CODE
 
-enum change { SAME, LOST, ATTRIB, FEWER, CONFIG, PAIR, DISPLAY, NOT_ASKED, GOES };
+enum change { SAME, LOST, ATTRIB, FEWER, CONFIG, PAIR, DISPLAY, NOT_ASKED, GOES, RELEASED };
 static int failures;
 static void one(const char *what, enum change change, bool hw, bool taken)
 {
@@ -136,7 +136,18 @@ static void one(const char *what, enum change change, bool hw, bool taken)
    ctx    = a.ctx;
    hw_ctx = a.hw_ctx;
    egl_destroy(&a);
-   if (change == GOES || change == NOT_ASKED)
+   if (change == RELEASED)
+   {
+      /* The window they were kept with is closed */
+      egl_release_kept();
+      egl_release_kept();
+      if (displays[0] || ctx->alive || (hw && hw_ctx->alive))
+      {
+         printf("FAIL %s: still there\n", what);
+         failures++;
+      }
+   }
+   if (change == GOES || change == NOT_ASKED || change == RELEASED)
       displays[0]++; /* opened again */
    switch (change)
    {
@@ -190,6 +201,7 @@ int main(void)
       one("another display",           DISPLAY,   hw != 0, false);
       one("a core that did not ask",   NOT_ASKED, hw != 0, false);
       one("a display that goes",       GOES,      hw != 0, false);
+      one("a window closed after all", RELEASED,  hw != 0, false);
    }
    if (!failures)
       printf("EGL contexts: kept for the same video, made again when lost, freed for another\n");

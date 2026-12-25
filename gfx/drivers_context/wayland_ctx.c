@@ -182,6 +182,10 @@ static bool gfx_ctx_wl_egl_init_context(gfx_ctx_wayland_data_t *wl)
    EGLint major = 0, minor    = 0;
    const EGLint *attrib_ptr   = NULL;
 
+   /* Kept with the window (gfx_ctx_wl_free_common), and where that is
+    * not, the contexts on it are let go of first (gfx_ctx_wl_destroy) */
+   wl->egl.keeps_display      = true;
+
    switch (wl_api)
    {
       case GFX_CTX_OPENGL_API:

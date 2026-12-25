@@ -276,6 +276,22 @@ void wl_video_windows_release_kept(void *ctx);
 #endif
 #endif
 
+/* EGL contexts kept across the reinit (gfx/common/egl_common.c), and the
+ * card they may be on (gfx/drivers_context/drm_ctx.c), that the driver
+ * that came up did not take back */
+#ifdef HAVE_EGL
+void egl_release_kept(void);
+#ifdef HAVE_KMS
+void gfx_ctx_drm_release_kept(void);
+#define VIDEO_EGL_RELEASE_KEPT() \
+   do { gfx_ctx_drm_release_kept(); egl_release_kept(); } while (0)
+#else
+#define VIDEO_EGL_RELEASE_KEPT() egl_release_kept()
+#endif
+#else
+#define VIDEO_EGL_RELEASE_KEPT() ((void)0)
+#endif
+
 #if defined(HAVE_X11) && defined(HAVE_VIDEO_WINDOWS)
 /* gfx/common/x11_common.c */
 void x11_video_windows_release_kept(void);
@@ -13049,6 +13065,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
 #ifdef HAVE_WAYLAND
          gfx_ctx_wl_release_kept();
 #endif
+         VIDEO_EGL_RELEASE_KEPT();
          VIDEO_WIN32_RELEASE_KEPT_WINDOW();
          VIDEO_ANDROID_RELEASE_KEPT_WINDOWS();
          video_driver_release_kept_windows();
@@ -13069,6 +13086,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
     * take back goes now that the new one is up. */
    gfx_ctx_wl_release_kept();
 #endif
+   VIDEO_EGL_RELEASE_KEPT();
    /* and so does a Windows one */
    VIDEO_WIN32_RELEASE_KEPT_WINDOW();
 

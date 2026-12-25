@@ -385,6 +385,29 @@ static bool egl_same_attribs(const EGLint *a, const EGLint *b)
    return false;
 }
 
+static void egl_forget_kept(void)
+{
+   egl_kept.ctx    = EGL_NO_CONTEXT;
+   egl_kept.hw_ctx = EGL_NO_CONTEXT;
+   egl_kept.dpy    = EGL_NO_DISPLAY;
+}
+
+static void egl_free_kept(void)
+{
+   if (egl_kept.hw_ctx != EGL_NO_CONTEXT)
+      _egl_destroy_context(egl_kept.dpy, egl_kept.hw_ctx);
+   _egl_destroy_context(egl_kept.dpy, egl_kept.ctx);
+}
+
+void egl_release_kept(void)
+{
+   if (egl_kept.ctx == EGL_NO_CONTEXT)
+      return;
+   egl_free_kept();
+   egl_terminate(egl_kept.dpy);
+   egl_forget_kept();
+}
+
 /* Hands them on, or lets go of them */
 static bool egl_take_contexts(egl_ctx_data_t *egl)
 {
@@ -404,19 +427,15 @@ static bool egl_take_contexts(egl_ctx_data_t *egl)
    }
    else
    {
-      if (egl_kept.hw_ctx != EGL_NO_CONTEXT)
-         _egl_destroy_context(egl_kept.dpy, egl_kept.hw_ctx);
-      _egl_destroy_context(egl_kept.dpy, egl_kept.ctx);
+      egl_free_kept();
       if (egl_kept.dpy != egl->dpy)
          egl_terminate(egl_kept.dpy);
    }
-   egl_kept.ctx    = EGL_NO_CONTEXT;
-   egl_kept.hw_ctx = EGL_NO_CONTEXT;
-   egl_kept.dpy    = EGL_NO_DISPLAY;
+   egl_forget_kept();
    return same;
 }
 
-void egl_destroy(egl_ctx_data_t *egl)
+bool egl_destroy(egl_ctx_data_t *egl)
 {
    bool keep = false;
    if (egl->dpy)
@@ -451,11 +470,7 @@ void egl_destroy(egl_ctx_data_t *egl)
       {
          /* It takes any that were kept on it along */
          if (egl_kept.dpy == egl->dpy)
-         {
-            egl_kept.ctx    = EGL_NO_CONTEXT;
-            egl_kept.hw_ctx = EGL_NO_CONTEXT;
-            egl_kept.dpy    = EGL_NO_DISPLAY;
-         }
+            egl_forget_kept();
          egl_terminate(egl->dpy);
       }
    }
@@ -478,6 +493,7 @@ void egl_destroy(egl_ctx_data_t *egl)
    g_egl_inited  = false;
 
    frontend_driver_destroy_signal_handler_state();
+   return keep;
 }
 
 static bool egl_display_has_extension(EGLDisplay dpy, const char *ext)

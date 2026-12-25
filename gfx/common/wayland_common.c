@@ -37,6 +37,9 @@
 #endif
 
 #include "wayland_common.h"
+#ifdef HAVE_EGL
+#include "egl_common.h"
+#endif
 #include "wayland_resize.h"
 #include "../gfx/video_driver.h"
 #include "../../frontend/frontend_driver.h"
@@ -1027,6 +1030,9 @@ static void gfx_ctx_wl_destroy(gfx_ctx_wayland_data_t *wl)
 {
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(WEBOS)
    wl_video_windows_release_kept(wl);
+#endif
+#ifdef HAVE_EGL
+   egl_release_kept();
 #endif
 #ifdef WEBOS
    gfx_ctx_wl_destroy_resources_webos(wl);

@@ -92,7 +92,13 @@ extern unsigned g_egl_minor;
 
 void egl_destroy_gl_dll(void);
 
-void egl_destroy(egl_ctx_data_t *egl);
+/* Returns whether its contexts were kept for the next video, and with them
+ * the display they are on */
+bool egl_destroy(egl_ctx_data_t *egl);
+
+/* Lets go of contexts kept for the next video (keeps_display), before the
+ * native display they are on is closed after all */
+void egl_release_kept(void);
 
 gfx_ctx_proc_t egl_get_proc_address(const char *symbol);
 
