@@ -259,6 +259,22 @@ static VIDEO_NOINLINE void video_thread_ring_drain(thread_video_t *thr)
       video_thread_hw_ctx_take(thr, false);
 }
 
+typedef struct video_thread_tex_retire video_thread_tex_retire_t;
+/* A texture the frontend released, waiting for the video thread to free
+ * it: the thread that holds the GPU context is the only one that may,
+ * and only once every frame that could still name it has been drawn. */
+struct video_thread_tex_retire
+{
+   mpsc_stack_node_t node;   /* first: the list link is the node */
+   uintptr_t id;
+   video_thread_async_load_t *job;
+#ifdef HAVE_VIDEO_FILTER
+   /* Or a software filter and its output buffer, when set */
+   void *filter;
+   void *filter_buf;
+#endif
+};
+
 struct video_thread_rec;
 
 typedef struct video_thread_private
@@ -298,7 +314,44 @@ typedef struct video_thread_private
    size_t mapping_pitch;
    video_poke_interface_t mapping_poke;
    bool mapping_poke_ready;
+#ifdef RETRO_ATOMIC_LOCK_FREE
+   /* Allow a release in flight and one queued behind it. */
+   video_thread_tex_retire_t retire_node[2];
+   retro_atomic_int_t retire_busy[2];
+#endif
 } video_thread_private_t;
+
+static video_thread_tex_retire_t *video_thread_retire_alloc(thread_video_t *thr)
+{
+#ifdef RETRO_ATOMIC_LOCK_FREE
+   video_thread_private_t *priv = (video_thread_private_t*)thr;
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(priv->retire_node); i++)
+      if (retro_atomic_cas_int(&priv->retire_busy[i], 0, 1))
+         return &priv->retire_node[i];
+#else
+   (void)thr;
+#endif
+   return (video_thread_tex_retire_t*)malloc(sizeof(video_thread_tex_retire_t));
+}
+
+static void video_thread_retire_free(thread_video_t *thr,
+      video_thread_tex_retire_t *node)
+{
+#ifdef RETRO_ATOMIC_LOCK_FREE
+   video_thread_private_t *priv = (video_thread_private_t*)thr;
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(priv->retire_node); i++)
+      if (node == &priv->retire_node[i])
+      {
+         retro_atomic_store_release_int(&priv->retire_busy[i], 0);
+         return;
+      }
+#else
+   (void)thr;
+#endif
+   free(node);
+}
 
 /* Host memory: cache-line aligned, and from the linear heap on 3DS. */
 static uint8_t *video_thread_host_alloc(size_t size)
@@ -1018,7 +1071,6 @@ static void video_thread_user_release(thread_video_t *thr)
 /* user -> thread */
 static bool video_thread_handle_packet(thread_video_t *thr,
       thread_packet_t *pkt);
-typedef struct video_thread_tex_retire video_thread_tex_retire_t;
 
 static void video_thread_tex_retire_run(thread_video_t *thr,
       video_thread_tex_retire_t *list);
@@ -3020,21 +3072,6 @@ int video_thread_record_take(void *data, unsigned dims, bool bgrx,
 #endif
 }
 
-/* A texture the frontend released, waiting for the video thread to free
- * it: the thread that holds the GPU context is the only one that may,
- * and only once every frame that could still name it has been drawn. */
-struct video_thread_tex_retire
-{
-   mpsc_stack_node_t node;   /* first: the list link is the node */
-   uintptr_t id;
-   video_thread_async_load_t *job;
-#ifdef HAVE_VIDEO_FILTER
-   /* Or a software filter and its output buffer, when set */
-   void *filter;
-   void *filter_buf;
-#endif
-};
-
 /* Video thread: frees the textures the frame just drawn carried. Called
  * with no lock held, after the frame, so the driver's delete runs on
  * the thread whose context it belongs to. */
@@ -3090,7 +3127,7 @@ static void video_thread_tex_retire_run(thread_video_t *thr,
             }
          thr->poke->unload_texture(thr->driver_data, false, list->id);
       }
-      free(list);
+      video_thread_retire_free(thr, list);
       list = next;
    }
 }
@@ -5853,7 +5890,7 @@ static void video_thread_free(void *data)
                   l->job->img = NULL;
                   if (l->job->done) l->job->done(l->job->user, 0);
                }
-               free(l);
+               video_thread_retire_free(thr, l);
                l = next;
             }
          }
@@ -5868,7 +5905,7 @@ static void video_thread_free(void *data)
                l->job->img = NULL;
                if (l->job->done) l->job->done(l->job->user, 0);
             }
-            free(l);
+            video_thread_retire_free(thr, l);
             l = next;
          }
       }
@@ -7030,7 +7067,7 @@ static void thread_unload_texture(void *data,
             || !thr->thread
             || sthread_get_thread_id(thr->thread)
                == sthread_get_current_thread_id()
-            || !(node = (video_thread_tex_retire_t*)malloc(sizeof(*node))))
+            || !(node = video_thread_retire_alloc(thr)))
       {
          if (thr->lend_used)
             video_thread_lend_forget(thr, id);
