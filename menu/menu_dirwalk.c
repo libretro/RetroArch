@@ -510,7 +510,8 @@ static bool menu_dirwalk_task_alive(void *userdata)
                + count * sizeof(*preview->rows));
          if (preview)
          {
-            preview->strings = NULL; /* The worker still mutates its store. */
+            preview->strings = menu_string_store_freeze_prefix(
+                  &state->list->strings);
             preview->individual_names = state->list->individual_names;
             preview->rows = (struct menu_dirwalk_entry*)(preview + 1);
             preview->size = count;

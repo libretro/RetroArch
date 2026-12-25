@@ -992,6 +992,32 @@ done:
    return ok;
 }
 
+/* Cancellation may drop the worker's reference before the visible menu
+ * releases its preview. Exercise both oversized and normal later blocks. */
+static bool check_frozen_preview(void)
+{
+   menu_rows_t preview = {0};
+   struct menu_string_store *walk = menu_string_store_new(4096);
+   struct menu_string_store *snapshot;
+   char *name = menu_string_store_dup(walk, "first.rom");
+   bool ok = false;
+   if (!name || !(snapshot = menu_string_store_freeze_prefix(&walk))
+         || !menu_rows_borrow_strings(&preview, snapshot)
+         || !menu_rows_append(&preview, name, "", 0, 0, 0)
+         || preview.list[0].path != name
+         || !menu_string_store_alloc(walk, 8192)
+         || !menu_string_store_alloc(walk, 1024)
+         || !menu_string_store_has(walk, name))
+      goto done;
+   menu_string_store_release(walk);
+   walk = NULL;
+   ok = !strcmp(preview.list[0].path, "first.rom");
+done:
+   menu_string_store_release(walk);
+   menu_rows_deinitialize(&preview);
+   return ok;
+}
+
 int main(int argc, char *argv[])
 {
    unsigned sweep;
@@ -1001,7 +1027,7 @@ int main(int argc, char *argv[])
    int rc         = 1;
    retro_time_t blocking_usec = 0;
 
-   if (!check_walk_string_handoff())
+   if (!check_frozen_preview() || !check_walk_string_handoff())
    {
       fprintf(stderr, "FAIL walk string handoff\n");
       return 1;

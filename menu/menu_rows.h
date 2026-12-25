@@ -254,6 +254,11 @@ char *menu_string_store_dup_len(struct menu_string_store *strings,
       const char *s, size_t len);
 bool menu_string_store_has(const struct menu_string_store *strings,
       const char *s);
+/* Freeze the current walk blocks and continue in a new head. The
+ * returned snapshot is borrowed from the updated store. NULL leaves
+ * the original store writable and the preview must copy its names. */
+struct menu_string_store *menu_string_store_freeze_prefix(
+      struct menu_string_store **store);
 void menu_string_store_retain(struct menu_string_store *strings);
 void menu_string_store_release(struct menu_string_store *strings);
 

@@ -2730,6 +2730,8 @@ static int filebrowser_parse(
    {
       entries = walk_list->rows;
       list_size = walk_list->size;
+      if (walk_preview && walk_list->strings && !individual_names)
+         menu_rows_borrow_strings(info_list, walk_list->strings);
       if (!walk_preview)
       {
          scratch_bytes = walk_list->capacity * sizeof(*entries);
@@ -2805,7 +2807,7 @@ static int filebrowser_parse(
       }
    }
 
-   /* Worker and cache previews need copies that outlive their source.
+   /* Previews without a frozen store need copies that outlive their source.
     * Pool the copies for a populated window. Live searches may discard
     * nearly every name, whereas cached windows are already filtered.
     * Completed walks can lend their name store to the rows. */

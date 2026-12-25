@@ -93,6 +93,7 @@ struct menu_string_store
 {
    menu_string_store_block_t *head;
    struct menu_string_store *source;
+   struct menu_string_store *prefix; /* immutable tail of the block list */
    /* Cache a source block while borrowing, otherwise a local block used
     * by the row being cleared. Only the list owner updates this hint. */
    const menu_string_store_block_t *block_hint;
@@ -184,17 +185,20 @@ static void menu_string_store_rewind(struct menu_string_store *strings)
 {
    menu_string_store_block_t *block;
    menu_string_store_block_t *keep = strings->head;
-   for (block = strings->head; block; block = block->next)
+   menu_string_store_block_t *stop = strings->prefix ? strings->prefix->head : NULL;
+   for (block = strings->head; block != stop; block = block->next)
       if (block->size > keep->size)
          keep = block;
    block = strings->head;
-   while (block)
+   while (block != stop)
    {
       menu_string_store_block_t *next = block->next;
       if (block != keep && block != (menu_string_store_block_t*)(strings + 1))
          free(block);
       block = next;
    }
+   menu_string_store_release(strings->prefix);
+   strings->prefix = NULL;
    menu_string_store_release(strings->source);
    strings->source = NULL;
    free(strings->source_index);
@@ -236,6 +240,7 @@ struct menu_string_store *menu_string_store_new(size_t block_size)
    strings->source_index = NULL;
    strings->source_count = 0;
    strings->shared_label = NULL;
+   strings->prefix = NULL;
    strings->head       = first;
    strings->block_size = block_size;
    strings->max_block_size = MENU_STRING_STORE_BLOCK_MAX;
@@ -336,6 +341,24 @@ static bool menu_rows_borrowed(struct menu_string_store *strings, const char *s)
    return block != NULL;
 }
 
+struct menu_string_store *menu_string_store_freeze_prefix(
+      struct menu_string_store **store)
+{
+   struct menu_string_store *prefix = *store;
+   struct menu_string_store *next;
+   if (!prefix || prefix->prefix || prefix->source)
+      return NULL;
+   next = menu_string_store_new_limited(prefix->block_size, prefix->max_block_size);
+   if (!next)
+      return NULL;
+   /* Transfer the walk's reference. New allocations only modify blocks
+    * ahead of the snapshot, including oversized strings after the head. */
+   next->head->next = prefix->head;
+   next->prefix = prefix;
+   *store = next;
+   return prefix;
+}
+
 void menu_string_store_retain(struct menu_string_store *strings)
 {
    if (strings)
@@ -344,17 +367,19 @@ void menu_string_store_retain(struct menu_string_store *strings)
 
 void menu_string_store_release(struct menu_string_store *strings)
 {
-   menu_string_store_block_t *block;
+   menu_string_store_block_t *block, *stop;
    if (!strings || retro_atomic_fetch_sub_int(&strings->refs, 1) != 1)
       return;
+   stop = strings->prefix ? strings->prefix->head : NULL;
    block = strings->head;
-   while (block)
+   while (block != stop)
    {
       menu_string_store_block_t *next = block->next;
       if (block != (menu_string_store_block_t*)(strings + 1))
          free(block);
       block = next;
    }
+   menu_string_store_release(strings->prefix);
    menu_string_store_release(strings->source);
    free(strings->source_index);
    free(strings);

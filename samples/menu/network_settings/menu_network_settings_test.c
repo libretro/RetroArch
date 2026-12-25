@@ -509,6 +509,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
    bool threaded = task_queue_is_threaded();
    bool filter_extensions = settings->bools.menu_navigation_browser_filter_supported_extensions_enable;
    size_t index, old_index = 0, prior_capacity;
+   uintptr_t preview_member = 0;
    unsigned frames, max_inserts = 0;
    unsigned old_extension_mode = settings->uints.menu_file_browser_extension_display;
    menu_ctx_driver_t *driver = NULL;
@@ -602,6 +603,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
    for (index = 0; buf && index < buf->size; index++)
       if (string_is_equal(buf->list[index].path, "z_0017.rom"))
       {
+         preview_member = (uintptr_t)buf->list[index].path;
          menu_st->selection_ptr = old_index = index;
          selected = true;
          break;
@@ -687,6 +689,15 @@ static void smb_progressive_browser(enum menu_action completion_action,
    CHECK(buf && buf->size > 1
          && menu_string_store_has(buf->strings, buf->list[1].path) == !search,
          "published rows borrow unfiltered names and copy filtered matches");
+   if (!search)
+   {
+      for (index = 0; buf && index < buf->size; index++)
+         if ((uintptr_t)buf->list[index].path == preview_member)
+            break;
+      CHECK(buf && index < buf->size && preview_member
+            && string_is_equal(buf->list[index].path, "z_0017.rom"),
+            "SMB preview and completed listing share the same filename");
+   }
    CHECK(rows_test_parent_first && buf && buf->size
          && buf->list[0].type == FILE_TYPE_PARENT_DIRECTORY,
          "staged listing preserves the preview parent position");
