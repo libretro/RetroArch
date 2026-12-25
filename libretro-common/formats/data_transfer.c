@@ -584,6 +584,14 @@ data_transfer_t *data_transfer_read_window_reuse(data_transfer_t *dt,
    }
    if (dt && dt->cap < len)
    {
+      /* Small files in a batch often grow by just a few bytes. Only
+       * round on growth, keeping the first read and large jumps exact. */
+      if (len <= 65536 && len - dt->cap <= 4096
+            && len <= SIZE_MAX - sizeof(*dt) - 4095)
+      {
+         size_t mask = len < 2048 ? 511 : 4095;
+         capacity = (len + mask) & ~mask;
+      }
       data_transfer_free(dt);
       dt = NULL;
    }
@@ -595,8 +603,12 @@ data_transfer_t *data_transfer_read_window_reuse(data_transfer_t *dt,
       data_transfer_free(dt);
       return NULL;
    }
-   if (!dt && !(dt = (data_transfer_t*)malloc(sizeof(*dt) + len)))
-      return NULL;
+   if (!dt && !(dt = (data_transfer_t*)malloc(sizeof(*dt) + capacity)))
+   {
+      if (capacity == len || !(dt = (data_transfer_t*)malloc(sizeof(*dt) + len)))
+         return NULL;
+      capacity = len;
+   }
    bytes = (uint8_t*)(dt + 1);
    if (read_cb(ud, bytes, len) != (int64_t)len)
    {

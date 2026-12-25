@@ -1314,7 +1314,7 @@ static void test_split_file_reads(const char *path, const uint8_t *ref)
 static int64_t resident_read(void *ud, uint8_t *dst, size_t len)
 {
    int64_t result = *(int64_t*)ud;
-   if (len == 32)
+   if (len <= 4096)
       memset(dst, 0x5a, len);
    return result;
 }
@@ -1344,6 +1344,24 @@ static void test_resident_read(void)
    }
    if (data_transfer_read_window(SIZE_MAX, resident_read, &result))
       fail("resident window size overflow");
+
+   /* Reusing rounded storage must expose only the current read. */
+   {
+      static const size_t lengths[] = {32, 33, 511, 2049, 4096, 17};
+      size_t i;
+      dt = NULL;
+      for (i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++)
+      {
+         result = (int64_t)lengths[i];
+         dt = data_transfer_read_window_reuse(dt, lengths[i], resident_read, &result);
+         base = dt ? data_transfer_window_base(dt, &len) : NULL;
+         if (!base || len != lengths[i] || base[len - 1] != 0x5a)
+            fail("resident window exposed spare capacity or lost data");
+      }
+      result = 16;
+      if (data_transfer_read_window_reuse(dt, 17, resident_read, &result))
+         fail("reused window accepted a short read");
+   }
 }
 
 int main(void)
