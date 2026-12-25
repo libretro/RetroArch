@@ -7285,50 +7285,16 @@ void input_overlay_auto_rotate_(
       bool input_overlay_enable,
       input_overlay_t *ol)
 {
-   size_t i;
-   enum overlay_orientation screen_orientation         = OVERLAY_ORIENTATION_PORTRAIT;
-   enum overlay_orientation active_overlay_orientation = OVERLAY_ORIENTATION_NONE;
-   bool tmp                                            = false;
-
-   /* Sanity check */
+   bool tmp = false;
    if (!ol || !(ol->flags & INPUT_OVERLAY_ALIVE) || !input_overlay_enable)
       return;
 
-   /* Get current screen orientation */
-   if (VIDEO_SCALE_W(output_dims) > VIDEO_SCALE_H(output_dims))
-      screen_orientation = OVERLAY_ORIENTATION_LANDSCAPE;
-
-   /* Get orientation of active overlay */
-   if (*ol->active->name)
-   {
-      if (strstr(ol->active->name, "landscape"))
-         active_overlay_orientation = OVERLAY_ORIENTATION_LANDSCAPE;
-      else if (strstr(ol->active->name, "portrait"))
-         active_overlay_orientation = OVERLAY_ORIENTATION_PORTRAIT;
-      else /* Sanity check */
-         return;
-   }
-   else /* Sanity check */
-      return;
-
-   /* If screen and overlay have the same orientation,
-    * no action is required */
-   if (screen_orientation == active_overlay_orientation)
-      return;
-
-   /* Only explicitly named targets can switch orientation. */
-   for (i = 0; i < ol->active->size; i++)
-   {
-      const overlay_desc_t *desc = &ol->active->descs[i];
-      if (desc->flags & (screen_orientation == OVERLAY_ORIENTATION_PORTRAIT
-               ? OVERLAY_DESC_TARGET_PORTRAIT : OVERLAY_DESC_TARGET_LANDSCAPE))
-      {
-         /* Passing false prevents recursive auto-rotation. */
-         ol->next_index = desc->next_index;
-         command_event(CMD_EVENT_OVERLAY_NEXT, &tmp);
-         break;
-      }
-   }
+   /* Passing false prevents recursive auto-rotation. */
+   if (input_overlay_rotation_destination(ol->active,
+            VIDEO_SCALE_W(output_dims) > VIDEO_SCALE_H(output_dims)
+            ? OVERLAY_ORIENTATION_LANDSCAPE : OVERLAY_ORIENTATION_PORTRAIT,
+            &ol->next_index))
+      command_event(CMD_EVENT_OVERLAY_NEXT, &tmp);
 }
 
 /**

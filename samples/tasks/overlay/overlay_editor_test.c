@@ -125,6 +125,25 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_page_count() == 12 && overlay_editor_page_index() == 0);
       REQUIRE(overlay_editor_redo() && overlay_editor_rotation_partner() == 13);
       REQUIRE(overlay_editor_discard() && overlay_editor_page_count() == 12);
+      REQUIRE(!overlay_editor_pair_rotation(0) && !overlay_editor_pair_rotation(1));
+      REQUIRE(!overlay_editor_pair_rotation(12));
+      REQUIRE(overlay_editor_new_page(true) && overlay_editor_pair_rotation(0));
+      REQUIRE(!overlay_editor_count() && overlay_editor_rotation_partner() == 0);
+      REQUIRE(overlay_editor_select_page(0) && overlay_editor_rotation_partner() == 12);
+      REQUIRE(overlay_editor_count() == 40 && overlay_editor_page_target(26) == 1);
+      REQUIRE(overlay_editor_undo() && overlay_editor_rotation_partner() == partner);
+      REQUIRE(overlay_editor_redo() && overlay_editor_rotation_partner() == 12);
+      REQUIRE(overlay_editor_select_page(12) && !overlay_editor_remove_page());
+      REQUIRE(overlay_editor_rename_page("Custom") && overlay_editor_rotation_partner() == 0);
+      REQUIRE(overlay_editor_new_page(false) && overlay_editor_pair_rotation(12));
+      REQUIRE(overlay_editor_select_page(0) && !overlay_editor_has_rotation_override());
+      REQUIRE(overlay_editor_select_page(12) && overlay_editor_rotation_partner() == 13);
+      REQUIRE(overlay_editor_duplicate_pair() && overlay_editor_rotation_partner() == 15);
+      REQUIRE(overlay_editor_select_page(15) && overlay_editor_rotation_partner() == 14);
+      REQUIRE(overlay_editor_clear_rotation() && !overlay_editor_has_rotation_override());
+      REQUIRE(overlay_editor_select_page(14) && !overlay_editor_has_rotation_override());
+      REQUIRE(overlay_editor_remove_page() && overlay_editor_discard());
+      REQUIRE(overlay_editor_select_page(0));
       REQUIRE(overlay_editor_fit_page() && overlay_editor_count() == 40);
       REQUIRE(overlay_editor_aspect() < 1 && overlay_editor_group_parent(1) == 0);
       for (n = 0; n < 40; n++)
@@ -905,6 +924,7 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_aspect() < 1 && overlay_editor_rotation_partner() == 13);
    REQUIRE(overlay_editor_fit_page() && overlay_editor_page_index() == 14);
    REQUIRE(overlay_editor_bounds(1, true, &x, &y, &w, &h));
+   REQUIRE(overlay_editor_pair_rotation(12));
    ticks = activated;
    REQUIRE(overlay_editor_save());
    for (n = 0; activated == ticks && n < 1000; n++)
@@ -915,6 +935,9 @@ bool overlay_editor_test(const char *dir)
    for (ticks = 0; overlay_editor_loading() && ticks < 1000; ticks++)
       task_queue_check();
    REQUIRE(overlay_editor_open() && overlay_editor_page_count() == 15);
+   REQUIRE(overlay_editor_select_page(12) && overlay_editor_rotation_partner() == 14);
+   REQUIRE(overlay_editor_select_page(14) && overlay_editor_rotation_partner() == 12);
+   REQUIRE(overlay_editor_clear_rotation());
    REQUIRE(overlay_editor_select_page(12) && overlay_editor_rotation_partner() == 13);
    REQUIRE(overlay_editor_select_page(13) && overlay_editor_rotation_partner() == 12);
    REQUIRE(overlay_editor_select_page(14) && overlay_editor_aspect() > 1);

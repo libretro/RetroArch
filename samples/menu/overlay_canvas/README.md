@@ -107,9 +107,29 @@ the new page. Save the preset to keep both links.
   at the bottom. Landscape centres it horizontally. The new page uses the
   full canvas and leaves out the source background, page rectangle and
   viewport. Check the positions and set up navigation before saving.
-  Fitting alone does not pair the new page with the original.
+  Use **Pair for Rotation...** to connect it to the original.
 
 Undo removes the entire new layout, including both pages of a copied pair.
+
+### Pairing pages for rotation
+
+Open **Pages... → Pair for Rotation...** on either layout. Pick a page
+with the opposite orientation. The current partner has a > marker.
+The two pages now point to each other. Save the preset and enable overlay
+auto-rotation to use the pair during play. Switching manually still runs
+each button's original action.
+
+Pairing replaces any previous explicit pair on either side. **Restore
+Default Rotation** removes the override and returns to the first button
+that targets the opposite orientation. Undo and Redo cover both pages.
+The picker uses the lowercase landscape and portrait markers in the
+page names and appears when an opposite orientation is available.
+
+Version 2 presets store the other page's name in overlayN_rotation_target.
+Single-page copies and QR exports leave out the pairing. **Duplicate
+Rotation Pair** reconnects both copies.
+
+### Renaming and removing pages
 
 **Rename Page** opens the keyboard with the current name. Enter a unique
 name. The editor keeps the existing orientation marker, so typing

@@ -25,6 +25,8 @@ static const char *editor_page_suffix(const char *key, unsigned *index)
 static bool editor_page_target_suffix(const char *suffix)
 {
    size_t digits;
+   if (suffix && !strcmp(suffix, "_rotation_target"))
+      return true;
    if (!suffix || strncmp(suffix, "_desc", 5))
       return false;
    digits = strspn(suffix + 5, "0123456789");
@@ -107,26 +109,92 @@ bool overlay_editor_rename_page(const char *name)
    return editor_page_set(editor_page, "_name", name);
 }
 
-/* Match runtime auto-rotation: the first named switch for the other
- * orientation wins, including switches outside the visible canvas. */
+static const char *editor_rotation_override(unsigned page)
+{
+   char key[64];
+   snprintf(key, sizeof(key), "overlay%u_rotation_target", page);
+   return editor_field(key);
+}
+
+bool overlay_editor_has_rotation_override(void)
+{
+   return editor_doc && !editor_saving && *editor_rotation_override(editor_page);
+}
+
+bool overlay_editor_rotation_candidate(unsigned page)
+{
+   const char *source = overlay_editor_page_name();
+   const char *target = overlay_editor_page_label(page);
+   enum overlay_orientation from = input_overlay_name_orientation(source);
+   enum overlay_orientation to = input_overlay_name_orientation(target);
+   return from && to && from != to && strlen(source) < 64 && strlen(target) < 64;
+}
+
+static unsigned editor_named_page(const char *name)
+{
+   unsigned i;
+   if (*name)
+      for (i = 0; i < editor_pages; i++)
+         if (!strcmp(name, overlay_editor_page_label(i)))
+            return i;
+   return editor_pages;
+}
+
+/* Release only the reverse edge of a reciprocal override. Ordinary
+ * overlay_next buttons and unrelated one-way links remain intact. */
+static bool editor_detach_rotation(unsigned page)
+{
+   unsigned old = editor_named_page(editor_rotation_override(page));
+   if (old < editor_pages && old != page &&
+         !strcmp(editor_rotation_override(old), overlay_editor_page_label(page)))
+      return editor_page_set(old, "_rotation_target", NULL);
+   return true;
+}
+
+bool overlay_editor_pair_rotation(unsigned page)
+{
+   const char *source, *target;
+   if (!editor_doc || editor_saving || editor_gesture ||
+         !overlay_editor_rotation_candidate(page))
+      return false;
+   source = overlay_editor_page_name();
+   target = overlay_editor_page_label(page);
+   if (editor_named_page(source) != editor_page || editor_named_page(target) != page)
+      return false;
+   if (!strcmp(editor_rotation_override(editor_page), target) &&
+         !strcmp(editor_rotation_override(page), source))
+      return true;
+   editor_start_change();
+   return editor_detach_rotation(editor_page) && editor_detach_rotation(page) &&
+         editor_page_set(editor_page, "_rotation_target", target) &&
+         editor_page_set(page, "_rotation_target", source);
+}
+
+bool overlay_editor_clear_rotation(void)
+{
+   if (editor_gesture || !overlay_editor_has_rotation_override())
+      return false;
+   editor_start_change();
+   return editor_detach_rotation(editor_page) &&
+         editor_page_set(editor_page, "_rotation_target", NULL);
+}
+
+/* Match runtime priority, including switches outside the visible canvas. */
 static unsigned editor_rotation_target(void)
 {
    const char *name = overlay_editor_page_name();
    const char *match = strstr(name, "landscape") ? "portrait" :
          strstr(name, "portrait") ? "landscape" : NULL;
    unsigned i, n = overlay_editor_count();
+   unsigned explicit_page = editor_named_page(editor_rotation_override(editor_page));
+   if (explicit_page < editor_pages && overlay_editor_rotation_candidate(explicit_page))
+      return explicit_page;
    if (match)
       for (i = 0; i < n; i++)
       {
          const char *target = editor_desc(i, "_next_target");
          if (strstr(target, match) && editor_switches_page(editor_desc(i, "")))
-         {
-            unsigned page;
-            for (page = 0; page < editor_pages; page++)
-               if (!strcmp(target, overlay_editor_page_label(page)))
-                  return page;
-            break;
-         }
+            return editor_named_page(target);
       }
    return editor_pages;
 }
@@ -311,6 +379,9 @@ static bool editor_change_page_count(enum editor_page_operation op)
          unsigned dest;
          if (!suffix || (page != editor_page && (!pair || page != partner))
                || !value || !strcmp(suffix, "_name"))
+            continue;
+         /* A single copy has no reciprocal partner of its own. */
+         if (!pair && !strcmp(suffix, "_rotation_target"))
             continue;
          dest = editor_pages + (page != editor_page);
          if (fit)

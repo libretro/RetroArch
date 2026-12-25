@@ -320,6 +320,9 @@ static bool write_fixture(const char *path, unsigned overlays,
    if (!f)
       return false;
 
+   if (check_targets)
+      fputs("overlay_format_version = 2\noverlay0_rotation_target = portrait\n"
+            "overlay1_rotation_target = missing\noverlay2_rotation_target = landscape\n", f);
    if (check_secondary)
       fputs("overlay_format_version = 2\noverlay0_display = secondary\n"
             "overlay0_desc0_visual_scale_x = 1.5\n"
@@ -466,8 +469,22 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    }
    if (check_targets && data->size == 3)
    {
+      unsigned target = 99;
+      struct overlay page = data->overlays[0];
       unsigned flags = OVERLAY_DESC_TARGET_PORTRAIT | OVERLAY_DESC_TARGET_LANDSCAPE;
       CHECK(data->active == data->overlays, "wrong initial page");
+      CHECK(data->overlays[0].rotation_target == 3 && !data->overlays[1].rotation_target &&
+            data->overlays[2].rotation_target == 1, "wrong explicit rotation target");
+      CHECK(!input_overlay_rotation_destination(&page, OVERLAY_ORIENTATION_LANDSCAPE, &target)
+            && target == 99, "rotation should stay on a matching page");
+      CHECK(input_overlay_rotation_destination(&data->overlays[2], OVERLAY_ORIENTATION_LANDSCAPE,
+            &target) && target == 0, "rotation to first page failed");
+      page.rotation_target = 2;
+      CHECK(input_overlay_rotation_destination(&page, OVERLAY_ORIENTATION_PORTRAIT, &target)
+            && target == 1, "explicit rotation must win over the button");
+      page.rotation_target = 0;
+      CHECK(input_overlay_rotation_destination(&page, OVERLAY_ORIENTATION_PORTRAIT, &target)
+            && target == 2, "default rotation should use the original button");
       CHECK(data->image_count == 1
             && data->image_list[0].image == data->overlays[0].load_images,
             "shared background must use the first page slot");

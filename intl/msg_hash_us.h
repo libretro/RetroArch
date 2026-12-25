@@ -42363,6 +42363,18 @@ MSG_HASH(
    "Duplicate Rotation Pair"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_ROTATION,
+   "Pair for Rotation..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_PAIR_WITH,
+   "Pair with"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_CLEAR_PAIR,
+   "Restore Default Rotation"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_NEW_PAGE,
    "New Page..."
    )

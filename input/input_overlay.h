@@ -18,6 +18,7 @@
 #define INPUT_OVERLAY_H__
 
 #include <stdint.h>
+#include <string.h>
 #include <boolean.h>
 
 #include <retro_common_api.h>
@@ -91,6 +92,15 @@ enum overlay_orientation
    OVERLAY_ORIENTATION_LANDSCAPE,
    OVERLAY_ORIENTATION_PORTRAIT
 };
+
+static INLINE enum overlay_orientation input_overlay_name_orientation(const char *name)
+{
+   if (strstr(name, "landscape"))
+      return OVERLAY_ORIENTATION_LANDSCAPE;
+   if (strstr(name, "portrait"))
+      return OVERLAY_ORIENTATION_PORTRAIT;
+   return OVERLAY_ORIENTATION_NONE;
+}
 
 enum overlay_show_input_type
 {
@@ -333,6 +343,7 @@ struct overlay
    uint32_t *texture_images;
 
    unsigned load_images_size;
+   unsigned rotation_target; /* One-based page, zero uses overlay_next switches. */
    unsigned source_dims; /* Base image dimensions for pixel-authored descriptors. */
    unsigned id;
 
@@ -365,6 +376,31 @@ struct overlay
 
    uint16_t flags;
 };
+
+/* A page override takes priority without changing the action of any
+ * button. Older presets use the first switch for the other orientation. */
+static INLINE bool input_overlay_rotation_destination(const struct overlay *page,
+      enum overlay_orientation screen, unsigned *index)
+{
+   enum overlay_orientation current = input_overlay_name_orientation(page->name);
+   unsigned flag = screen == OVERLAY_ORIENTATION_PORTRAIT
+         ? OVERLAY_DESC_TARGET_PORTRAIT : OVERLAY_DESC_TARGET_LANDSCAPE;
+   size_t i;
+   if (current == OVERLAY_ORIENTATION_NONE || current == screen)
+      return false;
+   if (page->rotation_target)
+   {
+      *index = page->rotation_target - 1;
+      return true;
+   }
+   for (i = 0; i < page->size; i++)
+      if (page->descs[i].flags & flag)
+      {
+         *index = page->descs[i].next_index;
+         return true;
+      }
+   return false;
+}
 
 typedef struct input_overlay_state
 {

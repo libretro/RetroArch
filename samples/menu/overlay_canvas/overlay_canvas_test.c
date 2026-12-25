@@ -539,7 +539,20 @@ bool overlay_editor_transfer(unsigned page, bool move, unsigned index,
    transferred = move;
    return true;
 }
-unsigned overlay_editor_rotation_partner(void) { return test_page == 0 ? 1 : test_pages; }
+static unsigned paired_page;
+bool overlay_editor_rotation_candidate(unsigned page) { return (page ^ test_page) & 1; }
+bool overlay_editor_has_rotation_override(void) { return paired_page != 0; }
+bool overlay_editor_pair_rotation(unsigned page)
+{
+   assert(overlay_editor_rotation_candidate(page));
+   paired_page = page;
+   return true;
+}
+bool overlay_editor_clear_rotation(void) { paired_page = 0; return true; }
+unsigned overlay_editor_rotation_partner(void)
+{
+   return paired_page ? paired_page : test_page == 0 ? 1 : test_pages;
+}
 bool overlay_editor_duplicate_pair(void)
 {
    test_page = test_pages;
@@ -911,6 +924,21 @@ static void check_pages(unsigned dims)
    choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
    assert(ctx->pages && ctx->focus == 0 && ctx->page_count == 12);
    assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   choose_context_item(dims, MSG_OVERLAY_EDIT_ROTATION);
+   assert(ctx->page_count == 6 && ctx->rotation_rows[0] == 1);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_MORE_PAGES);
+   assert(ctx->rotation_rows[0] == 11);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_PAIR_WITH);
+   assert(paired_page == 11 && test_page == 0 && !ctx->open);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_ROTATION);
+   assert(ctx->clear_pair && ctx->page_first == 5 && ctx->focus == 0);
+   assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   choose_context_item(dims, MSG_OVERLAY_EDIT_CLEAR_PAIR);
+   assert(!paired_page && !ctx->open);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
    choose_context_item(dims, MSG_OVERLAY_EDIT_MORE_PAGES);
    assert(ctx->page_first == CANVAS_PAGE_ROWS);
    point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);

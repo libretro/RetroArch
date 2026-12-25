@@ -1265,6 +1265,28 @@ static void task_overlay_deferred_loading(retro_task_t *task, void *budget)
          loader->loading_status = OVERLAY_IMAGE_TRANSFER_DONE;
 	 /* fall-through */
       case OVERLAY_IMAGE_TRANSFER_DONE:
+         /* All page names are available here, including forward references.
+          * Ignore stale overrides so normal switch-based rotation still works. */
+         if (loader->format_version == 2)
+         {
+            char key[64];
+            const struct config_entry_list *entry;
+            snprintf(key, sizeof(key), "overlay%u_rotation_target", (unsigned)loader->pos);
+            entry = config_get_entry(loader->conf, key);
+            if (entry && entry->value && *entry->value)
+            {
+               enum overlay_orientation from = input_overlay_name_orientation(overlay->name);
+               enum overlay_orientation to = input_overlay_name_orientation(entry->value);
+               unsigned i;
+               if (from && to && from != to)
+                  for (i = 0; i < loader->size; i++)
+                     if (string_is_equal(loader->overlays[i].name, entry->value))
+                     {
+                        overlay->rotation_target = i + 1;
+                        break;
+                     }
+            }
+         }
          task_overlay_image_done(&loader->overlays[loader->pos]);
          loader->loading_status = OVERLAY_IMAGE_TRANSFER_DESC_IMAGE_ITERATE;
          loader->overlays[loader->pos].pos = 0;
