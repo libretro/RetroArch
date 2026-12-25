@@ -7,6 +7,7 @@
 
 int  accessibility_speak_priority(void) { return 0; }
 int  audio_driver_mixer_add_stream(void) { return 0; }
+size_t base64_inplace(void) { return 0; }
 size_t base64_into(void) { return 0; }
 void *core_info_get_current_core(void) { return NULL; }
 void *frontend_state_get_ptr(void) { return NULL; }
@@ -24,7 +25,7 @@ char *rjson_get_lent_string(void) { return NULL; }
 int  rjson_next(void) { return 0; }
 void *rjson_open_lent(void) { return NULL; }
 size_t rjson_escape_string_into(void) { return 0; }
-void *rpng_save_image_bgr24_string(void) { return NULL; }
+void *rpng_save_image_bgr24_prefixed(void) { return NULL; }
 void runloop_msg_queue_push(void) { }
 void *task_push_http_post_transfer_owned(void) { return NULL; }
 size_t unbase64_inplace(void) { return 0; }

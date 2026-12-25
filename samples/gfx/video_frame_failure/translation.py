@@ -17,7 +17,7 @@ transfer = s[start:end]
 response = s[s.index('typedef struct translation_response\n'):s.index('typedef struct translation_driver\n')]
 start = s.index('/* Context passed through HTTP task for callback */')
 http = s[start:s.index('\n}', s.index('static void handle_translation_cb(', start)) + 2]
-request = s[s.index('static char *translation_request_body('):s.rindex('static bool http_translate(')]
+request = s[s.index('static const char translation_prefix[]'):s.rindex('static bool http_translate(')]
 program = r'''
 #include <assert.h>
 #include <limits.h>
@@ -59,6 +59,17 @@ static void translation_notify(void *u, const char *text, const char *error)
    callbacks++;
 }
 ''' + http + request + r'''
+static char *make_request(const uint8_t *bytes, size_t len, const char *system_id,
+      const char *label, bool paused, uint16_t held, size_t *n)
+{
+   size_t prefix = sizeof(translation_prefix) - 1;
+   uint8_t *storage = (uint8_t*)malloc(prefix + len);
+   assert(storage);
+   memcpy(storage + prefix, bytes, len);
+   return translation_request_body(storage, prefix + len, len,
+         system_id, label, paused, held, n);
+}
+
 static void check_request(void)
 {
    static const uint8_t bytes[] = { 0, 1, 2, 3 };
@@ -68,14 +79,14 @@ static void check_request(void)
       ", \"a\": 1, \"x\": 0, \"l\": 1, \"r\": 0"
       ", \"l2\": 1, \"r2\": 0, \"l3\": 1, \"r3\": 1 } }";
    size_t n;
-   char *body = translation_request_body(bytes, 4, "core", "Game", true, 0xd555, &n);
+   char *body = make_request(bytes, 4, "core", "Game", true, 0xd555, &n);
    assert(body && n == sizeof(expected) - 1 && !strcmp(body, expected));
    free(body);
-   body = translation_request_body(bytes, 3, NULL, NULL, false, 0, &n);
+   body = make_request(bytes, 3, NULL, NULL, false, 0, &n);
    assert(body && n == strlen(body) && !strstr(body, "label")
          && strstr(body, "\"paused\": 0") && !strstr(body, ": 1"));
    free(body);
-   body = translation_request_body(bytes, 2, "c\\ore", "a\"b\n</", false, 0, &n);
+   body = make_request(bytes, 2, "c\\ore", "a\"b\n</", false, 0, &n);
    assert(body && n == strlen(body) && strstr(body, "\"label\": \"c\\\\ore__a\\\"b\\n<\\/\""));
    free(body);
    {
@@ -99,7 +110,33 @@ static void check_request(void)
       assert(!memcmp(out, "\\u0000\\u0001", 12));
       rjsonwriter_free(writer);
    }
-   assert(!translation_request_body(bytes, INT_MAX, NULL, NULL, false, 0, &n));
+   {
+      uint8_t pixels[4096];
+      size_t prefix = sizeof(translation_prefix) - 1;
+      unsigned i;
+      for (i = 0; i < sizeof(pixels); i++)
+         pixels[i] = (uint8_t)(i * 13);
+      body = make_request(pixels, sizeof(pixels), "core", "Game", true, 7, &n);
+      assert(body);
+      for (i = 0; i < 3; i++)
+      {
+         size_t cap = n + 1 + (i == 2 ? 4096 : i);
+         size_t written;
+         uint8_t *storage = (uint8_t*)malloc(cap);
+         char *reused;
+         assert(storage);
+         memcpy(storage + prefix, pixels, sizeof(pixels));
+         reused = translation_request_body(storage, cap, sizeof(pixels),
+               "core", "Game", true, 7, &written);
+         assert(reused && written == n && !memcmp(reused, body, n + 1));
+         if (i < 2)
+            assert(reused == (char*)storage);
+         free(reused);
+      }
+      free(body);
+      assert(!translation_request_body((uint8_t*)malloc(16), 16, INT_MAX,
+               NULL, NULL, false, 0, &n));
+   }
 }
 static void check_large_image(translation_response_t *r, void *u)
 {

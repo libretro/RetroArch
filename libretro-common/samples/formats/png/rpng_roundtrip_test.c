@@ -1057,6 +1057,24 @@ static void test_stepped_identical(const char *path, enum rpng_pixfmt fmt,
          failures++;
       }
       free(png);
+      if (fmt == RPNG_PIXFMT_BGR24 && !with_hdr)
+      {
+         size_t capacity = 0;
+         png = rpng_save_image_bgr24_prefixed(base, w, h, pitch,
+               13, &bytes, &capacity);
+         if (!png || !a || bytes != alen || capacity < 13 + alen
+               || memcmp(a, png + 13, alen))
+         {
+            printf("[ERROR] prefixed memory PNG differs from stream\n");
+            failures++;
+         }
+         free(png);
+         png = rpng_save_image_bgr24_prefixed(base, w, h, pitch,
+               (size_t)-1, &bytes, &capacity);
+         if (png || bytes || capacity)
+            failures++;
+         free(png);
+      }
    }
 
    /* Abandoned after a few rows: freed, no file left half-open */

@@ -1819,7 +1819,8 @@ bool rpng_save_image_stream(const uint8_t *data, intfstream_t* intf_s,
 
 static uint8_t *rpng_encode_memory(const uint8_t *data,
       unsigned width, unsigned height, signed pitch, enum rpng_pixfmt fmt,
-      const struct rpng_hdr_metadata *hdr, uint64_t *bytes)
+      const struct rpng_hdr_metadata *hdr, uint64_t *bytes,
+      size_t prefix, size_t *allocated)
 {
    size_t bpp = rpng_pixfmt_bpp(fmt);
    size_t raw, capacity;
@@ -1829,6 +1830,8 @@ static uint8_t *rpng_encode_memory(const uint8_t *data,
    intfstream_t *stream;
    rpng_encoder_t *e;
    int64_t written = 0;
+   if (allocated)
+      *allocated = 0;
    if (!bytes)
       return NULL;
    *bytes = 0;
@@ -1838,9 +1841,10 @@ static uint8_t *rpng_encode_memory(const uint8_t *data,
    if (raw > (size_t)-1 - raw / 10 - overhead)
       return NULL;
    capacity = raw + raw / 10 + overhead;
-   if (!(buf = (uint8_t*)malloc(capacity)))
+   if (prefix > (size_t)-1 - capacity
+         || !(buf = (uint8_t*)malloc(prefix + capacity)))
       return NULL;
-   stream = intfstream_open_memory(buf, RETRO_VFS_FILE_ACCESS_WRITE,
+   stream = intfstream_open_memory(buf + prefix, RETRO_VFS_FILE_ACCESS_WRITE,
          RETRO_VFS_FILE_ACCESS_HINT_NONE, capacity);
    if (stream)
    {
@@ -1857,6 +1861,11 @@ static uint8_t *rpng_encode_memory(const uint8_t *data,
       return NULL;
    }
    *bytes = (uint64_t)written;
+   if (allocated)
+   {
+      *allocated = prefix + capacity;
+      return buf;
+   }
    /* Avoid a potentially moving shrink for less than a cache line. */
    if (capacity - (size_t)written < 64)
       return buf;
@@ -1869,14 +1878,24 @@ uint8_t* rpng_save_image_bgr24_hdr_string(const uint8_t *data,
       const struct rpng_hdr_metadata *hdr, uint64_t* bytes)
 {
    return rpng_encode_memory(data, width, height, pitch,
-         RPNG_PIXFMT_BGR24, hdr, bytes);
+         RPNG_PIXFMT_BGR24, hdr, bytes, 0, NULL);
 }
 
 uint8_t* rpng_save_image_xrgb_string(const uint32_t *pixels, unsigned width,
       unsigned height, bool xbgr, uint64_t *bytes)
 {
    return rpng_encode_memory((const uint8_t*)pixels, width, height, width * 4,
-         xbgr ? RPNG_PIXFMT_XBGR8888 : RPNG_PIXFMT_XRGB8888, NULL, bytes);
+         xbgr ? RPNG_PIXFMT_XBGR8888 : RPNG_PIXFMT_XRGB8888, NULL, bytes, 0, NULL);
+}
+
+uint8_t* rpng_save_image_bgr24_prefixed(const uint8_t *data,
+      unsigned width, unsigned height, signed pitch, size_t prefix,
+      uint64_t *bytes, size_t *allocated)
+{
+   if (!allocated)
+      return NULL;
+   return rpng_encode_memory(data, width, height, pitch,
+         RPNG_PIXFMT_BGR24, NULL, bytes, prefix, allocated);
 }
 
 uint8_t* rpng_save_image_bgr24_string(const uint8_t *data,
@@ -1891,5 +1910,5 @@ uint8_t* rpng_save_image_rgb48_hdr_string(const uint16_t *data,
       const struct rpng_hdr_metadata *hdr, uint64_t* bytes)
 {
    return rpng_encode_memory((const uint8_t*)data, width, height, pitch,
-         RPNG_PIXFMT_RGB48, hdr, bytes);
+         RPNG_PIXFMT_RGB48, hdr, bytes, 0, NULL);
 }

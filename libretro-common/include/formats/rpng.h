@@ -332,6 +332,14 @@ uint8_t* rpng_save_image_xrgb_string(const uint32_t *pixels, unsigned width,
 uint8_t* rpng_save_image_bgr24_string(const uint8_t *data,
       unsigned width, unsigned height, signed pitch, uint64_t *bytes);
 
+/* Leave prefix bytes unused before the PNG and retain spare capacity.
+ * Both outputs are required. The PNG begins at result + prefix and
+ * occupies *bytes bytes. *allocated includes the prefix and spare space.
+ * Free the returned allocation base, not the PNG pointer. */
+uint8_t* rpng_save_image_bgr24_prefixed(const uint8_t *data,
+      unsigned width, unsigned height, signed pitch, size_t prefix,
+      uint64_t *bytes, size_t *allocated);
+
 /* Optional HDR colour-space signalling, written as PNG 3rd-edition
  * cICP / cLLI / mDCV chunks. These label the colour space and light
  * levels; they do not alter the pixel data (which for an HDR image is

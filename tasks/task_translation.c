@@ -1316,13 +1316,15 @@ static size_t translation_url_append(char *s, size_t size, size_t _len,
    return _len;
 }
 
-/* Base64 needs no JSON escaping. Write the image and the fixed-width
- * state directly into the allocation handed to the HTTP task. */
-static char *translation_request_body(const uint8_t *png, uint64_t bytes,
+static const char translation_prefix[] = "{ \"image\": \"";
+
+/* Consume the prefixed PNG allocation on both success and failure. */
+static char *translation_request_body(uint8_t *storage, size_t capacity,
+      uint64_t bytes,
       const char *system_id, const char *label, bool paused, uint16_t held,
       size_t *body_len)
 {
-   static const char prefix[] = "{ \"image\": \"";
+   const size_t prefix_len = sizeof(translation_prefix) - 1;
    static const char label_key[] = ", \"label\": ";
    static const char state[] = ", \"state\": { \"paused\": 0"
       ", \"b\": 0, \"y\": 0, \"select\": 0, \"start\": 0"
@@ -1333,16 +1335,17 @@ static char *translation_request_body(const uint8_t *png, uint64_t bytes,
    size_t encoded, total, raw[2], escaped[2];
    unsigned i;
    unsigned flags = ((unsigned)held << 1) | (paused ? 1u : 0u);
-   char *body, *p;
+   char *body = (char*)storage, *p;
 
-   if (!png || !bytes || bytes > INT_MAX / 4 * 3)
-      return NULL;
+   if (!storage || capacity < prefix_len || bytes > capacity - prefix_len
+         || !bytes || bytes > INT_MAX / 4 * 3)
+      goto error;
    encoded = (bytes + 2) / 3 * 4;
-   total = sizeof(prefix) + encoded + sizeof(state) - 1;
+   total = prefix_len + encoded + sizeof(state);
    if (system_id && label)
    {
       if (total >= INT_MAX - sizeof(label_key) - 3)
-         return NULL;
+         goto error;
       total += sizeof(label_key) - 1 + 4; /* quotes and "__" */
       for (i = 0; i < 2; i++)
       {
@@ -1350,19 +1353,45 @@ static char *translation_request_body(const uint8_t *png, uint64_t bytes,
          escaped[i] = rjson_escape_string_into(NULL, INT_MAX - total - 1,
                parts[i], raw[i]);
          if (escaped[i] == (size_t)-1)
-            return NULL;
+            goto error;
          total += escaped[i];
       }
    }
-   if (total >= INT_MAX || !(body = (char*)malloc(total + 1)))
-      return NULL;
-   memcpy(body, prefix, sizeof(prefix) - 1);
-   p = body + sizeof(prefix) - 1;
-   if (base64_into(p, encoded + 1, png, (size_t)bytes) != encoded)
+   if (total >= INT_MAX)
+      goto error;
+   if (capacity >= total + 1)
    {
-      free(body);
-      return NULL;
+      /* Trim spare capacity before queuing the asynchronous upload.
+       * Keep the original allocation if the optional shrink fails. */
+      if (capacity - (total + 1) >= 64)
+      {
+         char *trimmed = (char*)realloc(body, total + 1);
+         if (trimmed)
+            body = trimmed;
+      }
+      p = body + prefix_len;
+      if (base64_inplace((unsigned char*)p, (size_t)bytes, encoded + 1)
+            != encoded)
+         goto error;
    }
+   else
+   {
+      /* A growing realloc could copy the entire PNG. Encode directly
+       * into the new allocation instead. */
+      char *expanded = (char*)malloc(total + 1);
+      if (!expanded)
+         goto error;
+      p = expanded + prefix_len;
+      if (base64_into(p, encoded + 1, body + prefix_len, (size_t)bytes)
+            != encoded)
+      {
+         free(expanded);
+         goto error;
+      }
+      free(body);
+      body = expanded;
+   }
+   memcpy(body, translation_prefix, prefix_len);
    p += encoded;
    *p++ = '"';
    if (system_id && label)
@@ -1381,10 +1410,7 @@ static char *translation_request_body(const uint8_t *png, uint64_t bytes,
             memcpy(p, parts[i], raw[i]);
          else if (rjson_escape_string_into(p, escaped[i], parts[i], raw[i])
                != escaped[i])
-         {
-            free(body);
-            return NULL;
-         }
+            goto error;
          p += escaped[i];
       }
       *p++ = '"';
@@ -1402,6 +1428,10 @@ static char *translation_request_body(const uint8_t *png, uint64_t bytes,
    }
    *body_len = total;
    return body;
+
+error:
+   free(body);
+   return NULL;
 }
 
 static bool http_translate(
@@ -1414,7 +1444,8 @@ static bool http_translate(
       translation_response_cb_t callback,
       void *userdata)
 {
-   uint8_t *bmp_buffer               = NULL;
+   uint8_t *storage                  = NULL;
+   size_t capacity                   = 0;
    uint64_t buffer_bytes             = 0;
    core_info_t *core_info            = NULL;
    const char *sys_id                = NULL;
@@ -1432,28 +1463,17 @@ static bool http_translate(
    access_state_t *access_st         = access_state_get_ptr();
 #endif
 
-   /* Encode the framebuffer screenshot as a PNG (BGR24) for the
-    * translation service.  rpng_save_image_bgr24_string handles the
-    * vertical flip via negative stride + bottom-row pointer, so no
-    * intermediate buffer is needed.  Variable is named bmp_buffer for
-    * historical reasons (the request format was originally a BMP
-    * blob gated on an always-false TRANSLATE_USE_BMP local; that
-    * branch has been deleted as dead code). */
-   {
-      size_t pitch = VIDEO_SCALE_W(dims) * 3;
 #ifdef HAVE_RPNG
-      bmp_buffer   = rpng_save_image_bgr24_string(
-            bit24_image + VIDEO_SCALE_W(dims) * (VIDEO_SCALE_H(dims) - 1) * 3,
-            VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), (signed)-pitch, &buffer_bytes);
-#else
-      /* Encoding the screenshot requires RPNG; without it the translation
-       * request cannot be built, so fail cleanly below on the NULL buffer. */
-      (void)pitch;
-      bmp_buffer   = NULL;
-#endif
+   /* Flip by stride and leave room for the JSON image key. */
+   {
+      int pitch = VIDEO_SCALE_W(dims) * 3;
+      storage = rpng_save_image_bgr24_prefixed(
+            bit24_image + (size_t)pitch * (VIDEO_SCALE_H(dims) - 1),
+            VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), -pitch,
+            sizeof(translation_prefix) - 1, &buffer_bytes, &capacity);
    }
-
-   if (!bmp_buffer)
+#endif
+   if (!storage)
       return false;
    /* Borrow both strings only while building the owned HTTP body. */
    core_info_get_current_core(&core_info);
@@ -1479,9 +1499,8 @@ static bool http_translate(
 #ifdef HAVE_ACCESSIBILITY
    held = input_driver_ai_gamepad_held();
 #endif
-   json_buffer = translation_request_body(bmp_buffer, buffer_bytes,
+   json_buffer = translation_request_body(storage, capacity, buffer_bytes,
          sys_id, lbl, paused, held, &body_len);
-   free(bmp_buffer);
    if (json_buffer)
    {
 #ifdef DEBUG
