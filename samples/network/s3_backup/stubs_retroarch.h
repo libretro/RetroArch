@@ -5,6 +5,7 @@
 #include <boolean.h>
 
 #include "../../../tasks/tasks_internal.h"
+#include "../../../tasks/task_file_transfer.h"
 
 /* The request the driver has started and the test has not answered. */
 typedef struct
@@ -26,5 +27,9 @@ typedef struct
 
 extern stub_request_t stub_pending;
 extern bool           stub_has_pending;
+
+/* The tap of the last download begun, for the test to feed */
+extern task_http_tap_t stub_tap;
+extern void          *stub_tap_data;
 
 #endif

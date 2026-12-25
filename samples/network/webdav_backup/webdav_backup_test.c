@@ -845,6 +845,79 @@ static void test_list(const char *tmp)
 #undef FILE_
 }
 
+/* Hands the tap of the download begun @plan: a letter is that byte, a '|'
+ * ends a run, and a '<' is the file starting over */
+static void feed(const char *plan)
+{
+   const char *run = plan;
+   for (;; plan++)
+   {
+      if (*plan && *plan != '|' && *plan != '<')
+         continue;
+      if (plan > run)
+         stub_tap(stub_tap_data, run, (size_t)(plan - run));
+      if (*plan == '<')
+         stub_tap(stub_tap_data, NULL, 0);
+      if (!*plan)
+         break;
+      run = plan + 1;
+   }
+}
+
+/* A file read comes with the MD5 of what was received: hashed as it came,
+ * so nobody reads the file back for it.  Only of a file that is handed
+ * over, and of nothing an earlier request or attempt received. */
+static void test_read_hashes(const char *tmp)
+{
+   static char framed[] = "Content-Length: 5\0ETag: \"v1\"\0";
+   static char bare[]   = "ETag: \"v1\"\0";
+   static const struct { const char *plan; int status; char *headers;
+      bool file; const char *want; } c[] = {
+      { "hel|lo",      200, framed, true,  "5d41402abc4b2a76b9719d911017c592" },
+      { "hello",       200, framed, true,  "5d41402abc4b2a76b9719d911017c592" },
+      { "junk<hello",  200, framed, true,  "5d41402abc4b2a76b9719d911017c592" },
+      { "junk<he|llo", 200, framed, true,  "5d41402abc4b2a76b9719d911017c592" },
+      { "",            200, framed, true,  "d41d8cd98f00b204e9800998ecf8427e" },
+      { "junk<",       200, framed, true,  "d41d8cd98f00b204e9800998ecf8427e" },
+      { "hello",       500, NULL,   true,  "" },
+      { "hello",       404, NULL,   true,  "" },
+      { "hello",       200, bare,   true,  "" },
+      { "hello",       200, framed, false, "" }
+   };
+   unsigned             i;
+   run_t                run;
+   cloud_sync_version_t v;
+
+   CHECK((cloud_sync_webdav.flags & CLOUD_SYNC_DRIVER_FLG_HASHES) != 0,
+         "the driver says it hashes what it reads");
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      start_fresh(&run, true);
+      remove(tmp);
+      if (c[i].file)
+         filestream_write_file(tmp, "hello", 5);
+      memset(&v, 0, sizeof(v));
+      stub_tap = NULL;
+      CHECK(webdav_read("saves/a.srm", tmp, &v, on_read, NULL) && stub_tap
+            && stub_tap_data == stub_pending.user_data,
+            "read %u: the download is tapped, for its own request", i);
+      if (!stub_tap)
+         continue;
+      feed(c[i].plan);
+      reply(c[i].status, c[i].headers);
+      CHECK(!strcmp(v.md5, c[i].want), "read %u (\"%s\", %d): MD5 \"%s\", wanted \"%s\"",
+            i, c[i].plan, c[i].status, v.md5, c[i].want);
+   }
+
+   /* Nobody to tell */
+   start_fresh(&run, true);
+   filestream_write_file(tmp, "hello", 5);
+   webdav_read("saves/a.srm", tmp, NULL, on_read, NULL);
+   feed("hello");
+   reply(200, framed);
+   filestream_write_file(tmp, "SAVEDATA", 8);
+}
+
 int main(void)
 {
    settings_t     *settings  = config_get_ptr();
@@ -882,6 +955,7 @@ int main(void)
    test_side_by_side(tmp, 1);
    test_side_by_side(tmp, 5);
    test_requests_that_cannot_start(tmp);
+   test_read_hashes(tmp);
 
    webdav_dirs_free(webdav_st);
    webdav_cleanup_digest();

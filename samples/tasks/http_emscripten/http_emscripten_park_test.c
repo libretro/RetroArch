@@ -284,6 +284,30 @@ static void lane_parks_until_settled(void)
 /* Pushed as a caller's staging file (task_push_http_download_staged_file) */
 static bool staged;
 
+/* What a tap on the staging file was handed */
+static bool               tapped;
+static retro_atomic_int_t tap_starts;
+static retro_atomic_int_t tap_runs;
+static retro_atomic_int_t tap_late;
+static const void        *tap_body;
+static size_t             tap_len;
+
+static void on_tap(void *tap_data, const void *data, size_t len)
+{
+   if (tap_data != (void*)&tapped || retro_atomic_load_acquire_int(&retired))
+      retro_atomic_store_release_int(&tap_late, 1);
+   if (!data)
+   {
+      /* Counts as a start only ahead of the bytes */
+      if (!retro_atomic_load_acquire_int(&tap_runs))
+         retro_atomic_inc_int(&tap_starts);
+      return;
+   }
+   tap_body = data;
+   tap_len  = len;
+   retro_atomic_inc_int(&tap_runs);
+}
+
 static bool run_download_status(bool cancel, bool mute,
       unsigned short status)
 {
@@ -295,9 +319,13 @@ static bool run_download_status(bool cancel, bool mute,
    retro_atomic_store_release_int(&retired, 0);
    retro_atomic_store_release_int(&writes, 0);
    retro_atomic_store_release_int(&atomic_writes, 0);
+   retro_atomic_store_release_int(&tap_starts, 0);
+   retro_atomic_store_release_int(&tap_runs, 0);
+   retro_atomic_store_release_int(&tap_late, 0);
    t = (retro_task_t*)(staged
       ? task_push_http_download_staged_file("http://example.invalid/f",
-            "/x/f.png", mute, NULL, NULL, on_done, NULL)
+            "/x/f.png", mute, NULL, NULL, tapped ? on_tap : NULL,
+            tapped ? (void*)&tapped : NULL, on_done, NULL)
       : task_push_http_download_file("http://example.invalid/f",
             "/x/f.png", mute, NULL, on_done, NULL));
    CHECK(t && in_flight, "the download did not start");
@@ -578,6 +606,36 @@ static void lane_request_headers(void)
 #undef PUT
 }
 
+/* A tap on a staging file is handed the body the file is written from,
+ * itself and whole, before the callback; an error page is not the file */
+static void lane_download_tapped(void)
+{
+   unsigned had = failures;
+   staged = tapped = true;
+   if (run_download(false, true))
+   {
+      CHECK(retro_atomic_load_acquire_int(&tap_starts) == 1
+            && retro_atomic_load_acquire_int(&tap_runs) == 1
+            && !retro_atomic_load_acquire_int(&tap_late),
+            "the tap was started %d times and handed %d runs, %s the callback",
+            retro_atomic_load_acquire_int(&tap_starts),
+            retro_atomic_load_acquire_int(&tap_runs),
+            retro_atomic_load_acquire_int(&tap_late) ? "after" : "before");
+      CHECK(tap_body == fetched_body && tap_len == 5
+            && retro_atomic_load_acquire_int(&writes) == 1,
+            "the tap was handed %u bytes%s", (unsigned)tap_len,
+            tap_body == fetched_body ? "" : " of a copy");
+   }
+   if (run_download_status(false, true, 404))
+      CHECK(!retro_atomic_load_acquire_int(&tap_starts)
+            && !retro_atomic_load_acquire_int(&tap_runs),
+            "the tap was handed an error page");
+   staged = tapped = false;
+   fake_target(TARGET_NONE, 0, 0);
+   if (failures == had)
+      fprintf(stderr, "[pass] a tap is handed what the staging file is\n");
+}
+
 int main(void)
 {
    task_queue_init(true, NULL);
@@ -590,6 +648,7 @@ int main(void)
    lane_write_fails_no_file(true);
    lane_download_error_body();
    lane_download_staged();
+   lane_download_tapped();
    task_queue_deinit();
    task_queue_unset_threaded();
    task_queue_init(false, NULL);

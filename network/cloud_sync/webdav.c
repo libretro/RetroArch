@@ -40,6 +40,8 @@ typedef struct
    void *user_data;
    RFILE *rfile;
    cloud_sync_version_t *version;
+   /* Of a download, as it comes */
+   MD5_CTX md5;
    /* Backup names the server has refused as taken */
    unsigned taken;
    /* Set once this request has been retried with fresh credentials;
@@ -1004,6 +1006,17 @@ static bool webdav_sync_end(cloud_sync_complete_handler_t cb, void *user_data)
    return true;
 }
 
+/* What a download writes, hashed as it is written: the caller would read
+ * the file back for this otherwise. */
+static void webdav_read_tap(void *tap_data, const void *data, size_t len)
+{
+   webdav_cb_state_t *st = (webdav_cb_state_t*)tap_data;
+   if (data)
+      MD5_Update(&st->md5, data, (unsigned long)len);
+   else
+      MD5_Init(&st->md5);
+}
+
 static void webdav_read_cb(retro_task_t *task, void *task_data, void *user_data, const char *err)
 {
    webdav_cb_state_t    *webdav_cb_st = (webdav_cb_state_t *)user_data;
@@ -1037,8 +1050,10 @@ static void webdav_read_cb(retro_task_t *task, void *task_data, void *user_data,
 
       RARCH_DBG("[webdav] GET %s\n", url_encoded);
       auth_header = webdav_get_auth_header("GET", url_encoded);
+      MD5_Init(&webdav_cb_st->md5);
       if (!task_push_http_download_staged_file(url_encoded,
             webdav_cb_st->file, true, NULL, auth_header,
+            webdav_read_tap, webdav_cb_st,
             webdav_read_cb, webdav_cb_st))
       {
          webdav_cb_st->cb(webdav_cb_st->user_data, webdav_cb_st->path, false, NULL);
@@ -1075,6 +1090,12 @@ static void webdav_read_cb(retro_task_t *task, void *task_data, void *user_data,
    }
 
    webdav_version_seen(webdav_cb_st->version, data, success, !found);
+   if (file && webdav_cb_st->version)
+   {
+      unsigned char digest[16];
+      MD5_Final(digest, &webdav_cb_st->md5);
+      cloud_sync_md5_hex(webdav_cb_st->version->md5, digest);
+   }
 
    webdav_cb_st->cb(webdav_cb_st->user_data,
          webdav_cb_st->path, success, file);
@@ -1105,8 +1126,10 @@ static bool webdav_read(const char *path, const char *file,
    RARCH_DBG("[webdav] GET %s\n", url_encoded);
    auth_header = webdav_get_auth_header("GET", url_encoded);
    /* Downloaded straight to the file, as it arrives */
+   MD5_Init(&webdav_cb_st->md5);
    t = task_push_http_download_staged_file(url_encoded,
          webdav_cb_st->file, true, NULL, auth_header,
+         webdav_read_tap, webdav_cb_st,
          webdav_read_cb, webdav_cb_st);
    if (!t)
       free(webdav_cb_st);
@@ -2055,7 +2078,7 @@ cloud_sync_driver_t cloud_sync_webdav = {
    webdav_update,
    webdav_delete,
    "webdav", /* ident */
-   CLOUD_SYNC_DRIVER_FLG_VERSIONS,
+   CLOUD_SYNC_DRIVER_FLG_VERSIONS | CLOUD_SYNC_DRIVER_FLG_HASHES,
    NULL,
    webdav_list
 };

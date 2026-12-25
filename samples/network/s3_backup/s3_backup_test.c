@@ -1091,6 +1091,86 @@ static void test_version_condition(const char *tmp)
    }
 }
 
+/* Hands the tap of the download begun @plan: a letter is that byte, a '|'
+ * ends a run, and a '<' is the file starting over */
+static void feed(const char *plan)
+{
+   const char *run = plan;
+   for (;; plan++)
+   {
+      if (*plan && *plan != '|' && *plan != '<')
+         continue;
+      if (plan > run)
+         stub_tap(stub_tap_data, run, (size_t)(plan - run));
+      if (*plan == '<')
+         stub_tap(stub_tap_data, NULL, 0);
+      if (!*plan)
+         break;
+      run = plan + 1;
+   }
+}
+
+/* A file read comes with the MD5 of what was received: hashed as it came,
+ * so nobody reads the file back for it.  Only of a file that is handed
+ * over, and of nothing an earlier request or attempt received. */
+static void test_read_hashes(const char *tmp)
+{
+   static char v1[]   = "ETag: \"v1\"\0";
+   static char gone[] = "<Error><Code>NoSuchKey</Code></Error>";
+   static const struct { const char *plan; int status; const char *body;
+      bool file; const char *have; const char *want; } c[] = {
+      { "hel|lo",      200, "",   true,  "", "5d41402abc4b2a76b9719d911017c592" },
+      { "hello",       200, "",   true,  "", "5d41402abc4b2a76b9719d911017c592" },
+      { "junk<hello",  200, "",   true,  "", "5d41402abc4b2a76b9719d911017c592" },
+      { "junk<he|llo", 200, "",   true,  "", "5d41402abc4b2a76b9719d911017c592" },
+      { "",            200, "",   true,  "", "d41d8cd98f00b204e9800998ecf8427e" },
+      { "junk<",       200, "",   true,  "", "d41d8cd98f00b204e9800998ecf8427e" },
+      { "hello",       500, "",   true,  "", "" },
+      { "hello",       404, gone, true,  "", "" },
+      { "hello",       200, "",   false, "", "" },
+      { "",            304, "",   true,  "5d41402abc4b2a76b9719d911017c592", "" }
+   };
+   http_transfer_data_t resp;
+   stub_request_t       req;
+   cloud_sync_version_t v;
+   unsigned             i;
+
+   CHECK((cloud_sync_s3.flags & CLOUD_SYNC_DRIVER_FLG_HASHES) != 0,
+         "the driver says it hashes what it reads");
+   use_endpoint("https://bucket.s3.us-east-1.amazonaws.com/retroarch/");
+   for (i = 0; i <= sizeof(c) / sizeof(c[0]); i++)
+   {
+      /* the last time round, with nobody to tell */
+      bool told = i < sizeof(c) / sizeof(c[0]);
+      unsigned k = told ? i : 0;
+      remove(tmp);
+      if (c[k].file)
+         filestream_write_file(tmp, "hello", 5);
+      memset(&v, 0, sizeof(v));
+      strlcpy(v.have, c[k].have, sizeof(v.have));
+      stub_has_pending = false;
+      stub_tap         = NULL;
+      CHECK(s3_read("saves/a.srm", tmp, told ? &v : NULL, on_read, NULL) && stub_tap
+            && stub_tap_data == stub_pending.user_data,
+            "read %u: the download is tapped, for its own request", i);
+      if (!stub_tap)
+         continue;
+      feed(c[k].plan);
+      req              = stub_pending;
+      stub_has_pending = false;
+      memset(&resp, 0, sizeof(resp));
+      resp.status  = c[k].status;
+      resp.headers = c[k].status == 200 ? v1 : NULL;
+      resp.data    = (char*)c[k].body;
+      resp.len     = strlen(c[k].body);
+      req.cb(NULL, &resp, req.user_data, NULL);
+      CHECK(!strcmp(v.md5, told ? c[k].want : ""),
+            "read %u (\"%s\", %d): MD5 \"%s\", wanted \"%s\"",
+            i, c[k].plan, c[k].status, v.md5, c[k].want);
+   }
+   filestream_write_file(tmp, "SAVEDATA", 8);
+}
+
 /* What a list handed over, and how */
 static char listed[512];
 static bool listed_file;
@@ -1304,6 +1384,7 @@ int main(void)
    test_signature_known();
    test_version_condition(tmp);
    test_list(tmp);
+   test_read_hashes(tmp);
    test_regions();
 
    remove(tmp);

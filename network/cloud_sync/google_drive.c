@@ -19,6 +19,7 @@
 #include <queues/task_queue.h>
 #include <string/stdstring.h>
 #include <time/rtime.h>
+#include <lrc_hash.h>
 
 #include "../cloud_sync_driver.h"
 #include "../../retroarch.h"
@@ -127,6 +128,9 @@ typedef struct
    cloud_sync_complete_handler_t cb;
    void *user_data;
    RFILE *rfile;
+   cloud_sync_version_t *version;
+   /* Of a download, as it comes */
+   MD5_CTX md5;
    bool retried;
 } gdrive_cb_state_t;
 
@@ -1544,6 +1548,17 @@ static bool gdrive_sync_end(cloud_sync_complete_handler_t cb,
 
 static void gdrive_do_read(gdrive_cb_state_t *cb_st);
 
+/* What a download writes, hashed as it is written: the caller would read
+ * the file back for this otherwise. */
+static void gdrive_read_tap(void *tap_data, const void *data, size_t len)
+{
+   gdrive_cb_state_t *st = (gdrive_cb_state_t*)tap_data;
+   if (data)
+      MD5_Update(&st->md5, data, (unsigned long)len);
+   else
+      MD5_Init(&st->md5);
+}
+
 static void gdrive_read_download_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
@@ -1592,6 +1607,12 @@ static void gdrive_read_download_cb(retro_task_t *task, void *task_data,
          success = false;
       }
    }
+   if (file && cb_st->version)
+   {
+      unsigned char digest[16];
+      MD5_Final(digest, &cb_st->md5);
+      cloud_sync_md5_hex(cb_st->version->md5, digest);
+   }
 
    cb_st->cb(cb_st->user_data, cb_st->path, success, file);
    free(cb_st);
@@ -1639,8 +1660,9 @@ static void gdrive_read_search_cb(retro_task_t *task, void *task_data,
    RARCH_DBG(GDPFX "GET %s\n", cb_st->path);
    headers = gdrive_get_headers(NULL);
    /* Downloaded straight to the file, as it arrives */
+   MD5_Init(&cb_st->md5);
    if (!task_push_http_download_staged_file(url, cb_st->file, true,
-         NULL, headers, gdrive_read_download_cb, cb_st))
+         NULL, headers, gdrive_read_tap, cb_st, gdrive_read_download_cb, cb_st))
    {
       RARCH_WARN(GDPFX "Could not download %s\n", cb_st->path);
       gdrive_cb_state_finish(cb_st, false);
@@ -1673,6 +1695,7 @@ static bool gdrive_read(const char *path, const char *file,
       return false;
    cb_st->cb        = cb;
    cb_st->user_data = user_data;
+   cb_st->version   = version;
    strlcpy(cb_st->path, path, sizeof(cb_st->path));
    strlcpy(cb_st->file, file, sizeof(cb_st->file));
    gdrive_do_read(cb_st);
@@ -2142,5 +2165,5 @@ cloud_sync_driver_t cloud_sync_google_drive = {
    gdrive_update,
    gdrive_delete,
    "google_drive",
-   0
+   CLOUD_SYNC_DRIVER_FLG_HASHES
 };

@@ -73,6 +73,8 @@ typedef struct
    void *user_data;
    RFILE *rfile;
    cloud_sync_version_t *version;
+   /* Of a download, as it comes */
+   MD5_CTX md5;
    /* Sent with a condition */
    bool conditional;
 } s3_cb_state_t;
@@ -1028,6 +1030,17 @@ static bool s3_add_condition_as(char **auth_header,
 #define s3_add_condition(auth_header, version) \
    s3_add_condition_as(auth_header, version, NULL)
 
+/* What a download writes, hashed as it is written: the caller would read
+ * the file back for this otherwise. */
+static void s3_read_tap(void *tap_data, const void *data, size_t len)
+{
+   s3_cb_state_t *st = (s3_cb_state_t*)tap_data;
+   if (data)
+      MD5_Update(&st->md5, data, (unsigned long)len);
+   else
+      MD5_Init(&st->md5);
+}
+
 static void s3_read_cb(retro_task_t *task, void *task_data, void *user_data, const char *err)
 {
    s3_cb_state_t *s3_cb_st       = (s3_cb_state_t*)user_data;
@@ -1069,6 +1082,13 @@ static void s3_read_cb(retro_task_t *task, void *task_data, void *user_data, con
       v->same  = true;
       snprintf(v->etag, sizeof(v->etag), "\"%s\"", v->have);
       success  = true;
+   }
+
+   if (file && s3_cb_st->version)
+   {
+      unsigned char digest[16];
+      MD5_Final(digest, &s3_cb_st->md5);
+      cloud_sync_md5_hex(s3_cb_st->version->md5, digest);
    }
 
    if (s3_cb_st->cb)
@@ -1175,8 +1195,9 @@ static void s3_delete_cb(retro_task_t *task, void *task_data, void *user_data, c
 /* GET straight into @cb_state's file, as the body arrives */
 static bool s3_http_get_async(const char *url, const char *headers, s3_cb_state_t *cb_state)
 {
+   MD5_Init(&cb_state->md5);
    return task_push_http_download_staged_file(url, cb_state->file,
-         true, NULL, headers, s3_read_cb, cb_state) != NULL;
+         true, NULL, headers, s3_read_tap, cb_state, s3_read_cb, cb_state) != NULL;
 }
 
 /* PUT @cb_state's body, streamed from its file */
@@ -2766,7 +2787,7 @@ cloud_sync_driver_t cloud_sync_s3 = {
    s3_update,
    s3_free,
    "s3",
-   CLOUD_SYNC_DRIVER_FLG_VERSIONS,
+   CLOUD_SYNC_DRIVER_FLG_VERSIONS | CLOUD_SYNC_DRIVER_FLG_HASHES,
    NULL,
    s3_list
 };

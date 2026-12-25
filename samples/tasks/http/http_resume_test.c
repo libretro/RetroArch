@@ -359,6 +359,57 @@ static long file_matches(int seed, int *ok)
 
 /* Pushed as a caller's staging file (task_push_http_download_staged_file) */
 static int g_staged;
+
+/* What a tap on the download was handed */
+static int g_tap;
+static struct
+{
+   unsigned char *buf;       /* BODY_LEN bytes */
+   size_t    len;
+   int       restarts;
+   int       over;           /* handed more than the body holds */
+   int       late;           /* called once the callback had run */
+   int       threads;        /* called from more than one thread */
+   int       calls;
+   pthread_t thread;
+} g_tapped;
+
+static void tap_cb(void *tap_data, const void *data, size_t len)
+{
+   pthread_t self = pthread_self();
+   (void)tap_data;
+   pthread_mutex_lock(&g_lock);
+   if (g_obs.fired)
+      g_tapped.late = 1;
+   if (g_tapped.calls++ && !pthread_equal(g_tapped.thread, self))
+      g_tapped.threads = 1;
+   g_tapped.thread = self;
+   if (!data)
+   {
+      g_tapped.restarts++;
+      g_tapped.len = 0;
+   }
+   else if (len > BODY_LEN - g_tapped.len)
+      g_tapped.over = 1;
+   else
+   {
+      memcpy(g_tapped.buf + g_tapped.len, data, len);
+      g_tapped.len += len;
+   }
+   pthread_mutex_unlock(&g_lock);
+}
+
+/* Whether the tap was handed the body of pattern @seed, whole and in order */
+static int tapped_matches(int seed)
+{
+   size_t i;
+   if (g_tapped.len != BODY_LEN || g_tapped.over)
+      return 0;
+   for (i = 0; i < BODY_LEN; i++)
+      if (g_tapped.buf[i] != pat(i, seed))
+         return 0;
+   return 1;
+}
 /* The caller's own request headers */
 static const char *g_headers;
 
@@ -378,6 +429,9 @@ static void *push(const char *label, const struct step *script, int n,
    memset(g_auth, 0, sizeof(g_auth));
    memset(g_accenc, 0, sizeof(g_accenc));
    memset(&g_obs, 0, sizeof(g_obs));
+   g_tapped.len      = 0;
+   g_tapped.restarts = g_tapped.over  = g_tapped.late = 0;
+   g_tapped.threads  = g_tapped.calls = 0;
    pthread_mutex_unlock(&g_lock);
 
    net_http_deinit();
@@ -385,7 +439,7 @@ static void *push(const char *label, const struct step *script, int n,
    snprintf(url, sizeof(url), "http://127.0.0.1:%d/file.bin", port);
    if (!(t = g_staged
          ? task_push_http_download_staged_file(url, g_path, true, NULL,
-               g_headers, done_cb, NULL)
+               g_headers, g_tap ? tap_cb : NULL, NULL, done_cb, NULL)
          : task_push_http_download_file_with_headers(url, g_path, true, NULL,
                g_headers, done_cb, NULL)))
       CHECK(0, "%s: push refused", label);
@@ -576,6 +630,8 @@ int main(void)
       return 1;
    }
    task_queue_init(true, NULL);
+   if (!(g_tapped.buf = (unsigned char*)malloc(BODY_LEN)))
+      return 1;
 
    run("chunked body across multiple span batches", s_chunked, 1);
    len = file_matches(2, &ok);
@@ -814,6 +870,66 @@ int main(void)
          path_is_valid(g_temp) ? "left behind" : "removed", g_renames);
    remove(g_path);
 
+   /* A tap is handed what the file is, on the thread the task runs on,
+    * and all of it before the callback */
+   g_tap = 1;
+   run("staging file, tapped", s_full, 1);
+   len = file_matches(2, &ok);
+   CHECK(!g_obs.had_error && len == (long)BODY_LEN && ok && tapped_matches(2)
+         && !g_tapped.restarts,
+         "tapped: err=%d file %ld bytes ok=%d, tap %lu bytes %s, %d restarts",
+         g_obs.had_error, len, ok, (unsigned long)g_tapped.len,
+         tapped_matches(2) ? "the same" : "differing", g_tapped.restarts);
+   CHECK(!g_tapped.late && !g_tapped.threads
+         && !pthread_equal(g_tapped.thread, pthread_self()),
+         "tapped: %s the callback, from %s, %s",
+         g_tapped.late ? "after" : "before",
+         g_tapped.threads ? "several threads" : "one thread",
+         pthread_equal(g_tapped.thread, pthread_self())
+         ? "the caller's" : "the task's");
+   remove(g_path);
+
+   run("staging file, tapped, chunked", s_chunked, 1);
+   CHECK(!g_obs.had_error && tapped_matches(2) && !g_tapped.restarts,
+         "tapped chunked: err=%d, tap %lu bytes %s, %d restarts",
+         g_obs.had_error, (unsigned long)g_tapped.len,
+         tapped_matches(2) ? "the same" : "differing", g_tapped.restarts);
+   remove(g_path);
+
+   /* Resumed: the rest follows what it was handed already */
+   run("staging file, tapped, resumed", s_twice, 3);
+   len = file_matches(1, &ok);
+   CHECK(!g_obs.had_error && len == (long)BODY_LEN && ok && nreqs() == 3
+         && tapped_matches(1) && !g_tapped.restarts,
+         "tapped resume: err=%d file ok=%d, %d requests, tap %lu bytes %s, "
+         "%d restarts", g_obs.had_error, ok, nreqs(),
+         (unsigned long)g_tapped.len,
+         tapped_matches(1) ? "the same" : "differing", g_tapped.restarts);
+   remove(g_path);
+
+   /* Started over with a changed file: told so, then handed the new one */
+   run("staging file, tapped, started over", s_changed, 2);
+   len = file_matches(2, &ok);
+   CHECK(!g_obs.had_error && len == (long)BODY_LEN && ok && nreqs() == 2
+         && tapped_matches(2) && g_tapped.restarts == 1,
+         "tapped restart: err=%d file ok=%d, %d requests, tap %lu bytes %s, "
+         "%d restarts", g_obs.had_error, ok, nreqs(),
+         (unsigned long)g_tapped.len,
+         tapped_matches(2) ? "the same" : "differing", g_tapped.restarts);
+   remove(g_path);
+
+   /* Not handed what the file did not take */
+   memset(&vfs, 0, sizeof(vfs));
+   vfs.write = short_write;
+   set_vfs(&vfs);
+   run("staging file, tapped, write fails", s_full, 1);
+   set_vfs(NULL);
+   CHECK(g_obs.had_error && !g_tapped.len && !g_tapped.late,
+         "tapped write failure: err=%d, tap handed %lu bytes",
+         g_obs.had_error, (unsigned long)g_tapped.len);
+   remove(g_path);
+   g_tap = 0;
+
    /* A staging file whose write fails part way: removed */
    memset(&vfs, 0, sizeof(vfs));
    vfs.rename = refuse_rename;
@@ -889,6 +1005,7 @@ int main(void)
    close(g_listen_fd);
    net_http_deinit();
    remove(g_path);
+   free(g_tapped.buf);
 
    printf("\n%s (%d check%s, %d failure%s)\n",
          failures ? "FAILED" : "PASSED",

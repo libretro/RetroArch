@@ -86,10 +86,16 @@ static void *stub_record(const char *method, const char *url,
 
 /* A download to a staging file (cloud sync reads) is a GET
  * like any other here. */
+task_http_tap_t stub_tap;
+void          *stub_tap_data;
+
 void *task_push_http_download_staged_file(const char *url,
       const char *path, bool mute, const char *title, const char *headers,
+      task_http_tap_t tap, void *tap_data,
       retro_task_callback_t cb, void *user_data)
 {
+   stub_tap      = tap;
+   stub_tap_data = tap_data;
    (void)mute; (void)path; (void)title;
    return stub_record("GET", url, headers, 0, cb, user_data);
 }

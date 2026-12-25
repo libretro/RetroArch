@@ -74,6 +74,10 @@ struct http_handle
     * two backends honour the same API contract: body on disk,
     * data == NULL in the callback unless the response was an error. */
    char                 *sink_path;
+   /* What is written to the file goes here too, for a caller that asked;
+    * see task_http_tap_t. */
+   task_http_tap_t       tap;
+   void                 *tap_data;
    bool                  sink_in_place; /* the caller's staging file */
    /* Set by the fetch callbacks on the thread that started the fetch,
     * after the response; read by the handler, which may be on the
@@ -294,6 +298,12 @@ static void task_http_transfer_handler(retro_task_t *task)
          if (resp->status >= 200 && resp->status <= 299)
          {
             const char *body = resp->data ? resp->data : "";
+            /* The whole file, written at once */
+            if (http->tap)
+            {
+               http->tap(http->tap_data, NULL, 0);
+               http->tap(http->tap_data, body, resp->len);
+            }
             if (     http->sink_in_place
                   || !filestream_write_file_atomic(http->sink_path, body,
                      (int64_t)resp->len))
@@ -477,6 +487,7 @@ static void *task_push_http_transfer_internal(
       const void *data, size_t data_len, const char *user_agent,
       char **req_headers, bool mute, const char *title,
       const char *path, bool in_place,
+      task_http_tap_t tap, void *tap_data,
       retro_task_callback_t cb, void *user_data)
 {
    retro_task_t            *t    = NULL;
@@ -507,6 +518,8 @@ static void *task_push_http_transfer_internal(
 
    http->req_headers = req_headers;
    req_headers       = NULL;
+   http->tap         = tap;
+   http->tap_data    = tap_data;
 
    if (user_agent)
       /* Browsers refuse to let script set User-Agent; the request
@@ -580,7 +593,7 @@ static void *task_push_http_transfer_generic(
 {
    return task_push_http_transfer_internal(url, method, data, data_len,
          user_agent, http_req_headers_parse(NULL, NULL, false, headers), mute,
-         title, NULL, false, cb, user_data);
+         title, NULL, false, NULL, NULL, cb, user_data);
 }
 
 void* task_push_http_transfer(const char *url, bool mute,
@@ -631,7 +644,7 @@ void *task_push_webdav_move(const char *url,
 {
    return task_push_http_transfer_internal(url, "MOVE", NULL, 0, NULL,
          http_req_headers_parse("Destination", dest, true, headers), mute,
-         NULL, NULL, false, cb, user_data);
+         NULL, NULL, false, NULL, NULL, cb, user_data);
 }
 
 void *task_push_webdav_copy(const char *url,
@@ -640,7 +653,7 @@ void *task_push_webdav_copy(const char *url,
 {
    return task_push_http_transfer_internal(url, "COPY", NULL, 0, NULL,
          http_req_headers_parse("Destination", dest, true, headers), mute,
-         NULL, NULL, false, cb, user_data);
+         NULL, NULL, false, NULL, NULL, cb, user_data);
 }
 
 void* task_push_http_transfer_file(const char* url, bool mute,
@@ -731,7 +744,7 @@ void *task_push_http_transfer_with_content(const char *url,
     * is just another header to fetch. */
    return task_push_http_transfer_internal(url, method, content, content_len,
          NULL, http_req_headers_parse("Content-Type", content_type, false, headers),
-         mute, NULL, NULL, false, cb, user_data);
+         mute, NULL, NULL, false, NULL, NULL, cb, user_data);
 }
 
 void *task_push_http_download_file(const char *url, const char *path,
@@ -744,14 +757,15 @@ void *task_push_http_download_file(const char *url, const char *path,
 
 static void *task_push_http_download(const char *url,
       const char *path, bool mute, const char *title, const char *headers,
-      bool in_place, retro_task_callback_t cb, void *user_data)
+      bool in_place, task_http_tap_t tap, void *tap_data,
+      retro_task_callback_t cb, void *user_data)
 {
    if (!path || !*path)
       return NULL;
 
    return task_push_http_transfer_internal(url, "GET", NULL, 0, NULL,
          http_req_headers_parse(NULL, NULL, false, headers), mute, title, path,
-         in_place, cb, user_data);
+         in_place, tap, tap_data, cb, user_data);
 }
 
 void *task_push_http_download_file_with_headers(const char *url,
@@ -759,13 +773,14 @@ void *task_push_http_download_file_with_headers(const char *url,
       retro_task_callback_t cb, void *user_data)
 {
    return task_push_http_download(url, path, mute, title, headers,
-         false, cb, user_data);
+         false, NULL, NULL, cb, user_data);
 }
 
 void *task_push_http_download_staged_file(const char *url,
       const char *path, bool mute, const char *title, const char *headers,
+      task_http_tap_t tap, void *tap_data,
       retro_task_callback_t cb, void *user_data)
 {
    return task_push_http_download(url, path, mute, title, headers,
-         true, cb, user_data);
+         true, tap, tap_data, cb, user_data);
 }

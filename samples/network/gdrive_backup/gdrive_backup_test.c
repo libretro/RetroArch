@@ -347,6 +347,129 @@ static void test_answer_without_a_list(const char *tmp)
       }
 }
 
+/* Hands the tap of the download begun @plan: a letter is that byte, a '|'
+ * ends a run, and a '<' is the file starting over */
+static void feed(const char *plan)
+{
+   const char *run = plan;
+   for (;; plan++)
+   {
+      if (*plan && *plan != '|' && *plan != '<')
+         continue;
+      if (plan > run)
+         stub_tap(stub_tap_data, run, (size_t)(plan - run));
+      if (*plan == '<')
+         stub_tap(stub_tap_data, NULL, 0);
+      if (!*plan)
+         break;
+      run = plan + 1;
+   }
+}
+
+static void on_read(void *user_data, const char *path, bool success,
+      RFILE *file)
+{
+   run_t *run = (run_t*)user_data;
+   (void)path;
+   run->calls++;
+   run->success = success;
+   if (file)
+      filestream_close(file);
+}
+
+/* A file read comes with the MD5 of what was received: hashed as it came,
+ * so nobody reads the file back for it.  Only of a file that is handed
+ * over, and of nothing an earlier request or attempt received: a download
+ * refused for its token is asked for again, and hashed again. */
+static void test_read_hashes(const char *tmp)
+{
+   static char found[]  = "{\"files\":[{\"id\":\"FILE1\"}]}";
+   static char token[]  = "{\"access_token\":\"token-2\",\"expires_in\":3599}";
+   static char framed[] = "Content-Length: 5\0";
+   static const struct { const char *plan; int status; char *headers;
+      bool file; const char *again; const char *want; } c[] = {
+      { "hel|lo",      200, framed, true,  NULL,    "5d41402abc4b2a76b9719d911017c592" },
+      { "junk<hello",  200, framed, true,  NULL,    "5d41402abc4b2a76b9719d911017c592" },
+      { "junk<he|llo", 200, framed, true,  NULL,    "5d41402abc4b2a76b9719d911017c592" },
+      { "",            200, framed, true,  NULL,    "d41d8cd98f00b204e9800998ecf8427e" },
+      { "junk<",       200, framed, true,  NULL,    "d41d8cd98f00b204e9800998ecf8427e" },
+      { "hello",       500, NULL,   true,  NULL,    "" },
+      { "hello",       200, NULL,   true,  NULL,    "" },
+      { "hello",       200, framed, false, NULL,    "" },
+      { "Unauthorized", 401, NULL,  true,  "hello", "5d41402abc4b2a76b9719d911017c592" }
+   };
+   unsigned i;
+
+   CHECK((cloud_sync_google_drive.flags & CLOUD_SYNC_DRIVER_FLG_HASHES) != 0,
+         "the driver says it hashes what it reads");
+   for (i = 0; i <= sizeof(c) / sizeof(c[0]); i++)
+   {
+      /* the last time round, with nobody to tell */
+      bool                 told  = i < sizeof(c) / sizeof(c[0]);
+      unsigned             k     = told ? i : 0;
+      const char          *plan  = c[k].plan;
+      int                  status = c[k].status;
+      unsigned             gets  = 0, steps = 0;
+      cloud_sync_version_t v;
+      run_t                run;
+
+      memset(&run, 0, sizeof(run));
+      memset(&v, 0, sizeof(v));
+      remove(tmp);
+      if (c[k].file)
+         filestream_write_file(tmp, "hello", 5);
+      strlcpy(gdrive_st.access_token, "token-1", sizeof(gdrive_st.access_token));
+      stub_has_pending = false;
+      stub_tap         = NULL;
+      CHECK(gdrive_read("saves/a.srm", tmp, told ? &v : NULL, on_read, &run),
+            "read %u must start", i);
+      while (stub_has_pending && steps++ < MAX_STEPS)
+      {
+         http_transfer_data_t resp;
+         stub_request_t       req = stub_pending;
+         req_kind_t           kind = classify(&req);
+
+         stub_has_pending = false;
+         memset(&resp, 0, sizeof(resp));
+         resp.status = 200;
+         resp.data   = (char*)"{}";
+         if (kind == REQ_SEARCH)
+            resp.data = found;
+         else if (kind == REQ_TOKEN)
+            resp.data = token;
+         else if (strstr(req.url, "alt=media"))
+         {
+            CHECK(stub_tap && stub_tap_data == req.user_data,
+                  "read %u: the download is tapped, for its own request", i);
+            if (!stub_tap)
+               break;
+            feed(plan);
+            stub_tap     = NULL;
+            resp.status  = status;
+            resp.headers = status == 200 ? c[k].headers : NULL;
+            resp.data    = NULL;
+            gets++;
+            /* asked again, it is sent */
+            if (c[k].again)
+            {
+               plan   = c[k].again;
+               status = 200;
+               if (gets == 2)
+                  resp.headers = framed;
+            }
+         }
+         resp.len = resp.data ? strlen(resp.data) : 0;
+         req.cb(NULL, &resp, req.user_data, NULL);
+      }
+      CHECK(run.calls == 1 && gets == (c[k].again ? 2u : 1u),
+            "read %u: %u reports after %u downloads", i, run.calls, gets);
+      CHECK(!strcmp(v.md5, told ? c[k].want : ""),
+            "read %u (\"%s\", %d): MD5 \"%s\", wanted \"%s\"",
+            i, c[k].plan, c[k].status, v.md5, c[k].want);
+   }
+   filestream_write_file(tmp, "SAVEDATA", 8);
+}
+
 /* The same for the folder everything is in: a second one would hide all
  * that the first holds. */
 static void test_root_search_without_a_list(void)
@@ -1258,6 +1381,7 @@ int main(void)
    test_token_refresh(tmp);
    test_no_backup_wanted(tmp);
    test_answer_without_a_list(tmp);
+   test_read_hashes(tmp);
    test_root_search_without_a_list();
    test_concurrent_folder_resolution();
    test_concurrent_folder_stress();

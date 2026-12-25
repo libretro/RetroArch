@@ -175,8 +175,16 @@ void *task_push_http_download_file_with_headers(const char *url,
  * no temporary file beside it, and removed if the transfer fails.  A
  * process killed mid-download leaves a partial file there, which the
  * caller's staging has to allow for. */
+typedef void (*task_http_tap_t)(void *tap_data, const void *data, size_t len);
+
+/* With a @tap, what is written to the file is handed to it as well, for a
+ * caller that would otherwise read the file back: each run of bytes in
+ * order, and NULL when the file starts over from its first byte. Called
+ * on the thread the task runs on, before the task's callback; what it
+ * was handed is the file only if the download then succeeds. */
 void *task_push_http_download_staged_file(const char *url,
       const char *path, bool mute, const char *title, const char *headers,
+      task_http_tap_t tap, void *tap_data,
       retro_task_callback_t cb, void *user_data);
 
 void* task_push_http_transfer_file(const char* url, bool mute, const char* type,

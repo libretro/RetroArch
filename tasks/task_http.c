@@ -65,6 +65,10 @@ struct http_handle
    RFILE *sink_file;
    char  *sink_path;
    char  *sink_temp;
+   /* What is written to the file goes here too, for a caller that asked;
+    * see task_http_tap_t. */
+   task_http_tap_t tap;
+   void  *tap_data;
    /* The caller's request headers for a resume, NULL without any; in
     * the tail storage too. */
    char  *sink_headers;
@@ -236,6 +240,8 @@ static TASK_HTTP_NOINLINE bool task_http_attempt_begin(http_handle_t *http)
             || filestream_truncate(http->sink_file, 0) != 0)
          return false;
       http->sink_written = http->attempt_base = 0;
+      if (http->tap)
+         http->tap(http->tap_data, NULL, 0);
       if (!len || !task_http_parse_u64(&len, &http->expected_total))
          http->expected_total = 0;
       return true;
@@ -276,6 +282,12 @@ static bool task_http_file_sink_spans(void *userdata,
    if (TASK_HTTP_UNLIKELY(written != (int64_t)total))
       goto fail;
    http->sink_written += total;
+   if (TASK_HTTP_UNLIKELY(http->tap != NULL))
+   {
+      size_t i;
+      for (i = 0; i < count; i++)
+         http->tap(http->tap_data, spans[i].data, spans[i].len);
+   }
    return true;
 
 fail:
@@ -776,6 +788,7 @@ static TASK_HTTP_NOINLINE void *task_push_http_transfer_generic_titled(
       const char *url, bool mute, bool headers_accept_err,
       const char *title, const char *sink_path,
       const char *sink_headers, bool sink_in_place, bool allow_not_modified,
+      task_http_tap_t tap, void *tap_data,
       retro_task_callback_t cb, void *user_data)
 {
    retro_task_t  *t        = NULL;
@@ -823,6 +836,8 @@ static TASK_HTTP_NOINLINE void *task_push_http_transfer_generic_titled(
    http->status             = HTTP_STATUS_CONNECTION_TRANSFER;
    http->headers_accept_err = headers_accept_err;
    http->allow_not_modified = allow_not_modified;
+   http->tap                = tap;
+   http->tap_data           = tap_data;
 
    /* Arm the sink before net_http_new() consumes the connection. */
    if (sink_path)
@@ -903,7 +918,7 @@ static void *task_push_http_transfer_generic(
 {
    return task_push_http_transfer_generic_titled(
          conn, url, mute, headers_accept_err, NULL, NULL, NULL, false, false,
-         cb, user_data);
+         NULL, NULL, cb, user_data);
 }
 
 void* task_push_http_transfer(const char *url, bool mute,
@@ -1130,7 +1145,8 @@ static void *task_push_http_conditional_sink(const char *url, bool mute,
    if (sink)
       net_http_connection_set_range_sink(conn, sink, sink_data);
    return task_push_http_transfer_generic_titled(conn,
-         url, mute, false, tmp, NULL, NULL, false, headers != NULL, cb, transfer_data);
+         url, mute, false, tmp, NULL, NULL, false, headers != NULL,
+         NULL, NULL, cb, transfer_data);
 }
 
 void *task_push_http_conditional_file(const char *url, bool mute,
@@ -1479,7 +1495,8 @@ void *task_push_http_download_file(const char *url, const char *path,
 
 static void *task_push_http_download(const char *url,
       const char *path, bool mute, const char *title, const char *headers,
-      bool in_place, retro_task_callback_t cb, void *user_data)
+      bool in_place, task_http_tap_t tap, void *tap_data,
+      retro_task_callback_t cb, void *user_data)
 {
    struct http_connection_t *conn;
    if (!url || !*url || !path || !*path)
@@ -1489,7 +1506,8 @@ static void *task_push_http_download(const char *url,
    if (headers)
       net_http_connection_set_headers(conn, headers);
    return task_push_http_transfer_generic_titled(conn,
-         url, mute, false, title, path, headers, in_place, false, cb, user_data);
+         url, mute, false, title, path, headers, in_place, false,
+         tap, tap_data, cb, user_data);
 }
 
 void *task_push_http_download_file_with_headers(const char *url,
@@ -1497,13 +1515,14 @@ void *task_push_http_download_file_with_headers(const char *url,
       retro_task_callback_t cb, void *user_data)
 {
    return task_push_http_download(url, path, mute, title, headers,
-         false, cb, user_data);
+         false, NULL, NULL, cb, user_data);
 }
 
 void *task_push_http_download_staged_file(const char *url,
       const char *path, bool mute, const char *title, const char *headers,
+      task_http_tap_t tap, void *tap_data,
       retro_task_callback_t cb, void *user_data)
 {
    return task_push_http_download(url, path, mute, title, headers,
-         true, cb, user_data);
+         true, tap, tap_data, cb, user_data);
 }

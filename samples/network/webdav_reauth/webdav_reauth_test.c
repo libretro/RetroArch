@@ -337,6 +337,48 @@ static void test_stale_nonce_recovers(http_transfer_data_t *challenge,
    }
 }
 
+/* What the refused attempt received is no part of the file's MD5 */
+static void test_reauth_hashes_afresh(http_transfer_data_t *challenge,
+      const char *tmp)
+{
+   static char body[]       = "server-copy";
+   static char ok_headers[] = "Content-Length: 11\0";
+   done_t                done = {0};
+   http_transfer_data_t  ok;
+   cloud_sync_version_t  v;
+   retro_task_callback_t cb;
+   void                 *st;
+
+   make_response(&ok, 200, ok_headers, body, sizeof(body) - 1);
+   memset(&v, 0, sizeof(v));
+   stub_reset();
+   filestream_write_file(tmp, body, sizeof(body) - 1);
+   CHECK(webdav_read("saves/a.srm", tmp, &v, on_done, &done)
+         && stub_req.count == 1 && stub_tap,
+         "hash afresh: the read must start, tapped");
+   if (stub_req.count != 1 || !stub_tap)
+      return;
+   stub_tap(stub_tap_data, "Unauthorized", 12);
+   cb             = stub_req.cb;
+   st             = stub_req.user_data;
+   stub_req.count = 0;
+   stub_tap       = NULL;
+   cb(NULL, challenge, st, NULL);
+   CHECK(stub_req.count == 1 && stub_tap && stub_tap_data == st,
+         "hash afresh: the retry is tapped as well");
+   if (stub_req.count == 1 && stub_tap)
+   {
+      stub_tap(stub_tap_data, body, sizeof(body) - 1);
+      stub_req.count = 0;
+      stub_req.cb(NULL, &ok, stub_req.user_data, NULL);
+   }
+   CHECK(done.calls == 1 && done.success
+         && !strcmp(v.md5, "f58e01fd182f9903a00e68efc223ad2d"),
+         "hash afresh: MD5 \"%s\" is not that of the file", v.md5);
+   if (done.file)
+      filestream_close(done.file);
+}
+
 /* The challenge is server input.  Each block is allocated to its exact
  * size, so a parser reading past the end of the line is an ASan report,
  * not a silent pass. */
@@ -580,6 +622,7 @@ int main(void)
    test_move(&challenge);
    test_mkcol(&challenge);
    test_stale_nonce_recovers(&challenge, tmp);
+   test_reauth_hashes_afresh(&challenge, tmp);
    test_malformed_challenges();
    test_rejected_challenge_after_digest();
    test_digest_answers();
