@@ -24,6 +24,7 @@
 
 #include <retro_atomic.h>
 #include "../video_defines.h"
+#include "../video_frame_held.h"
 #include "../video_views.h"
 #include "../video_windows.h"
 #include "../../retroarch.h"
@@ -90,6 +91,7 @@ typedef struct _sdl3_video
 
    sdl3_tex_t frame; /* ptr alignment */
    sdl3_tex_t menu;  /* ptr alignment */
+   video_frame_held_t frame_held; /* what frame.tex holds, for its redraws */
 #ifdef HAVE_THREADS
 #define SDL3_MENU_MEM_MAX 6
    void *menu_mem[SDL3_MENU_MEM_MAX];

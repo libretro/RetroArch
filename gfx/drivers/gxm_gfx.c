@@ -44,6 +44,7 @@
 
 #include "../font_driver.h"
 #include "../video_driver.h"
+#include "../video_frame_held.h"
 
 #include <defines/psp_defines.h>
 
@@ -171,6 +172,8 @@ typedef struct vita_video
    SceGxmTextureFilter tex_filter;
    /* The size of a loan the core pushed a part of: not lent again */
    unsigned declined_dims;
+   /* The frame the texture holds, for its redraws */
+   video_frame_held_t frame_held;
 
    video_viewport_t vp;
 
@@ -2123,8 +2126,14 @@ static bool gxm_frame(void *data, const void *frame,
    /* A frame drawn into the texture itself, lent, is there already */
    if (frame && !(vita->texture && vita->dims == dims
             && pitch == gxm_texture_get_stride(vita->texture)
-            && sceGxmTextureGetData(&vita->texture->gxm_tex) == frame))
+            && sceGxmTextureGetData(&vita->texture->gxm_tex) == frame)
+         && !video_frame_held_is(&vita->frame_held, frame, dims, pitch,
+            video_info->frame_repeat))
+   {
       gxm_upload_frame(vita, frame, dims, pitch);
+      video_frame_held_set(&vita->frame_held,
+            vita->texture ? frame : NULL, dims, pitch);
+   }
 
    if (vita->should_resize)
       gxm_update_viewport(vita);
@@ -2576,6 +2585,8 @@ static bool gxm_get_current_sw_framebuffer(void *data,
             vita->tex_filter,vita->tex_filter);
    }
 
+   /* The core writes over what it holds */
+   vita->frame_held.held_src = NULL;
    framebuffer->data         = sceGxmTextureGetData(&vita->texture->gxm_tex);
    framebuffer->pitch        = gxm_texture_get_stride(vita->texture);
    framebuffer->format       = vita->rgb32

@@ -62,6 +62,7 @@
 #include "../../os/wiiu/wiiu_dbg.h"
 
 #include "../common/menu_bloom.h"
+#include "../video_frame_held.h"
 #include "../font_driver.h"
 
 #undef _X
@@ -230,6 +231,8 @@ typedef struct
    /* Where in the shown one the frame starts: a part of a loan */
    unsigned frame_x;
    unsigned frame_y;
+   /* The frame it holds, for its redraws */
+   video_frame_held_t frame_held;
    int frames;
    OSTime last_vsync;
    unsigned rotation;
@@ -2911,7 +2914,13 @@ static bool gx2_frame(void *data, const void *frame,
 
    if (frame)
    {
-      gx2_frame_upload(wiiu, frame, width, height, pitch);
+      if (!video_frame_held_is(&wiiu->frame_held, frame, dims, pitch,
+               video_info->frame_repeat))
+      {
+         gx2_frame_upload(wiiu, frame, width, height, pitch);
+         video_frame_held_set(&wiiu->frame_held,
+               wiiu->texture.surface.image ? frame : NULL, dims, pitch);
+      }
       gx2_set_tex_coords(wiiu->v, &wiiu->texture,
             wiiu->frame_x, wiiu->frame_y,
             wiiu->frame_x + width, wiiu->frame_y + height, wiiu->rotation);
@@ -2945,7 +2954,10 @@ static bool gx2_frame(void *data, const void *frame,
    GX2Texture *texture = &wiiu->texture;
 
    if (wiiu->shader_preset && !wiiu->pass[0].texture.surface.image)
+   {
       wiiu_init_frame_textures(wiiu, width, height);
+      wiiu->frame_held.held_src = NULL;
+   }
 
    if (wiiu->shader_preset)
    {

@@ -57,6 +57,7 @@
 #include <rthreads/retro_eventcount.h>
 #include "../video_thread_wrapper.h"
 #endif
+#include "../video_frame_held.h"
 #include "../display_servers/dispserv_ps3.h"
 #if defined(HAVE_SYSUTILS) && defined(__PSL1GHT__)
 #include "../../frontend/drivers/platform_ps3.h"
@@ -204,6 +205,8 @@ typedef struct
     * pushed a part of: not lent again (VIDEO_SCALE_PACK) */
    unsigned lent_dims;
    unsigned lent_declined_dims;
+   /* The frame texture[tex_index] holds, for its redraws */
+   video_frame_held_t frame_held;
    /* Textures with upload slots lent: each frame then ends on a fence */
    unsigned lend_textures;
    /* Sampled by a quad drawn with no texture: solid colour */
@@ -3216,6 +3219,19 @@ static bool rsx_frame(void* data, const void* frame,
             gcm->frame_mem_view_block);
       draw = true;
    }
+   else if (!gcm->hw_render && video_frame_held_is(&gcm->frame_held,
+            frame, dims, pitch, video_info->frame_repeat))
+   {
+      /* The filter may have changed under the menu */
+      rsx_texture_describe(&gcm->texture[gcm->tex_index], width, height,
+            pitch, gcm->rgb32, false, gcm->smooth
+            ? TEXTURE_FILTER_LINEAR
+            : TEXTURE_FILTER_NEAREST);
+      rsx_set_texture(gcm, &gcm->texture[gcm->tex_index]);
+      rsx_draw_vertices(gcm);
+      rsx_fence_frame_texture(gcm, &gcm->texture[gcm->tex_index]);
+      draw = true;
+   }
    else if (frame && width && height)
    {
       /* A failed load leaves the last good frame the cached one */
@@ -3235,6 +3251,7 @@ static bool rsx_frame(void* data, const void* frame,
       {
          gcm->tex_index            = next;
          gcm->frame_mem_view_block = 0;
+         video_frame_held_set(&gcm->frame_held, frame, dims, pitch);
          /* TODO/FIXME - pipeline ID being used here is RSX_SHADER_MENU,
           * shouldn't this be RSX_SHADER_STOCK_BLEND instead? */
          rsx_set_texture(gcm, &gcm->texture[gcm->tex_index]);

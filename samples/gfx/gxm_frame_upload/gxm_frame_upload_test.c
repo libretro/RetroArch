@@ -265,10 +265,12 @@ static void lent_window(void)
    memset(&fb, 0, sizeof(fb));
    vita.format = SCE_GXM_TEXTURE_FORMAT_X8U8U8U8_1RGB;
    vita.rgb32  = true;
+   vita.frame_held.held_src = &vita;
    fb.width    = 320;
    fb.height   = 240;
    CHECK(gxm_get_current_sw_framebuffer(&vita, &fb) && fb.data,
          "the texture is lent");
+   CHECK(!vita.frame_held.held_src, "what it held is not drawn again");
    for (y = 0; y < 240; y++)
       for (x = 0; x < 320; x++)
          ((uint32_t*)((uint8_t*)fb.data + y * fb.pitch))[x] = y * 1000 + x;

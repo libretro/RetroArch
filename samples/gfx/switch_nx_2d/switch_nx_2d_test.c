@@ -1521,6 +1521,7 @@ bool switch_ctx_get_metrics(void *data, enum display_metric_types type,
       float *value) { (void)data; (void)type; *value = 100.0f; return true; }
 static unsigned retired_frames;
 void video_driver_cached_frame_retire(void) { retired_frames++; }
+bool video_driver_thread_wrapper_active(void) { return false; }
 void video_driver_update_viewport(struct video_viewport *vp,
       bool force_full, bool keep_aspect, bool y_down)
 {
@@ -1742,14 +1743,23 @@ static void lane_frame(bool rgb32)
    CHECK(!bad, "%s: %u frame pixels wrong", rgb32 ? "XRGB8888" : "RGB565", bad);
    CHECK(!bad_border, "%s: %u border pixels not black",
          rgb32 ? "XRGB8888" : "RGB565", bad_border);
-   /* A dupe draws it again, from the slot it was copied into */
+   /* So does the cached frame redrawn, which is not copied again */
    memset(core_frame, 0, sizeof(core_frame));
+   vfi.frame_repeat = true;
+   frame(sw, core_frame, 256, 224, 256 * (rgb32 ? 4 : 2));
+   vfi.frame_repeat = false;
+   CHECK(close_to(at(sw, x0 + 100, y0 + 50), (100 & 0xf8) | ((50 & 0xfc) << 8)
+            | (((150) & 0xf8) << 16), rgb32 ? 0 : 7),
+         "a redraw copied the frame again");
+   /* A dupe draws it again, from the slot it was copied into */
    frame(sw, NULL, 0, 0, 0);
    CHECK(close_to(at(sw, x0 + 100, y0 + 50), (100 & 0xf8) | ((50 & 0xfc) << 8)
             | (((150) & 0xf8) << 16), rgb32 ? 0 : 7),
          "a dupe did not draw the last frame");
+   frame(sw, core_frame, 256, 224, 256 * (rgb32 ? 4 : 2));
+   CHECK(!at(sw, x0 + 100, y0 + 50), "a new frame was not copied");
    driver_free(sw);
-   printf("[pass] the core's frame, copied once (%s) and duped\n",
+   printf("[pass] the core's frame, copied once (%s), redrawn and duped\n",
          rgb32 ? "XRGB8888" : "RGB565");
 }
 

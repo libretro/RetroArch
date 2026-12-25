@@ -434,6 +434,9 @@ bool video_context_driver_set(const gfx_ctx_driver_t *d) { (void)d; return true;
 void input_driver_video_window(enum input_window_kind w, void *d) { (void)w; (void)d; }
 void video_driver_set_output_dims(unsigned dims) { (void)dims; }
 void video_driver_cached_frame_retire(void) { }
+/* Under the wrapper no frame is kept: its buffers are filled again */
+static bool wrapper;
+bool video_driver_thread_wrapper_active(void) { return wrapper; }
 /* A viewport of the user's, bottom-up; the whole surface without one */
 static unsigned user_vp_pos, user_vp_dims;
 void video_driver_update_viewport(struct video_viewport *vp, bool f, bool k, bool y)
@@ -604,9 +607,28 @@ static void lane_frame(void)
    frame(dk, fb.data, 256, 224, fb.pitch);
    CHECK(last_blit.src.mem->cpu + last_blit.src.offset == (uint8_t*)fb.data,
          "the lent framebuffer was copied");
+   /* The cached frame redrawn: from the slot it is in, unless it is a
+    * new frame or the wrapper's */
+   ((uint32_t*)core_frame)[0] = 1;
+   frame(dk, core_frame, 256, 224, 1024);
+   ((uint32_t*)core_frame)[0] = 2;
+   vfi.frame_repeat = true;
+   frame(dk, core_frame, 256, 224, 1024);
+   CHECK(src_texel(&last_blit.src, 0, 0) == 1, "a redraw copied the frame");
+   vfi.frame_repeat = false;
+   frame(dk, core_frame, 256, 224, 1024);
+   CHECK(src_texel(&last_blit.src, 0, 0) == 2, "a new frame was not copied");
+   wrapper = true;
+   frame(dk, core_frame, 256, 224, 1024);
+   ((uint32_t*)core_frame)[0] = 3;
+   vfi.frame_repeat = true;
+   frame(dk, core_frame, 256, 224, 1024);
+   CHECK(src_texel(&last_blit.src, 0, 0) == 3, "kept under the wrapper");
+   vfi.frame_repeat = false;
+   wrapper = false;
    driver_free(dk);
    blits = 0;
-   printf("[pass] the core's frame: copied once, lent, duped, upright\n");
+   printf("[pass] the core's frame: copied once, lent, duped, redrawn, upright\n");
 }
 
 static void lane_textures(void)

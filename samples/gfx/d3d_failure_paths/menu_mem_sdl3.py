@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory(prefix="sdl3-menu-memory-") as directory:
         "static bool sdl3_renderer_has_format(",
         "static INLINE void sdl3_tex_zero(",
         "static void sdl3_refresh_input_size(",
-        "static void sdl3_stream_upload(",
+        "static bool sdl3_stream_upload(",
         "static void sdl3_menu_lend_close(",
         "static void *sdl3_get_menu_framebuffer(",
         "static void *sdl3_menu_mem_alloc(",

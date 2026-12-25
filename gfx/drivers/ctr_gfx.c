@@ -43,6 +43,7 @@
 
 #include "../font_driver.h"
 #include "../video_views.h"
+#include "../video_frame_held.h"
 #define DEPRECATED
 #include "../../os/ctr/gpu_old.h"
 #undef DEPRECATED
@@ -162,6 +163,8 @@ typedef struct ctr_video
    uint32_t *display_list;
    void *texture_linear;
    void *texture_swizzled;
+   /* The frame the texture holds, for its redraws */
+   video_frame_held_t frame_held;
    int display_list_size;
    unsigned int texture_width;
    unsigned int texture_height;
@@ -2781,7 +2784,8 @@ static bool ctr_frame(void* data, const void* frame,
    if (height > ctr->texture_height)
       height = ctr->texture_height;
 
-   if (frame)
+   if (frame && !video_frame_held_is(&ctr->frame_held, frame, dims, pitch,
+            video_info->frame_repeat))
    {
       if ( ((((u32)(frame)) >= 0x14000000 && ((u32)(frame)) < 0x40000000)) /* Frame in linear memory */
          && !((u32)frame & 0x7F)                                           /* 128-byte aligned */
@@ -2826,6 +2830,7 @@ static bool ctr_frame(void* data, const void* frame,
       ctr->frame_coords->u1 = width;
       ctr->frame_coords->v1 = height;
       GSPGPU_FlushDataCache(ctr->frame_coords, sizeof(ctr_vertex_t));
+      video_frame_held_set(&ctr->frame_held, frame, dims, pitch);
    }
 
    if (ctr->state_capture_pending)

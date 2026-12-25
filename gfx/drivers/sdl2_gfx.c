@@ -1218,6 +1218,7 @@ static bool sdl2_get_current_software_framebuffer(void *data,
          vid->sw_lend.scratch      = tmp;
          vid->sw_lend.scratch_size = size;
       }
+      vid->frame_held.held_src = NULL;
       sdl_refresh_input_size(vid, false, vid->video.rgb32, dims);
       if (     !vid->frame.tex
             || SDL_LockTexture(vid->frame.tex, NULL, &pixels, &pitch) != 0)
@@ -1290,6 +1291,7 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
          vid->views.drawn[i] = view_chains[i];
       vid->views.picks  = view_picks;
       SDL_RenderClear(vid->renderer);
+      vid->frame_held.held_src = NULL;
       if (frame)
       {
          sdl2_views_write(vid, &video_info->views, view_chains, frame,
@@ -1305,10 +1307,15 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
       if (frame)
       {
          SDL_RenderClear(vid->renderer);
-         if (!in_place)
+         if (in_place)
+            vid->frame_held.held_src = NULL;
+         else if (!vid->frame.tex || !video_frame_held_is(&vid->frame_held,
+                  frame, dims, pitch, video_info->frame_repeat))
          {
             sdl_refresh_input_size(vid, false, vid->video.rgb32, dims);
-            SDL_UpdateTexture(vid->frame.tex, NULL, frame, pitch);
+            video_frame_held_set(&vid->frame_held,
+                  SDL_UpdateTexture(vid->frame.tex, NULL, frame, pitch) == 0
+                  ? frame : NULL, dims, pitch);
          }
       }
 

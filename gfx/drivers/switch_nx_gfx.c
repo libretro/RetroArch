@@ -65,6 +65,7 @@
 
 #include "../font_driver.h"
 #include "../gfx_display.h"
+#include "../video_frame_held.h"
 
 #include "../../configuration.h"
 #include "../../command.h"
@@ -533,6 +534,8 @@ typedef struct nxg
 #endif
    /* What the last frame was blitted from, for a dupe */
    nxg_linear_t   *last_owner;
+   /* The frame it holds, for its redraws */
+   video_frame_held_t frame_held;
    uint64_t        last_iova;
    uint32_t        last_pitch;
    unsigned        last_dims;
@@ -4642,8 +4645,11 @@ static bool nxg_frame(switch_video_t *sw, const void *frame,
 
    /* The frame's source, settled before a window buffer is taken: a
     * dupe reads the last one again */
-   if (frame && dims)
-      nxg_content(sw, frame, dims, pitch);
+   if (     frame && dims
+         && !(g->last_owner && video_frame_held_is(&g->frame_held, frame,
+               dims, pitch, video_info->frame_repeat))
+         && nxg_content(sw, frame, dims, pitch))
+      video_frame_held_set(&g->frame_held, frame, dims, pitch);
 
    if (!nxg_frame_begin(g, sw->win))
       return false;

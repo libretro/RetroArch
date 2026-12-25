@@ -405,6 +405,7 @@ const gfx_ctx_driver_t *video_context_driver_init_first(
       bool hw_render_ctx, void **ctx_data) { return &fake_ctx_driver; }
 bool video_context_driver_set(const gfx_ctx_driver_t *data) { return true; }
 void video_driver_set_output_dims(unsigned dims) { }
+bool video_driver_thread_wrapper_active(void) { return false; }
 void video_driver_update_viewport(struct video_viewport* vp,
       bool force_full, bool keep_aspect, bool y_down) { }
 void input_driver_video_window(enum input_window_kind window,
@@ -726,6 +727,44 @@ static void test_lent_part(void)
    }
    driver_down(rsx);
    printf("lent_part: ok\n");
+}
+
+/* The cached frame redrawn is drawn from the texture it is in; a new
+ * one, or one of another shape, is copied */
+static void test_redraw(void)
+{
+   static u8 frame[32 * 16 * 4];
+   video_frame_info_t video_info;
+   rsx_t *rsx = driver_up();
+   unsigned pitch, draws, at;
+
+   memset(&video_info, 0, sizeof(video_info));
+   pitch    = 32 * (rsx->rgb32 ? 4 : 2);
+   frame[0] = 1;
+   frame_out(rsx, frame, VIDEO_SCALE_PACK(32, 16), 1, pitch, NULL,
+         &video_info);
+   at       = rsx->tex_index;
+   frame[0] = 2;
+   video_info.frame_repeat = true;
+   draws    = rsx_draw_calls;
+   frame_out(rsx, frame, VIDEO_SCALE_PACK(32, 16), 1, pitch, NULL,
+         &video_info);
+   CHECK(rsx_draw_calls > draws, "redraw: the frame is drawn");
+   CHECK((unsigned)rsx->tex_index == at
+         && *(const u8*)rsx->texture[at].data == 1,
+         "redraw: it is not copied again");
+   frame_out(rsx, frame, VIDEO_SCALE_PACK(32, 8), 1, pitch, NULL,
+         &video_info);
+   CHECK(*(const u8*)rsx->texture[rsx->tex_index].data == 2,
+         "redraw: a frame of another size is copied");
+   frame[0] = 3;
+   video_info.frame_repeat = false;
+   frame_out(rsx, frame, VIDEO_SCALE_PACK(32, 8), 2, pitch, NULL,
+         &video_info);
+   CHECK(*(const u8*)rsx->texture[rsx->tex_index].data == 3,
+         "redraw: a new frame is copied");
+   driver_down(rsx);
+   printf("redraw: ok\n");
 }
 
 static bool driver_whole(const rsx_t *rsx)
@@ -1963,6 +2002,7 @@ int main(int argc, char **argv)
       { "texture_fail",  test_texture_fail  },
       { "frame_fail",    test_frame_fail    },
       { "lent_part",     test_lent_part     },
+      { "redraw",        test_redraw        },
       { "init_sweep",    test_init_sweep    },
       { "font_sweep",    test_font_sweep    },
       { "overlay_sweep", test_overlay_sweep },

@@ -256,7 +256,7 @@ static void sdl3_refresh_input_size(sdl3_video_t *vid, bool menu, bool rgb32,
 /* Upload pixels into a streaming texture through SDL_LockTexture -
  * the documented fast path. SDL_UpdateTexture on a STREAMING texture
  * routes through an extra internal staging copy per call. */
-static void sdl3_stream_upload(sdl3_tex_t *target, const void *src,
+static bool sdl3_stream_upload(sdl3_tex_t *target, const void *src,
       size_t src_pitch)
 {
    void *dst = NULL;
@@ -267,10 +267,10 @@ static void sdl3_stream_upload(sdl3_tex_t *target, const void *src,
    uint8_t *out;
 
    if (!target->tex || !src)
-      return;
+      return false;
 
    if (!SDL_LockTexture(target->tex, NULL, &dst, &dst_pitch))
-      return;
+      return false;
 
    /* Copy only the bytes a row actually uses; either pitch may be
     * padded past width * bpp. */
@@ -299,6 +299,7 @@ static void sdl3_stream_upload(sdl3_tex_t *target, const void *src,
       }
 
    SDL_UnlockTexture(target->tex);
+   return true;
 }
 
 static void sdl3_menu_lend_close(sdl3_video_t *vid)
@@ -1227,6 +1228,7 @@ static bool sdl3_get_current_software_framebuffer(void *data,
          vid->sw_lend.scratch      = tmp;
          vid->sw_lend.scratch_size = size;
       }
+      vid->frame_held.held_src = NULL;
       sdl3_refresh_input_size(vid, false, vid->video.rgb32,
             fb->width, fb->height);
       if (     !vid->frame.tex
@@ -1317,6 +1319,7 @@ static bool sdl3_gfx_frame(void *data, const void *frame,
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
          vid->views.drawn[i] = view_chains[i];
       vid->views.picks  = view_picks;
+      vid->frame_held.held_src = NULL;
       sdl3_views_render(vid);
       sdl3_refresh_renderer(vid);
       if (frame)
@@ -1325,10 +1328,16 @@ static bool sdl3_gfx_frame(void *data, const void *frame,
    else
    {
       bool in_place = frame && sdl3_sw_lend_take(vid, &frame, dims, &pitch);
-      if (frame && !in_place)
+      if (in_place)
+         vid->frame_held.held_src = NULL;
+      else if (frame && (!vid->frame.tex
+               || !video_frame_held_is(&vid->frame_held, frame, dims, pitch,
+                  video_info->frame_repeat)))
       {
          sdl3_refresh_input_size(vid, false, vid->video.rgb32, width, height);
-         sdl3_stream_upload(&vid->frame, frame, pitch);
+         video_frame_held_set(&vid->frame_held,
+               sdl3_stream_upload(&vid->frame, frame, pitch)
+               ? frame : NULL, dims, pitch);
       }
 
       sdl3_blit_frame(vid);

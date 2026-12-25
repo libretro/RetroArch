@@ -57,6 +57,7 @@
 
 #include "../font_driver.h"
 #include "../video_driver.h"
+#include "../video_frame_held.h"
 #include "../gfx_display.h"
 #ifdef HAVE_GFX_WIDGETS
 #include "../gfx_widgets.h"
@@ -270,6 +271,8 @@ typedef struct dk3d
    math_matrix_4x4   mvp_default;
    float             last_mvp[16];
    dk3d_src_t        last_src;
+   /* The frame it holds, for its redraws */
+   video_frame_held_t frame_held;
    dk3d_tex_t        blank;
    uint16_t          desc_free[DK3D_DESC_COUNT];
    NWindow          *win;
@@ -2608,12 +2611,16 @@ static bool dk3d_frame(void *data, const void *frame, unsigned dims,
     * a dupe shows the last again */
    if (frame == RETRO_HW_FRAME_BUFFER_VALID)
       dk->src_kind = dk->hw_has_image ? DK3D_SRC_HW : DK3D_SRC_NONE;
-   else if (frame && dims)
+   else if (frame && dims
+         && !(dk->src_kind == DK3D_SRC_LINEAR
+            && video_frame_held_is(&dk->frame_held, frame, dims, pitch,
+               video_info->frame_repeat)))
    {
       if (dk3d_sw_source(dk, frame, dims, pitch, &src, &owner))
       {
          dk->src_kind = DK3D_SRC_LINEAR;
          dk->last_src = src;
+         video_frame_held_set(&dk->frame_held, frame, dims, pitch);
       }
    }
    src = dk->last_src;

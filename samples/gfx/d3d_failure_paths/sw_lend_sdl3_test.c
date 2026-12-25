@@ -71,6 +71,7 @@ typedef struct
 #include "sw_lend_type.inc"
    sdl3_tex_t frame;
    sdl3_tex_t menu;
+   struct { const void *held_src; } frame_held;
    SDL_Renderer *renderer;
 } sdl3_video_t;
 

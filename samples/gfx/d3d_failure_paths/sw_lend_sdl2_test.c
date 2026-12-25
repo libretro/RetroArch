@@ -28,6 +28,7 @@ typedef struct
    struct { bool rgb32; bool smooth; } video;
    sdl2_tex_t frame;
    sdl2_tex_t menu;
+   struct { const void *held_src; } frame_held;
 #include "sw_lend_type.inc"
    SDL_Renderer *renderer;
 } sdl2_video_t;
