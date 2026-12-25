@@ -710,6 +710,14 @@ void video_windows_swap(video_windows_frame_t *f);
 void video_windows_display_key(const video_window_display_t *displays,
       unsigned index, char *out, size_t size);
 
+/* Pure. @key's slot in a table of @slots_max display keys, @stride bytes
+ * apart from @names on, "" for a free one; with @create, else a free one or
+ * the lowest whose display is not in @displays, which can still hold that
+ * display's entry: the caller clears and names it. -1 for none. */
+int video_windows_key_slot(const char *names, size_t stride,
+      unsigned slots_max, const char *key,
+      const video_window_display_t *displays, unsigned count, bool create);
+
 /* App thread, each frame windows are on: where the screens, the menu
  * and notifications go, and RetroArch's moves, into @out, which holds
  * the route this host last placed. A frame whose inputs are those the

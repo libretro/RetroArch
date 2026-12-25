@@ -8066,6 +8066,17 @@ static unsigned screens_file_layout_keys(config_file_t *conf)
    return keys;
 }
 
+/* The file's keys of the displays' own layouts */
+static unsigned screens_file_display_keys(config_file_t *conf)
+{
+   unsigned keys = 0;
+   const struct config_entry_list *entry;
+   for (entry = conf->entries; entry; entry = entry->next)
+      if (string_starts_with(entry->key, "video_layout_display"))
+         keys++;
+   return keys;
+}
+
 /* Whether @path still holds @text, as the test wrote it */
 static bool screens_file_holds(const char *path, const char *text)
 {
@@ -8234,6 +8245,14 @@ static bool screens_layout_is(const video_layout_values_t *a,
            && a->small_size     == b->small_size;
 }
 
+/* @name's own layout at @slot */
+static void screens_layout_display(video_layout_set_t *set, int slot,
+      const char *name, unsigned bits, const video_layout_values_t *values)
+{
+   strlcpy(set->display[slot].name, name, sizeof(set->display[slot].name));
+   video_layout_set_put(set, slot, bits, values);
+}
+
 /* A core's layout choices to its file under the global keys and back;
  * a setting it leaves alone has no key */
 static void test_layout_prefs_file(void)
@@ -8257,7 +8276,7 @@ static void test_layout_prefs_file(void)
    screens_layout_values(&values);
    memset(&prefs, 0, sizeof(prefs));
    prefs.core_loaded = prefs.in_use = true;
-   video_layout_prefs_set(&prefs, all, &values);
+   video_layout_set_put(&prefs.layouts, -1, all, &values);
    CHECK(config_save_video_screen_prefs("video_views test", &prefs, NULL));
    CHECK(!prefs.dirty);
    conf = config_file_new_from_path_to_string(path);
@@ -8274,10 +8293,10 @@ static void test_layout_prefs_file(void)
    memset(&got, 0, sizeof(got));
    CHECK(config_load_video_screen_prefs("video_views test", &got, NULL));
    CHECK(got.in_use && !got.dirty);
-   CHECK(got.layout_set == all);
-   CHECK(screens_layout_is(&got.layout, &values));
+   CHECK(got.layouts.set == all);
+   CHECK(screens_layout_is(&got.layouts.values, &values));
 
-   video_layout_prefs_set(&prefs,
+   video_layout_set_put(&prefs.layouts, -1,
          all & ~VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_GAP), NULL);
    CHECK(config_save_video_screen_prefs("video_views test", &prefs, NULL));
    conf = config_file_new_from_path_to_string(path);
@@ -8288,7 +8307,7 @@ static void test_layout_prefs_file(void)
       CHECK(config_get_entry(conf, "video_screen_gap") != NULL);
       config_file_free(conf);
    }
-   video_layout_prefs_set(&prefs, all, NULL);
+   video_layout_set_put(&prefs.layouts, -1, all, NULL);
    CHECK(config_save_video_screen_prefs("video_views test", &prefs, NULL));
    CHECK(!path_is_valid(path));
    screens_file_end();
@@ -8309,9 +8328,343 @@ static void test_layout_prefs_bad_values(void)
          "video_screen_swap = \"true\"\n");
    memset(&prefs, 0, sizeof(prefs));
    CHECK(config_load_video_screen_prefs("video_views test", &prefs, NULL));
-   CHECK(prefs.layout_set == VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP));
-   CHECK(prefs.layout.swap);
+   CHECK(prefs.layouts.set == VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP));
+   CHECK(prefs.layouts.values.swap);
    CHECK(!prefs.dirty);
+   screens_file_end();
+}
+
+/* Each value a display's own if set, else the default's, else the global
+ * one */
+static void test_layout_set_resolve(void)
+{
+   static video_layout_set_t set;
+   const unsigned all  = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1;
+   const unsigned swap = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP);
+   video_layout_values_t global, values, own, want, got;
+   unsigned p;
+   screens_layout_values(&values);
+   global.layout         = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+   global.swap           = false;
+   global.ratio          = 2.0f;
+   global.gap            = 4;
+   global.small_position = VIDEO_SMALL_POSITION_RIGHT;
+   global.small_size     = 100;
+   own.layout            = VIDEO_SCREEN_LAYOUT_SINGLE;
+   own.swap              = false;
+   own.ratio             = 4.0f;
+   own.gap               = 30;
+   own.small_position    = VIDEO_SMALL_POSITION_ABOVE;
+   own.small_size        = 80;
+   memset(&set, 0, sizeof(set));
+   video_layout_set_resolve(NULL, 2, &global, &got);
+   CHECK(screens_layout_is(&got, &global));
+   video_layout_set_resolve(&set, 2, &global, &got);
+   CHECK(screens_layout_is(&got, &global));
+   for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
+   {
+      memset(&set, 0, sizeof(set));
+      video_layout_set_put(&set, 2, VIDEO_LAYOUT_PREF_BIT(p), &own);
+      want = global;
+      if (p != VIDEO_LAYOUT_PREF_SWAP)
+         video_layout_prefs_take(&want, &own, p);
+      video_layout_set_resolve(&set, 2, &global, &got);
+      CHECK(screens_layout_is(&got, &want));
+      /* The default's own, which slot 2's stays over */
+      video_layout_set_put(&set, -1, VIDEO_LAYOUT_PREF_BIT(p), &values);
+      if (p == VIDEO_LAYOUT_PREF_SWAP)
+         want.swap = values.swap;
+      video_layout_set_resolve(&set, 2, &global, &got);
+      CHECK(screens_layout_is(&got, &want));
+      want = global;
+      video_layout_prefs_take(&want, &values, p);
+      video_layout_set_resolve(&set, -1, &global, &got);
+      CHECK(screens_layout_is(&got, &want));
+      video_layout_set_resolve(&set, 3, &global, &got);
+      CHECK(screens_layout_is(&got, &want));
+   }
+
+   /* Only a Gap of its own: the rest from the default, in place too */
+   memset(&set, 0, sizeof(set));
+   video_layout_set_put(&set, -1, all, &values);
+   video_layout_set_put(&set, 2,
+         VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_GAP), &own);
+   want     = values;
+   want.gap = own.gap;
+   got      = global;
+   video_layout_set_resolve(&set, 2, &got, &got);
+   CHECK(screens_layout_is(&got, &want));
+
+   /* Swap is the default's, whatever a slot holds */
+   set.display[2].values.swap = true;
+   set.display[2].set        |= swap;
+   video_layout_set_put(&set, -1, swap, &own);
+   video_layout_set_resolve(&set, 2, &global, &got);
+   CHECK(!got.swap);
+}
+
+/* What a write changes, and that only a change marks the set */
+static void test_layout_set_put(void)
+{
+   static video_layout_set_t set;
+   const unsigned all  = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1;
+   const unsigned swap = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP);
+   const unsigned gap  = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_GAP);
+   video_layout_values_t values;
+   screens_layout_values(&values);
+   memset(&set, 0, sizeof(set));
+   screens_layout_display(&set, 2, "DP Screen", all, &values);
+   CHECK(set.dirty && !set.set);
+   CHECK(set.display[2].set == VIDEO_LAYOUT_DISPLAY_PREFS);
+   CHECK(!set.display[2].values.swap);
+   CHECK(set.display[2].values.small_size == values.small_size);
+   set.dirty = false;
+   video_layout_set_put(&set, 2, all, &values);
+   video_layout_set_put(&set, 2, swap, &values);
+   video_layout_set_put(&set, 2, swap, NULL);
+   video_layout_set_put(&set, VIDEO_LAYOUT_DISPLAYS_MAX, all, &values);
+   CHECK(!set.dirty && !set.set);
+   values.gap++;
+   video_layout_set_put(&set, 2, gap, &values);
+   CHECK(set.dirty && set.display[2].values.gap == values.gap);
+   set.dirty = false;
+   video_layout_set_put(&set, 2, gap, NULL);
+   CHECK(set.dirty);
+   CHECK(set.display[2].set == (VIDEO_LAYOUT_DISPLAY_PREFS & ~gap));
+   set.dirty = false;
+   video_layout_set_put(&set, 2, gap, NULL);
+   CHECK(!set.dirty);
+
+   screens_layout_display(&set, 3, "Built-in Screen", gap, &values);
+   set.dirty = false;
+   video_layout_set_free(&set, 4);
+   video_layout_set_free(&set, -1);
+   video_layout_set_free(&set, VIDEO_LAYOUT_DISPLAYS_MAX);
+   CHECK(!set.dirty);
+   video_layout_set_free(&set, 2);
+   CHECK(set.dirty && !*set.display[2].name && !set.display[2].set);
+   CHECK(string_is_equal(set.display[3].name, "Built-in Screen"));
+   CHECK(set.display[3].set == gap);
+}
+
+/* The displays' own layouts to the core's file and back, each under its
+ * slot's number, beside the default and the screens' choices */
+static void test_layout_displays_file(void)
+{
+   static const char *const keys[][2] = {
+      { "video_layout_display1_name",           "DP Screen" },
+      { "video_layout_display1_layout",         "4" },
+      { "video_layout_display1_ratio",          "3.000000" },
+      { "video_layout_display1_gap",            "16" },
+      { "video_layout_display1_small_position", "4" },
+      { "video_layout_display1_small_size",     "75" },
+      { "video_layout_display2_name",           "Built-in Screen" },
+      { "video_layout_display2_layout",         "5" }
+   };
+   static video_screen_prefs_t prefs, got;
+   const unsigned all    = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1;
+   const unsigned layout = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT);
+   const video_layout_display_t *slot;
+   video_layout_values_t values, dp, single;
+   video_screen_values_t screen;
+   config_file_t *conf;
+   char path[PATH_MAX_LENGTH];
+   char text[64];
+   unsigned i;
+   screens_file_begin("video_views test", path, sizeof(path));
+   screens_layout_values(&values);
+   memset(&dp, 0, sizeof(dp));
+   dp.layout         = VIDEO_SCREEN_LAYOUT_HYBRID;
+   dp.ratio          = 3.0f;
+   dp.gap            = 16;
+   dp.small_position = VIDEO_SMALL_POSITION_LEFT;
+   dp.small_size     = 75;
+   memset(&single, 0, sizeof(single));
+   single.layout     = VIDEO_SCREEN_LAYOUT_SINGLE;
+   memset(&prefs, 0, sizeof(prefs));
+   prefs.core_loaded = prefs.in_use = true;
+   video_layout_set_put(&prefs.layouts, -1, all, &values);
+   screens_layout_display(&prefs.layouts, 0, "DP Screen", all, &dp);
+   screens_layout_display(&prefs.layouts, 1, "Built-in Screen", layout,
+         &single);
+   CHECK(prefs.layouts.dirty && !prefs.dirty);
+   CHECK(config_save_video_screen_prefs("video_views test", &prefs, NULL));
+   CHECK(!prefs.layouts.dirty && !prefs.dirty);
+   CHECK(!config_save_video_screen_prefs("video_views test", &prefs, NULL));
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_layout_keys(conf) == VIDEO_LAYOUT_PREF_COUNT);
+      CHECK(screens_file_display_keys(conf) == ARRAY_SIZE(keys));
+      for (i = 0; i < ARRAY_SIZE(keys); i++)
+         CHECK(config_get_array(conf, keys[i][0], text, sizeof(text))
+               && string_is_equal(text, keys[i][1]));
+      config_file_free(conf);
+   }
+   memset(&got, 0, sizeof(got));
+   CHECK(config_load_video_screen_prefs("video_views test", &got, NULL));
+   CHECK(got.in_use && !got.dirty && !got.layouts.dirty);
+   CHECK(got.layouts.set == all);
+   CHECK(screens_layout_is(&got.layouts.values, &values));
+   slot = got.layouts.display;
+   CHECK(string_is_equal(slot[0].name, "DP Screen"));
+   CHECK(slot[0].set == VIDEO_LAYOUT_DISPLAY_PREFS);
+   CHECK(screens_layout_is(&slot[0].values, &dp));
+   CHECK(string_is_equal(slot[1].name, "Built-in Screen"));
+   CHECK(slot[1].set == layout);
+   CHECK(slot[1].values.layout == VIDEO_SCREEN_LAYOUT_SINGLE);
+   for (i = 2; i < VIDEO_LAYOUT_DISPLAYS_MAX; i++)
+      CHECK(!*slot[i].name && !slot[i].set);
+
+   /* A screen's choice alone changed: the layouts are written with it */
+   memset(&screen, 0, sizeof(screen));
+   screen.size = 50;
+   video_screen_prefs_set(&got, 1,
+         VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE), &screen);
+   CHECK(got.dirty && !got.layouts.dirty);
+   CHECK(config_save_video_screen_prefs("video_views test", &got, NULL));
+   CHECK(!got.dirty);
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_keys(conf) != 0);
+      CHECK(screens_file_layout_keys(conf) == VIDEO_LAYOUT_PREF_COUNT);
+      CHECK(screens_file_display_keys(conf) == ARRAY_SIZE(keys));
+      for (i = 0; i < ARRAY_SIZE(keys); i++)
+         CHECK(config_get_array(conf, keys[i][0], text, sizeof(text))
+               && string_is_equal(text, keys[i][1]));
+      config_file_free(conf);
+   }
+   /* The first slot freed, the second keeps its number, and alone keeps
+    * the file */
+   video_layout_set_free(&got.layouts, 0);
+   video_layout_set_put(&got.layouts, -1, all, NULL);
+   video_screen_prefs_set(&got, 1, got.set[1], NULL);
+   CHECK(config_save_video_screen_prefs("video_views test", &got, NULL));
+   CHECK(!got.dirty && !got.layouts.dirty);
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(!screens_file_layout_keys(conf) && !screens_file_keys(conf));
+      CHECK(screens_file_display_keys(conf) == 2);
+      CHECK(config_get_entry(conf, keys[6][0]) != NULL);
+      CHECK(config_get_entry(conf, keys[7][0]) != NULL);
+      config_file_free(conf);
+   }
+   video_layout_set_free(&got.layouts, 1);
+   CHECK(config_save_video_screen_prefs("video_views test", &got, NULL));
+   CHECK(!path_is_valid(path));
+
+   /* A directory where the file goes: not written, so still to write */
+   screens_file_path("video_views blocked", path, sizeof(path));
+   path_mkdir(path);
+   prefs.dirty = prefs.layouts.dirty = true;
+   CHECK(!config_save_video_screen_prefs("video_views blocked", &prefs,
+            NULL));
+   CHECK(prefs.dirty && prefs.layouts.dirty);
+   screens_file_end();
+}
+
+/* Each bad entry goes alone; a slot goes with its name, or with its last
+ * value */
+static void test_layout_displays_file_bad(void)
+{
+   static video_screen_prefs_t prefs;
+   static char text[2048];
+   const unsigned layout = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT);
+   const video_layout_display_t *slot = prefs.layouts.display;
+   char path[PATH_MAX_LENGTH];
+   char name[VIDEO_WINDOW_DISPLAY_NAME_SIZE + 1];
+   screens_file_begin("video_views test", path, sizeof(path));
+   strlcpy(text,
+         "video_screen_gap = \"8\"\n"
+         "video_layout_display1_name = \"DP Screen\"\n"
+         "video_layout_display1_layout = \"9\"\n"
+         "video_layout_display1_gap = \"16\"\n"
+         "video_layout_display2_name = \"Built-in Screen\"\n"
+         "video_layout_display2_layout = \"5\"\n"
+         "video_layout_display2_ratio = \"0\"\n"
+         "video_layout_display3_layout = \"3\"\n"
+         "video_layout_display4_name = \"DP Screen\"\n"
+         "video_layout_display4_layout = \"3\"\n", sizeof(text));
+   strlcat(text,
+         "video_layout_display5_layout = \"3\"\n"
+         "video_layout_display6_name = \"HDMI\"\n"
+         "video_layout_display6_layout = \"9\"\n"
+         "video_layout_display6_swap = \"true\"\n"
+         "video_layout_display7_layout = \"3\"\n"
+         "video_layout_display8_name = \"Last\"\n"
+         "video_layout_display8_small_size = \"50\"\n", sizeof(text));
+   /* As long as a key gets, and longer than any */
+   memset(name, 'a', sizeof(name));
+   name[0]                = 'b';
+   name[sizeof(name) - 1] = '\0';
+   strlcat(text, "video_layout_display7_name = \"", sizeof(text));
+   strlcat(text, name, sizeof(text));
+   name[0]                = 'a';
+   name[sizeof(name) - 2] = '\0';
+   strlcat(text, "\"\nvideo_layout_display5_name = \"", sizeof(text));
+   strlcat(text, name, sizeof(text));
+   strlcat(text, "\"\n", sizeof(text));
+   screens_file_write(path, text);
+   memset(&prefs, 0, sizeof(prefs));
+   CHECK(config_load_video_screen_prefs("video_views test", &prefs, NULL));
+   CHECK(!prefs.dirty && !prefs.layouts.dirty);
+   CHECK(prefs.layouts.set == VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_GAP));
+   CHECK(prefs.layouts.values.gap == 8);
+   CHECK(string_is_equal(slot[0].name, "DP Screen"));
+   CHECK(slot[0].set == VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_GAP));
+   CHECK(slot[0].values.gap == 16);
+   CHECK(string_is_equal(slot[1].name, "Built-in Screen"));
+   CHECK(slot[1].set == layout);
+   CHECK(slot[1].values.layout == VIDEO_SCREEN_LAYOUT_SINGLE);
+   CHECK(!*slot[2].name && !slot[2].set);
+   CHECK(!*slot[3].name && !slot[3].set);
+   CHECK(strlen(name) == 63 && string_is_equal(slot[4].name, name));
+   CHECK(slot[4].set == layout);
+   CHECK(!*slot[5].name && !slot[5].set);
+   CHECK(!*slot[6].name && !slot[6].set);
+   CHECK(string_is_equal(slot[7].name, "Last"));
+   CHECK(slot[7].set == VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SMALL_SIZE));
+   screens_file_end();
+}
+
+/* A file from before displays had layouts: its default and no slot, not
+ * written until a change, and then the same text */
+static void test_layout_file_pr1(void)
+{
+   static const char text[] =
+      "video_screen2_size = \"50\"\n"
+      "video_screen_gap = \"12\"\n"
+      "video_screen_layout = \"4\"\n"
+      "video_screen_ratio = \"2.500000\"\n"
+      "video_screen_small_position = \"5\"\n"
+      "video_screen_small_size = \"65\"\n"
+      "video_screen_swap = \"true\"\n";
+   static video_screen_prefs_t prefs;
+   video_layout_values_t values;
+   char path[PATH_MAX_LENGTH];
+   unsigned i;
+   screens_file_begin("video_views test", path, sizeof(path));
+   screens_file_write(path, text);
+   screens_layout_values(&values);
+   memset(&prefs, 0, sizeof(prefs));
+   CHECK(config_load_video_screen_prefs("video_views test", &prefs, NULL));
+   CHECK(prefs.in_use && !prefs.dirty && !prefs.layouts.dirty);
+   CHECK(prefs.layouts.set
+         == VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1);
+   CHECK(screens_layout_is(&prefs.layouts.values, &values));
+   CHECK(prefs.set[1] == VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE));
+   for (i = 0; i < VIDEO_LAYOUT_DISPLAYS_MAX; i++)
+      CHECK(!*prefs.layouts.display[i].name && !prefs.layouts.display[i].set);
+   CHECK(!config_save_video_screen_prefs("video_views test", &prefs, NULL));
+   CHECK(screens_file_holds(path, text));
+   prefs.dirty = true;
+   CHECK(config_save_video_screen_prefs("video_views test", &prefs, NULL));
+   CHECK(screens_file_holds(path, text));
    screens_file_end();
 }
 
@@ -8432,7 +8785,7 @@ static void test_layout_global(void)
    screens_layout_values(&values);
    video_driver_screen_layout_set(all, &values);
    CHECK(settings->flags & SETTINGS_FLG_MODIFIED);
-   CHECK(!video_state_get_ptr()->screen_prefs.layout_set);
+   CHECK(!video_state_get_ptr()->screen_prefs.layouts.set);
    CHECK(settings->uints.video_screen_layout == values.layout);
    CHECK(settings->bools.video_screen_swap);
    CHECK(settings->floats.video_screen_ratio == values.ratio);
@@ -16267,16 +16620,16 @@ static void test_layout_rows_per_core(void)
    settings->flags &= ~SETTINGS_FLG_MODIFIED;
    for (i = 0; i < VIDEO_SCREEN_LAYOUT_HYBRID; i++)
       window_menu_press(MENU_ACTION_RIGHT);
-   CHECK(prefs->layout_set == layout);
-   CHECK(prefs->layout.layout == VIDEO_SCREEN_LAYOUT_HYBRID);
+   CHECK(prefs->layouts.set == layout);
+   CHECK(prefs->layouts.values.layout == VIDEO_SCREEN_LAYOUT_HYBRID);
    CHECK(settings->uints.video_screen_layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
    CHECK(layout_menu_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
    window_menu_press(MENU_ACTION_START);
-   CHECK(!prefs->layout_set);
+   CHECK(!prefs->layouts.set);
    CHECK(layout_menu_shows(VIDEO_SCREEN_LAYOUT_VERTICAL));
    layout_menu_pick(VIDEO_SCREEN_LAYOUT_HYBRID);
-   CHECK(prefs->layout_set == layout);
-   CHECK(prefs->layout.layout == VIDEO_SCREEN_LAYOUT_HYBRID);
+   CHECK(prefs->layouts.set == layout);
+   CHECK(prefs->layouts.values.layout == VIDEO_SCREEN_LAYOUT_HYBRID);
    CHECK(settings->uints.video_screen_layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
    CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
    CHECK(layout_menu_shows(VIDEO_SCREEN_LAYOUT_HYBRID));
@@ -16296,7 +16649,7 @@ static void test_layout_rows_per_core(void)
       menu_value(rows[i].name, rows[i].value);
       menu_action(rows[i].name, MENU_ACTION_RIGHT);
       menu_value(rows[i].name, rows[i].stepped);
-      CHECK(prefs->layout_set == VIDEO_LAYOUT_PREF_BIT(rows[i].pref));
+      CHECK(prefs->layouts.set == VIDEO_LAYOUT_PREF_BIT(rows[i].pref));
       kept          = *prefs;
       prefs->in_use = false;
       video_driver_screen_layout_get(&now);
@@ -16304,7 +16657,7 @@ static void test_layout_rows_per_core(void)
       menu_value(rows[i].name, rows[i].value);
       *prefs        = kept;
       menu_action(rows[i].name, MENU_ACTION_START);
-      CHECK(!prefs->layout_set);
+      CHECK(!prefs->layouts.set);
       menu_value(rows[i].name, rows[i].value);
    }
    CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
@@ -16328,7 +16681,7 @@ static void test_layout_rows_per_core(void)
             VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_GAP), &now);
       CHECK(menu_action_handle_setting(row, 0, MENU_ACTION_RIGHT, false)
             == 0);
-      CHECK(prefs->layout.gap == 21);
+      CHECK(prefs->layouts.values.gap == 21);
    }
    screen_menu_end();
 
@@ -16342,7 +16695,7 @@ static void test_layout_rows_per_core(void)
       menu_value(rows[i].name, rows[i].stepped);
       CHECK(settings->flags & SETTINGS_FLG_MODIFIED);
    }
-   CHECK(!prefs->layout_set);
+   CHECK(!prefs->layouts.set);
    CHECK(!settings->bools.video_screen_swap);
    CHECK(settings->floats.video_screen_ratio == 3.5f);
    CHECK(settings->uints.video_screen_small_position
@@ -16403,13 +16756,13 @@ static void test_layout_rows_reset(void)
    own.small_size     = 80;
    own.gap            = 8;
    video_driver_screen_layout_set(left, &own);
-   CHECK(prefs->layout_set == left);
+   CHECK(prefs->layouts.set == left);
    for (i = 0; i < ARRAY_SIZE(rows); i++)
    {
       rarch_setting_t *row = menu_setting_find(rows[i].name);
       CHECK(menu_setting_reset_to_default(row));
       left &= ~VIDEO_LAYOUT_PREF_BIT(rows[i].pref);
-      CHECK(prefs->layout_set == left);
+      CHECK(prefs->layouts.set == left);
    }
    video_driver_screen_layout_get(&now);
    CHECK(screens_layout_is(&now, &global));
@@ -16446,7 +16799,7 @@ static void test_layout_rows_reset(void)
    screens_test_core();
    for (i = 0; i < ARRAY_SIZE(rows); i++)
       CHECK(menu_setting_reset_to_default(menu_setting_find(rows[i].name)));
-   CHECK(!prefs->layout_set);
+   CHECK(!prefs->layouts.set);
    video_driver_screen_layout_get(&now);
    CHECK(now.layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
    CHECK(!now.swap && now.ratio == VIDEO_SCREEN_RATIO_DEFAULT && !now.gap);
@@ -16644,7 +16997,7 @@ static void test_layout_rows_changed(void)
    /* A views core without an entry, then with its own */
    screen_menu_begin(&map, views, screens);
    load_fixture(saved);
-   CHECK(prefs->in_use && !prefs->layout_set);
+   CHECK(prefs->in_use && !prefs->layouts.set);
    CHECK(layout_menu_differs("video_split_screens") == 2);
    CHECK(layout_menu_differs("video_screen_layout") == 2);
    CHECK(layout_menu_differs("video_screen_gap") == 2);
@@ -16876,7 +17229,7 @@ static void layout_hotkey_end(void)
  * were written */
 static bool layout_hotkey_wrote_nothing(void)
 {
-   return !video_state_get_ptr()->screen_prefs.layout_set
+   return !video_state_get_ptr()->screen_prefs.layouts.set
       && !(config_get_ptr()->flags & SETTINGS_FLG_MODIFIED);
 }
 
@@ -16956,7 +17309,7 @@ static void test_layout_hotkeys(void)
          CHECK(layout_hotkey_says(CMD_EVENT_SCREENS_SWAP, "Screens swapped"));
          video_driver_screen_layout_get(&now);
          CHECK(now.swap == !i);
-         CHECK(prefs->layout_set == (c ? swap : 0));
+         CHECK(prefs->layouts.set == (c ? swap : 0));
          CHECK(settings->bools.video_screen_swap == (!c && !i));
          CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED) == (c != 0));
          window_test_repeat();
@@ -16969,7 +17322,7 @@ static void test_layout_hotkeys(void)
                   steps[i].says));
          video_driver_screen_layout_get(&now);
          CHECK(now.layout == steps[i].layout);
-         CHECK(prefs->layout_set == (c ? swap | layout : 0));
+         CHECK(prefs->layouts.set == (c ? swap | layout : 0));
          CHECK(settings->uints.video_screen_layout
                == (c ? VIDEO_SCREEN_LAYOUT_VERTICAL : steps[i].layout));
          CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED) == (c != 0));
@@ -21379,6 +21732,11 @@ int main(int argc, char **argv)
       test_screen_prefs_all_unset_removes();
       test_layout_prefs_file();
       test_layout_prefs_bad_values();
+      test_layout_set_resolve();
+      test_layout_set_put();
+      test_layout_displays_file();
+      test_layout_displays_file_bad();
+      test_layout_file_pr1();
       test_layout_per_core();
       test_layout_global();
       test_layout_global_bad_values();

@@ -625,37 +625,63 @@ void video_layout_prefs_check(video_layout_values_t *values,
          video_layout_prefs_take(values, defaults, p);
 }
 
-void video_layout_prefs_resolve(const video_screen_prefs_t *prefs,
+void video_layout_set_resolve(const video_layout_set_t *set, int slot,
       const video_layout_values_t *global, video_layout_values_t *out)
 {
    unsigned p;
+   const video_layout_display_t *own = NULL;
    if (out != global)
       *out = *global;
-   if (!prefs)
+   if (!set)
       return;
+   if (slot >= 0 && slot < VIDEO_LAYOUT_DISPLAYS_MAX)
+      own = &set->display[slot];
    for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
-      if (prefs->layout_set & VIDEO_LAYOUT_PREF_BIT(p))
-         video_layout_prefs_take(out, &prefs->layout, p);
+   {
+      unsigned bit = VIDEO_LAYOUT_PREF_BIT(p);
+      if (own && (own->set & VIDEO_LAYOUT_DISPLAY_PREFS & bit))
+         video_layout_prefs_take(out, &own->values, p);
+      else if (set->set & bit)
+         video_layout_prefs_take(out, &set->values, p);
+   }
 }
 
-void video_layout_prefs_set(video_screen_prefs_t *prefs, unsigned bits,
+void video_layout_set_put(video_layout_set_t *set, int slot, unsigned bits,
       const video_layout_values_t *values)
 {
-   unsigned p;
-   unsigned was = prefs->layout_set;
-   bool changed = false;
+   unsigned p, was;
+   video_layout_values_t *to = &set->values;
+   unsigned *to_set          = &set->set;
 
+   if (slot >= VIDEO_LAYOUT_DISPLAYS_MAX)
+      return;
    bits &= VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1;
+   if (slot >= 0)
+   {
+      to     = &set->display[slot].values;
+      to_set = &set->display[slot].set;
+      bits  &= VIDEO_LAYOUT_DISPLAY_PREFS;
+   }
+   was = *to_set;
    if (values)
    {
-      prefs->layout_set |= bits;
+      *to_set |= bits;
       for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
          if (   (bits & VIDEO_LAYOUT_PREF_BIT(p))
-             && video_layout_prefs_take(&prefs->layout, values, p))
-            changed = true;
+             && video_layout_prefs_take(to, values, p))
+            set->dirty = true;
    }
    else
-      prefs->layout_set &= ~bits;
-   if (changed || prefs->layout_set != was)
-      prefs->dirty = true;
+      *to_set &= ~bits;
+   if (*to_set != was)
+      set->dirty = true;
+}
+
+void video_layout_set_free(video_layout_set_t *set, int slot)
+{
+   if (slot < 0 || slot >= VIDEO_LAYOUT_DISPLAYS_MAX)
+      return;
+   if (set->display[slot].name[0])
+      set->dirty = true;
+   memset(&set->display[slot], 0, sizeof(set->display[slot]));
 }

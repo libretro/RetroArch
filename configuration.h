@@ -1994,17 +1994,18 @@ struct video_screen_prefs;
 struct video_screen_shaders;
 /* $CONFIG/<library_name>/<library_name>.screens.cfg, $CONFIG as
  * overrides and core options find it, into @prefs, which the caller has
- * cleared: each valid entry marked set, the layout settings' under their
- * global keys; in_use when the file was there.
+ * cleared: each valid entry marked set, the default layout's under the
+ * global settings' keys and a display's under video_layout_display%u_;
+ * in_use when the file was there.
  * A Shader's path goes to @shaders as written; NULL @shaders: a path is
  * no entry. False with no file or no name. */
 bool config_load_video_screen_prefs(const char *library_name,
       struct video_screen_prefs *prefs, struct video_screen_shaders *shaders);
 
-/* @prefs to that file when dirty: only the entries set, a File Shader
- * as its path in @shaders, making the core's directory first; with none
- * set, the file is removed. Clears dirty once written. True when that
- * was done; false when not dirty or it failed. */
+/* @prefs to that file when it or its layouts are dirty: only the entries
+ * set, a File Shader as its path in @shaders, making the core's directory
+ * first; with none set, the file is removed. Clears both once written.
+ * True when that was done; false when neither was dirty or it failed. */
 bool config_save_video_screen_prefs(const char *library_name,
       struct video_screen_prefs *prefs,
       const struct video_screen_shaders *shaders);

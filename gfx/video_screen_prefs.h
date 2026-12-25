@@ -89,7 +89,7 @@ enum video_screen_integer
 #define VIDEO_SCREEN_SIZE_DEFAULT    25
 #define VIDEO_SCREEN_OPACITY_DEFAULT 100
 
-/* The layout settings, one bit each in a store's layout_set */
+/* The layout settings, one bit each in a layout's set */
 enum video_layout_pref
 {
    VIDEO_LAYOUT_PREF_LAYOUT = 0,
@@ -102,6 +102,12 @@ enum video_layout_pref
 };
 
 #define VIDEO_LAYOUT_PREF_BIT(p)     (1u << (p))
+/* What a display's own layout has: Swap is the default's alone */
+#define VIDEO_LAYOUT_DISPLAY_PREFS \
+   (  (VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1) \
+    & ~VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP))
+
+#define VIDEO_LAYOUT_DISPLAYS_MAX    8
 
 #define VIDEO_SCREEN_RATIO_MIN       1.5f
 #define VIDEO_SCREEN_RATIO_MAX       5.0f
@@ -109,15 +115,21 @@ enum video_layout_pref
 #define VIDEO_SMALL_SIZE_MIN         50
 #define VIDEO_SMALL_SIZE_MAX         100
 
-typedef struct video_layout_values
+/* One display's own layout */
+typedef struct video_layout_display
 {
-   float ratio;
-   unsigned layout;           /* VIDEO_SCREEN_LAYOUT_ */
-   unsigned gap;              /* core pixels */
-   unsigned small_position;   /* VIDEO_SMALL_POSITION_ */
-   unsigned small_size;       /* percent */
-   bool swap;
-} video_layout_values_t;
+   video_layout_values_t values;                /* swap unused */
+   unsigned set;                                /* VIDEO_LAYOUT_PREF_BIT()s */
+   char name[VIDEO_WINDOW_DISPLAY_NAME_SIZE];   /* its display's key; "" free */
+} video_layout_display_t;
+
+typedef struct video_layout_set
+{
+   video_layout_display_t display[VIDEO_LAYOUT_DISPLAYS_MAX];
+   video_layout_values_t values;                /* the default */
+   unsigned set;
+   bool dirty;                                  /* since loaded or saved */
+} video_layout_set_t;
 
 /* One screen's per-screen settings, in the forms settings_t keeps */
 typedef struct video_screen_values
@@ -141,8 +153,7 @@ typedef struct video_screen_prefs
 {
    video_screen_values_t values[RETRO_VIDEO_VIEWS_MAX];
    unsigned set[RETRO_VIDEO_VIEWS_MAX];  /* VIDEO_SCREEN_PREF_BIT()s */
-   video_layout_values_t layout;
-   unsigned layout_set;                  /* VIDEO_LAYOUT_PREF_BIT()s */
+   video_layout_set_t layouts;           /* with a dirty of its own */
    char library_name[NAME_MAX_LENGTH];   /* the core loaded, whose file it is */
    bool core_loaded;  /* a core, not the dummy, is loaded: the store is its */
    bool in_use;       /* it uses views: it sent a map since loading, or had a file */
@@ -205,14 +216,20 @@ bool video_layout_prefs_take(video_layout_values_t *to,
 void video_layout_prefs_check(video_layout_values_t *values,
       const video_layout_values_t *defaults);
 
-/* Each value from @prefs where set, else @global. @prefs may be NULL.
- * @out may be @global. */
-void video_layout_prefs_resolve(const video_screen_prefs_t *prefs,
+/* Pure. @slot's values where set, else the default's, else @global's; -1:
+ * the default. Swap is never a slot's. @set may be NULL, @out may be
+ * @global. */
+void video_layout_set_resolve(const video_layout_set_t *set, int slot,
       const video_layout_values_t *global, video_layout_values_t *out);
 
-/* As video_screen_prefs_set(): NULL @values clears @bits */
-void video_layout_prefs_set(video_screen_prefs_t *prefs, unsigned bits,
+/* Takes @bits of @values for @slot, -1 the default, marking them set; NULL
+ * @values clears @bits. Swap is ignored with a slot. dirty only when
+ * something changed. */
+void video_layout_set_put(video_layout_set_t *set, int slot, unsigned bits,
       const video_layout_values_t *values);
+
+/* Frees @slot; dirty when it was used */
+void video_layout_set_free(video_layout_set_t *set, int slot);
 
 RETRO_END_DECLS
 

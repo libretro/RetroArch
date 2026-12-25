@@ -543,6 +543,58 @@ static void test_display_key_named(void)
 #undef NKEYS
 }
 
+/* A key's slot in a table of names that lie apart, as a layout set's do */
+static void test_key_slot(void)
+{
+   static struct
+   {
+      unsigned other;
+      char name[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   } table[8];
+   video_window_display_t d[8];
+   unsigned i;
+#define SLOT(key, count, create) video_windows_key_slot(table[0].name, \
+      sizeof(table[0]), 8, key, d, count, create)
+   memset(table, 0, sizeof(table));
+   monitor_display(&d[0], 1, "DP-1", true);
+   monitor_display(&d[1], 2, "DP-1", false);
+   CHECK(SLOT("DP-1", 2, false) == -1);
+   CHECK(SLOT("DP-1", 2, true) == 0);
+   /* The one that has the name, else the first free, left for the caller
+    * to fill */
+   strcpy(table[0].name, "U1");
+   strcpy(table[2].name, "DP-1");
+   CHECK(SLOT("DP-1", 2, false) == 2);
+   CHECK(SLOT("DP-1", 2, true) == 2);
+   CHECK(SLOT("DP-1 2", 2, false) == -1);
+   CHECK(SLOT("DP-1 2", 2, true) == 1);
+   CHECK(!table[1].name[0]);
+   /* No key names no slot, not even a free one */
+   CHECK(SLOT("", 2, true) == -1);
+   CHECK(SLOT(NULL, 2, true) == -1);
+   /* None free: the lowest whose display is not listed, by its key */
+   for (i = 0; i < 8; i++)
+   {
+      strcpy(table[i].name, "U1");
+      table[i].name[1] = (char)('1' + i);
+   }
+   strcpy(table[0].name, "DP-1");
+   strcpy(table[1].name, "DP-1 2");
+   CHECK(SLOT("HDMI-1", 2, false) == -1);
+   CHECK(SLOT("HDMI-1", 2, true) == 2);
+   CHECK(SLOT("HDMI-1", 1, true) == 1);
+   CHECK(SLOT("HDMI-1", 0, true) == 0);
+   CHECK(SLOT("U8", 2, true) == 7);
+   strcpy(table[1].name, "U2");
+   strcpy(table[2].name, "DP-1 2");
+   CHECK(SLOT("HDMI-1", 2, true) == 1);
+   /* Every one's display listed */
+   for (i = 0; i < 8; i++)
+      monitor_display(&d[i], i + 1, table[i].name, !i);
+   CHECK(SLOT("HDMI-1", 8, true) == -1);
+#undef SLOT
+}
+
 /* Eight records sit on the display list's JNI frame: a field that
  * grows them is a choice, not an accident. A monitor's desktop place
  * and whether it takes touch, for the overlay's window. */
@@ -4456,6 +4508,7 @@ int main(void)
    test_display_key();
    test_display_key_unnamed();
    test_display_key_named();
+   test_key_slot();
    test_display_record();
    test_overlay_window();
    test_display_default();

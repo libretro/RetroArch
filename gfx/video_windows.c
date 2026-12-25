@@ -184,6 +184,34 @@ static bool video_windows_display_key_is(
    return !key[0];
 }
 
+int video_windows_key_slot(const char *names, size_t stride,
+      unsigned slots_max, const char *key,
+      const video_window_display_t *displays, unsigned count, bool create)
+{
+   unsigned i, j;
+   if (!key || !*key)
+      return -1;
+   for (i = 0; i < slots_max; i++)
+      if (!strcmp(names + i * stride, key))
+         return (int)i;
+   if (!create)
+      return -1;
+   for (i = 0; i < slots_max; i++)
+      if (!names[i * stride])
+         return (int)i;
+   if (count > VIDEO_WINDOW_DISPLAYS_MAX)
+      count = VIDEO_WINDOW_DISPLAYS_MAX;
+   for (i = 0; i < slots_max; i++)
+   {
+      for (j = 0; j < count; j++)
+         if (video_windows_display_key_is(displays, j, names + i * stride))
+            break;
+      if (j == count)
+         return (int)i;
+   }
+   return -1;
+}
+
 /* The display @name names, if a window may go there; 0 for none */
 static unsigned video_windows_named(const video_window_display_t *displays,
       unsigned count, const char *name)

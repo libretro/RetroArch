@@ -3638,41 +3638,19 @@ void video_driver_hdr_resolve(const settings_t *settings, const char *key,
 int video_driver_hdr_display_slot(settings_t *settings, const char *key,
       const video_window_display_t *displays, unsigned count, bool create)
 {
-   unsigned i, j;
-   unsigned listed = 0;
-   char other[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
-   if (string_is_empty(key))
-      return -1;
-   for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
-      if (string_is_equal(settings->arrays.video_hdr_display_name[i], key))
-         return (int)i;
-   if (!create)
-      return -1;
-   for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
-      if (!settings->arrays.video_hdr_display_name[i][0])
-         break;
-   if (i == VIDEO_HDR_DISPLAYS_MAX)
-   {
-      for (j = 0; j < count && j < VIDEO_WINDOW_DISPLAYS_MAX; j++)
-      {
-         video_windows_display_key(displays, j, other, sizeof(other));
-         for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
-            if (!strcmp(settings->arrays.video_hdr_display_name[i], other))
-               listed |= 1u << i;
-      }
-      for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
-         if (!(listed & (1u << i)))
-            break;
-      if (i == VIDEO_HDR_DISPLAYS_MAX)
-         return -1;
-   }
+   int i = video_windows_key_slot(settings->arrays.video_hdr_display_name[0],
+         sizeof(settings->arrays.video_hdr_display_name[0]),
+         VIDEO_HDR_DISPLAYS_MAX, key, displays, count, create);
+   if (     i < 0
+         || string_is_equal(settings->arrays.video_hdr_display_name[i], key))
+      return i;
    strlcpy(settings->arrays.video_hdr_display_name[i], key,
          sizeof(settings->arrays.video_hdr_display_name[i]));
    settings->uints.video_hdr_display_mode[i]             =
       VIDEO_HDR_DISPLAY_MODE_DEFAULT;
    settings->floats.video_hdr_display_paper_white_nits[i] = 0.0f;
    settings->floats.video_hdr_display_menu_nits[i]        = 0.0f;
-   return (int)i;
+   return i;
 }
 #endif
 
@@ -6946,7 +6924,8 @@ void video_driver_screen_layout_get(video_layout_values_t *out)
    out->small_position = settings->uints.video_screen_small_position;
    out->small_size     = settings->uints.video_screen_small_size;
    video_layout_prefs_check(out, &defaults);
-   video_layout_prefs_resolve(prefs->in_use ? prefs : NULL, out, out);
+   video_layout_set_resolve(prefs->in_use ? &prefs->layouts : NULL, -1,
+         out, out);
 }
 
 void video_driver_screen_layout_set(unsigned bits,
@@ -6957,7 +6936,7 @@ void video_driver_screen_layout_set(unsigned bits,
    settings_t *settings           = config_get_ptr();
    if (video_st->screen_prefs.in_use)
    {
-      video_layout_prefs_set(&video_st->screen_prefs, bits, values);
+      video_layout_set_put(&video_st->screen_prefs.layouts, -1, bits, values);
       return;
    }
    if (!settings)
