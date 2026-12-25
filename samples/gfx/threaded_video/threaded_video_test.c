@@ -17204,8 +17204,22 @@ static void lane_record_reader(void)
 static bool game_only_read(uint8_t *buf, bool game_only)
 {
    video_driver_state_t *video_st = video_state_get_ptr();
+   const char *driver             = getenv("HARNESS_VIDEO_DRIVER");
    bool bottom_up                 = true;
    config_get_ptr()->bools.video_record_game_only = game_only;
+   /* A driver that reads a frame some frames after it was drawn: one from
+    * after the setting, for the frames before it are read first */
+   if (driver && !strcmp(driver, "metal"))
+   {
+      unsigned i, got = 0;
+      for (i = 0; i < 64 && got < 8; i++)
+      {
+         run_frames(1);
+         got += video_st->current_video->read_viewport_bgrx(video_st->data,
+               buf, false, &bottom_up);
+      }
+      return got == 8;
+   }
    return video_st->current_video->read_viewport_bgrx(video_st->data, buf,
          false, &bottom_up);
 }
@@ -21582,7 +21596,9 @@ int main(int argc, char *argv[])
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "metal")))
       lane_record_format();
-   if (real_driver() && !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1"))
+   if (     real_driver()
+         && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "metal")))
       lane_record_game_only(true);
    if (     real_driver()
          && (   !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl2")

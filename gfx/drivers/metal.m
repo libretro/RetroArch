@@ -1446,7 +1446,8 @@ struct metal_context
       unsigned dims;                   /* the viewport's */
    } record_ring[METAL_RECORD_RING];
    unsigned record_index;              /* the oldest, and the next written */
-   bool record_frame;                  /* this frame is one to record */
+   bool record_frame;                  /* this frame is one to record, */
+   bool record_game_only;              /* before the UI is drawn on it */
 
    unsigned rotation;
 
@@ -1518,6 +1519,7 @@ static id<MTLRenderCommandEncoder> metal_context_pass_into(metal_context_t *cont
       id<MTLCommandBuffer> cb);
 static void metal_context_end_drawing(metal_context_t *context);
 static void metal_context_record_free(metal_context_t *context);
+static void metal_context_record_take(metal_context_t *context);
 static void metal_context_begin_layer(metal_context_t *context,
       id<MTLTexture> tex);
 static void metal_context_end_layer(metal_context_t *context);
@@ -2576,6 +2578,15 @@ static void metal_context_hdr_composite(metal_context_t *context,
    /* The UI, alpha blended */
    if (context->sdr_overlay_tex && context->sdr_overlay_dirty)
    {
+      if (context->record_frame && context->record_game_only)
+      {
+         [cre endEncoding];
+         metal_context_record_take(context);
+         cre = metal_context_pass_into(context, drawable.texture,
+               MTLLoadActionLoad, context->clear_color, context->command_buffer);
+         cre.label = @"HDR composite, UI";
+         [cre setFragmentSamplerState:context->hdr_sampler_linear atIndex:0];
+      }
       id<MTLRenderPipelineState> state = scRGB
          ? context->hdr_menu_composite_state_scrgb
          : context->hdr_menu_composite_state_hdr10;
@@ -3263,6 +3274,18 @@ static bool metal_context_record_read(metal_context_t *context,
 }
 /* METAL_READBACK_END */
 
+/* The drawable as it is now, between two passes, is the frame's recording */
+static void metal_context_record_take(metal_context_t *context)
+{
+   id<CAMetalDrawable> drawable;
+   if (!context->record_frame || !context->command_buffer)
+      return;
+   context->record_frame = false;
+   if ((drawable = metal_context_next_drawable(context)))
+      metal_context_record_capture(context, drawable.texture,
+            context->command_buffer);
+}
+
 #if METAL_HDR_AVAILABLE
 /* As it is encoded, without a tonemap: PQ codes of 16 bits, rows from the
  * bottom */
@@ -3842,8 +3865,7 @@ static void metal_context_end_recording(metal_context_t *context,
             (__bridge void*)drawable.texture,context->viewport.pos,context->viewport.dims,
             video_info->recording_gpu_timestamp,context->hdr_active_output_mode);
 #endif
-   if (drawable && context->record_frame)
-      metal_context_record_capture(context, drawable.texture, context->command_buffer);
+   metal_context_record_take(context);
 
    if (drawable)
    {
@@ -7130,6 +7152,17 @@ static void metal_hw_driver_down(bool keep)
          metal_main_view_draw_with_encoder(_frameView, rce);
       }
 
+      /* Record Game Only: the frame as it is, and what draws next goes on
+       * with it in a pass of its own. With HDR on nothing is in the
+       * drawable yet, and the composite sees to it. */
+      if (!hdrOn && _context->record_frame && _context->record_game_only)
+      {
+         if (!_context->drawable_begun) /* nothing was drawn: cleared, then */
+            metal_context_rce(_context);
+         metal_context_end_drawing(_context);
+         metal_context_record_take(_context);
+      }
+
       statistics = statistics_show && frame && width && height
          && !menu_is_alive;
 
@@ -7179,6 +7212,8 @@ static void metal_hw_driver_down(bool keep)
                menu_vp.zfar     = 1.0;
                [rce setViewport:menu_vp];
             }
+            else /* the encoder may have been begun for it, as in HDR */
+               metal_context_reset_viewport(_context, kVideoViewport);
             metal_menu_draw(&_menu, rce);
          }
 #if defined(HAVE_MENU)
@@ -9869,6 +9904,7 @@ static bool metal_frame(void *data, const void *frame,
    /* The frame itself, not what is shown again of it */
    context->record_frame = video_info->gpu_recording
       && !metal_subframe_lock && !metal_swap_interval_lock;
+   context->record_game_only = video_info->record_game_only;
    if (context->record_frame)
       metal_context_make_readable(context);
    else if (!video_info->gpu_recording && context->record_ring[0].pixels)
@@ -10799,6 +10835,7 @@ static uint32_t metal_get_flags(void *data)
    BIT32_SET(flags, GFX_CTX_FLAGS_CUSTOMIZABLE_SWAPCHAIN_IMAGES);
    BIT32_SET(flags, GFX_CTX_FLAGS_MENU_FRAME_FILTERING);
    BIT32_SET(flags, GFX_CTX_FLAGS_SCREENSHOTS_SUPPORTED);
+   BIT32_SET(flags, GFX_CTX_FLAGS_RECORD_GAME_ONLY);
    if (metal_has_bgr10a2())
       BIT32_SET(flags, GFX_CTX_FLAGS_SCREEN_10BPC_SOURCE);
 
