@@ -21575,9 +21575,12 @@ int main(int argc, char *argv[])
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d11")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "metal")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d12")))
       lane_gpu_readback();
-   if (real_driver() && !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan"))
+   if (     real_driver()
+         && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "metal")))
       lane_record_format();
    if (real_driver() && !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1"))
       lane_record_game_only(true);

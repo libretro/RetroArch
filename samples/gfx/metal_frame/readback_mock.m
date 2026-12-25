@@ -1,10 +1,13 @@
 #import <Foundation/Foundation.h>
 #include <assert.h>
+#include <string.h>
 #include <defines/cocoa_defines.h>
 /* DISPLAY_HEADER */
 #define METAL_HDR_AVAILABLE 0
 #undef RARCH_WARN
 #define RARCH_WARN(...) ((void)0)
+#undef RARCH_ERR
+#define RARCH_ERR(...) ((void)0)
 enum { MTLPixelFormatBGRA8Unorm = 1 };
 typedef struct { NSUInteger x, y, z; } MTLOrigin;
 typedef struct { NSUInteger width, height, depth; } MTLSize;
@@ -39,7 +42,7 @@ static unsigned calls;
 - (void *)contents { return mem; }
 - (void)dealloc { free(mem); [super dealloc]; }
 @end
-static unsigned made;
+static unsigned made, none_left;
 @protocol MTLDevice <NSObject>
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)n options:(NSUInteger)o;
 @end
@@ -48,7 +51,10 @@ static unsigned made;
 @implementation Device
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)n options:(NSUInteger)o
 {
-   Buffer *b = [Buffer new];
+   Buffer *b;
+   if (none_left && !--none_left)
+      return nil;
+   b = [Buffer new];
    assert(o == MTLResourceStorageModeShared);
    b->size = n;
    b->mem  = malloc(n);
@@ -78,11 +84,14 @@ static unsigned made;
 static bool fails;
 
 /* The copy lands when it is waited for, not before */
-@interface Queue : NSObject <MTLCommandQueue, MTLCommandBuffer, MTLBlitCommandEncoder>
-{ id<MTLBuffer> buffer; MTLOrigin from; MTLSize extent; NSUInteger pitch, state; bool ended; }
+static unsigned waits;
+@interface Frame : NSObject <MTLCommandBuffer, MTLBlitCommandEncoder>
+{ id<MTLBuffer> buffer; MTLOrigin from; MTLSize extent; NSUInteger pitch, state; bool ended; @public unsigned number; }
+- (void)land;
+- (void)finish;
 @end
-@implementation Queue
-- (id<MTLCommandBuffer>)commandBuffer { state = 0; ended = false; return self; }
+@implementation Frame
+- (void)dealloc { [buffer release]; [super dealloc]; }
 - (id<MTLBlitCommandEncoder>)blitCommandEncoder { return self; }
 - (void)copyFromTexture:(id<MTLTexture>)t sourceSlice:(NSUInteger)slice
       sourceLevel:(NSUInteger)level sourceOrigin:(MTLOrigin)o
@@ -95,12 +104,14 @@ static bool fails;
          && stride >= size.width * 4 && image == stride * size.height
          && [b length] >= image);
    memset([b contents], 77, [b length]);
+   [b retain]; [buffer release];
    buffer = b; from = o; extent = size; pitch = stride;
    calls++;
 }
 - (void)endEncoding { ended = true; }
 - (void)commit { assert(ended && !state); state = 1; }
-- (void)waitUntilCompleted
+- (void)waitUntilCompleted { waits++; [self land]; }
+- (void)land
 {
    assert(state == 1);
    state = fails ? MTLCommandBufferStatusError : MTLCommandBufferStatusCompleted;
@@ -110,18 +121,28 @@ static bool fails;
          uint8_t *pixel = (uint8_t *)[buffer contents] + pitch * y + x * 4;
          pixel[0] = from.x + x + 1;
          pixel[1] = from.y + y + 1;
-         pixel[2] = 85;
+         pixel[2] = 85 + number;
          pixel[3] = 255;
       }
 }
+- (void)finish { state = MTLCommandBufferStatusCompleted; }
 - (NSUInteger)status { return state; }
 @end
+
+@interface Queue : NSObject <MTLCommandQueue>
+@end
+@implementation Queue
+- (id<MTLCommandBuffer>)commandBuffer { return [[Frame new] autorelease]; }
+@end
+#define METAL_RECORD_RING 3
 
 typedef struct
 {
    id<MTLTexture> back_buffer;
    id<MTLBuffer> read_buffer;
-   unsigned read_idle;
+   struct { id<MTLBuffer> pixels; id<MTLCommandBuffer> copy; MTLRegion rect;
+      unsigned at, dims; } record_ring[METAL_RECORD_RING];
+   unsigned record_index;
    id<MTLDevice> device;
    id<MTLCommandQueue> command_queue;
    bool capture_enabled;
@@ -129,41 +150,131 @@ typedef struct
 } metal_context_t;
 /* SHIPPING_READBACK */
 
+/* What pixel @x,@y of a @w wide viewport at @ox,@oy is, of the 5x3 screen */
+static void pixel(uint8_t *out, int sx, int sy, unsigned number)
+{
+   memset(out, 0, 4);
+   if (sx >= 0 && sx < 5 && sy >= 0 && sy < 3)
+   {
+      out[0] = sx + 1;
+      out[1] = sy + 1;
+      out[2] = 85 + number;
+      out[3] = 255;
+   }
+}
+
+/* A screenshot: waited for, bottom up, its buffer let go */
 static void check(metal_context_t *ctx, int ox, int oy, int w, int h)
 {
+   uint8_t out[9 * 6 * 3 + 2];
+   bool visible = ox < 5 && oy < 3 && ox + w > 0 && oy + h > 0;
    ctx->viewport.pos = VIDEO_POS_PACK(ox, oy);
    ctx->viewport.dims = VIDEO_SCALE_PACK(w, h);
-   for (int n = 3; n <= 4; n++)
-   {
-      uint8_t out[9 * 6 * 4 + 2];
-      unsigned visible = 0;
-      memset(out, 123, sizeof(out));
-      calls = made = 0;
-      assert(metal_context_read_back_buffer(ctx, out + 1, (n == 4)));
-      for (int y = 0; y < h; y++)
-         for (int x = 0; x < w; x++)
-         {
-            int sx = ox + x, sy = oy + y;
-            int row = n == 4 ? y : h - 1 - y;
-            uint8_t expected[4] = {0};
-            if (sx >= 0 && sx < 5 && sy >= 0 && sy < 3)
-            {
-               visible = 1;
-               expected[0] = sx + 1;
-               expected[1] = sy + 1;
-               expected[2] = 85;
-               expected[3] = 255;
-            }
-            assert(!memcmp(out + 1 + (row * w + x) * n, expected, n));
-         }
-      assert(calls == visible && out[0] == 123 && out[1 + w * h * n] == 123);
-      if (n == 4) /* a recording keeps its buffer */
+   memset(out, 123, sizeof(out));
+   calls = 0;
+   assert(metal_context_read_back_buffer(ctx, out + 1));
+   for (int y = 0; y < h; y++)
+      for (int x = 0; x < w; x++)
       {
-         calls = made = 0;
-         assert(metal_context_read_back_buffer(ctx, out + 1, true) && !made && calls == visible);
+         uint8_t expected[4];
+         pixel(expected, ox + x, oy + y, 0);
+         assert(!memcmp(out + 1 + ((h - 1 - y) * w + x) * 3, expected, 3));
       }
-      else        /* a screenshot does not */
-         assert(!visible || !ctx->read_buffer);
+   assert(calls == visible && out[0] == 123 && out[1 + w * h * 3] == 123);
+   assert(!ctx->read_buffer);
+}
+
+static Frame *drawn(metal_context_t *ctx, unsigned number)
+{
+   Frame *f = [[Frame new] autorelease];
+   f->number = number;
+   metal_context_record_capture(ctx, ctx->back_buffer, f);
+   return f;
+}
+
+static bool recorded(metal_context_t *ctx, unsigned number)
+{
+   uint8_t out[9 * 6 * 4 + 2];
+   int ox = VIDEO_POS_X(ctx->viewport.pos), oy = VIDEO_POS_Y(ctx->viewport.pos);
+   int w  = VIDEO_SCALE_W(ctx->viewport.dims), h = VIDEO_SCALE_H(ctx->viewport.dims);
+   memset(out, 123, sizeof(out));
+   if (!metal_context_record_read(ctx, out + 1))
+   {
+      for (unsigned i = 0; i < sizeof(out); i++)
+         assert(out[i] == 123);
+      return false;
+   }
+   for (int y = 0; y < h; y++)
+      for (int x = 0; x < w; x++)
+      {
+         uint8_t expected[4];
+         pixel(expected, ox + x, oy + y, number);
+         assert(!memcmp(out + 1 + (y * w + x) * 4, expected, 4));
+      }
+   assert(out[0] == 123 && out[1 + w * h * 4] == 123);
+   return true;
+}
+
+/* A recording: each frame once and in order, three later, with nothing
+ * waited for and nothing made after the first */
+static void check_recording(metal_context_t *ctx, int ox, int oy, int w, int h)
+{
+   Frame *f[8];
+   unsigned i;
+   bool visible = ox < 5 && oy < 3 && ox + w > 0 && oy + h > 0;
+   ctx->viewport.pos = VIDEO_POS_PACK(ox, oy);
+   ctx->viewport.dims = VIDEO_SCALE_PACK(w, h);
+   made = waits = calls = 0;
+   for (i = 0; i < 8; i++)
+   {
+      assert(recorded(ctx, i - 3) == (i >= 3) && !recorded(ctx, 0));
+      f[i] = drawn(ctx, i);
+      if (visible)
+      {
+         [f[i] commit];
+         [f[i] land];
+      }
+      else /* no copy in it: only its end is looked at */
+         [f[i] finish];
+      assert(made == METAL_RECORD_RING);
+   }
+   assert(!waits && calls == (visible ? 8 : 0));
+   if (visible)
+   {
+      /* the GPU is behind: no frame, and that one when it is done */
+      Frame *late[3];
+      for (i = 0; i < 3; i++)
+      {
+         assert(recorded(ctx, 5 + i));
+         late[i] = drawn(ctx, 20 + i);
+         [late[i] commit];
+      }
+      assert(!recorded(ctx, 0));
+      [late[0] land];
+      assert(recorded(ctx, 20) && !recorded(ctx, 0));
+      drawn(ctx, 23);
+      assert(!recorded(ctx, 0));
+      /* one that failed is not one to show, and does not stop the next */
+      fails = true;
+      [late[1] land];
+      fails = false;
+      assert(!recorded(ctx, 0));
+      drawn(ctx, 24);
+      [late[2] land];
+      /* nor is one of another size */
+      ctx->viewport.dims = VIDEO_SCALE_PACK(1, 1);
+      assert(!recorded(ctx, 0));
+   }
+   metal_context_record_free(ctx);
+   for (i = 0; i < METAL_RECORD_RING; i++)
+      assert(!ctx->record_ring[i].pixels && !ctx->record_ring[i].copy);
+   assert(!recorded(ctx, 0));
+   /* no memory: nothing is recorded, and nothing kept */
+   for (i = 1; i <= METAL_RECORD_RING; i++)
+   {
+      none_left = i;
+      drawn(ctx, 0);
+      assert(!none_left && !ctx->record_ring[0].pixels && !ctx->record_index);
    }
 }
 
@@ -171,22 +282,23 @@ int main(void)
 {
    @autoreleasepool
    {
+      static const int views[][4] = { { 0, 0, 5, 3 }, { 1, 1, 3, 2 }, { -2, -1, 9, 6 }, { 6, 0, 2, 2 }, { 0, -4, 3, 3 } };
       metal_context_t context = {0}, *ctx = &context;
       ctx->back_buffer = [Texture new];
       ctx->capture_enabled = true;
       ctx->device = [Device new];
       ctx->command_queue = [Queue new];
-      check(ctx, 0, 0, 5, 3);
-      check(ctx, 1, 1, 3, 2);
-      check(ctx, -2, -1, 9, 6);
-      check(ctx, 6, 0, 2, 2);
-      check(ctx, 0, -4, 3, 3);
+      for (unsigned i = 0; i < sizeof(views) / sizeof(views[0]); i++)
       {
-         uint8_t out[60];
+         check(ctx, views[i][0], views[i][1], views[i][2], views[i][3]);
+         check_recording(ctx, views[i][0], views[i][1], views[i][2], views[i][3]);
+      }
+      {
+         uint8_t out[45];
          ctx->viewport.pos  = 0;
          ctx->viewport.dims = VIDEO_SCALE_PACK(5, 3);
          fails = true;
-         assert(!metal_context_read_back_buffer(ctx, out, true));
+         assert(!metal_context_read_back_buffer(ctx, out));
       }
       [ctx->read_buffer release];
       [(id)ctx->device release];

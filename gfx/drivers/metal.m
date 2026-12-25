@@ -87,6 +87,8 @@
 #define MAX_INFLIGHT 3
 /* One more than can be in flight, so that the next is free */
 #define CHAIN_LENGTH (MAX_INFLIGHT + 1)
+/* Frames between a recorded one and its reading */
+#define METAL_RECORD_RING 3
 /* Frames a buffer of a chain lies unused before it is let go of */
 #define CHAIN_IDLE_FRAMES 240
 
@@ -1432,7 +1434,19 @@ struct metal_context
    bool capture_enabled;
    __unsafe_unretained id<MTLTexture> back_buffer;
    __unsafe_unretained id<MTLBuffer> read_buffer; /* of metal_context_read_rect */
-   unsigned read_idle;                 /* frames since then */
+
+   /* A GPU recording: each frame's command buffer ends in a copy of its
+    * viewport into the next of these, and the recorder reads the oldest */
+   struct
+   {
+      __unsafe_unretained id<MTLBuffer> pixels;
+      __unsafe_unretained id<MTLCommandBuffer> copy; /* nil: nothing to read */
+      MTLRegion rect;                  /* metal_context_visible_rect's */
+      unsigned at;
+      unsigned dims;                   /* the viewport's */
+   } record_ring[METAL_RECORD_RING];
+   unsigned record_index;              /* the oldest, and the next written */
+   bool record_frame;                  /* this frame is one to record */
 
    unsigned rotation;
 
@@ -1503,6 +1517,7 @@ static id<MTLRenderCommandEncoder> metal_context_pass_into(metal_context_t *cont
       id<MTLTexture> texture, MTLLoadAction load, MTLClearColor clear,
       id<MTLCommandBuffer> cb);
 static void metal_context_end_drawing(metal_context_t *context);
+static void metal_context_record_free(metal_context_t *context);
 static void metal_context_begin_layer(metal_context_t *context,
       id<MTLTexture> tex);
 static void metal_context_end_layer(metal_context_t *context);
@@ -1566,6 +1581,7 @@ static void metal_context_free(metal_context_t *context)
    RARCH_STRUCT_ASSIGN(context->linear_state_f16, nil);
    RARCH_STRUCT_ASSIGN(context->back_buffer, nil);
    RARCH_STRUCT_ASSIGN(context->read_buffer, nil);
+   metal_context_record_free(context);
    RARCH_STRUCT_ASSIGN(context->hdr_readback_tex, nil);
    RARCH_STRUCT_ASSIGN(context->sdr_overlay_tex, nil);
    RARCH_STRUCT_ASSIGN(context->hdr_composite_state_hdr10, nil);
@@ -2615,16 +2631,16 @@ static void metal_context_hdr_composite(metal_context_t *context,
     * end-of-frame via metal_context_end_recording. */
 }
 
-/* What is in _backBuffer as BGRA8, sRGB encoded, for a recording or an SDR
- * screenshot: drawn on the queue after the frame, and before what reads it.
- * nil when it cannot be had. */
-static id<MTLTexture> metal_context_tonemap_back_buffer(metal_context_t *context)
+/* What is in @source, the drawable, as BGRA8, sRGB encoded, for a recording
+ * or an SDR screenshot: drawn in @cb, before what reads it. nil when it
+ * cannot be had. */
+static id<MTLTexture> metal_context_tonemap(metal_context_t *context,
+      id<MTLTexture> source, id<MTLCommandBuffer> cb)
 {
    HDRUniforms u         = context->hdr_uniforms;
-   id<MTLTexture> source = context->back_buffer;
    id<MTLTexture> dst    = context->hdr_readback_tex;
 
-   if (!context->hdr_tonemap_state || !source)
+   if (!context->hdr_tonemap_state || !source || !cb)
       return nil;
    if (dst.width != source.width || dst.height != source.height)
    {
@@ -2646,9 +2662,6 @@ static id<MTLTexture> metal_context_tonemap_back_buffer(metal_context_t *context
    u.HDRMode = (context->hdr_output_mode == METAL_HDR_OUTPUT_SCRGB)
       ? METAL_HDR_OUTPUT_SCRGB : METAL_HDR_OUTPUT_HDR10;
 
-   id<MTLCommandBuffer> cb = [context->command_queue commandBuffer];
-   cb.label = @"HDR tonemap (readback)";
-
    id<MTLRenderCommandEncoder> cre = metal_context_pass_into(context, dst,
          MTLLoadActionDontCare, context->clear_color, cb);
    cre.label = @"HDR tonemap";
@@ -2660,8 +2673,6 @@ static id<MTLTexture> metal_context_tonemap_back_buffer(metal_context_t *context
    [cre setFragmentSamplerState:context->hdr_sampler_linear atIndex:0];
    [cre drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
    [cre endEncoding];
-
-   [cb commit];
    return dst;
 }
 
@@ -3004,9 +3015,22 @@ static void metal_context_next_chain(metal_context_t *context,
    RARCH_STRUCT_ASSIGN(context->chain_reader[context->current_chain], cb);
    context->current_chain = (context->current_chain + 1) % CHAIN_LENGTH;
    buffer_chain_discard(&context->chain[context->current_chain]);
-   /* A recording that has ended */
-   if (context->read_buffer && ++context->read_idle > CHAIN_IDLE_FRAMES)
-      RARCH_STRUCT_ASSIGN(context->read_buffer, nil);
+}
+
+/* The drawables from here on are ones that can be read. On iOS and tvOS a
+ * layer has to be told, and the one held was not made for it; it is left
+ * told, for what reads once is likely to again. */
+static void metal_context_make_readable(metal_context_t *context)
+{
+#if !TARGET_OS_OSX
+   if (context->layer.framebufferOnly)
+   {
+      context->layer.framebufferOnly = NO;
+      RARCH_STRUCT_ASSIGN(context->drawable, nil);
+   }
+#else
+   (void)context;
+#endif
 }
 
 static void metal_context_set_capture_enabled(metal_context_t *context,
@@ -3018,16 +3042,8 @@ static void metal_context_set_capture_enabled(metal_context_t *context,
    context->capture_enabled = captureEnabled;
    /* None but a frame drawn from here on, and none kept for no one */
    RARCH_STRUCT_ASSIGN(context->back_buffer, nil);
-#if !TARGET_OS_OSX
-   /* A drawable is read only where the layer was told that it would be;
-    * the one that is held was not made for it. Left so, as a recording is
-    * back for every frame. */
-   if (captureEnabled && context->layer.framebufferOnly)
-   {
-      context->layer.framebufferOnly = NO;
-      RARCH_STRUCT_ASSIGN(context->drawable, nil);
-   }
-#endif
+   if (captureEnabled)
+      metal_context_make_readable(context);
 }
 
 /* METAL_READBACK_BEGIN */
@@ -3063,7 +3079,6 @@ static const uint8_t *metal_context_read_rect(metal_context_t *context,
    id<MTLCommandBuffer> cb;
    id<MTLBlitCommandEncoder> bce;
 
-   context->read_idle = 0;
    *pitch    = rect.size.width * bpp;
    length    = *pitch * rect.size.height;
    if (context->read_buffer.length < length)
@@ -3085,16 +3100,15 @@ static const uint8_t *metal_context_read_rect(metal_context_t *context,
    return (const uint8_t *)context->read_buffer.contents;
 }
 
-/* The viewport as BGRX rows from the top, for a recording, or as BGR rows
- * from the bottom, for a screenshot. What overscan has outside the screen
- * is black; the screenshot task crops it off. */
+/* The viewport as BGR rows from the bottom, for a screenshot. What overscan
+ * has outside the screen is black; the screenshot task crops it off. */
 static bool metal_context_read_back_buffer(metal_context_t *context,
-      uint8_t *buffer, bool bgrx)
+      uint8_t *buffer)
 {
    id<MTLTexture> texture = context->back_buffer;
    unsigned width         = VIDEO_SCALE_W(context->viewport.dims);
    unsigned height        = VIDEO_SCALE_H(context->viewport.dims);
-   NSUInteger stride      = (NSUInteger)width * (bgrx ? 4 : 3);
+   NSUInteger stride      = (NSUInteger)width * 3;
    const uint8_t *src;
    NSUInteger pitch, y;
    MTLRegion rect;
@@ -3105,7 +3119,12 @@ static bool metal_context_read_back_buffer(metal_context_t *context,
 
 #if METAL_HDR_AVAILABLE
    if (context->hdr_enabled)
-      texture = metal_context_tonemap_back_buffer(context);
+   {
+      id<MTLCommandBuffer> cb = [context->command_queue commandBuffer];
+      if (!(texture = metal_context_tonemap(context, texture, cb)))
+         return false;
+      [cb commit];
+   }
 #endif
    if (texture.pixelFormat != MTLPixelFormatBGRA8Unorm)
    {
@@ -3126,25 +3145,120 @@ static bool metal_context_read_back_buffer(metal_context_t *context,
 
    for (y = 0; y < rect.size.height; y++, src += pitch)
    {
-      NSUInteger row = VIDEO_SCALE_H(at) + y;
-      if (bgrx)
-         memcpy(buffer + row * stride + VIDEO_SCALE_W(at) * 4, src, pitch);
-      else
+      NSUInteger x;
+      uint8_t *dst = buffer + (height - 1 - VIDEO_SCALE_H(at) - y) * stride
+         + VIDEO_SCALE_W(at) * 3;
+      for (x = 0; x < rect.size.width; x++, dst += 3)
       {
-         NSUInteger x;
-         uint8_t *dst = buffer + (height - 1 - row) * stride
-            + VIDEO_SCALE_W(at) * 3;
-         for (x = 0; x < rect.size.width; x++, dst += 3)
-         {
-            dst[0] = src[4 * x + 0];
-            dst[1] = src[4 * x + 1];
-            dst[2] = src[4 * x + 2];
-         }
+         dst[0] = src[4 * x + 0];
+         dst[1] = src[4 * x + 1];
+         dst[2] = src[4 * x + 2];
       }
    }
-   /* A recording is back for the next frame */
-   if (!bgrx)
-      RARCH_STRUCT_ASSIGN(context->read_buffer, nil);
+   RARCH_STRUCT_ASSIGN(context->read_buffer, nil);
+   return true;
+}
+
+/* A command buffer holds what it copies into until it is done */
+static void metal_context_record_free(metal_context_t *context)
+{
+   unsigned i;
+   for (i = 0; i < METAL_RECORD_RING; i++)
+   {
+      RARCH_STRUCT_ASSIGN(context->record_ring[i].copy, nil);
+      RARCH_STRUCT_ASSIGN(context->record_ring[i].pixels, nil);
+   }
+   context->record_index = 0;
+}
+
+/* Copies the viewport out of @texture, the drawable the frame in @cb has
+ * drawn, for the recorder to read METAL_RECORD_RING frames on. The buffers
+ * are made with the first one. */
+static void metal_context_record_capture(metal_context_t *context,
+      id<MTLTexture> texture, id<MTLCommandBuffer> cb)
+{
+   unsigned i;
+   unsigned slot     = context->record_index;
+   unsigned dims     = context->viewport.dims;
+   NSUInteger pitch  = (NSUInteger)VIDEO_SCALE_W(dims) * 4;
+   NSUInteger length = pitch * VIDEO_SCALE_H(dims);
+   id<MTLBlitCommandEncoder> bce;
+
+   if (!texture || !length)
+      return;
+   for (i = 0; i < METAL_RECORD_RING; i++)
+      if (context->record_ring[i].pixels.length < length)
+      {
+         RARCH_STRUCT_ASSIGN(context->record_ring[i].copy, nil);
+         RARCH_STRUCT_ASSIGN(context->record_ring[i].pixels, RARCH_AUTORELEASE_R(
+                  [context->device newBufferWithLength:length
+                                       options:MTLResourceStorageModeShared]));
+         if (!context->record_ring[i].pixels)
+         {
+            RARCH_ERR("[Metal] No memory for the recording's frames.\n");
+            metal_context_record_free(context);
+            return;
+         }
+      }
+
+#if METAL_HDR_AVAILABLE
+   if (context->hdr_enabled)
+      texture = metal_context_tonemap(context, texture, cb);
+#endif
+   if (texture.pixelFormat != MTLPixelFormatBGRA8Unorm)
+      return;
+
+   context->record_ring[slot].dims = dims;
+   if (metal_context_visible_rect(context, texture,
+            &context->record_ring[slot].rect, &context->record_ring[slot].at))
+   {
+      bce = [cb blitCommandEncoder];
+      [bce copyFromTexture:texture sourceSlice:0 sourceLevel:0
+              sourceOrigin:context->record_ring[slot].rect.origin
+                sourceSize:context->record_ring[slot].rect.size
+                  toBuffer:context->record_ring[slot].pixels
+         destinationOffset:0 destinationBytesPerRow:pitch
+         destinationBytesPerImage:pitch * context->record_ring[slot].rect.size.height];
+      [bce endEncoding];
+   }
+   else
+      context->record_ring[slot].rect = MTLRegionMake2D(0, 0, 0, 0);
+   RARCH_STRUCT_ASSIGN(context->record_ring[slot].copy, cb);
+   context->record_index = (slot + 1) % METAL_RECORD_RING;
+}
+
+/* The oldest frame copied, as BGRX rows from the top. Never waits: false
+ * when the GPU has yet to get there, or no frame was drawn since. */
+static bool metal_context_record_read(metal_context_t *context,
+      uint8_t *buffer)
+{
+   unsigned slot    = context->record_index;
+   unsigned dims    = context->record_ring[slot].dims;
+   unsigned at      = context->record_ring[slot].at;
+   MTLSize size     = context->record_ring[slot].rect.size;
+   NSUInteger pitch = (NSUInteger)VIDEO_SCALE_W(dims) * 4;
+   id<MTLCommandBuffer> copy = context->record_ring[slot].copy;
+   const uint8_t *src;
+   NSUInteger y;
+   bool done;
+
+   if (!buffer || !copy || copy.status < MTLCommandBufferStatusCompleted)
+      return false;
+   done = copy.status == MTLCommandBufferStatusCompleted;
+   RARCH_STRUCT_ASSIGN(context->record_ring[slot].copy, nil);
+   if (!done || dims != context->viewport.dims)
+      return false;
+
+   src = (const uint8_t *)context->record_ring[slot].pixels.contents;
+   if (size.width == VIDEO_SCALE_W(dims) && size.height == VIDEO_SCALE_H(dims))
+   {
+      memcpy(buffer, src, pitch * size.height);
+      return true;
+   }
+   memset(buffer, 0, pitch * VIDEO_SCALE_H(dims));
+   for (y = 0; y < size.height; y++, src += pitch)
+      memcpy(buffer + (VIDEO_SCALE_H(at) + y) * pitch + VIDEO_SCALE_W(at) * 4,
+            src, size.width * 4);
    return true;
 }
 /* METAL_READBACK_END */
@@ -3728,6 +3842,8 @@ static void metal_context_end_recording(metal_context_t *context,
             (__bridge void*)drawable.texture,context->viewport.pos,context->viewport.dims,
             video_info->recording_gpu_timestamp,context->hdr_active_output_mode);
 #endif
+   if (drawable && context->record_frame)
+      metal_context_record_capture(context, drawable.texture, context->command_buffer);
 
    if (drawable)
    {
@@ -7736,7 +7852,7 @@ static void metal_main_view_clear_movie_frame(metal_main_view_t *view)
 
 
 static bool metal_main_view_read_viewport(metal_main_view_t *view,
-      uint8_t *buffer, bool bgrx)
+      uint8_t *buffer)
 {
    bool res;
    unsigned dims = view->viewport->dims;
@@ -7747,7 +7863,7 @@ static bool metal_main_view_read_viewport(metal_main_view_t *view,
    video_driver_cached_frame();
 
    res = view->context->viewport.dims == dims
-      && metal_context_read_back_buffer(view->context, buffer, bgrx);
+      && metal_context_read_back_buffer(view->context, buffer);
 
    if (!enabled)
       metal_context_set_capture_enabled(view->context, NO);
@@ -9744,6 +9860,19 @@ static bool metal_frame(void *data, const void *frame,
    unsigned frame_height = VIDEO_SCALE_H(dims);
    int j;
    MetalDriver *md = (__bridge MetalDriver *)data;
+   metal_context_t *context;
+
+   if (!md)
+      return false;
+   context = md.context;
+
+   /* The frame itself, not what is shown again of it */
+   context->record_frame = video_info->gpu_recording
+      && !metal_subframe_lock && !metal_swap_interval_lock;
+   if (context->record_frame)
+      metal_context_make_readable(context);
+   else if (!video_info->gpu_recording && context->record_ring[0].pixels)
+      metal_context_record_free(context);
 
    if (![md renderFrame:frame
                    data:data
@@ -9930,19 +10059,26 @@ static bool metal_read_viewport(void *data, uint8_t *buffer, bool is_idle)
    @autoreleasepool
    {
       MetalDriver *md = (__bridge MetalDriver *)data;
-      return md && metal_main_view_read_viewport(md.frameView, buffer, false);
+      return md && metal_main_view_read_viewport(md.frameView, buffer);
+   }
+}
+
+/* A recording's frames, from the video thread with threaded video */
+static bool metal_record_read(void *data, uint8_t *buffer, bool bgrx,
+      bool *bottom_up)
+{
+   @autoreleasepool
+   {
+      MetalDriver *md = (__bridge MetalDriver *)data;
+      *bottom_up = false;
+      return md && bgrx && metal_context_record_read(md.context, buffer);
    }
 }
 
 static bool metal_read_viewport_bgrx(void *data, uint8_t *buffer,
       bool is_idle, bool *bottom_up)
 {
-   @autoreleasepool
-   {
-      MetalDriver *md = (__bridge MetalDriver *)data;
-      *bottom_up = false;
-      return md && metal_main_view_read_viewport(md.frameView, buffer, true);
-   }
+   return metal_record_read(data, buffer, true, bottom_up);
 }
 
 static bool metal_read_viewport_hdr(void *data, uint16_t *buffer,
@@ -11046,7 +11182,7 @@ static const video_poke_interface_t metal_poke_interface = {
    metal_get_device,
    metal_import_texture,
    NULL, /* get_last_present_sync */
-   NULL, /* record_read */
+   metal_record_read,
    metal_import_movie_frame
 };
 
