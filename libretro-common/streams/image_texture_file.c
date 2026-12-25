@@ -70,15 +70,28 @@ bool image_texture_load_request_sink_probe(struct texture_image *out_img,
    if (out_img && image_loader_window_supported(type)
          && data_transfer_reserve_supported())
    {
-      /* The first step requests 64 KiB. Read a trailing 4 KiB or less
-       * with it to avoid reserving a window for a nearly complete file.
-       * Keep cancellable loads lazy until the initial abort check. */
+      /* A blocking PNG thumbnail can use one resident read instead of
+       * reserving virtual memory and refilling in 64 KiB steps. The limit
+       * is a threshold, not an allocation size. Keep cancellable opens
+       * lazy and retain the usual 64 KiB plus short tail for other loads. */
+      bool thumbnail = !should_abort && type == IMAGE_TYPE_PNG && cap && sink;
+      size_t first_read = thumbnail ? 1024 * 1024 : (64 + 4) * 1024;
       data_transfer_t *window = data_transfer_open_window_ex(path, 0,
-            should_abort ? 0 : (64 + 4) * 1024);
+            should_abort ? 0 : first_read);
       if (window)
       {
-         bool loaded = image_texture_load_window_sink_probe(window, out_img,
-               type, req, should_abort, ud, png_probe, cap, sink);
+         bool loaded;
+         if (thumbnail && data_transfer_complete(window))
+         {
+            /* Borrow the whole resident span only for this decode. */
+            size_t len;
+            const uint8_t *bytes = data_transfer_window_base(window, &len);
+            loaded = image_texture_load_buffer_sink_probe(NULL, NULL, out_img,
+                  type, bytes, len, req, NULL, NULL, png_probe, cap, sink);
+         }
+         else
+            loaded = image_texture_load_window_sink_probe(window, out_img,
+                  type, req, should_abort, ud, png_probe, cap, sink);
          data_transfer_free(window);
          if (loaded) return true;
          type = IMAGE_TYPE_NONE;
