@@ -1,0 +1,46 @@
+name: CI Metal shader collection
+
+# Every pass of slang-shaders, given to Metal as rslc's binary and as
+# source, drawn with both and compared. Minutes of a Mac: it runs when
+# the compiler or the test changes, and once a week for new shaders.
+on:
+  push:
+    branches: [master]
+    paths:
+    - '.github/workflows/MacOS-air-corpus.yml'
+    - 'samples/gfx/metal_air_corpus/**'
+    - 'libretro-common/gfx/shaders/rslc_*'
+    - 'libretro-common/include/gfx/shaders/rslc.h'
+  pull_request:
+    paths:
+    - '.github/workflows/MacOS-air-corpus.yml'
+    - 'samples/gfx/metal_air_corpus/**'
+    - 'libretro-common/gfx/shaders/rslc_*'
+    - 'libretro-common/include/gfx/shaders/rslc.h'
+  schedule:
+  - cron: '41 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  metal-air-corpus:
+    name: slang-shaders as rslc's binaries and as source
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash .github/workflows/scripts/annotated-shell.sh {0}
+    steps:
+    - uses: actions/checkout@v6
+    - uses: actions/checkout@v6
+      with:
+        repository: libretro/slang-shaders
+        path: slang-shaders
+    - name: Each pass from its .metallib and from its source
+      run: make -C samples/gfx/metal_air_corpus check-native SHADERS="$PWD/slang-shaders"

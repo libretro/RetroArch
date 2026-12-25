@@ -309,6 +309,8 @@ samples/menu/*_media/link.args
 samples/menu/*_media/*_media_test.key
 samples/audio/stretch/stretch_bench
 samples/gfx/rslc_corpus/rslc_corpus_dump
+samples/gfx/metal_air_corpus/passes
+samples/gfx/metal_air_corpus/obj/
 samples/gfx/rslc_reflect/rslc_reflect_check
 samples/gfx/rslc_reflect/spirv_cross.o
 samples/gfx/slang_blob_reflect/slang_blob_reflect_check
