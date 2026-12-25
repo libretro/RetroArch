@@ -8957,7 +8957,7 @@ static void gl2_window_request(gl2_t *gl, const video_windows_frame_t *f,
 {
    memset(out, 0, sizeof(*out));
    out->screen     = w;
-   out->screens    = f->window_screens[w] & ~(f->core.over | f->core.layer);
+   out->screens    = f->window_places[w] & ~(f->core.over | f->core.layer);
    out->generation = gl->windows.win[w].native.generation;
    out->settings   = f->settings[w];
    out->display    = f->display;

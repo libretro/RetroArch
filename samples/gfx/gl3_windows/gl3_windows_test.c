@@ -722,12 +722,13 @@ int main(void)
    run_frame(false);
    CHECK(!gl.windows.held.live && fe.attached == (1u << 1) && warnings);
 
-   /* Swapped, screen 1's window shows screen 0: a failure and a close
-    * are still screen 1's */
+   /* Swapped, screen 1's window shows screen 0: its title, a failure
+    * and a close are still screen 1's */
    reset();
    frame.window_screens[1] = 1u << 0;
    cx.create_ok            = false;
    run_frame(false);
+   CHECK(!strcmp(cx.request.name, "Bottom"));
    CHECK(fe.attached == (1u << 1));
    gl3_window_attach(&gl, &frame, 1, true);
    CHECK(fe.closed == (1u << 1));

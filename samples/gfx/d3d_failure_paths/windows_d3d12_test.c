@@ -827,12 +827,13 @@ int main(void)
    CHECK(!d3d12.windows.held.live && fe.attached == (1u << 1));
    CHECK(!fe.shown && fe.destroyed == 1 && live_objects == base);
 
-   /* Swapped, screen 1's window shows screen 0: a failure and a close
-    * are still screen 1's */
+   /* Swapped, screen 1's window shows screen 0: its title, a failure
+    * and a close are still screen 1's */
    reset();
    frame.window_screens[1] = 1u << 0;
    dx.create_hr            = E_FAIL;
    run_frame(true, main_chains, true, false);
+   CHECK(!strcmp(fe.request.name, "Bottom"));
    CHECK(fe.attached == (1u << 1));
    d3d12_window_attach(&d3d12, &frame, 1, true);
    CHECK(fe.closed == (1u << 1));

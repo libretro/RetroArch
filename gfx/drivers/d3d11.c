@@ -11016,7 +11016,7 @@ static void d3d11_window_request(d3d11_video_t *d3d11,
 {
    memset(out, 0, sizeof(*out));
    out->screen     = w;
-   out->screens    = f->window_screens[w] & ~(f->core.over | f->core.layer);
+   out->screens    = f->window_places[w] & ~(f->core.over | f->core.layer);
    out->generation = d3d11->windows.win[w].native.generation;
    out->settings   = f->settings[w];
    out->display    = f->display;

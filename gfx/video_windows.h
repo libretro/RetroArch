@@ -111,8 +111,8 @@ enum video_window_event_kind
 typedef struct video_window_request
 {
    unsigned screen;
-   /* The screens it shows, insets aside, a bit each; 0 for screen
-    * @screen alone */
+   /* Its window_places, insets aside, a bit each; 0 for screen @screen
+    * alone */
    unsigned screens;
    unsigned generation;
    video_window_settings_t settings;
