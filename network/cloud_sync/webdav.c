@@ -641,6 +641,30 @@ static size_t webdav_version_condition(const cloud_sync_version_t *v,
    return (size_t)snprintf(s, len, "If-Match: %s\r\n", v->etag);
 }
 
+/* @auth_header with the condition that the request replaces @v, or
+ * removes it (@removes: only a version there is to remove): in @buf where
+ * it fits, in *@owned, to be freed, where it does not. */
+static const char *webdav_conditional(const char *auth_header,
+      const cloud_sync_version_t *v, bool removes,
+      char *buf, size_t len, char **owned)
+{
+   char   condition[200];
+   size_t auth_len, cond_len;
+
+   *owned = NULL;
+   if (removes && !(v && v->known && v->etag[0]))
+      return auth_header;
+   if (!(cond_len = webdav_version_condition(v, condition, sizeof(condition))))
+      return auth_header;
+   auth_len = auth_header ? strlen(auth_header) : 0;
+   if (     auth_len + cond_len >= len
+         && !(buf = *owned = (char*)malloc(auth_len + cond_len + 1)))
+      return auth_header;
+   memcpy(buf, auth_header ? auth_header : "", auth_len);
+   memcpy(buf + auth_len, condition, cond_len + 1);
+   return buf;
+}
+
 static void webdav_log_http_failure(const char *path,
       http_transfer_data_t *data, const char *err)
 {
@@ -1324,7 +1348,7 @@ static bool webdav_upload_rewind(void *userdata)
 static void webdav_do_update(bool success, webdav_cb_state_t *webdav_cb_st)
 {
    char            url_encoded[PATH_MAX_LENGTH];
-   char            condition[200];
+   char            conditional[768];
    int64_t         len;
    const char     *auth_header;
    char           *headers = NULL;
@@ -1365,16 +1389,8 @@ static void webdav_do_update(bool success, webdav_cb_state_t *webdav_cb_st)
    auth_header = webdav_get_auth_header("PUT", url_encoded);
    /* Replaces the version the caller knows, or none: another device's is
     * refused (412) */
-   if (webdav_version_condition(webdav_cb_st->version, condition, sizeof(condition)))
-   {
-      size_t auth_len = auth_header ? strlen(auth_header) : 0;
-      if ((headers = (char*)malloc(auth_len + strlen(condition) + 1)))
-      {
-         memcpy(headers, auth_header ? auth_header : "", auth_len);
-         strlcpy(headers + auth_len, condition, strlen(condition) + 1);
-         auth_header = headers;
-      }
-   }
+   auth_header = webdav_conditional(auth_header, webdav_cb_st->version, false,
+         conditional, sizeof(conditional), &headers);
    if (!task_push_webdav_put_stream(url_encoded,
          webdav_upload_source, webdav_upload_rewind, webdav_cb_st->rfile,
          (size_t)len, true, auth_header, webdav_update_cb, webdav_cb_st))
@@ -1535,6 +1551,25 @@ static bool webdav_update(const char *path, RFILE *rfile,
    return true;
 }
 
+static bool webdav_send_delete(webdav_cb_state_t *webdav_cb_st);
+
+/* What a removal leaves of the version it named: nothing known, and
+ * @refused where the server's file was another (412). */
+static void webdav_removed(webdav_cb_state_t *webdav_cb_st,
+      const http_transfer_data_t *data, bool success)
+{
+   cloud_sync_version_t *v = webdav_cb_st->version;
+   if (!v)
+      return;
+   if (!success && data && data->status == 412 && v->known && v->etag[0])
+      v->refused = true;
+   if (success || v->refused)
+   {
+      v->known   = false;
+      v->etag[0] = '\0';
+   }
+}
+
 static void webdav_delete_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
@@ -1556,25 +1591,38 @@ static void webdav_delete_cb(retro_task_t *task, void *task_data,
 
    if (webdav_retry_auth(data, &webdav_cb_st->reauthed))
    {
-      char            url_encoded[PATH_MAX_LENGTH];
-      const char     *auth_header;
-
-      if (!webdav_url_for_path(url_encoded, sizeof(url_encoded), webdav_cb_st->path, NULL))
+      if (!webdav_send_delete(webdav_cb_st))
       {
          webdav_cb_st->cb(webdav_cb_st->user_data, webdav_cb_st->path, false, NULL);
          free(webdav_cb_st);
-         return;
       }
-
-      RARCH_DBG("[webdav] DELETE %s\n", url_encoded);
-      auth_header = webdav_get_auth_header("DELETE", url_encoded);
-      if (!task_push_webdav_delete(url_encoded, true, auth_header, webdav_delete_cb, webdav_cb_st))
-         webdav_delete_cb(NULL, NULL, webdav_cb_st, NULL);
       return;
    }
 
+   webdav_removed(webdav_cb_st, data, success);
    webdav_cb_st->cb(webdav_cb_st->user_data, webdav_cb_st->path, success, NULL);
    free(webdav_cb_st);
+}
+
+/* DELETE of the request's file, only as its caller knows it. False when
+ * it has no URL. */
+static bool webdav_send_delete(webdav_cb_state_t *webdav_cb_st)
+{
+   char        url_encoded[PATH_MAX_LENGTH];
+   char        conditional[768];
+   char       *headers = NULL;
+   const char *auth_header;
+
+   if (!webdav_url_for_path(url_encoded, sizeof(url_encoded), webdav_cb_st->path, NULL))
+      return false;
+
+   RARCH_DBG("[webdav] DELETE %s\n", url_encoded);
+   auth_header = webdav_conditional(webdav_get_auth_header("DELETE", url_encoded),
+         webdav_cb_st->version, true, conditional, sizeof(conditional), &headers);
+   if (!task_push_webdav_delete(url_encoded, true, auth_header, webdav_delete_cb, webdav_cb_st))
+      webdav_delete_cb(NULL, NULL, webdav_cb_st, NULL);
+   free(headers);
+   return true;
 }
 
 static void webdav_do_backup(bool success, webdav_cb_state_t *webdav_cb_st);
@@ -1593,7 +1641,11 @@ static void webdav_backup_cb(retro_task_t *task, void *task_data,
       return;
    }
 
-   if (webdav_next_backup(webdav_cb_st, data))
+   /* 412 is a backup name that is taken, or with a version named, a file
+    * that is not that version: one more name tells which */
+   if (     !(     webdav_cb_st->taken && webdav_cb_st->version
+               && webdav_cb_st->version->known && webdav_cb_st->version->etag[0])
+         && webdav_next_backup(webdav_cb_st, data))
    {
       webdav_do_backup(true, webdav_cb_st);
       return;
@@ -1610,6 +1662,7 @@ static void webdav_backup_cb(retro_task_t *task, void *task_data,
       return;
    }
 
+   webdav_removed(webdav_cb_st, data, success);
    webdav_cb_st->cb(webdav_cb_st->user_data, webdav_cb_st->path, success, NULL);
    free(webdav_cb_st);
 }
@@ -1620,6 +1673,8 @@ static void webdav_do_backup(bool success, webdav_cb_state_t *webdav_cb_st)
    char            dest_encoded[PATH_MAX_LENGTH];
    char            dest[PATH_MAX_LENGTH];
    char            url_encoded[PATH_MAX_LENGTH];
+   char            conditional[768];
+   char           *headers = NULL;
 
    if (!webdav_cb_st)
       return;
@@ -1642,12 +1697,16 @@ static void webdav_do_backup(bool success, webdav_cb_state_t *webdav_cb_st)
    }
 
    RARCH_DBG("[webdav] MOVE %s -> %s\n", url_encoded, dest_encoded);
-   auth_header = webdav_get_auth_header("MOVE", url_encoded);
+   /* Moved away only as the caller knows it */
+   auth_header = webdav_conditional(webdav_get_auth_header("MOVE", url_encoded),
+         webdav_cb_st->version, true, conditional, sizeof(conditional), &headers);
    if (!task_push_webdav_move(url_encoded, dest_encoded, true, auth_header, webdav_backup_cb, webdav_cb_st))
       webdav_backup_cb(NULL, NULL, webdav_cb_st, NULL);
+   free(headers);
 }
 
-static bool webdav_delete(const char *path, cloud_sync_complete_handler_t cb, void *user_data)
+static bool webdav_delete(const char *path, cloud_sync_version_t *version,
+      cloud_sync_complete_handler_t cb, void *user_data)
 {
    webdav_cb_state_t *webdav_cb_st = (webdav_cb_state_t*)calloc(1, sizeof(webdav_cb_state_t));
    settings_t        *settings     = config_get_ptr();
@@ -1657,6 +1716,7 @@ static bool webdav_delete(const char *path, cloud_sync_complete_handler_t cb, vo
 
    webdav_cb_st->cb        = cb;
    webdav_cb_st->user_data = user_data;
+   webdav_cb_st->version   = version;
    strlcpy(webdav_cb_st->path, path, sizeof(webdav_cb_st->path));
 
    /*
@@ -1666,19 +1726,11 @@ static bool webdav_delete(const char *path, cloud_sync_complete_handler_t cb, vo
     */
    if (settings->bools.cloud_sync_destructive)
    {
-      const char *auth_header;
-      char url_encoded[PATH_MAX_LENGTH];
-
-      if (!webdav_url_for_path(url_encoded, sizeof(url_encoded), path, NULL))
+      if (!webdav_send_delete(webdav_cb_st))
       {
          free(webdav_cb_st);
          return false;
       }
-
-      RARCH_DBG("[webdav] DELETE %s\n", url_encoded);
-      auth_header = webdav_get_auth_header("DELETE", url_encoded);
-      if (!task_push_webdav_delete(url_encoded, true, auth_header, webdav_delete_cb, webdav_cb_st))
-         webdav_delete_cb(NULL, NULL, webdav_cb_st, NULL);
    }
    else
    {

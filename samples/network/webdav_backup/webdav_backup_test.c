@@ -344,7 +344,7 @@ static void test_delete_already_gone(void)
       {
          bool want = status[i] == 204 || status[i] == 404 || status[i] == 410;
          start_fresh(&run, destructive != 0);
-         CHECK(webdav_delete("saves/a.srm", on_done, &run), "delete must start");
+         CHECK(webdav_delete("saves/a.srm", NULL, on_done, &run), "delete must start");
          serve_all(&run, status[i], NULL);
          CHECK(run.calls == 1 && run.success == want,
                "%s: %d must report %s once, got %u reports, success %d",
@@ -383,7 +383,7 @@ static void test_requests_that_cannot_start(const char *tmp)
             started = webdav_update("saves/a.srm", rfile, NULL, on_done, &run);
          }
          else
-            started = webdav_delete("saves/a.srm", on_done, &run);
+            started = webdav_delete("saves/a.srm", NULL, on_done, &run);
          serve_all(&run, 201, c[op].challenge);
          fired           = !stub_fail_start;
          stub_fail_start = 0;
@@ -422,7 +422,7 @@ static void test_backup_name_taken(const char *tmp)
 
          start_fresh(&run, false);
          if (op)
-            webdav_delete("saves/a.srm", on_done, &run);
+            webdav_delete("saves/a.srm", NULL, on_done, &run);
          else
          {
             rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
@@ -638,6 +638,81 @@ static void test_version_condition(const char *tmp)
    filestream_close(rfile);
    config_get_ptr()->bools.cloud_sync_destructive = true;
    filestream_write_file(tmp, "SAVEDATA", 8);
+
+   /* A delete removes only the version named, and none is known after */
+   {
+      static const struct { int status; bool ok, refused, known; } d[] = {
+         { 204, true,  false, false },
+         { 404, true,  false, false },
+         { 412, false, true,  false },
+         { 500, false, false, true  }
+      };
+      for (i = 0; i < sizeof(d) / sizeof(d[0]); i++)
+      {
+         start_fresh(&run, true);
+         memset(&v, 0, sizeof(v));
+         v.known = true;
+         strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+         CHECK(webdav_delete("a.srm", &v, on_done, &run), "delete must start");
+         CHECK(!strcmp(stub_pending.method, "DELETE")
+               && strstr(stub_pending.headers, "Authorization: ") == stub_pending.headers
+               && strstr(stub_pending.headers, "If-Match: \"v1\"\r\n"),
+               "delete names the version, got %s", stub_pending.headers);
+         if (!i)
+         {
+            /* asked again for its credentials, it names it again */
+            reply(401, challenge_headers);
+            CHECK(stub_has_pending && !strcmp(stub_pending.method, "DELETE")
+                  && strstr(stub_pending.headers, "If-Match: \"v1\"\r\n"),
+                  "the delete sent again names the version too");
+         }
+         reply(d[i].status, NULL);
+         CHECK(run.calls == 1 && run.success == d[i].ok && v.refused == d[i].refused
+               && v.known == d[i].known, "delete answered %d: ok %d refused %d known %d",
+               d[i].status, run.success, v.refused, v.known);
+      }
+      /* Nothing to name: whatever is there goes */
+      for (i = 0; i < 3; i++)
+      {
+         start_fresh(&run, true);
+         memset(&v, 0, sizeof(v));
+         v.known = i == 1;
+         webdav_delete("a.srm", i == 2 ? NULL : &v, on_done, &run);
+         CHECK(!strstr(stub_pending.headers, "If-"), "delete %u asks for nothing", i);
+         reply(412, NULL);
+         CHECK(!v.refused, "and an answer it did not ask for refuses nothing");
+      }
+      /* Moved to the backups, the same: a 412 is the version or a name
+       * that is taken, and one more name tells */
+      for (i = 0; i < 2; i++)
+      {
+         unsigned moves = 0;
+         char     first[sizeof(stub_pending.dest)];
+         start_fresh(&run, false);
+         webdav_state_get_ptr()->dav_verified = true;
+         memset(&v, 0, sizeof(v));
+         v.known = true;
+         strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+         webdav_delete("a.srm", &v, on_done, &run);
+         while (stub_has_pending && strcmp(stub_pending.method, "MOVE"))
+            reply(201, NULL);
+         CHECK(stub_has_pending && strstr(stub_pending.headers, "If-Match: \"v1\"\r\n"),
+               "the move names the version");
+         strlcpy(first, stub_pending.dest, sizeof(first));
+         reply(412, NULL);
+         CHECK(stub_has_pending && !strcmp(stub_pending.method, "MOVE")
+               && strcmp(first, stub_pending.dest)
+               && strstr(stub_pending.headers, "If-Match: \"v1\"\r\n"),
+               "another name is tried, for the same version");
+         reply(i ? 201 : 412, NULL);
+         while (stub_has_pending && moves++ < 12)
+            reply(412, NULL);
+         CHECK(!moves && run.calls == 1 && run.success == (i != 0)
+               && v.refused == !i && !v.known,
+               "move %u: ok %d refused %d after %u more", i, run.success, v.refused, moves);
+      }
+      config_get_ptr()->bools.cloud_sync_destructive = true;
+   }
 }
 
 int main(void)

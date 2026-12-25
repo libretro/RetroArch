@@ -161,7 +161,7 @@ bool cloud_sync_read(const char *path, const char *file,
 bool cloud_sync_update(const char *path, RFILE *file,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 { (void)path; (void)file; (void)cb; (void)user_data; transfers++; return false; }
-bool cloud_sync_free(const char *path, cloud_sync_complete_handler_t cb,
+bool cloud_sync_free(const char *path, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb,
       void *user_data)
 { (void)path; (void)cb; (void)user_data; transfers++; return false; }
 void cloud_sync_poll(cloud_sync_poll_budget_t within, void *budget) { (void)within; (void)budget; }

@@ -171,10 +171,11 @@ static bool drv_update(const char *path, RFILE *file,
    cb(ud, path, true, file);
    return true;
 }
-static bool drv_free(const char *path, cloud_sync_complete_handler_t cb,
+static bool drv_free(const char *path, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb,
       void *ud)
 {
    drv_enter("free", path);
+   drv_version(version, "");
    cb(ud, path, false, NULL);
    return true;
 }
@@ -285,7 +286,7 @@ int main(void)
    strcpy(local, "XXXXXXXXXXXX");
    CHECK(cloud_sync_read("missing", "/local/m", NULL, on_done, (void*)3), "read queued");
    CHECK(cloud_sync_update("saves/b.srm", upload_file, NULL, on_done, (void*)4), "update queued");
-   CHECK(cloud_sync_free("saves/c.srm", on_done, (void*)5), "free queued");
+   CHECK(cloud_sync_free("saves/c.srm", NULL, on_done, (void*)5), "free queued");
    CHECK(cloud_sync_end(on_done, (void*)6), "end queued");
 
    for (i = 0; i < 2000 && entered_count() == 0; i++)
@@ -468,6 +469,30 @@ int main(void)
       cloud_sync_update("saves/b.srm", upload_file, NULL, on_done, (void*)3);
       gate_release(1);
       CHECK(wait_results(3) && !version_seen, "and none given is none");
+      /* a free as an update; and what a reader has is the driver's to
+       * see, never what an earlier answer said of it */
+      v.known = v.refused = v.same = true;
+      strcpy(v.etag, "mine");
+      strcpy(v.have, "had");
+      cloud_sync_free("saves/b.srm", &v, on_done, (void*)4);
+      gate_release(1);
+      CHECK(wait_results(4), "the free completes");
+      if (i)
+         CHECK(version_seen == &v && version_was.known && !version_was.refused
+               && !version_was.same && !strcmp(version_was.etag, "mine"),
+               "the driver removes the version named");
+      else
+         CHECK(!version_seen && !v.known && !v.refused && !v.same && !*v.etag,
+               "no versions kept: a free is handed none");
+      v.same = true;
+      cloud_sync_read("saves/a.srm", "/l", &v, on_done, (void*)5);
+      gate_release(1);
+      CHECK(wait_results(5) && !strcmp(v.have, "had"), "what the reader has stays");
+      if (i)
+         CHECK(version_seen == &v && !version_was.same && !strcmp(version_was.have, "had"),
+               "and the driver sees it, with no answer yet");
+      else
+         CHECK(!version_seen && !v.same, "no versions kept: nothing is the same");
       cloud_sync_deinit(2000);
    }
    blocking.flags = CLOUD_SYNC_DRIVER_FLG_BLOCKING;
@@ -511,7 +536,7 @@ int main(void)
    reset();
    blocking.flags = 0;
    gate_release(1);
-   CHECK(cloud_sync_free("direct", on_done, (void*)9), "direct call");
+   CHECK(cloud_sync_free("direct", NULL, on_done, (void*)9), "direct call");
    CHECK(nresults == 1 && results[0].tag == 9 && results[0].thread == me
          && driver_thread == me, "direct call completes inline on this thread");
 

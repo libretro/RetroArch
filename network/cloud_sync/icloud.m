@@ -264,7 +264,7 @@ static bool icloud_update(const char *p, RFILE *rfile, cloud_sync_version_t *ver
    return true;
 }
 
-static bool icloud_delete(const char *p, cloud_sync_complete_handler_t cb, void *user_data)
+static bool icloud_delete(const char *p, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    NSString *path = [NSString stringWithUTF8String:p];
    bool      keep = icloud_ck_wants_backup(p);

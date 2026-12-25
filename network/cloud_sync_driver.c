@@ -145,7 +145,7 @@ typedef struct cloud_sync_op
    cloud_sync_complete_handler_t cb;
    void                         *user_data;
    RFILE                        *file;  /* UPDATE's file; then the result's */
-   cloud_sync_version_t         *version; /* READ's and UPDATE's, the caller's */
+   cloud_sync_version_t         *version; /* the caller's, but for BEGIN and END */
    char                         *path;  /* NULL for BEGIN and END */
    char                         *local; /* READ's local file */
    unsigned                      flags;
@@ -201,7 +201,7 @@ static void cloud_sync_op_run(cloud_sync_op_t *op)
                cloud_sync_op_capture, op);
          break;
       case CLOUD_SYNC_OP_FREE:
-         driver->cloud_sync_free(op->path, cloud_sync_op_capture, op);
+         driver->cloud_sync_free(op->path, op->version, cloud_sync_op_capture, op);
          break;
    }
    /* A call that never called back failed; an upload's file goes back
@@ -503,6 +503,7 @@ static cloud_sync_version_t *cloud_sync_version_for(
    if (!version)
       return NULL;
    version->refused = false;
+   version->same    = false;
    if (read || !keeps)
    {
       version->known   = false;
@@ -543,16 +544,17 @@ bool cloud_sync_update(const char *path, RFILE *file,
    return driver->cloud_sync_update(path, file, version, cb, user_data);
 }
 
-bool cloud_sync_free(const char *path,
+bool cloud_sync_free(const char *path, cloud_sync_version_t *version,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
    const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
    if (!driver || !driver->cloud_sync_free)
       return false;
+   version = cloud_sync_version_for(driver, version, false);
 #ifdef CLOUD_SYNC_ASYNC
    if (CLOUD_SYNC_BLOCKING(driver))
       return cloud_sync_op_push(driver, CLOUD_SYNC_OP_FREE,
-            path, NULL, NULL, NULL, cb, user_data);
+            path, NULL, NULL, version, cb, user_data);
 #endif
-   return driver->cloud_sync_free(path, cb, user_data);
+   return driver->cloud_sync_free(path, version, cb, user_data);
 }

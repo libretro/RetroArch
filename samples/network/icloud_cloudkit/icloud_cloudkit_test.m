@@ -496,7 +496,7 @@ static void test_deletes(void)
    config_get_ptr()->bools.cloud_sync_destructive = true;
    server_put("saves/a.srm", "OLD");
    memset(&r, 0, sizeof(r));
-   icloud_delete("saves/a.srm", on_report, &r);
+   icloud_delete("saves/a.srm", NULL, on_report, &r);
    wait_reports(&r);
    check_once("destructive delete", &r, true);
    CHECK(!records_at("saves/a.srm", &rec) && !backups_of("saves/a.srm", &bak),
@@ -509,7 +509,7 @@ static void test_deletes(void)
    {
       /* The caller's path is gone once the call returns */
       char *path = strdup("saves/a.srm");
-      icloud_delete(path, on_report, &r);
+      icloud_delete(path, NULL, on_report, &r);
       memset(path, '#', strlen(path));
       free(path);
    }
@@ -524,7 +524,7 @@ static void test_deletes(void)
    server_put("saves/a.srm", "OLD");
    db().failDelete = YES;
    memset(&r, 0, sizeof(r));
-   icloud_delete("saves/a.srm", on_report, &r);
+   icloud_delete("saves/a.srm", NULL, on_report, &r);
    wait_reports(&r);
    check_once("delete, server refused", &r, false);
 
@@ -532,13 +532,13 @@ static void test_deletes(void)
    server_put("saves/a.srm", "OLD");
    db().failQuery = YES;
    memset(&r, 0, sizeof(r));
-   icloud_delete("saves/a.srm", on_report, &r);
+   icloud_delete("saves/a.srm", NULL, on_report, &r);
    wait_reports(&r);
    check_once("delete, lookup failed", &r, false);
 
    fresh_db();
    memset(&r, 0, sizeof(r));
-   icloud_delete("saves/missing.srm", on_report, &r);
+   icloud_delete("saves/missing.srm", NULL, on_report, &r);
    wait_reports(&r);
    check_once("delete of a missing file", &r, true);
 }

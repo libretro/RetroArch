@@ -353,7 +353,7 @@ static void test_cut_off_between_renames(void)
    fresh_share("");
    fake_smb_put("saves/a.srm.rareplaced", "OLD-SAVE-DATA");
    memset(&done, 0, sizeof(done));
-   smb_free("saves/a.srm", on_done, &done);
+   smb_free("saves/a.srm", NULL, on_done, &done);
    CHECK(done.calls == 1 && done.success
          && !fake_smb_find("saves/a.srm.rareplaced")
          && !fake_smb_find("saves/a.srm"),
@@ -415,7 +415,7 @@ static void test_backup_name_taken(void)
             config_get_ptr()->bools.cloud_sync_destructive = false;
             smb_sync_capture();
             memset(&done, 0, sizeof(done));
-            smb_free("saves/a.srm", on_done, &done);
+            smb_free("saves/a.srm", NULL, on_done, &done);
          }
          else
             upload("saves/a.srm", "NEW", false, &done);

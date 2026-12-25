@@ -93,7 +93,7 @@ static int first_sync_bad(void)
          bad++;
       }
       ok = false;
-      smb_free(missing[i], on_done, &ok);
+      smb_free(missing[i], NULL, on_done, &ok);
       if (!ok)
       {
          fprintf(stderr, "FAIL: free of missing %s\n", missing[i]);

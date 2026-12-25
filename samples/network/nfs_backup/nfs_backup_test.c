@@ -191,7 +191,7 @@ static void delete_remote(const char *path, bool destructive, done_t *done)
    config_get_ptr()->bools.cloud_sync_destructive = destructive;
    nfs_sync_capture();
    memset(done, 0, sizeof(*done));
-   nfs_free(path, on_done, done);
+   nfs_free(path, NULL, on_done, done);
 }
 
 /* files named <prefix>-yymmdd-hhmmss[-n] */

@@ -468,7 +468,8 @@ fail:
 
 /* A file the server answers is not there counts as removed. With
  * destructive sync off the file is renamed to a backup name instead. */
-static bool nfs_free(const char *path, cloud_sync_complete_handler_t cb,
+static bool nfs_free(const char *path,
+      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb,
       void *user_data)
 {
    nfs_sync_scratch_t *s        = nfs_st.s;

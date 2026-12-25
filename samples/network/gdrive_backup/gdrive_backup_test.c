@@ -308,7 +308,7 @@ static void test_answer_without_a_list(const char *tmp)
          if (op == 0)
             gdrive_read("saves/a.srm", tmp, NULL, on_done, &run);
          else if (op == 1)
-            gdrive_delete("saves/a.srm", on_done, &run);
+            gdrive_delete("saves/a.srm", NULL, on_done, &run);
          else
          {
             rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,

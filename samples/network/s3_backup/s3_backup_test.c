@@ -224,7 +224,7 @@ static void run_op(bool is_delete, const char *path, bool destructive,
    stub_pending.overlapped = false;
 
    if (is_delete)
-      started = s3_free(path, on_done, run);
+      started = s3_free(path, NULL, on_done, run);
    else
    {
       rfile   = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
@@ -422,7 +422,7 @@ static void test_missing_or_failed(const char *tmp)
             c[i].missing ? "count as no such object" : "fail");
 
       memset(&run, 0, sizeof(run));
-      CHECK(s3_free("saves/a.srm", on_done, &run), "delete must start");
+      CHECK(s3_free("saves/a.srm", NULL, on_done, &run), "delete must start");
       answer(c[i].status, c[i].body);
       CHECK(run.calls == 1 && run.success == c[i].missing,
             "delete: %d, %s: must %s", c[i].status, body,
@@ -682,7 +682,7 @@ static void test_names_out_of_memory(const char *tmp)
       else if (i == 4)
          started = s3_read("saves/a.srm", tmp, NULL, on_done, &run);
       else
-         started = s3_free("saves/a.srm", on_done, &run);
+         started = s3_free("saves/a.srm", NULL, on_done, &run);
       fail_alloc = 0;
       CHECK(!started && !stub_has_pending && !run.calls,
             "%s, out of memory: it started anyway", what[i]);
@@ -872,7 +872,7 @@ static void test_version_condition(const char *tmp)
       resp.data = (char*)b; resp.len = strlen(b); \
       req.cb(NULL, &resp, req.user_data, NULL); } while (0)
 #define READ(path, st, h) do { stub_has_pending = false; memset(&v, 0xff, sizeof(v)); \
-      v.refused = false; \
+      v.refused = v.same = false; v.have[0] = '\0'; \
       s3_read(path, tmp, &v, on_read, NULL); REPLY(st, h, ""); } while (0)
 #define PUT(path, ver) do { memset(&run, 0, sizeof(run)); stub_has_pending = false; \
       CHECK(s3_update_upload(path, rfile, ver, on_done, &run), "upload must start"); } while (0)
@@ -976,6 +976,119 @@ static void test_version_condition(const char *tmp)
    CHECK(strstr(stub_pending.headers, "If-Match") != NULL, "another endpoint is asked again");
    REPLY(200, v2, "");
    filestream_close(rfile);
+
+   /* A delete removes only the version named, and none is known after */
+   {
+      static const struct { int status; const char *body; bool ok, refused, known; } d[] = {
+         { 204, "", true,  false, false },
+         { 404, "<Error><Code>NoSuchKey</Code></Error>", true, false, false },
+         { 412, "<Error><Code>PreconditionFailed</Code></Error>", false, true, false },
+         { 409, "<Error><Code>ConditionalRequestConflict</Code></Error>", false, true, false },
+         { 500, "", false, false, true }
+      };
+#define FREE(ver) do { memset(&run, 0, sizeof(run)); stub_has_pending = false; \
+      CHECK(s3_free("saves/a.srm", ver, on_done, &run), "delete must start"); } while (0)
+#define NAMED() do { memset(&v, 0, sizeof(v)); v.known = true; \
+      strlcpy(v.etag, "\"v1\"", sizeof(v.etag)); } while (0)
+      use_endpoint("https://bucket.s3.us-east-1.amazonaws.com/retroarch/");
+      config_get_ptr()->bools.cloud_sync_destructive = true;
+      for (i = 0; i < sizeof(d) / sizeof(d[0]); i++)
+      {
+         NAMED();
+         FREE(&v);
+         CHECK(!strcmp(stub_pending.method, "DELETE")
+               && strstr(stub_pending.headers, "\r\nIf-Match: \"v1\"\r\n")
+               && !strstr(stub_pending.headers, "if-match"),
+               "delete names the version, unsigned, got %s", stub_pending.headers);
+         REPLY(d[i].status, NULL, d[i].body);
+         CHECK(run.calls == 1 && run.success == d[i].ok && v.refused == d[i].refused
+               && v.known == d[i].known, "delete answered %d: ok %d refused %d known %d",
+               d[i].status, run.success, v.refused, v.known);
+      }
+      /* Nothing to name: whatever is there goes */
+      for (i = 0; i < 3; i++)
+      {
+         memset(&v, 0, sizeof(v));
+         v.known = i == 1;
+         FREE(i == 2 ? NULL : &v);
+         CHECK(!strstr(stub_pending.headers, "If-"), "delete %u asks for nothing", i);
+         REPLY(409, NULL, "");
+         CHECK(!v.refused, "and an answer it did not ask for refuses nothing");
+      }
+      /* The copy kept of it is asked for nothing; the delete after it is */
+      config_get_ptr()->bools.cloud_sync_destructive = false;
+      NAMED();
+      FREE(&v);
+      CHECK(stub_has_pending && !strcmp(stub_pending.method, "PUT")
+            && !strstr(stub_pending.headers, "If-"), "the copy asks for nothing");
+      REPLY(200, NULL, "");
+      CHECK(stub_has_pending && !strcmp(stub_pending.method, "DELETE")
+            && strstr(stub_pending.headers, "If-Match: \"v1\"\r\n"),
+            "the delete after the backup names the version");
+      REPLY(412, NULL, "");
+      CHECK(run.calls == 1 && !run.success && v.refused, "and is refused as any other");
+      config_get_ptr()->bools.cloud_sync_destructive = true;
+      /* No conditional requests: sent again without, and from then on */
+      for (i = 0; i < 2; i++)
+      {
+         NAMED();
+         FREE(&v);
+         if (!i)
+         {
+            CHECK(strstr(stub_pending.headers, "If-Match") != NULL, "asked for at first");
+            REPLY(501, NULL, "<Error><Code>NotImplemented</Code></Error>");
+            CHECK(!run.calls && stub_has_pending, "sent again");
+         }
+         CHECK(!strstr(stub_pending.headers, "If-"), "delete %u: without the condition", i);
+         REPLY(204, NULL, "");
+         CHECK(run.calls == 1 && run.success && !v.refused, "and reported once");
+      }
+#undef FREE
+#undef NAMED
+   }
+
+   /* A reader that has a file is not sent it again: asked by its MD5,
+    * which is the version of an object sent whole */
+   {
+      static const char *have[] = { "0123456789abcdef0123456789abcdef", "",
+         "0123456789abcdef", "0123456789abcdef0123456789abcde\"" };
+      use_endpoint("https://bucket.s3.us-east-1.amazonaws.com/retroarch/");
+      for (i = 0; i < 4; i++)
+      {
+         memset(&v, 0, sizeof(v));
+         strlcpy(v.have, have[i], sizeof(v.have));
+         memset(&run, 0, sizeof(run));
+         stub_has_pending = false;
+         CHECK(s3_read("saves/a.srm", tmp, &v, on_done, &run), "read must start");
+         if (i)
+         {
+            CHECK(!strstr(stub_pending.headers, "If-"), "read %u names nothing", i);
+            REPLY(304, NULL, "");
+            CHECK(run.calls == 1 && !run.success && !v.same && !v.known,
+                  "and an answer it did not ask for is a failure");
+            continue;
+         }
+         CHECK(strstr(stub_pending.headers,
+                  "\r\nIf-None-Match: \"0123456789abcdef0123456789abcdef\"\r\n")
+               && !strstr(stub_pending.headers, "if-none-match"),
+               "read names the file had, unsigned, got %s", stub_pending.headers);
+         REPLY(304, NULL, "");
+         CHECK(run.calls == 1 && run.success && v.same && v.known && !v.refused
+               && !strcmp(v.etag, "\"0123456789abcdef0123456789abcdef\""),
+               "the server has it: ok %d same %d \"%s\"", run.success, v.same, v.etag);
+      }
+      /* Another file is sent as ever */
+      memset(&v, 0, sizeof(v));
+      strlcpy(v.have, have[0], sizeof(v.have));
+      stub_has_pending = false;
+      s3_read("saves/a.srm", tmp, &v, on_read, NULL);
+      REPLY(200, v1, "");
+      CHECK(!v.same && v.known && !strcmp(v.etag, "\"v1\""), "another file: its own version");
+      stub_has_pending = false;
+      s3_read("saves/a.srm", tmp, &v, on_read, NULL);
+      REPLY(404, NULL, "<Error><Code>NoSuchKey</Code></Error>");
+      CHECK(!v.same && v.known && !*v.etag, "no file: none");
+   }
 }
 
 /* What a URL is signed for */

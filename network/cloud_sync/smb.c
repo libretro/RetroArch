@@ -623,7 +623,7 @@ static bool smb_update(const char *path, RFILE *rfile,
 }
 
 static bool smb_free(const char *path,
-      cloud_sync_complete_handler_t cb, void *user_data)
+      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    char smb_path[PATH_MAX_LENGTH];
    struct smb2_stat_64 st;

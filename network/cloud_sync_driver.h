@@ -38,12 +38,19 @@ RETRO_BEGIN_DECLS
  * A read leaves what it read here. An update replaces only this version
  * - with an empty @etag, only if there is no file - or whatever is there
  * when it is not known; it leaves the new file's version, or @refused
- * when the server's was another. */
+ * when the server's was another. A free removes only this version, and
+ * is @refused the same way.
+ *
+ * @have is the MD5, in hex, of a file the caller has already, or empty:
+ * a read may answer that the server's is that file (@same, with no file
+ * handed over) where it can tell without sending it. */
 typedef struct
 {
    char etag[160];
+   char have[33];
    bool known;
    bool refused;
+   bool same;
 } cloud_sync_version_t;
 
 /* Backups are named by the second. A name that is taken is left alone
@@ -60,7 +67,7 @@ typedef struct cloud_sync_driver
    /* @version may be NULL */
    bool (*cloud_sync_read)(const char *path, const char *file, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data);
    bool (*cloud_sync_update)(const char *path, RFILE *file, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data);
-   bool (*cloud_sync_free)(const char *path, cloud_sync_complete_handler_t cb, void *user_data);
+   bool (*cloud_sync_free)(const char *path, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data);
 
    const char *ident;
    unsigned flags;
@@ -134,7 +141,7 @@ bool cloud_sync_end(cloud_sync_complete_handler_t cb, void *user_data);
 
 bool cloud_sync_read(const char *path, const char *file, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data);
 bool cloud_sync_update(const char *path, RFILE *file, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data);
-bool cloud_sync_free(const char *path, cloud_sync_complete_handler_t cb, void *user_data);
+bool cloud_sync_free(const char *path, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data);
 
 /**
  * cloud_sync_poll:

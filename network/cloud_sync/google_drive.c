@@ -2120,7 +2120,7 @@ static void gdrive_do_delete(gdrive_cb_state_t *cb_st)
 }
 
 static bool gdrive_delete(const char *path,
-      cloud_sync_complete_handler_t cb, void *user_data)
+      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    gdrive_cb_state_t *cb_st =
       (gdrive_cb_state_t *)calloc(1, sizeof(*cb_st));

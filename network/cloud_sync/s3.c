@@ -873,6 +873,8 @@ static void s3_log_http_failure(const char *path,
 
 static bool s3_update_upload(const char *path, RFILE *file, cloud_sync_version_t *version,
       cloud_sync_complete_handler_t cb, void *user_data);
+static bool s3_delete_object(const char *path, cloud_sync_version_t *version,
+      cloud_sync_complete_handler_t cb, void *user_data);
 
 static bool s3_body_has(const http_transfer_data_t *data, const char *tag)
 {
@@ -972,22 +974,34 @@ static size_t s3_version_condition(const cloud_sync_version_t *v,
 }
 
 /* Adds to the request @auth_header signs that it replaces @version, or
- * no object: another device's is refused (412). The condition needs no
+ * no object: another device's is refused (412). With @as, the header of
+ * that name with @version's ETag instead. The condition needs no
  * signing. False when the request asks for nothing. */
-static bool s3_add_condition(char **auth_header, const cloud_sync_version_t *version)
+static bool s3_add_condition_as(char **auth_header,
+      const cloud_sync_version_t *version, const char *as)
 {
    char   condition[200];
    size_t auth_len = strlen(*auth_header);
    char  *with;
 
-   if (     s3_state_get_ptr()->unconditional
-         || !s3_version_condition(version, condition, sizeof(condition))
-         || !(with = (char*)realloc(*auth_header, auth_len + strlen(condition) + 1)))
+   if (as)
+   {
+      size_t _len = strlcpy(condition, as, sizeof(condition));
+      _len       += strlcpy(condition + _len, version->etag, sizeof(condition) - _len);
+      strlcpy(condition + _len, "\r\n", sizeof(condition) - _len);
+   }
+   else if (     s3_state_get_ptr()->unconditional
+         || !s3_version_condition(version, condition, sizeof(condition)))
+      return false;
+   if (!(with = (char*)realloc(*auth_header, auth_len + strlen(condition) + 1)))
       return false;
    strlcpy(with + auth_len, condition, strlen(condition) + 1);
    *auth_header = with;
    return true;
 }
+
+#define s3_add_condition(auth_header, version) \
+   s3_add_condition_as(auth_header, version, NULL)
 
 static void s3_read_cb(retro_task_t *task, void *task_data, void *user_data, const char *err)
 {
@@ -1005,7 +1019,7 @@ static void s3_read_cb(retro_task_t *task, void *task_data, void *user_data, con
    if (!data)
       RARCH_WARN(S3_PFX "Did not get HTTP data for read '%s'%s%s\n",
             s3_cb_st->path, (err && *err) ? ": " : "", (err && *err) ? err : "");
-   else if (!success)
+   else if (!success && !(data->status == 304 && s3_cb_st->conditional))
       s3_log_http_failure(s3_cb_st->path, data, err);
 
    /* The body went to the file as it arrived */
@@ -1022,6 +1036,15 @@ static void s3_read_cb(retro_task_t *task, void *task_data, void *user_data, con
 
    s3_version_seen(s3_cb_st->version, data, success,
          !(data && data->status >= 200 && data->status < 300));
+   /* The file the caller has */
+   if (data && data->status == 304 && s3_cb_st->conditional)
+   {
+      cloud_sync_version_t *v = s3_cb_st->version;
+      v->known = true;
+      v->same  = true;
+      snprintf(v->etag, sizeof(v->etag), "\"%s\"", v->have);
+      success  = true;
+   }
 
    if (s3_cb_st->cb)
       s3_cb_st->cb(s3_cb_st->user_data, s3_cb_st->path, success, file);
@@ -1091,6 +1114,33 @@ static void s3_delete_cb(retro_task_t *task, void *task_data, void *user_data, c
             s3_cb_st->path, (err && *err) ? ": " : "", (err && *err) ? err : "");
    else if (!success)
       s3_log_http_failure(s3_cb_st->path, data, err);
+
+   /* As for an upload: an endpoint without conditional requests is asked
+    * again without, another device's object stays */
+   if (     s3_cb_st->conditional && data
+         && (data->status == 501 || s3_body_has(data, "NotImplemented")))
+   {
+      RARCH_WARN(S3_PFX "No conditional deletes here, deleting without.\n");
+      s3_state_get_ptr()->unconditional = true;
+      if (s3_delete_object(s3_cb_st->path, s3_cb_st->version,
+               s3_cb_st->cb, s3_cb_st->user_data))
+      {
+         free(s3_cb_st);
+         return;
+      }
+   }
+   if (s3_cb_st->version)
+   {
+      cloud_sync_version_t *v = s3_cb_st->version;
+      if (     !success && s3_cb_st->conditional && data
+            && (data->status == 412 || data->status == 409))
+         v->refused = true;
+      if (success || v->refused)
+      {
+         v->known   = false;
+         v->etag[0] = '\0';
+      }
+   }
 
    if (s3_cb_st->cb)
       s3_cb_st->cb(s3_cb_st->user_data, s3_cb_st->path, success, NULL);
@@ -2026,6 +2076,15 @@ static bool s3_read(const char *path, const char *file, cloud_sync_version_t *ve
       goto cleanup;
    }
 
+   /* A file sent whole has its MD5 for a version here: the caller's own
+    * is not sent again (304). Neither is this condition signed. */
+   if (version && strlen(version->have) == 32 && !strchr(version->have, '"'))
+   {
+      cloud_sync_version_t have;
+      snprintf(have.etag, sizeof(have.etag), "\"%s\"", version->have);
+      s3_cb_st->conditional = s3_add_condition_as(&auth_header, &have, "If-None-Match: ");
+   }
+
    RARCH_DBG(S3_PFX "Request URL: %s\n", url);
    RARCH_DBG(S3_PFX "Canonical URI: %s\n", canonical_uri);
 
@@ -2185,7 +2244,8 @@ cleanup:
 }
 
 /* Delete file from S3 */
-static bool s3_delete_object(const char *path, cloud_sync_complete_handler_t cb, void *user_data)
+static bool s3_delete_object(const char *path, cloud_sync_version_t *version,
+      cloud_sync_complete_handler_t cb, void *user_data)
 {
    s3_cb_state_t *s3_cb_st = (s3_cb_state_t*)calloc(1, sizeof(s3_cb_state_t));
    s3_state_t *s3_st = s3_state_get_ptr();
@@ -2213,6 +2273,11 @@ static bool s3_delete_object(const char *path, cloud_sync_complete_handler_t cb,
       RARCH_ERR(S3_PFX "Failed to build authorization header\n");
       goto cleanup;
    }
+
+   /* Removes the version the caller knows: another device's stays (412) */
+   s3_cb_st->version     = version;
+   s3_cb_st->conditional = version && version->known && version->etag[0]
+      && s3_add_condition(&auth_header, version);
 
    /* Perform HTTP DELETE request */
    success = s3_http_delete_async(url, auth_header, s3_cb_st);
@@ -2323,7 +2388,7 @@ static void s3_backup_cb(retro_task_t *task, void *task_data, void *user_data, c
    if (copied || missing)
    {
       bool started = st->is_delete
-         ? s3_delete_object(st->path, st->cb, st->user_data)
+         ? s3_delete_object(st->path, st->version, st->cb, st->user_data)
          : s3_update_upload(st->path, st->rfile, st->version, st->cb, st->user_data);
       /* Past this point the request is asynchronous: a start that
        * fails has to be reported here, since the caller was already
@@ -2425,11 +2490,12 @@ static bool s3_update(const char *path, RFILE *file, cloud_sync_version_t *versi
    return s3_update_upload(path, file, version, cb, user_data);
 }
 
-static bool s3_free(const char *path, cloud_sync_complete_handler_t cb, void *user_data)
+static bool s3_free(const char *path, cloud_sync_version_t *version,
+      cloud_sync_complete_handler_t cb, void *user_data)
 {
    if (s3_wants_backup(path))
-      return s3_backup_then(path, NULL, NULL, true, cb, user_data);
-   return s3_delete_object(path, cb, user_data);
+      return s3_backup_then(path, NULL, version, true, cb, user_data);
+   return s3_delete_object(path, version, cb, user_data);
 }
 
 /* S3 cloud sync driver */

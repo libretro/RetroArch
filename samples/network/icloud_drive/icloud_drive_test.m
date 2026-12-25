@@ -365,7 +365,7 @@ static void test_delete(void)
    path_in(cloud, sizeof(cloud), docs, "saves/old.srm");
    write_file(cloud, "old");
 
-   icloud_drive_delete("saves/old.srm", on_report, &r);
+   icloud_drive_delete("saves/old.srm", NULL, on_report, &r);
    wait_reports(&r);
    check_once("delete", &r, true);
    CHECK(access(cloud, F_OK) != 0, "delete: cloud file must be gone");
@@ -395,7 +395,7 @@ static void test_no_container(void)
    wait_reports(&ru);
    check_once("update, no iCloud container", &ru, false);
 
-   icloud_drive_delete("saves/a.srm", on_report, &rd);
+   icloud_drive_delete("saves/a.srm", NULL, on_report, &rd);
    wait_reports(&rd);
    check_once("delete, no iCloud container", &rd, false);
 
@@ -487,7 +487,7 @@ static void upload(const char *what, const char *rel, const char *text, bool suc
 static void delete_it(const char *what, const char *rel, bool success)
 {
    report_t r = {0};
-   icloud_drive_delete(rel, on_report, &r);
+   icloud_drive_delete(rel, NULL, on_report, &r);
    wait_reports(&r);
    check_once(what, &r, success);
 }

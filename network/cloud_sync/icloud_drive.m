@@ -297,7 +297,7 @@ static bool icloud_drive_update(const char *p, RFILE *rfile, cloud_sync_version_
    return true;
 }
 
-static bool icloud_drive_delete(const char *p, cloud_sync_complete_handler_t cb, void *user_data)
+static bool icloud_drive_delete(const char *p, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    char *path = strdup(p);
    bool  keep = icloud_drive_wants_backup(p);
