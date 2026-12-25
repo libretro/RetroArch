@@ -350,6 +350,8 @@ static void screenshot_readback_release(screenshot_task_state_t *state)
 {
    if (!state->readback.handle)
       return;
+   /* its rows were @frame */
+   state->frame = NULL;
    state->readback.release(state->readback.handle);
    state->readback.handle = NULL;
    if (state->readback.holds_driver)
@@ -360,31 +362,35 @@ static void screenshot_readback_release(screenshot_task_state_t *state)
  * out of the driver's memory. */
 static void screenshot_readback_land(screenshot_task_state_t *state)
 {
-   size_t pitch        = 0;
+   ptrdiff_t pitch     = 0;
    const uint8_t *rows = NULL;
    if (state->frame || !state->readback.handle)
       return;
    if (state->readback.wait_hdr)
    {
       size_t height  = VIDEO_SCALE_H(state->dims);
-      pitch          = (size_t)VIDEO_SCALE_W(state->dims) * 6;
+      bool landed;
+      pitch          = (ptrdiff_t)VIDEO_SCALE_W(state->dims) * 6;
       state->userbuf = malloc(pitch * height);
-      if (     state->userbuf
+      landed         = state->userbuf
             && state->readback.wait_hdr(state->readback.handle,
-               (uint16_t*)state->userbuf, &state->hdr))
+               (uint16_t*)state->userbuf, &state->hdr);
+      if (!state->readback.poll)
+         screenshot_readback_release(state);
+      if (landed)
       {
          state->flags |= SS_TASK_FLAG_HDR;
          state->frame  = (const uint8_t*)state->userbuf + (height - 1) * pitch;
          state->pitch  = -(int)pitch;
       }
-      screenshot_readback_release(state);
       return;
    }
    if ((rows = (const uint8_t*)state->readback.wait(
                state->readback.handle, &pitch)))
    {
       /* From the bottom, as every frame here is held */
-      state->frame = rows + (VIDEO_SCALE_H(state->dims) - 1) * pitch;
+      state->frame = rows
+         + (ptrdiff_t)(VIDEO_SCALE_H(state->dims) - 1) * pitch;
       state->pitch = -(int)pitch;
    }
 }
@@ -541,12 +547,9 @@ task_finished:
    if (state && state->userbuf)
       free(state->userbuf);
 
-   /* its rows were @frame */
-   if (state && state->readback.handle)
-   {
-      state->frame = NULL;
+   /* With a poll() it goes on the main thread, in the callback */
+   if (state && !state->readback.poll)
       screenshot_readback_release(state);
-   }
 
    if (state && !task->callback)
       task->state = NULL;
@@ -563,6 +566,63 @@ task_finished:
 static retro_task_t *screenshots_held[SCREENSHOTS_HELD_MAX];
 static unsigned      screenshots_held_count = 0;
 
+static void task_screenshot_callback(retro_task_t *task,
+      void *task_data,
+      void *user_data, const char *error);
+
+/* The driver is on its way out: what it reads back is waited for */
+static bool screenshot_poll_block = false;
+
+/* Asks the driver, once a check, whether the frame is there. On the main
+ * thread, the only one that a read with a poll() can be asked on. */
+static void task_screenshot_poll_handler(retro_task_t *task)
+{
+   retro_task_t *shot             = (retro_task_t*)task->state;
+   screenshot_task_state_t *state = (screenshot_task_state_t*)shot->state;
+   if (     (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+         || state->readback.poll(state->readback.handle,
+            screenshot_poll_block))
+      task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+/* It is: the screenshot's own task encodes it */
+static void task_screenshot_poll_callback(retro_task_t *task,
+      void *task_data,
+      void *user_data, const char *error)
+{
+   retro_task_t *shot = (retro_task_t*)task->state;
+   task->state        = NULL;
+   if (     !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+         && task_queue_push(shot))
+      return;
+   /* Never queued, so it ends here */
+   task_set_flags(shot, RETRO_TASK_FLG_CANCELLED, true);
+   task_screenshot_handler(shot);
+   task_screenshot_callback(shot, NULL, shot->user_data, NULL);
+   free(shot);
+}
+
+static bool screenshot_push(retro_task_t *task)
+{
+   screenshot_task_state_t *state = (screenshot_task_state_t*)task->state;
+   if (state->readback.poll)
+   {
+      retro_task_t *poll = task_init();
+      if (!poll)
+         return false;
+      poll->handler  = task_screenshot_poll_handler;
+      poll->callback = task_screenshot_poll_callback;
+      poll->state    = task;
+      task_set_flags(poll, RETRO_TASK_FLG_MAIN_THREAD
+            | RETRO_TASK_FLG_MUTE, true);
+      if (task_queue_push(poll))
+         return true;
+      free(poll);
+      return false;
+   }
+   return task_queue_push(task);
+}
+
 /* From a screenshot's callback: the next held one takes the claim. */
 static void screenshots_release_held(void)
 {
@@ -576,13 +636,15 @@ static void screenshots_release_held(void)
       screenshots_held[i - 1] = screenshots_held[i];
    screenshots_held[--screenshots_held_count] = NULL;
    ((screenshot_task_state_t*)task->state)->flags |= SS_TASK_FLAG_CLAIM;
-   task_queue_push(task);
+   if (!screenshot_push(task))
+      task_queue_push(task);
 }
 
 static bool screenshot_task_finder(retro_task_t *task, void *user_data)
 {
    (void)user_data;
-   return task->handler == task_screenshot_handler;
+   return task->handler == task_screenshot_handler
+      ||  task->handler == task_screenshot_poll_handler;
 }
 
 /* One of them is on its way: not once the queue was emptied under it */
@@ -599,8 +661,11 @@ static bool screenshot_driver_held(void *data)
 
 void task_screenshot_let_go_of_driver(void)
 {
-   if (retro_atomic_load_acquire_int(&screenshot_holds_driver))
-      task_queue_wait(screenshot_driver_held, NULL);
+   if (!retro_atomic_load_acquire_int(&screenshot_holds_driver))
+      return;
+   screenshot_poll_block = true;
+   task_queue_wait(screenshot_driver_held, NULL);
+   screenshot_poll_block = false;
 }
 
 static void task_screenshot_callback(retro_task_t *task,
@@ -617,6 +682,8 @@ static void task_screenshot_callback(retro_task_t *task,
 
    if (!(state = (screenshot_task_state_t*)task->state))
       return;
+
+   screenshot_readback_release(state);
 
 #if defined(HAVE_GFX_WIDGETS)
    if (    !(state->flags & SS_TASK_FLAG_SILENCE)
@@ -974,7 +1041,7 @@ static bool screenshot_dump(
       else
          task->flags    &= ~RETRO_TASK_FLG_MUTE;
       task->user_data    = user_data;
-      if (     state->cb
+      if (     state->cb || state->readback.poll
 #if defined(HAVE_GFX_WIDGETS)
             || (state->flags & SS_TASK_FLAG_WIDGETS_READY)
 #endif
@@ -1012,7 +1079,7 @@ static bool screenshot_dump(
       }
 
       if (     (frame_max || (state->flags & SS_TASK_FLAG_CLAIM))
-            && task_queue_push(task))
+            && screenshot_push(task))
          return true;
 
       if (state->flags & SS_TASK_FLAG_CLAIM)

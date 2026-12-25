@@ -7084,11 +7084,11 @@ static uint8_t *d3d11_screenshot_map(d3d11_screenshot_t *shot)
    return (uint8_t*)shot->map.pData;
 }
 
-static const void *d3d11_screenshot_wait(void *handle, size_t *pitch)
+static const void *d3d11_screenshot_wait(void *handle, ptrdiff_t *pitch)
 {
    d3d11_screenshot_t *shot = (d3d11_screenshot_t*)handle;
    uint8_t *rows            = d3d11_screenshot_map(shot);
-   *pitch                   = shot->map.RowPitch;
+   *pitch                   = (ptrdiff_t)shot->map.RowPitch;
    return rows ? dxgi_screenshot_rows(rows, pitch, &shot->format, shot->dims,
          shot->paper_white, &shot->converted) : NULL;
 }

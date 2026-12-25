@@ -214,7 +214,7 @@ static void check_begin(metal_context_t *ctx, int ox, int oy, int w, int h)
    int right = ox + w < 5 ? ox + w : 5, bottom = oy + h < 3 ? oy + h : 3;
    video_readback_t rb = {0}, second = {0};
    const uint8_t *px;
-   size_t pitch = 0;
+   ptrdiff_t pitch = 0;
    ctx->viewport.pos  = VIDEO_POS_PACK(ox, oy);
    ctx->viewport.dims = VIDEO_SCALE_PACK(w, h);
    waits = calls = 0;
@@ -232,7 +232,7 @@ static void check_begin(metal_context_t *ctx, int ox, int oy, int w, int h)
    second.release(second.handle); /* never waited for */
    assert(!waits && rb.dims == VIDEO_SCALE_PACK(right - left, bottom - top));
    px = rb.wait(rb.handle, &pitch);
-   assert(px && waits == 1 && pitch >= (size_t)(right - left) * 4);
+   assert(px && waits == 1 && pitch >= (ptrdiff_t)(right - left) * 4);
    for (int y = top; y < bottom; y++)
       for (int x = left; x < right; x++)
       {
@@ -263,7 +263,7 @@ static void check_begin_hdr(metal_context_t *ctx, bool scrgb)
    video_readback_t rb = {0};
    struct rpng_hdr_metadata meta;
    uint16_t out[3 * 2 * 3 + 2];
-   size_t pitch;
+   ptrdiff_t pitch;
    format = scrgb ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGB10A2Unorm;
    ctx->hdr_enabled   = true;
    ctx->viewport.pos  = VIDEO_POS_PACK(1, 1);

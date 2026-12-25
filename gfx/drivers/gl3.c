@@ -5725,8 +5725,41 @@ static bool gl3_read_viewport_hdr(void *data, uint16_t *buffer,
    return true;
 }
 
+#ifdef GL_CAPTURE_LATER
+static void gl3_screenshot_bind(void *data, bool ours)
+{
+   gl3_t *gl = (gl3_t*)data;
+   if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
+         && (ours || !gl3_core_context_is_mains(gl)))
+      gl->ctx_driver->bind_hw_render(gl->ctx_data, !ours);
+}
+
+static bool gl3_read_viewport_begin(void *data, video_readback_t *rb,
+      bool hdr)
+{
+   gl3_t *gl = (gl3_t*)data;
+   if (!gl)
+      return false;
+   /* What read_viewport_hdr has */
+   hdr = hdr && gl->scrgb.active && !gl->scrgb.pq_out;
+#ifdef HAVE_OPENGLES
+   if (hdr)
+      return false;
+#endif
+   return gl_screenshot_begin(gl, gl->vp.dims, hdr, &gl->capture,
+         gl3_screenshot_bind, rb);
+}
+#endif
+
 static void gl3_capture_viewport(gl3_t *gl)
 {
+   /* Under scRGB output there is an SDR frame behind the encoded one */
+   bool offscreen = gl->scrgb.active && gl->scrgb.fbo
+         && !gl->video_info.source_hdr10;
+#ifdef GL_CAPTURE_LATER
+   if (gl->capture->later && gl->capture->later->hdr)
+      offscreen   = false;
+#endif
    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
    /* Under scRGB output, read the SDR offscreen instead of the
@@ -5734,16 +5767,14 @@ static void gl3_capture_viewport(gl3_t *gl)
     * so SDR screenshots are roundtrip-free (no paper-white /
     * gamma / gamut inversion at all -- the other HDR drivers can
     * only approximate this with a tonemap). */
-   if (gl->scrgb.active && gl->scrgb.fbo
-         && !gl->video_info.source_hdr10)
+   if (offscreen)
       glBindFramebuffer(GL_READ_FRAMEBUFFER, gl->scrgb.fbo);
 #ifndef HAVE_OPENGLES
    else
       glReadBuffer(GL_BACK);
 #endif
    gl_capture_pixels(gl->capture, gl->vp.pos, gl->vp.dims, gl->video_dims);
-   if (gl->scrgb.active && gl->scrgb.fbo
-         && !gl->video_info.source_hdr10)
+   if (offscreen)
       glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
 }
 
@@ -5827,6 +5858,9 @@ static bool gl3_read_viewport_internal(gl3_t *gl, uint8_t *buffer,
       shot.dims   = gl->vp.dims;
       shot.bgrx   = bgrx;
       shot.done   = false;
+#ifdef GL_CAPTURE_LATER
+      shot.later  = NULL;
+#endif
       gl->capture = &shot;
       if (is_idle)
          gl3_capture_viewport(gl);
@@ -12416,7 +12450,21 @@ static const video_poke_interface_t gl3_poke_interface = {
 #else
    NULL, /* menu_mem_alloc */
 #endif
-   0 /* menu_mem_pitch_align */
+   0,    /* menu_mem_pitch_align */
+   false, /* texture_lend_per_write */
+   NULL, /* driver_pacing_set */
+   NULL, /* driver_pacing_wait */
+   NULL, /* driver_pacing_mark */
+   NULL, /* prepare_import_texture */
+   NULL, /* frame_mem_map */
+   NULL, /* present_immediate */
+   NULL, /* hw_context_destroyed */
+   NULL, /* get_last_present_frame */
+#ifdef GL_CAPTURE_LATER
+   gl3_read_viewport_begin
+#else
+   NULL  /* read_viewport_begin */
+#endif
 };
 
 static void gl3_get_poke_interface(void *data,

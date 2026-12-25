@@ -24480,7 +24480,7 @@ static uint8_t *vulkan_screenshot_map(vulkan_screenshot_t *shot)
    return (uint8_t*)staging->mapped;
 }
 
-static const void *vulkan_screenshot_wait(void *handle, size_t *pitch)
+static const void *vulkan_screenshot_wait(void *handle, ptrdiff_t *pitch)
 {
    vulkan_screenshot_t *shot = (vulkan_screenshot_t*)handle;
    uint8_t *rows             = vulkan_screenshot_map(shot);
@@ -24492,7 +24492,7 @@ static const void *vulkan_screenshot_wait(void *handle, size_t *pitch)
             (int)shot->staging.stride, (int)shot->staging.stride);
       shot->rgba = false;
    }
-   *pitch = shot->staging.stride;
+   *pitch = (ptrdiff_t)shot->staging.stride;
    return rows;
 }
 

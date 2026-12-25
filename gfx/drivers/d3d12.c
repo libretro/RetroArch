@@ -15142,11 +15142,11 @@ static uint8_t *d3d12_screenshot_map(d3d12_screenshot_t *shot)
    return shot->rows;
 }
 
-static const void *d3d12_screenshot_wait(void *handle, size_t *pitch)
+static const void *d3d12_screenshot_wait(void *handle, ptrdiff_t *pitch)
 {
    d3d12_screenshot_t *shot = (d3d12_screenshot_t*)handle;
    uint8_t *rows            = d3d12_screenshot_map(shot);
-   *pitch                   = shot->footprint.Footprint.RowPitch;
+   *pitch                   = (ptrdiff_t)shot->footprint.Footprint.RowPitch;
    return rows ? dxgi_screenshot_rows(rows, pitch, &shot->format, shot->dims,
          shot->paper_white, &shot->converted) : NULL;
 }

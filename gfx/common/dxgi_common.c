@@ -3651,7 +3651,7 @@ bool dxgi_readback_pixels(uint8_t *dst, const void *data, unsigned pitch,
    return true;
 }
 
-const uint8_t *dxgi_screenshot_rows(uint8_t *rows, size_t *pitch,
+const uint8_t *dxgi_screenshot_rows(uint8_t *rows, ptrdiff_t *pitch,
       DXGI_FORMAT *format, unsigned dims, float paper_white,
       uint8_t **converted)
 {
@@ -3689,7 +3689,7 @@ const uint8_t *dxgi_screenshot_rows(uint8_t *rows, size_t *pitch,
          return NULL;
       }
    }
-   *pitch = (size_t)width * 4;
+   *pitch = (ptrdiff_t)width * 4;
    return *converted;
 }
 

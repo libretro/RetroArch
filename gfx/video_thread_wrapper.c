@@ -7241,18 +7241,113 @@ static uintptr_t thread_readback_begin(void *data)
             cmd->hdr);
 }
 
+/* A read that only the thread that began it may poll and release: the
+ * video thread does, for the main thread that asks. */
+typedef struct
+{
+   video_readback_t rb;
+   retro_atomic_int_t ready;
+   retro_atomic_int_t posted;
+} thread_readback_poll_t;
+
+static uintptr_t thread_readback_step(void *data)
+{
+   thread_readback_poll_t *read = (thread_readback_poll_t*)data;
+   if (     !retro_atomic_load_relaxed_int(&read->ready)
+         && read->rb.poll(read->rb.handle, false))
+      retro_atomic_store_release_int(&read->ready, 1);
+   retro_atomic_store_release_int(&read->posted, 0);
+   return 0;
+}
+
+static uintptr_t thread_readback_step_block(void *data)
+{
+   thread_readback_poll_t *read = (thread_readback_poll_t*)data;
+   if (     !retro_atomic_load_relaxed_int(&read->ready)
+         && read->rb.poll(read->rb.handle, true))
+      retro_atomic_store_release_int(&read->ready, 1);
+   return 0;
+}
+
+static uintptr_t thread_readback_end(void *data)
+{
+   thread_readback_poll_t *read = (thread_readback_poll_t*)data;
+   read->rb.release(read->rb.handle);
+   free(read);
+   return 0;
+}
+
+static bool thread_readback_poll(void *handle, bool block)
+{
+   thread_readback_poll_t *read = (thread_readback_poll_t*)handle;
+   if (retro_atomic_load_acquire_int(&read->ready))
+      return true;
+   if (block)
+      video_thread_run_blocking(thread_readback_step_block, read);
+   else if (!retro_atomic_load_acquire_int(&read->posted))
+   {
+      retro_atomic_store_release_int(&read->posted, 1);
+      if (!video_thread_run_queued(thread_readback_step, read))
+         retro_atomic_store_release_int(&read->posted, 0);
+   }
+   return retro_atomic_load_acquire_int(&read->ready) != 0;
+}
+
+static const void *thread_readback_wait(void *handle, ptrdiff_t *pitch)
+{
+   thread_readback_poll_t *read = (thread_readback_poll_t*)handle;
+   return read->rb.wait(read->rb.handle, pitch);
+}
+
+static bool thread_readback_wait_hdr(void *handle, uint16_t *rgb,
+      struct rpng_hdr_metadata *meta)
+{
+   thread_readback_poll_t *read = (thread_readback_poll_t*)handle;
+   return read->rb.wait_hdr(read->rb.handle, rgb, meta);
+}
+
+static void thread_readback_release(void *handle)
+{
+   /* After a step that is posted yet, either way */
+   if (!video_thread_run_queued(thread_readback_end, handle))
+      video_thread_run_blocking(thread_readback_end, handle);
+}
+
 /* Waits for the video thread to draw the frame, not for the GPU */
 static bool thread_read_viewport_begin(void *data, video_readback_t *rb,
       bool hdr)
 {
    thread_readback_t cmd;
+   thread_readback_poll_t *read;
    thread_video_t *thr = (thread_video_t*)data;
    if (!thr || !thr->poke || !thr->poke->read_viewport_begin)
+      return false;
+   if (!(read = (thread_readback_poll_t*)malloc(sizeof(*read))))
       return false;
    cmd.thr = thr;
    cmd.rb  = rb;
    cmd.hdr = hdr;
-   return video_thread_run_blocking(thread_readback_begin, &cmd) != 0;
+   if (!video_thread_run_blocking(thread_readback_begin, &cmd))
+   {
+      free(read);
+      return false;
+   }
+   if (!rb->poll)
+      free(read);
+   else
+   {
+      read->rb     = *rb;
+      retro_atomic_int_init(&read->ready, 0);
+      retro_atomic_int_init(&read->posted, 0);
+      rb->handle   = read;
+      rb->poll     = thread_readback_poll;
+      rb->release  = thread_readback_release;
+      if (rb->wait)
+         rb->wait     = thread_readback_wait;
+      if (rb->wait_hdr)
+         rb->wait_hdr = thread_readback_wait_hdr;
+   }
+   return true;
 }
 
 static const video_poke_interface_t thread_poke = {

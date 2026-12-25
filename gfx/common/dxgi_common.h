@@ -516,7 +516,7 @@ bool dxgi_readback_pixels(uint8_t *dst, const void *data, unsigned pitch,
  * *@format with them), or *@converted, allocated for a format that no PNG
  * is made from and the caller's to free. *@pitch is theirs. NULL without
  * memory for it. */
-const uint8_t *dxgi_screenshot_rows(uint8_t *rows, size_t *pitch,
+const uint8_t *dxgi_screenshot_rows(uint8_t *rows, ptrdiff_t *pitch,
       DXGI_FORMAT *format, unsigned dims, float paper_white,
       uint8_t **converted);
 

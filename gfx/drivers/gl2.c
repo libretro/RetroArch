@@ -3228,6 +3228,9 @@ static bool gl2_renderchain_read_viewport(
       shot.dims   = gl->vp.dims;
       shot.bgrx   = bgrx;
       shot.done   = false;
+#ifdef GL_CAPTURE_LATER
+      shot.later  = NULL;
+#endif
       gl->capture = &shot;
       if (is_idle)
          gl2_capture_viewport(gl);
@@ -3505,6 +3508,12 @@ static void gl2_renderchain_readback(
       unsigned alignment, unsigned fmt, unsigned type,
       struct gl_capture *shot)
 {
+   bool offscreen = gl->scrgb.active && gl->scrgb.fbo
+         && !gl->video_info.source_hdr10;
+#ifdef GL_CAPTURE_LATER
+   if (shot && shot->later && shot->later->hdr)
+      offscreen   = false;
+#endif
    if (!shot)
       glPixelStorei(GL_PACK_ALIGNMENT, alignment);
 #ifndef HAVE_OPENGLES
@@ -3514,8 +3523,7 @@ static void gl2_renderchain_readback(
     * SDR capture, same as the glcore driver. Not under PQ content:
     * the offscreen then holds PQ, not a displayable SDR image, so
     * fall through to the backbuffer. */
-   if (gl->scrgb.active && gl->scrgb.fbo
-         && !gl->video_info.source_hdr10)
+   if (offscreen)
    {
       gl2_bind_fb(gl->scrgb.fbo);
 #ifndef HAVE_OPENGLES
@@ -3537,8 +3545,7 @@ static void gl2_renderchain_readback(
          MIN(VIDEO_SCALE_H(gl->vp.dims), VIDEO_SCALE_H(gl->video_dims)),
          (GLenum)fmt, (GLenum)type, NULL);
 
-   if (gl->scrgb.active && gl->scrgb.fbo
-         && !gl->video_info.source_hdr10)
+   if (offscreen)
       gl2_bind_fb(0);
 }
 
@@ -11737,6 +11744,34 @@ static void gl2_viewport_info(void *data, struct video_viewport *vp)
    VIDEO_POS_PUT_Y(vp->pos, top_dist);
 }
 
+#ifdef GL_CAPTURE_LATER
+static void gl2_screenshot_bind(void *data, bool ours)
+{
+   gl2_t *gl = (gl2_t*)data;
+   if (     (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
+         && (ours || !gl2_core_context_is_mains(gl)))
+      gl->ctx_driver->bind_hw_render(gl->ctx_data, !ours);
+}
+
+static bool gl2_read_viewport_begin(void *data, video_readback_t *rb,
+      bool hdr)
+{
+   gl2_t *gl = (gl2_t*)data;
+   if (!gl || !(gl->flags & GL2_FLAG_HAVE_SYNC))
+      return false;
+   /* What read_viewport_hdr has */
+   hdr = hdr && gl->scrgb.active && !gl->scrgb.pq_out;
+#ifdef HAVE_OPENGLES
+   if (hdr)
+#else
+   if (hdr && gl->version_major < 3)
+#endif
+      return false;
+   return gl_screenshot_begin(gl, gl->vp.dims, hdr, &gl->capture,
+         gl2_screenshot_bind, rb);
+}
+#endif
+
 static bool gl2_read_viewport(void *data, uint8_t *buffer, bool is_idle)
 {
    gl2_t *gl             = (gl2_t*)data;
@@ -13100,7 +13135,17 @@ static const video_poke_interface_t gl2_poke_interface = {
    false, /* texture_lend_per_write */
    NULL, /* driver_pacing_set */
    NULL, /* driver_pacing_wait */
-   NULL  /* driver_pacing_mark */
+   NULL, /* driver_pacing_mark */
+   NULL, /* prepare_import_texture */
+   NULL, /* frame_mem_map */
+   NULL, /* present_immediate */
+   NULL, /* hw_context_destroyed */
+   NULL, /* get_last_present_frame */
+#ifdef GL_CAPTURE_LATER
+   gl2_read_viewport_begin
+#else
+   NULL  /* read_viewport_begin */
+#endif
 };
 
 static void gl2_get_poke_interface(void *data,

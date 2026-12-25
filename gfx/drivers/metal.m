@@ -3180,7 +3180,7 @@ typedef struct
    bool scrgb;
 } metal_readback_t;
 
-static const void *metal_readback_wait(void *handle, size_t *pitch)
+static const void *metal_readback_wait(void *handle, ptrdiff_t *pitch)
 {
    metal_readback_t *read = (metal_readback_t *)handle;
    @autoreleasepool
@@ -3188,7 +3188,7 @@ static const void *metal_readback_wait(void *handle, size_t *pitch)
       [read->copy waitUntilCompleted];
       if (read->copy.status != MTLCommandBufferStatusCompleted)
          return NULL;
-      *pitch = read->pitch;
+      *pitch = (ptrdiff_t)read->pitch;
       return read->pixels.contents;
    }
 }
@@ -3202,7 +3202,7 @@ static bool metal_readback_wait_hdr(void *handle, uint16_t *rgb,
    hdr_readback_light_t light = {0};
    unsigned width             = VIDEO_SCALE_W(read->dims);
    unsigned height            = VIDEO_SCALE_H(read->dims);
-   size_t pitch;
+   ptrdiff_t pitch;
    const uint8_t *src         = (const uint8_t *)metal_readback_wait(handle, &pitch);
    unsigned y;
 

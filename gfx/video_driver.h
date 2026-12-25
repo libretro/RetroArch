@@ -1226,15 +1226,22 @@ typedef struct video_frame_memory
 typedef struct video_readback
 {
    void *handle;
-   /* Any thread, and may block until the GPU is there: the pixels, 32-bit
-    * B,G,R,X rows from the top, @pitch bytes each. They stay the driver's,
-    * and good until release(). NULL when the read failed. */
-   const void *(*wait)(void *handle, size_t *pitch);
+   /* NULL, or for who began it alone, on that thread: whether wait() and
+    * wait_hdr() do not block any more, or fail. It is asked until it says
+    * so, before either is called; with @block it may wait for that. The
+    * thread is release()'s too then. */
+   bool (*poll)(void *handle, bool block);
+   /* Any thread, and may block until the GPU is there: the topmost of the
+    * rows, 32-bit B,G,R,X, and in *@pitch the bytes from one down to the
+    * next, less than none where they lie from the bottom up. They stay the
+    * driver's, and good until release(). NULL when the read failed. */
+   const void *(*wait)(void *handle, ptrdiff_t *pitch);
    /* Instead of wait() for a frame that is HDR: the same rows as RGB of 16
     * bits a channel, packed, into @rgb, and what a PNG says of them */
    bool (*wait_hdr)(void *handle, uint16_t *rgb,
          struct rpng_hdr_metadata *meta);
-   /* Any thread, once, whether or not it was waited for */
+   /* Any thread, unless there is a poll(); once, whether or not it was
+    * waited for */
    void (*release)(void *handle);
    unsigned dims;                /* VIDEO_SCALE_PACK, of what is visible */
    /* It is made of the driver's device and has to be released before the

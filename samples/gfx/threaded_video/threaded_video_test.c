@@ -17311,14 +17311,35 @@ static uintptr_t sblane_asker;
 static unsigned sblane_begun, sblane_waited, sblane_released, sblane_told;
 static bool sblane_fails, sblane_wait_on_asker, sblane_told_ok;
 static bool sblane_hdr, sblane_hdr_asked;
+/* It has a poll(), as one that only a thread with GL's context may touch:
+ * that and release() are the asker's, and its rows run upwards */
+static bool sblane_polled, sblane_astray;
+static unsigned sblane_polls;
 
-static const void *sblane_wait(void *handle, size_t *pitch)
+static bool sblane_poll(void *handle, bool block)
+{
+   if (sthread_get_current_thread_id() != sblane_asker)
+      sblane_astray = true;
+   sblane_polls++;
+   return block || sblane_polls >= 3;
+}
+
+static const void *sblane_wait(void *handle, ptrdiff_t *pitch)
 {
    sblane_waited++;
    if (sthread_get_current_thread_id() == sblane_asker)
       sblane_wait_on_asker = true;
+   if (sblane_polled && sblane_polls < 3)
+      sblane_astray = true;
    *pitch = SBLANE_PITCH;
-   return sblane_fails ? NULL : handle;
+   if (sblane_fails)
+      return NULL;
+   if (sblane_polled)
+   {
+      *pitch = -SBLANE_PITCH;
+      return (const uint8_t*)handle + SBLANE_PITCH * (SBLANE_H - 1);
+   }
+   return handle;
 }
 
 /* Dark above, bright below */
@@ -17326,7 +17347,7 @@ static bool sblane_wait_hdr(void *handle, uint16_t *rgb,
       struct rpng_hdr_metadata *meta)
 {
    unsigned i;
-   size_t pitch;
+   ptrdiff_t pitch;
    if (!sblane_wait(handle, &pitch))
       return false;
    for (i = 0; i < SBLANE_W * SBLANE_H * 3; i++)
@@ -17342,6 +17363,9 @@ static void sblane_release(void *handle)
 {
    if (handle == sblane_px)
       sblane_released++;
+   if (     sblane_polled
+         && sthread_get_current_thread_id() != sblane_asker)
+      sblane_astray = true;
 }
 
 static bool sblane_begin(void *data, video_readback_t *rb, bool hdr)
@@ -17349,6 +17373,7 @@ static bool sblane_begin(void *data, video_readback_t *rb, bool hdr)
    (void)data;
    sblane_hdr_asked = hdr;
    rb->handle   = sblane_px;
+   rb->poll     = sblane_polled ? sblane_poll : NULL;
    rb->wait     = sblane_hdr ? NULL : sblane_wait;
    rb->wait_hdr = sblane_hdr ? sblane_wait_hdr : NULL;
    rb->release  = sblane_release;
@@ -17377,7 +17402,8 @@ static void screenshot_begin_once(bool fails, bool hdr)
    sblane_fails = fails;
    sblane_hdr   = hdr;
    sblane_begun = sblane_waited = sblane_released = sblane_told = 0;
-   sblane_wait_on_asker = false;
+   sblane_wait_on_asker = sblane_astray = false;
+   sblane_polls = 0;
    CHECK(take_screenshot_notify(NULL, path, false, false, true, true, false,
             sblane_done, NULL), "screenshot lane: refused");
    asked = sblane_begun;
@@ -17395,6 +17421,8 @@ static void screenshot_begin_once(bool fails, bool hdr)
          asked, sblane_told, sblane_waited,
          sblane_wait_on_asker ? " on the asking thread" : "",
          sblane_released);
+   CHECK(!sblane_astray, "screenshot lane: a polled read was touched too "
+         "early, or on the wrong thread");
    CHECK(sblane_hdr_asked, "screenshot lane: an HDR frame was not welcome");
    CHECK(sblane_told_ok == !fails, "screenshot lane: said it %s",
          sblane_told_ok ? "worked" : "failed");
@@ -17431,7 +17459,8 @@ static void screenshot_begin_once(bool fails, bool hdr)
          for (y = 0; y < SBLANE_H; y++)
             for (x = 0; x < SBLANE_W; x++)
             {
-               const uint8_t *p = sblane_px + y * SBLANE_PITCH + x * 4;
+               const uint8_t *p = sblane_px + x * 4 + SBLANE_PITCH
+                  * (sblane_polled ? SBLANE_H - 1 - y : y);
                if ((image.pixels[y * SBLANE_W + x] & 0xffffff)
                      != (uint32_t)(p[2] << 16 | p[1] << 8 | p[0]))
                   bad++;
@@ -17442,12 +17471,20 @@ static void screenshot_begin_once(bool fails, bool hdr)
    filestream_delete(path);
 }
 
+/* As the screenshot's poll task does, then as at the driver's end */
+static void screenshot_poll(video_readback_t *rb)
+{
+   unsigned i;
+   for (i = 0; rb->poll && !rb->poll(rb->handle, i > 200) && i < 400; i++)
+      run_frames(1);
+}
+
 /* The driver's own, against what read_viewport gives of the same frame */
 static void screenshot_begin_real(bool threaded)
 {
    struct video_viewport vp;
    video_readback_t rb;
-   size_t pitch                   = 0;
+   ptrdiff_t pitch                = 0;
    unsigned x, y, w, h, bad       = 0;
    uint8_t *buf                   = NULL;
    const uint8_t *px              = NULL;
@@ -17473,13 +17510,14 @@ static void screenshot_begin_real(bool threaded)
       {
          /* It is not of the driver's frames any more */
          run_frames(4);
+         screenshot_poll(&rb);
          px = (const uint8_t*)rb.wait(rb.handle, &pitch);
          CHECK(px && rb.dims == vp.dims, "screenshot lane: read %ux%u of %ux%u",
                VIDEO_SCALE_W(rb.dims), VIDEO_SCALE_H(rb.dims), w, h);
          if (px && rb.dims == vp.dims)
             for (y = 0; y < h; y++)
                for (x = 0; x < w; x++)
-                  if (memcmp(px + y * pitch + x * 4,
+                  if (memcmp(px + (ptrdiff_t)y * pitch + x * 4,
                            buf + ((size_t)(h - 1 - y) * w + x) * 3, 3))
                      bad++;
          CHECK(!bad, "screenshot lane (%s): %u pixels differ from "
@@ -17524,6 +17562,7 @@ static void screenshot_begin_hdr(bool threaded)
          && video_st->poke->read_viewport_begin(video_st->data, &rb, true))
    {
       run_frames(4);
+      screenshot_poll(&rb);
       CHECK(rb.wait_hdr != NULL, "screenshot lane: an HDR frame came as SDR");
       if (rb.wait_hdr)
       {
@@ -17648,6 +17687,11 @@ static void lane_screenshot_begin(void)
    screenshot_begin_once(true, false);
    screenshot_begin_once(false, true);
    screenshot_begin_once(true, true);
+   sblane_polled            = true;
+   screenshot_begin_once(false, false);
+   screenshot_begin_once(true, false);
+   screenshot_begin_once(false, true);
+   sblane_polled            = false;
    video_st->poke           = saved;
 
    if (saved->read_viewport_begin)
@@ -21984,6 +22028,8 @@ int main(int argc, char *argv[])
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "glcore")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d11")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d12")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "metal")))
