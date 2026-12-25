@@ -2,7 +2,8 @@
  * against hostile replies, with no server: the file is included so a
  * directory page can be handed to rsmb_readdir as received. Each page
  * sits at the very end of its own allocation, so a read past it is
- * caught under ASan. */
+ * caught under ASan. Then its chains of requests, against a server that
+ * has its replies written ahead. */
 #include "../../../libretro-common/net/net_smb2.c"
 
 #include <stdio.h>
@@ -246,6 +247,286 @@ fail:
    rsmb_free(c);
 }
 
+#ifndef _WIN32
+#include <unistd.h>
+#include <sys/socket.h>
+
+/* A server that has said what it will say: its replies are written before
+ * the call, and what it was sent is read after */
+struct script
+{
+   struct rsmb_ctx *c;
+   int              fd;
+   uint8_t          out[2048];   /* the frame being written, after its length */
+   size_t           n;
+   size_t           last;        /* its last message */
+   uint8_t          got[4096];
+   size_t           got_len;
+   uint64_t         mid;         /* the id that the next request has */
+};
+
+static void script_open(struct script *s, int credits)
+{
+   int fds[2];
+   memset(s, 0, sizeof(*s));
+   s->c = rsmb_new();
+   if (!s->c || socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
+   {
+      printf("[FAIL] no socket pair\n");
+      exit(1);
+   }
+   s->c->fd         = fds[0];
+   s->fd            = fds[1];
+   s->c->timeout    = 1;
+   s->c->credits    = credits;
+   s->c->message_id = 7;
+   s->mid           = 7;
+}
+
+static void script_close(struct script *s)
+{
+   close(s->fd);
+   rsmb_free(s->c);
+}
+
+/* One reply in the frame, for the request @mid; a CREATE's has a file */
+static uint8_t *script_reply(struct script *s, unsigned cmd, uint64_t mid,
+      uint32_t status, size_t body)
+{
+   uint8_t *h;
+   if (s->n)
+   {
+      s->n = (s->n + 7) & ~(size_t)7;
+      smb_put32(s->out + s->last + 20, (uint32_t)(s->n - s->last));
+   }
+   s->last = s->n;
+   h       = s->out + s->n;
+   memset(h, 0, 64 + body);
+   h[0] = 0xfe; h[1] = 'S'; h[2] = 'M'; h[3] = 'B';
+   smb_put32(h + 8, status);
+   smb_put16(h + 12, cmd);
+   smb_put16(h + 14, 1);
+   smb_put64(h + 24, mid);
+   if (cmd == SMB2_CREATE && body >= 88)
+   {
+      smb_put64(h + 64 + 48, 4321);
+      memset(h + 64 + 64, 0xab, 16);
+   }
+   s->n += 64 + body;
+   return h;
+}
+
+static void script_send(struct script *s)
+{
+   uint8_t nb[4];
+   nb[0] = 0;
+   nb[1] = (uint8_t)(s->n >> 16);
+   nb[2] = (uint8_t)(s->n >> 8);
+   nb[3] = (uint8_t)s->n;
+   if (write(s->fd, nb, 4) != 4 || write(s->fd, s->out, s->n) != (ssize_t)s->n)
+      printf("[FAIL] script\n"), failures++;
+   s->n = 0;
+}
+
+/* The commands that were sent, a chain's in brackets */
+static const char *script_sent(struct script *s)
+{
+   static char text[128];
+   size_t      at = 0;
+   ssize_t     n  = recv(s->fd, s->got, sizeof(s->got), MSG_DONTWAIT);
+   text[0]    = '\0';
+   s->got_len = n > 0 ? (size_t)n : 0;
+   while (at + 68 <= s->got_len)
+   {
+      size_t   len  = ((size_t)s->got[at + 2] << 8) | s->got[at + 3];
+      uint8_t *h    = s->got + at + 4;
+      int      many = smb_get32(h + 20) != 0;
+      if (many)
+         strlcat(text, "[", sizeof(text));
+      for (;;)
+      {
+         unsigned cmd = smb_get16(h + 12);
+         char     one[2];
+         one[0] = cmd == SMB2_CREATE ? 'o' : cmd == SMB2_CLOSE ? 'c'
+                : cmd == SMB2_SET_INFO ? 's' : cmd == SMB2_IOCTL ? 'i' : '?';
+         one[1] = '\0';
+         strlcat(text, one, sizeof(text));
+         if (smb_get64(h + 24) != s->mid++)
+            strlcat(text, "#", sizeof(text));
+         /* the ids it goes by: its own on its own, none in a chain */
+         if (cmd == SMB2_CLOSE && h[64 + 8] != (many ? 0xff : 0xab))
+            strlcat(text, "!", sizeof(text));
+         if (cmd == SMB2_SET_INFO && h[64 + 16] != (many ? 0xff : 0xab))
+            strlcat(text, "!", sizeof(text));
+         if (((smb_get32(h + 16) & SMB2_FLAGS_RELATED) != 0) != (many && cmd != SMB2_CREATE))
+            strlcat(text, "?", sizeof(text));
+         if (!smb_get32(h + 20))
+            break;
+         h += smb_get32(h + 20);
+      }
+      if (many)
+         strlcat(text, "]", sizeof(text));
+      at += 4 + len;
+   }
+   return text;
+}
+
+#define SENT(s, what) do { const char *t_ = script_sent(s); \
+   if (strcmp(t_, what)) { printf("[FAIL] sent %s, not %s (line %d)\n", t_, what, __LINE__); failures++; } } while (0)
+
+static void test_chains(void)
+{
+   struct script    s;
+   struct rsmb_stat st;
+   unsigned         i;
+   const uint32_t   invalid = 0xc000000d;
+
+   /* all in one frame */
+   script_open(&s, 10);
+   script_reply(&s, SMB2_CREATE, 7, 0, 88);
+   script_reply(&s, SMB2_CLOSE, 8, 0, 60);
+   script_send(&s);
+   CHECK(rsmb_stat(s.c, "a", &st) == 0 && st.size == 4321, "stat in one frame");
+   SENT(&s, "[oc]");
+   CHECK(s.c->chains == 1 && s.c->message_id == 9 && s.c->credits == 10, "and what is left");
+
+   /* in frames of their own, an interim one and a stray between them */
+   script_reply(&s, SMB2_CREATE, 9, 0, 88);
+   smb_put32(script_reply(&s, SMB2_SET_INFO, 10, 0x103, 9) + 16, 3);
+   script_send(&s);
+   script_reply(&s, SMB2_CLOSE, 3, invalid, 9);
+   script_send(&s);
+   script_reply(&s, SMB2_CLOSE, 11, 0, 60);
+   script_send(&s);
+   script_reply(&s, SMB2_SET_INFO, 10, 0, 2);
+   script_send(&s);
+   CHECK(rsmb_rename(s.c, "a", "b", 0) == 0, "rename in frames of their own");
+   SENT(&s, "[osc]");
+
+   /* a file that is not there, a name that is taken */
+   for (i = 0; i < 3; i++)
+      script_reply(&s, i == 0 ? SMB2_CREATE : i == 1 ? SMB2_SET_INFO : SMB2_CLOSE,
+            12 + i, STATUS_OBJECT_NAME_NOT_FOUND, 9);
+   script_send(&s);
+   CHECK(rsmb_rename(s.c, "a", "b", 0) == -ENOENT, "rename of a missing file");
+   script_reply(&s, SMB2_CREATE, 15, 0, 88);
+   script_reply(&s, SMB2_SET_INFO, 16, STATUS_OBJECT_NAME_COLLISION, 9);
+   script_reply(&s, SMB2_CLOSE, 17, 0, 60);
+   script_send(&s);
+   CHECK(rsmb_rename(s.c, "a", "b", 0) == -EEXIST
+         && rsmb_get_status(s.c) == STATUS_OBJECT_NAME_COLLISION, "rename onto a taken name");
+   SENT(&s, "[osc][osc]");
+
+   /* one left open is closed */
+   script_reply(&s, SMB2_CREATE, 18, 0, 88);
+   script_reply(&s, SMB2_SET_INFO, 19, STATUS_OBJECT_NAME_COLLISION, 9);
+   script_reply(&s, SMB2_CLOSE, 20, invalid, 9);
+   script_send(&s);
+   script_reply(&s, SMB2_CLOSE, 21, 0, 60);
+   script_send(&s);
+   CHECK(rsmb_rename(s.c, "a", "b", 0) == -EEXIST, "a chain that stops at what fails");
+   SENT(&s, "[osc]c");
+   script_close(&s);
+
+   /* a server that takes no chains: found out once, and none sent after */
+   script_open(&s, 10);
+   script_reply(&s, SMB2_CREATE, 7, 0, 88);
+   script_reply(&s, SMB2_SET_INFO, 8, invalid, 9);
+   script_reply(&s, SMB2_CLOSE, 9, invalid, 9);
+   script_send(&s);
+   for (i = 0; i < 4; i++)
+   {
+      static const unsigned cmds[] = { SMB2_CLOSE, SMB2_CREATE, SMB2_SET_INFO, SMB2_CLOSE };
+      script_reply(&s, cmds[i], 10 + i, 0, 88);
+      script_send(&s);
+   }
+   CHECK(rsmb_rename(s.c, "a", "b", 0) == 0, "rename without chains");
+   SENT(&s, "[osc]cosc");
+   script_reply(&s, SMB2_CREATE, 14, 0, 88);
+   script_send(&s);
+   script_reply(&s, SMB2_CLOSE, 15, 0, 60);
+   script_send(&s);
+   CHECK(rsmb_stat(s.c, "a", &st) == 0 && st.size == 4321, "and stat");
+   SENT(&s, "oc");
+   script_close(&s);
+   script_open(&s, 10);
+   script_reply(&s, SMB2_CREATE, 7, 0, 88);
+   script_reply(&s, SMB2_CLOSE, 8, invalid, 9);
+   script_send(&s);
+   script_reply(&s, SMB2_CLOSE, 9, 0, 60);
+   script_send(&s);
+   CHECK(rsmb_unlink(s.c, "a") == 0, "unlink, found out");
+   SENT(&s, "[oc]c");
+   script_close(&s);
+
+   /* no credit for a chain */
+   script_open(&s, 1);
+   script_reply(&s, SMB2_CREATE, 7, STATUS_OBJECT_NAME_NOT_FOUND, 9);
+   script_send(&s);
+   CHECK(rsmb_unlink(s.c, "a") == -ENOENT, "one at a time, and no file");
+   SENT(&s, "o");
+   CHECK(s.c->chains == 0, "that says nothing of chains");
+   script_close(&s);
+
+   /* replies that do not add up */
+   for (i = 0; i < 7; i++)
+   {
+      uint8_t *h;
+      script_open(&s, 10);
+      h = script_reply(&s, SMB2_CREATE, 7, 0, 88);
+      script_reply(&s, SMB2_CLOSE, 8, 0, 60);
+      switch (i)
+      {
+         case 0: smb_put32(h + 20, 0xfffffff8u); break;
+         case 1: smb_put32(h + 20, 8); break;
+         case 2: smb_put32(h + 20, 155); break;
+         case 3: smb_put32(h + 20, (uint32_t)s.n + 8); break;
+         case 4: smb_put32(h + 20, (uint32_t)s.n & ~7u); break;
+         case 5: s.out[s.last] = 0xfd; break;
+         case 6: s.n = s.last + 63; break;
+      }
+      script_send(&s);
+      if (i == 4)       /* the frame ends where the next would start */
+         shutdown(s.fd, SHUT_WR);
+      CHECK(rsmb_stat(s.c, "a", &st) == -1, "a frame that does not add up is refused");
+      script_close(&s);
+   }
+   /* a CREATE's reply too short for a file */
+   script_open(&s, 10);
+   script_reply(&s, SMB2_CREATE, 7, 0, 60);
+   script_reply(&s, SMB2_CLOSE, 8, 0, 60);
+   script_send(&s);
+   CHECK(rsmb_stat(s.c, "a", &st) == -1, "a short CREATE reply is refused");
+   script_close(&s);
+   script_open(&s, 10);
+   script_reply(&s, SMB2_CREATE, 7, 0, 60);
+   script_reply(&s, SMB2_CLOSE, 8, invalid, 60);
+   script_send(&s);
+   CHECK(rsmb_stat(s.c, "a", &st) == -1, "and names no file to close");
+   SENT(&s, "[oc]");
+   script_close(&s);
+
+   /* what a copy is told that is not so */
+   for (i = 0; i < 5; i++)
+   {
+      uint8_t *h;
+      script_open(&s, 10);
+      script_reply(&s, SMB2_CREATE, 7, 0, 88);
+      h = script_reply(&s, SMB2_IOCTL, 8, 0, 80);
+      smb_put32(h + 64 + 32, i == 0 ? 0xfffffff0u : i == 1 ? 64 : 112);
+      smb_put32(h + 64 + 36, i == 2 ? 23 : 32);
+      if (i > 2)
+         s.n -= i == 3 ? 60 : 20;     /* cut off before the key, or in it */
+      script_send(&s);
+      script_reply(&s, SMB2_CLOSE, 9, 0, 60);
+      script_send(&s);
+      CHECK(rsmb_copy(s.c, "a", "b") == -ENOSYS, "a key that is not there is no copy");
+      SENT(&s, "[oi]c");
+      script_close(&s);
+   }
+}
+#endif
+
 int main(void)
 {
    test_bad_entries();
@@ -253,6 +534,9 @@ int main(void)
    test_utf16();
    test_span();
    test_page_size();
+#ifndef _WIN32
+   test_chains();
+#endif
    test_cancelled_transport();
    if (failures)
    {
